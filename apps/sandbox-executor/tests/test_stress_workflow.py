@@ -5,7 +5,7 @@ from dataclasses import dataclass
 
 import pytest
 
-from tests.test_ci_bookkeeping_wiring import Step, job_lines, split_steps, workflow_text
+from tests.test_ci_bookkeeping_wiring import WORKFLOWS, Step, job_lines, split_steps
 
 
 @dataclass(frozen=True)
@@ -129,7 +129,7 @@ def validate_stress_workflow(text: str) -> None:
 
 
 def test_stress_workflow_runs_two_parallel_isolated_jobs() -> None:
-    validate_stress_workflow(workflow_text("test-stress.yml"))
+    validate_stress_workflow((WORKFLOWS / "test-stress.yml").read_text(encoding="utf-8"))
 
 
 def test_old_single_job_stress_workflow_fails_validation() -> None:
@@ -138,10 +138,14 @@ def test_old_single_job_stress_workflow_fails_validation() -> None:
 
 
 def test_serialized_stress_workflow_with_needs_fails_validation() -> None:
-    serialized = workflow_text("test-stress.yml").replace(
-        "  hermetic-canary-guard:\n    name: Hermetic canary guard\n",
-        "  hermetic-canary-guard:\n    name: Hermetic canary guard\n    needs: workspace-survival\n",
-        1,
+    serialized = (
+        (WORKFLOWS / "test-stress.yml")
+        .read_text(encoding="utf-8")
+        .replace(
+            "  hermetic-canary-guard:\n    name: Hermetic canary guard\n",
+            "  hermetic-canary-guard:\n    name: Hermetic canary guard\n    needs: workspace-survival\n",
+            1,
+        )
     )
     with pytest.raises(AssertionError, match="without needs"):
         validate_stress_workflow(serialized)

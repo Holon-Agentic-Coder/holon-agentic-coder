@@ -28,7 +28,7 @@ REPO = "acme/widgets"
 TOKEN = "fake-token-for-the-capacity-rerun"
 RUN_ID = 4242
 WORKFLOWS = Path(__file__).resolve().parents[3] / ".github" / "workflows"
-RERUN_WORKFLOW = WORKFLOWS / "main-capacity-rerun.yml"
+RERUN_WORKFLOW_TEXT = (WORKFLOWS / "main-capacity-rerun.yml").read_text(encoding="utf-8")
 CHECKOUT_LINE = "uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # why: v7"
 # why: prettier 3.10.2 reformats the long if expression across lines, so the pin must match its canonical layout.
 CONDITION = (
@@ -76,10 +76,6 @@ def _recording_opener(answer: bytes, requests: list[urllib.request.Request]) -> 
 
 def _refusing_opener(request: urllib.request.Request) -> bytes:
     raise AssertionError(f"the rerun decision asked the network for {request.full_url}")
-
-
-def jobs_answer(jobs: list[dict[str, object]]) -> bytes:
-    return json.dumps({"total_count": len(jobs), "jobs": jobs}).encode("utf-8")
 
 
 @pytest.mark.parametrize(
@@ -171,7 +167,9 @@ def test_run_jobs_refuses_an_answer_without_a_job_list() -> None:
 
 def test_run_jobs_asks_for_a_full_page_so_a_long_job_list_is_never_truncated() -> None:
     requests: list[urllib.request.Request] = []
-    client = GateClient(REPO, TOKEN, _recording_opener(jobs_answer([]), requests))
+    client = GateClient(
+        REPO, TOKEN, _recording_opener(json.dumps({"total_count": 0, "jobs": []}).encode("utf-8"), requests)
+    )
     assert run_jobs(client, RUN_ID) == []
     (request,) = requests
     assert request.full_url == f"{API_ROOT}/repos/{REPO}/actions/runs/{RUN_ID}/jobs?per_page=100"
@@ -193,7 +191,7 @@ def test_main_reads_the_event_file_and_prints_the_decision(
     monkeypatch.setenv("GITHUB_EVENT_PATH", str(event_file))
     monkeypatch.setenv("GITHUB_TOKEN", TOKEN)
     monkeypatch.setenv("GITHUB_REPOSITORY", REPO)
-    answer = jobs_answer([_capacity_cancel()])
+    answer = json.dumps({"total_count": 1, "jobs": [_capacity_cancel()]}).encode("utf-8")
     monkeypatch.setattr(capacity_rerun, "default_opener", _recording_opener(answer, requests))
     assert main() == 0
     printed = capsys.readouterr().out
@@ -202,45 +200,38 @@ def test_main_reads_the_event_file_and_prints_the_decision(
     assert [request.get_method() for request in requests] == ["GET", "POST"]
 
 
-def _rerun_workflow_text() -> str:
-    return RERUN_WORKFLOW.read_text(encoding="utf-8")
-
-
 def test_rerun_workflow_is_triggered_by_the_two_main_push_workflows() -> None:
-    text = _rerun_workflow_text()
-    assert "name: Main Capacity Rerun" in text
-    assert "workflow_run:" in text
-    assert 'workflows: ["Run Make", "Test - Unit"]' in text
-    assert "types: [completed]" in text
-    assert "branches: [main]" in text
+    assert "name: Main Capacity Rerun" in RERUN_WORKFLOW_TEXT
+    assert "workflow_run:" in RERUN_WORKFLOW_TEXT
+    assert 'workflows: ["Run Make", "Test - Unit"]' in RERUN_WORKFLOW_TEXT
+    assert "types: [completed]" in RERUN_WORKFLOW_TEXT
+    assert "branches: [main]" in RERUN_WORKFLOW_TEXT
 
 
 def test_rerun_workflow_condition_covers_a_first_attempt_push_that_is_not_green() -> None:
-    assert CONDITION in _rerun_workflow_text()
+    assert CONDITION in RERUN_WORKFLOW_TEXT
 
 
 def test_rerun_workflow_permissions_are_exactly_actions_write_and_contents_read() -> None:
-    assert "permissions:\n  actions: write\n  contents: read\n" in _rerun_workflow_text()
+    assert "permissions:\n  actions: write\n  contents: read\n" in RERUN_WORKFLOW_TEXT
 
 
 def test_rerun_workflow_job_runs_on_ubuntu_with_a_five_minute_timeout() -> None:
-    text = _rerun_workflow_text()
-    assert "runs-on: ubuntu-latest" in text
-    assert "timeout-minutes: 5" in text
+    assert "runs-on: ubuntu-latest" in RERUN_WORKFLOW_TEXT
+    assert "timeout-minutes: 5" in RERUN_WORKFLOW_TEXT
 
 
 def test_rerun_workflow_checks_out_at_the_verified_pin() -> None:
-    assert CHECKOUT_LINE in _rerun_workflow_text()
+    assert CHECKOUT_LINE in RERUN_WORKFLOW_TEXT
 
 
 def test_rerun_workflow_runs_the_rerun_module_with_the_secrets_token() -> None:
-    text = _rerun_workflow_text()
-    assert "GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}" in text
-    assert "run: python3 -m scripts.ci_capacity_rerun" in text
+    assert "GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}" in RERUN_WORKFLOW_TEXT
+    assert "run: python3 -m scripts.ci_capacity_rerun" in RERUN_WORKFLOW_TEXT
 
 
 def test_rerun_workflow_never_writes_the_word_macos() -> None:
-    assert "macos" not in _rerun_workflow_text().lower()
+    assert "macos" not in RERUN_WORKFLOW_TEXT.lower()
 
 
 @pytest.mark.parametrize(("workflow", "name"), [("make.yml", "Run Make"), ("test-unit.yml", "Test - Unit")])

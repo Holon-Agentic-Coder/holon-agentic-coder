@@ -7,6 +7,7 @@ import os
 import subprocess
 import sys
 import time
+from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
@@ -62,35 +63,13 @@ class _FakeRunner:
         return ["agy", prompt]
 
 
+@dataclass
 class _ScratchHarness:
-    def __init__(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-        self.monkeypatch = monkeypatch
-        self.root = str(tmp_path)
-        self.bare = os.path.join(self.root, "origin.git")
-        self.seed = os.path.join(self.root, "seed")
-        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", self.bare], check=True)
-        subprocess.run(["git", "init", "-q", "-b", "main", self.seed], check=True)
-        for key, val in (("user.email", "t@holon.com"), ("user.name", "T"), ("commit.gpgsign", "false")):
-            checked_git(self.seed, "config", key, val)
-        files = {
-            "src/codebase.py": "def app(): pass\n",
-            "holon-knowledge/ledger/plans.jsonl": json.dumps(
-                {"plan_id": "P-123", "intent_branch": "I-456/_", "entropy": 2.0, "entropy_budget": 5.0}
-            )
-            + "\n",
-            "holon-knowledge/ledger/intents.jsonl": json.dumps({"branch": "I-456/_", "slug": "intent-456"}) + "\n",
-        }
-        for rel, content in files.items():
-            full = os.path.join(self.seed, rel)
-            os.makedirs(os.path.dirname(full), exist_ok=True)
-            with open(full, "w", encoding="utf-8") as f:
-                f.write(content)
-        checked_git(self.seed, "add", "-A")
-        checked_git(self.seed, "commit", "-q", "-m", "plan")
-        checked_git(self.seed, "push", "-q", self.bare, f"HEAD:refs/heads/{PLAN_BRANCH}")
-        self.plan_tip = checked_git(self.seed, "rev-parse", "HEAD")
-        self.runs = 0
-        self.workspace = ""
+    monkeypatch: pytest.MonkeyPatch
+    root: str
+    bare: str
+    runs: int = 0
+    workspace: str = ""
 
     def run_executor(self, first_turn, *, breach=None, returncode: int = 0) -> tuple[int, str, str]:
         self.runs += 1
@@ -130,7 +109,30 @@ class _ScratchHarness:
 
 @pytest.fixture
 def scratch_harness(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _ScratchHarness:
-    return _ScratchHarness(tmp_path, monkeypatch)
+    root = str(tmp_path)
+    bare = os.path.join(root, "origin.git")
+    seed = os.path.join(root, "seed")
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", bare], check=True)
+    subprocess.run(["git", "init", "-q", "-b", "main", seed], check=True)
+    for key, val in (("user.email", "t@holon.com"), ("user.name", "T"), ("commit.gpgsign", "false")):
+        checked_git(seed, "config", key, val)
+    files = {
+        "src/codebase.py": "def app(): pass\n",
+        "holon-knowledge/ledger/plans.jsonl": json.dumps(
+            {"plan_id": "P-123", "intent_branch": "I-456/_", "entropy": 2.0, "entropy_budget": 5.0}
+        )
+        + "\n",
+        "holon-knowledge/ledger/intents.jsonl": json.dumps({"branch": "I-456/_", "slug": "intent-456"}) + "\n",
+    }
+    for rel, content in files.items():
+        full = os.path.join(seed, rel)
+        os.makedirs(os.path.dirname(full), exist_ok=True)
+        with open(full, "w", encoding="utf-8") as f:
+            f.write(content)
+    checked_git(seed, "add", "-A")
+    checked_git(seed, "commit", "-q", "-m", "plan")
+    checked_git(seed, "push", "-q", bare, f"HEAD:refs/heads/{PLAN_BRANCH}")
+    return _ScratchHarness(monkeypatch, root, bare)
 
 
 def test_completion_commit_excludes_untracked_sidecar_scratch_and_logs_skipped_paths(

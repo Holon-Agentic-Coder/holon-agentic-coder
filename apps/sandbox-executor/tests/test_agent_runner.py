@@ -384,10 +384,8 @@ def test_get_version_fallback(monkeypatch: pytest.MonkeyPatch):
 def test_get_version_nonzero_returncode(monkeypatch: pytest.MonkeyPatch):
     runner = get_runner("pi")
 
-    def fake_run(cmd, **_kwargs):
-        return subprocess.CompletedProcess(args=cmd, returncode=1, stdout="pi 0.84.3", stderr="Error: execution failed")
-
-    monkeypatch.setattr(subprocess, "run", fake_run)
+    failed = subprocess.CompletedProcess(["pi"], returncode=1, stdout="pi 0.84.3", stderr="Error: execution failed")
+    monkeypatch.setattr(subprocess, "run", lambda *_args, **_kwargs: failed)
     try:
         runner._resolved_version = None
         assert runner.get_version() == "unknown"

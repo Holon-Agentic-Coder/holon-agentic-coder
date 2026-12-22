@@ -41,14 +41,6 @@ def newest_first(model_ids: tuple[str, ...]) -> list[tuple[object, str, str | No
     return [(model_id, f"2026-{12 - index:02d}-01T00:00:00Z", None) for index, model_id in enumerate(model_ids)]
 
 
-class FakeResponse(io.BytesIO):
-    def __enter__(self) -> FakeResponse:
-        return self
-
-    def __exit__(self, *exc_info: object) -> None:
-        self.close()
-
-
 class FakeModelsEndpoint:
     def __init__(self) -> None:
         self.body: bytes = json.dumps({"data": []}).encode()
@@ -58,11 +50,11 @@ class FakeModelsEndpoint:
     def serve(self, payload: object) -> None:
         self.body = json.dumps(payload).encode()
 
-    def urlopen(self, request: urllib.request.Request, timeout: float | None = None) -> FakeResponse:
+    def urlopen(self, request: urllib.request.Request, timeout: float | None = None) -> io.BytesIO:
         self.requests.append((request, timeout))
         if self.failure is not None:
             raise self.failure
-        return FakeResponse(self.body)
+        return io.BytesIO(self.body)
 
 
 @pytest.fixture

@@ -7,11 +7,10 @@ import zipfile
 from functools import partial
 from pathlib import Path
 
-import pytest
-
 from scripts.ci_timing_record import TimingRecord
 
 START = 1_000_000.0
+GITHUB_RUN_VARIABLES = ("GITHUB_STEP_SUMMARY", "GITHUB_SHA", "GITHUB_RUN_ID", "GITHUB_TOKEN")
 
 unit_timing_record = partial(TimingRecord, job="unit", os="ubuntu-latest", workflow="test-unit")
 
@@ -50,11 +49,6 @@ def gate_args(mode: str, *extra: str) -> list[str]:
         "owner/repo",
         *extra,
     ]
-
-
-def clear_github_environment(monkeypatch: pytest.MonkeyPatch) -> None:
-    for name in ("GITHUB_STEP_SUMMARY", "GITHUB_SHA", "GITHUB_RUN_ID", "GITHUB_TOKEN"):
-        monkeypatch.delenv(name, raising=False)
 
 
 def write_junit(path: Path, cases: dict[str, float], suite_time: float | None = None) -> None:

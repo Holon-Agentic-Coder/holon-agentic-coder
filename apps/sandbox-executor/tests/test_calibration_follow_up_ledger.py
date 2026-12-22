@@ -54,10 +54,6 @@ def commit_files(repo: Path, files: dict[str, bytes], message: str) -> str:
     return checked_git(repo, "rev-parse", "HEAD")
 
 
-def lines(*rows: str) -> bytes:
-    return "".join(f"{row}\n" for row in rows).encode()
-
-
 def make_origin_and_clone(tmp_path: Path) -> Path:
     origin = tmp_path / "origin.git"
     checked_git(tmp_path, "init", "-q", "--bare", str(origin))
@@ -68,21 +64,27 @@ def make_origin_and_clone(tmp_path: Path) -> Path:
 
 def build_calibrated_topology(tmp_path: Path) -> Path:
     repo = make_origin_and_clone(tmp_path)
-    commit_files(repo, {"README.md": b"base\n", CANONICAL: lines(ROW_A, ROW_B), PENDING: lines(ROW_PENDING)}, "base")
+    commit_files(
+        repo,
+        {"README.md": b"base\n", CANONICAL: f"{ROW_A}\n{ROW_B}\n".encode(), PENDING: f"{ROW_PENDING}\n".encode()},
+        "base",
+    )
     checked_git(repo, "push", "-q", "origin", "main")
     checked_git(repo, "checkout", "-q", "-b", EXECUTION_BRANCH)
     commit_files(repo, {"src/feature.py": b"VALUE = 1\n"}, "feature")
     checked_git(repo, "checkout", "-q", "-b", CALIBRATED_BRANCH)
     calibrated = {
         REPORT_PATH: b"# Calibration\n",
-        CANONICAL: lines(ROW_A, ROW_B, ROW_C),
-        PENDING: lines(ROW_PENDING, ROW_PROMOTED, ROW_PENDING_NEW),
-        PENDING_PLANS: lines(ROW_PLAN),
+        CANONICAL: f"{ROW_A}\n{ROW_B}\n{ROW_C}\n".encode(),
+        PENDING: f"{ROW_PENDING}\n{ROW_PROMOTED}\n{ROW_PENDING_NEW}\n".encode(),
+        PENDING_PLANS: f"{ROW_PLAN}\n".encode(),
     }
     commit_files(repo, calibrated, "calibration")
     checked_git(repo, "checkout", "-q", "main")
     commit_files(repo, {"src/feature.py": b"VALUE = 1\n"}, "squash merge of the execution")
-    commit_files(repo, {CANONICAL: lines(ROW_A, ROW_B, ROW_PROMOTED), "NEWS.md": b"later\n"}, "promote and move on")
+    commit_files(
+        repo, {CANONICAL: f"{ROW_A}\n{ROW_B}\n{ROW_PROMOTED}\n".encode(), "NEWS.md": b"later\n"}, "promote and move on"
+    )
     checked_git(repo, "push", "-q", "origin", "main", EXECUTION_BRANCH)
     checked_git(repo, "fetch", "-q", "origin")
     return repo
@@ -106,12 +108,12 @@ def test_appended_content_adds_a_newline_before_rows_when_the_base_lacks_one() -
 
     content = appended_content(parent, [ROW_B])
 
-    assert content == lines(ROW_A, ROW_B)
+    assert content == f"{ROW_A}\n{ROW_B}\n".encode()
     assert content.startswith(parent)
 
 
 def test_appended_content_of_an_empty_file_is_the_rows() -> None:
-    assert appended_content(b"", [ROW_A, ROW_B]) == lines(ROW_A, ROW_B)
+    assert appended_content(b"", [ROW_A, ROW_B]) == f"{ROW_A}\n{ROW_B}\n".encode()
 
 
 @pytest.mark.parametrize(
@@ -138,9 +140,9 @@ def test_carry_over_appends_only_rows_missing_from_the_ledger_family_on_the_base
     carry_over = plan_carry_over(repo_git, "refs/remotes/origin/main", f"refs/heads/{CALIBRATED_BRANCH}", REPORT_PATH)
 
     assert carry_over.rows_appended == {CANONICAL: 1, PENDING: 1, PENDING_PLANS: 1}
-    assert carry_over.ledger_contents[CANONICAL] == lines(ROW_A, ROW_B, ROW_PROMOTED, ROW_C)
-    assert carry_over.ledger_contents[PENDING] == lines(ROW_PENDING, ROW_PENDING_NEW)
-    assert carry_over.ledger_contents[PENDING_PLANS] == lines(ROW_PLAN)
+    assert carry_over.ledger_contents[CANONICAL] == f"{ROW_A}\n{ROW_B}\n{ROW_PROMOTED}\n{ROW_C}\n".encode()
+    assert carry_over.ledger_contents[PENDING] == f"{ROW_PENDING}\n{ROW_PENDING_NEW}\n".encode()
+    assert carry_over.ledger_contents[PENDING_PLANS] == f"{ROW_PLAN}\n".encode()
     assert carry_over.report_missing
     assert not carry_over.is_empty
 

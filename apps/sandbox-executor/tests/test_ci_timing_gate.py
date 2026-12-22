@@ -28,8 +28,8 @@ from scripts.ci_timing_gate import (
 )
 from scripts.ci_timing_record import Thresholds, TimingRecord
 from tests.ci_timing_fixtures import (
+    GITHUB_RUN_VARIABLES,
     artefact,
-    clear_github_environment,
     failing_fetcher,
     fake_fetcher,
     fixed_clock,
@@ -44,8 +44,9 @@ ADVISORY = Thresholds(ceiling=900.0, advisory_ceiling=True)
 
 
 @pytest.fixture(autouse=True)
-def no_step_summary(monkeypatch: pytest.MonkeyPatch) -> None:
-    clear_github_environment(monkeypatch)
+def without_github_run_variables(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in GITHUB_RUN_VARIABLES:
+        monkeypatch.delenv(name, raising=False)
 
 
 def test_rolling_median_odd_even_and_empty() -> None:
@@ -329,10 +330,7 @@ def test_bad_archive_degrades_to_cold_start() -> None:
 
 
 def test_non_object_listing_degrades_to_cold_start() -> None:
-    def opener(request: urllib.request.Request) -> bytes:
-        return json.dumps([]).encode()
-
-    records, warnings = safe_fetch(lambda: fetch_baseline("o/r", "n", 5, "", opener))
+    records, warnings = safe_fetch(lambda: fetch_baseline("o/r", "n", 5, "", lambda request: b"[]"))
     assert records == []
     assert "AttributeError" in warnings[0]
 
@@ -463,15 +461,11 @@ MAIN_DURATIONS: dict[str, tuple[float, ...]] = {
 }
 
 
-def previous_runs(series: tuple[float, ...], index: int) -> list[float]:
-    return list(reversed(series[max(0, index - DEFAULTS.runs) : index]))
-
-
 def replay_relative_failures() -> dict[tuple[str, str], float]:
     flagged: dict[tuple[str, str], float] = {}
     for label, series in MAIN_DURATIONS.items():
         for index in range(DEFAULTS.runs, len(series)):
-            median = rolling_median(previous_runs(series, index))
+            median = rolling_median(list(reversed(series[max(0, index - DEFAULTS.runs) : index])))
             assert median is not None
             if exceeds_relative(series[index], median, DEFAULTS):
                 flagged[(label, MAIN_COMMITS[index])] = median
@@ -501,7 +495,9 @@ def test_replay_ceiling_fails_only_the_slow_macos_unit_runs() -> None:
 def test_replay_four_most_recent_main_runs_pass(label: str) -> None:
     series = MAIN_DURATIONS[label]
     for index in range(len(series) - 4, len(series)):
-        verdict = evaluate(series[index], previous_runs(series, index), DEFAULTS, override=False)
+        verdict = evaluate(
+            series[index], list(reversed(series[max(0, index - DEFAULTS.runs) : index])), DEFAULTS, override=False
+        )
         assert verdict.passed, (label, MAIN_COMMITS[index], verdict.lines)
         assert verdict.lines[0].startswith("Timing gate passed"), (label, MAIN_COMMITS[index])
 

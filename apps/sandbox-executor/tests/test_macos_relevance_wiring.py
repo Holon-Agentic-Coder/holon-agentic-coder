@@ -20,7 +20,6 @@ from tests.test_ci_bookkeeping_wiring import (
     REPO_ROOT,
     job_lines,
     steps_of,
-    workflow_text,
 )
 from tests.test_workflow_triggers import parse_triggers
 
@@ -43,7 +42,9 @@ EXPENSIVE_STEPS = ("Install uv", "Run unit tests", "CI Timing Gate (compare with
 
 
 def test_unit_job_keeps_both_runners_and_runs_unless_cancelled() -> None:
-    job = workflow_text(WORKFLOW).partition("\njobs:\n")[2].partition("\n    steps:\n")[0]
+    job = (
+        (WORKFLOWS_DIR / WORKFLOW).read_text(encoding="utf-8").partition("\njobs:\n")[2].partition("\n    steps:\n")[0]
+    )
 
     assert re.findall(r"^    if: .+$", job, flags=re.MULTILINE) == [NOT_CANCELLED]
     assert "        os: [ubuntu-latest, macos-latest]\n" in job
@@ -56,14 +57,16 @@ def test_relevance_gate_runs_once_on_ubuntu_in_the_gate_job_after_both_bookkeepi
     names = [step.name for step in steps]
     gate = steps[names.index(RELEVANCE_GATE_STEP)]
 
-    assert "    runs-on: ubuntu-latest" in job_lines(workflow_text(WORKFLOW), GATE_JOB_KEY)
+    assert "    runs-on: ubuntu-latest" in job_lines(
+        (WORKFLOWS_DIR / WORKFLOW).read_text(encoding="utf-8"), GATE_JOB_KEY
+    )
     assert names.index(RELEVANCE_GATE_STEP) == names.index(f"{GATE_STEP} (shard 2 of 2)") + 1
     assert names.index(RELEVANCE_GATE_STEP) == names.index(f"{GATE_STEP} (shard 1 of 2)") + 2
     assert gate.condition == GATE_CONDITION
     assert "matrix." not in gate.text
     assert "        id: macos_relevance\n" in gate.text
     assert f"        uses: {ACTION_PATH}\n" in gate.text
-    assert workflow_text(WORKFLOW).count(ACTION_PATH) == 1
+    assert (WORKFLOWS_DIR / WORKFLOW).read_text(encoding="utf-8").count(ACTION_PATH) == 1
     assert [step.name for step in steps_of(WORKFLOW) if ACTION_PATH in step.text] == []
 
 
@@ -84,7 +87,9 @@ def test_make_relevance_gate_runs_once_on_ubuntu_between_bookkeeping_and_marker(
     names = [step.name for step in steps]
     gate = steps[names.index(RELEVANCE_GATE_STEP)]
 
-    assert "    runs-on: ubuntu-latest" in job_lines(workflow_text(MAKE_WORKFLOW), GATE_JOB_KEY)
+    assert "    runs-on: ubuntu-latest" in job_lines(
+        (WORKFLOWS_DIR / MAKE_WORKFLOW).read_text(encoding="utf-8"), GATE_JOB_KEY
+    )
     assert names.index(RELEVANCE_GATE_STEP) == names.index(f"{GATE_STEP} (macos-latest)") + 1
     assert names.index(RELEVANCE_GATE_STEP) == names.index(GATE_SKIP_STEP) - 1
     assert names[-1] == GATE_SKIP_STEP
@@ -92,12 +97,12 @@ def test_make_relevance_gate_runs_once_on_ubuntu_between_bookkeeping_and_marker(
     assert "matrix." not in gate.text
     assert "        id: macos_relevance\n" in gate.text
     assert f"        uses: {ACTION_PATH}\n" in gate.text
-    assert workflow_text(MAKE_WORKFLOW).count(ACTION_PATH) == 1
+    assert (WORKFLOWS_DIR / MAKE_WORKFLOW).read_text(encoding="utf-8").count(ACTION_PATH) == 1
     assert [step.name for step in steps_of(MAKE_WORKFLOW) if ACTION_PATH in step.text] == []
 
 
 def test_make_relevance_skip_feeds_gate_output_with_read_permissions() -> None:
-    text = workflow_text(MAKE_WORKFLOW)
+    text = (WORKFLOWS_DIR / MAKE_WORKFLOW).read_text(encoding="utf-8")
     lines = job_lines(text, GATE_JOB_KEY)
     marker = steps_of(MAKE_WORKFLOW, GATE_JOB_KEY)[-1]
 
@@ -119,8 +124,8 @@ def test_make_relevance_skip_feeds_gate_output_with_read_permissions() -> None:
 
 def test_no_guard_compares_with_false() -> None:
     # why: an output is empty when its step did not run, so only "!= 'true'" lets a missing decision run the step.
-    assert "== 'false'" not in workflow_text(WORKFLOW)
-    assert "== 'false'" not in workflow_text(MAKE_WORKFLOW)
+    assert "== 'false'" not in (WORKFLOWS_DIR / WORKFLOW).read_text(encoding="utf-8")
+    assert "== 'false'" not in (WORKFLOWS_DIR / MAKE_WORKFLOW).read_text(encoding="utf-8")
 
 
 def test_timing_record_is_uploaded_on_full_main_pushes_and_the_daily_run() -> None:
@@ -136,7 +141,7 @@ def test_timing_record_is_uploaded_on_full_main_pushes_and_the_daily_run() -> No
 
 @RELEVANCE_GATED
 def test_the_macos_legs_run_in_the_merge_queue_on_a_manual_run_and_once_a_day(workflow: str) -> None:
-    text = workflow_text(workflow)
+    text = (WORKFLOWS_DIR / workflow).read_text(encoding="utf-8")
     on_block = text.partition("\non:\n")[2].partition("\n\n")[0]
 
     assert {"merge_group", "workflow_dispatch", "schedule"} <= set(parse_triggers(text))
@@ -147,7 +152,7 @@ def test_the_macos_legs_run_in_the_merge_queue_on_a_manual_run_and_once_a_day(wo
 
 @RELEVANCE_GATED
 def test_the_macos_check_names_and_the_redirect_are_unchanged(workflow: str) -> None:
-    text = workflow_text(workflow)
+    text = (WORKFLOWS_DIR / workflow).read_text(encoding="utf-8")
     matrix_job = job_lines(text, MATRIX_JOBS[workflow])
 
     assert job_lines(text, GATE_JOB_KEY)[1] == f"    name: {GATE_JOB_NAME}"
@@ -156,7 +161,7 @@ def test_the_macos_check_names_and_the_redirect_are_unchanged(workflow: str) -> 
 
 
 def test_the_unit_check_names_carry_the_shard_of_each_macos_leg() -> None:
-    unit = job_lines(workflow_text(WORKFLOW), "unit")
+    unit = job_lines((WORKFLOWS_DIR / WORKFLOW).read_text(encoding="utf-8"), "unit")
 
     assert [line for line in unit if line.startswith("    name:")] == [UNIT_NAME_TEMPLATE]
     assert re.findall(r"^\s+gate-leg: (.+)$", "\n".join(unit), flags=re.MULTILINE) == [
@@ -167,7 +172,7 @@ def test_the_unit_check_names_carry_the_shard_of_each_macos_leg() -> None:
 
 
 def test_the_build_check_names_are_the_default_matrix_names() -> None:
-    build = job_lines(workflow_text(MAKE_WORKFLOW), "build")
+    build = job_lines((WORKFLOWS_DIR / MAKE_WORKFLOW).read_text(encoding="utf-8"), "build")
 
     assert [line for line in build if line.startswith("    name:")] == []
     assert "        os: [ubuntu-latest, macos-latest]" in build
@@ -210,8 +215,10 @@ def test_other_workflows_do_not_use_the_relevance_gate() -> None:
     others = [path.name for path in WORKFLOWS_DIR.glob("*.yml") if path.name not in RELEVANCE_GATED_WORKFLOWS]
 
     assert "test-stress.yml" in others
-    assert [name for name in others if "macos_relevance" in workflow_text(name)] == []
-    assert [name for name in others if "macos-relevance-gate" in workflow_text(name)] == []
+    assert [name for name in others if "macos_relevance" in (WORKFLOWS_DIR / name).read_text(encoding="utf-8")] == []
+    assert [
+        name for name in others if "macos-relevance-gate" in (WORKFLOWS_DIR / name).read_text(encoding="utf-8")
+    ] == []
 
 
 def test_readme_documents_the_gate_and_every_rule_it_prints() -> None:

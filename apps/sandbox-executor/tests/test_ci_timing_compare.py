@@ -10,7 +10,7 @@ from scripts.ci_timing_gate import evaluate, main
 from scripts.ci_timing_noise import Breach
 from scripts.ci_timing_record import Thresholds, TimingRecord
 from tests.ci_timing_fixtures import (
-    clear_github_environment,
+    GITHUB_RUN_VARIABLES,
     fake_fetcher,
     fixed_clock,
     gate_args,
@@ -22,14 +22,16 @@ DEFAULTS = Thresholds()
 
 
 @pytest.fixture(autouse=True)
-def no_step_summary(monkeypatch: pytest.MonkeyPatch) -> None:
-    clear_github_environment(monkeypatch)
+def without_github_run_variables(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in GITHUB_RUN_VARIABLES:
+        monkeypatch.delenv(name, raising=False)
 
 
 LABEL_SENTENCE = (
     "The ceiling cannot be overridden by the 'timing-regression-accepted' label; it changes only through a committed "
     "edit to the --ceiling flag in the workflow file."
 )
+NAMED_TESTS = re.compile(r"`([^`]+)`")
 OVERRIDE = "timing-regression-accepted"
 ADVICE = f"Speed the job up, or add the '{OVERRIDE}' label to accept a deliberate slow-down."
 THRESHOLDS = "(tolerance 50%, minimum delta 120 s)"
@@ -77,10 +79,6 @@ def spread(judged: float, factor: float, limit: float) -> str:
         f"concentrated in specific tests: divided by the suite-wide scale of {factor:.2f} the judged value is "
         f"{judged / factor:.1f} s, inside its limit of {limit:.1f} s."
     )
-
-
-def named_tests(line: str) -> list[str]:
-    return re.findall(r"`([^`]+)`", line)
 
 
 class NoisyRun(NamedTuple):
@@ -202,7 +200,7 @@ def test_concentrated_slowdown_fails_and_names_exactly_the_slowed_tests(
     assert code == 1
     limits, reason = CONCENTRATED
     assert line == f"::error::Timing regression: {limits}. {ADVICE} {reason}"
-    assert named_tests(line) == list(SLOWED_FOUR)
+    assert NAMED_TESTS.findall(line) == list(SLOWED_FOUR)
     assert f"\n\nTiming regression: {limits}. {ADVICE} {reason}\n\nPer-test report:" in summary.read_text()
 
 
@@ -218,7 +216,7 @@ def test_label_accepts_a_concentrated_relative_slowdown_and_still_names_the_test
     assert (
         line == f"::warning::Timing regression accepted by the 'timing-regression-accepted' label: {limits}. {reason}"
     )
-    assert named_tests(line) == list(SLOWED_FOUR)
+    assert NAMED_TESTS.findall(line) == list(SLOWED_FOUR)
 
 
 @pytest.mark.parametrize("label", ["false", "true"])
@@ -238,7 +236,7 @@ def test_summed_test_time_above_the_ceiling_fails_a_concentrated_slowdown_whatev
         "`tests.even.test_mod_00::test_case` 10.0 s -> 90.0 s, `tests.even.test_mod_01::test_case` 10.0 s -> 90.0 s, "
         "`tests.even.test_mod_02::test_case` 10.0 s -> 90.0 s."
     )
-    assert named_tests(line) == list(grown)
+    assert NAMED_TESTS.findall(line) == list(grown)
 
 
 BIG_SUITE = {f"tests.big.test_mod_{i:03d}::test_case": 1.0 for i in range(300)}
@@ -259,7 +257,7 @@ def test_slowdown_of_thirty_tests_at_an_unchanged_median_fails_and_names_the_ten
         "30 offenders, offender share 100.0% of the 184.3 s per-test excess (concentrated from 50%). Offenders (top 10 "
         "of 30): `tests.big.test_mod_029::test_case` 1.0 s -> 7.3 s, "
     )
-    assert named_tests(line) == list(grown)[:19:-1]
+    assert NAMED_TESTS.findall(line) == list(grown)[:19:-1]
 
 
 @pytest.mark.parametrize(("count", "seconds", "named"), [(60, 4.0, 0), (12, 20.0, 10)])
@@ -278,7 +276,7 @@ def test_new_tests_that_lift_the_test_time_above_the_ceiling_fail_whatever_their
         f"median per-test ratio 1.00 over 40 comparable tests, {offenders} offenders, 240.0 s of new test time net of "
         "removed tests, offender and new-test share 100.0% of the 240.0 s per-test excess (concentrated from 50%)."
     )
-    assert named_tests(line) == list(added)[:named]
+    assert NAMED_TESTS.findall(line) == list(added)[:named]
     assert ("Offenders (top 10 of 12): " in line) is bool(named)
 
 

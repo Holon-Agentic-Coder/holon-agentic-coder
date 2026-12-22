@@ -28,7 +28,6 @@ SLICE_BY_PACKAGE_PREFIX = {
 
 PENDING_SLICES = frozenset(
     {
-        ROOT_A_TO_E,
         ROOT_F_TO_PL,
         ROOT_PR_TO_Z,
     }
@@ -73,6 +72,9 @@ JUSTIFIED_SEAMS_BY_MODULE: dict[str, dict[str, str]] = {
     },
     "flow/test_review_pre_existing_gate.py": {
         "real_review_workspace_head": "autouse fixture that restores the function after the root conftest stubs it",
+    },
+    "test_ci_merge_push_gate.py": {
+        "_empty_checkout": "autouse fixture that runs each test in an empty directory",
     },
 }
 
@@ -387,30 +389,149 @@ REMOVED_WRAPPERS_BY_MODULE: dict[str, frozenset[str]] = {
     "sidecar_fixtures.py": frozenset({"_completed", "_digit_head", "joined"}),
     "stress_selection.py": frozenset({"has_hazard_token"}),
     "stress_support.py": frozenset({"git_head"}),
-    "test_calibrate_final_head_ci.py": frozenset({"_rev_parse"}),
-    "test_calibrate_full_stage5.py": frozenset({"git"}),
-    "test_calibrate_no_fallback.py": frozenset({"_git"}),
+    "test_agy_stream_output.py": frozenset({"_ndjson"}),
+    "test_approval_fingerprint.py": frozenset({"_fingerprint", "_init_bare"}),
+    "test_approval_invalidation.py": frozenset({"_verdict"}),
+    "test_base_ci_capacity.py": frozenset(
+        {
+            "_cancelled",
+            "_clear_pending_budget_env",
+            "_context",
+            "_queued",
+            "_running",
+            "_sibling_done",
+            "_wrapped",
+            "as_capacity_rerun",
+        }
+    ),
+    "test_base_ci_gate.py": frozenset({"_clear_pending_budget_env", "_context", "_gh_jsonl", "guarded"}),
+    "test_base_ci_settle.py": frozenset(
+        {"_clear_pending_budget_env", "_context", "_push_running", "_queue_green", "_queued"}
+    ),
+    "test_broad_except_cause_logged.py": frozenset({"_flow_context", "_raising_review_post_call"}),
+    "test_broad_except_cause_logged_b3.py": frozenset(
+        {
+            "_capture_helper_warnings",
+            "_first_statement_after_imports",
+            "_module_tree",
+            "_reconcile",
+            "_still_failing_rerun",
+            "diff",
+        }
+    ),
+    "test_broad_except_cause_logged_b4.py": frozenset(
+        {"_capture_warnings", "_class_only_warning_count", "_first_statement", "_module_source", "_module_tree"}
+    ),
+    "test_broad_except_cause_logged_b5.py": frozenset(
+        {"_capture_helper_warnings", "_first_statement", "_module_source", "_module_tree", "_resolver_input", "_target"}
+    ),
+    "test_calibrate_fetch_retry.py": frozenset({"make_context", "transient_error"}),
+    "test_calibrate_final_head_ci.py": frozenset({"_ctx", "_rev_parse"}),
+    "test_calibrate_full_stage5.py": frozenset({"git", "ledger_rows", "no_prettier"}),
+    "test_calibrate_no_fallback.py": frozenset({"__getattr__", "_git"}),
     "test_calibrate_promotion_no_failure_modes.py": frozenset({"_git"}),
-    "test_calibration_commit.py": frozenset({"git"}),
+    "test_calibrate_rebuild.py": frozenset({"origin_sha"}),
+    "test_calibrate_rerun.py": frozenset({"exec_ledger", "pr_context", "repos", "rerun", "stale_check"}),
+    "test_calibrate_stale_warning.py": frozenset({"ctx"}),
+    "test_calibration.py": frozenset({"_completed_process"}),
+    "test_calibration_admission_canonical_pending_parity.py": frozenset({"ledgers"}),
+    "test_calibration_commit.py": frozenset(
+        {"_fence_format_without_a_process", "_merged_ledger_text", "_noop_report_format", "_ref_ledger_text", "git"}
+    ),
+    "test_calibration_decomposed_exit_code.py": frozenset({"_completed_process"}),
     "test_calibration_diff_property.py": frozenset({"_run_fast_import", "git"}),
+    "test_calibration_dual_ev.py": frozenset({"_completed_process", "_matrix_drag"}),
+    "test_calibration_ev.py": frozenset(
+        {
+            "_evaluate",
+            "test_final_conflict_with_copied_zero_exit_scores_failed",
+            "test_final_conflict_with_nonzero_exit_scores_failed",
+        }
+    ),
+    "test_calibration_ev_fail_closed.py": frozenset({"mismatched_repo"}),
     "test_calibration_evaluated_sha.py": frozenset({"git"}),
-    "test_calibration_follow_up_ledger.py": frozenset({"blob", "git"}),
-    "test_calibration_report_self_explaining_counts.py": frozenset({"git"}),
+    "test_calibration_evaluating_agent.py": frozenset({"planned_repo"}),
+    "test_calibration_follow_up_ledger.py": frozenset({"blob", "git", "lines"}),
+    "test_calibration_format.py": frozenset({"_stub_which"}),
+    "test_calibration_metrics.py": frozenset({"_completed"}),
+    "test_calibration_regression_merge_main.py": frozenset({"_jsonl"}),
+    "test_calibration_report_self_explaining_counts.py": frozenset({"git", "report_with_counts"}),
     "test_calibration_self_check.py": frozenset({"git"}),
     "test_calibration_touch_set.py": frozenset({"git"}),
+    "test_carried_ci_flake_replay.py": frozenset({"_no_diff_resolver"}),
+    "test_carried_report_head_matches_branch.py": frozenset({"branch_head", "gate_with_production_seams"}),
+    "test_check_commit_trailers.py": frozenset({"run_script"}),
+    "test_check_module_budget_label_actor.py": frozenset(
+        {"admin_labelled_github", "labeled", "run_check", "unlabeled"}
+    ),
     "test_check_no_harness_references.py": frozenset({"_git"}),
-    "test_check_self_explaining.py": frozenset({"git", "git_stdout"}),
-    "test_config_env.py": frozenset({"_git"}),
-    "test_conflict_resolver_entrypoint.py": frozenset({"_git"}),
-    "test_conflict_resolver_mechanical.py": frozenset({"_git"}),
+    "test_check_self_explaining.py": frozenset(
+        {"committed_files", "git", "git_stdout", "without_inherited_step_summary"}
+    ),
+    "test_ci_bookkeeping_chain.py": frozenset({"client_for", "macos_query"}),
+    "test_ci_bookkeeping_gate.py": frozenset({"forbidden", "gate", "label_context", "pushed"}),
+    "test_ci_bookkeeping_gate_macos.py": frozenset({"_no_step_summary", "step_output"}),
+    "test_ci_bookkeeping_missing_run.py": frozenset({"bad_gateway", "missing"}),
+    "test_ci_bookkeeping_wiring.py": frozenset({"gate_job_lines", "workflow_text"}),
+    "test_ci_capacity_rerun.py": frozenset({"_rerun_workflow_text", "jobs_answer"}),
+    "test_ci_durations.py": frozenset({"client", "started"}),
+    "test_ci_main_push_gate.py": frozenset({"_forbidden", "_no_step_summary", "client", "judge"}),
+    "test_ci_main_push_superseded.py": frozenset({"judge"}),
+    "test_ci_merge_push_gate.py": frozenset({"gate", "http_error"}),
+    "test_ci_timing_compare.py": frozenset({"named_tests", "no_step_summary"}),
+    "test_ci_timing_gate.py": frozenset({"no_step_summary", "previous_runs"}),
+    "test_ci_timing_record.py": frozenset({"no_step_summary"}),
+    "test_claude_model_discovery.py": frozenset({"__exit__"}),
+    "test_combined_base.py": frozenset({"_merge_base", "build_template", "unmounted"}),
+    "test_complexity_gate.py": frozenset(
+        {
+            "function_nesting_depth",
+            "scan_complexity_noqa",
+            "test_complexity_identity_guard_passes_on_equal_multisets",
+            "top_level_python_files",
+        }
+    ),
+    "test_config_env.py": frozenset({"_git", "parse"}),
+    "test_config_env_preflight_acyclic.py": frozenset({"_matches_prefix"}),
+    "test_conflict_resolver_entrypoint.py": frozenset({"_git", "_resolve_markers", "failing_lint"}),
+    "test_conflict_resolver_mechanical.py": frozenset({"_git", "_mechanical_request"}),
+    "test_consensus_withdrawal.py": frozenset(
+        {
+            "seams",
+            "test_a_block_recorded_for_another_head_does_not_keep_the_consensus",
+            "test_a_blocked_head_whose_diff_gate_does_not_hold_is_withdrawn",
+            "test_a_failure_routed_to_the_resolver_is_withdrawn_as_before",
+        }
+    ),
+    "test_container_launch_characterisation.py": frozenset({"_argv"}),
+    "test_container_oom_reason.py": frozenset({"_quick_waits"}),
+    "test_dockerfile_base_digests.py": frozenset({"_stage_image"}),
+    "test_doctor_prefill_cache_docs.py": frozenset({"_first_cell"}),
+    "test_doctor_replay.py": frozenset({"_differs_in_more_than_repetition", "invalid_value_process"}),
+    "test_doctor_token_scopes.py": frozenset({"_sentinel_token"}),
+    "test_entrypoint_imports.py": frozenset({"_entrypoint_sources", "_owning_package"}),
+    "test_environment_reference.py": frozenset({"_doc_text", "text_names"}),
     "test_execution_commit_excludes_scratch.py": frozenset({"git"}),
-    "test_execution_workspace_untracked_plans.py": frozenset({"_git"}),
+    "test_execution_notes_format.py": frozenset({"unchanged_fences"}),
+    "test_execution_workspace_untracked_plans.py": frozenset({"_git", "_validate"}),
+    "test_executor_agent_output.py": frozenset({"_completed_process"}),
     "test_executor_characterisation.py": frozenset({"_git"}),
-    "test_executor_outcome.py": frozenset({"_git"}),
+    "test_executor_commands.py": frozenset({"test_check_forbidden_root_mac_var_folders_allowed"}),
+    "test_executor_committed_notes_format.py": frozenset(
+        {"__call__", "_notes_rel", "_prettier_leaves_notes_alone", "_ruff_available"}
+    ),
+    "test_executor_empty_diff.py": frozenset({"_agent_turns_use_run_cmd", "_workspace_is_mounted"}),
+    "test_executor_error_context.py": frozenset({"addCleanup"}),
+    "test_executor_identity_isolation.py": frozenset({"_worker_config_bytes"}),
+    "test_executor_outcome.py": frozenset({"_classified_failure", "_completed_process", "_git"}),
+    "test_executor_package.py": frozenset({"is_in_executor_package", "validate"}),
+    "test_executor_package_ancestor_acyclic.py": frozenset({"_component_listing"}),
     "test_executor_pre_push.py": frozenset({"_git"}),
-    "test_executor_repair.py": frozenset({"_git_stdout"}),
-    "test_executor_run_salvage.py": frozenset({"_git"}),
-    "test_executor_test_run.py": frozenset({"_git"}),
+    "test_executor_repair.py": frozenset({"_completed_process", "_git_stdout", "build_cmd"}),
+    "test_executor_run.py": frozenset({"_completed_process", "fake_converge", "record_sweep"}),
+    "test_executor_run_salvage.py": frozenset({"_git", "files_in", "git", "host_push", "subject"}),
+    "test_executor_test_measurement_seconds.py": frozenset({"monotonic"}),
+    "test_executor_test_run.py": frozenset({"_first_run_lasting", "_git", "_repo"}),
     "test_flow_default_branch_worktree.py": frozenset({"_git"}),
     "test_flow_markdown_repair.py": frozenset({"git"}),
     "test_flow_target_worktree.py": frozenset({"_git"}),

@@ -80,7 +80,8 @@ def _build_flow_template(root: Path) -> None:
 
 @pytest.fixture(scope="session")
 def flow_template(tmp_path_factory: pytest.TempPathFactory) -> Path:
-    return shared_template(tmp_path_factory, "cal-diff-flow-template", _build_flow_template)[0]
+    root, _ = shared_template(tmp_path_factory, "cal-diff-flow-template", _build_flow_template)
+    return root
 
 
 def make_flow(flow_template: Path, target: Path) -> Path:

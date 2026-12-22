@@ -18,8 +18,8 @@ from tests.test_complexity_gate import (
     MAX_FUNCTION_COMPLEXITY,
     MAX_FUNCTION_NESTING,
     function_complexity,
-    function_nesting_depth,
     iter_qualified_functions,
+    max_nesting_depth,
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -41,11 +41,6 @@ BASE_SHELL = "#!/usr/bin/env bash\n# Existing shell comment.\necho hello\n"
 BASE_YAML = "# Existing YAML comment.\nname: base\n"
 CHECK_SCRIPT = REPO_ROOT / "scripts" / "check_self_explaining.py"
 STEP_SUMMARY_VARIABLE = "GITHUB_STEP_SUMMARY"
-
-
-@pytest.fixture(autouse=True)
-def without_inherited_step_summary(monkeypatch):
-    monkeypatch.delenv(STEP_SUMMARY_VARIABLE, raising=False)
 
 
 def kinds_and_lines(path: str, text: str) -> list[tuple[str, int]]:
@@ -229,7 +224,8 @@ def repo(scratch_repo: Path) -> Path:
 
 
 def append(path: Path, text: str) -> None:
-    path.write_text(path.read_text(encoding="utf-8") + text, encoding="utf-8")
+    with path.open("a", encoding="utf-8") as stream:
+        stream.write(text)
 
 
 def test_unchanged_docstrings_and_comments_pass(repo, capsys):
@@ -407,18 +403,14 @@ CLEAN_TRACKED_FILES = {
 }
 
 
-def committed_files(tmp_path, name: str) -> Path:
-    return committed_repo(tmp_path / name, CLEAN_TRACKED_FILES)
-
-
 def test_all_mode_passes_on_a_clean_tracked_tree(tmp_path, capsys):
-    work = committed_files(tmp_path, "clean-tree")
+    work = committed_repo(tmp_path / "clean-tree", CLEAN_TRACKED_FILES)
     assert check_self_explaining.main(["--root", str(work), "--all"]) == 0
     assert "whole-tree check passed (3 tracked file(s))" in capsys.readouterr().out
 
 
 def test_all_mode_fails_on_an_injected_docstring(tmp_path, capsys):
-    work = committed_files(tmp_path, "injected-docstring")
+    work = committed_repo(tmp_path / "injected-docstring", CLEAN_TRACKED_FILES)
     (work / "module.py").write_text('"""Added module docstring."""\nVALUE = 1\n', encoding="utf-8")
     checked_git(work, "add", ".")
     checked_git(work, "commit", "-q", "-m", "inject docstring")
@@ -429,7 +421,7 @@ def test_all_mode_fails_on_an_injected_docstring(tmp_path, capsys):
 
 
 def test_all_mode_fails_on_an_injected_prose_comment(tmp_path, capsys):
-    work = committed_files(tmp_path, "injected-comment")
+    work = committed_repo(tmp_path / "injected-comment", CLEAN_TRACKED_FILES)
     (work / "deploy.sh").write_text("#!/usr/bin/env bash\n# explains the echo\necho hello\n", encoding="utf-8")
     checked_git(work, "add", ".")
     checked_git(work, "commit", "-q", "-m", "inject comment")
@@ -439,7 +431,7 @@ def test_all_mode_fails_on_an_injected_prose_comment(tmp_path, capsys):
 
 @pytest.mark.parametrize("argv", [["--all", "--staged"], ["--all", "--head", "main"], ["--all", "--counts-json"]])
 def test_all_mode_rejects_the_change_based_flags(tmp_path, argv):
-    work = committed_files(tmp_path, "conflicting-flags")
+    work = committed_repo(tmp_path / "conflicting-flags", CLEAN_TRACKED_FILES)
     with pytest.raises(SystemExit) as exit_info:
         check_self_explaining.main(["--root", str(work), *argv])
     assert exit_info.value.code == 2
@@ -592,7 +584,7 @@ def test_self_explaining_diff_functions_stay_within_complexity_and_nesting_limit
     script = REPO_ROOT / "scripts" / "self_explaining_diff.py"
     tree = ast.parse(script.read_text(encoding="utf-8"), filename=str(script))
     metrics = [
-        (name, function_complexity(node), function_nesting_depth(node)) for name, node in iter_qualified_functions(tree)
+        (name, function_complexity(node), max_nesting_depth(node.body)) for name, node in iter_qualified_functions(tree)
     ]
     violations = [
         (name, cc, depth) for name, cc, depth in metrics if cc > MAX_FUNCTION_COMPLEXITY or depth > MAX_FUNCTION_NESTING

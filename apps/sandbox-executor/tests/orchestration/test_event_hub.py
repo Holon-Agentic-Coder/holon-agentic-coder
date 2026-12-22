@@ -38,32 +38,23 @@ class _FakeRestClient:
         }
         self.reviews: dict[int, list[dict[str, Any]]] = {42: []}
         self.files: dict[int, list[dict[str, Any]]] = {42: [{"filename": "src/a.py"}]}
-
-    def get_pr(self, number: int) -> RestResponse:
-        return RestResponse(200, self.prs.get(number, {"number": number, "state": "open"}), "etag-1", False)
+        self.get_pr = lambda number: RestResponse(
+            200, self.prs.get(number, {"number": number, "state": "open"}), "etag-1", False
+        )
+        self.get_pr_files = lambda number: RestResponse(200, self.files.get(number, []), "etag-3", False)
+        self.get_check_runs = lambda ref: RestResponse(200, {"check_runs": self.checks.get(ref, [])}, "etag-4", False)
+        self.get_pr_reviews = lambda number: RestResponse(200, self.reviews.get(number, []), "etag-5", False)
 
     def list_open_prs(self) -> RestResponse:
         open_list = [p for p in self.prs.values() if p.get("state") == "open"]
         return RestResponse(200, open_list, "etag-2", False)
 
-    def get_pr_files(self, number: int) -> RestResponse:
-        return RestResponse(200, self.files.get(number, []), "etag-3", False)
-
-    def get_check_runs(self, ref: str) -> RestResponse:
-        return RestResponse(200, {"check_runs": self.checks.get(ref, [])}, "etag-4", False)
-
-    def get_pr_reviews(self, number: int) -> RestResponse:
-        return RestResponse(200, self.reviews.get(number, []), "etag-5", False)
-
 
 class _FakeSubManager:
     def __init__(self, subs: list[PrSubscription] | None = None, fail_ids: set[str] | None = None) -> None:
-        self._subs = list(subs or [])
+        self.list_subscriptions = list(subs or []).copy
         self._fail_ids = set(fail_ids or ())
         self.deleted: list[str] = []
-
-    def list_subscriptions(self) -> list[PrSubscription]:
-        return list(self._subs)
 
     def delete_subscription(self, sub_id: str) -> None:
         if sub_id in self._fail_ids:
@@ -74,10 +65,8 @@ class _FakeSubManager:
 class _FakePrStream:
     def __init__(self) -> None:
         self._queue: queue.Queue[PrEvent | None] = queue.Queue()
+        self.push = self._queue.put
         self.closed = False
-
-    def push(self, event: PrEvent) -> None:
-        self._queue.put(event)
 
     def iter_events(self) -> Iterator[PrEvent]:
         while not self.closed:
@@ -401,11 +390,17 @@ def test_lifecycle_races_stop_during_sweep_and_unwatch_during_refresh(sock_dir: 
     refresh_release = threading.Event()
     stream = _FakePrStream()
 
-    class _SlowRest(_FakeRestClient):
-        def get_pr(self, number: int) -> RestResponse:
+    def _slow_rest(_o: str, _n: str) -> _FakeRestClient:
+        rest = _FakeRestClient()
+        read_pr = rest.get_pr
+
+        def read_pr_after_release(number: int) -> RestResponse:
             refresh_entered.set()
             refresh_release.wait(timeout=2.0)
-            return super().get_pr(number)
+            return read_pr(number)
+
+        rest.get_pr = read_pr_after_release
+        return rest
 
     cfg2 = EventHubConfig(
         repo="org/repo",
@@ -413,7 +408,7 @@ def test_lifecycle_races_stop_during_sweep_and_unwatch_during_refresh(sock_dir: 
         ctl_socket=str(ctl_sock),
         enable_webhook=False,
         sweep_stale_subscriptions=False,
-        rest_client_factory=lambda _o, _n: _SlowRest(),
+        rest_client_factory=_slow_rest,
         pr_stream_factory=lambda _o, _n, _pr, _c, _iv: stream,
     )
     daemon2 = EventHubDaemon(cfg2)

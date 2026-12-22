@@ -41,13 +41,13 @@ def _attempt_row(**overrides: Any) -> dict[str, Any]:
     return StageAttempt(**(fields | overrides)).to_row()
 
 
-def _park_log(tmp_path: Path) -> BudgetParkLog:
-    return BudgetParkLog(tmp_path / "state" / "budget_parks.jsonl")
+class _ParkFile:
+    def __init__(self, tmp_path: Path) -> None:
+        self.path = tmp_path / "state" / "budget_parks.jsonl"
+        self.log = BudgetParkLog(self.path)
 
-
-def _log_lines(tmp_path: Path) -> list[dict[str, Any]]:
-    path = tmp_path / "state" / "budget_parks.jsonl"
-    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+    def rows(self) -> list[dict[str, Any]]:
+        return [json.loads(line) for line in self.path.read_text(encoding="utf-8").splitlines()]
 
 
 def test_every_attempt_of_the_card_counts_toward_the_spend() -> None:
@@ -130,23 +130,23 @@ def test_the_exceeded_text_states_the_budget_and_the_spend() -> None:
 
 
 def test_a_newly_exceeded_card_is_parked_and_reported_once(tmp_path: Path) -> None:
-    log = _park_log(tmp_path)
+    parks = _ParkFile(tmp_path)
     rows = [_attempt_row()]
 
-    first = park_if_exceeded(rows, "card-1", EXECUTE_TOKEN_BUDGET, log, "2026-12-19T00:00:00Z")
-    second = park_if_exceeded(rows, "card-1", EXECUTE_TOKEN_BUDGET, log, "2026-12-19T00:01:00Z")
+    first = park_if_exceeded(rows, "card-1", EXECUTE_TOKEN_BUDGET, parks.log, "2026-12-19T00:00:00Z")
+    second = park_if_exceeded(rows, "card-1", EXECUTE_TOKEN_BUDGET, parks.log, "2026-12-19T00:01:00Z")
 
     assert first == BudgetExceeded("card-1", "execute", LIMIT_TOKENS, 1199, 1200)
     assert second is None
-    assert [row["kind"] for row in _log_lines(tmp_path)] == [PARK_ROW]
+    assert [row["kind"] for row in parks.rows()] == [PARK_ROW]
 
 
 def test_the_park_row_records_the_budget_and_the_spend(tmp_path: Path) -> None:
-    log = _park_log(tmp_path)
+    parks = _ParkFile(tmp_path)
 
-    park_if_exceeded([_attempt_row()], "card-1", EXECUTE_TOKEN_BUDGET, log, "2026-12-19T00:00:00Z")
+    park_if_exceeded([_attempt_row()], "card-1", EXECUTE_TOKEN_BUDGET, parks.log, "2026-12-19T00:00:00Z")
 
-    line = (tmp_path / "state" / "budget_parks.jsonl").read_text(encoding="utf-8").splitlines()[0]
+    line = parks.path.read_text(encoding="utf-8").splitlines()[0]
     row = json.loads(line)
     assert row == {
         "kind": PARK_ROW,
@@ -161,78 +161,84 @@ def test_the_park_row_records_the_budget_and_the_spend(tmp_path: Path) -> None:
 
 
 def test_a_parked_card_is_not_parked_again_on_a_later_pass(tmp_path: Path) -> None:
-    log = _park_log(tmp_path)
-    first = park_if_exceeded([_attempt_row()], "card-1", EXECUTE_TOKEN_BUDGET, log, "2026-12-19T00:00:00Z")
+    parks = _ParkFile(tmp_path)
+    first = park_if_exceeded([_attempt_row()], "card-1", EXECUTE_TOKEN_BUDGET, parks.log, "2026-12-19T00:00:00Z")
     more_rows = [_attempt_row(), _attempt_row(slot_id="slot-b")]
 
-    later = park_if_exceeded(more_rows, "card-1", EXECUTE_TOKEN_BUDGET, log, "2026-12-19T01:00:00Z")
+    later = park_if_exceeded(more_rows, "card-1", EXECUTE_TOKEN_BUDGET, parks.log, "2026-12-19T01:00:00Z")
 
     assert later is None
-    assert log.parked("card-1") == first
-    assert len(_log_lines(tmp_path)) == 1
+    assert parks.log.parked("card-1") == first
+    assert len(parks.rows()) == 1
 
 
 def test_a_parked_card_stays_parked_until_an_explicit_resume(tmp_path: Path) -> None:
-    log = _park_log(tmp_path)
-    park_if_exceeded([_attempt_row()], "card-1", EXECUTE_TOKEN_BUDGET, log, "2026-12-19T00:00:00Z")
+    parks = _ParkFile(tmp_path)
+    park_if_exceeded([_attempt_row()], "card-1", EXECUTE_TOKEN_BUDGET, parks.log, "2026-12-19T00:00:00Z")
 
-    assert log.is_parked("card-1")
-    assert park_if_exceeded([], "card-1", EXECUTE_TOKEN_BUDGET, log, "2026-12-19T00:01:00Z") is None
-    assert log.is_parked("card-1")
+    assert parks.log.is_parked("card-1")
+    assert park_if_exceeded([], "card-1", EXECUTE_TOKEN_BUDGET, parks.log, "2026-12-19T00:01:00Z") is None
+    assert parks.log.is_parked("card-1")
 
-    assert log.resume("card-1", RESUME_COMMAND, "2026-12-19T00:02:00Z") is True
-    assert not log.is_parked("card-1")
-    assert log.parked("card-1") is None
+    assert parks.log.resume("card-1", RESUME_COMMAND, "2026-12-19T00:02:00Z") is True
+    assert not parks.log.is_parked("card-1")
+    assert parks.log.parked("card-1") is None
 
 
 def test_a_resume_without_a_command_is_refused(tmp_path: Path) -> None:
-    log = _park_log(tmp_path)
-    park_if_exceeded([_attempt_row()], "card-1", EXECUTE_TOKEN_BUDGET, log, "2026-12-19T00:00:00Z")
+    parks = _ParkFile(tmp_path)
+    park_if_exceeded([_attempt_row()], "card-1", EXECUTE_TOKEN_BUDGET, parks.log, "2026-12-19T00:00:00Z")
 
     for blank in ("", "   "):
         with pytest.raises(ValueError, match=r"^a resume needs the explicit command that asked for it$"):
-            log.resume("card-1", blank, "2026-12-19T00:01:00Z")
+            parks.log.resume("card-1", blank, "2026-12-19T00:01:00Z")
 
-    assert log.is_parked("card-1")
-    assert len(_log_lines(tmp_path)) == 1
+    assert parks.log.is_parked("card-1")
+    assert len(parks.rows()) == 1
 
 
 def test_a_resume_of_a_card_that_is_not_parked_writes_nothing(tmp_path: Path) -> None:
-    log = _park_log(tmp_path)
+    parks = _ParkFile(tmp_path)
 
-    assert log.resume("card-1", RESUME_COMMAND, "2026-12-19T00:00:00Z") is False
-    assert not (tmp_path / "state" / "budget_parks.jsonl").exists()
+    assert parks.log.resume("card-1", RESUME_COMMAND, "2026-12-19T00:00:00Z") is False
+    assert not parks.path.exists()
 
-    park_if_exceeded([_attempt_row(card_id="card-2")], "card-2", EXECUTE_TOKEN_BUDGET, log, "2026-12-19T00:01:00Z")
+    park_if_exceeded(
+        [_attempt_row(card_id="card-2")], "card-2", EXECUTE_TOKEN_BUDGET, parks.log, "2026-12-19T00:01:00Z"
+    )
 
-    assert log.resume("card-1", RESUME_COMMAND, "2026-12-19T00:02:00Z") is False
-    assert len(_log_lines(tmp_path)) == 1
+    assert parks.log.resume("card-1", RESUME_COMMAND, "2026-12-19T00:02:00Z") is False
+    assert len(parks.rows()) == 1
 
 
 def test_a_resumed_card_that_still_exceeds_is_parked_again(tmp_path: Path) -> None:
-    log = _park_log(tmp_path)
+    parks = _ParkFile(tmp_path)
     rows = [_attempt_row()]
-    park_if_exceeded(rows, "card-1", EXECUTE_TOKEN_BUDGET, log, "2026-12-19T00:00:00Z")
-    log.resume("card-1", RESUME_COMMAND, "2026-12-19T00:01:00Z")
+    park_if_exceeded(rows, "card-1", EXECUTE_TOKEN_BUDGET, parks.log, "2026-12-19T00:00:00Z")
+    parks.log.resume("card-1", RESUME_COMMAND, "2026-12-19T00:01:00Z")
 
-    again = park_if_exceeded(rows, "card-1", EXECUTE_TOKEN_BUDGET, log, "2026-12-19T00:02:00Z")
+    again = park_if_exceeded(rows, "card-1", EXECUTE_TOKEN_BUDGET, parks.log, "2026-12-19T00:02:00Z")
 
     assert again == BudgetExceeded("card-1", "execute", LIMIT_TOKENS, 1199, 1200)
-    assert [row["kind"] for row in _log_lines(tmp_path)] == [PARK_ROW, RESUME_ROW, PARK_ROW]
+    assert [row["kind"] for row in parks.rows()] == [PARK_ROW, RESUME_ROW, PARK_ROW]
 
 
 def test_a_new_reader_of_the_same_log_sees_the_same_parked_cards(tmp_path: Path) -> None:
-    log = _park_log(tmp_path)
+    parks = _ParkFile(tmp_path)
     for card_id in ("card-1", "card-2"):
-        park_if_exceeded([_attempt_row(card_id=card_id)], card_id, EXECUTE_TOKEN_BUDGET, log, "2026-12-19T00:00:00Z")
-    log.resume("card-2", "holon slots resume card-2", "2026-12-19T00:01:00Z")
-    with (tmp_path / "state" / "budget_parks.jsonl").open("a", encoding="utf-8") as handle:
+        park_if_exceeded(
+            [_attempt_row(card_id=card_id)], card_id, EXECUTE_TOKEN_BUDGET, parks.log, "2026-12-19T00:00:00Z"
+        )
+    parks.log.resume("card-2", "holon slots resume card-2", "2026-12-19T00:01:00Z")
+    with parks.path.open("a", encoding="utf-8") as handle:
         handle.write("{not json\n")
 
-    reader = _park_log(tmp_path)
+    reader = BudgetParkLog(parks.path)
 
-    assert reader.is_parked("card-1") and log.is_parked("card-1")
-    assert not reader.is_parked("card-2") and not log.is_parked("card-2")
+    assert reader.is_parked("card-1") and parks.log.is_parked("card-1")
+    assert not reader.is_parked("card-2") and not parks.log.is_parked("card-2")
     assert (
-        reader.parked("card-1") == log.parked("card-1") == BudgetExceeded("card-1", "execute", LIMIT_TOKENS, 1199, 1200)
+        reader.parked("card-1")
+        == parks.log.parked("card-1")
+        == BudgetExceeded("card-1", "execute", LIMIT_TOKENS, 1199, 1200)
     )

@@ -3,7 +3,6 @@ from __future__ import annotations
 import argparse
 import json
 from pathlib import Path
-from typing import Any
 
 import pytest
 from sandbox_executor import cli
@@ -58,10 +57,6 @@ def repo(tmp_path: Path) -> Path:
     return path
 
 
-def _stub_issue(monkeypatch: pytest.MonkeyPatch, context: dict[str, Any] | None, failure: str | None = None) -> None:
-    monkeypatch.setattr(_issue_intent_cli, "load_open_issue", lambda _issues, _number: (context, failure))
-
-
 def _launch_args(
     repo: Path,
     *,
@@ -100,7 +95,7 @@ def _admission_args(
 def test_launch_check_issue_only_reports_ready_human_and_json(
     repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    _stub_issue(monkeypatch, _ISSUE_CONTEXT)
+    monkeypatch.setattr(_issue_intent_cli, "load_open_issue", lambda *_args: (_ISSUE_CONTEXT, None))
     monkeypatch.setattr(
         launch_check,
         "run_static_launch_check",
@@ -127,7 +122,7 @@ def test_launch_check_issue_only_reports_ready_human_and_json(
 def test_launch_check_issue_only_reports_blocked_gate(
     repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    _stub_issue(monkeypatch, _ISSUE_CONTEXT)
+    monkeypatch.setattr(_issue_intent_cli, "load_open_issue", lambda *_args: (_ISSUE_CONTEXT, None))
     monkeypatch.setattr(
         launch_check,
         "run_static_launch_check",
@@ -155,7 +150,7 @@ def test_launch_check_missing_intent_and_issue_exits_two(repo: Path, capsys: pyt
 def test_launch_check_unreadable_issue_exits_two(
     repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    _stub_issue(monkeypatch, None, failure="issue #42 is closed")
+    monkeypatch.setattr(_issue_intent_cli, "load_open_issue", lambda *_args: (None, "issue #42 is closed"))
     assert launch_check.run(_launch_args(repo, issue="#42")) == 2
     assert "issue #42 is closed" in capsys.readouterr().err
 
@@ -184,7 +179,7 @@ def test_launch_check_intent_file_with_issue_still_requires_coverage(
 def test_admission_check_issue_only_admitted_human_and_json(
     repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    _stub_issue(monkeypatch, _ISSUE_CONTEXT)
+    monkeypatch.setattr(_issue_intent_cli, "load_open_issue", lambda *_args: (_ISSUE_CONTEXT, None))
     monkeypatch.setattr(admission_check, "decide_admission", lambda *_args, **_kwargs: _ADMITTED)
 
     assert admission_check.run(_admission_args(repo, issue="#42")) == 0
@@ -197,7 +192,7 @@ def test_admission_check_issue_only_admitted_human_and_json(
 def test_admission_check_issue_only_refused_names_overlap_blocker(
     repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    _stub_issue(monkeypatch, _ISSUE_CONTEXT)
+    monkeypatch.setattr(_issue_intent_cli, "load_open_issue", lambda *_args: (_ISSUE_CONTEXT, None))
     monkeypatch.setattr(admission_check, "decide_admission", lambda *_args, **_kwargs: _REFUSED)
 
     assert admission_check.run(_admission_args(repo, issue="#42")) == 1
@@ -219,7 +214,7 @@ def test_admission_check_missing_intent_and_issue_exits_two(repo: Path, capsys: 
 def test_admission_check_issue_without_inferred_scope_exits_two(
     repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    _stub_issue(monkeypatch, _NO_SCOPE_ISSUE)
+    monkeypatch.setattr(_issue_intent_cli, "load_open_issue", lambda *_args: (_NO_SCOPE_ISSUE, None))
     assert admission_check.run(_admission_args(repo, issue="#43")) == 2
     assert "no 'scope' list" in capsys.readouterr().err
 

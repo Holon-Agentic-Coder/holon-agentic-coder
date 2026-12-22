@@ -45,9 +45,7 @@ class _FakeClock:
 class _RecordingContext:
     def __init__(self) -> None:
         self.lines: list[str] = []
-
-    def log(self, message: str) -> None:
-        self.lines.append(message)
+        self.log = self.lines.append
 
 
 class _RecordingGh:
@@ -71,9 +69,7 @@ class _RecordingMoves:
 class _RecordingLog:
     def __init__(self) -> None:
         self.records: list[tuple[StageRecord, float]] = []
-
-    def append(self, record: StageRecord, timestamp: float) -> None:
-        self.records.append((record, timestamp))
+        self.append = lambda record, timestamp: self.records.append((record, timestamp))
 
 
 class _FakeEventHubClient(EventHubClient):

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ast
+import functools
 import logging
 import os
 import sys
@@ -33,6 +34,7 @@ from sandbox_executor.orchestration.flow_lease import (
 from sandbox_executor.orchestration.slot_keeper import SlotQueueItem, active_leases, claim_card_lease
 
 _START = time.time()
+_request = functools.partial(FlowLeaseRequest, runtime=RUNTIME_HOSTED, cap=8, host="h1", pid=1001)
 _REAL_RUNTIME_LEASES = flow_lease._runtime_leases
 _ALLOWED_PROJECT_IMPORTS = {
     "sandbox_executor.env_resolve",
@@ -45,12 +47,6 @@ _ALLOWED_PROJECT_IMPORTS = {
 def _no_flow_cap_variables(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv(LOCAL_FLOW_CAP_ENV, raising=False)
     monkeypatch.delenv(HOSTED_FLOW_CAP_ENV, raising=False)
-
-
-def _request(
-    slug: str, runtime: str = RUNTIME_HOSTED, cap: int = 8, pid: int = 1001, host: str = "h1"
-) -> FlowLeaseRequest:
-    return FlowLeaseRequest(slug=slug, runtime=runtime, cap=cap, host=host, pid=pid)
 
 
 def _always_alive(_pid: int) -> bool:

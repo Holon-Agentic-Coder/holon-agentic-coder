@@ -59,11 +59,7 @@ def test_non_flow_command_writes_nothing(tmp_path: Any, monkeypatch: pytest.Monk
 def test_parked_exit_code_unchanged_and_recorded(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     log_dir = tmp_path / "logs"
     intent_file = _write_intent(tmp_path, "parked-flow")
-
-    def stub_run(args: argparse.Namespace) -> int:
-        sys.exit(3)
-
-    monkeypatch.setattr(flow_command, "run", stub_run)
+    monkeypatch.setattr(flow_command, "run", lambda _args: sys.exit(3))
     with pytest.raises(SystemExit) as exit_info:
         main(["--flow-log-dir", str(log_dir), "flow", intent_file])
     assert exit_info.value.code == 3

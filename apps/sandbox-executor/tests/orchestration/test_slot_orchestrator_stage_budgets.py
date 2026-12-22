@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -98,7 +99,12 @@ def test_an_explicit_resume_lets_the_card_be_picked_again(tmp_path: Path) -> Non
         mover=None, budget=GitHubRequestBudget(read_json=lambda _key: None, remaining_calls=lambda: 500), ledger=ledger
     )
     stage_budgets = SlotStageBudgets(tmp_path / "state", ledger, card_moves)
-    assert stage_budgets.resume("card-1", "holon slot resume card-1", _NOW) is True
+    assert (
+        stage_budgets.park_log.resume(
+            "card-1", "holon slot resume card-1", datetime.fromtimestamp(_NOW, UTC).isoformat()
+        )
+        is True
+    )
     payload = finished.orchestrator.run_pass()
     assert len(_card_launches(tmp_path)) == 2
     assert payload["slots"][0]["entry_id"] == "card-1"

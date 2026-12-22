@@ -196,13 +196,13 @@ def test_input_fingerprint_change_immediately_unparks_and_resets_attempts(tmp_pa
         harness.clock[0] += DEFAULT_CARD_BACKOFF_SECONDS
 
     parking = SlotCardParking(harness.state_dir)
-    state = parking.state_for("card-1")
+    state = parking.load().get("card-1")
     assert state is not None
     assert state.attempts == DEFAULT_CARD_MAX_ATTEMPTS
 
     harness.cards[0] = _ready_card(body="v2")
     orchestrator.run_pass()
-    after_body_change = parking.state_for("card-1")
+    after_body_change = parking.load().get("card-1")
     assert after_body_change is not None
     assert after_body_change.attempts == 1
 
@@ -210,7 +210,7 @@ def test_input_fingerprint_change_immediately_unparks_and_resets_attempts(tmp_pa
     readiness.refusal_text = None
     payload = orchestrator.run_pass()
     assert _slot_state(payload) == "running"
-    assert parking.state_for("card-1") is None
+    assert parking.load().get("card-1") is None
 
 
 def test_single_slot_claim_prevents_concurrent_attempts(tmp_path: Path) -> None:
@@ -229,7 +229,7 @@ def test_single_slot_claim_prevents_concurrent_attempts(tmp_path: Path) -> None:
     assert [row["cause"] for row in harness.idle_rows()] == [CAUSE_ALL_CARDS_PARKED]
 
     parking.release_attempt("card-1", "slot-1")
-    assert parking.state_for("card-1") is None
+    assert parking.load().get("card-1") is None
     harness.orchestrator(drafter=drafter).run_pass()
     assert drafter.calls == [("slot-2", "card-1")]
 
@@ -290,7 +290,7 @@ def test_parking_state_persists_across_fresh_orchestrator_instances(tmp_path: Pa
     harness.clock[0] += DEFAULT_CARD_BACKOFF_SECONDS
     harness.orchestrator(drafter=drafter_two).run_pass()
     assert drafter_two.calls == [("slot-1", "card-1")]
-    persisted = SlotCardParking(harness.state_dir).state_for("card-1")
+    persisted = SlotCardParking(harness.state_dir).load().get("card-1")
     assert persisted is not None
     assert persisted.attempts == 2
 
@@ -302,7 +302,7 @@ def test_readiness_exception_releases_claim_and_allows_retry(tmp_path: Path) -> 
 
     with pytest.raises(RuntimeError, match="boom"):
         orchestrator.run_pass()
-    assert SlotCardParking(harness.state_dir).state_for("card-1") is None
+    assert SlotCardParking(harness.state_dir).load().get("card-1") is None
 
     readiness.error = None
     payload = orchestrator.run_pass()
@@ -316,7 +316,7 @@ def test_draft_exception_releases_claim_and_allows_retry(tmp_path: Path) -> None
 
     with pytest.raises(RuntimeError, match="draft boom"):
         orchestrator.run_pass()
-    assert SlotCardParking(harness.state_dir).state_for("card-1") is None
+    assert SlotCardParking(harness.state_dir).load().get("card-1") is None
 
     drafter.error = None
     orchestrator.run_pass()

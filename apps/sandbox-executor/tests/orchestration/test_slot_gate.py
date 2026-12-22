@@ -8,14 +8,14 @@ import pytest
 from sandbox_executor.orchestration import slot_gate
 from sandbox_executor.orchestration.slot_gate import (
     GATE_FILE_NAME,
+    SlotGate,
     SlotGateError,
     close_all_slots,
     close_slots,
-    closed_slot_ids,
-    is_all_closed,
     open_rows,
-    reopen_all_slots,
+    read_gate,
     reopen_slots,
+    write_gate,
 )
 from sandbox_executor.orchestration.slot_table import SlotRow
 
@@ -32,8 +32,8 @@ def _write_raw_gate(state_dir: Path, content: str) -> Path:
 
 
 def test_a_missing_gate_file_means_every_slot_is_open(tmp_path: Path) -> None:
-    assert closed_slot_ids(tmp_path / "state") == frozenset()
-    assert is_all_closed(tmp_path / "state") is False
+    assert read_gate(tmp_path / "state").closed == frozenset()
+    assert read_gate(tmp_path / "state").all_closed is False
     rows = (_row("slot-1"), _row("slot-2"))
     assert open_rows(rows, tmp_path / "state") == rows
 
@@ -42,24 +42,24 @@ def test_closing_and_reopening_named_slots_persists_across_fresh_reads(tmp_path:
     state_dir = tmp_path / "state"
     close_slots(state_dir, ["slot-2", "slot-1"])
     close_slots(state_dir, ["slot-3"])
-    assert closed_slot_ids(state_dir) == {"slot-1", "slot-2", "slot-3"}
+    assert read_gate(state_dir).closed == {"slot-1", "slot-2", "slot-3"}
     assert json.loads((state_dir / GATE_FILE_NAME).read_text(encoding="utf-8")) == {
         "closed": ["slot-1", "slot-2", "slot-3"],
         "all": False,
     }
     reopen_slots(state_dir, ["slot-2"])
-    assert closed_slot_ids(state_dir) == {"slot-1", "slot-3"}
-    assert is_all_closed(state_dir) is False
+    assert read_gate(state_dir).closed == {"slot-1", "slot-3"}
+    assert read_gate(state_dir).all_closed is False
 
 
 def test_close_all_closes_a_slot_added_to_the_table_later_and_reopen_all_resets(tmp_path: Path) -> None:
     state_dir = tmp_path / "state"
     close_slots(state_dir, ["slot-1"])
     close_all_slots(state_dir)
-    assert is_all_closed(state_dir) is True
-    assert closed_slot_ids(state_dir) == {"slot-1"}
+    assert read_gate(state_dir).all_closed is True
+    assert read_gate(state_dir).closed == {"slot-1"}
     assert open_rows((_row("slot-1"), _row("slot-new")), state_dir) == ()
-    reopen_all_slots(state_dir)
+    write_gate(state_dir, SlotGate(closed=frozenset(), all_closed=False))
     assert json.loads((state_dir / GATE_FILE_NAME).read_text(encoding="utf-8")) == {"closed": [], "all": False}
     assert open_rows((_row("slot-new"),), state_dir) == (_row("slot-new"),)
 
@@ -69,7 +69,7 @@ def test_reopening_one_slot_while_all_are_closed_is_refused(tmp_path: Path) -> N
     close_all_slots(state_dir)
     with pytest.raises(SlotGateError, match="reopen all"):
         reopen_slots(state_dir, ["slot-1"])
-    assert is_all_closed(state_dir) is True
+    assert read_gate(state_dir).all_closed is True
 
 
 @pytest.mark.parametrize(
@@ -85,7 +85,7 @@ def test_reopening_one_slot_while_all_are_closed_is_refused(tmp_path: Path) -> N
 def test_a_corrupt_or_unknown_shape_gate_file_raises_naming_the_path(tmp_path: Path, content: str) -> None:
     path = _write_raw_gate(tmp_path / "state", content)
     with pytest.raises(SlotGateError, match=re.escape(str(path))):
-        closed_slot_ids(tmp_path / "state")
+        read_gate(tmp_path / "state")
 
 
 def test_a_gate_file_that_is_not_utf8_raises_naming_the_path(tmp_path: Path) -> None:
@@ -94,14 +94,14 @@ def test_a_gate_file_that_is_not_utf8_raises_naming_the_path(tmp_path: Path) -> 
     path = state_dir / GATE_FILE_NAME
     path.write_bytes(b"\xff\xfe\xfa")
     with pytest.raises(SlotGateError, match=re.escape(str(path))):
-        is_all_closed(state_dir)
+        read_gate(state_dir)
 
 
 def test_writes_leave_only_the_gate_file_behind(tmp_path: Path) -> None:
     state_dir = tmp_path / "state"
     close_slots(state_dir, ["slot-1"])
     close_all_slots(state_dir)
-    reopen_all_slots(state_dir)
+    write_gate(state_dir, SlotGate(closed=frozenset(), all_closed=False))
     assert [path.name for path in state_dir.iterdir()] == [GATE_FILE_NAME]
 
 

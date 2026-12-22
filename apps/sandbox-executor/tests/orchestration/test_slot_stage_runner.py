@@ -57,41 +57,41 @@ def _runner(queue: _Queue) -> SlotStageRunner:
 
 def test_draft_runs_a_draft_intent_job_and_advances() -> None:
     queue = _Queue()
-    record = _runner(queue).draft(_ROW, _DRAFTING)
+    record = _runner(queue).lifecycle.draft_entry(_ROW, _DRAFTING)
     assert (record.stage, record.outcome, record.card_id) == (STAGE_DRAFT, OUTCOME_ADVANCED, "card-1")
     assert [job.kind for job in queue.jobs] == [JOB_DRAFT_INTENT]
 
 
 def test_draft_payload_reads_the_target_read_only_and_writes_only_intent_files() -> None:
     queue = _Queue()
-    _runner(queue).draft(_ROW, _DRAFTING)
+    _runner(queue).lifecycle.draft_entry(_ROW, _DRAFTING)
     assert queue.jobs[0].payload == {"target_access": "read_only", "writable_paths": _INTENT_FILES}
 
 
 def test_draft_stops_when_the_job_writes_a_stray_path() -> None:
     queue = _Queue(JobResult(ok=True, written_paths=(*_INTENT_FILES, "src/app.py")))
-    record = _runner(queue).draft(_ROW, _DRAFTING)
+    record = _runner(queue).lifecycle.draft_entry(_ROW, _DRAFTING)
     assert record.outcome == OUTCOME_STOPPED
     assert "src/app.py" in record.detail
 
 
 def test_draft_skips_an_entry_that_is_not_drafting() -> None:
     queue = _Queue()
-    record = _runner(queue).draft(_ROW, WorkEntry("card-2", "ready"))
+    record = _runner(queue).lifecycle.draft_entry(_ROW, WorkEntry("card-2", "ready"))
     assert (record.stage, record.outcome) == (STAGE_DRAFT, OUTCOME_SKIPPED)
     assert queue.jobs == []
 
 
 def test_verify_dispatches_a_verify_acceptance_job_and_advances() -> None:
     queue = _Queue(JobResult(ok=True))
-    record = _runner(queue).verify(_ROW, "card-3")
+    record = _runner(queue).lifecycle.verify_acceptance(_ROW, "card-3")
     assert (record.stage, record.outcome, record.card_id) == (STAGE_VERIFY, OUTCOME_ADVANCED, "card-3")
     assert [(job.kind, job.payload) for job in queue.jobs] == [(JOB_VERIFY_ACCEPTANCE, {"card_id": "card-3"})]
 
 
 def test_diagnose_dispatches_a_diagnose_halt_job_with_the_halt_text() -> None:
     queue = _Queue(JobResult(ok=True))
-    record = _runner(queue).diagnose(_ROW, "card-4", '{"status": "exploded"}')
+    record = _runner(queue).lifecycle.diagnose(_ROW, "card-4", '{"status": "exploded"}')
     assert (record.stage, record.outcome, record.card_id) == (STAGE_DIAGNOSE, OUTCOME_ADVANCED, "card-4")
     assert [(job.kind, job.payload) for job in queue.jobs] == [
         (JOB_DIAGNOSE_HALT, {"halt_text": '{"status": "exploded"}'})
@@ -99,9 +99,9 @@ def test_diagnose_dispatches_a_diagnose_halt_job_with_the_halt_text() -> None:
 
 
 _STAGES: dict[str, Callable[[SlotStageRunner], StageRecord]] = {
-    STAGE_DRAFT: lambda runner: runner.draft(_ROW, _DRAFTING),
-    STAGE_VERIFY: lambda runner: runner.verify(_ROW, "card-1"),
-    STAGE_DIAGNOSE: lambda runner: runner.diagnose(_ROW, "card-1", "halt"),
+    STAGE_DRAFT: lambda runner: runner.lifecycle.draft_entry(_ROW, _DRAFTING),
+    STAGE_VERIFY: lambda runner: runner.lifecycle.verify_acceptance(_ROW, "card-1"),
+    STAGE_DIAGNOSE: lambda runner: runner.lifecycle.diagnose(_ROW, "card-1", "halt"),
 }
 
 

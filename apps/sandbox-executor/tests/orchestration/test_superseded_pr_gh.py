@@ -12,7 +12,7 @@ from sandbox_executor.orchestration.superseded_pr_gh import (
     pull_request_actions,
     read_open_pull_requests,
     read_replacement,
-    run_git,
+    worktree_runner,
 )
 from sandbox_executor.orchestration.superseded_pr_settlement import (
     REPLACEMENT_CLOSED_UNMERGED,
@@ -209,9 +209,9 @@ def test_a_failing_branch_delete_raises_and_removes_no_worktree() -> None:
     assert git.calls == [["push", "origin", "--delete", "four"]]
 
 
-def test_run_git_runs_in_the_given_worktree(tmp_path: Path) -> None:
+def test_the_git_worktree_runner_runs_in_the_given_worktree(tmp_path: Path) -> None:
     repo = tmp_path / "repo"
     subprocess.run(["git", "init", "-q", str(repo)], check=True)
-    completed = run_git(["worktree", "list", "--porcelain"], worktree=repo)
+    completed = worktree_runner("git", repo)(["worktree", "list", "--porcelain"])
     assert completed.returncode == 0
     assert f"worktree {repo.resolve()}" in completed.stdout

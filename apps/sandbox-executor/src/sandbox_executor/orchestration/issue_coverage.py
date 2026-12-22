@@ -5,7 +5,7 @@ import re
 import subprocess
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
-from typing import NamedTuple, TypeGuard
+from typing import NamedTuple
 
 from sandbox_executor.redaction import redact_agent_secrets
 
@@ -179,15 +179,11 @@ def coverage_errors(items: Sequence[str], record: Mapping[str, object]) -> list[
     ]
 
 
-def _is_strict_int(value: object) -> TypeGuard[int]:
-    return isinstance(value, int) and not isinstance(value, bool)
-
-
 _FULL_SUITE_FIELD_CHECKS: tuple[tuple[str, Callable[[object], bool], str], ...] = (
     ("base_sha", lambda v: isinstance(v, str) and _BASE_SHA_RE.fullmatch(v) is not None, "a 7 to 40 hex commit sha"),
-    ("exit_code", lambda v: _is_strict_int(v) and v == 0, "0"),
-    ("failed", lambda v: _is_strict_int(v) and v == 0, "0"),
-    ("passed", lambda v: _is_strict_int(v) and v > 0, "a positive integer"),
+    ("exit_code", lambda v: isinstance(v, int) and not isinstance(v, bool) and v == 0, "0"),
+    ("failed", lambda v: isinstance(v, int) and not isinstance(v, bool) and v == 0, "0"),
+    ("passed", lambda v: isinstance(v, int) and not isinstance(v, bool) and v > 0, "a positive integer"),
 )
 
 

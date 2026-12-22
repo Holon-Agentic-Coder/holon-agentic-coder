@@ -128,7 +128,7 @@ class SlotCardParking:
         self._backoff_seconds = backoff_seconds
         self._stage_log = stage_log
 
-    def _load(self) -> dict[str, CardParkingState]:
+    def load(self) -> dict[str, CardParkingState]:
         if not self._path.exists():
             return {}
         try:
@@ -168,9 +168,6 @@ class SlotCardParking:
             if tmp_name is not None:
                 Path(tmp_name).unlink(missing_ok=True)
 
-    def state_for(self, entry_id: str) -> CardParkingState | None:
-        return self._load().get(entry_id)
-
     def is_parked(
         self,
         entry_id: str,
@@ -179,7 +176,7 @@ class SlotCardParking:
         now: float,
         slot_id: str | None = None,
     ) -> bool:
-        records = self._load()
+        records = self.load()
         state = records.get(entry_id)
         if state is None:
             return False
@@ -214,7 +211,7 @@ class SlotCardParking:
     def claim_attempt(self, entry_id: str, slot_id: str, fingerprint: str, now: float) -> bool:
         if self.is_parked(entry_id, fingerprint=fingerprint, now=now, slot_id=slot_id):
             return False
-        records = self._load()
+        records = self.load()
         existing = records.get(entry_id)
         if existing is not None and existing.active_slot is not None and existing.active_slot != slot_id:
             return False
@@ -235,7 +232,7 @@ class SlotCardParking:
         return True
 
     def release_attempt(self, entry_id: str, slot_id: str) -> None:
-        records = self._load()
+        records = self.load()
         existing = records.get(entry_id)
         if existing is None or existing.active_slot != slot_id:
             return
@@ -252,7 +249,7 @@ class SlotCardParking:
         now: float,
         stage_log: StageLog | None = None,
     ) -> CardParkingState:
-        records = self._load()
+        records = self.load()
         existing = records.get(entry_id)
         prior_attempts = (
             existing.attempts if existing is not None and existing.fingerprint == failure.fingerprint else 0
@@ -284,7 +281,7 @@ class SlotCardParking:
         return updated
 
     def record_success(self, entry_id: str) -> None:
-        records = self._load()
+        records = self.load()
         if entry_id in records:
             records.pop(entry_id, None)
             self._save(records)

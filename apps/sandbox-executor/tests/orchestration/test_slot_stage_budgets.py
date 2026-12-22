@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -156,8 +157,11 @@ def test_resume_with_a_command_clears_the_park(tmp_path: Path) -> None:
     rig = BudgetRig(tmp_path)
     rig.write_budgets([{"stage": "flow", "max_seconds": 60}])
     rig.settle(90.0)
-    assert rig.budgets.resume("card-1", "holon slot resume card-1", _NOW) is True
-    assert rig.budgets.is_parked("card-1") is False
+    assert (
+        rig.budgets.park_log.resume("card-1", "holon slot resume card-1", datetime.fromtimestamp(_NOW, UTC).isoformat())
+        is True
+    )
+    assert rig.budgets.park_log.is_parked("card-1") is False
 
 
 def test_a_blank_resume_command_is_refused(tmp_path: Path) -> None:
@@ -165,8 +169,8 @@ def test_a_blank_resume_command_is_refused(tmp_path: Path) -> None:
     rig.write_budgets([{"stage": "flow", "max_seconds": 60}])
     rig.settle(90.0)
     with pytest.raises(ValueError):
-        rig.budgets.resume("card-1", "  ", _NOW)
-    assert rig.budgets.is_parked("card-1") is True
+        rig.budgets.park_log.resume("card-1", "  ", datetime.fromtimestamp(_NOW, UTC).isoformat())
+    assert rig.budgets.park_log.is_parked("card-1") is True
 
 
 def test_settle_exit_without_a_card_entry_does_nothing(tmp_path: Path) -> None:

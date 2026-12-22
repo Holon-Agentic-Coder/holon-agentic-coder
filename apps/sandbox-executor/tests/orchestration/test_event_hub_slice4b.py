@@ -13,7 +13,7 @@ from sandbox_executor.flow.github.rest_client import RestClient, RestClientError
 from sandbox_executor.flow.in_flight import InFlightFlow, open_flow_pull_requests
 from sandbox_executor.flow.review import loop_iteration
 from sandbox_executor.flow.review.loop_iteration_events import event_hub_mergeability_or_probe
-from sandbox_executor.orchestration.event_hub_client import EventHubClient, EventHubClientError
+from sandbox_executor.orchestration.event_hub_client import BOARD, EventHubClient, EventHubClientError, HubEndpoint
 from sandbox_executor.orchestration.slot_card_feed import ProjectCardFeed
 from sandbox_executor.orchestration.work_queue import WorkEntry
 
@@ -26,20 +26,20 @@ class _FakeEventHubClient(EventHubClient):
         self.list_open_prs_calls: list[str | None] = []
         self.get_board_calls: list[str | None] = []
 
-    def get_pr(self, pr_number: int, repo: str | None = None) -> dict[str, Any]:
-        self.get_pr_calls.append((pr_number, repo))
-        if isinstance(self._pr, Exception):
-            raise self._pr
-        return self._pr
+    def read_prs(self, pr_number: int | None = None, *, repo: str | None = None) -> dict[str, Any]:
+        if pr_number is None:
+            self.list_open_prs_calls.append(repo)
+            response = self._open_prs
+        else:
+            self.get_pr_calls.append((pr_number, repo))
+            response = self._pr
+        if isinstance(response, Exception):
+            raise response
+        return response
 
-    def list_open_prs(self, repo: str | None = None) -> dict[str, Any]:
-        self.list_open_prs_calls.append(repo)
-        if isinstance(self._open_prs, Exception):
-            raise self._open_prs
-        return self._open_prs
-
-    def get_board(self, repo: str | None = None) -> dict[str, Any]:
-        self.get_board_calls.append(repo)
+    def call(self, endpoint: HubEndpoint, **params: Any) -> dict[str, Any]:
+        assert endpoint is BOARD
+        self.get_board_calls.append(params.get("repo"))
         if isinstance(self._board, Exception):
             raise self._board
         return self._board

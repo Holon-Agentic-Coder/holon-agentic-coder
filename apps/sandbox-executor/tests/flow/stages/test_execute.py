@@ -13,6 +13,7 @@ from sandbox_executor.decomposition_rule import (
 from sandbox_executor.entrypoint.executor import OVER_BUDGET_EXIT_CODE
 from sandbox_executor.flow import FlowContext, FlowStage, PipelineEngine, StageResult, StageStatus, run_execute_stage
 from sandbox_executor.flow.host_remote import HostRemoteError
+from sandbox_executor.flow.stages.decomposition import PlanDecomposition
 from sandbox_executor.flow_guard import SKIP_PUSH_DISPATCH_ERROR
 from sandbox_executor.git import EMPTY_DIFF_FAILURE_REASON, EMPTY_DIFF_STATUS
 from sandbox_executor.knowledge import ActionIndexDatabase, compute_context_fingerprint
@@ -288,7 +289,7 @@ class TestStage3ExitsBeforeDispatch:
 
     def test_an_over_deep_sub_intent_list_fails_undispatched(self, tmp_path, monkeypatch):
         decision = DecompositionDecision(DECISION_DECOMPOSED, sub_intents=[SUB_INTENT])
-        monkeypatch.setattr(f"{EXECUTE}._sub_intent_depth_error", lambda *_, **__: "Execute stage failed: too deep.")
+        monkeypatch.setattr(PlanDecomposition, "depth_error", lambda *_, **__: "Execute stage failed: too deep.")
         result, mocks = run_stage3(stage3_context(tmp_path), _plan_budget_decision={"return_value": decision})
         assert result.error == "Execute stage failed: too deep." and result.payload == {"dispatched": False}
         mocks["_dispatch_role"].assert_not_called()
@@ -401,7 +402,7 @@ class TestStage3ExitsAfterDispatch:
     def test_a_decomposed_report_runs_the_sub_intent_list(self, tmp_path, monkeypatch):
         decision = DecompositionDecision(DECISION_DECOMPOSED, sub_intents=[SUB_INTENT])
         done = StageResult(stage=FlowStage.EXECUTE, status=StageStatus.SUCCESS)
-        monkeypatch.setattr(f"{EXECUTE}._sub_intent_depth_error", lambda *_, **__: None)
+        monkeypatch.setattr(PlanDecomposition, "depth_error", lambda *_, **__: None)
         result, mocks = run_stage3(
             stage3_context(tmp_path),
             _plan_budget_decision={"return_value": decision},

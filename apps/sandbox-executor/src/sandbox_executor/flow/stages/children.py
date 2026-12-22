@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import copy
+import logging
 import os
 import re
 from collections.abc import Callable
@@ -31,12 +32,12 @@ from sandbox_executor.flow.github.merge import merge_child_pr
 from sandbox_executor.flow.stage_status import REVIEW_BOUNDARY_STATUSES
 from sandbox_executor.flow.stages.child_resume_state import _load_child_checkpoint
 from sandbox_executor.flow.stages.integration import integrate_children
-from sandbox_executor.flow.stages.swallowed_stage_failure import _log_swallowed_stage_failure
 from sandbox_executor.flow.stages.work_item_children import propagate_work_item
 from sandbox_executor.flow.target_sync_hooks import _hand_down_target_merge_notice, at_turn_boundary
 from sandbox_executor.intent_assumption_rules import default_assumptions_fields
 from sandbox_executor.redaction import redact_agent_secrets
 
+logger = logging.getLogger(__name__)
 _PR_URL_RE = re.compile(r"https?://\S+/pull/\d+")
 ChildPipelineRunner = Callable[[FlowContext, FlowStage | None], dict[str, StageResult]]
 _default_child_pipeline_runner: ChildPipelineRunner | None = None
@@ -310,12 +311,12 @@ def run_children(
         return _drive_children(context, start_time, payload, run_child=run_child)
     # why: an exception reaching the pipeline would store a payload-less failure over the checkpointed progress
     except Exception as exc:
-        _log_swallowed_stage_failure("sub-intent loop", exc)
+        logger.warning("%s failed (%s)", "sub-intent loop", type(exc).__name__)
         error = f"Execute stage failed: the sub-intent loop raised {type(exc).__name__}: {exc}"
         try:
             _save_progress(context, start_time, payload)
         except Exception as save_exc:
-            _log_swallowed_stage_failure("progress checkpoint save", save_exc)
+            logger.warning("%s failed (%s)", "progress checkpoint save", type(save_exc).__name__)
             # why: a failing save never replaces the original failure; it is reported next to it.
             error += f" (the progress checkpoint could not be saved either: {type(save_exc).__name__}: {save_exc})"
         return _stage_failure(context, FlowStage.EXECUTE, start_time, redact_agent_secrets(error), **payload)

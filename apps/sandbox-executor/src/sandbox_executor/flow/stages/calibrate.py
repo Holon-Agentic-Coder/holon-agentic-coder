@@ -44,7 +44,6 @@ from sandbox_executor.flow.stage5_ci_budget import _EXCLUDED_TOTAL_KEY, _outside
 from sandbox_executor.flow.stages.branch_checkout import _checkout_execution_branch
 from sandbox_executor.flow.stages.calibrate_fastpath import _fastpath_stage_payload, _log_calibration_complete
 from sandbox_executor.flow.stages.calibrate_step_down import _step_down_calibration_model, _step_down_payload
-from sandbox_executor.flow.stages.swallowed_stage_failure import _log_swallowed_stage_failure
 from sandbox_executor.git import run_git
 from sandbox_executor.knowledge import promote_pending_candidates, reconcile_records
 from sandbox_executor.ledger import LedgerRewriteError
@@ -342,6 +341,6 @@ def _calibrate_execution_branch(context: FlowContext, merged_head_ci: dict[str, 
     except (CalibrationFormatError, CalibrationSelfCheckError) as e:
         return _fail_closed(context, start_time, calibrated_created, e)
     except Exception as e:
-        _log_swallowed_stage_failure("stage 5 calibration", e)
+        logger.warning("%s failed (%s)", "stage 5 calibration", type(e).__name__)
         return _fail_calibration(context, start_time, calibrated_created, e)
     return _finish_calibration(context, start_time, outcome, start_sha, merged_head_ci)

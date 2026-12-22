@@ -3,7 +3,6 @@ from __future__ import annotations
 import json
 import stat
 import subprocess
-import time
 from pathlib import Path
 
 import pytest
@@ -19,6 +18,7 @@ from sandbox_executor.flow.stages.execute import run_execute_stage
 from sandbox_executor.git import run_git as real_run_git
 
 from tests.flow.helpers import _append_jsonl, _configure_identity, _git
+from tests.flow.sleep_patch import time_with_sleep
 
 EXECUTE = "sandbox_executor.flow.stages.execute"
 HOST_REMOTE = "sandbox_executor.flow.host_remote"
@@ -93,18 +93,9 @@ def _make_context(host: Path, checkpoint_path: Path | None = None) -> FlowContex
     )
 
 
-class _ScopedTime:
-    # why: patching host_remote.time instead of time.sleep avoids leaking into subprocess, threading, and ledger locks.
-    def __init__(self, sleep):
-        self.sleep = sleep
-
-    def __getattr__(self, name):
-        return getattr(time, name)
-
-
 def _patch_host_remote_sleep(monkeypatch: pytest.MonkeyPatch) -> list[float]:
     sleeps: list[float] = []
-    monkeypatch.setattr(f"{HOST_REMOTE}.time", _ScopedTime(sleeps.append))
+    monkeypatch.setattr(f"{HOST_REMOTE}.time", time_with_sleep(sleeps.append))
     return sleeps
 
 

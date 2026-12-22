@@ -30,16 +30,12 @@ def recorded_run_git(ancestor_code: int, push_code: int = 0, push_stderr: str = 
     return calls, run
 
 
-def push_call(calls: list[list[str]]) -> list[str]:
-    return next(call for call in calls if call[:1] == ["push"])
-
-
 def test_descending_head_is_pushed_without_force_or_lease(monkeypatch: pytest.MonkeyPatch) -> None:
     calls, run = recorded_run_git(ancestor_code=0)
     monkeypatch.setattr(calibrate_rebuild, "run_git", run)
     ctx = FlowContext(target_worktree="/repo", execution_branch=EXEC)
     _replace_remote_branch(ctx, CALIBRATED, START_SHA, LEASE_SHA)
-    push = push_call(calls)
+    push = next(call for call in calls if call[:1] == ["push"])
     assert not any(arg.startswith("--force") for arg in push)
     assert push[-1] == REFSPEC
     assert "origin" in push
@@ -50,7 +46,7 @@ def test_non_descending_head_keeps_the_explicit_lease_push(monkeypatch: pytest.M
     monkeypatch.setattr(calibrate_rebuild, "run_git", run)
     ctx = FlowContext(target_worktree="/repo", execution_branch=EXEC)
     _replace_remote_branch(ctx, CALIBRATED, START_SHA, LEASE_SHA)
-    push = push_call(calls)
+    push = next(call for call in calls if call[:1] == ["push"])
     assert f"--force-with-lease=refs/heads/{CALIBRATED}:{LEASE_SHA}" in push
 
 

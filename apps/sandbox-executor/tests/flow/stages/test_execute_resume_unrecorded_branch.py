@@ -145,14 +145,10 @@ def _record_success(work: Path) -> None:
     record_row(work, EXEC_ID, "success")
 
 
-def _record_failure(work: Path) -> None:
-    record_row(work, EXEC_ID, "failure", partial_head=code_commit(work))
-
-
 @pytest.mark.parametrize(
     ("setup", "args"),
     [
-        (_record_failure, 4),
+        (lambda work: record_row(work, EXEC_ID, "failure", partial_head=code_commit(work)), 4),
         (_no_execution_branch, 3),
         (lambda work: code_commit(work, "executions/E-100-claude-agent-claude-opus-5-5.md", notes=False), 3),
     ],

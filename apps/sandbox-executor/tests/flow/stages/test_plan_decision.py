@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Callable
 from pathlib import Path
 from typing import Any, ClassVar
 
@@ -15,13 +14,9 @@ from sandbox_executor.git import run_git
 from sandbox_executor.ledger import read_merged_rows_at_ref
 
 from tests.flow.helpers import SUB_INTENT_LIST, BudgetRoleAgents, _budget_context, _git
-from tests.flow.stage_templates import AgentsSpec, StageStart
+from tests.flow.stage_templates import AgentsSpec
 
 PLANS_LEDGER = "holon-knowledge/ledger/plans.jsonl"
-
-
-def _planned(stage_start: Callable[..., StageStart], plan: tuple[float, str], *, records: bool) -> StageStart:
-    return stage_start("plan", AgentsSpec(plans=(plan,), planner_records_decision=records))
 
 
 def _origin_tip(host: Path, branch: str) -> str:
@@ -43,7 +38,7 @@ def _origin_ledger_bytes(host: Path, ctx: FlowContext) -> str:
 
 class TestRecordedPlanDecision:
     def test_recorded_decomposed_row_is_returned_without_a_write(self, stage_start):
-        start = _planned(stage_start, (9.0, SUB_INTENT_LIST), records=True)
+        start = stage_start("plan", AgentsSpec(plans=((9.0, SUB_INTENT_LIST),), planner_records_decision=True))
         host, ctx = start.host, start.ctx
         tip = _origin_tip(host, str(ctx.plan_branch))
         (row,) = _origin_plan_rows(host, ctx)
@@ -56,7 +51,7 @@ class TestRecordedPlanDecision:
         assert _origin_tip(host, str(ctx.plan_branch)) == tip
 
     def test_recorded_decision_is_never_re_decided_from_the_plan_file(self, stage_start, monkeypatch):
-        start = _planned(stage_start, (2.0, ""), records=True)
+        start = stage_start("plan", AgentsSpec(plans=((2.0, ""),), planner_records_decision=True))
         agents_ctx = start.ctx
         show_calls: list[tuple] = []
         monkeypatch.setattr(
@@ -94,7 +89,7 @@ class TestRecordedPlanDecision:
 
 class TestPlanDecisionBackfill:
     def test_older_row_gains_exactly_one_superseding_row(self, stage_start):
-        start = _planned(stage_start, (9.0, SUB_INTENT_LIST), records=False)
+        start = stage_start("plan", AgentsSpec(plans=((9.0, SUB_INTENT_LIST),), planner_records_decision=False))
         host, ctx = start.host, start.ctx
         planner_ledger = _origin_ledger_bytes(host, ctx)
         (planner_row,) = _origin_plan_rows(host, ctx)
@@ -121,7 +116,7 @@ class TestPlanDecisionBackfill:
         assert len(_git(host, "worktree", "list").splitlines()) == 1
 
     def test_failed_back_fill_is_logged_and_the_decision_still_applies(self, stage_start, monkeypatch):
-        start = _planned(stage_start, (12.6, ""), records=False)
+        start = stage_start("plan", AgentsSpec(plans=((12.6, ""),), planner_records_decision=False))
         host, ctx = start.host, start.ctx
         tip = _origin_tip(host, str(ctx.plan_branch))
 
@@ -140,7 +135,7 @@ class TestPlanDecisionBackfill:
         assert len(_git(host, "worktree", "list").splitlines()) == 1
 
     def test_superseding_row_increments_a_recorded_revision(self, stage_start):
-        start = _planned(stage_start, (2.0, ""), records=False)
+        start = stage_start("plan", AgentsSpec(plans=((2.0, ""),), planner_records_decision=False))
         host, ctx = start.host, start.ctx
         (planner_row,) = _origin_plan_rows(host, ctx)
         decision = should_decompose(planner_row, "# Plan\n", ctx.intent_data)
@@ -225,7 +220,7 @@ class TestStage3ExecutesThePlanRowsDecision:
 
     @pytest.mark.parametrize("planner_records_decision", [True, False], ids=["recorded", "older-planner-image"])
     def test_in_budget_plan_executes_exactly_as_before(self, stage_start, planner_records_decision):
-        start = _planned(stage_start, (5.0, ""), records=planner_records_decision)
+        start = stage_start("plan", AgentsSpec(plans=((5.0, ""),), planner_records_decision=planner_records_decision))
         host, agents, ctx = start.host, start.agents, start.ctx
 
         res = run_execute_stage(ctx)

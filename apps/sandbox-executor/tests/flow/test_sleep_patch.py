@@ -11,9 +11,7 @@ from tests.flow.sleep_patch import scoped_sleep_patch, time_with_sleep
 
 def test_module_sleep_is_the_mock_and_other_attributes_stay_real():
     calls: list[float] = []
-
-    def fake_sleep(seconds: float) -> None:
-        calls.append(seconds)
+    fake_sleep = calls.append
 
     with scoped_sleep_patch("sandbox_executor.flow.github.ci", fake_sleep) as patched:
         assert patched is fake_sleep
@@ -32,12 +30,8 @@ def test_real_time_module_is_untouched_and_restored():
 
 def test_real_child_does_not_reach_the_mock():
     calls: list[float] = []
-
-    def fake_sleep(seconds: float) -> None:
-        calls.append(seconds)
-
     code = "import time; time.sleep(0.2)"
-    with scoped_sleep_patch("sandbox_executor.flow.github.ci", fake_sleep):
+    with scoped_sleep_patch("sandbox_executor.flow.github.ci", calls.append):
         subprocess.run([sys.executable, "-c", code], check=True)
     assert calls == []
 

@@ -35,6 +35,7 @@ from tests.calibrate_scenarios import approved_at_execution_head
 from tests.flow.helpers import _git
 from tests.flow.sync_boundary_repos import (
     APP,
+    APP_RESOLVED,
     BASE,
     CLEAN_TARGET_MOVE,
     CODE_BASE,
@@ -47,8 +48,6 @@ from tests.flow.sync_boundary_repos import (
 from tests.flow.test_sync_boundaries import FakeResolverDispatcher, _inject_ledger_conflict
 from tests.flow_repo_templates import FlowCommit, flow_history_copy
 from tests.ledger_conflict_repos import FLOW_BRANCH
-
-APP_RESOLVED = (lambda work: (work / APP).write_text("x = 1\ny = 2\n", encoding="utf-8"), "resolved")
 
 
 def _ctx(work: Path, *, dispatcher: FakeResolverDispatcher | None = None) -> FlowContext:

@@ -7,7 +7,7 @@ import socket
 import subprocess
 import sys
 import threading
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 
 import pytest
@@ -25,11 +25,12 @@ from sandbox_executor.flow.checkpoint_discovery import get_default_checkpoint_pa
 from sandbox_executor.flow.run_lock import acquire_flow_run_lock, release_flow_run_lock, run_lock_path
 from sandbox_executor.flow.run_lock_record import RunLockHolder
 
+from tests.flow.admission_scenarios import OWN_PLAN
 from tests.flow.helpers import OTHER_PLAN, FakeGh, _git, make_plan_branch
 
-OWN_PLAN = "I-100-own/P-101-cccccccc-claude-agent-claude-opus-5-5/_"
 CONTENTION_KIND = "admission_lock_contention"
 LOCK_MODULE = sys.modules[admission_lock.__module__]
+LOCAL_HOLDER = RunLockHolder(0, socket.gethostname(), "2026-12-17T00:00:00+00:00", "admission", "/elsewhere", "")
 
 
 @pytest.fixture(autouse=True)
@@ -48,11 +49,9 @@ def test_lock_path_is_in_the_common_git_directory_of_every_worktree(flow_repos, 
 
 
 def test_lock_path_fails_closed_when_git_fails(tmp_path):
-    def failing_git(args, cwd):
-        return subprocess.CompletedProcess(["git", *args], 128, "", "fatal: not a git repository")
-
+    failed = subprocess.CompletedProcess(["git", "rev-parse"], 128, "", "fatal: not a git repository")
     with pytest.raises(AdmissionLockError, match="git-common-dir"):
-        admission_lock_path(str(tmp_path), failing_git)
+        admission_lock_path(str(tmp_path), lambda args, cwd: failed)
 
 
 def test_a_second_holder_times_out_then_acquires_after_release(flow_repos, tmp_path):
@@ -105,13 +104,9 @@ def _hold_lock_as(path: str, holder: RunLockHolder | None) -> int:
     return descriptor
 
 
-def _holder_record(pid: int, host: str | None = None) -> RunLockHolder:
-    return RunLockHolder(pid, host or socket.gethostname(), "2026-12-17T00:00:00+00:00", "admission", "/elsewhere", "")
-
-
 def test_a_waiter_keeps_waiting_while_a_live_holder_holds_the_lock_beyond_120_seconds(flow_repos, monkeypatch):
     host, _origin = flow_repos
-    descriptor = _hold_lock_as(admission_lock_path(str(host)), _holder_record(os.getpid()))
+    descriptor = _hold_lock_as(admission_lock_path(str(host)), replace(LOCAL_HOLDER, pid=os.getpid()))
     clock = {"now": 0.0}
 
     def fake_sleep(seconds: float) -> None:
@@ -133,7 +128,7 @@ def test_a_waiter_keeps_waiting_while_a_live_holder_holds_the_lock_beyond_120_se
 
 def test_a_wait_past_the_bound_raises_a_contention_kind(flow_repos):
     host, _origin = flow_repos
-    descriptor = _hold_lock_as(admission_lock_path(str(host)), _holder_record(os.getpid()))
+    descriptor = _hold_lock_as(admission_lock_path(str(host)), replace(LOCAL_HOLDER, pid=os.getpid()))
     try:
         with (
             pytest.raises(AdmissionLockError, match="held the admission lock") as raised,
@@ -232,7 +227,7 @@ def _recovery_lines(lines: list[str]) -> list[str]:
 def test_a_lock_inherited_by_a_child_of_a_dead_holder_is_recovered_with_a_log_line(flow_repos):
     host, _origin = flow_repos
     dead_pid = _dead_pid()
-    descriptor = _hold_lock_as(admission_lock_path(str(host)), _holder_record(dead_pid))
+    descriptor = _hold_lock_as(admission_lock_path(str(host)), replace(LOCAL_HOLDER, pid=dead_pid))
     inheritor = subprocess.Popen(["sleep", "30"], pass_fds=(descriptor,))
     os.close(descriptor)
     lines: list[str] = []
@@ -252,7 +247,7 @@ def test_waiters_racing_to_recover_a_dead_holder_hold_the_lock_one_at_a_time(flo
     host, _origin = flow_repos
     second = tmp_path / "second"
     _git(host, "worktree", "add", "-q", "--detach", str(second), "main")
-    descriptor = _hold_lock_as(admission_lock_path(str(host)), _holder_record(_dead_pid()))
+    descriptor = _hold_lock_as(admission_lock_path(str(host)), replace(LOCAL_HOLDER, pid=_dead_pid()))
     lines: list[str] = []
     guard, inside = threading.Lock(), {"now": 0, "most": 0}
     start = threading.Barrier(2, timeout=10)
@@ -305,7 +300,7 @@ def test_a_lock_held_with_no_holder_record_is_waited_for_not_recovered(flow_repo
 
 def test_a_live_holder_is_never_recovered_even_when_its_lock_is_inherited(flow_repos):
     host, _origin = flow_repos
-    _assert_waited_for_not_recovered(host, _holder_record(os.getpid()))
+    _assert_waited_for_not_recovered(host, replace(LOCAL_HOLDER, pid=os.getpid()))
 
 
 @pytest.mark.parametrize("other_host", ["elsewhere.invalid", ""])

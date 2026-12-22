@@ -129,10 +129,6 @@ def recorded_calls(monkeypatch: pytest.MonkeyPatch) -> Callable[[dict[str, int]]
     return install
 
 
-def _verdict(lint_passed: bool, tests_passed: bool, step: str = "", tail: str = "") -> _ConsolidatedTreeVerdict:
-    return _ConsolidatedTreeVerdict(lint_passed, tests_passed, step, tail)
-
-
 @pytest.fixture(autouse=True)
 def no_ambient_pytest_addopts(monkeypatch: pytest.MonkeyPatch) -> None:
     # why: the Stage 3 test runner exports PYTEST_ADDOPTS=-rfE and the consolidated tree verifier copies the
@@ -229,7 +225,7 @@ def test_two_patches_that_each_pass_alone_are_not_pushed_when_the_combined_tree_
     repo, base_sha = _init_git_repo(tmp_path)
     pushes: list[str] = []
     coordinator = _streaming_coordinator(
-        tmp_path, base_sha, lambda _tree: _verdict(False, False, LINT_STEP, "boom"), pushes
+        tmp_path, base_sha, lambda _tree: _ConsolidatedTreeVerdict(False, False, LINT_STEP, "boom"), pushes
     )
 
     outcome, _settled, _rerun, _resolved, _unseen = coordinator.run(_failing_status())
@@ -244,7 +240,7 @@ def test_two_patches_that_each_pass_alone_are_not_pushed_when_the_combined_tree_
 def test_a_passing_combined_tree_is_pushed_once_as_a_single_commit(tmp_path: Path) -> None:
     repo, base_sha = _init_git_repo(tmp_path)
     pushes: list[str] = []
-    coordinator = _streaming_coordinator(tmp_path, base_sha, lambda _tree: _verdict(True, True), pushes)
+    coordinator = _streaming_coordinator(tmp_path, base_sha, lambda _tree: _ConsolidatedTreeVerdict(True, True), pushes)
 
     outcome, _settled, _rerun, _resolved, _unseen = coordinator.run(_failing_status())
 
@@ -259,7 +255,7 @@ def test_a_failing_verdict_overrides_the_resolvers_own_pass_flags(tmp_path: Path
     _repo, base_sha = _init_git_repo(tmp_path)
     pushes: list[str] = []
     coordinator = _streaming_coordinator(
-        tmp_path, base_sha, lambda _tree: _verdict(False, True, LINT_STEP, "lint"), pushes
+        tmp_path, base_sha, lambda _tree: _ConsolidatedTreeVerdict(False, True, LINT_STEP, "lint"), pushes
     )
 
     outcome, _settled, _rerun, _resolved, _unseen = coordinator.run(_failing_status())
@@ -333,7 +329,7 @@ def test_verification_runs_after_the_combined_commit_and_before_the_branch_advan
         head = run_git(["rev-parse", "HEAD"], cwd=worktree).stdout.strip()
         branch = run_git(["rev-parse", "refs/heads/feature/streaming"], cwd=worktree).stdout.strip()
         seen.append((contents, head, branch))
-        return _verdict(True, True)
+        return _ConsolidatedTreeVerdict(True, True)
 
     request = _ConsolidationRequest(str(repo), "feature/streaming", base_sha, [("alpha", patch)], "consolidate")
     head, applied, error = _consolidate_with_verification(request, verify)

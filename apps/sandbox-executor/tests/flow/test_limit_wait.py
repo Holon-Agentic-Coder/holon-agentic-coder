@@ -43,14 +43,11 @@ def isolated_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return tmp_path
 
 
-def _park_record(stage: str, reset_at: datetime | None) -> dict[str, Any]:
-    return build_record(stage, ExhaustedRunner(AGENT, PARKED_MODEL), QuotaStop(reset_at), "2026-12-16T21:59:00Z")
-
-
-def _parked(stage: FlowStage, reset_at: datetime | None) -> StageResult:
-    return StageResult(
-        stage=stage, status=StageStatus.FAILED, payload={PAYLOAD_KEY: _park_record(stage.value, reset_at)}
+def _parked(stage: FlowStage, reset_at: datetime | None = NEAR_RESET, agent: str = AGENT) -> StageResult:
+    record = build_record(
+        stage.value, ExhaustedRunner(agent, PARKED_MODEL), QuotaStop(reset_at), "2026-12-16T21:59:00Z"
     )
+    return StageResult(stage=stage, status=StageStatus.FAILED, payload={PAYLOAD_KEY: record})
 
 
 def _context(worktree: Path) -> FlowContext:
@@ -115,7 +112,7 @@ def test_limit_wait_window_reads_the_environment(raw: str, expected: int) -> Non
 
 
 def test_park_record_resumes_one_minute_after_the_reset() -> None:
-    record = _park_record("plan", NEAR_RESET)
+    record = _parked(FlowStage.PLAN).payload[PAYLOAD_KEY]
     assert record["status"] == "parked_quota"
     assert record["reset_at"] == "2026-12-16T22:20:00Z"
     assert record["resume_after"] == "2026-12-16T22:21:00Z"
@@ -131,12 +128,12 @@ def test_park_record_resumes_one_minute_after_the_reset() -> None:
     ],
 )
 def test_decision_table(reset_at: datetime | None, kind: str, seconds: float) -> None:
-    decision = decide_limit_wait(_park_record("plan", reset_at), NOW, 3600)
+    decision = decide_limit_wait(_parked(FlowStage.PLAN, reset_at).payload[PAYLOAD_KEY], NOW, 3600)
     assert (decision.kind, decision.seconds) == (kind, seconds)
 
 
 def test_only_a_failed_result_with_a_parked_record_is_parked() -> None:
-    parked = _parked(FlowStage.PLAN, NEAR_RESET)
+    parked = _parked(FlowStage.PLAN)
     assert parked_quota_record(parked) == parked.payload[PAYLOAD_KEY]
     succeeded = StageResult(stage=FlowStage.PLAN, status=StageStatus.SUCCESS, payload=dict(parked.payload))
     assert parked_quota_record(succeeded) is None
@@ -148,9 +145,7 @@ def test_named_reset_inside_the_window_is_waited_out_and_the_stage_resumes(
 ) -> None:
     context = _context(tmp_path)
     checkpoint = tmp_path / "checkpoint.json"
-    plan = _ScriptedStage(
-        _parked(FlowStage.PLAN, NEAR_RESET), StageResult(stage=FlowStage.PLAN, status=StageStatus.SUCCESS)
-    )
+    plan = _ScriptedStage(_parked(FlowStage.PLAN), StageResult(stage=FlowStage.PLAN, status=StageStatus.SUCCESS))
     _stop_at_execute(monkeypatch)
     engine, sleep = _engine(context, checkpoint)
 
@@ -193,7 +188,7 @@ def test_execute_resumes_its_partial_work_after_the_wait(tmp_path: Path, monkeyp
     context = _context(tmp_path)
     context.stage_results["plan"] = StageResult(stage=FlowStage.PLAN, status=StageStatus.SUCCESS)
     execute = _ScriptedStage(
-        _parked(FlowStage.EXECUTE, NEAR_RESET), StageResult(stage=FlowStage.EXECUTE, status=StageStatus.FAILED)
+        _parked(FlowStage.EXECUTE), StageResult(stage=FlowStage.EXECUTE, status=StageStatus.FAILED)
     )
     monkeypatch.setattr(pipeline_module, "run_execute_stage", execute)
     engine, sleep = _engine(context, tmp_path / "checkpoint.json", from_stage="execute")
@@ -251,7 +246,7 @@ def test_a_second_park_on_the_same_reset_halts_instead_of_waiting_again(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     context = _context(tmp_path)
-    plan = _ScriptedStage(_parked(FlowStage.PLAN, NEAR_RESET), _parked(FlowStage.PLAN, NEAR_RESET))
+    plan = _ScriptedStage(_parked(FlowStage.PLAN), _parked(FlowStage.PLAN))
     monkeypatch.setattr(pipeline_module, "run_plan_stage", plan)
     engine, sleep = _engine(context, tmp_path / "checkpoint.json")
 
@@ -278,19 +273,12 @@ class _FakeEngine:
         self.context.stage_results[stage.value] = result
 
 
-def _parked_by(stage: FlowStage, agent: str) -> StageResult:
-    record = build_record(
-        stage.value, ExhaustedRunner(agent, PARKED_MODEL), QuotaStop(NEAR_RESET), "2026-12-16T21:59:00Z"
-    )
-    return StageResult(stage=stage, status=StageStatus.FAILED, payload={PAYLOAD_KEY: record})
-
-
 @pytest.mark.parametrize("parked_agent", [AGENT, "codex-agent"])
 def test_a_review_wait_keeps_the_flow_runner(tmp_path: Path, parked_agent: str) -> None:
     context = _context(tmp_path)
     engine = _FakeEngine(
         context,
-        _parked_by(FlowStage.REVIEW, parked_agent),
+        _parked(FlowStage.REVIEW, agent=parked_agent),
         StageResult(stage=FlowStage.REVIEW, status=StageStatus.SUCCESS),
     )
 
@@ -305,7 +293,7 @@ def test_a_plan_park_naming_another_runner_keeps_the_flow_runner(tmp_path: Path)
     context = _context(tmp_path)
     engine = _FakeEngine(
         context,
-        _parked_by(FlowStage.PLAN, "codex-agent"),
+        _parked(FlowStage.PLAN, agent="codex-agent"),
         StageResult(stage=FlowStage.PLAN, status=StageStatus.SUCCESS),
     )
 

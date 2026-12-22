@@ -28,8 +28,9 @@ def repo(tmp_path: Path) -> Path:
     return path
 
 
-def _record(path: str) -> dict[str, object]:
-    return json.loads(Path(path).read_text(encoding="utf-8"))
+def _assert_recorded(path: str | None, field: str, expected: object) -> None:
+    record = json.loads(Path(str(path)).read_text(encoding="utf-8"))
+    assert record[field] == expected
 
 
 def _stale_record(path: str, pid: int, run_id: str = "stale0run") -> RunLockHolder:
@@ -43,7 +44,7 @@ def test_acquiring_records_the_holder_in_the_common_git_directory(repo: Path) ->
 
     assert held is not None
     assert held.path == os.path.join(os.path.realpath(repo / ".git"), "holon-flow-run-alpha.lock")
-    assert _record(held.path) == {
+    assert json.loads(Path(held.path).read_text(encoding="utf-8")) == {
         "pid": os.getpid(),
         "host": socket.gethostname(),
         "started_at": held.holder.started_at,
@@ -81,7 +82,7 @@ def test_a_live_holder_in_another_process_refuses_the_second_run(repo: Path, tmp
     message = str(refused.value)
     assert f"pid {holder.pid} on {socket.gethostname()}" in message
     assert refused.value.path in message
-    assert _record(refused.value.path)["pid"] == holder.pid
+    _assert_recorded(refused.value.path, "pid", holder.pid)
 
 
 def test_different_slugs_are_held_at_the_same_time(repo: Path, lock_holder) -> None:
@@ -90,8 +91,8 @@ def test_different_slugs_are_held_at_the_same_time(repo: Path, lock_holder) -> N
     held = acquire_flow_run_lock(str(repo), "beta", "run2")
 
     assert held is not None
-    assert _record(held.path)["pid"] == os.getpid()
-    assert _record(str(run_lock_path(str(repo), "alpha")))["pid"] == holder.pid
+    _assert_recorded(held.path, "pid", os.getpid())
+    _assert_recorded(run_lock_path(str(repo), "alpha"), "pid", holder.pid)
 
 
 def test_the_lock_is_re_entrant_within_the_holding_process(repo: Path) -> None:
@@ -110,7 +111,7 @@ def test_a_record_under_a_free_lock_is_taken_over_and_logged(repo: Path, caplog)
 
     assert held is not None and held.stale == stale
     assert f"Taking over flow run lock {path} from pid 4242" in caplog.text
-    assert _record(path)["pid"] == os.getpid()
+    _assert_recorded(path, "pid", os.getpid())
 
 
 def test_a_dead_holder_whose_lock_a_fork_still_holds_is_taken_over(repo: Path, caplog) -> None:
@@ -131,7 +132,7 @@ def test_a_dead_holder_whose_lock_a_fork_still_holds_is_taken_over(repo: Path, c
     assert held is not None and held.stale is not None and held.stale.pid == dead
     assert f"from pid {dead}" in caplog.text
     assert "its pid is dead" in caplog.text
-    assert _record(path)["pid"] == os.getpid()
+    _assert_recorded(path, "pid", os.getpid())
 
 
 def test_a_live_pid_is_never_taken_over_even_by_a_record_check(repo: Path, lock_holder) -> None:
@@ -141,7 +142,7 @@ def test_a_live_pid_is_never_taken_over_even_by_a_record_check(repo: Path, lock_
     with pytest.raises(FlowRunLockHeld):
         acquire_flow_run_lock(str(repo), "alpha", "run2")
 
-    assert _record(path)["pid"] == holder.pid
+    _assert_recorded(path, "pid", holder.pid)
 
 
 def test_a_holder_on_another_host_is_never_taken_over(repo: Path) -> None:
@@ -216,7 +217,7 @@ def test_hold_starts_the_reaper_run_with_the_stale_run_id(repo: Path, monkeypatc
 
     ((slug, run_id, stale),) = started
     assert (slug, stale) == ("alpha", ["oldrun"])
-    assert _record(str(run_lock_path(str(repo), "alpha")))["run_id"] == run_id
+    _assert_recorded(run_lock_path(str(repo), "alpha"), "run_id", run_id)
 
 
 def test_hold_sweeps_stale_locks_after_starting_the_reaper(repo: Path, monkeypatch) -> None:
@@ -246,7 +247,7 @@ def test_acquire_retries_when_the_path_is_unlinked_between_open_and_flock(repo: 
     held = acquire_flow_run_lock(str(repo), "alpha", "run1")
 
     assert held is not None and held.stale is None
-    assert _record(held.path)["pid"] == os.getpid()
+    _assert_recorded(held.path, "pid", os.getpid())
 
 
 def test_sweep_removes_a_free_lock_holding_a_dead_holder_record(repo: Path) -> None:
@@ -280,7 +281,7 @@ def test_sweep_preserves_a_lock_recorded_to_another_host(repo: Path) -> None:
     Path(path).write_text(json.dumps(asdict(remote), sort_keys=True), encoding="utf-8")
 
     assert run_lock.sweep_stale_flow_run_locks(str(repo)) == 0
-    assert _record(path)["host"] == "elsewhere.invalid"
+    _assert_recorded(path, "host", "elsewhere.invalid")
 
 
 def test_sweep_preserves_an_unparsable_non_empty_record(repo: Path) -> None:
@@ -332,7 +333,7 @@ def test_sweep_preserves_a_lock_a_live_holder_still_holds(repo: Path, lock_holde
     path = str(run_lock_path(str(repo), "alpha"))
 
     assert run_lock.sweep_stale_flow_run_locks(str(repo)) == 0
-    assert _record(path)["pid"] == holder.pid
+    _assert_recorded(path, "pid", holder.pid)
 
 
 def test_sweep_preserves_a_lock_this_process_already_holds(repo: Path) -> None:
@@ -340,7 +341,7 @@ def test_sweep_preserves_a_lock_this_process_already_holds(repo: Path) -> None:
     assert held is not None
 
     assert run_lock.sweep_stale_flow_run_locks(str(repo)) == 0
-    assert _record(held.path)["pid"] == os.getpid()
+    _assert_recorded(held.path, "pid", os.getpid())
     release_flow_run_lock()
 
 
@@ -365,7 +366,7 @@ def test_sweep_never_unlinks_a_live_lock_recreated_between_its_open_and_flock(re
     monkeypatch.setattr(run_lock, "_read_text", read_text_after_recreation)
 
     assert run_lock.sweep_stale_flow_run_locks(str(repo)) == 0
-    assert _record(path)["run_id"] == "live1"
+    _assert_recorded(path, "run_id", "live1")
 
 
 def test_sweep_outside_a_repository_removes_nothing(tmp_path: Path) -> None:

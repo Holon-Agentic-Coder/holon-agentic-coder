@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import shutil
 import subprocess
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -10,7 +12,8 @@ from sandbox_executor.entrypoint.conflict_resolver import DECISION_PATH, Resolve
 from sandbox_executor.entrypoint.conflict_resolver_mechanical import resolve_mechanical_paths
 from sandbox_executor.entrypoint.conflict_resolver_verify import RESOLVED, Verdict
 
-from tests.hermetic_fixtures import uv_available
+from tests.hermetic_fixtures import UV
+from tests.shallow_wrapper_helpers import checked_git
 
 LEDGER_PATHS = [
     "holon-knowledge/ledger/intents.jsonl",
@@ -18,10 +21,6 @@ LEDGER_PATHS = [
     "holon-knowledge/ledger/executions.jsonl",
     "holon-knowledge/ledger/pending/2026/executions.jsonl",
 ]
-
-
-def _git(repo: Path, *args: str) -> str:
-    return subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, text=True).stdout
 
 
 def _write(repo: Path, rel: str, text: str) -> None:
@@ -32,15 +31,15 @@ def _write(repo: Path, rel: str, text: str) -> None:
 
 def _commit(repo: Path, rel: str, text: str, message: str) -> None:
     _write(repo, rel, text)
-    _git(repo, "add", rel)
-    _git(repo, "commit", "-q", "-m", message)
+    checked_git(repo, "add", rel)
+    checked_git(repo, "commit", "-q", "-m", message)
 
 
 def _init(repo: Path) -> None:
     repo.mkdir()
-    _git(repo, "init", "-q", "-b", "main")
-    _git(repo, "config", "user.email", "t@example.com")
-    _git(repo, "config", "user.name", "T")
+    checked_git(repo, "init", "-q", "-b", "main")
+    checked_git(repo, "config", "user.email", "t@example.com")
+    checked_git(repo, "config", "user.name", "T")
 
 
 def _marked(ours: str, theirs: str) -> str:
@@ -54,7 +53,7 @@ def _synthetic_conflict(tmp_path: Path, rel: str, base: str | None, ours: str, t
     if base is not None:
         _commit(repo, rel, base, "base")
     _write(repo, rel, _marked(ours, theirs))
-    merge_base = _git(repo, "rev-parse", "HEAD").strip()
+    merge_base = checked_git(repo, "rev-parse", "HEAD")
     return repo, merge_base
 
 
@@ -62,11 +61,11 @@ def _merged_ledger_conflict(tmp_path: Path, rel: str, base: str, ours: str, thei
     repo = tmp_path / "repo"
     _init(repo)
     _commit(repo, rel, base, "base")
-    _git(repo, "checkout", "-q", "-b", "feature")
+    checked_git(repo, "checkout", "-q", "-b", "feature")
     _commit(repo, rel, ours, "ours rows")
-    _git(repo, "checkout", "-q", "main")
+    checked_git(repo, "checkout", "-q", "main")
     _commit(repo, rel, theirs, "theirs rows")
-    merge_base = _git(repo, "rev-parse", "HEAD~1").strip()
+    merge_base = checked_git(repo, "rev-parse", "HEAD~1")
     merge = subprocess.run(["git", "merge", "--no-commit", "feature"], cwd=repo, capture_output=True, text=True)
     assert merge.returncode != 0
     return repo, merge_base
@@ -181,7 +180,7 @@ def _uv_lock_conflict_repo(tmp_path: Path) -> tuple[Path, str]:
     _init(repo)
     _commit(repo, "README.md", "seed\n", "seed")
     _write(repo, "uv.lock", "<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> feature\n")
-    return repo, _git(repo, "rev-parse", "HEAD").strip()
+    return repo, checked_git(repo, "rev-parse", "HEAD")
 
 
 def test_uv_lock_conflict_regenerates_and_settles(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -202,7 +201,7 @@ def test_uv_lock_child_runs_under_an_env_that_allows_rewriting(tmp_path: Path, m
     assert lock_env is not None and "UV_FROZEN" not in lock_env
 
 
-@pytest.mark.skipif(not uv_available(), reason="uv is not available to run a real lock child")
+@pytest.mark.skipif(not shutil.which(UV), reason="uv is not available to run a real lock child")
 def test_uv_lock_child_really_rewrites_the_lockfile_marker_free(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -229,8 +228,15 @@ def test_uv_lock_regeneration_failure_escalates_and_restores(tmp_path: Path, mon
     assert (repo / "uv.lock").read_text(encoding="utf-8") == conflicted
 
 
-def _mechanical_request(repo: Path, merge_base: str, paths: tuple[str, ...]) -> ResolverInput:
-    return ResolverInput(paths, merge_base, "HEAD", "HEAD", "origin/main", {"intent_id": "I-1"}, "", "claude-haiku-4-5")
+_mechanical_request = partial(
+    ResolverInput,
+    ours_sha="HEAD",
+    theirs_sha="HEAD",
+    target_ref="origin/main",
+    intent={"intent_id": "I-1"},
+    plan_path="",
+    tier="claude-haiku-4-5",
+)
 
 
 def test_mixed_paths_send_only_the_code_path_to_the_agent_turn(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -245,7 +251,7 @@ def test_mixed_paths_send_only_the_code_path_to_the_agent_turn(tmp_path: Path, m
 
     monkeypatch.setattr(conflict_resolver, "run_agent_turn", fake_turn)
     monkeypatch.setattr(conflict_resolver, "verify_resolution", lambda *_a: Verdict(RESOLVED))
-    request = _mechanical_request(repo, merge_base, (rel, "src/app.py"))
+    request = _mechanical_request((rel, "src/app.py"), merge_base)
     verdict = conflict_resolver.resolve(str(repo), request, "claude-agent", "m")
     assert verdict.verdict == RESOLVED
     assert len(prompts) == 1
@@ -262,7 +268,7 @@ def test_all_mechanical_paths_bypass_the_agent_turn(tmp_path: Path, monkeypatch:
 
     monkeypatch.setattr(conflict_resolver, "run_agent_turn", refuse_turn)
     monkeypatch.setattr(conflict_resolver, "verify_resolution", lambda *_a: Verdict(RESOLVED, reason="bypassed"))
-    verdict = conflict_resolver.resolve(str(repo), _mechanical_request(repo, merge_base, (rel,)), "claude-agent", "m")
+    verdict = conflict_resolver.resolve(str(repo), _mechanical_request((rel,), merge_base), "claude-agent", "m")
     assert verdict.verdict == RESOLVED and verdict.reason == "bypassed"
     assert (repo / rel).read_text(encoding="utf-8") == BASE_ROWS + SHARED_ROW + _row("D") + _row("C")
 
@@ -272,5 +278,5 @@ def test_resolve_leaves_the_decision_file_untouched_on_bypass(tmp_path: Path, mo
     repo, merge_base = _merged_ledger_conflict(tmp_path, rel, BASE_ROWS, HEAD_ROWS, MAIN_ROWS)
     monkeypatch.setattr(conflict_resolver, "run_agent_turn", lambda *_a: None)
     monkeypatch.setattr(conflict_resolver, "verify_resolution", lambda *_a: SimpleNamespace())
-    conflict_resolver.resolve(str(repo), _mechanical_request(repo, merge_base, (rel,)), "claude-agent", "m")
+    conflict_resolver.resolve(str(repo), _mechanical_request((rel,), merge_base), "claude-agent", "m")
     assert not (repo / DECISION_PATH).exists()

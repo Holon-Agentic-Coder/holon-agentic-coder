@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 
 import pytest
@@ -35,6 +36,7 @@ from sandbox_executor.review_ensemble import (
 from sandbox_executor.review_report import FindingDisposition, FindingRow
 from sandbox_executor.review_target import ReviewTarget
 
+from tests.review_loop_stubs import _CallSpy
 from tests.test_review_dispatch import _host_loop_patches, _make_context
 
 NIT_A = FindingRow("R1-F1", "nit", "flow/calibrate_rerun.py", 40, (1,), "approval_pr_number runs outside try", "Move.")
@@ -67,11 +69,12 @@ def test_merge_findings_puts_carried_first_and_deduplicates_by_signature():
 
 
 def test_undisposed_keeps_rows_without_an_applied_or_rejected_disposition():
-    def disp(row: FindingRow, disposition: str) -> FindingDisposition:
-        return FindingDisposition(row.id, row.severity, row.path, row.line, row.summary, disposition=disposition)
+    nit_a, nit_b = (
+        partial(FindingDisposition, row.id, row.severity, row.path, row.line, row.summary) for row in (NIT_A, NIT_B)
+    )
 
-    assert undisposed([NIT_A, NIT_B], [disp(NIT_A, "rejected"), disp(NIT_B, "open")]) == [NIT_B]
-    assert undisposed([NIT_A, NIT_B], [disp(NIT_A, "applied"), disp(NIT_B, "rejected")]) == []
+    assert undisposed([NIT_A, NIT_B], [nit_a(disposition="rejected"), nit_b(disposition="open")]) == [NIT_B]
+    assert undisposed([NIT_A, NIT_B], [nit_a(disposition="applied"), nit_b(disposition="rejected")]) == []
 
 
 def test_the_carried_blocker_names_each_finding():
@@ -275,17 +278,13 @@ def test_a_failed_carried_pass_records_its_rejected_attempt(
             "test_summary": "1 failed",
         }
 
-    recorded: list[tuple[tuple, dict]] = []
-
-    def _record(*args, **kwargs):
-        recorded.append((args, kwargs))
-
-    monkeypatch.setattr("sandbox_executor.flow.review.loop_iteration._record_rejected_attempt", _record)
-    monkeypatch.setattr("sandbox_executor.flow.review.loop_resolver_step._record_rejected_attempt", _record)
+    recorded = _CallSpy()
+    monkeypatch.setattr("sandbox_executor.flow.review.loop_iteration._record_rejected_attempt", recorded)
+    monkeypatch.setattr("sandbox_executor.flow.review.loop_resolver_step._record_rejected_attempt", recorded)
     _ctx, res = _resume(halted_checkpoint, [], tests_failed, monkeypatch)
 
     assert res["resolver_error"]
-    assert len(recorded) == 1
+    assert recorded.call_count == 1
 
 
 def test_a_dry_run_keeps_the_carried_findings_unchanged(

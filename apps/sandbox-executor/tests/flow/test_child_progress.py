@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import subprocess
+from functools import partial
 from pathlib import Path
 
 import pytest
@@ -82,13 +83,11 @@ def test_next_child_action_decision_table(facts, checkpoint, expected):
 
 
 def test_has_recorded_decomposition_needs_both_the_flag_and_progress():
-    def execute(payload):
-        return StageResult(stage=FlowStage.EXECUTE, status=StageStatus.FAILED, payload=payload)
-
-    assert has_recorded_decomposition(execute({"decomposed": True, PROGRESS_KEY: [_entry()]})) is True
-    assert has_recorded_decomposition(execute({"decomposed": True, PROGRESS_KEY: []})) is False
-    assert has_recorded_decomposition(execute({"decomposed": True})) is False
-    assert has_recorded_decomposition(execute({PROGRESS_KEY: [_entry()]})) is False
+    execute = partial(StageResult, stage=FlowStage.EXECUTE, status=StageStatus.FAILED)
+    assert has_recorded_decomposition(execute(payload={"decomposed": True, PROGRESS_KEY: [_entry()]})) is True
+    assert has_recorded_decomposition(execute(payload={"decomposed": True, PROGRESS_KEY: []})) is False
+    assert has_recorded_decomposition(execute(payload={"decomposed": True})) is False
+    assert has_recorded_decomposition(execute(payload={PROGRESS_KEY: [_entry()]})) is False
     assert has_recorded_decomposition(None) is False
 
 
@@ -238,11 +237,13 @@ def test_an_execution_branch_without_a_pr_resumes_and_a_failed_lookup_never_disp
     assert progress[0]["execution_branch"] == execution and progress[0]["pr_number"] is None
     assert next_child_action(progress[0]) == "resume"
 
-    def gh_down(args, cwd):
-        return subprocess.CompletedProcess(["gh", *args], 1, "", "HTTP 502")
-
     fresh = [_entry()]
-    reconcile_with_origin(str(host), fresh, PLAN, runner=gh_down)
+    reconcile_with_origin(
+        str(host),
+        fresh,
+        PLAN,
+        runner=lambda args, cwd: subprocess.CompletedProcess(["gh", *args], 1, "", "HTTP 502"),
+    )
     assert fresh[0]["origin_lookup_failed"] is True
     assert next_child_action(fresh[0]) == "resume"
 

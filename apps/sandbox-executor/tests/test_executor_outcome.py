@@ -8,7 +8,6 @@ import sys
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 from sandbox_executor.entrypoint import executor
@@ -18,14 +17,14 @@ from sandbox_executor.quota_park import QuotaStop, read_quota_stop
 from sandbox_executor.turns import AuthoringOutcome, TurnResult
 
 from tests.executor_fixtures import (
+    _add_all_kinds,
     _agent_turns_use_run_cmd,  # noqa: F401  (autouse fixture)
     _cuts_branch,
     _run_executor_main,
-    _salvage_add,
-    _unscoped_add_all,
     _validate_stub,
     _workspace_is_mounted,  # noqa: F401  (autouse fixture)
 )
+from tests.shallow_wrapper_helpers import ProcessResult, checked_git
 
 NOT_RECORDED_LINE = (
     "Error: plan I-456/P-123/_ was not executed: its entropy 8.0 exceeds the entropy budget 5.0 and it lists "
@@ -58,10 +57,6 @@ class _OverBudgetOptions:
     git_calls: list[list[str]] | None = None
 
 
-def _completed_process(returncode: int = 0, stdout: str = "", stderr: str = "") -> SimpleNamespace:
-    return SimpleNamespace(returncode=returncode, stdout=stdout, stderr=stderr)
-
-
 def _run_main_with_agent_diff(
     monkeypatch: pytest.MonkeyPatch,
     work_dir: Path,
@@ -72,7 +67,7 @@ def _run_main_with_agent_diff(
     runner = _FakeRunner()
     recorded_argv: list[list[str]] = []
 
-    def fake_run_cmd(args: list[str], cwd: str | None = None, **_kwargs: object) -> SimpleNamespace:
+    def fake_run_cmd(args: list[str], cwd: str | None = None, **_kwargs: object) -> ProcessResult:
         recorded_argv.append(list(args))
         if _cuts_branch(args) and cwd is not None:
             ledger_dir = os.path.join(cwd, "holon-knowledge/ledger")
@@ -80,12 +75,12 @@ def _run_main_with_agent_diff(
             with open(os.path.join(ledger_dir, "plans.jsonl"), "w", encoding="utf-8") as f:
                 f.write(json.dumps({"plan_id": "P-123", "intent_branch": "I-456/_", "entropy": 2.0}) + "\n")
         if args[:3] == ["git", "rev-parse", "HEAD"]:
-            return _completed_process(0 if tip_stdout else 1, tip_stdout)
+            return ProcessResult(0 if tip_stdout else 1, tip_stdout)
         if "diff" in args and "--name-only" in args:
-            return _completed_process(0, diff_stdout)
+            return ProcessResult(0, diff_stdout)
         if "ls-files" in args and "--others" in args:
-            return _completed_process(0, untracked_stdout)
-        return _completed_process(0, "OK")
+            return ProcessResult(0, untracked_stdout)
+        return ProcessResult(0, "OK")
 
     work_dir.mkdir(parents=True, exist_ok=True)
     monkeypatch.setattr("sandbox_executor.entrypoint.executor.seams.run_cmd", fake_run_cmd)
@@ -116,8 +111,8 @@ def test_main_ledger_and_plan_only_diff_records_failed_and_skips_code_commit(
     assert summaries[0]["failure_reason"] == "empty_diff"
     assert "no changes outside holon-knowledge/ledger/, plans/ and executions/" in summaries[0]["summary"]
     assert "test_pass_rate" not in summaries[0]
-    assert not _unscoped_add_all(argv)
-    assert _salvage_add(argv)
+    assert "unscoped" not in _add_all_kinds(argv)
+    assert "salvage" in _add_all_kinds(argv)
     assert not any(c[:2] == ["git", "commit"] and "completed for plan" in " ".join(c) for c in argv)
     diff_calls = [cmd for cmd in argv if "diff" in cmd and "--name-only" in cmd]
     assert diff_calls and "tip-sha" in diff_calls[0]
@@ -131,7 +126,7 @@ def test_main_source_change_still_succeeds_and_stages_everything(
     )
     assert summaries[0]["status"] == "success"
     assert "failure_reason" not in summaries[0]
-    assert _unscoped_add_all(argv)
+    assert "unscoped" in _add_all_kinds(argv)
 
 
 def test_main_records_measured_test_fields_on_success_only(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -166,10 +161,10 @@ def _run_over_budget_main(
     runner = _FakeRunner()
     plan_row = {"plan_id": "P-123", "intent_branch": "I-456/_", "entropy": 8.0, "entropy_budget": 5.0}
 
-    def fake_run_cmd(args: list[str], cwd: str | None = None, **_kwargs: object) -> SimpleNamespace:
+    def fake_run_cmd(args: list[str], cwd: str | None = None, **_kwargs: object) -> ProcessResult:
         if opts.git_calls is not None:
             opts.git_calls.append(list(args))
-        result = _completed_process(0)
+        result = ProcessResult(0)
         if _cuts_branch(args) and cwd is not None:
             ledger_dir = os.path.join(cwd, "holon-knowledge/ledger")
             os.makedirs(ledger_dir, exist_ok=True)
@@ -282,32 +277,28 @@ def test_main_over_budget_on_a_parentless_commit_is_not_recorded_and_exits_1(
     assert [row["status"] for row in rows] == ["over_budget"]
 
 
-def _git(cwd: str | Path, *args: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True)
-
-
 def _init_over_budget_workspace(root: Path, plan_branch: str, plan_row: dict[str, object]) -> tuple[Path, Path]:
     origin = root / "origin.git"
     seed = root / "seed"
     workspace = root / "workspace"
     subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(origin)], check=True, capture_output=True)
     subprocess.run(["git", "init", "-q", "-b", "main", str(seed)], check=True, capture_output=True)
-    _git(seed, "config", "user.email", "test@example.test")
-    _git(seed, "config", "user.name", "Test")
+    checked_git(seed, "config", "user.email", "test@example.test")
+    checked_git(seed, "config", "user.name", "Test")
     ledger_dir = seed / "holon-knowledge" / "ledger"
     ledger_dir.mkdir(parents=True)
     (ledger_dir / "intents.jsonl").write_text(
         json.dumps({"branch": "I-456/_", "slug": "parent-intent"}) + "\n", encoding="utf-8"
     )
-    _git(seed, "add", "-A")
-    _git(seed, "commit", "-q", "-m", "intent")
+    checked_git(seed, "add", "-A")
+    checked_git(seed, "commit", "-q", "-m", "intent")
     (ledger_dir / "plans.jsonl").write_text(json.dumps(plan_row) + "\n", encoding="utf-8")
-    _git(seed, "add", "-A")
-    _git(seed, "commit", "-q", "-m", "plan")
-    _git(seed, "push", "-q", str(origin), f"HEAD:refs/heads/{plan_branch}")
+    checked_git(seed, "add", "-A")
+    checked_git(seed, "commit", "-q", "-m", "plan")
+    checked_git(seed, "push", "-q", str(origin), f"HEAD:refs/heads/{plan_branch}")
     # why: the host fetched the plan branch into the worktree it mounts.
-    _git(root, "clone", "-q", "--branch", plan_branch, str(origin), str(workspace))
-    _git(workspace, "checkout", "-q", "--detach")
+    checked_git(root, "clone", "-q", "--branch", plan_branch, str(origin), str(workspace))
+    checked_git(workspace, "checkout", "-q", "--detach")
     return origin, workspace
 
 
@@ -318,7 +309,7 @@ def test_main_over_budget_commits_locally_exits_with_the_refusal_code_and_never_
     plan_row = {"plan_id": "P-123", "intent_branch": "I-456/_", "entropy": 8.0, "entropy_budget": 5.0}
     runner = _FakeRunner()
     origin, workspace = _init_over_budget_workspace(tmp_path, plan_branch, plan_row)
-    origin_refs = _git(origin, "for-each-ref", "--format=%(refname)").stdout
+    origin_refs = checked_git(origin, "for-each-ref", "--format=%(refname)", strip=False)
 
     monkeypatch.setenv("HOLON_TARGET_WORKTREE", str(workspace))
     monkeypatch.setattr("sandbox_executor.entrypoint.executor.seams.get_runner", lambda *_args, **_kwargs: runner)
@@ -332,10 +323,12 @@ def test_main_over_budget_commits_locally_exits_with_the_refusal_code_and_never_
         executor.main()
     captured = capsys.readouterr()
 
-    heads = _git(workspace, "for-each-ref", "--format=%(refname:short)", "refs/heads/I-456/P-123/").stdout.split()
+    heads = checked_git(
+        workspace, "for-each-ref", "--format=%(refname:short)", "refs/heads/I-456/P-123/", strip=False
+    ).split()
     local = [ref for ref in heads if ref != plan_branch]
     rows = read_merged_rows_at_ref(str(workspace), local[0], "executions.jsonl")
-    origin_after = _git(origin, "for-each-ref", "--format=%(refname)").stdout
+    origin_after = checked_git(origin, "for-each-ref", "--format=%(refname)", strip=False)
 
     assert runner.build_cmd_calls == 0
     # why: the refusal exit code tells the flow the over_budget row is recorded on a local execution branch.
@@ -499,24 +492,20 @@ def test_main_non_execute_row_summary_action_and_commit(
 QUOTA_WITH_RESET = "API Error: 429 rate limit reached; quota resets 2099-01-01T10:30:45Z"
 
 
-def _classified_failure(turn: TurnResult) -> tuple[str, str, object, str]:
-    return classify_execution_outcome(AuthoringOutcome(turns=[turn]))
-
-
 @pytest.mark.parametrize(
     "turn",
     [TurnResult(returncode=3, stderr=QUOTA_WITH_RESET), TurnResult(returncode=3, stdout=QUOTA_WITH_RESET)],
 )
 def test_quota_failure_summary_names_the_reset(turn: TurnResult) -> None:
-    status, summary, breach, reason = _classified_failure(turn)
+    status, summary, breach, reason = classify_execution_outcome(AuthoringOutcome(turns=[turn]))
     assert summary == "Plan execution failed with exit code 3 (quota (resets 2099-01-01T10:30Z))"
     assert (status, breach, reason) == ("failure", None, "")
     assert read_quota_stop(summary) == QuotaStop(datetime(2099, 1, 1, 10, 30, tzinfo=UTC))
 
 
 def test_quota_failure_summary_without_reset_names_bare_quota() -> None:
-    status, summary, breach, reason = _classified_failure(
-        TurnResult(returncode=3, stderr="API Error: 429 rate limit reached")
+    status, summary, breach, reason = classify_execution_outcome(
+        AuthoringOutcome(turns=[TurnResult(returncode=3, stderr="API Error: 429 rate limit reached")])
     )
     assert summary == "Plan execution failed with exit code 3 (quota)"
     assert (status, breach, reason) == ("failure", None, "")
@@ -534,7 +523,7 @@ def test_quota_failure_summary_without_reset_names_bare_quota() -> None:
     ],
 )
 def test_non_quota_failure_summary_is_unchanged(turn: TurnResult, expected: str) -> None:
-    status, summary, breach, reason = _classified_failure(turn)
+    status, summary, breach, reason = classify_execution_outcome(AuthoringOutcome(turns=[turn]))
     assert summary == f"Plan execution failed with {expected}"
     assert (status, breach, reason) == ("failure", None, "")
 
@@ -553,7 +542,7 @@ AGY_UNKNOWN_MODEL = (
     ],
 )
 def test_unknown_model_failure_summary_names_the_unknown_model_cause(turn: TurnResult) -> None:
-    status, summary, breach, reason = _classified_failure(turn)
+    status, summary, breach, reason = classify_execution_outcome(AuthoringOutcome(turns=[turn]))
     assert summary == "Plan execution failed with exit code 1 (unknown model)"
     assert (status, breach, reason) == ("failure", None, "")
     assert read_quota_stop(summary) is None

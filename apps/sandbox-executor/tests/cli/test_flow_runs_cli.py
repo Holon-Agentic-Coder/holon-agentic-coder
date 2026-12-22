@@ -1,12 +1,12 @@
 from __future__ import annotations
 
+import functools
 import json
 import os
 import signal
 import socket
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
 
 import pytest
 from sandbox_executor.cli import main
@@ -32,14 +32,9 @@ def _write_log(log_dir: Path, slug: str, lines: list[str]) -> None:
 def _patch_stop_sender(
     monkeypatch: pytest.MonkeyPatch, recorded: list[tuple[int, int]], alive: Callable[[int], bool]
 ) -> None:
-    real_stop = flow_supervision.stop_supervised_flow
-
-    def stop_without_real_signal(lease_dir: Any, slug: str, *, host: str) -> flow_supervision.StopOutcome:
-        def record(pid: int, sig: int) -> None:
-            recorded.append((pid, sig))
-
-        return real_stop(lease_dir, slug, host=host, alive=alive, send_signal=record)
-
+    stop_without_real_signal = functools.partial(
+        flow_supervision.stop_supervised_flow, alive=alive, send_signal=lambda pid, sig: recorded.append((pid, sig))
+    )
     monkeypatch.setattr(flow_supervision, "stop_supervised_flow", stop_without_real_signal)
 
 

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+from functools import partial
 from typing import Any
 
 import pytest
@@ -12,6 +13,7 @@ from sandbox_executor.flow.github.pr_halt_classify import HaltClassification, Ha
 from sandbox_executor.flow.github.pr_hold_clear import hold_cleared_marker
 
 PR_NUMBER = 42
+gh_adapter = partial(GitHubAdapter, "/repo", which=lambda _: "/usr/bin/gh")
 
 
 class RecordingRun:
@@ -23,10 +25,6 @@ class RecordingRun:
         self.calls.append(list(argv))
         returncode, stdout, stderr = self.results.pop(0) if self.results else (0, "", "")
         return subprocess.CompletedProcess(argv, returncode, stdout, stderr)
-
-
-def _adapter(run: RecordingRun) -> GitHubAdapter:
-    return GitHubAdapter("/repo", run=run, which=(lambda _: "/usr/bin/gh"))
 
 
 def _pr_view_json(
@@ -185,7 +183,7 @@ def test_hold_halted_pr_reverts_to_draft_when_review_halt_quotes_timeout() -> No
         }
     )
 
-    outcome = hold_halted_pr(context, github=_adapter(run))
+    outcome = hold_halted_pr(context, github=gh_adapter(run=run))
 
     assert outcome["ok"] is True and outcome["skipped"] is False
     assert outcome["marked_draft"] is True and outcome["commented"] is True
@@ -217,7 +215,7 @@ def test_hold_halted_pr_skips_draft_revert_on_resourcing_exit(error: str) -> Non
     run = RecordingRun()
     context = _context(_failed_execute(error))
 
-    outcome = hold_halted_pr(context, github=_adapter(run))
+    outcome = hold_halted_pr(context, github=gh_adapter(run=run))
 
     assert outcome == {
         "target": "feat/halted",
@@ -247,7 +245,7 @@ def test_hold_halted_pr_skips_draft_revert_on_pending_ci_halt() -> None:
         }
     )
 
-    outcome = hold_halted_pr(context, github=_adapter(run))
+    outcome = hold_halted_pr(context, github=gh_adapter(run=run))
 
     assert outcome["reason"] == "resourcing_auto_continue"
     assert outcome["root_cause"] == "resourcing" and outcome["auto_continuable"] is True
@@ -278,7 +276,7 @@ def test_hold_halted_pr_skips_draft_revert_on_unverified_pending_final_head() ->
         }
     )
 
-    outcome = hold_halted_pr(context, github=_adapter(run))
+    outcome = hold_halted_pr(context, github=gh_adapter(run=run))
 
     assert outcome == {
         "target": str(PR_NUMBER),
@@ -306,7 +304,7 @@ def test_hold_halted_pr_reverts_to_draft_on_non_resourcing_halt(error: str, expe
     run = RecordingRun((0, _pr_view_json(is_draft=False), ""), (0, "", ""), (0, "", ""))
     context = _context(_failed_execute(error))
 
-    outcome = hold_halted_pr(context, github=_adapter(run))
+    outcome = hold_halted_pr(context, github=gh_adapter(run=run))
 
     assert outcome["ok"] is True and outcome["skipped"] is False
     assert outcome["marked_draft"] is True and outcome["commented"] is True
@@ -329,7 +327,7 @@ def test_hold_halted_pr_approved_resume_clears_hold_via_clear_held_pr() -> None:
         }
     )
 
-    outcome = hold_halted_pr(context, github=_adapter(run))
+    outcome = hold_halted_pr(context, github=gh_adapter(run=run))
 
     assert outcome["ok"] is True and outcome["marked_ready"] is True and outcome["commented"] is True
     assert run.calls[1] == ["gh", "pr", "ready", str(PR_NUMBER)]

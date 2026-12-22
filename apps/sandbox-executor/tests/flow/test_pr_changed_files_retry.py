@@ -28,61 +28,60 @@ class _ScriptedGh:
         return [argv[0] for argv in self.argvs]
 
 
-def _read_changed_files(gh: _ScriptedGh, sleeps: list[float]) -> tuple[str, ...] | str:
-    return _pull_request_changed_files(gh, 5, "/repo", sleep_fn=sleeps.append)
+def _read_changed_files(
+    outcomes: list[tuple[int, str, str]],
+) -> tuple[tuple[str, ...] | str, _ScriptedGh, list[float]]:
+    gh = _ScriptedGh(outcomes)
+    sleeps: list[float] = []
+    return _pull_request_changed_files(gh, 5, "/repo", sleep_fn=sleeps.append), gh, sleeps
 
 
 def test_a_diff_read_that_clears_after_a_gateway_timeout_returns_the_changed_paths() -> None:
-    gh = _ScriptedGh([(1, "", GATEWAY_TIMEOUT), (0, SMALL_DIFF, "")])
-    sleeps: list[float] = []
+    changed_files, gh, sleeps = _read_changed_files([(1, "", GATEWAY_TIMEOUT), (0, SMALL_DIFF, "")])
 
-    assert _read_changed_files(gh, sleeps) == ("x.py",)
+    assert changed_files == ("x.py",)
     assert gh.subcommands() == ["pr", "pr"]
     assert sleeps == [5.0]
 
 
 def test_a_lasting_gateway_timeout_on_the_diff_read_returns_the_failure_text() -> None:
-    gh = _ScriptedGh([(1, "", GATEWAY_TIMEOUT)] * 4)
-    sleeps: list[float] = []
+    changed_files, gh, sleeps = _read_changed_files([(1, "", GATEWAY_TIMEOUT)] * 4)
 
-    assert _read_changed_files(gh, sleeps) == f"'gh pr diff 5' failed: {GATEWAY_TIMEOUT}"
+    assert changed_files == f"'gh pr diff 5' failed: {GATEWAY_TIMEOUT}"
     assert len(gh.argvs) == 4
     assert sleeps == [5.0, 15.0, 30.0]
 
 
 @pytest.mark.parametrize("stderr", ["HTTP 404: Not Found", "HTTP 422: Unprocessable Entity"])
 def test_a_client_error_on_the_diff_read_is_never_retried(stderr: str) -> None:
-    gh = _ScriptedGh([(1, "", stderr)])
-    sleeps: list[float] = []
+    changed_files, gh, sleeps = _read_changed_files([(1, "", stderr)])
 
-    assert _read_changed_files(gh, sleeps) == f"'gh pr diff 5' failed: {stderr}"
+    assert changed_files == f"'gh pr diff 5' failed: {stderr}"
     assert len(gh.argvs) == 1
     assert sleeps == []
 
 
 def test_a_files_api_read_that_clears_after_a_gateway_timeout_returns_the_changed_paths() -> None:
-    gh = _ScriptedGh([(1, "", DIFF_TOO_LARGE), (1, "", GATEWAY_TIMEOUT), (0, FILES_PAGES, "")])
-    sleeps: list[float] = []
+    changed_files, gh, sleeps = _read_changed_files(
+        [(1, "", DIFF_TOO_LARGE), (1, "", GATEWAY_TIMEOUT), (0, FILES_PAGES, "")]
+    )
 
-    assert _read_changed_files(gh, sleeps) == ("big/y.py",)
+    assert changed_files == ("big/y.py",)
     assert gh.subcommands() == ["pr", "api", "api"]
     assert sleeps == [5.0]
 
 
 def test_a_lasting_gateway_timeout_on_the_files_api_returns_the_failure_text() -> None:
-    gh = _ScriptedGh([(1, "", DIFF_TOO_LARGE)] + [(1, "", GATEWAY_TIMEOUT)] * 4)
-    sleeps: list[float] = []
+    changed_files, gh, sleeps = _read_changed_files([(1, "", DIFF_TOO_LARGE)] + [(1, "", GATEWAY_TIMEOUT)] * 4)
 
-    assert _read_changed_files(gh, sleeps) == f"'{FILES_COMMAND}' failed: {GATEWAY_TIMEOUT}"
+    assert changed_files == f"'{FILES_COMMAND}' failed: {GATEWAY_TIMEOUT}"
     assert gh.subcommands() == ["pr", "api", "api", "api", "api"]
     assert sleeps == [5.0, 15.0, 30.0]
 
 
 def test_each_retry_is_logged_through_the_module_logger(caplog: pytest.LogCaptureFixture) -> None:
-    gh = _ScriptedGh([(1, "", GATEWAY_TIMEOUT), (0, SMALL_DIFF, "")])
-
     with caplog.at_level(logging.WARNING, logger="sandbox_executor.flow.pr_changed_files"):
-        _read_changed_files(gh, [])
+        _read_changed_files([(1, "", GATEWAY_TIMEOUT), (0, SMALL_DIFF, "")])
 
     retry_messages = [record.getMessage() for record in caplog.records if record.name.endswith("pr_changed_files")]
     assert len(retry_messages) == 1

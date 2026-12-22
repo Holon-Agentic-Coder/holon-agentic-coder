@@ -5,6 +5,7 @@ import pathlib
 import re
 import subprocess
 import sys
+from functools import partial
 from typing import NamedTuple
 
 import pytest
@@ -16,6 +17,7 @@ from sandbox_executor.launcher.coherence import FlowProxyChoice
 from sandbox_executor.preflight import PreflightResult, PreflightStatus, run_preflight_probe
 
 from tests.leak_assertions import assert_no_leak, make_probe
+from tests.shallow_wrapper_helpers import checked_git
 
 _NO_PROXY = FlowProxyChoice(spawn_sidecar=False, attach_running_proxy=False)
 _CLI_PROBE = "sandbox_executor.cli.preflight.run_preflight_probe"
@@ -54,9 +56,11 @@ def stub_runner_image_refresh(monkeypatch):
 
 
 class _CallRecorder:
-    def __init__(self, return_value=None, side_effect=None):
+    def __init__(self, return_value=None, side_effect=None, *, stdout: str | None = None, returncode: int = 0):
         self.return_value = return_value
         self.side_effect = side_effect
+        self.stdout = stdout
+        self.returncode = returncode
         self.calls: list[tuple[tuple, dict]] = []
 
     @property
@@ -73,11 +77,9 @@ class _CallRecorder:
             raise self.side_effect
         if callable(self.side_effect):
             return self.side_effect(*args, **kwargs)
+        if self.stdout is not None:
+            return subprocess.CompletedProcess(args[0], self.returncode, self.stdout, "")
         return self.return_value
-
-
-def _reply(stdout: str = "", returncode: int = 0, exc: BaseException | None = None) -> _CallRecorder:
-    return _CallRecorder(side_effect=exc or (lambda cmd, **_: subprocess.CompletedProcess(cmd, returncode, stdout, "")))
 
 
 @pytest.fixture
@@ -131,10 +133,6 @@ def _record_probe(seen):
     return runner_fn
 
 
-def _git(repo, *args):
-    return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, check=True).stdout
-
-
 @pytest.fixture
 def flow_repo(probe_env):
     repo = probe_env / "repo"
@@ -144,9 +142,9 @@ def flow_repo(probe_env):
         (ledger_dir / f"{name}.jsonl").write_text(json.dumps({"seed": name}) + "\n", encoding="utf-8")
     intent_file = repo / "intent.json"
     intent_file.write_text(json.dumps({"slug": "preflight-abort", "description": "d", "goal": "g"}), encoding="utf-8")
-    _git(repo.parent, "init", "-q", str(repo))
-    _git(repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "add", ".")
-    _git(repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "seed")
+    checked_git(repo.parent, "init", "-q", str(repo))
+    checked_git(repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "add", ".")
+    checked_git(repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "seed")
     return repo, intent_file
 
 
@@ -156,7 +154,7 @@ def test_quota_exhausted_probe_aborts_flow_before_stage_one(flow_repo, monkeypat
     monkeypatch.setenv("HOLON_MODEL", "gemini-3.8-flash-medium")
     ledger_dir = repo / "holon-knowledge" / "ledger"
     before = {p.name: p.read_bytes() for p in ledger_dir.iterdir()}
-    refs_before = _git(repo, "for-each-ref")
+    refs_before = checked_git(repo, "for-each-ref", strip=False)
     probe = _CallRecorder(return_value=_result(PreflightStatus.QUOTA_EXHAUSTED))
     intent_stage = _CallRecorder()
     pipeline = _CallRecorder()
@@ -173,8 +171,8 @@ def test_quota_exhausted_probe_aborts_flow_before_stage_one(flow_repo, monkeypat
     assert not intent_stage.called
     assert not pipeline.called
     assert not flow_git.called
-    assert _git(repo, "branch", "--list", "I-*").strip() == ""
-    assert _git(repo, "for-each-ref") == refs_before
+    assert checked_git(repo, "branch", "--list", "I-*") == ""
+    assert checked_git(repo, "for-each-ref", strip=False) == refs_before
     assert {p.name: p.read_bytes() for p in ledger_dir.iterdir()} == before
     assert not os.path.exists(get_default_checkpoint_path(str(repo), "preflight-abort"))
     assert not (repo / ".holon").exists()
@@ -342,8 +340,7 @@ _LABEL = preflight_image_commit.IMAGE_SOURCE_COMMIT_LABEL
 _CHECK_PATCH = "sandbox_executor.preflight_image_commit.check_image_source_commit"
 
 
-def _run(cmd: list[str], **kwargs) -> subprocess.CompletedProcess[str]:
-    return _REAL_RUN(cmd, capture_output=True, text=True, check=False, **kwargs)
+_run = partial(_REAL_RUN, capture_output=True, text=True, check=False)
 
 
 @pytest.mark.parametrize("stage_name", (*IMAGE_BUILD_TARGETS, "holon-orchestrator"))
@@ -394,14 +391,14 @@ def test_resolve_source_commit_falls_back_to_unknown_outside_git(tmp_path):
 @pytest.mark.parametrize(
     ("run", "expected"),
     [
-        (_reply(json.dumps({_LABEL: _NEW_SHA})), _NEW_SHA),
-        (_reply(json.dumps({_LABEL: "unknown"})), None),
-        (_reply("null"), None),
-        (_reply(json.dumps({"other": _NEW_SHA})), None),
-        (_reply(json.dumps({_LABEL: _NEW_SHA}), returncode=1), None),
-        (_reply("{not json"), None),
-        (_reply(exc=OSError("docker missing")), None),
-        (_reply(exc=subprocess.TimeoutExpired(["docker"], 10)), None),
+        (_CallRecorder(stdout=json.dumps({_LABEL: _NEW_SHA})), _NEW_SHA),
+        (_CallRecorder(stdout=json.dumps({_LABEL: "unknown"})), None),
+        (_CallRecorder(stdout="null"), None),
+        (_CallRecorder(stdout=json.dumps({"other": _NEW_SHA})), None),
+        (_CallRecorder(stdout=json.dumps({_LABEL: _NEW_SHA}), returncode=1), None),
+        (_CallRecorder(stdout="{not json"), None),
+        (_CallRecorder(side_effect=OSError("docker missing")), None),
+        (_CallRecorder(side_effect=subprocess.TimeoutExpired(["docker"], 10)), None),
     ],
     ids=["sha", "unknown-label", "no-labels", "missing-key", "nonzero-exit", "invalid-json", "os-error", "timeout"],
 )
@@ -544,5 +541,5 @@ def test_skip_preflight_is_the_explicit_override_for_a_stale_image(probe_env, mo
 def test_probe_with_matching_or_unverifiable_image_runs_the_runner(
     probe_env, monkeypatch, isolated_env_file_dir, check
 ):
-    run = _reply("OK")
+    run = _CallRecorder(stdout="OK")
     assert _probe_with(monkeypatch, check, run).ok and run.calls[0][0][0][:2] == ["docker", "run"]

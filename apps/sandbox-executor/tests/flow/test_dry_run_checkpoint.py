@@ -38,10 +38,7 @@ def _checkpoint_context(tmp_path: Path) -> FlowContext:
 
 
 def _fake_stage_runner(stage: FlowStage, status: StageStatus):
-    def run(*_args: Any, **_kwargs: Any) -> StageResult:
-        return StageResult(stage=stage, status=status)
-
-    return run
+    return lambda *_args, **_kwargs: StageResult(stage=stage, status=status)
 
 
 def _run_engine_from_execute(

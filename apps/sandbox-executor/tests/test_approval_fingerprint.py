@@ -68,7 +68,8 @@ def _build_repos(root: Path) -> None:
 
 @pytest.fixture(scope="session")
 def repos_template(tmp_path_factory: pytest.TempPathFactory, hermetic_git_config: str) -> Path:
-    return shared_template(tmp_path_factory, "fingerprint-template", _build_repos)[0]
+    template, _ = shared_template(tmp_path_factory, "fingerprint-template", _build_repos)
+    return template
 
 
 BOOKKEEPING_CASES: dict[str, dict[str, str | None]] = {
@@ -89,10 +90,6 @@ REVIEWABLE_PATHS = (
     "README.md",
     "planning/notes.md",
 )
-
-
-def _init_bare(root: Path) -> None:
-    _git(root, "init", "-q", "--bare", "-b", "main", str(root / "repo.git"))
 
 
 def _build_path_cases(root: Path) -> dict[str, str]:
@@ -128,7 +125,12 @@ def _build_path_cases(root: Path) -> dict[str, str]:
 
 @pytest.fixture(scope="session")
 def bare_template(tmp_path_factory: pytest.TempPathFactory, hermetic_git_config: str) -> Path:
-    return shared_template(tmp_path_factory, "fingerprint-bare-template", _init_bare)[0]
+    template, _ = shared_template(
+        tmp_path_factory,
+        "fingerprint-bare-template",
+        lambda root: _git(root, "init", "-q", "--bare", "-b", "main", str(root / "repo.git")),
+    )
+    return template
 
 
 @pytest.fixture(scope="session")
@@ -161,15 +163,11 @@ def _merge_main(work: Path, label: str) -> None:
     assert outcome.merged, outcome
 
 
-def _fingerprint(work: Path) -> str | None:
-    return pr_change_fingerprint(str(work), "HEAD", TARGET)
-
-
 def test_fingerprint_is_versioned_and_stable(repos_template: Path, tmp_path: Path) -> None:
     work = _repos(repos_template, tmp_path, {"src/pr_a.py": "x = 1\n"})
-    first = _fingerprint(work)
+    first = pr_change_fingerprint(str(work), "HEAD", TARGET)
     assert first is not None and first.startswith(f"{FINGERPRINT_VERSION}:") and len(first) == 44
-    assert _fingerprint(work) == first
+    assert pr_change_fingerprint(str(work), "HEAD", TARGET) == first
     assert approval_fingerprint_of(str(work), _git(work, "rev-parse", "HEAD"), "main") == first
 
 
@@ -254,10 +252,10 @@ def test_excluded_pathspecs_select_exactly_the_bookkeeping_paths(tmp_path: Path)
 
 def test_mode_only_change_changes_the_fingerprint(repos_template: Path, tmp_path: Path) -> None:
     work = _repos(repos_template, tmp_path, {"scripts/run.sh": "echo hi\n"})
-    before = _fingerprint(work)
+    before = pr_change_fingerprint(str(work), "HEAD", TARGET)
     _git(work, "update-index", "--chmod=+x", "scripts/run.sh")
     _git(work, "commit", "-q", "-m", "chmod")
-    assert _fingerprint(work) != before
+    assert pr_change_fingerprint(str(work), "HEAD", TARGET) != before
 
 
 def test_binary_change_changes_the_fingerprint(repos_template: Path, tmp_path: Path) -> None:
@@ -266,10 +264,10 @@ def test_binary_change_changes_the_fingerprint(repos_template: Path, tmp_path: P
     (work / "assets/blob.bin").write_bytes(b"\x00\x01binary")
     _git(work, "add", "-A")
     _git(work, "commit", "-q", "-m", "binary")
-    before = _fingerprint(work)
+    before = pr_change_fingerprint(str(work), "HEAD", TARGET)
     (work / "assets/blob.bin").write_bytes(b"\x00\x02binary")
     _git(work, "commit", "-q", "-am", "binary edit")
-    assert before is not None and _fingerprint(work) != before
+    assert before is not None and pr_change_fingerprint(str(work), "HEAD", TARGET) != before
 
 
 def test_empty_pr_change_has_no_fingerprint(path_cases_repo: tuple[Path, dict[str, str], str]) -> None:
@@ -289,21 +287,21 @@ def test_unknown_refs_have_no_fingerprint(path_cases_repo: tuple[Path, dict[str,
 
 def test_clean_ledger_only_merge_preserves_fingerprint(repos_template: Path, tmp_path: Path) -> None:
     work = _repos(repos_template, tmp_path, {"src/pr_a.py": "x = 1\n"})
-    before = _fingerprint(work)
+    before = pr_change_fingerprint(str(work), "HEAD", TARGET)
     _advance_main(work, {"src/main_a.py": "y = 1\n"}, "0")
     _merge_main(work, "0")
-    assert before is not None and _fingerprint(work) == before
+    assert before is not None and pr_change_fingerprint(str(work), "HEAD", TARGET) == before
 
 
 def test_hand_resolved_code_conflict_changes_the_fingerprint(repos_template: Path, tmp_path: Path) -> None:
     work = _repos(repos_template, tmp_path, {"src/pr_a.py": "x = 1\n"})
-    before = _fingerprint(work)
+    before = pr_change_fingerprint(str(work), "HEAD", TARGET)
     _advance_main(work, {"src/pr_a.py": "x = 3\n"}, "clash")
     outcome = _merge_target_ledger_only(str(work), TARGET, "Merge main (clash)")
     assert not outcome.merged and "src/pr_a.py" in outcome.conflicting_paths
     _git(work, "merge", "--no-ff", "-X", "theirs", TARGET, "-m", "hand merge")
     _commit(work, {"src/pr_a.py": "x = 1\nx = 3\n"}, "hand resolution")
-    assert _fingerprint(work) != before
+    assert pr_change_fingerprint(str(work), "HEAD", TARGET) != before
 
 
 def test_none_never_matches() -> None:

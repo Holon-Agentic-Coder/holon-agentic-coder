@@ -86,14 +86,12 @@ def _make_hooks(
     run_cmd_fn=None,
     check_plan_ev_fn=None,
 ) -> PlannerHooks:
-    def _default_run_cmd(args, cwd=None, env=None, check=True):
-        return subprocess.CompletedProcess(args, 0, "", "")
-
     def _default_check_ev(plan_md_path, plans_ledger_path, plan_id, intent_branch):
         return None
 
     return PlannerHooks(
-        run_cmd=run_cmd_fn or _default_run_cmd,
+        run_cmd=run_cmd_fn
+        or (lambda args, cwd=None, env=None, check=True: subprocess.CompletedProcess(args, 0, "", "")),
         run_turn=lambda *a, **kw: None,
         get_runner=lambda name: None,
         unique_temp_file=lambda prefix, suffix: "",

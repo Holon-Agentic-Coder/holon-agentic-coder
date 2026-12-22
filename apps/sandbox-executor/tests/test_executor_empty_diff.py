@@ -26,12 +26,8 @@ def _turn_via_run_cmd(cmd, **kwargs):
 
 
 @pytest.fixture(autouse=True)
-def _agent_turns_use_run_cmd(monkeypatch: pytest.MonkeyPatch):
+def _mounted_workspace_with_turns_via_run_cmd(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(seams, "run_turn", _turn_via_run_cmd)
-
-
-@pytest.fixture(autouse=True)
-def _workspace_is_mounted(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(seams, "workspace_mounted", lambda *_args, **_kwargs: True)
 
 

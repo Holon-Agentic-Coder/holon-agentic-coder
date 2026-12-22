@@ -127,16 +127,13 @@ def stage3_on_main(
     )
     ctx.target_worktree = str(host)
     ctx.dispatcher = FakeRoleAgents(tmp_path, origin)
+    # why: forcing the local git path keeps every test off GitHub and the network
+    monkeypatch.setattr(shutil, "which", lambda *_, **__: None)
     return host, origin, ctx
 
 
 # why: Stages 1-3 no longer move the operator's checkout, so later stages must name their branch explicitly
 class TestStageTargetsIgnoreOperatorHead:
-    @pytest.fixture(autouse=True)
-    def _no_gh(self, monkeypatch):
-        # why: forcing the local git path keeps every test off GitHub and the network
-        monkeypatch.setattr(shutil, "which", lambda *_, **__: None)
-
     @staticmethod
     def _run_loop_capturing_consensus(ctx: FlowContext, target: str, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         captured: dict[str, Any] = {}
@@ -181,6 +178,7 @@ class TestStageTargetsIgnoreOperatorHead:
         assert consensus["target_commit"] == new_tip
 
     def test_head_target_still_reads_the_checkout(self, flow_repos, monkeypatch):
+        monkeypatch.setattr(shutil, "which", lambda *_, **__: None)
         host, _origin = flow_repos
         ctx = FlowContext(repo_dir=str(host), dry_run=False)
 
@@ -266,7 +264,8 @@ class TestStageTargetsIgnoreOperatorHead:
         assert _git(host, "rev-parse", "--abbrev-ref", "HEAD") == "main"
         assert _git(host, "status", "--porcelain") == status_before
 
-    def test_conflict_probe_inspects_named_branch_not_head(self, tmp_path_factory, tmp_path):
+    def test_conflict_probe_inspects_named_branch_not_head(self, tmp_path_factory, tmp_path, monkeypatch):
+        monkeypatch.setattr(shutil, "which", lambda *_, **__: None)
         template, _ = shared_template(tmp_path_factory, "git-refs-mergeability", _build_mergeability_template)
         copy_template(template, tmp_path, names=("repo",))
         repo = tmp_path / "repo"
@@ -279,10 +278,11 @@ class TestStageTargetsIgnoreOperatorHead:
         assert clean["status"] == "clean"
         assert _git(repo, "status", "--porcelain") == ""
 
-    def test_stage_conflict_probes_name_each_stage_branch(self, flow_repos, tmp_path):
+    def test_stage_conflict_probes_name_each_stage_branch(self, flow_repos, tmp_path, monkeypatch):
         from sandbox_executor.flow.target_sync_hooks import _branch_candidates, at_stage_boundary
         from sandbox_executor.flow.target_sync_result import SyncBoundary
 
+        monkeypatch.setattr(shutil, "which", lambda *_, **__: None)
         host, origin = flow_repos
         ctx = _dispatch_context(host, FakeRoleAgents(tmp_path, origin))
         branches: dict[str, str] = {}
@@ -305,7 +305,8 @@ class TestStageTargetsIgnoreOperatorHead:
         assert results["execute"].status == StageStatus.SUCCESS
         assert branches == {"intent": ctx.intent_branch, "plan": ctx.intent_branch, "execute": ctx.plan_branch}
 
-    def test_intent_temp_file_is_world_readable_for_the_container_user(self, flow_repos, tmp_path):
+    def test_intent_temp_file_is_world_readable_for_the_container_user(self, flow_repos, tmp_path, monkeypatch):
+        monkeypatch.setattr(shutil, "which", lambda *_, **__: None)
         host, origin = flow_repos
         agents = FakeRoleAgents(tmp_path, origin)
         modes: list[int] = []
@@ -365,8 +366,6 @@ def test_pr_head_review_ref_resolves_through_git_refs_gh_seam(tmp_path: Path, mo
 def test_pr_head_review_ref_falls_back_to_head_when_gh_fails(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from sandbox_executor.flow import git_refs
 
-    def _failing_gh(argv: list[str], cwd: str | None) -> subprocess.CompletedProcess[str]:
-        return subprocess.CompletedProcess(argv, 1, stdout="", stderr="no pull requests found")
-
-    monkeypatch.setattr(git_refs, "_default_run_gh", _failing_gh)
+    no_pull_request = subprocess.CompletedProcess(["gh"], 1, stdout="", stderr="no pull requests found")
+    monkeypatch.setattr(git_refs, "_default_run_gh", lambda argv, cwd: no_pull_request)
     assert git_refs._resolve_non_head_review_ref(str(tmp_path), "90", fetch=False) == "HEAD"

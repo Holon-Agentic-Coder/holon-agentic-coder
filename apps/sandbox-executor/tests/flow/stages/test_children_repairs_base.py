@@ -114,16 +114,18 @@ def _resume_with_fake_base(
     ctx = FlowContext(target_worktree=str(tmp_path), intent_data=intent_data, token_reduce=False)
     stages = "sandbox_executor.flow.stages.children"
 
-    def integrated(context: FlowContext, start_time: str, integrated_payload: dict[str, Any]) -> StageResult:
-        return StageResult(stage=FlowStage.EXECUTE, status=StageStatus.SUCCESS, payload=integrated_payload)
-
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(f"{stages}.reconcile_with_origin", lambda *_a, **_k: [])
         mp.setattr(f"{stages}._sync_sub_intent_plan_branch", lambda *_a, **_k: None)
         mp.setattr(f"{stages}._fetch_refspecs_error", lambda *_a, **_k: None)
         mp.setattr(f"{stages}.save_checkpoint", lambda *_a, **_k: None)
         mp.setattr(f"{stages}.merge_child_pr", lambda *_a, **_k: MergeResult(True, "m2"))
-        mp.setattr(f"{stages}.integrate_children", integrated)
+        mp.setattr(
+            f"{stages}.integrate_children",
+            lambda _context, _start_time, payload: StageResult(
+                stage=FlowStage.EXECUTE, status=StageStatus.SUCCESS, payload=payload
+            ),
+        )
         mp.setattr(
             f"{stages}.check_child_plan_base_ci",
             lambda c, p, e: check_child_plan_base_ci(c, p, e, seams=base.seams()),

@@ -1,32 +1,33 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 import pytest
-from sandbox_executor.flow.review.widen_decision import review_widen_decision
+from sandbox_executor.flow.review.widen_decision import WidenDecision, review_widen_decision
 from sandbox_executor.out_of_touch_set_evidence import OutOfTouchSetRequest
 from sandbox_executor.touch_set import TouchSet, TouchSetEntry
 
 from tests.flow.review.test_loop_out_of_touch_set import (
     NEEDS_TEST_FILE,
     PLAN_ROW,
-    _plan_rows_on_origin,
     _run_loop,
     _seed_plan_rows,
 )
-from tests.review_flow_repo import flow_worktree_copy
+from tests.review_flow_repo import flow_worktree_copy, plan_rows_on_origin
 
 NO_SCOPE_REFUSAL = "the intent declares no scope to widen the touch set from"
 SUB_INTENT = {"root_scope": ["apps/x/a.py", "apps/x/b.py"], "out_of_scope": ["apps/x/secret.py"]}
 EFFECTIVE = TouchSet((TouchSetEntry("apps/x/a.py"),))
 
 
-def _request(*paths: str) -> OutOfTouchSetRequest:
-    return OutOfTouchSetRequest(paths, ("F1",), tuple((path, "needed") for path in paths), ())
+def _decide_widening(intent: dict[str, Any], path: str) -> WidenDecision:
+    request = OutOfTouchSetRequest((path,), ("F1",), ((path, "needed"),), ())
+    return review_widen_decision(intent, request, EFFECTIVE, frozenset())
 
 
 def test_a_sub_intent_widens_to_a_root_scope_file() -> None:
-    decision = review_widen_decision(SUB_INTENT, _request("apps/x/b.py"), EFFECTIVE, frozenset())
+    decision = _decide_widening(SUB_INTENT, "apps/x/b.py")
 
     assert decision.action == "widen"
     assert decision.paths_to_add == ("apps/x/b.py",)
@@ -36,14 +37,14 @@ def test_a_sub_intent_widens_to_a_root_scope_file() -> None:
 def test_a_sub_intent_widens_to_a_new_marked_root_scope_file(marked: str) -> None:
     intent = {"root_scope": ["apps/x/a.py", marked]}
 
-    decision = review_widen_decision(intent, _request("apps/x/c.py"), EFFECTIVE, frozenset())
+    decision = _decide_widening(intent, "apps/x/c.py")
 
     assert decision.action == "widen"
     assert decision.paths_to_add == ("apps/x/c.py",)
 
 
 def test_a_sub_intent_is_refused_a_file_outside_the_root_scope() -> None:
-    decision = review_widen_decision(SUB_INTENT, _request("apps/y/other.py"), EFFECTIVE, frozenset())
+    decision = _decide_widening(SUB_INTENT, "apps/y/other.py")
 
     assert decision.action == "halt"
     assert decision.reason != NO_SCOPE_REFUSAL
@@ -51,7 +52,7 @@ def test_a_sub_intent_is_refused_a_file_outside_the_root_scope() -> None:
 
 
 def test_a_sub_intent_is_refused_an_excluded_file() -> None:
-    decision = review_widen_decision(SUB_INTENT, _request("apps/x/secret.py"), EFFECTIVE, frozenset())
+    decision = _decide_widening(SUB_INTENT, "apps/x/secret.py")
 
     assert decision.action == "halt"
     assert "excluded by the intent" in decision.reason
@@ -60,14 +61,14 @@ def test_a_sub_intent_is_refused_an_excluded_file() -> None:
 def test_a_root_intent_still_widens_beyond_its_scope() -> None:
     intent = {"scope": ["apps/x/a.py"], "root_scope": ["apps/x/a.py"]}
 
-    decision = review_widen_decision(intent, _request("apps/y/other.py"), EFFECTIVE, frozenset())
+    decision = _decide_widening(intent, "apps/y/other.py")
 
     assert decision.action == "widen"
     assert decision.paths_to_add == ("apps/y/other.py",)
 
 
 def test_an_intent_without_scope_or_root_scope_still_halts_for_no_scope() -> None:
-    decision = review_widen_decision({}, _request("apps/x/b.py"), EFFECTIVE, frozenset())
+    decision = _decide_widening({}, "apps/x/b.py")
 
     assert decision.action == "halt"
     assert decision.reason == NO_SCOPE_REFUSAL
@@ -94,4 +95,4 @@ def test_the_review_loop_halts_a_sub_intent_outside_its_root_scope(work: Path, m
 
     assert len(resolver.calls) == 1
     assert "outside the root scope" in res["blocked_on"]["reason"]
-    assert _plan_rows_on_origin(work) == [PLAN_ROW]
+    assert plan_rows_on_origin(work) == [PLAN_ROW]

@@ -37,20 +37,16 @@ def _check(name: str, bucket: str, run_id: str = "") -> dict[str, Any]:
     return {"name": name, "bucket": bucket, "state": bucket.upper(), "link": link}
 
 
-def _status(*checks: dict[str, Any]) -> dict[str, Any]:
-    return summarise_ci_checks(list(checks))
-
-
 FIXED_RUN_POLLS = [
-    _status(_check(HYGIENE, "fail", "101"), _check(UNIT, "pending"), _check(LINT, "pending")),
-    _status(_check(HYGIENE, "fail", "101"), _check(UNIT, "pending"), _check(LINT, "pass")),
-    _status(_check(HYGIENE, "fail", "101"), _check(UNIT, "fail", "102"), _check(LINT, "pass")),
+    summarise_ci_checks([_check(HYGIENE, "fail", "101"), _check(UNIT, "pending"), _check(LINT, "pending")]),
+    summarise_ci_checks([_check(HYGIENE, "fail", "101"), _check(UNIT, "pending"), _check(LINT, "pass")]),
+    summarise_ci_checks([_check(HYGIENE, "fail", "101"), _check(UNIT, "fail", "102"), _check(LINT, "pass")]),
 ]
 PUSHED_RUN_POLLS = [
-    _status(_check(HYGIENE, "pass"), _check(UNIT, "pending"), _check(LINT, "pass")),
-    _status(_check(HYGIENE, "pass"), _check(UNIT, "pass"), _check(LINT, "pass")),
+    summarise_ci_checks([_check(HYGIENE, "pass"), _check(UNIT, "pending"), _check(LINT, "pass")]),
+    summarise_ci_checks([_check(HYGIENE, "pass"), _check(UNIT, "pass"), _check(LINT, "pass")]),
 ]
-GREEN = _status(_check(HYGIENE, "pass", "201"), _check(UNIT, "pass", "201"), _check(LINT, "pass", "201"))
+GREEN = summarise_ci_checks([_check(HYGIENE, "pass", "201"), _check(UNIT, "pass", "201"), _check(LINT, "pass", "201")])
 
 
 class Scenario:
@@ -178,8 +174,8 @@ def _run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scenario: Scenario, ct
     )
 
 
-def _finding(payload: dict[str, Any], finding_id: str) -> dict[str, Any] | None:
-    return next((item for item in payload["findings"] if item["id"] == finding_id), None)
+def _findings_by_id(payload: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    return {item["id"]: item for item in payload["findings"]}
 
 
 def test_the_push_waits_for_the_fixed_run_and_hands_its_later_failure_to_the_next_pass(
@@ -195,9 +191,9 @@ def test_the_push_waits_for_the_fixed_run_and_hands_its_later_failure_to_the_nex
     assert kinds[:first_resolve] == ["probe:False:1"]
     assert kinds[first_resolve:first_push] == ["resolve", "probe:False:2", "probe:False:3"]
     assert len(scenario.payloads) == 2
-    assert HYGIENE in str(_finding(scenario.payloads[0], "FIND-CI-001"))
+    assert HYGIENE in str(_findings_by_id(scenario.payloads[0]).get("FIND-CI-001"))
     assert UNIT not in json.dumps(scenario.payloads[0])
-    handover = _finding(scenario.payloads[1], "FIND-CI-002-RUN")
+    handover = _findings_by_id(scenario.payloads[1]).get("FIND-CI-002-RUN")
     assert handover is not None
     assert f"Test - Unit (run 102; failed steps: Run unit tests; failing tests: {UNIT_TEST_ID})" in handover["summary"]
     assert f"log tail:\nFAILED {UNIT_TEST_ID} - assert 1 == 2" in handover["summary"]
@@ -231,7 +227,7 @@ def test_an_approved_head_is_never_blocked_by_a_recorded_fixed_run(
 def test_a_spent_wait_budget_logs_the_pending_checks_and_still_pushes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    stuck = [_status(_check(HYGIENE, "fail", "101"), _check(UNIT, "pending"))]
+    stuck = [summarise_ci_checks([_check(HYGIENE, "fail", "101"), _check(UNIT, "pending")])]
     scenario = Scenario(stuck, PUSHED_RUN_POLLS, objecting=True, ci_wait_budget=30.0)
     ctx = _make_context(tmp_path, dispatcher=scenario.dispatch)
 
@@ -255,7 +251,7 @@ def test_the_recorded_log_evidence_survives_a_checkpoint_into_the_next_handover(
     [unit] = [entry for entry in restored.review_state["fixed_runs"][FIXED_HEAD]["checks"] if entry["name"] == UNIT]
     assert unit["failing_test_ids"] == [UNIT_TEST_ID]
     assert unit["log_tail"] == f"FAILED {UNIT_TEST_ID} - assert 1 == 2"
-    [row] = fixed_run_handover(restored, 3, _status())
+    [row] = fixed_run_handover(restored, 3, summarise_ci_checks([]))
     assert row.id == "FIND-CI-003-RUN"
     assert UNIT_TEST_ID in row.summary
 
@@ -270,8 +266,12 @@ def test_a_queued_leg_on_the_fixed_head_holds_the_push_for_at_most_the_settle_ca
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     macos_unit = "Test - Unit (macos-latest)"
-    unit_pending = _status(_check(HYGIENE, "fail", "101"), _check(UNIT, "pending"), _check(macos_unit, "pending"))
-    unit_failed = _status(_check(HYGIENE, "fail", "101"), _check(UNIT, "fail", "102"), _check(macos_unit, "pending"))
+    unit_pending = summarise_ci_checks(
+        [_check(HYGIENE, "fail", "101"), _check(UNIT, "pending"), _check(macos_unit, "pending")]
+    )
+    unit_failed = summarise_ci_checks(
+        [_check(HYGIENE, "fail", "101"), _check(UNIT, "fail", "102"), _check(macos_unit, "pending")]
+    )
     fixed_polls = [unit_pending, unit_pending, unit_failed]
     scenario = Scenario(fixed_polls, PUSHED_RUN_POLLS, objecting=True, ci_wait_budget=1800.0)
     ctx = _make_context(tmp_path, dispatcher=scenario.dispatch)
@@ -282,7 +282,7 @@ def test_a_queued_leg_on_the_fixed_head_holds_the_push_for_at_most_the_settle_ca
     record = ctx.review_state["fixed_runs"][FIXED_HEAD]
     assert [entry["name"] for entry in record["checks"]] == [HYGIENE, UNIT]
     assert record["pending"] == [macos_unit]
-    handover = _finding(scenario.payloads[1], "FIND-CI-002-RUN")
+    handover = _findings_by_id(scenario.payloads[1]).get("FIND-CI-002-RUN")
     assert handover is not None
     assert "Test - Unit (run 102" in handover["summary"]
 

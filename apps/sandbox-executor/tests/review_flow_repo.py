@@ -2,9 +2,15 @@ from __future__ import annotations
 
 import json
 import os
+from collections.abc import Mapping
 from pathlib import Path
+from typing import Any
 
 import pytest
+from sandbox_executor.flow import FlowContext
+from sandbox_executor.flow.git_refs import _read_ledger_rows
+from sandbox_executor.flow.review.delta_review import decide_review_mode
+from sandbox_executor.flow.review.delta_review_mode import ReviewMode
 from sandbox_executor.ledger.fragments import pending_rel_dir
 
 from tests.flow.helpers import _git
@@ -55,10 +61,6 @@ def append_row(work: Path, row: dict, rel: str = LEDGER) -> None:
         handle.write(json.dumps(row) + "\n")
 
 
-def changed_paths(work: Path, rev: str = "HEAD") -> list[str]:
-    return _git(work, "show", "--name-only", "--format=", rev).splitlines()
-
-
 def added_rows(work: Path, rev: str = "HEAD", rel: str = LEDGER) -> list[dict]:
     diff = _git(work, "diff", f"{rev}^", rev, "--", rel, pending_rel_dir(os.path.basename(rel)))
     return [json.loads(line[1:]) for line in diff.splitlines() if line.startswith("+{")]
@@ -67,3 +69,21 @@ def added_rows(work: Path, rev: str = "HEAD", rel: str = LEDGER) -> list[dict]:
 def ledger_commits(work: Path, rev: str = "HEAD") -> list[str]:
     out = _git(work, "log", "--format=%H", "--grep=^chore(review): record review ledger rows", rev)
     return out.splitlines()
+
+
+def plan_rows_on_origin(work: Path) -> list[dict[str, Any]]:
+    _git(work, "fetch", "-q", "origin")
+    return _read_ledger_rows(str(work), f"refs/remotes/origin/{EXEC_TARGET}", "plans.jsonl")
+
+
+def assert_head_commit_paths(repo: Path, expected: set[str] | None = None, *, forbidden: tuple[str, ...] = ()) -> None:
+    paths = set(_git(repo, "show", "--name-only", "--format=", "HEAD").splitlines())
+    assert expected is None or paths == expected
+    assert paths.isdisjoint(forbidden)
+
+
+def decide_at_head(context: FlowContext, repo: Path, env: Mapping[str, str] | None = None) -> ReviewMode:
+    head = _git(repo, "rev-parse", "HEAD")
+    decision = decide_review_mode(context, str(repo), head, env=env or {})
+    assert decision.head == head
+    return decision

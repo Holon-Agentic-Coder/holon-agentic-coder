@@ -4,7 +4,6 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable
-from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -25,19 +24,20 @@ from sandbox_executor.flow import (
 from sandbox_executor.flow.dispatch import _recorded_test_fields
 from sandbox_executor.intent_assumption_rules import default_assumptions_fields
 from sandbox_executor.launcher.coherence import FlowProxyChoice
+from sandbox_executor.ledger import read_merged_rows_at_ref
 
+from tests.calibrate_scenarios import patch_stage5_calibration
 from tests.flow.github.fake_github import FakeGitHub
 from tests.flow.helpers import (
     FakeRoleAgents,
-    _append_jsonl,
     _configure_identity,
     _dispatch_context,
     _git,
-    _ledger_rows,
     _push_child_branch,
     stage4_halts_at_consensus,
 )
 from tests.flow.lookup_patch import patch_lookup_sites
+from tests.shallow_wrapper_helpers import checked_git
 
 _NO_PROXY = FlowProxyChoice(spawn_sidecar=False, attach_running_proxy=False)
 # why: a sentinel tells a summary row without the key apart from one that records None.
@@ -81,10 +81,10 @@ class TestFlowRoleDispatch:
         assert results["execute"].payload["changed_files"] == 1
         assert results["execute"].payload["test_pass_rate"] == 0.75
 
-        exec_rows = _ledger_rows(host, f"origin/{ctx.execution_branch}", "executions.jsonl")
+        exec_rows = read_merged_rows_at_ref(str(host), f"origin/{ctx.execution_branch}", "executions.jsonl")
         assert len(exec_rows) == 1
-        assert len(_ledger_rows(host, f"origin/{ctx.execution_branch}", "plans.jsonl")) == 1
-        assert len(_ledger_rows(host, f"origin/{ctx.execution_branch}", "intents.jsonl")) == 1
+        assert len(read_merged_rows_at_ref(str(host), f"origin/{ctx.execution_branch}", "plans.jsonl")) == 1
+        assert len(read_merged_rows_at_ref(str(host), f"origin/{ctx.execution_branch}", "intents.jsonl")) == 1
         assert _git(host, "status", "--porcelain", "--untracked-files=no") == ""
 
     @pytest.mark.parametrize(
@@ -119,7 +119,7 @@ class TestFlowRoleDispatch:
         assert payload["slug"] == "resolved-q"
         assert payload["branch"] == ctx.intent_branch.removesuffix("/_")
         assert payload["answers"] == {"What protocol?": "OAuth2"}
-        rows = _ledger_rows(host, f"origin/{ctx.intent_branch}", "intents.jsonl")
+        rows = read_merged_rows_at_ref(str(host), f"origin/{ctx.intent_branch}", "intents.jsonl")
         assert [r["slug"] for r in rows] == ["resolved-q"]
         assert _git(host, "status", "--porcelain") == ""
         assert _git(host, "rev-parse", "--abbrev-ref", "HEAD") == ctx.intent_branch
@@ -177,7 +177,7 @@ class TestFlowRoleDispatch:
         assert res.status == StageStatus.FAILED
         assert "'I-1-parent--1-add-the-parser/_' already exists on origin for a different intent" in (res.error or "")
         assert agents.roles() == ["intent-creator"]
-        rows = _ledger_rows(host, "origin/I-1-parent--1-add-the-parser/_", "intents.jsonl")
+        rows = read_merged_rows_at_ref(str(host), "origin/I-1-parent--1-add-the-parser/_", "intents.jsonl")
         assert [r["goal"] for r in rows] == ["Add the parser"]
 
     def test_stage1_refuses_existing_branch_without_an_intent_row(self, flow_repos, tmp_path):
@@ -226,7 +226,7 @@ class TestFlowRoleDispatch:
         assert res.payload["plan_id"].endswith("-CLA-CO5.5")
         assert res.payload["metrics"]["ev"] == pytest.approx(35.4)
         assert "Implementation step for" not in _git(host, "show", f"{ctx.plan_branch}:{res.payload['plan_file']}")
-        assert len(_ledger_rows(host, ctx.plan_branch, "plans.jsonl")) == 1
+        assert len(read_merged_rows_at_ref(str(host), ctx.plan_branch, "plans.jsonl")) == 1
 
     def test_stage2_ignores_stale_plan_branches(self, flow_repos, tmp_path):
         host, origin = flow_repos
@@ -479,7 +479,7 @@ class TestFlowRoleDispatch:
         assert "open_or_update" not in github.methods()
         assert not any(call[:3] == ["gh", "pr", "create"] for call in gh_calls)
 
-        rows = _ledger_rows(host, f"origin/{ctx.execution_branch}", "executions.jsonl")
+        rows = read_merged_rows_at_ref(str(host), f"origin/{ctx.execution_branch}", "executions.jsonl")
         exec_id = results["execute"].payload["execution_id"]
         exec_rows = [r for r in rows if r.get("execution_id") == exec_id]
         assert [r["status"] for r in exec_rows] == ["success", "failed"]
@@ -493,7 +493,7 @@ class TestFlowRoleDispatch:
         error = results["execute"].error or ""
         assert "exited with code 0" in error
         assert "container recorded status 'success'; recorded a superseding status 'failed' row" in error
-        local_rows = _ledger_rows(host, ctx.execution_branch, "executions.jsonl")
+        local_rows = read_merged_rows_at_ref(str(host), ctx.execution_branch, "executions.jsonl")
         assert [r["status"] for r in local_rows if r.get("execution_id") == exec_id] == ["success", "failed"]
         assert _git(host, "rev-parse", ctx.execution_branch) == _git(
             host, "rev-parse", f"origin/{ctx.execution_branch}"
@@ -512,7 +512,7 @@ class TestFlowRoleDispatch:
         res = run_execute_stage(ctx)
 
         assert res.status == StageStatus.FAILED
-        rows = _ledger_rows(host, f"origin/{ctx.execution_branch}", "executions.jsonl")
+        rows = read_merged_rows_at_ref(str(host), f"origin/{ctx.execution_branch}", "executions.jsonl")
         assert [r["status"] for r in rows] == ["failure"]
         error = res.error or ""
         assert "container already recorded status 'failure': Plan execution failed" in error
@@ -566,9 +566,9 @@ class TestFlowRoleDispatch:
         assert "push rejected" in error
         assert "ghp_supersecret123" not in error
         assert res.payload["superseding_row_recorded"] is False
-        rows = _ledger_rows(host, f"origin/{ctx.execution_branch}", "executions.jsonl")
+        rows = read_merged_rows_at_ref(str(host), f"origin/{ctx.execution_branch}", "executions.jsonl")
         assert [r["status"] for r in rows] == ["success"]
-        assert _ledger_rows(host, ctx.execution_branch, "executions.jsonl") == rows
+        assert read_merged_rows_at_ref(str(host), ctx.execution_branch, "executions.jsonl") == rows
 
     def test_superseding_row_leaves_diverged_local_branch_untouched(self, stage_start, monkeypatch):
         start = stage_start("plan")
@@ -592,7 +592,7 @@ class TestFlowRoleDispatch:
         assert res.payload["superseding_row_recorded"] is True
         assert _git(host, "log", "-1", "--format=%s", ctx.execution_branch) == "local operator commit"
         assert any("has diverged from origin" in line for line in ctx.logs)
-        rows = _ledger_rows(host, f"origin/{ctx.execution_branch}", "executions.jsonl")
+        rows = read_merged_rows_at_ref(str(host), f"origin/{ctx.execution_branch}", "executions.jsonl")
         assert [r["status"] for r in rows] == ["success", "failed"]
 
     def test_track_local_branch_keeps_unpushed_local_commits(self, flow_repos):
@@ -668,7 +668,7 @@ class TestFlowRoleDispatch:
 
         assert res.status == StageStatus.FAILED
         assert "recorded status 'failure'" in (res.error or "")
-        rows = _ledger_rows(host, f"origin/{ctx.execution_branch}", "executions.jsonl")
+        rows = read_merged_rows_at_ref(str(host), f"origin/{ctx.execution_branch}", "executions.jsonl")
         assert [r["status"] for r in rows] == ["failure"]
 
     @pytest.mark.parametrize("code", [1, 2])
@@ -786,41 +786,35 @@ class TestFlowDispatchMergeInteractions:
         assert events[1][1][1:3] == expected
 
     def test_stage5_checks_out_execution_branch_then_commits_reconciliation_on_calibrated(self, tmp_path, monkeypatch):
-        def git(*args: str) -> str:
-            return subprocess.run(["git", *args], cwd=tmp_path, check=True, capture_output=True, text=True).stdout
-
         execution_branch = "I-100-intent/P-200-plan/E-300-exec/_"
         calibrated_branch = "I-100-intent/P-200-plan/E-300-exec/calibrated"
-        git("init", "-q", "-b", "main")
+        checked_git(tmp_path, "init", "-q", "-b", "main")
         _configure_identity(tmp_path)
         ledger = tmp_path / "holon-knowledge" / "ledger" / "executions.jsonl"
         ledger.parent.mkdir(parents=True)
         ledger.write_text("", encoding="utf-8")
-        git("add", "-A")
-        git("commit", "-q", "-m", "initial")
-        git("checkout", "-q", "-b", execution_branch)
+        checked_git(tmp_path, "add", "-A")
+        checked_git(tmp_path, "commit", "-q", "-m", "initial")
+        checked_git(tmp_path, "checkout", "-q", "-b", execution_branch)
         (tmp_path / "src.py").write_text("x = 1\n", encoding="utf-8")
-        git("add", "-A")
-        git("commit", "-q", "-m", "execution change")
-        git("checkout", "-q", "main")  # why: the operator's checkout is elsewhere when Stage 5 starts
-        main_tip = git("rev-parse", "main").strip()
+        checked_git(tmp_path, "add", "-A")
+        checked_git(tmp_path, "commit", "-q", "-m", "execution change")
+        checked_git(tmp_path, "checkout", "-q", "main")  # why: the operator's checkout is elsewhere when Stage 5 starts
+        main_tip = checked_git(tmp_path, "rev-parse", "main")
 
         seen_head: list[str] = []
 
         def fake_run_calibrate(**_kwargs):
-            seen_head.append(git("rev-parse", "--abbrev-ref", "HEAD").strip())
-            git("checkout", "-q", "-B", calibrated_branch)
+            seen_head.append(checked_git(tmp_path, "rev-parse", "--abbrev-ref", "HEAD"))
+            checked_git(tmp_path, "checkout", "-q", "-B", calibrated_branch)
             (tmp_path / "plans").mkdir()
             (tmp_path / "plans" / "P-200-plan_calibration.md").write_text("# Calibration\n", encoding="utf-8")
-            git("add", "plans")
-            git("commit", "-q", "-m", "calibration report")
+            checked_git(tmp_path, "add", "plans")
+            checked_git(tmp_path, "commit", "-q", "-m", "calibration report")
             return SimpleNamespace(
                 calibrated_branch=calibrated_branch,
                 to_dict=lambda: {"calibrated_branch": calibrated_branch},
             )
-
-        def fake_reconcile(**kwargs):
-            _append_jsonl(Path(kwargs["ledger_path"]), {"entry_type": "action", "action_id": "ACT-RECON-1"})
 
         ctx = FlowContext(
             repo_dir=str(tmp_path),
@@ -829,16 +823,19 @@ class TestFlowDispatchMergeInteractions:
             dry_run=False,
             skip_push=True,
         )
-        monkeypatch.setattr("sandbox_executor.flow.stages.calibrate.run_calibrate", fake_run_calibrate)
-        monkeypatch.setattr("sandbox_executor.flow.stages.calibrate.reconcile_records", fake_reconcile)
+        patch_stage5_calibration(monkeypatch, fake_run_calibrate, action_id="ACT-RECON-1")
         res = run_calibrate_stage(ctx)
 
         assert res.status == StageStatus.SUCCESS
         assert seen_head == [execution_branch]
-        assert git("log", "-1", "--format=%s", calibrated_branch).strip() == (
+        assert checked_git(tmp_path, "log", "-1", "--format=%s", calibrated_branch) == (
             "chore(calibration): record stage 5 reconciliation"
         )
-        assert "ACT-RECON-1" in git("show", f"{calibrated_branch}:holon-knowledge/ledger/executions.jsonl")
-        assert git("rev-parse", execution_branch).strip() == git("rev-parse", calibrated_branch).strip()
-        assert git("rev-parse", "main").strip() == main_tip
-        assert git("status", "--porcelain").strip() == ""
+        assert "ACT-RECON-1" in checked_git(
+            tmp_path, "show", f"{calibrated_branch}:holon-knowledge/ledger/executions.jsonl", strip=False
+        )
+        assert checked_git(tmp_path, "rev-parse", execution_branch) == checked_git(
+            tmp_path, "rev-parse", calibrated_branch
+        )
+        assert checked_git(tmp_path, "rev-parse", "main") == main_tip
+        assert checked_git(tmp_path, "status", "--porcelain") == ""

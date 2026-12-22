@@ -6,6 +6,7 @@ import json
 import os
 import subprocess
 from dataclasses import asdict
+from functools import partial
 
 import pytest
 from sandbox_executor.calibration import (
@@ -31,16 +32,11 @@ from sandbox_executor.calibration.deltas import _absolute_errors, _accuracy_rati
 from sandbox_executor.calibration_diff import parse_patch_numstat
 from sandbox_executor.git import EMPTY_DIFF_EXCLUDES
 
-
-def _completed(returncode: int = 0, stdout: str = "", stderr: str = "") -> subprocess.CompletedProcess:
-    return subprocess.CompletedProcess(args=[], returncode=returncode, stdout=stdout, stderr=stderr)
+_completed = partial(subprocess.CompletedProcess, [], stdout="", stderr="")
 
 
 def _fake_open(content: str):
-    def _open(*_args, **_kwargs):
-        return io.StringIO(content)
-
-    return _open
+    return lambda *_args, **_kwargs: io.StringIO(content)
 
 
 def _raise_on_open(exc: Exception):

@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import logging
-import subprocess
+from functools import partial
 from pathlib import Path
 
 import pytest
 from sandbox_executor import flow_markdown_repair
 from sandbox_executor.flow_markdown_repair import REPAIR_COMMIT_MESSAGE, repair_flow_markdown
+
+from tests.shallow_wrapper_helpers import checked_git
 
 EXEC_BRANCH = "I-1-x/P-2-AB/E-3-AB/_"
 OWN_PLAN = "plans/I-1-x/P-2-AB.md"
@@ -23,10 +25,6 @@ REPAIR_IDENTITY = {
 }
 
 
-def git(repo: Path, *args: str) -> str:
-    return subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, text=True).stdout.strip()
-
-
 def write(repo: Path, rel: str, text: str) -> None:
     (repo / rel).parent.mkdir(parents=True, exist_ok=True)
     (repo / rel).write_text(text, encoding="utf-8")
@@ -36,12 +34,12 @@ def write(repo: Path, rel: str, text: str) -> None:
 def repo(tmp_path: Path) -> Path:
     root = tmp_path / "repo"
     root.mkdir()
-    git(root, "init", "-q", "-b", "main")
-    git(root, "checkout", "-q", "-b", EXEC_BRANCH)
+    checked_git(root, "init", "-q", "-b", "main")
+    checked_git(root, "checkout", "-q", "-b", EXEC_BRANCH)
     for rel in (OWN_PLAN, OWN_NOTES, OTHER_PLAN, OTHER_NOTES):
         write(root, rel, UNFORMATTED)
-    git(root, "add", "-A")
-    git(root, "commit", "-q", "-m", "flow files")
+    checked_git(root, "add", "-A")
+    checked_git(root, "commit", "-q", "-m", "flow files")
     return root
 
 
@@ -70,54 +68,53 @@ class RecordingPush:
             raise self.error
 
 
-def repair(repo: Path, push: RecordingPush, *, dry_run: bool = False) -> list[str]:
-    return repair_flow_markdown(str(repo), EXEC_BRANCH, dry_run=dry_run, push=push, git_env=REPAIR_IDENTITY)
+repair = partial(repair_flow_markdown, execution_branch=EXEC_BRANCH, dry_run=False, git_env=REPAIR_IDENTITY)
 
 
 def test_own_plan_and_notes_are_formatted_committed_and_pushed(repo: Path, prettier_calls: list[str]) -> None:
     push = RecordingPush()
 
-    assert repair(repo, push) == [OWN_PLAN, OWN_NOTES]
+    assert repair(str(repo), push=push) == [OWN_PLAN, OWN_NOTES]
 
-    assert git(repo, "log", "-1", "--format=%s") == REPAIR_COMMIT_MESSAGE
-    assert git(repo, "show", "--name-only", "--format=", "HEAD").splitlines() == [OWN_NOTES, OWN_PLAN]
+    assert checked_git(repo, "log", "-1", "--format=%s") == REPAIR_COMMIT_MESSAGE
+    assert checked_git(repo, "show", "--name-only", "--format=", "HEAD").splitlines() == [OWN_NOTES, OWN_PLAN]
     assert (repo / OWN_PLAN).read_text(encoding="utf-8") == FORMATTED
     assert push.calls == 1
 
 
 def test_repair_commit_carries_the_caller_git_identity(repo: Path, prettier_calls: list[str]) -> None:
-    repair(repo, RecordingPush())
+    repair(str(repo), push=RecordingPush())
 
-    assert git(repo, "log", "-1", "--format=%an <%ae>|%cn <%ce>") == (
+    assert checked_git(repo, "log", "-1", "--format=%an <%ae>|%cn <%ce>") == (
         "Repair Author <repair@example.com>|Repair Author <repair@example.com>"
     )
 
 
 def test_unrelated_dirty_file_stays_out_of_the_repair_commit(repo: Path, prettier_calls: list[str]) -> None:
     write(repo, "code.py", "x = 1\n")
-    git(repo, "add", "code.py")
+    checked_git(repo, "add", "code.py")
 
-    repair(repo, RecordingPush())
+    repair(str(repo), push=RecordingPush())
 
-    assert "code.py" not in git(repo, "show", "--name-only", "--format=", "HEAD").splitlines()
-    assert git(repo, "status", "--porcelain") == "A  code.py"
+    assert "code.py" not in checked_git(repo, "show", "--name-only", "--format=", "HEAD").splitlines()
+    assert checked_git(repo, "status", "--porcelain") == "A  code.py"
 
 
 def test_already_formatted_markdown_is_neither_committed_nor_pushed(repo: Path, prettier_calls: list[str]) -> None:
     for rel in (OWN_PLAN, OWN_NOTES):
         write(repo, rel, FORMATTED)
-    git(repo, "commit", "-qam", "formatted")
-    head = git(repo, "rev-parse", "HEAD")
+    checked_git(repo, "commit", "-qam", "formatted")
+    head = checked_git(repo, "rev-parse", "HEAD")
     push = RecordingPush()
 
-    assert repair(repo, push) == []
+    assert repair(str(repo), push=push) == []
 
-    assert git(repo, "rev-parse", "HEAD") == head
+    assert checked_git(repo, "rev-parse", "HEAD") == head
     assert push.calls == 0
 
 
 def test_another_flows_plan_and_notes_are_never_touched(repo: Path, prettier_calls: list[str]) -> None:
-    repair(repo, RecordingPush())
+    repair(str(repo), push=RecordingPush())
 
     assert sorted(prettier_calls) == sorted([OWN_PLAN, OWN_NOTES])
     assert (repo / OTHER_PLAN).read_text(encoding="utf-8") == UNFORMATTED
@@ -125,13 +122,13 @@ def test_another_flows_plan_and_notes_are_never_touched(repo: Path, prettier_cal
 
 
 def test_dry_run_formats_commits_and_pushes_nothing(repo: Path, prettier_calls: list[str]) -> None:
-    head = git(repo, "rev-parse", "HEAD")
+    head = checked_git(repo, "rev-parse", "HEAD")
     push = RecordingPush()
 
-    assert repair(repo, push, dry_run=True) == []
+    assert repair(str(repo), push=push, dry_run=True) == []
 
     assert prettier_calls == []
-    assert git(repo, "rev-parse", "HEAD") == head
+    assert checked_git(repo, "rev-parse", "HEAD") == head
     assert push.calls == 0
 
 
@@ -148,13 +145,13 @@ def test_prettier_failure_only_logs_a_warning(
     monkeypatch.setattr(
         "sandbox_executor.calibration_format.repository_prettier_failure", lambda _rel, _repo: "check exited 2"
     )
-    head = git(repo, "rev-parse", "HEAD")
+    head = checked_git(repo, "rev-parse", "HEAD")
 
     with caplog.at_level(logging.WARNING, logger=flow_markdown_repair.__name__):
-        assert repair(repo, RecordingPush()) == []
+        assert repair(str(repo), push=RecordingPush()) == []
 
     assert "check exited 2" in caplog.text
-    assert git(repo, "rev-parse", "HEAD") == head
+    assert checked_git(repo, "rev-parse", "HEAD") == head
 
 
 def test_commit_failure_restores_the_files_and_only_logs_a_warning(
@@ -164,26 +161,26 @@ def test_commit_failure_restores_the_files_and_only_logs_a_warning(
     hook.parent.mkdir(parents=True, exist_ok=True)
     hook.write_text("#!/bin/sh\necho refused by hook >&2\nexit 1\n", encoding="utf-8")
     hook.chmod(0o755)
-    git(repo, "config", "core.hooksPath", str(hook.parent))
-    head = git(repo, "rev-parse", "HEAD")
+    checked_git(repo, "config", "core.hooksPath", str(hook.parent))
+    head = checked_git(repo, "rev-parse", "HEAD")
     push = RecordingPush()
 
     with caplog.at_level(logging.WARNING, logger=flow_markdown_repair.__name__):
-        assert repair(repo, push) == []
+        assert repair(str(repo), push=push) == []
 
     assert "refused by hook" in caplog.text
-    assert git(repo, "rev-parse", "HEAD") == head
-    assert git(repo, "status", "--porcelain") == ""
+    assert checked_git(repo, "rev-parse", "HEAD") == head
+    assert checked_git(repo, "status", "--porcelain") == ""
     assert push.calls == 0
 
 
 def test_push_failure_rolls_the_repair_commit_back(
     repo: Path, prettier_calls: list[str], caplog: pytest.LogCaptureFixture
 ) -> None:
-    head = git(repo, "rev-parse", "HEAD")
+    head = checked_git(repo, "rev-parse", "HEAD")
 
     with caplog.at_level(logging.WARNING, logger=flow_markdown_repair.__name__):
-        assert repair(repo, RecordingPush(RuntimeError("remote rejected"))) == []
+        assert repair(str(repo), push=RecordingPush(RuntimeError("remote rejected"))) == []
 
     assert "remote rejected" in caplog.text
-    assert git(repo, "rev-parse", "HEAD") == head
+    assert checked_git(repo, "rev-parse", "HEAD") == head

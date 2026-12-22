@@ -5,7 +5,6 @@ from sandbox_executor.orchestration.slot_drafting import DRAFTING_PICK_CLASS
 from sandbox_executor.orchestration.work_queue import (
     PICK_ORDER,
     EligibilityContext,
-    PickResult,
     WorkEntry,
     build_eligibility_context,
     build_running_context,
@@ -76,53 +75,46 @@ def test_pick_order_key_ties_break_by_attempt_count_then_entry_id() -> None:
     assert [entry.entry_id for entry in sorted(same, key=pick_order_key)] == ["alpha", "zeta"]
 
 
+def _pick_head(
+    card_overrides: dict[str, object], context: EligibilityContext
+) -> tuple[str | None, list[tuple[str, str]]]:
+    result = pick_ready(build_work_entries([_card("head", **card_overrides)], []), context)
+    skips = [(skip.entry_id, skip.reason) for skip in result.skipped]
+    return (result.entry.entry_id if result.entry else None), skips
+
+
 def test_eligible_head_is_picked_with_no_skips() -> None:
-    result = _pick_with({}, EligibilityContext())
-    assert result.entry is not None and result.entry.entry_id == "head"
-    assert result.skipped == ()
-
-
-def _pick_with(card_overrides: dict[str, object], context: EligibilityContext) -> PickResult:
-    return pick_ready(build_work_entries([_card("head", **card_overrides)], []), context)
+    assert _pick_head({}, EligibilityContext()) == ("head", [])
 
 
 def test_overlap_with_running_flow_files_skips_the_entry() -> None:
-    result = _pick_with({"files": ["pkg/a.py"]}, EligibilityContext(running_files=frozenset({"pkg/a.py"})))
-    assert result.entry is None
-    assert [(skip.entry_id, skip.reason) for skip in result.skipped] == [("head", "overlap_running_flow")]
+    context = EligibilityContext(running_files=frozenset({"pkg/a.py"}))
+    assert _pick_head({"files": ["pkg/a.py"]}, context) == (None, [("head", "overlap_running_flow")])
 
 
 def test_unavailable_pull_request_files_yield_the_waiting_reason() -> None:
-    result = _pick_with({"files": ["pkg/a.py"]}, EligibilityContext(open_pr_files=None))
-    assert result.entry is None
-    assert [skip.reason for skip in result.skipped] == ["github_unavailable"]
+    context = EligibilityContext(open_pr_files=None)
+    assert _pick_head({"files": ["pkg/a.py"]}, context) == (None, [("head", "github_unavailable")])
 
 
 def test_overlap_with_open_pull_request_files_skips_the_entry() -> None:
     context = EligibilityContext(open_pr_files=frozenset({"pkg/a.py"}))
-    result = _pick_with({"files": ["pkg/b.py"]}, context)
-    assert result.entry is not None and result.entry.entry_id == "head"
-    context_overlap = EligibilityContext(open_pr_files=frozenset({"pkg/a.py"}))
-    result = _pick_with({"files": ["pkg/a.py"]}, context_overlap)
-    assert result.entry is None and result.skipped[0].reason == "overlap_open_pr"
+    assert _pick_head({"files": ["pkg/b.py"]}, context) == ("head", [])
+    assert _pick_head({"files": ["pkg/a.py"]}, context) == (None, [("head", "overlap_open_pr")])
 
 
 def test_solo_only_entries_wait_while_any_flow_runs() -> None:
     context = EligibilityContext(running_flow_count=1)
-    result = _pick_with({"solo_only": True}, context)
-    assert result.entry is None and result.skipped[0].reason == "solo_only"
-    idle = _pick_with({"solo_only": True}, EligibilityContext())
-    assert idle.entry is not None
+    assert _pick_head({"solo_only": True}, context) == (None, [("head", "solo_only")])
+    assert _pick_head({"solo_only": True}, EligibilityContext()) == ("head", [])
 
 
 def test_blocked_by_entries_never_launch() -> None:
-    result = _pick_with({"blocked_by": ["I-1"]}, EligibilityContext())
-    assert result.entry is None and result.skipped[0].reason == "blocked_by"
+    assert _pick_head({"blocked_by": ["I-1"]}, EligibilityContext()) == (None, [("head", "blocked_by")])
 
 
 def test_rebuild_in_progress_entries_never_launch() -> None:
-    result = _pick_with({"rebuild_in_progress": True}, EligibilityContext())
-    assert result.entry is None and result.skipped[0].reason == "rebuild_in_progress"
+    assert _pick_head({"rebuild_in_progress": True}, EligibilityContext()) == (None, [("head", "rebuild_in_progress")])
 
 
 def test_an_ineligible_head_never_blocks_a_later_eligible_entry() -> None:

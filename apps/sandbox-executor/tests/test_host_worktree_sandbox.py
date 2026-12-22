@@ -2,20 +2,16 @@ from __future__ import annotations
 
 import os
 import struct
-import subprocess
 import sys
 from pathlib import Path
 
 import pytest
 from sandbox_executor import git_flow, git_flow_worktrees
 
+from tests.shallow_wrapper_helpers import checked_git
 from tests.worktree_repo_templates import build_primary_with_remote, copy_of
 
 MOUNT = "/sandbox/workspace"
-
-
-def _git(cwd: Path | str, *args: str) -> str:
-    return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
 
 
 def prepare_sandbox_repo(
@@ -36,18 +32,12 @@ def prepare_sandbox_repo(
 
 def create_flow_worktree(repo: Path) -> Path:
     path = repo.parent / "flow-demo"
-    _git(repo, "worktree", "add", "-q", "-b", "flow-demo", str(path))
+    checked_git(repo, "worktree", "add", "-q", "-b", "flow-demo", str(path))
     return path.resolve()
 
 
-@pytest.fixture
-def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory) -> Path:
-    return prepare_sandbox_repo(tmp_path, monkeypatch, tmp_path_factory)
-
-
-@pytest.fixture
-def flow_worktree(repo: Path) -> Path:
-    return create_flow_worktree(repo)
+repo = pytest.fixture(prepare_sandbox_repo)
+flow_worktree = pytest.fixture(create_flow_worktree)
 
 
 def _mount_pairs(args: list[str]) -> list[str]:
@@ -71,7 +61,9 @@ def _host_writable(args: list[str], host_path: str) -> bool:
 
 
 def _worktrees(repo: Path) -> list[str]:
-    return [line[len("worktree ") :] for line in _git(repo, "worktree", "list", "--porcelain").splitlines() if line]
+    return [
+        line[len("worktree ") :] for line in checked_git(repo, "worktree", "list", "--porcelain").splitlines() if line
+    ]
 
 
 def test_a_linked_worktree_mounts_its_git_dirs_at_host_paths_and_overlays_git_code_paths_read_only(
@@ -115,12 +107,12 @@ def test_a_linked_worktree_mounts_its_git_dirs_at_host_paths_and_overlays_git_co
     assert (common / "rr-cache").is_file()
     assert (common / "rr-cache").read_text(encoding="utf-8") == ""
     assert (flow_worktree / ".git").read_text(encoding="utf-8").strip() == f"gitdir: {git_dir}"
-    assert _git(flow_worktree, "rev-parse", "HEAD") == _git(repo, "rev-parse", "HEAD")
-    assert _git(flow_worktree, "status", "--porcelain") == ""
+    assert checked_git(flow_worktree, "rev-parse", "HEAD") == checked_git(repo, "rev-parse", "HEAD")
+    assert checked_git(flow_worktree, "status", "--porcelain") == ""
 
 
 def test_a_primary_checkout_needs_no_extra_git_mount_but_still_protects_config_and_hooks(repo: Path) -> None:
-    _git(repo, "checkout", "-q", "-b", "feature")
+    checked_git(repo, "checkout", "-q", "-b", "feature")
 
     args = git_flow.sandbox_worktree_mounts(str(repo), MOUNT)
 
@@ -168,16 +160,16 @@ def test_a_primary_checkout_needs_no_extra_git_mount_but_still_protects_config_a
         repo / ".git" / "rr-cache" / "0123456789abcdef0123456789abcdef01234567" / "postimage",
     ):
         assert not _host_writable(args, str(planted)), planted
-    assert _git(repo, "rev-parse", "--is-shallow-repository") == "false"
-    _git(repo, "fetch", "-q", "origin")
-    assert _git(repo, "log", "--oneline", "-1")
+    assert checked_git(repo, "rev-parse", "--is-shallow-repository") == "false"
+    checked_git(repo, "fetch", "-q", "origin")
+    assert checked_git(repo, "log", "--oneline", "-1")
 
 
 @pytest.mark.parametrize("enabled", ["true", "yes", "1", "on"])
 def test_rr_cache_is_a_read_only_empty_directory_when_host_rerere_is_enabled(repo: Path, enabled: str) -> None:
     # why: a stand-in FILE would make a conflicting host merge die ('could not create directory') and break 'git gc'
-    _git(repo, "checkout", "-q", "-b", "feature")
-    _git(repo, "config", "rerere.enabled", enabled)
+    checked_git(repo, "checkout", "-q", "-b", "feature")
+    checked_git(repo, "config", "rerere.enabled", enabled)
 
     args = git_flow.sandbox_worktree_mounts(str(repo), MOUNT)
 
@@ -190,9 +182,9 @@ def test_rr_cache_is_a_read_only_empty_directory_when_host_rerere_is_enabled(rep
 def test_a_stand_in_rr_cache_file_from_an_earlier_mount_is_replaced_by_a_directory_once_rerere_is_enabled(
     repo: Path,
 ) -> None:
-    _git(repo, "checkout", "-q", "-b", "feature")
+    checked_git(repo, "checkout", "-q", "-b", "feature")
     (repo / ".git" / "rr-cache").write_text("", encoding="utf-8")
-    _git(repo, "config", "rerere.enabled", "true")
+    checked_git(repo, "config", "rerere.enabled", "true")
 
     git_flow.sandbox_worktree_mounts(str(repo), MOUNT)
 
@@ -200,10 +192,10 @@ def test_a_stand_in_rr_cache_file_from_an_earlier_mount_is_replaced_by_a_directo
 
 
 def test_rr_cache_is_an_inert_read_only_file_when_host_rerere_is_disabled_or_unset(repo: Path) -> None:
-    _git(repo, "checkout", "-q", "-b", "feature")
+    checked_git(repo, "checkout", "-q", "-b", "feature")
     for setting in (None, "false"):
         if setting is not None:
-            _git(repo, "config", "rerere.enabled", setting)
+            checked_git(repo, "config", "rerere.enabled", setting)
 
         args = git_flow.sandbox_worktree_mounts(str(repo), MOUNT)
 
@@ -214,8 +206,8 @@ def test_rr_cache_is_an_inert_read_only_file_when_host_rerere_is_disabled_or_uns
 
 
 def test_a_non_empty_rr_cache_file_is_refused_when_host_rerere_is_enabled(repo: Path) -> None:
-    _git(repo, "checkout", "-q", "-b", "feature")
-    _git(repo, "config", "rerere.enabled", "true")
+    checked_git(repo, "checkout", "-q", "-b", "feature")
+    checked_git(repo, "config", "rerere.enabled", "true")
     (repo / ".git" / "rr-cache").write_text("stray\n", encoding="utf-8")
 
     with pytest.raises(RuntimeError, match=r"non-empty regular file but rerere is enabled"):
@@ -230,12 +222,12 @@ def test_a_sibling_worktree_admin_dirs_are_unwritable_while_own_admin_and_object
 ) -> None:
     # why: host git reads a sibling's pointer and config files on its next command there
     sibling = repo.parent / "sibling"
-    _git(repo, "worktree", "add", "-q", "-b", "sibling", str(sibling))
+    checked_git(repo, "worktree", "add", "-q", "-b", "sibling", str(sibling))
     common = repo / ".git"
     own = common / "worktrees" / "flow-demo"
     sib = common / "worktrees" / "sibling"
     # why: a container-writable rebase-merge/git-rebase-todo is host code execution: 'git rebase --continue' runs exec
-    head = _git(repo, "rev-parse", "HEAD")
+    head = checked_git(repo, "rev-parse", "HEAD")
     for transient in ("FETCH_HEAD", "MERGE_HEAD", "ORIG_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "REBASE_HEAD"):
         (common / transient).write_text(head + "\n", encoding="utf-8")
     (common / "AUTO_MERGE").write_text(head + "\n", encoding="utf-8")
@@ -346,8 +338,8 @@ def test_a_sibling_worktree_admin_dirs_are_unwritable_while_own_admin_and_object
 def test_a_primary_checkout_with_linked_worktrees_keeps_their_admin_dirs_unwritable(repo: Path) -> None:
     # why: the linked worktrees' admin dirs are reachable through the primary's read-write workspace mount
     linked = repo.parent / "linked"
-    _git(repo, "worktree", "add", "-q", "-b", "linked", str(linked))
-    _git(repo, "checkout", "-q", "-b", "feature")
+    checked_git(repo, "worktree", "add", "-q", "-b", "linked", str(linked))
+    checked_git(repo, "checkout", "-q", "-b", "feature")
     admin = repo / ".git" / "worktrees" / "linked"
 
     args = git_flow.sandbox_worktree_mounts(str(repo), MOUNT)
@@ -455,7 +447,7 @@ def test_g_a_resumed_run_reuses_the_existing_flow_worktree(repo: Path, flow_work
 def test_g_a_pr_review_reuses_the_flow_worktree_and_never_creates_a_pr_worktree(
     repo: Path, flow_worktree: Path
 ) -> None:
-    _git(flow_worktree, "push", "-q", "origin", "flow-demo")
+    checked_git(flow_worktree, "push", "-q", "origin", "flow-demo")
     before = _worktrees(repo)
 
     assert git_flow_worktrees.ensure_pr_worktree(str(repo), 42, "flow-demo") == str(flow_worktree)
@@ -467,12 +459,12 @@ def test_g_a_pr_review_reuses_the_flow_worktree_and_never_creates_a_pr_worktree(
 
 
 def test_g_a_pr_without_any_worktree_gets_a_pr_worktree_of_its_head_branch(repo: Path) -> None:
-    _git(repo, "push", "-q", "origin", "main:refs/heads/feature/z")
+    checked_git(repo, "push", "-q", "origin", "main:refs/heads/feature/z")
 
     path = git_flow_worktrees.ensure_pr_worktree(str(repo), 7, "feature/z")
 
     assert path == str(repo.parent / "pr7-feature-z")
-    assert _git(path, "symbolic-ref", "--short", "HEAD") == "feature/z"
+    assert checked_git(path, "symbolic-ref", "--short", "HEAD") == "feature/z"
     assert git_flow_worktrees.ensure_pr_worktree(str(repo), 7, "feature/z") == path
 
 
@@ -493,7 +485,7 @@ def test_g_ephemeral_reviewer_worktrees_are_removed_and_pruned_even_on_error(flo
         git_flow_worktrees.ephemeral_reviewer_worktree(str(flow_worktree), 2) as path,
     ):
         assert path == str(rev)
-        assert _git(path, "rev-parse", "HEAD") == _git(flow_worktree, "rev-parse", "HEAD")
+        assert checked_git(path, "rev-parse", "HEAD") == checked_git(flow_worktree, "rev-parse", "HEAD")
         raise RuntimeError("reviewer crashed")
 
     assert not rev.exists()
@@ -516,7 +508,7 @@ def test_g_a_survivor_reviewer_worktree_from_a_crash_is_replaced(flow_worktree: 
 
 def test_h_a_repository_with_worktree_config_enabled_is_never_mounted(repo: Path, flow_worktree: Path) -> None:
     # why: git would read every worktree's config.worktree, and the container can create one in the writable git dir
-    _git(repo, "config", "extensions.worktreeConfig", "true")
+    checked_git(repo, "config", "extensions.worktreeConfig", "true")
 
     with pytest.raises(RuntimeError, match=r"extensions\.worktreeConfig enabled"):
         git_flow.sandbox_worktree_mounts(str(flow_worktree), MOUNT)

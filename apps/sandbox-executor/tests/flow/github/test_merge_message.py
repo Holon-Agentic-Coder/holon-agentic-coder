@@ -88,19 +88,20 @@ class CommitApi:
         return subprocess.CompletedProcess(["gh", *args], self.code, self.stdout, self.stderr)
 
 
-def _commit_json(message: object) -> str:
-    return json.dumps({"sha": COMMIT, "commit": {"message": message}})
-
-
 def test_a_clean_merged_message_is_read_once_and_accepted():
-    api = CommitApi(_commit_json(f"feat: x (#7)\n\n{BODY}"))
+    api = CommitApi(json.dumps({"sha": COMMIT, "commit": {"message": f"feat: x (#7)\n\n{BODY}"}}))
 
     assert merged_message_error("/repo", 7, COMMIT, api) is None
     assert api.calls == [(["api", COMMIT_PATH], "/repo")]
 
 
 def test_an_attributed_merged_message_names_the_pr_the_commit_and_the_line():
-    error = merged_message_error("/repo", 7, COMMIT, CommitApi(_commit_json(f"feat: x (#7)\n\n{BODY}\n\n{CO_AUTHOR}")))
+    error = merged_message_error(
+        "/repo",
+        7,
+        COMMIT,
+        CommitApi(json.dumps({"sha": COMMIT, "commit": {"message": f"feat: x (#7)\n\n{BODY}\n\n{CO_AUTHOR}"}})),
+    )
 
     assert error == f"PR #7 is merged as {COMMIT}, but its message carries the attribution line '{CO_AUTHOR}'"
 
@@ -109,15 +110,15 @@ def test_an_attributed_merged_message_names_the_pr_the_commit_and_the_line():
     ("api", "cause"),
     [
         (CommitApi("", 1, "HTTP 502"), "HTTP 502"),
-        (CommitApi(_commit_json("feat: x"), 1, "HTTP 502"), "HTTP 502"),
+        (CommitApi(json.dumps({"sha": COMMIT, "commit": {"message": "feat: x"}}), 1, "HTTP 502"), "HTTP 502"),
         (CommitApi("", 127, None), "exit code 127"),
         (CommitApi("not json"), "no commit message"),
         (CommitApi(None), "no commit message"),
         (CommitApi("[]"), "no commit message"),
         (CommitApi('{"commit": []}'), "no commit message"),
         (CommitApi('{"commit": {}}'), "no commit message"),
-        (CommitApi(_commit_json(5)), "no commit message"),
-        (CommitApi(_commit_json(" \n")), "no commit message"),
+        (CommitApi(json.dumps({"sha": COMMIT, "commit": {"message": 5}})), "no commit message"),
+        (CommitApi(json.dumps({"sha": COMMIT, "commit": {"message": " \n"}})), "no commit message"),
     ],
     ids=[
         "http-error",
@@ -153,7 +154,7 @@ def test_an_unreadable_merged_message_fails_closed(api, cause):
     ids=["none", "empty", "short", "newline", "upper-case", "path", "too-long"],
 )
 def test_a_missing_or_invalid_commit_id_fails_closed_without_calling_gh(commit, cause):
-    api = CommitApi(_commit_json("feat: x"))
+    api = CommitApi(json.dumps({"sha": COMMIT, "commit": {"message": "feat: x"}}))
 
     error = merged_message_error("/repo", 7, commit, api) or ""
 

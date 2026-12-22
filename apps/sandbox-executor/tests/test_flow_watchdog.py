@@ -68,11 +68,6 @@ def worktree(tmp_path: Path) -> Path:
     return directory
 
 
-@pytest.fixture
-def spawner() -> FakeSpawner:
-    return FakeSpawner()
-
-
 def fake_deps(common_dir: Path, spawner: FakeSpawner, alive_pids: frozenset[int] = frozenset()) -> WatchdogDeps:
     return WatchdogDeps(
         spawn=spawner,
@@ -123,7 +118,8 @@ def single_state(scan_dir: Path, deps: WatchdogDeps, dry_run: bool = False) -> F
     return result.findings[0].state
 
 
-def test_orphaned_flow_is_resumed_once_with_log_beside_checkpoint(common_dir, worktree, spawner, capsys):
+def test_orphaned_flow_is_resumed_once_with_log_beside_checkpoint(common_dir, worktree, capsys):
+    spawner = FakeSpawner()
     write_lock_record(common_dir, worktree, exited_pid())
     checkpoint = write_checkpoint(worktree, FlowStage.EXECUTE, ["intent", "plan"])
 
@@ -155,7 +151,8 @@ def test_orphaned_flow_is_resumed_once_with_log_beside_checkpoint(common_dir, wo
     }
 
 
-def test_lock_under_common_git_dir_pairs_with_linked_worktree_checkpoint(tmp_path, spawner):
+def test_lock_under_common_git_dir_pairs_with_linked_worktree_checkpoint(tmp_path):
+    spawner = FakeSpawner()
     repo = init_feature_worktree(tmp_path / "repo")
     subprocess.run(["git", "-C", repo, "commit", "-q", "--allow-empty", "-m", "base"], check=True)
     linked = tmp_path / "linked"
@@ -171,7 +168,8 @@ def test_lock_under_common_git_dir_pairs_with_linked_worktree_checkpoint(tmp_pat
     assert spawner.calls[0][0][-3:] == [str(checkpoint), "--target-worktree", str(linked)]
 
 
-def test_live_holder_is_left_alone(common_dir, worktree, spawner):
+def test_live_holder_is_left_alone(common_dir, worktree):
+    spawner = FakeSpawner()
     write_checkpoint(worktree, FlowStage.EXECUTE, ["intent", "plan"])
     path = write_lock_record(common_dir, worktree, os.getpid())
     descriptor = os.open(path, os.O_RDWR)
@@ -188,7 +186,8 @@ def test_live_holder_is_left_alone(common_dir, worktree, spawner):
     assert single_state(common_dir, fake_deps(common_dir, spawner), dry_run=True) is FlowState.ORPHANED
 
 
-def test_empty_lock_is_finished(common_dir, spawner):
+def test_empty_lock_is_finished(common_dir):
+    spawner = FakeSpawner()
     lock_file(common_dir).write_bytes(b"")
     assert single_state(common_dir, fake_deps(common_dir, spawner)) is FlowState.FINISHED
     assert spawner.calls == []
@@ -202,7 +201,8 @@ def test_empty_lock_is_finished(common_dir, spawner):
         pytest.param("no-checkpoint", "no checkpoint", id="missing-checkpoint"),
     ],
 )
-def test_unknown_flows_are_reported_and_never_touched(common_dir, worktree, spawner, record, reason):
+def test_unknown_flows_are_reported_and_never_touched(common_dir, worktree, record, reason):
+    spawner = FakeSpawner()
     if record == "remote":
         path = write_lock_record(common_dir, worktree, exited_pid(), host="build-box.example")
     elif record == "no-checkpoint":
@@ -229,7 +229,8 @@ def test_unknown_flows_are_reported_and_never_touched(common_dir, worktree, spaw
         pytest.param(FlowStage.CALIBRATE, sorted(ALL_STAGES), id="all-five-stages-completed"),
     ],
 )
-def test_completed_checkpoint_is_not_resumed(common_dir, worktree, spawner, current_stage, completed):
+def test_completed_checkpoint_is_not_resumed(common_dir, worktree, current_stage, completed):
+    spawner = FakeSpawner()
     path = write_lock_record(common_dir, worktree, exited_pid())
     write_checkpoint(worktree, current_stage, completed)
     before = lock_snapshot(path)
@@ -239,7 +240,8 @@ def test_completed_checkpoint_is_not_resumed(common_dir, worktree, spawner, curr
     assert lock_snapshot(path) == before
 
 
-def test_resume_cap_prints_diagnostic_and_exits_non_zero(common_dir, worktree, spawner, capsys):
+def test_resume_cap_prints_diagnostic_and_exits_non_zero(common_dir, worktree, capsys):
+    spawner = FakeSpawner()
     path = write_lock_record(common_dir, worktree, exited_pid())
     checkpoint = write_checkpoint(worktree, FlowStage.EXECUTE, ["intent", "plan"])
     save_state(str(common_dir), {SLUG: ResumeRecord(3, ("intent", "plan"), None, "2026-12-04T05:30:00Z")})
@@ -261,7 +263,8 @@ def test_resume_cap_prints_diagnostic_and_exits_non_zero(common_dir, worktree, s
     assert diagnostic["resume_command"].endswith(f"flow --checkpoint {checkpoint} --target-worktree {worktree}")
 
 
-def test_attempts_reset_when_completed_stages_advance(common_dir, worktree, spawner):
+def test_attempts_reset_when_completed_stages_advance(common_dir, worktree):
+    spawner = FakeSpawner()
     write_lock_record(common_dir, worktree, exited_pid())
     write_checkpoint(worktree, FlowStage.REVIEW, ["intent", "plan", "execute"])
     save_state(str(common_dir), {SLUG: ResumeRecord(3, ("intent", "plan"), None, "2026-12-04T05:30:00Z")})
@@ -274,7 +277,8 @@ def test_attempts_reset_when_completed_stages_advance(common_dir, worktree, spaw
     assert state[SLUG]["completed_stages"] == ["intent", "plan", "execute"]
 
 
-def test_recent_resume_still_running_is_not_respawned(common_dir, worktree, spawner):
+def test_recent_resume_still_running_is_not_respawned(common_dir, worktree):
+    spawner = FakeSpawner()
     write_lock_record(common_dir, worktree, exited_pid())
     write_checkpoint(worktree, FlowStage.EXECUTE, ["intent", "plan"])
     save_state(str(common_dir), {SLUG: ResumeRecord(1, ("intent", "plan"), FAKE_PID, "2026-12-04T06:00:00Z")})
@@ -284,7 +288,8 @@ def test_recent_resume_still_running_is_not_respawned(common_dir, worktree, spaw
     assert spawner.calls == []
 
 
-def test_unreleased_record_under_free_lock_is_orphaned_even_if_pid_alive(common_dir, worktree, spawner):
+def test_unreleased_record_under_free_lock_is_orphaned_even_if_pid_alive(common_dir, worktree):
+    spawner = FakeSpawner()
     path = write_lock_record(common_dir, worktree, os.getpid())
     write_checkpoint(worktree, FlowStage.EXECUTE, ["intent", "plan"])
     before = lock_snapshot(path)
@@ -294,7 +299,8 @@ def test_unreleased_record_under_free_lock_is_orphaned_even_if_pid_alive(common_
     assert lock_snapshot(path) == before
 
 
-def test_resume_pid_past_grace_window_is_not_trusted(common_dir, worktree, spawner):
+def test_resume_pid_past_grace_window_is_not_trusted(common_dir, worktree):
+    spawner = FakeSpawner()
     write_lock_record(common_dir, worktree, exited_pid())
     write_checkpoint(worktree, FlowStage.EXECUTE, ["intent", "plan"])
     deps = fake_deps(common_dir, spawner, alive_pids=frozenset({FAKE_PID}))
@@ -309,7 +315,8 @@ def test_resume_pid_past_grace_window_is_not_trusted(common_dir, worktree, spawn
     assert len(spawner.calls) == 1
 
 
-def test_dry_run_spawns_nothing_and_writes_no_state(common_dir, worktree, spawner, capsys):
+def test_dry_run_spawns_nothing_and_writes_no_state(common_dir, worktree, capsys):
+    spawner = FakeSpawner()
     write_lock_record(common_dir, worktree, exited_pid())
     write_checkpoint(worktree, FlowStage.EXECUTE, ["intent", "plan"])
 
@@ -321,7 +328,8 @@ def test_dry_run_spawns_nothing_and_writes_no_state(common_dir, worktree, spawne
     assert f"orphaned slug={SLUG}" in capsys.readouterr().out
 
 
-def test_interval_repeats_until_interrupted(common_dir, spawner, monkeypatch):
+def test_interval_repeats_until_interrupted(common_dir, monkeypatch):
+    spawner = FakeSpawner()
     scans: list[str] = []
     real_scan_once = flow_watchdog_command.scan_once
 
@@ -346,7 +354,8 @@ def test_interval_repeats_until_interrupted(common_dir, spawner, monkeypatch):
     assert sleeps == [5.0, 5.0, 5.0]
 
 
-def test_resume_argv_never_bypasses_review_or_admission(common_dir, worktree, spawner):
+def test_resume_argv_never_bypasses_review_or_admission(common_dir, worktree):
+    spawner = FakeSpawner()
     write_lock_record(common_dir, worktree, exited_pid())
     write_checkpoint(worktree, FlowStage.PLAN, ["intent"])
 
@@ -373,7 +382,8 @@ def test_parser_rejects_non_positive_interval_and_cap(bad_flag):
     assert exc_info.value.code == 2
 
 
-def test_outside_git_repository_exits_two(spawner, tmp_path, capsys):
+def test_outside_git_repository_exits_two(tmp_path, capsys):
+    spawner = FakeSpawner()
     deps = WatchdogDeps(spawn=spawner, lock_dir=lambda: None)
     assert flow_watchdog_command.run(command_args(target_worktree=str(tmp_path)), deps) == 2
     assert "is not inside a git repository" in capsys.readouterr().err
@@ -426,7 +436,8 @@ def test_spawn_detached_child_that_exits_before_return_is_already_reaped(worktre
     assert "flow-watchdog resume:" in log_path.read_text(encoding="utf-8")
 
 
-def test_printed_timestamp_is_utc_iso(common_dir, spawner):
+def test_printed_timestamp_is_utc_iso(common_dir):
+    spawner = FakeSpawner()
     lock_file(common_dir).write_bytes(b"")
     (finding,) = scan_once(str(common_dir), fake_deps(common_dir, spawner), 3, True).findings
 

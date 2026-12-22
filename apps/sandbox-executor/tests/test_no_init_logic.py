@@ -26,13 +26,13 @@ def _is_all_assignment(node: ast.stmt) -> bool:
     return False
 
 
-def _is_allowed_init_statement(node: ast.stmt) -> bool:
-    return isinstance(node, (ast.Import, ast.ImportFrom)) or _is_all_assignment(node)
-
-
 def _forbidden_statements(source: str) -> list[str]:
     tree = ast.parse(source)
-    return [f"line {node.lineno}: {type(node).__name__}" for node in tree.body if not _is_allowed_init_statement(node)]
+    return [
+        f"line {node.lineno}: {type(node).__name__}"
+        for node in tree.body
+        if not isinstance(node, (ast.Import, ast.ImportFrom)) and not _is_all_assignment(node)
+    ]
 
 
 def test_init_modules_contain_only_reexports_and_all() -> None:

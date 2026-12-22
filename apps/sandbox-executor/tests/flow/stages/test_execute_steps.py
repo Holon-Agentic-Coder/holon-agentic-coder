@@ -73,22 +73,12 @@ def prepared_stage(context: FlowContext, resume_partial: bool = False, **state: 
     return stage
 
 
-@pytest.fixture(autouse=True)
-def isolated_cooldown_home(tmp_path, monkeypatch):
-    monkeypatch.setenv("HOME", str(tmp_path / "home"))
-
-
 @pytest.fixture
 def ctx(tmp_path) -> FlowContext:
     return stage3_context(tmp_path)
 
 
 LAST_RUNG = "claude-haiku-4-5"
-
-
-@pytest.fixture
-def last_rung_ctx(tmp_path) -> FlowContext:
-    return stage3_context(tmp_path, model=LAST_RUNG)
 
 
 def test_steps_run_in_the_documented_order(ctx):
@@ -141,14 +131,15 @@ class TestPreflight:
 
 
 class TestAdmitAndRefreshPlan:
-    @pytest.fixture(autouse=True)
-    def _no_stage_conflicts(self, monkeypatch):
+    @staticmethod
+    def _decide(monkeypatch, decision: DecompositionDecision) -> None:
         monkeypatch.setattr(f"{EXECUTE}.at_stage_boundary", lambda *_a, **_kw: None)
+        monkeypatch.setattr(f"{EXECUTE}._plan_budget_decision", lambda *_a, **_kw: decision)
 
     def test_continues_and_records_the_target_branch_and_decision(self, tmp_path, monkeypatch):
         ctx = stage3_context(tmp_path, intent_data={"slug": "x", "target_branch": "develop"})
         decision = DecompositionDecision("execute")
-        monkeypatch.setattr(f"{EXECUTE}._plan_budget_decision", lambda *_a, **_kw: decision)
+        self._decide(monkeypatch, decision)
         monkeypatch.setattr(f"{EXECUTE}.admission_stage_failure", lambda *_a, **_kw: None)
         monkeypatch.setattr(f"{EXECUTE}.plan_refresh_stage_failure", lambda *_a, **_kw: None)
         stage = prepared_stage(ctx, target_branch="")
@@ -157,7 +148,7 @@ class TestAdmitAndRefreshPlan:
 
     def test_stops_on_an_over_budget_plan(self, ctx, monkeypatch):
         decision = DecompositionDecision(DECISION_OVER_BUDGET, entropy=20.0, entropy_budget=15.0)
-        monkeypatch.setattr(f"{EXECUTE}._plan_budget_decision", lambda *_a, **_kw: decision)
+        self._decide(monkeypatch, decision)
         result = prepared_stage(ctx).admit_and_refresh_plan()
         assert result is not None and result.payload["over_budget"] is True
         assert result.payload["dispatched"] is False
@@ -347,12 +338,11 @@ class TestRecordExecution:
 
         heads = iter(["tested-sha", "merged-sha"])
 
-        def fake_git(*_a, **_k):
-            return SimpleNamespace(returncode=0, stdout=f"{next(heads)}\n")
-
         sync_end = _Recorder(None)
         monkeypatch.setattr(f"{EXECUTE}.touch_set_violation_result", lambda *_a, **_kw: None)
-        monkeypatch.setattr(f"{EXECUTE}.run_git", fake_git)
+        monkeypatch.setattr(
+            f"{EXECUTE}.run_git", lambda *_a, **_k: SimpleNamespace(returncode=0, stdout=f"{next(heads)}\n")
+        )
         monkeypatch.setattr(f"{EXECUTE}.at_stage_boundary", sync_end)
         result = prepared_stage(ctx).record_execution()
         assert len(sync_end.calls) == 1
@@ -400,31 +390,30 @@ def parked_lines(ctx: FlowContext) -> list[str]:
         (("check_container_outcome",), "failure", 1),
     ],
 )
-def test_failed_quota_run_records_the_park_on_each_path(last_rung_ctx, monkeypatch, steps, row_status, exit_code):
+def test_failed_quota_run_records_the_park_on_each_path(tmp_path, monkeypatch, steps, row_status, exit_code):
+    ctx = stage3_context(tmp_path, model=LAST_RUNG)
     row = summary_row(row_status, summary=QUOTA_SUMMARY)
-    result = run_only(prepared_stage(last_rung_ctx, summary_row=row, exit_code=exit_code), monkeypatch, *steps)
+    result = run_only(prepared_stage(ctx, summary_row=row, exit_code=exit_code), monkeypatch, *steps)
     record = result.payload["quota_park"]
     assert result.status == StageStatus.FAILED
     assert (record["status"], record["stage"]) == ("parked_quota", "execute")
     assert (record["reset_at"], record["resume_after"]) == ("2026-11-27T10:30:00Z", "2026-11-27T10:31:00Z")
     assert re.fullmatch(SECONDS_STAMP, record["recorded_at"])
-    assert last_rung_ctx.stage_results["execute"].payload["quota_park"] is record
-    assert len(parked_lines(last_rung_ctx)) == 1
+    assert ctx.stage_results["execute"].payload["quota_park"] is record
+    assert len(parked_lines(ctx)) == 1
 
 
-def test_recorded_status_error_text_is_unchanged_by_the_park(last_rung_ctx, monkeypatch):
-    result = run_only(
-        prepared_stage(last_rung_ctx, summary_row=summary_row("failure", summary=QUOTA_SUMMARY)), monkeypatch
-    )
+def test_recorded_status_error_text_is_unchanged_by_the_park(tmp_path, monkeypatch):
+    ctx = stage3_context(tmp_path, model=LAST_RUNG)
+    result = run_only(prepared_stage(ctx, summary_row=summary_row("failure", summary=QUOTA_SUMMARY)), monkeypatch)
     assert result.error == RECORDED_STATUS_ERROR
 
 
 @pytest.mark.parametrize("exit_code", [3, 1])
-def test_exit_code_error_text_is_unchanged_by_the_park(last_rung_ctx, monkeypatch, exit_code):
+def test_exit_code_error_text_is_unchanged_by_the_park(tmp_path, monkeypatch, exit_code):
+    ctx = stage3_context(tmp_path, model=LAST_RUNG)
     row = summary_row("failure", summary=QUOTA_SUMMARY)
-    result = run_only(
-        prepared_stage(last_rung_ctx, summary_row=row, exit_code=exit_code), monkeypatch, "check_container_outcome"
-    )
+    result = run_only(prepared_stage(ctx, summary_row=row, exit_code=exit_code), monkeypatch, "check_container_outcome")
     assert result.error == f"Execute stage failed: executor agent exited with code {exit_code}."
 
 
@@ -445,11 +434,12 @@ def test_empty_diff_error_text_is_unchanged_by_the_park(tmp_path, monkeypatch):
     assert parked.error == unparked.error
 
 
-def test_bare_quota_summary_records_null_times(last_rung_ctx, monkeypatch):
+def test_bare_quota_summary_records_null_times(tmp_path, monkeypatch):
+    ctx = stage3_context(tmp_path, model=LAST_RUNG)
     row = summary_row("failure", summary="Plan execution failed with exit code 3 (quota)")
-    record = run_only(prepared_stage(last_rung_ctx, summary_row=row), monkeypatch).payload["quota_park"]
+    record = run_only(prepared_stage(ctx, summary_row=row), monkeypatch).payload["quota_park"]
     assert (record["reset_at"], record["resume_after"]) == (None, None)
-    assert "no reset time was named" in parked_lines(last_rung_ctx)[0]
+    assert "no reset time was named" in parked_lines(ctx)[0]
 
 
 @pytest.mark.parametrize(
@@ -459,11 +449,12 @@ def test_bare_quota_summary_records_null_times(last_rung_ctx, monkeypatch):
         ({}, ("claude-agent", LAST_RUNG)),
     ],
 )
-def test_exhausted_runner_comes_from_the_row_then_the_context(last_rung_ctx, monkeypatch, named, expected):
+def test_exhausted_runner_comes_from_the_row_then_the_context(tmp_path, monkeypatch, named, expected):
+    ctx = stage3_context(tmp_path, model=LAST_RUNG)
     row = summary_row("failure", summary=QUOTA_SUMMARY, **named)
-    record = run_only(prepared_stage(last_rung_ctx, summary_row=row), monkeypatch).payload["quota_park"]
+    record = run_only(prepared_stage(ctx, summary_row=row), monkeypatch).payload["quota_park"]
     assert (record["exhausted_agent"], record["exhausted_model"]) == expected
-    line = parked_lines(last_rung_ctx)[0]
+    line = parked_lines(ctx)[0]
     assert all(part in line for part in (*expected, "2026-11-27T10:31:00Z"))
 
 

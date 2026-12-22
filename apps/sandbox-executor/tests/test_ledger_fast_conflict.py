@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path
 
 import pytest
 from sandbox_executor.flow import reconcile_jsonl_ledger_conflict
@@ -10,15 +9,8 @@ from sandbox_executor.flow.review import conflict_gate, conflict_merge
 from tests.flow.helpers import _git
 from tests.ledger_conflict_repos import BRANCH, LEDGER, _commit, _row, build_conflicting_repos, refuse_test_runs
 
-
-@pytest.fixture
-def repos(tmp_path: Path) -> tuple[Path, Path]:
-    return build_conflicting_repos(tmp_path)
-
-
-@pytest.fixture
-def no_test_run(monkeypatch: pytest.MonkeyPatch) -> None:
-    refuse_test_runs(monkeypatch)
+repos = pytest.fixture(build_conflicting_repos)
+no_test_run = pytest.fixture(refuse_test_runs)
 
 
 def _is_ordered_subsequence(kept: list[str], merged: list[str]) -> bool:

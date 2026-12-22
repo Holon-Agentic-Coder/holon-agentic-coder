@@ -42,6 +42,9 @@ TRANSIENT_MARKERS = (
     "gateway timeout",
 )
 CLEAN = ParsedTrailer(ReviewerVerdict.APPROVED, ReviewCounts())
+COMPLETED_RESULT = ReviewerResult.completed(
+    2, "fake-agent", "fake-model", reviewer_report_rel(1, 2), "clean report", CLEAN
+)
 
 
 def failed_result(reason: str | None, wait: float | None = None) -> ReviewerResult:
@@ -52,10 +55,6 @@ def failed_result(reason: str | None, wait: float | None = None) -> ReviewerResu
     )
 
 
-def completed_result() -> ReviewerResult:
-    return ReviewerResult.completed(2, "fake-agent", "fake-model", reviewer_report_rel(1, 2), "clean report", CLEAN)
-
-
 @dataclass
 class RetryRecorder:
     outcomes: Sequence[ReviewerResult]
@@ -63,12 +62,12 @@ class RetryRecorder:
     discards: int = 0
     runs: int = 0
 
+    def __post_init__(self) -> None:
+        self.sleep = self.waits.append
+
     def run(self) -> ReviewerResult:
         self.runs += 1
         return self.outcomes[min(self.runs - 1, len(self.outcomes) - 1)]
-
-    def sleep(self, seconds: float) -> None:
-        self.waits.append(seconds)
 
     def discard(self) -> None:
         self.discards += 1
@@ -113,7 +112,7 @@ def test_quota_result_is_left_to_the_quota_wait() -> None:
 
 def test_retry_succeeds_after_a_transient_failure() -> None:
     first = failed_result(TRANSIENT_REASON)
-    recorder = RetryRecorder([completed_result()])
+    recorder = RetryRecorder([COMPLETED_RESULT])
     result = retry_transient_reviewer(recorder.run, first, recorder.discard, sleep_fn=recorder.sleep)
     assert result.status is ReviewerStatus.COMPLETED
     assert recorder.runs == 1
@@ -161,10 +160,9 @@ def test_quota_result_is_not_retried_in_place() -> None:
 
 
 def test_completed_result_is_not_retried() -> None:
-    done = completed_result()
     recorder = RetryRecorder([])
-    result = retry_transient_reviewer(recorder.run, done, recorder.discard, sleep_fn=recorder.sleep)
-    assert result is done
+    result = retry_transient_reviewer(recorder.run, COMPLETED_RESULT, recorder.discard, sleep_fn=recorder.sleep)
+    assert result is COMPLETED_RESULT
     assert recorder.runs == 0
     assert recorder.waits == []
 
@@ -233,11 +231,9 @@ def record_dispatch_events(
         events.append(("remove", os.path.basename(rel)))
         real_remove(repo_dir, rel)
 
-    def record_sleep(seconds: float) -> None:
-        events.append(("sleep", f"{seconds:g}"))
-
     monkeypatch.setattr(review_ensemble, "_remove_scratch", remove_scratch)
-    return events, FakeTurnRunner(tmp_path, actions, events), record_sleep
+    turn_runner = FakeTurnRunner(tmp_path, actions, events)
+    return events, turn_runner, lambda seconds: events.append(("sleep", f"{seconds:g}"))
 
 
 def test_dispatch_reruns_only_the_failing_reviewer(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

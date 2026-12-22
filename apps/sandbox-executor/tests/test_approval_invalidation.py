@@ -33,6 +33,7 @@ RECORD = {
         {"name": "lint", "failed_steps": ["ruff"], "duration_seconds": 30.0, "timing_gate": False},
     ],
 }
+FAILING_VERDICT = reverify_final_head(RECORD, APPROVED, FAILING)
 
 
 class Fakes:
@@ -63,25 +64,21 @@ def _context(approved: bool = True, posted: bool = True, **flags: bool) -> FlowC
     return context
 
 
-def _verdict(head: str = FAILING) -> dict:
-    return reverify_final_head(RECORD, APPROVED, head)
-
-
 def test_comment_is_posted_once_per_failing_head() -> None:
     fakes, context = Fakes([]), _context()
-    first = invalidate_approval(context, _verdict(), fakes.lister, fakes.poster)
-    second = invalidate_approval(context, _verdict(), fakes.lister, fakes.poster)
+    first = invalidate_approval(context, FAILING_VERDICT, fakes.lister, fakes.poster)
+    second = invalidate_approval(context, FAILING_VERDICT, fakes.lister, fakes.poster)
     assert first["posted"] is True
     assert second == {"posted": False, "reason": "already posted for this head"}
     assert len(fakes.posted) == 1
-    other = invalidate_approval(context, _verdict("c" * 40), fakes.lister, fakes.poster)
+    other = invalidate_approval(context, reverify_final_head(RECORD, APPROVED, "c" * 40), fakes.lister, fakes.poster)
     assert other["posted"] is True
     assert len(fakes.posted) == 2
 
 
 def test_comment_names_both_heads_and_each_failing_check() -> None:
     fakes = Fakes([])
-    invalidate_approval(_context(), _verdict(), fakes.lister, fakes.poster)
+    invalidate_approval(_context(), FAILING_VERDICT, fakes.lister, fakes.poster)
     pr, body = fakes.posted[0]
     assert pr == "7"
     assert "no longer stands" in body
@@ -101,17 +98,17 @@ def test_no_comment_without_a_posted_approval() -> None:
         FlowContext(repo_dir="/tmp", agent="a", model="m"),
     ):
         fakes = Fakes([])
-        assert invalidate_approval(context, _verdict(), fakes.lister, fakes.poster)["posted"] is False
+        assert invalidate_approval(context, FAILING_VERDICT, fakes.lister, fakes.poster)["posted"] is False
         assert fakes.posted == []
 
 
 def test_no_comment_in_dry_run_or_skip_push_or_when_comments_cannot_be_listed() -> None:
     for context in (_context(dry_run=True), _context(skip_push=True)):
         fakes = Fakes([])
-        assert invalidate_approval(context, _verdict(), fakes.lister, fakes.poster)["posted"] is False
+        assert invalidate_approval(context, FAILING_VERDICT, fakes.lister, fakes.poster)["posted"] is False
         assert fakes.posted == []
     unlistable = Fakes(None)
-    result = invalidate_approval(_context(), _verdict(), unlistable.lister, unlistable.poster)
+    result = invalidate_approval(_context(), FAILING_VERDICT, unlistable.lister, unlistable.poster)
     assert result == {"posted": False, "reason": "comments could not be listed"}
 
 
@@ -153,7 +150,7 @@ def test_official_review_alone_counts_as_a_posted_approval() -> None:
     context = _context(posted=False)
     context.stage_results["review"].payload["posting"] = {"dual_posted": False, "official_review": {"success": True}}
     fakes = Fakes([])
-    assert invalidate_approval(context, _verdict(), fakes.lister, fakes.poster)["posted"] is True
+    assert invalidate_approval(context, FAILING_VERDICT, fakes.lister, fakes.poster)["posted"] is True
 
 
 def fake_gh(monkeypatch: pytest.MonkeyPatch, returncode: int = 0, stdout: str = "") -> list[list[str]]:

@@ -21,9 +21,7 @@ class FakeClock:
 class RecordingContext:
     def __init__(self) -> None:
         self.lines: list[str] = []
-
-    def log(self, message: str) -> None:
-        self.lines.append(message)
+        self.log = self.lines.append
 
 
 def waiting(clock: FakeClock, seconds: float, result: object = None) -> Any:

@@ -34,6 +34,10 @@ CONFLICT_RESOLVER_PROMPT = (REPO_ROOT / "holon-config" / "prompts" / "conflict_r
     encoding="utf-8"
 )
 FORMER_REVIEW_PROMPT_LINES = 288
+POSTED_SHAPE_HEADING = "## Posted review shape"
+REVIEWER_DATA_SECTION = ("### Reviewer data block", "\n---\n")
+UNANIMOUS_APPROVAL_INVARIANT = ("3. **Unanimous approval**", "4. **Nits are actioned**")
+CI_GATE_CONTRACT_RULE = ("**CI is the engine's gate**", "\n\n")
 REVIEW_INVARIANT_PHRASES = (
     "approves unanimously",
     "zero critical, zero important and zero open nit findings",
@@ -71,6 +75,10 @@ CODE_PLACEMENT_RULE_PHRASES = (
     "without adding inline '# noqa' suppressions",
     "intention-revealing names in the domain language",
     "no new imports from entrypoints into the host flow engine",
+)
+TOUCH_SET_SIZING_PHRASES = (
+    "touch set at module granularity",
+    "prefers adding focused modules over growing existing files past ~400 lines",
 )
 
 
@@ -131,15 +139,14 @@ def rendered_executor() -> str:
     )
 
 
-def normalised(text: str) -> str:
-    return " ".join(text.split()).lower()
+def missing_phrases(text: str, *phrases: str) -> list[str]:
+    flat = " ".join(text.split()).lower()
+    return [phrase for phrase in phrases if phrase not in flat]
 
 
 @pytest.mark.parametrize("render", [rendered_planner, rendered_executor], ids=["planner", "executor"])
 def test_rendered_templates_carry_test_run_rule(render: Callable[[], str]) -> None:
-    text = normalised(render())
-    missing = [phrase for phrase in TEST_RUN_RULE_PHRASES if phrase not in text]
-    assert missing == [], f"test-run rule phrases missing: {missing}"
+    assert missing_phrases(render(), *TEST_RUN_RULE_PHRASES) == []
 
 
 @pytest.mark.parametrize(
@@ -148,18 +155,21 @@ def test_rendered_templates_carry_test_run_rule(render: Callable[[], str]) -> No
     ids=["planner", "executor", "review_loop", "conflict_resolver"],
 )
 def test_templates_require_foreground_test_and_lint_runs(render: Callable[[], str]) -> None:
-    text = normalised(render())
-    missing = [phrase for phrase in FOREGROUND_RULE_PHRASES if phrase not in text]
-    assert missing == [], f"foreground rule phrases missing: {missing}"
+    assert missing_phrases(render(), *FOREGROUND_RULE_PHRASES) == []
 
 
 def test_rendered_executor_runs_suite_once_and_commits_each_step() -> None:
-    text = normalised(rendered_executor())
-    assert "uv run pytest <paths>" in text
-    assert "uv run task test" in text
-    assert ".venv/bin/pytest" not in text
-    assert "after each completed plan step, stage and commit the work on the current branch" in text
-    assert "never push, rebase, amend, squash or switch branches" in text
+    assert (
+        missing_phrases(
+            rendered_executor(),
+            "uv run pytest <paths>",
+            "uv run task test",
+            "after each completed plan step, stage and commit the work on the current branch",
+            "never push, rebase, amend, squash or switch branches",
+        )
+        == []
+    )
+    assert ".venv/bin/pytest" not in rendered_executor().lower()
 
 
 def test_rendered_executor_expands_every_placeholder() -> None:
@@ -172,25 +182,25 @@ def test_rendered_executor_expands_every_placeholder() -> None:
 
 
 def fenced_block(text: str, after: str) -> str:
-    section = text.split(after, 1)[1]
-    match = re.search(r"^```[a-z]*\n(.*?)^```$", section, re.MULTILINE | re.DOTALL)
+    match = re.search(r"^```[a-z]*\n(.*?)^```$", text.partition(after)[2], re.MULTILINE | re.DOTALL)
     assert match, f"no fenced block after {after!r}"
     return match.group(1)
 
 
-def posted_shape_block(text: str) -> str:
-    return fenced_block(text, "## Posted review shape")
-
-
-def reviewer_data_section(text: str) -> str:
-    return text.split("### Reviewer data block", 1)[1].split("\n---\n", 1)[0]
+def section_between(text: str, heading: str, end: str) -> str:
+    _, found, following = text.partition(heading)
+    assert found, f"no {heading!r} in the text"
+    return following.partition(end)[0]
 
 
 def test_review_prompt_and_scaffold_twin_share_one_posted_shape():
-    assert posted_shape_block(MARKDOWN_TEMPLATE) == posted_shape_block(REVIEW_LOOP_TEMPLATE)
-    assert reviewer_data_section(MARKDOWN_TEMPLATE) == reviewer_data_section(REVIEW_LOOP_TEMPLATE)
+    shape = fenced_block(MARKDOWN_TEMPLATE, POSTED_SHAPE_HEADING)
+    assert shape == fenced_block(REVIEW_LOOP_TEMPLATE, POSTED_SHAPE_HEADING)
+    assert section_between(MARKDOWN_TEMPLATE, *REVIEWER_DATA_SECTION) == section_between(
+        REVIEW_LOOP_TEMPLATE, *REVIEWER_DATA_SECTION
+    )
     assert "Stage 5 calibration will be added to this PR before merge. Merging remains with the human maintainer." in (
-        posted_shape_block(MARKDOWN_TEMPLATE)
+        shape
     )
 
 
@@ -212,15 +222,14 @@ def test_review_prompt_is_shorter_and_has_no_registry_matrix_or_legend():
 
 @pytest.mark.parametrize("name", sorted(REVIEW_TEMPLATES))
 def test_review_prompt_keeps_every_loop_invariant(name):
-    text = normalised(REVIEW_TEMPLATES[name])
-    missing = [phrase for phrase in REVIEW_INVARIANT_PHRASES if phrase not in text]
-    assert missing == [], f"loop invariants missing from the {name} review prompt: {missing}"
+    assert missing_phrases(REVIEW_TEMPLATES[name], *REVIEW_INVARIANT_PHRASES) == [], (
+        f"the {name} review prompt misses required phrases"
+    )
 
 
 def test_review_prompt_says_the_on_disk_trailer_is_never_posted():
-    text = normalised(MARKDOWN_TEMPLATE)
-    assert "written to on-disk reports only and never posted to the pr" in text
-    assert "VERDICT: <APPROVED" not in posted_shape_block(MARKDOWN_TEMPLATE)
+    assert missing_phrases(MARKDOWN_TEMPLATE, "written to on-disk reports only and never posted to the pr") == []
+    assert "VERDICT: <APPROVED" not in fenced_block(MARKDOWN_TEMPLATE, POSTED_SHAPE_HEADING)
 
 
 def test_review_prompt_example_report_parses_with_the_real_parsers():
@@ -229,7 +238,7 @@ def test_review_prompt_example_report_parses_with_the_real_parsers():
         for block in re.findall(r"^```text\n(.*?)^```$", MARKDOWN_TEMPLATE, re.MULTILINE | re.DOTALL)
         if ROLES_OPEN in block
     )
-    assert ROLES_OPEN in reviewer_data_section(MARKDOWN_TEMPLATE) and ROLES_CLOSE in example
+    assert ROLES_OPEN in section_between(MARKDOWN_TEMPLATE, *REVIEWER_DATA_SECTION) and ROLES_CLOSE in example
     parsed = parse_review_trailer(example)
     detail = parse_reviewer_detail(ReviewerResult.completed(1, "a", "m", "r", example, parsed))
 
@@ -239,70 +248,64 @@ def test_review_prompt_example_report_parses_with_the_real_parsers():
 
 @pytest.mark.parametrize("render", [rendered_planner, rendered_executor], ids=["planner", "executor"])
 def test_rendered_templates_carry_code_placement_rule(render: Callable[[], str]) -> None:
-    text = normalised(render())
-    missing = [phrase for phrase in CODE_PLACEMENT_RULE_PHRASES if phrase not in text]
-    assert missing == [], f"code placement rule phrases missing: {missing}"
+    assert missing_phrases(render(), *CODE_PLACEMENT_RULE_PHRASES) == []
 
 
 def test_rendered_planner_carries_touch_set_and_file_sizing_rules() -> None:
-    text = normalised(rendered_planner())
-    assert "touch set at module granularity" in text
-    assert "prefers adding focused modules over growing existing files past ~400 lines" in text
+    assert missing_phrases(rendered_planner(), *TOUCH_SET_SIZING_PHRASES) == []
 
 
 @pytest.mark.parametrize("name", sorted(REVIEW_TEMPLATES))
 def test_review_templates_carry_file_growth_and_complexity_gates(name: str) -> None:
-    text = normalised(REVIEW_TEMPLATES[name])
-    assert "flag growth of any file over 1,000 lines as important" in text
-    assert "flag new inline complexity suppressions as important" in text
     assert (
-        "check that new behaviour lives in the module that owns the data with no new entrypoint-to-engine imports"
-        in text
+        missing_phrases(
+            REVIEW_TEMPLATES[name],
+            "flag growth of any file over 1,000 lines as important",
+            "flag new inline complexity suppressions as important",
+            "check that new behaviour lives in the module that owns the data with no new entrypoint-to-engine imports",
+        )
+        == []
     )
-
-
-def text_between(text: str, start: str, end: str) -> str:
-    return text.split(start, 1)[1].split(end, 1)[0]
-
-
-def unanimous_approval_invariant(template_text: str) -> str:
-    return text_between(template_text, "3. **Unanimous approval**", "4. **Nits are actioned**")
-
-
-def ci_gate_contract_rule(template_text: str) -> str:
-    return text_between(template_text, "**CI is the engine's gate**", "\n\n")
 
 
 @pytest.mark.parametrize("name", sorted(REVIEW_TEMPLATES))
 def test_review_templates_leave_ci_to_the_engine_gate(name: str) -> None:
-    contract = normalised(text_between(REVIEW_TEMPLATES[name], "## Reviewer turn contract", "### Reviewer data block"))
-    assert "never run, watch or wait on `gh pr checks`" in contract
-    assert "never activate a ci role" in contract
-    assert "pending, red or unmeasured" in contract
-    invariant = normalised(unanimous_approval_invariant(REVIEW_TEMPLATES[name]))
-    assert "post-review ci gate" in invariant
-    assert "every ci check passes" in invariant
+    assert (
+        missing_phrases(
+            section_between(REVIEW_TEMPLATES[name], "## Reviewer turn contract", "### Reviewer data block"),
+            "never run, watch or wait on `gh pr checks`",
+            "never activate a ci role",
+            "pending, red or unmeasured",
+        )
+        == []
+    )
+    assert (
+        missing_phrases(
+            section_between(REVIEW_TEMPLATES[name], *UNANIMOUS_APPROVAL_INVARIANT),
+            "post-review ci gate",
+            "every ci check passes",
+        )
+        == []
+    )
 
 
 def test_review_template_twins_share_the_ci_gate_wording() -> None:
     markdown, scaffold = REVIEW_TEMPLATES["markdown"], REVIEW_TEMPLATES["scaffold"]
-    assert unanimous_approval_invariant(markdown) == unanimous_approval_invariant(scaffold)
-    assert ci_gate_contract_rule(markdown) == ci_gate_contract_rule(scaffold)
+    for bounds in (UNANIMOUS_APPROVAL_INVARIANT, CI_GATE_CONTRACT_RULE):
+        assert section_between(markdown, *bounds) == section_between(scaffold, *bounds)
 
 
 def test_scaffold_templates_carry_code_placement_rule() -> None:
     for template_name, template_text in [("planner", PLANNER_TEMPLATE), ("executor", EXECUTOR_TEMPLATE)]:
-        text = normalised(template_text)
-        missing = [phrase for phrase in CODE_PLACEMENT_RULE_PHRASES if phrase not in text]
-        assert missing == [], f"code placement rule phrases missing from scaffold {template_name}: {missing}"
-    assert "touch set at module granularity" in normalised(PLANNER_TEMPLATE)
-    assert "prefers adding focused modules over growing existing files past ~400 lines" in normalised(PLANNER_TEMPLATE)
+        assert missing_phrases(template_text, *CODE_PLACEMENT_RULE_PHRASES) == [], (
+            f"the scaffold {template_name} misses required phrases"
+        )
+    assert missing_phrases(PLANNER_TEMPLATE, *TOUCH_SET_SIZING_PHRASES) == []
 
 
 @pytest.mark.parametrize("template_text", [PLANNER_TEMPLATE, rendered_planner()], ids=["scaffold", "shipped"])
 def test_planner_templates_request_touch_set_section(template_text: str) -> None:
-    text = normalised(template_text)
-    assert "the touch set goes in a `## touch set` section" in text
+    assert missing_phrases(template_text, "the touch set goes in a `## touch set` section") == []
     assert "\n## touch set\n" in template_text.lower()
 
 
@@ -313,22 +316,19 @@ LOCK_DEFECT_PHRASE = (
 
 def test_review_loop_template_treats_stray_lock_changes_as_a_defect() -> None:
     template = (REPO_ROOT / "holon-config" / "prompts" / "review_loop.template.md").read_text(encoding="utf-8")
-    text = normalised(template)
-    assert LOCK_DEFECT_PHRASE in text
-    assert "git checkout {target_branch} -- uv.lock" in text
+    assert missing_phrases(template, LOCK_DEFECT_PHRASE, "git checkout {target_branch} -- uv.lock") == []
 
 
 def test_resolver_prompt_treats_stray_lock_changes_as_a_defect() -> None:
     from sandbox_executor.entrypoint.review_loop import _build_resolver_prompt
 
-    text = normalised(_build_resolver_prompt("/r", "head", 1, [], "/d.json"))
-    assert LOCK_DEFECT_PHRASE in text
-    assert "git checkout <base> -- uv.lock" in text
+    prompt = _build_resolver_prompt("/r", "head", 1, [], "/d.json")
+    assert missing_phrases(prompt, LOCK_DEFECT_PHRASE, "git checkout <base> -- uv.lock") == []
 
 
 def test_executor_template_and_scaffold_treat_stray_lock_changes_as_a_defect() -> None:
-    assert LOCK_DEFECT_PHRASE in normalised(rendered_executor())
-    assert LOCK_DEFECT_PHRASE in normalised(EXECUTOR_TEMPLATE)
+    assert missing_phrases(rendered_executor(), LOCK_DEFECT_PHRASE) == []
+    assert missing_phrases(EXECUTOR_TEMPLATE, LOCK_DEFECT_PHRASE) == []
 
 
 SHARED_WORKTREE_RULE = "the workspace is the shared flow worktree, so never move head in it"
@@ -337,12 +337,10 @@ SHARED_WORKTREE_RULE = "the workspace is the shared flow worktree, so never move
 def test_review_loop_template_and_resolver_prompt_keep_the_shared_worktree_on_its_branch() -> None:
     from sandbox_executor.entrypoint.review_loop import _build_resolver_prompt
 
-    template = normalised((REPO_ROOT / "holon-config" / "prompts" / "review_loop.template.md").read_text("utf-8"))
-    resolver = normalised(_build_resolver_prompt("/r", "head", 1, [], "/d.json"))
+    template = (REPO_ROOT / "holon-config" / "prompts" / "review_loop.template.md").read_text("utf-8")
+    resolver = _build_resolver_prompt("/r", "head", 1, [], "/d.json")
     for text in (template, resolver):
-        assert SHARED_WORKTREE_RULE in text
-        assert "`gh pr checkout`" in text
-        assert "`git show <rev>:<path>`" in text
+        assert missing_phrases(text, SHARED_WORKTREE_RULE, "`gh pr checkout`", "`git show <rev>:<path>`") == []
 
 
 BUDGET_CONFIG_PATH = "`holon-config/hygiene/module_budgets.json`"
@@ -361,19 +359,14 @@ BUDGET_CONFIG_PATH = "`holon-config/hygiene/module_budgets.json`"
     ids=["planner", "executor", "review-loop"],
 )
 def test_templates_say_split_the_module_and_never_change_the_budget(render: Callable[[], str], phrases) -> None:
-    text = normalised(render())
-    assert BUDGET_CONFIG_PATH in text
-    assert "`module_budget_change`" in text
-    missing = [phrase for phrase in phrases if phrase not in text]
-    assert missing == [], f"module budget rule phrases missing: {missing}"
+    assert missing_phrases(render(), BUDGET_CONFIG_PATH, "`module_budget_change`", *phrases) == []
 
 
 def test_resolver_prompt_says_split_and_never_edit_the_budget() -> None:
     from sandbox_executor.entrypoint.review_loop import _build_resolver_prompt
 
-    text = normalised(_build_resolver_prompt("/r", "head", 1, [], "/d.json"))
-    assert "splitting it into smaller modules" in text
-    assert BUDGET_CONFIG_PATH in text
+    prompt = _build_resolver_prompt("/r", "head", 1, [], "/d.json")
+    assert missing_phrases(prompt, "splitting it into smaller modules", BUDGET_CONFIG_PATH) == []
 
 
 REVIEW_OPERATING_RULES = {
@@ -394,23 +387,24 @@ REVIEW_OPERATING_RULES = {
 
 @pytest.mark.parametrize("rule", sorted(REVIEW_OPERATING_RULES))
 def test_review_loop_template_states_each_operating_rule(rule: str) -> None:
-    text = normalised(MARKDOWN_TEMPLATE)
-    missing = [phrase for phrase in REVIEW_OPERATING_RULES[rule] if phrase not in text]
-    assert missing == [], f"the {rule} rule is missing: {missing}"
+    assert missing_phrases(MARKDOWN_TEMPLATE, *REVIEW_OPERATING_RULES[rule]) == [], (
+        f"the {rule} rule misses required phrases"
+    )
 
 
 def test_conflict_resolver_template_carries_the_shared_rules_and_forbids_git_writes() -> None:
-    text = normalised(CONFLICT_RESOLVER_PROMPT)
-    phrases = (
-        *TEST_RUN_RULE_PHRASES,
-        *CODE_PLACEMENT_RULE_PHRASES,
-        "edit the conflicted files listed above",
-        "edit existing test files outside the list",
+    assert (
+        missing_phrases(
+            CONFLICT_RESOLVER_PROMPT,
+            *TEST_RUN_RULE_PHRASES,
+            *CODE_PLACEMENT_RULE_PHRASES,
+            "edit the conflicted files listed above",
+            "edit existing test files outside the list",
+            *(f"`git {command}`" for command in ("add", "commit", "merge", "checkout", "reset", "stash")),
+            "cannot_decide: <reason>",
+        )
+        == []
     )
-    assert [phrase for phrase in phrases if phrase not in text] == []
-    for command in ("git add", "git commit", "git merge", "git checkout", "git reset", "git stash"):
-        assert f"`{command}`" in text
-    assert "cannot_decide: <reason>" in text
 
 
 SELF_EXPLAINING_RULE_PHRASES = (
@@ -432,25 +426,26 @@ SELF_EXPLAINING_RULE_PHRASES = (
     ids=["planner", "executor", "review_loop", "conflict_resolver"],
 )
 def test_templates_state_the_self_explaining_code_invariant(render: Callable[[], str]) -> None:
-    text = normalised(render())
-    missing = [phrase for phrase in SELF_EXPLAINING_RULE_PHRASES if phrase not in text]
-    assert missing == [], f"self-explaining code phrases missing: {missing}"
+    assert missing_phrases(render(), *SELF_EXPLAINING_RULE_PHRASES) == []
 
 
 def test_review_loop_template_reports_added_docstrings_and_comments_as_important() -> None:
-    text = normalised(MARKDOWN_TEMPLATE)
-    assert "report any added docstring or explanatory comment as an important finding" in text
+    assert (
+        missing_phrases(MARKDOWN_TEMPLATE, "report any added docstring or explanatory comment as an important finding")
+        == []
+    )
 
 
 @pytest.mark.parametrize("template_text", [PLANNER_TEMPLATE, rendered_planner()], ids=["scaffold", "shipped"])
 def test_planner_templates_forbid_broad_touch_set_entries(template_text: str) -> None:
-    text = normalised(template_text)
     assert (
-        "never collapse concrete module or file paths into trailing-`/` directory entries "
-        "or wildcard globs (`*`, `**`, `?`) whenever concrete paths exist"
-    ) in text
-    assert (
-        "when the intent `scope` lists concrete files, every `## touch set` entry must be a concrete file path" in text
+        missing_phrases(
+            template_text,
+            "never collapse concrete module or file paths into trailing-`/` directory entries "
+            "or wildcard globs (`*`, `**`, `?`) whenever concrete paths exist",
+            "when the intent `scope` lists concrete files, every `## touch set` entry must be a concrete file path",
+        )
+        == []
     )
     assert "{repository_relative_path_or_glob}" not in template_text
     assert "- `tests/`" not in template_text

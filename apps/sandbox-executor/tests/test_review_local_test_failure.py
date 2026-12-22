@@ -9,8 +9,9 @@ from sandbox_executor.flow import parked_record_from_ci_status, run_review_loop
 from sandbox_executor.flow.review import local_tests
 from sandbox_executor.review_target import DiffVerdict
 
+from tests.flow.github.fake_github import FakeGitHub
 from tests.review_fakes import FakeEnsemble, install_fake_reviewers, objecting_reviewer
-from tests.test_review_ci_wait import EXEC_TARGET, PENDING, FakeTime, _context, _github
+from tests.test_review_ci_wait import CLEAN_MERGE, EXEC_TARGET, PENDING, FakeTime, _context
 
 
 def _stub_local_failure_env(monkeypatch, failing, outcome):
@@ -50,7 +51,7 @@ def test_a_diagnosed_local_failure_reaches_the_resolver_with_ids_and_excerpts(tm
         run_resolver_fn=fake_resolver,
         clock=fake.clock,
         sleep=fake.sleep,
-        github=_github(PENDING, head_sha="older-pr-head"),
+        github=FakeGitHub(probes=[PENDING], merge=CLEAN_MERGE, head_sha="older-pr-head"),
     )
 
     ci_row = next(f for f in resolver_calls[0] if f.id == "FIND-CI-001")
@@ -91,7 +92,7 @@ def test_run_review_loop_surfaces_blocked_on_and_parked_record(tmp_path, monkeyp
         run_resolver_fn=lambda target, **_: {"dispositions": [], "head_sha": target.head_sha, "pushed": False},
         clock=fake.clock,
         sleep=fake.sleep,
-        github=_github(PENDING, head_sha="older-pr-head"),
+        github=FakeGitHub(probes=[PENDING], merge=CLEAN_MERGE, head_sha="older-pr-head"),
     )
 
     tf = res["ci_checks"]["test_failure"]

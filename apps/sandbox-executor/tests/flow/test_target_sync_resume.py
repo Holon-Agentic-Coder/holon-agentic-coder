@@ -32,8 +32,12 @@ def _interrupted_merge(work: Path, ref: str, message: str = f"{SYNC_MERGE_PREFIX
     assert merge_in_progress(str(work))
 
 
-def _request(work: Path) -> SyncRequest:
-    return SyncRequest(str(work), FLOW_BRANCH, "main", "review", SyncBoundary.FLOW_START, str(work / LEDGER), "E-3-z")
+def _adopt(work: Path, expected_action: str) -> str:
+    adoption = adopt_merge_in_progress(
+        SyncRequest(str(work), FLOW_BRANCH, "main", "review", SyncBoundary.FLOW_START, str(work / LEDGER), "E-3-z")
+    )
+    assert adoption is not None and adoption.action == expected_action
+    return adoption.error
 
 
 def _sync_rows(work: Path) -> list[dict]:
@@ -58,13 +62,12 @@ def repos_with(tmp_path_factory: pytest.TempPathFactory, tmp_path: Path) -> Call
     return make
 
 
-@pytest.fixture
-def work(repos_with) -> Path:
-    return repos_with().work
-
-
-def test_no_merge_in_progress_is_nothing_to_adopt(work: Path):
-    assert adopt_merge_in_progress(_request(work)) is None
+def test_no_merge_in_progress_is_nothing_to_adopt(repos_with):
+    work = repos_with().work
+    request = SyncRequest(
+        str(work), FLOW_BRANCH, "main", "review", SyncBoundary.FLOW_START, str(work / LEDGER), "E-3-z"
+    )
+    assert adopt_merge_in_progress(request) is None
 
 
 def test_a_ledger_only_merge_of_the_current_target_is_completed_with_one_row(repos_with):
@@ -72,9 +75,8 @@ def test_a_ledger_only_merge_of_the_current_target_is_completed_with_one_row(rep
     work, target = repos.work, repos.shas[-1]
     _interrupted_merge(work, "origin/main")
 
-    adoption = adopt_merge_in_progress(_request(work))
+    _adopt(work, "completed")
 
-    assert adoption is not None and adoption.action == "completed"
     assert not merge_in_progress(str(work))
     assert _git(work, "rev-parse", "HEAD^2") == target
     assert len(_sync_rows(work)) == 1
@@ -89,9 +91,8 @@ def test_a_merge_of_an_older_target_is_aborted_for_a_redo(repos_with):
     head = _git(work, "rev-parse", "HEAD")
     _interrupted_merge(work, "origin/main~1")
 
-    adoption = adopt_merge_in_progress(_request(work))
+    _adopt(work, "aborted")
 
-    assert adoption is not None and adoption.action == "aborted"
     assert not merge_in_progress(str(work))
     assert _git(work, "rev-parse", "HEAD") == head
     assert _git(work, "status", "--porcelain") == ""
@@ -101,37 +102,36 @@ def test_a_code_conflict_with_the_fail_closed_resolver_leaves_a_clean_worktree(r
     work = repos_with(*CODE_CONFLICT).work
     _interrupted_merge(work, "origin/main")
 
-    adoption = adopt_merge_in_progress(_request(work))
+    _adopt(work, "aborted")
 
-    assert adoption is not None and adoption.action == "aborted"
     assert not merge_in_progress(str(work))
     assert _git(work, "status", "--porcelain") == ""
 
 
-def test_a_merge_of_another_branch_is_left_untouched(work: Path):
+def test_a_merge_of_another_branch_is_left_untouched(repos_with):
+    work = repos_with().work
     _git(work, "checkout", "-q", "-b", "operator-branch", "origin/main")
     _git(work, "commit", "-q", "--allow-empty", "-m", "operator work")
     _git(work, "checkout", "-q", FLOW_BRANCH)
     _interrupted_merge(work, "operator-branch")
 
-    adoption = adopt_merge_in_progress(_request(work))
+    error = _adopt(work, "refused")
 
-    assert adoption is not None and adoption.action == "refused"
-    assert "not from origin/main" in adoption.error
+    assert "not from origin/main" in error
     assert merge_in_progress(str(work))
 
 
-def test_a_hand_merge_of_a_branch_already_in_the_target_is_left_untouched(work: Path):
+def test_a_hand_merge_of_a_branch_already_in_the_target_is_left_untouched(repos_with):
+    work = repos_with().work
     _git(work, "checkout", "-q", "-b", "landed", "origin/main")
     commit_on(work, "landed", {"docs/landed.md": "l\n"}, "landed work")
     _git(work, "push", "-q", "origin", "landed:main")
     _git(work, "checkout", "-q", FLOW_BRANCH)
     _interrupted_merge(work, "landed", message="")
 
-    adoption = adopt_merge_in_progress(_request(work))
+    error = _adopt(work, "refused")
 
-    assert adoption is not None and adoption.action == "refused"
-    assert "not started by the target sync" in adoption.error
+    assert "not started by the target sync" in error
     assert merge_in_progress(str(work))
 
 
@@ -141,10 +141,9 @@ def test_markers_staged_before_the_interruption_block_the_resumed_merge(repos_wi
     _interrupted_merge(work, "origin/main")
     _git(work, "add", "src/app.py")
 
-    adoption = adopt_merge_in_progress(_request(work))
+    error = _adopt(work, "aborted")
 
-    assert adoption is not None and adoption.action == "aborted"
-    assert "conflict markers remain in: src/app.py" in adoption.error
+    assert "conflict markers remain in: src/app.py" in error
     assert _git(work, "rev-parse", "HEAD") == head
 
 

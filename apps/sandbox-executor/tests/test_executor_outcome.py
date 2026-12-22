@@ -8,7 +8,6 @@ import sys
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 from sandbox_executor.entrypoint import executor
@@ -25,7 +24,7 @@ from tests.executor_fixtures import (
     _validate_stub,
     _workspace_is_mounted,  # noqa: F401  (autouse fixture)
 )
-from tests.shallow_wrapper_helpers import checked_git
+from tests.shallow_wrapper_helpers import ProcessResult, checked_git
 
 NOT_RECORDED_LINE = (
     "Error: plan I-456/P-123/_ was not executed: its entropy 8.0 exceeds the entropy budget 5.0 and it lists "
@@ -58,10 +57,6 @@ class _OverBudgetOptions:
     git_calls: list[list[str]] | None = None
 
 
-def _completed_process(returncode: int = 0, stdout: str = "", stderr: str = "") -> SimpleNamespace:
-    return SimpleNamespace(returncode=returncode, stdout=stdout, stderr=stderr)
-
-
 def _run_main_with_agent_diff(
     monkeypatch: pytest.MonkeyPatch,
     work_dir: Path,
@@ -72,7 +67,7 @@ def _run_main_with_agent_diff(
     runner = _FakeRunner()
     recorded_argv: list[list[str]] = []
 
-    def fake_run_cmd(args: list[str], cwd: str | None = None, **_kwargs: object) -> SimpleNamespace:
+    def fake_run_cmd(args: list[str], cwd: str | None = None, **_kwargs: object) -> ProcessResult:
         recorded_argv.append(list(args))
         if _cuts_branch(args) and cwd is not None:
             ledger_dir = os.path.join(cwd, "holon-knowledge/ledger")
@@ -80,12 +75,12 @@ def _run_main_with_agent_diff(
             with open(os.path.join(ledger_dir, "plans.jsonl"), "w", encoding="utf-8") as f:
                 f.write(json.dumps({"plan_id": "P-123", "intent_branch": "I-456/_", "entropy": 2.0}) + "\n")
         if args[:3] == ["git", "rev-parse", "HEAD"]:
-            return _completed_process(0 if tip_stdout else 1, tip_stdout)
+            return ProcessResult(0 if tip_stdout else 1, tip_stdout)
         if "diff" in args and "--name-only" in args:
-            return _completed_process(0, diff_stdout)
+            return ProcessResult(0, diff_stdout)
         if "ls-files" in args and "--others" in args:
-            return _completed_process(0, untracked_stdout)
-        return _completed_process(0, "OK")
+            return ProcessResult(0, untracked_stdout)
+        return ProcessResult(0, "OK")
 
     work_dir.mkdir(parents=True, exist_ok=True)
     monkeypatch.setattr("sandbox_executor.entrypoint.executor.seams.run_cmd", fake_run_cmd)
@@ -166,10 +161,10 @@ def _run_over_budget_main(
     runner = _FakeRunner()
     plan_row = {"plan_id": "P-123", "intent_branch": "I-456/_", "entropy": 8.0, "entropy_budget": 5.0}
 
-    def fake_run_cmd(args: list[str], cwd: str | None = None, **_kwargs: object) -> SimpleNamespace:
+    def fake_run_cmd(args: list[str], cwd: str | None = None, **_kwargs: object) -> ProcessResult:
         if opts.git_calls is not None:
             opts.git_calls.append(list(args))
-        result = _completed_process(0)
+        result = ProcessResult(0)
         if _cuts_branch(args) and cwd is not None:
             ledger_dir = os.path.join(cwd, "holon-knowledge/ledger")
             os.makedirs(ledger_dir, exist_ok=True)
@@ -497,24 +492,20 @@ def test_main_non_execute_row_summary_action_and_commit(
 QUOTA_WITH_RESET = "API Error: 429 rate limit reached; quota resets 2099-01-01T10:30:45Z"
 
 
-def _classified_failure(turn: TurnResult) -> tuple[str, str, object, str]:
-    return classify_execution_outcome(AuthoringOutcome(turns=[turn]))
-
-
 @pytest.mark.parametrize(
     "turn",
     [TurnResult(returncode=3, stderr=QUOTA_WITH_RESET), TurnResult(returncode=3, stdout=QUOTA_WITH_RESET)],
 )
 def test_quota_failure_summary_names_the_reset(turn: TurnResult) -> None:
-    status, summary, breach, reason = _classified_failure(turn)
+    status, summary, breach, reason = classify_execution_outcome(AuthoringOutcome(turns=[turn]))
     assert summary == "Plan execution failed with exit code 3 (quota (resets 2099-01-01T10:30Z))"
     assert (status, breach, reason) == ("failure", None, "")
     assert read_quota_stop(summary) == QuotaStop(datetime(2099, 1, 1, 10, 30, tzinfo=UTC))
 
 
 def test_quota_failure_summary_without_reset_names_bare_quota() -> None:
-    status, summary, breach, reason = _classified_failure(
-        TurnResult(returncode=3, stderr="API Error: 429 rate limit reached")
+    status, summary, breach, reason = classify_execution_outcome(
+        AuthoringOutcome(turns=[TurnResult(returncode=3, stderr="API Error: 429 rate limit reached")])
     )
     assert summary == "Plan execution failed with exit code 3 (quota)"
     assert (status, breach, reason) == ("failure", None, "")
@@ -532,7 +523,7 @@ def test_quota_failure_summary_without_reset_names_bare_quota() -> None:
     ],
 )
 def test_non_quota_failure_summary_is_unchanged(turn: TurnResult, expected: str) -> None:
-    status, summary, breach, reason = _classified_failure(turn)
+    status, summary, breach, reason = classify_execution_outcome(AuthoringOutcome(turns=[turn]))
     assert summary == f"Plan execution failed with {expected}"
     assert (status, breach, reason) == ("failure", None, "")
 
@@ -551,7 +542,7 @@ AGY_UNKNOWN_MODEL = (
     ],
 )
 def test_unknown_model_failure_summary_names_the_unknown_model_cause(turn: TurnResult) -> None:
-    status, summary, breach, reason = _classified_failure(turn)
+    status, summary, breach, reason = classify_execution_outcome(AuthoringOutcome(turns=[turn]))
     assert summary == "Plan execution failed with exit code 1 (unknown model)"
     assert (status, breach, reason) == ("failure", None, "")
     assert read_quota_stop(summary) is None

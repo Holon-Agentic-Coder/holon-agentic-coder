@@ -7,7 +7,6 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 from sandbox_executor.entrypoint import executor
@@ -21,14 +20,14 @@ from tests.executor_fixtures import (
     _validate_stub,
     _workspace_is_mounted,  # noqa: F401  (autouse fixture)
 )
-from tests.shallow_wrapper_helpers import checked_git
+from tests.shallow_wrapper_helpers import ProcessResult, checked_git
 
 _PLAN_BRANCH = "I-456/P-123/_"
 
 
 class _FakeRunner:
     def __init__(self, cmd: list[str] | None = None, version: str = "1.0.0") -> None:
-        self._cmd = cmd or ["agy", "--model", "gemini-3.5-flash", "prompt"]
+        self.build_cmd = lambda *_args, **_kwargs: list(cmd or ["agy", "--model", "gemini-3.5-flash", "prompt"])
         self._version = version
 
     def get_version(self) -> str:
@@ -36,13 +35,6 @@ class _FakeRunner:
 
     def validate(self) -> None:
         return None
-
-    def build_cmd(self, *_args: object, **_kwargs: object) -> list[str]:
-        return list(self._cmd)
-
-
-def _completed_process(returncode: int = 0, stdout: str = "", stderr: str = "") -> SimpleNamespace:
-    return SimpleNamespace(returncode=returncode, stdout=stdout, stderr=stderr)
 
 
 def _create_workspace(tmp_path: Path, plan_branch: str = _PLAN_BRANCH) -> tuple[str, str, str]:
@@ -76,7 +68,7 @@ def test_main_unusable_repo_after_the_agent_is_an_error_not_a_rebuild(
     runner = _FakeRunner()
     called_cmds: list[list[str]] = []
 
-    def fake_run_cmd(args: list[str], cwd: str | None = None, **_kwargs: object) -> SimpleNamespace:
+    def fake_run_cmd(args: list[str], cwd: str | None = None, **_kwargs: object) -> ProcessResult:
         called_cmds.append(list(args))
         if _cuts_branch(args) and cwd is not None:
             ledger_dir = os.path.join(cwd, "holon-knowledge/ledger")
@@ -93,10 +85,10 @@ def test_main_unusable_repo_after_the_agent_is_an_error_not_a_rebuild(
                     )
                     + "\n"
                 )
-            return _completed_process(0, "OK")
+            return ProcessResult(0, "OK")
         if args == ["git", "rev-parse", "--is-inside-work-tree"]:
-            return _completed_process(1, "", f"fatal: not a git repository: /work/{_fake_token('ghp_')}")
-        return _completed_process(0, "OK")
+            return ProcessResult(1, "", f"fatal: not a git repository: /work/{_fake_token('ghp_')}")
+        return ProcessResult(0, "OK")
 
     (tmp_path / ".git").mkdir(exist_ok=True)
     monkeypatch.setattr("sandbox_executor.entrypoint.executor.seams.run_cmd", fake_run_cmd)

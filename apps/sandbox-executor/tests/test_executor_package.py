@@ -7,7 +7,7 @@ import subprocess
 import sys
 from collections.abc import Callable
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from typing import Any
 
 import pytest
@@ -23,6 +23,8 @@ from sandbox_executor.entrypoint.executor import (
     seams,
     sub_intents,
 )
+
+from tests.test_import_cycle import is_within
 
 SRC_DIR = Path(__file__).resolve().parent.parent / "src"
 executor_main = importlib.import_module("sandbox_executor.entrypoint.executor.main")
@@ -120,13 +122,11 @@ def _drive_pre_push(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[lis
 def _drive_run(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[list[str]]:
     calls: list[list[str]] = []
 
-    class FakeRunner:
-        def validate(self) -> None:
-            calls.append(["runner.validate"])
+    runner = SimpleNamespace(validate=lambda: calls.append(["runner.validate"]))
 
-    def fake_get_runner(agent_name: str) -> FakeRunner:
+    def fake_get_runner(agent_name: str) -> SimpleNamespace:
         calls.append(["get_runner", agent_name])
-        return FakeRunner()
+        return runner
 
     monkeypatch.setattr("sandbox_executor.entrypoint.executor.seams.get_runner", fake_get_runner)
     monkeypatch.setattr("sandbox_executor.entrypoint.executor.seams.get_workspace_dir", lambda: str(tmp_path))
@@ -200,12 +200,8 @@ def test_every_step_module_calls_through_seams_or_its_own_package_siblings() -> 
         assert PACKAGE_NAME not in imported_module_names(module)
 
 
-def is_in_executor_package(module_name: str) -> bool:
-    return module_name == PACKAGE_NAME or module_name.startswith(f"{PACKAGE_NAME}.")
-
-
 def test_seams_imports_nothing_from_the_executor_package() -> None:
-    assert not any(is_in_executor_package(name) for name in imported_module_names(seams))
+    assert not any(is_within(name, PACKAGE_NAME) for name in imported_module_names(seams))
 
 
 @pytest.mark.parametrize("name", sorted(PACKAGE_SEAM_REEXPORTS), ids=str)

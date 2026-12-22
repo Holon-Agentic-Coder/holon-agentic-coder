@@ -13,13 +13,9 @@ EXECUTOR_PACKAGE = "sandbox_executor.entrypoint.executor"
 HELPER_IMPORTERS = ("entrypoint/planner_run.py", "entrypoint/test_failure_loop.py")
 
 
-def _component_listing(components: list[list[str]]) -> str:
-    return "\n".join(", ".join(component) for component in components)
-
-
 def test_executor_package_is_not_in_an_ancestor_aware_cycle() -> None:
     components = import_cycle_components(module_import_graph(PACKAGE_DIR))
-    listing = _component_listing(components)
+    listing = "\n".join(", ".join(component) for component in components)
     offenders = [module for component in components for module in component if is_within(module, EXECUTOR_PACKAGE)]
     assert offenders == [], f"executor package modules sit in an ancestor-aware import cycle:\n{listing}"
 

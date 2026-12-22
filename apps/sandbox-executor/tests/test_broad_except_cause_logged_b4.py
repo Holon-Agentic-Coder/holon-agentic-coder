@@ -30,8 +30,9 @@ CALL_SITES = (
     ("flow/stages/children.py", "run_children", "progress checkpoint save"),
 )
 
-HELPER_NAME = "_log_swallowed_stage_failure"
-HELPER_LOGGER = "sandbox_executor.flow.stages.swallowed_stage_failure"
+CLASS_ONLY_FORMAT = "%s failed (%s)"
+CALIBRATE_LOGGER = "sandbox_executor.flow.stages.calibrate"
+CHILDREN_LOGGER = "sandbox_executor.flow.stages.children"
 SENTINEL = "SENTINEL-CREDENTIAL-SHOULD-NEVER-BE-LOGGED"
 PLAN_BRANCH = "I-1-parent/P-2-agent-model/_"
 EXECUTION_BRANCH = "I-1-parent/P-2-agent-model/E-3-run/_"
@@ -63,26 +64,31 @@ def _first_statement(handler: ast.ExceptHandler) -> ast.stmt:
     return next(statement for statement in handler.body if not isinstance(statement, ast.Import | ast.ImportFrom))
 
 
+def _is_class_only_warning(call: ast.Call) -> bool:
+    return (
+        _called_name(call) == "warning"
+        and len(call.args) == 3
+        and not call.keywords
+        and isinstance(call.args[0], ast.Constant)
+        and call.args[0].value == CLASS_ONLY_FORMAT
+        and isinstance(call.args[1], ast.Constant)
+    )
+
+
 def _logged_operation(handler: ast.ExceptHandler) -> Any:
     first = _first_statement(handler)
     if not isinstance(first, ast.Expr) or not isinstance(first.value, ast.Call):
         return None
     call = first.value
-    if _called_name(call) != HELPER_NAME or len(call.args) != 2 or call.keywords:
+    if not _is_class_only_warning(call):
         return None
-    operation = call.args[0]
+    operation = call.args[1]
     return operation.value if isinstance(operation, ast.Constant) else None
 
 
-def _helper_call_count(module: str) -> int:
+def _class_only_warning_count(module: str) -> int:
     return sum(
-        1
-        for node in ast.walk(_module_tree(module))
-        if isinstance(node, ast.Call)
-        and _called_name(node) == HELPER_NAME
-        and len(node.args) == 2
-        and isinstance(node.args[0], ast.Constant)
-        and not node.keywords
+        1 for node in ast.walk(_module_tree(module)) if isinstance(node, ast.Call) and _is_class_only_warning(node)
     )
 
 
@@ -95,7 +101,7 @@ def test_the_sweep_set_is_the_two_stage_modules_plus_the_earlier_four() -> None:
     assert len(SCOPED_MODULES) == 2
     assert len(EARLIER_SWEEP_MODULES) == 4
     assert tuple(dict.fromkeys(module for module, _, _ in CALL_SITES)) == SCOPED_MODULES
-    assert [_helper_call_count(module) for module in SCOPED_MODULES] == [1, 2]
+    assert [_class_only_warning_count(module) for module in SCOPED_MODULES] == [1, 2]
 
 
 @pytest.mark.parametrize("source", SILENT_HANDLER_SOURCES)
@@ -122,18 +128,22 @@ def test_handler_logs_its_operation_and_bound_exception_first(module: str, funct
     assert isinstance(handler.type, ast.Name) and handler.type.id == "Exception"
     call = _first_statement(handler).value
     assert isinstance(call, ast.Call)
-    exception_argument = call.args[1]
+    class_name_argument = call.args[2]
+    assert isinstance(class_name_argument, ast.Attribute) and class_name_argument.attr == "__name__"
+    type_call = class_name_argument.value
+    assert isinstance(type_call, ast.Call) and _called_name(type_call) == "type"
+    exception_argument = type_call.args[0]
     assert isinstance(exception_argument, ast.Name)
     assert handler.name is not None
     assert exception_argument.id == handler.name
 
 
-def _capture_helper_warnings(caplog: pytest.LogCaptureFixture) -> None:
-    caplog.set_level(logging.WARNING, logger=HELPER_LOGGER)
+def _capture_warnings(caplog: pytest.LogCaptureFixture, logger_name: str) -> None:
+    caplog.set_level(logging.WARNING, logger=logger_name)
 
 
-def _helper_records(caplog: pytest.LogCaptureFixture) -> list[logging.LogRecord]:
-    return [record for record in caplog.records if record.name == HELPER_LOGGER]
+def _records_of(caplog: pytest.LogCaptureFixture, logger_name: str) -> list[logging.LogRecord]:
+    return [record for record in caplog.records if record.name == logger_name]
 
 
 def _assert_class_only_record(record: logging.LogRecord, operation: str, exc_name: str) -> None:
@@ -175,7 +185,7 @@ def _recording_fail_calibration(causes: list[Any]) -> Callable[..., StageResult]
 def test_stage_5_calibration_failure_logs_the_class_and_keeps_the_fail_calibration_result(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    _capture_helper_warnings(caplog)
+    _capture_warnings(caplog, CALIBRATE_LOGGER)
     causes: list[Any] = []
     monkeypatch.setattr(calibrate_stage, "call_with_retries", _retry_once)
     monkeypatch.setattr(calibrate_stage, "run_stage5", _raising_stage5)
@@ -186,7 +196,7 @@ def test_stage_5_calibration_failure_logs_the_class_and_keeps_the_fail_calibrati
     assert result.status == StageStatus.FAILED
     assert result.error == REDACTED_STAGE_FAILURE
     assert len(causes) == 1 and isinstance(causes[0][3], RuntimeError)
-    records = _helper_records(caplog)
+    records = _records_of(caplog, CALIBRATE_LOGGER)
     assert len(records) == 1
     _assert_class_only_record(records[0], "stage 5 calibration", "RuntimeError")
     assert SENTINEL not in caplog.text
@@ -217,14 +227,14 @@ def _run_children(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> StageResul
 def test_sub_intent_loop_failure_logs_the_class_and_keeps_the_redacted_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    _capture_helper_warnings(caplog)
+    _capture_warnings(caplog, CHILDREN_LOGGER)
 
     result = _run_children(monkeypatch, tmp_path)
 
     assert result.status == StageStatus.FAILED
     assert result.payload == _child_payload()
     assert result.error == f"Execute stage failed: the sub-intent loop raised RuntimeError: {SENTINEL}"
-    records = _helper_records(caplog)
+    records = _records_of(caplog, CHILDREN_LOGGER)
     assert len(records) == 1
     _assert_class_only_record(records[0], "sub-intent loop", "RuntimeError")
     assert SENTINEL not in caplog.text
@@ -233,7 +243,7 @@ def test_sub_intent_loop_failure_logs_the_class_and_keeps_the_redacted_error(
 def test_a_failing_checkpoint_save_logs_both_classes_and_keeps_both_reasons(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    _capture_helper_warnings(caplog)
+    _capture_warnings(caplog, CHILDREN_LOGGER)
     monkeypatch.setattr(children_stage, "_save_progress", _failing_save_progress)
 
     result = _run_children(monkeypatch, tmp_path)
@@ -243,7 +253,7 @@ def test_a_failing_checkpoint_save_logs_both_classes_and_keeps_both_reasons(
         f"Execute stage failed: the sub-intent loop raised RuntimeError: {SENTINEL}"
         f" (the progress checkpoint could not be saved either: OSError: {SENTINEL})"
     )
-    records = _helper_records(caplog)
+    records = _records_of(caplog, CHILDREN_LOGGER)
     assert [record.getMessage() for record in records] == [
         "sub-intent loop failed (RuntimeError)",
         "progress checkpoint save failed (OSError)",

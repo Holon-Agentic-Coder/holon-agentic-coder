@@ -235,8 +235,8 @@ class _ReviewTestGate:
     def _get_pr_head(self, local_head: str) -> str | None:
         if local_head and self._pr_heads.get(local_head) == local_head:
             return local_head
-        github = GitHubAdapter(self._repo_dir, self._proxy_env)
-        reader = self.pr_head or (lambda t: github.pr_head_sha(t, PR_HEAD_TIMEOUT_SECONDS))
+        repo, env = self._repo_dir, self._proxy_env
+        reader = self.pr_head or (lambda t: GitHubAdapter(repo, env).pr_head_sha(t, PR_HEAD_TIMEOUT_SECONDS))
         # why: only a lookup matched to the local head is cached, so stale or failed lookups retry.
         if (sha := reader(self._target)) == local_head and local_head:
             self._pr_heads[local_head] = sha

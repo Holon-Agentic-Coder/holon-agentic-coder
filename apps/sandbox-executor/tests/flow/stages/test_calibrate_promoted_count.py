@@ -6,7 +6,8 @@ from sandbox_executor.flow import FlowContext, StageStatus, run_calibrate_stage
 from sandbox_executor.flow.stages import calibrate
 from sandbox_executor.knowledge import ActionIndexDatabase
 
-from tests.flow.helpers import _append_jsonl, _configure_identity
+from tests.calibrate_scenarios import patch_stage5_calibration
+from tests.flow.helpers import _configure_identity
 from tests.shallow_wrapper_helpers import checked_git
 
 EXECUTION_BRANCH = "I-100-intent/P-200-plan/E-300-exec/_"
@@ -70,9 +71,6 @@ def _run_stage(monkeypatch: pytest.MonkeyPatch, repo: Path, run_number: int = 1)
         checked_git(repo, "commit", "-q", "-m", "calibration report")
         return _FakeCalibrationReport(CALIBRATED_BRANCH)
 
-    def fake_reconcile(**kwargs):
-        _append_jsonl(Path(kwargs["ledger_path"]), {"entry_type": "action", "action_id": f"ACT-RECON-{run_number}"})
-
     ctx = FlowContext(
         repo_dir=str(repo),
         execution_branch=EXECUTION_BRANCH,
@@ -80,14 +78,9 @@ def _run_stage(monkeypatch: pytest.MonkeyPatch, repo: Path, run_number: int = 1)
         dry_run=False,
         skip_push=True,
     )
-    monkeypatch.setattr(calibrate, "run_calibrate", fake_run_calibrate)
-    monkeypatch.setattr(calibrate, "reconcile_records", fake_reconcile)
+    patch_stage5_calibration(monkeypatch, fake_run_calibrate, action_id=f"ACT-RECON-{run_number}")
     res = run_calibrate_stage(ctx)
     return ctx, res
-
-
-def _logged(ctx: FlowContext, message: str) -> bool:
-    return any(msg.endswith(f"] {message}") for msg in ctx.logs)
 
 
 def _promoted_commit_files(repo: Path) -> list[str]:
@@ -104,7 +97,7 @@ def test_stage5_logs_only_the_candidates_this_run_promoted(tmp_path: Path, monke
 
     assert res.status == StageStatus.SUCCESS
     m, total = len(NEW_FINGERPRINTS), len(OLD_FINGERPRINTS) + len(NEW_FINGERPRINTS)
-    assert _logged(ctx, f"Stage 5 promoted {m} new knowledge/wisdom candidate(s) this run.")
+    assert any(msg.endswith(f"] Stage 5 promoted {m} new knowledge/wisdom candidate(s) this run.") for msg in ctx.logs)
     assert not any(f"promoted {total}" in msg for msg in ctx.logs)
     assert len(res.payload["promoted_candidates"]) == m
     assert checked_git(tmp_path, "log", "--format=%s", CALIBRATED_BRANCH, strip=False).count(PROMOTED_COMMIT) == 0
@@ -125,7 +118,7 @@ def test_stage5_second_run_promotes_and_commits_nothing(tmp_path: Path, monkeypa
     ctx, res = _run_stage(monkeypatch, tmp_path, run_number=2)
 
     assert res.status == StageStatus.SUCCESS
-    assert _logged(ctx, "Stage 5 promoted no new knowledge/wisdom candidates this run.")
+    assert any(msg.endswith("] Stage 5 promoted no new knowledge/wisdom candidates this run.") for msg in ctx.logs)
     assert res.payload["promoted_candidates"] == []
     assert checked_git(tmp_path, "log", "--format=%s", CALIBRATED_BRANCH, strip=False).count(PROMOTED_COMMIT) == 0
     assert not any("zero modifications to commit" in msg for msg in ctx.logs)
@@ -145,5 +138,5 @@ def test_stage5_commits_straggler_artifacts_when_nothing_is_new(
     ctx, res = _run_stage(monkeypatch, tmp_path)
 
     assert res.status == StageStatus.SUCCESS
-    assert _logged(ctx, "Stage 5 promoted no new knowledge/wisdom candidates this run.")
+    assert any(msg.endswith("] Stage 5 promoted no new knowledge/wisdom candidates this run.") for msg in ctx.logs)
     assert _promoted_commit_files(tmp_path) == ["holon-knowledge/wisdom/straggler.json"]

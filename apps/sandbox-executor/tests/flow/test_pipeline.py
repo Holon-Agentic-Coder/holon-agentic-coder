@@ -31,10 +31,6 @@ def _patch_sites(monkeypatch: pytest.MonkeyPatch, targets: tuple[str, ...], fake
         monkeypatch.setattr(target, fake)
 
 
-def _git_result(stdout: str = "", returncode: int = 0, stderr: str = "") -> SimpleNamespace:
-    return SimpleNamespace(returncode=returncode, stdout=stdout, stderr=stderr)
-
-
 def _fake_calibration_report(calibrated_branch: str, **extra: Any) -> SimpleNamespace:
     payload = {"calibrated_branch": calibrated_branch, **extra}
     return SimpleNamespace(calibrated_branch=calibrated_branch, to_dict=lambda: dict(payload))
@@ -129,7 +125,7 @@ class TestFlowStages:
 
         def fake_git(args: list[str], **_kwargs: Any) -> SimpleNamespace:
             git_calls.append(list(args))
-            return _git_result(" 1 file changed, 5 insertions(+)\n")
+            return SimpleNamespace(returncode=0, stdout=" 1 file changed, 5 insertions(+)\n", stderr="")
 
         # why: only an allowed diff can reach consensus, so the empty-diff guard must let the PR through
         _patch_sites(
@@ -169,8 +165,8 @@ class TestFlowStages:
 
         def fake_git(args: list[str], **_kwargs: Any) -> SimpleNamespace:
             if args[:2] == ["diff", "--numstat"]:
-                return _git_result(numstat)
-            return _git_result("")
+                return SimpleNamespace(returncode=0, stdout=numstat, stderr="")
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
 
         loop_res = {"consensus": {"approved": True}, "mergeability": {}}
         _patch_sites(
@@ -455,7 +451,7 @@ class TestFlowStages:
 
         def fake_git(args: list[str], **_kwargs: Any) -> SimpleNamespace:
             git_calls.append(list(args))
-            return _git_result("")
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
 
         monkeypatch.setattr(
             "sandbox_executor.flow.stages.calibrate._checkout_execution_branch", lambda *_a, **_kw: None
@@ -497,7 +493,7 @@ class TestFlowStages:
 
         def fake_git(args: list[str], **_kwargs: Any) -> SimpleNamespace:
             git_calls.append(list(args))
-            return _git_result("")
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
 
         monkeypatch.setattr(
             "sandbox_executor.flow.stages.calibrate._checkout_execution_branch", lambda *_a, **_kw: None
@@ -544,12 +540,12 @@ class TestFlowStages:
 
         def fake_run_git(args: list[str], **_kwargs: Any) -> SimpleNamespace:
             if args[0] == "rev-parse":
-                return _git_result(f"{branch}\n")
+                return SimpleNamespace(returncode=0, stdout=f"{branch}\n", stderr="")
             if args[0] == "commit":
                 if failure_mode == "raises":
                     raise RuntimeError(f"hook failed {sample_value}")
-                return _git_result("", returncode=1, stderr=f"remote rejected {sample_value}")
-            return _git_result("")
+                return SimpleNamespace(returncode=1, stdout="", stderr=f"remote rejected {sample_value}")
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
 
         seed_empty_ledger(tmp_path)
         monkeypatch.setattr("sandbox_executor.flow.stages.calibrate.run_git", fake_run_git)

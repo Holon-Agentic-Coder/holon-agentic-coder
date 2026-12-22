@@ -43,11 +43,11 @@ def _context(scope: list[str] | None = None, **extra_intent: Any) -> FlowContext
 
 def _stub_guard_writes(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     recorded: list[dict[str, Any]] = []
-
-    def fake_append(_ctx: FlowContext, _branch: str, row: dict[str, Any], _base_ref: str | None = None) -> None:
-        recorded.append(row)
-
-    monkeypatch.setattr(touch_set_guard, "_append_superseding_execution_row", fake_append)
+    monkeypatch.setattr(
+        touch_set_guard,
+        "_append_superseding_execution_row",
+        lambda _ctx, _branch, row, _base_ref=None: recorded.append(row),
+    )
     return recorded
 
 

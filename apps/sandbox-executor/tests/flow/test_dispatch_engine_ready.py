@@ -72,7 +72,7 @@ def _probe_with(monkeypatch: pytest.MonkeyPatch, fake_run: _FakeRun) -> bool:
 
 
 def _slept_seconds(sleep: Any) -> list[float]:
-    return [args[0] for args, _ in sleep.calls]
+    return [call.args[0] for call in sleep.call_args_list]
 
 
 def test_first_try_never_probes_the_engine() -> None:

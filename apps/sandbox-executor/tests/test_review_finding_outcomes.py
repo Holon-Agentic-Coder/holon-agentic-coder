@@ -12,7 +12,7 @@ from sandbox_executor.review_finding_outcomes import (
 )
 from sandbox_executor.review_report import FindingDisposition, FindingRow
 
-from tests.review_fakes import clean_reviewer, failed_reviewer
+from tests.review_fakes import clean_reviewer, failed_reviewers
 
 NIT = FindingRow("R1-F1", "nit", "src/app.py", 4, (1,), "trailing whitespace in the handler", "strip it")
 MUTANT = FindingRow(
@@ -88,7 +88,7 @@ def test_approval_needs_exactly_three_verdicts(count: int, ok: bool) -> None:
 
 
 def test_a_failed_reviewer_returns_no_verdict() -> None:
-    reviewers = [clean_reviewer(1), clean_reviewer(2), failed_reviewer(3)]
+    reviewers = [clean_reviewer(1), clean_reviewer(2), *failed_reviewers(3)]
 
     assert _finding_outcome_blockers(reviewers, (), ()) == [
         f"2 reviewer verdict(s) returned; approval needs exactly {REQUIRED_VERDICTS}"

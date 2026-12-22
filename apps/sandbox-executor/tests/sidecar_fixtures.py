@@ -1,26 +1,22 @@
 import os
 import secrets
+import subprocess
 from collections.abc import Iterator
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 from sandbox_executor import cli
 from sandbox_executor.launcher import proxy_image, proxy_paths, root_ca
 from sandbox_executor.launcher.root_ca import generate_root_ca
 
-from tests.leak_assertions import assert_no_fragment
-
-
-def _completed(returncode: int = 0, stdout: str = "", stderr: str = "") -> SimpleNamespace:
-    return SimpleNamespace(returncode=returncode, stdout=stdout, stderr=stderr)
+from tests.leak_assertions import assert_no_fragment, make_probe
 
 
 class FakeDocker:
-    def __init__(self, spawn=None, port_stdout="127.0.0.1:32768\n", network_stderr=""):
+    def __init__(self, spawn=(0, "containerid", ""), port_stdout="127.0.0.1:32768\n", network_stderr=""):
         self.calls: list[list[str]] = []
         self.envs: list[dict[str, str] | None] = []
-        self.spawn = spawn if spawn is not None else _completed(stdout="containerid")
+        self.spawn = spawn
         self.port_stdout = port_stdout
         self.network_stderr = network_stderr
 
@@ -28,18 +24,24 @@ class FakeDocker:
         self.calls.append(list(cmd))
         self.envs.append(kwargs.get("env"))
         head = cmd[:3] if len(cmd) >= 3 else list(cmd)
+        exit_code, stdout, stderr = 0, "", ""
         if head == ["docker", "network", "create"]:
-            return _completed(returncode=1 if self.network_stderr else 0, stderr=self.network_stderr)
-        if head == ["docker", "network", "rm"]:
-            return _completed()
-        if head[:2] == ["docker", "run"]:
-            return self.spawn
-        if head[:2] == ["docker", "port"]:
-            return _completed(stdout=self.port_stdout)
-        return _completed()
+            exit_code, stderr = (1 if self.network_stderr else 0), self.network_stderr
+        elif head[:2] == ["docker", "run"]:
+            exit_code, stdout, stderr = self.spawn
+        elif head[:2] == ["docker", "port"]:
+            stdout = self.port_stdout
+        return subprocess.CompletedProcess(cmd, exit_code, stdout, stderr)
 
-    def joined(self) -> str:
-        return "\n".join(" ".join(call) for call in self.calls)
+    def assert_ran(self, *fragments: str) -> None:
+        commands = [" ".join(call) for call in self.calls]
+        for fragment in fragments:
+            assert any(fragment in command for command in commands), f"{fragment!r} never ran, only {commands}"
+
+    def assert_never_ran(self, *fragments: str) -> None:
+        commands = [" ".join(call) for call in self.calls]
+        for fragment in fragments:
+            assert not any(fragment in command for command in commands), f"{fragment!r} ran in {commands}"
 
 
 def clean_sidecar_state() -> Iterator[None]:
@@ -68,15 +70,16 @@ _RAW_DELIMITER_PROXY_FORMS = [
 ] + ["alice:{a}//{b}@127.0.0.1:3128"]
 
 
-def _digit_head(digits: int) -> str:
-    return str(secrets.randbelow(9 * 10 ** (digits - 1)) + 10 ** (digits - 1))
-
-
 _DIGIT_HEAD_PROXY_FORMS = [
     f"{prefix}alice:{{head}}{delim}{{rest}}@127.0.0.1:3128"
     for prefix in ("", "//", "http://", "socks5://")
     for delim in ("/", "?", "#")
 ] + ["alice:{head}//{rest}@127.0.0.1:3128"]
+
+
+def _digit_head_proxy_url(form: str, digits: int) -> tuple[str, str]:
+    head = str(secrets.randbelow(9 * 10 ** (digits - 1)) + 10 ** (digits - 1))
+    return head, form.format(head=head, rest=make_probe("r"))
 
 
 def _assert_value_withheld(text: str, head: str, value: str) -> None:

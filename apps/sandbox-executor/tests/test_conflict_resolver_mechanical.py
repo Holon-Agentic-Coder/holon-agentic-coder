@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import shutil
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
@@ -10,7 +11,7 @@ from sandbox_executor.entrypoint.conflict_resolver import DECISION_PATH, Resolve
 from sandbox_executor.entrypoint.conflict_resolver_mechanical import resolve_mechanical_paths
 from sandbox_executor.entrypoint.conflict_resolver_verify import RESOLVED, Verdict
 
-from tests.hermetic_fixtures import uv_available
+from tests.hermetic_fixtures import UV
 from tests.shallow_wrapper_helpers import checked_git
 
 LEDGER_PATHS = [
@@ -199,7 +200,7 @@ def test_uv_lock_child_runs_under_an_env_that_allows_rewriting(tmp_path: Path, m
     assert lock_env is not None and "UV_FROZEN" not in lock_env
 
 
-@pytest.mark.skipif(not uv_available(), reason="uv is not available to run a real lock child")
+@pytest.mark.skipif(not shutil.which(UV), reason="uv is not available to run a real lock child")
 def test_uv_lock_child_really_rewrites_the_lockfile_marker_free(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

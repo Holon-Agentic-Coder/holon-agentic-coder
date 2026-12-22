@@ -20,6 +20,8 @@ UNIT_JOB = "unit (ubuntu-latest)"
 MACOS_JOB = "unit (macos-latest)"
 MACOS_SHARD_1_JOB = "unit (macos-latest, shard 1 of 2)"
 GATE_JOB = "macOS gate"
+FULL_RUN_DONE = "success"
+FULL_RUN_SKIPPED = "skipped"
 
 _COMPARE = re.compile(r"^compare/([^/?]+)\.\.\.([^/?]+)$")
 _RUNS = re.compile(r"^actions/workflows/([^/?]+)/runs\?(.+)$")
@@ -51,15 +53,13 @@ def run(run_number: int, head_sha: str, **overrides: object) -> dict[str, object
     return {**base, **overrides}
 
 
-def push_run(run_number: int, head_sha: str, **overrides: object) -> dict[str, object]:
-    return run(run_number, head_sha, **{"head_branch": "main", "event": "push", "pull_requests": [], **overrides})
-
-
-def blob_id(data: bytes) -> str:
-    return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+def blobs_by_sha(files: Mapping[str, str]) -> dict[str, bytes]:
+    contents = [text.encode() for text in files.values()]
+    return {hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest(): data for data in contents}
 
 
 def tree_of(files: Mapping[str, str], truncated: bool = False) -> dict[str, object]:
+    sha_by_content = {data: sha for sha, data in blobs_by_sha(files).items()}
     entries: list[dict[str, str]] = []
     for path in sorted(files):
         directories = path.split("/")[:-1]
@@ -67,7 +67,7 @@ def tree_of(files: Mapping[str, str], truncated: bool = False) -> dict[str, obje
             entry = {"path": "/".join(directories[: depth + 1]), "mode": "040000", "type": "tree", "sha": "d" * 40}
             if entry not in entries:
                 entries.append(entry)
-        entries.append({"path": path, "mode": "100644", "type": "blob", "sha": blob_id(files[path].encode())})
+        entries.append({"path": path, "mode": "100644", "type": "blob", "sha": sha_by_content[files[path].encode()]})
     return {"sha": "t" * 40, "tree": entries, "truncated": truncated}
 
 
@@ -101,22 +101,6 @@ def job(name: str = UNIT_JOB, marker: str | None = None, **overrides: object) ->
         steps.append({"name": FULL_RUN_STEP, "conclusion": marker})
     base: dict[str, object] = {"name": name, "status": "completed", "conclusion": "success", "steps": steps}
     return {**base, **overrides}
-
-
-def real_success_job(name: str = UNIT_JOB) -> dict[str, object]:
-    return job(name, marker="success")
-
-
-def gate_skipped_job(name: str = UNIT_JOB) -> dict[str, object]:
-    return job(name, marker="skipped")
-
-
-def cancelled_job(name: str = UNIT_JOB) -> dict[str, object]:
-    return job(name, conclusion="cancelled")
-
-
-def legacy_success_job(name: str = UNIT_JOB) -> dict[str, object]:
-    return job(name)
 
 
 def job_skipped_at_job_level(name: str = MACOS_SHARD_1_JOB) -> dict[str, object]:
@@ -166,7 +150,7 @@ class FakeGitHub:
         return self
 
     def add_push_run(self, number: int, head_sha: str, *jobs: dict[str, object], **overrides: object) -> FakeGitHub:
-        entry = push_run(number, head_sha, **overrides)
+        entry = run(number, head_sha, **{"head_branch": "main", "event": "push", "pull_requests": [], **overrides})
         self.runs.append(entry)
         self.jobs[int(str(entry["id"]))] = list(jobs)
         return self
@@ -177,7 +161,7 @@ class FakeGitHub:
 
     def add_tree(self, tree_sha: str, files: Mapping[str, str], truncated: bool = False) -> FakeGitHub:
         self.tree_listings[tree_sha] = {**tree_of(files, truncated), "sha": tree_sha}
-        self.blobs.update({blob_id(text.encode()): text.encode() for text in files.values()})
+        self.blobs.update(blobs_by_sha(files))
         return self
 
     def calls(self, part: str) -> list[str]:
@@ -275,5 +259,5 @@ def merge_scene(
     )
     for name, files in (("base", base), ("previous", previous), ("merged_in", merged_in), ("merged", merged)):
         fake.add_tree(TREE_IDS[name], files)
-    fake.add_run(PREVIOUS_RUN, PREVIOUS_HEAD_SHA, job(marker="success"))
-    return fake.add_push_run(BASE_PUSH_RUN, BASE_HEAD_SHA, job(marker="success"))
+    fake.add_run(PREVIOUS_RUN, PREVIOUS_HEAD_SHA, job(marker=FULL_RUN_DONE))
+    return fake.add_push_run(BASE_PUSH_RUN, BASE_HEAD_SHA, job(marker=FULL_RUN_DONE))

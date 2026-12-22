@@ -8,10 +8,11 @@ import pytest
 from sandbox_executor.flow import FlowContext, PipelineEngine, StageStatus, admission
 from sandbox_executor.flow.admission import check_admission as REAL_CHECK
 from sandbox_executor.flow.stages import touch_set_guard
+from sandbox_executor.ledger import read_merged_rows_at_ref
 from sandbox_executor.module_budget_guard import MODULE_BUDGET_CHANGE_REFUSED, MODULE_BUDGET_CONFIG
 from sandbox_executor.touch_set import TouchSet, TouchSetEntry
 
-from tests.flow.helpers import FakeGh, _dispatch_context, _ledger_rows, no_worktrees
+from tests.flow.helpers import FakeGh, _dispatch_context, no_worktrees
 from tests.flow.stages.test_execute_touch_set import TouchSetRoleAgents
 
 AUTHORISED = {"module_budget_change": "Maintainer, 2026-11-20: raise pipeline.py to 440 lines."}
@@ -81,5 +82,5 @@ def test_the_pipeline_refuses_an_execution_that_edits_the_budget_configuration(
     assert execute.payload["failure_reason"] == MODULE_BUDGET_CHANGE_REFUSED
     assert agents.roles().count("executor") == 1
     assert ctx.replan_attempts == 0
-    rows = _ledger_rows(host, f"origin/{ctx.execution_branch}", "executions.jsonl")
+    rows = read_merged_rows_at_ref(str(host), f"origin/{ctx.execution_branch}", "executions.jsonl")
     assert rows[-1]["failure_reason"] == MODULE_BUDGET_CHANGE_REFUSED

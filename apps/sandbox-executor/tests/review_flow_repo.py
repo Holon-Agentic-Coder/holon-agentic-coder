@@ -55,10 +55,6 @@ def append_row(work: Path, row: dict, rel: str = LEDGER) -> None:
         handle.write(json.dumps(row) + "\n")
 
 
-def changed_paths(work: Path, rev: str = "HEAD") -> list[str]:
-    return _git(work, "show", "--name-only", "--format=", rev).splitlines()
-
-
 def added_rows(work: Path, rev: str = "HEAD", rel: str = LEDGER) -> list[dict]:
     diff = _git(work, "diff", f"{rev}^", rev, "--", rel, pending_rel_dir(os.path.basename(rel)))
     return [json.loads(line[1:]) for line in diff.splitlines() if line.startswith("+{")]

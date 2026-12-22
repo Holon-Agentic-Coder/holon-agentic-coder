@@ -30,7 +30,7 @@ from sandbox_executor.review_report import (
 )
 from sandbox_executor.review_target import ReviewTarget
 
-from tests.review_fakes import failed_reviewer
+from tests.review_fakes import failed_reviewers
 
 # why: the posted shape is read from the shipped template, so a prompt or generator change not made to both fails here
 from tests.test_prompt_templates import MARKDOWN_TEMPLATE, posted_shape_block
@@ -86,7 +86,7 @@ def changes_reviewers() -> list[ReviewerResult]:
     return [
         _reviewer(1, APP_FINDING, DOC_FINDING, block=CHANGES_BLOCK),
         _reviewer(2, APP_FINDING),
-        failed_reviewer(3, f"runner crashed with token {SECRET}"),
+        *failed_reviewers(3, reason=f"runner crashed with token {SECRET}"),
     ]
 
 
@@ -358,7 +358,7 @@ def test_a_failed_reviewer_appears_only_as_failed_in_the_breakdown():
 
     assert "- **Reviewer 3** (`fake-agent / fake-model`): `FAILED` (runner crashed with token" in body
     assert SECRET not in body
-    assert parse_reviewer_detail(failed_reviewer(3)).roles == ()
+    assert parse_reviewer_detail(*failed_reviewers(3)).roles == ()
     assert "- **Reviewer 1** (`agent-1 / model-1`): `CHANGES_REQUESTED` (critical: 0, important: 1, nit: 1)" in body
     assert "- **Ensemble Consensus Verdict**: `CHANGES_REQUESTED`" in body
     assert "Reviewed by `claude-agent` (3-Agent Ensemble) · Model `model-x`" in body
@@ -400,7 +400,7 @@ def test_two_approvals_and_one_open_nit_render_as_two_of_three_with_the_nit_list
 
 
 def test_approval_fraction_counts_only_completed_approving_reviewers():
-    body = _report([_reviewer(1), failed_reviewer(2), _reviewer(3, APP_FINDING)])
+    body = _report([_reviewer(1), *failed_reviewers(2), _reviewer(3, APP_FINDING)])
 
     assert body.splitlines()[0].endswith("— 1/3 approved")
 

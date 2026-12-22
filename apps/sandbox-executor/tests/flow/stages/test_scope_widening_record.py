@@ -19,13 +19,13 @@ from sandbox_executor.flow.admission import check_admission as REAL_CHECK
 from sandbox_executor.flow.stages.plan_scope_guard import PLAN_SCOPE_VIOLATION
 from sandbox_executor.flow.stages.touch_set_guard import touch_set_replan_feedback
 from sandbox_executor.intent_assumption_rules import default_assumptions_fields
+from sandbox_executor.ledger import read_merged_rows_at_ref
 
 from tests.flow.helpers import (
     FakeGh,
     FakeRoleAgents,
     _dispatch_context,
     _git,
-    _ledger_rows,
     no_worktrees,
     stage4_halts_at_consensus,
 )
@@ -83,7 +83,7 @@ def _intent(slug: str, scope: list[str], **lists: Any) -> dict[str, Any]:
 
 
 def _failed_rows(host: Path, exec_branch: str) -> list[dict[str, Any]]:
-    rows = _ledger_rows(host, f"origin/{exec_branch}", "executions.jsonl")
+    rows = read_merged_rows_at_ref(str(host), f"origin/{exec_branch}", "executions.jsonl")
     return [row for row in rows if row.get("status") == "failed"]
 
 
@@ -165,7 +165,7 @@ def test_a_changed_file_inside_the_intent_scope_is_recorded_the_same_way_and_the
     assert [row["scope_widening"] for row in _failed_rows(host, agents.exec_branches[0])] == [recorded]
     assert ctx.intent_data["scope_expansion"] == recorded
     assert "scope_widening" not in results["plan"].payload
-    assert len(_ledger_rows(host, f"origin/{ctx.intent_branch}", "intents.jsonl")) == 1
+    assert len(read_merged_rows_at_ref(str(host), f"origin/{ctx.intent_branch}", "intents.jsonl")) == 1
 
 
 def test_a_resume_of_a_halted_flow_keeps_the_intent_id_and_creates_no_new_intent_row(
@@ -178,10 +178,10 @@ def test_a_resume_of_a_halted_flow_keeps_the_intent_id_and_creates_no_new_intent
     assert results["execute"].status == StageStatus.FAILED
 
     halted_branch = ctx.intent_branch
-    halted_rows = len(_ledger_rows(host, f"origin/{halted_branch}", "intents.jsonl"))
+    halted_rows = len(read_merged_rows_at_ref(str(host), f"origin/{halted_branch}", "intents.jsonl"))
     resumed = run_intent_stage(ctx)
 
     assert resumed.status == StageStatus.SUCCESS, resumed.error
     assert ctx.intent_branch == halted_branch
     assert agents.roles().count("intent-creator") == 1
-    assert len(_ledger_rows(host, f"origin/{ctx.intent_branch}", "intents.jsonl")) == halted_rows
+    assert len(read_merged_rows_at_ref(str(host), f"origin/{ctx.intent_branch}", "intents.jsonl")) == halted_rows

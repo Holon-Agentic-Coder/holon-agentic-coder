@@ -2,6 +2,7 @@ import logging
 import os
 import socket
 import stat
+import subprocess
 from types import SimpleNamespace
 
 import pytest
@@ -24,7 +25,6 @@ from tests.fake_docker import fake_docker_runs
 from tests.leak_assertions import assert_no_fragment, make_probe
 from tests.sidecar_fixtures import (
     FakeDocker,
-    _completed,
     clean_sidecar_state,
     isolate_host_paths,
 )
@@ -73,13 +73,8 @@ def test_setup_proxy_warns_about_the_cache_control_ttl_order_issue(host_paths, m
     assert "Re-run without --token-reduce" in caplog.text
 
 
-def _assert_started_sidecar_removed(fake: FakeDocker) -> None:
-    assert "docker rm -f" in fake.joined()
-    assert "docker network rm" in fake.joined()
-
-
 def test_setup_proxy_spawn_failure_raises_and_injects_no_dead_proxy(host_paths, monkeypatch):
-    fake = FakeDocker(spawn=_completed(returncode=125, stderr="docker: error: image not found"))
+    fake = FakeDocker(spawn=(125, "", "docker: error: image not found"))
     fake_docker_runs(monkeypatch, fake)
 
     with pytest.raises(RuntimeError) as excinfo:
@@ -88,7 +83,7 @@ def test_setup_proxy_spawn_failure_raises_and_injects_no_dead_proxy(host_paths, 
     message = str(excinfo.value)
     assert "image not found" in message
     assert "Re-run without --token-reduce" in message
-    _assert_started_sidecar_removed(fake)
+    fake.assert_ran("docker rm -f", "docker network rm")
 
 
 def test_setup_proxy_spawn_failure_redacts_dashboard_credentials(host_paths, monkeypatch):
@@ -101,7 +96,7 @@ def test_setup_proxy_spawn_failure_redacts_dashboard_credentials(host_paths, mon
         f"Web server listening at http://127.0.0.1:8081/?token={login_sample}\n"
         f"error: invalid option web_password={pw_sample}\nbad value {pw_sample}"
     )
-    fake = FakeDocker(spawn=_completed(returncode=1, stderr=stderr))
+    fake = FakeDocker(spawn=(1, "", stderr))
     fake_docker_runs(monkeypatch, fake)
 
     with pytest.raises(RuntimeError) as excinfo:
@@ -123,7 +118,7 @@ def test_setup_proxy_readiness_failure_raises_without_proxy_envs(host_paths, mon
 
     assert "never answered an HTTP proxy request" in str(excinfo.value)
     assert "Re-run without --token-reduce" in str(excinfo.value)
-    _assert_started_sidecar_removed(fake)
+    fake.assert_ran("docker rm -f", "docker network rm")
 
 
 def test_setup_proxy_missing_published_port_raises(host_paths, monkeypatch):
@@ -191,8 +186,8 @@ def test_setup_proxy_network_already_exists_is_not_owned(host_paths, monkeypatch
 
     assert cli._sidecar_state.network_created is False
     teardown_token_reduction_proxy()
-    assert "docker network rm" not in fake.joined()
-    assert "docker rm -f" in fake.joined()
+    fake.assert_never_ran("docker network rm")
+    fake.assert_ran("docker rm -f")
 
 
 def test_teardown_is_noop_when_this_run_created_nothing(monkeypatch):
@@ -205,7 +200,7 @@ def test_teardown_is_noop_when_this_run_created_nothing(monkeypatch):
 
 
 def test_flag_opt_in_sidecar_failure_degrades_to_direct_egress(host_paths, monkeypatch, caplog):
-    fake = FakeDocker(spawn=_completed(returncode=125, stderr="Unable to find image 'holon-coherence:latest' locally"))
+    fake = FakeDocker(spawn=(125, "", "Unable to find image 'holon-coherence:latest' locally"))
     fake_docker_runs(monkeypatch, fake)
 
     with caplog.at_level(logging.ERROR, logger="sandbox_executor.launcher"):
@@ -214,7 +209,7 @@ def test_flag_opt_in_sidecar_failure_degrades_to_direct_egress(host_paths, monke
     assert (mounts, envs) == ([], {})
     assert "DIRECT egress" in caplog.text
     assert "RuntimeError" in caplog.text
-    assert "docker rm -f" in fake.joined()
+    fake.assert_ran("docker rm -f")
 
 
 def _stub_run_preconditions(monkeypatch, teardowns: list[bool]) -> None:
@@ -265,7 +260,7 @@ def test_run_docker_container_tears_down_sidecar_when_body_raises(monkeypatch):
 def test_run_docker_container_tears_down_sidecar_after_the_run(monkeypatch):
     teardowns: list[bool] = []
     _stub_run_preconditions(monkeypatch, teardowns)
-    fake_docker_runs(monkeypatch, lambda *a, **k: _completed(returncode=7))
+    fake_docker_runs(monkeypatch, lambda cmd, **k: subprocess.CompletedProcess(cmd, 7, "", ""))
 
     assert cli.run_docker_container("planner", "holon/agent-pi", [], agent_id="pi") == 7
     assert teardowns == [True]

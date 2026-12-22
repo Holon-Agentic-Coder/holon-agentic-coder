@@ -18,14 +18,14 @@ from scripts.ci_bookkeeping_chain import (
 from scripts.ci_bookkeeping_gate import diff_rule
 from tests.ci_bookkeeping_fakes import (
     BRANCH,
+    FULL_RUN_DONE,
+    FULL_RUN_SKIPPED,
     REPO,
     TOKEN,
     WORKFLOW,
     FakeGitHub,
-    cancelled_job,
     comparison,
-    gate_skipped_job,
-    real_success_job,
+    job,
 )
 from tests.test_ci_bookkeeping_gate import (
     CODE_FILE,
@@ -57,7 +57,7 @@ def describe_history(fake: FakeGitHub, ancestor: str, *commits: tuple[str, tuple
 
 
 def coalesced_review_push(*intermediate_files: str) -> FakeGitHub:
-    fake = pushed(CALIBRATION_FILE).add_run(49, SHA_A, real_success_job())
+    fake = pushed(CALIBRATION_FILE).add_run(49, SHA_A, job(marker=FULL_RUN_DONE))
     fake.compares[(SHA_A, SHA_C)] = comparison(REVIEW_FILE, CALIBRATION_FILE)
     return describe_history(fake, SHA_A, (SHA_B, intermediate_files))
 
@@ -86,7 +86,11 @@ def test_a_calibration_push_after_a_coalesced_review_commit_skips() -> None:
 
 
 def test_several_coalesced_commits_and_a_gate_skipped_run_are_walked_past() -> None:
-    fake = pushed(CALIBRATION_FILE).add_run(49, SHA_A, gate_skipped_job()).add_run(48, SHA_E, real_success_job())
+    fake = (
+        pushed(CALIBRATION_FILE)
+        .add_run(49, SHA_A, job(marker=FULL_RUN_SKIPPED))
+        .add_run(48, SHA_E, job(marker=FULL_RUN_DONE))
+    )
     fake.compares[(SHA_E, SHA_C)] = comparison(PLAN_FILE, REVIEW_FILE, CALIBRATION_FILE)
     describe_history(fake, SHA_A, (SHA_D, (PLAN_FILE,)), (SHA_B, (REVIEW_FILE,)))
 
@@ -96,7 +100,11 @@ def test_several_coalesced_commits_and_a_gate_skipped_run_are_walked_past() -> N
 
 
 def test_a_cancelled_run_before_the_coalesced_commit_is_walked_past() -> None:
-    fake = pushed(CALIBRATION_FILE).add_run(49, SHA_A, cancelled_job()).add_run(48, SHA_E, real_success_job())
+    fake = (
+        pushed(CALIBRATION_FILE)
+        .add_run(49, SHA_A, job(conclusion="cancelled"))
+        .add_run(48, SHA_E, job(marker=FULL_RUN_DONE))
+    )
     fake.compares[(SHA_E, SHA_C)] = comparison(REVIEW_FILE, CALIBRATION_FILE)
     describe_history(fake, SHA_A, (SHA_B, (REVIEW_FILE,)))
 
@@ -169,7 +177,7 @@ def test_a_label_event_does_not_walk_past_a_run_on_another_commit() -> None:
 
 
 def test_more_coalesced_commits_than_the_hop_limit_run() -> None:
-    fake = pushed(CALIBRATION_FILE).add_run(49, SHA_A, real_success_job())
+    fake = pushed(CALIBRATION_FILE).add_run(49, SHA_A, job(marker=FULL_RUN_DONE))
     history = [(f"{index + 1:040x}", (REVIEW_FILE,)) for index in range(MAX_CHAIN_HOPS)]
     describe_history(fake, SHA_A, *history, (SHA_B, (REVIEW_FILE,)))
 
@@ -178,7 +186,7 @@ def test_more_coalesced_commits_than_the_hop_limit_run() -> None:
 
 
 def test_the_hop_limit_of_coalesced_commits_is_still_walked_past() -> None:
-    fake = pushed(CALIBRATION_FILE).add_run(49, SHA_A, real_success_job())
+    fake = pushed(CALIBRATION_FILE).add_run(49, SHA_A, job(marker=FULL_RUN_DONE))
     history = [(f"{index + 1:040x}", (REVIEW_FILE,)) for index in range(MAX_CHAIN_HOPS - 1)]
     describe_history(fake, SHA_A, *history, (SHA_B, (REVIEW_FILE,)))
 

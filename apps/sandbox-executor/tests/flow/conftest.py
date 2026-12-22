@@ -7,24 +7,17 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
-from sandbox_executor.knowledge import consult, ledger_sync
 from sandbox_executor.knowledge import index as knowledge_index
-from sandbox_executor.knowledge.consult import DEFAULT_LEDGERS
+from sandbox_executor.knowledge import ledger_sync
 
 from tests.flow.helpers import _git
-from tests.flow.stage_templates import DEFAULT_SPEC, AgentsSpec, StageStart, StageTemplates
+from tests.flow.stage_templates import DEFAULT_SPEC, AgentsSpec, StageStart, StageTemplates, _point_consult_at
 from tests.gh_probe_stub import stubbed_mergeability_read
 from tests.repo_templates import copy_template, shared_template
-from tests.review_fakes import install_fake_reviewers
 
 
 @pytest.fixture(autouse=True)
-def _sandboxed_clean_reviewers(monkeypatch):
-    install_fake_reviewers(monkeypatch)
-
-
-@pytest.fixture(autouse=True)
-def _no_real_prettier(monkeypatch):
+def _isolated_flow_reviews(sandboxed_clean_reviewers, monkeypatch):
     monkeypatch.setattr(
         "sandbox_executor.calibration_format.repository_prettier_failure", lambda report_rel, repo_dir: None
     )
@@ -84,8 +77,7 @@ def flow_repos(tmp_path, monkeypatch, _flow_repos_template):
     origin = tmp_path / "origin.git"
     host = tmp_path / "host"
     copy_template(_flow_repos_template, tmp_path, names=("origin.git", "host"))
-    ledger_dir = host / "holon-knowledge" / "ledger"
-    monkeypatch.setattr(consult, "DEFAULT_LEDGERS", [str(ledger_dir / Path(path).name) for path in DEFAULT_LEDGERS])
+    _point_consult_at(monkeypatch, host)
     return host, origin
 
 
@@ -94,7 +86,11 @@ def stage_start(tmp_path_factory, tmp_path, monkeypatch, _flow_repos_template) -
     templates = StageTemplates(tmp_path_factory, _flow_repos_template)
 
     def start(through: str, spec: AgentsSpec = DEFAULT_SPEC, target: Path | None = None) -> StageStart:
-        return templates.start(target or tmp_path, monkeypatch, through, spec)
+        root = target or tmp_path
+        monkeypatch.setenv("HOME", str(root / "home"))
+        started = templates.start(root, through, spec)
+        _point_consult_at(monkeypatch, started.host)
+        return started
 
     return start
 

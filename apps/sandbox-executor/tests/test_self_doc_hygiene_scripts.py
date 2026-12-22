@@ -7,7 +7,6 @@ from pathlib import Path
 import pytest
 
 from tests.self_doc_scanner import (
-    count_lines,
     find_disallowed_comments,
     find_docstrings_and_string_statements,
 )
@@ -105,7 +104,7 @@ def test_inserted_docstring_fails_script_check() -> None:
 def test_inserted_prose_comment_fails_script_check() -> None:
     mutated = _source("module_budget_config.py") + "# Explain what this script does.\n"
     assert find_disallowed_comments(mutated, allow_why=True) == [
-        (count_lines(mutated), "# Explain what this script does.")
+        (len(mutated.splitlines()), "# Explain what this script does.")
     ]
 
 

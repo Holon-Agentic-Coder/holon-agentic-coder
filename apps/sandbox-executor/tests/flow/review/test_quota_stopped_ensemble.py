@@ -11,7 +11,7 @@ from sandbox_executor.flow.review import ensemble, local_tests, loop_finalize
 from sandbox_executor.quota_park import read_quota_stop
 from sandbox_executor.review_target import DiffVerdict
 
-from tests.review_fakes import FakeEnsemble, clean_reviewer, failed_reviewer
+from tests.review_fakes import FakeEnsemble, clean_reviewer, failed_reviewers
 from tests.test_review_ci_wait import EXEC_TARGET, CallRecorder, FakeTime, _context, _github
 
 SPEND_LIMIT = "the reviewer exited with code 1 (quota: You've hit your monthly spend limit.)"
@@ -61,7 +61,7 @@ def test_every_reviewer_on_quota_ends_iteration_without_ci_wait_or_tests(tmp_pat
     monkeypatch.setattr(local_tests, "run_measurement", _refuse_measurement)
     fake = FakeTime()
 
-    ctx, result = _run_one_iteration(tmp_path, monkeypatch, [failed_reviewer(i, reason) for i in (1, 2, 3)], fake)
+    ctx, result = _run_one_iteration(tmp_path, monkeypatch, failed_reviewers(1, 2, 3, reason=reason), fake)
 
     assert result["consensus"]["approved"] is False
     assert result["ensemble_verdict"] == "FAILED"
@@ -74,7 +74,7 @@ def test_every_reviewer_on_quota_ends_iteration_without_ci_wait_or_tests(tmp_pat
 def test_one_approved_reviewer_keeps_ci_and_test_evidence_path(tmp_path, monkeypatch):
     measurement = CallRecorder(default=TestMeasurement(None, None, None, None, 127, "not run", ""))
     monkeypatch.setattr(local_tests, "run_measurement", measurement)
-    reviewers = [failed_reviewer(1, SPEND_LIMIT), failed_reviewer(2, SPEND_LIMIT), clean_reviewer(3)]
+    reviewers = [*failed_reviewers(1, 2, reason=SPEND_LIMIT), clean_reviewer(3)]
 
     ctx, _result = _run_one_iteration(tmp_path, monkeypatch, reviewers, FakeTime())
 
@@ -85,7 +85,7 @@ def test_one_approved_reviewer_keeps_ci_and_test_evidence_path(tmp_path, monkeyp
 def test_non_quota_failure_is_not_treated_as_all_quota(tmp_path, monkeypatch):
     measurement = CallRecorder(default=TestMeasurement(None, None, None, None, 127, "not run", ""))
     monkeypatch.setattr(local_tests, "run_measurement", measurement)
-    reviewers = [failed_reviewer(1, SPEND_LIMIT), failed_reviewer(2, SPEND_LIMIT), failed_reviewer(3)]
+    reviewers = [*failed_reviewers(1, 2, reason=SPEND_LIMIT), *failed_reviewers(3)]
 
     ctx, _result = _run_one_iteration(tmp_path, monkeypatch, reviewers, FakeTime())
 

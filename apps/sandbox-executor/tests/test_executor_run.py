@@ -26,10 +26,9 @@ from sandbox_executor.turns import TurnResult
 
 from tests.executor_fixtures import (
     VALID_NOTES,
+    _add_all_kinds,
     _agent_turns_use_run_cmd,  # noqa: F401  (autouse fixture)
     _cuts_branch,
-    _salvage_add,
-    _unscoped_add_all,
     _validate_stub,
     _workspace_is_mounted,  # noqa: F401  (autouse fixture)
 )
@@ -316,7 +315,7 @@ def test_main_git_add_not_called_on_failure(monkeypatch: pytest.MonkeyPatch, tmp
     monkeypatch.setattr(sys, "argv", ["executor.py", "I-456/P-123/_", "antigravity-agent", "gemini-3.5-flash"])
 
     executor.main()
-    assert not _unscoped_add_all(recorded_cmds)
+    assert "unscoped" not in _add_all_kinds(recorded_cmds)
 
 
 def _action_logging_run_cmd(args: list[str], cwd: str | None = None, **_kwargs: object) -> SimpleNamespace:
@@ -403,7 +402,7 @@ def test_valid_notes_after_truncated_final_message_count_as_success(
     assert summary["status"] == "success"
     assert summary["execution_notes_valid"] is True
     assert "treating the exit status as informational" in str(run["stdout"])
-    assert _unscoped_add_all(run["git_cmds"])
+    assert "unscoped" in _add_all_kinds(run["git_cmds"])
     assert re.search(r"execute: ok \(\d+\.\d min / 45 min\)", str(run["stdout"]))
 
 
@@ -452,8 +451,8 @@ def test_budget_failure_records_one_act_budget_and_exits_non_zero(
     assert _summary(run)["status"] == "failure"
     add_cmds = [c for c in run["git_cmds"] if c[:2] == ["git", "add"]]
     assert any(arg.startswith("executions/E-") for c in add_cmds if c[2] != "-A" for arg in c)
-    assert _salvage_add(add_cmds)
-    assert not _unscoped_add_all(add_cmds)
+    assert "salvage" in _add_all_kinds(add_cmds)
+    assert "unscoped" not in _add_all_kinds(add_cmds)
 
 
 def test_breach_then_notes_only_resume_is_not_success(
@@ -479,7 +478,7 @@ def test_breach_then_notes_only_resume_is_not_success(
     assert "implementation turn did not finish" in budget[0]["action"]
     assert run["exit_code"] == 1
     add_cmds = [c for c in run["git_cmds"] if c[:2] == ["git", "add"]]
-    assert not _unscoped_add_all(add_cmds)
+    assert "unscoped" not in _add_all_kinds(add_cmds)
     commits = [c for c in run["git_cmds"] if c[:2] == ["git", "commit"]]
     assert all("completed for plan" not in " ".join(c) for c in commits)
 
@@ -498,7 +497,7 @@ def test_breached_notes_only_reprompt_after_clean_implementation_turn_is_success
     assert summary["execution_notes_valid"] is True
     assert run["exit_code"] == 0
     assert not [e for e in run["entries"] if str(e.get("action_id", "")).startswith("ACT-BUDGET-")]
-    assert _unscoped_add_all(run["git_cmds"])
+    assert "unscoped" in _add_all_kinds(run["git_cmds"])
     assert "notes-only follow-up turn stopped" in str(run["stderr"])
 
 
@@ -585,8 +584,8 @@ def test_generic_exit_one_with_usable_notes_is_failure(
     summary = _summary(run)
     assert summary["status"] == "failure"
     assert "treating the exit status as informational" not in str(run["stdout"])
-    assert not _unscoped_add_all(run["git_cmds"])
-    assert _salvage_add(run["git_cmds"])
+    assert "unscoped" not in _add_all_kinds(run["git_cmds"])
+    assert "salvage" in _add_all_kinds(run["git_cmds"])
 
 
 def test_truncation_with_incomplete_notes_is_failure(

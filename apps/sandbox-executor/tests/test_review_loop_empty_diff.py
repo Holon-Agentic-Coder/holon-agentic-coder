@@ -8,9 +8,9 @@ from sandbox_executor.entrypoint.review_loop import (
     main as review_loop_main,
 )
 
+from tests.flow.github.fake_github import FakeGitHub, ci_checks_payload, merge_view
 from tests.leak_assertions import assert_no_fragment, make_gh_probe
 from tests.review_loop_stubs import (
-    _green_github,
     _green_patches,
     _loop_ctx,
     _posts,
@@ -57,7 +57,7 @@ class TestReviewLoopEmptyDiffGuard:
         from sandbox_executor.flow import FlowContext, run_review_loop
 
         ctx = FlowContext(repo_dir=str(repo), execution_branch=self.EXEC, token_reduce=False)
-        github = _green_github(head_sha="stage3-head")
+        github = FakeGitHub(standing_view=merge_view(), checks=ci_checks_payload(passed=1), head_sha="stage3-head")
         with monkeypatch.context() as mp:
             mp.setattr("shutil.which", lambda _name: "/usr/bin/gh")
             res = run_review_loop(
@@ -149,7 +149,7 @@ class TestReviewLoopEmptyDiffGuardOrigin:
         from sandbox_executor.flow import FlowContext, run_review_loop
 
         ctx = FlowContext(repo_dir=str(host), execution_branch=self.EXEC, token_reduce=False)
-        github = _green_github(head_sha="stage3-head")
+        github = FakeGitHub(standing_view=merge_view(), checks=ci_checks_payload(passed=1), head_sha="stage3-head")
         with monkeypatch.context() as mp:
             mp.setattr("shutil.which", lambda _name: "/usr/bin/gh")
             res = run_review_loop(ctx, target=self.EXEC, max_iterations=1, dry_run=False, github=github)

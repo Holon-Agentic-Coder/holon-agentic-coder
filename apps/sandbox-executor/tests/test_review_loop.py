@@ -18,19 +18,12 @@ from tests.flow.github.fake_github import (
 )
 from tests.leak_assertions import assert_no_fragment, make_gh_probe
 from tests.review_fakes import install_fake_reviewers
-from tests.review_loop_stubs import (  # noqa: F401  (_CLEAN_MERGE and _ledger are re-exported for other test modules)
-    _CLEAN_MERGE,
-    _GREEN_CI,
+from tests.review_loop_stubs import (  # noqa: F401  (_green_loop_patches and _loop_ctx are re-exported for other test modules)
     EXEC_TARGET,
     _ensemble_ctx,
-    _green_github,
     _green_loop_patches,
-    _green_patches,
-    _ledger,
     _loop_ctx,
     _LoopStubs,
-    _posts,
-    _pr_opens,
     _rows,
 )
 

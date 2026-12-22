@@ -33,18 +33,16 @@ from scripts.ci_main_push_gate import (
 from scripts.ci_merge_push_gate import GateRules
 from tests.ci_bookkeeping_fakes import (
     API,
+    FULL_RUN_DONE,
+    FULL_RUN_SKIPPED,
     MACOS_JOB,
     REPO,
     TOKEN,
     UNIT_JOB,
     FakeGitHub,
-    cancelled_job,
     comparison,
-    gate_skipped_job,
     job,
-    legacy_success_job,
     pull,
-    real_success_job,
 )
 
 MERGE = "e" * 40
@@ -100,7 +98,7 @@ def judge(context: GateContext, fake: FakeGitHub) -> Decision:
 
 
 def test_a_merge_commit_with_the_tested_tree_skips() -> None:
-    fake = merged_scene(real_success_job(), real_success_job(MACOS_JOB))
+    fake = merged_scene(job(marker=FULL_RUN_DONE), job(MACOS_JOB, marker=FULL_RUN_DONE))
 
     decision = judge(push_context(), fake)
 
@@ -110,7 +108,7 @@ def test_a_merge_commit_with_the_tested_tree_skips() -> None:
 
 
 def test_a_gate_skipped_head_job_skips_and_says_so() -> None:
-    fake = merged_scene(gate_skipped_job()).add_run(HEAD_RUN - 1, OTHER, real_success_job())
+    fake = merged_scene(job(marker=FULL_RUN_SKIPPED)).add_run(HEAD_RUN - 1, OTHER, job(marker=FULL_RUN_DONE))
     fake.commits[HEAD] = (TREE, [OTHER])
     fake.compares[(OTHER, HEAD)] = comparison("plans/x.md")
 
@@ -122,9 +120,9 @@ def test_a_gate_skipped_head_job_skips_and_says_so() -> None:
 
 
 def test_a_single_parent_bookkeeping_head_over_skipped_merge_runs_on_main() -> None:
-    fake = merged_scene(gate_skipped_job())
-    fake.add_run(HEAD_RUN - 1, OTHER, gate_skipped_job())
-    fake.add_run(HEAD_RUN - 2, PRE_MERGE, real_success_job())
+    fake = merged_scene(job(marker=FULL_RUN_SKIPPED))
+    fake.add_run(HEAD_RUN - 1, OTHER, job(marker=FULL_RUN_SKIPPED))
+    fake.add_run(HEAD_RUN - 2, PRE_MERGE, job(marker=FULL_RUN_DONE))
     fake.commits[HEAD] = (TREE, [OTHER])
     fake.commits[OTHER] = (TREE, [PRE_MERGE, MAIN_TIP])
     fake.compares[(PRE_MERGE, HEAD)] = comparison("scripts/from_main.py", "executions/E-1.md")
@@ -137,9 +135,9 @@ def test_a_single_parent_bookkeeping_head_over_skipped_merge_runs_on_main() -> N
 
 
 def test_a_single_parent_bookkeeping_head_over_cancelled_merge_runs_on_main() -> None:
-    fake = merged_scene(gate_skipped_job())
-    fake.add_run(HEAD_RUN - 1, OTHER, cancelled_job())
-    fake.add_run(HEAD_RUN - 2, PRE_MERGE, real_success_job())
+    fake = merged_scene(job(marker=FULL_RUN_SKIPPED))
+    fake.add_run(HEAD_RUN - 1, OTHER, job(conclusion="cancelled"))
+    fake.add_run(HEAD_RUN - 2, PRE_MERGE, job(marker=FULL_RUN_DONE))
     fake.commits[HEAD] = (TREE, [OTHER])
     fake.commits[OTHER] = (TREE, [PRE_MERGE, MAIN_TIP])
 
@@ -150,7 +148,7 @@ def test_a_single_parent_bookkeeping_head_over_cancelled_merge_runs_on_main() ->
 
 
 def merge_head_scene(*changed: str) -> FakeGitHub:
-    fake = merged_scene(gate_skipped_job()).add_run(HEAD_RUN - 1, PRE_MERGE, real_success_job())
+    fake = merged_scene(job(marker=FULL_RUN_SKIPPED)).add_run(HEAD_RUN - 1, PRE_MERGE, job(marker=FULL_RUN_DONE))
     fake.commits[HEAD] = (TREE, [PRE_MERGE, MAIN_TIP])
     fake.compares[(PRE_MERGE, HEAD)] = comparison(*changed)
     return fake
@@ -182,20 +180,20 @@ def test_a_gate_skipped_merge_head_without_a_real_success_runs() -> None:
 
 
 def test_the_macos_leg_skips_on_its_own_job() -> None:
-    fake = merged_scene(job(UNIT_JOB, conclusion="failure"), real_success_job(MACOS_JOB))
+    fake = merged_scene(job(UNIT_JOB, conclusion="failure"), job(MACOS_JOB, marker=FULL_RUN_DONE))
 
     assert judge(push_context(os_name="macos-latest"), fake).skip is True
 
 
 def test_the_workspace_survival_job_skips_in_the_stress_workflow() -> None:
-    fake = merged_scene(real_success_job(STRESS_JOB), workflow=STRESS)
+    fake = merged_scene(job(STRESS_JOB, marker=FULL_RUN_DONE), workflow=STRESS)
     context = push_context(workflow_file=STRESS, job_name="Workspace survival")
 
     assert judge(context, fake).rule == "main-push-tested-tree"
 
 
 def test_an_older_head_run_holds_the_job_when_the_newest_lacks_it() -> None:
-    fake = merged_scene(real_success_job()).add_run(HEAD_RUN + 1, HEAD, real_success_job(MACOS_JOB))
+    fake = merged_scene(job(marker=FULL_RUN_DONE)).add_run(HEAD_RUN + 1, HEAD, job(MACOS_JOB, marker=FULL_RUN_DONE))
 
     decision = judge(push_context(), fake)
 
@@ -204,9 +202,11 @@ def test_an_older_head_run_holds_the_job_when_the_newest_lacks_it() -> None:
 
 
 def test_a_head_run_of_another_pull_request_is_passed_over() -> None:
-    fake = merged_scene(real_success_job())
-    fake.add_run(HEAD_RUN + 1, HEAD, real_success_job(), pull_requests=[{"number": 8, "base": {"ref": "main"}}])
-    fake.add_run(HEAD_RUN + 2, HEAD, real_success_job(), pull_requests=[{"number": 7, "base": {"ref": "release"}}])
+    fake = merged_scene(job(marker=FULL_RUN_DONE))
+    fake.add_run(HEAD_RUN + 1, HEAD, job(marker=FULL_RUN_DONE), pull_requests=[{"number": 8, "base": {"ref": "main"}}])
+    fake.add_run(
+        HEAD_RUN + 2, HEAD, job(marker=FULL_RUN_DONE), pull_requests=[{"number": 7, "base": {"ref": "release"}}]
+    )
 
     decision = judge(push_context(), fake)
 
@@ -218,7 +218,7 @@ def test_a_head_run_of_another_pull_request_alone_runs_in_full() -> None:
     fake = FakeGitHub().set_tip(MERGE)
     fake.pulls[MERGE] = [pull(7, HEAD, MERGE)]
     fake.trees.update({MERGE: TREE, HEAD: TREE})
-    fake.add_run(HEAD_RUN, HEAD, real_success_job(), pull_requests=[{"number": 7, "base": {"ref": "release"}}])
+    fake.add_run(HEAD_RUN, HEAD, job(marker=FULL_RUN_DONE), pull_requests=[{"number": 7, "base": {"ref": "release"}}])
 
     assert judge(push_context(), fake).rule == "main-push-head-job-missing"
 
@@ -227,25 +227,25 @@ def test_a_head_run_naming_no_pull_request_still_counts() -> None:
     fake = FakeGitHub().set_tip(MERGE)
     fake.pulls[MERGE] = [pull(7, HEAD, MERGE)]
     fake.trees.update({MERGE: TREE, HEAD: TREE})
-    fake.add_run(HEAD_RUN, HEAD, real_success_job(), pull_requests=None)
+    fake.add_run(HEAD_RUN, HEAD, job(marker=FULL_RUN_DONE), pull_requests=None)
 
     assert judge(push_context(), fake).rule == "main-push-tested-tree"
 
 
 def _with_pulls(*pulls: dict[str, object]) -> FakeGitHub:
-    fake = merged_scene(real_success_job())
+    fake = merged_scene(job(marker=FULL_RUN_DONE))
     fake.pulls[MERGE] = list(pulls)
     return fake
 
 
 def _with_tree(tree: str) -> FakeGitHub:
-    fake = merged_scene(real_success_job())
+    fake = merged_scene(job(marker=FULL_RUN_DONE))
     fake.trees[HEAD] = tree
     return fake
 
 
 def _without_runs() -> FakeGitHub:
-    fake = merged_scene(real_success_job())
+    fake = merged_scene(job(marker=FULL_RUN_DONE))
     fake.runs.clear()
     return fake
 
@@ -285,7 +285,7 @@ RUN_SCENES = [
     pytest.param("main-push-head-job-missing", lambda: (push_context(), _without_runs()), id="no head run"),
     pytest.param(
         "main-push-head-job-missing",
-        lambda: (push_context(), merged_scene(real_success_job(MACOS_JOB))),
+        lambda: (push_context(), merged_scene(job(MACOS_JOB, marker=FULL_RUN_DONE))),
         id="only the other runner's job",
     ),
     pytest.param(
@@ -305,7 +305,7 @@ RUN_SCENES = [
     ),
     pytest.param(
         "main-push-head-job-unverified",
-        lambda: (push_context(), merged_scene(legacy_success_job())),
+        lambda: (push_context(), merged_scene(job())),
         id="no marker step",
     ),
     pytest.param(
@@ -345,7 +345,7 @@ class HeadJobSettler:
 
 def test_a_head_job_that_finishes_green_during_the_wait_skips() -> None:
     fake = merged_scene(job(status="in_progress", conclusion=None))
-    settler = HeadJobSettler(fake, 2, real_success_job())
+    settler = HeadJobSettler(fake, 2, job(marker=FULL_RUN_DONE))
 
     decision = decide_main_push(push_context(), client(fake), GATE_RULES, sleep=settler)
 
@@ -360,7 +360,7 @@ def test_a_head_job_that_finishes_green_during_the_wait_skips() -> None:
     ("settled", "conclusion"),
     [
         pytest.param(job(marker="success", conclusion="failure"), "failure", id="failure"),
-        pytest.param(cancelled_job(), "cancelled", id="cancelled"),
+        pytest.param(job(conclusion="cancelled"), "cancelled", id="cancelled"),
     ],
 )
 def test_a_head_job_that_fails_during_the_wait_runs_in_full(settled: dict[str, object], conclusion: str) -> None:
@@ -388,7 +388,7 @@ def test_a_head_job_still_running_after_the_bound_runs_in_full() -> None:
     ("scene", "rule"),
     [
         pytest.param(_without_runs, "main-push-head-job-missing", id="missing head run"),
-        pytest.param(lambda: merged_scene(real_success_job()), "main-push-tested-tree", id="settled head job"),
+        pytest.param(lambda: merged_scene(job(marker=FULL_RUN_DONE)), "main-push-tested-tree", id="settled head job"),
     ],
 )
 def test_a_missing_or_settled_head_job_never_waits(scene: Callable[[], FakeGitHub], rule: str) -> None:
@@ -416,7 +416,7 @@ def test_rule_names_are_unique_and_apart_from_the_pull_request_rules() -> None:
 
 
 def test_a_rerun_reads_nothing_from_the_api() -> None:
-    fake = merged_scene(real_success_job())
+    fake = merged_scene(job(marker=FULL_RUN_DONE))
 
     judge(push_context(run_attempt=3), fake)
 
@@ -440,7 +440,7 @@ def _forbidden() -> urllib.error.HTTPError:
 def test_every_error_is_an_api_error_and_runs_in_full(
     part: str, error: Exception | None, body: bytes | None, detail: str
 ) -> None:
-    fake = merged_scene(real_success_job())
+    fake = merged_scene(job(marker=FULL_RUN_DONE))
     if error is not None:
         fake.errors[part] = error
     if body is not None:
@@ -475,7 +475,7 @@ def test_both_gated_workflows_take_the_route(workflow: str) -> None:
 
 @pytest.mark.parametrize("event_name", ["schedule", "workflow_dispatch"])
 def test_a_scheduled_or_manual_run_keeps_the_gate_rule_and_reads_nothing(event_name: str) -> None:
-    fake = merged_scene(real_success_job())
+    fake = merged_scene(job(marker=FULL_RUN_DONE))
 
     decision = decide(push_context(event_name=event_name), client(fake))
 
@@ -484,7 +484,7 @@ def test_a_scheduled_or_manual_run_keeps_the_gate_rule_and_reads_nothing(event_n
 
 
 def test_a_push_in_another_workflow_keeps_the_gate_rule() -> None:
-    fake = merged_scene(real_success_job())
+    fake = merged_scene(job(marker=FULL_RUN_DONE))
 
     decision = decide(push_context(workflow_file="make.yml"), client(fake))
 
@@ -495,8 +495,8 @@ def test_a_push_in_another_workflow_keeps_the_gate_rule() -> None:
 def test_the_route_decides_like_the_module() -> None:
     context = push_context()
 
-    assert decide(context, client(merged_scene(real_success_job()))) == decide_main_push(
-        context, client(merged_scene(real_success_job())), GateRules(diff_rule, is_bookkeeping_path)
+    assert decide(context, client(merged_scene(job(marker=FULL_RUN_DONE)))) == decide_main_push(
+        context, client(merged_scene(job(marker=FULL_RUN_DONE))), GateRules(diff_rule, is_bookkeeping_path)
     )
 
 
@@ -525,7 +525,7 @@ def push_environ(tmp_path: Path, **overrides: str) -> dict[str, str]:
 
 def test_main_prints_the_skip_rule_and_writes_skip_true(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     environ = push_environ(tmp_path)
-    fake = merged_scene(real_success_job())
+    fake = merged_scene(job(marker=FULL_RUN_DONE))
 
     assert main(ARGV, environ, fake) == 0
 
@@ -551,7 +551,7 @@ def test_main_runs_in_full_when_the_token_may_not_read_pull_requests(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     environ = push_environ(tmp_path)
-    fake = merged_scene(real_success_job())
+    fake = merged_scene(job(marker=FULL_RUN_DONE))
     fake.errors["/pulls"] = _forbidden()
 
     assert main(ARGV, environ, fake) == 0

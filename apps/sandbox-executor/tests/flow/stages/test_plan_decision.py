@@ -12,8 +12,9 @@ from sandbox_executor.decomposition_rule import DecompositionDecision, InvalidPl
 from sandbox_executor.flow import FlowContext, StageStatus, run_execute_stage, run_intent_stage, run_plan_stage
 from sandbox_executor.flow.stages import plan_decision
 from sandbox_executor.git import run_git
+from sandbox_executor.ledger import read_merged_rows_at_ref
 
-from tests.flow.helpers import SUB_INTENT_LIST, BudgetRoleAgents, _budget_context, _git, _ledger_rows
+from tests.flow.helpers import SUB_INTENT_LIST, BudgetRoleAgents, _budget_context, _git
 from tests.flow.stage_templates import AgentsSpec, StageStart
 
 PLANS_LEDGER = "holon-knowledge/ledger/plans.jsonl"
@@ -31,7 +32,7 @@ def _origin_tip(host: Path, branch: str) -> str:
 def _origin_plan_rows(host: Path, ctx: FlowContext) -> list[dict[str, Any]]:
     _origin_tip(host, str(ctx.plan_branch))
     plan_id = str(ctx.plan_branch).removesuffix("/_").rsplit("/", 1)[-1]
-    rows = _ledger_rows(host, f"refs/remotes/origin/{ctx.plan_branch}", "plans.jsonl")
+    rows = read_merged_rows_at_ref(str(host), f"refs/remotes/origin/{ctx.plan_branch}", "plans.jsonl")
     return [row for row in rows if row.get("plan_id") == plan_id]
 
 
@@ -154,14 +155,14 @@ class TestPlanDecisionBackfill:
 
 def _plan_rows_on_origin(host: Path, plan_branch: str) -> list[dict[str, Any]]:
     plan_id = plan_branch.removesuffix("/_").rsplit("/", 1)[-1]
-    rows = _ledger_rows(host, f"refs/remotes/origin/{plan_branch}", "plans.jsonl")
+    rows = read_merged_rows_at_ref(str(host), f"refs/remotes/origin/{plan_branch}", "plans.jsonl")
     return [row for row in rows if row.get("plan_id") == plan_id]
 
 
 def _summary_on_origin(host: Path, execution_branch: str) -> dict[str, Any]:
     summaries = [
         row
-        for row in _ledger_rows(host, f"refs/remotes/origin/{execution_branch}", "executions.jsonl")
+        for row in read_merged_rows_at_ref(str(host), f"refs/remotes/origin/{execution_branch}", "executions.jsonl")
         if row.get("entry_type") == "summary"
     ]
     assert summaries, "the execution branch carries no summary row"

@@ -35,7 +35,7 @@ from tests.review_fakes import (
     objecting_reviewer,
     with_clean_peers,
 )
-from tests.review_flow_repo import added_rows, changed_paths, flow_worktree_copy, ledger_commits
+from tests.review_flow_repo import added_rows, flow_worktree_copy, ledger_commits
 from tests.review_loop_stubs import EXEC_TARGET, _ensemble_ctx, _LoopStubs
 
 EXEC_FRAGMENT = "holon-knowledge/ledger/pending/executions/I-100-intent.jsonl"
@@ -466,8 +466,12 @@ class TestReviewLoopCommitsItsLedgerRows:
         final, first = ledger_commits(work)
         assert final == _git(work, "rev-parse", "HEAD")
         assert _git(origin, "rev-parse", f"refs/heads/{EXEC_TARGET}") == first
-        assert changed_paths(work, final) == changed_paths(work, first) == [EXEC_FRAGMENT]
-        assert changed_paths(work, fixes[0]) == ["src/app.py"]
+        assert (
+            _git(work, "show", "--name-only", "--format=", final).splitlines()
+            == _git(work, "show", "--name-only", "--format=", first).splitlines()
+            == [EXEC_FRAGMENT]
+        )
+        assert _git(work, "show", "--name-only", "--format=", fixes[0]).splitlines() == ["src/app.py"]
         assert _git(work, "rev-parse", f"{first}^") == fixes[0]
         assert {row.get("review_iteration") for row in added_rows(work, first)} == {1}
         final_rows = added_rows(work, final)
@@ -485,7 +489,7 @@ class TestReviewLoopCommitsItsLedgerRows:
 
         assert res["resolver_error"]
         assert _git(work, "status", "--porcelain") == ""
-        assert changed_paths(work) == [EXEC_FRAGMENT]
+        assert _git(work, "show", "--name-only", "--format=", "HEAD").splitlines() == [EXEC_FRAGMENT]
         rows = added_rows(work)
         assert any("resolver change rejected" in str(row.get("action")) for row in rows)
         assert any(row.get("entry_type") == "summary" for row in rows)

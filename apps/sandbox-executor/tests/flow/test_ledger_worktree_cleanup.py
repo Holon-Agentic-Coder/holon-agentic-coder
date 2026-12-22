@@ -16,9 +16,9 @@ from typing import Any
 import pytest
 from sandbox_executor.flow import FlowContext, git_refs, ledger_worktree
 from sandbox_executor.git import run_git as real_run_git
-from sandbox_executor.ledger import LedgerRewriteError, validate_ledger_file_unique_ids
+from sandbox_executor.ledger import LedgerRewriteError, read_merged_rows_at_ref, validate_ledger_file_unique_ids
 
-from tests.flow.helpers import _git, _ledger_rows
+from tests.flow.helpers import _git
 from tests.flow_repo_templates import derived_template, replace_with_copy
 from tests.shallow_wrapper_helpers import checked_git
 
@@ -185,7 +185,7 @@ def test_a_successful_ledger_step_makes_the_same_commit_and_push(ledger_repos):
         json.loads(line) for line in checked_git(origin, "show", f"{tip}:{FRAGMENT_REL}", strip=False).splitlines()
     ]
     assert _unstamped(written) == NEW_ROW
-    assert _ledger_rows(origin, tip, "executions.jsonl") == [EARLIER_ROW, written]
+    assert read_merged_rows_at_ref(str(origin), tip, "executions.jsonl") == [EARLIER_ROW, written]
     assert _git(host, "rev-parse", f"refs/remotes/origin/{BRANCH}") == tip
     assert _git(host, "rev-parse", f"refs/heads/{BRANCH}") == tip
 
@@ -256,7 +256,10 @@ def test_a_failed_worktree_removal_neither_fails_the_pushed_row_nor_leaves_a_reg
 
     assert ledger_repos.append() is None
 
-    assert _unstamped(_ledger_rows(ledger_repos.origin, ledger_repos.origin_tip(), "executions.jsonl")[-1]) == NEW_ROW
+    assert (
+        _unstamped(read_merged_rows_at_ref(str(ledger_repos.origin), ledger_repos.origin_tip(), "executions.jsonl")[-1])
+        == NEW_ROW
+    )
     assert _ledger_worktrees(ledger_repos.host) == []
     assert _ledger_temp_entries(ledger_repos.temp_dir) == []
 
@@ -430,7 +433,10 @@ def test_a_step_that_starts_while_another_is_running_leaves_the_running_steps_wo
     assert ledger_repos.append() is None
 
     assert registered_after_the_other_step == [_registered_path(Path(running[0]).parent)]
-    assert _unstamped(_ledger_rows(ledger_repos.origin, ledger_repos.origin_tip(), "executions.jsonl")[-1]) == NEW_ROW
+    assert (
+        _unstamped(read_merged_rows_at_ref(str(ledger_repos.origin), ledger_repos.origin_tip(), "executions.jsonl")[-1])
+        == NEW_ROW
+    )
     assert _ledger_worktrees(host) == []
     assert _ledger_temp_entries(ledger_repos.temp_dir) == []
 
@@ -467,7 +473,10 @@ def test_a_sweep_that_cannot_list_worktrees_does_not_fail_the_ledger_step(ledger
 
     assert ledger_repos.append() is None
 
-    assert _unstamped(_ledger_rows(ledger_repos.origin, ledger_repos.origin_tip(), "executions.jsonl")[-1]) == NEW_ROW
+    assert (
+        _unstamped(read_merged_rows_at_ref(str(ledger_repos.origin), ledger_repos.origin_tip(), "executions.jsonl")[-1])
+        == NEW_ROW
+    )
     assert _ledger_worktrees(ledger_repos.host) == []
     assert _ledger_temp_entries(ledger_repos.temp_dir) == []
 

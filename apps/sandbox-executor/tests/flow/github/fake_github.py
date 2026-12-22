@@ -63,8 +63,7 @@ def checks_for(status: dict[str, Any]) -> list[dict[str, Any]] | None:
     return ci_checks_payload(passed=passed, failed=failed, pending=pending)
 
 
-def spawn_failure(message: str = "timed out after 60 seconds") -> GhResult:
-    return GhResult(True, 127, "", message, error=message)
+SPAWN_TIMED_OUT = GhResult(True, 127, "", "timed out after 60 seconds", error="timed out after 60 seconds")
 
 
 @dataclass
@@ -108,7 +107,7 @@ class FakeGitHub:
         if missing := self._call("open_or_update", branch, base, title, body):
             return "error", None, missing
         if self.open_error:
-            return "error", None, spawn_failure(self.open_error)
+            return "error", None, GhResult(True, 127, "", self.open_error, error=self.open_error)
         if branch in self.prs:
             number = self.prs[branch]
             return "edit", number, GhResult(True, 0 if self.edit_ok else 1, f"https://github.com/o/r/pull/{number}", "")
@@ -140,7 +139,9 @@ class FakeGitHub:
         return _result(self.review_results.pop(0)) if self.review_results else GhResult(True, 0, "reviewed", "")
 
     def post_comment(self, target: str, body: str) -> GhResult:
-        return self._call("post_comment", target, body) or _result(self.comment_result)
+        if missing := self._call("post_comment", target, body):
+            return missing
+        return _result(self.comment_result)
 
     def pr_head_sha(self, target: str, timeout: float = 60) -> str | None:
         return None if self._call("pr_head_sha", target, timeout) or not target or timeout <= 0 else self.head_sha

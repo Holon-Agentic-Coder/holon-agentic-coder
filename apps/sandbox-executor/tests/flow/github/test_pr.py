@@ -17,7 +17,7 @@ from sandbox_executor.flow import (
 from sandbox_executor.launcher.coherence import FlowProxyChoice
 from sandbox_executor.ledger import parse_commit_trailers
 
-from tests.flow.github.fake_github import FakeGitHub, spawn_failure, view_for
+from tests.flow.github.fake_github import SPAWN_TIMED_OUT, FakeGitHub, view_for
 from tests.flow.helpers import _git, _init_mergeability_repo
 from tests.flow.lookup_patch import patch_lookup_sites
 from tests.flow.sleep_patch import scoped_sleep_patch
@@ -115,7 +115,7 @@ class TestReviewMergeabilityGuards:
         assert (res["source"], res["mergeable"], res["pr_number"]) == ("github_cli", "MERGEABLE", 7)
 
     def test_check_pr_mergeability_falls_back_when_the_view_cannot_run(self, monkeypatch):
-        github = FakeGitHub(views=[spawn_failure()])
+        github = FakeGitHub(views=[SPAWN_TIMED_OUT])
         monkeypatch.setattr("sandbox_executor.flow.github.pr.run_git", lambda *a, **k: _git_result(1, ""))
         res = check_pr_mergeability(".", "my-branch", "main", github=github)
         assert github.methods() == ["mergeability"]

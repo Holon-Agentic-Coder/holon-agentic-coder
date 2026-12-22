@@ -4,6 +4,7 @@ import io
 import json
 import urllib.error
 import zipfile
+from functools import partial
 from pathlib import Path
 
 import pytest
@@ -12,9 +13,7 @@ from scripts.ci_timing_record import TimingRecord
 
 START = 1_000_000.0
 
-
-def record(duration: float, tests: dict[str, float] | None = None) -> TimingRecord:
-    return TimingRecord(job="unit", os="ubuntu-latest", workflow="test-unit", duration=duration, tests=tests or {})
+unit_timing_record = partial(TimingRecord, job="unit", os="ubuntu-latest", workflow="test-unit")
 
 
 def fixed_clock(duration: float):

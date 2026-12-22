@@ -2,6 +2,7 @@ import argparse
 import json
 import logging
 import shutil
+import subprocess
 import sys
 from collections.abc import Iterator
 from types import SimpleNamespace
@@ -17,7 +18,7 @@ from sandbox_executor.launcher import coherence, containers, proxy_image, sideca
 from sandbox_executor.launcher.coherence import FlowProxyChoice, resolve_flow_proxy_choice
 
 from tests.fake_docker import fake_docker_runs
-from tests.sidecar_fixtures import FakeDocker, _completed, clean_sidecar_state, isolate_host_paths
+from tests.sidecar_fixtures import FakeDocker, clean_sidecar_state, isolate_host_paths
 
 _INTENT = {"slug": "proxy-auto-spawn", "goal": "Spawn a sidecar when the coherence image or CLI is installed"}
 _OPT_OUT_VALUES = ("0", "false", "no", "off")
@@ -180,9 +181,9 @@ def test_a_role_container_of_an_auto_enabled_flow_joins_the_sidecar_network_with
     monkeypatch.setattr(sidecar, "teardown_token_reduction_proxy", lambda: None)
     docker_commands: list[list[str]] = []
 
-    def recorded_docker(cmd: list[str], *_args: Any, **_kwargs: Any) -> SimpleNamespace:
+    def recorded_docker(cmd: list[str], *_args: Any, **_kwargs: Any) -> subprocess.CompletedProcess[str]:
         docker_commands.append(list(cmd))
-        return _completed()
+        return subprocess.CompletedProcess(cmd, 0, "", "")
 
     fake_docker_runs(monkeypatch, recorded_docker)
     token_reduce, mitm_web, proxy_attach = _proxy_switches(_default_context())
@@ -232,8 +233,7 @@ def test_a_cli_only_host_whose_image_cannot_be_pulled_continues_on_direct_egress
 
     # why: the real sidecar setup generates the root CA with the host's openssl, so every other lookup stays real.
     monkeypatch.setattr(shutil, "which", coherence_cli_or_host_lookup)
-    pull_denied = _completed(returncode=125, stderr="pull access denied for holon-coherence, repository does not exist")
-    fake = FakeDocker(spawn=pull_denied)
+    fake = FakeDocker(spawn=(125, "", "pull access denied for holon-coherence, repository does not exist"))
     fake_docker_runs(monkeypatch, fake)
     context = _default_context()
     assert _proxy_switches(context) == _SPAWN_ONLY
@@ -243,7 +243,7 @@ def test_a_cli_only_host_whose_image_cannot_be_pulled_continues_on_direct_egress
 
     assert routing == _NO_ROUTING
     assert "DIRECT egress" in caplog.text
-    assert "docker rm -f" in fake.joined()
+    fake.assert_ran("docker rm -f")
 
 
 def test_a_resume_keeps_an_auto_enabled_spawn_without_a_dropped_value_warning(installed, caplog):

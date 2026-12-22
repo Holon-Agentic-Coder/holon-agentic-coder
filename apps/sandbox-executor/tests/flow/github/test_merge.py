@@ -91,14 +91,14 @@ def _fake(tmp_path: Path, origin: Path, base: str = PLAN) -> tuple[FakeGitHub, i
 def test_a_pr_whose_base_is_main_is_refused_and_never_merged(repos, tmp_path):
     origin, host, _ = repos
     gh, number = _fake(tmp_path, origin, base="main")
-    main_before = gh.sha("main")
+    main_before = gh.tips()["main"]
 
     result = merge_child_pr(str(host), number, PLAN, runner=gh)
 
     assert result.merged is False
     assert "'main' is main, master or the repository default" in (result.reason or "")
     assert gh.merge_calls() == []
-    assert gh.sha("main") == main_before
+    assert gh.tips()["main"] == main_before
 
 
 @pytest.mark.parametrize(
@@ -115,13 +115,13 @@ def test_unsafe_bases_and_a_failed_lookup_are_refused_before_any_git_write(repos
     origin, host, _ = repos
     gh, number = _fake(tmp_path, origin, base=base)
     gh.default_branch = default
-    head_before = gh.sha(CHILD_EXEC)
+    head_before = gh.tips()[CHILD_EXEC]
 
     result = merge_child_pr(str(host), number, PLAN, runner=gh)
 
     assert result.merged is False and fragment in (result.reason or "")
     assert gh.merge_calls() == []
-    assert gh.sha(CHILD_EXEC) == head_before
+    assert gh.tips()[CHILD_EXEC] == head_before
 
 
 @pytest.mark.parametrize(
@@ -143,13 +143,13 @@ def test_a_protected_or_unexpected_pr_head_is_refused_before_any_push(repos, tmp
     if head in ("master", "trunk"):
         _git(origin, "branch", head, "main")
     number = gh.open_pr(head, PLAN)
-    tips = {branch: gh.sha(branch) for branch in ("main", PLAN, CHILD_EXEC)}
+    tips = gh.tips()
 
     result = merge_child_pr(str(host), number, PLAN, runner=gh, expected_head=expected_head)
 
     assert result.merged is False and fragment in (result.reason or "")
     assert gh.merge_calls() == []
-    assert {branch: gh.sha(branch) for branch in tips} == tips
+    assert gh.tips() == tips
 
 
 def test_the_recorded_execution_branch_as_head_is_merged(repos, tmp_path):
@@ -197,14 +197,14 @@ def test_red_pending_or_missing_ci_and_an_unmergeable_pr_are_refused(repos, tmp_
 def test_a_green_mergeable_pr_is_merged_with_a_merge_commit_only(repos, tmp_path):
     origin, host, _ = repos
     gh, number = _fake(tmp_path, origin)
-    head = gh.sha(CHILD_EXEC)
+    head = gh.tips()[CHILD_EXEC]
 
     result = merge_child_pr(str(host), number, PLAN, runner=gh)
 
     assert result.merged is True and result.already_merged is False
-    assert result.merge_commit == gh.sha(PLAN)
-    assert _git(origin, "rev-list", "--parents", "-n", "1", gh.sha(PLAN)).split()[1:] == [
-        _git(origin, "rev-parse", f"{gh.sha(PLAN)}^1"),
+    assert result.merge_commit == gh.tips()[PLAN]
+    assert _git(origin, "rev-list", "--parents", "-n", "1", gh.tips()[PLAN]).split()[1:] == [
+        _git(origin, "rev-parse", f"{gh.tips()[PLAN]}^1"),
         head,
     ]
     (call,) = gh.merge_calls()
@@ -216,12 +216,12 @@ def test_a_repository_allowing_only_merge_commits_uses_a_merge_commit(repos, tmp
     origin, host, _ = repos
     gh, number = _fake(tmp_path, origin)
     gh.allow_squash_merge = False
-    head = gh.sha(CHILD_EXEC)
+    head = gh.tips()[CHILD_EXEC]
 
     result = merge_child_pr(str(host), number, PLAN, runner=gh)
 
     assert result.merged is True
-    assert len(_git(origin, "rev-list", "--parents", "-n", "1", gh.sha(PLAN)).split()) == 3
+    assert len(_git(origin, "rev-list", "--parents", "-n", "1", gh.tips()[PLAN]).split()) == 3
     assert gh.merge_calls() == [["pr", "merge", str(number), "--merge", "--match-head-commit", head]]
 
 
@@ -229,22 +229,22 @@ def test_a_squash_only_repository_merges_the_child_with_a_squash(repos, tmp_path
     origin, host, _ = repos
     gh, number = _fake(tmp_path, origin)
     gh.allow_merge_commit = False
-    head, plan_before = gh.sha(CHILD_EXEC), gh.sha(PLAN)
+    head, plan_before = gh.tips()[CHILD_EXEC], gh.tips()[PLAN]
 
     result = merge_child_pr(str(host), number, PLAN, runner=gh)
 
-    assert result.merged is True and result.merge_commit == gh.sha(PLAN)
+    assert result.merged is True and result.merge_commit == gh.tips()[PLAN]
     (call,) = gh.merge_calls()
     assert call == ["pr", "merge", str(number), "--squash", "--match-head-commit", head]
     assert not any(flag in call for flag in (*FORBIDDEN_FLAGS, "--merge"))
-    assert _git(origin, "rev-list", "--parents", "-n", "1", gh.sha(PLAN)).split()[1:] == [plan_before]
+    assert _git(origin, "rev-list", "--parents", "-n", "1", gh.tips()[PLAN]).split()[1:] == [plan_before]
     assert _git(origin, "show", f"refs/heads/{PLAN}:src/parser.py") == "PARSER = 1"
 
 
 def _assert_refused_without_writes(gh: FakeGitHub, result, fragment: str, tips: dict[str, str]) -> None:
     assert result.merged is False and fragment in (result.reason or "")
     assert gh.merge_calls() == []
-    assert {branch: gh.sha(branch) for branch in tips} == tips
+    assert gh.tips() == tips
 
 
 @pytest.mark.parametrize(
@@ -259,7 +259,7 @@ def test_a_repository_allowing_neither_method_is_refused_before_any_push(
     _commit(work, PLAN, f"origin/{PLAN}", "src/sibling.py", "SIBLING = 1\n")
     gh, number = _fake(tmp_path, origin)
     gh.allow_merge_commit, gh.allow_squash_merge, gh.allow_rebase_merge = allow_merge, allow_squash, allow_rebase
-    tips = {branch: gh.sha(branch) for branch in ("main", PLAN, CHILD_EXEC)}
+    tips = gh.tips()
 
     result = merge_child_pr(str(host), number, PLAN, runner=gh)
 
@@ -293,7 +293,7 @@ def test_a_failed_merge_method_lookup_is_refused_before_any_push(repos, tmp_path
     gh, number = _fake(tmp_path, origin)
     gh.repo_settings_fail = stdout is None
     runner = gh if stdout is None else _wrapped(gh, stdout)
-    tips = {branch: gh.sha(branch) for branch in ("main", PLAN, CHILD_EXEC)}
+    tips = gh.tips()
 
     result = merge_child_pr(str(host), number, PLAN, runner=runner)
 
@@ -310,7 +310,7 @@ def test_main_and_the_default_branch_are_still_refused_on_a_squash_only_reposito
     gh = FakeGitHub(origin, tmp_path, default_branch=default)
     gh.allow_merge_commit = False
     number = gh.open_pr(CHILD_EXEC, base)
-    tips = {branch: gh.sha(branch) for branch in (base, PLAN, CHILD_EXEC)}
+    tips = gh.tips()
 
     result = merge_child_pr(str(host), number, PLAN, runner=gh)
 
@@ -338,7 +338,7 @@ def test_a_stale_child_gets_the_plan_branch_merged_in_before_it_is_merged(repos,
     result = merge_child_pr(str(host), number, PLAN, runner=gh)
 
     assert result.merged is True
-    child_head = gh.sha(CHILD_EXEC)
+    child_head = gh.tips()[CHILD_EXEC]
     assert subprocess.run(["git", "merge-base", "--is-ancestor", sibling_tip, child_head], cwd=origin).returncode == 0
     assert gh.merge_calls()[0][-1] == child_head
 
@@ -354,21 +354,21 @@ def test_checks_that_register_late_on_the_pushed_child_head_are_waited_for(repos
 
     assert result.merged is True
     assert [c[:2] for c in gh.calls].count(["pr", "checks"]) == 3
-    assert gh.merge_calls()[0][-1] == gh.sha(CHILD_EXEC)
+    assert gh.merge_calls()[0][-1] == gh.tips()[CHILD_EXEC]
 
 
 def test_a_non_ledger_conflict_with_the_plan_branch_is_refused(repos, tmp_path):
     origin, host, work = repos
     _commit(work, PLAN, f"origin/{PLAN}", "src/parser.py", "PARSER = 2\n")
     gh, number = _fake(tmp_path, origin)
-    head_before = gh.sha(CHILD_EXEC)
+    head_before = gh.tips()[CHILD_EXEC]
 
     result = merge_child_pr(str(host), number, PLAN, runner=gh)
 
     assert result.merged is False
     assert "conflicts in src/parser.py (outside holon-knowledge/ledger" in (result.reason or "")
     assert gh.merge_calls() == []
-    assert gh.sha(CHILD_EXEC) == head_before
+    assert gh.tips()[CHILD_EXEC] == head_before
 
 
 def test_merge_branch_detailed_names_every_conflicting_path_and_aborts(repos):
@@ -448,11 +448,11 @@ def test_an_injected_adapter_drives_the_whole_merge(repos, tmp_path):
     origin, host, _ = repos
     cli, number = _fake(tmp_path, origin)
     github = AdapterFake(cli=cli, repo_dir=str(host))
-    head = cli.sha(CHILD_EXEC)
+    head = cli.tips()[CHILD_EXEC]
 
     result = merge_child_pr(str(host), number, PLAN, runner=github.gh)
 
-    assert result.merged is True and result.merge_commit == cli.sha(PLAN)
+    assert result.merged is True and result.merge_commit == cli.tips()[PLAN]
     assert cli.merge_calls() == [["pr", "merge", str(number), "--merge", "--match-head-commit", head]]
     assert {name for name, _ in github.calls} == {"gh"}
     assert not any(flag in call for call in cli.calls for flag in FORBIDDEN_FLAGS)

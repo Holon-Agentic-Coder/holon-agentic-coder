@@ -21,7 +21,9 @@ REMOVED_WRAPPERS_BY_MODULE: dict[str, frozenset[str]] = {
     "plan.py": frozenset({"fail"}),
     "intent_outcome_guard.py": frozenset({"_extract_inline_value", "_format_missing_details"}),
     "plan_scope_exclusion.py": frozenset({"_matches_any"}),
-    "touch_set_widening.py": frozenset({"_follows_touch_set_violation", "_widened_execution_label"}),
+    "touch_set_widening.py": frozenset(
+        {"_follows_touch_set_violation", "_widened_execution_label", "_widened_touch_set_and_execution_label"}
+    ),
 }
 
 DELETED_MODULES = ("swallowed_stage_failure.py",)

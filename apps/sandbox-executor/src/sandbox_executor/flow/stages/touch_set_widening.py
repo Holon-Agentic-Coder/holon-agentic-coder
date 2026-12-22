@@ -231,18 +231,6 @@ def _persist_widened_plan_touch_set(
     return None
 
 
-def _widened_touch_set_and_execution_label(
-    context: FlowContext,
-    declared: TouchSet,
-    files: Sequence[str],
-    source: Mapping[str, Any],
-    execution_branch: str | None,
-) -> tuple[TouchSet, str]:
-    widened = widen_touch_set(declared, files)
-    exec_label = execution_branch or str(source.get("execution_branch") or context.execution_branch or "execution")
-    return widened, exec_label
-
-
 def _persist_widened_execution(
     context: FlowContext,
     widened: TouchSet,
@@ -286,7 +274,8 @@ def _preserve_widened_touch_set(
     source: Mapping[str, Any],
     execution_branch: str | None,
 ) -> tuple[bool, TouchSet | None, AdmissionDecision | None]:
-    widened, exec_label = _widened_touch_set_and_execution_label(context, declared, files, source, execution_branch)
+    widened = widen_touch_set(declared, files)
+    exec_label = execution_branch or str(source.get("execution_branch") or context.execution_branch or "execution")
     return _readmit_and_preserve(context, widened, files, exec_label)
 
 
@@ -303,7 +292,8 @@ def _try_root_scope_preservation(
         if root_scope:
             context.log(f"Stage 3: widened touch set refusal ({decision.refusal}); falling back to Stage 2 re-plan.")
         return False, None, None
-    widened, exec_label = _widened_touch_set_and_execution_label(context, declared, files, source, execution_branch)
+    widened = widen_touch_set(declared, files)
+    exec_label = execution_branch or str(source.get("execution_branch") or context.execution_branch or "execution")
     admission = readmit_widened_touch_set(context, widened)
     if not admission.admitted:
         context.log(

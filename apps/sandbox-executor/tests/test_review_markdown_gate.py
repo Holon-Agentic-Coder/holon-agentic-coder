@@ -18,6 +18,8 @@ from sandbox_executor.entrypoint.review_markdown_gate import (
 from sandbox_executor.entrypoint.review_verification import MISSING_TOOL_MARKER
 from sandbox_executor.plan_paths import HISTORICAL_PLANS_VIOLATION
 
+from tests.shallow_wrapper_helpers import checked_git
+
 PATHSPEC = review_loop._RESOLVER_PATHSPEC
 
 # why: a Markdown file counts as formatted when it has no trailing whitespace, so no real Prettier is needed
@@ -43,24 +45,20 @@ sys.exit(1 if bad else 0)
 """
 
 
-def _git(repo: Path, *args: str) -> str:
-    return subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, text=True).stdout
-
-
 @pytest.fixture
 def repo(tmp_path: Path, monkeypatch) -> Path:
     root = tmp_path / "repo"
     root.mkdir()
-    _git(root, "init", "-q", "-b", "feature-x")
-    _git(root, "config", "user.email", "t@example.com")
-    _git(root, "config", "user.name", "T")
+    checked_git(root, "init", "-q", "-b", "feature-x")
+    checked_git(root, "config", "user.email", "t@example.com")
+    checked_git(root, "config", "user.name", "T")
     (root / "unrelated.md").write_text("dirty   \n")
     (root / "notes.md").write_text("clean\n")
     (root / "code.py").write_text("x = 1\n")
     with (root / ".git" / "info" / "exclude").open("a") as exclude:
         exclude.write("node_modules/\n")
-    _git(root, "add", "-A")
-    _git(root, "commit", "-qm", "base")
+    checked_git(root, "add", "-A")
+    checked_git(root, "commit", "-qm", "base")
     _install_fake(tmp_path / "bin" / "npx")
     _install_fake(root / "node_modules" / ".bin" / "prettier")
     log = tmp_path / "prettier.log"
@@ -100,9 +98,9 @@ def test_unformatted_changed_markdown_is_formatted_and_committed(repo: Path) -> 
     outcome = _run(repo)
     assert outcome.error is None and outcome.formatted == ("notes.md",)
     assert (repo / "notes.md").read_text() == "changed\n"
-    _git(repo, "add", "-A", *PATHSPEC)
-    _git(repo, "commit", "-qm", "fix")
-    assert _git(repo, "show", "HEAD:notes.md") == "changed\n"
+    checked_git(repo, "add", "-A", *PATHSPEC)
+    checked_git(repo, "commit", "-qm", "fix")
+    assert checked_git(repo, "show", "HEAD:notes.md", strip=False) == "changed\n"
 
 
 def test_change_without_markdown_starts_no_prettier(repo: Path) -> None:
@@ -214,8 +212,8 @@ def test_documentation_only_change_skips_the_suite_and_logs(repo: Path, monkeypa
 def test_documentation_only_change_still_runs_the_repo_wide_scans(repo: Path, monkeypatch) -> None:
     for scan in resolver_doc_only._REPO_WIDE_SCAN_TESTS:
         _write(repo, scan, "def test_scan():\n    pass\n")
-    _git(repo, "add", "--", *resolver_doc_only._REPO_WIDE_SCAN_TESTS)
-    _git(repo, "commit", "-qm", "scans")
+    checked_git(repo, "add", "--", *resolver_doc_only._REPO_WIDE_SCAN_TESTS)
+    checked_git(repo, "commit", "-qm", "scans")
     _write(repo, "notes.md", "changed\n")
     (_, tests_ok, error), calls = _verify(repo, monkeypatch, 0, 1)
     assert not tests_ok and error is not None and error.startswith("Resolver pre-push test failed (exit code 1)")
@@ -226,15 +224,15 @@ def test_documentation_only_change_still_runs_the_repo_wide_scans(repo: Path, mo
 def test_new_untracked_markdown_is_visible_to_the_repo_wide_scans(repo: Path, monkeypatch) -> None:
     for scan in resolver_doc_only._REPO_WIDE_SCAN_TESTS:
         _write(repo, scan, "def test_scan():\n    pass\n")
-    _git(repo, "add", "--", *resolver_doc_only._REPO_WIDE_SCAN_TESTS)
-    _git(repo, "commit", "-qm", "scans")
+    checked_git(repo, "add", "--", *resolver_doc_only._REPO_WIDE_SCAN_TESTS)
+    checked_git(repo, "commit", "-qm", "scans")
     _write(repo, "guides/new.md", "FORBIDDEN\n")
     real = review_loop.run_cmd
 
     # why: mirrors the hygiene scan, which reads only the files git ls-files lists
     def fake(args, cwd=None, env=None, check=True):
         if args[:2] == ["uv", "run"]:
-            tracked = _git(repo, "ls-files").split()
+            tracked = checked_git(repo, "ls-files", strip=False).split()
             bad = any("FORBIDDEN" in (repo / name).read_text() for name in tracked if name.endswith(".md"))
             return subprocess.CompletedProcess(args, 1 if bad and args[-1] != "lint" else 0, stdout="", stderr="")
         return real(args, cwd=cwd, env=env, check=check)
@@ -242,7 +240,7 @@ def test_new_untracked_markdown_is_visible_to_the_repo_wide_scans(repo: Path, mo
     monkeypatch.setattr(review_loop, "run_cmd", fake)
     _, tests_ok, error = review_loop._verify_before_push(str(repo))
     assert not tests_ok and error is not None and error.startswith("Resolver pre-push test failed (exit code 1)")
-    assert "guides/new.md" in _git(repo, "ls-files")
+    assert "guides/new.md" in checked_git(repo, "ls-files", strip=False)
 
 
 def test_repo_wide_scans_include_the_hygiene_test() -> None:
@@ -328,7 +326,7 @@ def test_git_status_failure_is_an_error_not_a_skip() -> None:
 def test_pinned_workflow_invokes_pinned_prettier_for_flow_markdown(
     repo: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    _git(repo, "checkout", "-qb", "I-1-demo/P-1/E-1/_")
+    checked_git(repo, "checkout", "-qb", "I-1-demo/P-1/E-1/_")
     _empty_home(monkeypatch, tmp_path)
     workflow = repo / ".github" / "workflows" / "ci.yml"
     workflow.parent.mkdir(parents=True, exist_ok=True)
@@ -408,7 +406,7 @@ def test_gate_never_builds_a_bare_npx_prettier_command(
 
 @pytest.mark.parametrize("historical_rel", ["plans/I-other/P-old.md", "plans/legacy/P-old.md"])
 def test_historical_plan_edit_refuses_fail_closed_without_running_prettier(repo: Path, historical_rel: str) -> None:
-    _git(repo, "checkout", "-qb", "I-1-demo/P-1/E-1/_")
+    checked_git(repo, "checkout", "-qb", "I-1-demo/P-1/E-1/_")
     historical = repo / historical_rel
     historical.parent.mkdir(parents=True, exist_ok=True)
     historical.write_text("# Old Plan   \n", encoding="utf-8")
@@ -431,7 +429,7 @@ def test_plan_edit_on_non_intent_branch_or_detached_head_fails_closed(repo: Path
     assert non_intent.error is not None and HISTORICAL_PLANS_VIOLATION in non_intent.error
     assert _prettier_calls(repo) == []
 
-    _git(repo, "checkout", "--detach", "-q", "HEAD")
+    checked_git(repo, "checkout", "--detach", "-q", "HEAD")
     detached = _run(repo)
     assert detached.error is not None and HISTORICAL_PLANS_VIOLATION in detached.error
     assert _prettier_calls(repo) == []
@@ -439,12 +437,12 @@ def test_plan_edit_on_non_intent_branch_or_detached_head_fails_closed(repo: Path
 
 
 def test_untouched_historical_plans_are_never_passed_to_prettier(repo: Path) -> None:
-    _git(repo, "checkout", "-qb", "I-1-demo/P-1/E-1/_")
+    checked_git(repo, "checkout", "-qb", "I-1-demo/P-1/E-1/_")
     historical = repo / "plans" / "I-other" / "P-old.md"
     historical.parent.mkdir(parents=True, exist_ok=True)
     historical.write_text("# Historical   \n", encoding="utf-8")
-    _git(repo, "add", "-A")
-    _git(repo, "commit", "-qm", "add historical plan")
+    checked_git(repo, "add", "-A")
+    checked_git(repo, "commit", "-qm", "add historical plan")
 
     (repo / "notes.md").write_text("changed   \n", encoding="utf-8")
     outcome = _run(repo)

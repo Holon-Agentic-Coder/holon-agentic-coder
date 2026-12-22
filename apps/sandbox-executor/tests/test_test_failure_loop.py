@@ -27,6 +27,8 @@ from sandbox_executor.entrypoint.test_failure_record import STAGE_3, TestFailure
 from sandbox_executor.entrypoint.test_measurement import TestMeasurement
 from sandbox_executor.knowledge.wisdom import promote_repeated_failure_signatures
 
+from tests.shallow_wrapper_helpers import checked_git
+
 ALPHA = "tests/test_a.py::test_alpha"
 BETA = "tests/test_a.py::test_beta"
 LADDER = ("haiku-x", "sonnet-x", "opus-x")
@@ -283,21 +285,17 @@ def test_rerun_command_selects_only_the_failing_ids_without_syncing() -> None:
     assert command[-2:] == [ALPHA, BETA]
 
 
-def _git(cwd: Path, *args: str) -> None:
-    subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True)
-
-
 @pytest.fixture
 def base_repo(tmp_path: Path) -> Path:
     repo = tmp_path / "repo"
     (repo / "apps" / "demo" / "src").mkdir(parents=True)
     (repo / "apps" / "demo" / "src" / "marker.py").write_text("BASE = True\n")
-    _git(repo, "init", "-q", "-b", "main")
-    _git(repo, "add", ".")
-    _git(repo, "-c", "user.name=t", "-c", "user.email=t@e", "commit", "-q", "-m", "base")
-    _git(repo, "checkout", "-q", "-b", "feature")
+    checked_git(repo, "init", "-q", "-b", "main")
+    checked_git(repo, "add", ".")
+    checked_git(repo, "-c", "user.name=t", "-c", "user.email=t@e", "commit", "-q", "-m", "base")
+    checked_git(repo, "checkout", "-q", "-b", "feature")
     (repo / "apps" / "demo" / "src" / "marker.py").write_text("BASE = False\n")
-    _git(repo, "-c", "user.name=t", "-c", "user.email=t@e", "commit", "-q", "-am", "change")
+    checked_git(repo, "-c", "user.name=t", "-c", "user.email=t@e", "commit", "-q", "-am", "change")
     return repo
 
 

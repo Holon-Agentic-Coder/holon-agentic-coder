@@ -11,6 +11,7 @@ from sandbox_executor.ledger import read_merged_rows
 from sandbox_executor.review_target import DiffVerdict
 
 from tests.review_fakes import FakeEnsemble, install_fake_reviewers
+from tests.shallow_wrapper_helpers import checked_git
 
 PARENT_BRANCH = "I-1700000000-parent/_"
 CHILD_EXECUTION_BRANCH = "I-1700000001-child/P-1700000002-a-b/E-1700000003-a-b/_"
@@ -131,25 +132,21 @@ def test_review_loop_awaits_reads_and_records_checks_of_a_pull_request_into_a_pa
     assert [row["ci_checks_summary"]["checks"] for row in summaries] == [[_PASS]]
 
 
-def _git(repo: Path, *args: str) -> None:
-    subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, text=True)
-
-
 def _commit(repo: Path, name: str, text: str) -> None:
     (repo / name).write_text(text, encoding="utf-8")
-    _git(repo, "add", name)
-    _git(repo, "commit", "-q", "-m", f"edit {name}")
+    checked_git(repo, "add", name)
+    checked_git(repo, "commit", "-q", "-m", f"edit {name}")
 
 
 @pytest.fixture
 def stacked_repo_without_main(tmp_path: Path) -> Path:
     repo = tmp_path / "repo"
     repo.mkdir()
-    _git(repo, "init", "-q", "-b", PARENT_BRANCH)
+    checked_git(repo, "init", "-q", "-b", PARENT_BRANCH)
     _commit(repo, "app.py", "value = 1\n")
-    _git(repo, "checkout", "-q", "-b", CHILD_EXECUTION_BRANCH)
+    checked_git(repo, "checkout", "-q", "-b", CHILD_EXECUTION_BRANCH)
     _commit(repo, "app.py", "value = 2\n")
-    _git(repo, "checkout", "-q", PARENT_BRANCH)
+    checked_git(repo, "checkout", "-q", PARENT_BRANCH)
     branches = subprocess.run(
         ["git", "branch", "--format=%(refname:short)"], cwd=repo, check=True, capture_output=True, text=True
     ).stdout.split()

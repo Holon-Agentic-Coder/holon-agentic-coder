@@ -16,6 +16,7 @@ from sandbox_executor.review_target import DiffVerdict
 
 from tests.flow.github.fake_github import FakeGitHub
 from tests.review_fakes import FakeEnsemble, clean_reviewer, failed_reviewer, install_fake_reviewers, objecting_reviewer
+from tests.shallow_wrapper_helpers import checked_git
 from tests.test_review_ci_wait import (
     EXEC_TARGET,
     FAILED_CHECK,
@@ -26,7 +27,6 @@ from tests.test_review_ci_wait import (
     RecordingContext,
     _context,
     _github,
-    _missing_ref_repo,
     _probe,
     _run_loop,
     git_result,
@@ -422,7 +422,7 @@ def test_fallback_else_skips_local_tests_on_missing_ref(tmp_path, monkeypatch):
     fake = FakeTime()
     ctx = _context(tmp_path, {"head_sha": "stage3-head", "test_pass_rate": 0.5, "exit_code": 1})
 
-    _missing_ref_repo(tmp_path)
+    checked_git(tmp_path, "init", "-q")
     _patch_loop_env(monkeypatch, commit="moved", git_stdout="moved\n")
     res = run_review_loop(
         ctx,
@@ -486,7 +486,7 @@ def test_objecting_fast_path_skips_local_tests_on_missing_ref(tmp_path, monkeypa
     fake = FakeTime()
     ctx = _context(tmp_path, {"head_sha": "stage3-head", "test_pass_rate": 0.5, "exit_code": 1})
 
-    _missing_ref_repo(tmp_path)
+    checked_git(tmp_path, "init", "-q")
     _patch_loop_env(monkeypatch, commit="moved", git_stdout="moved\n")
     res = run_review_loop(
         ctx,

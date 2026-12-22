@@ -1,8 +1,10 @@
+import argparse
 import os
 import secrets
 import subprocess
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 from sandbox_executor import cli
@@ -52,6 +54,28 @@ def clean_sidecar_state() -> Iterator[None]:
     cli._sidecar_state.container_name = None
     cli._sidecar_state.network_name = None
     cli._sidecar_state.network_created = False
+
+
+def refuse_connection(*_args: Any, **_kwargs: Any) -> Any:
+    raise ConnectionRefusedError("no proxy running")
+
+
+def must_not_run(name: str) -> Any:
+    return lambda *_args, **_kwargs: pytest.fail(f"{name} must not run on this path")
+
+
+def flow_args(token_reduce: bool = False, mitm_web: bool = False) -> argparse.Namespace:
+    return argparse.Namespace(
+        token_reduce=token_reduce,
+        mitm_web=mitm_web,
+        target_worktree=".",
+        dry_run=False,
+        skip_push=False,
+        skip_calibrate=False,
+        max_review_iterations=None,
+        ensemble_size=None,
+        allow_overlap=False,
+    )
 
 
 def isolate_host_paths(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:

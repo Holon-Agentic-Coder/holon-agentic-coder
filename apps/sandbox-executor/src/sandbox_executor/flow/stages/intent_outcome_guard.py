@@ -63,19 +63,16 @@ def _is_substantive_value(raw: str) -> bool:
     return any(char.isalnum() for char in cleaned)
 
 
-def _extract_inline_value(line: str, end_pos: int) -> str:
-    tail = line[end_pos:].lstrip(" \t*_`'\"")
-    sep_match = _INLINE_SEPARATOR_RE.match(tail)
-    if sep_match is None:
-        return ""
-    return tail[sep_match.end() :].lstrip(" \t*_`'\"")
-
-
 def _line_has_inline_outcome(line: str, pattern: re.Pattern[str]) -> bool:
-    return any(
-        not _is_negated(line, match.start()) and _is_substantive_value(_extract_inline_value(line, match.end()))
-        for match in pattern.finditer(line)
-    )
+    for match in pattern.finditer(line):
+        if _is_negated(line, match.start()):
+            continue
+        tail = line[match.end() :].lstrip(" \t*_`'\"")
+        separator = _INLINE_SEPARATOR_RE.match(tail)
+        inline_value = "" if separator is None else tail[separator.end() :].lstrip(" \t*_`'\"")
+        if _is_substantive_value(inline_value):
+            return True
+    return False
 
 
 def _table_row_has_outcome(line: str, pattern: re.Pattern[str]) -> bool:
@@ -158,10 +155,6 @@ def _pr_description_text(summary_row: dict[str, Any]) -> str:
     return str(summary_row.get("summary") or "")
 
 
-def _format_missing_details(missing: dict[str, list[str]]) -> str:
-    return "; ".join(f"'{outcome}' missing from {', '.join(surfaces)}" for outcome, surfaces in missing.items())
-
-
 def intent_outcome_failure(
     context: FlowContext,
     start_time: str,
@@ -180,7 +173,7 @@ def intent_outcome_failure(
     missing = missing_stated_outcomes(goal, record, pr_description)
     if not missing:
         return None
-    details = _format_missing_details(missing)
+    details = "; ".join(f"'{outcome}' missing from {', '.join(surfaces)}" for outcome, surfaces in missing.items())
     summary = f"missing stated outcome(s) requested by the intent: {details}"
     message = f"Execute stage failed: {summary}; sending work back to the executor before review starts."
     payload = touch_set_guard._record_refusal(context, summary_row, base_payload, MISSING_STATED_OUTCOME, summary)

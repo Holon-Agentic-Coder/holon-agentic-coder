@@ -56,10 +56,6 @@ class PlanDecomposition:
         payload[PROGRESS_KEY] = initial_progress(self.items, self.plan_branch)
 
 
-def _sub_intent_depth_error(context: FlowContext) -> str | None:
-    return PlanDecomposition(context, [], "").depth_error()
-
-
 def _run_decomposed_plan(
     context: FlowContext, start_time: str, summary_row: dict[str, Any], base_payload: dict[str, Any]
 ) -> StageResult:

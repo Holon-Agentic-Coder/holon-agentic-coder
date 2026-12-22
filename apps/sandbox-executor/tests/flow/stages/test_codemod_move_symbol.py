@@ -10,6 +10,7 @@ from sandbox_executor.entrypoint.test_measurement import TestMeasurement
 from sandbox_executor.flow import FlowContext
 from sandbox_executor.flow.review import local_tests
 from sandbox_executor.flow.stages import codemod_executor, codemod_ops_ast
+from sandbox_executor.flow.stages.codemod_ops_ast import _Codemod
 from sandbox_executor.flow.stages.execute import ExecuteStage
 from sandbox_executor.git import run_git
 
@@ -100,7 +101,9 @@ def context_for(
 class TestApplyMoveSymbolDirect:
     def test_moves_a_decorated_async_function_verbatim_and_creates_the_target(self, tmp_path):
         _write(tmp_path, "src/a.py", DECORATED_SOURCE)
-        refusal = codemod_ops_ast._apply_move_symbol(str(tmp_path), "src/a.py", "pkg/dest.py", "fetch")
+        refusal = codemod_ops_ast._apply_move_symbol(
+            str(tmp_path), _Codemod(op="move_symbol", path="src/a.py", target="pkg/dest.py", symbol="fetch")
+        )
         assert refusal is None
         assert _read(tmp_path, "src/a.py") == "import deco\n"
         assert _read(tmp_path, "pkg/dest.py") == "@deco.decorate\nasync def fetch(url):\n    return url\n"
@@ -109,7 +112,9 @@ class TestApplyMoveSymbolDirect:
         _write(tmp_path, "src/keep.py", "import os\n\n\nvalue = os\n")
         _write(tmp_path, "src/move.py", CLASS_SOURCE)
         _write(tmp_path, "src/dest.py", "import sys\n")
-        refusal = codemod_ops_ast._apply_move_symbol(str(tmp_path), "src/move.py", "src/dest.py", "Widget")
+        refusal = codemod_ops_ast._apply_move_symbol(
+            str(tmp_path), _Codemod(op="move_symbol", path="src/move.py", target="src/dest.py", symbol="Widget")
+        )
         assert refusal is None
         assert _read(tmp_path, "src/move.py") == ""
         assert _read(tmp_path, "src/dest.py") == "import sys\n\n\nclass Widget(Base):\n    value = 1\n"
@@ -120,7 +125,10 @@ class TestApplyMoveSymbolDirect:
             "src/a.py",
             "from __future__ import annotations\n\nimport os\n\n\ndef helper():\n    return os\n",
         )
-        refusal = codemod_ops_ast._apply_move_symbol(str(tmp_path), "src/a.py", "pkg/other.py", "helper", reexport=True)
+        refusal = codemod_ops_ast._apply_move_symbol(
+            str(tmp_path),
+            _Codemod(op="move_symbol", path="src/a.py", target="pkg/other.py", symbol="helper", reexport=True),
+        )
         assert refusal is None
         assert (
             _read(tmp_path, "src/a.py")
@@ -130,37 +138,54 @@ class TestApplyMoveSymbolDirect:
 
     def test_places_a_same_package_reexport_adjacent_without_a_blank_line(self, tmp_path):
         _write(tmp_path, "src/a.py", "from pkg.a import Alpha\n\n\ndef helper():\n    return Alpha\n")
-        refusal = codemod_ops_ast._apply_move_symbol(str(tmp_path), "src/a.py", "pkg/other.py", "helper", reexport=True)
+        refusal = codemod_ops_ast._apply_move_symbol(
+            str(tmp_path),
+            _Codemod(op="move_symbol", path="src/a.py", target="pkg/other.py", symbol="helper", reexport=True),
+        )
         assert refusal is None
         assert _read(tmp_path, "src/a.py") == "from pkg.a import Alpha\nfrom pkg.other import helper\n"
 
     def test_separates_a_reexport_from_module_code_that_follows_it(self, tmp_path):
         _write(tmp_path, "src/a.py", "import os\n\nCONSTANT = 1\n\n\ndef helper():\n    return os\n")
-        refusal = codemod_ops_ast._apply_move_symbol(str(tmp_path), "src/a.py", "pkg/other.py", "helper", reexport=True)
+        refusal = codemod_ops_ast._apply_move_symbol(
+            str(tmp_path),
+            _Codemod(op="move_symbol", path="src/a.py", target="pkg/other.py", symbol="helper", reexport=True),
+        )
         assert refusal is None
         assert _read(tmp_path, "src/a.py") == "import os\n\nfrom pkg.other import helper\n\nCONSTANT = 1\n"
 
     def test_separates_a_reexport_from_code_when_the_source_has_no_imports(self, tmp_path):
         _write(tmp_path, "src/a.py", "CONSTANT = 1\n\n\ndef helper():\n    return 2\n")
-        refusal = codemod_ops_ast._apply_move_symbol(str(tmp_path), "src/a.py", "pkg/other.py", "helper", reexport=True)
+        refusal = codemod_ops_ast._apply_move_symbol(
+            str(tmp_path),
+            _Codemod(op="move_symbol", path="src/a.py", target="pkg/other.py", symbol="helper", reexport=True),
+        )
         assert refusal is None
         assert _read(tmp_path, "src/a.py") == "from pkg.other import helper\n\nCONSTANT = 1\n"
 
     def test_inserts_a_reexport_at_its_sorted_position_within_the_import_section(self, tmp_path):
         _write(tmp_path, "src/a.py", "from pkg.a import A\nfrom pkg.z import Z\n\n\ndef helper():\n    return Z\n")
-        refusal = codemod_ops_ast._apply_move_symbol(str(tmp_path), "src/a.py", "pkg/other.py", "helper", reexport=True)
+        refusal = codemod_ops_ast._apply_move_symbol(
+            str(tmp_path),
+            _Codemod(op="move_symbol", path="src/a.py", target="pkg/other.py", symbol="helper", reexport=True),
+        )
         assert refusal is None
         assert _read(tmp_path, "src/a.py") == "from pkg.a import A\nfrom pkg.other import helper\nfrom pkg.z import Z\n"
 
     def test_inserts_a_capitalised_reexport_at_its_case_insensitive_sorted_position(self, tmp_path):
         _write(tmp_path, "src/a.py", "from pkg.a import A\n\n\ndef helper():\n    return A\n")
-        refusal = codemod_ops_ast._apply_move_symbol(str(tmp_path), "src/a.py", "pkg/Zed.py", "helper", reexport=True)
+        refusal = codemod_ops_ast._apply_move_symbol(
+            str(tmp_path),
+            _Codemod(op="move_symbol", path="src/a.py", target="pkg/Zed.py", symbol="helper", reexport=True),
+        )
         assert refusal is None
         assert _read(tmp_path, "src/a.py") == "from pkg.a import A\nfrom pkg.Zed import helper\n"
 
     def test_refuses_an_unparsable_source_without_touching_either_file(self, tmp_path):
         _write(tmp_path, "src/a.py", "def broken(:\n    pass\n")
-        refusal = codemod_ops_ast._apply_move_symbol(str(tmp_path), "src/a.py", "src/dest.py", "broken")
+        refusal = codemod_ops_ast._apply_move_symbol(
+            str(tmp_path), _Codemod(op="move_symbol", path="src/a.py", target="src/dest.py", symbol="broken")
+        )
         assert refusal is not None
         assert "cannot parse src/a.py" in refusal
         assert _read(tmp_path, "src/a.py") == "def broken(:\n    pass\n"
@@ -169,7 +194,9 @@ class TestApplyMoveSymbolDirect:
     def test_refuses_an_unparsable_target_without_touching_the_source(self, tmp_path):
         _write(tmp_path, "src/a.py", "def helper():\n    return 1\n")
         _write(tmp_path, "src/dest.py", "def broken(:\n")
-        refusal = codemod_ops_ast._apply_move_symbol(str(tmp_path), "src/a.py", "src/dest.py", "helper")
+        refusal = codemod_ops_ast._apply_move_symbol(
+            str(tmp_path), _Codemod(op="move_symbol", path="src/a.py", target="src/dest.py", symbol="helper")
+        )
         assert refusal is not None
         assert "cannot parse src/dest.py" in refusal
         assert _read(tmp_path, "src/a.py") == "def helper():\n    return 1\n"
@@ -180,13 +207,17 @@ class TestApplyMoveSymbolDirect:
             "src/a.py",
             "def keep_a():\n    return 1\n\n\n\n\ndef keep_b():\n    return 2\n\n\ndef helper():\n    return 3\n",
         )
-        refusal = codemod_ops_ast._apply_move_symbol(str(tmp_path), "src/a.py", "src/dest.py", "helper")
+        refusal = codemod_ops_ast._apply_move_symbol(
+            str(tmp_path), _Codemod(op="move_symbol", path="src/a.py", target="src/dest.py", symbol="helper")
+        )
         assert refusal is None
         assert _read(tmp_path, "src/a.py") == "def keep_a():\n    return 1\n\n\n\n\ndef keep_b():\n    return 2\n"
 
     def test_refuses_a_missing_symbol_without_touching_either_file(self, tmp_path):
         _write(tmp_path, "src/a.py", CLASS_SOURCE)
-        refusal = codemod_ops_ast._apply_move_symbol(str(tmp_path), "src/a.py", "src/dest.py", "absent")
+        refusal = codemod_ops_ast._apply_move_symbol(
+            str(tmp_path), _Codemod(op="move_symbol", path="src/a.py", target="src/dest.py", symbol="absent")
+        )
         assert refusal is not None
         assert "no top-level definition" in refusal
         assert _read(tmp_path, "src/a.py") == CLASS_SOURCE
@@ -194,7 +225,9 @@ class TestApplyMoveSymbolDirect:
 
     def test_refuses_a_symbol_defined_more_than_once_at_top_level(self, tmp_path):
         _write(tmp_path, "src/a.py", "def helper():\n    return 1\n\n\ndef helper():\n    return 2\n")
-        refusal = codemod_ops_ast._apply_move_symbol(str(tmp_path), "src/a.py", "src/dest.py", "helper")
+        refusal = codemod_ops_ast._apply_move_symbol(
+            str(tmp_path), _Codemod(op="move_symbol", path="src/a.py", target="src/dest.py", symbol="helper")
+        )
         assert refusal is not None
         assert "2 top-level definitions" in refusal
         assert _read(tmp_path, "src/a.py").count("def helper()") == 2
@@ -202,7 +235,9 @@ class TestApplyMoveSymbolDirect:
 
     def test_refuses_a_nested_function_that_is_not_top_level(self, tmp_path):
         _write(tmp_path, "src/a.py", NESTED_SOURCE)
-        refusal = codemod_ops_ast._apply_move_symbol(str(tmp_path), "src/a.py", "src/dest.py", "helper")
+        refusal = codemod_ops_ast._apply_move_symbol(
+            str(tmp_path), _Codemod(op="move_symbol", path="src/a.py", target="src/dest.py", symbol="helper")
+        )
         assert refusal is not None
         assert "no top-level definition" in refusal
         assert _read(tmp_path, "src/a.py") == NESTED_SOURCE
@@ -210,7 +245,9 @@ class TestApplyMoveSymbolDirect:
     def test_refuses_a_symbol_already_defined_in_the_target(self, tmp_path):
         _write(tmp_path, "src/a.py", CLASS_SOURCE)
         _write(tmp_path, "src/dest.py", "class Widget(Base):\n    value = 2\n")
-        refusal = codemod_ops_ast._apply_move_symbol(str(tmp_path), "src/a.py", "src/dest.py", "Widget")
+        refusal = codemod_ops_ast._apply_move_symbol(
+            str(tmp_path), _Codemod(op="move_symbol", path="src/a.py", target="src/dest.py", symbol="Widget")
+        )
         assert refusal is not None
         assert "already defined" in refusal
         assert _read(tmp_path, "src/a.py") == CLASS_SOURCE
@@ -218,18 +255,20 @@ class TestApplyMoveSymbolDirect:
 
 
 class TestApplyUvLockDirect:
-    def test_runs_uv_lock_through_the_injected_runner(self, tmp_path):
+    def test_runs_uv_lock_through_the_patchable_command_runner(self, tmp_path, monkeypatch):
         calls: list[tuple[str, tuple[str, ...]]] = []
 
         def runner(repo_dir: str, argv: tuple[str, ...]) -> int:
             calls.append((repo_dir, argv))
             return 0
 
-        assert codemod_ops_ast._apply_uv_lock(str(tmp_path), runner=runner) is None
+        monkeypatch.setattr(codemod_executor, "run_command", runner)
+        assert codemod_executor._apply_uv_lock(str(tmp_path), _Codemod(op="uv_lock", path="uv.lock")) is None
         assert calls == [(str(tmp_path), ("uv", "lock"))]
 
-    def test_reports_a_nonzero_uv_lock_exit_code(self, tmp_path):
-        refusal = codemod_ops_ast._apply_uv_lock(str(tmp_path), runner=lambda _repo, _argv: 2)
+    def test_reports_a_nonzero_uv_lock_exit_code(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(codemod_executor, "run_command", lambda _repo, _argv: 2)
+        refusal = codemod_executor._apply_uv_lock(str(tmp_path), _Codemod(op="uv_lock", path="uv.lock"))
         assert refusal is not None
         assert "uv lock failed with exit code 2" in refusal
 

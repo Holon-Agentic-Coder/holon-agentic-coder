@@ -143,9 +143,6 @@ class IntentStage:
     def intent_branch(self) -> str:
         return f"{self.branch}/_"
 
-    def fail(self, message: str, **payload: Any) -> StageResult:
-        return _stage_failure(self.context, FlowStage.INTENT, self.start_time, message, **payload)
-
     def validation_error(self) -> str | None:
         if not self.intent_data.get("goal") and not self.intent_data.get("description"):
             return "Validation failed: Intent must have at least 'goal' or 'description'."
@@ -175,7 +172,7 @@ class IntentStage:
                 self.intent_data, self.slug, int(time.time()), self.context.agent, self.context.model
             )
         except (RefTooLongError, MissingTickerError, SlugTooLongError) as e:
-            return self.fail(f"Intent stage failed: {e}")
+            return _stage_failure(self.context, FlowStage.INTENT, self.start_time, f"Intent stage failed: {e}")
         self.intent_data["branch"] = self.branch
         self.intent_data["target_branch"] = self.target_branch = target_branch
         self.context.intent_branch = self.intent_branch
@@ -189,21 +186,24 @@ class IntentStage:
         issues = issues or GitHubIssues(self.context.target_worktree, review_proxy_env(self.context))
         issue_context, failure = load_open_issue(issues, work_item)
         if failure is not None:
-            return self.fail(f"Intent stage failed: {failure}")
+            return _stage_failure(self.context, FlowStage.INTENT, self.start_time, f"Intent stage failed: {failure}")
         if issue_context is not None:
             self.intent_data["work_item_context"] = issue_context
         return None
 
     def establish_branch(self) -> StageResult | None:
         if self.context.skip_push:
-            return self.fail(SKIP_PUSH_DISPATCH_ERROR)
+            return _stage_failure(self.context, FlowStage.INTENT, self.start_time, SKIP_PUSH_DISPATCH_ERROR)
         repo_dir = self.context.target_worktree
         if (failure := at_stage_boundary(self.context, FlowStage.INTENT, SyncBoundary.STAGE_START)) is not None:
             return failure
         # why: the prefix fetch keeps its own lookup so the unfinished-intent fetch stays separately replaceable
         fetch_error = git_refs._fetch_refspecs_error(repo_dir, [_branch_prefix_refspec(self.branch)])
         if fetch_error is not None:
-            return self.fail(
+            return _stage_failure(
+                self.context,
+                FlowStage.INTENT,
+                self.start_time,
                 f"Intent stage failed: could not fetch origin branches under {self.branch} before dispatching the "
                 f"intent creator: {fetch_error}",
                 intent_branch=self.intent_branch,
@@ -216,7 +216,9 @@ class IntentStage:
             )
             failure = None
         else:
-            failure = self.fail(conflict, intent_branch=self.intent_branch)
+            failure = _stage_failure(
+                self.context, FlowStage.INTENT, self.start_time, conflict, intent_branch=self.intent_branch
+            )
         if failure is None:
             _track_local_branch(self.context, self.intent_branch)
             failure = at_stage_boundary(self.context, FlowStage.INTENT, SyncBoundary.STAGE_END)
@@ -225,14 +227,29 @@ class IntentStage:
     def create_branch(self) -> StageResult | None:
         base_error = remote_error(fetch_base, self.context.target_worktree, self.target_branch)
         if base_error is not None:
-            return self.fail(f"Intent stage failed: {base_error}", intent_branch=self.intent_branch)
+            return _stage_failure(
+                self.context,
+                FlowStage.INTENT,
+                self.start_time,
+                f"Intent stage failed: {base_error}",
+                intent_branch=self.intent_branch,
+            )
         if (refusal := _recut_guard_refusal(self.context, self.intent_data, self.target_branch)) is not None:
-            return self.fail(f"Intent stage failed: {refusal}", intent_branch=self.intent_branch)
+            return _stage_failure(
+                self.context,
+                FlowStage.INTENT,
+                self.start_time,
+                f"Intent stage failed: {refusal}",
+                intent_branch=self.intent_branch,
+            )
         with intent_payload_file(self.intent_data) as intent_file:
             exit_code = _dispatch_role(self.context, "intent-creator", [], intent_file=intent_file)
         self.dispatched = True
         if exit_code != 0:
-            return self.fail(
+            return _stage_failure(
+                self.context,
+                FlowStage.INTENT,
+                self.start_time,
                 f"Intent stage failed: intent-creator agent exited with code {exit_code}.",
                 intent_branch=self.intent_branch,
             )
@@ -242,16 +259,28 @@ class IntentStage:
         repo_dir = self.context.target_worktree
         push_error = remote_error(push_commit, repo_dir, f"refs/heads/{self.intent_branch}", self.intent_branch)
         if push_error is not None:
-            return self.fail(f"Intent stage failed: {push_error}", intent_branch=self.intent_branch)
+            return _stage_failure(
+                self.context,
+                FlowStage.INTENT,
+                self.start_time,
+                f"Intent stage failed: {push_error}",
+                intent_branch=self.intent_branch,
+            )
         fetch_error = git_refs._fetch_refspecs_error(repo_dir, [_branch_prefix_refspec(self.branch)])
         if fetch_error is not None:
-            return self.fail(
+            return _stage_failure(
+                self.context,
+                FlowStage.INTENT,
+                self.start_time,
                 f"Intent stage failed: the intent-creator agent exited 0 but origin branches under {self.branch} "
                 f"could not be fetched to verify '{self.intent_branch}': {fetch_error}",
                 intent_branch=self.intent_branch,
             )
         if not _origin_has_branch(repo_dir, self.intent_branch):
-            return self.fail(
+            return _stage_failure(
+                self.context,
+                FlowStage.INTENT,
+                self.start_time,
                 f"Intent stage failed: the intent-creator agent exited cleanly but '{self.intent_branch}' "
                 "was not found on origin.",
                 intent_branch=self.intent_branch,
@@ -270,7 +299,7 @@ def run_intent_stage(context: FlowContext) -> StageResult:
 
     error = stage.validation_error()
     if error is not None:
-        return stage.fail(error)
+        return _stage_failure(stage.context, FlowStage.INTENT, stage.start_time, error)
     failure = None if context.dry_run else stage.load_work_item()
     if failure is None:
         failure = stage.resolve_branch()

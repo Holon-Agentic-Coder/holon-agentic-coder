@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 from sandbox_executor.decomposition_rule import DECISION_DECOMPOSED, DECISION_OVER_BUDGET, DecompositionDecision
-from sandbox_executor.flow.context import FlowContext, StageResult
+from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult
+from sandbox_executor.flow.dispatch import _stage_failure
 from sandbox_executor.flow.git_refs import (
     _branch_prefix_refspec,
     _discover_child_branch,
@@ -34,23 +36,28 @@ def _oom_failure_reason(oom_kills: dict[str, int], exit_code: int) -> str | None
     return f"executor container {name} was OOM-killed (Docker State.OOMKilled true) at {limit}; exit code {exit_code}"
 
 
-class _OutcomeState(Protocol):
+@dataclass(slots=True)
+class ExecuteState:
     start_time: str
-    repo_dir: str
-    plan_prefix: str
-    preferred_suffix: str
-    existing_executions: set[str]
-    exit_code: int
-    republished: bool
-    exec_branch: str
-    exec_id: str
-    exec_ref: str
-    tested_head: str
-    summary_row: dict[str, Any] | None
-    container_status: str | None
-    base_payload: dict[str, Any]
-    precheck: DecompositionDecision | None
-    changed: list[str]
+    plan_prefix: str = ""
+    repo_dir: str = ""
+    preferred_suffix: str = ""
+    target_branch: str = ""
+    precheck: DecompositionDecision | None = None
+    existing_executions: set[str] = field(default_factory=set)
+    executor_args: list[str] = field(default_factory=list)
+    exit_code: int = 0
+    push_error: str | None = None
+    republished: bool = False
+    exec_branch: str = ""
+    exec_id: str = ""
+    exec_ref: str = ""
+    summary_row: dict[str, Any] | None = None
+    container_status: str | None = None
+    base_payload: dict[str, Any] = field(default_factory=dict)
+    changed: list[str] = field(default_factory=list)
+    tested_head: str = ""
+    oom_reason: str | None = None
 
 
 class _OutcomeHost(Protocol):
@@ -58,9 +65,8 @@ class _OutcomeHost(Protocol):
 
     # why: a read-only property lets the concrete dataclass attribute override the Protocol member without Any.
     @property
-    def state(self) -> _OutcomeState: ...
+    def state(self) -> ExecuteState: ...
 
-    def _fail(self, error: str, **payload: Any) -> StageResult: ...
     def _decomposed_outcome(self) -> StageResult: ...
 
 
@@ -69,7 +75,10 @@ class _ExecuteOutcomeMixin:
         context, state = self.context, self.state
         fetch_error = _fetch_refspecs_error(state.repo_dir, [_branch_prefix_refspec(state.plan_prefix)])
         if fetch_error is not None:
-            return self._fail(
+            return _stage_failure(
+                self.context,
+                FlowStage.EXECUTE,
+                state.start_time,
                 f"Execute stage failed: the executor agent exited {state.exit_code} but origin branches under "
                 f"{state.plan_prefix} could not be fetched to adopt its execution branch: {fetch_error}",
                 exit_code=state.exit_code,
@@ -86,9 +95,14 @@ class _ExecuteOutcomeMixin:
                 preferred_suffix=state.preferred_suffix,
             )
         if ambiguity:
-            return self._fail(f"Execute stage failed: {ambiguity}.")
+            return _stage_failure(
+                self.context, FlowStage.EXECUTE, state.start_time, f"Execute stage failed: {ambiguity}."
+            )
         if not exec_branch:
-            return self._fail(
+            return _stage_failure(
+                self.context,
+                FlowStage.EXECUTE,
+                state.start_time,
                 f"Execute stage failed: no execution branch under {context.plan_branch} was found on origin "
                 "after the executor agent exited.",
                 exit_code=state.exit_code,
@@ -129,8 +143,12 @@ class _ExecuteOutcomeMixin:
                 **state.base_payload,
             )
         if state.exit_code != 0:
-            return self._fail(
-                f"Execute stage failed: executor agent exited with code {state.exit_code}.", **state.base_payload
+            return _stage_failure(
+                self.context,
+                FlowStage.EXECUTE,
+                state.start_time,
+                f"Execute stage failed: executor agent exited with code {state.exit_code}.",
+                **state.base_payload,
             )
         if summary_row is not None and container_status == DECISION_DECOMPOSED:
             return self._decomposed_outcome()
@@ -144,7 +162,7 @@ class _ExecuteOutcomeMixin:
         if precheck is None or precheck.decision != DECISION_DECOMPOSED:
             recorded = precheck.decision if precheck is not None else "no readable decision"
             msg = f"Execute stage failed: the executor reported 'decomposed' but the plan row records '{recorded}'."
-            return self._fail(msg, **state.base_payload)
+            return _stage_failure(self.context, FlowStage.EXECUTE, state.start_time, msg, **state.base_payload)
         record = {**precheck.to_plan_fields(), "plan_branch": context.plan_branch}
         return _run_decomposed_plan(context, state.start_time, record, state.base_payload)
 
@@ -156,7 +174,10 @@ class _ExecuteOutcomeMixin:
                 raise RuntimeError(f"plan branch '{context.plan_branch}' is not available locally or on origin")
             state.changed = changed_paths(state.repo_dir, plan_ref, state.exec_ref)
         except (RuntimeError, TimeoutError) as exc:
-            return self._fail(
+            return _stage_failure(
+                self.context,
+                FlowStage.EXECUTE,
+                state.start_time,
                 f"Execute stage failed: could not verify the execution diff, so it is treated as a failure: "
                 f"{redact_agent_secrets(str(exc))}",
                 **state.base_payload,

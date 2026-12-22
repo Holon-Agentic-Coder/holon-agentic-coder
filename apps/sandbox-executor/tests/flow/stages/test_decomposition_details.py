@@ -75,8 +75,8 @@ class TestDecompositionDetails:
         at_cap = FlowContext(token_reduce=False, intent_data={"sub_intent_depth": MAX_SUB_INTENT_DEPTH - 1})
         past_cap = FlowContext(token_reduce=False, intent_data={"sub_intent_depth": MAX_SUB_INTENT_DEPTH})
 
-        assert flow_module._sub_intent_depth_error(at_cap) is None
-        assert flow_module._sub_intent_depth_error(past_cap) == (
+        assert flow_module.PlanDecomposition(at_cap, [], "").depth_error() is None
+        assert flow_module.PlanDecomposition(past_cap, [], "").depth_error() == (
             f"Execute stage failed: the plan lists a sub-intent list at depth {MAX_SUB_INTENT_DEPTH + 1}, deeper than "
             f"the limit of {MAX_SUB_INTENT_DEPTH}; refusing to recurse further."
         )

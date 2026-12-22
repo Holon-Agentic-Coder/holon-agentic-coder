@@ -47,6 +47,7 @@ from tests.test_review_dispatch import EXEC_TARGET
 from tests.test_review_loop import _ensemble_ctx, _LoopStubs
 
 _REJECTED_PATH = "src/sandbox/mounts.py"
+VERDICT_LABEL = "**Ensemble Consensus Verdict**: `"
 
 
 def _reviewer(
@@ -105,10 +106,6 @@ def _run_two_iterations(tmp_path: Path, monkeypatch, first: ReviewerResult, seco
     return res, stubs.posts(), calls, ctx
 
 
-def _posted_verdict(body: str) -> str:
-    return body.split("**Ensemble Consensus Verdict**: `", 1)[1].split("`", 1)[0]
-
-
 def _assert_no_false_consensus(
     res: dict[str, Any], posts: list[tuple], calls: list[dict[str, Any]], severity: str
 ) -> None:
@@ -116,7 +113,7 @@ def _assert_no_false_consensus(
     assert res["halted_for_human"] is False
     assert res["ensemble_verdict"] != "APPROVED"
     for _target, flag, body in posts:
-        assert _posted_verdict(body) != "APPROVED"
+        assert body.split(VERDICT_LABEL, 1)[1].split("`", 1)[0] != "APPROVED"
         assert flag != "--approve"
     assert [call["iteration"] for call in calls] == [1, 2]
     # why: the bare rejection leaves the iteration-1 finding open, so it is carried ahead of the fresh one.
@@ -147,14 +144,14 @@ def test_scenario_b_signature_match_never_hides_a_critical(tmp_path, monkeypatch
     _assert_no_false_consensus(res, posts, calls, "critical")
 
 
-def _history(*dispositions: FindingDisposition) -> dict:
+def _history(*rejected: tuple[str, str]) -> dict:
     history: dict = {}
+    dispositions = [
+        FindingDisposition("R3-F1", severity, _REJECTED_PATH, 40, summary, rejection_reason="out of scope")
+        for severity, summary in rejected
+    ]
     record_nit_rejections(history, dispositions)
     return history
-
-
-def _rejected(severity: str, summary: str, path: str = _REJECTED_PATH, line: int | None = 40) -> FindingDisposition:
-    return FindingDisposition("R3-F1", severity, path, line, summary, rejection_reason="out of scope")
 
 
 def _filter(reviewer: ReviewerResult, history: dict):
@@ -167,7 +164,8 @@ def _filter(reviewer: ReviewerResult, history: dict):
 @pytest.mark.parametrize("severity", ["critical", "important"])
 def test_critical_and_important_findings_are_never_suppressed(severity):
     summary = "Bind mount exposes the host Docker socket."
-    history = {finding_signature(severity, _REJECTED_PATH, 40, summary): _rejected(severity, summary)}
+    rejected = FindingDisposition("R3-F1", severity, _REJECTED_PATH, 40, summary, rejection_reason="out of scope")
+    history = {finding_signature(severity, _REJECTED_PATH, 40, summary): rejected}
 
     adjudication = _filter(_reviewer(severity, summary), history)
 
@@ -178,7 +176,7 @@ def test_critical_and_important_findings_are_never_suppressed(severity):
 def test_a_rejected_nit_with_the_same_signature_is_suppressed_without_changing_the_verdict():
     reviewer = _reviewer("nit", "Rename the helper.")
 
-    adjudication = _filter(reviewer, _history(_rejected("nit", "Rename the helper.")))
+    adjudication = _filter(reviewer, _history(("nit", "Rename the helper.")))
 
     assert adjudication.actionable == ()
     assert [row.id for row in adjudication.suppressed] == ["R3-F1"]
@@ -189,21 +187,19 @@ def test_a_rejected_nit_with_the_same_signature_is_suppressed_without_changing_t
 def test_a_nit_raised_by_a_reviewer_whose_security_role_objects_is_never_suppressed():
     reviewer = _reviewer("nit", "Rename the helper.", security="CHANGES")
 
-    adjudication = _filter(reviewer, _history(_rejected("nit", "Rename the helper.")))
+    adjudication = _filter(reviewer, _history(("nit", "Rename the helper.")))
 
     assert [row.severity for row in adjudication.actionable] == ["nit"]
 
 
 def test_a_nit_re_raised_at_a_higher_severity_is_a_new_finding():
-    adjudication = _filter(
-        _reviewer("important", "Rename the helper."), _history(_rejected("nit", "Rename the helper."))
-    )
+    adjudication = _filter(_reviewer("important", "Rename the helper."), _history(("nit", "Rename the helper.")))
 
     assert [row.severity for row in adjudication.actionable] == ["important"]
 
 
 def test_a_positional_id_collision_with_different_text_is_not_suppressed():
-    history = _history(_rejected("nit", "Rename the helper."))
+    history = _history(("nit", "Rename the helper."))
 
     adjudication = _filter(_reviewer("nit", "Document the mount flags."), history)
 
@@ -212,10 +208,11 @@ def test_a_positional_id_collision_with_different_text_is_not_suppressed():
 
 
 def test_only_rejected_nits_are_remembered_and_listed_for_reviewers():
-    history = _history(_rejected("critical", "Escape."), _rejected("important", "Leak."), _rejected("nit", "Typo."))
+    history = _history(("critical", "Escape."), ("important", "Leak."), ("nit", "Typo."))
 
     assert [d.severity for d in history.values()] == ["nit"]
-    _, body = _augment_pr_text_with_rejected(("t", "body"), [_rejected("critical", "Escape."), *history.values()])
+    critical = FindingDisposition("R3-F1", "critical", _REJECTED_PATH, 40, "Escape.", rejection_reason="out of scope")
+    _, body = _augment_pr_text_with_rejected(("t", "body"), [critical, *history.values()])
     assert "Typo." in body
     assert "Escape." not in body
 
@@ -235,7 +232,7 @@ def test_a_role_at_changes_blocks_consensus_when_every_reviewer_approved_cleanly
     assert res["consensus"]["approved"] is False
     assert res["ensemble_verdict"] == "CHANGES_REQUESTED"
     assert res["consensus_blockers"] == ["reviewer 3 Security role CHANGES"]
-    assert _posted_verdict(stubs.posts()[-1][2]) == "CHANGES_REQUESTED"
+    assert stubs.posts()[-1][2].split(VERDICT_LABEL, 1)[1].split("`", 1)[0] == "CHANGES_REQUESTED"
     assert any(
         "reviewer 3 Security role CHANGES" in line and "no resolver pass applicable" in line for line in ctx.logs
     )

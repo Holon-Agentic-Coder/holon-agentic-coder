@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.shallow_wrapper_helpers import checked_git
+from tests.shallow_wrapper_helpers import assert_log_lines, checked_git
 
 
 @pytest.fixture
@@ -52,3 +52,24 @@ def test_failing_command_raises_with_the_stderr_of_git_as_a_note(repo: Path) -> 
 
     assert raised.value.returncode != 0
     assert "fatal: Needed a single revision" in "".join(raised.value.__notes__)
+
+
+def test_a_log_with_the_expected_texts_and_no_forbidden_text_passes() -> None:
+    log = ["review started", "rows pushed"]
+
+    assert_log_lines(log, "started", "rows pushed", absent=["halted"])
+    assert_log_lines(log, absent=["halted"])
+
+
+@pytest.mark.parametrize(
+    ("present", "absent", "reason"),
+    [
+        (("halted",), (), r"missing \['halted'\]"),
+        (("started",), ("rows",), r"forbidden \['rows'\]"),
+        ((), (), "at least one"),
+    ],
+    ids=["missing text", "forbidden text", "nothing to check"],
+)
+def test_a_log_that_breaks_an_expectation_fails(present: tuple[str, ...], absent: tuple[str, ...], reason: str) -> None:
+    with pytest.raises(AssertionError, match=reason):
+        assert_log_lines(["review started", "rows pushed"], *present, absent=absent)

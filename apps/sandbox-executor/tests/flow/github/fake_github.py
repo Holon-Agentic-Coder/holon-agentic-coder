@@ -40,6 +40,16 @@ def ci_checks_payload(
     ]
 
 
+def ci_check_row(name: str, run_id: str, bucket: str) -> dict[str, Any]:
+    states = {"cancel": "CANCELLED", "fail": "FAILURE", "pending": "IN_PROGRESS", "pass": "SUCCESS"}
+    return {
+        "name": name,
+        "bucket": bucket,
+        "state": states[bucket],
+        "link": f"https://github.com/o/r/actions/runs/{run_id}/job/{run_id}0",
+    }
+
+
 def merge_view(mergeable: str = "MERGEABLE", state: str = "CLEAN", number: int = 1) -> dict[str, Any]:
     return {"number": number, "mergeable": mergeable, "mergeStateStatus": state}
 

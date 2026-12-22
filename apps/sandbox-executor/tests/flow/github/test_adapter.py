@@ -4,6 +4,7 @@ import ast
 import inspect
 import json
 import subprocess
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +17,7 @@ from tests.gh_write_guard import GhWriteBlockedError
 
 TOKEN = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
 PROXY = {"HTTP_PROXY": "http://127.0.0.1:8080"}
+gh_adapter = partial(GitHubAdapter, "/repo", proxy_env=PROXY, which=lambda _: "/usr/bin/gh")
 
 
 class RecordingRun:
@@ -30,10 +32,6 @@ class RecordingRun:
             raise result
         returncode, stdout, stderr = result
         return subprocess.CompletedProcess(argv, returncode, stdout, stderr)
-
-
-def _adapter(run: RecordingRun, which: Any = lambda _: "/usr/bin/gh", proxy: Any = PROXY) -> GitHubAdapter:
-    return GitHubAdapter("/repo", proxy, run=run, which=which)
 
 
 def _assert_pr_call(call: tuple[list[str], dict[str, Any]], argv: list[str], timeout: float = 60) -> None:
@@ -66,21 +64,21 @@ def _assert_pr_call(call: tuple[list[str], dict[str, Any]], argv: list[str], tim
 )
 def test_pr_methods_pin_argv_cwd_env_and_timeout(call, argv, timeout):
     run = RecordingRun()
-    call(_adapter(run))
+    call(gh_adapter(run=run))
     assert len(run.calls) == 1
     _assert_pr_call(run.calls[0], argv, timeout)
 
 
 def test_open_or_update_edits_an_existing_pr_with_only_the_given_fields():
     run = RecordingRun((0, json.dumps({"number": 99, "title": "Old"}), ""), (0, "ok", ""))
-    action, number, result = _adapter(run).open_or_update("feat", "main", "New title", "")
+    action, number, result = gh_adapter(run=run).open_or_update("feat", "main", "New title", "")
     assert (action, number, result.ok) == ("edit", 99, True)
     _assert_pr_call(run.calls[1], ["gh", "pr", "edit", "feat", "--title", "New title"])
 
 
 def test_open_or_update_creates_with_defaults_and_parses_the_pr_number():
     run = RecordingRun((1, "", "no pull requests found"), (0, "https://github.com/o/r/pull/123\n", ""))
-    action, number, result = _adapter(run).open_or_update("feat", "plan", "", "")
+    action, number, result = gh_adapter(run=run).open_or_update("feat", "plan", "", "")
     assert (action, number, result.ok) == ("create", 123, True)
     _assert_pr_call(
         run.calls[1],
@@ -102,7 +100,7 @@ def test_open_or_update_creates_with_defaults_and_parses_the_pr_number():
 
 def test_open_or_update_reports_an_unrunnable_lookup_as_error_without_creating():
     run = RecordingRun(subprocess.TimeoutExpired(["gh"], 60))
-    action, number, result = _adapter(run).open_or_update("feat", "main", "t", "b")
+    action, number, result = gh_adapter(run=run).open_or_update("feat", "main", "t", "b")
     assert (action, number, result.returncode) == ("error", None, 127)
     assert len(run.calls) == 1
 
@@ -110,7 +108,7 @@ def test_open_or_update_reports_an_unrunnable_lookup_as_error_without_creating()
 @pytest.mark.parametrize("stdout", ["{bad json", "[]", '"str"', "42"])
 def test_open_or_update_reports_invalid_view_json_as_error_without_creating(stdout):
     run = RecordingRun((0, stdout, ""))
-    action, number, result = _adapter(run).open_or_update("feat", "main", "t", "b")
+    action, number, result = gh_adapter(run=run).open_or_update("feat", "main", "t", "b")
     assert (action, number, result.ok) == ("error", None, False)
     assert bool(result.error) is True
     assert len(run.calls) == 1
@@ -118,7 +116,7 @@ def test_open_or_update_reports_invalid_view_json_as_error_without_creating(stdo
 
 def test_missing_gh_is_unavailable_and_never_spawns():
     run = RecordingRun()
-    github = _adapter(run, which=lambda _: None)
+    github = gh_adapter(run=run, which=lambda _: None)
     assert github.available is False
     for result in (
         github.ci_checks("1", 5),
@@ -133,14 +131,14 @@ def test_missing_gh_is_unavailable_and_never_spawns():
 
 @pytest.mark.parametrize("exc", [OSError(f"exec failed {TOKEN}"), subprocess.TimeoutExpired(["gh", TOKEN], 60)])
 def test_spawn_failures_become_redacted_127_results(exc):
-    result = _adapter(RecordingRun(exc)).post_review("1", "--comment", "r")
+    result = gh_adapter(run=RecordingRun(exc)).post_review("1", "--comment", "r")
     assert (result.returncode, result.ok) == (127, False)
     assert result.error and TOKEN not in result.error and TOKEN not in result.stderr
 
 
 def test_stderr_and_output_are_redacted_while_json_stdout_is_byte_identical():
     payload = json.dumps([{"name": "ci", "link": f"https://x/{TOKEN}"}])
-    result = _adapter(RecordingRun((1, payload, f"bad token {TOKEN}"))).ci_checks("1", 5)
+    result = gh_adapter(run=RecordingRun((1, payload, f"bad token {TOKEN}"))).ci_checks("1", 5)
     assert result.stdout == payload
     assert TOKEN not in result.stderr
     assert TOKEN not in result.output
@@ -149,38 +147,38 @@ def test_stderr_and_output_are_redacted_while_json_stdout_is_byte_identical():
 def test_merge_runner_forwards_proxy_env_the_merge_timeout_and_defaults_cwd(monkeypatch):
     monkeypatch.delenv("HTTP_PROXY", raising=False)
     run = RecordingRun((0, "out", "err"), (0, "out2", ""), (0, "out3", ""))
-    proc = _adapter(run, which=lambda _: None).gh(["repo", "view"])
+    proc = gh_adapter(run=run, which=lambda _: None).gh(["repo", "view"])
     argv, kwargs = run.calls[0]
     assert argv == ["gh", "repo", "view"]
     assert (kwargs["cwd"], kwargs["timeout"]) == ("/repo", 120)
     assert kwargs["env"]["HTTP_PROXY"] == PROXY["HTTP_PROXY"] and kwargs["env"]["DOCKER_CLI_HINTS"] == "false"
     assert (proc.args, proc.returncode, proc.stdout, proc.stderr) == (["gh", "repo", "view"], 0, "out", "err")
-    _adapter(run, proxy=None).gh(["repo", "view"])
+    gh_adapter(run=run, proxy_env=None).gh(["repo", "view"])
     assert "HTTP_PROXY" not in run.calls[1][1]["env"] and run.calls[1][1]["env"]["DOCKER_CLI_HINTS"] == "false"
-    _adapter(run).gh(["pr", "list"], "/elsewhere")
+    gh_adapter(run=run).gh(["pr", "list"], "/elsewhere")
     assert run.calls[2][1]["cwd"] == "/elsewhere"
 
 
 def test_merge_runner_turns_a_missing_binary_into_a_127_process():
-    proc = _adapter(RecordingRun(FileNotFoundError(f"no gh {TOKEN}"))).gh(["repo", "view"])
+    proc = gh_adapter(run=RecordingRun(FileNotFoundError(f"no gh {TOKEN}"))).gh(["repo", "view"])
     assert proc.returncode == 127 and TOKEN not in proc.stderr
 
 
 def test_pr_head_sha_reads_head_ref_oid_or_none():
     run = RecordingRun((0, json.dumps({"headRefOid": "abc"}), ""), (1, "", "boom"), (0, "not json", ""))
-    github = _adapter(run)
+    github = gh_adapter(run=run)
     assert github.pr_head_sha("7", 10) == "abc"
     assert run.calls[0][0] == ["gh", "pr", "view", "7", "--json", "headRefOid"]
     assert run.calls[0][1]["timeout"] == 10 and run.calls[0][1]["env"]["HTTP_PROXY"] == PROXY["HTTP_PROXY"]
     assert github.pr_head_sha("7") is None
     assert github.pr_head_sha("7") is None
     assert github.pr_head_sha("") is None and len(run.calls) == 3
-    assert _adapter(RecordingRun(), which=lambda _: None).pr_head_sha("7") is None
+    assert gh_adapter(run=RecordingRun(), which=lambda _: None).pr_head_sha("7") is None
 
 
 def test_rerun_failed_pins_argv_cwd_env_and_timeout_and_reads_the_exit_code():
     run = RecordingRun((0, "", ""), (1, "", "run is not failed"))
-    github = _adapter(run)
+    github = gh_adapter(run=run)
     assert github.rerun_failed("4242", 10) is True
     _assert_pr_call(run.calls[0], ["gh", "run", "rerun", "4242", "--failed"], 10)
     assert github.rerun_failed("4242") is False
@@ -189,7 +187,7 @@ def test_rerun_failed_pins_argv_cwd_env_and_timeout_and_reads_the_exit_code():
 
 def test_rerun_run_reruns_the_whole_run_without_failed_and_reads_the_exit_code():
     run = RecordingRun((0, "", ""), (1, "", "cannot rerun"))
-    github = _adapter(run)
+    github = gh_adapter(run=run)
     assert github.rerun_run("77") is True
     _assert_pr_call(run.calls[0], ["gh", "run", "rerun", "77"], 30.0)
     assert github.rerun_run("77", 5) is False
@@ -198,10 +196,10 @@ def test_rerun_run_reruns_the_whole_run_without_failed_and_reads_the_exit_code()
 
 def test_rerun_run_is_false_when_gh_is_missing_or_cannot_be_spawned():
     run = RecordingRun()
-    assert _adapter(run, which=lambda _: None).rerun_run("1") is False
+    assert gh_adapter(run=run, which=lambda _: None).rerun_run("1") is False
     assert run.calls == []
-    assert _adapter(RecordingRun(OSError("exec failed"))).rerun_run("1") is False
-    assert _adapter(RecordingRun(subprocess.TimeoutExpired(["gh"], 30))).rerun_run("1") is False
+    assert gh_adapter(run=RecordingRun(OSError("exec failed"))).rerun_run("1") is False
+    assert gh_adapter(run=RecordingRun(subprocess.TimeoutExpired(["gh"], 30))).rerun_run("1") is False
 
 
 def test_gh_run_rerunner_dispatches_through_the_injected_adapter_and_builds_one_from_the_proxy_env():
@@ -221,10 +219,10 @@ def test_gh_run_rerunner_dispatches_through_the_injected_adapter_and_builds_one_
 
 def test_rerun_failed_is_false_when_gh_is_missing_or_cannot_be_spawned():
     run = RecordingRun()
-    assert _adapter(run, which=lambda _: None).rerun_failed("1", 10) is False
+    assert gh_adapter(run=run, which=lambda _: None).rerun_failed("1", 10) is False
     assert run.calls == []
-    assert _adapter(RecordingRun(OSError("exec failed"))).rerun_failed("1", 10) is False
-    assert _adapter(RecordingRun(subprocess.TimeoutExpired(["gh"], 10))).rerun_failed("1", 10) is False
+    assert gh_adapter(run=RecordingRun(OSError("exec failed"))).rerun_failed("1", 10) is False
+    assert gh_adapter(run=RecordingRun(subprocess.TimeoutExpired(["gh"], 10))).rerun_failed("1", 10) is False
 
 
 @pytest.mark.parametrize("flag", ["--merge", "--squash"])
@@ -293,13 +291,13 @@ def test_adapter_modules_spawn_only_through_subprocess_run():
 @pytest.mark.parametrize("state", ["MERGED", "CLOSED", "merged", "closed"])
 def test_pr_view_number_ignores_inactive_pr_states(state: str) -> None:
     payload = json.dumps({"number": 42, "title": "Done", "state": state})
-    result = _adapter(RecordingRun((0, payload, ""))).pr_view_number("feat")
+    result = gh_adapter(run=RecordingRun((0, payload, ""))).pr_view_number("feat")
     assert (result.ok, result.returncode, result.stdout, result.error) == (False, 1, "", "")
 
 
 def test_pr_view_number_returns_open_pr_payload_intact() -> None:
     payload = json.dumps({"number": 42, "title": "Active", "state": "OPEN"})
-    result = _adapter(RecordingRun((0, payload, ""))).pr_view_number("feat")
+    result = gh_adapter(run=RecordingRun((0, payload, ""))).pr_view_number("feat")
     assert (result.ok, result.returncode, result.stdout, result.error) == (True, 0, payload, "")
 
 
@@ -307,7 +305,7 @@ def test_pr_view_number_returns_open_pr_payload_intact() -> None:
 def test_open_or_update_creates_new_pr_when_branch_pr_is_inactive(state: str) -> None:
     inactive_view = json.dumps({"number": 42, "title": "Old", "state": state})
     run = RecordingRun((0, inactive_view, ""), (0, "https://github.com/o/r/pull/456\n", ""))
-    action, number, result = _adapter(run).open_or_update("feat", "main", "Title", "Body")
+    action, number, result = gh_adapter(run=run).open_or_update("feat", "main", "Title", "Body")
     assert (action, number, result.ok) == ("create", 456, True)
     assert len(run.calls) == 2
     assert run.calls[1][0][:3] == ["gh", "pr", "create"]
@@ -316,7 +314,7 @@ def test_open_or_update_creates_new_pr_when_branch_pr_is_inactive(state: str) ->
 def test_open_or_update_edits_open_pr() -> None:
     open_view = json.dumps({"number": 99, "title": "Old", "state": "OPEN"})
     run = RecordingRun((0, open_view, ""), (0, "ok", ""))
-    action, number, result = _adapter(run).open_or_update("feat", "main", "New title", "New body")
+    action, number, result = gh_adapter(run=run).open_or_update("feat", "main", "New title", "New body")
     assert (action, number, result.ok) == ("edit", 99, True)
     _assert_pr_call(run.calls[1], ["gh", "pr", "edit", "feat", "--title", "New title", "--body", "New body"])
 
@@ -328,7 +326,7 @@ def test_open_or_update_refuses_to_edit_inactive_pr_returned_directly_by_pr_view
     from sandbox_executor.flow.github.adapter_runner import GhResult
 
     run = RecordingRun((0, "https://github.com/o/r/pull/789\n", ""))
-    github = _adapter(run)
+    github = gh_adapter(run=run)
     raw_inactive = GhResult(True, 0, json.dumps({"number": 42, "title": "Old", "state": state}), "")
     monkeypatch.setattr(github, "pr_view_number", lambda _branch: raw_inactive)
 

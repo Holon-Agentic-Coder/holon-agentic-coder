@@ -31,8 +31,12 @@ def _stall_reason(budget_seconds: float = 75.0) -> str:
     return f"review turn cut short: {BudgetBreach('review', 'stall', budget_seconds, budget_seconds).describe()}"
 
 
-def _stalled_ensemble() -> FakeEnsemble:
-    return FakeEnsemble(failed_reviewers(1, 2, 3, reason=_stall_reason()))
+def _run_stalled_loop(context: Any, **loop_options: Any) -> tuple[FakeEnsemble, dict[str, Any]]:
+    ensemble = FakeEnsemble(failed_reviewers(1, 2, 3, reason=_stall_reason()))
+    result = run_review_loop(
+        context, target=EXEC_TARGET, max_iterations=2, ensemble_size=3, run_ensemble_fn=ensemble, **loop_options
+    )
+    return ensemble, result
 
 
 def _forbid(*_args: Any, **_kwargs: Any) -> Any:
@@ -47,12 +51,8 @@ def _fixed_reviewed_head(monkeypatch: pytest.MonkeyPatch, head_sha: str) -> None
     )
 
 
-def _recorded_stop(context: Any) -> dict[str, Any]:
-    return dict(context.review_state.get("review_stall_stop") or {})
-
-
 def _refusal_state(head_sha: str, recorded_budget: float, message: str) -> tuple[Any, Any]:
-    context = _bare_context()
+    context = FlowContext(repo_dir="/nonexistent", execution_branch=EXEC_TARGET, token_reduce=False)
     context.review_state["review_stall_stop"] = {
         "head_sha": head_sha,
         "stall_budget_seconds": recorded_budget,
@@ -61,10 +61,6 @@ def _refusal_state(head_sha: str, recorded_budget: float, message: str) -> tuple
     state = _ReviewLoopState.create(1, 2, False, review_target=EXEC_TARGET)
     state.resolved_target = ReviewTarget(EXEC_TARGET, EXEC_TARGET, head_sha)
     return context, state
-
-
-def _bare_context() -> Any:
-    return FlowContext(repo_dir="/nonexistent", execution_branch=EXEC_TARGET, token_reduce=False)
 
 
 def test_every_reviewer_stalled_requires_all_nonempty_and_stall_cut():
@@ -137,9 +133,8 @@ def test_all_stalled_round_is_not_counted_as_a_review_iteration(tmp_path: Path, 
     monkeypatch.setattr(loop_iteration, "inspect_ci", _forbid)
     _fixed_reviewed_head(monkeypatch, "stalled-head")
     ctx = _ensemble_ctx(tmp_path)
-    ensemble = _stalled_ensemble()
     with _LoopStubs():
-        res = run_review_loop(ctx, target=EXEC_TARGET, max_iterations=2, ensemble_size=3, run_ensemble_fn=ensemble)
+        ensemble, res = _run_stalled_loop(ctx)
     assert ensemble.calls
     assert res["total_iterations"] == 0
     assert res["consensus"]["passes"] == 0
@@ -147,7 +142,7 @@ def test_all_stalled_round_is_not_counted_as_a_review_iteration(tmp_path: Path, 
     assert "75 s turn stall budget" in res["error"]
     assert "HOLON_TURN_STALL_SECONDS" in res["error"]
     assert not [row for row in read_merged_rows(str(tmp_path / LEDGER)) if row.get("review_iteration")]
-    stop = _recorded_stop(ctx)
+    stop = ctx.review_state["review_stall_stop"]
     assert stop["head_sha"] == "stalled-head"
     assert stop["stall_budget_seconds"] == 75.0
     assert "HOLON_TURN_STALL_SECONDS" in stop["message"]
@@ -160,18 +155,10 @@ def test_identical_head_and_budget_retry_is_refused_across_a_checkpoint(
     _fixed_reviewed_head(monkeypatch, "stalled-head")
     ctx = _ensemble_ctx(tmp_path)
     with _LoopStubs():
-        run_review_loop(ctx, target=EXEC_TARGET, max_iterations=2, ensemble_size=3, run_ensemble_fn=_stalled_ensemble())
+        _run_stalled_loop(ctx)
         checkpoint_path = save_checkpoint(ctx, str(tmp_path / "checkpoint.json"))
         restored = load_checkpoint(checkpoint_path).context
-        retry_ensemble = _stalled_ensemble()
-        res = run_review_loop(
-            restored,
-            target=EXEC_TARGET,
-            max_iterations=2,
-            ensemble_size=3,
-            run_ensemble_fn=retry_ensemble,
-            run_resolver_fn=_forbid,
-        )
+        retry_ensemble, res = _run_stalled_loop(restored, run_resolver_fn=_forbid)
     assert retry_ensemble.calls == []
     assert res["consensus"]["approved"] is False
     assert res["consensus"]["status"] == "failed"
@@ -191,17 +178,14 @@ def test_bookkeeping_only_ledger_commit_still_refuses_the_retry(
     _fixed_reviewed_head(monkeypatch, code_head)
     ctx = _ensemble_ctx(work)
     with _LoopStubs():
-        run_review_loop(ctx, target=EXEC_TARGET, max_iterations=2, ensemble_size=3, run_ensemble_fn=_stalled_ensemble())
-        assert _recorded_stop(ctx)["head_sha"] == code_head
+        _run_stalled_loop(ctx)
+        assert ctx.review_state["review_stall_stop"]["head_sha"] == code_head
         append_row(work, {"execution_id": "E-stall-stop"})
         _git(work, "add", LEDGER)
         _git(work, "commit", "-q", "-m", "chore(review): record review ledger rows")
         ledger_head = _git(work, "rev-parse", "HEAD").strip()
         _fixed_reviewed_head(monkeypatch, ledger_head)
-        retry_ensemble = _stalled_ensemble()
-        res = run_review_loop(
-            ctx, target=EXEC_TARGET, max_iterations=2, ensemble_size=3, run_ensemble_fn=retry_ensemble
-        )
+        retry_ensemble, res = _run_stalled_loop(ctx)
     assert retry_ensemble.calls == []
     assert res["consensus"]["status"] == "failed"
     assert "HOLON_TURN_STALL_SECONDS" in res["error"]
@@ -215,16 +199,13 @@ def test_raised_stall_budget_allows_the_retry(
     _fixed_reviewed_head(monkeypatch, _git(work, "rev-parse", "HEAD").strip())
     ctx = _ensemble_ctx(work)
     with _LoopStubs():
-        run_review_loop(ctx, target=EXEC_TARGET, max_iterations=2, ensemble_size=3, run_ensemble_fn=_stalled_ensemble())
-        assert _recorded_stop(ctx)["stall_budget_seconds"] == 75.0
+        _run_stalled_loop(ctx)
+        assert ctx.review_state["review_stall_stop"]["stall_budget_seconds"] == 75.0
         monkeypatch.setenv("HOLON_TURN_STALL_SECONDS", RAISED_SECONDS)
-        retry_ensemble = _stalled_ensemble()
-        res = run_review_loop(
-            ctx, target=EXEC_TARGET, max_iterations=2, ensemble_size=3, run_ensemble_fn=retry_ensemble
-        )
+        retry_ensemble, res = _run_stalled_loop(ctx)
     assert retry_ensemble.calls
     assert "120 s turn stall budget" in res["error"]
-    assert _recorded_stop(ctx)["stall_budget_seconds"] == 120.0
+    assert ctx.review_state["review_stall_stop"]["stall_budget_seconds"] == 120.0
 
 
 def test_advanced_code_head_allows_the_retry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
@@ -232,14 +213,11 @@ def test_advanced_code_head_allows_the_retry(tmp_path: Path, monkeypatch: pytest
     _fixed_reviewed_head(monkeypatch, "stalled-head")
     ctx = _ensemble_ctx(tmp_path)
     with _LoopStubs():
-        run_review_loop(ctx, target=EXEC_TARGET, max_iterations=2, ensemble_size=3, run_ensemble_fn=_stalled_ensemble())
+        _run_stalled_loop(ctx)
         _fixed_reviewed_head(monkeypatch, "advanced-head")
-        retry_ensemble = _stalled_ensemble()
-        res = run_review_loop(
-            ctx, target=EXEC_TARGET, max_iterations=2, ensemble_size=3, run_ensemble_fn=retry_ensemble
-        )
+        retry_ensemble, res = _run_stalled_loop(ctx)
     assert retry_ensemble.calls
-    assert _recorded_stop(ctx)["head_sha"] == "advanced-head"
+    assert ctx.review_state["review_stall_stop"]["head_sha"] == "advanced-head"
     assert res["total_iterations"] == 0
 
 
@@ -248,16 +226,13 @@ def test_a_non_all_stalled_round_clears_the_recorded_stop(tmp_path: Path, monkey
     _fixed_reviewed_head(monkeypatch, "stalled-head")
     ctx = _ensemble_ctx(tmp_path)
     with _LoopStubs():
-        run_review_loop(ctx, target=EXEC_TARGET, max_iterations=2, ensemble_size=3, run_ensemble_fn=_stalled_ensemble())
+        _run_stalled_loop(ctx)
         assert "review_stall_stop" in ctx.review_state
         monkeypatch.setenv("HOLON_TURN_STALL_SECONDS", RAISED_SECONDS)
         run_review_loop(ctx, target=EXEC_TARGET, max_iterations=2, ensemble_size=3, run_ensemble_fn=FakeEnsemble())
         assert "review_stall_stop" not in ctx.review_state
         monkeypatch.setenv("HOLON_TURN_STALL_SECONDS", STALL_SECONDS)
-        retry_ensemble = _stalled_ensemble()
-        res = run_review_loop(
-            ctx, target=EXEC_TARGET, max_iterations=2, ensemble_size=3, run_ensemble_fn=retry_ensemble
-        )
+        _, res = _run_stalled_loop(ctx)
     assert "HOLON_TURN_STALL_SECONDS" not in str(res.get("error") or "")
     assert res["consensus"]["status"] != "failed"
 

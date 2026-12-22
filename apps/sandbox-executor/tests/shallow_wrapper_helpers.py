@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import subprocess
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 
 
@@ -20,3 +20,11 @@ def checked_git(
         error.add_note(error.stderr)
         raise
     return completed.stdout.strip() if strip else completed.stdout
+
+
+def assert_log_lines(lines: Iterable[str], *present: str, absent: Sequence[str] = ()) -> None:
+    assert present or absent, "name at least one expected or forbidden text"
+    log = "\n".join(lines)
+    missing = [text for text in present if text not in log]
+    forbidden = [text for text in absent if text in log]
+    assert not missing and not forbidden, f"missing {missing}, forbidden {forbidden} in log:\n{log}"

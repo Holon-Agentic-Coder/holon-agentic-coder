@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import subprocess
 from pathlib import Path
 
 import pytest
@@ -14,6 +13,7 @@ from scripts.check_ledger_rows_append_only import (
     out_of_order_rows,
     rows,
 )
+from tests.shallow_wrapper_helpers import checked_git
 
 LEDGER = "holon-knowledge/ledger"
 FRAGMENT = f"{LEDGER}/pending/plans/I-1795000001-alpha.jsonl"
@@ -26,10 +26,6 @@ BASE_FILES = {
 }
 
 
-def _git(repo: Path, *args: str) -> str:
-    return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, text=True).stdout.strip()
-
-
 def _commit(repo: Path, files: dict[str, str | None]) -> str:
     for rel, text in files.items():
         if text is None:
@@ -37,15 +33,15 @@ def _commit(repo: Path, files: dict[str, str | None]) -> str:
         else:
             (repo / rel).parent.mkdir(parents=True, exist_ok=True)
             (repo / rel).write_text(text, encoding="utf-8")
-    _git(repo, "add", "-A")
-    _git(repo, "commit", "-q", "--allow-empty", "-m", "change")
-    return _git(repo, "rev-parse", "HEAD")
+    checked_git(repo, "add", "-A")
+    checked_git(repo, "commit", "-q", "--allow-empty", "-m", "change")
+    return checked_git(repo, "rev-parse", "HEAD")
 
 
 @pytest.fixture
 def base(tmp_path: Path) -> tuple[Path, str]:
     repo = tmp_path / "repo"
-    _git(tmp_path, "init", "-q", str(repo))
+    checked_git(tmp_path, "init", "-q", str(repo))
     return repo, _commit(repo, BASE_FILES)
 
 
@@ -158,9 +154,9 @@ def test_main_passes_and_counts_the_files(base: tuple[Path, str], capsys: pytest
 
 def test_rows_added_on_the_base_after_the_branch_point_are_not_edits(base: tuple[Path, str]) -> None:
     repo, branch_point = base
-    _git(repo, "checkout", "-q", "-b", "flow")
+    checked_git(repo, "checkout", "-q", "-b", "flow")
     head = _commit(repo, {f"{LEDGER}/pending/intents/I-1795000003-gamma.jsonl": '{"id": "I-5"}\n'})
-    _git(repo, "checkout", "-q", branch_point)
+    checked_git(repo, "checkout", "-q", branch_point)
     later_base = _commit(repo, {f"{LEDGER}/intents.jsonl": BASE_FILES[f"{LEDGER}/intents.jsonl"] + '{"id": "I-4"}\n'})
 
     assert check_append_only(repo, later_base, head) == ([], 4)
@@ -175,7 +171,7 @@ def test_an_unknown_base_fails_closed(base: tuple[Path, str], capsys: pytest.Cap
 
 def test_a_base_without_common_history_fails_closed(base: tuple[Path, str]) -> None:
     repo, base_sha = base
-    _git(repo, "checkout", "-q", "--orphan", "unrelated")
+    checked_git(repo, "checkout", "-q", "--orphan", "unrelated")
     orphan = _commit(repo, {"README.md": "unrelated\n"})
 
     assert main(["--repo", str(repo), "--base", orphan, "--head", base_sha]) == 2

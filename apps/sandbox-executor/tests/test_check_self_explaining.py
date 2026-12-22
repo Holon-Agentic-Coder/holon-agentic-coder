@@ -13,6 +13,7 @@ import pytest
 from scripts import check_self_explaining, pre_commit_check, self_explaining_diff
 from scripts.self_explaining_comments import find_comments_and_docstrings
 from scripts.self_explaining_diff import added_line_numbers, removed_line_numbers
+from tests.shallow_wrapper_helpers import checked_git
 from tests.test_complexity_gate import (
     MAX_FUNCTION_COMPLEXITY,
     MAX_FUNCTION_NESTING,
@@ -207,27 +208,23 @@ def test_removed_line_numbers_reads_old_side_hunks(diff_text, expected):
     assert {path: set(lines) for path, lines in removed_line_numbers(diff_text).items()} == expected
 
 
-def git(repo: Path, *args: str) -> None:
-    subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True)
-
-
 @pytest.fixture(scope="module")
 def scratch_repo(tmp_path_factory) -> Path:
     repo = tmp_path_factory.mktemp("self-explaining")
     (repo / "module.py").write_text(BASE_PYTHON, encoding="utf-8")
     (repo / "deploy.sh").write_text(BASE_SHELL, encoding="utf-8")
     (repo / "config.yml").write_text(BASE_YAML, encoding="utf-8")
-    git(repo, "init", "-q", "-b", "main")
-    git(repo, "add", ".")
-    git(repo, "commit", "-q", "-m", "base")
-    git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    checked_git(repo, "init", "-q", "-b", "main")
+    checked_git(repo, "add", ".")
+    checked_git(repo, "commit", "-q", "-m", "base")
+    checked_git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
     return repo
 
 
 @pytest.fixture
 def repo(scratch_repo: Path) -> Path:
-    git(scratch_repo, "reset", "-q", "--hard", "origin/main")
-    git(scratch_repo, "clean", "-qfd")
+    checked_git(scratch_repo, "reset", "-q", "--hard", "origin/main")
+    checked_git(scratch_repo, "clean", "-qfd")
     return scratch_repo
 
 
@@ -286,7 +283,7 @@ def test_reason_comments_and_directives_pass(repo):
 
 def test_staged_mode_checks_only_the_index(repo, capsys):
     append(repo / "deploy.sh", "# staged comment\n")
-    git(repo, "add", "deploy.sh")
+    checked_git(repo, "add", "deploy.sh")
     append(repo / "module.py", "OTHER = 2  # unstaged comment\n")
     assert check_self_explaining.main(["--root", str(repo), "--staged"]) == 1
     err = capsys.readouterr().err
@@ -299,17 +296,13 @@ def test_staged_mode_ignores_unstaged_comments(repo):
     assert check_self_explaining.main(["--root", str(repo), "--staged"]) == 0
 
 
-def git_stdout(repo: Path, *args: str) -> str:
-    return subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, text=True).stdout.strip()
-
-
 def committed_repo(repo: Path, files: dict[str, str]) -> Path:
     repo.mkdir(parents=True, exist_ok=True)
-    git(repo, "init", "-q", "-b", "main")
+    checked_git(repo, "init", "-q", "-b", "main")
     for name, text in files.items():
         (repo / name).write_text(text, encoding="utf-8")
-    git(repo, "add", ".")
-    git(repo, "commit", "-q", "-m", "initial")
+    checked_git(repo, "add", ".")
+    checked_git(repo, "commit", "-q", "-m", "initial")
     return repo
 
 
@@ -324,38 +317,40 @@ def test_missing_merge_base_without_remote_fails(tmp_path, capsys):
 
 def test_unrelated_origin_history_fails_after_fetch(tmp_path, capsys):
     upstream = committed_repo(tmp_path / "upstream", {"module.py": BASE_PYTHON})
-    git(tmp_path, "clone", "-q", "--bare", str(upstream), str(tmp_path / "remote.git"))
+    checked_git(tmp_path, "clone", "-q", "--bare", str(upstream), str(tmp_path / "remote.git"))
     local = committed_repo(tmp_path / "local", {"deploy.sh": BASE_SHELL})
-    git(local, "remote", "add", "origin", str(tmp_path / "remote.git"))
+    checked_git(local, "remote", "add", "origin", str(tmp_path / "remote.git"))
     assert check_self_explaining.main(["--root", str(local)]) != 0
     assert "origin/main" in capsys.readouterr().err
-    assert git_stdout(local, "rev-parse", "refs/remotes/origin/main") == git_stdout(upstream, "rev-parse", "HEAD")
+    assert checked_git(local, "rev-parse", "refs/remotes/origin/main") == checked_git(upstream, "rev-parse", "HEAD")
 
 
 def shallow_feature_clone(tmp_path: Path) -> tuple[Path, str]:
     work = committed_repo(tmp_path / "work", {"deploy.sh": BASE_SHELL})
-    base = git_stdout(work, "rev-parse", "HEAD")
-    git(work, "checkout", "-q", "-b", "feature")
+    base = checked_git(work, "rev-parse", "HEAD")
+    checked_git(work, "checkout", "-q", "-b", "feature")
     append(work / "deploy.sh", "echo feature\n")
-    git(work, "commit", "-q", "-am", "feature")
-    git(work, "checkout", "-q", "main")
+    checked_git(work, "commit", "-q", "-am", "feature")
+    checked_git(work, "checkout", "-q", "main")
     append(work / "deploy.sh", "echo main\n")
-    git(work, "commit", "-q", "-am", "later main")
+    checked_git(work, "commit", "-q", "-am", "later main")
     bare = tmp_path / "remote.git"
-    git(tmp_path, "clone", "-q", "--bare", str(work), str(bare))
+    checked_git(tmp_path, "clone", "-q", "--bare", str(work), str(bare))
     clone = tmp_path / "clone"
-    git(tmp_path, "clone", "-q", "--depth", "1", "--single-branch", "--branch", "feature", bare.as_uri(), str(clone))
-    git(clone, "config", "user.name", "Self Explaining Test")
-    git(clone, "config", "user.email", "self-explaining@example.invalid")
+    checked_git(
+        tmp_path, "clone", "-q", "--depth", "1", "--single-branch", "--branch", "feature", bare.as_uri(), str(clone)
+    )
+    checked_git(clone, "config", "user.name", "Self Explaining Test")
+    checked_git(clone, "config", "user.email", "self-explaining@example.invalid")
     return clone, base
 
 
 def test_merge_base_deepens_shallow_clone(tmp_path):
     clone, base = shallow_feature_clone(tmp_path)
-    assert git_stdout(clone, "rev-parse", "--is-shallow-repository") == "true"
+    assert checked_git(clone, "rev-parse", "--is-shallow-repository") == "true"
     assert self_explaining_diff.existing_merge_base(clone) is None
     assert self_explaining_diff.merge_base(clone) == base
-    assert git_stdout(clone, "rev-parse", "--is-shallow-repository") == "false"
+    assert checked_git(clone, "rev-parse", "--is-shallow-repository") == "false"
 
 
 def test_shallow_clone_check_runs_after_deepening(tmp_path, capsys):
@@ -381,7 +376,7 @@ def test_violation_report_counts_per_file_and_total(repo, capsys):
 def test_staged_mode_passes_without_merge_base(tmp_path, capsys):
     committed_repo(tmp_path, {"deploy.sh": BASE_SHELL})
     append(tmp_path / "deploy.sh", "echo staged\n")
-    git(tmp_path, "add", "deploy.sh")
+    checked_git(tmp_path, "add", "deploy.sh")
     assert check_self_explaining.main(["--root", str(tmp_path), "--staged"]) == 0
     assert "passed (1 changed file(s))" in capsys.readouterr().out
 
@@ -425,8 +420,8 @@ def test_all_mode_passes_on_a_clean_tracked_tree(tmp_path, capsys):
 def test_all_mode_fails_on_an_injected_docstring(tmp_path, capsys):
     work = committed_files(tmp_path, "injected-docstring")
     (work / "module.py").write_text('"""Added module docstring."""\nVALUE = 1\n', encoding="utf-8")
-    git(work, "add", ".")
-    git(work, "commit", "-q", "-m", "inject docstring")
+    checked_git(work, "add", ".")
+    checked_git(work, "commit", "-q", "-m", "inject docstring")
     assert check_self_explaining.main(["--root", str(work), "--all"]) == 1
     err = capsys.readouterr().err
     assert "module.py:1: module docstring" in err
@@ -436,8 +431,8 @@ def test_all_mode_fails_on_an_injected_docstring(tmp_path, capsys):
 def test_all_mode_fails_on_an_injected_prose_comment(tmp_path, capsys):
     work = committed_files(tmp_path, "injected-comment")
     (work / "deploy.sh").write_text("#!/usr/bin/env bash\n# explains the echo\necho hello\n", encoding="utf-8")
-    git(work, "add", ".")
-    git(work, "commit", "-q", "-m", "inject comment")
+    checked_git(work, "add", ".")
+    checked_git(work, "commit", "-q", "-m", "inject comment")
     assert check_self_explaining.main(["--root", str(work), "--all"]) == 1
     assert "deploy.sh:2: comment (" in capsys.readouterr().err
 
@@ -508,7 +503,7 @@ def test_no_step_summary_without_the_variable(repo, tmp_path):
     before = set(tmp_path.rglob("*"))
     append(repo / "module.py", DOCSTRING_AND_COMMENT_ADDITION)
     assert run_check_script(repo, {}).returncode == 1
-    git(repo, "checkout", "-q", "--", "module.py")
+    checked_git(repo, "checkout", "-q", "--", "module.py")
     append(repo / "module.py", "VALUE_TWO = 2\n")
     assert run_check_script(repo, {}).returncode == 0
     assert not (tmp_path / "summary.md").exists()
@@ -539,13 +534,13 @@ def test_step_summary_counts_removed_docstrings_and_comments(repo, tmp_path):
 
 def test_counts_json_compares_head_with_merge_base(tmp_path):
     work = committed_repo(tmp_path / "work", {"module.py": BASE_PYTHON})
-    git(work, "update-ref", "refs/remotes/origin/main", "HEAD")
-    git(work, "checkout", "-q", "-b", "feature")
+    checked_git(work, "update-ref", "refs/remotes/origin/main", "HEAD")
+    checked_git(work, "checkout", "-q", "-b", "feature")
     module = work / "module.py"
     module.write_text(module.read_text(encoding="utf-8").replace("# Existing comment.\n", ""), "utf-8")
     append(module, '\n\ndef added():\n    """Added docstring."""\n')
-    git(work, "commit", "-q", "-am", "feature")
-    git(work, "checkout", "-q", "main")
+    checked_git(work, "commit", "-q", "-am", "feature")
+    checked_git(work, "checkout", "-q", "main")
     append(module, "OTHER = 2  # working tree comment\n")
     completed = run_check_script(work, {}, "--head", "feature", "--counts-json")
     assert completed.returncode == 0
@@ -562,7 +557,7 @@ def test_staged_mode_counts_removed_comment(repo, tmp_path):
     summary = tmp_path / "summary.md"
     module = repo / "module.py"
     module.write_text(module.read_text(encoding="utf-8").replace("# Existing comment.\n", ""), "utf-8")
-    git(repo, "add", "module.py")
+    checked_git(repo, "add", "module.py")
     completed = run_check_script(repo, {STEP_SUMMARY_VARIABLE: str(summary)}, "--staged")
     assert completed.returncode == 0
     assert "| Removed comments (not '# why:') | 1 |" in summary.read_text(encoding="utf-8")
@@ -577,14 +572,14 @@ def test_staged_mode_rejects_head(repo):
 def test_self_explaining_diff_public_helpers_cover_staged_untracked_and_commit_ranges(tmp_path):
     work = committed_repo(tmp_path / "diff_helpers", {"module.py": "ALPHA = 1\nBETA = 2\n"})
     (work / "module.py").write_text("ALPHA = 1\nGAMMA = 3\n", encoding="utf-8")
-    git(work, "add", "module.py")
+    checked_git(work, "add", "module.py")
 
     staged_changed = self_explaining_diff.staged_changed_files(work)
     staged_removed = self_explaining_diff.staged_removed_files(work)
     assert [(item.path, item.added_lines) for item in staged_changed] == [("module.py", frozenset({2}))]
     assert [(item.path, item.removed_lines) for item in staged_removed] == [("module.py", frozenset({2}))]
 
-    git(work, "commit", "-q", "-m", "replace beta with gamma")
+    checked_git(work, "commit", "-q", "-m", "replace beta with gamma")
     between = self_explaining_diff.changed_files_between(work, "HEAD~1", "HEAD")
     assert [(item.path, item.added_lines) for item in between] == [("module.py", frozenset({2}))]
 

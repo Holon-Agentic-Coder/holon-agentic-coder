@@ -1,0 +1,22 @@
+from __future__ import annotations
+
+import subprocess
+from collections.abc import Mapping
+from pathlib import Path
+
+
+def checked_git(
+    cwd: Path | str,
+    *args: str,
+    env: Mapping[str, str] | None = None,
+    stdin: str | None = None,
+    strip: bool = True,
+) -> str:
+    try:
+        completed = subprocess.run(
+            ["git", *args], cwd=cwd, env=env, input=stdin, check=True, capture_output=True, text=True
+        )
+    except subprocess.CalledProcessError as error:
+        error.add_note(error.stderr)
+        raise
+    return completed.stdout.strip() if strip else completed.stdout

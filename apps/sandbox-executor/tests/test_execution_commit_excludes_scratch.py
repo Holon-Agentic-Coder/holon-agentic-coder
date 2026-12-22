@@ -22,6 +22,7 @@ from tests.executor_fixtures import (
     _agent_turns_use_run_cmd,  # noqa: F401  (autouse fixture)
     _workspace_is_mounted,  # noqa: F401  (autouse fixture)
 )
+from tests.shallow_wrapper_helpers import checked_git
 from tests.test_repository_hygiene import LOCAL_NOTES_DIR
 
 
@@ -70,7 +71,7 @@ class _ScratchHarness:
         subprocess.run(["git", "init", "-q", "--bare", "-b", "main", self.bare], check=True)
         subprocess.run(["git", "init", "-q", "-b", "main", self.seed], check=True)
         for key, val in (("user.email", "t@holon.com"), ("user.name", "T"), ("commit.gpgsign", "false")):
-            self.git(self.seed, "config", key, val)
+            checked_git(self.seed, "config", key, val)
         files = {
             "src/codebase.py": "def app(): pass\n",
             "holon-knowledge/ledger/plans.jsonl": json.dumps(
@@ -84,21 +85,17 @@ class _ScratchHarness:
             os.makedirs(os.path.dirname(full), exist_ok=True)
             with open(full, "w", encoding="utf-8") as f:
                 f.write(content)
-        self.git(self.seed, "add", "-A")
-        self.git(self.seed, "commit", "-q", "-m", "plan")
-        self.git(self.seed, "push", "-q", self.bare, f"HEAD:refs/heads/{PLAN_BRANCH}")
-        self.plan_tip = self.git(self.seed, "rev-parse", "HEAD").strip()
+        checked_git(self.seed, "add", "-A")
+        checked_git(self.seed, "commit", "-q", "-m", "plan")
+        checked_git(self.seed, "push", "-q", self.bare, f"HEAD:refs/heads/{PLAN_BRANCH}")
+        self.plan_tip = checked_git(self.seed, "rev-parse", "HEAD")
         self.runs = 0
         self.workspace = ""
-
-    @staticmethod
-    def git(cwd: str, *args: str) -> str:
-        return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True).stdout
 
     def run_executor(self, first_turn, *, breach=None, returncode: int = 0) -> tuple[int, str, str]:
         self.runs += 1
         workspace = os.path.join(self.root, f"workspace-{self.runs}")
-        self.git(self.root, "clone", "-q", "--branch", PLAN_BRANCH, self.bare, workspace)
+        checked_git(self.root, "clone", "-q", "--branch", PLAN_BRANCH, self.bare, workspace)
         self.workspace = workspace
 
         def fake_run_turn(_cmd, **kwargs):
@@ -123,7 +120,9 @@ class _ScratchHarness:
         return code, stdout.getvalue(), stderr.getvalue()
 
     def exec_branch(self) -> str:
-        out = self.git(self.workspace, "for-each-ref", "--format=%(refname:short)", "refs/heads/I-456/P-123/")
+        out = checked_git(
+            self.workspace, "for-each-ref", "--format=%(refname:short)", "refs/heads/I-456/P-123/", strip=False
+        )
         branches = sorted(b for b in out.split() if "/E-" in b)
         assert len(branches) == 1
         return branches[0]
@@ -151,7 +150,7 @@ def test_completion_commit_excludes_untracked_sidecar_scratch_and_logs_skipped_p
     assert code == 0, stderr
     branch = scratch_harness.exec_branch()
     committed_tree = set(
-        scratch_harness.git(scratch_harness.workspace, "ls-tree", "-r", "--name-only", branch).splitlines()
+        checked_git(scratch_harness.workspace, "ls-tree", "-r", "--name-only", branch, strip=False).splitlines()
     )
     assert "src/codebase.py" in committed_tree
     for scratch in scratch_paths:
@@ -168,8 +167,8 @@ def test_completion_commit_does_not_readd_scratch_after_agent_removed_earlier_co
     def turn(workspace: str, notes_path: str) -> None:
         with open(os.path.join(workspace, "src/codebase.py"), "a", encoding="utf-8") as f:
             f.write("def step_one(): return 1\n")
-        scratch_harness.git(workspace, "add", "src/codebase.py")
-        scratch_harness.git(workspace, "commit", "-q", "-m", "Step 1")
+        checked_git(workspace, "add", "src/codebase.py")
+        checked_git(workspace, "commit", "-q", "-m", "Step 1")
         scratch_paths.extend(_write_scratch_tree(workspace))
         os.makedirs(os.path.dirname(notes_path), exist_ok=True)
         with open(notes_path, "w", encoding="utf-8") as f:
@@ -179,7 +178,7 @@ def test_completion_commit_does_not_readd_scratch_after_agent_removed_earlier_co
     assert code == 0, stderr
     branch = scratch_harness.exec_branch()
     committed_tree = set(
-        scratch_harness.git(scratch_harness.workspace, "ls-tree", "-r", "--name-only", branch).splitlines()
+        checked_git(scratch_harness.workspace, "ls-tree", "-r", "--name-only", branch, strip=False).splitlines()
     )
     for scratch in scratch_paths:
         assert scratch not in committed_tree
@@ -206,11 +205,13 @@ def test_failed_run_partial_work_commit_excludes_sidecar_scratch_and_logs_skippe
     branch = scratch_harness.exec_branch()
     partial_commit = f"{branch}~1"
     partial_files = set(
-        scratch_harness.git(scratch_harness.workspace, "show", "--name-only", "--format=", partial_commit).splitlines()
+        checked_git(
+            scratch_harness.workspace, "show", "--name-only", "--format=", partial_commit, strip=False
+        ).splitlines()
     )
     assert partial_files == {"src/codebase.py"}
     committed_tree = set(
-        scratch_harness.git(scratch_harness.workspace, "ls-tree", "-r", "--name-only", branch).splitlines()
+        checked_git(scratch_harness.workspace, "ls-tree", "-r", "--name-only", branch, strip=False).splitlines()
     )
     for scratch in scratch_paths:
         assert scratch not in committed_tree
@@ -222,12 +223,12 @@ def test_host_interrupted_salvage_with_only_scratch_files_makes_no_commit_and_lo
     scratch_harness: _ScratchHarness,
 ) -> None:
     workspace = os.path.join(scratch_harness.root, "workspace-host-salvage")
-    scratch_harness.git(scratch_harness.root, "clone", "-q", "--branch", PLAN_BRANCH, scratch_harness.bare, workspace)
+    checked_git(scratch_harness.root, "clone", "-q", "--branch", PLAN_BRANCH, scratch_harness.bare, workspace)
     for key, val in (("user.email", "t@holon.com"), ("user.name", "T"), ("commit.gpgsign", "false")):
-        scratch_harness.git(workspace, "config", key, val)
+        checked_git(workspace, "config", key, val)
     exec_branch = "I-456/P-123/E-999-ANA-G4A/_"
-    scratch_harness.git(workspace, "checkout", "-q", "-b", exec_branch)
-    head_before = scratch_harness.git(workspace, "rev-parse", "HEAD").strip()
+    checked_git(workspace, "checkout", "-q", "-b", exec_branch)
+    head_before = checked_git(workspace, "rev-parse", "HEAD")
 
     scratch_paths = _write_scratch_tree(workspace)
     assert _status_paths(workspace)[0] == []
@@ -241,7 +242,7 @@ def test_host_interrupted_salvage_with_only_scratch_files_makes_no_commit_and_lo
     )
     result = salvage_leftovers(ctx, "I-456/P-123")
     assert result.sha is None
-    assert scratch_harness.git(workspace, "rev-parse", "HEAD").strip() == head_before
+    assert checked_git(workspace, "rev-parse", "HEAD") == head_before
     joined_logs = "\n".join(ctx.logs)
     for scratch in scratch_paths:
         assert scratch in joined_logs

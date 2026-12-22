@@ -10,6 +10,8 @@ from sandbox_executor.entrypoint.test_failure_classify import Diagnosis, Failure
 from sandbox_executor.entrypoint.test_failure_loop import LoopOutcome
 from sandbox_executor.entrypoint.test_measurement import TEST_TIMEOUT_ENV, run_test_task
 
+from tests.shallow_wrapper_helpers import checked_git
+
 PEAK_KEYS = {"test_peak_memory_fraction", "test_peak_memory_over_budget"}
 
 
@@ -170,23 +172,19 @@ def test_the_stage_clock_reads_the_stage_timer_and_reserves_one_run_and_one_fix(
     assert clock.remaining() == 250.0
 
 
-def _git(cwd: Path, *args: str) -> None:
-    subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True)
-
-
 def _init_repo(tmp_path: Path, *, target_branch: str = "main") -> Path:
     repo = tmp_path / "repo"
     (repo / "tests").mkdir(parents=True)
     (repo / "tests" / "test_pre.py").write_text("def test_known(): assert False\n")
     (repo / "app.py").write_text("X = 1\n")
-    _git(repo, "init", "-q", "-b", target_branch)
-    _git(repo, "config", "user.name", "Test")
-    _git(repo, "config", "user.email", "test@example.com")
-    _git(repo, "add", ".")
-    _git(repo, "commit", "-q", "-m", "base")
-    _git(repo, "checkout", "-q", "-b", "feature")
+    checked_git(repo, "init", "-q", "-b", target_branch)
+    checked_git(repo, "config", "user.name", "Test")
+    checked_git(repo, "config", "user.email", "test@example.com")
+    checked_git(repo, "add", ".")
+    checked_git(repo, "commit", "-q", "-m", "base")
+    checked_git(repo, "checkout", "-q", "-b", "feature")
     (repo / "app.py").write_text("X = 2\n")
-    _git(repo, "commit", "-q", "-am", "unrelated change")
+    checked_git(repo, "commit", "-q", "-am", "unrelated change")
     return repo
 
 

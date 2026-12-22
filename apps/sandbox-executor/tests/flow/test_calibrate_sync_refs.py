@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import subprocess
 from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
@@ -14,6 +13,8 @@ from sandbox_executor.flow.github import pr
 from sandbox_executor.flow.review import loop
 from sandbox_executor.flow.stages import review
 from sandbox_executor.flow.stages.review import run_review_stage
+
+from tests.shallow_wrapper_helpers import checked_git
 
 PLAN = "I-1-root--1-child/P-2-ab12cd34-a-m/_"
 EXEC = "I-1-root--1-child/P-2-ab12cd34-a-m/E-3-ef56ab78-a-m/_"
@@ -30,10 +31,6 @@ def recorder(stdout: str = "", returncode: int = 0) -> tuple[list[list[str]], Ca
         return SimpleNamespace(returncode=returncode, stdout=stdout, stderr="")
 
     return calls, run
-
-
-def git(cwd: Path, *args: str) -> str:
-    return subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, check=True).stdout.strip()
 
 
 def test_divergence_count_uses_qualified_refs_and_a_separator(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -103,20 +100,20 @@ def test_review_numstat_is_skipped_for_an_unresolvable_branch(tmp_path: Path, mo
 def test_divergence_count_on_a_real_nested_branch_ignores_a_colliding_tag_and_path(tmp_path: Path) -> None:
     # why: git resolves a same-named tag before a branch, so an unqualified ref would count the tag's history
     origin = tmp_path / "origin.git"
-    git(tmp_path, "init", "-q", "--bare", "-b", "main", str(origin))
+    checked_git(tmp_path, "init", "-q", "--bare", "-b", "main", str(origin))
     host = tmp_path / "host"
-    git(tmp_path, "clone", "-q", str(origin), str(host))
-    git(host, "checkout", "-qb", "main")
-    git(host, "commit", "-q", "--allow-empty", "-m", "base")
-    git(host, "checkout", "-qb", EXEC)
-    git(host, "push", "-q", "origin", "main", EXEC)
-    git(host, "commit", "-q", "--allow-empty", "-m", "local one")
-    git(host, "commit", "-q", "--allow-empty", "-m", "local two")
-    git(host, "tag", EXEC, "main")
+    checked_git(tmp_path, "clone", "-q", str(origin), str(host))
+    checked_git(host, "checkout", "-qb", "main")
+    checked_git(host, "commit", "-q", "--allow-empty", "-m", "base")
+    checked_git(host, "checkout", "-qb", EXEC)
+    checked_git(host, "push", "-q", "origin", "main", EXEC)
+    checked_git(host, "commit", "-q", "--allow-empty", "-m", "local one")
+    checked_git(host, "commit", "-q", "--allow-empty", "-m", "local two")
+    checked_git(host, "tag", EXEC, "main")
     collision = host / "origin" / EXEC
     collision.parent.mkdir(parents=True)
     collision.write_text("not a ref\n", encoding="utf-8")
-    local_sha = git(host, "rev-parse", f"refs/heads/{EXEC}")
-    origin_sha = git(host, "rev-parse", f"refs/remotes/origin/{EXEC}")
+    local_sha = checked_git(host, "rev-parse", f"refs/heads/{EXEC}")
+    origin_sha = checked_git(host, "rev-parse", f"refs/remotes/origin/{EXEC}")
     message = _divergence_message(str(host), EXEC, local_sha, origin_sha)
     assert "holds 2 commit(s)" in message

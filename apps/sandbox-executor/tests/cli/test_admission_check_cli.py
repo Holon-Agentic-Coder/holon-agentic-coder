@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -14,6 +13,8 @@ from sandbox_executor.flow.admission_decision import AdmissionConflict, Admissio
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.in_flight_liveness import FOUND_ON_REMOTE, BlockerProvenance
 from sandbox_executor.touch_set import TouchSet, TouchSetEntry
+
+from tests.shallow_wrapper_helpers import checked_git
 
 _ADMITTED_LINE = "admitted: no overlap with open pull requests, flows in flight or whole-tree ratchet paths"
 _FILES = {"src/pkg/__init__.py": "", "src/pkg/core.py": "VALUE = 1\n"}
@@ -37,20 +38,16 @@ _DEFERRED = AdmissionDecision(
 )
 
 
-def _git(repo: Path, *args: str) -> None:
-    subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, text=True)
-
-
 @pytest.fixture
 def repo(tmp_path: Path) -> Path:
     path = tmp_path / "repo"
     path.mkdir()
-    _git(path, "init", "-b", "main", "-q")
+    checked_git(path, "init", "-b", "main", "-q")
     for rel, text in _FILES.items():
         (path / rel).parent.mkdir(parents=True, exist_ok=True)
         (path / rel).write_text(text, encoding="utf-8")
-        _git(path, "add", rel)
-        _git(path, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", f"add {rel}")
+        checked_git(path, "add", rel)
+        checked_git(path, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", f"add {rel}")
     return path
 
 

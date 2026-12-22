@@ -1,7 +1,6 @@
 import io
 import json
 import logging
-import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -32,6 +31,7 @@ from sandbox_executor.git_flow_worktrees import ensure_flow_worktree_off_default
 from sandbox_executor.launcher import coherence as coherence_module
 from sandbox_executor.launcher.coherence import FlowProxyChoice
 
+from tests.shallow_wrapper_helpers import checked_git
 from tests.worktree_repo_templates import build_checkout_behind_origin, copy_of
 
 _NO_PROXY = FlowProxyChoice(spawn_sidecar=False, attach_running_proxy=False)
@@ -40,22 +40,18 @@ _SLUG = "redirect-me"
 _FLOW_RUNNER_ARGS = ["--agent", "antigravity-agent", "--model", "gemini-3.8-flash-medium", "--dry-run", "--json"]
 
 
-def _git(repo: Path, *args: str) -> str:
-    return subprocess.run(["git", *args], cwd=str(repo), check=True, capture_output=True, text=True).stdout.strip()
-
-
 def _commit(repo: Path, name: str) -> str:
     (repo / name).write_text(f"{name}\n", encoding="utf-8")
-    _git(repo, "add", name)
-    _git(repo, "commit", "-q", "-m", f"Add {name}")
-    return _git(repo, "rev-parse", "HEAD")
+    checked_git(repo, "add", name)
+    checked_git(repo, "commit", "-q", "-m", f"Add {name}")
+    return checked_git(repo, "rev-parse", "HEAD")
 
 
 def _snapshot(repo: Path) -> tuple[str, str, str]:
     return (
-        _git(repo, "rev-parse", "HEAD"),
-        _git(repo, "symbolic-ref", "--short", "HEAD"),
-        _git(repo, "status", "--porcelain"),
+        checked_git(repo, "rev-parse", "HEAD"),
+        checked_git(repo, "symbolic-ref", "--short", "HEAD"),
+        checked_git(repo, "status", "--porcelain"),
     )
 
 
@@ -118,7 +114,7 @@ def test_normalise_base_branch(given: str | None, expected: str) -> None:
 
 def test_detached_head_is_not_a_default_branch_worktree(main_repo: dict[str, Path]) -> None:
     checkout = main_repo["checkout"]
-    _git(checkout, "checkout", "-q", "--detach")
+    checked_git(checkout, "checkout", "-q", "--detach")
 
     assert checked_out_branch(str(checkout)) is None
     assert is_default_branch_worktree(str(checkout), "origin/main") is False
@@ -129,7 +125,7 @@ def test_repository_default_branch_reads_origin_head(main_repo: dict[str, Path],
     checkout = main_repo["checkout"]
     assert repository_default_branch(str(checkout)) == "main"
 
-    _git(checkout, "remote", "set-head", "origin", "--delete")
+    checked_git(checkout, "remote", "set-head", "origin", "--delete")
     assert repository_default_branch(str(checkout)) == "main"
     assert repository_default_branch(str(tmp_path / "missing")) == "main"
 
@@ -143,8 +139,8 @@ def test_off_default_refuses_a_derived_path_that_is_not_a_worktree(main_repo: di
 
 def test_off_default_refuses_a_flow_worktree_on_the_base_branch(main_repo: dict[str, Path]) -> None:
     checkout = main_repo["checkout"]
-    _git(checkout, "checkout", "-q", "-b", "side")
-    _git(checkout, "worktree", "add", "-q", str(main_repo["flow"]), "main")
+    checked_git(checkout, "checkout", "-q", "-b", "side")
+    checked_git(checkout, "worktree", "add", "-q", str(main_repo["flow"]), "main")
 
     with pytest.raises(RuntimeError, match="has the base branch 'main' checked out"):
         ensure_flow_worktree_off_default(str(checkout), _SLUG, "main")
@@ -161,9 +157,9 @@ def test_off_default_derives_the_sibling_from_the_top_level(main_repo: dict[str,
 
 def _assert_flow_worktree_off_origin_main(main_repo: dict[str, Path]) -> None:
     flow, checkout = main_repo["flow"], main_repo["checkout"]
-    assert _git(flow, "symbolic-ref", "--short", "HEAD") == f"flow-{_SLUG}"
-    assert _git(flow, "rev-parse", "HEAD") == _git(checkout, "rev-parse", "origin/main")
-    assert _git(flow, "rev-parse", "HEAD") != _git(checkout, "rev-parse", "main")
+    assert checked_git(flow, "symbolic-ref", "--short", "HEAD") == f"flow-{_SLUG}"
+    assert checked_git(flow, "rev-parse", "HEAD") == checked_git(checkout, "rev-parse", "origin/main")
+    assert checked_git(flow, "rev-parse", "HEAD") != checked_git(checkout, "rev-parse", "main")
 
 
 @pytest.mark.parametrize("implicit", [False, True], ids=["explicit-target", "default-dot"])
@@ -190,7 +186,7 @@ def test_flow_from_the_main_worktree_runs_in_flow_slug(
     assert f"Target worktree '{checkout}' has the base branch 'main' checked out" in caplog.text
     assert exit_codes[-1] == 0
     assert _snapshot(checkout) == before
-    assert f"worktree {checkout}\nHEAD {before[0]}\nbranch refs/heads/main" in _git(
+    assert f"worktree {checkout}\nHEAD {before[0]}\nbranch refs/heads/main" in checked_git(
         checkout, "worktree", "list", "--porcelain"
     )
 
@@ -221,19 +217,19 @@ def test_every_stage_and_the_checkpoint_use_the_flow_worktree(
 
 def test_an_existing_flow_worktree_is_reused(main_repo: dict[str, Path]) -> None:
     checkout, flow = main_repo["checkout"], main_repo["flow"]
-    _git(checkout, "worktree", "add", "-q", "-b", f"flow-{_SLUG}", str(flow), "origin/main")
+    checked_git(checkout, "worktree", "add", "-q", "-b", f"flow-{_SLUG}", str(flow), "origin/main")
     marker = _commit(flow, "marker.txt")
 
     pipeline_calls, _, _ = _run([str(main_repo["intent"]), *_FLOW_RUNNER_ARGS, "--target-worktree", str(checkout)])
 
     assert pipeline_calls[0][1]["context"].target_worktree == str(flow)
-    assert _git(flow, "rev-parse", "HEAD") == marker
+    assert checked_git(flow, "rev-parse", "HEAD") == marker
     assert _flow_siblings(main_repo["root"]) == [f"flow-{_SLUG}"]
 
 
 def test_a_target_on_another_branch_is_used_as_it_is(main_repo: dict[str, Path]) -> None:
     feature = main_repo["root"] / "feature"
-    _git(main_repo["checkout"], "worktree", "add", "-q", "-b", "feature-x", str(feature), "origin/main")
+    checked_git(main_repo["checkout"], "worktree", "add", "-q", "-b", "feature-x", str(feature), "origin/main")
 
     pipeline_calls, exit_codes, _ = _run(
         [str(main_repo["intent"]), *_FLOW_RUNNER_ARGS, "--target-worktree", str(feature)]
@@ -378,7 +374,7 @@ def test_direct_entry_points_refuse_a_default_branch_worktree(main_repo: dict[st
 def test_direct_entry_points_run_on_another_branch(main_repo: dict[str, Path], argv: list[str]) -> None:
     feature = main_repo["root"] / "feature"
     # why: on the review branch itself: the review-loop container dispatch reviews that branch's worktree in place.
-    _git(main_repo["checkout"], "worktree", "add", "-q", "-b", "I-1/P-2/E-3/_", str(feature), "origin/main")
+    checked_git(main_repo["checkout"], "worktree", "add", "-q", "-b", "I-1/P-2/E-3/_", str(feature), "origin/main")
 
     code, stderr, callees = _run_direct([*argv, "--target-worktree", str(feature)])
 

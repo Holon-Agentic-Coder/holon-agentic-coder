@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import dataclasses
 import json
-import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +20,7 @@ from sandbox_executor.calibration_self_check import (
 
 from tests.calibrate_scenarios import build_self_check_flow_repo, own_path_copy
 from tests.repo_templates import shared_template
+from tests.shallow_wrapper_helpers import checked_git
 
 PLAN = "I-1-sc/P-2-sc/_"
 EXEC_ID = "E-3-sc"
@@ -138,18 +138,14 @@ def test_same_commit_accepts_abbreviations() -> None:
     assert not same_commit("abc1234", "abd1234")
 
 
-def git(repo: Path, *args: str) -> str:
-    return subprocess.run(["git", *args], cwd=repo, capture_output=True, text=True, check=True).stdout.strip()
-
-
 def commit(repo: Path, message: str, files: dict[str, str]) -> str:
     for rel, text in files.items():
         path = repo / rel
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
-    git(repo, "add", "--", *files)
-    git(repo, "commit", "-qm", message)
-    return git(repo, "rev-parse", "HEAD")
+    checked_git(repo, "add", "--", *files)
+    checked_git(repo, "commit", "-qm", message)
+    return checked_git(repo, "rev-parse", "HEAD")
 
 
 @pytest.fixture(scope="session")
@@ -168,14 +164,16 @@ def flow_repo(flow_repo_template: Path, tmp_path: Path) -> Path:
 
 
 def test_target_only_paths_excludes_the_pr_own_files(flow_repo: Path) -> None:
-    merge_base = git(flow_repo, "merge-base", "main", EXEC)
-    paths = target_only_paths(str(flow_repo), f"refs/heads/{PLAN}", merge_base, git(flow_repo, "rev-parse", EXEC))
+    merge_base = checked_git(flow_repo, "merge-base", "main", EXEC)
+    paths = target_only_paths(
+        str(flow_repo), f"refs/heads/{PLAN}", merge_base, checked_git(flow_repo, "rev-parse", EXEC)
+    )
     assert paths == frozenset({"main/other.py"})
 
 
 def test_reaches_through_metadata_and_merges_only(flow_repo: Path) -> None:
-    approved = git(flow_repo, "rev-parse", EXEC)
-    git(flow_repo, "checkout", "-q", EXEC)
+    approved = checked_git(flow_repo, "rev-parse", EXEC)
+    checked_git(flow_repo, "checkout", "-q", EXEC)
     rows = commit(
         flow_repo, "chore(review): record review ledger rows", {"holon-knowledge/ledger/reviews.jsonl": "x\n"}
     )
@@ -186,20 +184,20 @@ def test_reaches_through_metadata_and_merges_only(flow_repo: Path) -> None:
 
 
 def test_run_calibrate_fails_closed_before_touching_the_repository(flow_repo: Path) -> None:
-    head = git(flow_repo, "rev-parse", EXEC)
-    pr_one = git(flow_repo, "rev-parse", f"{EXEC}~2")
-    git(flow_repo, "checkout", "-q", "main")
+    head = checked_git(flow_repo, "rev-parse", EXEC)
+    pr_one = checked_git(flow_repo, "rev-parse", f"{EXEC}~2")
+    checked_git(flow_repo, "checkout", "-q", "main")
     with pytest.raises(CalibrationSelfCheckError) as excinfo:
         run_calibrate(EXEC, target_worktree=str(flow_repo), approved_head=pr_one)
     assert excinfo.value.conditions == ("evaluated_not_approved",)
-    assert git(flow_repo, "rev-parse", EXEC) == head
-    assert git(flow_repo, "branch", "--list", "*calibrated") == ""
-    assert git(flow_repo, "status", "--porcelain") == ""
+    assert checked_git(flow_repo, "rev-parse", EXEC) == head
+    assert checked_git(flow_repo, "branch", "--list", "*calibrated") == ""
+    assert checked_git(flow_repo, "status", "--porcelain") == ""
 
 
 def test_run_calibrate_passes_a_consistent_report(flow_repo: Path) -> None:
-    head = git(flow_repo, "rev-parse", EXEC)
-    git(flow_repo, "checkout", "-q", "main")
+    head = checked_git(flow_repo, "rev-parse", EXEC)
+    checked_git(flow_repo, "checkout", "-q", "main")
     report = run_calibrate(EXEC, target_worktree=str(flow_repo), skip_commit=True, approved_head=head)
     assert report.evaluated_commit_sha == head
     assert report.diff_base == "target_merge_base"
@@ -208,50 +206,52 @@ def test_run_calibrate_passes_a_consistent_report(flow_repo: Path) -> None:
 
 @pytest.fixture
 def adapted_merge_repo(tmp_path: Path) -> Path:
-    git(tmp_path, "init", "-q", "-b", "main")
+    checked_git(tmp_path, "init", "-q", "-b", "main")
     commit(tmp_path, "base", {"base.txt": "base\n"})
-    git(tmp_path, "checkout", "-qb", PLAN)
+    checked_git(tmp_path, "checkout", "-qb", PLAN)
     commit(tmp_path, "plan", {"plans/I-1-sc/P-2-sc.md": "# Plan\n"})
-    git(tmp_path, "checkout", "-qb", EXEC)
+    checked_git(tmp_path, "checkout", "-qb", EXEC)
     commit(tmp_path, "pr one", {"src/own.py": "one\n"})
-    git(tmp_path, "checkout", "-q", "main")
+    checked_git(tmp_path, "checkout", "-q", "main")
     commit(tmp_path, "main adds", {"main/added.py": "first\nsecond\n"})
-    git(tmp_path, "checkout", "-q", EXEC)
-    git(tmp_path, "merge", "-q", "--no-ff", "--no-commit", "main")
+    checked_git(tmp_path, "checkout", "-q", EXEC)
+    checked_git(tmp_path, "merge", "-q", "--no-ff", "--no-commit", "main")
     (tmp_path / "main/added.py").write_text("first\nadapted\n", encoding="utf-8")
-    git(tmp_path, "add", "--", "main/added.py")
-    git(tmp_path, "commit", "-qm", "merge main, adapting main/added.py")
+    checked_git(tmp_path, "add", "--", "main/added.py")
+    checked_git(tmp_path, "commit", "-qm", "merge main, adapting main/added.py")
     ledger = json.dumps(_row(EXEC_ID, "success", 1)) + "\n"
     commit(tmp_path, "ledger", {"holon-knowledge/ledger/executions.jsonl": ledger})
-    git(tmp_path, "update-ref", "refs/remotes/origin/main", "refs/heads/main")
-    assert len(git(tmp_path, "rev-list", "--parents", "-n1", "HEAD~1").split()) == 3
-    assert "main/added.py" in git(tmp_path, "diff-tree", "--cc", "--name-only", "HEAD~1").splitlines()
+    checked_git(tmp_path, "update-ref", "refs/remotes/origin/main", "refs/heads/main")
+    assert len(checked_git(tmp_path, "rev-list", "--parents", "-n1", "HEAD~1").split()) == 3
+    assert "main/added.py" in checked_git(tmp_path, "diff-tree", "--cc", "--name-only", "HEAD~1").splitlines()
     return tmp_path
 
 
 def test_merge_commit_adapting_a_target_added_file_is_the_pr_own(adapted_merge_repo: Path) -> None:
     repo = adapted_merge_repo
-    merge_base = git(repo, "merge-base", "main", EXEC)
-    head = git(repo, "rev-parse", EXEC)
+    merge_base = checked_git(repo, "merge-base", "main", EXEC)
+    head = checked_git(repo, "rev-parse", EXEC)
     assert "main/added.py" not in target_only_paths(str(repo), f"refs/heads/{PLAN}", merge_base, head)
-    git(repo, "checkout", "-q", "main")
+    checked_git(repo, "checkout", "-q", "main")
     report = run_calibrate(EXEC, target_worktree=str(repo), skip_commit=True, approved_head=head)
     assert "main/added.py" in report.changed_paths
     assert "src/own.py" in report.changed_paths
 
 
 def test_file_changed_only_on_target_is_still_target_only(flow_repo: Path) -> None:
-    merge_base = git(flow_repo, "merge-base", "main", EXEC)
-    paths = target_only_paths(str(flow_repo), f"refs/heads/{PLAN}", merge_base, git(flow_repo, "rev-parse", EXEC))
+    merge_base = checked_git(flow_repo, "merge-base", "main", EXEC)
+    paths = target_only_paths(
+        str(flow_repo), f"refs/heads/{PLAN}", merge_base, checked_git(flow_repo, "rev-parse", EXEC)
+    )
     assert "main/other.py" in paths
     inputs = dataclasses.replace(CONSISTENT, counted_paths=("src/own.py", "main/other.py"), target_only_paths=paths)
     assert self_check_report(inputs) == ["counted_target_only_file"]
 
 
 def test_clean_merge_without_adaptation_reports_no_violation(flow_repo: Path) -> None:
-    merge_base = git(flow_repo, "merge-base", "main", EXEC)
-    head = git(flow_repo, "rev-parse", EXEC)
+    merge_base = checked_git(flow_repo, "merge-base", "main", EXEC)
+    head = checked_git(flow_repo, "rev-parse", EXEC)
     paths = target_only_paths(str(flow_repo), f"refs/heads/{PLAN}", merge_base, head)
-    counted = tuple(git(flow_repo, "diff", "--name-only", f"{merge_base}...{head}").splitlines())
+    counted = tuple(checked_git(flow_repo, "diff", "--name-only", f"{merge_base}...{head}").splitlines())
     assert paths.isdisjoint(counted)
     assert self_check_report(dataclasses.replace(CONSISTENT, counted_paths=counted, target_only_paths=paths)) == []

@@ -10,13 +10,11 @@ from sandbox_executor.entrypoint.test_failure_loop import LoopOutcome, LoopPorts
 from sandbox_executor.entrypoint.test_failure_record import STAGE_4, TestFailureEvidence
 from sandbox_executor.entrypoint.test_measurement import measure_from_result
 
+from tests.shallow_wrapper_helpers import checked_git
+
 PRE_EXISTING_ID = "tests/test_pre.py::test_known"
 NEW_ID = "tests/test_new.py::test_introduced"
 UNTRACKED_ID = "tests/test_untracked.py::test_fresh"
-
-
-def _git(cwd: Path, *args: str) -> None:
-    subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True)
 
 
 def _init_repo(tmp_path: Path, *, target_branch: str = "main") -> Path:
@@ -25,14 +23,14 @@ def _init_repo(tmp_path: Path, *, target_branch: str = "main") -> Path:
     (repo / "tests" / "test_pre.py").write_text("def test_known(): assert False\n")
     (repo / "tests" / "test_new.py").write_text("def test_introduced(): assert True\n")
     (repo / "app.py").write_text("VALUE = 1\n")
-    _git(repo, "init", "-q", "-b", target_branch)
-    _git(repo, "config", "user.name", "Resolver Test")
-    _git(repo, "config", "user.email", "resolver@example.com")
-    _git(repo, "add", ".")
-    _git(repo, "commit", "-q", "-m", "base")
-    _git(repo, "checkout", "-q", "-b", "feature")
+    checked_git(repo, "init", "-q", "-b", target_branch)
+    checked_git(repo, "config", "user.name", "Resolver Test")
+    checked_git(repo, "config", "user.email", "resolver@example.com")
+    checked_git(repo, "add", ".")
+    checked_git(repo, "commit", "-q", "-m", "base")
+    checked_git(repo, "checkout", "-q", "-b", "feature")
     (repo / "app.py").write_text("VALUE = 2\n")
-    _git(repo, "commit", "-q", "-am", "unrelated app change")
+    checked_git(repo, "commit", "-q", "-am", "unrelated app change")
     return repo
 
 
@@ -174,13 +172,13 @@ def test_mixed_pre_existing_and_new_failure_blocks_the_gate(tmp_path: Path, monk
 
 def _touch_committed(repo: Path) -> str:
     (repo / "tests" / "test_pre.py").write_text("def test_known(): assert 1 == 2\n")
-    _git(repo, "commit", "-q", "-am", "touch pre-existing test")
+    checked_git(repo, "commit", "-q", "-am", "touch pre-existing test")
     return PRE_EXISTING_ID
 
 
 def _touch_staged(repo: Path) -> str:
     (repo / "tests" / "test_pre.py").write_text("def test_known(): assert 1 == 3\n")
-    _git(repo, "add", "tests/test_pre.py")
+    checked_git(repo, "add", "tests/test_pre.py")
     return PRE_EXISTING_ID
 
 

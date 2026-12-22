@@ -14,11 +14,9 @@ from sandbox_executor.cli.commands import _flow_worktree as flow_worktree
 from sandbox_executor.flow import FlowContext, FlowStage, PipelineEngine, StageResult, StageStatus, save_checkpoint
 from sandbox_executor.git_flow import is_working_tree, target_worktree_problem
 
+from tests.shallow_wrapper_helpers import checked_git
+
 _FLOW_RUNNER_ARGS = ["--agent", "antigravity-agent", "--model", "gemini-3.8-flash-medium", "--dry-run", "--json"]
-
-
-def _git(*args: str, cwd: str | None = None) -> None:
-    subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True)
 
 
 @pytest.fixture
@@ -28,19 +26,19 @@ def repos(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Path]:
     monkeypatch.chdir(outside)
     src = tmp_path / "src_repo"
     src.mkdir()
-    _git("init", "-q", cwd=str(src))
-    _git("config", "user.name", "Hermetic Test", cwd=str(src))
-    _git("config", "user.email", "test@hermetic.local", cwd=str(src))
-    _git("checkout", "-q", "-B", "main", cwd=str(src))
+    checked_git(src, "init", "-q")
+    checked_git(src, "config", "user.name", "Hermetic Test")
+    checked_git(src, "config", "user.email", "test@hermetic.local")
+    checked_git(src, "checkout", "-q", "-B", "main")
     (src / "README.md").write_text("# Hermetic\n", encoding="utf-8")
     (src / "pkg").mkdir()
     (src / "pkg" / "mod.py").write_text("", encoding="utf-8")
-    _git("add", ".", cwd=str(src))
-    _git("commit", "-q", "-m", "Initial commit", cwd=str(src))
+    checked_git(src, "add", ".")
+    checked_git(src, "commit", "-q", "-m", "Initial commit")
     bare = tmp_path / "bare.git"
-    _git("clone", "-q", "--bare", str(src), str(bare))
+    checked_git(tmp_path, "clone", "-q", "--bare", str(src), str(bare))
     attached = tmp_path / "attached"
-    _git("worktree", "add", "-q", "-b", "attached-branch", str(attached), "main", cwd=str(src))
+    checked_git(src, "worktree", "add", "-q", "-b", "attached-branch", str(attached), "main")
     plain = tmp_path / "plain"
     plain.mkdir()
     intent = tmp_path / "intent.json"

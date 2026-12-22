@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -15,6 +14,8 @@ from sandbox_executor.flow.admission_decision import AdmissionConflict, Admissio
 from sandbox_executor.flow.github.pr_links import parse_issue_reference
 from sandbox_executor.flow.in_flight_liveness import FOUND_ON_REMOTE, BlockerProvenance
 from sandbox_executor.orchestration import StaticLaunchReport
+
+from tests.shallow_wrapper_helpers import checked_git
 
 _ORIGIN_URL = "https://github.com/acme/demo.git"
 _ISSUE_BODY = "Update `src/pkg/core.py`.\n\n## Acceptance\n- [ ] `src/pkg/core.py` reports readiness\n"
@@ -43,21 +44,17 @@ _REFUSED = AdmissionDecision(
 )
 
 
-def _git(repo: Path, *args: str) -> None:
-    subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, text=True)
-
-
 @pytest.fixture
 def repo(tmp_path: Path) -> Path:
     path = tmp_path / "repo"
     path.mkdir()
-    _git(path, "init", "-b", "main", "-q")
-    _git(path, "remote", "add", "origin", _ORIGIN_URL)
+    checked_git(path, "init", "-b", "main", "-q")
+    checked_git(path, "remote", "add", "origin", _ORIGIN_URL)
     target = path / "src/pkg/core.py"
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text("VALUE = 1\n", encoding="utf-8")
-    _git(path, "add", "src/pkg/core.py")
-    _git(path, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "init")
+    checked_git(path, "add", "src/pkg/core.py")
+    checked_git(path, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "init")
     return path
 
 

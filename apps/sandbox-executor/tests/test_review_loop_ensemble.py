@@ -26,6 +26,7 @@ from tests.review_loop_stubs import (
     _posts,
     _rows,
 )
+from tests.shallow_wrapper_helpers import checked_git
 from tests.test_review_loop import (  # noqa: F401 - _sandboxed_clean_reviewers is an autouse fixture
     _ledger_rows,
     _loop,
@@ -556,20 +557,17 @@ def test_build_review_request_diffs_base_to_head_without_metadata_paths(tmp_path
     from sandbox_executor.review_ensemble import build_review_request
     from sandbox_executor.review_target import ReviewTarget
 
-    def git(*args: str) -> str:
-        return subprocess.run(["git", *args], cwd=tmp_path, check=True, capture_output=True, text=True).stdout.strip()
-
-    git("init", "-q", "-b", "main")
+    checked_git(tmp_path, "init", "-q", "-b", "main")
     (tmp_path / "README.md").write_text("base\n")
-    git("add", "-A")
-    git("commit", "-q", "-m", "base")
-    git("checkout", "-q", "-b", "feature")
+    checked_git(tmp_path, "add", "-A")
+    checked_git(tmp_path, "commit", "-q", "-m", "base")
+    checked_git(tmp_path, "checkout", "-q", "-b", "feature")
     (tmp_path / "src.py").write_text("print('changed')\n")
     (tmp_path / "plans").mkdir()
     (tmp_path / "plans" / "P-1.md").write_text("plan\n")
-    git("add", "-A")
-    git("commit", "-q", "-m", "change")
-    head = git("rev-parse", "HEAD")
+    checked_git(tmp_path, "add", "-A")
+    checked_git(tmp_path, "commit", "-q", "-m", "change")
+    head = checked_git(tmp_path, "rev-parse", "HEAD")
 
     target = ReviewTarget(raw="feature", head_branch="feature", head_sha=head, title="Real title", body="Real body")
     request = build_review_request(target, "main", 2, "fallback title", "fallback body", str(tmp_path))

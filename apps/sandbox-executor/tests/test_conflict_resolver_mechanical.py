@@ -11,6 +11,7 @@ from sandbox_executor.entrypoint.conflict_resolver_mechanical import resolve_mec
 from sandbox_executor.entrypoint.conflict_resolver_verify import RESOLVED, Verdict
 
 from tests.hermetic_fixtures import uv_available
+from tests.shallow_wrapper_helpers import checked_git
 
 LEDGER_PATHS = [
     "holon-knowledge/ledger/intents.jsonl",
@@ -18,10 +19,6 @@ LEDGER_PATHS = [
     "holon-knowledge/ledger/executions.jsonl",
     "holon-knowledge/ledger/pending/2026/executions.jsonl",
 ]
-
-
-def _git(repo: Path, *args: str) -> str:
-    return subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, text=True).stdout
 
 
 def _write(repo: Path, rel: str, text: str) -> None:
@@ -32,15 +29,15 @@ def _write(repo: Path, rel: str, text: str) -> None:
 
 def _commit(repo: Path, rel: str, text: str, message: str) -> None:
     _write(repo, rel, text)
-    _git(repo, "add", rel)
-    _git(repo, "commit", "-q", "-m", message)
+    checked_git(repo, "add", rel)
+    checked_git(repo, "commit", "-q", "-m", message)
 
 
 def _init(repo: Path) -> None:
     repo.mkdir()
-    _git(repo, "init", "-q", "-b", "main")
-    _git(repo, "config", "user.email", "t@example.com")
-    _git(repo, "config", "user.name", "T")
+    checked_git(repo, "init", "-q", "-b", "main")
+    checked_git(repo, "config", "user.email", "t@example.com")
+    checked_git(repo, "config", "user.name", "T")
 
 
 def _marked(ours: str, theirs: str) -> str:
@@ -54,7 +51,7 @@ def _synthetic_conflict(tmp_path: Path, rel: str, base: str | None, ours: str, t
     if base is not None:
         _commit(repo, rel, base, "base")
     _write(repo, rel, _marked(ours, theirs))
-    merge_base = _git(repo, "rev-parse", "HEAD").strip()
+    merge_base = checked_git(repo, "rev-parse", "HEAD")
     return repo, merge_base
 
 
@@ -62,11 +59,11 @@ def _merged_ledger_conflict(tmp_path: Path, rel: str, base: str, ours: str, thei
     repo = tmp_path / "repo"
     _init(repo)
     _commit(repo, rel, base, "base")
-    _git(repo, "checkout", "-q", "-b", "feature")
+    checked_git(repo, "checkout", "-q", "-b", "feature")
     _commit(repo, rel, ours, "ours rows")
-    _git(repo, "checkout", "-q", "main")
+    checked_git(repo, "checkout", "-q", "main")
     _commit(repo, rel, theirs, "theirs rows")
-    merge_base = _git(repo, "rev-parse", "HEAD~1").strip()
+    merge_base = checked_git(repo, "rev-parse", "HEAD~1")
     merge = subprocess.run(["git", "merge", "--no-commit", "feature"], cwd=repo, capture_output=True, text=True)
     assert merge.returncode != 0
     return repo, merge_base
@@ -181,7 +178,7 @@ def _uv_lock_conflict_repo(tmp_path: Path) -> tuple[Path, str]:
     _init(repo)
     _commit(repo, "README.md", "seed\n", "seed")
     _write(repo, "uv.lock", "<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> feature\n")
-    return repo, _git(repo, "rev-parse", "HEAD").strip()
+    return repo, checked_git(repo, "rev-parse", "HEAD")
 
 
 def test_uv_lock_conflict_regenerates_and_settles(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

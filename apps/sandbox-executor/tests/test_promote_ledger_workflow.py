@@ -8,6 +8,7 @@ import pytest
 
 from scripts.self_explaining_comments import find_comments_and_docstrings
 from tests.git_global_isolation import isolate_git_global_config
+from tests.shallow_wrapper_helpers import checked_git
 from tests.test_workflow_triggers import parse_triggers
 
 _KEY = re.compile(r"^([A-Za-z0-9_-]+):\s*(.*)$")
@@ -248,10 +249,6 @@ def test_the_readme_names_the_promotion_pull_requests_and_the_optional_fallback(
         assert demand not in workflow_bullet.lower()
 
 
-def _git(cwd: Path, *args: str) -> str:
-    return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
-
-
 @pytest.fixture
 def step_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
     isolate_git_global_config(monkeypatch, tmp_path / "git-global")
@@ -296,16 +293,16 @@ def _gh_calls(env: dict[str, str]) -> list[str]:
 
 def _promoted_clone(tmp_path: Path) -> tuple[Path, Path]:
     remote = tmp_path / "origin.git"
-    _git(tmp_path, "init", "-q", "--bare", "-b", "main", str(remote))
+    checked_git(tmp_path, "init", "-q", "--bare", "-b", "main", str(remote))
     clone = tmp_path / "clone"
-    _git(tmp_path, "clone", "-q", str(remote), str(clone))
+    checked_git(tmp_path, "clone", "-q", str(remote), str(clone))
     fragment = clone / _LEDGER / "pending" / "plans" / "I-1-a.jsonl"
     fragment.parent.mkdir(parents=True)
     fragment.write_text('{"plan_id": "P-1"}\n', encoding="utf-8")
     (clone / _LEDGER / "plans.jsonl").write_text('{"plan_id": "P-0"}\n', encoding="utf-8")
-    _git(clone, "add", "-A")
-    _git(clone, "commit", "-qm", "seed")
-    _git(clone, "push", "-q", "origin", "HEAD:refs/heads/main")
+    checked_git(clone, "add", "-A")
+    checked_git(clone, "commit", "-qm", "seed")
+    checked_git(clone, "push", "-q", "origin", "HEAD:refs/heads/main")
     fragment.unlink()
     (clone / _LEDGER / "plans.jsonl").write_text('{"plan_id": "P-0"}\n{"plan_id": "P-1"}\n', encoding="utf-8")
     return remote, clone
@@ -313,13 +310,13 @@ def _promoted_clone(tmp_path: Path) -> tuple[Path, Path]:
 
 def test_the_commit_step_opens_one_pull_request_and_leaves_main_alone(tmp_path: Path, step_env: dict[str, str]) -> None:
     remote, clone = _promoted_clone(tmp_path)
-    main_before = _git(remote, "rev-parse", "refs/heads/main")
+    main_before = checked_git(remote, "rev-parse", "refs/heads/main")
     _run_step(_COMMIT_STEP, clone, step_env)
-    assert _git(remote, "rev-parse", "refs/heads/main") == main_before
+    assert checked_git(remote, "rev-parse", "refs/heads/main") == main_before
     branch = "refs/heads/holon-ledger-promote/run-42"
-    assert "[ledger-promote]" in _git(remote, "log", "-1", "--format=%s", branch)
-    assert _git(remote, "log", "-1", "--format=%an", branch) == "holon-ledger-bot"
-    assert _git(remote, "rev-parse", f"{branch}~1") == main_before
+    assert "[ledger-promote]" in checked_git(remote, "log", "-1", "--format=%s", branch)
+    assert checked_git(remote, "log", "-1", "--format=%an", branch) == "holon-ledger-bot"
+    assert checked_git(remote, "rev-parse", f"{branch}~1") == main_before
     creates = [call for call in _gh_calls(step_env) if call.startswith("pr create")]
     assert len(creates) == 1
     assert "--base main --head holon-ledger-promote/run-42" in creates[0]

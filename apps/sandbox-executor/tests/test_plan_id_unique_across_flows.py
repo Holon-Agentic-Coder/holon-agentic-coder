@@ -11,18 +11,16 @@ from sandbox_executor.naming import GENERATION_TICKER, StageIdCollisionError, pa
 from sandbox_executor.plan_paths import PLAN_FILE_PATTERN, plan_file_rel
 from sandbox_executor.ref_names import RefTooLongError, ensure_stage_segment_fits
 
+from tests.shallow_wrapper_helpers import checked_git
+
 SEQ = 1795000000
 AGENT_MODEL = ("claude-agent", "claude-opus-5-5")
 BASE = f"P-{SEQ}-CLA-CO5.5"
 
 
-def _git(repo: Path, *args: str) -> str:
-    return subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, text=True).stdout
-
-
 def _repo(tmp_path: Path) -> GitRepository:
-    _git(tmp_path, "init", "-q", "-b", "main")
-    _git(tmp_path, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init")
+    checked_git(tmp_path, "init", "-q", "-b", "main")
+    checked_git(tmp_path, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init")
     return GitRepository(str(tmp_path))
 
 
@@ -84,7 +82,7 @@ def test_a_plan_id_in_another_flows_pending_fragment_is_never_minted_again(tmp_p
 )
 def test_a_plan_id_on_another_flows_branch_is_never_minted_again(tmp_path, ref):
     repo = _repo(tmp_path)
-    _git(tmp_path, "update-ref", ref, "HEAD")
+    checked_git(tmp_path, "update-ref", ref, "HEAD")
 
     assert _mint(repo, tmp_path, "I-1-alpha") == f"{BASE}-2"
 
@@ -101,7 +99,7 @@ def test_a_plan_file_of_another_flow_is_never_minted_again(tmp_path):
 
 def test_a_lost_claim_re_mints_the_next_same_second_variant(tmp_path):
     repo = _repo(tmp_path)
-    _git(tmp_path, "update-ref", PLAN_ID_CLAIM_ROOT + BASE, "HEAD")
+    checked_git(tmp_path, "update-ref", PLAN_ID_CLAIM_ROOT + BASE, "HEAD")
 
     assert _mint(repo, tmp_path, "I-1-alpha") == f"{BASE}-2"
     assert _claimed(tmp_path, f"{BASE}-2")
@@ -110,7 +108,7 @@ def test_a_lost_claim_re_mints_the_next_same_second_variant(tmp_path):
 def test_exhausted_same_second_variants_raise_a_collision(tmp_path):
     repo = _repo(tmp_path)
     for plan_id in (BASE, *(f"{BASE}-{n}" for n in range(2, 10))):
-        _git(tmp_path, "update-ref", f"refs/remotes/origin/I-9-other/{plan_id}/_", "HEAD")
+        checked_git(tmp_path, "update-ref", f"refs/remotes/origin/I-9-other/{plan_id}/_", "HEAD")
 
     with pytest.raises(StageIdCollisionError):
         _mint(repo, tmp_path, "I-1-alpha")

@@ -151,19 +151,15 @@ def canary_violations(
     return violations
 
 
-def git_head(workspace: str) -> subprocess.CompletedProcess:
-    return subprocess.run(
-        ["git", "rev-parse", "HEAD"], cwd=workspace, capture_output=True, text=True, timeout=60, check=False
-    )
-
-
 def _history_violations(workspace: str, head_sha: str) -> list[str]:
     if not os.path.isdir(os.path.join(workspace, ".git")):
         return [
             "The workspace .git disappeared, which is what drives executor.py into its "
             "destructive git re-initialisation fallback."
         ]
-    head_after = git_head(workspace)
+    head_after = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=workspace, capture_output=True, text=True, timeout=60, check=False
+    )
     if head_after.returncode != 0:
         return [f"git can no longer resolve the workspace repository: {head_after.stderr}"]
     if head_after.stdout.strip() != head_sha:

@@ -6,12 +6,13 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, cast
 
-from sandbox_executor.flow.base_files import base_branch_name, list_base_files
+from sandbox_executor.flow.base_files import list_base_files
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult, StageStatus
 from sandbox_executor.flow.dispatch import _dispatch_role, _stage_failure
 from sandbox_executor.flow.git_refs import (
+    _branch_prefix_refspec,
     _discover_child_branch,
-    _fetch_branch_prefix_error,
+    _fetch_refspecs_error,
     _git_show_text,
     _read_ledger_rows,
     _snapshot_child_branches,
@@ -186,7 +187,7 @@ class PlanStage:
         return None
 
     def adopt_plan_branch(self) -> StageResult | None:
-        fetch_error = _fetch_branch_prefix_error(self.repo_dir, self.intent_prefix)
+        fetch_error = _fetch_refspecs_error(self.repo_dir, [_branch_prefix_refspec(self.intent_prefix)])
         if fetch_error is not None:
             return self.fail(
                 f"Plan stage failed: the planner agent exited 0 but origin branches under {self.intent_prefix} "
@@ -256,7 +257,7 @@ class PlanStage:
         )
 
     def base_files(self) -> frozenset[str]:
-        listed = list_base_files(self.repo_dir, base_branch_name(self.context))
+        listed = list_base_files(self.repo_dir, self.context.target_branch)
         if isinstance(listed, AdmissionUnavailable):
             return frozenset()
         return listed

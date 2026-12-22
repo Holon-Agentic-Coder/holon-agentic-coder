@@ -4,12 +4,13 @@ import atexit
 import contextlib
 import fcntl
 import glob
+import json
 import logging
 import os
 import re
 import time
 import uuid
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 
 import sandbox_executor.flow.process_reaper as process_reaper
 from sandbox_executor.exit_errors import FlowRunLockRefused
@@ -82,7 +83,7 @@ def _read_text(descriptor: int) -> str:
 
 def _write_holder(descriptor: int, holder: RunLockHolder) -> None:
     os.ftruncate(descriptor, 0)
-    os.pwrite(descriptor, holder.to_json().encode("utf-8"), 0)
+    os.pwrite(descriptor, json.dumps(asdict(holder), sort_keys=True).encode("utf-8"), 0)
     os.fsync(descriptor)
 
 

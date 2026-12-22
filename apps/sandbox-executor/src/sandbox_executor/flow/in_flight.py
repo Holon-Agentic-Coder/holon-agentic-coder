@@ -6,6 +6,7 @@ import re
 import subprocess
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import partial
 from typing import Any, Protocol
 
 from sandbox_executor.event_hub_error_match import is_event_hub_error
@@ -22,6 +23,7 @@ from sandbox_executor.ref_names import INTENT_SUFFIX
 from sandbox_executor.touch_set import TouchSet
 
 GitRunner = Callable[[list[str], str], subprocess.CompletedProcess[str]]
+host_git: GitRunner = partial(run_git, check=False)
 
 # why: more open flow pull requests than this make discovery fail closed rather than silently truncate
 MAX_OPEN_PULL_REQUESTS = 50
@@ -63,10 +65,6 @@ class AdmissionUnavailable:
 class PullRequestRef:
     number: int
     state: str
-
-
-def host_git(args: list[str], cwd: str) -> subprocess.CompletedProcess[str]:
-    return run_git(args, cwd=cwd, check=False)
 
 
 def read_plan_touch_set(repo_dir: str, plan_branch: str) -> TouchSet | None:

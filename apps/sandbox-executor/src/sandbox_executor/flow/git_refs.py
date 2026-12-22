@@ -38,8 +38,8 @@ SHORT_SHA_LOG_LENGTH = 12
 LEDGER_DIR_PREFIX = "holon-knowledge/ledger/"
 
 
-def _fetch_branch_prefix_error(repo_dir: str, prefix: str) -> str | None:
-    return _fetch_refspecs_error(repo_dir, [f"+{LOCAL_HEAD_REF_PREFIX}{prefix}/*:{ORIGIN_REF_PREFIX}{prefix}/*"])
+def _branch_prefix_refspec(prefix: str) -> str:
+    return f"+{LOCAL_HEAD_REF_PREFIX}{prefix}/*:{ORIGIN_REF_PREFIX}{prefix}/*"
 
 
 def _fetch_refspecs_error(repo_dir: str, refspecs: list[str], remote: str = ORIGIN_REMOTE) -> str | None:
@@ -56,7 +56,7 @@ def _fetch_refspecs_error(repo_dir: str, refspecs: list[str], remote: str = ORIG
 
 
 def _fetch_branch_prefix(repo_dir: str, prefix: str) -> bool:
-    return _fetch_branch_prefix_error(repo_dir, prefix) is None
+    return _fetch_refspecs_error(repo_dir, [_branch_prefix_refspec(prefix)]) is None
 
 
 def _resolve_branch_ref(repo_dir: str, branch: str, prefer_remote: bool = True) -> str | None:
@@ -225,19 +225,15 @@ def _append_superseding_execution_row(
     context: FlowContext, exec_branch: str, row: dict[str, Any], base_ref: str | None = None
 ) -> str | None:
     message = f"execute: record {row.get('status') or 'superseding'} row for {row.get('execution_id')}"
-    if base_ref is None:
-        return _append_ledger_row(context, exec_branch, "executions.jsonl", row, message)
-    return _append_ledger_row_at(context, (exec_branch, base_ref), "executions.jsonl", row, message)
+    target = exec_branch if base_ref is None else (exec_branch, base_ref)
+    return _append_ledger_row(context, target, "executions.jsonl", row, message)
 
 
-def _append_ledger_row(context: FlowContext, branch: str, ledger: str, row: dict[str, Any], msg: str) -> str | None:
-    return _append_ledger_row_at(context, (branch, f"{ORIGIN_REF_PREFIX}{branch}"), ledger, row, msg)
-
-
-def _append_ledger_row_at(
-    context: FlowContext, target: tuple[str, str], ledger: str, row: dict[str, Any], msg: str
+def _append_ledger_row(
+    context: FlowContext, target: str | tuple[str, str], ledger: str, row: dict[str, Any], msg: str
 ) -> str | None:
-    (branch, base_ref), repo_dir = target, context.target_worktree
+    branch, base_ref = target if isinstance(target, tuple) else (target, f"{ORIGIN_REF_PREFIX}{target}")
+    repo_dir = context.target_worktree
     ledger_rel = f"{LEDGER_DIR_PREFIX}{ledger}"
     try:
         with _ledger_worktree(repo_dir, base_ref, run_git) as worktree:

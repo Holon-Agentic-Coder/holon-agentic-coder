@@ -8,7 +8,7 @@ import re
 import socket
 import subprocess
 import sys
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -95,7 +95,7 @@ def lock_file(common_dir: Path, slug: str = SLUG) -> Path:
 def write_lock_record(common_dir: Path, worktree: Path, pid: int, host: str = HOST) -> Path:
     holder = RunLockHolder(pid, host, "2026-12-04T05:00:00+00:00", SLUG, str(worktree), "run123")
     path = lock_file(common_dir)
-    path.write_text(holder.to_json(), encoding="utf-8")
+    path.write_text(json.dumps(asdict(holder), sort_keys=True), encoding="utf-8")
     return path
 
 

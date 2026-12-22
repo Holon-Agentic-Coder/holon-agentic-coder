@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import os
 import socket
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from datetime import UTC, datetime
 
 
@@ -42,9 +42,6 @@ class RunLockHolder:
             )
         except (ValueError, TypeError, KeyError):
             return None
-
-    def to_json(self) -> str:
-        return json.dumps(asdict(self), sort_keys=True)
 
     def describe(self) -> str:
         return f"pid {self.pid} on {self.host} since {self.started_at}"

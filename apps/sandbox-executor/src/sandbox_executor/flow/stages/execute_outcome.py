@@ -5,8 +5,9 @@ from typing import Any, Protocol
 from sandbox_executor.decomposition_rule import DECISION_DECOMPOSED, DECISION_OVER_BUDGET, DecompositionDecision
 from sandbox_executor.flow.context import FlowContext, StageResult
 from sandbox_executor.flow.git_refs import (
+    _branch_prefix_refspec,
     _discover_child_branch,
-    _fetch_branch_prefix_error,
+    _fetch_refspecs_error,
     _latest_execution_summary,
     _read_ledger_rows,
     _resolve_branch_ref,
@@ -66,7 +67,7 @@ class _OutcomeHost(Protocol):
 class _ExecuteOutcomeMixin:
     def adopt_execution_branch(self: _OutcomeHost) -> StageResult | None:
         context, state = self.context, self.state
-        fetch_error = _fetch_branch_prefix_error(state.repo_dir, state.plan_prefix)
+        fetch_error = _fetch_refspecs_error(state.repo_dir, [_branch_prefix_refspec(state.plan_prefix)])
         if fetch_error is not None:
             return self._fail(
                 f"Execute stage failed: the executor agent exited {state.exit_code} but origin branches under "

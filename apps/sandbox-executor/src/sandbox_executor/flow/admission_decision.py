@@ -7,7 +7,7 @@ from typing import Any
 from sandbox_executor.flow.admission_lock import AdmissionLockError, _live_runner_worktrees
 from sandbox_executor.flow.admission_order import older_waiter_flows
 from sandbox_executor.flow.admission_state import BlockedBy
-from sandbox_executor.flow.base_files import base_branch_name, list_base_files
+from sandbox_executor.flow.base_files import list_base_files
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.github.merge import GhRunner
 from sandbox_executor.flow.in_flight import (
@@ -249,10 +249,10 @@ def _overlap_decision(
     # why: a failed base listing refuses, so it is never attempted when nothing can overlap
     if not flows and not waiters:
         return AdmissionDecision(admitted=True)
-    base_files = list_base_files(context.target_worktree, base_branch_name(context), run_git)
+    base_files = list_base_files(context.target_worktree, context.target_branch, run_git)
     if isinstance(base_files, AdmissionUnavailable):
         return refusal(context, reason=f"the files of the base branch could not be listed: {base_files.reason}")
-    ratchets = load_whole_tree_ratchets(context.target_worktree, base_branch_name(context), base_files, run_git)
+    ratchets = load_whole_tree_ratchets(context.target_worktree, context.target_branch, base_files, run_git)
     if isinstance(ratchets, AdmissionUnavailable):
         return refusal(context, reason=f"the whole-tree ratchets config could not be loaded: {ratchets.reason}")
     pairs = _conflict_pairs(own, flows, base_files, ratchets)

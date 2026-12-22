@@ -7,7 +7,12 @@ from typing import Any
 
 from sandbox_executor.base_ci_gate import BaseCiSeams, check_branch_base_ci, child_repairs_base
 from sandbox_executor.flow.context import FlowContext, StageResult, StageStatus
-from sandbox_executor.flow.git_refs import _fetch_branch_prefix_error, _list_child_branches, _origin_has_branch
+from sandbox_executor.flow.git_refs import (
+    _branch_prefix_refspec,
+    _fetch_refspecs_error,
+    _list_child_branches,
+    _origin_has_branch,
+)
 from sandbox_executor.flow.github import ci_head_checks
 from sandbox_executor.flow.github.merge import GhRunner, _merged_result, gh_runner
 from sandbox_executor.ref_names import FitResult, fit_child_intent_branch, truncate_derived_slug
@@ -77,7 +82,7 @@ def next_child_action(entry: dict[str, Any], checkpoint_exists: bool = False) ->
 
 def _execution_branches(repo_dir: str, intent_branch: str) -> list[str] | None:
     intent_prefix = intent_branch.removesuffix("/_")
-    if _fetch_branch_prefix_error(repo_dir, intent_prefix) is not None:
+    if _fetch_refspecs_error(repo_dir, [_branch_prefix_refspec(intent_prefix)]) is not None:
         return None
     branches = [
         execution

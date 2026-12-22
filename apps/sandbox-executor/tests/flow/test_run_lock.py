@@ -7,6 +7,7 @@ import os
 import socket
 import subprocess
 import time
+from dataclasses import asdict
 from pathlib import Path
 
 import pytest
@@ -33,7 +34,7 @@ def _record(path: str) -> dict[str, object]:
 
 def _stale_record(path: str, pid: int, run_id: str = "stale0run") -> RunLockHolder:
     holder = RunLockHolder(pid, socket.gethostname(), "2026-01-01T00:00:00+00:00", "alpha", "/gone", run_id)
-    Path(path).write_text(holder.to_json(), encoding="utf-8")
+    Path(path).write_text(json.dumps(asdict(holder), sort_keys=True), encoding="utf-8")
     return holder
 
 
@@ -146,7 +147,7 @@ def test_a_live_pid_is_never_taken_over_even_by_a_record_check(repo: Path, lock_
 def test_a_holder_on_another_host_is_never_taken_over(repo: Path) -> None:
     path = str(run_lock_path(str(repo), "alpha"))
     remote = RunLockHolder(_dead_pid(), "elsewhere.invalid", "2026-01-01T00:00:00+00:00", "alpha", "/w", "r")
-    Path(path).write_text(remote.to_json(), encoding="utf-8")
+    Path(path).write_text(json.dumps(asdict(remote), sort_keys=True), encoding="utf-8")
     descriptor = os.open(path, os.O_RDWR)
     fcntl.flock(descriptor, fcntl.LOCK_EX)
     inheritor = subprocess.Popen(["sleep", "30"], pass_fds=(descriptor,))
@@ -276,7 +277,7 @@ def test_sweep_removes_a_dead_holder_whose_child_still_inherits_the_flock(repo: 
 def test_sweep_preserves_a_lock_recorded_to_another_host(repo: Path) -> None:
     path = str(run_lock_path(str(repo), "alpha"))
     remote = RunLockHolder(_dead_pid(), "elsewhere.invalid", "2026-01-01T00:00:00+00:00", "alpha", "/w", "r")
-    Path(path).write_text(remote.to_json(), encoding="utf-8")
+    Path(path).write_text(json.dumps(asdict(remote), sort_keys=True), encoding="utf-8")
 
     assert run_lock.sweep_stale_flow_run_locks(str(repo)) == 0
     assert _record(path)["host"] == "elsewhere.invalid"
@@ -354,7 +355,10 @@ def test_sweep_never_unlinks_a_live_lock_recreated_between_its_open_and_flock(re
             recreated["done"] = True
             os.unlink(path)
             live = os.open(path, os.O_RDWR | os.O_CREAT, 0o644)
-            os.write(live, RunLockHolder.current("alpha", str(repo), "live1").to_json().encode("utf-8"))
+            os.write(
+                live,
+                json.dumps(asdict(RunLockHolder.current("alpha", str(repo), "live1")), sort_keys=True).encode("utf-8"),
+            )
             os.close(live)
         return real_read_text(descriptor)
 

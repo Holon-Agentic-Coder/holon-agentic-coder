@@ -4,7 +4,6 @@ import json
 import os
 from typing import Any
 
-from sandbox_executor.flow.base_files import base_branch_name
 from sandbox_executor.flow.checkpoint_discovery import _checkpoint_names, get_default_checkpoint_path
 from sandbox_executor.flow.context import FlowContext, FlowStage
 from sandbox_executor.flow.stage_status import (
@@ -46,7 +45,7 @@ def _resume_sync_request(context: FlowContext, start_stage: FlowStage) -> SyncRe
     segments = segments or [part for part in branch.split("/") if part != "_"] or [branch]
     execution_id = next((part for part in reversed(segments) if part.startswith("E-")), segments[-1])
     ledger_path = os.path.join(worktree, "holon-knowledge", "ledger", "executions.jsonl")
-    target = base_branch_name(context)
+    target = context.target_branch
     return SyncRequest(worktree, branch, target, start_stage.value, SyncBoundary.FLOW_START, ledger_path, execution_id)
 
 

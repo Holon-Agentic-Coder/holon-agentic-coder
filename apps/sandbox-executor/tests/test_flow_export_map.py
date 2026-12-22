@@ -28,7 +28,7 @@ TABLE_BEFORE_DERIVATION: dict[str, str] = {
     "sandbox_executor.flow.admission_order": "blocker_is_clear older_ready_waiter older_waiter_flows waiter_key",
     "sandbox_executor.flow.admission_record": "override_already_recorded",
     "sandbox_executor.flow.admission_state": "AdmissionRecord BlockedBy admitted_record blocked_record",
-    "sandbox_executor.flow.base_files": "base_branch_name list_base_files",
+    "sandbox_executor.flow.base_files": "list_base_files",
     "sandbox_executor.flow.calibrate_rebuild": (
         "holds_only_calibration_commits is_ancestor is_calibration_commit is_calibration_path "
         "rebuild_calibrated_branch stale_calibrated_refs"
@@ -83,7 +83,7 @@ TABLE_BEFORE_DERIVATION: dict[str, str] = {
     ),
     "sandbox_executor.flow.git_refs": (
         "EXECUTOR_GIT_ENV _append_ledger_row _append_superseding_execution_row _discover_child_branch "
-        "_execution_effective_diff _execution_parent_plan_branch _fetch_branch_prefix _fetch_branch_prefix_error "
+        "_execution_effective_diff _execution_parent_plan_branch _fetch_branch_prefix "
         "_fetch_refspecs_error _git_show_text _has_origin_remote _latest_execution_summary _list_child_branches "
         "_origin_has_branch _read_ledger_rows _resolve_branch_ref _resolve_review_commit _snapshot_child_branches "
         "_sync_local_execution_refs _track_local_branch fast_forward_local_branch"
@@ -132,12 +132,11 @@ TABLE_BEFORE_DERIVATION: dict[str, str] = {
         "workflow_scope_error"
     ),
     "sandbox_executor.flow.host_remote": (
-        "HostRemoteError fetch_base new_local_child_branches publish_new_child_branches push_branch push_commit "
-        "remote_error"
+        "HostRemoteError fetch_base new_local_child_branches publish_new_child_branches push_commit remote_error"
     ),
     "sandbox_executor.flow.in_flight": (
         "AdmissionUnavailable BlockedWaiter InFlightFlow PullRequestRef command_failure discover_in_flight_flows "
-        "host_git local_blocked_waiters local_in_flight_flows open_flow_pull_requests other_checkpoints "
+        "local_blocked_waiters local_in_flight_flows open_flow_pull_requests other_checkpoints "
         "pull_request_of_branch read_plan_touch_set"
     ),
     "sandbox_executor.flow.in_flight_liveness": (

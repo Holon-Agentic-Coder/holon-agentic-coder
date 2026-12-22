@@ -3,11 +3,12 @@ from __future__ import annotations
 import contextlib
 import fcntl
 import glob
+import json
 import os
 import time
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 
 from sandbox_executor.flow.in_flight import GitRunner
 from sandbox_executor.flow.run_lock import RUN_LOCK_PREFIX
@@ -71,7 +72,7 @@ def _describe_holder(holder: RunLockHolder | None) -> str:
 
 
 def _record_holder(descriptor: int, path: str, worktree: str) -> None:
-    record = RunLockHolder.current(_HOLDER_SLUG, worktree, "").to_json().encode("utf-8")
+    record = json.dumps(asdict(RunLockHolder.current(_HOLDER_SLUG, worktree, "")), sort_keys=True).encode("utf-8")
     try:
         os.ftruncate(descriptor, 0)
         os.pwrite(descriptor, record, 0)

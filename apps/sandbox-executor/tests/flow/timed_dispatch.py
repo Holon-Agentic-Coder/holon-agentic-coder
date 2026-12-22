@@ -44,7 +44,7 @@ def dispatch_timed_execute(tmp_path, env, exit_code=7):
         mp.setattr("sandbox_executor.flow.stages.execute.publish_new_child_branches", lambda *_, **__: [])
         mp.setattr("sandbox_executor.flow.stages.execute._snapshot_child_branches", lambda *_, **__: set())
         mp.setattr("sandbox_executor.launcher.containers.run_docker_container", fake_container)
-        mp.setattr("sandbox_executor.flow.stages.execute_outcome._fetch_branch_prefix_error", lambda *_, **__: None)
+        mp.setattr("sandbox_executor.flow.stages.execute_outcome._fetch_refspecs_error", lambda *_, **__: None)
         mp.setattr(
             "sandbox_executor.flow.stages.execute_outcome._discover_child_branch", lambda *_, **__: (exec_branch, None)
         )

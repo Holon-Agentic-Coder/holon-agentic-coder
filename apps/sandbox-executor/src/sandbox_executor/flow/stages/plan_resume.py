@@ -16,7 +16,7 @@ from sandbox_executor.flow.git_refs import (
 from sandbox_executor.flow.host_remote import (
     new_local_child_branches,
     publish_new_child_branches,
-    push_branch,
+    push_commit,
     remote_error,
 )
 from sandbox_executor.flow.stages.plan_scope_guard import _PLAN_SCOPE_MISMATCH, _scope_drift
@@ -110,7 +110,7 @@ def adopt_existing_plan(context: FlowContext, intent_prefix: str) -> tuple[str, 
         return "", None
     chosen = complete[-1]
     if not chosen.published:
-        push_err = remote_error(push_branch, repo_dir, chosen.branch)
+        push_err = remote_error(push_commit, repo_dir, f"refs/heads/{chosen.branch}", chosen.branch)
         if push_err is not None:
             return "", push_err
     _log_adopted_choice(context, chosen)

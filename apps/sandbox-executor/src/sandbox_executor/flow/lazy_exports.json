@@ -44,7 +44,6 @@
     "blocked_record"
   ],
   "sandbox_executor.flow.base_files": [
-    "base_branch_name",
     "list_base_files"
   ],
   "sandbox_executor.flow.calibrate_fetch_retry": [
@@ -250,7 +249,6 @@
     "_execution_effective_diff",
     "_execution_parent_plan_branch",
     "_fetch_branch_prefix",
-    "_fetch_branch_prefix_error",
     "_fetch_refspecs_error",
     "_git_show_text",
     "_has_origin_remote",
@@ -586,7 +584,6 @@
     "fetch_base",
     "new_local_child_branches",
     "publish_new_child_branches",
-    "push_branch",
     "push_commit",
     "remote_error"
   ],
@@ -601,7 +598,6 @@
     "PullRequestRef",
     "command_failure",
     "discover_in_flight_flows",
-    "host_git",
     "local_blocked_waiters",
     "local_in_flight_flows",
     "open_flow_pull_requests",

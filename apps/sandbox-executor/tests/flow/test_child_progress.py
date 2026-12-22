@@ -24,6 +24,8 @@ from tests.flow.fake_gh import FakeGitHub
 from tests.flow.helpers import _git
 
 PLAN = "I-1-root/P-2-agent-model/_"
+MERGE_COMMIT = "abc123de" * 5
+CO_AUTHOR = "Co-authored-by: Agent <agent@example.test>"
 ITEMS = [{"slug": "add-the-parser"}, {"slug": "Add the CLI flag!"}, {}]
 
 
@@ -149,18 +151,66 @@ def test_reconcile_promotes_a_merged_pr_and_origin_overrides_a_stale_checkpoint(
     origin, host, execution = origin_with_child
     gh = FakeGitHub(origin, tmp_path)
     number = gh.open_pr(execution, PLAN)
-    gh.prs[number].update(state="MERGED", oid="abc123")
+    gh.prs[number].update(state="MERGED", oid=MERGE_COMMIT)
+    gh.commit_messages[MERGE_COMMIT] = "feat: x (#101)"
     progress = [_entry(status=REVIEW_DONE, execution_branch="I-1-root/stale/E-1-a-b/_", pr_number=99)]
 
     notes = reconcile_with_origin(str(host), progress, PLAN, runner=gh)
 
     assert progress[0]["status"] == MERGED
-    assert progress[0]["merge_commit"] == "abc123"
+    assert progress[0]["merge_commit"] == MERGE_COMMIT
     assert progress[0]["execution_branch"] == execution
     assert progress[0]["pr_number"] == number
     assert any("execution_branch" in note for note in notes)
     assert any("pr_number" in note for note in notes)
     assert next_child_action(progress[0]) == "skip"
+
+
+@pytest.mark.parametrize("status", [PENDING, IN_PROGRESS, FAILED, REVIEW_DONE])
+@pytest.mark.parametrize(
+    ("message", "fragment"),
+    [
+        (f"feat: x (#101)\n\n{CO_AUTHOR}", f"its message carries the attribution line '{CO_AUTHOR}'"),
+        (None, "its commit message could not be read: "),
+    ],
+    ids=["attributed", "unreadable"],
+)
+def test_a_merged_pr_with_an_unacceptable_message_is_left_to_the_guarded_merge(
+    origin_with_child, tmp_path, status, message, fragment
+):
+    origin, host, execution = origin_with_child
+    gh = FakeGitHub(origin, tmp_path)
+    number = gh.open_pr(execution, PLAN)
+    gh.prs[number].update(state="MERGED", oid=MERGE_COMMIT)
+    if message is not None:
+        gh.commit_messages[MERGE_COMMIT] = message
+    progress = [_entry(status=status)]
+
+    (note,) = reconcile_with_origin(str(host), progress, PLAN, runner=gh)
+
+    assert f"PR #{number} not promoted" in note and MERGE_COMMIT in note and fragment in note
+    assert progress[0]["status"] == REVIEW_DONE
+    assert progress[0]["merge_commit"] is None
+    assert fragment in progress[0]["merge_error"]
+    assert next_child_action(progress[0], checkpoint_exists=True) == "merge"
+
+
+def test_a_merged_pr_is_promoted_once_its_message_can_be_read(origin_with_child, tmp_path):
+    origin, host, execution = origin_with_child
+    gh = FakeGitHub(origin, tmp_path)
+    number = gh.open_pr(execution, PLAN)
+    gh.prs[number].update(state="MERGED", oid=MERGE_COMMIT)
+    gh.commit_messages[MERGE_COMMIT] = "feat: x (#101)"
+    gh.commit_message_reads_fail = True
+    progress = [_entry(status=IN_PROGRESS)]
+    reconcile_with_origin(str(host), progress, PLAN, runner=gh)
+    assert "HTTP 502" in progress[0]["merge_error"]
+
+    gh.commit_message_reads_fail = False
+    reconcile_with_origin(str(host), progress, PLAN, runner=gh)
+
+    assert (progress[0]["status"], progress[0]["merge_commit"]) == (MERGED, MERGE_COMMIT)
+    assert "merge_error" not in progress[0]
 
 
 def test_a_pr_merged_into_another_base_is_not_promoted(origin_with_child, tmp_path):

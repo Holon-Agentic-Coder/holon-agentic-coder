@@ -12,6 +12,7 @@ from typing import Any, cast
 from sandbox_executor.flow.git_refs import EXECUTOR_GIT_ENV, _fetch_refspecs_error
 from sandbox_executor.flow.github.adapter import GitHubAdapter, merge_argv, parse_gh_json
 from sandbox_executor.flow.github.forge import GitForge
+from sandbox_executor.flow.github.merge_message import compose_merge_message, merged_message_error
 from sandbox_executor.flow.github.merge_method import lookup_merge_flag
 from sandbox_executor.flow.github.mergeability_policy import PROTECTED_BRANCHES as PROTECTED_BRANCHES
 from sandbox_executor.flow.github.mergeability_policy import _bare_branch as _bare_branch
@@ -22,7 +23,7 @@ from sandbox_executor.redaction import redact_agent_secrets
 
 GhRunner = Callable[[list[str], str], subprocess.CompletedProcess[str]]
 
-PR_VIEW_FIELDS = "number,state,baseRefName,headRefName,headRefOid,mergeable,mergeCommit,url"
+PR_VIEW_FIELDS = "number,title,state,baseRefName,headRefName,headRefOid,mergeable,mergeCommit,url"
 # why: GitHub recomputes mergeability and CI asynchronously after the head moves, so a merge waits this long for both
 MERGE_SETTLE_SECONDS = 900.0
 MERGE_POLL_SECONDS = 15.0
@@ -193,6 +194,16 @@ def _merged_result(pr: dict[str, Any], plan_branch: str, already_merged: bool) -
     return MergeResult(True, merge_commit=oid, already_merged=already_merged)
 
 
+def _message_checked_result(
+    repo_dir: str, pr: dict[str, Any], plan_branch: str, gh: GhRunner, *, already_merged: bool
+) -> MergeResult:
+    result = _merged_result(pr, plan_branch, already_merged)
+    if not result.merged:
+        return result
+    error = merged_message_error(repo_dir, pr.get("number"), result.merge_commit, gh)
+    return MergeResult(False, merge_commit=result.merge_commit, reason=error) if error else result
+
+
 def _guard(
     repo_dir: str, pr: dict[str, Any], plan_branch: str, expected_head: str | None, runner: GhRunner
 ) -> tuple[str | None, str | None]:
@@ -233,11 +244,13 @@ def _verified_head(
     return (None, reason) if reason else (head_sha, "")
 
 
-def _merge_argv(pr_number: int | str, flag: str, head_sha: str | None, reason: str) -> tuple[list[str] | None, str]:
+def _merge_argv(pr: dict[str, Any], flag: str, head_sha: str | None, reason: str) -> tuple[list[str] | None, str]:
     if head_sha is None:
         return None, reason
+    number = cast("int | str", pr.get("number"))
+    message = compose_merge_message(number, pr.get("title"), _bare_branch(pr.get("headRefName")), head_sha)
     try:
-        return merge_argv(pr_number, flag, head_sha), ""
+        return merge_argv(number, flag, head_sha, message), ""
     except ValueError as exc:
         return None, str(exc)
 
@@ -254,12 +267,12 @@ def merge_child_pr(
     if pr is None:
         return MergeResult(False, reason=f"PR #{pr_number} could not be read with gh")
     if str(pr.get("state") or "").upper() == "MERGED":
-        return _merged_result(pr, plan_branch, already_merged=True)
+        return _message_checked_result(repo_dir, pr, plan_branch, gh, already_merged=True)
     flag, reason = lookup_merge_flag(repo_dir, gh)
     if flag is None:
         return MergeResult(False, reason=f"no usable merge method for PR #{pr_number}: {reason}")
     head_sha, reason = _verified_head(repo_dir, pr, plan_branch, expected_head, gh)
-    argv, reason = _merge_argv(pr_number, flag, head_sha, reason)
+    argv, reason = _merge_argv(pr, flag, head_sha, reason)
     if argv is None:
         return MergeResult(False, reason=reason)
     merge = gh(argv, repo_dir)
@@ -267,4 +280,4 @@ def merge_child_pr(
     if str(after.get("state") or "").upper() != "MERGED":
         detail = redact_agent_secrets(f"{merge.stdout or ''} {merge.stderr or ''}".strip()) or "no output"
         return MergeResult(False, reason=f"gh pr merge did not merge PR #{pr_number}: {detail}")
-    return _merged_result(after, plan_branch, already_merged=False)
+    return _message_checked_result(repo_dir, after, plan_branch, gh, already_merged=False)

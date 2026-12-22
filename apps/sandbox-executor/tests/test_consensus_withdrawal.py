@@ -77,9 +77,7 @@ class Comments:
     def __init__(self) -> None:
         self.bodies: list[str] = []
         self.targets: list[str] = []
-
-    def seams(self) -> WithdrawalSeams:
-        return WithdrawalSeams(lister=lambda _pr: list(self.bodies), poster=self.post)
+        self.seams = WithdrawalSeams(lister=lambda _pr: list(self.bodies), poster=self.post)
 
     def post(self, target: str, body: str) -> bool:
         self.targets.append(target)
@@ -106,7 +104,7 @@ def _seed_ledger(ctx: FlowContext, tmp_path: Path) -> bytes:
 def test_one_row_is_appended_and_earlier_rows_stay_a_byte_prefix(tmp_path: Path) -> None:
     ctx = _ctx(tmp_path)
     before = _seed_ledger(ctx, tmp_path)
-    withdrawal = withdraw_consensus(ctx, _record(), Comments().seams())
+    withdrawal = withdraw_consensus(ctx, _record(), Comments().seams)
     after = _unscoped_fragment(tmp_path).read_bytes()
     assert after.startswith(before)
     rows = [json.loads(line) for line in after[len(before) :].decode().splitlines() if line.strip()]
@@ -124,8 +122,8 @@ def test_one_row_is_appended_and_earlier_rows_stay_a_byte_prefix(tmp_path: Path)
 
 def test_the_comment_is_posted_once_per_merged_head(tmp_path: Path) -> None:
     comments = Comments()
-    first = withdraw_consensus(_ctx(tmp_path), _record(), comments.seams())
-    second = withdraw_consensus(_ctx(tmp_path), _record(), comments.seams())
+    first = withdraw_consensus(_ctx(tmp_path), _record(), comments.seams)
+    second = withdraw_consensus(_ctx(tmp_path), _record(), comments.seams)
     assert first["comment_posted"] is True
     assert second["comment_posted"] is False and second["comment"]["reason"] == "already posted for this head"
     assert comments.targets == ["7"]
@@ -137,7 +135,7 @@ def test_the_comment_is_posted_once_per_merged_head(tmp_path: Path) -> None:
 
 def test_dry_run_posts_nothing_and_an_unlistable_pr_posts_nothing(tmp_path: Path) -> None:
     comments = Comments()
-    result = withdraw_consensus(_ctx(tmp_path, dry_run=True), _record(), comments.seams())
+    result = withdraw_consensus(_ctx(tmp_path, dry_run=True), _record(), comments.seams)
     assert result["comment_posted"] is False and comments.bodies == []
     unlistable = WithdrawalSeams(lister=lambda _pr: None, poster=comments.post)
     result = withdraw_consensus(_ctx(tmp_path), _record(), unlistable)
@@ -157,7 +155,7 @@ def test_a_posting_failure_does_not_block_the_restart(tmp_path: Path) -> None:
 def test_the_review_state_is_reset_for_a_fresh_stage4(tmp_path: Path) -> None:
     ctx = _ctx(tmp_path)
     assert approved_head_of(ctx) == APPROVED
-    withdrawal = withdraw_consensus(ctx, _record(), Comments().seams())
+    withdrawal = withdraw_consensus(ctx, _record(), Comments().seams)
     assert ctx.review_iterations_done == 0
     assert ctx.carried_review_findings == []
     assert approved_head_of(ctx) is None
@@ -227,7 +225,7 @@ def test_a_merged_head_failure_marks_only_the_pipeline_gate_red(
     ctx = _ctx(tmp_path)
     record_diff_gate(ctx, DiffGate(True, APPROVED, "pf2:x", "main"))
     record_pipeline_gate(ctx, PipelineGate(APPROVED, "green"))
-    withdraw_consensus(ctx, _record(), Comments().seams())
+    withdraw_consensus(ctx, _record(), Comments().seams)
 
     assert ctx.stage_results["review"].payload["consensus"]["approved"] is False
     assert pipeline_gate_of(ctx) == PipelineGate(MERGED, "red", ("12",), source="merged_head")
@@ -242,7 +240,7 @@ def test_a_merged_head_failure_marks_only_the_pipeline_gate_red(
 def test_a_changed_pr_withdrawal_leaves_the_pipeline_gate(tmp_path: Path) -> None:
     ctx = _ctx(tmp_path)
     record_pipeline_gate(ctx, PipelineGate(APPROVED, "green"))
-    withdraw_consensus(ctx, {**_record(), "withdrawal_reason": "PR-own change changed"}, Comments().seams())
+    withdraw_consensus(ctx, {**_record(), "withdrawal_reason": "PR-own change changed"}, Comments().seams)
     assert pipeline_gate_of(ctx) == PipelineGate(APPROVED, "green")
 
 
@@ -260,7 +258,7 @@ def test_a_head_blocked_on_the_main_baseline_is_not_withdrawn(tmp_path: Path) ->
     _route_red_merged_head(ctx, "block")
     before, gate = _unscoped_fragment(tmp_path).read_bytes(), pipeline_gate_of(ctx)
 
-    result = withdraw_consensus(ctx, _record(), comments.seams())
+    result = withdraw_consensus(ctx, _record(), comments.seams)
 
     assert result["withdrawn"] is False and result["reason"] == "main-baseline-failing"
     assert (result["merged_head"], result["approved_head"], result["action_id"]) == (MERGED, APPROVED, None)
@@ -280,27 +278,36 @@ def test_a_head_blocked_on_the_main_baseline_is_not_withdrawn(tmp_path: Path) ->
     assert any("Consensus kept" in line and "main-baseline-failing" in line for line in ctx.logs)
 
 
-def _withdrawn_as_before(tmp_path: Path, record: dict[str, Any], **routed: Any) -> None:
-    ctx, comments = _ctx(tmp_path), Comments()
-    _route_red_merged_head(ctx, **routed)
-    result = withdraw_consensus(ctx, record, comments.seams())
+def _assert_withdrawn(ctx: FlowContext, record: dict[str, Any]) -> None:
+    comments = Comments()
+    result = withdraw_consensus(ctx, record, comments.seams)
     assert "withdrawn" not in result and result["action_id"] and result["comment_posted"] is True
     assert len(comments.bodies) == 1 and withdrawn_consensus_of(ctx) is not None
     assert ctx.stage_results["review"].payload["consensus"]["approved"] is False
 
 
-def test_a_failure_routed_to_the_resolver_is_withdrawn_as_before(tmp_path: Path) -> None:
-    _withdrawn_as_before(tmp_path, _record(), decision="resolve")
-
-
-def test_a_block_recorded_for_another_head_does_not_keep_the_consensus(tmp_path: Path) -> None:
-    _withdrawn_as_before(tmp_path, _record(), decision="block", head="c" * 40)
-
-
-def test_a_blocked_head_whose_diff_gate_does_not_hold_is_withdrawn(tmp_path: Path) -> None:
-    _withdrawn_as_before(tmp_path, _record(), decision="block", diff_gate=False)
+@pytest.mark.parametrize(
+    "routing",
+    [
+        pytest.param({"decision": "resolve"}, id="a_failure_routed_to_the_resolver_is_withdrawn_as_before"),
+        pytest.param(
+            {"decision": "block", "head": "c" * 40},
+            id="a_block_recorded_for_another_head_does_not_keep_the_consensus",
+        ),
+        pytest.param(
+            {"decision": "block", "diff_gate": False},
+            id="a_blocked_head_whose_diff_gate_does_not_hold_is_withdrawn",
+        ),
+    ],
+)
+def test_a_routing_that_does_not_keep_the_consensus_withdraws_it(tmp_path: Path, routing: dict[str, Any]) -> None:
+    ctx = _ctx(tmp_path)
+    _route_red_merged_head(ctx, **routing)
+    _assert_withdrawn(ctx, _record())
 
 
 def test_a_blocked_head_with_a_changed_pr_diff_is_withdrawn(tmp_path: Path) -> None:
+    ctx = _ctx(tmp_path)
+    _route_red_merged_head(ctx, "block")
     changed = {**_record(), "withdrawal_reason": "PR-own change changed since approval"}
-    _withdrawn_as_before(tmp_path, changed, decision="block")
+    _assert_withdrawn(ctx, changed)

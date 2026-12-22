@@ -18,8 +18,8 @@ from tests.test_complexity_gate import (
     MAX_FUNCTION_COMPLEXITY,
     MAX_FUNCTION_NESTING,
     function_complexity,
-    function_nesting_depth,
     iter_qualified_functions,
+    max_nesting_depth,
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -584,7 +584,7 @@ def test_self_explaining_diff_functions_stay_within_complexity_and_nesting_limit
     script = REPO_ROOT / "scripts" / "self_explaining_diff.py"
     tree = ast.parse(script.read_text(encoding="utf-8"), filename=str(script))
     metrics = [
-        (name, function_complexity(node), function_nesting_depth(node)) for name, node in iter_qualified_functions(tree)
+        (name, function_complexity(node), max_nesting_depth(node.body)) for name, node in iter_qualified_functions(tree)
     ]
     violations = [
         (name, cc, depth) for name, cc, depth in metrics if cc > MAX_FUNCTION_COMPLEXITY or depth > MAX_FUNCTION_NESTING

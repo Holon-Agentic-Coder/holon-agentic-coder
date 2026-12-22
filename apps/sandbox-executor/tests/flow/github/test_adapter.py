@@ -11,11 +11,13 @@ import pytest
 from sandbox_executor.flow.github import adapter as adapter_module
 from sandbox_executor.flow.github import adapter_runner
 from sandbox_executor.flow.github.adapter import GitHubAdapter, merge_argv
+from sandbox_executor.flow.github.merge_message import MergeMessage
 
 from tests.gh_write_guard import GhWriteBlockedError
 
 TOKEN = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
 PROXY = {"HTTP_PROXY": "http://127.0.0.1:8080"}
+MESSAGE = MergeMessage(subject="feat: x (#5)", body="Merges pull request #5.")
 
 
 class RecordingRun:
@@ -228,14 +230,35 @@ def test_rerun_failed_is_false_when_gh_is_missing_or_cannot_be_spawned():
 
 
 @pytest.mark.parametrize("flag", ["--merge", "--squash"])
-def test_merge_argv_builds_the_match_head_commit_argv(flag):
-    assert merge_argv(5, flag, "abc") == ["pr", "merge", "5", flag, "--match-head-commit", "abc"]
+def test_merge_argv_builds_the_explicit_message_and_match_head_commit_argv(flag):
+    explicit_message = ["--subject", "feat: x (#5)", "--body", "Merges pull request #5."]
+    assert merge_argv(5, flag, "abc", MESSAGE) == [
+        *("pr", "merge", "5", flag),
+        *explicit_message,
+        *("--match-head-commit", "abc"),
+    ]
 
 
 @pytest.mark.parametrize(("flag", "sha"), [("--rebase", "abc"), ("--auto", "abc"), ("--admin", "abc"), ("--merge", "")])
 def test_merge_argv_refuses_other_flags(flag, sha):
     with pytest.raises(ValueError):
-        merge_argv(5, flag, sha)
+        merge_argv(5, flag, sha, MESSAGE)
+
+
+@pytest.mark.parametrize("flag", ["--merge", "--squash"])
+@pytest.mark.parametrize(
+    ("message", "fragment"),
+    [
+        (MergeMessage("Co-authored-by: Agent (#5)", "Merges pull request #5."), "the subject carries the attribution"),
+        (MergeMessage("feat: x (#5)", "Merges.\n\nGenerated-by: Agent"), "the body carries the attribution"),
+        (MergeMessage(" ", "Merges pull request #5."), "blank subject"),
+        (MergeMessage("feat: x (#5)", ""), "blank body"),
+    ],
+    ids=["attributed-subject", "attributed-body", "blank-subject", "blank-body"],
+)
+def test_merge_argv_refuses_an_attributed_or_blank_message(flag, message, fragment):
+    with pytest.raises(ValueError, match=fragment):
+        merge_argv(5, flag, "abc", message)
 
 
 @pytest.mark.parametrize(
@@ -243,7 +266,7 @@ def test_merge_argv_refuses_other_flags(flag, sha):
     [
         lambda a: a.post_review("1", "--approve", "report"),
         lambda a: a.post_comment("1", "report"),
-        lambda a: a.gh(merge_argv(1, "--merge", "abc")),
+        lambda a: a.gh(merge_argv(1, "--merge", "abc", MESSAGE)),
     ],
 )
 def test_adapter_writes_still_reach_the_suite_write_guard(write, gh_write_guard: list[str]):

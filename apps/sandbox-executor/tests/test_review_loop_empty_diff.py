@@ -11,21 +11,23 @@ from sandbox_executor.entrypoint.review_loop import (
 from tests.flow.github.fake_github import FakeGitHub, ci_checks_payload, merge_view
 from tests.leak_assertions import assert_no_fragment, make_gh_probe
 from tests.review_loop_stubs import (
+    _CallSpy,
     _green_patches,
     _loop_ctx,
     _posts,
     _pr_opens,
+    ledger_rows,
 )
 from tests.shallow_wrapper_helpers import checked_git
-from tests.test_review_loop import (  # noqa: F401 - _sandboxed_clean_reviewers is an autouse fixture
+from tests.test_review_loop import (
     _DESTRUCTIVE_GIT_VERBS,
     ENTRYPOINT,
     PR_HEAD_SHA,
     FakeGitCommands,
-    _ledger_rows,
     _run_entrypoint,
-    _sandboxed_clean_reviewers,
 )
+
+pytestmark = pytest.mark.usefixtures("sandboxed_clean_reviewers")
 
 
 class TestReviewLoopEmptyDiffGuard:
@@ -254,7 +256,7 @@ def test_stale_mounted_head_is_refused_rather_than_reviewed_as_the_pr_head(tmp_p
     assert code == 1
     mock_loop.assert_not_called()
     assert _posts(github) == []
-    (row,) = _ledger_rows(tmp_path)
+    (row,) = ledger_rows(tmp_path)
     assert row["action"] == "Review Loop preparation (validate) failed for 90"
     assert f"mounted workspace HEAD {stale} is not the review head {PR_HEAD_SHA}" in row["error_context"]
     assert not any(c[1] in _DESTRUCTIVE_GIT_VERBS for c in fake_git.calls), fake_git.calls
@@ -290,7 +292,7 @@ def test_unreadable_mounted_head_exits_one_posts_nothing_and_writes_one_failure_
     assert code == 1
     mock_loop.assert_not_called()
     assert _posts(github) == []
-    rows = _ledger_rows(tmp_path)
+    rows = ledger_rows(tmp_path)
     assert len(rows) == 1
     assert rows[0]["action_id"].startswith("ACT-REV-")
     assert rows[0]["outcome"] == "failure"
@@ -318,26 +320,22 @@ def test_unreadable_mounted_head_without_a_ledger_reports_on_stderr_only(tmp_pat
 
 def test_failing_resolution_exits_one_before_any_git_command(tmp_path, capsys, monkeypatch):
     fake_git = FakeGitCommands()
-    loop_calls: list[tuple[tuple, dict]] = []
-
-    def _failing_gh(argv, cwd):
-        return subprocess.CompletedProcess(argv, 1, stdout="", stderr="no pull requests found")
-
-    def _record_loop(*args, **kwargs):
-        loop_calls.append((args, kwargs))
-
+    mock_loop = _CallSpy()
     runner_args = ["--agent=claude-agent", "--model=claude-fable-5-2"]
     monkeypatch.setattr(sys, "argv", ["review_loop", "90", *runner_args, f"--target-worktree={tmp_path}", "--json"])
-    monkeypatch.setattr("sandbox_executor.review_target._default_run_gh", _failing_gh)
+    monkeypatch.setattr(
+        "sandbox_executor.review_target._default_run_gh",
+        lambda argv, cwd: subprocess.CompletedProcess(argv, 1, stdout="", stderr="no pull requests found"),
+    )
     monkeypatch.setattr(f"{ENTRYPOINT}.run_cmd", fake_git)
-    monkeypatch.setattr(f"{ENTRYPOINT}.run_review_loop", _record_loop)
+    monkeypatch.setattr(f"{ENTRYPOINT}.run_review_loop", mock_loop)
 
     with pytest.raises(SystemExit) as exit_info:
         review_loop_main()
 
     assert exit_info.value.code == 1
     assert fake_git.calls == []
-    assert loop_calls == []
+    assert mock_loop.calls == []
     data = json.loads(capsys.readouterr().out)
     assert data["consensus"] == {"approved": False, "status": "failed", "iterations": 0}
     assert "no pull requests found" in data["error"]

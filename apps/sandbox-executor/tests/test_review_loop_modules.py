@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import json
-import subprocess
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -15,25 +15,20 @@ from sandbox_executor.review_target import ReviewTarget
 from sandbox_executor.touch_set import TouchSet
 from sandbox_executor.worktree_head import ReattachOutcome, ReattachStatus
 
-
-def _proc(returncode: int = 0, stdout: str = "", stderr: str = "") -> subprocess.CompletedProcess[str]:
-    return subprocess.CompletedProcess(args=["git"], returncode=returncode, stdout=stdout, stderr=stderr)
+from tests.shallow_wrapper_helpers import ProcessResult
 
 
 def _callbacks(run: Any, log: Any = None) -> CommitCallbacks:
     return CommitCallbacks(
         run_cmd=run,
         verify_before_push=lambda _r, _i: (True, True, None),
-        checked=lambda _a, _r, _s: _proc(0),
+        checked=lambda _a, _r, _s: ProcessResult(),
         restore_budget_config=lambda _r, _i: None,
         log_stderr=log or (lambda _m: None),
     )
 
 
-def _applied(finding_id: str = "F1", severity: str = "important") -> FindingDisposition:
-    return FindingDisposition(
-        id=finding_id, severity=severity, path="a.py", line=1, summary="fix", disposition="applied"
-    )
+_applied = partial(FindingDisposition, path="a.py", line=1, summary="fix", disposition="applied")
 
 
 def test_prompt_parsing_helpers(tmp_path: Path) -> None:
@@ -119,19 +114,19 @@ def test_assert_safe_git_args_rejects_forbidden_flags(bad_flag: str) -> None:
 
 
 def test_worktree_changed_paths_and_touch_set_refusal() -> None:
-    normal = _proc(0, " M a.py\0?? b.py\0")
+    normal = ProcessResult(0, " M a.py\0?? b.py\0")
     assert review_loop_commit._worktree_changed_paths("/repo", callbacks=_callbacks(lambda *a, **k: normal)) == [
         "a.py",
         "b.py",
     ]
-    renamed = _proc(0, "R  new.py\0old.py\0C  copy.py\0src.py\0")
+    renamed = ProcessResult(0, "R  new.py\0old.py\0C  copy.py\0src.py\0")
     assert review_loop_commit._worktree_changed_paths("/repo", callbacks=_callbacks(lambda *a, **k: renamed)) == [
         "new.py",
         "old.py",
         "copy.py",
         "src.py",
     ]
-    failed = _proc(1, "", "fatal")
+    failed = ProcessResult(1, "", "fatal")
     assert review_loop_commit._worktree_changed_paths("/repo", callbacks=_callbacks(lambda *a, **k: failed)) is None
 
     assert (
@@ -162,14 +157,14 @@ def test_resolver_commit_message_and_head_reset() -> None:
 
     calls: list[list[str]] = []
 
-    def fake_run(args: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+    def fake_run(args: list[str], **_kwargs: Any) -> ProcessResult:
         calls.append(args)
-        return _proc(0)
+        return ProcessResult()
 
     cb = CommitCallbacks(
         run_cmd=fake_run,
         verify_before_push=lambda _r, _i: (True, True, None),
-        checked=lambda _a, _r, _s: _proc(0, "abc123\n"),
+        checked=lambda _a, _r, _s: ProcessResult(0, "abc123\n"),
         restore_budget_config=lambda _r, _i: None,
         log_stderr=lambda _m: None,
     )
@@ -180,57 +175,54 @@ def test_resolver_commit_message_and_head_reset() -> None:
 
 
 def test_stage_and_commit_resolution_success_and_failure() -> None:
-    def run_ok(args: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
-        return _proc(0)
-
     cb_ok = CommitCallbacks(
-        run_cmd=run_ok,
+        run_cmd=lambda _args, **_kwargs: ProcessResult(),
         verify_before_push=lambda _r, _i: (True, True, None),
-        checked=lambda _a, _r, _s: _proc(0, "deadbeef\n"),
+        checked=lambda _a, _r, _s: ProcessResult(0, "deadbeef\n"),
         restore_budget_config=lambda _r, _i: None,
         log_stderr=lambda _m: None,
     )
     updated, new_head, err = review_loop_commit._stage_and_commit_resolution(
-        "/repo", "branch-1", 1, (_applied("F1"),), callbacks=cb_ok
+        "/repo", "branch-1", 1, (_applied("F1", "important"),), callbacks=cb_ok
     )
     assert err is None
     assert new_head == "deadbeef"
     assert updated[0].commit_sha == "deadbeef"
 
-    def run_fail(args: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
-        return _proc(1, "", "hook rejected") if args[:2] == ["git", "commit"] else _proc(0)
+    def run_fail(args: list[str], **_kwargs: Any) -> ProcessResult:
+        return ProcessResult(1, "", "hook rejected") if args[:2] == ["git", "commit"] else ProcessResult()
 
     cb_fail = CommitCallbacks(
         run_cmd=run_fail,
         verify_before_push=lambda _r, _i: (True, True, None),
-        checked=lambda _a, _r, _s: _proc(0, "deadbeef\n"),
+        checked=lambda _a, _r, _s: ProcessResult(0, "deadbeef\n"),
         restore_budget_config=lambda _r, _i: None,
         log_stderr=lambda _m: None,
     )
     _, failed_head, fail_err = review_loop_commit._stage_and_commit_resolution(
-        "/repo", "branch-1", 1, (_applied("F1"),), callbacks=cb_fail
+        "/repo", "branch-1", 1, (_applied("F1", "important"),), callbacks=cb_fail
     )
     assert failed_head is None
     assert fail_err is not None and "hook rejected" in fail_err
 
 
 def test_commit_resolution_paths_with_injected_callbacks(tmp_path: Path) -> None:
-    disps = (_applied("F1"),)
+    disps = (_applied("F1", "important"),)
     logs: list[str] = []
 
     def make_cb(
         status_out: str, verify_res: tuple[bool, bool, str | None] = (True, True, None), new_head: str = "sha2"
     ) -> CommitCallbacks:
-        def fake_run(args: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+        def fake_run(args: list[str], **_kwargs: Any) -> ProcessResult:
             if args[:2] == ["git", "status"]:
-                return _proc(0, status_out)
-            return _proc(0)
+                return ProcessResult(0, status_out)
+            return ProcessResult()
 
         heads = iter(["sha1", new_head])
         return CommitCallbacks(
             run_cmd=fake_run,
             verify_before_push=lambda _r, _i: verify_res,
-            checked=lambda _a, _r, _s: _proc(0, f"{next(heads)}\n"),
+            checked=lambda _a, _r, _s: ProcessResult(0, f"{next(heads)}\n"),
             format_own_plan_artifacts=lambda _r, _b: [],
             restore_budget_config=lambda _r, _i: None,
             log_stderr=logs.append,
@@ -299,22 +291,24 @@ def test_intent_row_and_restore_budget_config(tmp_path: Path, monkeypatch: pytes
 
     assert (
         review_loop_commit._restore_budget_config(
-            str(tmp_path), {"module_budget_change": "maintainer"}, callbacks=_callbacks(lambda *a, **k: _proc(0))
+            str(tmp_path), {"module_budget_change": "maintainer"}, callbacks=_callbacks(lambda *a, **k: ProcessResult())
         )
         is None
     )
     assert (
-        review_loop_commit._restore_budget_config(str(tmp_path), {}, callbacks=_callbacks(lambda *a, **k: _proc(0, "")))
+        review_loop_commit._restore_budget_config(
+            str(tmp_path), {}, callbacks=_callbacks(lambda *a, **k: ProcessResult(0, ""))
+        )
         is None
     )
 
     tracked_calls: list[list[str]] = []
 
-    def run_tracked(args: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+    def run_tracked(args: list[str], **_kwargs: Any) -> ProcessResult:
         tracked_calls.append(args)
         if args[:2] == ["git", "status"]:
-            return _proc(0, f" M {MODULE_BUDGET_CONFIG}\n")
-        return _proc(0)
+            return ProcessResult(0, f" M {MODULE_BUDGET_CONFIG}\n")
+        return ProcessResult()
 
     assert review_loop_commit._restore_budget_config(str(tmp_path), {}, callbacks=_callbacks(run_tracked)) is not None
     assert any(call[:2] == ["git", "restore"] for call in tracked_calls)
@@ -323,32 +317,32 @@ def test_intent_row_and_restore_budget_config(tmp_path: Path, monkeypatch: pytes
     cfg_path.parent.mkdir(parents=True, exist_ok=True)
     cfg_path.write_text("{}", encoding="utf-8")
 
-    def run_untracked(args: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+    def run_untracked(args: list[str], **_kwargs: Any) -> ProcessResult:
         if args[:2] == ["git", "status"]:
-            return _proc(0, f"?? {MODULE_BUDGET_CONFIG}\n")
+            return ProcessResult(0, f"?? {MODULE_BUDGET_CONFIG}\n")
         if args[:2] == ["git", "cat-file"]:
-            return _proc(1)
-        return _proc(0)
+            return ProcessResult(1)
+        return ProcessResult()
 
     assert review_loop_commit._restore_budget_config(str(tmp_path), {}, callbacks=_callbacks(run_untracked)) is not None
     assert not cfg_path.exists()
 
 
 def test_validate_mounted_workspace_helpers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(review_loop_prepare, "run_cmd", lambda args, **_k: _proc(0, "abc123\n"))
+    monkeypatch.setattr(review_loop_prepare, "run_cmd", lambda args, **_k: ProcessResult(0, "abc123\n"))
     assert review_loop_prepare._resolve_mounted_head_sha(str(tmp_path)) == "abc123"
 
-    monkeypatch.setattr(review_loop_prepare, "run_cmd", lambda args, **_k: _proc(1, "", "bad object"))
+    monkeypatch.setattr(review_loop_prepare, "run_cmd", lambda args, **_k: ProcessResult(1, "", "bad object"))
     with pytest.raises(ReviewPreparationError, match="bad object"):
         review_loop_prepare._resolve_mounted_head_sha(str(tmp_path))
 
-    monkeypatch.setattr(review_loop_prepare, "run_cmd", lambda args, **_k: _proc(1, "", ""))
+    monkeypatch.setattr(review_loop_prepare, "run_cmd", lambda args, **_k: ProcessResult(1, "", ""))
     with pytest.raises(ReviewPreparationError, match="not a valid git commit"):
         review_loop_prepare._resolve_mounted_head_sha(str(tmp_path))
 
     review_loop_prepare._validate_checked_out_branch(str(tmp_path), ReviewTarget(raw="x", head_branch="", head_sha=""))
 
-    monkeypatch.setattr(review_loop_prepare, "run_cmd", lambda args, **_k: _proc(0, "feat\n"))
+    monkeypatch.setattr(review_loop_prepare, "run_cmd", lambda args, **_k: ProcessResult(0, "feat\n"))
     review_loop_prepare._validate_checked_out_branch(
         str(tmp_path), ReviewTarget(raw="feat", head_branch="feat", head_sha="")
     )
@@ -358,7 +352,7 @@ def test_validate_mounted_workspace_helpers(tmp_path: Path, monkeypatch: pytest.
             str(tmp_path), ReviewTarget(raw="other", head_branch="other", head_sha="")
         )
 
-    monkeypatch.setattr(review_loop_prepare, "run_cmd", lambda args, **_k: _proc(1, ""))
+    monkeypatch.setattr(review_loop_prepare, "run_cmd", lambda args, **_k: ProcessResult(1, ""))
     monkeypatch.setattr(
         review_loop_prepare,
         "reattach_branch",
@@ -429,11 +423,11 @@ def test_review_loop_reexports_and_monkeypatch_forwarding(tmp_path: Path, monkey
 
     events: list[str] = []
 
-    def fake_run_cmd(args: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+    def fake_run_cmd(args: list[str], **_kwargs: Any) -> ProcessResult:
         events.append(f"run:{args[1]}")
         if args[:2] == ["git", "status"]:
-            return _proc(0, " M a.py\n")
-        return _proc(0, "sha-new\n")
+            return ProcessResult(0, " M a.py\n")
+        return ProcessResult(0, "sha-new\n")
 
     def fake_verify(_repo: str, _iteration: int | None = None) -> tuple[bool, bool, str | None]:
         events.append("verify")
@@ -453,7 +447,7 @@ def test_review_loop_reexports_and_monkeypatch_forwarding(tmp_path: Path, monkey
     monkeypatch.setattr(review_loop, "_restore_budget_config", fake_restore_budget)
 
     updated, head, lint_ok, tests_ok, err = review_loop._commit_resolution(
-        str(tmp_path), "feat", 1, (_applied("F1"),), CommitOptions()
+        str(tmp_path), "feat", 1, (_applied("F1", "important"),), CommitOptions()
     )
     assert (head, lint_ok, tests_ok, err) == ("sha-new", True, True, None)
     assert updated[0].commit_sha == "sha-new"

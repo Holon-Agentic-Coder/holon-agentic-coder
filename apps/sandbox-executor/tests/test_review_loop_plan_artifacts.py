@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import subprocess
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -194,16 +195,21 @@ def test_other_out_of_set_path_is_still_refused_next_to_an_own_plan_change(
     assert (repo / OWN_REPORT).read_text(encoding="utf-8") == UNFORMATTED_ARTIFACT
 
 
-def _no_ruff_found(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(plan_artifact_format, "_ruff_command_prefix", lambda: ())
-
-
 def _ruff_exits_non_zero(monkeypatch: pytest.MonkeyPatch) -> None:
     failed_run = plan_artifact_format._RuffRun(succeeded=False, error_text="ruff exited 2: error: Failed to format")
     monkeypatch.setattr(plan_artifact_format, "_run_ruff_format", lambda *_args, **_kwargs: failed_run)
 
 
-@pytest.mark.parametrize("break_ruff", [_no_ruff_found, _ruff_exits_non_zero])
+@pytest.mark.parametrize(
+    "break_ruff",
+    [
+        pytest.param(
+            lambda monkeypatch: monkeypatch.setattr(plan_artifact_format, "_ruff_command_prefix", lambda: ()),
+            id="_no_ruff_found",
+        ),
+        _ruff_exits_non_zero,
+    ],
+)
 def test_ruff_failure_on_own_artifacts_is_not_a_halt(
     flow_repo: tuple[Path, str], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, break_ruff: Any
 ) -> None:
@@ -247,10 +253,6 @@ def test_other_plan_files_are_left_alone_by_the_resolver(
     assert_head_commit_paths(repo, forbidden=(OTHER_INTENT_PLAN,))
 
 
-def _dry_run(repo: Path, initial_head: str) -> CommitResult:
-    return _commit_applied_resolution(repo, initial_head, dry_run=True)
-
-
 def _no_applied_disposition(repo: Path, initial_head: str) -> CommitResult:
     open_dispositions = tuple(
         FindingDisposition(
@@ -262,7 +264,10 @@ def _no_applied_disposition(repo: Path, initial_head: str) -> CommitResult:
     return _commit_resolution(str(repo), FLOW_BRANCH, 1, open_dispositions, options)
 
 
-@pytest.mark.parametrize("commit_without_effect", [_dry_run, _no_applied_disposition])
+@pytest.mark.parametrize(
+    "commit_without_effect",
+    [pytest.param(partial(_commit_applied_resolution, dry_run=True), id="_dry_run"), _no_applied_disposition],
+)
 def test_nothing_is_formatted_when_no_commit_will_be_made(
     flow_repo: tuple[Path, str],
     commit_without_effect: Any,

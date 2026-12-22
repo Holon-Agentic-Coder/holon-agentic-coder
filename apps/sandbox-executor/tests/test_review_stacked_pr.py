@@ -7,10 +7,10 @@ from typing import Any
 
 import pytest
 from sandbox_executor.flow import FlowContext, check_pr_mergeability, probe_ci_checks, run_review_loop
-from sandbox_executor.ledger import read_merged_rows
 from sandbox_executor.review_target import DiffVerdict
 
 from tests.review_fakes import FakeEnsemble, install_fake_reviewers
+from tests.review_loop_stubs import ledger_rows
 from tests.shallow_wrapper_helpers import checked_git
 
 PARENT_BRANCH = "I-1700000000-parent/_"
@@ -77,10 +77,6 @@ def _stacked_context(tmp_path: Path) -> FlowContext:
     return ctx
 
 
-def _ledger_rows(tmp_path: Path) -> list[dict[str, Any]]:
-    return read_merged_rows(str(tmp_path / "holon-knowledge" / "ledger" / "executions.jsonl"))
-
-
 def _with_gh_present(monkeypatch: pytest.MonkeyPatch, fake_gh: FakeGh) -> None:
     real_which = shutil.which
     monkeypatch.setattr(shutil, "which", lambda name, *a, **k: "/usr/bin/gh" if name == "gh" else real_which(name))
@@ -128,7 +124,7 @@ def test_review_loop_awaits_reads_and_records_checks_of_a_pull_request_into_a_pa
     assert res["ci_checks"]["source"] == "github_cli"
     assert res["ci_checks"]["all_passed"] is True
     assert len([cmd for cmd in fake_gh.calls if cmd[1:3] == ["pr", "review"]]) == 1
-    summaries = [row for row in _ledger_rows(tmp_path) if row.get("entry_type") == "summary"]
+    summaries = ledger_rows(tmp_path, entry_type="summary")
     assert [row["ci_checks_summary"]["checks"] for row in summaries] == [[_PASS]]
 
 

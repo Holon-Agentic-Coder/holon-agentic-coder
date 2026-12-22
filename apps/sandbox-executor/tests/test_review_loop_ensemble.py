@@ -24,14 +24,15 @@ from tests.review_loop_stubs import (
     _LoopStubs,
     _posts,
     _rows,
+    ledger_rows,
 )
 from tests.shallow_wrapper_helpers import checked_git
-from tests.test_review_loop import (  # noqa: F401 - _sandboxed_clean_reviewers is an autouse fixture
-    _ledger_rows,
+from tests.test_review_loop import (
     _loop,
     _prepared,
-    _sandboxed_clean_reviewers,
 )
+
+pytestmark = pytest.mark.usefixtures("sandboxed_clean_reviewers")
 
 
 @pytest.mark.parametrize(
@@ -52,7 +53,7 @@ def test_failed_post_makes_the_loop_non_approved(tmp_path, failure):
     assert res["consensus"]["score"] == 0.0
     assert res["halted_for_human"] is False
     assert "HTTP 403" in res["error"]
-    rows = _ledger_rows(tmp_path)
+    rows = ledger_rows(tmp_path)
     posts = [r for r in rows if str(r.get("action_id", "")).startswith("ACT-POST")]
     assert len(posts) == 1
     assert posts[0]["outcome"] == "failure"

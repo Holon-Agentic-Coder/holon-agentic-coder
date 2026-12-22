@@ -28,7 +28,6 @@ SLICE_BY_PACKAGE_PREFIX = {
 
 PENDING_SLICES = frozenset(
     {
-        SUPPORT_MODULES,
         FLOW_REVIEW_AND_GITHUB,
         FLOW_CORE_AND_STAGES,
         CLI_AND_ORCHESTRATION,
@@ -38,17 +37,56 @@ PENDING_SLICES = frozenset(
     }
 )
 
-JUSTIFIED_SEAMS_BY_MODULE: dict[str, dict[str, str]] = {}
+JUSTIFIED_SEAMS_BY_MODULE: dict[str, dict[str, str]] = {
+    "conftest.py": {
+        "real_coherence_install_probe": "five call sites in four modules request it by name and need it after the stub",
+    },
+    "executor_fixtures.py": {
+        "_agent_turns_use_run_cmd": "autouse fixture that ten modules opt into by importing its name",
+    },
+    "flow/conftest.py": {
+        "_flow_repos_template": "session-scoped fixture that several modules request by name",
+    },
+    "flow/stages/conftest.py": {
+        "no_origin_reconcile": "used through usefixtures, and test_fixture_discovery_subset.py checks that it is found",
+    },
+}
 
 REMOVED_WRAPPERS_BY_MODULE: dict[str, frozenset[str]] = {
+    "calibrate_scenarios.py": frozenset({"comments", "seams"}),
+    "ci_bookkeeping_fakes.py": frozenset(
+        {"blob_id", "cancelled_job", "gate_skipped_job", "legacy_success_job", "push_run", "real_success_job"}
+    ),
+    "ci_timing_fixtures.py": frozenset({"record"}),
+    "cli/conftest.py": frozenset({"stub_flow_terminal_gate", "stub_launch_admission", "stub_runner_image_refresh"}),
     "cli/test_admission_check_cli.py": frozenset({"_git"}),
     "cli/test_flow_amend_record.py": frozenset({"_git"}),
     "cli/test_flow_issue_resume.py": frozenset({"_git"}),
     "cli/test_intent_check_cli.py": frozenset({"_git"}),
     "cli/test_issue_only_launch_checks.py": frozenset({"_git"}),
+    "conftest.py": frozenset(
+        {
+            "legacy_token_file_path",
+            "no_coherence_installed_on_host",
+            "offline_npm",
+            "pytest_collection_modifyitems",
+            "stub_executor_test_measurement",
+            "stub_stage3_admission",
+        }
+    ),
+    "doctor_replay.py": frozenset({"_environment"}),
+    "executor_fixtures.py": frozenset({"_salvage_add", "_unscoped_add_all", "summary"}),
+    "fake_docker.py": frozenset({"fake_tracked_runs"}),
+    "fast_tmp_dirs.py": frozenset({"new_private_test_dir"}),
+    "flow/conftest.py": frozenset({"_sandboxed_clean_reviewers"}),
+    "flow/fake_gh.py": frozenset({"sha"}),
+    "flow/github/fake_github.py": frozenset({"spawn_failure"}),
     "flow/github/test_final_head_pr_own_paths.py": frozenset({"_git"}),
     "flow/github/test_stage5_test_failure_push_retry.py": frozenset({"_git"}),
+    "flow/helpers.py": frozenset({"_ledger_rows", "_prefix", "_read_rows"}),
     "flow/hermetic_repos.py": frozenset({"_git"}),
+    "flow/lookup_patch.py": frozenset({"__enter__", "__exit__", "_is_exception"}),
+    "flow/sleep_patch.py": frozenset({"__call__", "__getattr__"}),
     "flow/stages/test_calibrate.py": frozenset({"git"}),
     "flow/stages/test_calibrate_promoted_count.py": frozenset({"_git"}),
     "flow/stages/test_execute.py": frozenset({"_git"}),
@@ -64,6 +102,13 @@ REMOVED_WRAPPERS_BY_MODULE: dict[str, frozenset[str]] = {
     "flow/test_stage5_calibration_fastpath.py": frozenset({"_git"}),
     "flow/test_stage5_target_sync_conflicts_only.py": frozenset({"_rev_parse"}),
     "flow_repo_templates.py": frozenset({"_git"}),
+    "hermetic_fixtures.py": frozenset({"remove_remote_volume", "uv_available"}),
+    "review_fakes.py": frozenset({"failed_reviewer"}),
+    "review_flow_repo.py": frozenset({"changed_paths"}),
+    "review_loop_stubs.py": frozenset({"_green_github", "_ledger"}),
+    "self_doc_scanner.py": frozenset({"_is_string_statement", "count_lines"}),
+    "sidecar_fixtures.py": frozenset({"_completed", "_digit_head", "joined"}),
+    "stress_selection.py": frozenset({"has_hazard_token"}),
     "stress_support.py": frozenset({"git_head"}),
     "test_calibrate_final_head_ci.py": frozenset({"_rev_parse"}),
     "test_calibrate_full_stage5.py": frozenset({"git"}),
@@ -120,6 +165,7 @@ REMOVED_WRAPPERS_BY_MODULE: dict[str, frozenset[str]] = {
     "test_test_failure_classify.py": frozenset({"_git"}),
     "test_test_failure_loop.py": frozenset({"_git"}),
     "test_worktree_head.py": frozenset({"_git"}),
+    "url_redaction_matrix.py": frozenset({"doctor_args"}),
     "worktree_repo_templates.py": frozenset({"_git"}),
 }
 
@@ -197,7 +243,7 @@ def test_each_pending_slice_matches_a_module(wrappers_by_module: dict[str, set[s
 
 
 @pytest.mark.parametrize("module", sorted(REMOVED_WRAPPERS_BY_MODULE))
-def test_removed_git_wrapper_is_not_redefined(module: str) -> None:
+def test_removed_wrapper_is_not_redefined(module: str) -> None:
     names = defined_function_names(TESTS_ROOT / module)
     assert names.isdisjoint(REMOVED_WRAPPERS_BY_MODULE[module])
 

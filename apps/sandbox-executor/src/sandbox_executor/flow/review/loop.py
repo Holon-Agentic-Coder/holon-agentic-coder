@@ -12,10 +12,9 @@ from sandbox_executor.agent_defaults import harness_detection_disabled
 from sandbox_executor.budgets import load_budgets
 from sandbox_executor.flow.constants import CI_REGISTRATION_POLL_SECONDS
 from sandbox_executor.flow.context import FlowContext
-from sandbox_executor.flow.github.adapter import GitHubAdapter, parse_gh_json
+from sandbox_executor.flow.github.adapter import PR_HEAD_TIMEOUT_SECONDS, GitHubAdapter, parse_gh_json
 from sandbox_executor.flow.github.ci_wait import CiWaitResult, is_pending_only, settle_pending_ci
 from sandbox_executor.flow.github.forge import GitForge
-from sandbox_executor.flow.github.pr_head import PR_HEAD_TIMEOUT_SECONDS
 from sandbox_executor.flow.review import budget_window, carried_findings, ledger_commit
 from sandbox_executor.flow.review.ci_inspection import CiInspectionInputs
 from sandbox_executor.flow.review.head_test_evidence import _CI_WAIT_EXHAUSTED_KEY

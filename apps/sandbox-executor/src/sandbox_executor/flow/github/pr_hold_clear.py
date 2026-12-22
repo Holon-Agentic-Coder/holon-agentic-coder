@@ -6,10 +6,9 @@ from typing import Any
 
 from sandbox_executor.flow.github.adapter import (
     GitHubAdapter,
-    parse_gh_json,
-    pr_lifecycle_view,
     pr_set_draft_state,
 )
+from sandbox_executor.flow.github.shallow_wrapper_helpers import open_pr_lifecycle
 from sandbox_executor.redaction import redact_agent_secrets
 
 _ON_HOLD_MARKER_PREFIX = "<!-- holon-pr-on-hold:"
@@ -98,35 +97,13 @@ def _apply_hold_cleared_comment(
     return False, False, err
 
 
-def _fetch_open_pr(
-    adapter: GitHubAdapter,
-    target: str,
-    log: Callable[[str], None],
-) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
-    if not adapter.available:
-        return None, {"target": target, "ok": False, "skipped": True, "reason": "gh_unavailable"}
-    view = pr_lifecycle_view(adapter, target)
-    if not view.ok:
-        err = redact_agent_secrets(view.error or view.output or "gh pr view failed")
-        log(f"WARNING: Failed to inspect PR {target} for hold clear: {err}")
-        return None, {"target": target, "ok": False, "skipped": False, "error": err}
-    data = parse_gh_json(view.stdout)
-    if not isinstance(data, dict):
-        err = "invalid gh pr view JSON"
-        log(f"WARNING: Failed to inspect PR {target} for hold clear: {err}")
-        return None, {"target": target, "ok": False, "skipped": False, "error": err}
-    if str(data.get("state") or "").upper() != "OPEN":
-        return None, {"target": target, "ok": True, "skipped": True, "reason": "not_open"}
-    return data, None
-
-
 def clear_held_pr(
     adapter: GitHubAdapter,
     target: str,
     log: Callable[[str], None],
 ) -> dict[str, Any]:
     try:
-        data, early_result = _fetch_open_pr(adapter, target, log)
+        data, early_result = open_pr_lifecycle(adapter, target, log, "hold clear")
         if early_result is not None or data is None:
             return early_result or {"target": target, "ok": False, "skipped": False, "error": "invalid gh pr view JSON"}
         pr_ref = str(data.get("number") or target)

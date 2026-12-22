@@ -4,7 +4,7 @@ from typing import Any
 
 import pytest
 from sandbox_executor.flow import FlowContext, run_review_loop
-from sandbox_executor.flow.github.pr_head import PR_HEAD_TIMEOUT_SECONDS
+from sandbox_executor.flow.github.adapter import PR_HEAD_TIMEOUT_SECONDS
 from sandbox_executor.flow.review import ci_inspection
 from sandbox_executor.flow.review import loop as loop_module
 from sandbox_executor.flow.review.approval_gates import diff_gate_of

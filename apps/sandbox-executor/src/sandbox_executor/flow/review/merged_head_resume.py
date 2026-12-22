@@ -24,7 +24,7 @@ def pending_scoped_restart(context: FlowContext) -> dict[str, Any] | None:
 def withdraw_after_rejected_restart(
     context: FlowContext, record: dict[str, Any], approved_head: str | None, seams: WithdrawalSeams | None = None
 ) -> dict[str, Any]:
-    context.log(f"The scoped review of the CI fix on {short_sha(record.get('head_sha'))} did not approve.")
+    context.log(f"The scoped review of the CI fix on {short_sha(str(record.get('head_sha') or ''))} did not approve.")
     rejected = {**record, "withdrawal_reason": REJECTED_SCOPED_FIX, "approved_head": approved_head}
     # why: nothing restarts; the flow halts on that Stage 4, keeping its iteration count and open findings for a resume.
     return withdraw_consensus(context, rejected, seams, restart=False, halted=True)

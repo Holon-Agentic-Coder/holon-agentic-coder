@@ -6,10 +6,10 @@ from pathlib import Path
 import pytest
 from sandbox_executor.flow.github import merge as merge_module
 from sandbox_executor.flow.github.merge import (
+    gh_runner,
     lookup_default_branch,
     merge_child_pr,
     merge_refusal_reason,
-    run_gh,
 )
 
 from tests.flow.fake_gh import FakeGitHub
@@ -438,9 +438,9 @@ def test_the_default_branch_lookup_fails_closed(tmp_path):
     assert lookup_default_branch(str(tmp_path), runner=gh) == "trunk"
 
 
-def test_run_gh_reports_a_missing_binary_as_a_failed_process(tmp_path, monkeypatch):
+def test_the_default_gh_runner_reports_a_missing_binary_as_a_failed_process(tmp_path, monkeypatch):
     monkeypatch.setenv("PATH", str(tmp_path))
-    proc = run_gh(["repo", "view"], str(tmp_path))
+    proc = gh_runner(None)(["repo", "view"], str(tmp_path))
     assert proc.returncode == 127
 
 

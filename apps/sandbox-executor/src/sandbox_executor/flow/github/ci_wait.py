@@ -18,10 +18,6 @@ _PENDING_CHECK_STATES = ("IN_PROGRESS", "QUEUED", "PENDING")
 _QUEUED_STATE = "QUEUED"
 
 
-def next_poll_interval(current: float, ceiling: float = CI_WAIT_POLL_CEILING_SECONDS) -> float:
-    return min(current * 2, ceiling)
-
-
 @dataclass(frozen=True)
 class CiWaitPolicy:
     budget_seconds: float
@@ -201,7 +197,7 @@ def wait_for_pending_ci(
             break
         waited_step = _wait_for_next_probe(policy, interval, remaining)
         queued_credit = _credit_queued(queued_credit, waited_step, ci_status, policy.queued_allowance_seconds)
-        interval = next_poll_interval(interval, policy.ceiling)
+        interval = min(interval * 2, policy.ceiling)
         previous, ci_status = ci_status, probe()
         _log_transitions(context, previous, ci_status)
         transitions = _finished_checks(previous, ci_status)

@@ -9,6 +9,7 @@ from sandbox_executor.orchestration.event_hub_client import (
     DEFAULT_READ_SOCKET,
     EventHubClient,
     EventHubClientError,
+    HEALTH,
 )
 
 ORDER = 80
@@ -89,7 +90,7 @@ def _run_action(args: argparse.Namespace, client: EventHubClient) -> int:
         _emit_payload(payload, args.json, f"repo={payload.get('repo')} open_prs={len(prs)}")
         return 0
     if action == "health":
-        payload = client.get_health()
+        payload = client.call(HEALTH)
         summary = (
             f"ok={payload.get('ok')} cached_prs={payload.get('cached_prs', 0)} "
             f"latest_seq={payload.get('latest_seq', 0)}"

@@ -13,7 +13,7 @@ from sandbox_executor.flow.github.rest_client import RestClient, RestClientError
 from sandbox_executor.flow.in_flight import InFlightFlow, open_flow_pull_requests
 from sandbox_executor.flow.review import loop_iteration
 from sandbox_executor.flow.review.loop_iteration_events import event_hub_mergeability_or_probe
-from sandbox_executor.orchestration.event_hub_client import EventHubClient, EventHubClientError
+from sandbox_executor.orchestration.event_hub_client import BOARD, EventHubClient, EventHubClientError, HubEndpoint
 from sandbox_executor.orchestration.slot_card_feed import ProjectCardFeed
 from sandbox_executor.orchestration.work_queue import WorkEntry
 
@@ -38,8 +38,9 @@ class _FakeEventHubClient(EventHubClient):
             raise self._open_prs
         return self._open_prs
 
-    def get_board(self, repo: str | None = None) -> dict[str, Any]:
-        self.get_board_calls.append(repo)
+    def call(self, endpoint: HubEndpoint, **params: Any) -> dict[str, Any]:
+        assert endpoint is BOARD
+        self.get_board_calls.append(params.get("repo"))
         if isinstance(self._board, Exception):
             raise self._board
         return self._board

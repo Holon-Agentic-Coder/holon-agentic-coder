@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from sandbox_executor.orchestration.event_hub_client import EventHubClient, EventHubClientError
+from sandbox_executor.orchestration.event_hub_client import BOARD, EventHubClient, EventHubClientError
 from sandbox_executor.orchestration.superseded_pr_gh import GhRunner, _json_output
 from sandbox_executor.orchestration.work_queue import WorkEntry
 
@@ -128,7 +128,7 @@ def _event_hub_open_pr_files(event_client: EventHubClient, repo: str) -> frozens
 
 def _event_hub_board_items(event_client: EventHubClient, repo: str) -> list[Any] | None:
     try:
-        payload = event_client.get_board(repo=repo)
+        payload = event_client.call(BOARD, repo=repo)
     except EventHubClientError:
         return None
     if not isinstance(payload, dict):

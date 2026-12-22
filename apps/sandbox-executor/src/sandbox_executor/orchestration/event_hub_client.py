@@ -7,7 +7,7 @@ import socket
 import socketserver
 import threading
 from collections.abc import Iterator, Mapping
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from typing import Any, cast
@@ -21,6 +21,21 @@ DEFAULT_READ_SOCKET = "~/.holon/event-hub.sock"
 DEFAULT_CTL_SOCKET = "~/.holon/event-hub-ctl.sock"
 
 _CONTROL_PATHS = frozenset({"/watch", "/unwatch", "/refresh", "/shutdown"})
+
+
+@dataclass(frozen=True)
+class HubEndpoint:
+    path: str
+    control: bool = False
+    fields: tuple[str, ...] = ()
+
+
+BOARD = HubEndpoint("/board", fields=("repo",))
+HEALTH = HubEndpoint("/health")
+WATCH = HubEndpoint("/watch", control=True, fields=("repo", "pr"))
+UNWATCH = HubEndpoint("/unwatch", control=True, fields=("repo", "pr"))
+UPDATE_BOARD = HubEndpoint("/board", control=True, fields=("repo", "snapshot"))
+SHUTDOWN = HubEndpoint("/shutdown", control=True)
 
 
 class EventHubClientError(RuntimeError):
@@ -322,24 +337,12 @@ class EventHubClient:
     def list_open_prs(self, repo: str | None = None) -> dict[str, Any]:
         return self._request_json(self._read_socket, "GET", f"/open-prs{_build_query({'repo': repo})}")
 
-    def get_board(self, repo: str | None = None) -> dict[str, Any]:
-        return self._request_json(self._read_socket, "GET", f"/board{_build_query({'repo': repo})}")
-
-    def get_health(self) -> dict[str, Any]:
-        return self._request_json(self._read_socket, "GET", "/health")
-
-    def watch(self, repo: str, pr_number: int) -> dict[str, Any]:
-        return self._request_json(self._ctl_socket, "POST", "/watch", body={"repo": repo, "pr": pr_number})
-
-    def unwatch(self, repo: str, pr_number: int) -> dict[str, Any]:
-        return self._request_json(self._ctl_socket, "POST", "/unwatch", body={"repo": repo, "pr": pr_number})
-
-    def update_board(self, repo: str, snapshot: Mapping[str, Any]) -> dict[str, Any]:
-        return self._request_json(self._ctl_socket, "POST", "/board", body={"repo": repo, "snapshot": dict(snapshot)})
+    def call(self, endpoint: HubEndpoint, **params: Any) -> dict[str, Any]:
+        declared = {name: params.get(name) for name in endpoint.fields}
+        if endpoint.control:
+            return self._request_json(self._ctl_socket, "POST", endpoint.path, body=declared)
+        return self._request_json(self._read_socket, "GET", f"{endpoint.path}{_build_query(declared)}")
 
     def refresh(self, repo: str | None = None, pr_number: int | None = None) -> dict[str, Any]:
         body = {k: v for k, v in (("repo", repo), ("pr", pr_number)) if v is not None}
         return self._request_json(self._ctl_socket, "POST", "/refresh", body=body)
-
-    def shutdown(self) -> dict[str, Any]:
-        return self._request_json(self._ctl_socket, "POST", "/shutdown", body={})

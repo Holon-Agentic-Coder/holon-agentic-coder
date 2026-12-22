@@ -13,6 +13,10 @@ from sandbox_executor.orchestration.event_hub_client import (
     DEFAULT_READ_SOCKET,
     EventHubClient,
     EventHubClientError,
+    HEALTH,
+    SHUTDOWN,
+    UNWATCH,
+    WATCH,
 )
 
 ORDER = 79
@@ -70,10 +74,10 @@ def _run_start(args: argparse.Namespace) -> int:
     if in_main:
         for sig in (signal.SIGINT, signal.SIGTERM):
             previous[sig] = signal.getsignal(sig)
-            signal.signal(sig, lambda _signum, _frame: daemon.request_stop())
+            signal.signal(sig, lambda _signum, _frame: daemon.stop_event.set())
     try:
         daemon.start()
-        daemon.wait_until_stopped()
+        daemon.stop_event.wait()
     finally:
         daemon.stop()
         if in_main:
@@ -99,16 +103,16 @@ def _print_status(payload: dict[str, Any], as_json: bool) -> None:
 def _run_client_action(args: argparse.Namespace) -> int:
     action = args.event_hub_action
     if action == "stop":
-        print(json.dumps(EventHubClient(ctl_socket=args.ctl_socket).shutdown()))
+        print(json.dumps(EventHubClient(ctl_socket=args.ctl_socket).call(SHUTDOWN)))
         return 0
     if action == "watch":
-        print(json.dumps(EventHubClient(ctl_socket=args.ctl_socket).watch(args.repo, args.pr)))
+        print(json.dumps(EventHubClient(ctl_socket=args.ctl_socket).call(WATCH, repo=args.repo, pr=args.pr)))
         return 0
     if action == "unwatch":
-        print(json.dumps(EventHubClient(ctl_socket=args.ctl_socket).unwatch(args.repo, args.pr)))
+        print(json.dumps(EventHubClient(ctl_socket=args.ctl_socket).call(UNWATCH, repo=args.repo, pr=args.pr)))
         return 0
     if action == "status":
-        _print_status(EventHubClient(read_socket=args.read_socket).get_health(), args.json)
+        _print_status(EventHubClient(read_socket=args.read_socket).call(HEALTH), args.json)
         return 0
     print(f"Error: unknown action {action}", file=sys.stderr)
     return 2

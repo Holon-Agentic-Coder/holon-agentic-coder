@@ -14,7 +14,16 @@ import pytest
 from sandbox_executor.flow.github.pr_events import PrEvent, PrEventsError, PrSubscription
 from sandbox_executor.flow.github.rest_client import RestResponse
 from sandbox_executor.orchestration.event_hub import EventHubConfig, EventHubDaemon
-from sandbox_executor.orchestration.event_hub_client import EventHubClient, EventHubClientError
+from sandbox_executor.orchestration.event_hub_client import (
+    BOARD,
+    HEALTH,
+    SHUTDOWN,
+    UNWATCH,
+    UPDATE_BOARD,
+    WATCH,
+    EventHubClient,
+    EventHubClientError,
+)
 from sandbox_executor.orchestration.event_hub_webhook import WebhookEvent
 
 
@@ -140,7 +149,7 @@ def test_daemon_sockets_permissions_and_read_only_enforcement(sock_dir: Path) ->
         assert sub_mgr.deleted == ["sub-stale"]
 
         client = EventHubClient(read_socket=str(read_sock), ctl_socket=str(ctl_sock))
-        health = client.get_health()
+        health = client.call(HEALTH)
         assert health["ok"] is True
         assert health["webhook"]["mode"] == "disabled"
 
@@ -193,8 +202,8 @@ def test_watch_unwatch_board_refresh_wait_and_sse_stream(sock_dir: Path) -> None
     client = EventHubClient(read_socket=str(read_sock), ctl_socket=str(ctl_sock))
     try:
         assert webhook_holder and webhook_holder[0].started is True
-        first_watch = client.watch("org/repo", 42)
-        second_watch = client.watch("org/repo", 42)
+        first_watch = client.call(WATCH, repo="org/repo", pr=42)
+        second_watch = client.call(WATCH, repo="org/repo", pr=42)
         assert first_watch["already_watching"] is False
         assert second_watch["already_watching"] is True
 
@@ -207,8 +216,8 @@ def test_watch_unwatch_board_refresh_wait_and_sse_stream(sock_dir: Path) -> None
         assert len(open_prs["prs"]) == 1
         assert open_prs["files_by_pr"]["42"][0]["filename"] == "src/a.py"
 
-        assert client.update_board("org/repo", {"columns": ["Ready"]})["updated"] is True
-        assert client.get_board("org/repo")["snapshot"]["columns"] == ["Ready"]
+        assert client.call(UPDATE_BOARD, repo="org/repo", snapshot={"columns": ["Ready"]})["updated"] is True
+        assert client.call(BOARD, repo="org/repo")["snapshot"]["columns"] == ["Ready"]
 
         def _settle_ci() -> None:
             time.sleep(0.05)
@@ -232,7 +241,7 @@ def test_watch_unwatch_board_refresh_wait_and_sse_stream(sock_dir: Path) -> None
         streamed = list(client.stream_events(since=0, max_events=2))
         assert len(streamed) == 2
 
-        assert client.unwatch("org/repo", 42)["unwatched"] is True
+        assert client.call(UNWATCH, repo="org/repo", pr=42)["unwatched"] is True
         assert streams[42].closed is True
     finally:
         daemon.stop()
@@ -256,12 +265,12 @@ def test_auto_unwatch_on_pr_merge_and_control_shutdown(sock_dir: Path) -> None:
     daemon.start()
     client = EventHubClient(read_socket=str(read_sock), ctl_socket=str(ctl_sock))
     try:
-        client.watch("org/repo", 42)
+        client.call(WATCH, repo="org/repo", pr=42)
         rest.prs[42] = {"number": 42, "state": "closed", "merged": True, "head": {"sha": "abc123"}}
         stream.push(PrEvent("com.github.pull_request.state.changed.v1", "ev-close", 42))
-        assert _wait_until(lambda: stream.closed and client.get_health()["watched_prs"] == [])
+        assert _wait_until(lambda: stream.closed and client.call(HEALTH)["watched_prs"] == [])
 
-        assert client.shutdown()["shutting_down"] is True
+        assert client.call(SHUTDOWN)["shutting_down"] is True
         assert _wait_until(lambda: not read_sock.exists() and not ctl_sock.exists())
     finally:
         daemon.stop()
@@ -309,7 +318,7 @@ def test_control_invalid_repo_returns_400_and_idle_sse_survives_timeout(sock_dir
     client = EventHubClient(read_socket=str(read_sock), ctl_socket=str(ctl_sock), timeout=0.2)
     try:
         with pytest.raises(EventHubClientError) as exc_watch:
-            client.watch("invalid-repo", 1)
+            client.call(WATCH, repo="invalid-repo", pr=1)
         assert exc_watch.value.status == 400
 
         with pytest.raises(EventHubClientError) as exc_refresh:

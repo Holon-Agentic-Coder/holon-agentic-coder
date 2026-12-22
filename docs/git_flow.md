@@ -390,16 +390,17 @@ Stage 3 never halts for a human. The executor's outcome is judged against the pl
   - **One after another, each merged before the next.** A child is ready to merge when its own Stage 4 reached consensus
     approval (`StageStatus.APPROVED`, or legacy `StageStatus.HALTED_FOR_HUMAN`) and its Stage 5 succeeded (or was
     skipped by flag). The flow then merges the child's PR into the plan branch with `flow/github/merge.py`: a merge
-    commit when the repository allows it, otherwise a squash (`gh pr merge --merge` or `--squash`, always with
-    `--match-head-commit`; a failed merge-method lookup or neither method allowed refuses), CI green and `MERGEABLE`,
-    after first merging the plan branch into the child head if it moved; a base of `main`, `master`, the repository
-    default branch or anything other than the plan branch is refused, as is a PR head that is protected or is not the
-    child's recorded execution branch (see [Safety](safety.md#sub-intent-merge-rules)). Only after that merge does the
-    next child start, so it is cut from a tip that already holds every earlier child's merge or squash commit. The first
-    child that fails or is not ready marks its progress `failed`; one refused only by the merge guard stays
-    `review_done` with a `merge_error`, so a resume retries just the merge. Either way the parent's Stage 3 fails,
-    naming the child; later children do not start. `--dry-run` and `--skip-push` fail at the first child (no consensus
-    approval, no PR number to merge).
+    commit when the repository allows it, otherwise a squash (`gh pr merge --merge` or `--squash`, always with an
+    explicit `--subject` and `--body` and with `--match-head-commit`; a failed merge-method lookup or neither method
+    allowed refuses), CI green and `MERGEABLE`, after first merging the plan branch into the child head if it moved; a
+    base of `main`, `master`, the repository default branch or anything other than the plan branch is refused, as is a
+    PR head that is protected or is not the child's recorded execution branch. The flow then reads the merge commit's
+    message back and fails Stage 3 when it carries an attribution line or cannot be read (see
+    [Safety](safety.md#sub-intent-merge-rules)). Only after that merge does the next child start, so it is cut from a
+    tip that already holds every earlier child's merge or squash commit. The first child that fails or is not ready
+    marks its progress `failed`; one refused only by the merge guard stays `review_done` with a `merge_error`, so a
+    resume retries just the merge. Either way the parent's Stage 3 fails, naming the child; later children do not start.
+    `--dry-run` and `--skip-push` fail at the first child (no consensus approval, no PR number to merge).
   - **The combined PR.** After the last child merged, Stage 3 merges the plan branch into the parent execution branch
     with a merge commit and appends a superseding `decomposed` summary row with `integrated: true`, the `plan_branch`
     and the list of `children` (slug, intent and execution branch, PR number and URL, merge commit). The parent's own
@@ -410,13 +411,14 @@ Stage 3 never halts for a human. The executor's outcome is judged against the pl
   - **Resume.** Per-child progress (`children_progress`: intent branch, execution branch, PR, status and merge commit)
     lives in the parent's Stage 3 payload and is checkpointed after every change, and each child keeps its own
     checkpoint keyed on its branch. Resuming a decomposed Stage 3 never dispatches the parent executor: the recorded
-    progress is reconciled with origin (origin wins), merged children are skipped, a reviewed child is merged, a child
-    with an execution branch or a PR resumes from its own checkpoint, and only a child with nothing recorded anywhere is
-    dispatched. Ledger-only conflicts during these merges keep every row of the checked-out side in place and insert the
-    merged side's appended rows at their `created_at` slot; any other conflict fails the stage. The same reconciliation
-    runs on a fresh Stage 3 (`--from-stage execute` without the parent checkpoint), and an unexpected exception in the
-    loop fails Stage 3 and keeps the recorded progress, except that when the checkpoint save itself fails the recorded
-    progress is lost.
+    progress is reconciled with origin (origin wins; a PR found merged there is recorded as `merged` only after the same
+    read-back of its merge message, otherwise the child is left `review_done`), merged children are skipped, a reviewed
+    child is merged, a child with an execution branch or a PR resumes from its own checkpoint, and only a child with
+    nothing recorded anywhere is dispatched. Ledger-only conflicts during these merges keep every row of the checked-out
+    side in place and insert the merged side's appended rows at their `created_at` slot; any other conflict fails the
+    stage. The same reconciliation runs on a fresh Stage 3 (`--from-stage execute` without the parent checkpoint), and
+    an unexpected exception in the loop fails Stage 3 and keeps the recorded progress, except that when the checkpoint
+    save itself fails the recorded progress is lost.
 
   The `holon flow` summary lists each child's PR (or branch) and whether it was merged into the plan branch, nests a
   child that itself decomposed with its own children below it, and names the combined PR that Stage 4 raises.

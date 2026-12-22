@@ -338,10 +338,11 @@ class EventHubClient:
         return self._request_json(self._read_socket, "GET", f"/open-prs{_build_query({'repo': repo})}")
 
     def call(self, endpoint: HubEndpoint, **params: Any) -> dict[str, Any]:
-        declared = {name: params.get(name) for name in endpoint.fields}
+        if params.keys() != set(endpoint.fields):
+            raise TypeError(f"{endpoint.path} takes parameters {sorted(endpoint.fields)}, got {sorted(params)}")
         if endpoint.control:
-            return self._request_json(self._ctl_socket, "POST", endpoint.path, body=declared)
-        return self._request_json(self._read_socket, "GET", f"{endpoint.path}{_build_query(declared)}")
+            return self._request_json(self._ctl_socket, "POST", endpoint.path, body=params)
+        return self._request_json(self._read_socket, "GET", f"{endpoint.path}{_build_query(params)}")
 
     def refresh(self, repo: str | None = None, pr_number: int | None = None) -> dict[str, Any]:
         body = {k: v for k, v in (("repo", repo), ("pr", pr_number)) if v is not None}

@@ -23,6 +23,7 @@ from sandbox_executor.orchestration.event_hub_client import (
     WATCH,
     EventHubClient,
     EventHubClientError,
+    HubEndpoint,
 )
 from sandbox_executor.orchestration.event_hub_webhook import WebhookEvent
 
@@ -301,6 +302,24 @@ def test_sweep_filters_by_repo_and_continues_on_delete_error(sock_dir: Path) -> 
         assert sub_mgr.deleted == ["sub-ok"]
     finally:
         daemon.stop()
+
+
+@pytest.mark.parametrize(
+    ("endpoint", "params"),
+    [
+        (BOARD, {"repository": "org/repo"}),
+        (BOARD, {"repo": "org/repo", "pr": 42}),
+        (BOARD, {}),
+        (WATCH, {"repo": "org/repo"}),
+        (HEALTH, {"repo": "org/repo"}),
+    ],
+)
+def test_call_rejects_parameters_that_differ_from_the_endpoint_fields(
+    endpoint: HubEndpoint, params: dict[str, Any], sock_dir: Path
+) -> None:
+    client = EventHubClient(read_socket=str(sock_dir / "r.sock"), ctl_socket=str(sock_dir / "c.sock"))
+    with pytest.raises(TypeError, match=endpoint.path):
+        client.call(endpoint, **params)
 
 
 def test_control_invalid_repo_returns_400_and_idle_sse_survives_timeout(sock_dir: Path) -> None:

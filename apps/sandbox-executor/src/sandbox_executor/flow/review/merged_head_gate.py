@@ -26,7 +26,7 @@ from sandbox_executor.flow.github.ci_head_checks import (
 )
 from sandbox_executor.flow.github.ci_head_reruns import CancelledReruns, gh_run_rerunner
 from sandbox_executor.flow.github.ci_slowest_tests import SlowestLookup
-from sandbox_executor.flow.github.ci_wait import CiWaitPolicy, next_poll_interval
+from sandbox_executor.flow.github.ci_wait import CiWaitPolicy
 from sandbox_executor.flow.github.ci_wait_timing import _gh_timing_lookup, _slowest_suffix
 from sandbox_executor.flow.review.consensus_withdrawal import WithdrawalSeams
 from sandbox_executor.flow.review.main_baseline_guard import BaselineSeams
@@ -196,7 +196,7 @@ def _sleep_step(state: _PollState, probed: list[HeadCheck] | None, interval: flo
     slept = max(0.0, min(pause, until - now))
     state.policy.sleep(slept)
     _credit_queued(state, probed, slept)
-    return interval if awaiting_rerun else next_poll_interval(interval, state.policy.ceiling)
+    return interval if awaiting_rerun else min(interval * 2, state.policy.ceiling)
 
 
 def _with_slowest_check(record: dict[str, Any], checks: list[HeadCheck], policy: CiWaitPolicy) -> dict[str, Any]:

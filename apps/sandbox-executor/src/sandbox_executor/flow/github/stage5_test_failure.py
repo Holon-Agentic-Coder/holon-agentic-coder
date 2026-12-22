@@ -25,10 +25,11 @@ _LOG_TIMESTAMP = re.compile(r"^\d{4}-\d{2}-\d{2}T\S*Z ?")
 _GH_LOG_PREFIX_COLUMNS = 2
 
 
-def check_log_text(output: str) -> str:
-    return "\n".join(
+def check_log_failures(output: str) -> tuple[tuple[str, ...], str]:
+    text = "\n".join(
         _LOG_TIMESTAMP.sub("", line.split("\t", _GH_LOG_PREFIX_COLUMNS)[-1]) for line in output.splitlines()
     )
+    return recorded_failure_ids(text), text
 
 
 def _commit_and_push_ledger(context: FlowContext, branch: str) -> str | None:
@@ -55,8 +56,7 @@ def _commit_and_push_ledger(context: FlowContext, branch: str) -> str | None:
 
 
 def record_stage5_test_failure(context: FlowContext, final_head: str, output: str) -> dict[str, Any] | None:
-    text = check_log_text(output)
-    ids = recorded_failure_ids(text)
+    ids, text = check_log_failures(output)
     if not ids:
         return None
     branch = context.execution_branch or context.intent_branch or ""

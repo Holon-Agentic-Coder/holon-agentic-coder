@@ -65,9 +65,6 @@ class GitHubIssues:
     def blocked_by(self, number: int) -> GhResult:
         return self._spawn(["api", f"repos/{{owner}}/{{repo}}/issues/{number}/dependencies/blocked_by?per_page=100"])
 
-    def remove_label(self, number: int, label: str) -> GhResult:
-        return self._spawn(["issue", "edit", str(number), "--remove-label", label])
-
 
 def _mentions(text: str, markers: tuple[str, ...]) -> bool:
     lowered = text.lower()
@@ -137,5 +134,6 @@ def release_work_item(issues: GitHubIssues, number: int) -> bool:
         logger.warning("Could not read the column status labels on GitHub issue #%s: %s", number, read.output)
         return False
     stale = [name for name in names if name in COLUMN_STATUS_LABELS]
-    removals = [_report_label_failure("remove", number, label, issues.remove_label(number, label)) for label in stale]
+    removal_args = [(label, ["issue", "edit", str(number), "--remove-label", label]) for label in stale]
+    removals = [_report_label_failure("remove", number, label, issues._spawn(args)) for label, args in removal_args]
     return all(removals)

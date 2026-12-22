@@ -28,7 +28,7 @@ from sandbox_executor.entrypoint.test_failure_record import (
 from sandbox_executor.entrypoint.test_measurement import TestMeasurement
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.dispatch import _test_evidence
-from sandbox_executor.flow.github.pr_head import pr_head_sha
+from sandbox_executor.flow.github.adapter import PR_HEAD_TIMEOUT_SECONDS, GitHubAdapter
 from sandbox_executor.flow.review.head_test_evidence import (
     TEST_SOURCE_CI_HEAD,
     TEST_SOURCE_RESOLVER_EVIDENCE,
@@ -235,7 +235,8 @@ class _ReviewTestGate:
     def _get_pr_head(self, local_head: str) -> str | None:
         if local_head and self._pr_heads.get(local_head) == local_head:
             return local_head
-        reader = self.pr_head or (lambda t: pr_head_sha(self._repo_dir, t, self._proxy_env))
+        github = GitHubAdapter(self._repo_dir, self._proxy_env)
+        reader = self.pr_head or (lambda t: github.pr_head_sha(t, PR_HEAD_TIMEOUT_SECONDS))
         # why: only a lookup matched to the local head is cached, so stale or failed lookups retry.
         if (sha := reader(self._target)) == local_head and local_head:
             self._pr_heads[local_head] = sha

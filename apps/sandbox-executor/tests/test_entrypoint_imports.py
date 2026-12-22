@@ -10,6 +10,11 @@ import pytest
 SRC_DIR = Path(__file__).resolve().parent.parent / "src"
 ENTRYPOINT_DIR = SRC_DIR / "sandbox_executor" / "entrypoint"
 ENTRYPOINT_PACKAGE = "sandbox_executor.entrypoint"
+PACKAGE_BY_SOURCE = {
+    path: ".".join(path.parent.relative_to(SRC_DIR).parts)
+    for path in sorted(ENTRYPOINT_DIR.rglob("*.py"))
+    if "__pycache__" not in path.parts
+}
 
 FORBIDDEN_MODULES = (
     "sandbox_executor.flow.pipeline",
@@ -41,30 +46,22 @@ def _collect_module_imports(source: str, package: str = ENTRYPOINT_PACKAGE) -> l
     return imports
 
 
-def _entrypoint_sources() -> list[Path]:
-    return sorted(path for path in ENTRYPOINT_DIR.rglob("*.py") if "__pycache__" not in path.parts)
-
-
-def _owning_package(py_file: Path) -> str:
-    return ".".join(py_file.parent.relative_to(SRC_DIR).parts)
-
-
 def _entrypoint_module_names() -> list[str]:
     names: list[str] = []
-    for path in _entrypoint_sources():
+    for path, package in PACKAGE_BY_SOURCE.items():
         if path.stem == "__main__":
             continue
-        module = _owning_package(path) if path.stem == "__init__" else f"{_owning_package(path)}.{path.stem}"
+        module = package if path.stem == "__init__" else f"{package}.{path.stem}"
         if module != ENTRYPOINT_PACKAGE:
             names.append(module)
     return names
 
 
 def test_entrypoint_scan_covers_the_executor_package() -> None:
-    scanned = {path.relative_to(ENTRYPOINT_DIR).as_posix() for path in _entrypoint_sources()}
+    scanned = {path.relative_to(ENTRYPOINT_DIR).as_posix() for path in PACKAGE_BY_SOURCE}
     assert {"executor/__init__.py", "executor/__main__.py", "executor/run.py"} <= scanned
-    assert _owning_package(ENTRYPOINT_DIR / "executor" / "run.py") == "sandbox_executor.entrypoint.executor"
-    assert _owning_package(ENTRYPOINT_DIR / "planner.py") == ENTRYPOINT_PACKAGE
+    assert PACKAGE_BY_SOURCE[ENTRYPOINT_DIR / "executor" / "run.py"] == "sandbox_executor.entrypoint.executor"
+    assert PACKAGE_BY_SOURCE[ENTRYPOINT_DIR / "planner.py"] == ENTRYPOINT_PACKAGE
     modules = _entrypoint_module_names()
     assert "sandbox_executor.entrypoint.executor" in modules
     assert "sandbox_executor.entrypoint.executor.run" in modules
@@ -73,13 +70,12 @@ def test_entrypoint_scan_covers_the_executor_package() -> None:
 
 def test_entrypoints_do_not_import_host_orchestration_or_package_root() -> None:
     assert ENTRYPOINT_DIR.is_dir(), f"Entrypoint directory not found at {ENTRYPOINT_DIR}"
-    py_files = _entrypoint_sources()
-    assert py_files, f"No python files found under {ENTRYPOINT_DIR}"
+    assert PACKAGE_BY_SOURCE, f"No python files found under {ENTRYPOINT_DIR}"
 
     violations: list[str] = []
-    for py_file in py_files:
+    for py_file, package in PACKAGE_BY_SOURCE.items():
         content = py_file.read_text(encoding="utf-8")
-        imports = _collect_module_imports(content, _owning_package(py_file))
+        imports = _collect_module_imports(content, package)
         rel_path = py_file.relative_to(ENTRYPOINT_DIR).as_posix()
         for lineno, imported_path in imports:
             if imported_path in FORBIDDEN_MODULES or imported_path.startswith(

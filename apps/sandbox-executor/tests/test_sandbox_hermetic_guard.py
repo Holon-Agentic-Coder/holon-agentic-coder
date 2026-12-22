@@ -1,5 +1,6 @@
 import os
 import pathlib
+import shutil
 import subprocess
 
 import pytest
@@ -13,7 +14,6 @@ from tests.hermetic_fixtures import (
     describe_index_changes,
     knowledge_index_snapshot,
     simulated_container_env,
-    uv_available,
 )
 from tests.stress_selection import canary_selection
 from tests.stress_support import (
@@ -41,7 +41,7 @@ class TestSandboxHermeticGuard:
         ):
             pytest.skip("running inside a child suite")
 
-        if not uv_available():
+        if not shutil.which(UV):
             pytest.skip(f"{UV} is not available; this suite runs only under '{UV} run pytest'.")
 
         # why: pytest exits 5 on empty collection, which would mask a missing repo or test directory

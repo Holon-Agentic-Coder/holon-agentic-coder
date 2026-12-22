@@ -7,8 +7,10 @@ import pytest
 from sandbox_executor.flow import FlowContext, StageStatus, run_calibrate_stage
 from sandbox_executor.ledger import read_merged_text
 
-from tests.flow.helpers import _append_jsonl, _configure_identity
+from tests.calibrate_scenarios import patch_stage5_calibration
+from tests.flow.helpers import _configure_identity
 from tests.flow.sleep_patch import scoped_sleep_patch
+from tests.shallow_wrapper_helpers import checked_git
 
 
 class _FakeReport:
@@ -32,43 +34,34 @@ class _CallRecorder:
 class TestStage5PromotedArtifactsCommit:
     @staticmethod
     def _setup_repo(tmp_path: Path, execution_branch: str) -> None:
-        def git(*args: str) -> str:
-            return subprocess.run(["git", *args], cwd=tmp_path, check=True, capture_output=True, text=True).stdout
-
-        git("init", "-q", "-b", "main")
+        checked_git(tmp_path, "init", "-q", "-b", "main")
         _configure_identity(tmp_path)
         (tmp_path / ".gitignore").write_text("holon-knowledge/.index/\n", encoding="utf-8")
         ledger = tmp_path / "holon-knowledge" / "ledger" / "executions.jsonl"
         ledger.parent.mkdir(parents=True)
         ledger.write_text("", encoding="utf-8")
-        git("add", "-A")
-        git("commit", "-q", "-m", "initial")
-        git("checkout", "-q", "-b", execution_branch)
+        checked_git(tmp_path, "add", "-A")
+        checked_git(tmp_path, "commit", "-q", "-m", "initial")
+        checked_git(tmp_path, "checkout", "-q", "-b", execution_branch)
         (tmp_path / "src.py").write_text("x = 1\n", encoding="utf-8")
-        git("add", "-A")
-        git("commit", "-q", "-m", "execution change")
+        checked_git(tmp_path, "add", "-A")
+        checked_git(tmp_path, "commit", "-q", "-m", "execution change")
         (tmp_path / "holon-knowledge" / ".index").mkdir(parents=True, exist_ok=True)
         (tmp_path / "holon-knowledge" / ".index" / "action_index.db").touch()
 
     def test_stage5_commits_promoted_knowledge_and_wisdom_on_calibrated(self, tmp_path, monkeypatch):
-
-        def git(*args: str) -> str:
-            return subprocess.run(["git", *args], cwd=tmp_path, check=True, capture_output=True, text=True).stdout
 
         execution_branch = "I-100-intent/P-200-plan/E-300-exec/_"
         calibrated_branch = "I-100-intent/P-200-plan/E-300-exec/calibrated"
         self._setup_repo(tmp_path, execution_branch)
 
         def fake_run_calibrate(**_kwargs):
-            git("checkout", "-q", "-B", calibrated_branch)
+            checked_git(tmp_path, "checkout", "-q", "-B", calibrated_branch)
             (tmp_path / "plans").mkdir(exist_ok=True)
             (tmp_path / "plans" / "P-200-plan_calibration.md").write_text("# Calibration\n", encoding="utf-8")
-            git("add", "plans")
-            git("commit", "-q", "-m", "calibration report")
+            checked_git(tmp_path, "add", "plans")
+            checked_git(tmp_path, "commit", "-q", "-m", "calibration report")
             return _FakeReport(calibrated_branch)
-
-        def fake_reconcile(**kwargs):
-            _append_jsonl(Path(kwargs["ledger_path"]), {"entry_type": "action", "action_id": "ACT-RECON-1"})
 
         def fake_promote(index_db, kb_dir, wb_dir, min_trials=2, dry_run=False):
             os.makedirs(kb_dir, exist_ok=True)
@@ -86,41 +79,39 @@ class TestStage5PromotedArtifactsCommit:
             dry_run=False,
             skip_push=True,
         )
-        monkeypatch.setattr("sandbox_executor.flow.stages.calibrate.run_calibrate", fake_run_calibrate)
-        monkeypatch.setattr("sandbox_executor.flow.stages.calibrate.reconcile_records", fake_reconcile)
-        monkeypatch.setattr("sandbox_executor.flow.stages.calibrate.promote_pending_candidates", fake_promote)
+        patch_stage5_calibration(monkeypatch, fake_run_calibrate, fake_promote)
         res = run_calibrate_stage(ctx)
 
         assert res.status == StageStatus.SUCCESS
-        log_messages = git("log", "-3", "--format=%s", calibrated_branch).strip().splitlines()
+        log_messages = checked_git(tmp_path, "log", "-3", "--format=%s", calibrated_branch).splitlines()
         assert log_messages[0] == "chore(calibration): record stage 5 promoted knowledge and wisdom"
         assert log_messages[1] == "chore(calibration): record stage 5 reconciliation"
         assert log_messages[2] == "calibration report"
 
-        assert git("rev-parse", execution_branch).strip() == git("rev-parse", calibrated_branch).strip()
-        assert '{"title": "test kb"}' in git("show", f"{calibrated_branch}:holon-knowledge/kb/KB-test.json")
-        assert '{"title": "test wisdom"}' in git("show", f"{calibrated_branch}:holon-knowledge/wisdom/WB-test.json")
-        assert git("status", "--porcelain").strip() == ""
+        assert checked_git(tmp_path, "rev-parse", execution_branch) == checked_git(
+            tmp_path, "rev-parse", calibrated_branch
+        )
+        assert '{"title": "test kb"}' in checked_git(
+            tmp_path, "show", f"{calibrated_branch}:holon-knowledge/kb/KB-test.json", strip=False
+        )
+        assert '{"title": "test wisdom"}' in checked_git(
+            tmp_path, "show", f"{calibrated_branch}:holon-knowledge/wisdom/WB-test.json", strip=False
+        )
+        assert checked_git(tmp_path, "status", "--porcelain") == ""
 
     def test_stage5_promoted_candidates_noop_when_empty(self, tmp_path, monkeypatch):
-
-        def git(*args: str) -> str:
-            return subprocess.run(["git", *args], cwd=tmp_path, check=True, capture_output=True, text=True).stdout
 
         execution_branch = "I-100-intent/P-200-plan/E-300-exec/_"
         calibrated_branch = "I-100-intent/P-200-plan/E-300-exec/calibrated"
         self._setup_repo(tmp_path, execution_branch)
 
         def fake_run_calibrate(**_kwargs):
-            git("checkout", "-q", "-B", calibrated_branch)
+            checked_git(tmp_path, "checkout", "-q", "-B", calibrated_branch)
             (tmp_path / "plans").mkdir(exist_ok=True)
             (tmp_path / "plans" / "P-200-plan_calibration.md").write_text("# Calibration\n", encoding="utf-8")
-            git("add", "plans")
-            git("commit", "-q", "-m", "calibration report")
+            checked_git(tmp_path, "add", "plans")
+            checked_git(tmp_path, "commit", "-q", "-m", "calibration report")
             return _FakeReport(calibrated_branch)
-
-        def fake_reconcile(**kwargs):
-            _append_jsonl(Path(kwargs["ledger_path"]), {"entry_type": "action", "action_id": "ACT-RECON-1"})
 
         ctx = FlowContext(
             repo_dir=str(tmp_path),
@@ -129,26 +120,21 @@ class TestStage5PromotedArtifactsCommit:
             dry_run=False,
             skip_push=True,
         )
-        monkeypatch.setattr("sandbox_executor.flow.stages.calibrate.run_calibrate", fake_run_calibrate)
-        monkeypatch.setattr("sandbox_executor.flow.stages.calibrate.reconcile_records", fake_reconcile)
-        monkeypatch.setattr("sandbox_executor.flow.stages.calibrate.promote_pending_candidates", lambda *a, **k: [])
+        patch_stage5_calibration(monkeypatch, fake_run_calibrate, lambda *a, **k: [])
         res = run_calibrate_stage(ctx)
 
         assert res.status == StageStatus.SUCCESS
-        latest_msg = git("log", "-1", "--format=%s", calibrated_branch).strip()
+        latest_msg = checked_git(tmp_path, "log", "-1", "--format=%s", calibrated_branch)
         assert latest_msg == "chore(calibration): record stage 5 reconciliation"
-        all_logs = git("log", "--format=%s", calibrated_branch)
+        all_logs = checked_git(tmp_path, "log", "--format=%s", calibrated_branch, strip=False)
         assert "record stage 5 promoted knowledge and wisdom" not in all_logs
         assert res.payload["promoted_candidates"] == []
 
     def test_stage5_calibration_failure_skips_reconciliation_and_promotion(self, tmp_path, monkeypatch):
 
-        def git(*args: str) -> str:
-            return subprocess.run(["git", *args], cwd=tmp_path, check=True, capture_output=True, text=True).stdout
-
         execution_branch = "I-100-intent/P-200-plan/E-300-exec/_"
         self._setup_repo(tmp_path, execution_branch)
-        execution_tip = git("rev-parse", execution_branch).strip()
+        execution_tip = checked_git(tmp_path, "rev-parse", execution_branch)
         ledger = tmp_path / "holon-knowledge" / "ledger" / "executions.jsonl"
 
         def fake_run_calibrate(**_kwargs):
@@ -174,19 +160,16 @@ class TestStage5PromotedArtifactsCommit:
         assert fake_reconcile.calls == []
         assert fake_promote.calls == []
         sleep.assert_not_called()
-        status = git("status", "--porcelain", "--untracked-files=all")
+        status = checked_git(tmp_path, "status", "--porcelain", "--untracked-files=all", strip=False)
         assert "holon-knowledge/kb/KB-fail.json" not in status
         assert "holon-knowledge/wisdom/WB-fail.json" not in status
-        assert git("rev-parse", execution_branch).strip() == execution_tip
+        assert checked_git(tmp_path, "rev-parse", execution_branch) == execution_tip
         rows = [line for line in (read_merged_text(str(ledger)) or "").splitlines() if line.strip()]
         assert len(rows) == 1
         assert '"outcome": "failure"' in rows[0]
         assert "ACT-CAL-" in rows[0]
 
     def test_stage5_promoted_candidates_dry_run_noop(self, tmp_path, monkeypatch):
-
-        def git(*args: str) -> str:
-            return subprocess.run(["git", *args], cwd=tmp_path, check=True, capture_output=True, text=True).stdout
 
         execution_branch = "I-100-intent/P-200-plan/E-300-exec/_"
         self._setup_repo(tmp_path, execution_branch)
@@ -206,12 +189,9 @@ class TestStage5PromotedArtifactsCommit:
         assert res.status == StageStatus.SUCCESS
         assert len(mock_promote.calls) == 1
         assert mock_promote.calls[0][1]["dry_run"] is True
-        assert git("log", "-1", "--format=%s", execution_branch).strip() == "execution change"
+        assert checked_git(tmp_path, "log", "-1", "--format=%s", execution_branch) == "execution change"
 
     def test_stage5_promoted_candidates_zero_churn_when_facts_exist(self, tmp_path, monkeypatch):
-
-        def git(*args: str) -> str:
-            return subprocess.run(["git", *args], cwd=tmp_path, check=True, capture_output=True, text=True).stdout
 
         execution_branch = "I-100-intent/P-200-plan/E-300-exec/_"
         calibrated_branch = "I-100-intent/P-200-plan/E-300-exec/calibrated"
@@ -223,19 +203,16 @@ class TestStage5PromotedArtifactsCommit:
         wb_file.parent.mkdir(parents=True, exist_ok=True)
         kb_file.write_text('{"kb_id": "KB-existing"}\n', encoding="utf-8")
         wb_file.write_text('{"wb_id": "WB-existing"}\n', encoding="utf-8")
-        git("add", "holon-knowledge")
-        git("commit", "-q", "-m", "pre-existing facts")
+        checked_git(tmp_path, "add", "holon-knowledge")
+        checked_git(tmp_path, "commit", "-q", "-m", "pre-existing facts")
 
         def fake_run_calibrate(**_kwargs):
-            git("checkout", "-q", "-B", calibrated_branch)
+            checked_git(tmp_path, "checkout", "-q", "-B", calibrated_branch)
             (tmp_path / "plans").mkdir(exist_ok=True)
             (tmp_path / "plans" / "P-200-plan_calibration.md").write_text("# Calibration\n", encoding="utf-8")
-            git("add", "plans")
-            git("commit", "-q", "-m", "calibration report")
+            checked_git(tmp_path, "add", "plans")
+            checked_git(tmp_path, "commit", "-q", "-m", "calibration report")
             return _FakeReport(calibrated_branch)
-
-        def fake_reconcile(**kwargs):
-            _append_jsonl(Path(kwargs["ledger_path"]), {"entry_type": "action", "action_id": "ACT-RECON-1"})
 
         def fake_promote(index_db, kb_dir, wb_dir, min_trials=2, dry_run=False):
             return [
@@ -250,15 +227,13 @@ class TestStage5PromotedArtifactsCommit:
             dry_run=False,
             skip_push=True,
         )
-        monkeypatch.setattr("sandbox_executor.flow.stages.calibrate.run_calibrate", fake_run_calibrate)
-        monkeypatch.setattr("sandbox_executor.flow.stages.calibrate.reconcile_records", fake_reconcile)
-        monkeypatch.setattr("sandbox_executor.flow.stages.calibrate.promote_pending_candidates", fake_promote)
+        patch_stage5_calibration(monkeypatch, fake_run_calibrate, fake_promote)
         res = run_calibrate_stage(ctx)
 
         assert res.status == StageStatus.SUCCESS
-        all_logs = git("log", "--format=%s", calibrated_branch)
+        all_logs = checked_git(tmp_path, "log", "--format=%s", calibrated_branch, strip=False)
         assert "record stage 5 promoted knowledge and wisdom" not in all_logs
-        assert git("status", "--porcelain").strip() == ""
+        assert checked_git(tmp_path, "status", "--porcelain") == ""
         assert any(
             "Stage 5 promoted knowledge/wisdom artifacts unchanged: zero modifications to commit." in msg
             for msg in ctx.logs
@@ -267,13 +242,12 @@ class TestStage5PromotedArtifactsCommit:
     def test_stage5_self_check_failure_fails_stage_commits_and_pushes_nothing(self, tmp_path, monkeypatch):
         from sandbox_executor.flow import FlowStage, StageResult
 
-        def git(*args: str) -> str:
-            return subprocess.run(["git", *args], cwd=tmp_path, check=True, capture_output=True, text=True).stdout
-
         execution_branch = "I-100-intent/P-200-plan/E-300-exec/_"
         self._setup_repo(tmp_path, execution_branch)
-        approved = git("rev-parse", "main").strip()
-        heads_before = git("for-each-ref", "--format=%(refname) %(objectname)", "refs/heads")
+        approved = checked_git(tmp_path, "rev-parse", "main")
+        heads_before = checked_git(
+            tmp_path, "for-each-ref", "--format=%(refname) %(objectname)", "refs/heads", strip=False
+        )
         ctx = FlowContext(
             repo_dir=str(tmp_path),
             execution_branch=execution_branch,
@@ -285,7 +259,7 @@ class TestStage5PromotedArtifactsCommit:
         ctx.stage_results["review"] = StageResult(
             stage=FlowStage.REVIEW, status=StageStatus.SUCCESS, payload=review_payload
         )
-        gate_passed = (None, {"state": "passed", "head": git("rev-parse", execution_branch).strip()})
+        gate_passed = (None, {"state": "passed", "head": checked_git(tmp_path, "rev-parse", execution_branch)})
         mock_publish = _CallRecorder()
         mock_reconcile = _CallRecorder()
         mock_record = _CallRecorder()
@@ -306,7 +280,10 @@ class TestStage5PromotedArtifactsCommit:
         assert mock_publish.calls == []
         assert mock_reconcile.calls == []
         assert mock_record.calls == []
-        assert git("for-each-ref", "--format=%(refname) %(objectname)", "refs/heads") == heads_before
+        assert (
+            checked_git(tmp_path, "for-each-ref", "--format=%(refname) %(objectname)", "refs/heads", strip=False)
+            == heads_before
+        )
         assert not (tmp_path / "plans").exists()
 
 
@@ -341,28 +318,25 @@ def _setup_repo_with_broken_submodule(
     repo_dir.mkdir()
     TestStage5PromotedArtifactsCommit._setup_repo(repo_dir, execution_branch)
 
-    def git(cwd: Path, *args: str) -> str:
-        return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
-
     sub_src = tmp_path / "holon_coherence_src"
     subprocess.run(["git", "init", "-q", "-b", "main", str(sub_src)], check=True)
     _configure_identity(sub_src)
     (sub_src / "README.md").write_text("coherence\n", encoding="utf-8")
-    git(sub_src, "add", "README.md")
-    git(sub_src, "commit", "-qm", "init submodule")
+    checked_git(sub_src, "add", "README.md")
+    checked_git(sub_src, "commit", "-qm", "init submodule")
 
-    git(repo_dir, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(sub_src), "holon-coherence")
-    git(repo_dir, "commit", "-qm", "add submodule")
+    checked_git(repo_dir, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(sub_src), "holon-coherence")
+    checked_git(repo_dir, "commit", "-qm", "add submodule")
     if not already_on_exec:
-        git(repo_dir, "checkout", "-q", "-b", "operator")
+        checked_git(repo_dir, "checkout", "-q", "-b", "operator")
 
-    raw_mod = git(repo_dir, "rev-parse", "--git-path", "modules/holon-coherence")
+    raw_mod = checked_git(repo_dir, "rev-parse", "--git-path", "modules/holon-coherence")
     module_git_dir = Path(raw_mod) if os.path.isabs(raw_mod) else repo_dir / raw_mod
     (repo_dir / "holon-coherence" / ".git").write_text(
         "gitdir: /nonexistent-container/workspace/.git/modules/holon-coherence\n",
         encoding="utf-8",
     )
-    git(
+    checked_git(
         repo_dir,
         "config",
         "--file",
@@ -385,15 +359,12 @@ def test_stage5_repairs_broken_submodule_gitfile_before_checkout(
         already_on_exec=already_on_exec,
     )
 
-    def git(*args: str) -> str:
-        return subprocess.run(["git", *args], cwd=repo_dir, check=True, capture_output=True, text=True).stdout.strip()
-
     def fake_run_calibrate(**_kwargs):
-        git("checkout", "-q", "-B", calibrated_branch)
+        checked_git(repo_dir, "checkout", "-q", "-B", calibrated_branch)
         (repo_dir / "plans").mkdir(exist_ok=True)
         (repo_dir / "plans" / "P-200-plan_calibration.md").write_text("# Calibration\n", encoding="utf-8")
-        git("add", "plans")
-        git("commit", "-q", "-m", "calibration report")
+        checked_git(repo_dir, "add", "plans")
+        checked_git(repo_dir, "commit", "-q", "-m", "calibration report")
         return _FakeReport(calibrated_branch)
 
     ctx = FlowContext(
@@ -412,7 +383,7 @@ def test_stage5_repairs_broken_submodule_gitfile_before_checkout(
     gitdir_line = (repo_dir / "holon-coherence" / ".git").read_text(encoding="utf-8").strip()
     assert gitdir_line.startswith("gitdir: ")
     assert not os.path.isabs(gitdir_line.removeprefix("gitdir: "))
-    worktree = git("config", "--file", str(module_git_dir / "config"), "--get", "core.worktree")
+    worktree = checked_git(repo_dir, "config", "--file", str(module_git_dir / "config"), "--get", "core.worktree")
     assert not os.path.isabs(worktree)
     assert (
         subprocess.run(

@@ -9,13 +9,11 @@ from tests.hermetic_fixtures import (
     REPO_ROOT,
     UNIT_MARKER_EXPRESSION,
     UV,
-    uv_available,
 )
 from tests.stress_support import (
     child_context,
     child_env,
     child_suite_command,
-    git_head,
     run_child,
     survival_violations,
 )
@@ -31,7 +29,7 @@ def require_workspace_survival_prereqs() -> None:
         pytest.skip("running inside the stress suite's own child run")
 
     # why: uv and git are hard requirements; their absence is a skip here that the CI job post-run assertion fails
-    if not uv_available():
+    if not shutil.which(UV):
         pytest.skip(f"{UV} is not available; this suite runs only under '{UV} run pytest'.")
 
     if not shutil.which("git"):
@@ -57,7 +55,9 @@ def test_suite_run_from_live_executor_workspace_preserves_workspace_and_history(
         )
         assert clone.returncode == 0, f"Failed to clone the repository into the simulated workspace:\n{clone.stderr}"
 
-        head_before = git_head(workspace)
+        head_before = subprocess.run(
+            ["git", "rev-parse", "HEAD"], cwd=workspace, capture_output=True, text=True, timeout=60, check=False
+        )
         assert head_before.returncode == 0, f"Clone has no HEAD: {head_before.stderr}"
         head_sha = head_before.stdout.strip()
 

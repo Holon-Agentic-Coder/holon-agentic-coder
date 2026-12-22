@@ -27,6 +27,9 @@ EXPECTED_EXCERPT = f"failing: {FAILING_ID}; {FAILURE_OUTPUT}"
 CI_FAILURE_RECOMMENDATION = "Run linters and tests locally, apply fixes, and commit the changes."
 
 
+FAILING_MEASUREMENT = TestMeasurement(0.5, 1, 1, 0, 1, None, FAILURE_OUTPUT)
+
+
 class _ScriptedFailureLoop:
     def __init__(self, outcome: LoopOutcome) -> None:
         self._outcome = outcome
@@ -35,24 +38,13 @@ class _ScriptedFailureLoop:
         return self._outcome
 
 
-def _failing_measurement() -> TestMeasurement:
-    return TestMeasurement(0.5, 1, 1, 0, 1, None, FAILURE_OUTPUT)
-
-
-def _scripted_outcome(measurement: TestMeasurement) -> LoopOutcome:
-    return LoopOutcome(
-        status="fixable", measurement=measurement, classification="regression", failing_ids=(FAILING_ID,)
-    )
-
-
 def _install_measured_failure(monkeypatch: pytest.MonkeyPatch, measurement: TestMeasurement) -> None:
     monkeypatch.setattr(local_tests, "run_git", lambda *_a, **_k: SimpleNamespace(returncode=0, stdout=f"{HEAD}\n"))
     monkeypatch.setattr(local_tests, "run_measurement", lambda _repo_dir: measurement)
-    monkeypatch.setattr(
-        local_tests,
-        "_review_failure_loop",
-        lambda _repo_dir, _context: _ScriptedFailureLoop(_scripted_outcome(measurement)),
+    outcome = LoopOutcome(
+        status="fixable", measurement=measurement, classification="regression", failing_ids=(FAILING_ID,)
     )
+    monkeypatch.setattr(local_tests, "_review_failure_loop", lambda _repo_dir, _context: _ScriptedFailureLoop(outcome))
 
 
 def _gate_context(tmp_path: Path) -> FlowContext:
@@ -133,8 +125,7 @@ def test_local_test_excerpt_is_empty_without_failing_ids_and_output() -> None:
 def test_a_failed_local_run_evidence_names_the_failing_tests_and_carries_the_excerpt(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    measurement = _failing_measurement()
-    _install_measured_failure(monkeypatch, measurement)
+    _install_measured_failure(monkeypatch, FAILING_MEASUREMENT)
     context = _gate_context(tmp_path)
     gate = local_tests._ReviewTestGate(context, str(tmp_path))
 
@@ -180,8 +171,7 @@ def test_a_token_shaped_secret_in_full_output_never_reaches_the_attached_excerpt
 def test_the_finalized_ci_checks_record_carries_the_excerpt_key(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    measurement = _failing_measurement()
-    _install_measured_failure(monkeypatch, measurement)
+    _install_measured_failure(monkeypatch, FAILING_MEASUREMENT)
     ctx = HARNESS._ctx(tmp_path, {"exit_code": 0, "test_pass_rate": None})
     res, _probe, _sleep = HARNESS._loop(ctx, dict(HARNESS.LOCAL), gh=None, gh_available=True, ci_registration_timeout=0)
 

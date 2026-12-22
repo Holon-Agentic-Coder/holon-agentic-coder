@@ -26,13 +26,13 @@ from sandbox_executor.turns import TurnResult
 
 from tests.executor_fixtures import (
     VALID_NOTES,
+    _add_all_kinds,
     _agent_turns_use_run_cmd,  # noqa: F401  (autouse fixture)
     _cuts_branch,
-    _salvage_add,
-    _unscoped_add_all,
     _validate_stub,
     _workspace_is_mounted,  # noqa: F401  (autouse fixture)
 )
+from tests.shallow_wrapper_helpers import ProcessResult
 
 
 class _FakeRunner:
@@ -66,10 +66,6 @@ class _NotesTurn:
     stderr: str = ""
 
 
-def _completed_process(returncode: int = 0, stdout: str = "", stderr: str = "") -> SimpleNamespace:
-    return SimpleNamespace(returncode=returncode, stdout=stdout, stderr=stderr)
-
-
 def _write_plan_rows(cwd: str, rows: list[dict[str, object]]) -> None:
     ledger_dir = os.path.join(cwd, "holon-knowledge/ledger")
     os.makedirs(ledger_dir, exist_ok=True)
@@ -89,16 +85,16 @@ def _run_incremental_notes(
     prompts: list[str] = []
     git_cmds: list[list[str]] = []
 
-    def fake_run_cmd(args: list[str], cwd: str | None = None, **_kwargs: object) -> SimpleNamespace:
+    def fake_run_cmd(args: list[str], cwd: str | None = None, **_kwargs: object) -> ProcessResult:
         git_cmds.append(list(args))
         if _cuts_branch(args) and cwd is not None:
             _write_plan_rows(cwd, [{"plan_id": "P-123", "intent_branch": "I-456/_", "entropy": 2.0}])
         # why: #95 empty-diff guard treats notes alone as an empty diff, so the agent also changes a source file
         if args[:3] == ["git", "rev-parse", "HEAD"]:
-            return _completed_process(0, "plan-tip-sha\n")
+            return ProcessResult(0, "plan-tip-sha\n")
         if "diff" in args and "--name-only" in args:
-            return _completed_process(0, "executions/E-1-agent-model.md\0src/app.py\0")
-        return _completed_process(0)
+            return ProcessResult(0, "executions/E-1-agent-model.md\0src/app.py\0")
+        return ProcessResult(0)
 
     def fake_run_turn(cmd: list[str], **kwargs: object) -> TurnResult:
         prompts.append(cmd[-1])
@@ -153,7 +149,7 @@ def _summary(run: dict[str, object]) -> dict[str, object]:
 def test_main_execution_flow(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     runner = _FakeRunner()
 
-    def fake_run_cmd(args: list[str], cwd: str | None = None, **_kwargs: object) -> SimpleNamespace:
+    def fake_run_cmd(args: list[str], cwd: str | None = None, **_kwargs: object) -> ProcessResult:
         if _cuts_branch(args) and cwd is not None:
             _write_plan_rows(
                 cwd,
@@ -162,7 +158,7 @@ def test_main_execution_flow(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) ->
                     {"plan_id": "P-123", "intent_branch": "I-456/_", "entropy": 2.0, "entropy_budget": 5.0},
                 ],
             )
-        return _completed_process(0, "OK")
+        return ProcessResult(0, "OK")
 
     monkeypatch.setattr("sandbox_executor.entrypoint.executor.seams.run_cmd", fake_run_cmd)
     monkeypatch.setattr("sandbox_executor.entrypoint.executor.seams.get_runner", lambda *_args, **_kwargs: runner)
@@ -187,22 +183,22 @@ def test_main_sweeps_locks_with_its_own_run_start_before_cutting_the_branch(
     events: list[tuple[object, ...]] = []
     cut_branch = run_module.start_execution_branch
 
-    def fake_run_cmd(args: list[str], cwd: str | None = None, **_kwargs: object) -> SimpleNamespace:
+    def fake_run_cmd(args: list[str], cwd: str | None = None, **_kwargs: object) -> ProcessResult:
         if _cuts_branch(args) and cwd is not None:
             _write_plan_rows(
                 cwd,
                 [{"plan_id": "P-123", "intent_branch": "I-456/_", "entropy": 2.0, "entropy_budget": 5.0}],
             )
-        return _completed_process(0, "OK")
-
-    def record_sweep(repo_dir: str, *, run_started_at: float | None = None) -> None:
-        events.append(("sweep", repo_dir, run_started_at, time.time()))
+        return ProcessResult(0, "OK")
 
     def record_branch(*args: object, **kwargs: object) -> str | None:
         events.append(("branch",))
         return cut_branch(*args, **kwargs)
 
-    monkeypatch.setattr("sandbox_executor.entrypoint.executor.run.clear_abandoned_locks", record_sweep)
+    monkeypatch.setattr(
+        "sandbox_executor.entrypoint.executor.run.clear_abandoned_locks",
+        lambda repo_dir, *, run_started_at=None: events.append(("sweep", repo_dir, run_started_at, time.time())),
+    )
     monkeypatch.setattr("sandbox_executor.entrypoint.executor.run.start_execution_branch", record_branch)
     monkeypatch.setattr("sandbox_executor.entrypoint.executor.seams.run_cmd", fake_run_cmd)
     monkeypatch.setattr("sandbox_executor.entrypoint.executor.seams.get_runner", lambda *_args, **_kwargs: runner)
@@ -227,20 +223,20 @@ def test_main_converges_prettier_on_markdown_artifacts(monkeypatch: pytest.Monke
     runner = _FakeRunner()
     converge_calls: list[tuple[list[str], dict[str, object]]] = []
 
-    def fake_run_cmd(args: list[str], cwd: str | None = None, **_kwargs: object) -> SimpleNamespace:
+    def fake_run_cmd(args: list[str], cwd: str | None = None, **_kwargs: object) -> ProcessResult:
         if _cuts_branch(args) and cwd is not None:
             _write_plan_rows(
                 cwd,
                 [{"plan_id": "P-123", "intent_branch": "I-456/_", "entropy": 2.0, "entropy_budget": 5.0}],
             )
         elif "status" in args and "--porcelain" in args:
-            return _completed_process(0, " M docs/guide.md\n?? notes.md\n M src/code.py\n")
-        return _completed_process(0, "OK")
+            return ProcessResult(0, " M docs/guide.md\n?? notes.md\n M src/code.py\n")
+        return ProcessResult(0, "OK")
 
-    def fake_converge(files: list[str], **kwargs: object) -> None:
-        converge_calls.append((list(files), kwargs))
-
-    monkeypatch.setattr("sandbox_executor.entrypoint.executor.seams.converge_prettier", fake_converge)
+    monkeypatch.setattr(
+        "sandbox_executor.entrypoint.executor.seams.converge_prettier",
+        lambda files, **kwargs: converge_calls.append((list(files), kwargs)),
+    )
     monkeypatch.setattr("sandbox_executor.entrypoint.executor.seams.run_cmd", fake_run_cmd)
     monkeypatch.setattr("sandbox_executor.entrypoint.executor.seams.get_runner", lambda *_args, **_kwargs: runner)
     monkeypatch.setattr("sandbox_executor.entrypoint.executor.seams.validate_mounted_workspace", _validate_stub)
@@ -264,7 +260,7 @@ def test_main_custom_holon_repo_dir_not_deleted(monkeypatch: pytest.MonkeyPatch,
     custom_dir.mkdir()
 
     monkeypatch.setattr(
-        "sandbox_executor.entrypoint.executor.seams.run_cmd", lambda *_args, **_kwargs: _completed_process(0)
+        "sandbox_executor.entrypoint.executor.seams.run_cmd", lambda *_args, **_kwargs: ProcessResult(0)
     )
     monkeypatch.setattr("sandbox_executor.entrypoint.executor.seams.get_runner", lambda *_args, **_kwargs: runner)
     monkeypatch.setattr("sandbox_executor.entrypoint.executor.seams.validate_mounted_workspace", _validate_stub)
@@ -280,7 +276,7 @@ def test_main_raises_exception_on_failure(
 ) -> None:
     runner = _FakeRunner()
 
-    def failing_run_cmd(*_args: object, **_kwargs: object) -> SimpleNamespace:
+    def failing_run_cmd(*_args: object, **_kwargs: object) -> ProcessResult:
         raise subprocess.CalledProcessError(1, ["git", "checkout"])
 
     monkeypatch.setattr("sandbox_executor.entrypoint.executor.seams.run_cmd", failing_run_cmd)
@@ -298,7 +294,7 @@ def test_main_git_add_not_called_on_failure(monkeypatch: pytest.MonkeyPatch, tmp
     runner = _FakeRunner(cmd=["agy", "run"])
     recorded_cmds: list[list[str]] = []
 
-    def fake_run_cmd(args: list[str], cwd: str | None = None, **_kwargs: object) -> SimpleNamespace:
+    def fake_run_cmd(args: list[str], cwd: str | None = None, **_kwargs: object) -> ProcessResult:
         recorded_cmds.append(list(args))
         if _cuts_branch(args) and cwd is not None:
             _write_plan_rows(
@@ -306,8 +302,8 @@ def test_main_git_add_not_called_on_failure(monkeypatch: pytest.MonkeyPatch, tmp
                 [{"plan_id": "P-123", "intent_branch": "I-456/_", "entropy": 2.0, "entropy_budget": 5.0}],
             )
         if "agy" in args:
-            return _completed_process(1, "Failure stdout", "Failure stderr")
-        return _completed_process(0)
+            return ProcessResult(1, "Failure stdout", "Failure stderr")
+        return ProcessResult(0)
 
     monkeypatch.setattr("sandbox_executor.entrypoint.executor.seams.run_cmd", fake_run_cmd)
     monkeypatch.setattr("sandbox_executor.entrypoint.executor.seams.get_runner", lambda *_args, **_kwargs: runner)
@@ -316,26 +312,26 @@ def test_main_git_add_not_called_on_failure(monkeypatch: pytest.MonkeyPatch, tmp
     monkeypatch.setattr(sys, "argv", ["executor.py", "I-456/P-123/_", "antigravity-agent", "gemini-3.5-flash"])
 
     executor.main()
-    assert not _unscoped_add_all(recorded_cmds)
+    assert "unscoped" not in _add_all_kinds(recorded_cmds)
 
 
-def _action_logging_run_cmd(args: list[str], cwd: str | None = None, **_kwargs: object) -> SimpleNamespace:
+def _action_logging_run_cmd(args: list[str], cwd: str | None = None, **_kwargs: object) -> ProcessResult:
     if _cuts_branch(args) and cwd is not None:
         _write_plan_rows(
             cwd,
             [{"plan_id": "P-777", "intent_branch": "I-777/_", "entropy": 1.0, "entropy_budget": 5.0}],
         )
     if "agy" in args:
-        return _completed_process(0, "Task complete.\n")
+        return ProcessResult(0, "Task complete.\n")
     if "diff" in args and "--cached" in args and "--quiet" in args:
-        return _completed_process(1)
+        return ProcessResult(1)
     if "rev-parse" in args and "--verify" in args and "HEAD^" in args:
-        return _completed_process(0, "parent-commit-sha\n")
+        return ProcessResult(0, "parent-commit-sha\n")
     if args[:3] == ["git", "rev-parse", "HEAD"]:
-        return _completed_process(0, "plan-tip-sha\n")
+        return ProcessResult(0, "plan-tip-sha\n")
     if "diff" in args and "--name-only" in args:
-        return _completed_process(0, "src/feature.py\0")
-    return _completed_process(0)
+        return ProcessResult(0, "src/feature.py\0")
+    return ProcessResult(0)
 
 
 def test_execution_run_records_action_and_summary_records_with_entry_type(
@@ -403,7 +399,7 @@ def test_valid_notes_after_truncated_final_message_count_as_success(
     assert summary["status"] == "success"
     assert summary["execution_notes_valid"] is True
     assert "treating the exit status as informational" in str(run["stdout"])
-    assert _unscoped_add_all(run["git_cmds"])
+    assert "unscoped" in _add_all_kinds(run["git_cmds"])
     assert re.search(r"execute: ok \(\d+\.\d min / 45 min\)", str(run["stdout"]))
 
 
@@ -452,8 +448,8 @@ def test_budget_failure_records_one_act_budget_and_exits_non_zero(
     assert _summary(run)["status"] == "failure"
     add_cmds = [c for c in run["git_cmds"] if c[:2] == ["git", "add"]]
     assert any(arg.startswith("executions/E-") for c in add_cmds if c[2] != "-A" for arg in c)
-    assert _salvage_add(add_cmds)
-    assert not _unscoped_add_all(add_cmds)
+    assert "salvage" in _add_all_kinds(add_cmds)
+    assert "unscoped" not in _add_all_kinds(add_cmds)
 
 
 def test_breach_then_notes_only_resume_is_not_success(
@@ -479,7 +475,7 @@ def test_breach_then_notes_only_resume_is_not_success(
     assert "implementation turn did not finish" in budget[0]["action"]
     assert run["exit_code"] == 1
     add_cmds = [c for c in run["git_cmds"] if c[:2] == ["git", "add"]]
-    assert not _unscoped_add_all(add_cmds)
+    assert "unscoped" not in _add_all_kinds(add_cmds)
     commits = [c for c in run["git_cmds"] if c[:2] == ["git", "commit"]]
     assert all("completed for plan" not in " ".join(c) for c in commits)
 
@@ -498,7 +494,7 @@ def test_breached_notes_only_reprompt_after_clean_implementation_turn_is_success
     assert summary["execution_notes_valid"] is True
     assert run["exit_code"] == 0
     assert not [e for e in run["entries"] if str(e.get("action_id", "")).startswith("ACT-BUDGET-")]
-    assert _unscoped_add_all(run["git_cmds"])
+    assert "unscoped" in _add_all_kinds(run["git_cmds"])
     assert "notes-only follow-up turn stopped" in str(run["stderr"])
 
 
@@ -585,8 +581,8 @@ def test_generic_exit_one_with_usable_notes_is_failure(
     summary = _summary(run)
     assert summary["status"] == "failure"
     assert "treating the exit status as informational" not in str(run["stdout"])
-    assert not _unscoped_add_all(run["git_cmds"])
-    assert _salvage_add(run["git_cmds"])
+    assert "unscoped" not in _add_all_kinds(run["git_cmds"])
+    assert "salvage" in _add_all_kinds(run["git_cmds"])
 
 
 def test_truncation_with_incomplete_notes_is_failure(

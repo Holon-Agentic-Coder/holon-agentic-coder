@@ -21,7 +21,7 @@ from tests.sidecar_fixtures import (
     _DIGIT_HEAD_PROXY_FORMS,
     _RAW_DELIMITER_PROXY_FORMS,
     _assert_value_withheld,
-    _digit_head,
+    _digit_head_proxy_url,
     clean_sidecar_state,
     isolate_host_paths,
 )
@@ -41,9 +41,7 @@ def _clean_sidecar_state():
     yield from clean_sidecar_state()
 
 
-@pytest.fixture
-def host_paths(tmp_path, monkeypatch):
-    return isolate_host_paths(tmp_path, monkeypatch)
+host_paths = pytest.fixture(isolate_host_paths)
 
 
 def test_host_proxy_env_alone_never_rewrites_sandbox_networking(monkeypatch):
@@ -211,8 +209,7 @@ def test_detect_holon_coherence_unparseable_proxy_url_warns_masked(monkeypatch, 
 @pytest.mark.parametrize("digits", [6, 12])
 @pytest.mark.parametrize("form", _DIGIT_HEAD_PROXY_FORMS)
 def test_detect_holon_coherence_digit_head_password_warning_withholds_value(monkeypatch, caplog, capsys, form, digits):
-    head = _digit_head(digits)
-    proxy_url = form.format(head=head, rest=make_probe("r"))
+    head, proxy_url = _digit_head_proxy_url(form, digits)
     monkeypatch.delenv("HOLON_TOKEN_REDUCE", raising=False)
     monkeypatch.delenv("HOLON_PASSIVE_MONITORING", raising=False)
     monkeypatch.setenv("HOLON_PROXY_URL", proxy_url)
@@ -232,8 +229,7 @@ def test_detect_holon_coherence_digit_head_password_warning_withholds_value(monk
 @pytest.mark.parametrize("form", _DIGIT_HEAD_PROXY_FORMS)
 @pytest.mark.usefixtures("host_paths")
 def test_attach_external_proxy_digit_head_password_messages_withhold_value(monkeypatch, caplog, capsys, form, digits):
-    head = _digit_head(digits)
-    proxy_url = form.format(head=head, rest=make_probe("r"))
+    head, proxy_url = _digit_head_proxy_url(form, digits)
     monkeypatch.setenv("HOLON_PROXY_URL", proxy_url)
     monkeypatch.setattr(root_ca, "generate_root_ca", lambda: pytest.fail("must not generate a CA"))
     monkeypatch.setattr(proxy_readiness, "wait_for_proxy", lambda *args, **kwargs: pytest.fail("must not probe"))

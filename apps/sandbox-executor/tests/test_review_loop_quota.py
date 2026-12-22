@@ -11,16 +11,9 @@ from sandbox_executor.entrypoint import review_loop_resolver
 from sandbox_executor.entrypoint.review_loop import _run_resolver_mode
 from sandbox_executor.entrypoint.review_loop_resolver import ResolverTurnError, _run_resolver_agent
 from sandbox_executor.quota_park import PARKED_QUOTA, REVIEW_STAGE, QuotaStop, read_quota_stop
-from sandbox_executor.runners import antigravity as antigravity_runner
 from sandbox_executor.turns import TurnResult
 
-
-@pytest.fixture(autouse=True)
-def isolated_cooldown_and_discovery(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
-    # why: cooldown writes under $HOME/.holon/preflight-cooldown and agy discovery shells out if uncached
-    monkeypatch.setenv("HOME", str(tmp_path))
-    monkeypatch.setattr(antigravity_runner, "_DISCOVERY_CACHE", [()])
-    return tmp_path
+pytestmark = pytest.mark.usefixtures("isolated_cooldown_and_discovery")
 
 
 class _FakeRunner:

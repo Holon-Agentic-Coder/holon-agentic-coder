@@ -2,9 +2,9 @@ from __future__ import annotations
 
 import ast
 import json
-import os
 from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -22,13 +22,7 @@ from sandbox_executor.knowledge.ledger_sync import (
     sync_ledger_incremental,
 )
 
-
-def _write_ledger(path: Path, rows: list[dict]) -> None:
-    path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
-
-
-def _stat(size: int, mtime: float) -> os.stat_result:
-    return os.stat_result((0, 0, 0, 0, 0, 0, size, 0, mtime, 0))
+from tests.shallow_wrapper_helpers import write_json_lines
 
 
 def test_read_new_rows_resumes_from_offset_and_skips_blank_and_corrupt_lines(tmp_path: Path) -> None:
@@ -47,11 +41,11 @@ def test_read_new_rows_resumes_from_offset_and_skips_blank_and_corrupt_lines(tmp
 def test_ledger_unchanged_and_shrunk_ledger_resets_to_start() -> None:
     watermark = SyncWatermark(mtime=100.0, byte_offset=50)
 
-    assert ledger_unchanged(_stat(50, 100.0), watermark)
-    assert not ledger_unchanged(_stat(50, 101.0), watermark)
-    assert not ledger_unchanged(_stat(60, 99.0), watermark)
-    assert resume_offset(_stat(60, 101.0), watermark) == 50
-    assert resume_offset(_stat(20, 101.0), watermark) == 0
+    assert ledger_unchanged(SimpleNamespace(st_size=50, st_mtime=100.0), watermark)
+    assert not ledger_unchanged(SimpleNamespace(st_size=50, st_mtime=101.0), watermark)
+    assert not ledger_unchanged(SimpleNamespace(st_size=60, st_mtime=99.0), watermark)
+    assert resume_offset(SimpleNamespace(st_size=60, st_mtime=101.0), watermark) == 50
+    assert resume_offset(SimpleNamespace(st_size=20, st_mtime=101.0), watermark) == 0
 
 
 def test_index_row_deduplicates_labels_and_derives_fields() -> None:
@@ -108,7 +102,7 @@ def test_consecutive_syncs_ingest_new_rows_then_nothing(tmp_path: Path) -> None:
     db_path = str(tmp_path / "index.db")
     ledger = tmp_path / "executions.jsonl"
     ActionIndexDatabase(db_path=db_path)
-    _write_ledger(ledger, [{"action_id": "a1", "outcome": "success"}, {"action_id": "a2", "outcome": "failure"}])
+    write_json_lines(ledger, [{"action_id": "a1", "outcome": "success"}, {"action_id": "a2", "outcome": "failure"}])
 
     assert sync_ledger_incremental(db_path, str(ledger)) == 2
     assert sync_ledger_incremental(db_path, str(ledger)) == 0
@@ -118,7 +112,7 @@ def test_failed_batch_write_rolls_back_and_keeps_the_watermark(tmp_path: Path, m
     db_path = str(tmp_path / "index.db")
     ledger = tmp_path / "executions.jsonl"
     ActionIndexDatabase(db_path=db_path)
-    _write_ledger(ledger, [{"action_id": "a1", "outcome": "success"}])
+    write_json_lines(ledger, [{"action_id": "a1", "outcome": "success"}])
 
     def write_then_fail(conn, batch) -> None:
         conn.execute("INSERT INTO record_labels (record_id, label) VALUES ('a1', 'partial')")

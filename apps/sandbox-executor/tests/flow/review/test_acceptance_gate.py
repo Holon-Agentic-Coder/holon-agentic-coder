@@ -58,10 +58,6 @@ def _write_notes(tmp_path: Path, text: str) -> None:
     (notes_dir / "E-1797341935-PIA-Q3AOM.md").write_text(text, encoding="utf-8")
 
 
-def _facts(reviewers):
-    return IterationGates(HEAD, 1, reviewers, len(reviewers), True, [], True, {}, "main", None)
-
-
 def test_issue_865_regression_unmet_acceptance_withholds_consensus_despite_clean_reviewers(tmp_path):
     _write_notes(tmp_path, NOTES_865)
     ctx = _ctx(tmp_path, execution_branch=BRANCH, criteria=list(CRITERIA))
@@ -75,7 +71,8 @@ def test_issue_865_regression_unmet_acceptance_withholds_consensus_despite_clean
     assert withheld
     assert decide_returned_consensus(reviewers, 3, True, True, withheld) is ConsensusVerdict.CHANGES_REQUESTED
 
-    record_iteration_gates(ctx, _facts(reviewers), ConsensusVerdict.APPROVED)
+    gates = IterationGates(HEAD, 1, reviewers, len(reviewers), True, [], True, {}, "main", None)
+    record_iteration_gates(ctx, gates, ConsensusVerdict.APPROVED)
     assert diff_gate_of(ctx).approved is False
     assert APPROVED_REVIEWERS not in ctx.review_state
     assert any("[Review Loop] Acceptance gate blocker:" in line for line in ctx.logs)

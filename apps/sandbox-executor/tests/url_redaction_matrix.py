@@ -1,4 +1,3 @@
-import argparse
 import json
 
 from sandbox_executor.preflight import PreflightResult, PreflightStatus
@@ -16,12 +15,8 @@ HEALTH_TIGHT = {
 }
 HEALTH_TIGHT_BYTES = json.dumps(HEALTH_TIGHT).encode()
 
-_DOCTOR_ARGS = {"agent": "antigravity-agent", "model": "gemini-3.8-flash-medium", "timeout": None}
-
-
-def doctor_args(as_json: bool) -> argparse.Namespace:
-    # why: a doctor run that sets an attribute on its arguments must not reach the next matrix case
-    return argparse.Namespace(**_DOCTOR_ARGS, json=as_json)
+# why: each doctor run gets its own namespace of these, so an attribute it sets cannot reach the next matrix case
+DOCTOR_ARGS = {"agent": "antigravity-agent", "model": "gemini-3.8-flash-medium", "timeout": None}
 
 
 def probe_stand_in(*_args, **_kwargs) -> PreflightResult:

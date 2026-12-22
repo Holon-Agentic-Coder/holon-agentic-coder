@@ -22,12 +22,8 @@ SUPPORTED_SCHEMA_VERSION = 1
 RETIRED_KEY = "ratchet_files"
 
 
-def _load_config_text() -> str:
-    return CONFIG_FILE.read_text(encoding="utf-8")
-
-
 def _load_config() -> dict[str, Any]:
-    config = json.loads(_load_config_text())
+    config = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
     assert isinstance(config, dict)
     return config
 
@@ -101,7 +97,7 @@ def _schema_violations(config: dict[str, Any], repo_root: Path) -> list[str]:
 
 def test_config_parses_to_whole_tree_ratchets() -> None:
     config = _load_config()
-    parsed = parse_whole_tree_ratchets(_load_config_text())
+    parsed = parse_whole_tree_ratchets(CONFIG_FILE.read_text(encoding="utf-8"))
     if isinstance(parsed, AdmissionUnavailable):
         pytest.fail(parsed.reason)
     assert isinstance(parsed, WholeTreeRatchets)

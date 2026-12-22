@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import ast
-import logging
 import types
 from pathlib import Path
 from typing import Any
@@ -14,9 +13,17 @@ from sandbox_executor.redaction import redact_agent_secrets
 from sandbox_executor.review_pr_open import raised_pr_result
 from sandbox_executor.review_target import ReviewTarget
 
+from tests.broad_except_sweep import (
+    PACKAGE_DIR,
+    SENTINEL,
+    assert_class_only_record,
+    called_name,
+    first_statement_after_imports,
+    function_named,
+    result_with_only_warning,
+)
 from tests.test_broad_except_cause_logged_b3 import (
     HANDLED_HANDLER_SOURCES,
-    PACKAGE_DIR,
     SILENT_HANDLER_SOURCES,
     unlogged_cause_line_numbers,
 )
@@ -36,38 +43,14 @@ CALL_SITES = (
 )
 
 HELPER_LOGGER = "sandbox_executor.flow.review.swallowed_review_failure"
-SENTINEL = "SENTINEL-CREDENTIAL-SHOULD-NEVER-BE-LOGGED"
 PLAN_BRANCH = "I-1-parent/P-2-agent-model/_"
 EXECUTION_BRANCH = "I-1-parent/P-2-agent-model/E-3-run/_"
-
-
-def _module_source(module: str) -> str:
-    return (PACKAGE_DIR / module).read_text(encoding="utf-8")
-
-
-def _module_tree(module: str) -> ast.Module:
-    return ast.parse(_module_source(module))
-
-
-def _called_name(call: ast.Call) -> str:
-    func = call.func
-    if isinstance(func, ast.Attribute):
-        return func.attr
-    return func.id if isinstance(func, ast.Name) else ""
-
-
-def _function_named(tree: ast.Module, name: str) -> ast.FunctionDef:
-    functions = [node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef) and node.name == name]
-    assert len(functions) == 1, f"expected one function named {name}"
-    return functions[0]
-
-
-def _first_statement(handler: ast.ExceptHandler) -> ast.stmt:
-    return next(statement for statement in handler.body if not isinstance(statement, ast.Import | ast.ImportFrom))
+TARGET = ReviewTarget(raw="feature", head_branch="feature", head_sha="a" * 40)
+NO_FINDINGS = resolver.ResolverInput(findings=())
 
 
 def _first_call(handler: ast.ExceptHandler) -> ast.Call | None:
-    first = _first_statement(handler)
+    first = first_statement_after_imports(handler)
     if not isinstance(first, ast.Expr | ast.Return) or not isinstance(first.value, ast.Call):
         return None
     return first.value
@@ -75,12 +58,13 @@ def _first_call(handler: ast.ExceptHandler) -> ast.Call | None:
 
 def _called_helper(handler: ast.ExceptHandler) -> str:
     call = _first_call(handler)
-    return _called_name(call) if call is not None and not call.keywords else ""
+    return called_name(call) if call is not None and not call.keywords else ""
 
 
 @pytest.mark.parametrize("module", SCOPED_MODULES + EARLIER_B3 + EARLIER_B4)
 def test_module_logs_the_cause_of_every_broad_handler(module: str) -> None:
-    assert unlogged_cause_line_numbers(_module_source(module)) == [], f"{module}: offenders remain"
+    source = (PACKAGE_DIR / module).read_text(encoding="utf-8")
+    assert unlogged_cause_line_numbers(source) == [], f"{module}: offenders remain"
 
 
 def test_no_unlogged_broad_handler_remains_in_the_package() -> None:
@@ -105,8 +89,7 @@ def test_reused_detector_passes_a_raising_logging_or_narrow_handler(source: str)
 def test_handler_logs_its_operation_and_bound_exception_first(
     module: str, function_name: str, helper_name: str
 ) -> None:
-    tree = _module_tree(module)
-    function = _function_named(tree, function_name)
+    function = function_named(module, function_name)
     handlers = [
         handler
         for handler in ast.walk(function)
@@ -123,22 +106,6 @@ def test_handler_logs_its_operation_and_bound_exception_first(
     assert exception_argument.id == handler.name
 
 
-def _capture_helper_warnings(caplog: pytest.LogCaptureFixture) -> None:
-    caplog.set_level(logging.WARNING, logger=HELPER_LOGGER)
-
-
-def _helper_records(caplog: pytest.LogCaptureFixture) -> list[logging.LogRecord]:
-    return [record for record in caplog.records if record.name == HELPER_LOGGER]
-
-
-def _assert_class_only_record(record: logging.LogRecord, operation: str) -> None:
-    assert record.levelno == logging.WARNING
-    assert record.getMessage() == f"{operation} failed (RuntimeError)"
-    assert record.args == (operation, "RuntimeError")
-    assert record.exc_info is None
-    assert record.stack_info is None
-
-
 def _context(tmp_path: Path) -> FlowContext:
     return FlowContext(
         target_worktree=str(tmp_path),
@@ -147,10 +114,6 @@ def _context(tmp_path: Path) -> FlowContext:
         dry_run=True,
         token_reduce=False,
     )
-
-
-def _target() -> ReviewTarget:
-    return ReviewTarget(raw="feature", head_branch="feature", head_sha="a" * 40)
 
 
 def _raising_dispatch(*args: Any, **kwargs: Any) -> Any:
@@ -169,10 +132,6 @@ def _failing_pr_create(*args: Any, **kwargs: Any) -> Any:
     raise RuntimeError(SENTINEL)
 
 
-def _resolver_input() -> resolver.ResolverInput:
-    return resolver.ResolverInput(findings=())
-
-
 def _pr_runtime(tmp_path: Path) -> types.SimpleNamespace:
     return types.SimpleNamespace(
         repo_dir=str(tmp_path),
@@ -188,50 +147,49 @@ def _pr_runtime(tmp_path: Path) -> types.SimpleNamespace:
 def test_container_dispatch_failure_logs_the_class_and_keeps_the_outcome(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    _capture_helper_warnings(caplog)
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setattr(resolver, "_build_resolver_container_payload", _empty_payload)
     monkeypatch.setattr(resolver, "_dispatch_role", _raising_dispatch)
 
-    outcome = resolver._dispatch_review_resolver(_context(tmp_path), _target(), 1, _resolver_input())
+    outcome, record = result_with_only_warning(
+        caplog, HELPER_LOGGER, lambda: resolver._dispatch_review_resolver(_context(tmp_path), TARGET, 1, NO_FINDINGS)
+    )
 
     assert outcome.pushed is False
     assert outcome.lint_passed is False
     assert outcome.tests_passed is False
     assert outcome.error == f"Resolver container dispatch failed: {redact_agent_secrets(SENTINEL)}"
-    records = _helper_records(caplog)
-    assert len(records) == 1
-    _assert_class_only_record(records[0], "resolver container dispatch")
-    assert SENTINEL not in caplog.text
+    assert_class_only_record(
+        record, "resolver container dispatch failed (RuntimeError)", ("resolver container dispatch", "RuntimeError")
+    )
 
 
 def test_resolver_run_failure_logs_the_class_and_keeps_the_outcome(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    _capture_helper_warnings(caplog)
-
-    outcome = resolver._run_resolver_pass(_context(tmp_path), _target(), 1, _resolver_input(), _failing_resolver_fn)
+    outcome, record = result_with_only_warning(
+        caplog,
+        HELPER_LOGGER,
+        lambda: resolver._run_resolver_pass(_context(tmp_path), TARGET, 1, NO_FINDINGS, _failing_resolver_fn),
+    )
 
     assert outcome.pushed is False
     assert outcome.error == f"Resolver failed: {redact_agent_secrets(SENTINEL)}"
-    records = _helper_records(caplog)
-    assert len(records) == 1
-    _assert_class_only_record(records[0], "resolver run")
-    assert SENTINEL not in caplog.text
+    assert_class_only_record(record, "resolver run failed (RuntimeError)", ("resolver run", "RuntimeError"))
 
 
 def test_pull_request_creation_failure_logs_the_class_and_keeps_the_error_result(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    _capture_helper_warnings(caplog)
     monkeypatch.setattr(loop_iteration, "create_or_update_pr", _failing_pr_create)
 
-    result = loop_iteration._attempt_pr_create(_pr_runtime(tmp_path))
+    result, record = result_with_only_warning(
+        caplog, HELPER_LOGGER, lambda: loop_iteration._attempt_pr_create(_pr_runtime(tmp_path))
+    )
 
     assert result == raised_pr_result(RuntimeError(SENTINEL))
     assert result["success"] is False
     assert result["action"] == "error"
-    records = _helper_records(caplog)
-    assert len(records) == 1
-    _assert_class_only_record(records[0], "pull request creation")
-    assert SENTINEL not in caplog.text
+    assert_class_only_record(
+        record, "pull request creation failed (RuntimeError)", ("pull request creation", "RuntimeError")
+    )

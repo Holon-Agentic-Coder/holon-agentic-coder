@@ -164,10 +164,6 @@ def _watch_slots_argv(tmp_path: Path) -> list[str]:
     ]
 
 
-def _post_merge_advanced(stage_rows: list[dict[str, object]]) -> bool:
-    return any(row["stage"] == "post_merge" and row["outcome"] == "advanced" for row in stage_rows)
-
-
 def _logged_argvs(path: Path) -> list[list[str]]:
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()] if path.exists() else []
 
@@ -177,7 +173,9 @@ def test_one_watch_slots_run_takes_a_ready_card_from_pick_to_done(tmp_path: Path
     env = _child_env(tmp_path, paths["shims"])
     stage_log = StageLog(paths["state"] / STAGE_LOG_FILE)
     passes = 0
-    while passes < _MAX_PASSES and not _post_merge_advanced(stage_log.rows()):
+    while passes < _MAX_PASSES and ("post_merge", "advanced") not in {
+        (row["stage"], row["outcome"]) for row in stage_log.rows()
+    }:
         passes += 1
         completed = subprocess.run(
             _watch_slots_argv(tmp_path),

@@ -31,9 +31,6 @@ class _StubCall:
         self.side_effect = side_effect
         self.calls: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
 
-    def reset(self) -> None:
-        self.calls.clear()
-
     def __call__(self, *args: Any, **kwargs: Any) -> Any:
         self.calls.append((args, kwargs))
         effect = self.side_effect
@@ -294,7 +291,7 @@ class TestHolonCLI:
         assert self.host["plan_prepare"].calls == [(("intent_branch_name", None, "intent_branch_name"), {})]
         assert self.host["plan_push"].calls == [(("/work/flow-x",), {})]
 
-        run_container.reset()
+        run_container.calls.clear()
         monkeypatch.setattr(sys, "argv", ["holon", "intent", "intents/test.json"])
         with pytest.raises(SystemExit) as exc_info:
             main()
@@ -307,7 +304,7 @@ class TestHolonCLI:
         ]
         assert self.host["intent_push"].calls == [(("/work/flow-x",), {})]
 
-        run_container.reset()
+        run_container.calls.clear()
         test_exec_args = [
             "holon",
             "execute",
@@ -523,7 +520,7 @@ class TestSharedRoleDispatch:
             ),
         ]
         for argv, expected in cases:
-            dispatch_stub.reset()
+            dispatch_stub.calls.clear()
             monkeypatch.setattr(sys, "argv", argv)
             with pytest.raises(SystemExit) as exc_info:
                 main()

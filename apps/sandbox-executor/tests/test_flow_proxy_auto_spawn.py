@@ -1,7 +1,7 @@
-import argparse
 import json
 import logging
 import shutil
+import subprocess
 import sys
 from collections.abc import Iterator
 from types import SimpleNamespace
@@ -17,7 +17,14 @@ from sandbox_executor.launcher import coherence, containers, proxy_image, sideca
 from sandbox_executor.launcher.coherence import FlowProxyChoice, resolve_flow_proxy_choice
 
 from tests.fake_docker import fake_docker_runs
-from tests.sidecar_fixtures import FakeDocker, _completed, clean_sidecar_state, isolate_host_paths
+from tests.sidecar_fixtures import (
+    FakeDocker,
+    clean_sidecar_state,
+    flow_args,
+    isolate_host_paths,
+    must_not_run,
+    refuse_connection,
+)
 
 _INTENT = {"slug": "proxy-auto-spawn", "goal": "Spawn a sidecar when the coherence image or CLI is installed"}
 _OPT_OUT_VALUES = ("0", "false", "no", "off")
@@ -40,23 +47,12 @@ _ALL_OFF = (False, False, False)
 _NO_ROUTING: tuple[list[str], dict[str, str]] = ([], {})
 
 
-def _refused(*_args: Any, **_kwargs: Any) -> Any:
-    raise ConnectionRefusedError("no proxy running")
-
-
-def _must_not_run(name: str) -> Any:
-    def fail(*_args: Any, **_kwargs: Any) -> Any:
-        pytest.fail(f"{name} must not run on this path")
-
-    return fail
-
-
 @pytest.fixture(autouse=True)
 def _no_proxy_running_and_no_proxy_environment(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     for name in ("HOLON_TOKEN_REDUCE", "HOLON_PASSIVE_MONITORING", "HOLON_PROXY_URL", *_PROXY_AND_CA_VARIABLES):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("HOLON_PROXY_PORT", "18080")
-    monkeypatch.setattr(coherence.socket, "create_connection", _refused)
+    monkeypatch.setattr(coherence.socket, "create_connection", refuse_connection)
     yield from clean_sidecar_state()
 
 
@@ -71,30 +67,8 @@ def installed(
     return request.param
 
 
-def _flow_args(token_reduce: bool = False, mitm_web: bool = False) -> argparse.Namespace:
-    return argparse.Namespace(
-        token_reduce=token_reduce,
-        mitm_web=mitm_web,
-        target_worktree=".",
-        dry_run=False,
-        skip_push=False,
-        skip_calibrate=False,
-        max_review_iterations=None,
-        ensemble_size=None,
-        allow_overlap=False,
-    )
-
-
 def _proxy_switches(context: Any) -> tuple[bool, bool, bool]:
     return (bool(context.token_reduce), bool(context.mitm_web), bool(context.proxy_attach))
-
-
-def _default_context() -> FlowContext:
-    return FlowContext(intent_data=_INTENT)
-
-
-def _cli_built_context(token_reduce: bool = False, stored: FlowContext | None = None) -> Any:
-    return _build_flow_context(_flow_args(token_reduce), stored, _INTENT, "codex", "gpt")
 
 
 def _launcher_routing(context: Any) -> tuple[list[str], dict[str, str]]:
@@ -109,7 +83,7 @@ def test_the_suite_default_ignores_an_image_and_a_cli_on_the_host(monkeypatch):
     monkeypatch.setattr(shutil, "which", lambda cmd: f"/usr/local/bin/{cmd}")
 
     assert resolve_flow_proxy_choice() == FlowProxyChoice(spawn_sidecar=False, attach_running_proxy=False)
-    assert _proxy_switches(_default_context()) == _ALL_OFF
+    assert _proxy_switches(FlowContext(intent_data=_INTENT)) == _ALL_OFF
 
 
 def test_an_installed_coherence_spawns_for_every_role_and_keeps_the_dashboard_off(installed):
@@ -121,7 +95,7 @@ def test_an_installed_coherence_spawns_for_every_role_and_keeps_the_dashboard_of
 
     context = FlowContext(intent_data=_INTENT, dispatcher=dispatcher)
     assert _proxy_switches(context) == _SPAWN_ONLY
-    assert _proxy_switches(_cli_built_context()) == _SPAWN_ONLY
+    assert _proxy_switches(_build_flow_context(flow_args(), None, _INTENT, "codex", "gpt")) == _SPAWN_ONLY
 
     for role in ("planner", "executor", "reviewer"):
         _dispatch_role(context, role, ["I-1-x/_"])
@@ -133,20 +107,20 @@ def test_an_installed_coherence_spawns_for_every_role_and_keeps_the_dashboard_of
 @pytest.mark.parametrize("opt_out", _OPT_OUT_VALUES)
 def test_an_explicit_opt_out_keeps_an_installed_coherence_from_probing_or_spawning(installed, monkeypatch, opt_out):
     monkeypatch.setenv("HOLON_TOKEN_REDUCE", opt_out)
-    monkeypatch.setattr(coherence, "_coherence_installed", _must_not_run("the install probe"))
-    monkeypatch.setattr(sidecar, "setup_token_reduction_proxy", _must_not_run("setup_token_reduction_proxy"))
+    monkeypatch.setattr(coherence, "_coherence_installed", must_not_run("the install probe"))
+    monkeypatch.setattr(sidecar, "setup_token_reduction_proxy", must_not_run("setup_token_reduction_proxy"))
 
-    assert _proxy_switches(_default_context()) == _ALL_OFF
-    assert _proxy_switches(_cli_built_context()) == _ALL_OFF
+    assert _proxy_switches(FlowContext(intent_data=_INTENT)) == _ALL_OFF
+    assert _proxy_switches(_build_flow_context(flow_args(), None, _INTENT, "codex", "gpt")) == _ALL_OFF
     assert sidecar.get_token_reduction_mounts_and_envs(token_reduce=True) == _NO_ROUTING
 
 
 @pytest.mark.parametrize("variable", ["HOLON_TOKEN_REDUCE", "HOLON_PASSIVE_MONITORING"])
 def test_an_env_opt_in_attaches_before_the_install_probe_is_asked(installed, monkeypatch, variable):
     monkeypatch.setenv(variable, "1")
-    monkeypatch.setattr(coherence, "_coherence_installed", _must_not_run("the install probe"))
+    monkeypatch.setattr(coherence, "_coherence_installed", must_not_run("the install probe"))
 
-    assert _proxy_switches(_default_context()) == _ATTACH_ONLY
+    assert _proxy_switches(FlowContext(intent_data=_INTENT)) == _ATTACH_ONLY
 
 
 @pytest.mark.parametrize("failure_type", [RuntimeError, OSError])
@@ -157,7 +131,7 @@ def test_an_auto_enabled_spawn_whose_sidecar_fails_continues_on_direct_egress(
         raise failure_type("the sidecar never answered")
 
     monkeypatch.setattr(sidecar, "setup_token_reduction_proxy", failing_setup)
-    context = _default_context()
+    context = FlowContext(intent_data=_INTENT)
     assert _proxy_switches(context) == _SPAWN_ONLY
 
     with caplog.at_level(logging.WARNING, logger="sandbox_executor.launcher"):
@@ -180,12 +154,12 @@ def test_a_role_container_of_an_auto_enabled_flow_joins_the_sidecar_network_with
     monkeypatch.setattr(sidecar, "teardown_token_reduction_proxy", lambda: None)
     docker_commands: list[list[str]] = []
 
-    def recorded_docker(cmd: list[str], *_args: Any, **_kwargs: Any) -> SimpleNamespace:
+    def recorded_docker(cmd: list[str], *_args: Any, **_kwargs: Any) -> subprocess.CompletedProcess[str]:
         docker_commands.append(list(cmd))
-        return _completed()
+        return subprocess.CompletedProcess(cmd, 0, "", "")
 
     fake_docker_runs(monkeypatch, recorded_docker)
-    token_reduce, mitm_web, proxy_attach = _proxy_switches(_default_context())
+    token_reduce, mitm_web, proxy_attach = _proxy_switches(FlowContext(intent_data=_INTENT))
 
     exit_code = cli.run_docker_container(
         "planner",
@@ -205,7 +179,7 @@ def test_a_role_container_of_an_auto_enabled_flow_joins_the_sidecar_network_with
 
 
 def test_a_host_side_child_of_an_auto_enabled_flow_sees_no_proxy_environment_while_no_proxy_answers(installed):
-    context = _default_context()
+    context = FlowContext(intent_data=_INTENT)
     assert _proxy_switches(context) == _SPAWN_ONLY
     overlay = review_proxy_env(context)
     assert overlay == {}
@@ -232,10 +206,9 @@ def test_a_cli_only_host_whose_image_cannot_be_pulled_continues_on_direct_egress
 
     # why: the real sidecar setup generates the root CA with the host's openssl, so every other lookup stays real.
     monkeypatch.setattr(shutil, "which", coherence_cli_or_host_lookup)
-    pull_denied = _completed(returncode=125, stderr="pull access denied for holon-coherence, repository does not exist")
-    fake = FakeDocker(spawn=pull_denied)
+    fake = FakeDocker(spawn=(125, "", "pull access denied for holon-coherence, repository does not exist"))
     fake_docker_runs(monkeypatch, fake)
-    context = _default_context()
+    context = FlowContext(intent_data=_INTENT)
     assert _proxy_switches(context) == _SPAWN_ONLY
 
     with caplog.at_level(logging.WARNING, logger="sandbox_executor.launcher"):
@@ -243,15 +216,15 @@ def test_a_cli_only_host_whose_image_cannot_be_pulled_continues_on_direct_egress
 
     assert routing == _NO_ROUTING
     assert "DIRECT egress" in caplog.text
-    assert "docker rm -f" in fake.joined()
+    fake.assert_ran("docker rm -f")
 
 
 def test_a_resume_keeps_an_auto_enabled_spawn_without_a_dropped_value_warning(installed, caplog):
-    stored = _default_context()
+    stored = FlowContext(intent_data=_INTENT)
     assert _proxy_switches(stored) == _SPAWN_ONLY
 
     with caplog.at_level(logging.WARNING):
-        resumed = _cli_built_context(stored=stored)
+        resumed = _build_flow_context(flow_args(), stored, _INTENT, "codex", "gpt")
 
     assert resumed is stored
     assert _proxy_switches(resumed) == _SPAWN_ONLY
@@ -259,12 +232,12 @@ def test_a_resume_keeps_an_auto_enabled_spawn_without_a_dropped_value_warning(in
 
 
 def _resume_log_under_an_opt_out(monkeypatch, caplog, flag_passed: bool) -> str:
-    stored = _default_context()
+    stored = FlowContext(intent_data=_INTENT)
     assert _proxy_switches(stored) == _SPAWN_ONLY
     monkeypatch.setenv("HOLON_TOKEN_REDUCE", "0")
 
     with caplog.at_level(logging.WARNING):
-        resumed = _cli_built_context(token_reduce=flag_passed, stored=stored)
+        resumed = _build_flow_context(flow_args(flag_passed), stored, _INTENT, "codex", "gpt")
 
     assert _proxy_switches(resumed) == _ALL_OFF
     return caplog.text
@@ -287,7 +260,7 @@ def test_a_resume_under_an_opt_out_with_the_flag_reports_the_override(installed,
 def test_a_resume_re_resolves_an_older_checkpoint_that_stored_no_spawn(installed):
     stored = FlowContext(intent_data=_INTENT, token_reduce=False)
 
-    resumed = _cli_built_context(stored=stored)
+    resumed = _build_flow_context(flow_args(), stored, _INTENT, "codex", "gpt")
 
     assert _proxy_switches(resumed) == _SPAWN_ONLY
 
@@ -296,7 +269,7 @@ def test_a_resume_after_the_image_and_cli_were_removed_drops_the_stored_spawn(ca
     stored = FlowContext(intent_data=_INTENT, token_reduce=True)
 
     with caplog.at_level(logging.WARNING):
-        resumed = _cli_built_context(stored=stored)
+        resumed = _build_flow_context(flow_args(), stored, _INTENT, "codex", "gpt")
 
     assert _proxy_switches(resumed) == _ALL_OFF
     assert "dropped the stored token_reduce" in caplog.text

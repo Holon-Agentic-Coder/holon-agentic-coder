@@ -56,11 +56,10 @@ class TestProactiveConflictAndReviewLoop:
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
     ):
-        def fake_git(*_args, **_kwargs):
-            return _git_proc(stdout=object(), returncode=0)
-
-        monkeypatch.setattr(pr_mod, "run_git", fake_git)
-        monkeypatch.setattr(conflicts_mod, "run_git", fake_git)
+        for module in (pr_mod, conflicts_mod):
+            monkeypatch.setattr(
+                module, "run_git", lambda *_args, **_kwargs: SimpleNamespace(stdout=object(), returncode=0)
+            )
 
         res = check_and_resolve_stage_conflicts(str(tmp_path), target_branch="main", stage_name="test")
         assert res["conflicts_detected"] is False
@@ -71,7 +70,9 @@ class TestProactiveConflictAndReviewLoop:
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
     ):
-        monkeypatch.setattr(conflicts_mod, "run_git", lambda *_args, **_kwargs: _git_proc("UU src/main.py\n"))
+        monkeypatch.setattr(
+            conflicts_mod, "run_git", lambda *_args, **_kwargs: SimpleNamespace(stdout="UU src/main.py\n", returncode=0)
+        )
 
         with pytest.raises(ConflictResolutionError, match="Unresolvable code conflicts"):
             check_and_resolve_stage_conflicts(str(tmp_path), target_branch="main", stage_name="test")
@@ -81,10 +82,6 @@ LEDGER = "holon-knowledge/ledger/executions.jsonl"
 PLANS_LEDGER = "holon-knowledge/ledger/plans.jsonl"
 
 
-def _git_proc(stdout: object = "", returncode: int = 0) -> SimpleNamespace:
-    return SimpleNamespace(stdout=stdout, returncode=returncode)
-
-
 class TestDetectStageConflicts:
     def test_porcelain_parsing_follows_renames_strips_quotes_and_drops_duplicates(self):
         stdout = 'UU src/a.py\nM  src/b.py\nAA "src/q x.py"\nUD old.py -> new.py\nUU src/a.py\n\nU\n'
@@ -92,7 +89,9 @@ class TestDetectStageConflicts:
 
     def test_probe_is_skipped_when_files_are_unmerged(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         probe_calls: list[tuple[object, ...]] = []
-        monkeypatch.setattr(conflicts_mod, "run_git", lambda *_args, **_kwargs: _git_proc("UU src/a.py\n"))
+        monkeypatch.setattr(
+            conflicts_mod, "run_git", lambda *_args, **_kwargs: SimpleNamespace(stdout="UU src/a.py\n", returncode=0)
+        )
         monkeypatch.setattr(
             conflicts_mod,
             "check_pr_mergeability",
@@ -104,7 +103,9 @@ class TestDetectStageConflicts:
 
     def test_probe_is_skipped_without_a_branch(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         probe_calls: list[tuple[object, ...]] = []
-        monkeypatch.setattr(conflicts_mod, "run_git", lambda *_args, **_kwargs: _git_proc(""))
+        monkeypatch.setattr(
+            conflicts_mod, "run_git", lambda *_args, **_kwargs: SimpleNamespace(stdout="", returncode=0)
+        )
         monkeypatch.setattr(
             conflicts_mod,
             "check_pr_mergeability",
@@ -123,12 +124,12 @@ class TestDetectStageConflicts:
         ledger.parent.mkdir(parents=True)
         ledger.write_text('<<<<<<< HEAD\n{"a": 1}\n=======\n{"b": 2}\n>>>>>>> main\n', encoding="utf-8")
         merge_tree = f"0123abcd\0src/a.py\0{LEDGER}\0\0" + "1\0src/a.py\0CONFLICT (content): Merge in keep.md\0"
-        git_results = iter([_git_proc(""), _git_proc(returncode=0)])
+        git_results = iter([SimpleNamespace(stdout="", returncode=0), SimpleNamespace(stdout="", returncode=0)])
         merge_tree_calls: list[list[str]] = []
 
         def fake_merge_tree_git(args, **_kwargs):
             merge_tree_calls.append(list(args))
-            return _git_proc(merge_tree, returncode=1)
+            return SimpleNamespace(stdout=merge_tree, returncode=1)
 
         monkeypatch.setattr(conflicts_mod, "run_git", lambda *_args, **_kwargs: next(git_results))
         monkeypatch.setattr(probe_mod, "run_git", fake_merge_tree_git)
@@ -153,9 +154,9 @@ class TestDetectStageConflicts:
         assert detection.probed_files == frozenset({"src/a.py", LEDGER})
 
     def test_a_failed_merge_tree_probe_reports_no_paths(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-        git_results = iter([_git_proc(""), _git_proc()])
+        git_results = iter([SimpleNamespace(stdout="", returncode=0), SimpleNamespace(stdout="", returncode=0)])
         monkeypatch.setattr(conflicts_mod, "run_git", lambda *_args, **_kwargs: next(git_results))
-        monkeypatch.setattr(probe_mod, "run_git", lambda *_args, **_kwargs: _git_proc(returncode=128))
+        monkeypatch.setattr(probe_mod, "run_git", lambda *_args, **_kwargs: SimpleNamespace(stdout="", returncode=128))
         monkeypatch.setattr(
             conflicts_mod,
             "check_pr_mergeability",
@@ -210,7 +211,9 @@ class TestClassifyAndResolveConflicts:
         monkeypatch: pytest.MonkeyPatch,
     ):
         status = f"UU b.py\nUU {LEDGER}\nUU a.py\n"
-        monkeypatch.setattr(conflicts_mod, "run_git", lambda *_args, **_kwargs: _git_proc(status))
+        monkeypatch.setattr(
+            conflicts_mod, "run_git", lambda *_args, **_kwargs: SimpleNamespace(stdout=status, returncode=0)
+        )
         monkeypatch.setattr(resolution_mod, "_resolve_conflicting_ledger", lambda *_args, **_kwargs: False)
         with pytest.raises(ConflictResolutionError) as raised:
             check_and_resolve_stage_conflicts(str(tmp_path), stage_name="plan")

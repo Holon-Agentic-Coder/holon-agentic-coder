@@ -118,10 +118,9 @@ def test_consensus_withdrawal_row_stamps_z() -> None:
 def test_loop_finalize_summary_row_stamps_z(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     captured: list[dict[str, object]] = []
 
-    def fake_append_line(file_path: str, entry: dict[str, object], **kwargs: object) -> None:
-        captured.append(entry)
-
-    monkeypatch.setattr(loop_finalize, "try_append_ledger_line", fake_append_line)
+    monkeypatch.setattr(
+        loop_finalize, "try_append_ledger_line", lambda file_path, entry, **kwargs: captured.append(entry)
+    )
     monkeypatch.setattr(loop_finalize, "append_action_event", lambda *args, **kwargs: None)
     runtime = SimpleNamespace(
         context=FlowContext(plan_branch="I-1/P-1/_"),

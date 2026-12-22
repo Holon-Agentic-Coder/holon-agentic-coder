@@ -119,19 +119,21 @@ def test_older_flow_retrying_first_is_admitted_and_blocks_the_newer(two_waiters)
         release_flow_run_lock(older_lock.path)
 
 
-def _reload(context: FlowContext) -> FlowContext:
-    return load_checkpoint(get_default_checkpoint_path(context.target_worktree, context.intent_data["slug"])).context
+def _overwrite_saved_admission(context: FlowContext, admission: dict) -> None:
+    saved = load_checkpoint(get_default_checkpoint_path(context.target_worktree, context.intent_data["slug"])).context
+    assert save_admission(saved, admission) is None
 
 
 def test_an_admitted_flow_resuming_stage_3_does_not_defer_to_a_ready_older_waiter(two_waiters):
     older, newer = two_waiters
-    older_waiting_on_pr_7_alone = _reload(older).admission
+    older_checkpoint = get_default_checkpoint_path(older.target_worktree, "older")
+    older_waiting_on_pr_7_alone = load_checkpoint(older_checkpoint).context.admission
     older_waiting_on_pr_7_alone["blocked_by"] = [
         entry for entry in older_waiting_on_pr_7_alone["blocked_by"] if entry["kind"] == "pull_request"
     ]
-    assert save_admission(_reload(older), older_waiting_on_pr_7_alone) is None
+    _overwrite_saved_admission(older, older_waiting_on_pr_7_alone)
     admitted_earlier_under_allow_overlap = {"state": "admitted"}
-    assert save_admission(_reload(newer), admitted_earlier_under_allow_overlap) is None
+    _overwrite_saved_admission(newer, admitted_earlier_under_allow_overlap)
     older_lock = acquire_flow_run_lock(older.target_worktree, "older", "live-older")
     assert older_lock is not None
     try:

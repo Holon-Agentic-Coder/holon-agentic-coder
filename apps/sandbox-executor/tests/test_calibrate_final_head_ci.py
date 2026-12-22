@@ -33,6 +33,7 @@ from tests.flow.github.fake_github import FakeGitHub
 from tests.flow.sync_boundary_repos import CLEAN_TARGET_MOVE, CODE_BASE, FLOW_CODE
 from tests.flow_repo_templates import flow_history_copy
 from tests.ledger_conflict_repos import FLOW_BRANCH
+from tests.shallow_wrapper_helpers import checked_git
 
 BRANCH = "I-1-x/P-2-y/E-3-z/_"
 GATE = "CI Timing Gate (Check <= 5 min)"
@@ -88,32 +89,28 @@ class Fakes:
         )
 
 
-def _ctx(tmp_path: Path, **kwargs: bool) -> FlowContext:
-    return FlowContext(repo_dir=str(tmp_path), execution_branch=BRANCH, agent="a", model="m", **kwargs)
-
-
-def _run(tmp_path: Path, fakes: Fakes, budget: float = 600.0, **kwargs: bool) -> dict:
-    return check_final_head_ci(_ctx(tmp_path, **kwargs), str(tmp_path), BRANCH, fakes.seams(budget))
+def _final_record(tmp_path: Path, seams: FinalHeadSeams, state: str, **flags: bool) -> dict:
+    context = FlowContext(repo_dir=str(tmp_path), execution_branch=BRANCH, agent="a", model="m", **flags)
+    record = check_final_head_ci(context, str(tmp_path), BRANCH, seams)
+    assert record["state"] == state
+    return record
 
 
 def test_all_green_is_success(tmp_path: Path) -> None:
-    record = _run(tmp_path, Fakes(_status([_check("unit", "pass")])))
-    assert record["state"] == "success"
+    record = _final_record(tmp_path, Fakes(_status([_check("unit", "pass")])).seams(), "success")
     assert format_final_head_ci(record) == "final head CI: success"
 
 
 def test_failing_test_job_lists_its_name(tmp_path: Path) -> None:
     fakes = Fakes(_status([_check("unit", "fail")]), steps={"unit": ["Run tests"]})
-    record = _run(tmp_path, fakes)
-    assert record["state"] == "failed"
+    record = _final_record(tmp_path, fakes.seams(), "failed")
     assert record["failed_checks"] == ["unit"]
     assert "unit" in format_final_head_ci(record)
 
 
 def test_timing_gate_only_failure_fails_the_final_head_check(tmp_path: Path) -> None:
     fakes = Fakes(_status([_check("macos-unit", "fail")]), steps={"macos-unit": [GATE]})
-    record = _run(tmp_path, fakes)
-    assert record["state"] == "failed"
+    record = _final_record(tmp_path, fakes.seams(), "failed")
     assert record["failed_checks"] == ["macos-unit"]
     assert record["failed_details"][0]["timing_gate"] is True
     assert format_final_head_ci(record) == "final head CI: failed: macos-unit (CI Timing Gate, 6.0 min)"
@@ -122,23 +119,23 @@ def test_timing_gate_only_failure_fails_the_final_head_check(tmp_path: Path) -> 
 
 def test_mixed_failure_is_a_test_failure(tmp_path: Path) -> None:
     fakes = Fakes(_status([_check("unit", "fail")]), steps={"unit": [GATE, "Run tests"]})
-    assert _run(tmp_path, fakes)["state"] == "failed"
+    _final_record(tmp_path, fakes.seams(), "failed")
 
 
 def test_unknown_steps_are_a_plain_failure(tmp_path: Path) -> None:
-    assert _run(tmp_path, Fakes(_status([_check("unit", "fail")])))["state"] == "failed"
+    record = _final_record(tmp_path, Fakes(_status([_check("unit", "fail")])).seams(), "failed")
+    assert record["failed_checks"] == ["unit"]
 
 
 def test_pending_then_green_within_budget_is_success(tmp_path: Path) -> None:
     fakes = Fakes(_status([_check("unit", "pending")]), _status([_check("unit", "pass")]))
-    assert _run(tmp_path, fakes)["state"] == "success"
+    _final_record(tmp_path, fakes.seams(), "success")
     assert fakes.sleeps
 
 
 def test_pending_past_budget_is_unknown_not_success(tmp_path: Path) -> None:
     fakes = Fakes(_status([_check("unit", "pending")]))
-    record = _run(tmp_path, fakes, budget=30.0)
-    assert record["state"] == "unknown"
+    record = _final_record(tmp_path, fakes.seams(30.0), "unknown")
     assert "unit" in record["reason"]
     assert record["ci_wait"]["state"] == "pending"
 
@@ -146,13 +143,13 @@ def test_pending_past_budget_is_unknown_not_success(tmp_path: Path) -> None:
 def test_local_tests_source_is_unknown(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     fakes = Fakes(_status([_check("local_tests", "pass")], source="local_tests"))
     monkeypatch.setattr(ci_final_head, "_wait_for_ci_registration", lambda *_a, **_kw: None)
-    assert _run(tmp_path, fakes)["state"] == "unknown"
+    _final_record(tmp_path, fakes.seams(), "unknown")
 
 
 def test_dry_run_and_skip_push_do_not_probe_or_wait(tmp_path: Path) -> None:
     for flag in ({"dry_run": True}, {"skip_push": True}):
         fakes = Fakes(_status([_check("unit", "pending")]))
-        assert _run(tmp_path, fakes, **flag)["state"] == "skipped"
+        _final_record(tmp_path, fakes.seams(), "skipped", **flag)
         assert fakes.probes == 0
         assert fakes.sleeps == []
 
@@ -163,8 +160,7 @@ def test_probe_exception_is_unknown(tmp_path: Path) -> None:
 
     fakes = Fakes(_status([]))
     fakes.probe = _boom  # type: ignore[method-assign]
-    record = _run(tmp_path, fakes)
-    assert record["state"] == "unknown"
+    record = _final_record(tmp_path, fakes.seams(), "unknown")
     assert "boom" in record["reason"]
 
 
@@ -195,8 +191,9 @@ def test_parse_run_id_and_gh_step_lookup() -> None:
 
 
 def _run_stage(tmp_path: Path, record: dict, monkeypatch: pytest.MonkeyPatch) -> object:
-    ctx = _ctx(tmp_path)
-    ctx.target_worktree = str(tmp_path)
+    ctx = FlowContext(
+        repo_dir=str(tmp_path), target_worktree=str(tmp_path), execution_branch=BRANCH, agent="a", model="m"
+    )
     report = SimpleNamespace(calibrated_branch=BRANCH + "calibrated", to_dict=lambda: {})
     ok = SimpleNamespace(returncode=0, stdout="", stderr="")
     with approved_at_execution_head(ctx), monkeypatch.context() as mp:
@@ -257,8 +254,7 @@ def test_stale_prior_head_checks_are_not_reported_as_success(tmp_path: Path) -> 
         pr_head=lambda: "old",
         github=github,
     )
-    record = check_final_head_ci(_ctx(tmp_path), str(tmp_path), BRANCH, seams)
-    assert record["state"] == "success"
+    _final_record(tmp_path, seams, "success")
     assert fakes.sleeps == []
     assert fakes.probes == 0
     assert github.methods() == ["gh"]
@@ -274,8 +270,7 @@ def test_pr_head_never_matching_pushed_head_is_unknown(tmp_path: Path) -> None:
         pr_head=lambda: "old",
         github=_commit_check_runs(),
     )
-    record = check_final_head_ci(_ctx(tmp_path), str(tmp_path), BRANCH, seams)
-    assert record["state"] == "unknown"
+    record = _final_record(tmp_path, seams, "unknown")
     assert "pull request head lagged the pushed head" in record["reason"]
     assert fakes.probes == 0
     assert len(fakes.sleeps) == 1
@@ -286,8 +281,7 @@ def test_failure_ends_the_wait_early_while_other_checks_are_pending(tmp_path: Pa
         _status([_check("lint", "fail"), _check("unit", "pending")]),
         _status([_check("lint", "fail"), _check("unit", "fail")]),
     )
-    record = _run(tmp_path, fakes)
-    assert record["state"] == "failed"
+    record = _final_record(tmp_path, fakes.seams(), "failed")
     assert record["failed_checks"] == ["lint"]
     assert fakes.sleeps == []
     assert fakes.probes == 1
@@ -300,8 +294,9 @@ FINAL = "c" * 40
 
 def _approved_ctx(tmp_path: Path) -> FlowContext:
     (tmp_path / "holon-knowledge" / "ledger").mkdir(parents=True, exist_ok=True)
-    ctx = _ctx(tmp_path)
-    ctx.target_worktree = str(tmp_path)
+    ctx = FlowContext(
+        repo_dir=str(tmp_path), target_worktree=str(tmp_path), execution_branch=BRANCH, agent="a", model="m"
+    )
     consensus = {"approved": True, "target_commit": APPROVED, "pr_number": 7}
     checks = {"checks": [{"name": "unit", "bucket": "pass", "link": "https://x/actions/runs/5/job/1"}]}
     ctx.stage_results["review"] = StageResult(
@@ -464,22 +459,19 @@ def test_final_head_ci_caps_poll_interval_at_15s_and_fails_early(tmp_path: Path)
     pending = _status([_check("unit", "pending")])
     passed = _status([_check("unit", "pass")])
     fakes_cap = Fakes(pending, pending, pending, passed)
-    rec_cap = _run(tmp_path, fakes_cap)
-    assert rec_cap["state"] == "success"
+    _final_record(tmp_path, fakes_cap.seams(), "success")
     assert fakes_cap.sleeps == [15.0, 15.0, 15.0]
 
     mixed = _status([_check("lint", "fail"), _check("unit", "pending")])
     both_failed = _status([_check("lint", "fail"), _check("unit", "fail")])
     fakes_initial = Fakes(mixed, both_failed)
-    rec_initial = _run(tmp_path, fakes_initial)
-    assert rec_initial["state"] == "failed"
+    rec_initial = _final_record(tmp_path, fakes_initial.seams(), "failed")
     assert rec_initial["failed_checks"] == ["lint"]
     assert fakes_initial.sleeps == []
     assert fakes_initial.probes == 1
 
     fakes_later = Fakes(_status([_check("lint", "pending"), _check("unit", "pending")]), mixed, both_failed)
-    rec_later = _run(tmp_path, fakes_later)
-    assert rec_later["state"] == "failed"
+    rec_later = _final_record(tmp_path, fakes_later.seams(), "failed")
     assert rec_later["failed_checks"] == ["lint"]
     assert fakes_later.sleeps == [15.0]
     assert fakes_later.probes == 2
@@ -507,8 +499,7 @@ def test_timing_gate_rerun_is_ineligible_while_sibling_checks_are_pending(tmp_pa
         changed_paths=lambda _a, _h: ["holon-knowledge/ledger/executions.jsonl"],
         rerun_dispatcher=lambda run_id: dispatched.append(run_id) or True,
     )
-    out = check_final_head_ci(_ctx(tmp_path), str(tmp_path), BRANCH, seams)
-    assert out["state"] == "failed"
+    out = _final_record(tmp_path, seams, "failed")
     assert "timing_rerun" not in out
     assert dispatched == []
 
@@ -537,7 +528,7 @@ def _calibrate_sync_under_baseline(
     record_diff_gate(ctx, DiffGate(True, head, None, "main"))
 
     def merged_head_gate(_context: FlowContext, *, defer_ci_wait: bool = False) -> tuple[None, dict]:
-        gated.append((_rev_parse(repos.work, FLOW_BRANCH), defer_ci_wait))
+        gated.append((checked_git(repos.work, "rev-parse", FLOW_BRANCH), defer_ci_wait))
         return None, {}
 
     with monkeypatch.context() as mp:
@@ -547,13 +538,7 @@ def _calibrate_sync_under_baseline(
         )
         mp.setattr("sandbox_executor.flow.review_restart.stage5_merged_head_gate", merged_head_gate)
         stopped = sync_before_calibration(ctx, "2026-11-24T00:00:00Z")
-    return ctx, stopped, head, _rev_parse(repos.work, FLOW_BRANCH), gated
-
-
-def _rev_parse(work: Path, ref: str) -> str:
-    return subprocess.run(
-        ["git", "rev-parse", ref], cwd=work, check=True, capture_output=True, text=True
-    ).stdout.strip()
+    return ctx, stopped, head, checked_git(repos.work, "rev-parse", FLOW_BRANCH), gated
 
 
 @pytest.mark.parametrize("conclusion", ["failure", "success"])
@@ -564,7 +549,7 @@ def test_a_conflict_free_target_move_is_not_merged_before_calibration_whatever_i
         tmp_path, tmp_path_factory, conclusion, monkeypatch
     )
     assert stopped is None and head_after == head and gated == []
-    assert _rev_parse(Path(ctx.target_worktree), f"origin/{FLOW_BRANCH}") == head
+    assert checked_git(Path(ctx.target_worktree), "rev-parse", f"origin/{FLOW_BRANCH}") == head
     assert "main_baseline" not in ctx.review_state
     assert len([line for line in ctx.logs if "merge queue" in line and head in line]) == 1
 
@@ -658,8 +643,7 @@ def test_commit_probe_detects_startup_failure_when_check_runs_empty(tmp_path: Pa
         pr_head=lambda: "oldhead5678",
         github=github,
     )
-    record = check_final_head_ci(_ctx(tmp_path), str(tmp_path), BRANCH, seams)
-    assert record["state"] == "failed"
+    record = _final_record(tmp_path, seams, "failed")
     assert record["failed_checks"] == ["CI"]
     assert observed_links == ["https://github.com/o/r/actions/runs/901"]
     assert fakes.sleeps == []
@@ -683,8 +667,7 @@ def test_branch_status_detects_startup_failure_before_registration_wait(tmp_path
         pr_head=lambda: "abc1234567",
         github=github,
     )
-    record = check_final_head_ci(_ctx(tmp_path), str(tmp_path), BRANCH, seams)
-    assert record["state"] == "failed"
+    record = _final_record(tmp_path, seams, "failed")
     assert record["failed_checks"] == ["Workflow Lint"]
     assert observed_links == ["https://github.com/o/r/actions/runs/902"]
     assert fakes.sleeps == []
@@ -709,8 +692,7 @@ def test_branch_status_detects_startup_failure_during_registration_poll(tmp_path
         pr_head=lambda: "abc1234567",
         github=github,
     )
-    record = check_final_head_ci(_ctx(tmp_path), str(tmp_path), BRANCH, seams)
-    assert record["state"] == "failed"
+    record = _final_record(tmp_path, seams, "failed")
     assert record["failed_checks"] == ["Core CI"]
     assert observed_links == ["https://github.com/o/r/actions/runs/903"]
     assert len(fakes.sleeps) == 1
@@ -729,8 +711,7 @@ def test_branch_status_excludes_schedule_startup_failure(tmp_path: Path) -> None
         pr_head=lambda: "abc1234567",
         github=github,
     )
-    record = check_final_head_ci(_ctx(tmp_path), str(tmp_path), BRANCH, seams)
-    assert record["state"] == "unknown"
+    record = _final_record(tmp_path, seams, "unknown")
     assert record["failed_checks"] == []
 
 
@@ -757,8 +738,7 @@ def test_branch_status_fails_safely_on_actions_runs_lookup_errors(
         pr_head=lambda: "abc1234567",
         github=github,
     )
-    record = check_final_head_ci(_ctx(tmp_path), str(tmp_path), BRANCH, seams)
-    assert record["state"] == "unknown"
+    record = _final_record(tmp_path, seams, "unknown")
     assert record["failed_checks"] == []
 
 
@@ -774,8 +754,7 @@ def test_branch_status_skips_actions_runs_when_probe_injected_or_pushed_head_non
         pr_head=lambda: "abc1234567",
         github=github_probe,
     )
-    record_probe = check_final_head_ci(_ctx(tmp_path), str(tmp_path), BRANCH, seams_probe)
-    assert record_probe["state"] == "unknown"
+    _final_record(tmp_path, seams_probe, "unknown")
     assert calls_probe == []
 
     github_no_sha, calls_no_sha = _startup_failure_github([[_startup_failure_run(906, "CI")]])
@@ -787,6 +766,5 @@ def test_branch_status_skips_actions_runs_when_probe_injected_or_pushed_head_non
         pr_head=lambda: None,
         github=github_no_sha,
     )
-    record_no_sha = check_final_head_ci(_ctx(tmp_path), str(tmp_path), BRANCH, seams_no_sha)
-    assert record_no_sha["state"] == "unknown"
+    _final_record(tmp_path, seams_no_sha, "unknown")
     assert calls_no_sha == []

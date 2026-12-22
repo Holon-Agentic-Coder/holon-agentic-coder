@@ -74,9 +74,6 @@ def _run_intent_creator(
         run_calls.append(list(cmd))
         return SimpleNamespace(returncode=0, stdout="", stderr="")
 
-    def fake_start(*args, **_kwargs):
-        start_calls.append(args)
-
     worktree = str(tmp_path)
     with monkeypatch.context() as mp:
         mp.setenv("HOLON_TARGET_WORKTREE", worktree)
@@ -84,7 +81,7 @@ def _run_intent_creator(
         mp.setattr(os, "makedirs", lambda *_args, **_kwargs: None)
         mp.setattr(subprocess, "run", fake_run)
         mp.setattr(intent_creator, "get_workspace_dir", lambda: worktree)
-        mp.setattr(intent_creator, "start_branch_from_host_fetch", fake_start)
+        mp.setattr(intent_creator, "start_branch_from_host_fetch", lambda *args, **_kwargs: start_calls.append(args))
         mp.setattr(builtins, "open", fake_open)
         intent_creator.main()
     return run_calls, start_calls, file_contents

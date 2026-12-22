@@ -44,6 +44,9 @@ def _status(*checks: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+PASS_STATUS = _status(_check(HYGIENE, "fail", "101"), _check(UNIT, "pending"), _check(LINT, "pending"))
+
+
 class Fakes:
     def __init__(self, *statuses: dict[str, Any], steps: dict[str, list[str]] | None = None, budget: float = 600.0):
         self.statuses = list(statuses)
@@ -91,17 +94,14 @@ class Fakes:
         }
         return CiInspectionInputs(**{**fields, **overrides})
 
+    def settle(self, context: FlowContext, ci_status: dict[str, Any] = PASS_STATUS, **overrides: Any) -> dict[str, Any]:
+        settle_fixed_run(context, self.inputs(**overrides), ci_status, FIXED_HEAD, now=lambda: RECORDED_AT)
+        return context.review_state.get("fixed_runs", {}).get(FIXED_HEAD, {})
+
 
 @pytest.fixture
 def context(tmp_path: Path) -> FlowContext:
     return FlowContext(repo_dir=str(tmp_path), agent="a", model="m", token_reduce=False)
-
-
-PASS_STATUS = _status(_check(HYGIENE, "fail", "101"), _check(UNIT, "pending"), _check(LINT, "pending"))
-
-
-def _settle(context: FlowContext, fakes: Fakes, ci_status: dict[str, Any] = PASS_STATUS, **overrides: Any) -> None:
-    settle_fixed_run(context, fakes.inputs(**overrides), ci_status, FIXED_HEAD, now=lambda: RECORDED_AT)
 
 
 def _two_failure_fakes(**kwargs: Any) -> Fakes:
@@ -117,7 +117,7 @@ def _two_failure_fakes(**kwargs: Any) -> Fakes:
 def test_settle_waits_past_the_first_failure_and_records_every_failed_check(context: FlowContext) -> None:
     fakes = _two_failure_fakes()
 
-    _settle(context, fakes)
+    fakes.settle(context)
 
     assert fakes.probes == 3
     assert context.review_state["last_fixed_head"] == FIXED_HEAD
@@ -151,9 +151,8 @@ def test_settle_waits_past_the_first_failure_and_records_every_failed_check(cont
 def test_spent_budget_logs_the_pending_checks_and_returns(context: FlowContext) -> None:
     fakes = Fakes(_status(_check(HYGIENE, "fail", "101"), _check(UNIT, "pending")), budget=20.0)
 
-    _settle(context, fakes)
+    record = fakes.settle(context)
 
-    record = context.review_state["fixed_runs"][FIXED_HEAD]
     assert record["pending"] == [UNIT]
     assert any("still pending: Test - Unit" in line for line in context.logs)
     assert sum(fakes.sleeps) == pytest.approx(20.0)
@@ -165,9 +164,8 @@ MACOS_UNIT = "Test - Unit (macos-latest)"
 def test_a_long_loop_budget_is_capped_so_a_queued_leg_never_holds_the_push(context: FlowContext) -> None:
     fakes = Fakes(_status(_check(HYGIENE, "fail", "101"), _check(MACOS_UNIT, "pending")), budget=1800.0)
 
-    _settle(context, fakes)
+    record = fakes.settle(context)
 
-    record = context.review_state["fixed_runs"][FIXED_HEAD]
     assert sum(fakes.sleeps) == pytest.approx(FIXED_RUN_SETTLE_BUDGET_SECONDS)
     assert [entry["name"] for entry in record["checks"]] == [HYGIENE]
     assert record["pending"] == [MACOS_UNIT]
@@ -182,9 +180,8 @@ def test_a_failure_completing_inside_the_window_is_recorded_beside_the_still_que
         budget=1800.0,
     )
 
-    _settle(context, fakes)
+    record = fakes.settle(context)
 
-    record = context.review_state["fixed_runs"][FIXED_HEAD]
     assert sum(fakes.sleeps) == pytest.approx(FIXED_RUN_SETTLE_BUDGET_SECONDS)
     assert [entry["name"] for entry in record["checks"]] == [HYGIENE, UNIT]
     assert record["pending"] == [MACOS_UNIT]
@@ -194,16 +191,16 @@ def test_a_failure_completing_inside_the_window_is_recorded_beside_the_still_que
 def test_a_loop_budget_shorter_than_the_cap_is_kept(context: FlowContext, budget: float) -> None:
     fakes = Fakes(_status(_check(HYGIENE, "fail", "101"), _check(MACOS_UNIT, "pending")), budget=budget)
 
-    _settle(context, fakes)
+    record = fakes.settle(context)
 
     assert sum(fakes.sleeps) == pytest.approx(budget)
-    assert context.review_state["fixed_runs"][FIXED_HEAD]["pending"] == [MACOS_UNIT]
+    assert record["pending"] == [MACOS_UNIT]
 
 
 def test_a_status_not_from_github_records_nothing_and_never_probes(context: FlowContext) -> None:
     fakes = _two_failure_fakes()
 
-    _settle(context, fakes, {**PASS_STATUS, "source": "local"})
+    fakes.settle(context, {**PASS_STATUS, "source": "local"})
 
     assert (fakes.probes, fakes.sleeps, context.review_state) == (0, [], {})
 
@@ -211,7 +208,7 @@ def test_a_status_not_from_github_records_nothing_and_never_probes(context: Flow
 def test_a_probe_that_does_not_reach_github_records_nothing(context: FlowContext) -> None:
     fakes = Fakes({"source": "unavailable", "pending": 0, "failed": 0, "checks": []})
 
-    _settle(context, fakes)
+    fakes.settle(context)
 
     assert context.review_state == {}
     assert any("did not reach GitHub" in line for line in context.logs)
@@ -223,7 +220,7 @@ def test_a_raising_probe_is_logged_and_never_escapes(context: FlowContext) -> No
     def broken_probe() -> dict[str, Any]:
         raise RuntimeError("gh exploded")
 
-    _settle(context, fakes, probe_ci=broken_probe)
+    fakes.settle(context, probe_ci=broken_probe)
 
     assert context.review_state == {}
     assert any("Pre-push CI settle failed (gh exploded); pushing anyway." in line for line in context.logs)
@@ -235,16 +232,15 @@ def test_a_raising_lookup_records_the_check_as_a_defect_without_steps(context: F
     def broken_lookup(_check: dict[str, Any]) -> dict[str, Any] | None:
         raise RuntimeError("lookup exploded")
 
-    _settle(context, fakes, detail_lookup=broken_lookup)
+    checks = fakes.settle(context, detail_lookup=broken_lookup)["checks"]
 
-    checks = context.review_state["fixed_runs"][FIXED_HEAD]["checks"]
     assert [(entry["failed_steps"], entry["classification"]) for entry in checks] == [([], DEFECT), ([], DEFECT)]
 
 
 def test_each_failed_run_is_looked_up_once(context: FlowContext) -> None:
     fakes = _two_failure_fakes()
 
-    _settle(context, fakes)
+    fakes.settle(context)
 
     assert fakes.lookups == [HYGIENE, UNIT]
 
@@ -260,9 +256,8 @@ def test_noise_is_recorded_with_its_class_and_never_handed_over(context: FlowCon
         steps={HYGIENE: ["Run hygiene"], "Timing": ["CI Timing Gate (unit)"], "Runner": ["Set up job"]},
     )
 
-    _settle(context, fakes, _status(_check(HYGIENE, "fail", "101")))
+    checks = fakes.settle(context, _status(_check(HYGIENE, "fail", "101")))["checks"]
 
-    checks = context.review_state["fixed_runs"][FIXED_HEAD]["checks"]
     assert {entry["name"]: entry["classification"] for entry in checks} == {
         HYGIENE: DEFECT,
         "Timing": NOISE_TIMING,
@@ -273,7 +268,7 @@ def test_noise_is_recorded_with_its_class_and_never_handed_over(context: FlowCon
 
 
 def test_handover_names_each_unseen_defect_with_run_and_failed_steps(context: FlowContext) -> None:
-    _settle(context, _two_failure_fakes())
+    _two_failure_fakes().settle(context)
 
     [row] = fixed_run_handover(context, 2, _status(_check(HYGIENE, "pass"), _check(UNIT, "pending")))
 
@@ -286,7 +281,7 @@ def test_handover_names_each_unseen_defect_with_run_and_failed_steps(context: Fl
 
 @pytest.mark.parametrize("unit_bucket", ["pass", "fail"])
 def test_handover_skips_a_check_already_settled_on_the_current_head(context: FlowContext, unit_bucket: str) -> None:
-    _settle(context, _two_failure_fakes())
+    _two_failure_fakes().settle(context)
 
     assert fixed_run_handover(context, 2, _status(_check(UNIT, unit_bucket, "202"))) == []
 
@@ -302,7 +297,7 @@ def test_handover_tolerates_a_malformed_record(context: FlowContext) -> None:
 
 
 def test_a_handed_over_check_is_not_handed_again(context: FlowContext) -> None:
-    _settle(context, _two_failure_fakes())
+    _two_failure_fakes().settle(context)
 
     assert len(fixed_run_handover(context, 2, _status(_check(UNIT, "pending")))) == 1
     mark_handed_over(context)
@@ -311,7 +306,7 @@ def test_a_handed_over_check_is_not_handed_again(context: FlowContext) -> None:
 
 
 def test_a_hand_over_no_pass_took_is_handed_again(context: FlowContext) -> None:
-    _settle(context, _two_failure_fakes())
+    _two_failure_fakes().settle(context)
 
     assert len(fixed_run_handover(context, 2, _status())) == 1
 
@@ -320,7 +315,7 @@ def test_a_hand_over_no_pass_took_is_handed_again(context: FlowContext) -> None:
 
 
 def test_the_mark_keeps_the_record_the_hand_over_was_built_from(context: FlowContext) -> None:
-    _settle(context, _two_failure_fakes())
+    _two_failure_fakes().settle(context)
     fixed_run_handover(context, 2, _status())
     context.review_state["last_fixed_head"] = "c" * 40
 
@@ -332,7 +327,7 @@ def test_the_mark_keeps_the_record_the_hand_over_was_built_from(context: FlowCon
 
 
 def test_the_record_survives_a_checkpoint_round_trip(context: FlowContext) -> None:
-    _settle(context, _two_failure_fakes())
+    _two_failure_fakes().settle(context)
 
     restored = FlowContext.from_dict(json.loads(json.dumps(context.to_dict())))
 
@@ -352,7 +347,7 @@ def test_a_long_log_keeps_a_bounded_tail_of_its_last_lines(context: FlowContext)
     lines = [f"line {index:03d} " + "x" * 80 for index in range(40)]
     log = "\n\n".join(lines) + "\n"
 
-    _settle(context, _two_failure_fakes(), log_lookup=lambda _check: log)
+    _two_failure_fakes().settle(context, log_lookup=lambda _check: log)
 
     tail = _unit_entry(context)["log_tail"]
     assert len(tail) == fixed_run_failures._LOG_TAIL_CHARS
@@ -365,7 +360,7 @@ def test_a_secret_in_the_log_never_reaches_the_tail(context: FlowContext) -> Non
     token = "ghp_" + "A1b2C3d4" * 5
     log = f"FAILED {UNIT_TEST_ID} - auth\nAuthorization: token {token}\n"
 
-    _settle(context, _two_failure_fakes(), log_lookup=lambda _check: log)
+    _two_failure_fakes().settle(context, log_lookup=lambda _check: log)
 
     entry = _unit_entry(context)
     assert entry["failing_test_ids"] == [UNIT_TEST_ID]
@@ -379,7 +374,7 @@ def _raising_log_lookup(_check: dict[str, Any]) -> str | None:
 
 @pytest.mark.parametrize("log_lookup", [_raising_log_lookup, lambda _check: None])
 def test_an_unreadable_log_keeps_the_rest_of_the_record(context: FlowContext, log_lookup: Any) -> None:
-    _settle(context, _two_failure_fakes(), log_lookup=log_lookup)
+    _two_failure_fakes().settle(context, log_lookup=log_lookup)
 
     entry = _unit_entry(context)
     assert (entry["failing_test_ids"], entry["log_tail"]) == ([], "")

@@ -1,7 +1,6 @@
 import dataclasses
 import json
 import subprocess
-import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
@@ -13,7 +12,6 @@ import pytest
 import sandbox_executor.calibration
 from sandbox_executor.budgets import BudgetBreach
 from sandbox_executor.flow import FlowContext, FlowStage, StageResult, StageStatus, run_calibrate_stage
-from sandbox_executor.flow import calibrate_retry as calibrate_retry_module
 from sandbox_executor.flow.calibrate_rebuild import CalibrationSyncError
 from sandbox_executor.flow.calibrate_retry import RetryKind, classify_calibrate_error
 from sandbox_executor.flow.checkpoint import load_checkpoint, save_checkpoint
@@ -23,7 +21,9 @@ from sandbox_executor.flow.stages.calibrate import stage5_steps
 from sandbox_executor.ledger import read_merged_rows, read_merged_text
 
 from tests.calibrate_scenarios import build_no_fallback_repo, clone_flow_pair, own_path_copy, run_guarded_template
+from tests.flow.sleep_patch import scoped_sleep_patch
 from tests.repo_templates import shared_template
+from tests.shallow_wrapper_helpers import checked_git
 
 EXECUTION_BRANCH = "I-100-intent/P-200-plan/E-300-exec/_"
 CALIBRATED_BRANCH = "I-100-intent/P-200-plan/E-300-exec/calibrated"
@@ -34,54 +34,33 @@ TOKEN = "ghp_" + "Z" * 36
 PR_249_ERROR = "fatal: gitfile does not point to a valid repository"
 
 
-class _ScopedTime:
-    def __init__(self, sleeps: list[float]) -> None:
-        self._sleeps = sleeps
-
-    def sleep(self, seconds: float) -> None:
-        self._sleeps.append(seconds)
-
-    def __getattr__(self, name: str) -> Any:
-        return getattr(time, name)
-
-
 @contextmanager
 def _scoped_sleep() -> Iterator[list[float]]:
     sleeps: list[float] = []
-    with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(calibrate_retry_module, "time", _ScopedTime(sleeps))
+    with scoped_sleep_patch("sandbox_executor.flow.calibrate_retry", sleeps.append):
         yield sleeps
 
 
-def _git(repo: Path, *args: str) -> str:
-    return subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, text=True).stdout
-
-
-@pytest.fixture(scope="session")
-def no_fallback_repo_template(tmp_path_factory: pytest.TempPathFactory, hermetic_git_config: str) -> Path:
+@pytest.fixture
+def repo(tmp_path_factory: pytest.TempPathFactory, hermetic_git_config: str, tmp_path: Path) -> Path:
     root, _ = shared_template(
         tmp_path_factory,
         "calibrate-no-fallback-repo",
         lambda r: build_no_fallback_repo(r, EXECUTION_BRANCH, LEDGER_REL, SEED_ROW),
     )
-    return root
-
-
-@pytest.fixture
-def repo(no_fallback_repo_template: Path, tmp_path: Path) -> Path:
-    return own_path_copy(no_fallback_repo_template, tmp_path)
+    return own_path_copy(root, tmp_path)
 
 
 @pytest.fixture
 def permanent_failure_template(
-    no_fallback_repo_template: Path,
+    hermetic_git_config: str,
     tmp_path_factory: pytest.TempPathFactory,
     gh_write_guard: list[str],
     network_guard_fixture: list[str],
 ) -> SimpleNamespace:
     def build(root: Path) -> SimpleNamespace:
-        own = own_path_copy(no_fallback_repo_template, root)
-        tip = _git(own, "rev-parse", EXECUTION_BRANCH).strip()
+        own = build_no_fallback_repo(root, EXECUTION_BRANCH, LEDGER_REL, SEED_ROW)
+        tip = checked_git(own, "rev-parse", EXECUTION_BRANCH)
         ctx = _context(own)
         with _scoped_sleep() as sleeps:
             res, calibrate_calls, reconcile_calls, promote_calls = _run(
@@ -126,12 +105,12 @@ def _context(repo: Path, *, dry_run: bool = False) -> FlowContext:
 
 
 def _successful_calibration(repo: Path) -> Any:
-    _git(repo, "checkout", "-q", "-B", CALIBRATED_BRANCH)
+    checked_git(repo, "checkout", "-q", "-B", CALIBRATED_BRANCH)
     report_path = repo / REPORT_REL
     report_path.parent.mkdir(parents=True, exist_ok=True)
     report_path.write_text("# Calibration Report\n", encoding="utf-8")
-    _git(repo, "add", "plans")
-    _git(repo, "commit", "-q", "-m", "calibration report")
+    checked_git(repo, "add", "plans")
+    checked_git(repo, "commit", "-q", "-m", "calibration report")
     return SimpleNamespace(
         calibrated_branch=CALIBRATED_BRANCH,
         to_dict=lambda: {"calibrated_branch": CALIBRATED_BRANCH},
@@ -203,8 +182,8 @@ def test_permanent_error_fails_closed(permanent_failure: SimpleNamespace):
     assert TOKEN not in (res.error or "")
     assert all(TOKEN not in line for line in ctx.logs)
     assert not list(repo.rglob("*_calibration.md"))
-    assert _git(repo, "rev-parse", EXECUTION_BRANCH).strip() == tip
-    assert _git(repo, "branch", "--list", "*calibrated").strip() == ""
+    assert checked_git(repo, "rev-parse", EXECUTION_BRANCH) == tip
+    assert checked_git(repo, "branch", "--list", "*calibrated") == ""
     assert ctx.calibrated_branch is None
     assert (reconcile_calls, promote_calls, sleep_calls) == (0, 0, 0)
 
@@ -298,7 +277,7 @@ def test_no_retry_when_state_is_not_clean(repo, sleep):
     assert sleep == []
     assert any("not safe to retry" in line for line in ctx.logs)
     assert (repo / REPORT_REL).read_text(encoding="utf-8") == "# partial\n"
-    assert REPORT_REL in _git(repo, "status", "--porcelain", "--untracked-files=all")
+    assert REPORT_REL in checked_git(repo, "status", "--porcelain", "--untracked-files=all", strip=False)
 
 
 def test_dry_run_failure_appends_nothing(repo, sleep):

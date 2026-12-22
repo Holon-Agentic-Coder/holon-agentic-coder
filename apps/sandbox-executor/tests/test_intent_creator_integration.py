@@ -8,11 +8,10 @@ import pytest
 from sandbox_executor.intent_assumption_rules import default_assumptions_fields
 
 from tests.hermetic_fixtures import (
-    create_seeded_remote,
     remote_path,
     remote_show_file,
     remote_volume_args,
-    remove_remote_volume,
+    seeded_remote,
 )
 
 pytestmark = pytest.mark.integration_test
@@ -48,8 +47,7 @@ def test_intent_creator_docker_execution(tmp_path: Path) -> None:
         pytest.skip("Docker daemon is not available in test environment.")
 
     # why: a named volume owns its own uid, avoiding host/container uid negotiation on commits
-    volume = create_seeded_remote()
-    try:
+    with seeded_remote() as volume:
         intent_json_path = tmp_path / "intent.json"
         intent_data = {
             **default_assumptions_fields(),
@@ -118,5 +116,3 @@ def test_intent_creator_docker_execution(tmp_path: Path) -> None:
                 continue
 
         assert found, f"Could not find intent with slug 'test-intent-integration' in ledger:\n{show_result.stdout}"
-    finally:
-        remove_remote_volume(volume)

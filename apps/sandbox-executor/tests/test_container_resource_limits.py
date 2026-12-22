@@ -3,6 +3,7 @@ import os
 import shutil
 import subprocess
 import sys
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -175,10 +176,20 @@ def test_secret_env_stays_in_env_file_at_index_two_with_resource_limits(
     assert "--pids-limit=4096" in docker_argv
 
 
-def _launch_executor(**options: Any) -> int:
-    return containers.run_docker_container(
-        "executor", "holon/agent-codex", ["exec-branch"], agent_id="codex", target_worktree=_WORKTREE, **options
-    )
+_run_executor = partial(
+    containers.run_docker_container,
+    "executor",
+    "holon/agent-codex",
+    ["exec-branch"],
+    agent_id="codex",
+    target_worktree=_WORKTREE,
+)
+
+
+def _launch_executor(recorded_docker_runs: dict[str, Any], **options: Any) -> list[str]:
+    assert _run_executor(**options) == 0
+    [docker_argv] = recorded_docker_runs["runs"]
+    return docker_argv
 
 
 @pytest.mark.parametrize("configured", ["4g", "4G", "3584m"])
@@ -187,8 +198,7 @@ def test_memory_limit_override_from_environment_is_used(
 ) -> None:
     monkeypatch.setenv("HOLON_CONTAINER_MEMORY_LIMIT", configured)
 
-    assert _launch_executor() == 0
-    [docker_argv] = recorded_docker_runs["runs"]
+    docker_argv = _launch_executor(recorded_docker_runs)
     assert f"--memory={configured}" in docker_argv
 
 
@@ -197,8 +207,7 @@ def test_explicit_memory_limit_wins_over_environment(
 ) -> None:
     monkeypatch.setenv("HOLON_CONTAINER_MEMORY_LIMIT", "4g")
 
-    assert _launch_executor(memory_limit="2g") == 0
-    [docker_argv] = recorded_docker_runs["runs"]
+    docker_argv = _launch_executor(recorded_docker_runs, memory_limit="2g")
     assert "--memory=2g" in docker_argv
     assert "--memory=4g" not in docker_argv
 
@@ -209,8 +218,7 @@ def test_cpu_limit_override_from_environment_is_used(
 ) -> None:
     monkeypatch.setenv("HOLON_CONTAINER_CPU_LIMIT", configured)
 
-    assert _launch_executor() == 0
-    [docker_argv] = recorded_docker_runs["runs"]
+    docker_argv = _launch_executor(recorded_docker_runs)
     assert f"--cpus={configured.strip()}" in docker_argv
 
 
@@ -219,8 +227,7 @@ def test_blank_cpu_limit_falls_back_to_default(
 ) -> None:
     monkeypatch.setenv("HOLON_CONTAINER_CPU_LIMIT", "   ")
 
-    assert _launch_executor() == 0
-    [docker_argv] = recorded_docker_runs["runs"]
+    docker_argv = _launch_executor(recorded_docker_runs)
     assert "--cpus=2" in docker_argv
 
 
@@ -229,8 +236,7 @@ def test_explicit_cpu_limit_wins_over_environment(
 ) -> None:
     monkeypatch.setenv("HOLON_CONTAINER_CPU_LIMIT", "8")
 
-    assert _launch_executor(cpu_limit="4") == 0
-    [docker_argv] = recorded_docker_runs["runs"]
+    docker_argv = _launch_executor(recorded_docker_runs, cpu_limit="4")
     assert "--cpus=4" in docker_argv
     assert "--cpus=8" not in docker_argv
 
@@ -244,7 +250,7 @@ def test_invalid_cpu_limit_refuses_launch_before_docker_run(
 ) -> None:
     monkeypatch.setenv("HOLON_CONTAINER_CPU_LIMIT", configured)
 
-    assert _launch_executor() == 1
+    assert _run_executor() == 1
     assert recorded_docker_runs["runs"] == []
     stderr = capsys.readouterr().err
     assert "HOLON_CONTAINER_CPU_LIMIT" in stderr
@@ -260,7 +266,7 @@ def test_invalid_memory_limit_refuses_launch_before_docker_run(
 ) -> None:
     monkeypatch.setenv("HOLON_CONTAINER_MEMORY_LIMIT", configured)
 
-    assert _launch_executor() == 1
+    assert _run_executor() == 1
     assert recorded_docker_runs["runs"] == []
     stderr = capsys.readouterr().err
     assert "HOLON_CONTAINER_MEMORY_LIMIT" in stderr
@@ -291,8 +297,7 @@ def test_xdist_workers_override_is_forwarded(
 ) -> None:
     monkeypatch.setenv("HOLON_CONTAINER_XDIST_WORKERS", "2")
 
-    assert _launch_executor() == 0
-    [docker_argv] = recorded_docker_runs["runs"]
+    docker_argv = _launch_executor(recorded_docker_runs)
     assert "PYTEST_XDIST_AUTO_NUM_WORKERS=2" in docker_argv
     assert "PYTEST_XDIST_AUTO_NUM_WORKERS=3" not in docker_argv
 
@@ -303,8 +308,7 @@ def test_unset_xdist_workers_follow_the_memory_limit(
 ) -> None:
     monkeypatch.setenv("HOLON_CONTAINER_MEMORY_LIMIT", memory_limit)
 
-    assert _launch_executor() == 0
-    [docker_argv] = recorded_docker_runs["runs"]
+    docker_argv = _launch_executor(recorded_docker_runs)
     assert f"--memory={memory_limit}" in docker_argv
     assert f"PYTEST_XDIST_AUTO_NUM_WORKERS={workers}" in docker_argv
 
@@ -318,7 +322,7 @@ def test_invalid_xdist_workers_refuses_launch_before_docker_run(
 ) -> None:
     monkeypatch.setenv("HOLON_CONTAINER_XDIST_WORKERS", configured)
 
-    assert _launch_executor() == 1
+    assert _run_executor() == 1
     assert recorded_docker_runs["runs"] == []
     stderr = capsys.readouterr().err
     assert "HOLON_CONTAINER_XDIST_WORKERS" in stderr

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import argparse
 import json
 import subprocess
 from pathlib import Path
@@ -17,6 +16,8 @@ from sandbox_executor.flow.stages.intent import IntentStage
 from sandbox_executor.intent_refresh import SELF_EXPLAINING_SENTENCE, goal_states_self_explaining_code
 from sandbox_executor.ref_names import MAX_SLUG_LENGTH, root_intent_slug
 
+from tests.shallow_wrapper_helpers import checked_git
+
 TARGET_ORIGIN = "git@github.com:Owner/target.git"
 ISSUE_BODY = "## Acceptance\n- [ ] first box\n- [ ] second box"
 NORMAL_TITLE = "Fix issue-only worktree resume"
@@ -28,20 +29,16 @@ def _seeded_goal(title: str) -> str:
     return f"{title} {SELF_EXPLAINING_SENTENCE}"
 
 
-def _git(cwd: Path, *args: str) -> None:
-    subprocess.run(["git", "-C", str(cwd), *args], check=True, capture_output=True, text=True)
-
-
 def _init_repo_with_origin(tmp_path: Path, branch: str = "main") -> Path:
     repo = tmp_path / "main"
     repo.mkdir()
     subprocess.run(["git", "init", "-q", "-b", branch, str(repo)], check=True)
-    _git(repo, "config", "user.email", "test@example.com")
-    _git(repo, "config", "user.name", "Test User")
-    _git(repo, "remote", "add", "origin", TARGET_ORIGIN)
+    checked_git(repo, "config", "user.email", "test@example.com")
+    checked_git(repo, "config", "user.name", "Test User")
+    checked_git(repo, "remote", "add", "origin", TARGET_ORIGIN)
     (repo / "README.md").write_text("hello\n", encoding="utf-8")
-    _git(repo, "add", "README.md")
-    _git(repo, "commit", "-q", "-m", "initial")
+    checked_git(repo, "add", "README.md")
+    checked_git(repo, "commit", "-q", "-m", "initial")
     return repo
 
 
@@ -51,13 +48,13 @@ def _init_repo_with_bare_origin(tmp_path: Path) -> Path:
     work = tmp_path / "main"
     work.mkdir()
     subprocess.run(["git", "init", "-q", "-b", "main", str(work)], check=True)
-    _git(work, "config", "user.email", "test@example.com")
-    _git(work, "config", "user.name", "Test User")
-    _git(work, "remote", "add", "origin", str(bare))
+    checked_git(work, "config", "user.email", "test@example.com")
+    checked_git(work, "config", "user.name", "Test User")
+    checked_git(work, "remote", "add", "origin", str(bare))
     (work / "README.md").write_text("hello\n", encoding="utf-8")
-    _git(work, "add", "README.md")
-    _git(work, "commit", "-q", "-m", "initial")
-    _git(work, "push", "-q", "-u", "origin", "main")
+    checked_git(work, "add", "README.md")
+    checked_git(work, "commit", "-q", "-m", "initial")
+    checked_git(work, "push", "-q", "-u", "origin", "main")
     return work
 
 
@@ -71,10 +68,6 @@ def _stub_issue_launch(monkeypatch: pytest.MonkeyPatch, issue_number: int, title
     )
     monkeypatch.setattr(_flow_context, "load_open_blockers", lambda _issues, _num: [])
     monkeypatch.setattr(_flow_context, "overlap_refusal", lambda *_args, **_kwargs: None)
-
-
-def _flow_args(target_worktree: str, *extra: str) -> argparse.Namespace:
-    return build_parser().parse_args(["flow", "--target-worktree", target_worktree, *extra])
 
 
 @pytest.mark.parametrize(
@@ -93,9 +86,8 @@ def test_issue_only_launch_seeds_slug_matching_stage1_resolve_branch(
 ) -> None:
     _stub_issue_launch(monkeypatch, issue_number, title)
     repo = _init_repo_with_origin(tmp_path)
-    context, intent_data, *_ = _flow_context._resolve_checkpoint_and_intent(
-        _flow_args(str(repo), "--issue", f"#{issue_number}")
-    )
+    args = build_parser().parse_args(["flow", "--target-worktree", str(repo), "--issue", f"#{issue_number}"])
+    context, intent_data, *_ = _flow_context._resolve_checkpoint_and_intent(args)
     assert context is None
     seeded_goal = _seeded_goal(title)
     assert intent_data["goal"] == seeded_goal
@@ -122,7 +114,7 @@ def test_issue_only_launch_redirects_default_branch_target_to_flow_slug_worktree
     _stub_issue_launch(monkeypatch, 42, NORMAL_TITLE)
     repo = _init_repo_with_bare_origin(tmp_path)
     monkeypatch.setattr(_flow_context, "_origin_slug", lambda _target: "Owner/target")
-    args = _flow_args(str(repo), "--issue", "#42")
+    args = build_parser().parse_args(["flow", "--target-worktree", str(repo), "--issue", "#42"])
     _, intent_data, *_ = _flow_context._resolve_checkpoint_and_intent(args)
     expected_slug = root_intent_slug({"goal": _seeded_goal(NORMAL_TITLE)}, _seeded_goal(NORMAL_TITLE))
     assert intent_data["slug"] == expected_slug

@@ -414,10 +414,9 @@ def test_the_same_red_check_on_a_green_target_goes_to_the_resolver_as_a_ci_findi
 
 
 def _objecting_once() -> FakeEnsemble:
-    def reviewers(size: int):
-        return with_clean_peers([] if ensemble.calls[1:] else [objecting_reviewer(1, "nit")], size)
-
-    ensemble = FakeEnsemble(reviewers)
+    ensemble = FakeEnsemble(
+        lambda size: with_clean_peers([] if ensemble.calls[1:] else [objecting_reviewer(1, "nit")], size)
+    )
     return ensemble
 
 

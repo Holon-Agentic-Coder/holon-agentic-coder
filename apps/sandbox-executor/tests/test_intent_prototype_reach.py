@@ -31,6 +31,7 @@ _CALLER_LINE = (
     "Refused (prototype callers): user.py is out of scope, but it calls helpers whose behaviour the change alters: "
     "shared (at user.py:2). Scope it in, or name user.py in an intent assumption with the reason it is unaffected."
 )
+_WRITER_SCOPED = DraftIntent([ScopeEntry.parse("writer.py")], [], {"assumptions": []})
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -70,13 +71,10 @@ def _shared_changed() -> dict[str, str]:
     return {"helper.py": _HELPER.replace("value + 1", "value + 2")}
 
 
-def _intent(scope: list[str], statements: tuple[str, ...] = ()) -> DraftIntent:
-    payload = {"assumptions": [{"id": f"A{n}", "statement": text} for n, text in enumerate(statements, 1)]}
-    return DraftIntent([ScopeEntry.parse(path) for path in scope], [], payload)
-
-
 def _refusals(repo: Path, edits: dict[str, str], scope: list[str], statements: tuple[str, ...] = ()) -> list[str]:
-    return list(prototype_reach(str(repo), "HEAD", _diff(repo, edits), _intent(scope, statements)).refusals)
+    payload = {"assumptions": [{"id": f"A{n}", "statement": text} for n, text in enumerate(statements, 1)]}
+    intent = DraftIntent([ScopeEntry.parse(path) for path in scope], [], payload)
+    return list(prototype_reach(str(repo), "HEAD", _diff(repo, edits), intent).refusals)
 
 
 def _for_module(refusals: list[str], path: str) -> list[str]:
@@ -169,7 +167,7 @@ def test_unchanged_lines_produce_no_reach_findings(repo: Path) -> None:
 
 def test_hunk_that_does_not_apply_at_base_is_refused_naming_the_file_and_line(repo: Path) -> None:
     stale = _diff(repo, {"writer.py": "VALUE = 2\n"}).replace("-VALUE = 1", "-VALUE = 9")
-    refusals = list(prototype_reach(str(repo), "HEAD", stale, _intent(["writer.py"])).refusals)
+    refusals = list(prototype_reach(str(repo), "HEAD", stale, _WRITER_SCOPED).refusals)
     assert refusals == [
         "Refused (prototype patch): writer.py cannot be read at --base: the hunk does not apply at --base "
         "(at writer.py:1). Fix the prototype diff so it applies at --base."
@@ -179,7 +177,7 @@ def test_hunk_that_does_not_apply_at_base_is_refused_naming_the_file_and_line(re
 @pytest.mark.parametrize("trailer", ["\n", "-- \n2.43.0\n\n"])
 def test_text_after_the_last_hunk_is_not_read_as_context(repo: Path, trailer: str) -> None:
     diff = _diff(repo, {"writer.py": "VALUE = 2\n"}) + trailer
-    assert prototype_reach(str(repo), "HEAD", diff, _intent(["writer.py"])).refusals == ()
+    assert prototype_reach(str(repo), "HEAD", diff, _WRITER_SCOPED).refusals == ()
 
 
 def test_stdlib_import_does_not_bind_a_same_named_repo_module(repo: Path) -> None:
@@ -205,13 +203,14 @@ def test_src_layout_namespace_package_resolves_and_does_not_bind_the_bare_name(r
 
 def test_mode_only_entry_is_a_no_op(repo: Path) -> None:
     diff = "diff --git a/writer.py b/writer.py\nold mode 100644\nnew mode 100755\n"
-    assert prototype_reach(str(repo), "HEAD", diff, _intent(["writer.py"])).refusals == ()
+    assert prototype_reach(str(repo), "HEAD", diff, _WRITER_SCOPED).refusals == ()
 
 
 def test_deleting_a_module_reaches_its_out_of_scope_callers(repo: Path) -> None:
     body = difflib.unified_diff(_HELPER.splitlines(keepends=True), [], "a/helper.py", "/dev/null")
     diff = f"diff --git a/helper.py b/helper.py\ndeleted file mode 100644\n{''.join(body)}"
-    refusals = list(prototype_reach(str(repo), "HEAD", diff, _intent(["helper.py"])).refusals)
+    intent = DraftIntent([ScopeEntry.parse("helper.py")], [], {"assumptions": []})
+    refusals = list(prototype_reach(str(repo), "HEAD", diff, intent).refusals)
     assert _CALLER_LINE in refusals
 
 

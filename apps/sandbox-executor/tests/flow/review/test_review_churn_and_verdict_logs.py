@@ -30,20 +30,18 @@ from tests.review_fakes import (
     FAKE_HEAD_SHA,
     FakeEnsemble,
     clean_reviewer,
-    failed_reviewer,
+    failed_reviewers,
     fake_review_request,
     objecting_reviewer,
 )
+
+REVIEW_TARGET = ReviewTarget(raw="feature", head_branch="feature", head_sha=FAKE_HEAD_SHA)
 
 
 class _ChurnContext:
     def __init__(self) -> None:
         self.review_state: dict[str, Any] = {}
         self.review_iterations_done = 0
-
-
-def _merged_sync_result(head_after: str, target_sha: str) -> SyncResult:
-    return SyncResult("merged", "aaa111", head_after, target_sha, changed_paths=("src/app.py",))
 
 
 def test_target_merge_churn_increments_the_counter():
@@ -92,14 +90,16 @@ def test_rejected_rereview_churn_increments_bookkeeping_once_per_head_and_iterat
 
 def test_record_merged_sync_counts_target_merge_churn():
     context = _ChurnContext()
-    _record_merged_sync(context, "feature", _merged_sync_result("sha-head", "sha-target"), push=False)
+    merged = SyncResult("merged", "aaa111", "sha-head", "sha-target", changed_paths=("src/app.py",))
+    _record_merged_sync(context, "feature", merged, push=False)
     assert accounting_of(context)["non_defect_churn"]["target_merge"] == 1
 
 
 def test_record_merged_sync_counts_each_stage4_target_sync_merge():
     context = _ChurnContext()
-    _record_merged_sync(context, "feature", _merged_sync_result("sha-head-1", "sha-target"), push=False)
-    _record_merged_sync(context, "feature", _merged_sync_result("sha-head-2", "sha-target"), push=False)
+    for head_after in ("sha-head-1", "sha-head-2"):
+        merged = SyncResult("merged", "aaa111", head_after, "sha-target", changed_paths=("src/app.py",))
+        _record_merged_sync(context, "feature", merged, push=False)
     assert accounting_of(context)["non_defect_churn"]["target_merge"] == 2
 
 
@@ -113,7 +113,7 @@ def test_render_all_reviewer_verdicts_lists_every_reviewer_on_changes_requested(
 
 
 def test_render_all_reviewer_verdicts_survives_a_container_verdict_failure():
-    reviewers = [clean_reviewer(1), failed_reviewer(2), clean_reviewer(3)]
+    reviewers = [clean_reviewer(1), *failed_reviewers(2), clean_reviewer(3)]
     lines = render_all_reviewer_verdicts(reviewers)
     assert lines[0] == "Reviewer 1: APPROVED (critical 0, important 0, nit 0)"
     assert lines[1] == "Reviewer 2: FAILED (critical 0, important 0, nit 0)"
@@ -163,10 +163,6 @@ def test_failed_container_verdict_is_unaffected_by_ci_blockers():
     reviewers = [clean_reviewer(1), clean_reviewer(2), clean_reviewer(3)]
     blockers = consensus_blockers(reviewers, ConsensusVerdict.FAILED, Adjudication(), ("lint job red",))
     assert blockers == ["reviewer container reported ensemble verdict FAILED"]
-
-
-def _review_target() -> ReviewTarget:
-    return ReviewTarget(raw="feature", head_branch="feature", head_sha=FAKE_HEAD_SHA)
 
 
 def _assert_logged_verdicts(logs: list[str], expected_reviewers: list[Any]) -> None:
@@ -233,7 +229,7 @@ def test_dispatch_review_ensemble_logs_all_reviewer_verdicts_on_changes_requeste
         return 1
 
     monkeypatch.setattr("sandbox_executor.flow.review.ensemble._dispatch_role", dispatch)
-    reviewers, verdict, outcome_err = _dispatch_review_ensemble(ctx, _review_target(), 1, 3)
+    reviewers, verdict, outcome_err = _dispatch_review_ensemble(ctx, REVIEW_TARGET, 1, 3)
 
     assert verdict is ConsensusVerdict.CHANGES_REQUESTED
     assert outcome_err is None
@@ -245,7 +241,7 @@ def test_dispatch_review_ensemble_logs_all_reviewer_verdicts_with_outcome_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
     ctx = FlowContext(repo_dir=str(tmp_path), execution_branch="feature")
-    expected_reviewers = [clean_reviewer(1), failed_reviewer(2), clean_reviewer(3)]
+    expected_reviewers = [clean_reviewer(1), *failed_reviewers(2), clean_reviewer(3)]
 
     def dispatch(_context: Any, _role: str, _args: list[str], result_file: str) -> int:
         payload = serialize_review_outcome(
@@ -255,7 +251,7 @@ def test_dispatch_review_ensemble_logs_all_reviewer_verdicts_with_outcome_error(
         return 1
 
     monkeypatch.setattr("sandbox_executor.flow.review.ensemble._dispatch_role", dispatch)
-    reviewers, verdict, outcome_err = _dispatch_review_ensemble(ctx, _review_target(), 1, 3)
+    reviewers, verdict, outcome_err = _dispatch_review_ensemble(ctx, REVIEW_TARGET, 1, 3)
 
     assert verdict is ConsensusVerdict.FAILED
     assert outcome_err == "container verdict failed"
@@ -265,7 +261,7 @@ def test_dispatch_review_ensemble_logs_all_reviewer_verdicts_with_outcome_error(
 
 def test_ensemble_iteration_logs_all_reviewer_verdicts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     ctx = FlowContext(repo_dir=str(tmp_path), execution_branch="feature")
-    expected_reviewers = [clean_reviewer(1), objecting_reviewer(2), failed_reviewer(3)]
+    expected_reviewers = [clean_reviewer(1), objecting_reviewer(2), *failed_reviewers(3)]
     monkeypatch.setattr(
         "sandbox_executor.flow.review.ensemble._review_base_ref",
         lambda _repo_dir, _target, target_branch: f"origin/{target_branch}",
@@ -273,7 +269,7 @@ def test_ensemble_iteration_logs_all_reviewer_verdicts(tmp_path: Path, monkeypat
     monkeypatch.setattr("sandbox_executor.flow.review.ensemble.build_review_request", fake_review_request)
 
     reviewers, error = _ensemble_iteration(
-        ctx, _review_target(), "main", 1, ("T", "B"), FakeEnsemble(expected_reviewers), 3
+        ctx, REVIEW_TARGET, "main", 1, ("T", "B"), FakeEnsemble(expected_reviewers), 3
     )
 
     assert error is None

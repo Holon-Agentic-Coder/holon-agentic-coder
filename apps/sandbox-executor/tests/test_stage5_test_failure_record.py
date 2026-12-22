@@ -17,6 +17,8 @@ from sandbox_executor.flow.github.ci_reverify import _gh_failed_check_output, re
 from sandbox_executor.flow.github.stage5_test_failure import check_log_failures
 from sandbox_executor.ledger.merged import read_merged_rows
 
+from tests.shallow_wrapper_helpers import checked_git
+
 APPROVED = "a" * 40
 FINAL = "b" * 40
 BRANCH = "I-1-demo/P-2-CLA-CO5.5/E-3-CLA-CO5.5/_"
@@ -169,27 +171,23 @@ def test_branch_without_execution_segment_uses_one_unknown_id(context: FlowConte
     assert row["run_id"] == f"E-unknown:{FINAL}"
 
 
-def _git(cwd: Path, *args: str) -> str:
-    return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True).stdout
-
-
 def test_stage5_row_is_committed_and_pushed_leaving_a_clean_tree(context: FlowContext, tmp_path: Path) -> None:
     remote, repo = tmp_path / "remote.git", tmp_path / "repo"
-    _git(tmp_path, "init", "--bare", "-q", str(remote))
-    _git(tmp_path, "init", "-q", "-b", BRANCH, str(repo))
+    checked_git(tmp_path, "init", "--bare", "-q", str(remote))
+    checked_git(tmp_path, "init", "-q", "-b", BRANCH, str(repo))
     for key, value in (("user.name", "t"), ("user.email", "t@example.com"), ("commit.gpgsign", "false")):
-        _git(repo, "config", key, value)
-    _git(repo, "remote", "add", "origin", str(remote))
-    _git(repo, "commit", "-q", "--allow-empty", "-m", "init")
-    _git(repo, "push", "-q", "origin", BRANCH)
+        checked_git(repo, "config", key, value)
+    checked_git(repo, "remote", "add", "origin", str(remote))
+    checked_git(repo, "commit", "-q", "--allow-empty", "-m", "init")
+    checked_git(repo, "push", "-q", "origin", BRANCH)
     context.target_worktree = str(repo)
 
     reverified = reverify_and_report(context, str(repo), RED_RECORD, True, failed_output=lambda r, h: CAPTURED_LOG)
 
     assert reverified["test_failure_record"]["pushed"] is True
-    assert _git(repo, "status", "--porcelain") == ""
-    assert _git(repo, "rev-parse", "HEAD") == _git(remote, "rev-parse", BRANCH)
-    head_after_push = _git(repo, "rev-parse", "HEAD").strip()
+    assert checked_git(repo, "status", "--porcelain", strip=False) == ""
+    assert checked_git(repo, "rev-parse", "HEAD", strip=False) == checked_git(remote, "rev-parse", BRANCH, strip=False)
+    head_after_push = checked_git(repo, "rev-parse", "HEAD")
     assert reverified["test_failure_record"]["head_after_push"] == head_after_push
     assert f"ledger-only commit {short_sha(head_after_push)}" in reverified["report"]
-    assert "test_failure" in _git(remote, "show", BRANCH)
+    assert "test_failure" in checked_git(remote, "show", BRANCH, strip=False)

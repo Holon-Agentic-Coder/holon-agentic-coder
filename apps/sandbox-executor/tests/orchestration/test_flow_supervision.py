@@ -28,10 +28,7 @@ def _never_alive(_pid: int) -> bool:
 
 
 def _recording_sender(recorded: list[tuple[int, int]]) -> Any:
-    def send(pid: int, sig: int) -> None:
-        recorded.append((pid, sig))
-
-    return send
+    return lambda pid, sig: recorded.append((pid, sig))
 
 
 def test_list_parses_owners_and_strips_flow_prefix(tmp_path: Path) -> None:

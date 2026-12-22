@@ -21,13 +21,14 @@ from sandbox_executor.plan_attempt import PLAN_FAILURE_DETAIL_REL, read_failure_
 from sandbox_executor.preflight_cooldown import model_marker_path, record_model_cooldown
 from sandbox_executor.quota_park import ExhaustedRunner
 from sandbox_executor.quota_step_down import execution_step_down, is_stall_text, step_down_for_stall
-from sandbox_executor.runners import antigravity as antigravity_runner
 from sandbox_executor.runners.registry import RUNNER_SPECS
 
 NOW = datetime(2026, 12, 1, 4, 13, 0, tzinfo=UTC)
 EXECUTE_STALL = BudgetBreach("execute", "stall", 90, 91.2).describe()
 QUOTA_SUMMARY = "Plan execution failed: the executor exited with code 3 (quota (resets 2099-12-01T05:58Z))"
 STALL_MESSAGE = _stall_failure_message(90, 3)
+
+pytestmark = pytest.mark.usefixtures("isolated_cooldown_and_discovery")
 
 
 @dataclass
@@ -36,28 +37,17 @@ class _Target:
     model: str
     lines: list[str] = field(default_factory=list)
 
-    def log(self, message: str) -> None:
-        self.lines.append(message)
+    def __post_init__(self) -> None:
+        self.log = self.lines.append
 
 
-@pytest.fixture(autouse=True)
-def isolated_home(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
-    monkeypatch.setenv("HOME", str(tmp_path))
-    return tmp_path
-
-
-@pytest.fixture(autouse=True)
-def agy_reports_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(antigravity_runner, "_DISCOVERY_CACHE", [()])
-
-
-def _stall(target: _Target) -> dict[str, Any] | None:
-    return step_down_for_stall(target, ExhaustedRunner(target.agent, target.model), now=NOW)
+def _stall(model: str) -> tuple[_Target, dict[str, Any] | None]:
+    target = _Target("claude-agent", model)
+    return target, step_down_for_stall(target, ExhaustedRunner(target.agent, model), now=NOW)
 
 
 def test_a_stall_steps_down_to_the_next_rung_and_records_the_cause() -> None:
-    target = _Target("claude-agent", "claude-opus-5-5")
-    record = _stall(target)
+    target, record = _stall("claude-opus-5-5")
 
     assert record is not None
     assert (record["exhausted_model"], record["replacement_model"]) == ("claude-opus-5-5", "claude-sonnet-4-6")
@@ -68,9 +58,9 @@ def test_a_stall_steps_down_to_the_next_rung_and_records_the_cause() -> None:
 
 
 def test_a_stall_on_the_last_rung_stops() -> None:
-    target = _Target("claude-agent", "claude-haiku-4-5")
+    target, record = _stall("claude-haiku-4-5")
 
-    assert _stall(target) is None
+    assert record is None
     assert target.model == "claude-haiku-4-5"
 
 
@@ -82,9 +72,8 @@ def test_a_stall_of_another_runner_is_not_stepped_down() -> None:
 
 
 def test_no_fallback_stops_at_the_first_stall() -> None:
-    target = _Target("claude-agent", "claude-opus-5-5")
     with flow_limits_scope(FlowLimits(no_fallback=True)):
-        record = _stall(target)
+        target, record = _stall("claude-opus-5-5")
 
     assert record is None
     assert target.model == "claude-opus-5-5"
@@ -93,8 +82,7 @@ def test_no_fallback_stops_at_the_first_stall() -> None:
 
 def test_a_rung_in_cooldown_is_skipped_on_a_stall() -> None:
     record_model_cooldown("claude-agent", "claude-sonnet-4-6", "quota", now=NOW.timestamp(), ttl_seconds=600.0)
-    target = _Target("claude-agent", "claude-opus-5-5")
-    record = _stall(target)
+    _, record = _stall("claude-opus-5-5")
 
     assert record is not None and record["replacement_model"] == "claude-haiku-4-5"
 

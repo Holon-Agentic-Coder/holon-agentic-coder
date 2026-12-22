@@ -71,10 +71,6 @@ def _inputs(ci: dict[str, Any], **kwargs: Any) -> CiInspectionInputs:
     return CiInspectionInputs(**{**base, **kwargs})
 
 
-def _ctx(tmp_path: Path) -> FlowContext:
-    return FlowContext(repo_dir=str(tmp_path), token_reduce=False)
-
-
 @pytest.fixture(autouse=True)
 def no_failure_loop(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(local_tests, "_review_failure_loop", lambda *_: None)
@@ -89,7 +85,7 @@ def _patch_git_head(monkeypatch: pytest.MonkeyPatch, head: str) -> list[str]:
 
 
 def _gate(tmp_path: Path, payload: dict[str, Any] | None = None) -> local_tests._ReviewTestGate:
-    ctx = _ctx(tmp_path)
+    ctx = FlowContext(repo_dir=str(tmp_path), token_reduce=False)
     if payload is not None:
         ctx.stage_results["execute"] = StageResult(stage=FlowStage.EXECUTE, status=StageStatus.SUCCESS, payload=payload)
     return local_tests._ReviewTestGate(ctx, str(tmp_path))
@@ -97,7 +93,10 @@ def _gate(tmp_path: Path, payload: dict[str, Any] | None = None) -> local_tests.
 
 def test_the_deferred_container_skips_local_tests_on_the_fast_probe(tmp_path):
     gate = _CountingGate(tests_failed=True)
-    result = inspect_ci(_inputs(GREEN, reviewer_objected=True, defer_ci_settle=True, test_gate=gate), _ctx(tmp_path))
+    result = inspect_ci(
+        _inputs(GREEN, reviewer_objected=True, defer_ci_settle=True, test_gate=gate),
+        FlowContext(repo_dir=str(tmp_path), token_reduce=False),
+    )
 
     assert gate.evidence_calls == 0
     assert (result.tests_failed, result.ci_green, result.ci_finding, result.decides) == (False, None, False, True)
@@ -105,7 +104,9 @@ def test_the_deferred_container_skips_local_tests_on_the_fast_probe(tmp_path):
 
 def test_the_deferred_container_skips_local_tests_after_the_review(tmp_path):
     gate = _CountingGate(tests_failed=True)
-    result = inspect_ci(_inputs(GREEN, defer_ci_settle=True, test_gate=gate), _ctx(tmp_path))
+    result = inspect_ci(
+        _inputs(GREEN, defer_ci_settle=True, test_gate=gate), FlowContext(repo_dir=str(tmp_path), token_reduce=False)
+    )
 
     assert gate.evidence_calls == 0
     assert (result.tests_failed, result.ci_green, result.ci_finding, result.decides) == (False, True, False, True)
@@ -113,7 +114,10 @@ def test_the_deferred_container_skips_local_tests_after_the_review(tmp_path):
 
 def test_the_deferred_container_skips_local_tests_on_the_fallback_probe(tmp_path):
     gate = _CountingGate(tests_failed=True)
-    result = inspect_ci(_inputs(GREEN, is_dirty=True, defer_ci_settle=True, test_gate=gate), _ctx(tmp_path))
+    result = inspect_ci(
+        _inputs(GREEN, is_dirty=True, defer_ci_settle=True, test_gate=gate),
+        FlowContext(repo_dir=str(tmp_path), token_reduce=False),
+    )
 
     assert gate.evidence_calls == 0
     assert (result.tests_failed, result.ci_green, result.ci_finding, result.decides) == (False, True, False, True)
@@ -122,7 +126,9 @@ def test_the_deferred_container_skips_local_tests_on_the_fallback_probe(tmp_path
 @pytest.mark.parametrize("probe_kwargs", [{}, {"reviewer_objected": True}, {"is_dirty": True}])
 def test_an_undeferred_run_still_gates_on_local_tests(probe_kwargs):
     gate = _CountingGate(tests_failed=True)
-    result = inspect_ci(_inputs(GREEN, test_gate=gate, **probe_kwargs), _ctx(Path("/unused-gateless")))
+    result = inspect_ci(
+        _inputs(GREEN, test_gate=gate, **probe_kwargs), FlowContext(repo_dir="/unused-gateless", token_reduce=False)
+    )
 
     assert gate.evidence_calls == 1
     assert result.tests_failed is True
@@ -131,7 +137,9 @@ def test_an_undeferred_run_still_gates_on_local_tests(probe_kwargs):
 def test_a_deferred_run_still_reports_red_ci_as_a_finding(tmp_path):
     gate = _CountingGate(tests_failed=False)
     red = {**GREEN, "all_passed": False, "failed": 1}
-    result = inspect_ci(_inputs(red, defer_ci_settle=True, test_gate=gate), _ctx(tmp_path))
+    result = inspect_ci(
+        _inputs(red, defer_ci_settle=True, test_gate=gate), FlowContext(repo_dir=str(tmp_path), token_reduce=False)
+    )
 
     assert gate.evidence_calls == 0
     assert (result.ci_green, result.ci_finding) == (False, True)
@@ -196,7 +204,7 @@ def _drive_resolver_push(
         effective_dry_run=True,
         ci_seams={},
         run_resolver_fn=None,
-        context=_ctx(Path("/unused-rt")),
+        context=FlowContext(repo_dir="/unused-rt", token_reduce=False),
         recorder=SimpleNamespace(record=lambda _iteration, _dispositions: 0),
         test_gate=gate,
     )

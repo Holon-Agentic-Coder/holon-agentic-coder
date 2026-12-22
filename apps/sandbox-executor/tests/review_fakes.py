@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Sequence
 from typing import Any
 
 import pytest
@@ -36,8 +36,11 @@ def objecting_reviewer(
     return ReviewerResult.completed(index, "fake-agent", "fake-model", reviewer_report_rel(1, index), "report", parsed)
 
 
-def failed_reviewer(index: int, reason: str = "runner exited before writing a report") -> ReviewerResult:
-    return ReviewerResult.failed(index, "fake-agent", "fake-model", reviewer_report_rel(1, index), reason)
+def failed_reviewers(*indexes: int, reason: str = "runner exited before writing a report") -> list[ReviewerResult]:
+    return [
+        ReviewerResult.failed(index, "fake-agent", "fake-model", reviewer_report_rel(1, index), reason)
+        for index in indexes
+    ]
 
 
 class FakeEnsemble:
@@ -77,8 +80,3 @@ def install_fake_reviewers(monkeypatch: pytest.MonkeyPatch, ensemble: FakeEnsemb
     monkeypatch.setattr("sandbox_executor.flow.review.ensemble.build_review_request", fake_review_request)
     monkeypatch.setattr("sandbox_executor.flow.review.loop_iteration.run_ensemble", ensemble)
     return ensemble
-
-
-@pytest.fixture
-def sandboxed_clean_reviewers(monkeypatch: pytest.MonkeyPatch) -> Iterator[FakeEnsemble]:
-    yield install_fake_reviewers(monkeypatch)

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import subprocess
 from collections.abc import Sequence
+from functools import partial
 from pathlib import Path
 
 import pytest
@@ -10,11 +11,13 @@ from scripts.ci_bookkeeping_chain import Decision
 from scripts.macos_relevance import judge_commit, replay_commit
 from scripts.macos_relevance_git import (
     ChangedFile,
+    GitRunner,
     blob_text,
     commit_parents,
     first_parent_commits,
     parse_name_status,
 )
+from tests.shallow_wrapper_helpers import checked_git
 
 NEUTRAL_MODULE = "def add(a, b):\n    return a + b\n" + "".join(f"VALUE_{n} = {n}\n" for n in range(20))
 SUBPROCESS_MODULE = "import subprocess\n" + NEUTRAL_MODULE
@@ -31,15 +34,10 @@ BASE_FILES = {
 class FixtureRepo:
     def __init__(self, root: Path) -> None:
         self.root = root
-        subprocess.run(["git", "init", "-q", "-b", "main", str(root)], check=True, capture_output=True)
-        self.write(BASE_FILES)
-        self.commit("base")
-
-    def run(self, args: Sequence[str]) -> bytes:
-        return subprocess.run(["git", *args], cwd=self.root, check=True, capture_output=True).stdout
-
-    def git(self, *args: str) -> str:
-        return self.run(args).decode("utf-8").strip()
+        self.run: GitRunner = lambda args: (
+            subprocess.run(["git", *args], cwd=root, check=True, capture_output=True).stdout
+        )
+        self.git = partial(checked_git, root)
 
     def write(self, files: dict[str, str | bytes | None]) -> None:
         for name, content in files.items():
@@ -72,9 +70,16 @@ class FixtureRepo:
         return sha
 
 
-@pytest.fixture
-def repo(tmp_path: Path) -> FixtureRepo:
-    return FixtureRepo(tmp_path / "repo")
+def committed_fixture_repo(tmp_path: Path) -> FixtureRepo:
+    root = tmp_path / "repo"
+    subprocess.run(["git", "init", "-q", "-b", "main", str(root)], check=True, capture_output=True)
+    fixture_repo = FixtureRepo(root)
+    fixture_repo.write(BASE_FILES)
+    fixture_repo.commit("base")
+    return fixture_repo
+
+
+repo = pytest.fixture(committed_fixture_repo)
 
 
 def replay_merge(repo: FixtureRepo, files: dict[str, str | bytes | None], renames: dict[str, str] | None = None):

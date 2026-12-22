@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 import subprocess
-import time
 from pathlib import Path
 
 import pytest
 from sandbox_executor.flow import FlowContext, calibrate_sync, host_remote
 from sandbox_executor.flow.calibrate_sync import publish_calibration
+
+from tests.flow.sleep_patch import time_with_sleep
 
 BRANCH = "I-1-retry/P-2-agent-model/E-3-agent-model/_"
 CALIBRATED = f"{BRANCH}calibrated"
@@ -17,15 +18,6 @@ PUSH_CALIBRATED = ["push", "-u", "origin", CALIBRATED]
 PUSH_BRANCH = ["push", "origin", BRANCH]
 CHECKOUT = ["checkout", BRANCH]
 MERGE = ["merge", "--ff-only", f"refs/heads/{CALIBRATED}"]
-
-
-class _ScopedTime:
-    # why: patching host_remote.time instead of time.sleep avoids leaking into subprocess, threading and ledger locks
-    def __init__(self, sleep):
-        self.sleep = sleep
-
-    def __getattr__(self, name):
-        return getattr(time, name)
 
 
 class _ScriptedGit:
@@ -56,7 +48,7 @@ def git(monkeypatch: pytest.MonkeyPatch) -> _ScriptedGit:
 @pytest.fixture
 def sleeps(monkeypatch: pytest.MonkeyPatch) -> list[float]:
     recorded: list[float] = []
-    monkeypatch.setattr(host_remote, "time", _ScopedTime(recorded.append))
+    monkeypatch.setattr(host_remote, "time", time_with_sleep(recorded.append))
     return recorded
 
 

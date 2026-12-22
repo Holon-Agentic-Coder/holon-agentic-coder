@@ -7,9 +7,9 @@ from typing import Any
 
 from sandbox_executor.orchestration.event_hub_client import (
     DEFAULT_READ_SOCKET,
+    HEALTH,
     EventHubClient,
     EventHubClientError,
-    HEALTH,
 )
 
 ORDER = 80

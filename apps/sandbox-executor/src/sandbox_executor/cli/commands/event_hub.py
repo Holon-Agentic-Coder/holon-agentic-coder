@@ -11,12 +11,12 @@ from sandbox_executor.orchestration.event_hub import EventHubConfig, EventHubDae
 from sandbox_executor.orchestration.event_hub_client import (
     DEFAULT_CTL_SOCKET,
     DEFAULT_READ_SOCKET,
-    EventHubClient,
-    EventHubClientError,
     HEALTH,
     SHUTDOWN,
     UNWATCH,
     WATCH,
+    EventHubClient,
+    EventHubClientError,
 )
 
 ORDER = 79

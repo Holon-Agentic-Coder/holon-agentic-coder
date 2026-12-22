@@ -50,13 +50,12 @@ class WebhookForwarderConfig:
 
 
 def _extract_webhook_event(event_type: str, payload: Mapping[str, Any], default_repo: str) -> WebhookEvent:
-    repo_obj = payload.get("repository")
-    repo_full_name = repo_obj.get("full_name") if isinstance(repo_obj, Mapping) else None
+    repo_obj, issue_obj, pr_obj, item_obj = (
+        value if isinstance(value, Mapping) else {}
+        for value in map(payload.get, ("repository", "issue", "pull_request", "projects_v2_item"))
+    )
+    repo_full_name = repo_obj.get("full_name")
     action = payload.get("action")
-    raw_issue, raw_pr, raw_item = payload.get("issue"), payload.get("pull_request"), payload.get("projects_v2_item")
-    issue_obj: Mapping[str, Any] = raw_issue if isinstance(raw_issue, Mapping) else {}
-    pr_obj: Mapping[str, Any] = raw_pr if isinstance(raw_pr, Mapping) else {}
-    item_obj: Mapping[str, Any] = raw_item if isinstance(raw_item, Mapping) else {}
     raw_item_id = item_obj.get("node_id") or item_obj.get("id")
     is_valid_id = isinstance(raw_item_id, (str, int)) and not isinstance(raw_item_id, bool)
     project_item_id = str(raw_item_id) if is_valid_id else None

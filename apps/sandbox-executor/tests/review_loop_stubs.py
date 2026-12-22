@@ -1,8 +1,10 @@
 from contextlib import ExitStack
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from sandbox_executor.flow import FlowContext
 from sandbox_executor.flow.github.adapter_runner import GhResult
 from sandbox_executor.ledger import read_merged_rows
 
@@ -10,12 +12,16 @@ from tests.flow.github.fake_github import FakeGitHub, checks_for, merge_view, vi
 from tests.flow.github.fake_github import ci_checks_payload as ci_checks_payload
 
 EXEC_TARGET = "I-100-intent/P-200-plan/E-300-exec/_"
+EXEC_REF = f"refs/heads/{EXEC_TARGET}"
+
+execution_context = partial(FlowContext, execution_branch=EXEC_TARGET)
+
 _CLEAN_MERGE = {"is_dirty": False, "merge_state_status": "CLEAN", "mergeable": "MERGEABLE"}
 _GREEN_CI = {"all_passed": True, "passed": 1, "failed": 0, "pending": 0, "total": 1, "source": "github_cli"}
 
 
 def _ensemble_ctx(tmp_path: Path, **kwargs):
-    from sandbox_executor.flow import FlowContext, FlowStage, StageResult, StageStatus
+    from sandbox_executor.flow import FlowStage, StageResult, StageStatus
 
     (tmp_path / "holon-knowledge" / "ledger").mkdir(parents=True, exist_ok=True)
     ctx = FlowContext(
@@ -106,7 +112,7 @@ class _LoopStubs:
 
 
 def _loop_ctx(tmp_path: Path, target: str = "feature/x", dry_run: bool = False):
-    from sandbox_executor.flow import FlowContext, FlowStage, StageResult, StageStatus
+    from sandbox_executor.flow import FlowStage, StageResult, StageStatus
 
     (tmp_path / "holon-knowledge" / "ledger").mkdir(parents=True, exist_ok=True)
     ctx = FlowContext(repo_dir=str(tmp_path), execution_branch=target, token_reduce=False, dry_run=dry_run)

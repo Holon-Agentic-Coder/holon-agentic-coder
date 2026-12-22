@@ -17,6 +17,8 @@ from sandbox_executor.flow.stages.intent import IntentStage
 from sandbox_executor.intent_refresh import SELF_EXPLAINING_SENTENCE, goal_states_self_explaining_code
 from sandbox_executor.ref_names import MAX_SLUG_LENGTH, root_intent_slug
 
+from tests.shallow_wrapper_helpers import checked_git
+
 TARGET_ORIGIN = "git@github.com:Owner/target.git"
 ISSUE_BODY = "## Acceptance\n- [ ] first box\n- [ ] second box"
 NORMAL_TITLE = "Fix issue-only worktree resume"
@@ -28,20 +30,16 @@ def _seeded_goal(title: str) -> str:
     return f"{title} {SELF_EXPLAINING_SENTENCE}"
 
 
-def _git(cwd: Path, *args: str) -> None:
-    subprocess.run(["git", "-C", str(cwd), *args], check=True, capture_output=True, text=True)
-
-
 def _init_repo_with_origin(tmp_path: Path, branch: str = "main") -> Path:
     repo = tmp_path / "main"
     repo.mkdir()
     subprocess.run(["git", "init", "-q", "-b", branch, str(repo)], check=True)
-    _git(repo, "config", "user.email", "test@example.com")
-    _git(repo, "config", "user.name", "Test User")
-    _git(repo, "remote", "add", "origin", TARGET_ORIGIN)
+    checked_git(repo, "config", "user.email", "test@example.com")
+    checked_git(repo, "config", "user.name", "Test User")
+    checked_git(repo, "remote", "add", "origin", TARGET_ORIGIN)
     (repo / "README.md").write_text("hello\n", encoding="utf-8")
-    _git(repo, "add", "README.md")
-    _git(repo, "commit", "-q", "-m", "initial")
+    checked_git(repo, "add", "README.md")
+    checked_git(repo, "commit", "-q", "-m", "initial")
     return repo
 
 
@@ -51,13 +49,13 @@ def _init_repo_with_bare_origin(tmp_path: Path) -> Path:
     work = tmp_path / "main"
     work.mkdir()
     subprocess.run(["git", "init", "-q", "-b", "main", str(work)], check=True)
-    _git(work, "config", "user.email", "test@example.com")
-    _git(work, "config", "user.name", "Test User")
-    _git(work, "remote", "add", "origin", str(bare))
+    checked_git(work, "config", "user.email", "test@example.com")
+    checked_git(work, "config", "user.name", "Test User")
+    checked_git(work, "remote", "add", "origin", str(bare))
     (work / "README.md").write_text("hello\n", encoding="utf-8")
-    _git(work, "add", "README.md")
-    _git(work, "commit", "-q", "-m", "initial")
-    _git(work, "push", "-q", "-u", "origin", "main")
+    checked_git(work, "add", "README.md")
+    checked_git(work, "commit", "-q", "-m", "initial")
+    checked_git(work, "push", "-q", "-u", "origin", "main")
     return work
 
 

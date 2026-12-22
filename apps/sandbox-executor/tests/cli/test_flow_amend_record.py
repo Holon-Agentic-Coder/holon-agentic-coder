@@ -16,15 +16,13 @@ from sandbox_executor.flow import FlowContext
 from sandbox_executor.intent_refresh import SELF_EXPLAINING_MARKER
 from sandbox_executor.ledger.merged import read_merged_rows_at_ref
 
+from tests.shallow_wrapper_helpers import checked_git
+
 _INTENT_PREFIX = "I-1797595029-amend-record"
 _INTENT_BRANCH = f"{_INTENT_PREFIX}/_"
 _EXECUTION_BRANCH = f"{_INTENT_PREFIX}/P-1797595056-CLA-X/E-1797596524-CLA-X/_"
 _LEDGER_REL = "holon-knowledge/ledger/intents.jsonl"
 _BRANCHES = (_INTENT_BRANCH, _EXECUTION_BRANCH)
-
-
-def _git(repo: Path, *args: str) -> str:
-    return subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, text=True).stdout.strip()
 
 
 def _user_fields() -> dict[str, Any]:
@@ -70,7 +68,7 @@ class AmendRepos:
         return shown.stdout
 
     def origin_branches(self) -> set[str]:
-        return set(_git(self.origin, "for-each-ref", "--format=%(refname:short)", "refs/heads/").splitlines())
+        return set(checked_git(self.origin, "for-each-ref", "--format=%(refname:short)", "refs/heads/").splitlines())
 
     def amend(self, fields: dict[str, Any]) -> argparse.Namespace:
         self.intent_file.write_text(json.dumps(fields), encoding="utf-8")
@@ -90,18 +88,18 @@ def repos(tmp_path: Path) -> AmendRepos:
     ledger.write_text("", encoding="utf-8")
     (host / "src").mkdir()
     (host / "src" / "app.py").write_text("print('hi')\n", encoding="utf-8")
-    _git(host, "add", "-A")
-    _git(host, "commit", "-q", "-m", "seed")
-    _git(host, "remote", "add", "origin", str(origin))
-    _git(host, "push", "-q", "origin", "main")
-    _git(host, "checkout", "-q", "-b", _INTENT_BRANCH)
+    checked_git(host, "add", "-A")
+    checked_git(host, "commit", "-q", "-m", "seed")
+    checked_git(host, "remote", "add", "origin", str(origin))
+    checked_git(host, "push", "-q", "origin", "main")
+    checked_git(host, "checkout", "-q", "-b", _INTENT_BRANCH)
     original_ledger = (json.dumps(_checkpoint_intent()) + "\n").encode()
     ledger.write_bytes(original_ledger)
-    _git(host, "commit", "-q", "-am", "intent")
-    _git(host, "checkout", "-q", "-b", _EXECUTION_BRANCH)
+    checked_git(host, "commit", "-q", "-am", "intent")
+    checked_git(host, "checkout", "-q", "-b", _EXECUTION_BRANCH)
     (host / "src" / "app.py").write_text("print('executed')\n", encoding="utf-8")
-    _git(host, "commit", "-q", "-am", "execute")
-    _git(host, "push", "-q", "origin", *_BRANCHES)
+    checked_git(host, "commit", "-q", "-am", "execute")
+    checked_git(host, "push", "-q", "origin", *_BRANCHES)
     context = FlowContext(target_worktree=str(host), intent_data=_checkpoint_intent())
     context.intent_branch, context.execution_branch = _INTENT_BRANCH, _EXECUTION_BRANCH
     checkpoint = tmp_path / "checkpoint.json"
@@ -124,9 +122,11 @@ def test_amendment_row_is_committed_and_pushed_on_both_branches(repos: AmendRepo
         assert rows[-1]["scope"] == ["src/app.py", "./src/extra.py (new)"]
         assert rows[-1]["ledger_revision"] == 2
         assert rows[-1]["amended_at"].endswith("Z")
-    assert _git(repos.host, "status", "--porcelain") == ""
+    assert checked_git(repos.host, "status", "--porcelain") == ""
     assert repos.origin_branches() == branches_before
-    assert _git(repos.host, "rev-parse", "HEAD") == _git(repos.origin, "rev-parse", f"refs/heads/{_EXECUTION_BRANCH}")
+    assert checked_git(repos.host, "rev-parse", "HEAD") == checked_git(
+        repos.origin, "rev-parse", f"refs/heads/{_EXECUTION_BRANCH}"
+    )
     assert args.from_stage is None
     saved = json.loads(repos.checkpoint.read_text(encoding="utf-8"))["context"]
     assert saved["intent_data"]["scope"] == ["src/app.py", "./src/extra.py (new)"]
@@ -149,7 +149,7 @@ def test_pushed_row_names_every_widened_path(repos: AmendRepos) -> None:
 
 
 def test_failed_push_refuses_naming_branch_and_cause_and_keeps_the_checkpoint(repos: AmendRepos) -> None:
-    _git(repos.host, "remote", "set-url", "--push", "origin", str(repos.origin.parent / "unreachable.git"))
+    checked_git(repos.host, "remote", "set-url", "--push", "origin", str(repos.origin.parent / "unreachable.git"))
     checkpoint_before = repos.checkpoint.read_bytes()
 
     with pytest.raises(CliRefusal) as refusal:
@@ -160,11 +160,11 @@ def test_failed_push_refuses_naming_branch_and_cause_and_keeps_the_checkpoint(re
     assert "No amendment row was recorded" in refusal.value.message
     assert repos.checkpoint.read_bytes() == checkpoint_before
     assert [len(repos.origin_rows(branch)) for branch in _BRANCHES] == [1, 1]
-    assert _git(repos.host, "status", "--porcelain") == ""
+    assert checked_git(repos.host, "status", "--porcelain") == ""
 
 
 def test_unreachable_origin_refuses_before_any_row(repos: AmendRepos) -> None:
-    _git(repos.host, "remote", "set-url", "origin", str(repos.origin.parent / "unreachable.git"))
+    checked_git(repos.host, "remote", "set-url", "origin", str(repos.origin.parent / "unreachable.git"))
     checkpoint_before = repos.checkpoint.read_bytes()
 
     with pytest.raises(CliRefusal) as refusal:
@@ -203,16 +203,16 @@ def test_retry_after_a_half_failed_attempt_appends_no_duplicate(
 
     assert [len(repos.origin_rows(branch)) for branch in _BRANCHES] == [2, 2]
     assert repos.origin_rows(_EXECUTION_BRANCH)[-1]["status"] == "amended"
-    assert _git(repos.host, "status", "--porcelain") == ""
+    assert checked_git(repos.host, "status", "--porcelain") == ""
 
 
 def _commit_on_the_execution_branch(host: Path, rel_path: str, message: str) -> str:
     changed = host / rel_path
     changed.parent.mkdir(parents=True, exist_ok=True)
     changed.write_text('{"action_id": "ACT-REVIEW-1"}\n', encoding="utf-8")
-    _git(host, "add", "-A")
-    _git(host, "commit", "-q", "-m", message)
-    return _git(host, "rev-parse", "HEAD")
+    checked_git(host, "add", "-A")
+    checked_git(host, "commit", "-q", "-m", message)
+    return checked_git(host, "rev-parse", "HEAD")
 
 
 def test_unpushed_ledger_commit_on_the_execution_branch_is_pushed_below_the_amendment_row(repos: AmendRepos) -> None:
@@ -222,11 +222,11 @@ def test_unpushed_ledger_commit_on_the_execution_branch_is_pushed_below_the_amen
 
     repos.amend(_widened_fields())
 
-    origin_head = _git(repos.origin, "rev-parse", f"refs/heads/{_EXECUTION_BRANCH}")
-    assert _git(repos.host, "rev-parse", "HEAD") == origin_head
-    assert _git(repos.origin, "rev-parse", f"{origin_head}~1") == ledger_commit
+    origin_head = checked_git(repos.origin, "rev-parse", f"refs/heads/{_EXECUTION_BRANCH}")
+    assert checked_git(repos.host, "rev-parse", "HEAD") == origin_head
+    assert checked_git(repos.origin, "rev-parse", f"{origin_head}~1") == ledger_commit
     assert [row["status"] for row in repos.origin_rows(_EXECUTION_BRANCH)] == ["created", "amended"]
-    assert _git(repos.host, "status", "--porcelain") == ""
+    assert checked_git(repos.host, "status", "--porcelain") == ""
     saved = json.loads(repos.checkpoint.read_text(encoding="utf-8"))["context"]
     assert saved["intent_data"]["scope"] == ["src/app.py", "./src/extra.py (new)"]
 
@@ -250,7 +250,7 @@ def test_local_branch_that_cannot_be_fast_forwarded_refuses_until_it_reaches_ori
     repos: AmendRepos, tmp_path: Path
 ) -> None:
     other_worktree = tmp_path / "other"
-    _git(repos.host, "worktree", "add", "-q", str(other_worktree), _INTENT_BRANCH)
+    checked_git(repos.host, "worktree", "add", "-q", str(other_worktree), _INTENT_BRANCH)
     checkpoint_before = repos.checkpoint.read_bytes()
 
     with pytest.raises(CliRefusal) as refusal:
@@ -261,11 +261,13 @@ def test_local_branch_that_cannot_be_fast_forwarded_refuses_until_it_reaches_ori
     assert repos.checkpoint.read_bytes() == checkpoint_before
     assert [len(repos.origin_rows(branch)) for branch in _BRANCHES] == [2, 1]
 
-    _git(other_worktree, "merge", "-q", "--ff-only", f"origin/{_INTENT_BRANCH}")
+    checked_git(other_worktree, "merge", "-q", "--ff-only", f"origin/{_INTENT_BRANCH}")
     repos.amend(_widened_fields())
 
     assert [len(repos.origin_rows(branch)) for branch in _BRANCHES] == [2, 2]
-    assert _git(repos.host, "rev-parse", "HEAD") == _git(repos.origin, "rev-parse", f"refs/heads/{_EXECUTION_BRANCH}")
+    assert checked_git(repos.host, "rev-parse", "HEAD") == checked_git(
+        repos.origin, "rev-parse", f"refs/heads/{_EXECUTION_BRANCH}"
+    )
     assert repos.checkpoint.read_bytes() != checkpoint_before
 
 

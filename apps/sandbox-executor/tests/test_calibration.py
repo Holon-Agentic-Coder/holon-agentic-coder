@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import sys
+from dataclasses import asdict
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -27,7 +28,7 @@ def _completed_process(returncode: int = 0, stdout: str = "", stderr: str = "") 
 
 def test_predicted_metrics_defaults_and_dict() -> None:
     pm = PredictedMetrics(p_success=0.95, entropy=1.5, impact=70.0, cost=3.0, learning_value=2.0, ev=60.0)
-    d = pm.to_dict()
+    d = asdict(pm)
     assert d["p_success"] == 0.95
     assert d["entropy"] == 1.5
     assert d["impact"] == 70.0
@@ -54,7 +55,7 @@ def test_actual_metrics_defaults_and_dict() -> None:
         tool_call_failures=2,
         tool_call_count=10,
     )
-    d = am.to_dict()
+    d = asdict(am)
     assert d["p_success"] == 1.0
     assert d["exit_code"] == 0
     assert d["duration_seconds"] == 45.2
@@ -65,7 +66,7 @@ def test_actual_metrics_defaults_and_dict() -> None:
 
 
 def test_actual_metrics_telemetry_defaults_to_unmeasured() -> None:
-    d = ActualMetrics().to_dict()
+    d = asdict(ActualMetrics())
     assert (d["duration_seconds"], d["tokens"], d["tool_call_count"], d["tool_call_failures"]) == (
         None,
         None,

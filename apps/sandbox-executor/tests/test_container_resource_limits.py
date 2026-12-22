@@ -331,7 +331,7 @@ def test_forwarded_xdist_cap_limits_a_real_pytest_auto_run(
 ) -> None:
     monkeypatch.setenv("HOLON_CONTAINER_XDIST_WORKERS", configured_workers)
     monkeypatch.delenv("HOLON_CONTAINER_MEMORY_LIMIT", raising=False)
-    monkeypatch.setattr(container_env.mounts, "find_github_token", lambda: None)
+    monkeypatch.setattr(container_env.mounts, "resolve_github_token", lambda: (None, "none"))
     forwarded = container_env.forwarded_env("executor", "codex", pin_workspace=False)
     test_module = tmp_path / "test_three.py"
     test_bodies = (f"def test_{name}():\n    pass\n" for name in ("one", "two", "three"))

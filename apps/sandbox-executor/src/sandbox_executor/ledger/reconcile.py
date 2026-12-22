@@ -85,10 +85,6 @@ def _row_identity(line: str) -> str:
     return f"row:{_normalised_row_key(parsed)}"
 
 
-def _row_identity_counts(lines: Iterable[str]) -> Counter[str]:
-    return Counter(_row_identity(line) for line in lines if line.strip())
-
-
 def _keeps_lines_in_order(kept_lines: Iterable[str], resolved_lines: Iterable[str]) -> bool:
     remaining = iter(resolved_lines)
     return all(line in remaining for line in kept_lines if line.strip())
@@ -103,9 +99,9 @@ def _keeps_kept_rows(kept_lines: list[str], resolved_lines: list[str]) -> bool:
         return False
     if not [instant for _key, instant, _line in resolved_entries if instant is not None]:
         return False
-    return _entries_follow_created_at(resolved_entries) and not (
-        _row_identity_counts(kept_lines) - _row_identity_counts(resolved_lines)
-    )
+    kept_rows = Counter(_row_identity(line) for line in kept_lines if line.strip())
+    resolved_rows = Counter(_row_identity(line) for line in resolved_lines if line.strip())
+    return _entries_follow_created_at(resolved_entries) and not (kept_rows - resolved_rows)
 
 
 def _parsed_ledger_entries(lines: list[str]) -> list[_LedgerEntry] | None:
@@ -129,8 +125,10 @@ def _entries_follow_created_at(entries: list[_LedgerEntry]) -> bool:
     return instants == sorted(instants)
 
 
-def _row_key_counts(entries: list[_LedgerEntry]) -> Counter[str]:
-    return Counter(key for key, _instant, _line in entries)
+def _keeps_every_row(kept: list[_LedgerEntry], other: list[_LedgerEntry]) -> bool:
+    kept_keys = Counter(key for key, _instant, _line in kept)
+    other_keys = Counter(key for key, _instant, _line in other)
+    return not (kept_keys - other_keys)
 
 
 def is_chronological_normalisation(kept_lines: list[str], other_lines: list[str]) -> bool:
@@ -143,7 +141,7 @@ def is_chronological_normalisation(kept_lines: list[str], other_lines: list[str]
     if kept_in_order == other_in_order:
         return False
     normalised, other = (kept_entries, other_entries) if kept_in_order else (other_entries, kept_entries)
-    return not (_row_key_counts(normalised) - _row_key_counts(other))
+    return _keeps_every_row(normalised, other)
 
 
 def resolve_normalisation_conflict(kept_lines: list[str], other_lines: list[str]) -> list[str]:
@@ -173,7 +171,7 @@ def side_reorders_base_chronologically(base_lines: list[str], side_lines: list[s
         return False
     if _entries_follow_created_at(base_entries) or not _entries_follow_created_at(side_entries):
         return False
-    return not (_row_key_counts(base_entries) - _row_key_counts(side_entries))
+    return _keeps_every_row(base_entries, side_entries)
 
 
 def _chronologically_normalised_first(first_lines: list[str], second_lines: list[str]) -> tuple[list[str], list[str]]:
@@ -188,7 +186,7 @@ def _assert_chronological_resolution(kept: str, resolved: str) -> None:
     resolved_entries = _parsed_ledger_entries(resolved.splitlines())
     if kept_entries is None or resolved_entries is None:
         return
-    if _row_key_counts(kept_entries) - _row_key_counts(resolved_entries):
+    if not _keeps_every_row(kept_entries, resolved_entries):
         raise LedgerNormalisationResolutionError("resolution drops a row of the kept side")
     if _entries_follow_created_at(kept_entries) and not _entries_follow_created_at(resolved_entries):
         raise LedgerNormalisationResolutionError("resolution leaves the ledger out of created_at order")
@@ -199,6 +197,12 @@ def assert_resolution_keeps_rows(path: str, kept: str, resolved: str) -> None:
         written = f.read()
     if written != resolved or not _keeps_kept_rows(kept.splitlines(), written.splitlines()):
         raise LedgerRewriteError(f"Ledger {path} was rewritten: a kept row was dropped or moved")
+
+
+def _marked_ledger_content(path: str) -> str | None:
+    with open(path, encoding="utf-8", newline="") as f:
+        content = f.read()
+    return content if any(line.startswith(_CONFLICT_MARKERS) for line in content.splitlines()) else None
 
 
 class LedgerReconciler:
@@ -218,10 +222,6 @@ class LedgerReconciler:
             except Exception:
                 logger.debug("Skipping unparseable ledger line: %s", stripped[:_LOG_PREVIEW_LIMIT])
         return rows
-
-    @staticmethod
-    def _has_conflict_marker_lines(content: str) -> bool:
-        return any(line.startswith(_CONFLICT_MARKERS) for line in content.splitlines())
 
     @staticmethod
     def _split_conflict_sides(content: str) -> tuple[list[str], list[str]]:
@@ -260,7 +260,7 @@ class LedgerReconciler:
         return "".join(prefix_lines), self._insertion_union(prefix_lines, other_lines)
 
     def reconcile_jsonl_ledger_conflict(self, content: str, prefix_side: PrefixSide = "ours") -> str:
-        if not self._has_conflict_marker_lines(content):
+        if not any(line.startswith(_CONFLICT_MARKERS) for line in content.splitlines()):
             return content
         return self.resolve_append_only_conflict(content, prefix_side)[1]
 
@@ -276,9 +276,8 @@ class LedgerReconciler:
 
     def _resolve_ledger_under_lock(self, file_path: str, prefix_side: PrefixSide) -> None:
         with LedgerLock(file_path) as locked:
-            with open(file_path, encoding="utf-8", newline="") as f:
-                content = f.read()
-            if self._has_conflict_marker_lines(content):
+            content = _marked_ledger_content(file_path)
+            if content is not None:
                 prefix, resolved = self.resolve_append_only_conflict(content, prefix_side)
                 self._write_resolved_ledger(locked, file_path, prefix, resolved)
 
@@ -296,24 +295,17 @@ class LedgerReconciler:
             return False
 
     def reconcile_ledgers(self, repo_dir: str, prefix_side: PrefixSide = "ours") -> list[str]:
-        resolved: list[str] = []
-        for rel_path in LEDGER_REL_PATHS:
-            full_path = os.path.join(repo_dir, rel_path)
-            try:
-                with open(full_path, encoding="utf-8") as f:
-                    content = f.read()
-            except (OSError, UnicodeDecodeError):
-                continue
-            if self._has_conflict_marker_lines(content) and self.reconcile_ledger_file(full_path, prefix_side):
-                resolved.append(rel_path)
-        return resolved
+        return [
+            rel_path
+            for rel_path in self._ledgers_with_conflict_markers(repo_dir)
+            if self.reconcile_ledger_file(os.path.join(repo_dir, rel_path), prefix_side)
+        ]
 
     def _ledgers_with_conflict_markers(self, repo_dir: str) -> list[str]:
         found: list[str] = []
         for rel_path in LEDGER_REL_PATHS:
-            full_path = os.path.join(repo_dir, rel_path)
-            with contextlib.suppress(OSError, UnicodeDecodeError), open(full_path, encoding="utf-8") as f:
-                if self._has_conflict_marker_lines(f.read()):
+            with contextlib.suppress(OSError, UnicodeDecodeError):
+                if _marked_ledger_content(os.path.join(repo_dir, rel_path)) is not None:
                     found.append(rel_path)
         return found
 
@@ -325,7 +317,6 @@ class LedgerReconciler:
 _DEFAULT_RECONCILER = LedgerReconciler()
 
 extract_valid_ledger_rows = _DEFAULT_RECONCILER.extract_valid_ledger_rows
-_has_conflict_marker_lines = _DEFAULT_RECONCILER._has_conflict_marker_lines
 _split_conflict_sides = _DEFAULT_RECONCILER._split_conflict_sides
 _insertion_union = _DEFAULT_RECONCILER._insertion_union
 resolve_append_only_conflict = _DEFAULT_RECONCILER.resolve_append_only_conflict

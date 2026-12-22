@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 from sandbox_executor.ledger import atomic_ledger_append, read_merged_rows, validate_ledger_file_unique_ids
-from sandbox_executor.ledger.fragments import PENDING_EXCLUDE_PATHSPEC, is_ledger_commit_path, ledger_commit_paths
+from sandbox_executor.ledger.fragments import PENDING_EXCLUDE_PATHSPEC, ledger_commit_paths, select_ledger_commit_paths
 from sandbox_executor.ledger.order import to_utc_z, utc_now_z
 from sandbox_executor.ledger.route import checked_out_root
 
@@ -173,9 +173,12 @@ def test_commit_paths_name_only_existing_canonical_files_and_pending_dirs(tmp_pa
     ]
 
 
-def test_ledger_commit_path_predicate_and_exclude_spec() -> None:
-    assert is_ledger_commit_path(f"{LEDGER_REL}/plans.jsonl")
-    assert is_ledger_commit_path(f"{LEDGER_REL}/pending/plans/{INTENT}.jsonl")
-    assert not is_ledger_commit_path(f"{LEDGER_REL}/pending")
-    assert not is_ledger_commit_path("plans/P-1.md")
+def test_ledger_commit_path_selection_and_exclude_spec() -> None:
+    canonical = f"{LEDGER_REL}/plans.jsonl"
+    fragment = f"{LEDGER_REL}/pending/plans/{INTENT}.jsonl"
+    assert select_ledger_commit_paths([fragment, "plans/P-1.md", canonical, f"{LEDGER_REL}/pending"]) == [
+        fragment,
+        canonical,
+    ]
+    assert select_ledger_commit_paths([]) == []
     assert f":(exclude){LEDGER_REL}/pending" == PENDING_EXCLUDE_PATHSPEC

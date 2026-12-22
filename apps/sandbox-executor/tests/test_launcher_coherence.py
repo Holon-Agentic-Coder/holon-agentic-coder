@@ -26,6 +26,8 @@ from tests.sidecar_fixtures import (
     isolate_host_paths,
 )
 
+pytestmark = pytest.mark.usefixtures("real_coherence_install_probe")
+
 
 def _raising(exc: BaseException):
     def _raise(*args, **kwargs):

@@ -635,7 +635,6 @@
     "PrefixSide",
     "_CONFLICT_MARKERS",
     "_SECTION_AFTER_MARKER",
-    "_has_conflict_marker_lines",
     "_ledgers_with_conflict_markers",
     "_resolve_conflicting_ledger",
     "_resolve_ledger_under_lock",

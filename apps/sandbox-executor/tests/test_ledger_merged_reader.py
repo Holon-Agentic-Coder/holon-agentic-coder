@@ -6,6 +6,7 @@ import re
 from pathlib import Path
 
 import pytest
+from sandbox_executor.calibration_follow_up_ledger import ledger_family_of
 from sandbox_executor.cli.commands import execute as execute_command
 from sandbox_executor.flow.git_refs import _read_ledger_rows
 from sandbox_executor.knowledge import ActionIndexDatabase, ConsultEngine
@@ -213,9 +214,9 @@ def test_ledger_fragment_layout_owns_the_pending_fragment_paths() -> None:
     assert layout.fragment_path({"execution_id": "E-1"}) == f"{pending}/_unscoped.jsonl"
     assert layout.fragment_path({"execution_id": "E-1"}, "I-9-y") == f"{pending}/I-9-y.jsonl"
     assert layout.fragment_path(None, "I-9-y") == f"{pending}/_unscoped.jsonl"
-    assert layout.holds_fragment(f"{pending}/I-1-x.jsonl") is True
-    assert layout.holds_fragment(f"{pending}/sub/I-1.jsonl") is False
-    assert layout.holds_fragment(f"{pending}/I-1.json") is False
+    assert ledger_family_of(f"{pending}/I-1-x.jsonl") == "plans"
+    assert ledger_family_of(f"{pending}/sub/I-1.jsonl") is None
+    assert ledger_family_of(f"{pending}/I-1.json") is None
 
 
 def _commit_all(repo: Path, message: str) -> None:

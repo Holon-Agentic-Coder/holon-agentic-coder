@@ -340,7 +340,7 @@ def test_role_container_environment_withholds_the_maintainer_variables(
     monkeypatch.setenv(TOKEN_VARIABLE, token)
     monkeypatch.setenv(TOKEN_FILE_VARIABLE, str(token_file))
     monkeypatch.setenv("HOLON_AGENT_LOG_BYTES", "4096")
-    monkeypatch.setattr(container_env.mounts, "find_github_token", lambda: None)
+    monkeypatch.setattr(container_env.mounts, "resolve_github_token", lambda: (None, "none"))
     assert authorise(_flow_args(allow_overlap=True), os.environ, token_file).allowed is True
 
     forwarded = container_env.forwarded_env("executor", DEFAULT_RUNNER, pin_workspace=False)

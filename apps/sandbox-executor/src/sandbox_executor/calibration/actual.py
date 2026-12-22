@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import dataclasses
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
@@ -58,9 +57,6 @@ class ActualMetrics:
             self.ev_with_bugs = self.ev_with_bugs or self.ev_clean
             self.p_success_with_bugs = self.p_success_with_bugs or self.p_success_clean
             self.impact_with_bugs = self.impact_with_bugs or self.impact_clean
-
-    def to_dict(self) -> dict[str, Any]:
-        return dataclasses.asdict(self)
 
     @classmethod
     def from_execution(

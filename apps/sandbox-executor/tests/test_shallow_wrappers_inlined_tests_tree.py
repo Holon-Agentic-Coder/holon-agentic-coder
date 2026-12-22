@@ -28,7 +28,6 @@ SLICE_BY_PACKAGE_PREFIX = {
 
 PENDING_SLICES = frozenset(
     {
-        FLOW_CORE_AND_STAGES,
         CLI_AND_ORCHESTRATION,
         ROOT_A_TO_E,
         ROOT_F_TO_PL,
@@ -60,6 +59,18 @@ JUSTIFIED_SEAMS_BY_MODULE: dict[str, dict[str, str]] = {
     },
     "flow/stages/conftest.py": {
         "no_origin_reconcile": "used through usefixtures, and test_fixture_discovery_subset.py checks that it is found",
+    },
+    "flow/stages/test_execute_steps.py": {
+        "ctx": "fixture that 34 tests request by name",
+    },
+    "flow/test_admission.py": {
+        "own_plan": "fixture that 37 tests request by name",
+    },
+    "flow/test_review_local_tests.py": {
+        "no_failure_loop": "autouse fixture that stubs the host failure loop",
+    },
+    "flow/test_review_pre_existing_gate.py": {
+        "real_review_workspace_head": "autouse fixture that restores the function after the root conftest stubs it",
     },
 }
 
@@ -190,20 +201,124 @@ REMOVED_WRAPPERS_BY_MODULE: dict[str, frozenset[str]] = {
         {"_decide", "_finding", "_head", "_ledger_commit", "_merge_base", "_ten_lines"}
     ),
     "flow/sleep_patch.py": frozenset({"__call__", "__getattr__"}),
-    "flow/stages/test_calibrate.py": frozenset({"git"}),
-    "flow/stages/test_calibrate_promoted_count.py": frozenset({"_git"}),
+    "flow/stages/test_calibrate.py": frozenset({"fake_reconcile", "git"}),
+    "flow/stages/test_calibrate_end_time.py": frozenset({"_build_outcome"}),
+    "flow/stages/test_calibrate_promoted_count.py": frozenset({"_git", "_logged", "fake_reconcile"}),
+    "flow/stages/test_calibrate_quota_step_down.py": frozenset({"_context", "_quota_failure", "_retry_decision"}),
+    "flow/stages/test_children_repairs_base.py": frozenset({"integrated"}),
+    "flow/stages/test_children_root_scope.py": frozenset({"_parent", "_rebuild"}),
+    "flow/stages/test_codemod_executor.py": frozenset({"_git", "_read", "head_branch"}),
+    "flow/stages/test_codemod_move_symbol.py": frozenset({"_git", "_read", "head_branch"}),
+    "flow/stages/test_decomposition.py": frozenset({"_refusal"}),
     "flow/stages/test_execute.py": frozenset({"_git"}),
+    "flow/stages/test_execute_budget_guard.py": frozenset({"no_other_flows"}),
+    "flow/stages/test_execute_resume_unrecorded_branch.py": frozenset({"_record_failure"}),
+    "flow/stages/test_execute_steps.py": frozenset(
+        {"_no_stage_conflicts", "fake_git", "isolated_cooldown_home", "last_rung_ctx"}
+    ),
+    "flow/stages/test_execute_token_scopes.py": frozenset({"_sentinel_token", "_touch_set"}),
+    "flow/stages/test_intent_work_item.py": frozenset({"_issues", "_open_view"}),
+    "flow/stages/test_plan_api_error.py": frozenset({"_untracked_plans"}),
+    "flow/stages/test_plan_decision.py": frozenset({"_planned"}),
+    "flow/stages/test_plan_quota_step_down.py": frozenset({"_failure"}),
+    "flow/stages/test_review.py": frozenset({"_git_ok", "isolated_cooldown_home"}),
     "flow/stages/test_review_keeps_branch.py": frozenset({"_git"}),
-    "flow/test_calibrate_rebuild_push.py": frozenset({"git"}),
+    "flow/stages/test_stage_support.py": frozenset({"__init__"}),
+    "flow/test_admission.py": frozenset(
+        {"_bind_engine_checkpoint_path", "_logs_mention", "_use_real_check", "logged", "other_pr", "own_context"}
+    ),
+    "flow/test_admission_lock.py": frozenset({"_holder_record", "failing_git"}),
+    "flow/test_admission_order.py": frozenset({"_reload"}),
+    "flow/test_admission_remote_in_flight.py": frozenset({"no_pull_requests", "own_context"}),
+    "flow/test_admission_scope_dry_run.py": frozenset({"_other_pr", "_scope"}),
+    "flow/test_admission_whole_tree_ratchets.py": frozenset({"_other_pr"}),
+    "flow/test_amended_subintent_resume.py": frozenset({"integrated"}),
+    "flow/test_calibrate_nested_refs.py": frozenset({"emit", "layout", "layout_absent"}),
+    "flow/test_calibrate_rebuild_push.py": frozenset({"git", "push_call"}),
     "flow/test_calibrate_sync_refs.py": frozenset({"git"}),
-    "flow/test_dispatch.py": frozenset({"git"}),
-    "flow/test_dispatch_transient_retry.py": frozenset({"_git"}),
+    "flow/test_child_progress.py": frozenset({"execute", "gh_down"}),
+    "flow/test_conflict_classes.py": frozenset({"_kb"}),
+    "flow/test_conflict_probe_timing.py": frozenset({"_git_proc", "_record"}),
+    "flow/test_conflict_resolver_attempt.py": frozenset({"_resolve", "work"}),
+    "flow/test_conflict_resolver_role.py": frozenset({"make", "work"}),
+    "flow/test_detached_removal_in_progress.py": frozenset({"_completed", "inspect_count"}),
+    "flow/test_dispatch.py": frozenset({"fake_reconcile", "git"}),
+    "flow/test_dispatch_engine_ready.py": frozenset({"__getattr__", "forbidden_probe", "record_dispatch"}),
+    "flow/test_dispatch_transient_retry.py": frozenset({"_context", "_dispatch_reviewer", "_git", "past_repo"}),
+    "flow/test_dry_run_checkpoint.py": frozenset({"run"}),
+    "flow/test_end_of_flow_sync.py": frozenset({"_failing_stage", "_failing_sync", "_merged_seams"}),
+    "flow/test_engine_ledger_rows_before_sync.py": frozenset(
+        {
+            "_commit_paths",
+            "_edit_other",
+            "_engine_work",
+            "_head",
+            "_logged",
+            "_origin_flow_head",
+            "_origin_refs",
+            "_record_routing_row",
+        }
+    ),
+    "flow/test_execute_resume_own_staged_ledger.py": frozenset({"_commits_since"}),
+    "flow/test_execute_resume_salvage_before_sync.py": frozenset(
+        {"_commit_paths", "_head", "_logged", "_paths_committed_since"}
+    ),
+    "flow/test_execution_recovery.py": frozenset({"_reject_everything"}),
+    "flow/test_first_push_survives_prune.py": frozenset(
+        {"interrupt_executor_edit", "origin_tip", "partial_work_commit"}
+    ),
+    "flow/test_flow_structured_logging.py": frozenset({"_flow_modules", "fake_run"}),
+    "flow/test_flow_worktree_run_lock.py": frozenset({"_lock_record"}),
+    "flow/test_git_refs.py": frozenset({"_failing_gh", "_no_gh"}),
     "flow/test_git_revisions.py": frozenset({"git"}),
-    "flow/test_ledger_worktree_cleanup.py": frozenset({"_show"}),
-    "flow/test_pipeline.py": frozenset({"git"}),
-    "flow/test_review_pre_existing_gate.py": frozenset({"_git"}),
-    "flow/test_stage5_calibration_fastpath.py": frozenset({"_git"}),
+    "flow/test_host_push_retry_record_branch.py": frozenset({"__getattr__"}),
+    "flow/test_host_push_transient_network.py": frozenset({"__getattr__"}),
+    "flow/test_in_flight.py": frozenset({"_ok", "failing_git"}),
+    "flow/test_intent_refresh_scope_expansion.py": frozenset({"_context"}),
+    "flow/test_ledger_worktree_cleanup.py": frozenset(
+        {"_ledger_temp_entries", "_lock_as_an_unfinished_add", "_registered_path", "_show", "origin_tip"}
+    ),
+    "flow/test_limit_wait.py": frozenset({"_park_record"}),
+    "flow/test_module_budget_discovery.py": frozenset({"_no_authorisation"}),
+    "flow/test_module_budgets.py": frozenset({"_no_authorisation"}),
+    "flow/test_module_budgets_live_entries.py": frozenset({"_live_config"}),
+    "flow/test_package_exports.py": frozenset({"binding_in_defining_module", "names_missing_from_all"}),
+    "flow/test_pipeline.py": frozenset({"_git_result", "git"}),
+    "flow/test_pipeline_base_ci_gate.py": frozenset({"_context"}),
+    "flow/test_pipeline_stage_runner.py": frozenset({"_success_result"}),
+    "flow/test_plan_fast_path.py": frozenset({"_stage_intent_data"}),
+    "flow/test_plan_refresh.py": frozenset({"merge_overlapping_change_on_main", "saved_admission"}),
+    "flow/test_process_reaper.py": frozenset({"_spawn_lock_holder"}),
+    "flow/test_push_and_target_merge_timing.py": frozenset({"__getattr__"}),
+    "flow/test_resume_allow_overlap_admission.py": frozenset({"decision_after_a_resume_of", "other_pull_request"}),
+    "flow/test_resume_guard.py": frozenset({"_context", "_merging", "existing_checkpoint"}),
+    "flow/test_review_pre_existing_gate.py": frozenset(
+        {"_evidence_log", "_failing_measurement", "_git", "_touch_in_the_working_tree"}
+    ),
+    "flow/test_review_resume_salvage.py": frozenset(
+        {
+            "_commit_paths",
+            "_edit_app",
+            "_edit_other",
+            "_head",
+            "_moved_target_work",
+            "_origin_flow_head",
+            "_salvage_commits",
+        }
+    ),
+    "flow/test_run_lock.py": frozenset({"_record"}),
+    "flow/test_sleep_patch.py": frozenset({"fake_sleep"}),
+    "flow/test_stage4_stage5_single_push.py": frozenset({"_mergeability", "local_tip", "origin_tip"}),
+    "flow/test_stage5_calibration_fastpath.py": frozenset({"_calibrated_subjects", "_git", "_no_prettier"}),
+    "flow/test_stage5_ci_wait_budget.py": frozenset({"log"}),
+    "flow/test_stage5_fail_closed.py": frozenset({"_execute"}),
+    "flow/test_stage5_no_approval_refusal.py": frozenset({"_execution_ctx", "_review", "repos"}),
+    "flow/test_stage5_push_transient_network.py": frozenset({"__getattr__"}),
     "flow/test_stage5_target_sync_conflicts_only.py": frozenset({"_rev_parse"}),
+    "flow/test_stage_conflicts.py": frozenset({"_git_proc", "fake_git"}),
+    "flow/test_sync_boundaries.py": frozenset({"_resolve_app"}),
+    "flow/test_target_sync.py": frozenset({"_origin_flow_sha", "make"}),
+    "flow/test_target_sync_resume.py": frozenset({"_request", "work"}),
     "flow_repo_templates.py": frozenset({"_git"}),
     "hermetic_fixtures.py": frozenset({"remove_remote_volume", "uv_available"}),
     "review_fakes.py": frozenset({"failed_reviewer"}),

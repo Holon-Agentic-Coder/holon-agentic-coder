@@ -22,12 +22,10 @@ _BOOKKEEPING_BLOCK = (
 )
 
 
-def _body(**declared: Any) -> str:
-    return generate_semantic_pr_metadata({**_BASE_INTENT, **declared})[1]
-
-
 def test_required_files_are_listed_in_order_between_key_changes_and_references() -> None:
-    body = _body(required_files=["src/a.py", "tests/b.py"], scope=["src/only_scope.py"])
+    _, body = generate_semantic_pr_metadata(
+        {**_BASE_INTENT, "required_files": ["src/a.py", "tests/b.py"], "scope": ["src/only_scope.py"]}
+    )
 
     expected = (
         "## Key Changes\n- Add a files section\n\n"
@@ -38,25 +36,29 @@ def test_required_files_are_listed_in_order_between_key_changes_and_references()
 
 
 def test_bookkeeping_block_follows_the_list_with_the_exact_lines() -> None:
-    body = _body(required_files=["src/a.py"])
+    _, body = generate_semantic_pr_metadata({**_BASE_INTENT, "required_files": ["src/a.py"]})
 
     assert "- `src/a.py`\n\n" + _BOOKKEEPING_BLOCK in body
 
 
 def test_scope_is_used_without_required_files_and_new_marks_and_duplicates_are_dropped() -> None:
-    body = _body(scope=["x.py", "y.py (new)", "y.py", "X.py (NEW) ", "x.py"])
+    _, body = generate_semantic_pr_metadata(
+        {**_BASE_INTENT, "scope": ["x.py", "y.py (new)", "y.py", "X.py (NEW) ", "x.py"]}
+    )
 
     assert "## Files in Scope\n- `x.py`\n- `y.py`\n- `X.py`\n\n<details>" in body
 
 
 def test_new_mark_inside_a_path_is_kept() -> None:
-    body = _body(scope=["docs/a (new) b.md"])
+    _, body = generate_semantic_pr_metadata({**_BASE_INTENT, "scope": ["docs/a (new) b.md"]})
 
     assert "- `docs/a (new) b.md`\n" in body
 
 
 def test_empty_required_files_falls_back_to_scope() -> None:
-    body = _body(required_files=[], scope=["src/from_scope.py (new)"])
+    _, body = generate_semantic_pr_metadata(
+        {**_BASE_INTENT, "required_files": [], "scope": ["src/from_scope.py (new)"]}
+    )
 
     assert "## Files in Scope\n- `src/from_scope.py`\n\n<details>" in body
 
@@ -73,7 +75,7 @@ def test_empty_required_files_falls_back_to_scope() -> None:
     ],
 )
 def test_body_is_unchanged_without_declared_files(declared: dict[str, Any]) -> None:
-    body = _body(**declared)
+    _, body = generate_semantic_pr_metadata({**_BASE_INTENT, **declared})
 
     assert body == generate_semantic_pr_metadata(dict(_BASE_INTENT))[1]
     assert "Files in Scope" not in body

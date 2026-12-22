@@ -72,14 +72,12 @@ def _build_merge_repos(root: Path) -> None:
     subprocess.run(["git", "clone", "-q", str(origin), str(host)], check=True, capture_output=True)
 
 
-@pytest.fixture(scope="session")
-def merge_repos_template(tmp_path_factory: pytest.TempPathFactory, hermetic_git_config: str) -> Path:
-    return shared_template(tmp_path_factory, "merge-repos-template", _build_merge_repos)[0]
-
-
 @pytest.fixture
-def repos(merge_repos_template: Path, tmp_path: Path) -> tuple[Path, Path, Path]:
-    copy_template(merge_repos_template, tmp_path)
+def repos(
+    tmp_path_factory: pytest.TempPathFactory, hermetic_git_config: str, tmp_path: Path
+) -> tuple[Path, Path, Path]:
+    template, _ = shared_template(tmp_path_factory, "merge-repos-template", _build_merge_repos)
+    copy_template(template, tmp_path)
     return tmp_path / "origin.git", tmp_path / "host", tmp_path / "seed"
 
 

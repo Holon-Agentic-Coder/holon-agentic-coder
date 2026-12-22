@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+from functools import partial
 from typing import Any
 
 from sandbox_executor.calibration_follow_up import _submit_follow_up_pr
@@ -21,6 +22,7 @@ FLOW_PR_CREATE_ARGV = [
     *("--base", "main", "--head", "feat"),
     *("--title", "Title", "--body", "Body"),
 ]
+gh_adapter = partial(GitHubAdapter, "/repo", which=lambda _: "/x/gh")
 
 
 class RecordingGhRun:
@@ -35,13 +37,6 @@ class RecordingGhRun:
 
     def verbs(self) -> list[list[str]]:
         return [argv[:3] for argv in self.calls]
-
-    def made_ready_call(self) -> bool:
-        return any(argv[:3] == ["gh", "pr", "ready"] for argv in self.calls)
-
-
-def _adapter(run: RecordingGhRun) -> GitHubAdapter:
-    return GitHubAdapter("/repo", run=run, which=lambda _: "/x/gh")
 
 
 def _open_draft_pr_view(number: int) -> tuple[int, str, str]:
@@ -67,7 +62,7 @@ def _approved_flow_context(calibrate: StageResult) -> FlowContext:
 def test_a_new_flow_pr_is_created_as_a_draft() -> None:
     run = RecordingGhRun(NO_PR, CREATED)
 
-    result = create_or_update_pr("/repo", "feat", "main", "Title", "Body", github=_adapter(run))
+    result = create_or_update_pr("/repo", "feat", "main", "Title", "Body", github=gh_adapter(run=run))
 
     assert run.calls[1] == FLOW_PR_CREATE_ARGV
     assert result["action"] == "create"
@@ -76,18 +71,18 @@ def test_a_new_flow_pr_is_created_as_a_draft() -> None:
 def test_an_existing_open_flow_pr_is_edited_without_a_draft_change() -> None:
     run = RecordingGhRun((0, json.dumps({"number": 7, "title": "Old", "state": "OPEN"}), ""), SUCCEEDED)
 
-    result = create_or_update_pr("/repo", "feat", "main", "Title", "Body", github=_adapter(run))
+    result = create_or_update_pr("/repo", "feat", "main", "Title", "Body", github=gh_adapter(run=run))
 
     assert result["action"] == "edit"
     assert run.calls[1][:3] == ["gh", "pr", "edit"]
     assert all("--draft" not in argv for argv in run.calls)
-    assert not run.made_ready_call()
+    assert ["gh", "pr", "ready"] not in run.verbs()
 
 
 def test_the_adapter_creates_a_ready_pr_by_default() -> None:
     run = RecordingGhRun(NO_PR, CREATED)
 
-    action, number, _result = _adapter(run).open_or_update("feat", "main", "Title", "Body")
+    action, number, _result = gh_adapter(run=run).open_or_update("feat", "main", "Title", "Body")
 
     assert (action, number) == ("create", 7)
     assert run.calls[1][:3] == ["gh", "pr", "create"]
@@ -97,7 +92,7 @@ def test_the_adapter_creates_a_ready_pr_by_default() -> None:
 def test_the_calibration_follow_up_pr_is_created_ready() -> None:
     run = RecordingGhRun(NO_PR, NO_PR, CREATED)
 
-    action, _number, _result = _submit_follow_up_pr(_adapter(run), "feat-calibration", "main", "Title", "Body")
+    action, _number, _result = _submit_follow_up_pr(gh_adapter(run=run), "feat-calibration", "main", "Title", "Body")
 
     creates = [argv for argv in run.calls if argv[:3] == ["gh", "pr", "create"]]
     assert action == "create"
@@ -109,7 +104,7 @@ def test_the_draft_flow_pr_is_marked_ready_after_stage_5_succeeds() -> None:
     run = RecordingGhRun(_open_draft_pr_view(51), SUCCEEDED, SUCCEEDED)
     context = _approved_flow_context(StageResult(stage=FlowStage.CALIBRATE, status=StageStatus.SUCCESS))
 
-    outcome = hold_halted_pr(context, github=_adapter(run))
+    outcome = hold_halted_pr(context, github=gh_adapter(run=run))
 
     assert ["gh", "pr", "ready", "51"] in run.calls
     assert outcome["marked_ready"] is True
@@ -121,7 +116,7 @@ def test_a_stage_5_failure_keeps_the_flow_pr_in_draft() -> None:
         StageResult(stage=FlowStage.CALIBRATE, status=StageStatus.FAILED, error="final head CI failed")
     )
 
-    hold_halted_pr(context, github=_adapter(run))
+    hold_halted_pr(context, github=gh_adapter(run=run))
 
     assert run.verbs() == [["gh", "pr", "view"], ["gh", "pr", "comment"]]
-    assert not run.made_ready_call()
+    assert ["gh", "pr", "ready"] not in run.verbs()

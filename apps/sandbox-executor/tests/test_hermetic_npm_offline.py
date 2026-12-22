@@ -32,16 +32,12 @@ def _unpinned_repository(root: Path) -> Path:
     return repo
 
 
-def _is_prettier_call(argv: list[str]) -> bool:
-    return any("prettier" in token for token in argv)
-
-
 def _record_prettier_environments(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, str]]:
     real_run = subprocess.run
     environments: list[dict[str, str]] = []
 
     def recording_run(argv: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
-        if _is_prettier_call(argv):
+        if any("prettier" in token for token in argv):
             seen_environment = kwargs.get("env")
             environments.append(dict(seen_environment) if isinstance(seen_environment, dict) else dict(os.environ))
         return real_run(argv, **kwargs)

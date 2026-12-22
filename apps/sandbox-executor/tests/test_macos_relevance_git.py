@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import subprocess
 from collections.abc import Sequence
+from functools import partial
 from pathlib import Path
 
 import pytest
@@ -16,6 +17,7 @@ from scripts.macos_relevance_git import (
     first_parent_commits,
     parse_name_status,
 )
+from tests.shallow_wrapper_helpers import checked_git
 
 NEUTRAL_MODULE = "def add(a, b):\n    return a + b\n" + "".join(f"VALUE_{n} = {n}\n" for n in range(20))
 SUBPROCESS_MODULE = "import subprocess\n" + NEUTRAL_MODULE
@@ -35,12 +37,7 @@ class FixtureRepo:
         self.run: GitRunner = lambda args: (
             subprocess.run(["git", *args], cwd=root, check=True, capture_output=True).stdout
         )
-        subprocess.run(["git", "init", "-q", "-b", "main", str(root)], check=True, capture_output=True)
-        self.write(BASE_FILES)
-        self.commit("base")
-
-    def git(self, *args: str) -> str:
-        return self.run(args).decode("utf-8").strip()
+        self.git = partial(checked_git, root)
 
     def write(self, files: dict[str, str | bytes | None]) -> None:
         for name, content in files.items():
@@ -73,9 +70,16 @@ class FixtureRepo:
         return sha
 
 
-@pytest.fixture
-def repo(tmp_path: Path) -> FixtureRepo:
-    return FixtureRepo(tmp_path / "repo")
+def committed_fixture_repo(tmp_path: Path) -> FixtureRepo:
+    root = tmp_path / "repo"
+    subprocess.run(["git", "init", "-q", "-b", "main", str(root)], check=True, capture_output=True)
+    fixture_repo = FixtureRepo(root)
+    fixture_repo.write(BASE_FILES)
+    fixture_repo.commit("base")
+    return fixture_repo
+
+
+repo = pytest.fixture(committed_fixture_repo)
 
 
 def replay_merge(repo: FixtureRepo, files: dict[str, str | bytes | None], renames: dict[str, str] | None = None):

@@ -178,13 +178,9 @@ def test_the_build_check_names_are_the_default_matrix_names() -> None:
     assert "        os: [ubuntu-latest, macos-latest]" in build
 
 
-def relevance_step_script() -> str:
-    return ACTION_FILE.read_text(encoding="utf-8").partition("      run: |\n")[2].partition("    - name:")[0]
-
-
 def test_action_calls_the_gate_module_and_falls_back_to_a_run() -> None:
     text = ACTION_FILE.read_text(encoding="utf-8")
-    script = relevance_step_script()
+    script = text.partition("      run: |\n")[2].partition("    - name:")[0]
 
     assert 'name: "macOS Relevance Gate"' in text
     assert 'using: "composite"' in text
@@ -204,7 +200,7 @@ def test_action_calls_the_gate_module_and_falls_back_to_a_run() -> None:
 
 
 def test_action_decides_without_git_or_an_event_branch() -> None:
-    script = relevance_step_script()
+    script = ACTION_FILE.read_text(encoding="utf-8").partition("      run: |\n")[2].partition("    - name:")[0]
 
     assert "git " not in script
     assert "GITHUB_EVENT_NAME" not in script

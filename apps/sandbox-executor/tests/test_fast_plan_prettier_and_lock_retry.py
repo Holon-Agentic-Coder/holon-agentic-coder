@@ -12,6 +12,8 @@ from sandbox_executor.flow.stages import plan_fast_path
 from sandbox_executor.flow.stages.plan_support import _ROW_METRIC_KEYS
 from sandbox_executor.flow_markdown_repair import _commit_repair
 
+from tests.shallow_wrapper_helpers import ProcessResult
+
 RAW_MARKDOWN = "*   item one\n"
 FORMATTED_MARKDOWN = "- item one\n"
 PRETTIER_UNAVAILABLE = "no prettier binary found and npx is not on PATH"
@@ -36,10 +38,6 @@ def _git(repo: Path, *args: str) -> str:
         env={**os.environ, **GIT_IDENTITY},
     )
     return result.stdout
-
-
-def _completed(returncode: int, stderr: str = "") -> subprocess.CompletedProcess[str]:
-    return subprocess.CompletedProcess(args=[], returncode=returncode, stdout="", stderr=stderr)
 
 
 def _init_repo(tmp_path: Path) -> Path:
@@ -69,8 +67,10 @@ def _draft(repo_dir: str) -> plan_fast_path._FastPathPlanDraft:
     )
 
 
-def _commit(repo: Path, draft: plan_fast_path._FastPathPlanDraft) -> None:
+def _commit_draft(repo: Path) -> plan_fast_path._FastPathPlanDraft:
+    draft = _draft(str(repo))
     plan_fast_path._commit_plan_files(str(repo), draft, RAW_MARKDOWN, plan_fast_path._build_fast_path_row(draft))
+    return draft
 
 
 @pytest.fixture
@@ -88,7 +88,6 @@ class TestFastPathPrettierFormatting:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         repo = _init_repo(tmp_path)
-        draft = _draft(str(repo))
         events: list[str] = []
         real_run_git = plan_fast_path.run_git
 
@@ -104,7 +103,7 @@ class TestFastPathPrettierFormatting:
         monkeypatch.setattr(plan_fast_path, "run_git", recording_run_git)
         monkeypatch.setattr("sandbox_executor.calibration_format.repository_prettier_failure", fake_prettier)
 
-        _commit(repo, draft)
+        draft = _commit_draft(repo)
 
         assert events.index("prettier") < events.index("add") < events.index("commit")
         committed = _git(repo, "show", f"HEAD:{draft.plan_file}")
@@ -114,9 +113,8 @@ class TestFastPathPrettierFormatting:
         self, tmp_path: Path, prettier_events: list[tuple[str, str]]
     ) -> None:
         repo = _init_repo(tmp_path)
-        draft = _draft(str(repo))
 
-        _commit(repo, draft)
+        draft = _commit_draft(repo)
 
         assert prettier_events == [(draft.plan_file, str(repo))]
 
@@ -124,12 +122,11 @@ class TestFastPathPrettierFormatting:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         repo = _init_repo(tmp_path)
-        draft = _draft(str(repo))
         monkeypatch.setattr(
             "sandbox_executor.calibration_format.repository_prettier_failure", lambda _rel, _repo: PRETTIER_UNAVAILABLE
         )
 
-        _commit(repo, draft)
+        draft = _commit_draft(repo)
 
         assert _git(repo, "show", f"HEAD:{draft.plan_file}") == RAW_MARKDOWN
 
@@ -137,13 +134,12 @@ class TestFastPathPrettierFormatting:
         self, tmp_path: Path, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         repo = _init_repo(tmp_path)
-        draft = _draft(str(repo))
         monkeypatch.setattr(
             "sandbox_executor.calibration_format.repository_prettier_failure", lambda _rel, _repo: PRETTIER_CRASH
         )
 
         with caplog.at_level(logging.WARNING, logger=plan_fast_path.__name__):
-            _commit(repo, draft)
+            draft = _commit_draft(repo)
 
         assert PRETTIER_CRASH in caplog.text
         assert _git(repo, "show", f"HEAD:{draft.plan_file}") == RAW_MARKDOWN
@@ -155,13 +151,13 @@ class TestIndexLockRetry:
         remaining_locks = 2
         sleeps: list[float] = []
 
-        def flaky_run_git(args: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        def flaky_run_git(args: list[str], **kwargs: Any) -> ProcessResult:
             calls.append(args)
             nonlocal remaining_locks
             if args[0] == "add" and remaining_locks > 0:
                 remaining_locks -= 1
-                return _completed(128, LOCK_FAILURE)
-            return _completed(0)
+                return ProcessResult(128, stderr=LOCK_FAILURE)
+            return ProcessResult()
 
         original = flow_markdown_repair.run_git
         flow_markdown_repair.run_git = flaky_run_git
@@ -181,11 +177,11 @@ class TestIndexLockRetry:
         calls: list[list[str]] = []
         sleeps: list[float] = []
 
-        def locked_run_git(args: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        def locked_run_git(args: list[str], **kwargs: Any) -> ProcessResult:
             calls.append(args)
             if args[0] in {"add", "commit"}:
-                return _completed(128, LOCK_FAILURE)
-            return _completed(0)
+                return ProcessResult(128, stderr=LOCK_FAILURE)
+            return ProcessResult()
 
         original = flow_markdown_repair.run_git
         flow_markdown_repair.run_git = locked_run_git
@@ -205,11 +201,11 @@ class TestIndexLockRetry:
         calls: list[list[str]] = []
         sleeps: list[float] = []
 
-        def hook_run_git(args: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        def hook_run_git(args: list[str], **kwargs: Any) -> ProcessResult:
             calls.append(args)
             if args[0] == "commit":
-                return _completed(1, HOOK_FAILURE)
-            return _completed(0)
+                return ProcessResult(1, stderr=HOOK_FAILURE)
+            return ProcessResult()
 
         original = flow_markdown_repair.run_git
         flow_markdown_repair.run_git = hook_run_git

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
@@ -16,6 +17,7 @@ from sandbox_executor.plan_ev_calibration import usable_calibration_residuals
 from sandbox_executor.touch_set import TouchSet
 
 from tests.flow.helpers import OTHER_HEAD
+from tests.shallow_wrapper_helpers import write_json_lines
 from tests.test_ledger_sourced_rows import (
     EXECUTIONS,
     OWN_PLAN_BRANCH,
@@ -27,9 +29,7 @@ from tests.test_ledger_sourced_rows import (
     build_three_source_ledgers,
     calibration_row,
     fragment_rel_path,
-    jsonl_text,
     plan_row,
-    write_jsonl,
 )
 
 SRC_DIR = Path(__file__).resolve().parents[1] / "src" / "sandbox_executor"
@@ -91,7 +91,7 @@ def test_calibration_ledger_reads_hold_no_head_only_row(tmp_path: Path) -> None:
     merged_plan_rows = read_merged_rows(plans_path)
     assert [row["ledger_revision"] for row in merged_plan_rows] == [1, SELECTED_REVISION]
     assert query_ledger(plans_path) == merged_plan_rows
-    assert read_merged_text(plans_path) == jsonl_text(merged_plan_rows)
+    assert read_merged_text(plans_path) == "".join(json.dumps(row) + "\n" for row in merged_plan_rows)
 
 
 @pytest.mark.usefixtures("in_flight_readers_raise")
@@ -171,8 +171,7 @@ def write_form(worktree: Path, form: str) -> FakeGitTree:
         }
         for rel_path, file_rows in files.items():
             if file_rows:
-                write_jsonl(worktree / rel_path, file_rows)
-                plan_branch_tree[rel_path] = jsonl_text(file_rows)
+                plan_branch_tree[rel_path] = write_json_lines(worktree / rel_path, file_rows)
     git = FakeGitTree()
     git.files_by_ref[f"refs/remotes/origin/{OWN_PLAN_BRANCH}"] = plan_branch_tree
     return git

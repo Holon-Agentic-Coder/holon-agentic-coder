@@ -32,6 +32,7 @@ from sandbox_executor.launcher import coherence as coherence_module
 from sandbox_executor.launcher.coherence import FlowProxyChoice
 
 from tests.shallow_wrapper_helpers import checked_git
+from tests.worktree_fixtures import assert_flow_siblings
 from tests.worktree_repo_templates import build_checkout_behind_origin, copy_of
 
 _NO_PROXY = FlowProxyChoice(spawn_sidecar=False, attach_running_proxy=False)
@@ -98,10 +99,6 @@ def _run_real_pipeline(argv: list[str]) -> tuple[list[Any], str]:
         mp.setattr(sys, "argv", ["holon", "flow", *argv])
         cli_main()
     return exit_codes, stderr.getvalue()
-
-
-def _flow_siblings(root: Path) -> list[str]:
-    return sorted(p.name for p in root.iterdir() if p.name.startswith("flow-"))
 
 
 @pytest.mark.parametrize(
@@ -224,7 +221,7 @@ def test_an_existing_flow_worktree_is_reused(main_repo: dict[str, Path]) -> None
 
     assert pipeline_calls[0][1]["context"].target_worktree == str(flow)
     assert checked_git(flow, "rev-parse", "HEAD") == marker
-    assert _flow_siblings(main_repo["root"]) == [f"flow-{_SLUG}"]
+    assert_flow_siblings(main_repo["root"], f"flow-{_SLUG}")
 
 
 def test_a_target_on_another_branch_is_used_as_it_is(main_repo: dict[str, Path]) -> None:
@@ -236,7 +233,7 @@ def test_a_target_on_another_branch_is_used_as_it_is(main_repo: dict[str, Path])
     )
 
     assert pipeline_calls[0][1]["context"].target_worktree == str(feature)
-    assert _flow_siblings(main_repo["root"]) == []
+    assert_flow_siblings(main_repo["root"])
     assert exit_codes[-1] == 0
 
 
@@ -260,7 +257,7 @@ def test_a_default_branch_checkpoint_is_refused(main_repo: dict[str, Path], extr
     assert f"Checkpoint '{checkpoint}' target_worktree '{checkout}' has the default branch 'main'" in stderr
     assert f"--target-worktree {flow}" in stderr
     assert f"--target-worktree {checkout} to provision it" in stderr
-    assert _flow_siblings(main_repo["root"]) == []
+    assert_flow_siblings(main_repo["root"])
     assert _snapshot(checkout) == before
 
 

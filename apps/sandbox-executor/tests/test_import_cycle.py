@@ -116,16 +116,12 @@ def _resolve_from(node: ast.ImportFrom, package: str) -> str:
     return ".".join([*anchor, node.module] if node.module else anchor)
 
 
-def is_within(target: str, package: str) -> bool:
-    return target == package or target.startswith(f"{package}.")
-
-
 def forbidden_edges(root: Path, forbidden: tuple[str, ...]) -> list[str]:
     edges: list[str] = []
     for path in sorted(root.rglob("*.py")):
         source = path.read_text(encoding="utf-8")
         for line, target in imported_modules(source, module_name(path), path.name == "__init__.py"):
-            if any(is_within(target, package) for package in forbidden):
+            if any(f"{target}.".startswith(f"{package}.") for package in forbidden):
                 edges.append(f"{path.relative_to(SRC_DIR)}:{line} -> {target}")
     return sorted(set(edges))
 
@@ -140,7 +136,7 @@ def test_flow_names_the_cli_package_in_no_string_literal() -> None:
         str(path.relative_to(SRC_DIR))
         for path in sorted((PACKAGE_DIR / "flow").rglob("*.py"))
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
-        if isinstance(node, ast.Constant) and isinstance(node.value, str) and is_within(node.value, CLI)
+        if isinstance(node, ast.Constant) and isinstance(node.value, str) and f"{node.value}.".startswith(f"{CLI}.")
     ]
     assert hits == []
 
@@ -167,7 +163,7 @@ def test_walker_finds_function_local_and_relative_cli_imports() -> None:
         "import sandbox_executor.cli.options\n"
     )
     targets = imported_modules(source, "sandbox_executor.flow.review.loop", is_package=False)
-    hits = sorted({(line, target) for line, target in targets if is_within(target, CLI)})
+    hits = sorted({(line, target) for line, target in targets if f"{target}.".startswith(f"{CLI}.")})
     assert hits == [
         (2, "sandbox_executor.cli"),
         (2, "sandbox_executor.cli.dispatch_role_agent"),
@@ -181,7 +177,7 @@ def test_walker_finds_function_local_and_relative_cli_imports() -> None:
 def test_walker_does_not_mistake_the_flow_review_cli_module_for_the_cli_package() -> None:
     source = "from . import cli\nfrom .cli import run_review_loop_cli\nimport sandbox_executor.flow.review.cli\n"
     targets = imported_modules(source, "sandbox_executor.flow.review", is_package=True)
-    assert [target for _, target in targets if is_within(target, CLI)] == []
+    assert [target for _, target in targets if f"{target}.".startswith(f"{CLI}.")] == []
     assert (2, "sandbox_executor.flow.review.cli") in targets
 
 
@@ -198,7 +194,11 @@ def test_broken_module_pairs_have_no_reverse_import(relative_path: str, forbidde
     path = PACKAGE_DIR / relative_path
     source = path.read_text(encoding="utf-8")
     targets = imported_modules(source, module_name(path), path.name == "__init__.py")
-    hits = [f"{relative_path}:{line} -> {target}" for line, target in targets if is_within(target, forbidden_module)]
+    hits = [
+        f"{relative_path}:{line} -> {target}"
+        for line, target in targets
+        if f"{target}.".startswith(f"{forbidden_module}.")
+    ]
     assert hits == [], f"{relative_path} imports {forbidden_module}:\n" + "\n".join(hits)
 
 
@@ -271,7 +271,7 @@ def _ancestor_edges_from(name: str, target: str, graph: dict[str, set[str]]) -> 
     return {
         ancestor
         for ancestor in _module_parts_prefixes(target)
-        if ancestor in graph and ancestor != name and not is_within(name, ancestor)
+        if ancestor in graph and ancestor != name and not f"{name}.".startswith(f"{ancestor}.")
     }
 
 
@@ -370,7 +370,7 @@ def test_module_import_cycles_are_ratcheted() -> None:
         module
         for component in components
         for module in component
-        if any(is_within(module, package) for package in CYCLE_FREE_PACKAGES)
+        if any(f"{module}.".startswith(f"{package}.") for package in CYCLE_FREE_PACKAGES)
     ]
     assert tangled == [], f"launcher or executor modules sit in an import cycle:\n{listing}"
     assert len(components) <= MAX_MODULE_IMPORT_CYCLES, f"module-level import cycles:\n{listing}"

@@ -23,10 +23,6 @@ class _ScriptedGh:
         return subprocess.CompletedProcess(args, self.result.returncode, self.result.stdout, self.result.stderr)
 
 
-def _issues(run: _ScriptedGh) -> GitHubIssues:
-    return GitHubIssues("/tmp/repo", run=run, which=lambda name: "/usr/bin/gh")
-
-
 def _blocker(number: int, state: str, repository: str = "Owner/target") -> dict[str, str]:
     return {
         "number": number,
@@ -63,14 +59,17 @@ def test_unusable_payloads_give_no_blockers(payload: str) -> None:
 def test_load_open_blockers_returns_the_open_blockers_of_an_ok_read() -> None:
     ok = GhResult(True, 0, json.dumps([_blocker(9, "open"), _blocker(3, "closed")]), "")
 
-    assert load_open_blockers(_issues(_ScriptedGh(ok)), 7) == ["Owner/target#9"]
+    issues = GitHubIssues("/tmp/repo", run=_ScriptedGh(ok), which=lambda name: "/usr/bin/gh")
+
+    assert load_open_blockers(issues, 7) == ["Owner/target#9"]
 
 
 def test_load_open_blockers_warns_and_continues_on_a_failed_read(caplog) -> None:
     failed = GhResult(True, 1, "", "HTTP 502 where is the tower")
+    issues = GitHubIssues("/tmp/repo", run=_ScriptedGh(failed), which=lambda name: "/usr/bin/gh")
 
     with caplog.at_level(logging.WARNING, logger=LOGGER_NAME):
-        blockers = load_open_blockers(_issues(_ScriptedGh(failed)), 7)
+        blockers = load_open_blockers(issues, 7)
 
     assert blockers == []
     assert "#7" in caplog.text

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -20,6 +21,15 @@ from sandbox_executor.review_report import FindingDisposition
 from sandbox_executor.review_report_dispositions import deserialize_finding_dispositions
 from sandbox_executor.touch_set import TouchSet
 
+TEST_FILE_REQUEST = OutOfTouchSetRequest(("tests/test_a.py",), ("R1-F1",), (("tests/test_a.py", "R1-F1"),), ())
+GUIDE_REQUEST = OutOfTouchSetRequest(("docs/guide.md",), ("R1-F1",), (("docs/guide.md", "R1-F1"),), ())
+TEST_FILE_AND_GUIDE_REQUEST = OutOfTouchSetRequest(
+    ("tests/test_a.py", "docs/guide.md"),
+    ("R1-F1",),
+    (("tests/test_a.py", "R1-F1"), ("docs/guide.md", "R1-F1")),
+    (),
+)
+
 
 def _disposition(finding_id: str, evidence: str | None, disposition: str = "open") -> FindingDisposition:
     return FindingDisposition(
@@ -31,10 +41,6 @@ def _disposition(finding_id: str, evidence: str | None, disposition: str = "open
         disposition=disposition,
         evidence=evidence,
     )
-
-
-def _request(*paths: str, rejected: tuple[str, ...] = ()) -> OutOfTouchSetRequest:
-    return OutOfTouchSetRequest(paths, ("R1-F1",), tuple((path, "R1-F1") for path in paths), rejected)
 
 
 @pytest.mark.parametrize(
@@ -110,19 +116,22 @@ def test_prior_expansion_paths_reads_dict_and_string_entries() -> None:
 )
 def test_decide_widens_when_every_path_is_in_the_intent_scope(scope: list[str]) -> None:
     effective = TouchSet.from_row(["allowed.py"])
-    decision = decide(_request("allowed.py", "tests/test_a.py"), scope, effective, frozenset())
+    request = OutOfTouchSetRequest(
+        ("allowed.py", "tests/test_a.py"), ("R1-F1",), (("allowed.py", "R1-F1"), ("tests/test_a.py", "R1-F1")), ()
+    )
+    decision = decide(request, scope, effective, frozenset())
     assert decision.action == "widen"
     assert decision.paths_to_add == ("tests/test_a.py",)
 
 
 def test_decide_widens_to_a_path_outside_the_intent_scope_by_default() -> None:
-    decision = decide(_request("tests/test_a.py"), ["allowed.py"], TouchSet.from_row(["allowed.py"]), frozenset())
+    decision = decide(TEST_FILE_REQUEST, ["allowed.py"], TouchSet.from_row(["allowed.py"]), frozenset())
     assert decision.action == "widen" and decision.paths_to_add == ("tests/test_a.py",)
     assert "inside the intent scope" not in decision.reason
 
 
 def test_decide_treats_an_omitted_exclusion_argument_as_no_excluded_entry() -> None:
-    arguments = (_request("tests/test_a.py"), ["allowed.py"], TouchSet.from_row(["allowed.py"]), frozenset())
+    arguments = (TEST_FILE_REQUEST, ["allowed.py"], TouchSet.from_row(["allowed.py"]), frozenset())
     assert decide(*arguments) == decide(*arguments, excluded=()) == decide(*arguments, excluded=None)
     assert decide(*arguments) == decide(*arguments, excluded=excluded_intent_entries({"scope": ["allowed.py"]}))
 
@@ -145,7 +154,7 @@ def test_excluded_intent_entries_normalise_both_lists_and_ignore_non_strings() -
 @pytest.mark.parametrize("list_name", ["out_of_scope", "reserved"])
 def test_decide_halts_for_an_excluded_path_naming_the_path_list_and_reason(list_name: str) -> None:
     decision = decide(
-        _request("docs/guide.md"),
+        GUIDE_REQUEST,
         ["allowed.py"],
         TouchSet.from_row(["allowed.py"]),
         frozenset(),
@@ -160,7 +169,7 @@ def test_decide_halts_for_an_excluded_path_naming_the_path_list_and_reason(list_
 @pytest.mark.parametrize("excluded_entry", ["docs/", "docs/*.md", "docs/**"])
 def test_decide_halts_when_a_directory_or_glob_excluded_entry_matches(excluded_entry: str) -> None:
     decision = decide(
-        _request("tests/test_a.py", "docs/guide.md"),
+        TEST_FILE_AND_GUIDE_REQUEST,
         ["allowed.py", "tests/"],
         TouchSet.from_row(["allowed.py"]),
         frozenset(),
@@ -173,7 +182,7 @@ def test_decide_halts_when_a_directory_or_glob_excluded_entry_matches(excluded_e
 @pytest.mark.parametrize("list_name", ["out_of_scope", "reserved"])
 def test_decide_widens_for_a_scope_named_path_under_an_excluded_entry(list_name: str) -> None:
     decision = decide(
-        _request("docs/guide.md"),
+        GUIDE_REQUEST,
         ["allowed.py", "docs/guide.md"],
         TouchSet.from_row(["allowed.py"]),
         frozenset(),
@@ -185,13 +194,13 @@ def test_decide_widens_for_a_scope_named_path_under_an_excluded_entry(list_name:
 def test_decide_halts_for_an_excluded_path_even_when_the_intent_declares_no_scope() -> None:
     effective = TouchSet.from_row(["allowed.py"])
     excluded = (ExcludedEntry("docs/", "reserved"),)
-    decision = decide(_request("docs/guide.md"), None, effective, frozenset(), excluded=excluded)
+    decision = decide(GUIDE_REQUEST, None, effective, frozenset(), excluded=excluded)
     assert decision.action == "halt" and "excluded by the intent" in decision.reason
 
 
 def test_decide_widens_when_a_path_is_outside_scope_and_not_excluded() -> None:
     decision = decide(
-        _request("tests/test_a.py"),
+        TEST_FILE_REQUEST,
         ["allowed.py"],
         TouchSet.from_row(["allowed.py"]),
         frozenset(),
@@ -203,10 +212,15 @@ def test_decide_widens_when_a_path_is_outside_scope_and_not_excluded() -> None:
 @pytest.mark.parametrize(
     ("request_", "scope", "prior", "reason_part"),
     [
-        (_request("tests/test_a.py"), [], frozenset(), "no scope"),
-        (_request("allowed.py"), ["allowed.py"], frozenset(), "already in the effective touch set"),
-        (_request("tests/test_a.py"), ["allowed.py", "tests/"], frozenset({"tests/test_a.py"}), "already tried"),
-        (_request("tests/test_a.py", rejected=("../x.py",)), ["tests/"], frozenset(), "unsafe path"),
+        (TEST_FILE_REQUEST, [], frozenset(), "no scope"),
+        (
+            OutOfTouchSetRequest(("allowed.py",), ("R1-F1",), (("allowed.py", "R1-F1"),), ()),
+            ["allowed.py"],
+            frozenset(),
+            "already in the effective touch set",
+        ),
+        (TEST_FILE_REQUEST, ["allowed.py", "tests/"], frozenset({"tests/test_a.py"}), "already tried"),
+        (replace(TEST_FILE_REQUEST, rejected_tokens=("../x.py",)), ["tests/"], frozenset(), "unsafe path"),
     ],
 )
 def test_decide_halts_when_widening_is_not_authorised_or_cannot_help(
@@ -228,7 +242,7 @@ def test_widened_plan_row_appends_paths_and_scope_expansion_without_mutating_the
     }
     rows = [latest, first]
     decision = WidenDecision("widen", ("tests/test_a.py",), "ok")
-    row = widened_plan_row(rows, None, decision, _request("tests/test_a.py"), "2026-12-05T00:00:00Z")
+    row = widened_plan_row(rows, None, decision, TEST_FILE_REQUEST, "2026-12-05T00:00:00Z")
     assert row is not None
     assert row["ledger_revision"] == 4 and row["replan_for"] == "P-1"
     assert row["touch_set"] == [{"path": "old.py"}, {"path": "tests/test_a.py"}]
@@ -240,8 +254,7 @@ def test_widened_plan_row_appends_paths_and_scope_expansion_without_mutating_the
 def test_widened_plan_row_records_one_review_scope_widening_entry_per_widened_path() -> None:
     latest: dict[str, Any] = {"plan_id": "P-1", "ledger_revision": 1, "touch_set": [{"path": "allowed.py"}]}
     decision = WidenDecision("widen", ("tests/test_a.py", "docs/guide.md"), "ok")
-    request = _request("tests/test_a.py", "docs/guide.md")
-    row = widened_plan_row([latest], None, decision, request, "now")
+    row = widened_plan_row([latest], None, decision, TEST_FILE_AND_GUIDE_REQUEST, "now")
     assert row is not None
     assert [entry["path"] for entry in row["scope_widening"]] == ["tests/test_a.py", "docs/guide.md"]
     assert {entry["stage"] for entry in row["scope_widening"]} == {"review"}
@@ -258,7 +271,7 @@ def test_widened_plan_row_keeps_the_scope_widening_entries_of_an_earlier_correct
         "scope_widening": [earlier],
     }
     decision = WidenDecision("widen", ("tests/test_a.py",), "ok")
-    row = widened_plan_row([latest], None, decision, _request("tests/test_a.py"), "now")
+    row = widened_plan_row([latest], None, decision, TEST_FILE_REQUEST, "now")
     assert row is not None
     assert row["scope_widening"][0] == earlier and row["scope_widening"][1]["path"] == "tests/test_a.py"
     assert latest["scope_widening"] == [earlier]
@@ -274,7 +287,7 @@ def test_widened_plan_row_extends_the_effective_touch_set_and_keeps_prior_expans
     }
     effective = TouchSet.from_row([{"path": "allowed.py", "symbols": ["f"]}])
     decision = WidenDecision("widen", ("tests/test_a.py",), "ok")
-    row = widened_plan_row([latest], effective, decision, _request("tests/test_a.py"), "now")
+    row = widened_plan_row([latest], effective, decision, TEST_FILE_REQUEST, "now")
     assert row is not None
     assert row["replan_for"] == "P-1" and row["ledger_revision"] == 3
     assert row["touch_set"] == [{"path": "allowed.py", "symbols": ["f"]}, {"path": "tests/test_a.py"}]
@@ -285,11 +298,12 @@ def test_widened_plan_row_extends_the_effective_touch_set_and_keeps_prior_expans
 
 
 def test_widened_plan_row_needs_a_plan_row() -> None:
-    assert widened_plan_row([], None, WidenDecision("widen", ("a.py",), "ok"), _request("a.py"), "now") is None
+    decision = WidenDecision("widen", ("tests/test_a.py",), "ok")
+    assert widened_plan_row([], None, decision, TEST_FILE_REQUEST, "now") is None
 
 
 def test_halt_reason_names_paths_rejected_tokens_and_findings() -> None:
-    reason = halt_reason(_request("tests/test_a.py", rejected=("../x.py",)), "outside the intent scope")
+    reason = halt_reason(replace(TEST_FILE_REQUEST, rejected_tokens=("../x.py",)), "outside the intent scope")
     assert "tests/test_a.py, ../x.py" in reason and "R1-F1" in reason and reason.endswith("outside the intent scope")
 
 

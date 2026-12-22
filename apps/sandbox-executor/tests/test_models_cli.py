@@ -16,8 +16,9 @@ from sandbox_executor.runners import antigravity as antigravity_runner
 
 
 @pytest.fixture
-def reset_antigravity_discovery_cache(monkeypatch: pytest.MonkeyPatch) -> None:
+def undiscoverable_antigravity_models(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(antigravity_runner, "_DISCOVERY_CACHE", [])
+    monkeypatch.setattr(antigravity_runner.shutil, "which", lambda _name: None)
 
 
 def test_models_command_table_display(capsys: pytest.CaptureFixture[str]) -> None:
@@ -159,10 +160,8 @@ def test_models_json_schema(capsys: pytest.CaptureFixture[str]) -> None:
 
 def test_models_json_filtered_agent(
     capsys: pytest.CaptureFixture[str],
-    monkeypatch: pytest.MonkeyPatch,
-    reset_antigravity_discovery_cache: None,
+    undiscoverable_antigravity_models: None,
 ) -> None:
-    monkeypatch.setattr(antigravity_runner.shutil, "which", lambda _name: None)
     with pytest.raises(SystemExit) as exc_info:
         cli.main(["models", "--agent", "antigravity", "--json"])
     assert exc_info.value.code == 0
@@ -340,10 +339,8 @@ def test_doctor_shows_canonical_model_and_alias_in_text_and_json(
 
 
 def test_detect_runner_auth_status_safe_and_opaque(
-    monkeypatch: pytest.MonkeyPatch,
-    reset_antigravity_discovery_cache: None,
+    undiscoverable_antigravity_models: None,
 ) -> None:
-    monkeypatch.setattr(antigravity_runner.shutil, "which", lambda _name: None)
     valid_statuses = {
         "Detected (session directory)",
         "Detected (API key)",
@@ -359,10 +356,8 @@ def test_detect_runner_auth_status_safe_and_opaque(
 
 def test_models_antigravity_exposes_gemini_4_and_legacy_models(
     capsys: pytest.CaptureFixture[str],
-    monkeypatch: pytest.MonkeyPatch,
-    reset_antigravity_discovery_cache: None,
+    undiscoverable_antigravity_models: None,
 ) -> None:
-    monkeypatch.setattr(antigravity_runner.shutil, "which", lambda _name: None)
     with pytest.raises(SystemExit) as exc_info:
         cli.main(["models", "--agent", "antigravity"])
     assert exc_info.value.code == 0
@@ -394,9 +389,8 @@ def test_models_antigravity_exposes_gemini_4_and_legacy_models(
 def test_doctor_accepts_antigravity_gemini_4_neon(
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
-    reset_antigravity_discovery_cache: None,
+    undiscoverable_antigravity_models: None,
 ) -> None:
-    monkeypatch.setattr(antigravity_runner.shutil, "which", lambda _name: None)
     ok_probe = PreflightResult(
         status=PreflightStatus.OK,
         agent="antigravity-agent",
@@ -423,8 +417,9 @@ def test_doctor_accepts_antigravity_gemini_4_neon(
 def test_models_claude_does_not_invoke_antigravity_discovery(
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
-    reset_antigravity_discovery_cache: None,
 ) -> None:
+    monkeypatch.setattr(antigravity_runner, "_DISCOVERY_CACHE", [])
+
     def _fail_if_called() -> str | None:
         raise AssertionError("antigravity discovery should not run for --agent claude")
 

@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from scripts import ci_main_push_gate
-from scripts.ci_bookkeeping_api import GateClient, GateContext
+from scripts.ci_bookkeeping_api import GateContext
 from scripts.ci_bookkeeping_chain import Decision
 from scripts.ci_bookkeeping_gate import (
     RUN_RULES,
@@ -89,18 +89,10 @@ def merged_scene(*jobs: dict[str, object], workflow: str = "test-unit.yml") -> F
     return fake
 
 
-def client(fake: FakeGitHub) -> GateClient:
-    return GateClient(REPO, TOKEN, fake)
-
-
-def judge(context: GateContext, fake: FakeGitHub) -> Decision:
-    return safe_decide(context, client(fake))
-
-
 def test_a_merge_commit_with_the_tested_tree_skips() -> None:
     fake = merged_scene(job(marker=FULL_RUN_DONE), job(MACOS_JOB, marker=FULL_RUN_DONE))
 
-    decision = judge(push_context(), fake)
+    decision = safe_decide(push_context(), fake.client)
 
     assert decision == Decision(True, "main-push-tested-tree", f"#7 head {HEAD[:12]} run {HEAD_RUN} real success")
     assert len(fake.urls) == 6
@@ -112,7 +104,7 @@ def test_a_gate_skipped_head_job_skips_and_says_so() -> None:
     fake.commits[HEAD] = (TREE, [OTHER])
     fake.compares[(OTHER, HEAD)] = comparison("plans/x.md")
 
-    decision = judge(push_context(), fake)
+    decision = safe_decide(push_context(), fake.client)
 
     assert decision.skip is True
     assert decision.rule == "main-push-tested-tree"
@@ -127,7 +119,7 @@ def test_a_single_parent_bookkeeping_head_over_skipped_merge_runs_on_main() -> N
     fake.commits[OTHER] = (TREE, [PRE_MERGE, MAIN_TIP])
     fake.compares[(PRE_MERGE, HEAD)] = comparison("scripts/from_main.py", "executions/E-1.md")
 
-    decision = judge(push_context(), fake)
+    decision = safe_decide(push_context(), fake.client)
 
     assert (decision.skip, decision.rule) == (False, "main-push-head-skip-unproven")
     assert "non-bookkeeping-change scripts/from_main.py" in decision.detail
@@ -141,7 +133,7 @@ def test_a_single_parent_bookkeeping_head_over_cancelled_merge_runs_on_main() ->
     fake.commits[HEAD] = (TREE, [OTHER])
     fake.commits[OTHER] = (TREE, [PRE_MERGE, MAIN_TIP])
 
-    decision = judge(push_context(), fake)
+    decision = safe_decide(push_context(), fake.client)
 
     assert (decision.skip, decision.rule) == (False, "main-push-head-skip-unproven")
     assert "previous-run-not-successful cancelled" in decision.detail
@@ -155,7 +147,7 @@ def merge_head_scene(*changed: str) -> FakeGitHub:
 
 
 def test_a_merge_push_skip_on_the_head_is_no_evidence_and_main_runs() -> None:
-    decision = judge(push_context(), merge_head_scene("scripts/from_main.py", "plans/x.md"))
+    decision = safe_decide(push_context(), merge_head_scene("scripts/from_main.py", "plans/x.md").client)
 
     assert (decision.skip, decision.rule) == (False, "main-push-head-skip-unproven")
     assert "non-bookkeeping-change scripts/from_main.py" in decision.detail
@@ -163,7 +155,7 @@ def test_a_merge_push_skip_on_the_head_is_no_evidence_and_main_runs() -> None:
 
 
 def test_a_gate_skipped_merge_head_with_only_bookkeeping_since_a_real_success_skips() -> None:
-    decision = judge(push_context(), merge_head_scene("plans/x.md", "executions/E-1.md"))
+    decision = safe_decide(push_context(), merge_head_scene("plans/x.md", "executions/E-1.md").client)
 
     assert (decision.skip, decision.rule) == (True, "main-push-tested-tree")
     assert decision.detail.endswith("gate-skipped")
@@ -173,7 +165,7 @@ def test_a_gate_skipped_merge_head_without_a_real_success_runs() -> None:
     fake = merge_head_scene("plans/x.md")
     fake.runs.pop()
 
-    decision = judge(push_context(), fake)
+    decision = safe_decide(push_context(), fake.client)
 
     assert (decision.skip, decision.rule) == (False, "main-push-head-skip-unproven")
     assert "only gate-skipped runs on the branch" in decision.detail
@@ -182,20 +174,20 @@ def test_a_gate_skipped_merge_head_without_a_real_success_runs() -> None:
 def test_the_macos_leg_skips_on_its_own_job() -> None:
     fake = merged_scene(job(UNIT_JOB, conclusion="failure"), job(MACOS_JOB, marker=FULL_RUN_DONE))
 
-    assert judge(push_context(os_name="macos-latest"), fake).skip is True
+    assert safe_decide(push_context(os_name="macos-latest"), fake.client).skip is True
 
 
 def test_the_workspace_survival_job_skips_in_the_stress_workflow() -> None:
     fake = merged_scene(job(STRESS_JOB, marker=FULL_RUN_DONE), workflow=STRESS)
     context = push_context(workflow_file=STRESS, job_name="Workspace survival")
 
-    assert judge(context, fake).rule == "main-push-tested-tree"
+    assert safe_decide(context, fake.client).rule == "main-push-tested-tree"
 
 
 def test_an_older_head_run_holds_the_job_when_the_newest_lacks_it() -> None:
     fake = merged_scene(job(marker=FULL_RUN_DONE)).add_run(HEAD_RUN + 1, HEAD, job(MACOS_JOB, marker=FULL_RUN_DONE))
 
-    decision = judge(push_context(), fake)
+    decision = safe_decide(push_context(), fake.client)
 
     assert decision.skip is True
     assert f"run {HEAD_RUN} " in decision.detail
@@ -208,7 +200,7 @@ def test_a_head_run_of_another_pull_request_is_passed_over() -> None:
         HEAD_RUN + 2, HEAD, job(marker=FULL_RUN_DONE), pull_requests=[{"number": 7, "base": {"ref": "release"}}]
     )
 
-    decision = judge(push_context(), fake)
+    decision = safe_decide(push_context(), fake.client)
 
     assert decision.skip is True
     assert f"run {HEAD_RUN} " in decision.detail
@@ -220,7 +212,7 @@ def test_a_head_run_of_another_pull_request_alone_runs_in_full() -> None:
     fake.trees.update({MERGE: TREE, HEAD: TREE})
     fake.add_run(HEAD_RUN, HEAD, job(marker=FULL_RUN_DONE), pull_requests=[{"number": 7, "base": {"ref": "release"}}])
 
-    assert judge(push_context(), fake).rule == "main-push-head-job-missing"
+    assert safe_decide(push_context(), fake.client).rule == "main-push-head-job-missing"
 
 
 def test_a_head_run_naming_no_pull_request_still_counts() -> None:
@@ -229,7 +221,7 @@ def test_a_head_run_naming_no_pull_request_still_counts() -> None:
     fake.trees.update({MERGE: TREE, HEAD: TREE})
     fake.add_run(HEAD_RUN, HEAD, job(marker=FULL_RUN_DONE), pull_requests=None)
 
-    assert judge(push_context(), fake).rule == "main-push-tested-tree"
+    assert safe_decide(push_context(), fake.client).rule == "main-push-tested-tree"
 
 
 def _with_pulls(*pulls: dict[str, object]) -> FakeGitHub:
@@ -325,7 +317,7 @@ RUN_SCENES = [
 def test_every_missing_piece_of_evidence_runs_the_full_job(rule: str, scene: Scene) -> None:
     context, fake = scene()
 
-    decision = decide_main_push(context, client(fake), GATE_RULES, sleep=HeadJobSettler(fake))
+    decision = decide_main_push(context, fake.client, GATE_RULES, sleep=HeadJobSettler(fake))
 
     assert (decision.skip, decision.rule) == (False, rule)
     assert decision.rule in MAIN_PUSH_RUN_RULES
@@ -347,7 +339,7 @@ def test_a_head_job_that_finishes_green_during_the_wait_skips() -> None:
     fake = merged_scene(job(status="in_progress", conclusion=None))
     settler = HeadJobSettler(fake, 2, job(marker=FULL_RUN_DONE))
 
-    decision = decide_main_push(push_context(), client(fake), GATE_RULES, sleep=settler)
+    decision = decide_main_push(push_context(), fake.client, GATE_RULES, sleep=settler)
 
     assert decision == Decision(
         True, "main-push-tested-tree", f"#7 head {HEAD[:12]} run {HEAD_RUN} real success after 60 s"
@@ -367,7 +359,7 @@ def test_a_head_job_that_fails_during_the_wait_runs_in_full(settled: dict[str, o
     fake = merged_scene(job(status="queued", conclusion=None))
     settler = HeadJobSettler(fake, 1, settled)
 
-    decision = decide_main_push(push_context(), client(fake), GATE_RULES, sleep=settler)
+    decision = decide_main_push(push_context(), fake.client, GATE_RULES, sleep=settler)
 
     assert decision == Decision(False, "main-push-head-job-not-successful", f"{conclusion} in run {HEAD_RUN}")
     assert settler.slept == [30]
@@ -376,7 +368,7 @@ def test_a_head_job_that_fails_during_the_wait_runs_in_full(settled: dict[str, o
 def test_a_head_job_still_running_after_the_bound_runs_in_full() -> None:
     settler = HeadJobSettler(merged_scene(job(status="in_progress", conclusion=None)))
 
-    decision = decide_main_push(push_context(), client(settler.fake), GATE_RULES, sleep=settler)
+    decision = decide_main_push(push_context(), settler.fake.client, GATE_RULES, sleep=settler)
 
     assert decision == Decision(False, "main-push-head-job-not-finished", f"in_progress in run {HEAD_RUN} after 900 s")
     assert (ci_main_push_gate.HEAD_JOB_POLL_SECONDS, ci_main_push_gate.HEAD_JOB_WAIT_SECONDS) == (30, 900)
@@ -394,7 +386,7 @@ def test_a_head_job_still_running_after_the_bound_runs_in_full() -> None:
 def test_a_missing_or_settled_head_job_never_waits(scene: Callable[[], FakeGitHub], rule: str) -> None:
     settler = HeadJobSettler(scene())
 
-    decision = decide_main_push(push_context(), client(settler.fake), GATE_RULES, sleep=settler)
+    decision = decide_main_push(push_context(), settler.fake.client, GATE_RULES, sleep=settler)
 
     assert decision.rule == rule
     assert "after" not in decision.detail
@@ -418,19 +410,21 @@ def test_rule_names_are_unique_and_apart_from_the_pull_request_rules() -> None:
 def test_a_rerun_reads_nothing_from_the_api() -> None:
     fake = merged_scene(job(marker=FULL_RUN_DONE))
 
-    judge(push_context(run_attempt=3), fake)
+    safe_decide(push_context(run_attempt=3), fake.client)
 
     assert fake.urls == []
-
-
-def _forbidden() -> urllib.error.HTTPError:
-    return urllib.error.HTTPError(f"{API}commits/{MERGE}/pulls", 403, f"secret {TOKEN}", Message(), None)
 
 
 @pytest.mark.parametrize(
     ("part", "error", "body", "detail"),
     [
-        pytest.param("commits/", _forbidden(), None, "HTTPError 403", id="HTTP 403"),
+        pytest.param(
+            "commits/",
+            urllib.error.HTTPError(f"{API}commits/{MERGE}/pulls", 403, f"secret {TOKEN}", Message(), None),
+            None,
+            "HTTPError 403",
+            id="HTTP 403",
+        ),
         pytest.param("git/commits/", ValueError(f"secret {TOKEN}"), None, "ValueError", id="error on the tree"),
         pytest.param("/pulls", None, b'{"message": "secret"}', "ValueError", id="pulls not an array"),
         pytest.param("git/commits/", None, b'{"tree": {}}', "ValueError", id="commit without a tree"),
@@ -446,7 +440,7 @@ def test_every_error_is_an_api_error_and_runs_in_full(
     if body is not None:
         fake.bodies[part] = body
 
-    decision = judge(push_context(), fake)
+    decision = safe_decide(push_context(), fake.client)
 
     assert decision == Decision(False, "api-error", detail)
     assert TOKEN not in decision.line()
@@ -477,7 +471,7 @@ def test_both_gated_workflows_take_the_route(workflow: str) -> None:
 def test_a_scheduled_or_manual_run_keeps_the_gate_rule_and_reads_nothing(event_name: str) -> None:
     fake = merged_scene(job(marker=FULL_RUN_DONE))
 
-    decision = decide(push_context(event_name=event_name), client(fake))
+    decision = decide(push_context(event_name=event_name), fake.client)
 
     assert decision == Decision(False, "event-not-pull-request", event_name)
     assert fake.urls == []
@@ -486,7 +480,7 @@ def test_a_scheduled_or_manual_run_keeps_the_gate_rule_and_reads_nothing(event_n
 def test_a_push_in_another_workflow_keeps_the_gate_rule() -> None:
     fake = merged_scene(job(marker=FULL_RUN_DONE))
 
-    decision = decide(push_context(workflow_file="make.yml"), client(fake))
+    decision = decide(push_context(workflow_file="make.yml"), fake.client)
 
     assert decision.rule == "event-not-pull-request"
     assert fake.urls == []
@@ -495,14 +489,9 @@ def test_a_push_in_another_workflow_keeps_the_gate_rule() -> None:
 def test_the_route_decides_like_the_module() -> None:
     context = push_context()
 
-    assert decide(context, client(merged_scene(job(marker=FULL_RUN_DONE)))) == decide_main_push(
-        context, client(merged_scene(job(marker=FULL_RUN_DONE))), GateRules(diff_rule, is_bookkeeping_path)
+    assert decide(context, merged_scene(job(marker=FULL_RUN_DONE)).client) == decide_main_push(
+        context, merged_scene(job(marker=FULL_RUN_DONE)).client, GateRules(diff_rule, is_bookkeeping_path)
     )
-
-
-@pytest.fixture(autouse=True)
-def _no_step_summary(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
 
 
 def push_environ(tmp_path: Path, **overrides: str) -> dict[str, str]:
@@ -552,7 +541,9 @@ def test_main_runs_in_full_when_the_token_may_not_read_pull_requests(
 ) -> None:
     environ = push_environ(tmp_path)
     fake = merged_scene(job(marker=FULL_RUN_DONE))
-    fake.errors["/pulls"] = _forbidden()
+    fake.errors["/pulls"] = urllib.error.HTTPError(
+        f"{API}commits/{MERGE}/pulls", 403, f"secret {TOKEN}", Message(), None
+    )
 
     assert main(ARGV, environ, fake) == 0
 

@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+from functools import partial
 from pathlib import Path
 
 import pytest
@@ -12,6 +13,7 @@ from tests.test_workflow_triggers import parse_triggers
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 SCRIPT = REPO_ROOT / "scripts" / "check_commit_trailers.py"
+RANGE_CHECK = (sys.executable, str(SCRIPT), "--range")
 HOOK = REPO_ROOT / ".githooks" / "commit-msg"
 WORKFLOW = REPO_ROOT / ".github" / "workflows" / "test-commit-trailers.yml"
 CO_AUTHOR = "Co-Authored-By: Claude <noreply@anthropic.com>"
@@ -27,18 +29,18 @@ GIT_ENV = {
 }
 
 
-def run_script(*args: str, cwd: Path) -> subprocess.CompletedProcess[str]:
-    return subprocess.run([sys.executable, str(SCRIPT), *args], capture_output=True, text=True, cwd=cwd, env=GIT_ENV)
+run_captured = partial(subprocess.run, capture_output=True, text=True, env=GIT_ENV)
 
 
 def git(repo: Path, *args: str) -> str:
-    return subprocess.run(
-        ["git", "-C", str(repo), "-c", "commit.gpgsign=false", *args],
-        capture_output=True,
-        text=True,
-        env=GIT_ENV,
-        check=True,
-    ).stdout.strip()
+    command = ["git", "-C", str(repo), "-c", "commit.gpgsign=false", *args]
+    return run_captured(command, check=True).stdout.strip()
+
+
+def check_message_file(directory: Path, message: str) -> subprocess.CompletedProcess[str]:
+    message_file = directory / "COMMIT_EDITMSG"
+    message_file.write_text(message, encoding="utf-8")
+    return run_captured([sys.executable, str(SCRIPT), "--message-file", str(message_file)], cwd=directory)
 
 
 def commit(repo: Path, message: str) -> str:
@@ -55,37 +57,28 @@ def commit(repo: Path, message: str) -> str:
     ],
 )
 def test_message_file_with_attribution_fails_naming_the_line(tmp_path: Path, message: str, offending_line: str) -> None:
-    message_file = tmp_path / "COMMIT_EDITMSG"
-    message_file.write_text(message, encoding="utf-8")
-
-    result = run_script("--message-file", str(message_file), cwd=tmp_path)
+    result = check_message_file(tmp_path, message)
 
     assert result.returncode != 0
     assert offending_line in result.stderr
 
 
 def test_message_file_with_flow_trailers_only_passes(tmp_path: Path) -> None:
-    message_file = tmp_path / "COMMIT_EDITMSG"
-    message_file.write_text("feat: x\n\nAction-Origin: pr_review\nReview-Iteration: 2\n", encoding="utf-8")
-
-    result = run_script("--message-file", str(message_file), cwd=tmp_path)
+    result = check_message_file(tmp_path, "feat: x\n\nAction-Origin: pr_review\nReview-Iteration: 2\n")
 
     assert result.returncode == 0
     assert result.stderr == ""
 
 
 def test_message_file_ignores_verbose_diff_below_scissors_line(tmp_path: Path) -> None:
-    message_file = tmp_path / "COMMIT_EDITMSG"
-    message_file.write_text(
+    result = check_message_file(
+        tmp_path,
         "feat: x\n\n"
         "# ------------------------ >8 ------------------------\n"
         "# Do not modify or remove the line above.\n"
         "diff --git a/notes.md b/notes.md\n"
         f" {CO_AUTHOR}\n",
-        encoding="utf-8",
     )
-
-    result = run_script("--message-file", str(message_file), cwd=tmp_path)
 
     assert result.returncode == 0
     assert result.stderr == ""
@@ -119,8 +112,8 @@ def test_range_fails_naming_only_the_offending_commit(tmp_path: Path) -> None:
     clean = commit(tmp_path, "feat: clean\n\nAction-Origin: pr_review")
     offending = commit(tmp_path, f"feat: offending\n\n{CO_AUTHOR}")
 
-    over_both = run_script("--range", f"{root}..{offending}", cwd=tmp_path)
-    over_clean = run_script("--range", f"{root}..{clean}", cwd=tmp_path)
+    over_both = run_captured([*RANGE_CHECK, f"{root}..{offending}"], cwd=tmp_path)
+    over_clean = run_captured([*RANGE_CHECK, f"{root}..{clean}"], cwd=tmp_path)
 
     assert over_both.returncode != 0
     assert f"{git(tmp_path, 'rev-parse', '--short', offending)}: {CO_AUTHOR}" in over_both.stderr
@@ -131,7 +124,7 @@ def test_range_fails_naming_only_the_offending_commit(tmp_path: Path) -> None:
 def test_range_that_git_cannot_resolve_fails(tmp_path: Path) -> None:
     git(tmp_path, "init", "-q", "-b", "main")
 
-    assert run_script("--range", "missing..HEAD", cwd=tmp_path).returncode == 2
+    assert run_captured([*RANGE_CHECK, "missing..HEAD"], cwd=tmp_path).returncode == 2
 
 
 def test_commit_msg_hook_runs_the_check_on_the_message_file() -> None:

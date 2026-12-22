@@ -25,7 +25,7 @@ from scripts.merge_queue_head import (
     main,
     parse_entries,
 )
-from tests.test_ci_bookkeeping_wiring import GATE_JOB_KEY, README, REPO_ROOT, job_lines, workflow_text
+from tests.test_ci_bookkeeping_wiring import GATE_JOB_KEY, README, REPO_ROOT, WORKFLOWS, job_lines
 
 OWN_SHA = "a" * 40
 LATER_SHA = "b" * 40
@@ -335,7 +335,7 @@ def test_the_action_ors_the_queue_head_into_its_skip_output() -> None:
 
 @pytest.mark.parametrize("workflow", ["make.yml", "test-unit.yml"])
 def test_both_gate_jobs_grant_exactly_three_read_permissions(workflow: str) -> None:
-    lines = job_lines(workflow_text(workflow), GATE_JOB_KEY)
+    lines = job_lines((WORKFLOWS / workflow).read_text(encoding="utf-8"), GATE_JOB_KEY)
     start = lines.index("    permissions:")
 
     assert lines[start : start + 4] == GATE_PERMISSIONS

@@ -17,7 +17,7 @@ from tests.ci_timing_fixtures import (
     failing_fetcher,
     fixed_clock,
     gate_args,
-    record,
+    unit_timing_record,
     write_junit,
     zipped,
 )
@@ -106,7 +106,7 @@ def test_record_with_an_unreadable_junit_report_has_no_test_time(
 
 
 def test_record_in_the_original_shape_still_loads_and_fetches() -> None:
-    old = record(229.0, {"tests.m::slow": 5.0})
+    old = unit_timing_record(duration=229.0, tests={"tests.m::slow": 5.0})
     data = old.to_json()
     assert sorted(data) == sorted(ORIGINAL_KEYS)
     loaded = TimingRecord.from_json(data)
@@ -146,7 +146,7 @@ def test_record_with_test_time_round_trips_and_fetches() -> None:
 
 
 def test_malformed_test_time_degrades_to_cold_start() -> None:
-    data = {**record(229.0).to_json(), "test_seconds": "fast", "test_seconds_source": "suite"}
+    data = {**unit_timing_record(duration=229.0).to_json(), "test_seconds": "fast", "test_seconds_source": "suite"}
     with pytest.raises(ValueError, match="could not convert"):
         TimingRecord.from_json(data)
 
@@ -171,7 +171,7 @@ def test_existing_readers_accept_a_record_with_test_time(tmp_path: Path) -> None
     code, data = written_record(tmp_path, 132.0, "--junit", str(junit))
     assert code == 0
     assert set(data) == {*ORIGINAL_KEYS, "test_seconds", "test_seconds_source"}
-    assert original_reader(data) == record(132.0, tests)
+    assert original_reader(data) == unit_timing_record(duration=132.0, tests=tests)
     assert durations_from_records(tmp_path, "unit (ubuntu-latest)") == tests
 
 

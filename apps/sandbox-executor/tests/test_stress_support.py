@@ -1,4 +1,5 @@
 import os
+import shutil
 import subprocess
 import textwrap
 from pathlib import Path
@@ -12,7 +13,6 @@ from tests.hermetic_fixtures import (
     TESTS_DIR,
     UV,
     knowledge_index_snapshot,
-    uv_available,
 )
 from tests.stress_support import (
     ChildContext,
@@ -64,7 +64,7 @@ GIT_IDENTITY = {
 def run_generated_child(
     context: ChildContext, body: str, tmp_path: Path, extra_env: dict[str, str] | None = None
 ) -> ChildRun:
-    if not uv_available():
+    if not shutil.which(UV):
         pytest.skip(f"{UV} is not available; the generated child runs only under '{UV} run pytest'.")
     child_dir = tmp_path / "generated-child"
     child_dir.mkdir()

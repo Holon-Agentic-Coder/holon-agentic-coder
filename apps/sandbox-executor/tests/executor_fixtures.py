@@ -63,12 +63,14 @@ def _fake_token(prefix: str, body: str = "9f3Aq7ZxR2tKp8Wm") -> str:
     return prefix + _FAKE_FILLER + body
 
 
-def _unscoped_add_all(cmds) -> bool:
-    return any(c[:3] == ["git", "add", "-A"] and "--" not in c for c in cmds)
-
-
-def _salvage_add(cmds) -> bool:
-    return any(c[:3] == ["git", "add", "-A"] and ":(exclude)holon-knowledge/ledger/executions.jsonl" in c for c in cmds)
+def _add_all_kinds(cmds) -> set[str]:
+    kinds = set()
+    for cmd in cmds:
+        if cmd[:3] == ["git", "add", "-A"] and "--" not in cmd:
+            kinds.add("unscoped")
+        if cmd[:3] == ["git", "add", "-A"] and ":(exclude)holon-knowledge/ledger/executions.jsonl" in cmd:
+            kinds.add("salvage")
+    return kinds
 
 
 def _superseded_bound_then_redact(stream: str, budget: int) -> str:
@@ -289,9 +291,6 @@ class IncrementalNotesHarness:
             return TurnResult(**{"returncode": 0, **turn_fields})
 
         return turn
-
-    def summary(self, run):
-        return next(e for e in run["entries"] if e.get("entry_type") == "summary")
 
 
 class GitRemoteHarness:

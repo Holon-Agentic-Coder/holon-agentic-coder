@@ -16,7 +16,7 @@ from scripts.ci_bookkeeping_gate import RUN_RULES, SKIP_RULES, diff_rule, is_boo
 from scripts.ci_main_push_gate import MAIN_PUSH_RUN_RULES, MAIN_PUSH_SKIP_RULES, MAIN_REF, decide_main_push
 from scripts.ci_main_push_superseded import RULE_SUPERSEDED, SUPERSEDED_SKIP_RULES
 from scripts.ci_merge_push_gate import MERGE_PUSH_RUN_RULES, MERGE_PUSH_SKIP_RULES, GateRules
-from tests.ci_bookkeeping_fakes import API, REPO, TOKEN, FakeGitHub, comparison, pull, real_success_job
+from tests.ci_bookkeeping_fakes import API, FULL_RUN_DONE, REPO, TOKEN, FakeGitHub, comparison, job, pull
 
 MERGE = "e" * 40
 HEAD = "c" * 40
@@ -52,7 +52,7 @@ def merged_scene(tip: str) -> FakeGitHub:
     fake = FakeGitHub().set_tip(tip)
     fake.pulls[MERGE] = [pull(7, HEAD, MERGE)]
     fake.trees.update({MERGE: TREE, HEAD: TREE})
-    return fake.add_run(HEAD_RUN, HEAD, real_success_job())
+    return fake.add_run(HEAD_RUN, HEAD, job(marker=FULL_RUN_DONE))
 
 
 def burst_scene(status: str = "ahead") -> FakeGitHub:

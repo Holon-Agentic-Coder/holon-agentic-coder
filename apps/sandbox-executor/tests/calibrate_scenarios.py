@@ -225,9 +225,8 @@ class FakeThread:
         self.records = [CommentRecord(f"IC_{n}", body) for n, body in enumerate(bodies)]
         self.posted: list[str] = []
         self.edits: list[tuple[str, str]] = []
-
-    def comments(self, pr_number: str) -> list[CommentRecord]:
-        return list(self.records)
+        self.comments = lambda pr_number: list(self.records)
+        self.seams = RerunSeams(comments=self.comments, poster=self.poster, editor=self.editor)
 
     def poster(self, pr_number: str, body: str) -> bool:
         self.posted.append(body)
@@ -241,9 +240,6 @@ class FakeThread:
         self.edits.append((comment_id, body))
         self.records[index] = CommentRecord(comment_id, body)
         return True
-
-    def seams(self) -> RerunSeams:
-        return RerunSeams(comments=self.comments, poster=self.poster, editor=self.editor)
 
     def stale_bodies(self) -> list[str]:
         return [record.body for record in self.records if STALE_MARKER_FAMILY in record.body]

@@ -9,7 +9,6 @@ from tests.hermetic_fixtures import (
     REPO_ROOT,
     UNIT_MARKER_EXPRESSION,
     UV,
-    uv_available,
 )
 from tests.stress_support import (
     child_context,
@@ -30,7 +29,7 @@ def require_workspace_survival_prereqs() -> None:
         pytest.skip("running inside the stress suite's own child run")
 
     # why: uv and git are hard requirements; their absence is a skip here that the CI job post-run assertion fails
-    if not uv_available():
+    if not shutil.which(UV):
         pytest.skip(f"{UV} is not available; this suite runs only under '{UV} run pytest'.")
 
     if not shutil.which("git"):

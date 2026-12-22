@@ -18,11 +18,10 @@ from sandbox_executor.quota_park import QuotaStop, read_quota_stop
 from sandbox_executor.turns import AuthoringOutcome, TurnResult
 
 from tests.executor_fixtures import (
+    _add_all_kinds,
     _agent_turns_use_run_cmd,  # noqa: F401  (autouse fixture)
     _cuts_branch,
     _run_executor_main,
-    _salvage_add,
-    _unscoped_add_all,
     _validate_stub,
     _workspace_is_mounted,  # noqa: F401  (autouse fixture)
 )
@@ -117,8 +116,8 @@ def test_main_ledger_and_plan_only_diff_records_failed_and_skips_code_commit(
     assert summaries[0]["failure_reason"] == "empty_diff"
     assert "no changes outside holon-knowledge/ledger/, plans/ and executions/" in summaries[0]["summary"]
     assert "test_pass_rate" not in summaries[0]
-    assert not _unscoped_add_all(argv)
-    assert _salvage_add(argv)
+    assert "unscoped" not in _add_all_kinds(argv)
+    assert "salvage" in _add_all_kinds(argv)
     assert not any(c[:2] == ["git", "commit"] and "completed for plan" in " ".join(c) for c in argv)
     diff_calls = [cmd for cmd in argv if "diff" in cmd and "--name-only" in cmd]
     assert diff_calls and "tip-sha" in diff_calls[0]
@@ -132,7 +131,7 @@ def test_main_source_change_still_succeeds_and_stages_everything(
     )
     assert summaries[0]["status"] == "success"
     assert "failure_reason" not in summaries[0]
-    assert _unscoped_add_all(argv)
+    assert "unscoped" in _add_all_kinds(argv)
 
 
 def test_main_records_measured_test_fields_on_success_only(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

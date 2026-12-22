@@ -1,3 +1,4 @@
+import argparse
 import contextlib
 import io
 import itertools
@@ -39,7 +40,7 @@ from tests.test_url_credential_redaction import (
     _patch_docker_host,
     _patched_env,
 )
-from tests.url_redaction_matrix import doctor_args, probe_stand_in
+from tests.url_redaction_matrix import DOCTOR_ARGS, probe_stand_in
 
 
 @pytest.mark.parametrize(
@@ -517,7 +518,7 @@ def _run_unparseable_doctor(
         for as_json in (False, True):
             stdout = io.StringIO()
             with contextlib.redirect_stdout(stdout):
-                code = cli.run_doctor(doctor_args(as_json), fetch=fetch)
+                code = cli.run_doctor(argparse.Namespace(**DOCTOR_ARGS, json=as_json), fetch=fetch)
             results[as_json] = (code, stdout.getvalue())
             out.append(stdout.getvalue())
     return results, [*out, *probed]

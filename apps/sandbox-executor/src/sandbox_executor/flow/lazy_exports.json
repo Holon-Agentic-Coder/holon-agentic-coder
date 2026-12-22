@@ -1128,6 +1128,9 @@
     "review_summary_lines",
     "role_objections"
   ],
+  "sandbox_executor.flow.review.widen_decision": [
+    "review_widen_decision"
+  ],
   "sandbox_executor.flow.review.workspace": [
     "HOST_REVIEW_REFUSAL"
   ],

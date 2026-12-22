@@ -243,10 +243,6 @@ def test_loaded_payload_text_fields_are_checked(tmp_path: Path) -> None:
     assert find_references(render_text(report)) == []
 
 
-def _lines_text(count: int) -> str:
-    return "".join(f"X_{idx} = {idx}\n" for idx in range(count))
-
-
 @pytest.mark.parametrize(
     ("scope_entry", "existing_files", "expected"),
     [
@@ -335,9 +331,9 @@ def test_module_budget_headroom_warnings_respect_default_override_and_boundaries
         tmp_path,
         {
             "holon-config/hygiene/module_budgets.json": budget_config,
-            "src/pkg/near_default.py": _lines_text(311),
-            "src/pkg/ok_default.py": _lines_text(310),
-            "src/pkg/big.py": _lines_text(461),
+            "src/pkg/near_default.py": "X = 0\n" * 311,
+            "src/pkg/ok_default.py": "X = 0\n" * 310,
+            "src/pkg/big.py": "X = 0\n" * 461,
         },
     )
     near_report = _check(repo, ["src/pkg/near_default.py"], ["near_default.py is updated"])
@@ -355,19 +351,19 @@ def test_module_budget_headroom_warnings_respect_default_override_and_boundaries
     assert "461/500" in override_near.warnings[0]
     assert "39 lines headroom" in override_near.warnings[0]
 
-    (repo / "src/pkg/big.py").write_text(_lines_text(460), encoding="utf-8")
+    (repo / "src/pkg/big.py").write_text("X = 0\n" * 460, encoding="utf-8")
     assert _check(repo, ["src/pkg/big.py"], ["big.py is updated"]).warnings == []
     assert _check(repo, ["src/pkg/brand_new.py (new)"], ["brand_new.py is created"]).warnings == []
 
 
 def test_module_budget_headroom_warning_skipped_without_budget_file(tmp_path: Path) -> None:
-    repo = _make_repo(tmp_path, {"src/pkg/near_default.py": _lines_text(340)})
+    repo = _make_repo(tmp_path, {"src/pkg/near_default.py": "X = 0\n" * 340})
     assert _check(repo, ["src/pkg/near_default.py"], ["near_default.py is updated"]).warnings == []
 
 
 @pytest.mark.parametrize(("line_total", "expects_warning"), [(900, True), (899, False)])
 def test_test_file_headroom_warning_boundary(tmp_path: Path, line_total: int, expects_warning: bool) -> None:
-    repo = _make_repo(tmp_path, {"tests/test_large.py": _lines_text(line_total)})
+    repo = _make_repo(tmp_path, {"tests/test_large.py": "X = 0\n" * line_total})
     report = _check(repo, ["tests/test_large.py"], ["test_large.py is updated"])
     if expects_warning:
         assert len(report.warnings) == 1

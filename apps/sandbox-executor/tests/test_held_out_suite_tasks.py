@@ -24,20 +24,13 @@ SRC_DIR = Path(__file__).resolve().parents[1] / "src"
 BENCHMARK_PACKAGE = "sandbox_executor.benchmark"
 BENCHMARK_DIR = SRC_DIR / "sandbox_executor" / "benchmark"
 REGRESSION_PROVENANCE = re.compile(r"^#\d+ [0-9a-f]{7,40}$")
+FIXED_TIME = datetime(2026, 12, 4, 0, 0, 0, tzinfo=UTC)
 MINIMUM_TASKS = 30
 MINIMUM_OPEN_DEFECT_TASKS = 8
 DOMAIN_HANDLER_MAPS = (PLANNING_HANDLERS, REVIEW_HANDLERS, SAFETY_HANDLERS, FLOW_HANDLERS)
 
 REGRESSION_TASKS = tuple(task for task in HELD_OUT_TASKS if task.kind == REGRESSION)
 OPEN_DEFECT_TASKS = tuple(task for task in HELD_OUT_TASKS if task.kind == OPEN_DEFECT)
-
-
-def fixed_clock() -> datetime:
-    return datetime(2026, 12, 4, 0, 0, 0, tzinfo=UTC)
-
-
-def is_benchmark_module(module_name: str) -> bool:
-    return module_name == BENCHMARK_PACKAGE or module_name.startswith(f"{BENCHMARK_PACKAGE}.")
 
 
 def absolute_import_base(node: ast.ImportFrom, package: str) -> str:
@@ -62,11 +55,7 @@ def imported_module_names(node: ast.AST, package: str) -> list[str]:
 def benchmark_imports(source: str, package: str) -> list[str]:
     tree = ast.parse(source)
     names = (name for node in ast.walk(tree) for name in imported_module_names(node, package))
-    return sorted({name for name in names if is_benchmark_module(name)})
-
-
-def package_of(path: Path) -> str:
-    return ".".join(path.relative_to(SRC_DIR).parent.parts)
+    return sorted({name for name in names if f"{name}.".startswith(f"{BENCHMARK_PACKAGE}.")})
 
 
 def test_catalogue_has_at_least_thirty_unique_tasks() -> None:
@@ -132,8 +121,8 @@ def test_merge_handler_maps_refuses_a_task_id_defined_twice() -> None:
 
 
 def test_suite_runs_are_byte_identical_with_a_fixed_clock() -> None:
-    first = report_to_json(run_held_out_suite(COMMIT_SHA, clock=fixed_clock))
-    second = report_to_json(run_held_out_suite(COMMIT_SHA, clock=fixed_clock))
+    first = report_to_json(run_held_out_suite(COMMIT_SHA, clock=lambda: FIXED_TIME))
+    second = report_to_json(run_held_out_suite(COMMIT_SHA, clock=lambda: FIXED_TIME))
 
     assert first == second
 
@@ -148,7 +137,7 @@ def test_suite_spawns_no_process_opens_no_socket_and_reads_no_wall_clock(monkeyp
     monkeypatch.setattr(socket.socket, "connect", refuse_offline_breach)
     monkeypatch.setattr(time, "time", refuse_offline_breach)
 
-    report = run_held_out_suite(COMMIT_SHA, clock=fixed_clock)
+    report = run_held_out_suite(COMMIT_SHA, clock=lambda: FIXED_TIME)
 
     assert report.total == len(HELD_OUT_TASKS)
 
@@ -158,7 +147,8 @@ def test_no_module_outside_the_benchmark_package_imports_it() -> None:
         str(path.relative_to(SRC_DIR)): found
         for path in sorted(SRC_DIR.rglob("*.py"))
         if BENCHMARK_DIR not in path.parents
-        and (found := benchmark_imports(path.read_text(encoding="utf-8"), package_of(path)))
+        and (package := ".".join(path.relative_to(SRC_DIR).parent.parts))
+        and (found := benchmark_imports(path.read_text(encoding="utf-8"), package))
     }
 
     assert offending == {}

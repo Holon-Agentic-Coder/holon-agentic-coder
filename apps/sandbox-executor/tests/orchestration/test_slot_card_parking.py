@@ -1,13 +1,12 @@
 from __future__ import annotations
 
-import json
 from pathlib import Path
 from typing import Any
 
 import pytest
 from sandbox_executor.orchestration.flow_exit import flow_state_path
 from sandbox_executor.orchestration.host_limits import HostReading
-from sandbox_executor.orchestration.launch_ledger import LaunchLedger
+from sandbox_executor.orchestration.launch_ledger import IDLE_ROW
 from sandbox_executor.orchestration.slot_card_parking import (
     CARD_PARKING_FILE,
     CAUSE_ALL_CARDS_PARKED,
@@ -25,9 +24,9 @@ from sandbox_executor.orchestration.slot_orchestrator import (
     OrchestratorSeams,
     SlotOrchestrator,
 )
-from sandbox_executor.orchestration.slot_stage_runner import STAGE_LOG_FILE, StageLog
 from sandbox_executor.orchestration.slot_table import SlotRow
 from sandbox_executor.orchestration.work_queue import WorkEntry
+from tests.orchestration.slot_rigs import SlotRig
 
 
 class _StubLauncher:
@@ -74,21 +73,13 @@ class _StampedReadiness:
         return self.written_at
 
 
-class _Harness:
+class _Harness(SlotRig):
     def __init__(
         self, tmp_path: Path, cards: list[dict[str, object]], slots: tuple[str, ...] = ("slot-1", "slot-2")
     ) -> None:
-        self.state_dir = tmp_path / "state"
-        self.lease_dir = tmp_path / "leases"
-        self.table = tmp_path / "slots.json"
+        super().__init__(tmp_path, cards, slots)
         self.clock = [1_000.0]
-        self.cards = cards
         self.launcher = _StubLauncher(self.state_dir)
-        rows = [
-            {"slot_id": slot_id, "agent": "agent-1", "model": "model-1", "runner_class": "local", "env_var_names": []}
-            for slot_id in slots
-        ]
-        self.table.write_text(json.dumps(rows), encoding="utf-8")
 
     def orchestrator(
         self,
@@ -114,12 +105,6 @@ class _Harness:
             seams=seams,
         )
 
-    def idle_rows(self) -> list[dict[str, Any]]:
-        return [row for row in LaunchLedger(self.state_dir / "launch-ledger.jsonl").rows() if row.get("kind") == "idle"]
-
-    def stage_rows(self) -> list[dict[str, Any]]:
-        return StageLog(self.state_dir / STAGE_LOG_FILE).rows()
-
 
 def _draft_card(card_id: str = "card-1", body: str = "v1") -> dict[str, object]:
     return {"entry_id": card_id, "files": [], "needs_draft": True, "body": body}
@@ -143,13 +128,13 @@ def test_draft_failure_parks_card_across_slots_until_backoff_elapses(tmp_path: P
 
     orchestrator.run_pass()
     assert drafter.calls == [("slot-1", "card-1")]
-    pass_one_idle = {row["slot_id"]: row["cause"] for row in harness.idle_rows()}
+    pass_one_idle = {row["slot_id"]: row["cause"] for row in harness.ledger_rows(IDLE_ROW)}
     assert pass_one_idle["slot-1"] == CAUSE_DRAFT_FAILED
 
     harness.clock[0] += 60.0
     orchestrator.run_pass()
     assert drafter.calls == [("slot-1", "card-1")]
-    pass_two_idle = [row for row in harness.idle_rows() if row["timestamp"] == harness.clock[0]]
+    pass_two_idle = [row for row in harness.ledger_rows(IDLE_ROW) if row["timestamp"] == harness.clock[0]]
     assert {row["slot_id"]: row["cause"] for row in pass_two_idle} == {
         "slot-1": CAUSE_ALL_CARDS_PARKED,
         "slot-2": CAUSE_ALL_CARDS_PARKED,
@@ -167,13 +152,13 @@ def test_readiness_failure_parks_card_across_slots_until_backoff_elapses(tmp_pat
 
     orchestrator.run_pass()
     assert readiness.asked == ["card-1"]
-    pass_one_idle = {row["slot_id"]: row["cause"] for row in harness.idle_rows()}
+    pass_one_idle = {row["slot_id"]: row["cause"] for row in harness.ledger_rows(IDLE_ROW)}
     assert pass_one_idle["slot-1"] == CAUSE_READINESS_REFUSED
 
     harness.clock[0] += 30.0
     orchestrator.run_pass()
     assert readiness.asked == ["card-1"]
-    pass_two_idle = [row for row in harness.idle_rows() if row["timestamp"] == harness.clock[0]]
+    pass_two_idle = [row for row in harness.ledger_rows(IDLE_ROW) if row["timestamp"] == harness.clock[0]]
     assert {row["slot_id"]: row["cause"] for row in pass_two_idle} == {
         "slot-1": CAUSE_ALL_CARDS_PARKED,
         "slot-2": CAUSE_ALL_CARDS_PARKED,
@@ -226,7 +211,7 @@ def test_single_slot_claim_prevents_concurrent_attempts(tmp_path: Path) -> None:
 
     harness.orchestrator(drafter=drafter).run_pass()
     assert drafter.calls == []
-    assert [row["cause"] for row in harness.idle_rows()] == [CAUSE_ALL_CARDS_PARKED]
+    assert [row["cause"] for row in harness.ledger_rows(IDLE_ROW)] == [CAUSE_ALL_CARDS_PARKED]
 
     parking.release_attempt("card-1", "slot-1")
     assert parking.load().get("card-1") is None
@@ -245,9 +230,9 @@ def test_attempt_cap_permanently_parks_and_logs_cause_and_cap(tmp_path: Path) ->
 
     orchestrator.run_pass()
     assert len(readiness.asked) == DEFAULT_CARD_MAX_ATTEMPTS
-    assert harness.idle_rows()[-1]["cause"] == CAUSE_ALL_CARDS_PARKED
+    assert harness.ledger_rows(IDLE_ROW)[-1]["cause"] == CAUSE_ALL_CARDS_PARKED
 
-    park_rows = [row for row in harness.stage_rows() if row["stage"] == STAGE_CARD_PARKED]
+    park_rows = harness.stage_rows(STAGE_CARD_PARKED)
     assert len(park_rows) == 1
     assert park_rows[0]["card_id"] == "card-1"
     assert CAUSE_READINESS_REFUSED in park_rows[0]["detail"]
@@ -259,7 +244,7 @@ def test_attempt_cap_permanently_parks_and_logs_cause_and_cap(tmp_path: Path) ->
 def test_idle_cause_distinguishes_all_cards_parked_from_queue_empty(tmp_path: Path) -> None:
     harness = _Harness(tmp_path, [], slots=("slot-1",))
     harness.orchestrator().run_pass()
-    assert [row["cause"] for row in harness.idle_rows()] == [CAUSE_QUEUE_EMPTY]
+    assert [row["cause"] for row in harness.ledger_rows(IDLE_ROW)] == [CAUSE_QUEUE_EMPTY]
 
     harness.cards.append(_draft_card())
     drafter = _StubDrafter(ok=False)
@@ -267,7 +252,7 @@ def test_idle_cause_distinguishes_all_cards_parked_from_queue_empty(tmp_path: Pa
     orchestrator.run_pass()
     harness.clock[0] += 10.0
     orchestrator.run_pass()
-    assert [row["cause"] for row in harness.idle_rows()] == [
+    assert [row["cause"] for row in harness.ledger_rows(IDLE_ROW)] == [
         CAUSE_QUEUE_EMPTY,
         CAUSE_DRAFT_FAILED,
         CAUSE_ALL_CARDS_PARKED,
@@ -285,7 +270,7 @@ def test_parking_state_persists_across_fresh_orchestrator_instances(tmp_path: Pa
     drafter_two = _StubDrafter(ok=False)
     harness.orchestrator(drafter=drafter_two).run_pass()
     assert drafter_two.calls == []
-    assert harness.idle_rows()[-1]["cause"] == CAUSE_ALL_CARDS_PARKED
+    assert harness.ledger_rows(IDLE_ROW)[-1]["cause"] == CAUSE_ALL_CARDS_PARKED
 
     harness.clock[0] += DEFAULT_CARD_BACKOFF_SECONDS
     harness.orchestrator(drafter=drafter_two).run_pass()

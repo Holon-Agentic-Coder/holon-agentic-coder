@@ -4,6 +4,7 @@ import json
 import subprocess
 from collections.abc import Sequence
 from pathlib import Path
+from types import SimpleNamespace
 
 from sandbox_executor.orchestration.card_moves import EVENT_POST_MERGE, CardMoveResult
 from sandbox_executor.orchestration.slot_lifecycle import StageRecord
@@ -34,75 +35,71 @@ class _Moves:
         return None
 
 
-class _Log:
-    def __init__(self) -> None:
+class _PostMergeRig:
+    def __init__(self, tmp_path: Path, *states: str, returncode: int = 0, moves: _Moves | None = None) -> None:
+        self.gh = _Gh(*states, returncode=returncode)
+        self.moves = moves if moves is not None else _Moves()
         self.records: list[tuple[StageRecord, float]] = []
-
-    def append(self, record: StageRecord, timestamp: float) -> None:
-        self.records.append((record, timestamp))
-
-
-def _runner(tmp_path: Path, gh: _Gh, moves: _Moves, log: _Log) -> PostMergeRunner:
-    return PostMergeRunner(gh, moves, log, lambda: 50.0, tmp_path)
+        log = SimpleNamespace(append=lambda record, timestamp: self.records.append((record, timestamp)))
+        self.runner = PostMergeRunner(self.gh, self.moves, log, lambda: 50.0, tmp_path)
 
 
 def test_an_open_pull_request_records_a_stopped_post_merge_row_and_no_move(tmp_path: Path) -> None:
-    gh, moves, log = _Gh("OPEN"), _Moves(), _Log()
-    assert _runner(tmp_path, gh, moves, log).after_verified(_ROW, "42", "17") is False
-    assert log.records == [
+    rig = _PostMergeRig(tmp_path, "OPEN")
+    assert rig.runner.after_verified(_ROW, "42", "17") is False
+    assert rig.records == [
         (StageRecord("slot-1", "42", "post_merge", "agent-1", "model-1", "stopped", "pull request not merged"), 50.0)
     ]
-    assert moves.calls == []
-    assert gh.calls == [["pr", "view", "17", "--json", "state"]]
+    assert rig.moves.calls == []
+    assert rig.gh.calls == [["pr", "view", "17", "--json", "state"]]
 
 
 def test_a_merged_pull_request_moves_the_card_to_done_and_advances(tmp_path: Path) -> None:
-    gh, moves, log = _Gh("MERGED"), _Moves(), _Log()
-    assert _runner(tmp_path, gh, moves, log).after_verified(_ROW, "42", "17") is True
-    assert moves.calls == [(EVENT_POST_MERGE, "42", "slot-1", 50.0)]
-    assert log.records == [(StageRecord("slot-1", "42", "post_merge", "agent-1", "model-1", "advanced"), 50.0)]
+    rig = _PostMergeRig(tmp_path, "MERGED")
+    assert rig.runner.after_verified(_ROW, "42", "17") is True
+    assert rig.moves.calls == [(EVENT_POST_MERGE, "42", "slot-1", 50.0)]
+    assert rig.records == [(StageRecord("slot-1", "42", "post_merge", "agent-1", "model-1", "advanced"), 50.0)]
 
 
 def test_a_gh_failure_is_treated_as_not_merged(tmp_path: Path) -> None:
-    gh, moves, log = _Gh("MERGED", returncode=1), _Moves(), _Log()
-    assert _runner(tmp_path, gh, moves, log).after_verified(_ROW, "42", "17") is False
-    assert [record.outcome for record, _ in log.records] == ["stopped"]
-    assert moves.calls == []
+    rig = _PostMergeRig(tmp_path, "MERGED", returncode=1)
+    assert rig.runner.after_verified(_ROW, "42", "17") is False
+    assert [record.outcome for record, _ in rig.records] == ["stopped"]
+    assert rig.moves.calls == []
 
 
 def test_an_unrecognised_pull_request_reference_never_reaches_gh(tmp_path: Path) -> None:
-    gh, moves, log = _Gh("MERGED"), _Moves(), _Log()
-    runner = _runner(tmp_path, gh, moves, log)
-    assert runner.after_verified(_ROW, "42", "") is False
-    assert runner.after_verified(_ROW, "42", "--web") is False
-    assert gh.calls == []
-    assert runner.after_verified(_ROW, "42", "https://github.com/owner/repo/pull/17") is True
+    rig = _PostMergeRig(tmp_path, "MERGED")
+    assert rig.runner.after_verified(_ROW, "42", "") is False
+    assert rig.runner.after_verified(_ROW, "42", "--web") is False
+    assert rig.gh.calls == []
+    assert rig.runner.after_verified(_ROW, "42", "https://github.com/owner/repo/pull/17") is True
 
 
 def test_an_awaited_merge_survives_a_new_runner_and_drops_once_it_advances(tmp_path: Path) -> None:
-    gh, moves, log = _Gh("OPEN", "OPEN", "MERGED"), _Moves(), _Log()
-    assert _runner(tmp_path, gh, moves, log).await_merge(_ROW, "42", "17") is False
+    awaiting, still_open, merged = (_PostMergeRig(tmp_path, state) for state in ("OPEN", "OPEN", "MERGED"))
+    assert awaiting.runner.await_merge(_ROW, "42", "17") is False
     assert "42" in json.loads((tmp_path / AWAITING_FILE).read_text(encoding="utf-8"))
-    assert _runner(tmp_path, gh, moves, log).check_awaiting() == ()
-    assert _runner(tmp_path, gh, moves, log).check_awaiting() == ("42",)
+    assert still_open.runner.check_awaiting() == ()
+    assert merged.runner.check_awaiting() == ("42",)
     assert json.loads((tmp_path / AWAITING_FILE).read_text(encoding="utf-8")) == {}
-    assert _runner(tmp_path, gh, moves, log).check_awaiting() == ()
-    assert [record.outcome for record, _ in log.records] == ["stopped", "stopped", "advanced"]
-    assert {(record.agent, record.model) for record, _ in log.records} == {("agent-1", "model-1")}
+    assert _PostMergeRig(tmp_path, "MERGED").runner.check_awaiting() == ()
+    records = [record for rig in (awaiting, still_open, merged) for record, _ in rig.records]
+    assert [record.outcome for record in records] == ["stopped", "stopped", "advanced"]
+    assert {(record.agent, record.model) for record in records} == {("agent-1", "model-1")}
 
 
 def test_the_runner_only_reads_pull_requests(tmp_path: Path) -> None:
-    gh, moves, log = _Gh("OPEN", "MERGED"), _Moves(), _Log()
-    runner = _runner(tmp_path, gh, moves, log)
-    runner.await_merge(_ROW, "42", "17")
-    runner.check_awaiting()
-    assert gh.calls
-    assert all(call[:2] == ["pr", "view"] for call in gh.calls)
+    rig = _PostMergeRig(tmp_path, "OPEN", "MERGED")
+    rig.runner.await_merge(_ROW, "42", "17")
+    rig.runner.check_awaiting()
+    assert rig.gh.calls
+    assert all(call[:2] == ["pr", "view"] for call in rig.gh.calls)
 
 
 def test_a_corrupt_awaiting_file_awaits_nothing(tmp_path: Path) -> None:
     (tmp_path / AWAITING_FILE).write_text("not json", encoding="utf-8")
-    assert _runner(tmp_path, _Gh("MERGED"), _Moves(), _Log()).check_awaiting() == ()
+    assert _PostMergeRig(tmp_path, "MERGED").runner.check_awaiting() == ()
 
 
 class _FailingMoves(_Moves):
@@ -112,18 +109,16 @@ class _FailingMoves(_Moves):
 
 
 def test_an_empty_pull_request_reference_is_never_awaited(tmp_path: Path) -> None:
-    gh, moves, log = _Gh("MERGED"), _Moves(), _Log()
-    runner = _runner(tmp_path, gh, moves, log)
-    assert runner.await_merge(_ROW, "42", "") is False
+    rig = _PostMergeRig(tmp_path, "MERGED")
+    assert rig.runner.await_merge(_ROW, "42", "") is False
     assert not (tmp_path / AWAITING_FILE).exists()
-    assert runner.check_awaiting() == ()
-    assert [(record.outcome, record.detail) for record, _ in log.records] == [("stopped", "no pull request reference")]
-    assert gh.calls == []
+    assert rig.runner.check_awaiting() == ()
+    assert [(record.outcome, record.detail) for record, _ in rig.records] == [("stopped", "no pull request reference")]
+    assert rig.gh.calls == []
 
 
 def test_a_failed_done_move_keeps_the_card_awaiting(tmp_path: Path) -> None:
-    gh, moves, log = _Gh("MERGED"), _FailingMoves(), _Log()
-    runner = _runner(tmp_path, gh, moves, log)
-    assert runner.await_merge(_ROW, "42", "17") is False
+    rig = _PostMergeRig(tmp_path, "MERGED", moves=_FailingMoves())
+    assert rig.runner.await_merge(_ROW, "42", "17") is False
     assert "42" in json.loads((tmp_path / AWAITING_FILE).read_text(encoding="utf-8"))
-    assert [(record.outcome, record.detail) for record, _ in log.records] == [("stopped", "budget exhausted")]
+    assert [(record.outcome, record.detail) for record, _ in rig.records] == [("stopped", "budget exhausted")]

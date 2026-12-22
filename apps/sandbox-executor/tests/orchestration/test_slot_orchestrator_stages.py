@@ -8,7 +8,6 @@ from typing import Any
 from sandbox_executor.orchestration.card_moves import COLUMN_READY
 from sandbox_executor.orchestration.flow_exit import flow_state_path
 from sandbox_executor.orchestration.host_limits import HostReading
-from sandbox_executor.orchestration.launch_ledger import LaunchLedger
 from sandbox_executor.orchestration.slot_keeper import active_leases
 from sandbox_executor.orchestration.slot_model_jobs import (
     JOB_DIAGNOSE_HALT,
@@ -23,10 +22,10 @@ from sandbox_executor.orchestration.slot_stage_runner import (
     READINESS_RECHECK_SECONDS,
     STAGE_LOG_FILE,
     SlotStageRunner,
-    StageLog,
 )
 from sandbox_executor.orchestration.slot_table import SlotRow
 from sandbox_executor.orchestration.work_queue import WorkEntry
+from tests.orchestration.slot_rigs import RecordingMover, SlotRig
 
 _SLOT = "slot-1"
 
@@ -73,17 +72,11 @@ class _StubDrafter:
         return True
 
 
-class _Harness:
+class _Harness(SlotRig):
     def __init__(self, tmp_path: Path, cards: list[dict[str, object]], *, staged: bool = True) -> None:
-        self.state_dir = tmp_path / "state"
-        self.lease_dir = tmp_path / "leases"
-        self.table = tmp_path / "slots.json"
-        tmp_path.mkdir(parents=True, exist_ok=True)
-        row = {"slot_id": _SLOT, "agent": "agent-1", "model": "model-1", "runner_class": "local", "env_var_names": []}
-        self.table.write_text(json.dumps([row]), encoding="utf-8")
+        super().__init__(tmp_path, cards)
         self.launcher = _StubLauncher(self.state_dir)
         self.queue = _Queue()
-        self.cards = cards
         self.staged = staged
 
     def orchestrator(self, drafter: _StubDrafter | None = None, **card_seams: Any) -> SlotOrchestrator:
@@ -110,12 +103,6 @@ class _Harness:
         self.cards.clear()
         flow_state_path(self.state_dir, _SLOT).write_text(json.dumps({"status": status}), encoding="utf-8")
         return orchestrator.run_pass()
-
-    def ledger_rows(self, kind: str) -> list[dict[str, object]]:
-        return [row for row in LaunchLedger(self.state_dir / "launch-ledger.jsonl").rows() if row["kind"] == kind]
-
-    def stage_rows(self) -> list[dict[str, object]]:
-        return StageLog(self.state_dir / STAGE_LOG_FILE).rows()
 
 
 def _draft_card() -> dict[str, object]:
@@ -235,14 +222,6 @@ class _CardLauncher(_StubLauncher):
         return self.launch(row, child_env) if self.starts else None
 
 
-class _RecordingMover:
-    def __init__(self) -> None:
-        self.calls: list[tuple[str, str]] = []
-
-    def move(self, card_id: str, column: str) -> None:
-        self.calls.append((card_id, column))
-
-
 class _RecordingPostMerge:
     def __init__(self) -> None:
         self.awaited: list[tuple[str, str, str]] = []
@@ -263,7 +242,7 @@ def _stage_outcomes(harness: _Harness) -> list[tuple[object, ...]]:
 
 def test_a_readiness_refusal_parks_the_card_and_never_launches_it(tmp_path: Path) -> None:
     harness = _Harness(tmp_path, [_flow_card()])
-    mover = _RecordingMover()
+    mover = RecordingMover()
     payload = harness.orchestrator(readiness=_Readiness("scope file missing"), card_mover=mover).run_pass()
     (stage_row,) = harness.stage_rows()
     assert (stage_row["stage"], stage_row["outcome"], stage_row["detail"]) == (
@@ -376,7 +355,7 @@ class _StampedReadiness(_Readiness):
 
 def test_a_refused_card_with_an_unchanged_intent_is_not_rechecked_or_moved_again(tmp_path: Path) -> None:
     harness = _Harness(tmp_path, [_flow_card()])
-    mover = _RecordingMover()
+    mover = RecordingMover()
     readiness = _StampedReadiness("scope file missing", written_at=500.0)
     orchestrator = harness.orchestrator(readiness=readiness, card_mover=mover)
     orchestrator.run_pass()

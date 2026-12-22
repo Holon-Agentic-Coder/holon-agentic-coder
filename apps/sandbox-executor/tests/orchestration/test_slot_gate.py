@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import re
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -17,11 +18,7 @@ from sandbox_executor.orchestration.slot_gate import (
     reopen_slots,
     write_gate,
 )
-from sandbox_executor.orchestration.slot_table import SlotRow
-
-
-def _row(slot_id: str, *, enabled: bool = True) -> SlotRow:
-    return SlotRow(slot_id=slot_id, agent="a", model="m", runner_class="local", env_var_names=(), enabled=enabled)
+from tests.orchestration.slot_rigs import SLOT_A
 
 
 def _write_raw_gate(state_dir: Path, content: str) -> Path:
@@ -34,7 +31,7 @@ def _write_raw_gate(state_dir: Path, content: str) -> Path:
 def test_a_missing_gate_file_means_every_slot_is_open(tmp_path: Path) -> None:
     assert read_gate(tmp_path / "state").closed == frozenset()
     assert read_gate(tmp_path / "state").all_closed is False
-    rows = (_row("slot-1"), _row("slot-2"))
+    rows = (replace(SLOT_A, slot_id="slot-1"), replace(SLOT_A, slot_id="slot-2"))
     assert open_rows(rows, tmp_path / "state") == rows
 
 
@@ -58,10 +55,11 @@ def test_close_all_closes_a_slot_added_to_the_table_later_and_reopen_all_resets(
     close_all_slots(state_dir)
     assert read_gate(state_dir).all_closed is True
     assert read_gate(state_dir).closed == {"slot-1"}
-    assert open_rows((_row("slot-1"), _row("slot-new")), state_dir) == ()
+    new_row = replace(SLOT_A, slot_id="slot-new")
+    assert open_rows((replace(SLOT_A, slot_id="slot-1"), new_row), state_dir) == ()
     write_gate(state_dir, SlotGate(closed=frozenset(), all_closed=False))
     assert json.loads((state_dir / GATE_FILE_NAME).read_text(encoding="utf-8")) == {"closed": [], "all": False}
-    assert open_rows((_row("slot-new"),), state_dir) == (_row("slot-new"),)
+    assert open_rows((new_row,), state_dir) == (new_row,)
 
 
 def test_reopening_one_slot_while_all_are_closed_is_refused(tmp_path: Path) -> None:
@@ -125,5 +123,6 @@ def test_a_failed_replace_keeps_the_old_gate_and_leaves_no_temp_file(
 def test_open_rows_drops_disabled_and_closed_rows_in_table_order(tmp_path: Path) -> None:
     state_dir = tmp_path / "state"
     close_slots(state_dir, ["slot-2"])
-    rows = (_row("slot-1"), _row("slot-2"), _row("slot-3", enabled=False), _row("slot-4"))
+    enabled = [replace(SLOT_A, slot_id=slot_id) for slot_id in ("slot-1", "slot-2", "slot-4")]
+    rows = (*enabled[:2], replace(SLOT_A, slot_id="slot-3", enabled=False), enabled[2])
     assert [row.slot_id for row in open_rows(rows, state_dir)] == ["slot-1", "slot-4"]

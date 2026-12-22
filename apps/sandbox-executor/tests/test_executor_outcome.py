@@ -26,6 +26,7 @@ from tests.executor_fixtures import (
     _validate_stub,
     _workspace_is_mounted,  # noqa: F401  (autouse fixture)
 )
+from tests.shallow_wrapper_helpers import checked_git
 
 NOT_RECORDED_LINE = (
     "Error: plan I-456/P-123/_ was not executed: its entropy 8.0 exceeds the entropy budget 5.0 and it lists "
@@ -282,32 +283,28 @@ def test_main_over_budget_on_a_parentless_commit_is_not_recorded_and_exits_1(
     assert [row["status"] for row in rows] == ["over_budget"]
 
 
-def _git(cwd: str | Path, *args: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True)
-
-
 def _init_over_budget_workspace(root: Path, plan_branch: str, plan_row: dict[str, object]) -> tuple[Path, Path]:
     origin = root / "origin.git"
     seed = root / "seed"
     workspace = root / "workspace"
     subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(origin)], check=True, capture_output=True)
     subprocess.run(["git", "init", "-q", "-b", "main", str(seed)], check=True, capture_output=True)
-    _git(seed, "config", "user.email", "test@example.test")
-    _git(seed, "config", "user.name", "Test")
+    checked_git(seed, "config", "user.email", "test@example.test")
+    checked_git(seed, "config", "user.name", "Test")
     ledger_dir = seed / "holon-knowledge" / "ledger"
     ledger_dir.mkdir(parents=True)
     (ledger_dir / "intents.jsonl").write_text(
         json.dumps({"branch": "I-456/_", "slug": "parent-intent"}) + "\n", encoding="utf-8"
     )
-    _git(seed, "add", "-A")
-    _git(seed, "commit", "-q", "-m", "intent")
+    checked_git(seed, "add", "-A")
+    checked_git(seed, "commit", "-q", "-m", "intent")
     (ledger_dir / "plans.jsonl").write_text(json.dumps(plan_row) + "\n", encoding="utf-8")
-    _git(seed, "add", "-A")
-    _git(seed, "commit", "-q", "-m", "plan")
-    _git(seed, "push", "-q", str(origin), f"HEAD:refs/heads/{plan_branch}")
+    checked_git(seed, "add", "-A")
+    checked_git(seed, "commit", "-q", "-m", "plan")
+    checked_git(seed, "push", "-q", str(origin), f"HEAD:refs/heads/{plan_branch}")
     # why: the host fetched the plan branch into the worktree it mounts.
-    _git(root, "clone", "-q", "--branch", plan_branch, str(origin), str(workspace))
-    _git(workspace, "checkout", "-q", "--detach")
+    checked_git(root, "clone", "-q", "--branch", plan_branch, str(origin), str(workspace))
+    checked_git(workspace, "checkout", "-q", "--detach")
     return origin, workspace
 
 
@@ -318,7 +315,7 @@ def test_main_over_budget_commits_locally_exits_with_the_refusal_code_and_never_
     plan_row = {"plan_id": "P-123", "intent_branch": "I-456/_", "entropy": 8.0, "entropy_budget": 5.0}
     runner = _FakeRunner()
     origin, workspace = _init_over_budget_workspace(tmp_path, plan_branch, plan_row)
-    origin_refs = _git(origin, "for-each-ref", "--format=%(refname)").stdout
+    origin_refs = checked_git(origin, "for-each-ref", "--format=%(refname)", strip=False)
 
     monkeypatch.setenv("HOLON_TARGET_WORKTREE", str(workspace))
     monkeypatch.setattr("sandbox_executor.entrypoint.executor.seams.get_runner", lambda *_args, **_kwargs: runner)
@@ -332,10 +329,12 @@ def test_main_over_budget_commits_locally_exits_with_the_refusal_code_and_never_
         executor.main()
     captured = capsys.readouterr()
 
-    heads = _git(workspace, "for-each-ref", "--format=%(refname:short)", "refs/heads/I-456/P-123/").stdout.split()
+    heads = checked_git(
+        workspace, "for-each-ref", "--format=%(refname:short)", "refs/heads/I-456/P-123/", strip=False
+    ).split()
     local = [ref for ref in heads if ref != plan_branch]
     rows = read_merged_rows_at_ref(str(workspace), local[0], "executions.jsonl")
-    origin_after = _git(origin, "for-each-ref", "--format=%(refname)").stdout
+    origin_after = checked_git(origin, "for-each-ref", "--format=%(refname)", strip=False)
 
     assert runner.build_cmd_calls == 0
     # why: the refusal exit code tells the flow the over_budget row is recorded on a local execution branch.

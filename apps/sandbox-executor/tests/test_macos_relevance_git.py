@@ -10,6 +10,7 @@ from scripts.ci_bookkeeping_chain import Decision
 from scripts.macos_relevance import judge_commit, replay_commit
 from scripts.macos_relevance_git import (
     ChangedFile,
+    GitRunner,
     blob_text,
     commit_parents,
     first_parent_commits,
@@ -31,12 +32,12 @@ BASE_FILES = {
 class FixtureRepo:
     def __init__(self, root: Path) -> None:
         self.root = root
+        self.run: GitRunner = lambda args: (
+            subprocess.run(["git", *args], cwd=root, check=True, capture_output=True).stdout
+        )
         subprocess.run(["git", "init", "-q", "-b", "main", str(root)], check=True, capture_output=True)
         self.write(BASE_FILES)
         self.commit("base")
-
-    def run(self, args: Sequence[str]) -> bytes:
-        return subprocess.run(["git", *args], cwd=self.root, check=True, capture_output=True).stdout
 
     def git(self, *args: str) -> str:
         return self.run(args).decode("utf-8").strip()

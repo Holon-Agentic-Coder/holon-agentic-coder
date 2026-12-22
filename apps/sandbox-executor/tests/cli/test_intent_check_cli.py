@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 import os
-import subprocess
 from pathlib import Path
 
 import pytest
@@ -10,6 +9,8 @@ from sandbox_executor import cli
 from sandbox_executor.cli.commands import discover
 from sandbox_executor.harness_reference_patterns import sample_reference
 from sandbox_executor.intent_assumption_rules import default_assumptions_fields
+
+from tests.shallow_wrapper_helpers import checked_git
 
 _FILES = {
     "src/pkg/__init__.py": "",
@@ -19,20 +20,16 @@ _FILES = {
 }
 
 
-def _git(repo: Path, *args: str, env: dict[str, str] | None = None) -> str:
-    return subprocess.run(["git", *args], cwd=repo, env=env, check=True, capture_output=True, text=True).stdout
-
-
 @pytest.fixture
 def repo(tmp_path: Path) -> Path:
     path = tmp_path / "repo"
     path.mkdir()
-    _git(path, "init", "-b", "main", "-q")
+    checked_git(path, "init", "-b", "main", "-q")
     for rel, text in _FILES.items():
         (path / rel).parent.mkdir(parents=True, exist_ok=True)
         (path / rel).write_text(text, encoding="utf-8")
-        _git(path, "add", rel)
-        _git(path, "commit", "-q", "-m", f"add {rel}")
+        checked_git(path, "add", rel)
+        checked_git(path, "commit", "-q", "-m", f"add {rel}")
     return path
 
 
@@ -60,8 +57,8 @@ def _snapshot(repo: Path) -> tuple[bytes, int, str, str, list[str]]:
     index = repo / ".git" / "index"
     index_bytes, index_mtime = index.read_bytes(), index.stat().st_mtime_ns
     env = {**os.environ, "GIT_OPTIONAL_LOCKS": "0"}
-    status = _git(repo, "status", "--porcelain", "--untracked-files=all", env=env)
-    head = _git(repo, "rev-parse", "HEAD", env=env)
+    status = checked_git(repo, "status", "--porcelain", "--untracked-files=all", env=env, strip=False)
+    head = checked_git(repo, "rev-parse", "HEAD", env=env, strip=False)
     refs = sorted(path.relative_to(repo).as_posix() for path in (repo / ".git" / "refs").rglob("*"))
     return index_bytes, index_mtime, status, head, refs
 

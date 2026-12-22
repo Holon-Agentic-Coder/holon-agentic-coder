@@ -21,6 +21,7 @@ from sandbox_executor.calibration_follow_up_ledger import GitRepo
 from sandbox_executor.flow.github.adapter import GitHubAdapter
 from sandbox_executor.flow.stage5 import Stage5Outcome, Stage5Steps
 
+from tests.shallow_wrapper_helpers import checked_git
 from tests.test_calibration_follow_up_ledger import (
     CALIBRATED_BRANCH,
     CANONICAL,
@@ -31,10 +32,9 @@ from tests.test_calibration_follow_up_ledger import (
     REPORT_PATH,
     ROW_C,
     ROW_PENDING_NEW,
-    blob,
+    blobs,
     build_calibrated_topology,
     commit_files,
-    git,
     make_origin_and_clone,
 )
 
@@ -127,7 +127,7 @@ def seams_for(repo: Path, gh: FakeGh, stage5_calls: list[str], clock: FakeClock 
 
 
 def ref_snapshot(repo: Path) -> tuple[str, str]:
-    return git(repo, "for-each-ref"), git(repo.parent / "origin.git", "for-each-ref")
+    return checked_git(repo, "for-each-ref"), checked_git(repo.parent / "origin.git", "for-each-ref")
 
 
 def run_follow_up(repo: Path, gh: FakeGh, *, dry_run: bool = False, clock: FakeClock | None = None) -> FollowUpResult:
@@ -177,16 +177,18 @@ def test_merged_pr_lands_report_and_missing_rows_through_a_gated_follow_up_pr(re
     assert logged[0] == (
         f"PR #598 was merged before calibration at {MERGE_SHA}; landing the calibration through a follow-up PR."
     )
-    remote_tip = git(repo.parent / "origin.git", "rev-parse", FOLLOW_UP_BRANCH)
+    remote_tip = checked_git(repo.parent / "origin.git", "rev-parse", FOLLOW_UP_BRANCH)
     assert remote_tip == result.follow_up_sha
-    assert git(repo, "rev-parse", f"{remote_tip}^") == git(repo, "rev-parse", "origin/main")
+    assert checked_git(repo, "rev-parse", f"{remote_tip}^") == checked_git(repo, "rev-parse", "origin/main")
     assert (
-        git(repo, "log", "-1", "--format=%s", remote_tip) == "chore(calibration): land calibration for merged PR #598"
+        checked_git(repo, "log", "-1", "--format=%s", remote_tip)
+        == "chore(calibration): land calibration for merged PR #598"
     )
-    for path in (CANONICAL, PENDING):
-        assert blob(repo, remote_tip, path).startswith(blob(repo, "origin/main", path))
-    assert blob(repo, remote_tip, CANONICAL).endswith(f"{ROW_C}\n".encode())
-    assert blob(repo, remote_tip, PENDING).endswith(f"{ROW_PENDING_NEW}\n".encode())
+    landed = blobs(repo, remote_tip, CANONICAL, PENDING)
+    for path, base_content in blobs(repo, "origin/main", CANONICAL, PENDING).items():
+        assert landed[path].startswith(base_content)
+    assert landed[CANONICAL].endswith(f"{ROW_C}\n".encode())
+    assert landed[PENDING].endswith(f"{ROW_PENDING_NEW}\n".encode())
     assert result.rows_appended == {CANONICAL: 1, PENDING: 1, PENDING_PLANS: 1}
     assert (result.report_path, result.calibrated_branch, result.merged_head) == (
         REPORT_PATH,
@@ -222,23 +224,23 @@ def test_rerun_appends_nothing_creates_no_commit_and_edits_the_pr(repo: Path) ->
     assert rerun.exit_code == 0
     assert rerun.rows_appended == {}
     assert rerun.follow_up_sha == first.follow_up_sha
-    assert git(repo.parent / "origin.git", "rev-parse", FOLLOW_UP_BRANCH) == first.follow_up_sha
+    assert checked_git(repo.parent / "origin.git", "rev-parse", FOLLOW_UP_BRANCH) == first.follow_up_sha
     assert any(call[:2] == ["pr", "edit"] for call in rerun_gh.calls)
     assert not any(call[:2] == ["pr", "create"] for call in rerun_gh.calls)
 
 
 def test_rerun_after_stage5_regenerates_the_report_stacks_no_commit(repo: Path) -> None:
     first = run_follow_up(repo, FakeGh((0, json.dumps(merged_payload()))))
-    git(repo, "checkout", "-q", CALIBRATED_BRANCH)
+    checked_git(repo, "checkout", "-q", CALIBRATED_BRANCH)
     commit_files(repo, {REPORT_PATH: b"# Calibration\nGenerated: later\n"}, "regenerated report")
-    git(repo, "checkout", "-q", "main")
+    checked_git(repo, "checkout", "-q", "main")
     rerun_gh = FakeGh((0, json.dumps(merged_payload())))
     rerun_gh.created = True
 
     rerun = run_follow_up(repo, rerun_gh)
 
     assert (rerun.exit_code, rerun.follow_up_sha) == (0, first.follow_up_sha)
-    assert git(repo.parent / "origin.git", "rev-parse", FOLLOW_UP_BRANCH) == first.follow_up_sha
+    assert checked_git(repo.parent / "origin.git", "rev-parse", FOLLOW_UP_BRANCH) == first.follow_up_sha
 
 
 def test_a_closed_follow_up_pr_is_replaced_by_a_new_pr_instead_of_edited(repo: Path) -> None:
@@ -260,7 +262,7 @@ def test_dry_run_builds_the_branch_locally_pushes_nothing_and_opens_no_pr(repo: 
 
     assert result.exit_code == 0
     assert result.dry_run
-    assert git(repo, "rev-parse", f"refs/heads/{FOLLOW_UP_BRANCH}") == result.follow_up_sha
+    assert checked_git(repo, "rev-parse", f"refs/heads/{FOLLOW_UP_BRANCH}") == result.follow_up_sha
     assert ref_snapshot(repo)[1] == origin_refs
     assert len(gh.calls) == 1
 
@@ -299,10 +301,10 @@ def test_ci_gate_waits_for_pending_checks_that_then_pass(repo: Path) -> None:
 
 
 def test_refuses_an_existing_follow_up_with_foreign_commits_without_running_stage5(repo: Path) -> None:
-    git(repo, "checkout", "-q", "-b", FOLLOW_UP_BRANCH, "origin/main")
+    checked_git(repo, "checkout", "-q", "-b", FOLLOW_UP_BRANCH, "origin/main")
     commit_files(repo, {"src/foreign.py": b"X = 1\n"}, "foreign change")
-    git(repo, "push", "-q", "origin", FOLLOW_UP_BRANCH)
-    git(repo, "checkout", "-q", "main")
+    checked_git(repo, "push", "-q", "origin", FOLLOW_UP_BRANCH)
+    checked_git(repo, "checkout", "-q", "main")
     stage5_calls: list[str] = []
     before = ref_snapshot(repo)
 
@@ -318,9 +320,9 @@ def test_refuses_an_existing_follow_up_with_foreign_commits_without_running_stag
 
 
 def test_refuses_with_a_fetch_hint_when_the_execution_branch_is_gone(repo: Path) -> None:
-    git(repo, "push", "-q", "origin", "--delete", EXECUTION_BRANCH)
-    git(repo, "branch", "-q", "-D", EXECUTION_BRANCH)
-    git(repo, "fetch", "-q", "--prune", "origin")
+    checked_git(repo, "push", "-q", "origin", "--delete", EXECUTION_BRANCH)
+    checked_git(repo, "branch", "-q", "-D", EXECUTION_BRANCH)
+    checked_git(repo, "fetch", "-q", "--prune", "origin")
 
     result = run_follow_up(repo, FakeGh((0, json.dumps(merged_payload()))))
 
@@ -330,8 +332,8 @@ def test_refuses_with_a_fetch_hint_when_the_execution_branch_is_gone(repo: Path)
 
 def test_nothing_to_land_when_the_base_already_has_the_calibration(repo: Path) -> None:
     landed = run_follow_up(repo, FakeGh((0, json.dumps(merged_payload()))), dry_run=True)
-    git(repo, "push", "-q", "origin", f"{landed.follow_up_sha}:refs/heads/main")
-    git(repo, "fetch", "-q", "origin")
+    checked_git(repo, "push", "-q", "origin", f"{landed.follow_up_sha}:refs/heads/main")
+    checked_git(repo, "fetch", "-q", "origin")
     gh = FakeGh((0, json.dumps(merged_payload())))
 
     result = run_follow_up(repo, gh)
@@ -348,16 +350,16 @@ def test_follow_up_branch_name_replaces_the_trailing_underscore(branch: str) -> 
 def squash_merged_execution_with_plan(tmp_path: Path, touch_set_entry: str) -> Path:
     repo = make_origin_and_clone(tmp_path)
     commit_files(repo, {"README.md": b"base\n"}, "base")
-    git(repo, "checkout", "-q", "-b", "I-1/P-2/_")
+    checked_git(repo, "checkout", "-q", "-b", "I-1/P-2/_")
     plan_row = {"plan_id": "P-2", "intent_branch": "I-1", "touch_set": [{"path": touch_set_entry}]}
     plan = {"holon-knowledge/ledger/plans.jsonl": f"{json.dumps(plan_row)}\n".encode()}
     commit_files(repo, plan, "plan")
-    git(repo, "checkout", "-q", "-b", EXECUTION_BRANCH)
+    checked_git(repo, "checkout", "-q", "-b", EXECUTION_BRANCH)
     commit_files(repo, {"src/feature.py": b"VALUE = 1\n"}, "feature")
-    git(repo, "checkout", "-q", "main")
+    checked_git(repo, "checkout", "-q", "main")
     commit_files(repo, {**plan, "src/feature.py": b"VALUE = 1\n"}, "squash merge (#598)")
     commit_files(repo, {"src/other.py": b"OTHER = 2\n"}, "main moves on")
-    git(repo, "push", "-q", "origin", "main", "I-1/P-2/_", EXECUTION_BRANCH)
+    checked_git(repo, "push", "-q", "origin", "main", "I-1/P-2/_", EXECUTION_BRANCH)
     return repo
 
 

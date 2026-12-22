@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import os
-import subprocess
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -14,6 +13,7 @@ from sandbox_executor.flow.dispatch_retry import _dispatch_with_transient_retry
 from sandbox_executor.flow_limits import FlowLimits, flow_limits_scope
 
 from tests.flow.sleep_patch import scoped_sleep_patch
+from tests.shallow_wrapper_helpers import checked_git
 
 _RETRY_MODULE = "sandbox_executor.flow.dispatch_retry"
 # why: a commit dated long ago is older than any try's start, so only work done during a try looks new.
@@ -22,19 +22,15 @@ _PAST_DATE = "2020-01-01T00:00:00Z"
 Step = tuple[int, Callable[[], None] | None]
 
 
-def _git(repo: Path, *args: str, env: dict[str, str] | None = None) -> None:
-    subprocess.run(["git", *args], cwd=str(repo), check=True, capture_output=True, env=env)
-
-
 def _make_past_repo(repo: Path) -> Path:
     repo.mkdir()
-    _git(repo, "init", "-q")
-    _git(repo, "config", "user.name", "Retry Test")
-    _git(repo, "config", "user.email", "retry@test.local")
+    checked_git(repo, "init", "-q")
+    checked_git(repo, "config", "user.name", "Retry Test")
+    checked_git(repo, "config", "user.email", "retry@test.local")
     (repo / "tracked.txt").write_text("original\n", encoding="utf-8")
-    _git(repo, "add", "tracked.txt")
+    checked_git(repo, "add", "tracked.txt")
     past_env = {**os.environ, "GIT_AUTHOR_DATE": _PAST_DATE, "GIT_COMMITTER_DATE": _PAST_DATE}
-    _git(repo, "commit", "-q", "-m", "Initial commit", env=past_env)
+    checked_git(repo, "commit", "-q", "-m", "Initial commit", env=past_env)
     return repo
 
 
@@ -77,7 +73,7 @@ def _write_result(result_file: Path) -> Callable[[], None]:
 
 
 def _commit_now(repo: Path) -> Callable[[], None]:
-    return lambda: _git(repo, "commit", "-q", "--allow-empty", "-m", "Work done during the try")
+    return lambda: checked_git(repo, "commit", "-q", "--allow-empty", "-m", "Work done during the try")
 
 
 def _dispatch_reviewer(context: FlowContext, result_file: Path, **extra: Any) -> int:

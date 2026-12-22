@@ -38,6 +38,7 @@ from tests.flow.helpers import (
     stage4_halts_at_consensus,
 )
 from tests.flow.lookup_patch import patch_lookup_sites
+from tests.shallow_wrapper_helpers import checked_git
 
 _NO_PROXY = FlowProxyChoice(spawn_sidecar=False, attach_running_proxy=False)
 # why: a sentinel tells a summary row without the key apart from one that records None.
@@ -786,34 +787,31 @@ class TestFlowDispatchMergeInteractions:
         assert events[1][1][1:3] == expected
 
     def test_stage5_checks_out_execution_branch_then_commits_reconciliation_on_calibrated(self, tmp_path, monkeypatch):
-        def git(*args: str) -> str:
-            return subprocess.run(["git", *args], cwd=tmp_path, check=True, capture_output=True, text=True).stdout
-
         execution_branch = "I-100-intent/P-200-plan/E-300-exec/_"
         calibrated_branch = "I-100-intent/P-200-plan/E-300-exec/calibrated"
-        git("init", "-q", "-b", "main")
+        checked_git(tmp_path, "init", "-q", "-b", "main")
         _configure_identity(tmp_path)
         ledger = tmp_path / "holon-knowledge" / "ledger" / "executions.jsonl"
         ledger.parent.mkdir(parents=True)
         ledger.write_text("", encoding="utf-8")
-        git("add", "-A")
-        git("commit", "-q", "-m", "initial")
-        git("checkout", "-q", "-b", execution_branch)
+        checked_git(tmp_path, "add", "-A")
+        checked_git(tmp_path, "commit", "-q", "-m", "initial")
+        checked_git(tmp_path, "checkout", "-q", "-b", execution_branch)
         (tmp_path / "src.py").write_text("x = 1\n", encoding="utf-8")
-        git("add", "-A")
-        git("commit", "-q", "-m", "execution change")
-        git("checkout", "-q", "main")  # why: the operator's checkout is elsewhere when Stage 5 starts
-        main_tip = git("rev-parse", "main").strip()
+        checked_git(tmp_path, "add", "-A")
+        checked_git(tmp_path, "commit", "-q", "-m", "execution change")
+        checked_git(tmp_path, "checkout", "-q", "main")  # why: the operator's checkout is elsewhere when Stage 5 starts
+        main_tip = checked_git(tmp_path, "rev-parse", "main")
 
         seen_head: list[str] = []
 
         def fake_run_calibrate(**_kwargs):
-            seen_head.append(git("rev-parse", "--abbrev-ref", "HEAD").strip())
-            git("checkout", "-q", "-B", calibrated_branch)
+            seen_head.append(checked_git(tmp_path, "rev-parse", "--abbrev-ref", "HEAD"))
+            checked_git(tmp_path, "checkout", "-q", "-B", calibrated_branch)
             (tmp_path / "plans").mkdir()
             (tmp_path / "plans" / "P-200-plan_calibration.md").write_text("# Calibration\n", encoding="utf-8")
-            git("add", "plans")
-            git("commit", "-q", "-m", "calibration report")
+            checked_git(tmp_path, "add", "plans")
+            checked_git(tmp_path, "commit", "-q", "-m", "calibration report")
             return SimpleNamespace(
                 calibrated_branch=calibrated_branch,
                 to_dict=lambda: {"calibrated_branch": calibrated_branch},
@@ -835,10 +833,14 @@ class TestFlowDispatchMergeInteractions:
 
         assert res.status == StageStatus.SUCCESS
         assert seen_head == [execution_branch]
-        assert git("log", "-1", "--format=%s", calibrated_branch).strip() == (
+        assert checked_git(tmp_path, "log", "-1", "--format=%s", calibrated_branch) == (
             "chore(calibration): record stage 5 reconciliation"
         )
-        assert "ACT-RECON-1" in git("show", f"{calibrated_branch}:holon-knowledge/ledger/executions.jsonl")
-        assert git("rev-parse", execution_branch).strip() == git("rev-parse", calibrated_branch).strip()
-        assert git("rev-parse", "main").strip() == main_tip
-        assert git("status", "--porcelain").strip() == ""
+        assert "ACT-RECON-1" in checked_git(
+            tmp_path, "show", f"{calibrated_branch}:holon-knowledge/ledger/executions.jsonl", strip=False
+        )
+        assert checked_git(tmp_path, "rev-parse", execution_branch) == checked_git(
+            tmp_path, "rev-parse", calibrated_branch
+        )
+        assert checked_git(tmp_path, "rev-parse", "main") == main_tip
+        assert checked_git(tmp_path, "status", "--porcelain") == ""

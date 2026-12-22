@@ -21,6 +21,7 @@ from tests.executor_fixtures import (
     _validate_stub,
     _workspace_is_mounted,  # noqa: F401  (autouse fixture)
 )
+from tests.shallow_wrapper_helpers import checked_git
 
 _PLAN_BRANCH = "I-456/P-123/_"
 
@@ -51,10 +52,6 @@ def _create_workspace(tmp_path: Path, plan_branch: str = _PLAN_BRANCH) -> tuple[
     return bare_dir, plan_tip, workspace_dir
 
 
-def _git_stdout(cwd: str, *args: str) -> str:
-    return subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, check=True).stdout.strip()
-
-
 def _add_local_submodule(base_dir: str, workspace_dir: str, name: str = "holon-coherence") -> str:
     sub_src = os.path.join(base_dir, f"{name}_src")
     subprocess.run(["git", "init", "-q", "-b", "main", sub_src], check=True)
@@ -69,7 +66,7 @@ def _add_local_submodule(base_dir: str, workspace_dir: str, name: str = "holon-c
         check=True,
     )
     subprocess.run(["git", "commit", "-qm", f"add {name} submodule"], cwd=workspace_dir, check=True)
-    rel_mod = _git_stdout(workspace_dir, "rev-parse", "--git-path", f"modules/{name}")
+    rel_mod = checked_git(workspace_dir, "rev-parse", "--git-path", f"modules/{name}")
     return rel_mod if os.path.isabs(rel_mod) else os.path.join(workspace_dir, rel_mod)
 
 
@@ -290,8 +287,8 @@ def test_lock_repair_finds_an_abandoned_index_lock_in_a_linked_worktree(
 ) -> None:
     _, _, workspace_dir = _create_workspace(tmp_path)
     linked = str(tmp_path / "linked")
-    _git_stdout(workspace_dir, "worktree", "add", "--detach", linked, "HEAD")
-    abandoned = os.path.join(_git_stdout(linked, "rev-parse", "--absolute-git-dir"), "index.lock")
+    checked_git(workspace_dir, "worktree", "add", "--detach", linked, "HEAD")
+    abandoned = os.path.join(checked_git(linked, "rev-parse", "--absolute-git-dir"), "index.lock")
     Path(abandoned).write_text("abandoned by a timed-out git command", encoding="utf-8")
     stale_age = time.time() - 3600
     os.utime(abandoned, (stale_age, stale_age))
@@ -324,11 +321,11 @@ def test_missing_head_is_restored_on_the_execution_branch(tmp_path: Path) -> Non
         is True
     )
 
-    head_ref = _git_stdout(workspace_dir, "symbolic-ref", "HEAD")
+    head_ref = checked_git(workspace_dir, "symbolic-ref", "HEAD")
     assert head_ref == f"refs/heads/{exec_branch}", (
         "HEAD was restored onto an arbitrary branch instead of the execution branch"
     )
-    assert _git_stdout(workspace_dir, "rev-parse", "HEAD") == plan_tip
+    assert checked_git(workspace_dir, "rev-parse", "HEAD") == plan_tip
     assert [d for d in os.listdir(workspace_dir) if d.startswith(".git-unusable-")] == []
 
 
@@ -363,11 +360,11 @@ def test_submodule_gitfile_container_path_drift_is_probed_and_repaired(tmp_path:
     assert rewritten.startswith("gitdir: ")
     assert not os.path.isabs(rewritten.removeprefix("gitdir: "))
 
-    worktree = _git_stdout(
+    worktree = checked_git(
         workspace_dir, "config", "--file", os.path.join(module_git_dir, "config"), "--get", "core.worktree"
     )
     assert not os.path.isabs(worktree)
-    assert _git_stdout(os.path.join(workspace_dir, "holon-coherence"), "rev-parse", "--is-inside-work-tree") == "true"
+    assert checked_git(os.path.join(workspace_dir, "holon-coherence"), "rev-parse", "--is-inside-work-tree") == "true"
     subprocess.run(["git", "checkout", "-q", "-b", "verify-repaired-checkout"], cwd=workspace_dir, check=True)
 
 
@@ -397,7 +394,7 @@ def test_submodule_gitfile_repair_in_linked_worktree(tmp_path: Path) -> None:
     rewritten = gitfile.read_text(encoding="utf-8").strip()
     assert rewritten.startswith("gitdir: ")
     assert not os.path.isabs(rewritten.removeprefix("gitdir: "))
-    assert _git_stdout(os.path.join(wt_dir, "holon-coherence"), "rev-parse", "--is-inside-work-tree") == "true"
+    assert checked_git(os.path.join(wt_dir, "holon-coherence"), "rev-parse", "--is-inside-work-tree") == "true"
 
 
 def test_unrepairable_submodule_gitfile_fails_closed(capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
@@ -424,7 +421,7 @@ def test_unrepairable_submodule_gitfile_in_linked_worktree_fails_closed(
     _, _, workspace_dir = _create_workspace(tmp_path)
     main_module_git_dir = _add_local_submodule(str(tmp_path), workspace_dir)
     main_config = os.path.join(main_module_git_dir, "config")
-    main_worktree_before = _git_stdout(workspace_dir, "config", "--file", main_config, "--get", "core.worktree")
+    main_worktree_before = checked_git(workspace_dir, "config", "--file", main_config, "--get", "core.worktree")
 
     wt_dir = str(tmp_path / "linked_wt")
     subprocess.run(["git", "worktree", "add", "-q", "-b", "linked", wt_dir], cwd=workspace_dir, check=True)
@@ -433,7 +430,7 @@ def test_unrepairable_submodule_gitfile_in_linked_worktree_fails_closed(
         cwd=wt_dir,
         check=True,
     )
-    wt_mod_rel = _git_stdout(wt_dir, "rev-parse", "--git-path", "modules/holon-coherence")
+    wt_mod_rel = checked_git(wt_dir, "rev-parse", "--git-path", "modules/holon-coherence")
     wt_module_git_dir = wt_mod_rel if os.path.isabs(wt_mod_rel) else os.path.join(wt_dir, wt_mod_rel)
     shutil.rmtree(wt_module_git_dir)
 
@@ -449,6 +446,6 @@ def test_unrepairable_submodule_gitfile_in_linked_worktree_fails_closed(
     assert "holon-coherence/.git" in capsys.readouterr().err
     assert wt_gitfile.read_text(encoding="utf-8") == broken_pointer
 
-    main_worktree_after = _git_stdout(workspace_dir, "config", "--file", main_config, "--get", "core.worktree")
+    main_worktree_after = checked_git(workspace_dir, "config", "--file", main_config, "--get", "core.worktree")
     assert main_worktree_after == main_worktree_before
-    assert _git_stdout(os.path.join(workspace_dir, "holon-coherence"), "rev-parse", "--is-inside-work-tree") == "true"
+    assert checked_git(os.path.join(workspace_dir, "holon-coherence"), "rev-parse", "--is-inside-work-tree") == "true"

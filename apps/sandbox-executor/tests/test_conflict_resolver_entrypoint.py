@@ -13,36 +13,34 @@ from sandbox_executor.entrypoint import conflict_resolver, conflict_resolver_ver
 from sandbox_executor.entrypoint.conflict_resolver import DECISION_PATH, TEMPLATE_PATH, ResolverInput
 from sandbox_executor.test_slots import SLOT_DIR_NAME
 
+from tests.shallow_wrapper_helpers import checked_git
+
 REPO_ROOT = Path(__file__).resolve().parents[3]
 DISPATCHER = Path(__file__).resolve().parent.parent / "entrypoint" / "role_dispatcher.sh"
 GIT_WRITES = {"add", "commit", "merge", "checkout", "reset", "stash", "rebase", "push", "rm", "restore", "switch"}
 MARKED = "<<<<<<< HEAD\nours = 1\n=======\ntheirs = 2\n>>>>>>> target\n"
 
 
-def _git(repo: Path, *args: str) -> str:
-    return subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, text=True).stdout
-
-
 @pytest.fixture
 def repo(tmp_path: Path) -> Path:
     root = tmp_path / "repo"
     root.mkdir()
-    _git(root, "init", "-q", "-b", "main")
-    _git(root, "config", "user.email", "t@example.com")
-    _git(root, "config", "user.name", "T")
+    checked_git(root, "init", "-q", "-b", "main")
+    checked_git(root, "config", "user.email", "t@example.com")
+    checked_git(root, "config", "user.name", "T")
     (root / TEMPLATE_PATH).parent.mkdir(parents=True)
     shutil.copy(REPO_ROOT / TEMPLATE_PATH, root / TEMPLATE_PATH)
     (root / "a.py").write_text("base = 0\n", encoding="utf-8")
     (root / "other.py").write_text("other = 0\n", encoding="utf-8")
-    _git(root, "add", "-A")
-    _git(root, "commit", "-qm", "base")
+    checked_git(root, "add", "-A")
+    checked_git(root, "commit", "-qm", "base")
     (root / "a.py").write_text(MARKED, encoding="utf-8")
     return root
 
 
 @pytest.fixture
 def request_input(repo: Path) -> ResolverInput:
-    base = _git(repo, "rev-parse", "HEAD").strip()
+    base = checked_git(repo, "rev-parse", "HEAD")
     return ResolverInput(("a.py",), base, "HEAD", "HEAD", "origin/main", {"intent_id": "I-1"}, "", "claude-haiku-4-5")
 
 
@@ -132,7 +130,7 @@ def test_success_writes_a_resolved_result_and_issues_no_git_write(harness, repo,
     assert result["verdict"] == "resolved" and result["lint_exit"] == 0 and result["test_exit"] == 0
     git_subcommands = {call[3] for call in harness.calls if call[0] == "git"}
     assert git_subcommands and not git_subcommands & GIT_WRITES
-    assert _git(repo, "status", "--porcelain", "--untracked-files=no").strip() == "M a.py"
+    assert checked_git(repo, "status", "--porcelain", "--untracked-files=no") == "M a.py"
 
 
 def test_agent_failure_gives_agent_failed_without_verification(harness, repo, request_input):

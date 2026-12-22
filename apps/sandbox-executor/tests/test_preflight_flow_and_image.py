@@ -16,6 +16,7 @@ from sandbox_executor.launcher.coherence import FlowProxyChoice
 from sandbox_executor.preflight import PreflightResult, PreflightStatus, run_preflight_probe
 
 from tests.leak_assertions import assert_no_leak, make_probe
+from tests.shallow_wrapper_helpers import checked_git
 
 _NO_PROXY = FlowProxyChoice(spawn_sidecar=False, attach_running_proxy=False)
 _CLI_PROBE = "sandbox_executor.cli.preflight.run_preflight_probe"
@@ -131,10 +132,6 @@ def _record_probe(seen):
     return runner_fn
 
 
-def _git(repo, *args):
-    return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, check=True).stdout
-
-
 @pytest.fixture
 def flow_repo(probe_env):
     repo = probe_env / "repo"
@@ -144,9 +141,9 @@ def flow_repo(probe_env):
         (ledger_dir / f"{name}.jsonl").write_text(json.dumps({"seed": name}) + "\n", encoding="utf-8")
     intent_file = repo / "intent.json"
     intent_file.write_text(json.dumps({"slug": "preflight-abort", "description": "d", "goal": "g"}), encoding="utf-8")
-    _git(repo.parent, "init", "-q", str(repo))
-    _git(repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "add", ".")
-    _git(repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "seed")
+    checked_git(repo.parent, "init", "-q", str(repo))
+    checked_git(repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "add", ".")
+    checked_git(repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "seed")
     return repo, intent_file
 
 
@@ -156,7 +153,7 @@ def test_quota_exhausted_probe_aborts_flow_before_stage_one(flow_repo, monkeypat
     monkeypatch.setenv("HOLON_MODEL", "gemini-3.8-flash-medium")
     ledger_dir = repo / "holon-knowledge" / "ledger"
     before = {p.name: p.read_bytes() for p in ledger_dir.iterdir()}
-    refs_before = _git(repo, "for-each-ref")
+    refs_before = checked_git(repo, "for-each-ref", strip=False)
     probe = _CallRecorder(return_value=_result(PreflightStatus.QUOTA_EXHAUSTED))
     intent_stage = _CallRecorder()
     pipeline = _CallRecorder()
@@ -173,8 +170,8 @@ def test_quota_exhausted_probe_aborts_flow_before_stage_one(flow_repo, monkeypat
     assert not intent_stage.called
     assert not pipeline.called
     assert not flow_git.called
-    assert _git(repo, "branch", "--list", "I-*").strip() == ""
-    assert _git(repo, "for-each-ref") == refs_before
+    assert checked_git(repo, "branch", "--list", "I-*") == ""
+    assert checked_git(repo, "for-each-ref", strip=False) == refs_before
     assert {p.name: p.read_bytes() for p in ledger_dir.iterdir()} == before
     assert not os.path.exists(get_default_checkpoint_path(str(repo), "preflight-abort"))
     assert not (repo / ".holon").exists()

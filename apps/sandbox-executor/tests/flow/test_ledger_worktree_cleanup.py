@@ -20,6 +20,7 @@ from sandbox_executor.ledger import LedgerRewriteError, validate_ledger_file_uni
 
 from tests.flow.helpers import _git, _ledger_rows
 from tests.flow_repo_templates import derived_template, replace_with_copy
+from tests.shallow_wrapper_helpers import checked_git
 
 BRANCH = "I-1-x/P-2-y/E-3-z/_"
 LEDGER_REL = "holon-knowledge/ledger/executions.jsonl"
@@ -154,11 +155,6 @@ def _unstamped(row: dict[str, Any]) -> dict[str, Any]:
     return {key: value for key, value in row.items() if key != "created_at"}
 
 
-def _show(repo: Path, spec: str) -> str:
-    # why: the shared _git helper strips output, and this needs it exact.
-    return subprocess.run(["git", "show", spec], cwd=repo, check=True, capture_output=True, text=True).stdout
-
-
 def test_a_successful_ledger_step_leaves_no_worktree_and_no_temp_directory(ledger_repos):
     assert ledger_repos.append() is None
 
@@ -169,7 +165,7 @@ def test_a_successful_ledger_step_leaves_no_worktree_and_no_temp_directory(ledge
 def test_a_successful_ledger_step_makes_the_same_commit_and_push(ledger_repos):
     host, origin = ledger_repos.host, ledger_repos.origin
     previous_tip = ledger_repos.origin_tip()
-    previous_content = _show(origin, f"{previous_tip}:{LEDGER_REL}")
+    previous_content = checked_git(origin, "show", f"{previous_tip}:{LEDGER_REL}", strip=False)
 
     assert ledger_repos.append() is None
 
@@ -184,8 +180,10 @@ def test_a_successful_ledger_step_makes_the_same_commit_and_push(ledger_repos):
         identity["GIT_COMMITTER_EMAIL"],
     ]
     assert _git(origin, "diff", "--name-only", previous_tip, tip).splitlines() == [FRAGMENT_REL]
-    assert _show(origin, f"{tip}:{LEDGER_REL}") == previous_content
-    [written] = [json.loads(line) for line in _show(origin, f"{tip}:{FRAGMENT_REL}").splitlines()]
+    assert checked_git(origin, "show", f"{tip}:{LEDGER_REL}", strip=False) == previous_content
+    [written] = [
+        json.loads(line) for line in checked_git(origin, "show", f"{tip}:{FRAGMENT_REL}", strip=False).splitlines()
+    ]
     assert _unstamped(written) == NEW_ROW
     assert _ledger_rows(origin, tip, "executions.jsonl") == [EARLIER_ROW, written]
     assert _git(host, "rev-parse", f"refs/remotes/origin/{BRANCH}") == tip

@@ -15,7 +15,6 @@ from tests.stress_support import (
     child_context,
     child_env,
     child_suite_command,
-    git_head,
     run_child,
     survival_violations,
 )
@@ -57,7 +56,9 @@ def test_suite_run_from_live_executor_workspace_preserves_workspace_and_history(
         )
         assert clone.returncode == 0, f"Failed to clone the repository into the simulated workspace:\n{clone.stderr}"
 
-        head_before = git_head(workspace)
+        head_before = subprocess.run(
+            ["git", "rev-parse", "HEAD"], cwd=workspace, capture_output=True, text=True, timeout=60, check=False
+        )
         assert head_before.returncode == 0, f"Clone has no HEAD: {head_before.stderr}"
         head_sha = head_before.stdout.strip()
 

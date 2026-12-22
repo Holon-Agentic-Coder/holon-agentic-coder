@@ -21,7 +21,6 @@ from tests.stress_support import (
     child_context,
     child_env,
     child_suite_command,
-    git_head,
     run_child,
     seed_canary_workspace,
     survival_violations,
@@ -109,7 +108,9 @@ def _survival_check(body: str, tmp_path: Path) -> list[str]:
         Path(canary).write_text(SURVIVAL_CANARY_CONTENT)
         _git("add", "-A", cwd=workspace)
         _git("commit", "-q", "-m", "seed", cwd=workspace)
-        head_sha = git_head(workspace).stdout.strip()
+        head_sha = subprocess.run(
+            ["git", "rev-parse", "HEAD"], cwd=workspace, capture_output=True, text=True, timeout=60, check=False
+        ).stdout.strip()
         run_generated_child(context, body, tmp_path, GIT_IDENTITY)
         return survival_violations(workspace, canary, SURVIVAL_CANARY_CONTENT, head_sha)
 

@@ -1,5 +1,4 @@
 import json
-import subprocess
 import textwrap
 from pathlib import Path
 
@@ -7,6 +6,7 @@ import pytest
 
 from scripts import check_self_explaining
 from scripts.self_explaining_comments import find_comments_and_docstrings
+from tests.shallow_wrapper_helpers import checked_git
 
 STEP_SUMMARY_VARIABLE = "GITHUB_STEP_SUMMARY"
 
@@ -36,28 +36,24 @@ def without_inherited_step_summary(monkeypatch):
     monkeypatch.delenv(STEP_SUMMARY_VARIABLE, raising=False)
 
 
-def git(repo: Path, *args: str) -> None:
-    subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True)
-
-
 @pytest.fixture(scope="module")
 def scratch_repo(tmp_path_factory) -> Path:
     repo = tmp_path_factory.mktemp("self-explaining-markdown")
-    git(repo, "init", "-q", "-b", "main")
-    git(repo, "config", "user.name", "Self Explaining Test")
-    git(repo, "config", "user.email", "self-explaining@example.invalid")
+    checked_git(repo, "init", "-q", "-b", "main")
+    checked_git(repo, "config", "user.name", "Self Explaining Test")
+    checked_git(repo, "config", "user.email", "self-explaining@example.invalid")
     (repo / "plans").mkdir(parents=True, exist_ok=True)
     (repo / "plans" / "existing.md").write_text(EXISTING_PLAN, encoding="utf-8")
-    git(repo, "add", ".")
-    git(repo, "commit", "-q", "-m", "base")
-    git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    checked_git(repo, "add", ".")
+    checked_git(repo, "commit", "-q", "-m", "base")
+    checked_git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
     return repo
 
 
 @pytest.fixture
 def repo(scratch_repo: Path) -> Path:
-    git(scratch_repo, "reset", "-q", "--hard", "origin/main")
-    git(scratch_repo, "clean", "-qfd")
+    checked_git(scratch_repo, "reset", "-q", "--hard", "origin/main")
+    checked_git(scratch_repo, "clean", "-qfd")
     return scratch_repo
 
 

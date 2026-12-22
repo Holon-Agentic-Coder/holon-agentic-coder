@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import logging
 import shutil
-import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -111,10 +110,6 @@ def _github(*probes: dict, merge: dict = CLEAN_MERGE, head_sha: str | None = Non
     return FakeGitHub(
         checks_sequence=[checks_for(probe) for probe in probes], standing_view=view_for(merge), head_sha=head_sha
     )
-
-
-def _missing_ref_repo(tmp_path: Path) -> None:
-    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
 
 
 def _probe(*buckets: tuple[str, str]) -> dict:

@@ -21,12 +21,9 @@ from tests.executor_fixtures import (
     _workspace_is_mounted,  # noqa: F401  (autouse fixture)
 )
 from tests.repo_templates import copy_template, finish_template
+from tests.shallow_wrapper_helpers import checked_git
 
 _PLAN = "I-456/P-123/_"
-
-
-def _git(cwd: str, *args: str) -> str:
-    return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True).stdout
 
 
 class _FakeRunner:
@@ -46,7 +43,7 @@ def _salvage_template(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, s
     bare = os.path.join(str(template), "origin.git")
     seed = os.path.join(str(template), "seed")
     subprocess.run(["git", "init", "-q", "--bare", "-b", "main", bare], check=True)
-    _git(bare, "config", "core.hooksPath", os.path.join(bare, "hooks"))
+    checked_git(bare, "config", "core.hooksPath", os.path.join(bare, "hooks"))
     subprocess.run(["git", "init", "-q", "-b", "main", seed], check=True)
     files = {
         ".gitignore": "*.ignored\n",
@@ -62,10 +59,10 @@ def _salvage_template(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, s
         os.makedirs(os.path.dirname(os.path.join(seed, rel)) or seed, exist_ok=True)
         with open(os.path.join(seed, rel), "w") as f:
             f.write(content)
-    _git(seed, "add", "-A")
-    _git(seed, "commit", "-q", "-m", "plan")
-    _git(seed, "push", "-q", bare, f"HEAD:refs/heads/{_PLAN}")
-    plan_tip = _git(seed, "rev-parse", "HEAD").strip()
+    checked_git(seed, "add", "-A")
+    checked_git(seed, "commit", "-q", "-m", "plan")
+    checked_git(seed, "push", "-q", bare, f"HEAD:refs/heads/{_PLAN}")
+    plan_tip = checked_git(seed, "rev-parse", "HEAD")
     finish_template(template)
     return template, plan_tip
 
@@ -91,7 +88,7 @@ class TestExecutorPartialWorkSalvage:
 
     @staticmethod
     def git(cwd: str, *args: str) -> str:
-        return _git(cwd, *args)
+        return checked_git(cwd, *args, strip=False)
 
     @staticmethod
     def dirty_turn(workspace: str, path: str) -> None:

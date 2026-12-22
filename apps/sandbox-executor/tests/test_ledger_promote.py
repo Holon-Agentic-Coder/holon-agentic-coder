@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import subprocess
 from pathlib import Path
 
 import pytest
@@ -13,6 +12,8 @@ from sandbox_executor.ledger.promote_threshold import (
     pending_root_intents,
     promote_every_from_env,
 )
+
+from tests.shallow_wrapper_helpers import checked_git
 
 LEDGER_REL = "holon-knowledge/ledger"
 SEED_ROWS = {
@@ -266,19 +267,15 @@ def test_empty_pending_directories_are_removed_and_others_kept(tmp_path: Path) -
     assert (pending / "intents" / "I-1-a.jsonl").exists()
 
 
-def _git(root: Path, *args: str) -> str:
-    return subprocess.run(["git", *args], cwd=root, check=True, capture_output=True, text=True).stdout
-
-
 def test_promotion_touches_only_ledger_paths(tmp_path: Path) -> None:
     _seed_repo(tmp_path)
     _seed_roots(tmp_path, 3)
     (tmp_path / "README.md").write_text("x\n", encoding="utf-8")
-    _git(tmp_path, "init", "-q")
-    _git(tmp_path, "add", "-A")
-    _git(tmp_path, "commit", "-qm", "seed")
+    checked_git(tmp_path, "init", "-q")
+    checked_git(tmp_path, "add", "-A")
+    checked_git(tmp_path, "commit", "-qm", "seed")
     promote(str(tmp_path), force=True, environ={})
-    changed = [line[3:] for line in _git(tmp_path, "status", "--porcelain", "-uall").splitlines()]
+    changed = [line[3:] for line in checked_git(tmp_path, "status", "--porcelain", "-uall", strip=False).splitlines()]
     assert changed and all(path.startswith(f"{LEDGER_REL}/") for path in changed)
 
 

@@ -1,5 +1,4 @@
 import json
-import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -24,6 +23,7 @@ from sandbox_executor.ledger import read_merged_rows, read_merged_text
 
 from tests.calibrate_scenarios import approved_at_execution_head
 from tests.flow.helpers import _dispatch_context, _prefix, _review_loop_gh_stubs, seed_empty_ledger
+from tests.shallow_wrapper_helpers import checked_git
 
 
 def _patch_sites(monkeypatch: pytest.MonkeyPatch, targets: tuple[str, ...], fake: Any) -> None:
@@ -263,20 +263,17 @@ class TestFlowStages:
     def test_stage5_calibrate_failure_appends_uncommitted_failure_act_cal(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ):
-        def git(*args: str) -> str:
-            return subprocess.run(["git", *args], cwd=tmp_path, check=True, capture_output=True, text=True).stdout
-
-        git("init", "-q", "-b", "main")
-        git("config", "user.email", "test@example.com")
-        git("config", "user.name", "Test")
+        checked_git(tmp_path, "init", "-q", "-b", "main")
+        checked_git(tmp_path, "config", "user.email", "test@example.com")
+        checked_git(tmp_path, "config", "user.name", "Test")
         ledger = tmp_path / "holon-knowledge" / "ledger" / "executions.jsonl"
         ledger.parent.mkdir(parents=True)
         ledger.write_text("", encoding="utf-8")
-        git("add", "-A")
-        git("commit", "-q", "-m", "initial")
-        head_before = git("rev-parse", "HEAD").strip()
+        checked_git(tmp_path, "add", "-A")
+        checked_git(tmp_path, "commit", "-q", "-m", "initial")
+        head_before = checked_git(tmp_path, "rev-parse", "HEAD")
         # why: Stage 5 checks the execution branch out itself before calibrating
-        git("branch", "I-100-intent/P-200-plan/E-300-exec/_")
+        checked_git(tmp_path, "branch", "I-100-intent/P-200-plan/E-300-exec/_")
 
         ctx = FlowContext(
             repo_dir=str(tmp_path),
@@ -301,11 +298,11 @@ class TestFlowStages:
         assert cal_rows[0]["calibration_report_path"] == "plans/I-100-intent/P-200-plan_calibration.md"
 
         # why: a failed calibration commits nothing; the worktree returns to its start branch with only the row
-        assert git("rev-parse", "--abbrev-ref", "HEAD").strip() == "main"
-        assert git("rev-parse", "HEAD").strip() == head_before
-        assert git("rev-parse", "main").strip() == head_before
-        assert git("branch", "--list", "*calibrated").strip() == ""
-        status = git("status", "--porcelain", "--untracked-files=all")
+        assert checked_git(tmp_path, "rev-parse", "--abbrev-ref", "HEAD") == "main"
+        assert checked_git(tmp_path, "rev-parse", "HEAD") == head_before
+        assert checked_git(tmp_path, "rev-parse", "main") == head_before
+        assert checked_git(tmp_path, "branch", "--list", "*calibrated") == ""
+        status = checked_git(tmp_path, "status", "--porcelain", "--untracked-files=all", strip=False)
         assert "holon-knowledge/ledger/pending/executions/" in status
         assert "plans/I-100-intent/P-200-plan_calibration.md" not in status
 
@@ -313,27 +310,24 @@ class TestFlowStages:
     def test_stage5_calibrate_failure_on_calibrated_branch_commits_nothing(
         self, tmp_path: Path, scenario: str, monkeypatch: pytest.MonkeyPatch
     ):
-        def git(*args: str) -> str:
-            return subprocess.run(["git", *args], cwd=tmp_path, check=True, capture_output=True, text=True).stdout
-
         execution_branch = "I-100-intent/P-200-plan/E-300-exec/_"
         calibrated_branch = "I-100-intent/P-200-plan/E-300-exec/calibrated"
-        git("init", "-q", "-b", "main")
-        git("config", "user.email", "test@example.com")
-        git("config", "user.name", "Test")
+        checked_git(tmp_path, "init", "-q", "-b", "main")
+        checked_git(tmp_path, "config", "user.email", "test@example.com")
+        checked_git(tmp_path, "config", "user.name", "Test")
         ledger = tmp_path / "holon-knowledge" / "ledger" / "executions.jsonl"
         ledger.parent.mkdir(parents=True)
         ledger.write_text("", encoding="utf-8")
-        git("add", "-A")
-        git("commit", "-q", "-m", "initial")
-        git("checkout", "-q", "-b", execution_branch)
+        checked_git(tmp_path, "add", "-A")
+        checked_git(tmp_path, "commit", "-q", "-m", "initial")
+        checked_git(tmp_path, "checkout", "-q", "-b", execution_branch)
         if scenario == "rerun_on_calibrated":
-            git("checkout", "-q", "-b", calibrated_branch)
-        execution_tip = git("rev-parse", execution_branch).strip()
+            checked_git(tmp_path, "checkout", "-q", "-b", calibrated_branch)
+        execution_tip = checked_git(tmp_path, "rev-parse", execution_branch)
 
         def failing_run_calibrate(**_kwargs: Any) -> Any:
             if scenario == "raises_after_checkout":
-                git("checkout", "-q", "-B", calibrated_branch)
+                checked_git(tmp_path, "checkout", "-q", "-B", calibrated_branch)
                 raise OSError("report write failed")
             raise RuntimeError("generate_calibration failed")
 
@@ -354,14 +348,19 @@ class TestFlowStages:
         assert cal_rows[0]["outcome"] == "failure"
 
         # why: without a new commit no ff/push can carry the failure row into the PR
-        assert git("rev-parse", execution_branch).strip() == execution_tip
+        assert checked_git(tmp_path, "rev-parse", execution_branch) == execution_tip
         if scenario == "raises_after_checkout":
-            assert git("branch", "--list", calibrated_branch).strip() == ""
+            assert checked_git(tmp_path, "branch", "--list", calibrated_branch) == ""
             assert cal_rows[0]["target"] == execution_branch
         else:
-            assert git("rev-parse", calibrated_branch).strip() == execution_tip
-            assert git("show", f"{calibrated_branch}:holon-knowledge/ledger/executions.jsonl") == ""
-        status = git("status", "--porcelain", "--untracked-files=all")
+            assert checked_git(tmp_path, "rev-parse", calibrated_branch) == execution_tip
+            assert (
+                checked_git(
+                    tmp_path, "show", f"{calibrated_branch}:holon-knowledge/ledger/executions.jsonl", strip=False
+                )
+                == ""
+            )
+        status = checked_git(tmp_path, "status", "--porcelain", "--untracked-files=all", strip=False)
         assert "holon-knowledge/ledger/pending/executions/" in status
         assert "plans/I-100-intent/P-200-plan_calibration.md" not in status
 

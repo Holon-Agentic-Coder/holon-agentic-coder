@@ -147,8 +147,11 @@ def test_no_module_outside_the_benchmark_package_imports_it() -> None:
         str(path.relative_to(SRC_DIR)): found
         for path in sorted(SRC_DIR.rglob("*.py"))
         if BENCHMARK_DIR not in path.parents
-        and (package := ".".join(path.relative_to(SRC_DIR).parent.parts))
-        and (found := benchmark_imports(path.read_text(encoding="utf-8"), package))
+        and (
+            found := benchmark_imports(
+                path.read_text(encoding="utf-8"), ".".join(path.relative_to(SRC_DIR).parent.parts)
+            )
+        )
     }
 
     assert offending == {}

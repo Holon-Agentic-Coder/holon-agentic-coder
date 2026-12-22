@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from sandbox_executor.orchestration.card_moves import EVENT_PARK
-from sandbox_executor.orchestration.launch_ledger import LaunchLedger
+from sandbox_executor.orchestration.launch_ledger import LaunchLedger, ParkNotificationRecord
 from sandbox_executor.orchestration.slot_card_moves import SlotCardMoves, card_id_for_entry
 from sandbox_executor.orchestration.slot_stage_deltas import stage_token_deltas
 from sandbox_executor.orchestration.stage_budgets import BudgetParkLog, StageBudget, park_if_exceeded
@@ -128,7 +128,7 @@ class SlotStageBudgets:
     def _report_park(self, slot_id: str, card_id: str, now: float) -> None:
         self._card_moves.record(EVENT_PARK, card_id, slot_id, now)
         notify_id = BUDGET_NOTIFY_PREFIX + card_id
-        self._ledger.record_park_notification(slot_id=notify_id, entry_id=notify_id, timestamp=now)
+        self._ledger.append_row(ParkNotificationRecord(notify_id, notify_id, now).to_row())
 
     def launched(self, slot_id: str, now: float) -> None:
         self._launch_times[slot_id] = now

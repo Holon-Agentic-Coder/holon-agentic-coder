@@ -105,18 +105,23 @@ class PostMergeRunner:
         if not self._referenced(awaited):
             return False
         self._store({**self._awaiting(), card_id: awaited})
-        return self._settle(awaited)
+        merged = self._check(awaited)
+        if merged:
+            self._stop_awaiting(card_id)
+        return merged
 
     def check_awaiting(self) -> tuple[str, ...]:
-        return tuple(awaited.card_id for awaited in self._awaiting().values() if self._settle(awaited))
+        settled: list[str] = []
+        for awaited in self._awaiting().values():
+            if self._check(awaited):
+                self._stop_awaiting(awaited.card_id)
+                settled.append(awaited.card_id)
+        return tuple(settled)
 
-    def _settle(self, awaited: AwaitedMerge) -> bool:
-        if not self._check(awaited):
-            return False
+    def _stop_awaiting(self, card_id: str) -> None:
         remaining = self._awaiting()
-        remaining.pop(awaited.card_id, None)
+        remaining.pop(card_id, None)
         self._store(remaining)
-        return True
 
     def _referenced(self, awaited: AwaitedMerge) -> bool:
         if awaited.pr_ref:

@@ -263,10 +263,9 @@ def test_stopped_or_complete_state_does_nothing_on_further_step(
 
 
 def test_diagnose_halt_dispatches_diagnose_job_with_halt_text_on_slot_model() -> None:
-    expected = JobResult(ok=True, detail="transient")
-    queue = _Queue(expected)
-    result = _lifecycle(_Actions(None), queue).diagnose_halt(_row("slot-d", "codex", "gpt"), "card-9", "boom")
-    assert result is expected
+    queue = _Queue(JobResult(ok=True, detail="transient"))
+    record = _lifecycle(_Actions(None), queue).diagnose(_row("slot-d", "codex", "gpt"), "card-9", "boom")
+    assert (record.stage, record.outcome, record.card_id) == (STAGE_DIAGNOSE, OUTCOME_ADVANCED, "card-9")
     assert queue.jobs == [ModelJob(JOB_DIAGNOSE_HALT, "card-9", "slot-d", "codex", "gpt", {"halt_text": "boom"})]
 
 

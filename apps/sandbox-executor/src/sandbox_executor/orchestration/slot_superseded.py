@@ -5,7 +5,7 @@ from dataclasses import dataclass, replace
 from functools import partial
 
 from sandbox_executor.orchestration.card_moves import EVENT_PARK
-from sandbox_executor.orchestration.launch_ledger import LaunchLedger
+from sandbox_executor.orchestration.launch_ledger import LaunchLedger, ParkNotificationRecord
 from sandbox_executor.orchestration.slot_card_moves import SlotCardMoves
 from sandbox_executor.orchestration.superseded_pr_gh import (
     GhRunner,
@@ -158,7 +158,7 @@ def _closing_seams(context: _PassContext, slot_id: str) -> ClosingSeams:
         close=context.actions.close,
         prune=context.actions.prune,
         park_card=lambda card_id, cause: context.card_moves.record(EVENT_PARK, card_id, slot_id, context.now),
-        notify=lambda message: context.ledger.record_park_notification(
-            slot_id=slot_id, entry_id=slot_id, timestamp=context.now
+        notify=lambda message: context.ledger.append_row(
+            ParkNotificationRecord(slot_id, slot_id, context.now).to_row()
         ),
     )

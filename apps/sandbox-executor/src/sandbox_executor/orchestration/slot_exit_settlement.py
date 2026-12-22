@@ -7,7 +7,7 @@ from typing import Any
 
 from sandbox_executor.orchestration.card_moves import EVENT_PARK
 from sandbox_executor.orchestration.flow_exit import FlowExitClassification, flow_state_path, read_flow_state
-from sandbox_executor.orchestration.launch_ledger import LaunchLedger
+from sandbox_executor.orchestration.launch_ledger import BusyRecord, LaunchLedger, ParkNotificationRecord
 from sandbox_executor.orchestration.slot_card_moves import SlotCardMoves
 from sandbox_executor.orchestration.work_queue import WorkEntry
 
@@ -52,7 +52,7 @@ def park_halted_card(
     ledger: LaunchLedger, card_moves: SlotCardMoves, slot_id: str, entry: WorkEntry | None, now: float
 ) -> None:
     if slot_id not in ledger.park_notified_slot_ids():
-        ledger.record_park_notification(slot_id=slot_id, entry_id=f"park:{slot_id}", timestamp=now)
+        ledger.append_row(ParkNotificationRecord(slot_id, f"park:{slot_id}", now).to_row())
     # why: notify rows never clear, so a relaunched slot parks again; the card move dedupes on the launch
     if not card_moves.park_recorded_since_launch(slot_id):
         card_moves.record(EVENT_PARK, entry.entry_id if entry else f"park:{slot_id}", slot_id, now)
@@ -60,4 +60,4 @@ def park_halted_card(
 
 def record_busy_slots(ledger: LaunchLedger, running: Mapping[str, WorkEntry], now: float) -> None:
     for slot_id, entry in running.items():
-        ledger.record_busy(slot_id=slot_id, entry_id=entry.entry_id, timestamp=now)
+        ledger.append_row(BusyRecord(slot_id, entry.entry_id, now).to_row())

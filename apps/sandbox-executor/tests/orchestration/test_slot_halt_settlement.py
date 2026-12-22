@@ -10,9 +10,11 @@ from sandbox_executor.orchestration.host_limits import HostReading
 from sandbox_executor.orchestration.launch_ledger import (
     BUSY_ROW,
     LAUNCHED_OUTCOME,
+    BusyRecord,
     CardMoveRecord,
     LaunchLedger,
     LaunchRecord,
+    ParkNotificationRecord,
 )
 from sandbox_executor.orchestration.slot_exit_settlement import ALREADY_APPLIED_CAUSE, halt_cause_from_state
 from sandbox_executor.orchestration.slot_keeper import active_leases
@@ -202,18 +204,18 @@ def test_running_slot_emits_periodic_busy_rows_until_exit(tmp_path: Path) -> Non
 
 def test_launch_ledger_record_busy_preserves_existing_readers(tmp_path: Path) -> None:
     ledger = LaunchLedger(tmp_path / "launch-ledger.jsonl")
-    ledger.record_launch(
+    ledger.append_row(
         LaunchRecord(
             slot_id=_SLOT,
             entry_id="card-30",
             entry_class="ready",
             outcome=LAUNCHED_OUTCOME,
             timestamp=100.0,
-        )
+        ).to_row()
     )
-    ledger.record_busy(slot_id=_SLOT, entry_id="card-30", timestamp=130.0)
-    ledger.record_park_notification(slot_id=_SLOT, entry_id="park:slot-1", timestamp=160.0)
-    ledger.record_card_move(
+    ledger.append_row(BusyRecord(_SLOT, "card-30", 130.0).to_row())
+    ledger.append_row(ParkNotificationRecord(_SLOT, "park:slot-1", 160.0).to_row())
+    ledger.append_row(
         CardMoveRecord(
             slot_id=_SLOT,
             card_id="card-30",
@@ -221,7 +223,7 @@ def test_launch_ledger_record_busy_preserves_existing_readers(tmp_path: Path) ->
             moved=True,
             cause=None,
             timestamp=160.0,
-        )
+        ).to_row()
     )
 
     busy_rows = [row for row in ledger.rows() if row["kind"] == BUSY_ROW]

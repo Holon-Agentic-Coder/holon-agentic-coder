@@ -18,6 +18,7 @@ from sandbox_executor.flow import (
 from sandbox_executor.flow.stages.decomposition import PlanDecomposition
 from sandbox_executor.flow.stages.execute import ExecuteStage
 from sandbox_executor.launcher.coherence import FlowProxyChoice
+from sandbox_executor.ledger import read_merged_rows_at_ref
 
 from tests.flow.decomposition_fakes import ChildReviews, decomposed_flow, parent_ctx
 from tests.flow.helpers import (
@@ -25,7 +26,6 @@ from tests.flow.helpers import (
     BudgetRoleAgents,
     _all_intent_rows,
     _budget_context,
-    _ledger_rows,
     stage4_halts_at_consensus,
 )
 from tests.flow.lookup_patch import patch_lookup_sites
@@ -91,7 +91,7 @@ class TestEntropyBudgetHandoffInFlow:
         assert agents.roles() == ["intent-creator", "planner", "executor"]
         assert agents.replan_feedback_seen == [None]
         assert ctx.replan_attempts == 0
-        plan_rows = _ledger_rows(host, f"origin/{ctx.plan_branch}", "plans.jsonl")
+        plan_rows = read_merged_rows_at_ref(str(host), f"origin/{ctx.plan_branch}", "plans.jsonl")
         assert plan_rows[-1]["entropy_budget"] == 16.0
 
     def test_over_budget_plan_replans_then_fails_without_intent_rows(self, stage_start):
@@ -384,8 +384,7 @@ class TestEntropyBudgetHandoffInFlow:
         assert flow_module._sub_intent_depth({"sub_intent_depth": recorded}) == expected
 
     def test_child_pipeline_that_runs_no_stage_fails_the_parent(self, tmp_path, monkeypatch):
-        ctx = parent_ctx(tmp_path)
-        ctx.intent_branch = "I-1-parent/_"
+        ctx = parent_ctx(tmp_path, intent_branch="I-1-parent/_")
         row = {
             "status": "decomposed",
             "plan_branch": "I-1-parent/P-2-agent-model/_",
@@ -403,8 +402,7 @@ class TestEntropyBudgetHandoffInFlow:
         assert len(run.calls) == 1
 
     def test_plan_branch_refresh_failure_fails_the_child_before_it_is_cut(self, tmp_path, monkeypatch):
-        ctx = parent_ctx(tmp_path)
-        ctx.intent_branch = "I-1-parent/_"
+        ctx = parent_ctx(tmp_path, intent_branch="I-1-parent/_")
         row = {
             "status": "decomposed",
             "plan_branch": "I-1-parent/P-2-agent-model/_",

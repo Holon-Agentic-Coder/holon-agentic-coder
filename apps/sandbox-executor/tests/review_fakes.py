@@ -36,8 +36,11 @@ def objecting_reviewer(
     return ReviewerResult.completed(index, "fake-agent", "fake-model", reviewer_report_rel(1, index), "report", parsed)
 
 
-def failed_reviewer(index: int, reason: str = "runner exited before writing a report") -> ReviewerResult:
-    return ReviewerResult.failed(index, "fake-agent", "fake-model", reviewer_report_rel(1, index), reason)
+def failed_reviewers(*indexes: int, reason: str = "runner exited before writing a report") -> list[ReviewerResult]:
+    return [
+        ReviewerResult.failed(index, "fake-agent", "fake-model", reviewer_report_rel(1, index), reason)
+        for index in indexes
+    ]
 
 
 class FakeEnsemble:

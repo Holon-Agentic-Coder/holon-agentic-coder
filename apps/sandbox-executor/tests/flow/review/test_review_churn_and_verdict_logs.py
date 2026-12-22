@@ -30,7 +30,7 @@ from tests.review_fakes import (
     FAKE_HEAD_SHA,
     FakeEnsemble,
     clean_reviewer,
-    failed_reviewer,
+    failed_reviewers,
     fake_review_request,
     objecting_reviewer,
 )
@@ -113,7 +113,7 @@ def test_render_all_reviewer_verdicts_lists_every_reviewer_on_changes_requested(
 
 
 def test_render_all_reviewer_verdicts_survives_a_container_verdict_failure():
-    reviewers = [clean_reviewer(1), failed_reviewer(2), clean_reviewer(3)]
+    reviewers = [clean_reviewer(1), *failed_reviewers(2), clean_reviewer(3)]
     lines = render_all_reviewer_verdicts(reviewers)
     assert lines[0] == "Reviewer 1: APPROVED (critical 0, important 0, nit 0)"
     assert lines[1] == "Reviewer 2: FAILED (critical 0, important 0, nit 0)"
@@ -245,7 +245,7 @@ def test_dispatch_review_ensemble_logs_all_reviewer_verdicts_with_outcome_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
     ctx = FlowContext(repo_dir=str(tmp_path), execution_branch="feature")
-    expected_reviewers = [clean_reviewer(1), failed_reviewer(2), clean_reviewer(3)]
+    expected_reviewers = [clean_reviewer(1), *failed_reviewers(2), clean_reviewer(3)]
 
     def dispatch(_context: Any, _role: str, _args: list[str], result_file: str) -> int:
         payload = serialize_review_outcome(
@@ -265,7 +265,7 @@ def test_dispatch_review_ensemble_logs_all_reviewer_verdicts_with_outcome_error(
 
 def test_ensemble_iteration_logs_all_reviewer_verdicts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     ctx = FlowContext(repo_dir=str(tmp_path), execution_branch="feature")
-    expected_reviewers = [clean_reviewer(1), objecting_reviewer(2), failed_reviewer(3)]
+    expected_reviewers = [clean_reviewer(1), objecting_reviewer(2), *failed_reviewers(3)]
     monkeypatch.setattr(
         "sandbox_executor.flow.review.ensemble._review_base_ref",
         lambda _repo_dir, _target, target_branch: f"origin/{target_branch}",

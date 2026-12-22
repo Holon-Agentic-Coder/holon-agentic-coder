@@ -19,10 +19,10 @@ from sandbox_executor.flow import (
     run_review_stage,
 )
 from sandbox_executor.intent_assumption_rules import default_assumptions_fields
-from sandbox_executor.ledger import read_merged_rows, read_merged_text
+from sandbox_executor.ledger import read_merged_text
 
 from tests.calibrate_scenarios import approved_at_execution_head
-from tests.flow.helpers import _dispatch_context, _prefix, _review_loop_gh_stubs, seed_empty_ledger
+from tests.flow.helpers import _dispatch_context, _prefixed_rows, _review_loop_gh_stubs, seed_empty_ledger
 from tests.shallow_wrapper_helpers import checked_git
 
 
@@ -288,7 +288,7 @@ class TestFlowStages:
         res = run_calibrate_stage(ctx)
 
         assert res.status == StageStatus.FAILED
-        cal_rows = [r for r in read_merged_rows(str(ledger)) if _prefix(r) == "ACT-CAL"]
+        cal_rows = [row for prefix, row in _prefixed_rows(ledger) if prefix == "ACT-CAL"]
         assert len(cal_rows) == 1
         assert cal_rows[0]["outcome"] == "failure"
         assert "calibration failed" in cal_rows[0]["error_context"]
@@ -343,7 +343,7 @@ class TestFlowStages:
 
         assert res.status == StageStatus.FAILED
         assert "nothing was committed or pushed" in (res.error or "")
-        cal_rows = [r for r in read_merged_rows(str(ledger)) if _prefix(r) == "ACT-CAL"]
+        cal_rows = [row for prefix, row in _prefixed_rows(ledger) if prefix == "ACT-CAL"]
         assert len(cal_rows) == 1
         assert cal_rows[0]["outcome"] == "failure"
 
@@ -387,7 +387,7 @@ class TestFlowStages:
         )
         res = run_calibrate_stage(ctx)
 
-        cal_rows = [r for r in read_merged_rows(str(ledger)) if _prefix(r) == "ACT-CAL"]
+        cal_rows = [row for prefix, row in _prefixed_rows(ledger) if prefix == "ACT-CAL"]
         assert len(cal_rows) == 1
         assert cal_rows[0]["error_context"] == "Calibration run failed: fetch failed *******"
         assert sample_value not in (read_merged_text(str(ledger)) or "")
@@ -422,7 +422,7 @@ class TestFlowStages:
         monkeypatch.setattr("sandbox_executor.flow.stages.calibrate.run_calibrate", _raise(RuntimeError(hook_output)))
         run_calibrate_stage(ctx)
 
-        cal_rows = [r for r in read_merged_rows(str(ledger)) if _prefix(r) == "ACT-CAL"]
+        cal_rows = [row for prefix, row in _prefixed_rows(ledger) if prefix == "ACT-CAL"]
         assert len(cal_rows) == 1
         error_context = cal_rows[0]["error_context"]
         assert len(error_context) <= POSTING_ERROR_CONTEXT_MAX_CHARS

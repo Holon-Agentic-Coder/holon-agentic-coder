@@ -23,6 +23,8 @@ from sandbox_executor.ledger import (
 from sandbox_executor.plan_paths import PLAN_FILE_PATTERN, plan_file_rel
 from sandbox_executor.ref_names import ensure_stage_segment_fits, resolve_root_intent_branch
 
+from tests.review_flow_repo import LEDGER
+
 
 class TestSameSecondIds:
     def test_plan_ids_and_file_names_differ_within_one_second(self) -> None:
@@ -56,7 +58,7 @@ class TestSameSecondIds:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         from tests.review_fakes import FakeEnsemble
-        from tests.test_review_loop import _ledger, _loop
+        from tests.test_review_loop import _loop
 
         calls: list[str] = []
 
@@ -67,7 +69,7 @@ class TestSameSecondIds:
         monkeypatch.setattr("sandbox_executor.flow.review.loop_finalize.build_review_id", fake_build_review_id)
         _loop(tmp_path, FakeEnsemble())
         assert calls == ["fake-agent"]
-        assert "REV-1-deadbeef-fake-agent" in [r.get("execution_id") for r in _ledger(tmp_path)]
+        assert "REV-1-deadbeef-fake-agent" in [r.get("execution_id") for r in read_merged_rows(str(tmp_path / LEDGER))]
 
     def test_describe_id_owner_fallbacks(self) -> None:
         assert (
@@ -93,7 +95,7 @@ class TestSameSecondIds:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         from tests.review_fakes import FakeEnsemble, install_fake_reviewers
-        from tests.test_review_loop import _ledger, _loop
+        from tests.test_review_loop import _loop
 
         install_fake_reviewers(monkeypatch)
         monkeypatch.setattr("sandbox_executor.flow.review.iteration_ids.time.time", lambda: 1794446836.0)
@@ -106,7 +108,7 @@ class TestSameSecondIds:
         def iteration_ids(ledger_dir: Path, run_name: str) -> list[str]:
             ids = [
                 str(row["execution_id"])
-                for row in _ledger(ledger_dir)
+                for row in read_merged_rows(str(ledger_dir / LEDGER))
                 if str(row.get("action_id", "")).startswith("ACT-REV") and "review-loop" in (row.get("labels") or [])
             ]
             assert ids, f"no review-loop ACT-REV rows found in the {run_name} run"

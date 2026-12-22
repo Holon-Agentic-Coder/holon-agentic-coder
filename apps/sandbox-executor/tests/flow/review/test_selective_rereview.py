@@ -34,7 +34,7 @@ from sandbox_executor.review_ensemble import ConsensusVerdict, ReviewerStatus
 from sandbox_executor.review_target import ReviewTarget
 
 from tests.flow.helpers import _git
-from tests.review_fakes import FakeEnsemble, clean_reviewer, failed_reviewer, objecting_reviewer
+from tests.review_fakes import FakeEnsemble, clean_reviewer, failed_reviewers, objecting_reviewer
 
 APP = "src/app.py"
 
@@ -104,18 +104,18 @@ class TestDecideSelectiveRereview:
         assert _decide(prior_reviewers=prior).selective is False
 
     def test_a_failed_reviewer_is_never_carried_forward(self):
-        plan = _decide(prior_reviewers=[clean_reviewer(1), failed_reviewer(2), objecting_reviewer(3)])
+        plan = _decide(prior_reviewers=[clean_reviewer(1), *failed_reviewers(2), objecting_reviewer(3)])
         assert plan.selective is True
         assert tuple(r.index for r in plan.kept_reviewers) == (1,)
         assert plan.rerun_indices == (2, 3)
 
     def test_an_approved_reviewer_with_findings_is_not_carriable(self):
         assert not is_carriable_approval(objecting_reviewer(1))
-        assert not is_carriable_approval(failed_reviewer(1))
+        assert not is_carriable_approval(*failed_reviewers(1))
         assert is_carriable_approval(clean_reviewer(1))
 
     def test_dissenting_paths_come_from_the_dissenting_findings(self):
-        prior = [clean_reviewer(1), objecting_reviewer(2), failed_reviewer(3)]
+        prior = [clean_reviewer(1), objecting_reviewer(2), *failed_reviewers(3)]
         assert dissenting_finding_paths(prior) == (APP,)
 
 

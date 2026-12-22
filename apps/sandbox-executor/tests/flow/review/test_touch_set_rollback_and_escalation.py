@@ -21,7 +21,7 @@ from sandbox_executor.review_target import ReviewTarget
 
 from tests.flow.helpers import _git
 from tests.flow.review.test_loop_out_of_touch_set import PLAN_ROW, _seed_plan_rows
-from tests.review_flow_repo import LEDGER, LEDGER_PREFIX, added_rows, changed_paths, flow_worktree_copy
+from tests.review_flow_repo import LEDGER, LEDGER_PREFIX, added_rows, flow_worktree_copy
 from tests.review_loop_stubs import EXEC_TARGET, _ensemble_ctx
 
 OUT_OF_SCOPE_A = "docs/out_of_scope_a.md"
@@ -124,7 +124,10 @@ def test_touch_set_violation_rollback_records_rejected_paths_and_pushes_clean_le
     assert commit is not None and commit.pushed is True
     assert _git(origin, "rev-parse", f"refs/heads/{EXEC_TARGET}") == commit.sha
     assert _git(work, "rev-parse", f"{commit.sha}^") == reviewed
-    assert all(path.startswith(LEDGER_PREFIX) for path in changed_paths(work, commit.sha))
+    assert all(
+        path.startswith(LEDGER_PREFIX)
+        for path in _git(work, "show", "--name-only", "--format=", commit.sha).splitlines()
+    )
 
     rows = added_rows(work, commit.sha)
     assert len(rows) == 1

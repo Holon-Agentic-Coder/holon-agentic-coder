@@ -38,7 +38,7 @@ from sandbox_executor.review_target import ReviewTarget
 
 from tests import seeded_secrets
 from tests.flow.helpers import _git
-from tests.review_fakes import clean_reviewer, failed_reviewer, objecting_reviewer
+from tests.review_fakes import clean_reviewer, failed_reviewers, objecting_reviewer
 
 APP = "src/app.py"
 H1, H2 = "1" * 40, "2" * 40
@@ -249,7 +249,7 @@ def test_a_pass_after_a_review_restart_counts_again_at_the_same_head_and_label(r
 
 def test_failed_reviewer_clears_the_last_reviewed_head(repo):
     context = _reviewed(repo)
-    end_review_pass(context, "h2", [clean_reviewer(1), failed_reviewer(2)], 2)
+    end_review_pass(context, "h2", [clean_reviewer(1), *failed_reviewers(2)], 2)
     assert delta_state_of(context)["last_reviewed_head"] == ""
 
 

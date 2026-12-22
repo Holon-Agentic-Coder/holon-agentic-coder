@@ -36,8 +36,9 @@ class FakeGitHub:
     def merge_calls(self) -> list[list[str]]:
         return [c for c in self.calls if c[:2] == ["pr", "merge"]]
 
-    def sha(self, branch: str) -> str:
-        return _git(self.origin, "rev-parse", f"refs/heads/{branch}")
+    def tips(self) -> dict[str, str]:
+        refs = _git(self.origin, "for-each-ref", "--format=%(refname:lstrip=2) %(objectname)", "refs/heads")
+        return dict(line.split(" ") for line in refs.splitlines())
 
     def _find(self, ref: str) -> dict[str, Any] | None:
         if ref.isdigit():
@@ -50,7 +51,7 @@ class FakeGitHub:
             "state": pr["state"],
             "baseRefName": pr["base"],
             "headRefName": pr["head"],
-            "headRefOid": self.sha(pr["head"]),
+            "headRefOid": self.tips()[pr["head"]],
             "mergeable": self.mergeable,
             "mergeCommit": {"oid": pr["oid"]} if pr["oid"] else None,
             "url": pr["url"],
@@ -117,7 +118,7 @@ class FakeGitHub:
     def _pr_merge(self, args: list[str]) -> subprocess.CompletedProcess[str]:
         pr = self._find(args[2])
         expected = args[args.index("--match-head-commit") + 1] if "--match-head-commit" in args else None
-        if pr is None or pr["state"] != "OPEN" or expected != self.sha(pr["head"]):
+        if pr is None or pr["state"] != "OPEN" or expected != self.tips()[pr["head"]]:
             return self._done(args, 1, err="merge refused by the fake")
         merge_method_rejection = self._merge_method_rejection(args)
         if merge_method_rejection:

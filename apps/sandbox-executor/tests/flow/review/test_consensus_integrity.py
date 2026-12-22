@@ -21,6 +21,7 @@ from sandbox_executor.flow.review.verdict import (
     not_approved_verdicts,
     render_final_verdicts,
 )
+from sandbox_executor.ledger import read_merged_rows
 from sandbox_executor.review_ensemble import (
     ConsensusVerdict,
     ParsedTrailer,
@@ -41,6 +42,7 @@ from tests.review_fakes import (
     objecting_reviewer,
     with_clean_peers,
 )
+from tests.review_flow_repo import LEDGER
 from tests.test_review_dispatch import EXEC_TARGET
 from tests.test_review_loop import _ensemble_ctx, _LoopStubs
 
@@ -527,13 +529,11 @@ def test_stage4_never_halts_as_approved_while_a_role_objects_behind_clean_verdic
 
 
 def test_the_loop_summary_row_states_the_final_verdicts(tmp_path, monkeypatch):
-    from tests.test_review_loop import _ledger
-
     first = _reviewer("important", "Mount options are logged verbosely.")
     second = _reviewer("critical", "Bind mount exposes the host Docker socket.", security="CHANGES")
     _run_two_iterations(tmp_path, monkeypatch, first, second)
 
-    (summary,) = [row for row in _ledger(tmp_path) if row.get("entry_type") == "summary"]
+    (summary,) = [row for row in read_merged_rows(str(tmp_path / LEDGER)) if row.get("entry_type") == "summary"]
     assert summary["status"] == "failed"
     assert "not approved: reviewer 3 final verdict CHANGES_REQUESTED" in summary["summary"]
     assert "final verdicts: Reviewer 1 APPROVED (0/0/0)" in summary["summary"]

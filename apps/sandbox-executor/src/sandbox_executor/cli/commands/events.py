@@ -7,6 +7,7 @@ from typing import Any
 
 from sandbox_executor.orchestration.event_hub_client import (
     DEFAULT_READ_SOCKET,
+    HEALTH,
     EventHubClient,
     EventHubClientError,
 )
@@ -61,7 +62,7 @@ def _emit_payload(payload: dict[str, Any], as_json: bool, summary_line: str) -> 
 def _run_action(args: argparse.Namespace, client: EventHubClient) -> int:
     action = args.events_action
     if action == "pr":
-        payload = client.get_pr(args.number, repo=args.repo)
+        payload = client.read_prs(args.number, repo=args.repo)
         pr_state = payload.get("pr", {}).get("state", "unknown") if isinstance(payload.get("pr"), dict) else "unknown"
         _emit_payload(payload, args.json, f"pr={args.number} repo={payload.get('repo')} state={pr_state}")
         return 0
@@ -83,13 +84,13 @@ def _run_action(args: argparse.Namespace, client: EventHubClient) -> int:
                 print(f"{event.get('seq')} {event.get('event_type')} {event.get('repo')} pr={event.get('pr_number')}")
         return 0
     if action == "open-prs":
-        payload = client.list_open_prs(repo=args.repo)
+        payload = client.read_prs(repo=args.repo)
         raw_prs = payload.get("prs")
         prs = raw_prs if isinstance(raw_prs, list) else []
         _emit_payload(payload, args.json, f"repo={payload.get('repo')} open_prs={len(prs)}")
         return 0
     if action == "health":
-        payload = client.get_health()
+        payload = client.call(HEALTH)
         summary = (
             f"ok={payload.get('ok')} cached_prs={payload.get('cached_prs', 0)} "
             f"latest_seq={payload.get('latest_seq', 0)}"

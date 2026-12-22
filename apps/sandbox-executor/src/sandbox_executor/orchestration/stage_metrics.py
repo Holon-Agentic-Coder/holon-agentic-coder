@@ -124,8 +124,8 @@ def _selected_attempt_rows(rows: list[dict[str, Any]], card_id: str) -> list[dic
     return [row for row in rows if row.get("kind") == STAGE_ATTEMPT_ROW and row.get("card_id") == card_id]
 
 
-def _int_counter_sum(attempt_rows: list[dict[str, Any]], field: str) -> int:
-    return sum(int(row[field]) for row in attempt_rows if isinstance(row.get(field), int))
+def int_counter_totals(attempt_rows: list[dict[str, Any]], fields: tuple[str, ...]) -> dict[str, int]:
+    return {field: sum(int(row[field]) for row in attempt_rows if isinstance(row.get(field), int)) for field in fields}
 
 
 def _seconds_value(row: dict[str, Any]) -> float:
@@ -146,10 +146,6 @@ def card_totals(rows: list[dict[str, Any]], card_id: str) -> dict[str, object]:
     return {
         "attempts": len(attempt_rows),
         "seconds": sum(_seconds_value(row) for row in attempt_rows),
-        "tokens_in": _int_counter_sum(attempt_rows, "tokens_in"),
-        "tokens_out": _int_counter_sum(attempt_rows, "tokens_out"),
-        "cached_tokens": _int_counter_sum(attempt_rows, "cached_tokens"),
-        "tool_calls": _int_counter_sum(attempt_rows, "tool_calls"),
-        "tool_failures": _int_counter_sum(attempt_rows, "tool_failures"),
+        **int_counter_totals(attempt_rows, ("tokens_in", "tokens_out", "cached_tokens", "tool_calls", "tool_failures")),
         "unmeasured_attempts": sum(1 for row in attempt_rows if _is_unmeasured_attempt(row)),
     }

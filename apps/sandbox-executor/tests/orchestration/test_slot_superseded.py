@@ -8,7 +8,6 @@ from sandbox_executor.orchestration.card_moves import COLUMN_READY
 from sandbox_executor.orchestration.launch_ledger import NOTIFY_ROW
 from sandbox_executor.orchestration.slot_card_moves import SlotCardMoves
 from sandbox_executor.orchestration.slot_superseded import (
-    SupersededSettlement,
     root_replacements,
     settle_superseded_pass,
     superseded_sources,
@@ -241,9 +240,9 @@ def test_a_new_settlement_on_the_same_ledger_writes_no_second_notification(
 ) -> None:
     sources = superseded_sources(closed_unmerged_gh(), git)
     ledger_path = tmp_path / "launch-ledger.jsonl"
-    SupersededSettlement(sources, LaunchLedger(ledger_path), card_moves).run(100.0)
+    settle_superseded_pass(sources, LaunchLedger(ledger_path), card_moves, 100.0)
     second_ledger = LaunchLedger(ledger_path)
-    assert SupersededSettlement(sources, second_ledger, card_moves).run(200.0) == ()
+    assert settle_superseded_pass(sources, second_ledger, card_moves, 200.0) == ()
     assert len(notify_rows(second_ledger)) == 1
     assert mover.moves == [("77", COLUMN_READY)]
 

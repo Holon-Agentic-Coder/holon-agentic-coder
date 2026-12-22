@@ -7,7 +7,7 @@ import re
 import socket
 import subprocess
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import cast
 
@@ -30,17 +30,18 @@ from sandbox_executor.orchestration import (
 from sandbox_executor.orchestration.flow_lease import default_lease_dir, live_flow_count
 from sandbox_executor.orchestration.slot_card_moves import SlotCardMoves
 from sandbox_executor.orchestration.slot_gate import (
+    SlotGate,
     SlotGateError,
     close_all_slots,
     close_slots,
-    closed_slot_ids,
-    is_all_closed,
-    reopen_all_slots,
+    read_gate,
     reopen_slots,
+    write_gate,
 )
-from sandbox_executor.orchestration.slot_superseded import SupersededSettlement, superseded_sources
+from sandbox_executor.orchestration.slot_superseded import settle_superseded_pass, superseded_sources
 from sandbox_executor.orchestration.slot_table import SlotRow
-from sandbox_executor.orchestration.superseded_pr_gh import run_gh, run_git
+from sandbox_executor.orchestration.superseded_pr_gh import worktree_runner
+from sandbox_executor.orchestration.superseded_pr_settlement import ClosingResult
 
 ORDER = 71
 _POLL_SECONDS = 5.0
@@ -219,21 +220,25 @@ def _table_pass(orchestrator: SlotOrchestrator) -> dict[str, object]:
         raise SystemExit(f"watch-slots: {exc}") from exc
 
 
-def _superseded_settlement(args: argparse.Namespace, state_dir: Path) -> SupersededSettlement | None:
+def _superseded_settlement(
+    args: argparse.Namespace, state_dir: Path
+) -> functools.partial[tuple[ClosingResult, ...]] | None:
     if not args.settle_superseded:
         return None
     worktree = Path(args.target_worktree)
     ledger = LaunchLedger(state_dir / "launch-ledger.jsonl")
     budget = GitHubRequestBudget(read_json=lambda key: None, remaining_calls=lambda: 10_000)
-    gh = functools.partial(run_gh, worktree=worktree)
-    sources = superseded_sources(gh, functools.partial(run_git, worktree=worktree))
+    gh = worktree_runner("gh", worktree)
+    sources = superseded_sources(gh, worktree_runner("git", worktree))
     card_moves = SlotCardMoves(mover=GhProjectCardMover(gh), budget=budget, ledger=ledger)
-    return SupersededSettlement(sources, ledger, card_moves)
+    return functools.partial(settle_superseded_pass, sources, ledger, card_moves)
 
 
-def _settled_table_pass(orchestrator: SlotOrchestrator, settlement: SupersededSettlement | None) -> dict[str, object]:
+def _settled_table_pass(
+    orchestrator: SlotOrchestrator, settlement: Callable[[float], object] | None
+) -> dict[str, object]:
     if settlement is not None:
-        settlement.run(time.time())
+        settlement(time.time())
     return _table_pass(orchestrator)
 
 
@@ -264,16 +269,17 @@ def _apply_closes(state_dir: Path, slot_ids: Sequence[str]) -> None:
 
 def _apply_opens(state_dir: Path, slot_ids: Sequence[str]) -> None:
     if _ALL_SLOTS in slot_ids:
-        reopen_all_slots(state_dir)
+        write_gate(state_dir, SlotGate(closed=frozenset(), all_closed=False))
     if named := [slot_id for slot_id in slot_ids if slot_id != _ALL_SLOTS]:
         reopen_slots(state_dir, named)
 
 
 def _gate_state_line(state_dir: Path) -> str:
-    if is_all_closed(state_dir):
+    gate = read_gate(state_dir)
+    if gate.all_closed:
         return "all slots closed"
-    if closed := closed_slot_ids(state_dir):
-        return f"closed: {', '.join(sorted(closed))}"
+    if gate.closed:
+        return f"closed: {', '.join(sorted(gate.closed))}"
     return "all slots open"
 
 

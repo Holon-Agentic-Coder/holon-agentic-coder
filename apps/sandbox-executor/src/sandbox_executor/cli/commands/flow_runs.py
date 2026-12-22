@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 import socket
+from dataclasses import asdict
 
 from sandbox_executor import flow_run_log
 from sandbox_executor.cli.options import add_target_worktree_option
@@ -55,7 +56,7 @@ def _print_log_tail(args: argparse.Namespace, log_directory: str) -> int:
 def _run_list(args: argparse.Namespace) -> int:
     flows = flow_supervision.list_supervised_flows(args.lease_dir, host=socket.gethostname())
     if args.json:
-        print(json.dumps([flow.to_dict() for flow in flows]))
+        print(json.dumps([asdict(flow) for flow in flows]))
         return 0
     if not flows:
         print(_NO_SUPERVISED_FLOWS_MESSAGE)

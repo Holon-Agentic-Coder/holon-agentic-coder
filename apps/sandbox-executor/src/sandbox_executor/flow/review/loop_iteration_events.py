@@ -8,7 +8,7 @@ from sandbox_executor.flow.github.mergeability_policy import mergeability_result
 
 
 class _EventHubPrGetter(Protocol):
-    def get_pr(self, pr_number: int, repo: str | None = None) -> dict[str, Any]: ...
+    def read_prs(self, pr_number: int | None = None, *, repo: str | None = None) -> dict[str, Any]: ...
 
 
 def _unwrap_pr_payload(snapshot: Any) -> dict[str, Any] | None:
@@ -81,7 +81,7 @@ def _event_hub_mergeability_or_probe(
     if event_client is None or not isinstance(pr_number, int) or isinstance(pr_number, bool) or pr_number <= 0:
         return check_fn()
     try:
-        snapshot = event_client.get_pr(pr_number, repo=repo)
+        snapshot = event_client.read_prs(pr_number, repo=repo)
     except RuntimeError as exc:
         if not is_event_hub_error(exc):
             raise

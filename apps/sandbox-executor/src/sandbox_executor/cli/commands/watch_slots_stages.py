@@ -5,7 +5,7 @@ import functools
 import shlex
 from pathlib import Path
 
-from sandbox_executor.orchestration.slot_job_queue import CommandJobQueue, safe_token
+from sandbox_executor.orchestration.slot_job_queue import UNSAFE_ID_CHARS, CommandJobQueue
 from sandbox_executor.orchestration.slot_model_jobs import DEFAULT_JOB_TIMEOUT_SECONDS, ModelJobDispatcher
 from sandbox_executor.orchestration.slot_orchestrator import OrchestratorSeams
 from sandbox_executor.orchestration.slot_stage_runner import SlotStageRunner
@@ -40,7 +40,7 @@ def require_intent_dir(args: argparse.Namespace) -> None:
 
 
 def intent_files_in(intent_dir: Path, entry: WorkEntry) -> tuple[str, str]:
-    token = safe_token(entry.entry_id)
+    token = UNSAFE_ID_CHARS.sub("-", entry.entry_id)
     return str(intent_dir / f"intent-{token}.json"), str(intent_dir / f"intent-coverage-{token}.json")
 
 

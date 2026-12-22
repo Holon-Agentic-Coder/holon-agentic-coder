@@ -4,6 +4,7 @@ import argparse
 import dataclasses
 import functools
 import re
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -17,9 +18,9 @@ from sandbox_executor.orchestration.slot_card_launcher import CardFlowLauncher
 from sandbox_executor.orchestration.slot_card_moves import SlotCardMoves
 from sandbox_executor.orchestration.slot_orchestrator import OrchestratorSeams
 from sandbox_executor.orchestration.slot_post_merge import PostMergeRunner
-from sandbox_executor.orchestration.slot_readiness_check import HolonLaunchCheck, run_command
+from sandbox_executor.orchestration.slot_readiness_check import HolonLaunchCheck
 from sandbox_executor.orchestration.slot_stage_runner import STAGE_LOG_FILE, StageLog
-from sandbox_executor.orchestration.superseded_pr_gh import GhRunner, run_gh
+from sandbox_executor.orchestration.superseded_pr_gh import GhRunner, worktree_runner
 
 MISSING_JOB_COMMAND = "watch-slots: --card-project requires --job-command"
 MISSING_CARD_REPO = "watch-slots: --card-project requires --card-repo"
@@ -107,7 +108,7 @@ def card_seams(args: argparse.Namespace, state_dir: Path, stage: OrchestratorSea
     worktree = Path(args.target_worktree).resolve()
     intent_dir = Path(args.intent_dir)
     intent_files = functools.partial(intent_files_in, intent_dir)
-    gh = functools.partial(run_gh, worktree=worktree)
+    gh = worktree_runner("gh", worktree)
     mover = GhProjectCardMover(gh, project[1])
     # why: one budget instance spans the orchestrator's card moves and the post-merge Done moves
     remaining = functools.partial(graphql_calls_remaining, gh)
@@ -128,7 +129,12 @@ def card_seams(args: argparse.Namespace, state_dir: Path, stage: OrchestratorSea
         read_intent_cards=feed.read_intent_cards,
         read_open_pr_files=feed.read_open_pr_files,
         read_finished_flows=feed.read_finished_flows,
-        readiness=HolonLaunchCheck(run_command, worktree, intent_files, repo=repo),
+        readiness=HolonLaunchCheck(
+            functools.partial(subprocess.run, capture_output=True, text=True, check=False),
+            worktree,
+            intent_files,
+            repo=repo,
+        ),
         launcher=CardFlowLauncher(worktree, intent_files, repo, state_dir),
         post_merge=PostMergeRunner(gh, card_moves, StageLog(state_dir / STAGE_LOG_FILE), time.time, state_dir),
         card_mover=mover,

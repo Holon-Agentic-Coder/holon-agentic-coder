@@ -15,15 +15,16 @@ from sandbox_executor.orchestration.launch_ledger import (
     FAILED_OUTCOME,
     LAUNCH_ROW,
     LAUNCHED_OUTCOME,
+    IdleRecord,
     LaunchLedger,
 )
 from sandbox_executor.orchestration.slot_card_launcher import (
+    CardLauncher,
     exit_unsettled,
-    launches_card,
     start_child,
     survived_launch,
 )
-from sandbox_executor.orchestration.slot_card_moves import SlotCardMoves
+from sandbox_executor.orchestration.slot_card_moves import SlotCardMoves, card_id_for_entry
 from sandbox_executor.orchestration.slot_card_parking import CAUSE_ALL_CARDS_PARKED as CAUSE_ALL_CARDS_PARKED
 from sandbox_executor.orchestration.slot_card_parking import (
     CardAttempt,
@@ -51,7 +52,14 @@ from sandbox_executor.orchestration.slot_launcher import SubprocessLauncher as S
 from sandbox_executor.orchestration.slot_post_merge import PostMergeRunner, pr_reference
 from sandbox_executor.orchestration.slot_redraft import IntentReadiness
 from sandbox_executor.orchestration.slot_stage_budgets import SlotStageBudgets
-from sandbox_executor.orchestration.slot_stage_runner import SlotStageRunner, card_stages_for, stage_wiring
+from sandbox_executor.orchestration.slot_stage_runner import (
+    STAGE_LOG_FILE,
+    CardStages,
+    SlotStageRunner,
+    StageLog,
+    acceptance_verified,
+    stage_wiring,
+)
 from sandbox_executor.orchestration.slot_stage_runner import launch_record as _launch_record
 from sandbox_executor.orchestration.slot_status import build_status_payload
 from sandbox_executor.orchestration.slot_status_view import draining_slots, status_queue, status_slots
@@ -133,16 +141,12 @@ class SlotOrchestrator:
         self._drafter, self._exit_hooks = stage_wiring(
             self._seams.drafter, self._seams.stage_runner, self._state_dir, self._seams.now
         )
-        self._budget = (
-            seams.budget
-            if seams is not None and seams.budget is not None
-            else GitHubRequestBudget(read_json=lambda key: None, remaining_calls=lambda: 10_000)
+        self._budget = self._seams.budget or GitHubRequestBudget(
+            read_json=lambda key: None, remaining_calls=lambda: 10_000
         )
-        self._card_moves = SlotCardMoves(
-            mover=seams.card_mover if seams is not None else None, budget=self._budget, ledger=self._ledger
-        )
+        self._card_moves = SlotCardMoves(mover=self._seams.card_mover, budget=self._budget, ledger=self._ledger)
         self._stage_budgets = SlotStageBudgets(self._state_dir, self._ledger, self._card_moves)
-        self._card_stages = card_stages_for(self._state_dir, self._ledger, self._card_moves)
+        self._card_stages = CardStages(StageLog(self._state_dir / STAGE_LOG_FILE), self._ledger, self._card_moves)
         self._card_parking = SlotCardParking(self._state_dir, stage_log=self._card_stages.log)
         self._pending: list[WorkEntry] = []
         self._running: dict[str, WorkEntry] = {}
@@ -164,7 +168,8 @@ class SlotOrchestrator:
         state = _PassState(remaining=unparked, cards_by_id=cards_by_id, parked_any=parked_any)
         self._fill_open_slots(rows, state, now)
         self._retain_pending(state)
-        self._record_idle(state, now)
+        for slot_id, cause in state.idle.items():
+            self._ledger.append_row(IdleRecord(slot_id, cause, now).to_row())
         record_busy_slots(self._ledger, self._running, now)
         return build_status_payload(
             slots=status_slots(rows, self._running, self._draining, self._state_dir),
@@ -223,7 +228,7 @@ class SlotOrchestrator:
     ) -> bool:
         if self._exit_hooks is None or row is None:
             return False
-        verified = self._exit_hooks.verified_exit(row, classification, entry, state)
+        verified = acceptance_verified(self._exit_hooks.flow_exited(row, classification, entry, state))
         if verified and entry is not None and self._seams.post_merge is not None:
             self._seams.post_merge.await_merge(row, entry.entry_id, pr_reference(state))
         return verified
@@ -297,10 +302,11 @@ class SlotOrchestrator:
             state.idle[row.slot_id] = CAUSE_SLOT_LEASED
             return None
         start = functools.partial(start_child, self._seams.launcher, row, entry, _child_env(row.env_var_names))
-        alive = survived_launch(start, self._flow_state_dir, row.slot_id, self._grace_wait)
-        self._ledger.record_launch(_launch_record(row, entry, LAUNCHED_OUTCOME if alive else FAILED_OUTCOME, now))
-        if launches_card(self._seams.launcher, entry):
-            self._card_stages.launch_recorded(row, entry, alive, now)
+        alive = survived_launch(
+            start, self._flow_state_dir, row.slot_id, functools.partial(self._seams.sleep, self._grace_seconds)
+        )
+        staged = isinstance(self._seams.launcher, CardLauncher) and card_id_for_entry(entry.entry_id) is not None
+        self._card_stages.launch_recorded(row, entry, alive, now, staged=staged)
         if not alive:
             release_card_lease(self._lease_dir, row.slot_id)
             return None
@@ -311,9 +317,6 @@ class SlotOrchestrator:
         state.idle.pop(row.slot_id, None)
         state.launched[row.slot_id] = entry.entry_id
         return entry.entry_id
-
-    def _grace_wait(self) -> None:
-        self._seams.sleep(self._grace_seconds)
 
     def _draft(self, row: SlotRow, entry: WorkEntry, state: _PassState, now: float) -> str | None:
         if self._drafter is None:
@@ -328,8 +331,8 @@ class SlotOrchestrator:
             written = self._drafter.draft(row, entry)
             # why: the card entry id stays free so the ledger never mistakes its later launch for a duplicate
             draft_entry = replace(entry, entry_id=f"draft:{entry.entry_id}")
-            self._ledger.record_launch(
-                _launch_record(row, draft_entry, LAUNCHED_OUTCOME if written else FAILED_OUTCOME, now)
+            self._ledger.append_row(
+                _launch_record(row, draft_entry, LAUNCHED_OUTCOME if written else FAILED_OUTCOME, now).to_row()
             )
             if not written:
                 self._card_parking.record_failure(entry.entry_id, CardFailure(CAUSE_DRAFT_FAILED, "", fp, row), now)
@@ -343,7 +346,3 @@ class SlotOrchestrator:
         # why: these entries exist only here, so they survive the pass unless launched; a lost lease must not drop them
         launched_ids = set(state.launched.values())
         self._pending = [entry for entry in self._pending if entry.entry_id not in launched_ids]
-
-    def _record_idle(self, state: _PassState, now: float) -> None:
-        for slot_id, cause in state.idle.items():
-            self._ledger.record_idle(slot_id=slot_id, cause=cause, timestamp=now)

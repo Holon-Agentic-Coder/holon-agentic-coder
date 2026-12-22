@@ -33,10 +33,6 @@ def _split_repo(repo: str) -> tuple[str, str]:
     return owner, name
 
 
-def _is_int(value: Any) -> bool:
-    return isinstance(value, int) and not isinstance(value, bool)
-
-
 def _close_watcher(stream: Any, thread: threading.Thread) -> None:
     try:
         stream.close()
@@ -66,7 +62,7 @@ class EventHubDaemon:
     def __init__(self, config: EventHubConfig) -> None:
         self._config, self.store = config, EventHubStore(max_events=config.max_events)
         # why: RLock allows watch() to call _rest() while holding the daemon lock.
-        self._lock, self._stop_event, self._started = threading.RLock(), threading.Event(), False
+        self._lock, self.stop_event, self._started = threading.RLock(), threading.Event(), False
         self._paths: list[Path] = []
         self._servers: list[UnixHubServer] = []
         self._server_threads: list[threading.Thread] = []
@@ -92,7 +88,7 @@ class EventHubDaemon:
         with self._lock:
             if self._started:
                 return
-            self._stop_event.clear()
+            self.stop_event.clear()
             paths = [Path(p).expanduser() for p in (self._config.read_socket, self._config.ctl_socket)]
             for path in paths:
                 path.parent.mkdir(parents=True, exist_ok=True)
@@ -136,7 +132,7 @@ class EventHubDaemon:
         factory, interval = self._config.webhook_forwarder_factory, self._config.webhook_fallback_interval
         cfg = WebhookForwarderConfig(fallback_interval=interval)
         with self._lock:
-            if not self._started or self._stop_event.is_set():
+            if not self._started or self.stop_event.is_set():
                 return
             webhook = (
                 factory(self._config.repo, self._on_webhook_event, self._refresh_open_prs, interval)
@@ -145,12 +141,6 @@ class EventHubDaemon:
             )
             self._webhook = webhook
             webhook.start()
-
-    def request_stop(self) -> None:
-        self._stop_event.set()
-
-    def wait_until_stopped(self) -> None:
-        self._stop_event.wait()
 
     def health(self) -> dict[str, Any]:
         with self._lock:
@@ -190,7 +180,7 @@ class EventHubDaemon:
         files_by_pr = {
             pr["number"]: [dict(f) for f in rf if isinstance(f, Mapping)] if isinstance(rf, list) else []
             for pr in prs
-            if _is_int(pr.get("number"))
+            if isinstance(pr.get("number"), int) and not isinstance(pr.get("number"), bool)
             for rf in (client.get_pr_files(pr["number"]).data,)
         }
         self.store.update_open_prs(repo, prs, files_by_pr=files_by_pr)
@@ -207,7 +197,7 @@ class EventHubDaemon:
     def _watch_loop(self, repo: str, pr_number: int, stream: Any) -> None:
         try:
             for event in stream.iter_events():
-                if self._stop_event.is_set():
+                if self.stop_event.is_set():
                     break
                 closed = False
                 try:
@@ -239,7 +229,7 @@ class EventHubDaemon:
     def watch(self, repo: str, pr_number: int) -> dict[str, Any]:
         key = (repo, pr_number)
         with self._lock:
-            if not self._started or self._stop_event.is_set():
+            if not self._started or self.stop_event.is_set():
                 return {"watching": False, "repo": repo, "pr": pr_number, "already_watching": False}
             if key in self._watchers:
                 return {"watching": True, "repo": repo, "pr": pr_number, "already_watching": True}
@@ -257,7 +247,7 @@ class EventHubDaemon:
         except RestClientError as exc:
             logger.warning("event_hub_initial_refresh_error repo=%s pr=%s status=%s", repo, pr_number, exc.status)
         with self._lock:
-            active = self._started and not self._stop_event.is_set() and self._watchers.get(key) == (stream, thread)
+            active = self._started and not self.stop_event.is_set() and self._watchers.get(key) == (stream, thread)
             if active:
                 thread.start()
             elif self._watchers.get(key) == (stream, thread):
@@ -281,7 +271,7 @@ class EventHubDaemon:
     def stop(self) -> None:
         with self._lock:
             if not self._started:
-                self._stop_event.set()
+                self.stop_event.set()
                 return
             self._started = False
             watchers, webhook = list(self._watchers.values()), self._webhook
@@ -303,4 +293,4 @@ class EventHubDaemon:
             for path in paths:
                 path.unlink(missing_ok=True)
         finally:
-            self._stop_event.set()
+            self.stop_event.set()

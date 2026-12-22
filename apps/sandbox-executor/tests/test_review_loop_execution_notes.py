@@ -11,7 +11,8 @@ from sandbox_executor.entrypoint import review_loop, review_markdown_gate
 from sandbox_executor.entrypoint.review_loop import CommitOptions, _commit_resolution
 from sandbox_executor.review_report import FindingDisposition
 
-from tests.flow.review.test_resolver_touch_set import _applied_disposition, _git, _paths_of_head_commit
+from tests.flow.review.test_resolver_touch_set import _applied_disposition, _git
+from tests.review_flow_repo import assert_head_commit_paths
 from tests.test_execution_notes_format import (
     FOREIGN_NOTES,
     MISALIGNED_NOTES,
@@ -124,7 +125,7 @@ def test_unformatted_own_notes_alone_get_a_formatting_only_resolver_commit(
     assert err is None
     assert (lint_ok, tests_ok) == (True, True)
     assert head_sha == _git(repo, "rev-parse", "HEAD") != initial_head
-    assert _paths_of_head_commit(repo) == {OWN_NOTES}
+    assert_head_commit_paths(repo, {OWN_NOTES})
     assert f"ITER-{ITERATION}" in _git(repo, "log", "-1", "--format=%s")
     assert passes_repository_prettier_check(_git(repo, "show", f"HEAD:{OWN_NOTES}") + "\n")
     assert verification.markdown_checked == [OWN_NOTES]
@@ -141,7 +142,7 @@ def test_another_flows_notes_are_never_formatted_or_committed(
 
     assert err is None
     assert (repo / FOREIGN_NOTES).read_text(encoding="utf-8") == MISALIGNED_NOTES
-    assert FOREIGN_NOTES not in _paths_of_head_commit(repo)
+    assert_head_commit_paths(repo, forbidden=(FOREIGN_NOTES,))
     assert _git(repo, "status", "--porcelain") == ""
 
 

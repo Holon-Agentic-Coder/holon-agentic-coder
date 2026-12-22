@@ -46,10 +46,6 @@ def _patch_sites(monkeypatch: pytest.MonkeyPatch, targets: tuple[str, ...], fake
         monkeypatch.setattr(target, fake)
 
 
-def _cmd_result(stdout: str = "", returncode: int = 0, stderr: str = "") -> SimpleNamespace:
-    return SimpleNamespace(returncode=returncode, stdout=stdout, stderr=stderr)
-
-
 class TestReviewLoopStage:
     def test_probe_ci_checks_github_cli_success(self, monkeypatch: pytest.MonkeyPatch):
         checks_json = json.dumps(
@@ -59,7 +55,9 @@ class TestReviewLoopStage:
             ]
         )
         monkeypatch.setattr("shutil.which", lambda *_a, **_kw: "/usr/bin/gh")
-        monkeypatch.setattr("subprocess.run", lambda *_a, **_kw: _cmd_result(checks_json))
+        monkeypatch.setattr(
+            "subprocess.run", lambda *_a, **_kw: SimpleNamespace(returncode=0, stdout=checks_json, stderr="")
+        )
         res = probe_ci_checks("/tmp/repo", "my-exec-branch")
         assert res["source"] == "github_cli"
         assert res["total"] == 2
@@ -76,7 +74,9 @@ class TestReviewLoopStage:
             ]
         )
         monkeypatch.setattr("shutil.which", lambda *_a, **_kw: "/usr/bin/gh")
-        monkeypatch.setattr("subprocess.run", lambda *_a, **_kw: _cmd_result(checks_json))
+        monkeypatch.setattr(
+            "subprocess.run", lambda *_a, **_kw: SimpleNamespace(returncode=0, stdout=checks_json, stderr="")
+        )
         res = probe_ci_checks("/tmp/repo", "my-exec-branch")
         assert res["source"] == "github_cli"
         assert res["total"] == 2
@@ -123,7 +123,7 @@ class TestReviewLoopStage:
 
         def fake_git(args: list[str], **_kwargs: Any) -> SimpleNamespace:
             git_calls.append(list(args))
-            return _cmd_result(" 1 file changed, 10 insertions(+)\n")
+            return SimpleNamespace(returncode=0, stdout=" 1 file changed, 10 insertions(+)\n", stderr="")
 
         _patch_sites(
             monkeypatch,
@@ -187,7 +187,7 @@ class TestReviewLoopStage:
         github = FakeGitHub()
         monkeypatch.setattr(
             "sandbox_executor.flow.github.pr.run_git",
-            lambda *_a, **_kw: _cmd_result(" 1 file changed, 10 insertions(+)\n"),
+            lambda *_a, **_kw: SimpleNamespace(returncode=0, stdout=" 1 file changed, 10 insertions(+)\n", stderr=""),
         )
         monkeypatch.setattr(
             "sandbox_executor.flow.git_refs._execution_effective_diff", lambda *_a, **_kw: (True, "1 file changed")

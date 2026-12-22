@@ -76,6 +76,12 @@ def plan_rows_on_origin(work: Path) -> list[dict[str, Any]]:
     return _read_ledger_rows(str(work), f"refs/remotes/origin/{EXEC_TARGET}", "plans.jsonl")
 
 
+def assert_head_commit_paths(repo: Path, expected: set[str] | None = None, *, forbidden: tuple[str, ...] = ()) -> None:
+    paths = set(_git(repo, "show", "--name-only", "--format=", "HEAD").splitlines())
+    assert expected is None or paths == expected
+    assert paths.isdisjoint(forbidden)
+
+
 def decide_at_head(context: FlowContext, repo: Path, env: Mapping[str, str] | None = None) -> ReviewMode:
     head = _git(repo, "rev-parse", "HEAD")
     decision = decide_review_mode(context, str(repo), head, env=env or {})

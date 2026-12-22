@@ -172,7 +172,7 @@ TABLE_BEFORE_DERIVATION: dict[str, str] = {
         "pr_change_fingerprint reviewable_pathspecs"
     ),
     "sandbox_executor.flow.review.approval_gates": (
-        "DiffGate IterationGates PipelineGate approved diff_gate_holds diff_gate_of gates_summary mark_pipeline_red "
+        "DiffGate IterationGates PipelineGate diff_gate_holds diff_gate_of gates_summary mark_pipeline_red "
         "pipeline_gate_holds pipeline_gate_of pipeline_state_of record_diff_gate record_iteration_gates "
         "record_pipeline_gate"
     ),
@@ -220,7 +220,7 @@ TABLE_BEFORE_DERIVATION: dict[str, str] = {
         "inspect_main_baseline is_guarded_check parse_failing_paths record_baseline_block"
     ),
     "sandbox_executor.flow.review.merged_head_gate": (
-        "MergedHeadSeams format_merged_head_ci gate_merged_head_ci gate_record skipped_record stage4_ci_record"
+        "MergedHeadSeams format_merged_head_ci gate_merged_head_ci gate_record stage4_ci_record"
     ),
     "sandbox_executor.flow.review.merged_head_resume": (
         "pending_scoped_restart resumed_restart withdraw_after_rejected_restart"

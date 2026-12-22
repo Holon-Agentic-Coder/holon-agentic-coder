@@ -10,9 +10,9 @@ from sandbox_executor.flow.github.ci_reverify import approved_head_of
 from sandbox_executor.flow.review.approval_gates import (
     DiffGate,
     PipelineGate,
-    approved,
     diff_gate_holds,
     diff_gate_of,
+    pipeline_gate_holds,
     pipeline_gate_of,
     record_diff_gate,
     record_pipeline_gate,
@@ -236,7 +236,7 @@ def test_a_merged_head_failure_marks_only_the_pipeline_gate_red(
         "sandbox_executor.flow.review.approval_gates.approval_fingerprint_of", lambda *_args, **_kwargs: "pf2:x"
     )
     assert diff_gate_holds(ctx, str(tmp_path), MERGED) is True
-    assert approved(ctx, str(tmp_path), MERGED) is False
+    assert (diff_gate_holds(ctx, str(tmp_path), MERGED) and pipeline_gate_holds(ctx, MERGED)) is False
 
 
 def test_a_changed_pr_withdrawal_leaves_the_pipeline_gate(tmp_path: Path) -> None:

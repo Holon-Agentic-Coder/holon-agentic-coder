@@ -45,12 +45,6 @@ from sandbox_executor.flow.review.streaming_consolidation import (
 from sandbox_executor.flow.review.streaming_consolidation import (
     _apply_patch as _apply_patch,
 )
-from sandbox_executor.flow.review.streaming_consolidation import (
-    _consolidate as _consolidate,
-)
-from sandbox_executor.flow.review.streaming_consolidation import (
-    _resolve_commit as _resolve_commit,
-)
 from sandbox_executor.git import run_git
 from sandbox_executor.redaction import redact_agent_secrets
 from sandbox_executor.review_report import FindingDisposition, FindingRow

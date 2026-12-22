@@ -59,10 +59,6 @@ def _is_ci_head_pending_undecided(ci_status: dict[str, Any], current_head: str, 
     return ci_status.get("pending", 0) > 0 and ci_status.get("failed", 0) == 0
 
 
-def _ci_wait_bound_spent(ci_status: dict[str, Any]) -> bool:
-    return bool(ci_status.get(_CI_WAIT_EXHAUSTED_KEY))
-
-
 def _is_stage_3_measured(stage_3_evidence: tuple[float | None, bool], stage_3_head: str, current_head: str) -> bool:
     rate, failed = stage_3_evidence
     if rate is None and not failed:
@@ -117,8 +113,8 @@ def choose_evidence(inp: HeadEvidenceDecisionInput) -> str:
 
     # why: after the loop's bounded wait the bound is spent, so a still-pending head takes the host-run fallback
     # why: even when measured stage-3 evidence exists; before the wait, pending just falls through to stage-3.
-    if _is_ci_head_pending_undecided(inp.ci_status, current_head, inp.pr_head_sha) and _ci_wait_bound_spent(
-        inp.ci_status
+    if _is_ci_head_pending_undecided(inp.ci_status, current_head, inp.pr_head_sha) and bool(
+        inp.ci_status.get(_CI_WAIT_EXHAUSTED_KEY)
     ):
         return TEST_SOURCE_REVIEW_LOCAL
 

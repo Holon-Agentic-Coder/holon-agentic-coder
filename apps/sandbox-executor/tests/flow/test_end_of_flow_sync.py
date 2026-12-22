@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-from unittest.mock import Mock
-
 import pytest
 from sandbox_executor.cli.commands.flow import _report_review_outcome
 from sandbox_executor.flow import (
@@ -321,12 +319,17 @@ def _counting_probe(view: dict) -> tuple[list[dict], object]:
 
 
 def _finish_without_reentry(ctx: FlowContext, probe: object, sleep: object):
-    forbidden_sync = Mock(
-        side_effect=pytest.fail.Exception("a merged or closed PR must never run an end-of-flow sync round")
+    seams = EndOfFlowSeams(
+        mergeability_probe=probe,
+        sync_runner=lambda _req: pytest.fail("a merged or closed PR must never run an end-of-flow sync round"),
+        sleep=sleep,
     )
-    forbidden_stage = Mock(side_effect=pytest.fail.Exception("a merged or closed PR must never re-enter a stage"))
-    seams = EndOfFlowSeams(mergeability_probe=probe, sync_runner=forbidden_sync, sleep=sleep)
-    return finish_flow(ctx, forbidden_stage, forbidden_stage, seams=seams)
+    return finish_flow(
+        ctx,
+        lambda *_args: pytest.fail("a merged or closed PR must never re-enter a stage"),
+        lambda *_args: pytest.fail("a merged or closed PR must never re-enter a stage"),
+        seams=seams,
+    )
 
 
 def test_merged_pr_finishes_clean_after_one_probe_without_sync(tmp_path):

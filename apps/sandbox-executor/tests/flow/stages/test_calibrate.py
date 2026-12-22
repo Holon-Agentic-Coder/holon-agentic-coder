@@ -7,7 +7,8 @@ import pytest
 from sandbox_executor.flow import FlowContext, StageStatus, run_calibrate_stage
 from sandbox_executor.ledger import read_merged_text
 
-from tests.flow.helpers import _append_jsonl, _configure_identity
+from tests.calibrate_scenarios import patch_stage5_calibration
+from tests.flow.helpers import _configure_identity
 from tests.flow.sleep_patch import scoped_sleep_patch
 from tests.shallow_wrapper_helpers import checked_git
 
@@ -62,9 +63,6 @@ class TestStage5PromotedArtifactsCommit:
             checked_git(tmp_path, "commit", "-q", "-m", "calibration report")
             return _FakeReport(calibrated_branch)
 
-        def fake_reconcile(**kwargs):
-            _append_jsonl(Path(kwargs["ledger_path"]), {"entry_type": "action", "action_id": "ACT-RECON-1"})
-
         def fake_promote(index_db, kb_dir, wb_dir, min_trials=2, dry_run=False):
             os.makedirs(kb_dir, exist_ok=True)
             os.makedirs(wb_dir, exist_ok=True)
@@ -81,9 +79,7 @@ class TestStage5PromotedArtifactsCommit:
             dry_run=False,
             skip_push=True,
         )
-        monkeypatch.setattr("sandbox_executor.flow.stages.calibrate.run_calibrate", fake_run_calibrate)
-        monkeypatch.setattr("sandbox_executor.flow.stages.calibrate.reconcile_records", fake_reconcile)
-        monkeypatch.setattr("sandbox_executor.flow.stages.calibrate.promote_pending_candidates", fake_promote)
+        patch_stage5_calibration(monkeypatch, fake_run_calibrate, fake_promote)
         res = run_calibrate_stage(ctx)
 
         assert res.status == StageStatus.SUCCESS
@@ -117,9 +113,6 @@ class TestStage5PromotedArtifactsCommit:
             checked_git(tmp_path, "commit", "-q", "-m", "calibration report")
             return _FakeReport(calibrated_branch)
 
-        def fake_reconcile(**kwargs):
-            _append_jsonl(Path(kwargs["ledger_path"]), {"entry_type": "action", "action_id": "ACT-RECON-1"})
-
         ctx = FlowContext(
             repo_dir=str(tmp_path),
             execution_branch=execution_branch,
@@ -127,9 +120,7 @@ class TestStage5PromotedArtifactsCommit:
             dry_run=False,
             skip_push=True,
         )
-        monkeypatch.setattr("sandbox_executor.flow.stages.calibrate.run_calibrate", fake_run_calibrate)
-        monkeypatch.setattr("sandbox_executor.flow.stages.calibrate.reconcile_records", fake_reconcile)
-        monkeypatch.setattr("sandbox_executor.flow.stages.calibrate.promote_pending_candidates", lambda *a, **k: [])
+        patch_stage5_calibration(monkeypatch, fake_run_calibrate, lambda *a, **k: [])
         res = run_calibrate_stage(ctx)
 
         assert res.status == StageStatus.SUCCESS
@@ -223,9 +214,6 @@ class TestStage5PromotedArtifactsCommit:
             checked_git(tmp_path, "commit", "-q", "-m", "calibration report")
             return _FakeReport(calibrated_branch)
 
-        def fake_reconcile(**kwargs):
-            _append_jsonl(Path(kwargs["ledger_path"]), {"entry_type": "action", "action_id": "ACT-RECON-1"})
-
         def fake_promote(index_db, kb_dir, wb_dir, min_trials=2, dry_run=False):
             return [
                 {"kb_id": "KB-existing", "persisted_path": str(kb_file)},
@@ -239,9 +227,7 @@ class TestStage5PromotedArtifactsCommit:
             dry_run=False,
             skip_push=True,
         )
-        monkeypatch.setattr("sandbox_executor.flow.stages.calibrate.run_calibrate", fake_run_calibrate)
-        monkeypatch.setattr("sandbox_executor.flow.stages.calibrate.reconcile_records", fake_reconcile)
-        monkeypatch.setattr("sandbox_executor.flow.stages.calibrate.promote_pending_candidates", fake_promote)
+        patch_stage5_calibration(monkeypatch, fake_run_calibrate, fake_promote)
         res = run_calibrate_stage(ctx)
 
         assert res.status == StageStatus.SUCCESS

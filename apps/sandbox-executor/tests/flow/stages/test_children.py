@@ -609,14 +609,16 @@ def test_a_child_promoted_to_merged_on_resume_is_summarised_as_merged():
         progress[0].update(status="merged", merge_commit="m9", pr_number=7)
         return []
 
-    def integrated(context: FlowContext, start_time: str, payload: dict[str, Any]) -> StageResult:
-        return StageResult(stage=FlowStage.EXECUTE, status=StageStatus.SUCCESS, payload=payload)
-
     merge = _Recorder()
     stages = "sandbox_executor.flow.stages.children"
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(f"{stages}.reconcile_with_origin", promote)
-        mp.setattr(f"{stages}.integrate_children", integrated)
+        mp.setattr(
+            f"{stages}.integrate_children",
+            lambda _context, _start_time, payload: StageResult(
+                stage=FlowStage.EXECUTE, status=StageStatus.SUCCESS, payload=payload
+            ),
+        )
         mp.setattr(f"{stages}.merge_child_pr", merge)
         res = resume_children(
             FlowContext(token_reduce=False, intent_data={"slug": "parent"}),

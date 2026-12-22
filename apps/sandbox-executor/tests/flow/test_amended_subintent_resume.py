@@ -154,10 +154,12 @@ def test_an_amended_resume_recovers_a_sub_intent_halted_on_out_of_touch_set_test
         mp.setattr(f"{stages}.save_checkpoint", lambda *_args, **_kwargs: None)
         mp.setattr(f"{stages}.merge_child_pr", lambda *_args, **_kwargs: MergeResult(True, "m1"))
 
-        def integrated(context: FlowContext, _start_time: str, payload: dict[str, Any]) -> StageResult:
-            return StageResult(stage=FlowStage.EXECUTE, status=StageStatus.SUCCESS, payload=payload)
-
-        mp.setattr(f"{stages}.integrate_children", integrated)
+        mp.setattr(
+            f"{stages}.integrate_children",
+            lambda context, _start_time, payload: StageResult(
+                stage=FlowStage.EXECUTE, status=StageStatus.SUCCESS, payload=payload
+            ),
+        )
 
         error = resume_children(
             root,

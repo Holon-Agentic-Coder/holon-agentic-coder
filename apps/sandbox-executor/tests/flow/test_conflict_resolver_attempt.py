@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 from sandbox_executor.flow.conflict_resolver_attempt import (
     ARTEFACT_DIR,
+    MergeSnapshot,
     check_attempt,
     reset_attempt,
     save_attempt_diff,
@@ -22,12 +23,14 @@ MERGE = ("merge", "--no-ff", "--no-commit", "origin/main")
 BASE = {"app.py": "value = 0\n", "keep.py": "keep = 0\n", "other.py": "other = 0\n", "tests/test_other.py": "x = 0\n"}
 
 
-Merging = Callable[[dict[str, str | None], dict[str, str | None]], Path]
+FLOW_EDIT: dict[str, str | None] = {"app.py": "value = 1\n"}
+TARGET_EDIT: dict[str, str | None] = {"app.py": "value = 2\n"}
+Merging = Callable[..., Path]
 
 
 @pytest.fixture
 def merging(tmp_path_factory: pytest.TempPathFactory, tmp_path: Path) -> Merging:
-    def make(ours: dict[str, str | None], theirs: dict[str, str | None]) -> Path:
+    def make(ours: dict[str, str | None] = FLOW_EDIT, theirs: dict[str, str | None] = TARGET_EDIT) -> Path:
         commits = (FlowCommit("main", theirs, "target change"), FlowCommit(FLOW_BRANCH, ours, "flow change"))
         work = flow_history_copy(tmp_path_factory, tmp_path, BASE, commits, then=MERGE).work
         assert merge_in_progress(str(work)) and unmerged_paths(str(work))
@@ -36,27 +39,24 @@ def merging(tmp_path_factory: pytest.TempPathFactory, tmp_path: Path) -> Merging
     return make
 
 
-@pytest.fixture
-def work(merging: Merging) -> Path:
-    return merging({"app.py": "value = 1\n"}, {"app.py": "value = 2\n"})
-
-
-def _resolve(work: Path) -> None:
-    (work / "app.py").write_text("value = 3\n", encoding="utf-8")
-
-
-def test_in_set_resolution_passes_and_stages(work):
+def _snapshot_then_resolve(work: Path) -> MergeSnapshot:
     before = snapshot_merge(str(work))
-    _resolve(work)
+    (work / "app.py").write_text("value = 3\n", encoding="utf-8")
+    return before
+
+
+def test_in_set_resolution_passes_and_stages(merging):
+    work = merging()
+    before = _snapshot_then_resolve(work)
     check = check_attempt(str(work), ["app.py"], before)
     assert check.ok and check.reason == ""
     assert stage_resolution(str(work), ["app.py"]) == ""
     assert unmerged_paths(str(work)) == []
 
 
-def test_edit_outside_the_set_is_out_of_set_and_reverted(work):
-    before = snapshot_merge(str(work))
-    _resolve(work)
+def test_edit_outside_the_set_is_out_of_set_and_reverted(merging):
+    work = merging()
+    before = _snapshot_then_resolve(work)
     (work / "other.py").write_text("changed\n", encoding="utf-8")
     check = check_attempt(str(work), ["app.py"], before)
     assert not check.ok and not check.tampered and check.out_of_set == ("other.py",)
@@ -65,9 +65,9 @@ def test_edit_outside_the_set_is_out_of_set_and_reverted(work):
     assert "<<<<<<< " in (work / "app.py").read_text(encoding="utf-8")
 
 
-def test_existing_test_edit_outside_the_set_is_allowed_staged_and_reverted_on_reset(work):
-    before = snapshot_merge(str(work))
-    _resolve(work)
+def test_existing_test_edit_outside_the_set_is_allowed_staged_and_reverted_on_reset(merging):
+    work = merging()
+    before = _snapshot_then_resolve(work)
     (work / "tests/test_other.py").write_text("x = 1\n", encoding="utf-8")
     check = check_attempt(str(work), ["app.py"], before)
     assert check.ok and check.out_of_set == () and check.test_edits == ("tests/test_other.py",)
@@ -75,7 +75,7 @@ def test_existing_test_edit_outside_the_set_is_allowed_staged_and_reverted_on_re
     assert (work / "tests/test_other.py").read_text(encoding="utf-8") == BASE["tests/test_other.py"]
     assert "<<<<<<< " in (work / "app.py").read_text(encoding="utf-8")
 
-    _resolve(work)
+    (work / "app.py").write_text("value = 3\n", encoding="utf-8")
     (work / "tests/test_other.py").write_text("x = 2\n", encoding="utf-8")
     check2 = check_attempt(str(work), ["app.py"], before)
     assert check2.ok and check2.test_edits == ("tests/test_other.py",)
@@ -84,10 +84,10 @@ def test_existing_test_edit_outside_the_set_is_allowed_staged_and_reverted_on_re
     assert "tests/test_other.py" in _git(work, "diff", "--cached", "--name-only").splitlines()
 
 
-def test_new_untracked_file_is_removed_and_older_ones_are_kept(work):
+def test_new_untracked_file_is_removed_and_older_ones_are_kept(merging):
+    work = merging()
     (work / "notes.txt").write_text("mine\n", encoding="utf-8")
-    before = snapshot_merge(str(work))
-    _resolve(work)
+    before = _snapshot_then_resolve(work)
     (work / "stray.py").write_text("x\n", encoding="utf-8")
     check = check_attempt(str(work), ["app.py"], before)
     assert check.new_untracked == ("stray.py",)
@@ -95,11 +95,11 @@ def test_new_untracked_file_is_removed_and_older_ones_are_kept(work):
     assert not (work / "stray.py").exists() and (work / "notes.txt").exists()
 
 
-def test_save_attempt_diff_sanitises_label_and_stays_inside_artefact_dir(work):
+def test_save_attempt_diff_sanitises_label_and_stays_inside_artefact_dir(merging):
+    work = merging()
     # why: one test covers every label because the save does not branch on labels (identical lines and arcs)
     # why: the plain label also covers the former test_saved_diff_artefacts_are_not_new_files check
-    before = snapshot_merge(str(work))
-    _resolve(work)
+    before = _snapshot_then_resolve(work)
     artefact_dir = (work / ARTEFACT_DIR).resolve()
     for label in ["attempt-1", "abc-attempt-1-anthropic/claude-opus-5-5", "../../escape", "../a/b..c"]:
         saved = save_attempt_diff(str(work), ["app.py"], label)
@@ -122,16 +122,17 @@ def test_save_attempt_diff_sanitises_label_and_stays_inside_artefact_dir(work):
     ],
     ids=["add-other", "add-conflict-path", "commit", "merge-abort"],
 )
-def test_git_writes_are_tampering(work, write):
-    before = snapshot_merge(str(work))
-    _resolve(work)
+def test_git_writes_are_tampering(merging, write):
+    work = merging()
+    before = _snapshot_then_resolve(work)
     (work / "other.py").write_text("changed\n", encoding="utf-8")
     write(work)
     check = check_attempt(str(work), ["app.py"], before)
     assert check.tampered and not check.ok and check.reason
 
 
-def test_markers_left_behind_fail_the_attempt(work):
+def test_markers_left_behind_fail_the_attempt(merging):
+    work = merging()
     before = snapshot_merge(str(work))
     check = check_attempt(str(work), ["app.py"], before)
     assert check.markers == ("app.py",) and not check.ok

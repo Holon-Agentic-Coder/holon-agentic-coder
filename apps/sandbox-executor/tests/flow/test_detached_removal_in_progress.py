@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import subprocess
+from collections import Counter
 from collections.abc import Iterator
 
 import pytest
@@ -14,12 +15,8 @@ _IN_PROGRESS = f"Error response from daemon: removal of container {_NAME} is alr
 _DAEMON_DOWN = "Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?\n"
 
 
-def _completed(returncode: int, stdout: str = "", stderr: str = "") -> subprocess.CompletedProcess[str]:
-    return subprocess.CompletedProcess(["docker"], returncode, stdout, stderr)
-
-
-_REMOVING = _completed(0, stdout="removing\n")
-_GONE = _completed(1, stderr=f"Error: No such object: {_NAME}\n")
+_REMOVING = subprocess.CompletedProcess(["docker"], 0, "removing\n", "")
+_GONE = subprocess.CompletedProcess(["docker"], 1, "", f"Error: No such object: {_NAME}\n")
 
 
 class _ScriptedDocker:
@@ -28,16 +25,13 @@ class _ScriptedDocker:
     ) -> None:
         self.rm = rm
         self.inspects = inspects
-        self.calls: list[list[str]] = []
+        self.commands: Counter[str] = Counter()
 
     def __call__(self, args: list[str]) -> subprocess.CompletedProcess[str] | None:
-        self.calls.append(args)
+        self.commands[args[0]] += 1
         if args[0] == "rm":
             return self.rm
         return self.inspects.pop(0) if len(self.inspects) > 1 else self.inspects[0]
-
-    def inspect_count(self) -> int:
-        return sum(1 for call in self.calls if call[0] == "inspect")
 
 
 @pytest.fixture(autouse=True)
@@ -67,7 +61,7 @@ def _pending() -> list[str]:
 
 
 def test_removal_finished_by_daemon_clears_pending_entry(logs: pytest.LogCaptureFixture) -> None:
-    docker = _ScriptedDocker(_completed(1, stderr=_IN_PROGRESS), [_REMOVING, _GONE])
+    docker = _ScriptedDocker(subprocess.CompletedProcess(["docker"], 1, "", _IN_PROGRESS), [_REMOVING, _GONE])
     sleeps: list[float] = []
 
     _remove(docker, sleeps)
@@ -76,17 +70,17 @@ def test_removal_finished_by_daemon_clears_pending_entry(logs: pytest.LogCapture
     assert f"Docker daemon finished removing detached container {_NAME} after 4s." in logs.messages
     assert not any("Out-of-band removal failed" in message for message in logs.messages)
     assert sleeps == [2.0, 2.0]
-    assert docker.inspect_count() == 2
+    assert docker.commands["inspect"] == 2
 
 
 def test_removal_outlasting_wait_stays_queued(logs: pytest.LogCaptureFixture) -> None:
-    docker = _ScriptedDocker(_completed(1, stderr=_IN_PROGRESS), [_REMOVING])
+    docker = _ScriptedDocker(subprocess.CompletedProcess(["docker"], 1, "", _IN_PROGRESS), [_REMOVING])
     sleeps: list[float] = []
 
     _remove(docker, sleeps, wait_seconds=6.0)
 
     assert _pending() == [_NAME]
-    assert docker.inspect_count() == 3
+    assert docker.commands["inspect"] == 3
     assert sleeps == [2.0, 2.0, 2.0]
     [warning] = [record.getMessage() for record in logs.records if record.levelno == logging.WARNING]
     assert "docker rm exit=1" in warning
@@ -94,13 +88,13 @@ def test_removal_outlasting_wait_stays_queued(logs: pytest.LogCaptureFixture) ->
 
 
 def test_other_docker_failure_logs_exit_code_and_stderr_without_waiting(logs: pytest.LogCaptureFixture) -> None:
-    docker = _ScriptedDocker(_completed(125, stderr=_DAEMON_DOWN), [_GONE])
+    docker = _ScriptedDocker(subprocess.CompletedProcess(["docker"], 125, "", _DAEMON_DOWN), [_GONE])
     sleeps: list[float] = []
 
     _remove(docker, sleeps)
 
     assert _pending() == [_NAME]
-    assert docker.inspect_count() == 0
+    assert docker.commands["inspect"] == 0
     assert sleeps == []
     expected = f"docker rm exit=125, stderr={_DAEMON_DOWN.strip()}); leaving queued for reaper sweep."
     assert any(message.endswith(expected) for message in logs.messages)
@@ -118,12 +112,12 @@ def test_missing_docker_logs_docker_unavailable(logs: pytest.LogCaptureFixture) 
 
 
 def test_successful_removal_clears_pending_entry_at_once(logs: pytest.LogCaptureFixture) -> None:
-    docker = _ScriptedDocker(_completed(0), [_GONE])
+    docker = _ScriptedDocker(subprocess.CompletedProcess(["docker"], 0, "", ""), [_GONE])
     sleeps: list[float] = []
 
     _remove(docker, sleeps)
 
     assert _pending() == []
     assert f"Removed detached container {_NAME} out-of-band." in logs.messages
-    assert docker.inspect_count() == 0
+    assert docker.commands["inspect"] == 0
     assert sleeps == []

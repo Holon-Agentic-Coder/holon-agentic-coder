@@ -580,6 +580,10 @@ def patch_of(diff: list[str] | str) -> str:
     return "".join(f"diff --git a/{p} b/{p}\n--- a/{p}\n+++ b/{p}\n@@ -1 +1 @@\n-old\n+new\n" for p in diff)
 
 
+def logged_messages(context: FlowContext) -> list[str]:
+    return [line.split("] ", 1)[-1] for line in context.logs]
+
+
 def make_plan_branch(host: Path, plan_branch: str, touch_set: list[dict[str, Any]] | None) -> None:
     plan_id = plan_branch.removesuffix("/_").rsplit("/", 1)[-1]
     _git(host, "checkout", "-q", "-b", plan_branch, "main")

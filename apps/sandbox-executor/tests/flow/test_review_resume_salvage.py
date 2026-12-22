@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 
 import pytest
@@ -15,7 +16,15 @@ from sandbox_executor.flow.target_sync_result import SyncBoundary
 from sandbox_executor.ledger import read_merged_rows_at_ref
 
 from tests.flow.helpers import _git
-from tests.flow.sync_boundary_repos import APP, BASE, CLEAN_TARGET_MOVE, LEDGER, sync_work
+from tests.flow.sync_boundary_repos import (
+    APP,
+    BASE,
+    CLEAN_TARGET_MOVE,
+    LEDGER,
+    assert_commit_changes,
+    assert_flow_branch_pushed,
+    sync_work,
+)
 from tests.ledger_conflict_repos import FLOW_BRANCH
 
 NEW = "src/new.py"
@@ -33,12 +42,6 @@ DIRTY_TREE_REFUSAL = "the worktree has uncommitted tracked changes; commit them 
 PUSH_REJECTION = HostRemoteError("push", FLOW_BRANCH, "origin", "rejected")
 
 Edit = Callable[[Path], None]
-
-
-def _moved_target_work(
-    tmp_path_factory: pytest.TempPathFactory, tmp_path: Path, base: dict[str, str] = SCOPED_BASE
-) -> Path:
-    return sync_work(tmp_path_factory, tmp_path, (CLEAN_TARGET_MOVE,), base)
 
 
 def _review_context(work: Path, scope: tuple[str, ...] = (APP, NEW), **flags: bool) -> FlowContext:
@@ -64,40 +67,24 @@ def _write(work: Path, rel: str, text: str) -> None:
     path.write_text(text, encoding="utf-8")
 
 
-def _edit_app(work: Path) -> None:
-    _write(work, APP, "x = 1\n")
-
-
 def _edit_app_and_add_new_file(work: Path) -> None:
-    _edit_app(work)
+    _write(work, APP, "x = 1\n")
     _write(work, NEW, "n = 1\n")
 
 
-def _edit_other(work: Path) -> None:
+def _edit_app_and_other(work: Path) -> None:
+    _write(work, APP, "x = 1\n")
     _write(work, OTHER, "z = 1\n")
 
 
-def _edit_app_and_other(work: Path) -> None:
-    _edit_app(work)
-    _edit_other(work)
-
-
 def _edit_app_and_ledger(work: Path) -> None:
-    _edit_app(work)
+    _write(work, APP, "x = 1\n")
     _write(work, LEDGER, BASE[LEDGER] + json.dumps({"execution_id": "E-halted"}) + "\n")
 
 
 def _edit_app_and_add_odd_named_file(work: Path) -> None:
-    _edit_app(work)
+    _write(work, APP, "x = 1\n")
     _write(work, ODD_NAMED, "n = 1\n")
-
-
-def _head(work: Path) -> str:
-    return _git(work, "rev-parse", "HEAD")
-
-
-def _origin_flow_head(tmp_path: Path) -> str:
-    return _git(tmp_path / "origin.git", "rev-parse", f"refs/heads/{FLOW_BRANCH}")
 
 
 def _status(work: Path) -> list[str]:
@@ -106,12 +93,14 @@ def _status(work: Path) -> list[str]:
     return branch_line_then_entries[1:]
 
 
-def _commit_paths(work: Path, sha: str) -> list[str]:
-    return _git(work, "diff-tree", "--no-commit-id", "--name-only", "-r", sha).splitlines()
+def _local_and_origin_tips(work: Path, tmp_path: Path) -> tuple[str, str]:
+    origin_tip = _git(tmp_path / "origin.git", "rev-parse", f"refs/heads/{FLOW_BRANCH}")
+    return _git(work, "rev-parse", "HEAD"), origin_tip
 
 
-def _salvage_commits(work: Path, since: str) -> list[str]:
-    return _git(work, "rev-list", "--first-parent", "--no-merges", f"{since}..HEAD").splitlines()
+def _only_salvage_commit(work: Path, since: str) -> str:
+    (salvage_sha,) = _git(work, "rev-list", "--first-parent", "--no-merges", f"{since}..HEAD").splitlines()
+    return salvage_sha
 
 
 def _resume_logs(context: FlowContext) -> list[str]:
@@ -141,19 +130,19 @@ def _reject_every_commit(work: Path, tmp_path: Path) -> None:
 def test_review_flow_start_salvages_in_scope_edits_and_merges_the_moved_target(
     tmp_path_factory: pytest.TempPathFactory, tmp_path: Path
 ) -> None:
-    work = _moved_target_work(tmp_path_factory, tmp_path, PLANNED_BASE)
+    work = sync_work(tmp_path_factory, tmp_path, (CLEAN_TARGET_MOVE,), PLANNED_BASE)
     context = _review_context(work, scope=())
-    head_before_salvage = _head(work)
+    head_before_salvage = _git(work, "rev-parse", "HEAD")
     _edit_app_and_add_new_file(work)
 
     failure = at_flow_start(context, FlowStage.REVIEW)
 
     assert failure is None
-    (salvage_sha,) = _salvage_commits(work, head_before_salvage)
+    salvage_sha = _only_salvage_commit(work, head_before_salvage)
     assert _git(work, "log", "-1", "--format=%s", salvage_sha) == _SALVAGE_MESSAGE
-    assert _commit_paths(work, salvage_sha) == [APP, NEW]
+    assert_commit_changes(work, salvage_sha, [APP, NEW])
     _git(tmp_path / "origin.git", "merge-base", "--is-ancestor", salvage_sha, f"refs/heads/{FLOW_BRANCH}")
-    assert _origin_flow_head(tmp_path) == _head(work)
+    assert_flow_branch_pushed(work, tmp_path / "origin.git")
     assert _git(work, "show", f"HEAD:{next(iter(CLEAN_TARGET_MOVE.files))}") == "clean"
     assert _status(work) == []
     assert _resume_logs(context) == [
@@ -173,24 +162,25 @@ def test_review_flow_start_salvages_in_scope_edits_and_merges_the_moved_target(
 @pytest.mark.parametrize(
     ("leave_edits", "uncommitted"),
     [
-        pytest.param(_edit_other, [f" M {OTHER}"], id="tracked-edit-outside-the-touch-set"),
+        pytest.param(
+            partial(_write, rel=OTHER, text="z = 1\n"), [f" M {OTHER}"], id="tracked-edit-outside-the-touch-set"
+        ),
         pytest.param(_edit_app_and_other, [f" M {APP}", f" M {OTHER}"], id="tracked-edits-inside-and-outside"),
     ],
 )
 def test_tracked_edit_outside_the_touch_set_commits_nothing_and_keeps_the_refusal(
     tmp_path_factory: pytest.TempPathFactory, tmp_path: Path, leave_edits: Edit, uncommitted: list[str]
 ) -> None:
-    work = _moved_target_work(tmp_path_factory, tmp_path)
+    work = sync_work(tmp_path_factory, tmp_path, (CLEAN_TARGET_MOVE,), SCOPED_BASE)
     context = _review_context(work)
-    head_before, origin_before = _head(work), _origin_flow_head(tmp_path)
+    head_before, origin_before = _local_and_origin_tips(work, tmp_path)
     leave_edits(work)
 
     failure = at_flow_start(context, FlowStage.REVIEW)
 
     assert failure is not None
     assert DIRTY_TREE_REFUSAL in (failure.error or "")
-    assert _head(work) == head_before
-    assert _origin_flow_head(tmp_path) == origin_before
+    assert _local_and_origin_tips(work, tmp_path) == (head_before, origin_before)
     assert _status(work) == uncommitted
     assert _resume_logs(context) == []
 
@@ -198,17 +188,17 @@ def test_tracked_edit_outside_the_touch_set_commits_nothing_and_keeps_the_refusa
 def test_untracked_file_outside_the_touch_set_is_left_alone_and_does_not_stop_the_salvage(
     tmp_path_factory: pytest.TempPathFactory, tmp_path: Path
 ) -> None:
-    work = _moved_target_work(tmp_path_factory, tmp_path)
+    work = sync_work(tmp_path_factory, tmp_path, (CLEAN_TARGET_MOVE,), SCOPED_BASE)
     context = _review_context(work)
-    head_before_salvage = _head(work)
-    _edit_app(work)
+    head_before_salvage = _git(work, "rev-parse", "HEAD")
+    _write(work, APP, "x = 1\n")
     _write(work, SCRATCH, "scratch\n")
 
     failure = at_flow_start(context, FlowStage.REVIEW)
 
     assert failure is None
-    (salvage_sha,) = _salvage_commits(work, head_before_salvage)
-    assert _commit_paths(work, salvage_sha) == [APP]
+    salvage_sha = _only_salvage_commit(work, head_before_salvage)
+    assert_commit_changes(work, salvage_sha, [APP])
     assert _status(work) == [f"?? {SCRATCH}"]
     assert _git(work, "log", "--format=%H", "--all", "--", SCRATCH) == ""
 
@@ -216,15 +206,15 @@ def test_untracked_file_outside_the_touch_set_is_left_alone_and_does_not_stop_th
 def test_clean_worktree_makes_no_commit_and_the_flow_start_merges_as_before(
     tmp_path_factory: pytest.TempPathFactory, tmp_path: Path
 ) -> None:
-    work = _moved_target_work(tmp_path_factory, tmp_path)
+    work = sync_work(tmp_path_factory, tmp_path, (CLEAN_TARGET_MOVE,), SCOPED_BASE)
     context = _review_context(work)
-    head_before = _head(work)
+    head_before = _git(work, "rev-parse", "HEAD")
 
     assert _salvage_resolver_leftovers(context, str(work), FLOW_BRANCH) is None
-    assert _head(work) == head_before
+    assert _git(work, "rev-parse", "HEAD") == head_before
 
     assert at_flow_start(context, FlowStage.REVIEW) is None
-    assert _salvage_commits(work, head_before) == []
+    assert _git(work, "rev-list", "--first-parent", "--no-merges", f"{head_before}..HEAD") == ""
     assert len(_target_sync_rows(work)) == 1
     assert _resume_logs(context) == []
 
@@ -250,16 +240,15 @@ class DeclinedResume:
 def test_salvage_declines_without_touching_the_index(
     tmp_path_factory: pytest.TempPathFactory, tmp_path: Path, resume: DeclinedResume
 ) -> None:
-    work = _moved_target_work(tmp_path_factory, tmp_path)
+    work = sync_work(tmp_path_factory, tmp_path, (CLEAN_TARGET_MOVE,), SCOPED_BASE)
     context = _review_context(work, resume.scope, dry_run=resume.dry_run)
-    head_before, origin_before = _head(work), _origin_flow_head(tmp_path)
+    head_before, origin_before = _local_and_origin_tips(work, tmp_path)
     resume.leave_edits(work)
     status_before = _status(work)
 
     assert _salvage_resolver_leftovers(context, str(work), resume.branch) is None
 
-    assert _head(work) == head_before
-    assert _origin_flow_head(tmp_path) == origin_before
+    assert _local_and_origin_tips(work, tmp_path) == (head_before, origin_before)
     assert _status(work) == status_before
     assert _git(work, "diff", "--cached", "--name-only") == ""
     assert _resume_logs(context) == []
@@ -268,15 +257,15 @@ def test_salvage_declines_without_touching_the_index(
 def test_salvage_declines_when_another_branch_is_checked_out(
     tmp_path_factory: pytest.TempPathFactory, tmp_path: Path
 ) -> None:
-    work = _moved_target_work(tmp_path_factory, tmp_path)
+    work = sync_work(tmp_path_factory, tmp_path, (CLEAN_TARGET_MOVE,), SCOPED_BASE)
     context = _review_context(work)
     _git(work, "checkout", "-q", "main")
-    head_before = _head(work)
-    _edit_app(work)
+    head_before = _git(work, "rev-parse", "HEAD")
+    _write(work, APP, "x = 1\n")
 
     assert _salvage_resolver_leftovers(context, str(work), FLOW_BRANCH) is None
 
-    assert _head(work) == head_before
+    assert _git(work, "rev-parse", "HEAD") == head_before
     assert _status(work) == [f" M {APP}"]
 
 
@@ -294,9 +283,9 @@ def test_other_stages_and_boundaries_never_salvage(
     stage: FlowStage,
     boundary: SyncBoundary,
 ) -> None:
-    work = _moved_target_work(tmp_path_factory, tmp_path)
+    work = sync_work(tmp_path_factory, tmp_path, (CLEAN_TARGET_MOVE,), SCOPED_BASE)
     context = _review_context(work)
-    head_before = _head(work)
+    head_before = _git(work, "rev-parse", "HEAD")
     _edit_app_and_add_new_file(work)
     salvage_calls: list[tuple[object, ...]] = []
     monkeypatch.setattr(
@@ -309,31 +298,30 @@ def test_other_stages_and_boundaries_never_salvage(
     assert salvage_calls == []
     assert failure is not None
     assert DIRTY_TREE_REFUSAL in (failure.error or "")
-    assert _head(work) == head_before
+    assert _git(work, "rev-parse", "HEAD") == head_before
     assert _status(work) == [f" M {APP}", f"?? {NEW}"]
 
 
 def test_skip_push_commits_without_pushing(tmp_path_factory: pytest.TempPathFactory, tmp_path: Path) -> None:
-    work = _moved_target_work(tmp_path_factory, tmp_path, PLANNED_BASE)
+    work = sync_work(tmp_path_factory, tmp_path, (CLEAN_TARGET_MOVE,), PLANNED_BASE)
     context = _review_context(work, scope=(), skip_push=True)
-    head_before, origin_before = _head(work), _origin_flow_head(tmp_path)
+    head_before, origin_before = _local_and_origin_tips(work, tmp_path)
     _edit_app_and_add_new_file(work)
 
     salvage_sha = _salvage_resolver_leftovers(context, str(work), FLOW_BRANCH)
 
-    assert salvage_sha == _head(work)
-    assert _salvage_commits(work, head_before) == [salvage_sha]
-    assert _commit_paths(work, salvage_sha) == [APP, NEW]
-    assert _origin_flow_head(tmp_path) == origin_before
+    assert _only_salvage_commit(work, head_before) == salvage_sha
+    assert_commit_changes(work, salvage_sha, [APP, NEW])
+    assert _local_and_origin_tips(work, tmp_path) == (salvage_sha, origin_before)
     assert _status(work) == []
 
 
 def test_failing_push_logs_and_keeps_the_local_commit(
     tmp_path_factory: pytest.TempPathFactory, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    work = _moved_target_work(tmp_path_factory, tmp_path)
+    work = sync_work(tmp_path_factory, tmp_path, (CLEAN_TARGET_MOVE,), SCOPED_BASE)
     context = _review_context(work)
-    head_before, origin_before = _head(work), _origin_flow_head(tmp_path)
+    head_before, origin_before = _local_and_origin_tips(work, tmp_path)
     _edit_app_and_add_new_file(work)
 
     def reject_push(*_args: object, **_kwargs: object) -> None:
@@ -343,9 +331,8 @@ def test_failing_push_logs_and_keeps_the_local_commit(
 
     assert _salvage_resolver_leftovers(context, str(work), FLOW_BRANCH) is None
 
-    (salvage_sha,) = _salvage_commits(work, head_before)
-    assert salvage_sha == _head(work)
-    assert _origin_flow_head(tmp_path) == origin_before
+    salvage_sha = _only_salvage_commit(work, head_before)
+    assert _local_and_origin_tips(work, tmp_path) == (salvage_sha, origin_before)
     assert _resume_logs(context) == [
         f"Resume: could not push salvage commit {salvage_sha[:12]}, which stays local: {PUSH_REJECTION}"
     ]
@@ -354,9 +341,9 @@ def test_failing_push_logs_and_keeps_the_local_commit(
 def test_failing_push_leaves_the_flow_start_to_the_push_block_of_the_sync(
     tmp_path_factory: pytest.TempPathFactory, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    work = _moved_target_work(tmp_path_factory, tmp_path)
+    work = sync_work(tmp_path_factory, tmp_path, (CLEAN_TARGET_MOVE,), SCOPED_BASE)
     context = _review_context(work)
-    head_before, origin_before = _head(work), _origin_flow_head(tmp_path)
+    head_before, origin_before = _local_and_origin_tips(work, tmp_path)
     _edit_app_and_add_new_file(work)
 
     def reject_push(*_args: object, **_kwargs: object) -> None:
@@ -370,16 +357,16 @@ def test_failing_push_leaves_the_flow_start_to_the_push_block_of_the_sync(
     assert failure is not None
     assert str(PUSH_REJECTION) in (failure.error or "")
     assert DIRTY_TREE_REFUSAL not in (failure.error or "")
-    assert len(_salvage_commits(work, head_before)) == 1
-    assert _origin_flow_head(tmp_path) == origin_before
+    assert _only_salvage_commit(work, head_before)
+    assert _local_and_origin_tips(work, tmp_path)[1] == origin_before
 
 
 def test_failing_commit_logs_unstages_and_keeps_the_refusal(
     tmp_path_factory: pytest.TempPathFactory, tmp_path: Path
 ) -> None:
-    work = _moved_target_work(tmp_path_factory, tmp_path)
+    work = sync_work(tmp_path_factory, tmp_path, (CLEAN_TARGET_MOVE,), SCOPED_BASE)
     context = _review_context(work)
-    head_before, origin_before = _head(work), _origin_flow_head(tmp_path)
+    head_before, origin_before = _local_and_origin_tips(work, tmp_path)
     _edit_app_and_add_new_file(work)
     _reject_every_commit(work, tmp_path)
 
@@ -387,8 +374,7 @@ def test_failing_commit_logs_unstages_and_keeps_the_refusal(
 
     assert failure is not None
     assert DIRTY_TREE_REFUSAL in (failure.error or "")
-    assert _head(work) == head_before
-    assert _origin_flow_head(tmp_path) == origin_before
+    assert _local_and_origin_tips(work, tmp_path) == (head_before, origin_before)
     assert _status(work) == [f" M {APP}", f"?? {NEW}"]
     (commit_failure_log,) = _resume_logs(context)
     assert commit_failure_log.startswith("Resume: could not commit the resolver's uncommitted edits: ")
@@ -398,9 +384,9 @@ def test_failing_commit_logs_unstages_and_keeps_the_refusal(
 def test_failing_commit_keeps_content_that_was_already_staged(
     tmp_path_factory: pytest.TempPathFactory, tmp_path: Path
 ) -> None:
-    work = _moved_target_work(tmp_path_factory, tmp_path)
+    work = sync_work(tmp_path_factory, tmp_path, (CLEAN_TARGET_MOVE,), SCOPED_BASE)
     context = _review_context(work)
-    _edit_app(work)
+    _write(work, APP, "x = 1\n")
     _write(work, NEW, "n = 1\n")
     _git(work, "add", "--", NEW)
     _reject_every_commit(work, tmp_path)
@@ -413,19 +399,19 @@ def test_failing_commit_keeps_content_that_was_already_staged(
 def test_staged_rename_inside_the_touch_set_is_committed_with_the_unstaged_edit(
     tmp_path_factory: pytest.TempPathFactory, tmp_path: Path
 ) -> None:
-    work = _moved_target_work(tmp_path_factory, tmp_path)
+    work = sync_work(tmp_path_factory, tmp_path, (CLEAN_TARGET_MOVE,), SCOPED_BASE)
     context = _review_context(work, scope=(APP, RENAMED, OTHER))
-    head_before = _head(work)
+    head_before = _git(work, "rev-parse", "HEAD")
     _git(work, "mv", APP, RENAMED)
-    _edit_other(work)
+    _write(work, OTHER, "z = 1\n")
 
     salvage_sha = _salvage_resolver_leftovers(context, str(work), FLOW_BRANCH)
 
     assert salvage_sha is not None
-    assert _salvage_commits(work, head_before) == [salvage_sha]
+    assert _only_salvage_commit(work, head_before) == salvage_sha
     name_status = _git(work, "diff-tree", "--no-commit-id", "--name-status", "-r", "-M", salvage_sha)
     assert name_status.splitlines() == [f"M\t{OTHER}", f"R100\t{APP}\t{RENAMED}"]
-    assert _origin_flow_head(tmp_path) == salvage_sha
+    assert _git(tmp_path / "origin.git", "rev-parse", f"refs/heads/{FLOW_BRANCH}") == salvage_sha
     assert _status(work) == []
     assert _resume_logs(context) == [
         f"Resume: committed 2 uncommitted in-scope file(s) left by the halted resolver as {salvage_sha[:12]}: "

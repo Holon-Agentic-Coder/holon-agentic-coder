@@ -141,6 +141,7 @@ def _mechanical_context(repo_dir: str, *, intent_data: dict[str, Any], dispatche
 def _run_calibrate_hermetic(ctx: FlowContext, monkeypatch: pytest.MonkeyPatch) -> StageResult:
     monkeypatch.setattr(calibrate_stage_module, "sync_before_calibration", lambda *args, **kwargs: None)
     monkeypatch.setattr(calibrate_stage_module, "check_final_head_ci", lambda *args, **kwargs: {"state": "success"})
+    monkeypatch.setattr(calibration_run_module, "format_calibration_report", lambda *args, **kwargs: None)
     return run_calibrate_stage(ctx)
 
 
@@ -148,22 +149,11 @@ def _strip_volatile(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [{k: v for k, v in row.items() if k not in VOLATILE_KEYS} for row in rows]
 
 
-def _calibrated_subjects(repo: SimpleNamespace) -> list[str]:
-    return checked_git(
-        repo.host, "log", "--reverse", "--format=%s", f"{repo.exec_sha}..refs/heads/{CALIBRATED}"
-    ).splitlines()
-
-
 def _knowledge_files(repo: SimpleNamespace) -> list[str]:
     tree = checked_git(
         repo.host, "ls-tree", "-r", "--name-only", CALIBRATED, "holon-knowledge/kb", "holon-knowledge/wisdom"
     )
     return tree.splitlines()
-
-
-@pytest.fixture(autouse=True)
-def _no_prettier(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(calibration_run_module, "format_calibration_report", lambda *args, **kwargs: None)
 
 
 @pytest.fixture
@@ -409,14 +399,12 @@ def test_fastpath_produces_byte_identical_report_and_ledger_rows(
     assert _strip_volatile(fast_rec) == _strip_volatile(full_rec)
     assert len(fast_rec) == 1
 
-    assert _calibrated_subjects(fast_repo) == [
-        "chore(calibration): add calibration report for P-2-y",
-        "chore(calibration): record stage 5 reconciliation",
-    ]
-    assert _calibrated_subjects(full_repo) == [
-        "chore(calibration): add calibration report for P-2-y",
-        "chore(calibration): record stage 5 reconciliation",
-    ]
+    for repo in (fast_repo, full_repo):
+        calibrated_range = f"{repo.exec_sha}..refs/heads/{CALIBRATED}"
+        assert checked_git(repo.host, "log", "--reverse", "--format=%s", calibrated_range).splitlines() == [
+            "chore(calibration): add calibration report for P-2-y",
+            "chore(calibration): record stage 5 reconciliation",
+        ]
     assert _knowledge_files(fast_repo) == []
     assert _knowledge_files(full_repo) == []
     assert fast_res.payload["promoted_candidates"] == []

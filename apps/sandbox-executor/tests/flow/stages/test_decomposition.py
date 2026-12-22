@@ -534,18 +534,11 @@ class TestSplitParentAdmission:
     _EXECUTE_MODULE = "sandbox_executor.flow.stages.execute"
     _PLAN_BRANCH = "I-1-test/_/P-1-test/_/_"
 
-    @staticmethod
-    def _refusal() -> StageResult:
-        return StageResult(stage=FlowStage.EXECUTE, status=StageStatus.FAILED, start_time="now", error="refused")
-
-    @pytest.fixture
-    def ctx(self) -> FlowContext:
-        return FlowContext(plan_branch=self._PLAN_BRANCH, intent_data={"slug": "x"})
-
     @pytest.fixture(autouse=True)
-    def no_stage_conflicts(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def ctx(self, monkeypatch: pytest.MonkeyPatch) -> FlowContext:
         monkeypatch.setattr(f"{self._EXECUTE_MODULE}.at_stage_boundary", lambda *_a, **_kw: None)
         monkeypatch.setattr(PlanDecomposition, "depth_error", lambda *_a, **_kw: None)
+        return FlowContext(plan_branch=self._PLAN_BRANCH, intent_data={"slug": "x"})
 
     def test_split_plan_skips_parent_admission_but_still_refreshes(self, ctx, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(
@@ -565,7 +558,9 @@ class TestSplitParentAdmission:
         monkeypatch.setattr(
             f"{self._EXECUTE_MODULE}._plan_budget_decision", lambda *_a, **_kw: DecompositionDecision("execute")
         )
-        admission = _CallRecorder(self._refusal())
+        admission = _CallRecorder(
+            StageResult(stage=FlowStage.EXECUTE, status=StageStatus.FAILED, start_time="now", error="refused")
+        )
         refresh = _CallRecorder()
         monkeypatch.setattr(f"{self._EXECUTE_MODULE}.admission_stage_failure", admission)
         monkeypatch.setattr(f"{self._EXECUTE_MODULE}.plan_refresh_stage_failure", refresh)
@@ -580,7 +575,7 @@ class TestSplitParentAdmission:
             lambda *_a, **_kw: DecompositionDecision(DECISION_DECOMPOSED, sub_intents=[{"index": 1, "slug": "a"}]),
         )
         admission = _CallRecorder()
-        refusal = self._refusal()
+        refusal = StageResult(stage=FlowStage.EXECUTE, status=StageStatus.FAILED, start_time="now", error="refused")
         monkeypatch.setattr(f"{self._EXECUTE_MODULE}.admission_stage_failure", admission)
         monkeypatch.setattr(f"{self._EXECUTE_MODULE}.plan_refresh_stage_failure", _CallRecorder(refusal))
         result = ExecuteStage(ctx).admit_and_refresh_plan()

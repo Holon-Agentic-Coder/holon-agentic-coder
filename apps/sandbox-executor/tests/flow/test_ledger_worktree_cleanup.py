@@ -49,10 +49,9 @@ class LedgerRepos:
     context: FlowContext
     temp_dir: Path
 
-    def append(self, row: dict[str, Any] = NEW_ROW) -> str | None:
-        return git_refs._append_ledger_row(self.context, BRANCH, "executions.jsonl", row, MESSAGE)
-
-    def origin_tip(self) -> str:
+    def append(self, row: dict[str, Any] = NEW_ROW, expected_error: str | None = None) -> str:
+        error = git_refs._append_ledger_row(self.context, BRANCH, "executions.jsonl", row, MESSAGE)
+        assert error == expected_error
         return _git(self.origin, "rev-parse", f"refs/heads/{BRANCH}")
 
 
@@ -103,12 +102,15 @@ def _ledger_worktrees(repo: Path) -> list[str]:
     return [path for path in _registered_worktrees(repo) if "holon-flow-ledger-" in path]
 
 
-def _ledger_temp_entries(temp_dir: Path) -> list[Path]:
-    return sorted(temp_dir.glob("holon-flow-ledger-*"))
+def _assert_only_ledger_worktree(repos: LedgerRepos, tmp_root: Path) -> None:
+    # why: git resolves symlinks in the paths it registers.
+    registered = os.path.realpath(tmp_root / "worktree")
+    assert _ledger_worktrees(repos.host) == [registered]
 
 
-def _lock_as_an_unfinished_add(repo: Path, worktree: str) -> None:
-    _git(repo, "worktree", "lock", "--reason", "initializing", worktree)
+def _assert_no_ledger_leftovers(repos: LedgerRepos) -> None:
+    assert _ledger_worktrees(repos.host) == []
+    assert list(repos.temp_dir.glob("holon-flow-ledger-*")) == []
 
 
 def _german_git_environment(directory: Path) -> dict[str, str]:
@@ -137,17 +139,12 @@ def _plant_leftover(
     tmp_root.mkdir()
     _git(repos.host, "worktree", "add", "--detach", str(tmp_root / "worktree"), f"refs/remotes/origin/{BRANCH}")
     if unfinished_add:
-        _lock_as_an_unfinished_add(repos.host, str(tmp_root / "worktree"))
+        _git(repos.host, "worktree", "lock", "--reason", "initializing", str(tmp_root / "worktree"))
     if owner_lock:
         (tmp_root / "owner.lock").touch()
     if not keep_directory:
         shutil.rmtree(tmp_root)
     return tmp_root
-
-
-def _registered_path(tmp_root: Path) -> str:
-    # why: git resolves symlinks in the paths it registers.
-    return os.path.join(os.path.realpath(tmp_root), "worktree")
 
 
 def _unstamped(row: dict[str, Any]) -> dict[str, Any]:
@@ -156,20 +153,19 @@ def _unstamped(row: dict[str, Any]) -> dict[str, Any]:
 
 
 def test_a_successful_ledger_step_leaves_no_worktree_and_no_temp_directory(ledger_repos):
-    assert ledger_repos.append() is None
+    ledger_repos.append()
 
     assert _registered_worktrees(ledger_repos.host) == [os.path.realpath(ledger_repos.host)]
-    assert _ledger_temp_entries(ledger_repos.temp_dir) == []
+    assert list(ledger_repos.temp_dir.iterdir()) == []
 
 
 def test_a_successful_ledger_step_makes_the_same_commit_and_push(ledger_repos):
     host, origin = ledger_repos.host, ledger_repos.origin
-    previous_tip = ledger_repos.origin_tip()
+    previous_tip = _git(ledger_repos.origin, "rev-parse", f"refs/heads/{BRANCH}")
     previous_content = checked_git(origin, "show", f"{previous_tip}:{LEDGER_REL}", strip=False)
 
-    assert ledger_repos.append() is None
+    tip = ledger_repos.append()
 
-    tip = ledger_repos.origin_tip()
     identity = {**git_refs.EXECUTOR_GIT_ENV, **os.environ}
     assert _git(origin, "log", "-1", "--format=%P%n%s%n%an%n%ae%n%cn%n%ce", tip).splitlines() == [
         previous_tip,
@@ -194,7 +190,7 @@ def test_a_successful_ledger_step_runs_the_same_git_commands_in_its_worktree(led
     git = RecordingGit()
     monkeypatch.setattr("sandbox_executor.flow.git_refs.run_git", git)
 
-    assert ledger_repos.append() is None
+    ledger_repos.append()
 
     # why: other git worktree administration (listing, removing, pruning) is not part of this contract.
     adds = [(args, options) for args, options in git.calls if args[:2] == ["worktree", "add"]]
@@ -220,7 +216,7 @@ def test_a_successful_ledger_step_runs_the_same_git_commands_in_its_worktree(led
 
 
 def test_a_ledger_step_that_raises_midway_removes_its_worktree_before_the_error_propagates(ledger_repos, monkeypatch):
-    previous_tip = ledger_repos.origin_tip()
+    previous_tip = _git(ledger_repos.origin, "rev-parse", f"refs/heads/{BRANCH}")
     registered_while_running: list[str] = []
 
     def rejecting_validator(_ledger_path: str, **_keys: str) -> None:
@@ -233,74 +229,64 @@ def test_a_ledger_step_that_raises_midway_removes_its_worktree_before_the_error_
         ledger_repos.append()
 
     assert len(registered_while_running) == 1
-    assert _ledger_worktrees(ledger_repos.host) == []
-    assert _ledger_temp_entries(ledger_repos.temp_dir) == []
-    assert ledger_repos.origin_tip() == previous_tip
+    _assert_no_ledger_leftovers(ledger_repos)
+    assert _git(ledger_repos.origin, "rev-parse", f"refs/heads/{BRANCH}") == previous_tip
 
 
 def test_a_ledger_step_that_returns_an_error_leaves_no_worktree_and_no_temp_directory(ledger_repos, monkeypatch):
-    previous_tip = ledger_repos.origin_tip()
+    previous_tip = _git(ledger_repos.origin, "rev-parse", f"refs/heads/{BRANCH}")
     git = RecordingGit({("push",): RuntimeError("the remote refused the push")})
     monkeypatch.setattr("sandbox_executor.flow.git_refs.run_git", git)
 
-    assert ledger_repos.append() == "the remote refused the push"
+    assert ledger_repos.append(expected_error="the remote refused the push") == previous_tip
 
-    assert _ledger_worktrees(ledger_repos.host) == []
-    assert _ledger_temp_entries(ledger_repos.temp_dir) == []
-    assert ledger_repos.origin_tip() == previous_tip
+    _assert_no_ledger_leftovers(ledger_repos)
 
 
 def test_a_failed_worktree_removal_neither_fails_the_pushed_row_nor_leaves_a_registration(ledger_repos, monkeypatch):
     git = RecordingGit({("worktree", "remove"): TimeoutError("git worktree remove timed out")})
     monkeypatch.setattr("sandbox_executor.flow.git_refs.run_git", git)
 
-    assert ledger_repos.append() is None
+    tip = ledger_repos.append()
 
-    assert (
-        _unstamped(read_merged_rows_at_ref(str(ledger_repos.origin), ledger_repos.origin_tip(), "executions.jsonl")[-1])
-        == NEW_ROW
-    )
-    assert _ledger_worktrees(ledger_repos.host) == []
-    assert _ledger_temp_entries(ledger_repos.temp_dir) == []
+    assert _unstamped(read_merged_rows_at_ref(str(ledger_repos.origin), tip, "executions.jsonl")[-1]) == NEW_ROW
+    _assert_no_ledger_leftovers(ledger_repos)
 
 
 def test_a_worktree_add_that_times_out_midway_leaves_no_registration_and_no_temp_directory(ledger_repos, monkeypatch):
-    previous_tip = ledger_repos.origin_tip()
+    previous_tip = _git(ledger_repos.origin, "rev-parse", f"refs/heads/{BRANCH}")
 
     def git_whose_worktree_add_times_out(args: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
         if args[:2] != ["worktree", "add"]:
             return real_run_git(args, **kwargs)
         # why: a runner that kills the add mid-checkout leaves the worktree registered and still locked by git.
         real_run_git(args, **kwargs)
-        _lock_as_an_unfinished_add(ledger_repos.host, args[3])
+        _git(ledger_repos.host, "worktree", "lock", "--reason", "initializing", args[3])
         raise TimeoutError("git worktree add timed out")
 
     monkeypatch.setattr("sandbox_executor.flow.git_refs.run_git", git_whose_worktree_add_times_out)
 
-    assert ledger_repos.append() == "git worktree add timed out"
+    assert ledger_repos.append(expected_error="git worktree add timed out") == previous_tip
 
-    assert _ledger_worktrees(ledger_repos.host) == []
-    assert _ledger_temp_entries(ledger_repos.temp_dir) == []
-    assert ledger_repos.origin_tip() == previous_tip
+    _assert_no_ledger_leftovers(ledger_repos)
 
 
 @pytest.mark.parametrize("owner_lock", [False, True], ids=["without-a-lock-file", "with-an-unheld-owner-lock"])
 def test_the_next_step_removes_the_worktree_a_killed_step_left_with_its_directory(ledger_repos, owner_lock):
     leftover = _plant_leftover(ledger_repos, "killed", owner_lock=owner_lock)
-    assert _ledger_worktrees(ledger_repos.host) == [_registered_path(leftover)]
+    _assert_only_ledger_worktree(ledger_repos, leftover)
 
-    assert ledger_repos.append() is None
+    ledger_repos.append()
 
-    assert _ledger_worktrees(ledger_repos.host) == []
     assert not leftover.exists()
-    assert _ledger_temp_entries(ledger_repos.temp_dir) == []
+    _assert_no_ledger_leftovers(ledger_repos)
 
 
 def test_the_next_step_unregisters_the_worktree_a_killed_step_left_without_its_directory(ledger_repos):
     leftover = _plant_leftover(ledger_repos, "killed", keep_directory=False)
-    assert _ledger_worktrees(ledger_repos.host) == [_registered_path(leftover)]
+    _assert_only_ledger_worktree(ledger_repos, leftover)
 
-    assert ledger_repos.append() is None
+    ledger_repos.append()
 
     assert _ledger_worktrees(ledger_repos.host) == []
 
@@ -318,13 +304,12 @@ def test_the_next_step_removes_the_worktree_of_a_step_whose_process_was_killed(l
     assert killed.returncode == -signal.SIGKILL, killed.stderr
     leftover = Path(killed.stdout.strip()).parent
     assert leftover.parent == ledger_repos.temp_dir
-    assert _ledger_worktrees(ledger_repos.host) == [_registered_path(leftover)]
+    _assert_only_ledger_worktree(ledger_repos, leftover)
     assert (leftover / "owner.lock").exists()
 
-    assert ledger_repos.append() is None
+    ledger_repos.append()
 
-    assert _ledger_worktrees(ledger_repos.host) == []
-    assert _ledger_temp_entries(ledger_repos.temp_dir) == []
+    _assert_no_ledger_leftovers(ledger_repos)
 
 
 @pytest.mark.parametrize(
@@ -336,13 +321,12 @@ def test_the_next_step_removes_the_locked_worktree_a_killed_worktree_add_left(le
     leftover = _plant_leftover(
         ledger_repos, "killed", owner_lock=owner_lock, keep_directory=keep_directory, unfinished_add=True
     )
-    assert _ledger_worktrees(ledger_repos.host) == [_registered_path(leftover)]
+    _assert_only_ledger_worktree(ledger_repos, leftover)
     assert "locked initializing" in _git(ledger_repos.host, "worktree", "list", "--porcelain").splitlines()
 
-    assert ledger_repos.append() is None
+    ledger_repos.append()
 
-    assert _ledger_worktrees(ledger_repos.host) == []
-    assert _ledger_temp_entries(ledger_repos.temp_dir) == []
+    _assert_no_ledger_leftovers(ledger_repos)
 
 
 def test_the_next_step_removes_the_worktree_of_a_step_whose_processes_were_killed_during_worktree_add(
@@ -368,15 +352,14 @@ def test_the_next_step_removes_the_worktree_of_a_step_whose_processes_were_kille
     assert killed.returncode == -signal.SIGKILL, killed.stderr
     assert killed.stdout == ""
     _git(host, "config", "--unset", "filter.kill-the-step.smudge")
-    (leftover,) = _ledger_temp_entries(ledger_repos.temp_dir)
-    assert _ledger_worktrees(host) == [_registered_path(leftover)]
+    (leftover,) = ledger_repos.temp_dir.glob("holon-flow-ledger-*")
+    _assert_only_ledger_worktree(ledger_repos, leftover)
     assert "locked initializing" in _git(host, "worktree", "list", "--porcelain").splitlines()
     assert (leftover / "owner.lock").exists()
 
-    assert ledger_repos.append() is None
+    ledger_repos.append()
 
-    assert _ledger_worktrees(host) == []
-    assert _ledger_temp_entries(ledger_repos.temp_dir) == []
+    _assert_no_ledger_leftovers(ledger_repos)
 
 
 def test_the_next_step_unregisters_the_worktree_of_a_worktree_add_killed_before_git_wrote_its_head(ledger_repos):
@@ -384,13 +367,12 @@ def test_the_next_step_unregisters_the_worktree_of_a_worktree_add_killed_before_
     leftover = _plant_leftover(ledger_repos, "killed", owner_lock=True, unfinished_add=True)
     # why: git writes HEAD after locking, and will not remove a HEAD-less registration while its directory exists.
     Path(_git(leftover / "worktree", "rev-parse", "--absolute-git-dir"), "HEAD").unlink()
-    assert _ledger_worktrees(host) == [_registered_path(leftover)]
+    _assert_only_ledger_worktree(ledger_repos, leftover)
     assert "locked initializing" in _git(host, "worktree", "list", "--porcelain").splitlines()
 
-    assert ledger_repos.append() is None
+    ledger_repos.append()
 
-    assert _ledger_worktrees(host) == []
-    assert _ledger_temp_entries(ledger_repos.temp_dir) == []
+    _assert_no_ledger_leftovers(ledger_repos)
 
 
 @pytest.mark.parametrize("unfinished_add", [False, True], ids=["after-its-worktree-add", "during-its-worktree-add"])
@@ -400,14 +382,14 @@ def test_a_worktree_whose_owner_is_alive_is_left_alone_until_the_owner_lets_go(l
     try:
         fcntl.flock(owner, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
-        assert ledger_repos.append() is None
+        ledger_repos.append()
 
-        assert _ledger_worktrees(ledger_repos.host) == [_registered_path(leftover)]
+        _assert_only_ledger_worktree(ledger_repos, leftover)
         assert (leftover / "worktree" / LEDGER_REL).exists()
     finally:
         os.close(owner)
 
-    assert ledger_repos.append({**NEW_ROW, "ledger_revision": 3}) is None
+    ledger_repos.append({**NEW_ROW, "ledger_revision": 3})
 
     assert _ledger_worktrees(ledger_repos.host) == []
     assert not leftover.exists()
@@ -430,15 +412,11 @@ def test_a_step_that_starts_while_another_is_running_leaves_the_running_steps_wo
         "sandbox_executor.flow.git_refs.validate_ledger_file_unique_ids", validator_during_which_another_step_runs
     )
 
-    assert ledger_repos.append() is None
+    tip = ledger_repos.append()
 
-    assert registered_after_the_other_step == [_registered_path(Path(running[0]).parent)]
-    assert (
-        _unstamped(read_merged_rows_at_ref(str(ledger_repos.origin), ledger_repos.origin_tip(), "executions.jsonl")[-1])
-        == NEW_ROW
-    )
-    assert _ledger_worktrees(host) == []
-    assert _ledger_temp_entries(ledger_repos.temp_dir) == []
+    assert registered_after_the_other_step == [os.path.realpath(running[0])]
+    assert _unstamped(read_merged_rows_at_ref(str(ledger_repos.origin), tip, "executions.jsonl")[-1]) == NEW_ROW
+    _assert_no_ledger_leftovers(ledger_repos)
 
 
 def test_worktrees_that_are_not_stale_ledger_worktrees_survive_the_sweep(ledger_repos, tmp_path):
@@ -454,14 +432,14 @@ def test_worktrees_that_are_not_stale_ledger_worktrees_survive_the_sweep(ledger_
     kept = sorted(
         [
             os.path.realpath(operator),
-            _registered_path(locked),
-            _registered_path(locked_for_a_reason),
+            os.path.realpath(locked / "worktree"),
+            os.path.realpath(locked_for_a_reason / "worktree"),
             os.path.realpath(on_a_branch),
         ]
     )
     assert sorted(_registered_worktrees(host)[1:]) == kept
 
-    assert ledger_repos.append() is None
+    ledger_repos.append()
 
     assert sorted(_registered_worktrees(host)[1:]) == kept
     assert all(os.path.exists(os.path.join(path, ".git")) for path in kept)
@@ -471,14 +449,10 @@ def test_a_sweep_that_cannot_list_worktrees_does_not_fail_the_ledger_step(ledger
     git = RecordingGit({("worktree", "list"): TimeoutError("git worktree list timed out")})
     monkeypatch.setattr("sandbox_executor.flow.git_refs.run_git", git)
 
-    assert ledger_repos.append() is None
+    tip = ledger_repos.append()
 
-    assert (
-        _unstamped(read_merged_rows_at_ref(str(ledger_repos.origin), ledger_repos.origin_tip(), "executions.jsonl")[-1])
-        == NEW_ROW
-    )
-    assert _ledger_worktrees(ledger_repos.host) == []
-    assert _ledger_temp_entries(ledger_repos.temp_dir) == []
+    assert _unstamped(read_merged_rows_at_ref(str(ledger_repos.origin), tip, "executions.jsonl")[-1]) == NEW_ROW
+    _assert_no_ledger_leftovers(ledger_repos)
 
 
 def test_discarding_a_worktree_deletes_only_a_real_ledger_temp_directory(ledger_repos, tmp_path):

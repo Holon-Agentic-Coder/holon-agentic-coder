@@ -18,6 +18,7 @@ from sandbox_executor.flow.github.approval_invalidation import CommentRecord
 from sandbox_executor.flow.review.conflict_merge import _merge_target_ledger_only
 from sandbox_executor.ref_names import calibration_branch
 
+from tests.flow.helpers import _append_jsonl
 from tests.repo_templates import copy_template, shared_template
 
 SYNC_EXEC = "I-1-x/P-2-y/E-3-z/_"
@@ -218,6 +219,20 @@ def build_clean_merge_repos(root: Path) -> SimpleNamespace:
     advance_main(repos, "main-only.txt")
     merge_main(repos)
     return SimpleNamespace(repos=repos, evaluated=evaluated)
+
+
+def patch_stage5_calibration(
+    monkeypatch: pytest.MonkeyPatch,
+    calibrate: Callable[..., Any],
+    promote: Callable[..., Any] | None = None,
+    action_id: str = "ACT-RECON-1",
+) -> None:
+    stage = "sandbox_executor.flow.stages.calibrate"
+    row = {"entry_type": "action", "action_id": action_id}
+    monkeypatch.setattr(f"{stage}.run_calibrate", calibrate)
+    monkeypatch.setattr(f"{stage}.reconcile_records", lambda **kwargs: _append_jsonl(Path(kwargs["ledger_path"]), row))
+    if promote is not None:
+        monkeypatch.setattr(f"{stage}.promote_pending_candidates", promote)
 
 
 class FakeThread:

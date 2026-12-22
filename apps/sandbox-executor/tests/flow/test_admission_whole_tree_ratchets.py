@@ -19,9 +19,9 @@ from sandbox_executor.flow.whole_tree_ratchets import (
 from sandbox_executor.touch_set import TouchSet, TouchSetEntry
 from sandbox_executor.touch_set_overlap import TouchSetOnBase, changed_files_overlap, declared_overlap
 
+from tests.flow.admission_scenarios import OWN_PLAN, decide_against_pull_request, own_context
 from tests.flow.helpers import OTHER_HEAD, FakeGh, _git, make_plan_branch, no_worktrees, seed_base_files
 
-OWN_PLAN = "I-100-own/P-101-cccccccc-claude-agent-claude-opus-5-5/_"
 SECOND_OWN_PLAN = "I-100-own/P-102-dddddddd-claude-agent-claude-opus-5-5/_"
 THIRD_PLAN = "I-300-third/P-301-eeeeeeee-claude-agent-claude-opus-5-5/_"
 RATCHET_TEST = "apps/sandbox-executor/tests/test_complexity_gate.py"
@@ -44,20 +44,6 @@ SAMPLE_CONFIG = {
 def _release_run_locks():
     yield
     release_flow_run_lock()
-
-
-def _own_context(host: Path, plan_branch: str = OWN_PLAN, **overrides) -> FlowContext:
-    return FlowContext(
-        target_worktree=str(host),
-        plan_branch=plan_branch,
-        intent_branch="I-100-own/_",
-        token_reduce=False,
-        **overrides,
-    )
-
-
-def _other_pr(diff: list[str] | str) -> FakeGh:
-    return FakeGh([{"number": 7, "headRefName": OTHER_HEAD, "baseRefName": "main"}], {7: diff})
 
 
 def _write_config_on_main(host: Path, content: str) -> None:
@@ -122,10 +108,8 @@ def test_absent_config_defaults_to_zero_extra_conflicts_without_git_show(flow_re
         calls.append(args)
         return no_worktrees(args, cwd)
 
-    decision = check_admission(
-        _own_context(host),
-        _other_pr(["apps/sandbox-executor/src/sandbox_executor/new_mod.py"]),
-        recording_git,
+    decision = decide_against_pull_request(
+        host, ["apps/sandbox-executor/src/sandbox_executor/new_mod.py"], recording_git
     )
     assert decision == AdmissionDecision(admitted=True)
     assert not any(call[:1] == ["show"] for call in calls)
@@ -162,7 +146,7 @@ def test_own_ratchet_edit_refuses_concurrent_pr_under_scan_root(flow_repos, own_
         base_paths=[RATCHET_TEST, RATCHET_SCRIPT, "apps/sandbox-executor/src/sandbox_executor/old.py"],
         config_text=json.dumps(SAMPLE_CONFIG),
     )
-    decision = check_admission(_own_context(host), _other_pr(pr_diff), no_worktrees)
+    decision = decide_against_pull_request(host, pr_diff)
     assert not decision.admitted
     files = decision.conflicts[0].files
     assert own_ratchet in files and expected_guarded in files
@@ -184,7 +168,7 @@ def test_pr_ratchet_edit_refuses_own_touch_set_under_scan_root(flow_repos, own_t
         base_paths=[RATCHET_TEST, "apps/sandbox-executor/src/sandbox_executor/existing.py"],
         config_text=json.dumps(SAMPLE_CONFIG),
     )
-    decision = check_admission(_own_context(host), _other_pr([RATCHET_TEST]), no_worktrees)
+    decision = decide_against_pull_request(host, [RATCHET_TEST])
     assert not decision.admitted
     files = decision.conflicts[0].files
     assert RATCHET_TEST in files and own_touch_set[0]["path"] in files
@@ -198,7 +182,7 @@ def test_local_in_flight_flow_serializes_under_whole_tree_ratchet_conflict(flow_
         config_text=json.dumps(SAMPLE_CONFIG),
     )
     _second_worktree_flow(host, tmp_path, [{"path": "apps/sandbox-executor/src/sandbox_executor/split_part.py"}])
-    decision = check_admission(_own_context(host), FakeGh([], {}))
+    decision = check_admission(own_context(target_worktree=str(host)), FakeGh([], {}))
     assert not decision.admitted
     assert decision.conflicts[0].files == (
         "apps/sandbox-executor/src/sandbox_executor/split_part.py",
@@ -224,7 +208,7 @@ def test_older_blocked_waiter_defers_under_whole_tree_ratchet_conflict(flow_repo
         "blocked_since": "2026-11-20T02:00:00.000Z",
         "blocked_by": [],
     }
-    decision = check_admission(_own_context(host, admission=own_waiting), FakeGh([], {}))
+    decision = check_admission(own_context(target_worktree=str(host), admission=own_waiting), FakeGh([], {}))
     assert not decision.admitted
     assert decision.conflicts[0].files == (
         "apps/sandbox-executor/src/sandbox_executor/split_part.py",
@@ -246,7 +230,7 @@ def test_a_low_risk_blocker_does_not_hide_a_strict_older_waiter(flow_repos, tmp_
     }
     _second_worktree_flow(host, tmp_path, [{"path": RATCHET_TEST}], admission_data=older_waiter)
     own_waiting = {"state": "blocked", "blocked_since": "2026-11-20T02:00:00.000Z", "blocked_by": []}
-    decision = check_admission(_own_context(host, admission=own_waiting), _other_pr(["docs/guide.md"]))
+    decision = decide_against_pull_request(host, ["docs/guide.md"], None, admission=own_waiting)
     assert not decision.admitted and decision.deferred_overlaps == ()
     assert [(c.label, c.overlap_class) for c in decision.conflicts] == [
         (f"pull request #7 (branch {OTHER_HEAD})", "low-risk"),
@@ -263,7 +247,7 @@ def test_a_markdown_file_guarded_by_a_ratchet_overlap_is_strict(flow_repos):
         base_paths=[RATCHET_TEST, "apps/sandbox-executor/src/sandbox_executor/a.py"],
         config_text=json.dumps(SAMPLE_CONFIG),
     )
-    decision = check_admission(_own_context(host), _other_pr([notes]), no_worktrees)
+    decision = decide_against_pull_request(host, [notes])
     assert not decision.admitted
     assert decision.conflicts[0].guarded_files == (notes,)
     assert decision.conflicts[0].overlap_class == "strict"
@@ -278,11 +262,7 @@ def test_editing_whole_tree_ratchets_config_itself_triggers_conflict_both_direct
         base_paths=["apps/sandbox-executor/src/sandbox_executor/mod.py"],
         config_text=json.dumps(SAMPLE_CONFIG),
     )
-    forward = check_admission(
-        _own_context(host),
-        _other_pr(["apps/sandbox-executor/src/sandbox_executor/added.py"]),
-        no_worktrees,
-    )
+    forward = decide_against_pull_request(host, ["apps/sandbox-executor/src/sandbox_executor/added.py"])
     assert not forward.admitted
     assert forward.conflicts[0].files == (
         "apps/sandbox-executor/src/sandbox_executor/added.py",
@@ -290,9 +270,7 @@ def test_editing_whole_tree_ratchets_config_itself_triggers_conflict_both_direct
     )
 
     make_plan_branch(host, SECOND_OWN_PLAN, [{"path": "apps/sandbox-executor/src/sandbox_executor/added.py"}])
-    reverse = check_admission(
-        _own_context(host, SECOND_OWN_PLAN), _other_pr([WHOLE_TREE_RATCHETS_CONFIG]), no_worktrees
-    )
+    reverse = decide_against_pull_request(host, [WHOLE_TREE_RATCHETS_CONFIG], plan_branch=SECOND_OWN_PLAN)
     assert not reverse.admitted
     assert reverse.conflicts[0].files == (
         "apps/sandbox-executor/src/sandbox_executor/added.py",
@@ -307,14 +285,12 @@ def test_non_conflicting_ratchet_and_disjoint_scan_root_flows_are_admitted(flow_
         base_paths=[RATCHET_TEST, "docs/guide.md", "apps/sandbox-executor/src/sandbox_executor/a.py"],
         config_text=json.dumps(SAMPLE_CONFIG),
     )
-    non_guarded = check_admission(_own_context(host), _other_pr(["docs/guide.md"]), no_worktrees)
+    non_guarded = decide_against_pull_request(host, ["docs/guide.md"])
     assert non_guarded == AdmissionDecision(admitted=True)
 
     make_plan_branch(host, SECOND_OWN_PLAN, [{"path": "apps/sandbox-executor/src/sandbox_executor/a.py"}])
-    disjoint_guarded = check_admission(
-        _own_context(host, SECOND_OWN_PLAN),
-        _other_pr(["apps/sandbox-executor/src/sandbox_executor/b.py"]),
-        no_worktrees,
+    disjoint_guarded = decide_against_pull_request(
+        host, ["apps/sandbox-executor/src/sandbox_executor/b.py"], plan_branch=SECOND_OWN_PLAN
     )
     assert disjoint_guarded == AdmissionDecision(admitted=True)
 
@@ -328,11 +304,7 @@ def test_worktree_fallback_loads_config_when_absent_from_base(flow_repos):
     config_file = host / WHOLE_TREE_RATCHETS_CONFIG
     config_file.parent.mkdir(parents=True, exist_ok=True)
     config_file.write_text(json.dumps(SAMPLE_CONFIG), encoding="utf-8")
-    decision = check_admission(
-        _own_context(host),
-        _other_pr(["apps/sandbox-executor/src/sandbox_executor/new_mod.py"]),
-        no_worktrees,
-    )
+    decision = decide_against_pull_request(host, ["apps/sandbox-executor/src/sandbox_executor/new_mod.py"])
     assert not decision.admitted
     assert decision.conflicts[0].files == (
         "apps/sandbox-executor/src/sandbox_executor/new_mod.py",
@@ -358,7 +330,7 @@ def test_malformed_or_invalid_config_fails_closed(flow_repos, bad_content):
         base_paths=["apps/sandbox-executor/src/sandbox_executor/a.py"],
         config_text=bad_content,
     )
-    decision = check_admission(_own_context(host), _other_pr(["docs/other.md"]), no_worktrees)
+    decision = decide_against_pull_request(host, ["docs/other.md"])
     assert not decision.admitted
     assert "whole-tree ratchets config could not be loaded" in str(decision.reason)
 
@@ -445,7 +417,7 @@ def test_ratchet_only_refusal_message_labels_ratchet_and_guarded_in_both_directi
         base_paths=[RATCHET_TEST, guarded],
         config_text=json.dumps(SAMPLE_CONFIG),
     )
-    forward = check_admission(_own_context(host), _other_pr([guarded]), no_worktrees)
+    forward = decide_against_pull_request(host, [guarded])
     assert not forward.admitted
     conflict = forward.conflicts[0]
     assert conflict.direct_files == ()
@@ -459,11 +431,7 @@ def test_ratchet_only_refusal_message_labels_ratchet_and_guarded_in_both_directi
     g1 = "apps/sandbox-executor/src/sandbox_executor/alpha.py"
     g2 = "apps/sandbox-executor/src/sandbox_executor/beta.py"
     make_plan_branch(host, SECOND_OWN_PLAN, [{"path": g1}, {"path": g2}])
-    reverse = check_admission(
-        _own_context(host, SECOND_OWN_PLAN),
-        _other_pr([WHOLE_TREE_RATCHETS_CONFIG]),
-        no_worktrees,
-    )
+    reverse = decide_against_pull_request(host, [WHOLE_TREE_RATCHETS_CONFIG], plan_branch=SECOND_OWN_PLAN)
     assert not reverse.admitted
     reverse_conflict = reverse.conflicts[0]
     assert reverse_conflict.direct_files == ()
@@ -483,7 +451,7 @@ def test_ratchet_refusal_keeps_ratchet_visible_when_more_than_twenty_guarded_fil
         base_paths=[RATCHET_TEST, *guarded],
         config_text=json.dumps(SAMPLE_CONFIG),
     )
-    decision = check_admission(_own_context(host), _other_pr([RATCHET_TEST]), no_worktrees)
+    decision = decide_against_pull_request(host, [RATCHET_TEST])
     assert not decision.admitted
     conflict = decision.conflicts[0]
     assert conflict.ratchet_files == (RATCHET_TEST,)
@@ -501,7 +469,7 @@ def test_mixed_direct_and_ratchet_refusal_separates_direct_overlap_from_ratchet_
         base_paths=["docs/guide.md", RATCHET_TEST, guarded],
         config_text=json.dumps(SAMPLE_CONFIG),
     )
-    decision = check_admission(_own_context(host), _other_pr(["docs/guide.md", RATCHET_TEST]), no_worktrees)
+    decision = decide_against_pull_request(host, ["docs/guide.md", RATCHET_TEST])
     assert not decision.admitted
     conflict = decision.conflicts[0]
     assert conflict.direct_files == ("docs/guide.md",)

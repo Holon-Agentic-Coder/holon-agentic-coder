@@ -14,6 +14,7 @@ from tests.flow.helpers import _git
 from tests.flow.stage_templates import DEFAULT_SPEC, AgentsSpec, StageStart, StageTemplates, _point_consult_at
 from tests.gh_probe_stub import stubbed_mergeability_read
 from tests.repo_templates import copy_template, shared_template
+from tests.shallow_wrapper_helpers import checked_git
 
 
 @pytest.fixture(autouse=True)
@@ -116,6 +117,22 @@ def wait_for_line(proc: subprocess.Popen[str], timeout: float = 10.0) -> str:
     ready, _, _ = select.select([proc.stdout], [], [], timeout)
     assert ready, f"no output from pid {proc.pid} within {timeout:g} s"
     return proc.stdout.readline().strip()
+
+
+@pytest.fixture
+def past_repo(tmp_path: Path) -> Path:
+    # why: a commit dated long ago is older than any try's start, so only work done during a try looks new.
+    past_date = "2020-01-01T00:00:00Z"
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    checked_git(repo, "init", "-q")
+    checked_git(repo, "config", "user.name", "Retry Test")
+    checked_git(repo, "config", "user.email", "retry@test.local")
+    (repo / "tracked.txt").write_text("original\n", encoding="utf-8")
+    checked_git(repo, "add", "tracked.txt")
+    past_env = {**os.environ, "GIT_AUTHOR_DATE": past_date, "GIT_COMMITTER_DATE": past_date}
+    checked_git(repo, "commit", "-q", "-m", "Initial commit", env=past_env)
+    return repo
 
 
 @pytest.fixture

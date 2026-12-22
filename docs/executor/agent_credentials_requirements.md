@@ -75,7 +75,7 @@ overwriting `/etc/shadow` or `/usr/bin/`).
     value, including an empty one, opts out.
   - `GITHUB_TOKEN` / `GH_TOKEN`: Authenticates `gh` API calls inside the container. Git fetches and pushes never run in
     a container: the host fetches and pushes with its own credentials. The `./holon` host CLI retrieves this token using
-    `find_github_token()`, falling back to the local `gh` CLI credentials if not set in the environment. It reaches the
+    `resolve_github_token()`, falling back to the local `gh` CLI credentials if not set in the environment. It reaches the
     container as described in [How the GitHub token reaches the container](#how-the-github-token-reaches-the-container).
 
 #### How the GitHub token reaches the container

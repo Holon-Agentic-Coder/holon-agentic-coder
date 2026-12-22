@@ -139,7 +139,6 @@ from sandbox_executor.launcher.messages import (
 from sandbox_executor.launcher.messages import print_encodable, redact_cli_error
 from sandbox_executor.launcher.mounts import (
     BLOCKED_METADATA_HOSTS,
-    find_github_token,
     get_agent_session_mounts,
 )
 from sandbox_executor.launcher.mounts import (
@@ -299,7 +298,6 @@ __all__ = [
     "detect_holon_coherence",
     "dispatch_role_agent",
     "env_file_dir",
-    "find_github_token",
     "format_consult_results_table",
     "format_decomposition_summary",
     "format_query_results_table",

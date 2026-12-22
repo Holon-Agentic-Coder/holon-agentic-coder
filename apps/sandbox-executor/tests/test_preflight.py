@@ -654,7 +654,7 @@ def test_run_docker_container_disables_nested_preflight(probe_env, monkeypatch):
     run = _CallRecorder(side_effect=_record_probe(seen))
     monkeypatch.setattr("shutil.which", lambda _: "/usr/bin/docker")
     monkeypatch.setattr("sandbox_executor.cli.git_flow.sandbox_worktree_mounts", lambda *_, **__: [])
-    monkeypatch.setattr("sandbox_executor.launcher.mounts.find_github_token", lambda *_, **__: None)
+    monkeypatch.setattr("sandbox_executor.launcher.mounts.resolve_github_token", lambda *_, **__: (None, "none"))
     monkeypatch.setattr("subprocess.run", run)
     from sandbox_executor.cli import run_docker_container
 

@@ -13,7 +13,7 @@ from sandbox_executor.cli.commands.flow import _build_flow_context
 from sandbox_executor.flow import FlowContext
 from sandbox_executor.flow.dispatch import _dispatch_role
 from sandbox_executor.flow.review.proxy_env import review_proxy_env
-from sandbox_executor.launcher import coherence, containers, sidecar
+from sandbox_executor.launcher import coherence, containers, proxy_image, sidecar
 from sandbox_executor.launcher.coherence import FlowProxyChoice, resolve_flow_proxy_choice
 
 from tests.fake_docker import fake_docker_runs
@@ -64,7 +64,8 @@ def _no_proxy_running_and_no_proxy_environment(monkeypatch: pytest.MonkeyPatch) 
 def installed(
     request: pytest.FixtureRequest, real_coherence_install_probe: None, monkeypatch: pytest.MonkeyPatch
 ) -> str:
-    monkeypatch.setattr(coherence, "_coherence_image_present", lambda: request.param == "image")
+    image_ref = proxy_image.LOCAL_COHERENCE_IMAGE if request.param == "image" else None
+    monkeypatch.setattr(proxy_image, "local_coherence_image", lambda: image_ref)
     cli_path = _COHERENCE_CLI_PATH if request.param == "cli" else None
     monkeypatch.setattr(shutil, "which", lambda cmd: cli_path if cmd == "holon-coherence" else None)
     return request.param
@@ -104,7 +105,7 @@ def _launcher_routing(context: Any) -> tuple[list[str], dict[str, str]]:
 
 
 def test_the_suite_default_ignores_an_image_and_a_cli_on_the_host(monkeypatch):
-    monkeypatch.setattr(coherence, "_coherence_image_present", lambda: True)
+    monkeypatch.setattr(proxy_image, "local_coherence_image", lambda: proxy_image.LOCAL_COHERENCE_IMAGE)
     monkeypatch.setattr(shutil, "which", lambda cmd: f"/usr/local/bin/{cmd}")
 
     assert resolve_flow_proxy_choice() == FlowProxyChoice(spawn_sidecar=False, attach_running_proxy=False)
@@ -172,7 +173,7 @@ def test_a_role_container_of_an_auto_enabled_flow_joins_the_sidecar_network_with
 ):
     docker_only = SimpleNamespace(which=lambda name: "/usr/bin/docker" if name == "docker" else None)
     monkeypatch.setattr(containers, "shutil", docker_only)
-    monkeypatch.setattr("sandbox_executor.launcher.mounts.find_github_token", lambda: None)
+    monkeypatch.setattr("sandbox_executor.launcher.mounts.resolve_github_token", lambda: (None, "none"))
     monkeypatch.setattr(cli.git_flow, "sandbox_worktree_mounts", lambda *args, **kwargs: [])
     started_sidecar = (["--network", _SIDECAR_NETWORK], {"HTTP_PROXY": _SIDECAR_PROXY_URL})
     monkeypatch.setattr(sidecar, "setup_token_reduction_proxy", lambda: started_sidecar)

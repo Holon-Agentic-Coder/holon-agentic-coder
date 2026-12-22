@@ -149,10 +149,11 @@ def no_ambient_credentials(monkeypatch):
     monkeypatch.setattr(mounts, "_run_gh", lambda argv: subprocess.CompletedProcess(argv, 1, "", "gh disabled"))
     monkeypatch.setattr(token_scopes, "_urllib_fetch", _no_github_api)
 
-    def env_token() -> str | None:
-        return os.getenv("GITHUB_TOKEN") or os.getenv("GH_TOKEN")
+    def env_token() -> tuple[str | None, str]:
+        token = os.getenv("GITHUB_TOKEN") or os.getenv("GH_TOKEN")
+        return (token, "env") if token else (None, "none")
 
-    monkeypatch.setattr(mounts, "find_github_token", env_token)
+    monkeypatch.setattr(mounts, "resolve_github_token", env_token)
 
 
 @pytest.fixture(autouse=True)

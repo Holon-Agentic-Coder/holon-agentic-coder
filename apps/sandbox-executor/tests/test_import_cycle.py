@@ -62,7 +62,6 @@ MOVED_CLI_NAMES = (
     "detect_holon_coherence",
     "dispatch_role_agent",
     "env_file_dir",
-    "find_github_token",
     "generate_root_ca",
     "get_agent_session_mounts",
     "get_host_proxy_envs",

@@ -149,7 +149,7 @@ def test_an_explicit_opt_out_makes_the_launcher_neither_spawn_nor_attach(monkeyp
 
 def test_a_running_user_owned_proxy_is_attached_to_and_never_spawned(monkeypatch, recorder):
     _user_proxy_running(monkeypatch)
-    monkeypatch.setattr(coherence, "_coherence_image_present", _must_not_run("the Docker image probe"))
+    monkeypatch.setattr(proxy_image, "local_coherence_image", _must_not_run("the Docker image probe"))
     monkeypatch.setattr(coherence.shutil, "which", _must_not_run("the CLI binary probe"))
 
     assert _flow_routing() == [(False, True)] * 3

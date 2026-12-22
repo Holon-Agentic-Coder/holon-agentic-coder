@@ -105,7 +105,6 @@ def test_executor_seams_reexport_identity() -> None:
 
 def test_runners_reexport_identity() -> None:
     assert runners_pkg.RUNNER_SPECS is runners_registry.RUNNER_SPECS
-    assert runners_pkg.runner_spec_for is runners_registry.runner_spec_for
     assert runners_pkg.VALID_EFFORT_LEVELS is runners_spec.VALID_EFFORT_LEVELS
     assert runners_pkg.ModelCapability is runners_spec.ModelCapability
     assert runners_pkg.RunnerSpec is runners_spec.RunnerSpec
@@ -116,5 +115,4 @@ def test_runners_reexport_identity() -> None:
         "ModelCapability",
         "RunnerSpec",
         "SessionMountSpec",
-        "runner_spec_for",
     }

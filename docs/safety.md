@@ -377,8 +377,11 @@ untouched, and is recorded in the checkpointed per-child progress, so a resume n
 
 A failed read of the merged message also fails Stage 3, but the plan branch already holds the merge. The error names the
 PR, the commit id and the attribution line or the read error, no later child starts, and the child stays `review_done`.
-A resume only reads the message again: a temporary read error clears, while an attribution line halts every resume until
-a person decides how to repair the plan branch.
+A resume only reads the message again: a temporary read error clears, while an attribution line halts every resume. The
+read uses the merge commit GitHub records on the PR, so repairing the plan branch does not clear the halt by itself.
+Once a person has decided how to repair the plan branch, they clear it in the parent's flow checkpoint: in the child's
+`children_progress` entry (Stage 3 payload) they set `status` to `merged` and `merge_commit` to the commit that holds
+the child's merge on the plan branch. The next resume then skips the child and does not read the message again.
 
 ### Human review workflow
 

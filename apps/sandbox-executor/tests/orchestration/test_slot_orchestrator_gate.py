@@ -6,6 +6,7 @@ from pathlib import Path
 from sandbox_executor.orchestration.card_moves import COLUMN_IN_PROGRESS, COLUMN_READY
 from sandbox_executor.orchestration.flow_exit import flow_state_path
 from sandbox_executor.orchestration.host_limits import HostReading
+from sandbox_executor.orchestration.launch_ledger import LaunchLedger
 from sandbox_executor.orchestration.slot_gate import close_all_slots, close_slots, reopen_slots
 from sandbox_executor.orchestration.slot_keeper import active_leases
 from sandbox_executor.orchestration.slot_orchestrator import LaunchedChild, OrchestratorSeams, SlotOrchestrator
@@ -191,8 +192,7 @@ def test_a_closed_slot_does_not_move_a_card_for_a_pick_that_never_launches(tmp_p
     close_slots(harness.state_dir, ["slot-1"])
     payload = harness.orchestrator().run_pass()
     assert mover.calls == []
-    assert card_moves_to(harness.state_dir, COLUMN_IN_PROGRESS) == []
-    assert card_moves_to(harness.state_dir, COLUMN_READY) == []
+    assert LaunchLedger(harness.state_dir / "launch-ledger.jsonl").card_move_rows() == []
     assert _states(payload) == {"slot-1": "closed"}
     assert harness.launcher.launched == []
 

@@ -77,13 +77,15 @@ def test_an_unrecognised_pull_request_reference_never_reaches_gh(tmp_path: Path)
 
 
 def test_an_awaited_merge_survives_a_new_runner_and_drops_once_it_advances(tmp_path: Path) -> None:
-    awaiting, still_open, merged = (_PostMergeRig(tmp_path, state) for state in ("OPEN", "OPEN", "MERGED"))
+    states = ("OPEN", "OPEN", "MERGED", "MERGED")
+    awaiting, still_open, merged, idle = (_PostMergeRig(tmp_path, state) for state in states)
     assert awaiting.runner.await_merge(_ROW, "42", "17") is False
     assert "42" in json.loads((tmp_path / AWAITING_FILE).read_text(encoding="utf-8"))
     assert still_open.runner.check_awaiting() == ()
     assert merged.runner.check_awaiting() == ("42",)
     assert json.loads((tmp_path / AWAITING_FILE).read_text(encoding="utf-8")) == {}
-    assert _PostMergeRig(tmp_path, "MERGED").runner.check_awaiting() == ()
+    assert idle.runner.check_awaiting() == ()
+    assert idle.records == []
     records = [record for rig in (awaiting, still_open, merged) for record, _ in rig.records]
     assert [record.outcome for record in records] == ["stopped", "stopped", "advanced"]
     assert {(record.agent, record.model) for record in records} == {("agent-1", "model-1")}

@@ -12,7 +12,7 @@ from sandbox_executor.flow.dispatch import _dispatch_role
 from sandbox_executor.flow.dispatch_retry import _after_engine_ready, _docker_engine_ready, _wait_for_engine
 
 from tests.flow.sleep_patch import scoped_sleep_patch
-from tests.flow.test_dispatch_transient_retry import _make_past_repo, _ScriptedDispatcher
+from tests.flow.test_dispatch_transient_retry import _ScriptedDispatcher
 
 _RETRY_MODULE = "sandbox_executor.flow.dispatch_retry"
 _NOT_READY_LINE = "transient infrastructure: the container engine is not ready; waiting for it before the next try."
@@ -44,14 +44,6 @@ class _CountingDispatch:
         return self.exit_code
 
 
-class _ScopedSubprocess:
-    def __init__(self, run: Any) -> None:
-        self.run = run
-
-    def __getattr__(self, name: str) -> Any:
-        return getattr(subprocess, name)
-
-
 class _FakeRun:
     def __init__(self, returncode: int = 0, stdout: str = "", raises: BaseException | None = None) -> None:
         self.returncode = returncode
@@ -67,7 +59,7 @@ class _FakeRun:
 
 
 def _probe_with(monkeypatch: pytest.MonkeyPatch, fake_run: _FakeRun) -> bool:
-    monkeypatch.setattr(dispatch_retry, "subprocess", _ScopedSubprocess(fake_run))
+    monkeypatch.setattr(dispatch_retry, "subprocess", SimpleNamespace(**{**vars(subprocess), "run": fake_run}))
     return _docker_engine_ready()
 
 
@@ -174,24 +166,20 @@ def test_probe_fails_closed(monkeypatch: pytest.MonkeyPatch, fake_run: _FakeRun)
 
 
 def test_real_dispatcher_retries_only_after_the_engine_answered(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, past_repo: Path, tmp_path: Path
 ) -> None:
-    repo = _make_past_repo(tmp_path / "repo")
     result_file = tmp_path / "review.json"
     events: list[str] = []
 
-    def record_dispatch() -> None:
-        events.append("dispatch")
-
     def record_dispatch_and_write_result() -> None:
-        record_dispatch()
+        events.append("dispatch")
         result_file.write_text("{}\n", encoding="utf-8")
 
-    dispatcher = _ScriptedDispatcher([(125, record_dispatch), (0, record_dispatch_and_write_result)])
+    dispatcher = _ScriptedDispatcher([(125, lambda: events.append("dispatch")), (0, record_dispatch_and_write_result)])
     engine = _ScriptedEngine([False, True], events)
     monkeypatch.setattr("sandbox_executor.launcher.role_dispatch.dispatch_role_agent", dispatcher)
     monkeypatch.setattr(dispatch_retry, "_docker_engine_ready", engine)
-    context = FlowContext(repo_dir=str(repo), token_reduce=False)
+    context = FlowContext(repo_dir=str(past_repo), token_reduce=False)
     with scoped_sleep_patch(_RETRY_MODULE) as sleep:
         exit_code = _dispatch_role(context, "reviewer", ["--review"], result_file=str(result_file))
     assert exit_code == 0
@@ -199,16 +187,18 @@ def test_real_dispatcher_retries_only_after_the_engine_answered(
     assert _slept_seconds(sleep) == [5.0, 5]
 
 
-def test_injected_dispatcher_never_probes_the_engine(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    repo = _make_past_repo(tmp_path / "repo")
+def test_injected_dispatcher_never_probes_the_engine(
+    monkeypatch: pytest.MonkeyPatch, past_repo: Path, tmp_path: Path
+) -> None:
     result_file = tmp_path / "review.json"
     dispatcher = _ScriptedDispatcher([(125, None), (0, lambda: result_file.write_text("{}\n", encoding="utf-8"))])
 
-    def forbidden_probe() -> bool:
-        pytest.fail("an injected dispatcher must never probe the engine")
-
-    monkeypatch.setattr(dispatch_retry, "_docker_engine_ready", forbidden_probe)
-    context = FlowContext(repo_dir=str(repo), token_reduce=False, dispatcher=dispatcher)
+    monkeypatch.setattr(
+        dispatch_retry,
+        "_docker_engine_ready",
+        lambda: pytest.fail("an injected dispatcher must never probe the engine"),
+    )
+    context = FlowContext(repo_dir=str(past_repo), token_reduce=False, dispatcher=dispatcher)
     with scoped_sleep_patch(_RETRY_MODULE) as sleep:
         exit_code = _dispatch_role(context, "reviewer", ["--review"], result_file=str(result_file))
     assert exit_code == 0

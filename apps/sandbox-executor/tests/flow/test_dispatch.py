@@ -4,7 +4,6 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable
-from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -27,10 +26,10 @@ from sandbox_executor.intent_assumption_rules import default_assumptions_fields
 from sandbox_executor.launcher.coherence import FlowProxyChoice
 from sandbox_executor.ledger import read_merged_rows_at_ref
 
+from tests.calibrate_scenarios import patch_stage5_calibration
 from tests.flow.github.fake_github import FakeGitHub
 from tests.flow.helpers import (
     FakeRoleAgents,
-    _append_jsonl,
     _configure_identity,
     _dispatch_context,
     _git,
@@ -817,9 +816,6 @@ class TestFlowDispatchMergeInteractions:
                 to_dict=lambda: {"calibrated_branch": calibrated_branch},
             )
 
-        def fake_reconcile(**kwargs):
-            _append_jsonl(Path(kwargs["ledger_path"]), {"entry_type": "action", "action_id": "ACT-RECON-1"})
-
         ctx = FlowContext(
             repo_dir=str(tmp_path),
             execution_branch=execution_branch,
@@ -827,8 +823,7 @@ class TestFlowDispatchMergeInteractions:
             dry_run=False,
             skip_push=True,
         )
-        monkeypatch.setattr("sandbox_executor.flow.stages.calibrate.run_calibrate", fake_run_calibrate)
-        monkeypatch.setattr("sandbox_executor.flow.stages.calibrate.reconcile_records", fake_reconcile)
+        patch_stage5_calibration(monkeypatch, fake_run_calibrate, action_id="ACT-RECON-1")
         res = run_calibrate_stage(ctx)
 
         assert res.status == StageStatus.SUCCESS

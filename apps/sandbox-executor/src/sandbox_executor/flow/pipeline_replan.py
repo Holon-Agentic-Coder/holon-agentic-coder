@@ -4,7 +4,7 @@ from typing import Protocol
 
 from sandbox_executor.budgets import MAX_REPLAN_ATTEMPTS, MAX_SUB_INTENT_DEPTH
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult, StageStatus
-from sandbox_executor.flow.stages.decomposition import _sub_intent_depth_error
+from sandbox_executor.flow.stages.decomposition import PlanDecomposition
 from sandbox_executor.flow.stages.plan_decision import _format_entropy
 from sandbox_executor.flow.stages.touch_set_guard import (
     TOUCH_SET_VIOLATION,
@@ -38,7 +38,7 @@ class _ReplanMixin:
         self.context.log(f"Stage 3: {why}; returning to Stage 2 (re-plan attempt {attempt} of {MAX_REPLAN_ATTEMPTS}).")
         if files:
             return touch_set_replan_feedback(str(self.context.plan_branch), list(files), attempt)
-        if _sub_intent_depth_error(self.context) is None:
+        if PlanDecomposition(self.context, [], "").depth_error() is None:
             request = "write a smaller plan within the budget, or add an explicit sub-intent list."
         else:
             # why: a sub-intent list here would be refused for depth, wasting the attempt.

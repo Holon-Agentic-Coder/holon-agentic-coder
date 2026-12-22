@@ -263,7 +263,7 @@ TABLE_BEFORE_DERIVATION: dict[str, str] = {
         "_commit_stage5_promoted_artifacts _commit_stage5_reconciliation run_calibrate_stage stage5_steps"
     ),
     "sandbox_executor.flow.stages.children": "_PR_URL_RE _child_context _child_review_pr",
-    "sandbox_executor.flow.stages.decomposition": "PlanDecomposition _run_decomposed_plan _sub_intent_depth_error",
+    "sandbox_executor.flow.stages.decomposition": "PlanDecomposition _run_decomposed_plan",
     "sandbox_executor.flow.stages.decomposition_summary": "_decomposition_child_lines format_decomposition_summary",
     "sandbox_executor.flow.stages.empty_diff_outcome": "empty_diff_failure",
     "sandbox_executor.flow.stages.execute": "ExecuteStage ExecuteState _resumable_partial_branch run_execute_stage",

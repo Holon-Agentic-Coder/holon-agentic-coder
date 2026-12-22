@@ -65,7 +65,7 @@ EXTRA_EXPORTS: dict[str, str] = {
     "sandbox_executor.flow.stage_conflicts": "ConflictDetection",
     "sandbox_executor.flow.stages.calibrate": "_commit_stage5_promoted_artifacts _commit_stage5_reconciliation",
     "sandbox_executor.flow.stages.children": "_PR_URL_RE _child_context _child_review_pr",
-    "sandbox_executor.flow.stages.decomposition": "_run_decomposed_plan _sub_intent_depth_error",
+    "sandbox_executor.flow.stages.decomposition": "_run_decomposed_plan",
     "sandbox_executor.flow.stages.decomposition_summary": "_decomposition_child_lines",
     "sandbox_executor.flow.stages.execute": "_resumable_partial_branch",
     "sandbox_executor.flow.stages.intent": "_reused_intent_conflict",

@@ -30,7 +30,7 @@ from sandbox_executor.flow.partial_head import _newest_partial_head
 from sandbox_executor.flow.partial_salvage import salvage_for_resume
 from sandbox_executor.flow.plan_refresh import plan_refresh_stage_failure
 from sandbox_executor.flow.stages import codemod_executor
-from sandbox_executor.flow.stages.decomposition import _sub_intent_depth_error
+from sandbox_executor.flow.stages.decomposition import PlanDecomposition
 from sandbox_executor.flow.stages.execute_outcome import _ExecuteOutcomeMixin, _oom_failure_reason
 from sandbox_executor.flow.stages.execute_resume_id import _local_executions_before_dispatch
 from sandbox_executor.flow.stages.execute_veto import execution_veto_error
@@ -196,7 +196,7 @@ class ExecuteStage(_ExecuteOutcomeMixin):
             )
         if precheck is not None and precheck.decision == DECISION_DECOMPOSED:
             # why: refuse an over-deep sub-intent list before dispatch, so no executor container or branch is spent
-            depth_error = _sub_intent_depth_error(context)
+            depth_error = PlanDecomposition(context, [], "").depth_error()
             if depth_error is not None:
                 return self._fail(depth_error, dispatched=False)
             # why: a SPLIT parent never executes code itself and each child admits its own narrow subset,

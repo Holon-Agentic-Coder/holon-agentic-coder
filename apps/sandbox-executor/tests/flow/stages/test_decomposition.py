@@ -15,6 +15,7 @@ from sandbox_executor.flow import (
     StageStatus,
     run_execute_stage,
 )
+from sandbox_executor.flow.stages.decomposition import PlanDecomposition
 from sandbox_executor.flow.stages.execute import ExecuteStage
 from sandbox_executor.launcher.coherence import FlowProxyChoice
 
@@ -546,7 +547,7 @@ class TestSplitParentAdmission:
     @pytest.fixture(autouse=True)
     def no_stage_conflicts(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(f"{self._EXECUTE_MODULE}.at_stage_boundary", lambda *_a, **_kw: None)
-        monkeypatch.setattr(f"{self._EXECUTE_MODULE}._sub_intent_depth_error", lambda *_a, **_kw: None)
+        monkeypatch.setattr(PlanDecomposition, "depth_error", lambda *_a, **_kw: None)
 
     def test_split_plan_skips_parent_admission_but_still_refreshes(self, ctx, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(

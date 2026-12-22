@@ -56,10 +56,15 @@ def leak_env(tmp_path, monkeypatch):
     return {"probes": probes, "repo": str(repo)}
 
 
-def _run_planner(repo_dir: str) -> int:
-    return run_docker_container(
+def _run_planner(
+    monkeypatch: pytest.MonkeyPatch, repo_dir: str, docker: _RecordingDocker | None = None
+) -> tuple[int, _RecordingDocker]:
+    recorder = docker or _RecordingDocker()
+    monkeypatch.setattr(subprocess, "run", recorder)
+    exit_code = run_docker_container(
         "planner", "holon/agent-claude", [_BRANCH, "claude-agent", "opus"], agent_id="claude", target_worktree=repo_dir
     )
+    return exit_code, recorder
 
 
 @pytest.mark.parametrize(
@@ -72,10 +77,9 @@ def test_claude_container_gets_the_discovered_keychain_value_by_type(
     value = prefix + make_probe("k")
     fake_keychain.entry = value
     monkeypatch.delenv("ANTHROPIC_API_KEY")
-    docker = _RecordingDocker()
-    monkeypatch.setattr(subprocess, "run", docker)
+    exit_code, docker = _run_planner(monkeypatch, leak_env["repo"])
 
-    assert _run_planner(leak_env["repo"]) == 0
+    assert exit_code == 0
 
     captured = capsys.readouterr()
     assert docker.env_file_contents[expected] == value
@@ -86,10 +90,9 @@ def test_claude_container_gets_the_discovered_keychain_value_by_type(
 
 
 def test_docker_echo_and_argv_carry_no_secret_fragment(leak_env, monkeypatch, capsys):
-    docker = _RecordingDocker()
-    monkeypatch.setattr(subprocess, "run", docker)
+    exit_code, docker = _run_planner(monkeypatch, leak_env["repo"])
 
-    assert _run_planner(leak_env["repo"]) == 0
+    assert exit_code == 0
 
     printed_docker_command = next(
         line for line in capsys.readouterr().out.splitlines() if line.startswith("Executing: docker run")
@@ -108,10 +111,9 @@ def test_docker_echo_and_argv_carry_no_secret_fragment(leak_env, monkeypatch, ca
 
 
 def test_secrets_travel_in_an_owner_only_env_file_that_is_removed(leak_env, monkeypatch):
-    docker = _RecordingDocker()
-    monkeypatch.setattr(subprocess, "run", docker)
+    exit_code, docker = _run_planner(monkeypatch, leak_env["repo"])
 
-    assert _run_planner(leak_env["repo"]) == 0
+    assert exit_code == 0
 
     probes = leak_env["probes"]
     assert docker.env_file_mode == 0o600
@@ -137,10 +139,9 @@ def test_proxy_url_password_travels_only_in_the_env_file(leak_env, monkeypatch, 
         "sandbox_executor.launcher.sidecar.get_token_reduction_mounts_and_envs",
         lambda **kwargs: ([], {"HTTP_PROXY": proxy_value, "https_proxy": proxy_value, "NO_PROXY": "localhost"}),
     )
-    docker = _RecordingDocker()
-    monkeypatch.setattr(subprocess, "run", docker)
+    exit_code, docker = _run_planner(monkeypatch, leak_env["repo"])
 
-    assert _run_planner(leak_env["repo"]) == 0
+    assert exit_code == 0
 
     echo = next(line for line in capsys.readouterr().out.splitlines() if line.startswith("Executing: docker run"))
     assert_no_leak(sample, echo, docker.argv)
@@ -162,10 +163,9 @@ _URL_ENV_NAMES = ["HOLON_PROXY_URL", "HOLON_LOCAL_BASE_URL", "HOLON_MIRROR_ENDPO
 def test_url_userinfo_travels_only_in_the_env_file_in_every_shape(leak_env, monkeypatch, capsys, name, shape):
     value, parts = make_url_probe(*shape)
     monkeypatch.setenv(name, value)
-    docker = _RecordingDocker()
-    monkeypatch.setattr(subprocess, "run", docker)
+    exit_code, docker = _run_planner(monkeypatch, leak_env["repo"])
 
-    assert _run_planner(leak_env["repo"]) == 0
+    assert exit_code == 0
 
     echo = next(line for line in capsys.readouterr().out.splitlines() if line.startswith("Executing: docker run"))
     for part in parts:
@@ -178,10 +178,9 @@ def test_url_userinfo_travels_only_in_the_env_file_in_every_shape(leak_env, monk
 @pytest.mark.parametrize("name", _URL_ENV_NAMES)
 def test_credential_free_url_travels_verbatim_in_the_env_file(leak_env, monkeypatch, capsys, name, value):
     monkeypatch.setenv(name, value)
-    docker = _RecordingDocker()
-    monkeypatch.setattr(subprocess, "run", docker)
+    exit_code, docker = _run_planner(monkeypatch, leak_env["repo"])
 
-    assert _run_planner(leak_env["repo"]) == 0
+    assert exit_code == 0
 
     echo = next(line for line in capsys.readouterr().out.splitlines() if line.startswith("Executing: docker run"))
     assert f"{name}=" not in echo
@@ -191,14 +190,15 @@ def test_credential_free_url_travels_verbatim_in_the_env_file(leak_env, monkeypa
 
 @pytest.mark.parametrize("failure", ["write", "directory"])
 def test_unwritable_env_file_fails_closed_with_a_clear_error(leak_env, monkeypatch, capsys, failure):
-    monkeypatch.setattr(subprocess, "run", _RecordingDocker(outcome=AssertionError("docker must not run")))
-
     def refuse(*args, **kwargs):
         raise PermissionError(13, "Permission denied")
 
     monkeypatch.setattr(env_files, "write_env_file" if failure == "write" else "env_file_dir", refuse)
 
-    assert _run_planner(leak_env["repo"]) == 1
+    docker = _RecordingDocker(outcome=AssertionError("docker must not run"))
+    exit_code, _ = _run_planner(monkeypatch, leak_env["repo"], docker)
+
+    assert exit_code == 1
 
     err = capsys.readouterr().err
     assert "could not write the credential env-file" in err
@@ -214,13 +214,13 @@ def test_unwritable_env_file_fails_closed_with_a_clear_error(leak_env, monkeypat
 )
 def test_env_file_is_removed_however_the_run_ends(leak_env, monkeypatch, outcome):
     docker = _RecordingDocker(outcome=outcome)
-    monkeypatch.setattr(subprocess, "run", docker)
 
     if isinstance(outcome, BaseException):
         with pytest.raises(type(outcome)):
-            _run_planner(leak_env["repo"])
+            _run_planner(monkeypatch, leak_env["repo"], docker)
     else:
-        assert _run_planner(leak_env["repo"]) == 3
+        exit_code, _ = _run_planner(monkeypatch, leak_env["repo"], docker)
+        assert exit_code == 3
 
     assert docker.env_file_mode == 0o600
     assert not os.path.exists(docker.env_file)
@@ -229,10 +229,9 @@ def test_env_file_is_removed_however_the_run_ends(leak_env, monkeypatch, outcome
 def test_no_git_credential_or_ssh_agent_environment_reaches_the_container(leak_env, monkeypatch):
     # why: the container never talks to the remote, so it needs no credential helper, SSH agent or repository URL
     monkeypatch.setenv("SSH_AUTH_SOCK", "/tmp/ssh-agent.sock")
-    docker = _RecordingDocker()
-    monkeypatch.setattr(subprocess, "run", docker)
+    exit_code, docker = _run_planner(monkeypatch, leak_env["repo"])
 
-    assert _run_planner(leak_env["repo"]) == 0
+    assert exit_code == 0
 
     env = docker.container_env
     assert not [key for key in env if key.startswith("GIT_CONFIG_") or key in ("SSH_AUTH_SOCK", "HOLON_REPO_URL")]
@@ -245,10 +244,9 @@ def test_agent_settings_carrying_an_api_key_travel_in_the_env_file(leak_env, mon
     provider_sample = "sk-" + "ant-" + make_probe("anthropic")
     settings = '{"apiKey":"' + provider_sample + '"}'
     monkeypatch.setenv("HOLON_AGENT_SETTINGS", settings)
-    docker = _RecordingDocker()
-    monkeypatch.setattr(subprocess, "run", docker)
+    exit_code, docker = _run_planner(monkeypatch, leak_env["repo"])
 
-    assert _run_planner(leak_env["repo"]) == 0
+    assert exit_code == 0
 
     captured = capsys.readouterr()
     for text in (captured.out, captured.err, " ".join(docker.argv)):
@@ -258,9 +256,11 @@ def test_agent_settings_carrying_an_api_key_travel_in_the_env_file(leak_env, mon
 
 def test_line_break_in_a_secret_aborts_before_docker_runs(leak_env, monkeypatch, capsys):
     monkeypatch.setenv("ANTHROPIC_API_KEY", "first-line\nINJECTED=1")
-    monkeypatch.setattr(subprocess, "run", _RecordingDocker(outcome=AssertionError("docker must not run")))
 
-    assert _run_planner(leak_env["repo"]) == 1
+    docker = _RecordingDocker(outcome=AssertionError("docker must not run"))
+    exit_code, _ = _run_planner(monkeypatch, leak_env["repo"], docker)
+
+    assert exit_code == 1
 
     err = capsys.readouterr().err
     assert "ANTHROPIC_API_KEY" in err
@@ -299,10 +299,9 @@ def test_oauth_settings_json_travels_in_the_env_file(leak_env, monkeypatch, caps
     settings_probe = "sk-" + "ant-" + "oat01-" + make_probe("o")
     settings = '{"env":{"CLAUDE_CODE_OAUTH_TOKEN":"' + settings_probe + '"}}'
     monkeypatch.setenv("HOLON_AGENT_SETTINGS", settings)
-    docker = _RecordingDocker()
-    monkeypatch.setattr(subprocess, "run", docker)
+    exit_code, docker = _run_planner(monkeypatch, leak_env["repo"])
 
-    assert _run_planner(leak_env["repo"]) == 0
+    assert exit_code == 0
 
     captured = capsys.readouterr()
     assert_no_leak(settings_probe, captured.out, captured.err, docker.argv)
@@ -314,10 +313,9 @@ def test_multiline_settings_are_named_bare_on_the_command_line(leak_env, monkeyp
     sample = make_probe("bare")
     settings = '{\n  "model": "opus",\n  "apiKeyHelper": "' + sample + '"\n}'
     monkeypatch.setenv("HOLON_AGENT_SETTINGS", settings)
-    docker = _RecordingDocker()
-    monkeypatch.setattr(subprocess, "run", docker)
+    exit_code, docker = _run_planner(monkeypatch, leak_env["repo"])
 
-    assert _run_planner(leak_env["repo"]) == 0
+    assert exit_code == 0
 
     assert docker.passthrough_env["HOLON_AGENT_SETTINGS"] == settings
     assert "HOLON_AGENT_SETTINGS" not in {**docker.argv_env, **docker.env_file_contents}
@@ -325,10 +323,9 @@ def test_multiline_settings_are_named_bare_on_the_command_line(leak_env, monkeyp
 
 
 def test_mitm_web_password_is_neither_in_argv_nor_echoed(leak_env, monkeypatch, capsys):
-    docker = _RecordingDocker()
-    monkeypatch.setattr(subprocess, "run", docker)
+    exit_code, docker = _run_planner(monkeypatch, leak_env["repo"])
 
-    assert _run_planner(leak_env["repo"]) == 0
+    assert exit_code == 0
 
     probe = leak_env["probes"]["HOLON_MITM_WEB_PASSWORD"]
     assert_no_leak(probe, capsys.readouterr().out, docker.argv)
@@ -353,10 +350,9 @@ def test_intent_file_error_path_leaves_no_env_file(leak_env, monkeypatch, capsys
 
 
 def test_redact_command_echo_names_the_env_file_but_not_its_contents(leak_env, monkeypatch, capsys):
-    docker = _RecordingDocker()
-    monkeypatch.setattr(subprocess, "run", docker)
+    exit_code, docker = _run_planner(monkeypatch, leak_env["repo"])
 
-    assert _run_planner(leak_env["repo"]) == 0
+    assert exit_code == 0
 
     echo = next(line for line in capsys.readouterr().out.splitlines() if line.startswith("Executing: docker run"))
     assert f"--env-file {docker.env_file}" in echo

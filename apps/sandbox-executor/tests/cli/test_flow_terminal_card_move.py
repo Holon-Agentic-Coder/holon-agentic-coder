@@ -64,7 +64,9 @@ class CardMoveFakeGh:
         key = " ".join(args[:2])
         handlers = {
             "pr view": self._handle_pr_view,
-            "pr diff": self._handle_pr_diff,
+            "pr diff": lambda _a: SimpleNamespace(
+                returncode=0, stdout=f"{CALIBRATION_PATH}\nsrc/feature.py\n", stderr=""
+            ),
             "pr checks": lambda _a: SimpleNamespace(returncode=0, stdout=PASSING_CHECKS, stderr=""),
             "pr comment": self._handle_pr_comment,
             "pr edit": lambda _a: SimpleNamespace(returncode=0, stdout="", stderr=""),
@@ -92,9 +94,6 @@ class CardMoveFakeGh:
             "comments": [],
         }
         return SimpleNamespace(returncode=0, stdout=json.dumps(payload), stderr="")
-
-    def _handle_pr_diff(self, _args: list[str]) -> SimpleNamespace:
-        return SimpleNamespace(returncode=0, stdout=f"{CALIBRATION_PATH}\nsrc/feature.py\n", stderr="")
 
     def _handle_pr_comment(self, _args: list[str]) -> SimpleNamespace:
         if self.pr_comment_fail:

@@ -50,9 +50,11 @@ def _args(**overrides: Any) -> argparse.Namespace:
 
 
 def _refresh(
-    check: _CheckRecord, build: _BuildRecord, args: argparse.Namespace | None = None, context: Any = None
-) -> None:
+    *results: ImageCommitCheck | None, args: argparse.Namespace | None = None, context: Any = None
+) -> tuple[_CheckRecord, _BuildRecord]:
+    check, build = _CheckRecord(*results), _BuildRecord()
     runner_image.refresh_stale_runner_image(args or _args(), context, "claude-agent", check=check, build=build)
+    return check, build
 
 
 @pytest.mark.parametrize(
@@ -71,28 +73,24 @@ def test_dry_run_skip_preflight_and_agentless_resume_never_check(
 ) -> None:
     if env is not None:
         monkeypatch.setenv("HOLON_SKIP_PREFLIGHT", env)
-    check, build = _CheckRecord(_STALE), _BuildRecord()
-    _refresh(check, build, args, context)
+    check, build = _refresh(_STALE, args=args, context=context)
     assert check.images == []
     assert build.calls == 0
 
 
 def test_a_fresh_image_is_not_rebuilt() -> None:
-    check, build = _CheckRecord(_FRESH), _BuildRecord()
-    _refresh(check, build)
+    check, build = _refresh(_FRESH)
     assert check.images == [_IMAGE]
     assert build.calls == 0
 
 
 def test_an_uninspectable_image_is_left_to_preflight() -> None:
-    check, build = _CheckRecord(None), _BuildRecord()
-    _refresh(check, build)
+    _, build = _refresh(None)
     assert build.calls == 0
 
 
 def test_a_stale_image_is_rebuilt_once_before_the_first_stage() -> None:
-    check, build = _CheckRecord(_STALE, _FRESH), _BuildRecord()
-    _refresh(check, build)
+    check, build = _refresh(_STALE, _FRESH)
     assert build.calls == 1
     assert check.images == [_IMAGE, _IMAGE]
 
@@ -100,7 +98,7 @@ def test_a_stale_image_is_rebuilt_once_before_the_first_stage() -> None:
 def test_a_stale_image_after_the_rebuild_is_refused_naming_the_image() -> None:
     check, build = _CheckRecord(_STALE, _STALE), _BuildRecord()
     with pytest.raises(CliRefusal) as refused:
-        _refresh(check, build)
+        runner_image.refresh_stale_runner_image(_args(), None, "claude-agent", check=check, build=build)
     assert f"runner image {_IMAGE} is still stale after one rebuild" in refused.value.message
     assert build.calls == 1
 
@@ -108,7 +106,7 @@ def test_a_stale_image_after_the_rebuild_is_refused_naming_the_image() -> None:
 def test_a_failed_build_is_refused_naming_the_exit_code() -> None:
     check, build = _CheckRecord(_STALE, _FRESH), _BuildRecord(exit_code=2)
     with pytest.raises(CliRefusal) as refused:
-        _refresh(check, build)
+        runner_image.refresh_stale_runner_image(_args(), None, "claude-agent", check=check, build=build)
     assert "exit code 2" in refused.value.message
     assert _IMAGE in refused.value.message
     assert check.images == [_IMAGE]
@@ -116,8 +114,7 @@ def test_a_failed_build_is_refused_naming_the_exit_code() -> None:
 
 def test_a_runner_without_an_image_is_skipped(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(runner_image, "AGENT_IMAGE_MAPPING", {})
-    check, build = _CheckRecord(_STALE), _BuildRecord()
-    _refresh(check, build)
+    check, build = _refresh(_STALE)
     assert check.images == []
     assert build.calls == 0
 

@@ -21,7 +21,7 @@ from sandbox_executor.flow.github.ci import _wait_for_ci_registration
 from sandbox_executor.flow.github.ci_policy import summarise_ci_checks
 from sandbox_executor.ledger import read_merged_rows
 
-from tests.flow.github.fake_github import FakeGitHub, checks_for, merge_view, spawn_failure
+from tests.flow.github.fake_github import SPAWN_TIMED_OUT, FakeGitHub, checks_for, merge_view
 from tests.flow.helpers import _verified_diff
 from tests.flow.sleep_patch import scoped_sleep_patch
 
@@ -376,7 +376,7 @@ class TestProbeCiChecks:
 
     @pytest.mark.parametrize(
         "checks",
-        [None, (0, "", ""), (0, "not json", ""), (0, json.dumps({"not": "a list"}), ""), spawn_failure()],
+        [None, (0, "", ""), (0, "not json", ""), (0, json.dumps({"not": "a list"}), ""), SPAWN_TIMED_OUT],
         ids=["no-checks", "empty", "invalid-json", "not-a-list", "could-not-run"],
     )
     def test_unusable_github_answers_fall_back_to_local_tests(self, checks):

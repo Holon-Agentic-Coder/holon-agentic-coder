@@ -74,7 +74,7 @@ def test_private_dirs_skip_a_stale_directory_from_an_earlier_run(tmp_path):
     stale = tmp_path / fast_tmp_dirs.PRIVATE_ROOT_NAME / "t0"
     stale.mkdir(parents=True)
     (stale / "left-over").touch()
-    first, second = PrivateTestDirs().new(tmp_path), fast_tmp_dirs.new_private_test_dir(tmp_path)
+    first, second = PrivateTestDirs().new(tmp_path), fast_tmp_dirs.PRIVATE_TEST_DIRS.new(tmp_path)
     assert stale not in (first, second)
     assert first != second
     for path in (first, second):

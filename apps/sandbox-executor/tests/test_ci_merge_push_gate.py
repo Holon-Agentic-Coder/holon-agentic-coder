@@ -38,6 +38,8 @@ from tests.ci_bookkeeping_fakes import (
     BASE_HEAD_SHA,
     BASE_PUSH_RUN,
     BRANCH,
+    FULL_RUN_DONE,
+    FULL_RUN_SKIPPED,
     MERGE_BASE_SHA,
     NEW_HEAD_SHA,
     PREVIOUS_HEAD_SHA,
@@ -47,15 +49,11 @@ from tests.ci_bookkeeping_fakes import (
     TREE_IDS,
     WORKFLOW,
     FakeGitHub,
-    blob_id,
-    cancelled_job,
+    blobs_by_sha,
     comparison,
-    gate_skipped_job,
     job,
-    legacy_success_job,
     merge_base_answer,
     merge_scene,
-    real_success_job,
 )
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -172,8 +170,8 @@ def test_bookkeeping_files_in_the_same_directories_on_both_sides_still_skip() ->
 
 def test_older_real_success_over_bookkeeping_pushes_skips() -> None:
     fake = scene()
-    fake.jobs[PREVIOUS_RUN_ID] = [gate_skipped_job()]
-    fake.add_run(48, OLDER_SHA, real_success_job())
+    fake.jobs[PREVIOUS_RUN_ID] = [job(marker=FULL_RUN_SKIPPED)]
+    fake.add_run(48, OLDER_SHA, job(marker=FULL_RUN_DONE))
     fake.compares[(OLDER_SHA, PREVIOUS_HEAD_SHA)] = comparison("plans/x.md")
 
     assert gate(fake).rule == "merge-push-clean-main-merge"
@@ -244,8 +242,8 @@ def test_configuration_change_on_one_side_with_any_change_on_the_other_runs(
     ("previous_job", "rule"),
     [
         (job(conclusion="failure"), "previous-run-not-successful"),
-        (gate_skipped_job(), "previous-run-missing"),
-        (legacy_success_job(), "previous-run-unverified"),
+        (job(marker=FULL_RUN_SKIPPED), "previous-run-missing"),
+        (job(), "previous-run-unverified"),
     ],
 )
 def test_previous_head_without_a_real_success_runs_under_the_chain_rule(previous_job: dict, rule: str) -> None:
@@ -265,8 +263,8 @@ def test_previous_head_without_any_run_runs() -> None:
 
 def test_older_real_success_with_a_code_change_since_runs() -> None:
     fake = scene()
-    fake.jobs[PREVIOUS_RUN_ID] = [gate_skipped_job()]
-    fake.add_run(48, OLDER_SHA, real_success_job())
+    fake.jobs[PREVIOUS_RUN_ID] = [job(marker=FULL_RUN_SKIPPED)]
+    fake.add_run(48, OLDER_SHA, job(marker=FULL_RUN_DONE))
     fake.compares[(OLDER_SHA, PREVIOUS_HEAD_SHA)] = comparison("plans/x.md", CODE_FILE)
 
     assert gate(fake) == Decision(False, "non-bookkeeping-change", CODE_FILE)
@@ -277,8 +275,8 @@ def test_older_real_success_with_a_code_change_since_runs() -> None:
     [
         (job(status="in_progress", conclusion=None), "merge-push-base-run-not-finished"),
         (job(conclusion="failure"), "merge-push-base-run-not-successful"),
-        (gate_skipped_job(), "merge-push-base-run-unverified"),
-        (legacy_success_job(), "merge-push-base-run-unverified"),
+        (job(marker=FULL_RUN_SKIPPED), "merge-push-base-run-unverified"),
+        (job(), "merge-push-base-run-unverified"),
         (job(name="stress"), "merge-push-base-run-missing"),
     ],
 )
@@ -459,7 +457,7 @@ def test_local_file_with_the_same_blob_id_is_read_without_a_blob_request(tmp_pat
         (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / path).write_text(text, encoding="utf-8")
 
-    engine_blob = blob_id(b"import os\n")
+    (engine_blob,) = blobs_by_sha({ROWS: "import os\n"})
     assert gate(fake).rule == "merge-push-clean-main-merge"
     assert fake.calls("git/blobs/") == [f"https://api.github.com/repos/{REPO}/git/blobs/{engine_blob}"]
 
@@ -469,8 +467,8 @@ def test_local_file_with_the_same_blob_id_is_read_without_a_blob_request(tmp_pat
 )
 def test_hygiene_is_never_skipped_and_asks_for_no_git_object(overrides: dict[str, str]) -> None:
     fake = scene()
-    fake.jobs[PREVIOUS_RUN_ID] = [real_success_job("hygiene")]
-    fake.jobs[PUSH_RUN_ID] = [real_success_job("hygiene")]
+    fake.jobs[PREVIOUS_RUN_ID] = [job("hygiene", marker=FULL_RUN_DONE)]
+    fake.jobs[PUSH_RUN_ID] = [job("hygiene", marker=FULL_RUN_DONE)]
 
     decision = gate(fake, context(os_name="", **overrides))
 
@@ -674,9 +672,9 @@ def stacked_merge_scene(merge_job: dict[str, object] | None = None) -> FakeGitHu
     fake.compares[(NEW_HEAD_SHA, POST_SHA)] = comparison("executions/E-1.md")
     fake.compares[(OLDER_SHA, POST_SHA)] = comparison(CODE_FILE, "executions/E-1.md")
     fake.runs = [entry for entry in fake.runs if entry["event"] == "push"]
-    fake.add_run(47, OLDER_SHA, real_success_job())
-    fake.add_run(48, PREVIOUS_HEAD_SHA, cancelled_job())
-    fake.add_run(49, NEW_HEAD_SHA, merge_job or cancelled_job())
+    fake.add_run(47, OLDER_SHA, job(marker=FULL_RUN_DONE))
+    fake.add_run(48, PREVIOUS_HEAD_SHA, job(conclusion="cancelled"))
+    fake.add_run(49, NEW_HEAD_SHA, merge_job or job(conclusion="cancelled"))
     return fake
 
 
@@ -692,8 +690,8 @@ def test_stacked_bookkeeping_chain_over_cancelled_merge_skips(before: str) -> No
 
 
 def test_stacked_bookkeeping_commit_after_gate_skipped_merge_skips() -> None:
-    fake = stacked_merge_scene(merge_job=gate_skipped_job())
-    fake.jobs[1048] = [gate_skipped_job()]
+    fake = stacked_merge_scene(merge_job=job(marker=FULL_RUN_SKIPPED))
+    fake.jobs[1048] = [job(marker=FULL_RUN_SKIPPED)]
 
     decision = gate(fake, context(before=NEW_HEAD_SHA, head_sha=POST_SHA))
 

@@ -15,12 +15,13 @@ from sandbox_executor.flow.review.stall_guard import (
     _stall_retry_refusal,
 )
 from sandbox_executor.flow.stages.review import _halted_review_message
+from sandbox_executor.ledger import read_merged_rows
 from sandbox_executor.review_target import ReviewTarget
 
 from tests.flow.helpers import _git
-from tests.review_fakes import FakeEnsemble, clean_reviewer, failed_reviewer
+from tests.review_fakes import FakeEnsemble, clean_reviewer, failed_reviewers
 from tests.review_flow_repo import LEDGER, append_row, flow_worktree_copy
-from tests.review_loop_stubs import EXEC_TARGET, _ensemble_ctx, _ledger, _LoopStubs
+from tests.review_loop_stubs import EXEC_TARGET, _ensemble_ctx, _LoopStubs
 
 STALL_SECONDS = "75"
 RAISED_SECONDS = "120"
@@ -30,12 +31,8 @@ def _stall_reason(budget_seconds: float = 75.0) -> str:
     return f"review turn cut short: {BudgetBreach('review', 'stall', budget_seconds, budget_seconds).describe()}"
 
 
-def _stalled_reviewer(index: int) -> Any:
-    return failed_reviewer(index, _stall_reason())
-
-
 def _stalled_ensemble() -> FakeEnsemble:
-    return FakeEnsemble([_stalled_reviewer(i) for i in (1, 2, 3)])
+    return FakeEnsemble(failed_reviewers(1, 2, 3, reason=_stall_reason()))
 
 
 def _forbid(*_args: Any, **_kwargs: Any) -> Any:
@@ -73,9 +70,9 @@ def _bare_context() -> Any:
 def test_every_reviewer_stalled_requires_all_nonempty_and_stall_cut():
     assert _every_reviewer_stalled([]) is False
     assert _every_reviewer_stalled([clean_reviewer(1), clean_reviewer(2)]) is False
-    assert _every_reviewer_stalled([_stalled_reviewer(1), clean_reviewer(2)]) is False
-    assert _every_reviewer_stalled([_stalled_reviewer(1), _stalled_reviewer(2)]) is True
-    assert _every_reviewer_stalled([failed_reviewer(1), failed_reviewer(2)]) is False
+    assert _every_reviewer_stalled([*failed_reviewers(1, reason=_stall_reason()), clean_reviewer(2)]) is False
+    assert _every_reviewer_stalled(failed_reviewers(1, 2, reason=_stall_reason())) is True
+    assert _every_reviewer_stalled(failed_reviewers(1, 2)) is False
 
 
 def test_stall_failure_message_names_the_budget_and_the_env_var():
@@ -149,7 +146,7 @@ def test_all_stalled_round_is_not_counted_as_a_review_iteration(tmp_path: Path, 
     assert res["consensus"]["status"] == "failed"
     assert "75 s turn stall budget" in res["error"]
     assert "HOLON_TURN_STALL_SECONDS" in res["error"]
-    assert not [row for row in _ledger(tmp_path) if row.get("review_iteration")]
+    assert not [row for row in read_merged_rows(str(tmp_path / LEDGER)) if row.get("review_iteration")]
     stop = _recorded_stop(ctx)
     assert stop["head_sha"] == "stalled-head"
     assert stop["stall_budget_seconds"] == 75.0
@@ -269,7 +266,7 @@ def test_partial_stall_keeps_iteration_counting_and_error_text(tmp_path: Path, m
     monkeypatch.setenv("HOLON_TURN_STALL_SECONDS", STALL_SECONDS)
     _fixed_reviewed_head(monkeypatch, "stalled-head")
     ctx = _ensemble_ctx(tmp_path)
-    reviewers = [_stalled_reviewer(1), _stalled_reviewer(2), clean_reviewer(3)]
+    reviewers = [*failed_reviewers(1, 2, reason=_stall_reason()), clean_reviewer(3)]
     with _LoopStubs():
         res = run_review_loop(
             ctx, target=EXEC_TARGET, max_iterations=1, ensemble_size=3, run_ensemble_fn=FakeEnsemble(reviewers)
@@ -284,7 +281,7 @@ def test_quota_stopped_ensemble_keeps_its_existing_message(tmp_path: Path, monke
     monkeypatch.setattr(local_tests, "run_measurement", _forbid)
     _fixed_reviewed_head(monkeypatch, "quota-head")
     ctx = _ensemble_ctx(tmp_path)
-    reviewers = [failed_reviewer(i, quota_reason) for i in (1, 2, 3)]
+    reviewers = failed_reviewers(1, 2, 3, reason=quota_reason)
     with _LoopStubs():
         res = run_review_loop(
             ctx, target=EXEC_TARGET, max_iterations=1, ensemble_size=3, run_ensemble_fn=FakeEnsemble(reviewers)

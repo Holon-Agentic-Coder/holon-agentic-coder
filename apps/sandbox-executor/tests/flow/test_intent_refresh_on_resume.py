@@ -13,7 +13,7 @@ from sandbox_executor.flow.checkpoint import load_checkpoint, save_checkpoint
 from sandbox_executor.intent_refresh import REFRESHED_INTENT_FIELDS, SELF_EXPLAINING_SENTENCE, refresh_intent_text
 from sandbox_executor.launcher.coherence import FlowProxyChoice
 
-from tests.self_doc_scanner import count_lines, find_disallowed_comments, find_docstrings_and_string_statements
+from tests.self_doc_scanner import find_disallowed_comments, find_docstrings_and_string_statements
 
 SLUG = "resume-refreshes-intent"
 IDENTITY = {"slug": SLUG, "target_branch": "main", "intent_id": "I-1", "parent_intent_id": "I-0"}
@@ -212,4 +212,4 @@ def test_the_new_files_are_self_explaining(path, line_cap):
 
     assert find_docstrings_and_string_statements(source) == []
     assert [text for _line, text in find_disallowed_comments(source) if not text.startswith("# why:")] == []
-    assert count_lines(source) <= line_cap
+    assert len(source.splitlines()) <= line_cap

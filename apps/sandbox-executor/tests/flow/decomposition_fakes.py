@@ -15,10 +15,12 @@ APPROVED = {"approved": True, "score": 1.0, "iterations": 1, "status": "approved
 
 
 # why: the worktree is tmp_path so the stage never writes the real .holon/.
-def parent_ctx(tmp_path: Path) -> FlowContext:
-    return FlowContext(
+def parent_ctx(tmp_path: Path, intent_branch: str | None = None) -> FlowContext:
+    ctx = FlowContext(
         repo_dir=str(tmp_path), token_reduce=False, intent_data={"slug": "parent", "goal": "Change the application"}
     )
+    ctx.intent_branch = intent_branch
+    return ctx
 
 
 def halted_review(

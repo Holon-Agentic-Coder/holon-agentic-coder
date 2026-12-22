@@ -13,7 +13,6 @@ from sandbox_executor.flow.github.adapter_runner import GhResult
 from tests.flow.github.fake_github import (
     ci_checks_payload,
     merge_view,
-    spawn_failure,
 )
 from tests.flow.lookup_patch import patch_lookup_sites
 from tests.review_loop_stubs import (
@@ -37,7 +36,7 @@ from tests.test_review_loop import (  # noqa: F401 - _sandboxed_clean_reviewers 
 
 @pytest.mark.parametrize(
     "failure",
-    [GhResult(True, 1, "", "HTTP 403"), spawn_failure("HTTP 403")],
+    [GhResult(True, 1, "", "HTTP 403"), GhResult(True, 127, "", "HTTP 403", error="HTTP 403")],
     ids=["returned-failure", "raised"],
 )
 def test_failed_post_makes_the_loop_non_approved(tmp_path, failure):
@@ -292,15 +291,15 @@ def test_cli_exits_zero_only_for_the_clean_ensemble(tmp_path, capsys, monkeypatc
 def _blocking_cases():
     from sandbox_executor.review_ensemble import ReviewerVerdict
 
-    from tests.review_fakes import clean_reviewer, failed_reviewer, objecting_reviewer
+    from tests.review_fakes import clean_reviewer, failed_reviewers, objecting_reviewer
 
     return {
         "zero-reviewers": [],
-        "failed-reviewer": [clean_reviewer(1), failed_reviewer(2), clean_reviewer(3)],
+        "failed-reviewer": [clean_reviewer(1), *failed_reviewers(2), clean_reviewer(3)],
         "unparseable-reviewer": [
             clean_reviewer(1),
             clean_reviewer(2),
-            failed_reviewer(3, "invalid review trailer: the closing marker is not the last line"),
+            *failed_reviewers(3, reason="invalid review trailer: the closing marker is not the last line"),
         ],
         "changes-requested": [clean_reviewer(1), objecting_reviewer(2, "important"), clean_reviewer(3)],
         "approved-with-a-nit": [
@@ -475,9 +474,9 @@ def test_stage4_threads_the_flow_ensemble_size_and_reports_reviewer_objections(t
 def test_stage4_reports_an_incomplete_ensemble_rather_than_failed_tests(tmp_path, monkeypatch):
     from sandbox_executor.flow import StageStatus, run_review_stage
 
-    from tests.review_fakes import FakeEnsemble, clean_reviewer, failed_reviewer
+    from tests.review_fakes import FakeEnsemble, clean_reviewer, failed_reviewers
 
-    ensemble = FakeEnsemble([clean_reviewer(1), failed_reviewer(2, "runner exited token=ghp_" + "a" * 36)])
+    ensemble = FakeEnsemble([clean_reviewer(1), *failed_reviewers(2, reason="runner exited token=ghp_" + "a" * 36)])
     ctx = _ensemble_ctx(tmp_path, review_ensemble_size=2)
     with _LoopStubs(), monkeypatch.context() as mp:
         mp.setattr("sandbox_executor.flow.review.loop_iteration.run_ensemble", ensemble)

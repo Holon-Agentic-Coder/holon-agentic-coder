@@ -9,7 +9,14 @@ import pytest
 from scripts.ci_timing_gate import evaluate, main
 from scripts.ci_timing_noise import Breach
 from scripts.ci_timing_record import Thresholds, TimingRecord
-from tests.ci_timing_fixtures import clear_github_environment, fake_fetcher, fixed_clock, gate_args, record, write_junit
+from tests.ci_timing_fixtures import (
+    clear_github_environment,
+    fake_fetcher,
+    fixed_clock,
+    gate_args,
+    unit_timing_record,
+    write_junit,
+)
 
 DEFAULTS = Thresholds()
 
@@ -166,7 +173,7 @@ def test_replayed_failure_passes_while_the_baseline_records_carry_no_test_time(
 ) -> None:
     junit = tmp_path / "unit-report.xml"
     write_junit(junit, slowed(UNIT_SUITE, run.factor), suite_time=run.test_seconds)
-    baselines = [record(run.baseline_wall, UNIT_SUITE)] * 5
+    baselines = [unit_timing_record(duration=run.baseline_wall, tests=UNIT_SUITE)] * 5
     code, line = compared(capsys, junit, run.wall, baselines, "--os", run.os_name, "--min-delta", run.min_delta)
     assert code == 0
     forgiven = spread(run.old_judged, run.factor, run.old_limit)
@@ -384,7 +391,7 @@ def test_relative_breach_beneath_a_forgiven_ceiling_breach_is_judged_on_wall_clo
     # why: the ceiling is held on the 625 s of test time and the relative check on the 634 s of wall clock.
     junit = tmp_path / "unit-report.xml"
     write_junit(junit, slowed(UNIT_SUITE, 1.25), suite_time=625.0)
-    code, line = compared(capsys, junit, 634.0, [record(229.0, UNIT_SUITE)] * 5)
+    code, line = compared(capsys, junit, 634.0, [unit_timing_record(duration=229.0, tests=UNIT_SUITE)] * 5)
     assert code == 1
     assert line.startswith(
         f"::error::Timing regression: job took 634 s against a baseline median of 229 s over 5 main runs {THRESHOLDS}; "
@@ -409,7 +416,8 @@ def test_wall_clock_above_the_ceiling_passes_when_the_summed_test_time_is_under_
 def mixed_baselines(tests: dict[str, float]) -> list[TimingRecord]:
     walls = (229.0, 200.0, 250.0, 210.0, 260.0)
     return [
-        record(wall, tests) if index in (1, 3) else measured(wall, wall - 9, tests) for index, wall in enumerate(walls)
+        unit_timing_record(duration=wall, tests=tests) if index in (1, 3) else measured(wall, wall - 9, tests)
+        for index, wall in enumerate(walls)
     ]
 
 
@@ -486,7 +494,7 @@ def test_cold_start_with_test_time_under_the_ceiling_passes_whatever_the_wall_cl
     )
 
 
-@pytest.mark.parametrize("baselines", [[], [measured(565.0, 547.0, {})] * 3, [record(565.0)] * 3])
+@pytest.mark.parametrize("baselines", [[], [measured(565.0, 547.0, {})] * 3, [unit_timing_record(duration=565.0)] * 3])
 def test_cold_start_with_test_time_above_the_ceiling_and_no_per_test_baseline_fails(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], baselines: list[TimingRecord]
 ) -> None:

@@ -1,3 +1,4 @@
+import argparse
 import contextlib
 import io
 import itertools
@@ -20,7 +21,7 @@ from sandbox_executor.launcher import proxy_readiness, root_ca
 
 from tests import seeded_secrets
 from tests.doctor_replay import replayed_configuration_section, replayed_direct_report, replayed_environment_report
-from tests.url_redaction_matrix import HEALTH_TIGHT_BYTES, doctor_args, probe_stand_in
+from tests.url_redaction_matrix import DOCTOR_ARGS, HEALTH_TIGHT_BYTES, probe_stand_in
 
 FRAGMENT_LEN = 4
 # why: no message the code builds holds these letters, so a 4-character match is a real leak
@@ -205,7 +206,7 @@ def _doctor(value: str) -> list[str]:
                     inner.setattr(local_llm, "host_models_json", lambda *_a, host_config=host_config, **_k: host_config)
                     cli_doctor.report_budgets_and_envelope(fetch=fetch)
                     for as_json in (False, True):
-                        cli.run_doctor(doctor_args(as_json), fetch=fetch)
+                        cli.run_doctor(argparse.Namespace(**DOCTOR_ARGS, json=as_json), fetch=fetch)
     texts.extend(out)
     return texts
 
@@ -395,5 +396,8 @@ def _invalid_value_doctor(out: list[str]) -> list[int]:
         env_out = io.StringIO()
         codes = [cli_doctor.report_budgets_and_envelope(fetch=_empty_health, out=env_out)]
         out.append(env_out.getvalue())
-        codes.extend(cli.run_doctor(doctor_args(as_json), fetch=_empty_health) for as_json in (False, True))
+        codes.extend(
+            cli.run_doctor(argparse.Namespace(**DOCTOR_ARGS, json=as_json), fetch=_empty_health)
+            for as_json in (False, True)
+        )
     return codes

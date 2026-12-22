@@ -34,7 +34,7 @@ from tests.ci_timing_fixtures import (
     fake_fetcher,
     fixed_clock,
     gate_args,
-    record,
+    unit_timing_record,
     write_junit,
     zipped,
 )
@@ -129,7 +129,7 @@ def test_advisory_ceiling_still_fails_a_relative_regression() -> None:
 
 def test_main_compare_above_advisory_ceiling_exits_zero_with_the_warning(capsys: pytest.CaptureFixture[str]) -> None:
     args = gate_args("compare", "--ceiling-advisory", "true", "--ceiling", "900")
-    assert main(args, clock=fixed_clock(901.0), fetcher=fake_fetcher([record(850.0)] * 5)) == 0
+    assert main(args, clock=fixed_clock(901.0), fetcher=fake_fetcher([unit_timing_record(duration=850.0)] * 5)) == 0
     out = capsys.readouterr().out
     assert "::warning::Job took 901 s, above the 900 s ceiling" in out
     assert "The ceiling is advisory for this job, so the gate does not fail." in out
@@ -185,7 +185,7 @@ def test_override_turns_relative_failure_into_warning_naming_label() -> None:
 
 
 def test_main_override_flag_passes_relative_regression(capsys: pytest.CaptureFixture[str]) -> None:
-    fetch = fake_fetcher([record(100.0)] * 5)
+    fetch = fake_fetcher([unit_timing_record(duration=100.0)] * 5)
     args = gate_args("compare", "--override-label-present", "true")
     assert main(args, clock=fixed_clock(260.0), fetcher=fetch) == 0
     assert f"::warning::Timing regression accepted by the '{OVERRIDE_LABEL}' label" in capsys.readouterr().out
@@ -194,7 +194,7 @@ def test_main_override_flag_passes_relative_regression(capsys: pytest.CaptureFix
 def test_report_does_not_fail_on_its_own(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     junit = tmp_path / "unit-report.xml"
     write_junit(junit, {"tests.m::slow": 60.0})
-    fetch = fake_fetcher([record(100.0, {"tests.m::slow": 5.0})] * 5)
+    fetch = fake_fetcher([unit_timing_record(duration=100.0, tests={"tests.m::slow": 5.0})] * 5)
     assert main(gate_args("compare", "--junit", str(junit)), clock=fixed_clock(110.0), fetcher=fetch) == 0
     out = capsys.readouterr().out
     assert "| `tests.m::slow` | 5.0 | 60.0 | +55.0 |" in out
@@ -208,7 +208,7 @@ def test_report_appended_to_failure_and_step_summary(
     monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
     junit = tmp_path / "unit-report.xml"
     write_junit(junit, {"tests.m::slow": 160.0})
-    fetch = fake_fetcher([record(100.0, {"tests.m::slow": 5.0})] * 5)
+    fetch = fake_fetcher([unit_timing_record(duration=100.0, tests={"tests.m::slow": 5.0})] * 5)
     assert main(gate_args("compare", "--junit", str(junit)), clock=fixed_clock(400.0), fetcher=fetch) == 1
     out = capsys.readouterr().out
     error_at = out.index("::error::Timing regression")
@@ -297,7 +297,7 @@ def test_fetch_baseline_filters_limits_and_keeps_token_unredirected() -> None:
         if "artifacts?name=" in request.full_url:
             return json.dumps({"artifacts": entries}).encode()
         index = int(request.full_url.rsplit("/", 1)[1])
-        return zipped(record(float(index)))
+        return zipped(unit_timing_record(duration=float(index)))
 
     records = fetch_baseline("owner/repo", "ci-timing-test-unit-unit-ubuntu-latest", 5, "secret-value", opener)
     assert [r.duration for r in records] == [7.0, 6.0, 5.0, 4.0, 3.0]
@@ -401,7 +401,7 @@ def test_main_missing_or_bad_start_exits_two() -> None:
 def test_compare_without_repo_is_cold_start(capsys: pytest.CaptureFixture[str]) -> None:
     args = gate_args("compare")
     args = args[: args.index("--repo")]
-    fetch = fake_fetcher([record(1.0)] * 5)
+    fetch = fake_fetcher([unit_timing_record(duration=1.0)] * 5)
     assert main(args, clock=fixed_clock(300.0), fetcher=fetch) == 0
     assert fetch.calls == []  # type: ignore[attr-defined]
     assert "::notice::Cold start" in capsys.readouterr().out

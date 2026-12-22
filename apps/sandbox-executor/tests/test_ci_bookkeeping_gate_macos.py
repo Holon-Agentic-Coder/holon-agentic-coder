@@ -10,6 +10,7 @@ from scripts.ci_bookkeeping_chain import Decision
 from scripts.ci_bookkeeping_gate import main
 from tests.ci_bookkeeping_fakes import (
     BRANCH,
+    FULL_RUN_DONE,
     MACOS_SHARD_1_JOB,
     NEW_HEAD_SHA,
     PREVIOUS_HEAD_SHA,
@@ -18,14 +19,11 @@ from tests.ci_bookkeeping_fakes import (
     TREE_IDS,
     WORKFLOW,
     FakeGitHub,
-    cancelled_job,
     comparison,
     gate_job,
     job,
     job_skipped_at_job_level,
-    legacy_success_job,
     merge_scene,
-    real_success_job,
 )
 from tests.test_ci_bookkeeping_gate import (
     CODE_FILE,
@@ -148,7 +146,7 @@ def test_missing_event_file_is_an_empty_payload(tmp_path: Path) -> None:
 
 def test_main_writes_skip_true_and_prints_the_rule(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     environ = gate_environ(tmp_path, event_payload())
-    fake = pushed(PLAN_FILE, REPORT_FILE).add_run(49, SHA_B, real_success_job())
+    fake = pushed(PLAN_FILE, REPORT_FILE).add_run(49, SHA_B, job(marker=FULL_RUN_DONE))
 
     assert main(ARGV, environ, fake) == 0
 
@@ -163,7 +161,7 @@ def test_main_writes_skip_true_and_prints_the_rule(tmp_path: Path, capsys: pytes
 
 def test_main_writes_skip_false_and_prints_the_rule(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     environ = gate_environ(tmp_path, event_payload())
-    fake = pushed(PLAN_FILE, CODE_FILE).add_run(49, SHA_B, real_success_job())
+    fake = pushed(PLAN_FILE, CODE_FILE).add_run(49, SHA_B, job(marker=FULL_RUN_DONE))
 
     assert main(ARGV, environ, fake) == 0
 
@@ -178,7 +176,7 @@ def test_main_skips_a_label_event_with_a_label_that_changes_no_result(tmp_path: 
     del payload["before"]
     environ = gate_environ(tmp_path, payload)
 
-    assert main(ARGV, environ, FakeGitHub().add_run(49, SHA_C, real_success_job())) == 0
+    assert main(ARGV, environ, FakeGitHub().add_run(49, SHA_C, job(marker=FULL_RUN_DONE))) == 0
 
     assert step_output(environ) == "skip=true\n"
 
@@ -187,7 +185,7 @@ def test_main_appends_to_the_step_output_file(tmp_path: Path) -> None:
     environ = gate_environ(tmp_path, event_payload())
     Path(environ["GITHUB_OUTPUT"]).write_text("earlier=1\n", encoding="utf-8")
 
-    assert main(ARGV, environ, pushed(PLAN_FILE).add_run(49, SHA_B, real_success_job())) == 0
+    assert main(ARGV, environ, pushed(PLAN_FILE).add_run(49, SHA_B, job(marker=FULL_RUN_DONE))) == 0
 
     assert step_output(environ) == "earlier=1\nskip=true\n"
 
@@ -199,14 +197,14 @@ def test_main_adds_the_decision_line_to_the_step_summary(
     monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
     environ = gate_environ(tmp_path, event_payload())
 
-    assert main(ARGV, environ, pushed(PLAN_FILE).add_run(49, SHA_B, real_success_job())) == 0
+    assert main(ARGV, environ, pushed(PLAN_FILE).add_run(49, SHA_B, job(marker=FULL_RUN_DONE))) == 0
 
     assert summary.read_text(encoding="utf-8") == capsys.readouterr().out
 
 
 def test_main_runs_in_full_when_the_event_file_is_missing(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     environ = gate_environ(tmp_path, event_payload(), GITHUB_EVENT_PATH=str(tmp_path / "absent.json"))
-    fake = pushed(PLAN_FILE).add_run(49, SHA_B, real_success_job())
+    fake = pushed(PLAN_FILE).add_run(49, SHA_B, job(marker=FULL_RUN_DONE))
 
     assert main(ARGV, environ, fake) == 0
 
@@ -236,7 +234,7 @@ def test_main_runs_in_full_on_a_bad_command_line(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], argv: list[str]
 ) -> None:
     environ = gate_environ(tmp_path, event_payload())
-    fake = pushed(PLAN_FILE).add_run(49, SHA_B, real_success_job())
+    fake = pushed(PLAN_FILE).add_run(49, SHA_B, job(marker=FULL_RUN_DONE))
 
     assert main(argv, environ, fake) == 0
 
@@ -251,7 +249,7 @@ def test_main_runs_in_full_when_the_step_summary_cannot_be_written(
     monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(tmp_path / "absent-directory" / "summary.md"))
     environ = gate_environ(tmp_path, event_payload())
 
-    assert main(ARGV, environ, pushed(PLAN_FILE).add_run(49, SHA_B, real_success_job())) == 0
+    assert main(ARGV, environ, pushed(PLAN_FILE).add_run(49, SHA_B, job(marker=FULL_RUN_DONE))) == 0
 
     assert step_output(environ) == "skip=false\n"
     assert capsys.readouterr().out.endswith("bookkeeping-gate: decision=RUN rule=api-error detail=FileNotFoundError\n")
@@ -262,7 +260,7 @@ def test_main_returns_zero_when_the_step_output_cannot_be_written(
 ) -> None:
     environ = gate_environ(tmp_path, event_payload(), GITHUB_OUTPUT=str(tmp_path / "absent-directory" / "output.txt"))
 
-    assert main(ARGV, environ, pushed(PLAN_FILE).add_run(49, SHA_B, real_success_job())) == 0
+    assert main(ARGV, environ, pushed(PLAN_FILE).add_run(49, SHA_B, job(marker=FULL_RUN_DONE))) == 0
 
     assert capsys.readouterr().out.endswith("bookkeeping-gate: decision=RUN rule=api-error detail=FileNotFoundError\n")
 
@@ -293,7 +291,7 @@ def test_synchronize_bookkeeping_push_over_cancelled_clean_merge_skips() -> None
     fake.commits[post_sha] = (TREE_IDS["merged"], [NEW_HEAD_SHA])
     fake.compares[(NEW_HEAD_SHA, post_sha)] = comparison(REPORT_FILE)
     fake.compares[(PREVIOUS_HEAD_SHA, post_sha)] = comparison("docs/b.md", REPORT_FILE)
-    fake.add_run(50, NEW_HEAD_SHA, cancelled_job())
+    fake.add_run(50, NEW_HEAD_SHA, job(conclusion="cancelled"))
 
     decision = gate(fake, context(before=NEW_HEAD_SHA, head_sha=post_sha, run_number=51, base_ref="main"))
 
@@ -301,7 +299,9 @@ def test_synchronize_bookkeeping_push_over_cancelled_clean_merge_skips() -> None
 
 
 def test_non_merge_bookkeeping_push_after_cancelled_bookkeeping_run_skips() -> None:
-    fake = pushed(PLAN_FILE).add_run(48, SHA_A, real_success_job()).add_run(49, SHA_B, cancelled_job())
+    fake = (
+        pushed(PLAN_FILE).add_run(48, SHA_A, job(marker=FULL_RUN_DONE)).add_run(49, SHA_B, job(conclusion="cancelled"))
+    )
     fake.commits[SHA_C] = (TREE_IDS["merged"], [SHA_B])
     fake.commits[SHA_B] = (TREE_IDS["previous"], [SHA_A])
     fake.commits[SHA_A] = (TREE_IDS["base"], [])
@@ -312,7 +312,9 @@ def test_non_merge_bookkeeping_push_after_cancelled_bookkeeping_run_skips() -> N
 
 
 def test_non_merge_bookkeeping_push_after_cancelled_non_bookkeeping_run_runs_in_full() -> None:
-    fake = pushed(PLAN_FILE).add_run(48, SHA_A, real_success_job()).add_run(49, SHA_B, cancelled_job())
+    fake = (
+        pushed(PLAN_FILE).add_run(48, SHA_A, job(marker=FULL_RUN_DONE)).add_run(49, SHA_B, job(conclusion="cancelled"))
+    )
     fake.commits[SHA_C] = (TREE_IDS["merged"], [SHA_B])
     fake.commits[SHA_B] = (TREE_IDS["previous"], [SHA_A])
     fake.commits[SHA_A] = (TREE_IDS["base"], [])
@@ -333,14 +335,14 @@ def test_non_merge_bookkeeping_push_after_cancelled_non_bookkeeping_run_runs_in_
             job(status="in_progress", conclusion=None), {}, "previous-run-not-successful", id="in_progress_job"
         ),
         pytest.param(
-            real_success_job(), {"status": "in_progress"}, "previous-run-not-successful", id="in_progress_run"
+            job(marker=FULL_RUN_DONE), {"status": "in_progress"}, "previous-run-not-successful", id="in_progress_run"
         ),
         pytest.param(
-            real_success_job(), {"status": "stale"}, "previous-run-not-finished", id="unknown_non_completed_run"
+            job(marker=FULL_RUN_DONE), {"status": "stale"}, "previous-run-not-finished", id="unknown_non_completed_run"
         ),
-        pytest.param(legacy_success_job(), {}, "previous-run-unverified", id="unverified"),
+        pytest.param(job(), {}, "previous-run-unverified", id="unverified"),
         pytest.param(
-            real_success_job(),
+            job(marker=FULL_RUN_DONE),
             {"pull_requests": [{"number": 7}, {"number": 8}]},
             "shared-head-branch",
             id="shared_head_branch",
@@ -350,7 +352,7 @@ def test_non_merge_bookkeeping_push_after_cancelled_non_bookkeeping_run_runs_in_
 def test_synchronize_push_after_cancelled_run_behind_failed_or_untrusted_parent_runs_in_full(
     older_job: dict[str, object], overrides: dict[str, object], expected_rule: str
 ) -> None:
-    fake = pushed(PLAN_FILE).add_run(48, SHA_A, older_job, **overrides).add_run(49, SHA_B, cancelled_job())
+    fake = pushed(PLAN_FILE).add_run(48, SHA_A, older_job, **overrides).add_run(49, SHA_B, job(conclusion="cancelled"))
 
     decision = gate(fake)
 
@@ -358,7 +360,11 @@ def test_synchronize_push_after_cancelled_run_behind_failed_or_untrusted_parent_
 
 
 def test_synchronize_push_after_all_cancelled_non_merge_history_runs_in_full() -> None:
-    fake = pushed(PLAN_FILE).add_run(48, SHA_A, cancelled_job()).add_run(49, SHA_B, cancelled_job())
+    fake = (
+        pushed(PLAN_FILE)
+        .add_run(48, SHA_A, job(conclusion="cancelled"))
+        .add_run(49, SHA_B, job(conclusion="cancelled"))
+    )
     fake.commits[SHA_C] = (TREE_IDS["merged"], [SHA_B])
     fake.commits[SHA_B] = (TREE_IDS["previous"], [SHA_A])
     fake.commits[SHA_A] = (TREE_IDS["base"], [])
@@ -368,7 +374,7 @@ def test_synchronize_push_after_all_cancelled_non_merge_history_runs_in_full() -
 
 
 def test_label_event_does_not_walk_past_cancelled_run() -> None:
-    fake = FakeGitHub().add_run(48, SHA_A, real_success_job()).add_run(49, SHA_C, cancelled_job())
+    fake = FakeGitHub().add_run(48, SHA_A, job(marker=FULL_RUN_DONE)).add_run(49, SHA_C, job(conclusion="cancelled"))
 
     assert gate(fake, label_context("documentation")) == Decision(
         False, "previous-run-not-successful", "cancelled in run 49"
@@ -381,7 +387,7 @@ MACOS_BUILD = context(workflow_file="make.yml", job_name="build", os_name="macos
 
 
 def macos_shard_after_a_coalesced_commit(*intermediate_files: str) -> FakeGitHub:
-    fake = pushed(PLAN_FILE).add_run(49, SHA_A, real_success_job(MACOS_SHARD_1_JOB))
+    fake = pushed(PLAN_FILE).add_run(49, SHA_A, job(MACOS_SHARD_1_JOB, marker=FULL_RUN_DONE))
     fake.commits[SHA_B] = ("9" * 40, [SHA_A])
     fake.compares[(SHA_A, SHA_B)] = comparison(*intermediate_files)
     fake.compares[(SHA_A, SHA_C)] = comparison(REPORT_FILE, PLAN_FILE)
@@ -405,7 +411,7 @@ def macos_leg_after_a_job_level_skip(
 ) -> FakeGitHub:
     fake = pushed(*files)
     fake.compares[(SHA_A, SHA_C)] = comparison(*files)
-    fake.add_run(48, SHA_A, real_success_job(real_job_name), path=f".github/workflows/{workflow}")
+    fake.add_run(48, SHA_A, job(real_job_name, marker=FULL_RUN_DONE), path=f".github/workflows/{workflow}")
     skipped_leg = job_skipped_at_job_level(real_job_name)
     fake.add_run(49, SHA_B, gate_job(gate_skipped), skipped_leg, path=f".github/workflows/{workflow}")
     return fake
@@ -450,7 +456,7 @@ PRE_MATRIX_UNIT_JOB = "unit (${{ matrix.os }}, ${{ matrix.shard }})"
 def test_synchronize_bookkeeping_push_skips_when_previous_run_is_active(active_status: str) -> None:
     fake = pushed(PLAN_FILE)
     fake.compares[(SHA_A, SHA_C)] = comparison(PLAN_FILE, REPORT_FILE)
-    fake.add_run(48, SHA_A, real_success_job())
+    fake.add_run(48, SHA_A, job(marker=FULL_RUN_DONE))
     fake.add_run(49, SHA_B, status=active_status)
 
     decision = gate(fake)
@@ -461,8 +467,8 @@ def test_synchronize_bookkeeping_push_skips_when_previous_run_is_active(active_s
 def test_synchronize_bookkeeping_push_skips_macos_shard_after_pre_matrix_cancelled_run() -> None:
     fake = pushed(PLAN_FILE)
     fake.compares[(SHA_A, SHA_C)] = comparison(PLAN_FILE, REPORT_FILE)
-    fake.add_run(48, SHA_A, real_success_job(MACOS_SHARD_1_JOB))
-    fake.add_run(49, SHA_B, cancelled_job(PRE_MATRIX_UNIT_JOB))
+    fake.add_run(48, SHA_A, job(MACOS_SHARD_1_JOB, marker=FULL_RUN_DONE))
+    fake.add_run(49, SHA_B, job(PRE_MATRIX_UNIT_JOB, conclusion="cancelled"))
 
     decision = gate(fake, MACOS_SHARD_1)
 
@@ -477,7 +483,7 @@ def test_synchronize_push_runs_in_full_when_active_run_has_no_earlier_real_succe
 
 def test_synchronize_push_runs_in_full_when_active_run_has_shared_head_branch() -> None:
     fake = pushed(PLAN_FILE)
-    fake.add_run(48, SHA_A, real_success_job())
+    fake.add_run(48, SHA_A, job(marker=FULL_RUN_DONE))
     fake.add_run(49, SHA_B, status="in_progress", pull_requests=[{"number": 7}, {"number": 8}])
 
     decision = gate(fake)
@@ -486,11 +492,13 @@ def test_synchronize_push_runs_in_full_when_active_run_has_shared_head_branch() 
 
 
 def test_label_event_runs_in_full_on_active_and_pre_matrix_cancelled_runs() -> None:
-    active = FakeGitHub().add_run(48, SHA_A, real_success_job()).add_run(49, SHA_C, status="in_progress")
+    active = FakeGitHub().add_run(48, SHA_A, job(marker=FULL_RUN_DONE)).add_run(49, SHA_C, status="in_progress")
     assert gate(active, label_context("documentation")) == Decision(False, "previous-run-not-finished", "run 49")
 
     pre_matrix = (
-        FakeGitHub().add_run(48, SHA_A, real_success_job()).add_run(49, SHA_C, cancelled_job(PRE_MATRIX_UNIT_JOB))
+        FakeGitHub()
+        .add_run(48, SHA_A, job(marker=FULL_RUN_DONE))
+        .add_run(49, SHA_C, job(PRE_MATRIX_UNIT_JOB, conclusion="cancelled"))
     )
     assert gate(pre_matrix, label_context("documentation")) == Decision(
         False, "previous-run-not-successful", "cancelled in run 49"

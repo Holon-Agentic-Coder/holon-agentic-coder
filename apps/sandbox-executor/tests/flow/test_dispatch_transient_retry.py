@@ -61,7 +61,7 @@ def _transient_lines(context: FlowContext) -> list[str]:
 
 
 def _slept_seconds(sleep: Any) -> list[float]:
-    return [args[0] for args, _ in sleep.calls]
+    return [call.args[0] for call in sleep.call_args_list]
 
 
 def _dirty(repo: Path) -> Callable[[], None]:

@@ -129,7 +129,7 @@ def calibrated_rerun_template(
         ctx, result = clone_flow_pair(calibrated_moved_template.root, calibrated_moved_template.first_run, own.host)
         approve_pr(ctx)
         calls, thread = ["stage"], FakeThread()
-        refreshed = rerun_calibration(ctx, result, stage_runner(calls, thread), seams=thread.seams())
+        refreshed = rerun_calibration(ctx, result, stage_runner(calls, thread), seams=thread.seams)
         return SimpleNamespace(
             repos=own,
             first_run=(ctx, result),
@@ -180,7 +180,7 @@ def calibrated_outran_template(
             posted_at_attempt.append(len(thread.posted))
             return result
 
-        stale = rerun_calibration(ctx, result, never_catching_up, seams=thread.seams())
+        stale = rerun_calibration(ctx, result, never_catching_up, seams=thread.seams)
         return SimpleNamespace(
             repos=own,
             first_run=(ctx, result),
@@ -306,7 +306,7 @@ def approve_pr(ctx: FlowContext, number: str = "7") -> None:
 
 def recording_thread() -> tuple[RerunSeams, FakeThread]:
     thread = FakeThread()
-    return thread.seams(), thread
+    return thread.seams, thread
 
 
 def recording_seams() -> tuple[RerunSeams, list[str]]:
@@ -430,7 +430,7 @@ def test_a_review_restart_result_posts_nothing_and_is_not_checked(calibrated_mov
     restart = StageResult(stage=FlowStage.CALIBRATE, status=StageStatus.SKIPPED, payload={"review_restart": True})
     assert rerun_calibration(ctx, restart, run, seams=seams) is restart
     assert (thread.posted, thread.edits, head_lookups, len(calls)) == ([], [], [], 1)
-    assert rerun_calibration(ctx, result, lambda context: restart, seams=thread.seams()) is restart
+    assert rerun_calibration(ctx, result, lambda context: restart, seams=thread.seams) is restart
     assert (thread.posted, thread.edits) == ([], [])
 
 
@@ -545,7 +545,7 @@ def test_both_trigger_sites_firing_on_one_move_cause_exactly_one_rerun(calibrate
     ctx, calls, thread = calibrated_rerun.ctx, calibrated_rerun.calls, calibrated_rerun.thread
     run = stage_runner(calls, thread)
     assert len(calls) == 2
-    assert review_calibration_freshness(ctx, "7", run_stage=run, seams=thread.seams()) is None
+    assert review_calibration_freshness(ctx, "7", run_stage=run, seams=thread.seams) is None
     assert len(calls) == 2
     assert (len(stale_warnings(thread.posted)), len(refreshed_notes(thread.posted)), len(thread.posted)) == (0, 1, 1)
 

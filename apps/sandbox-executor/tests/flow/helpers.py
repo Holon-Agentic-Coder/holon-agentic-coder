@@ -96,10 +96,6 @@ def _append_jsonl(path: Path, row: dict[str, Any]) -> None:
         f.write(json.dumps(row) + "\n")
 
 
-def _ledger_rows(repo: Path, ref: str, name: str) -> list[dict[str, Any]]:
-    return read_merged_rows_at_ref(str(repo), ref, name)
-
-
 PLAN_MARKDOWN = """# Plan for {intent}
 
 - **Plan ID:** {plan_id}
@@ -355,12 +351,8 @@ def seed_empty_ledger(repo: Path) -> Path:
     return ledger
 
 
-def _read_rows(ledger: Path) -> list[dict]:
-    return read_merged_rows(str(ledger))
-
-
-def _prefix(row: dict) -> str:
-    return str(row.get("action_id", "")).rsplit("-", 2)[0]
+def _prefixed_rows(ledger: Path) -> list[tuple[str, dict[str, Any]]]:
+    return [(str(row.get("action_id", "")).rsplit("-", 2)[0], row) for row in read_merged_rows(str(ledger))]
 
 
 # why: fixture commits must never depend on the host's global git identity or signing configuration
@@ -486,9 +478,9 @@ class BudgetRoleAgents(FakeRoleAgents):
         plan_branch = args[0]
         plan_ref = f"refs/remotes/origin/{plan_branch}"
         plan_id = plan_branch.removesuffix("/_").rsplit("/", 1)[-1]
-        plans = _ledger_rows(work, plan_ref, "plans.jsonl")
+        plans = read_merged_rows_at_ref(str(work), plan_ref, "plans.jsonl")
         plan_row = next(r for r in reversed(plans) if r.get("plan_id") == plan_id)
-        intent_rows = _ledger_rows(work, plan_ref, "intents.jsonl")
+        intent_rows = read_merged_rows_at_ref(str(work), plan_ref, "intents.jsonl")
         content = _git(work, "show", f"{plan_ref}:{plan_row['plan_file']}")
         # why: mirrors the real executor, which applies the rule only to an older plan row without a decision
         decision = self.executor_decision or DecompositionDecision.from_plan_row(plan_row)
@@ -543,7 +535,7 @@ def _all_intent_rows(host: Path) -> list[dict[str, Any]]:
     _git(host, "fetch", "-q", "origin")
     rows: dict[str, dict[str, Any]] = {}
     for ref in _git(host, "for-each-ref", "--format=%(refname)", "refs/remotes/origin").splitlines():
-        for row in _ledger_rows(host, ref, "intents.jsonl"):
+        for row in read_merged_rows_at_ref(str(host), ref, "intents.jsonl"):
             rows[row["branch"]] = row
     return list(rows.values())
 
@@ -576,11 +568,13 @@ class FakeGh:
         if args[:2] == ["pr", "list"]:
             return subprocess.CompletedProcess(["gh", *args], 0, json.dumps(self.prs), "")
         diff = self.diffs[int(args[2])]
-        return subprocess.CompletedProcess(["gh", *args], 0, diff if isinstance(diff, str) else patch_of(diff), "")
+        return subprocess.CompletedProcess(["gh", *args], 0, patch_of(diff), "")
 
 
-def patch_of(paths: list[str]) -> str:
-    return "".join(f"diff --git a/{p} b/{p}\n--- a/{p}\n+++ b/{p}\n@@ -1 +1 @@\n-old\n+new\n" for p in paths)
+def patch_of(diff: list[str] | str) -> str:
+    if isinstance(diff, str):
+        return diff
+    return "".join(f"diff --git a/{p} b/{p}\n--- a/{p}\n+++ b/{p}\n@@ -1 +1 @@\n-old\n+new\n" for p in diff)
 
 
 def make_plan_branch(host: Path, plan_branch: str, touch_set: list[dict[str, Any]] | None) -> None:

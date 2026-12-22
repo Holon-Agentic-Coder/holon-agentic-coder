@@ -5,7 +5,6 @@ from pathlib import Path
 import pytest
 
 from tests.self_doc_scanner import (
-    count_lines,
     find_comments,
     find_disallowed_comments,
     find_docstrings_and_string_statements,
@@ -201,7 +200,7 @@ def _read_module(relative_path: str) -> str:
 
 
 def _under_ceiling(source: str, ceiling: int) -> bool:
-    return count_lines(source) < ceiling
+    return len(source.splitlines()) < ceiling
 
 
 def test_registry_has_152_unique_modules() -> None:
@@ -230,7 +229,9 @@ def test_governed_module_has_no_disallowed_comments(relative_path: str) -> None:
 @pytest.mark.parametrize(("relative_path", "ceiling"), BASELINE_LINE_CEILINGS.items())
 def test_module_stays_under_baseline_line_ceiling(relative_path: str, ceiling: int) -> None:
     source = _read_module(relative_path)
-    assert _under_ceiling(source, ceiling), f"{relative_path} has {count_lines(source)} lines; expected < {ceiling}"
+    assert _under_ceiling(source, ceiling), (
+        f"{relative_path} has {len(source.splitlines())} lines; expected < {ceiling}"
+    )
 
 
 def test_ledger_registry_matches_package_directory() -> None:
@@ -373,13 +374,13 @@ def test_inserted_docstring_fails_governed_module_check() -> None:
 def test_inserted_comment_fails_governed_module_check() -> None:
     source = _read_module("ledger/route.py")
     mutated = source + "# Explain why this exists.\n"
-    assert find_disallowed_comments(mutated) == [(count_lines(mutated), "# Explain why this exists.")]
+    assert find_disallowed_comments(mutated) == [(len(mutated.splitlines()), "# Explain why this exists.")]
 
 
 @pytest.mark.parametrize(("relative_path", "ceiling"), BASELINE_LINE_CEILINGS.items())
 def test_lines_past_baseline_fail_ceiling_check(relative_path: str, ceiling: int) -> None:
     source = _read_module(relative_path)
     assert source.endswith("\n")
-    mutated = source + "\n" * (ceiling - count_lines(source))
-    assert count_lines(mutated) == ceiling
+    mutated = source + "\n" * (ceiling - len(source.splitlines()))
+    assert len(mutated.splitlines()) == ceiling
     assert not _under_ceiling(mutated, ceiling)

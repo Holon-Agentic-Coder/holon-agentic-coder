@@ -25,6 +25,7 @@ from sandbox_executor.flow import (
 from sandbox_executor.flow.dispatch import _recorded_test_fields
 from sandbox_executor.intent_assumption_rules import default_assumptions_fields
 from sandbox_executor.launcher.coherence import FlowProxyChoice
+from sandbox_executor.ledger import read_merged_rows_at_ref
 
 from tests.flow.github.fake_github import FakeGitHub
 from tests.flow.helpers import (
@@ -33,7 +34,6 @@ from tests.flow.helpers import (
     _configure_identity,
     _dispatch_context,
     _git,
-    _ledger_rows,
     _push_child_branch,
     stage4_halts_at_consensus,
 )
@@ -82,10 +82,10 @@ class TestFlowRoleDispatch:
         assert results["execute"].payload["changed_files"] == 1
         assert results["execute"].payload["test_pass_rate"] == 0.75
 
-        exec_rows = _ledger_rows(host, f"origin/{ctx.execution_branch}", "executions.jsonl")
+        exec_rows = read_merged_rows_at_ref(str(host), f"origin/{ctx.execution_branch}", "executions.jsonl")
         assert len(exec_rows) == 1
-        assert len(_ledger_rows(host, f"origin/{ctx.execution_branch}", "plans.jsonl")) == 1
-        assert len(_ledger_rows(host, f"origin/{ctx.execution_branch}", "intents.jsonl")) == 1
+        assert len(read_merged_rows_at_ref(str(host), f"origin/{ctx.execution_branch}", "plans.jsonl")) == 1
+        assert len(read_merged_rows_at_ref(str(host), f"origin/{ctx.execution_branch}", "intents.jsonl")) == 1
         assert _git(host, "status", "--porcelain", "--untracked-files=no") == ""
 
     @pytest.mark.parametrize(
@@ -120,7 +120,7 @@ class TestFlowRoleDispatch:
         assert payload["slug"] == "resolved-q"
         assert payload["branch"] == ctx.intent_branch.removesuffix("/_")
         assert payload["answers"] == {"What protocol?": "OAuth2"}
-        rows = _ledger_rows(host, f"origin/{ctx.intent_branch}", "intents.jsonl")
+        rows = read_merged_rows_at_ref(str(host), f"origin/{ctx.intent_branch}", "intents.jsonl")
         assert [r["slug"] for r in rows] == ["resolved-q"]
         assert _git(host, "status", "--porcelain") == ""
         assert _git(host, "rev-parse", "--abbrev-ref", "HEAD") == ctx.intent_branch
@@ -178,7 +178,7 @@ class TestFlowRoleDispatch:
         assert res.status == StageStatus.FAILED
         assert "'I-1-parent--1-add-the-parser/_' already exists on origin for a different intent" in (res.error or "")
         assert agents.roles() == ["intent-creator"]
-        rows = _ledger_rows(host, "origin/I-1-parent--1-add-the-parser/_", "intents.jsonl")
+        rows = read_merged_rows_at_ref(str(host), "origin/I-1-parent--1-add-the-parser/_", "intents.jsonl")
         assert [r["goal"] for r in rows] == ["Add the parser"]
 
     def test_stage1_refuses_existing_branch_without_an_intent_row(self, flow_repos, tmp_path):
@@ -227,7 +227,7 @@ class TestFlowRoleDispatch:
         assert res.payload["plan_id"].endswith("-CLA-CO5.5")
         assert res.payload["metrics"]["ev"] == pytest.approx(35.4)
         assert "Implementation step for" not in _git(host, "show", f"{ctx.plan_branch}:{res.payload['plan_file']}")
-        assert len(_ledger_rows(host, ctx.plan_branch, "plans.jsonl")) == 1
+        assert len(read_merged_rows_at_ref(str(host), ctx.plan_branch, "plans.jsonl")) == 1
 
     def test_stage2_ignores_stale_plan_branches(self, flow_repos, tmp_path):
         host, origin = flow_repos
@@ -480,7 +480,7 @@ class TestFlowRoleDispatch:
         assert "open_or_update" not in github.methods()
         assert not any(call[:3] == ["gh", "pr", "create"] for call in gh_calls)
 
-        rows = _ledger_rows(host, f"origin/{ctx.execution_branch}", "executions.jsonl")
+        rows = read_merged_rows_at_ref(str(host), f"origin/{ctx.execution_branch}", "executions.jsonl")
         exec_id = results["execute"].payload["execution_id"]
         exec_rows = [r for r in rows if r.get("execution_id") == exec_id]
         assert [r["status"] for r in exec_rows] == ["success", "failed"]
@@ -494,7 +494,7 @@ class TestFlowRoleDispatch:
         error = results["execute"].error or ""
         assert "exited with code 0" in error
         assert "container recorded status 'success'; recorded a superseding status 'failed' row" in error
-        local_rows = _ledger_rows(host, ctx.execution_branch, "executions.jsonl")
+        local_rows = read_merged_rows_at_ref(str(host), ctx.execution_branch, "executions.jsonl")
         assert [r["status"] for r in local_rows if r.get("execution_id") == exec_id] == ["success", "failed"]
         assert _git(host, "rev-parse", ctx.execution_branch) == _git(
             host, "rev-parse", f"origin/{ctx.execution_branch}"
@@ -513,7 +513,7 @@ class TestFlowRoleDispatch:
         res = run_execute_stage(ctx)
 
         assert res.status == StageStatus.FAILED
-        rows = _ledger_rows(host, f"origin/{ctx.execution_branch}", "executions.jsonl")
+        rows = read_merged_rows_at_ref(str(host), f"origin/{ctx.execution_branch}", "executions.jsonl")
         assert [r["status"] for r in rows] == ["failure"]
         error = res.error or ""
         assert "container already recorded status 'failure': Plan execution failed" in error
@@ -567,9 +567,9 @@ class TestFlowRoleDispatch:
         assert "push rejected" in error
         assert "ghp_supersecret123" not in error
         assert res.payload["superseding_row_recorded"] is False
-        rows = _ledger_rows(host, f"origin/{ctx.execution_branch}", "executions.jsonl")
+        rows = read_merged_rows_at_ref(str(host), f"origin/{ctx.execution_branch}", "executions.jsonl")
         assert [r["status"] for r in rows] == ["success"]
-        assert _ledger_rows(host, ctx.execution_branch, "executions.jsonl") == rows
+        assert read_merged_rows_at_ref(str(host), ctx.execution_branch, "executions.jsonl") == rows
 
     def test_superseding_row_leaves_diverged_local_branch_untouched(self, stage_start, monkeypatch):
         start = stage_start("plan")
@@ -593,7 +593,7 @@ class TestFlowRoleDispatch:
         assert res.payload["superseding_row_recorded"] is True
         assert _git(host, "log", "-1", "--format=%s", ctx.execution_branch) == "local operator commit"
         assert any("has diverged from origin" in line for line in ctx.logs)
-        rows = _ledger_rows(host, f"origin/{ctx.execution_branch}", "executions.jsonl")
+        rows = read_merged_rows_at_ref(str(host), f"origin/{ctx.execution_branch}", "executions.jsonl")
         assert [r["status"] for r in rows] == ["success", "failed"]
 
     def test_track_local_branch_keeps_unpushed_local_commits(self, flow_repos):
@@ -669,7 +669,7 @@ class TestFlowRoleDispatch:
 
         assert res.status == StageStatus.FAILED
         assert "recorded status 'failure'" in (res.error or "")
-        rows = _ledger_rows(host, f"origin/{ctx.execution_branch}", "executions.jsonl")
+        rows = read_merged_rows_at_ref(str(host), f"origin/{ctx.execution_branch}", "executions.jsonl")
         assert [r["status"] for r in rows] == ["failure"]
 
     @pytest.mark.parametrize("code", [1, 2])

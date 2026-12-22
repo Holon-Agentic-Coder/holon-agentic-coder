@@ -6,7 +6,7 @@ import time
 
 from sandbox_executor.flow.github import ci
 
-from tests.flow.sleep_patch import scoped_sleep_patch
+from tests.flow.sleep_patch import scoped_sleep_patch, time_with_sleep
 
 
 def test_module_sleep_is_the_mock_and_other_attributes_stay_real():
@@ -40,3 +40,15 @@ def test_real_child_does_not_reach_the_mock():
     with scoped_sleep_patch("sandbox_executor.flow.github.ci", fake_sleep):
         subprocess.run([sys.executable, "-c", code], check=True)
     assert calls == []
+
+
+def test_time_with_sleep_replaces_only_sleep_and_leaves_the_real_module_alone():
+    slept: list[float] = []
+    real_sleep = time.sleep
+
+    module = time_with_sleep(slept.append)
+    module.sleep(3)
+
+    assert slept == [3]
+    assert time.sleep is real_sleep
+    assert {name for name, value in vars(time).items() if getattr(module, name) is not value} == {"sleep"}

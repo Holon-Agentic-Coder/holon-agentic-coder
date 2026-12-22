@@ -10,7 +10,7 @@ from sandbox_executor.review_target import ReviewTarget
 from sandbox_executor.worktree_head import restore_branch
 
 from tests.flow.helpers import _git
-from tests.review_flow_repo import LEDGER, added_rows, append_row, changed_paths, flow_worktree_copy
+from tests.review_flow_repo import LEDGER, added_rows, append_row, flow_worktree_copy
 from tests.review_loop_stubs import EXEC_TARGET
 
 PLANS = "holon-knowledge/ledger/plans.jsonl"
@@ -35,7 +35,7 @@ def test_only_the_ledgers_are_committed_and_pushed_while_code_changes_stay_put(t
     commit = ledger_commit._commit_pending_ledger_rows(_context(work), 3)
 
     assert commit is not None and commit.pushed
-    assert sorted(changed_paths(work)) == [LEDGER, PLANS]
+    assert sorted(_git(work, "show", "--name-only", "--format=", "HEAD").splitlines()) == [LEDGER, PLANS]
     assert [row["execution_id"] for row in added_rows(work)] == ["E-row"]
     assert _origin_tip(origin) == commit.sha == _git(work, "rev-parse", "HEAD")
     assert _git(work, "diff", "--cached", "--name-only") == "src/app.py"
@@ -106,7 +106,7 @@ def test_skip_push_commits_without_pushing(tmp_path, tmp_path_factory):
     commit = ledger_commit._commit_pending_ledger_rows(_context(work, skip_push=True), 1)
 
     assert commit is not None and not commit.pushed
-    assert changed_paths(work) == [LEDGER]
+    assert _git(work, "show", "--name-only", "--format=", "HEAD").splitlines() == [LEDGER]
     assert _origin_tip(origin) == before
 
 

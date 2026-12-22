@@ -6,7 +6,8 @@ import pytest
 from sandbox_executor.flow.github.adapter_runner import GhResult
 from sandbox_executor.ledger import read_merged_rows
 
-from tests.flow.github.fake_github import FakeGitHub, checks_for, ci_checks_payload, merge_view, view_for
+from tests.flow.github.fake_github import FakeGitHub, checks_for, merge_view, view_for
+from tests.flow.github.fake_github import ci_checks_payload as ci_checks_payload
 
 EXEC_TARGET = "I-100-intent/P-200-plan/E-300-exec/_"
 _CLEAN_MERGE = {"is_dirty": False, "merge_state_status": "CLEAN", "mergeable": "MERGEABLE"}
@@ -31,12 +32,9 @@ def _ensemble_ctx(tmp_path: Path, **kwargs):
     return ctx
 
 
-def _ledger(tmp_path: Path) -> list[dict]:
-    return read_merged_rows(str(tmp_path / "holon-knowledge" / "ledger" / "executions.jsonl"))
-
-
 def _rows(tmp_path: Path, prefix: str) -> list[dict]:
-    return [r for r in _ledger(tmp_path) if str(r.get("action_id", "")).startswith(prefix + "-")]
+    rows = read_merged_rows(str(tmp_path / "holon-knowledge" / "ledger" / "executions.jsonl"))
+    return [r for r in rows if str(r.get("action_id", "")).startswith(prefix + "-")]
 
 
 class _CallSpy:
@@ -142,10 +140,6 @@ def _green_loop_patches(verdict=None, post=None, which=None, ci=None):
         stack.close()
         raise
     return stack, verify, github
-
-
-def _green_github(**kwargs) -> FakeGitHub:
-    return FakeGitHub(**{"standing_view": merge_view(), "checks": ci_checks_payload(passed=1), **kwargs})
 
 
 def _pr_opens(github: FakeGitHub) -> list[tuple]:

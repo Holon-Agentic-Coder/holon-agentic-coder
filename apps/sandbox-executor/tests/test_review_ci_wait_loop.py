@@ -15,7 +15,13 @@ from sandbox_executor.flow.review import loop as loop_module
 from sandbox_executor.review_target import DiffVerdict
 
 from tests.flow.github.fake_github import FakeGitHub
-from tests.review_fakes import FakeEnsemble, clean_reviewer, failed_reviewer, install_fake_reviewers, objecting_reviewer
+from tests.review_fakes import (
+    FakeEnsemble,
+    clean_reviewer,
+    failed_reviewers,
+    install_fake_reviewers,
+    objecting_reviewer,
+)
 from tests.shallow_wrapper_helpers import checked_git
 from tests.test_review_ci_wait import (
     EXEC_TARGET,
@@ -457,7 +463,7 @@ def test_objecting_fast_path_skips_local_tests_on_infra_error(tmp_path, monkeypa
     monkeypatch.setattr(
         loop_iteration,
         "_dispatch_review_ensemble",
-        lambda *_args, **_kwargs: ([objecting_reviewer(1), failed_reviewer(2)], None, "partial ensemble error"),
+        lambda *_args, **_kwargs: ([objecting_reviewer(1), *failed_reviewers(2)], None, "partial ensemble error"),
     )
     res = run_review_loop(
         ctx,
@@ -478,7 +484,7 @@ def test_objecting_fast_path_skips_local_tests_on_infra_error(tmp_path, monkeypa
     assert not any("test results not measured" in log for log in ctx.logs)
 
 
-@pytest.mark.parametrize("reviewer", [objecting_reviewer(1), failed_reviewer(1)], ids=["objecting", "failed"])
+@pytest.mark.parametrize("reviewer", [objecting_reviewer(1), *failed_reviewers(1)], ids=["objecting", "failed"])
 def test_objecting_fast_path_skips_local_tests_on_missing_ref(tmp_path, monkeypatch, reviewer):
     run = CallRecorder(default=TestMeasurement(None, None, None, None, 127, "uv missing", ""))
     monkeypatch.setattr(local_tests, "run_measurement", run)

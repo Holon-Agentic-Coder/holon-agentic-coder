@@ -14,7 +14,7 @@ from sandbox_executor.flow import process_reaper, run_lock
 from sandbox_executor.flow.admission import AdmissionDecision
 from sandbox_executor.flow.github import token_scopes
 from sandbox_executor.launcher import coherence, env_files, mounts
-from sandbox_executor.runners import claude_models
+from sandbox_executor.runners import antigravity, claude_models
 
 from tests import fast_tmp_dirs, network_guard, serial_order_isolation
 from tests.credential_env import CREDENTIAL_ENV_NAMES
@@ -364,6 +364,14 @@ def feature_worktree_cwd(tmp_path_factory, monkeypatch) -> str:
     path = init_feature_worktree(tmp_path_factory.mktemp("feature-worktree"))
     monkeypatch.chdir(path)
     return path
+
+
+@pytest.fixture
+def isolated_cooldown_and_discovery(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    # why: cooldown writes under $HOME/.holon/preflight-cooldown and agy discovery shells out if uncached
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(antigravity, "_DISCOVERY_CACHE", [()])
+    return tmp_path
 
 
 @pytest.fixture

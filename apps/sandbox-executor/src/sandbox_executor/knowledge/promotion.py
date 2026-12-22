@@ -11,13 +11,9 @@ from typing import Any
 from sandbox_executor.knowledge.index import DEFAULT_PROJECT_DB_PATH, ActionIndexDatabase
 from sandbox_executor.knowledge.promotion_rules import (
     ADVISORY_STATES,
-    FAILURE_LADDER_DEFAULT,
-    FAILURE_LADDER_RULES,
-    SUCCESS_LADDER_DEFAULT,
-    SUCCESS_LADDER_RULES,
     VETO_STATES,
     LadderEvidence,
-    classify,
+    ladder_states,
     veto_decay_weight,
 )
 
@@ -301,11 +297,10 @@ def evaluate_action_promotion(
         wilson_lower, wilson_upper = compute_wilson_score_interval(successes, failures)
         evidence = LadderEvidence(successes=successes, failures=failures, wilson_lower=wilson_lower)
 
-        failure_ladder = classify(FAILURE_LADDER_RULES, evidence, FAILURE_LADDER_DEFAULT)
+        failure_ladder, success_ladder = ladder_states(evidence)
         subject = _VetoSubject(signature_hash, context_fp, evidence, failure_ladder, enforce_veto)
         has_active_veto, is_shadow, veto_decay = _apply_veto_policy(conn, cur, subject)
 
-        success_ladder = classify(SUCCESS_LADDER_RULES, evidence, SUCCESS_LADDER_DEFAULT)
         advisory_text = _success_advisory(cur, context_fp, evidence, success_ladder)
 
         return PromotionEvaluation(

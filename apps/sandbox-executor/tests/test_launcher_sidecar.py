@@ -221,7 +221,7 @@ def _stub_run_preconditions(monkeypatch, teardowns: list[bool]) -> None:
     monkeypatch.setattr(
         containers, "shutil", SimpleNamespace(which=lambda name: "/usr/bin/docker" if name == "docker" else None)
     )
-    monkeypatch.setattr("sandbox_executor.launcher.mounts.find_github_token", lambda: None)
+    monkeypatch.setattr("sandbox_executor.launcher.mounts.resolve_github_token", lambda: (None, "none"))
     monkeypatch.setattr(cli.git_flow, "sandbox_worktree_mounts", lambda *args, **kwargs: [])
     monkeypatch.setattr(
         "sandbox_executor.launcher.sidecar.get_token_reduction_mounts_and_envs",

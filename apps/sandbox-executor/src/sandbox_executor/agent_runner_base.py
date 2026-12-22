@@ -9,11 +9,12 @@ from collections.abc import Mapping
 from typing import Any
 
 from sandbox_executor import agent_capabilities, local_llm
+from sandbox_executor.agent_id import normalise_agent_id
 from sandbox_executor.agent_runner_cleanup import _make_private_dirs, _rmtree, _write_private_file
 from sandbox_executor.env_resolve import env_value
 from sandbox_executor.exit_errors import CliRefusal
 from sandbox_executor.redaction import redact_agent_secrets
-from sandbox_executor.runners import runner_spec_for
+from sandbox_executor.runners import RUNNER_SPECS
 
 logger = logging.getLogger(__name__)
 
@@ -126,7 +127,7 @@ class StandardAgentRunner(AgentRunner):
 
     @property
     def required_keys(self) -> list[str]:
-        spec = runner_spec_for(self.agent_id)
+        spec = RUNNER_SPECS.get(normalise_agent_id(self.agent_id))
         return list(spec.api_key_env_vars) if spec else []
 
     def _write_ephemeral_config_files(self, config_files: dict[str, str]) -> None:
@@ -179,7 +180,7 @@ class StandardAgentRunner(AgentRunner):
         self.resolve_credentials()
 
         # why: tiers 2 and 3 belong to the agent's spec: accepted variables, session paths and exemptions.
-        spec = runner_spec_for(self.agent_id)
+        spec = RUNNER_SPECS.get(normalise_agent_id(self.agent_id))
         if spec is None:
             return
         error = spec.check_credentials()

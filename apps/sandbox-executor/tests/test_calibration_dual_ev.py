@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import re
+from dataclasses import asdict
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -241,9 +242,9 @@ def test_format_markdown_report_renders_dual_ev_and_bug_drag() -> None:
         "model_name": "gemini-3.8-flash-medium",
         "timestamp": "2026-11-09T04:00:00.000Z",
         "evaluated_commit_sha": "abc1234567890abcdef1234567890abcdef1234",
-        "predicted": pred.to_dict(),
-        "actual": act.to_dict(),
-        "deltas": deltas.to_dict(),
+        "predicted": asdict(pred),
+        "actual": asdict(act),
+        "deltas": asdict(deltas),
         "entropy_factors": EntropyFactors().to_dict(),
         "accuracy_ratings": ratings,
         "bias_directions": biases,

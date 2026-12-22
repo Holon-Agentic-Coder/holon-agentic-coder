@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import contextlib
-import dataclasses
 import os
 import re
 from dataclasses import dataclass
@@ -43,9 +42,6 @@ class PredictedMetrics:
     cost: float = 5.0
     learning_value: float = 3.0
     ev: float = 35.0
-
-    def to_dict(self) -> dict[str, float]:
-        return dataclasses.asdict(self)
 
     @classmethod
     def from_plan(

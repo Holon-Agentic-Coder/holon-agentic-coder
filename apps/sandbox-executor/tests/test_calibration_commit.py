@@ -7,6 +7,7 @@ import os
 import shutil
 import subprocess
 import sys
+from dataclasses import asdict
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -290,9 +291,9 @@ def test_run_calibrate_appends_and_commits_act_cal(calibrated_committed):
     assert row["plan_branch"] == "I-1-cal/P-2/_"
     assert row["execution_branch"] == _EXEC_BRANCH
     assert row["target"] == report.calibrated_branch
-    assert row["predicted_metrics"] == report.predicted.to_dict()
-    assert row["actual_metrics"] == report.actual.to_dict()
-    assert row["calibration_deltas"] == report.deltas.to_dict()
+    assert row["predicted_metrics"] == asdict(report.predicted)
+    assert row["actual_metrics"] == asdict(report.actual)
+    assert row["calibration_deltas"] == asdict(report.deltas)
     assert row["calibration_report_path"] == "plans/I-1-cal/P-2_calibration.md"
 
     assert _cal_rows(_ref_ledger_text(repo, "HEAD")) == rows
@@ -326,7 +327,7 @@ def test_run_calibrate_persists_measured_telemetry_in_act_cal_row(calibration_re
     keys = ("duration_seconds", "tokens", "tool_call_count", "tool_call_failures")
     telemetry = {key: row["actual_metrics"][key] for key in keys}
     assert telemetry == {"duration_seconds": 314.2, "tokens": 1000, "tool_call_count": 12, "tool_call_failures": 2}
-    assert row["actual_metrics"] == report.actual.to_dict()
+    assert row["actual_metrics"] == asdict(report.actual)
 
 
 def test_run_calibrate_metrics_unaffected_by_act_cal_rows(calibrated_skip_commit, calibrated_committed, monkeypatch):
@@ -334,8 +335,8 @@ def test_run_calibrate_metrics_unaffected_by_act_cal_rows(calibrated_skip_commit
     repo, _, second = calibrated_committed
     _noop_report_format(monkeypatch)
     third = run_calibrate(_EXEC_BRANCH, target_worktree=str(repo), skip_commit=True)
-    assert first.actual.to_dict() == second.actual.to_dict() == third.actual.to_dict()
-    assert first.predicted.to_dict() == third.predicted.to_dict()
+    assert asdict(first.actual) == asdict(second.actual) == asdict(third.actual)
+    assert asdict(first.predicted) == asdict(third.predicted)
 
 
 def test_run_calibrate_skip_commit_appends_nothing(calibrated_skip_commit):

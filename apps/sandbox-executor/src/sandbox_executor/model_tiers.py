@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections.abc import Callable
 
 from sandbox_executor.agent_defaults import get_model_capabilities, normalise_agent_id, normalise_model_and_effort
-from sandbox_executor.runners import runner_spec_for
+from sandbox_executor.runners import RUNNER_SPECS
 
 # why: canonical model names embed the family, so a substring match ranks every version of a family together.
 _FAMILY_RANKS = ("haiku", "sonnet", "opus")
@@ -51,7 +51,7 @@ def start_tier(runner: str, configured_model: str, ladder: tuple[str, ...]) -> s
 
 
 def fallback_ladder(runner: str) -> tuple[str, ...]:
-    spec = runner_spec_for(runner)
+    spec = RUNNER_SPECS.get(normalise_agent_id(runner))
     return spec.quota_fallback_ladder if spec is not None else ()
 
 
@@ -60,7 +60,7 @@ def is_same_runner(runner: str, other: str) -> bool:
 
 
 def reported_model_bases(runner: str) -> frozenset[str]:
-    spec = runner_spec_for(runner)
+    spec = RUNNER_SPECS.get(normalise_agent_id(runner))
     return spec.reported_model_bases() if spec is not None else frozenset()
 
 

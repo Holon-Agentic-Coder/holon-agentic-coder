@@ -5,6 +5,7 @@ import io
 import json
 import os
 import subprocess
+from dataclasses import asdict
 
 import pytest
 from sandbox_executor.calibration import (
@@ -204,7 +205,7 @@ def test_parse_actual_metrics_from_ledger_and_git(monkeypatch):
     assert actual.deletions == 5
     assert actual.impact == 35.0
     assert actual.test_pass_rate is None
-    assert actual.to_dict()["test_pass_rate"] is None
+    assert asdict(actual)["test_pass_rate"] is None
 
 
 @pytest.mark.parametrize(
@@ -259,7 +260,7 @@ def test_parse_actual_metrics_reads_the_measured_rate_from_the_stage_3_summary_r
     monkeypatch.setattr(subprocess, "run", _numstat_or_shortstat("1 file changed, 1 insertion(+)\n"))
     actual, _meta = parse_actual_metrics("E-test-measured", "I-test/P-test/_", predicted)
     assert actual.test_pass_rate == expected
-    assert actual.to_dict()["test_pass_rate"] == expected
+    assert asdict(actual)["test_pass_rate"] == expected
 
 
 def test_parse_actual_metrics_selects_highest_ledger_revision_when_superseded(monkeypatch):
@@ -429,9 +430,9 @@ def test_parse_actual_metrics_excludes_merged_history(monkeypatch):
         "agent_id": "antigravity-agent",
         "model_name": "gemini-3.8-flash-medium",
         "timestamp": "2026-10-12T00:00:00.000Z",
-        "predicted": predicted.to_dict(),
-        "actual": actual.to_dict(),
-        "deltas": deltas.to_dict(),
+        "predicted": asdict(predicted),
+        "actual": asdict(actual),
+        "deltas": asdict(deltas),
         "accuracy_ratings": ratings,
         "bias_directions": biases,
         "entropy_factors": EntropyFactors().to_dict(),

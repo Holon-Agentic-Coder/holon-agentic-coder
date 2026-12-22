@@ -13,13 +13,12 @@ from sandbox_executor.agent_runner import SANDBOX_UV_PROJECT_ENVIRONMENT, SANDBO
 from sandbox_executor.cli import (
     _run_docker,
     build_network_isolation_args,
-    find_github_token,
     get_agent_session_mounts,
     main,
     run_docker_container,
 )
 from sandbox_executor.exit_errors import MissingAntigravitySessionError
-from sandbox_executor.launcher import proxy_paths
+from sandbox_executor.launcher import container_env, proxy_paths
 
 from tests.cli._helpers import _WORKTREE_MOUNTS, _RecordingDocker
 from tests.env_file_capture import DockerEnvFileRecorder
@@ -88,9 +87,10 @@ class TestHolonCLI:
     def _stub_host(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.host = _patch_host_publish(monkeypatch)
 
-    def test_find_github_token(self, monkeypatch):
+    def test_container_receives_the_github_token(self, monkeypatch):
         monkeypatch.setenv("GITHUB_TOKEN", "gh_test_token_123")
-        assert find_github_token() == "gh_test_token_123"
+        forwarded = container_env.forwarded_env("planner", "antigravity", pin_workspace=False)
+        assert forwarded["GITHUB_TOKEN"] == "gh_test_token_123"
 
     def test_antigravity_macos_missing_session_exits_with_instructions(self, monkeypatch):
         monkeypatch.setattr(sys, "platform", "darwin")

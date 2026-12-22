@@ -20,7 +20,7 @@ from sandbox_executor.flow.calibrate_target_sync import sync_before_calibration
 from sandbox_executor.flow.review import ledger_commit
 from sandbox_executor.flow.review_restart import calibrate_with_review_restart
 from sandbox_executor.flow.target_sync_result import SyncBoundary
-from sandbox_executor.ledger.fragments import is_ledger_commit_path
+from sandbox_executor.ledger.fragments import select_ledger_commit_paths
 
 from tests.flow.helpers import _git
 from tests.flow.sync_boundary_repos import (
@@ -159,7 +159,8 @@ def _stage_routing_row(work: Path) -> None:
 
 def _assert_only_ledger_commits_since(work: Path, since: str) -> None:
     for sha in _git(work, "rev-list", "--first-parent", "--no-merges", f"{since}..HEAD").splitlines():
-        assert all(is_ledger_commit_path(path) for path in _commit_paths(work, sha))
+        committed_paths = _commit_paths(work, sha)
+        assert select_ledger_commit_paths(committed_paths) == committed_paths
 
 
 def _assert_staged_row_committed_and_merged(work: Path, head_before: str) -> None:
@@ -257,7 +258,8 @@ def test_a_non_engine_tracked_edit_still_blocks_and_only_the_ledger_is_committed
     assert DIRTY_TREE_REFUSAL in (failure.error or "")
     assert _status(work) == [f" M {OTHER}"]
     for sha in _git(work, "rev-list", f"{head_before}..HEAD").splitlines():
-        assert all(is_ledger_commit_path(path) for path in _commit_paths(work, sha))
+        committed_paths = _commit_paths(work, sha)
+        assert select_ledger_commit_paths(committed_paths) == committed_paths
     assert _origin_refs(tmp_path) == origin_before
 
 

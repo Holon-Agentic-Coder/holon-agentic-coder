@@ -14,9 +14,9 @@ from sandbox_executor.calibration_touch_set import touch_set_report_lines
 from sandbox_executor.plan_paths import plan_file_for_branch
 from sandbox_executor.proportional_metric import format_metric_section
 
-# why: to_dict() leaves out the rendered markdown and the self-check inputs, and serialises metric models by to_dict().
+# why: to_dict() leaves out the rendered markdown and the self-check inputs.
 _NOT_SERIALISED = frozenset({"markdown_content", "changed_paths", "summary_records"})
-_MODEL_FIELDS = frozenset({"predicted", "actual", "deltas", "entropy_factors"})
+_METRIC_MODEL_FIELDS = frozenset({"predicted", "actual", "deltas"})
 _COUNT_LABELS = (
     ("files_checked", "Changed files checked"),
     ("added_docstrings", "Added docstrings"),
@@ -84,7 +84,11 @@ class CalibrationReport:
             if field.name == "metric" and self.metric is None:
                 continue
             value = getattr(self, field.name)
-            data[field.name] = value.to_dict() if field.name in _MODEL_FIELDS else value
+            if field.name in _METRIC_MODEL_FIELDS:
+                value = dataclasses.asdict(value)
+            elif field.name == "entropy_factors":
+                value = self.entropy_factors.to_dict()
+            data[field.name] = value
         return data
 
 

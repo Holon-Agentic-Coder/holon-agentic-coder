@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+from dataclasses import asdict
 from types import SimpleNamespace
 from typing import Any
 
@@ -182,7 +183,7 @@ class TestConvergedRecords:
 
 
 def _ev_pred_line(ev: float) -> str:
-    pred = PredictedMetrics(p_success=0.9, entropy=2.0, impact=40.0, cost=5.0, learning_value=2.0, ev=ev).to_dict()
+    pred = asdict(PredictedMetrics(p_success=0.9, entropy=2.0, impact=40.0, cost=5.0, learning_value=2.0, ev=ev))
     assert "ev_bias_correction" not in pred
     return format_dual_ev_derivation_lines(pred, {}, {}, 0.3, 0.5)[0]
 

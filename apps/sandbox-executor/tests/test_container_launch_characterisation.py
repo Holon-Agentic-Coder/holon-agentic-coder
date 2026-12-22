@@ -548,6 +548,7 @@ def test_host_proxy_envs_and_coherence(launch_env, monkeypatch):
     assert cli.detect_holon_coherence(token_reduce=True) is False
 
 
+@pytest.mark.usefixtures("real_coherence_install_probe")
 def test_coherence_probe_order_when_nothing_answers(launch_env, monkeypatch):
     calls: list[str] = []
 

@@ -17,6 +17,7 @@ from sandbox_executor.flow.github.adapter_runner import (
     spawn_gh,
 )
 from sandbox_executor.flow.github.forge import GitForge
+from sandbox_executor.flow.github.merge_message import MergeMessage, merge_message_refusal
 from sandbox_executor.flow.github.rest_client import RestClient, RestClientError
 
 logger = logging.getLogger(__name__)
@@ -279,10 +280,13 @@ class GitHubAdapter(GitForge):
         return (str(data.get(_PR_HEAD_SHA_FIELD) or "") or None) if isinstance(data, dict) else None
 
 
-def merge_argv(number: int | str, flag: str, head_sha: str) -> list[str]:
+def merge_argv(number: int | str, flag: str, head_sha: str, message: MergeMessage) -> list[str]:
     if flag not in ALLOWED_MERGE_FLAGS or not head_sha:
         raise ValueError(f"refusing gh pr merge with flag {flag!r} and head {head_sha!r}")
-    return ["pr", "merge", str(number), flag, "--match-head-commit", head_sha]
+    if refusal := merge_message_refusal(message):
+        raise ValueError(refusal)
+    explicit_message = ["--subject", message.subject, "--body", message.body]
+    return ["pr", "merge", str(number), flag, *explicit_message, "--match-head-commit", head_sha]
 
 
 def pr_set_draft_state(adapter: GitHubAdapter, target: str, *, draft: bool) -> GhResult:

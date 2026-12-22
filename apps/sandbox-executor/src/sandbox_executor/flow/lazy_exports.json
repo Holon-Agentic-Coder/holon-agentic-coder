@@ -435,6 +435,12 @@
     "merge_into_branch",
     "view_pr"
   ],
+  "sandbox_executor.flow.github.merge_message": [
+    "MergeMessage",
+    "compose_merge_message",
+    "merge_message_refusal",
+    "merged_message_error"
+  ],
   "sandbox_executor.flow.github.merge_method": [
     "MERGE_FLAG",
     "REPO_SETTINGS_API_PATH",

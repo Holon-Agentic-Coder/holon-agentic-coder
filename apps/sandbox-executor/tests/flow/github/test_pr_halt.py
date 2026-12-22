@@ -7,6 +7,7 @@ from typing import Any
 import pytest
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult, StageStatus
 from sandbox_executor.flow.github.adapter import (
+    PR_TIMEOUT_SECONDS,
     GitHubAdapter,
     pr_set_draft_state,
 )
@@ -100,6 +101,7 @@ def test_adapter_lifecycle_helpers_pin_argvs_and_missing_gh() -> None:
         ["gh", "pr", "ready", "--undo", "77"],
         ["gh", "pr", "comment", "77", "--body", "hold on"],
     ]
+    assert run.calls[0][1]["timeout"] == PR_TIMEOUT_SECONDS
 
     missing_run = RecordingRun()
     missing = _adapter(missing_run, available=False)

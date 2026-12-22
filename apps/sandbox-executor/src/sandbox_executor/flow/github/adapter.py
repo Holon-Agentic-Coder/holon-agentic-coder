@@ -241,9 +241,11 @@ class GitHubAdapter(GitForge):
             logger.warning("gh run rerun %s failed (exit %s): %s", run_id, result.returncode, reason)
         return result.ok
 
-    def gh(self, args: list[str], cwd: str | None = None) -> subprocess.CompletedProcess[str]:
+    def gh(
+        self, args: list[str], cwd: str | None = None, *, timeout: float = MERGE_TIMEOUT_SECONDS
+    ) -> subprocess.CompletedProcess[str]:
         env = gh_env(self.proxy_env)
-        result = spawn_gh(self._runner(), args, cwd or self.repo_dir, MERGE_TIMEOUT_SECONDS, env)
+        result = spawn_gh(self._runner(), args, cwd or self.repo_dir, timeout, env)
         return subprocess.CompletedProcess(["gh", *args], result.returncode, result.stdout, result.stderr)
 
     def _pr_head_sha_from_clients(self, pr_number: int) -> str | None:

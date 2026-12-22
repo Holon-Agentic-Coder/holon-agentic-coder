@@ -10,11 +10,12 @@ from collections import deque
 from collections.abc import Callable, Mapping
 from contextlib import suppress
 from dataclasses import dataclass
+from datetime import UTC, datetime
+from functools import partialmethod
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, cast
 
 from sandbox_executor.flow.github.rest_client import RestClientError, _sanitize_error_text
-from sandbox_executor.orchestration.event_hub_store import utc_now_iso
 
 logger = logging.getLogger(__name__)
 
@@ -48,17 +49,10 @@ class WebhookForwarderConfig:
     env: Mapping[str, str] | None = None
 
 
-def _first_int(*values: Any) -> int | None:
-    return next((v for v in values if isinstance(v, int) and not isinstance(v, bool)), None)
-
-
-def _first_str(*values: Any) -> str | None:
-    return next((v for v in values if isinstance(v, str) and v), None)
-
-
 def _extract_webhook_event(event_type: str, payload: Mapping[str, Any], default_repo: str) -> WebhookEvent:
     repo_obj = payload.get("repository")
-    repo_name = _first_str(repo_obj.get("full_name")) if isinstance(repo_obj, Mapping) else None
+    repo_full_name = repo_obj.get("full_name") if isinstance(repo_obj, Mapping) else None
+    action = payload.get("action")
     raw_issue, raw_pr, raw_item = payload.get("issue"), payload.get("pull_request"), payload.get("projects_v2_item")
     issue_obj: Mapping[str, Any] = raw_issue if isinstance(raw_issue, Mapping) else {}
     pr_obj: Mapping[str, Any] = raw_pr if isinstance(raw_pr, Mapping) else {}
@@ -66,13 +60,14 @@ def _extract_webhook_event(event_type: str, payload: Mapping[str, Any], default_
     raw_item_id = item_obj.get("node_id") or item_obj.get("id")
     is_valid_id = isinstance(raw_item_id, (str, int)) and not isinstance(raw_item_id, bool)
     project_item_id = str(raw_item_id) if is_valid_id else None
+    pr_numbers = (pr_obj.get("number"), issue_obj.get("number"), payload.get("number"))
     return WebhookEvent(
         event_type=event_type or "unknown",
-        action=_first_str(payload.get("action")),
-        repo=repo_name or default_repo,
-        number=_first_int(pr_obj.get("number"), issue_obj.get("number"), payload.get("number")),
+        action=action if isinstance(action, str) and action else None,
+        repo=repo_full_name if isinstance(repo_full_name, str) and repo_full_name else default_repo,
+        number=next((n for n in pr_numbers if isinstance(n, int) and not isinstance(n, bool)), None),
         project_item_id=project_item_id,
-        occurred_at=utc_now_iso(),
+        occurred_at=datetime.now(UTC).isoformat(),
     )
 
 
@@ -106,9 +101,6 @@ class _LoopbackWebhookServer(ThreadingHTTPServer):
 
 
 class _WebhookHandler(BaseHTTPRequestHandler):
-    def _forwarder(self) -> WebhookForwarder:
-        return cast(_LoopbackWebhookServer, self.server).forwarder
-
     def log_message(self, format: str, *args: Any) -> None:
         del format, args
         logger.debug("webhook_http method=%s path=%s", self.command, self.path)
@@ -121,10 +113,7 @@ class _WebhookHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def _reject_method(self) -> None:
-        self._send_json(405, {"error": "method not allowed"})
-
-    do_GET = do_PUT = do_DELETE = do_PATCH = _reject_method
+    do_GET = do_PUT = do_DELETE = do_PATCH = partialmethod(_send_json, 405, {"error": "method not allowed"})
 
     def do_POST(self) -> None:
         try:
@@ -132,7 +121,7 @@ class _WebhookHandler(BaseHTTPRequestHandler):
         except ValueError:
             self._send_json(400, {"error": "invalid content-length"})
             return
-        max_bytes = self._forwarder().max_body_bytes
+        max_bytes = cast(_LoopbackWebhookServer, self.server).forwarder.max_body_bytes
         if length < 0 or length > max_bytes:
             self._send_json(413, {"error": "payload too large"})
             return
@@ -148,7 +137,7 @@ class _WebhookHandler(BaseHTTPRequestHandler):
             self._send_json(400, {"error": "expected json object"})
             return
         event_type = self.headers.get("X-GitHub-Event", "").strip()
-        self._forwarder().handle_delivery(event_type, decoded)
+        cast(_LoopbackWebhookServer, self.server).forwarder.handle_delivery(event_type, decoded)
         self._send_json(202, {"accepted": True})
 
 

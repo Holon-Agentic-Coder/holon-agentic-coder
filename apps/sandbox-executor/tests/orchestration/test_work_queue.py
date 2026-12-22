@@ -10,7 +10,7 @@ from sandbox_executor.orchestration.work_queue import (
     build_eligibility_context,
     build_running_context,
     build_work_entries,
-    order_entries,
+    pick_order_key,
     pick_ready,
     resumable_flows,
 )
@@ -41,7 +41,7 @@ def test_a_card_that_needs_a_draft_classifies_as_drafting() -> None:
 
 def test_drafting_entries_rank_after_untouched() -> None:
     entries = [WorkEntry("a", "drafting"), WorkEntry("z", "untouched")]
-    assert [entry.entry_id for entry in order_entries(entries)] == ["z", "a"]
+    assert [entry.entry_id for entry in sorted(entries, key=pick_order_key)] == ["z", "a"]
 
 
 def test_a_launch_ready_card_that_needs_a_draft_stays_launch_ready() -> None:
@@ -58,7 +58,7 @@ def test_an_earlier_class_wins_over_needs_draft(overrides: dict[str, object], ex
     assert entry.pick_class == expected_class
 
 
-def test_order_entries_puts_every_class_boundary_in_pick_order() -> None:
+def test_pick_order_key_puts_every_class_boundary_in_pick_order() -> None:
     entries = [
         WorkEntry("c", "untouched"),
         WorkEntry("b", "earlier_attempt", attempt_count=1),
@@ -66,14 +66,14 @@ def test_order_entries_puts_every_class_boundary_in_pick_order() -> None:
         WorkEntry("z", "resumable_halted"),
         WorkEntry("u", "unmet_acceptance"),
     ]
-    assert [entry.entry_id for entry in order_entries(entries)] == ["u", "z", "a", "b", "c"]
+    assert [entry.entry_id for entry in sorted(entries, key=pick_order_key)] == ["u", "z", "a", "b", "c"]
 
 
-def test_order_entries_ties_break_by_attempt_count_then_entry_id() -> None:
+def test_pick_order_key_ties_break_by_attempt_count_then_entry_id() -> None:
     entries = [WorkEntry("b1", "earlier_attempt", attempt_count=1), WorkEntry("a3", "earlier_attempt", attempt_count=3)]
-    assert [entry.entry_id for entry in order_entries(entries)] == ["a3", "b1"]
+    assert [entry.entry_id for entry in sorted(entries, key=pick_order_key)] == ["a3", "b1"]
     same = [WorkEntry("zeta", "untouched"), WorkEntry("alpha", "untouched")]
-    assert [entry.entry_id for entry in order_entries(same)] == ["alpha", "zeta"]
+    assert [entry.entry_id for entry in sorted(same, key=pick_order_key)] == ["alpha", "zeta"]
 
 
 def test_eligible_head_is_picked_with_no_skips() -> None:
@@ -134,7 +134,7 @@ def test_an_ineligible_head_never_blocks_a_later_eligible_entry() -> None:
 
 def test_unmet_acceptance_entries_sort_before_resume_and_launch_entries() -> None:
     entries = build_work_entries([_card("accept", acceptance_unmet=True)], [{"entry_id": "flow-1"}])
-    assert [entry.entry_id for entry in order_entries(entries)] == ["accept", "resume:flow-1"]
+    assert [entry.entry_id for entry in sorted(entries, key=pick_order_key)] == ["accept", "resume:flow-1"]
 
 
 def test_resumable_flows_collect_only_halted_and_not_ready_states() -> None:

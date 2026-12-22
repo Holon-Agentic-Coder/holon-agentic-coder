@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import functools
 import json
 import subprocess
 from collections.abc import Sequence
@@ -183,7 +184,9 @@ def test_card_seams_with_card_filters_the_feed_and_reports_to_stderr(
     def stub_run_gh(args: Sequence[str], *, worktree: Path) -> subprocess.CompletedProcess[str]:
         return subprocess.CompletedProcess(list(args), 0, stdout=json.dumps(payload), stderr="")
 
-    monkeypatch.setattr(watch_slots_cards, "run_gh", stub_run_gh)
+    monkeypatch.setattr(
+        watch_slots_cards, "worktree_runner", lambda tool, worktree: functools.partial(stub_run_gh, worktree=worktree)
+    )
     args = _staged(tmp_path, *_CARD_OPTIONS, "--card", "12", "--card", "15")
     seams = card_seams(args, tmp_path / "state", stage_seams(args, tmp_path / "state"))
     assert seams is not None

@@ -121,19 +121,19 @@ class PostMergeRunner:
     def _referenced(self, awaited: AwaitedMerge) -> bool:
         if awaited.pr_ref:
             return True
-        self._log.append(self._record(awaited, OUTCOME_STOPPED, REASON_NO_PR_REFERENCE), self._now())
+        self._log_outcome(awaited, OUTCOME_STOPPED, REASON_NO_PR_REFERENCE, self._now())
         return False
 
     def _check(self, awaited: AwaitedMerge) -> bool:
         now = self._now()
         if not self._merged(awaited.pr_ref):
-            self._log.append(self._record(awaited, OUTCOME_STOPPED, REASON_NOT_MERGED), now)
+            self._log_outcome(awaited, OUTCOME_STOPPED, REASON_NOT_MERGED, now)
             return False
         moved = self._card_moves.record(EVENT_POST_MERGE, awaited.card_id, awaited.slot_id, now)
         if moved is not None and not moved.moved:
-            self._log.append(self._record(awaited, OUTCOME_STOPPED, moved.cause or REASON_MOVE_FAILED), now)
+            self._log_outcome(awaited, OUTCOME_STOPPED, moved.cause or REASON_MOVE_FAILED, now)
             return False
-        self._log.append(self._record(awaited, OUTCOME_ADVANCED), now)
+        self._log_outcome(awaited, OUTCOME_ADVANCED, "", now)
         return True
 
     def _merged(self, pr_ref: str) -> bool:
@@ -153,11 +153,11 @@ class PostMergeRunner:
         payload = gh_payload(self._gh, ["pr", "view", pr_ref, "--json", "state"])
         return isinstance(payload, dict) and payload.get("state") == MERGED_STATE
 
-    @staticmethod
-    def _record(awaited: AwaitedMerge, outcome: str, detail: str = "") -> StageRecord:
-        return StageRecord(
+    def _log_outcome(self, awaited: AwaitedMerge, outcome: str, detail: str, now: float) -> None:
+        record = StageRecord(
             awaited.slot_id, awaited.card_id, STAGE_POST_MERGE, awaited.agent, awaited.model, outcome, detail
         )
+        self._log.append(record, now)
 
     def _awaiting(self) -> dict[str, AwaitedMerge]:
         try:

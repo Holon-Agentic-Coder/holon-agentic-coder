@@ -81,17 +81,13 @@ def _stage_token_attempt(flow_attempt: StageAttempt, stage: str, tokens: tuple[i
     )
 
 
-def _iso_utc(epoch: float) -> str:
-    return datetime.fromtimestamp(epoch, UTC).isoformat()
-
-
 class SlotStageBudgets:
     def __init__(self, state_dir: str | Path, ledger: LaunchLedger, card_moves: SlotCardMoves) -> None:
         self._state_dir = Path(state_dir)
         self._ledger = ledger
         self._card_moves = card_moves
         self._metrics = StageMetricsLog(self._state_dir / METRICS_FILE)
-        self._park_log = BudgetParkLog(self._state_dir / PARK_FILE)
+        self.park_log = BudgetParkLog(self._state_dir / PARK_FILE)
         self._launch_times: dict[str, float] = {}
         self._entry_cards: dict[str, str] = {}
 
@@ -123,29 +119,24 @@ class SlotStageBudgets:
     ) -> bool:
         self.record_attempt(slot_id, card_id, flow_state, window.started_at, window.ended_at)
         budgets = self.budgets()
-        if budgets and park_if_exceeded(self._metrics.rows(), card_id, budgets, self._park_log, _iso_utc(now)):
+        if budgets and park_if_exceeded(
+            self._metrics.rows(), card_id, budgets, self.park_log, datetime.fromtimestamp(now, UTC).isoformat()
+        ):
             self._report_park(slot_id, card_id, now)
-        return self.is_parked(card_id)
+        return self.park_log.is_parked(card_id)
 
     def _report_park(self, slot_id: str, card_id: str, now: float) -> None:
         self._card_moves.record(EVENT_PARK, card_id, slot_id, now)
         notify_id = BUDGET_NOTIFY_PREFIX + card_id
         self._ledger.record_park_notification(slot_id=notify_id, entry_id=notify_id, timestamp=now)
 
-    def is_parked(self, card_id: str) -> bool:
-        return self._park_log.is_parked(card_id)
-
-    def resume(self, card_id: str, command: str, now: float) -> bool:
-        return self._park_log.resume(card_id, command, _iso_utc(now))
-
     def launched(self, slot_id: str, now: float) -> None:
         self._launch_times[slot_id] = now
 
-    def _card_id_of(self, entry_id: str) -> str | None:
-        return card_id_for_entry(entry_id) or self._entry_cards.get(entry_id)
-
     def settle_exit(self, slot_id: str, entry: WorkEntry | None, flow_state: Mapping[str, Any], now: float) -> bool:
-        card_id = self._card_id_of(entry.entry_id) if entry is not None else None
+        if entry is None:
+            return False
+        card_id = card_id_for_entry(entry.entry_id) or self._entry_cards.get(entry.entry_id)
         if card_id is None:
             return False
         # why: the orchestrator requeues a halted flow as resume:<slot> or acceptance:<slot>, which names no card
@@ -157,9 +148,9 @@ class SlotStageBudgets:
         parked: dict[str, bool] = {}
         kept = []
         for entry in entries:
-            card_id = self._card_id_of(entry.entry_id)
+            card_id = card_id_for_entry(entry.entry_id) or self._entry_cards.get(entry.entry_id)
             if card_id is not None and card_id not in parked:
-                parked[card_id] = self.is_parked(card_id)
+                parked[card_id] = self.park_log.is_parked(card_id)
             if card_id is None or not parked[card_id]:
                 kept.append(entry)
         return kept

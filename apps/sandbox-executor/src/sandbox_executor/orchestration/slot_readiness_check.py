@@ -36,10 +36,6 @@ def _failed_gate_names(report: dict[str, Any]) -> list[str]:
     ]
 
 
-def _one_line(parts: Sequence[object]) -> str:
-    return "; ".join(" ".join(str(part).split()) for part in parts if str(part).strip())
-
-
 class HolonLaunchCheck:
     def __init__(
         self, run: CommandRunner, target_worktree: str | Path, intent_files: IntentFiles, *, repo: str
@@ -79,10 +75,12 @@ class HolonLaunchCheck:
         try:
             completed = self._run(self.argv(entry))
         except (OSError, subprocess.SubprocessError) as exc:
-            return _one_line(["launch-check could not start", exc])
+            start_failure = " ".join(str(exc).split())
+            return f"launch-check could not start; {start_failure}" if start_failure else "launch-check could not start"
         report = _report(completed.stdout)
         if report is not None and report.get("ok") is True:
             return None
         errors = report.get("errors") if report is not None else None
         reasons = [*(errors if isinstance(errors, list) else []), *(_failed_gate_names(report) if report else [])]
-        return _one_line(reasons) or f"launch-check refused the intent (exit {completed.returncode})"
+        joined = "; ".join(" ".join(str(reason).split()) for reason in reasons if str(reason).strip())
+        return joined or f"launch-check refused the intent (exit {completed.returncode})"

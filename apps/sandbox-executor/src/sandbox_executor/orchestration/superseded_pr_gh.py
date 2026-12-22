@@ -45,17 +45,13 @@ class ReplacementSnapshot:
 
 @dataclass(frozen=True)
 class PullRequestActions:
-    comment_on: Callable[[int, str], None]
-    close: Callable[[int], None]
+    comment_on: Callable[[int, str], object]
+    close: Callable[[int], object]
     prune: Callable[[int], None]
 
 
-def run_gh(args: Sequence[str], worktree: Path) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(["gh", *args], cwd=worktree, capture_output=True, text=True, check=False)
-
-
-def run_git(args: Sequence[str], worktree: Path) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(["git", *args], cwd=worktree, capture_output=True, text=True, check=False)
+def worktree_runner(tool: str, worktree: Path) -> GhRunner:
+    return lambda args: subprocess.run([tool, *args], cwd=worktree, capture_output=True, text=True, check=False)
 
 
 def card_id_from_body(number: int, body: str) -> str:
@@ -103,8 +99,10 @@ def read_replacement(
 
 def pull_request_actions(gh: GhRunner, git: GhRunner, branches: Mapping[int, str]) -> PullRequestActions:
     return PullRequestActions(
-        comment_on=partial(_comment_on, gh),
-        close=partial(_close, gh),
+        comment_on=lambda number, text: _require_success(
+            gh(["pr", "comment", str(number), "--body", text]), f"gh pr comment {number}"
+        ),
+        close=lambda number: _require_success(gh(["pr", "close", str(number)]), f"gh pr close {number}"),
         prune=partial(_prune, git, branches),
     )
 
@@ -279,14 +277,6 @@ def _require_success(completed: subprocess.CompletedProcess[str], action: str) -
     if completed.returncode != 0:
         raise RuntimeError(f"{action} failed: {completed.stderr.strip()}")
     return completed
-
-
-def _comment_on(gh: GhRunner, number: int, text: str) -> None:
-    _require_success(gh(["pr", "comment", str(number), "--body", text]), f"gh pr comment {number}")
-
-
-def _close(gh: GhRunner, number: int) -> None:
-    _require_success(gh(["pr", "close", str(number)]), f"gh pr close {number}")
 
 
 def _recorded_branch(branches: Mapping[int, str], number: int) -> str:

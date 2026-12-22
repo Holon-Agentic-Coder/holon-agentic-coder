@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import signal
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
@@ -89,7 +90,7 @@ def test_list_empty_directory_yields_no_flows(tmp_path: Path) -> None:
 def test_supervised_flow_to_dict_shape(tmp_path: Path) -> None:
     _claim_lease(tmp_path, "shape", 88)
     flow = flow_supervision.list_supervised_flows(tmp_path, host="h1", alive=_always_alive)[0]
-    assert flow.to_dict() == {
+    assert asdict(flow) == {
         "slug": "shape",
         "slot_id": "flow-shape",
         "pid": 88,

@@ -33,10 +33,6 @@ def _split_repo(repo: str) -> tuple[str, str]:
     return owner, name
 
 
-def _is_int(value: Any) -> bool:
-    return isinstance(value, int) and not isinstance(value, bool)
-
-
 def _close_watcher(stream: Any, thread: threading.Thread) -> None:
     try:
         stream.close()
@@ -190,7 +186,7 @@ class EventHubDaemon:
         files_by_pr = {
             pr["number"]: [dict(f) for f in rf if isinstance(f, Mapping)] if isinstance(rf, list) else []
             for pr in prs
-            if _is_int(pr.get("number"))
+            if isinstance(pr.get("number"), int) and not isinstance(pr.get("number"), bool)
             for rf in (client.get_pr_files(pr["number"]).data,)
         }
         self.store.update_open_prs(repo, prs, files_by_pr=files_by_pr)

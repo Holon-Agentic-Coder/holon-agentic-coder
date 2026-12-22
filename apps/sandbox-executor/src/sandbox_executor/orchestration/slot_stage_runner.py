@@ -175,10 +175,6 @@ class IntentWrittenAt(Protocol):
     def intent_written_at(self, entry: WorkEntry) -> float: ...
 
 
-def _intent_unchanged_since(readiness: IntentReadiness, entry: WorkEntry, since: float) -> bool:
-    return isinstance(readiness, IntentWrittenAt) and readiness.intent_written_at(entry) < since
-
-
 @dataclass(frozen=True)
 class CardStages:
     log: StageLog
@@ -193,7 +189,12 @@ class CardStages:
     def readiness_refusal(self, row: SlotRow, entry: WorkEntry, readiness: IntentReadiness, now: float) -> str | None:
         last = self._last_refusal(entry.entry_id)
         # why: an unchanged intent is refused again until the backoff lapses, since external gates (base CI) may clear
-        if last is not None and self._refusal_still_fresh(readiness, entry, float(last["timestamp"]), now):
+        if (
+            last is not None
+            and now - float(last["timestamp"]) < READINESS_RECHECK_SECONDS
+            and isinstance(readiness, IntentWrittenAt)
+            and readiness.intent_written_at(entry) < float(last["timestamp"])
+        ):
             return str(last["detail"])
         refusal = readiness.refusal(entry)
         self.log.append(_card_record(row, entry, STAGE_READINESS, refusal), now)
@@ -201,10 +202,6 @@ class CardStages:
             self.ledger.record_launch(launch_record(row, entry, FAILED_OUTCOME, now))
             self.card_moves.record(EVENT_PARK, entry.entry_id, row.slot_id, now)
         return refusal
-
-    @staticmethod
-    def _refusal_still_fresh(readiness: IntentReadiness, entry: WorkEntry, refused_at: float, now: float) -> bool:
-        return now - refused_at < READINESS_RECHECK_SECONDS and _intent_unchanged_since(readiness, entry, refused_at)
 
     def last_refusal_detail(self, entry_id: str) -> str:
         last = self._last_refusal(entry_id)

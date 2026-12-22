@@ -297,7 +297,9 @@ class SlotOrchestrator:
             state.idle[row.slot_id] = CAUSE_SLOT_LEASED
             return None
         start = functools.partial(start_child, self._seams.launcher, row, entry, _child_env(row.env_var_names))
-        alive = survived_launch(start, self._flow_state_dir, row.slot_id, self._grace_wait)
+        alive = survived_launch(
+            start, self._flow_state_dir, row.slot_id, functools.partial(self._seams.sleep, self._grace_seconds)
+        )
         self._ledger.record_launch(_launch_record(row, entry, LAUNCHED_OUTCOME if alive else FAILED_OUTCOME, now))
         if launches_card(self._seams.launcher, entry):
             self._card_stages.launch_recorded(row, entry, alive, now)
@@ -311,9 +313,6 @@ class SlotOrchestrator:
         state.idle.pop(row.slot_id, None)
         state.launched[row.slot_id] = entry.entry_id
         return entry.entry_id
-
-    def _grace_wait(self) -> None:
-        self._seams.sleep(self._grace_seconds)
 
     def _draft(self, row: SlotRow, entry: WorkEntry, state: _PassState, now: float) -> str | None:
         if self._drafter is None:

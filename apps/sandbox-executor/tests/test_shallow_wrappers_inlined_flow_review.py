@@ -38,6 +38,12 @@ _TEST_GATE_MEMBER = "test-gate member read by ci_inspection and duck-typed by se
 JUSTIFIED_SEAMS_BY_MODULE: dict[str, dict[str, str]] = {
     "delta_review_git.py": {"merge_commits": _GIT_FACADE, "changed_paths": _GIT_FACADE, "diff": _GIT_FACADE},
     "local_tests.py": {"needs_ci_registration": _TEST_GATE_MEMBER},
+    "approval_fingerprint.py": {
+        "fingerprints_match": "empty-safe fingerprint equality shared by calibrate, carry-over, coverage, adjudication"
+    },
+    "carried_findings.py": {
+        "_all_carried_ci_rows": "non-empty all-CI-rows predicate shared by four carried-finding settlement paths"
+    },
 }
 
 

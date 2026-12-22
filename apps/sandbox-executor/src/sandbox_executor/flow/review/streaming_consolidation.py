@@ -70,7 +70,8 @@ def _apply_patch(worktree: str, patch_text: str, snapshot: str) -> str:
         with os.fdopen(handle, "w", encoding="utf-8") as stream:
             stream.write(patch_text)
         # why: a failed --3way apply leaves conflict markers staged in the worktree, so the pre-patch snapshot is
-        # why: restored and the failure raised; _consolidate then refuses to commit that dirtied worktree at all.
+        # why: restored and the failure raised; _consolidate_with_verification then refuses to commit that dirtied
+        # why: worktree at all.
         if run_git(["apply", "--3way", patch_file], cwd=worktree, check=False).returncode != 0:
             run_git(["read-tree", "--reset", "-u", snapshot], cwd=worktree, check=False)
             run_git(["clean", "-fd"], cwd=worktree, check=False)

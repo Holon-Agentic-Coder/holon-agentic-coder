@@ -136,7 +136,7 @@ def _format_ci_finding_label(finding_ids: Sequence[str]) -> str:
 
 
 def _all_carried_ci_rows(rows: Sequence[FindingRow]) -> bool:
-    return {row.id.startswith("FIND-CI-") for row in rows} == {True}
+    return bool(rows) and all(row.id.startswith("FIND-CI-") for row in rows)
 
 
 def _passing_ci_check_names(ci_status: Any) -> set[str]:

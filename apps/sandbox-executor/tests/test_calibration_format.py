@@ -64,10 +64,6 @@ def _symlinked_cached_prettier(home: Path, cache_hash: str, *, manifest: dict, i
     return link
 
 
-def _stub_which(monkeypatch: pytest.MonkeyPatch, binaries: dict[str, str]) -> None:
-    monkeypatch.setattr(calibration_format.shutil, "which", binaries.get)
-
-
 @pytest.fixture
 def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     fake_home = tmp_path / "home"
@@ -86,27 +82,27 @@ def worktree(tmp_path: Path) -> Path:
 def test_repo_local_prettier_wins_over_every_other_source(home, worktree, monkeypatch):
     local_bin = _write_stub(worktree / "node_modules" / ".bin" / "prettier")
     _cached_prettier(home, "abc")
-    _stub_which(monkeypatch, {"prettier": _PATH_PRETTIER, "npx": _NPX})
+    monkeypatch.setattr(calibration_format.shutil, "which", {"prettier": _PATH_PRETTIER, "npx": _NPX}.get)
 
     assert _resolve_prettier_cmd(str(worktree)) == (str(local_bin),)
 
 
 def test_non_executable_repo_local_prettier_is_skipped(home, worktree, monkeypatch):
     _write_stub(worktree / "node_modules" / ".bin" / "prettier", executable=False)
-    _stub_which(monkeypatch, {"prettier": _PATH_PRETTIER, "npx": _NPX})
+    monkeypatch.setattr(calibration_format.shutil, "which", {"prettier": _PATH_PRETTIER, "npx": _NPX}.get)
 
     assert _resolve_prettier_cmd(str(worktree)) == CI_MATCHING_PRETTIER
 
 
 def test_path_prettier_is_never_trusted_over_npx(home, worktree, monkeypatch):
-    _stub_which(monkeypatch, {"prettier": _PATH_PRETTIER, "npx": _NPX})
+    monkeypatch.setattr(calibration_format.shutil, "which", {"prettier": _PATH_PRETTIER, "npx": _NPX}.get)
 
     assert _resolve_prettier_cmd(str(worktree)) == CI_MATCHING_PRETTIER
 
 
 def test_cached_npx_prettier_wins_over_path_prettier(home, worktree, monkeypatch):
     cached = _cached_prettier(home, "abc")
-    _stub_which(monkeypatch, {"prettier": _PATH_PRETTIER, "npx": _NPX})
+    monkeypatch.setattr(calibration_format.shutil, "which", {"prettier": _PATH_PRETTIER, "npx": _NPX}.get)
 
     assert _resolve_prettier_cmd(str(worktree)) == (str(cached),)
 
@@ -115,7 +111,7 @@ def test_newest_executable_cached_npx_prettier_is_selected(home, worktree, monke
     _cached_prettier(home, "older", installed=1_700_000_100)
     newest = _cached_prettier(home, "newer", installed=1_700_000_200)
     _cached_prettier(home, "newest-not-executable", executable=False, installed=1_700_000_300)
-    _stub_which(monkeypatch, {"npx": _NPX})
+    monkeypatch.setattr(calibration_format.shutil, "which", {"npx": _NPX}.get)
 
     assert _resolve_prettier_cmd(str(worktree)) == (str(newest),)
 
@@ -133,14 +129,14 @@ def test_newest_executable_cached_npx_prettier_is_selected(home, worktree, monke
 def test_newer_pinned_or_transitive_cache_entry_is_skipped(home, worktree, monkeypatch, manifest):
     unpinned = _cached_prettier(home, "unpinned", installed=1_700_000_100)
     _cached_prettier(home, "other", manifest=manifest, installed=1_700_000_900)
-    _stub_which(monkeypatch, {"npx": _NPX})
+    monkeypatch.setattr(calibration_format.shutil, "which", {"npx": _NPX}.get)
 
     assert _resolve_prettier_cmd(str(worktree)) == (str(unpinned),)
 
 
 def test_prettier_latest_npx_cache_entry_is_selected(home, worktree, monkeypatch):
     cached = _cached_prettier(home, "latest", manifest={"_npx": {"packages": ["prettier@latest"]}})
-    _stub_which(monkeypatch, {"npx": _NPX})
+    monkeypatch.setattr(calibration_format.shutil, "which", {"npx": _NPX}.get)
 
     assert _resolve_prettier_cmd(str(worktree)) == (str(cached),)
 
@@ -150,14 +146,14 @@ def test_newer_prettier_latest_entry_wins_over_older_bare_prettier_entry(home, w
     latest = _cached_prettier(
         home, "latest", manifest={"_npx": {"packages": ["prettier@latest"]}}, installed=1_700_000_200
     )
-    _stub_which(monkeypatch, {"npx": _NPX})
+    monkeypatch.setattr(calibration_format.shutil, "which", {"npx": _NPX}.get)
 
     assert _resolve_prettier_cmd(str(worktree)) == (str(latest),)
 
 
 def test_only_pinned_npx_cache_entry_falls_back_to_ci_matching_npx(home, worktree, monkeypatch):
     _cached_prettier(home, "pinned", manifest={"_npx": {"packages": ["prettier@3.8.4"]}})
-    _stub_which(monkeypatch, {"npx": _NPX})
+    monkeypatch.setattr(calibration_format.shutil, "which", {"npx": _NPX}.get)
 
     assert _resolve_prettier_cmd(str(worktree)) == CI_MATCHING_PRETTIER
 
@@ -166,7 +162,7 @@ def test_cache_entries_are_ranked_by_install_time_not_symlink_target(home, workt
     unpinned = {"_npx": {"packages": ["prettier"]}, "dependencies": {"prettier": "^3.6.2"}}
     _symlinked_cached_prettier(home, "ffff-older", manifest=unpinned, installed=1_700_000_100)
     newer = _symlinked_cached_prettier(home, "0000-newer", manifest=unpinned, installed=1_700_000_200)
-    _stub_which(monkeypatch, {"npx": _NPX})
+    monkeypatch.setattr(calibration_format.shutil, "which", {"npx": _NPX}.get)
 
     assert _resolve_prettier_cmd(str(worktree)) == (str(newer),)
 
@@ -174,13 +170,13 @@ def test_cache_entries_are_ranked_by_install_time_not_symlink_target(home, workt
 def test_cache_entry_without_package_json_is_skipped(home, worktree, monkeypatch):
     cached = _cached_prettier(home, "abc")
     (cached.parents[2] / "package.json").unlink()
-    _stub_which(monkeypatch, {"npx": _NPX})
+    monkeypatch.setattr(calibration_format.shutil, "which", {"npx": _NPX}.get)
 
     assert _resolve_prettier_cmd(str(worktree)) == CI_MATCHING_PRETTIER
 
 
 def test_missing_npx_cache_falls_back_to_npx(home, worktree, monkeypatch):
-    _stub_which(monkeypatch, {"npx": _NPX})
+    monkeypatch.setattr(calibration_format.shutil, "which", {"npx": _NPX}.get)
 
     assert _resolve_prettier_cmd(str(worktree)) == CI_MATCHING_PRETTIER
 
@@ -189,7 +185,7 @@ def test_missing_prettier_and_npx_fails_closed_without_running_prettier(home, wo
     def unexpected_run(*_args: object) -> subprocess.CompletedProcess[str]:
         raise AssertionError("prettier must not run when no command resolves")
 
-    _stub_which(monkeypatch, {})
+    monkeypatch.setattr(calibration_format.shutil, "which", {}.get)
     monkeypatch.setattr(calibration_format, "_run_prettier", unexpected_run)
 
     assert _resolve_prettier_cmd(str(worktree)) is None
@@ -209,7 +205,7 @@ def _record_subprocess_runs(monkeypatch: pytest.MonkeyPatch) -> list[tuple[list[
 
 def test_run_prettier_executes_resolved_cached_binary(home, worktree, monkeypatch):
     cached = _cached_prettier(home, "abc")
-    _stub_which(monkeypatch, {"npx": _NPX})
+    monkeypatch.setattr(calibration_format.shutil, "which", {"npx": _NPX}.get)
     calls = _record_subprocess_runs(monkeypatch)
 
     _run_prettier("--write", _REPORT_REL, str(worktree))
@@ -220,7 +216,7 @@ def test_run_prettier_executes_resolved_cached_binary(home, worktree, monkeypatc
 
 def test_run_prettier_executes_repo_local_binary(home, worktree, monkeypatch):
     local_bin = _write_stub(worktree / "node_modules" / ".bin" / "prettier")
-    _stub_which(monkeypatch, {})
+    monkeypatch.setattr(calibration_format.shutil, "which", {}.get)
     calls = _record_subprocess_runs(monkeypatch)
 
     _run_prettier("--write", _REPORT_REL, str(worktree))
@@ -230,7 +226,7 @@ def test_run_prettier_executes_repo_local_binary(home, worktree, monkeypatch):
 
 
 def test_run_prettier_falls_back_to_ci_matching_argv_when_nothing_resolves(home, worktree, monkeypatch):
-    _stub_which(monkeypatch, {})
+    monkeypatch.setattr(calibration_format.shutil, "which", {}.get)
     calls = _record_subprocess_runs(monkeypatch)
 
     _run_prettier("--write", _REPORT_REL, str(worktree))
@@ -257,7 +253,7 @@ def _write_local_prettier(worktree: Path, version: str) -> Path:
 @pytest.mark.parametrize("filename", ["ci.yml", "hygiene.yaml"])
 def test_workflow_pin_resolves_to_pinned_npx_command(home, worktree, monkeypatch, filename):
     _write_workflow(worktree, filename, 'run: npx --yes prettier@3.8.4 --check "**/*.md"\n')
-    _stub_which(monkeypatch, {"npx": _NPX})
+    monkeypatch.setattr(calibration_format.shutil, "which", {"npx": _NPX}.get)
 
     assert detect_pinned_prettier_version(str(worktree)) == "3.8.4"
     assert _resolve_prettier_cmd(str(worktree)) == ("npx", "--yes", "prettier@3.8.4")
@@ -271,7 +267,7 @@ def test_workflow_pin_selects_matching_cached_entry_over_newer_latest(home, work
     _cached_prettier(
         home, "newer-latest", manifest={"_npx": {"packages": ["prettier@latest"]}}, installed=1_700_000_900
     )
-    _stub_which(monkeypatch, {"npx": _NPX})
+    monkeypatch.setattr(calibration_format.shutil, "which", {"npx": _NPX}.get)
 
     assert _resolve_prettier_cmd(str(worktree)) == (str(pinned_cache),)
 
@@ -279,7 +275,7 @@ def test_workflow_pin_selects_matching_cached_entry_over_newer_latest(home, work
 def test_workflow_pin_skips_mismatched_local_binary_and_accepts_matching_version(home, worktree, monkeypatch):
     _write_workflow(worktree, "ci.yml", 'run: npx --yes prettier@3.8.4 --check "**/*.md"\n')
     _write_local_prettier(worktree, "3.6.2")
-    _stub_which(monkeypatch, {"npx": _NPX})
+    monkeypatch.setattr(calibration_format.shutil, "which", {"npx": _NPX}.get)
 
     assert _resolve_prettier_cmd(str(worktree)) == ("npx", "--yes", "prettier@3.8.4")
 
@@ -289,7 +285,7 @@ def test_workflow_pin_skips_mismatched_local_binary_and_accepts_matching_version
 
 def test_run_prettier_executes_workflow_pinned_version(home, worktree, monkeypatch):
     _write_workflow(worktree, "ci.yml", 'run: npx --yes prettier@3.8.4 --check "**/*.md"\n')
-    _stub_which(monkeypatch, {"npx": _NPX})
+    monkeypatch.setattr(calibration_format.shutil, "which", {"npx": _NPX}.get)
     calls = _record_subprocess_runs(monkeypatch)
 
     _run_prettier("--write", _REPORT_REL, str(worktree))
@@ -309,7 +305,7 @@ def test_run_prettier_executes_workflow_pinned_version(home, worktree, monkeypat
 )
 def test_package_json_pin_vs_range(home, worktree, monkeypatch, manifest, expected):
     (worktree / "package.json").write_text(json.dumps(manifest), encoding="utf-8")
-    _stub_which(monkeypatch, {"npx": _NPX})
+    monkeypatch.setattr(calibration_format.shutil, "which", {"npx": _NPX}.get)
 
     assert _resolve_prettier_cmd(str(worktree)) == expected
 
@@ -317,7 +313,7 @@ def test_package_json_pin_vs_range(home, worktree, monkeypatch, manifest, expect
 def test_workflow_pin_takes_precedence_over_package_json_pin(home, worktree, monkeypatch):
     _write_workflow(worktree, "ci.yml", 'run: npx --yes prettier@3.8.4 --check "**/*.md"\n')
     (worktree / "package.json").write_text(json.dumps({"devDependencies": {"prettier": "3.5.0"}}), encoding="utf-8")
-    _stub_which(monkeypatch, {"npx": _NPX})
+    monkeypatch.setattr(calibration_format.shutil, "which", {"npx": _NPX}.get)
 
     assert detect_pinned_prettier_version(str(worktree)) == "3.8.4"
     assert _resolve_prettier_cmd(str(worktree)) == ("npx", "--yes", "prettier@3.8.4")
@@ -333,7 +329,7 @@ def test_workflow_pin_takes_precedence_over_package_json_pin(home, worktree, mon
 )
 def test_workflow_pin_ignores_scoped_packages_and_owner_slash_references(home, worktree, monkeypatch, workflow_content):
     _write_workflow(worktree, "ci.yml", workflow_content)
-    _stub_which(monkeypatch, {"npx": _NPX})
+    monkeypatch.setattr(calibration_format.shutil, "which", {"npx": _NPX}.get)
 
     assert detect_pinned_prettier_version(str(worktree)) is None
     assert _resolve_prettier_cmd(str(worktree)) == CI_MATCHING_PRETTIER
@@ -366,7 +362,7 @@ def test_workflow_pin_resolves_matching_path_prettier_offline(home, worktree, tm
     binaries = {"prettier": str(global_prettier)}
     if npx_present:
         binaries["npx"] = _NPX
-    _stub_which(monkeypatch, binaries)
+    monkeypatch.setattr(calibration_format.shutil, "which", binaries.get)
 
     assert _resolve_prettier_cmd(str(worktree)) == (str(global_prettier),)
 
@@ -374,7 +370,7 @@ def test_workflow_pin_resolves_matching_path_prettier_offline(home, worktree, tm
 def test_pinned_resolution_precedence_local_beats_cache_beats_path_beats_npx(home, worktree, tmp_path, monkeypatch):
     _write_workflow(worktree, "test-hygiene.yml", "run: npm install -g --no-audit --no-fund prettier@3.10.2\n")
     global_prettier = _write_global_prettier(tmp_path / "global", version="3.10.2")
-    _stub_which(monkeypatch, {"prettier": str(global_prettier), "npx": _NPX})
+    monkeypatch.setattr(calibration_format.shutil, "which", {"prettier": str(global_prettier), "npx": _NPX}.get)
 
     assert _resolve_prettier_cmd(str(worktree)) == (str(global_prettier),)
 
@@ -398,7 +394,7 @@ def test_pinned_resolution_precedence_local_beats_cache_beats_path_beats_npx(hom
 def test_workflow_pin_ignores_non_matching_or_unreadable_path_prettier(home, worktree, tmp_path, monkeypatch, kwargs):
     _write_workflow(worktree, "test-hygiene.yml", "run: npm install -g --no-audit --no-fund prettier@3.10.2\n")
     global_prettier = _write_global_prettier(tmp_path / "global", **kwargs)
-    _stub_which(monkeypatch, {"prettier": str(global_prettier), "npx": _NPX})
+    monkeypatch.setattr(calibration_format.shutil, "which", {"prettier": str(global_prettier), "npx": _NPX}.get)
 
     assert _resolve_prettier_cmd(str(worktree)) == ("npx", "--yes", "prettier@3.10.2")
 
@@ -408,14 +404,14 @@ def test_workflow_pin_ignores_broken_symlink_path_prettier(home, worktree, tmp_p
     broken = tmp_path / "global" / "bin" / "prettier"
     broken.parent.mkdir(parents=True, exist_ok=True)
     broken.symlink_to(tmp_path / "global" / "missing-prettier.cjs")
-    _stub_which(monkeypatch, {"prettier": str(broken), "npx": _NPX})
+    monkeypatch.setattr(calibration_format.shutil, "which", {"prettier": str(broken), "npx": _NPX}.get)
 
     assert _resolve_prettier_cmd(str(worktree)) == ("npx", "--yes", "prettier@3.10.2")
 
 
 def test_unpinned_repo_keeps_ignoring_valid_path_prettier(home, worktree, tmp_path, monkeypatch):
     global_prettier = _write_global_prettier(tmp_path / "global", version="3.10.2")
-    _stub_which(monkeypatch, {"prettier": str(global_prettier), "npx": _NPX})
+    monkeypatch.setattr(calibration_format.shutil, "which", {"prettier": str(global_prettier), "npx": _NPX}.get)
 
     assert _resolve_prettier_cmd(str(worktree)) == CI_MATCHING_PRETTIER
 
@@ -426,7 +422,7 @@ _HYGIENE_PIN_WORKFLOW = "run: npm install -g --no-audit --no-fund prettier@3.10.
 def test_installed_prettier_prefers_repo_local_then_npx_cache_then_path(home, worktree, tmp_path, monkeypatch):
     _write_workflow(worktree, "test-hygiene.yml", _HYGIENE_PIN_WORKFLOW)
     global_prettier = _write_global_prettier(tmp_path / "global", version="3.10.2")
-    _stub_which(monkeypatch, {"prettier": str(global_prettier), "npx": _NPX})
+    monkeypatch.setattr(calibration_format.shutil, "which", {"prettier": str(global_prettier), "npx": _NPX}.get)
 
     assert resolve_installed_prettier(str(worktree)) == global_prettier
 
@@ -441,7 +437,7 @@ def test_installed_prettier_prefers_repo_local_then_npx_cache_then_path(home, wo
 def test_installed_prettier_is_none_when_only_npx_is_on_path(home, worktree, monkeypatch, workflow):
     if workflow is not None:
         _write_workflow(worktree, "test-hygiene.yml", workflow)
-    _stub_which(monkeypatch, {"npx": _NPX})
+    monkeypatch.setattr(calibration_format.shutil, "which", {"npx": _NPX}.get)
 
     assert resolve_installed_prettier(str(worktree)) is None
 
@@ -451,14 +447,14 @@ def test_installed_prettier_is_none_when_every_install_misses_the_pin(home, work
     _write_local_prettier(worktree, "3.8.4")
     _cached_prettier(home, "pinned-384", manifest={"_npx": {"packages": ["prettier@3.8.4"]}})
     global_prettier = _write_global_prettier(tmp_path / "global", version="3.8.4")
-    _stub_which(monkeypatch, {"prettier": str(global_prettier), "npx": _NPX})
+    monkeypatch.setattr(calibration_format.shutil, "which", {"prettier": str(global_prettier), "npx": _NPX}.get)
 
     assert resolve_installed_prettier(str(worktree)) is None
 
 
 def test_installed_prettier_is_none_for_unpinned_repo_with_only_a_path_binary(home, worktree, tmp_path, monkeypatch):
     global_prettier = _write_global_prettier(tmp_path / "global", version="3.10.2")
-    _stub_which(monkeypatch, {"prettier": str(global_prettier), "npx": _NPX})
+    monkeypatch.setattr(calibration_format.shutil, "which", {"prettier": str(global_prettier), "npx": _NPX}.get)
 
     assert resolve_installed_prettier(str(worktree)) is None
 
@@ -466,7 +462,7 @@ def test_installed_prettier_is_none_for_unpinned_repo_with_only_a_path_binary(ho
 def test_reproduce_command_is_the_installed_binary_matching_the_pin(home, worktree, tmp_path, monkeypatch):
     _write_workflow(worktree, "test-hygiene.yml", _HYGIENE_PIN_WORKFLOW)
     global_prettier = _write_global_prettier(tmp_path / "global install", version="3.10.2")
-    _stub_which(monkeypatch, {"prettier": str(global_prettier), "npx": _NPX})
+    monkeypatch.setattr(calibration_format.shutil, "which", {"prettier": str(global_prettier), "npx": _NPX}.get)
 
     assert prettier_reproduce_command(str(worktree), _REPORT_REL) == (
         shlex.quote(str(global_prettier)) + " --check " + _REPORT_REL
@@ -493,7 +489,7 @@ def test_reproduce_command_falls_back_to_the_npx_command_of_the_detected_pin(
 ):
     if workflow is not None:
         _write_workflow(worktree, "test-hygiene.yml", workflow)
-    _stub_which(monkeypatch, binaries)
+    monkeypatch.setattr(calibration_format.shutil, "which", binaries.get)
 
     assert prettier_reproduce_command(str(worktree), _REPORT_REL) == (
         shlex.join(prettier_npx_command(pin)) + " --check " + _REPORT_REL
@@ -512,7 +508,7 @@ def _fail_every_prettier_check(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_calibration_format_error_reproduce_hint_names_the_installed_binary(home, worktree, tmp_path, monkeypatch):
     _write_workflow(worktree, "test-hygiene.yml", _HYGIENE_PIN_WORKFLOW)
     global_prettier = _write_global_prettier(tmp_path / "global", version="3.10.2")
-    _stub_which(monkeypatch, {"prettier": str(global_prettier)})
+    monkeypatch.setattr(calibration_format.shutil, "which", {"prettier": str(global_prettier)}.get)
     _fail_every_prettier_check(monkeypatch)
 
     with pytest.raises(CalibrationFormatError) as raised:
@@ -525,7 +521,7 @@ def test_calibration_format_error_reproduce_hint_names_the_installed_binary(home
 
 def test_calibration_format_error_reproduce_hint_keeps_the_pinned_spec_without_an_install(home, worktree, monkeypatch):
     _write_workflow(worktree, "test-hygiene.yml", _HYGIENE_PIN_WORKFLOW)
-    _stub_which(monkeypatch, {"npx": _NPX})
+    monkeypatch.setattr(calibration_format.shutil, "which", {"npx": _NPX}.get)
     _fail_every_prettier_check(monkeypatch)
 
     with pytest.raises(CalibrationFormatError) as raised:

@@ -13,8 +13,8 @@ from sandbox_executor.flow.review.fixed_run_failures import fixed_run_handover
 from sandbox_executor.flow.review.git_identity import _review_git_env
 from sandbox_executor.flow.review.loop_state import _ReviewLoopState
 from sandbox_executor.flow.review.resolver import ResolverOutcome
+from sandbox_executor.flow.review.streaming_consolidation import _consolidate_with_verification, _ConsolidationRequest
 from sandbox_executor.flow.review.streaming_dispatch import (
-    _consolidate,
     _run_streaming_pass,
     _StreamingConfig,
     _StreamingCoordinator,
@@ -514,7 +514,8 @@ def test_a_patch_that_does_not_apply_is_refused_instead_of_committed(tmp_path: P
     repo, _remote, base_sha = _init_git_repo(tmp_path, {"alpha.py": "VAL = 1\n"})
     patches = [("a", _one_line_patch("VAL = 2")), ("b", _one_line_patch("VAL = 9"))]
 
-    sha, applied, error = _consolidate(str(repo), "feature/streaming", base_sha, patches, "consolidate")
+    request = _ConsolidationRequest(str(repo), "feature/streaming", base_sha, patches, "consolidate")
+    sha, applied, error = _consolidate_with_verification(request, None)
 
     assert sha == base_sha and applied == () and error
     assert (repo / "alpha.py").read_text(encoding="utf-8") == "VAL = 1\n"

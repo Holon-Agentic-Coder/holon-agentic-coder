@@ -16,7 +16,6 @@ from sandbox_executor.flow.review.approval_gates import (
     DiffGate,
     IterationGates,
     PipelineGate,
-    approved,
     diff_gate_holds,
     diff_gate_of,
     gates_summary,
@@ -59,7 +58,7 @@ def test_approval_is_the_conjunction_of_both_gates(tmp_path, diff_ok, state):
 
     assert diff_gate_holds(ctx, REPO, HEAD) is diff_ok
     assert pipeline_gate_holds(ctx, HEAD) is (state == GREEN)
-    assert approved(ctx, REPO, HEAD) is (diff_ok and state == GREEN)
+    assert (diff_gate_holds(ctx, REPO, HEAD) and pipeline_gate_holds(ctx, HEAD)) is (diff_ok and state == GREEN)
 
 
 def test_recording_one_gate_never_changes_the_other(tmp_path):
@@ -129,7 +128,7 @@ def test_missing_or_malformed_records_read_as_absent(tmp_path, gates):
     ctx = _ctx(tmp_path)
     ctx.review_state = {"gates": gates} if gates is not None else {}
     assert diff_gate_of(ctx) is None and pipeline_gate_of(ctx) is None
-    assert approved(ctx, REPO, HEAD) is False
+    assert (diff_gate_holds(ctx, REPO, HEAD) and pipeline_gate_holds(ctx, HEAD)) is False
     assert gates_summary(ctx) == {"diff": None, "pipeline": None}
 
 
@@ -146,7 +145,7 @@ def test_flow_context_round_trip_keeps_the_gates(tmp_path):
 
     assert restored.review_state == ctx.review_state
     assert diff_gate_of(restored) == diff_gate_of(ctx)
-    assert approved(restored, REPO, HEAD) is True
+    assert (diff_gate_holds(restored, REPO, HEAD) and pipeline_gate_holds(restored, HEAD)) is True
     assert FlowContext.from_dict({k: v for k, v in ctx.to_dict().items() if k != "review_state"}).review_state == {}
 
 
@@ -158,7 +157,7 @@ def test_mark_pipeline_red_keeps_the_diff_gate(tmp_path):
 
     assert pipeline_gate_of(ctx) == PipelineGate(OTHER, RED, ("12",), source="merged_head")
     assert diff_gate_holds(ctx, REPO, HEAD) is True
-    assert approved(ctx, REPO, OTHER) is False
+    assert (diff_gate_holds(ctx, REPO, OTHER) and pipeline_gate_holds(ctx, OTHER)) is False
 
 
 def _facts(reviewers, ci_green, ci_status=None, blockers=()):
@@ -179,7 +178,7 @@ def test_a_clean_two_reviewer_ensemble_never_approves_the_diff(tmp_path):
     )
 
     assert diff_gate_of(ctx).approved is False and diff_gate_of(ctx).fingerprint is None
-    assert approved(ctx, REPO, HEAD) is False
+    assert (diff_gate_holds(ctx, REPO, HEAD) and pipeline_gate_holds(ctx, HEAD)) is False
 
 
 def test_an_undisposed_finding_blocker_never_approves_the_diff(tmp_path):
@@ -188,7 +187,7 @@ def test_an_undisposed_finding_blocker_never_approves_the_diff(tmp_path):
     record_iteration_gates(ctx, _facts(_three_clean(), True, blockers=[blocker]), ConsensusVerdict.CHANGES_REQUESTED)
 
     assert diff_gate_of(ctx).approved is False and diff_gate_of(ctx).fingerprint is None
-    assert approved(ctx, REPO, HEAD) is False
+    assert (diff_gate_holds(ctx, REPO, HEAD) and pipeline_gate_holds(ctx, HEAD)) is False
 
 
 def test_three_clean_reviewers_without_blockers_approve_the_diff(tmp_path):
@@ -206,7 +205,7 @@ def test_an_open_critical_finding_never_approves_the_diff(tmp_path, verdict):
 
     assert diff_gate_of(ctx).approved is False and diff_gate_of(ctx).fingerprint is None
     assert pipeline_gate_of(ctx).state == GREEN
-    assert approved(ctx, REPO, HEAD) is False
+    assert (diff_gate_holds(ctx, REPO, HEAD) and pipeline_gate_holds(ctx, HEAD)) is False
 
 
 def test_a_blocker_never_approves_the_diff(tmp_path):
@@ -223,7 +222,7 @@ def test_clean_reviewers_with_red_ci_approve_the_diff_only(tmp_path):
 
     assert diff_gate_of(ctx) == DiffGate(True, HEAD, "pf2:f", "main", 2, "full", ("APPROVED",) * 3)
     assert pipeline_gate_of(ctx) == PipelineGate(HEAD, RED, ("77",))
-    assert approved(ctx, REPO, HEAD) is False
+    assert (diff_gate_holds(ctx, REPO, HEAD) and pipeline_gate_holds(ctx, HEAD)) is False
 
 
 def test_drift_between_the_gates_and_the_verdict_is_logged(tmp_path):

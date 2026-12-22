@@ -39,14 +39,6 @@ class _ConsolidatedTreeVerdict:
 _TreeVerifier = Callable[[str], _ConsolidatedTreeVerdict]
 
 
-def _passed_verdict() -> _ConsolidatedTreeVerdict:
-    return _ConsolidatedTreeVerdict(True, True)
-
-
-def _failed_verdict(step: str, output: str | None) -> _ConsolidatedTreeVerdict:
-    return _ConsolidatedTreeVerdict(False, False, step, bounded_output_tail(output))
-
-
 def _frozen_env(cwd: str) -> dict[str, str]:
     env = dict(os.environ)
     if os.path.exists(os.path.join(cwd, _LOCK_FILE)):
@@ -87,8 +79,9 @@ def _run_in_tree(args: Sequence[str], cwd: str, env: Mapping[str, str]) -> subpr
         return _missing_tool_result(args, exc)
 
 
-def _command_output(result: subprocess.CompletedProcess[str]) -> str:
-    return "\n".join(part for part in (result.stderr, result.stdout) if part)
+def _failed_verdict_of(command: Sequence[str], result: subprocess.CompletedProcess[str]) -> _ConsolidatedTreeVerdict:
+    output = "\n".join(part for part in (result.stderr, result.stdout) if part)
+    return _ConsolidatedTreeVerdict(False, False, " ".join(command), bounded_output_tail(output))
 
 
 _runner: _TreeRunner = _run_in_tree
@@ -97,9 +90,9 @@ _runner: _TreeRunner = _run_in_tree
 def _verify_consolidated_tree(worktree: str) -> _ConsolidatedTreeVerdict:
     lint = _runner(_LINT_COMMAND, cwd=worktree, env=_frozen_env(worktree))
     if lint.returncode != 0:
-        return _failed_verdict(" ".join(_LINT_COMMAND), _command_output(lint))
+        return _failed_verdict_of(_LINT_COMMAND, lint)
     with full_suite_slot(worktree):
         tests = _runner(_TEST_COMMAND, cwd=worktree, env=_short_summary_env(_frozen_env(worktree)))
     if tests.returncode != 0:
-        return _failed_verdict(" ".join(_TEST_COMMAND), _command_output(tests))
-    return _passed_verdict()
+        return _failed_verdict_of(_TEST_COMMAND, tests)
+    return _ConsolidatedTreeVerdict(True, True)

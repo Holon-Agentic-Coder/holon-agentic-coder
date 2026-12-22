@@ -24,7 +24,6 @@ from sandbox_executor.flow.review.merged_head_gate import (
     format_merged_head_ci,
     gate_merged_head_ci,
     gate_record,
-    skipped_record,
     stage4_ci_record,
 )
 from sandbox_executor.flow.review.merged_head_resume import (
@@ -102,7 +101,7 @@ def _settled_before_head_check(context: FlowContext, start: str) -> tuple[StageR
     skip = _skip_reason(context)
     if skip:
         context.log(f"Merged-head CI gate skipped: {skip}.")
-        return None, skipped_record(None, skip)
+        return None, gate_record("skipped", "", reason=skip)
     # why: dry run and skip_push publish nothing, so only a publishing run needs a recorded approval.
     return None if approved_head_of(context) else _refuse_unapproved(context, start)
 

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import logging
 import os
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -66,17 +66,13 @@ def _run_entry(check: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+# why: a gate that did not wait still records itself, so the Stage 5 payload always carries the key.
 def gate_record(
-    state: str, head_sha: str, checks: list[HeadCheck], reruns: list[str], reason: str = ""
+    state: str, head_sha: str, checks: Sequence[HeadCheck] = (), reruns: Sequence[str] = (), reason: str = ""
 ) -> dict[str, Any]:
     bounded = CredentialRedactor.redact_text(reason)[:MAX_REASON_CHARS]
     runs = [_run_entry(check) for check in checks]
     return {"state": state, "head_sha": head_sha, "runs": runs, "reruns": list(reruns), "reason": bounded}
-
-
-# why: a gate that did not wait still records itself, so the Stage 5 payload always carries the key.
-def skipped_record(head_sha: str | None, reason: str) -> dict[str, Any]:
-    return gate_record("skipped", str(head_sha or ""), [], [], reason)
 
 
 def stage4_ci_record(context: FlowContext, head: str) -> dict[str, Any]:

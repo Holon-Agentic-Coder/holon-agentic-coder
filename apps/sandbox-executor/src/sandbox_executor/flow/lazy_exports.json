@@ -777,7 +777,6 @@
     "IterationGates",
     "PIPELINE_STATES",
     "PipelineGate",
-    "approved",
     "diff_gate_holds",
     "diff_gate_of",
     "gates_summary",
@@ -1014,7 +1013,6 @@
     "format_merged_head_ci",
     "gate_merged_head_ci",
     "gate_record",
-    "skipped_record",
     "stage4_ci_record"
   ],
   "sandbox_executor.flow.review.merged_head_resume": [

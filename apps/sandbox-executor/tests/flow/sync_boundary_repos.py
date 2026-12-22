@@ -11,6 +11,7 @@ from tests.ledger_conflict_repos import FLOW_BRANCH
 
 LEDGER = "holon-knowledge/ledger/executions.jsonl"
 APP = "src/app.py"
+APP_RESOLVED = (lambda work: (work / APP).write_text("x = 1\ny = 2\n", encoding="utf-8"), "resolved")
 BASE_ROW = json.dumps({"execution_id": "E-base", "created_at": "2026-11-01T00:00:00Z"}) + "\n"
 BASE = {LEDGER: BASE_ROW, APP: "x = 0\n"}
 CODE_BASE = {**BASE, ".gitignore": "tmp/\n"}

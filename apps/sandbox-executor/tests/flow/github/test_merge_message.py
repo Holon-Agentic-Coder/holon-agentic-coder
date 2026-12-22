@@ -29,7 +29,7 @@ COMMIT_PATH = f"repos/{{owner}}/{{repo}}/commits/{COMMIT}"
         ("", f"Merge {HEAD} (#7)"),
         (" \n ", f"Merge {HEAD} (#7)"),
         (None, f"Merge {HEAD} (#7)"),
-        (f"feat: add\r\n\n{CO_AUTHOR} end", f"feat: add {CO_AUTHOR} end (#7)"),
+        (f"feat: add\r\n\n{CO_AUTHOR}\u2028end", f"feat: add {CO_AUTHOR} end (#7)"),
     ],
     ids=["title", "empty", "blank", "missing", "line-breaks"],
 )

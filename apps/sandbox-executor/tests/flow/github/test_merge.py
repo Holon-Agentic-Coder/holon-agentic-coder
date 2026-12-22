@@ -350,7 +350,8 @@ def test_the_message_on_origin_is_the_composed_one_and_is_read_back(repos, tmp_p
     result = merge_child_pr(str(host), number, PLAN, runner=gh)
 
     assert result.merged is True
-    assert _git(origin, "log", "-1", "--format=%B", gh.sha(PLAN)).strip() == "\n\n".join(_expected_message(number, head))
+    message_on_origin = _git(origin, "log", "-1", "--format=%B", gh.sha(PLAN)).strip()
+    assert message_on_origin == "\n\n".join(_expected_message(number, head))
     assert gh.commit_reads() == [result.merge_commit]
 
 

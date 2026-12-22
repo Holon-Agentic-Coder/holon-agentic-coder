@@ -69,8 +69,7 @@ def merged_message_error(
         return f"PR #{pr_number} is merged, but its commit message could not be read: gh reported no merge commit id"
     if not _COMMIT_ID_PATTERN.fullmatch(commit):
         return (
-            f"PR #{pr_number} is merged, but its commit message could not be read: "
-            f"{_quoted(commit)} is not a commit id"
+            f"PR #{pr_number} is merged, but its commit message could not be read: {_quoted(commit)} is not a commit id"
         )
     message, cause = _read_commit_message(repo_dir, commit, runner)
     if message is None:

@@ -37,17 +37,17 @@ class _Target:
     model: str
     lines: list[str] = field(default_factory=list)
 
-    def log(self, message: str) -> None:
-        self.lines.append(message)
+    def __post_init__(self) -> None:
+        self.log = self.lines.append
 
 
-def _stall(target: _Target) -> dict[str, Any] | None:
-    return step_down_for_stall(target, ExhaustedRunner(target.agent, target.model), now=NOW)
+def _stall(model: str) -> tuple[_Target, dict[str, Any] | None]:
+    target = _Target("claude-agent", model)
+    return target, step_down_for_stall(target, ExhaustedRunner(target.agent, model), now=NOW)
 
 
 def test_a_stall_steps_down_to_the_next_rung_and_records_the_cause() -> None:
-    target = _Target("claude-agent", "claude-opus-5-5")
-    record = _stall(target)
+    target, record = _stall("claude-opus-5-5")
 
     assert record is not None
     assert (record["exhausted_model"], record["replacement_model"]) == ("claude-opus-5-5", "claude-sonnet-4-6")
@@ -58,9 +58,9 @@ def test_a_stall_steps_down_to_the_next_rung_and_records_the_cause() -> None:
 
 
 def test_a_stall_on_the_last_rung_stops() -> None:
-    target = _Target("claude-agent", "claude-haiku-4-5")
+    target, record = _stall("claude-haiku-4-5")
 
-    assert _stall(target) is None
+    assert record is None
     assert target.model == "claude-haiku-4-5"
 
 
@@ -72,9 +72,8 @@ def test_a_stall_of_another_runner_is_not_stepped_down() -> None:
 
 
 def test_no_fallback_stops_at_the_first_stall() -> None:
-    target = _Target("claude-agent", "claude-opus-5-5")
     with flow_limits_scope(FlowLimits(no_fallback=True)):
-        record = _stall(target)
+        target, record = _stall("claude-opus-5-5")
 
     assert record is None
     assert target.model == "claude-opus-5-5"
@@ -83,8 +82,7 @@ def test_no_fallback_stops_at_the_first_stall() -> None:
 
 def test_a_rung_in_cooldown_is_skipped_on_a_stall() -> None:
     record_model_cooldown("claude-agent", "claude-sonnet-4-6", "quota", now=NOW.timestamp(), ttl_seconds=600.0)
-    target = _Target("claude-agent", "claude-opus-5-5")
-    record = _stall(target)
+    _, record = _stall("claude-opus-5-5")
 
     assert record is not None and record["replacement_model"] == "claude-haiku-4-5"
 

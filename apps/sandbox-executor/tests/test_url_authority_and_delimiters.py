@@ -31,12 +31,12 @@ from tests.test_url_credential_redaction import (
     _credential_shapes,
     _digit_head,
     _DockerRecorder,
+    _drawn,
     _invalid_value_case,
     _invalid_value_cases,
     _invalid_value_doctor,
     _isolate_invalid_value_process,
     _leaks,
-    _letters,
     _patch_docker_host,
     _patched_env,
 )
@@ -57,7 +57,7 @@ def test_unambiguous_host_is_still_shown(form, expected):
     from sandbox_executor.url_authority import trusted_url_authority
 
     rng = seeded_secrets.generator(f"url-redaction:unambiguous:{form}")
-    assert trusted_url_authority(form.format(c=_letters(rng))) == expected, seeded_secrets.seed_note()
+    assert trusted_url_authority(form.format(c=_drawn(rng))) == expected, seeded_secrets.seed_note()
 
 
 @pytest.mark.parametrize(
@@ -77,9 +77,7 @@ def test_ambiguous_or_invalid_host_is_withheld(form):
     from sandbox_executor.url_authority import trusted_url_authority
 
     rng = seeded_secrets.generator(f"url-redaction:ambiguous:{form}")
-    assert trusted_url_authority(form.format(c=_letters(rng), d=_digit_head(rng, 4))) is None, (
-        seeded_secrets.seed_note()
-    )
+    assert trusted_url_authority(form.format(c=_drawn(rng), d=_digit_head(rng, 4))) is None, seeded_secrets.seed_note()
 
 
 LONGEST_HOST = "a." * 126 + "a"
@@ -141,7 +139,7 @@ def _delimiter_cases(rng: random.Random) -> Iterator[tuple[str, str, list[str]]]
             if "alice:" not in form and delim in "/?#":
                 # why: a bare user with a raw `/`, `?` or `#` reads as host + path (`https://host/p@x`)
                 continue
-            parts = [_letters(rng), _letters(rng)]
+            parts = [_drawn(rng), _drawn(rng)]
             yield f"{f_id}/{delim!r}", form.format(c=delim.join(parts)), parts
 
 

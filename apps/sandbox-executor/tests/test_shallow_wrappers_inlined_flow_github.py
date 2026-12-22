@@ -52,10 +52,6 @@ JUSTIFIED_SEAMS_BY_MODULE: dict[str, dict[str, str]] = {
 }
 
 
-def flow_github_module_files() -> list[Path]:
-    return sorted(path for path in FLOW_GITHUB.glob("*.py") if path.is_file())
-
-
 def defined_function_names(module_file: Path) -> set[str]:
     tree = ast.parse(module_file.read_text(encoding="utf-8"), filename=str(module_file))
     return {node.name for node in ast.walk(tree) if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)}
@@ -75,7 +71,8 @@ def test_deleted_wrapper_module_stays_deleted(module_name: str) -> None:
 def test_flow_github_shallow_wrappers_are_exactly_the_justified_seams() -> None:
     found = {
         (path.name, finding.name)
-        for path in flow_github_module_files()
+        for path in sorted(FLOW_GITHUB.glob("*.py"))
+        if path.is_file()
         for finding in check_shallow_wrappers.scan_file(path, FLOW_GITHUB)[1]
     }
     justified = {(module, name) for module, names in JUSTIFIED_SEAMS_BY_MODULE.items() for name in names}

@@ -8,8 +8,6 @@ from scripts import check_self_explaining
 from scripts.self_explaining_comments import find_comments_and_docstrings
 from tests.shallow_wrapper_helpers import checked_git
 
-STEP_SUMMARY_VARIABLE = "GITHUB_STEP_SUMMARY"
-
 PYTHON_SNIPPET = textwrap.dedent(
     '''\
     def example():
@@ -29,11 +27,6 @@ EXISTING_PLAN = textwrap.dedent(
     Initial prose paragraph.
     """
 )
-
-
-@pytest.fixture(autouse=True)
-def without_inherited_step_summary(monkeypatch):
-    monkeypatch.delenv(STEP_SUMMARY_VARIABLE, raising=False)
 
 
 @pytest.fixture(scope="module")

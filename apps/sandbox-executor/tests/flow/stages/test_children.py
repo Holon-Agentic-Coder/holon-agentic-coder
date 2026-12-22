@@ -100,6 +100,38 @@ def test_children_of_a_squash_only_repository_are_squashed_into_the_plan_branch(
     )
 
 
+def _resume_execute_stage(host: Path, agents: BudgetRoleAgents) -> StageResult:
+    checkpoint = load_checkpoint(get_default_checkpoint_path(str(host), "budget-test"))
+    checkpoint.context.dispatcher = agents
+    return PipelineEngine(checkpoint.context, from_stage=checkpoint.current_stage).run()["execute"]
+
+
+def test_an_attribution_line_in_a_squashed_child_halts_stage_3_and_every_resume(flow_repos, tmp_path):
+    host, origin = flow_repos
+    ctx, agents = _decomposed_context(host, origin, tmp_path)
+    co_author = "Co-authored-by: Agent <agent@example.test>"
+
+    with decomposed_flow(origin, tmp_path) as reviews:
+        reviews.gh.allow_merge_commit = False
+        reviews.gh.appended_attribution_line = co_author
+        halted = PipelineEngine(ctx).run()["execute"]
+        merged_as = _git(origin, "rev-parse", f"refs/heads/{ctx.plan_branch}")
+        dispatched_before, reviewed_before = list(agents.calls), list(reviews.reviewed)
+        resumed = _resume_execute_stage(host, agents)
+
+    assert halted.status == resumed.status == StageStatus.FAILED
+    assert halted.error == resumed.error
+    assert halted.error == (
+        f"Execute stage failed: sub-intent 1/2 'add-the-parser' could not be merged into '{ctx.plan_branch}' "
+        f"(PR #101): PR #101 is merged as {merged_as}, but its message carries the attribution line '{co_author}'"
+    )
+    for execute in (halted, resumed):
+        assert [e["status"] for e in execute.payload["children_progress"]] == ["review_done", "pending"]
+    assert len(reviews.gh.merge_calls()) == 1
+    assert (agents.calls, reviews.reviewed) == (dispatched_before, reviewed_before)
+    assert [p["slug"] for p in agents.intent_payloads[1:]] == ["add-the-parser"]
+
+
 def test_a_child_pr_whose_base_is_main_is_refused_and_stage_3_fails_naming_it(flow_repos, tmp_path):
     host, origin = flow_repos
     ctx, agents = _decomposed_context(host, origin, tmp_path)

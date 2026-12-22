@@ -47,10 +47,6 @@ def _commit_failing(repo: GitRepository, monkeypatch: pytest.MonkeyPatch, failur
     return calls
 
 
-def _recording_backoff(sleeps: list[float]) -> Backoff:
-    return Backoff(sleep=sleeps.append)
-
-
 def test_a_commit_that_fails_once_is_retried_and_leaves_a_clean_tree(
     repo: GitRepository, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -58,7 +54,7 @@ def test_a_commit_that_fails_once_is_retried_and_leaves_a_clean_tree(
     calls = _commit_failing(repo, monkeypatch, failures=1)
     sleeps: list[float] = []
 
-    assert commit_paths_with_backoff(repo, paths, MESSAGE, _recording_backoff(sleeps)) is True
+    assert commit_paths_with_backoff(repo, paths, MESSAGE, Backoff(sleep=sleeps.append)) is True
 
     assert len(calls) == 2
     assert sleeps == [0.5]
@@ -72,7 +68,7 @@ def test_an_always_failing_commit_returns_false_after_every_attempt(
     calls = _commit_failing(repo, monkeypatch, failures=10)
     sleeps: list[float] = []
 
-    assert commit_paths_with_backoff(repo, paths, MESSAGE, _recording_backoff(sleeps)) is False
+    assert commit_paths_with_backoff(repo, paths, MESSAGE, Backoff(sleep=sleeps.append)) is False
 
     assert len(calls) == Backoff().attempts
     assert sleeps == [0.5, 1.0]
@@ -84,7 +80,7 @@ def test_nothing_to_commit_returns_true_without_committing(
     head_before = checked_git(Path(repo.repo_dir), "rev-parse", "HEAD")
     calls = _commit_failing(repo, monkeypatch, failures=0)
 
-    assert commit_paths_with_backoff(repo, [LEDGER], MESSAGE, _recording_backoff([])) is True
+    assert commit_paths_with_backoff(repo, [LEDGER], MESSAGE, Backoff(sleep=[].append)) is True
 
     assert calls == []
     assert checked_git(Path(repo.repo_dir), "rev-parse", "HEAD") == head_before
@@ -93,7 +89,7 @@ def test_nothing_to_commit_returns_true_without_committing(
 def test_the_message_and_paths_are_passed_through(repo: GitRepository) -> None:
     paths = _write_rows(repo)
 
-    assert commit_paths_with_backoff(repo, paths, MESSAGE, _recording_backoff([])) is True
+    assert commit_paths_with_backoff(repo, paths, MESSAGE, Backoff(sleep=[].append)) is True
 
     root = Path(repo.repo_dir)
     assert checked_git(root, "log", "-1", "--format=%s") == MESSAGE
@@ -116,7 +112,7 @@ def test_an_add_that_fails_once_is_retried_and_commits_the_rows(
     monkeypatch.setattr(repo, "add", flaky_add)
     sleeps: list[float] = []
 
-    assert commit_paths_with_backoff(repo, paths, MESSAGE, _recording_backoff(sleeps)) is True
+    assert commit_paths_with_backoff(repo, paths, MESSAGE, Backoff(sleep=sleeps.append)) is True
 
     assert len(adds) == 2
     assert sleeps == [0.5]

@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -26,6 +26,7 @@ from sandbox_executor.ledger.sourced_rows import (
 )
 
 from tests.flow.helpers import OTHER_HEAD, FakeGh
+from tests.shallow_wrapper_helpers import write_json_lines
 
 Row = dict[str, Any]
 SourceLabel = tuple[str, str]
@@ -82,15 +83,6 @@ def plan_row(revision: int) -> Row:
         "ev": 20.0 + revision,
         "touch_set": [{"path": f"src/revision_{revision}.py"}],
     }
-
-
-def jsonl_text(rows: list[Row]) -> str:
-    return "".join(json.dumps(row) + "\n" for row in rows)
-
-
-def write_jsonl(path: Path, rows: list[Row]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(jsonl_text(rows), encoding="utf-8")
 
 
 def fragment_rel_path(ledger_name: str, root: str) -> str:
@@ -178,32 +170,36 @@ class ThreeSourceLedgers:
     git: FakeGitTree
     gh: FakeGh
     expected_labels: dict[str, SourceLabel]
+    ledger_paths: dict[str, str]
 
-    def ledger_path(self, ledger_name: str = EXECUTIONS) -> str:
-        return str(self.worktree / LEDGER_DIR_REL / ledger_name)
-
-    def in_flight(self, ledger_name: str = EXECUTIONS, *, discover: bool = True) -> InFlightLedgerRows:
-        return read_in_flight_ledger_rows(
-            str(self.worktree), ledger_name, discover=discover, run_gh=self.gh, git=self.git
-        )
+    def in_flight(
+        self, ledger_name: str = EXECUTIONS, *, discover: bool = True, gh: FakeGh | None = None
+    ) -> InFlightLedgerRows:
+        runners = {"run_gh": gh or self.gh, "git": self.git}
+        return read_in_flight_ledger_rows(str(self.worktree), ledger_name, discover=discover, **runners)
 
     def promote_to_canonical(self, row: Row) -> None:
-        with open(self.ledger_path(), "a", encoding="utf-8") as canonical:
+        with open(self.ledger_paths[EXECUTIONS], "a", encoding="utf-8") as canonical:
             canonical.write(json.dumps(row) + "\n")
 
 
-def build_three_source_ledgers(root: Path) -> ThreeSourceLedgers:
-    worktree = root / "worktree"
-    write_jsonl(worktree / LEDGER_DIR_REL / EXECUTIONS, CANONICAL_EXECUTION_ROWS)
-    write_jsonl(worktree / fragment_rel_path(EXECUTIONS, OWN_ROOT), PENDING_EXECUTION_ROWS)
-    write_jsonl(worktree / LEDGER_DIR_REL / PLANS, [plan_row(1)])
-    write_jsonl(worktree / fragment_rel_path(PLANS, OWN_ROOT), [plan_row(2)])
+def build_three_source_ledgers(tmp_path: Path) -> ThreeSourceLedgers:
+    worktree = tmp_path / "worktree"
+    write_json_lines(worktree / LEDGER_DIR_REL / EXECUTIONS, CANONICAL_EXECUTION_ROWS)
+    write_json_lines(worktree / fragment_rel_path(EXECUTIONS, OWN_ROOT), PENDING_EXECUTION_ROWS)
+    write_json_lines(worktree / LEDGER_DIR_REL / PLANS, [plan_row(1)])
+    write_json_lines(worktree / fragment_rel_path(PLANS, OWN_ROOT), [plan_row(2)])
     git = FakeGitTree()
     git.files_by_ref[OTHER_REF] = {
-        fragment_rel_path(EXECUTIONS, OTHER_ROOT): jsonl_text(HEAD_EXECUTION_ROWS),
-        fragment_rel_path(PLANS, OTHER_ROOT): jsonl_text([plan_row(3)]),
+        fragment_rel_path(EXECUTIONS, OTHER_ROOT): "".join(json.dumps(row) + "\n" for row in HEAD_EXECUTION_ROWS),
+        fragment_rel_path(PLANS, OTHER_ROOT): json.dumps(plan_row(3)) + "\n",
     }
-    return ThreeSourceLedgers(worktree, git, FakeGh([OTHER_PULL_REQUEST], {7: []}), dict(EXPECTED_LABELS))
+    ledger_paths = {name: str(worktree / LEDGER_DIR_REL / name) for name in LEDGER_NAMES}
+    gh = FakeGh([OTHER_PULL_REQUEST], {7: []})
+    return ThreeSourceLedgers(worktree, git, gh, dict(EXPECTED_LABELS), ledger_paths)
+
+
+ledgers = pytest.fixture(build_three_source_ledgers)
 
 
 def labels_by_action_id(rows: list[SourcedRow]) -> dict[str, SourceLabel]:
@@ -214,17 +210,8 @@ def stored_rows(rows: list[SourcedRow]) -> list[Row]:
     return [sourced.row for sourced in rows]
 
 
-@pytest.fixture
-def ledgers(tmp_path: Path) -> ThreeSourceLedgers:
-    return build_three_source_ledgers(tmp_path)
-
-
-def _all_sources(ledgers: ThreeSourceLedgers) -> list[SourcedRow]:
-    return read_sourced_rows(ledgers.ledger_path(), CHECKED_OUT_BRANCH, {OTHER_HEAD: HEAD_EXECUTION_ROWS})
-
-
 def test_each_row_is_shown_once_under_its_first_source(ledgers: ThreeSourceLedgers) -> None:
-    rows = _all_sources(ledgers)
+    rows = read_sourced_rows(ledgers.ledger_paths[EXECUTIONS], CHECKED_OUT_BRANCH, {OTHER_HEAD: HEAD_EXECUTION_ROWS})
     assert labels_by_action_id(rows) == ledgers.expected_labels
     assert len(rows) == len(ledgers.expected_labels)
 
@@ -245,22 +232,28 @@ def test_without_in_flight_rows_the_sequence_is_the_merged_readers(
     ledger_dir_rel, canonical_rows, fragment_rows = layout
     ledger_path = tmp_path / ledger_dir_rel / EXECUTIONS
     if canonical_rows is not None:
-        write_jsonl(ledger_path, canonical_rows)
+        write_json_lines(ledger_path, canonical_rows)
     if fragment_rows is not None:
-        write_jsonl(ledger_path.parent / "pending" / "executions" / f"{OWN_ROOT}.jsonl", fragment_rows)
+        write_json_lines(ledger_path.parent / "pending" / "executions" / f"{OWN_ROOT}.jsonl", fragment_rows)
     rows = read_sourced_rows(str(ledger_path), CHECKED_OUT_BRANCH, {})
     assert stored_rows(rows) == read_merged_rows(str(ledger_path))
     assert rows and {sourced.source for sourced in rows} <= {SOURCE_CANONICAL, SOURCE_PENDING}
 
 
 def test_dropping_in_flight_rows_leaves_the_merged_readers_sequence(ledgers: ThreeSourceLedgers) -> None:
-    on_checked_out_branch = [sourced for sourced in _all_sources(ledgers) if sourced.source != SOURCE_IN_FLIGHT]
-    assert stored_rows(on_checked_out_branch) == read_merged_rows(ledgers.ledger_path())
+    on_checked_out_branch = [
+        sourced
+        for sourced in read_sourced_rows(
+            ledgers.ledger_paths[EXECUTIONS], CHECKED_OUT_BRANCH, {OTHER_HEAD: HEAD_EXECUTION_ROWS}
+        )
+        if sourced.source != SOURCE_IN_FLIGHT
+    ]
+    assert stored_rows(on_checked_out_branch) == read_merged_rows(ledgers.ledger_paths[EXECUTIONS])
 
 
 def test_a_promoted_row_is_shown_once_as_canonical(ledgers: ThreeSourceLedgers) -> None:
     ledgers.promote_to_canonical(PROMOTABLE_ROW)
-    rows = _all_sources(ledgers)
+    rows = read_sourced_rows(ledgers.ledger_paths[EXECUTIONS], CHECKED_OUT_BRANCH, {OTHER_HEAD: HEAD_EXECUTION_ROWS})
     promoted = {PROMOTABLE_ROW["action_id"]: (SOURCE_CANONICAL, CHECKED_OUT_BRANCH)}
     assert labels_by_action_id(rows) == {**ledgers.expected_labels, **promoted}
     assert len(rows) == len(ledgers.expected_labels)
@@ -268,7 +261,7 @@ def test_a_promoted_row_is_shown_once_as_canonical(ledgers: ThreeSourceLedgers) 
 
 def test_a_row_on_two_heads_belongs_to_the_first_head_in_mapping_order(tmp_path: Path) -> None:
     ledger_path = tmp_path / LEDGER_DIR_REL / EXECUTIONS
-    write_jsonl(ledger_path, [_EARLY])
+    write_json_lines(ledger_path, [_EARLY])
     in_flight = {"head/first": [_MIDDLE], "head/second": [_MIDDLE, _LATE]}
     assert labels_by_action_id(read_sourced_rows(str(ledger_path), CHECKED_OUT_BRANCH, in_flight)) == {
         "A-early": (SOURCE_CANONICAL, CHECKED_OUT_BRANCH),
@@ -296,23 +289,23 @@ QUERY_FILTERS: dict[str, dict[str, Any]] = {
 def test_query_without_in_flight_rows_returns_what_query_ledger_returns(
     ledgers: ThreeSourceLedgers, filters: dict[str, Any]
 ) -> None:
-    rows = query_sourced_rows(ledgers.ledger_path(), CHECKED_OUT_BRANCH, {}, **filters)
-    assert stored_rows(rows) == query_ledger(ledgers.ledger_path(), **filters)
+    rows = query_sourced_rows(ledgers.ledger_paths[EXECUTIONS], CHECKED_OUT_BRANCH, {}, **filters)
+    assert stored_rows(rows) == query_ledger(ledgers.ledger_paths[EXECUTIONS], **filters)
     assert rows
 
 
 def test_a_misspelt_filter_raises_type_error(ledgers: ThreeSourceLedgers) -> None:
     with pytest.raises(TypeError):
-        query_sourced_rows(ledgers.ledger_path(), CHECKED_OUT_BRANCH, {}, catgory="code")
+        query_sourced_rows(ledgers.ledger_paths[EXECUTIONS], CHECKED_OUT_BRANCH, {}, catgory="code")
 
 
 def test_filters_and_limit_apply_to_rows_of_every_source(ledgers: ThreeSourceLedgers) -> None:
-    path, in_flight = ledgers.ledger_path(), {OTHER_HEAD: HEAD_EXECUTION_ROWS}
+    path, in_flight = ledgers.ledger_paths[EXECUTIONS], {OTHER_HEAD: HEAD_EXECUTION_ROWS}
     matching = query_sourced_rows(path, CHECKED_OUT_BRANCH, in_flight, query=HEAD_ONLY_NEEDLE)
     assert labels_by_action_id(matching) == {"A-head-only": (SOURCE_IN_FLIGHT, OTHER_HEAD)}
     calibrations = query_sourced_rows(path, CHECKED_OUT_BRANCH, in_flight, origin="calibration")
     assert [sourced.source for sourced in calibrations] == [SOURCE_CANONICAL, SOURCE_PENDING, SOURCE_IN_FLIGHT]
-    every_row = _all_sources(ledgers)
+    every_row = read_sourced_rows(path, CHECKED_OUT_BRANCH, in_flight)
     assert every_row[-1].source == SOURCE_IN_FLIGHT
     assert query_sourced_rows(path, CHECKED_OUT_BRANCH, in_flight, limit=len(every_row) - 1) == every_row[:-1]
 
@@ -332,7 +325,7 @@ def _cells(table_line: str) -> list[str]:
 
 def test_table_appends_source_and_branch_to_the_existing_cells(ledgers: ThreeSourceLedgers) -> None:
     assert format_sourced_rows_table([]) == format_query_results_table([]) == "No matching ledger records found."
-    rows = read_sourced_rows(ledgers.ledger_path(), "", {OTHER_HEAD: HEAD_EXECUTION_ROWS})
+    rows = read_sourced_rows(ledgers.ledger_paths[EXECUTIONS], "", {OTHER_HEAD: HEAD_EXECUTION_ROWS})
     lines = format_sourced_rows_table(rows).splitlines()
     existing_lines = format_query_results_table(stored_rows(rows)).splitlines()
     assert _cells(lines[0])[-2:] == ["Source", "Branch"]
@@ -347,7 +340,7 @@ def test_only_the_worktrees_own_ledgers_have_a_worktree_ledger_name(
     ledgers: ThreeSourceLedgers, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     worktree = str(ledgers.worktree)
-    assert [worktree_ledger_name(ledgers.ledger_path(name), worktree) for name in LEDGER_NAMES] == list(LEDGER_NAMES)
+    assert [worktree_ledger_name(ledgers.ledger_paths[name], worktree) for name in LEDGER_NAMES] == list(LEDGER_NAMES)
     assert worktree_ledger_name(str(tmp_path / "copy" / EXECUTIONS), worktree) is None
     assert worktree_ledger_name(str(tmp_path / "other-worktree" / LEDGER_DIR_REL / EXECUTIONS), worktree) is None
     assert worktree_ledger_name(str(ledgers.worktree / LEDGER_DIR_REL / "notes.jsonl"), worktree) is None
@@ -390,7 +383,7 @@ def test_a_pull_request_of_the_checked_out_root_intent_is_not_in_flight(ledgers:
 
 
 def test_a_head_contributes_only_its_own_root_fragment(ledgers: ThreeSourceLedgers) -> None:
-    inherited = jsonl_text([action_row("A-inherited-from-target", 20)])
+    inherited = json.dumps(action_row("A-inherited-from-target", 20)) + "\n"
     ledgers.git.files_by_ref[OTHER_REF][fragment_rel_path(EXECUTIONS, OWN_ROOT)] = inherited
     assert ledgers.in_flight().rows_by_branch == {OTHER_HEAD: HEAD_EXECUTION_ROWS}
 
@@ -401,7 +394,7 @@ def test_a_head_without_its_fragment_contributes_nothing_and_no_warning(ledgers:
 
 
 def test_failed_discovery_returns_one_warning_and_no_rows(ledgers: ThreeSourceLedgers) -> None:
-    in_flight = replace(ledgers, gh=FakeGh([], {}, fail=True)).in_flight()
+    in_flight = ledgers.in_flight(gh=FakeGh([], {}, fail=True))
     assert (in_flight.current_branch, in_flight.rows_by_branch) == (CHECKED_OUT_BRANCH, {})
     (warning,) = in_flight.warnings
     assert "HTTP 502" in warning and "only canonical and pending rows are shown" in warning
@@ -411,7 +404,7 @@ def test_failed_discovery_returns_one_warning_and_no_rows(ledgers: ThreeSourceLe
 def test_an_unfetched_head_is_named_in_one_warning(ledgers: ThreeSourceLedgers) -> None:
     unfetched_pull_request = {"number": 9, "headRefName": UNFETCHED_HEAD, "baseRefName": "main"}
     gh = FakeGh([unfetched_pull_request, OTHER_PULL_REQUEST], {7: [], 9: []})
-    in_flight = replace(ledgers, gh=gh).in_flight()
+    in_flight = ledgers.in_flight(gh=gh)
     assert in_flight.rows_by_branch == {OTHER_HEAD: HEAD_EXECUTION_ROWS}
     (warning,) = in_flight.warnings
     assert UNFETCHED_HEAD in warning and OTHER_HEAD not in warning and "git fetch" in warning
@@ -427,7 +420,7 @@ def test_a_head_whose_fragment_is_not_utf8_is_named_in_one_warning(ledgers: Thre
 
 def test_a_pull_request_diff_that_is_not_utf8_is_failed_discovery(ledgers: ThreeSourceLedgers) -> None:
     gh = UndecodableDiffGh([OTHER_PULL_REQUEST], {})
-    in_flight = replace(ledgers, gh=gh).in_flight()
+    in_flight = ledgers.in_flight(gh=gh)
     assert (in_flight.current_branch, in_flight.rows_by_branch) == (CHECKED_OUT_BRANCH, {})
     (warning,) = in_flight.warnings
     assert "not UTF-8 text" in warning and "only canonical and pending rows are shown" in warning
@@ -447,7 +440,7 @@ def test_a_detached_head_has_no_branch_and_still_discovers(ledgers: ThreeSourceL
 def test_a_row_on_another_open_pull_request_is_queried_without_a_checkout(ledgers: ThreeSourceLedgers) -> None:
     in_flight = ledgers.in_flight()
     rows = query_sourced_rows(
-        ledgers.ledger_path(), in_flight.current_branch, in_flight.rows_by_branch, query=HEAD_ONLY_NEEDLE
+        ledgers.ledger_paths[EXECUTIONS], in_flight.current_branch, in_flight.rows_by_branch, query=HEAD_ONLY_NEEDLE
     )
     assert labels_by_action_id(rows) == {"A-head-only": (SOURCE_IN_FLIGHT, OTHER_HEAD)}
     assert ledgers.git.commands() == {"symbolic-ref", "rev-parse", "show"}

@@ -39,6 +39,7 @@ from sandbox_executor.review_target import ReviewTarget
 from tests import seeded_secrets
 from tests.flow.helpers import _git
 from tests.review_fakes import clean_reviewer, failed_reviewers, objecting_reviewer
+from tests.review_flow_repo import decide_at_head
 
 APP = "src/app.py"
 H1, H2 = "1" * 40, "2" * 40
@@ -73,10 +74,6 @@ def _reviewed(repo: Path, chain: int = 0) -> FlowContext:
     return context
 
 
-def _decide(context: FlowContext, repo: Path, env: dict[str, str] | None = None) -> ReviewMode:
-    return decide_review_mode(context, str(repo), _git(repo, "rev-parse", "HEAD"), env=env or {})
-
-
 def test_limits_default_when_unset():
     assert SCOPED_REVIEW_MAX_LINES.read({}) == 400
     assert SCOPED_REVIEW_CONTEXT_BYTES.read({}) == 40000
@@ -104,7 +101,7 @@ def test_small_descendant_delta_is_scoped(repo):
     context = _reviewed(repo)
     base = _git(repo, "rev-parse", "HEAD")
     head = _commit(repo, {APP: "line 0\nchanged\n"}, "fix")
-    decision = _decide(context, repo)
+    decision = decide_at_head(context, repo)
     assert (decision.mode, decision.base, decision.head, decision.paths) == (SCOPED, base, head, (APP,))
     assert decision.reason == f"delta {decision.delta_lines} lines"
 
@@ -112,11 +109,11 @@ def test_small_descendant_delta_is_scoped(repo):
 def test_zero_limit_disables_scoped_review(repo):
     context = _reviewed(repo)
     _commit(repo, {APP: "fixed\n"})
-    assert _decide(context, repo, {"HOLON_SCOPED_REVIEW_MAX_LINES": "0"}).reason == "disabled"
+    assert decide_at_head(context, repo, {"HOLON_SCOPED_REVIEW_MAX_LINES": "0"}).reason == "disabled"
 
 
 def test_unknown_last_reviewed_head_is_full(repo):
-    decision = _decide(FlowContext(repo_dir=str(repo)), repo)
+    decision = decide_at_head(FlowContext(repo_dir=str(repo)), repo)
     assert (decision.mode, decision.reason) == (FULL, "last reviewed head unknown")
 
 
@@ -124,11 +121,11 @@ def test_missing_anchor_is_full(repo):
     context = _reviewed(repo)
     delta_state_of(context)["anchor_head"] = ""
     _commit(repo, {APP: "fixed\n"})
-    assert _decide(context, repo).reason == "last reviewed head unknown"
+    assert decide_at_head(context, repo).reason == "last reviewed head unknown"
 
 
 def test_unmoved_head_is_full(repo):
-    assert _decide(_reviewed(repo), repo).reason == "head not moved"
+    assert decide_at_head(_reviewed(repo), repo).reason == "head not moved"
 
 
 def test_rewritten_history_is_full(repo):
@@ -136,13 +133,13 @@ def test_rewritten_history_is_full(repo):
     context = _reviewed(repo)
     (repo / APP).write_text("amended\n", encoding="utf-8")
     _git(repo, "commit", "-q", "-a", "--amend", "-m", "amended")
-    assert _decide(context, repo).reason == "history rewritten"
+    assert decide_at_head(context, repo).reason == "history rewritten"
 
 
 def test_chain_limit_forces_full(repo):
     context = _reviewed(repo, chain=SCOPED_CHAIN_LIMIT)
     _commit(repo, {APP: "fixed\n"})
-    assert _decide(context, repo).reason == "scoped chain limit"
+    assert decide_at_head(context, repo).reason == "scoped chain limit"
 
 
 def _merge_side_branch(repo: Path) -> None:
@@ -158,7 +155,7 @@ def test_target_merge_in_delta_is_full(repo):
     _merge_side_branch(repo)
     _commit(repo, {APP: "fixed\n"})
     assert _git(repo, "merge-base", "--is-ancestor", base, "HEAD") == ""
-    assert _decide(context, repo).reason == "target merge in delta"
+    assert decide_at_head(context, repo).reason == "target merge in delta"
 
 
 def test_a_fix_on_an_adopted_merged_head_is_scoped(repo):
@@ -171,7 +168,7 @@ def test_a_fix_on_an_adopted_merged_head_is_scoped(repo):
     assert delta_state_of(context)["anchor_head"] == merged and delta_state_of(context)["scoped_chain"] == 0
     assert delta_state_of(context)["last_critical"] is False
     _commit(repo, {APP: "fixed\n"}, "fix the CI defect")
-    decision = _decide(context, repo)
+    decision = decide_at_head(context, repo)
     assert decision.mode == SCOPED and decision.paths == (APP,)
 
 
@@ -181,7 +178,7 @@ def test_an_agent_resolved_merge_scope_restricts_the_delta(repo):
     context.review_scope_paths = ["src/base.py"]
     _merge_side_branch(repo)
     _commit(repo, {APP: "fixed\n"})
-    decision = _decide(context, repo)
+    decision = decide_at_head(context, repo)
     assert decision.mode == SCOPED
     assert decision.paths == (APP,)
 
@@ -189,20 +186,20 @@ def test_an_agent_resolved_merge_scope_restricts_the_delta(repo):
 def test_bookkeeping_only_delta_is_full(repo):
     context = _reviewed(repo)
     _commit(repo, {"plans/P-1.md": "# plan\n", "holon-knowledge/ledger/executions.jsonl": "{}\n"})
-    assert _decide(context, repo).reason == "no reviewable change"
+    assert decide_at_head(context, repo).reason == "no reviewable change"
 
 
 def test_delta_one_line_over_the_limit_is_full_and_at_the_limit_scoped(repo):
     context = _reviewed(repo)
     _commit(repo, {APP: (repo / APP).read_text(encoding="utf-8") + "a\nb\nc\nd\ne\n"})
-    assert _decide(context, repo, {"HOLON_SCOPED_REVIEW_MAX_LINES": "4"}).reason == "delta 5 lines over limit 4"
-    assert _decide(context, repo, {"HOLON_SCOPED_REVIEW_MAX_LINES": "5"}).mode == SCOPED
+    assert decide_at_head(context, repo, {"HOLON_SCOPED_REVIEW_MAX_LINES": "4"}).reason == "delta 5 lines over limit 4"
+    assert decide_at_head(context, repo, {"HOLON_SCOPED_REVIEW_MAX_LINES": "5"}).mode == SCOPED
 
 
 def test_binary_change_counts_as_over_the_limit(repo):
     context = _reviewed(repo)
     _commit(repo, {"assets/blob.bin": b"\x00\x01\x02binary"})
-    assert _decide(context, repo).reason == "delta binary lines over limit 400"
+    assert decide_at_head(context, repo).reason == "delta binary lines over limit 400"
 
 
 @pytest.mark.parametrize("last_critical", [True, None, "no"])
@@ -210,13 +207,13 @@ def test_critical_or_unrecorded_severity_on_the_last_pass_is_full(repo, last_cri
     context = _reviewed(repo)
     delta_state_of(context)["last_critical"] = last_critical
     _commit(repo, {APP: "line 0\nfixed\n"})
-    assert _decide(context, repo).reason == "critical finding on last pass"
+    assert decide_at_head(context, repo).reason == "critical finding on last pass"
 
 
 def test_unknown_commit_fails_closed(repo):
     context = _reviewed(repo)
     delta_state_of(context)["last_reviewed_head"] = "f" * 40
-    assert _decide(context, repo).reason == "delta check failed"
+    assert decide_at_head(context, repo).reason == "delta check failed"
 
 
 def test_begin_review_pass_logs_and_records_the_mode(repo):
@@ -345,7 +342,7 @@ def test_request_for_another_head_is_refused(repo):
     _commit(repo, {APP: "fixed\n"})
     target = ReviewTarget(raw="main", head_branch="main", head_sha="0" * 40)
     with pytest.raises(RuntimeError):
-        build_delta_request(context, target, _decide(context, repo), 2, ("", ""))
+        build_delta_request(context, target, decide_at_head(context, repo), 2, ("", ""))
 
 
 def test_delta_body_fences_content_with_backticks():

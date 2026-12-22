@@ -28,7 +28,6 @@ SLICE_BY_PACKAGE_PREFIX = {
 
 PENDING_SLICES = frozenset(
     {
-        FLOW_REVIEW_AND_GITHUB,
         FLOW_CORE_AND_STAGES,
         CLI_AND_ORCHESTRATION,
         ROOT_A_TO_E,
@@ -46,6 +45,18 @@ JUSTIFIED_SEAMS_BY_MODULE: dict[str, dict[str, str]] = {
     },
     "flow/conftest.py": {
         "_flow_repos_template": "session-scoped fixture that several modules request by name",
+    },
+    "flow/review/test_consolidated_tree_verification.py": {
+        "no_ambient_pytest_addopts": "autouse fixture that isolates the tests from the runner's pytest options",
+    },
+    "flow/review/test_fixed_run_failures.py": {
+        "context": "fixture that about 25 tests request by name",
+    },
+    "flow/review/test_resolver_touch_set.py": {
+        "passing_verify": "patch fixture that five tests select with usefixtures",
+    },
+    "flow/review/test_skip_redundant_review_tests.py": {
+        "no_failure_loop": "autouse fixture that stubs the host failure loop",
     },
     "flow/stages/conftest.py": {
         "no_origin_reconcile": "used through usefixtures, and test_fixture_discovery_subset.py checks that it is found",
@@ -81,11 +92,103 @@ REMOVED_WRAPPERS_BY_MODULE: dict[str, frozenset[str]] = {
     "flow/conftest.py": frozenset({"_sandboxed_clean_reviewers"}),
     "flow/fake_gh.py": frozenset({"sha"}),
     "flow/github/fake_github.py": frozenset({"spawn_failure"}),
-    "flow/github/test_final_head_pr_own_paths.py": frozenset({"_git"}),
-    "flow/github/test_stage5_test_failure_push_retry.py": frozenset({"_git"}),
+    "flow/github/test_adapter.py": frozenset({"_adapter"}),
+    "flow/github/test_adapter_boundary.py": frozenset({"_read"}),
+    "flow/github/test_ci.py": frozenset({"_ledger_rows", "log"}),
+    "flow/github/test_ci_final_head_registration.py": frozenset({"_codeql_only_status"}),
+    "flow/github/test_ci_final_head_transient_poll.py": frozenset(
+        {"_passed_status", "_pending_status", "_registered_status"}
+    ),
+    "flow/github/test_ci_head_checks.py": frozenset({"_completed", "_jsonl"}),
+    "flow/github/test_ci_wait_timing.py": frozenset({"log"}),
+    "flow/github/test_final_head_pr_own_paths.py": frozenset(
+        {"_failed_run_id", "_git", "_head", "_main_tip", "_merge_main", "_own_paths"}
+    ),
+    "flow/github/test_flow_pr_draft_until_calibrated.py": frozenset({"_adapter", "made_ready_call"}),
+    "flow/github/test_issues.py": frozenset({"_issues", "_view_result"}),
+    "flow/github/test_merge.py": frozenset({"merge_repos_template"}),
+    "flow/github/test_mergeability_policy.py": frozenset({"run_git"}),
+    "flow/github/test_pr.py": frozenset({"_git_result", "_no_gh"}),
+    "flow/github/test_pr_body_scope_files.py": frozenset({"_body"}),
+    "flow/github/test_pr_events.py": frozenset({"_cp", "_resp"}),
+    "flow/github/test_pr_halt_classify.py": frozenset({"_adapter"}),
+    "flow/github/test_pr_hold_unverified_final_head.py": frozenset({"_adapter"}),
+    "flow/github/test_pr_metadata.py": frozenset({"body_of", "octo_origin", "title_of"}),
+    "flow/github/test_stage5_ci_wait_timing.py": frozenset({"_context", "_final_head_check", "policy"}),
+    "flow/github/test_stage5_queued_allowance.py": frozenset({"_context", "_queued_macos", "_running_linux"}),
+    "flow/github/test_stage5_test_failure_push_retry.py": frozenset(
+        {"__getattr__", "_git", "_transient_lines", "sleep"}
+    ),
+    "flow/github/test_watch_merges.py": frozenset({"_adapter", "_parse_cli", "_watcher", "poll_once"}),
     "flow/helpers.py": frozenset({"_ledger_rows", "_prefix", "_read_rows"}),
     "flow/hermetic_repos.py": frozenset({"_git"}),
     "flow/lookup_patch.py": frozenset({"__enter__", "__exit__", "_is_exception"}),
+    "flow/review/test_acceptance_gate.py": frozenset({"_facts"}),
+    "flow/review/test_adjudication_turn.py": frozenset({"_logged"}),
+    "flow/review/test_approval_gates.py": frozenset({"_ctx", "_facts"}),
+    "flow/review/test_carried_finding_clean_tree.py": frozenset({"_origin_tip"}),
+    "flow/review/test_carried_settlement.py": frozenset(
+        {"_applied", "_drop_the_record", "_names_missing_outcome", "_raise_a_consensus_blocker"}
+    ),
+    "flow/review/test_ci_cancel_not_finding.py": frozenset({"_cancelled", "_failed", "_passed"}),
+    "flow/review/test_ci_failure_routing.py": frozenset({"_run"}),
+    "flow/review/test_ci_inspection.py": frozenset({"_ctx", "credit"}),
+    "flow/review/test_ci_noise_cancel_routing.py": frozenset({"_cancelled", "_failed", "_passed", "_pending"}),
+    "flow/review/test_ci_noise_dispatch_retry.py": frozenset({"_gh_adapter"}),
+    "flow/review/test_ci_noise_rerun.py": frozenset(
+        {"_by_name", "_cancelled", "_objected", "_off_slice_inputs", "_passed", "_still_running", "inputs"}
+    ),
+    "flow/review/test_ci_noise_run_wait.py": frozenset({"credit"}),
+    "flow/review/test_ci_routing_loop.py": frozenset({"_sandboxed_clean_reviewers"}),
+    "flow/review/test_ci_unchanged_halt.py": frozenset({"_two_failing_checks"}),
+    "flow/review/test_ci_wait_step_timing.py": frozenset({"_ctx"}),
+    "flow/review/test_conflict_gate.py": frozenset({"_stage5_context"}),
+    "flow/review/test_consensus_integrity.py": frozenset({"_posted_verdict", "_rejected"}),
+    "flow/review/test_consolidated_tree_verification.py": frozenset({"_verdict"}),
+    "flow/review/test_convergence_pr_own_change.py": frozenset({"_publish_main"}),
+    "flow/review/test_delta_review.py": frozenset({"_decide"}),
+    "flow/review/test_failed_review_keeps_ledger_local.py": frozenset(
+        {"_context", "_logged", "_origin_tip", "_result"}
+    ),
+    "flow/review/test_fixed_run_failures.py": frozenset({"_settle"}),
+    "flow/review/test_iteration_attribution.py": frozenset({"_has_iteration_record"}),
+    "flow/review/test_ledger_commit.py": frozenset({"_context", "_origin_tip"}),
+    "flow/review/test_local_test_excerpt.py": frozenset({"_failing_measurement", "_scripted_outcome"}),
+    "flow/review/test_loop.py": frozenset({"_cmd_result"}),
+    "flow/review/test_loop_gates_and_ci.py": frozenset({"reviewers"}),
+    "flow/review/test_loop_out_of_touch_set.py": frozenset(
+        {"_commits_ahead_of_origin", "_plan_rows_on_origin", "_started_iterations"}
+    ),
+    "flow/review/test_loop_root_scope_widening.py": frozenset({"_request"}),
+    "flow/review/test_loop_state.py": frozenset({"breach"}),
+    "flow/review/test_main_baseline_guard.py": frozenset({"_probe", "_run"}),
+    "flow/review/test_merged_head_routing.py": frozenset(
+        {"test_an_inherited_defect_at_the_restart_cap_is_not_withdrawn"}
+    ),
+    "flow/review/test_off_slice_flake.py": frozenset({"_ctx"}),
+    "flow/review/test_out_of_touch_set_widening.py": frozenset({"_redecisions"}),
+    "flow/review/test_pr_closing_guard.py": frozenset({"_context"}),
+    "flow/review/test_proxy_env.py": frozenset({"_ctx"}),
+    "flow/review/test_quota_park_keeps_ledger_local.py": frozenset({"_context", "_logged_stay_local", "_origin_tip"}),
+    "flow/review/test_quota_stopped_ensemble.py": frozenset({"_logged_quota_line"}),
+    "flow/review/test_refused_resolver_head_rollback.py": frozenset({"_context", "_refused_outcome", "_target"}),
+    "flow/review/test_resolver_historical_plans_guard.py": frozenset({"custom_resolver"}),
+    "flow/review/test_resolver_partial_edits.py": frozenset({"_failed", "_status"}),
+    "flow/review/test_resolver_step_down.py": frozenset({"_context"}),
+    "flow/review/test_resolver_touch_set.py": frozenset({"_paths_of_head_commit"}),
+    "flow/review/test_review_churn_and_verdict_logs.py": frozenset({"_merged_sync_result", "_review_target"}),
+    "flow/review/test_selective_rereview.py": frozenset({"_scope"}),
+    "flow/review/test_skip_redundant_review_tests.py": frozenset({"_ctx"}),
+    "flow/review/test_stage4_iteration_sync.py": frozenset({"_target"}),
+    "flow/review/test_stall_guard.py": frozenset({"_bare_context", "_recorded_stop", "_stalled_ensemble"}),
+    "flow/review/test_streaming_resolvers.py": frozenset(
+        {"_config", "_context", "_policy", "_target", "on_transition"}
+    ),
+    "flow/review/test_sync_points.py": frozenset({"_resolve_app", "clean_target_move"}),
+    "flow/review/test_touch_set_rollback_and_escalation.py": frozenset({"_origin_head"}),
+    "flow/review/test_unchanged_diff_recheck.py": frozenset(
+        {"_decide", "_finding", "_head", "_ledger_commit", "_merge_base", "_ten_lines"}
+    ),
     "flow/sleep_patch.py": frozenset({"__call__", "__getattr__"}),
     "flow/stages/test_calibrate.py": frozenset({"git"}),
     "flow/stages/test_calibrate_promoted_count.py": frozenset({"_git"}),

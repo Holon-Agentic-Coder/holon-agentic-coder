@@ -8,14 +8,13 @@ from typing import Any
 import pytest
 from sandbox_executor.cli.commands._flow_amend_record import amendment_row, record_amendment_row
 from sandbox_executor.flow import FlowContext, run_review_loop
-from sandbox_executor.flow.git_refs import _read_ledger_rows
 from sandbox_executor.flow.review import loop_resolver_step
 from sandbox_executor.flow.stages.touch_set_guard import _resolve_effective_touch_set
 from sandbox_executor.review_target import ReviewTarget
 
 from tests.flow.helpers import _REAL_RESOLVE_REVIEWED_TARGET, _git
 from tests.review_fakes import FakeEnsemble, objecting_reviewer, with_clean_peers
-from tests.review_flow_repo import flow_worktree_copy
+from tests.review_flow_repo import flow_worktree_copy, plan_rows_on_origin
 from tests.review_loop_stubs import EXEC_TARGET, _ensemble_ctx, _LoopStubs
 
 PLANS = "holon-knowledge/ledger/plans.jsonl"
@@ -38,10 +37,6 @@ def _seed_plan_rows(work: Path, rows: list[dict[str, Any]]) -> None:
     _git(work, "commit", "-q", "-m", "plan rows")
     _git(work, "push", "-q", "origin", f"HEAD:refs/heads/{EXEC_TARGET}")
     _git(work, "fetch", "-q", "origin")
-
-
-def _plan_rows_on_origin(work: Path) -> list[dict[str, Any]]:
-    return _read_ledger_rows(str(work), f"refs/remotes/origin/{EXEC_TARGET}", "plans.jsonl")
 
 
 def _disposition(finding: Any, disposition: str, evidence: str | None = None) -> dict[str, Any]:
@@ -113,8 +108,11 @@ def work(tmp_path: Path, tmp_path_factory: pytest.TempPathFactory) -> Path:
     return worktree
 
 
-def _started_iterations(ctx: FlowContext) -> int:
-    return sum("Starting review iteration" in line for line in ctx.logs)
+def _assert_resolver_iterations(
+    ctx: FlowContext, resolver: _ScriptedResolver, iterations: list[int], *, started: int
+) -> None:
+    assert [call["iteration"] for call in resolver.calls] == iterations
+    assert sum("Starting review iteration" in line for line in ctx.logs) == started
 
 
 def test_an_in_scope_out_of_touch_set_request_widens_and_re_dispatches_in_the_same_iteration(
@@ -125,7 +123,7 @@ def test_an_in_scope_out_of_touch_set_request_widens_and_re_dispatches_in_the_sa
     assert [call["iteration"] for call in resolver.calls] == [1, 1]
     assert resolver.calls[0]["touch_set"] == ["src/app.py"]
     assert resolver.calls[1]["touch_set"] == ["src/app.py", "tests/test_app.py"]
-    correction = _plan_rows_on_origin(work)[-1]
+    correction = plan_rows_on_origin(work)[-1]
     assert correction["ledger_revision"] == 2 and correction["replan_for"] == "P-200-plan"
     assert correction["touch_set"] == [{"path": "src/app.py"}, {"path": "tests/test_app.py"}]
     assert [item["path"] for item in correction["scope_expansion"]] == ["tests/test_app.py"]
@@ -145,7 +143,7 @@ def test_a_request_outside_the_intent_scope_widens_and_re_dispatches_in_the_same
     assert [call["iteration"] for call in resolver.calls] == [1, 1]
     assert resolver.calls[0]["touch_set"] == ["src/app.py"]
     assert resolver.calls[1]["touch_set"] == ["src/app.py", "tests/test_app.py"]
-    rows = _plan_rows_on_origin(work)
+    rows = plan_rows_on_origin(work)
     assert len(rows) == 2
     correction = rows[-1]
     assert correction["ledger_revision"] == 2 and correction["replan_for"] == "P-200-plan"
@@ -167,7 +165,7 @@ def test_a_request_for_an_excluded_file_halts_at_once_with_a_resumable_checkpoin
     res, ctx, resolver = _run_loop(work, monkeypatch, [NEEDS_TEST_FILE], intent)
 
     finding_id = resolver.calls[0]["ids"][0]
-    assert len(resolver.calls) == 1 and _started_iterations(ctx) == 1
+    _assert_resolver_iterations(ctx, resolver, [1], started=1)
     blocked = res["blocked_on"]
     assert blocked["paths"] == ["tests/test_app.py"] and blocked["finding_ids"] == [finding_id]
     assert "tests/test_app.py" in blocked["reason"] and finding_id in blocked["reason"]
@@ -175,7 +173,7 @@ def test_a_request_for_an_excluded_file_halts_at_once_with_a_resumable_checkpoin
     assert ctx.review_state["blocked_on"]["reason"] == blocked["reason"]
     assert ctx.review_state["blocked_on"]["paths"] == ["tests/test_app.py"]
     assert ctx.review_state["blocked_on"]["finding_ids"] == [finding_id]
-    assert _plan_rows_on_origin(work) == [PLAN_ROW]
+    assert plan_rows_on_origin(work) == [PLAN_ROW]
 
 
 @pytest.mark.parametrize("list_name", ["out_of_scope", "reserved"])
@@ -198,7 +196,7 @@ def test_a_post_resolver_request_beside_an_unrelated_exclusion_still_widens(
     res, _ctx, resolver = _run_loop(work, monkeypatch, [NEEDS_TEST_FILE, None], intent, max_iterations=1)
 
     assert resolver.calls[1]["touch_set"] == ["src/app.py", "tests/test_app.py"]
-    assert [entry["stage"] for entry in _plan_rows_on_origin(work)[-1]["scope_widening"]] == ["review"]
+    assert [entry["stage"] for entry in plan_rows_on_origin(work)[-1]["scope_widening"]] == ["review"]
     assert not res.get("blocked_on")
 
 
@@ -209,10 +207,10 @@ def test_a_post_resolver_request_below_an_excluded_directory_halts_without_a_cor
 
     res, ctx, resolver = _run_loop(work, monkeypatch, [NEEDS_TEST_FILE], intent)
 
-    assert len(resolver.calls) == 1 and _started_iterations(ctx) == 1
+    _assert_resolver_iterations(ctx, resolver, [1], started=1)
     assert "tests/test_app.py matched the intent's out_of_scope list" in res["blocked_on"]["reason"]
     assert "excluded by the intent" in res["blocked_on"]["reason"]
-    assert _plan_rows_on_origin(work) == [PLAN_ROW]
+    assert plan_rows_on_origin(work) == [PLAN_ROW]
 
 
 def test_a_path_widened_before_halts_instead_of_widening_again(work: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -225,9 +223,9 @@ def test_a_path_widened_before_halts_instead_of_widening_again(work: Path, monke
 
     res, ctx, resolver = _run_loop(work, monkeypatch, [NEEDS_TEST_FILE], {"scope": IN_SCOPE})
 
-    assert len(resolver.calls) == 1 and _started_iterations(ctx) == 1
+    _assert_resolver_iterations(ctx, resolver, [1], started=1)
     assert "widening already tried for tests/test_app.py" in res["blocked_on"]["reason"]
-    assert len(_plan_rows_on_origin(work)) == 2
+    assert len(plan_rows_on_origin(work)) == 2
 
 
 def test_a_second_request_after_widening_halts_with_one_correction_row(
@@ -235,9 +233,9 @@ def test_a_second_request_after_widening_halts_with_one_correction_row(
 ) -> None:
     res, ctx, resolver = _run_loop(work, monkeypatch, [NEEDS_TEST_FILE, NEEDS_TEST_FILE], {"scope": IN_SCOPE})
 
-    assert [call["iteration"] for call in resolver.calls] == [1, 1] and _started_iterations(ctx) == 1
+    _assert_resolver_iterations(ctx, resolver, [1, 1], started=1)
     assert "already widened in this iteration" in res["blocked_on"]["reason"]
-    assert len(_plan_rows_on_origin(work)) == 2
+    assert len(plan_rows_on_origin(work)) == 2
 
 
 def test_a_failed_correction_row_write_halts_naming_the_paths(work: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -245,7 +243,7 @@ def test_a_failed_correction_row_write_halts_naming_the_paths(work: Path, monkey
 
     res, ctx, resolver = _run_loop(work, monkeypatch, [NEEDS_TEST_FILE], {"scope": IN_SCOPE})
 
-    assert len(resolver.calls) == 1 and _started_iterations(ctx) == 1
+    _assert_resolver_iterations(ctx, resolver, [1], started=1)
     assert "tests/test_app.py" in res["blocked_on"]["reason"]
     assert "push rejected" in res["blocked_on"]["reason"]
 
@@ -253,9 +251,9 @@ def test_a_failed_correction_row_write_halts_naming_the_paths(work: Path, monkey
 def test_an_open_disposition_without_the_marker_keeps_re_reviewing(work: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     res, ctx, resolver = _run_loop(work, monkeypatch, ["could not reproduce the failure"], {"scope": IN_SCOPE})
 
-    assert [call["iteration"] for call in resolver.calls] == [1, 2] and _started_iterations(ctx) == 2
+    _assert_resolver_iterations(ctx, resolver, [1, 2], started=2)
     assert not res.get("blocked_on") and "blocked_on" not in ctx.review_state
-    assert _plan_rows_on_origin(work) == [PLAN_ROW]
+    assert plan_rows_on_origin(work) == [PLAN_ROW]
 
 
 def _run_next_review(
@@ -281,10 +279,6 @@ def _origin_head(work: Path) -> str:
     return _git(work, "rev-parse", f"refs/remotes/origin/{EXEC_TARGET}")
 
 
-def _commits_ahead_of_origin(work: Path) -> list[str]:
-    return _git(work, "log", "--format=%s", f"{_origin_head(work)}..HEAD").splitlines()
-
-
 def test_a_block_written_in_a_run_halts_that_run_once_and_is_decided_again_only_by_the_next_run(
     work: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -293,12 +287,12 @@ def test_a_block_written_in_a_run_halts_that_run_once_and_is_decided_again_only_
         failing_push.setattr(loop_resolver_step, "_append_ledger_row", lambda *_args: "push rejected")
         res, ctx, resolver = _run_loop(work, failing_push, [NEEDS_TEST_FILE, None], {"scope": ["src/app.py"]})
 
-    assert len(resolver.calls) == 1 and _started_iterations(ctx) == 1
+    _assert_resolver_iterations(ctx, resolver, [1], started=1)
     assert "push rejected" in res["blocked_on"]["reason"]
     assert not any(redecision in line for line in ctx.logs)
-    assert _plan_rows_on_origin(work) == [PLAN_ROW]
+    assert plan_rows_on_origin(work) == [PLAN_ROW]
     assert res["blocked_on"]["head_sha"] == _origin_head(work)
-    unpushed = _commits_ahead_of_origin(work)
+    unpushed = _git(work, "log", "--format=%s", f"{_origin_head(work)}..HEAD").splitlines()
     assert len(unpushed) == 1 and "record review ledger rows" in unpushed[0]
 
     ctx.carried_review_findings = list(res["open_findings"])
@@ -307,12 +301,15 @@ def test_a_block_written_in_a_run_halts_that_run_once_and_is_decided_again_only_
     assert sum(redecision in line for line in ctx.logs) == 1
     assert len(resolver.calls) == 2
     assert resolver.calls[1]["touch_set"] == ["src/app.py", "tests/test_app.py"]
-    assert [entry["stage"] for entry in _plan_rows_on_origin(work)[-1]["scope_widening"]] == ["review"]
+    assert [entry["stage"] for entry in plan_rows_on_origin(work)[-1]["scope_widening"]] == ["review"]
     assert not resumed.get("blocked_on") and "blocked_on" not in ctx.review_state
     assert not any("has diverged from origin" in line for line in ctx.logs)
     assert resolver.calls[1]["local_head"] == resolver.calls[1]["origin_head"]
     assert "tests/test_app.py" in _git(work, "ls-tree", "-r", "--name-only", _origin_head(work))
-    assert all("record review ledger rows" in subject for subject in _commits_ahead_of_origin(work))
+    assert all(
+        "record review ledger rows" in subject
+        for subject in _git(work, "log", "--format=%s", f"{_origin_head(work)}..HEAD").splitlines()
+    )
 
 
 def test_a_local_tip_holding_an_unpushed_code_commit_halts_the_resumed_widening_without_a_correction_row(
@@ -331,7 +328,7 @@ def test_a_local_tip_holding_an_unpushed_code_commit_halts_the_resumed_widening_
     assert "the local execution branch is ahead of origin and its ledger commits could not be pushed" in reason
     assert "it holds commits beyond the ledger rows, which are never pushed" in reason
     assert len(resolver.calls) == 1
-    assert _plan_rows_on_origin(work) == [PLAN_ROW]
+    assert plan_rows_on_origin(work) == [PLAN_ROW]
 
 
 def test_an_excluded_path_halt_is_decided_again_after_the_amendment_row_moves_the_execution_head(
@@ -356,5 +353,5 @@ def test_an_excluded_path_halt_is_decided_again_after_the_amendment_row_moves_th
     assert len(resolver.calls) == 2
     assert resolver.calls[1]["touch_set"] == ["src/app.py", "tests/test_app.py"]
     assert resolver.calls[1]["local_head"] == resolver.calls[1]["origin_head"]
-    assert [item["path"] for item in _plan_rows_on_origin(work)[-1]["scope_expansion"]] == ["tests/test_app.py"]
+    assert [item["path"] for item in plan_rows_on_origin(work)[-1]["scope_expansion"]] == ["tests/test_app.py"]
     assert not resumed.get("blocked_on") and "blocked_on" not in ctx.review_state

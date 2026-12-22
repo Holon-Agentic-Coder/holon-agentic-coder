@@ -16,11 +16,11 @@ from sandbox_executor.review_report import FindingDisposition, FindingRow
 from sandbox_executor.review_target import ReviewTarget
 
 from tests.flow.review.test_streaming_resolvers import (
+    STREAMING_TARGET,
     _check,
     _ci_inputs,
     _init_git_repo,
     _status,
-    _target,
 )
 from tests.test_review_carried_findings import _carried_pass
 from tests.test_review_dispatch import _make_context
@@ -247,7 +247,7 @@ def test_streaming_pass_drops_the_carried_flake_and_logs_a_flaky_observation(tmp
     inputs = _ci_inputs(probe, steps={"pytest": ["Run tests"]})
     state = _ReviewLoopState.create(1, 3, False, review_target="feature/streaming")
     state.iteration = 1
-    state.resolved_target = _target(base_sha)
+    state.resolved_target = replace(STREAMING_TARGET, head_sha=base_sha)
     state.last_ci_status = initial
     state.carried_rows = [FLAKE_ROW]
     state.iter_findings = [FLAKE_ROW]

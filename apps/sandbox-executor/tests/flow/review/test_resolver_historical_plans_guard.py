@@ -140,10 +140,13 @@ def test_custom_resolver_pass_refuses_historical_plan_commit_and_clears_disposit
     )
     resolver_input = ResolverInput(findings=(finding,))
 
-    def custom_resolver(**_kwargs: object) -> ResolverOutcome:
-        return ResolverOutcome(dispositions=(disposition,), head_sha=head, pushed=True)
-
-    outcome = resolver._run_resolver_pass(context, target, 1, resolver_input, custom_resolver)
+    outcome = resolver._run_resolver_pass(
+        context,
+        target,
+        1,
+        resolver_input,
+        lambda **_kwargs: ResolverOutcome(dispositions=(disposition,), head_sha=head, pushed=True),
+    )
 
     assert outcome.pushed is False
     assert outcome.dispositions == ()

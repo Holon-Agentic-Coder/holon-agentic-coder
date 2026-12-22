@@ -6,6 +6,7 @@ import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -30,6 +31,8 @@ from sandbox_executor.review_report import ROLES_CLOSE, ROLES_OPEN
 from sandbox_executor.review_target import DiffVerdict
 
 from tests.flow.github.fake_github import FakeGitHub, merge_view
+
+unreduced_agent_context = partial(FlowContext, agent="a", model="m", token_reduce=False)
 
 _REAL_RESOLVE_REVIEWED_TARGET = flow_module._resolve_reviewed_target
 

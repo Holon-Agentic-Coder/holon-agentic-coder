@@ -13,7 +13,7 @@ from sandbox_executor import calibration_format
 from sandbox_executor.budgets import resolve_entropy_budget
 from sandbox_executor.decomposition_rule import DECISION_EXECUTE
 from sandbox_executor.flow.context import FlowContext
-from sandbox_executor.flow.host_remote import push_branch, remote_error
+from sandbox_executor.flow.host_remote import push_commit, remote_error
 from sandbox_executor.flow.stages import plan_scope_guard
 from sandbox_executor.flow.stages.plan_resume import record_plan_branch
 from sandbox_executor.flow.stages.plan_support import _ROW_METRIC_KEYS, _synthesize_fast_path_metrics
@@ -267,7 +267,7 @@ def _push_fast_path_plan(context: FlowContext, draft: _FastPathPlanDraft) -> str
     record_error = record_plan_branch(context, draft.plan_branch)
     if record_error is not None:
         return record_error
-    return remote_error(push_branch, context.target_worktree, draft.plan_branch)
+    return remote_error(push_commit, context.target_worktree, f"refs/heads/{draft.plan_branch}", draft.plan_branch)
 
 
 def _publish_fast_path_plan(

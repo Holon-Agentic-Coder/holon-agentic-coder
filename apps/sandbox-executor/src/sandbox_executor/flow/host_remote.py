@@ -182,12 +182,6 @@ def _retry_transient_push(run: Callable[..., Any], args: list[str], cwd: str, lo
         attempt += 1
 
 
-def push_branch(
-    repo_dir: str, branch: str, remote: str = DEFAULT_REMOTE, log: Callable[[str], None] | None = None
-) -> None:
-    push_commit(repo_dir, f"refs/heads/{branch}", branch, remote, log)
-
-
 def remote_error(operation: Callable[..., Any], *args: Any) -> str | None:
     try:
         operation(*args)
@@ -210,5 +204,5 @@ def publish_new_child_branches(
 ) -> list[str]:
     pushed = new_local_child_branches(repo_dir, parent_prefix, marker, before)
     for branch in pushed:
-        push_branch(repo_dir, branch, DEFAULT_REMOTE, log)
+        push_commit(repo_dir, f"refs/heads/{branch}", branch, DEFAULT_REMOTE, log)
     return pushed

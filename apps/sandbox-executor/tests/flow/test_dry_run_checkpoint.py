@@ -8,7 +8,6 @@ from typing import Any
 from sandbox_executor.cli.commands._flow_amend import apply_intent_amendment
 from sandbox_executor.flow import FlowContext, FlowStage, PipelineEngine, StageResult, StageStatus
 from sandbox_executor.flow.checkpoint import load_checkpoint, save_checkpoint
-from sandbox_executor.flow.checkpoint_guard import skipped_by_flag
 from sandbox_executor.intent_assumption_rules import default_assumptions_fields
 
 _SLUG = "dry-run-keeps-checkpoint"
@@ -126,10 +125,3 @@ def test_a_dry_run_followed_by_an_amended_resume_still_records_the_amendment(tmp
     assert len(rows) == 1
     assert rows[0]["status"] == "amended"
     assert rows[0]["goal"] == _AMENDED_GOAL
-
-
-def test_skipped_by_flag_marks_the_stage_skipped():
-    result = skipped_by_flag(FlowStage.CALIBRATE)
-
-    assert result.status == StageStatus.SKIPPED
-    assert result.payload["skipped_by_flag"] is True

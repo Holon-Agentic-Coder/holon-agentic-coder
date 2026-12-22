@@ -3,7 +3,6 @@ from __future__ import annotations
 import subprocess
 import sys
 
-from sandbox_executor.flow.base_files import base_branch_name
 from sandbox_executor.flow.calibrate_fetch_retry import _fetch_execution_branch_with_retry
 from sandbox_executor.flow.calibrate_rebuild import (
     CalibrationSyncError,
@@ -220,7 +219,7 @@ def _read_pr_state(context: FlowContext) -> tuple[str, int | None]:
         return "", None
     try:
         verdict = check_pr_mergeability(
-            context.target_worktree, branch, base_branch_name(context), proxy_env=review_proxy_env(context)
+            context.target_worktree, branch, context.target_branch, proxy_env=review_proxy_env(context)
         )
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
         context.log(

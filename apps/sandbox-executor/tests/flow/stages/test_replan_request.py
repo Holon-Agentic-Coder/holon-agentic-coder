@@ -152,15 +152,15 @@ class TestReplanRequestInFlow:
         start = stage_start("plan", AgentsSpec(plans=((12.6, ""),)))
         agents, ctx = start.agents, start.ctx
 
-        real_fetch = flow_module._fetch_branch_prefix_error
+        real_fetch = flow_module._fetch_refspecs_error
 
-        def fetch_fails_after_dispatch(repo_dir: str, prefix: str) -> str | None:
-            return "network down" if "executor" in agents.roles() else real_fetch(repo_dir, prefix)
+        def fetch_fails_after_dispatch(repo_dir: str, refspecs: list[str]) -> str | None:
+            return "network down" if "executor" in agents.roles() else real_fetch(repo_dir, refspecs)
 
         monkeypatch.setattr("sandbox_executor.flow.stages.execute._plan_budget_decision", lambda *_, **__: None)
         with patch_lookup_sites(
-            "sandbox_executor.flow.git_refs._fetch_branch_prefix_error",
-            "sandbox_executor.flow.stages.execute_outcome._fetch_branch_prefix_error",
+            "sandbox_executor.flow.git_refs._fetch_refspecs_error",
+            "sandbox_executor.flow.stages.execute_outcome._fetch_refspecs_error",
             side_effect=fetch_fails_after_dispatch,
         ):
             res = run_execute_stage(ctx)

@@ -41,11 +41,9 @@
     "BLOCKED_BY_PULL_REQUEST",
     "BlockedBy",
     "admitted_record",
-    "blocked_record",
-    "utc_now"
+    "blocked_record"
   ],
   "sandbox_executor.flow.base_files": [
-    "base_branch_name",
     "list_base_files"
   ],
   "sandbox_executor.flow.calibrate_fetch_retry": [
@@ -131,8 +129,7 @@
     "get_default_checkpoint_path"
   ],
   "sandbox_executor.flow.checkpoint_guard": [
-    "kept_dry_run_checkpoint",
-    "skipped_by_flag"
+    "kept_dry_run_checkpoint"
   ],
   "sandbox_executor.flow.checkpoint_store": [
     "CheckpointStore",
@@ -252,7 +249,6 @@
     "_execution_effective_diff",
     "_execution_parent_plan_branch",
     "_fetch_branch_prefix",
-    "_fetch_branch_prefix_error",
     "_fetch_refspecs_error",
     "_git_show_text",
     "_has_origin_remote",
@@ -588,7 +584,6 @@
     "fetch_base",
     "new_local_child_branches",
     "publish_new_child_branches",
-    "push_branch",
     "push_commit",
     "remote_error"
   ],
@@ -603,14 +598,12 @@
     "PullRequestRef",
     "command_failure",
     "discover_in_flight_flows",
-    "host_git",
     "local_blocked_waiters",
     "local_in_flight_flows",
     "open_flow_pull_requests",
     "other_checkpoints",
     "pull_request_of_branch",
-    "read_plan_touch_set",
-    "root_intent"
+    "read_plan_touch_set"
   ],
   "sandbox_executor.flow.in_flight_liveness": [
     "BlockerProvenance",
@@ -1153,6 +1146,10 @@
   ],
   "sandbox_executor.flow.run_lock_record": [
     "RunLockHolder"
+  ],
+  "sandbox_executor.flow.shallow_wrapper_helpers": [
+    "execution_id_of",
+    "lineage_root"
   ],
   "sandbox_executor.flow.stage5": [
     "ACTION_INDEX_REL",

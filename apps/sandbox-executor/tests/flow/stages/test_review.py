@@ -572,7 +572,7 @@ def _record_prepare_seams(monkeypatch, *, checkout_err=None, sync_result=None) -
     )
     monkeypatch.setattr("sandbox_executor.flow.stages.review.at_stage_boundary", recorder("sync", sync_result))
     monkeypatch.setattr("sandbox_executor.flow.stages.review.repair_flow_markdown", recorder("repair", []))
-    monkeypatch.setattr("sandbox_executor.flow.stages.review.push_branch", recorder("push", None))
+    monkeypatch.setattr("sandbox_executor.flow.stages.review.push_commit", recorder("push", None))
     return calls
 
 
@@ -602,7 +602,7 @@ def test_repair_push_pushes_the_execution_branch_from_the_worktree(tmp_path, mon
     calls[-1][2]["push"]()
 
     _, push_args, push_kwargs = calls[-1]
-    assert push_args == (ctx.target_worktree, ctx.execution_branch)
+    assert push_args == (ctx.target_worktree, f"refs/heads/{ctx.execution_branch}", ctx.execution_branch)
     assert push_kwargs["log"] == ctx.log
 
 

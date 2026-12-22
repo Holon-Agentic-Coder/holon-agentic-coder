@@ -471,7 +471,8 @@ def test_flow_end_sync_fails_closed_for_protected_or_unresolvable_branch(tmp_pat
         sync_recorder = _CallRecorder()
         with pytest.MonkeyPatch.context() as mp:
             mp.setattr(
-                "sandbox_executor.flow.end_of_flow_sync._hooks._can_sync_worktree", _CallRecorder(return_value=can_sync)
+                "sandbox_executor.flow.end_of_flow_sync._hooks._rev_sha",
+                _CallRecorder(return_value="a" * 40 if can_sync else ""),
             )
             mp.setattr(
                 "sandbox_executor.flow.end_of_flow_sync._resolve_branch_ref", _CallRecorder(return_value=resolved)

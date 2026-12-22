@@ -17,7 +17,8 @@ from sandbox_executor.flow.host_remote import (
     push_commit,
     remote_error,
 )
-from sandbox_executor.flow.partial_head import _execution_id, _execution_seq
+from sandbox_executor.flow.partial_head import _execution_seq
+from sandbox_executor.flow.shallow_wrapper_helpers import execution_id_of
 from sandbox_executor.git import run_git
 from sandbox_executor.ref_names import INTENT_SUFFIX
 
@@ -41,7 +42,7 @@ def _resolved_commit(repo_dir: str, ref: str) -> str:
 
 
 def _pin(repo_dir: str, branch: str, source: str | None = None) -> RecoveredExecution | None:
-    exec_id = _execution_id(branch)
+    exec_id = execution_id_of(branch)
     sha = _resolved_commit(repo_dir, source or f"refs/heads/{branch}")
     if not sha:
         return None
@@ -131,7 +132,7 @@ def _republish_source(repo_dir: str, branch: str) -> tuple[str, str] | None:
     local_ref = f"refs/heads/{branch}"
     if _resolved_commit(repo_dir, local_ref):
         return local_ref, local_ref
-    recovery_ref = f"{RECOVERY_REF_PREFIX}{_execution_id(branch)}"
+    recovery_ref = f"{RECOVERY_REF_PREFIX}{execution_id_of(branch)}"
     sha = _resolved_commit(repo_dir, recovery_ref)
     return (sha, recovery_ref) if sha else None
 
@@ -155,14 +156,14 @@ def _reusable_execution(context: FlowContext, plan_prefix: str, existing: set[st
         return None
     source, label = found
     rows = _read_ledger_rows(repo_dir, source, "executions.jsonl")
-    if _latest_execution_summary(rows, _execution_id(branch), branch) is None:
+    if _latest_execution_summary(rows, execution_id_of(branch), branch) is None:
         return None
     return branch, source, label
 
 
 def _summary_status(repo_dir: str, ref: str, branch: str) -> tuple[bool, str]:
     rows = _read_ledger_rows(repo_dir, ref, "executions.jsonl")
-    summary = _latest_execution_summary(rows, _execution_id(branch), branch)
+    summary = _latest_execution_summary(rows, execution_id_of(branch), branch)
     if summary is None:
         return False, ""
     return True, str(summary.get("status") or "")

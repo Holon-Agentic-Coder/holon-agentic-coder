@@ -259,7 +259,7 @@ def test_publish_partial_on_an_origin_only_branch_appends_the_row_without_a_push
     ctx, target = context(work), (EXEC_BRANCH, EXEC_ID)
     push_calls: list[tuple[tuple[object, ...], dict[str, object]]] = []
     monkeypatch.setattr(
-        "sandbox_executor.flow.partial_salvage.push_branch",
+        "sandbox_executor.flow.partial_salvage.push_commit",
         lambda *args, **kwargs: push_calls.append((args, kwargs)),
     )
     _publish_partial(ctx, target, tip, prefix(), functools.partial(_salvage_row, ctx, target, tip, 0))

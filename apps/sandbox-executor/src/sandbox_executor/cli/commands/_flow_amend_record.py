@@ -10,7 +10,8 @@ from sandbox_executor.flow.git_refs import (
     LOCAL_HEAD_REF_PREFIX,
     ORIGIN_REF_PREFIX,
     _append_ledger_row,
-    _fetch_branch_prefix_error,
+    _branch_prefix_refspec,
+    _fetch_refspecs_error,
     _parse_ledger_revision,
     _read_ledger_rows,
     fast_forward_local_branch,
@@ -150,7 +151,7 @@ def _refuse_unsynced_local_branch(context: Any, branch: str) -> None:
 
 def _fetch_failure(repo_dir: str, intent_prefix: str) -> str | None:
     try:
-        return _fetch_branch_prefix_error(repo_dir, intent_prefix)
+        return _fetch_refspecs_error(repo_dir, [_branch_prefix_refspec(intent_prefix)])
     except _RECORD_FAILURES as exc:
         return redact_agent_secrets(str(exc)) or type(exc).__name__
 

@@ -124,7 +124,7 @@ OUTCOME = "sandbox_executor.flow.stages.execute_outcome"
 OUTCOME_STUB_NAMES = frozenset(
     {
         "_discover_child_branch",
-        "_fetch_branch_prefix_error",
+        "_fetch_refspecs_error",
         "_read_ledger_rows",
         "_resolve_branch_ref",
         "_run_decomposed_plan",
@@ -170,7 +170,7 @@ def stage3_stubs(**overrides: dict[str, Any]) -> dict[str, dict[str, Any]]:
         "_dispatch_role": {"return_value": 0},
         "hold_unrecorded_executions": {"side_effect": lambda _ctx, _prefix, before: set(before)},
         "publish_new_child_branches": {"return_value": None},
-        "_fetch_branch_prefix_error": {"return_value": None},
+        "_fetch_refspecs_error": {"return_value": None},
         "_discover_child_branch": {"return_value": (EXEC_BRANCH, None)},
         "_track_local_branch": {"return_value": None},
         "_read_ledger_rows": {"return_value": [summary_row()]},
@@ -334,7 +334,7 @@ class TestStage3ExitsAfterDispatch:
         result, mocks = run_stage3(stage3_context(tmp_path), hold_unrecorded_executions={"return_value": {EXEC_BRANCH}})
         assert_failed(result, f"'{EXEC_BRANCH}' carries no executions.jsonl summary row", "kept local and not pushed")
         assert result.payload["execution_branch"] == EXEC_BRANCH
-        mocks["_fetch_branch_prefix_error"].assert_not_called()
+        mocks["_fetch_refspecs_error"].assert_not_called()
 
     def test_a_failed_exit_is_reported_before_a_push_error(self, tmp_path):
         result, _ = run_stage3(
@@ -351,10 +351,10 @@ class TestStage3ExitsAfterDispatch:
         )
         assert result.error == f"Execute stage failed: {REMOTE_FAILURE}. {NOTHING_KEPT}"
         assert result.payload == {"exit_code": 0, "recovery_refs": [], "recovery_pushed": False}
-        mocks["_fetch_branch_prefix_error"].assert_not_called()
+        mocks["_fetch_refspecs_error"].assert_not_called()
 
     def test_an_unfetchable_prefix_fails(self, tmp_path):
-        result, _ = run_stage3(stage3_context(tmp_path), _fetch_branch_prefix_error={"return_value": "boom"})
+        result, _ = run_stage3(stage3_context(tmp_path), _fetch_refspecs_error={"return_value": "boom"})
         assert_failed(result, "the executor agent exited 0 but origin branches under", "could not be fetched", "boom")
         assert result.payload == {"exit_code": 0}
 

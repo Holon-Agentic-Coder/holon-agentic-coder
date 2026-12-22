@@ -258,7 +258,7 @@ class TestAdoptExecutionBranch:
         row = summary_row()
         discover = _Recorder((EXEC_BRANCH, None))
         track = _Recorder()
-        monkeypatch.setattr(f"{OUTCOME}._fetch_branch_prefix_error", lambda *_a, **_kw: None)
+        monkeypatch.setattr(f"{OUTCOME}._fetch_refspecs_error", lambda *_a, **_kw: None)
         monkeypatch.setattr(f"{OUTCOME}._discover_child_branch", discover)
         monkeypatch.setattr(f"{OUTCOME}._track_local_branch", track)
         monkeypatch.setattr(f"{OUTCOME}._read_ledger_rows", lambda *_a, **_kw: [row])
@@ -278,7 +278,7 @@ class TestAdoptExecutionBranch:
         }
 
     def test_stops_on_an_ambiguous_branch_without_an_exit_code(self, ctx, monkeypatch):
-        monkeypatch.setattr(f"{OUTCOME}._fetch_branch_prefix_error", lambda *_a, **_kw: None)
+        monkeypatch.setattr(f"{OUTCOME}._fetch_refspecs_error", lambda *_a, **_kw: None)
         monkeypatch.setattr(f"{OUTCOME}._discover_child_branch", lambda *_a, **_kw: (None, "two new branches"))
         result = prepared_stage(ctx).adopt_execution_branch()
         assert result is not None and result.error == "Execute stage failed: two new branches." and result.payload == {}

@@ -79,13 +79,16 @@ def _scope_paths(intent: Mapping[str, Any]) -> list[str]:
     return list(dict.fromkeys(path for path in cleaned if path))
 
 
-def _is_shared(path: str, other: str) -> bool:
-    return path == other or entry_matches(TouchSetEntry(path), other) or entry_matches(TouchSetEntry(other), path)
-
-
 def _shared_scope_paths(payload: Mapping[str, Any], earlier_row: Mapping[str, Any]) -> list[str]:
     earlier_paths = _scope_paths(earlier_row)
-    return [path for path in _scope_paths(payload) if any(_is_shared(path, other) for other in earlier_paths)]
+    return [
+        path
+        for path in _scope_paths(payload)
+        if any(
+            path == other or entry_matches(TouchSetEntry(path), other) or entry_matches(TouchSetEntry(other), path)
+            for other in earlier_paths
+        )
+    ]
 
 
 def _superseded_intent_id(recut: Any) -> str:

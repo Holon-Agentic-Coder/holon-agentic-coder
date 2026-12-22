@@ -20,6 +20,8 @@ from tests.repo_templates import copy_template, shared_template
 PLAN = "I-1-root/P-2-agent-model/_"
 CHILD_EXEC = "I-1-root/P-2-agent-model--1-add-the-parser/P-3-agent-model/E-4-agent-model/_"
 FORBIDDEN_FLAGS = ("--rebase", "--auto", "--admin", "--delete-branch")
+TITLE = "feat: add the parser"
+CO_AUTHOR = "Co-authored-by: Agent <agent@example.test>"
 
 
 @pytest.mark.parametrize(
@@ -83,9 +85,18 @@ def repos(merge_repos_template: Path, tmp_path: Path) -> tuple[Path, Path, Path]
     return tmp_path / "origin.git", tmp_path / "host", tmp_path / "seed"
 
 
-def _fake(tmp_path: Path, origin: Path, base: str = PLAN) -> tuple[FakeGitHub, int]:
+def _fake(tmp_path: Path, origin: Path, base: str = PLAN, title: str = TITLE) -> tuple[FakeGitHub, int]:
     gh = FakeGitHub(origin, tmp_path)
-    return gh, gh.open_pr(CHILD_EXEC, base)
+    return gh, gh.open_pr(CHILD_EXEC, base, title)
+
+
+def _expected_message(number: int, head: str) -> tuple[str, str]:
+    return f"{TITLE} (#{number})", f"Merges pull request #{number} from {CHILD_EXEC} at {head}."
+
+
+def _expected_merge_call(number: int, flag: str, head: str) -> list[str]:
+    subject, body = _expected_message(number, head)
+    return ["pr", "merge", str(number), flag, "--subject", subject, "--body", body, "--match-head-commit", head]
 
 
 def test_a_pr_whose_base_is_main_is_refused_and_never_merged(repos, tmp_path):
@@ -208,7 +219,7 @@ def test_a_green_mergeable_pr_is_merged_with_a_merge_commit_only(repos, tmp_path
         head,
     ]
     (call,) = gh.merge_calls()
-    assert call == ["pr", "merge", str(number), "--merge", "--match-head-commit", head]
+    assert call == _expected_merge_call(number, "--merge", head)
     assert not any(flag in call for flag in (*FORBIDDEN_FLAGS, "--squash"))
 
 
@@ -222,7 +233,7 @@ def test_a_repository_allowing_only_merge_commits_uses_a_merge_commit(repos, tmp
 
     assert result.merged is True
     assert len(_git(origin, "rev-list", "--parents", "-n", "1", gh.sha(PLAN)).split()) == 3
-    assert gh.merge_calls() == [["pr", "merge", str(number), "--merge", "--match-head-commit", head]]
+    assert gh.merge_calls() == [_expected_merge_call(number, "--merge", head)]
 
 
 def test_a_squash_only_repository_merges_the_child_with_a_squash(repos, tmp_path):
@@ -235,7 +246,7 @@ def test_a_squash_only_repository_merges_the_child_with_a_squash(repos, tmp_path
 
     assert result.merged is True and result.merge_commit == gh.sha(PLAN)
     (call,) = gh.merge_calls()
-    assert call == ["pr", "merge", str(number), "--squash", "--match-head-commit", head]
+    assert call == _expected_merge_call(number, "--squash", head)
     assert not any(flag in call for flag in (*FORBIDDEN_FLAGS, "--merge"))
     assert _git(origin, "rev-list", "--parents", "-n", "1", gh.sha(PLAN)).split()[1:] == [plan_before]
     assert _git(origin, "show", f"refs/heads/{PLAN}:src/parser.py") == "PARSER = 1"
@@ -326,6 +337,67 @@ def test_an_already_merged_pr_is_an_idempotent_success(repos, tmp_path):
 
     assert second.merged is True and second.already_merged is True
     assert second.merge_commit == first.merge_commit
+    assert len(gh.merge_calls()) == 1
+
+
+@pytest.mark.parametrize("squash_only", [False, True], ids=["merge-commit", "squash"])
+def test_the_message_on_origin_is_the_composed_one_and_is_read_back(repos, tmp_path, squash_only):
+    origin, host, _ = repos
+    gh, number = _fake(tmp_path, origin)
+    gh.allow_merge_commit = not squash_only
+    head = gh.sha(CHILD_EXEC)
+
+    result = merge_child_pr(str(host), number, PLAN, runner=gh)
+
+    assert result.merged is True
+    assert _git(origin, "log", "-1", "--format=%B", gh.sha(PLAN)).strip() == "\n\n".join(_expected_message(number, head))
+    assert gh.commit_reads() == [result.merge_commit]
+
+
+def test_a_title_that_is_an_attribution_line_is_refused_before_the_merge(repos, tmp_path):
+    origin, host, _ = repos
+    gh, number = _fake(tmp_path, origin, title=CO_AUTHOR)
+    plan_before = gh.sha(PLAN)
+
+    result = merge_child_pr(str(host), number, PLAN, runner=gh)
+
+    assert result.merged is False and f"the subject carries the attribution line '{CO_AUTHOR}" in (result.reason or "")
+    assert gh.merge_calls() == []
+    assert gh.sha(PLAN) == plan_before
+
+
+@pytest.mark.parametrize("squash_only", [False, True], ids=["merge-commit", "squash"])
+def test_an_attribution_line_github_appended_fails_the_merge_and_every_retry(repos, tmp_path, squash_only):
+    origin, host, _ = repos
+    gh, number = _fake(tmp_path, origin)
+    gh.allow_merge_commit = not squash_only
+    gh.appended_attribution_line = CO_AUTHOR
+
+    first = merge_child_pr(str(host), number, PLAN, runner=gh)
+    second = merge_child_pr(str(host), number, PLAN, runner=gh)
+
+    commit = gh.sha(PLAN)
+    reason = f"PR #{number} is merged as {commit}, but its message carries the attribution line '{CO_AUTHOR}'"
+    for result in (first, second):
+        assert (result.merged, result.merge_commit, result.reason) == (False, commit, reason)
+    assert len(gh.merge_calls()) == 1
+
+
+def test_an_unreadable_message_fails_the_merge_until_a_retry_reads_it(repos, tmp_path):
+    origin, host, _ = repos
+    gh, number = _fake(tmp_path, origin)
+    gh.commit_message_reads_fail = True
+
+    after_the_merge = merge_child_pr(str(host), number, PLAN, runner=gh)
+    already_merged = merge_child_pr(str(host), number, PLAN, runner=gh)
+
+    for result in (after_the_merge, already_merged):
+        assert result.merged is False
+        assert f"PR #{number} is merged as {gh.sha(PLAN)}" in (result.reason or "")
+        assert "could not be read: HTTP 502" in (result.reason or "")
+    gh.commit_message_reads_fail = False
+    retried = merge_child_pr(str(host), number, PLAN, runner=gh)
+    assert (retried.merged, retried.already_merged, retried.merge_commit) == (True, True, gh.sha(PLAN))
     assert len(gh.merge_calls()) == 1
 
 
@@ -429,6 +501,7 @@ def test_a_pr_already_merged_into_another_base_is_not_a_success(repos, tmp_path)
     gh.prs[number].update(state="MERGED", oid="abc")
     result = merge_child_pr(str(host), number, PLAN, runner=gh)
     assert result.merged is False and "merged into 'I-9-other/_'" in (result.reason or "")
+    assert gh.commit_reads() == []
 
 
 def test_the_default_branch_lookup_fails_closed(tmp_path):
@@ -453,7 +526,7 @@ def test_an_injected_adapter_drives_the_whole_merge(repos, tmp_path):
     result = merge_child_pr(str(host), number, PLAN, runner=github.gh)
 
     assert result.merged is True and result.merge_commit == cli.sha(PLAN)
-    assert cli.merge_calls() == [["pr", "merge", str(number), "--merge", "--match-head-commit", head]]
+    assert cli.merge_calls() == [_expected_merge_call(number, "--merge", head)]
     assert {name for name, _ in github.calls} == {"gh"}
     assert not any(flag in call for call in cli.calls for flag in FORBIDDEN_FLAGS)
 

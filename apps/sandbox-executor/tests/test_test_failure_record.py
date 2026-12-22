@@ -2,7 +2,7 @@ import dataclasses
 import json
 import string
 import subprocess
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 
 from sandbox_executor.entrypoint.test_failure_classify import run_failing_ids
 from sandbox_executor.entrypoint.test_failure_record import (
@@ -48,10 +48,7 @@ def _output(message: str = "assert 1 == 2", line: int = 12, tmp: str = "/tmp/pyt
 
 
 def _session_returning(output: str) -> Callable[..., subprocess.CompletedProcess[str]]:
-    def session(argv: list[str], cwd: str, timeout: float, env: Mapping[str, str]) -> subprocess.CompletedProcess[str]:
-        return subprocess.CompletedProcess(argv, 0, output, "")
-
-    return session
+    return lambda argv, cwd, timeout, env: subprocess.CompletedProcess(argv, 0, output, "")
 
 
 def test_rerun_output_ids_are_sorted_unique_and_read_through_xdist_prefixes() -> None:

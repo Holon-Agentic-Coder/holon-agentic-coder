@@ -6,7 +6,13 @@ from pathlib import Path
 
 import pytest
 
-from tests.shallow_wrapper_helpers import ProcessResult, assert_log_lines, checked_git, write_json_lines
+from tests.shallow_wrapper_helpers import (
+    ProcessResult,
+    assert_log_lines,
+    checked_git,
+    failed_suite_run,
+    write_json_lines,
+)
 
 
 @pytest.fixture
@@ -100,3 +106,10 @@ def test_json_lines_are_written_byte_for_byte_and_returned(
 
     assert ledger.read_bytes() == written
     assert text == written.decode("ascii")
+
+
+def test_a_failed_suite_run_carries_the_given_output() -> None:
+    result = failed_suite_run("1 failed")
+
+    assert list(result.args) == ["uv", "run", "task", "test"]
+    assert (result.returncode, result.stdout, result.stderr) == (1, "1 failed", "")

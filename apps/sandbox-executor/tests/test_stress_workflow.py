@@ -129,7 +129,9 @@ def validate_stress_workflow(text: str) -> None:
 
 
 def test_stress_workflow_runs_two_parallel_isolated_jobs() -> None:
-    validate_stress_workflow((WORKFLOWS / "test-stress.yml").read_text(encoding="utf-8"))
+    workflow = (WORKFLOWS / "test-stress.yml").read_text(encoding="utf-8")
+    assert _job_keys(workflow) == ["workspace-survival", "hermetic-canary-guard"]
+    validate_stress_workflow(workflow)
 
 
 def test_old_single_job_stress_workflow_fails_validation() -> None:

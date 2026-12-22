@@ -255,12 +255,8 @@ class TestSameSecondIds:
         assert row["target"] == cal_branch
 
 
-def _same_second_root_branch(slug: str) -> str:
-    return resolve_root_intent_branch({}, slug, intent_creator._flow_sequence(1794446836, slug), "", "")
-
-
 def _same_second_flow_ids(slug: str) -> dict[str, str]:
-    root = _same_second_root_branch(slug)
+    root = resolve_root_intent_branch({}, slug, intent_creator._flow_sequence(1794446836, slug), "", "")
     plan_id = build_plan_id(1794446836, f"{root}/_", "claude-agent", "claude-sonnet-5-5")
     plan_branch = f"{root}/{plan_id}/_"
     exec_id = build_execution_id(1794446836, plan_branch, "claude-agent", "claude-sonnet-5-5")
@@ -308,7 +304,9 @@ class TestRootIntentIds:
         again = intent_creator._flow_sequence(1794446836, "alpha")
 
         assert first == again
-        assert _same_second_root_branch("alpha") == _same_second_root_branch("alpha")
+        assert resolve_root_intent_branch({}, "alpha", first, "", "") == resolve_root_intent_branch(
+            {}, "alpha", again, "", ""
+        )
 
     def test_root_intent_ids_stay_distinct_from_plan_execution_review_and_calibration_ids(
         self, monkeypatch: pytest.MonkeyPatch

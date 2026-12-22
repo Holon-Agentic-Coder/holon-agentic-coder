@@ -4,6 +4,7 @@ import json
 import subprocess
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 
 
@@ -12,6 +13,9 @@ class ProcessResult:
     returncode: int = 0
     stdout: str = ""
     stderr: str = ""
+
+
+failed_suite_run = partial(subprocess.CompletedProcess, ("uv", "run", "task", "test"), 1, stderr="")
 
 
 def checked_git(

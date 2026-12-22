@@ -10,7 +10,7 @@ from sandbox_executor.entrypoint.test_failure_loop import LoopOutcome, LoopPorts
 from sandbox_executor.entrypoint.test_failure_record import STAGE_4, TestFailureEvidence
 from sandbox_executor.entrypoint.test_measurement import measure_from_result
 
-from tests.shallow_wrapper_helpers import checked_git
+from tests.shallow_wrapper_helpers import checked_git, failed_suite_run
 
 PRE_EXISTING_ID = "tests/test_pre.py::test_known"
 NEW_ID = "tests/test_new.py::test_introduced"
@@ -44,14 +44,10 @@ def _pytest_output(failures: list[tuple[str, str]]) -> str:
     return "\n".join([*sections, *summaries, f"{len(failures)} failed, 2 passed in 0.1s"])
 
 
-def _failed_proc(output: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.CompletedProcess(["uv", "run", "task", "test"], 1, stdout=output, stderr="")
-
-
 def _install_test_output(monkeypatch, output: str) -> None:
     def fake_run(args, cwd=None, env=None, check=True):
         if args[0] == "uv" and args[-1] == "test":
-            return _failed_proc(output)
+            return failed_suite_run(output)
         return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
 
     monkeypatch.setattr(review_loop, "run_cmd", fake_run)
@@ -95,13 +91,10 @@ def _install_loop(
     def loop(_repo_dir: str) -> TestFailureLoop:
         reruns = iter((same_env, scrubbed_result))
 
-        def rerun_ids(_ids: tuple[str, ...], _env) -> RerunResult:
-            return next(reruns, scrubbed_result)
-
         return TestFailureLoop(
             LoopPorts(
                 run_selection=lambda: (_ for _ in ()).throw(AssertionError("no full re-run expected")),
-                rerun_ids=rerun_ids,
+                rerun_ids=lambda _ids, _env: next(reruns, scrubbed_result),
                 base_rerun=_FakeBaseRerun(base, target_ref=target_ref),
                 record=record,
                 stage=STAGE_4,
@@ -122,7 +115,7 @@ def test_pre_existing_only_failure_clears_the_gate(tmp_path: Path, monkeypatch) 
     serial_calls = _install_serial_rerun_spy(monkeypatch)
     _install_test_output(monkeypatch, same_out)
 
-    verdict = resolver_test_failure.resolver_test_verdict(str(repo), _failed_proc(same_out))
+    verdict = resolver_test_failure.resolver_test_verdict(str(repo), failed_suite_run(same_out))
 
     assert verdict.cleared is True
     assert "Test failure classification: pre-existing; ledger rows: ACT-1." in verdict.note
@@ -144,7 +137,7 @@ def test_introduced_failure_blocks_the_gate(tmp_path: Path, monkeypatch) -> None
     _install_serial_rerun_spy(monkeypatch)
     _install_test_output(monkeypatch, out)
 
-    verdict = resolver_test_failure.resolver_test_verdict(str(repo), _failed_proc(out))
+    verdict = resolver_test_failure.resolver_test_verdict(str(repo), failed_suite_run(out))
     assert verdict.cleared is False
     assert "Test failure classification: introduced; ledger rows: ACT-1." in verdict.note
 
@@ -162,7 +155,7 @@ def test_mixed_pre_existing_and_new_failure_blocks_the_gate(tmp_path: Path, monk
     _install_serial_rerun_spy(monkeypatch)
     _install_test_output(monkeypatch, both_out)
 
-    verdict = resolver_test_failure.resolver_test_verdict(str(repo), _failed_proc(both_out))
+    verdict = resolver_test_failure.resolver_test_verdict(str(repo), failed_suite_run(both_out))
     assert verdict.cleared is False
     assert "Test failure classification: introduced" in verdict.note
 
@@ -206,7 +199,7 @@ def test_touched_failing_test_file_blocks_the_gate(tmp_path: Path, monkeypatch, 
     serial_calls = _install_serial_rerun_spy(monkeypatch)
     _install_test_output(monkeypatch, out)
 
-    verdict = resolver_test_failure.resolver_test_verdict(str(repo), _failed_proc(out))
+    verdict = resolver_test_failure.resolver_test_verdict(str(repo), failed_suite_run(out))
     assert verdict.cleared is False
     assert serial_calls == []
 
@@ -223,7 +216,7 @@ def test_signature_mismatch_with_base_fails_closed(tmp_path: Path, monkeypatch) 
     _install_loop(monkeypatch, same_env=same, base=base)
     _install_serial_rerun_spy(monkeypatch)
 
-    verdict = resolver_test_failure.resolver_test_verdict(str(repo), _failed_proc(same_out))
+    verdict = resolver_test_failure.resolver_test_verdict(str(repo), failed_suite_run(same_out))
     assert verdict.cleared is False
 
 
@@ -234,11 +227,11 @@ def test_missing_diagnosis_or_empty_rerun_output_fails_closed(tmp_path: Path, mo
     _install_loop(monkeypatch, same_env=empty, base=empty)
     _install_serial_rerun_spy(monkeypatch)
 
-    assert resolver_test_failure.resolver_test_verdict(str(repo), _failed_proc(out)).cleared is False
+    assert resolver_test_failure.resolver_test_verdict(str(repo), failed_suite_run(out)).cleared is False
 
     outcome_without_diagnosis = LoopOutcome(
         status="blocked",
-        measurement=measure_from_result(_failed_proc(out)),
+        measurement=measure_from_result(failed_suite_run(out)),
         classification=FailureClass.PRE_EXISTING.value,
         failing_ids=(PRE_EXISTING_ID,),
         diagnosis=None,
@@ -253,11 +246,11 @@ def test_unverifiable_changed_paths_fail_closed(tmp_path: Path, monkeypatch) -> 
     _install_serial_rerun_spy(monkeypatch)
 
     _install_loop(monkeypatch, same_env=rerun, base=rerun)
-    assert resolver_test_failure.resolver_test_verdict(str(tmp_path), _failed_proc(out)).cleared is False
+    assert resolver_test_failure.resolver_test_verdict(str(tmp_path), failed_suite_run(out)).cleared is False
 
     repo = _init_repo(tmp_path)
     _install_loop(monkeypatch, same_env=rerun, base=rerun, target_ref="nonexistent-branch")
-    assert resolver_test_failure.resolver_test_verdict(str(repo), _failed_proc(out)).cleared is False
+    assert resolver_test_failure.resolver_test_verdict(str(repo), failed_suite_run(out)).cleared is False
 
 
 def test_custom_target_ref_is_used_for_merge_base(tmp_path: Path, monkeypatch) -> None:
@@ -267,7 +260,7 @@ def test_custom_target_ref_is_used_for_merge_base(tmp_path: Path, monkeypatch) -
     _install_loop(monkeypatch, same_env=rerun, base=rerun, target_ref="release")
     _install_serial_rerun_spy(monkeypatch)
 
-    verdict = resolver_test_failure.resolver_test_verdict(str(repo), _failed_proc(out))
+    verdict = resolver_test_failure.resolver_test_verdict(str(repo), failed_suite_run(out))
     assert verdict.cleared is True
 
 
@@ -279,7 +272,7 @@ def test_cleared_note_caps_named_failures_at_max(tmp_path: Path, monkeypatch) ->
     _install_loop(monkeypatch, same_env=rerun, base=rerun)
     _install_serial_rerun_spy(monkeypatch)
 
-    verdict = resolver_test_failure.resolver_test_verdict(str(repo), _failed_proc(out))
+    verdict = resolver_test_failure.resolver_test_verdict(str(repo), failed_suite_run(out))
 
     assert verdict.cleared is True
     for test_id in ids[:MAX_NAMED_FAILURES]:

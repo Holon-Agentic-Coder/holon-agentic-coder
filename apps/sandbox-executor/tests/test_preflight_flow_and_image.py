@@ -5,6 +5,7 @@ import pathlib
 import re
 import subprocess
 import sys
+from functools import partial
 from typing import NamedTuple
 
 import pytest
@@ -55,9 +56,11 @@ def stub_runner_image_refresh(monkeypatch):
 
 
 class _CallRecorder:
-    def __init__(self, return_value=None, side_effect=None):
+    def __init__(self, return_value=None, side_effect=None, *, stdout: str | None = None, returncode: int = 0):
         self.return_value = return_value
         self.side_effect = side_effect
+        self.stdout = stdout
+        self.returncode = returncode
         self.calls: list[tuple[tuple, dict]] = []
 
     @property
@@ -74,11 +77,9 @@ class _CallRecorder:
             raise self.side_effect
         if callable(self.side_effect):
             return self.side_effect(*args, **kwargs)
+        if self.stdout is not None:
+            return subprocess.CompletedProcess(args[0], self.returncode, self.stdout, "")
         return self.return_value
-
-
-def _reply(stdout: str = "", returncode: int = 0, exc: BaseException | None = None) -> _CallRecorder:
-    return _CallRecorder(side_effect=exc or (lambda cmd, **_: subprocess.CompletedProcess(cmd, returncode, stdout, "")))
 
 
 @pytest.fixture
@@ -339,8 +340,7 @@ _LABEL = preflight_image_commit.IMAGE_SOURCE_COMMIT_LABEL
 _CHECK_PATCH = "sandbox_executor.preflight_image_commit.check_image_source_commit"
 
 
-def _run(cmd: list[str], **kwargs) -> subprocess.CompletedProcess[str]:
-    return _REAL_RUN(cmd, capture_output=True, text=True, check=False, **kwargs)
+_run = partial(_REAL_RUN, capture_output=True, text=True, check=False)
 
 
 @pytest.mark.parametrize("stage_name", (*IMAGE_BUILD_TARGETS, "holon-orchestrator"))
@@ -391,14 +391,14 @@ def test_resolve_source_commit_falls_back_to_unknown_outside_git(tmp_path):
 @pytest.mark.parametrize(
     ("run", "expected"),
     [
-        (_reply(json.dumps({_LABEL: _NEW_SHA})), _NEW_SHA),
-        (_reply(json.dumps({_LABEL: "unknown"})), None),
-        (_reply("null"), None),
-        (_reply(json.dumps({"other": _NEW_SHA})), None),
-        (_reply(json.dumps({_LABEL: _NEW_SHA}), returncode=1), None),
-        (_reply("{not json"), None),
-        (_reply(exc=OSError("docker missing")), None),
-        (_reply(exc=subprocess.TimeoutExpired(["docker"], 10)), None),
+        (_CallRecorder(stdout=json.dumps({_LABEL: _NEW_SHA})), _NEW_SHA),
+        (_CallRecorder(stdout=json.dumps({_LABEL: "unknown"})), None),
+        (_CallRecorder(stdout="null"), None),
+        (_CallRecorder(stdout=json.dumps({"other": _NEW_SHA})), None),
+        (_CallRecorder(stdout=json.dumps({_LABEL: _NEW_SHA}), returncode=1), None),
+        (_CallRecorder(stdout="{not json"), None),
+        (_CallRecorder(side_effect=OSError("docker missing")), None),
+        (_CallRecorder(side_effect=subprocess.TimeoutExpired(["docker"], 10)), None),
     ],
     ids=["sha", "unknown-label", "no-labels", "missing-key", "nonzero-exit", "invalid-json", "os-error", "timeout"],
 )
@@ -541,5 +541,5 @@ def test_skip_preflight_is_the_explicit_override_for_a_stale_image(probe_env, mo
 def test_probe_with_matching_or_unverifiable_image_runs_the_runner(
     probe_env, monkeypatch, isolated_env_file_dir, check
 ):
-    run = _reply("OK")
+    run = _CallRecorder(stdout="OK")
     assert _probe_with(monkeypatch, check, run).ok and run.calls[0][0][0][:2] == ["docker", "run"]

@@ -38,9 +38,18 @@ def _ensemble_ctx(tmp_path: Path, **kwargs):
     return ctx
 
 
+def ledger_rows(repo_dir: Path, *, entry_type: str | None = None, label: str | None = None) -> list[dict]:
+    rows = read_merged_rows(str(repo_dir / "holon-knowledge" / "ledger" / "executions.jsonl"))
+    return [
+        row
+        for row in rows
+        if (entry_type is None or row.get("entry_type") == entry_type)
+        and (label is None or label in row.get("labels", []))
+    ]
+
+
 def _rows(tmp_path: Path, prefix: str) -> list[dict]:
-    rows = read_merged_rows(str(tmp_path / "holon-knowledge" / "ledger" / "executions.jsonl"))
-    return [r for r in rows if str(r.get("action_id", "")).startswith(prefix + "-")]
+    return [r for r in ledger_rows(tmp_path) if str(r.get("action_id", "")).startswith(prefix + "-")]
 
 
 class _CallSpy:

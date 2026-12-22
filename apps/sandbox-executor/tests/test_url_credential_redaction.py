@@ -1,5 +1,6 @@
 import argparse
 import contextlib
+import functools
 import io
 import itertools
 import logging
@@ -41,24 +42,24 @@ SUFFIXES = {"none": "", "path": "/v1", "double-slash-path": "//v1"}
 USERINFO = {"user-password": "alice:{c}", "token-only": "{c}"}
 
 
-def _letters(rng: random.Random, n: int = 12) -> str:
-    return "".join(rng.choice(_LETTERS) for _ in range(n))
+def _drawn(rng: random.Random, n: int = 12, alphabet: str = _LETTERS, first: str = "") -> str:
+    head = rng.choice(first) if first else ""
+    return head + "".join(rng.choice(alphabet) for _ in range(n - len(head)))
 
 
-def _digit_head(rng: random.Random, n: int) -> str:
-    # why: the first digit keeps every head of 5 digits or fewer inside the valid port range
-    return rng.choice("234") + "".join(rng.choice(_DIGITS) for _ in range(n - 1))
+# why: the first digit keeps every head of 5 digits or fewer inside the valid port range
+_digit_head = functools.partial(_drawn, alphabet=_DIGITS, first="234")
 
 
 def _credential_shapes() -> dict[str, Callable[[random.Random], str]]:
     shapes: dict[str, Callable[[random.Random], str]] = {
-        "plain": _letters,
-        "double-slash": lambda rng: _letters(rng, 6) + "//" + _letters(rng, 6),
-        "percent-encoded": lambda rng: _letters(rng, 6) + "%2F" + _letters(rng, 6),
+        "plain": _drawn,
+        "double-slash": lambda rng: _drawn(rng, 6) + "//" + _drawn(rng, 6),
+        "percent-encoded": lambda rng: _drawn(rng, 6) + "%2F" + _drawn(rng, 6),
     }
     for n in range(1, 8):
         for name, delim in (("slash", "/"), ("query", "?"), ("fragment", "#"), ("colon", ":")):
-            shapes[f"digits{n}-{name}"] = lambda rng, n=n, d=delim: _digit_head(rng, n) + d + _letters(rng)
+            shapes[f"digits{n}-{name}"] = lambda rng, n=n, d=delim: _digit_head(rng, n) + d + _drawn(rng)
     return shapes
 
 
@@ -80,9 +81,7 @@ class _Capture(logging.Handler):
     def __init__(self) -> None:
         super().__init__(level=logging.DEBUG)
         self.lines: list[str] = []
-
-    def emit(self, record: logging.LogRecord) -> None:
-        self.lines.append(record.getMessage())
+        self.emit = lambda record: self.lines.append(record.getMessage())
 
 
 @contextlib.contextmanager

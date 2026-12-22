@@ -91,10 +91,6 @@ def sync_calls(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     return calls
 
 
-def last_ledger_row(work: Path) -> dict:
-    return read_merged_rows(str(work / LEDGER))[-1]
-
-
 def test_docstring_branch_is_refused_with_path_and_line_and_not_pushed(
     gated_repository: Path, sync_calls: list[str], capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -109,7 +105,7 @@ def test_docstring_branch_is_refused_with_path_and_line_and_not_pushed(
     assert sync_calls == []
     assert checked_git(gated_repository, "ls-remote", "origin", "feature") == ""
     assert "pkg/module.py:2" in capsys.readouterr().err
-    row = last_ledger_row(gated_repository)
+    row = read_merged_rows(str(gated_repository / LEDGER))[-1]
     assert row["status"] == "failure"
     assert row["failure_reason"] == "self_explaining_violation"
     assert "pkg/module.py:2" in row["summary"]
@@ -137,7 +133,7 @@ def test_repair_turn_that_removes_the_docstring_lets_the_branch_be_recorded(
     assert len(prompts) == 1
     assert "pkg/module.py:2" in prompts[0]
     assert checked_git(gated_repository, "status", "--porcelain", "--untracked-files=no") == ""
-    assert last_ledger_row(gated_repository)["execution_id"] == "E-base"
+    assert read_merged_rows(str(gated_repository / LEDGER))[-1]["execution_id"] == "E-base"
 
 
 def test_repair_turn_that_commits_its_own_fix_lets_the_branch_be_recorded(
@@ -198,7 +194,7 @@ def test_failed_repair_turn_leaves_the_branch_refused(
     run.record_branch()
 
     assert run.branch_recorded is False
-    assert last_ledger_row(gated_repository)["failure_reason"] == "self_explaining_violation"
+    assert read_merged_rows(str(gated_repository / LEDGER))[-1]["failure_reason"] == "self_explaining_violation"
 
 
 def test_code_with_only_a_why_comment_is_recorded(gated_repository: Path, sync_calls: list[str]) -> None:
@@ -231,7 +227,7 @@ def test_non_ascii_tracked_path_with_a_docstring_is_refused(gated_repository: Pa
     run.record_branch()
 
     assert run.branch_recorded is False
-    assert "pkg/módulo.py:2" in last_ledger_row(gated_repository)["summary"]
+    assert "pkg/módulo.py:2" in read_merged_rows(str(gated_repository / LEDGER))[-1]["summary"]
 
 
 def test_non_main_target_skips_the_gate_with_a_notice(
@@ -272,7 +268,7 @@ def test_failed_execution_skips_the_gate_so_salvaged_work_stays_publishable(
     run.record_branch()
 
     assert run.branch_recorded is True
-    assert last_ledger_row(gated_repository)["execution_id"] == "E-base"
+    assert read_merged_rows(str(gated_repository / LEDGER))[-1]["execution_id"] == "E-base"
 
 
 def test_executor_prompt_renders_and_states_the_check_runs_before_push() -> None:

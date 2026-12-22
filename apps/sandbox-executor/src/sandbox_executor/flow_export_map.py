@@ -69,8 +69,9 @@ EXTRA_EXPORTS: dict[str, str] = {
     "sandbox_executor.flow.stages.decomposition_summary": "_decomposition_child_lines",
     "sandbox_executor.flow.stages.execute": "_resumable_partial_branch",
     "sandbox_executor.flow.stages.intent": "_reused_intent_conflict",
-    "sandbox_executor.flow.stages.plan": "_format_entropy",
-    "sandbox_executor.flow.stages.plan_decision": "_backfill_plan_row _over_budget_failure _plan_budget_decision",
+    "sandbox_executor.flow.stages.plan_decision": (
+        "_backfill_plan_row _format_entropy _over_budget_failure _plan_budget_decision"
+    ),
     "sandbox_executor.flow.stages.review": "_checkout_execution_branch",
     "sandbox_executor.flow_guard": "SKIP_PUSH_DISPATCH_ERROR",
     "sandbox_executor.git": "run_git",

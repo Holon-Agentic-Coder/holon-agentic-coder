@@ -1189,13 +1189,11 @@
   ],
   "sandbox_executor.flow.stages.codemod_executor": [
     "RUFF_FORMAT_COMMAND",
+    "UV_LOCK_COMMAND",
     "VERIFICATION_GATES",
     "declared_codemods",
     "run_codemod_execution",
     "run_command"
-  ],
-  "sandbox_executor.flow.stages.codemod_ops_ast": [
-    "UV_LOCK_COMMAND"
   ],
   "sandbox_executor.flow.stages.decomposition": [
     "PlanDecomposition",
@@ -1237,12 +1235,12 @@
   ],
   "sandbox_executor.flow.stages.plan": [
     "PlanStage",
-    "_format_entropy",
     "run_plan_stage"
   ],
   "sandbox_executor.flow.stages.plan_decision": [
     "PlanBudget",
     "_backfill_plan_row",
+    "_format_entropy",
     "_over_budget_failure",
     "_plan_budget_decision"
   ],

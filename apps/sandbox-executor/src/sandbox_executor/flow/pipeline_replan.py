@@ -5,7 +5,7 @@ from typing import Protocol
 from sandbox_executor.budgets import MAX_REPLAN_ATTEMPTS, MAX_SUB_INTENT_DEPTH
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult, StageStatus
 from sandbox_executor.flow.stages.decomposition import _sub_intent_depth_error
-from sandbox_executor.flow.stages.plan import _format_entropy
+from sandbox_executor.flow.stages.plan_decision import _format_entropy
 from sandbox_executor.flow.stages.touch_set_guard import (
     TOUCH_SET_VIOLATION,
     _resolve_effective_touch_set,

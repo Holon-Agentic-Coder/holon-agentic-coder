@@ -269,9 +269,9 @@ TABLE_BEFORE_DERIVATION: dict[str, str] = {
     "sandbox_executor.flow.stages.execute": "ExecuteStage ExecuteState _resumable_partial_branch run_execute_stage",
     "sandbox_executor.flow.stages.execute_veto": "execution_veto_error",
     "sandbox_executor.flow.stages.intent": "IntentStage _reused_intent_conflict run_intent_stage",
-    "sandbox_executor.flow.stages.plan": "PlanStage _format_entropy run_plan_stage",
+    "sandbox_executor.flow.stages.plan": "PlanStage run_plan_stage",
     "sandbox_executor.flow.stages.plan_decision": (
-        "PlanBudget _backfill_plan_row _over_budget_failure _plan_budget_decision"
+        "PlanBudget _backfill_plan_row _format_entropy _over_budget_failure _plan_budget_decision"
     ),
     "sandbox_executor.flow.stages.plan_resume": (
         "AMBIGUOUS_PLAN_BRANCHES_HINT PlanCandidate adopt_existing_plan plan_candidates publish_planned_branches "

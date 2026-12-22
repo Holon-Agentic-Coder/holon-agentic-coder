@@ -7,9 +7,14 @@ from sandbox_executor.decomposition_rule import DecompositionDecision, InvalidPl
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult
 from sandbox_executor.flow.dispatch import _stage_failure
 from sandbox_executor.flow.git_refs import _append_ledger_row, _git_show_text, _read_ledger_rows, _resolve_branch_ref
-from sandbox_executor.flow.stages.plan import _format_entropy
 from sandbox_executor.ledger.order import utc_now_z
 from sandbox_executor.plan_paths import is_row_of_plan, recorded_plan_file
+
+
+def _format_entropy(value: Any) -> str:
+    if isinstance(value, int | float) and not isinstance(value, bool):
+        return f"{float(value):g}"
+    return str(value) if value is not None else "unknown"
 
 
 @dataclass(frozen=True)

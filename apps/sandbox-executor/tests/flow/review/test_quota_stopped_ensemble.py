@@ -47,10 +47,6 @@ def _run_one_iteration(tmp_path, monkeypatch, reviewers, fake: FakeTime):
     return ctx, result
 
 
-def _logged_quota_line(ctx) -> bool:
-    return any(line.endswith(QUOTA_LOG_LINE) for line in ctx.logs)
-
-
 @pytest.mark.parametrize("reason", [SPEND_LIMIT, NAMED_RESET])
 def test_fixture_reasons_are_read_as_quota_stops(reason):
     assert read_quota_stop(reason) is not None
@@ -68,7 +64,7 @@ def test_every_reviewer_on_quota_ends_iteration_without_ci_wait_or_tests(tmp_pat
     assert result.get("error") is None
     assert fake.sleeps == []
     assert fake.now <= 60.0
-    assert _logged_quota_line(ctx)
+    assert any(line.endswith(QUOTA_LOG_LINE) for line in ctx.logs)
 
 
 def test_one_approved_reviewer_keeps_ci_and_test_evidence_path(tmp_path, monkeypatch):
@@ -79,7 +75,7 @@ def test_one_approved_reviewer_keeps_ci_and_test_evidence_path(tmp_path, monkeyp
     ctx, _result = _run_one_iteration(tmp_path, monkeypatch, reviewers, FakeTime())
 
     assert measurement.call_count >= 1
-    assert not _logged_quota_line(ctx)
+    assert not any(line.endswith(QUOTA_LOG_LINE) for line in ctx.logs)
 
 
 def test_non_quota_failure_is_not_treated_as_all_quota(tmp_path, monkeypatch):
@@ -90,7 +86,7 @@ def test_non_quota_failure_is_not_treated_as_all_quota(tmp_path, monkeypatch):
     ctx, _result = _run_one_iteration(tmp_path, monkeypatch, reviewers, FakeTime())
 
     assert measurement.call_count >= 1
-    assert not _logged_quota_line(ctx)
+    assert not any(line.endswith(QUOTA_LOG_LINE) for line in ctx.logs)
 
 
 def test_empty_or_shapeless_reviewers_are_not_quota_stopped():

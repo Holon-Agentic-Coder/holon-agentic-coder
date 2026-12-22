@@ -33,6 +33,7 @@ from sandbox_executor.review_target import ReviewTarget
 from tests.flow.helpers import _git
 from tests.review_fakes import FakeEnsemble, clean_reviewer, install_fake_reviewers
 from tests.review_flow_repo import build_flow_worktree
+from tests.shallow_wrapper_helpers import assert_log_lines
 from tests.test_review_dispatch import EXEC_TARGET
 from tests.test_review_loop import _ensemble_ctx, _LoopStubs
 
@@ -103,22 +104,17 @@ def _run_rounds(tmp_path: Path, monkeypatch, rounds: Sequence[Round], ensemble_s
     return res, ctx, [call["size"] for call in fake.calls], calls
 
 
-def _logged(ctx: FlowContext, text: str) -> bool:
-    return any(text in line for line in ctx.logs)
-
-
 def test_744_shape_runs_one_adjudication_turn_and_approves(tmp_path, monkeypatch):
     rounds = [_all_raise_nit, _only_first_re_raises, _single_clean]
 
     res, ctx, sizes, resolver_calls = _run_rounds(tmp_path, monkeypatch, rounds)
 
-    assert not _logged(ctx, _HALT)
     assert sizes == [3, 3, 1]
     assert len(resolver_calls) == 1
     assert res["consensus"]["approved"] is True
     assert [reviewer["index"] for reviewer in res["reviewers"]] == [1, 2, 3]
-    assert _logged(ctx, _TURN_LINE) and _logged(ctx, _KEEP_LINE)
-    assert _logged(ctx, f"Adjudication turn at iteration 3 {_CLOSED_LINE}")
+    closed_line = f"Adjudication turn at iteration 3 {_CLOSED_LINE}"
+    assert_log_lines(ctx.logs, _TURN_LINE, _KEEP_LINE, closed_line, absent=[_HALT])
 
 
 def test_upheld_finding_reaches_the_resolver_and_a_second_re_raise_halts(tmp_path, monkeypatch):
@@ -128,9 +124,9 @@ def test_upheld_finding_reaches_the_resolver_and_a_second_re_raise_halts(tmp_pat
 
     assert sizes == [3, 3, 1, 3]
     assert resolver_calls == [[_NIT.summary], [_NIT.summary]]
-    assert _logged(ctx, "Adjudication turn at iteration 3 upheld 1 finding(s), sent to the resolver")
+    assert_log_lines(ctx.logs, "Adjudication turn at iteration 3 upheld 1 finding(s), sent to the resolver")
     assert sum("Adjudication turn after iteration" in line for line in ctx.logs) == 1
-    assert _logged(ctx, f"Halting review loop at iteration 4: verdict CHANGES_REQUESTED ({_HALT}")
+    assert_log_lines(ctx.logs, f"Halting review loop at iteration 4: verdict CHANGES_REQUESTED ({_HALT}")
     assert res["consensus"]["approved"] is False
 
 
@@ -147,8 +143,8 @@ def test_no_turn_while_another_objection_stands(tmp_path, monkeypatch, second_ro
     res, ctx, sizes, _calls = _run_rounds(tmp_path, monkeypatch, [_all_raise_nit, second_round])
 
     assert sizes == [3, 3]
-    assert not _logged(ctx, "Adjudication turn")
-    assert _logged(ctx, f"Halting review loop at iteration 2: verdict CHANGES_REQUESTED ({_HALT}")
+    halt_line = f"Halting review loop at iteration 2: verdict CHANGES_REQUESTED ({_HALT}"
+    assert_log_lines(ctx.logs, halt_line, absent=["Adjudication turn"])
     assert res["consensus"]["approved"] is False
 
 
@@ -156,8 +152,8 @@ def test_an_ensemble_of_one_reviewer_never_takes_a_turn(tmp_path, monkeypatch):
     _res, ctx, sizes, _calls = _run_rounds(tmp_path, monkeypatch, [_single_re_raise, _single_re_raise], 1)
 
     assert sizes == [1, 1]
-    assert not _logged(ctx, "Adjudication turn")
-    assert _logged(ctx, f"Halting review loop at iteration 2: verdict CHANGES_REQUESTED ({_HALT}")
+    halt_line = f"Halting review loop at iteration 2: verdict CHANGES_REQUESTED ({_HALT}"
+    assert_log_lines(ctx.logs, halt_line, absent=["Adjudication turn"])
 
 
 def test_an_unreadable_role_table_or_a_stranger_blocker_allows_no_turn():
@@ -273,7 +269,7 @@ def test_a_code_change_after_the_turn_drops_it(tmp_path):
 
     assert size == 3
     assert "adjudication_turn" not in rt.context.review_state
-    assert _logged(rt.context, _DROPPED_LINE)
+    assert_log_lines(rt.context.logs, _DROPPED_LINE)
 
 
 def test_a_finding_is_adjudicated_once(tmp_path):

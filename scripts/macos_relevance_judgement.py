@@ -49,8 +49,10 @@ class Judgement:
     def lines(self) -> list[str]:
         decision = self.decision
         head = f"macos-relevance-gate: {'skip' if decision.skip else 'run'} ({decision.rule}): {decision.detail}"
+        # why: a changed path is untrusted, so a non-printable character must never inject a log command.
+        shown = "".join(char if char.isprintable() else "?" for char in head.rstrip())
         judged = [verdict_line(verdict) for verdict in self.verdicts]
-        return [printable(head.rstrip()), *judged, *([SKIP_SENTENCES[decision.rule]] if decision.skip else [])]
+        return [shown, *judged, *([SKIP_SENTENCES[decision.rule]] if decision.skip else [])]
 
 
 def verdict_line(verdict: Verdict) -> str:
@@ -58,12 +60,9 @@ def verdict_line(verdict: Verdict) -> str:
     moved = f" <- {change.old_path}" if change.old_path and change.old_path != change.path else ""
     why = f"  {verdict.side}:{verdict.reason}" if verdict.sensitive else ""
     kind = "sensitive" if verdict.sensitive else "neutral"
-    return printable(f"  {kind:<9} {change.status} {change.path}{moved}{why}")
-
-
-def printable(text: str) -> str:
+    line = f"  {kind:<9} {change.status} {change.path}{moved}{why}"
     # why: a changed path is untrusted, so a non-printable character must never inject a log command.
-    return "".join(char if char.isprintable() else "?" for char in text)
+    return "".join(char if char.isprintable() else "?" for char in line)
 
 
 def verdicts_decision(verdicts: Sequence[Verdict]) -> Decision:

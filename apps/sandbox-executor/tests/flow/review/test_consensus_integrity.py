@@ -13,7 +13,7 @@ from sandbox_executor.flow.review.adjudication import (
     _filter_adjudicated_findings,
     record_nit_rejections,
 )
-from sandbox_executor.flow.review.approval_gates import approved
+from sandbox_executor.flow.review.approval_gates import diff_gate_holds, pipeline_gate_holds
 from sandbox_executor.flow.review.verdict import (
     _finding_outcome_blockers,
     consensus_blockers,
@@ -602,5 +602,5 @@ def test_clean_reviewers_with_green_ci_hold_both_gates(tmp_path, monkeypatch):
         res = run_review_loop(ctx, target=EXEC_TARGET, max_iterations=1, ensemble_size=3)
 
     assert res["consensus"]["approved"] is True
-    assert approved(ctx, str(tmp_path), FAKE_HEAD_SHA) is True
+    assert (diff_gate_holds(ctx, str(tmp_path), FAKE_HEAD_SHA) and pipeline_gate_holds(ctx, FAKE_HEAD_SHA)) is True
     assert not any("Gate drift" in line for line in ctx.logs)

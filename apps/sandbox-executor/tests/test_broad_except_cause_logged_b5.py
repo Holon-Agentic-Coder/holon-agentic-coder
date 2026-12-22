@@ -30,12 +30,11 @@ from tests.test_broad_except_cause_logged_b4 import (
 SCOPED_MODULES = ("flow/review/resolver.py", "flow/review/loop_iteration.py")
 
 CALL_SITES = (
-    ("flow/review/resolver.py", "_dispatch_review_resolver", "resolver container dispatch"),
-    ("flow/review/resolver.py", "_run_resolver_pass", "resolver run"),
-    ("flow/review/loop_iteration.py", "_attempt_pr_create", "pull request creation"),
+    ("flow/review/resolver.py", "_dispatch_review_resolver", "_logged_resolver_dispatch_failure"),
+    ("flow/review/resolver.py", "_run_resolver_pass", "_logged_resolver_run_failure"),
+    ("flow/review/loop_iteration.py", "_attempt_pr_create", "_logged_pr_creation_failure"),
 )
 
-HELPER_NAME = "_log_swallowed_review_failure"
 HELPER_LOGGER = "sandbox_executor.flow.review.swallowed_review_failure"
 SENTINEL = "SENTINEL-CREDENTIAL-SHOULD-NEVER-BE-LOGGED"
 PLAN_BRANCH = "I-1-parent/P-2-agent-model/_"
@@ -67,15 +66,16 @@ def _first_statement(handler: ast.ExceptHandler) -> ast.stmt:
     return next(statement for statement in handler.body if not isinstance(statement, ast.Import | ast.ImportFrom))
 
 
-def _logged_operation(handler: ast.ExceptHandler) -> Any:
+def _first_call(handler: ast.ExceptHandler) -> ast.Call | None:
     first = _first_statement(handler)
-    if not isinstance(first, ast.Expr) or not isinstance(first.value, ast.Call):
+    if not isinstance(first, ast.Expr | ast.Return) or not isinstance(first.value, ast.Call):
         return None
-    call = first.value
-    if _called_name(call) != HELPER_NAME or len(call.args) != 2 or call.keywords:
-        return None
-    operation = call.args[0]
-    return operation.value if isinstance(operation, ast.Constant) else None
+    return first.value
+
+
+def _called_helper(handler: ast.ExceptHandler) -> str:
+    call = _first_call(handler)
+    return _called_name(call) if call is not None and not call.keywords else ""
 
 
 @pytest.mark.parametrize("module", SCOPED_MODULES + EARLIER_B3 + EARLIER_B4)
@@ -101,21 +101,23 @@ def test_reused_detector_passes_a_raising_logging_or_narrow_handler(source: str)
     assert unlogged_cause_line_numbers(source) == []
 
 
-@pytest.mark.parametrize(("module", "function_name", "operation"), CALL_SITES)
-def test_handler_logs_its_operation_and_bound_exception_first(module: str, function_name: str, operation: str) -> None:
+@pytest.mark.parametrize(("module", "function_name", "helper_name"), CALL_SITES)
+def test_handler_logs_its_operation_and_bound_exception_first(
+    module: str, function_name: str, helper_name: str
+) -> None:
     tree = _module_tree(module)
     function = _function_named(tree, function_name)
     handlers = [
         handler
         for handler in ast.walk(function)
-        if isinstance(handler, ast.ExceptHandler) and _logged_operation(handler) == operation
+        if isinstance(handler, ast.ExceptHandler) and _called_helper(handler) == helper_name
     ]
     assert len(handlers) == 1
     handler = handlers[0]
     assert isinstance(handler.type, ast.Name) and handler.type.id == "Exception"
-    call = _first_statement(handler).value
-    assert isinstance(call, ast.Call)
-    exception_argument = call.args[1]
+    call = _first_call(handler)
+    assert call is not None
+    exception_argument = call.args[-1]
     assert isinstance(exception_argument, ast.Name)
     assert handler.name is not None
     assert exception_argument.id == handler.name

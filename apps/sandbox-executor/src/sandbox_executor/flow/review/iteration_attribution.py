@@ -35,16 +35,13 @@ class _IterationRecord:
 class _AttributedIterationTimer(StageTimer):
     def __init__(self, stage: str, budget_seconds: float | None, clock: Callable[[], float]) -> None:
         super().__init__(stage, budget_seconds, clock)
-        self._iteration_started = self._start
+        self.iteration_started = self._start
         self.ci_wait_seconds: float | None = None
 
     def credit(self, seconds: float) -> None:
         # why: every credit on the iteration timer is CI waiting excluded from the iteration budget.
         self.ci_wait_seconds = (self.ci_wait_seconds or 0.0) + max(0.0, seconds)
         super().credit(seconds)
-
-    def wall_seconds(self, ended: float) -> float:
-        return max(0.0, ended - self._iteration_started)
 
 
 def _measured_seconds(phases: Sequence[_LabelledPhase]) -> list[float]:
@@ -110,6 +107,6 @@ def _attributed_iteration(rt: _LoopRuntime, iteration: int) -> Generator[_Attrib
         yield timer
     finally:
         delattr(rt.context, _ITERATION_RECORD_ATTR)
-        wall_seconds = timer.wall_seconds(rt.clock())
+        wall_seconds = max(0.0, rt.clock() - timer.iteration_started)
         phases = _iteration_phases(rt.context, record, timer)
         rt.context.log(_format_iteration_attribution(iteration, wall_seconds, phases))

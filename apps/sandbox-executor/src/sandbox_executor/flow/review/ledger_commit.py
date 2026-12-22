@@ -1,9 +1,10 @@
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import logging
 import os
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Iterator
 from dataclasses import dataclass
 
 from sandbox_executor.entrypoint.execution_workspace import ENGINE_OWNED_LEDGER_PATHS, workspace_mounted
@@ -31,12 +32,20 @@ def _set_review_push_batching(context: FlowContext, enabled: bool) -> None:
     setattr(context, _APPROVED_HEAD_ATTR, set())
 
 
-def _is_review_push_batching(context: FlowContext) -> bool:
-    return bool(getattr(context, _BATCH_PUSH_ATTR, False))
+@contextlib.contextmanager
+def review_push_batching_suspended(context: FlowContext) -> Iterator[None]:
+    was_batching = bool(getattr(context, _BATCH_PUSH_ATTR, False))
+    if was_batching:
+        setattr(context, _BATCH_PUSH_ATTR, False)
+    try:
+        yield
+    finally:
+        if was_batching:
+            setattr(context, _BATCH_PUSH_ATTR, True)
 
 
 def _can_batch_branch_push(context: FlowContext, branch: str | None) -> bool:
-    if not branch or not _is_review_push_batching(context):
+    if not branch or not getattr(context, _BATCH_PUSH_ATTR, False):
         return False
     return _ledger_branch(context) == branch
 

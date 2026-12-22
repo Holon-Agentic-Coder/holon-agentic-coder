@@ -147,14 +147,18 @@ def test_iteration_timer_accumulates_credits_as_ci_wait_and_keeps_them_in_the_wa
 
     assert timer.ci_wait_seconds == pytest.approx(50.0)
     assert timer.elapsed() == pytest.approx(10.0)
-    assert timer.wall_seconds(160.0) == pytest.approx(60.0)
+    assert 160.0 - timer.iteration_started == pytest.approx(60.0)
     assert clock.reads == 2
 
 
 def test_iteration_timer_wall_seconds_never_go_negative() -> None:
-    timer = _AttributedIterationTimer("review", None, _ScriptedClock(100.0))
+    rt = _runtime(_ScriptedClock(100.0, 90.0))
 
-    assert timer.wall_seconds(90.0) == 0.0
+    with _attributed_iteration(rt, 1):
+        pass
+
+    [attribution] = _attributions(rt.context)
+    assert attribution.group(2) == "0.0"
 
 
 def test_reviewer_phase_outside_an_iteration_never_reads_the_clock() -> None:

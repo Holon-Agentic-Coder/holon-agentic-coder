@@ -7,7 +7,6 @@ from datetime import UTC, datetime
 from typing import Any
 
 _EARLIEST = datetime.min.replace(tzinfo=UTC)
-_UTC_Z_FORMAT = "%Y-%m-%dT%H:%M:%S.%fZ"
 
 
 def parse_created_at(value: object) -> datetime | None:
@@ -52,10 +51,11 @@ def merge_by_instant(canonical_rows: list[dict[str, Any]], fragment_rows: list[d
     return interleave_by_instant(canonical_rows, canonical_instants, timed) + untimed
 
 
-def utc_now_z() -> str:
-    return datetime.now(UTC).strftime(_UTC_Z_FORMAT)
+def utc_now_z(now: datetime | None = None) -> str:
+    instant = now or datetime.now(UTC)
+    return instant.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
 def to_utc_z(value: object) -> str | None:
     instant = parse_created_at(value)
-    return None if instant is None else instant.astimezone(UTC).strftime(_UTC_Z_FORMAT)
+    return None if instant is None else utc_now_z(instant)

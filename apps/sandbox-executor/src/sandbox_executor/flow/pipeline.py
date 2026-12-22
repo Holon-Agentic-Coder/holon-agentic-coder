@@ -303,8 +303,7 @@ class PipelineEngine(_ReplanMixin, _StageBudgetMixin):
 
     def _skip_calibration(self) -> None:
         self.context.log("Stage 5 (CALIBRATE) skipped due to --skip-calibrate flag.")
-        skipped = StageResult(stage=FlowStage.CALIBRATE, status=StageStatus.SKIPPED, payload={"skipped_by_flag": True})
-        self._record_stage(FlowStage.CALIBRATE, skipped)
+        self._record_stage(FlowStage.CALIBRATE, self._run_calibrate_stage())
 
 
 def _stamp_stage_runner(context: FlowContext, result: StageResult) -> None:

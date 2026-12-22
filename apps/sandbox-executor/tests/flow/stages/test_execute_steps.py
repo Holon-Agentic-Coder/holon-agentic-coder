@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from typing import Any
 
 import pytest
 from sandbox_executor.decomposition_rule import DECISION_DECOMPOSED, DECISION_OVER_BUDGET, DecompositionDecision
 from sandbox_executor.flow import FlowContext, FlowStage, StageResult, StageStatus
-from sandbox_executor.flow.stages.execute import ExecuteStage
+from sandbox_executor.flow.dispatch import _stage_failure
+from sandbox_executor.flow.stages.execute import ExecuteStage, run_execute_stage
 from sandbox_executor.git import EMPTY_DIFF_STATUS
 
 from tests.flow.stages.test_execute import (
@@ -93,7 +95,6 @@ def test_steps_run_in_the_documented_order(ctx):
     stage = ExecuteStage(ctx)
     assert [step.__name__ for step in stage.steps()] == [
         "preflight",
-        "check_token_scopes",
         "admit_and_refresh_plan",
         "resume_point",
         "salvage_partial",
@@ -105,12 +106,12 @@ def test_steps_run_in_the_documented_order(ctx):
 
 
 def test_run_stops_at_the_first_step_result_and_logs_the_start(ctx, monkeypatch):
-    stage = ExecuteStage(ctx)
     stop = StageResult(stage=FlowStage.EXECUTE, status=StageStatus.FAILED, error="stop")
     later = _Recorder()
+    monkeypatch.setattr(ExecuteStage, "preflight", lambda _self: None)
     monkeypatch.setattr(ExecuteStage, "admit_and_refresh_plan", lambda _self: stop)
     monkeypatch.setattr(ExecuteStage, "resume_point", later)
-    assert stage.run() is stop
+    assert run_execute_stage(ctx) is stop
     assert later.calls == []
     assert "Starting Stage 3: Plan Execution" in ctx.logs[0]
 
@@ -374,12 +375,16 @@ SECONDS_STAMP = r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z"
 
 
 def run_only(stage: ExecuteStage, monkeypatch: pytest.MonkeyPatch, *steps: str) -> StageResult:
-    stage.steps = lambda: tuple(getattr(stage, name) for name in steps)  # type: ignore[method-assign]
+    def prepared_steps(live: ExecuteStage) -> tuple[Callable[[], StageResult | None], ...]:
+        live.state = stage.state
+        return tuple(getattr(live, name) for name in steps)
+
     with monkeypatch.context() as mp:
+        mp.setattr(ExecuteStage, "steps", prepared_steps)
         mp.setattr(f"{OUTCOME}._resolve_branch_ref", lambda *_a, **_kw: "plan-sha")
         mp.setattr(f"{OUTCOME}.changed_paths", lambda *_a, **_kw: [])
         mp.setattr(SUPERSEDING_WRITER, lambda *_a, **_kw: None)
-        return stage.run()
+        return run_execute_stage(stage.context, stage.resume_partial)
 
 
 def parked_lines(ctx: FlowContext) -> list[str]:
@@ -480,27 +485,26 @@ def test_failure_without_quota_cause_has_no_park(ctx, monkeypatch, steps, row, e
 
 def test_successful_run_has_no_park(ctx, monkeypatch):
     stage = prepared_stage(ctx, summary_row=summary_row(summary=QUOTA_SUMMARY))
-    stage.steps = lambda: ()  # type: ignore[method-assign]
     monkeypatch.setattr(f"{EXECUTE}.touch_set_violation_result", lambda *_a, **_kw: None)
-    result = stage.run()
+    result = run_only(stage, monkeypatch)
     assert result.status == StageStatus.SUCCESS
     assert "quota_park" not in result.payload
     assert parked_lines(ctx) == []
 
 
-def test_quota_failure_steps_down_and_retries_from_the_partial_work(ctx):
-    stage = prepared_stage(ctx, summary_row=summary_row("failure", summary=QUOTA_SUMMARY))
-    start_time = stage.state.start_time
+def test_quota_failure_steps_down_and_retries_from_the_partial_work(ctx, monkeypatch):
     attempts: list[tuple[str, bool, str, Any]] = []
 
-    def run_steps() -> StageResult:
-        attempts.append((ctx.model, stage.resume_partial, stage.state.start_time, stage.state.summary_row))
+    def run_steps(live: ExecuteStage) -> StageResult:
+        attempts.append((ctx.model, live.resume_partial, live.state.start_time, live.state.summary_row))
         if len(attempts) == 1:
-            return stage._fail(RECORDED_STATUS_ERROR)
+            live.state.summary_row = summary_row("failure", summary=QUOTA_SUMMARY)
+            return _stage_failure(ctx, FlowStage.EXECUTE, live.state.start_time, RECORDED_STATUS_ERROR)
         return StageResult(stage=FlowStage.EXECUTE, status=StageStatus.SUCCESS, payload={"status": "success"})
 
-    stage._run_steps = run_steps  # type: ignore[method-assign]
-    result = stage.run()
+    monkeypatch.setattr(ExecuteStage, "_run_steps", run_steps)
+    result = run_execute_stage(ctx)
+    start_time = attempts[0][2]
 
     assert result.status == StageStatus.SUCCESS
     assert [attempt[:3] for attempt in attempts] == [

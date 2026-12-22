@@ -1208,9 +1208,11 @@
   ],
   "sandbox_executor.flow.stages.execute": [
     "ExecuteStage",
-    "ExecuteState",
     "_resumable_partial_branch",
     "run_execute_stage"
+  ],
+  "sandbox_executor.flow.stages.execute_outcome": [
+    "ExecuteState"
   ],
   "sandbox_executor.flow.stages.execute_veto": [
     "execution_veto_error"

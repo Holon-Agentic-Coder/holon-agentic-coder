@@ -107,8 +107,7 @@ TABLE_BEFORE_DERIVATION: dict[str, str] = {
     ),
     "sandbox_executor.flow.github.ci_reverify": "rerun_note",
     "sandbox_executor.flow.github.ci_wait": (
-        "CiWaitPolicy CiWaitResult is_pending_only next_poll_interval pending_check_names settle_pending_ci "
-        "wait_for_pending_ci"
+        "CiWaitPolicy CiWaitResult is_pending_only pending_check_names settle_pending_ci wait_for_pending_ci"
     ),
     "sandbox_executor.flow.github.forge": "GitForge",
     "sandbox_executor.flow.github.merge": "BranchMerge merge_branch_detailed",
@@ -119,14 +118,13 @@ TABLE_BEFORE_DERIVATION: dict[str, str] = {
     "sandbox_executor.flow.github.pr": (
         "_resolve_commit_ref check_pr_mergeability create_or_update_pr format_review_git_trailers"
     ),
-    "sandbox_executor.flow.github.pr_head": "pr_head_sha",
     "sandbox_executor.flow.github.pr_metadata": "generate_semantic_pr_metadata",
     "sandbox_executor.flow.github.review_policy": (
         "CommentAttempt ReviewAttempt comment_not_attempted_output gh_unavailable_outcome posting_outcome "
         "review_failed_output review_flag review_submitted_output"
     ),
     "sandbox_executor.flow.github.review_post": "post_pr_review_consensus",
-    "sandbox_executor.flow.github.stage5_test_failure": "check_log_text record_stage5_test_failure",
+    "sandbox_executor.flow.github.stage5_test_failure": "check_log_failures record_stage5_test_failure",
     "sandbox_executor.flow.github.token_scopes": (
         "TokenScopeReport doctor_lines fetch_scopes resolve_github_token scope_report touches_workflows "
         "workflow_scope_error"

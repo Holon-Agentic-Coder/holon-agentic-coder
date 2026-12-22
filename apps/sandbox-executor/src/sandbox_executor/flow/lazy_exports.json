@@ -276,11 +276,11 @@
     "GitHubAdapter",
     "MERGEABILITY_FIELDS",
     "MERGE_TIMEOUT_SECONDS",
+    "PR_HEAD_TIMEOUT_SECONDS",
     "PR_TIMEOUT_SECONDS",
     "RERUN_RUN_TIMEOUT_SECONDS",
     "merge_argv",
     "parse_gh_json",
-    "pr_lifecycle_view",
     "pr_set_draft_state"
   ],
   "sandbox_executor.flow.github.adapter_runner": [
@@ -329,8 +329,8 @@
     "PR_HEAD_LAGGED_REASON",
     "check_final_head_ci",
     "classify_final_head",
-    "format_final_head_ci",
-    "not_pushed_record"
+    "final_head_record",
+    "format_final_head_ci"
   ],
   "sandbox_executor.flow.github.ci_final_head_rerun": [
     "BOOKKEEPING_PATH_PREFIXES"
@@ -408,7 +408,6 @@
     "CiWaitPolicy",
     "CiWaitResult",
     "is_pending_only",
-    "next_poll_interval",
     "pending_check_names",
     "settle_pending_ci",
     "wait_for_pending_ci"
@@ -434,7 +433,6 @@
     "merge_branch_detailed",
     "merge_child_pr",
     "merge_into_branch",
-    "run_gh",
     "view_pr"
   ],
   "sandbox_executor.flow.github.merge_method": [
@@ -481,10 +479,6 @@
     "HaltRootCause",
     "classify_halt_cause"
   ],
-  "sandbox_executor.flow.github.pr_head": [
-    "PR_HEAD_TIMEOUT_SECONDS",
-    "pr_head_sha"
-  ],
   "sandbox_executor.flow.github.pr_hold_clear": [
     "clear_held_pr",
     "hold_cleared_marker"
@@ -498,7 +492,6 @@
     "pull_request_links",
     "qualify_issue_reference",
     "repo_name_from_pull_request_url",
-    "short_repo_name",
     "superseded_by_sentence"
   ],
   "sandbox_executor.flow.github.pr_metadata": [
@@ -525,9 +518,13 @@
   "sandbox_executor.flow.github.review_post": [
     "post_pr_review_consensus"
   ],
+  "sandbox_executor.flow.github.shallow_wrapper_helpers": [
+    "PR_LIFECYCLE_FIELDS",
+    "open_pr_lifecycle"
+  ],
   "sandbox_executor.flow.github.stage5_test_failure": [
     "UNKNOWN_EXECUTION_ID",
-    "check_log_text",
+    "check_log_failures",
     "record_stage5_test_failure"
   ],
   "sandbox_executor.flow.github.token_scopes": [
@@ -567,10 +564,7 @@
     "fetch_merge_queue_length",
     "fetch_merged_pull_request_nodes",
     "guard_read_only_gh_args",
-    "high_water_mark",
     "load_watch_state",
-    "merged_pull_request_from_node",
-    "parse_timestamp",
     "repo_from_remote",
     "save_watch_state",
     "select_new_merged_pull_requests",

@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any
 from sandbox_executor.flow.github.ci_failure_detail import DetailLookup, gh_detail_lookup, parse_run_id
 from sandbox_executor.flow.github.ci_head_checks import _run_gh
 from sandbox_executor.flow.github.ci_wait import pending_check_names, wait_for_pending_ci
-from sandbox_executor.flow.github.stage5_test_failure import check_log_text, recorded_failure_ids
+from sandbox_executor.flow.github.stage5_test_failure import check_log_failures
 from sandbox_executor.flow.review.carried_findings import deserialize_carried
 from sandbox_executor.flow.review.ci_failure_routing import (
     DEFECT,
@@ -73,8 +73,8 @@ def _log_evidence(check: dict[str, Any], lookup: LogLookup) -> tuple[list[str], 
         output = None
     if not output:
         return [], ""
-    text = check_log_text(output)
-    return list(recorded_failure_ids(text)), _log_tail(text)
+    ids, text = check_log_failures(output)
+    return list(ids), _log_tail(text)
 
 
 def _bucket_of(check: Any) -> str:

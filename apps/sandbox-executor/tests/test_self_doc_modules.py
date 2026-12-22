@@ -127,10 +127,10 @@ GOVERNED_MODULES_BY_PACKAGE: dict[str, tuple[str, ...]] = {
         "merge_method.py",
         "mergeability_policy.py",
         "pr.py",
-        "pr_head.py",
         "pr_metadata.py",
         "review_policy.py",
         "review_post.py",
+        "shallow_wrapper_helpers.py",
         "token_scopes.py",
     ),
     "knowledge": (

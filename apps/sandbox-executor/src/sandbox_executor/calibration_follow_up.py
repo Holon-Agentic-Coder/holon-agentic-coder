@@ -24,7 +24,7 @@ from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.github.adapter import GitHubAdapter, parse_gh_json
 from sandbox_executor.flow.github.adapter_runner import GhResult
 from sandbox_executor.flow.github.ci_policy import summarise_ci_checks
-from sandbox_executor.flow.github.ci_wait import next_poll_interval
+from sandbox_executor.flow.github.ci_wait import CI_WAIT_POLL_CEILING_SECONDS
 from sandbox_executor.flow.github.mergeability_policy import gh_view_verdict
 from sandbox_executor.flow.stage5 import Stage5Outcome, run_stage5
 from sandbox_executor.flow.stage5_verdict import resolve_execution_verdict
@@ -269,7 +269,7 @@ def _read_mergeability(adapter: GitHubAdapter, follow_up: str) -> tuple[str, boo
 
 def _pause(seams: FollowUpSeams, deadline: float, interval: float) -> float:
     seams.sleep(max(0.0, min(interval, deadline - seams.clock())))
-    return next_poll_interval(interval)
+    return min(interval * 2, CI_WAIT_POLL_CEILING_SECONDS)
 
 
 def wait_for_follow_up_gate(seams: FollowUpSeams, follow_up: str) -> FollowUpGate:

@@ -14,7 +14,7 @@ from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult, S
 from sandbox_executor.flow.github import ci_reverify
 from sandbox_executor.flow.github.ci_failure_detail import short_sha
 from sandbox_executor.flow.github.ci_reverify import _gh_failed_check_output, reverify_and_report
-from sandbox_executor.flow.github.stage5_test_failure import check_log_text as _check_log_text
+from sandbox_executor.flow.github.stage5_test_failure import check_log_failures
 from sandbox_executor.ledger.merged import read_merged_rows
 
 APPROVED = "a" * 40
@@ -148,15 +148,16 @@ def test_gh_lookup_error_gives_empty_output() -> None:
 
 
 def test_log_prefix_is_stripped_before_parsing() -> None:
-    cleaned = _check_log_text(CAPTURED_LOG)
+    ids, cleaned = check_log_failures(CAPTURED_LOG)
 
     assert cleaned.splitlines()[0] == PYTEST_LINES[0]
-    assert recorded_failure_ids(cleaned) == (ALPHA, BETA)
-    assert _check_log_text("\n".join(PYTEST_LINES)) == "\n".join(PYTEST_LINES)
+    assert ids == recorded_failure_ids(cleaned) == (ALPHA, BETA)
+    assert check_log_failures("\n".join(PYTEST_LINES))[1] == "\n".join(PYTEST_LINES)
 
 
 def test_log_content_tabs_survive_prefix_stripping() -> None:
-    assert _check_log_text("unit-tests\tRun tests\tE       assert 'a\tb' == 'ab'") == "E       assert 'a\tb' == 'ab'"
+    _, cleaned = check_log_failures("unit-tests\tRun tests\tE       assert 'a\tb' == 'ab'")
+    assert cleaned == "E       assert 'a\tb' == 'ab'"
 
 
 def test_branch_without_execution_segment_uses_one_unknown_id(context: FlowContext, tmp_path: Path) -> None:

@@ -3,6 +3,7 @@ from __future__ import annotations
 import contextlib
 from collections.abc import Iterator
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -72,6 +73,10 @@ class ChildReviews:
         return halted_review(number, self.gh.prs[number]["url"], status=self.review_status)
 
 
+def _adapter_over(gh: FakeGitHub) -> Any:
+    return lambda cwd: SimpleNamespace(gh=lambda args: gh(args, cwd))
+
+
 @contextlib.contextmanager
 def decomposed_flow(origin: Path, tmp_path: Path, **review_options: Any) -> Iterator[ChildReviews]:
     scratch = tmp_path / "fake-gh"
@@ -79,5 +84,5 @@ def decomposed_flow(origin: Path, tmp_path: Path, **review_options: Any) -> Iter
     reviews = ChildReviews(FakeGitHub(origin, scratch), **review_options)
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr("sandbox_executor.flow.pipeline.run_review_stage", reviews)
-        mp.setattr("sandbox_executor.flow.github.merge.run_gh", reviews.gh)
+        mp.setattr("sandbox_executor.flow.github.merge.GitHubAdapter", _adapter_over(reviews.gh))
         yield reviews

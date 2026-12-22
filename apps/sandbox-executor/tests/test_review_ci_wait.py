@@ -18,7 +18,6 @@ from sandbox_executor.flow.github.ci_policy import CORE_WORKFLOWS_PENDING_CHECK_
 from sandbox_executor.flow.github.ci_wait import (
     CI_WAIT_POLL_CEILING_SECONDS,
     CiWaitPolicy,
-    next_poll_interval,
     wait_for_pending_ci,
 )
 from sandbox_executor.flow.review import loop as loop_module
@@ -177,11 +176,22 @@ def test_back_off_grows_to_its_ceiling_and_no_further():
     wait_for_pending_ci(RecordingContext(), CallRecorder(default=PENDING), dict(PENDING), policy_clamped)
     assert fake_clamped.sleeps == [15.0, 15.0, 5.0]
 
-    assert next_poll_interval(5.0) == 10.0
-    assert next_poll_interval(10.0) == 15.0
-    assert next_poll_interval(15.0) == 15.0
-    assert next_poll_interval(120.0) == 15.0
-    assert next_poll_interval(500.0, 120.0) == 120.0
+
+@pytest.mark.parametrize(
+    ("poll_interval", "ceiling", "second_sleep"),
+    [
+        (5.0, CI_WAIT_POLL_CEILING_SECONDS, 10.0),
+        (10.0, CI_WAIT_POLL_CEILING_SECONDS, 15.0),
+        (15.0, CI_WAIT_POLL_CEILING_SECONDS, 15.0),
+        (120.0, CI_WAIT_POLL_CEILING_SECONDS, 15.0),
+        (500.0, 120.0, 120.0),
+    ],
+)
+def test_each_poll_doubles_the_interval_up_to_the_ceiling(poll_interval, ceiling, second_sleep):
+    fake = FakeTime()
+    policy = CiWaitPolicy(1800.0, poll_interval, ceiling, clock=fake.clock, sleep=fake.sleep)
+    wait_for_pending_ci(RecordingContext(), CallRecorder(dict(PENDING), dict(PASSED)), dict(PENDING), policy)
+    assert fake.sleeps == [min(poll_interval, ceiling), second_sleep]
 
 
 def test_wait_ends_as_soon_as_nothing_is_pending():

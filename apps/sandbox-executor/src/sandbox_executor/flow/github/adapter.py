@@ -22,6 +22,7 @@ from sandbox_executor.flow.github.rest_client import RestClient, RestClientError
 logger = logging.getLogger(__name__)
 
 PR_TIMEOUT_SECONDS = 60
+PR_HEAD_TIMEOUT_SECONDS = 10.0
 MERGE_TIMEOUT_SECONDS = 120
 RERUN_RUN_TIMEOUT_SECONDS = 30.0
 CI_CHECK_FIELDS = "bucket,name,state,event,workflow,link"
@@ -31,7 +32,6 @@ ALLOWED_MERGE_FLAGS = ("--merge", "--squash")
 
 _PR_VIEW_FIELDS = "number,title,state"
 _INACTIVE_PR_STATES = frozenset({"MERGED", "CLOSED"})
-_PR_LIFECYCLE_FIELDS = "number,state,isDraft,comments"
 _PR_HEAD_SHA_FIELD = "headRefOid"
 _PULL_NUMBER_PATTERN = re.compile(r"/pull/(\d+)")
 _MISSING_GH_EXIT_CODE = 127
@@ -241,9 +241,11 @@ class GitHubAdapter(GitForge):
             logger.warning("gh run rerun %s failed (exit %s): %s", run_id, result.returncode, reason)
         return result.ok
 
-    def gh(self, args: list[str], cwd: str | None = None) -> subprocess.CompletedProcess[str]:
+    def gh(
+        self, args: list[str], cwd: str | None = None, *, timeout: float = MERGE_TIMEOUT_SECONDS
+    ) -> subprocess.CompletedProcess[str]:
         env = gh_env(self.proxy_env)
-        result = spawn_gh(self._runner(), args, cwd or self.repo_dir, MERGE_TIMEOUT_SECONDS, env)
+        result = spawn_gh(self._runner(), args, cwd or self.repo_dir, timeout, env)
         return subprocess.CompletedProcess(["gh", *args], result.returncode, result.stdout, result.stderr)
 
     def _pr_head_sha_from_clients(self, pr_number: int) -> str | None:
@@ -282,10 +284,6 @@ def merge_argv(number: int | str, flag: str, head_sha: str) -> list[str]:
     if flag not in ALLOWED_MERGE_FLAGS or not head_sha:
         raise ValueError(f"refusing gh pr merge with flag {flag!r} and head {head_sha!r}")
     return ["pr", "merge", str(number), flag, "--match-head-commit", head_sha]
-
-
-def pr_lifecycle_view(adapter: GitHubAdapter, target: str) -> GhResult:
-    return adapter._gh(["pr", "view", target, "--json", _PR_LIFECYCLE_FIELDS], PR_TIMEOUT_SECONDS)
 
 
 def pr_set_draft_state(adapter: GitHubAdapter, target: str, *, draft: bool) -> GhResult:

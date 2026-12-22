@@ -32,7 +32,7 @@ from sandbox_executor.flow.calibrate_target_sync import (
 )
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult, StageStatus
 from sandbox_executor.flow.dispatch import _stage_failure
-from sandbox_executor.flow.github.ci_final_head import check_final_head_ci, format_final_head_ci, not_pushed_record
+from sandbox_executor.flow.github.ci_final_head import check_final_head_ci, final_head_record, format_final_head_ci
 from sandbox_executor.flow.github.ci_reverify import RED, blocked_error, reverify_and_report
 from sandbox_executor.flow.ledger_warning import _warn_ledger_failure
 from sandbox_executor.flow.review.conflict_gate import _stage5_conflict_gate
@@ -236,9 +236,9 @@ def _publish_and_supersede(
 
 def _final_head_ci(context: FlowContext, pushed: bool, follow_up: dict[str, Any] | None) -> dict[str, Any]:
     if follow_up:
-        return {**not_pushed_record(), "reason": "PR already merged; the execution branch was not pushed"}
+        return final_head_record("skipped", "PR already merged; the execution branch was not pushed")
     if not pushed:
-        return not_pushed_record()
+        return final_head_record("skipped", "nothing pushed")
     return check_final_head_ci(context, context.target_worktree, str(context.execution_branch))
 
 

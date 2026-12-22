@@ -151,7 +151,7 @@ class FakeGitHub:
     def rerun_failed(self, run_id: str, timeout: float = 60) -> bool:
         return not self._call("rerun_failed", run_id, timeout) and self.rerun_ok
 
-    def gh(self, args: list[str], cwd: str | None = None) -> subprocess.CompletedProcess[str]:
+    def gh(self, args: list[str], cwd: str | None = None, *, timeout: float = 120) -> subprocess.CompletedProcess[str]:
         self.calls.append(("gh", (list(args), cwd)))
         if self.cli is None:
             raise AssertionError(f"FakeGitHub has no cli backend for gh {args}")

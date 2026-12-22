@@ -4,7 +4,7 @@ import contextlib
 import dataclasses
 import logging
 import os
-from collections.abc import Callable, Collection, Iterator
+from collections.abc import Callable, Collection, Generator
 from dataclasses import dataclass
 
 from sandbox_executor.entrypoint.execution_workspace import ENGINE_OWNED_LEDGER_PATHS, workspace_mounted
@@ -33,7 +33,7 @@ def _set_review_push_batching(context: FlowContext, enabled: bool) -> None:
 
 
 @contextlib.contextmanager
-def review_push_batching_suspended(context: FlowContext) -> Iterator[None]:
+def _review_push_batching_suspended(context: FlowContext) -> Generator[None]:
     was_batching = bool(getattr(context, _BATCH_PUSH_ATTR, False))
     if was_batching:
         setattr(context, _BATCH_PUSH_ATTR, False)

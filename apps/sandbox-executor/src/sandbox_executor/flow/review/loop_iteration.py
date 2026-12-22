@@ -110,7 +110,7 @@ def _prepare_target_and_pr(rt: _LoopRuntime, state: loop_state._ReviewLoopState)
 
 
 def _sync_carried_target(rt: _LoopRuntime, target: Any, iteration: int) -> tuple[Any, str | None]:
-    with ledger_commit.review_push_batching_suspended(rt.context):
+    with ledger_commit._review_push_batching_suspended(rt.context):
         return sync_after_resolver_turn(rt.context, target, rt.target_branch, iteration)
 
 

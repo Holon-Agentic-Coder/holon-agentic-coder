@@ -17,7 +17,6 @@ from sandbox_executor.ledger.sourced_rows import SOURCE_CANONICAL, SOURCE_IN_FLI
 from tests.flow.helpers import OTHER_HEAD, FakeGh
 from tests.test_ledger_sourced_rows import (
     CHECKED_OUT_BRANCH,
-    EXECUTIONS,
     HEAD_ONLY_NEEDLE,
     OTHER_PULL_REQUEST,
     OTHER_REF,
@@ -118,7 +117,7 @@ def test_no_in_flight_prints_the_previous_rows_and_makes_no_gh_call(
     assert (run.exit_code, run.stderr) == (0, "")
     assert ledgers.gh.calls == []
     assert run.labels() == on_checked_out_branch(ledgers.expected_labels)
-    assert run.stored_rows() == query_ledger(ledgers.ledger_paths[EXECUTIONS])
+    assert run.stored_rows() == query_ledger(ledgers.ledger_path())
 
 
 def test_failed_discovery_still_prints_canonical_and_pending_rows(
@@ -185,7 +184,7 @@ def ledger_copy(ledgers: ThreeSourceLedgers, tmp_path: Path, monkeypatch: pytest
     monkeypatch.setattr(ledger_command, "read_in_flight_ledger_rows", unreachable_reader)
     copies = tmp_path / "copies"
     copies.mkdir()
-    return str(shutil.copyfile(ledgers.ledger_paths[EXECUTIONS], copies / "executions.jsonl"))
+    return str(shutil.copyfile(ledgers.ledger_path(), copies / "executions.jsonl"))
 
 
 @pytest.mark.parametrize("names_the_fixture_worktree", [False, True], ids=["default-worktree", "fixture-worktree"])

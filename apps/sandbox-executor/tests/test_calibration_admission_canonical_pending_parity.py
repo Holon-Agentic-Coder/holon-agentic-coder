@@ -64,14 +64,14 @@ def in_flight_readers_raise(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_the_query_shows_the_head_only_rows_that_calibration_must_ignore(tmp_path: Path) -> None:
     ledgers = build_three_source_ledgers(tmp_path)
     plans, executions = ledgers.in_flight(PLANS), ledgers.in_flight(EXECUTIONS)
-    plan_rows = query_sourced_rows(ledgers.ledger_paths[PLANS], plans.current_branch, plans.rows_by_branch)
+    plan_rows = query_sourced_rows(ledgers.ledger_path(PLANS), plans.current_branch, plans.rows_by_branch)
     assert [(sourced.row["ledger_revision"], sourced.source, sourced.branch) for sourced in plan_rows][-1] == (
         HEAD_ONLY_REVISION,
         SOURCE_IN_FLIGHT,
         OTHER_HEAD,
     )
     calibrations = query_sourced_rows(
-        ledgers.ledger_paths[EXECUTIONS], executions.current_branch, executions.rows_by_branch, origin="calibration"
+        ledgers.ledger_path(), executions.current_branch, executions.rows_by_branch, origin="calibration"
     )
     assert [sourced.row["action_id"] for sourced in calibrations if sourced.source == SOURCE_IN_FLIGHT] == [
         "A-calibration-head"
@@ -81,13 +81,13 @@ def test_the_query_shows_the_head_only_rows_that_calibration_must_ignore(tmp_pat
 @pytest.mark.usefixtures("in_flight_readers_raise")
 def test_calibration_ledger_reads_hold_no_head_only_row(tmp_path: Path) -> None:
     ledgers = build_three_source_ledgers(tmp_path)
-    path = ledgers.ledger_paths[EXECUTIONS]
+    path = ledgers.ledger_path()
     merged_rows, queried_rows = read_merged_rows(path), query_ledger(path)
     assert merged_rows == queried_rows
     assert {row["action_id"] for row in merged_rows} == set(ledgers.expected_labels) - HEAD_ONLY_ACTION_IDS
     merged_text = read_merged_text(path) or ""
     assert not any(action_id in merged_text for action_id in HEAD_ONLY_ACTION_IDS)
-    plans_path = ledgers.ledger_paths[PLANS]
+    plans_path = ledgers.ledger_path(PLANS)
     merged_plan_rows = read_merged_rows(plans_path)
     assert [row["ledger_revision"] for row in merged_plan_rows] == [1, SELECTED_REVISION]
     assert query_ledger(plans_path) == merged_plan_rows
@@ -97,7 +97,7 @@ def test_calibration_ledger_reads_hold_no_head_only_row(tmp_path: Path) -> None:
 @pytest.mark.usefixtures("in_flight_readers_raise")
 def test_calibration_selects_the_pending_plan_revision_not_the_head_only_one(tmp_path: Path) -> None:
     ledgers = build_three_source_ledgers(tmp_path)
-    selected = select_plans_row(read_merged_rows(ledgers.ledger_paths[PLANS]), OWN_PLAN_BRANCH)
+    selected = select_plans_row(read_merged_rows(ledgers.ledger_path(PLANS)), OWN_PLAN_BRANCH)
     assert selected == SELECTED_PLAN_ROW
     predicted, record = PredictedMetrics.from_plan(OWN_PLAN_BRANCH, str(ledgers.worktree))
     assert (asdict(predicted), record) == (SELECTED_METRICS, SELECTED_PLAN_ROW)

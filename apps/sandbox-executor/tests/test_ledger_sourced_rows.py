@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -170,7 +171,7 @@ class ThreeSourceLedgers:
     git: FakeGitTree
     gh: FakeGh
     expected_labels: dict[str, SourceLabel]
-    ledger_paths: dict[str, str]
+    ledger_path: Callable[..., str]
 
     def in_flight(
         self, ledger_name: str = EXECUTIONS, *, discover: bool = True, gh: FakeGh | None = None
@@ -179,7 +180,7 @@ class ThreeSourceLedgers:
         return read_in_flight_ledger_rows(str(self.worktree), ledger_name, discover=discover, **runners)
 
     def promote_to_canonical(self, row: Row) -> None:
-        with open(self.ledger_paths[EXECUTIONS], "a", encoding="utf-8") as canonical:
+        with open(self.ledger_path(), "a", encoding="utf-8") as canonical:
             canonical.write(json.dumps(row) + "\n")
 
 
@@ -194,9 +195,13 @@ def build_three_source_ledgers(tmp_path: Path) -> ThreeSourceLedgers:
         fragment_rel_path(EXECUTIONS, OTHER_ROOT): "".join(json.dumps(row) + "\n" for row in HEAD_EXECUTION_ROWS),
         fragment_rel_path(PLANS, OTHER_ROOT): json.dumps(plan_row(3)) + "\n",
     }
-    ledger_paths = {name: str(worktree / LEDGER_DIR_REL / name) for name in LEDGER_NAMES}
-    gh = FakeGh([OTHER_PULL_REQUEST], {7: []})
-    return ThreeSourceLedgers(worktree, git, gh, dict(EXPECTED_LABELS), ledger_paths)
+    return ThreeSourceLedgers(
+        worktree,
+        git,
+        FakeGh([OTHER_PULL_REQUEST], {7: []}),
+        dict(EXPECTED_LABELS),
+        ledger_path=lambda ledger_name=EXECUTIONS: str(worktree / LEDGER_DIR_REL / ledger_name),
+    )
 
 
 ledgers = pytest.fixture(build_three_source_ledgers)
@@ -211,7 +216,7 @@ def stored_rows(rows: list[SourcedRow]) -> list[Row]:
 
 
 def test_each_row_is_shown_once_under_its_first_source(ledgers: ThreeSourceLedgers) -> None:
-    rows = read_sourced_rows(ledgers.ledger_paths[EXECUTIONS], CHECKED_OUT_BRANCH, {OTHER_HEAD: HEAD_EXECUTION_ROWS})
+    rows = read_sourced_rows(ledgers.ledger_path(), CHECKED_OUT_BRANCH, {OTHER_HEAD: HEAD_EXECUTION_ROWS})
     assert labels_by_action_id(rows) == ledgers.expected_labels
     assert len(rows) == len(ledgers.expected_labels)
 
@@ -243,17 +248,15 @@ def test_without_in_flight_rows_the_sequence_is_the_merged_readers(
 def test_dropping_in_flight_rows_leaves_the_merged_readers_sequence(ledgers: ThreeSourceLedgers) -> None:
     on_checked_out_branch = [
         sourced
-        for sourced in read_sourced_rows(
-            ledgers.ledger_paths[EXECUTIONS], CHECKED_OUT_BRANCH, {OTHER_HEAD: HEAD_EXECUTION_ROWS}
-        )
+        for sourced in read_sourced_rows(ledgers.ledger_path(), CHECKED_OUT_BRANCH, {OTHER_HEAD: HEAD_EXECUTION_ROWS})
         if sourced.source != SOURCE_IN_FLIGHT
     ]
-    assert stored_rows(on_checked_out_branch) == read_merged_rows(ledgers.ledger_paths[EXECUTIONS])
+    assert stored_rows(on_checked_out_branch) == read_merged_rows(ledgers.ledger_path())
 
 
 def test_a_promoted_row_is_shown_once_as_canonical(ledgers: ThreeSourceLedgers) -> None:
     ledgers.promote_to_canonical(PROMOTABLE_ROW)
-    rows = read_sourced_rows(ledgers.ledger_paths[EXECUTIONS], CHECKED_OUT_BRANCH, {OTHER_HEAD: HEAD_EXECUTION_ROWS})
+    rows = read_sourced_rows(ledgers.ledger_path(), CHECKED_OUT_BRANCH, {OTHER_HEAD: HEAD_EXECUTION_ROWS})
     promoted = {PROMOTABLE_ROW["action_id"]: (SOURCE_CANONICAL, CHECKED_OUT_BRANCH)}
     assert labels_by_action_id(rows) == {**ledgers.expected_labels, **promoted}
     assert len(rows) == len(ledgers.expected_labels)
@@ -289,18 +292,18 @@ QUERY_FILTERS: dict[str, dict[str, Any]] = {
 def test_query_without_in_flight_rows_returns_what_query_ledger_returns(
     ledgers: ThreeSourceLedgers, filters: dict[str, Any]
 ) -> None:
-    rows = query_sourced_rows(ledgers.ledger_paths[EXECUTIONS], CHECKED_OUT_BRANCH, {}, **filters)
-    assert stored_rows(rows) == query_ledger(ledgers.ledger_paths[EXECUTIONS], **filters)
+    rows = query_sourced_rows(ledgers.ledger_path(), CHECKED_OUT_BRANCH, {}, **filters)
+    assert stored_rows(rows) == query_ledger(ledgers.ledger_path(), **filters)
     assert rows
 
 
 def test_a_misspelt_filter_raises_type_error(ledgers: ThreeSourceLedgers) -> None:
     with pytest.raises(TypeError):
-        query_sourced_rows(ledgers.ledger_paths[EXECUTIONS], CHECKED_OUT_BRANCH, {}, catgory="code")
+        query_sourced_rows(ledgers.ledger_path(), CHECKED_OUT_BRANCH, {}, catgory="code")
 
 
 def test_filters_and_limit_apply_to_rows_of_every_source(ledgers: ThreeSourceLedgers) -> None:
-    path, in_flight = ledgers.ledger_paths[EXECUTIONS], {OTHER_HEAD: HEAD_EXECUTION_ROWS}
+    path, in_flight = ledgers.ledger_path(), {OTHER_HEAD: HEAD_EXECUTION_ROWS}
     matching = query_sourced_rows(path, CHECKED_OUT_BRANCH, in_flight, query=HEAD_ONLY_NEEDLE)
     assert labels_by_action_id(matching) == {"A-head-only": (SOURCE_IN_FLIGHT, OTHER_HEAD)}
     calibrations = query_sourced_rows(path, CHECKED_OUT_BRANCH, in_flight, origin="calibration")
@@ -325,7 +328,7 @@ def _cells(table_line: str) -> list[str]:
 
 def test_table_appends_source_and_branch_to_the_existing_cells(ledgers: ThreeSourceLedgers) -> None:
     assert format_sourced_rows_table([]) == format_query_results_table([]) == "No matching ledger records found."
-    rows = read_sourced_rows(ledgers.ledger_paths[EXECUTIONS], "", {OTHER_HEAD: HEAD_EXECUTION_ROWS})
+    rows = read_sourced_rows(ledgers.ledger_path(), "", {OTHER_HEAD: HEAD_EXECUTION_ROWS})
     lines = format_sourced_rows_table(rows).splitlines()
     existing_lines = format_query_results_table(stored_rows(rows)).splitlines()
     assert _cells(lines[0])[-2:] == ["Source", "Branch"]
@@ -340,7 +343,7 @@ def test_only_the_worktrees_own_ledgers_have_a_worktree_ledger_name(
     ledgers: ThreeSourceLedgers, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     worktree = str(ledgers.worktree)
-    assert [worktree_ledger_name(ledgers.ledger_paths[name], worktree) for name in LEDGER_NAMES] == list(LEDGER_NAMES)
+    assert [worktree_ledger_name(ledgers.ledger_path(name), worktree) for name in LEDGER_NAMES] == list(LEDGER_NAMES)
     assert worktree_ledger_name(str(tmp_path / "copy" / EXECUTIONS), worktree) is None
     assert worktree_ledger_name(str(tmp_path / "other-worktree" / LEDGER_DIR_REL / EXECUTIONS), worktree) is None
     assert worktree_ledger_name(str(ledgers.worktree / LEDGER_DIR_REL / "notes.jsonl"), worktree) is None
@@ -440,7 +443,7 @@ def test_a_detached_head_has_no_branch_and_still_discovers(ledgers: ThreeSourceL
 def test_a_row_on_another_open_pull_request_is_queried_without_a_checkout(ledgers: ThreeSourceLedgers) -> None:
     in_flight = ledgers.in_flight()
     rows = query_sourced_rows(
-        ledgers.ledger_paths[EXECUTIONS], in_flight.current_branch, in_flight.rows_by_branch, query=HEAD_ONLY_NEEDLE
+        ledgers.ledger_path(), in_flight.current_branch, in_flight.rows_by_branch, query=HEAD_ONLY_NEEDLE
     )
     assert labels_by_action_id(rows) == {"A-head-only": (SOURCE_IN_FLIGHT, OTHER_HEAD)}
     assert ledgers.git.commands() == {"symbolic-ref", "rev-parse", "show"}

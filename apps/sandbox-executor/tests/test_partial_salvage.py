@@ -1,6 +1,5 @@
 import functools
 import json
-import os
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -28,6 +27,7 @@ from scripts.normalise_ledgers import canonical_created_at
 from tests.repo_templates import copy_template, shared_template
 
 PLAN = "I-1-x/P-2-claude-agent-claude-opus-5-5/_"
+PLAN_PREFIX = "I-1-x/P-2-claude-agent-claude-opus-5-5"
 EXEC_ID = "E-100-claude-agent-claude-opus-5-5"
 EXEC_BRANCH = f"I-1-x/P-2-claude-agent-claude-opus-5-5/{EXEC_ID}/_"
 LEDGER = "holon-knowledge/ledger/executions.jsonl"
@@ -79,17 +79,9 @@ def context(repo: Path) -> FlowContext:
     )
 
 
-def prefix() -> str:
-    return PLAN.removesuffix("/_")
-
-
-def rows(repo: Path, ref: str = f"origin/{EXEC_BRANCH}") -> list[dict[str, Any]]:
-    return read_merged_rows_at_ref(str(repo), ref, os.path.basename(LEDGER))
-
-
 def test_dirty_tracked_file_is_committed_and_recorded(work: Path) -> None:
     (work / "tests" / "conftest.py").write_text("# half-written helper\n", encoding="utf-8")
-    result = salvage_leftovers(context(work), prefix())
+    result = salvage_leftovers(context(work), PLAN_PREFIX)
     assert result.branch == EXEC_BRANCH
     assert result.files == ["tests/conftest.py"]
     assert git(work, "status", "--porcelain") == ""
@@ -98,14 +90,14 @@ def test_dirty_tracked_file_is_committed_and_recorded(work: Path) -> None:
         == f"execute: {EXEC_ID} partial work (interrupted) for plan {PLAN}"
     )
     assert failed_partial_head(str(work), f"refs/remotes/origin/{EXEC_BRANCH}", EXEC_ID) == result.sha
-    last = rows(work)[-1]
+    last = read_merged_rows_at_ref(str(work), f"origin/{EXEC_BRANCH}", "executions.jsonl")[-1]
     assert last["salvaged"] is True and last["salvaged_file_count"] == 1 and last["status"] == "failure"
 
 
 def test_dirty_untracked_file_is_committed(work: Path) -> None:
     (work / "tests" / "network_guard.py").write_text("# new\n", encoding="utf-8")
     (work / "ignored.log").write_text("noise\n", encoding="utf-8")
-    result = salvage_leftovers(context(work), prefix())
+    result = salvage_leftovers(context(work), PLAN_PREFIX)
     assert result.files == ["tests/network_guard.py"]
     assert git(work, "show", "--name-only", "--format=", result.sha) == "tests/network_guard.py"
     assert (work / "ignored.log").exists()
@@ -113,7 +105,7 @@ def test_dirty_untracked_file_is_committed(work: Path) -> None:
 
 def test_no_leftovers_changes_nothing(work: Path) -> None:
     head = git(work, "rev-parse", "HEAD")
-    result = salvage_leftovers(context(work), prefix())
+    result = salvage_leftovers(context(work), PLAN_PREFIX)
     assert (result.branch, result.sha, result.files) == (None, None, [])
     assert git(work, "rev-parse", "HEAD") == head
     assert git(work, "branch", "--show-current") == EXEC_BRANCH
@@ -125,7 +117,7 @@ def test_existing_partial_commits_stay_intact(work: Path) -> None:
     commit_all(work, "agent work")
     first = git(work, "rev-parse", "HEAD")
     (work / "b.py").write_text("two\n", encoding="utf-8")
-    result = salvage_leftovers(context(work), prefix())
+    result = salvage_leftovers(context(work), PLAN_PREFIX)
     assert git(work, "rev-parse", f"{result.sha}~1") == first
     assert failed_partial_head(str(work), f"refs/remotes/origin/{EXEC_BRANCH}", EXEC_ID) == result.sha
 
@@ -136,7 +128,7 @@ def test_only_engine_owned_files_dirty_makes_no_commit(work: Path) -> None:
     (work / "executions").mkdir()
     (work / "executions" / f"{EXEC_ID}.md").write_text("# notes\n", encoding="utf-8")
     assert _status_paths(str(work))[0] == []
-    result = salvage_leftovers(context(work), prefix())
+    result = salvage_leftovers(context(work), PLAN_PREFIX)
     assert result.sha is None
     assert git(work, "rev-parse", "HEAD") == head
     assert git(work, "ls-remote", "origin", EXEC_BRANCH) == ""
@@ -146,12 +138,15 @@ def test_mixed_edits_commit_only_real_work_and_keep_ledger_bytes(work: Path) -> 
     ledger_before = (work / LEDGER).read_bytes()
     (work / LEDGER).write_bytes(ledger_before + b'{"engine": true}\n')
     (work / "tests" / "conftest.py").write_text("# real\n", encoding="utf-8")
-    result = salvage_leftovers(context(work), prefix())
+    result = salvage_leftovers(context(work), PLAN_PREFIX)
     assert result.files == ["tests/conftest.py"]
     assert git(work, "show", "--name-only", "--format=", result.sha) == "tests/conftest.py"
     partial_rows = git(work, "show", f"{result.sha}:{LEDGER}").encode() + b"\n"
     assert partial_rows == ledger_before
-    assert rows(work)[0] == {"entry_type": "summary", "execution_id": "E-1-a"}
+    assert read_merged_rows_at_ref(str(work), f"origin/{EXEC_BRANCH}", "executions.jsonl")[0] == {
+        "entry_type": "summary",
+        "execution_id": "E-1-a",
+    }
 
 
 @pytest.mark.parametrize("branch", ["main", PLAN])
@@ -160,7 +155,7 @@ def test_dirty_worktree_on_other_branch_is_refused_untouched(work: Path, branch:
     (work / "tests" / "conftest.py").write_text("# edit\n", encoding="utf-8")
     head = git(work, "rev-parse", "HEAD")
     with pytest.raises(SalvageError, match="not an execution branch"):
-        salvage_leftovers(context(work), prefix())
+        salvage_leftovers(context(work), PLAN_PREFIX)
     assert git(work, "rev-parse", "HEAD") == head
     assert git(work, "status", "--porcelain") == "M tests/conftest.py"
 
@@ -201,7 +196,7 @@ def test_a_never_pushed_branch_reaches_origin_only_with_its_row(work: Path, monk
         "sandbox_executor.flow.execution_publish._append_superseding_execution_row", lambda *_a: "push rejected"
     )
     with pytest.raises(SalvageError, match="push rejected"):
-        salvage_leftovers(context(work), prefix())
+        salvage_leftovers(context(work), PLAN_PREFIX)
     assert git(work, "ls-remote", "origin", EXEC_BRANCH) == ""
     assert subprocess.run(
         ["git", "rev-parse", "--verify", "-q", f"refs/remotes/origin/{EXEC_BRANCH}"], cwd=work
@@ -215,7 +210,7 @@ def test_sidecar_scratch_files_are_excluded_from_salvage_and_logged(work: Path) 
     (work / "cache").mkdir()
     (work / "cache" / "llm_cache.db").write_bytes(b"SQLite format 3\x00")
     ctx = context(work)
-    result = salvage_leftovers(ctx, prefix())
+    result = salvage_leftovers(ctx, PLAN_PREFIX)
     assert result.files == ["tests/conftest.py"]
     assert git(work, "show", "--name-only", "--format=", result.sha) == "tests/conftest.py"
     tree = set(git(work, "ls-tree", "-r", "--name-only", result.sha).splitlines())
@@ -234,17 +229,22 @@ def _dirty_code_and_notes(work: Path) -> None:
 
 def test_include_notes_commits_the_branch_notes_and_marks_the_row(work: Path) -> None:
     _dirty_code_and_notes(work)
-    result = salvage_leftovers(context(work), prefix(), include_notes=True)
+    result = salvage_leftovers(context(work), PLAN_PREFIX, include_notes=True)
     assert sorted(result.files) == [f"executions/{EXEC_ID}.md", "tests/conftest.py"]
     assert git(work, "status", "--porcelain") == ""
-    assert rows(work)[-1]["adopted_unrecorded"] is True
+    assert (
+        read_merged_rows_at_ref(str(work), f"origin/{EXEC_BRANCH}", "executions.jsonl")[-1]["adopted_unrecorded"]
+        is True
+    )
 
 
 def test_notes_stay_uncommitted_by_default(work: Path) -> None:
     _dirty_code_and_notes(work)
-    result = salvage_leftovers(context(work), prefix())
+    result = salvage_leftovers(context(work), PLAN_PREFIX)
     assert git(work, "show", "--name-only", "--format=", result.sha) == "tests/conftest.py"
-    assert "adopted_unrecorded" not in rows(work)[-1]
+    assert (
+        "adopted_unrecorded" not in read_merged_rows_at_ref(str(work), f"origin/{EXEC_BRANCH}", "executions.jsonl")[-1]
+    )
 
 
 def test_publish_partial_on_an_origin_only_branch_appends_the_row_without_a_push(
@@ -262,7 +262,7 @@ def test_publish_partial_on_an_origin_only_branch_appends_the_row_without_a_push
         "sandbox_executor.flow.partial_salvage.push_commit",
         lambda *args, **kwargs: push_calls.append((args, kwargs)),
     )
-    _publish_partial(ctx, target, tip, prefix(), functools.partial(_salvage_row, ctx, target, tip, 0))
+    _publish_partial(ctx, target, tip, PLAN_PREFIX, functools.partial(_salvage_row, ctx, target, tip, 0))
     assert push_calls == []
     assert failed_partial_head(str(work), f"refs/remotes/origin/{EXEC_BRANCH}", EXEC_ID) == tip
 
@@ -301,7 +301,7 @@ def test_staging_argv_never_uses_bulk_flags(work: Path, monkeypatch: pytest.Monk
         return real_run_git(args, **kwargs)
 
     monkeypatch.setattr("sandbox_executor.flow.partial_salvage.run_git", recording_run_git)
-    salvage_leftovers(context(work), prefix())
+    salvage_leftovers(context(work), PLAN_PREFIX)
     staging = [call for call in recorded if call[:1] == ["add"]]
     assert staging
     tokens = set(staging[0])

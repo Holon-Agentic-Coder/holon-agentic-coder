@@ -24,19 +24,12 @@ from scripts.macos_relevance import (
 )
 from scripts.macos_relevance_git import ChangedFile
 from scripts.macos_relevance_rules import BY_CONTENT, Verdict
-from tests.test_macos_relevance_git import NEUTRAL_MODULE, FixtureRepo
+from tests.test_macos_relevance_git import NEUTRAL_MODULE, FixtureRepo, committed_fixture_repo
 
 MERGE_QUEUE_ONLY_SENTENCE = SKIP_SENTENCES["merge-queue-only"]
 
 
-@pytest.fixture(autouse=True)
-def _no_step_summary(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
-
-
-@pytest.fixture
-def repo(tmp_path: Path) -> FixtureRepo:
-    return FixtureRepo(tmp_path / "repo")
+repo = pytest.fixture(committed_fixture_repo)
 
 
 class RecordingRunner:
@@ -47,10 +40,6 @@ class RecordingRunner:
     def __call__(self, args: Sequence[str]) -> bytes:
         self.calls.append(list(args))
         raise self.error
-
-
-def facts(event_name: str = "pull_request", labels: tuple[str, ...] = ()) -> RelevanceFacts:
-    return RelevanceFacts(event_name=event_name, labels=labels)
 
 
 @pytest.mark.parametrize(
@@ -68,7 +57,7 @@ def facts(event_name: str = "pull_request", labels: tuple[str, ...] = ()) -> Rel
     ],
 )
 def test_the_decision_depends_on_the_event_alone(event_name: str, labels: tuple[str, ...], expected: Decision) -> None:
-    assert decide(facts(event_name, labels)) == Judgement(expected)
+    assert decide(RelevanceFacts(event_name, labels)) == Judgement(expected)
 
 
 def test_deciding_never_reads_git(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -79,8 +68,8 @@ def test_deciding_never_reads_git(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     monkeypatch.setattr(macos_relevance, "commit_parents", no_git)
     monkeypatch.setattr(macos_relevance, "judge_commit", no_git)
 
-    assert decide(facts()).decision == Decision(True, "merge-queue-only", "pull_request")
-    assert decide(facts("merge_group")).decision == Decision(False, "full-run-event", "merge_group")
+    assert decide(RelevanceFacts("pull_request", ())).decision == Decision(True, "merge-queue-only", "pull_request")
+    assert decide(RelevanceFacts("merge_group", ())).decision == Decision(False, "full-run-event", "merge_group")
 
 
 @pytest.mark.parametrize("label", ["ci-macos", "CI-MacOS"])
@@ -139,15 +128,11 @@ def environ_for(tmp_path: Path, payload: object, **overrides: str) -> dict[str, 
     return {**environ, **overrides}
 
 
-def step_output(environ: dict[str, str]) -> str:
-    return Path(environ["GITHUB_OUTPUT"]).read_text(encoding="utf-8")
-
-
 def test_facts_are_read_from_the_event_name_and_labels_only(tmp_path: Path) -> None:
     payload = event_payload(labels=[{"name": "Docs"}, "not a label"])
     environ = environ_for(tmp_path, payload, GITHUB_RUN_ATTEMPT="3", GITHUB_SHA="")
 
-    assert facts_from(environ, payload) == facts(labels=("docs",))
+    assert facts_from(environ, payload) == RelevanceFacts("pull_request", ("docs",))
 
 
 def test_main_skips_a_pull_request_without_git(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -165,7 +150,7 @@ def test_main_skips_a_pull_request_without_git(tmp_path: Path, capsys: pytest.Ca
         MERGE_QUEUE_ONLY_SENTENCE,
     ]
     assert runner.calls == []
-    assert step_output(environ) == "skip=true\n"
+    assert Path(environ["GITHUB_OUTPUT"]).read_text(encoding="utf-8") == "skip=true\n"
     assert summary.read_text(encoding="utf-8") == out
 
 
@@ -178,7 +163,7 @@ def test_main_skips_a_push_to_main_on_every_attempt(
     assert main([], environ, RecordingRunner()) == 0
 
     assert "macos-relevance-gate: skip (merge-queue-only): push" in capsys.readouterr().out
-    assert step_output(environ) == "skip=true\n"
+    assert Path(environ["GITHUB_OUTPUT"]).read_text(encoding="utf-8") == "skip=true\n"
 
 
 @pytest.mark.parametrize("event_name", ["merge_group", "schedule", "workflow_dispatch"])
@@ -188,7 +173,7 @@ def test_main_runs_a_full_run_event(tmp_path: Path, capsys: pytest.CaptureFixtur
     assert main([], environ, RecordingRunner()) == 0
 
     assert capsys.readouterr().out.splitlines() == [f"macos-relevance-gate: run (full-run-event): {event_name}"]
-    assert step_output(environ) == "skip=false\n"
+    assert Path(environ["GITHUB_OUTPUT"]).read_text(encoding="utf-8") == "skip=false\n"
 
 
 def test_main_runs_with_the_force_label_without_git(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -199,7 +184,7 @@ def test_main_runs_with_the_force_label_without_git(tmp_path: Path, capsys: pyte
 
     assert capsys.readouterr().out.splitlines() == ["macos-relevance-gate: run (force-label): ci-macos"]
     assert runner.calls == []
-    assert step_output(environ) == "skip=false\n"
+    assert Path(environ["GITHUB_OUTPUT"]).read_text(encoding="utf-8") == "skip=false\n"
 
 
 def test_main_decides_from_the_event_name_when_the_event_file_is_missing(
@@ -210,7 +195,7 @@ def test_main_decides_from_the_event_name_when_the_event_file_is_missing(
     assert main([], environ, RecordingRunner()) == 0
 
     assert "skip (merge-queue-only): pull_request" in capsys.readouterr().out
-    assert step_output(environ) == "skip=true\n"
+    assert Path(environ["GITHUB_OUTPUT"]).read_text(encoding="utf-8") == "skip=true\n"
 
 
 def test_main_runs_on_a_bad_argument(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -219,7 +204,7 @@ def test_main_runs_on_a_bad_argument(tmp_path: Path, capsys: pytest.CaptureFixtu
     assert main(["--no-such-flag"], environ, RecordingRunner()) == 0
 
     assert "macos-relevance-gate: run (internal-error): SystemExit" in capsys.readouterr().out
-    assert step_output(environ) == "skip=false\n"
+    assert Path(environ["GITHUB_OUTPUT"]).read_text(encoding="utf-8") == "skip=false\n"
 
 
 def test_main_runs_when_the_decision_raises(
@@ -235,7 +220,7 @@ def test_main_runs_when_the_decision_raises(
 
     out = capsys.readouterr().out
     assert out.splitlines() == ["macos-relevance-gate: run (internal-error): RuntimeError"]
-    assert step_output(environ) == "skip=false\n"
+    assert Path(environ["GITHUB_OUTPUT"]).read_text(encoding="utf-8") == "skip=false\n"
 
 
 def test_main_runs_when_the_judgement_cannot_be_written(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:

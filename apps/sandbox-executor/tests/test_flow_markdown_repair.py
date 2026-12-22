@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+from functools import partial
 from pathlib import Path
 
 import pytest
@@ -67,14 +68,13 @@ class RecordingPush:
             raise self.error
 
 
-def repair(repo: Path, push: RecordingPush, *, dry_run: bool = False) -> list[str]:
-    return repair_flow_markdown(str(repo), EXEC_BRANCH, dry_run=dry_run, push=push, git_env=REPAIR_IDENTITY)
+repair = partial(repair_flow_markdown, execution_branch=EXEC_BRANCH, dry_run=False, git_env=REPAIR_IDENTITY)
 
 
 def test_own_plan_and_notes_are_formatted_committed_and_pushed(repo: Path, prettier_calls: list[str]) -> None:
     push = RecordingPush()
 
-    assert repair(repo, push) == [OWN_PLAN, OWN_NOTES]
+    assert repair(str(repo), push=push) == [OWN_PLAN, OWN_NOTES]
 
     assert checked_git(repo, "log", "-1", "--format=%s") == REPAIR_COMMIT_MESSAGE
     assert checked_git(repo, "show", "--name-only", "--format=", "HEAD").splitlines() == [OWN_NOTES, OWN_PLAN]
@@ -83,7 +83,7 @@ def test_own_plan_and_notes_are_formatted_committed_and_pushed(repo: Path, prett
 
 
 def test_repair_commit_carries_the_caller_git_identity(repo: Path, prettier_calls: list[str]) -> None:
-    repair(repo, RecordingPush())
+    repair(str(repo), push=RecordingPush())
 
     assert checked_git(repo, "log", "-1", "--format=%an <%ae>|%cn <%ce>") == (
         "Repair Author <repair@example.com>|Repair Author <repair@example.com>"
@@ -94,7 +94,7 @@ def test_unrelated_dirty_file_stays_out_of_the_repair_commit(repo: Path, prettie
     write(repo, "code.py", "x = 1\n")
     checked_git(repo, "add", "code.py")
 
-    repair(repo, RecordingPush())
+    repair(str(repo), push=RecordingPush())
 
     assert "code.py" not in checked_git(repo, "show", "--name-only", "--format=", "HEAD").splitlines()
     assert checked_git(repo, "status", "--porcelain") == "A  code.py"
@@ -107,14 +107,14 @@ def test_already_formatted_markdown_is_neither_committed_nor_pushed(repo: Path, 
     head = checked_git(repo, "rev-parse", "HEAD")
     push = RecordingPush()
 
-    assert repair(repo, push) == []
+    assert repair(str(repo), push=push) == []
 
     assert checked_git(repo, "rev-parse", "HEAD") == head
     assert push.calls == 0
 
 
 def test_another_flows_plan_and_notes_are_never_touched(repo: Path, prettier_calls: list[str]) -> None:
-    repair(repo, RecordingPush())
+    repair(str(repo), push=RecordingPush())
 
     assert sorted(prettier_calls) == sorted([OWN_PLAN, OWN_NOTES])
     assert (repo / OTHER_PLAN).read_text(encoding="utf-8") == UNFORMATTED
@@ -125,7 +125,7 @@ def test_dry_run_formats_commits_and_pushes_nothing(repo: Path, prettier_calls: 
     head = checked_git(repo, "rev-parse", "HEAD")
     push = RecordingPush()
 
-    assert repair(repo, push, dry_run=True) == []
+    assert repair(str(repo), push=push, dry_run=True) == []
 
     assert prettier_calls == []
     assert checked_git(repo, "rev-parse", "HEAD") == head
@@ -148,7 +148,7 @@ def test_prettier_failure_only_logs_a_warning(
     head = checked_git(repo, "rev-parse", "HEAD")
 
     with caplog.at_level(logging.WARNING, logger=flow_markdown_repair.__name__):
-        assert repair(repo, RecordingPush()) == []
+        assert repair(str(repo), push=RecordingPush()) == []
 
     assert "check exited 2" in caplog.text
     assert checked_git(repo, "rev-parse", "HEAD") == head
@@ -166,7 +166,7 @@ def test_commit_failure_restores_the_files_and_only_logs_a_warning(
     push = RecordingPush()
 
     with caplog.at_level(logging.WARNING, logger=flow_markdown_repair.__name__):
-        assert repair(repo, push) == []
+        assert repair(str(repo), push=push) == []
 
     assert "refused by hook" in caplog.text
     assert checked_git(repo, "rev-parse", "HEAD") == head
@@ -180,7 +180,7 @@ def test_push_failure_rolls_the_repair_commit_back(
     head = checked_git(repo, "rev-parse", "HEAD")
 
     with caplog.at_level(logging.WARNING, logger=flow_markdown_repair.__name__):
-        assert repair(repo, RecordingPush(RuntimeError("remote rejected"))) == []
+        assert repair(str(repo), push=RecordingPush(RuntimeError("remote rejected"))) == []
 
     assert "remote rejected" in caplog.text
     assert checked_git(repo, "rev-parse", "HEAD") == head

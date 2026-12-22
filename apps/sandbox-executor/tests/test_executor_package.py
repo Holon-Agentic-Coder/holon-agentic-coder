@@ -24,8 +24,6 @@ from sandbox_executor.entrypoint.executor import (
     sub_intents,
 )
 
-from tests.test_import_cycle import is_within
-
 SRC_DIR = Path(__file__).resolve().parent.parent / "src"
 executor_main = importlib.import_module("sandbox_executor.entrypoint.executor.main")
 USAGE_LINE = "Usage: executor.py <plan_branch> [agent_name] [model_name] [partial_execution_branch]"
@@ -201,7 +199,7 @@ def test_every_step_module_calls_through_seams_or_its_own_package_siblings() -> 
 
 
 def test_seams_imports_nothing_from_the_executor_package() -> None:
-    assert not any(is_within(name, PACKAGE_NAME) for name in imported_module_names(seams))
+    assert not any(f"{name}.".startswith(f"{PACKAGE_NAME}.") for name in imported_module_names(seams))
 
 
 @pytest.mark.parametrize("name", sorted(PACKAGE_SEAM_REEXPORTS), ids=str)

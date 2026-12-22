@@ -1,4 +1,3 @@
-import argparse
 import itertools
 import logging
 import shutil
@@ -15,10 +14,13 @@ from sandbox_executor.flow.dispatch import _dispatch_role
 from sandbox_executor.launcher import coherence, proxy_attach, proxy_image, proxy_paths, role_dispatch, sidecar
 from sandbox_executor.launcher.coherence import FlowProxyChoice, resolve_flow_proxy_choice
 
+from tests.sidecar_fixtures import flow_args, must_not_run, refuse_connection
+
 _INTENT = {"slug": "proxy-opt-in", "goal": "Route only on an explicit opt-in"}
 _COHERENCE_IMAGES = ("holon-coherence:latest", "ghcr.io/holon-agentic-coder/holon-coherence:latest")
 _OPT_OUT_VALUES = ("0", "false", "no", "off")
 _IMAGE_ONLY = [(image, None) for image in _COHERENCE_IMAGES]
+_OPEN_CONNECTION = SimpleNamespace(close=lambda: None)
 _NO_CHOICE = FlowProxyChoice(spawn_sidecar=False, attach_running_proxy=False)
 
 
@@ -40,21 +42,6 @@ class _Recorder:
         return False
 
 
-def _closable() -> SimpleNamespace:
-    return SimpleNamespace(close=lambda: None)
-
-
-def _refused(*_args: Any, **_kwargs: Any) -> Any:
-    raise ConnectionRefusedError("no proxy running")
-
-
-def _must_not_run(name: str) -> Any:
-    def fail(*_args: Any, **_kwargs: Any) -> Any:
-        pytest.fail(f"{name} must not run on this path")
-
-    return fail
-
-
 @pytest.fixture(autouse=True)
 def _clean_proxy_env(monkeypatch: pytest.MonkeyPatch) -> None:
     for name in ("HOLON_TOKEN_REDUCE", "HOLON_PASSIVE_MONITORING", "HOLON_PROXY_URL"):
@@ -72,32 +59,10 @@ def recorder(monkeypatch: pytest.MonkeyPatch, real_coherence_install_probe: None
     yield rec
 
 
-def _no_proxy_running(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(coherence.socket, "create_connection", _refused)
-
-
-def _user_proxy_running(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(coherence.socket, "create_connection", lambda *_args, **_kwargs: _closable())
-
-
-def _flow_args(token_reduce: bool = False, mitm_web: bool = False) -> argparse.Namespace:
-    return argparse.Namespace(
-        token_reduce=token_reduce,
-        mitm_web=mitm_web,
-        target_worktree=".",
-        dry_run=False,
-        skip_push=False,
-        skip_calibrate=False,
-        max_review_iterations=None,
-        ensemble_size=None,
-        allow_overlap=False,
-    )
-
-
 def _flow_routing(token_reduce: bool = False, mitm_web: bool = False) -> list[tuple[bool, bool]]:
     choice = resolve_flow_proxy_choice(token_reduce or mitm_web)
     context = FlowContext(intent_data=_INTENT)
-    built = _build_flow_context(_flow_args(token_reduce, mitm_web), None, _INTENT, "codex", "gpt")
+    built = _build_flow_context(flow_args(token_reduce, mitm_web), None, _INTENT, "codex", "gpt")
     return [
         (choice.spawn_sidecar, choice.attach_running_proxy),
         (bool(context.token_reduce), context.proxy_attach),
@@ -107,7 +72,7 @@ def _flow_routing(token_reduce: bool = False, mitm_web: bool = False) -> list[tu
 
 @pytest.mark.parametrize("image", _COHERENCE_IMAGES)
 def test_a_present_coherence_image_enables_a_sidecar_spawn_on_the_flow_path(monkeypatch, recorder, image):
-    _no_proxy_running(monkeypatch)
+    monkeypatch.setattr(coherence.socket, "create_connection", refuse_connection)
     recorder.present_image = image
     monkeypatch.setattr(coherence.shutil, "which", lambda cmd: "/usr/bin/docker" if cmd == "docker" else None)
 
@@ -117,7 +82,7 @@ def test_a_present_coherence_image_enables_a_sidecar_spawn_on_the_flow_path(monk
 
 
 def test_the_coherence_cli_on_path_enables_a_sidecar_spawn_on_the_flow_path(monkeypatch, recorder):
-    _no_proxy_running(monkeypatch)
+    monkeypatch.setattr(coherence.socket, "create_connection", refuse_connection)
     monkeypatch.setattr(shutil, "which", lambda cmd: f"/usr/local/bin/{cmd}" if cmd == "holon-coherence" else None)
 
     assert _flow_routing() == [(True, False)] * 3
@@ -128,7 +93,7 @@ def test_the_coherence_cli_on_path_enables_a_sidecar_spawn_on_the_flow_path(monk
 @pytest.mark.parametrize(("token_reduce", "mitm_web"), [(True, False), (False, True), (False, False)])
 def test_an_explicit_opt_out_wins_over_every_detection_tier(monkeypatch, recorder, opt_out, token_reduce, mitm_web):
     monkeypatch.setenv("HOLON_TOKEN_REDUCE", opt_out)
-    _user_proxy_running(monkeypatch)
+    monkeypatch.setattr(coherence.socket, "create_connection", lambda *_args, **_kwargs: _OPEN_CONNECTION)
     recorder.present_image = _COHERENCE_IMAGES[0]
     monkeypatch.setattr(shutil, "which", lambda cmd: f"/usr/local/bin/{cmd}")
 
@@ -140,17 +105,17 @@ def test_an_explicit_opt_out_wins_over_every_detection_tier(monkeypatch, recorde
 @pytest.mark.parametrize("opt_out", _OPT_OUT_VALUES)
 def test_an_explicit_opt_out_makes_the_launcher_neither_spawn_nor_attach(monkeypatch, recorder, opt_out):
     monkeypatch.setenv("HOLON_TOKEN_REDUCE", opt_out)
-    monkeypatch.setattr(sidecar, "setup_token_reduction_proxy", _must_not_run("setup_token_reduction_proxy"))
-    monkeypatch.setattr(proxy_attach, "_attach_external_proxy", _must_not_run("_attach_external_proxy"))
+    monkeypatch.setattr(sidecar, "setup_token_reduction_proxy", must_not_run("setup_token_reduction_proxy"))
+    monkeypatch.setattr(proxy_attach, "_attach_external_proxy", must_not_run("_attach_external_proxy"))
 
     assert sidecar.get_token_reduction_mounts_and_envs(token_reduce=True, proxy_attach=True) == ([], {})
     assert recorder.calls == []
 
 
 def test_a_running_user_owned_proxy_is_attached_to_and_never_spawned(monkeypatch, recorder):
-    _user_proxy_running(monkeypatch)
-    monkeypatch.setattr(proxy_image, "local_coherence_image", _must_not_run("the Docker image probe"))
-    monkeypatch.setattr(coherence.shutil, "which", _must_not_run("the CLI binary probe"))
+    monkeypatch.setattr(coherence.socket, "create_connection", lambda *_args, **_kwargs: _OPEN_CONNECTION)
+    monkeypatch.setattr(proxy_image, "local_coherence_image", must_not_run("the Docker image probe"))
+    monkeypatch.setattr(coherence.shutil, "which", must_not_run("the CLI binary probe"))
 
     assert _flow_routing() == [(False, True)] * 3
 
@@ -173,15 +138,15 @@ def test_a_running_user_owned_proxy_is_attached_to_and_never_spawned(monkeypatch
         return attached
 
     monkeypatch.setattr(proxy_attach, "_attach_external_proxy", attach)
-    monkeypatch.setattr(sidecar, "setup_token_reduction_proxy", _must_not_run("setup_token_reduction_proxy"))
+    monkeypatch.setattr(sidecar, "setup_token_reduction_proxy", must_not_run("setup_token_reduction_proxy"))
     assert sidecar.get_token_reduction_mounts_and_envs(proxy_attach=True) == attached
     assert attach_calls == [((), {})]
     assert recorder.calls == []
 
 
 def test_without_proxy_attach_and_opt_in_the_launcher_stays_on_direct_egress(monkeypatch, recorder):
-    monkeypatch.setattr(proxy_attach, "_attach_external_proxy", _must_not_run("_attach_external_proxy"))
-    monkeypatch.setattr(sidecar, "setup_token_reduction_proxy", _must_not_run("setup_token_reduction_proxy"))
+    monkeypatch.setattr(proxy_attach, "_attach_external_proxy", must_not_run("_attach_external_proxy"))
+    monkeypatch.setattr(sidecar, "setup_token_reduction_proxy", must_not_run("setup_token_reduction_proxy"))
 
     assert sidecar.get_token_reduction_mounts_and_envs() == ([], {})
 
@@ -209,7 +174,8 @@ def test_flow_path_resolution_probes_but_never_starts_a_container(
     monkeypatch, recorder, port_open, installed, explicit
 ):
     image, binary = installed
-    (_user_proxy_running if port_open else _no_proxy_running)(monkeypatch)
+    connect = (lambda *_args, **_kwargs: _OPEN_CONNECTION) if port_open else refuse_connection
+    monkeypatch.setattr(coherence.socket, "create_connection", connect)
     recorder.present_image = image
     monkeypatch.setattr(shutil, "which", lambda cmd: f"/usr/local/bin/{cmd}" if cmd in ("docker", binary) else None)
     monkeypatch.setattr(proxy_attach, "_attach_external_proxy", lambda: ([], {}))
@@ -231,21 +197,21 @@ def test_flow_path_resolution_probes_but_never_starts_a_container(
 
 
 def test_a_resume_without_the_flag_drops_a_stale_checkpointed_spawn(monkeypatch):
-    _no_proxy_running(monkeypatch)
+    monkeypatch.setattr(coherence.socket, "create_connection", refuse_connection)
     stale = FlowContext(intent_data=_INTENT, token_reduce=True, proxy_attach=True)
 
-    resumed = _build_flow_context(_flow_args(), stale, _INTENT, "codex", "gpt")
+    resumed = _build_flow_context(flow_args(), stale, _INTENT, "codex", "gpt")
 
     assert resumed is stale
     assert (resumed.token_reduce, resumed.proxy_attach) == (False, False)
 
 
 def test_a_resume_without_the_flag_drops_a_stale_checkpointed_mitm_web(monkeypatch, caplog):
-    _no_proxy_running(monkeypatch)
+    monkeypatch.setattr(coherence.socket, "create_connection", refuse_connection)
     stale = FlowContext(intent_data=_INTENT, token_reduce=True, mitm_web=True)
 
     with caplog.at_level(logging.WARNING):
-        resumed = _build_flow_context(_flow_args(), stale, _INTENT, "codex", "gpt")
+        resumed = _build_flow_context(flow_args(), stale, _INTENT, "codex", "gpt")
 
     assert (resumed.token_reduce, resumed.mitm_web, resumed.proxy_attach) == (False, False, False)
     assert "dropped the stored token_reduce" in caplog.text
@@ -256,7 +222,7 @@ def test_an_opt_out_on_a_fresh_run_drops_mitm_web_without_a_resume_warning(monke
     monkeypatch.setenv("HOLON_TOKEN_REDUCE", "0")
 
     with caplog.at_level(logging.WARNING):
-        built = _build_flow_context(_flow_args(mitm_web=True), None, _INTENT, "codex", "gpt")
+        built = _build_flow_context(flow_args(mitm_web=True), None, _INTENT, "codex", "gpt")
 
     assert (built.token_reduce, built.mitm_web, built.proxy_attach) == (False, False, False)
     assert "Resume dropped" not in caplog.text
@@ -267,7 +233,7 @@ def test_an_opt_out_on_a_resume_with_mitm_web_reports_the_override(monkeypatch, 
     stale = FlowContext(intent_data=_INTENT, token_reduce=True, mitm_web=True)
 
     with caplog.at_level(logging.WARNING):
-        resumed = _build_flow_context(_flow_args(mitm_web=True), stale, _INTENT, "codex", "gpt")
+        resumed = _build_flow_context(flow_args(mitm_web=True), stale, _INTENT, "codex", "gpt")
 
     assert (resumed.token_reduce, resumed.mitm_web, resumed.proxy_attach) == (False, False, False)
     assert "Resume dropped" not in caplog.text
@@ -276,19 +242,19 @@ def test_an_opt_out_on_a_resume_with_mitm_web_reports_the_override(monkeypatch, 
 
 
 def test_a_resume_with_mitm_web_keeps_the_dashboard_sidecar(monkeypatch):
-    _no_proxy_running(monkeypatch)
+    monkeypatch.setattr(coherence.socket, "create_connection", refuse_connection)
     stale = FlowContext(intent_data=_INTENT, mitm_web=True)
 
-    resumed = _build_flow_context(_flow_args(mitm_web=True), stale, _INTENT, "codex", "gpt")
+    resumed = _build_flow_context(flow_args(mitm_web=True), stale, _INTENT, "codex", "gpt")
 
     assert (resumed.token_reduce, resumed.mitm_web, resumed.proxy_attach) == (True, True, False)
 
 
 def test_a_resume_with_the_flag_keeps_the_spawn(monkeypatch):
-    _no_proxy_running(monkeypatch)
+    monkeypatch.setattr(coherence.socket, "create_connection", refuse_connection)
     stale = FlowContext(intent_data=_INTENT, token_reduce=False)
 
-    resumed = _build_flow_context(_flow_args(token_reduce=True), stale, _INTENT, "codex", "gpt")
+    resumed = _build_flow_context(flow_args(token_reduce=True), stale, _INTENT, "codex", "gpt")
 
     assert (resumed.token_reduce, resumed.proxy_attach) == (True, False)
 
@@ -307,7 +273,7 @@ def test_the_port_probe_stub_is_the_one_the_resolver_uses(monkeypatch):
 def test_an_env_opt_in_attaches_without_a_local_listener(monkeypatch, recorder, variable):
     monkeypatch.setenv(variable, "1")
     monkeypatch.setenv("HOLON_PROXY_URL", "http://proxy.example:3128")
-    monkeypatch.setattr(coherence.socket, "create_connection", _must_not_run("the port probe"))
+    monkeypatch.setattr(coherence.socket, "create_connection", must_not_run("the port probe"))
 
     assert resolve_flow_proxy_choice() == FlowProxyChoice(spawn_sidecar=False, attach_running_proxy=True)
     assert _flow_routing() == [(False, True)] * 3

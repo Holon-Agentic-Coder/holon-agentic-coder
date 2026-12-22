@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import subprocess
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -36,3 +37,10 @@ def assert_log_lines(lines: Iterable[str], *present: str, absent: Sequence[str] 
     missing = [text for text in present if text not in log]
     forbidden = [text for text in absent if text in log]
     assert not missing and not forbidden, f"missing {missing}, forbidden {forbidden} in log:\n{log}"
+
+
+def write_json_lines(path: Path, rows: Iterable[object]) -> str:
+    text = "".join(json.dumps(row) + "\n" for row in rows)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    return text

@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.shallow_wrapper_helpers import ProcessResult, assert_log_lines, checked_git
+from tests.shallow_wrapper_helpers import ProcessResult, assert_log_lines, checked_git, write_json_lines
 
 
 @pytest.fixture
@@ -80,3 +80,23 @@ def test_a_log_with_the_expected_texts_and_no_forbidden_text_passes() -> None:
 def test_a_log_that_breaks_an_expectation_fails(present: tuple[str, ...], absent: tuple[str, ...], reason: str) -> None:
     with pytest.raises(AssertionError, match=reason):
         assert_log_lines(["review started", "rows pushed"], *present, absent=absent)
+
+
+@pytest.mark.parametrize(
+    ("rows", "written"),
+    [
+        ([{"id": "a", "n": 1}, {"id": "b", "n": None}], b'{"id": "a", "n": 1}\n{"id": "b", "n": null}\n'),
+        ([{"title": "Gr\u00f6\u00dfe"}], b'{"title": "Gr\\u00f6\\u00dfe"}\n'),
+        ([], b""),
+    ],
+    ids=["one line per row", "non-ASCII stays escaped", "no rows"],
+)
+def test_json_lines_are_written_byte_for_byte_and_returned(
+    tmp_path: Path, rows: list[dict[str, object]], written: bytes
+) -> None:
+    ledger = tmp_path / "missing" / "parent" / "ledger.jsonl"
+
+    text = write_json_lines(ledger, rows)
+
+    assert ledger.read_bytes() == written
+    assert text == written.decode("ascii")

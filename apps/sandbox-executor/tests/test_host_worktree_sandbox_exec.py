@@ -37,14 +37,8 @@ os._exit(137)
 """
 
 
-@pytest.fixture
-def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory) -> Path:
-    return prepare_sandbox_repo(tmp_path, monkeypatch, tmp_path_factory)
-
-
-@pytest.fixture
-def flow_worktree(repo: Path) -> Path:
-    return create_flow_worktree(repo)
+repo = pytest.fixture(prepare_sandbox_repo)
+flow_worktree = pytest.fixture(create_flow_worktree)
 
 
 def test_b_entrypoint_prepares_the_mounted_worktree_without_any_destructive_git_command(

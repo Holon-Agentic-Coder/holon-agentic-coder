@@ -15,19 +15,15 @@ from sandbox_executor.ledger.fragments import LedgerFragmentLayout, iter_fragmen
 from sandbox_executor.ledger.route import _route_line
 
 from tests.flow.helpers import _git
+from tests.shallow_wrapper_helpers import write_json_lines
 
 LEDGER_REL = "holon-knowledge/ledger"
 SRC_ROOT = Path(__file__).resolve().parents[1] / "src" / "sandbox_executor"
 
 
-def _jsonl(rows: list[dict]) -> str:
-    return "".join(json.dumps(row) + "\n" for row in rows)
-
-
 def _write(root: Path, rel: str, rows: list[dict]) -> Path:
     path = root / rel
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(_jsonl(rows), encoding="utf-8")
+    write_json_lines(path, rows)
     return path
 
 
@@ -123,7 +119,7 @@ def test_consult_indexes_fragment_rows_beside_a_non_object_json_line(tmp_path: P
     fragment = tmp_path / LEDGER_REL / "pending/executions/I-1-a.jsonl"
     fragment.parent.mkdir(parents=True, exist_ok=True)
     action = {"entry_type": "action", "action_id": "ACT-1", "action": "Wire cache", "verdict": "success"}
-    fragment.write_text("[1]\n" + _jsonl([action]), encoding="utf-8")
+    fragment.write_text("[1]\n" + json.dumps(action) + "\n", encoding="utf-8")
     db = ActionIndexDatabase(db_path=str(tmp_path / "index.db"))
     result = ConsultEngine(db=db, auto_sync_ledgers=[str(canonical)]).consult_records(query_text="cache")
     assert [r["action_id"] for r in result.records] == ["ACT-1"]
@@ -137,7 +133,7 @@ def test_a_promoted_fragment_row_is_not_indexed_again_from_canonical(tmp_path: P
     engine = ConsultEngine(db=db, auto_sync_ledgers=[str(canonical)])
     engine.consult_records(query_text="cache")
     assert _index_counts(db) == (1, 1, 1)
-    canonical.write_text(_jsonl([action]), encoding="utf-8")
+    write_json_lines(canonical, [action])
     fragment.unlink()
     result = engine.consult_records(query_text="cache")
     assert [r["action_id"] for r in result.records] == ["ACT-1"]
@@ -165,7 +161,7 @@ def test_a_missing_canonical_file_still_returns_fragment_rows(tmp_path: Path) ->
     _write(tmp_path, f"{LEDGER_REL}/pending/executions/I-1-a.jsonl", [row])
     assert read_merged_rows(str(canonical)) == [row]
     assert query_ledger(str(canonical), entry_type="summary") == [row]
-    assert read_merged_text(str(canonical)) == _jsonl([row])
+    assert read_merged_text(str(canonical)) == json.dumps(row) + "\n"
 
 
 def test_without_fragments_the_text_is_the_raw_canonical_text(tmp_path: Path) -> None:
@@ -315,7 +311,7 @@ def test_a_fragment_recreated_larger_at_the_same_path_is_indexed_in_full(tmp_pat
     db = ActionIndexDatabase(db_path=str(tmp_path / "index.db"))
     engine = ConsultEngine(db=db, auto_sync_ledgers=[str(canonical)])
     engine.consult_records(query_text="cache")
-    canonical.write_text(_jsonl([action("ACT-1")]), encoding="utf-8")
+    write_json_lines(canonical, [action("ACT-1")])
     fragment.unlink()
     _write(tmp_path, f"{LEDGER_REL}/pending/executions/I-1-a.jsonl", [action("ACT-2"), action("ACT-3")])
     result = engine.consult_records(query_text="cache")

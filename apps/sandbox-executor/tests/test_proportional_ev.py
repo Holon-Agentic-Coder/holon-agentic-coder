@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
@@ -260,9 +261,9 @@ def _report_data(**extra: Any) -> dict[str, Any]:
         "agent_id": "agent",
         "model_name": "model",
         "timestamp": "2026-01-01T00:00:00.000Z",
-        "predicted": predicted.to_dict(),
-        "actual": actual.to_dict(),
-        "deltas": deltas.to_dict(),
+        "predicted": asdict(predicted),
+        "actual": asdict(actual),
+        "deltas": asdict(deltas),
         "entropy_factors": EntropyFactors().to_dict(),
         "accuracy_ratings": ratings,
         "bias_directions": biases,

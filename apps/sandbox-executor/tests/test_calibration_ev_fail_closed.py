@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+from dataclasses import asdict
 from pathlib import Path
 
 import pytest
@@ -82,5 +83,5 @@ def test_values_within_the_tolerance_calibrate_unchanged(tmp_path: Path) -> None
 
     noisy = generate_calibration(EXEC_BRANCH, target_worktree=str(noisy_repo))
 
-    assert noisy.predicted.to_dict() == exact.predicted.to_dict() | {"ev": 27.400000000000002}
-    assert noisy.actual.to_dict() == exact.actual.to_dict()
+    assert asdict(noisy.predicted) == asdict(exact.predicted) | {"ev": 27.400000000000002}
+    assert asdict(noisy.actual) == asdict(exact.actual)

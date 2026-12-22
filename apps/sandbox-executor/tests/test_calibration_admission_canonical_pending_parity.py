@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
@@ -102,7 +103,7 @@ def test_calibration_selects_the_pending_plan_revision_not_the_head_only_one(led
     selected = select_plans_row(read_merged_rows(ledgers.ledger_path(PLANS)), OWN_PLAN_BRANCH)
     assert selected == SELECTED_PLAN_ROW
     predicted, record = PredictedMetrics.from_plan(OWN_PLAN_BRANCH, str(ledgers.worktree))
-    assert (predicted.to_dict(), record) == (SELECTED_METRICS, SELECTED_PLAN_ROW)
+    assert (asdict(predicted), record) == (SELECTED_METRICS, SELECTED_PLAN_ROW)
     assert predicted.impact != plan_row(HEAD_ONLY_REVISION)["impact"]
 
 
@@ -184,7 +185,7 @@ def reader_answers(worktree: Path) -> dict[str, Any]:
     plans_path, executions_path = (str(worktree / LEDGER_DIR_REL / name) for name in (PLANS, EXECUTIONS))
     predicted, record = PredictedMetrics.from_plan(OWN_PLAN_BRANCH, repo_dir, execution_id=EXECUTION_ID)
     answers = (
-        (predicted.to_dict(), record),
+        (asdict(predicted), record),
         select_plans_row(read_merged_rows(plans_path), OWN_PLAN_BRANCH),
         usable_calibration_residuals(repo_dir, EV_LAMBDA, EV_MU),
         execution_predicted_metrics(executions_path, EXECUTION_ID, OWN_PLAN_BRANCH),

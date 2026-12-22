@@ -11,8 +11,9 @@ from sandbox_executor.flow.review import ensemble, local_tests, loop_finalize
 from sandbox_executor.quota_park import read_quota_stop
 from sandbox_executor.review_target import DiffVerdict
 
+from tests.flow.github.fake_github import FakeGitHub
 from tests.review_fakes import FakeEnsemble, clean_reviewer, failed_reviewers
-from tests.test_review_ci_wait import EXEC_TARGET, CallRecorder, FakeTime, _context, _github
+from tests.test_review_ci_wait import CLEAN_MERGE, EXEC_TARGET, CallRecorder, FakeTime, _context
 
 SPEND_LIMIT = "the reviewer exited with code 1 (quota: You've hit your monthly spend limit.)"
 NAMED_RESET = "the reviewer exited with code 1 (quota (resets 2026-12-09T18:00Z): You've hit your usage limit.)"
@@ -42,7 +43,7 @@ def _run_one_iteration(tmp_path, monkeypatch, reviewers, fake: FakeTime):
         run_ensemble_fn=FakeEnsemble(reviewers),
         clock=fake.clock,
         sleep=fake.sleep,
-        github=_github(PENDING_CI, PENDING_CI, PENDING_CI, head_sha="stage3-head"),
+        github=FakeGitHub(probes=[PENDING_CI, PENDING_CI, PENDING_CI], merge=CLEAN_MERGE, head_sha="stage3-head"),
     )
     return ctx, result
 

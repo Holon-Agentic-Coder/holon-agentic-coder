@@ -1,13 +1,14 @@
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass, field
+from dataclasses import InitVar, dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from sandbox_executor.flow.github.adapter_runner import GH_MISSING, GhResult
 
 if TYPE_CHECKING:
     import subprocess
+    from collections.abc import Iterable
 
     from sandbox_executor.flow.github.merge import GhRunner
 
@@ -96,6 +97,14 @@ class FakeGitHub:
     cli: GhRunner | None = None
     repo_dir: str = "/fake/repo"
     calls: list[tuple[str, tuple[Any, ...]]] = field(default_factory=list)
+    probes: InitVar[Iterable[dict[str, Any]] | None] = None
+    merge: InitVar[dict[str, Any] | None] = None
+
+    def __post_init__(self, probes: Iterable[dict[str, Any]] | None, merge: dict[str, Any] | None) -> None:
+        if probes is not None:
+            self.checks_sequence = [checks_for(probe) for probe in probes]
+        if merge is not None:
+            self.standing_view = view_for(merge)
 
     def methods(self) -> list[str]:
         return [name for name, _ in self.calls]

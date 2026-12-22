@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from functools import partial
 
 import pytest
 from sandbox_executor.flow.review.verdict import _finding_outcome_blockers
@@ -21,12 +22,10 @@ MUTANT = FindingRow(
 LATER = FindingRow("R2-F1", "important", "src/app.py", 40, (3,), "missing timeout on the call", "pass a timeout")
 LOOP_FINDINGS = (NIT, MUTANT, LATER)
 RETURNED = [clean_reviewer(1), clean_reviewer(2), clean_reviewer(3)]
-
-
-def outcome(row: FindingRow, disposition: str, **fields: str | None) -> FindingDisposition:
-    return FindingDisposition(
-        row.id, row.severity, row.path, row.line, row.summary, row.recommendation, disposition, **fields
-    )
+nit_outcome, mutant_outcome, later_outcome = (
+    partial(FindingDisposition, row.id, row.severity, row.path, row.line, row.summary, row.recommendation)
+    for row in LOOP_FINDINGS
+)
 
 
 def undisposed_blocker(*ids: str) -> str:
@@ -37,16 +36,16 @@ def undisposed_blocker(*ids: str) -> str:
 
 
 def test_a_loop_that_leaves_a_nit_and_a_surviving_mutant_without_an_outcome_fails() -> None:
-    dispositions = [outcome(LATER, "applied", commit_sha="abc123")]
+    dispositions = [later_outcome("applied", commit_sha="abc123")]
 
     assert _finding_outcome_blockers(RETURNED, LOOP_FINDINGS, dispositions) == [undisposed_blocker("R1-F1", "R1-F2")]
 
 
 def test_a_loop_where_every_finding_is_applied_or_rejected_with_a_reason_passes() -> None:
     dispositions = [
-        outcome(NIT, "rejected", rejection_reason="style matches the module convention"),
-        outcome(MUTANT, "applied", commit_sha="abc123"),
-        outcome(LATER, "applied", commit_sha="def456"),
+        nit_outcome("rejected", rejection_reason="style matches the module convention"),
+        mutant_outcome("applied", commit_sha="abc123"),
+        later_outcome("applied", commit_sha="def456"),
     ]
 
     assert _finding_outcome_blockers(RETURNED, LOOP_FINDINGS, dispositions) == []
@@ -55,12 +54,12 @@ def test_a_loop_where_every_finding_is_applied_or_rejected_with_a_reason_passes(
 @pytest.mark.parametrize(
     "disposition",
     [
-        outcome(NIT, "open"),
-        outcome(NIT, "rejected", rejection_reason=""),
-        outcome(NIT, "rejected", rejection_reason="unspecified"),
-        outcome(NIT, "rejected"),
-        outcome(NIT, "applied"),
-        outcome(NIT, "applied", commit_sha="  "),
+        nit_outcome("open"),
+        nit_outcome("rejected", rejection_reason=""),
+        nit_outcome("rejected", rejection_reason="unspecified"),
+        nit_outcome("rejected"),
+        nit_outcome("applied"),
+        nit_outcome("applied", commit_sha="  "),
     ],
 )
 def test_an_outcome_without_a_commit_or_a_reason_leaves_the_finding_undisposed(disposition: FindingDisposition) -> None:
@@ -69,11 +68,11 @@ def test_an_outcome_without_a_commit_or_a_reason_leaves_the_finding_undisposed(d
 
 
 def test_an_applied_fix_with_a_commit_disposes_the_finding() -> None:
-    assert is_disposed(outcome(NIT, "applied", commit_sha="abc123"))
+    assert is_disposed(nit_outcome("applied", commit_sha="abc123"))
 
 
 def test_a_disposition_matches_by_signature_not_by_id() -> None:
-    same_id_other_finding = replace(outcome(NIT, "applied", commit_sha="abc123"), summary="a different finding")
+    same_id_other_finding = replace(nit_outcome("applied", commit_sha="abc123"), summary="a different finding")
 
     assert _finding_outcome_blockers(RETURNED, [NIT], [same_id_other_finding]) == [undisposed_blocker("R1-F1")]
 
@@ -98,9 +97,9 @@ def test_a_failed_reviewer_returns_no_verdict() -> None:
 def test_with_commit_stamps_only_applied_fixes_that_lack_a_commit() -> None:
     applied, kept, rejected = with_commit(
         [
-            outcome(NIT, "applied"),
-            outcome(MUTANT, "applied", commit_sha="own"),
-            outcome(LATER, "rejected", rejection_reason="inaccurate"),
+            nit_outcome("applied"),
+            mutant_outcome("applied", commit_sha="own"),
+            later_outcome("rejected", rejection_reason="inaccurate"),
         ],
         "pushed",
     )
@@ -109,4 +108,4 @@ def test_with_commit_stamps_only_applied_fixes_that_lack_a_commit() -> None:
 
 
 def test_with_commit_leaves_an_unpushed_fix_without_a_commit() -> None:
-    assert not is_disposed(*with_commit([outcome(NIT, "applied")], None))
+    assert not is_disposed(*with_commit([nit_outcome("applied")], None))

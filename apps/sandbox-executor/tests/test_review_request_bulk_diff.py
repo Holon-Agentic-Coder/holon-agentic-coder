@@ -50,17 +50,15 @@ def repo(tmp_path: Path) -> Path:
     return work
 
 
-def _modify_app(repo: Path) -> None:
-    _write(repo, {APP: "".join(f"line {n}\n" for n in range(10)).replace("line 3\n", "line 3 changed\n")})
+def _commit_app_change(repo: Path, message: str, extra_files: dict[str, str] | None = None) -> str:
+    changed_app = "".join(f"line {n}\n" for n in range(10)).replace("line 3\n", "line 3 changed\n")
+    _write(repo, {APP: changed_app, **(extra_files or {})})
+    return _commit_all_and_return_head(repo, message)
 
 
 def _delete(repo: Path, paths: list[str]) -> None:
     for rel in paths:
         (repo / rel).unlink()
-
-
-def _inlined_part(diff_text: str) -> str:
-    return diff_text.split(HEADING, 1)[0]
 
 
 def _raw_scoped_diff(repo: Path, base: str, head: str) -> str:
@@ -73,8 +71,7 @@ def test_bulk_deletion_is_summarised_and_the_modified_file_inlined(repo):
     _write(repo, bulk)
     base = _commit_all_and_return_head(repo, "vendor")
     _delete(repo, list(bulk))
-    _modify_app(repo)
-    head = _commit_all_and_return_head(repo, "drop vendor")
+    head = _commit_app_change(repo, "drop vendor")
 
     diff_text, _scoped = build_scoped_diff(str(repo), base, head)
 
@@ -93,9 +90,7 @@ def test_small_deletions_new_and_modified_files_are_inlined(repo):
     _write(repo, small)
     base = _commit_all_and_return_head(repo, "small")
     _delete(repo, list(small))
-    _modify_app(repo)
-    _write(repo, {"src/new.py": "new-file-marker\n"})
-    head = _commit_all_and_return_head(repo, "drop small")
+    head = _commit_app_change(repo, "drop small", {"src/new.py": "new-file-marker\n"})
 
     diff_text, _scoped = build_scoped_diff(str(repo), base, head)
 
@@ -108,9 +103,8 @@ def test_small_deletions_new_and_modified_files_are_inlined(repo):
 def test_generated_files_are_summarised_even_when_small(repo):
     generated = ["uv.lock", "web/package-lock.json", "web/app.min.js", "web/app.js.map"]
     _write(repo, {path: f"generated-marker-{n}\n" for n, path in enumerate(generated)})
-    _modify_app(repo)
     base = _git(repo, "rev-parse", "HEAD")
-    head = _commit_all_and_return_head(repo, "generated")
+    head = _commit_app_change(repo, "generated")
 
     diff_text, _scoped = build_scoped_diff(str(repo), base, head)
 
@@ -135,7 +129,7 @@ def test_byte_cap_leaves_whole_sections_out_and_lists_them_by_directory(repo):
 
     diff_text, _scoped = build_scoped_diff(str(repo), base, head)
 
-    inlined = _inlined_part(diff_text)
+    inlined = diff_text.split(HEADING, 1)[0]
     assert len(inlined.encode("utf-8")) <= INLINED_DIFF_MAX_BYTES
     shown = [n for n in range(5) if f"+big{n}-first" in inlined]
     assert shown == [0, 1, 2]
@@ -164,9 +158,7 @@ def test_a_section_that_exactly_reaches_the_cap_is_inlined():
 
 def test_unbounded_diff_is_byte_identical(repo):
     base = _git(repo, "rev-parse", "HEAD")
-    _modify_app(repo)
-    _write(repo, {"docs/name with space.md": "spaced\n"})
-    head = _commit_all_and_return_head(repo, "small change")
+    head = _commit_app_change(repo, "small change", {"docs/name with space.md": "spaced\n"})
 
     diff_text, _scoped = build_scoped_diff(str(repo), base, head)
     raw = _raw_scoped_diff(repo, base, head)
@@ -185,8 +177,7 @@ def _delta_request(repo: Path, base: str, head: str, paths: tuple[str, ...]):
 
 def test_delta_request_returns_a_small_diff_unchanged(repo):
     base = _git(repo, "rev-parse", "HEAD")
-    _modify_app(repo)
-    head = _commit_all_and_return_head(repo, "fix")
+    head = _commit_app_change(repo, "fix")
 
     request = _delta_request(repo, base, head, (APP,))
 
@@ -199,8 +190,7 @@ def test_delta_request_summarises_a_bulk_deletion(repo):
     _write(repo, bulk)
     base = _commit_all_and_return_head(repo, "vendor")
     _delete(repo, list(bulk))
-    _modify_app(repo)
-    head = _commit_all_and_return_head(repo, "drop vendor")
+    head = _commit_app_change(repo, "drop vendor")
 
     request = _delta_request(repo, base, head, (APP, "vendor/bulk"))
 

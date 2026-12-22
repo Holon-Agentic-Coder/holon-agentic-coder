@@ -651,7 +651,8 @@ def test_superseding_row_commit_message_names_the_row_status(
 ) -> None:
     captured: list[str] = []
     monkeypatch.setattr(
-        "sandbox_executor.flow.git_refs._append_ledger_row", lambda _c, _b, _l, _r, msg: captured.append(msg)
+        "sandbox_executor.flow.git_refs._append_ledger_row",
+        lambda _c, _b, _l, _r, msg: captured.append(msg),
     )
     row = {"execution_id": "E-3", **({"status": status} if status else {})}
     flow._append_superseding_execution_row(_flow_context(tmp_path), "I-1/P-2/E-3/_", row)

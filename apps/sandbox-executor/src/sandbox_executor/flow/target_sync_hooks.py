@@ -5,7 +5,6 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 
 from sandbox_executor.entrypoint.execution_workspace import workspace_mounted
-from sandbox_executor.flow.base_files import base_branch_name
 from sandbox_executor.flow.conflict_resolver_role import _ConflictCodeResolver
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult
 from sandbox_executor.flow.dispatch import _stage_failure
@@ -14,7 +13,6 @@ from sandbox_executor.flow.target_probe import TargetProbe, TargetProbeError, pr
 from sandbox_executor.flow.target_sync import _preflight_sync, sync_with_target
 from sandbox_executor.flow.target_sync_branch import (
     _best_branch_ref,
-    _can_sync_worktree,
     _checkout_active_branch,
     _restore_checked_out_branch,
     _rev_sha,
@@ -101,7 +99,7 @@ def _blocked_stage_failure(
     detail = f"{base} ({result.test_result})" if result.test_result else base
     msg = (
         f"{stage.value.capitalize()} stage failed at {boundary.value}: target sync of '{branch}' with "
-        f"'origin/{base_branch_name(context)}' was blocked{where}: {detail}"
+        f"'origin/{context.target_branch}' was blocked{where}: {detail}"
     )
     ts = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     return _stage_failure(
@@ -209,8 +207,8 @@ def _checkout_after_salvage(
 def _run_boundary_sync(
     context: FlowContext, stage: FlowStage, boundary: SyncBoundary
 ) -> tuple[SyncResult, StageResult | None]:
-    worktree, target_branch = context.target_worktree, base_branch_name(context)
-    if context.dry_run or not _can_sync_worktree(worktree, target_branch):
+    worktree, target_branch = context.target_worktree, context.target_branch
+    if context.dry_run or not (worktree and os.path.isdir(worktree) and _rev_sha(worktree, f"origin/{target_branch}")):
         return SyncResult("unchanged", "", "", ""), None
     branch, branch_ref = _active_branch_ref(worktree, context, stage, boundary)
     if not branch or branch_ref is None:

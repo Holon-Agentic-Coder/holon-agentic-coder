@@ -1,15 +1,17 @@
 from __future__ import annotations
 
 import fcntl
+import json
 import os
 import socket
 import subprocess
 import sys
 import threading
+from dataclasses import asdict
 from pathlib import Path
 
 import pytest
-from sandbox_executor.flow import FlowContext, FlowStage, StageResult, StageStatus, admission_state
+from sandbox_executor.flow import FlowContext, FlowStage, StageResult, StageStatus
 from sandbox_executor.flow.admission import AdmissionDecision, check_admission, format_refusal
 from sandbox_executor.flow.admission_lock import (
     ADMISSION_LOCK_NAME,
@@ -99,7 +101,7 @@ def _hold_lock_as(path: str, holder: RunLockHolder | None) -> int:
     fcntl.flock(descriptor, fcntl.LOCK_EX)
     os.ftruncate(descriptor, 0)
     if holder is not None:
-        os.pwrite(descriptor, holder.to_json().encode("utf-8"), 0)
+        os.pwrite(descriptor, json.dumps(asdict(holder), sort_keys=True).encode("utf-8"), 0)
     return descriptor
 
 
@@ -324,11 +326,11 @@ def test_live_runner_worktrees_excludes_released_stale_and_dead_pid_locks(flow_r
 
     stale_path = str(run_lock_path(str(host), "stale-slug"))
     stale = RunLockHolder(os.getpid(), socket.gethostname(), "2026-01-01T00:00:00+00:00", "stale-slug", "/stale", "s1")
-    Path(stale_path).write_text(stale.to_json(), encoding="utf-8")
+    Path(stale_path).write_text(json.dumps(asdict(stale), sort_keys=True), encoding="utf-8")
 
     dead_path = str(run_lock_path(str(host), "dead-slug"))
     dead = RunLockHolder(_dead_pid(), socket.gethostname(), "2026-01-01T00:00:00+00:00", "dead-slug", "/dead", "d1")
-    Path(dead_path).write_text(dead.to_json(), encoding="utf-8")
+    Path(dead_path).write_text(json.dumps(asdict(dead), sort_keys=True), encoding="utf-8")
     descriptor = os.open(dead_path, os.O_RDWR)
     fcntl.flock(descriptor, fcntl.LOCK_EX)
     inheritor = subprocess.Popen(["sleep", "30"], pass_fds=(descriptor,))
@@ -355,7 +357,8 @@ def test_two_parked_flows_resuming_at_once_admit_exactly_one_with_named_live_blo
     second = tmp_path / "second"
     _git(host, "worktree", "add", "-q", "--detach", str(second), "main")
     readings = iter(f"2026-11-20T01:{minute:02d}:00.000Z" for minute in range(20))
-    monkeypatch.setattr(admission_state, "utc_now", lambda: next(readings))
+    monkeypatch.setattr("sandbox_executor.flow.admission.utc_now_z", lambda: next(readings))
+    monkeypatch.setattr("sandbox_executor.flow.admission_order.utc_now_z", lambda: next(readings))
 
     older = _stage3_context(host, OWN_PLAN, "older")
     newer = _stage3_context(second, OTHER_PLAN, "newer")

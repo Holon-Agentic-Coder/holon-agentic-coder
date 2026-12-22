@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from sandbox_executor import flow_authorisation
+from sandbox_executor.flow import git_refs
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult
 from sandbox_executor.flow.dispatch import _dispatch_role, _stage_failure
 from sandbox_executor.flow.git_refs import (
@@ -14,7 +15,7 @@ from sandbox_executor.flow.git_refs import (
     LOCAL_HEAD_REF_PREFIX,
     ORIGIN_REF_PREFIX,
     ORIGIN_REMOTE,
-    _fetch_branch_prefix_error,
+    _branch_prefix_refspec,
     _fetch_refspecs_error,
     _origin_has_branch,
     _read_ledger_rows,
@@ -26,7 +27,7 @@ from sandbox_executor.flow.github.issues import (
     release_work_item,
     work_item_validation_error,
 )
-from sandbox_executor.flow.host_remote import fetch_base, push_branch, remote_error
+from sandbox_executor.flow.host_remote import fetch_base, push_commit, remote_error
 from sandbox_executor.flow.intent_questions import validate_intent_questions
 from sandbox_executor.flow.recut_guard import (
     has_parent_intent,
@@ -199,7 +200,8 @@ class IntentStage:
         repo_dir = self.context.target_worktree
         if (failure := at_stage_boundary(self.context, FlowStage.INTENT, SyncBoundary.STAGE_START)) is not None:
             return failure
-        fetch_error = _fetch_branch_prefix_error(repo_dir, self.branch)
+        # why: the prefix fetch keeps its own lookup so the unfinished-intent fetch stays separately replaceable
+        fetch_error = git_refs._fetch_refspecs_error(repo_dir, [_branch_prefix_refspec(self.branch)])
         if fetch_error is not None:
             return self.fail(
                 f"Intent stage failed: could not fetch origin branches under {self.branch} before dispatching the "
@@ -238,10 +240,10 @@ class IntentStage:
 
     def publish_branch(self) -> StageResult | None:
         repo_dir = self.context.target_worktree
-        push_error = remote_error(push_branch, repo_dir, self.intent_branch)
+        push_error = remote_error(push_commit, repo_dir, f"refs/heads/{self.intent_branch}", self.intent_branch)
         if push_error is not None:
             return self.fail(f"Intent stage failed: {push_error}", intent_branch=self.intent_branch)
-        fetch_error = _fetch_branch_prefix_error(repo_dir, self.branch)
+        fetch_error = git_refs._fetch_refspecs_error(repo_dir, [_branch_prefix_refspec(self.branch)])
         if fetch_error is not None:
             return self.fail(
                 f"Intent stage failed: the intent-creator agent exited 0 but origin branches under {self.branch} "

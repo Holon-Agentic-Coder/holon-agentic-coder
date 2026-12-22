@@ -202,7 +202,7 @@ def _stub_pipeline_boundaries(monkeypatch: pytest.MonkeyPatch, harness: ReviewRe
 def _stub_review_boundaries(monkeypatch: pytest.MonkeyPatch, harness: ReviewResumeHarness) -> None:
     monkeypatch.setattr("sandbox_executor.flow.stages.review.at_stage_boundary", lambda *args, **kwargs: None)
     monkeypatch.setattr("sandbox_executor.flow.stages.review.repair_flow_markdown", lambda *args, **kwargs: None)
-    monkeypatch.setattr("sandbox_executor.flow.stages.review.push_branch", lambda *args, **kwargs: None)
+    monkeypatch.setattr("sandbox_executor.flow.stages.review.push_commit", lambda *args, **kwargs: None)
     monkeypatch.setattr(
         "sandbox_executor.flow.stages.review.GitHubAdapter",
         lambda *args, **kwargs: harness.github,

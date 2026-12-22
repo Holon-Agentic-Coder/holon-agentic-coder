@@ -397,7 +397,8 @@ def _second_worktree_flow_at_execute(
 
 def _clock(monkeypatch: pytest.MonkeyPatch, *times: str) -> None:
     readings = iter(times)
-    monkeypatch.setattr(admission_state, "utc_now", lambda: next(readings))
+    monkeypatch.setattr("sandbox_executor.flow.admission.utc_now_z", lambda: next(readings))
+    monkeypatch.setattr("sandbox_executor.flow.admission_order.utc_now_z", lambda: next(readings))
 
 
 def test_refusal_records_blocked_with_each_pull_request_and_local_flow(own_plan, tmp_path, monkeypatch):

@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import os
-
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.git import run_git
 
@@ -14,10 +12,6 @@ def _checked_out_branch(worktree: str) -> str:
 def _rev_sha(worktree: str, ref: str) -> str:
     res = run_git(["rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"], cwd=worktree, check=False)
     return res.stdout.strip() if res.returncode == 0 and isinstance(res.stdout, str) else ""
-
-
-def _can_sync_worktree(worktree: str, target_branch: str) -> bool:
-    return bool(worktree and os.path.isdir(worktree) and _rev_sha(worktree, f"origin/{target_branch}"))
 
 
 def _best_branch_ref(worktree: str, branch: str) -> str | None:

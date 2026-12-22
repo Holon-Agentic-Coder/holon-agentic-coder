@@ -27,7 +27,7 @@ EXTRA_EXPORTS: dict[str, str] = {
     ),
     "sandbox_executor.flow.git_refs": (
         "EXECUTOR_GIT_ENV _append_ledger_row _append_superseding_execution_row _discover_child_branch "
-        "_execution_effective_diff _execution_parent_plan_branch _fetch_branch_prefix _fetch_branch_prefix_error "
+        "_execution_effective_diff _execution_parent_plan_branch _fetch_branch_prefix "
         "_fetch_refspecs_error _git_show_text _has_origin_remote _latest_execution_summary _list_child_branches "
         "_origin_has_branch _read_ledger_rows _resolve_branch_ref _resolve_review_commit _snapshot_child_branches "
         "_sync_local_execution_refs _track_local_branch"

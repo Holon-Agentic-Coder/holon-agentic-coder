@@ -49,13 +49,13 @@ def _precheck_review_sync(
     if _bare_branch(branch) in PROTECTED_BRANCHES:
         return SyncResult("blocked", "", "", "", error=f"refusing to push to protected branch '{branch}'")
     worktree = context.target_worktree
-    if not _hooks._can_sync_worktree(worktree, target_branch):
-        err = f"fetching '{target_branch}' and '{branch}' failed" if strict else ""
-        return SyncResult("blocked" if strict else "unchanged", "", "", "", error=err)
-    if _resolve_branch_ref(worktree, branch, prefer_remote=True) is None:
-        err = f"branch '{branch}' could not be resolved" if strict else ""
-        return SyncResult("blocked" if strict else "unchanged", "", "", "", error=err)
-    return None
+    if not (worktree and os.path.isdir(worktree) and _hooks._rev_sha(worktree, f"origin/{target_branch}")):
+        err = f"fetching '{target_branch}' and '{branch}' failed"
+    elif _resolve_branch_ref(worktree, branch, prefer_remote=True) is None:
+        err = f"branch '{branch}' could not be resolved"
+    else:
+        return None
+    return SyncResult("blocked", "", "", "", error=err) if strict else SyncResult("unchanged", "", "", "")
 
 
 def _settled_sync_result(context: FlowContext, boundary: SyncBoundary, probe: Any) -> SyncResult | None:

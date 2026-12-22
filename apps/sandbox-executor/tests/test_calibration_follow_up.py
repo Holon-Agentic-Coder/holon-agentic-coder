@@ -21,6 +21,7 @@ from sandbox_executor.calibration_follow_up_ledger import GitRepo
 from sandbox_executor.flow.github.adapter import GitHubAdapter
 from sandbox_executor.flow.stage5 import Stage5Outcome, Stage5Steps
 
+from tests.repo_templates import copy_template, shared_template
 from tests.shallow_wrapper_helpers import checked_git
 from tests.test_calibration_follow_up_ledger import (
     CALIBRATED_BRANCH,
@@ -136,8 +137,9 @@ def run_follow_up(repo: Path, gh: FakeGh, *, dry_run: bool = False, clock: FakeC
 
 
 @pytest.fixture
-def repo(tmp_path: Path) -> Path:
-    return build_calibrated_topology(tmp_path)
+def repo(tmp_path_factory: pytest.TempPathFactory, hermetic_git_config: str, tmp_path: Path) -> Path:
+    root, _ = shared_template(tmp_path_factory, "calibration-follow-up-topology", build_calibrated_topology)
+    return copy_template(root, tmp_path) / "work"
 
 
 @pytest.mark.parametrize(

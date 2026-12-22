@@ -31,12 +31,6 @@ def commit(repo: Path, message: str, *paths: str) -> str:
 
 
 @pytest.fixture(scope="session")
-def evaluated_sha_repo_template(tmp_path_factory: pytest.TempPathFactory, hermetic_git_config: str) -> Path:
-    root, _ = shared_template(tmp_path_factory, "calibration-evaluated-sha-repo", build_evaluated_sha_repo)
-    return root
-
-
-@pytest.fixture(scope="session")
 def evaluated_sha_calibrated_template(
     tmp_path_factory: pytest.TempPathFactory, hermetic_git_config: str
 ) -> SimpleNamespace:
@@ -49,8 +43,9 @@ def evaluated_sha_calibrated_template(
 
 
 @pytest.fixture
-def repo(evaluated_sha_repo_template: Path, tmp_path: Path) -> Path:
-    return own_path_copy(evaluated_sha_repo_template, tmp_path)
+def repo(tmp_path_factory: pytest.TempPathFactory, hermetic_git_config: str, tmp_path: Path) -> Path:
+    root, _ = shared_template(tmp_path_factory, "calibration-evaluated-sha-repo", build_evaluated_sha_repo)
+    return own_path_copy(root, tmp_path)
 
 
 @pytest.fixture

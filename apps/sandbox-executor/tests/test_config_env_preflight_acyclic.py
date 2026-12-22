@@ -45,8 +45,8 @@ def _extract_imported_modules(source: str, package_parts: tuple[str, ...]) -> se
     return modules
 
 
-def _matches_prefix(module_name: str, prefix: str) -> bool:
-    return module_name == prefix or module_name.startswith(f"{prefix}.")
+def _modules_under(modules: set[str], package: str) -> set[str]:
+    return {module for module in modules if f"{module}.".startswith(f"{package}.")}
 
 
 def test_ast_helper_detects_absolute_relative_and_deferred_preflight_and_launcher_imports() -> None:
@@ -62,7 +62,7 @@ def test_ast_helper_detects_absolute_relative_and_deferred_preflight_and_launche
     ]
     for source in preflight_cases:
         imported = _extract_imported_modules(source, package_parts)
-        assert any(_matches_prefix(target, "sandbox_executor.preflight") for target in imported), source
+        assert _modules_under(imported, "sandbox_executor.preflight"), source
 
     launcher_cases = [
         "import sandbox_executor.launcher\n",
@@ -75,14 +75,15 @@ def test_ast_helper_detects_absolute_relative_and_deferred_preflight_and_launche
     ]
     for source in launcher_cases:
         imported = _extract_imported_modules(source, package_parts)
-        assert any(_matches_prefix(target, "sandbox_executor.launcher") for target in imported), source
+        assert _modules_under(imported, "sandbox_executor.launcher"), source
 
 
 def test_config_env_keys_has_zero_sandbox_executor_imports() -> None:
     source = _CONFIG_ENV_KEYS_FILE.read_text(encoding="utf-8")
     imported = _extract_imported_modules(source, ("sandbox_executor",))
+    internal = _modules_under(imported, "sandbox_executor")
+    assert not internal, f"Forbidden internal imports: {sorted(internal)}"
     for target in imported:
-        assert not _matches_prefix(target, "sandbox_executor"), f"Forbidden internal import: {target}"
         top_level = target.split(".", 1)[0]
         assert top_level in sys.stdlib_module_names or top_level == "__future__", f"Unexpected import: {target}"
 
@@ -90,12 +91,9 @@ def test_config_env_keys_has_zero_sandbox_executor_imports() -> None:
 def test_config_env_has_zero_preflight_or_launcher_imports() -> None:
     source = _CONFIG_ENV_FILE.read_text(encoding="utf-8")
     imported = _extract_imported_modules(source, ("sandbox_executor",))
-    forbidden = [
-        target
-        for target in sorted(imported)
-        if _matches_prefix(target, "sandbox_executor.preflight") or _matches_prefix(target, "sandbox_executor.launcher")
-    ]
-    assert forbidden == []
+    preflight_modules = _modules_under(imported, "sandbox_executor.preflight")
+    launcher_modules = _modules_under(imported, "sandbox_executor.launcher")
+    assert sorted(preflight_modules | launcher_modules) == []
 
 
 def test_config_env_preflight_launcher_scc_is_broken() -> None:

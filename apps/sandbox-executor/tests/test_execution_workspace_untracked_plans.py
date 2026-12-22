@@ -45,10 +45,6 @@ def repo(template_repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
     return copy.resolve()
 
 
-def _validate(repo: Path) -> str:
-    return validate_mounted_workspace(GitRepository(repo), str(repo), _PLAN)
-
-
 def _write(repo: Path, rel_path: str, text: str = "leftover\n") -> None:
     path = repo / rel_path
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -58,7 +54,9 @@ def _write(repo: Path, rel_path: str, text: str = "leftover\n") -> None:
 def test_an_untracked_plan_directory_from_an_aborted_attempt_is_accepted(repo: Path) -> None:
     _write(repo, f"{_PLAN_DIR}/P-1-x.md")
 
-    assert _validate(repo) == checked_git(repo, "rev-parse", f"refs/heads/{_PLAN}")
+    assert validate_mounted_workspace(GitRepository(repo), str(repo), _PLAN) == checked_git(
+        repo, "rev-parse", f"refs/heads/{_PLAN}"
+    )
     assert (repo / _PLAN_DIR / "P-1-x.md").read_text(encoding="utf-8") == "leftover\n"
 
 
@@ -67,7 +65,7 @@ def test_an_untracked_file_outside_the_plan_directories_is_refused(repo: Path, r
     _write(repo, rel_path)
 
     with pytest.raises(RuntimeError, match="has uncommitted changes"):
-        _validate(repo)
+        validate_mounted_workspace(GitRepository(repo), str(repo), _PLAN)
 
 
 @pytest.mark.parametrize("rel_path", ["README.md", "plans/README.md"])
@@ -75,7 +73,7 @@ def test_a_modified_tracked_file_is_refused_even_under_plans(repo: Path, rel_pat
     _write(repo, rel_path, "edited\n")
 
     with pytest.raises(RuntimeError, match="has uncommitted changes"):
-        _validate(repo)
+        validate_mounted_workspace(GitRepository(repo), str(repo), _PLAN)
 
 
 def test_a_foreign_untracked_file_beside_a_leftover_plan_directory_is_refused(repo: Path) -> None:
@@ -83,7 +81,7 @@ def test_a_foreign_untracked_file_beside_a_leftover_plan_directory_is_refused(re
     _write(repo, "notes.txt")
 
     with pytest.raises(RuntimeError, match="has uncommitted changes"):
-        _validate(repo)
+        validate_mounted_workspace(GitRepository(repo), str(repo), _PLAN)
 
 
 def test_the_porcelain_filter_keeps_tracked_codes_and_strips_quoted_plan_paths() -> None:

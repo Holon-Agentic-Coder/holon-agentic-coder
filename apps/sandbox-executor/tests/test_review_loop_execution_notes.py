@@ -17,9 +17,9 @@ from tests.test_execution_notes_format import (
     FOREIGN_NOTES,
     MISALIGNED_NOTES,
     OWN_NOTES,
+    UNCHANGED_FENCES,
     RepositoryPrettierStandIn,
     passes_repository_prettier_check,
-    unchanged_fences,
 )
 
 FLOW_BRANCH = "I-1-x/P-1-y/E-1-z/_"
@@ -63,7 +63,7 @@ def repository_prettier(monkeypatch: pytest.MonkeyPatch) -> RepositoryPrettierSt
     stand_in = RepositoryPrettierStandIn()
     monkeypatch.setattr(execution_notes_format, "_repository_prettier", stand_in)
     monkeypatch.setattr(execution_notes_format, "resolve_prettier_command", lambda _repo_dir: ("/usr/bin/prettier",))
-    monkeypatch.setattr(execution_notes_format, "format_plan_artifact", unchanged_fences)
+    monkeypatch.setattr(execution_notes_format, "format_plan_artifact", lambda *_args: UNCHANGED_FENCES)
     return stand_in
 
 

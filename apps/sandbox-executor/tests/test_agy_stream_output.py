@@ -15,8 +15,11 @@ RECORDED_USAGE = {
 }
 
 
-def _ndjson(*events: dict[str, object]) -> str:
-    return "".join(json.dumps(event) + "\n" for event in events)
+def _decoded(*events: dict[str, object]) -> DecodedAgyOutput:
+    stdout = "".join(json.dumps(event) + "\n" for event in events)
+    decoded = decode_agy_output(stdout)
+    assert decoded.text != stdout, "the event stream passed through undecoded"
+    return decoded
 
 
 def _init_event() -> dict[str, object]:
@@ -45,20 +48,19 @@ def _result(status: str, response: str, usage: dict[str, int], error: str | None
 
 
 def test_success_stream_returns_result_response_and_usage() -> None:
-    stdout = _ndjson(
+    decoded = _decoded(
         _init_event(),
         _step("ACTIVE", "agent_response", "OK"),
         _result("SUCCESS", "OK\n", RECORDED_USAGE),
     )
-    assert decode_agy_output(stdout) == DecodedAgyOutput(
+    assert decoded == DecodedAgyOutput(
         text="OK\n",
         usage=TokenUsage(input_tokens=19195, output_tokens=21, cached_tokens=0, total_tokens=19216),
     )
 
 
 def test_success_stream_maps_cache_read_tokens_to_cached_tokens() -> None:
-    stdout = _ndjson(_result("SUCCESS", "done", {**RECORDED_USAGE, "cache_read_tokens": 4096}))
-    decoded = decode_agy_output(stdout)
+    decoded = _decoded(_result("SUCCESS", "done", {**RECORDED_USAGE, "cache_read_tokens": 4096}))
     assert decoded.usage is not None
     assert decoded.usage.cached_tokens == 4096
     assert decoded.error is None
@@ -74,7 +76,7 @@ def test_single_json_object_is_decoded() -> None:
 
 
 def test_stopped_stream_concatenates_deltas_and_sums_done_step_usage() -> None:
-    stdout = _ndjson(
+    decoded = _decoded(
         _init_event(),
         _step("ACTIVE", "agent_response", "Hello, "),
         _step("ACTIVE", "tool_call", "ignored"),
@@ -82,7 +84,7 @@ def test_stopped_stream_concatenates_deltas_and_sums_done_step_usage() -> None:
         _step("DONE", "tool_call", usage={"input_tokens": 50, "output_tokens": 3, "cache_read_tokens": 0}),
         _step("ACTIVE", "agent_response", "!", {"input_tokens": 999}),
     )
-    assert decode_agy_output(stdout) == DecodedAgyOutput(
+    assert decoded == DecodedAgyOutput(
         text="Hello, world!",
         usage=TokenUsage(input_tokens=150, output_tokens=8, cached_tokens=10),
         tool_call_stats=ToolCallStats(tool_call_count=1, tool_call_failure_count=0),
@@ -90,8 +92,7 @@ def test_stopped_stream_concatenates_deltas_and_sums_done_step_usage() -> None:
 
 
 def test_error_result_returns_error_text() -> None:
-    stdout = _ndjson(_init_event(), _result("ERROR", "", RECORDED_USAGE, error=" error: invalid model selection \n"))
-    decoded = decode_agy_output(stdout)
+    decoded = _decoded(_init_event(), _result("ERROR", "", RECORDED_USAGE, error=" error: invalid model selection \n"))
     assert decoded.text == ""
     assert decoded.usage is not None
     assert decoded.error == "error: invalid model selection"
@@ -145,7 +146,7 @@ def test_stderr_with_agy_error_appends_only_missing_error(stderr: str, error: st
 
 
 def test_decode_agy_output_deduplicates_and_tallies_tool_step_failures() -> None:
-    stdout = _ndjson(
+    decoded = _decoded(
         _init_event(),
         {"event": "step_update", "step_update": {"step_index": 0, "state": "ACTIVE", "step_type": "tool_call"}},
         {"event": "step_update", "step_update": {"step_index": 0, "state": "DONE", "step_type": "tool_call"}},
@@ -165,19 +166,18 @@ def test_decode_agy_output_deduplicates_and_tallies_tool_step_failures() -> None
         },
         _result("SUCCESS", "done\n", RECORDED_USAGE),
     )
-    decoded = decode_agy_output(stdout)
     assert decoded.text == "done\n"
     assert decoded.tool_call_stats == ToolCallStats(tool_call_count=5, tool_call_failure_count=4)
 
 
 def test_decode_agy_output_returns_none_tool_call_stats_without_tool_steps() -> None:
-    response_only = _ndjson(
+    response_only = _decoded(
         _init_event(),
         _step("ACTIVE", "agent_response", "hi"),
         _step("DONE", "thinking", "hmm"),
         _result("SUCCESS", "hi\n", RECORDED_USAGE),
     )
-    assert decode_agy_output(response_only).tool_call_stats is None
+    assert response_only.tool_call_stats is None
     assert decode_agy_output("plain text\n").tool_call_stats is None
 
 
@@ -186,12 +186,12 @@ def test_decode_agy_output_prefers_explicit_result_tool_call_stats() -> None:
     assert isinstance(result_event["result"], dict)
     result_event["result"]["tool_call_count"] = 9
     result_event["result"]["tool_call_failure_count"] = 2
-    stdout = _ndjson(
+    decoded = _decoded(
         _init_event(),
         {"event": "step_update", "step_update": {"step_index": 0, "state": "DONE", "step_type": "tool_call"}},
         result_event,
     )
-    assert decode_agy_output(stdout).tool_call_stats == ToolCallStats(tool_call_count=9, tool_call_failure_count=2)
+    assert decoded.tool_call_stats == ToolCallStats(tool_call_count=9, tool_call_failure_count=2)
 
 
 def _tool_step(
@@ -213,7 +213,7 @@ def _tool_step(
 
 
 def test_decode_agy_1_5_25_stream_counts_tool_steps_and_nested_tool_info_failures() -> None:
-    stdout = _ndjson(
+    decoded = _decoded(
         _init_event(),
         _step("DONE", "thinking", "inspecting workspace"),
         _tool_step(1, "ACTIVE", "read_file", {"name": "read_file", "parameters": {"path": "README.md"}}),
@@ -243,14 +243,13 @@ def test_decode_agy_1_5_25_stream_counts_tool_steps_and_nested_tool_info_failure
         _step("ACTIVE", "agent_response", "All checked."),
         _result("SUCCESS", "All checked.\n", RECORDED_USAGE),
     )
-    decoded = decode_agy_output(stdout)
     assert decoded.text == "All checked.\n"
     assert decoded.usage == TokenUsage(input_tokens=19195, output_tokens=21, cached_tokens=0, total_tokens=19216)
     assert decoded.tool_call_stats == ToolCallStats(tool_call_count=9, tool_call_failure_count=7)
 
 
 def test_decode_agy_1_5_25_benign_tool_info_and_non_tool_steps_not_counted_as_failures() -> None:
-    stdout = _ndjson(
+    decoded = _decoded(
         _init_event(),
         {"event": "step_update", "step_update": {"step_index": 0, "state": "DONE", "step_type": "thinking"}},
         _tool_step(
@@ -265,5 +264,4 @@ def test_decode_agy_1_5_25_benign_tool_info_and_non_tool_steps_not_counted_as_fa
         },
         _result("SUCCESS", "ok\n", RECORDED_USAGE),
     )
-    decoded = decode_agy_output(stdout)
     assert decoded.tool_call_stats == ToolCallStats(tool_call_count=1, tool_call_failure_count=0)

@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.shallow_wrapper_helpers import assert_log_lines, checked_git
+from tests.shallow_wrapper_helpers import ProcessResult, assert_log_lines, checked_git
 
 
 @pytest.fixture
@@ -52,6 +52,13 @@ def test_failing_command_raises_with_the_stderr_of_git_as_a_note(repo: Path) -> 
 
     assert raised.value.returncode != 0
     assert "fatal: Needed a single revision" in "".join(raised.value.__notes__)
+
+
+def test_a_process_result_defaults_to_a_silent_success_and_takes_code_output_and_error_in_order() -> None:
+    silent, failed = ProcessResult(), ProcessResult(128, "partial output", "fatal: bad revision")
+
+    assert (silent.returncode, silent.stdout, silent.stderr) == (0, "", "")
+    assert (failed.returncode, failed.stdout, failed.stderr) == (128, "partial output", "fatal: bad revision")
 
 
 def test_a_log_with_the_expected_texts_and_no_forbidden_text_passes() -> None:

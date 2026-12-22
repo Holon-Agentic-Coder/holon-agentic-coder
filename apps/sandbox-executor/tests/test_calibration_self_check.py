@@ -148,19 +148,14 @@ def commit(repo: Path, message: str, files: dict[str, str]) -> str:
     return checked_git(repo, "rev-parse", "HEAD")
 
 
-@pytest.fixture(scope="session")
-def flow_repo_template(tmp_path_factory: pytest.TempPathFactory, hermetic_git_config: str) -> Path:
+@pytest.fixture
+def flow_repo(tmp_path_factory: pytest.TempPathFactory, hermetic_git_config: str, tmp_path: Path) -> Path:
     root, _ = shared_template(
         tmp_path_factory,
         "calibrate-self-check-flow-repo",
         lambda r: build_self_check_flow_repo(r, PLAN, EXEC, _row(EXEC_ID, "success", 1)),
     )
-    return root
-
-
-@pytest.fixture
-def flow_repo(flow_repo_template: Path, tmp_path: Path) -> Path:
-    return own_path_copy(flow_repo_template, tmp_path)
+    return own_path_copy(root, tmp_path)
 
 
 def test_target_only_paths_excludes_the_pr_own_files(flow_repo: Path) -> None:

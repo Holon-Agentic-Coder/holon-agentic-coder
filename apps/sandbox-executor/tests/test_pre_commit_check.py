@@ -22,8 +22,8 @@ from tests.test_complexity_gate import (
     MAX_FUNCTION_COMPLEXITY,
     MAX_FUNCTION_NESTING,
     function_complexity,
-    function_nesting_depth,
     iter_qualified_functions,
+    max_nesting_depth,
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -233,7 +233,7 @@ def test_pre_commit_credentials_functions_stay_within_complexity_and_nesting_lim
         (name, cc, depth)
         for name, node in iter_qualified_functions(tree)
         if (cc := function_complexity(node)) > MAX_FUNCTION_COMPLEXITY
-        or (depth := function_nesting_depth(node)) > MAX_FUNCTION_NESTING
+        or (depth := max_nesting_depth(node.body)) > MAX_FUNCTION_NESTING
     ]
     assert violations == []
 
@@ -242,7 +242,7 @@ def test_pre_commit_spelling_functions_stay_within_complexity_and_nesting_limits
     script = REPO_ROOT / "scripts" / "pre_commit_spelling.py"
     tree = ast.parse(script.read_text(encoding="utf-8"), filename=str(script))
     metrics = [
-        (name, function_complexity(node), function_nesting_depth(node)) for name, node in iter_qualified_functions(tree)
+        (name, function_complexity(node), max_nesting_depth(node.body)) for name, node in iter_qualified_functions(tree)
     ]
     violations = [
         (name, cc, depth) for name, cc, depth in metrics if cc > MAX_FUNCTION_COMPLEXITY or depth > MAX_FUNCTION_NESTING

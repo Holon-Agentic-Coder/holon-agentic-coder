@@ -147,16 +147,12 @@ def _step(block: list[str], item: str) -> Step:
     return Step(block[0][len(f"{item}name: ") :], _condition(block, item), "\n".join(block))
 
 
-def workflow_text(workflow: str) -> str:
-    return (WORKFLOWS / workflow).read_text(encoding="utf-8")
-
-
 def steps_of(workflow: str, job_key: str = "") -> list[Step]:
     if not job_key:
         wirings = WIRING[workflow]
         assert len(wirings) == 1, f"{workflow} has multiple jobs; pass job_key"
         job_key = wirings[0].job_key
-    return split_steps(workflow_text(workflow), job_key)
+    return split_steps((WORKFLOWS / workflow).read_text(encoding="utf-8"), job_key)
 
 
 def gate_index(steps: list[Step]) -> int:
@@ -234,7 +230,7 @@ def test_every_workflow_that_runs_on_a_pull_request_is_wired() -> None:
 
     assert on_pull_request - UNGATED == set(WIRING)
     assert on_pull_request >= UNGATED
-    assert all("bookkeeping-gate" not in workflow_text(workflow) for workflow in UNGATED)
+    assert all("bookkeeping-gate" not in (WORKFLOWS / workflow).read_text(encoding="utf-8") for workflow in UNGATED)
 
 
 def expected_shown_names(wiring: Wiring) -> list[str]:
@@ -249,7 +245,7 @@ def gate_jobs_of(workflow: str) -> list[str]:
 
 @EACH_WORKFLOW
 def test_job_keeps_its_key_and_its_name(workflow: str) -> None:
-    text = workflow_text(workflow)
+    text = (WORKFLOWS / workflow).read_text(encoding="utf-8")
     wirings = WIRING[workflow]
     jobs = text.partition("\njobs:\n")[2]
     gated = workflow in MACOS_GATED
@@ -312,12 +308,17 @@ def test_marker_step_is_the_last_step_and_never_runs_on_a_skip(workflow: str, wi
     assert steps[-1].name == FULL_RUN_STEP
     assert steps[-1].condition in GUARDS_IN.get(workflow, (GUARD,))
     assert "always()" not in steps[-1].text
-    assert "continue-on-error" not in workflow_text(workflow)
+    assert "continue-on-error" not in (WORKFLOWS / workflow).read_text(encoding="utf-8")
 
 
 @EACH_JOB
 def test_job_may_read_the_runs_and_jobs_of_the_repository(workflow: str, wiring: Wiring) -> None:
-    job = "\n".join(job_lines(workflow_text(workflow), wiring.job_key)).partition("\n    steps:\n")[0] + "\n"
+    job = (
+        "\n".join(job_lines((WORKFLOWS / workflow).read_text(encoding="utf-8"), wiring.job_key)).partition(
+            "\n    steps:\n"
+        )[0]
+        + "\n"
+    )
 
     assert "\n    permissions:\n      contents: read\n      actions: read\n" in job
 
@@ -421,7 +422,7 @@ def test_main_push_workflows_are_wired_to_the_gate() -> None:
 
 @MAIN_PUSH_WORKFLOWS
 def test_main_push_workflow_runs_in_full_once_a_day(workflow: str) -> None:
-    text = workflow_text(workflow)
+    text = (WORKFLOWS / workflow).read_text(encoding="utf-8")
     on_block = text.partition("\non:\n")[2].partition("\n\n")[0]
 
     assert set(parse_triggers(text)) == {"push", "pull_request", "merge_group", "workflow_dispatch", "schedule"}
@@ -435,7 +436,7 @@ def test_main_push_workflow_runs_in_full_once_a_day(workflow: str) -> None:
 
 @MAIN_PUSH_JOBS
 def test_main_push_job_may_read_pull_requests_and_write_nothing(workflow: str, wiring: Wiring) -> None:
-    text = workflow_text(workflow)
+    text = (WORKFLOWS / workflow).read_text(encoding="utf-8")
     job = "\n".join(job_lines(text, wiring.job_key)).partition("\n    steps:\n")[0]
     block = job.partition("\n    permissions:\n")[2].partition("\n    strategy:\n")[0]
 
@@ -490,13 +491,9 @@ GATE_LEGS = {
 }
 
 
-def gate_job_lines(workflow: str) -> list[str]:
-    return job_lines(workflow_text(workflow), GATE_JOB_KEY)
-
-
 @MACOS_GATED_WORKFLOWS
 def test_macos_gate_job_runs_on_ubuntu_and_ends_with_the_marker_step(workflow: str) -> None:
-    lines = gate_job_lines(workflow)
+    lines = job_lines((WORKFLOWS / workflow).read_text(encoding="utf-8"), GATE_JOB_KEY)
     steps = steps_of(workflow, GATE_JOB_KEY)
 
     assert lines[1:4] == [f"    name: {GATE_JOB_NAME}", "    runs-on: ubuntu-latest", "    permissions:"]
@@ -526,7 +523,7 @@ def test_macos_gate_job_asks_the_bookkeeping_gate_once_per_macos_leg(workflow: s
 
 @MACOS_GATED_WORKFLOWS
 def test_matrix_job_needs_the_gate_and_sends_a_skipped_macos_leg_to_ubuntu(workflow: str) -> None:
-    lines = job_lines(workflow_text(workflow), WIRING[workflow][0].job_key)
+    lines = job_lines((WORKFLOWS / workflow).read_text(encoding="utf-8"), WIRING[workflow][0].job_key)
     decision = {step.name: step for step in steps_of(workflow)}[MACOS_GATE_STEP]
 
     assert "    needs: gate" in lines

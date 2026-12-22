@@ -25,12 +25,8 @@ def calibration_success_rows(repo: Path) -> list[dict]:
     return [row for row in rows if row.get("action_origin") == "calibration" and row.get("outcome") == "success"]
 
 
-@pytest.fixture
-def mismatched_repo(tmp_path: Path) -> Path:
-    return build_planned_repo(tmp_path, LEDGER_EV, PLAN_FILE_EV)
-
-
-def test_generate_calibration_raises_naming_both_values_and_the_plan_file(mismatched_repo: Path) -> None:
+def test_generate_calibration_raises_naming_both_values_and_the_plan_file(tmp_path: Path) -> None:
+    mismatched_repo = build_planned_repo(tmp_path, LEDGER_EV, PLAN_FILE_EV)
     with pytest.raises(PlanEvMismatchError) as raised:
         generate_calibration(EXEC_BRANCH, target_worktree=str(mismatched_repo))
 
@@ -38,8 +34,9 @@ def test_generate_calibration_raises_naming_both_values_and_the_plan_file(mismat
 
 
 def test_run_calibrate_writes_no_report_and_no_act_cal_row_on_a_mismatch(
-    mismatched_repo: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    mismatched_repo = build_planned_repo(tmp_path, LEDGER_EV, PLAN_FILE_EV)
     monkeypatch.setattr(calibration_run, "format_calibration_report", lambda *args, **kwargs: "")
     with pytest.raises(PlanEvMismatchError):
         run_calibrate(EXEC_BRANCH, target_worktree=str(mismatched_repo), skip_commit=False)
@@ -49,8 +46,9 @@ def test_run_calibrate_writes_no_report_and_no_act_cal_row_on_a_mismatch(
 
 
 def test_the_calibrate_stage_fails_closed_with_both_values_and_no_report(
-    mismatched_repo: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    mismatched_repo = build_planned_repo(tmp_path, LEDGER_EV, PLAN_FILE_EV)
     context = FlowContext(
         target_worktree=str(mismatched_repo), execution_branch=EXEC_BRANCH, dry_run=True, token_reduce=False
     )

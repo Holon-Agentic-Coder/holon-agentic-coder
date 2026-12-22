@@ -40,17 +40,13 @@ def execution_repo(base_repo: Path) -> Path:
     return base_repo
 
 
-def report_with_counts(counts: dict) -> str:
-    return format_markdown_report({**_golden_report_dict(), "self_explaining_counts": counts})
-
-
 def test_the_counting_script_is_found_in_the_holon_checkout():
     assert self_explaining_counts.SELF_EXPLAINING_SCRIPT.is_file()
 
 
 def test_report_states_added_docstring_and_removed_comment(execution_repo):
     counts = measure_self_explaining_counts(str(execution_repo), "execution")
-    markdown = report_with_counts(counts)
+    markdown = format_markdown_report({**_golden_report_dict(), "self_explaining_counts": counts})
     section = markdown.split(SECTION_TITLE, 1)[1]
     assert "added 1 docstring" in section
     assert "removed 1 comment" in section
@@ -67,7 +63,9 @@ def test_report_without_counts_has_no_section():
 def test_missing_merge_base_reports_counts_unavailable(base_repo):
     counts = measure_self_explaining_counts(str(base_repo), "main")
     assert "origin/main" in counts["unavailable"]
-    section = report_with_counts(counts).split(SECTION_TITLE, 1)[1]
+    section = format_markdown_report({**_golden_report_dict(), "self_explaining_counts": counts}).split(
+        SECTION_TITLE, 1
+    )[1]
     assert "- Counts unavailable:" in section
     assert "docstring(s)" not in section
 
@@ -76,4 +74,6 @@ def test_missing_script_reports_counts_unavailable(execution_repo, tmp_path, mon
     monkeypatch.setattr(self_explaining_counts, "SELF_EXPLAINING_SCRIPT", tmp_path / "absent.py")
     counts = measure_self_explaining_counts(str(execution_repo), "execution")
     assert "absent.py is missing" in counts["unavailable"]
-    assert "- Counts unavailable:" in report_with_counts(counts)
+    assert "- Counts unavailable:" in format_markdown_report(
+        {**_golden_report_dict(), "self_explaining_counts": counts}
+    )

@@ -8,6 +8,7 @@ import urllib.parse
 import urllib.request
 from collections.abc import Mapping
 
+from scripts.ci_bookkeeping_api import GateClient
 from scripts.ci_bookkeeping_chain import FULL_RUN_STEP
 from scripts.ci_bookkeeping_gate_job import GATE_SKIP_STEP
 
@@ -142,6 +143,11 @@ class FakeGitHub:
         self.bodies: dict[str, bytes] = {}
         self.urls: list[str] = []
         self.auth: list[str | None] = []
+        self.client = GateClient(REPO, TOKEN, self)
+
+    def add_comparison(self, base: str, head: str, *files: str | tuple[str, str], status: str = "ahead") -> FakeGitHub:
+        self.compares[(base, head)] = comparison(*files, status=status)
+        return self
 
     def add_run(self, number: int, head_sha: str, *jobs: dict[str, object], **overrides: object) -> FakeGitHub:
         entry = run(number, head_sha, **overrides)

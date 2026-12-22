@@ -25,6 +25,7 @@ from tests.shallow_wrapper_helpers import checked_git
 
 EXEC = "I-1-x/P-2-y/E-3-z/_"
 CALIBRATED = calibration_branch(EXEC)
+CALIBRATED_REF = f"refs/heads/{CALIBRATED}"
 LEDGER_REL = "holon-knowledge/ledger/executions.jsonl"
 DB_REL = "holon-knowledge/.index/action_index.db"
 VOLATILE_KEYS = ("action_id", "created_at")
@@ -90,22 +91,12 @@ def make_repo(root: Path) -> SimpleNamespace:
     return SimpleNamespace(origin=origin, host=host, exec_sha=checked_git(host, "rev-parse", EXEC))
 
 
-def _own_repo(template: SimpleNamespace, target: Path) -> SimpleNamespace:
-    own = own_copy(template, target)
-    own.exec_sha = template.exec_sha
-    return own
-
-
-@pytest.fixture(autouse=True)
-def no_prettier(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(calibration_run_module, "format_calibration_report", lambda *args, **kwargs: None)
-
-
 @pytest.fixture
-def full_stage5_repo_template(
+def repo(
     tmp_path_factory: pytest.TempPathFactory,
     gh_write_guard: list[str],
     network_guard_fixture: list[str],
+    tmp_path: Path,
 ) -> SimpleNamespace:
     def build(root: Path) -> SimpleNamespace:
         built = make_repo(root)
@@ -114,23 +105,20 @@ def full_stage5_repo_template(
     root, built = run_guarded_template(
         tmp_path_factory, "calibrate-full-stage5-repo", build, (gh_write_guard, network_guard_fixture)
     )
-    return SimpleNamespace(root=root, repos=built.repos, exec_sha=built.exec_sha)
+    own = own_copy(SimpleNamespace(root=root, repos=built.repos), tmp_path / "cli")
+    own.exec_sha = built.exec_sha
+    return own
 
 
 @pytest.fixture
-def repo(full_stage5_repo_template: SimpleNamespace, tmp_path: Path) -> SimpleNamespace:
-    return _own_repo(full_stage5_repo_template, tmp_path / "cli")
-
-
-@pytest.fixture
-def cli_calibrated_template(
-    full_stage5_repo_template: SimpleNamespace,
+def cli_calibrated(
     tmp_path_factory: pytest.TempPathFactory,
     gh_write_guard: list[str],
     network_guard_fixture: list[str],
+    tmp_path: Path,
 ) -> SimpleNamespace:
     def build(root: Path) -> SimpleNamespace:
-        own = _own_repo(full_stage5_repo_template, root)
+        own = make_repo(root)
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
             run_cli(own, "--json")
@@ -141,13 +129,8 @@ def cli_calibrated_template(
     root, built = run_guarded_template(
         tmp_path_factory, "calibrate-full-stage5-cli-json", build, (gh_write_guard, network_guard_fixture)
     )
-    return SimpleNamespace(root=root, repos=built.repos, exec_sha=built.exec_sha, stdout=built.stdout)
-
-
-@pytest.fixture
-def cli_calibrated(cli_calibrated_template: SimpleNamespace, tmp_path: Path) -> SimpleNamespace:
-    own = _own_repo(cli_calibrated_template, tmp_path / "cli-calibrated")
-    own.stdout = cli_calibrated_template.stdout
+    own = own_copy(SimpleNamespace(root=root, repos=built.repos), tmp_path / "cli-calibrated")
+    own.exec_sha, own.stdout = built.exec_sha, built.stdout
     return own
 
 
@@ -155,6 +138,7 @@ def run_flow(repo: SimpleNamespace) -> StageResult:
     ctx = FlowContext(target_worktree=str(repo.host), execution_branch=EXEC, agent="a", model="m", skip_push=True)
     ctx.stage_results["execute"] = StageResult(stage=FlowStage.EXECUTE, status=StageStatus.SUCCESS, start_time="t")
     with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(calibration_run_module, "format_calibration_report", lambda *args, **kwargs: None)
         mp.setattr(calibrate_stage_module, "sync_before_calibration", lambda *args, **kwargs: None)
         mp.setattr(calibrate_stage_module, "check_final_head_ci", lambda *args, **kwargs: {"state": "success"})
         return run_calibrate_stage(ctx)
@@ -168,22 +152,23 @@ def run_cli(repo: SimpleNamespace, *flags: str, capsys: pytest.CaptureFixture[st
         skip_commit="--no-commit" in flags,
         report_only="--report-only" in flags,
     )
-    assert calibrate_command.run(args) == 0
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(calibration_run_module, "format_calibration_report", lambda *args, **kwargs: None)
+        assert calibrate_command.run(args) == 0
     return capsys.readouterr().out if capsys else ""
 
 
 def calibrated_subjects(repo: SimpleNamespace) -> list[str]:
-    return checked_git(
-        repo.host, "log", "--reverse", "--format=%s", f"{repo.exec_sha}..refs/heads/{CALIBRATED}"
-    ).splitlines()
-
-
-def ledger_rows(repo: SimpleNamespace, ref: str = f"refs/heads/{CALIBRATED}") -> list[dict]:
-    return read_merged_rows_at_ref(str(repo.host), ref, "executions.jsonl")
+    checked_git(repo.host, "merge-base", "--is-ancestor", repo.exec_sha, CALIBRATED_REF)
+    return checked_git(repo.host, "log", "--reverse", "--format=%s", f"{repo.exec_sha}..{CALIBRATED_REF}").splitlines()
 
 
 def reconciliation_rows(repo: SimpleNamespace) -> list[dict]:
-    rows = [r for r in ledger_rows(repo) if r.get("event_type") == "reconciliation"]
+    rows = [
+        r
+        for r in read_merged_rows_at_ref(str(repo.host), CALIBRATED_REF, "executions.jsonl")
+        if r.get("event_type") == "reconciliation"
+    ]
     return [{k: v for k, v in r.items() if k not in VOLATILE_KEYS} for r in rows]
 
 
@@ -195,18 +180,16 @@ def knowledge_files(repo: SimpleNamespace) -> list[str]:
 
 
 def test_cli_produces_the_same_commits_and_ledger_rows_as_the_flow_stage(
-    full_stage5_repo_template: SimpleNamespace, cli_calibrated: SimpleNamespace, tmp_path: Path
+    repo: SimpleNamespace, cli_calibrated: SimpleNamespace
 ) -> None:
-    flow_repo = _own_repo(full_stage5_repo_template, tmp_path / "flow")
-
-    assert run_flow(flow_repo).status == StageStatus.SUCCESS
+    assert run_flow(repo).status == StageStatus.SUCCESS
 
     expected = [
         "chore(calibration): add calibration report for P-2-y",
         "chore(calibration): record stage 5 reconciliation",
     ]
-    assert calibrated_subjects(flow_repo) == calibrated_subjects(cli_calibrated) == expected
-    assert reconciliation_rows(flow_repo) == reconciliation_rows(cli_calibrated)
+    assert calibrated_subjects(repo) == calibrated_subjects(cli_calibrated) == expected
+    assert reconciliation_rows(repo) == reconciliation_rows(cli_calibrated)
     assert reconciliation_rows(cli_calibrated) == [
         {
             "parent_action_id": EXEC,
@@ -216,10 +199,13 @@ def test_cli_produces_the_same_commits_and_ledger_rows_as_the_flow_stage(
             "reason": "Stage 5 calibration reconciled execution outcome to success",
         }
     ]
-    assert [r.get("event_type") for r in ledger_rows(flow_repo)] == [
-        r.get("event_type") for r in ledger_rows(cli_calibrated)
+    assert [
+        r.get("event_type") for r in read_merged_rows_at_ref(str(repo.host), CALIBRATED_REF, "executions.jsonl")
+    ] == [
+        r.get("event_type")
+        for r in read_merged_rows_at_ref(str(cli_calibrated.host), CALIBRATED_REF, "executions.jsonl")
     ]
-    assert knowledge_files(flow_repo) == knowledge_files(cli_calibrated) == []
+    assert knowledge_files(repo) == knowledge_files(cli_calibrated) == []
 
 
 def test_report_only_skips_reconciliation_and_promotion_and_says_so(repo: SimpleNamespace, capsys) -> None:

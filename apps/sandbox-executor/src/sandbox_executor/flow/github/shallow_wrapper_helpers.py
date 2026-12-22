@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
-from sandbox_executor.flow.github.adapter import PR_TIMEOUT_SECONDS, GitHubAdapter, parse_gh_json
+from sandbox_executor.flow.github.adapter import GitHubAdapter, parse_gh_json
 from sandbox_executor.redaction import redact_agent_secrets
 
 PR_LIFECYCLE_FIELDS = "number,state,isDraft,comments"
@@ -19,9 +19,9 @@ def open_pr_lifecycle(
 ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
     if not adapter.available:
         return None, {"target": target, "ok": False, "skipped": True, "reason": "gh_unavailable"}
-    view = adapter._gh(["pr", "view", target, "--json", PR_LIFECYCLE_FIELDS], PR_TIMEOUT_SECONDS)
-    if not view.ok:
-        err = redact_agent_secrets(view.error or view.output or "gh pr view failed")
+    view = adapter.gh(["pr", "view", target, "--json", PR_LIFECYCLE_FIELDS])
+    if view.returncode != 0:
+        err = redact_agent_secrets(view.stderr.strip() or view.stdout.strip() or "gh pr view failed")
         return None, _inspection_failure(target, log, action, err)
     data = parse_gh_json(view.stdout)
     if not isinstance(data, dict):

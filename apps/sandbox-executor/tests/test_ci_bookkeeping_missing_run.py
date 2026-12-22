@@ -118,7 +118,7 @@ def test_a_coalesced_execute_commit_that_touches_code_runs() -> None:
     fake = coalesced_review_push(REPORT_FILE, CODE_FILE)
 
     assert chain_for(fake) == ChainResult(
-        None, RULE_PREVIOUS_RUN_MISSING, f"run 49 is on another commit ({'non-bookkeeping-change'})"
+        None, RULE_PREVIOUS_RUN_MISSING, "run 49 is on another commit (non-bookkeeping-change)"
     )
     assert safe_decide(context(), fake.client) == Decision(
         False, "previous-run-missing", "run 49 is on another commit (non-bookkeeping-change)"
@@ -131,7 +131,7 @@ def test_a_coalesced_merge_or_root_commit_runs(parents: list[str]) -> None:
     fake.commits[SHA_B] = (TREE_SHA, parents)
 
     assert chain_for(fake) == ChainResult(
-        None, RULE_PREVIOUS_RUN_MISSING, f"run 49 is on another commit ({'force-push-or-diverged'})"
+        None, RULE_PREVIOUS_RUN_MISSING, "run 49 is on another commit (force-push-or-diverged)"
     )
     assert safe_decide(context(), fake.client) == Decision(
         False, "previous-run-missing", "run 49 is on another commit (force-push-or-diverged)"
@@ -143,7 +143,7 @@ def test_a_diverged_compare_of_a_coalesced_commit_runs() -> None:
     fake.compares[(SHA_A, SHA_B)] = comparison(REVIEW_FILE, status="diverged")
 
     assert chain_for(fake) == ChainResult(
-        None, RULE_PREVIOUS_RUN_MISSING, f"run 49 is on another commit ({'force-push-or-diverged'})"
+        None, RULE_PREVIOUS_RUN_MISSING, "run 49 is on another commit (force-push-or-diverged)"
     )
 
 
@@ -151,7 +151,7 @@ def test_a_too_large_compare_of_a_coalesced_commit_runs() -> None:
     fake = coalesced_review_push(*(f"plans/P-{index}.md" for index in range(COMPARE_FILE_CAP)))
 
     assert chain_for(fake) == ChainResult(
-        None, RULE_PREVIOUS_RUN_MISSING, f"run 49 is on another commit ({'diff-too-large'})"
+        None, RULE_PREVIOUS_RUN_MISSING, "run 49 is on another commit (diff-too-large)"
     )
     assert safe_decide(context(), fake.client) == Decision(
         False, "previous-run-missing", "run 49 is on another commit (diff-too-large)"
@@ -190,7 +190,7 @@ def test_more_coalesced_commits_than_the_hop_limit_run() -> None:
     describe_history(fake, SHA_A, *history, (SHA_B, (REVIEW_FILE,)))
 
     assert chain_for(fake) == ChainResult(
-        None, RULE_PREVIOUS_RUN_MISSING, f"run 49 is on another commit ({'chain-too-long'})"
+        None, RULE_PREVIOUS_RUN_MISSING, "run 49 is on another commit (chain-too-long)"
     )
     assert safe_decide(context(), fake.client) == Decision(
         False, "previous-run-missing", "run 49 is on another commit (chain-too-long)"

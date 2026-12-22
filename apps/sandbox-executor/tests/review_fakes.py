@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Sequence
 from typing import Any
 
 import pytest
@@ -77,8 +77,3 @@ def install_fake_reviewers(monkeypatch: pytest.MonkeyPatch, ensemble: FakeEnsemb
     monkeypatch.setattr("sandbox_executor.flow.review.ensemble.build_review_request", fake_review_request)
     monkeypatch.setattr("sandbox_executor.flow.review.loop_iteration.run_ensemble", ensemble)
     return ensemble
-
-
-@pytest.fixture
-def sandboxed_clean_reviewers(monkeypatch: pytest.MonkeyPatch) -> Iterator[FakeEnsemble]:
-    yield install_fake_reviewers(monkeypatch)

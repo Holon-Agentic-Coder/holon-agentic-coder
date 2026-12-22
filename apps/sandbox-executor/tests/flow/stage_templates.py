@@ -112,9 +112,7 @@ class StageTemplates:
     tmp_path_factory: pytest.TempPathFactory
     flow_template: Path
 
-    def start(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, through: str, spec: AgentsSpec = DEFAULT_SPEC
-    ) -> StageStart:
+    def start(self, tmp_path: Path, through: str, spec: AgentsSpec = DEFAULT_SPEC) -> StageStart:
         assert through in dict(STAGES), through
         name = template_name("stage-start", through, spec)
         template, built = shared_template(
@@ -124,8 +122,6 @@ class StageTemplates:
         copy_template(template, tmp_path, names=names)
         host, origin = tmp_path / "host", tmp_path / "origin.git"
         _replace_template_paths_in_flow_state(host / ".holon", built["root"], tmp_path)
-        monkeypatch.setenv("HOME", str(tmp_path / "home"))
-        _point_consult_at(monkeypatch, host)
         agents = spec.agents(tmp_path, origin)
         for attr, value in built["agents"].items():
             setattr(agents, attr, value)

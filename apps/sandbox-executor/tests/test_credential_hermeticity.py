@@ -36,6 +36,10 @@ def test_fixture_clears_every_credential_name_the_code_reads():
     assert not missing, f"add {sorted(missing)} to _AMBIENT_CREDENTIAL_NAMES in tests/conftest.py"
 
 
+def test_a_test_starts_without_the_step_summary_file_of_the_ci_job():
+    assert "GITHUB_STEP_SUMMARY" not in os.environ
+
+
 @pytest.mark.skipif(os.environ.get(CHILD_SUITE_SENTINEL) == "1", reason="child suite must not recurse")
 def test_credential_tests_pass_with_variables_set_in_real_environment(tmp_path):
     planted = dict.fromkeys(CREDENTIAL_ENV_NAMES, DUMMY_VALUE)

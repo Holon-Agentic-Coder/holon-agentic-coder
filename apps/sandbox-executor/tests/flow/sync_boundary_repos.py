@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.flow.helpers import _git
 from tests.flow_repo_templates import FlowCommit, flow_history_copy
 from tests.ledger_conflict_repos import FLOW_BRANCH
 
@@ -40,3 +41,13 @@ def sync_work(
     base: dict[str, str] = BASE,
 ) -> Path:
     return flow_history_copy(tmp_path_factory, tmp_path, base, commits).work
+
+
+def assert_flow_branch_pushed(work: Path, origin: Path) -> None:
+    local_head = _git(work, "rev-parse", "HEAD")
+    assert _git(origin, "rev-parse", f"refs/heads/{FLOW_BRANCH}") == local_head
+
+
+def assert_commit_changes(work: Path, sha: str, paths: list[str]) -> None:
+    changed = _git(work, "diff-tree", "--no-commit-id", "--name-only", "-r", sha).splitlines()
+    assert changed == paths, f"commit {sha} changes {changed}"

@@ -21,13 +21,6 @@ BASE_PAYLOAD = {"execution_branch": "I-100-own/P-101-x/E-102-y/_", "status": "su
 
 
 @pytest.fixture
-def no_other_flows(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(
-        admission, "check_admission", functools.partial(REAL_CHECK, run_gh=FakeGh([], {}), run_git=no_worktrees)
-    )
-
-
-@pytest.fixture
 def written_rows(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     monkeypatch.setattr(touch_set_guard, "_append_superseding_execution_row", lambda ctx, br, row: rows.append(row))
@@ -70,8 +63,10 @@ def test_a_diff_that_leaves_the_config_alone_is_unchanged(monkeypatch, written_r
 
 
 def test_the_pipeline_refuses_an_execution_that_edits_the_budget_configuration(
-    flow_repos, tmp_path: Path, no_other_flows
+    flow_repos, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
+    no_other_flows = functools.partial(REAL_CHECK, run_gh=FakeGh([], {}), run_git=no_worktrees)
+    monkeypatch.setattr(admission, "check_admission", no_other_flows)
     host, origin = flow_repos
     agents = TouchSetRoleAgents(tmp_path, origin, [["src/app.py", MODULE_BUDGET_CONFIG]], (MODULE_BUDGET_CONFIG,))
     ctx = _dispatch_context(host, agents)

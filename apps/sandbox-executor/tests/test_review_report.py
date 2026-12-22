@@ -33,7 +33,7 @@ from sandbox_executor.review_target import ReviewTarget
 from tests.review_fakes import failed_reviewers
 
 # why: the posted shape is read from the shipped template, so a prompt or generator change not made to both fails here
-from tests.test_prompt_templates import MARKDOWN_TEMPLATE, posted_shape_block
+from tests.test_prompt_templates import MARKDOWN_TEMPLATE, POSTED_SHAPE_HEADING, fenced_block
 
 COMMIT = "abc1234"
 FORMER_FALLBACK_TITLE = "Audit Remediation and Flow Review Hardening"
@@ -139,7 +139,7 @@ def _is_example_bullet(line: str) -> bool:
 
 
 def shape_markers() -> list[str]:
-    lines = posted_shape_block(MARKDOWN_TEMPLATE).splitlines()
+    lines = fenced_block(MARKDOWN_TEMPLATE, POSTED_SHAPE_HEADING).splitlines()
     markers = []
     for number, line in enumerate(lines):
         following = lines[number + 1] if number + 1 < len(lines) else ""

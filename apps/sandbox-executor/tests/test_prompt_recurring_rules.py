@@ -3,7 +3,7 @@ import pathlib
 import pytest
 from sandbox_executor.scaffold_prompts import EXECUTOR_TEMPLATE, PLANNER_TEMPLATE
 
-from tests.test_prompt_templates import normalised
+from tests.test_prompt_templates import missing_phrases
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[3]
 PROMPTS_DIR = REPO_ROOT / "holon-config" / "prompts"
@@ -44,5 +44,6 @@ PROMPT_RULE_CASES = [
     ids=[f"{template_name}-{rule_label}" for template_name, rule_label, _ in PROMPT_RULE_CASES],
 )
 def test_prompt_text_carries_recurring_rule(template_name: str, rule_label: str, phrase: str) -> None:
-    flat = normalised(PROMPT_TEXTS[template_name])
-    assert normalised(phrase) in flat, f"{template_name} dropped the recurring rule {rule_label}"
+    assert missing_phrases(PROMPT_TEXTS[template_name], phrase.lower()) == [], (
+        f"{template_name} rule {rule_label} misses required phrases"
+    )

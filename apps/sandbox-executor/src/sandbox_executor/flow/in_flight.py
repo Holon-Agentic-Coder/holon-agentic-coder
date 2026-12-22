@@ -150,14 +150,14 @@ def _build_event_hub_flows(
 
 
 class _EventHubPrLister(Protocol):
-    def list_open_prs(self, repo: str | None = None) -> dict[str, Any]: ...
+    def read_prs(self, pr_number: int | None = None, *, repo: str | None = None) -> dict[str, Any]: ...
 
 
 def _event_hub_open_flow_prs(
     event_client: _EventHubPrLister, repo: str | None, own_root: str
 ) -> list[InFlightFlow] | AdmissionUnavailable | None:
     try:
-        payload = event_client.list_open_prs(repo=repo)
+        payload = event_client.read_prs(repo=repo)
     except RuntimeError as exc:
         if not is_event_hub_error(exc):
             raise

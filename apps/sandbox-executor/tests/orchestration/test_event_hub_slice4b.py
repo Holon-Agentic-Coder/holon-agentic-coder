@@ -26,17 +26,16 @@ class _FakeEventHubClient(EventHubClient):
         self.list_open_prs_calls: list[str | None] = []
         self.get_board_calls: list[str | None] = []
 
-    def get_pr(self, pr_number: int, repo: str | None = None) -> dict[str, Any]:
-        self.get_pr_calls.append((pr_number, repo))
-        if isinstance(self._pr, Exception):
-            raise self._pr
-        return self._pr
-
-    def list_open_prs(self, repo: str | None = None) -> dict[str, Any]:
-        self.list_open_prs_calls.append(repo)
-        if isinstance(self._open_prs, Exception):
-            raise self._open_prs
-        return self._open_prs
+    def read_prs(self, pr_number: int | None = None, *, repo: str | None = None) -> dict[str, Any]:
+        if pr_number is None:
+            self.list_open_prs_calls.append(repo)
+            response = self._open_prs
+        else:
+            self.get_pr_calls.append((pr_number, repo))
+            response = self._pr
+        if isinstance(response, Exception):
+            raise response
+        return response
 
     def call(self, endpoint: HubEndpoint, **params: Any) -> dict[str, Any]:
         assert endpoint is BOARD

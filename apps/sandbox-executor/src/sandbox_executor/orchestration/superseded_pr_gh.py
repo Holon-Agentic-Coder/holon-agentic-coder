@@ -191,7 +191,7 @@ def _headed_pr_from_event_row(row: Any, files_by_pr: Mapping[str, Any]) -> Heade
 
 def _open_prs_from_event_hub(event_client: EventHubClient, repo: str | None) -> tuple[OpenPullRequest, ...] | None:
     try:
-        payload = event_client.list_open_prs(repo=repo)
+        payload = event_client.read_prs(repo=repo)
     except EventHubClientError:
         return None
     if not isinstance(payload, Mapping):
@@ -234,7 +234,7 @@ def _replacement_from_event_hub(
     repo: str | None,
 ) -> ReplacementSnapshot | None:
     try:
-        snapshot = event_client.get_pr(number, repo=repo)
+        snapshot = event_client.read_prs(number, repo=repo)
     except EventHubClientError:
         return None
     if not isinstance(snapshot, Mapping):

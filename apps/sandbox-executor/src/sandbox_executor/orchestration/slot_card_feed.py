@@ -99,7 +99,7 @@ def _pr_file_entries(pull_request: dict[str, Any], files_by_pr: dict[str, Any] |
 
 def _event_hub_open_pr_files(event_client: EventHubClient, repo: str) -> frozenset[str] | None:
     try:
-        payload = event_client.list_open_prs(repo=repo)
+        payload = event_client.read_prs(repo=repo)
     except EventHubClientError:
         return None
     if not isinstance(payload, dict):

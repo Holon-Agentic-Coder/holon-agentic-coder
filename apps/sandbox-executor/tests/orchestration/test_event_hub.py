@@ -208,12 +208,12 @@ def test_watch_unwatch_board_refresh_wait_and_sse_stream(sock_dir: Path) -> None
         assert first_watch["already_watching"] is False
         assert second_watch["already_watching"] is True
 
-        pr_snap = client.get_pr(42, repo="org/repo")
+        pr_snap = client.read_prs(42, repo="org/repo")
         assert pr_snap["pr"]["number"] == 42
         assert pr_snap["files"][0]["filename"] == "src/a.py"
 
         assert client.refresh(repo="org/repo")["refreshed"] is True
-        open_prs = client.list_open_prs(repo="org/repo")
+        open_prs = client.read_prs(repo="org/repo")
         assert len(open_prs["prs"]) == 1
         assert open_prs["files_by_pr"]["42"][0]["filename"] == "src/a.py"
 

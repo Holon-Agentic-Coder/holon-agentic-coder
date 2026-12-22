@@ -148,7 +148,7 @@ class PostMergeRunner:
         pr_number, url_repo = parsed
         if self._event_client is not None:
             try:
-                snapshot = self._event_client.get_pr(pr_number, repo=url_repo or self._repo)
+                snapshot = self._event_client.read_prs(pr_number, repo=url_repo or self._repo)
             except EventHubClientError:
                 snapshot = None
             if isinstance(snapshot, Mapping):

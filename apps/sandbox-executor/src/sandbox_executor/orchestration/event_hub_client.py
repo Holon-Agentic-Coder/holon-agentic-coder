@@ -271,8 +271,9 @@ class EventHubClient:
             raise EventHubClientError("expected JSON object from event hub", status=resp.status)
         return decoded
 
-    def get_pr(self, pr_number: int, repo: str | None = None) -> dict[str, Any]:
-        return self._request_json(self._read_socket, "GET", f"/pr/{pr_number}{_build_query({'repo': repo})}")
+    def read_prs(self, pr_number: int | None = None, *, repo: str | None = None) -> dict[str, Any]:
+        path = "/open-prs" if pr_number is None else f"/pr/{pr_number}"
+        return self._request_json(self._read_socket, "GET", f"{path}{_build_query({'repo': repo})}")
 
     def wait_pr(
         self,
@@ -333,9 +334,6 @@ class EventHubClient:
                 if isinstance(decoded, dict):
                     yield decoded
                     count += 1
-
-    def list_open_prs(self, repo: str | None = None) -> dict[str, Any]:
-        return self._request_json(self._read_socket, "GET", f"/open-prs{_build_query({'repo': repo})}")
 
     def call(self, endpoint: HubEndpoint, **params: Any) -> dict[str, Any]:
         if params.keys() != set(endpoint.fields):

@@ -40,8 +40,7 @@ _ADAPTER_OPTION_KEYS = frozenset({"event_client", "rest_client", "repo"})
 
 
 class _EventHubPrReader(Protocol):
-    def get_pr(self, pr_number: int, repo: str | None = None) -> dict[str, Any]: ...
-    def list_open_prs(self, repo: str | None = None) -> dict[str, Any]: ...
+    def read_prs(self, pr_number: int | None = None, *, repo: str | None = None) -> dict[str, Any]: ...
 
 
 class _AdapterOptions(TypedDict, total=False):
@@ -165,7 +164,7 @@ class GitHubAdapter(GitForge):
         if self._event_client is None:
             return None
         try:
-            payload = self._event_client.list_open_prs(repo=self._repo)
+            payload = self._event_client.read_prs(repo=self._repo)
         except RuntimeError as exc:
             if not is_event_hub_error(exc):
                 raise
@@ -251,7 +250,7 @@ class GitHubAdapter(GitForge):
     def _pr_head_sha_from_clients(self, pr_number: int) -> str | None:
         if self._event_client is not None:
             try:
-                sha = _extract_head_sha(self._event_client.get_pr(pr_number, repo=self._repo))
+                sha = _extract_head_sha(self._event_client.read_prs(pr_number, repo=self._repo))
                 if sha is not None:
                     return sha
             except RuntimeError as exc:

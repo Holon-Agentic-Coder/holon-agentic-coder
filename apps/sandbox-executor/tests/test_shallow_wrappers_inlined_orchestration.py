@@ -13,7 +13,18 @@ ORCHESTRATION = REPO_ROOT / "apps" / "sandbox-executor" / "src" / "sandbox_execu
 REMOVED_WRAPPERS_BY_MODULE: dict[str, frozenset[str]] = {
     "event_hub.py": frozenset({"_is_int", "request_stop", "wait_until_stopped"}),
     "event_hub_client.py": frozenset(
-        {"_hub", "_is_int", "get_board", "get_health", "shutdown", "unwatch", "update_board", "watch"}
+        {
+            "_hub",
+            "_is_int",
+            "get_board",
+            "get_health",
+            "get_pr",
+            "list_open_prs",
+            "shutdown",
+            "unwatch",
+            "update_board",
+            "watch",
+        }
     ),
     "event_hub_store.py": frozenset({"_checks_are_settled", "utc_now_iso"}),
     "event_hub_webhook.py": frozenset({"_first_int", "_first_str", "_forwarder", "_reject_method"}),
@@ -55,13 +66,7 @@ REMOVED_WRAPPERS_BY_MODULE: dict[str, frozenset[str]] = {
     "work_queue.py": frozenset({"_has_open_pr_overlap", "_pick_rank", "order_entries"}),
 }
 
-_FLOW_HUB_PROTOCOL = (
-    "structural protocol called by flow/, which must not import the orchestration HubEndpoint constants"
-)
-
-JUSTIFIED_SEAMS_BY_MODULE: dict[str, dict[str, str]] = {
-    "event_hub_client.py": {"get_pr": _FLOW_HUB_PROTOCOL, "list_open_prs": _FLOW_HUB_PROTOCOL},
-}
+JUSTIFIED_SEAMS_BY_MODULE: dict[str, dict[str, str]] = {}
 
 
 def defined_function_names(module_file: Path) -> set[str]:

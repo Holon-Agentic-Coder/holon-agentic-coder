@@ -37,14 +37,16 @@ from sandbox_executor.flow.stages.plan_support import (
 )
 from sandbox_executor.flow.stages.stage_support import consult_knowledge, stage_success
 from sandbox_executor.flow.stages.touch_set_widening import (
+    _EXECUTE_WIDENING_STAGE,
     _PLAN_WIDENING_STAGE,
-    _follows_touch_set_violation,
     _record_scope_expansion,
+    _stored_expansions,
     _widening_entries,
 )
 from sandbox_executor.flow.target_sync_hooks import at_stage_boundary, consume_target_merge_notice
 from sandbox_executor.flow.target_sync_result import SyncBoundary
 from sandbox_executor.flow_guard import SKIP_PUSH_DISPATCH_ERROR
+from sandbox_executor.intent_refresh import ENGINE_RECORDED_STAGE_KEY, is_engine_recorded_expansion
 from sandbox_executor.ledger import build_plan_id
 from sandbox_executor.naming import MissingTickerError, model_code, ticker_for
 from sandbox_executor.plan_attempt import settle_failed_plan_attempt, snapshot_plan_attempt
@@ -240,7 +242,10 @@ class PlanStage:
         intent_data = self.context.intent_data
         if refusals := _excluded_path_refusals(intent_data, out_of_scope):
             message = _plan_exclusion_failure_message(self.plan_branch, refusals)
-        elif not _follows_touch_set_violation(intent_data):
+        elif not any(
+            is_engine_recorded_expansion(item) and item.get(ENGINE_RECORDED_STAGE_KEY) == _EXECUTE_WIDENING_STAGE
+            for item in _stored_expansions(intent_data)
+        ):
             message = plan_scope_guard._plan_scope_failure_message(self.plan_branch, out_of_scope)
         else:
             reason = f"plan {self.plan_branch} lists the file on the re-plan after a touch-set violation"

@@ -18,7 +18,6 @@ from sandbox_executor.flow import (
 from sandbox_executor.flow.admission import check_admission as REAL_CHECK
 from sandbox_executor.flow.stages.plan_scope_guard import PLAN_SCOPE_VIOLATION
 from sandbox_executor.flow.stages.touch_set_guard import touch_set_replan_feedback
-from sandbox_executor.flow.stages.touch_set_widening import _follows_touch_set_violation
 from sandbox_executor.intent_assumption_rules import default_assumptions_fields
 
 from tests.flow.helpers import (
@@ -117,7 +116,7 @@ def test_a_violation_records_scope_widening_and_the_re_plan_is_accepted_for_furt
     assert ctx.intent_data["scope_expansion"] == recorded and ctx.intent_data["scope"] == FIRST_TOUCH_SET
 
     resumed = FlowContext.from_dict(json.loads(json.dumps(ctx.to_dict())))
-    assert _follows_touch_set_violation(resumed.intent_data)
+    assert resumed.intent_data["scope_expansion"] == recorded
 
     ctx.intent_data["replan_feedback"] = touch_set_replan_feedback(str(ctx.plan_branch), [CHANGED_FILE], 1)
     ctx.plan_branch = None
@@ -147,7 +146,7 @@ def test_a_first_plan_with_an_outside_path_and_no_expansion_is_still_refused(flo
     assert refused.payload["failure_reason"] == PLAN_SCOPE_VIOLATION
     assert refused.payload["out_of_scope_touch_set"] == [FURTHER_FILE]
     assert "without a recorded scope expansion" in str(refused.error)
-    assert "scope_expansion" not in ctx.intent_data and not _follows_touch_set_violation(ctx.intent_data)
+    assert "scope_expansion" not in ctx.intent_data
 
 
 def test_a_changed_file_inside_the_intent_scope_is_recorded_the_same_way_and_the_flow_continues(

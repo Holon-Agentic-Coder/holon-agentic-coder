@@ -155,10 +155,6 @@ def _signature_index(raw_rows: Sequence[bytes]) -> dict[str, set[bytes]]:
     return index
 
 
-def _has_other_raw_row(row: bytes, earlier: set[bytes], canonical: Sequence[bytes] | set[bytes]) -> bool:
-    return any(other != row for other in earlier) or any(other != row for other in canonical)
-
-
 def duplicate_intent_rows(
     path: str,
     base_rows: list[bytes],
@@ -175,7 +171,7 @@ def duplicate_intent_rows(
         if signature is None:
             continue
         earlier = seen_in_head.setdefault(signature, set())
-        if row not in base_set and _has_other_raw_row(row, earlier, canonical_by_sig.get(signature, ())):
+        if row not in base_set and (earlier | canonical_by_sig.get(signature, set())) - {row}:
             problems.append(f"{path}:{number}: duplicate intent row differing only in created_at")
         earlier.add(row)
     return cap_problems(path, problems)

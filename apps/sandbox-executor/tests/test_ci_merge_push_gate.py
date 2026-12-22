@@ -20,7 +20,6 @@ from scripts.ci_merge_push_gate import (
     MERGE_PUSH_RUN_RULES,
     MERGE_PUSH_SKIP_RULES,
     MergeTrees,
-    changed_paths,
     config_coupling,
     conflict_path,
     expected_entry,
@@ -615,8 +614,21 @@ def test_conflict_path_names_the_first_path_that_is_not_the_merge() -> None:
     assert conflict_path(replace(clean, merged_in={"x": C, "y": C})) == "x"
 
 
-def test_changed_paths_lists_added_removed_and_modified_paths_sorted() -> None:
-    assert changed_paths({"b": A, "a": A, "c": A}, {"a": B, "c": A, "d": A}) == ["a", "b", "d"]
+@pytest.mark.parametrize(
+    "pr",
+    [{"scripts/ci_added.py": "VALUE = 1\n"}, {CODE_FILE: None}, {CODE_FILE: "VALUE = 2\n"}],
+    ids=["added", "removed", "modified"],
+)
+def test_every_kind_of_change_beside_a_base_side_change_runs(pr: dict[str, str | None]) -> None:
+    fake = scene(pr=pr, base={"scripts/ci_y.py": "VALUE = 3\n"})
+
+    assert safe_decide(context(), fake.client) == Decision(False, "merge-push-overlapping-change", "scripts/")
+
+
+def test_file_removed_on_the_base_side_counts_once_in_the_clean_merge_detail() -> None:
+    fake = scene(base={"docs/a.md": None})
+
+    assert safe_decide(context(), fake.client) == Decision(True, "merge-push-clean-main-merge", skip_detail(1))
 
 
 @pytest.mark.parametrize(

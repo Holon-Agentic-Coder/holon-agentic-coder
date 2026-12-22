@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import functools
 import json
 import signal
 import tempfile
@@ -7,6 +8,7 @@ import threading
 import time
 from collections.abc import Iterator
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -131,11 +133,7 @@ def test_event_hub_cli_start_and_stop_hermetic(sock_dir: Path) -> None:
         ]
     )
     results: list[int] = []
-
-    def _run_daemon() -> None:
-        results.append(event_hub_cmd.run(start_args))
-
-    thread = threading.Thread(target=_run_daemon, daemon=True)
+    thread = threading.Thread(target=lambda: results.append(event_hub_cmd.run(start_args)), daemon=True)
     thread.start()
     deadline = time.monotonic() + 3.0
     while time.monotonic() < deadline and not ctl_sock.exists():
@@ -160,24 +158,22 @@ def test_event_hub_signal_handler_sets_the_stop_event(monkeypatch: pytest.Monkey
     handlers: dict[int, Any] = {}
 
     class _FakeStopEvent:
+        def __init__(self) -> None:
+            self.set = functools.partial(events.append, "request_stop")
+
         def wait(self) -> None:
             events.append("wait")
             handlers[signal.SIGTERM](signal.SIGTERM, None)
 
-        def set(self) -> None:
-            events.append("request_stop")
-
-    class _FakeDaemon:
-        def __init__(self, _cfg: EventHubConfig) -> None:
-            self.stop_event = _FakeStopEvent()
-
-        def start(self) -> None:
-            events.append("start")
-
-        def stop(self) -> None:
-            events.append("stop")
-
-    monkeypatch.setattr(event_hub_cmd, "EventHubDaemon", _FakeDaemon)
+    monkeypatch.setattr(
+        event_hub_cmd,
+        "EventHubDaemon",
+        lambda _cfg: SimpleNamespace(
+            stop_event=_FakeStopEvent(),
+            start=functools.partial(events.append, "start"),
+            stop=functools.partial(events.append, "stop"),
+        ),
+    )
     monkeypatch.setattr(signal, "getsignal", lambda _sig: signal.SIG_DFL)
     monkeypatch.setattr(signal, "signal", lambda sig, fn: handlers.__setitem__(sig, fn))
 

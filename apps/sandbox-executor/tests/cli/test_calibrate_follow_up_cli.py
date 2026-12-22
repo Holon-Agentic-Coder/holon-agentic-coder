@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import argparse
 from typing import Any
 
 import pytest
@@ -11,10 +10,7 @@ from sandbox_executor.cli.main import build_parser
 
 EXECUTION_BRANCH = "I-1/P-2/E-3/_"
 FOLLOW_UP_BRANCH = "I-1/P-2/E-3/follow-up"
-
-
-def parse(*argv: str) -> argparse.Namespace:
-    return build_parser().parse_args(["calibrate-follow-up", *argv])
+PARSER = build_parser()
 
 
 def landed_result(**overrides: Any) -> FollowUpResult:
@@ -68,7 +64,7 @@ def test_command_is_registered_by_discovery_after_calibrate() -> None:
 
 
 def test_parser_has_the_branch_worktree_base_and_dry_run_options() -> None:
-    args = parse(EXECUTION_BRANCH)
+    args = PARSER.parse_args(["calibrate-follow-up", EXECUTION_BRANCH])
 
     assert (args.execution_branch, args.target_worktree, args.base, args.dry_run) == (
         EXECUTION_BRANCH,
@@ -77,7 +73,9 @@ def test_parser_has_the_branch_worktree_base_and_dry_run_options() -> None:
         False,
     )
     assert args._run is command.run
-    custom = parse(EXECUTION_BRANCH, "--target-worktree", "/w", "--base", "develop", "--dry-run")
+    custom = PARSER.parse_args(
+        ["calibrate-follow-up", EXECUTION_BRANCH, "--target-worktree", "/w", "--base", "develop", "--dry-run"]
+    )
     assert (custom.target_worktree, custom.base, custom.dry_run) == ("/w", "develop", True)
 
 
@@ -85,7 +83,7 @@ def test_default_branch_worktree_is_refused_before_the_follow_up_runs(monkeypatc
     monkeypatch.setattr(command, "default_branch_worktree_allowed", lambda target_worktree, name: False)
     requests = stub_follow_up(monkeypatch, landed_result())
 
-    assert command.run(parse(EXECUTION_BRANCH)) == 1
+    assert command.run(PARSER.parse_args(["calibrate-follow-up", EXECUTION_BRANCH])) == 1
     assert requests == []
 
 
@@ -94,7 +92,7 @@ def test_run_prints_the_summary_and_returns_the_follow_up_exit_code(
 ) -> None:
     requests = stub_follow_up(monkeypatch, landed_result())
 
-    assert command.run(parse(EXECUTION_BRANCH, "--base", "develop")) == 0
+    assert command.run(PARSER.parse_args(["calibrate-follow-up", EXECUTION_BRANCH, "--base", "develop"])) == 0
 
     out = capsys.readouterr().out
     for expected in (
@@ -118,7 +116,7 @@ def test_dry_run_summary_names_what_would_be_pushed(
 ) -> None:
     stub_follow_up(monkeypatch, landed_result(dry_run=True, pr_number=None, pr_url="", gate=None))
 
-    assert command.run(parse(EXECUTION_BRANCH, "--dry-run")) == 0
+    assert command.run(PARSER.parse_args(["calibrate-follow-up", EXECUTION_BRANCH, "--dry-run"])) == 0
 
     assert f"dry-run: would push {FOLLOW_UP_BRANCH} at {'b' * 40}" in capsys.readouterr().out
 
@@ -129,7 +127,7 @@ def test_refusal_goes_to_stderr_and_returns_1(
     refused = FollowUpResult(follow_up_branch=FOLLOW_UP_BRANCH, refusal="PR #598 for x is OPEN, not MERGED")
     stub_follow_up(monkeypatch, refused)
 
-    assert command.run(parse(EXECUTION_BRANCH)) == 1
+    assert command.run(PARSER.parse_args(["calibrate-follow-up", EXECUTION_BRANCH])) == 1
 
     captured = capsys.readouterr()
     assert "Error: PR #598 for x is OPEN, not MERGED" in captured.err
@@ -143,7 +141,7 @@ def test_gate_failure_prints_the_summary_and_the_unready_checks(
     refusal = f"follow-up PR #701 is not ready: {gate.describe()}"
     stub_follow_up(monkeypatch, landed_result(exit_code=1, gate=gate, refusal=refusal))
 
-    assert command.run(parse(EXECUTION_BRANCH)) == 1
+    assert command.run(PARSER.parse_args(["calibrate-follow-up", EXECUTION_BRANCH])) == 1
 
     captured = capsys.readouterr()
     assert "failed checks: lint" in captured.err
@@ -156,7 +154,7 @@ def test_unexpected_error_is_redacted_and_returns_1(
     secret = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
     stub_follow_up(monkeypatch, RuntimeError(f"push failed with token {secret}"))
 
-    assert command.run(parse(EXECUTION_BRANCH)) == 1
+    assert command.run(PARSER.parse_args(["calibrate-follow-up", EXECUTION_BRANCH])) == 1
 
     err = capsys.readouterr().err
     assert "Error during calibration follow-up" in err

@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import subprocess
 from pathlib import Path
 
 import pytest
@@ -18,6 +17,8 @@ from sandbox_executor.intent_scope_check import (
 )
 from sandbox_executor.intent_scope_graph import imported_modules, module_name
 
+from tests.shallow_wrapper_helpers import checked_git
+
 _LAYOUT = {
     "src/pkg/__init__.py": "",
     "src/pkg/core.py": "def thing():\n    return 1\n",
@@ -27,19 +28,15 @@ _LAYOUT = {
 }
 
 
-def _git(repo: Path, *args: str) -> str:
-    return subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, text=True).stdout
-
-
 def _commit(repo: Path, message: str) -> None:
-    _git(repo, "add", "-A")
-    _git(repo, "commit", "-q", "-m", message)
+    checked_git(repo, "add", "-A")
+    checked_git(repo, "commit", "-q", "-m", message)
 
 
 def _make_repo(tmp_path: Path, overrides: dict[str, str] | None = None) -> Path:
     repo = tmp_path / "repo"
     repo.mkdir()
-    _git(repo, "init", "-b", "main", "-q")
+    checked_git(repo, "init", "-b", "main", "-q")
     for rel, text in {**_LAYOUT, **(overrides or {})}.items():
         (repo / rel).parent.mkdir(parents=True, exist_ok=True)
         (repo / rel).write_text(text, encoding="utf-8")
@@ -125,7 +122,7 @@ def test_bookkeeping_partner_is_never_proposed(tmp_path: Path) -> None:
 def test_repository_without_history_proposes_nothing(tmp_path: Path) -> None:
     repo = tmp_path / "empty"
     repo.mkdir()
-    _git(repo, "init", "-b", "main", "-q")
+    checked_git(repo, "init", "-b", "main", "-q")
     report = _check(repo, ["new: src/a.py"])
     assert (report.missing, report.proposed) == ([], [])
 
@@ -472,7 +469,7 @@ def test_proposals_are_ranked_by_evidence_tier_and_path(tmp_path: Path) -> None:
 def _make_fanout_repo(tmp_path: Path, name: str, test_count: int) -> Path:
     repo = tmp_path / name
     repo.mkdir()
-    _git(repo, "init", "-b", "main", "-q")
+    checked_git(repo, "init", "-b", "main", "-q")
     for rel, text in {
         "src/pkg/core.py": "def thing():\n    return 1\n",
         "src/pkg/__init__.py": "from .core import thing\n",

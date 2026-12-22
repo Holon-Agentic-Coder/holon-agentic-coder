@@ -18,6 +18,7 @@ from sandbox_executor.config_env_keys import HOST_SET_KEYS
 from sandbox_executor.scaffold import init_project
 
 from tests.leak_assertions import assert_no_fragment, make_probe
+from tests.shallow_wrapper_helpers import checked_git
 
 PACKAGE = pathlib.Path(__file__).resolve().parent.parent
 SOURCE = PACKAGE / "src" / "sandbox_executor"
@@ -281,16 +282,12 @@ def test_loose_token_file_warns_once_without_the_value(layers, tmp_path):
     assert_no_fragment("\n".join(config.warnings), token)
 
 
-def _git(repo: pathlib.Path, *args: str) -> None:
-    subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True)
-
-
 def test_tracked_secret_bearing_project_file_warns(layers):
     (layers.repo / ".git").rmdir()
-    _git(layers.repo, "init", "-q")
+    checked_git(layers.repo, "init", "-q")
     write(layers.project, "HOLON_AGENT_KEY=fake-agent-key\n")
     assert not any("tracked by git" in w for w in layers.load().warnings)
-    _git(layers.repo, "add", ".env")
+    checked_git(layers.repo, "add", ".env")
     warnings = layers.load().warnings
     assert warnings[0] == (
         f"Warning: {layers.project} is tracked by git and holds secret keys (HOLON_AGENT_KEY); untrack it."
@@ -299,19 +296,19 @@ def test_tracked_secret_bearing_project_file_warns(layers):
 
 def test_tracked_project_file_without_secret_keys_does_not_warn(layers):
     (layers.repo / ".git").rmdir()
-    _git(layers.repo, "init", "-q")
+    checked_git(layers.repo, "init", "-q")
     write(layers.project, "HOLON_MODEL=m\n")
-    _git(layers.repo, "add", ".env")
+    checked_git(layers.repo, "add", ".env")
     assert layers.load().warnings == []
 
 
 def test_project_token_file_reference_is_ignored_with_a_warning(layers, tmp_path):
     (layers.repo / ".git").rmdir()
-    _git(layers.repo, "init", "-q")
+    checked_git(layers.repo, "init", "-q")
     token = fake_token()
     token_file = write(tmp_path / "token", token)
     write(layers.project, f"HOLON_AGENT_OAUTH_TOKEN_FILE={token_file}\n")
-    _git(layers.repo, "add", ".env")
+    checked_git(layers.repo, "add", ".env")
     config = layers.load()
     assert "HOLON_AGENT_OAUTH_TOKEN" not in config.settings
     assert "HOLON_AGENT_OAUTH_TOKEN_FILE" not in config.settings

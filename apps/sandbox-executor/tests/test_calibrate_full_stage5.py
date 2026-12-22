@@ -4,7 +4,6 @@ import argparse
 import contextlib
 import io
 import json
-import subprocess
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -22,16 +21,13 @@ from sandbox_executor.ledger import read_merged_rows_at_ref, read_merged_text
 from sandbox_executor.ref_names import calibration_branch
 
 from tests.calibrate_scenarios import own_copy, run_guarded_template
+from tests.shallow_wrapper_helpers import checked_git
 
 EXEC = "I-1-x/P-2-y/E-3-z/_"
 CALIBRATED = calibration_branch(EXEC)
 LEDGER_REL = "holon-knowledge/ledger/executions.jsonl"
 DB_REL = "holon-knowledge/.index/action_index.db"
 VOLATILE_KEYS = ("action_id", "created_at")
-
-
-def git(cwd: Path, *args: str) -> str:
-    return subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, check=True).stdout.strip()
 
 
 def _seed_rows() -> list[dict]:
@@ -69,29 +65,29 @@ def _seed_rows() -> list[dict]:
 def make_repo(root: Path) -> SimpleNamespace:
     origin, host = root / "origin.git", root / "host"
     root.mkdir(parents=True, exist_ok=True)
-    git(root, "init", "-q", "--bare", "-b", "main", str(origin))
-    git(root, "clone", "-q", str(origin), str(host))
-    git(host, "checkout", "-qb", "main")
+    checked_git(root, "init", "-q", "--bare", "-b", "main", str(origin))
+    checked_git(root, "clone", "-q", str(origin), str(host))
+    checked_git(host, "checkout", "-qb", "main")
     (host / ".gitignore").write_text("holon-knowledge/.index/\n")
-    git(host, "add", ".gitignore")
-    git(host, "commit", "-qm", "base")
-    git(host, "push", "-q", "origin", "main")
-    git(host, "checkout", "-qb", EXEC)
+    checked_git(host, "add", ".gitignore")
+    checked_git(host, "commit", "-qm", "base")
+    checked_git(host, "push", "-q", "origin", "main")
+    checked_git(host, "checkout", "-qb", EXEC)
     plan = host / "plans/I-1-x/P-2-y.md"
     plan.parent.mkdir(parents=True)
     plan.write_text("# Plan P-2-y\n\n| metric | value |\n| --- | --- |\n| p_success_pred | 0.8 |\n")
     ledger = host / LEDGER_REL
     ledger.parent.mkdir(parents=True)
     ledger.write_text("".join(json.dumps(row) + "\n" for row in _seed_rows()))
-    git(host, "add", "plans", LEDGER_REL)
-    git(host, "commit", "-qm", "execution")
-    git(host, "push", "-q", "origin", EXEC)
-    git(host, "checkout", "-qb", "operator-work", "main")
-    git(host, "checkout", "-q", EXEC, "--", LEDGER_REL)
+    checked_git(host, "add", "plans", LEDGER_REL)
+    checked_git(host, "commit", "-qm", "execution")
+    checked_git(host, "push", "-q", "origin", EXEC)
+    checked_git(host, "checkout", "-qb", "operator-work", "main")
+    checked_git(host, "checkout", "-q", EXEC, "--", LEDGER_REL)
     ActionIndexDatabase(db_path=str(host / DB_REL)).sync_ledger(str(ledger))
-    git(host, "rm", "-q", "--cached", LEDGER_REL)
+    checked_git(host, "rm", "-q", "--cached", LEDGER_REL)
     ledger.unlink()
-    return SimpleNamespace(origin=origin, host=host, exec_sha=git(host, "rev-parse", EXEC))
+    return SimpleNamespace(origin=origin, host=host, exec_sha=checked_git(host, "rev-parse", EXEC))
 
 
 def _own_repo(template: SimpleNamespace, target: Path) -> SimpleNamespace:
@@ -177,7 +173,9 @@ def run_cli(repo: SimpleNamespace, *flags: str, capsys: pytest.CaptureFixture[st
 
 
 def calibrated_subjects(repo: SimpleNamespace) -> list[str]:
-    return git(repo.host, "log", "--reverse", "--format=%s", f"{repo.exec_sha}..refs/heads/{CALIBRATED}").splitlines()
+    return checked_git(
+        repo.host, "log", "--reverse", "--format=%s", f"{repo.exec_sha}..refs/heads/{CALIBRATED}"
+    ).splitlines()
 
 
 def ledger_rows(repo: SimpleNamespace, ref: str = f"refs/heads/{CALIBRATED}") -> list[dict]:
@@ -190,7 +188,9 @@ def reconciliation_rows(repo: SimpleNamespace) -> list[dict]:
 
 
 def knowledge_files(repo: SimpleNamespace) -> list[str]:
-    tree = git(repo.host, "ls-tree", "-r", "--name-only", CALIBRATED, "holon-knowledge/kb", "holon-knowledge/wisdom")
+    tree = checked_git(
+        repo.host, "ls-tree", "-r", "--name-only", CALIBRATED, "holon-knowledge/kb", "holon-knowledge/wisdom"
+    )
     return tree.splitlines()
 
 
@@ -256,11 +256,11 @@ def test_second_run_appends_no_duplicate_rows_and_promotes_nothing(cli_calibrate
 
 
 def test_no_commit_leaves_head_refs_and_ledger_unchanged(repo: SimpleNamespace, capsys) -> None:
-    git(repo.host, "checkout", "-q", EXEC)
+    checked_git(repo.host, "checkout", "-q", EXEC)
     ledger = repo.host / LEDGER_REL
     before = (
-        git(repo.host, "rev-parse", "HEAD"),
-        git(repo.host, "for-each-ref"),
+        checked_git(repo.host, "rev-parse", "HEAD"),
+        checked_git(repo.host, "for-each-ref"),
         ledger.read_bytes(),
         read_merged_text(str(ledger)),
     )
@@ -268,8 +268,8 @@ def test_no_commit_leaves_head_refs_and_ledger_unchanged(repo: SimpleNamespace, 
     stage5 = json.loads(run_cli(repo, "--no-commit", "--json", capsys=capsys))["stage5"]
 
     after = (
-        git(repo.host, "rev-parse", "HEAD"),
-        git(repo.host, "for-each-ref"),
+        checked_git(repo.host, "rev-parse", "HEAD"),
+        checked_git(repo.host, "for-each-ref"),
         ledger.read_bytes(),
         read_merged_text(str(ledger)),
     )

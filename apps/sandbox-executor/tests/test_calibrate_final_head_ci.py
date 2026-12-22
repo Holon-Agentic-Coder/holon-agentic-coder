@@ -33,6 +33,7 @@ from tests.flow.github.fake_github import FakeGitHub
 from tests.flow.sync_boundary_repos import CLEAN_TARGET_MOVE, CODE_BASE, FLOW_CODE
 from tests.flow_repo_templates import flow_history_copy
 from tests.ledger_conflict_repos import FLOW_BRANCH
+from tests.shallow_wrapper_helpers import checked_git
 
 BRANCH = "I-1-x/P-2-y/E-3-z/_"
 GATE = "CI Timing Gate (Check <= 5 min)"
@@ -537,7 +538,7 @@ def _calibrate_sync_under_baseline(
     record_diff_gate(ctx, DiffGate(True, head, None, "main"))
 
     def merged_head_gate(_context: FlowContext, *, defer_ci_wait: bool = False) -> tuple[None, dict]:
-        gated.append((_rev_parse(repos.work, FLOW_BRANCH), defer_ci_wait))
+        gated.append((checked_git(repos.work, "rev-parse", FLOW_BRANCH), defer_ci_wait))
         return None, {}
 
     with monkeypatch.context() as mp:
@@ -547,13 +548,7 @@ def _calibrate_sync_under_baseline(
         )
         mp.setattr("sandbox_executor.flow.review_restart.stage5_merged_head_gate", merged_head_gate)
         stopped = sync_before_calibration(ctx, "2026-11-24T00:00:00Z")
-    return ctx, stopped, head, _rev_parse(repos.work, FLOW_BRANCH), gated
-
-
-def _rev_parse(work: Path, ref: str) -> str:
-    return subprocess.run(
-        ["git", "rev-parse", ref], cwd=work, check=True, capture_output=True, text=True
-    ).stdout.strip()
+    return ctx, stopped, head, checked_git(repos.work, "rev-parse", FLOW_BRANCH), gated
 
 
 @pytest.mark.parametrize("conclusion", ["failure", "success"])
@@ -564,7 +559,7 @@ def test_a_conflict_free_target_move_is_not_merged_before_calibration_whatever_i
         tmp_path, tmp_path_factory, conclusion, monkeypatch
     )
     assert stopped is None and head_after == head and gated == []
-    assert _rev_parse(Path(ctx.target_worktree), f"origin/{FLOW_BRANCH}") == head
+    assert checked_git(Path(ctx.target_worktree), "rev-parse", f"origin/{FLOW_BRANCH}") == head
     assert "main_baseline" not in ctx.review_state
     assert len([line for line in ctx.logs if "merge queue" in line and head in line]) == 1
 

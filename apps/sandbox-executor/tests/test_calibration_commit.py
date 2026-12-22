@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import copy
+import functools
 import hashlib
 import json
 import os
@@ -31,6 +32,7 @@ from tests.calibrate_scenarios import (
     run_guarded_template,
 )
 from tests.repo_templates import shared_template
+from tests.shallow_wrapper_helpers import checked_git
 from tests.test_plan_artifact_format import (
     OVERLONG_STATEMENT,
     RUFF_PYPROJECT,
@@ -87,11 +89,7 @@ def calibration_repo(calibration_commit_repo_template: Path, tmp_path, monkeypat
     for key, value in _GIT_IDENTITY.items():
         monkeypatch.setenv(key, value)
     repo = own_path_copy(calibration_commit_repo_template, tmp_path)
-
-    def git(*args: str) -> str:
-        return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, text=True).stdout
-
-    return repo, git
+    return repo, functools.partial(checked_git, repo, strip=False)
 
 
 @pytest.fixture
@@ -128,11 +126,7 @@ def calibrated_committed(calibrated_committed_template: SimpleNamespace, tmp_pat
     for key, value in _GIT_IDENTITY.items():
         monkeypatch.setenv(key, value)
     repo = own_path_copy(calibrated_committed_template.root, tmp_path / "committed")
-
-    def git(*args: str) -> str:
-        return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, text=True).stdout
-
-    return repo, git, copy.deepcopy(calibrated_committed_template.report)
+    return repo, functools.partial(checked_git, repo, strip=False), copy.deepcopy(calibrated_committed_template.report)
 
 
 @pytest.fixture

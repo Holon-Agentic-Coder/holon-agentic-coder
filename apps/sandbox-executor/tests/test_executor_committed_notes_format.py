@@ -14,6 +14,7 @@ from sandbox_executor.entrypoint.executor import seams
 from sandbox_executor.execution_notes_format import format_execution_notes
 from sandbox_executor.git import GitRepository
 
+from tests.shallow_wrapper_helpers import checked_git
 from tests.test_execution_notes_format import (
     MISALIGNED_NOTES,
     REPOSITORY_PRETTIER_NOTES,
@@ -21,7 +22,7 @@ from tests.test_execution_notes_format import (
     passes_repository_prettier_check,
     unchanged_fences,
 )
-from tests.test_executor_characterisation import _git, _Run
+from tests.test_executor_characterisation import _Run
 from tests.test_plan_artifact_format import OVERLONG_STATEMENT, passes_ruff_format_check, python_fence
 
 COMMITTED_DOC = "docs/committed.md"
@@ -59,8 +60,8 @@ def _write(workspace: str, rel: str, content: str) -> None:
 
 
 def _agent_commits(workspace: str, message: str) -> None:
-    _git(workspace, "add", "-A")
-    _git(workspace, "-c", "user.name=agent", "-c", "user.email=agent@example.com", "commit", "-q", "-m", message)
+    checked_git(workspace, "add", "-A")
+    checked_git(workspace, "-c", "user.name=agent", "-c", "user.email=agent@example.com", "commit", "-q", "-m", message)
 
 
 def _code_change(workspace: str) -> None:
@@ -88,7 +89,7 @@ def _uncommitted_notes_turn(workspace: str, notes_path: str) -> None:
 
 def _committed_notes(run: _Run) -> str:
     notes_rel = run.summary_row()["execution_notes"]
-    return _git(run.workspace, "show", f"{run.exec_branch()}:{notes_rel}")
+    return checked_git(run.workspace, "show", f"{run.exec_branch()}:{notes_rel}", strip=False)
 
 
 def _run_with_real_notes_formatter(tmp_path: Path, turn: Any) -> _Run:
@@ -149,11 +150,11 @@ def test_committed_and_worktree_markdown_go_to_the_pinned_pass_and_notes_to_the_
 
 
 def test_committed_markdown_skips_files_deleted_since_the_base(tmp_path: Path) -> None:
-    _git(str(tmp_path), "init", "-q", "-b", "main")
+    checked_git(str(tmp_path), "init", "-q", "-b", "main")
     _write(str(tmp_path), "kept.md", "# Kept\n")
     _write(str(tmp_path), "gone.md", "# Gone\n")
     _agent_commits(str(tmp_path), "base")
-    base = _git(str(tmp_path), "rev-parse", "HEAD").strip()
+    base = checked_git(str(tmp_path), "rev-parse", "HEAD")
     os.remove(tmp_path / "gone.md")
     _write(str(tmp_path), "kept.md", "# Kept, edited\n")
     _write(str(tmp_path), "added.md", "# Added\n")

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import subprocess
 from pathlib import Path
 
 import pytest
@@ -8,6 +7,7 @@ from sandbox_executor.calibration import self_explaining_counts
 from sandbox_executor.calibration.report import format_markdown_report
 from sandbox_executor.calibration.self_explaining_counts import measure_self_explaining_counts
 
+from tests.shallow_wrapper_helpers import checked_git
 from tests.test_calibration_report import _golden_report_dict
 
 SECTION_TITLE = "## 7. Self-Explaining Code Counts"
@@ -16,31 +16,27 @@ EXECUTION_MODULE = 'VALUE = 1\n\n\ndef added():\n    """Added docstring."""\n   
 TEST_IDENTITY = ("-c", "user.name=Counts Test", "-c", "user.email=counts@example.invalid")
 
 
-def git(repo: Path, *args: str) -> None:
-    subprocess.run(["git", *TEST_IDENTITY, *args], cwd=repo, check=True, capture_output=True)
-
-
 def commit_module(repo: Path, text: str, message: str) -> None:
     (repo / "module.py").write_text(text, encoding="utf-8")
-    git(repo, "add", "module.py")
-    git(repo, "commit", "-q", "-m", message)
+    checked_git(repo, *TEST_IDENTITY, "add", "module.py")
+    checked_git(repo, *TEST_IDENTITY, "commit", "-q", "-m", message)
 
 
 @pytest.fixture
 def base_repo(tmp_path: Path) -> Path:
     repo = tmp_path / "repo"
     repo.mkdir()
-    git(repo, "init", "-q", "-b", "main")
+    checked_git(repo, *TEST_IDENTITY, "init", "-q", "-b", "main")
     commit_module(repo, BASE_MODULE, "base")
     return repo
 
 
 @pytest.fixture
 def execution_repo(base_repo: Path) -> Path:
-    git(base_repo, "update-ref", "refs/remotes/origin/main", "HEAD")
-    git(base_repo, "checkout", "-q", "-b", "execution")
+    checked_git(base_repo, *TEST_IDENTITY, "update-ref", "refs/remotes/origin/main", "HEAD")
+    checked_git(base_repo, *TEST_IDENTITY, "checkout", "-q", "-b", "execution")
     commit_module(base_repo, EXECUTION_MODULE, "execution")
-    git(base_repo, "checkout", "-q", "main")
+    checked_git(base_repo, *TEST_IDENTITY, "checkout", "-q", "main")
     return base_repo
 
 

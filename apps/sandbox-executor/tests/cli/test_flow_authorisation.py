@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import functools
 import json
 import logging
 import os
@@ -28,6 +29,7 @@ TOKEN_VARIABLE = "HOLON_MAINTAINER_AUTH"
 TOKEN_FILE_VARIABLE = "HOLON_MAINTAINER_AUTH_FILE"
 ABSENT = None
 DIRECTORY = "<directory>"
+MATCHING = "<matching>"
 
 GATED_OPTION_CASES = [
     pytest.param({"agent": OTHER_RUNNER}, "--agent", id="non-default-agent"),
@@ -59,8 +61,7 @@ def no_ambient_maintainer_authorisation(monkeypatch: pytest.MonkeyPatch) -> None
     monkeypatch.delenv(TOKEN_FILE_VARIABLE, raising=False)
 
 
-def _flow_args(**options: object) -> argparse.Namespace:
-    return argparse.Namespace(**{"agent": None, "skip_preflight": False, "allow_overlap": False, **options})
+_flow_args = functools.partial(argparse.Namespace, agent=None, skip_preflight=False, allow_overlap=False)
 
 
 def _write_token_file(tmp_path: Path, content: str | None) -> Path:
@@ -372,14 +373,11 @@ class _FlowCommand:
     def token_file(self) -> Path:
         return self.directory / "maintainer_auth"
 
-    def present_token(self, presented: str | None, file_content: str | None) -> None:
-        _write_token_file(self.directory, file_content)
+    def present_token(self, presented: str | None, file_content: str | None = MATCHING) -> None:
+        _write_token_file(self.directory, f"{presented}\n" if file_content == MATCHING else file_content)
         self.monkeypatch.setenv(TOKEN_FILE_VARIABLE, str(self.token_file))
         if presented is not None:
             self.monkeypatch.setenv(TOKEN_VARIABLE, presented)
-
-    def authorise_with(self, token: str) -> None:
-        self.present_token(token, f"{token}\n")
 
     def invoke(self, *options: str) -> None:
         intent_file = self.directory / "intent.json"
@@ -452,7 +450,7 @@ def test_flow_refusal_names_every_gated_option(flow: _FlowCommand, capsys: pytes
 def test_flow_proceeds_with_each_gated_option_once_authorised(
     flow: _FlowCommand, capsys: pytest.CaptureFixture[str], options: list[str], option_name: str
 ) -> None:
-    flow.authorise_with(make_probe("m"))
+    flow.present_token(make_probe("m"))
     assert flow.exit_code(*options) == 0
     assert flow.stages_reached == UNGATED_STAGES
     assert _authorisation_lines(capsys.readouterr().err) == [f"{ACCEPTED_PREFIX}{option_name}."]
@@ -479,7 +477,7 @@ def test_flow_never_shows_the_token(
     flow: _FlowCommand, capsys: pytest.CaptureFixture[str], caplog: pytest.LogCaptureFixture
 ) -> None:
     expected, presented_wrong = make_probe("m"), make_probe("w")
-    flow.present_token(expected, f"{expected}\n")
+    flow.present_token(expected)
     with caplog.at_level(logging.DEBUG, logger=PACKAGE_LOGGER_NAME):
         assert flow.exit_code("--allow-overlap", "--skip-preflight") == 0
         flow.monkeypatch.setenv(TOKEN_VARIABLE, presented_wrong)
@@ -505,7 +503,7 @@ def test_flow_refuses_when_the_gate_itself_fails(flow: _FlowCommand, capsys: pyt
     def failing_gate(*_gate_arguments: object) -> FlowAuthorisation:
         raise RuntimeError("the gate could not be evaluated")
 
-    flow.authorise_with(make_probe("m"))
+    flow.present_token(make_probe("m"))
     flow.monkeypatch.setattr(flow_authorisation, "authorise", failing_gate)
     assert flow.exit_code("--allow-overlap") == 1
     assert flow.stages_reached == []
@@ -515,7 +513,7 @@ def test_flow_refuses_when_the_gate_itself_fails(flow: _FlowCommand, capsys: pyt
 def test_parser_still_rejects_the_removed_skip_review_flag(
     flow: _FlowCommand, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    flow.authorise_with(make_probe("m"))
+    flow.present_token(make_probe("m"))
     assert flow.exit_code("--skip-review", "--allow-overlap") == 2
     assert flow.stages_reached == []
     stderr = capsys.readouterr().err

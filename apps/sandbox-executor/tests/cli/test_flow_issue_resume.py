@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import argparse
 import json
 import subprocess
 from pathlib import Path
@@ -71,10 +70,6 @@ def _stub_issue_launch(monkeypatch: pytest.MonkeyPatch, issue_number: int, title
     monkeypatch.setattr(_flow_context, "overlap_refusal", lambda *_args, **_kwargs: None)
 
 
-def _flow_args(target_worktree: str, *extra: str) -> argparse.Namespace:
-    return build_parser().parse_args(["flow", "--target-worktree", target_worktree, *extra])
-
-
 @pytest.mark.parametrize(
     ("issue_number", "title"),
     [
@@ -91,9 +86,8 @@ def test_issue_only_launch_seeds_slug_matching_stage1_resolve_branch(
 ) -> None:
     _stub_issue_launch(monkeypatch, issue_number, title)
     repo = _init_repo_with_origin(tmp_path)
-    context, intent_data, *_ = _flow_context._resolve_checkpoint_and_intent(
-        _flow_args(str(repo), "--issue", f"#{issue_number}")
-    )
+    args = build_parser().parse_args(["flow", "--target-worktree", str(repo), "--issue", f"#{issue_number}"])
+    context, intent_data, *_ = _flow_context._resolve_checkpoint_and_intent(args)
     assert context is None
     seeded_goal = _seeded_goal(title)
     assert intent_data["goal"] == seeded_goal
@@ -120,7 +114,7 @@ def test_issue_only_launch_redirects_default_branch_target_to_flow_slug_worktree
     _stub_issue_launch(monkeypatch, 42, NORMAL_TITLE)
     repo = _init_repo_with_bare_origin(tmp_path)
     monkeypatch.setattr(_flow_context, "_origin_slug", lambda _target: "Owner/target")
-    args = _flow_args(str(repo), "--issue", "#42")
+    args = build_parser().parse_args(["flow", "--target-worktree", str(repo), "--issue", "#42"])
     _, intent_data, *_ = _flow_context._resolve_checkpoint_and_intent(args)
     expected_slug = root_intent_slug({"goal": _seeded_goal(NORMAL_TITLE)}, _seeded_goal(NORMAL_TITLE))
     assert intent_data["slug"] == expected_slug

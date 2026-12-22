@@ -35,6 +35,7 @@ VERIFICATION_GATES: tuple[tuple[str, ...], ...] = (
     ("uv", "run", "task", "test"),
 )
 RUFF_FORMAT_COMMAND: tuple[str, ...] = ("uv", "run", "ruff", "format")
+UV_LOCK_COMMAND: tuple[str, ...] = ("uv", "lock")
 _EXISTENCE_EXEMPT_OPS = ("delete_file", "uv_lock")
 _CODEMOD_IDENTITY = {
     "GIT_AUTHOR_NAME": "Holon Flow Codemod Path",
@@ -140,17 +141,16 @@ def _apply_ruff_format(repo_dir: str, codemod: _Codemod) -> str | None:
     return None
 
 
-def _apply_move_symbol(repo_dir: str, codemod: _Codemod) -> str | None:
-    return codemod_ops_ast._apply_move_symbol(repo_dir, codemod.path, codemod.target, codemod.symbol, codemod.reexport)
-
-
 def _apply_uv_lock(repo_dir: str, codemod: _Codemod) -> str | None:
-    return codemod_ops_ast._apply_uv_lock(repo_dir, runner=run_command)
+    exit_code = run_command(repo_dir, UV_LOCK_COMMAND)
+    if exit_code != 0:
+        return f"uv lock failed with exit code {exit_code}"
+    return None
 
 
 _APPLIERS: dict[str, Callable[[str, _Codemod], str | None]] = {
     "delete_file": _apply_delete_file,
-    "move_symbol": _apply_move_symbol,
+    "move_symbol": codemod_ops_ast._apply_move_symbol,
     "replace_import": _apply_replace_import,
     "replace_text": _apply_replace_text,
     "ruff_format": _apply_ruff_format,

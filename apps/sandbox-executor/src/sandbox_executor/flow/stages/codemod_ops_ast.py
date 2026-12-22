@@ -2,15 +2,9 @@ from __future__ import annotations
 
 import ast
 import os
-import subprocess
 import sys
-from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
-
-CommandRunner = Callable[[str, tuple[str, ...]], int]
-
-UV_LOCK_COMMAND: tuple[str, ...] = ("uv", "lock")
 
 _TOP_LEVEL_DEFINITION = ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef
 _IMPORT_LINE_PREFIXES = ("from ", "import ")
@@ -254,9 +248,8 @@ def _duplicate_target_refusal(
     return None
 
 
-def _apply_move_symbol(
-    repo_dir: str, source_path: str, target_path: str, symbol_name: str, reexport: bool = False
-) -> str | None:
+def _apply_move_symbol(repo_dir: str, codemod: _Codemod) -> str | None:
+    source_path, target_path, symbol_name = codemod.path, codemod.target, codemod.symbol
     source_abs = os.path.join(repo_dir, source_path)
     source_lines = _read_lines(source_abs)
     matches, parse_refusal = _safe_definition_matches(source_lines, symbol_name, source_path)
@@ -275,21 +268,9 @@ def _apply_move_symbol(
     span = _definition_span(node)
     block = source_lines[span.start : span.stop]
     remaining = _trailing_content(_collapse_splice(source_lines, span))
-    if reexport:
+    if codemod.reexport:
         remaining = _with_reexport_line(remaining, target_path, symbol_name)
     _write_lines(source_abs, remaining)
     os.makedirs(os.path.dirname(target_abs) or repo_dir, exist_ok=True)
     _write_lines(target_abs, _append_definition(target_lines, block))
-    return None
-
-
-def _subprocess_runner(repo_dir: str, argv: tuple[str, ...]) -> int:
-    result = subprocess.run(argv, cwd=repo_dir, capture_output=True, text=True, check=False)
-    return result.returncode
-
-
-def _apply_uv_lock(repo_dir: str, runner: CommandRunner | None = None) -> str | None:
-    exit_code = (runner or _subprocess_runner)(repo_dir, UV_LOCK_COMMAND)
-    if exit_code != 0:
-        return f"uv lock failed with exit code {exit_code}"
     return None

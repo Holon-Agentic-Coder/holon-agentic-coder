@@ -26,21 +26,20 @@ def compose_merge_message(number: int | str, title: str | None, head_branch: str
     )
 
 
-def _first_attribution_line(text: str) -> str | None:
-    return next((line for line in text.splitlines() if is_attribution_line(line)), None)
-
-
-def _quoted(text: str) -> str:
-    return repr(redact_then_truncate(text.strip(), _MAX_QUOTED_CHARS))
+def _attribution_finding(text: str) -> str | None:
+    for line in text.splitlines():
+        if is_attribution_line(line):
+            return f"the attribution line {redact_then_truncate(line.strip(), _MAX_QUOTED_CHARS)!r}"
+    return None
 
 
 def merge_message_refusal(message: MergeMessage) -> str | None:
     for part, text in (("subject", message.subject), ("body", message.body)):
         if not text.strip():
             return f"refusing gh pr merge with a blank {part}"
-        attribution = _first_attribution_line(text)
+        attribution = _attribution_finding(text)
         if attribution is not None:
-            return f"refusing gh pr merge: the {part} carries the attribution line {_quoted(attribution)}"
+            return f"refusing gh pr merge: the {part} carries {attribution}"
     return None
 
 
@@ -68,13 +67,12 @@ def merged_message_error(
     if not commit:
         return f"PR #{pr_number} is merged, but its commit message could not be read: gh reported no merge commit id"
     if not _COMMIT_ID_PATTERN.fullmatch(commit):
-        return (
-            f"PR #{pr_number} is merged, but its commit message could not be read: {_quoted(commit)} is not a commit id"
-        )
+        shown = redact_then_truncate(commit.strip(), _MAX_QUOTED_CHARS)
+        return f"PR #{pr_number} is merged, but its commit message could not be read: {shown!r} is not a commit id"
     message, cause = _read_commit_message(repo_dir, commit, runner)
     if message is None:
         return f"PR #{pr_number} is merged as {commit}, but its commit message could not be read: {cause}"
-    attribution = _first_attribution_line(message)
+    attribution = _attribution_finding(message)
     if attribution is None:
         return None
-    return f"PR #{pr_number} is merged as {commit}, but its message carries the attribution line {_quoted(attribution)}"
+    return f"PR #{pr_number} is merged as {commit}, but its message carries {attribution}"

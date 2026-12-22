@@ -24,11 +24,7 @@ def detect_holon_coherence(token_reduce: bool = False) -> bool:
     explicit = _explicit_coherence_choice(token_reduce)
     if explicit is not None:
         return explicit
-    return (
-        _proxy_port_reachable()
-        or proxy_image.local_coherence_image() is not None
-        or bool(shutil.which("holon-coherence"))
-    )
+    return _proxy_port_reachable() or _coherence_installed()
 
 
 class FlowProxyChoice(NamedTuple):

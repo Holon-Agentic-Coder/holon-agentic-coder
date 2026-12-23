@@ -43,6 +43,7 @@ from sandbox_executor.orchestration.slot_keeper import (
     release_card_lease,
 )
 from sandbox_executor.orchestration.slot_launch_env import child_env as _child_env
+from sandbox_executor.orchestration.slot_launch_refusal import SlotLaunchRefusals
 from sandbox_executor.orchestration.slot_launcher import FlowLauncher as FlowLauncher
 from sandbox_executor.orchestration.slot_launcher import LaunchedChild as LaunchedChild
 from sandbox_executor.orchestration.slot_launcher import SubprocessLauncher as SubprocessLauncher
@@ -148,6 +149,7 @@ class SlotOrchestrator:
         self._stage_budgets = SlotStageBudgets(self._state_dir, self._ledger, self._card_moves)
         self._card_stages = CardStages(StageLog(self._state_dir / STAGE_LOG_FILE), self._ledger, self._card_moves)
         self._card_parking = SlotCardParking(self._state_dir, stage_log=self._card_stages.log)
+        self._launch_refusals = SlotLaunchRefusals(self._state_dir, self._card_stages, self._seams.readiness)
         self._pending: list[WorkEntry] = []
         self._running: dict[str, WorkEntry] = {}
         self._draining: set[str] = set()
@@ -168,7 +170,8 @@ class SlotOrchestrator:
         unparked, cards_by_id, parked_any = self._card_parking.prepare_pass(
             self._queued_entries(raw_cards), raw_cards, self._seams.readiness, now
         )
-        state = _PassState(remaining=unparked, cards_by_id=cards_by_id, parked_any=parked_any)
+        launchable, held = self._launch_refusals.split_held(unparked, cards_by_id, now)
+        state = _PassState(remaining=launchable, cards_by_id=cards_by_id, parked_any=parked_any or bool(held))
         self._fill_free_slots(rows, free_rows, state, now)
         self._retain_pending(state)
         for slot_id, cause in state.idle.items():
@@ -177,6 +180,7 @@ class SlotOrchestrator:
         return build_status_payload(
             slots=status_slots(rows, self._running, self._draining, self._state_dir),
             queue=status_queue(state.remaining, state.skipped),
+            launch_refusals=self._launch_refusals.split_held(unparked, cards_by_id, now)[1],
         )
 
     def _queued_entries(self, raw_cards: Iterable[dict[str, object]]) -> list[WorkEntry]:
@@ -285,13 +289,12 @@ class SlotOrchestrator:
         if lease is None:
             state.idle[row.slot_id] = CAUSE_SLOT_LEASED
             return None
-        start = functools.partial(start_child, self._seams.launcher, row, entry, _child_env(row.env_var_names))
-        alive = survived_launch(
-            start, self._flow_state_dir, row.slot_id, functools.partial(self._seams.sleep, self._grace_seconds)
-        )
+        launch_env = _child_env(row.env_var_names)
+        start = functools.partial(start_child, self._seams.launcher, row, entry, launch_env)
+        wait = functools.partial(self._seams.sleep, self._grace_seconds)
+        launch = functools.partial(survived_launch, start, self._flow_state_dir, row.slot_id, wait)
         staged = isinstance(self._seams.launcher, CardLauncher) and card_id_for_entry(entry.entry_id) is not None
-        self._card_stages.launch_recorded(row, entry, alive, now, staged=staged)
-        if not alive:
+        if not self._launch_refusals.settled_launch(attempt, launch, staged=staged, child_env=launch_env):
             release_card_lease(self._lease_dir, row.slot_id)
             return None
         self._card_moves.record(EVENT_LAUNCH, entry.entry_id, row.slot_id, now)

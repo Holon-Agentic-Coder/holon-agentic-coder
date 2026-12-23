@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import functools
 import json
+import subprocess
+import sys
 from collections.abc import Sequence
 from dataclasses import replace
 from pathlib import Path
-from typing import Any
+from typing import IO, Any
 
 import pytest
 from sandbox_executor.orchestration.flow_exit import confirm_launching, flow_state_path, record_launching
@@ -14,10 +16,12 @@ from sandbox_executor.orchestration.slot_card_launcher import (
     CardLauncher,
     FlowTarget,
     card_flow_slug,
+    newest_launch_capture,
     start_child,
     survived_launch,
 )
 from sandbox_executor.orchestration.slot_launcher import SubprocessLauncher
+from sandbox_executor.orchestration.slot_table import SlotRow
 from sandbox_executor.orchestration.static_launch_check import MAX_SLUG_LENGTH
 from sandbox_executor.orchestration.work_queue import WorkEntry
 from sandbox_executor.ref_names import root_intent_slug
@@ -40,9 +44,12 @@ class _Spawn:
     def __init__(self, polls: Sequence[int | None] = (None,)) -> None:
         self.polls = polls
         self.calls: list[tuple[list[str], dict[str, str]]] = []
+        self.child_stderr: list[bytes] = []
 
-    def __call__(self, argv: Sequence[str], env: dict[str, str]) -> _Child:
+    def __call__(self, argv: Sequence[str], env: dict[str, str], stderr: IO[bytes]) -> _Child:
         self.calls.append((list(argv), env))
+        if self.child_stderr:
+            stderr.write(self.child_stderr.pop(0))
         return _Child(self.polls)
 
 
@@ -165,7 +172,7 @@ def test_a_spawn_failure_is_no_launch_and_keeps_the_previous_launch_record(tmp_p
     _write_intent(tmp_path)
     previous = _confirm_previous_launch(tmp_path)
 
-    def failing(argv: Sequence[str], env: dict[str, str]) -> _Child:
+    def failing(argv: Sequence[str], env: dict[str, str], stderr: IO[bytes]) -> _Child:
         raise FileNotFoundError("holon")
 
     launcher = CardFlowLauncher(
@@ -190,3 +197,75 @@ def test_reap_reports_exit_codes_like_the_subprocess_launcher(tmp_path: Path) ->
     assert isinstance(launcher, SubprocessLauncher)
     assert isinstance(launcher, CardLauncher)
     assert not isinstance(SubprocessLauncher(), CardLauncher)
+
+
+def test_each_card_launch_writes_the_child_stderr_to_its_own_capture_file(tmp_path: Path) -> None:
+    _write_intent(tmp_path)
+    spawn = _Spawn()
+    spawn.child_stderr = [b"first refusal\n", b"second refusal\n"]
+    launcher = _launcher(tmp_path, spawn)
+    launcher.launch_card(_SLOT, _ENTRY, {})
+    launcher.launch_card(_SLOT, _ENTRY, {})
+    captures = tmp_path / "state" / "launch-stderr"
+    assert {capture.name: capture.read_bytes() for capture in captures.iterdir()} == {
+        "slot-1-c42.1.log": b"first refusal\n",
+        "slot-1-c42.2.log": b"second refusal\n",
+    }
+    assert newest_launch_capture(tmp_path / "state", "slot-1", "42") == captures / "slot-1-c42.2.log"
+
+
+def test_the_newest_capture_is_the_highest_number_not_the_last_name(tmp_path: Path) -> None:
+    captures = tmp_path / "state" / "launch-stderr"
+    captures.mkdir(parents=True)
+    for name in ("slot-1-c42.9.log", "slot-1-c42.10.log", "slot-1-c42.eleven.log", "slot-1-c42.12.log.tmp"):
+        (captures / name).write_bytes(b"")
+    assert newest_launch_capture(tmp_path / "state", "slot-1", "42") == captures / "slot-1-c42.10.log"
+    _write_intent(tmp_path)
+    _launcher(tmp_path, _Spawn()).launch_card(_SLOT, _ENTRY, {})
+    assert newest_launch_capture(tmp_path / "state", "slot-1", "42") == captures / "slot-1-c42.11.log"
+
+
+def test_an_unreadable_intent_leaves_an_empty_newest_capture(tmp_path: Path) -> None:
+    spawn = _Spawn()
+    assert _launcher(tmp_path, spawn).launch_card(_SLOT, _ENTRY, {}) is None
+    newest = newest_launch_capture(tmp_path / "state", "slot-1", "42")
+    assert newest is not None
+    assert newest.read_bytes() == b""
+    assert spawn.calls == []
+
+
+def test_a_card_never_launched_has_no_capture(tmp_path: Path) -> None:
+    assert newest_launch_capture(tmp_path / "state", "slot-1", "42") is None
+    _write_intent(tmp_path)
+    _launcher(tmp_path, _Spawn()).launch_card(_SLOT, _ENTRY, {})
+    assert newest_launch_capture(tmp_path / "state", "slot-1", "4") is None
+    assert newest_launch_capture(tmp_path / "state", "slot-2", "42") is None
+
+
+class _StderrWritingFlow(CardFlowLauncher):
+    def flow_argv(self, row: SlotRow, entry: WorkEntry, launch_copy: Path, coverage_path: str) -> list[str]:
+        refuse = "import sys; sys.stderr.write('refused by the real child\\n'); sys.exit(1)"
+        return [sys.executable, "-c", refuse]
+
+
+def test_a_real_child_writes_its_stderr_into_the_launch_capture(tmp_path: Path) -> None:
+    _write_intent(tmp_path)
+    children: list[subprocess.Popen[bytes]] = []
+
+    def spawn(argv: Sequence[str], env: dict[str, str], stderr: IO[bytes]) -> subprocess.Popen[bytes]:
+        children.append(subprocess.Popen(argv, env=env, stderr=stderr))
+        return children[-1]
+
+    launcher = _StderrWritingFlow(
+        _flow_target(tmp_path),
+        lambda entry: (str(tmp_path / "intents" / "intent-42.json"), "c"),
+        "o/r",
+        tmp_path / "state",
+        spawn,
+    )
+    assert launcher.launch_card(_SLOT, _ENTRY, {}) is not None
+    assert children[0].wait(timeout=60) == 1
+    newest = newest_launch_capture(tmp_path / "state", "slot-1", "42")
+    assert newest is not None
+    assert newest.read_text(encoding="utf-8").splitlines() == ["refused by the real child"]
+    assert launcher.reap() == {"slot-1": 1}

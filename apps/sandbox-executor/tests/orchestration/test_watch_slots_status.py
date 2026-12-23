@@ -8,14 +8,24 @@ from pathlib import Path
 
 import pytest
 from sandbox_executor.cli import build_parser
+from sandbox_executor.cli.commands import watch_slots
+from sandbox_executor.cli.commands.watch_slots_status import SlotStatusReader
 from sandbox_executor.orchestration.flow_exit import confirm_launching, record_launching
 from sandbox_executor.orchestration.launch_ledger import LAUNCHED_OUTCOME, LaunchLedger, LaunchRecord
-from sandbox_executor.orchestration.slot_card_parking import CardFailure, SlotCardParking
+from sandbox_executor.orchestration.slot_card_parking import (
+    CardFailure,
+    SlotCardParking,
+    card_input_fingerprint,
+)
 from sandbox_executor.orchestration.slot_gate import close_slots
 from sandbox_executor.orchestration.slot_keeper import SlotQueueItem, claim_card_lease
+from sandbox_executor.orchestration.slot_launch_refusal import CAUSE_LAUNCH_REFUSED, LAUNCH_REFUSALS_DIR
+from sandbox_executor.orchestration.slot_orchestrator import OrchestratorSeams
 from sandbox_executor.orchestration.slot_post_merge import AWAITING_FILE, AwaitedMerge
+from sandbox_executor.orchestration.work_queue import build_work_entries
 from tests.orchestration.slot_rigs import LEDGER_FILE
 
+_HELD_REASON = "launch refused; attempt 1 of 3; backing off; coverage record refused"
 _ITEM_LIST_CALL = ["gh", "project", "item-list", "2", "--owner", "owner", "--format", "json", "--limit", "200"]
 
 _FAKE_TOOL = """
@@ -204,3 +214,49 @@ def test_a_pass_acts_on_the_open_slot_and_card_that_status_only_reports(watched:
 
     assert watched.snapshot() != before
     assert "launch-check" in [call[1] for call in watched.calls() if call[0] == "holon"]
+
+
+def _reader_after_a_refused_launch(watched: _WatchedTable, card_body_now: str) -> SlotStatusReader:
+    watched.has_slots("slot-open")
+    refused_card: dict[str, object] = {"entry_id": "41", "files": [], "launch_ready": True, "body": "v1"}
+    (refused_entry,) = build_work_entries([refused_card], ())
+    refusal = CardFailure(
+        CAUSE_LAUNCH_REFUSED, "coverage record refused", card_input_fingerprint(refused_entry, refused_card, None)
+    )
+    SlotCardParking(watched.state_dir / LAUNCH_REFUSALS_DIR).record_failure("41", refusal, 1_000.0)
+    seams = OrchestratorSeams(now=lambda: 1_001.0, read_intent_cards=lambda: ({**refused_card, "body": card_body_now},))
+    return SlotStatusReader(
+        slot_table_path=watched.work / "slots.json",
+        state_dir=watched.state_dir,
+        lease_dir=watched.lease_dir,
+        seams=seams,
+    )
+
+
+def test_status_lists_a_card_held_after_a_refused_launch_and_writes_nothing(watched: _WatchedTable) -> None:
+    reader = _reader_after_a_refused_launch(watched, card_body_now="v1")
+    before = watched.snapshot()
+    payload = reader.read_status()
+    assert watched.snapshot() == before
+    assert payload["queue"] == [{"entry_id": "41", "pick_class": "launch_ready", "reason": _HELD_REASON}]
+    assert payload["all_idle"] is False
+
+
+def test_status_keeps_the_refusal_record_of_a_changed_card(watched: _WatchedTable) -> None:
+    reader = _reader_after_a_refused_launch(watched, card_body_now="v2")
+    before = watched.snapshot()
+    payload = reader.read_status()
+    assert watched.snapshot() == before
+    assert payload["queue"] == [_waiting("41", "launch_ready")]
+    assert payload["all_idle"] is True
+    assert set(SlotCardParking(watched.state_dir / LAUNCH_REFUSALS_DIR).load()) == {"41"}
+
+
+def test_status_prints_the_held_card_with_its_reason_and_no_idle_line(
+    watched: _WatchedTable, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    reader = _reader_after_a_refused_launch(watched, card_body_now="v1")
+    monkeypatch.setattr(watch_slots, "SlotStatusReader", lambda **reader_options: reader)
+    args = build_parser().parse_args(["watch-slots", "--slot-table", str(watched.work / "slots.json"), "--status"])
+    assert args._run(args) == 0
+    assert capsys.readouterr().out.splitlines() == ["slot-open: open", f"queued 41: {_HELD_REASON}"]

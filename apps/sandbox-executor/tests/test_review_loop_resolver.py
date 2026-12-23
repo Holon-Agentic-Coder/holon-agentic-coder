@@ -2,15 +2,13 @@ import argparse
 import json
 import subprocess
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 from sandbox_executor.agent_runner import get_runner
 from sandbox_executor.entrypoint import review_loop as review_loop_ep
-from sandbox_executor.entrypoint import review_loop_resolver, review_loop_verify
+from sandbox_executor.entrypoint import review_loop_resolver
 from sandbox_executor.entrypoint.review_loop import _run_resolver_mode
 from sandbox_executor.entrypoint.review_loop_resolver import _run_resolver_agent
-from sandbox_executor.entrypoint.targeted_test_mode import ReviewTestRun
 from sandbox_executor.turns import TurnResult
 
 from tests.flow.github.fake_github import checks_for
@@ -885,23 +883,3 @@ def test_review_approved_with_failed_ci_dispatches_resolver_with_finding_ci(tmp_
     assert "linters" in finding_ci.recommendation and "tests" in finding_ci.recommendation
     assert "commit" in finding_ci.recommendation
     assert "FIND-CI-001" in res["findings"]
-
-
-@pytest.mark.parametrize("scan_exit", [0, 1])
-def test_documentation_only_scan_run_records_the_full_mode_and_its_seconds(tmp_path, monkeypatch, scan_exit):
-    readings = [10.0, 12.5]
-    monkeypatch.setattr(review_loop_verify, "time", SimpleNamespace(monotonic=lambda: readings.pop(0)))
-    monkeypatch.setattr(review_loop_verify, "_documentation_only_change", lambda *_args: ["docs/guide.md"])
-    monkeypatch.setattr(review_loop_verify, "_repo_wide_scan_tests", lambda _repo: ["tests/test_scan.py"])
-    monkeypatch.setattr(review_loop_verify, "_register_untracked", lambda *_args: None)
-    monkeypatch.setattr(review_loop_verify, "frozen_env", lambda cwd: {})
-    scan = subprocess.CompletedProcess(["pytest"], scan_exit, stdout="scan output", stderr="")
-    callbacks = review_loop_verify.VerifyCallbacks(
-        lambda *_a, **_k: scan, lambda *_a, **_k: None, lambda *_a, **_k: None
-    )
-    tests = ReviewTestRun()
-
-    verified = review_loop_verify._verify_tests(str(tmp_path), None, callbacks=callbacks, test_run=tests)
-
-    assert verified[:2] == (True, scan_exit == 0)
-    assert tests.outcome_fields() == {"test_mode": "full", "test_seconds": 2.5}

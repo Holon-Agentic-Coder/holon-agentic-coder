@@ -9,7 +9,8 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from sandbox_executor.entrypoint.targeted_test_mode import NO_TARGETED_TESTS_REASON, NOT_MEASURED
+from sandbox_executor.entrypoint import review_loop_verify
+from sandbox_executor.entrypoint.targeted_test_mode import NO_TARGETED_TESTS_REASON, NOT_MEASURED, ReviewTestRun
 from sandbox_executor.entrypoint.test_measurement import TestMeasurement
 from sandbox_executor.flow import FlowStage, StageResult, StageStatus, conflict_resolver_role, target_sync_hooks
 from sandbox_executor.flow.conflict_resolver_attempt import MergeSnapshot
@@ -540,3 +541,23 @@ def test_review_sync_builds_the_conflict_resolver_with_the_review_flag(
 
     [((request,), _options)] = synced.calls
     assert request.code_resolver == _ConflictCodeResolver(context, targeted)
+
+
+@pytest.mark.parametrize("scan_exit", [0, 1])
+def test_documentation_only_scan_run_records_the_full_mode_and_its_seconds(tmp_path, monkeypatch, scan_exit):
+    readings = [10.0, 12.5]
+    monkeypatch.setattr(review_loop_verify, "time", SimpleNamespace(monotonic=lambda: readings.pop(0)))
+    monkeypatch.setattr(review_loop_verify, "_documentation_only_change", lambda *_args: ["docs/guide.md"])
+    monkeypatch.setattr(review_loop_verify, "_repo_wide_scan_tests", lambda _repo: ["tests/test_scan.py"])
+    monkeypatch.setattr(review_loop_verify, "_register_untracked", lambda *_args: None)
+    monkeypatch.setattr(review_loop_verify, "frozen_env", lambda cwd: {})
+    scan = subprocess.CompletedProcess(["pytest"], scan_exit, stdout="scan output", stderr="")
+    callbacks = review_loop_verify.VerifyCallbacks(
+        lambda *_a, **_k: scan, lambda *_a, **_k: None, lambda *_a, **_k: None
+    )
+    tests = ReviewTestRun()
+
+    verified = review_loop_verify._verify_tests(str(tmp_path), None, callbacks=callbacks, test_run=tests)
+
+    assert verified[:2] == (True, scan_exit == 0)
+    assert tests.outcome_fields() == {"test_mode": "full", "test_seconds": 2.5}

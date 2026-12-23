@@ -179,17 +179,19 @@ def run_impacted_precheck(
     return replace(measure_from_result(result), seconds=timed.seconds)
 
 
+def _mode_and_seconds(measurement: TestMeasurement) -> str:
+    seconds = "not measured" if measurement.seconds is None else f"{measurement.seconds:.3f}"
+    return f"test_mode={measurement.mode}; test_seconds={seconds}"
+
+
 def _report_measurement(measurement: TestMeasurement, started: float) -> None:
-    measured_in = f"{time.monotonic() - started:.1f} s"
+    run = f"{_mode_and_seconds(measurement)}; exit code {measurement.exit_code}; {time.monotonic() - started:.1f} s"
     if measurement.rate is None:
-        print(
-            f"Test measurement: not measured ({measurement.run_error}); "
-            f"exit code {measurement.exit_code}; {measured_in}"
-        )
+        print(f"Test measurement: not measured ({measurement.run_error}); {run}")
     else:
         print(
             f"Test measurement: rate {measurement.rate:.3f} ({measurement.passed} passed, {measurement.failed} failed, "
-            f"{measurement.errored} errored); exit code {measurement.exit_code}; {measured_in}"
+            f"{measurement.errored} errored); {run}"
         )
 
 

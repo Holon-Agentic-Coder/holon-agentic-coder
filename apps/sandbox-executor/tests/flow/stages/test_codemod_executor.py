@@ -72,6 +72,18 @@ def committed_ledger_rows(repo_dir: str, rel: str) -> list[dict[str, Any]]:
     return [json.loads(line) for line in Path(repo_dir, rel).read_text(encoding="utf-8").splitlines()]
 
 
+def committed_execution_row(repo_dir: str) -> dict[str, Any]:
+    listed = checked_git(repo_dir, "ls-tree", "-r", "--name-only", "HEAD").splitlines()
+    ledger_files = [path for path in listed if path.startswith("holon-knowledge/ledger/") and path.endswith(".jsonl")]
+    assert ledger_files, "no committed ledger file carries the execution row"
+    (row,) = committed_ledger_rows(repo_dir, ledger_files[0])
+    return row
+
+
+def logged_test_runs(context: FlowContext) -> list[str]:
+    return [line.split("] ", 1)[1] for line in context.logs if "codemod fast path test run" in line]
+
+
 def committed_notes_rel(repo_dir: str) -> str:
     listed = checked_git(repo_dir, "ls-tree", "-r", "--name-only", "HEAD")
     return next(line for line in listed.splitlines() if line.startswith("executions/") and line.endswith(".md"))
@@ -276,12 +288,8 @@ class TestExecutionArtifacts:
         context = context_for(repo_dir, codemods)
         assert codemod_executor.run_codemod_execution(context, codemods, ok_gate) == 0
         listed = checked_git(repo_dir, "ls-tree", "-r", "--name-only", "HEAD").splitlines()
-        ledger_files = [
-            path for path in listed if path.startswith("holon-knowledge/ledger/") and path.endswith(".jsonl")
-        ]
-        assert ledger_files, "no committed ledger file carries the execution row"
         assert f"executions/{checked_git(repo_dir, 'rev-parse', '--abbrev-ref', 'HEAD').split('/')[-2]}.md" in listed
-        (row,) = committed_ledger_rows(repo_dir, ledger_files[0])
+        row = committed_execution_row(repo_dir)
         assert row["status"] == "success"
         assert row["plan_branch"] == PLAN
         assert row["execution_id"] == checked_git(repo_dir, "rev-parse", "--abbrev-ref", "HEAD").split("/")[-2]
@@ -293,6 +301,56 @@ class TestExecutionArtifacts:
         assert "test_pass_rate 1.000 (2 passed, 0 failed, 0 errored)" in notes
         for heading in ("# Execution Record:", "## Summary", "## Steps Executed", "## Tests Run", "## Actual Metrics"):
             assert heading in notes
+
+    @pytest.mark.parametrize(("targeted", "mode"), [(False, "full"), (True, "targeted")])
+    def test_a_passing_test_gate_leaves_its_mode_and_seconds_in_the_row_and_in_one_log_line(
+        self, repo_dir, monkeypatch, targeted, mode
+    ):
+        measured = TestMeasurement(1.0, 2, 0, 0, 0, None, "", mode=mode, seconds=4.56789)
+        selections: list[dict[str, Any]] = []
+        monkeypatch.setattr(
+            local_tests, "run_measurement", lambda _workspace, **selection: selections.append(selection) or measured
+        )
+        codemods = [{"op": "replace_text", "path": "src/a.py", "old": "oldpkg", "new": "newpkg"}]
+        context = context_for(repo_dir, codemods)
+        context.targeted_execute_tests = targeted
+        assert codemod_executor.run_codemod_execution(context, codemods, ok_gate) == 0
+        assert [sorted(selection) for selection in selections] == [["targeted"] if targeted else []]
+        row = committed_execution_row(repo_dir)
+        assert (row["test_mode"], row["test_seconds"]) == (mode, 4.568)
+        assert logged_test_runs(context) == [
+            f"Stage 3: codemod fast path test run: test_mode={mode}, test_seconds=4.568."
+        ]
+
+    def test_a_failing_test_gate_logs_its_run_and_leaves_no_row(self, repo_dir, monkeypatch):
+        failing = TestMeasurement(0.5, 1, 1, 0, 1, None, "", mode="targeted", seconds=3.0)
+        monkeypatch.setattr(local_tests, "run_measurement", lambda _workspace, **_selection: failing)
+        codemods = [{"op": "replace_text", "path": "src/a.py", "old": "oldpkg", "new": "newpkg"}]
+        context = context_for(repo_dir, codemods)
+        context.targeted_execute_tests = True
+        assert codemod_executor.run_codemod_execution(context, codemods, ok_gate) == 1
+        assert logged_test_runs(context) == [
+            "Stage 3: codemod fast path test run: test_mode=targeted, test_seconds=3.000."
+        ]
+        assert checked_git(repo_dir, "rev-list", "--count", "HEAD") == "1"
+        assert checked_git(repo_dir, "status", "--porcelain") == ""
+
+    def test_a_failing_lint_gate_starts_no_test_and_logs_no_test_run(self, repo_dir, monkeypatch):
+        started: list[str] = []
+        monkeypatch.setattr(local_tests, "run_measurement", lambda workspace, **_selection: started.append(workspace))
+        codemods = [{"op": "replace_text", "path": "src/a.py", "old": "oldpkg", "new": "newpkg"}]
+        context = context_for(repo_dir, codemods)
+        assert codemod_executor.run_codemod_execution(context, codemods, failing_gate) == 1
+        assert started == []
+        assert logged_test_runs(context) == []
+
+    def test_a_test_gate_without_recorded_seconds_logs_that_the_seconds_are_not_measured(self, repo_dir):
+        codemods = [{"op": "replace_text", "path": "src/a.py", "old": "oldpkg", "new": "newpkg"}]
+        context = context_for(repo_dir, codemods)
+        assert codemod_executor.run_codemod_execution(context, codemods, ok_gate) == 0
+        assert logged_test_runs(context) == [
+            "Stage 3: codemod fast path test run: test_mode=full, test_seconds=not measured."
+        ]
 
 
 class TestExecuteStageDelegation:

@@ -4,9 +4,11 @@ from functools import partial
 from types import SimpleNamespace
 
 import pytest
-from sandbox_executor.entrypoint import executor_test_run, test_measurement
+from sandbox_executor.entrypoint import executor_targeted_run, executor_test_run, test_measurement
 from sandbox_executor.entrypoint.executor import seams as executor_seams
+from sandbox_executor.entrypoint.executor_targeted_run import TargetedSelectionInputs, measure_targeted_executor_tests
 from sandbox_executor.entrypoint.executor_test_run import measure_executor_tests, measurement_fields
+from sandbox_executor.entrypoint.targeted_test_mode import NO_TARGETED_TESTS_REASON, NOT_MEASURED
 from sandbox_executor.entrypoint.test_failure_classify import RerunResult
 from sandbox_executor.entrypoint.test_failure_loop import LoopOutcome, LoopPorts, TestFailureLoop
 from sandbox_executor.entrypoint.test_failure_record import STAGE_3
@@ -73,9 +75,13 @@ def _measurement_lines(captured: str) -> list[str]:
 def test_passing_run_logs_its_wall_time(monkeypatch, capsys) -> None:
     _script_test_run(monkeypatch, "5 passed in 1s", 0)
     clock = _install_clock(monkeypatch, 100.0, 400.0, 412.5)
+    monkeypatch.setattr(test_measurement, "time", _ScriptedClock(100.0, 400.0, 100.0, 400.0))
     fields = measure_executor_tests("/w", CLEAN_REPO, "success")
     lines = _measurement_lines(capsys.readouterr().out)
-    assert lines == ["Test measurement: rate 1.000 (5 passed, 0 failed, 0 errored); exit code 0; 312.5 s"]
+    assert lines == [
+        "Test measurement: rate 1.000 (5 passed, 0 failed, 0 errored); "
+        "test_mode=full; test_seconds=300.000; exit code 0; 312.5 s"
+    ]
     expected = measurement_fields(executor_test_run.run_test_task("/w"))
     assert fields.keys() == expected.keys() | SUITE_BUDGET_KEYS
     assert {key: fields[key] for key in expected} == expected
@@ -91,7 +97,7 @@ def test_unrunnable_run_logs_not_measured_with_its_wall_time(monkeypatch, capsys
     lines = _measurement_lines(capsys.readouterr().out)
     assert len(lines) == 1
     assert lines[0].startswith("Test measurement: not measured (")
-    assert lines[0].endswith("; 2.0 s")
+    assert lines[0].endswith("; test_mode=full; test_seconds=0.000; exit code 127; 2.0 s")
 
 
 def test_failure_loop_time_is_included(monkeypatch, capsys) -> None:
@@ -108,6 +114,47 @@ def test_non_success_execution_logs_no_measurement(monkeypatch, capsys) -> None:
     _install_clock(monkeypatch)
     assert measure_executor_tests("/w", CLEAN_REPO, "failed") == {}
     assert "Test measurement:" not in capsys.readouterr().out
+
+
+def _script_targeted_run(monkeypatch, measurement: TestMeasurement) -> None:
+    monkeypatch.setattr(executor_targeted_run, "changed_paths_since_merge_base", lambda *_a: frozenset())
+    monkeypatch.setattr(executor_targeted_run, "plan_named_tests", lambda *_a: [])
+    monkeypatch.setattr(executor_targeted_run, "select_targeted_tests", lambda *_a: ["tests/test_a.py"])
+    monkeypatch.setattr(executor_targeted_run, "run_targeted_selection", lambda *_a: measurement)
+    monkeypatch.setattr(executor_targeted_run, "time", SimpleNamespace(monotonic=lambda: 100.0))
+
+
+def test_a_targeted_run_names_the_targeted_mode_and_its_test_seconds(monkeypatch, capsys) -> None:
+    _script_targeted_run(monkeypatch, TestMeasurement(1.0, 3, 0, 0, 0, None, "", mode="targeted", seconds=1.25))
+    clock = _install_clock(monkeypatch, 107.5)
+    fields = measure_targeted_executor_tests("/w", CLEAN_REPO, "success", inputs=TargetedSelectionInputs())
+    assert _measurement_lines(capsys.readouterr().out) == [
+        "Test measurement: rate 1.000 (3 passed, 0 failed, 0 errored); "
+        "test_mode=targeted; test_seconds=1.250; exit code 0; 7.5 s"
+    ]
+    assert (fields["test_mode"], fields["test_seconds"]) == ("targeted", 1.25)
+    assert clock.readings == []
+
+
+def test_a_targeted_selection_without_tests_still_names_its_mode_and_seconds(monkeypatch, capsys) -> None:
+    _script_targeted_run(monkeypatch, NOT_MEASURED)
+    _install_clock(monkeypatch)
+    fields = measure_targeted_executor_tests("/w", CLEAN_REPO, "success", inputs=TargetedSelectionInputs())
+    assert _measurement_lines(capsys.readouterr().out) == [
+        f"Test measurement: not measured ({NO_TARGETED_TESTS_REASON}); "
+        "test_mode=targeted; test_seconds=0.000; the full suite is left to CI."
+    ]
+    assert (fields["test_mode"], fields["test_seconds"]) == ("targeted", 0.0)
+
+
+def test_a_measurement_without_seconds_reads_as_not_measured_seconds(monkeypatch, capsys) -> None:
+    _script_targeted_run(monkeypatch, TestMeasurement(1.0, 3, 0, 0, 0, None, "", mode="targeted"))
+    _install_clock(monkeypatch, 101.0)
+    measure_targeted_executor_tests("/w", CLEAN_REPO, "success", inputs=TargetedSelectionInputs())
+    assert _measurement_lines(capsys.readouterr().out) == [
+        "Test measurement: rate 1.000 (3 passed, 0 failed, 0 errored); "
+        "test_mode=targeted; test_seconds=not measured; exit code 0; 1.0 s"
+    ]
 
 
 def _failing_run(test_id: str, seconds: float, mode: str = "full") -> tuple[TestMeasurement, str]:

@@ -18,6 +18,7 @@ from sandbox_executor.flow.stages.codemod_ops_ast import (
     _touched_paths,
     _validated_codemods,
 )
+from sandbox_executor.flow.stages.codemod_test_log import _log_codemod_test_run
 from sandbox_executor.flow.stages.targeted_codemod import (
     _codemod_measurement_args,
     _codemod_test_fields,
@@ -303,6 +304,7 @@ def _run_codemods(
         if failure is None:
             targeted = _codemod_measurement_args(context, changed, named)
             failure, measurement = _verification_measurement(repo_dir, gate_runner, targeted)
+            _log_codemod_test_run(context, measurement)
         if failure is None and measurement is not None:
             _commit_execution(context, exec_id, exec_branch, ops, measurement)
     # why: a non-UTF-8 target raises UnicodeDecodeError (a ValueError), which must still reach the rollback branch

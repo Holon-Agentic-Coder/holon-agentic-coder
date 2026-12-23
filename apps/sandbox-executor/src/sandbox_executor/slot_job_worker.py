@@ -15,6 +15,7 @@ from sandbox_executor.issue_intent import IssueIntentError, intent_from_issue
 from sandbox_executor.issue_scope import infer_scope, scope_fields, tracked_paths
 from sandbox_executor.orchestration.issue_coverage import _FENCE_RE, _LIST_ITEM_RE, _closes_fence
 from sandbox_executor.orchestration.slot_model_jobs import JOB_DRAFT_INTENT, JOB_VERIFY_ACCEPTANCE
+from sandbox_executor.slot_coverage_record import coverage_record
 
 SELF_EXPLAINING_SENTENCE = (
     "Code must be self-explaining: no docstrings, no explanatory comments; "
@@ -22,7 +23,6 @@ SELF_EXPLAINING_SENTENCE = (
 )
 DRAFT_TARGET_BRANCH = "main"
 _SLUG_MAX_LENGTH = 32
-_COVERAGE_PREFIX_LENGTH = 80
 _DRAFT_PATH_COUNT = 2
 _TRAILING_ISSUE_NUMBER = re.compile(r"(\d+)$")
 _CARD_ISSUE_NUMBER = re.compile(r"[1-9][0-9]*")
@@ -114,11 +114,6 @@ def _intent_document(context: Mapping[str, Any], number: int, worktree: str) -> 
         "out_of_scope": [],
         "goal": " ".join([title, SELF_EXPLAINING_SENTENCE, "Acceptance criteria: " + "; ".join(criteria)]),
     }
-
-
-def coverage_record(criteria: Sequence[str]) -> dict[str, Any]:
-    covered: dict[str, Any] = {key: text for text in criteria for key in (text, text[:_COVERAGE_PREFIX_LENGTH])}
-    return {**covered, "excluded": {}}
 
 
 def _write_json(path: str, document: Mapping[str, Any]) -> None:

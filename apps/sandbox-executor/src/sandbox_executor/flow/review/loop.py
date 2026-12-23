@@ -41,6 +41,7 @@ from sandbox_executor.flow.review.loop_runtime import _LoopResultInputs as _Loop
 from sandbox_executor.flow.review.loop_state import _ReviewLoopState
 from sandbox_executor.flow.review.proxy_env import review_proxy_env
 from sandbox_executor.flow.review.resolver import DispositionRecorder
+from sandbox_executor.flow.review.reviewer_concurrency import resolve_reviewer_concurrency
 from sandbox_executor.flow.review.stall_guard import _stall_retry_refusal
 from sandbox_executor.flow.review.verdict import _loop_status as _loop_status
 from sandbox_executor.review_accounting import accounting_of
@@ -336,6 +337,7 @@ def _run_engine_review_loop(context: FlowContext, *, github: GitForge | None = N
         dry_run=context.dry_run,
         first_iteration=first_label,
         github=github,
+        reviewer_concurrency=resolve_reviewer_concurrency(context),
     )
     budget_window._record_engine_loop_iterations(context, loop_res)
     if "open_findings" in loop_res:

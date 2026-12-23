@@ -86,6 +86,32 @@ def test_dispatch_review_ensemble_success(tmp_path: Path) -> None:
     assert "--result-file=/tmp/review_result.json" in calls[0]["args"]
 
 
+@pytest.mark.parametrize(
+    ("agent", "intent_data", "expected"),
+    [
+        ("claude-agent", {}, "--reviewer-concurrency=3"),
+        ("local", {}, "--reviewer-concurrency=1"),
+        ("claude-agent", {"reviewer_concurrency": 1}, "--reviewer-concurrency=1"),
+    ],
+)
+def test_review_container_receives_the_resolved_concurrency(
+    tmp_path: Path, agent: str, intent_data: dict[str, Any], expected: str
+) -> None:
+    dispatched: list[str] = []
+
+    def fake_dispatcher(_role, _runner, _model, positional_args, **_kwargs):
+        dispatched.extend(positional_args)
+        return 1
+
+    ctx = _make_context(tmp_path, dispatcher=fake_dispatcher, intent_data=intent_data)
+    ctx.agent = agent
+    target = ReviewTarget(raw=EXEC_TARGET, head_branch=EXEC_TARGET, head_sha="abc1234")
+
+    _dispatch_review_ensemble(ctx, target, iteration=1, ensemble_size=3)
+
+    assert [arg for arg in dispatched if arg.startswith("--reviewer-concurrency")] == [expected]
+
+
 def test_dispatch_review_ensemble_nonzero_exit_without_results(tmp_path: Path) -> None:
     def crashing_dispatcher(*_args, **_kwargs):
         return 137

@@ -6,10 +6,10 @@ from pathlib import Path
 
 import pytest
 from sandbox_executor.decomposition_rule import DECISION_DECOMPOSED, DecompositionDecision
-from sandbox_executor.flow import StageStatus
+from sandbox_executor.flow import StageStatus, run_execute_stage, run_plan_stage
 from sandbox_executor.flow.stages.execute import ExecuteStage
 from sandbox_executor.flow.stages.execute_amend import CONTINUE_EXECUTION_TOKEN, in_place_execution
-from sandbox_executor.flow.stages.plan_amend import AMENDMENT_IN_PLACE_KEY
+from sandbox_executor.flow.stages.plan_amend import AMENDMENT_IN_PLACE_KEY, execution_summary_rows
 from sandbox_executor.flow.target_probe import merge_tree_conflicts
 
 from tests.flow.helpers import _append_jsonl, _git
@@ -22,7 +22,9 @@ NO_NEW_ROW_ERROR = "recorded no new executions.jsonl summary row"
 
 @pytest.fixture
 def executed(stage_start: Callable[..., StageStart], tmp_path: Path) -> AmendedFlow:
-    return amended_flow_from(stage_start("execute"), tmp_path)
+    flow = amended_flow_from(stage_start("execute"), tmp_path)
+    assert flow.execution_branches(flow.origin) == {flow.context.execution_branch}
+    return flow
 
 
 def _execution_branch(flow: AmendedFlow) -> str:
@@ -33,7 +35,7 @@ def _execution_branch(flow: AmendedFlow) -> str:
 
 def _amended_and_replanned(flow: AmendedFlow, *fields: str) -> str:
     flow.amend(*fields)
-    replanned = flow.plan()
+    replanned = run_plan_stage(flow.context)
     assert replanned.status == StageStatus.SUCCESS, replanned.error
     return _execution_branch(flow)
 
@@ -58,9 +60,9 @@ def _push_foreign_commit(flow: AmendedFlow, branch: str, ledger: str, row: dict[
 
 def test_continued_run_dispatches_with_the_token_and_fast_forwards_the_branch(executed: AmendedFlow) -> None:
     branch = _amended_and_replanned(executed, "acceptance_criteria")
-    earlier_tip = executed.tip(executed.origin, branch)
+    earlier_tip = _git(executed.origin, "rev-parse", branch)
 
-    result = executed.execute()
+    result = run_execute_stage(executed.context)
 
     assert result.status == StageStatus.SUCCESS, result.error
     context = executed.context
@@ -68,14 +70,14 @@ def test_continued_run_dispatches_with_the_token_and_fast_forwards_the_branch(ex
         [context.plan_branch, context.agent, context.model, _continue_token(branch)]
     ]
     assert executed.execution_branches(executed.origin) == executed.execution_branches(executed.host) == {branch}
-    new_tip = executed.tip(executed.origin, branch)
+    new_tip = _git(executed.origin, "rev-parse", branch)
     assert new_tip != earlier_tip
     assert _git(executed.origin, "merge-base", earlier_tip, new_tip) == earlier_tip
-    assert executed.tip(executed.host, branch) == new_tip
+    assert _git(executed.host, "rev-parse", branch) == new_tip
     assert (context.execution_branch, result.payload["execution_branch"]) == (branch, branch)
     assert result.payload["head_sha"] == new_tip
-    assert f"execution continues on the existing branch '{branch}'" in executed.stage_3_log()
-    assert "no execution branch is created" in executed.stage_3_log()
+    assert f"execution continues on the existing branch '{branch}'" in executed.stage_3_log
+    assert "no execution branch is created" in executed.stage_3_log
 
 
 def test_second_summary_row_of_the_same_execution_is_taken_as_the_amended_run(executed: AmendedFlow) -> None:
@@ -85,59 +87,95 @@ def test_second_summary_row_of_the_same_execution_is_taken_as_the_amended_run(ex
     result = stage._run_steps()
 
     assert result.status == StageStatus.SUCCESS, result.error
-    summaries = executed.execution_summaries(branch)
-    assert [row["ledger_revision"] for row in summaries] == [1, 2]
+    summaries = execution_summary_rows(str(executed.origin), branch, "refs/heads/")
+    assert [row["ledger_revision"] for row in summaries] == [1, 1]
     assert len({row["execution_id"] for row in summaries}) == 1
     assert stage.state.summary_row == summaries[-1]
     assert result.payload["execution_id"] == summaries[-1]["execution_id"]
 
 
+def test_amended_run_outranks_a_host_row_of_a_higher_revision_from_the_earlier_run(executed: AmendedFlow) -> None:
+    branch = str(executed.context.execution_branch)
+    first_run = execution_summary_rows(str(executed.origin), branch, "refs/heads/")[-1]
+    _push_foreign_commit(executed, branch, "executions.jsonl", {**first_run, "status": "failure", "ledger_revision": 2})
+    assert _amended_and_replanned(executed, "goal") == branch
+    stage = ExecuteStage(executed.context)
+
+    result = stage._run_steps()
+
+    assert result.status == StageStatus.SUCCESS, result.error
+    summaries = execution_summary_rows(str(executed.origin), branch, "refs/heads/")
+    assert [(row["ledger_revision"], row["status"]) for row in summaries] == [
+        (1, "success"),
+        (2, "failure"),
+        (1, "success"),
+        (3, "success"),
+    ]
+    assert stage.state.summary_row == summaries[-1]
+    assert _git(executed.host, "rev-parse", branch) == _git(executed.origin, "rev-parse", branch)
+    assert "is recorded again as ledger revision 3" in executed.stage_3_log
+    heads = _all_heads(executed)
+
+    resumed = run_execute_stage(executed.context)
+
+    assert resumed.status == StageStatus.SUCCESS, resumed.error
+    assert len(executed.executor_dispatches()) == 1
+    assert _all_heads(executed) == heads
+
+
 def test_run_that_records_no_new_summary_row_fails_and_is_not_pushed(executed: AmendedFlow) -> None:
     branch = _amended_and_replanned(executed, "acceptance_criteria")
-    earlier_tip = executed.tip(executed.origin, branch)
+    earlier_tip = _git(executed.origin, "rev-parse", branch)
     executed.agents.executor_records_run = False
 
-    result = executed.execute()
+    result = run_execute_stage(executed.context)
 
     assert result.status == StageStatus.FAILED
     assert NO_NEW_ROW_ERROR in str(result.error) and branch in str(result.error)
     assert executed.context.stage_results["execute"].status == StageStatus.FAILED
-    assert executed.tip(executed.origin, branch) == earlier_tip
-    assert len(executed.execution_summaries(branch)) == 1
-    assert "carry no new ledger row; kept local and not pushed" in executed.stage_3_log()
+    assert _git(executed.origin, "rev-parse", branch) == earlier_tip
+    assert len(execution_summary_rows(str(executed.origin), branch, "refs/heads/")) == 1
+    assert "carry no new ledger row; kept local and not pushed" in executed.stage_3_log
 
 
 @pytest.mark.parametrize("resume_partial", [False, True])
 def test_later_resume_adopts_the_completed_amended_run(executed: AmendedFlow, resume_partial: bool) -> None:
     branch = _amended_and_replanned(executed, "acceptance_criteria")
-    assert executed.execute().status == StageStatus.SUCCESS
+    assert run_execute_stage(executed.context).status == StageStatus.SUCCESS
     heads = _all_heads(executed)
 
-    result = executed.execute(resume_partial)
+    result = run_execute_stage(executed.context, resume_partial)
 
     assert result.status == StageStatus.SUCCESS, result.error
     assert len(executed.executor_dispatches()) == 1
     assert _all_heads(executed) == heads
     assert result.payload["execution_branch"] == branch
-    assert f"the completed amended run on '{branch}'" in executed.stage_3_log()
-    assert "is adopted and no executor is dispatched" in executed.stage_3_log()
+    assert f"the completed amended run on '{branch}'" in executed.stage_3_log
+    assert "is adopted and no executor is dispatched" in executed.stage_3_log
 
 
 def test_resume_after_a_failed_amended_run_continues_on_the_same_branch(executed: AmendedFlow) -> None:
     branch = _amended_and_replanned(executed, "goal")
     executed.agents.amended_run_status = "failure"
 
-    failed = executed.execute()
+    failed = run_execute_stage(executed.context)
 
     assert failed.status == StageStatus.FAILED
-    assert [row["status"] for row in executed.execution_summaries(branch)] == ["success", "failure"]
+    assert [row["status"] for row in execution_summary_rows(str(executed.origin), branch, "refs/heads/")] == [
+        "success",
+        "failure",
+    ]
 
     executed.agents.amended_run_status = "success"
-    resumed = executed.execute(resume_partial=True)
+    resumed = run_execute_stage(executed.context, True)
 
     assert resumed.status == StageStatus.SUCCESS, resumed.error
     assert [args[-1] for args in executed.executor_dispatches()] == [_continue_token(branch)] * 2
-    assert [row["status"] for row in executed.execution_summaries(branch)] == ["success", "failure", "success"]
+    assert [row["status"] for row in execution_summary_rows(str(executed.origin), branch, "refs/heads/")] == [
+        "success",
+        "failure",
+        "success",
+    ]
     assert executed.execution_branches(executed.origin) == {branch}
 
 
@@ -146,7 +184,7 @@ def test_revised_plan_that_conflicts_fails_before_dispatch_and_changes_no_branch
     branch = _amended_and_replanned(executed, "goal")
     heads = _all_heads(executed)
 
-    result = executed.execute()
+    result = run_execute_stage(executed.context)
 
     assert result.status == StageStatus.FAILED
     error = str(result.error)
@@ -168,11 +206,11 @@ def test_conflict_only_in_ledger_files_does_not_stop_the_continuation(executed: 
     conflicted = merge_tree_conflicts(str(executed.host), f"origin/{branch}", f"origin/{executed.plan_branch}")
     assert conflicted == (f"{LEDGER_DIR}/intents.jsonl",)
 
-    result = executed.execute()
+    result = run_execute_stage(executed.context)
 
     assert result.status == StageStatus.SUCCESS, result.error
     assert executed.agents.continued_branches == [branch]
-    assert len(executed.execution_summaries(branch)) == 2
+    assert len(execution_summary_rows(str(executed.origin), branch, "refs/heads/")) == 2
 
 
 def test_revised_plan_with_a_sub_intent_list_fails_before_dispatch(executed: AmendedFlow) -> None:
@@ -181,7 +219,7 @@ def test_revised_plan_with_a_sub_intent_list_fails_before_dispatch(executed: Ame
     branch = _amended_and_replanned(executed, "goal")
     heads = _all_heads(executed)
 
-    result = executed.execute()
+    result = run_execute_stage(executed.context)
 
     assert result.status == StageStatus.FAILED
     assert "carries a sub-intent list" in str(result.error) and f"'{branch}'" in str(result.error)
@@ -200,12 +238,12 @@ def test_branch_advanced_on_origin_during_the_run_is_never_overwritten(executed:
 
     executed.agents.during_dispatch = advance_origin
 
-    result = executed.execute()
+    result = run_execute_stage(executed.context)
 
     assert result.status == StageStatus.FAILED
     assert f"host push of '{branch}'" in str(result.error)
-    assert [executed.tip(executed.origin, branch)] == foreign_tips
-    assert len(executed.execution_summaries(branch)) == 1
+    assert [_git(executed.origin, "rev-parse", branch)] == foreign_tips
+    assert len(execution_summary_rows(str(executed.origin), branch, "refs/heads/")) == 1
 
 
 def test_amendment_without_an_execution_branch_executes_on_a_new_branch(
@@ -213,22 +251,22 @@ def test_amendment_without_an_execution_branch_executes_on_a_new_branch(
 ) -> None:
     planned = amended_flow_from(stage_start("plan"), tmp_path)
     snapshot = planned.amend("goal")
-    assert snapshot.execution_branch == "" and planned.plan().status == StageStatus.SUCCESS
+    assert snapshot.execution_branch == "" and run_plan_stage(planned.context).status == StageStatus.SUCCESS
 
-    result = planned.execute()
+    result = run_execute_stage(planned.context)
 
     assert result.status == StageStatus.SUCCESS, result.error
     context = planned.context
     assert planned.executor_dispatches() == [[context.plan_branch, context.agent, context.model]]
     assert planned.execution_branches(planned.origin) == {context.execution_branch}
-    assert "amendment in place" not in planned.stage_3_log()
+    assert "amendment in place" not in planned.stage_3_log
 
 
 def test_flow_without_recorded_amendment_executes_on_a_new_branch(executed: AmendedFlow) -> None:
     earlier_branch = str(executed.context.execution_branch)
     executed.agents.clock_offset += 60
 
-    result = executed.execute()
+    result = run_execute_stage(executed.context)
 
     assert result.status == StageStatus.SUCCESS, result.error
     context = executed.context
@@ -291,38 +329,38 @@ def test_dry_run_reports_the_decision_the_real_run_then_takes(executed: AmendedF
     branch = _amended_and_replanned(executed, "acceptance_criteria")
     heads = _all_heads(executed)
 
-    planned_continue = executed.dry_run_execute()
+    planned_continue = executed.dry_run(run_execute_stage)
 
     assert planned_continue.status == StageStatus.SUCCESS, planned_continue.error
     assert planned_continue.payload["execution_adoption"] == "continue"
     assert (planned_continue.payload["execution_branch"], executed.context.execution_branch) == (branch, branch)
     assert "Stage 3 (dry run, amendment in place): executor dispatch skipped; execution continues on the existing" in (
-        executed.stage_3_log()
+        executed.stage_3_log
     )
     assert (_all_heads(executed), executed.executor_dispatches()) == (heads, [])
     assert _git(executed.host, "status", "--porcelain") == ""
 
-    assert executed.execute().status == StageStatus.SUCCESS
+    assert run_execute_stage(executed.context).status == StageStatus.SUCCESS
     assert executed.agents.continued_branches == [branch]
     heads = _all_heads(executed)
 
-    planned_adopt = executed.dry_run_execute()
+    planned_adopt = executed.dry_run(run_execute_stage)
 
     assert planned_adopt.payload["execution_adoption"] == "adopt"
     assert planned_adopt.payload["execution_branch"] == branch
-    assert "no execution branch would be created" in executed.stage_3_log()
+    assert "no execution branch would be created" in executed.stage_3_log
     assert _all_heads(executed) == heads
 
-    assert executed.execute().status == StageStatus.SUCCESS
+    assert run_execute_stage(executed.context).status == StageStatus.SUCCESS
     assert len(executed.executor_dispatches()) == 1
 
 
 def test_dry_run_without_recorded_amendment_names_a_new_execution_branch(executed: AmendedFlow) -> None:
     earlier_branch = str(executed.context.execution_branch)
 
-    result = executed.dry_run_execute()
+    result = executed.dry_run(run_execute_stage)
 
     assert result.status == StageStatus.SUCCESS, result.error
     assert "execution_adoption" not in result.payload
     assert result.payload["execution_branch"] != earlier_branch
-    assert f"execution branch would be '{result.payload['execution_branch']}'" in executed.stage_3_log()
+    assert f"execution branch would be '{result.payload['execution_branch']}'" in executed.stage_3_log

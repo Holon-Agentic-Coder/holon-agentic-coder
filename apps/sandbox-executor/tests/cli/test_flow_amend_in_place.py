@@ -67,11 +67,15 @@ class InPlaceRepos:
     checkpoint: Path
     intent_file: Path
 
-    def intent_rows(self, branch: str) -> list[dict[str, Any]]:
-        return read_merged_rows_at_ref(str(self.origin), f"refs/heads/{branch}", "intents.jsonl")
+    def newest_intent_row(self, branch: str) -> dict[str, Any]:
+        rows = read_merged_rows_at_ref(str(self.origin), f"refs/heads/{branch}", "intents.jsonl")
+        return rows[-1]
 
     def row_counts(self) -> list[int]:
-        return [len(self.intent_rows(branch)) for branch in _FLOW_BRANCHES]
+        origin = str(self.origin)
+        return [
+            len(read_merged_rows_at_ref(origin, f"refs/heads/{branch}", "intents.jsonl")) for branch in _FLOW_BRANCHES
+        ]
 
     def written_state(self) -> tuple[str, str, bytes]:
         return checked_git(self.origin, *_ALL_REFS), checked_git(self.host, *_ALL_REFS), self.checkpoint.read_bytes()
@@ -81,7 +85,8 @@ class InPlaceRepos:
         self.checkpoint.write_text(json.dumps(payload), encoding="utf-8")
 
     def checkpoint_context(self) -> FlowContext:
-        return FlowContext.from_dict(json.loads(self.checkpoint.read_text(encoding="utf-8"))["context"])
+        saved = json.loads(self.checkpoint.read_text(encoding="utf-8"))
+        return FlowContext.from_dict(saved["context"])
 
     def amend(self, fields: dict[str, Any], amend_intent: bool = True, dry_run: bool = False) -> FlowContext:
         self.intent_file.write_text(json.dumps(fields), encoding="utf-8")
@@ -158,7 +163,7 @@ def test_replanning_amendment_is_recorded_in_place_on_every_flow_branch(
     assert saved.context.intent_data[field] == value
     assert saved.current_stage is FlowStage.PLAN
     for branch in _FLOW_BRANCHES:
-        newest = repos.intent_rows(branch)[-1]
+        newest = repos.newest_intent_row(branch)
         assert (newest["status"], newest[field], newest[AMENDMENT_IN_PLACE_KEY]) == ("amended", value, recorded)
         assert checked_git(repos.host, "rev-parse", f"refs/heads/{branch}") == checked_git(
             repos.origin, "rev-parse", f"refs/heads/{branch}"
@@ -248,7 +253,7 @@ def test_scope_only_amendment_records_no_metadata_and_leaves_the_plan_branch(rep
     assert AMENDMENT_IN_PLACE_KEY not in saved.context.intent_data
     assert saved.current_stage is not FlowStage.PLAN
     assert repos.row_counts() == [2, 1, 2]
-    assert AMENDMENT_IN_PLACE_KEY not in repos.intent_rows(_EXECUTION_BRANCH)[-1]
+    assert AMENDMENT_IN_PLACE_KEY not in repos.newest_intent_row(_EXECUTION_BRANCH)
     assert checked_git(repos.origin, "rev-parse", f"refs/heads/{_PLAN_BRANCH}") == plan_tip
 
 

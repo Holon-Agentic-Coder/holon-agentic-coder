@@ -14,6 +14,7 @@ _PLANS_LEDGER_RELPATH = "holon-knowledge/ledger/plans.jsonl"
 _INTENTS_LEDGER_RELPATH = "holon-knowledge/ledger/intents.jsonl"
 _FINDING_ID_SPLIT_RE = re.compile(r"[,;\s]+")
 TARGETED_EXECUTE_TESTS_FLAG = "--targeted-execute-tests"
+CONTINUE_EXECUTION_TOKEN = "--continue-execution="
 _AMENDMENT_IN_PLACE_KEY = "amendment_in_place"
 _ROW_RECORD_KEYS = frozenset(
     {"status", "amended_at", "created_at", "ledger_revision", "scope_widening", _AMENDMENT_IN_PLACE_KEY}
@@ -47,7 +48,9 @@ def _intent_rows(repo_dir: str, target_intent_branch: str) -> list[dict[str, Any
 
 def _read_intent_row(repo_dir: str, target_intent_branch: str) -> dict[str, Any] | None:
     rows = _intent_rows(repo_dir, target_intent_branch)
-    return rows[0] if rows else None
+    # why: an amendment appends a row of a higher revision, and the executor implements the intent as amended
+    newest = max(enumerate(rows), key=lambda numbered: (plans_row_revision(numbered[1]), numbered[0]), default=None)
+    return newest[1] if newest else None
 
 
 def recorded_amended_fields(intent_row: Mapping[str, Any] | None) -> list[str]:
@@ -93,11 +96,19 @@ class ExecutionArgs:
     model_name: str
     partial_branch: str | None
     targeted_execute_tests: bool = False
+    continued_branch: str | None = None
 
     @classmethod
     def from_argv(cls, argv: list[str]) -> Self:
         targeted = TARGETED_EXECUTE_TESTS_FLAG in argv
-        argv = [token for token in argv if token != TARGETED_EXECUTE_TESTS_FLAG]
+        continued = [
+            token.removeprefix(CONTINUE_EXECUTION_TOKEN) for token in argv if token.startswith(CONTINUE_EXECUTION_TOKEN)
+        ]
+        argv = [
+            token
+            for token in argv
+            if token != TARGETED_EXECUTE_TESTS_FLAG and not token.startswith(CONTINUE_EXECUTION_TOKEN)
+        ]
         agent_name = argv[2] if len(argv) > 2 else ""
         model_name = argv[3] if len(argv) > 3 else ""
         if not agent_name:
@@ -110,4 +121,5 @@ class ExecutionArgs:
             model_name=model_name,
             partial_branch=argv[4] if len(argv) > 4 and argv[4] else None,
             targeted_execute_tests=targeted,
+            continued_branch=continued[-1] if continued else None,
         )

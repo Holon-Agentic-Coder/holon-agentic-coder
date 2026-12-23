@@ -21,6 +21,11 @@ from sandbox_executor.entrypoint.execution_workspace import (
 )
 from sandbox_executor.entrypoint.executor.agent_output import AgentOutputRecorder
 from sandbox_executor.entrypoint.executor.child_intent import read_executed_intent
+from sandbox_executor.entrypoint.executor.continue_branch import (
+    execution_identity,
+    start_continued_branch,
+    with_amendment_note,
+)
 from sandbox_executor.entrypoint.executor.outcome import OutcomeRecorder, WorkChecker
 from sandbox_executor.entrypoint.executor.pre_push import PrePushPublisher, _reconcile_conflicted_merge
 from sandbox_executor.entrypoint.executor.prompt import ExecutionPromptInputs, build_execution_prompt
@@ -29,9 +34,8 @@ from sandbox_executor.entrypoint.executor.sub_intents import SubIntentRecorder
 from sandbox_executor.entrypoint.executor_targeted_run import execute_tests_are_targeted
 from sandbox_executor.entrypoint.git_locks import clear_abandoned_locks
 from sandbox_executor.entrypoint.partial_resume import merge_plan_tip, start_execution_branch
-from sandbox_executor.entrypoint.taken_ids import taken_child_ids
 from sandbox_executor.git import GitRepository
-from sandbox_executor.ledger import LedgerRewriteError, build_execution_id
+from sandbox_executor.ledger import LedgerRewriteError
 from sandbox_executor.ledger.fragments import ledger_commit_paths
 from sandbox_executor.ledger.order import utc_now_z
 from sandbox_executor.plan_paths import recorded_plan_file
@@ -154,11 +158,8 @@ class ExecutionRun:
         mounted_plan_tip = seams.validate_mounted_workspace(repo, self.repo_dir, self.plan_branch)
 
         prefix = self.plan_branch_prefix
-        self.exec_seq = int(time.time())
-        self.exec_id = build_execution_id(
-            self.exec_seq, prefix, self.args.agent_name, self.args.model_name, taken=taken_child_ids(repo, prefix, "E")
-        )
-        self.exec_branch = to_branch_ref(f"{from_branch_ref(prefix)}/{self.exec_id}")
+        identity = execution_identity(repo, self.args, prefix)
+        self.exec_seq, self.exec_id, self.exec_branch = identity.seq, identity.exec_id, identity.branch
 
         # why: the plan tip is the empty-diff guard's base even on a resume
         self.plan_tip = mounted_plan_tip
@@ -170,9 +171,12 @@ class ExecutionRun:
         )
         resolve = partial(resolve_partial_head, repo, plan_tip=self.plan_tip, plan_branch_prefix=prefix)
         clear_abandoned_locks(self.repo_dir, run_started_at=self.started_at)
-        self.partial_head = start_execution_branch(
-            repo, (self.plan_branch, self.exec_branch), self.args.partial_branch, self.plan_tip, (resolve, merge)
-        )
+        if self.args.continued_branch is not None:
+            start_continued_branch(repo, self.exec_branch, self.plan_tip, merge)
+        else:
+            self.partial_head = start_execution_branch(
+                repo, (self.plan_branch, self.exec_branch), self.args.partial_branch, self.plan_tip, (resolve, merge)
+            )
         # why: before the agent runs, so the commits it makes step by step land on the execution branch
         _configure_executor_identity(self.repo_dir)
 
@@ -214,6 +218,7 @@ class ExecutionRun:
         )
         if self.args.partial_branch and self.partial_head:
             base_prompt = f"{base_prompt}\n\n{continuation_note(self.args.partial_branch, self.partial_head)}"
+        base_prompt = with_amendment_note(base_prompt, self.args, self.intent_data, self.notes_rel)
         # why: consume=True strips feedback vars before spawning the executor agent subprocess.
         merged_notice = read_replan_feedback(os.environ, consume=True)
         if merged_notice and "## Target branch merged" in merged_notice:

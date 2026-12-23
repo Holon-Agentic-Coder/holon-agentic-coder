@@ -18,9 +18,9 @@ from sandbox_executor.flow.plan_refresh import refresh_payload
 from sandbox_executor.flow.stage_token_usage import record_runner_usage
 from sandbox_executor.flow.stages.decomposition import _run_decomposed_plan
 from sandbox_executor.flow.stages.empty_diff_outcome import empty_diff_failure
-from sandbox_executor.flow.stages.execute_amend import amended_run_summary, unrecorded_amended_run_failure
 from sandbox_executor.flow.stages.execute_resume_id import _log_adopted_execution
 from sandbox_executor.flow.stages.intent_outcome_guard import intent_outcome_failure
+from sandbox_executor.flow.stages.plan_amend import execution_summary_rows, recorded_in_place_amendment
 from sandbox_executor.flow.stages.plan_decision import _over_budget_failure
 from sandbox_executor.flow.stages.sync_conflict import sync_conflict_result
 from sandbox_executor.git import changed_paths, run_git
@@ -60,6 +60,29 @@ class ExecuteState:
     changed: list[str] = field(default_factory=list)
     tested_head: str = ""
     oom_reason: str | None = None
+
+
+def amended_run_summary(
+    context: FlowContext, state: ExecuteState, latest: dict[str, Any] | None
+) -> dict[str, Any] | None:
+    if not state.continued_branch:
+        return latest
+    recorded = recorded_in_place_amendment(context.intent_data)
+    baseline = recorded.execution_summaries if recorded is not None else 0
+    # why: without a row written after the amendment, the latest row is the earlier run's and proves nothing
+    return latest if len(execution_summary_rows(state.repo_dir, state.continued_branch)) > baseline else None
+
+
+def unrecorded_amended_run_failure(context: FlowContext, state: ExecuteState) -> StageResult | None:
+    if not state.continued_branch or state.summary_row is not None:
+        return None
+    error = (
+        f"Execute stage failed: the executor agent exited with code {state.exit_code} and recorded no new "
+        f"executions.jsonl summary row for {state.exec_id} on the continued execution branch "
+        f"'{state.continued_branch}'; the row of the run before the amendment is not taken as the amended run, "
+        "and commits without a new row were kept local and not pushed."
+    )
+    return _stage_failure(context, FlowStage.EXECUTE, state.start_time, error, **state.base_payload)
 
 
 class _OutcomeHost(Protocol):

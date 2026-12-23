@@ -1229,14 +1229,14 @@
   "sandbox_executor.flow.stages.execute_amend": [
     "CONTINUE_EXECUTION_TOKEN",
     "InPlaceExecution",
-    "amended_run_summary",
     "dry_run_execution_payload",
     "in_place_execution",
-    "push_continued_branch",
-    "unrecorded_amended_run_failure"
+    "push_continued_branch"
   ],
   "sandbox_executor.flow.stages.execute_outcome": [
-    "ExecuteState"
+    "ExecuteState",
+    "amended_run_summary",
+    "unrecorded_amended_run_failure"
   ],
   "sandbox_executor.flow.stages.execute_veto": [
     "execution_veto_error"

@@ -160,13 +160,15 @@ class SlotOrchestrator:
         running = self._running_slots()
         self._apply_exit_actions(running, exit_codes, {row.slot_id: row for row in rows}, now)
         self._draining = draining_slots(rows, self._running)
-        self._seams.slot_free(any(row.slot_id not in self._running for row in open_rows(rows, self._state_dir)))
+        # why: one gate read serves the signal and the fill, so a slot opened mid-pass waits for the next board sync
+        free_rows = tuple(row for row in open_rows(rows, self._state_dir) if row.slot_id not in self._running)
+        self._seams.slot_free(bool(free_rows))
         raw_cards = tuple(self._seams.read_intent_cards())
         unparked, cards_by_id, parked_any = self._card_parking.prepare_pass(
             self._queued_entries(raw_cards), raw_cards, self._seams.readiness, now
         )
         state = _PassState(remaining=unparked, cards_by_id=cards_by_id, parked_any=parked_any)
-        self._fill_open_slots(rows, state, now)
+        self._fill_free_slots(rows, free_rows, state, now)
         self._retain_pending(state)
         for slot_id, cause in state.idle.items():
             self._ledger.append_row(IdleRecord(slot_id, cause, now).to_row())
@@ -225,7 +227,9 @@ class SlotOrchestrator:
             running.pop(slot_id, None)
             self._seams.board_changed()
 
-    def _fill_open_slots(self, rows: tuple[SlotRow, ...], state: _PassState, now: float) -> None:
+    def _fill_free_slots(
+        self, rows: tuple[SlotRow, ...], free_rows: tuple[SlotRow, ...], state: _PassState, now: float
+    ) -> None:
         self._budget.refresh()
         plan = _FillPlan(
             admissible=admissible_runner_classes(rows, self._seams.host_probe()),
@@ -234,9 +238,7 @@ class SlotOrchestrator:
             remaining=state.remaining,
             parked_any=state.parked_any,
         )
-        for row in open_rows(rows, self._state_dir):
-            if row.slot_id in self._running:
-                continue
+        for row in free_rows:
             self._slot_pass(row, plan, state, now)
 
     def _slot_pass(self, row: SlotRow, plan: _FillPlan, state: _PassState, now: float) -> None:

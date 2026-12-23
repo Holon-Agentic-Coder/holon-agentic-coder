@@ -19,6 +19,7 @@ from sandbox_executor.orchestration import SlotLaunchOutcome
 from sandbox_executor.orchestration.event_hub_client import HEALTH, EventHubClient, EventHubClientError, HubEndpoint
 from sandbox_executor.orchestration.github_budget import DEFAULT_RESERVE_CALLS, GitHubRequestBudget
 from sandbox_executor.orchestration.host_limits import HostReading
+from sandbox_executor.orchestration.slot_gate import close_slots, reopen_slots
 from sandbox_executor.orchestration.slot_orchestrator import FlowLauncher, OrchestratorSeams, SlotOrchestrator
 from sandbox_executor.orchestration.watch_slots_sync import (
     BOARD_SYNC_SKIPPED,
@@ -757,6 +758,40 @@ def test_a_freed_slot_is_filled_from_a_new_listing_and_never_from_the_one_kept_w
     orchestrator.run_pass()
     assert gh.calls == [LISTING]
     launcher.exit_codes["slot-1"] = 0
+    assert orchestrator.run_pass()["slots"][0]["entry_id"] == "card-2"
+    assert gh.calls == [LISTING, LISTING]
+    assert [row["entry_id"] for row in rig.ledger_rows("launch")] == ["card-1", "card-2"]
+
+
+def test_a_slot_reopened_between_the_card_read_and_the_fill_is_not_filled_from_the_listing_kept_while_full(
+    tmp_path: Path,
+) -> None:
+    gh = RecordingGh()
+    budget = GitHubRequestBudget(read_json=lambda key: None, remaining_calls=lambda: 5_000)
+    cache = BoardListingCache(gh, budget, MAX_AGE_SECONDS, lambda: 1_000.0)
+    ready_cards = {"listing 1": (CARD_ONE,), "listing 2": (CARD_TWO,)}
+    rig = SlotRig(tmp_path, [])
+    launcher = StubLauncher()
+
+    def read_cards_then_reopen_the_slot() -> tuple[dict[str, object], ...]:
+        cards = ready_cards.get(cache.run(LISTING).stdout, ())
+        reopen_slots(rig.state_dir, ["slot-1"])
+        return cards
+
+    orchestrator = orchestrator_over(
+        rig,
+        launcher,
+        read_intent_cards=read_cards_then_reopen_the_slot,
+        slot_free=cache.note_slot_free,
+        board_changed=cache.invalidate,
+        budget=budget,
+    )
+    orchestrator.run_pass()
+    close_slots(rig.state_dir, ["slot-1"])
+    launcher.exit_codes["slot-1"] = 0
+    orchestrator.run_pass()
+    assert gh.calls == [LISTING]
+    assert [row["entry_id"] for row in rig.ledger_rows("launch")] == ["card-1"]
     assert orchestrator.run_pass()["slots"][0]["entry_id"] == "card-2"
     assert gh.calls == [LISTING, LISTING]
     assert [row["entry_id"] for row in rig.ledger_rows("launch")] == ["card-1", "card-2"]

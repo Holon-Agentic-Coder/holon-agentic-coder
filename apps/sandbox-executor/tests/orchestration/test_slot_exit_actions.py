@@ -14,7 +14,13 @@ from sandbox_executor.orchestration.slot_exit_actions import FinishedFlow, SlotE
 from sandbox_executor.orchestration.slot_lifecycle import OUTCOME_ADVANCED, OUTCOME_STOPPED, STAGE_VERIFY, StageRecord
 from sandbox_executor.orchestration.slot_model_jobs import REASON_TIMED_OUT
 from sandbox_executor.orchestration.slot_post_merge import PostMergeRunner
-from sandbox_executor.orchestration.slot_stage_runner import StageExitHooks
+from sandbox_executor.orchestration.slot_resume import (
+    RESUME_QUEUED,
+    SLOT_RESUMES_FILE,
+    SlotResumes,
+    read_resume_records,
+)
+from sandbox_executor.orchestration.slot_stage_runner import STAGE_LOG_FILE, CardStages, StageExitHooks, StageLog
 from sandbox_executor.orchestration.slot_table import SlotRow
 from sandbox_executor.orchestration.work_queue import WorkEntry
 from tests.orchestration.slot_rigs import LEDGER_FILE, SLOT_A, RecordingMover
@@ -105,3 +111,17 @@ def test_a_parked_or_unknown_flow_is_parked_after_its_hooks_ran(tmp_path: Path, 
     assert rig.settle(status) is None
     assert rig.hooks is not None and rig.hooks.exited == [flow_class]
     assert rig.effects() == _PARKED_ONCE
+
+
+def test_a_halted_card_flow_with_resumes_wired_is_queued_under_its_card_until_it_ends_ready(tmp_path: Path) -> None:
+    rig = _Rig(tmp_path, _VERIFIED)
+    card_stages = CardStages(StageLog(tmp_path / STAGE_LOG_FILE), rig.ledger, rig.actions.card_moves)
+    rig.actions = replace(rig.actions, resumes=SlotResumes(tmp_path, card_stages, card_launches_wired=True))
+    assert rig.settle("halted") is None
+    assert rig.hooks is not None and rig.hooks.exited == ["halted"]
+    queued = read_resume_records(tmp_path / SLOT_RESUMES_FILE)[_CARD]
+    assert (queued.slot_id, queued.state, queued.resumes) == (SLOT_A.slot_id, RESUME_QUEUED, 1)
+    assert queued.halt_cause == "halted (exit_code=0)"
+    assert rig.effects() == _NOTHING_HAPPENED
+    assert rig.settle("ready") is None
+    assert read_resume_records(tmp_path / SLOT_RESUMES_FILE) == {}

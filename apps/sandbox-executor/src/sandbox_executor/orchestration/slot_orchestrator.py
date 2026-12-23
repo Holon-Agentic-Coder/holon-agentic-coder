@@ -49,6 +49,7 @@ from sandbox_executor.orchestration.slot_launcher import LaunchedChild as Launch
 from sandbox_executor.orchestration.slot_launcher import SubprocessLauncher as SubprocessLauncher
 from sandbox_executor.orchestration.slot_post_merge import PostMergeRunner
 from sandbox_executor.orchestration.slot_redraft import IntentReadiness
+from sandbox_executor.orchestration.slot_resume import SlotResumes
 from sandbox_executor.orchestration.slot_stage_budgets import SlotStageBudgets
 from sandbox_executor.orchestration.slot_stage_runner import (
     STAGE_LOG_FILE,
@@ -145,11 +146,16 @@ class SlotOrchestrator:
             read_json=lambda key: None, remaining_calls=lambda: 10_000
         )
         self._card_moves = SlotCardMoves(mover=self._seams.card_mover, budget=self._budget, ledger=self._ledger)
-        self._exit_actions = SlotExitActions(exit_hooks, self._seams.post_merge, self._ledger, self._card_moves)
-        self._stage_budgets = SlotStageBudgets(self._state_dir, self._ledger, self._card_moves)
         self._card_stages = CardStages(StageLog(self._state_dir / STAGE_LOG_FILE), self._ledger, self._card_moves)
+        self._resumes = SlotResumes(self._state_dir, self._card_stages, isinstance(self._seams.launcher, CardLauncher))
+        self._exit_actions = SlotExitActions(
+            exit_hooks, self._seams.post_merge, self._ledger, self._card_moves, self._resumes
+        )
+        self._stage_budgets = SlotStageBudgets(self._state_dir, self._ledger, self._card_moves)
         self._card_parking = SlotCardParking(self._state_dir, stage_log=self._card_stages.log)
-        self._launch_refusals = SlotLaunchRefusals(self._state_dir, self._card_stages, self._seams.readiness)
+        self._launch_refusals = SlotLaunchRefusals(
+            self._state_dir, self._card_stages, self._seams.readiness, resumes=self._resumes
+        )
         self._pending: list[WorkEntry] = []
         self._running: dict[str, WorkEntry] = {}
         self._draining: set[str] = set()
@@ -179,7 +185,7 @@ class SlotOrchestrator:
         record_busy_slots(self._ledger, self._running, now)
         return build_status_payload(
             slots=status_slots(rows, self._running, self._draining, self._state_dir),
-            queue=status_queue(state.remaining, state.skipped),
+            queue=(*status_queue(state.remaining, state.skipped), *self._resumes.waiting_rows()),
             launch_refusals=self._launch_refusals.split_held(unparked, cards_by_id, now)[1],
         )
 
@@ -213,7 +219,8 @@ class SlotOrchestrator:
         return running
 
     def _flow_is_alive(self, slot_id: str) -> bool:
-        return read_flow_state(self._flow_state_dir, slot_id) is None
+        # why: a slot with a queued resume holds a finished flow even when its launch record is gone
+        return read_flow_state(self._flow_state_dir, slot_id) is None and self._resumes.queued_for(slot_id) is None
 
     def _apply_exit_actions(
         self, running: dict[str, WorkEntry], exit_codes: Mapping[str, int], rows: Mapping[str, SlotRow], now: float
@@ -253,6 +260,9 @@ class SlotOrchestrator:
             return
         if plan.quota_cause is not None:
             state.idle[row.slot_id] = plan.quota_cause
+            return
+        if (resume := self._resumes.queued_for(row.slot_id)) is not None:
+            self._launch(row, resume, state, now)
             return
         result = pick_ready(plan.remaining, build_running_context(self._running, plan.open_pr_files))
         state.skipped.extend((skip.entry_id, skip.reason) for skip in result.skipped)

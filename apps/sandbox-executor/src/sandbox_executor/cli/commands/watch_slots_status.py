@@ -30,6 +30,6 @@ class SlotStatusReader(SlotOrchestrator):
         waiting, held = refusals.split_held(unparked, cards_by_id, now)
         return build_status_payload(
             slots=status_slots(rows, running, draining_slots(rows, running), self._state_dir),
-            queue=status_queue(waiting, ()),
+            queue=(*status_queue(waiting, ()), *self._resumes.waiting_rows()),
             launch_refusals=held,
         )

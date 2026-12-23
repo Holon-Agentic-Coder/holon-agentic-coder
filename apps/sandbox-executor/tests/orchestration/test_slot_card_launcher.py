@@ -10,7 +10,14 @@ from pathlib import Path
 from typing import IO, Any
 
 import pytest
-from sandbox_executor.orchestration.flow_exit import confirm_launching, flow_state_path, record_launching
+from sandbox_executor.orchestration.flow_exit import (
+    LAUNCHING,
+    LaunchedFlowState,
+    confirm_launching,
+    flow_state_path,
+    record_launching,
+    recorded_launch,
+)
 from sandbox_executor.orchestration.slot_card_launcher import (
     CardFlowLauncher,
     CardLauncher,
@@ -23,12 +30,13 @@ from sandbox_executor.orchestration.slot_card_launcher import (
 from sandbox_executor.orchestration.slot_launcher import SubprocessLauncher
 from sandbox_executor.orchestration.slot_table import SlotRow
 from sandbox_executor.orchestration.static_launch_check import MAX_SLUG_LENGTH
-from sandbox_executor.orchestration.work_queue import WorkEntry
+from sandbox_executor.orchestration.work_queue import RESUME_PICK_CLASS, WorkEntry
 from sandbox_executor.ref_names import root_intent_slug
 from tests.orchestration.slot_rigs import SLOT_A
 
 _ENTRY = WorkEntry(entry_id="42", pick_class="launch_ready")
 _SLOT = replace(SLOT_A, slot_id="slot-1", agent="agent-1", model="model-1")
+_RESUME = replace(_ENTRY, pick_class=RESUME_PICK_CLASS)
 _FORBIDDEN_FLAGS = ("--skip-review", "--skip-preflight", "--allow-overlap")
 
 
@@ -240,6 +248,53 @@ def test_a_card_never_launched_has_no_capture(tmp_path: Path) -> None:
     _launcher(tmp_path, _Spawn()).launch_card(_SLOT, _ENTRY, {})
     assert newest_launch_capture(tmp_path / "state", "slot-1", "4") is None
     assert newest_launch_capture(tmp_path / "state", "slot-2", "42") is None
+
+
+def test_a_resume_entry_spawns_the_resume_command_with_the_launch_environment(tmp_path: Path) -> None:
+    _write_intent(tmp_path)
+    spawn = _Spawn()
+    launcher = _launcher(tmp_path, spawn)
+    launcher.launch_card(_SLOT, _ENTRY, {"PATH": "/bin"})
+    confirm_launching(tmp_path / "flow-state", "slot-1")
+    halted_state = tmp_path / "flows" / "state-slot-1-c42.json"
+    checkpoint = tmp_path / "flows" / "checkpoint-slot-1-c42.json"
+    halted_state.parent.mkdir()
+    for flow_file in (halted_state, checkpoint):
+        flow_file.write_text(json.dumps({"status": "halted"}), encoding="utf-8")
+    spawn.child_stderr.append(b"resumed\n")
+
+    assert launcher.launch_card(_SLOT, _RESUME, {"PATH": "/bin"}) is not None
+    (launch_argv, launch_env), (resume_argv, resume_env) = spawn.calls
+    assert resume_argv == [
+        "holon",
+        "flow",
+        launch_argv[2],
+        "--checkpoint",
+        str(checkpoint),
+        "--agent",
+        "agent-1",
+        "--model",
+        "model-1",
+        "--target-worktree",
+        str(tmp_path / "worktree"),
+    ]
+    assert resume_env == launch_env == {"PATH": "/bin"}
+    capture = newest_launch_capture(tmp_path / "state", "slot-1", "42")
+    assert capture is not None
+    assert (capture.name, capture.read_bytes()) == ("slot-1-c42.2.log", b"resumed\n")
+    stale_halted_state = LaunchedFlowState(halted_state, halted_state.stat().st_mtime_ns)
+    assert recorded_launch(tmp_path / "flow-state", "slot-1", LAUNCHING) == stale_halted_state
+    assert launcher.reap() == {}
+
+
+def test_an_unbuildable_resume_spawns_nothing_and_leaves_the_reason_in_the_newest_capture(tmp_path: Path) -> None:
+    spawn = _Spawn()
+    assert _launcher(tmp_path, spawn).launch_card(_SLOT, _RESUME, {}) is None
+    assert spawn.calls == []
+    capture = newest_launch_capture(tmp_path / "state", "slot-1", "42")
+    assert capture is not None
+    assert capture.read_text(encoding="utf-8") == "resume refused: slot slot-1 has no launch record\n"
+    assert recorded_launch(tmp_path / "flow-state", "slot-1", LAUNCHING) is None
 
 
 class _StderrWritingFlow(CardFlowLauncher):

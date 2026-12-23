@@ -391,15 +391,11 @@ def test_child_listing_stops_at_direct_children_in_both_branch_forms(tmp_path: P
     )
     subprocess.run(["git", "fast-import", "--quiet"], cwd=tmp_path, input=stream, text=True, check=True)
 
-    def listed(node: str, marker: str) -> set[str]:
-        return _list_child_branches(str(tmp_path), node, marker)
-
-    assert listed(parent, "P") == {f"{child}/_"}
-    assert listed(parent, "E") == {f"{parent}/E-11-CLA-CO5.5/_"}
-    assert listed(child, "E") == {f"{child}/E-21-CLA-CS5.5/_"}
-    assert listed(child, "P") == {f"{grandchild}/_"}
-    assert listed(old_child, "P") == {f"{old_child}/P-40-CLA-CS5.5/_"}
-    assert {branch for node in (parent, old_child) for branch in listed(node, "P")} == {
-        f"{child}/_",
-        f"{old_child}/P-40-CLA-CS5.5/_",
+    direct_children = {
+        (parent, "P"): {f"{child}/_"},
+        (parent, "E"): {f"{parent}/E-11-CLA-CO5.5/_"},
+        (child, "E"): {f"{child}/E-21-CLA-CS5.5/_"},
+        (child, "P"): {f"{grandchild}/_"},
+        (old_child, "P"): {f"{old_child}/P-40-CLA-CS5.5/_"},
     }
+    assert {key: _list_child_branches(str(tmp_path), *key) for key in direct_children} == direct_children

@@ -72,11 +72,6 @@ def _plan_rows(host: Path, branch: str) -> list[dict[str, Any]]:
     return [row for row in rows if is_row_of_plan(row, branch)]
 
 
-# why: the host pushes the branch after the container returns, and the next attempt starts from origin
-def _host_pushes(host: Path) -> None:
-    _git(host, "push", "-q", "origin", CHILD)
-
-
 def test_the_first_plan_lands_on_the_child_branch_above_the_intent_commit(flow_repos, run_planner):
     host, _origin = flow_repos
     intent_commit = _publish_nested_child(host)
@@ -115,7 +110,8 @@ def test_two_replans_amend_the_child_branch_with_rising_revisions(flow_repos, ru
 
     for plan_text in (VALID_PLAN, SMALLER_PLAN, VALID_PLAN):
         assert run_planner(CHILD, write_file(plan_text)) == 0
-        _host_pushes(host)
+        # why: the host pushes the branch after the container returns, and the next attempt starts from origin
+        _git(host, "push", "-q", "origin", CHILD)
 
     assert _plan_branches(host) == {CHILD}
     assert [row.get("ledger_revision", 1) for row in _plan_rows(host, CHILD)] == [1, 2, 3]
@@ -131,7 +127,7 @@ def test_a_backfilled_revision_is_counted(flow_repos, run_planner):
     with (host / "holon-knowledge/ledger/plans.jsonl").open("a", encoding="utf-8") as ledger:
         ledger.write(json.dumps({**first, "ledger_revision": 4}) + "\n")
     _git(host, "commit", "-q", "-am", "plan: decision recorded")
-    _host_pushes(host)
+    _git(host, "push", "-q", "origin", CHILD)
 
     assert run_planner(CHILD, write_file(SMALLER_PLAN)) == 0
 
@@ -150,7 +146,7 @@ def test_a_failed_replan_fails_and_leaves_the_earlier_plan_unchanged(flow_repos,
     host, _origin = flow_repos
     _publish_nested_child(host)
     assert run_planner(CHILD, write_file(VALID_PLAN)) == 0
-    _host_pushes(host)
+    _git(host, "push", "-q", "origin", CHILD)
     earlier_plan = (host / CHILD_PLAN_FILE).read_text(encoding="utf-8")
 
     assert run_planner(CHILD, *failed_turns) == 1

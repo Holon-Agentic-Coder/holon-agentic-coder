@@ -34,7 +34,7 @@ from sandbox_executor.flow.stages.child_resume_state import _load_child_checkpoi
 from sandbox_executor.flow.stages.integration import integrate_children
 from sandbox_executor.flow.stages.plan_child import _carry_superseded_execution
 from sandbox_executor.flow.stages.work_item_children import propagate_work_item
-from sandbox_executor.flow.sub_intent_records import SUB_INTENT_FIELD, _item_sub_intent
+from sandbox_executor.flow.sub_intent_records import _SUB_INTENT_FIELD, _item_sub_intent
 from sandbox_executor.flow.target_sync_hooks import _hand_down_target_merge_notice, at_turn_boundary
 from sandbox_executor.intent_assumption_rules import default_assumptions_fields
 from sandbox_executor.plan_paths import is_child_plan_branch
@@ -108,7 +108,7 @@ def _build_child_intent(context: FlowContext, payload: dict[str, Any], entry: di
         "sub_intent_depth": _sub_intent_depth(context.intent_data) + 1,
     }
     if is_child_plan_branch(child_data["branch"]):
-        child_data[SUB_INTENT_FIELD] = sub_intent
+        child_data[_SUB_INTENT_FIELD] = sub_intent
     if child_repairs_base(context.intent_data, item):
         child_data[REPAIRS_BASE_FIELD] = True
     if payload.get("entropy_budget") is not None:

@@ -18,7 +18,7 @@ from sandbox_executor.ledger.fragments import LEDGER_DIR_REL, pending_rel_dir
 from sandbox_executor.plan_paths import bare_branch
 from sandbox_executor.ref_names import INTENT_SUFFIX, execution_id_of
 
-SUB_INTENT_FIELD = "sub_intent"
+_SUB_INTENT_FIELD = "sub_intent"
 _INTENTS_LEDGER = "intents.jsonl"
 _REFS_PER_SEARCH = 500
 
@@ -38,7 +38,7 @@ def _recorded_sub_intent(rows: Iterable[dict[str, Any]], branch: str) -> _SubInt
     # why: a child branch also carries its ancestors' rows, and those describe the ancestors' own sub-intents
     own_rows = [row for row in rows if bare_branch(str(row.get("branch") or "")) == bare_branch(branch)]
     for row in reversed(own_rows):
-        sub_intent = row.get(SUB_INTENT_FIELD)
+        sub_intent = row.get(_SUB_INTENT_FIELD)
         if isinstance(sub_intent, dict) and sub_intent.get("slug"):
             return _SubIntentRecord(branch, str(sub_intent["slug"]), str(sub_intent.get("acceptance") or ""))
     return None
@@ -74,7 +74,7 @@ def _list_known_sub_intents(repo_dir: str) -> list[_SubIntentRecord]:
     matching: set[str] = set()
     # why: reading every ledger costs several git calls per branch, and few branches in a repository record a sub-intent
     for refs in batched(_known_plan_and_execution_refs(repo_dir), _REFS_PER_SEARCH, strict=False):
-        search = ["grep", "-l", "-F", "-e", json.dumps(SUB_INTENT_FIELD), *refs, "--", *ledgers]
+        search = ["grep", "-l", "-F", "-e", json.dumps(_SUB_INTENT_FIELD), *refs, "--", *ledgers]
         found = run_git(search, cwd=repo_dir, check=False).stdout.splitlines()
         matching |= {line.partition(":")[0].removeprefix(ORIGIN_REF_PREFIX) for line in found}
     return _list_sub_intent_records(repo_dir, matching)

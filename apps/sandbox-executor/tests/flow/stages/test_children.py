@@ -61,8 +61,10 @@ def _plan_file(execution_branch: str) -> str:
     return f"src/{plan_id.replace('-', '_')}.py"
 
 
-def _intent_commit(origin: Path, child: str) -> str:
-    return _git(origin, "rev-list", "-1", "--fixed-strings", f"--grep=intent: created {child}", f"refs/heads/{child}")
+def _tip_a_child_was_cut_from(origin: Path, child: str) -> str:
+    created = f"--grep=intent: created {child}"
+    intent_commit = _git(origin, "rev-list", "-1", "--fixed-strings", created, f"refs/heads/{child}")
+    return _git(origin, "rev-parse", f"{intent_commit}^")
 
 
 def _assert_children_nest_under_the_plan_branch_and_ran_one_after_another(
@@ -75,8 +77,8 @@ def _assert_children_nest_under_the_plan_branch_and_ran_one_after_another(
         assert entry["slug"] not in entry["intent_branch"] and "--" not in entry["intent_branch"]
         assert reviews.gh.prs[entry["pr_number"]]["base"] == plan
         assert entry["status"] == "merged"
-    assert _git(origin, "rev-parse", f"{_intent_commit(origin, first['intent_branch'])}^") == original_plan_tip
-    assert _git(origin, "rev-parse", f"{_intent_commit(origin, second['intent_branch'])}^") == first["merge_commit"]
+    assert _tip_a_child_was_cut_from(origin, first["intent_branch"]) == original_plan_tip
+    assert _tip_a_child_was_cut_from(origin, second["intent_branch"]) == first["merge_commit"]
     assert _is_ancestor(origin, first["merge_commit"], second["execution_branch"])
     first_file = _plan_file(first["execution_branch"])
     assert _git(origin, "show", f"refs/heads/{second['execution_branch']}:{first_file}").startswith("PLAN = ")
@@ -106,7 +108,7 @@ def test_children_of_a_squash_only_repository_are_squashed_into_the_plan_branch(
     first, second = execute.payload["children_progress"]
     assert (first["status"], second["status"]) == ("merged", "merged")
     assert _git(origin, "rev-parse", f"{second['merge_commit']}^") == first["merge_commit"]
-    assert _git(origin, "rev-parse", f"{_intent_commit(origin, second['intent_branch'])}^") == first["merge_commit"]
+    assert _tip_a_child_was_cut_from(origin, second["intent_branch"]) == first["merge_commit"]
     for entry in (first, second):
         assert len(_git(origin, "rev-list", "--parents", "-n", "1", entry["merge_commit"]).split()) == 2
     merge_calls = reviews.gh.merge_calls()
@@ -339,10 +341,6 @@ class TestChildLoopWithStubbedPipelines:
         ),
     }
 
-    @staticmethod
-    def _bare_context(**branches: str) -> FlowContext:
-        return FlowContext(token_reduce=False, intent_data={"slug": "parent"}, agent=AGENT, model=MODEL, **branches)
-
     @classmethod
     def _run_children(
         cls,
@@ -506,7 +504,13 @@ class TestChildLoopWithStubbedPipelines:
 
         refused = MergeResult(False, reason="the PR base 'main' is main, master or the repository default branch")
         merge = _Recorder(return_value=refused)
-        ctx = self._bare_context(plan_branch=self._ROW["plan_branch"])
+        ctx = FlowContext(
+            token_reduce=False,
+            intent_data={"slug": "parent"},
+            agent=AGENT,
+            model=MODEL,
+            plan_branch=self._ROW["plan_branch"],
+        )
         with pytest.MonkeyPatch.context() as mp:
             name_children_without_origin(mp)
             mp.setattr("sandbox_executor.flow.stages.children.merge_child_pr", merge)
@@ -570,7 +574,9 @@ class TestChildLoopWithStubbedPipelines:
         )
 
     def test_child_logs_reach_the_parent_and_progress_survives_when_a_child_pipeline_raises(self):
-        ctx = self._bare_context(intent_branch="I-1-parent/_")
+        ctx = FlowContext(
+            token_reduce=False, intent_data={"slug": "parent"}, agent=AGENT, model=MODEL, intent_branch="I-1-parent/_"
+        )
 
         def boom(engine: PipelineEngine) -> dict[str, StageResult]:
             engine.context.log("child progress before the crash")
@@ -624,7 +630,13 @@ class TestChildLoopWithStubbedPipelines:
             name_children_without_origin(mp)
             mp.setattr("sandbox_executor.flow.stages.children.reconcile_with_origin", raise_origin_down)
             mp.setattr("sandbox_executor.flow.stages.children.save_checkpoint", raise_disk_full)
-            ctx = self._bare_context(intent_branch="I-1-parent/_")
+            ctx = FlowContext(
+                token_reduce=False,
+                intent_data={"slug": "parent"},
+                agent=AGENT,
+                model=MODEL,
+                intent_branch="I-1-parent/_",
+            )
             res = flow_module._run_decomposed_plan(ctx, "2026-10-26T00:00:00Z", self._ROW, {"execution_id": "E-1"})
 
         assert res.status == StageStatus.FAILED

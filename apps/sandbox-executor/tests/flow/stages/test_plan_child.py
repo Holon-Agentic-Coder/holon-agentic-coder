@@ -30,6 +30,7 @@ CHILD = child_branch(PARENT, 3)
 OLD_CHILD = "I-1-root/P-2-CLA-CO5.5--1-parser/_"
 SCOPE = ["src/app.py", "src/P_*.py"]
 SCOPED_INTENT = {"slug": "parser", "goal": "The parser reads both forms", "scope": SCOPE, "target_branch": PARENT}
+FAST_PATH_INTENT = {"scope": ["src/app.py"], "fast_plan": True}
 
 
 class _ChildPlanner(NestedRoleAgents):
@@ -61,8 +62,9 @@ class _ChildFlow:
         self.context.intent_data.pop("replan_feedback", None)
         return result
 
-    def origin_tip(self, branch: str = CHILD) -> str:
-        return _git(self.origin, "rev-parse", f"refs/heads/{branch}")
+    @property
+    def origin_tip(self) -> str:
+        return _git(self.origin, "rev-parse", f"refs/heads/{CHILD}")
 
     def descends(self, ancestor: str, tip: str) -> bool:
         return _git(self.origin, "merge-base", ancestor, tip) == ancestor
@@ -81,8 +83,11 @@ class _ChildFlow:
         return context
 
 
-def _start_child_flow(flow_repos: tuple[Path, Path], tmp_path: Path, branch: str = CHILD, **intent: Any) -> _ChildFlow:
+@pytest.fixture
+def child_flow(request: pytest.FixtureRequest, flow_repos: tuple[Path, Path], tmp_path: Path) -> _ChildFlow:
     host, origin = flow_repos
+    intent = dict(getattr(request, "param", {}))
+    branch = intent.pop("branch", CHILD)
     _git(host, "push", "-q", "origin", f"origin/main:refs/heads/{PARENT}")
     acceptance = SCOPED_INTENT["goal"]
     fields = {**SCOPED_INTENT, "sub_intent": {"slug": "parser", "acceptance": acceptance}, **intent}
@@ -92,11 +97,6 @@ def _start_child_flow(flow_repos: tuple[Path, Path], tmp_path: Path, branch: str
     context.intent_data = {**context.intent_data, **fields}
     context.checkpoint_path = get_default_checkpoint_path(str(host), branch.removesuffix("/_"))
     return _ChildFlow(host, origin, agents, context, intent_commit)
-
-
-@pytest.fixture
-def child_flow(flow_repos, tmp_path) -> _ChildFlow:
-    return _start_child_flow(flow_repos, tmp_path)
 
 
 def test_a_resume_from_stage_3_after_a_replan_dispatches_a_new_execution(child_flow):
@@ -113,7 +113,9 @@ def test_a_resume_from_stage_3_after_a_replan_dispatches_a_new_execution(child_f
     assert child_flow.agents.roles() == ["planner", "executor", "planner", "executor"]
     assert later.payload["execution_branch"] != earlier.payload["execution_branch"]
     assert resumed.amendment_superseded_execution == earlier.payload["execution_branch"]
-    assert child_flow.descends(child_flow.origin_tip(), child_flow.origin_tip(later.payload["execution_branch"]))
+    assert child_flow.descends(
+        child_flow.origin_tip, _git(child_flow.origin, "rev-parse", later.payload["execution_branch"])
+    )
 
 
 def test_the_fence_is_in_the_checkpoint_before_the_replan_reaches_origin(child_flow, monkeypatch):
@@ -145,19 +147,24 @@ def test_a_child_resumed_through_its_parent_keeps_the_fence(child_flow):
 
 def test_partial_work_on_an_earlier_revision_is_refused(child_flow):
     child_flow.plan()
-    partial = child_flow.origin_tip(run_execute_stage(child_flow.context).payload["execution_branch"])
+    partial = _git(child_flow.origin, "rev-parse", run_execute_stage(child_flow.context).payload["execution_branch"])
     repository = GitRepository(str(child_flow.host))
-    assert plan_lineage_refusal(repository, child_flow.origin_tip(), partial, child_flow.origin_tip(PARENT)) is None
+    assert (
+        plan_lineage_refusal(repository, child_flow.origin_tip, partial, _git(child_flow.origin, "rev-parse", PARENT))
+        is None
+    )
 
     child_flow.plan("Split the parser")
 
-    refusal = plan_lineage_refusal(repository, child_flow.origin_tip(), partial, child_flow.origin_tip(PARENT))
+    refusal = plan_lineage_refusal(
+        repository, child_flow.origin_tip, partial, _git(child_flow.origin, "rev-parse", PARENT)
+    )
     assert refusal is not None and "changed more than its ledgers" in refusal
 
 
 def test_a_replan_amends_the_child_branch_and_creates_no_sibling(child_flow):
     child_flow.plan()
-    first_tip = child_flow.origin_tip()
+    first_tip = child_flow.origin_tip
 
     replanned = child_flow.plan("Split the parser")
 
@@ -165,9 +172,9 @@ def test_a_replan_amends_the_child_branch_and_creates_no_sibling(child_flow):
     assert child_flow.context.plan_branch == CHILD
     assert child_flow.plans_on_origin() == {PARENT, CHILD}
     assert child_flow.revisions() == [1, 2]
-    assert child_flow.origin_tip() != first_tip
-    assert child_flow.descends(first_tip, child_flow.origin_tip())
-    assert child_flow.descends(child_flow.intent_commit, child_flow.origin_tip())
+    assert child_flow.origin_tip != first_tip
+    assert child_flow.descends(first_tip, child_flow.origin_tip)
+    assert child_flow.descends(child_flow.intent_commit, child_flow.origin_tip)
 
 
 def test_a_replan_drops_the_decomposition_recorded_for_the_earlier_revision(child_flow):
@@ -190,7 +197,7 @@ def test_the_first_plan_is_published_on_the_child_branch(child_flow):
     assert result.payload["plan_branch"] == child_flow.context.plan_branch == CHILD
     assert result.payload["plan_file"] == plan_file_for_branch(CHILD)
     assert child_flow.plans_on_origin() == {PARENT, CHILD}
-    assert child_flow.descends(child_flow.intent_commit, child_flow.origin_tip())
+    assert child_flow.descends(child_flow.intent_commit, child_flow.origin_tip)
     rows = read_merged_rows_at_ref(str(child_flow.origin), f"refs/heads/{CHILD}", "plans.jsonl")
     assert [row["intent_branch"] for row in rows] == [PARENT]
 
@@ -202,7 +209,7 @@ def test_a_plan_below_the_child_is_neither_adopted_nor_published(child_flow):
     _git(host, "checkout", "-q", published)
     commit_child_plan(host, published, entropy=2.0)
     _git(host, "push", "-q", "origin", published)
-    grandchild_tip = child_flow.origin_tip(published)
+    grandchild_tip = _git(child_flow.origin, "rev-parse", published)
     _git(host, "checkout", "-q", "-b", child_branch(CHILD, 5), f"origin/{CHILD}")
     commit_child_plan(host, child_branch(CHILD, 5), entropy=2.0)
     _git(host, "checkout", "-q", "main")
@@ -213,7 +220,7 @@ def test_a_plan_below_the_child_is_neither_adopted_nor_published(child_flow):
     assert child_flow.agents.roles() == ["planner"]
     assert child_flow.context.plan_branch == CHILD
     assert child_flow.plans_on_origin() == {PARENT, CHILD, published}
-    assert child_flow.origin_tip(published) == grandchild_tip
+    assert _git(child_flow.origin, "rev-parse", published) == grandchild_tip
 
 
 def _commit_locally(child_flow: _ChildFlow, base: str) -> str:
@@ -223,13 +230,13 @@ def _commit_locally(child_flow: _ChildFlow, base: str) -> str:
 
 def test_a_published_plan_is_adopted_without_a_planner(child_flow):
     child_flow.plan()
-    tip = child_flow.origin_tip()
+    tip = child_flow.origin_tip
 
     resumed = run_plan_stage(child_flow.context)
 
     assert resumed.status == StageStatus.SUCCESS, resumed.error
     assert child_flow.agents.roles() == ["planner"]
-    assert child_flow.origin_tip() == tip
+    assert child_flow.origin_tip == tip
 
 
 @pytest.mark.parametrize("published_first", [False, True], ids=["first-plan", "replan"])
@@ -243,7 +250,7 @@ def test_an_unpublished_newer_plan_is_published_and_adopted(child_flow, publishe
 
     assert result.status == StageStatus.SUCCESS, result.error
     assert child_flow.agents.roles() == dispatched
-    assert child_flow.origin_tip() == unpublished
+    assert child_flow.origin_tip == unpublished
 
 
 def test_a_diverged_unpublished_plan_is_refused(child_flow):
@@ -251,14 +258,14 @@ def test_a_diverged_unpublished_plan_is_refused(child_flow):
     _git(child_flow.host, "checkout", "-q", "--detach", f"origin/{CHILD}")
     _git(child_flow.host, "commit", "-q", "--allow-empty", "-m", "ledger: recorded elsewhere")
     _git(child_flow.host, "push", "-q", "origin", f"HEAD:refs/heads/{CHILD}")
-    tip = child_flow.origin_tip()
+    tip = child_flow.origin_tip
 
     result = child_flow.plan()
 
     assert result.status == StageStatus.FAILED
     assert "has diverged from origin" in str(result.error)
     assert child_flow.agents.roles() == []
-    assert child_flow.origin_tip() == tip
+    assert child_flow.origin_tip == tip
     assert _git(child_flow.host, "rev-parse", CHILD) == unpublished
 
 
@@ -266,26 +273,26 @@ def test_a_diverged_unpublished_plan_is_refused(child_flow):
 def test_a_planner_that_adds_nothing_fails_the_stage(child_flow, feedback):
     if feedback:
         child_flow.plan()
-    tip = child_flow.origin_tip()
+    tip = child_flow.origin_tip
     child_flow.agents.commits = False
 
     result = child_flow.plan(feedback)
 
     assert result.status == StageStatus.FAILED
     assert "no planner agent produced" in str(result.error)
-    assert child_flow.origin_tip() == tip
+    assert child_flow.origin_tip == tip
 
 
 def test_commits_of_a_failed_planner_stay_off_the_child_branch_on_origin(child_flow):
     child_flow.plan()
-    tip = child_flow.origin_tip()
+    tip = child_flow.origin_tip
     child_flow.agents.exit_code = 1
 
     result = child_flow.plan("Split the parser")
 
     assert result.status == StageStatus.FAILED
     assert "planner agent exited with code 1" in str(result.error)
-    assert child_flow.origin_tip() == tip
+    assert child_flow.origin_tip == tip
 
 
 def test_a_plan_file_removed_by_a_killed_replan_is_restored(child_flow):
@@ -310,13 +317,8 @@ def test_a_dry_run_reports_the_child_branch(child_flow):
     assert child_flow.agents.roles() == []
 
 
-def _fast_path_flow(flow_repos: tuple[Path, Path], tmp_path: Path) -> _ChildFlow:
-    return _start_child_flow(flow_repos, tmp_path, scope=["src/app.py"], fast_plan=True)
-
-
-def test_the_fast_path_commits_on_top_of_the_intent_commit(flow_repos, tmp_path):
-    child_flow = _fast_path_flow(flow_repos, tmp_path)
-
+@pytest.mark.parametrize("child_flow", [FAST_PATH_INTENT], ids=["fast-path"], indirect=True)
+def test_the_fast_path_commits_on_top_of_the_intent_commit(child_flow):
     result = child_flow.plan()
 
     assert result.status == StageStatus.SUCCESS, result.error
@@ -327,8 +329,8 @@ def test_the_fast_path_commits_on_top_of_the_intent_commit(flow_repos, tmp_path)
     assert [(row["intent_branch"], row["plan_file"]) for row in rows] == [(PARENT, plan_file_for_branch(CHILD))]
 
 
-def test_a_failed_fast_path_leaves_the_child_branch_at_its_intent_commit(flow_repos, tmp_path, monkeypatch):
-    child_flow = _fast_path_flow(flow_repos, tmp_path)
+@pytest.mark.parametrize("child_flow", [FAST_PATH_INTENT], ids=["fast-path"], indirect=True)
+def test_a_failed_fast_path_leaves_the_child_branch_at_its_intent_commit(child_flow, monkeypatch):
     child_flow.agents.commits = False
     monkeypatch.setattr(plan_fast_path, "remote_error", lambda *_args: "the push was refused")
 
@@ -336,18 +338,17 @@ def test_a_failed_fast_path_leaves_the_child_branch_at_its_intent_commit(flow_re
 
     assert result.status == StageStatus.FAILED
     assert any("fast path declined" in line and "the push was refused" in line for line in child_flow.context.logs)
-    assert _git(child_flow.host, "rev-parse", CHILD) == child_flow.origin_tip() == child_flow.intent_commit
+    assert _git(child_flow.host, "rev-parse", CHILD) == child_flow.origin_tip == child_flow.intent_commit
     assert _git(child_flow.host, "rev-parse", "--abbrev-ref", "HEAD") == "main"
     assert _git(child_flow.host, "status", "--porcelain") == ""
 
 
-def test_an_old_form_child_still_gets_a_plan_branch_below_it(flow_repos, tmp_path):
-    child_flow = _start_child_flow(flow_repos, tmp_path, OLD_CHILD)
-
+@pytest.mark.parametrize("child_flow", [{"branch": OLD_CHILD}], ids=["old-form"], indirect=True)
+def test_an_old_form_child_still_gets_a_plan_branch_below_it(child_flow):
     result = child_flow.plan()
 
     assert result.status == StageStatus.SUCCESS, result.error
     plan_branch = str(child_flow.context.plan_branch)
     assert split_plan_branch(plan_branch)[0] == OLD_CHILD.removesuffix("/_")
     assert not is_child_plan_branch(plan_branch)
-    assert child_flow.origin_tip(OLD_CHILD) == child_flow.intent_commit
+    assert _git(child_flow.origin, "rev-parse", OLD_CHILD) == child_flow.intent_commit

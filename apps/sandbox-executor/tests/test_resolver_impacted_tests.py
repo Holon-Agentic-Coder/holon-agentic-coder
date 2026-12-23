@@ -21,6 +21,9 @@ from sandbox_executor.entrypoint.targeted_test_mode import (
     TEST_MODE_TARGETED,
     ReviewTestRun,
 )
+from sandbox_executor.entrypoint.test_failure_classify import FailureClass, RerunResult
+from sandbox_executor.entrypoint.test_failure_loop import LoopOutcome
+from sandbox_executor.entrypoint.test_measurement import TestMeasurement
 from sandbox_executor.resolver_result import RESOLVER_TEST_RUN_KEYS, read_container_resolver_result
 from sandbox_executor.test_slots import SLOT_DIR_NAME
 
@@ -254,7 +257,8 @@ def test_verify_tests_takes_no_slot_for_targeted_impacted_run(tmp_path: Path, mo
 FULL_SUITE_REQUEST = "uv run task test"
 NAMED_TEST = "tests/test_named.py"
 NAMED_RUN = ["uv", "run", "pytest", *UNIT_MARKERS, NAMED_TEST, "tests/test_widget.py"]
-FAILING_OUTPUT = "FAILED tests/test_widget.py::test_widget - assert 1 == 2\n1 failed in 0.1s\n"
+WIDGET_TEST_ID = "tests/test_widget.py::test_widget"
+FAILING_OUTPUT = f"FAILED {WIDGET_TEST_ID} - assert 1 == 2\n1 failed in 0.1s\n"
 
 
 def _targeted_run(*named_paths: str) -> ReviewTestRun:
@@ -418,6 +422,43 @@ def test_failing_targeted_verification_reruns_the_same_targeted_selection(
     assert runner.uv_runs() == [IMPACTED_RUN]
     assert selections == [((str(repo),), {"targeted": (["pkg/widget.py"], [NAMED_TEST])})]
     assert tests.outcome_fields()["test_mode"] == TEST_MODE_TARGETED
+
+
+@pytest.mark.parametrize(
+    ("classification", "pre_existing", "serial_reruns"),
+    [
+        (FailureClass.PRE_EXISTING.value, True, []),
+        (FailureClass.FLAKY.value, False, [(WIDGET_TEST_ID,)]),
+    ],
+)
+def test_cleared_failure_keeps_the_seconds_of_the_failure_loop_selection_reruns(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    classification: str,
+    pre_existing: bool,
+    serial_reruns: list[tuple[str, ...]],
+) -> None:
+    repo = _repo_with_impacted_test(tmp_path)
+    runner = _RecordingRunCmd(status_output=CHANGED_STATUS, test_returncode=1, test_output=FAILING_OUTPUT)
+    rerun_seconds = 40.0
+    measurement = TestMeasurement(0.0, 0, 1, 0, 1, None, "", mode=TEST_MODE_TARGETED, seconds=rerun_seconds)
+    blocked = LoopOutcome("blocked", measurement, classification, failing_ids=(WIDGET_TEST_ID,))
+    loop = SimpleNamespace(ports=SimpleNamespace(base_rerun=None), run=lambda _first, _output: blocked)
+    serial_calls: list[tuple[str, ...]] = []
+    monkeypatch.setattr(resolver_test_failure, "resolver_failure_loop", lambda _repo_dir, **_selection: loop)
+    monkeypatch.setattr(resolver_test_failure, "pre_existing_untouched", lambda *_args: pre_existing)
+    monkeypatch.setattr(
+        resolver_test_failure,
+        "resolver_serial_rerun",
+        lambda _repo_dir, ids: serial_calls.append(ids) or RerunResult(passed=True),
+    )
+    tests = _targeted_run()
+
+    outcome = review_loop_verify._verify_tests(str(repo), 1, callbacks=_callbacks(runner), test_run=tests)
+
+    assert outcome == (True, True, None)
+    assert serial_calls == serial_reruns
+    assert tests.outcome_fields()["test_seconds"] >= rerun_seconds
 
 
 def test_full_mode_failure_diagnosis_keeps_its_single_argument_call(

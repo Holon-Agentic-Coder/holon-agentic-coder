@@ -144,13 +144,14 @@ def _loop_verdict(
             True,
             f"{note} Not blocking because the failure is pre-existing on the base with the same signature and"
             f" untouched by this change: {named}.",
+            rerun_seconds,
         )
     rerun, rerun_ids = spent, spent_ids
     if outcome.classification == FailureClass.FLAKY and spent is None:
         rerun, rerun_ids = _bounded_rerun(repo_dir, outcome.failing_ids), outcome.failing_ids
         if _rerun_cleared(rerun):
             return ResolverTestVerdict(
-                True, f"{note} Serial rerun passed: {', '.join(rerun_ids[:MAX_NAMED_FAILURES])}."
+                True, f"{note} Serial rerun passed: {', '.join(rerun_ids[:MAX_NAMED_FAILURES])}.", rerun_seconds
             )
     failed_note = " ".join(part for part in (note, _failed_again_note(rerun, rerun_ids)) if part)
     return ResolverTestVerdict(False, failed_note, rerun_seconds)

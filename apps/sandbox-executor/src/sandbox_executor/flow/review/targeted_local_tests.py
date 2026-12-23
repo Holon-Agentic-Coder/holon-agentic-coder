@@ -84,10 +84,12 @@ def _resolver_test_summary(
     mode = _recorded_test_mode(test_run.get("test_mode"))
     if mode != _TARGETED:
         return test_summary
-    seconds = _recorded_test_seconds(test_run.get("test_seconds")) or 0.0
+    seconds = _recorded_test_seconds(test_run.get("test_seconds"))
     reason = test_run.get("test_run_error")
     if not (isinstance(reason, str) and reason):
-        context.log(f"[Review Loop] Resolver iteration {iteration} ran the targeted tests only ({seconds:.1f}s).")
+        # why: a targeted pass that stopped before its tests (lint failure, resolver error) records no seconds.
+        if seconds is not None:
+            context.log(f"[Review Loop] Resolver iteration {iteration} ran the targeted tests only ({seconds:.1f}s).")
         return test_summary
     context.log(f"[Review Loop] Resolver iteration {iteration} tests not measured: {reason}.")
     # why: reuse of a resolver-verified head needs a test summary, so an unmeasured targeted run never counts as a pass.

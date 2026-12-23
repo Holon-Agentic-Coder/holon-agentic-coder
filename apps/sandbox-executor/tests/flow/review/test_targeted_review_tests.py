@@ -270,7 +270,9 @@ def test_iteration_row_carries_the_test_run_only_for_a_targeted_iteration(ci_sta
     ("test_run", "kept", "logged"),
     [
         ({"test_mode": "targeted", "test_seconds": 3.26}, True, "iteration 4 ran the targeted tests only (3.3s)."),
-        ({"test_mode": "targeted"}, True, "iteration 4 ran the targeted tests only (0.0s)."),
+        ({"test_mode": "targeted", "test_seconds": 0.0}, True, "iteration 4 ran the targeted tests only (0.0s)."),
+        ({"test_mode": "targeted"}, True, None),
+        ({"test_mode": "targeted", "test_seconds": "3.26"}, True, None),
         (
             {"test_mode": "targeted", "test_seconds": 0.0, "test_run_error": NO_TARGETED_TESTS_REASON},
             False,

@@ -15,6 +15,7 @@ from sandbox_executor.orchestration.flow_exit import (
     read_flow_state,
     record_launching,
     recorded_launch,
+    settle_launch,
     slot_state_path,
 )
 
@@ -152,3 +153,22 @@ def test_confirming_a_launch_without_a_record_restores_the_plain_slot_path(tmp_p
     _confirm_launch(tmp_path, "slot-1", tmp_path / "state-slot-1-c42.json")
     confirm_launching(tmp_path, "slot-1")
     assert flow_state_path(tmp_path, "slot-1") == slot_state_path(tmp_path, "slot-1")
+
+
+def test_a_settled_launch_keeps_its_state_without_the_state_file_until_the_next_launch(tmp_path: Path) -> None:
+    launched_state = tmp_path / "flow-slot-1-c42" / "state-slot-1-c42.json"
+    launched_state.parent.mkdir()
+    _confirm_launch(tmp_path, "slot-1", launched_state)
+    launched_state.write_text(json.dumps({"status": "ready"}), encoding="utf-8")
+    settle_launch(tmp_path, "slot-1", {"status": "ready"})
+    launched_state.unlink()
+    assert read_flow_state(tmp_path, "slot-1") == {"status": "ready"}
+    assert not slot_state_path(tmp_path, "slot-1").exists()
+
+    _confirm_launch(tmp_path, "slot-1", tmp_path / "state-slot-1-c43.json")
+    assert read_flow_state(tmp_path, "slot-1") is None
+
+
+def test_settling_a_slot_without_a_launch_record_writes_nothing(tmp_path: Path) -> None:
+    settle_launch(tmp_path, "slot-1", {"status": "ready"})
+    assert list(tmp_path.iterdir()) == []

@@ -11,6 +11,7 @@ from sandbox_executor.orchestration.flow_exit import (
     FlowExitClassification,
     launch_record_path,
     read_flow_state,
+    settle_launch,
     slot_state_path,
 )
 from sandbox_executor.orchestration.launch_ledger import BusyRecord, LaunchLedger, ParkNotificationRecord
@@ -37,6 +38,7 @@ def halt_cause_from_state(state: Mapping[str, Any], classification: FlowExitClas
 def resolve_exit_state(flow_state_dir: Path, slot_id: str, exit_codes: Mapping[str, int]) -> dict[str, Any] | None:
     existing = read_flow_state(flow_state_dir, slot_id)
     if existing is not None:
+        settle_launch(flow_state_dir, slot_id, existing)
         return existing
     if slot_id not in exit_codes:
         return None

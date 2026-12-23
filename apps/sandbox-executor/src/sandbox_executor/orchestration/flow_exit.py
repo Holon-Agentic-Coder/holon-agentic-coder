@@ -37,6 +37,7 @@ class FlowExitClassification:
 class LaunchedFlowState:
     state_path: Path
     stale_mtime_ns: int
+    settled_state: dict[str, Any] | None = None
 
 
 def slot_state_path(state_dir: str | Path, slot_id: str) -> Path:
@@ -65,14 +66,19 @@ def recorded_launch(state_dir: str | Path, slot_id: str, phase: str = LAUNCHED) 
     path = Path(state_path)
     if not path.is_absolute() or not _STATE_FILE_NAME.fullmatch(path.name):
         return None
-    return LaunchedFlowState(path, stale_mtime_ns)
+    settled_state = record.get("settled_state")
+    return LaunchedFlowState(path, stale_mtime_ns, settled_state if isinstance(settled_state, dict) else None)
+
+
+def _write_launching(state_dir: str | Path, slot_id: str, record: dict[str, Any]) -> None:
+    record_path = launch_record_path(state_dir, slot_id, LAUNCHING)
+    record_path.parent.mkdir(parents=True, exist_ok=True)
+    record_path.write_text(json.dumps(record, sort_keys=True), encoding="utf-8")
 
 
 def record_launching(state_dir: str | Path, slot_id: str, state_path: Path) -> None:
     record = {"state_path": str(state_path), "stale_mtime_ns": state_mtime_ns(state_path)}
-    record_path = launch_record_path(state_dir, slot_id, LAUNCHING)
-    record_path.parent.mkdir(parents=True, exist_ok=True)
-    record_path.write_text(json.dumps(record, sort_keys=True), encoding="utf-8")
+    _write_launching(state_dir, slot_id, record)
 
 
 def confirm_launching(state_dir: str | Path, slot_id: str) -> None:
@@ -83,12 +89,25 @@ def confirm_launching(state_dir: str | Path, slot_id: str) -> None:
         launched.unlink(missing_ok=True)
 
 
+def settle_launch(state_dir: str | Path, slot_id: str, state: dict[str, Any]) -> None:
+    launch = recorded_launch(state_dir, slot_id)
+    if launch is None or launch.settled_state is not None:
+        return
+    # why: the flow worktree is removed after merge, and a slot whose settled state went with it would read as running;
+    # why: the plain slot path is no place for the copy, as a launch without a card would read it as its own result
+    record = {"state_path": str(launch.state_path), "stale_mtime_ns": launch.stale_mtime_ns, "settled_state": state}
+    _write_launching(state_dir, slot_id, record)
+    confirm_launching(state_dir, slot_id)
+
+
 def flow_state_path(state_dir: str | Path, slot_id: str) -> Path:
     launch = recorded_launch(state_dir, slot_id)
     return launch.state_path if launch is not None else slot_state_path(state_dir, slot_id)
 
 
 def read_launch_state(launch: LaunchedFlowState) -> dict[str, Any] | None:
+    if launch.settled_state is not None:
+        return launch.settled_state
     if state_mtime_ns(launch.state_path) == launch.stale_mtime_ns:
         return None
     return _read_json_object(launch.state_path)

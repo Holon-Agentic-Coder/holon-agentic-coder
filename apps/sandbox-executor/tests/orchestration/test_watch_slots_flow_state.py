@@ -4,6 +4,7 @@ import argparse
 import functools
 import json
 import os
+import subprocess
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -222,5 +223,29 @@ def test_a_launch_without_a_card_reads_the_plain_slot_state_again(tmp_path: Path
     plain_state = slot_state_path(watched.flow_state_dir, "slot-1")
     assert flow_state_path(watched.flow_state_dir, "slot-1") == plain_state
 
+    assert watched.slot_states_after_pass() == {"slot-1": "running"}
+    assert watched.launcher.cardless_launches == 1
+
     plain_state.write_text(json.dumps({"status": "parked"}), encoding="utf-8")
     assert watched.slot_states_after_pass() == {"slot-1": "open"}
+
+
+def test_a_settled_slot_stays_open_for_the_next_card_after_its_flow_worktree_is_removed(
+    tmp_path: Path, checkout: Path
+) -> None:
+    watched = _WatchedCheckout(tmp_path, checkout)
+    watched.slot_states_after_pass("41")
+    slug = watched.spawn.flows[0].slug
+    watched.flow_writes_state(slug, "parked")
+    watched.slot_states_after_pass()
+    settled_moves = list(watched.mover.calls)
+
+    flow_worktree, _ = watched.flow_worktree_and_state_file(slug)
+    subprocess.run(["git", "worktree", "remove", "--force", str(flow_worktree)], cwd=checkout, check=True)
+    assert not flow_worktree.exists()
+    watched.restart()
+    assert watched.slot_states_after_pass() == {"slot-1": "open"}
+    assert watched.mover.calls == settled_moves
+
+    assert watched.slot_states_after_pass("42") == {"slot-1": "running"}
+    assert [flow.slug for flow in watched.spawn.flows] == [slug, "slot-1-c42"]

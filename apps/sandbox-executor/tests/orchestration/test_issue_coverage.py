@@ -230,6 +230,9 @@ def test_an_item_naming_several_listed_files_gives_one_error_with_every_path() -
         "old_module_budgets.json",
         "my-module_budgets.json",
         "module_budgets.json.bak",
+        "module_budgets.jsonl",
+        "module_budgets.json-old",
+        "x.module_budgets.json",
         "test_check_module_budgets.py",
     ],
 )

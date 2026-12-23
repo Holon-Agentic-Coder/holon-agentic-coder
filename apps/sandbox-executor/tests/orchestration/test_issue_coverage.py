@@ -9,6 +9,7 @@ from sandbox_executor.orchestration.issue_coverage import (
     ISSUE_DOCUMENT_SEPARATOR,
     NO_ACCEPTANCE_SECTION,
     NO_FULL_SUITE,
+    RATCHET_AND_BUDGET_FILES,
     CoverageRecordError,
     coverage_errors,
     fetch_issue_markdown,
@@ -20,6 +21,8 @@ from sandbox_executor.orchestration.issue_coverage import (
     ratchet_errors,
 )
 
+REPOSITORY_ROOT = Path(__file__).resolve().parents[4]
+RATCHET_CONFIG_FILE = "holon-config/hygiene/whole_tree_ratchets.json"
 FAKE_GH_TOKEN = "ghp_" + "A1b2C3d4E5f6G7h8I9j0"
 GH_JSON_TAIL = ["--json", "body,comments", "--jq", '[.body] + [.comments[].body] | join("\\u0000")']
 TICKED_MARKDOWN = "## Acceptance\n- [x] a\n- [X] b\n- [x] ~~c~~ superseded by d\n- [ ] e\n"
@@ -189,6 +192,61 @@ def test_ratchet_or_budget_item_needs_a_maintainer_instruction() -> None:
         assert "for holon-config/hygiene/module_budgets.json:" in errors[1]
         assert all("maintainer instruction" in error for error in errors)
     assert ratchet_errors(items, {"maintainer_instruction": "lower the ratchet to 3"}) == []
+
+
+def test_the_file_set_equals_the_committed_ratchet_configuration() -> None:
+    config = json.loads((REPOSITORY_ROOT / RATCHET_CONFIG_FILE).read_text(encoding="utf-8"))
+    assert sorted(RATCHET_AND_BUDGET_FILES) == sorted([*config["ratchet_paths"], RATCHET_CONFIG_FILE])
+
+
+@pytest.mark.parametrize("path", RATCHET_AND_BUDGET_FILES)
+def test_an_item_naming_a_listed_file_is_refused_with_its_path(path: str) -> None:
+    name = Path(path).name
+    for mention in (name, path, name.upper(), f"`{path}`."):
+        item = f"Update {mention}"
+        errors = ratchet_errors([item], {})
+        assert len(errors) == 1
+        assert f"for {path}: {item}" in errors[0]
+
+
+@pytest.mark.parametrize("wording", ["Read", "Never edit", "Change"])
+def test_the_wording_around_a_listed_file_is_not_interpreted(wording: str) -> None:
+    item = f"{wording} module_budgets.json"
+    errors = ratchet_errors([item], {})
+    assert len(errors) == 1
+    assert "holon-config/hygiene/module_budgets.json" in errors[0]
+    assert ratchet_errors([item], {"maintainer_instruction": "follow the item"}) == []
+
+
+def test_an_item_naming_several_listed_files_gives_one_error_with_every_path() -> None:
+    errors = ratchet_errors(["Run check_module_budgets.py against module_budgets.json"], {})
+    assert len(errors) == 1
+    assert "scripts/check_module_budgets.py, holon-config/hygiene/module_budgets.json" in errors[0]
+
+
+@pytest.mark.parametrize(
+    "longer_name",
+    [
+        "old_module_budgets.json",
+        "my-module_budgets.json",
+        "module_budgets.json.bak",
+        "test_check_module_budgets.py",
+    ],
+)
+def test_a_longer_file_name_containing_a_listed_name_is_not_refused(longer_name: str) -> None:
+    assert ratchet_errors([f"Update {longer_name}"], {}) == []
+
+
+@pytest.mark.parametrize(
+    "item",
+    [
+        "Ratchet lowered",
+        "Module budget unchanged",
+        "skips the sync when the remaining GraphQL budget is below the low-budget reserve threshold",
+    ],
+)
+def test_an_item_with_only_the_words_ratchet_or_budget_is_not_refused(item: str) -> None:
+    assert ratchet_errors([item], {}) == []
 
 
 def test_fetch_builds_the_gh_command_for_qualified_and_bare_refs() -> None:

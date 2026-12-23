@@ -6,7 +6,9 @@ import shlex
 from collections.abc import Sequence
 from typing import Any
 
-from sandbox_executor.entrypoint.executor.impacted_tests import TARGETED_COMMAND_PREFIX, resolve_impacted_tests
+from sandbox_executor.entrypoint.executor.impacted_tests import resolve_impacted_tests
+from sandbox_executor.entrypoint.targeted_test_mode import UNIT_TEST_MARKER_SELECTION as UNIT_TEST_MARKER_SELECTION
+from sandbox_executor.entrypoint.targeted_test_mode import targeted_impacted_command
 from sandbox_executor.execution_notes_format import own_execution_notes_for_branch
 from sandbox_executor.module_budget_guard import MODULE_BUDGET_CONFIG
 from sandbox_executor.plan_artifact_format import own_plan_artifacts_for_branch
@@ -140,14 +142,6 @@ def _touch_set_prompt_section(touch_set: Any, head_branch: str = "") -> str:
         "paths, listing every required repository-relative path, comma-separated, after the marker on one line "
         "(for example `requires out-of-touch-set edit: path/to/file.py, path/to/other_test.py`).\n"
     )
-
-
-# why: `uv run task test` excludes these marks, so a targeted gate without the marker runs the slow suites too
-UNIT_TEST_MARKER_SELECTION = ("-m", "not integration_test and not stress")
-
-
-def targeted_impacted_command(files: Sequence[str]) -> tuple[str, ...]:
-    return (*TARGETED_COMMAND_PREFIX, *UNIT_TEST_MARKER_SELECTION, *files)
 
 
 def _impacted_test_prompt_line(repo_dir: str, candidate_paths: Sequence[str]) -> str:

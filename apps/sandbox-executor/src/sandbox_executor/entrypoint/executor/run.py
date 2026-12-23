@@ -26,6 +26,7 @@ from sandbox_executor.entrypoint.executor.pre_push import PrePushPublisher, _rec
 from sandbox_executor.entrypoint.executor.prompt import ExecutionPromptInputs, build_execution_prompt
 from sandbox_executor.entrypoint.executor.repair import _configure_executor_identity
 from sandbox_executor.entrypoint.executor.sub_intents import SubIntentRecorder
+from sandbox_executor.entrypoint.executor_targeted_run import execute_tests_are_targeted
 from sandbox_executor.entrypoint.git_locks import clear_abandoned_locks
 from sandbox_executor.entrypoint.partial_resume import merge_plan_tip, start_execution_branch
 from sandbox_executor.entrypoint.taken_ids import taken_child_ids
@@ -206,7 +207,9 @@ class ExecutionRun:
         base_prompt = build_execution_prompt(
             self.repo_dir,
             self.plan_branch,
-            ExecutionPromptInputs(self.plan_data, self.plan_content, self.intent_data),
+            ExecutionPromptInputs(
+                self.plan_data, self.plan_content, self.intent_data, execute_tests_are_targeted(self.args)
+            ),
             str(self.exec_id),
         )
         if self.args.partial_branch and self.partial_head:

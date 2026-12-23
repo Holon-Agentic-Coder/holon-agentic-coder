@@ -4,8 +4,10 @@ import os
 import re
 import signal
 import subprocess
-from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+import time
+from collections.abc import Callable, Mapping, Sequence
+from contextlib import AbstractContextManager, nullcontext
+from dataclasses import dataclass, field, replace
 
 from sandbox_executor.entrypoint.review_verification import MISSING_TOOL_EXIT_CODE, missing_tool_result
 from sandbox_executor.entrypoint.suite_budget import scaled_suite_timeout
@@ -19,6 +21,8 @@ TEST_TIMEOUT_ENV = "HOLON_TEST_MEASUREMENT_TIMEOUT_SECONDS"
 DEFAULT_TEST_TIMEOUT_SECONDS = 900.0
 TIMEOUT_EXIT_CODE = 124
 EXCERPT_MAX_CHARS = 2000
+FULL_TEST_MODE = "full"
+NO_TESTS_RAN_ERROR = "no tests ran"
 
 _SUMMARY_LINE_RE = re.compile(r"^[=\s]*(?P<counts>(?:\d+ [A-Za-z]+(?:, | and )?)+)\s+in\s+[\d.]+s\b")
 _COUNT_RE = re.compile(r"(\d+) (passed|failed|errors?)\b")
@@ -37,6 +41,9 @@ class TestMeasurement:
     exit_code: int
     run_error: str | None
     output_excerpt: str
+    # why: excluded from equality so a measurement still equals one built before these fields existed.
+    mode: str = field(default=FULL_TEST_MODE, compare=False)
+    seconds: float | None = field(default=None, compare=False)
 
 
 def parse_pytest_counts(output: str) -> tuple[int, int, int] | None:
@@ -66,7 +73,7 @@ def measure_from_result(result: subprocess.CompletedProcess[str]) -> TestMeasure
     passed, failed, errored = counts
     total = passed + failed + errored
     if total == 0:
-        return _unmeasured(result.returncode, "no tests ran", output)
+        return _unmeasured(result.returncode, NO_TESTS_RAN_ERROR, output)
     excerpt = redact_agent_secrets(output.strip())[-EXCERPT_MAX_CHARS:]
     return TestMeasurement(passed / total, passed, failed, errored, result.returncode, None, excerpt)
 
@@ -101,15 +108,42 @@ def run_in_process_group(
         return subprocess.CompletedProcess(argv, proc.returncode, stdout, stderr)
 
 
-def run_test_task(workspace: str, runner: Runner | None = None, timeout: float | None = None) -> TestMeasurement:
-    run = runner or run_in_process_group
-    limit = timeout if timeout is not None else configured_timeout()
+class _TimedRun:
+    def __init__(self, run: Runner) -> None:
+        self._run = run
+        self.seconds = 0.0
+
+    def __call__(self, argv: list[str], cwd: str, limit: float) -> subprocess.CompletedProcess[str]:
+        started = time.monotonic()
+        try:
+            return self._run(argv, cwd, limit)
+        finally:
+            self.seconds = time.monotonic() - started
+
+
+def measure_command(
+    command: Sequence[str],
+    workspace: str,
+    limit: float,
+    run: Runner,
+    slot: AbstractContextManager[object] | None = None,
+) -> TestMeasurement:
+    # why: the seconds cover the test process only, so waiting for a slot does not count as test time.
+    timed = _TimedRun(run)
     try:
-        with full_suite_slot(workspace, limit):
-            result = run(list(TEST_COMMAND), workspace, limit)
+        with slot if slot is not None else nullcontext():
+            result = timed(list(command), workspace, limit)
     except subprocess.TimeoutExpired:
-        return _unmeasured(TIMEOUT_EXIT_CODE, f"the test task timed out after {limit:g} seconds")
+        measurement = _unmeasured(TIMEOUT_EXIT_CODE, f"the test task timed out after {limit:g} seconds")
     except OSError as exc:
-        failed = missing_tool_result(list(TEST_COMMAND), exc)
-        return _unmeasured(failed.returncode, failed.stderr)
-    return measure_from_result(result)
+        failed = missing_tool_result(list(command), exc)
+        measurement = _unmeasured(failed.returncode, failed.stderr)
+    else:
+        measurement = measure_from_result(result)
+    return replace(measurement, seconds=timed.seconds)
+
+
+def run_test_task(workspace: str, runner: Runner | None = None, timeout: float | None = None) -> TestMeasurement:
+    limit = timeout if timeout is not None else configured_timeout()
+    slot = full_suite_slot(workspace, limit)
+    return measure_command(TEST_COMMAND, workspace, limit, runner or run_in_process_group, slot)

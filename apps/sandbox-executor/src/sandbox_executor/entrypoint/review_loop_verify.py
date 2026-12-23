@@ -23,9 +23,9 @@ from sandbox_executor.entrypoint.review_loop_commit import (
     RunCmd,
     _bounded_error_context,
 )
-from sandbox_executor.entrypoint.review_loop_prompt import targeted_impacted_command
 from sandbox_executor.entrypoint.review_markdown_gate import MarkdownGateOutcome
 from sandbox_executor.entrypoint.review_verification import verification_error
+from sandbox_executor.entrypoint.targeted_test_mode import targeted_impacted_command
 from sandbox_executor.entrypoint.uv_lock import LockfileMismatchError, frozen_env
 from sandbox_executor.env_resolve import env_value, is_truthy
 from sandbox_executor.test_slots import full_suite_slot

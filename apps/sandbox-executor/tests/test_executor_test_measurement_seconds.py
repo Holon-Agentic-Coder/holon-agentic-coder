@@ -1,3 +1,4 @@
+import dataclasses
 import subprocess
 from functools import partial
 from types import SimpleNamespace
@@ -5,8 +6,10 @@ from types import SimpleNamespace
 import pytest
 from sandbox_executor.entrypoint import executor_test_run
 from sandbox_executor.entrypoint.executor_test_run import measure_executor_tests, measurement_fields
-from sandbox_executor.entrypoint.test_failure_loop import LoopOutcome
-from sandbox_executor.entrypoint.test_measurement import TEST_TIMEOUT_ENV, run_test_task
+from sandbox_executor.entrypoint.test_failure_classify import RerunResult
+from sandbox_executor.entrypoint.test_failure_loop import LoopOutcome, LoopPorts, TestFailureLoop
+from sandbox_executor.entrypoint.test_failure_record import STAGE_3
+from sandbox_executor.entrypoint.test_measurement import TEST_TIMEOUT_ENV, TestMeasurement, run_test_task
 
 from tests.process_helpers import ProcessResult
 
@@ -102,3 +105,48 @@ def test_non_success_execution_logs_no_measurement(monkeypatch, capsys) -> None:
     _install_clock(monkeypatch)
     assert measure_executor_tests("/w", CLEAN_REPO, "failed") == {}
     assert "Test measurement:" not in capsys.readouterr().out
+
+
+def _failing_run(test_id: str, seconds: float, mode: str = "full") -> tuple[TestMeasurement, str]:
+    output = f"E       assert 1 == 2\nFAILED {test_id} - assert 1 == 2\n1 failed, 2 passed in 0.1s"
+    return TestMeasurement(2 / 3, 2, 1, 0, 1, None, output, mode=mode, seconds=seconds), output
+
+
+def _selection_loop(*reruns: tuple[TestMeasurement, str]) -> TestFailureLoop:
+    still_failing = RerunResult(passed=False, failing_ids=("tests/test_a.py::test_alpha",), exit_code=1)
+    scripted = list(reruns)
+    return TestFailureLoop(
+        LoopPorts(
+            run_selection=partial(scripted.pop, 0),
+            rerun_ids=lambda _ids, _env: still_failing,
+            base_rerun=lambda _ids: RerunResult(passed=True),
+            record=lambda _evidence: None,
+            stage=STAGE_3,
+            fix_turn=lambda _request: True,
+            ladder=("small", "large"),
+            start_tier="small",
+        )
+    )
+
+
+def test_loop_outcome_sums_the_seconds_of_the_first_run_and_every_selection_rerun() -> None:
+    passing = TestMeasurement(1.0, 3, 0, 0, 0, None, "3 passed in 0.1s", seconds=2.5)
+    loop = _selection_loop(_failing_run("tests/test_a.py::test_alpha", 4.0), (passing, "3 passed in 0.1s"))
+
+    outcome = loop.run(*_failing_run("tests/test_a.py::test_alpha", 10.0, mode="targeted"))
+
+    assert outcome.status == "passed"
+    assert outcome.measurement.rate == 1.0
+    assert outcome.measurement.seconds == 16.5
+    assert outcome.measurement.mode == "targeted"
+
+
+def test_loop_outcome_without_a_selection_rerun_returns_the_first_measurement() -> None:
+    first, output = _failing_run("tests/test_a.py::test_alpha", 10.0)
+    loop = _selection_loop()
+    blocked = TestFailureLoop(dataclasses.replace(loop.ports, fix_turn=None))
+
+    outcome = blocked.run(first, output)
+
+    assert outcome.status == "blocked"
+    assert outcome.measurement is first

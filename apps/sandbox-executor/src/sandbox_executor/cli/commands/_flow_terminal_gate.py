@@ -15,11 +15,13 @@ from sandbox_executor.cli.commands._flow_terminal_gate_calibration import (
 )
 from sandbox_executor.flow.github.adapter import CI_CHECK_FIELDS, GitHubAdapter, parse_gh_json
 from sandbox_executor.flow.github.ci_policy import _extract_failed_ci_check_names, summarise_ci_checks
+from sandbox_executor.flow.pr_changed_files import read_head_changed_paths
 from sandbox_executor.plan_paths import CALIBRATION_REPORT_SUFFIX
 from sandbox_executor.redaction import redact_agent_secrets
 
 DEFAULT_PENDING_CHECK_WAIT_SECONDS = 2700.0
 PENDING_CHECK_POLL_SECONDS = 30.0
+CHANGED_PATHS_UNREADABLE = "changed_paths_unreadable"
 
 _GATE_PR_VIEW_FIELDS = "number,state,isDraft,headRefOid,baseRefName,mergeable,mergeStateStatus,comments"
 _INACTIVE_STATES = frozenset({"MERGED", "CLOSED"})
@@ -90,18 +92,9 @@ def _view_failure(view: dict[str, Any]) -> tuple[str, str] | None:
     return None
 
 
-def _diff_paths(adapter: GitHubAdapter, target: str) -> list[str] | None:
-    proc = adapter.gh(["pr", "diff", target, "--name-only"])
-    if proc.returncode != 0:
-        return None
-    return [line.strip() for line in str(proc.stdout or "").splitlines() if line.strip()]
-
-
-def _calibration_failure(observed: TerminalVerdict, paths: list[str] | None) -> TerminalVerdict:
-    cause = "the pull request diff could not be read"
-    if paths is not None:
-        cause = f"the pull request diff carries no plans/*{CALIBRATION_REPORT_SUFFIX} report"
-    return replace(observed, ready=False, reason="calibration_report_missing", cause=cause)
+def changed_paths_unreadable_cause(failure: str) -> str:
+    single_line_failure = " ".join(failure.split())
+    return f"the changed paths of the pull request could not be read: {single_line_failure}"
 
 
 def _fetch_raw_checks(adapter: GitHubAdapter, target: str) -> list[dict[str, Any]] | None:
@@ -155,23 +148,31 @@ def evaluate_terminal_gate(seams: GateSeams, execution_branch: str, review_pr_nu
     if failure := _view_failure(view):
         reason, cause = failure
         return replace(observed, ready=False, reason=reason, cause=cause)
-    paths = _diff_paths(seams.adapter, target)
-    observed = replace(observed, calibration=bool(carried_reports_to_judge(paths or (), execution_branch)))
+    paths = read_head_changed_paths(seams.adapter.gh, observed.pr_number, seams.adapter.repo_dir, seams.sleep)
+    if isinstance(paths, str):
+        cause = changed_paths_unreadable_cause(paths)
+        return replace(observed, ready=False, reason=CHANGED_PATHS_UNREADABLE, cause=cause)
+    observed = replace(observed, calibration=bool(carried_reports_to_judge(paths, execution_branch)))
     if not observed.calibration:
-        return _calibration_failure(observed, paths)
+        cause = f"the pull request diff carries no plans/*{CALIBRATION_REPORT_SUFFIX} report"
+        return replace(observed, ready=False, reason="calibration_report_missing", cause=cause)
     base_branch = str(view.get("baseRefName") or "")
-    gated = GatedPullRequest(
-        seams.adapter.repo_dir, observed.head_sha, base_branch, execution_branch, tuple(paths or ())
-    )
+    gated = GatedPullRequest(seams.adapter.repo_dir, observed.head_sha, base_branch, execution_branch, paths)
     if stale_cause := stale_carried_report_cause(gated, seams.read_carried_report, seams.head_move_rule):
         return replace(observed, ready=False, reason=CALIBRATION_REPORT_STALE, cause=stale_cause)
     return _settle_ci(seams, target, observed)
+
+
+def _calibration_phrase(verdict: TerminalVerdict) -> str:
+    if verdict.reason == CHANGED_PATHS_UNREADABLE:
+        return "calibration report not checked"
+    return "calibration report in head" if verdict.calibration else "calibration report missing from head"
 
 
 def terminal_gate_report_line(verdict: TerminalVerdict) -> str:
     pr = f"PR #{verdict.pr_number}" if verdict.pr_number else "no pull request"
     rollup = f"ci {verdict.ci['passed']}/{verdict.ci['total']} passed" if verdict.ci else "ci not measured"
     mergeability = f"mergeable {verdict.merge_state}" if verdict.merge_state else "mergeability unknown"
-    calibration = "calibration report in head" if verdict.calibration else "calibration report missing from head"
+    calibration = _calibration_phrase(verdict)
     outcome = "ready" if verdict.ready else f"not ready: {verdict.cause}"
     return redact_agent_secrets(f"holon flow terminal gate: {pr}, {rollup}, {mergeability}, {calibration} — {outcome}")

@@ -36,7 +36,7 @@ class FakeGh:
     def __init__(
         self,
         view: tuple[int, str] | None = None,
-        diff: tuple[int, str] | None = None,
+        diff: tuple[int, str] | tuple[int, str, str] | None = None,
         checks: list[tuple[int, str]] | tuple[int, str] | None = None,
         comment: tuple[int, str] | None = None,
         issue_view: tuple[int, str] | None = None,
@@ -46,6 +46,7 @@ class FakeGh:
         self.diff = diff if diff is not None else (0, f"{CALIBRATION_PATH}\nplans/x.md\n")
         self.checks: list[tuple[int, str]] = checks if isinstance(checks, list) else [checks or (0, PASSING_CHECKS)]
         self.comment = comment if comment is not None else (0, "")
+        self.files: tuple[int, str] | tuple[int, str, str] | None = None
         self.issue_view = issue_view if issue_view is not None else (0, json.dumps({"body": "", "comments": []}))
 
     def __call__(self, cmd: list[str], **_kwargs: Any) -> SimpleNamespace:
@@ -58,13 +59,15 @@ class FakeGh:
             "pr comment": self.comment,
             "issue view": self.issue_view,
         }
+        if self.files is not None:
+            outcomes["api --paginate"] = self.files
         if subcommand not in outcomes:
             raise AssertionError(f"unexpected gh argv {cmd}")
         outcome = outcomes[subcommand]
         if isinstance(outcome, list):
             outcome = outcome.pop(0) if len(outcome) > 1 else outcome[0]
-        returncode, stdout = outcome
-        return SimpleNamespace(returncode=returncode, stdout=stdout, stderr="")
+        returncode, stdout, *stderr = outcome
+        return SimpleNamespace(returncode=returncode, stdout=stdout, stderr="".join(stderr))
 
     def subcommands(self) -> list[str]:
         return [" ".join(call[1:3]) for call in self.calls]
@@ -91,7 +94,23 @@ PASSING_CHECKS = json.dumps(
     ]
 )
 PENDING_CHECKS = json.dumps([{"name": "tests", "bucket": "pending", "state": "IN_PROGRESS"}])
+DIFF_TOO_LARGE = (
+    1,
+    "",
+    "could not find pull request diff: HTTP 406: Sorry, the diff exceeded the maximum number of files (300).\n"
+    "PullRequest.diff too_large\n",
+)
 FAILING_CHECKS = json.dumps([{"name": "tests", "bucket": "fail", "state": "FAILURE"}])
+
+
+def _files_pages(*pages: list[str]) -> str:
+    return json.dumps([[{"filename": path} for path in page] for page in pages])
+
+
+def _too_large_gh(files: tuple[int, str] | tuple[int, str, str]) -> FakeGh:
+    gh = FakeGh(diff=DIFF_TOO_LARGE)
+    gh.files = files
+    return gh
 
 
 def _report_recording_the_head(_repo_dir: str, head_sha: str, _report_path: str) -> str:
@@ -194,8 +213,38 @@ def test_a_pull_request_without_the_calibration_report_is_not_ready() -> None:
 def test_a_pull_request_whose_diff_cannot_be_read_is_not_ready() -> None:
     gh = FakeGh(diff=(1, ""))
     verdict = _refused_verdict(gh)
-    assert verdict.reason == "calibration_report_missing"
+    assert verdict.reason == "changed_paths_unreadable"
     assert "could not be read" in verdict.cause
+
+
+def test_a_report_on_a_later_page_of_a_too_large_pull_request_is_found() -> None:
+    gh = _too_large_gh(files=(0, _files_pages(["src/a.py"], [CALIBRATION_PATH])))
+    verdict = evaluate_terminal_gate(_gate(gh), EXECUTION_BRANCH, None)
+    assert verdict.ready
+    assert verdict.calibration
+    assert gh.calls[0][1:4] == ["pr", "view", EXECUTION_BRANCH]
+    assert gh.calls[1][1:] == ["pr", "diff", "42", "--name-only"]
+    assert gh.calls[2][1:] == ["api", "--paginate", "--slurp", "repos/{owner}/{repo}/pulls/42/files"]
+
+
+def test_a_too_large_pull_request_without_the_report_is_missing_the_report() -> None:
+    gh = _too_large_gh(files=(0, _files_pages(["src/a.py"], ["plans/x.md"])))
+    verdict = _refused_verdict(gh)
+    assert verdict.reason == "calibration_report_missing"
+    assert "calibration report missing from head" in terminal_gate_report_line(verdict)
+
+
+def test_a_refused_files_listing_is_reported_as_unreadable_paths_and_not_as_a_missing_report() -> None:
+    gh = _too_large_gh(files=(1, "", "HTTP 403: Forbidden\nResource not accessible"))
+    verdict = _refused_verdict(gh)
+    assert verdict.reason == "changed_paths_unreadable"
+    assert "HTTP 403: Forbidden Resource not accessible" in verdict.cause
+    assert not verdict.calibration
+    assert "pr checks" not in gh.subcommands()
+    line = terminal_gate_report_line(verdict)
+    assert "\n" not in line
+    assert "calibration report not checked" in line
+    assert "missing" not in line
 
 
 def test_unreadable_checks_fail_closed() -> None:

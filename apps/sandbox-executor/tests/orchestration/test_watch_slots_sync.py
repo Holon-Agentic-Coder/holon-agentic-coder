@@ -1,14 +1,25 @@
 from __future__ import annotations
 
 import argparse
+import json
 import subprocess
 import threading
 from collections.abc import Callable, Iterator, Sequence
+from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from sandbox_executor.cli import build_parser
+from sandbox_executor.cli.commands import watch_slots, watch_slots_cards
+from sandbox_executor.cli.commands.watch_slots_card_mover import GhProjectCardMover
+from sandbox_executor.cli.commands.watch_slots_cards import card_seams
+from sandbox_executor.cli.commands.watch_slots_stages import stage_seams
+from sandbox_executor.orchestration import SlotLaunchOutcome
 from sandbox_executor.orchestration.event_hub_client import HEALTH, EventHubClient, EventHubClientError, HubEndpoint
 from sandbox_executor.orchestration.github_budget import DEFAULT_RESERVE_CALLS, GitHubRequestBudget
+from sandbox_executor.orchestration.host_limits import HostReading
+from sandbox_executor.orchestration.slot_orchestrator import FlowLauncher, OrchestratorSeams, SlotOrchestrator
 from sandbox_executor.orchestration.watch_slots_sync import (
     BOARD_SYNC_SKIPPED,
     DEFAULT_POLL_SECONDS,
@@ -19,6 +30,9 @@ from sandbox_executor.orchestration.watch_slots_sync import (
     poll_seconds,
     wakes_the_watch_loop,
 )
+from tests.orchestration.slot_rigs import SlotRig
+from tests.orchestration.test_slot_orchestrator_card_moves import StubLauncher
+from tests.orchestration.test_watch_slots_table_mode import PAYLOAD
 
 LISTING = ["project", "item-list", "2", "--owner", "owner", "--format", "json", "--limit", "200"]
 WIDER_LISTING = [*LISTING[:-1], "450"]
@@ -33,6 +47,17 @@ WEBHOOK = {"seq": 43, "source": "webhook", "event_type": "pull_request.closed", 
 CHECK_UPDATE = {"seq": 44, "source": "pr_stream", "event_type": "check_run.completed", "repo": CARD_REPO}
 HANG_GUARD_SECONDS = 10.0
 StreamScript = Sequence[dict[str, Any]] | EventHubClientError
+QUOTA_READING = ["api", "rate_limit"]
+BOARD_ITEM = {
+    "id": "item-10",
+    "status": "Ready",
+    "labels": [],
+    "content": {"type": "Issue", "number": 10, "repository": CARD_REPO, "body": ""},
+}
+BOARD_JSON = json.dumps({"items": [BOARD_ITEM]})
+CARD_ONE = {"entry_id": "card-1", "files": [], "launch_ready": True}
+CARD_TWO = {"entry_id": "card-2", "files": [], "launch_ready": True}
+STILL_BLOCKED = [SlotLaunchOutcome("slot-1", "skipped_cap")]
 
 
 class RecordingGh:
@@ -456,3 +481,300 @@ def test_a_later_wait_tries_the_hub_again_after_the_stream_ended(hub_with: Calla
     assert sleeps == [60.0]
     assert [request["since"] for request in hub.stream_requests] == [LATEST_SEQ, LATEST_SEQ]
     assert hub.most_open_streams == 1
+
+
+class StopWatching(Exception):
+    pass
+
+
+class StoppingClock:
+    def __init__(self, sleeps_allowed: int) -> None:
+        self.sleeps: list[float] = []
+        self._sleeps_allowed = sleeps_allowed
+
+    def sleep(self, seconds: float) -> None:
+        self.sleeps.append(seconds)
+        if len(self.sleeps) >= self._sleeps_allowed:
+            raise StopWatching
+
+
+class ScriptedListener:
+    def __init__(self, wakes: Sequence[bool]) -> None:
+        self._wakes = list(wakes)
+        self.repos: list[str | None] = []
+        self.waits: list[float] = []
+
+    def build(self, hub: object = None, repo: str | None = None) -> ScriptedListener:
+        self.repos.append(repo)
+        return self
+
+    def wait(self, seconds: float, sleep: Callable[[float], None]) -> bool:
+        self.waits.append(seconds)
+        if not self._wakes:
+            raise StopWatching
+        return self._wakes.pop(0)
+
+
+class TableLoop:
+    def __init__(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, wakes: Sequence[bool] = ()) -> None:
+        self.events: list[str] = []
+        self.table = str(SlotRig(tmp_path, []).table)
+        self.listener = ScriptedListener(wakes)
+        seams = OrchestratorSeams(board_changed=lambda: self.events.append("board_changed"))
+        monkeypatch.setattr(watch_slots, "card_seams", lambda args, state_dir, stage: seams)
+        monkeypatch.setattr(watch_slots, "SlotOrchestrator", lambda **kwargs: SimpleNamespace(run_pass=self.run_pass))
+        monkeypatch.setattr(
+            watch_slots, "SlotStatusReader", lambda **kwargs: SimpleNamespace(read_status=lambda: PAYLOAD)
+        )
+        monkeypatch.setattr(watch_slots, "PushWakeListener", self.listener.build)
+
+    def run_pass(self) -> dict[str, object]:
+        self.events.append("pass")
+        return PAYLOAD
+
+
+class BoardGh(RecordingGh):
+    def __call__(self, args: Sequence[str]) -> subprocess.CompletedProcess[str]:
+        self.calls.append(list(args))
+        stdout = "5000\n" if list(args[:2]) == QUOTA_READING else BOARD_JSON
+        return subprocess.CompletedProcess(list(args), 0, stdout=stdout, stderr="")
+
+
+def run_watch_slots(*options: str) -> int:
+    args = build_parser().parse_args(["watch-slots", *options])
+    return args._run(args)
+
+
+def install_absent_hub(monkeypatch: pytest.MonkeyPatch, hub_with: Callable[..., FakeHub]) -> None:
+    hub = hub_with(health=HUB_ABSENT)
+    monkeypatch.setattr(watch_slots, "PushWakeListener", lambda client=None, repo=None: PushWakeListener(hub, repo))
+
+
+def card_seams_over(gh: BoardGh, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *options: str) -> OrchestratorSeams:
+    monkeypatch.setattr(watch_slots_cards, "worktree_runner", lambda tool, worktree: gh)
+    table = str(SlotRig(tmp_path, []).table)
+    stage_options = ["--job-command", "python w.py", "--intent-dir", str(tmp_path / "intents")]
+    card_options = ["--card-project", "owner/2", "--card-repo", CARD_REPO]
+    argv = ["watch-slots", "--slot-table", table, "--target-worktree", str(tmp_path), *stage_options, *card_options]
+    args = build_parser().parse_args([*argv, *options])
+    seams = card_seams(args, tmp_path / "state", stage_seams(args, tmp_path / "state"))
+    assert seams is not None
+    return seams
+
+
+def orchestrator_over(rig: SlotRig, launcher: FlowLauncher, **seams: Any) -> SlotOrchestrator:
+    wired = OrchestratorSeams(
+        launcher=launcher,
+        now=lambda: 1_000.0,
+        sleep=lambda seconds: None,
+        host_probe=lambda: HostReading(cpu_load=0.5, free_memory_mb=8_192.0),
+        read_open_pr_files=lambda: frozenset(),
+        **seams,
+    )
+    return SlotOrchestrator(
+        slot_table_path=rig.table, state_dir=rig.state_dir, lease_dir=rig.lease_dir, grace_seconds=5.0, seams=wired
+    )
+
+
+def test_the_poll_flag_defaults_to_the_sixty_second_constant() -> None:
+    args = build_parser().parse_args(["watch-slots", "--queue", "queue.json"])
+    assert (args.poll_seconds, watch_slots._POLL_SECONDS) == (60.0, 60.0)
+
+
+@pytest.mark.parametrize("value", ["30", "59.9", "nan", "inf"])
+def test_the_poll_flag_refuses_a_value_below_the_minimum_with_a_usage_error(
+    value: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with pytest.raises(SystemExit) as usage_error:
+        build_parser().parse_args(["watch-slots", "--queue", "queue.json", "--poll-seconds", value])
+    assert usage_error.value.code == 2
+    assert f"--poll-seconds: must be a finite number of seconds, at least {MINIMUM_POLL_SECONDS}" in (
+        capsys.readouterr().err
+    )
+
+
+def test_the_poll_flag_sets_the_fallback_sleep_of_the_table_loop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, hub_with: Callable[..., FakeHub]
+) -> None:
+    loop = TableLoop(tmp_path, monkeypatch)
+    install_absent_hub(monkeypatch, hub_with)
+    clock = StoppingClock(sleeps_allowed=2)
+    monkeypatch.setattr(watch_slots, "time", clock)
+    with pytest.raises(StopWatching):
+        run_watch_slots("--slot-table", loop.table, "--poll-seconds", "120")
+    assert clock.sleeps == [120.0, 120.0]
+    assert loop.events == ["pass", "pass"]
+
+
+def test_the_poll_flag_sets_the_fallback_sleep_of_the_queue_loop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, hub_with: Callable[..., FakeHub]
+) -> None:
+    queue = tmp_path / "queue.json"
+    queue.write_text(json.dumps([{"slot_id": "slot-1", "files": []}]), encoding="utf-8")
+    monkeypatch.setattr(watch_slots, "_schedule_pass", lambda *args: STILL_BLOCKED)
+    install_absent_hub(monkeypatch, hub_with)
+    clock = StoppingClock(sleeps_allowed=2)
+    monkeypatch.setattr(watch_slots, "time", clock)
+    with pytest.raises(StopWatching):
+        run_watch_slots("--queue", str(queue), "--lease-dir", str(tmp_path / "leases"), "--poll-seconds", "120")
+    assert clock.sleeps == [120.0, 120.0]
+
+
+def test_a_push_wake_marks_the_board_changed_once_before_the_next_pass(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    loop = TableLoop(tmp_path, monkeypatch, wakes=[True, False])
+    with pytest.raises(StopWatching):
+        run_watch_slots("--slot-table", loop.table, "--card-repo", CARD_REPO)
+    assert loop.events == ["pass", "board_changed", "pass", "pass"]
+    assert (loop.listener.repos, loop.listener.waits) == ([CARD_REPO], [60.0, 60.0, 60.0])
+
+
+def test_a_wait_that_ends_without_a_wake_leaves_the_board_listing_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    loop = TableLoop(tmp_path, monkeypatch, wakes=[False, False])
+    with pytest.raises(StopWatching):
+        run_watch_slots("--slot-table", loop.table)
+    assert loop.events == ["pass", "pass", "pass"]
+    assert loop.listener.repos == [None]
+
+
+@pytest.mark.parametrize(("mode", "passes"), [("--once", ["pass"]), ("--status", [])])
+def test_a_single_pass_and_a_status_read_build_no_listener(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str, passes: list[str]
+) -> None:
+    loop = TableLoop(tmp_path, monkeypatch)
+    assert run_watch_slots("--slot-table", loop.table, mode) == 0
+    assert (loop.events, loop.listener.repos, loop.listener.waits) == (passes, [], [])
+
+
+@pytest.mark.parametrize(
+    ("settlement", "changes"),
+    [(lambda now: ("closed",), ["board_changed"]), (lambda now: (), []), (None, [])],
+    ids=["a pull request was settled", "nothing was settled", "no settlement"],
+)
+def test_only_a_settlement_with_a_result_marks_the_board_changed(
+    settlement: Callable[[float], object] | None, changes: list[str]
+) -> None:
+    changed: list[str] = []
+    orchestrator: Any = SimpleNamespace(run_pass=lambda: PAYLOAD)
+    payload = watch_slots._settled_table_pass(orchestrator, settlement, lambda: changed.append("board_changed"))
+    assert (payload, changed) == (PAYLOAD, changes)
+
+
+@pytest.mark.parametrize(("slots", "signals"), [(("slot-1",), [True, False]), (("slot-1", "slot-2"), [True, True])])
+def test_the_orchestrator_reports_a_free_slot_until_every_open_slot_is_running(
+    tmp_path: Path, slots: tuple[str, ...], signals: list[bool]
+) -> None:
+    reported: list[bool] = []
+    rig = SlotRig(tmp_path, [CARD_ONE], slots)
+    orchestrator = orchestrator_over(
+        rig, StubLauncher(), read_intent_cards=lambda: tuple(rig.cards), slot_free=reported.append
+    )
+    orchestrator.run_pass()
+    orchestrator.run_pass()
+    assert reported == signals
+
+
+def test_a_launch_and_a_settled_exit_each_mark_the_board_changed_once(tmp_path: Path) -> None:
+    changes: list[str] = []
+    rig = SlotRig(tmp_path, [CARD_ONE])
+    launcher = StubLauncher()
+    orchestrator = orchestrator_over(
+        rig, launcher, read_intent_cards=lambda: tuple(rig.cards), board_changed=lambda: changes.append("changed")
+    )
+    orchestrator.run_pass()
+    assert len(changes) == 1
+    orchestrator.run_pass()
+    assert len(changes) == 1
+    rig.cards.clear()
+    launcher.exit_codes["slot-1"] = 0
+    orchestrator.run_pass()
+    assert len(changes) == 2
+
+
+def test_a_launch_that_does_not_survive_leaves_the_board_listing_alone(tmp_path: Path) -> None:
+    changes: list[str] = []
+    rig = SlotRig(tmp_path, [CARD_ONE])
+    orchestrator = orchestrator_over(
+        rig,
+        StubLauncher(exit_code=1),
+        read_intent_cards=lambda: tuple(rig.cards),
+        board_changed=lambda: changes.append("changed"),
+    )
+    orchestrator.run_pass()
+    assert changes == []
+
+
+def test_a_freed_slot_is_filled_from_a_new_listing_and_never_from_the_one_kept_while_full(tmp_path: Path) -> None:
+    gh = RecordingGh()
+    budget = GitHubRequestBudget(read_json=lambda key: None, remaining_calls=lambda: 5_000)
+    cache = BoardListingCache(gh, budget, MAX_AGE_SECONDS, lambda: 1_000.0)
+    ready_cards = {"listing 1": (CARD_ONE,), "listing 2": (CARD_TWO,)}
+    rig = SlotRig(tmp_path, [])
+    launcher = StubLauncher()
+    orchestrator = orchestrator_over(
+        rig,
+        launcher,
+        read_intent_cards=lambda: ready_cards.get(cache.run(LISTING).stdout, ()),
+        slot_free=cache.note_slot_free,
+        board_changed=cache.invalidate,
+        budget=budget,
+    )
+    assert orchestrator.run_pass()["slots"][0]["entry_id"] == "card-1"
+    orchestrator.run_pass()
+    assert gh.calls == [LISTING]
+    launcher.exit_codes["slot-1"] = 0
+    assert orchestrator.run_pass()["slots"][0]["entry_id"] == "card-2"
+    assert gh.calls == [LISTING, LISTING]
+    assert [row["entry_id"] for row in rig.ledger_rows("launch")] == ["card-1", "card-2"]
+
+
+def test_two_card_reads_inside_the_interval_list_the_board_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gh = BoardGh()
+    seams = card_seams_over(gh, tmp_path, monkeypatch)
+    assert [card["entry_id"] for card in seams.read_intent_cards()] == ["10"]
+    assert [card["entry_id"] for card in seams.read_intent_cards()] == ["10"]
+    assert len(gh.listings()) == 1
+
+
+def test_a_card_move_makes_the_next_card_read_list_the_board_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gh = BoardGh()
+    seams = card_seams_over(gh, tmp_path, monkeypatch)
+    seams.read_intent_cards()
+    assert isinstance(seams.card_mover, GhProjectCardMover)
+    seams.card_mover.gh(CARD_MOVE)
+    seams.read_intent_cards()
+    assert len(gh.listings()) == 2
+    assert CARD_MOVE in gh.calls
+
+
+def test_the_card_seams_carry_the_slot_and_board_signals_to_the_listing_cache(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gh = BoardGh()
+    seams = card_seams_over(gh, tmp_path, monkeypatch)
+    seams.read_intent_cards()
+    seams.board_changed()
+    seams.read_intent_cards()
+    assert len(gh.listings()) == 2
+    seams.slot_free(False)
+    seams.board_changed()
+    assert [card["entry_id"] for card in seams.read_intent_cards()] == ["10"]
+    assert len(gh.listings()) == 2
+
+
+def test_a_status_read_lists_the_live_board_every_time_and_reads_no_quota(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gh = BoardGh()
+    seams = card_seams_over(gh, tmp_path, monkeypatch, "--status")
+    seams.read_intent_cards()
+    seams.read_intent_cards()
+    assert len(gh.listings()) == 2
+    assert [call for call in gh.calls if call[:2] == QUOTA_READING] == []

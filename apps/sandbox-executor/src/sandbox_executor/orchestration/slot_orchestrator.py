@@ -88,6 +88,8 @@ class OrchestratorSeams:
     read_open_pr_files: Callable[[], frozenset[str] | None] = lambda: None
     read_intent_cards: Callable[[], Iterable[dict[str, object]]] = lambda: ()
     read_finished_flows: Callable[[], Iterable[dict[str, object]]] = lambda: ()
+    slot_free: Callable[[bool], None] = lambda free: None
+    board_changed: Callable[[], None] = lambda: None
     budget: GitHubRequestBudget | None = None
     card_mover: CardMover | None = None
     drafter: DraftDispatcher | None = None
@@ -158,6 +160,7 @@ class SlotOrchestrator:
         running = self._running_slots()
         self._apply_exit_actions(running, exit_codes, {row.slot_id: row for row in rows}, now)
         self._draining = draining_slots(rows, self._running)
+        self._seams.slot_free(any(row.slot_id not in self._running for row in open_rows(rows, self._state_dir)))
         raw_cards = tuple(self._seams.read_intent_cards())
         unparked, cards_by_id, parked_any = self._card_parking.prepare_pass(
             self._queued_entries(raw_cards), raw_cards, self._seams.readiness, now
@@ -220,6 +223,7 @@ class SlotOrchestrator:
             release_card_lease(self._lease_dir, slot_id)
             self._running.pop(slot_id, None)
             running.pop(slot_id, None)
+            self._seams.board_changed()
 
     def _fill_open_slots(self, rows: tuple[SlotRow, ...], state: _PassState, now: float) -> None:
         self._budget.refresh()
@@ -289,6 +293,7 @@ class SlotOrchestrator:
         self._card_moves.record(EVENT_LAUNCH, entry.entry_id, row.slot_id, now)
         self._stage_budgets.launched(row.slot_id, now)
         self._running[row.slot_id] = entry
+        self._seams.board_changed()
         # why: a refill launch clears the earlier idle cause so the ledger never shows idle time for a running slot
         state.idle.pop(row.slot_id, None)
         state.launched[row.slot_id] = entry.entry_id

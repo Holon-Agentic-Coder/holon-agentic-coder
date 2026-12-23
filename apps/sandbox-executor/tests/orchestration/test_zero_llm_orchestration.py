@@ -25,6 +25,7 @@ from sandbox_executor.orchestration import (
     slot_keeper,
     summarize_transcript_jsonl,
 )
+from tests.orchestration.test_watch_slots_table_mode import HubAbsentListener
 
 
 class _FakeClock:
@@ -479,6 +480,7 @@ class TestZeroLlmCliDiscovery:
         )
         _replace_launcher(monkeypatch, clock.launch)
         monkeypatch.setattr(watch_slots, "time", clock)
+        monkeypatch.setattr(watch_slots, "PushWakeListener", HubAbsentListener)
         rc = self._run_cli(
             ["watch-slots", "--queue", str(queue_path), "--cap", "1", "--lease-dir", str(lease_dir), "--json"]
         )
@@ -505,6 +507,7 @@ class TestZeroLlmCliDiscovery:
         clock = _FakeClock(on_sleep=lambda sleeps: release_card_lease(lease_dir, "slot-1"), launched=[])
         _replace_launcher(monkeypatch, lambda slot_id: 1 if slot_id == "slot-2" else 0)
         monkeypatch.setattr(watch_slots, "time", clock)
+        monkeypatch.setattr(watch_slots, "PushWakeListener", HubAbsentListener)
         rc = self._run_cli(
             ["watch-slots", "--queue", str(queue_path), "--cap", "1", "--lease-dir", str(lease_dir), "--json"]
         )

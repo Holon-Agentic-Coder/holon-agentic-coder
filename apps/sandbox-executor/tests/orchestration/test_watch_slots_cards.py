@@ -184,11 +184,12 @@ def test_card_seams_with_card_filters_the_feed_and_reports_to_stderr(
         ]
     }
     listing = json.dumps(payload)
-    monkeypatch.setattr(
-        watch_slots_cards,
-        "worktree_runner",
-        lambda tool, worktree: lambda args: subprocess.CompletedProcess(list(args), 0, stdout=listing, stderr=""),
-    )
+
+    def gh(args: Sequence[str]) -> subprocess.CompletedProcess[str]:
+        stdout = "5000\n" if list(args[:2]) == ["api", "rate_limit"] else listing
+        return subprocess.CompletedProcess(list(args), 0, stdout=stdout, stderr="")
+
+    monkeypatch.setattr(watch_slots_cards, "worktree_runner", lambda tool, worktree: gh)
     args = _parse(tmp_path, *_CARD_OPTIONS, "--card", "12", "--card", "15", staged=True)
     seams = card_seams(args, tmp_path / "state", stage_seams(args, tmp_path / "state"))
     assert seams is not None

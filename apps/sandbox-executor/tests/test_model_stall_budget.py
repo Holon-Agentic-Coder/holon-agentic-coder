@@ -4,22 +4,32 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
 
 import pytest
 from sandbox_executor import agent_defaults, cli, git_flow, git_flow_worktrees
 from sandbox_executor.budget_limits import resolve_default_stall_seconds
 from sandbox_executor.budgets import ENV_TURN_STALL, load_budgets
+from sandbox_executor.budgets_timer import BudgetBreach
 from sandbox_executor.cli.commands import review
+from sandbox_executor.flow import FlowContext
+from sandbox_executor.flow.review.loop_state import _ReviewLoopState
+from sandbox_executor.flow.review.stall_guard import _handle_all_stall_round, _stall_retry_refusal
 from sandbox_executor.launcher import mounts
 from sandbox_executor.launcher.role_model_env import ROLE_MODEL_ENV, env_with_role_model
+from sandbox_executor.review_target import ReviewTarget
 
 from tests.env_file_capture import DockerEnvFileRecorder
+from tests.review_fakes import failed_reviewers
 from tests.review_loop_stubs import EXEC_TARGET
 
 FABLE_MODEL = "claude-fable-5-2"
 HOST_MODEL = "claude-haiku-4-5"
 LOCAL_MODEL = "qwen3:test"
 WORKTREE = "/work/flow-x"
+UNOPENED_REPO_DIR = "/nonexistent"
+STALLED_HEAD_SHA = "stalled-head"
 RUNNER_ROLES = ("planner", "executor", "review-loop")
 
 
@@ -221,3 +231,54 @@ def test_child_interpreter_under_the_flag_only_launch_env_resolves_600_seconds(m
     [env_file] = recorder.env_files
     assert ENV_TURN_STALL not in env_file
     assert _child_interpreter_stall_seconds(env_file) == 600.0
+
+
+@pytest.fixture
+def host_without_holon_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    _remove_holon_env(monkeypatch)
+
+
+def _flow_context(model: str) -> FlowContext:
+    return FlowContext(repo_dir=UNOPENED_REPO_DIR, execution_branch=EXEC_TARGET, token_reduce=False, model=model)
+
+
+def _all_stalled_round_state() -> _ReviewLoopState:
+    stall_reason = f"review turn cut short: {BudgetBreach('review', 'stall', 90.0, 90.0).describe()}"
+    state = _ReviewLoopState.create(1, 2, False, review_target=EXEC_TARGET)
+    state.resolved_target = ReviewTarget(EXEC_TARGET, EXEC_TARGET, STALLED_HEAD_SHA)
+    state.reviewers = failed_reviewers(1, 2, 3, reason=stall_reason)
+    return state
+
+
+def _recorded_stall_stop_after_all_stalled_round(context: FlowContext) -> dict[str, Any]:
+    loop_runtime: Any = SimpleNamespace(context=context)
+    assert _handle_all_stall_round(loop_runtime, _all_stalled_round_state()) is True
+    return context.review_state["review_stall_stop"]
+
+
+@pytest.mark.usefixtures("host_without_holon_env")
+def test_all_stalled_round_records_the_budget_of_the_flow_model() -> None:
+    stall_stop = _recorded_stall_stop_after_all_stalled_round(_flow_context(FABLE_MODEL))
+    assert stall_stop["stall_budget_seconds"] == 600.0
+    assert stall_stop["head_sha"] == STALLED_HEAD_SHA
+    assert "all 3 reviewers were cut short by the 600 s turn stall budget" in stall_stop["message"]
+
+
+@pytest.mark.usefixtures("host_without_holon_env")
+def test_resume_compares_the_budget_of_the_flow_model() -> None:
+    context = _flow_context(FABLE_MODEL)
+    stall_stop = _recorded_stall_stop_after_all_stalled_round(context)
+    refusal = _stall_retry_refusal(context, UNOPENED_REPO_DIR, _all_stalled_round_state())
+    assert refusal is not None
+    assert refusal["error"] == stall_stop["message"]
+
+    context.model = "claude-opus-5-5"
+    assert _stall_retry_refusal(context, UNOPENED_REPO_DIR, _all_stalled_round_state()) is None
+
+
+@pytest.mark.usefixtures("host_without_holon_env")
+def test_host_explicit_stall_setting_wins_on_the_host_record(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(ENV_TURN_STALL, "120")
+    stall_stop = _recorded_stall_stop_after_all_stalled_round(_flow_context(FABLE_MODEL))
+    assert stall_stop["stall_budget_seconds"] == 120.0
+    assert "120 s turn stall budget" in stall_stop["message"]

@@ -269,6 +269,17 @@ def test_ratchet_or_budget_item_needs_a_maintainer_instruction() -> None:
         "Never edit module_budgets.json; add tests and keep the limit",
         "Never edit module_budgets.json; the limit check is updated",
         "Add the module and its tests; never touch module_budgets.json or whole_tree_ratchets.json",
+        "Never edit module_budgets.json; do not add, remove or raise the limit",
+        "Never edit module_budgets.json; tests must not change",
+        "Never edit module_budgets.json; no override added or limit raised",
+        "Never edit module_budgets.json; without the ceiling being raised",
+        "Never edit module_budgets.json; never let anyone raise the ceiling",
+        "Never edit module_budgets.json; add a CHANGELOG.md entry",
+        "Never edit module_budgets.json; set a cap on retries and add tests",
+        "Never edit module_budgets.json; raise the memory limit to 5",
+        "Never edit module_budgets.json; raise the timeout to its limit then add a test",
+        "Set the page limit to 100 without editing module_budgets.json",
+        "Set a cap on retries without editing module_budgets.json",
     ],
 )
 def test_negated_edit_of_a_ratchet_or_budget_file_is_not_refused(item: str) -> None:
@@ -294,6 +305,14 @@ def test_negated_edit_of_a_ratchet_or_budget_file_is_not_refused(item: str) -> N
         "Skips when the GraphQL budget drops to 0 and the token budget is low",
         "Drops calls while the retry and token budget is low",
         "Drops calls over the token budget",
+        "Drops connections and the retry budget is preserved",
+        "Resets the counter and the token budget is unchanged",
+        "Drops the oldest calls and the token budget is logged",
+        "Resets the counter for the token budget",
+        "Skips when the token budget dropped by the last call is low",
+        "Drops requests and waits for the token budget",
+        "Drops calls for the low GraphQL budget",
+        "Stops when the token budget is dropped below the reserve threshold",
     ],
 )
 def test_runtime_budget_item_is_not_refused(item: str) -> None:
@@ -441,12 +460,47 @@ def test_runtime_budget_item_is_not_refused(item: str) -> None:
         "Never edit module_budgets.json; raise the limit for api.py to 900",
         "Never edit module_budgets.json; the limit for the runtime module is raised to 900",
         "The token budget is dropped to zero",
+        "Never edit module_budgets.json; tests must not change, raise the ceiling to 900",
+        "Never edit module_budgets.json; if there is no room raise the ceiling to 900",
+        "Never edit module_budgets.json; if there is no room the ceiling is raised to 900",
+        "Never edit module_budgets.json; instead of splitting the module raise the ceiling to 900",
+        "Never edit module_budgets.json; without delay raise the ceiling to 900",
+        "Never edit module_budgets.json; tests do not fail or the ceiling is raised to 900",
+        "Never edit module_budgets.json; remove the issue_coverage.py entry",
+        "Never edit module_budgets.json; add an issue_coverage.py entry",
+        "Never edit module_budgets.json; raise the complexity threshold to 900",
+        "Never edit module_budgets.json; set a cap of 900 lines",
+        "Never edit module_budgets.json; raise the ceiling for the retry-helper module to 900",
+        "Never edit module_budgets.json; raise the ceiling for the retry helper to 900",
+        "Never edit module_budgets.json; raise the ceiling for the retry and stall modules to 900",
+        "Never edit module_budgets.json; raise the memory and line limit to 900",
+        "Do not edit the ratchet baseline; the tests do not change, lower the baseline to 3",
+        "Do not edit the ratchet baseline; no manual edits, regenerate it with the script",
+        "The retry budget was dropped under this PR",
+        "The token budget is dropped under the new design",
+        "The retry budget is dropped by this PR when load is low",
+        "Drop the now unused per-client retry budget",
+        "Drop the no longer used retry budget",
+        "Drop retries and the token budget",
     ],
 )
 def test_changed_or_unclear_ratchet_or_budget_item_stays_refused(item: str) -> None:
     errors = ratchet_errors([item], {})
     assert len(errors) == 1
     assert errors[0].endswith(f": {item}")
+
+
+@pytest.mark.parametrize(
+    ("item", "error_count"),
+    [
+        ("Drop " + "module m, " * 200 + "when the token budget is low", 1),
+        ("When the GraphQL budget is low, drops " + "stale calls, " * 200, 0),
+        ("Never edit module_budgets.json; do not raise " + "it or raise " * 200, 0),
+    ],
+    ids=["module-list", "call-list", "negated-list"],
+)
+def test_long_list_is_checked_without_exponential_backtracking(item: str, error_count: int) -> None:
+    assert len(ratchet_errors([item], {})) == error_count
 
 
 def test_only_the_changing_item_of_an_issue_needs_a_maintainer_instruction() -> None:

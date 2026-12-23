@@ -35,19 +35,18 @@ _PATH_CHARACTERS = r"(?:[\w/'-]|\.(?=[\w/]))"
 _MENTION_WORD = rf"{_PATH_CHARACTERS}*(?:ratchet|budget){_PATH_CHARACTERS}*"
 _JOINING_WORD = r"(?:and|or|nor|but|when|while|if|unless|until|then|to|by|before|after|without|than)"
 _EXCEPT_WORD = r"(?:except|outside|beyond|besides|aside|apart|save|excluding|only|just|instead|rather|not?)"
-_STOP_WORD = rf"(?:{_CHANGE_VERB}|{_BE_FORM}|{_JOINING_WORD}|{_EXCEPT_WORD})\b"
+_STOP_WORD = rf"(?:{_CHANGE_VERB}|{_BE_FORM}|{_JOINING_WORD}|{_EXCEPT_WORD})(?![\w-])"
 _PLAIN_WORD = rf"(?!{_MENTION_WORD}|{_STOP_WORD}){_PATH_CHARACTERS}+"
 _DETERMINER = r"(?:an?|any|the|this|that|these|those|its|their|all|every|each|both)"
-_LINK_WORD = rf"(?:{_DETERMINER}|in|on|of|for|from|with|at|into|via|as|which|how|using)"
-_QUALIFIERS = rf"(?:(?!{_LINK_WORD}\b){_PLAIN_WORD}\s+){{0,3}}"
+_PREPOSITION = r"(?:in|on|of|for|from|with|at|into|via|as|over|past|above|under|below|per|during|against|within)"
+_NOUN = rf"(?!(?:{_DETERMINER}|{_PREPOSITION}|which|how|using|it|they)(?![\w-])){_PLAIN_WORD}"
+_QUALIFIERS = rf"(?:{_NOUN}\s+){{0,3}}"
 _LEAD = rf"(?:(?:{_DETERMINER}|of|same|new|old|other|current|stale|frozen|files? in|module|line|whole-tree)\s+)"
 _LEAD_WORDS = rf"{_LEAD}*{_QUALIFIERS}"
-_MENTION_LEAD = rf"{_LEAD}*(?:{_DETERMINER}\s+{_QUALIFIERS})?"
 _MENTION_TAIL = r"(?:\s+(?:baseline|ceiling|limit|file|config(?:uration)?|test|path|json|override|entry|entrie)s?\b)*"
-_MENTION_OBJECT = rf"{_MENTION_LEAD}{_MENTION_WORD}{_MENTION_TAIL}"
-_PLAIN_OBJECT = rf"{_PLAIN_WORD}(?:\s+{_PLAIN_WORD}){{0,5}}"
-_OBJECT_SEPARATOR = r"(?:\s*,\s*(?:(?:and|or|nor)\s+)?|\s+(?:and|or|nor)\s+)"
-_OBJECTS = rf"(?P<objects>(?:(?:{_MENTION_OBJECT}|{_PLAIN_OBJECT}){_OBJECT_SEPARATOR})*{_MENTION_OBJECT})"
+_MENTIONED = rf"{_LEAD}*(?:{_DETERMINER}\s+{_QUALIFIERS})?{_MENTION_WORD}{_MENTION_TAIL}"
+_NEXT_ITEM = r"(?:\s*,\s*(?:(?:and|or|nor)\s+)?|\s+(?:and|or|nor)\s+)"
+_OBJECTS = rf"(?P<objects>(?:(?:{_MENTIONED}|{_PLAIN_WORD}(?:\s+{_PLAIN_WORD}){{0,5}}){_NEXT_ITEM})*{_MENTIONED})"
 _SCOPE = r"(?:pr|pull request|change|branch|flow|task|issue|commit|diff|plan|work|slice|step|fix)"
 _SCOPE_PHRASE = rf"(?:\s+(?:at all|(?:as part of|in|for|during|within)\s+(?:this|the|any)\s+(?:same\s+)?{_SCOPE}))?"
 _CLAUSE_END = r"(?=\s*(?:\.?$|\.\s|[;:()[\]]|,(?!\s*(?:unless|except|until|but)\b))|\s+(?:and|or|nor|when|while|so)\b)"
@@ -59,45 +58,53 @@ _NEGATIVE_WORD_RE = re.compile(r"\b(?:never|not?|cannot|nothing|\w+n't|(?:fail|r
 # why: "the budget has dropped to zero" and "until the budget resets" describe a runtime budget and change nothing
 _IS_DROPPED = rf"(?:{_BE_FORM}|budgets?\s+gets?|budgets?(?!\s+dropped\s+to\s+(?:zero|0)\b))\s+dropped"
 _MUST_DROP = r"budgets?\s+(?:must|should|shall|(?:has|have|needs?)\s+to)\s+drop"
-_BUDGET_DROPPED = rf"(?:{_IS_DROPPED}|{_MUST_DROP})\b(?!\s+(?:below|under)\b)"
-_NEXT_DROPPED = r"(?:\w+\s*,\s*(?:(?:and|or)\s+)?|(?:and|or|of|for|from)\s+)"
-_DROP_LIST = rf"(?!(?:and|or)\b)(?:{_LEAD_WORDS}{_NEXT_DROPPED})*{_LEAD_WORDS}{_MENTION_WORD}"
-_DROP_CHANGE = rf"{_DROP_OR_RESET}\s+(?:(?:by|from)\s+\d|to\s+(?!(?:zero|0)\b)|{_DROP_LIST})"
+_FEW_WORDS = rf"(?:\s+{_PLAIN_WORD}){{1,4}}"
+_MARK = rf"(?:(?:the|an?|its)\s+)?(?:\d|(?:{_NOUN}\s+){{0,3}}(?:threshold|minimum|floor|reserve|mark|limit|zero)\b)"
+_BUDGET_DROPPED = rf"(?:{_IS_DROPPED}|{_MUST_DROP})\b(?!\s+(?:(?:below|under)\s+{_MARK}|by{_FEW_WORDS}\s+is\s+low\b))"
+_OF_THE = rf"(?:(?:{_DETERMINER}|of|only|just|not|no\s+longer)\s+)*"
+_USE_FOR = r"(?:(?<=support)|(?<=handling)|(?<=logic)|(?<=limit)|(?<=cap))\s+(?:for|from|on)\s+"
+_THINGS = rf"(?:{_OF_THE}{_NOUN}(?:\s+{_NOUN})*(?:{_NEXT_ITEM}|\s+of\s+|{_USE_FOR}))*{_OF_THE}(?:{_NOUN}\s+)*"
+_NOT_SUBJECT = rf"\b(?!\s+(?:{_BE_FORM}|has|have|had|may|can|will|stays?|remains?|holds?|keeps?|recovers?)\b)"
+_DROP_CHANGE = rf"{_DROP_OR_RESET}\s+(?:(?:by|from)\s+\d|to\s+(?!(?:zero|0)\b)|{_THINGS}{_MENTION_WORD}{_NOT_SUBJECT})"
 _BUDGET_CHANGE_RE = re.compile(rf"\b(?:{_RESIZE_VERB}\b|{_BUDGET_DROPPED}|{_DROP_CHANGE})")
 _PASSIVE_CHANGE_RE = re.compile(rf"\b{_BE_FORM}\s+{_CHANGE_VERB}\b")
-_NEGATION = r"(?:^\s*,?\s*(?:or|nor)|\b(?:never|not?|cannot|\w+n't|without|avoid|instead of|rather than))\b"
-_VERB_LEAD = rf"(?:\s+{_PLAIN_WORD}){{0,3}}(?:\s+{_BE_FORM})?"
-_VERBS = rf"\s+{_CHANGE_VERB}\b(?:\s*,\s*{_CHANGE_VERB}\b)*"
-_NEXT_VERBS = rf"(?:\s+(?:{_PLAIN_WORD}|{_MENTION_WORD}|to|by)){{0,6}}\s*,?\s+(?:or|nor){_VERB_LEAD}{_VERBS}"
-_NEGATED_CHANGE_RE = re.compile(rf"{_NEGATION}{_VERB_LEAD}(?:{_VERBS})?(?:{_NEXT_VERBS})*")
+_NEGATION = r"(?:^\s*,?\s*(?:or|nor)|\b(?:never|not|cannot|\w+n't|without|avoid|instead of|rather than))\b"
+_LET_BE = rf"(?:\s+let(?:ting)?(?:\s+any\w+|{_FEW_WORDS}(?=\s+be\b))|{_FEW_WORDS}(?=\s+being\b))"
+_VERB_REACH = rf"(?:\s+(?:ever|yet|also|even|(?!only)\w+ly))?{_LET_BE}?(?:\s+be(?:en|ing)?)?"
+# why: a comma list shares its negation only when it closes with "or", as in "do not add, remove or raise"
+_VERBS = rf"{_VERB_REACH}\s+{_CHANGE_VERB}\b(?:(?:\s*,\s*{_CHANGE_VERB}\b)+\s*,?\s+(?:or|nor)\s+{_CHANGE_VERB}\b)?"
+_DONE = rf"(?:\s+be|(?=\s+\w+(?:ed|en|wn)\b))\s+{_CHANGE_VERB}\b"
+_NO_CHANGE = rf"\b(?<!is )no(?:\s+(?:or|{_NOUN})){{1,4}}(?:\s+{_BE_FORM}\s+{_CHANGE_VERB}\b|{_DONE})"
+_OR_VERBS = rf"(?:\s+(?:{_PLAIN_WORD}|{_MENTION_WORD}|to|by)){{0,6}}\s*,?\s+(?:or|nor)(?:{_VERBS}|{_FEW_WORDS}{_DONE})"
+_NEGATED_CHANGE_RE = re.compile(rf"(?:{_NEGATION}(?:{_VERBS})?|{_NO_CHANGE})(?:{_OR_VERBS})*")
+_MODALS = rf"(?:(?:must|should|may|might|can|could|shall|will|then|now|also|needs?|has|have|gets?|to|{_BE_FORM})\s+)+"
 _RUNTIME_NOUN = r"(?:graphql|api|request|rate|retry|rerun|wait|stall|turn|token|time|runtime)"
-_RUNTIME_USE = rf"(?:the\s+)?(?:{_RUNTIME_NOUN}|timeout|retrie)s?\b(?![./]\w|\s+(?:module|file)s?\b)"
+_RUNTIME_USE = rf"(?:{_RUNTIME_NOUN}|timeout|retrie)s?"
+_RESOURCE = r"(?:memory|cpu|disk|page|batch|queue|connection|concurrency|cache|worker|log|upload)"
 _BOUND = r"(?:limit|ceiling|threshold|cap)s?"
-_RUNTIME_BOUND_RE = re.compile(rf"\b{_RUNTIME_USE}[\s-]+{_BOUND}\b|\b{_BOUND}\s+(?:on|for)\s+{_RUNTIME_USE}")
-_NOT_ITS_CHECK = r"\b(?!\s+(?:check|test|doc|helper|error|message|script)s?\b)"
-_FILE_PART = rf"(?:baseline|ceiling|limit|override)s?{_NOT_ITS_CHECK}"
+_USE_BOUND = rf"(?<![\w./])(?:{_RUNTIME_USE}[\s-]+{_BOUND}|{_RESOURCE}[\s-]+(?:limit|threshold|cap)s?|to its limit)\b"
+# why: "the ceiling for the retry-helper module" names a file, so the runtime word must close its phrase
+_USE_END = rf"(?![-./']\w|[^.;]*\bmodules?\b)(?=\s*(?:$|[^\w\s])|\s+(?:{_STOP_WORD}|{_MODALS}|{_PREPOSITION}\b))"
+_RUNTIME_BOUND_RE = re.compile(rf"{_USE_BOUND}|\b{_BOUND}\s+(?:on|for)(?:\s+the)?(?:\s+{_RUNTIME_USE})+\b{_USE_END}")
+_PART = r"(?:baseline|ceiling|limit|override|threshold|cap)s?\b(?!\s(?:check|test|doc|helper|error|message|script))"
 _FILE_ENTRY = r"entr(?:y|ies)\b(?!\s+(?:to|in|into|from)\s+(?!(?:it|them|the\s+(?:file|baseline))\b))"
-_VAGUE_PART = rf"(?:(?<!\ba\s)(?:threshold|cap)s?{_NOT_ITS_CHECK}|{_FILE_ENTRY})"
-_PART_OBJECT = rf"(?:(?:{_LEAD_WORDS}(?:and|or|of)\s+)?{_LEAD_WORDS}{_FILE_PART}|{_LEAD}*{_VAGUE_PART})"
-_PART_PLACE = rf"(?:\s+(?:for|of|in)(?:\s+{_PLAIN_WORD}){{1,3}})?"
-_PART_SUBJECT = rf"(?:\b{_FILE_PART}|(?:\b{_LEAD}+|(?:^|[^\w\s])\s*){_VAGUE_PART}){_PART_PLACE}"
-_MODAL = r"(?:must|should|may|might|can|could|shall|will|then|now|also|needs?|has|have|gets?|to)"
-_AUXILIARIES = rf"(?:(?:{_MODAL}|{_BE_FORM})\s+)+"
-_CHANGED = rf"\s+(?:{_AUXILIARIES}|(?=\w*(?:ed|et|ut|en|wn|unk|ops|ows|nks)\b)){_CHANGE_VERB}\b"
+_FILE_NAME = r"(?!\S*changelog)(?:[\w/.-]*\w\.(?:py|json|sh|toml)|\w+_\w+|(?:per-)?(?:size|line|module|file|function))"
+_PART_LEAD = rf"(?>{_LEAD}|(?:{_FILE_NAME}|existing|recorded)(?:'s)?\s+)"
+_PART_OBJECT = rf"(?:(?:{_LEAD_WORDS}(?:and|or|of)\s+)?{_LEAD_WORDS}{_PART}|{_PART_LEAD}*{_FILE_ENTRY})"
+_PART_SUBJECT = rf"(?:\b{_PART}|(?:\b{_PART_LEAD}+|(?:^|[^\w\s])\s*){_FILE_ENTRY})(?:\s+(?:for|of|in){_FEW_WORDS})?"
+_CHANGED = rf"\s+(?:{_MODALS}|(?=\w*(?:ed|et|ut|en|wn|unk|ops|ows|nks|ases)\b)){_CHANGE_VERB}\b"
 _PART_CHANGE = rf"\b{_CHANGE_VERB}\s+(?:only\s+)?{_PART_OBJECT}|{_PART_SUBJECT}{_CHANGED}"
 _STANDS_ALONE = r"(?=\s*(?:$|[^\w\s])|\s+(?:to|by|from|in|with|at|for|and|or|when|if|once|after|before|again)\b)"
 _WHOLE_FILE = rf"(?:(?:the|this|that|same|both)\s+files?|both|this|that|these|those){_STANDS_ALONE}"
 _PRONOUN_OBJECT = rf"\b{_CHANGE_VERB}\s+(?:(?:\w+\s+of\s+)?(?:it|them)\b|{_WHOLE_FILE})"
-_PRONOUN_CHANGE = rf"(?:{_PRONOUN_OBJECT}|\b(?:it|they|both|the\s+file)\s+{_AUXILIARIES}{_CHANGE_VERB}\b)"
+_PRONOUN_CHANGE = rf"(?:{_PRONOUN_OBJECT}|\b(?:it|they|both|the\s+file)\s+{_MODALS}{_CHANGE_VERB}\b)"
 _CHANGE_INSIDE_IT = rf"\b{_CHANGE_VERB}\s+(?:[\w'/.-]+\s+){{1,5}}(?:to|from|in|into|of)\s+(?:it|them)\b"
 # why: a pronoun before the clause means the file only when it opens the item or takes a number, as in "lower it to 3"
 _EARLIER_CHANGE_RE = re.compile(rf"{_PART_CHANGE}|^\W*{_PRONOUN_CHANGE}|{_PRONOUN_CHANGE}\s+(?:to|by|from)\s+\d")
 _LATER_CHANGE_RE = re.compile(rf"{_PART_CHANGE}|{_PRONOUN_CHANGE}|{_CHANGE_INSIDE_IT}")
 _FILE_WORD_RE = re.compile(r"\b(?:module|line|file|json|ya?ml|toml|config\w*|override|entr[iy]e?|ceiling|baseline)s?\b")
 _RUNTIME_BUDGET_RE = re.compile(rf"\b(?:{_RUNTIME_NOUN}|remaining|low)(?:\s+[a-z]+)?\s+[a-z]*budget")
-_MIN_ACCEPTANCE_HEADING_LEVEL = 2
-_MAX_ACCEPTANCE_HEADING_LEVEL = 4
-_TICKED_MARKS = ("x", "X")
+_ACCEPTANCE_HEADING_LEVELS = range(2, 5)
 # why: gh joins the body and comments with NUL so each document is parsed with fresh section and fence state
 ISSUE_DOCUMENT_SEPARATOR = "\x00"
 _ISSUE_MARKDOWN_JQ = '[.body] + [.comments[].body] | join("\\u0000")'
@@ -122,7 +129,7 @@ def _heading_level_and_text(line: str) -> tuple[int, str] | None:
 
 
 def _is_acceptance_heading(level: int, text: str) -> bool:
-    within_levels = _MIN_ACCEPTANCE_HEADING_LEVEL <= level <= _MAX_ACCEPTANCE_HEADING_LEVEL
+    within_levels = level in _ACCEPTANCE_HEADING_LEVELS
     return within_levels and text.lower().startswith(ACCEPTANCE_SECTIONS)
 
 
@@ -154,7 +161,7 @@ class _AcceptanceItemCollector:
         if (item := _LIST_ITEM_RE.match(line)) is not None:
             self.flush()
             self._current = [item.group("text")]
-            self._current_ticked = item.group("mark") in _TICKED_MARKS
+            self._current_ticked = item.group("mark") in ("x", "X")
         elif not line.strip():
             self.flush()
         elif self._current is not None:
@@ -218,9 +225,7 @@ def load_coverage_record(path: Path) -> dict[str, object]:
 
 
 def _has_coverage(value: object) -> bool:
-    if isinstance(value, str):
-        return bool(value.strip())
-    return isinstance(value, list) and bool(value)
+    return bool(value.strip()) if isinstance(value, str) else isinstance(value, list) and bool(value)
 
 
 def _has_exclusion_reason(value: object) -> bool:
@@ -283,8 +288,7 @@ def _without_negated_edits(item: str) -> str:
         demands_the_edit = clause["negation"] == "without" and _NEGATIVE_WORD_RE.search(sentence_before)
         has_exception = _EXCEPTION_RE.search(sentence_before) or _EXCEPTION_RE.search(sentence_after)
         list_opens_a_change = "," in clause["objects"] and _PASSIVE_CHANGE_RE.search(sentence_after)
-        before = _NEGATED_CHANGE_RE.sub(" ; ", text[: clause.start()])
-        after = _NEGATED_CHANGE_RE.sub(" ; ", text[clause.end() :])
+        before, after = (_NEGATED_CHANGE_RE.sub(" ; ", part) for part in (text[: clause.start()], text[clause.end() :]))
         changes_it = _EARLIER_CHANGE_RE.search(before) or _LATER_CHANGE_RE.search(after)
         return clause.group() if demands_the_edit or has_exception or list_opens_a_change or changes_it else " "
 
@@ -296,10 +300,9 @@ def _changes_ratchet_or_budget(item: str) -> bool:
     if "ratchet" in text or "budget" not in text:
         return "ratchet" in text
     words = " ".join(re.findall(r"[a-z]+", text))
-    if _BUDGET_CHANGE_RE.search(text) or _FILE_WORD_RE.search(words):
-        return True
+    changes_a_budget = _BUDGET_CHANGE_RE.search(text) or _FILE_WORD_RE.search(words)
     # why: a budget that no runtime word qualifies may be a file budget, so unclear wording stays refused
-    return "budget" in _RUNTIME_BUDGET_RE.sub(" ", words)
+    return bool(changes_a_budget) or "budget" in _RUNTIME_BUDGET_RE.sub(" ", words)
 
 
 def ratchet_errors(items: Sequence[str], record: Mapping[str, object]) -> list[str]:
@@ -317,11 +320,8 @@ def _gh_issue_view_argv(ref: str) -> list[str]:
     match = _ISSUE_REF_RE.fullmatch(ref)
     if match is None:
         raise CoverageRecordError(f"issue reference {ref!r} is not <owner>/<repo>#<N> or #<N>")
-    argv = ["gh", "issue", "view", match.group("number")]
-    if (repo := match.group("repo")) is not None:
-        argv.extend(["--repo", repo])
-    argv.extend(["--json", "body,comments", "--jq", _ISSUE_MARKDOWN_JQ])
-    return argv
+    repo_flag = ["--repo", match["repo"]] if match["repo"] else []
+    return ["gh", "issue", "view", match["number"], *repo_flag, "--json", "body,comments", "--jq", _ISSUE_MARKDOWN_JQ]
 
 
 def fetch_issue_markdown(ref: str, *, run: IssueRunner = subprocess.run) -> str:

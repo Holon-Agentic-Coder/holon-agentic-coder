@@ -98,3 +98,30 @@ def test_ids_follow_list_order_without_gaps():
     assert [entry["id"] for entry in fields["assumptions"]] == ["A1", "A2", "A3", "A4", "A5"]
     assert fields["assumptions"][3]["statement"].startswith("docs/guide.md ")
     assert fields["assumptions"][4]["statement"].startswith("Acceptance item 1 ")
+
+
+def test_a_new_file_gets_an_assumption_that_checks_its_absence_on_the_target_branch():
+    new_test = InferredFile("tests/test_widget.py", "new test file for widget", marked_new=True)
+    fields = issue_assumption_fields([WIDGET, new_test, HELPER], ["only box"])
+    assert fields["assumptions"][2] == {
+        "id": "A3",
+        "statement": "tests/test_widget.py is a new file this change adds: new test file for widget",
+    }
+    assert fields["assumption_validation"][2] == {
+        "assumption_id": "A3",
+        "method": "git ls-files lists no tests/test_widget.py on the target branch and the tests added in it pass",
+        "when": "Stage 1 for absence, Stage 3 for the tests",
+    }
+    assert fields["assumption_risk"][2] == {**FIELDS["assumption_risk"][1], "assumption_id": "A3"}
+    assert fields["assumption_validation"][1]["when"] == FILE_WHEN
+    assert fields["assumption_validation"][3]["when"] == FILE_WHEN
+
+
+def test_no_text_of_a_new_file_claims_the_file_exists_or_holds_the_marker():
+    new_test = InferredFile("tests/test_widget.py", "new test file for widget", marked_new=True)
+    fields = issue_assumption_fields([WIDGET, new_test, HELPER], ["only box"])
+    texts = [str(value) for entries in fields.values() for entry in entries for value in entry.values()]
+    assert not any("lists tests/test_widget.py" in text for text in texts)
+    assert not any("(new)" in text for text in texts)
+    assert [entry["id"] for entry in fields["assumptions"]] == ["A1", "A2", "A3", "A4", "A5"]
+    assert assumption_violations(fields) == []

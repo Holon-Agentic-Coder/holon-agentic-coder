@@ -13,6 +13,7 @@ from sandbox_executor.issue_assumptions import issue_assumption_fields
 from sandbox_executor.issue_blockers import load_open_blockers
 from sandbox_executor.issue_intent import IssueIntentError, intent_from_issue
 from sandbox_executor.issue_scope import infer_scope, scope_fields, tracked_paths
+from sandbox_executor.issue_test_scope import scoped_test_files
 from sandbox_executor.orchestration.issue_coverage import _FENCE_RE, _LIST_ITEM_RE, _closes_fence
 from sandbox_executor.orchestration.slot_model_jobs import JOB_DRAFT_INTENT, JOB_VERIFY_ACCEPTANCE
 from sandbox_executor.slot_coverage_record import coverage_record
@@ -99,14 +100,16 @@ def _intent_document(context: Mapping[str, Any], number: int, worktree: str) -> 
         intent = intent_from_issue(context)
     except IssueIntentError as exc:
         raise JobRefusal(f"GitHub issue #{number}: {exc}") from None
-    files = infer_scope(str(context.get("body") or ""), tracked_paths(worktree))
+    tracked = tracked_paths(worktree)
+    files = infer_scope(str(context.get("body") or ""), tracked)
     if not files:
         raise JobRefusal(f"GitHub issue #{number} names no tracked file")
     title, criteria = intent["goal"], intent["acceptance_criteria"]
+    scoped_files = [*files, *scoped_test_files(files, criteria, tracked, worktree)]
     return {
         **intent,
-        **scope_fields(files),
-        **issue_assumption_fields(files, criteria),
+        **scope_fields(scoped_files),
+        **issue_assumption_fields(scoped_files, criteria),
         "slug": card_slug(number, title),
         "target_branch": DRAFT_TARGET_BRANCH,
         "description": title,

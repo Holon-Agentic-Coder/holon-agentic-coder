@@ -14,6 +14,7 @@ from typing import cast
 from sandbox_executor.cli.commands.watch_slots_card_mover import GhProjectCardMover
 from sandbox_executor.cli.commands.watch_slots_cards import add_card_options, card_seams
 from sandbox_executor.cli.commands.watch_slots_stages import add_stage_options, require_intent_dir, stage_seams
+from sandbox_executor.cli.commands.watch_slots_status import SlotStatusReader
 from sandbox_executor.cli.options import add_target_worktree_option
 from sandbox_executor.orchestration import (
     GitHubRequestBudget,
@@ -77,7 +78,7 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
     parser.add_argument(
         "--grace-seconds", type=float, default=30.0, help="Seconds to confirm a launch is alive before claiming it."
     )
-    parser.add_argument("--status", action="store_true", help="Print the orchestrator status payload and exit.")
+    parser.add_argument("--status", action="store_true", help="Print the slot table status without changing anything.")
     parser.add_argument(
         "--close",
         dest="close_slots",
@@ -212,9 +213,9 @@ def _report_payload(payload: dict[str, object], as_json: bool) -> None:
         print("all slots idle")
 
 
-def _table_pass(orchestrator: SlotOrchestrator) -> dict[str, object]:
+def _table_payload(read_payload: Callable[[], dict[str, object]]) -> dict[str, object]:
     try:
-        return orchestrator.run_pass()
+        return read_payload()
     except (SlotTableError, SlotGateError) as exc:
         # why: the table is re-read every pass, so a table corrupted after startup must exit with the clean
         # why: watch-slots message of the initial load instead of a raw traceback
@@ -240,7 +241,7 @@ def _settled_table_pass(
 ) -> dict[str, object]:
     if settlement is not None:
         settlement(time.time())
-    return _table_pass(orchestrator)
+    return _table_payload(orchestrator.run_pass)
 
 
 def _load_table(table_path: Path) -> tuple[SlotRow, ...]:
@@ -306,6 +307,10 @@ def _run_table_mode(args: argparse.Namespace) -> int:
     table_dir = table_path.resolve().parent
     lease_dir = Path(args.lease_dir) if args.lease_dir else table_dir / "slot-leases"
     seams = card_seams(args, state_dir, stage_seams(args, state_dir))
+    if args.status:
+        reader = SlotStatusReader(slot_table_path=table_path, state_dir=state_dir, lease_dir=lease_dir, seams=seams)
+        _report_payload(_table_payload(reader.read_status), args.json)
+        return 0
     orchestrator = SlotOrchestrator(
         slot_table_path=table_path,
         state_dir=state_dir,
@@ -315,7 +320,7 @@ def _run_table_mode(args: argparse.Namespace) -> int:
     )
     settlement = _superseded_settlement(args, state_dir)
     payload = _settled_table_pass(orchestrator, settlement)
-    while not args.once and not args.status:
+    while not args.once:
         time.sleep(_POLL_SECONDS)
         payload = _settled_table_pass(orchestrator, settlement)
     _report_payload(payload, args.json)

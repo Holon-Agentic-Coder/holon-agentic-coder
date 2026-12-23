@@ -176,6 +176,10 @@ def test_a_run_that_is_not_a_targeted_selection_naming_no_test_is_not_followed_b
             "the tests failed on the synced head {head} (exit code 1, pass rate 1.0)",
         ),
         (
+            TestMeasurement(0.5, 1, 1, 0, 0, None, ""),
+            "the tests failed on the synced head {head} (exit code 0, pass rate 0.5)",
+        ),
+        (
             TestMeasurement(None, None, None, None, 127, f"no runner for {SECRET}", ""),
             "the tests could not run on the synced head {head}: no runner for *******",
         ),
@@ -184,7 +188,7 @@ def test_a_run_that_is_not_a_targeted_selection_naming_no_test_is_not_followed_b
             "the tests could not run on the synced head {head}: RuntimeError: the run lost *******",
         ),
     ],
-    ids=["failing", "non-zero-exit", "run-error", "raising"],
+    ids=["failing", "non-zero-exit", "zero-exit-below-full-rate", "run-error", "raising"],
 )
 def test_a_failing_or_unrunnable_run_blocks_the_child_and_records_no_pass(ready, outcome, detail):
     ready.entry["parent_sync"] = {"head": "an-earlier-head", "parent_tip": ready.parent_tip, "mode": "full"}

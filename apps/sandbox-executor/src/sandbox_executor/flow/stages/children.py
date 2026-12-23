@@ -85,6 +85,8 @@ def _child_context(context: FlowContext, intent_data: dict[str, Any]) -> FlowCon
         review_ensemble_size=context.review_ensemble_size,
         mitm_web=context.mitm_web,
         allow_overlap=context.allow_overlap,
+        targeted_execute_tests=context.targeted_execute_tests,
+        targeted_review_tests=context.targeted_review_tests,
         superseded_pull_requests=list(context.superseded_pull_requests),
         dispatcher=context.dispatcher,
         intent_amended=context.intent_amended,

@@ -148,6 +148,8 @@ class FlowContext:
     review_ensemble_size: int = DEFAULT_ENSEMBLE_SIZE
     mitm_web: bool = False
     allow_overlap: bool = False
+    targeted_execute_tests: bool = False
+    targeted_review_tests: bool = False
     superseded_pull_requests: list[int] = field(default_factory=list)
     closing_issue: str | None = None
     admission: dict[str, Any] | None = None
@@ -190,6 +192,11 @@ class FlowContext:
     def flow_slug(self) -> str:
         return str(self.intent_data.get("slug") or "").strip() or "default"
 
+    def targeted_tests_for(self, stage: FlowStage | str) -> bool:
+        return (stage == FlowStage.EXECUTE and self.targeted_execute_tests) or (
+            stage == FlowStage.REVIEW and self.targeted_review_tests
+        )
+
     def __post_init__(self) -> None:
         if self.token_reduce is None:
             from sandbox_executor.launcher import coherence
@@ -225,6 +232,8 @@ class FlowContext:
             "review_ensemble_size": self.review_ensemble_size,
             "mitm_web": self.mitm_web,
             "allow_overlap": self.allow_overlap,
+            "targeted_execute_tests": self.targeted_execute_tests,
+            "targeted_review_tests": self.targeted_review_tests,
             "superseded_pull_requests": self.superseded_pull_requests,
             "closing_issue": self.closing_issue,
             "admission": self.admission,
@@ -273,6 +282,8 @@ class FlowContext:
             review_ensemble_size=int(data.get("review_ensemble_size") or DEFAULT_ENSEMBLE_SIZE),
             mitm_web=data.get("mitm_web", False),
             allow_overlap=bool(data.get("allow_overlap", False)),
+            targeted_execute_tests=data.get("targeted_execute_tests") is True,
+            targeted_review_tests=data.get("targeted_review_tests") is True,
             superseded_pull_requests=sorted({int(n) for n in data.get("superseded_pull_requests") or []}),
             closing_issue=_checkpoint_text_field(data, "closing_issue"),
             admission=data.get("admission"),

@@ -245,6 +245,8 @@ def _build_flow_context(
             proxy_attach=proxy_choice.attach_running_proxy,
             mitm_web=bool(args.mitm_web) and proxy_choice.spawn_sidecar,
             allow_overlap=bool(getattr(args, "allow_overlap", False)),
+            targeted_execute_tests=bool(getattr(args, "targeted_execute_tests", False)),
+            targeted_review_tests=bool(getattr(args, "targeted_review_tests", False)),
             superseded_pull_requests=sorted(set(getattr(args, "supersedes", None) or [])),
             closing_issue=_closing_issue(args, target_worktree),
             **kw,

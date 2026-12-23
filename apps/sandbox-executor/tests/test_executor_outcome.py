@@ -8,12 +8,15 @@ import sys
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from sandbox_executor.entrypoint import executor
 from sandbox_executor.entrypoint.execution_args import ExecutionArgs
 from sandbox_executor.entrypoint.executor.outcome import classify_execution_outcome
+from sandbox_executor.entrypoint.executor.pre_push import PrePushPublisher
 from sandbox_executor.entrypoint.executor.run import ExecutionRun
+from sandbox_executor.entrypoint.executor_targeted_run import TargetedSelectionInputs
 from sandbox_executor.ledger import read_merged_rows, read_merged_rows_at_ref
 from sandbox_executor.quota_park import QuotaStop, read_quota_stop
 from sandbox_executor.turns import AuthoringOutcome, TurnResult
@@ -679,6 +682,7 @@ def test_run_impacted_precheck_measures_the_targeted_command(monkeypatch: pytest
 
     assert commands == [["uv", "run", "pytest", "tests/test_reads.py"]]
     assert measurement is not None and (measurement.rate, measurement.exit_code) == (0.0, 1)
+    assert measurement.seconds is not None and measurement.seconds >= 0.0
 
 
 def test_run_impacted_precheck_falls_back_to_the_full_suite_when_the_command_cannot_run(
@@ -748,3 +752,95 @@ def test_a_child_without_a_readable_intent_row_is_reported(tmp_path: Path, capsy
 
     assert run.intent_data == {"branch": f"{PARENT_PLAN}/_"}
     assert f"no readable intents row for sub-intent branch '{CHILD_PLAN}'" in capsys.readouterr().err
+
+
+def _run_for_measurement(targeted: bool) -> SimpleNamespace:
+    return SimpleNamespace(
+        args=SimpleNamespace(targeted_execute_tests=targeted),
+        repo_dir="/w",
+        repo="repo",
+        exec_status="success",
+        plan_content="# Plan\n\n## Touch Set\n\n- `src/app.py`\n",
+        pre_push=SimpleNamespace(target_base=lambda: "release"),
+    )
+
+
+def _record_measurement_seams(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, tuple, dict]]:
+    import sandbox_executor.entrypoint.executor.seams as executor_seams
+
+    calls: list[tuple[str, tuple, dict]] = []
+    for name, mode in (
+        ("measure_targeted_executor_tests", "targeted"),
+        ("measure_executor_tests_with_precheck", "full"),
+    ):
+        monkeypatch.setattr(
+            executor_seams,
+            name,
+            lambda *args, _name=name, _mode=mode, **kw: calls.append((_name, args, kw)) or {"test_mode": _mode},
+        )
+    return calls
+
+
+def test_the_execute_flag_routes_the_measurement_to_the_targeted_run(monkeypatch: pytest.MonkeyPatch) -> None:
+    import sandbox_executor.entrypoint.executor.seams as executor_seams
+
+    calls = _record_measurement_seams(monkeypatch)
+    run = _run_for_measurement(targeted=True)
+
+    assert executor_seams.measure_run_tests(run, "fixer") == {"test_mode": "targeted"}
+    assert calls == [
+        (
+            "measure_targeted_executor_tests",
+            ("/w", "repo", "success"),
+            {"fixer": "fixer", "inputs": TargetedSelectionInputs(run.plan_content, "release")},
+        )
+    ]
+
+
+@pytest.mark.parametrize(("environment", "target_ref"), [("release", "release"), ("", "next"), (None, "next")])
+def test_the_targeted_run_reads_its_changed_paths_against_the_base_of_the_pre_push_sync(
+    monkeypatch: pytest.MonkeyPatch, environment: str | None, target_ref: str
+) -> None:
+    import sandbox_executor.entrypoint.executor.seams as executor_seams
+
+    calls = _record_measurement_seams(monkeypatch)
+    monkeypatch.delenv("HOLON_TARGET_BRANCH", raising=False)
+    if environment is not None:
+        monkeypatch.setenv("HOLON_TARGET_BRANCH", environment)
+    run = _run_for_measurement(targeted=True)
+    run.intent_data = {"target_branch": "next"}
+    run.pre_push = PrePushPublisher(run)
+
+    executor_seams.measure_run_tests(run, "fixer")
+
+    assert [call[2]["inputs"] for call in calls] == [TargetedSelectionInputs(run.plan_content, target_ref)]
+
+
+def test_without_the_execute_flag_the_measurement_keeps_the_precheck_seam_and_its_arguments(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import sandbox_executor.entrypoint.executor.seams as executor_seams
+
+    calls = _record_measurement_seams(monkeypatch)
+
+    assert executor_seams.measure_run_tests(_run_for_measurement(targeted=False), "fixer") == {"test_mode": "full"}
+    assert calls == [
+        (
+            "measure_executor_tests_with_precheck",
+            ("/w", "repo", "success"),
+            {"fixer": "fixer", "touched_paths": ["src/app.py"]},
+        )
+    ]
+
+
+def test_main_records_the_test_mode_and_seconds_in_the_summary_row(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    fields = {"test_pass_rate": 1.0, "test_exit_code": 0, "test_mode": "targeted", "test_seconds": 1.5}
+    monkeypatch.setattr(
+        "sandbox_executor.entrypoint.executor.seams.measure_run_tests", lambda _run, _fixer: dict(fields)
+    )
+
+    summaries, _ = _run_main_with_agent_diff(monkeypatch, tmp_path, "src/app.py\0")
+
+    assert (summaries[0]["test_mode"], summaries[0]["test_seconds"]) == ("targeted", 1.5)

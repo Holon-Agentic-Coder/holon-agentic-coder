@@ -174,6 +174,7 @@ class _ResolverRunOutcome:
     output_tail: str
     quota_park: dict[str, Any] | None = None
     model_step_downs: tuple[dict[str, Any], ...] = ()
+    test_fields: dict[str, Any] = dataclasses.field(default_factory=dict)
 
 
 def _run_resolver_with_step_down(
@@ -237,6 +238,7 @@ def _build_resolver_outcome(
         "rejected_patch_text": read_saved_patch(repo_dir, rejected) if rejected else "",
         "failed_tests": list(rejected.failed_tests) if rejected else [],
         "test_summary": rejected.summary if rejected else None,
+        **result.test_fields,
     }
     if result.quota_park is not None:
         payload[QUOTA_PARK_KEY] = result.quota_park

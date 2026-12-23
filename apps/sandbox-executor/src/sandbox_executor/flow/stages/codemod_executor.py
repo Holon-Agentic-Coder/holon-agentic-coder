@@ -18,6 +18,12 @@ from sandbox_executor.flow.stages.codemod_ops_ast import (
     _touched_paths,
     _validated_codemods,
 )
+from sandbox_executor.flow.stages.targeted_codemod import (
+    _codemod_measurement_args,
+    _codemod_test_fields,
+    _codemod_test_note,
+    _TargetedRequest,
+)
 from sandbox_executor.flow.stages.touch_set_guard import _resolve_effective_touch_set
 from sandbox_executor.git import GitCommandError, run_git
 from sandbox_executor.ledger import atomic_ledger_append, build_execution_id
@@ -165,11 +171,13 @@ def _apply_codemods(repo_dir: str, ops: list[_Codemod]) -> str | None:
     return None
 
 
-def _verification_measurement(repo_dir: str, gate_runner: GateRunner) -> tuple[str | None, TestMeasurement | None]:
+def _verification_measurement(
+    repo_dir: str, gate_runner: GateRunner, targeted: _TargetedRequest | None = None
+) -> tuple[str | None, TestMeasurement | None]:
     if gate_runner(repo_dir, VERIFICATION_GATES[0]) != 0:
         return f"verification gate '{' '.join(VERIFICATION_GATES[0])}' failed", None
     # why: the local_tests seam runs the test gate once so the ledger row carries a real pass rate downstream
-    measurement = local_tests.run_measurement(repo_dir)
+    measurement = local_tests.run_measurement(repo_dir, **(targeted or {}))
     if measurement.exit_code != 0:
         return f"verification gate '{' '.join(VERIFICATION_GATES[1])}' failed", measurement
     return None, measurement
@@ -179,12 +187,6 @@ def _execution_notes_markdown(
     context: FlowContext, exec_id: str, exec_branch: str, ops: list[_Codemod], measurement: TestMeasurement
 ) -> str:
     steps = "\n".join(f"- `{op.op}` on `{op.path}`" for op in ops)
-    detail = (
-        "not measured"
-        if measurement.rate is None
-        else f"test_pass_rate {measurement.rate:.3f} "
-        f"({measurement.passed} passed, {measurement.failed} failed, {measurement.errored} errored)"
-    )
     return f"""# Execution Record: {exec_id}
 
 ## Summary
@@ -199,7 +201,7 @@ execution branch `{exec_branch}` for plan `{context.plan_branch}`; the verificat
 ## Tests Run
 
 - `uv run task lint`: passed (verification gate run by the codemod fast path)
-- `uv run task test`: passed, {detail} (verification gate run by the codemod fast path)
+{_codemod_test_note(measurement)}
 
 ## Actual Metrics
 
@@ -234,6 +236,7 @@ def _summary_row(
         "tests_errored": measurement.errored,
         "test_exit_code": measurement.exit_code,
         "test_source": TEST_SOURCE_STAGE_3,
+        **_codemod_test_fields(measurement),
     }
 
 
@@ -278,14 +281,18 @@ def _restore_execution_tree(
             run_git(args, cwd=repo_dir)
 
 
-def _run_codemods(context: FlowContext, ops: list[_Codemod], gate_runner: GateRunner) -> tuple[int, str | None]:
+def _run_codemods(
+    context: FlowContext, ops: list[_Codemod], gate_runner: GateRunner, touch_set: TouchSet | None = None
+) -> tuple[int, str | None]:
     repo_dir = context.target_worktree
+    changed = [path for op in ops for path in _touched_paths(op)]
+    named = [entry.path for entry in (touch_set.entries if touch_set else ())]
     exec_id, exec_branch = _execution_branch_names(context)
     original_branch = run_git(["rev-parse", "--abbrev-ref", "HEAD"], cwd=repo_dir).stdout.strip()
     before = snapshot_files(
         [
             *ledger_commit_paths(repo_dir, "executions.jsonl"),
-            *(os.path.join(repo_dir, path) for op in ops for path in _touched_paths(op)),
+            *(os.path.join(repo_dir, path) for path in changed),
         ]
     )
     run_git(["checkout", "-q", "-B", exec_branch], cwd=repo_dir)
@@ -294,7 +301,8 @@ def _run_codemods(context: FlowContext, ops: list[_Codemod], gate_runner: GateRu
     try:
         failure = _apply_codemods(repo_dir, ops)
         if failure is None:
-            failure, measurement = _verification_measurement(repo_dir, gate_runner)
+            targeted = _codemod_measurement_args(context, changed, named)
+            failure, measurement = _verification_measurement(repo_dir, gate_runner, targeted)
         if failure is None and measurement is not None:
             _commit_execution(context, exec_id, exec_branch, ops, measurement)
     # why: a non-UTF-8 target raises UnicodeDecodeError (a ValueError), which must still reach the rollback branch
@@ -307,17 +315,14 @@ def _run_codemods(context: FlowContext, ops: list[_Codemod], gate_runner: GateRu
 
 def run_codemod_execution(context: FlowContext, codemods: list[Any], gate_runner: GateRunner = run_command) -> int:
     ops, refusal = _validated_codemods(codemods)
-    refusal = (
-        refusal
-        or _touch_set_refusal(_resolve_effective_touch_set(context), ops)
-        or _missing_target_refusal(context.target_worktree, ops)
-    )
+    touch_set = None if refusal else _resolve_effective_touch_set(context)
+    refusal = refusal or _touch_set_refusal(touch_set, ops) or _missing_target_refusal(context.target_worktree, ops)
     if refusal is not None:
         context.log(f"Stage 3: codemod fast path refused; no file changed: {refusal}")
         return 1
     context.log(f"Stage 3: codemod fast path executing {len(ops)} operation(s) with 0 LLM calls.")
     try:
-        exit_code, failure = _run_codemods(context, ops, gate_runner)
+        exit_code, failure = _run_codemods(context, ops, gate_runner, touch_set)
     # why: RefTooLongError from _execution_branch_names is a ValueError; it must be reported as a refusal, not raised
     except (GitCommandError, OSError, ValueError, subprocess.SubprocessError) as exc:
         context.log(f"Stage 3: codemod fast path refused; no file changed: {exc}")

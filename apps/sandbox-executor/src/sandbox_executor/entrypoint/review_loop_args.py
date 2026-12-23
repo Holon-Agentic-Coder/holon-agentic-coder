@@ -6,6 +6,8 @@ import argparse
 from sandbox_executor.review_ensemble import DEFAULT_ENSEMBLE_SIZE, ENSEMBLE_SIZE_HELP
 from sandbox_executor.review_ensemble_parallel import DEFAULT_REVIEWER_CONCURRENCY
 
+TARGETED_REVIEW_TESTS_FLAG = "--targeted-review-tests"
+
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
@@ -131,6 +133,15 @@ def build_parser() -> argparse.ArgumentParser:
         action="append",
         default=None,
         help="Comma-separated or repeated repository paths to scope a conflict-resolution re-review.",
+    )
+    parser.add_argument(
+        TARGETED_REVIEW_TESTS_FLAG,
+        action="store_true",
+        default=False,
+        help=(
+            "Run only the tests the findings name plus the tests that import the changed modules in every test "
+            "run of the review iteration; merge-request CI stays the full-suite gate."
+        ),
     )
     parser.add_argument(
         "--delta-request",

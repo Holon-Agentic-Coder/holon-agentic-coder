@@ -101,7 +101,7 @@ def sync_review_head(
                 os.path.join(worktree, _hooks._LEDGER_REL),
                 _hooks._execution_id_of(branch, stage, boundary),
             )
-            resolver = _ConflictCodeResolver(context)
+            resolver = _ConflictCodeResolver(context, context.targeted_tests_for(stage))
             req = SyncRequest(
                 worktree, branch, target_branch, stage.value, boundary, ledger, exec_id, probe, resolver, push=push
             )

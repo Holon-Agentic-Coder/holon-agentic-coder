@@ -81,6 +81,25 @@ def test_unmeasured_fields_keep_null_rate_and_error() -> None:
 
     fields = measurement_fields(TestMeasurement(None, None, None, None, 124, "timed out", ""))
     assert fields["test_pass_rate"] is None and fields["test_run_error"] == "timed out"
+    assert fields["test_mode"] == "full" and "test_seconds" not in fields
+
+
+def test_measurement_fields_record_the_mode_and_the_seconds_rounded_to_milliseconds() -> None:
+    from sandbox_executor.entrypoint.test_measurement import TestMeasurement
+
+    fields = measurement_fields(TestMeasurement(1.0, 3, 0, 0, 0, None, "", mode="targeted", seconds=1.23456))
+
+    assert (fields["test_mode"], fields["test_seconds"]) == ("targeted", 1.235)
+    assert "test_run_error" not in fields
+
+
+def test_the_default_failure_loop_reruns_the_selection_it_is_given() -> None:
+    reruns: list[str] = []
+
+    loop = executor_test_run.default_failure_loop("/w", _FakeRepo("E-1/_"), run_selection=lambda: reruns.append("x"))
+    loop.ports.run_selection()
+
+    assert reruns == ["x"]
 
 
 def test_non_success_status_is_not_measured(monkeypatch) -> None:

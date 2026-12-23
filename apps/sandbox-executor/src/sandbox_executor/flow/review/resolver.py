@@ -40,6 +40,7 @@ from sandbox_executor.flow.review.swallowed_review_failure import (
     _logged_resolver_run_failure,
 )
 from sandbox_executor.flow.review.sync_points import finalize_resolver_turn
+from sandbox_executor.flow.review.targeted_local_tests import _resolver_test_summary
 from sandbox_executor.flow_limits import no_fallback_payload_entry
 from sandbox_executor.git import run_git
 from sandbox_executor.ledger import generate_action_id
@@ -217,7 +218,7 @@ def _dispatch_review_resolver(
             rejected_patch=parsed.rejected_patch,
             rejected_patch_text=parsed.rejected_patch_text,
             failed_tests=parsed.failed_tests,
-            test_summary=parsed.test_summary,
+            test_summary=_resolver_test_summary(context, iteration, parsed.test_run, parsed.test_summary),
         )
     except Exception as exc:
         return _logged_resolver_dispatch_failure(target.head_sha, exc)

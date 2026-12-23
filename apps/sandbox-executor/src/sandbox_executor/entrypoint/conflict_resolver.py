@@ -12,9 +12,16 @@ from typing import Any
 from sandbox_executor.agent_runner import get_runner, get_workspace_dir
 from sandbox_executor.budgets import load_budgets
 from sandbox_executor.entrypoint.conflict_resolver_mechanical import resolve_mechanical_paths
-from sandbox_executor.entrypoint.conflict_resolver_verify import AGENT_FAILED, Verdict, run_cmd, verify_resolution
+from sandbox_executor.entrypoint.conflict_resolver_verify import (
+    AGENT_FAILED,
+    Verdict,
+    run_cmd,
+    targeted_verification_step,
+    verify_resolution,
+)
 from sandbox_executor.entrypoint.planner import render_placeholders
 from sandbox_executor.entrypoint.resolver_prompt_delivery import delivered_prompt
+from sandbox_executor.entrypoint.targeted_test_mode import replace_full_suite_steps
 from sandbox_executor.plan_paths import plan_file_for_branch
 from sandbox_executor.resolver_result import bounded_output_tail
 from sandbox_executor.turns import run_turn
@@ -22,6 +29,7 @@ from sandbox_executor.turns import run_turn
 TEMPLATE_PATH = os.path.join("holon-config", "prompts", "conflict_resolver.template.md")
 DECISION_PATH = os.path.join(".holon", "conflict-resolver", "decision.txt")
 TEXT_MAX_CHARS = 20_000
+_VERIFICATION_STEP = "targeted_verification_step"
 _USAGE_LIMIT = re.compile(r"session limit|usage limit|rate limit", re.IGNORECASE)
 _FALLBACK_TEMPLATE = (
     "Resolve every conflict marker in only these files, keeping both sides' behaviour, without any git write; "
@@ -40,6 +48,7 @@ class ResolverInput:
     intent: dict[str, Any]
     plan_path: str
     tier: str
+    targeted_tests: bool = False
 
     @classmethod
     def from_file(cls, path: str) -> ResolverInput:
@@ -60,6 +69,8 @@ class ResolverInput:
             intent=intent if isinstance(intent, dict) else {},
             plan_path=str(data.get("plan_path") or ""),
             tier=str(data.get("tier") or ""),
+            # why: only an exact true turns the targeted verification on; any other value keeps the full suite.
+            targeted_tests=data.get("targeted_tests") is True,
         )
 
 
@@ -119,6 +130,10 @@ def build_prompt(repo_dir: str, request: ResolverInput, decision_file: str) -> s
         "intent_json": json.dumps(request.intent, indent=2),
         "plan_content": _plan_content(repo_dir, request),
     }
+    if request.targeted_tests:
+        # why: the template file stays as it is; the full-suite step is replaced before any value is filled in.
+        template = replace_full_suite_steps(template, "{" + _VERIFICATION_STEP + "}")
+        values[_VERIFICATION_STEP] = targeted_verification_step(repo_dir, request.paths)
     return render_placeholders(template, values)
 
 
@@ -151,12 +166,14 @@ def resolve(repo_dir: str, request: ResolverInput, runner_name: str, model: str)
     os.makedirs(os.path.dirname(decision_file), exist_ok=True)
     if os.path.exists(decision_file):
         os.remove(decision_file)
+    # why: the targeted verification covers every conflicted path, also the ones resolved mechanically.
+    verification = (repo_dir, decision_file, request.paths) if request.targeted_tests else (repo_dir, decision_file)
     _, remaining_paths = resolve_mechanical_paths(repo_dir, request.paths, request.merge_base)
     if not remaining_paths:
-        return verify_resolution(repo_dir, decision_file)
+        return verify_resolution(*verification)
     request = replace(request, paths=tuple(remaining_paths))
     failure = run_agent_turn(repo_dir, runner_name, model, build_prompt(repo_dir, request, decision_file))
-    return failure or verify_resolution(repo_dir, decision_file)
+    return failure or verify_resolution(*verification)
 
 
 def write_result(result_file: str, verdict: Verdict) -> bool:

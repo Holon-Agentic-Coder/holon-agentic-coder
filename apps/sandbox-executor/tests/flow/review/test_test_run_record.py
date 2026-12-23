@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import dataclasses
+import json
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -11,6 +12,7 @@ from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.review.head_test_evidence import _LocalTestOutcome
 from sandbox_executor.flow.review.loop_runtime import _build_iteration_action_record
 from sandbox_executor.flow.review.loop_state import _ReviewLoopState
+from sandbox_executor.flow.review.resolver import ResolverInput, _dispatch_review_resolver
 from sandbox_executor.flow.review.targeted_local_tests import _attach_test_run, _iteration_test_run
 from sandbox_executor.flow.review.test_run_record import (
     SOURCE_CONSOLIDATED_TREE,
@@ -26,6 +28,8 @@ from sandbox_executor.flow.review.test_run_record import (
     started_test_run,
 )
 from sandbox_executor.ledger.merged import read_merged_rows
+from sandbox_executor.resolver_result import RESOLVER_RESULT_MARKER
+from sandbox_executor.review_target import ReviewTarget
 
 REVIEW_TARGET = "https://example.test/pull/7"
 HEAD = "review-head"
@@ -301,3 +305,35 @@ def test_only_a_run_the_gate_started_itself_costs_seconds(tmp_path, source, seco
 
     assert (first["test_seconds"], later["test_seconds"]) == (seconds, 0.0)
     assert len(_test_run_logs(rt.context)) == (1 if seconds else 0)
+
+
+@pytest.mark.parametrize(
+    ("test_run", "recorded"),
+    [
+        ({"test_mode": "full", "test_seconds": 90.5}, [("resolver_pre_push", "full", 90.5, 2)]),
+        ({"test_mode": "targeted", "test_seconds": 1.5}, [("resolver_pre_push", "targeted", 1.5, 2)]),
+        ({"test_mode": "full"}, []),
+    ],
+)
+def test_resolver_pass_without_dispositions_leaves_one_row_and_one_line_for_its_pre_push_run(
+    tmp_path, monkeypatch, test_run, recorded
+):
+    def fake_dispatch(_ctx: FlowContext, _role: str, _args: list[str], *, result_file: str) -> int:
+        result = {RESOLVER_RESULT_MARKER: True, "dispositions": [], "head_sha": "new-head", "tests_passed": True}
+        Path(result_file).write_text(json.dumps({**result, **test_run}), encoding="utf-8")
+        return 0
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr("sandbox_executor.flow.review.resolver._dispatch_role", fake_dispatch)
+    monkeypatch.setattr("sandbox_executor.flow.review.resolver._push_resolver_head", lambda *_a: (True, None))
+    rt, target = _runtime(tmp_path), ReviewTarget(raw="feature", head_branch="feature", head_sha="old-head")
+
+    with recording_test_runs(rt, 2):
+        outcome = _dispatch_review_resolver(rt.context, target, 2, ResolverInput(findings=[]))
+
+    assert (outcome.error, outcome.dispositions) == (None, ())
+    rows = [
+        (r["test_run_source"], r["test_mode"], r["test_seconds"], r["review_iteration"]) for r in _test_run_rows(rt)
+    ]
+    assert rows == recorded
+    assert len(_test_run_logs(rt.context)) == len(recorded)

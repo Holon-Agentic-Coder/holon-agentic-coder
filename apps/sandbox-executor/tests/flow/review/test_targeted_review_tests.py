@@ -271,8 +271,8 @@ def test_iteration_row_carries_a_targeted_run_always_and_a_full_run_only_when_it
 @pytest.mark.parametrize(
     ("test_run", "kept", "logged"),
     [
-        ({"test_mode": "targeted", "test_seconds": 3.26}, True, "iteration 4 ran the targeted tests only (3.3s)."),
-        ({"test_mode": "targeted", "test_seconds": 0.0}, True, "iteration 4 ran the targeted tests only (0.0s)."),
+        ({"test_mode": "targeted", "test_seconds": 3.26}, True, None),
+        ({"test_mode": "targeted", "test_seconds": 0.0}, True, None),
         ({"test_mode": "targeted"}, True, None),
         ({"test_mode": "targeted", "test_seconds": "3.26"}, True, None),
         (

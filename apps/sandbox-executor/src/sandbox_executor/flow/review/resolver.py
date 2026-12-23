@@ -41,6 +41,7 @@ from sandbox_executor.flow.review.swallowed_review_failure import (
 )
 from sandbox_executor.flow.review.sync_points import finalize_resolver_turn
 from sandbox_executor.flow.review.targeted_local_tests import _resolver_test_summary
+from sandbox_executor.flow.review.test_run_record import SOURCE_RESOLVER_PRE_PUSH, note_test_run, started_test_run
 from sandbox_executor.flow_limits import no_fallback_payload_entry
 from sandbox_executor.git import run_git
 from sandbox_executor.ledger import generate_action_id
@@ -208,6 +209,7 @@ def _dispatch_review_resolver(
         err = parsed.error or push_error
         # why: a failed pass carries no dispositions, so its findings stay open and no adjudication row is written.
         dispositions = () if err else deserialize_finding_dispositions(parsed.raw_dispositions, findings, lookup)
+        note_test_run(context, started_test_run(SOURCE_RESOLVER_PRE_PUSH, parsed.test_run, iteration))
         return ResolverOutcome(
             dispositions=dispositions,
             head_sha=parsed.head_sha,

@@ -9,18 +9,30 @@ from typing import Any
 
 from sandbox_executor.flow import FlowContext
 from sandbox_executor.flow.github.ci_wait import CiWaitPolicy, wait_for_pending_ci
+from sandbox_executor.flow.review import streaming_dispatch
 from sandbox_executor.flow.review.ci_inspection import CiInspectionInputs
 from sandbox_executor.flow.review.fixed_run_failures import fixed_run_handover
 from sandbox_executor.flow.review.git_identity import _review_git_env
 from sandbox_executor.flow.review.loop_state import _ReviewLoopState
 from sandbox_executor.flow.review.resolver import ResolverOutcome
-from sandbox_executor.flow.review.streaming_consolidation import _consolidate_with_verification, _ConsolidationRequest
+from sandbox_executor.flow.review.streaming_consolidation import (
+    _consolidate_with_verification,
+    _ConsolidationRequest,
+    _Issue,
+)
 from sandbox_executor.flow.review.streaming_dispatch import (
     _run_streaming_pass,
     _StreamingConfig,
     _StreamingCoordinator,
 )
+from sandbox_executor.flow.review.test_run_record import (
+    SOURCE_RESOLVER_PRE_PUSH,
+    note_test_run,
+    recording_test_runs,
+    started_test_run,
+)
 from sandbox_executor.git import run_git
+from sandbox_executor.ledger.merged import read_merged_rows
 from sandbox_executor.review_report import FindingRow
 from sandbox_executor.review_target import ReviewTarget
 
@@ -529,3 +541,25 @@ def test_a_patch_that_does_not_apply_is_refused_instead_of_committed(tmp_path: P
     assert sha == base_sha and applied == () and error
     assert (repo / "alpha.py").read_text(encoding="utf-8") == "VAL = 1\n"
     assert run_git(["rev-list", "--count", f"{base_sha}..HEAD"], cwd=str(repo)).stdout.strip() == "0"
+
+
+def test_test_run_of_a_worker_resolver_lands_in_the_ledger_of_the_loop(tmp_path: Path, monkeypatch) -> None:
+    ctx = FlowContext(repo_dir=str(tmp_path), agent="a", model="m", token_reduce=False)
+    ledger = str(tmp_path / "executions.jsonl")
+    rt = SimpleNamespace(context=ctx, exec_file=ledger, review_target="feature/streaming", effective_dry_run=False)
+
+    def noting_pass(worker_ctx: FlowContext, _target: ReviewTarget, iteration: int, *_rest: Any) -> ResolverOutcome:
+        reported = {"test_mode": "targeted", "test_seconds": 1.5}
+        note_test_run(worker_ctx, started_test_run(SOURCE_RESOLVER_PRE_PUSH, reported, iteration))
+        return ResolverOutcome(head_sha="b" * 40, pushed=worker_ctx is ctx)
+
+    monkeypatch.setattr(streaming_dispatch, "_run_resolver_pass", noting_pass)
+    coord = _coordinator(ctx, _ci_inputs(_status))
+    with recording_test_runs(rt, 1):
+        issue = coord._resolve_issue(_Issue("issue-1", (LATE_ROW,)))
+        assert not [line for line in ctx.logs if "Test run" in line]
+
+    assert issue.outcome.pushed is False
+    rows = [row for row in read_merged_rows(ledger) if row.get("test_run_source") == "resolver_pre_push"]
+    assert [(row["test_mode"], row["test_seconds"], row["review_iteration"]) for row in rows] == [("targeted", 1.5, 1)]
+    assert len([line for line in ctx.logs if "source resolver_pre_push, test_mode=targeted" in line]) == 1

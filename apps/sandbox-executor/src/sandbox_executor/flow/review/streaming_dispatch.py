@@ -15,6 +15,7 @@ from sandbox_executor.flow.github.ci_failure_detail import gh_detail_lookup
 from sandbox_executor.flow.github.ci_head_checks import CANCELLED_CONCLUSIONS
 from sandbox_executor.flow.github.ci_wait import _notify_transitions, pending_checks_by_name, wait_for_pending_ci
 from sandbox_executor.flow.review import adjudication, carried_findings, fixed_run_failures, local_tests
+from sandbox_executor.flow.review import test_run_record as run_record
 from sandbox_executor.flow.review.ci_failure_routing import DEFECT, NOISE_CLASSES
 from sandbox_executor.flow.review.ci_inspection import CiInspectionInputs
 from sandbox_executor.flow.review.ci_noise_rerun import _dispatch as _rerun_run
@@ -146,6 +147,7 @@ class _StreamingCoordinator:
                 with self._git_lock:
                     worktree = _create_worktree(cfg.context.target_worktree, base, self._root, issue.issue_key)
             worker_ctx = replace(cfg.context, target_worktree=worktree or cfg.context.target_worktree, skip_push=True)
+            run_record.join_recording_window(cfg.context, worker_ctx)
             resolver_input = ResolverInput(list(issue.findings), cfg.action_ids, tuple(cfg.rejected_findings))
             if cfg.run_resolver_fn is None or not worktree:
                 issue.outcome = _run_resolver_pass(

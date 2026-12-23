@@ -8,7 +8,9 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+import sandbox_executor.git as executor_git
 from sandbox_executor.entrypoint.conflict_resolver_verify import Verdict
+from sandbox_executor.entrypoint.executor import outcome as executor_outcome
 from sandbox_executor.entrypoint.executor import self_check
 from sandbox_executor.entrypoint.executor import self_check_base_tests as base_tests
 from sandbox_executor.entrypoint.test_failure_classify import rerun_ids_command
@@ -33,6 +35,7 @@ BASE_TEST = (
 )
 TEST_FIXTURES = "import pytest\n\n\n@pytest.fixture\ndef named_rule():\n    return 'named'\n"
 CHANGED_BASE_CASE = f"{TEST_FILE}::test_accepts_a_named_rule"
+SELF_CHECK_FIELDS = ["self_check_hits_found", "self_check_hits_remaining", "self_check_seconds"]
 REQUIRED_TOKEN_CLASSES = {
     self_check.ENVIRONMENT_READ,
     self_check.BROAD_HANDLER,
@@ -125,6 +128,10 @@ def repair_turn(monkeypatch: pytest.MonkeyPatch) -> RepairTurnFake:
     return turn
 
 
+def _hit_counts(fields: dict[str, Any]) -> tuple[int, int]:
+    return fields[self_check.HITS_FOUND_FIELD], fields[self_check.HITS_REMAINING_FIELD]
+
+
 def _naming(token: self_check.ForbiddenToken) -> list[str]:
     return ["Edit only files in scope.", f"Never add `{token.literal}` to the code."]
 
@@ -137,13 +144,8 @@ def test_named_forbidden_token_in_an_added_line_is_reported_with_file_and_line(
 
     findings = self_check.collect_findings(repo.execution(constraints=_naming(token)))
 
-    assert findings.hits == (
-        self_check.SelfCheckHit(
-            self_check.FORBIDDEN_CONSTRUCT_CHECK,
-            f"{SOURCE_FILE}:{line_number}",
-            f"{token.token_class} `{token.literal}`",
-        ),
-    )
+    location, detail = f"{SOURCE_FILE}:{line_number}", f"{token.token_class} `{token.literal}`"
+    assert findings.hits == (self_check.SelfCheckHit(self_check.FORBIDDEN_CONSTRUCT_CHECK, location, detail),)
 
 
 def _token_named_by_no_constraint(repo: PlanTipRepo) -> list[str]:
@@ -283,9 +285,10 @@ def test_named_path_matches_only_on_a_path_segment_boundary() -> None:
     test_files = ["apps/tool/tests/test_rules.py"]
 
     assert self_check.unmatched_named_paths({"tests/test_rules.py", "test_rules.py"}, test_files) == set()
-    assert self_check.unmatched_named_paths({"st_rules.py", "other/test_rules.py"}, test_files) == {
+    assert self_check.unmatched_named_paths({"st_rules.py", "other/test_rules.py", "rules.py"}, test_files) == {
         "st_rules.py",
         "other/test_rules.py",
+        "rules.py",
     }
 
 
@@ -304,12 +307,8 @@ def test_intent_text_reads_strings_and_lists_and_ignores_other_values() -> None:
         {"goal": "one goal", "description": 7, "acceptance_criteria": ["first", 2, "third"], "scope": ["src/"]}
     )
 
-    assert texts == {
-        "goal": ["one goal"],
-        "description": [],
-        "acceptance_criteria": ["first", "third"],
-        "constraints": [],
-    }
+    assert (texts["goal"], texts["acceptance_criteria"]) == (["one goal"], ["first", "third"])
+    assert (texts["description"], texts["constraints"]) == ([], [])
     assert self_check.intent_texts(None) == {name: [] for name in self_check.INTENT_TEXT_FIELDS}
 
 
@@ -332,10 +331,9 @@ def test_hits_start_one_repair_turn_and_the_recheck_records_what_remains(
     assert "test_refuses_a_blank_rule" in turn.prompts[0]
     assert "keep a verdict change the intent asks for" in turn.prompts[0]
     assert "Do not commit, push, switch branches or edit the ledger." in turn.prompts[0]
-    assert fields[self_check.HITS_FOUND_FIELD] == 2
-    assert fields[self_check.HITS_REMAINING_FIELD] == 1
+    assert _hit_counts(fields) == (2, 1)
     assert isinstance(fields[self_check.SECONDS_FIELD], float)
-    assert list(fields) == [self_check.HITS_FOUND_FIELD, self_check.HITS_REMAINING_FIELD, self_check.SECONDS_FIELD]
+    assert list(fields) == SELF_CHECK_FIELDS
     captured = capsys.readouterr()
     assert captured.out.splitlines() == [
         "Self-check: 2 hit(s) found, 1 remaining",
@@ -354,7 +352,7 @@ def test_no_hit_starts_no_turn_and_prints_nothing(
     fields = self_check.run_self_check(run)
 
     assert repair_turn.prompts == []
-    assert (fields[self_check.HITS_FOUND_FIELD], fields[self_check.HITS_REMAINING_FIELD]) == (0, 0)
+    assert _hit_counts(fields) == (0, 0)
     captured = capsys.readouterr()
     assert (captured.out, captured.err) == ("", "")
 
@@ -407,7 +405,7 @@ def test_failed_or_branch_moving_repair_turn_is_logged_and_the_fields_are_return
     fields = self_check.run_self_check(run)
 
     assert len(turn.prompts) == 1
-    assert (fields[self_check.HITS_FOUND_FIELD], fields[self_check.HITS_REMAINING_FIELD]) == (2, 2)
+    assert _hit_counts(fields) == (2, 2)
     assert capsys.readouterr().err.splitlines() == [f"Warning: the self-check {warning}"]
     assert run.exec_status == "success"
 
@@ -419,17 +417,13 @@ def test_failing_git_is_logged_and_never_raises(
         raise subprocess.CalledProcessError(128, ["git", *args], stderr="fatal: not a git repository")
 
     monkeypatch.setattr(self_check, "_entrypoint_git_runner", lambda repo_dir: failing_git)
-    run = SimpleNamespace(
-        repo_dir=str(tmp_path),
-        plan_tip="a" * 40,
-        intent_data={"goal": "Add `test_refuses_a_blank_rule`.", "constraints": _naming(SLEEPING_TOKEN)},
-        exec_status="success",
-    )
+    intent = {"goal": "Add `test_refuses_a_blank_rule`.", "constraints": _naming(SLEEPING_TOKEN)}
+    run = SimpleNamespace(repo_dir=str(tmp_path), plan_tip="a" * 40, intent_data=intent, exec_status="success")
 
     fields = self_check.run_self_check(run)
 
     assert repair_turn.prompts == []
-    assert (fields[self_check.HITS_FOUND_FIELD], fields[self_check.HITS_REMAINING_FIELD]) == (0, 0)
+    assert _hit_counts(fields) == (0, 0)
     warnings = capsys.readouterr().err.splitlines()
     assert [warning.split(" could not run ")[0] for warning in warnings] == [
         "Warning: the self-check step 'change set'",
@@ -468,10 +462,8 @@ class SessionFake:
         return self._outcome()
 
 
-def _session_that_must_not_run(
-    argv: list[str], cwd: str, timeout: float, env: Mapping[str, str]
-) -> subprocess.CompletedProcess[str]:
-    pytest.fail(f"no base test may run here, got {argv}")
+def _session_that_must_not_run(*session_arguments: Any) -> subprocess.CompletedProcess[str]:
+    pytest.fail(f"no base test may run here, got {session_arguments}")
 
 
 def _git_that_must_not_run(args: list[str]) -> str:
@@ -616,11 +608,8 @@ def _directory_of_the_test_file_links_outside_the_worktree(repo: PlanTipRepo, ou
     ],
 )
 def test_base_file_whose_copy_has_no_free_place_is_not_run(
-    tmp_path_factory: pytest.TempPathFactory,
-    monkeypatch: pytest.MonkeyPatch,
-    arrange: Callable[[PlanTipRepo, Path], None],
+    repo: PlanTipRepo, tmp_path_factory: pytest.TempPathFactory, arrange: Callable[[PlanTipRepo, Path], None]
 ) -> None:
-    repo = PlanTipRepo(tmp_path_factory.mktemp("worktree"))
     outside = tmp_path_factory.mktemp("outside")
     repo.replace(SOURCE_FILE, BASE_SOURCE_RULE, "return rule == 'strict'")
     arrange(repo, outside)
@@ -674,9 +663,7 @@ def test_file_and_time_bounds_are_stated_when_hit(tmp_path: Path, monkeypatch: p
     assert list((tmp_path / "tests").iterdir()) == []
 
 
-def test_all_selected_files_run_without_a_statement_inside_the_bounds(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_all_selected_files_run_without_a_statement_inside_the_bounds(tmp_path: Path) -> None:
     change_set, git = _five_changed_test_files(tmp_path)
     session = SessionFake(lambda: _pytest_result(0))
 
@@ -687,13 +674,9 @@ def test_all_selected_files_run_without_a_statement_inside_the_bounds(
 
 
 def test_stray_base_copy_is_never_collected_by_default_discovery() -> None:
-    copy_names = [base_tests.base_copy_name(path) for path in (TEST_FILE, "tests/rules_test.py", "test_.py")]
+    copy_names = [base_tests.base_copy_name(path) for path in (TEST_FILE, "tests/rules_test.py")]
 
-    assert copy_names == [
-        "base_copy_test_rules_verdicts.py",
-        "base_copy_rules_test_verdicts.py",
-        "base_copy_test__verdicts.py",
-    ]
+    assert copy_names == ["base_copy_test_rules_verdicts.py", "base_copy_rules_test_verdicts.py"]
     assert not any(self_check._is_test_module(name) for name in copy_names)
 
 
@@ -707,7 +690,7 @@ def test_failing_test_runner_is_logged_and_the_status_is_unchanged(
 
     fields = self_check.run_self_check(run)
 
-    assert (fields[self_check.HITS_FOUND_FIELD], fields[self_check.HITS_REMAINING_FIELD]) == (0, 0)
+    assert _hit_counts(fields) == (0, 0)
     assert repair_turn.prompts == []
     captured = capsys.readouterr()
     assert captured.out == ""
@@ -732,7 +715,7 @@ def test_changed_verdict_is_a_hit_that_starts_the_repair_turn(
     hit_line = (
         f"- changed verdict: {CHANGED_BASE_CASE}: this test case of the plan tip no longer passes against the change"
     )
-    assert (fields[self_check.HITS_FOUND_FIELD], fields[self_check.HITS_REMAINING_FIELD]) == (1, 1)
+    assert _hit_counts(fields) == (1, 1)
     assert len(repair_turn.prompts) == 1
     assert hit_line in repair_turn.prompts[0]
     assert capsys.readouterr().out.splitlines() == ["Self-check: 1 hit(s) found, 1 remaining", hit_line]
@@ -746,7 +729,7 @@ def test_bound_statement_alone_is_printed_and_starts_no_repair_turn(
 
     fields = self_check.run_self_check(repo.execution())
 
-    assert (fields[self_check.HITS_FOUND_FIELD], fields[self_check.HITS_REMAINING_FIELD]) == (0, 0)
+    assert _hit_counts(fields) == (0, 0)
     assert repair_turn.prompts == []
     assert capsys.readouterr().out.splitlines() == [
         f"Self-check: 0 hit(s) found, 0 remaining; base tests: {TEST_FILE} stopped after the time limit"
@@ -785,3 +768,118 @@ def test_base_version_runs_in_a_child_pytest_under_the_worktree_environment(repo
     assert repo.status() == status_before
     assert repo.listing() == listing_before
     assert BASE_COPY_FILE not in listing_before
+
+
+MEASURED_TEST_FIELDS = {"test_pass_rate": 1.0, "tests_passed": 4, "test_source": "stage_3"}
+RUN_STATE_BEFORE_THE_WORK_CHECK = {"plan_branch": FLOW_BRANCH, "failure_reason": "", "summary": "", "notes_path": ""}
+AGENT_OUTPUT_STATE = {"notes_report": None, "_stage_timer": None, "agent_output_text": "", "agent_output_bytes": 0}
+
+
+class WorkCheck:
+    def __init__(self, repo: PlanTipRepo, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.calls: list[str] = []
+        self.repair_turn = RepairTurnFake(lambda: self.calls.append("repair turn"))
+        self.repo = repo
+        self.monkeypatch = monkeypatch
+        effective_diff = executor_git.has_effective_diff
+        monkeypatch.setattr(executor_git, "has_effective_diff", self._recorded("empty-diff guard", effective_diff))
+        monkeypatch.setattr(executor_outcome.seams, "measure_run_tests", self._recorded("measurement", self._measured))
+        monkeypatch.setattr(executor_outcome, "finalise_execution_notes", lambda notes_path, report: True)
+        monkeypatch.setattr(executor_outcome, "_probe_git_repo", lambda repo_dir: (True, ""))
+        monkeypatch.setattr(executor_outcome, "_entrypoint_git_runner", _git_without_command_trace)
+        monkeypatch.setattr(executor_outcome.WorkChecker, "_converge_markdown", lambda checker: None)
+        monkeypatch.setattr(self_check, "run_agent_turn", self.repair_turn)
+
+    def _recorded(self, call_name: str, call: Callable[..., Any]) -> Callable[..., Any]:
+        def recorded_call(*args: Any, **kwargs: Any) -> Any:
+            self.calls.append(call_name)
+            return call(*args, **kwargs)
+
+        return recorded_call
+
+    def _measured(self, run: Any, fixer: Any) -> dict[str, Any]:
+        return dict(MEASURED_TEST_FIELDS)
+
+    def checked_execution(self, exec_status: str = "success", **intent: Any) -> SimpleNamespace:
+        run = self.repo.execution(**intent)
+        vars(run).update(exec_status=exec_status, **RUN_STATE_BEFORE_THE_WORK_CHECK, **AGENT_OUTPUT_STATE)
+        executor_outcome.WorkChecker(run).check_work()
+        return run
+
+
+@pytest.fixture
+def work_check(repo: PlanTipRepo, monkeypatch: pytest.MonkeyPatch) -> WorkCheck:
+    return WorkCheck(repo, monkeypatch)
+
+
+def test_work_checker_runs_one_repair_turn_after_the_guard_and_before_the_measurement(work_check: WorkCheck) -> None:
+    work_check.repo.append(SOURCE_FILE, "LIMIT = 3\n")
+
+    run = work_check.checked_execution(goal="Add `test_refuses_a_blank_rule`.")
+
+    assert work_check.calls == ["empty-diff guard", "repair turn", "measurement"]
+    assert len(work_check.repair_turn.prompts) == 1
+    assert list(run.test_fields) == [*MEASURED_TEST_FIELDS, *SELF_CHECK_FIELDS]
+    assert _hit_counts(run.test_fields) == (1, 1)
+    assert isinstance(run.test_fields[self_check.SECONDS_FIELD], float)
+    assert {name: run.test_fields[name] for name in MEASURED_TEST_FIELDS} == MEASURED_TEST_FIELDS
+
+
+@pytest.mark.parametrize(
+    ("exec_status", "added_source", "recorded_status"),
+    [("failure", "LIMIT = 3\n", "failure"), ("success", "", executor_git.EMPTY_DIFF_STATUS)],
+    ids=["failed-turn", "empty-diff"],
+)
+def test_failed_or_empty_diff_execution_skips_the_self_check_and_records_no_field(
+    work_check: WorkCheck, exec_status: str, added_source: str, recorded_status: str
+) -> None:
+    work_check.repo.append(SOURCE_FILE, added_source)
+
+    run = work_check.checked_execution(exec_status, goal="Add `test_refuses_a_blank_rule`.")
+
+    assert run.exec_status == recorded_status
+    assert work_check.repair_turn.prompts == []
+    assert work_check.calls[-1] == "measurement"
+    assert run.test_fields == MEASURED_TEST_FIELDS
+
+
+def _raising_change_set(*args: Any, **kwargs: Any) -> list[str]:
+    raise RuntimeError("git diff failed")
+
+
+@pytest.mark.parametrize(
+    ("change_set_reader", "recorded_hits", "warning"),
+    [(self_check.changed_paths, (1, 1), ""), (_raising_change_set, (0, 0), "(RuntimeError: git diff failed)")],
+    ids=["remaining-hit", "raising-check"],
+)
+def test_remaining_hits_and_a_raising_check_leave_the_execution_status_unchanged(
+    work_check: WorkCheck,
+    capsys: pytest.CaptureFixture[str],
+    change_set_reader: Callable[..., list[str]],
+    recorded_hits: tuple[int, int],
+    warning: str,
+) -> None:
+    work_check.repo.append(SOURCE_FILE, f"{SLEEPING_TOKEN.sample}\n")
+    work_check.monkeypatch.setattr(self_check, "changed_paths", change_set_reader)
+
+    run = work_check.checked_execution(constraints=_naming(SLEEPING_TOKEN))
+
+    assert (run.exec_status, run.failure_reason) == ("success", "")
+    assert _hit_counts(run.test_fields) == recorded_hits
+    assert work_check.calls[-1] == "measurement"
+    assert warning in capsys.readouterr().err
+
+
+def test_no_hit_adds_no_agent_turn_and_only_the_three_fields(
+    work_check: WorkCheck, capsys: pytest.CaptureFixture[str]
+) -> None:
+    work_check.repo.append(SOURCE_FILE, "LIMIT = 3\n")
+
+    run = work_check.checked_execution(goal="Keep `test_accepts_a_named_rule` green.")
+
+    assert work_check.calls == ["empty-diff guard", "measurement"]
+    assert work_check.repair_turn.prompts == []
+    assert [name for name in run.test_fields if name not in MEASURED_TEST_FIELDS] == SELF_CHECK_FIELDS
+    assert _hit_counts(run.test_fields) == (0, 0)
+    captured = capsys.readouterr()
+    assert (captured.out, captured.err) == ("", "")

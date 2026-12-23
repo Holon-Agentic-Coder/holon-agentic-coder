@@ -1,18 +1,39 @@
 from __future__ import annotations
 
+import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from sandbox_executor.flow.context import FlowContext
-from sandbox_executor.flow.git_refs import LOCAL_HEAD_REF_PREFIX, ORIGIN_REF_PREFIX, _origin_has_branch
-from sandbox_executor.flow.stages.plan_child import _highest_plan_revision
+from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult
+from sandbox_executor.flow.dispatch import _stage_failure
+from sandbox_executor.flow.git_refs import (
+    LOCAL_HEAD_REF_PREFIX,
+    ORIGIN_REF_PREFIX,
+    _branch_prefix_refspec,
+    _fetch_refspecs_error,
+    _origin_has_branch,
+)
+from sandbox_executor.flow.stages.plan_child import (
+    _ChildPlanHost,
+    _ChildPlanSteps,
+    _expected_plan_branch,
+    _highest_plan_revision,
+    _publish_child_plan,
+)
+from sandbox_executor.flow.stages.plan_resume import _missing_reason
+from sandbox_executor.flow.stages.plan_support import dry_run_plan_result
+from sandbox_executor.flow.stages.stage_support import stage_success
 from sandbox_executor.ledger import read_merged_rows_at_ref
 from sandbox_executor.naming import parse_stage_id
-from sandbox_executor.plan_paths import is_child_plan_branch, is_row_of_execution
+from sandbox_executor.plan_paths import is_child_plan_branch, is_row_of_execution, plan_file_for_branch
 from sandbox_executor.ref_names import execution_id_of, from_branch_ref, to_branch_ref
 
 AMENDMENT_IN_PLACE_KEY = "amendment_in_place"
+REVISE_PLAN_TOKEN = "--revise-plan="
+ADOPT_REVISION = "adopt"
+PUBLISH_REVISION = "publish"
+REVISE_IN_PLACE = "revise"
 _PROBE_FAILURES = (OSError, TimeoutError)
 
 
@@ -96,3 +117,114 @@ def snapshot_in_place_amendment(context: FlowContext, changed_fields: Sequence[s
     except _PROBE_FAILURES:
         return None
     return InPlaceAmendment(tuple(changed_fields), plan_branch, plan_revision, execution_branch, summaries)
+
+
+@dataclass(frozen=True)
+class InPlaceReplan:
+    plan_branch: str
+    baseline_revision: int
+    origin_revision: int
+    local_revision: int
+    action: str
+
+    def describe(self) -> str:
+        if self.action == ADOPT_REVISION:
+            return (
+                f"revision {self.origin_revision} of the plan on '{self.plan_branch}' was written after the "
+                f"amendment (recorded at revision {self.baseline_revision}) and is adopted"
+            )
+        if self.action == PUBLISH_REVISION:
+            return (
+                f"the unpublished revision {self.local_revision} of the plan on '{self.plan_branch}' was written "
+                f"after the amendment (recorded at revision {self.baseline_revision}) and is published and adopted"
+            )
+        return (
+            f"the plan on '{self.plan_branch}' (revision {self.origin_revision}) predates the amendment and is "
+            f"revised in place as revision {self.origin_revision + 1}"
+        )
+
+
+def _replan_action(repo_dir: str, branch: str, baseline: int, origin: int, local: int) -> str:
+    if origin > baseline and not _missing_reason(repo_dir, branch, f"{ORIGIN_REF_PREFIX}{branch}"):
+        return ADOPT_REVISION
+    if local > max(origin, baseline) and not _missing_reason(repo_dir, branch, f"{LOCAL_HEAD_REF_PREFIX}{branch}"):
+        return PUBLISH_REVISION
+    return REVISE_IN_PLACE
+
+
+def in_place_replan(context: FlowContext, intent_prefix: str) -> InPlaceReplan | None:
+    recorded = recorded_in_place_amendment(context.intent_data)
+    if recorded is None or str(context.intent_data.get("replan_feedback") or "").strip():
+        return None
+    branch, repo_dir = recorded.plan_branch, context.target_worktree
+    # why: a later re-plan moved the flow to another plan branch, which the recorded amendment no longer describes
+    if context.plan_branch != branch or not is_amendable_in_place(context):
+        return None
+    if from_branch_ref(context.intent_branch or "") != intent_prefix or not _origin_has_branch(repo_dir, branch):
+        return None
+    origin, local = (
+        _highest_plan_revision(repo_dir, branch, f"{prefix}{branch}")
+        for prefix in (ORIGIN_REF_PREFIX, LOCAL_HEAD_REF_PREFIX)
+    )
+    action = _replan_action(repo_dir, branch, recorded.plan_revision, origin, local)
+    return InPlaceReplan(branch, recorded.plan_revision, origin, local, action)
+
+
+def revise_plan_args(context: FlowContext, intent_prefix: str) -> list[str]:
+    replan = in_place_replan(context, intent_prefix)
+    # why: a planner dispatched for an amendment applied in place must never mint a plan branch of its own
+    return [] if replan is None else [f"{REVISE_PLAN_TOKEN}{replan.plan_branch}"]
+
+
+class _AmendedPlanSteps(_ChildPlanSteps):
+    @property
+    def child_branch(self: _ChildPlanHost) -> str:
+        recorded = recorded_in_place_amendment(self.context.intent_data)
+        return recorded.plan_branch if recorded is not None else to_branch_ref(self.intent_prefix)
+
+    def try_fast_path(self) -> bool:
+        # why: the fast path publishes a new plan branch, and an amendment applied in place never creates one
+        return False
+
+    def adopt_existing(self: _ChildPlanHost) -> StageResult | None:
+        context, branch = self.context, self.child_branch
+        replan = in_place_replan(context, self.intent_prefix)
+        if replan is None:
+            error = f"Plan stage failed: origin no longer holds the plan branch '{branch}' of the in-place amendment."
+            return _stage_failure(context, FlowStage.PLAN, self.start_time, error)
+        if replan.action == PUBLISH_REVISION and (error := _publish_child_plan(context, branch)) is not None:
+            return _stage_failure(context, FlowStage.PLAN, self.start_time, f"Plan stage failed: {error}")
+        context.log(f"Stage 2 (amendment in place): {replan.describe()}; no plan branch is created.")
+        if replan.action != REVISE_IN_PLACE:
+            self.plan_branch = branch
+        return None
+
+
+def dry_run_plan_stage(
+    context: FlowContext, start_time: str, intent_prefix: str, consulted_ids: list[str]
+) -> StageResult:
+    if recorded_in_place_amendment(context.intent_data) is not None:
+        fetch_error = _fetch_refspecs_error(context.target_worktree, [_branch_prefix_refspec(intent_prefix)])
+        if fetch_error is not None:
+            context.log(
+                f"Stage 2 (dry run): could not fetch '{intent_prefix}' ({fetch_error}); using the refs present."
+            )
+    replan = in_place_replan(context, intent_prefix)
+    if replan is None:
+        plan_branch = _expected_plan_branch(context, intent_prefix, int(time.time()))
+        return dry_run_plan_result(context, start_time, plan_branch, consulted_ids)
+    context.plan_branch = replan.plan_branch
+    context.log(
+        f"Stage 2 (dry run, amendment in place): planner dispatch skipped; {replan.describe()}; "
+        "no plan branch would be created."
+    )
+    payload = {
+        "plan_id": from_branch_ref(replan.plan_branch).rsplit("/", 1)[-1],
+        "plan_branch": replan.plan_branch,
+        "plan_file": plan_file_for_branch(replan.plan_branch),
+        "metrics": {},
+        "consulted_knowledge_ids": consulted_ids,
+        "dry_run": True,
+        "plan_adoption": replan.action,
+    }
+    return stage_success(context, FlowStage.PLAN, "plan", start_time, payload)

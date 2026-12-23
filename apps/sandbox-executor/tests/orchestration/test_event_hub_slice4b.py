@@ -51,7 +51,8 @@ class _FakeRestClient(RestClient):
         self._response, self._error = response, error
         self.get_pr_calls: list[int] = []
 
-    def get_pr(self, number: int) -> RestResponse:
+    def get(self, repo_path: str) -> RestResponse:
+        number = int(repo_path.removeprefix("pulls/"))
         self.get_pr_calls.append(number)
         if self._error is not None:
             raise self._error

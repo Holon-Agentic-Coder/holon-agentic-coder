@@ -56,14 +56,16 @@ class GitHubIssues:
         completed = adapter.gh(args, self.repo_dir)
         return GhResult(True, completed.returncode, completed.stdout, completed.stderr)
 
-    def view(self, number: int) -> GhResult:
-        return self._spawn(["issue", "view", str(number), "--json", _ISSUE_VIEW_FIELDS])
-
-    def labels(self, number: int) -> GhResult:
-        return self._spawn(["issue", "view", str(number), "--json", "labels"])
-
     def blocked_by(self, number: int) -> GhResult:
-        return self._spawn(["api", f"repos/{{owner}}/{{repo}}/issues/{number}/dependencies/blocked_by?per_page=100"])
+        endpoint = f"repos/{{owner}}/{{repo}}/issues/{number}/dependencies/blocked_by?per_page=100"
+        result = self._spawn(["api", endpoint])
+        if not result.ok:
+            logger.warning(
+                "GitHub was unreachable while reading the blocked-by links of issue #%s; continuing: %s",
+                number,
+                result.output,
+            )
+        return result
 
 
 def _mentions(text: str, markers: tuple[str, ...]) -> bool:
@@ -99,7 +101,7 @@ def _open_issue_context(issue: dict[str, Any], number: int) -> tuple[dict[str, A
 
 
 def load_open_issue(issues: GitHubIssues, number: int) -> tuple[dict[str, Any] | None, str | None]:
-    result = issues.view(number)
+    result = issues._spawn(["issue", "view", str(number), "--json", _ISSUE_VIEW_FIELDS])
     if (issue := _viewed_issue(result)) is not None:
         return _open_issue_context(issue, number)
     if result.available and _mentions(result.output, _MISSING_ISSUE_MARKERS):
@@ -128,7 +130,7 @@ def _report_label_failure(action: str, number: int, label: str, result: GhResult
 
 # why: only the maintainer's merge closes the issue, so the abandon/scrap path never calls 'gh issue close'
 def release_work_item(issues: GitHubIssues, number: int) -> bool:
-    read = issues.labels(number)
+    read = issues._spawn(["issue", "view", str(number), "--json", "labels"])
     names = _label_names(read)
     if names is None:
         logger.warning("Could not read the column status labels on GitHub issue #%s: %s", number, read.output)

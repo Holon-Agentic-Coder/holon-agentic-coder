@@ -217,10 +217,6 @@ def _git_show_text(repo_dir: str, ref: str, path: str) -> str | None:
     return res.stdout
 
 
-def _read_ledger_rows(repo_dir: str, ref: str, ledger_name: str) -> list[dict[str, Any]]:
-    return read_merged_rows_at_ref(repo_dir, ref, ledger_name, git=run_git)
-
-
 def _append_superseding_execution_row(
     context: FlowContext, exec_branch: str, row: dict[str, Any], base_ref: str | None = None
 ) -> str | None:
@@ -331,7 +327,7 @@ def _execution_effective_diff(
     plan_ref, exec_ref, source, ref_error = _resolve_effective_diff_refs(repo_dir, plan_branch, execution_branch)
     if ref_error or not plan_ref or not exec_ref:
         return None, ref_error or f"cannot resolve '{plan_branch}' and '{execution_branch}'"
-    if _integrated_plan_recorded(_read_ledger_rows(repo_dir, exec_ref, "executions.jsonl"), plan_branch):
+    if _integrated_plan_recorded(read_merged_rows_at_ref(repo_dir, exec_ref, "executions.jsonl"), plan_branch):
         mounted = workspace_mounted() if source == ORIGIN_REMOTE else None
         origin = None if mounted is None else OriginFetch(mounted, _fetch_refspecs_error, _unfetched_branch_message)
         return _combined_diff_verdict(repo_dir, (execution_branch, exec_ref), target_branch, origin, source)

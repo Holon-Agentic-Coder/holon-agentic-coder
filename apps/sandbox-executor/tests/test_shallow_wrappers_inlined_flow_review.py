@@ -17,7 +17,8 @@ REMOVED_WRAPPERS_BY_MODULE: dict[str, frozenset[str]] = {
     "approval_gates.py": frozenset({"approved"}),
     "ci_noise_rerun.py": frozenset({"_detail_lookup_of"}),
     "consolidated_verification.py": frozenset({"_passed_verdict", "_failed_verdict", "_command_output"}),
-    "head_test_evidence.py": frozenset({"_ci_wait_bound_spent"}),
+    "delta_review_git.py": frozenset({"_lines", "diff", "merge_commits"}),
+    "head_test_evidence.py": frozenset({"_ci_wait_bound_spent", "_needs_ci_registration"}),
     "iteration_attribution.py": frozenset({"wall_seconds"}),
     "ledger_commit.py": frozenset({"_is_review_push_batching"}),
     "loop.py": frozenset({"_head_under_review", "_pr_head_of_review_target"}),
@@ -29,24 +30,6 @@ REMOVED_WRAPPERS_BY_MODULE: dict[str, frozenset[str]] = {
 }
 
 DELETED_MODULES = ("resolver_failure.py",)
-
-_GIT_FACADE = (
-    "DeltaRepo git facade member: keeps the argv and the private _git runner out of the scoped-review decision"
-)
-_TEST_GATE_MEMBER = "test-gate member read by ci_inspection and duck-typed by seven CI test fakes"
-
-JUSTIFIED_SEAMS_BY_MODULE: dict[str, dict[str, str]] = {
-    "delta_review_git.py": {"merge_commits": _GIT_FACADE, "changed_paths": _GIT_FACADE, "diff": _GIT_FACADE},
-    "local_tests.py": {"needs_ci_registration": _TEST_GATE_MEMBER},
-    "approval_fingerprint.py": {
-        "fingerprints_match": (
-            "empty-safe fingerprint equality shared by calibrate, carry-over, coverage, adjudication, approval gate"
-        )
-    },
-    "carried_findings.py": {
-        "_all_carried_ci_rows": "non-empty all-CI-rows predicate shared by four carried-finding settlement paths"
-    },
-}
 
 
 def defined_function_names(module_file: Path) -> set[str]:
@@ -65,15 +48,14 @@ def test_deleted_wrapper_module_stays_deleted(module_name: str) -> None:
     assert not (FLOW_REVIEW / module_name).exists()
 
 
-def test_flow_review_shallow_wrappers_are_exactly_the_justified_seams() -> None:
-    found = {
+def test_flow_review_defines_no_shallow_wrapper() -> None:
+    found = [
         (path.name, finding.name)
         for path in sorted(FLOW_REVIEW.glob("*.py"))
         if path.is_file()
         for finding in check_shallow_wrappers.scan_file(path, FLOW_REVIEW)[1]
-    }
-    justified = {(module, name) for module, names in JUSTIFIED_SEAMS_BY_MODULE.items() for name in names}
-    assert found == justified
+    ]
+    assert found == []
 
 
 def test_guard_detects_a_reintroduced_shallow_wrapper() -> None:

@@ -3,7 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from sandbox_executor.flow import FlowContext, FlowStage, StageResult, at_flow_start, at_stage_boundary
+from sandbox_executor.flow import FlowContext, FlowStage, StageResult, at_stage_boundary
 from sandbox_executor.flow.partial_salvage import _salvage_before_plan_checkout
 from sandbox_executor.flow.target_sync_result import SyncBoundary
 
@@ -61,7 +61,7 @@ def _execute_context(work: Path) -> FlowContext:
 
 def _run_boundary(context: FlowContext, boundary: SyncBoundary) -> StageResult | None:
     if boundary is SyncBoundary.FLOW_START:
-        return at_flow_start(context, FlowStage.EXECUTE)
+        return at_stage_boundary(context, FlowStage.EXECUTE, SyncBoundary.FLOW_START)
     return at_stage_boundary(context, FlowStage.EXECUTE, boundary)
 
 
@@ -137,7 +137,7 @@ def test_clean_worktree_makes_no_salvage_commit_and_the_sync_merges_as_before(
     context = _execute_context(work)
     head_before = _git(work, "rev-parse", "HEAD")
 
-    failure = at_flow_start(context, FlowStage.EXECUTE)
+    failure = at_stage_boundary(context, FlowStage.EXECUTE, SyncBoundary.FLOW_START)
 
     assert failure is None
     assert _git(work, "rev-parse", "HEAD") == head_before
@@ -155,7 +155,7 @@ def test_dirty_non_execution_branch_commits_nothing_and_keeps_the_checkout_refus
     head_before = _git(work, "rev-parse", "HEAD")
     _write(work, APP, "x = 1\n")
 
-    failure = at_flow_start(context, FlowStage.EXECUTE)
+    failure = at_stage_boundary(context, FlowStage.EXECUTE, SyncBoundary.FLOW_START)
 
     assert failure is not None
     assert CHECKOUT_REFUSAL in (failure.error or "")
@@ -194,7 +194,7 @@ def test_execute_salvage_without_a_touch_set_is_skipped_with_an_accurate_log(
     head_before = _git(work, "rev-parse", "HEAD")
     _write(work, NEW, "n = 1\n")
 
-    at_flow_start(context, FlowStage.EXECUTE)
+    at_stage_boundary(context, FlowStage.EXECUTE, SyncBoundary.FLOW_START)
 
     assert _salvage_commits(work, head_before) == []
     assert_log_lines(context.logs, "no touch set resolved")
@@ -208,6 +208,6 @@ def test_clean_worktree_without_a_touch_set_logs_no_salvage_skip(
     context = _execute_context(work)
     context.intent_data = {"intent_id": "I-1", "slug": "x", "target_branch": "main"}
 
-    at_flow_start(context, FlowStage.EXECUTE)
+    at_stage_boundary(context, FlowStage.EXECUTE, SyncBoundary.FLOW_START)
 
     assert_log_lines(context.logs, absent=("no touch set resolved",))

@@ -253,7 +253,7 @@ class TestAdoptExecutionBranch:
         monkeypatch.setattr(f"{OUTCOME}._fetch_refspecs_error", lambda *_a, **_kw: None)
         monkeypatch.setattr(f"{OUTCOME}._discover_child_branch", discover)
         monkeypatch.setattr(f"{OUTCOME}._track_local_branch", track)
-        monkeypatch.setattr(f"{OUTCOME}._read_ledger_rows", lambda *_a, **_kw: [row])
+        monkeypatch.setattr(f"{OUTCOME}.read_merged_rows_at_ref", lambda *_a, **_kw: [row])
         stage = prepared_stage(ctx, exec_branch="", summary_row=None, base_payload={}, exit_code=0)
         assert stage.adopt_execution_branch() is None
         assert discover.calls[-1][1] == {"before": {EARLIER}, "preferred_suffix": "-CLA-CO5.5"}
@@ -514,7 +514,7 @@ def test_step_down_redispatches_the_executor_on_the_next_rung_with_its_partial_h
     rows = [[summary_row("failure", summary=QUOTA_SUMMARY)], [summary_row()]]
     result, mocks = run_stage3(
         ctx,
-        _read_ledger_rows={"side_effect": rows},
+        read_merged_rows_at_ref={"side_effect": rows},
         _republish_recorded_execution={"return_value": (None, None)},
         _newest_partial_head={"return_value": (partial, "partial-sha")},
     )
@@ -530,7 +530,7 @@ def test_step_down_redispatches_the_executor_on_the_next_rung_with_its_partial_h
 
 def test_quota_failures_walk_the_ladder_then_park_on_the_last_rung(ctx):
     quota_row = [summary_row("failure", summary=QUOTA_SUMMARY)]
-    result, mocks = run_stage3(ctx, _read_ledger_rows={"return_value": quota_row})
+    result, mocks = run_stage3(ctx, read_merged_rows_at_ref={"return_value": quota_row})
 
     assert result.status == StageStatus.FAILED
     assert [call.args[2][2] for call in mocks["_dispatch_role"].call_args_list] == [
@@ -546,7 +546,7 @@ def test_quota_failures_walk_the_ladder_then_park_on_the_last_rung(ctx):
 
 
 def test_non_quota_failure_makes_exactly_one_attempt(ctx):
-    result, mocks = run_stage3(ctx, _read_ledger_rows={"return_value": [summary_row("failure")]})
+    result, mocks = run_stage3(ctx, read_merged_rows_at_ref={"return_value": [summary_row("failure")]})
 
     assert result.status == StageStatus.FAILED
     assert mocks["_dispatch_role"].call_count == 1

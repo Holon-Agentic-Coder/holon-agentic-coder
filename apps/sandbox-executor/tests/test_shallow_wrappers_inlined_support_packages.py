@@ -24,8 +24,6 @@ REMOVED_WRAPPERS_BY_MODULE: dict[str, frozenset[str]] = {
     "runners/registry.py": frozenset({"runner_spec_for"}),
 }
 
-JUSTIFIED_SEAMS_BY_MODULE: dict[str, dict[str, str]] = {}
-
 
 def defined_function_names(module_file: Path) -> set[str]:
     tree = ast.parse(module_file.read_text(encoding="utf-8"), filename=str(module_file))
@@ -39,22 +37,16 @@ def test_inlined_wrapper_is_not_redefined(module_name: str) -> None:
 
 
 @pytest.mark.parametrize("package", SUPPORT_PACKAGES)
-def test_package_shallow_wrappers_are_exactly_the_justified_seams(package: str) -> None:
+def test_support_package_defines_no_shallow_wrapper(package: str) -> None:
     module_files = sorted((PACKAGE_ROOT / package).rglob("*.py"))
     assert PACKAGE_ROOT / package / "__init__.py" in module_files
     assert len(module_files) > 1
-    found = {
+    found = [
         (path.relative_to(PACKAGE_ROOT).as_posix(), finding.name)
         for path in module_files
         for finding in check_shallow_wrappers.scan_file(path, PACKAGE_ROOT)[1]
-    }
-    justified = {
-        (module, name)
-        for module, names in JUSTIFIED_SEAMS_BY_MODULE.items()
-        for name in names
-        if module.startswith(f"{package}/")
-    }
-    assert found == justified
+    ]
+    assert found == []
 
 
 def test_guard_detects_a_reintroduced_shallow_wrapper(tmp_path: Path) -> None:

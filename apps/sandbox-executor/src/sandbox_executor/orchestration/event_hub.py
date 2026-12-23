@@ -24,6 +24,7 @@ from sandbox_executor.orchestration.event_hub_store import EventHubStore, EventI
 from sandbox_executor.orchestration.event_hub_webhook import WebhookEvent, WebhookForwarder, WebhookForwarderConfig
 
 logger = logging.getLogger(__name__)
+_PAGE = "per_page=100"
 
 
 def _split_repo(repo: str) -> tuple[str, str]:
@@ -156,12 +157,13 @@ class EventHubDaemon:
 
     def _refresh_pr(self, repo: str, pr_number: int) -> PrSnapshot:
         client = self._rest(repo)
-        pr_raw = client.get_pr(pr_number).data
+        pr_raw = client.get(f"pulls/{pr_number}").data
         pr = dict(pr_raw) if isinstance(pr_raw, Mapping) else {}
         sha = pr["head"].get("sha") if isinstance(pr.get("head"), Mapping) else None
-        checks_raw = client.get_check_runs(sha).data if isinstance(sha, str) and sha else {}
+        checks_raw = client.get(f"commits/{sha}/check-runs?{_PAGE}").data if isinstance(sha, str) and sha else {}
         checks = checks_raw.get("check_runs", []) if isinstance(checks_raw, Mapping) else []
-        reviews, files = client.get_pr_reviews(pr_number).data, client.get_pr_files(pr_number).data
+        reviews = client.get(f"pulls/{pr_number}/reviews?{_PAGE}").data
+        files = client.get(f"pulls/{pr_number}/files?{_PAGE}").data
         return self.store.update_pr_snapshot(
             PrSnapshot(
                 repo,
@@ -175,13 +177,13 @@ class EventHubDaemon:
 
     def _refresh_open_prs(self, repo: str) -> None:
         client = self._rest(repo)
-        open_raw = client.list_open_prs().data
+        open_raw = client.get(f"pulls?state=open&{_PAGE}").data
         prs = [i for i in open_raw if isinstance(i, Mapping)] if isinstance(open_raw, list) else []
         files_by_pr = {
             pr["number"]: [dict(f) for f in rf if isinstance(f, Mapping)] if isinstance(rf, list) else []
             for pr in prs
             if isinstance(pr.get("number"), int) and not isinstance(pr.get("number"), bool)
-            for rf in (client.get_pr_files(pr["number"]).data,)
+            for rf in (client.get(f"pulls/{pr['number']}/files?{_PAGE}").data,)
         }
         self.store.update_open_prs(repo, prs, files_by_pr=files_by_pr)
 

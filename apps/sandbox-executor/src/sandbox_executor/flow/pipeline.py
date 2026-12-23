@@ -40,7 +40,8 @@ from sandbox_executor.flow.stages.execute import run_execute_stage as _dispatch_
 from sandbox_executor.flow.stages.intent import run_intent_stage
 from sandbox_executor.flow.stages.plan import run_plan_stage as _dispatch_plan_stage
 from sandbox_executor.flow.stages.review import run_review_stage
-from sandbox_executor.flow.target_sync_hooks import at_flow_start
+from sandbox_executor.flow.target_sync_hooks import at_stage_boundary
+from sandbox_executor.flow.target_sync_result import SyncBoundary
 from sandbox_executor.flow_guard import pre_run_guard_error
 from sandbox_executor.git_flow import target_worktree_problem
 from sandbox_executor.ledger import validate_stage_ledger
@@ -238,7 +239,7 @@ class PipelineEngine(_ReplanMixin, _StageBudgetMixin):
             _stage_failure(self.context, first_stage, datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"), guard_error)
             self.context.log(f"Pipeline halted due to failure in stage '{first_stage.value}'.")
             return self.context.stage_results
-        if (start_failure := at_flow_start(self.context, first_stage)) is not None:
+        if (start_failure := at_stage_boundary(self.context, first_stage, SyncBoundary.FLOW_START)) is not None:
             self._record_stage(first_stage, start_failure)
             self.context.log(f"Pipeline halted due to failure in stage '{first_stage.value}'.")
             return self.context.stage_results
@@ -313,12 +314,8 @@ def _stamp_stage_runner(context: FlowContext, result: StageResult) -> None:
     result.payload = {**result.payload, STAGE_RUNNER_KEY: {"agent": context.agent, "model": context.model}}
 
 
-def _run_child_pipeline(child: FlowContext, from_stage: FlowStage | None) -> dict[str, StageResult]:
-    return PipelineEngine(child, from_stage=from_stage).run()
-
-
 # why: avoids a children -> pipeline import cycle while preserving patch.object(PipelineEngine, "run", ...).
-_register_child_pipeline_runner(_run_child_pipeline)
+_register_child_pipeline_runner(lambda child, from_stage: PipelineEngine(child, from_stage=from_stage).run())
 
 
 def run_flow_pipeline(

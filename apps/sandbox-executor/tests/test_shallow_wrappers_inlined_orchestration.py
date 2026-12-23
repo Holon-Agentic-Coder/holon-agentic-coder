@@ -66,8 +66,6 @@ REMOVED_WRAPPERS_BY_MODULE: dict[str, frozenset[str]] = {
     "work_queue.py": frozenset({"_has_open_pr_overlap", "_pick_rank", "order_entries"}),
 }
 
-JUSTIFIED_SEAMS_BY_MODULE: dict[str, dict[str, str]] = {}
-
 
 def defined_function_names(module_file: Path) -> set[str]:
     tree = ast.parse(module_file.read_text(encoding="utf-8"), filename=str(module_file))
@@ -80,16 +78,15 @@ def test_inlined_wrapper_is_not_redefined(module_name: str) -> None:
     assert names.isdisjoint(REMOVED_WRAPPERS_BY_MODULE[module_name])
 
 
-def test_orchestration_shallow_wrappers_are_exactly_the_justified_seams() -> None:
+def test_orchestration_defines_no_shallow_wrapper() -> None:
     module_files = sorted(ORCHESTRATION.glob("*.py"))
     assert module_files
-    found = {
+    found = [
         (path.name, finding.name)
         for path in module_files
         for finding in check_shallow_wrappers.scan_file(path, ORCHESTRATION)[1]
-    }
-    justified = {(module, name) for module, names in JUSTIFIED_SEAMS_BY_MODULE.items() for name in names}
-    assert found == justified
+    ]
+    assert found == []
 
 
 def test_guard_detects_a_reintroduced_shallow_wrapper(tmp_path: Path) -> None:

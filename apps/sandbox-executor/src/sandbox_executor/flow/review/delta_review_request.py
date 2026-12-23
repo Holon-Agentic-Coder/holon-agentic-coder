@@ -4,7 +4,7 @@ from collections.abc import Sequence
 
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.review.delta_review import addressed_findings, current_decision, set_current
-from sandbox_executor.flow.review.delta_review_git import DeltaRepo
+from sandbox_executor.flow.review.delta_review_git import DeltaRepo, _pathspecs
 from sandbox_executor.flow.review.delta_review_mode import FULL, ReviewMode
 from sandbox_executor.redaction import redact_agent_secrets
 from sandbox_executor.review_request import ReviewRequest, ScopedDelta, bound_review_diff, format_delta_body
@@ -47,7 +47,8 @@ def build_delta_request(
     git = DeltaRepo(repo_dir)
     if not decision.scoped or not head or head != decision.head:
         raise RuntimeError("the scoped decision is not for the reviewed head")
-    diff_text = redact_agent_secrets(bound_review_diff(git.diff(decision.base, head, decision.paths)))
+    raw_diff = git.git_text(["diff", "--no-renames", decision.base, head, *_pathspecs(decision.paths)])
+    diff_text = redact_agent_secrets(bound_review_diff(raw_diff))
     if not diff_text.strip():
         raise RuntimeError("the scoped delta diff is empty")
     files, omitted = _context_files(git, head, decision.paths, decision.context_bytes)

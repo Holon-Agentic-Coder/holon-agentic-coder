@@ -147,7 +147,7 @@ class _RaisingGhForge:
     def gh(self, argv: list[str], repo_dir: str) -> Any:
         raise RuntimeError(f"gh exploded with {SENTINEL}")
 
-    def post_review(self, target: str, flag: str, body: str) -> Any:
+    def gh_result(self, args: list[str]) -> Any:
         raise RuntimeError(f"gh review exploded with {SENTINEL}")
 
 

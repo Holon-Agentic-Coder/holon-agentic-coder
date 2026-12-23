@@ -12,7 +12,7 @@ from typing import Any
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.github.ci_failure_detail import gh_detail_lookup
 from sandbox_executor.flow.github.ci_head_checks import CANCELLED_CONCLUSIONS
-from sandbox_executor.flow.github.ci_wait import _notify_transitions, pending_check_names, wait_for_pending_ci
+from sandbox_executor.flow.github.ci_wait import _notify_transitions, pending_checks_by_name, wait_for_pending_ci
 from sandbox_executor.flow.review import adjudication, carried_findings, fixed_run_failures
 from sandbox_executor.flow.review.ci_failure_routing import DEFECT, NOISE_CLASSES
 from sandbox_executor.flow.review.ci_inspection import CiInspectionInputs
@@ -215,7 +215,7 @@ class _StreamingCoordinator:
         if settled.get("source") != fixed_run_failures.GITHUB_CLI_SOURCE or not base:
             return ()
         entries = list(self._entries.values())
-        record = {"checks": entries, "handed": list(resolved), "pending": list(pending_check_names(dict(settled)))}
+        record = {"checks": entries, "handed": list(resolved), "pending": list(pending_checks_by_name(dict(settled)))}
         record["recorded_at"] = datetime.now(UTC).strftime(fixed_run_failures.RECORDED_AT_FORMAT)
         fixed_run_failures._record_fixed_run(self._cfg.context, base, record)
         defects = (entry for entry in entries if entry.get("classification") == DEFECT and entry.get("name"))

@@ -3,7 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from sandbox_executor.flow import FlowStage, at_flow_start
+from sandbox_executor.flow import FlowStage, at_stage_boundary
 from sandbox_executor.flow.target_sync_result import SyncBoundary
 
 from tests.flow.helpers import _git
@@ -61,7 +61,7 @@ def test_staged_own_pending_row_is_committed_and_the_flow_start_sync_proceeds(
     _stage(work, FRAGMENT, EXECUTION_SIDE_ROW)
     head_before = _git(work, "rev-parse", "HEAD")
 
-    failure = at_flow_start(context, FlowStage.EXECUTE)
+    failure = at_stage_boundary(context, FlowStage.EXECUTE, SyncBoundary.FLOW_START)
 
     assert failure is None
     assert _git(work, "rev-parse", "--abbrev-ref", "HEAD") == FLOW_BRANCH
@@ -100,7 +100,7 @@ def test_modified_unstaged_own_pending_row_is_committed_too(
     _git(work, "commit", "-q", "-m", "execution-side pending fragment")
     _write(work, FRAGMENT, MODIFIED_ROW)
 
-    failure = at_flow_start(context, FlowStage.EXECUTE)
+    failure = at_stage_boundary(context, FlowStage.EXECUTE, SyncBoundary.FLOW_START)
 
     assert failure is None
     assert _fragment_at(work, FLOW_BRANCH) == MODIFIED_ROW
@@ -115,7 +115,7 @@ def test_other_staged_file_still_refuses_the_sync_naming_it(
     _stage(work, OTHER, "z = 1\n")
     head_before = _git(work, "rev-parse", "HEAD")
 
-    failure = at_flow_start(context, FlowStage.EXECUTE)
+    failure = at_stage_boundary(context, FlowStage.EXECUTE, SyncBoundary.FLOW_START)
 
     assert failure is not None
     error = failure.error or ""
@@ -134,7 +134,7 @@ def test_own_staged_row_and_other_dirty_file_refuses_but_row_commit_stays_scoped
     _stage(work, OTHER, "z = 1\n")
     head_before = _git(work, "rev-parse", "HEAD")
 
-    failure = at_flow_start(context, FlowStage.EXECUTE)
+    failure = at_stage_boundary(context, FlowStage.EXECUTE, SyncBoundary.FLOW_START)
 
     assert failure is not None
     assert OTHER in (failure.error or "")
@@ -149,7 +149,7 @@ def test_clean_worktree_creates_no_commit(tmp_path_factory: pytest.TempPathFacto
     context = _execute_context(work)
     head_before = _git(work, "rev-parse", "HEAD")
 
-    failure = at_flow_start(context, FlowStage.EXECUTE)
+    failure = at_stage_boundary(context, FlowStage.EXECUTE, SyncBoundary.FLOW_START)
 
     assert failure is None
     assert _git(work, "rev-parse", FLOW_BRANCH) == head_before
@@ -164,7 +164,7 @@ def test_failed_own_row_commit_stops_the_sync_with_a_one_line_cause(
     head_before = _git(work, "rev-parse", "HEAD")
     _reject_every_commit(work, tmp_path)
 
-    failure = at_flow_start(context, FlowStage.EXECUTE)
+    failure = at_stage_boundary(context, FlowStage.EXECUTE, SyncBoundary.FLOW_START)
 
     assert failure is not None
     error = failure.error or ""

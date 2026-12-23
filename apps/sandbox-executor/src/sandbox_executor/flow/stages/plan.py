@@ -14,7 +14,6 @@ from sandbox_executor.flow.git_refs import (
     _discover_child_branch,
     _fetch_refspecs_error,
     _git_show_text,
-    _read_ledger_rows,
     _snapshot_child_branches,
     _track_local_branch,
 )
@@ -47,7 +46,7 @@ from sandbox_executor.flow.target_sync_hooks import at_stage_boundary, consume_t
 from sandbox_executor.flow.target_sync_result import SyncBoundary
 from sandbox_executor.flow_guard import SKIP_PUSH_DISPATCH_ERROR
 from sandbox_executor.intent_refresh import ENGINE_RECORDED_STAGE_KEY, is_engine_recorded_expansion
-from sandbox_executor.ledger import build_plan_id
+from sandbox_executor.ledger import build_plan_id, read_merged_rows_at_ref
 from sandbox_executor.naming import MissingTickerError, model_code, ticker_for
 from sandbox_executor.plan_attempt import settle_failed_plan_attempt, snapshot_plan_attempt
 from sandbox_executor.plan_paths import is_row_of_plan, recorded_plan_file
@@ -218,7 +217,9 @@ class PlanStage:
     def read_plan(self) -> StageResult | None:
         plan_ref = f"refs/remotes/origin/{self.plan_branch}"
         plan_rows = [
-            r for r in _read_ledger_rows(self.repo_dir, plan_ref, "plans.jsonl") if is_row_of_plan(r, self.plan_branch)
+            r
+            for r in read_merged_rows_at_ref(self.repo_dir, plan_ref, "plans.jsonl")
+            if is_row_of_plan(r, self.plan_branch)
         ]
         self.plan_row = plan_rows[-1] if plan_rows else {}
         self.plan_file = recorded_plan_file(self.plan_row.get("plan_file"), self.plan_branch)

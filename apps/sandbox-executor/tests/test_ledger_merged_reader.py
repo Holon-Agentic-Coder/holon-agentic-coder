@@ -8,7 +8,6 @@ from pathlib import Path
 import pytest
 from sandbox_executor.calibration_follow_up_ledger import ledger_family_of
 from sandbox_executor.cli.commands import execute as execute_command
-from sandbox_executor.flow.git_refs import _read_ledger_rows
 from sandbox_executor.knowledge import ActionIndexDatabase, ConsultEngine
 from sandbox_executor.ledger import query_ledger, read_merged_rows, read_merged_rows_at_ref, read_merged_text
 from sandbox_executor.ledger.fragments import LedgerFragmentLayout, iter_fragment_files, ledger_name_of, root_intent_id
@@ -239,7 +238,6 @@ def ledger_repo(tmp_path: Path) -> Path:
 def test_a_git_ref_reader_finds_fragment_rows(ledger_repo: Path) -> None:
     rows = read_merged_rows_at_ref(str(ledger_repo), "HEAD", "intents.jsonl")
     assert [row["branch"] for row in rows] == ["I-1-a/_", "I-2-b/_"]
-    assert _read_ledger_rows(str(ledger_repo), "HEAD", "intents.jsonl") == rows
 
 
 def test_a_git_ref_without_pending_returns_canonical_only(ledger_repo: Path) -> None:

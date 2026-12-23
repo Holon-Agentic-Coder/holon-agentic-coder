@@ -76,17 +76,6 @@ def _needs_pr_head(ci_status: dict[str, Any], current_head: str, resolver_heads:
     return bool(ci_status.get("all_passed")) and ci_status.get("pending", 0) == 0
 
 
-def _needs_ci_registration(
-    stage_3_evidence: tuple[float | None, bool],
-    stage_3_head: str,
-    current_head: str,
-    resolver_heads: frozenset[str] | set[str],
-) -> bool:
-    if current_head and current_head in resolver_heads:
-        return False
-    return not _is_stage_3_measured(stage_3_evidence, stage_3_head, current_head)
-
-
 def _attach_local_counts(ci_status: dict[str, Any], outcome: _LocalTestOutcome) -> None:
     m = outcome.measurement
     ci_status["test_counts"] = {"passed": m.passed, "failed": m.failed, "errored": m.errored}

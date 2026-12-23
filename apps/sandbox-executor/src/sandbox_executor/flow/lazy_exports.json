@@ -255,7 +255,6 @@
     "_latest_execution_summary",
     "_list_child_branches",
     "_origin_has_branch",
-    "_read_ledger_rows",
     "_resolve_branch_ref",
     "_resolve_review_commit",
     "_snapshot_child_branches",
@@ -408,7 +407,7 @@
     "CiWaitPolicy",
     "CiWaitResult",
     "is_pending_only",
-    "pending_check_names",
+    "pending_checks_by_name",
     "settle_pending_ci",
     "wait_for_pending_ci"
   ],
@@ -1343,7 +1342,6 @@
   ],
   "sandbox_executor.flow.target_sync_hooks": [
     "TurnBoundarySyncError",
-    "at_flow_start",
     "at_stage_boundary",
     "at_turn_boundary",
     "consume_target_merge_notice",

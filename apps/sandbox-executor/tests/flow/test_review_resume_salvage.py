@@ -7,7 +7,7 @@ from functools import partial
 from pathlib import Path
 
 import pytest
-from sandbox_executor.flow import FlowContext, FlowStage, StageResult, at_flow_start, at_stage_boundary
+from sandbox_executor.flow import FlowContext, FlowStage, StageResult, at_stage_boundary
 from sandbox_executor.flow.host_remote import HostRemoteError
 from sandbox_executor.flow.review_resume_salvage import _SALVAGE_MESSAGE, _salvage_resolver_leftovers
 from sandbox_executor.flow.stages.touch_set_guard import _resolver_commit_touch_set_refusal
@@ -114,7 +114,7 @@ def _target_sync_rows(work: Path) -> list[dict]:
 
 def _run_boundary(context: FlowContext, stage: FlowStage, boundary: SyncBoundary) -> StageResult | None:
     if boundary is SyncBoundary.FLOW_START:
-        return at_flow_start(context, stage)
+        return at_stage_boundary(context, stage, SyncBoundary.FLOW_START)
     return at_stage_boundary(context, stage, boundary)
 
 
@@ -135,7 +135,7 @@ def test_review_flow_start_salvages_in_scope_edits_and_merges_the_moved_target(
     head_before_salvage = _git(work, "rev-parse", "HEAD")
     _edit_app_and_add_new_file(work)
 
-    failure = at_flow_start(context, FlowStage.REVIEW)
+    failure = at_stage_boundary(context, FlowStage.REVIEW, SyncBoundary.FLOW_START)
 
     assert failure is None
     salvage_sha = _only_salvage_commit(work, head_before_salvage)
@@ -176,7 +176,7 @@ def test_tracked_edit_outside_the_touch_set_commits_nothing_and_keeps_the_refusa
     head_before, origin_before = _local_and_origin_tips(work, tmp_path)
     leave_edits(work)
 
-    failure = at_flow_start(context, FlowStage.REVIEW)
+    failure = at_stage_boundary(context, FlowStage.REVIEW, SyncBoundary.FLOW_START)
 
     assert failure is not None
     assert DIRTY_TREE_REFUSAL in (failure.error or "")
@@ -194,7 +194,7 @@ def test_untracked_file_outside_the_touch_set_is_left_alone_and_does_not_stop_th
     _write(work, APP, "x = 1\n")
     _write(work, SCRATCH, "scratch\n")
 
-    failure = at_flow_start(context, FlowStage.REVIEW)
+    failure = at_stage_boundary(context, FlowStage.REVIEW, SyncBoundary.FLOW_START)
 
     assert failure is None
     salvage_sha = _only_salvage_commit(work, head_before_salvage)
@@ -213,7 +213,7 @@ def test_clean_worktree_makes_no_commit_and_the_flow_start_merges_as_before(
     assert _salvage_resolver_leftovers(context, str(work), FLOW_BRANCH) is None
     assert _git(work, "rev-parse", "HEAD") == head_before
 
-    assert at_flow_start(context, FlowStage.REVIEW) is None
+    assert at_stage_boundary(context, FlowStage.REVIEW, SyncBoundary.FLOW_START) is None
     assert _git(work, "rev-list", "--first-parent", "--no-merges", f"{head_before}..HEAD") == ""
     assert len(_target_sync_rows(work)) == 1
     assert _resume_logs(context) == []
@@ -352,7 +352,7 @@ def test_failing_push_leaves_the_flow_start_to_the_push_block_of_the_sync(
     monkeypatch.setattr("sandbox_executor.flow.review_resume_salvage.push_commit", reject_push)
     monkeypatch.setattr("sandbox_executor.flow.target_sync_merge.push_commit", reject_push)
 
-    failure = at_flow_start(context, FlowStage.REVIEW)
+    failure = at_stage_boundary(context, FlowStage.REVIEW, SyncBoundary.FLOW_START)
 
     assert failure is not None
     assert str(PUSH_REJECTION) in (failure.error or "")
@@ -370,7 +370,7 @@ def test_failing_commit_logs_unstages_and_keeps_the_refusal(
     _edit_app_and_add_new_file(work)
     _reject_every_commit(work, tmp_path)
 
-    failure = at_flow_start(context, FlowStage.REVIEW)
+    failure = at_stage_boundary(context, FlowStage.REVIEW, SyncBoundary.FLOW_START)
 
     assert failure is not None
     assert DIRTY_TREE_REFUSAL in (failure.error or "")

@@ -204,7 +204,9 @@ def load_budgets(env: Mapping[str, str]) -> Budgets:
     return budgets
 
 
-def resolve_review_ci_wait_seconds(env: Mapping[str, str]) -> float:
+def resolve_review_ci_wait_seconds(env: Mapping[str, str], override: float | None = None) -> float:
+    if override is not None:
+        return override
     return _read_positive(env, ENV_REVIEW_CI_WAIT, DEFAULT_REVIEW_CI_WAIT_SECONDS)
 
 

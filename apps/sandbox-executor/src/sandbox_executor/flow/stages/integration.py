@@ -8,10 +8,10 @@ from sandbox_executor.flow.dispatch import TEST_MEASUREMENT_KEYS, _stage_failure
 from sandbox_executor.flow.git_refs import (
     _append_superseding_execution_row,
     _latest_execution_summary,
-    _read_ledger_rows,
     _track_local_branch,
 )
 from sandbox_executor.flow.github.merge import merge_into_branch
+from sandbox_executor.ledger import read_merged_rows_at_ref
 from sandbox_executor.ledger.order import utc_now_z
 
 CHILD_ROW_KEYS = (
@@ -51,7 +51,7 @@ def _superseding_row(summary_row: dict[str, Any], payload: dict[str, Any]) -> di
 
 def _record_integration_row(context: FlowContext, payload: dict[str, Any]) -> str | None:
     exec_branch, exec_id = str(payload["execution_branch"]), str(payload.get("execution_id") or "")
-    rows = _read_ledger_rows(context.target_worktree, f"refs/remotes/origin/{exec_branch}", "executions.jsonl")
+    rows = read_merged_rows_at_ref(context.target_worktree, f"refs/remotes/origin/{exec_branch}", "executions.jsonl")
     latest = _latest_execution_summary(rows, exec_id, exec_branch) or {"entry_type": "summary", "execution_id": exec_id}
     # why: a resumed Stage 3 must never write a second integration row
     if latest.get("integrated"):

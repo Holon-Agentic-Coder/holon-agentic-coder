@@ -18,6 +18,7 @@ from sandbox_executor.budgets import (
     format_stage_summary,
     load_budgets,
     resolve_entropy_budget,
+    resolve_review_ci_wait_seconds,
     stage_budget_handdown_env,
 )
 
@@ -274,14 +275,18 @@ def test_infinite_and_near_miss_values_still_keep_the_default(raw, caplog):
 
 @pytest.mark.parametrize("variable", [ENV_TURN_STALL, "HOLON_REVIEW_CI_WAIT_SECONDS"])
 def test_stall_and_ci_wait_reject_the_sentinel(variable, caplog):
-    from sandbox_executor.budgets import resolve_review_ci_wait_seconds
-
     with caplog.at_level("WARNING", logger="sandbox_executor.budgets"):
         budgets = load_budgets({variable: "unlimited"})
         ci_wait = resolve_review_ci_wait_seconds({variable: "unlimited"})
     assert budgets.turn.stall_seconds == 90
     assert ci_wait == 1800
     assert any("not a number" in record.getMessage() for record in caplog.records)
+
+
+@pytest.mark.parametrize(("override", "expected"), [(45.0, 45.0), (0.0, 0.0), (None, 900.0)])
+def test_an_explicit_ci_wait_override_wins_over_the_environment(override, expected):
+    env = {"HOLON_REVIEW_CI_WAIT_SECONDS": "900"}
+    assert resolve_review_ci_wait_seconds(env, override) == expected
 
 
 def test_an_unlimited_stage_timer_never_breaches():

@@ -11,7 +11,6 @@ from sandbox_executor.flow.git_refs import (
     _append_superseding_execution_row,
     _execution_parent_plan_branch,
     _parse_ledger_revision,
-    _read_ledger_rows,
     _resolve_branch_ref,
 )
 from sandbox_executor.flow.in_flight import read_plan_touch_set
@@ -23,6 +22,7 @@ from sandbox_executor.flow.stages.touch_set_widening import (
     try_preserve_passing_widening,
 )
 from sandbox_executor.git import run_git
+from sandbox_executor.ledger import read_merged_rows_at_ref
 from sandbox_executor.ledger.order import utc_now_z
 from sandbox_executor.module_budget_guard import (
     MODULE_BUDGET_CHANGE_REFUSED,
@@ -83,7 +83,7 @@ def _is_replan_row_for_plan(row: dict[str, Any], plan_branch: str) -> bool:
 
 
 def _ranked_touch_set_at_ref(repo_dir: str, ref: str, plan_branch: str) -> tuple[tuple[int, int], TouchSet] | None:
-    rows = _read_ledger_rows(repo_dir, ref, "plans.jsonl")
+    rows = read_merged_rows_at_ref(repo_dir, ref, "plans.jsonl")
     best: tuple[tuple[int, int], TouchSet] | None = None
     for index, row in enumerate(rows):
         if not _is_replan_row_for_plan(row, plan_branch):

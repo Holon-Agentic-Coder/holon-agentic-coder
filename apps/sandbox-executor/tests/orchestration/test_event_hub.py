@@ -38,16 +38,24 @@ class _FakeRestClient:
         }
         self.reviews: dict[int, list[dict[str, Any]]] = {42: []}
         self.files: dict[int, list[dict[str, Any]]] = {42: [{"filename": "src/a.py"}]}
-        self.get_pr = lambda number: RestResponse(
-            200, self.prs.get(number, {"number": number, "state": "open"}), "etag-1", False
-        )
-        self.get_pr_files = lambda number: RestResponse(200, self.files.get(number, []), "etag-3", False)
-        self.get_check_runs = lambda ref: RestResponse(200, {"check_runs": self.checks.get(ref, [])}, "etag-4", False)
-        self.get_pr_reviews = lambda number: RestResponse(200, self.reviews.get(number, []), "etag-5", False)
 
-    def list_open_prs(self) -> RestResponse:
-        open_list = [p for p in self.prs.values() if p.get("state") == "open"]
-        return RestResponse(200, open_list, "etag-2", False)
+    def get(self, repo_path: str) -> RestResponse:
+        resource, _, query = repo_path.partition("?")
+        match resource.split("/"):
+            case ["pulls"]:
+                assert query == "state=open&per_page=100"
+                open_list = [pr for pr in self.prs.values() if pr.get("state") == "open"]
+                return RestResponse(200, open_list, "etag-2", False)
+            case ["pulls", number]:
+                pr = self.prs.get(int(number), {"number": int(number), "state": "open"})
+                return RestResponse(200, pr, "etag-1", False)
+            case ["pulls", number, "files"]:
+                return RestResponse(200, self.files.get(int(number), []), "etag-3", False)
+            case ["commits", ref, "check-runs"]:
+                return RestResponse(200, {"check_runs": self.checks.get(ref, [])}, "etag-4", False)
+            case ["pulls", number, "reviews"]:
+                return RestResponse(200, self.reviews.get(int(number), []), "etag-5", False)
+        raise AssertionError(f"unexpected REST path {repo_path}")
 
 
 class _FakeSubManager:
@@ -392,14 +400,15 @@ def test_lifecycle_races_stop_during_sweep_and_unwatch_during_refresh(sock_dir: 
 
     def _slow_rest(_o: str, _n: str) -> _FakeRestClient:
         rest = _FakeRestClient()
-        read_pr = rest.get_pr
+        read = rest.get
 
-        def read_pr_after_release(number: int) -> RestResponse:
-            refresh_entered.set()
-            refresh_release.wait(timeout=2.0)
-            return read_pr(number)
+        def read_after_release(repo_path: str) -> RestResponse:
+            if repo_path == "pulls/42":
+                refresh_entered.set()
+                refresh_release.wait(timeout=2.0)
+            return read(repo_path)
 
-        rest.get_pr = read_pr_after_release
+        rest.get = read_after_release
         return rest
 
     cfg2 = EventHubConfig(

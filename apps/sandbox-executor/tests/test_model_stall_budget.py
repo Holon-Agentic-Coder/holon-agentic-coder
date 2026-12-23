@@ -88,9 +88,9 @@ def launch_recorder(monkeypatch: pytest.MonkeyPatch) -> DockerEnvFileRecorder:
     return _install_launch_fakes(monkeypatch)
 
 
-def _dispatch_flag_only_launch(role: str, model: str = FABLE_MODEL) -> list[str]:
-    positional_args = ["I-1-x/P-1-a/_", "claude-agent", model]
-    assert cli.dispatch_role_agent(role, "claude-agent", model, positional_args, target_worktree=WORKTREE) == 0
+def _dispatch_flag_only_launch(role: str) -> list[str]:
+    positional_args = ["I-1-x/P-1-a/_", "claude-agent", FABLE_MODEL]
+    assert cli.dispatch_role_agent(role, "claude-agent", FABLE_MODEL, positional_args, target_worktree=WORKTREE) == 0
     return positional_args
 
 
@@ -233,12 +233,8 @@ def test_child_interpreter_under_the_flag_only_launch_env_resolves_600_seconds(m
     assert _child_interpreter_stall_seconds(env_file) == 600.0
 
 
-@pytest.fixture
-def host_without_holon_env(monkeypatch: pytest.MonkeyPatch) -> None:
-    _remove_holon_env(monkeypatch)
-
-
-def _flow_context(model: str) -> FlowContext:
+def _flow_context_on_a_host_without_holon_env(patcher: pytest.MonkeyPatch, model: str) -> FlowContext:
+    _remove_holon_env(patcher)
     return FlowContext(repo_dir=UNOPENED_REPO_DIR, execution_branch=EXEC_TARGET, token_reduce=False, model=model)
 
 
@@ -256,17 +252,16 @@ def _recorded_stall_stop_after_all_stalled_round(context: FlowContext) -> dict[s
     return context.review_state["review_stall_stop"]
 
 
-@pytest.mark.usefixtures("host_without_holon_env")
-def test_all_stalled_round_records_the_budget_of_the_flow_model() -> None:
-    stall_stop = _recorded_stall_stop_after_all_stalled_round(_flow_context(FABLE_MODEL))
+def test_all_stalled_round_records_the_budget_of_the_flow_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    context = _flow_context_on_a_host_without_holon_env(monkeypatch, FABLE_MODEL)
+    stall_stop = _recorded_stall_stop_after_all_stalled_round(context)
     assert stall_stop["stall_budget_seconds"] == 600.0
     assert stall_stop["head_sha"] == STALLED_HEAD_SHA
     assert "all 3 reviewers were cut short by the 600 s turn stall budget" in stall_stop["message"]
 
 
-@pytest.mark.usefixtures("host_without_holon_env")
-def test_resume_compares_the_budget_of_the_flow_model() -> None:
-    context = _flow_context(FABLE_MODEL)
+def test_resume_compares_the_budget_of_the_flow_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    context = _flow_context_on_a_host_without_holon_env(monkeypatch, FABLE_MODEL)
     stall_stop = _recorded_stall_stop_after_all_stalled_round(context)
     refusal = _stall_retry_refusal(context, UNOPENED_REPO_DIR, _all_stalled_round_state())
     assert refusal is not None
@@ -276,9 +271,9 @@ def test_resume_compares_the_budget_of_the_flow_model() -> None:
     assert _stall_retry_refusal(context, UNOPENED_REPO_DIR, _all_stalled_round_state()) is None
 
 
-@pytest.mark.usefixtures("host_without_holon_env")
 def test_host_explicit_stall_setting_wins_on_the_host_record(monkeypatch: pytest.MonkeyPatch) -> None:
+    context = _flow_context_on_a_host_without_holon_env(monkeypatch, FABLE_MODEL)
     monkeypatch.setenv(ENV_TURN_STALL, "120")
-    stall_stop = _recorded_stall_stop_after_all_stalled_round(_flow_context(FABLE_MODEL))
+    stall_stop = _recorded_stall_stop_after_all_stalled_round(context)
     assert stall_stop["stall_budget_seconds"] == 120.0
     assert "120 s turn stall budget" in stall_stop["message"]

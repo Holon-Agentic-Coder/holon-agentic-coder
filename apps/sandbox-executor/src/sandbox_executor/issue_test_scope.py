@@ -5,10 +5,11 @@ import re
 from collections.abc import Collection, Sequence
 from pathlib import Path, PurePosixPath
 
-from sandbox_executor.intent_scope_graph import imported_modules, importing_tests, is_test_path, module_name
+from sandbox_executor.intent_scope_graph import imported_modules, is_test_path, module_name
 from sandbox_executor.issue_scope import InferredFile
 
-_TESTS_WORD = re.compile(r"\b(?:test|tests|tested|testing)\b", re.IGNORECASE)
+# why: a tests word inside a path or a file name names a file and does not ask for tests
+_TESTS_WORD = re.compile(r"(?<![\w/])(?:test|tests|tested|testing)(?![\w/]|\.\w)", re.IGNORECASE)
 _TESTS_DIRECTORY = "tests"
 _SOURCE_ROOT = "src"
 
@@ -96,7 +97,8 @@ def scoped_test_files(
         module = module_name(file.path)
         if module is None or _is_test_file(file.path):
             continue
-        importing = importing_tests(imports_by_test, module)
+        # why: a prefix match would give a named package every test that imports only one of its sub-modules
+        importing = sorted(test for test, imports in imports_by_test.items() if module in imports)
         reason = f"tracked test file that imports {module}"
         entries = [InferredFile(test, reason) for test in importing if test not in scoped_paths]
         if not importing:

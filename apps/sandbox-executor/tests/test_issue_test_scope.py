@@ -67,6 +67,33 @@ def test_each_import_form_scopes_its_test_and_a_similar_module_name_does_not(tmp
     ]
 
 
+_PACKAGE_INIT = "project/src/pkg/__init__.py"
+_PACKAGE_FILES = {
+    _PACKAGE_INIT: "VALUE = 0\n",
+    "project/src/pkg/sub.py": "VALUE = 1\n",
+    "project/tests/test_plain_sub_module.py": "import pkg.sub\n",
+    "project/tests/test_sub_module_name.py": "from pkg.sub import VALUE\n",
+}
+
+
+def test_a_named_package_init_scopes_only_the_tests_that_import_the_package_itself(tmp_path: Path) -> None:
+    plain_package_test = "project/tests/test_plain_package.py"
+    package_name_test = "project/tests/test_package_name.py"
+    files = {**_PACKAGE_FILES, plain_package_test: "import pkg\n", package_name_test: "from pkg import VALUE\n"}
+    assert _scoped(tmp_path, [_PACKAGE_INIT], files=files) == [
+        InferredFile(package_name_test, "tracked test file that imports pkg"),
+        InferredFile(plain_package_test, "tracked test file that imports pkg"),
+    ]
+
+
+def test_a_named_package_init_that_only_sub_module_tests_reach_gets_one_entry_marked_new(tmp_path: Path) -> None:
+    assert _scoped(tmp_path, [_PACKAGE_INIT], files=_PACKAGE_FILES) == [
+        InferredFile(
+            "project/tests/test_pkg.py", "new test file for pkg, which no tracked test file imports", marked_new=True
+        )
+    ]
+
+
 def test_a_module_no_test_imports_gets_one_entry_marked_new(tmp_path: Path) -> None:
     assert _scoped(tmp_path, [_LONELY]) == [_NEW_LONELY_ENTRY]
     assert _NEW_LONELY_ENTRY.scope_entry == "project/tests/test_lonely.py (new)"
@@ -79,6 +106,10 @@ def test_a_module_no_test_imports_gets_one_entry_marked_new(tmp_path: Path) -> N
         "the contest is closed",
         "the result is attested",
         "test_helper.py is renamed",
+        "tests/test_helper.py is renamed",
+        "No file under tests/ changes",
+        "src/testing/helpers.py keeps its name",
+        "docs/how-to-test.md is updated",
         "pytest collects nothing new",
         "",
     ],

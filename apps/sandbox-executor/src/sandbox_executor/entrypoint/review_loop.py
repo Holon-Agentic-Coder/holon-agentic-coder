@@ -37,6 +37,7 @@ from sandbox_executor.entrypoint.review_loop_resolver import (
     _run_resolver_with_step_down,
 )
 from sandbox_executor.entrypoint.review_markdown_gate import run_markdown_gate
+from sandbox_executor.entrypoint.targeted_test_mode import ReviewTestRun
 from sandbox_executor.entrypoint.uv_lock import check_lockfile
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.review.delta_review_forwarding import load_forwarded_decision
@@ -69,6 +70,8 @@ run_cmd = _prepare.run_cmd
 _checked = _prepare._checked
 _write_json_result_file = _prepare._write_json_result_file
 _run_resolver_agent = _resolver._run_resolver_agent
+# why: the commit step calls the verification with two fixed arguments, so one resolver run's test record lives here.
+_RESOLVER_TESTS = ReviewTestRun()
 
 
 def _load_delta_request(context: FlowContext, repo_dir: str, rel_path: str | None) -> None:
@@ -83,7 +86,7 @@ def _verify_before_push(repo_dir: str, iteration: int | None = None) -> tuple[bo
         check_lockfile=check_lockfile,
         run_markdown_gate=run_markdown_gate,
     )
-    return _verify._verify_before_push(repo_dir, iteration, callbacks=callbacks)
+    return _verify._verify_before_push(repo_dir, iteration, callbacks=callbacks, test_run=_RESOLVER_TESTS)
 
 
 def _with_commit_callbacks[T](fn: Callable[..., T]) -> Callable[..., T]:
@@ -175,9 +178,17 @@ def _run_resolver_mode(
     output_tail = ""
     quota_park: dict[str, Any] | None = None
     step_downs: list[dict[str, Any]] = []
+    # why: a namespace built without the review flag stays in full mode; only an exact True turns the targeted mode on.
+    targeted = getattr(args, "targeted_review_tests", False) is True
     if findings and not args.dry_run:
         prompt = _build_resolver_prompt(
-            repo_dir, head_branch, args.iteration, findings, dispositions_path, touch_set=touch_set
+            repo_dir,
+            head_branch,
+            args.iteration,
+            findings,
+            dispositions_path,
+            touch_set=touch_set,
+            **({"targeted_tests": True} if targeted else {}),
         ) + previous_failure_section(repo_dir, pre_resolver_head)
         target = _ResolverStepDownTarget(
             agent=agent_name,
@@ -193,16 +204,17 @@ def _run_resolver_mode(
     dispositions = deserialize_finding_dispositions(raw_dispositions, findings, action_ids)
     head_sha, lint_ok, tests_ok = pre_resolver_head, False, False
     try:
-        if error is None and findings:
-            options = CommitOptions(
-                dry_run=args.dry_run,
-                pre_resolver_head=pre_resolver_head,
-                intent_data=intent_data,
-                touch_set=touch_set,
-            )
-            dispositions, head_sha, lint_ok, tests_ok, error = _commit_resolution(
-                repo_dir, head_branch, args.iteration, dispositions, options, pre_resolver_head=pre_resolver_head
-            )
+        with _RESOLVER_TESTS.scoped(targeted, (row.path for row in findings)):
+            if error is None and findings:
+                options = CommitOptions(
+                    dry_run=args.dry_run,
+                    pre_resolver_head=pre_resolver_head,
+                    intent_data=intent_data,
+                    touch_set=touch_set,
+                )
+                dispositions, head_sha, lint_ok, tests_ok, error = _commit_resolution(
+                    repo_dir, head_branch, args.iteration, dispositions, options, pre_resolver_head=pre_resolver_head
+                )
     except Exception as exc:
         # why: whatever escapes verification or commit, the host still gets a result with the error preserved
         error = f"Resolver verification or commit failed: {_bounded_error_context(str(exc))}"
@@ -216,6 +228,7 @@ def _run_resolver_mode(
         output_tail,
         quota_park=quota_park,
         model_step_downs=tuple(step_downs),
+        test_fields=_RESOLVER_TESTS.outcome_fields(),
     )
     outcome = _build_resolver_outcome(args, head_branch, repo_dir, findings, result)
     _write_json_result_file(args.result_file, outcome)

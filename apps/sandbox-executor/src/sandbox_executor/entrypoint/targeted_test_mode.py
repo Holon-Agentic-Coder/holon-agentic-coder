@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import contextlib
 import os
 import re
-from collections.abc import Iterable, Sequence
+from collections.abc import Generator, Iterable, Sequence
 from dataclasses import dataclass, replace
 from pathlib import PurePosixPath
+from typing import Any
 
 from sandbox_executor.entrypoint.executor_impacted_tests import (
     DEFAULT_IMPACTED_TEST_CAP,
@@ -136,8 +138,32 @@ class ReviewTestRun:
     named_paths: tuple[str, ...] = ()
     mode: str | None = None
     seconds: float | None = None
+    run_error: str | None = None
 
     def record(self, mode: str, seconds: float | None) -> None:
         self.mode = mode
         if seconds is not None:
             self.seconds = (self.seconds or 0.0) + seconds
+
+    def record_not_measured(self, seconds: float = 0.0) -> None:
+        self.record(TEST_MODE_TARGETED, seconds)
+        self.run_error = NO_TARGETED_TESTS_REASON
+
+    @contextlib.contextmanager
+    def scoped(self, targeted: bool, named_paths: Iterable[str]) -> Generator[ReviewTestRun]:
+        self.targeted, self.named_paths = targeted, tuple(path for path in named_paths if path)
+        self.mode, self.seconds, self.run_error = None, None, None
+        try:
+            yield self
+        finally:
+            # why: the mode outlives the scope for the outcome; the selection inputs must not reach a later run.
+            self.mode = self.mode or (TEST_MODE_TARGETED if targeted else TEST_MODE_FULL)
+            self.targeted, self.named_paths = False, ()
+
+    def outcome_fields(self) -> dict[str, Any]:
+        fields: dict[str, Any] = {"test_mode": self.mode or TEST_MODE_FULL}
+        if self.seconds is not None:
+            fields["test_seconds"] = round(self.seconds, 3)
+        if self.run_error:
+            fields["test_run_error"] = self.run_error
+        return fields

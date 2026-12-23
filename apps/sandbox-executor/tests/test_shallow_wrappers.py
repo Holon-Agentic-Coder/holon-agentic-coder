@@ -320,8 +320,8 @@ def test_default_roots_ceilings_and_pyproject_lint_wiring() -> None:
         repo_root / "scripts",
         repo_root / "integration_test",
     ) == check_shallow_wrappers.DEFAULT_SCAN_ROOTS
-    assert check_shallow_wrappers.DEFAULT_MAX_WRAPPER_COUNT <= 310
-    assert check_shallow_wrappers.DEFAULT_MAX_WRAPPER_RATIO <= 0.0765
+    assert check_shallow_wrappers.DEFAULT_MAX_WRAPPER_COUNT == 0
+    assert check_shallow_wrappers.DEFAULT_MAX_WRAPPER_RATIO == 0.0
 
     pyproject = tomllib.loads((repo_root / "pyproject.toml").read_text(encoding="utf-8"))
     lint_command = pyproject["tool"]["taskipy"]["tasks"]["lint"]
@@ -330,5 +330,11 @@ def test_default_roots_ceilings_and_pyproject_lint_wiring() -> None:
 
 def test_current_sandbox_executor_tree_passes_ratchet_and_private_cooldown_wrappers_removed() -> None:
     assert check_shallow_wrappers.main([]) == 0
+    files_scanned, total_functions, wrappers = check_shallow_wrappers.scan_directories(
+        check_shallow_wrappers.DEFAULT_SCAN_ROOTS, base_root=check_shallow_wrappers.REPO_ROOT, skip_missing=True
+    )
+    assert files_scanned > 0
+    assert total_functions > 0
+    assert [f"{finding.path}:{finding.lineno} {finding.name}" for finding in wrappers] == []
     for removed_helper in ("_safe_filename", "_canonical_model", "_is_valid_timestamp"):
         assert not hasattr(preflight_cooldown, removed_helper)

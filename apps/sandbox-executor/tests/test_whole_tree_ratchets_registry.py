@@ -14,6 +14,8 @@ from sandbox_executor.flow.whole_tree_ratchets import (
     parse_whole_tree_ratchets,
 )
 
+from scripts import check_shallow_wrappers
+
 REPO_ROOT = Path(__file__).resolve().parents[3]
 CONFIG_FILE = REPO_ROOT / WHOLE_TREE_RATCHETS_CONFIG
 REQUIRED_KEYS = frozenset({"scan_roots", "ratchet_paths"})
@@ -121,6 +123,19 @@ def test_ratchet_paths_are_existing_unique_files() -> None:
 
 def test_config_has_no_schema_violations() -> None:
     assert _schema_violations(_load_config(), REPO_ROOT) == []
+
+
+def test_shallow_wrapper_checker_and_its_scan_roots_are_registered() -> None:
+    config = _load_config()
+    checker = Path(check_shallow_wrappers.__file__).resolve().relative_to(REPO_ROOT).as_posix()
+    assert checker in _string_list(config, "ratchet_paths")
+    existing = [root for root in check_shallow_wrappers.DEFAULT_SCAN_ROOTS if root.is_dir()]
+    assert existing
+    registered = tuple(_string_list(config, "scan_roots"))
+    unregistered = [
+        root for root in existing if not f"{root.relative_to(REPO_ROOT).as_posix()}/".startswith(registered)
+    ]
+    assert unregistered == []
 
 
 def _drop_ratchet_paths(config: dict[str, Any]) -> dict[str, Any]:

@@ -13,7 +13,8 @@ from sandbox_executor.issue_assumptions import issue_assumption_fields
 from sandbox_executor.issue_blockers import load_open_blockers
 from sandbox_executor.issue_intent import IssueIntentError, intent_from_issue
 from sandbox_executor.issue_scope import infer_scope, scope_fields, tracked_paths
-from sandbox_executor.orchestration.slot_model_jobs import JOB_DRAFT_INTENT
+from sandbox_executor.orchestration.issue_coverage import _FENCE_RE, _LIST_ITEM_RE, _closes_fence
+from sandbox_executor.orchestration.slot_model_jobs import JOB_DRAFT_INTENT, JOB_VERIFY_ACCEPTANCE
 
 SELF_EXPLAINING_SENTENCE = (
     "Code must be self-explaining: no docstrings, no explanatory comments; "
@@ -24,6 +25,10 @@ _SLUG_MAX_LENGTH = 32
 _COVERAGE_PREFIX_LENGTH = 80
 _DRAFT_PATH_COUNT = 2
 _TRAILING_ISSUE_NUMBER = re.compile(r"(\d+)$")
+_CARD_ISSUE_NUMBER = re.compile(r"[1-9][0-9]*")
+_PLUS_ITEM = re.compile(r"^\s*\+\s+\[(?P<mark>[ xX])\]\s*(?P<text>.*)$")
+_UNTICKED_MARK = " "
+_UNNAMED_CRITERION = "unnamed criterion"
 _SLUG_WORD = re.compile(r"[a-z0-9]+")
 
 
@@ -119,8 +124,46 @@ def draft_intent(job: Mapping[str, Any], target: DraftTarget) -> WorkerResult:
     return WorkerResult(True, f"drafted on {job.get('agent')}/{job.get('model')}", [intent_path, coverage_path])
 
 
+def _lines_outside_fences(markdown: str) -> list[str]:
+    lines: list[str] = []
+    open_fence: str | None = None
+    for line in markdown.splitlines():
+        if open_fence is not None:
+            if _closes_fence(line, open_fence):
+                open_fence = None
+        elif (fence := _FENCE_RE.match(line)) is not None:
+            open_fence = fence.group("fence")
+        else:
+            lines.append(line)
+    return lines
+
+
+def unticked_criteria(markdown: str) -> list[str]:
+    items = [_LIST_ITEM_RE.match(line) or _PLUS_ITEM.match(line) for line in _lines_outside_fences(markdown)]
+    return [
+        item.group("text").strip() or _UNNAMED_CRITERION
+        for item in items
+        if item is not None and item.group("mark") == _UNTICKED_MARK
+    ]
+
+
+def verify_acceptance(job: Mapping[str, Any], target: DraftTarget) -> WorkerResult:
+    card_id = str(job.get("card_id", ""))
+    # why: acceptance:<slot> and resume:<slot> end in digits that name a slot, not an issue
+    if _CARD_ISSUE_NUMBER.fullmatch(card_id) is None:
+        raise JobRefusal(f"card id {card_id!r} names no issue")
+    texts = target.issues.body_and_comments(int(card_id))
+    if texts is None:
+        raise JobRefusal(f"GitHub issue #{card_id} could not be read")
+    unticked = [criterion for text in texts for criterion in unticked_criteria(text)]
+    if unticked:
+        raise JobRefusal(f"GitHub issue #{card_id} has unticked acceptance criteria: {'; '.join(unticked)}")
+    return WorkerResult(True, f"GitHub issue #{card_id} has no unticked acceptance criterion")
+
+
 _JOB_HANDLERS: Mapping[str, Callable[[Mapping[str, Any], DraftTarget], WorkerResult]] = {
     JOB_DRAFT_INTENT: draft_intent,
+    JOB_VERIFY_ACCEPTANCE: verify_acceptance,
 }
 
 
@@ -129,7 +172,9 @@ def run_job(job: Mapping[str, Any], target: DraftTarget) -> WorkerResult:
     kind = str(job.get("kind"))
     handler = _JOB_HANDLERS.get(kind)
     if handler is None:
-        return WorkerResult(False, f"unsupported job kind {kind}: the built-in worker only drafts intents")
+        return WorkerResult(
+            False, f"unsupported job kind {kind}: the built-in worker drafts intents and verifies acceptance"
+        )
     try:
         return handler(job, target)
     except JobRefusal as exc:

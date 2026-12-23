@@ -138,14 +138,116 @@ def test_a_card_id_without_an_issue_number_is_refused_before_gh_is_called(tmp_pa
     assert not any(path.exists() for path in _writable(job))
 
 
-@pytest.mark.parametrize("kind", ["verify_acceptance", "diagnose_halt", "mystery"])
+@pytest.mark.parametrize("kind", ["diagnose_halt", "mystery"])
 def test_every_other_job_kind_is_unsupported(tmp_path: Path, worktree: Path, kind: str) -> None:
     gh = FakeGh()
     job = _job(tmp_path, kind=kind)
     result = _run(job, worktree, gh)
-    assert result == WorkerResult(False, f"unsupported job kind {kind}: the built-in worker only drafts intents")
+    cause = f"unsupported job kind {kind}: the built-in worker drafts intents and verifies acceptance"
+    assert result == WorkerResult(False, cause)
     assert gh.calls == []
     assert not any(path.exists() for path in _writable(job))
+
+
+def _verify(worktree: Path, gh: FakeGh, card_id: str = "4242") -> WorkerResult:
+    return _run(_job(worktree.parent, kind="verify_acceptance", card_id=card_id), worktree, gh)
+
+
+def _issue_texts(body: str, *comments: str) -> FakeGh:
+    return FakeGh(issue={"body": body, "comments": [{"body": comment} for comment in comments]})
+
+
+def test_ticked_criteria_in_body_and_comments_are_verified_with_one_issue_read(worktree: Path) -> None:
+    gh = _issue_texts("- [x] first\n- plain bullet\n", "1. [X] second\n", "+ [x] third\n")
+    result = _verify(worktree, gh)
+    assert result == WorkerResult(True, "GitHub issue #4242 has no unticked acceptance criterion")
+    assert [argv[1:] for argv in gh.calls] == [["issue", "view", "4242", "--json", "body,comments"]]
+
+
+def test_an_issue_without_checkboxes_is_verified(worktree: Path) -> None:
+    assert _verify(worktree, _issue_texts("", "looks good")).ok
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "- [ ] open item",
+        "* [ ] open item",
+        "+ [ ] open item",
+        "1. [ ] open item",
+        "2) [ ] open item",
+        "\t- [ ] open item",
+    ],
+)
+@pytest.mark.parametrize("in_comment", [False, True])
+def test_an_unticked_criterion_is_refused_and_named(worktree: Path, line: str, in_comment: bool) -> None:
+    texts = ("- [x] done\n", line) if in_comment else (line, "- [x] done\n")
+    result = _verify(worktree, _issue_texts(*texts))
+    assert result == WorkerResult(False, "GitHub issue #4242 has unticked acceptance criteria: open item")
+
+
+def test_every_unticked_criterion_is_named_on_one_line(worktree: Path) -> None:
+    result = _verify(worktree, _issue_texts("- [ ] first\n- [x] done\n- [ ]\n", "- [ ] second\n"))
+    assert not result.ok
+    assert result.detail.endswith("criteria: first; unnamed criterion; second")
+
+
+@pytest.mark.parametrize(
+    ("texts", "ok"),
+    [
+        (("```\n- [ ] sample\n```\n",), True),
+        (("~~~\n```\n- [ ] sample\n~~~\n",), True),
+        (("```\n- [ ] sample\n```\n- [ ] real\n",), False),
+        (("```\n```text\n- [ ] sample\n```\n- [ ] real\n",), False),
+        (("```\n- [ ] sample\n", "- [ ] real\n"), False),
+    ],
+)
+def test_only_unticked_boxes_outside_a_fence_count(worktree: Path, texts: tuple[str, ...], ok: bool) -> None:
+    result = _verify(worktree, _issue_texts(*texts))
+    assert result.ok is ok
+    assert "sample" not in result.detail
+    assert ok or result.detail.endswith("criteria: real")
+
+
+@pytest.mark.parametrize(("body", "ok"), [("- [x] done\n", True), ("- [ ] open\n", False)])
+def test_a_closed_issue_is_judged_by_the_same_rule(worktree: Path, body: str, ok: bool) -> None:
+    assert _verify(worktree, FakeGh(issue={"state": "CLOSED", "body": body, "comments": []})).ok is ok
+
+
+@pytest.mark.parametrize(
+    "gh",
+    [
+        FakeGh(unreachable=True),
+        FakeGh(issue={"comments": []}),
+        FakeGh(issue={"body": None, "comments": []}),
+        FakeGh(issue={"body": "- [x] done"}),
+        FakeGh(issue={"body": "- [x] done", "comments": {}}),
+        FakeGh(issue={"body": "- [x] done", "comments": ["text"]}),
+        FakeGh(issue={"body": "- [x] done", "comments": [{"body": "- [x] done"}, {}]}),
+    ],
+)
+def test_an_issue_that_cannot_be_read_in_full_is_refused(worktree: Path, gh: FakeGh) -> None:
+    assert _verify(worktree, gh) == WorkerResult(False, "GitHub issue #4242 could not be read")
+
+
+def test_an_issue_answer_that_is_no_json_is_refused(worktree: Path) -> None:
+    def invalid_json(argv: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(argv, 0, "not json", "")
+
+    issues = GitHubIssues(str(worktree), run=invalid_json, which=lambda _name: "/usr/bin/gh")
+    result = run_job(_job(worktree.parent, kind="verify_acceptance"), DraftTarget(str(worktree), issues))
+    assert result == WorkerResult(False, "GitHub issue #4242 could not be read")
+
+
+@pytest.mark.parametrize(
+    "card_id", ["acceptance:slot-1", "resume:slot-1", "abc", "", "0", "042", "42\n", "\u0664\u0662"]
+)
+def test_a_card_id_that_names_no_issue_is_refused_without_reading_one(worktree: Path, card_id: str) -> None:
+    gh = _issue_texts("- [x] done\n")
+    result = _verify(worktree, gh, card_id)
+    assert not result.ok
+    assert "names no issue" in result.detail
+    assert gh.calls == []
 
 
 def _main_result(tmp_path: Path, job_text: str) -> dict[str, Any]:

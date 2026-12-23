@@ -36,11 +36,13 @@ class DeltaRepo:
             raise RuntimeError(f"git merge-base --is-ancestor exited with code {proc.returncode}")
         return proc.returncode == 0
 
-    def merge_commits(self, base: str, head: str) -> list[str]:
-        return _lines(self._git(["rev-list", "--merges", f"{base}..{head}"]))
+    def has_merge_commits(self, base: str, head: str) -> bool:
+        merges = self._git(["rev-list", "--merges", f"{base}..{head}"])
+        return bool(merges.strip())
 
     def changed_paths(self, base: str, head: str, paths: Sequence[str] | None = None) -> list[str]:
-        return _lines(self._git(["diff", "--name-only", "--no-renames", base, head, *_pathspecs(paths)]))
+        names = self._git(["diff", "--name-only", "--no-renames", base, head, *_pathspecs(paths)])
+        return _lines(names)
 
     def own_commit_paths(self, base: str, head: str) -> list[str]:
         log = ["log", "--no-merges", "--first-parent", "--name-only", "--format="]
@@ -56,7 +58,8 @@ class DeltaRepo:
         return total
 
     def diff(self, base: str, head: str, paths: Sequence[str]) -> str:
-        return self._git(["diff", "--no-renames", base, head, *_pathspecs(paths)])
+        args = ["diff", "--no-renames", base, head, *_pathspecs(paths)]
+        return self._git(args)
 
     def file_at(self, head: str, path: str) -> str | None:
         try:

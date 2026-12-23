@@ -40,8 +40,8 @@ from sandbox_executor.flow.review.head_test_evidence import (
     _discard_stale_github_pass,
     _failed,
     _has_passing_ci_rejection,
+    _is_stage_3_measured,
     _LocalTestOutcome,
-    _needs_ci_registration,
     _needs_pr_head,
     choose_evidence,
 )
@@ -259,9 +259,9 @@ class _ReviewTestGate:
             self._resolver_passed_heads.add(verified)
 
     def needs_ci_registration(self) -> bool:
-        return _needs_ci_registration(
-            self.stage_3_evidence, self.stage_3_head, self._tester._head(), self._resolver_heads
-        )
+        current_head = self._tester._head()
+        is_resolver_head = bool(current_head) and current_head in self._resolver_heads
+        return not is_resolver_head and not _is_stage_3_measured(self.stage_3_evidence, self.stage_3_head, current_head)
 
     def advance_ledger_head(self, old_head: str, new_head: str) -> None:
         if not old_head or not new_head or old_head == new_head:

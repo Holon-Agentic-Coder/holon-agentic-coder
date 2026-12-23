@@ -176,7 +176,7 @@ def _decide_from_git(repo_dir: str, base: str, head: str, scope_paths: Sequence[
     git = DeltaRepo(repo_dir)
     if not git.is_ancestor(base, head):
         return ReviewMode(FULL, "history rewritten", head)
-    if git.merge_commits(base, head):
+    if git.has_merge_commits(base, head):
         if not scope_paths:
             return ReviewMode(FULL, "target merge in delta", head)
         candidates = sorted({*git.own_commit_paths(base, head), *scope_paths})

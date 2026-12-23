@@ -27,6 +27,8 @@ _DRAFT_PATH_COUNT = 2
 _TRAILING_ISSUE_NUMBER = re.compile(r"(\d+)$")
 _CARD_ISSUE_NUMBER = re.compile(r"[1-9][0-9]*")
 _PLUS_ITEM = re.compile(r"^\s*\+\s+\[(?P<mark>[ xX])\]\s*(?P<text>.*)$")
+# why: a bare list marker takes its content from the next line, so a box can begin a line without a marker
+_BARE_BOX = re.compile(r"^\[(?P<mark> )\](?P<text>(?:\s.*)?)$")
 _OUTER_MARKERS = re.compile(r"^[\s>]*(?:(?:[-*+]|\d+[.)])\s[\s>]*(?=(?:[-*+]|\d+[.)])\s))*")
 _LINE_ENDING = re.compile(r"\r\n|\r|\n")
 _LIST_MARKER = re.compile(r"^ {0,3}(?:[-*+]|\d{1,9}[.)])(?: {1,4}(?! )| |$)")
@@ -223,7 +225,7 @@ def _lines_outside_fences(markdown: str) -> list[str]:
 
 def unticked_criteria(markdown: str) -> list[str]:
     lines = [_OUTER_MARKERS.sub("", line) for line in _lines_outside_fences(markdown)]
-    items = [_LIST_ITEM_RE.match(line) or _PLUS_ITEM.match(line) for line in lines]
+    items = [_LIST_ITEM_RE.match(line) or _PLUS_ITEM.match(line) or _BARE_BOX.match(line) for line in lines]
     return [
         item.group("text").strip() or _UNNAMED_CRITERION
         for item in items

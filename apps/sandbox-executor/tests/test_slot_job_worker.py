@@ -181,6 +181,9 @@ def test_an_issue_without_checkboxes_is_verified(tmp_path: Path, worktree: Path)
         "1. - [ ] open item",
         "- + [ ] open item",
         "- > - [ ] open item",
+        "-\n [ ] open item",
+        "1.\n   [ ] open item",
+        "> -\n>   [ ] open item",
     ],
 )
 @pytest.mark.parametrize("in_comment", [False, True])
@@ -196,10 +199,10 @@ def test_every_unticked_criterion_is_named_on_one_line(tmp_path: Path, worktree:
     result = _run(
         _job(tmp_path, "verify_acceptance"),
         worktree,
-        FakeGh(issue=_issue("- [ ] first\n- [x] done\n- [ ]\n", "- [ ] second\n")),
+        FakeGh(issue=_issue("- [ ] first\n- [x] done\n- [ ]\n-\n  [ ]\n", "- [ ] second\n")),
     )
     assert not result.ok
-    assert result.detail.endswith("criteria: first; unnamed criterion; second")
+    assert result.detail.endswith("criteria: first; unnamed criterion; unnamed criterion; second")
 
 
 @pytest.mark.parametrize(
@@ -246,6 +249,8 @@ def test_every_unticked_criterion_is_named_on_one_line(tmp_path: Path, worktree:
         (("```\n> - [ ] sample\n1. - [ ] sample\n```\n",), True),
         (("-\n  ```\n  code\n     ```\n  - [ ] real\n  ```bash\n  code\n  ```\n",), False),
         (("-\n  ```\n  - [ ] sample\n  ```\n",), True),
+        (("-\n  ```\n  [ ] sample\n  ```\n-\n  [x] done\n",), True),
+        (("[ ](https://e.co) sample\n",), True),
         (("-\n\n  ```\n  code\n```\n- [ ] real\n```bash\ncode\n```\n",), False),
         (("- step\n  -\n\n    ```\n    code\n  ```\n  - [ ] real\n  ```bash\n  code\n  ```\n",), False),
         (("text\n-\n  ```\n  code\n```\n- [ ] real\n```bash\ncode\n```\n",), False),

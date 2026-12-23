@@ -9,6 +9,7 @@ from collections.abc import Callable, Iterable
 from typing import Any
 
 from sandbox_executor.flow.github import merge
+from sandbox_executor.flow.github.adapter import _parse_positive_pr_number
 from sandbox_executor.git import is_metadata_path
 from sandbox_executor.pr_patch_paths import patch_paths
 from sandbox_executor.redaction import redact_agent_secrets
@@ -50,7 +51,7 @@ def _extract_entry_paths(entry: Any, command: str) -> list[str] | str:
     return [filename, previous] if previous else [filename]
 
 
-def _parse_slurped_pr_files(stdout: str, command: str) -> tuple[str, ...] | str:
+def _parse_slurped_pr_files(stdout: str, command: str) -> list[list[str]] | str:
     if not stdout.strip():
         return f"'{command}' returned empty output"
     try:
@@ -59,7 +60,7 @@ def _parse_slurped_pr_files(stdout: str, command: str) -> tuple[str, ...] | str:
         return f"'{command}' returned output that is not JSON"
     if not isinstance(pages, list):
         return f"'{command}' returned JSON that is not a list of pages"
-    raw_paths: list[str] = []
+    names_by_file: list[list[str]] = []
     for page in pages:
         if not isinstance(page, list):
             return f"'{command}' returned a page that is not a list"
@@ -67,13 +68,13 @@ def _parse_slurped_pr_files(stdout: str, command: str) -> tuple[str, ...] | str:
             extracted = _extract_entry_paths(entry, command)
             if isinstance(extracted, str):
                 return extracted
-            raw_paths.extend(extracted)
-    return _normalise_changed_paths(raw_paths)
+            names_by_file.append(extracted)
+    return names_by_file
 
 
 def _pull_request_files_via_api(
     run_gh: merge.GhRunner, number: int, repo_dir: str, sleep_fn: Callable[[float], None] = time.sleep
-) -> tuple[str, ...] | str:
+) -> list[list[str]] | str:
     endpoint = f"repos/{{owner}}/{{repo}}/pulls/{number}/files"
     command = f"gh api {endpoint}"
     result = retry_transient_infra(
@@ -99,5 +100,30 @@ def _pull_request_changed_files(
     if result.returncode == 0:
         return _normalise_changed_paths(patch_paths(result.stdout or ""))
     if _is_diff_too_large(result):
-        return _pull_request_files_via_api(run_gh, number, repo_dir, sleep_fn)
+        names_by_file = _pull_request_files_via_api(run_gh, number, repo_dir, sleep_fn)
+        if isinstance(names_by_file, str):
+            return names_by_file
+        return _normalise_changed_paths(name for names in names_by_file for name in names)
     return _format_command_failure(f"gh pr diff {number}", result)
+
+
+def read_head_changed_paths(
+    run_gh: merge.GhRunner, pr_number: str, repo_dir: str, sleep_fn: Callable[[float], None] = time.sleep
+) -> tuple[str, ...] | str:
+    number = _parse_positive_pr_number(pr_number)
+    if number is None:
+        return "the pull request number is not a positive whole number"
+    result = retry_transient_infra(
+        functools.partial(run_gh, ["pr", "diff", str(number), "--name-only"], repo_dir),
+        _gh_failure_detail,
+        _LOGGER.warning,
+        sleep_fn=sleep_fn,
+    )
+    if result.returncode == 0:
+        return tuple(line.strip() for line in (result.stdout or "").splitlines() if line.strip())
+    if _is_diff_too_large(result):
+        names_by_file = _pull_request_files_via_api(run_gh, number, repo_dir, sleep_fn)
+        if isinstance(names_by_file, str):
+            return names_by_file
+        return tuple(names[0] for names in names_by_file)
+    return _format_command_failure(f"gh pr diff {number} --name-only", result)

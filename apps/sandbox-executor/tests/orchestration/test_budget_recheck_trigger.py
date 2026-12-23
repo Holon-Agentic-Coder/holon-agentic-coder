@@ -27,6 +27,7 @@ from tests.ledger_conflict_repos import FLOW_BRANCH, build_flow_repos, commit_on
 from tests.orchestration.test_budget_merge_recheck import FEATURE, LINE, _budgets
 
 OTHER_FLOW_BRANCH = "I-1-x/P-2-y/E-4-z/_"
+TIGHTER_BUDGET = {MODULE_BUDGET_CONFIG: _budgets(5)}
 UNRELATED_PATHS = ["README.md", "holon-config/world/ruleset.md", "docs/pyproject.toml.md"]
 HYGIENE_PATHS = [MODULE_BUDGET_CONFIG, "holon-config/hygiene/other.json", "holon-config/hygiene/nested/limits.json"]
 PYTHON_LINT_PATHS = ["pyproject.toml", "apps/sandbox-executor/pyproject.toml", "ruff.toml", "apps/demo/.ruff.toml"]
@@ -68,15 +69,11 @@ def work(tmp_path: Path) -> Path:
     return repository
 
 
-@pytest.fixture
-def gh() -> FakeGh:
-    return FakeGh()
-
-
-def _trigger(repository: Path, gh: FakeGh) -> RecheckTrigger:
+def _fake_gh_and_trigger(repository: Path) -> tuple[FakeGh, RecheckTrigger]:
+    gh = FakeGh()
     adapter = GitHubAdapter(str(repository), None, run=gh, which=lambda _: "/usr/bin/gh")
     state_file = repository.parent / "state" / f"o-r{STATE_FILE_SUFFIX}"
-    return RecheckTrigger(adapter, str(repository), "o/r", "main", state_file)
+    return gh, RecheckTrigger(adapter, str(repository), "o/r", "main", state_file)
 
 
 def _row(number: Any, head: str, branch: str = FLOW_BRANCH, base: str = "main") -> dict[str, Any]:
@@ -90,18 +87,10 @@ def _open_flow_pr(work: Path, gh: FakeGh, number: int, files: dict[str, str | No
     return head
 
 
-def _tighten_budget(work: Path) -> str:
-    return commit_on(work, "main", {MODULE_BUDGET_CONFIG: _budgets(5)}, "tighten budget")
-
-
-def _recorded(trigger: RecheckTrigger) -> dict[str, str]:
-    return json.loads(trigger.state_file.read_text(encoding="utf-8"))
-
-
-def test_without_a_record_every_flow_pr_is_rechecked_once_and_the_failing_one_is_flagged(work: Path, gh: FakeGh):
+def test_without_a_record_every_flow_pr_is_rechecked_once_and_the_failing_one_is_flagged(work: Path):
+    gh, trigger = _fake_gh_and_trigger(work)
     head = _open_flow_pr(work, gh, 7, {FEATURE: LINE * 8})
-    base_commit = _tighten_budget(work)
-    trigger = _trigger(work, gh)
+    base_commit = commit_on(work, "main", TIGHTER_BUDGET, "tighten budget")
     worktree_before = (_git(work, "rev-parse", "HEAD"), _git(work, "status", "--porcelain"))
 
     outcome = run_budget_recheck(trigger)
@@ -115,7 +104,7 @@ def test_without_a_record_every_flow_pr_is_rechecked_once_and_the_failing_one_is
     assert body.startswith(MARKER_FORMAT.format(head=head, base=base_commit))
     for expected in (f"`{FEATURE}`: 8 lines, limit 5", f"`{head}`", f"`{base_commit}`", "rerun_from=review"):
         assert expected in body
-    assert _recorded(trigger) == {"base": "main", "base_commit": base_commit}
+    assert json.loads(trigger.state_file.read_text(encoding="utf-8")) == {"base": "main", "base_commit": base_commit}
     assert len(gh.written) == 1
     for call in gh.calls:
         assert call in gh.written or guard_read_only_gh_args(call) == call
@@ -126,9 +115,9 @@ def test_without_a_record_every_flow_pr_is_rechecked_once_and_the_failing_one_is
     assert (_git(work, "rev-parse", "HEAD"), _git(work, "status", "--porcelain")) == worktree_before
 
 
-def test_a_merge_that_changes_no_watched_path_calls_no_gh_and_advances_the_record(work: Path, gh: FakeGh):
+def test_a_merge_that_changes_no_watched_path_calls_no_gh_and_advances_the_record(work: Path):
+    gh, trigger = _fake_gh_and_trigger(work)
     _open_flow_pr(work, gh, 7, {FEATURE: LINE * 8})
-    trigger = _trigger(work, gh)
     assert run_budget_recheck(trigger).flagged == ()
     calls_of_the_first_run = list(gh.calls)
     base_commit = commit_on(work, "main", {"README.md": "changed\n"}, "unrelated merge")
@@ -138,15 +127,15 @@ def test_a_merge_that_changes_no_watched_path_calls_no_gh_and_advances_the_recor
     assert outcome == TriggerOutcome(base_commit)
     assert outcome.lines == ()
     assert gh.calls == calls_of_the_first_run
-    assert _recorded(trigger)["base_commit"] == base_commit
+    assert json.loads(trigger.state_file.read_text(encoding="utf-8"))["base_commit"] == base_commit
 
 
-def test_a_budget_tightening_merge_flags_the_pr_and_the_marker_stops_a_repeat(work: Path, gh: FakeGh):
+def test_a_budget_tightening_merge_flags_the_pr_and_the_marker_stops_a_repeat(work: Path):
+    gh, trigger = _fake_gh_and_trigger(work)
     _open_flow_pr(work, gh, 7, {FEATURE: LINE * 8})
-    trigger = _trigger(work, gh)
     assert run_budget_recheck(trigger).flagged == ()
     record_before_the_merge = trigger.state_file.read_text(encoding="utf-8")
-    base_commit = _tighten_budget(work)
+    base_commit = commit_on(work, "main", TIGHTER_BUDGET, "tighten budget")
 
     outcome = run_budget_recheck(trigger)
 
@@ -156,11 +145,11 @@ def test_a_budget_tightening_merge_flags_the_pr_and_the_marker_stops_a_repeat(wo
     assert len(gh.comments[7]) == 1
 
 
-def test_a_config_change_among_several_merges_is_seen(work: Path, gh: FakeGh):
-    trigger = _trigger(work, gh)
+def test_a_config_change_among_several_merges_is_seen(work: Path):
+    _, trigger = _fake_gh_and_trigger(work)
     run_budget_recheck(trigger)
     commit_on(work, "main", {"README.md": "first\n"}, "unrelated merge")
-    _tighten_budget(work)
+    commit_on(work, "main", TIGHTER_BUDGET, "tighten budget")
     base_commit = commit_on(work, "main", {"docs/notes.md": "second\n"}, "another unrelated merge")
 
     outcome = run_budget_recheck(trigger)
@@ -168,11 +157,11 @@ def test_a_config_change_among_several_merges_is_seen(work: Path, gh: FakeGh):
     assert (outcome.base_commit, outcome.changed_paths) == (base_commit, (MODULE_BUDGET_CONFIG,))
 
 
-def test_a_truncated_listing_is_a_failure_that_keeps_the_record(work: Path, gh: FakeGh):
+def test_a_truncated_listing_is_a_failure_that_keeps_the_record(work: Path):
+    gh, trigger = _fake_gh_and_trigger(work)
     head = _open_flow_pr(work, gh, 7, {FEATURE: LINE * 8})
-    _tighten_budget(work)
+    commit_on(work, "main", TIGHTER_BUDGET, "tighten budget")
     gh.rows = [_row(number, head) for number in range(1, MAX_LISTED_PULL_REQUESTS + 2)]
-    trigger = _trigger(work, gh)
 
     outcome = run_budget_recheck(trigger)
 
@@ -185,9 +174,9 @@ MALFORMED_ROWS = [_row(0, "a" * 40), _row(True, "a" * 40), _row(7, "refs/heads/m
 
 
 @pytest.mark.parametrize("row", MALFORMED_ROWS)
-def test_a_malformed_flow_row_fails_closed(work: Path, gh: FakeGh, row: Any):
+def test_a_malformed_flow_row_fails_closed(work: Path, row: Any):
+    gh, trigger = _fake_gh_and_trigger(work)
     gh.rows = [row]
-    trigger = _trigger(work, gh)
 
     outcome = run_budget_recheck(trigger)
 
@@ -195,25 +184,25 @@ def test_a_malformed_flow_row_fails_closed(work: Path, gh: FakeGh, row: Any):
     assert (len(gh.calls), gh.written, trigger.state_file.exists()) == (1, [], False)
 
 
-def test_pull_requests_from_other_branches_or_bases_are_not_rechecked(work: Path, gh: FakeGh):
+def test_pull_requests_from_other_branches_or_bases_are_not_rechecked(work: Path):
+    gh, trigger = _fake_gh_and_trigger(work)
     head = _open_flow_pr(work, gh, 7, {FEATURE: LINE * 8})
     gh.rows.append(_row(8, head, branch="feature/hand-made"))
     gh.rows.append(_row(9, head, branch=OTHER_FLOW_BRANCH, base="release"))
-    base_commit = _tighten_budget(work)
-    trigger = _trigger(work, gh)
+    base_commit = commit_on(work, "main", TIGHTER_BUDGET, "tighten budget")
 
     outcome = run_budget_recheck(trigger)
 
     assert (outcome.checked, outcome.flagged, outcome.failures) == (1, (7,), ())
     assert list(gh.comments) == [7]
-    assert _recorded(trigger)["base_commit"] == base_commit
+    assert json.loads(trigger.state_file.read_text(encoding="utf-8"))["base_commit"] == base_commit
 
 
-def test_a_conflict_is_reported_but_not_flagged(work: Path, gh: FakeGh):
+def test_a_conflict_is_reported_but_not_flagged(work: Path):
+    gh, trigger = _fake_gh_and_trigger(work)
     _open_flow_pr(work, gh, 7, {"README.md": "from the flow\n", FEATURE: LINE * 8})
-    _tighten_budget(work)
+    commit_on(work, "main", TIGHTER_BUDGET, "tighten budget")
     base_commit = commit_on(work, "main", {"README.md": "from main\n"}, "conflicting merge")
-    trigger = _trigger(work, gh)
 
     outcome = run_budget_recheck(trigger)
 
@@ -221,13 +210,13 @@ def test_a_conflict_is_reported_but_not_flagged(work: Path, gh: FakeGh):
     conflict_line = f"budget re-check: pull request #7 conflicts with base {base_commit}; its budget was not checked"
     assert outcome.lines[1:] == (conflict_line,)
     assert gh.written == []
-    assert _recorded(trigger)["base_commit"] == base_commit
+    assert json.loads(trigger.state_file.read_text(encoding="utf-8"))["base_commit"] == base_commit
 
 
-def test_a_comment_failure_keeps_the_record_so_the_next_poll_retries(work: Path, gh: FakeGh):
+def test_a_comment_failure_keeps_the_record_so_the_next_poll_retries(work: Path):
+    gh, trigger = _fake_gh_and_trigger(work)
     _open_flow_pr(work, gh, 7, {FEATURE: LINE * 8})
-    base_commit = _tighten_budget(work)
-    trigger = _trigger(work, gh)
+    base_commit = commit_on(work, "main", TIGHTER_BUDGET, "tighten budget")
     gh.failing_verbs.add("pr comment")
 
     failed = run_budget_recheck(trigger)
@@ -238,14 +227,14 @@ def test_a_comment_failure_keeps_the_record_so_the_next_poll_retries(work: Path,
     gh.failing_verbs.clear()
     assert run_budget_recheck(trigger).flagged == (7,)
     assert len(gh.comments[7]) == 1
-    assert _recorded(trigger)["base_commit"] == base_commit
+    assert json.loads(trigger.state_file.read_text(encoding="utf-8"))["base_commit"] == base_commit
 
 
 @pytest.mark.parametrize("verb", ["pr list", "pr view"])
-def test_a_listing_or_comment_read_failure_keeps_the_record(work: Path, gh: FakeGh, verb: str):
+def test_a_listing_or_comment_read_failure_keeps_the_record(work: Path, verb: str):
+    gh, trigger = _fake_gh_and_trigger(work)
     _open_flow_pr(work, gh, 7, {FEATURE: LINE * 8})
-    _tighten_budget(work)
-    trigger = _trigger(work, gh)
+    commit_on(work, "main", TIGHTER_BUDGET, "tighten budget")
     gh.failing_verbs.add(verb)
 
     outcome = run_budget_recheck(trigger)
@@ -254,10 +243,10 @@ def test_a_listing_or_comment_read_failure_keeps_the_record(work: Path, gh: Fake
     assert (outcome.flagged, gh.written, trigger.state_file.exists()) == ((), [], False)
 
 
-def test_a_fetch_failure_is_reported_and_never_raises(tmp_path: Path, gh: FakeGh):
+def test_a_fetch_failure_is_reported_and_never_raises(tmp_path: Path):
     repository = tmp_path / "no-origin"
     _git(tmp_path, "init", "-q", "-b", "main", str(repository))
-    trigger = _trigger(repository, gh)
+    gh, trigger = _fake_gh_and_trigger(repository)
 
     outcome = run_budget_recheck(trigger)
 
@@ -267,10 +256,8 @@ def test_a_fetch_failure_is_reported_and_never_raises(tmp_path: Path, gh: FakeGh
 
 
 @pytest.mark.parametrize(("base", "repo"), [("-main", "o/r"), ("main\n", "o/r"), ("main", "o/r/x"), ("main", "--x")])
-def test_an_unlisted_base_or_repository_name_is_refused_before_any_command(
-    work: Path, gh: FakeGh, base: str, repo: str
-):
-    trigger = _trigger(work, gh)
+def test_an_unlisted_base_or_repository_name_is_refused_before_any_command(work: Path, base: str, repo: str):
+    gh, trigger = _fake_gh_and_trigger(work)
     refused = RecheckTrigger(trigger.adapter, trigger.repo_dir, repo, base, trigger.state_file)
 
     outcome = run_budget_recheck(refused)
@@ -279,11 +266,11 @@ def test_an_unlisted_base_or_repository_name_is_refused_before_any_command(
     assert (gh.calls, trigger.state_file.exists()) == ([], False)
 
 
-def test_a_missing_pull_request_ref_fails_only_that_pull_request(work: Path, gh: FakeGh):
+def test_a_missing_pull_request_ref_fails_only_that_pull_request(work: Path):
+    gh, trigger = _fake_gh_and_trigger(work)
     head = _open_flow_pr(work, gh, 7, {FEATURE: LINE * 8})
     gh.rows.append(_row(8, head, branch=OTHER_FLOW_BRANCH))
-    _tighten_budget(work)
-    trigger = _trigger(work, gh)
+    commit_on(work, "main", TIGHTER_BUDGET, "tighten budget")
 
     outcome = run_budget_recheck(trigger)
 
@@ -297,9 +284,9 @@ def test_a_missing_pull_request_ref_fails_only_that_pull_request(work: Path, gh:
     "record",
     ["{not json", "[]", '{"base": "release", "base_commit": "BASE"}', '{"base": "main", "base_commit": "UNKNOWN"}'],
 )
-def test_an_unusable_record_rechecks_once(work: Path, gh: FakeGh, record: str):
+def test_an_unusable_record_rechecks_once(work: Path, record: str):
     base_commit = _git(work, "rev-parse", "origin/main")
-    trigger = _trigger(work, gh)
+    gh, trigger = _fake_gh_and_trigger(work)
     trigger.state_file.parent.mkdir(parents=True)
     content = record.replace("BASE", base_commit).replace("UNKNOWN", "0" * 40)
     trigger.state_file.write_text(content, encoding="utf-8")
@@ -308,19 +295,20 @@ def test_an_unusable_record_rechecks_once(work: Path, gh: FakeGh, record: str):
 
     assert outcome == TriggerOutcome(base_commit, (NO_RECORDED_BASE,))
     assert [call[:2] for call in gh.calls] == [["pr", "list"]]
-    assert _recorded(trigger) == {"base": "main", "base_commit": base_commit}
+    assert json.loads(trigger.state_file.read_text(encoding="utf-8")) == {"base": "main", "base_commit": base_commit}
 
 
-def test_a_watcher_clone_without_the_head_objects_fetches_them(work: Path, gh: FakeGh, tmp_path: Path):
-    head = _open_flow_pr(work, gh, 7, {FEATURE: LINE * 8})
-    _tighten_budget(work)
+def test_a_watcher_clone_without_the_head_objects_fetches_them(work: Path, tmp_path: Path):
     watcher_clone = tmp_path / "watcher"
+    gh, trigger = _fake_gh_and_trigger(watcher_clone)
+    head = _open_flow_pr(work, gh, 7, {FEATURE: LINE * 8})
+    commit_on(work, "main", TIGHTER_BUDGET, "tighten budget")
     origin = str(tmp_path / "origin.git")
     _git(tmp_path, "clone", "-q", "--no-local", "--single-branch", "--branch", "main", origin, str(watcher_clone))
     base_after_the_clone = commit_on(work, "main", {"docs/notes.md": "later\n"}, "merge after the clone")
     assert resolve_ref(str(watcher_clone), f"{head}^{{commit}}") is None
 
-    outcome = run_budget_recheck(_trigger(watcher_clone, gh))
+    outcome = run_budget_recheck(trigger)
 
     assert (outcome.base_commit, outcome.flagged, outcome.failures) == (base_after_the_clone, (7,), ())
     assert MARKER_FORMAT.format(head=head, base=base_after_the_clone) in gh.comments[7][0]

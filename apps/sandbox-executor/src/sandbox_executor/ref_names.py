@@ -6,6 +6,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any
 
 from sandbox_executor.naming import model_code, ticker_for
+from sandbox_executor.plan_paths import is_child_plan_branch
 
 MAX_REF_LENGTH = 255
 REF_PREFIX = "refs/heads/"
@@ -43,6 +44,7 @@ _TIMESTAMP_LENGTH = 10
 _TICKER_LENGTH = 3
 _RESERVED_CODE_LENGTH = 12
 _STAGE_SEGMENTS_BELOW_INTENT = 2
+_STAGE_SEGMENTS_BELOW_CHILD_PLAN = 1
 _REF_TOO_LONG_MARKER = "ref too long"
 
 
@@ -159,7 +161,10 @@ def ensure_chain_fits(intent_bare: str, agent: str, model: str) -> None:
     if str(agent or "").strip():
         ticker_for(agent)
     code_length = len(model_code(model)) if str(model or "").strip() else _RESERVED_CODE_LENGTH
-    needed = _STAGE_SEGMENTS_BELOW_INTENT * stage_segment_length(max(code_length, 1))
+    segments_below = (
+        _STAGE_SEGMENTS_BELOW_CHILD_PLAN if is_child_plan_branch(intent_bare) else _STAGE_SEGMENTS_BELOW_INTENT
+    )
+    needed = segments_below * stage_segment_length(max(code_length, 1))
     length = measured_length(intent_bare, needed)
     if length > MAX_REF_LENGTH:
         raise RefTooLongError(MAX_REF_LENGTH, length, "intent")

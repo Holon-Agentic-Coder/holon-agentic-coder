@@ -41,7 +41,7 @@ def test_build_child_intent_inherits_repairs_base_only_when_boolean_true(
     parent_intent: dict[str, Any], item: dict[str, Any], expected: bool | None
 ) -> None:
     context = FlowContext(token_reduce=False, intent_data=parent_intent)
-    entry = {"index": 1, "slug": "child", "intent_branch": "I-1-parent--1-child/_"}
+    entry = {"index": 1, "slug": "child", "intent_branch": "I-1-parent/P-2-a-m/P-3-a-m/_"}
     payload = {"plan_branch": "I-1-parent/P-2-a-m/_", "sub_intents": [item]}
 
     child = _build_child_intent(context, payload, entry)
@@ -80,7 +80,13 @@ def _write_child_checkpoint(tmp_path: Path, intent_branch: str, plan_branch: str
     return path
 
 
-def _two_child_resume_payload(plan_branch: str, second_item: dict[str, Any] | None = None) -> dict[str, Any]:
+NEW_FORM = ("I-1-parent/P-2-a-m/P-3-a-m/_", "I-1-parent/P-2-a-m/P-3-a-m-2/_")
+OLD_FORM = ("I-1-parent/P-2-a-m--1-first/_", "I-1-parent/P-2-a-m--2-second/_")
+
+
+def _two_child_resume_payload(
+    plan_branch: str, second_item: dict[str, Any] | None = None, children: tuple[str, str] = NEW_FORM
+) -> dict[str, Any]:
     return {
         "decomposed": True,
         "plan_branch": plan_branch,
@@ -89,7 +95,7 @@ def _two_child_resume_payload(plan_branch: str, second_item: dict[str, Any] | No
             {
                 "index": 1,
                 "slug": "first",
-                "intent_branch": "I-1-parent/P-2-a-m--1-first/_",
+                "intent_branch": children[0],
                 "status": "merged",
                 "merge_commit": "m1",
                 "pr_number": 11,
@@ -97,7 +103,7 @@ def _two_child_resume_payload(plan_branch: str, second_item: dict[str, Any] | No
             {
                 "index": 2,
                 "slug": "second",
-                "intent_branch": "I-1-parent/P-2-a-m--2-second/_",
+                "intent_branch": children[1],
                 "status": "pending",
             },
         ],
@@ -138,14 +144,20 @@ def _resume_with_fake_base(
 
 
 @pytest.mark.parametrize(
-    ("checks", "expected_verdict"),
-    [(FAILED_CHECKS, "failed"), (PENDING_CHECKS, "pending"), (None, "unreadable")],
+    ("checks", "expected_verdict", "children"),
+    [
+        (FAILED_CHECKS, "failed", NEW_FORM),
+        (PENDING_CHECKS, "pending", NEW_FORM),
+        (None, "unreadable", NEW_FORM),
+        (FAILED_CHECKS, "failed", OLD_FORM),
+    ],
+    ids=["failed", "pending", "unreadable", "failed-old-form"],
 )
 def test_non_repair_sibling_is_held_on_blocked_plan_branch_preserving_checkpoint_and_resumes_when_green(
-    tmp_path: Path, checks: list[dict[str, Any]] | None, expected_verdict: str
+    tmp_path: Path, checks: list[dict[str, Any]] | None, expected_verdict: str, children: tuple[str, str]
 ) -> None:
     plan_branch = "I-1-parent/P-2-a-m/_"
-    payload = _two_child_resume_payload(plan_branch)
+    payload = _two_child_resume_payload(plan_branch, children=children)
     checkpoint_path = _write_child_checkpoint(tmp_path, payload["children_progress"][1]["intent_branch"], plan_branch)
     checkpoint_bytes = checkpoint_path.read_bytes()
 

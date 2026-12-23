@@ -9,6 +9,7 @@ import time
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import IO
 
 import pytest
 from sandbox_executor.cli.commands._flow_terminal import state_file_path
@@ -43,7 +44,7 @@ class _FlowSpawn:
         self.flows: list[_FlowProcess] = []
         self.next_exit_code: int | None = None
 
-    def __call__(self, argv: Sequence[str], env: dict[str, str]) -> _FlowProcess:
+    def __call__(self, argv: Sequence[str], env: dict[str, str], stderr: IO[bytes]) -> _FlowProcess:
         launched_intent = json.loads(Path(argv[2]).read_text(encoding="utf-8"))
         flow = _FlowProcess(launched_intent["slug"], self.next_exit_code)
         self.flows.append(flow)

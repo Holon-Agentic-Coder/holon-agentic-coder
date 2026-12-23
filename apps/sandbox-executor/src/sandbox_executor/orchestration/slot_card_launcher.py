@@ -32,6 +32,8 @@ IntentFiles = Callable[[WorkEntry], tuple[str, str]]
 Spawn = Callable[..., subprocess.Popen[bytes]]
 
 LAUNCH_INTENTS_DIR = "launch-intents"
+LAUNCH_STDERR_DIR = "launch-stderr"
+_CAPTURE_SUFFIX = ".log"
 _SLUG_SEPARATORS = re.compile(r"[^a-z0-9]+")
 _SLUG_DIGEST_LENGTH = 8
 
@@ -107,6 +109,26 @@ def _read_intent(path: str) -> dict[str, Any] | None:
     return intent if isinstance(intent, dict) else None
 
 
+def _capture_numbers(captures_dir: Path, slug: str) -> list[int]:
+    capture_name = re.compile(rf"{re.escape(slug)}\.([0-9]+){re.escape(_CAPTURE_SUFFIX)}")
+    try:
+        names = [capture.name for capture in captures_dir.iterdir()]
+    except OSError:
+        return []
+    return sorted(int(numbered[1]) for name in names if (numbered := capture_name.fullmatch(name)))
+
+
+def _capture_path(captures_dir: Path, slug: str, number: int) -> Path:
+    return captures_dir / f"{slug}.{number}{_CAPTURE_SUFFIX}"
+
+
+def newest_launch_capture(state_dir: str | Path, slot_id: str, entry_id: str) -> Path | None:
+    captures_dir = Path(state_dir) / LAUNCH_STDERR_DIR
+    slug = card_flow_slug(slot_id, entry_id)
+    numbers = _capture_numbers(captures_dir, slug)
+    return _capture_path(captures_dir, slug, numbers[-1]) if numbers else None
+
+
 class CardFlowLauncher(SubprocessLauncher):
     def __init__(
         self,
@@ -121,22 +143,32 @@ class CardFlowLauncher(SubprocessLauncher):
         self._intent_files = intent_files
         self._repo = repo
         self._launch_intents_dir = Path(state_dir) / LAUNCH_INTENTS_DIR
+        self._launch_stderr_dir = Path(state_dir) / LAUNCH_STDERR_DIR
         self._spawn = spawn
 
     def launch_card(self, row: SlotRow, entry: WorkEntry, child_env: dict[str, str]) -> LaunchedChild | None:
         intent_path, coverage_path = self._intent_files(entry)
-        intent = _read_intent(intent_path)
-        if intent is None:
-            return None
-        launched_intent = {**intent, "slug": card_flow_slug(row.slot_id, entry.entry_id)}
+        slug = card_flow_slug(row.slot_id, entry.entry_id)
         try:
-            launch_copy = self._write_launch_copy(launched_intent)
-            record_launching(self._target.flow_state_dir, row.slot_id, self._target.state_path_of(launched_intent))
-            child = self._spawn(self.flow_argv(row, entry, launch_copy, coverage_path), env=child_env)
+            # why: the capture exists before anything can refuse, so the newest capture is always this launch's own
+            with self._next_capture(slug).open("wb") as launch_stderr:
+                intent = _read_intent(intent_path)
+                if intent is None:
+                    return None
+                launched_intent = {**intent, "slug": slug}
+                launch_copy = self._write_launch_copy(launched_intent)
+                record_launching(self._target.flow_state_dir, row.slot_id, self._target.state_path_of(launched_intent))
+                argv = self.flow_argv(row, entry, launch_copy, coverage_path)
+                child = self._spawn(argv, env=child_env, stderr=launch_stderr)
         except OSError:
             return None
         self._children[row.slot_id] = child
         return LaunchedChild(poll=child.poll)
+
+    def _next_capture(self, slug: str) -> Path:
+        self._launch_stderr_dir.mkdir(parents=True, exist_ok=True)
+        numbers = _capture_numbers(self._launch_stderr_dir, slug)
+        return _capture_path(self._launch_stderr_dir, slug, numbers[-1] + 1 if numbers else 1)
 
     def flow_argv(self, row: SlotRow, entry: WorkEntry, launch_copy: Path, coverage_path: str) -> list[str]:
         return [

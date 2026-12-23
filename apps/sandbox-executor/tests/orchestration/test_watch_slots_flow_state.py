@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 from sandbox_executor.cli.commands._flow_terminal import state_file_path
 from sandbox_executor.cli.commands.watch_slots_cards import flow_state_dir, launched_state_path
+from sandbox_executor.cli.commands.watch_slots_stages import intent_files_in
 from sandbox_executor.git_flow_worktrees import derive_worktree_layout, ensure_flow_worktree_off_default
 from sandbox_executor.orchestration.flow_exit import flow_state_path, read_flow_state, slot_state_path
 from sandbox_executor.orchestration.host_limits import HostReading
@@ -68,7 +69,8 @@ class _WatchedCheckout(SlotRig):
 
     def restart(self) -> None:
         target = FlowTarget(self.checkout, self.flow_state_dir, functools.partial(launched_state_path, self.args))
-        self.launcher = _CardlessLaunchRecorder(target, self._intent_files, "owner/repo", self.state_dir, self.spawn)
+        intent_files = functools.partial(intent_files_in, self._intents)
+        self.launcher = _CardlessLaunchRecorder(target, intent_files, "owner/repo", self.state_dir, self.spawn)
         seams = OrchestratorSeams(
             launcher=self.launcher,
             sleep=lambda seconds: None,
@@ -86,22 +88,18 @@ class _WatchedCheckout(SlotRig):
             seams=seams,
         )
 
-    def _intent_files(self, entry: WorkEntry) -> tuple[str, str]:
-        return str(self._intents / f"{entry.entry_id}.json"), str(self._intents / f"{entry.entry_id}-coverage.json")
-
     def slot_states_after_pass(self, *ready_cards: str) -> dict[str, str]:
         self.cards[:] = [{"entry_id": card, "files": [], "launch_ready": True} for card in ready_cards]
         for card in ready_cards:
-            (self._intents / f"{card}.json").write_text(json.dumps({"slug": "drafted-slug"}), encoding="utf-8")
+            intent_path, _ = intent_files_in(self._intents, WorkEntry(card, "launch_ready"))
+            Path(intent_path).write_text(json.dumps({"slug": "drafted-slug"}), encoding="utf-8")
         slots = self._orchestrator.run_pass()["slots"]
         assert isinstance(slots, list)
         return {slot["slot_id"]: slot["state"] for slot in slots}
 
-    def flow_worktree(self, slug: str) -> Path:
-        return Path(derive_worktree_layout(str(self.checkout), slug)[0])
-
-    def flow_state_file(self, slug: str) -> Path:
-        return Path(state_file_path(str(self.flow_worktree(slug)), slug))
+    def flow_worktree_and_state_file(self, slug: str) -> tuple[Path, Path]:
+        worktree, _ = derive_worktree_layout(str(self.checkout), slug)
+        return Path(worktree), Path(state_file_path(worktree, slug))
 
     def flow_writes_state(self, slug: str, status: str) -> Path:
         worktree = ensure_flow_worktree_off_default(str(self.checkout), slug, "main")
@@ -142,7 +140,10 @@ def test_two_successive_cards_on_one_slot_share_no_slug_worktree_or_state_file(t
     first, second = (flow.slug for flow in watched.spawn.flows)
     second_state = watched.flow_writes_state(second, "parked")
     assert first != second
-    assert watched.flow_worktree(first) != watched.flow_worktree(second)
+    first_worktree, expected_first_state = watched.flow_worktree_and_state_file(first)
+    second_worktree, expected_second_state = watched.flow_worktree_and_state_file(second)
+    assert first_worktree != second_worktree
+    assert (first_state, second_state) == (expected_first_state, expected_second_state)
     assert first_state != second_state
     assert first_state.read_text(encoding="utf-8") == first_content
 
@@ -189,10 +190,11 @@ def test_a_flow_that_exits_without_state_is_parked_and_leaves_its_worktree_path_
     assert watched.mover.calls[-1] == ("42", "Ready")
     parked_state = json.loads(slot_state_path(watched.flow_state_dir, "slot-1").read_text(encoding="utf-8"))
     assert (parked_state["status"], parked_state["exit_code"]) == ("parked", 1)
-    assert not watched.flow_worktree(flow.slug).exists()
+    flow_worktree, flow_state_file = watched.flow_worktree_and_state_file(flow.slug)
+    assert not flow_worktree.exists()
     assert watched.slot_states_after_pass() == {"slot-1": "open"}
 
-    assert watched.flow_writes_state(flow.slug, "ready") == watched.flow_state_file(flow.slug)
+    assert watched.flow_writes_state(flow.slug, "ready") == flow_state_file
 
 
 def test_a_failed_launch_leaves_the_finished_card_before_it_settled(tmp_path: Path, checkout: Path) -> None:

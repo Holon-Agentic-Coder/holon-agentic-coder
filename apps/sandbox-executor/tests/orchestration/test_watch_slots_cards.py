@@ -203,24 +203,19 @@ def default_branch_checkout(tmp_path: Path, tmp_path_factory: pytest.TempPathFac
     return root / "checkout"
 
 
-def _parse_for_target(tmp_path: Path, target: Path, *options: str) -> argparse.Namespace:
-    return _parse(tmp_path, "--target-worktree", str(target), *options)
-
-
 def test_a_default_branch_target_expects_the_state_file_in_the_flow_worktree(
     tmp_path: Path, default_branch_checkout: Path
 ) -> None:
     flow_worktree, _ = derive_worktree_layout(str(default_branch_checkout), "slot-1-c42")
-    assert launched_state_path(_parse_for_target(tmp_path, default_branch_checkout), _LAUNCHED_INTENT) == Path(
-        state_file_path(flow_worktree, "slot-1-c42")
-    )
+    args = _parse(tmp_path, "--target-worktree", str(default_branch_checkout))
+    assert launched_state_path(args, _LAUNCHED_INTENT) == Path(state_file_path(flow_worktree, "slot-1-c42"))
 
 
 def test_a_target_on_another_branch_expects_the_state_file_in_the_target(
     tmp_path: Path, default_branch_checkout: Path
 ) -> None:
     checked_git(default_branch_checkout, "switch", "-q", "-c", "work")
-    args = _parse_for_target(tmp_path, default_branch_checkout)
+    args = _parse(tmp_path, "--target-worktree", str(default_branch_checkout))
     in_place = Path(state_file_path(str(default_branch_checkout.resolve()), "slot-1-c42"))
     assert launched_state_path(args, _LAUNCHED_INTENT) == in_place
     assert launched_state_path(args, {**_LAUNCHED_INTENT, "target_branch": "work"}) != in_place
@@ -236,5 +231,5 @@ def test_the_flow_state_dir_option_holds_the_launched_state_file_for_every_targe
     tmp_path: Path, default_branch_checkout: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.chdir(tmp_path)
-    args = _parse_for_target(tmp_path, default_branch_checkout, "--flow-state-dir", "flow")
+    args = _parse(tmp_path, "--target-worktree", str(default_branch_checkout), "--flow-state-dir", "flow")
     assert launched_state_path(args, _LAUNCHED_INTENT) == tmp_path.resolve() / "flow" / "state-slot-1-c42.json"

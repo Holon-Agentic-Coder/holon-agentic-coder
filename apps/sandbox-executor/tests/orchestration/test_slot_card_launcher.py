@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import functools
 import json
 from collections.abc import Sequence
 from dataclasses import replace
@@ -16,7 +17,7 @@ from sandbox_executor.orchestration.slot_card_launcher import (
     start_child,
     survived_launch,
 )
-from sandbox_executor.orchestration.slot_launcher import LaunchedChild, SubprocessLauncher
+from sandbox_executor.orchestration.slot_launcher import SubprocessLauncher
 from sandbox_executor.orchestration.static_launch_check import MAX_SLUG_LENGTH
 from sandbox_executor.orchestration.work_queue import WorkEntry
 from sandbox_executor.ref_names import root_intent_slug
@@ -129,9 +130,7 @@ def test_a_card_flow_slug_is_stable_and_already_normalised(slot_id: str) -> None
 
 
 def _launch_survives(tmp_path: Path, launcher: CardFlowLauncher) -> bool:
-    def start() -> LaunchedChild | None:
-        return start_child(launcher, _SLOT, _ENTRY, {})
-
+    start = functools.partial(start_child, launcher, _SLOT, _ENTRY, {})
     return survived_launch(start, tmp_path / "flow-state", _SLOT.slot_id, lambda: None)
 
 

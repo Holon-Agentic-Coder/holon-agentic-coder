@@ -1,23 +1,45 @@
 from __future__ import annotations
 
 import errno
+import functools
+import json
 import os
 import stat
 import sys
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from sandbox_executor.agent_runner import get_runner, runners
+from sandbox_executor.entrypoint import conflict_resolver, review_loop_resolver
+from sandbox_executor.entrypoint.conflict_resolver_verify import AGENT_FAILED
 from sandbox_executor.entrypoint.resolver_prompt_delivery import ARGV_ENTRY_LIMIT_BYTES, delivered_prompt
+from sandbox_executor.entrypoint.review_loop_resolver import ResolverTurnError
 from sandbox_executor.exit_errors import CliRefusal
 from sandbox_executor.turns import TurnResult, run_turn
 
 ARGUMENT_LIST_TOO_LONG = os.strerror(errno.E2BIG)
 OVERSIZED_PROMPT = "Resolve the conflict in `café.py`.\n" * 5000 + "END OF PROMPT"
 STDIN_RUNNERS = {"pi", "claude", "codex", "opencode"}
+
+DISPOSITIONS = [{"id": "FIND-001", "disposition": "applied", "rejection_reason": None}]
+RECORDER_SOURCE = """
+import sys
+from pathlib import Path
+
+record_dir, failing_turns = Path(sys.argv[1]), int(sys.argv[2])
+reported_dispositions, agent_args = sys.argv[3], sys.argv[4:]
+file_references = [entry[1:] for entry in agent_args if entry.startswith("@")]
+prompt = Path(file_references[0]).read_bytes() if file_references else sys.stdin.buffer.read()
+turn = len(list(record_dir.glob("prompt-*"))) + 1
+(record_dir / f"prompt-{turn}").write_bytes(prompt)
+if turn <= failing_turns:
+    sys.exit("getaddrinfo ENOTFOUND host.invalid")
+(record_dir / "dispositions.json").write_text(reported_dispositions)
+"""
 
 every_runner = pytest.mark.parametrize("runner_name", sorted(runners))
 
@@ -194,3 +216,117 @@ def test_missing_credentials_refuse_an_oversized_prompt_and_leave_no_file(
         pytest.fail("the turn must not start without credentials")
 
     assert _prompt_files(prompt_dir) == []
+
+
+class _AgentRecorder:
+    def __init__(self, directory: Path) -> None:
+        self.directory = directory
+        self.failing_turns = 0
+        self.script = directory / "recorder.py"
+        self.script.write_text(RECORDER_SOURCE, encoding="utf-8")
+
+    def run_turn(self, cmd: list[str], **kwargs: Any) -> TurnResult:
+        recorder_args = [str(self.directory), str(self.failing_turns), json.dumps(DISPOSITIONS)]
+        recorder_cmd = [sys.executable, str(self.script), *recorder_args, *cmd[1:]]
+        return run_turn(recorder_cmd, poll_interval=0.01, **kwargs)
+
+    def received_prompts(self) -> list[str]:
+        return [path.read_text(encoding="utf-8") for path in sorted(self.directory.glob("prompt-*"))]
+
+
+@pytest.fixture
+def recorder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stubbed_credentials: None) -> _AgentRecorder:
+    directory = tmp_path / "recorder"
+    directory.mkdir()
+    agent_recorder = _AgentRecorder(directory)
+    monkeypatch.setattr(conflict_resolver, "run_turn", agent_recorder.run_turn)
+    monkeypatch.setattr(review_loop_resolver, "run_turn", agent_recorder.run_turn)
+    return agent_recorder
+
+
+def _run_stage_four_resolver(worktree: Path, dispositions_dir: Path, runner_name: str) -> list[dict[str, Any]]:
+    return review_loop_resolver._run_resolver_agent(
+        str(worktree), runner_name, "model", OVERSIZED_PROMPT, str(dispositions_dir / "dispositions.json")
+    )
+
+
+@every_runner
+def test_the_conflict_resolver_agent_reads_an_oversized_prompt(
+    runner_name: str, recorder: _AgentRecorder, prompt_dir: Path, worktree: Path
+) -> None:
+    assert conflict_resolver.run_agent_turn(str(worktree), runner_name, "model", OVERSIZED_PROMPT) is None
+    assert recorder.received_prompts() == [OVERSIZED_PROMPT]
+    assert _prompt_files(prompt_dir) == []
+
+
+@every_runner
+def test_the_stage_four_resolver_agent_reads_an_oversized_prompt(
+    runner_name: str, recorder: _AgentRecorder, prompt_dir: Path, worktree: Path
+) -> None:
+    assert _run_stage_four_resolver(worktree, recorder.directory, runner_name) == DISPOSITIONS
+    assert recorder.received_prompts() == [OVERSIZED_PROMPT]
+    assert _prompt_files(prompt_dir) == []
+
+
+@every_runner
+def test_a_network_retry_reads_the_full_prompt_again(
+    runner_name: str, recorder: _AgentRecorder, prompt_dir: Path, worktree: Path
+) -> None:
+    recorder.failing_turns = 1
+
+    assert _run_stage_four_resolver(worktree, recorder.directory, runner_name) == DISPOSITIONS
+    assert recorder.received_prompts() == [OVERSIZED_PROMPT, OVERSIZED_PROMPT]
+    assert _prompt_files(prompt_dir) == []
+
+
+def _conflict_resolver_failure(monkeypatch: pytest.MonkeyPatch, worktree: Path, turn: Callable[..., Any]) -> str:
+    monkeypatch.setattr(conflict_resolver, "run_turn", turn)
+    verdict = conflict_resolver.run_agent_turn(str(worktree), "claude", "model", "small prompt")
+    assert verdict is not None
+    assert verdict.verdict == AGENT_FAILED
+    return verdict.reason
+
+
+def _stage_four_resolver_failure(
+    monkeypatch: pytest.MonkeyPatch, worktree: Path, turn: Callable[..., Any]
+) -> ResolverTurnError:
+    monkeypatch.setattr(review_loop_resolver, "run_turn", turn)
+    monkeypatch.setattr(review_loop_resolver, "_clock", lambda: 0.0)
+    with pytest.raises(ResolverTurnError) as caught:
+        review_loop_resolver._run_resolver_agent(
+            str(worktree), "claude", "model", "small prompt", str(worktree / "result" / "dispositions.json")
+        )
+    return caught.value
+
+
+def test_the_conflict_resolver_names_why_the_agent_could_not_start(
+    monkeypatch: pytest.MonkeyPatch, worktree: Path
+) -> None:
+    refused_turn = functools.partial(run_turn, popen_factory=_refuse_to_start)
+
+    reason = _conflict_resolver_failure(monkeypatch, worktree, refused_turn)
+
+    assert reason == f"agent turn exited with code 127 ({ARGUMENT_LIST_TOO_LONG})"
+
+
+def test_the_stage_four_resolver_names_why_the_agent_could_not_start(
+    monkeypatch: pytest.MonkeyPatch, worktree: Path
+) -> None:
+    refused_turn = functools.partial(run_turn, popen_factory=_refuse_to_start)
+
+    error = _stage_four_resolver_failure(monkeypatch, worktree, refused_turn)
+
+    assert str(error) == f"Resolver agent exited with code 127 ({ARGUMENT_LIST_TOO_LONG}) after 0s"
+    assert error.quota_stop is None
+    assert error.quota_cause is None
+
+
+def test_a_result_without_the_start_error_field_keeps_the_plain_exit_code(
+    monkeypatch: pytest.MonkeyPatch, worktree: Path
+) -> None:
+    def older_result(*_args: Any, **_kwargs: Any) -> SimpleNamespace:
+        return SimpleNamespace(returncode=127, stdout="", stderr="command not found")
+
+    assert _conflict_resolver_failure(monkeypatch, worktree, older_result) == "agent turn exited with code 127"
+    stage_four_error = _stage_four_resolver_failure(monkeypatch, worktree, older_result)
+    assert str(stage_four_error) == "Resolver agent exited with code 127 after 0s"

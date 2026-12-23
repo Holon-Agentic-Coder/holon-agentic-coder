@@ -5,6 +5,7 @@ import tempfile
 from collections.abc import Generator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from typing import Any
 
 from sandbox_executor.agent_runner import AgentRunner
 
@@ -15,7 +16,7 @@ ARGV_ENTRY_LIMIT_BYTES = 131_072
 @dataclass(frozen=True)
 class PromptDelivery:
     cmd: list[str]
-    run_turn_kwargs: dict[str, str] = field(default_factory=dict)
+    run_turn_kwargs: dict[str, Any] = field(default_factory=dict)
 
 
 def _argv_delivery(runner: AgentRunner, model: str, prompt: str) -> PromptDelivery | None:

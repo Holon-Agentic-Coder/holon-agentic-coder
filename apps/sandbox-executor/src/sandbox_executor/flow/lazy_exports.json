@@ -1253,6 +1253,15 @@
     "PlanStage",
     "run_plan_stage"
   ],
+  "sandbox_executor.flow.stages.plan_amend": [
+    "AMENDMENT_IN_PLACE_KEY",
+    "InPlaceAmendment",
+    "execution_summary_rows",
+    "is_amendable_in_place",
+    "is_direct_stage_branch",
+    "recorded_in_place_amendment",
+    "snapshot_in_place_amendment"
+  ],
   "sandbox_executor.flow.stages.plan_decision": [
     "PlanBudget",
     "_backfill_plan_row",

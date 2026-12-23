@@ -28,6 +28,7 @@ COLUMN_STATUS_LABELS: frozenset[str] = frozenset(
     }
 )
 _ISSUE_VIEW_FIELDS = "state,title,body"
+_ISSUE_TEXT_FIELDS = "body,comments"
 _MISSING_GH_EXIT_CODE = 127
 _OPEN_ISSUE_STATE = "OPEN"
 _CLOSED_ISSUE_STATE = "CLOSED"
@@ -66,6 +67,22 @@ class GitHubIssues:
                 result.output,
             )
         return result
+
+    def body_and_comments(self, number: int) -> list[str] | None:
+        result = self._spawn(["issue", "view", str(number), "--json", _ISSUE_TEXT_FIELDS])
+        texts = _issue_texts(_viewed_issue(result) or {})
+        if texts is None:
+            logger.warning("Could not read the body and comments of GitHub issue #%s: %s", number, result.output)
+        return texts
+
+
+def _issue_texts(issue: dict[str, Any]) -> list[str] | None:
+    comments = issue.get("comments")
+    if not isinstance(comments, list):
+        return None
+    texts = [issue.get("body"), *(comment.get("body") if isinstance(comment, dict) else None for comment in comments)]
+    readable = [text for text in texts if isinstance(text, str)]
+    return readable if len(readable) == len(texts) else None
 
 
 def _mentions(text: str, markers: tuple[str, ...]) -> bool:

@@ -25,7 +25,7 @@ from sandbox_executor.orchestration.slot_stage_runner import (
 )
 from sandbox_executor.orchestration.slot_table import SlotRow
 from sandbox_executor.orchestration.work_queue import WorkEntry
-from tests.orchestration.slot_rigs import RecordingMover, SlotRig
+from tests.orchestration.slot_rigs import LEDGER_FILE, RecordingMover, SlotRig
 
 _SLOT = "slot-1"
 
@@ -151,12 +151,23 @@ def test_a_ready_exit_verified_by_a_job_leaves_no_acceptance_entry(tmp_path: Pat
     assert harness.launcher.launched == [_SLOT]
 
 
-def test_a_ready_exit_whose_verify_job_fails_still_queues_acceptance(tmp_path: Path) -> None:
+def test_a_ready_exit_whose_verify_job_fails_parks_the_card_and_launches_nothing_further(tmp_path: Path) -> None:
     harness = _Harness(tmp_path, [_flow_card()])
     harness.queue.result = JobResult(ok=False, detail="no")
-    payload = harness.exit_flow(harness.orchestrator(), "ready")
-    assert [(row["stage"], row["outcome"]) for row in harness.stage_rows()] == [("verify", "stopped")]
-    assert payload["slots"][0]["entry_id"] == "acceptance:slot-1"
+    mover, post_merge = RecordingMover(), _RecordingPostMerge()
+    orchestrator = harness.orchestrator(card_mover=mover, post_merge=post_merge)
+    payloads = [harness.exit_flow(orchestrator, "ready"), orchestrator.run_pass(), orchestrator.run_pass()]
+    assert [(row["stage"], row["outcome"], row["detail"]) for row in harness.stage_rows()] == [
+        ("verify", "stopped", "no")
+    ]
+    assert [(payload["slots"][0]["entry_id"], payload["queue"]) for payload in payloads] == [("", [])] * 3
+    assert harness.launcher.launched == [_SLOT]
+    assert [row["entry_id"] for row in harness.ledger_rows("launch")] == ["card-1"]
+    assert "acceptance:" not in (harness.state_dir / LEDGER_FILE).read_text(encoding="utf-8")
+    assert len(harness.ledger_rows("notify")) == 1
+    assert mover.calls[-1] == ("card-1", COLUMN_READY)
+    assert [column for _, column in mover.calls].count(COLUMN_READY) == 1
+    assert post_merge.awaited == []
 
 
 def test_an_unknown_exit_dispatches_the_diagnose_job_and_parks_once(tmp_path: Path) -> None:

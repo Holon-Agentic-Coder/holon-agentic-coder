@@ -34,7 +34,7 @@ from sandbox_executor.orchestration.slot_table import SlotRow
 from sandbox_executor.orchestration.work_queue import WorkEntry
 
 STAGE_LOG_FILE = "stage-log.jsonl"
-_ACCEPTANCE_ACTION = "request_acceptance_check"
+ACCEPTANCE_ACTION = "request_acceptance_check"
 _UNRECOGNISED_FLOW_CLASS = "unknown"
 READINESS_RECHECK_SECONDS = 600.0
 
@@ -102,7 +102,7 @@ class StageExitHooks:
     def flow_exited(
         self, row: SlotRow, classification: FlowExitClassification, entry: WorkEntry | None, state: dict[str, Any]
     ) -> StageRecord | None:
-        if classification.action == _ACCEPTANCE_ACTION:
+        if classification.action == ACCEPTANCE_ACTION:
             return self.acceptance_requested(row, entry.entry_id if entry else f"acceptance:{row.slot_id}")
         if classification.flow_class == _UNRECOGNISED_FLOW_CLASS:
             halt_text = json.dumps(state, sort_keys=True)

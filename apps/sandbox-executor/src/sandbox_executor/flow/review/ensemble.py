@@ -21,6 +21,7 @@ from sandbox_executor.flow.review.delta_review_forwarding import discard_forward
 from sandbox_executor.flow.review.delta_review_request import scoped_review_request
 from sandbox_executor.flow.review.pre_resolver_scope_filter import render_touch_set_prompt_section
 from sandbox_executor.flow.review.records import _attach_transported_detail
+from sandbox_executor.flow.review.reviewer_concurrency import resolve_reviewer_concurrency
 from sandbox_executor.flow.review.selective_rereview import SelectiveRereviewPlan, merge_selective_results
 from sandbox_executor.flow.review.verdict import render_all_reviewer_verdicts
 from sandbox_executor.intent_scope_bound import intent_scope_bound
@@ -209,6 +210,7 @@ def _build_review_container_args(
         f"--max-iterations={_ENGINE_PASSES_PER_DISPATCH}",
         f"--iteration={iteration}",
         f"--ensemble-size={ensemble_size}",
+        f"--reviewer-concurrency={resolve_reviewer_concurrency(context)}",
         "--no-auto-pr",
         "--skip-post",
         "--result-file=/tmp/review_result.json",

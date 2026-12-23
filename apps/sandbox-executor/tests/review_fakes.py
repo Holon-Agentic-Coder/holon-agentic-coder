@@ -1,9 +1,12 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
+from functools import partial
+from pathlib import Path
 from typing import Any
 
 import pytest
+from sandbox_executor.git import run_git
 from sandbox_executor.review_ensemble import (
     ParsedTrailer,
     ReviewCounts,
@@ -16,6 +19,21 @@ from sandbox_executor.review_ensemble import (
 from sandbox_executor.review_target import ReviewTarget
 
 FAKE_HEAD_SHA = "0123456789abcdef0123456789abcdef01234567"
+
+
+def commit_reviewed_repo(repo_dir: Path) -> str:
+    repo_dir.mkdir(parents=True, exist_ok=True)
+    git = partial(run_git, cwd=str(repo_dir))
+    git(["init", "--quiet", "--initial-branch=main"])
+    (repo_dir / "app.py").write_text("x = 0\n", encoding="utf-8")
+    git(["add", "app.py"])
+    git(["commit", "--quiet", "-m", "base"])
+    git(["update-ref", "refs/remotes/origin/main", "HEAD"])
+    git(["commit", "--quiet", "--allow-empty", "-m", "local main moved on"])
+    git(["checkout", "--quiet", "-b", "reviewed", "origin/main"])
+    (repo_dir / "app.py").write_text("x = 1\n", encoding="utf-8")
+    git(["commit", "--quiet", "--all", "-m", "change"])
+    return git(["rev-parse", "HEAD"]).stdout.strip()
 
 
 def clean_reviewer(index: int, agent: str = "fake-agent", model: str = "fake-model") -> ReviewerResult:

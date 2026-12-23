@@ -214,6 +214,9 @@ class _StreamingCoordinator:
         )
         consolidated = _consolidate_with_verification(request, self._recorder)
         verdict = self._recorder.verdict if self._recorder is not None else None
+        reported = verdict.reported_test_run() if verdict is not None else {}
+        run = run_record.started_test_run(run_record.SOURCE_CONSOLIDATED_TREE, reported, self._cfg.iteration)
+        run_record.note_test_run(self._cfg.context, run)
         if verdict is not None and not verdict.tests_measured:
             self._cfg.context.log(
                 "[Review Loop] Consolidated tree: no targeted tests selected, so tests were not measured; "

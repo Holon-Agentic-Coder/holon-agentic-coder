@@ -9,12 +9,14 @@ from typing import Any
 import pytest
 from sandbox_executor.entrypoint.test_measurement import TestMeasurement
 from sandbox_executor.flow.context import FlowContext
+from sandbox_executor.flow.review.consolidated_verification import _ConsolidatedTreeVerdict
 from sandbox_executor.flow.review.head_test_evidence import _LocalTestOutcome
 from sandbox_executor.flow.review.loop_runtime import _build_iteration_action_record
 from sandbox_executor.flow.review.loop_state import _ReviewLoopState
 from sandbox_executor.flow.review.resolver import ResolverInput, _dispatch_review_resolver
 from sandbox_executor.flow.review.targeted_local_tests import _attach_test_run, _iteration_test_run
 from sandbox_executor.flow.review.test_run_record import (
+    SOURCE_CONFLICT_VERIFICATION,
     SOURCE_CONSOLIDATED_TREE,
     SOURCE_RESOLVER_PRE_PUSH,
     SOURCE_TEST_GATE,
@@ -67,15 +69,18 @@ def test_window_writes_one_row_and_one_log_line_for_each_full_and_targeted_run(t
 
     with recording_test_runs(rt, 3):
         note_test_run(rt.context, _pre_push({"test_mode": "full", "test_seconds": 61}))
-        targeted = {"test_mode": "targeted", "test_seconds": 0.75049}
+        targeted = _ConsolidatedTreeVerdict(True, True, test_mode="targeted", test_seconds=0.75049).reported_test_run()
         note_test_run(rt.context, started_test_run(SOURCE_CONSOLIDATED_TREE, targeted))
+        conflict_verdict = {"verdict": "resolved", "test_mode": "full", "test_seconds": 30.25}
+        note_test_run(rt.context, started_test_run(SOURCE_CONFLICT_VERIFICATION, conflict_verdict))
         assert _test_run_logs(rt.context) == []
 
     rows = _test_run_rows(rt)
-    assert [" ".join(row) for row in rows] == [ROW_KEYS, ROW_KEYS]
+    assert [" ".join(row) for row in rows] == [ROW_KEYS, ROW_KEYS, ROW_KEYS]
     assert [(row["test_run_source"], row["test_mode"], row["test_seconds"]) for row in rows] == [
         ("resolver_pre_push", "full", 61.0),
         ("consolidated_tree", "targeted", 0.75),
+        ("conflict_verification", "full", 30.25),
     ]
     assert rows[0]["action"] == "Review Loop iteration 3 test run (resolver_pre_push)"
     assert rows[0]["action_id"].startswith("ACT-TESTRUN-")
@@ -88,6 +93,7 @@ def test_window_writes_one_row_and_one_log_line_for_each_full_and_targeted_run(t
     assert _test_run_logs(rt.context) == [
         "[Review Loop] Test run: iteration 3, source resolver_pre_push, test_mode=full, test_seconds=61.000.",
         "[Review Loop] Test run: iteration 3, source consolidated_tree, test_mode=targeted, test_seconds=0.750.",
+        "[Review Loop] Test run: iteration 3, source conflict_verification, test_mode=full, test_seconds=30.250.",
     ]
 
 
@@ -145,13 +151,15 @@ def test_dry_run_window_logs_the_run_and_writes_no_row(tmp_path):
 def test_run_noted_outside_a_window_is_logged_at_once_and_writes_no_row(tmp_path):
     rt = _runtime(tmp_path)
 
-    note_test_run(rt.context, started_test_run("conflict_verification", {"test_mode": "targeted", "test_seconds": 1.2}))
+    note_test_run(
+        rt.context, started_test_run(SOURCE_CONFLICT_VERIFICATION, {"test_mode": "targeted", "test_seconds": 1})
+    )
     note_test_run(rt.context, _pre_push({"test_mode": "full", "test_seconds": 8}, 4))
     note_test_run(rt.context, None)
 
     assert _test_run_rows(rt) == []
     assert _test_run_logs(rt.context) == [
-        "[Test Run] source conflict_verification, test_mode=targeted, test_seconds=1.200.",
+        "[Test Run] source conflict_verification, test_mode=targeted, test_seconds=1.000.",
         "[Review Loop] Test run: iteration 4, source resolver_pre_push, test_mode=full, test_seconds=8.000.",
     ]
 

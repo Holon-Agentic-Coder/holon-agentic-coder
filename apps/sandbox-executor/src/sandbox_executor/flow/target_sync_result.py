@@ -27,6 +27,8 @@ class CodeResolution:
     attempts: int = 0
     test_result: str = ""
     test_edits: tuple[str, ...] = ()
+    test_mode: str = ""
+    test_seconds: float | None = None
 
 
 class CodeResolver(Protocol):

@@ -114,6 +114,7 @@ def test_a_module_no_test_imports_gets_one_entry_marked_new(tmp_path: Path) -> N
         "docs/my-test-plan.md is updated",
         "test-plan.md is updated",
         "test-unit.yml is unchanged",
+        "docs/guide.md#testing is updated",
         "pytest collects nothing new",
         "",
     ],
@@ -314,8 +315,7 @@ def test_the_draft_with_a_new_test_file_passes_the_static_check_of_the_readiness
 ) -> None:
     intent_path, intent, _coverage = _drafted(tmp_path, repository, _TESTS_CARD_CRITERION)
     report = run_static_launch_check(intent_path, repository)
-    assert report.ok
-    assert report.errors == ()
+    assert (report.ok, report.errors) == (True, ())
     assert ScopeEntry.parse(intent["scope"][-1]) == ScopeEntry(path=_NEW_LONELY_TEST, marked_new=True)
     assert slot_card_feed._intent_scope(str(intent_path)) == [*_NAMED_SCOPE, *_IMPORTING_TESTS, _NEW_LONELY_TEST]
     assert assumption_violations(intent) == []

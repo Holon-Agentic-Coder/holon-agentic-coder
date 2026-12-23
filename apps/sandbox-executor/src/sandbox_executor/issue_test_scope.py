@@ -11,8 +11,8 @@ from sandbox_executor.issue_scope import InferredFile
 _TESTS_WORD = re.compile(r"\b(?:test|tests|tested|testing)\b", re.IGNORECASE)
 _TESTS_DIRECTORY = "tests"
 _SOURCE_ROOT = "src"
-# why: brackets, quotes and colons end a token, so a tests word glued to a file name by one still asks for tests
-_PATH_TOKEN = re.compile(r"[\w./-]+")
+# why: brackets, quotes and colons split a tests word from a file name, and # or * keeps it inside a file reference
+_PATH_TOKEN = re.compile(r"[\w./\\#?=&%+*@~-]+")
 # why: a token that names a Python file below a tests directory asks for tests with no tests word in its prose
 _TESTS_DIRECTORY_START = re.compile(rf"(?<![\w.-]){_TESTS_DIRECTORY}/")
 _PYTHON_FILE_END = re.compile(r"\.py(?!\w|\.\w)")

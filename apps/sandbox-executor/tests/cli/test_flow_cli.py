@@ -1,13 +1,16 @@
 from __future__ import annotations
 
+import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
 from sandbox_executor.cli import main
+from sandbox_executor.cli.commands._flow_targeted_options import add_targeted_test_options
 from sandbox_executor.flow import SKIP_PUSH_DISPATCH_ERROR, FlowContext, FlowStage, StageResult, StageStatus
 from sandbox_executor.review_convergence import DEFAULT_MAX_REVIEW_ITERATIONS
 
@@ -177,6 +180,19 @@ def test_resume_applies_the_given_targeted_switch_and_drops_the_stored_one(
         "Resume dropped the stored targeted_review_tests" in line and "--targeted-review-tests" in line
         for line in context.logs
     )
+
+
+def test_readme_flow_section_documents_exactly_the_registered_targeted_switches() -> None:
+    parser = argparse.ArgumentParser()
+    add_targeted_test_options(parser, "")
+    registered = {option for action in parser._actions for option in action.option_strings if "targeted" in option}
+    readme = (Path(__file__).resolve().parents[2] / "README.md").read_text(encoding="utf-8")
+    flow_section = " ".join(readme.split("### `holon flow`\n", 1)[1].split("\n### ", 1)[0].split())
+
+    assert registered == {"--targeted-execute-tests", "--targeted-review-tests"}
+    assert set(re.findall(r"--targeted-[a-z-]+", flow_section)) == registered
+    assert "Merge-request CI stays the full-suite gate" in flow_section
+    assert "never a pass and never falls back to the full suite" in flow_section
 
 
 def test_flow_max_review_iterations_flag(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

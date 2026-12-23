@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from collections.abc import Callable
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from sandbox_executor.decomposition_rule import DECISION_DECOMPOSED, DecompositionDecision
@@ -15,8 +16,9 @@ from sandbox_executor.flow.target_probe import merge_tree_conflicts
 from tests.flow.helpers import _append_jsonl, _git
 from tests.flow.stage_templates import StageStart
 from tests.flow.stages.test_execute import SUB_INTENT
-from tests.flow.stages.test_plan_amend import LEDGER_DIR, AmendedFlow, amended_flow_from
+from tests.flow.stages.test_plan_amend import LATER_SECOND, LEDGER_DIR, AmendedFlow, amended_flow_from
 
+EXECUTE_AMEND = "sandbox_executor.flow.stages.execute_amend"
 NO_NEW_ROW_ERROR = "recorded no new executions.jsonl summary row"
 
 
@@ -355,12 +357,17 @@ def test_dry_run_reports_the_decision_the_real_run_then_takes(executed: AmendedF
     assert len(executed.executor_dispatches()) == 1
 
 
-def test_dry_run_without_recorded_amendment_names_a_new_execution_branch(executed: AmendedFlow) -> None:
+def test_dry_run_without_recorded_amendment_names_a_new_execution_branch(
+    executed: AmendedFlow, monkeypatch: pytest.MonkeyPatch
+) -> None:
     earlier_branch = str(executed.context.execution_branch)
+    # why: the expected branch is named after the clock, which can still show the second the fixture executed in
+    monkeypatch.setattr(f"{EXECUTE_AMEND}.time", SimpleNamespace(time=lambda: LATER_SECOND))
 
     result = executed.dry_run(run_execute_stage)
 
     assert result.status == StageStatus.SUCCESS, result.error
     assert "execution_adoption" not in result.payload
     assert result.payload["execution_branch"] != earlier_branch
+    assert f"/E-{LATER_SECOND}-" in result.payload["execution_branch"]
     assert f"execution branch would be '{result.payload['execution_branch']}'" in executed.stage_3_log

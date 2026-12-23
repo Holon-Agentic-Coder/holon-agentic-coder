@@ -63,6 +63,7 @@ class BoardListingCache:
             )
         listing = self._gh(args)
         if listing.returncode == 0:
+            self._keep_only_fresh_listings()
             self._last_good[key] = listing
             self._synced_at[key] = self._clock()
         return listing
@@ -83,6 +84,13 @@ class BoardListingCache:
             return gh(args)
 
         return run_after_invalidating
+
+    def _keep_only_fresh_listings(self) -> None:
+        # why: a board beyond one page is listed under a new limit each time its size changes, so without this
+        # why: a long-running watch would hold one whole listing per size the board ever had
+        fresh = [key for key in self._last_good if self._is_fresh(key)]
+        self._last_good = {key: self._last_good[key] for key in fresh}
+        self._synced_at = {key: self._synced_at[key] for key in fresh}
 
     def _is_fresh(self, key: _ListingKey) -> bool:
         synced_at = self._synced_at.get(key)

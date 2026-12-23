@@ -164,6 +164,37 @@ def test_listings_with_different_arguments_are_stored_separately() -> None:
     assert rig.gh.calls == [LISTING, WIDER_LISTING]
 
 
+def test_storing_a_listing_keeps_the_other_listings_that_are_still_fresh() -> None:
+    rig = CacheRig()
+    rig.cache.run(LISTING)
+    rig.now += MAX_AGE_SECONDS - 0.1
+    rig.cache.run(WIDER_LISTING)
+    rig.cache.note_slot_free(False)
+    assert rig.cache.run(LISTING).stdout == "listing 1"
+    assert rig.cache.run(WIDER_LISTING).stdout == "listing 2"
+
+
+def test_storing_a_listing_drops_the_other_listings_that_are_no_longer_fresh() -> None:
+    rig = CacheRig()
+    rig.cache.run(WIDER_LISTING)
+    rig.now += MAX_AGE_SECONDS
+    rig.cache.run(LISTING)
+    rig.cache.note_slot_free(False)
+    assert rig.cache.run(LISTING).stdout == "listing 2"
+    assert rig.cache.run(WIDER_LISTING).returncode != 0
+    assert rig.gh.calls == [WIDER_LISTING, LISTING]
+
+
+def test_a_listing_made_stale_by_a_board_change_is_dropped_once_another_listing_is_stored() -> None:
+    rig = CacheRig()
+    rig.cache.run(WIDER_LISTING)
+    rig.cache.invalidate()
+    rig.cache.run(LISTING)
+    rig.cache.note_slot_free(False)
+    assert rig.cache.run(WIDER_LISTING).returncode != 0
+    assert rig.gh.calls == [WIDER_LISTING, LISTING]
+
+
 def test_a_command_that_is_not_the_board_listing_always_passes_through() -> None:
     rig = CacheRig()
     rig.cache.note_slot_free(False)

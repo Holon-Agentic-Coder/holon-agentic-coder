@@ -116,10 +116,11 @@ def _line_ending(line: str) -> str:
 
 def _targeted_block(block: list[str], instruction: str) -> str:
     text = "".join(block)
-    lead = _LIST_ITEM_LEAD_RE.match(block[0])
-    if lead is None or _FULL_SUITE_REQUEST_RE.search(" ".join(text.split())) is None:
+    if _FULL_SUITE_REQUEST_RE.search(" ".join(text.split())) is None:
         return text
-    return f"{lead.group(0)}{instruction}{_line_ending(block[-1])}"
+    item = _LIST_ITEM_LEAD_RE.match(block[0])
+    indent = block[0][: len(block[0]) - len(block[0].lstrip(" \t"))]
+    return f"{item.group(0) if item else indent}{instruction}{_line_ending(block[-1])}"
 
 
 def replace_full_suite_steps(text: str, instruction: str) -> str:
@@ -127,13 +128,15 @@ def replace_full_suite_steps(text: str, instruction: str) -> str:
     block: list[str] = []
     for line in [*text.splitlines(keepends=True), ""]:
         starts_item = _LIST_ITEM_LEAD_RE.match(line) is not None
-        if block and (starts_item or not line.strip()):
+        # why: a paragraph can ask for the full suite as a list item does, so it is a block too; a heading is not.
+        between_blocks = not line.strip() or line.lstrip().startswith("#")
+        if block and (starts_item or between_blocks):
             rebuilt.append(_targeted_block(block, instruction))
             block = []
-        if starts_item or block:
-            block.append(line)
-        else:
+        if between_blocks:
             rebuilt.append(line)
+        else:
+            block.append(line)
     return "".join(rebuilt)
 
 

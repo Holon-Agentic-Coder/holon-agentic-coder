@@ -53,7 +53,7 @@ from sandbox_executor.flow.review.resolver_test_head import (
     _resolver_reuse_note,
     _resolver_verified_head,
 )
-from sandbox_executor.flow.review.targeted_local_tests import _attach_review_test_run, _review_test_request
+from sandbox_executor.flow.review.targeted_local_tests import _attach_test_run, _review_test_request, _stage_3_head
 from sandbox_executor.git import run_git
 
 logger = logging.getLogger(__name__)
@@ -220,8 +220,7 @@ class _ReviewTestGate:
         self._stage_3_pre_existing = _stage_3_pre_existing_ids(self._stage_3)
         stage_3_failed = not self._stage_3_pre_existing and (exit_code != 0 or (rate is not None and rate < 1.0))
         self.stage_3_evidence = (rate, stage_3_failed)
-        # why: without a tested commit, Stage 3 evidence applies to no head and the gate measures locally.
-        self.stage_3_head = str(self._stage_3.get("head_sha") or "").strip()
+        self.stage_3_head = _stage_3_head(context, self._stage_3)
 
         self._tester = _ReviewLocalTests(repo_dir, failure_loop=lambda: _review_failure_loop(repo_dir, context))
         self._tester.targeted = functools.partial(_targeted_request, context, repo_dir)
@@ -340,7 +339,7 @@ class _ReviewTestGate:
 
         ci_status["test_source"] = source
         ci_status["test_head_sha"] = current_head
-        _attach_review_test_run(ci_status, self._context, source, self._tester._cache.get(current_head))
+        _attach_test_run(ci_status, self._context, self._stage_3, self._tester._cache)
 
         sha7 = current_head[:7] if current_head else "unknown"
         if (current_head, source) not in self._logged_evidence:

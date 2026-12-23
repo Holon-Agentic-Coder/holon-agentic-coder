@@ -272,9 +272,13 @@ full-suite gate in every case.
 With a switch on, the agent prompt of that stage asks for the same targeted tests only. The execute, review and resolver
 test results record `test_mode` (`targeted` or `full`) and `test_seconds` in both modes; a review iteration ledger row
 carries the two fields only for a targeted iteration, so a row without them is a full-suite iteration. An empty
-selection is recorded as "not measured": it is never a pass and never falls back to the full suite. With both switches
-off, prompts, dispatched arguments and payloads are unchanged. A `--from-stage` resume applies the switches given on its
-own command line, not the ones stored in the checkpoint.
+selection is recorded as "not measured": it is never a pass and never falls back to the full suite. Without
+merge-request CI, a review iteration whose targeted selection is empty, or is above the selection cap with no named
+test, therefore ends as `not_measured` and the review loop halts without consensus; re-run without
+`--targeted-review-tests` to measure such a change. A review without `--targeted-review-tests` never accepts a targeted
+Stage 3 result as its test evidence: it takes merge-request CI or runs the full suite itself. With both switches off,
+prompts, dispatched arguments and payloads are unchanged. A `--from-stage` resume applies the switches given on its own
+command line, not the ones stored in the checkpoint.
 
 ```bash
 # Run complete lifecycle

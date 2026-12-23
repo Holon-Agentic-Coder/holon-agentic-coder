@@ -4,7 +4,12 @@ from collections.abc import Callable, Iterable, Mapping
 from typing import Any
 
 from sandbox_executor.flow.context import FlowContext
-from sandbox_executor.flow.review.head_test_evidence import TEST_SOURCE_REVIEW_LOCAL, _LocalTestOutcome
+from sandbox_executor.flow.review.head_test_evidence import (
+    TEST_SOURCE_CI_HEAD,
+    TEST_SOURCE_REVIEW_LOCAL,
+    TEST_SOURCE_STAGE_3,
+    _LocalTestOutcome,
+)
 from sandbox_executor.flow.test_evidence import _TEST_MODES, _recorded_test_mode, _recorded_test_seconds
 
 _TARGETED, _FULL = _TEST_MODES
@@ -25,13 +30,43 @@ def _review_test_request(
     return {"targeted": (sorted(changed or ()), list(named_paths))}
 
 
-def _attach_review_test_run(
-    ci_status: dict[str, Any], context: FlowContext, source: str, measured: _LocalTestOutcome | None
+def _stage_3_head(context: FlowContext, stage_3: Mapping[str, Any]) -> str:
+    # why: without a tested commit, Stage 3 evidence applies to no head and the gate measures locally; a targeted
+    # why: Stage 3 run counts as such evidence only while the review switch is on, so a full-suite review never
+    # why: rests on a run that left most of the suite out.
+    if _recorded_test_mode(stage_3.get("test_mode")) == _TARGETED and not context.targeted_review_tests:
+        return ""
+    return str(stage_3.get("head_sha") or "").strip()
+
+
+def _evidence_test_mode(
+    context: FlowContext, source: str, stage_3: Mapping[str, Any], measured: _LocalTestOutcome | None
+) -> str:
+    if source == TEST_SOURCE_CI_HEAD:
+        return _FULL
+    if source == TEST_SOURCE_STAGE_3:
+        return _recorded_test_mode(stage_3.get("test_mode")) or _FULL
+    if measured is not None:
+        return _recorded_test_mode(measured.measurement.mode) or _FULL
+    # why: a head taken on the resolver's word was tested by the resolver, which follows the review switch.
+    return _TARGETED if context.targeted_review_tests else _FULL
+
+
+def _started_run(cache: Mapping[str, _LocalTestOutcome], head: str) -> _LocalTestOutcome | None:
+    # why: the first head that holds a result is the one its run measured; a later head only carries that result.
+    measured = cache.get(head)
+    first_holder = next((tested for tested, outcome in cache.items() if outcome is measured), None)
+    return measured if first_holder == head else None
+
+
+def _attach_test_run(
+    ci_status: dict[str, Any], context: FlowContext, stage_3: Mapping[str, Any], cache: Mapping[str, _LocalTestOutcome]
 ) -> None:
-    ran_here = source == TEST_SOURCE_REVIEW_LOCAL and measured is not None
-    ci_status["test_mode"] = _TARGETED if context.targeted_review_tests else _FULL
+    source, head = ci_status["test_source"], ci_status["test_head_sha"]
+    ci_status["test_mode"] = _evidence_test_mode(context, source, stage_3, cache.get(head))
     # why: evidence taken from CI, Stage 3 or the resolver started no test run in this stage, so it costs no seconds.
-    ci_status["test_seconds"] = round(measured.measurement.seconds or 0.0, 3) if ran_here else 0.0
+    started = _started_run(cache, head) if source == TEST_SOURCE_REVIEW_LOCAL else None
+    ci_status["test_seconds"] = round(started.measurement.seconds or 0.0, 3) if started is not None else 0.0
 
 
 def _iteration_test_run(ci_status: Mapping[str, Any]) -> dict[str, Any]:

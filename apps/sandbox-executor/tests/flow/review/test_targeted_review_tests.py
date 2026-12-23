@@ -154,20 +154,81 @@ def test_flag_on_gate_failing_targeted_run_is_a_failed_result(tmp_path, seams):
     assert (probe["test_mode"], probe["test_seconds"]) == ("targeted", 2.0)
 
 
-def test_evidence_from_stage_3_costs_no_review_seconds_and_dry_run_records_nothing(tmp_path, seams):
-    payload = {"head_sha": HEAD, "exit_code": 0, "test_pass_rate": 1.0}
-    stage_3 = StageResult(stage=FlowStage.EXECUTE, status=StageStatus.SUCCESS, payload=payload)
-    measured, dry = _context(tmp_path, targeted=True), _context(tmp_path, targeted=True, dry_run=True)
-    measured.stage_results["execute"] = dry.stage_results["execute"] = stage_3
-    probe, dry_probe = _local_probe(), _local_probe()
+def _with_stage_3(context: FlowContext, **recorded: Any) -> FlowContext:
+    payload = {"head_sha": HEAD, "exit_code": 0, "test_pass_rate": 1.0, **recorded}
+    context.stage_results["execute"] = StageResult(stage=FlowStage.EXECUTE, status=StageStatus.SUCCESS, payload=payload)
+    return context
 
-    assert _gate(measured, str(tmp_path)).evidence(probe) == (1.0, False)
-    _gate(dry, str(tmp_path)).evidence(dry_probe)
+
+@pytest.mark.parametrize(
+    ("review_targeted", "recorded", "mode"),
+    [
+        (True, {"test_mode": "targeted", "test_seconds": 4.0}, "targeted"),
+        (True, {"test_mode": "full", "test_seconds": 90.0}, "full"),
+        (True, {}, "full"),
+        (False, {"test_mode": "full"}, "full"),
+        (False, {}, "full"),
+    ],
+)
+def test_evidence_from_stage_3_records_the_mode_of_that_run_and_costs_no_review_seconds(
+    tmp_path, seams, review_targeted, recorded, mode
+):
+    context = _with_stage_3(_context(tmp_path, targeted=review_targeted), **recorded)
+    probe = _local_probe()
+
+    assert _gate(context, str(tmp_path)).evidence(probe) == (1.0, False)
 
     assert seams.measure.calls == []
-    assert (probe["test_source"], probe["test_mode"], probe["test_seconds"]) == ("stage_3", "targeted", 0.0)
-    assert "test_mode" not in dry_probe
-    assert "test_seconds" not in dry_probe
+    assert (probe["test_source"], probe["test_mode"], probe["test_seconds"]) == ("stage_3", mode, 0.0)
+
+
+def test_full_suite_review_never_rests_on_a_targeted_stage_3_pass(tmp_path, seams):
+    seams.measure.result = _measured(1.0, seconds=61.0)
+    context = _with_stage_3(_context(tmp_path, targeted=False, targeted_execute_tests=True), test_mode="targeted")
+    gate, probe = _gate(context, str(tmp_path)), _local_probe()
+
+    assert gate.needs_ci_registration() is True
+    assert gate.evidence(probe) == (1.0, False)
+
+    assert seams.measure.calls == [((str(tmp_path),), {})]
+    assert (probe["test_source"], probe["test_mode"], probe["test_seconds"]) == ("review_local", "full", 61.0)
+
+
+def test_evidence_from_merge_request_ci_is_recorded_as_a_full_suite_run(tmp_path, seams):
+    probe = {"source": "github_cli", "total": 1, "passed": 1, "failed": 0, "pending": 0, "all_passed": True}
+    gate = local_tests._ReviewTestGate(_context(tmp_path, targeted=True), str(tmp_path), pr_head=lambda _target: HEAD)
+
+    assert gate.evidence(probe) == (1.0, False)
+
+    assert seams.measure.calls == []
+    assert (probe["test_source"], probe["test_mode"], probe["test_seconds"]) == ("ci_head", "full", 0.0)
+
+
+def test_dry_run_gate_records_no_test_run(tmp_path, seams):
+    probe = _local_probe()
+
+    _gate(_with_stage_3(_context(tmp_path, targeted=True, dry_run=True)), str(tmp_path)).evidence(probe)
+
+    assert seams.measure.calls == []
+    assert "test_mode" not in probe
+    assert "test_seconds" not in probe
+
+
+def test_a_head_that_carries_an_earlier_measurement_reports_no_seconds_again(tmp_path, seams, monkeypatch):
+    seams.measure.result = _measured(1.0, mode="targeted", seconds=2.5)
+    gate = _gate(_context(tmp_path, targeted=True), str(tmp_path))
+    first, same_iteration, later_iteration = _local_probe(), _local_probe(), _local_probe()
+
+    gate.evidence(first)
+    gate.evidence(same_iteration)
+    gate.advance_ledger_head(HEAD, "ledger-head")
+    monkeypatch.setattr(local_tests, "run_git", lambda *_a, **_k: SimpleNamespace(returncode=0, stdout="ledger-head\n"))
+    assert gate.evidence(later_iteration) == (1.0, False)
+
+    assert len(seams.measure.calls) == 1
+    assert (first["test_seconds"], same_iteration["test_seconds"]) == (2.5, 2.5)
+    assert (later_iteration["test_source"], later_iteration["test_mode"]) == ("review_local", "targeted")
+    assert later_iteration["test_seconds"] == 0.0
 
 
 @pytest.mark.parametrize(("targeted", "request_kwargs"), [(False, {}), (True, {"targeted": (SORTED_CHANGED, [])})])

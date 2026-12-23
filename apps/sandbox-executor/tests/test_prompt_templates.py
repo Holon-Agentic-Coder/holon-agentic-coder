@@ -462,6 +462,12 @@ OLDER_TEMPLATE = (
     "- When the work is done, run the\n  complete check: the Full Test Suite\n  has to be green.\n"
     "- Write the notes to {notes_path}.\n\n{plan_content}\n"
 )
+PROSE_TEMPLATE = (
+    "# Run the full suite for {plan_id}\n\n"
+    "Implement the plan in {repo_dir}.\n\n"
+    "  When the work is done, run the affected tests and then\n  `uv run task test` once. Never background it.\n\n"
+    "{plan_content}\n"
+)
 SKIP_SENTENCE = "any step in the plan that asks for the complete test run is skipped"
 TARGETED_COMMAND = "uv run pytest -m 'not integration_test and not stress' tests/test_alpha.py"
 
@@ -555,6 +561,18 @@ def test_targeted_executor_prompt_replaces_a_wrapped_step_of_an_older_template(t
         f"- Write the notes to executions/E-1-test.md.\n\n{TARGETED_PLAN}\n\n\nTargeted tests for this plan"
     )
     assert "Full Test Suite" not in prompt
+
+
+def test_targeted_executor_prompt_replaces_a_paragraph_that_asks_for_the_full_suite(tmp_path: pathlib.Path) -> None:
+    repo_dir = _target_repository(tmp_path, PROSE_TEMPLATE)
+
+    prompt = _executor_prompt(repo_dir, PLAN_WITH_FULL_SUITE_STEP, targeted_tests=True)
+
+    assert prompt.startswith(
+        f"# Run the full suite for P-1-test\n\nImplement the plan in {repo_dir}.\n\n  {TARGETED_VERIFICATION_STEP}\n\n"
+        f"{PLAN_WITH_FULL_SUITE_STEP}\n\n\nTargeted tests for this plan"
+    )
+    assert prompt.count("uv run task test") == 1
 
 
 def test_targeted_executor_prompt_keeps_the_plan_text_verbatim_and_says_its_suite_step_is_skipped(

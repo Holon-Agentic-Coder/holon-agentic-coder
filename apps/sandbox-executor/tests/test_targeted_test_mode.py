@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import functools
 import json
 import subprocess
@@ -356,11 +357,15 @@ def test_replacement_keeps_the_indentation_and_the_marker() -> None:
     text = "  * first\n  * then `uv run task test`\n    wrapped\n  * last"
 
     assert replace_full_suite_steps(text, "targeted") == "  * first\n  * targeted\n  * last"
+    assert (
+        replace_full_suite_steps("Lint.\n\n  Then the\n  full suite.\n# End", "targeted")
+        == "Lint.\n\n  targeted\n# End"
+    )
 
 
 @pytest.mark.parametrize(
     "text",
-    ["", "No list here.\n", "1. Run `uv run pytest tests/test_a.py`.\n2. Lint.\n", "Prose with uv run task test.\n"],
+    ["", "No list here.\n", "1. Run `uv run pytest tests/test_a.py`.\n2. Lint.\n", "## Run uv run task test\n"],
 )
 def test_text_without_a_full_suite_step_comes_back_identical(text: str) -> None:
     assert replace_full_suite_steps(text, "targeted") == text
@@ -448,6 +453,7 @@ class _ScriptedSession:
     def __init__(self, *runs: tuple[str, int]) -> None:
         self._runs = list(runs)
         self.commands: list[list[str]] = []
+        self.merge_base_reads: list[tuple[str, str]] = []
 
     def __call__(
         self, argv: list[str], cwd: str, timeout: float, env: Mapping[str, str]
@@ -479,10 +485,16 @@ def _fixing_loop(_workspace: str, _repo: Any, run_selection: Any = None, **_opti
 
 @pytest.fixture
 def scripted_execute_runs(monkeypatch: pytest.MonkeyPatch) -> Any:
-    def install(*runs: tuple[str, int]) -> _ScriptedSession:
+    def install(*runs: tuple[str, int], changed: frozenset[str] | None = None) -> _ScriptedSession:
         session = _ScriptedSession(*runs)
+
+        def changed_paths(workspace: str, target_ref: str) -> frozenset[str] | None:
+            session.merge_base_reads.append((workspace, target_ref))
+            return changed
+
         monkeypatch.setattr(executor_targeted_run, "ShortSummaryRunner", lambda: ShortSummaryRunner(session))
         monkeypatch.setattr(executor_targeted_run, "default_failure_loop", _fixing_loop)
+        monkeypatch.setattr(executor_targeted_run, "changed_paths_since_merge_base", changed_paths)
         return session
 
     return install
@@ -547,6 +559,45 @@ def test_targeted_execute_measurement_without_a_selection_is_not_measured(
     assert f"not measured ({NO_TARGETED_TESTS_REASON})" in capsys.readouterr().out
     assert test_evidence._effective_exit_code({"exit_code": 0, **fields}) == 0
     assert test_evidence._test_results_package(fields, None, 0)["passed"] is None
+
+
+@pytest.mark.parametrize("stdout", ["no tests ran in 0.01s", "4 deselected in 0.02s"])
+def test_targeted_execute_selection_that_collects_no_test_is_not_measured_and_records_no_failure(
+    repo: str, scripted_execute_runs: Any, monkeypatch: pytest.MonkeyPatch, stdout: str
+) -> None:
+    session = scripted_execute_runs((stdout, 5))
+    rows: list[Any] = []
+
+    def recording_loop(workspace: str, git: Any, **options: Any) -> TestFailureLoop:
+        ports = _fixing_loop(workspace, git, **options).ports
+        return TestFailureLoop(dataclasses.replace(ports, record=rows.append))
+
+    monkeypatch.setattr(executor_targeted_run, "default_failure_loop", recording_loop)
+
+    fields = measure_targeted_executor_tests(repo, _CLEAN_REPOSITORY, "success", plan_content=_ALPHA_PLAN)
+
+    assert session.commands == [_ALPHA_AND_BETA]
+    assert rows == []
+    assert not _FAILURE_KEYS & set(fields)
+    assert (fields["test_pass_rate"], fields["test_exit_code"], fields["test_mode"]) == (None, 0, "targeted")
+    assert fields["test_run_error"] == NO_TARGETED_TESTS_REASON
+    assert fields["test_seconds"] >= 0.0
+
+
+@pytest.mark.parametrize(("target_branch", "target_ref"), [("release", "release"), ("", "main"), (None, "main")])
+def test_targeted_execute_measurement_selects_from_the_paths_the_run_changed(
+    repo: str, scripted_execute_runs: Any, monkeypatch: pytest.MonkeyPatch, target_branch: str | None, target_ref: str
+) -> None:
+    monkeypatch.delenv("HOLON_TARGET_BRANCH", raising=False)
+    if target_branch is not None:
+        monkeypatch.setenv("HOLON_TARGET_BRANCH", target_branch)
+    session = scripted_execute_runs(("1 passed in 0.1s", 0), changed=frozenset({"src/pkg/alpha.py", "docs/guide.md"}))
+
+    fields = measure_targeted_executor_tests(repo, _CLEAN_REPOSITORY, "success", plan_content=_DOCS_PLAN)
+
+    assert session.merge_base_reads == [(repo, target_ref)]
+    assert session.commands == [[*_TARGETED_PREFIX, "tests/test_alpha.py"]]
+    assert (fields["test_pass_rate"], fields["test_mode"]) == (1.0, "targeted")
 
 
 def test_targeted_execute_measurement_over_the_cap_runs_only_the_plan_named_modules(

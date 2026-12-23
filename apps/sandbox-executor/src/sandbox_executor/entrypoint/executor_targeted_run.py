@@ -16,18 +16,26 @@ from sandbox_executor.entrypoint.executor_test_run import (
 )
 from sandbox_executor.entrypoint.targeted_test_mode import (
     NO_TARGETED_TESTS_REASON,
-    NOT_MEASURED,
     plan_named_tests,
+    ran_no_tests,
     run_targeted_selection,
     select_targeted_tests,
 )
-from sandbox_executor.entrypoint.test_failure_classify import ShortSummaryRunner
+from sandbox_executor.entrypoint.test_failure_classify import ShortSummaryRunner, changed_paths_since_merge_base
 from sandbox_executor.entrypoint.test_measurement import TestMeasurement
+from sandbox_executor.env_resolve import env_value
 
 
 def execute_tests_are_targeted(args: object) -> bool:
     # why: a run built without the switch reads as a full-suite run, and only an exact True opts in.
     return getattr(args, "targeted_execute_tests", False) is True
+
+
+def _changed_paths(repo_dir: str, plan_content: str) -> list[str]:
+    # why: a run can change a module its plan never listed, so the paths the branch changed select tests as well;
+    # why: the plan touch set stays in, because a branch whose merge base cannot be read yields no changed path.
+    changed = changed_paths_since_merge_base(repo_dir, env_value("HOLON_TARGET_BRANCH") or "main")
+    return sorted({*touch_set_from_plan(plan_content), *(changed or ())})
 
 
 def _measured_selection(repo_dir: str, selection: Sequence[str]) -> tuple[TestMeasurement, str]:
@@ -48,14 +56,15 @@ def measure_targeted_executor_tests(
     if exec_status != "success":
         return {}
     selection = select_targeted_tests(
-        repo_dir, touch_set_from_plan(plan_content), plan_named_tests(repo_dir, plan_content)
+        repo_dir, _changed_paths(repo_dir, plan_content), plan_named_tests(repo_dir, plan_content)
     )
-    if not selection:
-        print(f"Test measurement: not measured ({NO_TARGETED_TESTS_REASON}); the full suite is left to CI.")
-        return measurement_fields(NOT_MEASURED)
     started = time.monotonic()
     rerun = functools.partial(_measured_selection, repo_dir, selection)
     first = rerun()
+    # why: a selection that collects no test has no failure to diagnose, so it never enters the failure loop.
+    if ran_no_tests(first[0]):
+        print(f"Test measurement: not measured ({NO_TARGETED_TESTS_REASON}); the full suite is left to CI.")
+        return measurement_fields(first[0])
     # why: every re-run of the failure loop repeats this selection, so a failing targeted run never widens.
     factory = functools.partial(
         default_failure_loop, fixer=fixer, first_run_seconds=first[0].seconds or 0.0, run_selection=rerun

@@ -209,6 +209,29 @@ def test_probe_lost_during_the_wait_is_unreadable(tmp_path: Path) -> None:
     assert (verdict.verdict, verdict.proceed, verdict.pending_checks) == ("unreadable", False, ())
 
 
+@pytest.mark.parametrize(
+    ("answers", "expected_verdict", "expected_wait"),
+    [
+        ([GREEN_CHECKS], "green", 0.0),
+        ([PENDING_CHECKS, PENDING_CHECKS, GREEN_CHECKS], "green", 60.0),
+        ([PENDING_CHECKS, FAILED_CHECKS], "failed", 30.0),
+        ([PENDING_CHECKS, None], "unreadable", 30.0),
+        ([PENDING_CHECKS], "pending", 75.0),
+    ],
+    ids=["green-at-once", "pending-then-green", "pending-then-failed", "pending-then-unreadable", "past-the-deadline"],
+)
+def test_verdict_reports_the_seconds_waited(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    answers: list[list[dict[str, Any]] | None],
+    expected_verdict: str,
+    expected_wait: float,
+) -> None:
+    monkeypatch.setenv(BASE_CI_PENDING_ENV, "75")
+    verdict, _logs = _gate(tmp_path, FakeBase(answers))
+    assert (verdict.verdict, verdict.waited_seconds) == (expected_verdict, expected_wait)
+
+
 def test_child_base_without_checks_proceeds_with_no_ci_recorded(tmp_path: Path) -> None:
     base = FakeBase([[]])
     verdict, logs = _gate(tmp_path, base, target_branch=PLAN_BRANCH)
@@ -257,6 +280,7 @@ def test_dry_run_on_pending_checks_logs_the_first_reading_without_waiting(tmp_pa
     assert (verdict.verdict, verdict.proceed, verdict.pending_checks) == ("pending", True, ("unit",))
     assert base.sleeps == []
     assert base.probed == [HEAD]
+    assert verdict.waited_seconds == 0.0
     assert "base main a1b2c3d is pending: unit; dry run; not refusing" in logs[0]
 
 
@@ -307,6 +331,21 @@ def test_guard_forwards_options_and_result_when_the_base_allows() -> None:
     assert guard.guarded("ctx") == "ran"
     assert guard.ran == [("ctx", {"resume_partial": True}), ("ctx", {})]
     assert guard.gated == ["ctx", "ctx"]
+
+
+@pytest.mark.parametrize(("proceed", "expected_outcome"), [(True, "ran"), (False, "refused ctx: failed")])
+def test_guard_records_the_outcome_with_its_verdict(proceed: bool, expected_outcome: str) -> None:
+    verdict = BaseCiVerdict(branch="main", head_sha=HEAD, verdict="failed", proceed=proceed, waited_seconds=30.0)
+    probe = GuardProbe(verdict)
+    recorded: list[tuple[str, BaseCiVerdict]] = []
+
+    def record(outcome: str, gate_verdict: BaseCiVerdict) -> str:
+        recorded.append((outcome, gate_verdict))
+        return f"recorded {outcome}"
+
+    guarded = guard_stage_runner(probe.runner, probe.gate, lambda _context, _verdict: "refused ctx: failed", record)
+    assert guarded("ctx") == f"recorded {expected_outcome}"
+    assert recorded == [(expected_outcome, verdict)]
 
 
 @pytest.mark.parametrize(
@@ -507,6 +546,7 @@ def test_record_keeps_strictly_six_keys_with_wait_seconds_and_starting_base_sha(
         proceed=True,
         wait_seconds=1500,
         starting_base_sha=STARTING_HEAD,
+        waited_seconds=1500.0,
     )
     assert verdict.as_record() == {
         "branch": "main",

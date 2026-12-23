@@ -170,11 +170,38 @@ def _dirty_worktree_paths(porcelain_output: str) -> list[str]:
     return paths
 
 
-def _dirty_paths(repo_dir: str) -> list[str]:
+def _dirty_paths(repo_dir: str) -> list[str] | None:
     status = run_git(["status", "--porcelain"], cwd=repo_dir, check=False)
     if status.returncode != 0 or not isinstance(status.stdout, str):
-        return []
+        return None
     return _dirty_worktree_paths(status.stdout)
+
+
+def _uncommitted_paths_before_restore(context: FlowContext, commit_ledger_rows: bool) -> list[str]:
+    if commit_ledger_rows:
+        _commit_pending_ledger_rows(context, context.review_iterations_done, "run exit", push=False)
+    # why: after the run-exit commit attempt any engine row still dirty was not committed, so it is named too
+    dirty_paths = _dirty_paths(context.target_worktree) or []
+    if commit_ledger_rows:
+        return dirty_paths
+    ledger_paths = select_ledger_commit_paths(dirty_paths)
+    return [path for path in dirty_paths if path not in ledger_paths]
+
+
+def _log_uncommitted_paths_after_restore(context: FlowContext, before: list[str], after: list[str] | None) -> None:
+    # why: an unreadable status says nothing about the paths, and a checkout that succeeded carried them
+    carried_over = before if after is None else [path for path in before if path in after]
+    no_longer_uncommitted = [path for path in before if path not in carried_over]
+    if carried_over:
+        context.log(
+            f"Warning: uncommitted changes remain in the worktree after Stage 5 ({', '.join(carried_over)}); "
+            "they are carried over."
+        )
+    if no_longer_uncommitted:
+        context.log(
+            f"Warning: uncommitted changes to {', '.join(no_longer_uncommitted)} were in the worktree before "
+            "the Stage 5 restore and are no longer uncommitted after it."
+        )
 
 
 def restore_starting_branch(context: FlowContext, *, commit_ledger_rows: bool = True) -> None:
@@ -182,31 +209,22 @@ def restore_starting_branch(context: FlowContext, *, commit_ledger_rows: bool = 
     if context.dry_run or not target:
         return
     repo_dir = context.target_worktree
-    if commit_ledger_rows:
-        _commit_pending_ledger_rows(context, context.review_iterations_done, "run exit", push=False)
-    # why: after the run-exit commit attempt any engine row still dirty was not committed, so it is named too
-    dirty_paths = _dirty_paths(repo_dir)
-    if not commit_ledger_rows:
-        ledger_paths = select_ledger_commit_paths(dirty_paths)
-        dirty_paths = [path for path in dirty_paths if path not in ledger_paths]
-    if dirty_paths:
-        context.log(
-            f"Warning: uncommitted changes remain in the worktree after Stage 5 ({', '.join(dirty_paths)}); "
-            "they are carried over."
-        )
+    uncommitted_before = _uncommitted_paths_before_restore(context, commit_ledger_rows)
     if target == context.execution_branch:
+        _log_uncommitted_paths_after_restore(context, uncommitted_before, uncommitted_before)
         context.log(f"Stage 5: the flow started on '{target}'; nothing to restore.")
         return
     args = ["checkout", "--detach", target] if context.starting_detached else ["checkout", target]
     res = run_git(args, cwd=repo_dir, check=False)
     if res.returncode != 0:
         detail = res.stderr.strip() if isinstance(res.stderr, str) else ""
-        failure = StartingBranchRestoreError(target, detail, _dirty_paths(repo_dir))
+        failure = StartingBranchRestoreError(target, detail, _dirty_paths(repo_dir) or [])
         # why: both callers invoke this from a finally block, so raising while another exception unwinds would mask it
         if sys.exception() is not None:
             context.log(f"ERROR: could not restore the starting branch ({failure})")
             return
         raise failure
+    _log_uncommitted_paths_after_restore(context, uncommitted_before, _dirty_paths(repo_dir))
     context.log(f"Stage 5: restored the worktree to '{target[:12] if context.starting_detached else target}'.")
 
 

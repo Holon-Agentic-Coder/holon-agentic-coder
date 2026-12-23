@@ -164,17 +164,10 @@ def no_ambient_credentials(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def isolated_claude_home(_private_test_root: Path, monkeypatch):
-    from sandbox_executor import claude_token_migration
-
     fake_home = str(_private_test_root / "claude-home")
     monkeypatch.setenv("HOME", fake_home)
     # why: the empty test HOME has no npm cache, so an unpinned npx Prettier would otherwise wait on the registry
     monkeypatch.setenv("NPM_CONFIG_OFFLINE", "true")
-    monkeypatch.setattr(
-        claude_token_migration,
-        "legacy_token_file_path",
-        lambda: os.path.join(os.environ.get("HOME") or fake_home, ".holon", "secrets", "claude-oauth-token"),
-    )
 
 
 _REAL_COHERENCE_INSTALL_PROBE = coherence._coherence_installed

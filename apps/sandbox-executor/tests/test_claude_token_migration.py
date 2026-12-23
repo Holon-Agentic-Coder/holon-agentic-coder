@@ -11,7 +11,6 @@ OAUTH_PREFIX = "sk-ant-" + "oat"
 PLATFORMS = ("darwin", "linux")
 FILE_DISPLAY = "~/.holon/secrets/claude-oauth-token"
 DELETE_BY_HAND = "then delete the plaintext file by hand."
-REAL_LEGACY_TOKEN_FILE_PATH = claude_token_migration.legacy_token_file_path
 
 
 def _sample(label: str = "m") -> str:
@@ -49,9 +48,7 @@ def nothing_shows(fake_keychain, capsys, caplog):
 
 
 def test_the_legacy_path_is_under_the_current_home(home):
-    expected = os.path.join(str(home), ".holon", "secrets", "claude-oauth-token")
-    assert REAL_LEGACY_TOKEN_FILE_PATH() == expected
-    assert claude_token_migration.legacy_token_file_path() == expected
+    assert claude_token_migration.is_legacy_token_file(str(home / ".holon" / "secrets" / "claude-oauth-token"))
     assert claude_token_migration.LEGACY_TOKEN_FILE_DISPLAY == FILE_DISPLAY
 
 

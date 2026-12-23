@@ -10,7 +10,7 @@ from functools import partial
 from typing import Any, Protocol
 
 import sandbox_executor.flow.git_refs as git_refs
-from sandbox_executor.event_hub_error_match import is_event_hub_error
+from sandbox_executor.event_hub_error_match import reraise_unless_event_hub_error
 from sandbox_executor.flow.admission_state import BLOCKED_BY_LOCAL_FLOW, BLOCKED_BY_PULL_REQUEST, AdmissionRecord
 from sandbox_executor.flow.github import merge
 from sandbox_executor.flow.pr_changed_files import _pull_request_changed_files
@@ -161,8 +161,7 @@ def _event_hub_open_flow_prs(
     try:
         payload = event_client.read_prs(repo=repo)
     except RuntimeError as exc:
-        if not is_event_hub_error(exc):
-            raise
+        reraise_unless_event_hub_error(exc)
         return None
     prs = payload.get("prs") if isinstance(payload, dict) else None
     files_by_pr = payload.get("files_by_pr") if isinstance(payload, dict) else None

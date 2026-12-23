@@ -14,12 +14,8 @@ _ENTRY = f"service '{claude_keychain.SERVICE}', account '{claude_keychain.ACCOUN
 _STALE_REFERENCE_NOTE = "Remove any HOLON_AGENT_OAUTH_TOKEN_FILE line that named this file from the Holon .env."
 
 
-def legacy_token_file_path() -> str:
-    return os.path.join(os.path.expanduser("~"), ".holon", "secrets", "claude-oauth-token")
-
-
 def is_legacy_token_file(path: str) -> bool:
-    return os.path.realpath(path) == os.path.realpath(legacy_token_file_path())
+    return os.path.realpath(path) == os.path.realpath(os.path.expanduser(LEGACY_TOKEN_FILE_DISPLAY))
 
 
 class MigrationStatus(enum.Enum):
@@ -105,7 +101,7 @@ def _migrate(path: str) -> MigrationOutcome:
 
 
 def migrate_legacy_token_file() -> MigrationOutcome:
-    outcome = _migrate(legacy_token_file_path())
+    outcome = _migrate(os.path.expanduser(LEGACY_TOKEN_FILE_DISPLAY))
     if outcome.message:
         print(outcome.message, file=sys.stderr)
     return outcome
@@ -120,7 +116,7 @@ def claude_missing_credential_message(lookup: KeychainLookup | None = None) -> s
     else:
         cause = f"{store.name} has no entry for {_ENTRY}"
     legacy_file_note = ""
-    if os.path.lexists(legacy_token_file_path()):
+    if os.path.lexists(os.path.expanduser(LEGACY_TOKEN_FILE_DISPLAY)):
         legacy_file_note = (
             f" The plaintext file {LEGACY_TOKEN_FILE_DISPLAY} was not imported, was left untouched and is no longer"
             " read."

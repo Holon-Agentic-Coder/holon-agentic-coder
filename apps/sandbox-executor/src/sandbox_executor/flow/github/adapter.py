@@ -7,7 +7,7 @@ import shutil
 import subprocess
 from typing import Any, Protocol, TypedDict, Unpack
 
-from sandbox_executor.event_hub_error_match import is_event_hub_error
+from sandbox_executor.event_hub_error_match import reraise_unless_event_hub_error
 from sandbox_executor.flow.github.adapter_runner import (
     GH_MISSING,
     GhResult,
@@ -174,8 +174,7 @@ class GitHubAdapter(GitForge):
         try:
             payload = self._event_client.read_prs(repo=self._repo)
         except RuntimeError as exc:
-            if not is_event_hub_error(exc):
-                raise
+            reraise_unless_event_hub_error(exc)
             logger.debug("event_hub pr_view_number fallback branch=%s", branch)
             return None
         prs = payload.get("prs") if isinstance(payload, dict) else None
@@ -245,8 +244,7 @@ class GitHubAdapter(GitForge):
                 if sha is not None:
                     return sha
             except RuntimeError as exc:
-                if not is_event_hub_error(exc):
-                    raise
+                reraise_unless_event_hub_error(exc)
                 logger.debug("event_hub pr_head_sha fallback pr=%s", pr_number)
         if self._rest_client is not None:
             try:

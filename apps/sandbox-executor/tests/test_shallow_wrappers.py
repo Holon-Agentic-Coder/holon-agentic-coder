@@ -202,8 +202,10 @@ def test_json_cli_output_contains_expected_keys(tmp_path: Path, capsys) -> None:
         "max_count",
         "max_ratio",
         "passed",
+        "exempted",
         "wrappers",
     }
+    assert payload["exempted"] == []
     assert payload["wrappers"] == [
         {
             "path": "pkg/mod.py",
@@ -351,6 +353,25 @@ def test_every_justified_seam_names_a_wrapper_the_checker_would_report(monkeypat
     reported = sorted(f"{finding.path}::{finding.name}" for finding in report.wrappers)
     assert reported == sorted(f"{seam.split('::')[0]}::{seam.split('.')[-1].split('::')[-1]}" for seam in seams)
     assert all(reason.strip() for reason in seams.values())
+
+
+def test_exempted_wrapper_count_is_pinned_and_reported(capsys: pytest.CaptureFixture[str]) -> None:
+    # why: an exemption lowers the reported count, so adding one has to change this number as well
+    assert len(check_shallow_wrappers.JUSTIFIED_SEAMS) == 9
+
+    assert check_shallow_wrappers.main([]) == 0
+    assert "0/0 wrappers + 9 exempted" in capsys.readouterr().out
+    assert check_shallow_wrappers.main(["--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["exempted"] == list(check_shallow_wrappers.JUSTIFIED_SEAMS)
+
+
+def test_failure_message_reports_the_exempted_count(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    (tmp_path / "sample.py").write_text("def forward(x):\n    return helper(x)\n", encoding="utf-8")
+    exempted_module = check_shallow_wrappers.DEFAULT_SCAN_ROOT / "ledger"
+
+    assert check_shallow_wrappers.main(["--root", str(tmp_path), "--root", str(exempted_module)]) == 1
+    assert "count 1 > max 0" in (stderr := capsys.readouterr().err)
+    assert "; 1 exempted):" in stderr
 
 
 def test_a_justified_seam_exempts_only_its_own_class_member(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any, Protocol
 
-from sandbox_executor.event_hub_error_match import is_event_hub_error
+from sandbox_executor.event_hub_error_match import reraise_unless_event_hub_error
 from sandbox_executor.flow.github.mergeability_policy import mergeability_result
 
 
@@ -83,8 +83,7 @@ def _event_hub_mergeability_or_probe(
     try:
         snapshot = event_client.read_prs(pr_number, repo=repo)
     except RuntimeError as exc:
-        if not is_event_hub_error(exc):
-            raise
+        reraise_unless_event_hub_error(exc)
         return check_fn()
     pr = _unwrap_pr_payload(snapshot)
     resolved = _mergeability_from_pr(pr, pr_number) if pr is not None else None

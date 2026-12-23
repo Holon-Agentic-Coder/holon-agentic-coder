@@ -9,19 +9,25 @@ from pathlib import Path
 import pytest
 from sandbox_executor.cli import build_parser
 from sandbox_executor.cli.commands import watch_slots_cards
+from sandbox_executor.cli.commands._flow_terminal import state_file_path
 from sandbox_executor.cli.commands.watch_slots_card_mover import GhProjectCardMover
 from sandbox_executor.cli.commands.watch_slots_cards import (
     card_seams,
     flow_state_dir,
     graphql_calls_remaining,
+    launched_state_path,
 )
 from sandbox_executor.cli.commands.watch_slots_stages import stage_seams
+from sandbox_executor.git_flow_worktrees import derive_worktree_layout
 from sandbox_executor.orchestration.slot_card_launcher import CardFlowLauncher
 from sandbox_executor.orchestration.slot_post_merge import PostMergeRunner
 from sandbox_executor.orchestration.slot_readiness_check import HolonLaunchCheck
 from sandbox_executor.orchestration.slot_stage_runner import SlotStageRunner
+from tests.process_helpers import checked_git
+from tests.worktree_repo_templates import build_checkout_behind_origin, copy_of
 
 _CARD_OPTIONS = ("--card-project", "owner/2", "--card-repo", "owner/repo")
+_LAUNCHED_INTENT = {"slug": "slot-1-c42"}
 
 
 def _parse(tmp_path: Path, *options: str, staged: bool = False) -> argparse.Namespace:
@@ -189,3 +195,41 @@ def test_card_seams_with_card_filters_the_feed_and_reports_to_stderr(
     cards = seams.read_intent_cards()
     assert [card["entry_id"] for card in cards] == ["12"]
     assert capsys.readouterr().err.strip() == "watch-slots: --card 15 not picked: status is Todo, not Ready"
+
+
+@pytest.fixture
+def default_branch_checkout(tmp_path: Path, tmp_path_factory: pytest.TempPathFactory) -> Path:
+    root = copy_of(tmp_path_factory, tmp_path / "git", "default-branch-checkout", build_checkout_behind_origin)
+    return root / "checkout"
+
+
+def test_a_default_branch_target_expects_the_state_file_in_the_flow_worktree(
+    tmp_path: Path, default_branch_checkout: Path
+) -> None:
+    flow_worktree, _ = derive_worktree_layout(str(default_branch_checkout), "slot-1-c42")
+    args = _parse(tmp_path, "--target-worktree", str(default_branch_checkout))
+    assert launched_state_path(args, _LAUNCHED_INTENT) == Path(state_file_path(flow_worktree, "slot-1-c42"))
+
+
+def test_a_target_on_another_branch_expects_the_state_file_in_the_target(
+    tmp_path: Path, default_branch_checkout: Path
+) -> None:
+    checked_git(default_branch_checkout, "switch", "-q", "-c", "work")
+    args = _parse(tmp_path, "--target-worktree", str(default_branch_checkout))
+    in_place = Path(state_file_path(str(default_branch_checkout.resolve()), "slot-1-c42"))
+    assert launched_state_path(args, _LAUNCHED_INTENT) == in_place
+    assert launched_state_path(args, {**_LAUNCHED_INTENT, "target_branch": "work"}) != in_place
+
+
+def test_a_target_without_git_expects_the_state_file_in_the_target(tmp_path: Path) -> None:
+    assert launched_state_path(_parse(tmp_path), _LAUNCHED_INTENT) == Path(
+        state_file_path(str(tmp_path.resolve()), "slot-1-c42")
+    )
+
+
+def test_the_flow_state_dir_option_holds_the_launched_state_file_for_every_target(
+    tmp_path: Path, default_branch_checkout: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    args = _parse(tmp_path, "--target-worktree", str(default_branch_checkout), "--flow-state-dir", "flow")
+    assert launched_state_path(args, _LAUNCHED_INTENT) == tmp_path.resolve() / "flow" / "state-slot-1-c42.json"

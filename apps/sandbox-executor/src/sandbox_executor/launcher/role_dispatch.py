@@ -1,7 +1,6 @@
 from typing import Any, TypedDict, Unpack
 
 import sandbox_executor.launcher.containers as containers
-from sandbox_executor import local_llm
 from sandbox_executor.agent_defaults import MissingAgentRunnerError, image_for_agent, normalise_agent_id
 from sandbox_executor.agent_runner import INTENT_CREATOR_ROLE
 
@@ -41,7 +40,7 @@ def _build_container_kwargs(
             kwargs["token_reduce"] = True
     elif runner and runner.strip():
         kwargs = {"agent_id": normalise_agent_id(runner), "token_reduce": token_reduce}
-        if model and kwargs["agent_id"] == "pi" and local_llm.local_llm_requested():
+        if model and model.strip():
             kwargs["model"] = model
     else:
         raise MissingAgentRunnerError(f"Agent runner is mandatory for role '{role}': no runner was resolved.")

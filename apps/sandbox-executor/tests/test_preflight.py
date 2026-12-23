@@ -614,7 +614,7 @@ def test_plan_uses_harness_runner_and_explicit_model(probe_env, monkeypatch, hos
     assert docker.calls == [
         (
             ("planner", "holon/agent-claude", ["I-1/_", "claude-agent", "claude-opus-5-5"]),
-            {"agent_id": "claude", "token_reduce": False, "target_worktree": "/wt"},
+            {"agent_id": "claude", "token_reduce": False, "model": "claude-opus-5-5", "target_worktree": "/wt"},
         )
     ]
     prepare, push = host_publish

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 
+import pytest
 from sandbox_executor.flow.github.pr_body_limit import (
     FILES_IN_SCOPE_HEADING,
     GITHUB_PR_BODY_LIMIT,
@@ -73,6 +74,21 @@ def test_a_shortened_list_is_as_full_as_the_limit_allows() -> None:
 
     listed, _ = _listed_and_not_listed(bounded)
     first_removed_bullet = bullets[len(listed)]
+    assert len(bounded.encode()) <= GITHUB_PR_BODY_LIMIT
+    assert len(bounded.encode()) + len(first_removed_bullet) + len("\n") > GITHUB_PR_BODY_LIMIT
+
+
+@pytest.mark.parametrize("bytes_over", range(1, 80))
+def test_a_body_just_over_the_limit_is_bounded_and_as_full_as_the_limit_allows(bytes_over: int) -> None:
+    bullets = _bullets(1500)
+    body = _body_of_bytes(GITHUB_PR_BODY_LIMIT + bytes_over, bullets)
+
+    bounded = file_list_within_body_limit(body)
+
+    listed, not_listed = _listed_and_not_listed(bounded)
+    first_removed_bullet = bullets[len(listed)]
+    assert listed == bullets[: len(listed)]
+    assert not_listed == len(bullets) - len(listed)
     assert len(bounded.encode()) <= GITHUB_PR_BODY_LIMIT
     assert len(bounded.encode()) + len(first_removed_bullet) + len("\n") > GITHUB_PR_BODY_LIMIT
 

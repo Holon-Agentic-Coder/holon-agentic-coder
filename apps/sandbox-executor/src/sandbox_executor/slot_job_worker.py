@@ -27,6 +27,8 @@ _DRAFT_PATH_COUNT = 2
 _TRAILING_ISSUE_NUMBER = re.compile(r"(\d+)$")
 _CARD_ISSUE_NUMBER = re.compile(r"[1-9][0-9]*")
 _PLUS_ITEM = re.compile(r"^\s*\+\s+\[(?P<mark>[ xX])\]\s*(?P<text>.*)$")
+_LIST_MARKER = re.compile(r"^ {0,3}(?:[-*+]|\d{1,9}[.)])(?: {1,4}(?! )| |$)")
+_TAB_WIDTH = 4
 _UNTICKED_MARK = " "
 _UNNAMED_CRITERION = "unnamed criterion"
 _SLUG_WORD = re.compile(r"[a-z0-9]+")
@@ -124,16 +126,38 @@ def draft_intent(job: Mapping[str, Any], target: DraftTarget) -> WorkerResult:
     return WorkerResult(True, f"drafted on {job.get('agent')}/{job.get('model')}", [intent_path, coverage_path])
 
 
+def _opened_fence(content: str) -> str | None:
+    match = _FENCE_RE.match(content)
+    if match is None:
+        return None
+    fence = match.group("fence")
+    # why: a backtick after the opening run makes the line an inline code span, which opens no fence
+    return None if fence[0] == "`" and "`" in content[match.end() :] else fence
+
+
+def _enter_list_items(content: str, item_offsets: list[int]) -> str:
+    while (marker := _LIST_MARKER.match(content)) is not None:
+        item_offsets.append(item_offsets[-1] + marker.end())
+        content = content[marker.end() :]
+    return content
+
+
 def _lines_outside_fences(markdown: str) -> list[str]:
     lines: list[str] = []
+    item_offsets = [0]
     open_fence: str | None = None
     for line in markdown.splitlines():
+        text = line.expandtabs(_TAB_WIDTH).rstrip()
+        # why: a line left of a list item's content ends the item and any fence still open in it
+        while text and len(text) - len(text.lstrip()) < item_offsets[-1]:
+            item_offsets.pop()
+            open_fence = None
+        content = text[item_offsets[-1] :]
         if open_fence is not None:
-            if _closes_fence(line, open_fence):
-                open_fence = None
-        elif (fence := _FENCE_RE.match(line)) is not None:
-            open_fence = fence.group("fence")
-        else:
+            open_fence = None if _closes_fence(content, open_fence) else open_fence
+            continue
+        open_fence = _opened_fence(_enter_list_items(content, item_offsets))
+        if open_fence is None:
             lines.append(line)
     return lines
 

@@ -203,6 +203,17 @@ def test_every_unticked_criterion_is_named_on_one_line(tmp_path: Path, worktree:
         (("```\n- [ ] sample\n```\n- [ ] real\n",), False),
         (("```\n```text\n- [ ] sample\n```\n- [ ] real\n",), False),
         (("```\n- [ ] sample\n", "- [ ] real\n"), False),
+        (("1. ```bash\n   - [ ] sample\n   ```\n- [ ] real\n",), False),
+        (("- - ~~~\n    - [ ] sample\n    ~~~\n- [ ] real\n",), False),
+        (("-\t```\n\t- [ ] sample\n\t```\n- [ ] real\n",), False),
+        (("1. ```bash\n   - [ ] sample\n\n- [ ] real\n",), False),
+        (("- step\n  ```bash\n  - [ ] sample\n- [ ] real\n",), False),
+        (("1. step\n   ```\n   - [ ] sample\n    ```\n2. [ ] real\n",), False),
+        (("10. step\n    ```\n    - [ ] sample\n    ```\n",), True),
+        (("```cmd``` runs it\n- [ ] real\n",), False),
+        (("- ```cmd``` runs it\n- [ ] real\n",), False),
+        (("~~~ `info`\n- [ ] sample\n~~~\n- [ ] real\n",), False),
+        (("    ```\n- [ ] real\n",), False),
     ],
 )
 def test_only_unticked_boxes_outside_a_fence_count(

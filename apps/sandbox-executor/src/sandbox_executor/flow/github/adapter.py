@@ -120,6 +120,13 @@ def _parse_created_pr_number(result: GhResult) -> int | None:
     return int(match.group(1)) if match else None
 
 
+def _rerun_accepted(run_id: str, result: GhResult) -> bool:
+    if not result.ok:
+        reason = result.stderr.strip() or result.error or _RERUN_REFUSED_WITHOUT_REASON
+        logger.warning("gh run rerun %s failed (exit %s): %s", run_id, result.returncode, reason)
+    return result.ok
+
+
 class GitHubAdapter(GitForge):
     def __init__(
         self,
@@ -217,29 +224,28 @@ class GitHubAdapter(GitForge):
         return "create", _parse_created_pr_number(created), created
 
     def ci_checks(self, target: str, timeout: float) -> GhResult:
-        return self._gh(["pr", "checks", target, "--json", CI_CHECK_FIELDS], timeout)
+        args = ["pr", "checks", target, "--json", CI_CHECK_FIELDS]
+        return self._gh(args, timeout)
 
     def mergeability(self, branch: str) -> GhResult:
-        return self._gh(["pr", "view", branch, "--json", MERGEABILITY_FIELDS], PR_TIMEOUT_SECONDS)
+        args = ["pr", "view", branch, "--json", MERGEABILITY_FIELDS]
+        return self._gh(args, PR_TIMEOUT_SECONDS)
 
     def post_review(self, target: str, flag: str, body: str) -> GhResult:
-        return self._gh(["pr", "review", target, flag, "--body", body], PR_TIMEOUT_SECONDS)
+        args = ["pr", "review", target, flag, "--body", body]
+        return self._gh(args, PR_TIMEOUT_SECONDS)
 
     def post_comment(self, target: str, body: str) -> GhResult:
-        return self._gh(["pr", "comment", target, "--body", body], PR_TIMEOUT_SECONDS)
+        args = ["pr", "comment", target, "--body", body]
+        return self._gh(args, PR_TIMEOUT_SECONDS)
 
     def rerun_failed(self, run_id: str, timeout: float = PR_TIMEOUT_SECONDS) -> bool:
-        return self._rerun(run_id, ["--failed"], timeout)
+        result = self._gh(["run", "rerun", run_id, "--failed"], timeout)
+        return _rerun_accepted(run_id, result)
 
     def rerun_run(self, run_id: str, timeout: float = RERUN_RUN_TIMEOUT_SECONDS) -> bool:
-        return self._rerun(run_id, [], timeout)
-
-    def _rerun(self, run_id: str, flags: list[str], timeout: float) -> bool:
-        result = self._gh(["run", "rerun", run_id, *flags], timeout)
-        if not result.ok:
-            reason = result.stderr.strip() or result.error or _RERUN_REFUSED_WITHOUT_REASON
-            logger.warning("gh run rerun %s failed (exit %s): %s", run_id, result.returncode, reason)
-        return result.ok
+        result = self._gh(["run", "rerun", run_id], timeout)
+        return _rerun_accepted(run_id, result)
 
     def gh(
         self, args: list[str], cwd: str | None = None, *, timeout: float = MERGE_TIMEOUT_SECONDS

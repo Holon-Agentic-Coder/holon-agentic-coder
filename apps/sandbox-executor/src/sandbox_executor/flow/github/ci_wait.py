@@ -60,7 +60,8 @@ def _named_checks(ci_status: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]
 
 
 def pending_check_names(ci_status: dict[str, Any]) -> tuple[str, ...]:
-    return tuple(dict.fromkeys(name for name, check in _named_checks(ci_status) if _is_pending(check)))
+    pending_names = [name for name, check in _named_checks(ci_status) if _is_pending(check)]
+    return tuple(dict.fromkeys(pending_names))
 
 
 def _check_conclusions(ci_status: dict[str, Any]) -> dict[str, str]:

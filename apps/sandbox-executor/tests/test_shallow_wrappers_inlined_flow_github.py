@@ -12,7 +12,7 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 FLOW_GITHUB = REPO_ROOT / "apps" / "sandbox-executor" / "src" / "sandbox_executor" / "flow" / "github"
 
 REMOVED_WRAPPERS_BY_MODULE: dict[str, frozenset[str]] = {
-    "adapter.py": frozenset({"pr_lifecycle_view"}),
+    "adapter.py": frozenset({"_rerun", "pr_lifecycle_view"}),
     "ci_final_head.py": frozenset({"not_pushed_record"}),
     "ci_final_head_rerun.py": frozenset({"_net_changed_paths"}),
     "ci_wait.py": frozenset({"next_poll_interval"}),
@@ -25,31 +25,6 @@ REMOVED_WRAPPERS_BY_MODULE: dict[str, frozenset[str]] = {
 }
 
 DELETED_MODULES = ("pr_head.py",)
-
-_FORGE_MEMBER = "GitForge protocol member mirrored by tests/flow/github/fake_github.py and test stubs"
-_REST_CONTRACT = "event hub rest_client_factory contract implemented by orchestration test fakes"
-_ISSUE_READ = "called by out-of-scope issue_blockers.py and duck-typed by orchestration test fakes"
-
-JUSTIFIED_SEAMS_BY_MODULE: dict[str, dict[str, str]] = {
-    "adapter.py": {
-        "ci_checks": _FORGE_MEMBER,
-        "mergeability": _FORGE_MEMBER,
-        "post_review": _FORGE_MEMBER,
-        "post_comment": _FORGE_MEMBER,
-        "rerun_failed": _FORGE_MEMBER,
-        "rerun_run": _FORGE_MEMBER,
-    },
-    "ci_wait.py": {"pending_check_names": "domain helper reused by ci_wait and three flow/review modules"},
-    "issues.py": {"view": _ISSUE_READ, "labels": _ISSUE_READ, "blocked_by": _ISSUE_READ},
-    "rest_client.py": {
-        "get_pr": _REST_CONTRACT,
-        "list_open_prs": _REST_CONTRACT,
-        "get_pr_files": _REST_CONTRACT,
-        "get_check_runs": _REST_CONTRACT,
-        "get_pr_reviews": _REST_CONTRACT,
-        "get_issue": _REST_CONTRACT,
-    },
-}
 
 
 def defined_function_names(module_file: Path) -> set[str]:
@@ -68,15 +43,14 @@ def test_deleted_wrapper_module_stays_deleted(module_name: str) -> None:
     assert not (FLOW_GITHUB / module_name).exists()
 
 
-def test_flow_github_shallow_wrappers_are_exactly_the_justified_seams() -> None:
-    found = {
+def test_flow_github_defines_no_shallow_wrapper() -> None:
+    found = [
         (path.name, finding.name)
         for path in sorted(FLOW_GITHUB.glob("*.py"))
         if path.is_file()
         for finding in check_shallow_wrappers.scan_file(path, FLOW_GITHUB)[1]
-    }
-    justified = {(module, name) for module, names in JUSTIFIED_SEAMS_BY_MODULE.items() for name in names}
-    assert found == justified
+    ]
+    assert found == []
 
 
 def test_guard_detects_a_reintroduced_shallow_wrapper() -> None:

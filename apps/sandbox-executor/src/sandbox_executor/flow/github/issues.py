@@ -57,13 +57,16 @@ class GitHubIssues:
         return GhResult(True, completed.returncode, completed.stdout, completed.stderr)
 
     def view(self, number: int) -> GhResult:
-        return self._spawn(["issue", "view", str(number), "--json", _ISSUE_VIEW_FIELDS])
+        args = ["issue", "view", str(number), "--json", _ISSUE_VIEW_FIELDS]
+        return self._spawn(args)
 
     def labels(self, number: int) -> GhResult:
-        return self._spawn(["issue", "view", str(number), "--json", "labels"])
+        args = ["issue", "view", str(number), "--json", "labels"]
+        return self._spawn(args)
 
     def blocked_by(self, number: int) -> GhResult:
-        return self._spawn(["api", f"repos/{{owner}}/{{repo}}/issues/{number}/dependencies/blocked_by?per_page=100"])
+        endpoint = f"repos/{{owner}}/{{repo}}/issues/{number}/dependencies/blocked_by?per_page=100"
+        return self._spawn(["api", endpoint])
 
 
 def _mentions(text: str, markers: tuple[str, ...]) -> bool:

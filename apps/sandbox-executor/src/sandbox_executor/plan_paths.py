@@ -4,6 +4,8 @@ import posixpath
 import re
 from collections.abc import Iterable
 
+from sandbox_executor.naming import parse_stage_id
+
 PLANS_DIR = "plans"
 LEGACY_DIR = f"{PLANS_DIR}/legacy"
 CALIBRATION_REPORT_SUFFIX = "_calibration.md"
@@ -13,7 +15,7 @@ HISTORICAL_PLANS_VIOLATION = "historical_plans_violation"
 REFRESH_MERGE_PREFIX = "execute: refresh plan "
 # why: every merge the sync starts carries this message, so a resume adopts only merges the flow itself started
 SYNC_MERGE_PREFIX = "sync: merge target "
-PLAN_FILE_PATTERN = r"plans/(?:(?:legacy|[IP]-[^/]+)/)*P-[^/]+\.md"
+PLAN_FILE_PATTERN = r"plans/(?:(?:legacy|[IPE]-[^/]+)/)*P-[^/]+\.md"
 
 # why: a child intent id also starts with P- and carries a --<digits>- marker
 PLAN_SEGMENT = re.compile(r"(?s)(?!.*--\d+-)P-")
@@ -33,20 +35,28 @@ def bare_branch(branch: str) -> str:
 
 
 def split_plan_branch(branch: str) -> tuple[str, str]:
-    segments_before_execution = bare_branch(branch).split("/")
-    for index, segment in enumerate(segments_before_execution):
-        if segment.startswith("E-"):
-            segments_before_execution = segments_before_execution[:index]
-            break
-    for index in range(len(segments_before_execution) - 1, -1, -1):
-        if PLAN_SEGMENT.match(segments_before_execution[index]):
-            return "/".join(segments_before_execution[:index]), segments_before_execution[index]
+    segments = bare_branch(branch).split("/")
+    for index in range(len(segments) - 1, -1, -1):
+        if PLAN_SEGMENT.match(segments[index]):
+            return "/".join(segments[:index]), segments[index]
     return "", ""
 
 
 def plan_branch_of(branch: str) -> str:
     parent, plan_id = split_plan_branch(branch)
     return f"{parent}/{plan_id}" if parent else plan_id
+
+
+def _is_plan_or_execution_id(segment: str) -> bool:
+    parsed = parse_stage_id(segment)
+    return parsed is not None and (parsed.kind == "E" or PLAN_SEGMENT.match(segment) is not None)
+
+
+def is_child_plan_branch(branch: str) -> bool:
+    segments = bare_branch(branch).split("/")
+    if len(segments) < 2 or not PLAN_SEGMENT.match(segments[-1]):
+        return False
+    return all(_is_plan_or_execution_id(segment) for segment in segments[-2:])
 
 
 def plan_file_rel(parent: str, plan_id: str) -> str:
@@ -100,7 +110,7 @@ def is_calibration_report_path(path: str) -> bool:
     segments = plan_branch_from_path(path).split("/")
     parent_segments = segments[:-1]
     starts_with_intent = not parent_segments or parent_segments[0].startswith("I-")
-    return bool(segments[-1]) and starts_with_intent and all(s.startswith(("I-", "P-")) for s in parent_segments)
+    return bool(segments[-1]) and starts_with_intent and all(s.startswith(("I-", "P-", "E-")) for s in parent_segments)
 
 
 def recorded_plan_file(recorded: object, plan_branch: str) -> str:
@@ -127,10 +137,8 @@ def active_intent_plan_prefix(branch: str) -> str:
     intent_path, _plan_id = split_plan_branch(branch)
     if not intent_path:
         bare_segments = [segment for segment in bare_branch(branch).split("/") if segment]
-        for index, segment in enumerate(bare_segments):
-            if segment.startswith("E-"):
-                bare_segments = bare_segments[:index]
-                break
+        while bare_segments and bare_segments[-1].startswith("E-"):
+            bare_segments.pop()
         intent_path = "/".join(bare_segments)
     segments = [segment for segment in intent_path.split("/") if segment]
     if not segments or not segments[0].startswith("I-") or ".." in segments:

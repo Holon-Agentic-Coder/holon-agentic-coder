@@ -187,6 +187,90 @@ def test_ratchet_or_budget_item_needs_a_maintainer_instruction() -> None:
     assert ratchet_errors(items, {"maintainer_instruction": "lower the ratchet to 3"}) == []
 
 
+@pytest.mark.parametrize(
+    "item",
+    [
+        "Never edit module_budgets.json",
+        "Never edit `module_budgets.json`",
+        "Do not touch the module budget file.",
+        "don't modify any ratchet baseline",
+        "don\u2019t modify any ratchet baseline",
+        "Passes without editing holon-config/hygiene/module_budgets.json",
+        "The flow must not prune the ratchet baseline",
+        "Lands with tests, not editing the module budget file",
+        "Never edit or prune the ratchet baseline",
+        "Never edit holon-config/hygiene/module_budgets.json, any ratchet baseline or any ratchet configuration file.",
+        "Do not edit tests/conftest.py or holon-config/hygiene/module_budgets.json.",
+        "Raise the timeout without touching the module budget file",
+        "Without editing module_budgets.json, tests are added",
+    ],
+)
+def test_negated_edit_of_a_ratchet_or_budget_file_is_not_refused(item: str) -> None:
+    assert ratchet_errors([item], {}) == []
+
+
+@pytest.mark.parametrize(
+    "item",
+    [
+        "skips the sync when the remaining GraphQL budget is below the low-budget reserve threshold",
+        "skip on full slots / low GraphQL budget",
+    ],
+)
+def test_runtime_budget_item_is_not_refused(item: str) -> None:
+    assert ratchet_errors([item], {}) == []
+
+
+@pytest.mark.parametrize(
+    "item",
+    [
+        "Ratchet lowered",
+        "Module budget unchanged",
+        "Raise the budget for the module",
+        "keep the ratchet baseline honest",
+        "Line budget holds",
+        "Budget is fine",
+        "The ratchet must not be edited",
+        "Raise the module budget without changing tests",
+        "Do not edit tests when raising the module budget",
+        "Do not edit tests, bump the budget",
+        "Without editing tests, prune the ratchet baseline",
+        "Without editing tests, the module budget and docs are raised",
+        "Never edit module_budgets.json and lower the ratchet baseline",
+        "Never edit the ratchet baseline but raise the module budget",
+        "Never edit tests, ratchet baseline lowered to 3",
+        "Never edit tests and keep the ratchet baseline at 3",
+        "Never edit tests. Ratchet baseline",
+        "Do not change anything except the ratchet baseline",
+        "Do not edit the ratchet baseline unless the count falls",
+        "Do not edit the ratchet baseline (unless the count falls)",
+        "Do not edit the ratchet baseline and tests unless the count falls",
+        "Except after a split, do not edit the ratchet baseline",
+        "Cannot pass without editing the ratchet baseline",
+        "Raise the low GraphQL budget",
+        "Set the retry budget to 5",
+        "Lower the remaining budget",
+        "Add a remaining budget entry",
+        "GraphQL budget and module budget hold",
+    ],
+)
+def test_changed_or_unclear_ratchet_or_budget_item_stays_refused(item: str) -> None:
+    errors = ratchet_errors([item], {})
+    assert len(errors) == 1
+    assert errors[0].endswith(f": {item}")
+
+
+def test_only_the_changing_item_of_an_issue_needs_a_maintainer_instruction() -> None:
+    markdown = "## Acceptance\n- [ ] Never edit module_budgets.json\n- [ ] Ratchet lowered\n"
+    record = {
+        "Never edit module_budgets.json": "test_untouched",
+        "Ratchet lowered": "test_lowered",
+        "full_suite": _passing_full_suite(),
+    }
+    errors = issue_coverage_errors(markdown, record)
+    assert len(errors) == 1
+    assert errors[0].endswith(": Ratchet lowered")
+
+
 def test_fetch_builds_the_gh_command_for_qualified_and_bare_refs() -> None:
     run = _FakeRun(stdout="## Acceptance\n- a\n")
     assert fetch_issue_markdown("owner/repo#12", run=run) == "## Acceptance\n- a\n"

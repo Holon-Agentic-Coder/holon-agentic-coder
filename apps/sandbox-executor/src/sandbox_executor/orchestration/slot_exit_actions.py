@@ -1,0 +1,55 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any
+
+from sandbox_executor.orchestration.flow_exit import FlowExitClassification
+from sandbox_executor.orchestration.launch_ledger import LaunchLedger
+from sandbox_executor.orchestration.slot_card_moves import SlotCardMoves
+from sandbox_executor.orchestration.slot_exit_settlement import park_halted_card
+from sandbox_executor.orchestration.slot_lifecycle import StageRecord
+from sandbox_executor.orchestration.slot_post_merge import PostMergeRunner, pr_reference
+from sandbox_executor.orchestration.slot_stage_runner import ACCEPTANCE_ACTION, StageExitHooks, acceptance_verified
+from sandbox_executor.orchestration.slot_table import SlotRow
+from sandbox_executor.orchestration.work_queue import WorkEntry
+
+_RESUME_ACTION = "requeue_resume"
+
+
+@dataclass(frozen=True)
+class FinishedFlow:
+    slot_id: str
+    row: SlotRow | None
+    entry: WorkEntry | None
+    classification: FlowExitClassification
+    state: dict[str, Any]
+
+
+@dataclass(frozen=True)
+class SlotExitActions:
+    exit_hooks: StageExitHooks | None
+    post_merge: PostMergeRunner | None
+    ledger: LaunchLedger
+    card_moves: SlotCardMoves
+
+    def settle(self, flow: FinishedFlow, now: float) -> WorkEntry | None:
+        record = self._stage_record(flow)
+        action = flow.classification.action
+        if action == _RESUME_ACTION:
+            return WorkEntry(entry_id=f"resume:{flow.slot_id}", pick_class="resumable_halted")
+        if action == ACCEPTANCE_ACTION and record is None:
+            return WorkEntry(entry_id=f"acceptance:{flow.slot_id}", pick_class="unmet_acceptance")
+        if action == ACCEPTANCE_ACTION and acceptance_verified(record):
+            self._await_post_merge(flow)
+        else:
+            park_halted_card(self.ledger, self.card_moves, flow.slot_id, flow.entry, now)
+        return None
+
+    def _stage_record(self, flow: FinishedFlow) -> StageRecord | None:
+        if self.exit_hooks is None or flow.row is None:
+            return None
+        return self.exit_hooks.flow_exited(flow.row, flow.classification, flow.entry, flow.state)
+
+    def _await_post_merge(self, flow: FinishedFlow) -> None:
+        if self.post_merge is not None and flow.row is not None and flow.entry is not None:
+            self.post_merge.await_merge(flow.row, flow.entry.entry_id, pr_reference(flow.state))

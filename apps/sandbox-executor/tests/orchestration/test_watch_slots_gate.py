@@ -106,13 +106,14 @@ def test_reopening_one_slot_while_all_are_closed_exits_with_the_gate_message(tmp
         _run_cli(["watch-slots", "--slot-table", str(slot_table), "--open", "slot-1"])
 
 
-def test_a_corrupt_gate_file_during_a_pass_exits_cleanly(tmp_path: Path) -> None:
+@pytest.mark.parametrize("mode", ["--once", "--status"])
+def test_a_corrupt_gate_file_exits_cleanly_for_a_pass_and_a_status_read(tmp_path: Path, mode: str) -> None:
     table = _write_table(tmp_path)
     state_dir = tmp_path / "slot-state"
     state_dir.mkdir()
     (state_dir / GATE_FILE_NAME).write_text("not json", encoding="utf-8")
     with pytest.raises(SystemExit, match=r"^watch-slots: slot gate .*is not valid JSON"):
-        _run_cli(["watch-slots", "--slot-table", str(table), "--status"])
+        _run_cli(["watch-slots", "--slot-table", str(table), mode])
 
 
 @pytest.mark.parametrize(

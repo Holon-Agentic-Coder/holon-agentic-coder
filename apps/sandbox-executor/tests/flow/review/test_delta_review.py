@@ -353,8 +353,8 @@ def test_scoped_request_names_the_inputs_it_was_given(repo):
     context = _reviewed(repo)
     record_addressed_findings(context, [FindingRow("SEC-7", "critical", APP, 3, (1,), "Line 3 leaks.", "")])
     _git(repo, "rm", "-q", "src/gone.py")
-    large = dict.fromkeys((APP, "src/b.py", "src/c.py", "src/d.py", "src/e.py"), "x" * 5000 + "\n")
-    head = _commit(repo, large, "fix")
+    large = dict.fromkeys(("src/b.py", "src/c.py", "src/d.py", "src/e.py", "src/f.py"), "x" * 5000 + "\n")
+    head = _commit(repo, {APP: "fixed\n", **large}, "fix")
     decision = decide_review_mode(context, str(repo), head, env={"HOLON_SCOPED_REVIEW_CONTEXT_BYTES": "1000"})
     set_current(context, decision)
     target = ReviewTarget(raw="main", head_branch="main", head_sha=head)
@@ -362,8 +362,9 @@ def test_scoped_request_names_the_inputs_it_was_given(repo):
     request = build_delta_request(context, target, decision, 2, ("Title", "PR body"))
 
     assert request.scoped_inputs == ScopedInputs(
-        files_in_full=(APP, "src/b.py", "src/c.py", "src/d.py"),
-        files_in_diff_only=("src/e.py", "src/gone.py"),
+        files_in_full=(APP,),
+        files_truncated=("src/b.py", "src/c.py", "src/d.py", "src/e.py"),
+        files_in_diff_only=("src/f.py", "src/gone.py"),
         finding_ids=("SEC-7",),
     )
 

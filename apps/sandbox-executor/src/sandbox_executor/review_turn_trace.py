@@ -53,6 +53,7 @@ def read_scoped_inputs(request_file: str) -> ScopedInputs | None:
 def log_scoped_inputs(scratch: str, inputs: ScopedInputs) -> None:
     groups = (
         ("files in full", inputs.files_in_full),
+        ("files truncated", inputs.files_truncated),
         ("files in the diff only", inputs.files_in_diff_only),
         ("addressed findings", inputs.finding_ids),
     )

@@ -29,8 +29,9 @@ def _bounded_text(text: str, cap: int) -> str:
 
 def _context_files(
     git: DeltaRepo, head: str, paths: Sequence[str], cap: int
-) -> tuple[tuple[tuple[str, str], ...], tuple[str, ...]]:
+) -> tuple[tuple[tuple[str, str], ...], tuple[str, ...], tuple[str, ...]]:
     shown: list[tuple[str, str]] = []
+    truncated: list[str] = []
     omitted: list[str] = []
     total = 0
     for path in paths:
@@ -40,10 +41,13 @@ def _context_files(
         if total >= cap * CONTEXT_FILES_FACTOR:
             omitted.append(path)
             continue
-        bounded = _bounded_text(redact_agent_secrets(text), cap)
+        redacted = redact_agent_secrets(text)
+        bounded = _bounded_text(redacted, cap)
+        if bounded != redacted:
+            truncated.append(path)
         shown.append((path, bounded))
         total += len(bounded.encode("utf-8"))
-    return tuple(shown), tuple(omitted)
+    return tuple(shown), tuple(truncated), tuple(omitted)
 
 
 def build_delta_request(
@@ -57,13 +61,14 @@ def build_delta_request(
     diff_text = redact_agent_secrets(bound_review_diff(raw_diff))
     if not diff_text.strip():
         raise RuntimeError("the scoped delta diff is empty")
-    files, omitted = _context_files(git, head, decision.paths, decision.context_bytes)
+    files, truncated, omitted = _context_files(git, head, decision.paths, decision.context_bytes)
     addressed = tuple(addressed_findings(context))
     body = format_delta_body(target.body or pr_text[1], ScopedDelta(decision.base, head, files, addressed, omitted))
-    in_full = tuple(path for path, _ in files)
+    shown = tuple(path for path, _ in files)
     inputs = ScopedInputs(
-        files_in_full=in_full,
-        files_in_diff_only=tuple(path for path in decision.paths if path not in in_full),
+        files_in_full=tuple(path for path in shown if path not in truncated),
+        files_truncated=truncated,
+        files_in_diff_only=tuple(path for path in decision.paths if path not in shown),
         finding_ids=tuple(str(row.get("id")) for row in addressed),
     )
     title = target.title or pr_text[0]

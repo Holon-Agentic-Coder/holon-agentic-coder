@@ -9,6 +9,7 @@ from typing import Any, Protocol
 
 from sandbox_executor.agy_stream_output import DecodedAgyOutput, decode_agy_output, stderr_with_agy_error
 from sandbox_executor.claude_json_output import decode_claude_json_output
+from sandbox_executor.redaction import REDACTION_MARKER, _is_secret_flag, redact_command, redact_command_args
 from sandbox_executor.turn_telemetry import (
     TokenUsage,
     ToolCallStats,
@@ -32,6 +33,11 @@ _PING_KINDS = {"ping", "keep_alive", "keepalive", "heartbeat", "init", "message_
 }
 _WHOLE_MESSAGE_TYPES = {"assistant", "user"}
 _SSE_KEEPALIVE_EVENTS = {"event: ping", "event: keep-alive", "event: keepalive", "event: heartbeat"}
+_LINE_CONTINUATION = re.compile(r"\\\r?\n")
+_COMMAND_FLAG = re.compile(r"(?<![\w-])--?[\w-]+")
+_QUOTED = r"""(?:'[^']*'|"(?:\\.|[^"\\])*"|\\"(?:(?!\\").)*\\")"""
+# why: a quote before a space or an operator ends the enclosing `sh -c "..."`; it does not open more of the value.
+_FLAG_VALUE = rf"""(?=\S)(?:{_QUOTED})?(?:(?!\\?["'][\s;&|)]){_QUOTED}|\\.|\S)*"""
 
 
 def _json_event_kind(payload: Mapping[str, Any]) -> str:
@@ -68,6 +74,18 @@ def _stream_line_kind(line: str) -> str:
             if isinstance(payload, Mapping):
                 return _json_event_kind(payload)
     return "text"
+
+
+# why: the values are masked before the shared sweep, which reads one word at a time and would keep the rest of a
+# why: quoted value; the search is not a shell parse, so an apostrophe in a comment cannot hide a later flag.
+def recorded_command(command: str) -> str:
+    text = _LINE_CONTINUATION.sub("", command)
+    if flags := {flag for flag in _COMMAND_FLAG.findall(text) if _is_secret_flag(flag)}:
+        names = "|".join(map(re.escape, sorted(flags)))
+        # why: a stray backslash with a space after it is not the value, and neither is the next flag.
+        gap = r"(?:=|\s+(?:\\\s+)*(?!--?[\w-]+(?:\s|$)))"
+        text = re.sub(rf"(?s)(?<![\w-])({names})({gap}){_FLAG_VALUE}", rf"\1\2{REDACTION_MARKER}", text)
+    return redact_command(redact_command_args([text])[0].split())
 
 
 def parse_stop_reason(*texts: str) -> str | None:

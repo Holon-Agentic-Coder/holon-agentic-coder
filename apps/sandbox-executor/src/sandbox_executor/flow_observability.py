@@ -11,7 +11,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from sandbox_executor.redaction import redact_command, redact_command_args
+from sandbox_executor.turn_streams import recorded_command
 
 NOT_MEASURED, DEFAULT_LOG_RELPATH = "not_measured", Path(".holon") / "observability" / "turns.jsonl"
 TOOL_KINDS, TEST_SCOPES = ("read", "search", "edit", "shell", "test_run"), ("targeted", "full_suite")
@@ -182,7 +182,7 @@ def _normalize_tool(raw: Mapping[str, Any], extra: Mapping[str, Any] | None = No
     return {
         "kind": classify_tool_kind(name, cmd),
         "duration_seconds": dur if dur is not None else NOT_MEASURED,
-        "command": redact_command(redact_command_args([cmd])[0].split(" ")),
+        "command": recorded_command(cmd),
         "files": _extract_files(comb),
         "_lines": _lines_changed(comb),
         "_passed": _passed(comb),
@@ -245,7 +245,7 @@ def _split_tool_items(items: Sequence[Mapping[str, Any]]) -> tuple[list[dict[str
 def build_turn_record(
     cfg: Any, result: Any, raw_stdout: str, started_utc: str, *, cmd: Sequence[str] | None = None
 ) -> dict[str, Any]:
-    events = _parse_jsonl((raw_stdout or "").splitlines())
+    events = _parse_jsonl((raw_stdout or "").split("\n"))
     (runner, model), model_wait = _infer_runner_and_model(cmd, events), _model_wait(events)
     tool_calls, edits, test_runs = _split_tool_items(_collect_stream_tools(events))
     wall, u = round(max(0.0, float(getattr(result, "elapsed_seconds", 0.0))), 6), getattr(result, "token_usage", None)

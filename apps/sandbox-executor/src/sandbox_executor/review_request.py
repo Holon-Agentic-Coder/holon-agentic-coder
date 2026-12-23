@@ -51,6 +51,7 @@ _CAP_RULE = (
 @dataclass(frozen=True)
 class ScopedInputs:
     files_in_full: tuple[str, ...] = ()
+    files_truncated: tuple[str, ...] = ()
     files_in_diff_only: tuple[str, ...] = ()
     finding_ids: tuple[str, ...] = ()
 

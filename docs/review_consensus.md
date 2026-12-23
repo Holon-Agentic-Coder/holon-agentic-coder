@@ -280,12 +280,13 @@ A scoped pass sends the reviewers:
   - never run the full test suite, and run a single named test only to confirm a suspected defect.
 
 Each scoped reviewer leaves a record in the flow log; a full pass logs none of it. Before the turn the log names the
-files given in full, the files given only through the diff and the ids of the addressed findings. After each turn, also
-one that a budget stopped, it gives a summary line and one line per tool call with the command (or the files) and its
-seconds. Commands are redacted, put on one line and cut to a fixed length. The number of listed calls is capped, and
-calls over the cap are counted and summed. The time of a call runs from its start event to its result event, so it is
-logged as not measured when the turn ended before the result or an event has no timestamp. When the runner reports no
-tool events at all, the summary says that the commands were not measured.
+files given in full, the files truncated at `HOLON_SCOPED_REVIEW_CONTEXT_BYTES`, the files given only through the diff
+and the ids of the addressed findings. After each turn, also one that a budget stopped, it gives a summary line and one
+line per tool call with the command (or the files) and its seconds. Commands are redacted, put on one line and cut to a
+fixed length. The number of listed calls is capped, and calls over the cap are counted and summed. The time of a call
+runs from its start event to its result event, so it is logged as not measured when the turn ended before the result or
+an event has no timestamp. When the runner reports no tool events at all, the summary says that the commands were not
+measured.
 
 A test command in the record carries the scope label of the existing test classifier. That classifier also labels a run
 on a directory `full_suite`, so the label is a prompt to look at the command, not proof that a bound was broken.

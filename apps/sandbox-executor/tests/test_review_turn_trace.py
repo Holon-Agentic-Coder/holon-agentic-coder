@@ -6,7 +6,7 @@ import logging
 import re
 import string
 from collections.abc import Iterable, Iterator, Sequence
-from dataclasses import replace
+from dataclasses import fields, replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -14,7 +14,13 @@ from typing import Any
 import pytest
 from sandbox_executor import review_turn_trace, turn_supervision
 from sandbox_executor.budgets import BudgetBreach, TurnBudgets
-from sandbox_executor.flow_observability import DEFAULT_LOG_RELPATH, NOT_MEASURED, read_observability_rows
+from sandbox_executor.flow_observability import (
+    DEFAULT_LOG_RELPATH,
+    NOT_MEASURED,
+    build_turn_record,
+    read_observability_rows,
+)
+from sandbox_executor.redaction import REDACTION_MARKER
 from sandbox_executor.review_ensemble import ReviewerResult, ReviewerStatus, run_reviewer
 from sandbox_executor.review_request import ScopedInputs
 from sandbox_executor.review_turn_trace import (
@@ -111,6 +117,38 @@ def test_secret_arguments_are_masked_on_the_result_and_in_the_written_row(tmp_pa
     assert turn.tool_calls[0]["command"].startswith(template.split(" ", 1)[0])
 
 
+@pytest.mark.parametrize(
+    ("template", "recorded"),
+    [
+        ("deploy --auth-token  {0} --dry-run", "deploy --auth-token {1} --dry-run"),
+        ("deploy --auth-token \\\n  {0} --dry-run", "deploy --auth-token {1} --dry-run"),
+        ("deploy --auth-token \\ \n{0} --dry-run", "deploy --auth-token {1} {1} --dry-run"),
+        ("deploy --auth-token\t{0}\nls", "deploy --auth-token {1} ls"),
+        ('deploy --auth-token "one {0} two" --dry-run', "deploy --auth-token {1} --dry-run"),
+        ("deploy --deploy-key='one {0}' --dry-run", "deploy --deploy-key={1} --dry-run"),
+        ("deploy --password 'it'\\''s {0}' -v", "deploy --password {1} -v"),
+        ("deploy --password one\\ {0} -v", "deploy --password {1} -v"),
+        ("# don't\ndeploy --auth-token 'one {0}' -v", "# don't deploy --auth-token {1} -v"),
+        ("bash -c \"deploy --auth-token 'one {0}' -v\"", 'bash -c "deploy --auth-token {1} -v"'),
+        ('bash -c "deploy --auth-token \\"one {0}\\" -v"', 'bash -c "deploy --auth-token {1} -v"'),
+        ('bash -c "deploy --auth-token {0}" && echo "done"', 'bash -c "deploy --auth-token {1} && echo "done"'),
+        ("deploy --auth-token --dry-run {0}", "deploy --auth-token --dry-run {0}"),
+    ],
+)
+def test_the_whole_value_of_a_secret_flag_is_masked(tmp_path: Path, template: str, recorded: str) -> None:
+    secret = _token()
+    turn = _hosted_turn(tmp_path, _tool_run(1, 2, "Bash", {"command": template.format(secret)}))
+    assert turn.tool_calls[0]["command"] == recorded.format(secret, REDACTION_MARKER)
+
+
+@pytest.mark.parametrize("separator", ["\u2028", "\u2029", "\x85"])
+def test_a_raw_unicode_line_separator_keeps_the_call_and_its_time(separator: str) -> None:
+    events = _tool_run(1, 3, "Bash", {"command": f"echo a{separator}b"}, content=f"a{separator}b")
+    stdout = "\n".join(json.dumps(event, ensure_ascii=False) for event in events)
+    record = build_turn_record(TurnConfig(), TurnResult(0), stdout, "2026-12-23T10:00:00Z")
+    assert [(call["command"], call["duration_seconds"]) for call in record["tool_calls"]] == [("echo a b", 2.0)]
+
+
 def test_hosted_stream_leaves_a_long_silence_to_the_turn_budget(tmp_path: Path) -> None:
     config = TurnConfig(
         turn_budgets=TurnBudgets(turn_seconds=TURN_SECONDS, stall_seconds=STALL_SECONDS),
@@ -133,7 +171,8 @@ def test_hosted_stream_leaves_a_long_silence_to_the_turn_budget(tmp_path: Path) 
 
 HOSTED_ARGV = ["claude", "--model", "model-x", "--output-format", "json", "-p"]
 STREAMED_ARGV = ["claude", "--model", "model-x", "--output-format", "stream-json", "--verbose", "-p"]
-SCOPED_INPUTS = ScopedInputs(("src/app.py",), ("src/gone.py",), ("SEC-7",))
+SCOPED_INPUTS = ScopedInputs(("src/app.py",), ("src/big.py",), ("src/gone.py",), ("SEC-7",))
+SCOPED_FIELDS = [field.name for field in fields(ScopedInputs)]
 UTC_STAMPED = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z Reviewer ")
 
 
@@ -182,8 +221,8 @@ def test_scoped_reviewer_logs_its_inputs_and_each_command_with_its_time(
     turns = ScriptedTurns([turn])
     assert _review(tmp_path, turns).status is ReviewerStatus.COMPLETED
     assert _trace_lines(trace) == [
-        "Reviewer 2 scoped inputs: files in full: src/app.py; files in the diff only: src/gone.py; "
-        "addressed findings: SEC-7",
+        "Reviewer 2 scoped inputs: files in full: src/app.py; files truncated: src/big.py; "
+        "files in the diff only: src/gone.py; addressed findings: SEC-7",
         "Reviewer 2 turn 1 summary: 3 tool calls, 12.750s measured; 1.000s wall, stop reason end_turn",
         "Reviewer 2 turn 1 call 1/3: read 0.250s: src/app.py",
         f"Reviewer 2 turn 1 call 2/3: test_run (targeted) 12.500s: {TARGETED_TEST}",
@@ -289,7 +328,7 @@ def test_only_the_json_output_format_becomes_an_event_stream(argv: list[str], ex
         "{}",
         json.dumps({SCOPED_INPUTS_KEY: ["src/app.py"]}),
         json.dumps({SCOPED_INPUTS_KEY: {"files_in_full": ["src/app.py"]}}),
-        json.dumps({SCOPED_INPUTS_KEY: {"files_in_full": [1], "files_in_diff_only": [], "finding_ids": []}}),
+        json.dumps({SCOPED_INPUTS_KEY: {**{name: [] for name in SCOPED_FIELDS}, "files_in_full": [1]}}),
     ],
 )
 def test_missing_or_malformed_marker_is_not_scoped(tmp_path: Path, content: str | None) -> None:

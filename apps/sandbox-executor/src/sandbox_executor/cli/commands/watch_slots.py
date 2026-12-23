@@ -3,7 +3,6 @@ from __future__ import annotations
 import argparse
 import functools
 import json
-import re
 import socket
 import subprocess
 import time
@@ -13,6 +12,7 @@ from typing import cast
 
 from sandbox_executor.cli.commands.watch_slots_card_mover import GhProjectCardMover
 from sandbox_executor.cli.commands.watch_slots_cards import add_card_options, card_seams
+from sandbox_executor.cli.commands.watch_slots_queue import load_queue
 from sandbox_executor.cli.commands.watch_slots_stages import add_stage_options, require_intent_dir, stage_seams
 from sandbox_executor.cli.commands.watch_slots_status import SlotStatusReader
 from sandbox_executor.cli.options import add_target_worktree_option
@@ -48,8 +48,6 @@ ORDER = 71
 _POLL_SECONDS = 5.0
 _TERMINAL_STATUSES = frozenset({"launched", "skipped_leased", "skipped_cap", "skipped_overlap"})
 _NOTABLE_STATUSES = frozenset({"launched", "failed"})
-# why: slot_ids become lease file names on shared hosts, so queue rows may only carry plain tokens
-_SAFE_SLOT_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 _ALL_SLOTS = "all"
 
 
@@ -107,43 +105,6 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
     add_stage_options(parser)
     add_card_options(parser)
     parser.set_defaults(_run=run)
-
-
-class _InvalidQueueError(Exception):
-    pass
-
-
-def _queue_item(index: int, row: object) -> SlotQueueItem:
-    if not isinstance(row, dict):
-        raise _InvalidQueueError(f"row {index} must be an object, got {type(row).__name__}: {row!r}")
-    slot_id = row.get("slot_id")
-    if not isinstance(slot_id, str) or not slot_id:
-        raise _InvalidQueueError(f"row {index} needs a non-empty string 'slot_id': {row!r}")
-    if not _SAFE_SLOT_ID.fullmatch(slot_id):
-        raise _InvalidQueueError(f"row {index} has an unsafe 'slot_id' token: {slot_id!r}")
-    files = row.get("files", [])
-    if not isinstance(files, list):
-        raise _InvalidQueueError(f"row {index} ('{slot_id}') has a non-list 'files': {files!r}")
-    return SlotQueueItem(slot_id=slot_id, files=tuple(str(entry) for entry in files))
-
-
-def _queue_rows(queue_path: Path) -> list[object]:
-    try:
-        raw = json.loads(queue_path.read_text(encoding="utf-8"))
-    except OSError as exc:
-        raise _InvalidQueueError(f"cannot be read ({exc})") from exc
-    except json.JSONDecodeError as exc:
-        raise _InvalidQueueError(f"is not valid JSON ({exc})") from exc
-    if not isinstance(raw, list):
-        raise _InvalidQueueError(f"expected a JSON list of objects, got {type(raw).__name__}")
-    return raw
-
-
-def _load_queue(queue_path: Path) -> list[SlotQueueItem]:
-    try:
-        return [_queue_item(index, row) for index, row in enumerate(_queue_rows(queue_path))]
-    except _InvalidQueueError as exc:
-        raise SystemExit(f"watch-slots: invalid queue {queue_path}: {exc}") from exc
 
 
 def _flow_registry_dir(args: argparse.Namespace) -> Path:
@@ -338,7 +299,7 @@ def run(args: argparse.Namespace) -> int:
     queue_path = Path(args.queue)
     lease_dir = Path(args.lease_dir) if args.lease_dir else queue_path.resolve().parent / "slot-leases"
     flow_lease_dir = _flow_registry_dir(args)
-    queue = _load_queue(queue_path)
+    queue = load_queue(queue_path)
     outcomes = _schedule_pass(queue, lease_dir, args.cap, flow_lease_dir)
     failed: set[str] = set()
     if not args.once:

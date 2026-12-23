@@ -19,6 +19,7 @@ from sandbox_executor.cli.commands.watch_slots_cards import (
 )
 from sandbox_executor.cli.commands.watch_slots_stages import stage_seams
 from sandbox_executor.git_flow_worktrees import derive_worktree_layout
+from sandbox_executor.orchestration.github_budget import BACKOFF_CAUSE, DEFAULT_RESERVE_CALLS
 from sandbox_executor.orchestration.slot_card_launcher import CardFlowLauncher
 from sandbox_executor.orchestration.slot_post_merge import PostMergeRunner
 from sandbox_executor.orchestration.slot_readiness_check import HolonLaunchCheck
@@ -184,17 +185,34 @@ def test_card_seams_with_card_filters_the_feed_and_reports_to_stderr(
         ]
     }
     listing = json.dumps(payload)
-    monkeypatch.setattr(
-        watch_slots_cards,
-        "worktree_runner",
-        lambda tool, worktree: lambda args: subprocess.CompletedProcess(list(args), 0, stdout=listing, stderr=""),
-    )
+
+    def gh(args: Sequence[str]) -> subprocess.CompletedProcess[str]:
+        stdout = "5000\n" if list(args[:2]) == ["api", "rate_limit"] else listing
+        return subprocess.CompletedProcess(list(args), 0, stdout=stdout, stderr="")
+
+    monkeypatch.setattr(watch_slots_cards, "worktree_runner", lambda tool, worktree: gh)
     args = _parse(tmp_path, *_CARD_OPTIONS, "--card", "12", "--card", "15", staged=True)
     seams = card_seams(args, tmp_path / "state", stage_seams(args, tmp_path / "state"))
     assert seams is not None
     cards = seams.read_intent_cards()
     assert [card["entry_id"] for card in cards] == ["12"]
     assert capsys.readouterr().err.strip() == "watch-slots: --card 15 not picked: status is Todo, not Ready"
+
+
+def test_the_card_seams_report_the_quota_cause_of_a_card_read_skipped_for_a_low_budget(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def gh(args: Sequence[str]) -> subprocess.CompletedProcess[str]:
+        stdout = f"{DEFAULT_RESERVE_CALLS - 1}\n" if list(args[:2]) == ["api", "rate_limit"] else '{"items": []}'
+        return subprocess.CompletedProcess(list(args), 0, stdout=stdout, stderr="")
+
+    monkeypatch.setattr(watch_slots_cards, "worktree_runner", lambda tool, worktree: gh)
+    args = _parse(tmp_path, *_CARD_OPTIONS, staged=True)
+    seams = card_seams(args, tmp_path / "state", stage_seams(args, tmp_path / "state"))
+    assert seams is not None
+    assert seams.card_read_idle_cause() is None
+    assert seams.read_intent_cards() == ()
+    assert seams.card_read_idle_cause() == BACKOFF_CAUSE
 
 
 @pytest.fixture

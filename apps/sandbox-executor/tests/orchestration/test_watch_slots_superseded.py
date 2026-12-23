@@ -11,7 +11,7 @@ from sandbox_executor.cli import build_parser
 from sandbox_executor.cli.commands import watch_slots
 from sandbox_executor.cli.commands.watch_slots_card_mover import GhProjectCardMover
 from sandbox_executor.orchestration.card_moves import CardMoveError
-from tests.orchestration.test_watch_slots_table_mode import _run_cli, _write_table
+from tests.orchestration.test_watch_slots_table_mode import HubAbsentListener, _run_cli, _write_table
 
 
 class StopWatching(Exception):
@@ -60,6 +60,7 @@ def install(monkeypatch: pytest.MonkeyPatch, recorder: Recorder) -> None:
         watch_slots, "worktree_runner", lambda tool, worktree: functools.partial(runners[tool], worktree=worktree)
     )
     monkeypatch.setattr(watch_slots, "time", recorder)
+    monkeypatch.setattr(watch_slots, "PushWakeListener", HubAbsentListener)
 
 
 def test_the_parser_accepts_the_settlement_options() -> None:

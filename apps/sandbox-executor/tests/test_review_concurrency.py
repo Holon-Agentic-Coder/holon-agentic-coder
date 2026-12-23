@@ -204,10 +204,12 @@ def test_concurrent_reviewer_children_run_in_their_own_tree_venv_and_agent_state
 @pytest.mark.parametrize(
     ("agent", "layout"),
     [
-        ("claude-agent", ("CLAUDE_CONFIG_DIR", ".claude", ".credentials.json", "projects")),
+        ("claude-agent", ("CLAUDE_CONFIG_DIR", ".claude", "settings.json", "projects")),
         ("codex", ("CODEX_HOME", ".codex", "auth.json", "sessions")),
         ("pi", ("PI_CODING_AGENT_DIR", ".pi/agent", "models.json", "sessions")),
         ("opencode", ("XDG_DATA_HOME", ".local/share", "opencode/auth.json", "opencode/storage")),
+        ("antigravity", ("HOME", "", ".gemini/antigravity-cli/login", ".gemini/antigravity-cli/conversations")),
+        ("antigravity", ("HOME", "", ".gitconfig", ".gemini/antigravity-cli/brain")),
     ],
 )
 def test_agent_state_holds_the_credentials_but_no_other_transcripts(
@@ -218,8 +220,8 @@ def test_agent_state_holds_the_credentials_but_no_other_transcripts(
     layout: tuple[str, str, str, str],
 ) -> None:
     variable, shared_dir, credentials, transcripts = layout
-    monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.delenv(variable, raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
     shared = tmp_path / "home" / shared_dir
     (shared / transcripts).mkdir(parents=True)
     (shared / credentials).write_text("secret", encoding="utf-8")
@@ -253,7 +255,7 @@ def test_a_runner_without_private_state_is_not_run_concurrently(request_on_git: 
 
     results = run_ensemble(
         request_on_git,
-        agent="antigravity",
+        agent="unknown-runner",
         model="model-x",
         size=REVIEWERS,
         concurrency=REVIEWERS,
@@ -275,7 +277,8 @@ def test_bundled_credentials_outlive_the_first_reviewer_to_finish(
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("HOLON_SECRET_BUNDLE_PATH", str(bundle))
     monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "sk-ant-oat-fake")
-    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    for name in ("CLAUDE_CONFIG_DIR", "CLAUDE_SECURESTORAGE_CONFIG_DIR"):
+        monkeypatch.delenv(name, raising=False)
     credentials = home / ".claude" / ".credentials.json"
     second_started, third_started = threading.Event(), threading.Event()
     seen: dict[str, str] = {}
@@ -285,13 +288,17 @@ def test_bundled_credentials_outlive_the_first_reviewer_to_finish(
         reviewer = Path(watch_path).parent.name
         if reviewer == "reviewer-1":
             assert second_started.wait(timeout=30)
-            credentials.write_text("refreshed", encoding="utf-8")
+            refreshed = Path(env["CLAUDE_SECURESTORAGE_CONFIG_DIR"], "credentials.tmp")
+            refreshed.write_text("refreshed", encoding="utf-8")
+            refreshed.replace(refreshed.with_name(".credentials.json"))
+            assert credentials.read_text(encoding="utf-8") == "refreshed"
         elif reviewer == "reviewer-2":
             second_started.set()
             assert third_started.wait(timeout=30)
         else:
             third_started.set()
-        seen[reviewer] = Path(env["CLAUDE_CONFIG_DIR"], ".credentials.json").read_text(encoding="utf-8")
+        assert not Path(env["CLAUDE_CONFIG_DIR"], ".credentials.json").exists()
+        seen[reviewer] = Path(env["CLAUDE_SECURESTORAGE_CONFIG_DIR"], ".credentials.json").read_text(encoding="utf-8")
         Path(watch_path).write_text(CLEAN_REPORT, encoding="utf-8")
         return TurnResult(returncode=0)
 
@@ -382,7 +389,7 @@ def _flow_context(tmp_path: Path, agent: str, **intent_fields: Any) -> FlowConte
         ("codex", REVIEWERS),
         ("pi", REVIEWERS),
         ("opencode", REVIEWERS),
-        ("antigravity", 1),
+        ("antigravity", REVIEWERS),
         ("local", 1),
         ("inherit", 1),
         ("unknown-runner", 1),
@@ -411,7 +418,7 @@ def test_only_a_runner_that_serves_a_local_model_turns_serial(
 
 
 @pytest.mark.usefixtures("hosted_runners")
-@pytest.mark.parametrize(("agent", "requested"), [("claude-agent", 1), ("local", 2)])
+@pytest.mark.parametrize(("agent", "requested"), [("claude-agent", 1), ("antigravity", 2), ("local", 2)])
 def test_the_intent_field_overrides_the_runner_default(tmp_path: Path, agent: str, requested: int) -> None:
     context = _flow_context(tmp_path, agent, reviewer_concurrency=requested)
 

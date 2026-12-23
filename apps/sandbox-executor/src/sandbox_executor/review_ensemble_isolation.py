@@ -16,6 +16,8 @@ from sandbox_executor.agent_runner import get_runner
 from sandbox_executor.flow_observability import DEFAULT_LOG_RELPATH
 from sandbox_executor.git import run_git
 from sandbox_executor.review_request import ReviewRequest
+from sandbox_executor.runners.antigravity import ANTIGRAVITY_WRITABLE_TMPFS
+from sandbox_executor.runners.pi import CONTAINER_HOME
 from sandbox_executor.turn_supervision import build_turn_env
 from sandbox_executor.turns import TurnResult, TurnRunner, run_turn
 
@@ -35,15 +37,32 @@ _KEPT_LOG_SUFFIX = ".turns.jsonl"
 class _AgentState:
     variable: str
     default_dir: str
-    linked: tuple[str, ...]
+    linked: tuple[str, ...] = ()
+    unlinked: frozenset[str] = frozenset()
     temp_variable: str | None = None
+    login_variable: str | None = None
 
 
 # why: an agent CLI keeps transcripts in its state directory, so each reviewer gets its own and only the entries that
-# why: hold credentials and settings are linked in; antigravity has no variable that moves its state.
+# why: hold credentials and settings are linked in.
 _AGENT_STATES: Mapping[str, _AgentState] = {
+    # why: claude saves a refreshed login by renaming a file over the old one, which would replace a link, so it is
+    # why: pointed at the shared login instead.
     "claude": _AgentState(
-        "CLAUDE_CONFIG_DIR", "~/.claude", (".credentials.json", "settings.json"), temp_variable="CLAUDE_CODE_TMPDIR"
+        "CLAUDE_CONFIG_DIR",
+        "~/.claude",
+        ("settings.json",),
+        temp_variable="CLAUDE_CODE_TMPDIR",
+        login_variable="CLAUDE_SECURESTORAGE_CONFIG_DIR",
+    ),
+    # why: only HOME moves antigravity's state, and git, gh and uv read HOME too, so all of it is linked in except the
+    # why: directories its read-only session mount leaves writable, the only ones that can hold a transcript.
+    "antigravity": _AgentState(
+        "HOME",
+        "~",
+        unlinked=frozenset(
+            os.path.relpath(mount.partition(":")[0], CONTAINER_HOME) for mount in ANTIGRAVITY_WRITABLE_TMPFS
+        ),
     ),
     "codex": _AgentState("CODEX_HOME", "~/.codex", ("auth.json", "config.toml")),
     "pi": _AgentState("PI_CODING_AGENT_DIR", "~/.pi/agent", ("auth.json", "models.json", "settings.json")),
@@ -156,16 +175,27 @@ def _private_agent_state(env: Mapping[str, str], private_dir: str, state: _Agent
     shared_dir = env.get(state.variable) or os.path.expanduser(state.default_dir)
     state_dir = os.path.join(private_dir, "state")
     os.makedirs(state_dir, mode=_OWNER_ONLY, exist_ok=True)
-    for name in state.linked:
+    for name in state.linked or _entries_except(shared_dir, state.unlinked):
         shared, link = os.path.join(shared_dir, name), os.path.join(state_dir, name)
         if os.path.exists(shared) and not os.path.lexists(link):
             os.makedirs(os.path.dirname(link), mode=_OWNER_ONLY, exist_ok=True)
             os.symlink(os.path.abspath(shared), link)
     private = {state.variable: state_dir}
+    if state.login_variable is not None:
+        private[state.login_variable] = env.get(state.login_variable, os.path.abspath(shared_dir))
     if state.temp_variable is not None:
         private[state.temp_variable] = os.path.join(private_dir, "tmp")
         os.makedirs(private[state.temp_variable], mode=_OWNER_ONLY, exist_ok=True)
     return private
+
+
+def _entries_except(shared_dir: str, unlinked: frozenset[str], parent: str = "") -> Generator[str]:
+    for entry in os.listdir(os.path.join(shared_dir, parent)):
+        name = os.path.join(parent, entry)
+        if any(path.startswith(name + os.sep) for path in unlinked):
+            yield from _entries_except(shared_dir, unlinked, name)
+        elif name not in unlinked:
+            yield name
 
 
 # why: the turn log lands in the copy, and flow timing reads it from the reviewed tree after the copy is gone.

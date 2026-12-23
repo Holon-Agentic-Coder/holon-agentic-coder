@@ -1082,6 +1082,11 @@
     "_invoke_resolver_pass",
     "_lookup_introducing_action_id"
   ],
+  "sandbox_executor.flow.review.reviewer_concurrency": [
+    "INTENT_FIELD",
+    "resolve_reviewer_concurrency",
+    "runs_on_hosted_model"
+  ],
   "sandbox_executor.flow.review.scope_gate": [
     "scope_gate_blockers"
   ],

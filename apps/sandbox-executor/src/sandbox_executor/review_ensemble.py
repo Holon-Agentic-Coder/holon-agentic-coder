@@ -14,6 +14,7 @@ from typing import Any
 from sandbox_executor.agent_runner import AgentRunner, StandardAgentRunner, get_runner
 from sandbox_executor.budgets import Budgets, StageTimer, load_budgets
 from sandbox_executor.ensemble_size import DEFAULT_ENSEMBLE_SIZE as DEFAULT_ENSEMBLE_SIZE
+from sandbox_executor.review_ensemble_isolation import isolated_reviewer, unlistable_reviewer_root
 from sandbox_executor.review_ensemble_parallel import (
     DEFAULT_REVIEWER_CONCURRENCY,
     dispatch_reviewers_concurrent,
@@ -261,6 +262,15 @@ def _dispatch_with_retry(slots: _ReviewerSlots, index: int) -> ReviewerResult:
     return retry_transient_reviewer(run, result, discard_scratch)
 
 
+def _dispatch_isolated_reviewer(slots: _ReviewerSlots, root: str, index: int) -> ReviewerResult:
+    try:
+        with isolated_reviewer(slots.request, slots.seams, root) as (request, seams):
+            return _dispatch_reviewer(replace(slots, request=request, seams=seams), index)
+    except (OSError, RuntimeError, ValueError) as error:
+        reason = f"isolation from concurrent reviewers could not be guaranteed: {error}"
+        return _undispatched(slots.request, index, slots.agent, slots.model, reason)
+
+
 def run_ensemble(
     request: ReviewRequest,
     *,
@@ -284,15 +294,10 @@ def run_ensemble(
     results: list[ReviewerResult] = []
     slots = _ReviewerSlots(request, agent, model, seams, OnceSleeper(sleep))
     if concurrency > 1:
-        # why: concurrent reviewers keep each other's in-flight scratch on disk, so a reviewer may read another's
-        # why: in-flight work; each owns its own reviewer-<n> scratch and the trade-off buys the wall-clock overlap.
-        dispatched = iter(
-            dispatch_reviewers_concurrent(
-                [index for index in range(1, size + 1) if index not in kept],
-                functools.partial(_dispatch_reviewer, slots),
-                concurrency=concurrency,
-            )
-        )
+        waiting = [index for index in range(1, size + 1) if index not in kept]
+        with unlistable_reviewer_root(request.repo_dir) as root:
+            dispatch = functools.partial(_dispatch_isolated_reviewer, slots, root)
+            dispatched = iter(dispatch_reviewers_concurrent(waiting, dispatch, concurrency=concurrency))
         for index in range(1, size + 1):
             _record(request, results, kept[index] if index in kept else next(dispatched))
     else:

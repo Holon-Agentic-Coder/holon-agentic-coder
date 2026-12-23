@@ -4,7 +4,8 @@ from functools import partial
 from types import SimpleNamespace
 
 import pytest
-from sandbox_executor.entrypoint import executor_test_run
+from sandbox_executor.entrypoint import executor_test_run, test_measurement
+from sandbox_executor.entrypoint.executor import seams as executor_seams
 from sandbox_executor.entrypoint.executor_test_run import measure_executor_tests, measurement_fields
 from sandbox_executor.entrypoint.test_failure_classify import RerunResult
 from sandbox_executor.entrypoint.test_failure_loop import LoopOutcome, LoopPorts, TestFailureLoop
@@ -25,6 +26,8 @@ SUITE_BUDGET_KEYS = {
 def unread_cgroup_peak(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(executor_test_run, "peak_memory_fraction", lambda: None)
     monkeypatch.delenv(TEST_TIMEOUT_ENV, raising=False)
+    # why: a steady clock makes the recorded test seconds of two scripted runs equal.
+    monkeypatch.setattr(test_measurement, "time", SimpleNamespace(monotonic=lambda: 0.0))
 
 
 CLEAN_REPO = SimpleNamespace(run=lambda *_args, **_kwargs: ProcessResult())
@@ -150,3 +153,33 @@ def test_loop_outcome_without_a_selection_rerun_returns_the_first_measurement() 
 
     assert outcome.status == "blocked"
     assert outcome.measurement is first
+
+
+def test_full_mode_seconds_are_the_precheck_the_first_run_and_every_selection_rerun(monkeypatch) -> None:
+    _script_test_run(monkeypatch, "FAILED tests/test_a.py::test_alpha - assert 1 == 2\n1 failed, 2 passed in 1s", 1)
+    monkeypatch.setattr(test_measurement, "time", _ScriptedClock(100.0, 110.0))
+    passing = TestMeasurement(1.0, 3, 0, 0, 0, None, "3 passed in 0.1s", seconds=2.5)
+    loop = _selection_loop(_failing_run("tests/test_a.py::test_alpha", 4.0), (passing, "3 passed in 0.1s"))
+    precheck = TestMeasurement(1.0, 1, 0, 0, 0, None, "1 passed in 1s", seconds=5.0)
+    monkeypatch.setattr(executor_seams, "run_impacted_precheck", lambda *_a, **_kw: precheck)
+    monkeypatch.setattr(
+        executor_seams, "measure_executor_tests", partial(measure_executor_tests, failure_loop=lambda *_: loop)
+    )
+
+    fields = executor_seams.measure_executor_tests_with_precheck(
+        "/w", CLEAN_REPO, "success", fixer=None, touched_paths=["src/app.py"]
+    )
+
+    assert (fields["test_pass_rate"], fields["test_mode"], fields["test_failure_status"]) == (1.0, "full", "passed")
+    assert fields["test_seconds"] == 5.0 + 10.0 + 4.0 + 2.5
+
+
+def test_a_failing_precheck_records_its_own_seconds_and_the_full_mode(monkeypatch) -> None:
+    failing = TestMeasurement(0.0, 0, 1, 0, 1, None, "1 failed in 1s", seconds=5.0)
+    monkeypatch.setattr(executor_seams, "run_impacted_precheck", lambda *_a, **_kw: failing)
+
+    fields = executor_seams.measure_executor_tests_with_precheck(
+        "/w", CLEAN_REPO, "success", fixer=None, touched_paths=["src/app.py"]
+    )
+
+    assert (fields["test_exit_code"], fields["test_mode"], fields["test_seconds"]) == (1, "full", 5.0)

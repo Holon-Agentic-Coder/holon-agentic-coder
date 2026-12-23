@@ -180,6 +180,8 @@ class TestStage3ExecutesThePlanRowsDecision:
         "test_exit_code",
         "test_run_error",
         "test_source",
+        "test_mode",
+        "test_seconds",
         "test_failure_classification",
         "test_pre_existing_failures",
     }

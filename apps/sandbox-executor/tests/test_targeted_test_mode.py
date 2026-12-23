@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import functools
 import subprocess
 import sys
 from collections.abc import Mapping
@@ -8,13 +9,18 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from sandbox_executor.entrypoint import review_loop_prompt, review_loop_verify
+from sandbox_executor.entrypoint import executor_targeted_run, executor_test_run, review_loop_prompt, review_loop_verify
 from sandbox_executor.entrypoint.execution_args import TARGETED_EXECUTE_TESTS_FLAG, ExecutionArgs
 from sandbox_executor.entrypoint.executor_impacted_tests import FULL_SUITE_COMMAND
-from sandbox_executor.entrypoint.executor_targeted_run import execute_tests_are_targeted
+from sandbox_executor.entrypoint.executor_targeted_run import (
+    execute_tests_are_targeted,
+    measure_targeted_executor_tests,
+)
 from sandbox_executor.entrypoint.review_loop_args import TARGETED_REVIEW_TESTS_FLAG, build_parser
+from sandbox_executor.entrypoint.suite_budget import suite_budget_fields
 from sandbox_executor.entrypoint.targeted_test_mode import (
     NO_TARGETED_TESTS_REASON,
+    NOT_MEASURED,
     TEST_MODE_FULL,
     TEST_MODE_TARGETED,
     TEST_MODES,
@@ -26,8 +32,9 @@ from sandbox_executor.entrypoint.targeted_test_mode import (
     select_targeted_tests,
     targeted_impacted_command,
 )
-from sandbox_executor.entrypoint.test_failure_classify import ShortSummaryRunner
-from sandbox_executor.entrypoint.test_failure_loop import measure_selection
+from sandbox_executor.entrypoint.test_failure_classify import RerunResult, ShortSummaryRunner
+from sandbox_executor.entrypoint.test_failure_loop import LoopPorts, TestFailureLoop, measure_selection
+from sandbox_executor.entrypoint.test_failure_record import STAGE_3
 from sandbox_executor.entrypoint.test_measurement import (
     TEST_COMMAND,
     TIMEOUT_EXIT_CODE,
@@ -36,7 +43,12 @@ from sandbox_executor.entrypoint.test_measurement import (
     run_in_process_group,
 )
 from sandbox_executor.flow import dispatch as flow_dispatch
+from sandbox_executor.flow import test_evidence
 from sandbox_executor.flow.context import FlowContext
+from sandbox_executor.flow.review import local_tests
+from sandbox_executor.flow.stages import codemod_executor
+from sandbox_executor.flow.stages.codemod_ops_ast import _Codemod
+from sandbox_executor.flow.stages.targeted_codemod import _codemod_measurement_args
 
 _ROLES = ("intent-creator", "planner", "executor", "review-loop", "conflict-resolver")
 _TARGETED_PREFIX = ["uv", "run", "pytest", "-m", "not integration_test and not stress"]
@@ -184,6 +196,7 @@ class _FakeRunner:
 
 def test_the_two_test_modes_are_a_closed_allow_list() -> None:
     assert TEST_MODES == (TEST_MODE_TARGETED, TEST_MODE_FULL) == ("targeted", "full")
+    assert test_evidence._TEST_MODES == TEST_MODES
     assert TestMeasurement(1.0, 1, 0, 0, 0, None, "").mode == TEST_MODE_FULL
 
 
@@ -403,3 +416,266 @@ def test_review_test_run_sums_the_seconds_of_its_recorded_runs() -> None:
     run.record(TEST_MODE_TARGETED, 2.0)
 
     assert (run.mode, run.seconds) == (TEST_MODE_TARGETED, 3.5)
+
+
+_ALPHA_PLAN = "# Plan\n\n## Touch Set\n\n- `src/pkg/alpha.py`\n\n## Steps\n\nExtend `tests/test_beta.py`.\n"
+_DOCS_PLAN = "# Plan\n\n## Touch Set\n\n- `docs/guide.md`\n"
+_ALPHA_AND_BETA = [*_TARGETED_PREFIX, "tests/test_alpha.py", "tests/test_beta.py"]
+_FAILING_OUTPUT = (
+    "E   assert 1 == 2\nFAILED tests/test_alpha.py::test_value - assert 1 == 2\n1 failed, 2 passed in 0.1s"
+)
+_FAILURE_KEYS = {
+    "test_failure_classification",
+    "test_failure_status",
+    "test_failure_blocked_reason",
+    "test_failure_rows",
+    "test_fix_tier",
+    "test_pre_existing_failures",
+}
+
+
+class _ScriptedSession:
+    def __init__(self, *runs: tuple[str, int]) -> None:
+        self._runs = list(runs)
+        self.commands: list[list[str]] = []
+
+    def __call__(
+        self, argv: list[str], cwd: str, timeout: float, env: Mapping[str, str]
+    ) -> subprocess.CompletedProcess[str]:
+        self.commands.append(argv)
+        stdout, returncode = self._runs.pop(0)
+        return subprocess.CompletedProcess(argv, returncode, stdout=stdout, stderr="")
+
+
+_CLEAN_REPOSITORY = SimpleNamespace(
+    run=lambda args, check=False: subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+)
+
+
+def _fixing_loop(_workspace: str, _repo: Any, run_selection: Any = None, **_options: Any) -> TestFailureLoop:
+    still_failing = RerunResult(passed=False, failing_ids=("tests/test_alpha.py::test_value",), exit_code=1)
+    ports = LoopPorts(
+        run_selection=run_selection,
+        rerun_ids=lambda _ids, _env: still_failing,
+        base_rerun=lambda _ids: RerunResult(passed=True),
+        record=lambda _evidence: None,
+        stage=STAGE_3,
+        fix_turn=lambda _request: True,
+        ladder=("small", "large"),
+        start_tier="small",
+    )
+    return TestFailureLoop(ports)
+
+
+@pytest.fixture
+def scripted_execute_runs(monkeypatch: pytest.MonkeyPatch) -> Any:
+    def install(*runs: tuple[str, int]) -> _ScriptedSession:
+        session = _ScriptedSession(*runs)
+        monkeypatch.setattr(executor_targeted_run, "ShortSummaryRunner", lambda: ShortSummaryRunner(session))
+        monkeypatch.setattr(executor_targeted_run, "default_failure_loop", _fixing_loop)
+        return session
+
+    return install
+
+
+def test_targeted_execute_measurement_runs_the_selection_once_and_no_full_suite(
+    repo: str, scripted_execute_runs: Any
+) -> None:
+    session = scripted_execute_runs(("3 passed in 0.1s", 0))
+
+    fields = measure_targeted_executor_tests(repo, _CLEAN_REPOSITORY, "success", plan_content=_ALPHA_PLAN)
+
+    assert session.commands == [_ALPHA_AND_BETA]
+    assert (fields["test_pass_rate"], fields["test_exit_code"], fields["test_mode"]) == (1.0, 0, "targeted")
+    assert fields["test_seconds"] >= 0.0
+    assert not _FAILURE_KEYS & set(fields)
+    assert not set(suite_budget_fields(1.0, 1.0, 0.5)) & set(fields)
+
+
+def test_targeted_execute_failure_reruns_only_the_selection_and_reports_the_full_run_keys(
+    repo: str, scripted_execute_runs: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    session = scripted_execute_runs((_FAILING_OUTPUT, 1), (_FAILING_OUTPUT, 1), ("3 passed in 0.1s", 0))
+
+    fields = measure_targeted_executor_tests(repo, _CLEAN_REPOSITORY, "success", plan_content=_ALPHA_PLAN)
+
+    assert session.commands == [_ALPHA_AND_BETA] * 3
+    assert (fields["test_pass_rate"], fields["test_mode"]) == (1.0, "targeted")
+    assert (fields["test_failure_classification"], fields["test_failure_status"]) == ("introduced", "passed")
+    full_session = _ScriptedSession((_FAILING_OUTPUT, 1), (_FAILING_OUTPUT, 1), ("3 passed in 0.1s", 0))
+    full_run = functools.partial(measure_selection, repo, ShortSummaryRunner(full_session))
+    monkeypatch.setattr(executor_test_run, "peak_memory_fraction", lambda: None)
+    monkeypatch.setattr(executor_test_run, "run_test_task", lambda _workspace, runner=None: full_run()[0])
+    full_fields = executor_test_run.measure_executor_tests(
+        repo, _CLEAN_REPOSITORY, "success", failure_loop=lambda workspace, git: _fixing_loop(workspace, git, full_run)
+    )
+    assert full_session.commands == [list(FULL_SUITE_COMMAND)] * 3
+    assert set(fields) == set(full_fields) - set(suite_budget_fields(1.0, 1.0, None))
+    assert {key: fields[key] for key in _FAILURE_KEYS} == {key: full_fields[key] for key in _FAILURE_KEYS}
+
+
+@pytest.mark.parametrize("plan_content", [_DOCS_PLAN, "A plan without a touch set.", ""])
+def test_targeted_execute_measurement_without_a_selection_is_not_measured(
+    repo: str, scripted_execute_runs: Any, plan_content: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    session = scripted_execute_runs()
+
+    fields = measure_targeted_executor_tests(repo, _CLEAN_REPOSITORY, "success", plan_content=plan_content)
+
+    assert session.commands == []
+    assert fields == {
+        "test_pass_rate": None,
+        "tests_passed": None,
+        "tests_failed": None,
+        "tests_errored": None,
+        "test_exit_code": 0,
+        "test_source": "stage_3",
+        "test_mode": "targeted",
+        "test_run_error": NO_TARGETED_TESTS_REASON,
+        "test_seconds": 0.0,
+    }
+    assert f"not measured ({NO_TARGETED_TESTS_REASON})" in capsys.readouterr().out
+    assert test_evidence._effective_exit_code({"exit_code": 0, **fields}) == 0
+    assert test_evidence._test_results_package(fields, None, 0)["passed"] is None
+
+
+def test_targeted_execute_measurement_over_the_cap_runs_only_the_plan_named_modules(
+    repo: str, scripted_execute_runs: Any
+) -> None:
+    for index in range(101):
+        _write(Path(repo) / "tests" / f"test_many_{index:03d}.py", "from pkg.alpha import VALUE\n")
+    session = scripted_execute_runs(("1 passed in 0.1s", 0))
+
+    measure_targeted_executor_tests(repo, _CLEAN_REPOSITORY, "success", plan_content=_ALPHA_PLAN)
+
+    assert session.commands == [[*_TARGETED_PREFIX, "tests/test_beta.py"]]
+
+
+def test_targeted_execute_measurement_of_a_failed_agent_run_starts_no_test(
+    repo: str, scripted_execute_runs: Any
+) -> None:
+    session = scripted_execute_runs()
+
+    assert measure_targeted_executor_tests(repo, _CLEAN_REPOSITORY, "failure", plan_content=_ALPHA_PLAN) == {}
+    assert session.commands == []
+
+
+@pytest.mark.parametrize(
+    ("row", "mode", "seconds"),
+    [
+        ({"test_mode": "targeted", "test_seconds": 12.5}, "targeted", 12.5),
+        ({"test_mode": "full", "test_seconds": 3}, "full", 3.0),
+        ({"test_mode": "partial", "test_seconds": -1.0}, None, None),
+        ({"test_mode": True, "test_seconds": True}, None, None),
+        ({"test_mode": ["targeted"], "test_seconds": "12.5"}, None, None),
+        ({"test_seconds": float("nan")}, None, None),
+        ({}, None, None),
+    ],
+)
+def test_recorded_fields_carry_only_an_allowed_mode_and_valid_seconds(
+    row: dict[str, Any], mode: str | None, seconds: float | None
+) -> None:
+    carried = test_evidence._recorded_test_fields(row)
+
+    assert (carried["test_mode"], carried["test_seconds"]) == (mode, seconds)
+    assert {"test_mode", "test_seconds"} <= set(test_evidence.TEST_MEASUREMENT_KEYS)
+
+
+def test_review_package_gains_the_mode_and_seconds_only_when_recorded() -> None:
+    older = test_evidence._recorded_test_fields({"test_pass_rate": 1.0, "test_exit_code": 0})
+    recorded = test_evidence._recorded_test_fields({"test_pass_rate": 1.0, "test_mode": "targeted", "test_seconds": 2})
+
+    older_package = test_evidence._test_results_package(older, 1.0, 0)
+    package = test_evidence._test_results_package(recorded, 1.0, 0)
+
+    assert not {"mode", "seconds"} & set(older_package)
+    assert (package["mode"], package["seconds"]) == ("targeted", 2.0)
+    assert {key: package[key] for key in older_package} == older_package
+
+
+class _MeasurementSeam:
+    def __init__(self, measurement: TestMeasurement) -> None:
+        self.measurement = measurement
+        self.calls: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
+
+    def __call__(self, *args: Any, **request: Any) -> TestMeasurement:
+        self.calls.append((args, request))
+        return self.measurement
+
+
+_CODEMOD_CONTEXT: dict[str, Any] = {
+    "token_reduce": False,
+    "agent": "codex",
+    "model": "m",
+    "plan_branch": "I-1-x/P-2-codex-m/_",
+}
+
+
+def test_codemod_measurement_without_the_flag_calls_the_seam_with_the_repository_only(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seam = _MeasurementSeam(TestMeasurement(1.0, 2, 0, 0, 0, None, ""))
+    monkeypatch.setattr(local_tests, "run_measurement", seam)
+    request = _codemod_measurement_args(
+        FlowContext(**_CODEMOD_CONTEXT, targeted_review_tests=True), ["src/a.py"], ["src/a.py"]
+    )
+
+    failure, measurement = codemod_executor._verification_measurement("/w", lambda *_: 0, request)
+
+    assert (request, failure, measurement) == ({}, None, seam.measurement)
+    assert seam.calls == [(("/w",), {})]
+    note = codemod_executor._execution_notes_markdown(FlowContext(**_CODEMOD_CONTEXT), "E-1", "b", [], seam.measurement)
+    assert (
+        "- `uv run task test`: passed, test_pass_rate 1.000 (2 passed, 0 failed, 0 errored) "
+        "(verification gate run by the codemod fast path)\n"
+    ) in note
+    row = codemod_executor._summary_row(FlowContext(**_CODEMOD_CONTEXT), "E-1", [], seam.measurement)
+    assert row["test_mode"] == "full"
+    assert not {"test_seconds", "test_run_error"} & set(row)
+
+
+def test_codemod_measurement_with_the_flag_requests_the_targeted_pair(monkeypatch: pytest.MonkeyPatch) -> None:
+    targeted = TestMeasurement(1.0, 2, 0, 0, 0, None, "", mode="targeted", seconds=1.2345)
+    seam = _MeasurementSeam(targeted)
+    monkeypatch.setattr(local_tests, "run_measurement", seam)
+    context = FlowContext(**_CODEMOD_CONTEXT, targeted_execute_tests=True)
+    request = _codemod_measurement_args(context, ["src/a.py"], ["src/a.py", "tests/test_a.py"])
+
+    failure, measurement = codemod_executor._verification_measurement("/w", lambda *_: 0, request)
+
+    assert (failure, measurement) == (None, targeted)
+    assert seam.calls == [(("/w",), {"targeted": (["src/a.py"], ["src/a.py", "tests/test_a.py"])})]
+    note = codemod_executor._execution_notes_markdown(context, "E-1", "b", [], targeted)
+    assert "- targeted tests (`uv run pytest` on the selected test files): passed, test_pass_rate 1.000" in note
+    assert "uv run task test" not in note
+    row = codemod_executor._summary_row(context, "E-1", [], targeted)
+    assert (row["test_mode"], row["test_seconds"], row["test_pass_rate"]) == ("targeted", 1.234, 1.0)
+
+
+def test_codemod_targeted_run_without_a_selection_is_recorded_as_not_measured() -> None:
+    context = FlowContext(**_CODEMOD_CONTEXT, targeted_execute_tests=True)
+    ops = [_Codemod(op="delete_file", path="docs/guide.md")]
+
+    note = codemod_executor._execution_notes_markdown(context, "E-1", "b", ops, NOT_MEASURED)
+    row = codemod_executor._summary_row(context, "E-1", ops, NOT_MEASURED)
+
+    assert "- targeted tests: not measured (no tests selected)" in note
+    assert "uv run task test" not in note
+    assert (row["test_mode"], row["test_pass_rate"], row["test_run_error"]) == (
+        "targeted",
+        None,
+        NO_TARGETED_TESTS_REASON,
+    )
+    assert test_evidence._test_results_package(row, None, 0)["passed"] is None
+
+
+def test_codemod_targeted_request_reaches_the_shared_selection_rule(repo: str) -> None:
+    session = _RecordingSession()
+    request = _codemod_measurement_args(
+        FlowContext(**_CODEMOD_CONTEXT, targeted_execute_tests=True), ["src/pkg/alpha.py"], ["tests/test_beta.py"]
+    )
+
+    measurement, _output = measure_selection(repo, ShortSummaryRunner(session), **request)
+
+    assert session.commands == [_ALPHA_AND_BETA]
+    assert measurement.mode == TEST_MODE_TARGETED

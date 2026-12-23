@@ -108,7 +108,7 @@ def run_in_process_group(
         return subprocess.CompletedProcess(argv, proc.returncode, stdout, stderr)
 
 
-class _TimedRun:
+class TimedRun:
     def __init__(self, run: Runner) -> None:
         self._run = run
         self.seconds = 0.0
@@ -129,7 +129,7 @@ def measure_command(
     slot: AbstractContextManager[object] | None = None,
 ) -> TestMeasurement:
     # why: the seconds cover the test process only, so waiting for a slot does not count as test time.
-    timed = _TimedRun(run)
+    timed = TimedRun(run)
     try:
         with slot if slot is not None else nullcontext():
             result = timed(list(command), workspace, limit)

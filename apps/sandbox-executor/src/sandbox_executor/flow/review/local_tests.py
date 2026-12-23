@@ -45,9 +45,7 @@ from sandbox_executor.flow.review.head_test_evidence import (
     _needs_pr_head,
     choose_evidence,
 )
-from sandbox_executor.flow.review.head_test_evidence import (
-    has_pass_marker as has_pass_marker,
-)
+from sandbox_executor.flow.review.head_test_evidence import has_pass_marker as has_pass_marker
 from sandbox_executor.flow.review.local_test_excerpt import (
     _pre_existing_detail,
     attach_local_test_excerpt,
@@ -69,13 +67,13 @@ class _MeasurementWithOutput(TestMeasurement):
     full_output: str = ""
 
 
-def _measure_with_short_summary(repo_dir: str) -> TestMeasurement:
-    measurement, output = measure_selection(repo_dir)
+def _measure_with_short_summary(repo_dir: str, **targeted: Any) -> TestMeasurement:
+    measurement, output = measure_selection(repo_dir, **targeted)
     return _MeasurementWithOutput(**vars(measurement), full_output=output)
 
 
 # why: a seam tests replace, so no real ``uv run task test`` starts.
-run_measurement: Callable[[str], TestMeasurement] = _measure_with_short_summary
+run_measurement: Callable[..., TestMeasurement] = _measure_with_short_summary
 
 FailureLoopFactory = Callable[[], "TestFailureLoop | None"]
 

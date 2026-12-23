@@ -14,7 +14,7 @@ from typing import Any
 from sandbox_executor.agent_runner import AgentRunner, StandardAgentRunner, get_runner
 from sandbox_executor.budgets import Budgets, StageTimer, load_budgets
 from sandbox_executor.ensemble_size import DEFAULT_ENSEMBLE_SIZE as DEFAULT_ENSEMBLE_SIZE
-from sandbox_executor.review_ensemble_isolation import isolated_reviewer, unlistable_reviewer_root
+from sandbox_executor.review_ensemble_isolation import isolated_reviewer, shared_credentials, unlistable_reviewer_root
 from sandbox_executor.review_ensemble_parallel import (
     DEFAULT_REVIEWER_CONCURRENCY,
     dispatch_reviewers_concurrent,
@@ -264,7 +264,7 @@ def _dispatch_with_retry(slots: _ReviewerSlots, index: int) -> ReviewerResult:
 
 def _dispatch_isolated_reviewer(slots: _ReviewerSlots, root: str, index: int) -> ReviewerResult:
     try:
-        with isolated_reviewer(slots.request, slots.seams, root) as (request, seams):
+        with isolated_reviewer(slots.request, slots.seams, root, slots.agent) as (request, seams):
             return _dispatch_reviewer(replace(slots, request=request, seams=seams), index)
     except (OSError, RuntimeError, ValueError) as error:
         reason = f"isolation from concurrent reviewers could not be guaranteed: {error}"
@@ -295,8 +295,8 @@ def run_ensemble(
     slots = _ReviewerSlots(request, agent, model, seams, OnceSleeper(sleep))
     if concurrency > 1:
         waiting = [index for index in range(1, size + 1) if index not in kept]
-        with unlistable_reviewer_root(request.repo_dir) as root:
-            dispatch = functools.partial(_dispatch_isolated_reviewer, slots, root)
+        with unlistable_reviewer_root(request.repo_dir) as root, shared_credentials(seams) as shared:
+            dispatch = functools.partial(_dispatch_isolated_reviewer, replace(slots, seams=shared), root)
             dispatched = iter(dispatch_reviewers_concurrent(waiting, dispatch, concurrency=concurrency))
         for index in range(1, size + 1):
             _record(request, results, kept[index] if index in kept else next(dispatched))

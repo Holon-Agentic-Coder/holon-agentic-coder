@@ -10,6 +10,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from sandbox_executor.agent_runner import ClaudeAgentRunner
 from sandbox_executor.flow import FlowContext, load_checkpoint, save_checkpoint
 from sandbox_executor.flow.review.loop import _run_engine_review_loop
 from sandbox_executor.flow.review.reviewer_concurrency import resolve_reviewer_concurrency
@@ -137,16 +138,31 @@ import json, os, pathlib, subprocess, sys
 prompt_file, probes, report = sys.argv[1:]
 scratch = pathlib.Path(prompt_file).parent
 git = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True, check=True)
-probe = {"cwd": os.getcwd(), "git": git.stdout.strip(), "venv": os.environ["UV_PROJECT_ENVIRONMENT"]}
+state = pathlib.Path(os.environ["CLAUDE_CONFIG_DIR"])
+(state / "transcript.jsonl").write_text("private")
+probe = {
+    "cwd": os.getcwd(),
+    "git": git.stdout.strip(),
+    "venv": os.environ.get("UV_PROJECT_ENVIRONMENT"),
+    "state": str(state),
+    "temp": os.environ["CLAUDE_CODE_TMPDIR"],
+}
 pathlib.Path(probes, scratch.name + ".json").write_text(json.dumps(probe))
 (scratch / "report.md").write_text(report)
 """
 
 
-def test_concurrent_reviewer_children_run_in_their_own_tree_and_venv(
-    request_on_git: ReviewRequest, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("shared_venv", [SHARED_VENV, None])
+def test_concurrent_reviewer_children_run_in_their_own_tree_venv_and_agent_state(
+    request_on_git: ReviewRequest, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, shared_venv: str | None
 ) -> None:
-    monkeypatch.setenv("UV_PROJECT_ENVIRONMENT", SHARED_VENV)
+    if shared_venv is None:
+        monkeypatch.delenv("UV_PROJECT_ENVIRONMENT", raising=False)
+    else:
+        monkeypatch.setenv("UV_PROJECT_ENVIRONMENT", shared_venv)
+    shared_state = tmp_path / "shared-state"
+    shared_state.mkdir()
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(shared_state))
     probes = tmp_path / "probes"
     probes.mkdir()
 
@@ -175,9 +191,124 @@ def test_concurrent_reviewer_children_run_in_their_own_tree_and_venv(
     seen = [json.loads(path.read_text(encoding="utf-8")) for path in sorted(probes.iterdir())]
     assert len({probe["cwd"] for probe in seen}) == REVIEWERS
     assert all(probe["git"] == probe["cwd"] != request_on_git.repo_dir for probe in seen)
-    assert len({probe["venv"] for probe in seen} | {SHARED_VENV}) == REVIEWERS + 1
+    if shared_venv is None:
+        assert {probe["venv"] for probe in seen} == {None}
+    else:
+        assert len({probe["venv"] for probe in seen} | {SHARED_VENV}) == REVIEWERS + 1
+    assert len({probe["state"] for probe in seen}) == len({probe["temp"] for probe in seen}) == REVIEWERS
+    assert list(shared_state.iterdir()) == []
     turn_rows = read_observability_rows(Path(request_on_git.repo_dir) / DEFAULT_LOG_RELPATH)
     assert [row["stage"] for row in turn_rows] == ["review"] * REVIEWERS
+
+
+@pytest.mark.parametrize(
+    ("agent", "layout"),
+    [
+        ("claude-agent", ("CLAUDE_CONFIG_DIR", ".claude", ".credentials.json", "projects")),
+        ("codex", ("CODEX_HOME", ".codex", "auth.json", "sessions")),
+        ("pi", ("PI_CODING_AGENT_DIR", ".pi/agent", "models.json", "sessions")),
+        ("opencode", ("XDG_DATA_HOME", ".local/share", "opencode/auth.json", "opencode/storage")),
+    ],
+)
+def test_agent_state_holds_the_credentials_but_no_other_transcripts(
+    request_on_git: ReviewRequest,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    agent: str,
+    layout: tuple[str, str, str, str],
+) -> None:
+    variable, shared_dir, credentials, transcripts = layout
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.delenv(variable, raising=False)
+    shared = tmp_path / "home" / shared_dir
+    (shared / transcripts).mkdir(parents=True)
+    (shared / credentials).write_text("secret", encoding="utf-8")
+    states: list[Path] = []
+
+    def look_at_state(_cmd: list[str], *, watch_path: str, env: dict[str, str], **_: Any) -> TurnResult:
+        state = Path(env[variable])
+        assert (state / credentials).read_text(encoding="utf-8") == "secret"
+        assert not (state / transcripts).exists()
+        states.append(state)
+        Path(watch_path).write_text(CLEAN_REPORT, encoding="utf-8")
+        return TurnResult(returncode=0)
+
+    results = run_ensemble(
+        request_on_git,
+        agent=agent,
+        model="model-x",
+        size=REVIEWERS,
+        concurrency=REVIEWERS,
+        turn_runner=look_at_state,
+        runner_factory=_FakeRunner,
+    )
+
+    assert [result.failure_reason for result in results] == [None] * REVIEWERS
+    assert len(set(states)) == REVIEWERS
+    assert (shared / credentials).read_text(encoding="utf-8") == "secret"
+
+
+def test_a_runner_without_private_state_is_not_run_concurrently(request_on_git: ReviewRequest) -> None:
+    dispatched: list[list[str]] = []
+
+    results = run_ensemble(
+        request_on_git,
+        agent="antigravity",
+        model="model-x",
+        size=REVIEWERS,
+        concurrency=REVIEWERS,
+        turn_runner=lambda cmd, **_: dispatched.append(cmd),
+        runner_factory=_FakeRunner,
+    )
+
+    assert dispatched == []
+    assert all("use a reviewer concurrency of 1" in str(result.failure_reason) for result in results)
+
+
+def test_bundled_credentials_outlive_the_first_reviewer_to_finish(
+    request_on_git: ReviewRequest, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path.resolve() / "home"
+    home.mkdir()
+    bundle = tmp_path / "bundle.json"
+    bundle.write_text(json.dumps({"agent_id": "claude", "config_files": {"~/.claude/.credentials.json": "bundled"}}))
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("HOLON_SECRET_BUNDLE_PATH", str(bundle))
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "sk-ant-oat-fake")
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    credentials = home / ".claude" / ".credentials.json"
+    second_started, third_started = threading.Event(), threading.Event()
+    seen: dict[str, str] = {}
+
+    # why: with two slots the third reviewer starts only after the first has finished and cleaned up after itself.
+    def overlapping_turns(_cmd: list[str], *, watch_path: str, env: dict[str, str], **_: Any) -> TurnResult:
+        reviewer = Path(watch_path).parent.name
+        if reviewer == "reviewer-1":
+            assert second_started.wait(timeout=30)
+            credentials.write_text("refreshed", encoding="utf-8")
+        elif reviewer == "reviewer-2":
+            second_started.set()
+            assert third_started.wait(timeout=30)
+        else:
+            third_started.set()
+        seen[reviewer] = Path(env["CLAUDE_CONFIG_DIR"], ".credentials.json").read_text(encoding="utf-8")
+        Path(watch_path).write_text(CLEAN_REPORT, encoding="utf-8")
+        return TurnResult(returncode=0)
+
+    shared_runner = ClaudeAgentRunner()
+    results = run_ensemble(
+        request_on_git,
+        agent="claude-agent",
+        model="model-x",
+        size=REVIEWERS,
+        concurrency=2,
+        turn_runner=overlapping_turns,
+        runner_factory=lambda _agent: shared_runner,
+    )
+
+    assert [result.failure_reason for result in results] == [None] * REVIEWERS
+    assert seen == {"reviewer-1": "refreshed", "reviewer-2": "refreshed", "reviewer-3": "refreshed"}
+    assert not credentials.exists()
 
 
 def _nit_from_the_second_reviewer(_cmd: list[str], *, watch_path: str, **_: Any) -> TurnResult:
@@ -250,6 +381,8 @@ def _flow_context(tmp_path: Path, agent: str, **intent_fields: Any) -> FlowConte
         ("claude-agent", REVIEWERS),
         ("codex", REVIEWERS),
         ("pi", REVIEWERS),
+        ("opencode", REVIEWERS),
+        ("antigravity", 1),
         ("local", 1),
         ("inherit", 1),
         ("unknown-runner", 1),

@@ -1,0 +1,138 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+from sandbox_executor.flow import FlowStage, worktree_edit_backup
+from sandbox_executor.flow.review.resolver_partial_edits import _PartialEditsError
+from sandbox_executor.flow.worktree_edit_backup import _back_up_uncommitted_worktree_edits
+
+from tests.flow.helpers import _git
+from tests.flow.sync_boundary_repos import APP, CLEAN_TARGET_MOVE, sync_work
+from tests.flow.test_engine_ledger_rows_before_sync import (
+    ENGINE_BASE,
+    FRAGMENT,
+    OTHER,
+    ROUTING_ROW,
+    _append,
+    _context,
+    _status,
+)
+
+UNTRACKED = "src/written by hand.py"
+HAND_EDIT = "z = 'edited by hand'\n"
+HAND_EDITED_PATHS = (APP, OTHER, UNTRACKED)
+FINDING = "Warning: uncommitted changes were found in the worktree before the resumed stage 'review'"
+NOT_SAVED = "no copy of them could be saved"
+
+
+@pytest.fixture
+def work(tmp_path_factory: pytest.TempPathFactory, tmp_path: Path) -> Path:
+    repository = sync_work(tmp_path_factory, tmp_path, (CLEAN_TARGET_MOVE,), ENGINE_BASE)
+    assert _status(repository) == []
+    return repository
+
+
+def _patches(work: Path) -> list[Path]:
+    git_dir = Path(_git(work, "rev-parse", "--absolute-git-dir"))
+    return sorted(git_dir.rglob("*.patch"))
+
+
+def _repository_state(work: Path) -> tuple[list[str], str, str, str]:
+    index_entries = _git(work, "ls-files", "--stage")
+    return _status(work), index_entries, _git(work, "for-each-ref"), _git(work, "stash", "list")
+
+
+def test_the_backup_changes_no_file_index_entry_or_ref_and_its_patch_restores_every_edit(work: Path) -> None:
+    (work / APP).write_text("x = 'unstaged'\n", encoding="utf-8")
+    (work / OTHER).write_text("z = 'staged'\n", encoding="utf-8")
+    _git(work, "add", "--", OTHER)
+    _append(work, UNTRACKED, HAND_EDIT)
+    _append(work, FRAGMENT, ROUTING_ROW)
+    edited_bytes = {rel: (work / rel).read_bytes() for rel in HAND_EDITED_PATHS}
+    state_before = _repository_state(work)
+    context = _context(work)
+
+    _back_up_uncommitted_worktree_edits(context, FlowStage.REVIEW)
+
+    assert _repository_state(work) == state_before
+    assert {rel: (work / rel).read_bytes() for rel in HAND_EDITED_PATHS} == edited_bytes
+    (patch,) = _patches(work)
+    (finding_line,) = context.logs
+    assert FINDING in finding_line
+    assert all(rel in finding_line for rel in HAND_EDITED_PATHS)
+    assert FRAGMENT not in finding_line
+    assert f"`git apply {patch}`" in finding_line
+    _git(work, "reset", "--hard")
+    _git(work, "clean", "-fd")
+    assert _status(work) == []
+    _git(work, "apply", str(patch))
+    assert {rel: (work / rel).read_bytes() for rel in HAND_EDITED_PATHS} == edited_bytes
+
+
+@pytest.mark.parametrize(
+    ("uncommitted", "dry_run", "resumed_from"),
+    [
+        pytest.param({}, False, FlowStage.REVIEW, id="clean worktree"),
+        pytest.param({FRAGMENT: ROUTING_ROW}, False, FlowStage.REVIEW, id="only a pending ledger row"),
+        pytest.param({OTHER: HAND_EDIT}, True, FlowStage.REVIEW, id="dry run"),
+        pytest.param({OTHER: HAND_EDIT}, False, None, id="fresh run"),
+    ],
+)
+def test_nothing_is_saved_or_logged(
+    work: Path, uncommitted: dict[str, str], dry_run: bool, resumed_from: FlowStage | None
+) -> None:
+    for rel, text in uncommitted.items():
+        _append(work, rel, text)
+    state_before = _repository_state(work)
+    context = _context(work, dry_run=dry_run)
+
+    _back_up_uncommitted_worktree_edits(context, resumed_from)
+
+    assert context.logs == []
+    assert _patches(work) == []
+    assert _repository_state(work) == state_before
+
+
+@pytest.mark.parametrize("is_a_directory", [False, True], ids=["missing directory", "not a git checkout"])
+def test_a_missing_or_unreadable_worktree_is_left_to_the_run_guards(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, is_a_directory: bool
+) -> None:
+    # why: a temporary directory placed inside some checkout would otherwise be read as that checkout
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path))
+    worktree = tmp_path / "no-checkout"
+    if is_a_directory:
+        worktree.mkdir()
+    context = _context(worktree)
+
+    _back_up_uncommitted_worktree_edits(context, FlowStage.REVIEW)
+
+    assert context.logs == []
+    assert worktree.is_dir() == is_a_directory
+
+
+@pytest.mark.parametrize(
+    "save_failure",
+    [
+        pytest.param(_PartialEditsError("git update-index failed: is a nested repository"), id="saver error"),
+        pytest.param(OSError("No space left on device"), id="operating system error"),
+    ],
+)
+def test_a_failed_save_names_the_files_and_the_reason_and_lets_the_run_continue(
+    work: Path, monkeypatch: pytest.MonkeyPatch, save_failure: Exception
+) -> None:
+    _append(work, OTHER, HAND_EDIT)
+    context = _context(work)
+
+    def refuse_to_save(*_args: object) -> None:
+        raise save_failure
+
+    monkeypatch.setattr(worktree_edit_backup, "_save_partial_edits", refuse_to_save)
+
+    _back_up_uncommitted_worktree_edits(context, FlowStage.REVIEW)
+
+    (finding_line,) = context.logs
+    assert f"{FINDING} ({OTHER})" in finding_line
+    assert f"{NOT_SAVED} ({save_failure}). The run continues." in finding_line
+    assert _status(work) == [f" M {OTHER}"]
+    assert _patches(work) == []

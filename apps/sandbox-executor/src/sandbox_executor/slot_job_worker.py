@@ -30,6 +30,7 @@ _PLUS_ITEM = re.compile(r"^\s*\+\s+\[(?P<mark>[ xX])\]\s*(?P<text>.*)$")
 _LIST_MARKER = re.compile(r"^ {0,3}(?:[-*+]|\d{1,9}[.)])(?: {1,4}(?! )| |$)")
 _THEMATIC_BREAK = re.compile(r"^ {0,3}([-*_])(?: *\1){2,}$")
 _HEADING_QUOTE_OR_HTML = re.compile(r"^ {0,3}(?:#{1,6}(?: |$)|[<>])")
+_HTML_OR_AUTOLINK = re.compile(r"^ {0,3}<")
 _SETEXT_UNDERLINE = re.compile(r"^ {0,3}(?:=+|-+)$")
 _INDENTED_CODE = " " * 4
 _TAB_WIDTH = 4
@@ -163,7 +164,8 @@ def _lines_outside_fences(markdown: str) -> list[str]:
     open_fence: str | None = None
     fence_indent = 0
     in_paragraph = False
-    for line in markdown.splitlines():
+    all_lines = markdown.splitlines()
+    for index, line in enumerate(all_lines):
         text = line.expandtabs(_TAB_WIDTH).rstrip()
         indent = len(text) - len(text.lstrip()) if text else item_offsets[-1]
         if indent < item_offsets[-1]:
@@ -182,12 +184,15 @@ def _lines_outside_fences(markdown: str) -> list[str]:
                 break
             continue
         content = _enter_list_items(content, item_offsets)
+        # why: a leading < may wrap a paragraph or open raw HTML, so no fence after it is trusted to hide a criterion
+        if _HTML_OR_AUTOLINK.match(content):
+            return lines + all_lines[index:]
         open_fence, fence_indent = _opened_fence(content), indent
         in_paragraph = _leaves_paragraph_open(content, in_paragraph)
         if open_fence is None:
             lines.append(line)
     # why: a fence left open or holding a line left of it may be misread, so no fence is trusted to hide a criterion
-    return lines if open_fence is None else markdown.splitlines()
+    return lines if open_fence is None else all_lines
 
 
 def unticked_criteria(markdown: str) -> list[str]:

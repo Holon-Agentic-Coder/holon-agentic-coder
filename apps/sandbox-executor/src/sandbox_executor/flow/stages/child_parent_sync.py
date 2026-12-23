@@ -98,28 +98,33 @@ def _test_request(context: FlowContext, parent_tip: str, synced_head: str) -> _T
     return {_TARGETED: (sorted(path for path in diff.stdout.split("\0") if path), [])}
 
 
-def _measured_in_detached_worktree(repo_dir: str, synced_head: str, request: _TestRequest) -> _Measurement:
+def _measured_in_detached_worktree(repo_dir: str, synced_head: str, request: _TestRequest) -> tuple[str, _Measurement]:
     with tempfile.TemporaryDirectory(prefix="holon-child-retest-", ignore_cleanup_errors=True) as root:
         worktree = _create_worktree(repo_dir, synced_head, root, "child-retest")
         try:
             run_tests = run_synced_head_tests or local_tests.run_measurement
-            return run_tests(worktree, **request)
+            measurement = run_tests(worktree, **request)
+            selected_no_test = measurement.run_error and measurement.rate is None and measurement.exit_code == 0
+            if not (request and selected_no_test):
+                return (_TARGETED if request else _FULL), measurement
+            # why: a selection that names no test measures nothing on the synced head, so the full suite decides.
+            return _FULL, run_tests(worktree)
         finally:
             _remove_worktree(repo_dir, worktree)
 
 
-def _retest_failure(repo_dir: str, synced_head: str, request: _TestRequest) -> str | None:
-    head = synced_head[:12]
+def _retest(repo_dir: str, synced_head: str, request: _TestRequest) -> tuple[str, str | None]:
+    head, mode = synced_head[:12], _TARGETED if request else _FULL
     try:
-        measurement = _measured_in_detached_worktree(repo_dir, synced_head, request)
+        mode, measurement = _measured_in_detached_worktree(repo_dir, synced_head, request)
     except _UNRUNNABLE as exc:
-        return f"the tests could not run on the synced head {head}: {type(exc).__name__}: {exc}"
+        return mode, f"the tests could not run on the synced head {head}: {type(exc).__name__}: {exc}"
     if measurement.run_error:
-        return f"the tests could not run on the synced head {head}: {measurement.run_error}"
+        return mode, f"the tests could not run on the synced head {head}: {measurement.run_error}"
     if measurement.exit_code != 0 or measurement.rate != 1.0:
         outcome = f"exit code {measurement.exit_code}, pass rate {measurement.rate}"
-        return f"the tests failed on the synced head {head} ({outcome})"
-    return None
+        return mode, f"the tests failed on the synced head {head} ({outcome})"
+    return mode, None
 
 
 def _blocked(entry: dict[str, Any], plan_branch: str, gh: GhRunner, detail: str) -> _ParentSyncGate:
@@ -148,10 +153,9 @@ def _sync_and_retest_child(context: FlowContext, payload: dict[str, Any], entry:
         return _blocked(entry, plan_branch, gh, f"bringing '{plan_branch}' into the child failed: {synced.reason}")
     synced_head, parent_tip = synced.target_sha, str(synced.source_sha or "")
     if not _recorded_pass_covers(entry, synced_head, _TARGETED if context.targeted_review_tests else _FULL):
-        request = _test_request(context, parent_tip, synced_head)
-        if failure := _retest_failure(repo_dir, synced_head, request):
+        mode, failure = _retest(repo_dir, synced_head, _test_request(context, parent_tip, synced_head))
+        if failure:
             return _blocked(entry, plan_branch, gh, failure)
-        mode = _TARGETED if request else _FULL
         entry[_PARENT_SYNC_KEY] = {"head": synced_head, "parent_tip": parent_tip, "mode": mode}
         entry.pop("merge_error", None)
         context.log(f"Stage 3: sub-intent '{entry['slug']}' passed its {mode} tests on the synced head {synced_head}.")

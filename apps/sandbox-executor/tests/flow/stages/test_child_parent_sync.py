@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from sandbox_executor.entrypoint.targeted_test_mode import NOT_MEASURED
 from sandbox_executor.entrypoint.test_measurement import TestMeasurement
 from sandbox_executor.flow import FlowContext, PipelineEngine, StageResult, StageStatus
 from sandbox_executor.flow.checkpoint_discovery import get_default_checkpoint_path
@@ -104,6 +105,63 @@ def test_the_selection_follows_the_parent_context_and_names_the_paths_that_diffe
 
     assert [call["request"] for call in ready.reviews.synced_tests.calls] == [request_keywords]
     assert ready.entry["parent_sync"]["mode"] == mode
+
+
+def test_a_targeted_selection_that_names_no_test_is_decided_by_the_full_suite_on_the_same_head(ready):
+    ready.context.targeted_review_tests = True
+    ready.reviews.synced_tests.outcomes.append(NOT_MEASURED)
+
+    gate = _sync_and_retest_child(ready.context, PAYLOAD, ready.entry)
+    resumed = _sync_and_retest_child(ready.context, PAYLOAD, ready.entry)
+
+    synced = ready.reviews.gh.tips()[CHILD]
+    targeted_run, full_run = ready.reviews.synced_tests.calls
+    assert (gate.error, resumed.error) == (None, None)
+    assert (targeted_run["request"], full_run["request"]) == ({"targeted": (["src/child.py"], [])}, {})
+    assert (targeted_run["head"], full_run["head"]) == (synced, synced)
+    assert targeted_run["directory"] == full_run["directory"]
+    assert not full_run["directory"].exists()
+    assert ready.entry["parent_sync"] == {"head": synced, "parent_tip": ready.parent_tip, "mode": "full"}
+    assert "merge_error" not in ready.entry
+    assert resumed.gh(_merge_command(synced), str(ready.host)).returncode == 0
+
+
+def test_a_full_suite_that_fails_after_a_targeted_selection_that_names_no_test_blocks_the_child(ready):
+    ready.context.targeted_review_tests = True
+    ready.reviews.synced_tests.outcomes += [NOT_MEASURED, TestMeasurement(0.5, 1, 1, 0, 1, None, "")]
+
+    gate = _sync_and_retest_child(ready.context, PAYLOAD, ready.entry)
+
+    synced = ready.reviews.gh.tips()[CHILD]
+    reason = f"the tests failed on the synced head {synced[:12]} (exit code 1, pass rate 0.5)"
+    assert gate.error == REFUSED_TO_SYNC + reason
+    assert ready.entry["merge_error"] == reason
+    assert "parent_sync" not in ready.entry
+    assert [call["request"] for call in ready.reviews.synced_tests.calls] == [{"targeted": (["src/child.py"], [])}, {}]
+    assert ready.reviews.synced_tests.heads() == [synced, synced]
+    assert gate.gh(_merge_command(synced), str(ready.host)).returncode == 1
+
+
+@pytest.mark.parametrize(
+    ("targeted", "outcome", "run_error"),
+    [
+        (True, TestMeasurement(None, None, None, None, 127, "no runner", ""), "no runner"),
+        (False, NOT_MEASURED, NOT_MEASURED.run_error),
+    ],
+    ids=["targeted-run-that-could-not-start", "full-run-that-measured-nothing"],
+)
+def test_a_run_that_is_not_a_targeted_selection_naming_no_test_is_not_followed_by_a_second_run(
+    ready, targeted, outcome, run_error
+):
+    ready.context.targeted_review_tests = targeted
+    ready.reviews.synced_tests.outcomes.append(outcome)
+
+    gate = _sync_and_retest_child(ready.context, PAYLOAD, ready.entry)
+
+    synced = ready.reviews.gh.tips()[CHILD]
+    assert gate.error == REFUSED_TO_SYNC + f"the tests could not run on the synced head {synced[:12]}: {run_error}"
+    assert ready.reviews.synced_tests.heads() == [synced]
+    assert "parent_sync" not in ready.entry
 
 
 @pytest.mark.parametrize(

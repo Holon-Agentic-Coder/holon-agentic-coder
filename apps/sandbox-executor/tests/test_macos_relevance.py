@@ -270,3 +270,21 @@ def test_replay_range_prints_one_row_per_pull_request(repo: FixtureRepo) -> None
         "| #5 | skip | all-neutral | - |",
         "| #6 | run | sensitive-path | tools/x.sh (new: shell-or-container) |",
     ]
+
+
+def test_a_line_break_in_the_decision_detail_is_shown_as_a_question_mark() -> None:
+    judgement = Judgement(Decision(False, "sensitive-path", "tools/x\n::error::y.sh (new: shell-or-container)"))
+
+    assert judgement.lines() == [
+        "macos-relevance-gate: run (sensitive-path): tools/x?::error::y.sh (new: shell-or-container)"
+    ]
+
+
+def test_replay_range_shows_a_line_break_in_a_changed_path_as_a_question_mark(repo: FixtureRepo) -> None:
+    repo.git("checkout", "-q", "main")
+    repo.write({"tools/x\ny.sh": "echo | cat\n"})
+    sha = repo.commit("build: x (#6)")
+
+    rows = replay_range(repo.run, f"{sha}^..main")
+
+    assert rows[2:] == ["| #6 | run | sensitive-path | tools/x?y.sh (new: shell-or-container) |"]

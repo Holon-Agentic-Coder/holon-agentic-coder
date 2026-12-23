@@ -16,11 +16,10 @@ from scripts.ci_durations_collect import (
     JobDuration,
     classify_ref,
     collect,
-    job_key,
     normalise_job,
     pr_number,
     runner_os,
-    seconds_between,
+    seconds_between_stamps,
 )
 from scripts.ci_durations_stats import (
     annotate,
@@ -143,7 +142,7 @@ def test_durations_and_queue_times_are_computed_from_the_job_stamps() -> None:
     assert rows[11].queue_seconds == 30.0
     assert rows[22].duration_seconds == 180.0
     assert rows[22].queue_seconds == 600.0
-    assert seconds_between("2026-11-01T10:00:30Z", "2026-11-01T10:00:00Z") == 0.0
+    assert seconds_between_stamps("2026-11-01T10:00:30Z", "2026-11-01T10:00:00Z") == [0.0]
 
 
 def test_reruns_are_marked_only_from_attempt_two() -> None:
@@ -202,7 +201,12 @@ def test_runner_os_falls_back_from_labels_to_the_matrix_suffix_then_the_runner_n
     assert runner_os({"labels": [], "name": "unit (ubuntu-latest, 120)"}) == "ubuntu-latest"
     assert runner_os({"labels": [], "name": "build", "runner_name": "self-1"}) == "self-1"
     assert runner_os({"name": "build"}) == "unknown"
-    assert job_key("Workspace survival (ubuntu-latest)") == "Workspace survival"
+
+
+def test_the_job_key_drops_the_matrix_suffix() -> None:
+    row = normalise_job(api_client(recorded_api()), run(1), job(1, name="Workspace survival (ubuntu-latest)"))
+    assert row is not None
+    assert row.job_key == "Workspace survival"
 
 
 def test_normalise_job_drops_a_job_that_is_still_running() -> None:

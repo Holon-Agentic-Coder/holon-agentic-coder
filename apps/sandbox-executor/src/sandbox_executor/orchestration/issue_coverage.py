@@ -22,12 +22,10 @@ _LEADING_MARKER_RE = re.compile(r"^(?:(?:[-*]|\d+[.)])\s+)?(?:\[[ xX]\]\s*)?")
 _FENCE_RE = re.compile(r"^ {0,3}(?P<fence>`{3,}|~{3,})")
 _BASE_SHA_RE = re.compile(r"^[0-9a-f]{7,40}$")
 _ISSUE_REF_RE = re.compile(r"^(?:(?P<repo>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+))?#(?P<number>[1-9][0-9]*)$")
-_RESIZE_VERB = (
-    r"(?:(?:add|adjust|bump|edit|extend|expand|lower|relax|loosen|tighten|touch|widen)(?:e?s|ed|ing)?"
-    r"|(?:chang|creat|decreas|delet|doubl|halv|increas|introduc|prun|rais|reduc|regenerat|remov|replac|updat)"
-    r"(?:e[sd]?|ing)|modif(?:y|ies|ied|ying)|set(?:s|ting)?|cut(?:s|ting)?|rewr(?:ites?|iting|itten|ote)"
-    r"|gr(?:ows?|owing|ew|own)|shr(?:inks?|inking|ank|unk))"
-)
+_REGULAR_STEM = r"(?:add|adjust|bump|edit|extend|expand|grow|lower|relax|loosen|shrink|tighten|touch|widen)"
+_E_STEM = r"(?:chang|creat|decreas|delet|doubl|halv|increas|introduc|prun|rais|reduc|regenerat|remov|replac|updat)"
+_IRREGULAR_VERB = r"(?:modif(?:y|ie[sd]|ying)|(?:set|cut)(?:s|ting)?|rewr(?:ote|it\w+)|gr(?:ew|own)|shr[au]nk)"
+_RESIZE_VERB = rf"(?:{_REGULAR_STEM}(?:e?s|ed|ing)?|{_E_STEM}(?:e[sd]?|ing)|{_IRREGULAR_VERB})"
 _DROP_OR_RESET = r"(?:drop(?:s|ped|ping)?|reset(?:s|ting)?)"
 _CHANGE_VERB = rf"(?:{_RESIZE_VERB}|{_DROP_OR_RESET})"
 _NEGATED_VERB = r"(?:(?:edit|touch)(?:e?s|ed|ing)?|(?:chang|prun)(?:e[sd]?|ing)|modif(?:y|ies|ied|ying))"
@@ -35,65 +33,68 @@ _NEGATED_VERBS = rf"{_NEGATED_VERB}(?:(?:\s*,\s*{_NEGATED_VERB})*\s*,?\s+(?:or|n
 _BE_FORM = r"(?:is|are|be|been|being|was|were)"
 _PATH_CHARACTERS = r"(?:[\w/'-]|\.(?=[\w/]))"
 _MENTION_WORD = rf"{_PATH_CHARACTERS}*(?:ratchet|budget){_PATH_CHARACTERS}*"
-_NOT_A_PLAIN_WORD = (
-    rf"(?:{_MENTION_WORD}|(?:{_CHANGE_VERB}|{_BE_FORM}|and|or|nor|but|when|while|if|except|unless|until|then|to|by"
-    r"|before|after|without|than|outside|beyond|besides|aside|apart|save|excluding|only|just|instead|rather)\b)"
-)
-_DETERMINER = r"(?:an?|any|the|this|all|every|each)"
-_QUALIFIERS = (
-    rf"(?:(?!{_NOT_A_PLAIN_WORD}|(?:{_DETERMINER}|in|on|of|for|from|with|at|into|via|as|that|which|how|using)\b)"
-    r"[a-z][a-z-]*\s+){0,2}"
-)
-_MENTION_LEAD = (
-    rf"(?:(?:{_DETERMINER}|of|other|files? in|frozen|module|line|whole-tree)\s+)*(?:{_DETERMINER}\s+{_QUALIFIERS})?"
-)
+_JOINING_WORD = r"(?:and|or|nor|but|when|while|if|unless|until|then|to|by|before|after|without|than)"
+_EXCEPT_WORD = r"(?:except|outside|beyond|besides|aside|apart|save|excluding|only|just|instead|rather|not?)"
+_STOP_WORD = rf"(?:{_CHANGE_VERB}|{_BE_FORM}|{_JOINING_WORD}|{_EXCEPT_WORD})\b"
+_PLAIN_WORD = rf"(?!{_MENTION_WORD}|{_STOP_WORD}){_PATH_CHARACTERS}+"
+_DETERMINER = r"(?:an?|any|the|this|that|these|those|its|their|all|every|each|both)"
+_LINK_WORD = rf"(?:{_DETERMINER}|in|on|of|for|from|with|at|into|via|as|which|how|using)"
+_QUALIFIERS = rf"(?:(?!{_LINK_WORD}\b){_PLAIN_WORD}\s+){{0,3}}"
+_LEAD = rf"(?:(?:{_DETERMINER}|of|same|new|old|other|current|stale|frozen|files? in|module|line|whole-tree)\s+)"
+_LEAD_WORDS = rf"{_LEAD}*{_QUALIFIERS}"
+_MENTION_LEAD = rf"{_LEAD}*(?:{_DETERMINER}\s+{_QUALIFIERS})?"
 _MENTION_TAIL = r"(?:\s+(?:baseline|ceiling|limit|file|config(?:uration)?|test|path|json|override|entry|entrie)s?\b)*"
 _MENTION_OBJECT = rf"{_MENTION_LEAD}{_MENTION_WORD}{_MENTION_TAIL}"
-_PLAIN_WORD = rf"(?!{_NOT_A_PLAIN_WORD}){_PATH_CHARACTERS}+"
 _PLAIN_OBJECT = rf"{_PLAIN_WORD}(?:\s+{_PLAIN_WORD}){{0,5}}"
 _OBJECT_SEPARATOR = r"(?:\s*,\s*(?:(?:and|or|nor)\s+)?|\s+(?:and|or|nor)\s+)"
-_SCOPE_PHRASE = (
-    r"(?:\s+(?:at all|(?:as part of|in|for|during|within)\s+(?:this|the|any)\s+(?:same\s+)?"
-    r"(?:pr|pull request|change|branch|flow|task|issue|commit|diff|plan|work|slice|step|fix)))?"
-)
+_OBJECTS = rf"(?P<objects>(?:(?:{_MENTION_OBJECT}|{_PLAIN_OBJECT}){_OBJECT_SEPARATOR})*{_MENTION_OBJECT})"
+_SCOPE = r"(?:pr|pull request|change|branch|flow|task|issue|commit|diff|plan|work|slice|step|fix)"
+_SCOPE_PHRASE = rf"(?:\s+(?:at all|(?:as part of|in|for|during|within)\s+(?:this|the|any)\s+(?:same\s+)?{_SCOPE}))?"
 _CLAUSE_END = r"(?=\s*(?:\.?$|\.\s|[;:()[\]]|,(?!\s*(?:unless|except|until|but)\b))|\s+(?:and|or|nor|when|while|so)\b)"
-_NEGATED_EDIT_RE = re.compile(
-    rf"\b(?P<negation>never|not|don't|without)\s+{_NEGATED_VERBS}\s+{_QUALIFIERS}"
-    rf"(?P<objects>(?:(?:{_MENTION_OBJECT}|{_PLAIN_OBJECT}){_OBJECT_SEPARATOR})*{_MENTION_OBJECT})"
-    rf"{_SCOPE_PHRASE}{_CLAUSE_END}"
-)
+_NEGATED_EDIT = rf"\b(?P<negation>never|not|don't|without)\s+{_NEGATED_VERBS}\s+{_QUALIFIERS}{_OBJECTS}"
+_NEGATED_EDIT_RE = re.compile(rf"{_NEGATED_EDIT}{_SCOPE_PHRASE}{_CLAUSE_END}")
 _SENTENCE_END_RE = re.compile(r"[.;](?:\s|$)")
 _EXCEPTION_RE = re.compile(r"\b(?:except|unless)\b")
 _NEGATIVE_WORD_RE = re.compile(r"\b(?:never|not?|cannot|nothing|\w+n't|(?:fail|refus|reject|block)\w*|impossible)\b")
 # why: "the budget has dropped to zero" and "until the budget resets" describe a runtime budget and change nothing
-_BUDGET_CHANGE_RE = re.compile(
-    rf"\b{_RESIZE_VERB}\b|\b{_BE_FORM}\s+dropped\b|\bbudgets?\s+dropped\W*$|\b{_DROP_OR_RESET}\s+"
-    rf"(?:(?:by|from)\s+\d|to\s+(?!(?:zero|0)\b)|{_MENTION_LEAD}{_QUALIFIERS}{_MENTION_WORD})"
-)
+_IS_DROPPED = rf"(?:{_BE_FORM}|budgets?\s+gets?|budgets?(?!\s+dropped\s+to\s+(?:zero|0)\b))\s+dropped"
+_MUST_DROP = r"budgets?\s+(?:must|should|shall|(?:has|have|needs?)\s+to)\s+drop"
+_BUDGET_DROPPED = rf"(?:{_IS_DROPPED}|{_MUST_DROP})\b(?!\s+(?:below|under)\b)"
+_NEXT_DROPPED = r"(?:\w+\s*,\s*(?:(?:and|or)\s+)?|(?:and|or|of|for|from)\s+)"
+_DROP_LIST = rf"(?!(?:and|or)\b)(?:{_LEAD_WORDS}{_NEXT_DROPPED})*{_LEAD_WORDS}{_MENTION_WORD}"
+_DROP_CHANGE = rf"{_DROP_OR_RESET}\s+(?:(?:by|from)\s+\d|to\s+(?!(?:zero|0)\b)|{_DROP_LIST})"
+_BUDGET_CHANGE_RE = re.compile(rf"\b(?:{_RESIZE_VERB}\b|{_BUDGET_DROPPED}|{_DROP_CHANGE})")
 _PASSIVE_CHANGE_RE = re.compile(rf"\b{_BE_FORM}\s+{_CHANGE_VERB}\b")
-_NEGATED_CHANGE_RE = re.compile(
-    r"(?:^\s*,?\s*(?:or|nor)|\b(?:never|not|cannot|\w+n't|without|avoid|instead of|rather than))"
-    rf"\s+{_CHANGE_VERB}\b(?:(?:\s*,\s*{_CHANGE_VERB})*\s*,?\s+(?:or|nor)\s+{_CHANGE_VERB}\b)*"
-)
+_NEGATION = r"(?:^\s*,?\s*(?:or|nor)|\b(?:never|not?|cannot|\w+n't|without|avoid|instead of|rather than))\b"
+_VERB_LEAD = rf"(?:\s+{_PLAIN_WORD}){{0,3}}(?:\s+{_BE_FORM})?"
+_VERBS = rf"\s+{_CHANGE_VERB}\b(?:\s*,\s*{_CHANGE_VERB}\b)*"
+_NEXT_VERBS = rf"(?:\s+(?:{_PLAIN_WORD}|{_MENTION_WORD}|to|by)){{0,6}}\s*,?\s+(?:or|nor){_VERB_LEAD}{_VERBS}"
+_NEGATED_CHANGE_RE = re.compile(rf"{_NEGATION}{_VERB_LEAD}(?:{_VERBS})?(?:{_NEXT_VERBS})*")
+_RUNTIME_NOUN = r"(?:graphql|api|request|rate|retry|rerun|wait|stall|turn|token|time|runtime)"
+_RUNTIME_USE = rf"(?:the\s+)?(?:{_RUNTIME_NOUN}|timeout|retrie)s?\b(?![./]\w|\s+(?:module|file)s?\b)"
+_BOUND = r"(?:limit|ceiling|threshold|cap)s?"
+_RUNTIME_BOUND_RE = re.compile(rf"\b{_RUNTIME_USE}[\s-]+{_BOUND}\b|\b{_BOUND}\s+(?:on|for)\s+{_RUNTIME_USE}")
+_NOT_ITS_CHECK = r"\b(?!\s+(?:check|test|doc|helper|error|message|script)s?\b)"
+_FILE_PART = rf"(?:baseline|ceiling|limit|override)s?{_NOT_ITS_CHECK}"
+_FILE_ENTRY = r"entr(?:y|ies)\b(?!\s+(?:to|in|into|from)\s+(?!(?:it|them|the\s+(?:file|baseline))\b))"
+_VAGUE_PART = rf"(?:(?<!\ba\s)(?:threshold|cap)s?{_NOT_ITS_CHECK}|{_FILE_ENTRY})"
+_PART_OBJECT = rf"(?:(?:{_LEAD_WORDS}(?:and|or|of)\s+)?{_LEAD_WORDS}{_FILE_PART}|{_LEAD}*{_VAGUE_PART})"
+_PART_PLACE = rf"(?:\s+(?:for|of|in)(?:\s+{_PLAIN_WORD}){{1,3}})?"
+_PART_SUBJECT = rf"(?:\b{_FILE_PART}|(?:\b{_LEAD}+|(?:^|[^\w\s])\s*){_VAGUE_PART}){_PART_PLACE}"
+_MODAL = r"(?:must|should|may|might|can|could|shall|will|then|now|also|needs?|has|have|gets?|to)"
+_AUXILIARIES = rf"(?:(?:{_MODAL}|{_BE_FORM})\s+)+"
+_CHANGED = rf"\s+(?:{_AUXILIARIES}|(?=\w*(?:ed|et|ut|en|wn|unk|ops|ows|nks)\b)){_CHANGE_VERB}\b"
+_PART_CHANGE = rf"\b{_CHANGE_VERB}\s+(?:only\s+)?{_PART_OBJECT}|{_PART_SUBJECT}{_CHANGED}"
 _STANDS_ALONE = r"(?=\s*(?:$|[^\w\s])|\s+(?:to|by|from|in|with|at|for|and|or|when|if|once|after|before|again)\b)"
-_PART_LEAD = rf"(?:(?:{_DETERMINER}|its|their|both|that|these|those|of|same|new|old|current|module|line|file|only)\s+)"
-_FILE_PART = (
-    r"(?:(?:baseline|ceiling|limit|override|threshold|cap)s?\b(?!\s+(?:check|test|doc|helper|error|message|script)s?\b)"
-    r"|entr(?:y|ies)\b(?!\s+(?:to|in|into|from)\s+(?!(?:it|them|the\s+(?:file|baseline))\b)))"
-)
-_LATER_CHANGE_RE = re.compile(
-    rf"\b{_CHANGE_VERB}\s+(?:(?:\w+\s+of\s+)?(?:it|them)\b|(?:(?:the|this|that|same|both)\s+files?|both|this|that|these"
-    rf"|those){_STANDS_ALONE}|{_PART_LEAD}*{_FILE_PART}|(?:[\w'/.-]+\s+){{1,5}}(?:to|from|in|into|of)\s+(?:it|them)\b)"
-    rf"|\b(?:it|they|both|the\s+file|{_PART_LEAD}+{_FILE_PART})\s+(?:(?:must|should|may|might|can|could|shall|will|then"
-    rf"|also|needs?|has|have|gets?|to|{_BE_FORM})\s+)+{_CHANGE_VERB}\b"
-)
-_BUDGET_FILE_WORD_RE = re.compile(
-    r"\b(?:module|line|file|json|ya?ml|toml|config|configuration|override|entry|entrie|ceiling|baseline)s?\b"
-)
-_RUNTIME_WORD_RE = re.compile(
-    r"\b(?:graphql|api|request|remaining|low|rate|retry|rerun|wait|stall|turn|token|time|runtime)\b"
-)
-_RUNTIME_WORD_REACH = 2
+_WHOLE_FILE = rf"(?:(?:the|this|that|same|both)\s+files?|both|this|that|these|those){_STANDS_ALONE}"
+_PRONOUN_OBJECT = rf"\b{_CHANGE_VERB}\s+(?:(?:\w+\s+of\s+)?(?:it|them)\b|{_WHOLE_FILE})"
+_PRONOUN_CHANGE = rf"(?:{_PRONOUN_OBJECT}|\b(?:it|they|both|the\s+file)\s+{_AUXILIARIES}{_CHANGE_VERB}\b)"
+_CHANGE_INSIDE_IT = rf"\b{_CHANGE_VERB}\s+(?:[\w'/.-]+\s+){{1,5}}(?:to|from|in|into|of)\s+(?:it|them)\b"
+# why: a pronoun before the clause means the file only when it opens the item or takes a number, as in "lower it to 3"
+_EARLIER_CHANGE_RE = re.compile(rf"{_PART_CHANGE}|^\W*{_PRONOUN_CHANGE}|{_PRONOUN_CHANGE}\s+(?:to|by|from)\s+\d")
+_LATER_CHANGE_RE = re.compile(rf"{_PART_CHANGE}|{_PRONOUN_CHANGE}|{_CHANGE_INSIDE_IT}")
+_FILE_WORD_RE = re.compile(r"\b(?:module|line|file|json|ya?ml|toml|config\w*|override|entr[iy]e?|ceiling|baseline)s?\b")
+_RUNTIME_BUDGET_RE = re.compile(rf"\b(?:{_RUNTIME_NOUN}|remaining|low)(?:\s+[a-z]+)?\s+[a-z]*budget")
 _MIN_ACCEPTANCE_HEADING_LEVEL = 2
 _MAX_ACCEPTANCE_HEADING_LEVEL = 4
 _TICKED_MARKS = ("x", "X")
@@ -273,7 +274,7 @@ def full_suite_errors(record: Mapping[str, object]) -> list[str]:
 
 
 def _without_negated_edits(item: str) -> str:
-    text = item.lower().replace("\u2019", "'").replace("`", "")
+    text = _RUNTIME_BOUND_RE.sub("runtime quota", item.lower().replace("\u2019", "'").replace("`", ""))
 
     def keep_unclear_clause(clause: re.Match[str]) -> str:
         sentence_before = _SENTENCE_END_RE.split(text[: clause.start()])[-1]
@@ -282,8 +283,10 @@ def _without_negated_edits(item: str) -> str:
         demands_the_edit = clause["negation"] == "without" and _NEGATIVE_WORD_RE.search(sentence_before)
         has_exception = _EXCEPTION_RE.search(sentence_before) or _EXCEPTION_RE.search(sentence_after)
         list_opens_a_change = "," in clause["objects"] and _PASSIVE_CHANGE_RE.search(sentence_after)
-        changes_it_later = _LATER_CHANGE_RE.search(_NEGATED_CHANGE_RE.sub(" ", text[clause.end() :]))
-        return clause.group() if demands_the_edit or has_exception or list_opens_a_change or changes_it_later else " "
+        before = _NEGATED_CHANGE_RE.sub(" ; ", text[: clause.start()])
+        after = _NEGATED_CHANGE_RE.sub(" ; ", text[clause.end() :])
+        changes_it = _EARLIER_CHANGE_RE.search(before) or _LATER_CHANGE_RE.search(after)
+        return clause.group() if demands_the_edit or has_exception or list_opens_a_change or changes_it else " "
 
     return _NEGATED_EDIT_RE.sub(keep_unclear_clause, text)
 
@@ -292,14 +295,11 @@ def _changes_ratchet_or_budget(item: str) -> bool:
     text = _without_negated_edits(item)
     if "ratchet" in text or "budget" not in text:
         return "ratchet" in text
-    words = re.findall(r"[a-z]+", text)
-    if _BUDGET_CHANGE_RE.search(text) or _BUDGET_FILE_WORD_RE.search(" ".join(words)):
+    words = " ".join(re.findall(r"[a-z]+", text))
+    if _BUDGET_CHANGE_RE.search(text) or _FILE_WORD_RE.search(words):
         return True
     # why: a budget that no runtime word qualifies may be a file budget, so unclear wording stays refused
-    return any(
-        "budget" in word and not _RUNTIME_WORD_RE.search(" ".join(words[max(0, index - _RUNTIME_WORD_REACH) : index]))
-        for index, word in enumerate(words)
-    )
+    return "budget" in _RUNTIME_BUDGET_RE.sub(" ", words)
 
 
 def ratchet_errors(items: Sequence[str], record: Mapping[str, object]) -> list[str]:

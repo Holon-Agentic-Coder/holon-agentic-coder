@@ -28,6 +28,7 @@ _TRAILING_ISSUE_NUMBER = re.compile(r"(\d+)$")
 _CARD_ISSUE_NUMBER = re.compile(r"[1-9][0-9]*")
 _PLUS_ITEM = re.compile(r"^\s*\+\s+\[(?P<mark>[ xX])\]\s*(?P<text>.*)$")
 _LIST_MARKER = re.compile(r"^ {0,3}(?:[-*+]|\d{1,9}[.)])(?: {1,4}(?! )| |$)")
+_THEMATIC_BREAK = re.compile(r"^ {0,3}([-*])(?: *\1){2,}$")
 _TAB_WIDTH = 4
 _UNTICKED_MARK = " "
 _UNNAMED_CRITERION = "unnamed criterion"
@@ -136,7 +137,7 @@ def _opened_fence(content: str) -> str | None:
 
 
 def _enter_list_items(content: str, item_offsets: list[int]) -> str:
-    while (marker := _LIST_MARKER.match(content)) is not None:
+    while _THEMATIC_BREAK.match(content) is None and (marker := _LIST_MARKER.match(content)) is not None:
         item_offsets.append(item_offsets[-1] + marker.end())
         content = content[marker.end() :]
     return content
@@ -159,7 +160,8 @@ def _lines_outside_fences(markdown: str) -> list[str]:
         open_fence = _opened_fence(_enter_list_items(content, item_offsets))
         if open_fence is None:
             lines.append(line)
-    return lines
+    # why: a fence left open may be a misread one, so no fence in the text is trusted to hide a criterion
+    return lines if open_fence is None else markdown.splitlines()
 
 
 def unticked_criteria(markdown: str) -> list[str]:

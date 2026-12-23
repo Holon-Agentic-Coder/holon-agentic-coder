@@ -1,0 +1,100 @@
+from __future__ import annotations
+
+import itertools
+import re
+from collections.abc import Collection, Sequence
+from pathlib import Path, PurePosixPath
+
+from sandbox_executor.intent_scope_graph import imported_modules, importing_tests, is_test_path, module_name
+from sandbox_executor.issue_scope import InferredFile
+
+_TESTS_WORD = re.compile(r"\b(?:test|tests|tested|testing)\b", re.IGNORECASE)
+_TESTS_DIRECTORY = "tests"
+_SOURCE_ROOT = "src"
+
+
+def _is_test_file(path: str) -> bool:
+    directories = PurePosixPath(path).parts[:-1]
+    # why: source modules named like tests exist below src, so there only a tests directory holds test files
+    is_source_module = _SOURCE_ROOT in directories and _TESTS_DIRECTORY not in directories
+    return is_test_path(path) and not is_source_module
+
+
+def _tracked_directories(tracked: Collection[str]) -> set[PurePosixPath]:
+    return {directory for path in tracked for directory in PurePosixPath(path).parents}
+
+
+def _tests_directory_without_tracked_tests(source: PurePosixPath) -> PurePosixPath:
+    source_directories = source.parts[:-1]
+    if _SOURCE_ROOT not in source_directories:
+        return PurePosixPath(_TESTS_DIRECTORY)
+    last_source_root = len(source_directories) - 1 - source_directories[::-1].index(_SOURCE_ROOT)
+    return PurePosixPath(*source_directories[:last_source_root], _TESTS_DIRECTORY)
+
+
+def _tests_directory(source: PurePosixPath, directories: Collection[PurePosixPath]) -> PurePosixPath:
+    beside_ancestors = [ancestor / _TESTS_DIRECTORY for ancestor in source.parents]
+    anywhere_shallowest_first = sorted(
+        (directory for directory in directories if directory.name == _TESTS_DIRECTORY),
+        key=lambda directory: (len(directory.parts), directory.as_posix()),
+    )
+    for candidate in (*beside_ancestors, *anywhere_shallowest_first):
+        if candidate in directories:
+            return candidate
+    return _tests_directory_without_tracked_tests(source)
+
+
+def _mirrored_directory(
+    tests_directory: PurePosixPath, module: str, directories: Collection[PurePosixPath]
+) -> PurePosixPath:
+    sub_packages = module.split(".")[1:-1]
+    for depth in range(len(sub_packages), 0, -1):
+        mirror = tests_directory.joinpath(*sub_packages[:depth])
+        if mirror in directories:
+            return mirror
+    return tests_directory
+
+
+def _first_free_path(directory: PurePosixPath, module: str, taken_casefolded: Collection[str]) -> str:
+    parts = module.split(".")
+    stems_growing_by_parent = ["_".join(parts[-count:]) for count in range(1, len(parts) + 1)]
+    numbered_stems = (f"{stems_growing_by_parent[-1]}_{number}" for number in itertools.count(2))
+    stems = itertools.chain(stems_growing_by_parent, numbered_stems)
+    candidates = ((directory / f"test_{stem}.py").as_posix() for stem in stems)
+    return next(candidate for candidate in candidates if candidate.casefold() not in taken_casefolded)
+
+
+def scoped_test_files(
+    named_files: Sequence[InferredFile], criteria: Sequence[str], tracked: Collection[str], worktree: str
+) -> list[InferredFile]:
+    if not any(_TESTS_WORD.search(criterion) for criterion in criteria):
+        return []
+    imports_by_test = {
+        path: imported_modules(worktree, path)
+        for path in tracked
+        # why: a tracked symlink can point outside the worktree, and no file outside it is read
+        if _is_test_file(path) and not Path(worktree, path).is_symlink()
+    }
+    directories = _tracked_directories(tracked)
+    taken_casefolded = {path.casefold() for path in tracked}
+    scoped_paths = {file.path for file in named_files}
+    added: list[InferredFile] = []
+    for file in named_files:
+        module = module_name(file.path)
+        if module is None or _is_test_file(file.path):
+            continue
+        importing = importing_tests(imports_by_test, module)
+        if importing:
+            reason = f"tracked test file that imports {module}"
+            entries = [InferredFile(test, reason) for test in importing if test not in scoped_paths]
+        else:
+            tests_directory = _tests_directory(PurePosixPath(file.path), directories)
+            new_path = _first_free_path(
+                _mirrored_directory(tests_directory, module, directories), module, taken_casefolded
+            )
+            reason = f"new test file for {module}, which no tracked test file imports"
+            entries = [InferredFile(new_path, reason, marked_new=True)]
+        added += entries
+        scoped_paths.update(entry.path for entry in entries)
+        taken_casefolded.update(entry.path.casefold() for entry in entries)
+    return added

@@ -177,12 +177,16 @@ def test_bool_counts_are_not_accepted_as_passed() -> None:
 
 
 def test_ratchet_or_budget_item_needs_a_maintainer_instruction() -> None:
-    items = ["Ratchet lowered", "Module budget unchanged", "Docs updated"]
+    ratchet_item = "Lower the baseline in test_broad_except_ratchet.py"
+    budget_item = "Raise the entry in holon-config/hygiene/module_budgets.json"
+    items = [ratchet_item, budget_item, "Docs updated"]
     for record in ({}, {"maintainer_instruction": ""}, {"maintainer_instruction": "   "}):
         errors = ratchet_errors(items, record)
         assert len(errors) == 2
-        assert "Ratchet lowered" in errors[0]
-        assert "Module budget unchanged" in errors[1]
+        assert ratchet_item in errors[0]
+        assert "apps/sandbox-executor/tests/test_broad_except_ratchet.py" in errors[0]
+        assert budget_item in errors[1]
+        assert "for holon-config/hygiene/module_budgets.json:" in errors[1]
         assert all("maintainer instruction" in error for error in errors)
     assert ratchet_errors(items, {"maintainer_instruction": "lower the ratchet to 3"}) == []
 
@@ -268,7 +272,7 @@ def test_an_issue_with_only_ticked_items_has_no_coverage_errors_and_no_missing_s
 
 
 def test_ratchet_check_ignores_a_ticked_ratchet_item() -> None:
-    markdown = "## Acceptance\n- [x] keep the ratchet baseline\n- [ ] covered\n"
+    markdown = "## Acceptance\n- [x] keep the baseline in test_broad_except_ratchet.py\n- [ ] covered\n"
     assert issue_coverage_errors(markdown, {"covered": "test_covered", "full_suite": _passing_full_suite()}) == []
 
 

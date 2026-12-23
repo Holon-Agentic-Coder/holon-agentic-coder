@@ -90,6 +90,7 @@ class OrchestratorSeams:
     read_finished_flows: Callable[[], Iterable[dict[str, object]]] = lambda: ()
     slot_free: Callable[[bool], None] = lambda free: None
     board_changed: Callable[[], None] = lambda: None
+    card_read_idle_cause: Callable[[], str | None] = lambda: None
     budget: GitHubRequestBudget | None = None
     card_mover: CardMover | None = None
     drafter: DraftDispatcher | None = None
@@ -233,7 +234,8 @@ class SlotOrchestrator:
         self._budget.refresh()
         plan = _FillPlan(
             admissible=admissible_runner_classes(rows, self._seams.host_probe()),
-            quota_cause=self._budget.idle_cause,
+            # why: a card read served with no board sync under a low quota idles the fill even once the quota recovers
+            quota_cause=self._seams.card_read_idle_cause() or self._budget.idle_cause,
             open_pr_files=self._seams.read_open_pr_files(),
             remaining=state.remaining,
             parked_any=state.parked_any,

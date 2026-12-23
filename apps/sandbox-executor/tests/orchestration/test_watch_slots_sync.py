@@ -17,7 +17,12 @@ from sandbox_executor.cli.commands.watch_slots_cards import card_seams
 from sandbox_executor.cli.commands.watch_slots_stages import stage_seams
 from sandbox_executor.orchestration import SlotLaunchOutcome
 from sandbox_executor.orchestration.event_hub_client import HEALTH, EventHubClient, EventHubClientError, HubEndpoint
-from sandbox_executor.orchestration.github_budget import DEFAULT_RESERVE_CALLS, GitHubRequestBudget
+from sandbox_executor.orchestration.github_budget import (
+    BACKOFF_CAUSE,
+    DEFAULT_RESERVE_CALLS,
+    QUOTA_EXHAUSTED_CAUSE,
+    GitHubRequestBudget,
+)
 from sandbox_executor.orchestration.host_limits import HostReading
 from sandbox_executor.orchestration.slot_gate import close_slots, reopen_slots
 from sandbox_executor.orchestration.slot_orchestrator import FlowLauncher, OrchestratorSeams, SlotOrchestrator
@@ -59,6 +64,7 @@ BOARD_JSON = json.dumps({"items": [BOARD_ITEM]})
 CARD_ONE = {"entry_id": "card-1", "files": [], "launch_ready": True}
 CARD_TWO = {"entry_id": "card-2", "files": [], "launch_ready": True}
 STILL_BLOCKED = [SlotLaunchOutcome("slot-1", "skipped_cap")]
+LOW_READINGS = [(0, QUOTA_EXHAUSTED_CAUSE), (1, BACKOFF_CAUSE), (DEFAULT_RESERVE_CALLS - 1, BACKOFF_CAUSE)]
 
 
 class RecordingGh:
@@ -89,8 +95,8 @@ class CacheRig:
         self.gh = RecordingGh()
         self.quota = Quota()
         self.now = 1_000.0
-        budget = GitHubRequestBudget(read_json=lambda key: None, remaining_calls=self.quota.read)
-        self.cache = BoardListingCache(self.gh, budget, MAX_AGE_SECONDS, lambda: self.now)
+        self.budget = GitHubRequestBudget(read_json=lambda key: None, remaining_calls=self.quota.read)
+        self.cache = BoardListingCache(self.gh, self.budget, MAX_AGE_SECONDS, lambda: self.now)
 
 
 @pytest.mark.parametrize("text", ["59.9", "0", "-60", "nan", "inf", "-inf", "soon", ""])
@@ -226,23 +232,25 @@ def test_a_full_slot_skip_serves_the_last_good_listing_whatever_its_age() -> Non
     assert rig.quota.readings == 1
 
 
-@pytest.mark.parametrize("remaining", [0, 1, DEFAULT_RESERVE_CALLS - 1])
-def test_no_board_sync_happens_while_the_budget_is_low_or_exhausted(remaining: int) -> None:
+@pytest.mark.parametrize(("remaining", "cause"), LOW_READINGS)
+def test_no_board_sync_happens_while_the_budget_is_low_or_exhausted(remaining: int, cause: str) -> None:
     rig = CacheRig()
     rig.quota.remaining = remaining
     skipped = rig.cache.run(LISTING)
     assert rig.gh.calls == []
     assert (skipped.returncode != 0, skipped.stdout, skipped.stderr) == (True, "", BOARD_SYNC_SKIPPED)
+    assert rig.cache.quota_skip_cause() == cause
 
 
-@pytest.mark.parametrize("remaining", [0, 1, DEFAULT_RESERVE_CALLS - 1])
-def test_a_low_budget_skip_serves_the_last_good_listing(remaining: int) -> None:
+@pytest.mark.parametrize(("remaining", "cause"), LOW_READINGS)
+def test_a_low_budget_skip_serves_the_last_good_listing(remaining: int, cause: str) -> None:
     rig = CacheRig()
     first = rig.cache.run(LISTING)
     rig.cache.invalidate()
     rig.quota.remaining = remaining
     assert rig.cache.run(LISTING) is first
     assert rig.gh.calls == [LISTING]
+    assert rig.cache.quota_skip_cause() == cause
 
 
 def test_a_budget_at_the_reserve_threshold_still_syncs() -> None:
@@ -258,6 +266,16 @@ def test_a_recovered_budget_syncs_again() -> None:
     assert rig.cache.run(LISTING).returncode != 0
     rig.quota.remaining = 5_000
     assert rig.cache.run(LISTING).stdout == "listing 1"
+    assert rig.cache.quota_skip_cause() is None
+
+
+def test_a_fresh_listing_served_after_a_low_budget_skip_reports_no_quota_cause() -> None:
+    rig = CacheRig()
+    rig.cache.run(LISTING)
+    rig.quota.remaining = 0
+    rig.cache.run(WIDER_LISTING)
+    assert (rig.cache.quota_skip_cause(), rig.cache.run(LISTING).stdout) == (QUOTA_EXHAUSTED_CAUSE, "listing 1")
+    assert rig.cache.quota_skip_cause() is None
 
 
 def test_the_budget_is_refreshed_once_per_sync_and_never_for_a_fresh_listing() -> None:
@@ -500,6 +518,7 @@ def test_a_wait_never_starts_a_second_reader_while_one_is_reading(hub_with: Call
     assert listener.wait(0.0, sleeps.append) is False
     assert listener.wait(0.0, sleeps.append) is False
     assert (len(hub.health_calls), len(hub.stream_requests), len(live_readers())) == (1, 1, 1)
+    assert all(reader.daemon for reader in live_readers())
     assert (sleeps, hub.most_open_streams) == ([], 1)
 
 
@@ -795,6 +814,41 @@ def test_a_slot_reopened_between_the_card_read_and_the_fill_is_not_filled_from_t
     assert orchestrator.run_pass()["slots"][0]["entry_id"] == "card-2"
     assert gh.calls == [LISTING, LISTING]
     assert [row["entry_id"] for row in rig.ledger_rows("launch")] == ["card-1", "card-2"]
+
+
+@pytest.mark.parametrize(("low_reading", "cause"), LOW_READINGS)
+def test_a_card_read_served_under_a_low_budget_fills_no_slot_when_the_budget_recovers_before_the_fill(
+    tmp_path: Path, low_reading: int, cause: str
+) -> None:
+    rig = SlotRig(tmp_path, [])
+    listings = CacheRig()
+    ready_cards = {"listing 1": (CARD_ONE,), "listing 2": (CARD_TWO,)}
+    card_read_readings = [5_000, low_reading, 5_000]
+    launcher = StubLauncher()
+
+    def read_cards_under_the_scripted_reading() -> tuple[dict[str, object], ...]:
+        listings.quota.remaining = card_read_readings.pop(0)
+        cards = ready_cards.get(listings.cache.run(LISTING).stdout, ())
+        listings.quota.remaining = 5_000
+        return cards
+
+    orchestrator = orchestrator_over(
+        rig,
+        launcher,
+        read_intent_cards=read_cards_under_the_scripted_reading,
+        slot_free=listings.cache.note_slot_free,
+        board_changed=listings.cache.invalidate,
+        card_read_idle_cause=listings.cache.quota_skip_cause,
+        budget=listings.budget,
+    )
+    orchestrator.run_pass()
+    launcher.exit_codes["slot-1"] = 0
+    orchestrator.run_pass()
+    assert listings.gh.calls == [LISTING]
+    assert [row["cause"] for row in rig.ledger_rows("idle")] == [cause]
+    assert [row["entry_id"] for row in rig.ledger_rows("launch")] == ["card-1"]
+    assert orchestrator.run_pass()["slots"][0]["entry_id"] == "card-2"
+    assert listings.gh.calls == [LISTING, LISTING]
 
 
 def test_two_card_reads_inside_the_interval_list_the_board_once(

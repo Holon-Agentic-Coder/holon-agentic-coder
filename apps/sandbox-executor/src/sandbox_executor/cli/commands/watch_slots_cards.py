@@ -152,6 +152,7 @@ def card_seams(args: argparse.Namespace, state_dir: Path, stage: OrchestratorSea
         read_finished_flows=feed.read_finished_flows,
         slot_free=board_listings.note_slot_free,
         board_changed=board_listings.invalidate,
+        card_read_idle_cause=board_listings.quota_skip_cause,
         readiness=HolonLaunchCheck(
             functools.partial(subprocess.run, capture_output=True, text=True, check=False),
             worktree,

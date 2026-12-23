@@ -50,11 +50,13 @@ class BoardListingCache:
         self._last_good: dict[_ListingKey, subprocess.CompletedProcess[str]] = {}
         self._synced_at: dict[_ListingKey, float] = {}
         self._slot_free = True
+        self._quota_skip_cause: str | None = None
 
     def run(self, args: Sequence[str]) -> subprocess.CompletedProcess[str]:
         if tuple(args[:2]) != BOARD_LISTING_COMMAND:
             return self._gh(args)
         key = tuple(args)
+        self._quota_skip_cause = None
         if self._is_fresh(key):
             return self._last_good[key]
         if self._sync_cannot_be_used():
@@ -70,6 +72,9 @@ class BoardListingCache:
 
     def invalidate(self) -> None:
         self._synced_at = {}
+
+    def quota_skip_cause(self) -> str | None:
+        return self._quota_skip_cause
 
     def note_slot_free(self, slot_free: bool) -> None:
         # why: a listing kept through a period with every slot busy must never be the one a freed slot is filled from
@@ -100,7 +105,8 @@ class BoardListingCache:
         if not self._slot_free:
             return True
         self._budget.refresh()
-        return self._budget.idle_cause is not None
+        self._quota_skip_cause = self._budget.idle_cause
+        return self._quota_skip_cause is not None
 
 
 def wakes_the_watch_loop(event: Mapping[str, Any]) -> bool:

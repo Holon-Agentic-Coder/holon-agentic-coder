@@ -171,7 +171,8 @@ def _dirty_worktree_paths(porcelain_output: str) -> list[str]:
 
 
 def _dirty_paths(repo_dir: str) -> list[str] | None:
-    status = run_git(["status", "--porcelain"], cwd=repo_dir, check=False)
+    # why: a collapsed untracked directory or a rename pair is spelt per branch, so each file is listed on its own
+    status = run_git(["status", "--porcelain", "--untracked-files=all", "--no-renames"], cwd=repo_dir, check=False)
     if status.returncode != 0 or not isinstance(status.stdout, str):
         return None
     return _dirty_worktree_paths(status.stdout)

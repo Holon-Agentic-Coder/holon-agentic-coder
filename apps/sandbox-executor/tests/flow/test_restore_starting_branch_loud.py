@@ -30,6 +30,8 @@ ERROR_PREFIX = "ERROR: could not restore the starting branch"
 HAND_EDIT = "z = 'edited by hand'\n"
 PARKED_CONTENT = "z = 'committed on the parked branch'\n"
 NO_LONGER_UNCOMMITTED = "were in the worktree before the Stage 5 restore and are no longer uncommitted after it."
+TRACKED_SIBLING = "pkg/tracked.py"
+UNTRACKED = "pkg/hand.py"
 
 
 def _starting_branch_with_a_differing_fragment(work: Path) -> None:
@@ -46,6 +48,16 @@ def _starting_branch_committing_file_content(work: Path, rel: str, content: str)
     (work / rel).write_text(content, encoding="utf-8")
     _git(work, "add", "--", rel)
     _git(work, "commit", "-m", "parked file content")
+    _git(work, "checkout", FLOW_BRANCH)
+
+
+def _starting_branch_with_a_directory_tracked_on_one_branch_only(work: Path, tracking_branch: str) -> None:
+    # why: git status collapses a directory holding no tracked file to one entry unless every untracked file is listed
+    _git(work, "branch", PARKED)
+    _git(work, "checkout", tracking_branch)
+    _append(work, TRACKED_SIBLING, PARKED_CONTENT)
+    _git(work, "add", "--", TRACKED_SIBLING)
+    _git(work, "commit", "-m", "tracked sibling")
     _git(work, "checkout", FLOW_BRANCH)
 
 
@@ -146,6 +158,25 @@ def test_a_hand_edit_the_checkout_carries_is_reported_as_carried_over(
     assert (work / OTHER).read_text(encoding="utf-8") == HAND_EDIT
     (carried_over_line,) = [line for line in context.logs if CARRIED_OVER in line]
     assert f"uncommitted changes remain in the worktree after Stage 5 ({OTHER})" in carried_over_line
+    assert not any(NO_LONGER_UNCOMMITTED in line for line in context.logs)
+
+
+@pytest.mark.parametrize("tracking_branch", [FLOW_BRANCH, PARKED], ids=["flow branch", "starting branch"])
+def test_an_untracked_file_in_a_directory_one_branch_tracks_is_reported_as_carried_over(
+    tmp_path_factory: pytest.TempPathFactory, tmp_path: Path, tracking_branch: str
+) -> None:
+    work = sync_work(tmp_path_factory, tmp_path, (CLEAN_TARGET_MOVE,), ENGINE_BASE)
+    _starting_branch_with_a_directory_tracked_on_one_branch_only(work, tracking_branch)
+    context = _context(work)
+    context.starting_branch = PARKED
+    _append(work, UNTRACKED, HAND_EDIT)
+
+    restore_starting_branch(context)
+
+    assert _git(work, "symbolic-ref", "--short", "HEAD") == PARKED
+    assert (work / UNTRACKED).read_text(encoding="utf-8") == HAND_EDIT
+    (carried_over_line,) = [line for line in context.logs if CARRIED_OVER in line]
+    assert f"uncommitted changes remain in the worktree after Stage 5 ({UNTRACKED})" in carried_over_line
     assert not any(NO_LONGER_UNCOMMITTED in line for line in context.logs)
 
 

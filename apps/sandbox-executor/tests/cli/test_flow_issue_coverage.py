@@ -19,12 +19,12 @@ ISSUE_BODY = "\n".join(
     [
         "## Acceptance",
         "- [ ] cover the first acceptance box",
-        "- [ ] keep the ratchet baseline honest",
+        "- [ ] keep the baseline in test_broad_except_ratchet.py honest",
         "- [x] done box",
     ]
 )
 FIRST_ITEM = "cover the first acceptance box"
-RATCHET_ITEM = "keep the ratchet baseline honest"
+RATCHET_ITEM = "keep the baseline in test_broad_except_ratchet.py honest"
 DONE_ITEM = "done box"
 PASSING_FULL_SUITE = {"base_sha": "0123456789abcdef0", "exit_code": 0, "failed": 0, "passed": 42}
 
@@ -142,6 +142,7 @@ def test_a_ratchet_item_without_maintainer_instruction_is_refused(tmp_path) -> N
     with pytest.raises(CliRefusal) as refused:
         refuse_uncovered_issue(args, None)
     assert "ratchet or budget" in refused.value.message
+    assert "apps/sandbox-executor/tests/test_broad_except_ratchet.py" in refused.value.message
     assert RATCHET_ITEM in refused.value.message
 
 

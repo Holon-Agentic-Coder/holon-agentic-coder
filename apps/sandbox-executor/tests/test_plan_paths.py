@@ -12,6 +12,7 @@ from sandbox_executor.plan_paths import (
     disallowed_historical_plan_paths,
     historical_plan_refusal,
     is_calibration_report_path,
+    is_child_plan_branch,
     is_row_of_plan,
     legacy_plan_file_rel,
     plan_branch_from_path,
@@ -29,12 +30,17 @@ EXEC = "E-1794567598-CLA-CS5.5"
 CHILD = f"{ROOT}--1-add-the-parser"
 CHILD_UNDER_PLAN = f"{ROOT}/P-1794567520-CLA-CO5.5--2-add-the-cli-flag"
 NESTED_PARENT_PLAN = "P-1794567520-CLA-CO5.5"
+NEW_CHILD = f"{ROOT}/{NESTED_PARENT_PLAN}/{PLAN}"
+PARENT_EXECUTION = f"{ROOT}/{NESTED_PARENT_PLAN}/{EXEC}"
+GRANDCHILD_PLAN = "P-1794567700-CLA-CS5.5-2"
 
 NESTING_CASES = [
     (f"{ROOT}/{PLAN}/_", ROOT, PLAN),
     (f"{CHILD}/{PLAN}/_", CHILD, PLAN),
     (f"{ROOT}/{NESTED_PARENT_PLAN}/{PLAN}/_", f"{ROOT}/{NESTED_PARENT_PLAN}", PLAN),
     (f"{CHILD_UNDER_PLAN}/{PLAN}/_", CHILD_UNDER_PLAN, PLAN),
+    (f"{PARENT_EXECUTION}/{PLAN}/_", PARENT_EXECUTION, PLAN),
+    (f"{NEW_CHILD}/{GRANDCHILD_PLAN}/_", NEW_CHILD, GRANDCHILD_PLAN),
 ]
 
 
@@ -64,6 +70,46 @@ def test_plan_file_and_report_mirror_the_branch_nesting(branch: str, parent: str
 def test_every_branch_below_a_plan_resolves_to_that_plan(branch: str) -> None:
     assert plan_branch_of(branch) == f"{ROOT}/{PLAN}"
     assert plan_file_for_branch(branch) == f"plans/{ROOT}/{PLAN}.md"
+
+
+@pytest.mark.parametrize("child", [NEW_CHILD, f"{PARENT_EXECUTION}/{PLAN}", f"{NEW_CHILD}/{GRANDCHILD_PLAN}"])
+def test_an_execution_below_a_child_plan_resolves_to_that_child_and_not_to_an_ancestor(child: str) -> None:
+    assert plan_branch_of(f"{child}/{EXEC}/_") == child
+    assert plan_branch_of(f"origin/{child}/{EXEC}/calibrated") == child
+    assert plan_file_for_branch(f"{child}/{EXEC}/_") == f"plans/{child}.md"
+
+
+@pytest.mark.parametrize(
+    "branch",
+    [
+        NEW_CHILD,
+        f"{NEW_CHILD}/_",
+        f"origin/{NEW_CHILD}/_",
+        f"{NEW_CHILD}-2/_",
+        f"{PARENT_EXECUTION}/{PLAN}/_",
+        f"{NEW_CHILD}/{GRANDCHILD_PLAN}/_",
+    ],
+)
+def test_a_plan_below_a_plan_or_an_execution_is_a_child_plan_branch(branch: str) -> None:
+    assert is_child_plan_branch(branch)
+
+
+@pytest.mark.parametrize(
+    "branch",
+    [
+        "",
+        "main",
+        PLAN,
+        f"{ROOT}/_",
+        f"{ROOT}/{PLAN}/_",
+        f"{CHILD}/{PLAN}/_",
+        f"{CHILD_UNDER_PLAN}/_",
+        f"{CHILD_UNDER_PLAN}/{PLAN}/_",
+        f"{NEW_CHILD}/{EXEC}/_",
+    ],
+)
+def test_roots_old_children_and_executions_are_not_child_plan_branches(branch: str) -> None:
+    assert not is_child_plan_branch(branch)
 
 
 @pytest.mark.parametrize("branch", [f"{ROOT}/_", f"{CHILD_UNDER_PLAN}/_", "E-1-x", "", "main"])
@@ -136,6 +182,8 @@ def test_an_execution_row_is_matched_on_its_full_path_when_the_branch_is_known()
         (f"{CHILD_UNDER_PLAN}/{PLAN}/_", f"plans/{CHILD_UNDER_PLAN}/"),
         (f"{CHILD_UNDER_PLAN}/_", f"plans/{CHILD_UNDER_PLAN}/"),
         (f"{ROOT}/{NESTED_PARENT_PLAN}/{PLAN}/_", f"plans/{ROOT}/{NESTED_PARENT_PLAN}/"),
+        (f"{PARENT_EXECUTION}/{PLAN}/{EXEC}/_", f"plans/{PARENT_EXECUTION}/"),
+        (f"{ROOT}/{EXEC}/{NESTED_PARENT_PLAN}--1-parser/_", f"plans/{ROOT}/{EXEC}/{NESTED_PARENT_PLAN}--1-parser/"),
     ],
 )
 def test_active_intent_plan_prefix_resolves_intent_and_nested_branches(branch: str, expected: str) -> None:

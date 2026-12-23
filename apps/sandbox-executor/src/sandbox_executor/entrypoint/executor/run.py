@@ -12,7 +12,7 @@ import sandbox_executor.entrypoint.executor.seams as seams
 from sandbox_executor.artefacts import EXECUTION_SPEC, ArtefactReport, execution_write_protocol
 from sandbox_executor.budgets import BudgetBreach, StageTimer, format_stage_summary, load_budgets, read_replan_feedback
 from sandbox_executor.decomposition_rule import DECISION_OVER_BUDGET, DecompositionDecision
-from sandbox_executor.entrypoint.execution_args import ExecutionArgs, _read_intent_row, _read_plan_row
+from sandbox_executor.entrypoint.execution_args import ExecutionArgs, _read_plan_row
 from sandbox_executor.entrypoint.execution_workspace import (
     continuation_note,
     format_skipped_scratch_message,
@@ -20,6 +20,7 @@ from sandbox_executor.entrypoint.execution_workspace import (
     unstage_sidecar_scratch,
 )
 from sandbox_executor.entrypoint.executor.agent_output import AgentOutputRecorder
+from sandbox_executor.entrypoint.executor.child_intent import read_executed_intent
 from sandbox_executor.entrypoint.executor.outcome import OutcomeRecorder, WorkChecker
 from sandbox_executor.entrypoint.executor.pre_push import PrePushPublisher, _reconcile_conflicted_merge
 from sandbox_executor.entrypoint.executor.prompt import ExecutionPromptInputs, build_execution_prompt
@@ -194,7 +195,7 @@ class ExecutionRun:
                 self.plan_content = f.read()
 
         intent_branch = self.plan_data.get("intent_branch", "")
-        self.intent_data = _read_intent_row(self.repo_dir, intent_branch) or {
+        self.intent_data = read_executed_intent(self.repo_dir, prefix, intent_branch) or {
             "branch": self.plan_data.get("intent_branch", "I-unknown")
         }
 

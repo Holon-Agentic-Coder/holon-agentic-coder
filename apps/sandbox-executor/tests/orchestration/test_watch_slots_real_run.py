@@ -10,6 +10,7 @@ from pathlib import Path
 import sandbox_executor.cli
 from sandbox_executor.orchestration.launch_ledger import LaunchLedger
 from sandbox_executor.orchestration.slot_stage_runner import STAGE_LOG_FILE, StageLog
+from tests.process_helpers import checked_git
 
 _CARD = "4242"
 _SLOT = "slot-1"
@@ -17,6 +18,7 @@ _AGENT, _MODEL = "agent-1", "model-1"
 _STAGES = frozenset({"draft", "readiness", "launch", "verify", "post_merge"})
 _MAX_PASSES = 8
 _PASS_TIMEOUT_SECONDS = 60
+_GIT_IDENTITY = ("-c", "user.name=Holon Test", "-c", "user.email=test@holon.com", "-c", "commit.gpgsign=false")
 _SOURCE_ROOT = Path(sandbox_executor.cli.__file__).resolve().parents[2]
 
 _GH_SHIM = """
@@ -87,7 +89,9 @@ if args[0] == "flow":
     slug = json.loads(Path(args[1]).read_text(encoding="utf-8"))["slug"]
     target = Path(args[args.index("--target-worktree") + 1])
     state = {"status": "ready", "pr_number": 77, "slug": slug}
-    (target / ".holon" / "flow" / f"state-{slug}.json").write_text(json.dumps(state), encoding="utf-8")
+    flow_dir = target.parent / f"flow-{slug}" / ".holon" / "flow"
+    flow_dir.mkdir(parents=True)
+    (flow_dir / f"state-{slug}.json").write_text(json.dumps(state), encoding="utf-8")
     sys.exit(0)
 sys.exit(1)
 """
@@ -129,6 +133,8 @@ def _workspace(tmp_path: Path) -> dict[str, Path]:
     (tmp_path / "slots.json").write_text(json.dumps([row]), encoding="utf-8")
     for directory in ("worktree/.holon/flow", "intents", "home"):
         (tmp_path / directory).mkdir(parents=True)
+    checked_git(tmp_path / "worktree", "init", "-q", "-b", "main")
+    checked_git(tmp_path / "worktree", *_GIT_IDENTITY, "commit", "-q", "--allow-empty", "-m", "seed")
     return {"shims": shims, "state": tmp_path / "slot-state"}
 
 

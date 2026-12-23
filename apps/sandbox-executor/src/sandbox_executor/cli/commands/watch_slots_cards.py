@@ -8,13 +8,18 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from typing import Any
 
+from sandbox_executor.cli.commands._flow_terminal import state_file_path
 from sandbox_executor.cli.commands.watch_slots_card_mover import GhProjectCardMover
 from sandbox_executor.cli.commands.watch_slots_stages import intent_files_in
+from sandbox_executor.git_flow import is_default_branch_worktree, worktree_toplevel
+from sandbox_executor.git_flow_worktrees import derive_worktree_layout
+from sandbox_executor.orchestration.flow_exit import slot_state_path
 from sandbox_executor.orchestration.github_budget import GitHubRequestBudget
 from sandbox_executor.orchestration.launch_ledger import LaunchLedger
 from sandbox_executor.orchestration.slot_card_feed import ProjectCardFeed
-from sandbox_executor.orchestration.slot_card_launcher import CardFlowLauncher
+from sandbox_executor.orchestration.slot_card_launcher import CardFlowLauncher, FlowTarget
 from sandbox_executor.orchestration.slot_card_moves import SlotCardMoves
 from sandbox_executor.orchestration.slot_orchestrator import OrchestratorSeams
 from sandbox_executor.orchestration.slot_post_merge import PostMergeRunner
@@ -64,7 +69,8 @@ def add_card_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--flow-state-dir",
         default=None,
-        help="Directory holon flow writes its state files into (default: <target-worktree>/.holon/flow).",
+        help="Directory whose state-<slug>.json files are read for launched flows (default: the state file each "
+        "launched flow writes in its own worktree).",
     )
 
 
@@ -89,6 +95,17 @@ def flow_state_dir(args: argparse.Namespace) -> Path:
     return Path(args.target_worktree).resolve() / _FLOW_STATE_SUBDIR
 
 
+def launched_state_path(args: argparse.Namespace, intent: dict[str, Any]) -> Path:
+    slug = str(intent["slug"])
+    if args.flow_state_dir:
+        return slot_state_path(flow_state_dir(args).resolve(), slug)
+    target = str(Path(args.target_worktree).resolve())
+    if is_default_branch_worktree(target, str(intent.get("target_branch") or "")):
+        flow_worktree, _ = derive_worktree_layout(worktree_toplevel(target), slug)
+        return Path(state_file_path(flow_worktree, slug))
+    return Path(state_file_path(target, slug))
+
+
 def graphql_calls_remaining(gh: GhRunner) -> int:
     completed = gh(_GRAPHQL_REMAINING)
     # why: an unreadable quota counts as exhausted, idling every open slot and deferring card moves
@@ -108,6 +125,7 @@ def card_seams(args: argparse.Namespace, state_dir: Path, stage: OrchestratorSea
     worktree = Path(args.target_worktree).resolve()
     intent_dir = Path(args.intent_dir)
     intent_files = functools.partial(intent_files_in, intent_dir)
+    flow_target = FlowTarget(worktree, flow_state_dir(args), functools.partial(launched_state_path, args))
     gh = worktree_runner("gh", worktree)
     mover = GhProjectCardMover(gh, project[1])
     # why: one budget instance spans the orchestrator's card moves and the post-merge Done moves
@@ -135,7 +153,7 @@ def card_seams(args: argparse.Namespace, state_dir: Path, stage: OrchestratorSea
             intent_files,
             repo=repo,
         ),
-        launcher=CardFlowLauncher(worktree, intent_files, repo, state_dir),
+        launcher=CardFlowLauncher(flow_target, intent_files, repo, state_dir),
         post_merge=PostMergeRunner(gh, card_moves, StageLog(state_dir / STAGE_LOG_FILE), time.time, state_dir),
         card_mover=mover,
         budget=budget,

@@ -5,10 +5,15 @@ import os
 import sys
 import tempfile
 import time
+from collections.abc import Generator
+from contextlib import contextmanager
+from dataclasses import dataclass
+from pathlib import Path
 
 from sandbox_executor.agent_runner import get_runner, get_workspace_dir
 from sandbox_executor.artefacts import plan_metrics
 from sandbox_executor.budgets import format_stage_summary, read_replan_feedback, resolve_entropy_budget
+from sandbox_executor.calibration_predicted import plans_row_revision
 from sandbox_executor.entrypoint.execution_workspace import start_branch_from_host_fetch
 from sandbox_executor.entrypoint.plan_id_unique import mint_plan_id
 from sandbox_executor.entrypoint.planner_helpers import (
@@ -68,10 +73,10 @@ from sandbox_executor.entrypoint.planner_run import (
     _record_plan_budget_failure as _record_plan_budget_failure,
 )
 from sandbox_executor.git import GitRepository
-from sandbox_executor.ledger import _sanitize_string
+from sandbox_executor.ledger import _sanitize_string, read_merged_rows
 from sandbox_executor.plan_attempt import clear_failure_detail
 from sandbox_executor.plan_ev_sync import check_plan_ev
-from sandbox_executor.plan_paths import plan_file_rel
+from sandbox_executor.plan_paths import is_child_plan_branch, is_row_of_plan, plan_file_rel, split_plan_branch
 from sandbox_executor.redaction import redact_agent_secrets
 from sandbox_executor.ref_names import from_branch_ref, to_branch_ref
 from sandbox_executor.turns import run_turn
@@ -84,6 +89,51 @@ def _unique_temp_file(prefix: str, suffix: str) -> str:
     fd, path = tempfile.mkstemp(prefix=prefix, suffix=suffix)
     os.close(fd)
     return path
+
+
+@dataclass(frozen=True)
+class PlanPlacement:
+    parent_branch: str
+    plan_id: str
+    plan_branch: str
+
+
+def _place_plan(
+    repo: GitRepository, repo_dir: str, intent_branch: str, plan_seq: int, agent_model: tuple[str, str]
+) -> PlanPlacement:
+    # why: a sub-intent's branch is already its plan branch, so the plan lands there and no second P- branch is cut
+    if is_child_plan_branch(intent_branch):
+        parent, plan_id = split_plan_branch(intent_branch)
+        return PlanPlacement(to_branch_ref(parent), plan_id, to_branch_ref(intent_branch))
+    prefix = from_branch_ref(intent_branch)
+    plan_id = mint_plan_id(repo, repo_dir, prefix, plan_seq, agent_model)
+    return PlanPlacement(intent_branch, plan_id, to_branch_ref(f"{prefix}/{plan_id}"))
+
+
+# why: the host can add a revision of its own when it backfills a plan decision, so the rows are not counted
+def _next_plan_revision(repo_dir: str, plan_branch: str) -> int:
+    rows = read_merged_rows(os.path.join(repo_dir, "holon-knowledge/ledger/plans.jsonl"))
+    return max((plans_row_revision(row) for row in rows if is_row_of_plan(row, plan_branch)), default=0) + 1
+
+
+# why: the earlier plan is valid, so an attempt that writes nothing would pass validation with the old text
+@contextmanager
+def _earlier_plan_set_aside(ctx: PlanContext) -> Generator[None]:
+    if ctx.ledger_revision == 1:
+        yield
+        return
+    start_commit = run_cmd(["git", "rev-parse", "HEAD"], cwd=ctx.repo_dir).stdout.strip()
+    Path(ctx.plan_md_path).unlink(missing_ok=True)
+    try:
+        yield
+    except BaseException:
+        restore_cmd = ["git", "restore", f"--source={start_commit}", "--staged", "--worktree", "--", ctx.plan_md_rel]
+        run_cmd(restore_cmd, cwd=ctx.repo_dir, check=False)
+        # why: a budget stop commits the partial plan with its failure row, and that text must not replace the plan
+        restore_msg = f"plan: {ctx.plan_id} restored after a failed re-plan"
+        commit_cmd = [*PLANNER_GIT_IDENTITY, "commit", "-m", restore_msg, "--", ctx.plan_md_rel]
+        run_cmd(commit_cmd, cwd=ctx.repo_dir, check=False)
+        raise
 
 
 def main() -> None:
@@ -106,11 +156,11 @@ def main() -> None:
     safe_model = _sanitize_string(model_name, fallback="unknown-model")
     repo = GitRepository(repo_dir, runner=run_cmd)
     try:
-        plan_id = mint_plan_id(repo, repo_dir, intent_branch_prefix, plan_seq, (agent_name, model_name))
+        placement = _place_plan(repo, repo_dir, intent_branch, plan_seq, (agent_name, model_name))
     except ValueError as exc:
         print(f"Error: {exc}", file=sys.stderr)
         sys.exit(1)
-    plan_branch = to_branch_ref(f"{intent_branch_prefix}/{plan_id}")
+    plan_id, plan_branch = placement.plan_id, placement.plan_branch
 
     # why: the host already fetched the intent branch into the mounted worktree
     try:
@@ -129,10 +179,10 @@ def main() -> None:
     # why: re-plan feedback reaches the agent only via prompt and temp intent file, never a ledger or a merge notice
     replan_feedback, merge_notice = split_replan_feedback(read_replan_feedback(os.environ))
 
-    plan_md_rel = plan_file_rel(intent_branch_prefix, plan_id)
+    plan_md_rel = plan_file_rel(placement.parent_branch, plan_id)
     ctx = PlanContext(
         repo_dir=repo_dir,
-        intent_branch=intent_branch,
+        intent_branch=placement.parent_branch,
         intent_branch_prefix=intent_branch_prefix,
         plan_id=plan_id,
         plan_branch=plan_branch,
@@ -143,6 +193,7 @@ def main() -> None:
         entropy_budget=entropy_budget,
         plan_md_rel=plan_md_rel,
         plan_md_path=os.path.join(repo_dir, plan_md_rel),
+        ledger_revision=_next_plan_revision(repo_dir, plan_branch),
     )
     hooks = PlannerHooks(
         run_cmd=run_cmd,
@@ -158,15 +209,16 @@ def main() -> None:
         load_planner_template(repo_dir),
         build_template_values(ctx, runner.get_version(), intent_data),
     )
-    outcome, agent_error, stage_timer, runner_version = run_authoring_stage(
-        ctx,
-        template,
-        intent_data,
-        ReplanNotice(replan_feedback, merge_notice),
-        hooks,
-    )
-    report = handle_authoring_outcome(ctx, outcome, agent_error, stage_timer, hooks.run_cmd)
-    commit_plan_and_ledger(ctx, runner_version, report, intent_data, hooks)
+    with _earlier_plan_set_aside(ctx):
+        outcome, agent_error, stage_timer, runner_version = run_authoring_stage(
+            ctx,
+            template,
+            intent_data,
+            ReplanNotice(replan_feedback, merge_notice),
+            hooks,
+        )
+        report = handle_authoring_outcome(ctx, outcome, agent_error, stage_timer, hooks.run_cmd)
+        commit_plan_and_ledger(ctx, runner_version, report, intent_data, hooks)
 
     print(f"Plan branch '{plan_branch}' successfully created and committed.")
     print(format_stage_summary(stage_timer.stage, "ok", stage_timer.elapsed(), stage_timer.budget_seconds))

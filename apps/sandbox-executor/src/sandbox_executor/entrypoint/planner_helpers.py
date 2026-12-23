@@ -64,6 +64,7 @@ class PlanContext:
     entropy_budget: float
     plan_md_rel: str
     plan_md_path: str
+    ledger_revision: int = 1
 
 
 # why: one pass, so a value is never rescanned and braces inside it are never re-expanded
@@ -316,4 +317,6 @@ def build_plan_entry(
         "status": "proposed",
         "entropy_budget": ctx.entropy_budget,
     }
+    if ctx.ledger_revision > 1:
+        plan_entry["ledger_revision"] = ctx.ledger_revision
     return plan_entry, ev

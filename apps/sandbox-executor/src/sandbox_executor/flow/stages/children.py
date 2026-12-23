@@ -32,9 +32,12 @@ from sandbox_executor.flow.github.merge import merge_child_pr
 from sandbox_executor.flow.stage_status import REVIEW_BOUNDARY_STATUSES
 from sandbox_executor.flow.stages.child_resume_state import _load_child_checkpoint
 from sandbox_executor.flow.stages.integration import integrate_children
+from sandbox_executor.flow.stages.plan_child import _carry_superseded_execution
 from sandbox_executor.flow.stages.work_item_children import propagate_work_item
+from sandbox_executor.flow.sub_intent_records import _SUB_INTENT_FIELD, _item_sub_intent
 from sandbox_executor.flow.target_sync_hooks import _hand_down_target_merge_notice, at_turn_boundary
 from sandbox_executor.intent_assumption_rules import default_assumptions_fields
+from sandbox_executor.plan_paths import is_child_plan_branch
 from sandbox_executor.redaction import redact_agent_secrets
 
 logger = logging.getLogger(__name__)
@@ -94,15 +97,18 @@ def _build_child_intent(context: FlowContext, payload: dict[str, Any], entry: di
     item = sub_intent_item(payload, entry)
     slug = str(entry["slug"])
     plan_branch = str(payload["plan_branch"])
+    sub_intent = _item_sub_intent({**item, "slug": slug}, int(entry["index"]))
     child_data: dict[str, Any] = {
         "branch": str(entry["intent_branch"]).removesuffix("/_"),
         "slug": slug,
         "description": str(item.get("description") or item.get("goal") or slug),
-        "goal": str(item.get("goal") or item.get("description") or slug),
+        "goal": sub_intent["acceptance"],
         "parent_intent_id": plan_branch,
         "target_branch": plan_branch,
         "sub_intent_depth": _sub_intent_depth(context.intent_data) + 1,
     }
+    if is_child_plan_branch(child_data["branch"]):
+        child_data[_SUB_INTENT_FIELD] = sub_intent
     if child_repairs_base(context.intent_data, item):
         child_data[REPAIRS_BASE_FIELD] = True
     if payload.get("entropy_budget") is not None:
@@ -208,6 +214,8 @@ def _run_one_child(
     from_stage, error = _load_child_checkpoint(context, child, entry) if resume else (None, None)
     if error:
         return error
+    if from_stage is not None:
+        _carry_superseded_execution(child, str(entry["intent_branch"]))
     plan_branch = str(payload["plan_branch"])
     # why: Stage 1 cuts the child from origin's plan branch tip, so the local view of it must be fresh first.
     refspec = f"+refs/heads/{plan_branch}:refs/remotes/origin/{plan_branch}"

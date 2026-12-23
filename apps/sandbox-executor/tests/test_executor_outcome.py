@@ -11,7 +11,9 @@ from pathlib import Path
 
 import pytest
 from sandbox_executor.entrypoint import executor
+from sandbox_executor.entrypoint.execution_args import ExecutionArgs
 from sandbox_executor.entrypoint.executor.outcome import classify_execution_outcome
+from sandbox_executor.entrypoint.executor.run import ExecutionRun
 from sandbox_executor.ledger import read_merged_rows, read_merged_rows_at_ref
 from sandbox_executor.quota_park import QuotaStop, read_quota_stop
 from sandbox_executor.turns import AuthoringOutcome, TurnResult
@@ -696,3 +698,53 @@ def test_run_impacted_precheck_falls_back_to_the_full_suite_when_the_command_can
 
     assert run_impacted_precheck("/w", ["src/app.py"], session=missing_uv, timeout=5) is None
     assert "impacted-test pre-check could not run" in capsys.readouterr().err
+
+
+ROOT_ROW = {"branch": "I-1-root", "goal": "Change the application"}
+PARENT_PLAN = "I-1-root/P-2-CLA-CO5.5"
+CHILD_PLAN = f"{PARENT_PLAN}/P-3-CLA-CO5.5"
+OLD_CHILD = f"{PARENT_PLAN}--1-parser"
+CHILD_ROW = {"branch": CHILD_PLAN, "goal": "Write the parser"}
+AMENDED_CHILD_ROW = {"branch": CHILD_PLAN, "goal": "Write the parser and its tests", "ledger_revision": 2}
+
+
+@pytest.mark.parametrize(
+    ("plan_branch", "intent_branch", "rows", "goal"),
+    [
+        (CHILD_PLAN, PARENT_PLAN, [ROOT_ROW, CHILD_ROW], "Write the parser"),
+        (CHILD_PLAN, PARENT_PLAN, [ROOT_ROW, CHILD_ROW, AMENDED_CHILD_ROW], "Write the parser and its tests"),
+        (PARENT_PLAN, "I-1-root", [ROOT_ROW, CHILD_ROW], "Change the application"),
+        (
+            f"{OLD_CHILD}/P-3-CLA-CO5.5",
+            OLD_CHILD,
+            [ROOT_ROW, {"branch": OLD_CHILD, "goal": "Write the parser"}],
+            "Write the parser",
+        ),
+        (CHILD_PLAN, PARENT_PLAN, [ROOT_ROW], None),
+    ],
+    ids=["child", "amended-child", "root-plan", "old-form-child", "child-without-a-row"],
+)
+def test_an_execution_reads_the_intent_recorded_for_its_own_plan(
+    tmp_path: Path, plan_branch: str, intent_branch: str, rows: list[dict], goal: str | None
+) -> None:
+    ledger = tmp_path / "holon-knowledge/ledger"
+    ledger.mkdir(parents=True)
+    plan_row = {"plan_id": plan_branch.rsplit("/", 1)[-1], "intent_branch": f"{intent_branch}/_"}
+    (ledger / "plans.jsonl").write_text(json.dumps(plan_row) + "\n", encoding="utf-8")
+    (ledger / "intents.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+    run = ExecutionRun(ExecutionArgs(f"{plan_branch}/_", "claude-agent", "claude-opus-5-5", None))
+    run.repo_dir = str(tmp_path)
+
+    run.load_plan()
+
+    assert run.intent_data.get("goal") == goal
+
+
+def test_a_child_without_a_readable_intent_row_is_reported(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    run = ExecutionRun(ExecutionArgs(f"{CHILD_PLAN}/_", "claude-agent", "claude-opus-5-5", None))
+    run.repo_dir = str(tmp_path)
+
+    run.load_plan()
+
+    assert run.intent_data == {"branch": f"{PARENT_PLAN}/_"}
+    assert f"no readable intents row for sub-intent branch '{CHILD_PLAN}'" in capsys.readouterr().err

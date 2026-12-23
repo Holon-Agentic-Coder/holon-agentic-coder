@@ -567,6 +567,7 @@ def test_symbol_and_reused_path_absent_from_a_too_large_pull_request_are_unmet(
 def test_an_unreadable_patch_leaves_unproven_criteria_unchecked_without_a_rewrite(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
     full_diff_answer: SimpleNamespace,
     files_listing: SimpleNamespace | None,
     failure_text: str,
@@ -594,6 +595,12 @@ def test_an_unreadable_patch_leaves_unproven_criteria_unchecked_without_a_rewrit
     assert comment_body.count("- not checked: ") == 2
     assert "- unmet: " not in comment_body
     assert "Acceptance criteria partially met" in comment_body
+    assert state["status"] == "not_ready"
+    assert state["cause"] == acceptance["cause"]
+    assert state["next_action"] == f"clear the cause and rerun holon flow: {state['cause']}"
+    stderr = capsys.readouterr().err
+    assert f"Acceptance criteria not checked: {state['cause']}" in stderr
+    assert "Unmet acceptance criteria" not in stderr
 
 
 def test_a_partly_read_patch_ticks_only_the_symbol_it_proves(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -635,7 +642,7 @@ def test_an_unreadable_patch_does_not_block_criteria_that_are_already_proven(
 
 
 def test_a_missing_path_beside_an_unreadable_symbol_still_rewrites_the_closing_keyword(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     gh = RecordingGh(pr_body=CLOSING_PR_BODY, issue_body=f"- [ ] Add `src/absent.py`\n- [ ] {UNPROVEN_SYMBOL}\n")
     gh.full_diff_answer = _failed_answer("HTTP 404: Not Found")
@@ -648,6 +655,12 @@ def test_a_missing_path_beside_an_unreadable_symbol_still_rewrites_the_closing_k
     state = json.loads(Path(result["state_file"]).read_text(encoding="utf-8"))
     assert state["acceptance_verification"]["unmet_boxes"] == ["Add `src/absent.py`"]
     assert state["acceptance_verification"]["unreadable_boxes"] == [UNPROVEN_SYMBOL]
+    assert "HTTP 404: Not Found" in state["cause"]
+    assert state["cause"] in state["next_action"] and "follow-up slice" in state["next_action"]
+    stderr = capsys.readouterr().err
+    assert f"Acceptance criteria not checked: {state['cause']}" in stderr
+    unmet_list = stderr.partition("Unmet acceptance criteria (follow-up slice required):\n")[2]
+    assert unmet_list.splitlines() == ["  - Add `src/absent.py`"]
 
 
 def test_a_missing_plain_path_decides_a_criterion_that_also_names_an_unreadable_reused_path(

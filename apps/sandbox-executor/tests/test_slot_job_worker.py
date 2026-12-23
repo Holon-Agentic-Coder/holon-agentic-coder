@@ -174,6 +174,13 @@ def test_an_issue_without_checkboxes_is_verified(tmp_path: Path, worktree: Path)
         "1. [ ] open item",
         "2) [ ] open item",
         "\t- [ ] open item",
+        "> - [ ] open item",
+        "> [!NOTE]\n> - [ ] open item",
+        ">> 1. [ ] open item",
+        "> + [ ] open item",
+        "1. - [ ] open item",
+        "- + [ ] open item",
+        "- > - [ ] open item",
     ],
 )
 @pytest.mark.parametrize("in_comment", [False, True])
@@ -234,6 +241,15 @@ def test_every_unticked_criterion_is_named_on_one_line(tmp_path: Path, worktree:
         (("- ```cmd``` runs it\n- [ ] real\n",), False),
         (("~~~ `info`\n- [ ] sample\n~~~\n- [ ] real\n",), False),
         (("    ```\n- [ ] real\n",), False),
+        (("> ```\n> code\n> ```\n> - [ ] real\n",), False),
+        (("> ```\n> code\n\n- [ ] real\n",), False),
+        (("```\n> - [ ] sample\n1. - [ ] sample\n```\n",), True),
+        (("-\n  ```\n  code\n     ```\n  - [ ] real\n  ```bash\n  code\n  ```\n",), False),
+        (("-\n  ```\n  - [ ] sample\n  ```\n",), True),
+        (("text\u2028```\n- [ ] real\n```\n",), False),
+        (("text\v```\n- [ ] real\n```\n",), False),
+        (("```\r\n- [ ] sample\r\n```\r\n- [ ] real\r\n",), False),
+        (("```\n```\u00a0\n```\n- [ ] real\n```\n",), False),
     ],
 )
 def test_only_unticked_boxes_outside_a_fence_count(

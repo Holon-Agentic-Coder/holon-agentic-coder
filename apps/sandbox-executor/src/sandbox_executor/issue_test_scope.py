@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import ast
+import importlib.util
 import itertools
 import re
 from collections.abc import Collection, Sequence
 from pathlib import Path, PurePosixPath
 
-from sandbox_executor.intent_scope_graph import imported_modules, is_test_path, module_name
+from sandbox_executor.intent_scope_graph import is_test_path, module_name, parse_python_trees
 from sandbox_executor.issue_scope import InferredFile
 
 _TESTS_WORD = re.compile(r"\b(?:test|tests|tested|testing)\b", re.IGNORECASE)
@@ -83,13 +85,34 @@ def _first_free_path(directory: PurePosixPath, module: str, taken_casefolded: Co
     return next(candidate for candidate in candidates if candidate.casefold() not in taken_casefolded)
 
 
+def _from_import_base(node: ast.ImportFrom, importer: str) -> str | None:
+    if not node.level:
+        return node.module
+    package = module_name((PurePosixPath(importer).parent / "__init__.py").as_posix())
+    try:
+        return importlib.util.resolve_name("." * node.level + (node.module or ""), package)
+    except ImportError:
+        return None
+
+
+def _imported_names(tree: ast.Module, importer: str, tracked_modules: Collection[str]) -> set[str]:
+    names: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            names.update(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and (base := _from_import_base(node, importer)):
+            members = (f"{base}.{alias.name}" for alias in node.names)
+            # why: a name imported from a package can be one of its sub-modules, and then the package is not imported
+            names.update(member if member in tracked_modules else base for member in members)
+    return names
+
+
 def _imports_by_test_file(tracked: Collection[str], worktree: str) -> dict[str, set[str]]:
-    return {
-        path: imported_modules(worktree, path)
-        for path in tracked
-        # why: a tracked symlink can point outside the worktree, and no file outside it is read
-        if _is_test_file(path) and not Path(worktree, path).is_symlink()
-    }
+    # why: a tracked symlink can point outside the worktree, and no file outside it is read
+    test_files = [path for path in tracked if _is_test_file(path) and not Path(worktree, path).is_symlink()]
+    tracked_modules = {module for path in tracked if (module := module_name(path))}
+    trees = parse_python_trees(worktree, test_files)
+    return {path: _imported_names(tree, path, tracked_modules) for path, tree in trees.items()}
 
 
 def _new_test_file(

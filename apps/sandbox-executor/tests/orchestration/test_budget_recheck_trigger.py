@@ -97,11 +97,15 @@ def test_without_a_record_every_flow_pr_is_rechecked_once_and_the_failing_one_is
 
     assert outcome == TriggerOutcome(base_commit, (NO_RECORDED_BASE,), 1, flagged=(7,))
     assert outcome.lines == (
-        f"budget re-check: base {base_commit} changed {NO_RECORDED_BASE}; flow pull requests checked: 1",
+        f"budget re-check: base {base_commit} has no recorded base commit before it; flow pull requests checked: 1",
         "budget re-check: pull request #7 flagged rerun_from=review",
     )
     [body] = gh.comments[7]
     assert body.startswith(MARKER_FORMAT.format(head=head, base=base_commit))
+    base_line = (
+        f"Base commit `{base_commit}`; no recorded base commit before it, so the changed configuration is not known."
+    )
+    assert base_line in body.splitlines()
     for expected in (f"`{FEATURE}`: 8 lines, limit 5", f"`{head}`", f"`{base_commit}`", "rerun_from=review"):
         assert expected in body
     assert json.loads(trigger.state_file.read_text(encoding="utf-8")) == {"base": "main", "base_commit": base_commit}
@@ -140,6 +144,10 @@ def test_a_budget_tightening_merge_flags_the_pr_and_the_marker_stops_a_repeat(wo
     outcome = run_budget_recheck(trigger)
 
     assert outcome == TriggerOutcome(base_commit, (MODULE_BUDGET_CONFIG,), 1, flagged=(7,))
+    assert outcome.lines[0] == (
+        f"budget re-check: base {base_commit} changed {MODULE_BUDGET_CONFIG}; flow pull requests checked: 1"
+    )
+    assert f"Base commit `{base_commit}`; changed configuration: `{MODULE_BUDGET_CONFIG}`." in gh.comments[7][0]
     trigger.state_file.write_text(record_before_the_merge, encoding="utf-8")
     assert run_budget_recheck(trigger) == outcome
     assert len(gh.comments[7]) == 1
@@ -228,6 +236,69 @@ def test_a_comment_failure_keeps_the_record_so_the_next_poll_retries(work: Path)
     assert run_budget_recheck(trigger).flagged == (7,)
     assert len(gh.comments[7]) == 1
     assert json.loads(trigger.state_file.read_text(encoding="utf-8"))["base_commit"] == base_commit
+
+
+def test_a_held_back_record_repeats_the_comment_only_after_another_watched_change(work: Path):
+    gh, trigger = _fake_gh_and_trigger(work)
+    head = _open_flow_pr(work, gh, 7, {FEATURE: LINE * 8})
+    gh.rows.append(_row(8, head, branch=OTHER_FLOW_BRANCH))
+    flagged_base = commit_on(work, "main", TIGHTER_BUDGET, "tighten budget")
+    assert run_budget_recheck(trigger).flagged == (7,)
+    for number in range(2):
+        commit_on(work, "main", {"README.md": f"unrelated {number}\n"}, "unrelated merge")
+
+        outcome = run_budget_recheck(trigger)
+
+        assert (outcome.flagged, len(outcome.failures)) == ((7,), 1)
+        assert outcome.failures[0].startswith("pull request #8:")
+    assert [body.splitlines()[0] for body in gh.comments[7]] == [MARKER_FORMAT.format(head=head, base=flagged_base)]
+    assert trigger.state_file.exists() is False
+    watched_base = commit_on(work, "main", {"ruff.toml": "line-length = 120\n"}, "lint config merge")
+    assert run_budget_recheck(trigger).flagged == (7,)
+    assert [body.splitlines()[0] for body in gh.comments[7]][1:] == [MARKER_FORMAT.format(head=head, base=watched_base)]
+
+
+def test_a_marker_of_another_head_or_an_unknown_base_does_not_stop_the_comment(work: Path):
+    gh, trigger = _fake_gh_and_trigger(work)
+    head = _open_flow_pr(work, gh, 7, {FEATURE: LINE * 8})
+    base_commit = commit_on(work, "main", TIGHTER_BUDGET, "tighten budget")
+    gh.comments[7] = [
+        MARKER_FORMAT.format(head="a" * 40, base=base_commit),
+        MARKER_FORMAT.format(head=head, base="b" * 40),
+        MARKER_FORMAT.format(head=head, base="abc"),
+    ]
+
+    assert run_budget_recheck(trigger).flagged == (7,)
+
+    assert len(gh.comments[7]) == 4
+    assert gh.comments[7][3].startswith(MARKER_FORMAT.format(head=head, base=base_commit))
+
+
+def test_a_pr_whose_merged_budget_is_malformed_is_a_named_failure_that_keeps_the_record(work: Path):
+    gh, trigger = _fake_gh_and_trigger(work)
+    _open_flow_pr(work, gh, 7, {FEATURE: LINE * 12})
+    _open_flow_pr(work, gh, 8, {MODULE_BUDGET_CONFIG: "{not json"})
+
+    outcome = run_budget_recheck(trigger)
+
+    assert (outcome.checked, outcome.flagged, outcome.conflicts) == (2, (7,), ())
+    [failure] = outcome.failures
+    assert failure.startswith(f"pull request #8: {MODULE_BUDGET_CONFIG} in the merged tree is malformed")
+    assert outcome.lines[-1].startswith("budget re-check failed: pull request #8:")
+    assert (list(gh.comments), trigger.state_file.exists()) == ([7], False)
+
+
+def test_a_malformed_budget_merged_to_the_base_fails_the_pr_without_a_flag(work: Path):
+    gh, trigger = _fake_gh_and_trigger(work)
+    _open_flow_pr(work, gh, 7, {FEATURE: LINE * 8})
+    commit_on(work, "main", {MODULE_BUDGET_CONFIG: "{not json"}, "malformed budget")
+
+    outcome = run_budget_recheck(trigger)
+
+    assert (outcome.checked, outcome.flagged, outcome.conflicts) == (1, (), ())
+    [failure] = outcome.failures
+    assert failure.startswith("pull request #7:")
+    assert (gh.written, trigger.state_file.exists()) == ([], False)
 
 
 @pytest.mark.parametrize("verb", ["pr list", "pr view"])

@@ -44,6 +44,7 @@ NO_RECORDED_BASE = "no recorded base commit"
 _LISTED_FIELDS = "number,headRefName,baseRefName,headRefOid"
 _MAX_FAILURE_CHARS = 500
 _COMMIT = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
+_MARKER = re.compile(MARKER_FORMAT.format(head="([0-9a-f]+)", base="([0-9a-f]+)"))
 _PRINTABLE_PATH = re.compile(r"[A-Za-z0-9_./-]+")
 _BASE_BRANCH = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]*")
 _REPOSITORY = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9_.-]+")
@@ -70,7 +71,12 @@ class TriggerOutcome:
 
     @property
     def lines(self) -> tuple[str, ...]:
-        summary = f"budget re-check: base {self.base_commit} changed {_changed_config_text(self.changed_paths)}"
+        change = (
+            f"has {NO_RECORDED_BASE} before it"
+            if NO_RECORDED_BASE in self.changed_paths
+            else f"changed {_changed_config_text(self.changed_paths)}"
+        )
+        summary = f"budget re-check: base {self.base_commit} {change}"
         return (
             *((f"{summary}; flow pull requests checked: {self.checked}",) if self.changed_paths else ()),
             *(
@@ -98,8 +104,6 @@ def watched_config_paths(paths: Iterable[str]) -> tuple[str, ...]:
 
 
 def _changed_config_text(changed: Sequence[str]) -> str:
-    if NO_RECORDED_BASE in changed:
-        return NO_RECORDED_BASE
     named = [path for path in changed if _PRINTABLE_PATH.fullmatch(path)]
     unnamed = len(changed) - len(named)
     return ", ".join([*named, *([f"{unnamed} with unprintable names"] if unnamed else [])])
@@ -112,12 +116,17 @@ def comment_body(result: RecheckResult, base_commit: str, changed: Sequence[str]
     unlisted = len(result.violations) - len(listed)
     if unlisted:
         bullets.append(f"- and {unlisted} more modules over their limit")
+    change = (
+        f"{NO_RECORDED_BASE} before it, so the changed configuration is not known"
+        if NO_RECORDED_BASE in changed
+        else f"changed configuration: `{_changed_config_text(changed)}`"
+    )
     return "\n".join(
         [
             MARKER_FORMAT.format(head=result.head_sha, base=base_commit),
             "**The module budget re-check failed on the merged result.**",
             "",
-            f"Base commit `{base_commit}`; changed configuration: `{_changed_config_text(changed)}`.",
+            f"Base commit `{base_commit}`; {change}.",
             "",
             f"Head commit `{result.head_sha}` merged with that base exceeds the module budget:",
             "",
@@ -226,6 +235,23 @@ def _fetch_flow_pr_heads(trigger: RecheckTrigger, failures: list[str]) -> list[t
     return fetched
 
 
+def _has_same_watched_config(trigger: RecheckTrigger, marked_base: str, base_commit: str) -> bool:
+    if not _COMMIT.fullmatch(marked_base) or resolve_ref(trigger.repo_dir, f"{marked_base}^{{commit}}") is None:
+        return False
+    return not watched_config_paths(net_changed_paths(trigger.repo_dir, marked_base, base_commit, exclude=()))
+
+
+def _is_already_flagged(
+    trigger: RecheckTrigger, comments: list[Any], head_commit: str | None, base_commit: str
+) -> bool:
+    bodies = [str(comment.get("body") or "") for comment in comments if isinstance(comment, dict)]
+    marked_bases = {base for body in bodies for head, base in _MARKER.findall(body) if head == head_commit}
+    if base_commit in marked_bases:
+        return True
+    # why: a failure holds the record back, so a later base with the same watched config must not repeat the comment
+    return any(_has_same_watched_config(trigger, marked_base, base_commit) for marked_base in sorted(marked_bases))
+
+
 def _flag_stale_pr(
     trigger: RecheckTrigger, number: int, result: RecheckResult, base_commit: str, changed: Sequence[str]
 ) -> None:
@@ -233,8 +259,7 @@ def _flag_stale_pr(
     comments = viewed.get("comments") if isinstance(viewed, dict) else None
     if not isinstance(comments, list):
         raise RecheckError(f"gh pr view returned no comment list for pull request #{number}")
-    marker = MARKER_FORMAT.format(head=result.head_sha, base=base_commit)
-    if any(isinstance(comment, dict) and marker in str(comment.get("body") or "") for comment in comments):
+    if _is_already_flagged(trigger, comments, result.head_sha, base_commit):
         return
     body = comment_body(result, base_commit, changed)
     # why: this is the trigger's only write, so it is the one gh call that cannot pass guard_read_only_gh_args

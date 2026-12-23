@@ -10,7 +10,7 @@ from sandbox_executor.flow.github.adapter_runner import GhResult
 from sandbox_executor.flow.github.issues import GitHubIssues
 from sandbox_executor.issue_blockers import blockers_refusal, load_open_blockers, open_blockers
 
-LOGGER_NAME = "sandbox_executor.issue_blockers"
+LOGGER_NAME = "sandbox_executor.flow.github.issues"
 
 
 class _ScriptedGh:

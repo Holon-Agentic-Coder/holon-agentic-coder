@@ -19,7 +19,11 @@ def _back_up_uncommitted_worktree_edits(context: FlowContext, resumed_from: Flow
         return
     try:
         uncommitted_paths = _uncommitted_resolver_paths(worktree)
-    except _BACKUP_FAILURES:
+    except _BACKUP_FAILURES as read_failure:
+        context.log(
+            "Warning: the uncommitted changes in the worktree could not be read before the resumed stage "
+            f"'{resumed_from.value}' ({read_failure}); no copy of them was saved. The run continues."
+        )
         return
     if not uncommitted_paths:
         return

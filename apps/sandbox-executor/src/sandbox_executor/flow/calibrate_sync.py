@@ -177,12 +177,10 @@ def _dirty_paths(repo_dir: str) -> list[str] | None:
     return _dirty_worktree_paths(status.stdout)
 
 
-def _uncommitted_paths_before_restore(context: FlowContext, commit_ledger_rows: bool) -> list[str]:
-    if commit_ledger_rows:
-        _commit_pending_ledger_rows(context, context.review_iterations_done, "run exit", push=False)
+def _uncommitted_paths_before_restore(repo_dir: str, ledger_rows_committed: bool) -> list[str]:
+    dirty_paths = _dirty_paths(repo_dir) or []
     # why: after the run-exit commit attempt any engine row still dirty was not committed, so it is named too
-    dirty_paths = _dirty_paths(context.target_worktree) or []
-    if commit_ledger_rows:
+    if ledger_rows_committed:
         return dirty_paths
     ledger_paths = select_ledger_commit_paths(dirty_paths)
     return [path for path in dirty_paths if path not in ledger_paths]
@@ -209,7 +207,9 @@ def restore_starting_branch(context: FlowContext, *, commit_ledger_rows: bool = 
     if context.dry_run or not target:
         return
     repo_dir = context.target_worktree
-    uncommitted_before = _uncommitted_paths_before_restore(context, commit_ledger_rows)
+    if commit_ledger_rows:
+        _commit_pending_ledger_rows(context, context.review_iterations_done, "run exit", push=False)
+    uncommitted_before = _uncommitted_paths_before_restore(repo_dir, commit_ledger_rows)
     if target == context.execution_branch:
         _log_uncommitted_paths_after_restore(context, uncommitted_before, uncommitted_before)
         context.log(f"Stage 5: the flow started on '{target}'; nothing to restore.")

@@ -25,6 +25,7 @@ HAND_EDIT = "z = 'edited by hand'\n"
 HAND_EDITED_PATHS = (APP, OTHER, UNTRACKED)
 FINDING = "Warning: uncommitted changes were found in the worktree before the resumed stage 'review'"
 NOT_SAVED = "no copy of them could be saved"
+UNREADABLE = "Warning: the uncommitted changes in the worktree could not be read before the resumed stage"
 SYNC_STOPPED_THE_RUN = "the flow-start target sync stopped the run"
 
 
@@ -96,21 +97,31 @@ def test_nothing_is_saved_or_logged(
     assert _repository_state(work) == state_before
 
 
-@pytest.mark.parametrize("is_a_directory", [False, True], ids=["missing directory", "not a git checkout"])
-def test_a_missing_or_unreadable_worktree_is_left_to_the_run_guards(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, is_a_directory: bool
-) -> None:
-    # why: a temporary directory placed inside some checkout would otherwise be read as that checkout
-    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path))
+def test_a_missing_worktree_is_left_to_the_run_guards(tmp_path: Path) -> None:
     worktree = tmp_path / "no-checkout"
-    if is_a_directory:
-        worktree.mkdir()
     context = _context(worktree)
 
     _back_up_uncommitted_worktree_edits(context, FlowStage.REVIEW)
 
     assert context.logs == []
-    assert worktree.is_dir() == is_a_directory
+    assert not worktree.exists()
+
+
+def test_an_unreadable_worktree_logs_the_reason_and_lets_the_run_continue(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # why: a temporary directory placed inside some checkout would otherwise be read as that checkout
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path))
+    worktree = tmp_path / "no-checkout"
+    worktree.mkdir()
+    context = _context(worktree)
+
+    _back_up_uncommitted_worktree_edits(context, FlowStage.REVIEW)
+
+    (unreadable_line,) = context.logs
+    assert f"{UNREADABLE} 'review' (git status failed: " in unreadable_line
+    assert "no copy of them was saved. The run continues." in unreadable_line
+    assert list(worktree.iterdir()) == []
 
 
 @pytest.mark.parametrize(

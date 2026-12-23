@@ -155,6 +155,16 @@ def _skip_reason(item: dict[str, Any]) -> str | None:
     return None
 
 
+def _total_beyond_items(listing: object) -> int | None:
+    if not isinstance(listing, dict):
+        return None
+    items = listing.get("items")
+    total = listing.get("totalCount")
+    if not isinstance(items, list) or not isinstance(total, int) or isinstance(total, bool):
+        return None
+    return total if total > len(items) else None
+
+
 @dataclass
 class ProjectCardFeed:
     gh: GhRunner
@@ -170,10 +180,7 @@ class ProjectCardFeed:
     def read_intent_cards(self) -> tuple[dict[str, object], ...]:
         items = _event_hub_board_items(self.event_client, self.repo) if self.event_client is not None else None
         if items is None:
-            project_owner, project_number = self.project
-            args = ["project", "item-list", str(project_number), "--owner", project_owner]
-            payload = gh_payload(self.gh, [*args, "--format", "json", "--limit", ITEM_LIMIT])
-            items = payload.get("items") if isinstance(payload, dict) else None
+            items = self._project_items()
         if not isinstance(items, list):
             return ()
         if self.only_cards is not None:
@@ -200,6 +207,18 @@ class ProjectCardFeed:
 
     def read_finished_flows(self) -> tuple[dict[str, object], ...]:
         return ()
+
+    def _project_items(self) -> object:
+        project_owner, project_number = self.project
+        args = ["project", "item-list", str(project_number), "--owner", project_owner, "--format", "json", "--limit"]
+        listing = gh_payload(self.gh, [*args, ITEM_LIMIT])
+        total = _total_beyond_items(listing)
+        if total is not None:
+            listing = gh_payload(self.gh, [*args, str(total)])
+            # why: items added between the two listings can cut the second one off as well
+            if _total_beyond_items(listing) is not None and len(listing["items"]) >= total:
+                return None
+        return listing.get("items") if isinstance(listing, dict) else None
 
     def _read_only_cards(self, items: list[object], only_cards: frozenset[int]) -> tuple[dict[str, object], ...]:
         by_number = self._named_repo_issues(items, only_cards)

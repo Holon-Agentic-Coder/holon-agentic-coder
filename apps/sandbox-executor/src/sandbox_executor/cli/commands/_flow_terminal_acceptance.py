@@ -12,6 +12,7 @@ from sandbox_executor.cli.commands._flow_terminal_acceptance_failure import (
 from sandbox_executor.cli.commands._flow_terminal_gate import TerminalVerdict
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.github.adapter import GitHubAdapter, parse_gh_json
+from sandbox_executor.flow.github.pr_body_limit import file_list_within_body_limit
 from sandbox_executor.flow.pr_changed_files import (
     PullRequestPatch,
     read_head_changed_paths,
@@ -266,7 +267,10 @@ def _rewrite_closing_to_refs(adapter: GitHubAdapter, pr_number: str, issue_numbe
         return False
     body = str(data.get("body") or "")
     updated = re.sub(rf"\b{_CLOSING_KEYWORDS}\s+#{issue_number}\b", f"Refs #{issue_number}", body, flags=re.IGNORECASE)
-    return updated != body and adapter.gh(["pr", "edit", str(pr_number), "--body", updated]).returncode == 0
+    if updated == body:
+        return False
+    bounded = file_list_within_body_limit(updated)
+    return adapter.gh(["pr", "edit", str(pr_number), "--body", bounded]).returncode == 0
 
 
 def _acceptance_result(

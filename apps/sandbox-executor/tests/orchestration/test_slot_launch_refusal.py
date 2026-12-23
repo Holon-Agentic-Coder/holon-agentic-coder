@@ -73,7 +73,12 @@ class _PassingReadiness:
 
 
 class _RefusingPlainLauncher(SubprocessLauncher):
+    def __init__(self) -> None:
+        super().__init__()
+        self.launched: list[str] = []
+
     def launch(self, row: SlotRow, child_env: dict[str, str]) -> LaunchedChild:
+        self.launched.append(row.slot_id)
         return LaunchedChild(poll=lambda: 1)
 
 
@@ -85,6 +90,7 @@ class _Harness(SlotRig):
         self.now = 1_000.0
         self.spawn = _FlowSpawn()
         self.readiness = _PassingReadiness()
+        self.refusals = SlotCardParking(self.state_dir / LAUNCH_REFUSALS_DIR)
         self._flow_state_dir = tmp_path / "flow-state"
         self._intent = tmp_path / "intent.json"
         self._intent.write_text(json.dumps({"slug": "drafted-slug"}), encoding="utf-8")
@@ -123,9 +129,6 @@ class _Harness(SlotRig):
 
     def launch_details(self) -> list[tuple[str, str]]:
         return [(row["outcome"], row["detail"]) for row in self.stage_rows("launch")]
-
-    def refusal_store(self) -> SlotCardParking:
-        return SlotCardParking(self.state_dir / LAUNCH_REFUSALS_DIR)
 
 
 @pytest.fixture
@@ -182,7 +185,7 @@ def test_a_child_that_wrote_nothing_keeps_the_bare_launch_refused_detail(
     harness.pass_after()
     assert harness.launch_details() == [("stopped", "launch refused")]
     assert capsys.readouterr().err == " \n\n"
-    assert harness.refusal_store().load()[_CARD].attempts == 1
+    assert harness.refusals.load()[_CARD].attempts == 1
 
 
 def test_a_long_refusal_is_cut_to_its_last_lines_and_the_length_bound() -> None:
@@ -225,7 +228,7 @@ def test_an_unchanged_card_is_launched_at_most_the_attempt_cap_while_readiness_k
     assert park_row["detail"] == "launch_refused; flow: coverage record refused; attempts 3/3; cap reached"
     assert (park_row["card_id"], park_row["slot_id"], park_row["outcome"]) == (_CARD, _SLOT, "stopped")
     assert [row["stage"] for row in harness.stage_rows()][-2:] == ["launch", "park"]
-    assert harness.refusal_store().load()[_CARD].cause == CAUSE_LAUNCH_REFUSED
+    assert harness.refusals.load()[_CARD].cause == CAUSE_LAUNCH_REFUSED
 
 
 def test_the_refusal_count_holds_across_new_orchestrators_over_the_same_state_dir(harness: _Harness) -> None:
@@ -243,19 +246,19 @@ def test_a_changed_card_starts_the_refusal_count_over(harness: _Harness) -> None
     harness.cards[0]["body"] = "v2"
     harness.pass_after()
     assert harness.spawn.launches == DEFAULT_CARD_MAX_ATTEMPTS + 1
-    assert harness.refusal_store().load()[_CARD].attempts == 1
+    assert harness.refusals.load()[_CARD].attempts == 1
     harness.readiness.written_at = harness.now
     harness.pass_after()
     assert harness.spawn.launches == DEFAULT_CARD_MAX_ATTEMPTS + 2
-    assert harness.refusal_store().load()[_CARD].attempts == 1
+    assert harness.refusals.load()[_CARD].attempts == 1
 
 
 def test_a_launch_that_survives_clears_the_refusal_record(harness: _Harness) -> None:
     harness.pass_after()
-    assert harness.refusal_store().load()[_CARD].attempts == 1
+    assert harness.refusals.load()[_CARD].attempts == 1
     harness.spawn.exit_code = None
     payload = harness.pass_after(_PAST_BACK_OFF)
-    assert harness.refusal_store().load() == {}
+    assert harness.refusals.load() == {}
     assert [outcome for outcome, _ in harness.launch_details()] == ["stopped", "advanced"]
     assert payload["slots"] == [{"slot_id": _SLOT, "state": "running", "entry_id": _CARD, "runner_class": "local"}]
     capture = harness.state_dir / "launch-stderr" / f"{_SLOT}-c{_CARD}.2.log"
@@ -263,9 +266,11 @@ def test_a_launch_that_survives_clears_the_refusal_record(harness: _Harness) -> 
 
 
 def test_a_refused_plain_launch_records_no_card_failure(harness: _Harness) -> None:
-    harness.orchestrator = harness.new_orchestrator(_RefusingPlainLauncher())
+    plain_launcher = _RefusingPlainLauncher()
+    harness.orchestrator = harness.new_orchestrator(plain_launcher)
     harness.pass_after()
     harness.pass_after(1.0)
+    assert plain_launcher.launched == [_SLOT, _SLOT]
     assert [row["outcome"] for row in harness.ledger_rows("launch")] == ["failed", "failed"]
     assert harness.stage_rows("launch", "park") == []
     assert not (harness.state_dir / LAUNCH_REFUSALS_DIR).exists()
@@ -300,7 +305,7 @@ def test_a_card_whose_refusal_was_cleared_is_listed_as_waiting_again(harness: _H
     payload = harness.pass_after(1.0)
     assert payload["queue"] == _queued("waiting")
     assert payload["all_idle"] is True
-    assert harness.refusal_store().load() == {}
+    assert harness.refusals.load() == {}
     assert harness.spawn.launches == 1
 
 

@@ -210,7 +210,7 @@ def evaluate_merged_budget(
 def _summarise(base_ref: str, results: Sequence[RecheckResult]) -> str:
     counts = Counter(result.status for result in results)
     tally = ", ".join(f"{counts[status]} {status}" for status in get_args(RecheckStatus))
-    return f"{len(results)} pull requests checked against {base_ref}: {tally}"
+    return f"pull requests checked against {base_ref}: {len(results)} ({tally})"
 
 
 def recheck_open_prs(
@@ -224,7 +224,7 @@ def recheck_open_prs(
     if old_base is not None:
         changed = changed_hygiene_paths(repo_dir, old_base, base_ref, (*DEFAULT_HYGIENE_CONFIG_PATHS, config_path))
         if not changed:
-            unchanged = f"no hygiene configuration changed from {old_base} to {base_ref}: 0 pull requests checked"
+            unchanged = f"no hygiene configuration changed from {old_base} to {base_ref}; pull requests checked: 0"
             return RecheckReport((), (), unchanged)
     results = tuple(
         evaluate_merged_budget(repo_dir, base_ref, head, config_path, number) for number, head in pr_targets

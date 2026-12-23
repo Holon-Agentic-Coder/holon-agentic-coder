@@ -939,6 +939,16 @@ budget:
   Rows that are not a successful executed run (decomposition, over budget, failed, empty diff) carry none of these keys,
   and a superseding row drops them all. Old readers ignore the keys. The review loop's own `test_source` values (`"ci"`,
   `"ci_head"`, `"resolver_evidence"`, `"stage_3"`, `"review_local"`) go to the review evidence, not this row.
+- `self_check_hits_found`, `self_check_hits_remaining`, `self_check_seconds`: _(Optional; only on the executor's own
+  `success` summary row, when the Stage 3 self-check ran)_ The executor runs a deterministic self-check on the changes
+  against the plan tip after the empty-diff guard and before the tests are measured. `self_check_hits_found` is the
+  number of hits before the single repair turn. `self_check_hits_remaining` is the number after the one re-check: equal
+  to the found number when the turn fixed nothing or could not run, and `0` when there was no hit, in which case no turn
+  starts. `self_check_seconds` is the wall-clock seconds from the first check to the end of the re-check, the repair
+  turn included, with one decimal. The values are advisory and never change `status`. A row the executor writes for a
+  run that is not a successful executed run (failed turn, empty or unverified diff, decomposition, over budget) carries
+  none of the keys. A superseding row repeats the three keys of the row it supersedes, whatever its own `status`: the
+  row builders drop only the test measurement keys. Old readers ignore the keys.
 - `sub_intents`: _(Historic `decomposed` rows only)_ The plan's sub-intent list as the executor once copied it, each
   `{slug, description, goal}`. New rows never carry it and the flow no longer reads it.
 - `created_at`: Creation timestamp.

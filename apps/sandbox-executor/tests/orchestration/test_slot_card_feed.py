@@ -5,6 +5,7 @@ import subprocess
 from collections.abc import Sequence
 from pathlib import Path
 
+import pytest
 from sandbox_executor.orchestration.slot_card_feed import ProjectCardFeed, blocked_refs, is_parent_card
 from sandbox_executor.orchestration.work_queue import WorkEntry
 
@@ -31,6 +32,26 @@ class _Gh:
     def __call__(self, args: Sequence[str]) -> subprocess.CompletedProcess[str]:
         self.calls.append(list(args))
         return subprocess.CompletedProcess(list(args), self.returncode, self.stdout, "")
+
+
+class _BoardGh:
+    def __init__(self, size: int, *, second_answer: tuple[str, int] | None = None, growth: int = 0) -> None:
+        self.items = [_item(number, status="Todo") for number in range(1, size)] + [_item(size)]
+        self.second_answer = second_answer
+        self.growth = growth
+        self.limits: list[int] = []
+
+    def __call__(self, args: Sequence[str]) -> subprocess.CompletedProcess[str]:
+        limit = int(args[args.index("--limit") + 1])
+        self.limits.append(limit)
+        if len(self.limits) == 2:
+            if self.second_answer is not None:
+                stdout, returncode = self.second_answer
+                return subprocess.CompletedProcess(list(args), returncode, stdout, "")
+            size = len(self.items)
+            self.items += [_item(number, status="Todo") for number in range(size + 1, size + self.growth + 1)]
+        stdout = json.dumps({"items": self.items[:limit], "totalCount": len(self.items)})
+        return subprocess.CompletedProcess(list(args), 0, stdout, "")
 
 
 def _cards_of(tmp_path: Path, *items: object) -> tuple[dict[str, object], ...]:
@@ -226,3 +247,49 @@ def test_unfiltered_feed_retains_blocked_cards_and_emits_no_reports(tmp_path: Pa
     cards = feed.read_intent_cards()
     assert [(card["entry_id"], card["blocked_by"]) for card in cards] == [("10", []), ("11", ["#21"])]
     assert reports == []
+
+
+@pytest.mark.parametrize("only_cards", [None, frozenset({250})])
+def test_a_card_beyond_the_first_limit_is_picked(tmp_path: Path, only_cards: frozenset[int] | None) -> None:
+    gh = _BoardGh(250)
+    reports: list[str] = []
+    feed = ProjectCardFeed(gh, ("owner", 2), _REPO, tmp_path, _intent_files, only_cards, reports.append)
+    assert [card["entry_id"] for card in feed.read_intent_cards()] == ["250"]
+    assert gh.limits == [200, 250]
+    assert reports == []
+
+
+@pytest.mark.parametrize("only_cards", [None, frozenset({1, 250})])
+@pytest.mark.parametrize(
+    ("second_answer", "growth"),
+    [
+        pytest.param((json.dumps({"items": [_item(250)], "totalCount": 250}), 1), 0, id="failed"),
+        pytest.param(("not json", 0), 0, id="not-json"),
+        pytest.param((json.dumps({"totalCount": 250}), 0), 0, id="without-items"),
+        pytest.param(None, 5, id="cut-off-by-growth"),
+    ],
+)
+def test_an_incomplete_second_listing_gives_no_cards_and_no_report(
+    tmp_path: Path, second_answer: tuple[str, int] | None, growth: int, only_cards: frozenset[int] | None
+) -> None:
+    gh = _BoardGh(250, second_answer=second_answer, growth=growth)
+    reports: list[str] = []
+    feed = ProjectCardFeed(gh, ("owner", 2), _REPO, tmp_path, _intent_files, only_cards, reports.append)
+    assert feed.read_intent_cards() == ()
+    assert gh.limits == [200, 250]
+    assert reports == []
+
+
+def test_a_second_listing_that_ends_below_its_limit_is_used(tmp_path: Path) -> None:
+    short_listing = json.dumps({"items": [_item(number) for number in range(1, 241)], "totalCount": 250})
+    gh = _BoardGh(250, second_answer=(short_listing, 0))
+    cards = ProjectCardFeed(gh, ("owner", 2), _REPO, tmp_path, _intent_files).read_intent_cards()
+    assert len(cards) == 240
+    assert gh.limits == [200, 250]
+
+
+def test_a_listing_without_a_total_count_is_used_as_it_is(tmp_path: Path) -> None:
+    gh = _Gh(json.dumps({"items": [_item(number) for number in range(1, 201)]}))
+    cards = ProjectCardFeed(gh, ("owner", 2), _REPO, tmp_path, _intent_files).read_intent_cards()
+    assert len(cards) == 200
+    assert len(gh.calls) == 1

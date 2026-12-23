@@ -10,7 +10,8 @@ from sandbox_executor.flow.checkpoint_discovery import get_default_checkpoint_pa
 from sandbox_executor.flow.stages.child_resume_state import _load_child_checkpoint
 from sandbox_executor.flow.stages.children import _build_child_intent, _child_context
 
-CHILD_ENTRY = {"index": 1, "slug": "child", "intent_branch": "I-1-parent--1-child/_"}
+CHILD = "I-1-parent/P-2-a-m/P-3-a-m"
+CHILD_ENTRY = {"index": 1, "slug": "child", "intent_branch": f"{CHILD}/_"}
 CHILD_PAYLOAD = {"plan_branch": "I-1-parent/P-2-a-m/_", "sub_intents": [{"goal": "Do the child"}]}
 ROOT_SCOPE = ["apps/a.py", "apps/b.py"]
 ENGINE_EXPANSION = {"path": "tests/test_a.py", "reason": "execution changed the file", "stage": "execute"}
@@ -60,10 +61,18 @@ def test_an_amended_root_scope_reaches_a_child_rebuilt_after_the_amendment():
     assert after["root_scope"] == ["apps/a.py", "tests/test_a.py"]
 
 
-def test_a_depth_two_grandchild_inherits_the_root_scope():
+@pytest.mark.parametrize(
+    ("child_plan", "grandchild_branch"),
+    [
+        (f"{CHILD}/_", f"{CHILD}/P-4-a-m/_"),
+        ("I-1-parent--1-child/P-2-g/_", "I-1-parent--1-child--1-grandchild/_"),
+    ],
+    ids=["new-form", "old-form"],
+)
+def test_a_depth_two_grandchild_inherits_the_root_scope(child_plan: str, grandchild_branch: str) -> None:
     _parent, child = _parent_and_child({"scope": ROOT_SCOPE})
-    grandchild_payload = {"plan_branch": "I-1-parent--1-child/P-2-g/_", "sub_intents": [{"goal": "Go deeper"}]}
-    grandchild_entry = {"index": 1, "slug": "grandchild", "intent_branch": "I-1-parent--1-child--1-grandchild/_"}
+    grandchild_payload = {"plan_branch": child_plan, "sub_intents": [{"goal": "Go deeper"}]}
+    grandchild_entry = {"index": 1, "slug": "grandchild", "intent_branch": grandchild_branch}
     parent = FlowContext(token_reduce=False, intent_data=child)
 
     grandchild = _build_child_intent(parent, grandchild_payload, grandchild_entry)
@@ -104,12 +113,12 @@ def _saved_child_checkpoint(tmp_path: Path, *, replan_attempts: int, scope_expan
     child_ctx = FlowContext(
         target_worktree=str(tmp_path),
         intent_data=saved_intent,
-        intent_branch="I-1-parent--1-child/_",
-        plan_branch="I-1-parent/P-2-a-m/_",
+        intent_branch=f"{CHILD}/_",
+        plan_branch=f"{CHILD}/_",
         replan_attempts=replan_attempts,
         token_reduce=False,
     )
-    path = Path(get_default_checkpoint_path(child_ctx.target_worktree, "I-1-parent--1-child"))
+    path = Path(get_default_checkpoint_path(child_ctx.target_worktree, CHILD))
     child_ctx.stage_results[FlowStage.PLAN.value] = StageResult(stage=FlowStage.PLAN, status=StageStatus.SUCCESS)
     save_checkpoint(child_ctx, str(path))
     return path

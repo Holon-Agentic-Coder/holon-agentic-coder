@@ -171,6 +171,38 @@ def test_ensure_chain_fits_accepts_a_normal_intent_and_rejects_an_oversized_one(
         ensure_chain_fits("I-1-" + "p" * 240, AGENT, MODEL)
 
 
+def test_a_child_plan_branch_reserves_room_for_its_execution_only():
+    execution_length = stage_segment_length(len(model_code(MODEL)))
+    child_plan = f"/P-{SEQ}-CLA-CO5.5/P-{SEQ}-CLA-CS5.5"
+    room = MAX_REF_LENGTH - len(CALIBRATION_SUFFIX) - len(REF_PREFIX) - execution_length - len(child_plan) - len("I-1-")
+    at_limit = f"I-1-{'p' * room}{child_plan}"
+    ensure_chain_fits(at_limit, AGENT, MODEL)
+    execution_id = build_execution_id(SEQ, at_limit, AGENT, MODEL)
+    assert len(REF_PREFIX) + len(calibration_branch(f"{at_limit}/{execution_id}/_")) == MAX_REF_LENGTH
+    with pytest.raises(RefTooLongError):
+        ensure_chain_fits(f"I-1-{'p' * (room + 1)}{child_plan}", AGENT, MODEL)
+
+
+@pytest.mark.parametrize(
+    ("execution_branch", "plan_branch", "base"),
+    [
+        ("I-1-x/P-1-a/E-2-a/_", "I-1-x/P-1-a/_", "release"),
+        ("I-1-x/P-1-a--1-kid/P-2-b/E-3-c/_", "I-1-x/P-1-a--1-kid/P-2-b/_", "release"),
+        ("I-1-x/P-1-a/P-2-b/E-3-c/_", "I-1-x/P-1-a/P-2-b/_", "I-1-x/P-1-a/_"),
+        ("I-1-x/P-1-a/E-2-a/P-3-b/E-4-c/_", "I-1-x/P-1-a/E-2-a/P-3-b/_", "I-1-x/P-1-a/E-2-a/_"),
+    ],
+)
+def test_a_review_of_a_nested_execution_uses_the_node_above_its_plan_as_base(
+    monkeypatch, execution_branch, plan_branch, base
+):
+    from sandbox_executor.cli.commands import review_fetch
+
+    monkeypatch.setattr(review_fetch, "target_branch", lambda _worktree, _plan_branch: "release")
+    assert review_fetch._plan_branch(execution_branch) == plan_branch
+    assert review_fetch._resolve_base_branch(".", plan_branch, None) == base
+    assert review_fetch._resolve_base_branch(".", plan_branch, "develop") == "develop"
+
+
 def test_calibration_branch_replaces_the_suffix_without_stripping_characters():
     assert calibration_branch("I-1-x/P-2-y/E-3-z_/_") == "I-1-x/P-2-y/E-3-z_/calibrated"
 

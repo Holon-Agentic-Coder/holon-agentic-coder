@@ -180,11 +180,13 @@ def _notify_calibrated(context: FlowContext, verdict: TerminalVerdict) -> None:
 
 
 def _report_unmet_acceptance(acceptance: dict[str, Any]) -> None:
+    unmet_boxes = acceptance.get("unmet_boxes") or []
     if cause := acceptance.get("cause"):
         print(f"Acceptance criteria not checked: {cause}", file=sys.stderr)
-        return
+        if not unmet_boxes:
+            return
     print("Unmet acceptance criteria (follow-up slice required):", file=sys.stderr)
-    for box in acceptance.get("unmet_boxes") or []:
+    for box in unmet_boxes:
         print(f"  - {box}", file=sys.stderr)
 
 
@@ -194,6 +196,8 @@ def _unmet_acceptance_state(base_state: dict[str, Any], acceptance: dict[str, An
     if unchecked_cause := acceptance.get("cause"):
         cause = unchecked_cause
         next_action = f"clear the cause and rerun holon flow: {unchecked_cause}"
+        if acceptance.get("unmet_boxes"):
+            next_action = f"{next_action}; address the unmet acceptance criteria in a follow-up slice"
     return {
         **base_state,
         "status": "not_ready",

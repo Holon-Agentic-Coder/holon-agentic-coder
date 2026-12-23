@@ -7,6 +7,8 @@ from sandbox_executor.cli.commands._flow_terminal_gate import (
     changed_paths_unreadable_cause,
 )
 
+PR_PATCH_UNREADABLE = "pr_patch_unreadable"
+
 
 def _unverified_result(issue_number: int, head_sha: str) -> dict[str, Any]:
     return {"checked": True, "all_met": False, "issue_number": issue_number, "head_sha": head_sha, "boxes": []}
@@ -26,4 +28,13 @@ def changed_paths_not_read_result(issue_number: int, head_sha: str, failure: str
         "unmet_boxes": [],
         "error": CHANGED_PATHS_UNREADABLE,
         "cause": changed_paths_unreadable_cause(failure),
+    }
+
+
+def unreadable_patch_fields(unreadable_boxes: list[str], unread_reason: str) -> dict[str, Any]:
+    single_line_reason = " ".join(unread_reason.split())
+    return {
+        "unreadable_boxes": unreadable_boxes,
+        "error": PR_PATCH_UNREADABLE,
+        "cause": f"the patch of the pull request could not be read completely: {single_line_reason}",
     }

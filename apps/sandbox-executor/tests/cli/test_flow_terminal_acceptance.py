@@ -22,6 +22,7 @@ DIFF_TOO_LARGE = SimpleNamespace(
     stderr="HTTP 406: Sorry, the diff exceeded the maximum number of files (300).\nPullRequest.diff too_large\n",
 )
 PASSING_CHECKS = json.dumps([{"name": "tests", "bucket": "pass", "state": "SUCCESS"}])
+PR_URL = "https://github.com/holon-org/holon-repo/pull/42"
 
 
 class RecordingGh:
@@ -118,6 +119,7 @@ class RecordingGh:
             "mergeable": "MERGEABLE",
             "mergeStateStatus": "CLEAN",
             "comments": [],
+            "url": PR_URL,
         }
         return SimpleNamespace(returncode=0, stdout=json.dumps(payload), stderr="")
 
@@ -172,9 +174,11 @@ def test_all_met_boxes_tick_issue_post_resolution_comment_and_mark_ready(
         "## Acceptance Criteria\n"
         "- [ ] Update `src/feature.py` with new handler\n"
         "- [ ] Tests via uv run pytest pass\n"
-        "- [ ] General readiness verified\n"
+        "- [ ] Wire `feature_handler` into the gate\n"
     )
-    gh = RecordingGh(head_sha="abc1234", issue_body=issue_body)
+    diff_paths = [CALIBRATION_PATH, "src/feature.py", "tests/test_feature.py"]
+    gh = RecordingGh(head_sha="abc1234", diff_paths=diff_paths, issue_body=issue_body)
+    gh.diff_text = "+def feature_handler():\n+    return True\n"
     notices = _wire_gate(monkeypatch, gh)
     result: dict[str, Any] = {}
 
@@ -183,7 +187,8 @@ def test_all_met_boxes_tick_issue_post_resolution_comment_and_mark_ready(
     assert exit_code == 0
     assert "- [x] Update `src/feature.py` with new handler" in gh.issue_body
     assert "- [x] Tests via uv run pytest pass" in gh.issue_body
-    assert "- [x] General readiness verified" in gh.issue_body
+    assert "- [x] Wire `feature_handler` into the gate" in gh.issue_body
+    assert gh.issue_body.startswith(f"## Pull request\n\n{PR_URL} at head `abc1234`\n\nAll 3 acceptance criteria met\n")
     assert len(gh.issue_comments) == 1
     comment_body = gh.issue_comments[0]["body"]
     assert "PR #42" in comment_body
@@ -197,9 +202,11 @@ def test_all_met_boxes_tick_issue_post_resolution_comment_and_mark_ready(
     assert state["acceptance_verification"]["all_met"] is True
     assert state["acceptance_verification"]["head_sha"] == "abc1234"
     assert len(state["acceptance_verification"]["boxes"]) == 3
+    assert state["acceptance_verification"]["verified"] is True
+    assert state["acceptance_verification"]["summary"] == "All 3 acceptance criteria met"
 
 
-def test_unmet_box_rewrites_closes_to_refs_skips_ready_and_reports_followup(
+def test_unmet_box_rewrites_closes_to_refs_names_it_on_the_issue_and_still_reports_ready(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     issue_body = "- [ ] Update `src/feature.py`\n- [ ] Add `src/missing_module.py`\n"
@@ -209,16 +216,24 @@ def test_unmet_box_rewrites_closes_to_refs_skips_ready_and_reports_followup(
 
     exit_code = apply_terminal_gate(_make_context(tmp_path), 0, result)
 
-    assert exit_code == 1
+    assert exit_code == 0
     assert "- [x] Update `src/feature.py`" in gh.issue_body
     assert "- [ ] Add `src/missing_module.py`" in gh.issue_body
+    assert gh.issue_body.startswith(
+        f"## Pull request\n\n{PR_URL} at head `deadbeef`\n\n"
+        "Partial: 1 of 2 acceptance criteria met\n\n"
+        "- Add `src/missing_module.py`: this pull request cannot meet it"
+        " (missing changed path: src/missing_module.py); to be delivered in a follow-up slice of #1502\n"
+    )
     assert "Refs #1502" in gh.pr_body
     assert "Closes #1502" not in gh.pr_body
-    assert gh.pr_comments == []
-    assert notices == []
+    assert len(gh.pr_comments) == 1 and "Ready to merge" in gh.pr_comments[0]
+    assert notices == [("demo-acceptance", 42)]
     state = json.loads(Path(result["state_file"]).read_text(encoding="utf-8"))
-    assert state["status"] == "not_ready"
+    assert state["status"] == "ready"
     assert state["acceptance_verification"]["all_met"] is False
+    assert state["acceptance_verification"]["verified"] is True
+    assert state["acceptance_verification"]["summary"] == "Partial: 1 of 2 acceptance criteria met"
     assert state["acceptance_verification"]["unmet_boxes"] == ["Add `src/missing_module.py`"]
     stderr = capsys.readouterr().err
     assert "Add `src/missing_module.py`" in stderr
@@ -232,37 +247,55 @@ def test_new_head_reverification_updates_ticks_and_patches_existing_comment(
     notices = _wire_gate(monkeypatch, gh)
     ctx = _make_context(tmp_path)
 
-    assert apply_terminal_gate(ctx, 0, {}) == 1
+    assert apply_terminal_gate(ctx, 0, {}) == 0
     assert len(gh.issue_comments) == 1
     assert "`1111aaaa`" in gh.issue_comments[0]["body"]
     assert "- [ ] Add `src/followup.py`" in gh.issue_body
+    assert "`1111aaaa`\n\nPartial: 1 of 2 acceptance criteria met" in gh.issue_body
 
     gh.head_sha = "2222bbbb"
     gh.diff_paths.append("src/followup.py")
     assert apply_terminal_gate(ctx, 0, {}) == 0
 
     assert "- [x] Add `src/followup.py`" in gh.issue_body
+    assert gh.issue_body.count("## Pull request") == 1
+    assert "`2222bbbb`\n\nAll 2 acceptance criteria met" in gh.issue_body
+    assert "1111aaaa" not in gh.issue_body and "Partial" not in gh.issue_body
     assert len(gh.issue_comments) == 1
     assert "`2222bbbb`" in gh.issue_comments[0]["body"]
     assert "All acceptance criteria met" in gh.issue_comments[0]["body"]
     assert any(call[1:4] == ["api", "-X", "PATCH"] for call in gh.calls)
-    assert notices == [("demo-acceptance", 42)]
+    assert notices == [("demo-acceptance", 42), ("demo-acceptance", 42)]
 
 
+@pytest.mark.parametrize(
+    "issue_body",
+    [
+        "- [ ] Update `src/feature.py`\n",
+        "- [ ] Update `src/feature.py`\n- [ ] Add `src/missing_module.py`",
+        "## Pull request\n\nwritten by hand\n\n## Criteria\n\n- [ ] Update `src/feature.py`\n\n## Notes\n",
+    ],
+    ids=["all_met", "partly_met_without_final_newline", "hand_written_section_replaced"],
+)
 def test_same_head_rerun_is_idempotent_with_no_redundant_mutations(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, issue_body: str
 ) -> None:
-    issue_body = "- [ ] Update `src/feature.py`\n"
     gh = RecordingGh(head_sha="3333cccc", issue_body=issue_body)
     _wire_gate(monkeypatch, gh)
     ctx = _make_context(tmp_path)
 
     assert apply_terminal_gate(ctx, 0, {}) == 0
+    body_after_the_first_run = gh.issue_body
+    assert body_after_the_first_run.count("## Pull request") == 1
+    assert body_after_the_first_run.endswith(issue_body.partition("- [ ]")[2])
+    assert "written by hand" not in body_after_the_first_run
     gh.calls.clear()
 
     assert apply_terminal_gate(ctx, 0, {}) == 0
+    assert gh.issue_body == body_after_the_first_run
     assert "issue edit" not in gh.subcommands()
     assert "issue comment" not in gh.subcommands()
+    assert "pr edit" not in gh.subcommands()
     assert not any(call[1] == "api" for call in gh.calls)
 
 
@@ -312,7 +345,8 @@ def test_urls_and_slash_prose_are_not_misclassified_as_missing_paths(
         "- [ ] Verify test/CI green per https://github.com/org/repo/issues/1502\n"
         "- [ ] Sync body/comments from http://example.com/docs/spec.py and update src/feature.py\n"
     )
-    gh = RecordingGh(head_sha="6666ffff", issue_body=issue_body)
+    diff_paths = [CALIBRATION_PATH, "src/feature.py", "tests/test_feature.py"]
+    gh = RecordingGh(head_sha="6666ffff", diff_paths=diff_paths, issue_body=issue_body)
     _wire_gate(monkeypatch, gh)
     assert apply_terminal_gate(_make_context(tmp_path), 0, {}) == 0
     assert gh.issue_body.count("- [x]") == 2
@@ -540,7 +574,7 @@ def test_symbol_and_reused_path_absent_from_a_too_large_pull_request_are_unmet(
 ) -> None:
     exit_code, gh, state = _gate_too_large_pull_request(tmp_path, monkeypatch, "@@ -0,0 +1 @@\n+unrelated = 1")
 
-    assert exit_code == 1
+    assert exit_code == 0
     assert gh.issue_body.count("- [ ]") == 2
     assert "Refs #1502" in gh.pr_body and "Closes" not in gh.pr_body
     acceptance = state["acceptance_verification"]
@@ -667,7 +701,7 @@ def test_a_missing_plain_path_decides_a_criterion_that_also_names_an_unreadable_
     _wire_gate(monkeypatch, gh)
     result: dict[str, Any] = {}
 
-    assert apply_terminal_gate(_make_context(tmp_path), 0, result) == 1
+    assert apply_terminal_gate(_make_context(tmp_path), 0, result) == 0
 
     state = json.loads(Path(result["state_file"]).read_text(encoding="utf-8"))
     acceptance = state["acceptance_verification"]
@@ -697,7 +731,7 @@ def test_a_closing_rewrite_of_a_stored_body_at_the_limit_shortens_only_the_file_
     gh = RecordingGh(pr_body=stored_body, issue_body="- [ ] Add `src/missing_module.py`\n")
     _wire_gate(monkeypatch, gh)
 
-    assert apply_terminal_gate(_make_context(tmp_path), 0, {}) == 1
+    assert apply_terminal_gate(_make_context(tmp_path), 0, {}) == 0
 
     assert len(gh.pr_body.encode()) <= GITHUB_PR_BODY_LIMIT
     assert "Fix #1502" not in gh.pr_body
@@ -711,3 +745,73 @@ def test_a_closing_rewrite_of_a_stored_body_at_the_limit_shortens_only_the_file_
         f"- Not listed: {len(bullets) - len(listed)} more files"
         " (the full list exceeds GitHub's pull request body limit)"
     )
+
+
+def test_the_issue_section_names_where_each_unmet_criterion_is_delivered_and_skips_a_superseded_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    issue_body = (
+        "- [ ] Add `src/later.py` (slice: #11)\n"
+        "- [ ] Add `src/missing_module.py`\n"
+        "- [ ] ~~Add `src/dropped.py`~~ superseded by #9\n"
+    )
+    gh = RecordingGh(issue_body=issue_body)
+    _wire_gate(monkeypatch, gh)
+    result: dict[str, Any] = {}
+
+    assert apply_terminal_gate(_make_context(tmp_path), 0, result) == 0
+
+    section, _, criteria = gh.issue_body.partition("<!-- holon-pull-request-section:end -->\n\n")
+    assert criteria == issue_body
+    assert "Partial: 0 of 2 acceptance criteria met" in section
+    assert "- Add `src/later.py`: this pull request cannot meet it" in section
+    assert "(missing changed path: src/later.py); to be delivered in #11\n" in section
+    assert "(missing changed path: src/missing_module.py); to be delivered in a follow-up slice of #1502\n" in section
+    assert "dropped" not in section and "- [" not in section
+    state = json.loads(Path(result["state_file"]).read_text(encoding="utf-8"))
+    assert [box["text"] for box in state["acceptance_verification"]["boxes"]] == [
+        "Add `src/later.py` (slice: #11)",
+        "Add `src/missing_module.py`",
+    ]
+
+
+def test_a_criterion_absent_from_the_intent_criteria_is_unmet_and_never_ticked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    issue_body = "- [ ] Update `src/feature.py` (slice: #11)\n- [ ] Refresh `plans/` for another intent\n"
+    gh = RecordingGh(diff_paths=[CALIBRATION_PATH, "src/feature.py"], issue_body=issue_body)
+    _wire_gate(monkeypatch, gh)
+    ctx = _make_context(tmp_path)
+    ctx.intent_data["acceptance_criteria"] = ["Update src/feature.py."]
+    result: dict[str, Any] = {}
+
+    assert apply_terminal_gate(ctx, 0, result) == 0
+
+    assert "- [x] Update `src/feature.py` (slice: #11)\n" in gh.issue_body
+    assert "- [ ] Refresh `plans/` for another intent\n" in gh.issue_body
+    state = json.loads(Path(result["state_file"]).read_text(encoding="utf-8"))
+    assert [(box["met"], box["reason"]) for box in state["acceptance_verification"]["boxes"]] == [
+        (True, "changed_path_matched"),
+        (False, "not among the acceptance criteria of this intent"),
+    ]
+
+
+def test_a_ticked_criterion_without_evidence_or_attestation_is_unmet_and_keeps_its_tick(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    issue_body = "- [x] General readiness verified\n- [x] Rollout agreed with the maintainer\n"
+    attesting_comment = {"id": 778, "body": "Rollout agreed with the maintainer: PR #40 at head `0a1b2c3d`"}
+    gh = RecordingGh(pr_body=CLOSING_PR_BODY, issue_body=issue_body, issue_comments=[attesting_comment])
+    _wire_gate(monkeypatch, gh)
+    result: dict[str, Any] = {}
+
+    assert apply_terminal_gate(_make_context(tmp_path), 0, result) == 0
+
+    assert gh.issue_body.endswith(issue_body)
+    assert "Partial: 1 of 2 acceptance criteria met" in gh.issue_body
+    assert "Refs #1502" in gh.pr_body
+    state = json.loads(Path(result["state_file"]).read_text(encoding="utf-8"))
+    assert [(box["met"], box["reason"]) for box in state["acceptance_verification"]["boxes"]] == [
+        (False, "the diff holds no checkable evidence"),
+        (True, "attested_by_comment"),
+    ]

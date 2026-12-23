@@ -1,24 +1,29 @@
 from __future__ import annotations
 
 import re
+from dataclasses import replace
 from typing import Any
 
 from sandbox_executor.cli.commands._flow_terminal_acceptance_failure import (
+    acceptance_record_failed_result,
     changed_paths_not_read_result,
     issue_not_fetched_result,
     unreadable_patch_fields,
 )
 from sandbox_executor.cli.commands._flow_terminal_evidence import (
-    _TEST_CI_KEYWORDS,
     _UNREADABLE_PATCH_REASON,
-    _WORD_RE,
-    _evaluate_path_box,
-    _extract_path_tokens,
-    _extract_reused_path_tokens,
-    _extract_symbol_tokens,
-    _missing_symbol,
+    PullRequestEvidence,
+    criterion_verdict,
+    is_superseded,
+    needs_full_patch,
 )
 from sandbox_executor.cli.commands._flow_terminal_gate import TerminalVerdict
+from sandbox_executor.cli.commands._flow_terminal_pr_section import (
+    FENCE_RE,
+    acceptance_summary,
+    place_pull_request_section,
+    pull_request_section,
+)
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.github.adapter import GitHubAdapter, parse_gh_json
 from sandbox_executor.flow.github.pr_body_limit import file_list_within_body_limit
@@ -30,11 +35,13 @@ from sandbox_executor.flow.pr_changed_files import (
 
 _RESOLUTION_MARKER_PREFIX = "<!-- holon-acceptance-sync:"
 _CHECKBOX_RE = re.compile(r"^(\s*[-*]\s+\[)([ xX])(\]\s+)(.+)$")
-_FENCE_RE = re.compile(r"^\s*(?:```|~~~)")
 _CLOSING_ISSUE_NUM_RE = re.compile(r"#?(\d+)\s*$")
 _ISSUE_COMMENT_URL_RE = re.compile(r"issuecomment-(\d+)")
 _COMMENTS_ENDPOINT = "repos/{owner}/{repo}/issues/comments"
 _CLOSING_KEYWORDS = r"(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)"
+_NOTHING_TO_REWRITE = "nothing_to_rewrite"
+_REWRITTEN = "rewritten"
+_REWRITE_FAILED = "rewrite_failed"
 
 
 def _resolve_issue_number(context: FlowContext) -> int | None:
@@ -69,7 +76,7 @@ def _parse_checkboxes(markdown: str, source: str, comment_id: str | None) -> lis
     boxes: list[dict[str, Any]] = []
     in_fence = False
     for idx, line in enumerate(markdown.splitlines()):
-        if _FENCE_RE.match(line):
+        if FENCE_RE.match(line):
             in_fence = not in_fence
         elif not in_fence and (m := _CHECKBOX_RE.match(line)):
             row = {"source": source, "comment_id": comment_id, "line_index": idx}
@@ -85,37 +92,16 @@ def _collect_issue_boxes(issue_data: dict[str, Any]) -> list[dict[str, Any]]:
     return boxes
 
 
-def _needs_full_diff(raw_boxes: list[dict[str, Any]]) -> bool:
-    for box in raw_boxes:
-        if box["checked"]:
-            continue
-        text = str(box["text"])
-        paths = _extract_path_tokens(text)
-        if paths and _extract_reused_path_tokens(text, paths):
-            return True
-        if (
-            not paths
-            and _TEST_CI_KEYWORDS.isdisjoint(map(str.lower, _WORD_RE.findall(text)))
-            and _extract_symbol_tokens(text, paths)
-        ):
-            return True
-    return False
+def _intent_criteria(context: FlowContext) -> tuple[str, ...]:
+    listed = context.intent_data.get("acceptance_criteria")
+    if not isinstance(listed, list) or not all(isinstance(criterion, str) for criterion in listed):
+        return ()
+    return tuple(listed)
 
 
-def _evaluate_box(
-    box: dict[str, Any], changed_paths: list[str], ci_green: bool, patch: PullRequestPatch
-) -> tuple[bool, str]:
-    if box["checked"]:
-        return True, "already_checked"
-    text = str(box["text"])
-    if path_tokens := _extract_path_tokens(text):
-        return _evaluate_path_box(text, path_tokens, changed_paths, patch)
-    if not _TEST_CI_KEYWORDS.isdisjoint(map(str.lower, _WORD_RE.findall(text))):
-        return (ci_green, "ci_green" if ci_green else "ci_not_green")
-    if missing_sym := _missing_symbol(_extract_symbol_tokens(text, path_tokens), patch.text, changed_paths):
-        patch_read_completely = patch.unread_reason is None
-        return False, f"missing symbol in diff: {missing_sym}" if patch_read_completely else _UNREADABLE_PATCH_REASON
-    return (True, "diff_and_ci_green") if (changed_paths and ci_green) else (False, "empty_diff_or_ci_not_green")
+def _attesting_comment_bodies(issue_data: dict[str, Any]) -> tuple[str, ...]:
+    bodies = [str(c.get("body") or "") for c in issue_data.get("comments") or [] if isinstance(c, dict)]
+    return tuple(body for body in bodies if _RESOLUTION_MARKER_PREFIX not in body)
 
 
 def _tick_markdown_lines(markdown: str, line_indices: set[int]) -> str:
@@ -126,27 +112,33 @@ def _tick_markdown_lines(markdown: str, line_indices: set[int]) -> str:
     return "".join(lines)
 
 
-def _newly_met_comment_indices(evaluated: list[dict[str, Any]]) -> dict[str, set[int]]:
-    updates: dict[str, set[int]] = {}
-    for box in evaluated:
-        if box["source"] == "comment" and box["comment_id"] and not box["was_checked"] and box["met"]:
-            updates.setdefault(box["comment_id"], set()).add(box["line_index"])
-    return updates
-
-
-def _sync_issue_ticks(
-    adapter: GitHubAdapter, issue_number: int, issue_data: dict[str, Any], evaluated: list[dict[str, Any]]
-) -> None:
+def _ticked_issue_body(issue_data: dict[str, Any], evaluated: list[dict[str, Any]]) -> str:
     body_idx = {b["line_index"] for b in evaluated if b["source"] == "body" and not b["was_checked"] and b["met"]}
-    if body_idx:
-        updated = _tick_markdown_lines(str(issue_data.get("body") or ""), body_idx)
-        adapter.gh(["issue", "edit", str(issue_number), "--body", updated])
-    comment_updates = _newly_met_comment_indices(evaluated)
+    return _tick_markdown_lines(str(issue_data.get("body") or ""), body_idx)
+
+
+def _issue_body_recorded(adapter: GitHubAdapter, issue_number: int, issue_data: dict[str, Any], body: str) -> bool:
+    if body == str(issue_data.get("body") or ""):
+        return True
+    return adapter.gh(["issue", "edit", str(issue_number), "--body", body]).returncode == 0
+
+
+def _comment_ticks_recorded(
+    adapter: GitHubAdapter, issue_data: dict[str, Any], evaluated: list[dict[str, Any]]
+) -> bool:
+    newly_met = [b for b in evaluated if b["source"] == "comment" and not b["was_checked"] and b["met"]]
+    all_recorded = all(box["comment_id"] for box in newly_met)
+    line_indices: dict[str, set[int]] = {}
+    for box in newly_met:
+        if box["comment_id"]:
+            line_indices.setdefault(box["comment_id"], set()).add(box["line_index"])
     for comment in issue_data.get("comments") or []:
         cid = _comment_numeric_id(comment) if isinstance(comment, dict) else None
-        if cid and cid in comment_updates:
-            ticked = _tick_markdown_lines(str(comment.get("body") or ""), comment_updates[cid])
-            adapter.gh(["api", "-X", "PATCH", f"{_COMMENTS_ENDPOINT}/{cid}", "-f", f"body={ticked}"])
+        if cid and cid in line_indices:
+            ticked = _tick_markdown_lines(str(comment.get("body") or ""), line_indices[cid])
+            patched = adapter.gh(["api", "-X", "PATCH", f"{_COMMENTS_ENDPOINT}/{cid}", "-f", f"body={ticked}"])
+            all_recorded = all_recorded and patched.returncode == 0
+    return all_recorded
 
 
 def _definitely_unmet_texts(evaluated: list[dict[str, Any]]) -> list[str]:
@@ -160,13 +152,13 @@ def _resolution_row(box: dict[str, Any]) -> str:
     return f"- {status}: {box['text']} ({box['reason']})"
 
 
-def _sync_resolution_comment(
+def _resolution_comment_recorded(
     adapter: GitHubAdapter,
     issue_number: int,
     issue_data: dict[str, Any],
     verdict: TerminalVerdict,
     evaluated: list[dict[str, Any]],
-) -> None:
+) -> bool:
     marker = f"{_RESOLUTION_MARKER_PREFIX}pr-{verdict.pr_number} -->"
     heading = "All acceptance criteria met" if all(b["met"] for b in evaluated) else "Acceptance criteria partially met"
     header = f"**{heading}** — verified against PR #{verdict.pr_number} at head `{verdict.head_sha}`."
@@ -175,25 +167,26 @@ def _sync_resolution_comment(
         if not isinstance(comment, dict) or marker not in str(comment.get("body") or ""):
             continue
         if str(comment.get("body") or "").strip() == body.strip():
-            return
+            return True
         if cid := _comment_numeric_id(comment):
-            adapter.gh(["api", "-X", "PATCH", f"{_COMMENTS_ENDPOINT}/{cid}", "-f", f"body={body}"])
-            return
+            patched = adapter.gh(["api", "-X", "PATCH", f"{_COMMENTS_ENDPOINT}/{cid}", "-f", f"body={body}"])
+            return patched.returncode == 0
         break
-    adapter.gh(["issue", "comment", str(issue_number), "--body", body])
+    return adapter.gh(["issue", "comment", str(issue_number), "--body", body]).returncode == 0
 
 
-def _rewrite_closing_to_refs(adapter: GitHubAdapter, pr_number: str, issue_number: int) -> bool:
+def _rewrite_closing_to_refs(adapter: GitHubAdapter, pr_number: str, issue_number: int) -> str:
     proc = adapter.gh(["pr", "view", str(pr_number), "--json", "body"])
     data = parse_gh_json(proc.stdout) if proc.returncode == 0 else None
     if not isinstance(data, dict):
-        return False
+        return _REWRITE_FAILED
     body = str(data.get("body") or "")
     updated = re.sub(rf"\b{_CLOSING_KEYWORDS}\s+#{issue_number}\b", f"Refs #{issue_number}", body, flags=re.IGNORECASE)
     if updated == body:
-        return False
+        return _NOTHING_TO_REWRITE
     bounded = file_list_within_body_limit(updated)
-    return adapter.gh(["pr", "edit", str(pr_number), "--body", bounded]).returncode == 0
+    edited = adapter.gh(["pr", "edit", str(pr_number), "--body", bounded])
+    return _REWRITTEN if edited.returncode == 0 else _REWRITE_FAILED
 
 
 def _acceptance_result(
@@ -215,14 +208,71 @@ def _fetch_issue_data(adapter: GitHubAdapter, issue_number: int) -> dict[str, An
     return data if isinstance(data, dict) else None
 
 
-def _evaluate_all_boxes(
-    raw_boxes: list[dict[str, Any]], changed_paths: list[str], ci_green: bool, patch: PullRequestPatch
-) -> list[dict[str, Any]]:
+def _read_pull_request_url(adapter: GitHubAdapter, pr_number: str) -> str | None:
+    proc = adapter.gh(["pr", "view", str(pr_number), "--json", "url"])
+    data = parse_gh_json(proc.stdout) if proc.returncode == 0 else None
+    url = data.get("url") if isinstance(data, dict) else None
+    return url.strip() if isinstance(url, str) and url.strip() else None
+
+
+def _evaluate_all_boxes(raw_boxes: list[dict[str, Any]], evidence: PullRequestEvidence) -> list[dict[str, Any]]:
     results: list[dict[str, Any]] = []
     for box in raw_boxes:
-        met, reason = _evaluate_box(box, changed_paths, ci_green, patch)
+        met, reason = criterion_verdict(str(box["text"]), box["checked"], evidence)
         results.append({**box, "was_checked": box["checked"], "met": met, "reason": reason})
     return results
+
+
+def _record_unverified(
+    adapter: GitHubAdapter,
+    issue_number: int,
+    issue_data: dict[str, Any],
+    verdict: TerminalVerdict,
+    evaluated: list[dict[str, Any]],
+) -> None:
+    _issue_body_recorded(adapter, issue_number, issue_data, _ticked_issue_body(issue_data, evaluated))
+    _comment_ticks_recorded(adapter, issue_data, evaluated)
+    _resolution_comment_recorded(adapter, issue_number, issue_data, verdict, evaluated)
+    if _definitely_unmet_texts(evaluated):
+        _rewrite_closing_to_refs(adapter, verdict.pr_number, issue_number)
+
+
+def _first_failed_record(
+    adapter: GitHubAdapter,
+    issue_number: int,
+    issue_data: dict[str, Any],
+    verdict: TerminalVerdict,
+    evaluated: list[dict[str, Any]],
+) -> str | None:
+    pr_url = _read_pull_request_url(adapter, verdict.pr_number)
+    if pr_url is None:
+        return "the pull request URL read"
+    section = pull_request_section(pr_url, verdict.head_sha, issue_number, evaluated)
+    body_with_section = place_pull_request_section(_ticked_issue_body(issue_data, evaluated), section)
+    if not _issue_body_recorded(adapter, issue_number, issue_data, body_with_section):
+        return "the issue body edit"
+    if not _comment_ticks_recorded(adapter, issue_data, evaluated):
+        return "a comment tick"
+    if not _resolution_comment_recorded(adapter, issue_number, issue_data, verdict, evaluated):
+        return "the resolution comment"
+    closing_keyword_stays = bool(_definitely_unmet_texts(evaluated)) and (
+        _rewrite_closing_to_refs(adapter, verdict.pr_number, issue_number) == _REWRITE_FAILED
+    )
+    return "the pull request body rewrite" if closing_keyword_stays else None
+
+
+def _record_verified(
+    adapter: GitHubAdapter,
+    issue_number: int,
+    issue_data: dict[str, Any],
+    verdict: TerminalVerdict,
+    evaluated: list[dict[str, Any]],
+) -> dict[str, Any]:
+    result = _acceptance_result(issue_number, verdict.head_sha, evaluated, None)
+    failed_record = _first_failed_record(adapter, issue_number, issue_data, verdict, evaluated)
+    if failed_record is not None:
+        return acceptance_record_failed_result(result, failed_record)
+    return {**result, "verified": True, "summary": acceptance_summary(evaluated)}
 
 
 def verify_and_sync_acceptance(
@@ -234,17 +284,23 @@ def verify_and_sync_acceptance(
     issue_data = _fetch_issue_data(adapter, issue_number)
     if issue_data is None:
         return issue_not_fetched_result(issue_number, verdict.head_sha)
-    if not (raw_boxes := _collect_issue_boxes(issue_data)):
-        return _acceptance_result(issue_number, verdict.head_sha, [], None)
+    raw_boxes = [box for box in _collect_issue_boxes(issue_data) if not is_superseded(str(box["text"]))]
+    if not raw_boxes:
+        return {**_acceptance_result(issue_number, verdict.head_sha, [], None), "verified": True}
     changed_paths = read_head_changed_paths(adapter.gh, verdict.pr_number, adapter.repo_dir)
     if isinstance(changed_paths, str):
         return changed_paths_not_read_result(issue_number, verdict.head_sha, changed_paths)
-    patch = PullRequestPatch("")
-    if _needs_full_diff(raw_boxes):
-        patch = read_pull_request_patch(adapter.gh, verdict.pr_number, adapter.repo_dir)
-    evaluated = _evaluate_all_boxes(raw_boxes, list(changed_paths), _is_ci_green(verdict), patch)
-    _sync_issue_ticks(adapter, issue_number, issue_data, evaluated)
-    _sync_resolution_comment(adapter, issue_number, issue_data, verdict, evaluated)
-    if _definitely_unmet_texts(evaluated):
-        _rewrite_closing_to_refs(adapter, verdict.pr_number, issue_number)
-    return _acceptance_result(issue_number, verdict.head_sha, evaluated, patch.unread_reason)
+    evidence = PullRequestEvidence(
+        changed_paths=tuple(changed_paths),
+        patch=PullRequestPatch(""),
+        ci_green=_is_ci_green(verdict),
+        intent_criteria=_intent_criteria(context),
+        attesting_comments=_attesting_comment_bodies(issue_data),
+    )
+    if needs_full_patch(((str(box["text"]), box["checked"]) for box in raw_boxes), evidence):
+        evidence = replace(evidence, patch=read_pull_request_patch(adapter.gh, verdict.pr_number, adapter.repo_dir))
+    evaluated = _evaluate_all_boxes(raw_boxes, evidence)
+    if any(box["reason"] == _UNREADABLE_PATCH_REASON for box in evaluated):
+        _record_unverified(adapter, issue_number, issue_data, verdict, evaluated)
+        return _acceptance_result(issue_number, verdict.head_sha, evaluated, evidence.patch.unread_reason)
+    return _record_verified(adapter, issue_number, issue_data, verdict, evaluated)

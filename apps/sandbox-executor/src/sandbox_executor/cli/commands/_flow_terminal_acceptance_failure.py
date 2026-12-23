@@ -8,6 +8,7 @@ from sandbox_executor.cli.commands._flow_terminal_gate import (
 )
 
 PR_PATCH_UNREADABLE = "pr_patch_unreadable"
+ACCEPTANCE_RECORD_FAILED = "acceptance_record_failed"
 
 
 def _unverified_result(issue_number: int, head_sha: str) -> dict[str, Any]:
@@ -37,4 +38,12 @@ def unreadable_patch_fields(unreadable_boxes: list[str], unread_reason: str) -> 
         "unreadable_boxes": unreadable_boxes,
         "error": PR_PATCH_UNREADABLE,
         "cause": f"the patch of the pull request could not be read completely: {single_line_reason}",
+    }
+
+
+def acceptance_record_failed_result(evaluated_result: dict[str, Any], failed_record: str) -> dict[str, Any]:
+    return {
+        **evaluated_result,
+        "error": ACCEPTANCE_RECORD_FAILED,
+        "cause": f"the acceptance verification could not be recorded: {failed_record} failed",
     }

@@ -92,6 +92,7 @@ class CardMoveFakeGh:
             "mergeable": self.mergeable,
             "mergeStateStatus": self.merge_state,
             "comments": [],
+            "url": "https://github.com/holon-org/holon-repo/pull/42",
         }
         return SimpleNamespace(returncode=0, stdout=json.dumps(payload), stderr="")
 
@@ -167,18 +168,22 @@ def test_all_boxes_met_reports_ready_and_moves_card_to_in_review(
     assert state["card_move"] == {"moved": True, "issue_number": 1843, "column": "In review"}
 
 
-def test_unmet_acceptance_box_returns_one_without_moving_card(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    gh = CardMoveFakeGh(issue_body="- [ ] Add `src/missing.py`\n")
+def test_partly_met_card_reports_ready_and_moves_to_in_review(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    gh = CardMoveFakeGh(issue_body="- [ ] Update `src/feature.py`\n- [ ] Add `src/missing.py`\n")
     _wire_gate(monkeypatch, gh)
     result: dict[str, Any] = {}
 
     exit_code = apply_terminal_gate(_make_context(tmp_path), 0, result)
 
-    assert exit_code == 1
-    assert "repo view" not in gh.subcommands()
-    assert "api graphql" not in gh.subcommands()
+    assert exit_code == 0
+    assert len(gh.mutations) == 1
+    assert "option=opt_in_review" in gh.mutations[0]
     state = json.loads(Path(result["state_file"]).read_text(encoding="utf-8"))
-    assert "card_move" not in state
+    assert state["status"] == "ready"
+    assert state["acceptance_verification"]["all_met"] is False
+    assert state["acceptance_verification"]["verified"] is True
+    assert state["acceptance_verification"]["unmet_boxes"] == ["Add `src/missing.py`"]
+    assert state["card_move"] == {"moved": True, "issue_number": 1843, "column": "In review"}
 
 
 def test_not_ready_verdict_returns_one_without_moving_card(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

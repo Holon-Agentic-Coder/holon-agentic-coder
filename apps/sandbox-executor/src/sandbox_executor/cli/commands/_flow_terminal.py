@@ -207,6 +207,20 @@ def _unmet_acceptance_state(base_state: dict[str, Any], acceptance: dict[str, An
     }
 
 
+def _record_acceptance(path: str, state: dict[str, Any], acceptance: dict[str, Any]) -> dict[str, Any] | None:
+    if not acceptance.get("checked"):
+        return state
+    if acceptance.get("verified") is not True:
+        _write_state_file(path, _unmet_acceptance_state(state, acceptance))
+        _report_unmet_acceptance(acceptance)
+        return None
+    verified_state = {**state, "acceptance_verification": acceptance}
+    _write_state_file(path, verified_state)
+    if acceptance.get("unmet_boxes"):
+        _report_unmet_acceptance(acceptance)
+    return verified_state
+
+
 def _record_card_move(adapter: GitHubAdapter, context: FlowContext, path: str, state: dict[str, Any]) -> dict[str, Any]:
     card_move = move_card_to_in_review(adapter, context)
     if card_move.get("error"):
@@ -240,13 +254,10 @@ def apply_terminal_gate(context: FlowContext, pipeline_exit: int, result_dict: d
     if not verdict.ready:
         return 1
     acceptance = verify_and_sync_acceptance(seams.adapter, context, verdict)
-    if acceptance.get("checked"):
-        if not acceptance.get("all_met", True):
-            _write_state_file(path, _unmet_acceptance_state(state, acceptance))
-            _report_unmet_acceptance(acceptance)
-            return 1
-        state = {**state, "acceptance_verification": acceptance}
-        _write_state_file(path, state)
+    state_with_acceptance = _record_acceptance(path, state, acceptance)
+    if state_with_acceptance is None:
+        return 1
+    state = state_with_acceptance
     comment_error = _post_ready_comment(seams.adapter, verdict.pr_number, verdict)
     if comment_error is not None:
         print(

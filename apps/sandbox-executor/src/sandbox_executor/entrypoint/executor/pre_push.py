@@ -1,14 +1,15 @@
 import json
+import logging
 import os
 import subprocess
 import sys
 from typing import Any, Final
 
+import sandbox_executor.entrypoint.executor.seams as seams
 from sandbox_executor.attribution_check import attribution_allows_publish, attribution_is_strict
 from sandbox_executor.entrypoint.conflict_resolver import run_agent_turn
-from sandbox_executor.entrypoint.executor.commands import _entrypoint_git_runner, _get_repo
+from sandbox_executor.entrypoint.executor.commands import _entrypoint_git_runner
 from sandbox_executor.entrypoint.executor.repair import _configure_executor_identity
-from sandbox_executor.entrypoint.executor.swallowed_failure import log_swallowed_failure
 from sandbox_executor.entrypoint.sync_conflict import (
     SyncConflictMessage,
     record_sync_failure,
@@ -40,7 +41,7 @@ COMMIT_TRAILER_TIMEOUT_SECONDS = 300
 
 
 def sync_and_reconcile_pre_push(repo_dir: str, target_branch: str = "main") -> tuple[bool, str]:
-    repo = _get_repo(repo_dir)
+    repo = GitRepository(repo_dir, runner=seams.run_cmd)
     target_ref = f"origin/{target_branch}"
     ref_check = repo.rev_parse(target_ref, verify=True)
     if ref_check.returncode != 0:
@@ -100,7 +101,7 @@ def _reconcile_conflicted_merge(repo: GitRepository, repo_dir: str, target_ref: 
     except LedgerRewriteError:
         raise
     except Exception as exc:
-        log_swallowed_failure("ledger reconciliation merge", exc)
+        logging.getLogger(__name__).warning("ledger reconciliation merge failed (%s)", type(exc).__name__)
         message = f"Exception during ledger reconciliation merge: {redact_agent_secrets(str(exc))}"
     finally:
         if not reconciled:
@@ -129,7 +130,9 @@ def _commit_reconciled_ledgers(
 
 
 def violations_on_tracked_paths(repo_dir: str, checker_stderr: str) -> list[str]:
-    tracked_paths = set(_get_repo(repo_dir).run(["ls-files", "-z"], check=False).stdout.split("\0"))
+    tracked_paths = set(
+        GitRepository(repo_dir, runner=seams.run_cmd).run(["ls-files", "-z"], check=False).stdout.split("\0")
+    )
     return [
         line for line in checker_stderr.splitlines() if ": added " in line and line.split(":", 1)[0] in tracked_paths
     ]

@@ -117,10 +117,6 @@ def _check(name: str, launch: Launch) -> None:
     assert launch == EXPECTED[name]
 
 
-def _argv(command: str) -> list[str]:
-    return command.split(" ")
-
-
 def _executing(command: str) -> str:
     return f"Executing: {command}\n"
 
@@ -181,7 +177,7 @@ _TOKEN_REDUCE_ATTACH_ARGV = (
 EXPECTED: dict[str, Launch] = {
     "planner_claude": Launch(
         code=0,
-        docker_runs=[_argv(_PLANNER_CLAUDE_ARGV)],
+        docker_runs=[_PLANNER_CLAUDE_ARGV.split(" ")],
         env_file_lines=[
             f"ANTHROPIC_API_KEY={CLAUDE_API_KEY}",
             f"GITHUB_TOKEN={GITHUB_TOKEN}",
@@ -200,7 +196,7 @@ EXPECTED: dict[str, Launch] = {
     ),
     "executor_result_file": Launch(
         code=0,
-        docker_runs=[_argv(_EXECUTOR_RESULT_FILE_ARGV)],
+        docker_runs=[_EXECUTOR_RESULT_FILE_ARGV.split(" ")],
         env_file_lines=[
             f"GITHUB_TOKEN={GITHUB_TOKEN}",
             "HOLON_AGENT=codex",
@@ -216,7 +212,7 @@ EXPECTED: dict[str, Launch] = {
     ),
     "intent_creator": Launch(
         code=0,
-        docker_runs=[_argv(_INTENT_CREATOR_ARGV)],
+        docker_runs=[_INTENT_CREATOR_ARGV.split(" ")],
         env_file_lines=[
             "HOLON_AGENT=antigravity",
             "HOLON_AGENT_ID=antigravity",
@@ -259,7 +255,7 @@ EXPECTED: dict[str, Launch] = {
     ),
     "pi_local_llm": Launch(
         code=0,
-        docker_runs=[_argv(_PI_LOCAL_LLM_ARGV)],
+        docker_runs=[_PI_LOCAL_LLM_ARGV.split(" ")],
         env_file_lines=[
             f"GITHUB_TOKEN={GITHUB_TOKEN}",
             "HOLON_AGENT=pi",
@@ -295,7 +291,7 @@ EXPECTED: dict[str, Launch] = {
     ),
     "token_reduce_attach": Launch(
         code=0,
-        docker_runs=[_argv(_TOKEN_REDUCE_ATTACH_ARGV)],
+        docker_runs=[_TOKEN_REDUCE_ATTACH_ARGV.split(" ")],
         env_file_lines=[
             "HOLON_AGENT=codex",
             "HOLON_AGENT_ID=codex",
@@ -377,7 +373,7 @@ def test_a_launch_during_a_flow_run_is_named_and_labelled(launch_env, capsys, mo
         run_tracking.end_run()
     identity = "--name holon-x-executor-abc123-1 --label holon.flow.run=abc123"
     expected = _EXECUTOR_RESULT_FILE_ARGV.replace("--rm -i ", f"--rm -i {identity} ")
-    assert launch.docker_runs == [_argv(expected)]
+    assert launch.docker_runs == [expected.split(" ")]
     assert launch.docker_runs[0][2] == "--env-file"
     assert launch.stdout == _executing(expected)
 
@@ -548,6 +544,7 @@ def test_host_proxy_envs_and_coherence(launch_env, monkeypatch):
     assert cli.detect_holon_coherence(token_reduce=True) is False
 
 
+@pytest.mark.usefixtures("real_coherence_install_probe")
 def test_coherence_probe_order_when_nothing_answers(launch_env, monkeypatch):
     calls: list[str] = []
 

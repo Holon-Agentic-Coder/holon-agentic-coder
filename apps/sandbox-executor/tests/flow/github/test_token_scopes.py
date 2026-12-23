@@ -177,7 +177,7 @@ def test_resolve_github_token_survives_a_failing_gh():
 
 
 def test_the_scope_report_checks_the_token_the_sandbox_is_handed(monkeypatch):
-    from sandbox_executor.launcher import mounts
+    from sandbox_executor.launcher import container_env, mounts
 
     monkeypatch.undo()
     monkeypatch.setenv("GH_TOKEN", SENTINEL)
@@ -186,7 +186,8 @@ def test_the_scope_report_checks_the_token_the_sandbox_is_handed(monkeypatch):
     assert resolve_github_token is mounts.resolve_github_token
     assert resolve_github_token is github_token.resolve_github_token
     assert CommandRunner is mounts.CommandRunner
-    assert mounts.find_github_token() == resolve_github_token()[0] == SENTINEL
+    assert resolve_github_token() == (SENTINEL, "GH_TOKEN")
+    assert container_env.forwarded_env("planner", "antigravity", pin_workspace=False)["GITHUB_TOKEN"] == SENTINEL
 
 
 def test_report_format_line_names_type_source_and_scopes():

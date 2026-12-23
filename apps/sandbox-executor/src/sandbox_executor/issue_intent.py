@@ -4,6 +4,8 @@ import re
 from collections.abc import Mapping
 from typing import Any
 
+from sandbox_executor.intent_refresh import SELF_EXPLAINING_SENTENCE, goal_states_self_explaining_code
+
 _HEADING = re.compile(r"^ *#{1,6}\s+(.*)$")
 _ACCEPTANCE_HEADING_TEXT = re.compile(r"^acceptance", re.IGNORECASE)
 _UNTICKED_ITEM = re.compile(r"^ *(?:[-*+]|\d+[.)]) \[ \] (.*)$")
@@ -56,4 +58,7 @@ def intent_from_issue(issue: Mapping[str, Any]) -> dict[str, Any]:
     criteria = acceptance_items(str(issue.get("body") or ""))
     if not criteria:
         raise IssueIntentError(_NO_UNTICKED_ACCEPTANCE)
+    # why: intent_refresh refuses a resume whose goal lacks the sentence, so the seeded goal must state it.
+    if not goal_states_self_explaining_code(goal):
+        goal = f"{goal} {SELF_EXPLAINING_SENTENCE}"
     return {"work_item": issue["number"], "goal": goal, "acceptance_criteria": criteria}

@@ -22,6 +22,7 @@ PULL_REQUEST_TYPES = {
     "test-self-doc-behavior.yml": ["opened", "synchronize", "reopened", "edited", "labeled", "unlabeled"],
 }
 PULL_REQUEST_WORKFLOWS = sorted(PULL_REQUEST_TYPES)
+WORKFLOW_TEXTS = {workflow: (WORKFLOWS / workflow).read_text(encoding="utf-8") for workflow in PULL_REQUEST_WORKFLOWS}
 
 SHA_EXPRESSION = re.compile(r"github\.event\.pull_request\.(base|head)\.sha(?P<rest>[^}]*)")
 MERGE_GROUP_FALLBACK = "|| github.event.merge_group.{side}_sha"
@@ -38,14 +39,6 @@ MAKE_LINT_GRANT = (
 per_workflow = pytest.mark.parametrize("workflow", PULL_REQUEST_WORKFLOWS)
 
 
-def _text(workflow: str) -> str:
-    return (WORKFLOWS / workflow).read_text(encoding="utf-8")
-
-
-def _collapsed(workflow: str) -> str:
-    return " ".join(_text(workflow).split())
-
-
 def _unguarded_sha_expressions(text: str) -> list[str]:
     return [
         match.group(0)
@@ -60,7 +53,7 @@ def _steps_running(text: str, command: str) -> list[str]:
 
 @per_workflow
 def test_workflow_runs_on_merge_group_next_to_pull_request(workflow: str) -> None:
-    triggers = parse_triggers(_text(workflow))
+    triggers = parse_triggers(WORKFLOW_TEXTS[workflow])
     assert "pull_request" in triggers
     assert "merge_group" in triggers
     assert triggers["merge_group"].get("types", []) in ([], ["checks_requested"])
@@ -68,17 +61,17 @@ def test_workflow_runs_on_merge_group_next_to_pull_request(workflow: str) -> Non
 
 @per_workflow
 def test_workflow_keeps_its_pull_request_types(workflow: str) -> None:
-    triggers = parse_triggers(_text(workflow))
+    triggers = parse_triggers(WORKFLOW_TEXTS[workflow])
     assert triggers["pull_request"].get("types", []) == PULL_REQUEST_TYPES[workflow]
 
 
 @per_workflow
 def test_every_pull_request_sha_falls_back_to_the_merge_group_sha(workflow: str) -> None:
-    assert _unguarded_sha_expressions(_text(workflow)) == []
+    assert _unguarded_sha_expressions(WORKFLOW_TEXTS[workflow]) == []
 
 
 def test_merge_group_sha_fallback_is_present() -> None:
-    texts = [_text(workflow) for workflow in PULL_REQUEST_WORKFLOWS]
+    texts = WORKFLOW_TEXTS.values()
     assert any("github.event.merge_group.base_sha" in text for text in texts)
     assert any("github.event.merge_group.head_sha" in text for text in texts)
 
@@ -90,28 +83,27 @@ def test_unguarded_sha_expression_is_reported() -> None:
 
 @per_workflow
 def test_no_concurrency_group_is_keyed_on_head_ref_alone(workflow: str) -> None:
-    assert HEAD_REF_GROUP.search(_text(workflow)) is None
+    assert HEAD_REF_GROUP.search(WORKFLOW_TEXTS[workflow]) is None
 
 
 def test_commit_trailer_check_runs_only_on_pull_requests() -> None:
-    steps = _steps_running(_text("test-commit-trailers.yml"), "scripts/check_commit_trailers.py")
+    steps = _steps_running(WORKFLOW_TEXTS["test-commit-trailers.yml"], "scripts/check_commit_trailers.py")
     assert len(steps) == 1
     assert "\n        if: github.event_name == 'pull_request'\n" in steps[0]
 
 
 def test_hygiene_grants_the_module_budget_change_on_merge_group() -> None:
-    hygiene = _collapsed("test-hygiene.yml")
+    hygiene = " ".join(WORKFLOW_TEXTS["test-hygiene.yml"].split())
     assert hygiene.count(MERGE_GROUP_EXPORT) == 1
     assert hygiene.count(MAKE_LINT_GRANT) == 1
     assert hygiene.count(LABEL_EXPRESSION) == 2
 
 
 def test_hygiene_label_triggers_and_attempt_concurrency_guard() -> None:
-    text = _text("test-hygiene.yml")
+    text = WORKFLOW_TEXTS["test-hygiene.yml"]
     triggers = parse_triggers(text)
     pr_types = triggers["pull_request"].get("types", [])
     assert "labeled" in pr_types
     assert "unlabeled" in pr_types
-    assert "cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == '1' }}" in _collapsed(
-        "test-hygiene.yml"
-    )
+    collapsed = " ".join(text.split())
+    assert "cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == '1' }}" in collapsed

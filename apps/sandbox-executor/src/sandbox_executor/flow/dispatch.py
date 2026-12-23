@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import functools
 from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
@@ -51,15 +52,14 @@ def _dispatch_role(
     # why: None extras are dropped so injected dispatchers without those parameters keep working.
     kwargs.update({key: value for key, value in extra.items() if value is not None})
 
-    def dispatch() -> int:
-        return int(dispatcher(role, context.agent, context.model, positional_args, **kwargs))
-
+    dispatch = functools.partial(dispatcher, role, context.agent, context.model, positional_args, **kwargs)
     with module_budget_flag(context.intent_data):
         if result_file is None:
-            return dispatch()
+            return int(dispatch())
         # why: an injected dispatcher starts no container, so there is no engine to wait for.
         attempt = _after_engine_ready(dispatch, context.log) if context.dispatcher is None else dispatch
-        return _dispatch_with_transient_retry(attempt, role, result_file, str(kwargs["target_worktree"]), context.log)
+        worktree = str(kwargs["target_worktree"])
+        return int(_dispatch_with_transient_retry(attempt, role, result_file, worktree, context.log))
 
 
 def _stage_failure(context: FlowContext, stage: FlowStage, start_time: str, error: str, **payload: Any) -> StageResult:

@@ -25,15 +25,11 @@ def stage_3_execution_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [row for row in rows if row.get("test_source") == STAGE_3_SOURCE]
 
 
-def rows_oldest_first(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    # why: legacy action rows carry no created_at at all, so the test_source filter must run before this sort
-    return sorted(rows, key=lambda row: str(row["created_at"]))
-
-
 def trailing_unmeasured_streak(rows: list[dict[str, Any]]) -> int:
-    ordered = rows_oldest_first(stage_3_execution_rows(rows))
+    # why: legacy action rows carry no created_at at all, so the test_source filter must run before this sort
+    oldest_first = sorted(stage_3_execution_rows(rows), key=lambda row: str(row["created_at"]))
     streak = 0
-    for row in reversed(ordered):
+    for row in reversed(oldest_first):
         if row.get("test_pass_rate") is not None:
             break
         streak += 1

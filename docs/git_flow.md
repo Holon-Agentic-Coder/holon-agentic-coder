@@ -16,9 +16,9 @@ This document defines the **Git branching, rebasing, and merging discipline** fo
 ### 1.2 Fractal Intent Hierarchy
 
 - Intents can spawn sub-intents recursively
-- Each sub-intent gets its own intent branch, nested under the node whose stage decided the split (the deciding node,
-  sections 2.2-2.3 and 8). The branch is cut from the deciding node's branch and merges back into it, and its provenance
-  records that node
+- Each sub-intent is one plan branch (`P-...`), nested directly under the plan or execution that decided the split (the
+  deciding node, sections 2.2-2.3 and 8). The branch is cut from the deciding node's branch and merges back into it. Its
+  own row in `intents.jsonl` records which sub-intent it serves; the name does not
 - In practice a split is decided by a plan: the planner writes a `## Sub-intent list` in its plan, and the flow runs
   each item as a sub-intent nested under that plan, which sits between the intent and its sub-intents in the hierarchy.
   This is what the flow does and what every worked example in this document shows. The model leaves other stages open --
@@ -96,43 +96,57 @@ I-1771890389-refactor-metrics/_
 
 ### 2.2 Sub-Intent Branch (Nested Under the Deciding Node)
 
-A sub-intent's branch nests under the branch node whose stage decided the split, with no child marker in the name. An
-intent can have several competing plans (section 2.4), so a branch nested only under the intent would not say which plan
-spawned the sub-intent; nesting under the deciding node records it in the branch path itself.
+A sub-intent is a child plan branch. It nests directly under the branch node whose stage decided the split, and its
+segment has the same form as any other plan: no slug, no position and no child marker. An intent can have several
+competing plans (section 2.4), so nesting under the deciding node records in the path which of them spawned it.
 
-| Split decided by     | Sub-intent branch                                                                                                        |
-| -------------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| The intent stage     | `I-{timestamp}-{slug}/I-{timestamp}-{slug}/_`                                                                            |
-| A plan (in practice) | `I-{timestamp}-{slug}/P-{timestamp}-{ticker}-{model code}/I-{timestamp}-{slug}/_`                                        |
-| An execution         | `I-{timestamp}-{slug}/P-{timestamp}-{ticker}-{model code}/E-{timestamp}-{ticker}-{model code}/I-{timestamp}-{slug}/_`    |
-| A review             | The reviewed plan's node or the reviewed execution's node (either is acceptable; a review has no branch node of its own) |
+| Split decided by     | Sub-intent branch                                                                                                                    |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| The intent stage     | `I-{timestamp}-{slug}/P-{timestamp}-{ticker}-{model code}/_` (a plan directly under the root)                                        |
+| A plan (in practice) | `I-{timestamp}-{slug}/P-{timestamp}-{ticker}-{model code}/P-{timestamp}-{ticker}-{model code}/_`                                     |
+| An execution         | `I-{timestamp}-{slug}/P-{timestamp}-{ticker}-{model code}/E-{timestamp}-{ticker}-{model code}/P-{timestamp}-{ticker}-{model code}/_` |
+| A review             | The reviewed plan's node or the reviewed execution's node (either is acceptable; a review has no branch node of its own)             |
 
 In practice, splits are decided by a plan: the planner writes a `## Sub-intent list` in its plan, the executor records
-it, and the flow runs each item as a sub-intent nested under that plan. Example:
+it, and the flow runs each item as a sub-intent nested under that plan. This is the only form `holon flow` creates
+today. Example, for the item `improve-estimators`:
 
 ```
-I-1771890389-refactor-metrics/P-1771890390-CLA-CS4.6/I-1771890392-improve-estimators/_
+I-1771890389-refactor-metrics/P-1771890390-CLA-CS4.6/P-1771890392-CLA-CS4.6/_
 ```
 
-For illustration of the general rule only, the same sub-intent would be named as follows had the split been decided at
-the intent stage or during execution:
+For illustration of the general rule only, the same sub-intent would be named as follows had the split been decided
+during execution:
 
 ```
-I-1771890389-refactor-metrics/I-1771890392-improve-estimators/_
-I-1771890389-refactor-metrics/P-1771890390-CLA-CS4.6/E-1771890391-CLA-CS4.6/I-1771890392-improve-estimators/_
+I-1771890389-refactor-metrics/P-1771890390-CLA-CS4.6/E-1771890391-CLA-CS4.6/P-1771890392-CLA-CS4.6/_
 ```
 
-The sub-intent's own plan and execution branches continue below its node:
+**One branch for the sub-intent and its plan.** Stage 1 cuts the branch from the deciding node and commits the intents
+row. Stage 2 commits the plan onto that same branch. A re-plan amends the plan there as a new commit with the next
+`ledger_revision`; it never creates a sibling `P-` branch.
+
+**The ledger holds the role.** The branch's own `intents.jsonl` row carries `sub_intent` with the item's `slug` and
+`acceptance` (its goal), and the first commit message repeats both. Any `P-` or `E-` node may carry such a record, also
+a plan directly under the root. `holon flow-status` lists every branch on the locally known `origin` whose own row has
+one, with its slug. No code reads the role from the name or the position of a branch: a nested branch without a record
+is not labelled, and a row inherited from an ancestor describes the ancestor.
+
+The sub-intent's executions sit directly below its branch, because that branch is also its plan:
 
 ```
-I-1771890389-refactor-metrics/P-1771890390-CLA-CS4.6/I-1771890392-improve-estimators/P-1771890398-CLA-CO4.6/_
-I-1771890389-refactor-metrics/P-1771890390-CLA-CS4.6/I-1771890392-improve-estimators/P-1771890398-CLA-CO4.6/E-1771890399-CLA-CO4.6/_
+I-1771890389-refactor-metrics/P-1771890390-CLA-CS4.6/P-1771890392-CLA-CS4.6/E-1771890399-CLA-CS4.6/_
 ```
+
+**Older form, still read.** Earlier flows named a child `{plan}--{n}-{slug}/_`, for example
+`I-1771890389-refactor-metrics/P-1771890390-CLA-CS4.6--1-improve-estimators/_`, with the child's plans and executions
+below it. No new branch gets such a name. Existing ones, and checkpoints that name them, are still found, resumed,
+merged and pruned as before, and none is renamed.
 
 Whichever node decided the split, the sub-intent branch is cut from the deciding node's branch and merges back into it
 (sections 3 and 4.1): a plan-decided sub-intent is cut from and merges into that plan branch (`I-.../P-.../_`), an
 execution-decided one is cut from and merges into that execution branch (`I-.../P-.../E-.../_`), and for an intent-stage
-split the deciding node is the intent branch itself (`I-.../_`). A sub-intent's flow checkpoint is keyed on its intent
+split the deciding node is the intent branch itself (`I-.../_`). A sub-intent's flow checkpoint is keyed on its own
 branch, so a child and a grandchild sharing a slug never overwrite each other's.
 
 **Provenance.** A sub-intent's `intents.jsonl` row and its plan header record the node that decided the split:
@@ -145,17 +159,19 @@ branch, so a child and a grandchild sharing a slug never overwrite each other's.
   nests under the reviewed execution.
 - `target_branch`: the branch the sub-intent merges into, which is the deciding node's branch (equal to
   `deciding_branch`).
-
-The specific item of the deciding node's sub-intent list is identified by the sub-intent's own recorded goal and
-description.
+- `sub_intent`: the `slug` and `acceptance` of the item in the deciding node's sub-intent list that the branch serves.
 
 ```json
 {
-  "intent_id": "I-1771890392-improve-estimators",
+  "branch": "I-1771890389-refactor-metrics/P-1771890390-CLA-CS4.6/P-1771890392-CLA-CS4.6",
   "parent_intent_id": "I-1771890389-refactor-metrics",
   "deciding_branch": "I-1771890389-refactor-metrics/P-1771890390-CLA-CS4.6/_",
   "parent_plan_id": "P-1771890390-CLA-CS4.6",
-  "target_branch": "I-1771890389-refactor-metrics/P-1771890390-CLA-CS4.6/_"
+  "target_branch": "I-1771890389-refactor-metrics/P-1771890390-CLA-CS4.6/_",
+  "sub_intent": {
+    "slug": "improve-estimators",
+    "acceptance": "The estimators predict success and entropy within the calibration tolerance"
+  }
 }
 ```
 
@@ -167,21 +183,23 @@ description.
 Deeper nesting repeats the pattern. For plan-decided splits:
 
 ```
-I-{timestamp}-{slug}/P-{timestamp}-{ticker}-{model code}/I-{timestamp}-{slug}/P-{timestamp}-{ticker}-{model code}/I-{timestamp}-{slug}/_
+I-{timestamp}-{slug}/P-{timestamp}-{ticker}-{model code}/P-{timestamp}-{ticker}-{model code}/P-{timestamp}-{ticker}-{model code}/_
 ```
 
 Example:
 
 ```
-I-1771890389-refactor-metrics/P-1771890390-CLA-CS4.6/I-1771890392-improve-estimators/P-1771890398-CLA-CO4.6/I-1771890400-p-success/_
+I-1771890389-refactor-metrics/P-1771890390-CLA-CS4.6/P-1771890392-CLA-CS4.6/P-1771890400-CLA-CS4.6/_
 ```
 
-**Pattern:** Each level appends the deciding node and the sub-intent to the path, creating a filesystem-like hierarchy.
+**Pattern:** Each level appends one `P-` segment to the branch of the deciding node, creating a filesystem-like
+hierarchy. A listing of the children of a node returns its direct children only, never a grandchild.
 
 ### 2.4 Plan Branch (Proposal)
 
-Plan branches are created as siblings to the `/_` node within the same intent directory, using a timestamped identifier
-to allow for multiple competing proposals.
+Plan branches of a root intent are created as siblings to the `/_` node within the same intent directory, using a
+timestamped identifier to allow for multiple competing proposals. A sub-intent has exactly one plan branch, which is the
+sub-intent branch itself (section 2.2).
 
 ```
 I-{timestamp}-{slug}/P-{timestamp}-{ticker}-{model code}/_
@@ -214,27 +232,28 @@ GitHub rejects a push whose full ref name is too long. Measured against the real
 counting the `refs/heads/` prefix (11 characters), is accepted and 256 is rejected, so a branch name without the prefix
 can be at most 244 characters. One module, `sandbox_executor/ref_names.py`, owns the limit (`MAX_REF_LENGTH = 255`) and
 every branch name the engine creates goes through it: the root intent, plan, execution and calibration branches, and
-every decomposed child intent, plan and execution branch at any depth.
+every sub-intent and execution branch at any depth.
 
 - **Calibration rule:** the calibration branch ends in `/calibrated` where the others end in `/_`, which is 9 characters
   more. Every name is therefore measured as if it ended in `/calibrated`: `len("refs/heads/" + name + "/calibrated")`
   must be at most 255.
 - **A name that fits is unchanged.** No existing branch, checkpoint or ledger row changes.
-- **Shortening order:** when a name is over the limit, only the parts the engine controls are cut, in this order: the
-  child slug, then the root intent slug. Plan and execution segments are short (section 2.5.2) and never shortened. A
+- **Shortening order:** when a name is over the limit, only the parts the engine controls are cut: the root intent slug,
+  and before it the child slug of the older `--{n}-{slug}` form, whose names a resume still derives to find a branch on
+  `origin`. Plan and execution segments, and so sub-intent segments, are short (section 2.5.2) and never shortened. A
   cut part keeps a prefix of its original text and ends in a 6-character hexadecimal digest (`sha256`, first six
   characters) of the full original text, so two different long inputs never collide and the same input always gives the
   same name. A part is cut only as far as needed and never below the digest alone.
-- **Never touched:** timestamps, tickers, model codes and the `--{n}-` child markers.
+- **Never touched:** timestamps, tickers, model codes and the `--{n}-` markers of the older form.
 - **Room for what comes next:** an intent branch is measured with room left for one plan and one execution segment below
   it, using the real ticker and model code of the configured runner and model (a reserved length when they are not known
-  yet). A plan is measured with room for the execution below it.
-- **Slug limit:** a slug is at most 32 characters, for a root intent and for each child intent. A root slug supplied in
-  the intent file that is longer is rejected when the intent is opened, before any branch exists, with a message giving
-  the limit and the length; a slug the engine derives (from a description or a sub-intent title) is cut to 32 characters
-  at a word boundary. A root intent and two levels of nested child intents, each with a 32-character slug, fit the limit
-  (including `refs/heads/` and `/calibrated`) with no shortening; deeper nesting falls back to the slug shortening above
-  and the length check.
+  yet). A plan is measured with room for the execution below it, and so is a sub-intent branch, which is its own plan.
+- **Slug limit:** a root intent slug is at most 32 characters. One supplied in the intent file that is longer is
+  rejected when the intent is opened, before any branch exists, with a message giving the limit and the length; a slug
+  the engine derives from a description is cut to 32 characters at a word boundary. A sub-intent's slug is not part of
+  its branch name, so a level of nesting adds one short plan segment whatever the slug is. A root intent with a
+  32-character slug and two levels of sub-intents fit the limit (including `refs/heads/` and `/calibrated`) with no
+  shortening; the length check refuses a deeper tree that does not.
 - **Resume:** a resumed flow keeps the names it already created. The recorded `branch` (intent), the checkpoint and the
   per-child progress entries are used as they are and the shortening rule is never re-run on them.
 - **Ledger:** the original text stays recoverable. An intent row records `original_slug` only when its slug was
@@ -244,8 +263,8 @@ every decomposed child intent, plan and execution branch at any depth.
 - **Failure:** if a name cannot fit even after shortening, Stage 1 fails before any branch exists, naming the limit, the
   computed length and the segment that cannot be shortened (for example
   `the segment that cannot be shortened is 'parent'`). If a push is still rejected for ref length, the host push fails
-  with `ref too long: branch <name> (<n> characters)`. A child branch name that cannot fit at Stage 3 fails that stage
-  with the same named limit rather than raising.
+  with `ref too long: branch <name> (<n> characters)`. A sub-intent branch name that cannot fit at Stage 3 fails that
+  stage with the same named limit rather than raising.
 
 ### 2.5.2 Plan and Execution Names
 
@@ -263,19 +282,19 @@ example `I-1794567515-sleepfix/P-1794567531-CLA-CS5.5/E-1794567598-CLA-CS5.5/cal
   `gemini-3.8-flash-medium` is `G3.8FM`, `gpt-5-codex` is `G5C` and `anthropic/claude-opus-5-5` is `CO5.5`.
 - **Same parent, same second:** two plans or executions that would get the same name under the same parent never
   overwrite each other: the second gets a deterministic `-2` (up to `-9`) variant, and fails clearly once those are
-  taken. Two intents planned in the same second by the same runner and model may share a plan ID; they never collide,
-  because every plan is keyed by its intent (its plan file, its calibration report and its `plans.jsonl` row), and every
-  execution by its full path.
+  taken. A sub-intent also never takes the ID of a plan above it. Two intents planned in the same second by the same
+  runner and model may share a plan ID; they never collide, because every plan is keyed by its intent (its plan file,
+  its calibration report and its `plans.jsonl` row), and every execution by its full path.
 - **Older generations stay valid:** `P-{epoch}-{agent}-{model}` and `P-{epoch}-{hex}-{agent}-{model}` (and the same for
   `E-`) are still parsed, found and calibrated everywhere. No existing ID is renamed, because existing IDs match the
   head branch names of the pull requests that carried them.
 
 **Plan files follow the branch name.** The plan on `{parent}/{plan id}/_` lives at `plans/{parent}/{plan id}.md` and its
 calibration report beside it at `plans/{parent}/{plan id}_calibration.md`, mirroring the full nesting: a root intent
-(`plans/I-.../P-....md`), a child intent (`plans/I-...--{index}-{slug}/P-....md`) and a plan nested under another plan
-(`plans/I-.../P-.../P-....md`). `sandbox_executor/plan_paths.py` owns the layout. Plans created before this layout were
-moved once by `scripts/migrate_plan_layout.py`; a plan file that no branch could be found for lives under
-`plans/legacy/`.
+(`plans/I-.../P-....md`), a sub-intent, whose plan is nested under another plan (`plans/I-.../P-.../P-....md`), and a
+child of the older form (`plans/I-...--{index}-{slug}/P-....md`). `sandbox_executor/plan_paths.py` owns the layout.
+Plans created before this layout were moved once by `scripts/migrate_plan_layout.py`; a plan file that no branch could
+be found for lives under `plans/legacy/`.
 
 ### 2.6 Hierarchy Summary
 
@@ -379,27 +398,33 @@ Stage 3 never halts for a human. The executor's outcome is judged against the pl
 - **Fits the budget:** the plan is executed as usual.
 - **Explicit sub-intent list:** the plan row holds the list; the executor only records a `decomposed` summary that
   refers to it (`plan_decision`, see [Ledger Schema](ledger_schema.md)) and writes no `intents.jsonl` rows. The flow
-  then runs each item as a child intent, strictly one after another and never concurrently, through the full pipeline
+  then runs each item as a sub-intent, strictly one after another and never concurrently, through the full pipeline
   (intent, plan, execute, review, calibrate). Nesting is bounded by `MAX_SUB_INTENT_DEPTH`, checked against the plan
   before the executor is dispatched when the plan can be read.
-  - **Nesting under the plan branch.** Each child is named `{plan}--{n}-{slug}` (the plan branch without `/_`, the
-    item's 1-based position and its sanitised slug) and records the plan branch that listed it as both its
-    `target_branch` and its `parent_intent_id`, never the intent branch and never `main`. Stage 1 cuts the child from
-    `origin/{plan branch}`, so it starts from the plan branch tip as it stands then. The plan branch comes from the flow
-    context, else from the decision record; when neither is known, Stage 3 fails rather than fall back.
+  - **Nesting under the plan branch.** Each child is named `{plan}/P-{timestamp}-{ticker}-{model code}/_` (`{plan}` is
+    the plan branch without `/_`) and records the plan branch that listed it as both its `target_branch` and its
+    `parent_intent_id`, never the intent branch and never `main`. Its intents row records the item's slug and acceptance
+    as `sub_intent` (section 2.2). Stage 1 cuts the child from `origin/{plan branch}`, so it starts from the plan branch
+    tip as it stands then. The plan branch comes from the flow context, else from the decision record; when neither is
+    known, Stage 3 fails rather than fall back.
+  - **Planning on the child branch.** The child's Stage 2 commits the plan onto the child branch itself, and the plan
+    row's `intent_branch` is the parent plan branch. The host publishes it only as a fast-forward, and only when its
+    `ledger_revision` is higher than the one on `origin`; the commits of a failed planner stay local. A re-plan replaces
+    the plan on the same branch with the next `ledger_revision`, after which Stage 3 dispatches a new execution instead
+    of resuming one of the earlier revision. The executor reads the child's own intents row, not the parent's.
   - **One after another, each merged before the next.** A child is ready to merge when its own Stage 4 reached consensus
     approval (`StageStatus.APPROVED`, or legacy `StageStatus.HALTED_FOR_HUMAN`) and its Stage 5 succeeded (or was
     skipped by flag). The flow then merges the child's PR into the plan branch with `flow/github/merge.py`: a merge
-    commit when the repository allows it, otherwise a squash (`gh pr merge --merge` or `--squash`, always with
-    `--match-head-commit`; a failed merge-method lookup or neither method allowed refuses), CI green and `MERGEABLE`,
-    after first merging the plan branch into the child head if it moved; a base of `main`, `master`, the repository
-    default branch or anything other than the plan branch is refused, as is a PR head that is protected or is not the
-    child's recorded execution branch (see [Safety](safety.md#sub-intent-merge-rules)). Only after that merge does the
-    next child start, so it is cut from a tip that already holds every earlier child's merge or squash commit. The first
-    child that fails or is not ready marks its progress `failed`; one refused only by the merge guard stays
-    `review_done` with a `merge_error`, so a resume retries just the merge. Either way the parent's Stage 3 fails,
-    naming the child; later children do not start. `--dry-run` and `--skip-push` fail at the first child (no consensus
-    approval, no PR number to merge).
+    commit when the repository allows it, otherwise a squash (`gh pr merge --merge` or `--squash`, always with an
+    explicit `--subject`, `--body` and `--match-head-commit`), CI green and `MERGEABLE`, after first merging the plan
+    branch into the child head if it moved; a base of `main`, `master`, the repository default branch or anything other
+    than the plan branch is refused, as is a PR head that is protected or is not the child's recorded execution branch.
+    The flow then reads the merge commit's message back and fails Stage 3 when it carries an attribution line or cannot
+    be read (see [Safety](safety.md#sub-intent-merge-rules)). Only after that merge does the next child start, so it is
+    cut from a tip that already holds every earlier child's merge or squash commit. The first child that fails or is not
+    ready marks its progress `failed`; one refused only by the merge guard stays `review_done` with a `merge_error`, so
+    a resume retries just the merge. Either way the parent's Stage 3 fails, naming the child; later children do not
+    start. `--dry-run` and `--skip-push` fail at the first child (no consensus approval, no PR number to merge).
   - **The combined PR.** After the last child merged, Stage 3 merges the plan branch into the parent execution branch
     with a merge commit and appends a superseding `decomposed` summary row with `integrated: true`, the `plan_branch`
     and the list of `children` (slug, intent and execution branch, PR number and URL, merge commit). The parent's own
@@ -410,13 +435,17 @@ Stage 3 never halts for a human. The executor's outcome is judged against the pl
   - **Resume.** Per-child progress (`children_progress`: intent branch, execution branch, PR, status and merge commit)
     lives in the parent's Stage 3 payload and is checkpointed after every change, and each child keeps its own
     checkpoint keyed on its branch. Resuming a decomposed Stage 3 never dispatches the parent executor: the recorded
-    progress is reconciled with origin (origin wins), merged children are skipped, a reviewed child is merged, a child
-    with an execution branch or a PR resumes from its own checkpoint, and only a child with nothing recorded anywhere is
-    dispatched. Ledger-only conflicts during these merges keep every row of the checked-out side in place and insert the
-    merged side's appended rows at their `created_at` slot; any other conflict fails the stage. The same reconciliation
-    runs on a fresh Stage 3 (`--from-stage execute` without the parent checkpoint), and an unexpected exception in the
-    loop fails Stage 3 and keeps the recorded progress, except that when the checkpoint save itself fails the recorded
-    progress is lost.
+    progress is reconciled with origin (origin wins; a PR found merged there counts as `merged` only after the same
+    read-back), merged children are skipped, a reviewed child is merged, a child with an execution branch or a PR
+    resumes from its own checkpoint, and only a child with nothing recorded anywhere is dispatched. A child's name holds
+    a timestamp, so it is never derived again: without a recorded progress entry, Stage 3 first fetches the children of
+    the plan branch and reuses the branch whose intents row records the item's slug (the one with the same acceptance
+    first), then a branch of the older `--{n}-{slug}` form, and only then names a new one. When that fetch fails, Stage
+    3 fails and names no branch. A progress entry that names a branch, in either form, is used as it is. Ledger-only
+    conflicts during these merges keep every row of the checked-out side in place and insert the merged side's appended
+    rows at their `created_at` slot; any other conflict fails the stage. The same reconciliation runs on a fresh Stage 3
+    (`--from-stage execute` without the parent checkpoint), and an unexpected exception in the loop fails Stage 3 and
+    keeps the recorded progress, except that when the checkpoint save itself fails the recorded progress is lost.
 
   The `holon flow` summary lists each child's PR (or branch) and whether it was merged into the plan branch, nests a
   child that itself decomposed with its own children below it, and names the combined PR that Stage 4 raises.
@@ -437,11 +466,12 @@ The guarantee has five deliberate limits:
 
 - **No fabricated plans.** If no planner agent produced `plans/I-.../P-*.md` on a plan branch under the intent branch,
   Stage 2 fails; the flow never writes a plan from a template. On entry to Stage 2, the stage adopts the newest complete
-  plan branch of the intent when one already exists (complete: its `plans.jsonl` row and the plan file that row records
-  both exist at the branch ref), pushes it first when it exists only locally, and logs the adopted branch and every
-  candidate it ignored. The checkpoint names the plan branch before the host pushes it. An engine re-plan (over budget
-  or a touch-set violation) always plans afresh; to plan afresh by hand, delete the plan branch locally and on `origin`,
-  then resume with `--from-stage plan`.
+  plan branch of the intent (for a sub-intent, only its own branch) when one already exists (complete: its `plans.jsonl`
+  row and the plan file that row records both exist at the branch ref), pushes it first when it exists only locally, and
+  logs the adopted branch and every candidate it ignored. The checkpoint names the plan branch before the host pushes
+  it. An engine re-plan (over budget or a touch-set violation) always plans afresh; to plan afresh by hand, delete the
+  plan branch locally and on `origin`, then resume with `--from-stage plan`. Never delete a sub-intent branch for that:
+  it also holds the sub-intent's record.
 - **Empty executions fail.** An execution branch with no changes outside `holon-knowledge/ledger/`, `plans/` and
   `executions/` relative to its plan branch (content merged in from the target branch does not count) is recorded as
   `status: "failed"` (`failure_reason: "empty_diff"`, no `test_pass_rate`), Stage 3 fails and no PR is created or
@@ -695,7 +725,7 @@ under the flow equivalence guarantee).
 **Before execution:**
 
 ```bash
-$ git checkout I-1771890389-refactor-metrics/P-1771890390-CLA-CS4.6/I-1771890392-improve-estimators/_
+$ git checkout I-1771890389-refactor-metrics/P-1771890390-CLA-CS4.6/P-1771890392-CLA-CS4.6/_
 $ git fetch origin
 $ git rebase origin/I-1771890389-refactor-metrics/P-1771890390-CLA-CS4.6/_
 ```
@@ -723,14 +753,13 @@ If rebase fails:
 
 **Trigger:** Sub-intent execution completes successfully. The agent raises the sub-intent's PR into the deciding plan or
 execution branch automatically and merges it automatically, with no human intervention. This holds for a leaf sub-intent
-and for a nested parent alike; a nested parent merges once its own sub-intents have merged into their deciding node
-inside it, and its PR carries that deciding node's branch. `holon flow` performs these merges with merge commits
-(squashes on a squash-only repository) through the guarded child merge (see Stage 3 under the flow equivalence
-guarantee).
+and for a nested parent alike; a nested parent merges once its own sub-intents have merged into its branch, and its PR
+carries that combined work. `holon flow` performs these merges with merge commits (squashes on a squash-only repository)
+through the guarded child merge (see Stage 3 under the flow equivalence guarantee).
 
-In the worked commands a leaf sub-intent's merge source is written as its intent branch (`I-.../_`), shorthand for the
-branch that carries its work and that its PR carries; a nested parent's merge source is the branch of the deciding node
-inside it (the plan or execution that decided its own sub-intents), which its PR carries.
+In the worked commands a sub-intent's merge source is written as its own branch (`I-.../P-.../P-.../_`), shorthand for
+the execution branch below it that carries its work and that its PR carries. For a nested parent that branch is also the
+deciding node into which its own sub-intents merged.
 
 **Process:**
 
@@ -748,7 +777,7 @@ inside it (the plan or execution that decided its own sub-intents), which its PR
 ```bash
 # Sub-intent completes: the agent merges it into the deciding plan branch
 $ git checkout I-1771890389-refactor-metrics/P-1771890390-CLA-CS4.6/_
-$ git merge --no-ff I-1771890389-refactor-metrics/P-1771890390-CLA-CS4.6/I-1771890394-add-logging/_
+$ git merge --no-ff I-1771890389-refactor-metrics/P-1771890390-CLA-CS4.6/P-1771890394-CLA-CS4.6/_
 # Automatic for every sub-intent, no human review
 $ git push origin I-1771890389-refactor-metrics/P-1771890390-CLA-CS4.6/_
 ```
@@ -759,8 +788,7 @@ $ git push origin I-1771890389-refactor-metrics/P-1771890390-CLA-CS4.6/_
 {
   "event_type": "git_merge_attempted",
   "payload": {
-    "intent_id": "I-1771890394-add-logging",
-    "from_branch": "I-1771890389-refactor-metrics/P-1771890390-CLA-CS4.6/I-1771890394-add-logging/_",
+    "from_branch": "I-1771890389-refactor-metrics/P-1771890390-CLA-CS4.6/P-1771890394-CLA-CS4.6/_",
     "to_branch": "I-1771890389-refactor-metrics/P-1771890390-CLA-CS4.6/_",
     "status": "success",
     "merge_type": "automatic_sub_intent",
@@ -929,7 +957,7 @@ $ git checkout -b I-1771890389-refactor-metrics/P-1771890390-CLA-CS4.6/_ I-17718
 $ git push origin I-1771890389-refactor-metrics/P-1771890390-CLA-CS4.6/_
 
 # Sub-intent: nested under the plan that decided the split, cut from that plan branch, which it targets
-$ git checkout -b I-1771890389-refactor-metrics/P-1771890390-CLA-CS4.6/I-1771890394-add-logging/_ origin/I-1771890389-refactor-metrics/P-1771890390-CLA-CS4.6/_
+$ git checkout -b I-1771890389-refactor-metrics/P-1771890390-CLA-CS4.6/P-1771890394-CLA-CS4.6/_ origin/I-1771890389-refactor-metrics/P-1771890390-CLA-CS4.6/_
 ```
 
 ### 7.2 Execution
@@ -953,7 +981,7 @@ is a leaf or a nested parent (section 4.1).
 ```bash
 # The sub-intent branch merges automatically into the deciding plan branch
 $ git checkout I-1771890389-refactor-metrics/P-1771890390-CLA-CS4.6/_
-$ git merge --no-ff I-1771890389-refactor-metrics/P-1771890390-CLA-CS4.6/I-1771890394-add-logging/_
+$ git merge --no-ff I-1771890389-refactor-metrics/P-1771890390-CLA-CS4.6/P-1771890394-CLA-CS4.6/_
 $ git push origin I-1771890389-refactor-metrics/P-1771890390-CLA-CS4.6/_
 ```
 
@@ -971,7 +999,7 @@ $ git push origin main
 
 ```bash
 # Delete merged branches
-$ git branch -d I-1771890389-refactor-metrics/P-1771890390-CLA-CS4.6/I-1771890394-add-logging/_
+$ git branch -d I-1771890389-refactor-metrics/P-1771890390-CLA-CS4.6/P-1771890394-CLA-CS4.6/_
 $ git branch -d I-1771890389-refactor-metrics/P-1771890390-CLA-CS4.6/_
 $ git branch -d I-1771890389-refactor-metrics/_
 ```
@@ -982,21 +1010,21 @@ $ git branch -d I-1771890389-refactor-metrics/_
 
 ### Intent Hierarchy and Git Branch Structure
 
-Intent Hierarchy (each split decided by a plan):
+Intent Hierarchy (each split decided by a plan; the quoted slugs come from the `sub_intent` field of each branch's own
+intents row, not from its name):
 
 ```
 I-1771890389-refactor-metrics (root)
 └── P-1771890390-CLA-CS4.6 (plan, decided the split)
-    ├── I-1771890392-improve-estimators (sub-intent)
-    │   └── P-1771890398-CLA-CO4.6 (plan, decided the split)
-    │       ├── I-1771890400-p-success (sub-sub-intent)
-    │       ├── I-1771890401-entropy (sub-sub-intent)
-    │       └── I-1771890402-impact (sub-sub-intent)
-    ├── I-1771890394-add-logging (sub-intent)
-    └── I-1771890395-add-tests (sub-intent)
+    ├── P-1771890392-CLA-CS4.6 (sub-intent "improve-estimators" and its plan, which decided a split)
+    │   ├── P-1771890400-CLA-CS4.6 (sub-sub-intent "p-success")
+    │   ├── P-1771890401-CLA-CS4.6 (sub-sub-intent "entropy")
+    │   └── P-1771890402-CLA-CS4.6 (sub-sub-intent "impact")
+    ├── P-1771890394-CLA-CS4.6 (sub-intent "add-logging")
+    └── P-1771890395-CLA-CS4.6 (sub-intent "add-tests")
 ```
 
-Git branch structure:
+Git branch structure (the execution of one sub-intent shown):
 
 ```
 main
@@ -1004,19 +1032,19 @@ main
     ├── _
     ├── P-1771890390-CLA-CS4.6
     │   ├── _
-    │   ├── I-1771890392-improve-estimators
+    │   ├── P-1771890392-CLA-CS4.6
     │   │   ├── _
-    │   │   └── P-1771890398-CLA-CO4.6
-    │   │       ├── _
-    │   │       ├── I-1771890400-p-success
-    │   │       │   └── _
-    │   │       ├── I-1771890401-entropy
-    │   │       │   └── _
-    │   │       └── I-1771890402-impact
-    │   │           └── _
-    │   ├── I-1771890394-add-logging
-    │   │   └── _
-    │   └── I-1771890395-add-tests
+    │   │   ├── P-1771890400-CLA-CS4.6
+    │   │   │   └── _
+    │   │   ├── P-1771890401-CLA-CS4.6
+    │   │   │   └── _
+    │   │   └── P-1771890402-CLA-CS4.6
+    │   │       └── _
+    │   ├── P-1771890394-CLA-CS4.6
+    │   │   ├── _
+    │   │   └── E-1771890404-CLA-CS4.6
+    │   │       └── _
+    │   └── P-1771890395-CLA-CS4.6
     │       └── _
     └── P-1771890397-ANA-G3.6F
         ├── _
@@ -1032,22 +1060,21 @@ main
 Sub-intents merge into the deciding plan branch, not the parent intent branch. Every merge below the root is raised and
 merged automatically by the agent.
 
-1. **Depth 2 → deciding plan inside the sub-intent** (automatic):
-   - `I-1771890389-refactor-metrics/P-1771890390-CLA-CS4.6/I-1771890392-improve-estimators/P-1771890398-CLA-CO4.6/I-1771890400-p-success/_`
-     → `I-1771890389-refactor-metrics/P-1771890390-CLA-CS4.6/I-1771890392-improve-estimators/P-1771890398-CLA-CO4.6/_`
-   - `I-1771890389-refactor-metrics/P-1771890390-CLA-CS4.6/I-1771890392-improve-estimators/P-1771890398-CLA-CO4.6/I-1771890401-entropy/_`
-     → `I-1771890389-refactor-metrics/P-1771890390-CLA-CS4.6/I-1771890392-improve-estimators/P-1771890398-CLA-CO4.6/_`
-   - `I-1771890389-refactor-metrics/P-1771890390-CLA-CS4.6/I-1771890392-improve-estimators/P-1771890398-CLA-CO4.6/I-1771890402-impact/_`
-     → `I-1771890389-refactor-metrics/P-1771890390-CLA-CS4.6/I-1771890392-improve-estimators/P-1771890398-CLA-CO4.6/_`
+1. **Depth 2 → the depth 1 sub-intent, whose plan decided the split** (automatic):
+   - `I-1771890389-refactor-metrics/P-1771890390-CLA-CS4.6/P-1771890392-CLA-CS4.6/P-1771890400-CLA-CS4.6/_` →
+     `I-1771890389-refactor-metrics/P-1771890390-CLA-CS4.6/P-1771890392-CLA-CS4.6/_`
+   - `I-1771890389-refactor-metrics/P-1771890390-CLA-CS4.6/P-1771890392-CLA-CS4.6/P-1771890401-CLA-CS4.6/_` →
+     `I-1771890389-refactor-metrics/P-1771890390-CLA-CS4.6/P-1771890392-CLA-CS4.6/_`
+   - `I-1771890389-refactor-metrics/P-1771890390-CLA-CS4.6/P-1771890392-CLA-CS4.6/P-1771890402-CLA-CS4.6/_` →
+     `I-1771890389-refactor-metrics/P-1771890390-CLA-CS4.6/P-1771890392-CLA-CS4.6/_`
 
 2. **Depth 1 → root's deciding plan** (automatic):
-   - `I-1771890389-refactor-metrics/P-1771890390-CLA-CS4.6/I-1771890394-add-logging/_` →
+   - `I-1771890389-refactor-metrics/P-1771890390-CLA-CS4.6/P-1771890394-CLA-CS4.6/_` →
      `I-1771890389-refactor-metrics/P-1771890390-CLA-CS4.6/_` (leaf sub-intent)
-   - `I-1771890389-refactor-metrics/P-1771890390-CLA-CS4.6/I-1771890395-add-tests/_` →
+   - `I-1771890389-refactor-metrics/P-1771890390-CLA-CS4.6/P-1771890395-CLA-CS4.6/_` →
      `I-1771890389-refactor-metrics/P-1771890390-CLA-CS4.6/_` (leaf sub-intent)
-   - `I-1771890389-refactor-metrics/P-1771890390-CLA-CS4.6/I-1771890392-improve-estimators/P-1771890398-CLA-CO4.6/_`
-     (the nested parent's PR, carrying the deciding plan branch inside it) →
-     `I-1771890389-refactor-metrics/P-1771890390-CLA-CS4.6/_` (nested parent, after step 1)
+   - `I-1771890389-refactor-metrics/P-1771890390-CLA-CS4.6/P-1771890392-CLA-CS4.6/_` (the nested parent, carrying its
+     merged sub-intents) → `I-1771890389-refactor-metrics/P-1771890390-CLA-CS4.6/_` (nested parent, after step 1)
 
 3. **Root → Main** (human review, the only human step):
    - The root intent's PR, carrying the combined diff of `I-1771890389-refactor-metrics/P-1771890390-CLA-CS4.6/_`, →

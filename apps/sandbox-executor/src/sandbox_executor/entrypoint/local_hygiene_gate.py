@@ -45,10 +45,6 @@ def _default_run(repo_dir: str) -> RunCommand:
     return _run
 
 
-def _combined_output(result: subprocess.CompletedProcess[str]) -> str:
-    return "\n".join(part for part in (result.stderr, result.stdout) if part).strip()
-
-
 def _existing_relative_files(repo_dir: str, changed_paths: Sequence[str]) -> list[str]:
     root = Path(repo_dir).resolve()
     seen: set[str] = set()
@@ -84,7 +80,7 @@ def _check_python_files(py_files: list[str], run: RunCommand) -> list[str]:
     for label, cmd in checks:
         result = run(cmd)
         if result.returncode != 0:
-            detail = _combined_output(result) or f"{label} failed"
+            detail = "\n".join(part for part in (result.stderr, result.stdout) if part).strip() or f"{label} failed"
             errors.append(f"{label} failed (exit code {result.returncode}): {detail}")
     return errors
 
@@ -130,7 +126,7 @@ def _check_single_json_file(repo_dir: str, rel_path: str, has_jq: bool, run: Run
         return None
     if result.returncode == MISSING_TOOL_EXIT_CODE:
         return _validate_json_with_stdlib(repo_dir, rel_path)
-    detail = _combined_output(result) or "invalid JSON"
+    detail = "\n".join(part for part in (result.stderr, result.stdout) if part).strip() or "invalid JSON"
     return f"jq validation failed for {rel_path} (exit code {result.returncode}): {detail}"
 
 

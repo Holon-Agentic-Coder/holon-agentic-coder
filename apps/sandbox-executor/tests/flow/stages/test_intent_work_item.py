@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import functools
 import json
 import subprocess
 from pathlib import Path
@@ -35,19 +36,14 @@ def _stage(tmp_path: Path, intent_data: dict[str, Any]) -> IntentStage:
     return IntentStage(context, "2026-12-14T13:03:51Z", intent_data)
 
 
-def _issues(run: _ScriptedGh) -> GitHubIssues:
-    return GitHubIssues("/tmp/repo", run=run, which=lambda name: "/usr/bin/gh")
-
-
-def _open_view() -> _ScriptedGh:
-    return _ScriptedGh(GhResult(True, 0, json.dumps(OPEN_ISSUE), ""))
+ISSUES = functools.partial(GitHubIssues, "/tmp/repo", which=lambda name: "/usr/bin/gh")
 
 
 def test_an_intent_without_work_item_never_contacts_github(tmp_path: Path) -> None:
     run = _ScriptedGh(GhResult(True, 0, "", ""))
     stage = _stage(tmp_path, {"goal": "Keep behaving as before"})
 
-    assert stage.load_work_item(_issues(run)) is None
+    assert stage.load_work_item(ISSUES(run=run)) is None
     assert run.calls == []
     assert "work_item_context" not in stage.intent_data
 
@@ -62,10 +58,10 @@ def test_invalid_work_item_values_fail_validation_cleanly(tmp_path: Path, work_i
 
 
 def test_stage_one_populates_work_item_context_without_writing_labels(tmp_path: Path) -> None:
-    run = _open_view()
+    run = _ScriptedGh(GhResult(True, 0, json.dumps(OPEN_ISSUE), ""))
     stage = _stage(tmp_path, {"goal": "g", "work_item": 815})
 
-    assert stage.load_work_item(_issues(run)) is None
+    assert stage.load_work_item(ISSUES(run=run)) is None
     assert stage.intent_data["work_item_context"] == {
         "number": 815,
         "title": OPEN_ISSUE["title"],
@@ -86,7 +82,7 @@ def test_closed_or_missing_issues_fail_stage_one_naming_the_number(
 ) -> None:
     stage = _stage(tmp_path, {"goal": "g", "work_item": 815})
 
-    failure = stage.load_work_item(_issues(_ScriptedGh(result)))
+    failure = stage.load_work_item(ISSUES(run=_ScriptedGh(result)))
 
     assert failure is not None and failure.status is StageStatus.FAILED
     assert "#815" in (failure.error or "") and expected in (failure.error or "")
@@ -102,7 +98,7 @@ def test_closed_or_missing_issues_fail_stage_one_naming_the_number(
 def test_github_outages_warn_without_failing_stage_one(tmp_path: Path, result: GhResult) -> None:
     stage = _stage(tmp_path, {"goal": "g", "work_item": 815})
 
-    assert stage.load_work_item(_issues(_ScriptedGh(result))) is None
+    assert stage.load_work_item(ISSUES(run=_ScriptedGh(result))) is None
     assert "work_item_context" not in stage.intent_data
 
 
@@ -420,17 +416,21 @@ def test_a_failing_fetch_of_the_unfinished_intent_branches_refuses_with_the_name
     host, origin = flow_repos
     agents = FakeRoleAgents(tmp_path, origin)
     first_id = _unfinished_first_cut(host, agents)
+    unfinished_refspecs = [f"+refs/heads/{first_id}/_:refs/remotes/origin/{first_id}/_"]
+    real_fetch = intent_module._fetch_refspecs_error
     fetched: list[list[str]] = []
 
-    def _fetch_fails(repo_dir: str, refspecs: list[str]) -> str:
+    def _unfinished_fetch_fails(repo_dir: str, refspecs: list[str]) -> str | None:
         fetched.append(refspecs)
-        return "fatal: the remote end hung up unexpectedly"
+        if refspecs == unfinished_refspecs:
+            return "fatal: the remote end hung up unexpectedly"
+        return real_fetch(repo_dir, refspecs)
 
-    monkeypatch.setattr(intent_module, "_fetch_refspecs_error", _fetch_fails)
+    monkeypatch.setattr(intent_module, "_fetch_refspecs_error", _unfinished_fetch_fails)
 
     _second, failure = _establish(host, agents, "second-cut")
 
     assert failure is not None and failure.status is StageStatus.FAILED
     assert "the unfinished intent branches could not be fetched: fatal: the remote end hung up" in (failure.error or "")
-    assert fetched == [[f"+refs/heads/{first_id}/_:refs/remotes/origin/{first_id}/_"]]
+    assert fetched.count(unfinished_refspecs) == 1
     assert agents.roles() == ["intent-creator"]

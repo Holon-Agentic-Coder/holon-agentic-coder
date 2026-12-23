@@ -14,6 +14,8 @@ from sandbox_executor.quota_park import PAYLOAD_KEY, ExhaustedRunner, QuotaStop,
 
 AGENT = "claude"
 MODEL = "claude-opus-5-5"
+RUNNER = ExhaustedRunner(AGENT, MODEL)
+STAMP = "%Y-%m-%dT%H:%M:%SZ"
 SLUG = "quota-gating"
 UNPARKED_KEYS = {"schema_version", "intent_slug", "current_stage", "completed_stages", "context", "timestamp"}
 PARKED_KEYS = {"status", "resume_after", "reset_at", "stage"}
@@ -26,12 +28,9 @@ def isolated_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return tmp_path
 
 
-def _quota_probe(output: str) -> PreflightResult:
-    return PreflightResult(PreflightStatus.QUOTA_EXHAUSTED, AGENT, MODEL, "holon/agent-claude", 1, output, hint="")
-
-
 def _probe_returning(monkeypatch: pytest.MonkeyPatch, output: str) -> None:
-    monkeypatch.setattr(cli_preflight, "run_preflight_probe", lambda *_, **__: _quota_probe(output))
+    exhausted = PreflightResult(PreflightStatus.QUOTA_EXHAUSTED, AGENT, MODEL, "holon/agent-claude", 1, output, hint="")
+    monkeypatch.setattr(cli_preflight, "run_preflight_probe", lambda *_, **__: exhausted)
 
 
 def _probe_must_not_run(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -48,19 +47,15 @@ def _quota_line(capsys: pytest.CaptureFixture[str]) -> str:
     return lines[0]
 
 
-def _stamp(moment: datetime) -> str:
-    return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
-
-
 def test_fresh_probe_prints_the_runner_named_reset_and_resume_time(monkeypatch, capsys):
     reset = datetime.now(UTC).replace(microsecond=0) + timedelta(hours=3)
-    _probe_returning(monkeypatch, f"quota exceeded, resets at {_stamp(reset)}")
+    _probe_returning(monkeypatch, f"quota exceeded, resets at {reset:{STAMP}}")
 
     result = cli_preflight.preflight_gate(AGENT, MODEL)
 
     assert result is not None and not result.ok
     line = _quota_line(capsys)
-    assert f"resets at {_stamp(reset)}; resume after {_stamp(reset + timedelta(minutes=1))}." in line
+    assert f"resets at {reset:{STAMP}}; resume after {reset + timedelta(minutes=1):{STAMP}}." in line
 
 
 def test_fresh_probe_without_a_named_reset_says_so(monkeypatch, capsys):
@@ -84,7 +79,7 @@ def test_cooldown_marker_prints_the_reset_the_runner_named_not_the_clamped_expir
     assert result is not None and not result.ok
     reset = datetime.fromtimestamp(recorded_at, UTC) + timedelta(hours=2)
     line = _quota_line(capsys)
-    assert f"resets at {_stamp(reset)}; resume after {_stamp(reset + timedelta(minutes=1))}." in line
+    assert f"resets at {reset:{STAMP}}; resume after {reset + timedelta(minutes=1):{STAMP}}." in line
 
 
 def test_cooldown_marker_without_a_named_reset_says_so(monkeypatch, capsys):
@@ -107,10 +102,6 @@ def test_skipped_gate_prints_no_quota_or_abort_line(monkeypatch, capsys):
     assert "Aborting before any branch" not in err
 
 
-def _park_record(stage: str, reset_at: datetime, recorded_at: str) -> dict:
-    return build_record(stage, ExhaustedRunner(AGENT, MODEL), QuotaStop(reset_at), recorded_at)
-
-
 def _context(worktree: Path) -> FlowContext:
     context = FlowContext(
         target_worktree=str(worktree),
@@ -126,22 +117,18 @@ def _context(worktree: Path) -> FlowContext:
 
 def _parked_on_plan(worktree: Path) -> tuple[FlowContext, dict]:
     context = _context(worktree)
-    record = _park_record("plan", datetime(2026, 12, 4, 9, 30, tzinfo=UTC), "2026-12-04T06:00:00Z")
+    record = build_record("plan", RUNNER, QuotaStop(datetime(2026, 12, 4, 9, 30, tzinfo=UTC)), "2026-12-04T06:00:00Z")
     context.stage_results["plan"] = StageResult(
         stage=FlowStage.PLAN, status=StageStatus.FAILED, payload={PAYLOAD_KEY: record}
     )
     return context, record
 
 
-def _saved_json(context: FlowContext, path: Path) -> dict:
-    return json.loads(Path(save_checkpoint(context, str(path))).read_text(encoding="utf-8"))
-
-
 def test_parked_stage_lifts_parked_quota_into_the_checkpoint(tmp_path):
     context, record = _parked_on_plan(tmp_path)
     path = tmp_path / "checkpoint.json"
 
-    data = _saved_json(context, path)
+    data = json.loads(Path(save_checkpoint(context, str(path))).read_text(encoding="utf-8"))
 
     assert data["status"] == "parked_quota"
     assert data["stage"] == "plan"
@@ -154,12 +141,13 @@ def test_parked_stage_lifts_parked_quota_into_the_checkpoint(tmp_path):
 
 def test_latest_unresolved_park_record_wins(tmp_path):
     context, _ = _parked_on_plan(tmp_path)
-    later = _park_record("review", datetime(2026, 12, 4, 11, 0, tzinfo=UTC), "2026-12-04T07:00:00Z")
+    later = build_record("review", RUNNER, QuotaStop(datetime(2026, 12, 4, 11, 0, tzinfo=UTC)), "2026-12-04T07:00:00Z")
     context.stage_results["review"] = StageResult(
         stage=FlowStage.REVIEW, status=StageStatus.FAILED, payload={PAYLOAD_KEY: later}
     )
 
-    data = _saved_json(context, tmp_path / "checkpoint.json")
+    saved = save_checkpoint(context, str(tmp_path / "checkpoint.json"))
+    data = json.loads(Path(saved).read_text(encoding="utf-8"))
 
     assert data["stage"] == "review"
     assert data["resume_after"] == "2026-12-04T11:01:00Z"
@@ -189,7 +177,8 @@ def test_resuming_the_parked_stage_in_a_dry_run_leaves_the_parked_checkpoint_unt
 
 
 def test_unparked_checkpoint_keeps_the_same_keys(tmp_path):
-    assert set(_saved_json(_context(tmp_path), tmp_path / "checkpoint.json")) == UNPARKED_KEYS
+    saved = save_checkpoint(_context(tmp_path), str(tmp_path / "checkpoint.json"))
+    assert set(json.loads(Path(saved).read_text(encoding="utf-8"))) == UNPARKED_KEYS
 
 
 def test_older_checkpoint_without_parked_fields_loads_unchanged():

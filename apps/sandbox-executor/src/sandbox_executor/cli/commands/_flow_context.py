@@ -34,10 +34,6 @@ logger = logging.getLogger(__name__)
 _PLACEHOLDER_SLUGS = ("unknown", "default")
 
 
-def _seed_issue_slug(intent: dict[str, Any], issue_number: int) -> str:
-    return root_intent_slug(intent, intent["goal"] or "task") or f"issue-{issue_number}"
-
-
 def _restore_checkpoint_slug(checkpoint: Any, context: Any) -> None:
     intent_data = getattr(context, "intent_data", None)
     if not isinstance(intent_data, dict) or intent_data.get("slug"):
@@ -176,7 +172,7 @@ def _intent_from_issue(args: argparse.Namespace) -> dict[str, Any]:
     inferred_scope = scope_fields(inferred_files)
     seeded = {
         **intent,
-        "slug": _seed_issue_slug(intent, args.issue.number),
+        "slug": root_intent_slug(intent, intent["goal"] or "task") or f"issue-{args.issue.number}",
         **inferred_scope,
         **issue_assumption_fields(inferred_files, intent["acceptance_criteria"]),
     }

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import logging
 import os
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -26,7 +26,7 @@ from sandbox_executor.flow.github.ci_head_checks import (
 )
 from sandbox_executor.flow.github.ci_head_reruns import CancelledReruns, gh_run_rerunner
 from sandbox_executor.flow.github.ci_slowest_tests import SlowestLookup
-from sandbox_executor.flow.github.ci_wait import CiWaitPolicy, next_poll_interval
+from sandbox_executor.flow.github.ci_wait import CiWaitPolicy
 from sandbox_executor.flow.github.ci_wait_timing import _gh_timing_lookup, _slowest_suffix
 from sandbox_executor.flow.review.consensus_withdrawal import WithdrawalSeams
 from sandbox_executor.flow.review.main_baseline_guard import BaselineSeams
@@ -66,17 +66,13 @@ def _run_entry(check: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+# why: a gate that did not wait still records itself, so the Stage 5 payload always carries the key.
 def gate_record(
-    state: str, head_sha: str, checks: list[HeadCheck], reruns: list[str], reason: str = ""
+    state: str, head_sha: str, checks: Sequence[HeadCheck] = (), reruns: Sequence[str] = (), reason: str = ""
 ) -> dict[str, Any]:
     bounded = CredentialRedactor.redact_text(reason)[:MAX_REASON_CHARS]
     runs = [_run_entry(check) for check in checks]
     return {"state": state, "head_sha": head_sha, "runs": runs, "reruns": list(reruns), "reason": bounded}
-
-
-# why: a gate that did not wait still records itself, so the Stage 5 payload always carries the key.
-def skipped_record(head_sha: str | None, reason: str) -> dict[str, Any]:
-    return gate_record("skipped", str(head_sha or ""), [], [], reason)
 
 
 def stage4_ci_record(context: FlowContext, head: str) -> dict[str, Any]:
@@ -196,7 +192,7 @@ def _sleep_step(state: _PollState, probed: list[HeadCheck] | None, interval: flo
     slept = max(0.0, min(pause, until - now))
     state.policy.sleep(slept)
     _credit_queued(state, probed, slept)
-    return interval if awaiting_rerun else next_poll_interval(interval, state.policy.ceiling)
+    return interval if awaiting_rerun else min(interval * 2, state.policy.ceiling)
 
 
 def _with_slowest_check(record: dict[str, Any], checks: list[HeadCheck], policy: CiWaitPolicy) -> dict[str, Any]:

@@ -42,7 +42,6 @@ from sandbox_executor.review_ensemble_support import (
     build_review_request,
 )
 from sandbox_executor.review_ensemble_support import REVIEW_ROOT_REL as REVIEW_ROOT_REL
-from sandbox_executor.review_ensemble_support import _any_reviewer_objects as _any_reviewer_objects
 from sandbox_executor.review_ensemble_support import decide_consensus as decide_consensus
 from sandbox_executor.review_ensemble_support import format_agent_cmd_for_display as format_agent_cmd_for_display
 from sandbox_executor.review_ensemble_support import reviewer_report_rel as reviewer_report_rel
@@ -135,7 +134,8 @@ def run_reviewer(  # noqa: PLR0913
             request, report_rel, agent, model, template, turn_runner, runner_factory, budgets, timer
         )
         # why: an unexpected error turning or judging one reviewer fails only that reviewer, never the ensemble.
-        result = _judged_report(outcome, request.repo_dir, report_rel, index, agent, model)
+        # why: judging errors are caught by run_reviewer's guard, so the failure records the turn's elapsed time.
+        result = _result_from_outcome(outcome, request.repo_dir, report_rel, index, agent, model)
     except (Exception, SystemExit) as error:
         elapsed = round(time.monotonic() - started, 3)
         reason = f"reviewer turn or judging raised {type(error).__name__}: {error}"
@@ -185,13 +185,6 @@ def _supervise_reviewer_turn(  # noqa: PLR0913
             runner.cleanup_ephemeral_credentials()
 
 
-def _judged_report(  # noqa: PLR0913
-    outcome: AuthoringOutcome, repo_dir: str, report_rel: str, index: int, agent: str, model: str
-) -> ReviewerResult:
-    # why: judging errors are caught by run_reviewer's guard, so the failure is recorded with the turn's elapsed time.
-    return _result_from_outcome(outcome, repo_dir, report_rel, index, agent, model)
-
-
 def _result_from_outcome(  # noqa: PLR0913
     outcome: AuthoringOutcome, repo_dir: str, report_rel: str, index: int, agent: str, model: str
 ) -> ReviewerResult:
@@ -239,9 +232,6 @@ class _ReviewerSlots:
     once: OnceSleeper
     # why: concurrent reviewers share the single quota wait, so its once-gate check must be atomic across threads.
     retry_lock: threading.Lock = field(default_factory=threading.Lock)
-
-    def dispatch(self, index: int) -> ReviewerResult:
-        return _dispatch_reviewer(self, index)
 
 
 def _dispatch_reviewer(slots: _ReviewerSlots, index: int) -> ReviewerResult:
@@ -298,7 +288,9 @@ def run_ensemble(
         # why: in-flight work; each owns its own reviewer-<n> scratch and the trade-off buys the wall-clock overlap.
         dispatched = iter(
             dispatch_reviewers_concurrent(
-                [index for index in range(1, size + 1) if index not in kept], slots.dispatch, concurrency=concurrency
+                [index for index in range(1, size + 1) if index not in kept],
+                functools.partial(_dispatch_reviewer, slots),
+                concurrency=concurrency,
             )
         )
         for index in range(1, size + 1):
@@ -314,7 +306,7 @@ def run_ensemble(
             if isolation_error is not None:
                 results.append(_undispatched(request, index, agent, model, isolation_error))
                 continue
-            _record(request, results, slots.dispatch(index))
+            _record(request, results, _dispatch_reviewer(slots, index))
     _remove_leftovers(request.repo_dir, results, iteration_rel)
     return results
 

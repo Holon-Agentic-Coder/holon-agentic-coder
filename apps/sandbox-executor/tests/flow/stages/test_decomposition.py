@@ -15,21 +15,32 @@ from sandbox_executor.flow import (
     StageStatus,
     run_execute_stage,
 )
+from sandbox_executor.flow.stages.decomposition import PlanDecomposition
 from sandbox_executor.flow.stages.execute import ExecuteStage
 from sandbox_executor.launcher.coherence import FlowProxyChoice
+from sandbox_executor.ledger import read_merged_rows_at_ref
 
-from tests.flow.decomposition_fakes import ChildReviews, decomposed_flow, parent_ctx
+from tests.flow.decomposition_fakes import (
+    ChildReviews,
+    NestedRoleAgents,
+    child_branch,
+    decomposed_flow,
+    name_children_without_origin,
+    nested_agents,
+    parent_ctx,
+)
 from tests.flow.helpers import (
     SUB_INTENT_LIST,
     BudgetRoleAgents,
     _all_intent_rows,
     _budget_context,
-    _ledger_rows,
+    _git,
     stage4_halts_at_consensus,
 )
 from tests.flow.lookup_patch import patch_lookup_sites
 from tests.flow.stage_templates import AgentsSpec
 
+_FROZEN_CLOCK = 1793098938
 _NO_PROXY = FlowProxyChoice(spawn_sidecar=False, attach_running_proxy=False)
 _OVER_BUDGET_ERROR = (
     "Execute stage failed: plan entropy 12.6 exceeds the entropy budget 5 and the plan lists no sub-intent list."
@@ -90,7 +101,7 @@ class TestEntropyBudgetHandoffInFlow:
         assert agents.roles() == ["intent-creator", "planner", "executor"]
         assert agents.replan_feedback_seen == [None]
         assert ctx.replan_attempts == 0
-        plan_rows = _ledger_rows(host, f"origin/{ctx.plan_branch}", "plans.jsonl")
+        plan_rows = read_merged_rows_at_ref(str(host), f"origin/{ctx.plan_branch}", "plans.jsonl")
         assert plan_rows[-1]["entropy_budget"] == 16.0
 
     def test_over_budget_plan_replans_then_fails_without_intent_rows(self, stage_start):
@@ -127,7 +138,8 @@ class TestEntropyBudgetHandoffInFlow:
         for payload in (agents.intent_payloads[1], agents.intent_payloads[4]):
             assert payload["target_branch"] == plan_branch
             assert payload["parent_intent_id"] == plan_branch
-            assert payload["branch"].startswith(plan_branch.removesuffix("/_") + "--")
+            assert payload["branch"].startswith(plan_branch.removesuffix("/_") + "/P-")
+            assert payload["sub_intent"] == {"slug": payload["slug"], "acceptance": payload["goal"]}
             assert payload["entropy_budget"] == 5.0
             assert payload["sub_intent_depth"] == 1
             # why: labels drive the PR title scope, so each child PR must be scoped like its parent's.
@@ -139,7 +151,7 @@ class TestEntropyBudgetHandoffInFlow:
         ran = execute.payload["children"]
         assert [c["slug"] for c in ran] == ["add-the-parser", "add-the-cli-flag"]
         for child in ran:
-            assert child["execution_branch"].startswith(child["intent_branch"].removesuffix("/_") + "/P-")
+            assert child["execution_branch"].startswith(child["intent_branch"].removesuffix("/_") + "/E-")
             assert child["merged"] is True
         assert reviews.reviewed[-1]["head"] == ctx.execution_branch == execute.payload["execution_branch"]
         assert results["review"].status == StageStatus.HALTED_FOR_HUMAN
@@ -172,11 +184,11 @@ class TestEntropyBudgetHandoffInFlow:
         assert first["decomposed"] is True
         assert "decomposed" not in second
         child_plan = first["plan_branch"]
-        assert child_plan.startswith(first["intent_branch"].removesuffix("/_") + "/P-")
+        assert child_plan == first["intent_branch"]
         grandchildren = first["children"]
         assert [g["slug"] for g in grandchildren] == ["add-the-parser", "add-the-cli-flag"]
         assert [g["intent_branch"] for g in grandchildren] == [
-            child_plan.removesuffix("/_") + suffix for suffix in ("--1-add-the-parser/_", "--2-add-the-cli-flag/_")
+            child_branch(child_plan, _FROZEN_CLOCK, variant) for variant in ("-2", "-3")
         ]
         assert [p["sub_intent_depth"] for p in agents.intent_payloads[1:]] == [1, 2, 2, 1]
         assert [p["target_branch"] for p in agents.intent_payloads[2:4]] == [child_plan] * 2
@@ -217,25 +229,25 @@ class TestEntropyBudgetHandoffInFlow:
     ):
         host, origin = flow_repos
         # why: a shared slug and a frozen clock force every intent into the same second, where branch names collide.
-        agents = BudgetRoleAgents(tmp_path, origin, plans=[(9.0, SUB_INTENT_LIST), (9.0, SUB_INTENT_LIST), (2.0, "")])
+        agents = NestedRoleAgents(tmp_path, origin, plans=[(9.0, SUB_INTENT_LIST), (9.0, SUB_INTENT_LIST), (2.0, "")])
         ctx = _budget_context(host, agents, 5.0)
 
-        monkeypatch.setattr("sandbox_executor.flow.stages.intent.time.time", lambda: 1793098938.0)
+        monkeypatch.setattr("sandbox_executor.flow.stages.intent.time.time", lambda: float(_FROZEN_CLOCK))
         with decomposed_flow(origin, tmp_path) as reviews:
             results = PipelineEngine(ctx).run()
 
         branches = [p["branch"] for p in agents.intent_payloads]
         assert len(branches) == len(set(branches)) == 5
         assert results["execute"].status == StageStatus.SUCCESS
-        plan = ctx.plan_branch.removesuffix("/_")
+        plan = ctx.plan_branch
         first = results["execute"].payload["children"][0]
-        child_plan = first["plan_branch"].removesuffix("/_")
-        assert branches == [
-            "I-1793098938-budget-test",
-            f"{plan}--1-add-the-parser",
-            f"{child_plan}--1-add-the-parser",
-            f"{child_plan}--2-add-the-cli-flag",
-            f"{plan}--2-add-the-cli-flag",
+        child_plan = first["plan_branch"]
+        assert [f"{branch}/_" for branch in branches] == [
+            f"I-{_FROZEN_CLOCK}-budget-test/_",
+            child_branch(plan, _FROZEN_CLOCK),
+            child_branch(child_plan, _FROZEN_CLOCK, "-2"),
+            child_branch(child_plan, _FROZEN_CLOCK, "-3"),
+            child_branch(plan, _FROZEN_CLOCK, "-2"),
         ]
         assert [p["sub_intent_depth"] for p in agents.intent_payloads[1:]] == [1, 2, 2, 1]
         assert [g["intent_branch"] for g in first["children"]] == [f"{b}/_" for b in branches[2:4]]
@@ -269,7 +281,8 @@ class TestEntropyBudgetHandoffInFlow:
 
     def test_first_failing_child_stops_the_loop(self, stage_start):
         start = stage_start("plan", AgentsSpec(plans=((9.0, SUB_INTENT_LIST), (2.0, "")), budget=5.0))
-        agents, ctx = start.agents, start.ctx
+        agents, ctx = nested_agents(start.agents), start.ctx
+        ctx.dispatcher = agents
         agents.fail_planning_for = "add-the-parser"
 
         results = PipelineEngine(ctx, from_stage=FlowStage.EXECUTE).run()
@@ -383,8 +396,7 @@ class TestEntropyBudgetHandoffInFlow:
         assert flow_module._sub_intent_depth({"sub_intent_depth": recorded}) == expected
 
     def test_child_pipeline_that_runs_no_stage_fails_the_parent(self, tmp_path, monkeypatch):
-        ctx = parent_ctx(tmp_path)
-        ctx.intent_branch = "I-1-parent/_"
+        ctx = parent_ctx(tmp_path, intent_branch="I-1-parent/_")
         row = {
             "status": "decomposed",
             "plan_branch": "I-1-parent/P-2-agent-model/_",
@@ -392,6 +404,7 @@ class TestEntropyBudgetHandoffInFlow:
         }
 
         run = _CallRecorder(return_value={})
+        name_children_without_origin(monkeypatch)
         monkeypatch.setattr(PipelineEngine, "run", run)
         monkeypatch.setattr("sandbox_executor.flow.stages.children._fetch_refspecs_error", lambda *a, **k: None)
         res = flow_module._run_decomposed_plan(ctx, "2026-10-26T00:00:00Z", row, {"execution_id": "E-1"})
@@ -402,8 +415,7 @@ class TestEntropyBudgetHandoffInFlow:
         assert len(run.calls) == 1
 
     def test_plan_branch_refresh_failure_fails_the_child_before_it_is_cut(self, tmp_path, monkeypatch):
-        ctx = parent_ctx(tmp_path)
-        ctx.intent_branch = "I-1-parent/_"
+        ctx = parent_ctx(tmp_path, intent_branch="I-1-parent/_")
         row = {
             "status": "decomposed",
             "plan_branch": "I-1-parent/P-2-agent-model/_",
@@ -411,6 +423,7 @@ class TestEntropyBudgetHandoffInFlow:
         }
 
         run = _CallRecorder(return_value={})
+        name_children_without_origin(monkeypatch)
         monkeypatch.setattr(PipelineEngine, "run", run)
         monkeypatch.setattr(
             "sandbox_executor.flow.stages.children._fetch_refspecs_error", lambda *a, **k: "fetch timed out"
@@ -422,6 +435,25 @@ class TestEntropyBudgetHandoffInFlow:
             res.error or ""
         )
         assert len(run.calls) == 0
+
+    def test_a_failed_fetch_of_the_children_fails_stage_three_and_cuts_no_branch(self, tmp_path, monkeypatch):
+        _git(tmp_path, "init", "-q", "-b", "main")
+        run = _CallRecorder(return_value={})
+        monkeypatch.setattr(PipelineEngine, "run", run)
+        row = {
+            "status": "decomposed",
+            "plan_branch": "I-1-parent/P-2-agent-model/_",
+            "sub_intents": [{"slug": "first", "goal": "Add the parser"}],
+        }
+
+        res = flow_module._run_decomposed_plan(
+            parent_ctx(tmp_path), "2026-10-26T00:00:00Z", row, {"execution_id": "E-1"}
+        )
+
+        assert res.status == StageStatus.FAILED
+        assert "could not fetch the child branches of 'I-1-parent/P-2-agent-model/_' from origin" in (res.error or "")
+        assert run.calls == []
+        assert _git(tmp_path, "for-each-ref") == ""
 
     def test_child_context_inherits_or_resets_every_field(self, monkeypatch):
         dispatcher = _CallRecorder()
@@ -487,6 +519,7 @@ class TestEntropyBudgetHandoffInFlow:
             "token_usage": {},  # why: a child intent aggregates its own token usage.
             "checkpoint_path": None,  # why: a child intent checkpoints at its own default path.
             "merged_head_restart_allowed": True,  # why: a child intent's Stage 5 has its own restart budget.
+            "intent_amended": False,
             "closing_issue": None,  # why: only the parent pull request closes the issue.
         }
         defaults = FlowContext(token_reduce=False)
@@ -511,8 +544,9 @@ class TestEntropyBudgetHandoffInFlow:
         review_body = source.split("def build_review_stage_outcome(", 1)[1].split("\ndef ", 1)[0]
         assert "status=StageStatus.HALTED_FOR_HUMAN" in review_body
 
-    def test_child_branch_that_cannot_fit_fails_stage_three_with_the_named_limit(self, tmp_path):
+    def test_child_branch_that_cannot_fit_fails_stage_three_with_the_named_limit(self, tmp_path, monkeypatch):
         ctx = parent_ctx(tmp_path)
+        name_children_without_origin(monkeypatch)
         long_plan_branch = f"I-1-{'a' * 300}/P-2-agent-model/_"
         row: dict[str, Any] = {
             "status": "decomposed",
@@ -534,18 +568,11 @@ class TestSplitParentAdmission:
     _EXECUTE_MODULE = "sandbox_executor.flow.stages.execute"
     _PLAN_BRANCH = "I-1-test/_/P-1-test/_/_"
 
-    @staticmethod
-    def _refusal() -> StageResult:
-        return StageResult(stage=FlowStage.EXECUTE, status=StageStatus.FAILED, start_time="now", error="refused")
-
-    @pytest.fixture
-    def ctx(self) -> FlowContext:
-        return FlowContext(plan_branch=self._PLAN_BRANCH, intent_data={"slug": "x"})
-
     @pytest.fixture(autouse=True)
-    def no_stage_conflicts(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def ctx(self, monkeypatch: pytest.MonkeyPatch) -> FlowContext:
         monkeypatch.setattr(f"{self._EXECUTE_MODULE}.at_stage_boundary", lambda *_a, **_kw: None)
-        monkeypatch.setattr(f"{self._EXECUTE_MODULE}._sub_intent_depth_error", lambda *_a, **_kw: None)
+        monkeypatch.setattr(PlanDecomposition, "depth_error", lambda *_a, **_kw: None)
+        return FlowContext(plan_branch=self._PLAN_BRANCH, intent_data={"slug": "x"})
 
     def test_split_plan_skips_parent_admission_but_still_refreshes(self, ctx, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(
@@ -565,7 +592,9 @@ class TestSplitParentAdmission:
         monkeypatch.setattr(
             f"{self._EXECUTE_MODULE}._plan_budget_decision", lambda *_a, **_kw: DecompositionDecision("execute")
         )
-        admission = _CallRecorder(self._refusal())
+        admission = _CallRecorder(
+            StageResult(stage=FlowStage.EXECUTE, status=StageStatus.FAILED, start_time="now", error="refused")
+        )
         refresh = _CallRecorder()
         monkeypatch.setattr(f"{self._EXECUTE_MODULE}.admission_stage_failure", admission)
         monkeypatch.setattr(f"{self._EXECUTE_MODULE}.plan_refresh_stage_failure", refresh)
@@ -580,7 +609,7 @@ class TestSplitParentAdmission:
             lambda *_a, **_kw: DecompositionDecision(DECISION_DECOMPOSED, sub_intents=[{"index": 1, "slug": "a"}]),
         )
         admission = _CallRecorder()
-        refusal = self._refusal()
+        refusal = StageResult(stage=FlowStage.EXECUTE, status=StageStatus.FAILED, start_time="now", error="refused")
         monkeypatch.setattr(f"{self._EXECUTE_MODULE}.admission_stage_failure", admission)
         monkeypatch.setattr(f"{self._EXECUTE_MODULE}.plan_refresh_stage_failure", _CallRecorder(refusal))
         result = ExecuteStage(ctx).admit_and_refresh_plan()

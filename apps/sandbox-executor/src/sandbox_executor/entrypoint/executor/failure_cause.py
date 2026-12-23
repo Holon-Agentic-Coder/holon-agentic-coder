@@ -9,6 +9,9 @@ from sandbox_executor.turns import TurnResult
 
 
 def execution_failure_cause(turn: TurnResult, now: datetime) -> str | None:
+    start_error = getattr(turn, "start_error", None)
+    if start_error:
+        return start_error
     quota_cause = rendered_quota_cause(turn, now)
     if quota_cause is not None:
         return quota_cause

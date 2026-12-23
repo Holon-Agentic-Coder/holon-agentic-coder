@@ -79,13 +79,6 @@ def test_gh_view_verdict_keeps_an_open_pr_with_unknown_mergeability_computing():
     assert result["pr_state"] == "OPEN"
 
 
-def _failing_git(stderr):
-    def run_git(args, cwd, check):
-        return subprocess.CompletedProcess(args, 128, stdout="", stderr=stderr)
-
-    return run_git
-
-
 def _raising_git(args, cwd, check):
     raise ValueError("boom")
 
@@ -99,7 +92,9 @@ def test_every_local_verdict_carries_an_empty_pr_state(monkeypatch):
     local_results = [
         merge_tree_verdict(0, ""),
         missing_ref_result("origin/feature", "branch", [], ""),
-        _local_mergeability_with_git(monkeypatch, "/repo", _failing_git("")),
+        _local_mergeability_with_git(
+            monkeypatch, "/repo", lambda args, cwd, check: subprocess.CompletedProcess(args, 128, stdout="", stderr="")
+        ),
         _local_mergeability_with_git(monkeypatch, "/repo", _raising_git),
         mergeability_result("MERGEABLE", "CLEAN"),
     ]
@@ -142,9 +137,11 @@ def test_missing_ref_result():
 
 
 def test_not_a_repository_and_local_error_results(monkeypatch):
-    assert _local_mergeability_with_git(monkeypatch, "/tmp/x", _failing_git("fatal")) == local(
-        "UNKNOWN", "UNKNOWN", diagnostics={"error": "not a git repository: /tmp/x", "stderr": "fatal"}
-    )
+    assert _local_mergeability_with_git(
+        monkeypatch,
+        "/tmp/x",
+        lambda args, cwd, check: subprocess.CompletedProcess(args, 128, stdout="", stderr="fatal"),
+    ) == local("UNKNOWN", "UNKNOWN", diagnostics={"error": "not a git repository: /tmp/x", "stderr": "fatal"})
     assert _local_mergeability_with_git(monkeypatch, "/tmp/x", _raising_git) == local(
         "UNKNOWN", "UNKNOWN", diagnostics={"error": "boom"}
     )

@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 import socket
+from dataclasses import asdict
 
 from sandbox_executor import flow_run_log
 from sandbox_executor.cli.options import add_target_worktree_option
@@ -30,10 +31,6 @@ def _flow_line(flow: flow_supervision.SupervisedFlow) -> str:
     return f"{flow.slug}  pid={flow.pid}  runtime={flow.runtime}  host={flow.host}  alive={str(flow.alive).lower()}"
 
 
-def _log_path(directory: str, slug: str) -> str:
-    return os.path.join(directory, f"{slug}.log")
-
-
 def _slug_is_leased(args: argparse.Namespace) -> bool:
     flows = flow_supervision.list_supervised_flows(args.lease_dir, host=socket.gethostname())
     return any(flow.slug == args.slug for flow in flows)
@@ -43,11 +40,11 @@ def _known_flow(args: argparse.Namespace, log_directory: str | None) -> bool:
     # why: an unresolvable log directory only rules out log evidence, so a leased slug is still a known flow
     if log_directory is None:
         return _slug_is_leased(args)
-    return os.path.exists(_log_path(log_directory, args.slug)) or _slug_is_leased(args)
+    return os.path.exists(os.path.join(log_directory, f"{args.slug}.log")) or _slug_is_leased(args)
 
 
 def _print_log_tail(args: argparse.Namespace, log_directory: str) -> int:
-    log_path = _log_path(log_directory, args.slug)
+    log_path = os.path.join(log_directory, f"{args.slug}.log")
     if os.path.exists(log_path):
         with open(log_path, encoding="utf-8") as handle:
             lines = handle.read().splitlines()
@@ -59,7 +56,7 @@ def _print_log_tail(args: argparse.Namespace, log_directory: str) -> int:
 def _run_list(args: argparse.Namespace) -> int:
     flows = flow_supervision.list_supervised_flows(args.lease_dir, host=socket.gethostname())
     if args.json:
-        print(json.dumps([flow.to_dict() for flow in flows]))
+        print(json.dumps([asdict(flow) for flow in flows]))
         return 0
     if not flows:
         print(_NO_SUPERVISED_FLOWS_MESSAGE)

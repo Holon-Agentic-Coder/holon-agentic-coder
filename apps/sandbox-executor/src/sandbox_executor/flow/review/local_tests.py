@@ -28,7 +28,7 @@ from sandbox_executor.entrypoint.test_failure_record import (
 from sandbox_executor.entrypoint.test_measurement import TestMeasurement
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.dispatch import _test_evidence
-from sandbox_executor.flow.github.pr_head import pr_head_sha
+from sandbox_executor.flow.github.adapter import PR_HEAD_TIMEOUT_SECONDS, GitHubAdapter
 from sandbox_executor.flow.review.head_test_evidence import (
     TEST_SOURCE_CI_HEAD,
     TEST_SOURCE_RESOLVER_EVIDENCE,
@@ -40,8 +40,8 @@ from sandbox_executor.flow.review.head_test_evidence import (
     _discard_stale_github_pass,
     _failed,
     _has_passing_ci_rejection,
+    _is_stage_3_measured,
     _LocalTestOutcome,
-    _needs_ci_registration,
     _needs_pr_head,
     choose_evidence,
 )
@@ -235,7 +235,8 @@ class _ReviewTestGate:
     def _get_pr_head(self, local_head: str) -> str | None:
         if local_head and self._pr_heads.get(local_head) == local_head:
             return local_head
-        reader = self.pr_head or (lambda t: pr_head_sha(self._repo_dir, t, self._proxy_env))
+        repo, env = self._repo_dir, self._proxy_env
+        reader = self.pr_head or (lambda t: GitHubAdapter(repo, env).pr_head_sha(t, PR_HEAD_TIMEOUT_SECONDS))
         # why: only a lookup matched to the local head is cached, so stale or failed lookups retry.
         if (sha := reader(self._target)) == local_head and local_head:
             self._pr_heads[local_head] = sha
@@ -258,9 +259,9 @@ class _ReviewTestGate:
             self._resolver_passed_heads.add(verified)
 
     def needs_ci_registration(self) -> bool:
-        return _needs_ci_registration(
-            self.stage_3_evidence, self.stage_3_head, self._tester._head(), self._resolver_heads
-        )
+        current_head = self._tester._head()
+        is_resolver_head = bool(current_head) and current_head in self._resolver_heads
+        return not is_resolver_head and not _is_stage_3_measured(self.stage_3_evidence, self.stage_3_head, current_head)
 
     def advance_ledger_head(self, old_head: str, new_head: str) -> None:
         if not old_head or not new_head or old_head == new_head:

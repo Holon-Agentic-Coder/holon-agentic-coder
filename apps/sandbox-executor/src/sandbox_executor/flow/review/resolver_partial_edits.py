@@ -8,7 +8,7 @@ from datetime import UTC, datetime
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.review.resolver import ResolverOutcome
 from sandbox_executor.git import run_git
-from sandbox_executor.ledger.fragments import is_ledger_commit_path
+from sandbox_executor.ledger.fragments import select_ledger_commit_paths
 
 _PARTIAL_DIR_NAME = "holon-resolver-partial"
 
@@ -34,8 +34,9 @@ def _git_or_raise(args: list[str], repo: str, env: dict[str, str] | None = None)
 
 def _uncommitted_resolver_paths(repo: str) -> list[str]:
     status = _git_or_raise(["status", "--porcelain", "-z", "--untracked-files=all", "--no-renames"], repo)
-    paths = (record[3:] for record in status.split("\0") if len(record) >= 4)
-    return [path for path in paths if not is_ledger_commit_path(path)]
+    paths = [record[3:] for record in status.split("\0") if len(record) >= 4]
+    ledger_paths = select_ledger_commit_paths(paths)
+    return [path for path in paths if path not in ledger_paths]
 
 
 def _partial_patch_dir(repo: str) -> str:

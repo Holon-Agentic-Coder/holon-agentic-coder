@@ -35,20 +35,15 @@ push_ahead = push_sync_ahead
 
 
 @pytest.fixture(scope="session")
-def sync_repos_template(tmp_path_factory: pytest.TempPathFactory, hermetic_git_config: str) -> SimpleNamespace:
-    root, built = shared_template(tmp_path_factory, "calibrate-sync-repos", build_sync_repos)
-    return SimpleNamespace(root=root, repos=built)
-
-
-@pytest.fixture(scope="session")
 def sync_repos_ahead_template(tmp_path_factory: pytest.TempPathFactory, hermetic_git_config: str) -> SimpleNamespace:
     root, built = shared_template(tmp_path_factory, "calibrate-sync-repos-ahead", build_sync_repos_ahead)
     return SimpleNamespace(root=root, repos=built.repos, origin_head=built.origin_head)
 
 
 @pytest.fixture
-def repos(sync_repos_template: SimpleNamespace, tmp_path: Path) -> SimpleNamespace:
-    return own_copy(sync_repos_template, tmp_path)
+def repos(tmp_path_factory: pytest.TempPathFactory, hermetic_git_config: str, tmp_path: Path) -> SimpleNamespace:
+    root, built = shared_template(tmp_path_factory, "calibrate-sync-repos", build_sync_repos)
+    return own_copy(SimpleNamespace(root=root, repos=built), tmp_path)
 
 
 @pytest.fixture
@@ -249,15 +244,12 @@ def test_a_detached_head_is_resolved_through_the_callers_git_runner_too(
     ]
     answer_iter = iter(answers)
 
-    def fake(*_args: object, **_kwargs: object) -> SimpleNamespace:
-        return next(answer_iter)
-
     def forbid_real_git(*_args: object, **_kwargs: object) -> None:
         raise AssertionError("spawned a real git")
 
     ctx = FlowContext(target_worktree=str(tmp_path), execution_branch=EXEC, agent="a", model="m")
     monkeypatch.setattr("sandbox_executor.flow.calibrate_sync.run_git", forbid_real_git)
-    record_starting_branch(ctx, fake)
+    record_starting_branch(ctx, lambda *_args, **_kwargs: next(answer_iter))
     assert (ctx.starting_branch, ctx.starting_detached) == ("abc123", True)
 
 

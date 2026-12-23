@@ -15,7 +15,7 @@ from sandbox_executor.flow.github.review_post import _GhCall, _post_discussion_c
 from sandbox_executor.ledger import read_merged_rows
 from sandbox_executor.ledger.fragments import iter_fragment_files
 
-from tests.flow.github.fake_github import FakeGitHub, checks_for, spawn_failure, view_for
+from tests.flow.github.fake_github import SPAWN_TIMED_OUT, FakeGitHub, checks_for, view_for
 from tests.review_fakes import clean_reviewer
 
 FAILED_REVIEW = ReviewAttempt(True, "--comment", False, False, "Official review submission failed (exit code 1):")
@@ -270,7 +270,7 @@ class TestSemanticPRAndConsensusReview:
         assert "Review posting failed" in res["diagnostics"]
 
     def test_post_pr_review_consensus_spawn_failure_is_reported_as_an_exception(self):
-        github = FakeGitHub(review_results=[spawn_failure()], comment_result=spawn_failure())
+        github = FakeGitHub(review_results=[SPAWN_TIMED_OUT], comment_result=SPAWN_TIMED_OUT)
 
         res = post_pr_review_consensus(repo_dir="/tmp", target="42", consensus_data={"approved": True}, github=github)
 

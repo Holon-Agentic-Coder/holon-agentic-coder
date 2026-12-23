@@ -44,8 +44,9 @@ def _never_read_clock() -> float:
     raise AssertionError("the clock must not be read")
 
 
-def _runtime(clock, context: FlowContext | None = None) -> SimpleNamespace:
-    return SimpleNamespace(context=context or FlowContext(), clock=clock, iteration_budget_seconds=7200.0)
+def _runtime(*clock_readings: float) -> SimpleNamespace:
+    clock = _ScriptedClock(*clock_readings)
+    return SimpleNamespace(context=FlowContext(), clock=clock, iteration_budget_seconds=7200.0)
 
 
 def _attribution_lines(context: FlowContext) -> list[str]:
@@ -54,10 +55,6 @@ def _attribution_lines(context: FlowContext) -> list[str]:
 
 def _attributions(context: FlowContext) -> list[re.Match[str]]:
     return [match for line in context.logs if (match := _ATTRIBUTION.search(line))]
-
-
-def _has_iteration_record(context: FlowContext) -> bool:
-    return hasattr(context, iteration_attribution._ITERATION_RECORD_ATTR)
 
 
 def test_fully_measured_iteration_sums_each_category_and_leaves_the_remainder_unattributed() -> None:
@@ -147,14 +144,18 @@ def test_iteration_timer_accumulates_credits_as_ci_wait_and_keeps_them_in_the_wa
 
     assert timer.ci_wait_seconds == pytest.approx(50.0)
     assert timer.elapsed() == pytest.approx(10.0)
-    assert timer.wall_seconds(160.0) == pytest.approx(60.0)
+    assert 160.0 - timer.iteration_started == pytest.approx(60.0)
     assert clock.reads == 2
 
 
 def test_iteration_timer_wall_seconds_never_go_negative() -> None:
-    timer = _AttributedIterationTimer("review", None, _ScriptedClock(100.0))
+    rt = _runtime(100.0, 90.0)
 
-    assert timer.wall_seconds(90.0) == 0.0
+    with _attributed_iteration(rt, 1):
+        pass
+
+    [attribution] = _attributions(rt.context)
+    assert attribution.group(2) == "0.0"
 
 
 def test_reviewer_phase_outside_an_iteration_never_reads_the_clock() -> None:
@@ -163,14 +164,13 @@ def test_reviewer_phase_outside_an_iteration_never_reads_the_clock() -> None:
     with _reviewer_ensemble_phase(context, _never_read_clock):
         pass
 
-    assert not _has_iteration_record(context)
+    assert not hasattr(context, iteration_attribution._ITERATION_RECORD_ATTR)
 
 
 def test_reviewer_phase_seconds_land_in_the_iteration_line() -> None:
-    clock = _ScriptedClock(10.0, 12.0, 52.0, 70.0)
-    rt = _runtime(clock)
+    rt = _runtime(10.0, 12.0, 52.0, 70.0)
 
-    with _attributed_iteration(rt, 1), _reviewer_ensemble_phase(rt.context, clock):
+    with _attributed_iteration(rt, 1), _reviewer_ensemble_phase(rt.context, rt.clock):
         pass
 
     assert _attribution_lines(rt.context) == [
@@ -180,13 +180,12 @@ def test_reviewer_phase_seconds_land_in_the_iteration_line() -> None:
 
 
 def test_two_reviewer_phases_in_one_iteration_add_up() -> None:
-    clock = _ScriptedClock(0.0, 1.0, 11.0, 20.0, 25.0, 30.0)
-    rt = _runtime(clock)
+    rt = _runtime(0.0, 1.0, 11.0, 20.0, 25.0, 30.0)
 
     with _attributed_iteration(rt, 1):
-        with _reviewer_ensemble_phase(rt.context, clock):
+        with _reviewer_ensemble_phase(rt.context, rt.clock):
             pass
-        with _reviewer_ensemble_phase(rt.context, clock):
+        with _reviewer_ensemble_phase(rt.context, rt.clock):
             pass
 
     [line] = _attribution_lines(rt.context)
@@ -195,13 +194,12 @@ def test_two_reviewer_phases_in_one_iteration_add_up() -> None:
 
 
 def test_reviewer_phase_that_raises_still_counts_its_seconds() -> None:
-    clock = _ScriptedClock(0.0, 5.0, 25.0, 30.0)
-    rt = _runtime(clock)
+    rt = _runtime(0.0, 5.0, 25.0, 30.0)
 
     with (
         pytest.raises(RuntimeError, match="reviewer crashed"),
         _attributed_iteration(rt, 2),
-        _reviewer_ensemble_phase(rt.context, clock),
+        _reviewer_ensemble_phase(rt.context, rt.clock),
     ):
         raise RuntimeError("reviewer crashed")
 
@@ -210,33 +208,32 @@ def test_reviewer_phase_that_raises_still_counts_its_seconds() -> None:
 
 
 def test_iteration_scope_logs_one_line_on_normal_exit_and_drops_its_record() -> None:
-    clock = _ScriptedClock(100.0, 130.0)
-    rt = _runtime(clock)
+    rt = _runtime(100.0, 130.0)
 
     with _attributed_iteration(rt, 5) as timer:
-        assert _has_iteration_record(rt.context)
+        assert hasattr(rt.context, iteration_attribution._ITERATION_RECORD_ATTR)
         assert timer.stage == "review" and timer.budget_seconds == 7200.0
 
     assert _attribution_lines(rt.context) == [
         "[Review Loop] Iteration 5 took 30.0s: model API not measured, host CPU not measured, "
         "tests not measured, unattributed 30.0s"
     ]
-    assert not _has_iteration_record(rt.context)
-    assert clock.reads == 2
+    assert not hasattr(rt.context, iteration_attribution._ITERATION_RECORD_ATTR)
+    assert rt.clock.reads == 2
 
 
 def test_iteration_scope_logs_one_line_when_the_body_raises_and_lets_the_error_through() -> None:
-    rt = _runtime(_ScriptedClock(0.0, 8.0))
+    rt = _runtime(0.0, 8.0)
 
     with pytest.raises(ValueError, match="iteration failed"), _attributed_iteration(rt, 1):
         raise ValueError("iteration failed")
 
     assert len(_attribution_lines(rt.context)) == 1
-    assert not _has_iteration_record(rt.context)
+    assert not hasattr(rt.context, iteration_attribution._ITERATION_RECORD_ATTR)
 
 
 def test_iteration_scope_ignores_resolver_seconds_logged_before_it_started() -> None:
-    rt = _runtime(_ScriptedClock(0.0, 8.0))
+    rt = _runtime(0.0, 8.0)
     _log_resolver_pass_timing(rt.context, 0, 0.0, 5.0, clock=lambda: 6.0)
 
     with _attributed_iteration(rt, 1):
@@ -247,7 +244,7 @@ def test_iteration_scope_ignores_resolver_seconds_logged_before_it_started() -> 
 
 
 def test_iteration_scope_counts_resolver_passes_logged_inside_it() -> None:
-    rt = _runtime(_ScriptedClock(0.0, 100.0))
+    rt = _runtime(0.0, 100.0)
     streaming_worker_context = dataclasses.replace(rt.context, skip_push=True)
 
     with _attributed_iteration(rt, 3):
@@ -262,7 +259,7 @@ def test_iteration_scope_counts_resolver_passes_logged_inside_it() -> None:
 
 
 def test_iteration_scope_leaves_no_resolver_seconds_for_the_next_iteration() -> None:
-    rt = _runtime(_ScriptedClock(0.0, 100.0, 100.0, 150.0))
+    rt = _runtime(0.0, 100.0, 100.0, 150.0)
 
     with _attributed_iteration(rt, 1):
         _log_resolver_pass_timing(rt.context, 1, 10.0, 40.0, clock=lambda: 42.0)
@@ -275,7 +272,7 @@ def test_iteration_scope_leaves_no_resolver_seconds_for_the_next_iteration() -> 
 
 
 def test_iteration_scope_reports_credited_ci_wait_under_tests_and_keeps_it_in_the_wall_seconds() -> None:
-    rt = _runtime(_ScriptedClock(0.0, 600.0))
+    rt = _runtime(0.0, 600.0)
 
     with _attributed_iteration(rt, 1) as timer:
         timer.credit(480.0)

@@ -7,13 +7,14 @@ import re
 import socket
 import subprocess
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import cast
 
 from sandbox_executor.cli.commands.watch_slots_card_mover import GhProjectCardMover
-from sandbox_executor.cli.commands.watch_slots_cards import add_card_options, table_seams
-from sandbox_executor.cli.commands.watch_slots_stages import add_stage_options, require_intent_dir
+from sandbox_executor.cli.commands.watch_slots_cards import add_card_options, card_seams
+from sandbox_executor.cli.commands.watch_slots_stages import add_stage_options, require_intent_dir, stage_seams
+from sandbox_executor.cli.commands.watch_slots_status import SlotStatusReader
 from sandbox_executor.cli.options import add_target_worktree_option
 from sandbox_executor.orchestration import (
     GitHubRequestBudget,
@@ -30,17 +31,18 @@ from sandbox_executor.orchestration import (
 from sandbox_executor.orchestration.flow_lease import default_lease_dir, live_flow_count
 from sandbox_executor.orchestration.slot_card_moves import SlotCardMoves
 from sandbox_executor.orchestration.slot_gate import (
+    SlotGate,
     SlotGateError,
     close_all_slots,
     close_slots,
-    closed_slot_ids,
-    is_all_closed,
-    reopen_all_slots,
+    read_gate,
     reopen_slots,
+    write_gate,
 )
-from sandbox_executor.orchestration.slot_superseded import SupersededSettlement, superseded_sources
+from sandbox_executor.orchestration.slot_superseded import settle_superseded_pass, superseded_sources
 from sandbox_executor.orchestration.slot_table import SlotRow
-from sandbox_executor.orchestration.superseded_pr_gh import run_gh, run_git
+from sandbox_executor.orchestration.superseded_pr_gh import worktree_runner
+from sandbox_executor.orchestration.superseded_pr_settlement import ClosingResult
 
 ORDER = 71
 _POLL_SECONDS = 5.0
@@ -76,7 +78,7 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
     parser.add_argument(
         "--grace-seconds", type=float, default=30.0, help="Seconds to confirm a launch is alive before claiming it."
     )
-    parser.add_argument("--status", action="store_true", help="Print the orchestrator status payload and exit.")
+    parser.add_argument("--status", action="store_true", help="Print the slot table status without changing anything.")
     parser.add_argument(
         "--close",
         dest="close_slots",
@@ -107,39 +109,41 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
     parser.set_defaults(_run=run)
 
 
-def _bad_queue(queue_path: Path, message: str) -> SystemExit:
-    return SystemExit(f"watch-slots: invalid queue {queue_path}: {message}")
+class _InvalidQueueError(Exception):
+    pass
 
 
-def _queue_item(queue_path: Path, index: int, row: object) -> SlotQueueItem:
+def _queue_item(index: int, row: object) -> SlotQueueItem:
     if not isinstance(row, dict):
-        raise _bad_queue(queue_path, f"row {index} must be an object, got {type(row).__name__}: {row!r}")
+        raise _InvalidQueueError(f"row {index} must be an object, got {type(row).__name__}: {row!r}")
     slot_id = row.get("slot_id")
     if not isinstance(slot_id, str) or not slot_id:
-        raise _bad_queue(queue_path, f"row {index} needs a non-empty string 'slot_id': {row!r}")
+        raise _InvalidQueueError(f"row {index} needs a non-empty string 'slot_id': {row!r}")
     if not _SAFE_SLOT_ID.fullmatch(slot_id):
-        raise _bad_queue(queue_path, f"row {index} has an unsafe 'slot_id' token: {slot_id!r}")
+        raise _InvalidQueueError(f"row {index} has an unsafe 'slot_id' token: {slot_id!r}")
     files = row.get("files", [])
     if not isinstance(files, list):
-        raise _bad_queue(queue_path, f"row {index} ('{slot_id}') has a non-list 'files': {files!r}")
+        raise _InvalidQueueError(f"row {index} ('{slot_id}') has a non-list 'files': {files!r}")
     return SlotQueueItem(slot_id=slot_id, files=tuple(str(entry) for entry in files))
+
+
+def _queue_rows(queue_path: Path) -> list[object]:
+    try:
+        raw = json.loads(queue_path.read_text(encoding="utf-8"))
+    except OSError as exc:
+        raise _InvalidQueueError(f"cannot be read ({exc})") from exc
+    except json.JSONDecodeError as exc:
+        raise _InvalidQueueError(f"is not valid JSON ({exc})") from exc
+    if not isinstance(raw, list):
+        raise _InvalidQueueError(f"expected a JSON list of objects, got {type(raw).__name__}")
+    return raw
 
 
 def _load_queue(queue_path: Path) -> list[SlotQueueItem]:
     try:
-        raw = json.loads(queue_path.read_text(encoding="utf-8"))
-    except OSError as exc:
-        raise _bad_queue(queue_path, f"cannot be read ({exc})") from exc
-    except json.JSONDecodeError as exc:
-        raise _bad_queue(queue_path, f"is not valid JSON ({exc})") from exc
-    if not isinstance(raw, list):
-        raise _bad_queue(queue_path, f"expected a JSON list of objects, got {type(raw).__name__}")
-    return [_queue_item(queue_path, index, row) for index, row in enumerate(raw)]
-
-
-def _launch_slot(item: SlotQueueItem) -> int:
-    # why: launching a flow goes through the holon CLI so slot scheduling stays a 0-LLM host-side decision
-    return int(subprocess.run(["holon", "flow", item.slot_id], check=False).returncode)
+        return [_queue_item(index, row) for index, row in enumerate(_queue_rows(queue_path))]
+    except _InvalidQueueError as exc:
+        raise SystemExit(f"watch-slots: invalid queue {queue_path}: {exc}") from exc
 
 
 def _flow_registry_dir(args: argparse.Namespace) -> Path:
@@ -150,20 +154,17 @@ def _flow_registry_dir(args: argparse.Namespace) -> Path:
     return default_lease_dir()
 
 
-def _active_count(lease_dir: Path, flow_lease_dir: Path) -> int:
-    # why: a launched flow holds both a queue lease and its own flow lease, so the larger count never double counts
-    return max(len(active_leases(lease_dir)), live_flow_count(flow_lease_dir, host=socket.gethostname()))
-
-
 def _schedule_pass(
     queue: Sequence[SlotQueueItem], lease_dir: Path, cap: int, flow_lease_dir: Path | None = None
 ) -> list[SlotLaunchOutcome]:
-    active = _active_count(lease_dir, flow_lease_dir or lease_dir)
+    # why: a launched flow holds both a queue lease and its own flow lease, so the larger count never double counts
+    active = max(len(active_leases(lease_dir)), live_flow_count(flow_lease_dir or lease_dir, host=socket.gethostname()))
     return schedule_ready_slots(
         queue,
         capacity=SlotCapacity(cap=cap, active_count=active),
         lease_dir=lease_dir,
-        launcher_fn=_launch_slot,
+        # why: launching a flow goes through the holon CLI so slot scheduling stays a 0-LLM host-side decision
+        launcher_fn=lambda item: subprocess.run(["holon", "flow", item.slot_id], check=False).returncode,
     )
 
 
@@ -212,31 +213,35 @@ def _report_payload(payload: dict[str, object], as_json: bool) -> None:
         print("all slots idle")
 
 
-def _table_pass(orchestrator: SlotOrchestrator) -> dict[str, object]:
+def _table_payload(read_payload: Callable[[], dict[str, object]]) -> dict[str, object]:
     try:
-        return orchestrator.run_pass()
+        return read_payload()
     except (SlotTableError, SlotGateError) as exc:
         # why: the table is re-read every pass, so a table corrupted after startup must exit with the clean
         # why: watch-slots message of the initial load instead of a raw traceback
         raise SystemExit(f"watch-slots: {exc}") from exc
 
 
-def _superseded_settlement(args: argparse.Namespace, state_dir: Path) -> SupersededSettlement | None:
+def _superseded_settlement(
+    args: argparse.Namespace, state_dir: Path
+) -> functools.partial[tuple[ClosingResult, ...]] | None:
     if not args.settle_superseded:
         return None
     worktree = Path(args.target_worktree)
     ledger = LaunchLedger(state_dir / "launch-ledger.jsonl")
     budget = GitHubRequestBudget(read_json=lambda key: None, remaining_calls=lambda: 10_000)
-    gh = functools.partial(run_gh, worktree=worktree)
-    sources = superseded_sources(gh, functools.partial(run_git, worktree=worktree))
+    gh = worktree_runner("gh", worktree)
+    sources = superseded_sources(gh, worktree_runner("git", worktree))
     card_moves = SlotCardMoves(mover=GhProjectCardMover(gh), budget=budget, ledger=ledger)
-    return SupersededSettlement(sources, ledger, card_moves)
+    return functools.partial(settle_superseded_pass, sources, ledger, card_moves)
 
 
-def _settled_table_pass(orchestrator: SlotOrchestrator, settlement: SupersededSettlement | None) -> dict[str, object]:
+def _settled_table_pass(
+    orchestrator: SlotOrchestrator, settlement: Callable[[float], object] | None
+) -> dict[str, object]:
     if settlement is not None:
-        settlement.run(time.time())
-    return _table_pass(orchestrator)
+        settlement(time.time())
+    return _table_payload(orchestrator.run_pass)
 
 
 def _load_table(table_path: Path) -> tuple[SlotRow, ...]:
@@ -266,16 +271,17 @@ def _apply_closes(state_dir: Path, slot_ids: Sequence[str]) -> None:
 
 def _apply_opens(state_dir: Path, slot_ids: Sequence[str]) -> None:
     if _ALL_SLOTS in slot_ids:
-        reopen_all_slots(state_dir)
+        write_gate(state_dir, SlotGate(closed=frozenset(), all_closed=False))
     if named := [slot_id for slot_id in slot_ids if slot_id != _ALL_SLOTS]:
         reopen_slots(state_dir, named)
 
 
 def _gate_state_line(state_dir: Path) -> str:
-    if is_all_closed(state_dir):
+    gate = read_gate(state_dir)
+    if gate.all_closed:
         return "all slots closed"
-    if closed := closed_slot_ids(state_dir):
-        return f"closed: {', '.join(sorted(closed))}"
+    if gate.closed:
+        return f"closed: {', '.join(sorted(gate.closed))}"
     return "all slots open"
 
 
@@ -300,7 +306,11 @@ def _run_table_mode(args: argparse.Namespace) -> int:
         return _run_gate_mode(args, rows, state_dir)
     table_dir = table_path.resolve().parent
     lease_dir = Path(args.lease_dir) if args.lease_dir else table_dir / "slot-leases"
-    seams = table_seams(args, state_dir)
+    seams = card_seams(args, state_dir, stage_seams(args, state_dir))
+    if args.status:
+        reader = SlotStatusReader(slot_table_path=table_path, state_dir=state_dir, lease_dir=lease_dir, seams=seams)
+        _report_payload(_table_payload(reader.read_status), args.json)
+        return 0
     orchestrator = SlotOrchestrator(
         slot_table_path=table_path,
         state_dir=state_dir,
@@ -310,7 +320,7 @@ def _run_table_mode(args: argparse.Namespace) -> int:
     )
     settlement = _superseded_settlement(args, state_dir)
     payload = _settled_table_pass(orchestrator, settlement)
-    while not args.once and not args.status:
+    while not args.once:
         time.sleep(_POLL_SECONDS)
         payload = _settled_table_pass(orchestrator, settlement)
     _report_payload(payload, args.json)

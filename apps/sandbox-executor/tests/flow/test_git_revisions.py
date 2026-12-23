@@ -1,32 +1,29 @@
 from __future__ import annotations
 
-import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from sandbox_executor.git_revisions import qualify_branch_revision, revision_args
 
+from tests.process_helpers import checked_git
+
 LOCAL = "I-1-root--1-child/P-2-ab12cd34-a-m/E-3-ef56ab78-a-m/_"
 REMOTE_ONLY = "I-1-root--1-child/P-2-ab12cd34-a-m/_"
-
-
-def git(cwd: Path, *args: str) -> str:
-    return subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, check=True).stdout.strip()
 
 
 @pytest.fixture
 def repo(tmp_path: Path) -> SimpleNamespace:
     origin = tmp_path / "origin.git"
-    git(tmp_path, "init", "-q", "--bare", "-b", "main", str(origin))
+    checked_git(tmp_path, "init", "-q", "--bare", "-b", "main", str(origin))
     host = tmp_path / "host"
-    git(tmp_path, "clone", "-q", str(origin), str(host))
-    git(host, "checkout", "-qb", "main")
-    git(host, "commit", "-q", "--allow-empty", "-m", "base")
-    git(host, "push", "-q", "origin", "main", f"main:refs/heads/{REMOTE_ONLY}")
-    git(host, "fetch", "-q", "origin")
-    git(host, "branch", LOCAL)
-    return SimpleNamespace(host=host, sha=git(host, "rev-parse", "HEAD"))
+    checked_git(tmp_path, "clone", "-q", str(origin), str(host))
+    checked_git(host, "checkout", "-qb", "main")
+    checked_git(host, "commit", "-q", "--allow-empty", "-m", "base")
+    checked_git(host, "push", "-q", "origin", "main", f"main:refs/heads/{REMOTE_ONLY}")
+    checked_git(host, "fetch", "-q", "origin")
+    checked_git(host, "branch", LOCAL)
+    return SimpleNamespace(host=host, sha=checked_git(host, "rev-parse", "HEAD"))
 
 
 def test_local_nested_branch_qualifies_to_refs_heads(repo: SimpleNamespace) -> None:

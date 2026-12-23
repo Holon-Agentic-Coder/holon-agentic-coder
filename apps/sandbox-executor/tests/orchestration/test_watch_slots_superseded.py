@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import functools
 import json
 import subprocess
 from collections.abc import Sequence
@@ -54,8 +55,10 @@ class Recorder:
 
 def install(monkeypatch: pytest.MonkeyPatch, recorder: Recorder) -> None:
     monkeypatch.setattr(watch_slots, "SlotOrchestrator", recorder.build_orchestrator)
-    monkeypatch.setattr(watch_slots, "run_gh", recorder.gh)
-    monkeypatch.setattr(watch_slots, "run_git", recorder.git)
+    runners = {"gh": recorder.gh, "git": recorder.git}
+    monkeypatch.setattr(
+        watch_slots, "worktree_runner", lambda tool, worktree: functools.partial(runners[tool], worktree=worktree)
+    )
     monkeypatch.setattr(watch_slots, "time", recorder)
 
 
@@ -131,7 +134,8 @@ def test_the_settlement_built_for_the_flag_moves_cards_through_the_worktree_gh(
     )
     settlement = watch_slots._superseded_settlement(args, tmp_path)
     assert settlement is not None
-    mover = settlement.card_moves.mover
+    _sources, _ledger, card_moves = settlement.args
+    mover = card_moves.mover
     assert isinstance(mover, GhProjectCardMover)
     with pytest.raises(CardMoveError):
         mover.move("17", "Ready")

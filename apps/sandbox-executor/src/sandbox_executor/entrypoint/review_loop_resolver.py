@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import dataclasses
+import functools
 import json
 import os
 import re
@@ -15,6 +16,7 @@ from typing import Any
 from sandbox_executor.agent_runner import get_runner
 from sandbox_executor.budgets import load_budgets
 from sandbox_executor.entrypoint.rejected_attempt import load_rejected_attempt, read_saved_patch
+from sandbox_executor.entrypoint.resolver_prompt_delivery import delivered_prompt
 from sandbox_executor.entrypoint.resolver_turn_failure import (
     exit_description,
     run_turn_retrying_network_failures,
@@ -82,7 +84,9 @@ def _classify_resolver_turn_failure(code: int, outcome: Any, output: str) -> tup
         return label, stop, cause
     if _USAGE_LIMIT.search(output):
         return f"exited with code {code} (quota): usage limit reached", QuotaStop(), "quota"
-    return exit_description(code), None, None
+    start_error = getattr(outcome, "start_error", None)
+    label = f"exited with code {code} ({start_error})" if start_error else exit_description(code)
+    return label, None, None
 
 
 def _run_resolver_agent(
@@ -94,21 +98,24 @@ def _run_resolver_agent(
 ) -> list[dict[str, Any]]:
     os.makedirs(os.path.dirname(dispositions_path), exist_ok=True)
     runner = get_runner(agent_name)
-    if hasattr(runner, "build_command") and callable(runner.build_command):
-        cmd = runner.build_command(prompt, model_name)
-    elif hasattr(runner, "compose_cmd") and callable(runner.compose_cmd):
-        cmd = runner.compose_cmd(model_name, prompt)
-    else:
-        raise AttributeError(
-            f"Runner for agent '{agent_name}' satisfies neither 'build_command' nor 'compose_cmd' contract"
-        )
     # why: the HOLON_TURN_*_SECONDS budgets of the executor and planner apply to the resolver too
     turn_budgets = load_budgets(os.environ).turn
-    started = _clock()
-    outcome = run_turn_retrying_network_failures(
-        lambda: run_turn(cmd, cwd=repo_dir, turn_budgets=turn_budgets, watch_tree=repo_dir)
-    )
-    elapsed_seconds = max(0.0, _clock() - started)
+    with delivered_prompt(runner, model_name, prompt) as delivery:
+        if delivery is None:
+            raise AttributeError(
+                f"Runner for agent '{agent_name}' satisfies neither 'build_command' nor 'compose_cmd' contract"
+            )
+        run_delivered_turn = functools.partial(
+            run_turn,
+            delivery.cmd,
+            cwd=repo_dir,
+            turn_budgets=turn_budgets,
+            watch_tree=repo_dir,
+            **delivery.run_turn_kwargs,
+        )
+        started = _clock()
+        outcome = run_turn_retrying_network_failures(run_delivered_turn)
+        elapsed_seconds = max(0.0, _clock() - started)
     # why: a failed turn decides nothing, so its exit code is checked before any dispositions file it left behind
     code = getattr(outcome, "returncode", getattr(outcome, "exit_code", 0))
     output = f"{getattr(outcome, 'stdout', '') or ''}\n{getattr(outcome, 'stderr', '') or ''}"
@@ -149,9 +156,12 @@ class _ResolverStepDownTarget:
     model: str
     execute_turn: Callable[..., _ResolverTurnAttempt]
     no_fallback: bool = False
-
-    def log(self, message: str) -> None:
-        print(message, file=sys.stderr)
+    log: Callable[..., None] = dataclasses.field(
+        default_factory=lambda: lambda message: print(message, file=sys.stderr),
+        init=False,
+        repr=False,
+        compare=False,
+    )
 
 
 @dataclasses.dataclass(frozen=True)

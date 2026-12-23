@@ -1,9 +1,10 @@
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import logging
 import os
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Generator
 from dataclasses import dataclass
 
 from sandbox_executor.entrypoint.execution_workspace import ENGINE_OWNED_LEDGER_PATHS, workspace_mounted
@@ -12,7 +13,7 @@ from sandbox_executor.flow.github.merge import PROTECTED_BRANCHES, _bare_branch
 from sandbox_executor.flow.host_remote import HostRemoteError, push_commit, remote_error
 from sandbox_executor.flow.review.git_identity import REVIEW_GIT_ENV
 from sandbox_executor.git import run_git
-from sandbox_executor.ledger.fragments import PENDING_DIR_REL, is_ledger_commit_path
+from sandbox_executor.ledger.fragments import PENDING_DIR_REL, select_ledger_commit_paths
 from sandbox_executor.quota_park import PAYLOAD_KEY as QUOTA_PARK_KEY
 from sandbox_executor.redaction import redact_agent_secrets
 from sandbox_executor.review_target import ReviewTarget
@@ -31,12 +32,20 @@ def _set_review_push_batching(context: FlowContext, enabled: bool) -> None:
     setattr(context, _APPROVED_HEAD_ATTR, set())
 
 
-def _is_review_push_batching(context: FlowContext) -> bool:
-    return bool(getattr(context, _BATCH_PUSH_ATTR, False))
+@contextlib.contextmanager
+def _review_push_batching_suspended(context: FlowContext) -> Generator[None]:
+    was_batching = bool(getattr(context, _BATCH_PUSH_ATTR, False))
+    if was_batching:
+        setattr(context, _BATCH_PUSH_ATTR, False)
+    try:
+        yield
+    finally:
+        if was_batching:
+            setattr(context, _BATCH_PUSH_ATTR, True)
 
 
 def _can_batch_branch_push(context: FlowContext, branch: str | None) -> bool:
-    if not branch or not _is_review_push_batching(context):
+    if not branch or not getattr(context, _BATCH_PUSH_ATTR, False):
         return False
     return _ledger_branch(context) == branch
 
@@ -74,8 +83,7 @@ def _pending_ledger_paths(repo_dir: str) -> list[str]:
     res = run_git(["status", "--porcelain", "--untracked-files=all", *spec], cwd=repo_dir, check=False)
     if res.returncode != 0:
         return []
-    paths = (line[2:].strip() for line in (res.stdout or "").splitlines())
-    return [path for path in paths if is_ledger_commit_path(path)]
+    return select_ledger_commit_paths(line[2:].strip() for line in (res.stdout or "").splitlines())
 
 
 def _checked_out_branch(repo_dir: str) -> str | None:
@@ -128,7 +136,8 @@ def _only_ledger_commits_ahead(repo_dir: str, rev: str, branch: str, approved_he
         if len(shas) != 2:
             return False
         names = run_git(["diff-tree", "--no-commit-id", "--name-only", "-r", shas[0]], cwd=repo_dir, check=False)
-        if names.returncode != 0 or not all(map(is_ledger_commit_path, (names.stdout or "").splitlines())):
+        committed_paths = (names.stdout or "").splitlines()
+        if names.returncode != 0 or select_ledger_commit_paths(committed_paths) != committed_paths:
             return False
     return True
 

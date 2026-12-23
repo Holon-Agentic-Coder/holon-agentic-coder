@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -30,10 +31,7 @@ _HELD_LINE = (
     f"later dispatches of this flow use {_REPLACEMENT}."
 )
 _TARGET = ReviewTarget(raw="b", head_branch="b", head_sha=_HEAD_SHA)
-
-
-def _context(tmp_path: Path) -> FlowContext:
-    return FlowContext(agent="claude-agent", model=_EXHAUSTED, skip_push=True, target_worktree=str(tmp_path))
+_exhausted_model_context = partial(FlowContext, agent="claude-agent", model=_EXHAUSTED, skip_push=True)
 
 
 def _dispatch_with_result(
@@ -58,7 +56,7 @@ def _held_logs(ctx: FlowContext) -> list[str]:
 def test_resolver_step_down_moves_the_flow_model_to_the_replacement(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    ctx = _context(tmp_path)
+    ctx = _exhausted_model_context(target_worktree=str(tmp_path))
     _dispatch_with_result(monkeypatch, ctx, {"model_step_downs": [_STEP_DOWN]})
 
     assert ctx.model == _REPLACEMENT
@@ -67,7 +65,7 @@ def test_resolver_step_down_moves_the_flow_model_to_the_replacement(
 
 
 def test_failed_resolver_pass_still_hands_over_its_step_down(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    ctx = _context(tmp_path)
+    ctx = _exhausted_model_context(target_worktree=str(tmp_path))
     _dispatch_with_result(monkeypatch, ctx, {"model_step_downs": [_STEP_DOWN], "error": "quota"}, exit_code=1)
 
     assert ctx.model == _REPLACEMENT
@@ -76,7 +74,7 @@ def test_failed_resolver_pass_still_hands_over_its_step_down(tmp_path: Path, mon
 def test_next_review_iteration_runs_the_ensemble_on_the_replacement(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    ctx = _context(tmp_path)
+    ctx = _exhausted_model_context(target_worktree=str(tmp_path))
     _dispatch_with_result(monkeypatch, ctx, {"model_step_downs": [_STEP_DOWN]})
     monkeypatch.setattr("sandbox_executor.flow.review.ensemble.scoped_review_request", lambda *_args: None)
     monkeypatch.setattr("sandbox_executor.flow.review.ensemble._review_base_ref", lambda *_args: "main")
@@ -90,7 +88,7 @@ def test_next_review_iteration_runs_the_ensemble_on_the_replacement(
 
 
 def test_checkpoint_round_trip_keeps_the_held_step_down(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    ctx = _context(tmp_path)
+    ctx = _exhausted_model_context(target_worktree=str(tmp_path))
     _dispatch_with_result(monkeypatch, ctx, {"model_step_downs": [_STEP_DOWN]})
 
     resumed = FlowContext.from_dict(ctx.to_dict())
@@ -100,7 +98,7 @@ def test_checkpoint_round_trip_keeps_the_held_step_down(tmp_path: Path, monkeypa
 
 
 def test_chained_step_downs_end_on_the_last_replacement(tmp_path: Path) -> None:
-    ctx = _context(tmp_path)
+    ctx = _exhausted_model_context(target_worktree=str(tmp_path))
     second = {**_STEP_DOWN, "exhausted_model": _REPLACEMENT, "replacement_model": "claude-sonnet-5-5"}
 
     _adopt_container_step_downs(ctx, {"model_step_downs": [_STEP_DOWN, second]})
@@ -124,7 +122,7 @@ def test_chained_step_downs_end_on_the_last_replacement(tmp_path: Path) -> None:
     ],
 )
 def test_unrelated_or_malformed_step_downs_leave_the_flow_model(tmp_path: Path, data: dict[str, Any]) -> None:
-    ctx = _context(tmp_path)
+    ctx = _exhausted_model_context(target_worktree=str(tmp_path))
 
     _adopt_container_step_downs(ctx, data)
 
@@ -136,7 +134,7 @@ def test_unrelated_or_malformed_step_downs_leave_the_flow_model(tmp_path: Path, 
 def test_resolver_result_without_step_downs_leaves_the_flow_model(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    ctx = _context(tmp_path)
+    ctx = _exhausted_model_context(target_worktree=str(tmp_path))
     _dispatch_with_result(monkeypatch, ctx, {})
 
     assert ctx.model == _EXHAUSTED

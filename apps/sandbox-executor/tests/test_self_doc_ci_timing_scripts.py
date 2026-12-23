@@ -5,7 +5,6 @@ from pathlib import Path
 import pytest
 
 from tests.self_doc_scanner import (
-    count_lines,
     find_disallowed_comments,
     find_docstrings_and_string_statements,
 )
@@ -53,7 +52,7 @@ def test_ci_timing_gate_keeps_shebang() -> None:
 @pytest.mark.parametrize(("filename", "ceiling"), TIMING_SCRIPT_LINE_CEILINGS.items())
 def test_timing_scripts_stay_under_line_ceilings(filename: str, ceiling: int) -> None:
     source = (SCRIPTS_DIR / filename).read_text(encoding="utf-8")
-    actual = count_lines(source)
+    actual = len(source.splitlines())
     assert actual < ceiling, f"{filename} has {actual} lines; expected < {ceiling}"
 
 
@@ -67,7 +66,7 @@ def test_inserted_prose_comment_fails_script_check() -> None:
     source = (SCRIPTS_DIR / "ci_timing_noise.py").read_text(encoding="utf-8")
     mutated = source + "# Explain what this script does.\n"
     assert find_disallowed_comments(mutated, allow_why=True) == [
-        (count_lines(mutated), "# Explain what this script does.")
+        (len(mutated.splitlines()), "# Explain what this script does.")
     ]
 
 

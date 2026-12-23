@@ -26,6 +26,7 @@ EXEC_BRANCH = f"{PLAN_PREFIX}/{EXEC_ID}/_"
 WORKFLOW_REFUSAL = (
     "refusing to allow an OAuth App to create or update workflow `.github/workflows/ci.yml` without `workflow` scope"
 )
+REJECT_EVERYTHING = f"echo '{WORKFLOW_REFUSAL}' >&2\nexit 1"
 
 
 def _install_hook(origin: Path, body: str) -> None:
@@ -34,10 +35,6 @@ def _install_hook(origin: Path, body: str) -> None:
     hook.chmod(hook.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
     # why: the suite's global git config points core.hooksPath at an empty directory; the remote opts back in.
     _git(origin, "config", "core.hooksPath", str(hook.parent))
-
-
-def _reject_everything(origin: Path) -> None:
-    _install_hook(origin, f"echo '{WORKFLOW_REFUSAL}' >&2\nexit 1")
 
 
 def _reject_plan_branches(origin: Path) -> None:
@@ -64,7 +61,7 @@ def _commit_execution(host: Path) -> str:
 def test_a_workflow_scope_refusal_keeps_the_commits_on_a_local_recovery_ref(flow_repos):
     host, origin = flow_repos
     tip = _commit_execution(host)
-    _reject_everything(origin)
+    _install_hook(origin, REJECT_EVERYTHING)
 
     with pytest.raises(HostRemoteError):
         publish_new_child_branches(str(host), PLAN_PREFIX, "E", set())
@@ -101,7 +98,7 @@ def test_a_branch_specific_refusal_also_reaches_the_remote_recovery_branch(flow_
 def test_the_commits_stay_reachable_after_the_execution_branch_is_deleted(flow_repos):
     host, origin = flow_repos
     tip = _commit_execution(host)
-    _reject_everything(origin)
+    _install_hook(origin, REJECT_EVERYTHING)
 
     recovered = keep_rejected_executions(str(host), PLAN_PREFIX, set())
     _git(host, "branch", "-q", "-D", EXEC_BRANCH)
@@ -113,7 +110,7 @@ def test_the_commits_stay_reachable_after_the_execution_branch_is_deleted(flow_r
 def test_branches_in_the_before_snapshot_are_not_kept(flow_repos):
     host, origin = flow_repos
     _commit_execution(host)
-    _reject_everything(origin)
+    _install_hook(origin, REJECT_EVERYTHING)
 
     assert keep_rejected_executions(str(host), PLAN_PREFIX, {EXEC_BRANCH}) == []
 

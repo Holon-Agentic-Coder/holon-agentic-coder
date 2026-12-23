@@ -1,3 +1,4 @@
+from functools import partial
 from uuid import uuid4
 
 import pytest
@@ -67,10 +68,8 @@ def test_executor_run_cmd_echo_masks_a_bare_token_and_env_literal(
     monkeypatch.setenv("HOLON_MITM_WEB_PASSWORD", web_value)
     leaky = f"{gh_probe} {web_value}"
 
-    def fake_run(*args, **kwargs):
-        return executor.subprocess.CompletedProcess(args[0], 1, stdout=f"out {gh_probe}", stderr=f"err {gh_probe}")
-
-    monkeypatch.setattr(executor.subprocess, "run", fake_run)
+    failed = partial(executor.subprocess.CompletedProcess, stdout=f"out {gh_probe}", stderr=f"err {gh_probe}")
+    monkeypatch.setattr(executor.subprocess, "run", lambda *args, **_kwargs: failed(args[0], 1))
     with pytest.raises(executor.subprocess.CalledProcessError) as excinfo:
         executor.run_cmd(["gh", "api", "-H", f"x: {gh_probe}", "--set", web_value, "--branch", BRANCH])
 
@@ -84,10 +83,8 @@ def test_executor_run_cmd_echo_masks_a_bare_token_and_env_literal(
 def test_run_git_failure_masks_a_bare_token(gh_probe: str, monkeypatch: pytest.MonkeyPatch) -> None:
     from sandbox_executor import git
 
-    def fake_run(cmd, **kwargs):
-        return git.subprocess.CompletedProcess(cmd, 128, stdout="", stderr=f"fatal: bad credential {gh_probe}")
-
-    monkeypatch.setattr(git.subprocess, "run", fake_run)
+    failed = partial(git.subprocess.CompletedProcess, stdout="", stderr=f"fatal: bad credential {gh_probe}")
+    monkeypatch.setattr(git.subprocess, "run", lambda cmd, **_kwargs: failed(cmd, 128))
     with pytest.raises(RuntimeError) as excinfo:
         git.run_git(["-c", f"http.extraHeader=x: {gh_probe}", "fetch"], check=True)
 
@@ -263,10 +260,8 @@ def test_executor_run_cmd_redacts_before_the_250_character_clamp(
     probe = make_gh_probe()
     long_arg = "x" * offset + probe + "y" * 40
 
-    def fake_run(*args, **kwargs):
-        return executor.subprocess.CompletedProcess(args[0], 2, stdout="", stderr="")
-
-    monkeypatch.setattr(executor.subprocess, "run", fake_run)
+    failed = partial(executor.subprocess.CompletedProcess, stdout="", stderr="")
+    monkeypatch.setattr(executor.subprocess, "run", lambda *args, **_kwargs: failed(args[0], 2))
     with pytest.raises(executor.subprocess.CalledProcessError) as excinfo:
         executor.run_cmd(["tool", long_arg, "--branch", BRANCH])
 

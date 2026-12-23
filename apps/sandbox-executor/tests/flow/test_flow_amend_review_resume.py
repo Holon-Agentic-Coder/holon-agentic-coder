@@ -9,7 +9,6 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from sandbox_executor import review_accounting
 from sandbox_executor.cli import main
 from sandbox_executor.flow import FlowContext, FlowStage, StageResult, StageStatus
 from sandbox_executor.flow.checkpoint import load_checkpoint
@@ -181,7 +180,7 @@ def _stub_pipeline_boundaries(monkeypatch: pytest.MonkeyPatch, harness: ReviewRe
         raise AssertionError(f"Unexpected call to {name} stage during Stage 4 review resume")
 
     monkeypatch.setattr(PipelineEngine, "__init__", spy_init)
-    monkeypatch.setattr("sandbox_executor.flow.pipeline.at_flow_start", lambda *args, **kwargs: None)
+    monkeypatch.setattr("sandbox_executor.flow.pipeline.at_stage_boundary", lambda *args, **kwargs: None)
     monkeypatch.setattr("sandbox_executor.flow.pipeline.hold_halted_pr", lambda *args, **kwargs: {"ok": True})
     monkeypatch.setattr(
         "sandbox_executor.flow.pipeline.finish_flow",
@@ -202,7 +201,7 @@ def _stub_pipeline_boundaries(monkeypatch: pytest.MonkeyPatch, harness: ReviewRe
 def _stub_review_boundaries(monkeypatch: pytest.MonkeyPatch, harness: ReviewResumeHarness) -> None:
     monkeypatch.setattr("sandbox_executor.flow.stages.review.at_stage_boundary", lambda *args, **kwargs: None)
     monkeypatch.setattr("sandbox_executor.flow.stages.review.repair_flow_markdown", lambda *args, **kwargs: None)
-    monkeypatch.setattr("sandbox_executor.flow.stages.review.push_branch", lambda *args, **kwargs: None)
+    monkeypatch.setattr("sandbox_executor.flow.stages.review.push_commit", lambda *args, **kwargs: None)
     monkeypatch.setattr(
         "sandbox_executor.flow.stages.review.GitHubAdapter",
         lambda *args, **kwargs: harness.github,
@@ -315,7 +314,7 @@ def test_scope_only_amendment_at_review_resumes_existing_branch_and_updates_pr(
 
     saved = load_checkpoint(review_resume_harness.checkpoint_path).context
     assert saved.execution_branch == _EXEC_BRANCH
-    assert review_accounting.review_generation(saved) == 3
+    assert saved.review_state["accounting"]["generation"] == 3
     assert any(_BUDGET_RESET_LOG in line for line in saved.logs)
     assert 0 < saved.review_iterations_done < _SPENT_ITERATIONS
 
@@ -352,7 +351,7 @@ def test_dry_run_scope_only_review_resume_keeps_execution_branch(
     assert run["from_stage"] == "review"
     assert review_resume_harness.skipped_stage_calls == []
     assert context.execution_branch == _EXEC_BRANCH
-    assert review_accounting.review_generation(context) == 3
+    assert context.review_state["accounting"]["generation"] == 3
     assert any(_BUDGET_RESET_LOG in line for line in context.logs)
     assert context.review_iterations_done < _SPENT_ITERATIONS
     assert review_resume_harness.amendment_rows == []

@@ -9,12 +9,13 @@ from types import SimpleNamespace
 
 import pytest
 from sandbox_executor import agent_defaults, claude_keychain
+from sandbox_executor.agent_capabilities import credential_kind
 from sandbox_executor.agent_defaults import get_model_capabilities, normalise_model_and_effort
 from sandbox_executor.launcher import antigravity_mounts as launcher_antigravity_mounts
 from sandbox_executor.launcher import pi_mounts as launcher_pi_mounts
 from sandbox_executor.launcher.mounts import get_agent_session_mounts
 from sandbox_executor.model_tiers import fallback_ladder, next_fallback_model
-from sandbox_executor.runners import RUNNER_SPECS, ModelCapability, SessionMountSpec, runner_spec_for
+from sandbox_executor.runners import RUNNER_SPECS, ModelCapability, SessionMountSpec
 from sandbox_executor.runners import antigravity as antigravity_runner
 from sandbox_executor.runners import pi as pi_runner
 from sandbox_executor.runners.spec import build_declarative_session_mounts
@@ -81,10 +82,11 @@ def test_registry_keys_match_agent_ids() -> None:
         assert spec.agent_id == agent_id
 
 
-def test_runner_spec_for_normalises_agent_names() -> None:
-    assert runner_spec_for("claude-agent") is RUNNER_SPECS["claude"]
-    assert runner_spec_for("Agent-Pi") is RUNNER_SPECS["pi"]
-    assert runner_spec_for("test-agent") is None
+def test_spec_lookups_normalise_agent_names() -> None:
+    assert credential_kind("claude-agent") == "claude"
+    assert fallback_ladder("Agent-Claude") == RUNNER_SPECS["claude"].quota_fallback_ladder
+    assert credential_kind("test-agent") == "generic"
+    assert fallback_ladder("test-agent") == ()
 
 
 def test_specs_are_frozen() -> None:
@@ -255,12 +257,9 @@ def _stub_agy_models(
         popen_calls.append(list(cmd))
         return _FakeProcess()
 
-    def _fake_killpg(pgid: int, sig: int) -> None:
-        killpg_calls.append((pgid, sig))
-
     monkeypatch.setattr(antigravity_runner.shutil, "which", lambda _name: binary)
     monkeypatch.setattr(antigravity_runner.subprocess, "Popen", _fake_popen)
-    monkeypatch.setattr(antigravity_runner.os, "killpg", _fake_killpg)
+    monkeypatch.setattr(antigravity_runner.os, "killpg", lambda pgid, sig: killpg_calls.append((pgid, sig)))
     return SimpleNamespace(popen_calls=popen_calls, killpg_calls=killpg_calls, sentinel_pid=sentinel_pid)
 
 
@@ -571,13 +570,8 @@ def test_every_claude_ladder_rung_is_a_canonical_capability() -> None:
     assert set(CLAUDE_LADDER) <= canonical
 
 
-@pytest.fixture
-def agy_reports_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_next_fallback_model_walks_the_ladder(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(antigravity_runner, "_DISCOVERY_CACHE", [()])
-
-
-@pytest.mark.usefixtures("agy_reports_nothing")
-def test_next_fallback_model_walks_the_ladder() -> None:
     assert next_fallback_model("claude-agent", "claude-fable-5-2") == "claude-opus-5-5"
     assert next_fallback_model("claude-agent", "opus") == "claude-sonnet-4-6"
     assert next_fallback_model("antigravity-agent", "gemini-4-carbon") == "gemini-4-hydrogen"
@@ -607,8 +601,8 @@ def test_next_fallback_model_skips_unavailable_rungs() -> None:
     assert next_fallback_model("claude-agent", "claude-opus-5-5", is_available=lambda m: False) is None
 
 
-@pytest.mark.usefixtures("agy_reports_nothing")
-def test_next_fallback_model_stops_at_the_last_rung_and_off_ladder() -> None:
+def test_next_fallback_model_stops_at_the_last_rung_and_off_ladder(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(antigravity_runner, "_DISCOVERY_CACHE", [()])
     assert next_fallback_model("claude-agent", "claude-haiku-4-5") is None
     assert next_fallback_model("antigravity-agent", "gemini-3.8-flash-medium") is None
     assert next_fallback_model("pi-agent", "local-model") is None

@@ -17,7 +17,7 @@ from sandbox_executor.module_budget_guard import module_budget_change_authorised
 from sandbox_executor.plan_attempt import discard_untracked_plan_file, write_failure_detail
 from sandbox_executor.plan_ev_calibration import EvBiasCorrection, ev_bias_correction
 from sandbox_executor.plan_ev_sync import PlanMetrics, rounded_plan_ev
-from sandbox_executor.proportional_metric import metric_from_payload, planned_delta, proportional_impact
+from sandbox_executor.proportional_metric import proportional_plan_impact
 from sandbox_executor.quota_park import rendered_quota_cause
 from sandbox_executor.redaction import redact_agent_secrets, redact_command, redact_command_args
 from sandbox_executor.replan_touch_set import scope_files_to_keep
@@ -64,6 +64,7 @@ class PlanContext:
     entropy_budget: float
     plan_md_rel: str
     plan_md_path: str
+    ledger_revision: int = 1
 
 
 # why: one pass, so a value is never rescanned and braces inside it are never re-expanded
@@ -236,7 +237,7 @@ def _quota_stop_of(outcome: AuthoringOutcome) -> str | None:
     result = outcome.last
     if result.returncode == 0 or (outcome.report is not None and outcome.report.usable):
         return None
-    cause = rendered_quota_cause(result, datetime.now(UTC))
+    cause = getattr(result, "start_error", None) or rendered_quota_cause(result, datetime.now(UTC))
     return f"the planner agent exited with code {result.returncode} ({cause})" if cause else None
 
 
@@ -282,14 +283,12 @@ def build_plan_entry(
     ev_config = load_metrics_config(ctx.repo_dir)
     p_success = metrics["p_success"]
     entropy = metrics["entropy"]
-    impact = metrics["impact"]
+    metric_impact = proportional_plan_impact(intent_data)
+    impact = metrics["impact"] if metric_impact is None else metric_impact
     cost = metrics["cost"]
     learning_value = metrics["learning_value"]
-    metric = metric_from_payload(intent_data)
     bias = EvBiasCorrection(0.0, 0)
-    if metric:
-        impact = proportional_impact(planned_delta(metric), metric.ev_per_unit)
-    else:
+    if metric_impact is None:
         bias = ev_bias_correction(ctx.repo_dir, ev_config["lambda"], ev_config["mu"])
     ev_uncorrected = rounded_plan_ev(
         PlanMetrics(p_success, impact, learning_value, entropy, cost),
@@ -318,4 +317,6 @@ def build_plan_entry(
         "status": "proposed",
         "entropy_budget": ctx.entropy_budget,
     }
+    if ctx.ledger_revision > 1:
+        plan_entry["ledger_revision"] = ctx.ledger_revision
     return plan_entry, ev

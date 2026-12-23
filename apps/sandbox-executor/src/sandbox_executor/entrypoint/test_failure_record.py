@@ -53,10 +53,6 @@ class TestFailureEvidence:
     outcome: str = "failure"
 
 
-def failing_ids_from_output(output: str) -> tuple[str, ...]:
-    return tuple(sorted(set(failed_test_ids(output))))[:MAX_RECORDED_IDS]
-
-
 def _traceback_section(lines: list[str], test_id: str) -> list[str]:
     test_name = test_id.rsplit("::", 1)[-1]
     start = next(
@@ -82,6 +78,11 @@ def excerpts_by_test(output: str, ids: tuple[str, ...]) -> dict[str, str]:
         text = "\n".join(part for part in parts if part).strip()
         excerpts[test_id] = redact_agent_secrets(text)[:EXCERPT_CHARS_PER_TEST]
     return excerpts
+
+
+def recorded_failures(output: str) -> tuple[tuple[str, ...], dict[str, str]]:
+    ids = tuple(sorted(set(failed_test_ids(output)))[:MAX_RECORDED_IDS])
+    return ids, excerpts_by_test(output, ids)
 
 
 def environment_summary(env: Mapping[str, str]) -> dict[str, Any]:

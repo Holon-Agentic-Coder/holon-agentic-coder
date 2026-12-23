@@ -1,0 +1,206 @@
+from __future__ import annotations
+
+import json
+import sys
+import time
+from dataclasses import asdict
+from pathlib import Path
+
+import pytest
+from sandbox_executor.cli import build_parser
+from sandbox_executor.orchestration.flow_exit import confirm_launching, record_launching
+from sandbox_executor.orchestration.launch_ledger import LAUNCHED_OUTCOME, LaunchLedger, LaunchRecord
+from sandbox_executor.orchestration.slot_card_parking import CardFailure, SlotCardParking
+from sandbox_executor.orchestration.slot_gate import close_slots
+from sandbox_executor.orchestration.slot_keeper import SlotQueueItem, claim_card_lease
+from sandbox_executor.orchestration.slot_post_merge import AWAITING_FILE, AwaitedMerge
+from tests.orchestration.slot_rigs import LEDGER_FILE
+
+_ITEM_LIST_CALL = ["gh", "project", "item-list", "2", "--owner", "owner", "--format", "json", "--limit", "200"]
+
+_FAKE_TOOL = """
+import json
+import sys
+from pathlib import Path
+
+tool = Path(__file__).resolve()
+outside = tool.parent.parent
+call = [tool.name, *sys.argv[1:]]
+with (outside / "calls.log").open("a", encoding="utf-8") as log:
+    log.write(json.dumps(call) + "\\n")
+answers = {
+    ("gh", "project", "item-list"): lambda: (outside / "board.json").read_text(encoding="utf-8"),
+    ("gh", "api", "rate_limit"): lambda: "5000",
+}
+if call[:2] == ["holon", "launch-check"]:
+    print(json.dumps({"ok": False, "errors": ["refused by the fake"], "gates": []}))
+    sys.exit(1)
+answer = answers.get(tuple(call[:3]))
+if answer is None:
+    sys.exit(1)
+print(answer())
+"""
+
+
+class _WatchedTable:
+    def __init__(self, tmp_path: Path) -> None:
+        self._outside = tmp_path
+        self.work = tmp_path / "work"
+        self.state_dir = self.work / "slot-state"
+        self.lease_dir = self.work / "slot-leases"
+        self.flow_state_dir = self.work / "flow-state"
+        self.intent_dir = self.work / "intents"
+        self.intent_dir.mkdir(parents=True)
+        self.tools = tmp_path / "tools"
+        self.tools.mkdir()
+        for name in ("gh", "holon"):
+            tool = self.tools / name
+            tool.write_text(f"#!{sys.executable}\n{_FAKE_TOOL}", encoding="utf-8")
+            tool.chmod(0o755)
+
+    def has_slots(self, *slot_ids: str) -> None:
+        rows = [
+            {"slot_id": slot_id, "agent": "a", "model": "m", "runner_class": "local", "env_var_names": []}
+            for slot_id in slot_ids
+        ]
+        (self.work / "slots.json").write_text(json.dumps(rows), encoding="utf-8")
+
+    def offers_ready_cards(self, *numbers: int) -> None:
+        items = [
+            {"status": "Ready", "content": {"type": "Issue", "number": number, "repository": "owner/repo", "body": ""}}
+            for number in numbers
+        ]
+        (self._outside / "board.json").write_text(json.dumps({"items": items}), encoding="utf-8")
+
+    def has_drafted(self, *numbers: int) -> None:
+        for number in numbers:
+            for prefix in ("intent", "intent-coverage"):
+                (self.intent_dir / f"{prefix}-{number}.json").write_text("{}", encoding="utf-8")
+
+    def has_launched(self, slot_id: str, entry_id: str) -> Path:
+        now = time.time()
+        assert claim_card_lease(self.lease_dir, SlotQueueItem(slot_id), "test", now=now) is not None
+        flow_state = self.flow_state_dir / f"state-{slot_id}-flow.json"
+        record_launching(self.flow_state_dir, slot_id, flow_state)
+        confirm_launching(self.flow_state_dir, slot_id)
+        launch = LaunchRecord(slot_id, entry_id, "launch_ready", LAUNCHED_OUTCOME, now)
+        LaunchLedger(self.state_dir / LEDGER_FILE).append_row(launch.to_row())
+        return flow_state
+
+    def run(self, *mode: str) -> None:
+        options = {
+            "--slot-table": self.work / "slots.json",
+            "--job-command": "holon model-job",
+            "--intent-dir": self.intent_dir,
+            "--card-project": "owner/2",
+            "--card-repo": "owner/repo",
+            "--flow-state-dir": self.flow_state_dir,
+            "--target-worktree": self.work,
+            "--grace-seconds": 0,
+        }
+        argv = [str(part) for option in options.items() for part in option]
+        args = build_parser().parse_args(["watch-slots", *argv, "--json", *mode])
+        assert args._run(args) == 0
+
+    def snapshot(self) -> dict[Path, tuple[int, bytes | None]]:
+        return {
+            path: (path.stat().st_mtime_ns, path.read_bytes() if path.is_file() else None)
+            for path in (self.work, *self.work.rglob("*"))
+        }
+
+    def calls(self) -> list[list[str]]:
+        log = self._outside / "calls.log"
+        return [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+
+
+@pytest.fixture
+def watched(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _WatchedTable:
+    table = _WatchedTable(tmp_path)
+    monkeypatch.setenv("PATH", str(table.tools))
+    return table
+
+
+def _slot(slot_id: str, state: str, entry_id: str = "") -> dict[str, str]:
+    return {"slot_id": slot_id, "state": state, "entry_id": entry_id, "runner_class": "local"}
+
+
+def _waiting(entry_id: str, pick_class: str) -> dict[str, str]:
+    return {"entry_id": entry_id, "pick_class": pick_class, "reason": "waiting"}
+
+
+def test_status_changes_no_file_and_starts_nothing_with_an_open_slot_and_an_eligible_card(
+    watched: _WatchedTable, capsys: pytest.CaptureFixture[str]
+) -> None:
+    watched.has_slots("slot-running", "slot-finished", "slot-open", "slot-closed")
+    watched.offers_ready_cards(41)
+    watched.has_drafted(41)
+    watched.has_launched("slot-running", "31")
+    watched.has_launched("slot-finished", "32").write_text(json.dumps({"status": "ready"}), encoding="utf-8")
+    close_slots(watched.state_dir, ["slot-closed"])
+    awaited = AwaitedMerge(card_id="33", slot_id="slot-open", agent="a", model="m", pr_ref="7")
+    (watched.state_dir / AWAITING_FILE).write_text(json.dumps({"33": asdict(awaited)}), encoding="utf-8")
+    before = watched.snapshot()
+
+    watched.run("--status", "--settle-superseded")
+
+    assert watched.snapshot() == before
+    assert watched.calls() == [_ITEM_LIST_CALL]
+    assert json.loads(capsys.readouterr().out) == {
+        "slots": [
+            _slot("slot-running", "running", "31"),
+            _slot("slot-finished", "running", "32"),
+            _slot("slot-open", "open"),
+            _slot("slot-closed", "closed"),
+        ],
+        "queue": [_waiting("41", "launch_ready")],
+        "all_idle": False,
+    }
+
+
+def test_status_of_a_table_that_never_ran_creates_no_directory_and_drafts_nothing(
+    watched: _WatchedTable, capsys: pytest.CaptureFixture[str]
+) -> None:
+    watched.has_slots("slot-open")
+    watched.offers_ready_cards(41)
+    before = watched.snapshot()
+
+    watched.run("--status")
+
+    assert watched.snapshot() == before
+    assert not watched.state_dir.exists()
+    assert watched.calls() == [_ITEM_LIST_CALL]
+    assert json.loads(capsys.readouterr().out) == {
+        "slots": [_slot("slot-open", "open")],
+        "queue": [_waiting("41", "drafting")],
+        "all_idle": True,
+    }
+
+
+def test_status_leaves_out_a_parked_card_and_keeps_the_record_of_a_changed_card(
+    watched: _WatchedTable, capsys: pytest.CaptureFixture[str]
+) -> None:
+    watched.has_slots("slot-open")
+    watched.offers_ready_cards(41, 42)
+    watched.has_drafted(41, 42)
+    parking = SlotCardParking(watched.state_dir)
+    assert parking.claim_attempt("41", "slot-elsewhere", "fingerprint", time.time())
+    parking.record_failure("42", CardFailure("draft_failed", "", "fingerprint before the change"), time.time())
+    before = watched.snapshot()
+
+    watched.run("--status")
+
+    assert watched.snapshot() == before
+    assert set(parking.load()) == {"41", "42"}
+    assert json.loads(capsys.readouterr().out)["queue"] == [_waiting("42", "launch_ready")]
+
+
+def test_a_pass_acts_on_the_open_slot_and_card_that_status_only_reports(watched: _WatchedTable) -> None:
+    watched.has_slots("slot-open")
+    watched.offers_ready_cards(41)
+    watched.has_drafted(41)
+    before = watched.snapshot()
+
+    watched.run("--once")
+
+    assert watched.snapshot() != before
+    assert "launch-check" in [call[1] for call in watched.calls() if call[0] == "holon"]

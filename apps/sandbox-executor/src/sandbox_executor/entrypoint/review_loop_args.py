@@ -140,15 +140,11 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _first_non_blank(*values: str | None) -> str:
-    return next((value.strip() for value in values if value and value.strip()), "")
-
-
 def require_agent_and_model(parser: argparse.ArgumentParser, args: argparse.Namespace) -> tuple[str, str]:
-    agent_name = _first_non_blank(args.agent, args.pos_agent)
+    agent_name = next((value.strip() for value in (args.agent, args.pos_agent) if value and value.strip()), "")
     if not agent_name:
         parser.error("Agent runner is mandatory: pass --agent or the positional runner; there is no default.")
-    model_name = _first_non_blank(args.model, args.pos_model)
+    model_name = next((value.strip() for value in (args.model, args.pos_model) if value and value.strip()), "")
     if not model_name:
         parser.error("Model is mandatory: pass --model or the positional model; there is no default.")
     return agent_name, model_name

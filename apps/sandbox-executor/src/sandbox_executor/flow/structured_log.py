@@ -13,13 +13,9 @@ __all__ = [
 ]
 
 
-def _needs_quoting(text: str) -> bool:
-    return not text or any(ch.isspace() or ch in ('"', "'", "\\", "=") for ch in text)
-
-
 def _format_value(value: Any) -> str:
     raw = str(value)
-    if _needs_quoting(raw):
+    if not raw or any(ch.isspace() or ch in ('"', "'", "\\", "=") for ch in raw):
         return json.dumps(raw)
     return raw
 

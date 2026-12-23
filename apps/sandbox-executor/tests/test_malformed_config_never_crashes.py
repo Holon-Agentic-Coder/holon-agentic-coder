@@ -50,16 +50,10 @@ def _wrong_values(credential: str) -> list:
     return [None, True, 0, -1, 1.5, 10**30, credential, "", [], [credential], {}, {"k": credential}]
 
 
-def _dump(doc) -> bytes:
-    return json.dumps(doc).encode("utf-8")
-
-
-def _provider_with(credential: str, **fields) -> dict:
-    return {"providers": {"p": {**_valid_provider(credential), **fields}}}
-
-
-def _model_with(credential: str, **fields) -> dict:
-    return _provider_with(credential, models=[{**_valid_model(credential), **fields}])
+def _provider_with(credential: str, *, model: dict | None = None, **fields) -> dict:
+    provider = _valid_provider(credential)
+    provider["models"][0].update(model or {})
+    return {"providers": {"p": {**provider, **fields}}}
 
 
 def _encoding_documents(credential: str) -> Iterator[tuple[str, bytes, bool]]:
@@ -72,7 +66,7 @@ def _encoding_documents(credential: str) -> Iterator[tuple[str, bytes, bool]]:
         "utf16-bom": '{"k": "x"}'.encode("utf-16"),
         "overlong-nul": b'{"k": "\xc0\x80' + cred + b'"}',
         "invalid-syntax": b'{"apiKey": "' + cred + b'",,}',
-        "trailing-garbage": _dump({"k": credential}) + b" " + cred,
+        "trailing-garbage": json.dumps({"k": credential}).encode("utf-8") + b" " + cred,
         "empty-file": b"",
     }.items():
         yield f"encoding:{name}", raw, True
@@ -82,17 +76,17 @@ def _surrogate_documents(credential: str) -> Iterator[tuple[str, bytes, bool]]:
     # why: json.loads accepts a lone surrogate escape, yet no terminal can print the resulting str
     lone, escaped = chr(0xD800), chr(0xDCFF)
     for name, doc in {
-        "model-id": _model_with(credential, id=f"bad{lone}id"),
-        "model-id-escaped-byte": _model_with(credential, id=f"m{escaped}"),
+        "model-id": _provider_with(credential, model={"id": f"bad{lone}id"}),
+        "model-id-escaped-byte": _provider_with(credential, model={"id": f"m{escaped}"}),
         "provider-name": {"providers": {f"p{lone}": _valid_provider(credential)}},
         "baseUrl": _provider_with(credential, baseUrl=_LOOPBACK + lone),
         "apiKey": _provider_with(credential, apiKey=credential + lone),
         "api": _provider_with(credential, api=f"openai{escaped}"),
-        "reasoning": _model_with(credential, reasoning=f"off{lone}"),
+        "reasoning": _provider_with(credential, model={"reasoning": f"off{lone}"}),
         "unread-field": _provider_with(credential, note=f"x{lone}"),
         "unread-key": _provider_with(credential, **{f"k{escaped}": 1}),
     }.items():
-        yield f"surrogate:{name}", _dump(doc), True
+        yield f"surrogate:{name}", json.dumps(doc).encode("utf-8"), True
     yield "surrogate:utf8-encoded", b'{"providers": {"p": {"models": [{"id": "m\xed\xa0\x80"}]}}}', True
 
 
@@ -124,29 +118,37 @@ def _nesting_documents(credential: str) -> Iterator[tuple[str, bytes, bool]]:
     deep: dict = {"apiKey": credential}
     for _ in range(local_llm_json.MAX_JSON_DEPTH + 1):
         deep = {"d": deep}
-    yield "nesting:past-bound", _dump(_provider_with(credential, extra=deep)), True
+    yield "nesting:past-bound", json.dumps(_provider_with(credential, extra=deep)).encode("utf-8"), True
 
 
 def _container_type_documents(credential: str, index: int, value) -> Iterator[tuple[str, bytes, bool]]:
-    yield f"type:top:{index}", _dump(value), not isinstance(value, dict)
+    yield f"type:top:{index}", json.dumps(value).encode("utf-8"), not isinstance(value, dict)
     if value is not None and not isinstance(value, dict):
-        yield f"type:providers:{index}", _dump({"providers": value}), True
+        yield f"type:providers:{index}", json.dumps({"providers": value}).encode("utf-8"), True
     if not isinstance(value, dict):
-        yield f"type:provider:{index}", _dump({"providers": {"p": value}}), True
+        yield f"type:provider:{index}", json.dumps({"providers": {"p": value}}).encode("utf-8"), True
     for key in ("baseUrl", "apiKey", "api"):
         if not isinstance(value, str):
-            yield f"type:provider.{key}:{index}", _dump(_provider_with(credential, **{key: value})), True
+            yield (
+                f"type:provider.{key}:{index}",
+                json.dumps(_provider_with(credential, **{key: value})).encode("utf-8"),
+                True,
+            )
     if value is not None and not isinstance(value, list):
-        yield f"type:models:{index}", _dump(_provider_with(credential, models=value)), True
+        yield f"type:models:{index}", json.dumps(_provider_with(credential, models=value)).encode("utf-8"), True
     if not isinstance(value, dict):
-        yield f"type:model:{index}", _dump(_provider_with(credential, models=[value])), True
+        yield f"type:model:{index}", json.dumps(_provider_with(credential, models=[value])).encode("utf-8"), True
 
 
 def _model_field_type_documents(credential: str, index: int, value) -> Iterator[tuple[str, bytes, bool]]:
     for key in ("id", "contextWindow", "maxTokens", "reasoning"):
         accepted = (key == "reasoning" and isinstance(value, bool | str)) or (key == "id" and value == credential)
         if not accepted:
-            yield f"type:model.{key}:{index}", _dump(_model_with(credential, **{key: value})), True
+            yield (
+                f"type:model.{key}:{index}",
+                json.dumps(_provider_with(credential, model={key: value})).encode("utf-8"),
+                True,
+            )
 
 
 def _wrong_type_documents(credential: str) -> Iterator[tuple[str, bytes, bool]]:
@@ -166,7 +168,7 @@ def _missing_field_documents(credential: str) -> Iterator[tuple[str, bytes, bool
         "model-no-window": {"providers": {"p": {"baseUrl": _LOOPBACK, "apiKey": credential, "models": [{"id": "m"}]}}},
         "remote-only": {"providers": {"cloud": {"baseUrl": "https://api.example.invalid/v1", "apiKey": credential}}},
     }.items():
-        yield f"missing:{name}", _dump(doc), name == "model-no-id"
+        yield f"missing:{name}", json.dumps(doc).encode("utf-8"), name == "model-no-id"
 
 
 def _documents(credential: str) -> Iterator[tuple[str, bytes, bool]]:
@@ -279,28 +281,24 @@ class _Workspace:
             **extra_env,
         }
 
-    def scrub(self, text: str) -> str:
-        return text.replace(self.root, "<HOME>")
-
 
 @contextlib.contextmanager
-def _captured_logs() -> Iterator[io.TextIOWrapper]:
-    buffer = _strict_stream()
-    handler = logging.StreamHandler(buffer)
+def _captured_streams() -> Iterator[list[io.TextIOWrapper]]:
+    out, err, logs = streams = [
+        io.TextIOWrapper(io.BytesIO(), encoding="utf-8", errors="strict", write_through=True) for _ in range(3)
+    ]
+    handler = logging.StreamHandler(logs)
     root = logging.getLogger()
     root.addHandler(handler)
     try:
-        yield buffer
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            yield streams
     finally:
         root.removeHandler(handler)
 
 
 def _deep_health(_url: str, _timeout: float) -> bytes:
     return b"[" * 200_000
-
-
-def _strict_stream() -> io.TextIOWrapper:
-    return io.TextIOWrapper(io.BytesIO(), encoding="utf-8", errors="strict", write_through=True)
 
 
 def _text(stream: io.TextIOWrapper) -> str:
@@ -319,34 +317,22 @@ def _isolated_env(env: dict[str, str]) -> Iterator[pytest.MonkeyPatch]:
 
 
 def _run_doctor(ws: _Workspace, as_json: bool, fetch: Callable[[str, float], bytes]) -> tuple[int, str]:
-    out, err = _strict_stream(), _strict_stream()
     args = argparse.Namespace(agent="pi", model=None, json=as_json, timeout=None)
-    with (
-        _captured_logs() as logs,
-        _isolated_env(ws.env) as mp,
-        contextlib.redirect_stdout(out),
-        contextlib.redirect_stderr(err),
-    ):
+    with _captured_streams() as (out, err, logs), _isolated_env(ws.env) as mp:
         mp.setattr(cli_doctor, "run_preflight_probe", _probe)
         code = cli.run_doctor(args, fetch=fetch)
     stdout = _text(out)
     if as_json:
         payload = json.loads(stdout)
         assert set(payload["environment"]) == {"ok", "lines", "warnings"}
-    return code, ws.scrub(stdout + _text(err) + _text(logs))
+    return code, (stdout + _text(err) + _text(logs)).replace(ws.root, "<HOME>")
 
 
 def _run_path(ws: _Workspace) -> tuple[int, str, list[str]]:
-    out, err = _strict_stream(), _strict_stream()
     stage_dir = os.path.join(ws.root, "stage-agent-dir")
     os.makedirs(stage_dir, exist_ok=True)
     docker = _DockerRun()
-    with (
-        _captured_logs() as logs,
-        _isolated_env(ws.env) as mp,
-        contextlib.redirect_stdout(out),
-        contextlib.redirect_stderr(err),
-    ):
+    with _captured_streams() as (out, err, logs), _isolated_env(ws.env) as mp:
         mp.setattr("shutil.which", _docker_only)
         mp.setattr(subprocess, "run", docker)
         mp.setattr("sandbox_executor.launcher.mounts.get_agent_session_mounts", _no_mounts)
@@ -358,7 +344,7 @@ def _run_path(ws: _Workspace) -> tuple[int, str, list[str]]:
             code = cli.run_docker_container(
                 "planner", "holon/agent-pi", ["branch", "pi-agent", "m"], agent_id="pi", token_reduce=False
             )
-    return code, ws.scrub(_text(out) + _text(err) + _text(logs)), docker.argv
+    return code, (_text(out) + _text(err) + _text(logs)).replace(ws.root, "<HOME>"), docker.argv
 
 
 def _check(case: str, failures: list[str], body: Callable[[], None]) -> None:

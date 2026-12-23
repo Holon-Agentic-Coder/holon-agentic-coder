@@ -6,12 +6,21 @@ from pathlib import Path
 from typing import Any
 
 from sandbox_executor.orchestration.card_moves import EVENT_PARK
-from sandbox_executor.orchestration.flow_exit import FlowExitClassification, flow_state_path, read_flow_state
-from sandbox_executor.orchestration.launch_ledger import LaunchLedger
+from sandbox_executor.orchestration.flow_exit import (
+    LAUNCHED,
+    FlowExitClassification,
+    launch_record_path,
+    read_flow_state,
+    settle_launch,
+    slot_state_path,
+)
+from sandbox_executor.orchestration.launch_ledger import BusyRecord, LaunchLedger, ParkNotificationRecord
 from sandbox_executor.orchestration.slot_card_moves import SlotCardMoves
 from sandbox_executor.orchestration.work_queue import WorkEntry
 
 _HALT_CAUSE_KEYS = ("halt_cause", "error", "reason", "detail")
+ALREADY_APPLIED_CAUSE = "already_applied"
+_NO_CHANGES_MARKER = "produced no changes"
 
 
 def halt_cause_from_state(state: Mapping[str, Any], classification: FlowExitClassification) -> str:
@@ -20,6 +29,8 @@ def halt_cause_from_state(state: Mapping[str, Any], classification: FlowExitClas
         if isinstance(raw, str):
             collapsed = " ".join(raw.split())
             if collapsed:
+                if _NO_CHANGES_MARKER in collapsed.lower():
+                    return ALREADY_APPLIED_CAUSE
                 return collapsed
     return f"{classification.flow_class} (exit_code={classification.exit_code})"
 
@@ -27,6 +38,7 @@ def halt_cause_from_state(state: Mapping[str, Any], classification: FlowExitClas
 def resolve_exit_state(flow_state_dir: Path, slot_id: str, exit_codes: Mapping[str, int]) -> dict[str, Any] | None:
     existing = read_flow_state(flow_state_dir, slot_id)
     if existing is not None:
+        settle_launch(flow_state_dir, slot_id, existing)
         return existing
     if slot_id not in exit_codes:
         return None
@@ -37,10 +49,12 @@ def resolve_exit_state(flow_state_dir: Path, slot_id: str, exit_codes: Mapping[s
         "exit_code": exit_code,
         "halt_cause": f"process exited with code {exit_code} without flow-state",
     }
-    path = flow_state_path(flow_state_dir, slot_id)
+    path = slot_state_path(flow_state_dir, slot_id)
     path.parent.mkdir(parents=True, exist_ok=True)
     # why: persisting synthetic state stops _running_slots from treating the settled slot as alive on later passes
     path.write_text(json.dumps(synthetic, sort_keys=True), encoding="utf-8")
+    # why: removed only after the write, so a crash in between leaves the record and the next pass settles again
+    launch_record_path(flow_state_dir, slot_id, LAUNCHED).unlink(missing_ok=True)
     return synthetic
 
 
@@ -48,7 +62,7 @@ def park_halted_card(
     ledger: LaunchLedger, card_moves: SlotCardMoves, slot_id: str, entry: WorkEntry | None, now: float
 ) -> None:
     if slot_id not in ledger.park_notified_slot_ids():
-        ledger.record_park_notification(slot_id=slot_id, entry_id=f"park:{slot_id}", timestamp=now)
+        ledger.append_row(ParkNotificationRecord(slot_id, f"park:{slot_id}", now).to_row())
     # why: notify rows never clear, so a relaunched slot parks again; the card move dedupes on the launch
     if not card_moves.park_recorded_since_launch(slot_id):
         card_moves.record(EVENT_PARK, entry.entry_id if entry else f"park:{slot_id}", slot_id, now)
@@ -56,4 +70,4 @@ def park_halted_card(
 
 def record_busy_slots(ledger: LaunchLedger, running: Mapping[str, WorkEntry], now: float) -> None:
     for slot_id, entry in running.items():
-        ledger.record_busy(slot_id=slot_id, entry_id=entry.entry_id, timestamp=now)
+        ledger.append_row(BusyRecord(slot_id, entry.entry_id, now).to_row())

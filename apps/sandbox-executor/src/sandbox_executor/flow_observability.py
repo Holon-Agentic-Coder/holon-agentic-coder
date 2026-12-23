@@ -7,7 +7,7 @@ import os
 import re
 import statistics
 from collections.abc import Iterable, Mapping, Sequence
-from datetime import UTC, datetime
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -49,10 +49,6 @@ TURN_OBSERVABILITY_SCHEMA: dict[str, Any] = {
         "wall_seconds": "Engine wall-clock seconds",
     },
 }
-
-
-def utc_now_iso() -> str:
-    return datetime.now(UTC).isoformat()
 
 
 def default_observability_log_path(cwd: str | Path | None) -> Path:
@@ -320,16 +316,17 @@ def _summarise_stage(stage_rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     }
 
 
-def _row_has_edit(row: Mapping[str, Any]) -> bool:
-    return bool(row.get("edits")) or any(_map(tc).get("kind") == "edit" for tc in (row.get("tool_calls") or ()))
+def _cycle_signals(row: Mapping[str, Any]) -> tuple[float, bool, list[Mapping[str, Any]]]:
+    tool_kinds = [_map(tc).get("kind") for tc in (row.get("tool_calls") or ())]
+    test_runs = [tr for tr in (row.get("test_runs") or ()) if isinstance(tr, Mapping)]
+    return _as_float(row.get("wall_seconds")) or 0.0, bool(row.get("edits")) or "edit" in tool_kinds, test_runs
 
 
 def _summarise_cycles(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     durations, first_green, elapsed, c_wall, active, saw_edit = [], None, 0.0, 0.0, False, False
     for row in rows:
-        wall, has_edit = _as_float(row.get("wall_seconds")) or 0.0, _row_has_edit(row)
+        wall, has_edit, trs = _cycle_signals(row)
         elapsed += wall
-        trs = [tr for tr in (row.get("test_runs") or ()) if isinstance(tr, Mapping)]
         active, c_wall, saw_edit = (True, wall, has_edit) if not active else (True, c_wall + wall, saw_edit or has_edit)
         if saw_edit and trs:
             durations.append(round(c_wall, 6))

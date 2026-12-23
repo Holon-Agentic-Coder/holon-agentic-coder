@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -26,15 +27,6 @@ class _FakeUtcClock:
         return self._current.strftime(TIMESTAMP_FORMAT)
 
 
-def _make_fake_datetime(clock: _FakeUtcClock) -> type:
-    class _FakeDatetime:
-        @classmethod
-        def now(cls, tz: Any = None) -> datetime:
-            return clock.now(tz)
-
-    return _FakeDatetime
-
-
 def _build_context(tmp_path: Path) -> FlowContext:
     return FlowContext(
         repo_dir=str(tmp_path),
@@ -42,13 +34,6 @@ def _build_context(tmp_path: Path) -> FlowContext:
         plan_branch="I-100-intent/P-200-plan/_",
         calibrated_branch="I-100-intent/P-200-plan/E-300-exec/calibrated",
         dry_run=False,
-    )
-
-
-def _build_outcome() -> Stage5Outcome:
-    return Stage5Outcome(
-        report_dict={"evaluated_commit_sha": "abc1234"},
-        promoted_candidates=[],
     )
 
 
@@ -85,7 +70,7 @@ def _run_finish_with_advancing_clock(
         timestamps["reverify"] = clock.advance(5)
         return {"verdict": verdict, "report": f"CI is {verdict} on final head abc1234."}
 
-    monkeypatch.setattr(calibrate, "datetime", _make_fake_datetime(clock))
+    monkeypatch.setattr(calibrate, "datetime", SimpleNamespace(now=clock.now))
     monkeypatch.setattr(calibrate, "publish_calibration", fake_publish)
     monkeypatch.setattr(calibrate, "_supersede_stale_warning", lambda *_args, **_kwargs: {})
     monkeypatch.setattr(calibrate, "_settle_deferred_head", fake_settle)
@@ -94,7 +79,8 @@ def _run_finish_with_advancing_clock(
     monkeypatch.setattr(calibrate, "reverify_and_report", fake_reverify)
 
     context = _build_context(tmp_path)
-    result = calibrate._finish_calibration(context, START_TIME, _build_outcome(), "abc1234", None)
+    outcome = Stage5Outcome(report_dict={"evaluated_commit_sha": "abc1234"}, promoted_candidates=[])
+    result = calibrate._finish_calibration(context, START_TIME, outcome, "abc1234", None)
     return context, result, timestamps
 
 

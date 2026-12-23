@@ -1,4 +1,5 @@
 import json
+import logging
 import os
 import sys
 from datetime import UTC, datetime
@@ -9,13 +10,13 @@ from sandbox_executor.artefacts import ArtefactReport
 from sandbox_executor.budgets import BudgetBreach
 from sandbox_executor.entrypoint.empty_diff_excerpt import report_empty_diff_output
 from sandbox_executor.entrypoint.execution_workspace import format_skipped_scratch_message, unstage_sidecar_scratch
-from sandbox_executor.entrypoint.executor.commands import _entrypoint_git_runner, _get_repo, is_action_logging_enabled
+from sandbox_executor.entrypoint.executor.commands import _entrypoint_git_runner, is_action_logging_enabled
 from sandbox_executor.entrypoint.executor.failure_cause import execution_failure_cause
 from sandbox_executor.entrypoint.executor.impacted_tests import touch_set_from_plan
 from sandbox_executor.entrypoint.executor.oom_reason import container_oom_cause
 from sandbox_executor.entrypoint.executor.repair import _configure_executor_identity, _probe_git_repo, _repair_git_repo
-from sandbox_executor.entrypoint.executor.swallowed_failure import log_swallowed_failure
 from sandbox_executor.entrypoint.executor_test_run import FixRunner
+from sandbox_executor.git import GitRepository
 from sandbox_executor.ledger import (
     ActionRecord,
     LedgerRewriteError,
@@ -83,7 +84,7 @@ def _salvage_pathspec(notes_rel: str) -> list[str]:
 def _salvage_partial_work(
     repo_dir: str, exec_id: str, plan_branch: str, notes_rel: str, diff_base: str | None
 ) -> str | None:
-    repo = _get_repo(repo_dir)
+    repo = GitRepository(repo_dir, runner=seams.run_cmd)
     repo.add(_salvage_pathspec(notes_rel), all_files=True, check=False)
     if skipped := unstage_sidecar_scratch(repo):
         print(format_skipped_scratch_message(skipped), file=sys.stderr)
@@ -152,7 +153,7 @@ class WorkChecker:
                 raise RuntimeError(f"tip of {run.plan_branch} is unknown")
             effective = has_effective_diff(run.repo_dir, diff_base, git_runner=_entrypoint_git_runner(run.repo_dir))
         except Exception as e:
-            log_swallowed_failure("execution diff verification", e)
+            logging.getLogger(__name__).warning("execution diff verification failed (%s)", type(e).__name__)
             run.exec_status = EMPTY_DIFF_STATUS
             run.failure_reason = _FAILURE_REASON_DIFF_UNVERIFIED
             run.summary = (

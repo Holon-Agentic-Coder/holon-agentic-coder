@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from typing import Any
 
 import pytest
 from sandbox_executor.decomposition_rule import DECISION_DECOMPOSED, DECISION_OVER_BUDGET, DecompositionDecision
 from sandbox_executor.flow import FlowContext, FlowStage, StageResult, StageStatus
-from sandbox_executor.flow.stages.execute import ExecuteStage
+from sandbox_executor.flow.dispatch import _stage_failure
+from sandbox_executor.flow.stages.execute import ExecuteStage, run_execute_stage
 from sandbox_executor.git import EMPTY_DIFF_STATUS
 
 from tests.flow.stages.test_execute import (
@@ -71,11 +73,6 @@ def prepared_stage(context: FlowContext, resume_partial: bool = False, **state: 
     return stage
 
 
-@pytest.fixture(autouse=True)
-def isolated_cooldown_home(tmp_path, monkeypatch):
-    monkeypatch.setenv("HOME", str(tmp_path / "home"))
-
-
 @pytest.fixture
 def ctx(tmp_path) -> FlowContext:
     return stage3_context(tmp_path)
@@ -84,16 +81,10 @@ def ctx(tmp_path) -> FlowContext:
 LAST_RUNG = "claude-haiku-4-5"
 
 
-@pytest.fixture
-def last_rung_ctx(tmp_path) -> FlowContext:
-    return stage3_context(tmp_path, model=LAST_RUNG)
-
-
 def test_steps_run_in_the_documented_order(ctx):
     stage = ExecuteStage(ctx)
     assert [step.__name__ for step in stage.steps()] == [
         "preflight",
-        "check_token_scopes",
         "admit_and_refresh_plan",
         "resume_point",
         "salvage_partial",
@@ -105,12 +96,12 @@ def test_steps_run_in_the_documented_order(ctx):
 
 
 def test_run_stops_at_the_first_step_result_and_logs_the_start(ctx, monkeypatch):
-    stage = ExecuteStage(ctx)
     stop = StageResult(stage=FlowStage.EXECUTE, status=StageStatus.FAILED, error="stop")
     later = _Recorder()
+    monkeypatch.setattr(ExecuteStage, "preflight", lambda _self: None)
     monkeypatch.setattr(ExecuteStage, "admit_and_refresh_plan", lambda _self: stop)
     monkeypatch.setattr(ExecuteStage, "resume_point", later)
-    assert stage.run() is stop
+    assert run_execute_stage(ctx) is stop
     assert later.calls == []
     assert "Starting Stage 3: Plan Execution" in ctx.logs[0]
 
@@ -140,14 +131,15 @@ class TestPreflight:
 
 
 class TestAdmitAndRefreshPlan:
-    @pytest.fixture(autouse=True)
-    def _no_stage_conflicts(self, monkeypatch):
+    @staticmethod
+    def _decide(monkeypatch, decision: DecompositionDecision) -> None:
         monkeypatch.setattr(f"{EXECUTE}.at_stage_boundary", lambda *_a, **_kw: None)
+        monkeypatch.setattr(f"{EXECUTE}._plan_budget_decision", lambda *_a, **_kw: decision)
 
     def test_continues_and_records_the_target_branch_and_decision(self, tmp_path, monkeypatch):
         ctx = stage3_context(tmp_path, intent_data={"slug": "x", "target_branch": "develop"})
         decision = DecompositionDecision("execute")
-        monkeypatch.setattr(f"{EXECUTE}._plan_budget_decision", lambda *_a, **_kw: decision)
+        self._decide(monkeypatch, decision)
         monkeypatch.setattr(f"{EXECUTE}.admission_stage_failure", lambda *_a, **_kw: None)
         monkeypatch.setattr(f"{EXECUTE}.plan_refresh_stage_failure", lambda *_a, **_kw: None)
         stage = prepared_stage(ctx, target_branch="")
@@ -156,7 +148,7 @@ class TestAdmitAndRefreshPlan:
 
     def test_stops_on_an_over_budget_plan(self, ctx, monkeypatch):
         decision = DecompositionDecision(DECISION_OVER_BUDGET, entropy=20.0, entropy_budget=15.0)
-        monkeypatch.setattr(f"{EXECUTE}._plan_budget_decision", lambda *_a, **_kw: decision)
+        self._decide(monkeypatch, decision)
         result = prepared_stage(ctx).admit_and_refresh_plan()
         assert result is not None and result.payload["over_budget"] is True
         assert result.payload["dispatched"] is False
@@ -258,10 +250,10 @@ class TestAdoptExecutionBranch:
         row = summary_row()
         discover = _Recorder((EXEC_BRANCH, None))
         track = _Recorder()
-        monkeypatch.setattr(f"{OUTCOME}._fetch_branch_prefix_error", lambda *_a, **_kw: None)
+        monkeypatch.setattr(f"{OUTCOME}._fetch_refspecs_error", lambda *_a, **_kw: None)
         monkeypatch.setattr(f"{OUTCOME}._discover_child_branch", discover)
         monkeypatch.setattr(f"{OUTCOME}._track_local_branch", track)
-        monkeypatch.setattr(f"{OUTCOME}._read_ledger_rows", lambda *_a, **_kw: [row])
+        monkeypatch.setattr(f"{OUTCOME}.read_merged_rows_at_ref", lambda *_a, **_kw: [row])
         stage = prepared_stage(ctx, exec_branch="", summary_row=None, base_payload={}, exit_code=0)
         assert stage.adopt_execution_branch() is None
         assert discover.calls[-1][1] == {"before": {EARLIER}, "preferred_suffix": "-CLA-CO5.5"}
@@ -278,7 +270,7 @@ class TestAdoptExecutionBranch:
         }
 
     def test_stops_on_an_ambiguous_branch_without_an_exit_code(self, ctx, monkeypatch):
-        monkeypatch.setattr(f"{OUTCOME}._fetch_branch_prefix_error", lambda *_a, **_kw: None)
+        monkeypatch.setattr(f"{OUTCOME}._fetch_refspecs_error", lambda *_a, **_kw: None)
         monkeypatch.setattr(f"{OUTCOME}._discover_child_branch", lambda *_a, **_kw: (None, "two new branches"))
         result = prepared_stage(ctx).adopt_execution_branch()
         assert result is not None and result.error == "Execute stage failed: two new branches." and result.payload == {}
@@ -346,12 +338,11 @@ class TestRecordExecution:
 
         heads = iter(["tested-sha", "merged-sha"])
 
-        def fake_git(*_a, **_k):
-            return SimpleNamespace(returncode=0, stdout=f"{next(heads)}\n")
-
         sync_end = _Recorder(None)
         monkeypatch.setattr(f"{EXECUTE}.touch_set_violation_result", lambda *_a, **_kw: None)
-        monkeypatch.setattr(f"{EXECUTE}.run_git", fake_git)
+        monkeypatch.setattr(
+            f"{EXECUTE}.run_git", lambda *_a, **_k: SimpleNamespace(returncode=0, stdout=f"{next(heads)}\n")
+        )
         monkeypatch.setattr(f"{EXECUTE}.at_stage_boundary", sync_end)
         result = prepared_stage(ctx).record_execution()
         assert len(sync_end.calls) == 1
@@ -374,12 +365,16 @@ SECONDS_STAMP = r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z"
 
 
 def run_only(stage: ExecuteStage, monkeypatch: pytest.MonkeyPatch, *steps: str) -> StageResult:
-    stage.steps = lambda: tuple(getattr(stage, name) for name in steps)  # type: ignore[method-assign]
+    def prepared_steps(live: ExecuteStage) -> tuple[Callable[[], StageResult | None], ...]:
+        live.state = stage.state
+        return tuple(getattr(live, name) for name in steps)
+
     with monkeypatch.context() as mp:
+        mp.setattr(ExecuteStage, "steps", prepared_steps)
         mp.setattr(f"{OUTCOME}._resolve_branch_ref", lambda *_a, **_kw: "plan-sha")
         mp.setattr(f"{OUTCOME}.changed_paths", lambda *_a, **_kw: [])
         mp.setattr(SUPERSEDING_WRITER, lambda *_a, **_kw: None)
-        return stage.run()
+        return run_execute_stage(stage.context, stage.resume_partial)
 
 
 def parked_lines(ctx: FlowContext) -> list[str]:
@@ -395,31 +390,30 @@ def parked_lines(ctx: FlowContext) -> list[str]:
         (("check_container_outcome",), "failure", 1),
     ],
 )
-def test_failed_quota_run_records_the_park_on_each_path(last_rung_ctx, monkeypatch, steps, row_status, exit_code):
+def test_failed_quota_run_records_the_park_on_each_path(tmp_path, monkeypatch, steps, row_status, exit_code):
+    ctx = stage3_context(tmp_path, model=LAST_RUNG)
     row = summary_row(row_status, summary=QUOTA_SUMMARY)
-    result = run_only(prepared_stage(last_rung_ctx, summary_row=row, exit_code=exit_code), monkeypatch, *steps)
+    result = run_only(prepared_stage(ctx, summary_row=row, exit_code=exit_code), monkeypatch, *steps)
     record = result.payload["quota_park"]
     assert result.status == StageStatus.FAILED
     assert (record["status"], record["stage"]) == ("parked_quota", "execute")
     assert (record["reset_at"], record["resume_after"]) == ("2026-11-27T10:30:00Z", "2026-11-27T10:31:00Z")
     assert re.fullmatch(SECONDS_STAMP, record["recorded_at"])
-    assert last_rung_ctx.stage_results["execute"].payload["quota_park"] is record
-    assert len(parked_lines(last_rung_ctx)) == 1
+    assert ctx.stage_results["execute"].payload["quota_park"] is record
+    assert len(parked_lines(ctx)) == 1
 
 
-def test_recorded_status_error_text_is_unchanged_by_the_park(last_rung_ctx, monkeypatch):
-    result = run_only(
-        prepared_stage(last_rung_ctx, summary_row=summary_row("failure", summary=QUOTA_SUMMARY)), monkeypatch
-    )
+def test_recorded_status_error_text_is_unchanged_by_the_park(tmp_path, monkeypatch):
+    ctx = stage3_context(tmp_path, model=LAST_RUNG)
+    result = run_only(prepared_stage(ctx, summary_row=summary_row("failure", summary=QUOTA_SUMMARY)), monkeypatch)
     assert result.error == RECORDED_STATUS_ERROR
 
 
 @pytest.mark.parametrize("exit_code", [3, 1])
-def test_exit_code_error_text_is_unchanged_by_the_park(last_rung_ctx, monkeypatch, exit_code):
+def test_exit_code_error_text_is_unchanged_by_the_park(tmp_path, monkeypatch, exit_code):
+    ctx = stage3_context(tmp_path, model=LAST_RUNG)
     row = summary_row("failure", summary=QUOTA_SUMMARY)
-    result = run_only(
-        prepared_stage(last_rung_ctx, summary_row=row, exit_code=exit_code), monkeypatch, "check_container_outcome"
-    )
+    result = run_only(prepared_stage(ctx, summary_row=row, exit_code=exit_code), monkeypatch, "check_container_outcome")
     assert result.error == f"Execute stage failed: executor agent exited with code {exit_code}."
 
 
@@ -440,11 +434,12 @@ def test_empty_diff_error_text_is_unchanged_by_the_park(tmp_path, monkeypatch):
     assert parked.error == unparked.error
 
 
-def test_bare_quota_summary_records_null_times(last_rung_ctx, monkeypatch):
+def test_bare_quota_summary_records_null_times(tmp_path, monkeypatch):
+    ctx = stage3_context(tmp_path, model=LAST_RUNG)
     row = summary_row("failure", summary="Plan execution failed with exit code 3 (quota)")
-    record = run_only(prepared_stage(last_rung_ctx, summary_row=row), monkeypatch).payload["quota_park"]
+    record = run_only(prepared_stage(ctx, summary_row=row), monkeypatch).payload["quota_park"]
     assert (record["reset_at"], record["resume_after"]) == (None, None)
-    assert "no reset time was named" in parked_lines(last_rung_ctx)[0]
+    assert "no reset time was named" in parked_lines(ctx)[0]
 
 
 @pytest.mark.parametrize(
@@ -454,11 +449,12 @@ def test_bare_quota_summary_records_null_times(last_rung_ctx, monkeypatch):
         ({}, ("claude-agent", LAST_RUNG)),
     ],
 )
-def test_exhausted_runner_comes_from_the_row_then_the_context(last_rung_ctx, monkeypatch, named, expected):
+def test_exhausted_runner_comes_from_the_row_then_the_context(tmp_path, monkeypatch, named, expected):
+    ctx = stage3_context(tmp_path, model=LAST_RUNG)
     row = summary_row("failure", summary=QUOTA_SUMMARY, **named)
-    record = run_only(prepared_stage(last_rung_ctx, summary_row=row), monkeypatch).payload["quota_park"]
+    record = run_only(prepared_stage(ctx, summary_row=row), monkeypatch).payload["quota_park"]
     assert (record["exhausted_agent"], record["exhausted_model"]) == expected
-    line = parked_lines(last_rung_ctx)[0]
+    line = parked_lines(ctx)[0]
     assert all(part in line for part in (*expected, "2026-11-27T10:31:00Z"))
 
 
@@ -480,27 +476,26 @@ def test_failure_without_quota_cause_has_no_park(ctx, monkeypatch, steps, row, e
 
 def test_successful_run_has_no_park(ctx, monkeypatch):
     stage = prepared_stage(ctx, summary_row=summary_row(summary=QUOTA_SUMMARY))
-    stage.steps = lambda: ()  # type: ignore[method-assign]
     monkeypatch.setattr(f"{EXECUTE}.touch_set_violation_result", lambda *_a, **_kw: None)
-    result = stage.run()
+    result = run_only(stage, monkeypatch)
     assert result.status == StageStatus.SUCCESS
     assert "quota_park" not in result.payload
     assert parked_lines(ctx) == []
 
 
-def test_quota_failure_steps_down_and_retries_from_the_partial_work(ctx):
-    stage = prepared_stage(ctx, summary_row=summary_row("failure", summary=QUOTA_SUMMARY))
-    start_time = stage.state.start_time
+def test_quota_failure_steps_down_and_retries_from_the_partial_work(ctx, monkeypatch):
     attempts: list[tuple[str, bool, str, Any]] = []
 
-    def run_steps() -> StageResult:
-        attempts.append((ctx.model, stage.resume_partial, stage.state.start_time, stage.state.summary_row))
+    def run_steps(live: ExecuteStage) -> StageResult:
+        attempts.append((ctx.model, live.resume_partial, live.state.start_time, live.state.summary_row))
         if len(attempts) == 1:
-            return stage._fail(RECORDED_STATUS_ERROR)
+            live.state.summary_row = summary_row("failure", summary=QUOTA_SUMMARY)
+            return _stage_failure(ctx, FlowStage.EXECUTE, live.state.start_time, RECORDED_STATUS_ERROR)
         return StageResult(stage=FlowStage.EXECUTE, status=StageStatus.SUCCESS, payload={"status": "success"})
 
-    stage._run_steps = run_steps  # type: ignore[method-assign]
-    result = stage.run()
+    monkeypatch.setattr(ExecuteStage, "_run_steps", run_steps)
+    result = run_execute_stage(ctx)
+    start_time = attempts[0][2]
 
     assert result.status == StageStatus.SUCCESS
     assert [attempt[:3] for attempt in attempts] == [
@@ -519,7 +514,7 @@ def test_step_down_redispatches_the_executor_on_the_next_rung_with_its_partial_h
     rows = [[summary_row("failure", summary=QUOTA_SUMMARY)], [summary_row()]]
     result, mocks = run_stage3(
         ctx,
-        _read_ledger_rows={"side_effect": rows},
+        read_merged_rows_at_ref={"side_effect": rows},
         _republish_recorded_execution={"return_value": (None, None)},
         _newest_partial_head={"return_value": (partial, "partial-sha")},
     )
@@ -535,7 +530,7 @@ def test_step_down_redispatches_the_executor_on_the_next_rung_with_its_partial_h
 
 def test_quota_failures_walk_the_ladder_then_park_on_the_last_rung(ctx):
     quota_row = [summary_row("failure", summary=QUOTA_SUMMARY)]
-    result, mocks = run_stage3(ctx, _read_ledger_rows={"return_value": quota_row})
+    result, mocks = run_stage3(ctx, read_merged_rows_at_ref={"return_value": quota_row})
 
     assert result.status == StageStatus.FAILED
     assert [call.args[2][2] for call in mocks["_dispatch_role"].call_args_list] == [
@@ -551,7 +546,7 @@ def test_quota_failures_walk_the_ladder_then_park_on_the_last_rung(ctx):
 
 
 def test_non_quota_failure_makes_exactly_one_attempt(ctx):
-    result, mocks = run_stage3(ctx, _read_ledger_rows={"return_value": [summary_row("failure")]})
+    result, mocks = run_stage3(ctx, read_merged_rows_at_ref={"return_value": [summary_row("failure")]})
 
     assert result.status == StageStatus.FAILED
     assert mocks["_dispatch_role"].call_count == 1

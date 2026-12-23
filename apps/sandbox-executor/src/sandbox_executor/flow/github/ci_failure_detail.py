@@ -91,4 +91,4 @@ def describe_failure(detail: Mapping[str, Any]) -> str:
 
 
 def short_sha(sha: str | None) -> str:
-    return str(sha or "")[:SHORT_SHA_CHARS] or "unknown"
+    return (sha or "")[:SHORT_SHA_CHARS] or "unknown"

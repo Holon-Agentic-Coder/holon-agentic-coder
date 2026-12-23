@@ -42,6 +42,7 @@ from sandbox_executor.flow.stages.plan import run_plan_stage
 from sandbox_executor.flow.stages.review import run_review_stage
 from sandbox_executor.flow.target_sync_hooks import at_stage_boundary
 from sandbox_executor.flow.target_sync_result import SyncBoundary
+from sandbox_executor.flow.worktree_edit_backup import _back_up_uncommitted_worktree_edits
 from sandbox_executor.flow_guard import pre_run_guard_error
 from sandbox_executor.git_flow import target_worktree_problem
 from sandbox_executor.ledger import validate_stage_ledger
@@ -223,6 +224,7 @@ class PipelineEngine(_ReplanMixin, _StageBudgetMixin):
             f"Pipeline run initiated from stage: {first_stage.value.upper()} "
             f"(dry_run={self.context.dry_run}, auto_calibrate={self.context.auto_calibrate})"
         )
+        _back_up_uncommitted_worktree_edits(self.context, self.from_stage)
         guard_error = pre_run_guard_error(
             self.context, self.worktree_validator, self.from_stage
         ) or _resume_context_error(self.context, self.from_stage, self.checkpoint_path)

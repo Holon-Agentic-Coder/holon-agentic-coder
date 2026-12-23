@@ -9,7 +9,13 @@ import pytest
 from sandbox_executor.orchestration.card_moves import COLUMN_READY
 from sandbox_executor.orchestration.flow_exit import classify_flow_exit
 from sandbox_executor.orchestration.github_budget import GitHubRequestBudget
-from sandbox_executor.orchestration.launch_ledger import LAUNCHED_OUTCOME, LaunchLedger, LaunchRecord
+from sandbox_executor.orchestration.launch_ledger import (
+    FAILED_OUTCOME,
+    LAUNCH_ROW,
+    LAUNCHED_OUTCOME,
+    LaunchLedger,
+    LaunchRecord,
+)
 from sandbox_executor.orchestration.slot_card_moves import SlotCardMoves
 from sandbox_executor.orchestration.slot_card_parking import (
     DEFAULT_CARD_MAX_ATTEMPTS,
@@ -283,21 +289,31 @@ def _launched_on_slot_1(state_dir: Path, entry_id: str, entry_class: str = "laun
     LaunchLedger(state_dir / LEDGER_FILE).append_row(launched.to_row())
 
 
-def test_a_slot_holds_a_finished_flow_while_the_card_it_launched_last_waits_or_is_parked_there(tmp_path: Path) -> None:
+def test_a_slot_holds_a_finished_flow_while_a_resume_waits_there_or_was_parked_since_its_last_launch(
+    tmp_path: Path,
+) -> None:
     resumes = _resumes(tmp_path, RecordingMover())
-    parked = replace(_QUEUED, state=RESUME_PARKED, reason="resume refused: slot slot-1 has no launch record")
+    slot_1 = replace(SLOT_A, slot_id="slot-1")
     _launched_on_slot_1(tmp_path, "7")
-    assert not resumes.holds_finished_flow("slot-1")
-    for held, on_its_slot in ((_QUEUED, True), (parked, True), (replace(_QUEUED, state=RESUME_IDLE), False)):
-        write_resume_records(tmp_path / SLOT_RESUMES_FILE, {"7": held})
+    for held, on_its_slot in ((None, False), (_QUEUED, True), (replace(_QUEUED, state=RESUME_IDLE), False)):
+        write_resume_records(tmp_path / SLOT_RESUMES_FILE, {"7": held} if held is not None else {})
         assert resumes.holds_finished_flow("slot-1") is on_its_slot
         assert not resumes.holds_finished_flow("slot-2")
-    write_resume_records(tmp_path / SLOT_RESUMES_FILE, {"7": parked})
+    resume = CardAttempt(slot_1, replace(_CARD_ENTRY, pick_class=RESUME_PICK_CLASS), None, 2.0)
+    resumes.refused(resume, "resume refused: slot slot-1 has no launch record")
+    launch_rows = [row for row in LaunchLedger(tmp_path / LEDGER_FILE).rows() if row["kind"] == LAUNCH_ROW]
+    assert [(row["slot_id"], row["entry_id"], row["entry_class"], row["outcome"]) for row in launch_rows] == [
+        ("slot-1", "7", "launch_ready", LAUNCHED_OUTCOME),
+        ("slot-1", "7", RESUME_PICK_CLASS, FAILED_OUTCOME),
+    ]
+    resumes.card_launched("7")
     _launched_on_slot_1(tmp_path, "draft:9", DRAFTING_PICK_CLASS)
+    assert read_resume_records(tmp_path / SLOT_RESUMES_FILE)["7"].state == RESUME_IDLE
     assert resumes.holds_finished_flow("slot-1")
+    assert not resumes.holds_finished_flow("slot-2")
+    assert not _resumes(tmp_path, RecordingMover(), card_launches_wired=False).holds_finished_flow("slot-1")
     _launched_on_slot_1(tmp_path, "8")
     assert not resumes.holds_finished_flow("slot-1")
-    assert not _resumes(tmp_path, RecordingMover(), card_launches_wired=False).holds_finished_flow("slot-1")
 
 
 def test_the_running_context_counts_each_queued_resume_once_beside_the_running_flows(tmp_path: Path) -> None:

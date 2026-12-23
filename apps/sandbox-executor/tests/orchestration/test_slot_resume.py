@@ -15,7 +15,7 @@ from sandbox_executor.flow.checkpoint_discovery import get_default_checkpoint_pa
 from sandbox_executor.orchestration.card_moves import COLUMN_IN_PROGRESS, COLUMN_READY
 from sandbox_executor.orchestration.flow_exit import LAUNCHED, LaunchedFlowState, launch_record_path, slot_state_path
 from sandbox_executor.orchestration.host_limits import HostReading
-from sandbox_executor.orchestration.launch_ledger import LAUNCH_ROW, LAUNCHED_OUTCOME
+from sandbox_executor.orchestration.launch_ledger import FAILED_OUTCOME, LAUNCH_ROW, LAUNCHED_OUTCOME
 from sandbox_executor.orchestration.slot_card_launcher import LAUNCH_INTENTS_DIR, CardFlowLauncher, FlowTarget
 from sandbox_executor.orchestration.slot_card_parking import (
     DEFAULT_CARD_MAX_ATTEMPTS,
@@ -437,3 +437,31 @@ def test_a_card_parked_by_a_refused_resume_and_launched_again_keeps_its_resume_c
     rig.run_pass()
     assert rig.spawned_flow_options() == ["--issue", "--issue", "--checkpoint"]
     assert read_resume_records(rig.state_dir / SLOT_RESUMES_FILE)[_CARD].resumes == 2
+
+
+def test_a_slot_whose_resume_was_refused_stays_open_once_its_parked_card_runs_on_another_slot(tmp_path: Path) -> None:
+    rig = _ResumeRig(tmp_path, slots=(_SLOT, "slot-2"))
+    rig.cards.append({"entry_id": "44", "files": ["pkg/c.py"], "launch_ready": True})
+    rig.run_pass()
+    rig.cards.clear()
+    rig.flow_ends("halted", "tests failed")
+    slot_state_path(rig.flow_state_dir, "slot-2-c44").write_text(json.dumps({"status": "parked"}), encoding="utf-8")
+    rig.host = _HOST_OVER_ITS_LIMIT
+    rig.run_pass()
+    launch_record_path(rig.flow_state_dir, _SLOT, LAUNCHED).unlink()
+    rig.host = _HOST_FREE
+    assert [slot["state"] for slot in rig.run_pass()["slots"]] == ["open", "open"]
+    assert [row["outcome"] for row in rig.ledger_rows(LAUNCH_ROW) if row["slot_id"] == _SLOT] == [
+        LAUNCHED_OUTCOME,
+        FAILED_OUTCOME,
+    ]
+    close_slots(rig.state_dir, [_SLOT])
+    rig.cards.append(dict(_READY_CARD))
+    relaunched = rig.run_pass()
+    assert [(slot["state"], slot["entry_id"]) for slot in relaunched["slots"]] == [("closed", ""), ("running", _CARD)]
+    reopen_slots(rig.state_dir, [_SLOT])
+    rig.cards.clear()
+    for cards, slot_1 in (([], ("open", "")), ([{"entry_id": "45", "launch_ready": True}], ("running", "45"))):
+        rig.cards.extend(cards)
+        rig.orchestrator = rig.later_process()
+        assert [(slot["state"], slot["entry_id"]) for slot in rig.run_pass()["slots"]] == [slot_1, ("running", _CARD)]

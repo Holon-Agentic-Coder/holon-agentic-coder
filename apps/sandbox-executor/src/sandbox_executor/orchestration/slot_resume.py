@@ -8,7 +8,7 @@ from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 from sandbox_executor.orchestration.flow_exit import LaunchedFlowState, slot_state_path
-from sandbox_executor.orchestration.launch_ledger import LAUNCH_ROW, LAUNCHED_OUTCOME
+from sandbox_executor.orchestration.launch_ledger import FAILED_OUTCOME, LAUNCH_ROW, LAUNCHED_OUTCOME, LaunchRecord
 from sandbox_executor.orchestration.slot_card_moves import card_id_for_entry
 from sandbox_executor.orchestration.slot_card_parking import DEFAULT_CARD_MAX_ATTEMPTS, STAGE_CARD_PARKED, CardAttempt
 from sandbox_executor.orchestration.slot_drafting import DRAFTING_PICK_CLASS
@@ -216,13 +216,9 @@ class SlotResumes:
     def holds_finished_flow(self, slot_id: str) -> bool:
         if not self._card_launches_wired:
             return False
-        records = read_resume_records(self._path).items()
-        states = {card_id: record.state for card_id, record in records if record.slot_id == slot_id}
-        if RESUME_QUEUED in states.values():
-            return True
-        # why: a resume refused for a missing launch record parks the card with no flow state left to read, while the
-        # why: parked record of an earlier card must not hide the flow of a card launched on the slot since
-        return RESUME_PARKED in states.values() and states.get(self._newest_launch(slot_id)) == RESUME_PARKED
+        # why: a resume refused for a missing launch record parks the card with no flow state left to read, and the
+        # why: card's own record turns idle once another slot launches it, so the parked slot is read from the ledger
+        return slot_id in self.queued_by_slot() or self._resume_failed_since_launch(slot_id)
 
     def waiting_rows(self) -> tuple[WaitingEntry, ...]:
         if not self._card_launches_wired:
@@ -234,16 +230,17 @@ class SlotResumes:
         ]
         return tuple(rows)
 
-    def _newest_launch(self, slot_id: str) -> str:
-        launched = [
-            str(row["entry_id"])
-            for row in self._card_stages.ledger.rows()
-            if row.get("kind") == LAUNCH_ROW
-            and row.get("outcome") == LAUNCHED_OUTCOME
-            and row.get("slot_id") == slot_id
-            and row.get("entry_class") != DRAFTING_PICK_CLASS
-        ]
-        return launched[-1] if launched else ""
+    def _resume_failed_since_launch(self, slot_id: str) -> bool:
+        failed = False
+        for row in self._card_stages.ledger.rows():
+            if row.get("kind") != LAUNCH_ROW or row.get("slot_id") != slot_id:
+                continue
+            if row.get("outcome") == LAUNCHED_OUTCOME:
+                # why: a draft row records a finished job with no flow child, so it leaves the slot's flow as it was
+                failed = failed and row.get("entry_class") == DRAFTING_PICK_CLASS
+            elif row.get("entry_class") == RESUME_PICK_CLASS:
+                failed = True
+        return failed
 
     def _park(self, card_id: str, row: SlotRow | None, record: ResumeRecord, now: float) -> None:
         agent, model = (row.agent, row.model) if row is not None else ("", "")
@@ -251,6 +248,12 @@ class SlotResumes:
         self._card_stages.log.append(parked, now)
         entry = WorkEntry(card_id, RESUME_PICK_CLASS, record.files)
         park_halted_card(self._card_stages.ledger, self._card_stages.card_moves, record.slot_id, entry, now)
+        # why: the slot is read as holding a finished flow from this row, which only a refused launch wrote already
+        if not self._resume_failed_since_launch(record.slot_id):
+            unlaunched = LaunchRecord(
+                record.slot_id, card_id, RESUME_PICK_CLASS, FAILED_OUTCOME, now, (), record.files, agent, model
+            )
+            self._card_stages.ledger.append_row(unlaunched.to_row())
         self._store(card_id, replace(record, state=RESUME_PARKED))
 
     def _store(self, card_id: str, record: ResumeRecord) -> None:

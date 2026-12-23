@@ -31,7 +31,7 @@ _COPY_TIMEOUT_SECONDS = 300
 _CLONE_REMOTE = "reviewed"
 # why: another uid may own the workspace, and git hides the caller's `-c` settings from the upload-pack it starts. The
 # why: wildcard covers only the source, the one repository upload-pack opens; clone and fetch check different paths.
-_TRUSTED_SOURCE = "--upload-pack=git -c 'safe.directory=*' upload-pack"
+_UPLOAD_PACK = "--upload-pack=git -c 'safe.directory=*' upload-pack"
 _VENV_VARIABLE = "UV_PROJECT_ENVIRONMENT"
 _KEPT_LOG_SUFFIX = ".turns.jsonl"
 
@@ -137,7 +137,7 @@ def isolated_reviewer(
 def _copy_reviewed_commit(request: ReviewRequest, tree: str) -> None:
     source = os.path.abspath(request.repo_dir)
     run_git(
-        ["clone", "--quiet", "--shared", "--no-checkout", _TRUSTED_SOURCE, f"--origin={_CLONE_REMOTE}", source, tree],
+        ["clone", "--quiet", "--shared", "--no-checkout", _UPLOAD_PACK, f"--origin={_CLONE_REMOTE}", source, tree],
         timeout=_COPY_TIMEOUT_SECONDS,
     )
     # why: git refuses to fetch into the branch that is checked out, so the copy is detached before the fetch.
@@ -146,7 +146,7 @@ def _copy_reviewed_commit(request: ReviewRequest, tree: str) -> None:
     run_git(["remote", "remove", _CLONE_REMOTE], cwd=tree)
     refspecs = ["+refs/heads/*:refs/heads/*", "+refs/remotes/*:refs/remotes/*"]
     run_git(
-        ["fetch", "--quiet", "--no-tags", _TRUSTED_SOURCE, source, *refspecs],
+        ["fetch", "--quiet", "--no-tags", _UPLOAD_PACK, source, *refspecs],
         cwd=tree,
         timeout=_COPY_TIMEOUT_SECONDS,
     )

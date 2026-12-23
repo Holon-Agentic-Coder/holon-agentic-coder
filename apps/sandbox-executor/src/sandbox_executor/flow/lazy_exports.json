@@ -703,6 +703,9 @@
     "refresh_payload",
     "refresh_plan_branch"
   ],
+  "sandbox_executor.flow.pr_changed_files": [
+    "read_head_changed_paths"
+  ],
   "sandbox_executor.flow.process_reaper": [
     "CONTAINER_STOP_SECONDS",
     "DOCKER_TIMEOUT_SECONDS",

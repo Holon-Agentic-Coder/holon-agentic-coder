@@ -103,10 +103,6 @@ DIFF_TOO_LARGE = (
 FAILING_CHECKS = json.dumps([{"name": "tests", "bucket": "fail", "state": "FAILURE"}])
 
 
-def _files_pages(*pages: list[str]) -> str:
-    return json.dumps([[{"filename": path} for path in page] for page in pages])
-
-
 def _too_large_gh(files: tuple[int, str] | tuple[int, str, str]) -> FakeGh:
     gh = FakeGh(diff=DIFF_TOO_LARGE)
     gh.files = files
@@ -218,7 +214,8 @@ def test_a_pull_request_whose_diff_cannot_be_read_is_not_ready() -> None:
 
 
 def test_a_report_on_a_later_page_of_a_too_large_pull_request_is_found() -> None:
-    gh = _too_large_gh(files=(0, _files_pages(["src/a.py"], [CALIBRATION_PATH])))
+    pages = [[{"filename": "src/a.py"}], [{"filename": CALIBRATION_PATH}]]
+    gh = _too_large_gh(files=(0, json.dumps(pages)))
     verdict = evaluate_terminal_gate(_gate(gh), EXECUTION_BRANCH, None)
     assert verdict.ready
     assert verdict.calibration
@@ -228,7 +225,8 @@ def test_a_report_on_a_later_page_of_a_too_large_pull_request_is_found() -> None
 
 
 def test_a_too_large_pull_request_without_the_report_is_missing_the_report() -> None:
-    gh = _too_large_gh(files=(0, _files_pages(["src/a.py"], ["plans/x.md"])))
+    pages = [[{"filename": "src/a.py"}], [{"filename": "plans/x.md"}]]
+    gh = _too_large_gh(files=(0, json.dumps(pages)))
     verdict = _refused_verdict(gh)
     assert verdict.reason == "calibration_report_missing"
     assert "calibration report missing from head" in terminal_gate_report_line(verdict)

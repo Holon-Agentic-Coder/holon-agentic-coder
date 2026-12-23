@@ -10,15 +10,11 @@ from typing import Any
 from sandbox_executor.entrypoint.test_failure_classify import (
     BaseSnapshot,
     FailureClass,
+    changed_paths_since_merge_base,
     pre_existing_untouched,
     run_failing_ids,
 )
-from sandbox_executor.entrypoint.test_failure_loop import (
-    LoopOutcome,
-    LoopPorts,
-    TestFailureLoop,
-    measure_selection,
-)
+from sandbox_executor.entrypoint.test_failure_loop import LoopOutcome, LoopPorts, TestFailureLoop, measure_selection
 from sandbox_executor.entrypoint.test_failure_record import (
     BLOCKED_CLASSIFICATIONS,
     LEDGER_RELPATH,
@@ -57,6 +53,7 @@ from sandbox_executor.flow.review.resolver_test_head import (
     _resolver_reuse_note,
     _resolver_verified_head,
 )
+from sandbox_executor.flow.review.targeted_local_tests import _attach_review_test_run, _review_test_request
 from sandbox_executor.git import run_git
 
 logger = logging.getLogger(__name__)
@@ -76,10 +73,11 @@ def _measure_with_short_summary(repo_dir: str, **targeted: Any) -> TestMeasureme
 run_measurement: Callable[..., TestMeasurement] = _measure_with_short_summary
 
 FailureLoopFactory = Callable[[], "TestFailureLoop | None"]
+_targeted_request = functools.partial(_review_test_request, changed_paths_since=changed_paths_since_merge_base)
 
 
-def _measured_with_output(repo_dir: str) -> tuple[TestMeasurement, str]:
-    measurement = run_measurement(repo_dir)
+def _measured_with_output(repo_dir: str, **targeted: Any) -> tuple[TestMeasurement, str]:
+    measurement = run_measurement(repo_dir, **targeted)
     return measurement, getattr(measurement, "full_output", "") or measurement.output_excerpt
 
 
@@ -91,7 +89,7 @@ def _git_head(repo_dir: str) -> str:
 def _default_review_failure_loop(repo_dir: str, context: FlowContext) -> TestFailureLoop:
     branch = context.execution_branch or context.intent_branch or ""
     ports = LoopPorts(
-        run_selection=functools.partial(_measured_with_output, repo_dir),
+        run_selection=functools.partial(_measured_with_output, repo_dir, **_targeted_request(context, repo_dir)),
         rerun_ids=functools.partial(run_failing_ids, cwd=repo_dir),
         base_rerun=BaseSnapshot(repo_dir, str(context.intent_data.get("target_branch") or "main")),
         record=functools.partial(
@@ -142,6 +140,8 @@ def _head_pre_existing_ids(repo_dir: str, loop: TestFailureLoop, outcome: LoopOu
 
 
 class _ReviewLocalTests:
+    targeted: Callable[[], dict[str, Any]] = dict
+
     def __init__(self, repo_dir: str, head_sha: str = "", *, failure_loop: FailureLoopFactory | None = None) -> None:
         self._repo_dir = repo_dir
         self._head_sha = head_sha
@@ -157,7 +157,7 @@ class _ReviewLocalTests:
     def measure(self) -> _LocalTestOutcome:
         head = self._head() or "unknown"
         if head not in self._cache:
-            measurement = run_measurement(self._repo_dir)
+            measurement = run_measurement(self._repo_dir, **self.targeted())
             if self._failure_loop is not None and _failed(measurement) and (loop := self._failure_loop()) is not None:
                 measurement = self._diagnosed(head, loop, measurement)
             failed = False if head in self.pre_existing_failures else _failed(measurement)
@@ -224,6 +224,7 @@ class _ReviewTestGate:
         self.stage_3_head = str(self._stage_3.get("head_sha") or "").strip()
 
         self._tester = _ReviewLocalTests(repo_dir, failure_loop=lambda: _review_failure_loop(repo_dir, context))
+        self._tester.targeted = functools.partial(_targeted_request, context, repo_dir)
         self._resolver_heads: set[str] = set()
         self._resolver_passed_heads: set[str] = set()
         self._resolver_measured_heads: set[str] = set()
@@ -339,6 +340,7 @@ class _ReviewTestGate:
 
         ci_status["test_source"] = source
         ci_status["test_head_sha"] = current_head
+        _attach_review_test_run(ci_status, self._context, source, self._tester._cache.get(current_head))
 
         sha7 = current_head[:7] if current_head else "unknown"
         if (current_head, source) not in self._logged_evidence:

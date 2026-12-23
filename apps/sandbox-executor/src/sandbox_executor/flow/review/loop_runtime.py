@@ -18,6 +18,7 @@ from sandbox_executor.flow.review.ci_inspection import CiInspectionInputs
 from sandbox_executor.flow.review.local_tests import _ReviewTestGate
 from sandbox_executor.flow.review.loop_state import _ReviewLoopState
 from sandbox_executor.flow.review.resolver import DispositionRecorder
+from sandbox_executor.flow.review.targeted_local_tests import _iteration_test_run
 from sandbox_executor.ledger.order import utc_now_z
 from sandbox_executor.review_convergence import convergence_signal
 from sandbox_executor.review_ensemble import ConsensusVerdict, ReviewerResult
@@ -123,6 +124,7 @@ def _build_iteration_action_record(
         "review_iteration": state.iteration,
         "review_finding_ids": state.finding_ids if state.finding_ids else None,
         "review_convergence": _iteration_convergence(state),
+        **_iteration_test_run(state.last_ci_status),
         "labels": ["review", "review-loop", f"iteration-{state.iteration}"],
         "error_context": (
             records._bounded_error_context(findings_context) if (state.finding_ids or state.infra_error) else None

@@ -7,6 +7,7 @@ import subprocess
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 
+from sandbox_executor.flow.review.head_test_evidence import TestMeasurement
 from sandbox_executor.redaction import redact_command
 from sandbox_executor.resolver_result import bounded_output_tail
 from sandbox_executor.test_slots import full_suite_slot
@@ -15,6 +16,7 @@ logger = logging.getLogger(__name__)
 
 _LINT_COMMAND = ("uv", "run", "task", "lint")
 _TEST_COMMAND = ("uv", "run", "task", "test")
+_TARGETED_STEP = "targeted tests"
 _LOCK_FILE = "uv.lock"
 _FROZEN_ENV_NAME = "UV_FROZEN"
 _ADDOPTS_ENV_NAME = "PYTEST_ADDOPTS"
@@ -34,9 +36,11 @@ class _ConsolidatedTreeVerdict:
     tests_passed: bool
     step: str = ""
     output_tail: str = ""
+    tests_measured: bool = True
 
 
 _TreeVerifier = Callable[[str], _ConsolidatedTreeVerdict]
+_TreeMeasure = Callable[[str], TestMeasurement]
 
 
 def _frozen_env(cwd: str) -> dict[str, str]:
@@ -87,10 +91,26 @@ def _failed_verdict_of(command: Sequence[str], result: subprocess.CompletedProce
 _runner: _TreeRunner = _run_in_tree
 
 
-def _verify_consolidated_tree(worktree: str) -> _ConsolidatedTreeVerdict:
+def _failed_lint(worktree: str) -> _ConsolidatedTreeVerdict | None:
     lint = _runner(_LINT_COMMAND, cwd=worktree, env=_frozen_env(worktree))
-    if lint.returncode != 0:
-        return _failed_verdict_of(_LINT_COMMAND, lint)
+    return _failed_verdict_of(_LINT_COMMAND, lint) if lint.returncode != 0 else None
+
+
+def _verify_targeted_tree(measure: _TreeMeasure, worktree: str) -> _ConsolidatedTreeVerdict:
+    if (failed := _failed_lint(worktree)) is not None:
+        return failed
+    # why: the targeted measurement takes no full-suite slot and never starts the full-suite command.
+    measurement = measure(worktree)
+    if measurement.exit_code != 0 or (measurement.rate is not None and measurement.rate < 1.0):
+        detail = measurement.run_error or measurement.output_excerpt or ""
+        return _ConsolidatedTreeVerdict(False, False, _TARGETED_STEP, bounded_output_tail(detail))
+    # why: no selected test is not a failure, so the fixes still consolidate; the verdict says it measured nothing.
+    return _ConsolidatedTreeVerdict(True, True, tests_measured=measurement.rate is not None)
+
+
+def _verify_consolidated_tree(worktree: str) -> _ConsolidatedTreeVerdict:
+    if (failed := _failed_lint(worktree)) is not None:
+        return failed
     with full_suite_slot(worktree):
         tests = _runner(_TEST_COMMAND, cwd=worktree, env=_short_summary_env(_frozen_env(worktree)))
     if tests.returncode != 0:

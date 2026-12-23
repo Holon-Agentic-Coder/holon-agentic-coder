@@ -1,0 +1,353 @@
+from __future__ import annotations
+
+import dataclasses
+import functools
+import json
+import subprocess
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from sandbox_executor.entrypoint.targeted_test_mode import NO_TARGETED_TESTS_REASON, NOT_MEASURED
+from sandbox_executor.entrypoint.test_measurement import TestMeasurement
+from sandbox_executor.flow import FlowStage, StageResult, StageStatus
+from sandbox_executor.flow.context import FlowContext
+from sandbox_executor.flow.review import (
+    consolidated_verification,
+    local_tests,
+    loop_runtime,
+    streaming_dispatch,
+    targeted_local_tests,
+)
+from sandbox_executor.flow.review.ci_evidence import apply_local_test_evidence
+from sandbox_executor.flow.review.consolidated_verification import (
+    _ConsolidatedTreeVerdict,
+    _verify_consolidated_tree,
+    _verify_targeted_tree,
+)
+from sandbox_executor.flow.review.loop_state import _ReviewLoopState
+from sandbox_executor.flow.review.resolver import ResolverInput, _dispatch_review_resolver
+from sandbox_executor.flow.review.streaming_dispatch import _StreamingConfig, _StreamingCoordinator
+from sandbox_executor.resolver_result import RESOLVER_RESULT_MARKER
+from sandbox_executor.review_report import FindingRow
+from sandbox_executor.review_target import ReviewTarget
+
+from tests.flow.review.test_consolidated_tree_verification import _ci_inputs
+
+HEAD = "review-head"
+CHANGED = frozenset({"src/pkg/b.py", "src/pkg/a.py"})
+SORTED_CHANGED = ["src/pkg/a.py", "src/pkg/b.py"]
+LINT, FULL_SUITE = ("uv", "run", "task", "lint"), ("uv", "run", "task", "test")
+NOT_MEASURED_LOG = (
+    "[Review Loop] Consolidated tree: no targeted tests selected, so tests were not measured; "
+    "merge-request CI runs every test."
+)
+
+
+_finding = functools.partial(
+    FindingRow, "R1-F1", "important", line=1, reviewers=(1,), summary="Fix edge case", recommendation="Update"
+)
+_gate = functools.partial(local_tests._ReviewTestGate, pr_head=lambda _target: None)
+
+
+class _Recorder:
+    def __init__(self, result: Any = None) -> None:
+        self.result = result
+        self.calls: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
+
+    def __call__(self, *args: Any, **kwargs: Any) -> Any:
+        self.calls.append((args, kwargs))
+        return self.result
+
+
+def _measured(rate: float | None, exit_code: int = 0, error: str | None = None, **run: Any) -> TestMeasurement:
+    passed = None if rate is None else int(rate * 10)
+    failed = None if rate is None else 10 - passed
+    return TestMeasurement(rate, passed, failed, None if rate is None else 0, exit_code, error, "tail", **run)
+
+
+def _local_probe() -> dict[str, Any]:
+    return {"source": "local_tests", "total": 1, "passed": 1, "failed": 0, "pending": 0, "all_passed": True}
+
+
+@pytest.fixture
+def seams(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
+    found = SimpleNamespace(measure=_Recorder(), reader=_Recorder(CHANGED), failure_loop=_Recorder(), lint=[])
+
+    def lint_runner(args: Any, cwd: str, env: Any) -> subprocess.CompletedProcess[str]:
+        found.lint.append((tuple(args), cwd))
+        return subprocess.CompletedProcess(list(args), found.lint_exit, stdout="lint output", stderr="")
+
+    found.lint_exit = 0
+    request = functools.partial(targeted_local_tests._review_test_request, changed_paths_since=found.reader)
+    monkeypatch.setattr(local_tests, "run_measurement", found.measure)
+    monkeypatch.setattr(local_tests, "_targeted_request", request)
+    monkeypatch.setattr(local_tests, "_review_failure_loop", found.failure_loop)
+    monkeypatch.setattr(local_tests, "run_git", lambda *_a, **_k: SimpleNamespace(returncode=0, stdout=f"{HEAD}\n"))
+    monkeypatch.setattr(consolidated_verification, "_runner", lint_runner)
+    monkeypatch.setattr(consolidated_verification, "full_suite_slot", _Recorder())
+    return found
+
+
+def _context(tmp_path: Path, *, targeted: bool, **fields: Any) -> FlowContext:
+    return FlowContext(
+        repo_dir=str(tmp_path),
+        execution_branch="I-1-x/P-2-a-b/E-3-a-b/_",
+        targeted_review_tests=targeted,
+        **{"intent_data": {"target_branch": "release"}, **fields},
+    )
+
+
+def test_flag_off_gate_measures_with_the_single_argument_call_and_records_full_mode(tmp_path, seams):
+    seams.measure.result = _measured(1.0, seconds=12.3456)
+    probe = _local_probe()
+
+    assert _gate(_context(tmp_path, targeted=False), str(tmp_path)).evidence(probe) == (1.0, False)
+
+    assert seams.measure.calls == [((str(tmp_path),), {})]
+    assert seams.reader.calls == []
+    assert (probe["test_mode"], probe["test_seconds"]) == ("full", 12.346)
+
+
+@pytest.mark.parametrize(("intent_data", "target_ref"), [({"target_branch": "release"}, "release"), ({}, "main")])
+def test_flag_on_gate_measures_only_the_tests_of_the_changed_paths(tmp_path, seams, intent_data, target_ref):
+    seams.measure.result = _measured(1.0, mode="targeted", seconds=0.75)
+    probe = _local_probe()
+
+    rate, failed = _gate(_context(tmp_path, targeted=True, intent_data=intent_data), str(tmp_path)).evidence(probe)
+
+    assert (rate, failed) == (1.0, False)
+    assert seams.reader.calls == [((str(tmp_path), target_ref), {})]
+    assert seams.measure.calls == [((str(tmp_path),), {"targeted": (SORTED_CHANGED, [])})]
+    assert (probe["test_source"], probe["test_mode"], probe["test_seconds"]) == ("review_local", "targeted", 0.75)
+
+
+def test_flag_on_gate_with_no_selected_test_is_not_measured_and_never_a_pass(tmp_path, seams):
+    seams.measure.result = NOT_MEASURED
+    gate, probe = _gate(_context(tmp_path, targeted=True), str(tmp_path)), _local_probe()
+
+    rate, failed = gate.evidence(probe)
+    blocked = apply_local_test_evidence(probe, failed, rate, False, True)
+    gate.evidence(_local_probe())
+
+    assert (rate, failed, blocked) == (None, False, True)
+    assert (probe["measured"], probe["all_passed"]) == (False, False)
+    assert probe["checks"] == [{"name": "local_tests", "bucket": "skipping", "state": "NOT_MEASURED"}]
+    assert (probe["test_mode"], probe["test_seconds"]) == ("targeted", 0.0)
+    assert probe["test_run_error"] == NO_TARGETED_TESTS_REASON
+    assert seams.measure.calls == [((str(tmp_path),), {"targeted": (SORTED_CHANGED, [])})]
+    assert seams.failure_loop.calls == []
+
+
+def test_flag_on_gate_failing_targeted_run_is_a_failed_result(tmp_path, seams):
+    seams.measure.result = _measured(0.8, exit_code=1, mode="targeted", seconds=2.0)
+    probe = _local_probe()
+
+    assert _gate(_context(tmp_path, targeted=True), str(tmp_path)).evidence(probe) == (0.8, True)
+    assert len(seams.failure_loop.calls) == 1
+    assert (probe["test_mode"], probe["test_seconds"]) == ("targeted", 2.0)
+
+
+def test_evidence_from_stage_3_costs_no_review_seconds_and_dry_run_records_nothing(tmp_path, seams):
+    payload = {"head_sha": HEAD, "exit_code": 0, "test_pass_rate": 1.0}
+    stage_3 = StageResult(stage=FlowStage.EXECUTE, status=StageStatus.SUCCESS, payload=payload)
+    measured, dry = _context(tmp_path, targeted=True), _context(tmp_path, targeted=True, dry_run=True)
+    measured.stage_results["execute"] = dry.stage_results["execute"] = stage_3
+    probe, dry_probe = _local_probe(), _local_probe()
+
+    assert _gate(measured, str(tmp_path)).evidence(probe) == (1.0, False)
+    _gate(dry, str(tmp_path)).evidence(dry_probe)
+
+    assert seams.measure.calls == []
+    assert (probe["test_source"], probe["test_mode"], probe["test_seconds"]) == ("stage_3", "targeted", 0.0)
+    assert "test_mode" not in dry_probe
+    assert "test_seconds" not in dry_probe
+
+
+@pytest.mark.parametrize(("targeted", "request_kwargs"), [(False, {}), (True, {"targeted": (SORTED_CHANGED, [])})])
+def test_failure_loop_reruns_the_same_selection(tmp_path, seams, targeted, request_kwargs):
+    seams.measure.result = _measured(0.8, exit_code=1)
+    loop = local_tests._default_review_failure_loop(str(tmp_path), _context(tmp_path, targeted=targeted))
+
+    assert loop.ports.run_selection() == (seams.measure.result, "tail")
+    assert seams.measure.calls == [((str(tmp_path),), request_kwargs)]
+
+
+@pytest.mark.parametrize(
+    ("ci_status", "fields"),
+    [
+        ({"test_mode": "targeted", "test_seconds": 4.5}, {"test_mode": "targeted", "test_seconds": 4.5}),
+        ({"test_mode": "targeted"}, {"test_mode": "targeted", "test_seconds": 0.0}),
+        ({"test_mode": "targeted", "test_seconds": True}, {"test_mode": "targeted", "test_seconds": 0.0}),
+        ({"test_mode": "targeted", "test_seconds": -1.0}, {"test_mode": "targeted", "test_seconds": 0.0}),
+        ({"test_mode": "full", "test_seconds": 4.5}, {}),
+        ({"test_mode": "TARGETED", "test_seconds": 4.5}, {}),
+        ({"test_mode": ["targeted"]}, {}),
+        ({}, {}),
+    ],
+)
+def test_iteration_row_carries_the_test_run_only_for_a_targeted_iteration(ci_status, fields):
+    state = _ReviewLoopState(first_label=1, last_label=2, budget=2, iteration=1)
+    historical = loop_runtime._build_iteration_action_record(state, "feat/a", "", "ACT-REV-1", "REV-1")
+    state.last_ci_status = ci_status
+
+    record = loop_runtime._build_iteration_action_record(state, "feat/a", "", "ACT-REV-1", "REV-1")
+
+    assert targeted_local_tests._iteration_test_run(ci_status) == fields
+    assert {key: record[key] for key in fields} == fields
+    position = list(historical).index("review_convergence") + 1
+    assert list(record) == [*list(historical)[:position], *fields, *list(historical)[position:]]
+
+
+@pytest.mark.parametrize(
+    ("test_run", "kept", "logged"),
+    [
+        ({"test_mode": "targeted", "test_seconds": 3.26}, True, "iteration 4 ran the targeted tests only (3.3s)."),
+        ({"test_mode": "targeted"}, True, "iteration 4 ran the targeted tests only (0.0s)."),
+        (
+            {"test_mode": "targeted", "test_seconds": 0.0, "test_run_error": NO_TARGETED_TESTS_REASON},
+            False,
+            f"iteration 4 tests not measured: {NO_TARGETED_TESTS_REASON}.",
+        ),
+        ({"test_mode": "full", "test_seconds": 90.0, "test_run_error": "ignored for a full run"}, True, None),
+        ({"test_mode": "everything", "test_run_error": "not an allowed mode"}, True, None),
+        ({}, True, None),
+    ],
+)
+def test_host_drops_the_resolver_test_summary_only_for_an_unmeasured_targeted_run(test_run, kept, logged):
+    context = FlowContext()
+
+    summary = targeted_local_tests._resolver_test_summary(context, 4, test_run, "12 passed")
+
+    assert summary == ("12 passed" if kept else None)
+    assert [line.split("Resolver ", 1)[1] for line in context.logs] == ([logged] if logged else [])
+
+
+@pytest.mark.parametrize(
+    ("test_run", "summary"),
+    [
+        ({"test_mode": "targeted", "test_seconds": 0.0, "test_run_error": NO_TARGETED_TESTS_REASON}, None),
+        ({"test_mode": "targeted", "test_seconds": 1.5}, "3 passed"),
+        ({}, "3 passed"),
+    ],
+)
+def test_resolver_dispatch_never_reports_an_unmeasured_targeted_head_as_verified(
+    tmp_path, monkeypatch, test_run, summary
+):
+    def fake_dispatch(_ctx: FlowContext, _role: str, _args: list[str], *, result_file: str) -> int:
+        result = {RESOLVER_RESULT_MARKER: True, "dispositions": [], "head_sha": "new-head", "tests_passed": True}
+        Path(result_file).write_text(json.dumps({**result, "test_summary": "3 passed", **test_run}), encoding="utf-8")
+        return 0
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr("sandbox_executor.flow.review.resolver._dispatch_role", fake_dispatch)
+    monkeypatch.setattr("sandbox_executor.flow.review.resolver._push_resolver_head", lambda *_a: (True, None))
+    context = _context(tmp_path, targeted=True, skip_push=True)
+    target = ReviewTarget(raw="feature", head_branch="feature", head_sha="old-head")
+
+    outcome = _dispatch_review_resolver(context, target, 2, ResolverInput(findings=[_finding("src/pkg/a.py")]))
+
+    assert (outcome.error, outcome.head_sha, outcome.tests_passed) == (None, "new-head", True)
+    assert outcome.test_summary == summary
+
+
+def test_targeted_tree_verification_lints_then_measures_and_never_runs_the_full_suite(tmp_path, seams):
+    seams.measure.result = _measured(1.0, mode="targeted", seconds=1.0)
+
+    verdict = _verify_targeted_tree(seams.measure, str(tmp_path))
+
+    assert verdict == _ConsolidatedTreeVerdict(True, True)
+    assert seams.lint == [(LINT, str(tmp_path))]
+    assert seams.measure.calls == [((str(tmp_path),), {})]
+    assert consolidated_verification.full_suite_slot.calls == []
+    assert FULL_SUITE not in [args for args, _cwd in seams.lint]
+
+
+def test_targeted_tree_verification_stops_at_a_lint_failure(tmp_path, seams):
+    seams.lint_exit = 1
+
+    verdict = _verify_targeted_tree(seams.measure, str(tmp_path))
+
+    assert (verdict.lint_passed, verdict.tests_passed, verdict.step) == (False, False, "uv run task lint")
+    assert "lint output" in verdict.output_tail
+    assert seams.measure.calls == []
+
+
+@pytest.mark.parametrize(
+    ("measurement", "tail"),
+    [
+        (_measured(0.5, exit_code=1), "tail"),
+        (_measured(0.9), "tail"),
+        (_measured(None, 127, "uv was not found on PATH"), "uv was not found on PATH"),
+    ],
+)
+def test_targeted_tree_verification_fails_on_a_failing_or_unrunnable_selection(tmp_path, seams, measurement, tail):
+    seams.measure.result = measurement
+
+    verdict = _verify_targeted_tree(seams.measure, str(tmp_path))
+
+    assert verdict == _ConsolidatedTreeVerdict(False, False, "targeted tests", tail)
+    assert [args for args, _cwd in seams.lint] == [LINT]
+
+
+def test_targeted_tree_verification_with_no_selected_test_consolidates_as_not_measured(tmp_path, seams):
+    seams.measure.result = NOT_MEASURED
+
+    verdict = _verify_targeted_tree(seams.measure, str(tmp_path))
+
+    assert verdict == _ConsolidatedTreeVerdict(True, True, tests_measured=False)
+    assert [args for args, _cwd in seams.lint] == [LINT]
+    assert consolidated_verification.full_suite_slot.calls == []
+
+
+def test_flag_off_keeps_the_full_suite_tree_verifier(tmp_path, seams):
+    verifier = streaming_dispatch._consolidated_tree_verifier(_context(tmp_path, targeted=False), [_finding("a.py")])
+
+    assert verifier is _verify_consolidated_tree
+    assert seams.reader.calls == []
+
+
+def test_flag_on_tree_verifier_selects_from_the_changed_paths_and_the_finding_paths(tmp_path, seams):
+    seams.measure.result = _measured(1.0, mode="targeted", seconds=1.0)
+    findings = [_finding("tests/test_b.py"), _finding("src/pkg/a.py"), _finding(""), _finding("tests/test_b.py")]
+    tree = str(tmp_path / "consolidated")
+
+    verdict = streaming_dispatch._consolidated_tree_verifier(_context(tmp_path, targeted=True), findings)(tree)
+
+    assert verdict == _ConsolidatedTreeVerdict(True, True)
+    assert seams.reader.calls == [((tree, "release"), {})]
+    assert seams.measure.calls == [((tree,), {"targeted": (SORTED_CHANGED, ["src/pkg/a.py", "tests/test_b.py"])})]
+    assert seams.lint == [(LINT, tree)]
+
+
+@pytest.mark.parametrize(("tests_measured", "logged"), [(False, [NOT_MEASURED_LOG]), (True, [])])
+def test_coordinator_logs_a_consolidated_tree_that_measured_no_test(tmp_path, monkeypatch, tests_measured, logged):
+    context = _context(tmp_path, targeted=True)
+    target = ReviewTarget(raw="feature", head_branch="feature", head_sha="base-head", base_branch="main")
+    verdict = _ConsolidatedTreeVerdict(True, True, tests_measured=tests_measured)
+    config = _StreamingConfig(
+        context=context,
+        target=target,
+        iteration=1,
+        ci_inputs=_ci_inputs(),
+        run_resolver_fn=_Recorder(),
+        push_fn=_Recorder((True, None)),
+        verify_fn=lambda _tree: verdict,
+    )
+
+    def consolidate(request: Any, verify: Any) -> tuple[str, tuple[str, ...], str | None]:
+        return ("new-head" if verify(request.repo_dir).tests_passed else "base-head"), ("issue-1",), None
+
+    monkeypatch.setattr(streaming_dispatch, "_is_commit", lambda *_a: True)
+    monkeypatch.setattr(streaming_dispatch, "_consolidate_with_verification", consolidate)
+
+    assert _StreamingCoordinator(config)._head_and_consolidation([]) == ("new-head", ("issue-1",), None)
+    assert [line.split("] ", 1)[1] for line in context.logs if "Consolidated tree" in line] == logged
+
+
+def test_verdict_default_keeps_existing_verdicts_measured():
+    fields = {field.name: field.default for field in dataclasses.fields(_ConsolidatedTreeVerdict)}
+
+    assert fields["tests_measured"] is True
+    assert _ConsolidatedTreeVerdict(True, True) == _ConsolidatedTreeVerdict(True, True, "", "", True)

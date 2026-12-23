@@ -704,7 +704,9 @@
     "refresh_plan_branch"
   ],
   "sandbox_executor.flow.pr_changed_files": [
-    "read_head_changed_paths"
+    "PullRequestPatch",
+    "read_head_changed_paths",
+    "read_pull_request_patch"
   ],
   "sandbox_executor.flow.process_reaper": [
     "CONTAINER_STOP_SECONDS",

@@ -1,11 +1,21 @@
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping, Sequence
 from pathlib import Path
+from typing import Any
 
 import pytest
+from sandbox_executor.git_repository import run_git
+from sandbox_executor.intent_assumption_rules import assumption_violations
+from sandbox_executor.intent_scope_check import ScopeEntry
+from sandbox_executor.issue_assumptions import issue_assumption_fields
 from sandbox_executor.issue_scope import InferredFile
 from sandbox_executor.issue_test_scope import scoped_test_files
+from sandbox_executor.orchestration import run_static_launch_check, slot_card_feed
+from sandbox_executor.orchestration.issue_coverage import FULL_SUITE_DECLARED_DEFERRED
+
+from tests.test_slot_job_worker import FakeGh, _job, _run, _writable
 
 _COVERED = "project/src/pkg/covered.py"
 _LONELY = "project/src/pkg/lonely.py"
@@ -221,3 +231,99 @@ def test_a_tracked_symlink_to_an_importing_file_outside_the_worktree_is_not_read
 def test_a_test_file_with_a_syntax_error_is_not_counted_as_an_importing_test(tmp_path: Path) -> None:
     files = {**_FIXTURE_FILES, "project/tests/test_broken.py": "import pkg.lonely\ndef (:\n"}
     assert _scoped(tmp_path, [_LONELY], files=files) == [_NEW_LONELY_ENTRY]
+
+
+_TESTS_CARD_CRITERION = "Tests cover both modules"
+_PLAIN_CARD_CRITERION = "Both modules keep their values"
+_NAMED_SCOPE = [_COVERED, _LONELY]
+_IMPORTING_TESTS = [_NAME_IMPORT_TEST, _PACKAGE_IMPORT_TEST, _PLAIN_IMPORT_TEST]
+
+
+@pytest.fixture
+def repository(tmp_path: Path) -> Path:
+    worktree = tmp_path / "repository"
+    _write_files(worktree, _FIXTURE_FILES)
+    run_git(["init", "-q"], cwd=str(worktree))
+    run_git(["add", *_FIXTURE_FILES], cwd=str(worktree))
+    return worktree
+
+
+def _drafted(tmp_path: Path, repository: Path, criterion: str) -> tuple[Path, Path]:
+    body = f"Change {_COVERED} and {_LONELY}.\n\n## Acceptance\n- [ ] {criterion}\n"
+    job = _job(tmp_path)
+    result = _run(
+        job, repository, FakeGh(issue={"state": "OPEN", "title": "Card that changes two modules", "body": body})
+    )
+    assert result.ok, result.detail
+    intent_path, coverage_path = _writable(job)
+    return intent_path, coverage_path
+
+
+def _document(path: Path) -> dict[str, Any]:
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def test_a_draft_for_a_card_asking_for_tests_scopes_importing_tests_and_a_new_test_file(
+    tmp_path: Path, repository: Path
+) -> None:
+    intent_path, coverage_path = _drafted(tmp_path, repository, _TESTS_CARD_CRITERION)
+    intent = _document(intent_path)
+    assert intent["scope"] == [*_NAMED_SCOPE, *_IMPORTING_TESTS, "project/tests/test_lonely.py (new)"]
+    assert intent["required_files"] == _NAMED_SCOPE
+    assert sorted(intent["scope_reasons"]) == sorted(intent["scope"])
+    assert [intent["scope_reasons"][test] for test in _IMPORTING_TESTS] == [_COVERED_REASON] * 3
+    assert intent["scope_reasons"]["project/tests/test_lonely.py (new)"] == _LONELY_REASON
+    assert intent["scope_reasons"][_COVERED] == f"named in the issue text as {_COVERED}"
+    assert _document(coverage_path) == {
+        _TESTS_CARD_CRITERION: _TESTS_CARD_CRITERION,
+        "excluded": {},
+        "full_suite": FULL_SUITE_DECLARED_DEFERRED,
+    }
+
+
+def test_the_draft_with_a_new_test_file_passes_the_static_check_of_the_readiness_gate(
+    tmp_path: Path, repository: Path
+) -> None:
+    intent_path, _coverage_path = _drafted(tmp_path, repository, _TESTS_CARD_CRITERION)
+    report = run_static_launch_check(intent_path, repository)
+    assert report.ok
+    assert report.errors == ()
+    intent = _document(intent_path)
+    assert ScopeEntry.parse(intent["scope"][-1]) == ScopeEntry(path=_NEW_LONELY_TEST, marked_new=True)
+    assert slot_card_feed._intent_scope(str(intent_path)) == [*_NAMED_SCOPE, *_IMPORTING_TESTS, _NEW_LONELY_TEST]
+    assert assumption_violations(intent) == []
+
+
+def test_the_drafted_assumptions_do_not_claim_that_the_new_test_file_exists(tmp_path: Path, repository: Path) -> None:
+    intent_path, _coverage_path = _drafted(tmp_path, repository, _TESTS_CARD_CRITERION)
+    intent = _document(intent_path)
+    new_file_statements = [entry for entry in intent["assumptions"] if _NEW_LONELY_TEST in entry["statement"]]
+    assert [entry["statement"] for entry in new_file_statements] == [
+        f"{_NEW_LONELY_TEST} is a new file this change adds: {_LONELY_REASON}"
+    ]
+    validations = {entry["assumption_id"]: entry for entry in intent["assumption_validation"]}
+    new_file_validation = validations[new_file_statements[0]["id"]]
+    assert new_file_validation["method"].startswith(f"git ls-files lists no {_NEW_LONELY_TEST} on the target branch")
+    assert new_file_validation["when"].startswith("Stage 1 for absence")
+    assert not any(f"lists {_NEW_LONELY_TEST}" in entry["method"] for entry in validations.values())
+    methods = [entry["method"] for entry in validations.values()]
+    for importing_test in _IMPORTING_TESTS:
+        assert sum(f"git ls-files lists {importing_test} on the target branch" in method for method in methods) == 1
+    assumption_fields = ("assumptions", "assumption_validation", "assumption_risk")
+    texts = [str(value) for name in assumption_fields for entry in intent[name] for value in entry.values()]
+    assert not any("(new)" in text for text in texts)
+
+
+def test_a_draft_for_a_card_not_asking_for_tests_keeps_the_previous_shape(tmp_path: Path, repository: Path) -> None:
+    intent_path, coverage_path = _drafted(tmp_path, repository, _PLAIN_CARD_CRITERION)
+    intent = _document(intent_path)
+    named_files = [InferredFile(path, f"named in the issue text as {path}") for path in _NAMED_SCOPE]
+    assert intent["scope"] == intent["required_files"] == _NAMED_SCOPE
+    assert intent["scope_reasons"] == {file.path: file.reason for file in named_files}
+    previous_assumptions = issue_assumption_fields(named_files, [_PLAIN_CARD_CRITERION])
+    assert {name: intent[name] for name in previous_assumptions} == previous_assumptions
+    assert _document(coverage_path) == {
+        _PLAIN_CARD_CRITERION: _PLAIN_CARD_CRITERION,
+        "excluded": {},
+        "full_suite": FULL_SUITE_DECLARED_DEFERRED,
+    }

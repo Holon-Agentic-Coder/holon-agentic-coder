@@ -133,10 +133,6 @@ def _option_value(argv: list[str], option: str) -> str:
     return argv[argv.index(option) + 1]
 
 
-def _first_advanced(card_rows: list[dict[str, object]], stage: str) -> int:
-    return [(row["stage"], row["outcome"]) for row in card_rows].index((stage, "advanced"))
-
-
 def test_watch_slots_launches_a_builtin_draft_through_the_real_readiness_and_flow_coverage_gates(
     tmp_path: Path,
 ) -> None:
@@ -183,7 +179,10 @@ def test_watch_slots_launches_a_builtin_draft_through_the_real_readiness_and_flo
         assert report["errors"] == [], launch_check
     coverage_gate_issue_reads = _logged_argvs(gates / _GH_GATE_LOG)
     assert len(coverage_gate_issue_reads) >= len(launch_checks) + 1, (coverage_gate_issue_reads, *seen)
-    assert _first_advanced(card_rows, "readiness") < _first_advanced(card_rows, "launch"), seen
+    advanced_stages = [row["stage"] for row in card_rows if row["outcome"] == "advanced"]
+    assert "readiness" in advanced_stages, seen
+    assert "launch" in advanced_stages, seen
+    assert advanced_stages.index("readiness") < advanced_stages.index("launch"), seen
     assert not [row for row in card_rows if row["outcome"] in _FAILURE_OUTCOMES], seen
     rig_flow_argvs = [logged for logged in _logged_argvs(tmp_path / "holon.log") if logged[0] == "flow"]
     assert rig_flow_argvs == [flow_argv], seen

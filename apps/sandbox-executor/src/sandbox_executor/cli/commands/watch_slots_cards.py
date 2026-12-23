@@ -26,6 +26,7 @@ from sandbox_executor.orchestration.slot_post_merge import PostMergeRunner
 from sandbox_executor.orchestration.slot_readiness_check import HolonLaunchCheck
 from sandbox_executor.orchestration.slot_stage_runner import STAGE_LOG_FILE, StageLog
 from sandbox_executor.orchestration.superseded_pr_gh import GhRunner, worktree_runner
+from sandbox_executor.orchestration.watch_slots_sync import BoardListingCache
 
 MISSING_JOB_COMMAND = "watch-slots: --card-project requires --job-command"
 MISSING_CARD_REPO = "watch-slots: --card-project requires --card-repo"
@@ -127,14 +128,16 @@ def card_seams(args: argparse.Namespace, state_dir: Path, stage: OrchestratorSea
     intent_files = functools.partial(intent_files_in, intent_dir)
     flow_target = FlowTarget(worktree, flow_state_dir(args), functools.partial(launched_state_path, args))
     gh = worktree_runner("gh", worktree)
-    mover = GhProjectCardMover(gh, project[1])
     # why: one budget instance spans the orchestrator's card moves and the post-merge Done moves
     remaining = functools.partial(graphql_calls_remaining, gh)
     budget = stage.budget or GitHubRequestBudget(read_json=lambda key: None, remaining_calls=remaining)
+    board_listings = BoardListingCache(gh, budget, args.poll_seconds)
+    mover = GhProjectCardMover(board_listings.invalidating(gh), project[1])
     card_moves = SlotCardMoves(mover=mover, budget=budget, ledger=LaunchLedger(state_dir / "launch-ledger.jsonl"))
     only_cards = frozenset(args.cards) if args.cards else None
     feed = ProjectCardFeed(
-        gh,
+        # why: a status read shows the live board and spends no quota refresh
+        gh if args.status else board_listings.run,
         project,
         repo,
         intent_dir,
@@ -147,6 +150,9 @@ def card_seams(args: argparse.Namespace, state_dir: Path, stage: OrchestratorSea
         read_intent_cards=feed.read_intent_cards,
         read_open_pr_files=feed.read_open_pr_files,
         read_finished_flows=feed.read_finished_flows,
+        slot_free=board_listings.note_slot_free,
+        board_changed=board_listings.invalidate,
+        card_read_idle_cause=board_listings.quota_skip_cause,
         readiness=HolonLaunchCheck(
             functools.partial(subprocess.run, capture_output=True, text=True, check=False),
             worktree,

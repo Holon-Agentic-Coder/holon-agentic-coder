@@ -18,6 +18,7 @@ from sandbox_executor.flow.plan_refresh import refresh_payload
 from sandbox_executor.flow.stage_token_usage import record_runner_usage
 from sandbox_executor.flow.stages.decomposition import _run_decomposed_plan
 from sandbox_executor.flow.stages.empty_diff_outcome import empty_diff_failure
+from sandbox_executor.flow.stages.execute_amend import amended_run_summary, unrecorded_amended_run_failure
 from sandbox_executor.flow.stages.execute_resume_id import _log_adopted_execution
 from sandbox_executor.flow.stages.intent_outcome_guard import intent_outcome_failure
 from sandbox_executor.flow.stages.plan_decision import _over_budget_failure
@@ -49,6 +50,7 @@ class ExecuteState:
     exit_code: int = 0
     push_error: str | None = None
     republished: bool = False
+    continued_branch: str = ""
     exec_branch: str = ""
     exec_id: str = ""
     exec_ref: str = ""
@@ -84,7 +86,7 @@ class _ExecuteOutcomeMixin:
                 exit_code=state.exit_code,
             )
         exec_branch: str | None
-        if state.republished and state.exec_branch:
+        if (state.republished or state.continued_branch) and state.exec_branch:
             exec_branch, ambiguity = state.exec_branch, None
         else:
             exec_branch, ambiguity = _discover_child_branch(
@@ -116,7 +118,8 @@ class _ExecuteOutcomeMixin:
         tip = run_git(["rev-parse", "--verify", f"{exec_ref}^{{commit}}"], cwd=state.repo_dir, check=False)
         state.tested_head = tip.stdout.strip() if tip.returncode == 0 else ""
         rows = read_merged_rows_at_ref(state.repo_dir, exec_ref, "executions.jsonl")
-        state.summary_row = summary_row = _latest_execution_summary(rows, exec_id, exec_ref)
+        latest = _latest_execution_summary(rows, exec_id, exec_ref)
+        state.summary_row = summary_row = amended_run_summary(context, state, latest)
         record_runner_usage(context, "execute", exec_id, summary_row)
         state.container_status = str(summary_row.get("status")) if summary_row else None
         state.base_payload = {
@@ -127,7 +130,7 @@ class _ExecuteOutcomeMixin:
             "token_reduce": context.token_reduce,
             **refresh_payload(context),
         }
-        return None
+        return unrecorded_amended_run_failure(context, state)
 
     def check_container_outcome(self: _OutcomeHost) -> StageResult | None:
         state = self.state

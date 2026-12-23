@@ -1,18 +1,22 @@
 from __future__ import annotations
 
+import subprocess
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from sandbox_executor.flow import FlowContext, StageResult, StageStatus, run_plan_stage
+from sandbox_executor.flow import FlowContext, StageResult, StageStatus, run_execute_stage, run_plan_stage
+from sandbox_executor.flow.stages.execute_amend import CONTINUE_EXECUTION_TOKEN
 from sandbox_executor.flow.stages.plan_amend import (
     ADOPT_REVISION,
     AMENDMENT_IN_PLACE_KEY,
     REVISE_IN_PLACE,
     REVISE_PLAN_TOKEN,
     InPlaceAmendment,
+    execution_summary_rows,
     in_place_replan,
     recorded_in_place_amendment,
     revise_plan_args,
@@ -20,11 +24,15 @@ from sandbox_executor.flow.stages.plan_amend import (
 )
 from sandbox_executor.ledger import read_merged_rows, read_merged_rows_at_ref
 from sandbox_executor.plan_paths import is_row_of_plan, recorded_plan_file
+from sandbox_executor.ref_names import execution_id_of
 
 from tests.flow.helpers import FakeRoleAgents, _append_jsonl, _git, logged_messages
 from tests.flow.stage_templates import StageStart
 
 NO_PLAN_ERROR = "no planner agent produced plans/P-*.md"
+LEDGER_DIR = "holon-knowledge/ledger"
+PLAN_AMEND = "sandbox_executor.flow.stages.plan_amend"
+LATER_SECOND = 4102444800
 
 
 def _without(args: list[str], token: str) -> list[str]:
@@ -35,22 +43,43 @@ def _token_values(args: list[str], token: str) -> list[str]:
     return [arg.removeprefix(token) for arg in args if arg.startswith(token)]
 
 
-def commit_plan_revision(work: Path, branch: str) -> int:
-    ledger = work / "holon-knowledge/ledger/plans.jsonl"
+def commit_plan_revision(work: Path, branch: str, row_fields: dict[str, Any] | None = None) -> int:
+    ledger = work / LEDGER_DIR / "plans.jsonl"
     earlier = [row for row in read_merged_rows(str(ledger)) if is_row_of_plan(row, branch)]
     revision = len(earlier) + 1
     plan_file = work / recorded_plan_file(earlier[-1].get("plan_file"), branch)
     plan_file.write_text(f"{plan_file.read_text(encoding='utf-8')}\n<!-- revision {revision} -->\n", encoding="utf-8")
-    _append_jsonl(ledger, {**earlier[-1], "ledger_revision": revision})
+    _append_jsonl(ledger, {**earlier[-1], **(row_fields or {}), "ledger_revision": revision})
     _git(work, "add", "-A")
     _git(work, "commit", "-q", "-m", f"plan: revision {revision} of {branch}")
     return revision
 
 
+def merge_revised_plan(work: Path, plan_branch: str) -> bool:
+    try:
+        _git(work, "merge", "-q", "--no-edit", f"refs/remotes/origin/{plan_branch}")
+    except subprocess.CalledProcessError:
+        conflicted = _git(work, "diff", "--name-only", "--diff-filter=U").splitlines()
+        if any(not path.startswith(LEDGER_DIR) for path in conflicted):
+            _git(work, "merge", "--abort")
+            return False
+        for path in conflicted:
+            rows = [*_git(work, "show", f":2:{path}").splitlines(), *_git(work, "show", f":3:{path}").splitlines()]
+            (work / path).write_text("".join(f"{row}\n" for row in dict.fromkeys(rows)), encoding="utf-8")
+        _git(work, "add", "-A")
+        _git(work, "commit", "-q", "--no-edit")
+    return True
+
+
 @dataclass(eq=False)
 class AmendingRoleAgents(FakeRoleAgents):
     planner_exit_code: int = 0
+    plan_revision_files: dict[str, str] = field(default_factory=dict)
+    plan_revision_fields: dict[str, Any] = field(default_factory=dict)
+    executor_records_run: bool = True
+    amended_run_status: str = "success"
     revised_branches: list[str] = field(default_factory=list, init=False)
+    continued_branches: list[str] = field(default_factory=list, init=False)
 
     def _plan(self, work: Path, args: list[str], kwargs: dict[str, Any]) -> int:
         revised = _token_values(args, REVISE_PLAN_TOKEN)
@@ -59,8 +88,31 @@ class AmendingRoleAgents(FakeRoleAgents):
         self.revised_branches.append(revised[0])
         if self.planner_writes_plan:
             _git(work, "checkout", "-q", revised[0])
-            commit_plan_revision(work, revised[0])
+            for path, text in self.plan_revision_files.items():
+                (work / path).write_text(text, encoding="utf-8")
+            commit_plan_revision(work, revised[0], self.plan_revision_fields)
         return self.planner_exit_code
+
+    def _execute(self, work: Path, args: list[str], kwargs: dict[str, Any]) -> int:
+        continued = _token_values(args, CONTINUE_EXECUTION_TOKEN)
+        if not continued:
+            return super()._execute(work, args, kwargs)
+        branch = continued[0]
+        plan_branch, _agent, _model = _without(args, CONTINUE_EXECUTION_TOKEN)
+        self.continued_branches.append(branch)
+        _git(work, "checkout", "-q", branch)
+        _git(work, "merge", "-q", "--ff-only", f"refs/remotes/origin/{branch}")
+        if not merge_revised_plan(work, plan_branch):
+            return 1
+        execution_id = execution_id_of(branch)
+        ledger = work / LEDGER_DIR / "executions.jsonl"
+        earlier = [row for row in read_merged_rows(str(ledger)) if row.get("execution_id") == execution_id]
+        (work / "src" / "app.py").write_text(f"print('amended after {len(earlier)} run(s)')\n", encoding="utf-8")
+        if self.executor_records_run:
+            amended_run = {**earlier[-1], "status": self.amended_run_status, "ledger_revision": len(earlier) + 1}
+            _append_jsonl(ledger, amended_run)
+        self._commit(work, f"execute: {execution_id} continued for plan {plan_branch}")
+        return 0
 
 
 @dataclass
@@ -80,12 +132,21 @@ class AmendedFlow:
     def plan(self) -> StageResult:
         return run_plan_stage(self.context)
 
-    def dry_run_plan(self) -> StageResult:
+    def execute(self, resume_partial: bool = False) -> StageResult:
+        return run_execute_stage(self.context, resume_partial)
+
+    def _dry_run(self, run_stage: Callable[[FlowContext], StageResult]) -> StageResult:
         self.context.dry_run = True
         try:
-            return run_plan_stage(self.context)
+            return run_stage(self.context)
         finally:
             self.context.dry_run = False
+
+    def dry_run_plan(self) -> StageResult:
+        return self._dry_run(run_plan_stage)
+
+    def dry_run_execute(self) -> StageResult:
+        return self._dry_run(run_execute_stage)
 
     @property
     def intent_prefix(self) -> str:
@@ -105,11 +166,23 @@ class AmendedFlow:
         rows = read_merged_rows_at_ref(str(self.origin), f"refs/heads/{self.plan_branch}", "plans.jsonl")
         return [int(row.get("ledger_revision") or 1) for row in rows if is_row_of_plan(row, self.plan_branch)]
 
+    def execution_branches(self, repo: Path) -> set[str]:
+        return {name for name in self.heads(repo) if "/E-" in name}
+
+    def execution_summaries(self, branch: str) -> list[dict[str, Any]]:
+        return execution_summary_rows(str(self.origin), branch, "refs/heads/")
+
     def planner_dispatches(self) -> list[list[str]]:
         return [call["args"] for call in self.agents.calls if call["role"] == "planner"]
 
+    def executor_dispatches(self) -> list[list[str]]:
+        return [call["args"] for call in self.agents.calls if call["role"] == "executor"]
+
     def stage_2_log(self) -> str:
         return "\n".join(line for line in logged_messages(self.context) if line.startswith("Stage 2"))
+
+    def stage_3_log(self) -> str:
+        return "\n".join(line for line in logged_messages(self.context) if line.startswith("Stage 3"))
 
 
 def amended_flow_from(start: StageStart, root: Path) -> AmendedFlow:
@@ -348,10 +421,15 @@ def test_dry_run_reports_the_decision_the_real_run_then_takes(planned: AmendedFl
     assert planned.revisions() == [1, 2]
 
 
-def test_dry_run_without_recorded_amendment_names_a_new_plan_branch(planned: AmendedFlow) -> None:
+def test_dry_run_without_recorded_amendment_names_a_new_plan_branch(
+    planned: AmendedFlow, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # why: the expected branch is named after the clock, which can still show the second the fixture planned in
+    monkeypatch.setattr(f"{PLAN_AMEND}.time", SimpleNamespace(time=lambda: LATER_SECOND))
+
     result = planned.dry_run_plan()
 
     assert result.status == StageStatus.SUCCESS, result.error
     assert "plan_adoption" not in result.payload
     assert result.payload["plan_branch"] != planned.plan_branch
-    assert result.payload["plan_branch"].startswith(f"{planned.intent_prefix}/P-")
+    assert result.payload["plan_branch"].startswith(f"{planned.intent_prefix}/P-{LATER_SECOND}-")

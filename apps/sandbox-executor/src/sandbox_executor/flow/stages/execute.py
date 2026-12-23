@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import time
 from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
@@ -29,11 +28,17 @@ from sandbox_executor.flow.partial_salvage import salvage_for_resume
 from sandbox_executor.flow.plan_refresh import plan_refresh_stage_failure
 from sandbox_executor.flow.stages import codemod_executor
 from sandbox_executor.flow.stages.decomposition import PlanDecomposition
+from sandbox_executor.flow.stages.execute_amend import (
+    _AmendedExecutionMixin,
+    dry_run_execution_payload,
+    push_continued_branch,
+)
 from sandbox_executor.flow.stages.execute_outcome import ExecuteState, _ExecuteOutcomeMixin, _oom_failure_reason
 from sandbox_executor.flow.stages.execute_resume_id import _local_executions_before_dispatch
 from sandbox_executor.flow.stages.execute_veto import execution_veto_error
 from sandbox_executor.flow.stages.plan_decision import _over_budget_failure, _plan_budget_decision
 from sandbox_executor.flow.stages.plan_support import replan_feedback_env
+from sandbox_executor.flow.stages.stage_support import stage_success
 from sandbox_executor.flow.stages.token_scope_guard import token_scope_failure
 from sandbox_executor.flow.stages.touch_set_guard import touch_set_violation_result
 from sandbox_executor.flow.target_sync_hooks import at_stage_boundary, consume_target_merge_notice
@@ -42,7 +47,6 @@ from sandbox_executor.flow_guard import SKIP_PUSH_DISPATCH_ERROR
 from sandbox_executor.git import run_git
 from sandbox_executor.launcher import run_tracking
 from sandbox_executor.launcher.docker_memory_admission import memory_admission_refusal
-from sandbox_executor.ledger import build_execution_id
 from sandbox_executor.naming import MissingTickerError, model_code, ticker_for
 from sandbox_executor.quota_park import ExhaustedRunner, park_execution
 from sandbox_executor.quota_step_down import PAYLOAD_KEY as STEP_DOWNS_KEY
@@ -55,7 +59,7 @@ def _resumable_partial_branch(repo_dir: str, branches: set[str]) -> str | None:
     return newest[0] if newest else None
 
 
-class ExecuteStage(_ExecuteOutcomeMixin):
+class ExecuteStage(_AmendedExecutionMixin, _ExecuteOutcomeMixin):
     def __init__(self, context: FlowContext, resume_partial: bool = False) -> None:
         self.context = context
         self.resume_partial = resume_partial
@@ -66,6 +70,7 @@ class ExecuteStage(_ExecuteOutcomeMixin):
             self.preflight,
             self.admit_and_refresh_plan,
             self.resume_point,
+            self.continue_amended_execution,
             self.salvage_partial,
             self.dispatch_executor,
             self.adopt_execution_branch,
@@ -101,33 +106,13 @@ class ExecuteStage(_ExecuteOutcomeMixin):
                 stage=FlowStage.EXECUTE, status=StageStatus.FAILED, start_time=state.start_time, error=veto_error
             )
         if context.dry_run:
-            return self._dry_run_result()
+            payload = dry_run_execution_payload(context, state)
+            admission_stage_failure(context, state.start_time)
+            plan_refresh_stage_failure(context, state.start_time)
+            return stage_success(context, FlowStage.EXECUTE, "execute", state.start_time, payload)
         if context.skip_push:
             return _stage_failure(context, FlowStage.EXECUTE, state.start_time, SKIP_PUSH_DISPATCH_ERROR)
         return token_scope_failure(context, state.start_time)
-
-    def _dry_run_result(self) -> StageResult:
-        context, start_time = self.context, self.state.start_time
-        exec_id = build_execution_id(int(time.time()), self.state.plan_prefix, context.agent, context.model)
-        exec_branch = f"{self.state.plan_prefix}/{exec_id}/_"
-        context.execution_branch = exec_branch
-        context.log(f"Stage 3 (dry run): executor dispatch skipped; execution branch would be '{exec_branch}'.")
-        admission_stage_failure(context, start_time)
-        plan_refresh_stage_failure(context, start_time)
-        result = StageResult(
-            stage=FlowStage.EXECUTE,
-            status=StageStatus.SUCCESS,
-            start_time=start_time,
-            end_time=datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
-            payload={
-                "execution_id": exec_id,
-                "execution_branch": exec_branch,
-                "token_reduce": context.token_reduce,
-                "dry_run": True,
-            },
-        )
-        context.stage_results["execute"] = result
-        return result
 
     def admit_and_refresh_plan(self) -> StageResult | None:
         context, state = self.context, self.state
@@ -174,9 +159,10 @@ class ExecuteStage(_ExecuteOutcomeMixin):
         return None
 
     def salvage_partial(self) -> StageResult | None:
-        if not self.resume_partial:
-            return None
         context, state = self.context, self.state
+        # why: an amendment applied in place has already settled the branch, so no recovery path may pick another
+        if not self.resume_partial or state.republished or state.continued_branch:
+            return None
         branch, reuse_error = _republish_recorded_execution(context, state.plan_prefix, state.existing_executions)
         if not reuse_error and not branch:
             branch, reuse_error = _adopt_completed_execution(context, state.plan_prefix, state.existing_executions)
@@ -219,6 +205,7 @@ class ExecuteStage(_ExecuteOutcomeMixin):
         state.push_error = remote_error(
             publish_new_child_branches, state.repo_dir, state.plan_prefix, "E", left_alone, context.log
         )
+        state.push_error = state.push_error or push_continued_branch(context, state)
         held = left_alone - state.existing_executions - predates
         # why: an over-budget exit's committed row decides, and a failure below returns before the recovery error
         exit_failed = exit_code not in (0, OVER_BUDGET_EXIT_CODE)

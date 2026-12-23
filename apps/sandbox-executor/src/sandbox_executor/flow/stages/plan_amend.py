@@ -87,9 +87,11 @@ def is_amendable_in_place(context: FlowContext) -> bool:
     return is_direct_stage_branch(intent_prefix, context.plan_branch or "", "P")
 
 
-def execution_summary_rows(repo_dir: str, execution_branch: str) -> list[dict[str, Any]]:
+def execution_summary_rows(
+    repo_dir: str, execution_branch: str, ref_prefix: str = ORIGIN_REF_PREFIX
+) -> list[dict[str, Any]]:
     execution_id = execution_id_of(execution_branch)
-    rows = read_merged_rows_at_ref(repo_dir, f"{ORIGIN_REF_PREFIX}{execution_branch}", "executions.jsonl")
+    rows = read_merged_rows_at_ref(repo_dir, f"{ref_prefix}{execution_branch}", "executions.jsonl")
     return [
         row
         for row in rows

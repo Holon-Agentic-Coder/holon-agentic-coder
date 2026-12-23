@@ -5,6 +5,7 @@ import functools
 import json
 import os
 import subprocess
+import time
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -17,6 +18,7 @@ from sandbox_executor.git_flow_worktrees import derive_worktree_layout, ensure_f
 from sandbox_executor.orchestration.flow_exit import flow_state_path, read_flow_state, slot_state_path
 from sandbox_executor.orchestration.host_limits import HostReading
 from sandbox_executor.orchestration.slot_card_launcher import CardFlowLauncher, FlowTarget
+from sandbox_executor.orchestration.slot_keeper import DEFAULT_LEASE_TTL_SECONDS
 from sandbox_executor.orchestration.slot_launcher import LaunchedChild
 from sandbox_executor.orchestration.slot_orchestrator import OrchestratorSeams, SlotOrchestrator
 from sandbox_executor.orchestration.slot_table import SlotRow
@@ -64,6 +66,7 @@ class _WatchedCheckout(SlotRig):
         self.flow_state_dir = flow_state_dir(self.args)
         self.spawn = _FlowSpawn()
         self.mover = RecordingMover()
+        self.elapsed_seconds = 0.0
         self._intents = tmp_path / "intents"
         self._intents.mkdir()
         self.restart()
@@ -74,6 +77,7 @@ class _WatchedCheckout(SlotRig):
         self.launcher = _CardlessLaunchRecorder(target, intent_files, "owner/repo", self.state_dir, self.spawn)
         seams = OrchestratorSeams(
             launcher=self.launcher,
+            now=lambda: time.time() + self.elapsed_seconds,
             sleep=lambda seconds: None,
             host_probe=lambda: HostReading(cpu_load=0.5, free_memory_mb=8_192.0),
             read_open_pr_files=lambda: frozenset(),
@@ -108,6 +112,11 @@ class _WatchedCheckout(SlotRig):
         written.parent.mkdir(parents=True, exist_ok=True)
         written.write_text(json.dumps({"status": status, "slug": slug}), encoding="utf-8")
         return written
+
+    def remove_flow_worktree(self, slug: str) -> None:
+        flow_worktree, _ = self.flow_worktree_and_state_file(slug)
+        subprocess.run(["git", "worktree", "remove", "--force", str(flow_worktree)], cwd=self.checkout, check=True)
+        assert not flow_worktree.exists()
 
 
 @pytest.fixture
@@ -240,12 +249,31 @@ def test_a_settled_slot_stays_open_for_the_next_card_after_its_flow_worktree_is_
     watched.slot_states_after_pass()
     settled_moves = list(watched.mover.calls)
 
-    flow_worktree, _ = watched.flow_worktree_and_state_file(slug)
-    subprocess.run(["git", "worktree", "remove", "--force", str(flow_worktree)], cwd=checkout, check=True)
-    assert not flow_worktree.exists()
+    watched.remove_flow_worktree(slug)
     watched.restart()
     assert watched.slot_states_after_pass() == {"slot-1": "open"}
     assert watched.mover.calls == settled_moves
 
     assert watched.slot_states_after_pass("42") == {"slot-1": "running"}
     assert [flow.slug for flow in watched.spawn.flows] == [slug, "slot-1-c42"]
+
+
+def test_a_restarted_watch_settles_a_flow_that_outlived_its_slot_lease_exactly_once(
+    tmp_path: Path, checkout: Path
+) -> None:
+    watched = _WatchedCheckout(tmp_path, checkout)
+    watched.slot_states_after_pass("41")
+    slug = watched.spawn.flows[0].slug
+    watched.elapsed_seconds = DEFAULT_LEASE_TTL_SECONDS + 1
+    watched.flow_writes_state(slug, "parked")
+
+    watched.restart()
+    assert watched.slot_states_after_pass() == {"slot-1": "open"}
+    settled_moves = [("41", "In progress"), ("41", "Ready")]
+    assert watched.mover.calls == settled_moves
+
+    watched.remove_flow_worktree(slug)
+    watched.restart()
+    assert watched.slot_states_after_pass() == {"slot-1": "open"}
+    assert watched.mover.calls == settled_moves
+    assert watched.slot_states_after_pass("42") == {"slot-1": "running"}

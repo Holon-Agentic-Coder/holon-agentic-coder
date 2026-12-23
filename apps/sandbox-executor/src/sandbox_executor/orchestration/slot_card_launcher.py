@@ -89,6 +89,10 @@ def survived_launch(
 
 
 def exit_unsettled(held_slots: set[str], flow_state_dir: Path, slot_id: str, launched_at: float) -> bool:
+    launch = recorded_launch(flow_state_dir, slot_id)
+    # why: a flow can outlive its slot lease, so a recorded launch counts as settled only once its state is kept
+    if launch is not None and launch.settled_state is None:
+        return True
     # why: the lease is released only after exit handling, so a held lease over a state written since the launch
     # why: is a flow a fresh --once process still has to settle, while an older state belongs to an earlier cycle
     state_written_at = state_mtime_ns(flow_state_path(flow_state_dir, slot_id)) / 1e9

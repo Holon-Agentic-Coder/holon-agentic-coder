@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Sequence
-from dataclasses import replace
 
 from sandbox_executor.resolver_evidence import has_stated_reason
 from sandbox_executor.review_report import FindingDisposition, FindingRow, finding_signature
@@ -15,14 +14,6 @@ def is_disposed(disposition: FindingDisposition) -> bool:
     if disposition.disposition == "rejected":
         return has_stated_reason(disposition.rejection_reason)
     return False
-
-
-def with_commit(dispositions: Iterable[FindingDisposition], head_sha: str | None) -> tuple[FindingDisposition, ...]:
-    stamped = tuple(
-        replace(d, commit_sha=d.commit_sha or head_sha or None) if d.disposition == "applied" else d
-        for d in dispositions
-    )
-    return stamped
 
 
 def undisposed_findings(findings: Sequence[FindingRow], dispositions: Iterable[FindingDisposition]) -> list[FindingRow]:

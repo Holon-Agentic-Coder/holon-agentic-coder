@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import os
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -10,7 +9,7 @@ from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult
 from sandbox_executor.flow.dispatch import _stage_failure
 from sandbox_executor.flow.git_refs import _append_ledger_row, fast_forward_local_branch
 from sandbox_executor.flow.github.merge import _fetched_tips, merge_branch_detailed
-from sandbox_executor.flow.target_sync_branch import _best_branch_ref, _rev_sha
+from sandbox_executor.flow.target_sync_branch import _best_branch_ref, _syncable_target_sha
 from sandbox_executor.git import run_git
 from sandbox_executor.ledger import read_merged_rows_at_ref
 from sandbox_executor.ledger.order import utc_now_z
@@ -33,9 +32,7 @@ def refresh_due(context: FlowContext) -> bool:
 
 
 def _plan_behind_target(repo_dir: str, target: str, plan_branch: str) -> tuple[bool, str | None]:
-    if not (plan_branch and repo_dir and os.path.isdir(repo_dir) and _rev_sha(repo_dir, f"origin/{target}")):
-        return False, None
-    if _best_branch_ref(repo_dir, plan_branch) is None:
+    if not plan_branch or not _syncable_target_sha(repo_dir, target) or _best_branch_ref(repo_dir, plan_branch) is None:
         return False, None
     tips, fetch_error = _fetched_tips(repo_dir, target, plan_branch)
     if fetch_error:

@@ -11,9 +11,9 @@ from sandbox_executor.flow.git_refs import (
 )
 from sandbox_executor.flow.host_remote import new_local_child_branches
 from sandbox_executor.flow.partial_head import _execution_seq, _has_summary_row, _newest_partial_head
-from sandbox_executor.flow.shallow_wrapper_helpers import execution_id_of
 from sandbox_executor.git import changed_paths, run_git
 from sandbox_executor.redaction import redact_agent_secrets
+from sandbox_executor.ref_names import execution_id_of
 
 _MAX_NAMED_PATHS = 20
 

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from sandbox_executor.cli import build_parser
@@ -167,7 +168,8 @@ def test_the_legacy_queue_path_is_unchanged(
 ) -> None:
     queue_path = tmp_path / "queue.json"
     queue_path.write_text(json.dumps([{"slot_id": "slot-1", "files": ["a.py"]}]), encoding="utf-8")
-    monkeypatch.setattr(watch_slots, "_launch_slot", lambda item: 0)
+    launched = SimpleNamespace(run=lambda command, check: SimpleNamespace(returncode=0))
+    monkeypatch.setattr(watch_slots, "subprocess", launched)
     rc = _run_cli(
         [
             "watch-slots",

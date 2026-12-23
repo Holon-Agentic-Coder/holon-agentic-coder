@@ -1,6 +1,7 @@
 import os
 import re
 from dataclasses import dataclass, field
+from functools import partial
 
 _METRIC_ROW = re.compile(r"\|\s*([a-zA-Z_0-9]+)\s*\|\s*([0-9\.\-]+)\s*\|")
 
@@ -116,11 +117,6 @@ def parse_section_metrics(
     return parse_metrics("\n".join(lines), suffixes)
 
 
-def plan_metrics(content: str) -> dict[str, float]:
-    section = PLAN_SPEC.metrics_section
-    return parse_section_metrics(content, section, PLAN_SPEC.metric_suffixes)
-
-
 def validate_artefact(path: str, spec: ArtefactSpec) -> ArtefactReport:
     report = ArtefactReport(path=path, spec=spec)
     if not os.path.isfile(path):
@@ -182,6 +178,8 @@ PLAN_SPEC = ArtefactSpec(
     required_metrics=PLAN_REQUIRED_METRICS,
     metrics_section=PLAN_METRICS_HEADING,
 )
+
+plan_metrics = partial(parse_section_metrics, heading=PLAN_SPEC.metrics_section, suffixes=PLAN_SPEC.metric_suffixes)
 
 EXECUTION_METRICS = ("success", "entropy", "impact", "cost", "learning_value")
 

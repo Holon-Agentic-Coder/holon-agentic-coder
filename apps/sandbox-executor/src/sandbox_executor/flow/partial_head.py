@@ -3,9 +3,9 @@ from __future__ import annotations
 import re
 
 from sandbox_executor.flow.git_refs import _latest_execution_summary
-from sandbox_executor.flow.shallow_wrapper_helpers import execution_id_of
 from sandbox_executor.git import EMPTY_DIFF_STATUS
 from sandbox_executor.ledger import read_merged_rows_at_ref
+from sandbox_executor.ref_names import execution_id_of
 
 # why: the executor entrypoint historically writes "failure" while guard rows write "failed"; both mean failure.
 FAILED_EXECUTION_STATUSES: frozenset[str] = frozenset({"failed", "failure"})

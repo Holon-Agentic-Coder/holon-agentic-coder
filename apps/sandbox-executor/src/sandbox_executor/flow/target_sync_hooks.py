@@ -16,6 +16,7 @@ from sandbox_executor.flow.target_sync_branch import (
     _checkout_active_branch,
     _restore_checked_out_branch,
     _rev_sha,
+    _syncable_target_sha,
 )
 from sandbox_executor.flow.target_sync_own_ledger import _commit_own_pending_ledger_rows
 from sandbox_executor.flow.target_sync_result import SyncBoundary, SyncRequest, SyncResult
@@ -206,7 +207,7 @@ def _checkout_after_salvage(
 
 def at_stage_boundary(context: FlowContext, stage: FlowStage, boundary: SyncBoundary) -> StageResult | None:
     worktree, target_branch = context.target_worktree, context.target_branch
-    if context.dry_run or not (worktree and os.path.isdir(worktree) and _rev_sha(worktree, f"origin/{target_branch}")):
+    if context.dry_run or not _syncable_target_sha(worktree, target_branch):
         return None
     branch, branch_ref = _active_branch_ref(worktree, context, stage, boundary)
     if not branch or branch_ref is None:

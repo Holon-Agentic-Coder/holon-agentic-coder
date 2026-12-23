@@ -1143,10 +1143,6 @@
   "sandbox_executor.flow.run_lock_record": [
     "RunLockHolder"
   ],
-  "sandbox_executor.flow.shallow_wrapper_helpers": [
-    "execution_id_of",
-    "lineage_root"
-  ],
   "sandbox_executor.flow.stage5": [
     "ACTION_INDEX_REL",
     "Stage5Outcome",

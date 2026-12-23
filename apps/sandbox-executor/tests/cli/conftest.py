@@ -12,8 +12,8 @@ def stub_flow_command_host_access(monkeypatch: pytest.MonkeyPatch) -> None:
     # why: faked pull requests have no repository behind them, so the real reader finds no report and the gate refuses
     monkeypatch.setattr(
         gate_calibration,
-        "read_carried_report_at_head",
-        lambda repo_dir, head_sha, report_path: f"- **Evaluated Commit SHA:** {head_sha}\n",
+        "read_git_file",
+        lambda head_sha, report_path, target_worktree: f"- **Evaluated Commit SHA:** {head_sha}\n",
     )
     # why: faked launches have no origin to fetch, so the real admission check would reach the network
     monkeypatch.setattr(flow_command, "refuse_overlapping_launch", lambda args, context: None)

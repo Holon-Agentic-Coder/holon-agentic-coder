@@ -6,7 +6,7 @@ import ast
 import json
 import sys
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -30,6 +30,23 @@ _EXCLUDED_DECORATORS = frozenset(
     }
 )
 
+# why: each entry is a real seam that cannot be inlined; it is named here so its body stays honest and reviewable
+JUSTIFIED_SEAMS = {
+    f"apps/sandbox-executor/src/sandbox_executor/{seam}": reason
+    for seam, reason in {
+        "agent_id.py::normalise_agent_id": "one agent name rule shared by many callers",
+        "agent_runner_base.py::AgentRunner.build_command": "polymorphic default that runner variants override",
+        "agent_runner_variants.py::AntigravityAgentRunner.build_command": "override that adds stream-json output",
+        "budgets_timer.py::StageTimer.summary": "formats private timer state for every stage",
+        "claude_token_migration.py::legacy_token_file_path": "tests patch it to avoid the operator's token file",
+        "flow/lazy_exports.py::__dir__": "PEP 562 hook called by dir()",
+        "flow_run_log.py::_TeeStream.__getattr__": "attribute hook called by the interpreter",
+        "ledger/order.py::utc_now_z": "single clock and format for ledger timestamps",
+        "ref_names.py::from_branch_ref": "one branch ref rule shared by many callers",
+        "review_target_pr.py::ReviewTargetError.__init__": "constructor that redacts secrets for every raise",
+    }.items()
+}
+
 
 @dataclass(frozen=True)
 class WrapperFinding:
@@ -38,15 +55,6 @@ class WrapperFinding:
     end_lineno: int
     name: str
     line_count: int
-
-    def to_dict(self) -> dict[str, object]:
-        return {
-            "path": self.path,
-            "lineno": self.lineno,
-            "end_lineno": self.end_lineno,
-            "name": self.name,
-            "line_count": self.line_count,
-        }
 
 
 @dataclass(frozen=True)
@@ -88,7 +96,7 @@ class RatchetReport:
             "max_count": self.max_count,
             "max_ratio": self.max_ratio,
             "passed": self.passed,
-            "wrappers": [finding.to_dict() for finding in self.wrappers],
+            "wrappers": [asdict(finding) for finding in self.wrappers],
         }
 
 
@@ -163,12 +171,23 @@ def scan_file(path: Path, root: Path) -> tuple[int, list[WrapperFinding]]:
     except (OSError, UnicodeDecodeError, SyntaxError):
         return 0, []
     rel_path = path.relative_to(root).as_posix()
+    resolved = path.resolve()
+    seam_path = resolved.relative_to(REPO_ROOT).as_posix() if resolved.is_relative_to(REPO_ROOT) else rel_path
+    methods = {
+        member: f"{owner.name}.{member.name}"
+        for owner in ast.walk(tree)
+        if isinstance(owner, ast.ClassDef)
+        for member in owner.body
+        if isinstance(member, (ast.FunctionDef, ast.AsyncFunctionDef))
+    }
     total_functions = 0
     findings: list[WrapperFinding] = []
     for node in ast.walk(tree):
         if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             continue
         total_functions += 1
+        if f"{seam_path}::{methods.get(node, node.name)}" in JUSTIFIED_SEAMS:
+            continue
         if _is_shallow_wrapper(node) and node.end_lineno is not None:
             findings.append(
                 WrapperFinding(
@@ -184,10 +203,7 @@ def scan_file(path: Path, root: Path) -> tuple[int, list[WrapperFinding]]:
 
 
 def scan_directory(root: Path) -> tuple[int, int, tuple[WrapperFinding, ...]]:
-    if not root.exists():
-        raise FileNotFoundError(f"Scan root does not exist: {root}")
-    if not root.is_dir():
-        raise NotADirectoryError(f"Scan root is not a directory: {root}")
+    _validate_root(root, skip_missing=False)
     files = sorted(path for path in root.rglob("*.py") if path.is_file())
     total_functions = 0
     all_findings: list[WrapperFinding] = []
@@ -283,31 +299,23 @@ def _emit_failure(report: RatchetReport) -> None:
 def _resolve_cli_target(
     roots: list[Path] | None,
 ) -> tuple[Path | Sequence[Path], Path | None, bool] | None:
-    if roots is not None:
-        invalid = next((root for root in roots if not root.is_dir()), None)
-        if invalid is not None:
-            print(
-                f"Shallow wrapper ratchet error: scan root does not exist or is not a directory: {invalid}",
-                file=sys.stderr,
-            )
-            return None
-        target: Path | Sequence[Path] = roots[0] if len(roots) == 1 else tuple(roots)
-        return target, None, False
-    existing = [root for root in DEFAULT_SCAN_ROOTS if root.exists()]
-    if not existing:
+    candidates = [root for root in DEFAULT_SCAN_ROOTS if root.exists()] if roots is None else roots
+    if roots is None and not candidates:
         print(
             f"Shallow wrapper ratchet error: no default scan roots exist: {DEFAULT_SCAN_ROOTS}",
             file=sys.stderr,
         )
         return None
-    invalid = next((root for root in existing if not root.is_dir()), None)
+    invalid = next((root for root in candidates if not root.is_dir()), None)
     if invalid is not None:
         print(
             f"Shallow wrapper ratchet error: scan root does not exist or is not a directory: {invalid}",
             file=sys.stderr,
         )
         return None
-    return DEFAULT_SCAN_ROOTS, REPO_ROOT, True
+    if roots is None:
+        return DEFAULT_SCAN_ROOTS, REPO_ROOT, True
+    return roots[0] if len(roots) == 1 else tuple(roots), None, False
 
 
 def main(argv: list[str] | None = None) -> int:

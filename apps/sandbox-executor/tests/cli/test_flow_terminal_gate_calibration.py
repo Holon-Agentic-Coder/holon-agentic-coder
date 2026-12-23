@@ -4,6 +4,8 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
+from sandbox_executor.calibration import read_git_file
+from sandbox_executor.cli.commands import _flow_terminal_gate_calibration as gate_calibration
 from sandbox_executor.cli.commands._flow_terminal_gate import (
     GateSeams,
     TerminalVerdict,
@@ -14,7 +16,6 @@ from sandbox_executor.cli.commands._flow_terminal_gate_calibration import (
     GatedPullRequest,
     carried_report_refusal_cause,
     carried_reports_to_judge,
-    read_carried_report_at_head,
     stale_carried_report_cause,
 )
 from sandbox_executor.flow.calibrate_staleness import ONLY_BOOKKEEPING, HeadMoveCheck
@@ -207,8 +208,14 @@ def test_the_first_stale_report_wins_when_every_carried_report_is_judged() -> No
     assert [asked[2] for asked in reader.asked] == [CHILD_CALIBRATION_PATH]
 
 
-def test_the_default_reader_finds_no_report_outside_a_repository(tmp_path: Path) -> None:
-    assert read_carried_report_at_head(str(tmp_path), HEAD_SHA, CALIBRATION_PATH) is None
+def test_the_default_reader_finds_no_report_outside_a_repository(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(gate_calibration, "read_git_file", read_git_file)
+    pull_request = replace(gated_pull_request(CALIBRATION_PATH), repo_dir=str(tmp_path))
+    cause = stale_carried_report_cause(pull_request)
+    assert cause is not None
+    assert "could not be read at head" in cause
 
 
 def judge_diff(*diff_paths: str, **calibration_seams: object) -> tuple[TerminalVerdict, FakeGh]:

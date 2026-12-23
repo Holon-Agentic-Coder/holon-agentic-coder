@@ -39,13 +39,6 @@ def pid_is_alive(pid: int) -> bool:
     return True
 
 
-def _configured_count() -> int:
-    try:
-        return int(env_value(SLOTS_ENV, str(DEFAULT_SLOTS)))
-    except ValueError:
-        return DEFAULT_SLOTS
-
-
 def _configured_wait_seconds() -> float:
     try:
         value = float(env_value(WAIT_ENV, str(DEFAULT_WAIT_SECONDS)))
@@ -68,9 +61,11 @@ class SlotSettings:
 
     @classmethod
     def from_environment(cls) -> SlotSettings:
-        count = _configured_count()
-        wait_seconds = _configured_wait_seconds()
-        return cls(count=count, wait_seconds=wait_seconds)
+        try:
+            count = int(env_value(SLOTS_ENV, str(DEFAULT_SLOTS)))
+        except ValueError:
+            count = DEFAULT_SLOTS
+        return cls(count=count, wait_seconds=_configured_wait_seconds())
 
 
 @dataclass(frozen=True)

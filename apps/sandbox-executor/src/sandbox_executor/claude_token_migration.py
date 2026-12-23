@@ -15,8 +15,7 @@ _STALE_REFERENCE_NOTE = "Remove any HOLON_AGENT_OAUTH_TOKEN_FILE line that named
 
 
 def legacy_token_file_path() -> str:
-    home = os.path.expanduser("~")
-    return os.path.join(home, ".holon", "secrets", "claude-oauth-token")
+    return os.path.join(os.path.expanduser("~"), ".holon", "secrets", "claude-oauth-token")
 
 
 def is_legacy_token_file(path: str) -> bool:
@@ -36,12 +35,12 @@ class MigrationOutcome:
 
 
 def _kept(reason: str, delete_by_hand: bool = False) -> MigrationOutcome:
-    store_command = claude_keychain.store_command() or claude_keychain.store_commands_text()
-    remedy = f"To store a credential by hand: {store_command}"
+    store = claude_keychain.secret_store()
+    remedy = f"To store a credential by hand: {store.store_command}"
     if delete_by_hand:
         remedy = (
-            f"Store the credential you want by hand if {claude_keychain.store_name()} does not hold it "
-            f"({store_command}), then delete the plaintext file by hand."
+            f"Store the credential you want by hand if {store.name} does not hold it "
+            f"({store.store_command}), then delete the plaintext file by hand."
         )
     return MigrationOutcome(
         MigrationStatus.KEPT,
@@ -51,7 +50,7 @@ def _kept(reason: str, delete_by_hand: bool = False) -> MigrationOutcome:
 
 
 def _delete_imported_file(path: str, already_stored: bool) -> MigrationOutcome:
-    store = f"{claude_keychain.store_name()} ({_ENTRY})"
+    store = f"{claude_keychain.secret_store().name} ({_ENTRY})"
     try:
         os.remove(path)
     except OSError:
@@ -82,7 +81,7 @@ def _importable_token(path: str) -> tuple[str | None, str]:
 
 def _ensure_stored(token: str) -> tuple[str, bool]:
     lookup = claude_keychain.lookup_token()
-    store_label = claude_keychain.store_name()
+    store_label = claude_keychain.secret_store().name
     if lookup.status is LookupStatus.UNAVAILABLE:
         return "no usable secret store was found", False
     if lookup.status is LookupStatus.FOUND:
@@ -115,25 +114,25 @@ def migrate_legacy_token_file() -> MigrationOutcome:
 def claude_missing_credential_message(lookup: KeychainLookup | None = None) -> str:
     if lookup is None:
         lookup = claude_keychain.lookup_token()
+    store = claude_keychain.secret_store()
     if lookup.status is LookupStatus.UNAVAILABLE:
         cause = "no usable OS secret store was found (tool missing, keychain locked or no secret service running)"
     else:
-        cause = f"{claude_keychain.store_name()} has no entry for {_ENTRY}"
+        cause = f"{store.name} has no entry for {_ENTRY}"
     legacy_file_note = ""
     if os.path.lexists(legacy_token_file_path()):
         legacy_file_note = (
             f" The plaintext file {LEGACY_TOKEN_FILE_DISPLAY} was not imported, was left untouched and is no longer"
             " read."
         )
-    store_command = claude_keychain.store_command() or claude_keychain.store_commands_text()
     return (
         f"No claude credential was found: {cause}, and neither CLAUDE_CODE_OAUTH_TOKEN nor ANTHROPIC_API_KEY is set."
-        f"{legacy_file_note} Run 'claude setup-token' to obtain a token, then store it with: {store_command}"
+        f"{legacy_file_note} Run 'claude setup-token' to obtain a token, then store it with: {store.store_command}"
     )
 
 
 def claude_not_logged_in_hint() -> str:
-    store_command = claude_keychain.store_command() or claude_keychain.store_commands_text()
+    store_command = claude_keychain.secret_store().store_command
     return (
         "No claude credential reached the container. Run 'claude setup-token' and store the token in the OS keychain "
         f"({store_command}), or set CLAUDE_CODE_OAUTH_TOKEN for a subscription token (sk-ant-oat...), or set "

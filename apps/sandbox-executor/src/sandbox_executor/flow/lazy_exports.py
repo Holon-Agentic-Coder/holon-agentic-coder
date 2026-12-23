@@ -27,5 +27,4 @@ def __getattr__(name: str) -> Any:
 
 def __dir__() -> list[str]:
     # why: the package module is partially initialised during its own import, so importing it here reads its globals
-    flow_package = importlib.import_module(_FLOW_PACKAGE)
-    return sorted({*vars(flow_package), *_OWNER})
+    return sorted({*vars(importlib.import_module(_FLOW_PACKAGE)), *_OWNER})

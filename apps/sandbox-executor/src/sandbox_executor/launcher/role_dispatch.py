@@ -41,7 +41,7 @@ def _build_container_kwargs(
             kwargs["token_reduce"] = True
     elif runner and runner.strip():
         kwargs = {"agent_id": normalise_agent_id(runner), "token_reduce": token_reduce}
-        if model and local_llm.host_local_pi_requested(kwargs["agent_id"]):
+        if model and kwargs["agent_id"] == "pi" and local_llm.local_llm_requested():
             kwargs["model"] = model
     else:
         raise MissingAgentRunnerError(f"Agent runner is mandatory for role '{role}': no runner was resolved.")

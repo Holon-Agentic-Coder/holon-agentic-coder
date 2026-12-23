@@ -89,7 +89,7 @@ def _halted_state(context: FlowContext, path: str) -> dict[str, Any]:
         "next_action": f"resolve the halt, then resume holon flow; state file at {path}",
         "stage_token_totals": stage_token_totals(context),
         "step_timings": context.step_timings,
-        "slug": str(context.intent_data.get("slug") or "").strip() or "default",
+        "slug": context.flow_slug,
         "cause": _halt_cause(context),
     }
 
@@ -135,7 +135,7 @@ def _verdict_state(context: FlowContext, verdict: TerminalVerdict, path: str) ->
         "next_action": next_action,
         "stage_token_totals": stage_token_totals(context),
         "step_timings": context.step_timings,
-        "slug": str(context.intent_data.get("slug") or "").strip() or "default",
+        "slug": context.flow_slug,
         "cause": verdict.cause,
     }
 
@@ -176,7 +176,7 @@ def _notice_pr_number(verdict: TerminalVerdict) -> int | None:
 def _notify_calibrated(context: FlowContext, verdict: TerminalVerdict) -> None:
     pr_number = _notice_pr_number(verdict)
     if pr_number is not None:
-        send_completion_notice(str(context.intent_data.get("slug") or "").strip() or "default", pr_number)
+        send_completion_notice(context.flow_slug, pr_number)
 
 
 def _report_unmet_acceptance(unmet_boxes: list[str]) -> None:
@@ -211,7 +211,7 @@ def _record_card_move(adapter: GitHubAdapter, context: FlowContext, path: str, s
 
 
 def apply_terminal_gate(context: FlowContext, pipeline_exit: int, result_dict: dict[str, Any]) -> int:
-    path = state_file_path(context.target_worktree, str(context.intent_data.get("slug") or "").strip() or "default")
+    path = state_file_path(context.target_worktree, context.flow_slug)
     result_dict["state_file"] = path
     if pipeline_exit != 0:
         parked = limit_parked_exit_code(context.stage_results.values()) == LIMIT_PARKED_EXIT_CODE

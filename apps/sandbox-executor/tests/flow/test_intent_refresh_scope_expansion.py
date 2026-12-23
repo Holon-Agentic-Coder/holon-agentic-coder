@@ -11,8 +11,8 @@ from sandbox_executor.flow.stages.plan_scope_guard import _out_of_scope_touch_se
 from sandbox_executor.intent_refresh import (
     REFRESHED_INTENT_FIELDS,
     SELF_EXPLAINING_SENTENCE,
-    is_engine_recorded_expansion,
     refresh_intent_text,
+    with_engine_recorded_expansions,
 )
 
 IN_SCOPE_PATH = "src/in_scope.py"
@@ -87,8 +87,9 @@ def test_refresh_keeps_engine_recorded_items_the_intent_file_does_not_list(tmp_p
 
     assert changed == ["scope_expansion"]
     assert context.intent_data["scope_expansion"] == [EXPANDED_PATH, ENGINE_RECORDED]
-    assert is_engine_recorded_expansion(ENGINE_RECORDED) and not is_engine_recorded_expansion(EXPANDED_PATH)
-    assert not is_engine_recorded_expansion({"path": EXPANDED_PATH, "reason": "written by the operator"})
+    operator_written = {"path": "docs/other.md", "reason": "written by the operator"}
+    stored = ["docs/old.md", operator_written, ENGINE_RECORDED]
+    assert with_engine_recorded_expansions([], stored) == [ENGINE_RECORDED]
 
 
 def test_refresh_reports_no_change_when_only_engine_recorded_items_differ(tmp_path: Path) -> None:

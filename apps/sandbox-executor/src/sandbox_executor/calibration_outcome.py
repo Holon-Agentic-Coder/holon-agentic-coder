@@ -48,6 +48,10 @@ def latest_summary_row(records: list[dict[str, Any]]) -> dict[str, Any] | None:
     return sorted(records, key=summary_row_order_key)[-1] if records else None
 
 
+def _delivered_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [row for row in rows if is_converged_record(row) and record_exit_code(row) == 0]
+
+
 def _is_sync_conflict(record: dict[str, Any]) -> bool:
     return str(record.get("status", "")) == SYNC_CONFLICT_STATUS
 
@@ -61,12 +65,8 @@ def _counts_as_failure(record: dict[str, Any]) -> bool:
 def _is_superseded_failure(
     record: dict[str, Any], later_records: list[dict[str, Any]], later_plan_rows: list[dict[str, Any]]
 ) -> bool:
-    if any(is_converged_record(later) and record_exit_code(later) == 0 for later in later_records):
-        return True
-    conflict_open = _is_sync_conflict(record)
-    return conflict_open and any(
-        is_converged_record(later) and record_exit_code(later) == 0 for later in later_plan_rows
-    )
+    later_rows = [*later_records, *later_plan_rows] if _is_sync_conflict(record) else later_records
+    return bool(_delivered_rows(later_rows))
 
 
 def _rows_after(record: dict[str, Any], ordered_rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -87,12 +87,10 @@ def latest_row_per_execution(ordered_records: list[dict[str, Any]]) -> list[dict
 
 def has_delivered(ordered_records: list[dict[str, Any]], plan_rows: list[dict[str, Any]] | None = None) -> bool:
     ordered_plan_rows = sorted(plan_rows or [], key=summary_row_order_key)
+    if _delivered_rows(ordered_records):
+        return True
     return any(
-        (is_converged_record(record) and record_exit_code(record) == 0)
-        or (
-            _is_sync_conflict(record)
-            and any(is_converged_record(r) and record_exit_code(r) == 0 for r in _rows_after(record, ordered_plan_rows))
-        )
+        _is_sync_conflict(record) and _delivered_rows(_rows_after(record, ordered_plan_rows))
         for record in ordered_records
     )
 

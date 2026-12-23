@@ -147,30 +147,17 @@ def count_accounting(context: Any, key: str, reason: str | None = None, event: s
     return True
 
 
-def count_target_merge_churn(context: Any, target_sha: str, head_after: str = "") -> None:
-    event = f"target_merge:{head_after or target_sha}"
-    count_accounting(context, NON_DEFECT_CHURN, "target_merge", event=event)
-
-
-def count_rejected_rereview_churn(context: Any, head: str, iteration: int) -> None:
-    event = f"rejected_rereview:{head}:{iteration}"
-    count_accounting(context, NON_DEFECT_CHURN, "bookkeeping", event=event)
-
-
-def count_ci_noise_churn(context: Any, head: str, run_ids: Sequence[str], attempt: int) -> None:
-    event = f"noise:{head}:{','.join(sorted(run_ids))}:{attempt}"
-    count_accounting(context, NON_DEFECT_CHURN, "ci_noise", event=event)
-
-
 def count_carry_over(context: Any, approved_head: str, merged_head: str) -> None:
     event = f"carry:{approved_head}:{merged_head}"
     if count_accounting(context, "approval_carry_overs", event=event):
         count_accounting(context, NON_DEFECT_CHURN, "target_merge")
 
 
-def review_generation(context: Any) -> int:
-    state = _accounting_state(context)
-    return int_or_zero(state.get(GENERATION))
+def count_review_pass(context: Any, scoped: bool, head: str, iteration: int) -> None:
+    # why: iterations restart at zero after an amendment, so the generation keeps a repeated head and iteration distinct
+    generation = int_or_zero(_accounting_state(context).get(GENERATION))
+    counter = "scoped_reviews" if scoped else "full_reviews"
+    count_accounting(context, counter, event=f"review:{generation}:{head}:{iteration}")
 
 
 def iteration_windows_of(context: Any) -> list[dict[str, Any]]:

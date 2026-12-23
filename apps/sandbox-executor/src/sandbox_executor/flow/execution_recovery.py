@@ -18,10 +18,9 @@ from sandbox_executor.flow.host_remote import (
     remote_error,
 )
 from sandbox_executor.flow.partial_head import _execution_seq
-from sandbox_executor.flow.shallow_wrapper_helpers import execution_id_of
 from sandbox_executor.git import run_git
 from sandbox_executor.ledger import read_merged_rows_at_ref
-from sandbox_executor.ref_names import INTENT_SUFFIX
+from sandbox_executor.ref_names import INTENT_SUFFIX, execution_id_of
 
 # why: a ref in the common repository survives worktree removal and branch deletion when the host push is refused
 RECOVERY_REF_PREFIX = "refs/holon/recovery/"

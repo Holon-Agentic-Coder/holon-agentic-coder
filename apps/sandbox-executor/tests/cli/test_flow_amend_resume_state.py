@@ -5,7 +5,6 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from sandbox_executor import review_accounting
 from sandbox_executor.flow import FlowContext
 from sandbox_executor.flow.checkpoint import load_checkpoint
 from sandbox_executor.flow.review.loop import _review_window
@@ -77,7 +76,7 @@ def test_amended_resume_restarts_review_budget_and_records_superseded_execution(
 
     saved = load_checkpoint(str(tmp_path / "checkpoint.json")).context
     assert saved.review_iterations_done == 0
-    assert review_accounting.review_generation(saved) == 3
+    assert saved.review_state["accounting"]["generation"] == 3
     assert saved.amendment_superseded_execution == _RECORDED_EXECUTION
     assert_log_lines(saved.logs, _BUDGET_RESET_LOG)
 
@@ -87,7 +86,7 @@ def test_amended_dry_run_restarts_review_budget_in_memory(monkeypatch: pytest.Mo
     context = _resume(monkeypatch, tmp_path, _amended_intent(), "--amend-intent", "--dry-run")
 
     assert context.review_iterations_done == 0
-    assert review_accounting.review_generation(context) == 3
+    assert context.review_state["accounting"]["generation"] == 3
     assert context.amendment_superseded_execution == _RECORDED_EXECUTION
     assert_log_lines(context.logs, _BUDGET_RESET_LOG)
 
@@ -123,7 +122,7 @@ def test_unamended_resume_keeps_counting_review_iterations(
 
     assert context.review_iterations_done == _SPENT_ITERATIONS
     assert context.amendment_superseded_execution is None
-    assert review_accounting.review_generation(context) == 2
+    assert context.review_state["accounting"]["generation"] == 2
     assert_log_lines(context.logs, absent=(_BUDGET_RESET_LOG,))
 
 

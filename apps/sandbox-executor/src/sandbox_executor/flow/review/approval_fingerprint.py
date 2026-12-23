@@ -107,6 +107,4 @@ def approval_record(consensus_data: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def fingerprints_match(first: str | None, second: str | None) -> bool:
-    if not first or not second:
-        return False
-    return first == second
+    return first == second and first not in (None, "")

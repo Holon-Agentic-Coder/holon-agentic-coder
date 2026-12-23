@@ -10,10 +10,9 @@ from typing import Any
 
 from sandbox_executor.agent_runner import AgentRunner
 from sandbox_executor.budgets import StageTimer, load_budgets
-from sandbox_executor.folded_helpers import _any_reviewer_objects
 from sandbox_executor.redaction import redact_command_args
 from sandbox_executor.review_ensemble_serialization import deserialize_reviewer_result, serialize_reviewer_result
-from sandbox_executor.review_ensemble_types import ConsensusVerdict, ReviewerResult, ReviewerStatus
+from sandbox_executor.review_ensemble_types import ConsensusVerdict, ReviewerResult, ReviewerStatus, ReviewerVerdict
 from sandbox_executor.review_failure import log_failed_turn, missing_report_reason
 from sandbox_executor.review_request import ReviewRequest, build_scoped_diff, format_scoped_body
 from sandbox_executor.review_target_pr import ReviewTarget
@@ -232,13 +231,20 @@ def _restored(index: int, saved: Mapping[str, Any]) -> ReviewerResult | None:
     return replace(result, report_text=text if isinstance(text, str) else None, elapsed_seconds=None)
 
 
+def _has_reviewer_objection(results: Sequence[ReviewerResult]) -> bool:
+    return not all(
+        result.verdict is ReviewerVerdict.APPROVED and not result.counts.total and not result.findings
+        for result in results
+    )
+
+
 # why: unanimity with no majority vote: a single nit blocks, and unknown mergeability or CI is never clean.
 def decide_consensus(
     results: Sequence[ReviewerResult], configured_size: int, mergeable: bool | None, ci_green: bool | None
 ) -> ConsensusVerdict:
     if _ensemble_failed(results, configured_size):
         return ConsensusVerdict.FAILED
-    if _any_reviewer_objects(results) or mergeable is not True or ci_green is False:
+    if _has_reviewer_objection(results) or mergeable is not True or ci_green is False:
         return ConsensusVerdict.CHANGES_REQUESTED
     if ci_green is None:
         return ConsensusVerdict.PENDING_CI

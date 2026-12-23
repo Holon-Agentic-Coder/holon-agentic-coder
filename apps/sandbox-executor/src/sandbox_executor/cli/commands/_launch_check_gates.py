@@ -46,20 +46,12 @@ class LaunchGate:
         return {"name": self.name, "status": self.status, "detail": self.detail}
 
 
-def _default_overlap(intent: Mapping[str, Any], repo_root: str) -> str | None:
-    refusal = issue_overlap.overlap_refusal("launch-check", intent, repo_root)
-    return refusal
-
-
-def _default_base_ci(repo_root: str, intent: Mapping[str, Any]) -> BaseCiVerdict:
-    verdict = evaluate_base_ci(repo_root, intent, ci_head_checks, BaseCiSeams(), wait=False)
-    return verdict
-
-
 @dataclass(frozen=True)
 class GateProbes:
-    overlap: OverlapProbe = _default_overlap
-    base_ci: BaseCiProbe = _default_base_ci
+    overlap: OverlapProbe = lambda intent, repo_root: issue_overlap.overlap_refusal("launch-check", intent, repo_root)
+    base_ci: BaseCiProbe = lambda repo_root, intent: evaluate_base_ci(
+        repo_root, intent, ci_head_checks, BaseCiSeams(), wait=False
+    )
     image: ImageProbe = preflight_image_commit.check_image_source_commit
 
 

@@ -4,16 +4,17 @@ import argparse
 import json
 import logging
 import os
+from collections.abc import Mapping
 from typing import Any
 
 from sandbox_executor.cli.commands._flow_amend_record import SCOPE_ONLY_FIELDS, amendment_row, record_amendment_row
 from sandbox_executor.exit_errors import CliRefusal
 from sandbox_executor.flow.checkpoint import save_checkpoint
 from sandbox_executor.intent_refresh import (
+    ENGINE_RECORDED_STAGE_KEY,
     REFRESHED_INTENT_FIELDS,
     REFRESHED_SCOPE_EXPANSION_FIELDS,
     SCOPE_EXPANSION_FIELD,
-    is_engine_recorded_expansion,
     with_engine_recorded_expansions,
 )
 from sandbox_executor.ledger.order import utc_now_z
@@ -77,7 +78,7 @@ def _holds_only_engine_recorded_expansions(field: str, stored_value: Any) -> boo
     return (
         field == SCOPE_EXPANSION_FIELD
         and isinstance(stored_value, list)
-        and all(is_engine_recorded_expansion(item) for item in stored_value)
+        and all(isinstance(item, Mapping) and ENGINE_RECORDED_STAGE_KEY in item for item in stored_value)
     )
 
 

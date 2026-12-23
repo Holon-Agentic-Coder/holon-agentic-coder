@@ -28,6 +28,7 @@ from scripts.macos_relevance_judgement import (
     SKIP_SENTENCES,
     Judgement,
     judge_commit,
+    log_safe,
     verdict_line,
     verdicts_decision,
 )
@@ -103,9 +104,7 @@ def replay_range(runner: GitRunner, rev_range: str) -> list[str]:
         if number:
             decision = replay_commit(runner, sha).decision
             verdict, detail = ("skip", "-") if decision.skip else ("run", decision.detail)
-            # why: a changed path is untrusted, so a non-printable character must never inject a log command.
-            shown = "".join(char if char.isprintable() else "?" for char in detail)
-            rows.append(markdown_row((f"#{number.group(1)}", verdict, decision.rule, shown)))
+            rows.append(markdown_row(log_safe([f"#{number.group(1)}", verdict, decision.rule, detail])))
     return rows
 
 

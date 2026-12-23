@@ -109,7 +109,7 @@ def _non_conflicting_outcome(rounds: int, verdict: dict[str, Any]) -> EndOfFlowS
 def _precheck_sync(worktree: str, branch: str, target_branch: str) -> str | None:
     if _bare_branch(branch) in PROTECTED_BRANCHES:
         return f"refusing to push to protected branch '{branch}'"
-    if not (worktree and os.path.isdir(worktree) and _hooks._rev_sha(worktree, f"origin/{target_branch}")):
+    if not _hooks._syncable_target_sha(worktree, target_branch):
         return f"fetching '{target_branch}' and '{branch}' failed"
     if _resolve_branch_ref(worktree, branch, prefer_remote=True) is None:
         return f"branch '{branch}' could not be resolved"

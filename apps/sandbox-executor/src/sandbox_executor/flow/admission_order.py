@@ -9,8 +9,8 @@ from sandbox_executor.flow.admission_state import (
     BlockedBy,
 )
 from sandbox_executor.flow.in_flight import BlockedWaiter, InFlightFlow
-from sandbox_executor.flow.shallow_wrapper_helpers import lineage_root
 from sandbox_executor.ledger.order import utc_now_z
+from sandbox_executor.ref_names import lineage_root
 from sandbox_executor.touch_set_overlap import TouchSetOnBase, declared_overlap
 
 

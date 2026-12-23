@@ -15,9 +15,7 @@ from sandbox_executor.calibration_diff import parse_patch_numstat
 from sandbox_executor.calibration_ev import DualEVMetrics, evaluate_dual_ev_outcomes
 from sandbox_executor.calibration_outcome import is_converged_record, record_exit_code
 from sandbox_executor.proportional_metric import (
-    delivered_delta,
     metric_report_payload,
-    proportional_impact,
     resolve_measured_after,
 )
 
@@ -191,8 +189,8 @@ def _proportional_scoring(meta: dict[str, Any], evidence: ExecutionEvidence) -> 
     if measured is None and is_converged_record(evidence.best_record or {}):
         measured = metric.target_after
     after = measured if measured is not None else metric.before
-    meta["metric"] = metric_report_payload(metric, after)
-    return proportional_impact(delivered_delta(after, metric), metric.ev_per_unit)
+    meta["metric"] = report = metric_report_payload(metric, after)
+    return report["impact"]
 
 
 def _extract_dual_ev(actual: ActualMetrics, meta: dict[str, Any], evidence: ExecutionEvidence) -> None:

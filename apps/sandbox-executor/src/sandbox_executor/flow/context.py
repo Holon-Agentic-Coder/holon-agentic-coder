@@ -186,6 +186,10 @@ class FlowContext:
     def target_branch(self) -> str:
         return str(self.intent_data.get("target_branch") or "main")
 
+    @property
+    def flow_slug(self) -> str:
+        return str(self.intent_data.get("slug") or "").strip() or "default"
+
     def __post_init__(self) -> None:
         if self.token_reduce is None:
             from sandbox_executor.launcher import coherence

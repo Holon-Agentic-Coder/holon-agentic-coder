@@ -145,21 +145,17 @@ def _parse_hunks(body: list[str]) -> tuple[Hunk, ...]:
     return tuple(hunks)
 
 
-def _is_mode_only(header: list[str], hunks: tuple[Hunk, ...]) -> bool:
-    if hunks:
-        return False
-    return any(line.startswith(_MODE_MARKERS) for line in header)
-
-
 def _parse_section(section: list[str]) -> FilePatch | PatchRefusal | None:
     first_hunk = next((index for index, line in enumerate(section) if line.startswith("@@")), len(section))
     header = section[:first_hunk]
     path, is_new, is_deleted = _parse_header(header)
     hunks = _parse_hunks(section[first_hunk:])
     unreadable = any(line.startswith(_UNREADABLE_MARKERS) for line in header)
-    if not unreadable and not (is_new or is_deleted) and _is_mode_only(header, hunks):
+    mode_changed = any(line.startswith(_MODE_MARKERS) for line in header)
+    has_change = bool(hunks) or is_new or is_deleted
+    if mode_changed and not unreadable and not has_change:
         return None
-    if unreadable or not path or not (hunks or is_new or is_deleted):
+    if unreadable or not path or not has_change:
         return PatchRefusal(path or "<unknown>", 0, UNREADABLE_ENTRY)
     return FilePatch(path, is_new, is_deleted, hunks)
 

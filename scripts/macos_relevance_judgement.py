@@ -41,6 +41,11 @@ SKIP_SENTENCES: dict[str, str] = {
 GIT_ERRORS = (subprocess.SubprocessError, OSError, ValueError)
 
 
+def log_safe(texts: Sequence[str]) -> list[str]:
+    # why: a changed path is untrusted, so a non-printable character must never inject a log command.
+    return ["".join(char if char.isprintable() else "?" for char in text) for text in texts]
+
+
 @dataclass(frozen=True)
 class Judgement:
     decision: Decision
@@ -49,10 +54,8 @@ class Judgement:
     def lines(self) -> list[str]:
         decision = self.decision
         head = f"macos-relevance-gate: {'skip' if decision.skip else 'run'} ({decision.rule}): {decision.detail}"
-        # why: a changed path is untrusted, so a non-printable character must never inject a log command.
-        shown = "".join(char if char.isprintable() else "?" for char in head.rstrip())
         judged = [verdict_line(verdict) for verdict in self.verdicts]
-        return [shown, *judged, *([SKIP_SENTENCES[decision.rule]] if decision.skip else [])]
+        return [*log_safe([head.rstrip()]), *judged, *([SKIP_SENTENCES[decision.rule]] if decision.skip else [])]
 
 
 def verdict_line(verdict: Verdict) -> str:
@@ -61,8 +64,7 @@ def verdict_line(verdict: Verdict) -> str:
     why = f"  {verdict.side}:{verdict.reason}" if verdict.sensitive else ""
     kind = "sensitive" if verdict.sensitive else "neutral"
     line = f"  {kind:<9} {change.status} {change.path}{moved}{why}"
-    # why: a changed path is untrusted, so a non-printable character must never inject a log command.
-    return "".join(char if char.isprintable() else "?" for char in line)
+    return log_safe([line])[0]
 
 
 def verdicts_decision(verdicts: Sequence[Verdict]) -> Decision:

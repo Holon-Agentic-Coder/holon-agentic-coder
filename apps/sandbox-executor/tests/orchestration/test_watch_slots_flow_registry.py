@@ -4,6 +4,7 @@ import json
 import os
 import socket
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from sandbox_executor.cli.commands import watch_slots
@@ -37,11 +38,11 @@ def _recording_registry(monkeypatch: pytest.MonkeyPatch) -> list[Path]:
 def _recording_launcher(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     launched: list[str] = []
 
-    def launch(item: SlotQueueItem) -> int:
-        launched.append(item.slot_id)
-        return 0
+    def launch(command: list[str], check: bool) -> SimpleNamespace:
+        launched.append(command[-1])
+        return SimpleNamespace(returncode=0)
 
-    monkeypatch.setattr(watch_slots, "_launch_slot", launch)
+    monkeypatch.setattr(watch_slots, "subprocess", SimpleNamespace(run=launch))
     return launched
 
 

@@ -71,8 +71,7 @@ class StageTimer:
         )
 
     def summary(self, status: str) -> str:
-        elapsed_seconds = self.elapsed()
-        return format_stage_summary(self.stage, status, elapsed_seconds, self.budget_seconds)
+        return format_stage_summary(self.stage, status, self.elapsed(), self.budget_seconds)
 
     def ledger_fields(self) -> dict[str, object]:
         fields: dict[str, object] = {"budget_seconds": self.budget_seconds}

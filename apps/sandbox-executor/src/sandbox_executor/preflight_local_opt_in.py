@@ -29,7 +29,7 @@ def missing_local_opt_in_hint(agent_id: str, model: str) -> str | None:
     listed_in_env = any(
         entry.strip() == model.strip() for entry in env_value(local_llm.ENV_LOCAL_MODELS, "").split(",")
     )
-    if model.strip() not in local_llm.model_ids(config) and not listed_in_env:
+    if not local_llm.providers_listing_model(config, model) and not listed_in_env:
         return None
     return (
         f"{LOCAL_OPT_IN_HINT_PREFIX}model '{model}' is host-local and no provider quota can be checked; "

@@ -14,13 +14,12 @@ from sandbox_executor.event_hub_error_match import is_event_hub_error
 from sandbox_executor.flow.admission_state import BLOCKED_BY_LOCAL_FLOW, BLOCKED_BY_PULL_REQUEST, AdmissionRecord
 from sandbox_executor.flow.github import merge
 from sandbox_executor.flow.pr_changed_files import _pull_request_changed_files
-from sandbox_executor.flow.shallow_wrapper_helpers import lineage_root
 from sandbox_executor.flow.worktree_checkpoints import WorktreeCheckpoint, worktree_checkpoints
 from sandbox_executor.git import run_git
 from sandbox_executor.ledger import read_merged_rows_at_ref
 from sandbox_executor.plan_paths import is_row_of_plan
 from sandbox_executor.redaction import redact_agent_secrets
-from sandbox_executor.ref_names import INTENT_SUFFIX
+from sandbox_executor.ref_names import INTENT_SUFFIX, lineage_root
 from sandbox_executor.touch_set import TouchSet
 
 GitRunner = Callable[[list[str], str], subprocess.CompletedProcess[str]]

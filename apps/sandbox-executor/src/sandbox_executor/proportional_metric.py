@@ -66,11 +66,6 @@ def metric_from_payload(payload: Mapping[str, Any] | None) -> ProportionalMetric
     return ProportionalMetric(name, before, target, after, ev_per_unit)
 
 
-def planned_delta(metric: ProportionalMetric) -> float:
-    delta = metric.target_after - metric.before
-    return abs(delta)
-
-
 def delivered_delta(after: float | None, metric: ProportionalMetric) -> float:
     if after is None:
         return 0.0
@@ -80,16 +75,11 @@ def delivered_delta(after: float | None, metric: ProportionalMetric) -> float:
     return min(max(0.0, after - metric.before), metric.target_after - metric.before)
 
 
-def proportional_impact(delta: float, ev_per_unit: float) -> float:
-    impact = delta * ev_per_unit
-    return round(impact, 2)
-
-
 def proportional_plan_impact(payload: Mapping[str, Any] | None) -> float | None:
     metric = metric_from_payload(payload)
     if metric is None:
         return None
-    return proportional_impact(planned_delta(metric), metric.ev_per_unit)
+    return round(abs(metric.target_after - metric.before) * metric.ev_per_unit, 2)
 
 
 def metric_report_payload(metric: ProportionalMetric, after: float | None) -> dict[str, Any]:
@@ -101,7 +91,7 @@ def metric_report_payload(metric: ProportionalMetric, after: float | None) -> di
         "after": after,
         "delta": delta,
         "ev_per_unit": metric.ev_per_unit,
-        "impact": proportional_impact(delta, metric.ev_per_unit),
+        "impact": round(delta * metric.ev_per_unit, 2),
     }
 
 

@@ -49,5 +49,4 @@ def find_references(text: str) -> list[str]:
 
 
 def sample_reference(label: str) -> str:
-    matching = (pattern.sample for pattern in HARNESS_PATTERNS if pattern.label == label)
-    return next(matching)
+    return {pattern.label: pattern.sample for pattern in HARNESS_PATTERNS}[label]

@@ -4,10 +4,10 @@ from dataclasses import dataclass, field
 
 from sandbox_executor.flow.github.merge import GhRunner
 from sandbox_executor.flow.in_flight import AdmissionUnavailable, InFlightFlow, open_flow_pull_requests
-from sandbox_executor.flow.shallow_wrapper_helpers import lineage_root
 from sandbox_executor.git import run_git
 from sandbox_executor.ledger.fragments import FRAGMENT_SUFFIX, pending_rel_dir, root_intent_id
 from sandbox_executor.ledger.merged import GitRunner, Row, _git_text, parse_jsonl_rows
+from sandbox_executor.ref_names import lineage_root
 
 _HEAD_REF_PREFIXES = ("refs/remotes/origin/", "refs/heads/")
 

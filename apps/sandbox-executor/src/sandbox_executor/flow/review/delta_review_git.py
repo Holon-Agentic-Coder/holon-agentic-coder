@@ -33,8 +33,7 @@ class DeltaRepo:
         return proc.returncode == 0
 
     def has_merge_commits(self, base: str, head: str) -> bool:
-        merges = self.git_text(["rev-list", "--merges", f"{base}..{head}"])
-        return bool(merges.strip())
+        return self.git_text(["rev-list", "--merges", f"{base}..{head}"]).strip() != ""
 
     def changed_paths(self, base: str, head: str, paths: Sequence[str] | None = None) -> list[str]:
         names = self.git_text(["diff", "--name-only", "--no-renames", base, head, *_pathspecs(paths)])

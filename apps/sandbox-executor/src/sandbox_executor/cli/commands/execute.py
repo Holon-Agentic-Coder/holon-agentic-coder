@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import functools
 import os
 import sys
 
@@ -13,7 +14,6 @@ from sandbox_executor.ledger import read_merged_rows_at_ref
 from sandbox_executor.ref_names import from_branch_ref
 
 ORDER = 30
-_DEFAULT_TARGET_BRANCH = "main"
 
 
 def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
@@ -30,20 +30,21 @@ def execution_worktree(plan_branch: str, target_worktree: str | None) -> str:
     if git_flow.is_default_branch_worktree(
         shared_ref_worktree, git_flow.repository_default_branch(shared_ref_worktree)
     ):
-        intent_slug = str(_intent_row(shared_ref_worktree, plan_branch).get("slug") or slug_of_branch(plan_branch))
+        intent_slug = _recorded_intent_value(
+            shared_ref_worktree, plan_branch, field="slug", fallback=slug_of_branch(plan_branch)
+        )
         return git_flow_worktrees.ensure_flow_worktree_off_default(shared_ref_worktree, intent_slug, None)
     return shared_ref_worktree
 
 
-def _intent_row(worktree: str, plan_branch: str) -> dict:
+def _recorded_intent_value(worktree: str, plan_branch: str, *, field: str, fallback: str) -> str:
     intent = plan_branch.split("/", 1)[0]
     rows = read_merged_rows_at_ref(worktree, f"origin/{plan_branch}", "intents.jsonl")
-    return next((row for row in reversed(rows) if from_branch_ref(str(row.get("branch") or "")) == intent), {})
+    recorded = next((row for row in reversed(rows) if from_branch_ref(str(row.get("branch") or "")) == intent), {})
+    return str(recorded.get(field) or fallback)
 
 
-def target_branch(worktree: str, plan_branch: str) -> str:
-    row = _intent_row(worktree, plan_branch)
-    return str(row.get("target_branch") or _DEFAULT_TARGET_BRANCH)
+target_branch = functools.partial(_recorded_intent_value, field="target_branch", fallback="main")
 
 
 def _push_branch_preserving_failure_exit(worktree: str, dispatch_exit_code: int) -> int:

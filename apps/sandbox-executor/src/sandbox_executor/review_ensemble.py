@@ -14,7 +14,6 @@ from typing import Any
 from sandbox_executor.agent_runner import AgentRunner, StandardAgentRunner, get_runner
 from sandbox_executor.budgets import Budgets, StageTimer, load_budgets
 from sandbox_executor.ensemble_size import DEFAULT_ENSEMBLE_SIZE as DEFAULT_ENSEMBLE_SIZE
-from sandbox_executor.folded_helpers import _any_reviewer_objects as _any_reviewer_objects
 from sandbox_executor.review_ensemble_parallel import (
     DEFAULT_REVIEWER_CONCURRENCY,
     dispatch_reviewers_concurrent,
@@ -32,6 +31,7 @@ from sandbox_executor.review_ensemble_support import (
     _clear_iteration,
     _command_builder,
     _contained_path,
+    _has_reviewer_objection,
     _iteration_dir_rel,
     _kept_from_partial_pass,
     _log_turn_completion,
@@ -91,6 +91,8 @@ __all__ = [
     "run_ensemble",
     "run_reviewer",
 ]
+
+_any_reviewer_objects = _has_reviewer_objection
 
 logger = logging.getLogger(__name__)
 

@@ -7,7 +7,6 @@ from datetime import UTC, datetime
 from typing import Any
 
 from sandbox_executor import flow_authorisation
-from sandbox_executor.flow import git_refs
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult
 from sandbox_executor.flow.dispatch import _dispatch_role, _stage_failure
 from sandbox_executor.flow.git_refs import (
@@ -199,8 +198,7 @@ class IntentStage:
         repo_dir = self.context.target_worktree
         if (failure := at_stage_boundary(self.context, FlowStage.INTENT, SyncBoundary.STAGE_START)) is not None:
             return failure
-        # why: the prefix fetch keeps its own lookup so the unfinished-intent fetch stays separately replaceable
-        fetch_error = git_refs._fetch_refspecs_error(repo_dir, [_branch_prefix_refspec(self.branch)])
+        fetch_error = _fetch_refspecs_error(repo_dir, [_branch_prefix_refspec(self.branch)])
         if fetch_error is not None:
             return _stage_failure(
                 self.context,
@@ -268,7 +266,7 @@ class IntentStage:
                 f"Intent stage failed: {push_error}",
                 intent_branch=self.intent_branch,
             )
-        fetch_error = git_refs._fetch_refspecs_error(repo_dir, [_branch_prefix_refspec(self.branch)])
+        fetch_error = _fetch_refspecs_error(repo_dir, [_branch_prefix_refspec(self.branch)])
         if fetch_error is not None:
             return _stage_failure(
                 self.context,

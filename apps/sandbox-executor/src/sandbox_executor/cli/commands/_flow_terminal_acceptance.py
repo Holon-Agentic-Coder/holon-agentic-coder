@@ -21,6 +21,7 @@ _CLOSING_ISSUE_NUM_RE = re.compile(r"#?(\d+)\s*$")
 _ISSUE_COMMENT_URL_RE = re.compile(r"issuecomment-(\d+)")
 _WORD_RE = re.compile(r"[a-zA-Z_][a-zA-Z0-9_]*")
 _TEST_CI_KEYWORDS = frozenset({"pytest", "tests", "test", "ci", "lint", "check"})
+_COMMENTS_ENDPOINT = "repos/{owner}/{repo}/issues/comments"
 _CLOSING_KEYWORDS = r"(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)"
 
 
@@ -97,11 +98,6 @@ def _extract_symbol_tokens(text: str, path_tokens: list[str]) -> list[str]:
     return list(dict.fromkeys(tokens))
 
 
-def _has_test_ci_keyword(text: str) -> bool:
-    keywords = {word.lower() for word in _WORD_RE.findall(text)}
-    return bool(keywords & _TEST_CI_KEYWORDS)
-
-
 def _extract_reused_path_tokens(text: str, path_tokens: list[str]) -> set[str]:
     path_set = set(path_tokens)
     cleaned = _URL_RE.sub(" ", text)
@@ -116,7 +112,11 @@ def _needs_full_diff(raw_boxes: list[dict[str, Any]]) -> bool:
         paths = _extract_path_tokens(text)
         if paths and _extract_reused_path_tokens(text, paths):
             return True
-        if not paths and not _has_test_ci_keyword(text) and _extract_symbol_tokens(text, paths):
+        if (
+            not paths
+            and _TEST_CI_KEYWORDS.isdisjoint(map(str.lower, _WORD_RE.findall(text)))
+            and _extract_symbol_tokens(text, paths)
+        ):
             return True
     return False
 
@@ -175,7 +175,7 @@ def _evaluate_box(
             else f"missing changed path: {missing}"
         )
         return (False, reason) if missing else (True, "changed_path_matched")
-    if _has_test_ci_keyword(text):
+    if not _TEST_CI_KEYWORDS.isdisjoint(map(str.lower, _WORD_RE.findall(text))):
         return (ci_green, "ci_green" if ci_green else "ci_not_green")
     if symbols := _extract_symbol_tokens(text, path_tokens):
         if diff_text is None:
@@ -191,11 +191,6 @@ def _tick_markdown_lines(markdown: str, line_indices: set[int]) -> str:
         if 0 <= index < len(lines):
             lines[index] = lines[index].replace("[ ]", "[x]", 1)
     return "".join(lines)
-
-
-def _patch_comment(adapter: GitHubAdapter, comment_id: str, body: str) -> None:
-    comment_ref = f"repos/{{owner}}/{{repo}}/issues/comments/{comment_id}"
-    adapter.gh(["api", "-X", "PATCH", comment_ref, "-f", f"body={body}"])
 
 
 def _newly_met_comment_indices(evaluated: list[dict[str, Any]]) -> dict[str, set[int]]:
@@ -217,7 +212,8 @@ def _sync_issue_ticks(
     for comment in issue_data.get("comments") or []:
         cid = _comment_numeric_id(comment) if isinstance(comment, dict) else None
         if cid and cid in comment_updates:
-            _patch_comment(adapter, cid, _tick_markdown_lines(str(comment.get("body") or ""), comment_updates[cid]))
+            ticked = _tick_markdown_lines(str(comment.get("body") or ""), comment_updates[cid])
+            adapter.gh(["api", "-X", "PATCH", f"{_COMMENTS_ENDPOINT}/{cid}", "-f", f"body={ticked}"])
 
 
 def _sync_resolution_comment(
@@ -238,7 +234,7 @@ def _sync_resolution_comment(
         if str(comment.get("body") or "").strip() == body.strip():
             return
         if cid := _comment_numeric_id(comment):
-            _patch_comment(adapter, cid, body)
+            adapter.gh(["api", "-X", "PATCH", f"{_COMMENTS_ENDPOINT}/{cid}", "-f", f"body={body}"])
             return
         break
     adapter.gh(["issue", "comment", str(issue_number), "--body", body])

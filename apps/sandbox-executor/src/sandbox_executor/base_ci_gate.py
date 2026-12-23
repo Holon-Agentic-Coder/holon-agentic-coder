@@ -75,27 +75,12 @@ def _git_stdout(repo_dir: str, args: list[str]) -> str | None:
     return output or None
 
 
-def git_origin_url(repo_dir: str) -> str | None:
-    origin_args = ["remote", "get-url", "origin"]
-    return _git_stdout(repo_dir, origin_args)
-
-
 def fetch_origin_base(repo_dir: str, branch: str) -> bool:
     refspec = f"+refs/heads/{branch}:refs/remotes/origin/{branch}"
     try:
         return run_git(["fetch", "--quiet", "origin", refspec], cwd=repo_dir, check=False).returncode == 0
     except OSError:
         return False
-
-
-def origin_base_head_sha(repo_dir: str, branch: str) -> str | None:
-    commit_ref = f"refs/remotes/origin/{branch}^{{commit}}"
-    return _git_stdout(repo_dir, ["rev-parse", "--verify", "--quiet", commit_ref])
-
-
-def starting_base_head_sha(repo_dir: str, branch: str) -> str | None:
-    origin_branch_ref = f"refs/remotes/origin/{branch}"
-    return _git_stdout(repo_dir, ["merge-base", "HEAD", origin_branch_ref])
 
 
 def pending_wait_seconds(env: Mapping[str, str] | None = None) -> int:
@@ -109,13 +94,17 @@ def pending_wait_seconds(env: Mapping[str, str] | None = None) -> int:
 
 @dataclass(frozen=True)
 class BaseCiSeams:
-    origin_url: OriginUrlReader = git_origin_url
+    origin_url: OriginUrlReader = lambda repo_dir: _git_stdout(repo_dir, ["remote", "get-url", "origin"])
     fetch: BaseFetcher = fetch_origin_base
-    head_sha: BaseHeadReader = origin_base_head_sha
+    head_sha: BaseHeadReader = lambda repo_dir, branch: _git_stdout(
+        repo_dir, ["rev-parse", "--verify", "--quiet", f"refs/remotes/origin/{branch}^{{commit}}"]
+    )
     probe: HeadChecksProbe | None = None
     clock: Callable[[], float] = time.monotonic
     sleep: Callable[[float], None] = time.sleep
-    starting_base_sha: BaseHeadReader = starting_base_head_sha
+    starting_base_sha: BaseHeadReader = lambda repo_dir, branch: _git_stdout(
+        repo_dir, ["merge-base", "HEAD", f"refs/remotes/origin/{branch}"]
+    )
     pending_seconds: Callable[[], int] = pending_wait_seconds
     capacity: CapacityRerun | None = None
 

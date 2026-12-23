@@ -20,8 +20,7 @@ RunGh = Callable[[list[str], str | None], "subprocess.CompletedProcess[str]"]
 
 class ReviewTargetError(RuntimeError):
     def __init__(self, message: str) -> None:
-        redacted = redact_agent_secrets(message)
-        super().__init__(redacted)
+        super().__init__(redact_agent_secrets(message))
 
 
 @dataclass(frozen=True)

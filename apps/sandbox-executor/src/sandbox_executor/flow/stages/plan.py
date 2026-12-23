@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import time
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, cast
@@ -45,7 +46,7 @@ from sandbox_executor.flow.stages.touch_set_widening import (
 from sandbox_executor.flow.target_sync_hooks import at_stage_boundary, consume_target_merge_notice
 from sandbox_executor.flow.target_sync_result import SyncBoundary
 from sandbox_executor.flow_guard import SKIP_PUSH_DISPATCH_ERROR
-from sandbox_executor.intent_refresh import ENGINE_RECORDED_STAGE_KEY, is_engine_recorded_expansion
+from sandbox_executor.intent_refresh import ENGINE_RECORDED_STAGE_KEY
 from sandbox_executor.ledger import build_plan_id, read_merged_rows_at_ref
 from sandbox_executor.naming import MissingTickerError, model_code, ticker_for
 from sandbox_executor.plan_attempt import settle_failed_plan_attempt, snapshot_plan_attempt
@@ -259,7 +260,7 @@ class PlanStage:
         if refusals := _excluded_path_refusals(intent_data, out_of_scope):
             message = _plan_exclusion_failure_message(self.plan_branch, refusals)
         elif not any(
-            is_engine_recorded_expansion(item) and item.get(ENGINE_RECORDED_STAGE_KEY) == _EXECUTE_WIDENING_STAGE
+            isinstance(item, Mapping) and item.get(ENGINE_RECORDED_STAGE_KEY) == _EXECUTE_WIDENING_STAGE
             for item in _stored_expansions(intent_data)
         ):
             message = plan_scope_guard._plan_scope_failure_message(self.plan_branch, out_of_scope)

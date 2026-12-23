@@ -98,9 +98,7 @@ def _run_calibrate_sync(context: FlowContext) -> tuple[SyncResult, str]:
     target_branch = context.target_branch
     noop = SyncResult("unchanged", "", "", "")
     worktree, branch = context.target_worktree, context.execution_branch or ""
-    if context.dry_run or not (branch and worktree and os.path.isdir(worktree)):
-        return noop, target_branch
-    if not _hooks._rev_sha(worktree, f"origin/{target_branch}"):
+    if context.dry_run or not branch or not _hooks._syncable_target_sha(worktree, target_branch):
         return noop, target_branch
     if _resolve_branch_ref(worktree, branch, prefer_remote=True) is None:
         return noop, target_branch

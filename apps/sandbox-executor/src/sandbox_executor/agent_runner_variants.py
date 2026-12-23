@@ -77,8 +77,7 @@ class AntigravityAgentRunner(StandardAgentRunner):
 
     # why: resolver turns run through run_turn, which decodes stream-json into plain text and token usage.
     def build_command(self, prompt: str, model_name: str) -> list[str]:
-        command = self.compose_cmd(model_name, prompt, stream_json=True)
-        return command
+        return self.compose_cmd(model_name, prompt, stream_json=True)
 
 
 class PiAgentRunner(StandardAgentRunner):

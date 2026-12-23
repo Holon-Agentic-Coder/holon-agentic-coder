@@ -338,3 +338,32 @@ def test_current_sandbox_executor_tree_passes_ratchet_and_private_cooldown_wrapp
     assert [f"{finding.path}:{finding.lineno} {finding.name}" for finding in wrappers] == []
     for removed_helper in ("_safe_filename", "_canonical_model", "_is_valid_timestamp"):
         assert not hasattr(preflight_cooldown, removed_helper)
+
+
+def test_every_justified_seam_names_a_wrapper_the_checker_would_report(monkeypatch: pytest.MonkeyPatch) -> None:
+    seams = dict(check_shallow_wrappers.JUSTIFIED_SEAMS)
+    monkeypatch.setattr(check_shallow_wrappers, "JUSTIFIED_SEAMS", {})
+
+    report = check_shallow_wrappers.evaluate_ratchet(
+        check_shallow_wrappers.DEFAULT_SCAN_ROOTS, base_root=check_shallow_wrappers.REPO_ROOT, skip_missing=True
+    )
+
+    reported = sorted(f"{finding.path}::{finding.name}" for finding in report.wrappers)
+    assert reported == sorted(f"{seam.split('::')[0]}::{seam.split('.')[-1].split('::')[-1]}" for seam in seams)
+    assert all(reason.strip() for reason in seams.values())
+
+
+def test_a_justified_seam_exempts_only_its_own_class_member(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (tmp_path / "seams.py").write_text(
+        "class Kept:\n    def forward(self, x):\n        return helper(x)\n\n\n"
+        "class Reported:\n    def forward(self, x):\n        return helper(x)\n\n\n"
+        "def forward(x):\n    return helper(x)\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(check_shallow_wrappers, "JUSTIFIED_SEAMS", {"seams.py::Kept.forward": "framework hook"})
+
+    report = check_shallow_wrappers.evaluate_ratchet(tmp_path)
+
+    assert report.total_functions == 3
+    assert [finding.lineno for finding in report.wrappers] == [7, 11]
+    assert not report.passed

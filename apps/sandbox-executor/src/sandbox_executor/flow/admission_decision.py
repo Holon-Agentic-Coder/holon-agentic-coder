@@ -30,10 +30,10 @@ from sandbox_executor.flow.in_flight_liveness import (
     host_process_commands,
     remote_branches,
 )
-from sandbox_executor.flow.shallow_wrapper_helpers import lineage_root
 from sandbox_executor.flow.whole_tree_ratchets import WholeTreeRatchets, load_whole_tree_ratchets
 from sandbox_executor.flow.worktree_checkpoints import WorktreeCheckpoint
 from sandbox_executor.git_paths import GENERATED_PATHS
+from sandbox_executor.ref_names import lineage_root
 from sandbox_executor.touch_set import TouchSet
 from sandbox_executor.touch_set_overlap import TouchSetOnBase, changed_files_overlap, declared_overlap
 

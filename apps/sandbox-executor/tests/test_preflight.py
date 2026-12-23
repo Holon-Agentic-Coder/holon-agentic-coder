@@ -392,7 +392,7 @@ def test_probe_without_any_credential_reports_not_logged_in_without_calling(prob
     res = run_preflight_probe("claude-agent", "claude-opus-5-5", runner_fn=runner_fn)
     assert res.status is PreflightStatus.NOT_LOGGED_IN
     for text in (res.hint, res.output_excerpt):
-        assert claude_keychain.store_command() in text
+        assert claude_keychain.secret_store().store_command in text
         assert "claude setup-token" in text
         assert ".holon/secrets" not in text
     assert "HOLON_AGENT_KEY" not in res.hint

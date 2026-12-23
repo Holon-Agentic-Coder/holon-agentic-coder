@@ -2,14 +2,15 @@ from __future__ import annotations
 
 from dataclasses import replace
 from functools import partial
+from types import SimpleNamespace
 
 import pytest
+from sandbox_executor.flow.review.loop_state import _apply_resolver_outcome, _ReviewLoopState
 from sandbox_executor.flow.review.verdict import _finding_outcome_blockers
 from sandbox_executor.review_finding_outcomes import (
     REQUIRED_VERDICTS,
     is_disposed,
     verdict_count_ok,
-    with_commit,
 )
 from sandbox_executor.review_report import FindingDisposition, FindingRow
 
@@ -94,18 +95,26 @@ def test_a_failed_reviewer_returns_no_verdict() -> None:
     ]
 
 
-def test_with_commit_stamps_only_applied_fixes_that_lack_a_commit() -> None:
-    applied, kept, rejected = with_commit(
-        [
+def test_a_pushed_resolution_stamps_only_applied_fixes_that_lack_a_commit() -> None:
+    outcome = SimpleNamespace(
+        dispositions=[
             nit_outcome("applied"),
             mutant_outcome("applied", commit_sha="own"),
             later_outcome("rejected", rejection_reason="inaccurate"),
         ],
-        "pushed",
+        pushed=True,
+        head_sha="pushed",
     )
 
-    assert (applied.commit_sha, kept.commit_sha, rejected.commit_sha) == ("pushed", "own", None)
+    transition = _apply_resolver_outcome(_ReviewLoopState(1, 1, 1, 1), outcome, [], "before")
+
+    assert [d.commit_sha for d in transition.to_record] == ["pushed", "own"]
+    assert [d.commit_sha for d in transition.rejected_now] == [None]
 
 
-def test_with_commit_leaves_an_unpushed_fix_without_a_commit() -> None:
-    assert not is_disposed(*with_commit([nit_outcome("applied")], None))
+def test_an_unpushed_resolution_leaves_an_applied_fix_without_a_commit() -> None:
+    outcome = SimpleNamespace(dispositions=[nit_outcome("applied")], pushed=False, head_sha="before")
+
+    transition = _apply_resolver_outcome(_ReviewLoopState(1, 1, 1, 1), outcome, [], "before")
+
+    assert not is_disposed(*transition.to_record)

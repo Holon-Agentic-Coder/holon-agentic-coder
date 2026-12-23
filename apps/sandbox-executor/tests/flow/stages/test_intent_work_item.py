@@ -416,17 +416,21 @@ def test_a_failing_fetch_of_the_unfinished_intent_branches_refuses_with_the_name
     host, origin = flow_repos
     agents = FakeRoleAgents(tmp_path, origin)
     first_id = _unfinished_first_cut(host, agents)
+    unfinished_refspecs = [f"+refs/heads/{first_id}/_:refs/remotes/origin/{first_id}/_"]
+    real_fetch = intent_module._fetch_refspecs_error
     fetched: list[list[str]] = []
 
-    def _fetch_fails(repo_dir: str, refspecs: list[str]) -> str:
+    def _unfinished_fetch_fails(repo_dir: str, refspecs: list[str]) -> str | None:
         fetched.append(refspecs)
-        return "fatal: the remote end hung up unexpectedly"
+        if refspecs == unfinished_refspecs:
+            return "fatal: the remote end hung up unexpectedly"
+        return real_fetch(repo_dir, refspecs)
 
-    monkeypatch.setattr(intent_module, "_fetch_refspecs_error", _fetch_fails)
+    monkeypatch.setattr(intent_module, "_fetch_refspecs_error", _unfinished_fetch_fails)
 
     _second, failure = _establish(host, agents, "second-cut")
 
     assert failure is not None and failure.status is StageStatus.FAILED
     assert "the unfinished intent branches could not be fetched: fatal: the remote end hung up" in (failure.error or "")
-    assert fetched == [[f"+refs/heads/{first_id}/_:refs/remotes/origin/{first_id}/_"]]
+    assert fetched.count(unfinished_refspecs) == 1
     assert agents.roles() == ["intent-creator"]

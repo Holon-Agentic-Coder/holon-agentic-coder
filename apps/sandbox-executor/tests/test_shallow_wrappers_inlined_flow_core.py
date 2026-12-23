@@ -5,7 +5,7 @@ import tempfile
 from pathlib import Path
 
 import pytest
-from sandbox_executor.flow.shallow_wrapper_helpers import execution_id_of, lineage_root
+from sandbox_executor.ref_names import execution_id_of, lineage_root
 
 from scripts import check_shallow_wrappers
 
@@ -37,9 +37,8 @@ REMOVED_WRAPPERS_BY_MODULE: dict[str, frozenset[str]] = {
     "telemetry.py": frozenset({"_is_token_count"}),
 }
 
-# why: neither is a one-statement body, so the checker cannot see them; these stay on purpose.
+# why: it holds two statements, so the checker cannot see it; it stays on purpose.
 REMAINING_FORWARDERS_BY_MODULE: dict[str, dict[str, str]] = {
-    "lazy_exports.py": {"__dir__": "PEP 562 module hook called by dir(), so it has no call site to inline into"},
     "target_sync_hooks.py": {
         "at_turn_boundary": "drops the turn index for flow/pipeline_replan.py and flow/stages/children.py"
     },

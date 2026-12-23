@@ -64,8 +64,7 @@ class AgentRunner:
         raise NotImplementedError
 
     def build_command(self, prompt: str, model_name: str) -> list[str]:
-        command = self.compose_cmd(model_name, prompt)
-        return command
+        return self.compose_cmd(model_name, prompt)
 
     def get_version(self) -> str:
         raise NotImplementedError

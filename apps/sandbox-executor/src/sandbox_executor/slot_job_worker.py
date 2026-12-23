@@ -37,6 +37,7 @@ _THEMATIC_BREAK = re.compile(r"^ {0,3}([-*_])(?: *\1){2,}$")
 _HEADING_QUOTE_OR_HTML = re.compile(r"^ {0,3}(?:#{1,6}(?: |$)|[<>])")
 _HTML_OR_AUTOLINK = re.compile(r"^ {0,3}<")
 _SETEXT_UNDERLINE = re.compile(r"^ {0,3}(?:=+|-+)$")
+_TABLE_DELIMITER = re.compile(r"^[\s|:]*-[\s|:-]*$")
 _INDENTED_CODE = " " * 4
 _TAB_WIDTH = 4
 _UNTICKED_MARK = " "
@@ -183,21 +184,41 @@ def _leaves_paragraph_open(content: str, in_paragraph: bool) -> bool:
     return bool(content) and not _starts_block(content) and (in_paragraph or not content.startswith(_INDENTED_CODE))
 
 
+def _leaves_table_open(content: str, in_paragraph: bool, in_table: bool) -> bool:
+    return in_paragraph and (in_table or _TABLE_DELIMITER.match(content) is not None)
+
+
+def _may_be_misread(content: str, in_paragraph: bool, in_table: bool) -> bool:
+    # why: a leading < may wrap a paragraph or open raw HTML
+    if _HTML_OR_AUTOLINK.match(content):
+        return True
+    # why: a table is no paragraph, so there any list marker opens an item and a setext underline is one more row
+    patterns = (_LIST_MARKER, _SETEXT_UNDERLINE) if in_paragraph and in_table else ()
+    return not _THEMATIC_BREAK.match(content) and any(pattern.match(content) for pattern in patterns)
+
+
+def _enclosing_offsets(item_offsets: list[int], indent: int) -> list[int]:
+    return [offset for offset in item_offsets if offset <= indent]
+
+
 def _lines_outside_fences(markdown: str) -> list[str]:
     lines: list[str] = []
     item_offsets = [0]
     open_fence: str | None = None
     fence_indent = 0
-    in_paragraph = in_empty_item = False
+    in_paragraph = in_table = in_empty_item = False
     all_lines = _LINE_ENDING.split(markdown)
     for index, line in enumerate(all_lines):
         text = line.expandtabs(_TAB_WIDTH).rstrip(" ")
         _end_empty_item(text, item_offsets, in_empty_item)
         indent = _indent(text, item_offsets[-1])
         if indent < item_offsets[-1]:
-            enclosing = [offset for offset in item_offsets if offset <= indent]
+            enclosing = _enclosing_offsets(item_offsets, indent)
             # why: a paragraph wrapped left of its list item's content still belongs to the item
             if in_paragraph and not _starts_block(text[enclosing[-1] :]):
+                # why: a table row cannot wrap left of its item, so no fence after such a line is trusted
+                if in_table:
+                    return lines + all_lines[index:]
                 lines.append(line)
                 continue
             # why: any other line left of a list item's content ends the item and any fence still open in it
@@ -212,10 +233,11 @@ def _lines_outside_fences(markdown: str) -> list[str]:
             continue
         content, in_paragraph = _enter_list_items(content, item_offsets, in_paragraph)
         in_empty_item = 0 < len(text) < item_offsets[-1]
-        # why: a leading < may wrap a paragraph or open raw HTML, so no fence after it is trusted to hide a criterion
-        if _HTML_OR_AUTOLINK.match(content):
+        # why: no fence after a line that may be misread is trusted to hide a criterion
+        if _may_be_misread(content, in_paragraph, in_table):
             return lines + all_lines[index:]
         open_fence, fence_indent = _opened_fence(content), indent
+        in_table = _leaves_table_open(content, in_paragraph, in_table)
         in_paragraph = _leaves_paragraph_open(content, in_paragraph)
         if open_fence is None:
             lines.append(line)

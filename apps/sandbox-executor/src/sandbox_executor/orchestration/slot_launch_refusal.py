@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import sys
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 
 from sandbox_executor.orchestration.slot_card_launcher import newest_launch_capture
@@ -80,20 +80,24 @@ class SlotLaunchRefusals:
         # why: a passing readiness check clears the card's record in the main store, so the count lives in its own
         self._store = store_type(self._state_dir / LAUNCH_REFUSALS_DIR, stage_log=card_stages.log)
 
-    def settle_launch(self, attempt: CardAttempt, alive: bool, *, staged: bool, child_env: Mapping[str, str]) -> None:
+    def settled_launch(
+        self, attempt: CardAttempt, launch: Callable[[], bool], *, staged: bool, child_env: Mapping[str, str]
+    ) -> bool:
         row, entry, now = attempt.row, attempt.entry, attempt.now
-        if alive:
+        earlier_capture = newest_launch_capture(self._state_dir, row.slot_id, entry.entry_id)
+        if launch():
             self._card_stages.launch_recorded(row, entry, None, now, staged=staged)
             if staged:
                 self._store.record_success(entry.entry_id)
-            return
+            return True
         if not staged:
             self._card_stages.launch_recorded(row, entry, REASON_LAUNCH_REFUSED, now, staged=False)
-            return
-        detail = refusal_detail(self._echoed_capture(attempt), child_env)
+            return False
+        detail = refusal_detail(self._echoed_capture(attempt, earlier_capture), child_env)
         self._card_stages.launch_recorded(row, entry, detail, now, staged=True)
         fingerprint = card_input_fingerprint(entry, attempt.card_payload, self._readiness)
         self._store.record_failure(entry.entry_id, CardFailure(CAUSE_LAUNCH_REFUSED, detail, fingerprint, row), now)
+        return False
 
     def split_held(
         self, entries: Iterable[WorkEntry], cards_by_id: Mapping[str, Mapping[str, object]], now: float
@@ -105,10 +109,13 @@ class SlotLaunchRefusals:
         )
         return launchable, held_rows
 
-    def _echoed_capture(self, attempt: CardAttempt) -> str:
+    def _echoed_capture(self, attempt: CardAttempt, earlier_capture: Path | None) -> str:
         capture = newest_launch_capture(self._state_dir, attempt.row.slot_id, attempt.entry.entry_id)
+        # why: a launch that could not create its capture leaves an earlier launch's as the newest
+        if capture is None or capture == earlier_capture:
+            return ""
         try:
-            captured_text = capture.read_text(encoding="utf-8", errors="replace") if capture is not None else ""
+            captured_text = capture.read_text(encoding="utf-8", errors="replace")
         except OSError:
             return ""
         if captured_text:

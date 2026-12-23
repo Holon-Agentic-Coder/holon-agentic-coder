@@ -150,7 +150,8 @@ class CardFlowLauncher(SubprocessLauncher):
         intent_path, coverage_path = self._intent_files(entry)
         slug = card_flow_slug(row.slot_id, entry.entry_id)
         try:
-            # why: the capture exists before anything can refuse, so the newest capture is always this launch's own
+            # why: the capture is opened before anything else can refuse, so only a launch that cannot create its
+            # why: capture leaves an earlier launch's as the newest
             with self._next_capture(slug).open("wb") as launch_stderr:
                 intent = _read_intent(intent_path)
                 if intent is None:

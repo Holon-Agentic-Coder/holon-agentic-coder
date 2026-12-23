@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import errno
 import json
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -186,6 +187,23 @@ def test_a_child_that_wrote_nothing_keeps_the_bare_launch_refused_detail(
     assert harness.launch_details() == [("stopped", "launch refused")]
     assert capsys.readouterr().err == " \n\n"
     assert harness.refusals.load()[_CARD].attempts == 1
+
+
+def _no_room_for_a_capture(launcher: CardFlowLauncher, slug: str) -> Path:
+    raise OSError(errno.ENOSPC, "No space left on device")
+
+
+def test_a_launch_that_cannot_create_its_capture_never_repeats_an_earlier_refusal_text(
+    harness: _Harness, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    harness.pass_after()
+    assert capsys.readouterr().err == f"{_REFUSAL}\n"
+    monkeypatch.setattr(CardFlowLauncher, "_next_capture", _no_room_for_a_capture)
+    harness.pass_after(_PAST_BACK_OFF)
+    assert harness.launch_details() == [("stopped", _REFUSAL), ("stopped", "launch refused")]
+    assert capsys.readouterr().err == ""
+    assert harness.spawn.launches == 1
+    assert harness.refusals.load()[_CARD].attempts == 2
 
 
 def test_a_long_refusal_is_cut_to_its_last_lines_and_the_length_bound() -> None:

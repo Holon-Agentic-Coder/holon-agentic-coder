@@ -291,12 +291,10 @@ class SlotOrchestrator:
             return None
         launch_env = _child_env(row.env_var_names)
         start = functools.partial(start_child, self._seams.launcher, row, entry, launch_env)
-        alive = survived_launch(
-            start, self._flow_state_dir, row.slot_id, functools.partial(self._seams.sleep, self._grace_seconds)
-        )
+        wait = functools.partial(self._seams.sleep, self._grace_seconds)
+        launch = functools.partial(survived_launch, start, self._flow_state_dir, row.slot_id, wait)
         staged = isinstance(self._seams.launcher, CardLauncher) and card_id_for_entry(entry.entry_id) is not None
-        self._launch_refusals.settle_launch(attempt, alive, staged=staged, child_env=launch_env)
-        if not alive:
+        if not self._launch_refusals.settled_launch(attempt, launch, staged=staged, child_env=launch_env):
             release_card_lease(self._lease_dir, row.slot_id)
             return None
         self._card_moves.record(EVENT_LAUNCH, entry.entry_id, row.slot_id, now)

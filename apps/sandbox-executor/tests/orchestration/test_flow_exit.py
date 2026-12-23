@@ -1,13 +1,21 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import pytest
 from sandbox_executor.orchestration.flow_exit import (
+    LAUNCHED,
+    LAUNCHING,
     classify_flow_exit,
+    confirm_launching,
     flow_state_path,
+    launch_record_path,
     read_flow_state,
+    record_launching,
+    recorded_launch,
+    slot_state_path,
 )
 
 
@@ -81,3 +89,66 @@ def test_classification_reads_no_log_text_anywhere(tmp_path: Path) -> None:
     classification = classify_flow_exit(read_flow_state(tmp_path / "state", "slot-1"), 0)
     assert classification.action == "requeue_resume"
     assert not hasattr(classification, "cause")
+
+
+def _confirm_launch(state_dir: Path, slot_id: str, state_path: Path) -> None:
+    record_launching(state_dir, slot_id, state_path)
+    confirm_launching(state_dir, slot_id)
+
+
+def test_without_a_launch_record_the_plain_slot_path_applies(tmp_path: Path) -> None:
+    assert recorded_launch(tmp_path, "slot-1") is None
+    assert flow_state_path(tmp_path, "slot-1") == slot_state_path(tmp_path, "slot-1") == tmp_path / "state-slot-1.json"
+
+
+def test_only_a_confirmed_launch_record_is_followed(tmp_path: Path) -> None:
+    launched_state = tmp_path / "flow-slot-1-c42" / "state-slot-1-c42.json"
+    record_launching(tmp_path / "state", "slot-1", launched_state)
+    assert flow_state_path(tmp_path / "state", "slot-1") == slot_state_path(tmp_path / "state", "slot-1")
+    confirm_launching(tmp_path / "state", "slot-1")
+    assert flow_state_path(tmp_path / "state", "slot-1") == launched_state
+    assert not launch_record_path(tmp_path / "state", "slot-1", LAUNCHING).exists()
+
+
+def test_a_state_file_older_than_the_launch_reads_as_absent_until_it_is_rewritten(tmp_path: Path) -> None:
+    launched_state = tmp_path / "state-slot-1-c42.json"
+    launched_state.write_text(json.dumps({"status": "halted"}), encoding="utf-8")
+    os.utime(launched_state, ns=(1_000, 1_000))
+    _confirm_launch(tmp_path / "state", "slot-1", launched_state)
+    assert read_flow_state(tmp_path / "state", "slot-1") is None
+    launched_state.write_text(json.dumps({"status": "ready"}), encoding="utf-8")
+    os.utime(launched_state, ns=(2_000, 2_000))
+    assert read_flow_state(tmp_path / "state", "slot-1") == {"status": "ready"}
+
+
+@pytest.mark.parametrize(
+    "record_text",
+    [
+        "{half",
+        "[]",
+        json.dumps({"state_path": "flow/state-other.json", "stale_mtime_ns": 0}),
+        json.dumps({"state_path": "/flow/secrets.json", "stale_mtime_ns": 0}),
+        json.dumps({"state_path": "/flow/state-other.json\n", "stale_mtime_ns": 0}),
+        json.dumps({"state_path": "/flow/state-other.json", "stale_mtime_ns": "0"}),
+        json.dumps({"state_path": "/flow/state-other.json", "stale_mtime_ns": True}),
+        json.dumps({"state_path": 7, "stale_mtime_ns": 0}),
+    ],
+)
+def test_an_invalid_launch_record_falls_back_to_the_plain_slot_path(tmp_path: Path, record_text: str) -> None:
+    launch_record_path(tmp_path, "slot-1", LAUNCHED).write_text(record_text, encoding="utf-8")
+    _write_state(tmp_path, "slot-1", {"status": "ready"})
+    assert flow_state_path(tmp_path, "slot-1") == slot_state_path(tmp_path, "slot-1")
+    assert read_flow_state(tmp_path, "slot-1") == {"status": "ready"}
+
+
+def test_slot_ids_that_differ_only_in_a_dot_keep_separate_launch_records(tmp_path: Path) -> None:
+    _confirm_launch(tmp_path, "a.b", tmp_path / "state-dotted.json")
+    _confirm_launch(tmp_path, "a-b", tmp_path / "state-hyphenated.json")
+    assert flow_state_path(tmp_path, "a.b").name == "state-dotted.json"
+    assert flow_state_path(tmp_path, "a-b").name == "state-hyphenated.json"
+
+
+def test_confirming_a_launch_without_a_record_restores_the_plain_slot_path(tmp_path: Path) -> None:
+    _confirm_launch(tmp_path, "slot-1", tmp_path / "state-slot-1-c42.json")
+    confirm_launching(tmp_path, "slot-1")
+    assert flow_state_path(tmp_path, "slot-1") == slot_state_path(tmp_path, "slot-1")

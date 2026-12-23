@@ -24,6 +24,7 @@ EVIDENCE = PullRequestEvidence(
 WITHOUT_TEST_FILE = replace(EVIDENCE, changed_paths=("src/feature.py", "src/contest/latest.py"))
 CI_NOT_GREEN = replace(EVIDENCE, ci_green=False)
 GENERAL_CRITERION = "General readiness verified"
+STRUCK_IN_THE_MIDDLE = "General ~~draft~~ readiness verified"
 INTENT_CRITERIA = (
     "Ensure automated checks refuse moving a card to `In review` unless every acceptance criterion has been verified"
     " against its PR diff(s) (each met one ticked with a comment citing PR + head SHA, each unmet one named with why"
@@ -191,14 +192,36 @@ def test_an_attested_tick_is_met_even_when_the_intent_does_not_list_the_criterio
     assert criterion_verdict(GENERAL_CRITERION, True, WITH_INTENT) == (False, NOT_IN_INTENT_REASON)
 
 
+@pytest.mark.parametrize(
+    "listed_or_quoted",
+    [STRUCK_IN_THE_MIDDLE, "General readiness verified."],
+    ids=["with_the_struck_wording", "live_wording_only"],
+)
+def test_a_criterion_struck_in_the_middle_is_matched_on_its_live_wording_by_the_intent_and_by_a_comment(
+    listed_or_quoted: str,
+) -> None:
+    listed = replace(EVIDENCE, intent_criteria=(listed_or_quoted,))
+    quoted = replace(listed, attesting_comments=(f"> {listed_or_quoted}\n\nPR #41 at head abc1234",))
+
+    assert criterion_verdict(STRUCK_IN_THE_MIDDLE, False, listed) == (False, NO_CHECKABLE_EVIDENCE_REASON)
+    assert criterion_verdict(GENERAL_CRITERION, False, listed) == (False, NO_CHECKABLE_EVIDENCE_REASON)
+    assert criterion_verdict(STRUCK_IN_THE_MIDDLE, True, quoted) == (True, ATTESTED_REASON)
+    assert criterion_verdict("General draft readiness verified", True, quoted) == (False, NOT_IN_INTENT_REASON)
+
+
 def test_a_criterion_is_superseded_only_when_no_live_wording_follows_its_struck_start() -> None:
     assert is_superseded("~~Add `src/old.py`~~ superseded by #12")
     assert is_superseded("~~Add `src/old.py`~~ (Superseded by `src/new.py`)")
     assert is_superseded("~~Add `src/old.py`~~")
     assert is_superseded("~~Add `src/old.py`~~ (slice: #11)")
+    assert is_superseded("~~Add `src/old.py`~~ _superseded by #9_")
+    assert is_superseded("~~Add `src/old.py`~~ _superseded_")
+    assert is_superseded("~~Add `src/old.py`~~ __Superseded__ (slice: #11)")
     assert not is_superseded("~~Add~~ Update `src/feature.py`")
     assert not is_superseded("~~Add~~ Create src/x.py")
     assert not is_superseded("~~old~~ new wording")
+    assert not is_superseded("~~Add~~ superseded_paths stay listed")
+    assert not is_superseded("~~Add~~ _supersededness_ is reported")
     assert not is_superseded("Keep the ~~old~~ new wording in `src/feature.py`")
     assert not is_superseded("Superseded criteria are ~~never~~ not counted")
 

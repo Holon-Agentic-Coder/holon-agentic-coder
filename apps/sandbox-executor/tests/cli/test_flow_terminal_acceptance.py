@@ -808,6 +808,48 @@ def test_the_issue_section_names_where_each_unmet_criterion_is_delivered_and_ski
     ]
 
 
+def test_superseding_the_last_unmet_criterion_replaces_the_section_and_comment_of_the_earlier_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gh = RecordingGh(head_sha="1111aaaa", issue_body="- [ ] Add `src/dropped.py`\n")
+    _wire_gate(monkeypatch, gh)
+    ctx = _make_context(tmp_path)
+    rerun_result: dict[str, Any] = {}
+
+    assert apply_terminal_gate(ctx, 0, {}) == 0
+    assert "`1111aaaa`\n\nPartial: 0 of 1 acceptance criteria met" in gh.issue_body
+    superseded = "- [ ] ~~Add `src/dropped.py`~~ _superseded by #9_\n"
+    gh.issue_body = gh.issue_body.replace("- [ ] Add `src/dropped.py`\n", superseded)
+    gh.head_sha = "2222bbbb"
+    assert apply_terminal_gate(ctx, 0, rerun_result) == 0
+
+    section, _, criteria = gh.issue_body.partition("<!-- holon-pull-request-section:end -->\n\n")
+    assert criteria == superseded
+    assert section == f"## Pull request\n\n{PR_URL} at head `2222bbbb`\n\nNo acceptance criteria counted\n\n"
+    assert [comment["body"] for comment in gh.issue_comments] == [
+        "**No acceptance criteria counted** — verified against PR #42 at head `2222bbbb`."
+        "\n\n\n<!-- holon-acceptance-sync:pr-42 -->"
+    ]
+    acceptance = json.loads(Path(rerun_result["state_file"]).read_text(encoding="utf-8"))["acceptance_verification"]
+    assert acceptance["verified"] is True and acceptance["boxes"] == []
+    assert acceptance["summary"] == "No acceptance criteria counted"
+
+
+def test_an_issue_without_a_counted_criterion_or_an_earlier_section_is_verified_without_a_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gh = RecordingGh(issue_body="Notes only\n\n- [ ] ~~Add `src/dropped.py`~~ superseded by #9\n")
+    _wire_gate(monkeypatch, gh)
+    result: dict[str, Any] = {}
+
+    assert apply_terminal_gate(_make_context(tmp_path), 0, result) == 0
+
+    assert not {"issue edit", "issue comment", "pr edit"} & set(gh.subcommands())
+    assert gh.issue_body.startswith("Notes only\n") and gh.issue_comments == []
+    acceptance = json.loads(Path(result["state_file"]).read_text(encoding="utf-8"))["acceptance_verification"]
+    assert acceptance["verified"] is True and acceptance["boxes"] == [] and "summary" not in acceptance
+
+
 def test_a_criterion_absent_from_the_intent_criteria_is_unmet_and_never_ticked(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -26,7 +26,7 @@ _HEAD_SHA_RE = re.compile(r"\b[0-9a-f]{7,40}\b", re.IGNORECASE)
 _TEST_FILE_NAME_PATTERNS = ("test_*.py", "*_test.py")
 _GIT_FILE_HEADER_RE = re.compile(r"^(?=diff --git )", re.MULTILINE)
 _HUNK_LINE_PREFIXES = ("@@", "+", "-", " ", "\\")
-_NOTHING_LIVE_RE = re.compile(r"\W*(?:superseded\b.*)?", re.IGNORECASE | re.DOTALL)
+_NOTHING_LIVE_RE = re.compile(r"[\W_]*(?:superseded(?=_*(?:\W|$)).*)?", re.IGNORECASE | re.DOTALL)
 ATTESTED_REASON = "attested_by_comment"
 NOT_IN_INTENT_REASON = "not among the acceptance criteria of this intent"
 NO_CHANGED_TEST_FILE_REASON = "no changed test file in the diff"
@@ -156,7 +156,8 @@ def split_slice_annotation(text: str) -> tuple[str, str | None]:
 
 
 def normalised_criterion(text: str) -> str:
-    single_spaced = " ".join(text.replace("`", "").split()).removesuffix(".")
+    live_wording = _STRUCK.sub("", text).replace("`", "")
+    single_spaced = " ".join(live_wording.split()).removesuffix(".")
     without_annotation, _slice_target = split_slice_annotation(single_spaced)
     return without_annotation.removesuffix(".")
 

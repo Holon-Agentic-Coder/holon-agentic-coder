@@ -20,6 +20,9 @@ PASSING_CHECKS = json.dumps([{"name": "tests", "bucket": "pass", "state": "SUCCE
 FAKE_TOKEN = "ghp_" + "a" * 36
 END_OF_COMMAND = ""
 PARTLY_MET_ISSUE_BODY = "- [ ] Update `src/feature.py`\n- [ ] Add `src/missing.py`\n"
+SECTION_OF_AN_EARLIER_RUN_ONLY = (
+    "## Pull request\n\nPartial: 0 of 1 acceptance criteria met\n\n- [ ] ~~Add `src/dropped.py`~~ superseded by #9\n"
+)
 BOARD_PAYLOAD = {
     "data": {
         "repository": {
@@ -212,8 +215,16 @@ class FailedRecord(NamedTuple):
         ),
         FailedRecord(("issue", "comment", "1843"), "the resolution comment"),
         FailedRecord(("pr", "edit", "42"), "the pull request body rewrite"),
+        FailedRecord(("issue", "edit", "1843"), "the issue body edit", issue_body=SECTION_OF_AN_EARLIER_RUN_ONLY),
     ],
-    ids=["pull_request_url_read", "issue_body_edit", "comment_tick", "resolution_comment", "pull_request_body_rewrite"],
+    ids=[
+        "pull_request_url_read",
+        "issue_body_edit",
+        "comment_tick",
+        "resolution_comment",
+        "pull_request_body_rewrite",
+        "section_of_an_earlier_run_without_a_counted_criterion",
+    ],
 )
 def test_a_verification_that_could_not_be_recorded_leaves_the_card_unmoved(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], failed_record: FailedRecord

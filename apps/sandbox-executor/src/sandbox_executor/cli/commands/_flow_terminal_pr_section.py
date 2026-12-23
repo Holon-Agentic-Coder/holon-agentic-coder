@@ -14,6 +14,8 @@ CHECKBOX_RE = re.compile(r"^(\s*[-*]\s+\[)([ xX])(\]\s+)(.+)$")
 
 
 def acceptance_summary(evaluated: list[dict[str, Any]]) -> str:
+    if not evaluated:
+        return "No acceptance criteria counted"
     met_count = sum(1 for box in evaluated if box["met"])
     if met_count == len(evaluated):
         return f"All {met_count} acceptance criteria met"
@@ -50,6 +52,10 @@ def _lines_outside_pull_request_sections(issue_body: str) -> list[str]:
         if not in_section:
             kept.append(line)
     return kept
+
+
+def holds_pull_request_section(issue_body: str) -> bool:
+    return "".join(_lines_outside_pull_request_sections(issue_body)) != issue_body
 
 
 def place_pull_request_section(issue_body: str, section: str) -> str:

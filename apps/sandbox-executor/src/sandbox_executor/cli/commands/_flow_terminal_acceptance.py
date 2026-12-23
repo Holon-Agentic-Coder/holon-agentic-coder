@@ -22,6 +22,7 @@ from sandbox_executor.cli.commands._flow_terminal_pr_section import (
     CHECKBOX_RE,
     FENCE_RE,
     acceptance_summary,
+    holds_pull_request_section,
     place_pull_request_section,
     pull_request_section,
 )
@@ -117,15 +118,13 @@ def _ticked_issue_body(issue_data: dict[str, Any], evaluated: list[dict[str, Any
     return _tick_markdown_lines(str(issue_data.get("body") or ""), body_idx)
 
 
-def _issue_body_recorded(adapter: GitHubAdapter, issue_number: int, issue_data: dict[str, Any], body: str) -> bool:
+def _write_issue_body(adapter: GitHubAdapter, issue_number: int, issue_data: dict[str, Any], body: str) -> bool:
     if body == str(issue_data.get("body") or ""):
         return True
     return adapter.gh(["issue", "edit", str(issue_number), "--body", body]).returncode == 0
 
 
-def _comment_ticks_recorded(
-    adapter: GitHubAdapter, issue_data: dict[str, Any], evaluated: list[dict[str, Any]]
-) -> bool:
+def _tick_comment_boxes(adapter: GitHubAdapter, issue_data: dict[str, Any], evaluated: list[dict[str, Any]]) -> bool:
     newly_met = [b for b in evaluated if b["source"] == "comment" and not b["was_checked"] and b["met"]]
     all_recorded = all(box["comment_id"] for box in newly_met)
     line_indices: dict[str, set[int]] = {}
@@ -152,7 +151,13 @@ def _resolution_row(box: dict[str, Any]) -> str:
     return f"- {status}: {box['text']} ({box['reason']})"
 
 
-def _resolution_comment_recorded(
+def _resolution_heading(evaluated: list[dict[str, Any]]) -> str:
+    if not evaluated:
+        return acceptance_summary(evaluated)
+    return "All acceptance criteria met" if all(b["met"] for b in evaluated) else "Acceptance criteria partially met"
+
+
+def _sync_resolution_comment(
     adapter: GitHubAdapter,
     issue_number: int,
     issue_data: dict[str, Any],
@@ -160,7 +165,7 @@ def _resolution_comment_recorded(
     evaluated: list[dict[str, Any]],
 ) -> bool:
     marker = f"{_RESOLUTION_MARKER_PREFIX}pr-{verdict.pr_number} -->"
-    heading = "All acceptance criteria met" if all(b["met"] for b in evaluated) else "Acceptance criteria partially met"
+    heading = _resolution_heading(evaluated)
     header = f"**{heading}** — verified against PR #{verdict.pr_number} at head `{verdict.head_sha}`."
     body = "\n".join([header, "", *map(_resolution_row, evaluated), "", marker])
     for comment in issue_data.get("comments") or []:
@@ -230,14 +235,14 @@ def _record_unverified(
     verdict: TerminalVerdict,
     evaluated: list[dict[str, Any]],
 ) -> None:
-    _issue_body_recorded(adapter, issue_number, issue_data, _ticked_issue_body(issue_data, evaluated))
-    _comment_ticks_recorded(adapter, issue_data, evaluated)
-    _resolution_comment_recorded(adapter, issue_number, issue_data, verdict, evaluated)
+    _write_issue_body(adapter, issue_number, issue_data, _ticked_issue_body(issue_data, evaluated))
+    _tick_comment_boxes(adapter, issue_data, evaluated)
+    _sync_resolution_comment(adapter, issue_number, issue_data, verdict, evaluated)
     if _definitely_unmet_texts(evaluated):
         _rewrite_closing_to_refs(adapter, verdict.pr_number, issue_number)
 
 
-def _first_failed_record(
+def _record_until_first_failure(
     adapter: GitHubAdapter,
     issue_number: int,
     issue_data: dict[str, Any],
@@ -249,11 +254,11 @@ def _first_failed_record(
         return "the pull request URL read"
     section = pull_request_section(pr_url, verdict.head_sha, issue_number, evaluated)
     body_with_section = place_pull_request_section(_ticked_issue_body(issue_data, evaluated), section)
-    if not _issue_body_recorded(adapter, issue_number, issue_data, body_with_section):
+    if not _write_issue_body(adapter, issue_number, issue_data, body_with_section):
         return "the issue body edit"
-    if not _comment_ticks_recorded(adapter, issue_data, evaluated):
+    if not _tick_comment_boxes(adapter, issue_data, evaluated):
         return "a comment tick"
-    if not _resolution_comment_recorded(adapter, issue_number, issue_data, verdict, evaluated):
+    if not _sync_resolution_comment(adapter, issue_number, issue_data, verdict, evaluated):
         return "the resolution comment"
     closing_keyword_stays = bool(_definitely_unmet_texts(evaluated)) and (
         _rewrite_closing_to_refs(adapter, verdict.pr_number, issue_number) == _REWRITE_FAILED
@@ -269,10 +274,19 @@ def _record_verified(
     evaluated: list[dict[str, Any]],
 ) -> dict[str, Any]:
     result = _acceptance_result(issue_number, verdict.head_sha, evaluated, None)
-    failed_record = _first_failed_record(adapter, issue_number, issue_data, verdict, evaluated)
+    failed_record = _record_until_first_failure(adapter, issue_number, issue_data, verdict, evaluated)
     if failed_record is not None:
         return acceptance_record_failed_result(result, failed_record)
     return {**result, "verified": True, "summary": acceptance_summary(evaluated)}
+
+
+def _record_without_criteria(
+    adapter: GitHubAdapter, issue_number: int, issue_data: dict[str, Any], verdict: TerminalVerdict
+) -> dict[str, Any]:
+    if holds_pull_request_section(str(issue_data.get("body") or "")):
+        # why: a section left by an earlier run would keep naming criteria that are no longer counted
+        return _record_verified(adapter, issue_number, issue_data, verdict, [])
+    return {**_acceptance_result(issue_number, verdict.head_sha, [], None), "verified": True}
 
 
 def verify_and_sync_acceptance(
@@ -286,7 +300,7 @@ def verify_and_sync_acceptance(
         return issue_not_fetched_result(issue_number, verdict.head_sha)
     raw_boxes = [box for box in _collect_issue_boxes(issue_data) if not is_superseded(str(box["text"]))]
     if not raw_boxes:
-        return {**_acceptance_result(issue_number, verdict.head_sha, [], None), "verified": True}
+        return _record_without_criteria(adapter, issue_number, issue_data, verdict)
     changed_paths = read_head_changed_paths(adapter.gh, verdict.pr_number, adapter.repo_dir)
     if isinstance(changed_paths, str):
         return changed_paths_not_read_result(issue_number, verdict.head_sha, changed_paths)

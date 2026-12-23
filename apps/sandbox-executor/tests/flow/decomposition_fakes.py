@@ -2,16 +2,20 @@ from __future__ import annotations
 
 import contextlib
 import json
-from collections.abc import Iterator
+import os
+import re
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult, StageStatus
+from sandbox_executor.ledger import read_merged_rows
+from sandbox_executor.plan_paths import is_child_plan_branch, is_row_of_plan, plan_file_for_branch, split_plan_branch
 
 from tests.flow.fake_gh import FakeGitHub
-from tests.flow.helpers import BudgetRoleAgents, _git
+from tests.flow.helpers import PLAN_MARKDOWN, BudgetRoleAgents, _append_jsonl, _git
 
 APPROVED = {"approved": True, "score": 1.0, "iterations": 1, "status": "approved"}
 AGENT, MODEL = "claude-agent", "claude-opus-5-5"
@@ -34,7 +38,58 @@ class NestedRoleAgents(BudgetRoleAgents):
         if self.fail_planning_for and served.get(args[0]) == self.fail_planning_for:
             self.planner_calls += 1
             return 0
+        if is_child_plan_branch(args[0]):
+            return self._plan_on_child_branch(work, args)
         return super()._plan(work, args, kwargs)
+
+    def _commit(self, work: Path, message: str) -> None:
+        _, executed, plan_branch = message.partition(" completed for plan ")
+        if executed:
+            # why: cousins planned in one second share a plan id, and each still needs a change of its own
+            changed = work / "src" / f"P_{re.sub(r'[^a-zA-Z0-9]', '_', plan_branch)}.py"
+            changed.write_text(f"PLAN = {plan_branch!r}\n", encoding="utf-8")
+        super()._commit(work, message)
+
+    def _plan_on_child_branch(self, work: Path, args: list[str]) -> int:
+        branch, agent, model = args
+        self.replan_feedback_seen.append(os.environ.get("HOLON_REPLAN_FEEDBACK"))
+        entropy, extra = self.plans[min(self.planner_calls, len(self.plans) - 1)]
+        self.planner_calls += 1
+        self.clock_offset += 1
+        _git(work, "checkout", "-q", "-B", branch, f"refs/remotes/origin/{branch}")
+        commit_child_plan(work, branch, text=extra, seal=self._recorded, entropy=entropy, agent=agent, model=model)
+        return 0
+
+
+def commit_child_plan(
+    work: Path,
+    branch: str,
+    text: str = "",
+    seal: Callable[[Path, dict[str, Any], str], dict[str, Any]] = lambda _work, row, _content: row,
+    **fields: Any,
+) -> str:
+    parent, plan_id = split_plan_branch(branch)
+    plan_rel = plan_file_for_branch(branch)
+    ledger = work / "holon-knowledge/ledger/plans.jsonl"
+    earlier = [row for row in read_merged_rows(str(ledger)) if is_row_of_plan(row, branch)]
+    touch_set = ["src/app.py", "src/P_*.py"]
+    listed = "".join(f"- `{path}`\n" for path in touch_set)
+    content = PLAN_MARKDOWN.format(intent=branch, plan_id=plan_id).replace("- `src/app.py`\n", listed, 1) + text
+    (work / plan_rel).parent.mkdir(parents=True, exist_ok=True)
+    (work / plan_rel).write_text(f"{content}\n<!-- revision {len(earlier) + 1} -->\n", encoding="utf-8")
+    row = {
+        "plan_id": plan_id,
+        "intent_branch": f"{parent}/_",
+        "plan_file": plan_rel,
+        "touch_set": [{"path": path} for path in touch_set],
+        "status": "proposed",
+        **({"ledger_revision": len(earlier) + 1} if earlier else {}),
+        **fields,
+    }
+    _append_jsonl(ledger, seal(work, row, content))
+    _git(work, "add", "-A")
+    _git(work, "commit", "-q", "-m", f"plan: {plan_id} created")
+    return _git(work, "rev-parse", "HEAD")
 
 
 def nested_agents(agents: BudgetRoleAgents) -> NestedRoleAgents:

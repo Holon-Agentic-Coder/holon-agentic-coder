@@ -19,6 +19,7 @@ from sandbox_executor.flow.github.pr_metadata import generate_semantic_pr_metada
 from sandbox_executor.flow.stages.children import _build_child_intent, _child_context, _child_run_error, resume_children
 from sandbox_executor.flow.stages.integration import integrate_children
 from sandbox_executor.ledger import read_merged_rows_at_ref
+from sandbox_executor.plan_paths import plan_file_for_branch
 
 from tests.flow.decomposition_fakes import (
     AGENT,
@@ -224,10 +225,7 @@ def _assert_the_parent_branch_carries_every_record_and_stage_4_halts(
     exec_ref = f"refs/heads/{ctx.execution_branch}"
     files = set(_git(origin, "ls-tree", "-r", "--name-only", exec_ref).splitlines())
     parent_plan_file = f"plans/{ctx.plan_branch.removesuffix('/_').rsplit('/', 1)[-1]}.md"
-    child_plan_files = {
-        f"plans/{e['execution_branch'].removesuffix('/_').split('/')[-2]}.md"
-        for e in execute.payload["children_progress"]
-    }
+    child_plan_files = {plan_file_for_branch(e["intent_branch"]) for e in execute.payload["children_progress"]}
     assert {parent_plan_file, *child_plan_files} <= files
     rows = read_merged_rows_at_ref(str(origin), exec_ref, "executions.jsonl")
     parent_rows = [r for r in rows if r.get("execution_id") == execute.payload["execution_id"]]

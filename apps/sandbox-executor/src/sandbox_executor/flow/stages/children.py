@@ -32,6 +32,7 @@ from sandbox_executor.flow.github.merge import merge_child_pr
 from sandbox_executor.flow.stage_status import REVIEW_BOUNDARY_STATUSES
 from sandbox_executor.flow.stages.child_resume_state import _load_child_checkpoint
 from sandbox_executor.flow.stages.integration import integrate_children
+from sandbox_executor.flow.stages.plan_child import carry_superseded_execution
 from sandbox_executor.flow.stages.work_item_children import propagate_work_item
 from sandbox_executor.flow.sub_intent_records import SUB_INTENT_FIELD, item_sub_intent
 from sandbox_executor.flow.target_sync_hooks import _hand_down_target_merge_notice, at_turn_boundary
@@ -213,6 +214,8 @@ def _run_one_child(
     from_stage, error = _load_child_checkpoint(context, child, entry) if resume else (None, None)
     if error:
         return error
+    if from_stage is not None:
+        carry_superseded_execution(child, str(entry["intent_branch"]))
     plan_branch = str(payload["plan_branch"])
     # why: Stage 1 cuts the child from origin's plan branch tip, so the local view of it must be fresh first.
     refspec = f"+refs/heads/{plan_branch}:refs/remotes/origin/{plan_branch}"

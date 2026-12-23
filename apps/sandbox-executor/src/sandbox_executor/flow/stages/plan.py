@@ -21,6 +21,7 @@ from sandbox_executor.flow.git_refs import (
 from sandbox_executor.flow.host_remote import new_local_child_branches, remote_error
 from sandbox_executor.flow.in_flight import AdmissionUnavailable
 from sandbox_executor.flow.stages import plan_fast_path, plan_scope_guard
+from sandbox_executor.flow.stages.plan_child import ChildPlanSteps, expected_plan_branch, plans_owner_of
 from sandbox_executor.flow.stages.plan_resume import (
     AMBIGUOUS_PLAN_BRANCHES_HINT,
     _clear_downstream_stage_results,
@@ -47,10 +48,10 @@ from sandbox_executor.flow.target_sync_hooks import at_stage_boundary, consume_t
 from sandbox_executor.flow.target_sync_result import SyncBoundary
 from sandbox_executor.flow_guard import SKIP_PUSH_DISPATCH_ERROR
 from sandbox_executor.intent_refresh import ENGINE_RECORDED_STAGE_KEY
-from sandbox_executor.ledger import build_plan_id, read_merged_rows_at_ref
+from sandbox_executor.ledger import read_merged_rows_at_ref
 from sandbox_executor.naming import MissingTickerError, model_code, ticker_for
 from sandbox_executor.plan_attempt import settle_failed_plan_attempt, snapshot_plan_attempt
-from sandbox_executor.plan_paths import is_row_of_plan, recorded_plan_file
+from sandbox_executor.plan_paths import is_child_plan_branch, is_row_of_plan, recorded_plan_file
 from sandbox_executor.quota_park import RECORD_TIME_FORMAT, ExhaustedRunner, park_plan, read_quota_stop
 from sandbox_executor.quota_step_down import PAYLOAD_KEY as STEP_DOWNS_KEY
 from sandbox_executor.quota_step_down import is_stall_text, step_down_for_quota, step_down_for_stall
@@ -173,22 +174,25 @@ class PlanStage:
         intent_branch = cast("str", context.intent_branch)
         replan_feedback = str(context.intent_data.get("replan_feedback") or "").strip()
         with replan_feedback_env(replan_feedback, consume_target_merge_notice(context)):
-            attempt_before = snapshot_plan_attempt(self.repo_dir, intent_branch)
+            attempt_before = snapshot_plan_attempt(self.repo_dir, plans_owner_of(intent_branch))
             exit_code = _dispatch_role(context, "planner", [intent_branch, context.agent, context.model])
-        # why: the host pushes every plan branch the container committed, a failed planner's salvage commit included.
-        push_error = publish_planned_branches(
-            context, self.intent_prefix, self.existing_plans, self.preferred_suffix, remote_error
-        )
+        push_failure = self.publish_planned(exit_code)
         if exit_code != 0:
             # why: a failed attempt leaves no untracked plan file, and its own failure detail names the cause.
-            detail = settle_failed_plan_attempt(self.repo_dir, intent_branch, attempt_before)
+            detail = settle_failed_plan_attempt(self.repo_dir, plans_owner_of(intent_branch), attempt_before)
             cause = f"Plan stage failed: {detail}" if detail else self.no_plan_error
-            return _stage_failure(
-                self.context, FlowStage.PLAN, self.start_time, f"{cause} (planner agent exited with code {exit_code})"
-            )
-        if push_error is not None:
-            return _stage_failure(self.context, FlowStage.PLAN, self.start_time, f"Plan stage failed: {push_error}")
-        return None
+            error = f"{cause} (planner agent exited with code {exit_code})"
+            return _stage_failure(context, FlowStage.PLAN, self.start_time, error)
+        return push_failure
+
+    def publish_planned(self, exit_code: int) -> StageResult | None:
+        # why: the host pushes every plan branch the container committed, a failed planner's salvage commit included.
+        push_error = publish_planned_branches(
+            self.context, self.intent_prefix, self.existing_plans, self.preferred_suffix, remote_error
+        )
+        if push_error is None or exit_code != 0:
+            return None
+        return _stage_failure(self.context, FlowStage.PLAN, self.start_time, f"Plan stage failed: {push_error}")
 
     def adopt_plan_branch(self) -> StageResult | None:
         fetch_error = _fetch_refspecs_error(self.repo_dir, [_branch_prefix_refspec(self.intent_prefix)])
@@ -302,6 +306,10 @@ class PlanStage:
         )
 
 
+class ChildPlanStage(ChildPlanSteps, PlanStage):
+    pass
+
+
 def run_plan_stage(context: FlowContext) -> StageResult:
     start_time = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     context.log("Starting Stage 2: Plan Generation")
@@ -313,14 +321,14 @@ def run_plan_stage(context: FlowContext) -> StageResult:
         return StageResult(stage=FlowStage.PLAN, status=StageStatus.FAILED, start_time=start_time, error=err)
 
     intent_prefix = context.intent_branch.removesuffix("/_").rstrip("/")
-    stage = PlanStage(context, start_time, intent_prefix, context.target_worktree)
-    failure = stage.resolve_suffix()
-    if failure is not None:
+    stage_type = ChildPlanStage if is_child_plan_branch(intent_prefix) else PlanStage
+    stage = stage_type(context, start_time, intent_prefix, context.target_worktree)
+    if (failure := stage.resolve_suffix()) is not None:
         return failure
     consulted_ids = consult_knowledge(context, context.intent_data, match="any", purpose="plan", log=logger)
     if context.dry_run:
-        plan_id = build_plan_id(int(time.time()), intent_prefix, context.agent, context.model)
-        return dry_run_plan_result(context, start_time, f"{intent_prefix}/{plan_id}/_", consulted_ids)
+        plan_branch = expected_plan_branch(context, intent_prefix, int(time.time()))
+        return dry_run_plan_result(context, start_time, plan_branch, consulted_ids)
     failure = stage.produce()
     if failure is not None:
         if stage.model_step_downs:
@@ -332,12 +340,7 @@ def run_plan_stage(context: FlowContext) -> StageResult:
     _track_local_branch(context, stage.plan_branch)
     if (end_failure := at_stage_boundary(context, FlowStage.PLAN, SyncBoundary.STAGE_END)) is not None:
         return end_failure
-    # why: only the fast path stamps generated_by on its ledger row, so this names the real producer.
-    producer = (
-        "the deterministic Stage 2 fast path"
-        if stage.plan_row.get("generated_by") == plan_fast_path._FAST_PATH_GENERATOR
-        else "the planner agent"
-    )
+    producer = plan_fast_path.plan_producer(stage.plan_row)
     context.log(f"Stage 2 completed: {producer} produced '{stage.plan_file}' on '{stage.plan_branch}'.")
     payload = plan_stage_payload(context, stage.plan_branch, stage.plan_file, metrics, consulted_ids)
     if stage.model_step_downs:

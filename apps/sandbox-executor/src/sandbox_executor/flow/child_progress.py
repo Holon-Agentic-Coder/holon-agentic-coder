@@ -72,7 +72,8 @@ def initial_progress(
     fetch_child_branches(repo_dir, plan_branch)
     children_on_origin = _list_child_branches(repo_dir, from_branch_ref(plan_branch), "P")
     recorded = match_records_to_items(items, list_sub_intent_records(repo_dir, children_on_origin))
-    taken = {execution_id_of(branch) for branch in children_on_origin}
+    # why: a child cut in the second its parent was planned would share the parent's plan id
+    taken = {execution_id_of(branch) for branch in children_on_origin} | set(plan_branch.split("/"))
     progress: list[dict[str, Any]] = []
     for index, item in enumerate(items, start=1):
         slug, original_slug = item_sub_intent(item, index)["slug"], None

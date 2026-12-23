@@ -151,7 +151,7 @@ class TestEntropyBudgetHandoffInFlow:
         ran = execute.payload["children"]
         assert [c["slug"] for c in ran] == ["add-the-parser", "add-the-cli-flag"]
         for child in ran:
-            assert child["execution_branch"].startswith(child["intent_branch"].removesuffix("/_") + "/P-")
+            assert child["execution_branch"].startswith(child["intent_branch"].removesuffix("/_") + "/E-")
             assert child["merged"] is True
         assert reviews.reviewed[-1]["head"] == ctx.execution_branch == execute.payload["execution_branch"]
         assert results["review"].status == StageStatus.HALTED_FOR_HUMAN
@@ -184,11 +184,11 @@ class TestEntropyBudgetHandoffInFlow:
         assert first["decomposed"] is True
         assert "decomposed" not in second
         child_plan = first["plan_branch"]
-        assert child_plan.startswith(first["intent_branch"].removesuffix("/_") + "/P-")
+        assert child_plan == first["intent_branch"]
         grandchildren = first["children"]
         assert [g["slug"] for g in grandchildren] == ["add-the-parser", "add-the-cli-flag"]
         assert [g["intent_branch"] for g in grandchildren] == [
-            child_branch(child_plan, _FROZEN_CLOCK, variant) for variant in ("", "-2")
+            child_branch(child_plan, _FROZEN_CLOCK, variant) for variant in ("-2", "-3")
         ]
         assert [p["sub_intent_depth"] for p in agents.intent_payloads[1:]] == [1, 2, 2, 1]
         assert [p["target_branch"] for p in agents.intent_payloads[2:4]] == [child_plan] * 2
@@ -245,8 +245,8 @@ class TestEntropyBudgetHandoffInFlow:
         assert [f"{branch}/_" for branch in branches] == [
             f"I-{_FROZEN_CLOCK}-budget-test/_",
             child_branch(plan, _FROZEN_CLOCK),
-            child_branch(child_plan, _FROZEN_CLOCK),
             child_branch(child_plan, _FROZEN_CLOCK, "-2"),
+            child_branch(child_plan, _FROZEN_CLOCK, "-3"),
             child_branch(plan, _FROZEN_CLOCK, "-2"),
         ]
         assert [p["sub_intent_depth"] for p in agents.intent_payloads[1:]] == [1, 2, 2, 1]

@@ -13,6 +13,7 @@ from sandbox_executor import calibration_format
 from sandbox_executor.budgets import resolve_entropy_budget
 from sandbox_executor.decomposition_rule import DECISION_EXECUTE
 from sandbox_executor.flow.context import FlowContext
+from sandbox_executor.flow.git_refs import ORIGIN_REF_PREFIX
 from sandbox_executor.flow.host_remote import push_commit, remote_error
 from sandbox_executor.flow.stages import plan_scope_guard
 from sandbox_executor.flow.stages.plan_resume import record_plan_branch
@@ -22,8 +23,8 @@ from sandbox_executor.ledger import atomic_ledger_append, build_plan_id
 from sandbox_executor.ledger.fragments import ledger_commit_paths
 from sandbox_executor.ledger.order import utc_now_z
 from sandbox_executor.plan_ev_sync import plans_ledger_files, restore_files, snapshot_files
-from sandbox_executor.plan_paths import plan_file_rel
-from sandbox_executor.ref_names import INTENT_SUFFIX
+from sandbox_executor.plan_paths import is_child_plan_branch, plan_file_rel, split_plan_branch
+from sandbox_executor.ref_names import INTENT_SUFFIX, to_branch_ref
 
 logger = logging.getLogger(__name__)
 
@@ -76,6 +77,7 @@ class _FastPathPlanDraft:
     metrics: dict[str, float]
     entropy_budget: float
     original_branch: str = field(default="", init=False)
+    child_tip: str = field(default="", init=False)
 
 
 def _concrete_scope_paths(intent_data: Mapping[str, Any]) -> tuple[str, ...] | None:
@@ -157,6 +159,12 @@ intents and re-plan attempts with feedback keep routing through the LLM planner 
 """
 
 
+def plan_producer(plan_row: Mapping[str, Any]) -> str:
+    # why: only the fast path stamps generated_by on its ledger row, so this names the real producer.
+    by_fast_path = plan_row.get("generated_by") == _FAST_PATH_GENERATOR
+    return "the deterministic Stage 2 fast path" if by_fast_path else "the planner agent"
+
+
 def _build_fast_path_row(draft: _FastPathPlanDraft) -> dict[str, Any]:
     return {
         "plan_id": draft.plan_id,
@@ -176,13 +184,18 @@ def _build_fast_path_row(draft: _FastPathPlanDraft) -> dict[str, Any]:
 
 def _build_fast_path_draft(context: FlowContext, intent_prefix: str, agent: str, model: str) -> _FastPathPlanDraft:
     repo_dir = context.target_worktree
-    plan_id = build_plan_id(int(time.time()), intent_prefix, agent, model)
+    if is_child_plan_branch(intent_prefix):
+        parent, plan_id = split_plan_branch(intent_prefix)
+        intent_branch = to_branch_ref(parent)
+    else:
+        parent, plan_id = intent_prefix, build_plan_id(int(time.time()), intent_prefix, agent, model)
+        intent_branch = str(context.intent_branch or intent_prefix)
     criteria = context.intent_data.get("acceptance_criteria") or []
     return _FastPathPlanDraft(
         plan_id=plan_id,
-        plan_branch=f"{intent_prefix}/{plan_id}{INTENT_SUFFIX}",
-        plan_file=plan_file_rel(intent_prefix, plan_id),
-        intent_branch=str(context.intent_branch or intent_prefix),
+        plan_branch=f"{parent}/{plan_id}{INTENT_SUFFIX}",
+        plan_file=plan_file_rel(parent, plan_id),
+        intent_branch=intent_branch,
         agent=agent,
         model=model,
         goal=str(context.intent_data.get("goal") or "").strip(),
@@ -238,12 +251,30 @@ def _commit_plan_files(repo_dir: str, draft: _FastPathPlanDraft, plan_content: s
 def _restore_host_tree(
     repo_dir: str, draft: _FastPathPlanDraft, plans_path: str, ledger_before: dict[str, bytes | None]
 ) -> None:
+    # why: the files on disk match the child tip again after this, so the reset only moves the branch and the index
     restore_files(ledger_before, plans_ledger_files(plans_path))
     with contextlib.suppress(FileNotFoundError):
         os.remove(os.path.join(repo_dir, draft.plan_file))
-    for args in (["checkout", "-q", draft.original_branch], ["branch", "-D", draft.plan_branch]):
+    leave = ["checkout", "-q", draft.original_branch]
+    if draft.child_tip:
+        undo = [["reset", "-q", draft.child_tip], leave]
+    else:
+        undo = [leave, ["branch", "-D", draft.plan_branch]]
+    for args in undo:
         with contextlib.suppress(GitCommandError):
             run_git(args, cwd=repo_dir)
+
+
+def _start_from_child_tip(repo_dir: str, draft: _FastPathPlanDraft) -> str | None:
+    # why: a sub-intent's branch already holds its intent commit, so the plan goes on top of the pushed tip
+    origin_ref = f"{ORIGIN_REF_PREFIX}{draft.plan_branch}"
+    try:
+        tip = run_git(["rev-parse", "--verify", f"{origin_ref}^{{commit}}"], cwd=repo_dir).stdout.strip()
+        run_git(["checkout", "-q", "-B", draft.plan_branch, tip], cwd=repo_dir)
+    except GitCommandError as exc:
+        return f"the fast path could not start from sub-intent branch '{draft.plan_branch}': {exc}"
+    draft.child_tip = tip
+    return None
 
 
 def _commit_fast_path_plan(
@@ -254,7 +285,6 @@ def _commit_fast_path_plan(
     ledger_before: dict[str, bytes | None],
 ) -> str | None:
     plans_path = os.path.join(repo_dir, _PLANS_LEDGER_RELPATH)
-    draft.original_branch = run_git(["rev-parse", "--abbrev-ref", "HEAD"], cwd=repo_dir).stdout.strip()
     try:
         _commit_plan_files(repo_dir, draft, plan_content, plan_row)
     except (GitCommandError, OSError, ValueError) as exc:
@@ -275,8 +305,11 @@ def _publish_fast_path_plan(
 ) -> tuple[_FastPathPlan | None, str | None]:
     repo_dir = context.target_worktree
     plans_path = os.path.join(repo_dir, _PLANS_LEDGER_RELPATH)
-    ledger_before = snapshot_files(plans_ledger_files(plans_path))
     draft = _build_fast_path_draft(context, intent_prefix, agent, model)
+    draft.original_branch = run_git(["rev-parse", "--abbrev-ref", "HEAD"], cwd=repo_dir).stdout.strip()
+    if is_child_plan_branch(draft.plan_branch) and (start_error := _start_from_child_tip(repo_dir, draft)) is not None:
+        return None, start_error
+    ledger_before = snapshot_files(plans_ledger_files(plans_path))
     plan_content = _synthesize_plan_markdown(draft)
     # why: the row is built once so the returned plan_row is byte-identical to the persisted ledger row.
     plan_row = _build_fast_path_row(draft)

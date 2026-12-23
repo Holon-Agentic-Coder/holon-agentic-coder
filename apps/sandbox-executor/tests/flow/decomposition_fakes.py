@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import contextlib
+import json
 from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
@@ -10,14 +11,69 @@ import pytest
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult, StageStatus
 
 from tests.flow.fake_gh import FakeGitHub
+from tests.flow.helpers import BudgetRoleAgents, _git
 
 APPROVED = {"approved": True, "score": 1.0, "iterations": 1, "status": "approved"}
+AGENT, MODEL = "claude-agent", "claude-opus-5-5"
+
+
+def child_branch(plan_branch: str, epoch: int, variant: str = "") -> str:
+    return f"{plan_branch.removesuffix('/_')}/P-{epoch}-CLA-CO5.5{variant}/_"
+
+
+# why: the stubbed child loops have no origin of their own, and the suite blocks a fetch from the real one
+def name_children_without_origin(monkeypatch: pytest.MonkeyPatch, epoch: int = 100) -> None:
+    monkeypatch.setattr("sandbox_executor.flow.child_progress.fetch_child_branches", lambda *_a: None)
+    monkeypatch.setattr("sandbox_executor.flow.stages.decomposition.time.time", lambda: float(epoch))
+
+
+class NestedRoleAgents(BudgetRoleAgents):
+    def _plan(self, work: Path, args: list[str], kwargs: dict[str, Any]) -> int:
+        served = {f"{payload['branch']}/_": payload["slug"] for payload in self.intent_payloads}
+        # why: a new-form child branch holds no slug, so the failing child is named through its recorded intent
+        if self.fail_planning_for and served.get(args[0]) == self.fail_planning_for:
+            self.planner_calls += 1
+            return 0
+        return super()._plan(work, args, kwargs)
+
+
+def nested_agents(agents: BudgetRoleAgents) -> NestedRoleAgents:
+    nested = NestedRoleAgents(agents.root, agents.origin, agents.plans)
+    nested.planner_calls, nested.clock_offset = agents.planner_calls, agents.clock_offset
+    return nested
+
+
+def publish_intent_row(host: Path, branch: str, base: str, **fields: Any) -> str:
+    _git(host, "fetch", "-q", "origin")
+    _git(host, "checkout", "-q", "-B", branch, f"origin/{base}")
+    ledger = host / "holon-knowledge/ledger/intents.jsonl"
+    ledger.parent.mkdir(parents=True, exist_ok=True)
+    with ledger.open("a", encoding="utf-8") as stream:
+        stream.write(json.dumps({"branch": branch.removesuffix("/_"), "created_at": "2026-12-23T00:00:00Z", **fields}))
+        stream.write("\n")
+    _git(host, "add", "-A")
+    _git(host, "commit", "-q", "-m", f"intent: created {branch}")
+    _git(host, "push", "-q", "origin", branch)
+    commit = _git(host, "rev-parse", "HEAD")
+    _git(host, "checkout", "-q", "main")
+    return commit
+
+
+def publish_child(host: Path, branch: str, base: str, slug: str, acceptance: str) -> str:
+    sub_intent = {"slug": slug, "acceptance": acceptance}
+    return publish_intent_row(
+        host, branch, base, slug=slug, goal=acceptance, description=acceptance, sub_intent=sub_intent
+    )
 
 
 # why: the worktree is tmp_path so the stage never writes the real .holon/.
 def parent_ctx(tmp_path: Path, intent_branch: str | None = None) -> FlowContext:
     ctx = FlowContext(
-        repo_dir=str(tmp_path), token_reduce=False, intent_data={"slug": "parent", "goal": "Change the application"}
+        repo_dir=str(tmp_path),
+        agent=AGENT,
+        model=MODEL,
+        token_reduce=False,
+        intent_data={"slug": "parent", "goal": "Change the application"},
     )
     ctx.intent_branch = intent_branch
     return ctx

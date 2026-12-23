@@ -8,7 +8,7 @@ from sandbox_executor.flow.git_refs import _has_origin_remote
 from sandbox_executor.plan_paths import is_child_plan_branch, split_plan_branch
 from sandbox_executor.ref_names import INTENT_SUFFIX, to_branch_ref
 
-# why: match only a flow branch from '<intent>' over plans down to '/E-<execution>/_', never an arbitrary head merely containing '/E-'
+# why: match only a flow branch that ends in '/E-<execution>/_', never an arbitrary head merely containing '/E-'
 _EXECUTION_BRANCH_RE = re.compile(r"^(I-[^/]+(?:/[PE]-[^/]+)*/P-[^/]+)/E-[^/]+/_$")
 _FALLBACK_BASE_BRANCH = "main"
 

@@ -1,0 +1,81 @@
+from __future__ import annotations
+
+from collections.abc import Iterable
+from dataclasses import dataclass
+from typing import Any
+
+from sandbox_executor.flow.git_refs import (
+    LOCAL_HEAD_REF_PREFIX,
+    ORIGIN_REF_PREFIX,
+    _branch_prefix_refspec,
+    _fetch_refspecs_error,
+)
+from sandbox_executor.ledger import read_merged_rows_at_ref
+from sandbox_executor.plan_paths import bare_branch
+
+SUB_INTENT_FIELD = "sub_intent"
+
+
+class SubIntentLookupError(RuntimeError):
+    pass
+
+
+@dataclass(frozen=True)
+class SubIntentRecord:
+    branch: str
+    slug: str
+    acceptance: str
+
+
+def recorded_sub_intent(rows: Iterable[dict[str, Any]], branch: str) -> SubIntentRecord | None:
+    # why: a child branch also carries its ancestors' rows, and those describe the ancestors' own sub-intents
+    own_rows = [row for row in rows if bare_branch(str(row.get("branch") or "")) == bare_branch(branch)]
+    for row in reversed(own_rows):
+        sub_intent = row.get(SUB_INTENT_FIELD)
+        if isinstance(sub_intent, dict) and sub_intent.get("slug"):
+            return SubIntentRecord(branch, str(sub_intent["slug"]), str(sub_intent.get("acceptance") or ""))
+    return None
+
+
+def fetch_child_branches(repo_dir: str, plan_branch: str) -> None:
+    plan = bare_branch(plan_branch)
+    old_form_children = f"+{LOCAL_HEAD_REF_PREFIX}{plan}--*:{ORIGIN_REF_PREFIX}{plan}--*"
+    error = _fetch_refspecs_error(repo_dir, [_branch_prefix_refspec(plan), old_form_children])
+    if error is not None:
+        raise SubIntentLookupError(
+            f"could not fetch the child branches of '{plan_branch}' from origin, so no sub-intent branch is named: "
+            f"{error}"
+        )
+
+
+def list_sub_intent_records(repo_dir: str, plan_branches: Iterable[str]) -> list[SubIntentRecord]:
+    records = (
+        recorded_sub_intent(read_merged_rows_at_ref(repo_dir, f"{ORIGIN_REF_PREFIX}{branch}", "intents.jsonl"), branch)
+        for branch in sorted(plan_branches)
+    )
+    return [record for record in records if record is not None]
+
+
+def item_sub_intent(item: dict[str, Any], index: int) -> dict[str, str]:
+    slug = str(item.get("slug") or f"sub-intent-{index}")
+    acceptance = str(item.get("goal") or item.get("description") or slug)
+    return {"slug": slug, "acceptance": acceptance}
+
+
+def match_records_to_items(items: list[dict[str, Any]], records: list[SubIntentRecord]) -> dict[int, SubIntentRecord]:
+    unused = list(records)
+    matched: dict[int, SubIntentRecord] = {}
+    # why: an exact match goes first, so two items that share a slug each keep the branch cut for their own goal
+    for exact in (True, False):
+        for index, item in enumerate(items, start=1):
+            if index in matched:
+                continue
+            wanted = item_sub_intent(item, index)
+            candidates = [record for record in unused if record.slug == wanted["slug"]]
+            if exact:
+                candidates = [record for record in candidates if record.acceptance == wanted["acceptance"]]
+            record = next(iter(candidates), None)
+            if record is not None:
+                matched[index] = record
+                unused.remove(record)
+    return matched

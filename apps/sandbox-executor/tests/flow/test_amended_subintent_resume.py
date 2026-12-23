@@ -20,7 +20,8 @@ from sandbox_executor.flow.stages.touch_set_guard import TOUCH_SET_VIOLATION
 
 CHILD_SLUG = "child"
 PARENT_SLUG = "parent"
-CHILD_INTENT_BRANCH = "I-1-parent--1-child/_"
+OLD_FORM_CHILD = "I-1-parent--1-child/_"
+NEW_FORM_CHILD = "I-1-parent/P-2-a-m/P-3-a-m/_"
 PLAN_BRANCH = "I-1-parent/P-2-a-m/_"
 EXEC_BRANCH = "I-1-parent/P-2-a-m/E-3-a-m/_"
 CHILD_FILE = "apps/child.py"
@@ -29,7 +30,7 @@ ENGINE_EXPANSION = {"path": TEST_FILE, "reason": "execution changed the file", "
 REPLAN_PLAN = f"# Plan\n\n## Touch Set\n\n- `{CHILD_FILE}`\n- `{TEST_FILE}`\n\n---\n"
 
 
-def _halted_child(worktree: str) -> FlowContext:
+def _halted_child(worktree: str, child_branch: str) -> FlowContext:
     context = FlowContext(
         target_worktree=worktree,
         intent_data={
@@ -39,7 +40,7 @@ def _halted_child(worktree: str) -> FlowContext:
             "scope_expansion": [ENGINE_EXPANSION],
             "target_branch": "main",
         },
-        intent_branch=CHILD_INTENT_BRANCH,
+        intent_branch=child_branch,
         plan_branch=PLAN_BRANCH,
         execution_branch=EXEC_BRANCH,
         replan_attempts=MAX_REPLAN_ATTEMPTS,
@@ -85,14 +86,12 @@ def _amend_the_root_scope(worktree: str, intent_file: Path) -> FlowContext:
     return root
 
 
-def _resume_payload() -> dict[str, Any]:
+def _resume_payload(child_branch: str) -> dict[str, Any]:
     return {
         "decomposed": True,
         "plan_branch": PLAN_BRANCH,
         "sub_intents": [{"slug": CHILD_SLUG, "goal": "Do the child"}],
-        "children_progress": [
-            {"index": 1, "slug": CHILD_SLUG, "intent_branch": CHILD_INTENT_BRANCH, "status": "failed"}
-        ],
+        "children_progress": [{"index": 1, "slug": CHILD_SLUG, "intent_branch": child_branch, "status": "failed"}],
     }
 
 
@@ -107,12 +106,13 @@ def _approved_review() -> StageResult:
     )
 
 
+@pytest.mark.parametrize("child_branch", [NEW_FORM_CHILD, OLD_FORM_CHILD], ids=["new-form", "old-form"])
 def test_an_amended_resume_recovers_a_sub_intent_halted_on_out_of_touch_set_tests(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, child_branch: str
 ) -> None:
     worktree = str(tmp_path)
-    halted = _halted_child(worktree)
-    save_checkpoint(halted, str(get_default_checkpoint_path(worktree, CHILD_INTENT_BRANCH.removesuffix("/_"))))
+    halted = _halted_child(worktree, child_branch)
+    save_checkpoint(halted, str(get_default_checkpoint_path(worktree, child_branch.removesuffix("/_"))))
     root = _amend_the_root_scope(worktree, tmp_path / "intent.json")
     assert root.intent_amended is True
 
@@ -163,7 +163,7 @@ def test_an_amended_resume_recovers_a_sub_intent_halted_on_out_of_touch_set_test
 
         error = resume_children(
             root,
-            StageResult(stage=FlowStage.EXECUTE, status=StageStatus.FAILED, payload=_resume_payload()),
+            StageResult(stage=FlowStage.EXECUTE, status=StageStatus.FAILED, payload=_resume_payload(child_branch)),
             run_child=run_child,
         )
 

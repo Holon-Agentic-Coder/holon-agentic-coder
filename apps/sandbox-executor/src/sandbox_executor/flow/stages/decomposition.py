@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass
 from typing import Any
 
@@ -9,9 +10,13 @@ from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult
 from sandbox_executor.flow.dispatch import _stage_failure
 from sandbox_executor.flow.stages.children import run_children
 from sandbox_executor.flow.stages.decomposition_summary import format_decomposition_summary
+from sandbox_executor.flow.sub_intent_records import SubIntentLookupError
+from sandbox_executor.naming import MissingTickerError, StageIdCollisionError
 from sandbox_executor.ref_names import RefTooLongError
 
 __all__ = ["PlanDecomposition", "format_decomposition_summary"]
+
+_CHILD_NAMING_FAILURES = (RefTooLongError, SubIntentLookupError, StageIdCollisionError, MissingTickerError)
 
 
 @dataclass(frozen=True)
@@ -53,7 +58,7 @@ class PlanDecomposition:
     def start_payload(self, payload: dict[str, Any], summary_row: dict[str, Any]) -> None:
         payload["parent_target_branch"] = str(self.context.intent_data.get("target_branch") or "main")
         payload["entropy_budget"] = summary_row.get("entropy_budget")
-        payload[PROGRESS_KEY] = initial_progress(self.items, self.plan_branch)
+        payload[PROGRESS_KEY] = initial_progress(self.items, self.plan_branch, self.context, int(time.time()))
 
 
 def _run_decomposed_plan(
@@ -65,7 +70,7 @@ def _run_decomposed_plan(
     if error is None:
         try:
             decomposition.start_payload(payload, summary_row)
-        except RefTooLongError as e:
+        except _CHILD_NAMING_FAILURES as e:
             error = f"Execute stage failed: {e}"
     if error is not None:
         return _stage_failure(context, FlowStage.EXECUTE, start_time, error, **payload)

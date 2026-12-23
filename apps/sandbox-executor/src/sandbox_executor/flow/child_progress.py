@@ -16,7 +16,23 @@ from sandbox_executor.flow.git_refs import (
 from sandbox_executor.flow.github import ci_head_checks
 from sandbox_executor.flow.github.merge import GhRunner, _merged_result, gh_runner
 from sandbox_executor.flow.github.merge_message import merged_message_error
-from sandbox_executor.ref_names import FitResult, fit_child_intent_branch, truncate_derived_slug
+from sandbox_executor.flow.sub_intent_records import (
+    fetch_child_branches,
+    item_sub_intent,
+    list_sub_intent_records,
+    match_records_to_items,
+)
+from sandbox_executor.ledger.rows import build_plan_id
+from sandbox_executor.plan_paths import is_child_plan_branch
+from sandbox_executor.ref_names import (
+    FitResult,
+    RefTooLongError,
+    execution_id_of,
+    fit_child_intent_branch,
+    from_branch_ref,
+    to_branch_ref,
+    truncate_derived_slug,
+)
 
 PROGRESS_KEY = "children_progress"
 PENDING = "pending"
@@ -40,17 +56,40 @@ def _child_intent_branch(parent_branch: str, index: int, slug: str) -> FitResult
     return fit_child_intent_branch(parent_branch, index, slug)
 
 
-def initial_progress(items: list[dict[str, Any]], plan_branch: str) -> list[dict[str, Any]]:
+def _old_form_child(repo_dir: str, plan_branch: str, index: int, slug: str) -> tuple[str, str | None] | None:
+    try:
+        fitted = _child_intent_branch(plan_branch, index, slug)
+    except RefTooLongError:
+        return None
+    branch = to_branch_ref(fitted.name)
+    return (branch, fitted.originals.get("child slug")) if _origin_has_branch(repo_dir, branch) else None
+
+
+def initial_progress(
+    items: list[dict[str, Any]], plan_branch: str, context: FlowContext, epoch: int
+) -> list[dict[str, Any]]:
+    repo_dir = context.target_worktree
+    fetch_child_branches(repo_dir, plan_branch)
+    children_on_origin = _list_child_branches(repo_dir, from_branch_ref(plan_branch), "P")
+    recorded = match_records_to_items(items, list_sub_intent_records(repo_dir, children_on_origin))
+    taken = {execution_id_of(branch) for branch in children_on_origin}
     progress: list[dict[str, Any]] = []
     for index, item in enumerate(items, start=1):
-        slug = str(item.get("slug") or f"sub-intent-{index}")
-        fitted = _child_intent_branch(plan_branch, index, slug)
+        slug, original_slug = item_sub_intent(item, index)["slug"], None
+        if index in recorded:
+            branch = recorded[index].branch
+        elif old_form := _old_form_child(repo_dir, plan_branch, index, slug):
+            branch, original_slug = old_form
+        else:
+            plan_id = build_plan_id(epoch, plan_branch, context.agent, context.model, taken)
+            taken.add(plan_id)
+            branch = to_branch_ref(f"{from_branch_ref(plan_branch)}/{plan_id}")
         progress.append(
             {
                 "index": index,
                 "slug": slug,
-                "intent_branch": f"{fitted.name}/_",
-                "original_slug": fitted.originals.get("child slug"),
+                "intent_branch": branch,
+                "original_slug": original_slug,
                 "execution_branch": None,
                 "pr_number": None,
                 "pr_url": None,
@@ -85,10 +124,13 @@ def _execution_branches(repo_dir: str, intent_branch: str) -> list[str] | None:
     intent_prefix = intent_branch.removesuffix("/_")
     if _fetch_refspecs_error(repo_dir, [_branch_prefix_refspec(intent_prefix)]) is not None:
         return None
+    # why: a new-form child is a plan itself, so the plans below it belong to its own sub-intents
+    if is_child_plan_branch(intent_branch):
+        plans = {intent_branch}
+    else:
+        plans = _list_child_branches(repo_dir, intent_prefix, "P")
     branches = [
-        execution
-        for plan in _list_child_branches(repo_dir, intent_prefix, "P")
-        for execution in _list_child_branches(repo_dir, plan.removesuffix("/_"), "E")
+        execution for plan in plans for execution in _list_child_branches(repo_dir, plan.removesuffix("/_"), "E")
     ]
     return sorted(branches, key=lambda b: int(m.group(1)) if (m := re.search(r"/E-(\d+)-[^/]+/_$", b)) else -1)
 

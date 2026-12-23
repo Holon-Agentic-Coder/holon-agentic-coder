@@ -4,7 +4,6 @@ import json
 import os
 import sys
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 from sandbox_executor.entrypoint import executor
@@ -18,6 +17,7 @@ from tests.executor_fixtures import (
     _workspace_is_mounted,  # noqa: F401  (autouse fixture)
 )
 from tests.leak_assertions import make_gh_probe
+from tests.process_helpers import ProcessResult
 
 
 class _FakeRunner:
@@ -31,12 +31,8 @@ class _FakeRunner:
         return ["agy", "run"]
 
 
-def _completed_process(returncode: int = 0, stdout: str = "", stderr: str = "") -> SimpleNamespace:
-    return SimpleNamespace(returncode=returncode, stdout=stdout, stderr=stderr)
-
-
 def _agent_capture_side_effect(agent_stdout: str, agent_stderr: str = "", *, returncode: int = 1) -> object:
-    def fake_run_cmd(args: list[str], cwd: str | None = None, **_kwargs: object) -> SimpleNamespace:
+    def fake_run_cmd(args: list[str], cwd: str | None = None, **_kwargs: object) -> ProcessResult:
         if _cuts_branch(args) and cwd is not None:
             ledger_dir = os.path.join(cwd, "holon-knowledge/ledger")
             os.makedirs(ledger_dir, exist_ok=True)
@@ -53,8 +49,8 @@ def _agent_capture_side_effect(agent_stdout: str, agent_stderr: str = "", *, ret
                     + "\n"
                 )
         if "agy" in args:
-            return _completed_process(returncode, agent_stdout, agent_stderr)
-        return _completed_process(0)
+            return ProcessResult(returncode, agent_stdout, agent_stderr)
+        return ProcessResult(0)
 
     return fake_run_cmd
 

@@ -15,8 +15,10 @@ from sandbox_executor.flow import (
     StageStatus,
     run_execute_stage,
 )
+from sandbox_executor.flow.stages.decomposition import PlanDecomposition
 from sandbox_executor.flow.stages.execute import ExecuteStage
 from sandbox_executor.launcher.coherence import FlowProxyChoice
+from sandbox_executor.ledger import read_merged_rows_at_ref
 
 from tests.flow.decomposition_fakes import ChildReviews, decomposed_flow, parent_ctx
 from tests.flow.helpers import (
@@ -24,7 +26,6 @@ from tests.flow.helpers import (
     BudgetRoleAgents,
     _all_intent_rows,
     _budget_context,
-    _ledger_rows,
     stage4_halts_at_consensus,
 )
 from tests.flow.lookup_patch import patch_lookup_sites
@@ -90,7 +91,7 @@ class TestEntropyBudgetHandoffInFlow:
         assert agents.roles() == ["intent-creator", "planner", "executor"]
         assert agents.replan_feedback_seen == [None]
         assert ctx.replan_attempts == 0
-        plan_rows = _ledger_rows(host, f"origin/{ctx.plan_branch}", "plans.jsonl")
+        plan_rows = read_merged_rows_at_ref(str(host), f"origin/{ctx.plan_branch}", "plans.jsonl")
         assert plan_rows[-1]["entropy_budget"] == 16.0
 
     def test_over_budget_plan_replans_then_fails_without_intent_rows(self, stage_start):
@@ -383,8 +384,7 @@ class TestEntropyBudgetHandoffInFlow:
         assert flow_module._sub_intent_depth({"sub_intent_depth": recorded}) == expected
 
     def test_child_pipeline_that_runs_no_stage_fails_the_parent(self, tmp_path, monkeypatch):
-        ctx = parent_ctx(tmp_path)
-        ctx.intent_branch = "I-1-parent/_"
+        ctx = parent_ctx(tmp_path, intent_branch="I-1-parent/_")
         row = {
             "status": "decomposed",
             "plan_branch": "I-1-parent/P-2-agent-model/_",
@@ -402,8 +402,7 @@ class TestEntropyBudgetHandoffInFlow:
         assert len(run.calls) == 1
 
     def test_plan_branch_refresh_failure_fails_the_child_before_it_is_cut(self, tmp_path, monkeypatch):
-        ctx = parent_ctx(tmp_path)
-        ctx.intent_branch = "I-1-parent/_"
+        ctx = parent_ctx(tmp_path, intent_branch="I-1-parent/_")
         row = {
             "status": "decomposed",
             "plan_branch": "I-1-parent/P-2-agent-model/_",
@@ -535,18 +534,11 @@ class TestSplitParentAdmission:
     _EXECUTE_MODULE = "sandbox_executor.flow.stages.execute"
     _PLAN_BRANCH = "I-1-test/_/P-1-test/_/_"
 
-    @staticmethod
-    def _refusal() -> StageResult:
-        return StageResult(stage=FlowStage.EXECUTE, status=StageStatus.FAILED, start_time="now", error="refused")
-
-    @pytest.fixture
-    def ctx(self) -> FlowContext:
-        return FlowContext(plan_branch=self._PLAN_BRANCH, intent_data={"slug": "x"})
-
     @pytest.fixture(autouse=True)
-    def no_stage_conflicts(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def ctx(self, monkeypatch: pytest.MonkeyPatch) -> FlowContext:
         monkeypatch.setattr(f"{self._EXECUTE_MODULE}.at_stage_boundary", lambda *_a, **_kw: None)
-        monkeypatch.setattr(f"{self._EXECUTE_MODULE}._sub_intent_depth_error", lambda *_a, **_kw: None)
+        monkeypatch.setattr(PlanDecomposition, "depth_error", lambda *_a, **_kw: None)
+        return FlowContext(plan_branch=self._PLAN_BRANCH, intent_data={"slug": "x"})
 
     def test_split_plan_skips_parent_admission_but_still_refreshes(self, ctx, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(
@@ -566,7 +558,9 @@ class TestSplitParentAdmission:
         monkeypatch.setattr(
             f"{self._EXECUTE_MODULE}._plan_budget_decision", lambda *_a, **_kw: DecompositionDecision("execute")
         )
-        admission = _CallRecorder(self._refusal())
+        admission = _CallRecorder(
+            StageResult(stage=FlowStage.EXECUTE, status=StageStatus.FAILED, start_time="now", error="refused")
+        )
         refresh = _CallRecorder()
         monkeypatch.setattr(f"{self._EXECUTE_MODULE}.admission_stage_failure", admission)
         monkeypatch.setattr(f"{self._EXECUTE_MODULE}.plan_refresh_stage_failure", refresh)
@@ -581,7 +575,7 @@ class TestSplitParentAdmission:
             lambda *_a, **_kw: DecompositionDecision(DECISION_DECOMPOSED, sub_intents=[{"index": 1, "slug": "a"}]),
         )
         admission = _CallRecorder()
-        refusal = self._refusal()
+        refusal = StageResult(stage=FlowStage.EXECUTE, status=StageStatus.FAILED, start_time="now", error="refused")
         monkeypatch.setattr(f"{self._EXECUTE_MODULE}.admission_stage_failure", admission)
         monkeypatch.setattr(f"{self._EXECUTE_MODULE}.plan_refresh_stage_failure", _CallRecorder(refusal))
         result = ExecuteStage(ctx).admit_and_refresh_plan()

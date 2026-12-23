@@ -1,25 +1,22 @@
 from __future__ import annotations
 
 import json
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from sandbox_executor.calibration import ActualMetrics, PredictedMetrics, parse_actual_metrics
 from sandbox_executor.calibration_outcome import record_exit_code
 
+from tests.process_helpers import ProcessResult
+
 PREDICTED = PredictedMetrics(p_success=0.95, entropy=1.0, impact=50.0, cost=4.0, learning_value=2.0, ev=46.0)
 PLAN_BRANCH = "I-t/P-t/_"
 
 
-def _completed_process(returncode: int = 0, stdout: str = "", stderr: str = "") -> SimpleNamespace:
-    return SimpleNamespace(returncode=returncode, stdout=stdout, stderr=stderr)
-
-
-def _fake_diff_subprocess(cmd: list[str], **_kwargs: object) -> SimpleNamespace:
+def _fake_diff_subprocess(cmd: list[str], **_kwargs: object) -> ProcessResult:
     if "diff" in cmd:
-        return _completed_process(0, "1 file changed, 10 insertions(+), 2 deletions(-)\n")
-    return _completed_process(0)
+        return ProcessResult(0, "1 file changed, 10 insertions(+), 2 deletions(-)\n")
+    return ProcessResult(0)
 
 
 def _summary_row(**extra: Any) -> dict[str, Any]:

@@ -61,10 +61,6 @@ class Repo:
         return self.git("rev-parse", "HEAD")
 
 
-def _jsonl(*rows: dict) -> str:
-    return "".join(json.dumps(row) + "\n" for row in rows)
-
-
 def _summary(execution_id: str, status: str, created_at: str, summary: str) -> dict:
     return {
         "entry_type": "summary",
@@ -108,16 +104,22 @@ def build_pr_249_topology(path: Path) -> SimpleNamespace:
     repo.git("push", "-q", "origin", "main")
     repo.git("checkout", "-qb", INTENT)
     intent_row = {"branch": INTENT_ID, "target_branch": "main"}
-    repo.commit("intent", {"holon-knowledge/ledger/intents.jsonl": _jsonl(intent_row)})
+    repo.commit("intent", {"holon-knowledge/ledger/intents.jsonl": json.dumps(intent_row) + "\n"})
     repo.git("checkout", "-qb", PLAN)
     plan_md = f"# Plan for {INTENT_ID}\n\n- **Plan ID:** {PLAN_ID}\n"
     repo.commit(
-        "plan", {f"plans/{INTENT_ID}/{PLAN_ID}.md": plan_md, "holon-knowledge/ledger/plans.jsonl": _jsonl(PLANS_ROW)}
+        "plan",
+        {
+            f"plans/{INTENT_ID}/{PLAN_ID}.md": plan_md,
+            "holon-knowledge/ledger/plans.jsonl": json.dumps(PLANS_ROW) + "\n",
+        },
     )
     repo.git("checkout", "-qb", EXEC)
     repo.commit("execute: step 1", {"src/feature.py": "VALUE = 1\n"})
     stage3 = _summary(EXEC_ID, "success", "2026-11-23T04:52:53+00:00", "Plan executed successfully")
-    repo.commit("execute: step 2", {"tests/test_feature.py": "def test_value():\n    pass\n", LEDGER: _jsonl(stage3)})
+    repo.commit(
+        "execute: step 2", {"tests/test_feature.py": "def test_value():\n    pass\n", LEDGER: json.dumps(stage3) + "\n"}
+    )
     repo.git("checkout", "-q", "main")
     main_head = repo.commit("feat: unrelated PR on main", dict.fromkeys(sorted(MAIN_FILES), "main\n"))
     repo.git("push", "-q", "origin", "main")
@@ -132,19 +134,23 @@ def build_pr_249_topology(path: Path) -> SimpleNamespace:
         "Review Loop halted without consensus after 2 iteration(s): Reviewer ensemble container dispatch exited "
         "with code 1 without writing results",
     )
-    repo.commit("chore(review): record review ledger rows (iteration 1)", {LEDGER: _jsonl(review_failed)}, append=True)
+    repo.commit(
+        "chore(review): record review ledger rows (iteration 1)",
+        {LEDGER: json.dumps(review_failed) + "\n"},
+        append=True,
+    )
     last_code = repo.commit("fix(review): resolve findings R1-F1 (iteration 2)", {"src/feature.py": "VALUE = 2\n"})
     approval = _summary(
         "REV-1795412634-3cf610db-claude-agent", "approved", "2026-11-23T05:43:54.358Z", "Review Loop reached consensus"
     )
     approved_head = repo.commit(
-        "chore(review): record review ledger rows (before Stage 5)", {LEDGER: _jsonl(approval)}, append=True
+        "chore(review): record review ledger rows (before Stage 5)", {LEDGER: json.dumps(approval) + "\n"}, append=True
     )
     repo.git("checkout", "-qb", CALIBRATED)
     cal_row = {"entry_type": "action", "execution_id": f"CAL-{PLAN_ID}-1", "plan_branch": PLAN, "outcome": "success"}
     repo.commit(
         f"chore(calibration): add calibration report for {PLAN_ID}",
-        {f"plans/{INTENT_ID}/{PLAN_ID}_calibration.md": "# old report\n", LEDGER: _jsonl(cal_row)},
+        {f"plans/{INTENT_ID}/{PLAN_ID}_calibration.md": "# old report\n", LEDGER: json.dumps(cal_row) + "\n"},
         append=True,
     )
     repo.git("checkout", "-q", EXEC)

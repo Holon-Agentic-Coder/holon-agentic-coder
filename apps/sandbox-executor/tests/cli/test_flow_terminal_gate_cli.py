@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import json
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -48,10 +49,12 @@ def _parse(*argv: str) -> argparse.Namespace:
     return parser.parse_args(["flow", "--agent", "antigravity-agent", "--model", "gemini-3.8-flash-medium", *argv])
 
 
-def _context(tmp_path: Any) -> FlowContext:
-    return FlowContext(
-        target_worktree=str(tmp_path), intent_data={"slug": "gate-cli"}, execution_branch=EXECUTION_BRANCH
+def _gate_context(worktree: Path, *results: StageResult) -> FlowContext:
+    context = FlowContext(
+        target_worktree=str(worktree), intent_data={"slug": "gate-cli"}, execution_branch=EXECUTION_BRANCH
     )
+    context.stage_results.update({result.stage.value: result for result in results})
+    return context
 
 
 def _pipeline_filling(**results: StageResult):
@@ -104,11 +107,10 @@ def test_a_ready_run_exits_zero_writes_the_state_file_and_posts_the_ready_commen
     monkeypatch: pytest.MonkeyPatch, tmp_path: Any, capsys: pytest.CaptureFixture[str]
 ) -> None:
     gh = FakeGh()
-    context = _context(tmp_path)
     code = _run(
         monkeypatch,
         _parse(),
-        context,
+        _gate_context(tmp_path),
         gh,
         _pipeline_filling(
             review=StageResult(
@@ -144,7 +146,7 @@ def test_a_conflicting_pull_request_exits_one_with_one_cause_line_and_posts_noth
     monkeypatch: pytest.MonkeyPatch, tmp_path: Any, capsys: pytest.CaptureFixture[str]
 ) -> None:
     gh = FakeGh(view=(0, _view_payload(mergeable="CONFLICTING", mergeStateStatus="DIRTY")))
-    code = _run(monkeypatch, _parse(), _context(tmp_path), gh)
+    code = _run(monkeypatch, _parse(), _gate_context(tmp_path), gh)
     assert code == 1
     state = _state(tmp_path)
     assert state["status"] == "not_ready"
@@ -159,7 +161,7 @@ def test_a_pull_request_without_the_calibration_report_exits_one(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Any, capsys: pytest.CaptureFixture[str]
 ) -> None:
     gh = FakeGh(diff=(0, "plans/x.md\n"))
-    code = _run(monkeypatch, _parse(), _context(tmp_path), gh)
+    code = _run(monkeypatch, _parse(), _gate_context(tmp_path), gh)
     assert code == 1
     assert "_calibration.md" in _state(tmp_path)["cause"]
     assert len(_gate_lines(capsys)) == 1
@@ -169,7 +171,7 @@ def test_json_output_names_the_state_file(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Any, capsys: pytest.CaptureFixture[str]
 ) -> None:
     gh = FakeGh()
-    _run(monkeypatch, _parse("--json"), _context(tmp_path), gh, _pipeline_filling())
+    _run(monkeypatch, _parse("--json"), _gate_context(tmp_path), gh, _pipeline_filling())
     report = json.loads(capsys.readouterr().out)
     assert report["state_file"] == str(tmp_path / ".holon" / "flow" / "state-gate-cli.json")
 
@@ -179,7 +181,7 @@ def test_the_ready_comment_is_not_posted_again_for_the_same_head_sha(
 ) -> None:
     already = {"body": f"posted\n\n<!-- holon-pr-ready:{_HEAD_SHA} -->"}
     gh = FakeGh(view=(0, _view_payload(comments=[already])))
-    assert _run(monkeypatch, _parse(), _context(tmp_path), gh) == 0
+    assert _run(monkeypatch, _parse(), _gate_context(tmp_path), gh) == 0
     assert not [call for call in gh.calls if call[1:3] == ["pr", "comment"]]
 
 
@@ -187,9 +189,9 @@ def test_a_halted_run_writes_the_state_file_without_calling_github(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Any
 ) -> None:
     gh = FakeGh()
-    context = _context(tmp_path)
-    context.stage_results["execute"] = StageResult(
-        stage=FlowStage.EXECUTE, status=StageStatus.FAILED, payload={}, error="the executor halted"
+    context = _gate_context(
+        tmp_path,
+        StageResult(stage=FlowStage.EXECUTE, status=StageStatus.FAILED, payload={}, error="the executor halted"),
     )
     code = _run(monkeypatch, _parse(), context, gh)
     assert code == 1
@@ -203,22 +205,24 @@ def test_a_halted_run_writes_the_state_file_without_calling_github(
 
 
 def test_a_halted_state_records_the_per_stage_token_totals(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> None:
-    context = _context(tmp_path)
-    context.token_usage["execute:E-1"] = {"input_tokens": 300, "output_tokens": 45}
-    context.stage_results["execute"] = StageResult(
-        stage=FlowStage.EXECUTE, status=StageStatus.FAILED, payload={}, error="the executor halted"
+    context = _gate_context(
+        tmp_path,
+        StageResult(stage=FlowStage.EXECUTE, status=StageStatus.FAILED, payload={}, error="the executor halted"),
     )
+    context.token_usage["execute:E-1"] = {"input_tokens": 300, "output_tokens": 45}
     assert _run(monkeypatch, _parse(), context, FakeGh()) == 1
     assert _state(tmp_path)["stage_token_totals"] == {"execute": {"tokens_in": 300, "tokens_out": 45}}
 
 
 def test_a_parked_state_keeps_the_per_stage_token_totals(tmp_path: Any) -> None:
-    context = _context(tmp_path)
-    context.token_usage["execute:E-1"] = {"input_tokens": 300, "output_tokens": 45}
     marker = {"status": BEYOND_WINDOW, "resume_after": "2025-01-01T00:00:00+00:00", "max_wait_seconds": 3600}
-    context.stage_results["review"] = StageResult(
-        stage=FlowStage.REVIEW, status=StageStatus.FAILED, payload={LIMIT_WAIT_KEY: marker}, error="out of quota"
+    context = _gate_context(
+        tmp_path,
+        StageResult(
+            stage=FlowStage.REVIEW, status=StageStatus.FAILED, payload={LIMIT_WAIT_KEY: marker}, error="out of quota"
+        ),
     )
+    context.token_usage["execute:E-1"] = {"input_tokens": 300, "output_tokens": 45}
     assert terminal.apply_terminal_gate(context, 3, {}) == 3
     state = _state(tmp_path)
     assert state["status"] == "parked"
@@ -229,11 +233,10 @@ def test_a_failed_ready_comment_warns_and_records_the_error_in_the_state_file(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Any, capsys: pytest.CaptureFixture[str]
 ) -> None:
     gh = FakeGh(comment=(1, "gh pr comment failed"))
-    context = _context(tmp_path)
     code = _run(
         monkeypatch,
         _parse(),
-        context,
+        _gate_context(tmp_path),
         gh,
         _pipeline_filling(
             review=StageResult(
@@ -253,18 +256,20 @@ def test_a_limit_parked_run_records_a_parked_state_and_exits_three(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Any
 ) -> None:
     gh = FakeGh()
-    context = _context(tmp_path)
-    context.stage_results["review"] = StageResult(
-        stage=FlowStage.REVIEW,
-        status=StageStatus.FAILED,
-        payload={
-            LIMIT_WAIT_KEY: {
-                "status": BEYOND_WINDOW,
-                "resume_after": "2025-01-01T00:00:00+00:00",
-                "max_wait_seconds": 3600,
-            }
-        },
-        error="out of quota",
+    context = _gate_context(
+        tmp_path,
+        StageResult(
+            stage=FlowStage.REVIEW,
+            status=StageStatus.FAILED,
+            payload={
+                LIMIT_WAIT_KEY: {
+                    "status": BEYOND_WINDOW,
+                    "resume_after": "2025-01-01T00:00:00+00:00",
+                    "max_wait_seconds": 3600,
+                }
+            },
+            error="out of quota",
+        ),
     )
     code = _run(monkeypatch, _parse(), context, gh)
     assert code == 3
@@ -283,7 +288,7 @@ def test_the_review_payload_pr_pr_number_is_used_when_consensus_omits_it(
     code = _run(
         monkeypatch,
         _parse(),
-        _context(tmp_path),
+        _gate_context(tmp_path),
         gh,
         _pipeline_filling(
             review=StageResult(
@@ -309,9 +314,9 @@ def test_the_gate_adapter_is_built_once_with_the_review_proxy_env(
 
     monkeypatch.setattr(terminal, "review_proxy_env", lambda _context: {"HTTPS_PROXY": "http://proxy:3128"})
     monkeypatch.setattr(terminal, "GitHubAdapter", _adapter)
-    context = _context(tmp_path)
-    context.stage_results["review"] = StageResult(
-        stage=FlowStage.REVIEW, status=StageStatus.APPROVED, payload={"consensus": {"approved": True}}
+    context = _gate_context(
+        tmp_path,
+        StageResult(stage=FlowStage.REVIEW, status=StageStatus.APPROVED, payload={"consensus": {"approved": True}}),
     )
     assert terminal.apply_terminal_gate(context, 0, {}) == 0
     assert seen == [{"HTTPS_PROXY": "http://proxy:3128"}]
@@ -322,5 +327,5 @@ def test_a_handler_namespace_without_a_dry_run_attribute_counts_as_not_a_dry_run
 ) -> None:
     gh = FakeGh()
     args = argparse.Namespace(json=False, from_stage=None, checkpoint=None)
-    assert _run(monkeypatch, args, _context(tmp_path), gh) == 0
+    assert _run(monkeypatch, args, _gate_context(tmp_path), gh) == 0
     assert _state(tmp_path)["status"] == "ready"

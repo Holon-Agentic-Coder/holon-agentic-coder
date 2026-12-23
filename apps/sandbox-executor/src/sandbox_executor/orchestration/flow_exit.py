@@ -53,7 +53,3 @@ def classify_flow_exit(state: dict[str, Any] | None, exit_code: int) -> FlowExit
         status=str(status) if isinstance(status, str) else "",
         exit_code=exit_code,
     )
-
-
-def classify_finished_flow(state_dir: str | Path, slot_id: str, exit_code: int) -> FlowExitClassification:
-    return classify_flow_exit(read_flow_state(state_dir, slot_id), exit_code)

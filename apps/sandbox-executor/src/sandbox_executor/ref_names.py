@@ -17,7 +17,8 @@ MAX_SLUG_LENGTH = 32
 
 
 def from_branch_ref(branch_ref: str) -> str:
-    return branch_ref.strip().rstrip("/").removesuffix(INTENT_SUFFIX).rstrip("/")
+    trimmed_ref = branch_ref.strip().rstrip("/")
+    return trimmed_ref.removesuffix(INTENT_SUFFIX).rstrip("/")
 
 
 def to_branch_ref(entity_id: str) -> str:
@@ -25,6 +26,17 @@ def to_branch_ref(entity_id: str) -> str:
     if not bare:
         raise ValueError("entity_id must be non-empty")
     return f"{bare}{INTENT_SUFFIX}"
+
+
+def lineage_root(branch: str) -> str:
+    intent_segment, _separator, _below_intent = branch.partition("/")
+    root, _separator, _child_suffix = intent_segment.partition("--")
+    return root
+
+
+def execution_id_of(branch: str) -> str:
+    _plan_prefix, _separator, leaf = branch.removesuffix(INTENT_SUFFIX).rpartition("/")
+    return leaf
 
 
 _TIMESTAMP_LENGTH = 10

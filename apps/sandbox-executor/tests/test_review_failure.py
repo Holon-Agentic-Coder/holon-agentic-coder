@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -25,10 +26,7 @@ NOW = datetime(2026, 11, 12, 10, 0, tzinfo=UTC)
 OAT = "sk-ant-" + "oat01-" + "Ab9_" * 6
 SHORT = "sk-ant-" + "abc"
 GHP = "ghp_" + "Q7" * 18
-
-
-def turn(stderr: str = "", stdout: str = "", breach: BudgetBreach | None = None) -> TurnResult:
-    return TurnResult(returncode=1, stdout=stdout, stderr=stderr, breach=breach)
+turn = partial(TurnResult, returncode=1)
 
 
 @pytest.mark.parametrize(
@@ -43,13 +41,13 @@ def turn(stderr: str = "", stdout: str = "", breach: BudgetBreach | None = None)
     ],
 )
 def test_each_class_is_named(stderr: str, cause: FailureCause) -> None:
-    assert classify_failure(turn(stderr), NOW).cause is cause
+    assert classify_failure(turn(stderr=stderr), NOW).cause is cause
 
 
 def test_breach_is_a_timeout_and_unknown_needs_empty_output() -> None:
     breach = BudgetBreach("review", "turn", 1.0, 2.0)
     assert classify_failure(turn(breach=breach), NOW).cause is FailureCause.TIMEOUT
-    assert classify_failure(turn("boom"), NOW).cause is not FailureCause.UNKNOWN
+    assert classify_failure(turn(stderr="boom"), NOW).cause is not FailureCause.UNKNOWN
     assert classify_failure(turn(stdout="boom"), NOW).cause is FailureCause.OTHER
 
 
@@ -93,27 +91,27 @@ def test_dated_clock_reset_forms(text: str, expected: datetime | None) -> None:
 
 
 def test_describe_names_reset() -> None:
-    failure = classify_failure(turn("usage limit reached, resets at 5pm"), NOW)
+    failure = classify_failure(turn(stderr="usage limit reached, resets at 5pm"), NOW)
     assert describe(failure) == "quota (resets 2026-11-12T17:00Z)"
-    assert describe(classify_failure(turn("401 unauthorized"), NOW)) == "authentication"
+    assert describe(classify_failure(turn(stderr="401 unauthorized"), NOW)) == "authentication"
 
 
 AGY_INDIVIDUAL_QUOTA = "error: Individual quota reached\nAGY_ERROR: RESOURCE_EXHAUSTED (code 429)\nResets in 1h45m23s."
 
 
 def test_individual_quota_is_an_account_wide_quota() -> None:
-    failure = classify_failure(turn(AGY_INDIVIDUAL_QUOTA), NOW)
+    failure = classify_failure(turn(stderr=AGY_INDIVIDUAL_QUOTA), NOW)
     assert (failure.cause, failure.account_wide) == (FailureCause.QUOTA, True)
     assert describe(failure) == "quota (resets 2026-11-12T11:45Z): account-wide"
 
 
 def test_individual_quota_without_a_reset_is_marked_account_wide() -> None:
-    failure = classify_failure(turn("error: Individual quota reached (code 429)"), NOW)
+    failure = classify_failure(turn(stderr="error: Individual quota reached (code 429)"), NOW)
     assert describe(failure) == "quota: account-wide"
 
 
 def test_rate_limit_quota_is_not_account_wide() -> None:
-    failure = classify_failure(turn("API Error: 429 rate limit reached"), NOW)
+    failure = classify_failure(turn(stderr="API Error: 429 rate limit reached"), NOW)
     assert (failure.cause, failure.account_wide) == (FailureCause.QUOTA, False)
     assert describe(failure) == "quota"
 
@@ -128,13 +126,15 @@ def test_rate_limit_quota_is_not_account_wide() -> None:
     ],
 )
 def test_org_and_account_quota_messages_are_marked_account_wide(stderr: str) -> None:
-    failure = classify_failure(turn(stderr), DEC_NOW)
+    failure = classify_failure(turn(stderr=stderr), DEC_NOW)
     assert (failure.cause, failure.account_wide) == (FailureCause.QUOTA, True)
     assert describe(failure).endswith(": account-wide")
 
 
 def test_org_spend_limit_with_dated_reset_describes_reset_and_account_wide() -> None:
-    failure = classify_failure(turn("You've hit your org's monthly spend limit. Resets Dec 7, 7pm (UTC)"), DEC_NOW)
+    failure = classify_failure(
+        turn(stderr="You've hit your org's monthly spend limit. Resets Dec 7, 7pm (UTC)"), DEC_NOW
+    )
     assert failure.cause is FailureCause.QUOTA
     assert failure.account_wide is True
     assert failure.reset_at == datetime(2026, 12, 7, 19, 0, tzinfo=UTC)
@@ -142,9 +142,9 @@ def test_org_spend_limit_with_dated_reset_describes_reset_and_account_wide() -> 
 
 
 def test_wait_is_bounded_by_ceiling() -> None:
-    near = classify_failure(turn("rate limit, try again in 2m"), NOW)
-    far = classify_failure(turn("rate limit, try again in 5h"), NOW)
-    none = classify_failure(turn("rate limit"), NOW)
+    near = classify_failure(turn(stderr="rate limit, try again in 2m"), NOW)
+    far = classify_failure(turn(stderr="rate limit, try again in 5h"), NOW)
+    none = classify_failure(turn(stderr="rate limit"), NOW)
     assert quota_wait_seconds(near, 900) == 125.0
     assert quota_wait_seconds(far, 900) is None
     assert quota_wait_seconds(none, 900) is None

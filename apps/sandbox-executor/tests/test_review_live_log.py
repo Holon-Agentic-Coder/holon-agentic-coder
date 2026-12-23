@@ -20,11 +20,6 @@ START_LINE = "Reviewer 1 (claude-agent, model=model-x) starting iteration 1"
 COMPLETED_LINE = "Reviewer 1 (claude-agent) COMPLETED in 7.250s: critical 0, important 0, nit 0"
 
 
-@pytest.fixture
-def no_log_handler(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(review_ensemble.logger, "hasHandlers", lambda: False)
-
-
 def _stamped_lines(output: str) -> list[str]:
     return [line for line in output.splitlines() if UTC_STAMP.match(line)]
 
@@ -45,10 +40,10 @@ def test_dispatcher_exports_pythonunbuffered(tmp_path: pathlib.Path) -> None:
     assert "PYTHONUNBUFFERED=1" in completed.stdout.splitlines()
 
 
-@pytest.mark.usefixtures("no_log_handler")
 def test_completed_reviewer_prints_utc_stamped_start_and_end_lines(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    monkeypatch.setattr(review_ensemble.logger, "hasHandlers", lambda: False)
     _run_completed_reviewer(tmp_path, monkeypatch)
     stamped = _stamped_lines(capsys.readouterr().out)
     start = [position for position, line in enumerate(stamped) if line.endswith(START_LINE)]
@@ -58,8 +53,10 @@ def test_completed_reviewer_prints_utc_stamped_start_and_end_lines(
     assert start[0] < end[0]
 
 
-@pytest.mark.usefixtures("no_log_handler")
-def test_failed_reviewer_end_line_is_printed(capsys: pytest.CaptureFixture[str]) -> None:
+def test_failed_reviewer_end_line_is_printed(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(review_ensemble.logger, "hasHandlers", lambda: False)
     review_ensemble._logged(ReviewerResult.failed(2, "claude-agent", "model-x", "r2.md", "isolation failed"))
     lines = capsys.readouterr().out.splitlines()
     assert len(lines) == 1

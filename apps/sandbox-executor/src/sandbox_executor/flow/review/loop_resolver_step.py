@@ -5,7 +5,7 @@ import functools
 from collections.abc import Callable
 from typing import Any
 
-from sandbox_executor.flow.git_refs import _append_ledger_row, _read_ledger_rows, _resolve_branch_ref
+from sandbox_executor.flow.git_refs import _append_ledger_row, _resolve_branch_ref
 from sandbox_executor.flow.github.ci import _extract_failed_ci_check_names
 from sandbox_executor.flow.review import (
     adjudication as review_adjudication,
@@ -38,7 +38,7 @@ from sandbox_executor.flow.review.resolver import (
 from sandbox_executor.flow.review.resolver_partial_edits import _preserve_partial_resolver_edits
 from sandbox_executor.flow.review.widen_decision import review_widen_decision
 from sandbox_executor.git import run_git
-from sandbox_executor.ledger import generate_action_id
+from sandbox_executor.ledger import generate_action_id, read_merged_rows_at_ref
 from sandbox_executor.ledger.order import utc_now_z
 from sandbox_executor.out_of_touch_set_evidence import (
     OutOfTouchSetRequest,
@@ -211,7 +211,7 @@ def _plan_correction_facts(rt: _LoopRuntime, head_sha: str) -> _PlanCorrectionFa
         return _PlanCorrectionFacts([], _effective_touch_set_at(rt, head_sha))
     rows = [
         row
-        for row in _read_ledger_rows(repo_dir, ledger_ref, "plans.jsonl")
+        for row in read_merged_rows_at_ref(repo_dir, ledger_ref, "plans.jsonl")
         if _is_replan_row_for_plan(row, plan_branch)
     ]
     return _PlanCorrectionFacts(rows, _effective_touch_set_at(rt, head_sha))

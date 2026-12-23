@@ -5,6 +5,7 @@ import json
 import re
 import urllib.error
 import urllib.request
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -25,7 +26,7 @@ from scripts.merge_queue_head import (
     main,
     parse_entries,
 )
-from tests.test_ci_bookkeeping_wiring import GATE_JOB_KEY, README, REPO_ROOT, job_lines, workflow_text
+from tests.test_ci_bookkeeping_wiring import GATE_JOB_KEY, README, REPO_ROOT, WORKFLOWS, job_lines
 
 OWN_SHA = "a" * 40
 LATER_SHA = "b" * 40
@@ -35,6 +36,7 @@ ACTION_FILE = REPO_ROOT / ".github" / "actions" / "macos-relevance-gate" / "acti
 QUEUE_STEP = "    - name: merge queue head (decide)\n"
 COMBINED_OUTPUT = "    value: ${{ steps.decide.outputs.skip == 'true' || steps.queue_head.outputs.skip == 'true' }}\n"
 GATE_PERMISSIONS = ["    permissions:", "      contents: read", "      actions: read", "      pull-requests: read"]
+MERGE_GROUP_FACTS = QueueFacts("merge_group", "octo/repo", OWN_SHA, "main", SENTINEL_TOKEN)
 MERGE_GROUP_PAYLOAD = {"merge_group": {"head_sha": OWN_SHA, "base_ref": "refs/heads/main"}}
 
 
@@ -43,8 +45,10 @@ def queue_answer(nodes: object) -> dict[str, object]:
 
 
 class RecordingOpener:
-    def __init__(self, answer: bytes = b"", error: BaseException | None = None) -> None:
-        self.answer = answer
+    def __init__(
+        self, *nodes: dict[str, object], answer: bytes | None = None, error: BaseException | None = None
+    ) -> None:
+        self.answer = json.dumps(queue_answer(list(nodes))).encode("utf-8") if answer is None else answer
         self.error = error
         self.requests: list[urllib.request.Request] = []
 
@@ -55,16 +59,8 @@ class RecordingOpener:
         return self.answer
 
 
-def queue_bytes(*nodes: dict[str, object]) -> bytes:
-    return json.dumps(queue_answer(list(nodes))).encode("utf-8")
-
-
 def node(position: int, state: str, oid: str | None) -> dict[str, object]:
     return {"position": position, "state": state, "headCommit": None if oid is None else {"oid": oid}}
-
-
-def merge_group_facts(token: str = SENTINEL_TOKEN, event_name: str = "merge_group") -> QueueFacts:
-    return QueueFacts(event_name, "octo/repo", OWN_SHA, "main", token)
 
 
 def test_the_last_built_entry_is_the_head_of_the_window() -> None:
@@ -173,13 +169,13 @@ def test_the_head_sha_falls_back_to_github_sha() -> None:
 
 
 def test_the_token_is_not_part_of_the_facts_repr() -> None:
-    assert SENTINEL_TOKEN not in repr(merge_group_facts())
+    assert SENTINEL_TOKEN not in repr(MERGE_GROUP_FACTS)
 
 
 def test_the_lookup_posts_one_graphql_query_with_the_token_in_the_unredirected_header() -> None:
-    opener = RecordingOpener(queue_bytes(node(1, "AWAITING_CHECKS", OWN_SHA)))
+    opener = RecordingOpener(node(1, "AWAITING_CHECKS", OWN_SHA))
 
-    assert fetch_entries(merge_group_facts(), opener) == (QueueEntry(1, "AWAITING_CHECKS", OWN_SHA),)
+    assert fetch_entries(MERGE_GROUP_FACTS, opener) == (QueueEntry(1, "AWAITING_CHECKS", OWN_SHA),)
     [request] = opener.requests
     assert isinstance(request.data, bytes)
     body = json.loads(request.data)
@@ -193,37 +189,38 @@ def test_the_lookup_posts_one_graphql_query_with_the_token_in_the_unredirected_h
     assert SENTINEL_TOKEN not in body["query"]
 
 
-def forbidden() -> urllib.error.HTTPError:
-    return urllib.error.HTTPError(GRAPHQL_URL, 403, "Forbidden", email.message.Message(), None)
-
-
 @pytest.mark.parametrize(
     ("opener", "error_class"),
     [
         (RecordingOpener(error=urllib.error.URLError("unreachable")), "URLError"),
-        (RecordingOpener(error=forbidden()), "HTTPError"),
+        (
+            RecordingOpener(error=urllib.error.HTTPError(GRAPHQL_URL, 403, "Forbidden", email.message.Message(), None)),
+            "HTTPError",
+        ),
         (RecordingOpener(error=TimeoutError()), "TimeoutError"),
-        (RecordingOpener(b"not json"), "JSONDecodeError"),
-        (RecordingOpener(b'{"errors": [{"type": "FORBIDDEN"}]}'), "ValueError"),
-        (RecordingOpener(b'{"data": {"repository": null}}'), "ValueError"),
+        (RecordingOpener(answer=b"not json"), "JSONDecodeError"),
+        (RecordingOpener(answer=b'{"errors": [{"type": "FORBIDDEN"}]}'), "ValueError"),
+        (RecordingOpener(answer=b'{"data": {"repository": null}}'), "ValueError"),
     ],
 )
 def test_every_lookup_failure_runs_the_legs(opener: RecordingOpener, error_class: str) -> None:
-    assert judge(merge_group_facts(), opener) == Decision(False, "lookup-failed", error_class)
+    assert judge(MERGE_GROUP_FACTS, opener) == Decision(False, "lookup-failed", error_class)
 
 
 def test_a_missing_token_runs_the_legs_without_a_request() -> None:
-    opener = RecordingOpener(queue_bytes())
+    opener = RecordingOpener()
 
-    assert judge(merge_group_facts(token=""), opener) == Decision(False, "lookup-failed", "ValueError")
+    assert judge(replace(MERGE_GROUP_FACTS, token=""), opener) == Decision(False, "lookup-failed", "ValueError")
     assert opener.requests == []
 
 
 @pytest.mark.parametrize("event_name", ["push", "pull_request", "schedule", "workflow_dispatch"])
 def test_other_events_run_the_legs_without_a_lookup(event_name: str) -> None:
-    opener = RecordingOpener(queue_bytes())
+    opener = RecordingOpener()
 
-    assert judge(merge_group_facts(event_name=event_name), opener) == Decision(False, "not-merge-group", event_name)
+    assert judge(replace(MERGE_GROUP_FACTS, event_name=event_name), opener) == Decision(
+        False, "not-merge-group", event_name
+    )
     assert opener.requests == []
 
 
@@ -239,17 +236,13 @@ def gate_environ(tmp_path: Path, payload: object) -> dict[str, str]:
     }
 
 
-def gate_output(environ: dict[str, str]) -> str:
-    return Path(environ["GITHUB_OUTPUT"]).read_text(encoding="utf-8")
-
-
 def test_main_writes_a_skip_when_a_later_entry_builds(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     environ = gate_environ(tmp_path, MERGE_GROUP_PAYLOAD)
-    opener = RecordingOpener(queue_bytes(node(1, "AWAITING_CHECKS", OWN_SHA), node(2, "MERGEABLE", LATER_SHA)))
+    opener = RecordingOpener(node(1, "AWAITING_CHECKS", OWN_SHA), node(2, "MERGEABLE", LATER_SHA))
 
     assert main(environ, opener) == 0
     captured = capsys.readouterr()
-    assert gate_output(environ) == "skip=true\n"
+    assert Path(environ["GITHUB_OUTPUT"]).read_text(encoding="utf-8") == "skip=true\n"
     assert captured.out.splitlines() == [
         "merge-queue-head: skip (later-entry-building): entry 1 is in the tree of entry 2 (MERGEABLE)",
         SKIP_SENTENCE,
@@ -259,11 +252,11 @@ def test_main_writes_a_skip_when_a_later_entry_builds(tmp_path: Path, capsys: py
 
 def test_main_writes_a_run_at_the_head_of_the_window(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     environ = gate_environ(tmp_path, MERGE_GROUP_PAYLOAD)
-    opener = RecordingOpener(queue_bytes(node(1, "MERGEABLE", EARLIER_SHA), node(2, "AWAITING_CHECKS", OWN_SHA)))
+    opener = RecordingOpener(node(1, "MERGEABLE", EARLIER_SHA), node(2, "AWAITING_CHECKS", OWN_SHA))
 
     assert main(environ, opener) == 0
     captured = capsys.readouterr()
-    assert gate_output(environ) == "skip=false\n"
+    assert Path(environ["GITHUB_OUTPUT"]).read_text(encoding="utf-8") == "skip=false\n"
     assert captured.out.splitlines() == ["merge-queue-head: run (head-of-window): entry 2"]
     assert SENTINEL_TOKEN not in captured.out + captured.err
 
@@ -273,7 +266,7 @@ def test_main_runs_the_legs_when_the_opener_breaks(tmp_path: Path, capsys: pytes
 
     assert main(environ, RecordingOpener(error=RuntimeError(SENTINEL_TOKEN))) == 0
     captured = capsys.readouterr()
-    assert gate_output(environ) == "skip=false\n"
+    assert Path(environ["GITHUB_OUTPUT"]).read_text(encoding="utf-8") == "skip=false\n"
     assert captured.out.splitlines() == ["merge-queue-head: run (lookup-failed): RuntimeError"]
     assert SENTINEL_TOKEN not in captured.out + captured.err
 
@@ -281,11 +274,11 @@ def test_main_runs_the_legs_when_the_opener_breaks(tmp_path: Path, capsys: pytes
 def test_main_runs_the_legs_without_an_event_file(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     environ = gate_environ(tmp_path, {})
     environ["GITHUB_EVENT_PATH"] = str(tmp_path / "missing.json")
-    opener = RecordingOpener(queue_bytes(node(1, "AWAITING_CHECKS", LATER_SHA)))
+    opener = RecordingOpener(node(1, "AWAITING_CHECKS", LATER_SHA))
 
     assert main(environ, opener) == 0
     captured = capsys.readouterr()
-    assert gate_output(environ) == "skip=false\n"
+    assert Path(environ["GITHUB_OUTPUT"]).read_text(encoding="utf-8") == "skip=false\n"
     assert SENTINEL_TOKEN not in captured.out + captured.err
 
 
@@ -299,17 +292,13 @@ def test_main_runs_the_legs_when_judging_itself_breaks(
     environ = gate_environ(tmp_path, MERGE_GROUP_PAYLOAD)
     monkeypatch.setattr("scripts.merge_queue_head.judge", exit_while_judging)
 
-    assert main(environ, RecordingOpener(queue_bytes())) == 0
-    assert gate_output(environ) == "skip=false\n"
+    assert main(environ, RecordingOpener()) == 0
+    assert Path(environ["GITHUB_OUTPUT"]).read_text(encoding="utf-8") == "skip=false\n"
     assert capsys.readouterr().out.splitlines() == ["merge-queue-head: run (lookup-failed): SystemExit"]
 
 
-def queue_step_text() -> str:
-    return ACTION_FILE.read_text(encoding="utf-8").partition(QUEUE_STEP)[2]
-
-
 def test_the_queue_step_runs_only_in_the_merge_queue_with_the_workflow_token() -> None:
-    step = queue_step_text()
+    step = ACTION_FILE.read_text(encoding="utf-8").partition(QUEUE_STEP)[2]
 
     assert "      id: queue_head\n" in step
     assert "      if: github.event_name == 'merge_group'\n" in step
@@ -321,7 +310,7 @@ def test_the_queue_step_runs_only_in_the_merge_queue_with_the_workflow_token() -
 
 def test_the_queue_step_script_interpolates_nothing() -> None:
     text = ACTION_FILE.read_text(encoding="utf-8")
-    script = queue_step_text().partition("      run: |\n")[2]
+    script = text.partition(QUEUE_STEP)[2].partition("      run: |\n")[2]
 
     assert script
     assert "${{" not in script
@@ -335,7 +324,7 @@ def test_the_action_ors_the_queue_head_into_its_skip_output() -> None:
 
 @pytest.mark.parametrize("workflow", ["make.yml", "test-unit.yml"])
 def test_both_gate_jobs_grant_exactly_three_read_permissions(workflow: str) -> None:
-    lines = job_lines(workflow_text(workflow), GATE_JOB_KEY)
+    lines = job_lines((WORKFLOWS / workflow).read_text(encoding="utf-8"), GATE_JOB_KEY)
     start = lines.index("    permissions:")
 
     assert lines[start : start + 4] == GATE_PERMISSIONS

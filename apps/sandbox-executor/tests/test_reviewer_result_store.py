@@ -38,8 +38,9 @@ def ensemble(repo_dir: Path, actions: list[tuple[Any, ...]], size: int = 3) -> l
     return run_ensemble(make_request(repo_dir), agent="claude-agent", model="model-x", size=size, **seams(turn_runner))
 
 
-def saved_files(git_dir: Path, iteration: int = 1) -> list[str]:
-    return sorted(path.name for path in (git_dir / REVIEWER_RESULTS_DIR / f"iter-{iteration}").glob("*"))
+def assert_saved_reviewers(git_dir: Path, *indexes: int) -> None:
+    names = sorted(path.name for path in (git_dir / REVIEWER_RESULTS_DIR / "iter-1").glob("*"))
+    assert names == [f"reviewer-{index}.json" for index in indexes]
 
 
 def load_saved(git_dir: Path, index: int, iteration: int = 1) -> dict[str, Any]:
@@ -62,7 +63,7 @@ def test_each_result_is_saved_before_the_next_reviewer_starts(tmp_path: Path) ->
     )
     run_ensemble(make_request(tmp_path), agent="claude-agent", model="model-x", size=3, **seams(turn_runner))
     assert turn_runner.saved_before_turn == [[], ["reviewer-1.json"], ["reviewer-1.json", "reviewer-2.json"]]
-    assert saved_files(git_dir) == ["reviewer-1.json", "reviewer-2.json", "reviewer-3.json"]
+    assert_saved_reviewers(git_dir, 1, 2, 3)
 
 
 def test_saved_files_round_trip_to_the_returned_results(tmp_path: Path) -> None:
@@ -93,7 +94,7 @@ def test_container_death_leaves_the_finished_reviewers_files(tmp_path: Path) -> 
     git_dir.mkdir()
     with pytest.raises(ContainerDied):
         ensemble(tmp_path, [("write", report("Clean.")), ("raise", ContainerDied())])
-    assert saved_files(git_dir) == ["reviewer-1.json"]
+    assert_saved_reviewers(git_dir, 1)
 
 
 @pytest.mark.parametrize("absolute", [True, False], ids=["absolute", "relative"])
@@ -105,7 +106,7 @@ def test_linked_worktree_saves_in_the_git_directory_it_points_to(tmp_path: Path,
     pointer = str(git_dir) if absolute else "../common/worktrees/wt"
     (worktree / ".git").write_text(f"gitdir: {pointer}\n", encoding="utf-8")
     ensemble(worktree, [("write", report(f"Clean {index}.")) for index in (1, 2, 3)])
-    assert saved_files(git_dir) == ["reviewer-1.json", "reviewer-2.json", "reviewer-3.json"]
+    assert_saved_reviewers(git_dir, 1, 2, 3)
     assert sorted(path.name for path in worktree.rglob("*") if path.is_file()) == [".git"]
 
 
@@ -116,7 +117,7 @@ def test_rerun_of_a_full_pass_replaces_the_saved_file(tmp_path: Path) -> None:
     assert load_saved(git_dir, 1)["reviewer"]["verdict"] == "APPROVED"
     ensemble(tmp_path, [("write", report("One nit.", ONE_NIT))], size=1)
     assert load_saved(git_dir, 1)["reviewer"]["verdict"] == "CHANGES_REQUESTED"
-    assert saved_files(git_dir) == ["reviewer-1.json"]
+    assert_saved_reviewers(git_dir, 1)
 
 
 @pytest.mark.parametrize("dot_git", [None, "gitdir: missing-dir\n", "not a pointer\n"])
@@ -147,4 +148,4 @@ def test_unserialisable_payload_leaves_no_file(tmp_path: Path) -> None:
     git_dir = tmp_path / ".git"
     git_dir.mkdir()
     assert persist_reviewer_result(str(tmp_path), 1, 1, PassKey("abc1234"), {"value": object()}) is None
-    assert saved_files(git_dir) == []
+    assert_saved_reviewers(git_dir)

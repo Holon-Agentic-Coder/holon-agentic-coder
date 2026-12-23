@@ -141,10 +141,6 @@ def pipeline_gate_holds(context: FlowContext, head: str | None) -> bool:
     return gate is not None and bool(head) and gate.state == GREEN and gate.head_sha == head
 
 
-def approved(context: FlowContext, repo_dir: str, head: str | None) -> bool:
-    return diff_gate_holds(context, repo_dir, head) and pipeline_gate_holds(context, head)
-
-
 def mark_pipeline_red(context: FlowContext, head_sha: str, failed_runs: Sequence[Mapping[str, Any]]) -> None:
     run_ids = tuple(str(run.get("run_id")) for run in failed_runs if run.get("run_id"))
     record_pipeline_gate(context, PipelineGate(head_sha, RED, run_ids, source="merged_head"))

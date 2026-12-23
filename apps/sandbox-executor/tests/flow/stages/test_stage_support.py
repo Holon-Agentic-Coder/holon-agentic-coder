@@ -30,15 +30,15 @@ def test_consult_matches_the_intent_labels_by_the_requested_keyword(
     init_calls: list[str] = []
     consult_calls: list[dict[str, object]] = []
 
-    class FakeConsultEngine:
-        def __init__(self, *, project_db_path: str) -> None:
-            init_calls.append(project_db_path)
+    def consult_records(**kwargs: object) -> SimpleNamespace:
+        consult_calls.append(kwargs)
+        return SimpleNamespace(consulted_ids=["K-1"])
 
-        def consult_records(self, **kwargs: object) -> SimpleNamespace:
-            consult_calls.append(kwargs)
-            return SimpleNamespace(consulted_ids=["K-1"])
+    def open_engine(*, project_db_path: str) -> SimpleNamespace:
+        init_calls.append(project_db_path)
+        return SimpleNamespace(consult_records=consult_records)
 
-    monkeypatch.setattr(stage_support, "ConsultEngine", FakeConsultEngine)
+    monkeypatch.setattr(stage_support, "ConsultEngine", open_engine)
     assert consult_knowledge(context, intent, match=match, purpose="plan", log=STAGE_LOG) == ["K-1"]
     assert init_calls == [os.path.join(str(tmp_path), "holon-knowledge/.index/action_index.db")]
     assert consult_calls == [{**expected, "top_k": 6, "max_tokens": 1200}]

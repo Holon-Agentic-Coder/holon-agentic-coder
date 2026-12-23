@@ -5,7 +5,6 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from sandbox_executor import review_accounting
 from sandbox_executor.flow import FlowContext
 from sandbox_executor.flow.checkpoint import load_checkpoint
 from sandbox_executor.flow.review.loop import _review_window
@@ -19,6 +18,7 @@ from tests.cli.test_flow_amend_intent import (
     _user_fields,
     _write_json,
 )
+from tests.process_helpers import assert_log_lines
 
 _RECORDED_EXECUTION = "I-1797263586-amend-resume/P-1797263600-CLA-CO5.5/E-1797000000-CLA-CO5.5/_"
 _SPENT_ITERATIONS = 25
@@ -64,10 +64,6 @@ def _resume(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, intent: dict[str, o
     return captured[0]["context"]
 
 
-def _logs_budget_reset(context: FlowContext) -> bool:
-    return any(_BUDGET_RESET_LOG in line for line in context.logs)
-
-
 def _amended_intent() -> dict[str, object]:
     return {**_user_fields(), "goal": _AMENDED_GOAL}
 
@@ -80,9 +76,9 @@ def test_amended_resume_restarts_review_budget_and_records_superseded_execution(
 
     saved = load_checkpoint(str(tmp_path / "checkpoint.json")).context
     assert saved.review_iterations_done == 0
-    assert review_accounting.review_generation(saved) == 3
+    assert saved.review_state["accounting"]["generation"] == 3
     assert saved.amendment_superseded_execution == _RECORDED_EXECUTION
-    assert _logs_budget_reset(saved)
+    assert_log_lines(saved.logs, _BUDGET_RESET_LOG)
 
 
 @pytest.mark.usefixtures("resume_workspace")
@@ -90,9 +86,9 @@ def test_amended_dry_run_restarts_review_budget_in_memory(monkeypatch: pytest.Mo
     context = _resume(monkeypatch, tmp_path, _amended_intent(), "--amend-intent", "--dry-run")
 
     assert context.review_iterations_done == 0
-    assert review_accounting.review_generation(context) == 3
+    assert context.review_state["accounting"]["generation"] == 3
     assert context.amendment_superseded_execution == _RECORDED_EXECUTION
-    assert _logs_budget_reset(context)
+    assert_log_lines(context.logs, _BUDGET_RESET_LOG)
 
 
 @pytest.mark.usefixtures("resume_workspace")
@@ -126,8 +122,8 @@ def test_unamended_resume_keeps_counting_review_iterations(
 
     assert context.review_iterations_done == _SPENT_ITERATIONS
     assert context.amendment_superseded_execution is None
-    assert review_accounting.review_generation(context) == 2
-    assert not _logs_budget_reset(context)
+    assert context.review_state["accounting"]["generation"] == 2
+    assert_log_lines(context.logs, absent=(_BUDGET_RESET_LOG,))
 
 
 @pytest.mark.usefixtures("resume_workspace")

@@ -3,6 +3,7 @@ from __future__ import annotations
 import contextlib
 from collections.abc import Iterator
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -14,10 +15,12 @@ APPROVED = {"approved": True, "score": 1.0, "iterations": 1, "status": "approved
 
 
 # why: the worktree is tmp_path so the stage never writes the real .holon/.
-def parent_ctx(tmp_path: Path) -> FlowContext:
-    return FlowContext(
+def parent_ctx(tmp_path: Path, intent_branch: str | None = None) -> FlowContext:
+    ctx = FlowContext(
         repo_dir=str(tmp_path), token_reduce=False, intent_data={"slug": "parent", "goal": "Change the application"}
     )
+    ctx.intent_branch = intent_branch
+    return ctx
 
 
 def halted_review(
@@ -72,6 +75,10 @@ class ChildReviews:
         return halted_review(number, self.gh.prs[number]["url"], status=self.review_status)
 
 
+def _adapter_over(gh: FakeGitHub) -> Any:
+    return lambda cwd: SimpleNamespace(gh=lambda args: gh(args, cwd))
+
+
 @contextlib.contextmanager
 def decomposed_flow(origin: Path, tmp_path: Path, **review_options: Any) -> Iterator[ChildReviews]:
     scratch = tmp_path / "fake-gh"
@@ -79,5 +86,5 @@ def decomposed_flow(origin: Path, tmp_path: Path, **review_options: Any) -> Iter
     reviews = ChildReviews(FakeGitHub(origin, scratch), **review_options)
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr("sandbox_executor.flow.pipeline.run_review_stage", reviews)
-        mp.setattr("sandbox_executor.flow.github.merge.run_gh", reviews.gh)
+        mp.setattr("sandbox_executor.flow.github.merge.GitHubAdapter", _adapter_over(reviews.gh))
         yield reviews

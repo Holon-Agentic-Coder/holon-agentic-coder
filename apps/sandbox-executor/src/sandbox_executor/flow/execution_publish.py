@@ -5,20 +5,17 @@ from typing import Any
 
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult
 from sandbox_executor.flow.dispatch import _stage_failure
-from sandbox_executor.flow.git_refs import (
-    _append_superseding_execution_row,
-    _latest_execution_summary,
-    _read_ledger_rows,
-)
+from sandbox_executor.flow.git_refs import _append_superseding_execution_row, _latest_execution_summary
 from sandbox_executor.flow.host_remote import new_local_child_branches
 from sandbox_executor.git import run_git
+from sandbox_executor.ledger import read_merged_rows_at_ref
 
 
 def unrecorded_executions(repo_dir: str, plan_prefix: str, before: set[str]) -> list[str]:
     held: list[str] = []
     for branch in new_local_child_branches(repo_dir, plan_prefix, "E", before):
         exec_id = branch.removesuffix("/_").rsplit("/", 1)[-1]
-        rows = _read_ledger_rows(repo_dir, f"refs/heads/{branch}", "executions.jsonl")
+        rows = read_merged_rows_at_ref(repo_dir, f"refs/heads/{branch}", "executions.jsonl")
         if _latest_execution_summary(rows, exec_id, branch) is None:
             held.append(branch)
     return held

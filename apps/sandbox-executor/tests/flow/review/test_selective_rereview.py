@@ -34,7 +34,7 @@ from sandbox_executor.review_ensemble import ConsensusVerdict, ReviewerStatus
 from sandbox_executor.review_target import ReviewTarget
 
 from tests.flow.helpers import _git
-from tests.review_fakes import FakeEnsemble, clean_reviewer, failed_reviewer, objecting_reviewer
+from tests.review_fakes import FakeEnsemble, clean_reviewer, failed_reviewers, objecting_reviewer
 
 APP = "src/app.py"
 
@@ -43,17 +43,11 @@ def _prior_mixed() -> list:
     return [clean_reviewer(1), clean_reviewer(2), objecting_reviewer(3)]
 
 
-def _scope(
-    lines: int = 20, paths: tuple[str, ...] = (APP,), dissenting: tuple[str, ...] = (APP,)
-) -> SelectiveDeltaScope:
-    return SelectiveDeltaScope(lines, paths, dissenting)
-
-
 def _decide(**overrides) -> SelectiveRereviewPlan:
     kwargs = {
         "iteration": 2,
         "prior_reviewers": _prior_mixed(),
-        "scope": _scope(),
+        "scope": SelectiveDeltaScope(20, (APP,), (APP,)),
     }
     kwargs.update(overrides)
     return decide_selective_rereview(**kwargs)
@@ -74,24 +68,24 @@ class TestDecideSelectiveRereview:
         assert _decide(iteration=1).selective is False
 
     def test_delta_at_the_threshold_stays_selective(self):
-        assert _decide(scope=_scope(DEFAULT_SELECTIVE_DELTA_LINES)).selective is True
+        assert _decide(scope=SelectiveDeltaScope(DEFAULT_SELECTIVE_DELTA_LINES, (APP,), (APP,))).selective is True
 
     def test_delta_over_the_threshold_falls_back_to_full(self):
-        plan = _decide(scope=_scope(DEFAULT_SELECTIVE_DELTA_LINES + 1))
+        plan = _decide(scope=SelectiveDeltaScope(DEFAULT_SELECTIVE_DELTA_LINES + 1, (APP,), (APP,)))
         assert plan.selective is False
         assert "over the 60-line selective limit" in plan.reason
 
     def test_a_custom_threshold_overrides_the_default(self):
-        assert _decide(scope=_scope(30), max_delta_lines=10).selective is False
-        assert _decide(scope=_scope(10), max_delta_lines=30).selective is True
+        assert _decide(scope=SelectiveDeltaScope(30, (APP,), (APP,)), max_delta_lines=10).selective is False
+        assert _decide(scope=SelectiveDeltaScope(10, (APP,), (APP,)), max_delta_lines=30).selective is True
 
     def test_delta_touching_a_new_file_falls_back_to_full(self):
-        plan = _decide(scope=_scope(20, (APP, "src/new.py")))
+        plan = _decide(scope=SelectiveDeltaScope(20, (APP, "src/new.py"), (APP,)))
         assert plan.selective is False
         assert "src/new.py" in plan.reason
 
     def test_zero_line_delta_falls_back_to_full(self):
-        assert _decide(scope=_scope(0)).selective is False
+        assert _decide(scope=SelectiveDeltaScope(0, (APP,), (APP,))).selective is False
 
     def test_missing_prior_reviewers_fall_back_to_full(self):
         assert _decide(prior_reviewers=[]).selective is False
@@ -104,18 +98,18 @@ class TestDecideSelectiveRereview:
         assert _decide(prior_reviewers=prior).selective is False
 
     def test_a_failed_reviewer_is_never_carried_forward(self):
-        plan = _decide(prior_reviewers=[clean_reviewer(1), failed_reviewer(2), objecting_reviewer(3)])
+        plan = _decide(prior_reviewers=[clean_reviewer(1), *failed_reviewers(2), objecting_reviewer(3)])
         assert plan.selective is True
         assert tuple(r.index for r in plan.kept_reviewers) == (1,)
         assert plan.rerun_indices == (2, 3)
 
     def test_an_approved_reviewer_with_findings_is_not_carriable(self):
         assert not is_carriable_approval(objecting_reviewer(1))
-        assert not is_carriable_approval(failed_reviewer(1))
+        assert not is_carriable_approval(*failed_reviewers(1))
         assert is_carriable_approval(clean_reviewer(1))
 
     def test_dissenting_paths_come_from_the_dissenting_findings(self):
-        prior = [clean_reviewer(1), objecting_reviewer(2), failed_reviewer(3)]
+        prior = [clean_reviewer(1), objecting_reviewer(2), *failed_reviewers(3)]
         assert dissenting_finding_paths(prior) == (APP,)
 
 
@@ -154,7 +148,7 @@ class TestPlanTransport:
         assert restored.reason == plan.reason
 
     def test_a_non_selective_plan_does_not_deserialize(self):
-        full = decide_selective_rereview(1, _prior_mixed(), _scope())
+        full = decide_selective_rereview(1, _prior_mixed(), SelectiveDeltaScope(20, (APP,), (APP,)))
         assert deserialize_plan(serialize_plan(full)) is None
 
     @pytest.mark.parametrize(

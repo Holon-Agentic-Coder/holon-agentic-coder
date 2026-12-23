@@ -3,7 +3,6 @@ import logging
 import os
 import subprocess
 import sys
-import time
 
 import pytest
 from sandbox_executor import claude_keychain, preflight, preflight_image_commit
@@ -19,6 +18,7 @@ from sandbox_executor.preflight_output import classify_probe_output
 from sandbox_executor.preflight_probe_cmd import PROBE_PROMPT
 from sandbox_executor.preflight_secret_args import reference_secret_args
 
+from tests.flow.sleep_patch import time_with_sleep
 from tests.leak_assertions import CREDENTIAL_FREE_URLS, assert_no_leak, make_probe, make_url_probe, url_userinfo_cases
 
 _CLI_PROBE = "sandbox_executor.cli.preflight.run_preflight_probe"
@@ -378,18 +378,9 @@ def test_probe_ok(probe_env):
     assert res.image == "holon/agent-claude"
 
 
-class _ScopedTime:
-    # why: patching preflight.time instead of time.sleep avoids leaking into subprocess, threading, and ledger locks
-    def __init__(self, sleep):
-        self.sleep = sleep
-
-    def __getattr__(self, name):
-        return getattr(time, name)
-
-
 def _patch_preflight_sleep(monkeypatch):
     sleeps = []
-    monkeypatch.setattr(preflight, "time", _ScopedTime(sleeps.append))
+    monkeypatch.setattr(preflight, "time", time_with_sleep(sleeps.append))
     return sleeps
 
 
@@ -401,7 +392,7 @@ def test_probe_without_any_credential_reports_not_logged_in_without_calling(prob
     res = run_preflight_probe("claude-agent", "claude-opus-5-5", runner_fn=runner_fn)
     assert res.status is PreflightStatus.NOT_LOGGED_IN
     for text in (res.hint, res.output_excerpt):
-        assert claude_keychain.store_command() in text
+        assert claude_keychain.secret_store().store_command in text
         assert "claude setup-token" in text
         assert ".holon/secrets" not in text
     assert "HOLON_AGENT_KEY" not in res.hint
@@ -654,7 +645,7 @@ def test_run_docker_container_disables_nested_preflight(probe_env, monkeypatch):
     run = _CallRecorder(side_effect=_record_probe(seen))
     monkeypatch.setattr("shutil.which", lambda _: "/usr/bin/docker")
     monkeypatch.setattr("sandbox_executor.cli.git_flow.sandbox_worktree_mounts", lambda *_, **__: [])
-    monkeypatch.setattr("sandbox_executor.launcher.mounts.find_github_token", lambda *_, **__: None)
+    monkeypatch.setattr("sandbox_executor.launcher.mounts.resolve_github_token", lambda *_, **__: (None, "none"))
     monkeypatch.setattr("subprocess.run", run)
     from sandbox_executor.cli import run_docker_container
 

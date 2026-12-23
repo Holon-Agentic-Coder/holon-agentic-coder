@@ -4,12 +4,13 @@ import argparse
 import dataclasses
 import functools
 import re
+import subprocess
 import sys
 import time
 from pathlib import Path
 
 from sandbox_executor.cli.commands.watch_slots_card_mover import GhProjectCardMover
-from sandbox_executor.cli.commands.watch_slots_stages import intent_files_in, stage_seams
+from sandbox_executor.cli.commands.watch_slots_stages import intent_files_in
 from sandbox_executor.orchestration.github_budget import GitHubRequestBudget
 from sandbox_executor.orchestration.launch_ledger import LaunchLedger
 from sandbox_executor.orchestration.slot_card_feed import ProjectCardFeed
@@ -17,9 +18,9 @@ from sandbox_executor.orchestration.slot_card_launcher import CardFlowLauncher
 from sandbox_executor.orchestration.slot_card_moves import SlotCardMoves
 from sandbox_executor.orchestration.slot_orchestrator import OrchestratorSeams
 from sandbox_executor.orchestration.slot_post_merge import PostMergeRunner
-from sandbox_executor.orchestration.slot_readiness_check import HolonLaunchCheck, run_command
+from sandbox_executor.orchestration.slot_readiness_check import HolonLaunchCheck
 from sandbox_executor.orchestration.slot_stage_runner import STAGE_LOG_FILE, StageLog
-from sandbox_executor.orchestration.superseded_pr_gh import GhRunner, run_gh
+from sandbox_executor.orchestration.superseded_pr_gh import GhRunner, worktree_runner
 
 MISSING_JOB_COMMAND = "watch-slots: --card-project requires --job-command"
 MISSING_CARD_REPO = "watch-slots: --card-project requires --card-repo"
@@ -38,10 +39,6 @@ def _positive_card_number(value: str) -> int:
     if number <= 0:
         raise argparse.ArgumentTypeError("must be a positive integer")
     return number
-
-
-def _write_report(line: str) -> None:
-    print(line, file=sys.stderr)
 
 
 def add_card_options(parser: argparse.ArgumentParser) -> None:
@@ -111,27 +108,36 @@ def card_seams(args: argparse.Namespace, state_dir: Path, stage: OrchestratorSea
     worktree = Path(args.target_worktree).resolve()
     intent_dir = Path(args.intent_dir)
     intent_files = functools.partial(intent_files_in, intent_dir)
-    gh = functools.partial(run_gh, worktree=worktree)
+    gh = worktree_runner("gh", worktree)
     mover = GhProjectCardMover(gh, project[1])
     # why: one budget instance spans the orchestrator's card moves and the post-merge Done moves
     remaining = functools.partial(graphql_calls_remaining, gh)
     budget = stage.budget or GitHubRequestBudget(read_json=lambda key: None, remaining_calls=remaining)
     card_moves = SlotCardMoves(mover=mover, budget=budget, ledger=LaunchLedger(state_dir / "launch-ledger.jsonl"))
     only_cards = frozenset(args.cards) if args.cards else None
-    feed = ProjectCardFeed(gh, project, repo, intent_dir, intent_files_in, only_cards=only_cards, report=_write_report)
+    feed = ProjectCardFeed(
+        gh,
+        project,
+        repo,
+        intent_dir,
+        intent_files_in,
+        only_cards=only_cards,
+        report=lambda line: print(line, file=sys.stderr),
+    )
     return dataclasses.replace(
         stage,
         read_intent_cards=feed.read_intent_cards,
         read_open_pr_files=feed.read_open_pr_files,
         read_finished_flows=feed.read_finished_flows,
-        readiness=HolonLaunchCheck(run_command, worktree, intent_files, repo=repo),
+        readiness=HolonLaunchCheck(
+            functools.partial(subprocess.run, capture_output=True, text=True, check=False),
+            worktree,
+            intent_files,
+            repo=repo,
+        ),
         launcher=CardFlowLauncher(worktree, intent_files, repo, state_dir),
         post_merge=PostMergeRunner(gh, card_moves, StageLog(state_dir / STAGE_LOG_FILE), time.time, state_dir),
         card_mover=mover,
         budget=budget,
         flow_state_dir=flow_state_dir(args),
     )
-
-
-def table_seams(args: argparse.Namespace, state_dir: Path) -> OrchestratorSeams | None:
-    return card_seams(args, state_dir, stage_seams(args, state_dir))

@@ -23,8 +23,7 @@ class _AssertAdapter:
 
 
 @pytest.fixture
-def run_planner_harness(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setenv("HOLON_AGENT_KEY", "dummy")
+def run_planner_harness():
     created: list[_PlannerHarness] = []
 
     def harness(turns, **kwargs):
@@ -39,14 +38,10 @@ def run_planner_harness(monkeypatch: pytest.MonkeyPatch):
             h.cleanup()
 
 
-def _failure_detail(h) -> str:
-    return (pathlib.Path(h.repo_dir) / PLAN_FAILURE_DETAIL_REL).read_text()
-
-
 def test_antigravity_resource_exhausted_names_the_quota_reset(run_planner_harness) -> None:
     h = run_planner_harness([stderr_only(ANTIGRAVITY_QUOTA, returncode=3)])
     assert h.exit_code == 1
-    detail = _failure_detail(h)
+    detail = (pathlib.Path(h.repo_dir) / PLAN_FAILURE_DETAIL_REL).read_text()
     assert re.search(r"^the planner agent exited with code 3 \(quota \(resets \S+Z\): account-wide\)$", detail)
     stop = read_quota_stop(f"Plan stage failed: {detail} (planner agent exited with code 1)")
     assert stop is not None
@@ -61,7 +56,7 @@ def test_antigravity_resource_exhausted_names_the_quota_reset(run_planner_harnes
 def test_claude_monthly_spend_limit_reports_bare_quota(run_planner_harness) -> None:
     h = run_planner_harness([stderr_only(CLAUDE_SPEND_LIMIT, returncode=1)])
     assert h.exit_code == 1
-    detail = _failure_detail(h)
+    detail = (pathlib.Path(h.repo_dir) / PLAN_FAILURE_DETAIL_REL).read_text()
     assert detail.strip() == "the planner agent exited with code 1 (quota)"
     stop = read_quota_stop(detail)
     assert stop is not None
@@ -72,7 +67,8 @@ def test_api_error_still_reports_the_api_failure(run_planner_harness) -> None:
     h = run_planner_harness([stdout_only(API_ERROR_LINE, returncode=1)])
     assert h.exit_code == 1
     assert "API call failed" in h.stderr
-    assert read_quota_stop(_failure_detail(h)) is None
+    detail = (pathlib.Path(h.repo_dir) / PLAN_FAILURE_DETAIL_REL).read_text()
+    assert read_quota_stop(detail) is None
 
 
 def test_budget_breach_keeps_its_budget_message(run_planner_harness) -> None:

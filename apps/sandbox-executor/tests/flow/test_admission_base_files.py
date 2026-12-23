@@ -4,7 +4,7 @@ import subprocess
 
 from sandbox_executor.flow import FlowContext, FlowStage, StageResult, StageStatus
 from sandbox_executor.flow.admission import AdmissionDecision, check_admission
-from sandbox_executor.flow.base_files import base_branch_name, list_base_files
+from sandbox_executor.flow.base_files import list_base_files
 from sandbox_executor.flow.checkpoint import save_checkpoint
 from sandbox_executor.flow.in_flight import AdmissionUnavailable
 from sandbox_executor.git import run_git
@@ -44,8 +44,8 @@ def test_a_listing_failure_fails_closed_with_the_redacted_reason(flow_repos):
 
 
 def test_the_base_branch_is_the_intents_target_branch():
-    assert base_branch_name(FlowContext(token_reduce=False)) == "main"
-    assert base_branch_name(FlowContext(token_reduce=False, intent_data={"target_branch": "release"})) == "release"
+    assert FlowContext(token_reduce=False).target_branch == "main"
+    assert FlowContext(token_reduce=False, intent_data={"target_branch": "release"}).target_branch == "release"
 
 
 def test_the_base_ref_is_resolved_through_the_injected_runner(flow_repos):

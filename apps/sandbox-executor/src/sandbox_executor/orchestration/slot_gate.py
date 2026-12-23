@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from sandbox_executor.orchestration.slot_table import SlotRow, enabled_rows
+from sandbox_executor.orchestration.slot_table import SlotRow
 
 GATE_FILE_NAME = "_slot_gates.json"
 _GATE_KEYS = frozenset({"closed", "all"})
@@ -19,7 +19,7 @@ class SlotGateError(ValueError):
 
 
 @dataclass(frozen=True)
-class _Gate:
+class SlotGate:
     closed: frozenset[str]
     all_closed: bool
 
@@ -28,7 +28,7 @@ def _gate_path(state_dir: str | Path) -> Path:
     return Path(state_dir) / GATE_FILE_NAME
 
 
-def _parse_gate(path: Path, raw: Any) -> _Gate:
+def _parse_gate(path: Path, raw: Any) -> SlotGate:
     if not isinstance(raw, dict) or set(raw) != _GATE_KEYS:
         raise SlotGateError(f"slot gate {path}: expected exactly the keys {sorted(_GATE_KEYS)}")
     closed = raw["closed"]
@@ -37,15 +37,15 @@ def _parse_gate(path: Path, raw: Any) -> _Gate:
     all_closed = raw["all"]
     if not isinstance(all_closed, bool):
         raise SlotGateError(f"slot gate {path}: 'all' must be a boolean, got {all_closed!r}")
-    return _Gate(closed=frozenset(closed), all_closed=all_closed)
+    return SlotGate(closed=frozenset(closed), all_closed=all_closed)
 
 
-def _read_gate(state_dir: str | Path) -> _Gate:
+def read_gate(state_dir: str | Path) -> SlotGate:
     path = _gate_path(state_dir)
     try:
         text = path.read_text(encoding="utf-8")
     except FileNotFoundError:
-        return _Gate(closed=frozenset(), all_closed=False)
+        return SlotGate(closed=frozenset(), all_closed=False)
     except OSError as exc:
         raise SlotGateError(f"slot gate {path}: cannot be read ({exc})") from exc
     except UnicodeDecodeError as exc:
@@ -57,7 +57,7 @@ def _read_gate(state_dir: str | Path) -> _Gate:
     return _parse_gate(path, raw)
 
 
-def _write_gate(state_dir: str | Path, gate: _Gate) -> None:
+def write_gate(state_dir: str | Path, gate: SlotGate) -> None:
     directory = Path(state_dir)
     directory.mkdir(parents=True, exist_ok=True)
     content = json.dumps({"closed": sorted(gate.closed), "all": gate.all_closed})
@@ -75,37 +75,25 @@ def _write_gate(state_dir: str | Path, gate: _Gate) -> None:
             temp_path.unlink(missing_ok=True)
 
 
-def closed_slot_ids(state_dir: str | Path) -> frozenset[str]:
-    return _read_gate(state_dir).closed
-
-
-def is_all_closed(state_dir: str | Path) -> bool:
-    return _read_gate(state_dir).all_closed
-
-
 def close_slots(state_dir: str | Path, slot_ids: Iterable[str]) -> None:
-    gate = _read_gate(state_dir)
-    _write_gate(state_dir, _Gate(closed=gate.closed | frozenset(slot_ids), all_closed=gate.all_closed))
+    gate = read_gate(state_dir)
+    write_gate(state_dir, SlotGate(closed=gate.closed | frozenset(slot_ids), all_closed=gate.all_closed))
 
 
 def close_all_slots(state_dir: str | Path) -> None:
-    gate = _read_gate(state_dir)
-    _write_gate(state_dir, _Gate(closed=gate.closed, all_closed=True))
+    gate = read_gate(state_dir)
+    write_gate(state_dir, SlotGate(closed=gate.closed, all_closed=True))
 
 
 def reopen_slots(state_dir: str | Path, slot_ids: Iterable[str]) -> None:
-    gate = _read_gate(state_dir)
+    gate = read_gate(state_dir)
     if gate.all_closed:
         raise SlotGateError(f"slot gate {_gate_path(state_dir)}: all slots are closed; reopen all first")
-    _write_gate(state_dir, _Gate(closed=gate.closed - frozenset(slot_ids), all_closed=False))
-
-
-def reopen_all_slots(state_dir: str | Path) -> None:
-    _write_gate(state_dir, _Gate(closed=frozenset(), all_closed=False))
+    write_gate(state_dir, SlotGate(closed=gate.closed - frozenset(slot_ids), all_closed=False))
 
 
 def open_rows(rows: Iterable[SlotRow], state_dir: str | Path) -> tuple[SlotRow, ...]:
-    gate = _read_gate(state_dir)
+    gate = read_gate(state_dir)
     if gate.all_closed:
         return ()
-    return tuple(row for row in enabled_rows(rows) if row.slot_id not in gate.closed)
+    return tuple(row for row in rows if row.enabled and row.slot_id not in gate.closed)

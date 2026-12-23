@@ -24,6 +24,7 @@ from sandbox_executor.flow.review.ci_outcome import describe_ci_outcome
 from sandbox_executor.flow.review.main_baseline_guard import BaselineSeams
 from sandbox_executor.ledger import read_merged_rows
 
+from tests.flow.github.fake_github import ci_check_row
 from tests.flow.helpers import _git
 
 HEAD = "a" * 40
@@ -46,6 +47,9 @@ GREEN = {
     "total": 1,
     "checks": [{"name": "test", "bucket": "pass", "state": "SUCCESS", "link": LINK}],
 }
+STEPS = {"test": ["Run tests"], "timing": ["CI Timing Gate (fast suite)"], "runner": ["Set up job"]}
+
+type FailedSteps = list[str] | dict[str, list[str]]
 
 
 class _TestGate:
@@ -63,18 +67,20 @@ class _TestGate:
 class _Ci:
     def __init__(self, after: dict[str, Any], ok: bool = True) -> None:
         self.after, self.ok, self.reruns = after, ok, []
-
-    def probe(self) -> dict[str, Any]:
-        return dict(self.after if self.reruns and self.ok else RED)
+        self.probe = lambda: dict(self.after if self.reruns and self.ok else RED)
 
     def rerun(self, run_id: str) -> bool:
         self.reruns.append(run_id)
         return self.ok
 
 
-def _detail(steps: list[str]) -> Any:
-    gate = all(s.startswith("CI Timing Gate") for s in steps)
-    return lambda check: {"name": check["name"], "failed_steps": steps, "duration_seconds": 1.0, "timing_gate": gate}
+def _detail(steps: FailedSteps) -> Any:
+    def lookup(check: dict[str, Any]) -> dict[str, Any]:
+        failed = steps[check["name"]] if isinstance(steps, dict) else steps
+        gate = all(step.startswith("CI Timing Gate") for step in failed)
+        return {"name": check["name"], "failed_steps": failed, "duration_seconds": 1.0, "timing_gate": gate}
+
+    return lookup
 
 
 class _Clock:
@@ -88,7 +94,7 @@ class _Clock:
         self.now += seconds
 
 
-def _inputs(ci: _Ci, steps: list[str] | None = None, **kwargs: Any) -> CiInspectionInputs:
+def _inputs(ci: _Ci, steps: FailedSteps | None = None, **kwargs: Any) -> CiInspectionInputs:
     clock = _Clock()
     base: dict[str, Any] = {
         "repo_dir": "/repo",
@@ -256,13 +262,9 @@ def test_the_same_defect_on_a_green_target_keeps_its_finding_for_the_resolver(tm
     assert any("sent to the resolver" in line for line in ctx.logs)
 
 
-def _off_slice_inputs(ci: _Ci) -> CiInspectionInputs:
-    return _inputs(ci, ["Run tests"], probe_ci=lambda: dict(ci.after if ci.reruns else RED_UNIT))
-
-
 def test_a_lone_defect_off_the_slice_on_a_green_target_is_rerun_once_and_inspected_again(tmp_path: Path) -> None:
     ctx, ci = _ctx(tmp_path), _Ci(GREEN_UNIT)
-    inputs = _off_slice_inputs(ci)
+    inputs = _inputs(ci, ["Run tests"], probe_ci=lambda: dict(ci.after if ci.reruns else RED_UNIT))
     after = rerun_noise_once(ctx, inputs, inspect_ci(inputs, ctx), HEAD, baseline=_baseline("success"))
     assert ci.reruns == ["11"] and _reruns_spent(ctx, HEAD, "11") == 1
     assert after.ci_green is True and not after.ci_finding
@@ -272,7 +274,7 @@ def test_a_lone_defect_off_the_slice_on_a_green_target_is_rerun_once_and_inspect
 
 def test_an_off_slice_flake_still_red_after_its_rerun_goes_to_the_resolver_as_a_defect(tmp_path: Path) -> None:
     ctx, ci = _ctx(tmp_path), _Ci(RED_UNIT)
-    inputs = _off_slice_inputs(ci)
+    inputs = _inputs(ci, ["Run tests"], probe_ci=lambda: dict(ci.after if ci.reruns else RED_UNIT))
     after = rerun_noise_once(ctx, inputs, inspect_ci(inputs, ctx), HEAD, baseline=_baseline("success"))
     assert ci.reruns == ["11"] and _reruns_spent(ctx, HEAD, "11") == 1
     assert after.ci_green is False and after.ci_finding
@@ -315,17 +317,14 @@ def test_a_pass_that_does_not_judge_the_baseline_retires_an_earlier_block(tmp_pa
     assert _last_routing(ctx) is None
 
 
-def _objected(ci: _Ci, **kwargs: Any) -> CiInspectionInputs:
-    return _inputs(ci, ["Run tests"], **{"probe_ci": lambda: dict(RED_UNIT), "reviewer_objected": True, **kwargs})
-
-
 def test_an_inherited_failure_under_a_reviewer_objection_loses_its_ci_finding_without_a_block(tmp_path: Path) -> None:
     ctx, ci = _ctx(tmp_path), _Ci(GREEN)
     clean = _inputs(ci, ["Run tests"], probe_ci=lambda: dict(RED_UNIT))
     rerun_noise_once(ctx, clean, inspect_ci(clean, ctx), HEAD, baseline=_baseline())
     assert (_last_routing(ctx) or {}).get("decision") == "block"
-    first = inspect_ci(_objected(ci), ctx)
-    after = rerun_noise_once(ctx, _objected(ci), first, HEAD, baseline=_baseline())
+    objected = _inputs(ci, ["Run tests"], probe_ci=lambda: dict(RED_UNIT), reviewer_objected=True)
+    first = inspect_ci(objected, ctx)
+    after = rerun_noise_once(ctx, objected, first, HEAD, baseline=_baseline())
     assert first.ci_finding and after == first._replace(ci_finding=False)
     assert after.ci_green is False and ci.reruns == []
     assert _last_routing(ctx) is None and len(_routing_rows(tmp_path)) == 1
@@ -334,8 +333,9 @@ def test_an_inherited_failure_under_a_reviewer_objection_loses_its_ci_finding_wi
 
 def test_a_failure_the_pr_may_own_keeps_its_ci_finding_under_a_reviewer_objection(tmp_path: Path) -> None:
     ctx, ci = _ctx(tmp_path), _Ci(GREEN)
-    first = inspect_ci(_objected(ci), ctx)
-    assert rerun_noise_once(ctx, _objected(ci), first, HEAD, baseline=_baseline("success")) is first
+    inputs = _inputs(ci, ["Run tests"], probe_ci=lambda: dict(RED_UNIT), reviewer_objected=True)
+    first = inspect_ci(inputs, ctx)
+    assert rerun_noise_once(ctx, inputs, first, HEAD, baseline=_baseline("success")) is first
     assert first.ci_finding and ci.reruns == []
     assert _last_routing(ctx) is None and _routing_rows(tmp_path) == []
 
@@ -343,18 +343,14 @@ def test_a_failure_the_pr_may_own_keeps_its_ci_finding_under_a_reviewer_objectio
 def test_an_objection_on_a_dirty_head_or_a_failed_local_test_never_reads_the_baseline(tmp_path: Path) -> None:
     ctx, ci = _ctx(tmp_path), _Ci(GREEN)
     for flags in ({"is_dirty": True}, {"test_gate": _TestGate(True)}):
-        inputs = _objected(ci, **flags)
+        inputs = _inputs(ci, ["Run tests"], probe_ci=lambda: dict(RED_UNIT), reviewer_objected=True, **flags)
         first = inspect_ci(inputs, ctx)
         assert rerun_noise_once(ctx, inputs, first, HEAD, baseline=NEVER_READ) is first
 
 
-def _still_running(ci: _Ci, **kwargs: Any) -> CiInspectionInputs:
-    return _inputs(ci, ["Run tests"], probe_ci=lambda: {**RED_UNIT, "pending": 1, "total": 2}, **kwargs)
-
-
 def test_an_objection_drops_an_inherited_ci_finding_while_another_check_is_still_running(tmp_path: Path) -> None:
     ctx, ci = _ctx(tmp_path), _Ci(GREEN)
-    inputs = _still_running(ci, reviewer_objected=True)
+    inputs = _inputs(ci, ["Run tests"], probe_ci=lambda: {**RED_UNIT, "pending": 1, "total": 2}, reviewer_objected=True)
     first = inspect_ci(inputs, ctx)
     after = rerun_noise_once(ctx, inputs, first, HEAD, baseline=_baseline())
     assert first.ci_finding and after == first._replace(ci_finding=False)
@@ -365,31 +361,16 @@ def test_an_objection_drops_an_inherited_ci_finding_while_another_check_is_still
 
 def test_a_still_running_head_is_neither_rerun_nor_blocked_without_an_objection(tmp_path: Path) -> None:
     ctx, ci = _ctx(tmp_path), _Ci(GREEN)
-    inputs = _still_running(ci)
+    inputs = _inputs(ci, ["Run tests"], probe_ci=lambda: {**RED_UNIT, "pending": 1, "total": 2})
     first = inspect_ci(inputs, ctx)
     assert first.ci_green is False and first.ci_status["pending"] == 1
     assert rerun_noise_once(ctx, inputs, first, HEAD, baseline=NEVER_READ) is first
     assert ci.reruns == [] and _last_routing(ctx) is None
 
 
-STEPS = {"test": ["Run tests"], "timing": ["CI Timing Gate (fast suite)"], "runner": ["Set up job"]}
-
-
-def _by_name(check: dict[str, Any]) -> dict[str, Any]:
-    return _detail(STEPS[check["name"]])(check)
-
-
-def _failed(name: str, run_id: str | None, bucket: str = "fail", state: str = "FAILURE") -> dict[str, Any]:
-    link = f"https://github.com/o/r/actions/runs/{run_id}/job/{run_id}0" if run_id else ""
-    return {"name": name, "bucket": bucket, "state": state, "link": link}
-
-
-def _cancelled(name: str, run_id: str) -> dict[str, Any]:
-    return _failed(name, run_id, "cancel", "CANCELLED")
-
-
-def _passed(*names: str) -> dict[str, Any]:
-    return summarise_ci_checks([{"name": name, "bucket": "pass", "state": "SUCCESS", "link": LINK} for name in names])
+def _failed(name: str, run_id: str | None) -> dict[str, Any]:
+    row = ci_check_row(name, str(run_id), "fail")
+    return row if run_id else {**row, "link": ""}
 
 
 class _Pipeline:
@@ -399,27 +380,22 @@ class _Pipeline:
         self.dispatches: list[tuple[str, str]] = []
         self.github = SimpleNamespace(
             available=True,
-            rerun_run=lambda run_id: self._dispatched("run", run_id),
-            rerun_failed=lambda run_id: self._dispatched("failed", run_id),
+            rerun_run=lambda run_id, *, failed_only=False: self._dispatched("failed" if failed_only else "run", run_id),
         )
+        self.probe = lambda: dict(self.after if self.dispatches else self.before)
 
     def _dispatched(self, kind: str, run_id: str) -> bool:
         self.dispatches.append((kind, run_id))
         return True
 
-    def probe(self) -> dict[str, Any]:
-        return dict(self.after if self.dispatches else self.before)
-
-    def inputs(self) -> CiInspectionInputs:
-        return _inputs(_Ci(GREEN), probe_ci=self.probe, github=self.github, rerun_failed=None, detail_lookup=_by_name)
-
     def judge(self, ctx: FlowContext) -> Any:
-        inputs = self.inputs()
+        inputs = _inputs(_Ci(GREEN), STEPS, probe_ci=self.probe, github=self.github, rerun_failed=None)
         return rerun_noise_once(ctx, inputs, inspect_ci(inputs, ctx), HEAD, baseline=NEVER_READ)
 
 
 def test_a_cancelled_only_head_reruns_the_whole_run_once(tmp_path: Path) -> None:
-    ctx, pipeline = _ctx(tmp_path), _Pipeline([_cancelled("test", "11")], _passed("test"))
+    ctx, green = _ctx(tmp_path), summarise_ci_checks([ci_check_row("test", "11", "pass")])
+    pipeline = _Pipeline([ci_check_row("test", "11", "cancel")], green)
     after = pipeline.judge(ctx)
     assert pipeline.dispatches == [("run", "11")]
     assert after.ci_green is True and not after.ci_finding
@@ -439,7 +415,10 @@ def test_mixed_noise_classes_on_separate_runs_are_each_rerun_once(tmp_path: Path
 
 def test_a_cancelled_run_beside_a_timing_run_reruns_each_its_own_way(tmp_path: Path) -> None:
     ctx = _ctx(tmp_path)
-    pipeline = _Pipeline([_cancelled("test", "11"), _failed("timing", "12")], _passed("test", "timing"))
+    pipeline = _Pipeline(
+        [ci_check_row("test", "11", "cancel"), _failed("timing", "12")],
+        summarise_ci_checks([ci_check_row("test", "11", "pass"), ci_check_row("timing", "11", "pass")]),
+    )
     assert pipeline.judge(ctx).ci_green is True
     assert pipeline.dispatches == [("run", "11"), ("failed", "12")]
 
@@ -463,7 +442,7 @@ def test_noise_beside_a_defect_is_rerun_while_the_defect_goes_to_the_resolver(tm
 
 def test_noise_beside_a_defect_that_cannot_be_rerun_stays_with_the_defect(tmp_path: Path) -> None:
     ctx, pipeline = _ctx(tmp_path), _Pipeline([_failed("test", "11"), _failed("timing", "12")])
-    pipeline.github.rerun_failed = lambda run_id: False
+    pipeline.github.rerun_run = lambda run_id, *, failed_only=False: False
     after = pipeline.judge(ctx)
     assert after.ci_finding and defect_check_names(ctx, HEAD, ["test", "timing"]) == ["test", "timing"]
     last = _last_routing(ctx) or {}
@@ -513,7 +492,7 @@ def test_rerun_waits_past_stale_all_passed_and_settles_pending_rerun(tmp_path: P
     test_pending = {"name": "test", "bucket": "pending", "state": "IN_PROGRESS", "link": LINK}
     stale = summarise_ci_checks([lint_passed])
     pending = summarise_ci_checks([lint_passed, test_pending])
-    both_green = _passed("lint", "test")
+    both_green = summarise_ci_checks([ci_check_row("lint", "11", "pass"), ci_check_row("test", "11", "pass")])
     probes = iter([stale, pending, both_green])
     first = inspect_ci(_inputs(ci), ctx)
     inputs = _inputs(
@@ -582,7 +561,7 @@ def test_rerun_that_registers_and_settles_green_during_inspect_ci_is_not_discard
     test_pending = {"name": "test", "bucket": "pending", "state": "IN_PROGRESS", "link": LINK}
     stale = summarise_ci_checks([lint_passed])
     pending = summarise_ci_checks([lint_passed, test_pending])
-    both_green = _passed("lint", "test")
+    both_green = summarise_ci_checks([ci_check_row("lint", "11", "pass"), ci_check_row("test", "11", "pass")])
     probes = iter([stale, stale, stale, pending, both_green])
     first = inspect_ci(_inputs(ci), ctx)
     inputs = _inputs(
@@ -607,16 +586,15 @@ class _AttemptPipeline:
         statuses_by_dispatch: list[dict[str, Any]],
         *,
         dispatch_results: list[bool] | None = None,
-        detail_lookup: Any = _by_name,
+        steps: FailedSteps = STEPS,
     ) -> None:
         self.statuses_by_dispatch = statuses_by_dispatch
         self.dispatch_results = dispatch_results
-        self.detail_lookup = detail_lookup
+        self.steps = steps
         self.dispatches: list[tuple[str, str]] = []
         self.github = SimpleNamespace(
             available=True,
-            rerun_run=lambda run_id: self._dispatch("run", run_id),
-            rerun_failed=lambda run_id: self._dispatch("failed", run_id),
+            rerun_run=lambda run_id, *, failed_only=False: self._dispatch("failed" if failed_only else "run", run_id),
         )
 
     def _dispatch(self, kind: str, run_id: str) -> bool:
@@ -631,20 +609,15 @@ class _AttemptPipeline:
         return dict(self.statuses_by_dispatch[index])
 
     def judge(self, ctx: FlowContext, *, baseline: BaselineSeams = NEVER_READ) -> Any:
-        inputs = _inputs(
-            _Ci(GREEN),
-            probe_ci=self.probe,
-            github=self.github,
-            rerun_failed=None,
-            detail_lookup=self.detail_lookup,
-        )
+        inputs = _inputs(_Ci(GREEN), self.steps, probe_ci=self.probe, github=self.github, rerun_failed=None)
         return rerun_noise_once(ctx, inputs, inspect_ci(inputs, ctx), HEAD, baseline=baseline)
 
 
 def test_cancelled_run_recovers_on_third_rerun_attempt(tmp_path: Path) -> None:
     ctx = _ctx(tmp_path)
-    cancelled = summarise_ci_checks([_cancelled("test", "11")])
-    pipeline = _AttemptPipeline([cancelled, cancelled, cancelled, _passed("test")])
+    cancelled = summarise_ci_checks([ci_check_row("test", "11", "cancel")])
+    green = summarise_ci_checks([ci_check_row("test", "11", "pass")])
+    pipeline = _AttemptPipeline([cancelled, cancelled, cancelled, green])
     after = pipeline.judge(ctx)
     assert pipeline.dispatches == [("run", "11")] * 3
     assert after.ci_green is True and not after.ci_finding
@@ -655,7 +628,7 @@ def test_cancelled_run_recovers_on_third_rerun_attempt(tmp_path: Path) -> None:
 
 def test_cancelled_run_hands_off_to_resolver_after_three_failed_reruns(tmp_path: Path) -> None:
     ctx = _ctx(tmp_path)
-    cancelled = summarise_ci_checks([_cancelled("test", "11")])
+    cancelled = summarise_ci_checks([ci_check_row("test", "11", "cancel")])
     pipeline = _AttemptPipeline([cancelled])
     after = pipeline.judge(ctx)
     assert pipeline.dispatches == [("run", "11")] * 3
@@ -671,7 +644,7 @@ def test_cancelled_run_hands_off_to_resolver_after_three_failed_reruns(tmp_path:
 def test_infra_failure_recovers_on_second_rerun_and_exhausts_at_two(tmp_path: Path) -> None:
     ctx_ok = _ctx(tmp_path / "recover")
     infra = summarise_ci_checks([_failed("runner", "11")])
-    recovering = _AttemptPipeline([infra, infra, _passed("runner")])
+    recovering = _AttemptPipeline([infra, infra, summarise_ci_checks([ci_check_row("runner", "11", "pass")])])
     recovered = recovering.judge(ctx_ok)
     assert recovering.dispatches == [("failed", "11")] * 2
     assert recovered.ci_green is True and not recovered.ci_finding
@@ -690,21 +663,15 @@ def test_infra_failure_recovers_on_second_rerun_and_exhausts_at_two(tmp_path: Pa
 def test_noise_rerun_stops_immediately_when_rerun_turns_into_a_defect(tmp_path: Path) -> None:
     ctx = _ctx(tmp_path)
     infra = summarise_ci_checks([_failed("runner", "11")])
-    steps_seq = iter([["Set up job"], ["Run tests"]])
-    current_steps = ["Set up job"]
-
-    def lookup(check: dict[str, Any]) -> dict[str, Any]:
-        return _detail(current_steps)(check)
+    steps = {"runner": ["Set up job"]}
 
     class _ShiftingPipeline(_AttemptPipeline):
         def _dispatch(self, kind: str, run_id: str) -> bool:
-            nonlocal current_steps
             ok = super()._dispatch(kind, run_id)
-            current_steps = next(steps_seq, ["Run tests"])
+            steps["runner"] = ["Run tests"]
             return ok
 
-    next(steps_seq)
-    pipeline = _ShiftingPipeline([infra], detail_lookup=lookup)
+    pipeline = _ShiftingPipeline([infra], steps=steps)
     after = pipeline.judge(ctx)
     assert pipeline.dispatches == [("failed", "11")]
     assert after.ci_green is False and after.ci_finding
@@ -716,7 +683,7 @@ def test_noise_rerun_stops_immediately_when_rerun_turns_into_a_defect(tmp_path: 
 def test_infra_rerun_stops_immediately_on_inherited_baseline_block_or_second_dispatch_failure(tmp_path: Path) -> None:
     ctx_block = _ctx(tmp_path / "block")
     unit_infra = summarise_ci_checks([_failed("unit", "11")])
-    blocking = _AttemptPipeline([unit_infra], detail_lookup=_detail(["Set up job"]))
+    blocking = _AttemptPipeline([unit_infra], steps=["Set up job"])
     blocked = blocking.judge(ctx_block, baseline=_baseline())
     assert blocking.dispatches == [("failed", "11")]
     assert blocked.ci_green is False and not blocked.ci_finding
@@ -800,9 +767,9 @@ def test_a_timing_failure_beside_a_defect_under_a_reviewer_objection_keeps_its_c
     ctx, ci = _ctx(tmp_path), _Ci(GREEN)
     inputs = _inputs(
         ci,
+        STEPS,
         probe_ci=lambda: summarise_ci_checks([_failed("timing", "11"), _failed("test", "12")]),
         reviewer_objected=True,
-        detail_lookup=_by_name,
     )
     first = inspect_ci(inputs, ctx)
     assert first.ci_finding

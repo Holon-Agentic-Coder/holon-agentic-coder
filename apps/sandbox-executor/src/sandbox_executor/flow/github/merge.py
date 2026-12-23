@@ -34,12 +34,12 @@ _CI_PASS_BUCKETS = frozenset({"pass", "skipping"})
 _RETRYABLE_CI_STATES = frozenset({"pending", "unmeasured"})
 
 
-def run_gh(args: list[str], cwd: str) -> subprocess.CompletedProcess[str]:
-    return GitHubAdapter(cwd).gh(args)
-
-
 def gh_runner(runner: GhRunner | None, github: GitForge | None = None) -> GhRunner:
-    return runner or (github.gh if github is not None else run_gh)
+    if runner is not None:
+        return runner
+    if github is not None:
+        return github.gh
+    return lambda args, cwd: GitHubAdapter(cwd).gh(args)
 
 
 @dataclass

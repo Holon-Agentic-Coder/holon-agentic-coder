@@ -14,7 +14,6 @@ from sandbox_executor.flow.git_refs import (
     _execution_parent_plan_branch,
     _has_origin_remote,
     _parse_ledger_revision,
-    _read_ledger_rows,
     _resolve_branch_ref,
 )
 from sandbox_executor.flow.stages.plan_scope_exclusion import _excluded_path_refusals
@@ -23,9 +22,9 @@ from sandbox_executor.flow.test_evidence import recorded_test_pass_rate
 from sandbox_executor.intent_refresh import (
     ENGINE_RECORDED_STAGE_KEY,
     SCOPE_EXPANSION_FIELD,
-    is_engine_recorded_expansion,
     listed_expansion_path,
 )
+from sandbox_executor.ledger import read_merged_rows_at_ref
 from sandbox_executor.ledger.order import utc_now_z
 from sandbox_executor.module_budget_guard import budget_config_changes
 from sandbox_executor.plan_paths import is_row_of_plan
@@ -69,13 +68,6 @@ def _merge_widening_entries(existing: Any, entries: Sequence[Mapping[str, str]])
 
 def _record_scope_expansion(intent_data: dict[str, Any], entries: Sequence[Mapping[str, str]]) -> None:
     intent_data[SCOPE_EXPANSION_FIELD] = _merge_widening_entries(intent_data.get(SCOPE_EXPANSION_FIELD), entries)
-
-
-def _follows_touch_set_violation(intent_data: Mapping[str, Any] | None) -> bool:
-    return any(
-        is_engine_recorded_expansion(item) and item.get(ENGINE_RECORDED_STAGE_KEY) == _EXECUTE_WIDENING_STAGE
-        for item in _stored_expansions(intent_data)
-    )
 
 
 def is_passing_execution(record: Mapping[str, Any] | None) -> bool:
@@ -190,7 +182,7 @@ def _latest_plan_row(repo_dir: str, plan_branch: str) -> dict[str, Any] | None:
     ref = _resolve_branch_ref(repo_dir, plan_branch)
     if not ref:
         return None
-    rows = _read_ledger_rows(repo_dir, ref, "plans.jsonl")
+    rows = read_merged_rows_at_ref(repo_dir, ref, "plans.jsonl")
     best: tuple[tuple[int, int], dict[str, Any]] | None = None
     for index, row in enumerate(rows):
         if not is_row_of_plan(row, plan_branch):
@@ -239,10 +231,6 @@ def _persist_widened_plan_touch_set(
     return None
 
 
-def _widened_execution_label(context: FlowContext, source: Mapping[str, Any], execution_branch: str | None) -> str:
-    return execution_branch or str(source.get("execution_branch") or context.execution_branch or "execution")
-
-
 def _persist_widened_execution(
     context: FlowContext,
     widened: TouchSet,
@@ -287,7 +275,7 @@ def _preserve_widened_touch_set(
     execution_branch: str | None,
 ) -> tuple[bool, TouchSet | None, AdmissionDecision | None]:
     widened = widen_touch_set(declared, files)
-    exec_label = _widened_execution_label(context, source, execution_branch)
+    exec_label = execution_branch or str(source.get("execution_branch") or context.execution_branch or "execution")
     return _readmit_and_preserve(context, widened, files, exec_label)
 
 
@@ -305,7 +293,7 @@ def _try_root_scope_preservation(
             context.log(f"Stage 3: widened touch set refusal ({decision.refusal}); falling back to Stage 2 re-plan.")
         return False, None, None
     widened = widen_touch_set(declared, files)
-    exec_label = _widened_execution_label(context, source, execution_branch)
+    exec_label = execution_branch or str(source.get("execution_branch") or context.execution_branch or "execution")
     admission = readmit_widened_touch_set(context, widened)
     if not admission.admitted:
         context.log(

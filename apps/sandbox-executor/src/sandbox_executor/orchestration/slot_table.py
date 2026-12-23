@@ -113,10 +113,6 @@ def load_slot_table(table_path: str | Path) -> tuple[SlotRow, ...]:
     return parse_slot_rows(path, raw)
 
 
-def enabled_rows(rows: Iterable[SlotRow]) -> tuple[SlotRow, ...]:
-    return tuple(row for row in rows if row.enabled)
-
-
 def draining_slot_ids(rows: Iterable[SlotRow], running_slot_ids: Iterable[str]) -> frozenset[str]:
     declared = {row.slot_id for row in rows if row.enabled}
     return frozenset(slot for slot in running_slot_ids if slot not in declared)

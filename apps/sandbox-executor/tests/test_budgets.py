@@ -1,6 +1,7 @@
 import math
 
 import pytest
+from sandbox_executor.budget_limits import minutes_text
 from sandbox_executor.budgets import (
     _ACTIVE_STAGE_TIMER,
     DEFAULT_ENTROPY_BUDGET,
@@ -14,10 +15,10 @@ from sandbox_executor.budgets import (
     StageBudgets,
     StageTimer,
     active_stage_timer,
-    format_minutes,
     format_stage_summary,
     load_budgets,
     resolve_entropy_budget,
+    resolve_review_ci_wait_seconds,
     stage_budget_handdown_env,
 )
 
@@ -123,9 +124,9 @@ class TestBudgets:
         assert format_stage_summary("review", "failed", 0, 450) == "review: failed (0.0 min / 7.5 min)"
 
     def test_format_minutes_never_rounds_a_sub_minute_budget_to_zero(self):
-        assert format_minutes(2100) == "35"
-        assert format_minutes(450) == "7.5"
-        assert format_minutes(20) == "0.3"
+        assert minutes_text(2100) == "35"
+        assert minutes_text(450) == "7.5"
+        assert minutes_text(20) == "0.3"
 
     def test_stage_timer_arithmetic(self):
         clock = FakeClock()
@@ -143,7 +144,8 @@ class TestBudgets:
         assert timer.stop() == 65
         clock.now += 100
         assert timer.elapsed() == 65
-        assert timer.summary("failed") == "execute: failed (1.1 min / 1 min)"
+        summary = format_stage_summary(timer.stage, "failed", timer.elapsed(), timer.budget_seconds)
+        assert summary == "execute: failed (1.1 min / 1 min)"
 
 
 class TestStageBudgetHanddown:
@@ -274,14 +276,18 @@ def test_infinite_and_near_miss_values_still_keep_the_default(raw, caplog):
 
 @pytest.mark.parametrize("variable", [ENV_TURN_STALL, "HOLON_REVIEW_CI_WAIT_SECONDS"])
 def test_stall_and_ci_wait_reject_the_sentinel(variable, caplog):
-    from sandbox_executor.budgets import resolve_review_ci_wait_seconds
-
     with caplog.at_level("WARNING", logger="sandbox_executor.budgets"):
         budgets = load_budgets({variable: "unlimited"})
         ci_wait = resolve_review_ci_wait_seconds({variable: "unlimited"})
     assert budgets.turn.stall_seconds == 90
     assert ci_wait == 1800
     assert any("not a number" in record.getMessage() for record in caplog.records)
+
+
+@pytest.mark.parametrize(("override", "expected"), [(45.0, 45.0), (0.0, 0.0), (None, 900.0)])
+def test_an_explicit_ci_wait_override_wins_over_the_environment(override, expected):
+    env = {"HOLON_REVIEW_CI_WAIT_SECONDS": "900"}
+    assert resolve_review_ci_wait_seconds(env, override) == expected
 
 
 def test_an_unlimited_stage_timer_never_breaches():
@@ -313,7 +319,8 @@ def test_the_summary_line_shows_unlimited():
     clock = FakeClock()
     timer = StageTimer("execute", None, clock=clock)
     clock.now += 73.2 * 60
-    assert timer.summary("ok") == "execute: ok (73.2 min / unlimited)"
+    summary = format_stage_summary(timer.stage, "ok", timer.elapsed(), timer.budget_seconds)
+    assert summary == "execute: ok (73.2 min / unlimited)"
 
 
 def test_an_unlimited_timer_hands_down_the_sentinel_and_the_container_honours_it():

@@ -5,7 +5,6 @@ import functools
 import json
 import logging
 import os
-import subprocess
 import sys
 from collections.abc import Callable
 from typing import Any
@@ -72,12 +71,6 @@ _write_json_result_file = _prepare._write_json_result_file
 _run_resolver_agent = _resolver._run_resolver_agent
 
 
-def _run_git_cmd(
-    args: list[str], cwd: str | None = None, check: bool = False, **_: Any
-) -> subprocess.CompletedProcess[str]:
-    return run_cmd(["git", *args], cwd=cwd, check=check)
-
-
 def _load_delta_request(context: FlowContext, repo_dir: str, rel_path: str | None) -> None:
     if rel_path and not load_forwarded_decision(context, repo_dir, rel_path):
         print(f"Ignoring --delta-request={rel_path}: not a valid scoped decision; reviewing in full.", file=sys.stderr)
@@ -141,7 +134,7 @@ def _execute_resolver_turn(
             head_branch,
             label,
             lambda message: print(message, file=sys.stderr),
-            run=_run_git_cmd,
+            run=lambda args, cwd=None, check=False, **_: run_cmd(["git", *args], cwd=cwd, check=check),
         ) as guard:
             raw_dispositions = _run_resolver_agent(repo_dir, agent_name, model_name, prompt, dispositions_path)
     except Exception as exc:
@@ -300,7 +293,7 @@ def main() -> None:
         head_branch,
         f"reviewer ensemble (iteration {args.iteration})",
         lambda message: print(message, file=sys.stderr),
-        _run_git_cmd,
+        lambda args, cwd=None, check=False, **_: run_cmd(["git", *args], cwd=cwd, check=check),
     ):
         loop_res = run_review_loop(
             context=context,

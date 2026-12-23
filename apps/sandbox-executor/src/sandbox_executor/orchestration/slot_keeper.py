@@ -173,20 +173,16 @@ def active_leases(lease_dir: str | Path, *, now: float | None = None) -> list[Sl
     return leases
 
 
-def _outcome(slot_id: str, status: str, detail: str = "") -> SlotLaunchOutcome:
-    return SlotLaunchOutcome(slot_id=slot_id, status=status, detail=detail)
-
-
 def _attempt_launch(item: SlotQueueItem, launcher_fn: Callable[[SlotQueueItem], Any]) -> SlotLaunchOutcome:
     try:
         launched = launcher_fn(item)
     except (OSError, RuntimeError, ValueError) as exc:
-        return _outcome(item.slot_id, "failed", f"{type(exc).__name__}: {exc}")
+        return SlotLaunchOutcome(item.slot_id, "failed", f"{type(exc).__name__}: {exc}")
     # why: a launcher reporting a non-zero exit code did not start the flow, so the slot is a failure, not a launch
     if isinstance(launched, int) and not isinstance(launched, bool) and launched != 0:
-        return _outcome(item.slot_id, "failed", f"launcher exited with code {launched}")
+        return SlotLaunchOutcome(item.slot_id, "failed", f"launcher exited with code {launched}")
     # why: a failed launch keeps its lease so a broken slot is not relaunched on every poll; the TTL reclaims it
-    return _outcome(item.slot_id, "launched")
+    return SlotLaunchOutcome(item.slot_id, "launched")
 
 
 @dataclass
@@ -201,14 +197,14 @@ class _ScheduleState:
 
     def schedule(self, item: SlotQueueItem) -> SlotLaunchOutcome:
         if item.slot_id in self.claimed:
-            return _outcome(item.slot_id, "skipped_leased")
+            return SlotLaunchOutcome(item.slot_id, "skipped_leased")
         if self.active >= self.capacity.cap:
-            return _outcome(item.slot_id, "skipped_cap")
+            return SlotLaunchOutcome(item.slot_id, "skipped_cap")
         if self.claimed_files.intersection(item.files):
-            return _outcome(item.slot_id, "skipped_overlap")
+            return SlotLaunchOutcome(item.slot_id, "skipped_overlap")
         lease = claim_card_lease(self.lease_dir, item, _LAUNCH_OWNER, now=self.now)
         if lease is None:
-            return _outcome(item.slot_id, "skipped_leased")
+            return SlotLaunchOutcome(item.slot_id, "skipped_leased")
         self.claimed.add(item.slot_id)
         self.claimed_files.update(item.files)
         self.active += 1

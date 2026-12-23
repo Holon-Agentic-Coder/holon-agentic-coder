@@ -15,7 +15,8 @@ REFRESH_MERGE_PREFIX = "execute: refresh plan "
 SYNC_MERGE_PREFIX = "sync: merge target "
 PLAN_FILE_PATTERN = r"plans/(?:(?:legacy|[IP]-[^/]+)/)*P-[^/]+\.md"
 
-_CHILD_INTENT_MARKER = re.compile(r"--\d+-")
+# why: a child intent id also starts with P- and carries a --<digits>- marker
+PLAN_SEGMENT = re.compile(r"(?s)(?!.*--\d+-)P-")
 _REF_PREFIXES = ("refs/remotes/origin/", "refs/heads/", "origin/")
 _BRANCH_SUFFIXES = ("/calibrated", "/_")
 
@@ -31,10 +32,6 @@ def bare_branch(branch: str) -> str:
     return bare.strip("/")
 
 
-def is_plan_segment(segment: str) -> bool:
-    return segment.startswith("P-") and not _CHILD_INTENT_MARKER.search(segment)
-
-
 def split_plan_branch(branch: str) -> tuple[str, str]:
     segments_before_execution = bare_branch(branch).split("/")
     for index, segment in enumerate(segments_before_execution):
@@ -42,7 +39,7 @@ def split_plan_branch(branch: str) -> tuple[str, str]:
             segments_before_execution = segments_before_execution[:index]
             break
     for index in range(len(segments_before_execution) - 1, -1, -1):
-        if is_plan_segment(segments_before_execution[index]):
+        if PLAN_SEGMENT.match(segments_before_execution[index]):
             return "/".join(segments_before_execution[:index]), segments_before_execution[index]
     return "", ""
 

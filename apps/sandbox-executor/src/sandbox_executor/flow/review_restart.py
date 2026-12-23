@@ -7,11 +7,11 @@ from typing import Any
 
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult, StageStatus
 from sandbox_executor.flow.dispatch import _stage_failure
+from sandbox_executor.flow.github.adapter import PR_HEAD_TIMEOUT_SECONDS, GitHubAdapter
 from sandbox_executor.flow.github.approval_invalidation import gh_comment_poster
 from sandbox_executor.flow.github.ci_final_head import _bookkeeping_only, _git_changed_paths
 from sandbox_executor.flow.github.ci_head_checks import FAILED, PASSED
 from sandbox_executor.flow.github.ci_reverify import _consensus_of, _same_commit, approved_head_of
-from sandbox_executor.flow.github.pr_head import pr_head_sha
 from sandbox_executor.flow.review.approval_carry_over import merged_head_coverage
 from sandbox_executor.flow.review.approval_coverage import CHANGED, SAME_FINGERPRINT
 from sandbox_executor.flow.review.consensus_withdrawal import (
@@ -24,7 +24,6 @@ from sandbox_executor.flow.review.merged_head_gate import (
     format_merged_head_ci,
     gate_merged_head_ci,
     gate_record,
-    skipped_record,
     stage4_ci_record,
 )
 from sandbox_executor.flow.review.merged_head_resume import (
@@ -54,7 +53,7 @@ def _execution_head(context: FlowContext, seams: MergedHeadSeams) -> str | None:
     branch, repo_dir = str(context.execution_branch), context.target_worktree
     proc = run_git(["rev-parse", "--verify", "-q", f"refs/remotes/origin/{branch}"], cwd=repo_dir, check=False)
     sha = str(proc.stdout or "").strip() if proc.returncode == 0 else ""
-    return sha or pr_head_sha(repo_dir, branch, seams.proxy_env)
+    return sha or GitHubAdapter(repo_dir, dict(seams.proxy_env or {})).pr_head_sha(branch, PR_HEAD_TIMEOUT_SECONDS)
 
 
 def _git_bookkeeping_move(repo_dir: str) -> Callable[[str, str], bool]:
@@ -102,7 +101,7 @@ def _settled_before_head_check(context: FlowContext, start: str) -> tuple[StageR
     skip = _skip_reason(context)
     if skip:
         context.log(f"Merged-head CI gate skipped: {skip}.")
-        return None, skipped_record(None, skip)
+        return None, gate_record("skipped", "", reason=skip)
     # why: dry run and skip_push publish nothing, so only a publishing run needs a recorded approval.
     return None if approved_head_of(context) else _refuse_unapproved(context, start)
 

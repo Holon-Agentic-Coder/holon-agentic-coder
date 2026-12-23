@@ -13,13 +13,12 @@ from sandbox_executor.agent_runner import SANDBOX_UV_PROJECT_ENVIRONMENT, SANDBO
 from sandbox_executor.cli import (
     _run_docker,
     build_network_isolation_args,
-    find_github_token,
     get_agent_session_mounts,
     main,
     run_docker_container,
 )
 from sandbox_executor.exit_errors import MissingAntigravitySessionError
-from sandbox_executor.launcher import proxy_paths
+from sandbox_executor.launcher import container_env, proxy_paths
 
 from tests.cli._helpers import _WORKTREE_MOUNTS, _RecordingDocker
 from tests.env_file_capture import DockerEnvFileRecorder
@@ -31,9 +30,6 @@ class _StubCall:
         self.return_value = return_value
         self.side_effect = side_effect
         self.calls: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
-
-    def reset(self) -> None:
-        self.calls.clear()
 
     def __call__(self, *args: Any, **kwargs: Any) -> Any:
         self.calls.append((args, kwargs))
@@ -88,9 +84,10 @@ class TestHolonCLI:
     def _stub_host(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.host = _patch_host_publish(monkeypatch)
 
-    def test_find_github_token(self, monkeypatch):
+    def test_container_receives_the_github_token(self, monkeypatch):
         monkeypatch.setenv("GITHUB_TOKEN", "gh_test_token_123")
-        assert find_github_token() == "gh_test_token_123"
+        forwarded = container_env.forwarded_env("planner", "antigravity", pin_workspace=False)
+        assert forwarded["GITHUB_TOKEN"] == "gh_test_token_123"
 
     def test_antigravity_macos_missing_session_exits_with_instructions(self, monkeypatch):
         monkeypatch.setattr(sys, "platform", "darwin")
@@ -294,7 +291,7 @@ class TestHolonCLI:
         assert self.host["plan_prepare"].calls == [(("intent_branch_name", None, "intent_branch_name"), {})]
         assert self.host["plan_push"].calls == [(("/work/flow-x",), {})]
 
-        run_container.reset()
+        run_container.calls.clear()
         monkeypatch.setattr(sys, "argv", ["holon", "intent", "intents/test.json"])
         with pytest.raises(SystemExit) as exc_info:
             main()
@@ -307,7 +304,7 @@ class TestHolonCLI:
         ]
         assert self.host["intent_push"].calls == [(("/work/flow-x",), {})]
 
-        run_container.reset()
+        run_container.calls.clear()
         test_exec_args = [
             "holon",
             "execute",
@@ -523,7 +520,7 @@ class TestSharedRoleDispatch:
             ),
         ]
         for argv, expected in cases:
-            dispatch_stub.reset()
+            dispatch_stub.calls.clear()
             monkeypatch.setattr(sys, "argv", argv)
             with pytest.raises(SystemExit) as exc_info:
                 main()

@@ -3,13 +3,13 @@ from __future__ import annotations
 import copy
 import logging
 from dataclasses import dataclass, field, replace
+from functools import partial
 from pathlib import Path
 from typing import Any
 
 import pytest
 from sandbox_executor.base_ci_capacity import CapacityRerun, capacity_rerun_probe
 from sandbox_executor.base_ci_gate import (
-    BASE_CI_PENDING_ENV,
     BASE_CI_POLL_SECONDS,
     BASE_CI_WAIT_SECONDS,
     BaseCiVerdict,
@@ -45,20 +45,9 @@ def _check(
     }
 
 
-def _cancelled(check_run_id: int | None, name: str = "unit", run_id: str | None = "900") -> dict[str, Any]:
-    return _check(check_run_id, name, "cancelled", run_id)
-
-
-def _queued(check_run_id: int, name: str = "unit", run_id: str | None = "900") -> dict[str, Any]:
-    return _check(check_run_id, name, "", run_id, "queued")
-
-
-def _running(check_run_id: int, name: str = "macos", run_id: str = "901") -> dict[str, Any]:
-    return _check(check_run_id, name, "", run_id, "in_progress")
-
-
-def _sibling_done(check_run_id: int, name: str = "macos", run_id: str = "901") -> dict[str, Any]:
-    return _check(check_run_id, name, "success", run_id)
+_cancelled = partial(_check, conclusion="cancelled")
+_queued = partial(_check, conclusion="", status="queued")
+_running = partial(_check, name="macos", conclusion="", run_id="901", status="in_progress")
 
 
 @dataclass
@@ -78,6 +67,9 @@ class FakeCapacity:
     asked_check_runs: list[int | None] = field(default_factory=list)
     rerun_run_ids: list[str] = field(default_factory=list)
 
+    def __post_init__(self) -> None:
+        self.capacity_rerun = CapacityRerun(no_step_ran=self.no_step_ran, rerun=self.rerun)
+
     def no_step_ran(self, check: Any) -> bool:
         self.asked_check_runs.append(check.get("check_run_id"))
         return check.get("check_run_id") not in self.check_runs_with_a_step
@@ -86,20 +78,17 @@ class FakeCapacity:
         self.rerun_run_ids.append(run_id)
         return run_id not in self.refused_run_ids
 
-    def as_capacity_rerun(self) -> CapacityRerun:
-        return CapacityRerun(no_step_ran=self.no_step_ran, rerun=self.rerun)
-
 
 @dataclass
 class WrappedProbe:
-    capacity: FakeCapacity
     answers: list[Checks | None]
+    capacity: FakeCapacity = field(default_factory=FakeCapacity)
     log_lines: list[str] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         self.read = capacity_rerun_probe(
             ScriptedProbe(self.answers),
-            self.capacity.as_capacity_rerun(),
+            self.capacity.capacity_rerun,
             ci_head_checks.is_cancelled,
             ci_head_checks.is_failed,
             self.log_lines.append,
@@ -109,14 +98,10 @@ class WrappedProbe:
         return [self.read(HEAD) for _ in range(count)]
 
 
-def _wrapped(answers: list[Checks | None], capacity: FakeCapacity | None = None) -> WrappedProbe:
-    return WrappedProbe(capacity or FakeCapacity(), answers)
-
-
 def test_capacity_cancel_is_rerun_once_and_then_turns_green() -> None:
     answers: list[Checks | None] = [[_cancelled(11)], [_cancelled(11)], [_queued(12)], [_check(12)]]
     answers_before = copy.deepcopy(answers)
-    wrapped = _wrapped(answers)
+    wrapped = WrappedProbe(answers)
 
     first, second, third, fourth = wrapped.readings(4)
 
@@ -132,7 +117,7 @@ def test_capacity_cancel_is_rerun_once_and_then_turns_green() -> None:
 
 
 def test_two_cancelled_checks_of_one_run_cause_one_dispatch() -> None:
-    wrapped = _wrapped([[_cancelled(11, "unit"), _cancelled(12, "hygiene")]])
+    wrapped = WrappedProbe([[_cancelled(11, "unit"), _cancelled(12, "hygiene")]])
 
     (shown,) = wrapped.readings(1)
 
@@ -145,8 +130,12 @@ def test_two_cancelled_checks_of_one_run_cause_one_dispatch() -> None:
 
 
 def test_cancelled_checks_of_two_runs_are_dispatched_in_first_seen_order_with_one_log_line() -> None:
-    answer = [_cancelled(11, "unit", "902"), _cancelled(12, "hygiene", "901"), _cancelled(13, "macos", "902")]
-    wrapped = _wrapped([answer])
+    answer = [
+        _cancelled(11, "unit", run_id="902"),
+        _cancelled(12, "hygiene", run_id="901"),
+        _cancelled(13, "macos", run_id="902"),
+    ]
+    wrapped = WrappedProbe([answer])
 
     wrapped.readings(2)
 
@@ -157,7 +146,7 @@ def test_cancelled_checks_of_two_runs_are_dispatched_in_first_seen_order_with_on
 
 def test_failed_job_next_to_a_cancelled_one_is_never_rerun() -> None:
     answer = [_cancelled(11), _check(12, "hygiene", "failure")]
-    wrapped = _wrapped([answer])
+    wrapped = WrappedProbe([answer])
 
     assert wrapped.readings(2) == [answer, answer]
     assert wrapped.capacity.asked_check_runs == []
@@ -167,7 +156,7 @@ def test_failed_job_next_to_a_cancelled_one_is_never_rerun() -> None:
 
 def test_cancelled_job_that_ran_a_step_is_never_rerun() -> None:
     answer = [_cancelled(11)]
-    wrapped = _wrapped([answer], FakeCapacity(check_runs_with_a_step=frozenset({11})))
+    wrapped = WrappedProbe([answer], FakeCapacity(check_runs_with_a_step=frozenset({11})))
 
     assert wrapped.readings(2) == [answer, answer]
     assert wrapped.capacity.rerun_run_ids == []
@@ -175,8 +164,8 @@ def test_cancelled_job_that_ran_a_step_is_never_rerun() -> None:
 
 
 def test_capacity_cancel_next_to_a_cancelled_job_that_ran_a_step_is_never_rerun() -> None:
-    answer = [_cancelled(11, "unit"), _cancelled(12, "hygiene", "901")]
-    wrapped = _wrapped([answer], FakeCapacity(check_runs_with_a_step=frozenset({12})))
+    answer = [_cancelled(11, "unit"), _cancelled(12, "hygiene", run_id="901")]
+    wrapped = WrappedProbe([answer], FakeCapacity(check_runs_with_a_step=frozenset({12})))
 
     assert wrapped.readings(1) == [answer]
     assert wrapped.capacity.rerun_run_ids == []
@@ -184,8 +173,8 @@ def test_capacity_cancel_next_to_a_cancelled_job_that_ran_a_step_is_never_rerun(
 
 @pytest.mark.parametrize("run_id", [None, ""])
 def test_cancelled_check_without_run_id_is_never_rerun_and_never_looked_up(run_id: str | None) -> None:
-    answer = [_cancelled(11, "unit", run_id), _cancelled(12, "hygiene")]
-    wrapped = _wrapped([answer])
+    answer = [_cancelled(11, "unit", run_id=run_id), _cancelled(12, "hygiene")]
+    wrapped = WrappedProbe([answer])
 
     assert wrapped.readings(1) == [answer]
     assert wrapped.capacity.asked_check_runs == []
@@ -193,7 +182,7 @@ def test_cancelled_check_without_run_id_is_never_rerun_and_never_looked_up(run_i
 
 
 def test_second_cancel_names_the_capacity_cancel_and_the_rerun() -> None:
-    wrapped = _wrapped([[_cancelled(11)], [_cancelled(12)]])
+    wrapped = WrappedProbe([[_cancelled(11)], [_cancelled(12)]])
 
     _first, second, third = wrapped.readings(3)
 
@@ -206,7 +195,7 @@ def test_second_cancel_names_the_capacity_cancel_and_the_rerun() -> None:
 
 
 def test_refused_dispatch_names_the_run_and_is_not_dispatched_again() -> None:
-    wrapped = _wrapped([[_cancelled(11)]], FakeCapacity(refused_run_ids=frozenset({"900"})))
+    wrapped = WrappedProbe([[_cancelled(11)]], FakeCapacity(refused_run_ids=frozenset({"900"})))
 
     first, second = wrapped.readings(2)
 
@@ -220,20 +209,20 @@ def test_refused_dispatch_names_the_run_and_is_not_dispatched_again() -> None:
 
 def test_one_refused_dispatch_leaves_the_other_run_rerun() -> None:
     capacity = FakeCapacity(refused_run_ids=frozenset({"900"}))
-    wrapped = _wrapped([[_cancelled(11, "unit"), _cancelled(12, "hygiene", "901")]], capacity)
+    wrapped = WrappedProbe([[_cancelled(11, "unit"), _cancelled(12, "hygiene", run_id="901")]], capacity)
 
     (shown,) = wrapped.readings(1)
 
     assert shown == [
         {**_cancelled(11), "name": DISPATCH_REFUSED_NAME},
-        {**_cancelled(12, "hygiene", "901"), "status": "queued", "conclusion": ""},
+        {**_cancelled(12, "hygiene", run_id="901"), "status": "queued", "conclusion": ""},
     ]
 
 
 def test_unreadable_checks_pass_through_before_and_after_a_dispatch() -> None:
-    assert _wrapped([None]).readings(1) == [None]
+    assert WrappedProbe([None]).readings(1) == [None]
 
-    wrapped = _wrapped([[_cancelled(11)], None])
+    wrapped = WrappedProbe([[_cancelled(11)], None])
 
     assert wrapped.readings(2)[1] is None
     assert wrapped.capacity.rerun_run_ids == ["900"]
@@ -250,7 +239,7 @@ def test_unreadable_checks_pass_through_before_and_after_a_dispatch() -> None:
     ids=["all-green", "queued", "in-progress", "no-checks"],
 )
 def test_checks_without_a_cancelled_one_pass_through_without_asking_the_capacity(answer: Checks) -> None:
-    wrapped = _wrapped([answer])
+    wrapped = WrappedProbe([answer])
 
     assert wrapped.readings(1) == [answer]
     assert wrapped.capacity.asked_check_runs == []
@@ -260,7 +249,7 @@ def test_checks_without_a_cancelled_one_pass_through_without_asking_the_capacity
 
 def test_rerun_that_ends_failed_is_returned_unchanged() -> None:
     failed_attempt = [_check(12, conclusion="failure")]
-    wrapped = _wrapped([[_cancelled(11)], failed_attempt])
+    wrapped = WrappedProbe([[_cancelled(11)], failed_attempt])
 
     assert wrapped.readings(2)[1] == failed_attempt
     assert wrapped.capacity.rerun_run_ids == ["900"]
@@ -268,7 +257,7 @@ def test_rerun_that_ends_failed_is_returned_unchanged() -> None:
 
 def test_cancelled_check_next_to_a_pending_one_is_rerun() -> None:
     pending = _check(21, "macos", "", "901", "in_progress")
-    wrapped = _wrapped([[_cancelled(11), pending]])
+    wrapped = WrappedProbe([[_cancelled(11), pending]])
 
     (shown,) = wrapped.readings(1)
 
@@ -277,7 +266,7 @@ def test_cancelled_check_next_to_a_pending_one_is_rerun() -> None:
 
 
 def test_same_run_sibling_pending_at_dispatch_and_then_cancelled_stays_pending() -> None:
-    wrapped = _wrapped([[_cancelled(11), _queued(13, "macos")], [_cancelled(11), _cancelled(13, "macos")]])
+    wrapped = WrappedProbe([[_cancelled(11), _queued(13, "macos")], [_cancelled(11), _cancelled(13, "macos")]])
 
     first, second = wrapped.readings(2)
 
@@ -309,23 +298,14 @@ class AdapterWithCapacityRerun(AdapterWithoutCapacityRerun):
 
     def capacity_rerun(self, repo_dir: str) -> CapacityRerun:
         self.factory_repo_dirs.append(repo_dir)
-        return self.capacity.as_capacity_rerun()
-
-
-@pytest.fixture(autouse=True)
-def _clear_pending_budget_env(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv(BASE_CI_PENDING_ENV, raising=False)
-
-
-def _context(tmp_path: Path, dry_run: bool = False, **intent: Any) -> FlowContext:
-    return FlowContext(target_worktree=str(tmp_path), intent_data=dict(intent), dry_run=dry_run, token_reduce=False)
+        return self.capacity.capacity_rerun
 
 
 def _gate(
     tmp_path: Path, base: FakeBase, capacity: FakeCapacity, dry_run: bool = False, **intent: Any
 ) -> tuple[BaseCiVerdict, list[str]]:
-    context = _context(tmp_path, dry_run, **intent)
-    seams = replace(base.seams(), capacity=capacity.as_capacity_rerun())
+    context = FlowContext(target_worktree=str(tmp_path), intent_data=intent, dry_run=dry_run, token_reduce=False)
+    seams = replace(base.seams(), capacity=capacity.capacity_rerun)
     return check_base_ci(context, ci_head_checks, seams), context.logs
 
 
@@ -335,7 +315,7 @@ def test_gate_reruns_a_capacity_cancel_once_and_proceeds_when_green_within_the_b
             [_cancelled(11), _running(31)],
             [_cancelled(11), _running(31)],
             [_queued(12), _running(31)],
-            [_check(12), _sibling_done(31)],
+            [_check(12), _check(31, "macos", run_id="901")],
         ]
     )
     capacity = FakeCapacity()
@@ -389,9 +369,9 @@ def test_gate_refuses_a_second_cancel_naming_the_capacity_cancel_and_the_rerun(t
 def test_gate_waits_for_a_same_run_sibling_cancelled_under_its_old_attempt(tmp_path: Path) -> None:
     base = FakeBase(
         [
-            [_cancelled(11), _queued(13, "macos"), _running(31, "lint")],
-            [_cancelled(11), _cancelled(13, "macos"), _running(31, "lint")],
-            [_check(12), _check(14, "macos"), _sibling_done(31, "lint")],
+            [_cancelled(11), _queued(13, "macos"), _running(31, name="lint")],
+            [_cancelled(11), _cancelled(13, "macos"), _running(31, name="lint")],
+            [_check(12), _check(14, "macos"), _check(31, "lint", run_id="901")],
         ]
     )
     capacity = FakeCapacity()
@@ -418,7 +398,11 @@ def test_dry_run_never_builds_the_adapter_capacity_rerun(tmp_path: Path) -> None
     base = FakeBase([[_cancelled(11)]])
     adapter = AdapterWithCapacityRerun(base, FakeCapacity())
 
-    verdict = check_base_ci(_context(tmp_path, dry_run=True), adapter, replace(base.seams(), probe=None))
+    verdict = check_base_ci(
+        FlowContext(target_worktree=str(tmp_path), dry_run=True, token_reduce=False),
+        adapter,
+        replace(base.seams(), probe=None),
+    )
 
     assert verdict.verdict == "cancelled"
     assert adapter.factory_repo_dirs == []
@@ -429,7 +413,7 @@ def test_injected_probe_without_capacity_never_calls_the_adapter_factory(tmp_pat
     base = FakeBase([[_cancelled(11)]])
     adapter = AdapterWithCapacityRerun(base, FakeCapacity())
 
-    verdict = check_base_ci(_context(tmp_path), adapter, base.seams())
+    verdict = check_base_ci(FlowContext(target_worktree=str(tmp_path), token_reduce=False), adapter, base.seams())
 
     assert (verdict.verdict, verdict.proceed, verdict.failing_checks) == ("cancelled", False, ("unit",))
     assert adapter.factory_repo_dirs == []
@@ -439,11 +423,15 @@ def test_injected_probe_without_capacity_never_calls_the_adapter_factory(tmp_pat
 def test_gate_without_injected_probe_uses_the_adapter_capacity_rerun(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
-    base = FakeBase([[_cancelled(11), _running(31)], [_queued(12), _running(31)], [_check(12), _sibling_done(31)]])
+    base = FakeBase(
+        [[_cancelled(11), _running(31)], [_queued(12), _running(31)], [_check(12), _check(31, "macos", run_id="901")]]
+    )
     adapter = AdapterWithCapacityRerun(base, FakeCapacity())
 
     with caplog.at_level(logging.INFO, logger="sandbox_executor.base_ci_capacity"):
-        verdict = check_base_ci(_context(tmp_path), adapter, replace(base.seams(), probe=None))
+        verdict = check_base_ci(
+            FlowContext(target_worktree=str(tmp_path), token_reduce=False), adapter, replace(base.seams(), probe=None)
+        )
 
     assert (verdict.verdict, verdict.proceed) == ("green", True)
     assert adapter.factory_repo_dirs == [str(tmp_path)]
@@ -457,7 +445,11 @@ def test_gate_without_injected_probe_uses_the_adapter_capacity_rerun(
 def test_adapter_without_capacity_rerun_refuses_a_cancelled_base_as_before(tmp_path: Path) -> None:
     base = FakeBase([[_cancelled(11)]])
 
-    verdict = check_base_ci(_context(tmp_path), AdapterWithoutCapacityRerun(base), replace(base.seams(), probe=None))
+    verdict = check_base_ci(
+        FlowContext(target_worktree=str(tmp_path), token_reduce=False),
+        AdapterWithoutCapacityRerun(base),
+        replace(base.seams(), probe=None),
+    )
 
     assert (verdict.verdict, verdict.proceed, verdict.failing_checks) == ("cancelled", False, ("unit",))
     assert base.sleeps == []
@@ -494,7 +486,7 @@ def test_capacity_cancel_that_appears_during_the_wait_is_rerun_and_proceeds_when
             [_cancelled(11), _running(31)],
             [_cancelled(11), _running(31)],
             [_queued(12), _running(31)],
-            [_check(12), _sibling_done(31)],
+            [_check(12), _check(31, "macos", run_id="901")],
         ]
     )
     capacity = FakeCapacity()

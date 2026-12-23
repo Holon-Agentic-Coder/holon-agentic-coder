@@ -11,6 +11,7 @@ from sandbox_executor.flow import PipelineEngine, StageStatus, admission
 from sandbox_executor.flow.admission import check_admission as REAL_CHECK
 from sandbox_executor.flow.stages.touch_set_guard import _TOUCH_SET_WIDENING_EXCLUDED
 from sandbox_executor.intent_assumption_rules import default_assumptions_fields
+from sandbox_executor.ledger import read_merged_rows_at_ref
 
 from tests.flow.helpers import (
     OTHER_HEAD,
@@ -18,7 +19,6 @@ from tests.flow.helpers import (
     FakeRoleAgents,
     _dispatch_context,
     _git,
-    _ledger_rows,
     no_worktrees,
     stage4_halts_at_consensus,
 )
@@ -87,7 +87,7 @@ def test_allow_overlap_dispatches_once_and_records_one_override(flow_repos, tmp_
 
     assert results["execute"].status == StageStatus.SUCCESS
     assert agents.roles().count("executor") == 1
-    rows = _ledger_rows(host, f"origin/{ctx.plan_branch}", "executions.jsonl")
+    rows = read_merged_rows_at_ref(str(host), f"origin/{ctx.plan_branch}", "executions.jsonl")
     overrides = [row for row in rows if row.get("kind") == "admission_override"]
     assert len(overrides) == 1
     assert overrides[0]["conflicts"] == [{"flow": f"pull request #7 (branch {OTHER_HEAD})", "files": ["src/app.py"]}]
@@ -130,7 +130,7 @@ def test_persistent_violation_fails_clearly_after_the_replans(flow_repos, tmp_pa
         f"{MAX_REPLAN_ATTEMPTS} re-plan attempts."
     )
     assert execute.payload["touch_set_violation"] == ["lib/extra.py"] and execute.payload["replan_requested"] is True
-    rows = _ledger_rows(host, f"origin/{ctx.execution_branch}", "executions.jsonl")
+    rows = read_merged_rows_at_ref(str(host), f"origin/{ctx.execution_branch}", "executions.jsonl")
     assert rows[-1]["failure_reason"] == "touch_set_violation" and rows[-1]["status"] == "failed"
     assert rows[-1]["ledger_revision"] == 2
 
@@ -161,6 +161,6 @@ def test_a_changed_file_the_intent_excludes_halts_stage_3_without_a_replan(list_
     assert not {"replan_requested", "touch_set_violation", "scope_widening"} & execute.payload.keys()
     assert ctx.replan_attempts == 0 and agents.roles() == ["intent-creator", "planner", "executor"]
     assert "scope_expansion" not in ctx.intent_data
-    rows = _ledger_rows(host, f"origin/{ctx.execution_branch}", "executions.jsonl")
+    rows = read_merged_rows_at_ref(str(host), f"origin/{ctx.execution_branch}", "executions.jsonl")
     assert rows[-1]["failure_reason"] == _TOUCH_SET_WIDENING_EXCLUDED and rows[-1]["status"] == "failed"
     assert "scope_widening" not in rows[-1]

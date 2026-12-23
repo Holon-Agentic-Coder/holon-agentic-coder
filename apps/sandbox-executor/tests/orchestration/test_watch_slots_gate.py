@@ -29,16 +29,16 @@ def _run_cli(argv: list[str]) -> int:
     return args._run(args)
 
 
-def _gate(state_dir: Path) -> dict[str, object]:
-    return json.loads((state_dir / GATE_FILE_NAME).read_text(encoding="utf-8"))
+def _assert_gate(state_dir: Path, *closed: str, all_closed: bool = False) -> None:
+    gate = json.loads((state_dir / GATE_FILE_NAME).read_text(encoding="utf-8"))
+    assert gate == {"closed": list(closed), "all": all_closed}
 
 
 @pytest.fixture
-def no_orchestrator(monkeypatch: pytest.MonkeyPatch) -> None:
-    def refuse(**kwargs: object) -> None:
-        pytest.fail("no orchestrator may be built for --close or --open")
-
-    monkeypatch.setattr(watch_slots, "SlotOrchestrator", refuse)
+def slot_table(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    refusal = "no orchestrator may be built for --close or --open"
+    monkeypatch.setattr(watch_slots, "SlotOrchestrator", lambda **kwargs: pytest.fail(refusal))
+    return _write_table(tmp_path)
 
 
 def _stub_orchestrator(monkeypatch: pytest.MonkeyPatch, payload: dict[str, object]) -> None:
@@ -54,48 +54,39 @@ def test_the_parser_accepts_repeated_close_and_open_options() -> None:
     assert args.open_slots == ["all"]
 
 
-@pytest.mark.usefixtures("no_orchestrator")
 def test_closing_and_opening_a_named_slot_writes_and_clears_the_gate(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path, slot_table: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    table = _write_table(tmp_path)
     state_dir = tmp_path / "custom-state"
-    assert (
-        _run_cli(["watch-slots", "--slot-table", str(table), "--state-dir", str(state_dir), "--close", "slot-1"]) == 0
-    )
-    assert _gate(state_dir) == {"closed": ["slot-1"], "all": False}
+    argv = ["watch-slots", "--slot-table", str(slot_table), "--state-dir", str(state_dir)]
+    assert _run_cli([*argv, "--close", "slot-1"]) == 0
+    _assert_gate(state_dir, "slot-1")
     assert capsys.readouterr().out == "closed: slot-1\n"
-    assert _run_cli(["watch-slots", "--slot-table", str(table), "--state-dir", str(state_dir), "--open", "slot-1"]) == 0
-    assert _gate(state_dir) == {"closed": [], "all": False}
+    assert _run_cli([*argv, "--open", "slot-1"]) == 0
+    _assert_gate(state_dir)
     assert capsys.readouterr().out == "all slots open\n"
 
 
-@pytest.mark.usefixtures("no_orchestrator")
 def test_closing_and_opening_all_slots_uses_the_default_state_dir(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path, slot_table: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    table = _write_table(tmp_path)
     state_dir = tmp_path / "slot-state"
-    assert _run_cli(["watch-slots", "--slot-table", str(table), "--close", "all"]) == 0
-    assert _gate(state_dir) == {"closed": [], "all": True}
+    assert _run_cli(["watch-slots", "--slot-table", str(slot_table), "--close", "all"]) == 0
+    _assert_gate(state_dir, all_closed=True)
     assert capsys.readouterr().out == "all slots closed\n"
-    assert _run_cli(["watch-slots", "--slot-table", str(table), "--open", "all"]) == 0
-    assert _gate(state_dir) == {"closed": [], "all": False}
+    assert _run_cli(["watch-slots", "--slot-table", str(slot_table), "--open", "all"]) == 0
+    _assert_gate(state_dir)
     assert capsys.readouterr().out == "all slots open\n"
 
 
-@pytest.mark.usefixtures("no_orchestrator")
-def test_several_closed_slots_print_sorted_on_one_line(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    table = _write_table(tmp_path)
-    assert _run_cli(["watch-slots", "--slot-table", str(table), "--close", "slot-2", "--close", "slot-1"]) == 0
+def test_several_closed_slots_print_sorted_on_one_line(slot_table: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    assert _run_cli(["watch-slots", "--slot-table", str(slot_table), "--close", "slot-2", "--close", "slot-1"]) == 0
     assert capsys.readouterr().out == "closed: slot-1, slot-2\n"
 
 
-@pytest.mark.usefixtures("no_orchestrator")
-def test_an_unknown_slot_exits_without_writing_the_gate(tmp_path: Path) -> None:
-    table = _write_table(tmp_path)
+def test_an_unknown_slot_exits_without_writing_the_gate(tmp_path: Path, slot_table: Path) -> None:
     with pytest.raises(SystemExit, match=r"^watch-slots: unknown slot nope$"):
-        _run_cli(["watch-slots", "--slot-table", str(table), "--close", "slot-1", "--close", "nope"])
+        _run_cli(["watch-slots", "--slot-table", str(slot_table), "--close", "slot-1", "--close", "nope"])
     assert not (tmp_path / "slot-state" / GATE_FILE_NAME).exists()
 
 
@@ -109,12 +100,10 @@ def test_a_missing_slot_table_exits_with_the_table_message(tmp_path: Path) -> No
         _run_cli(["watch-slots", "--slot-table", str(tmp_path / "missing.json"), "--open", "slot-1"])
 
 
-@pytest.mark.usefixtures("no_orchestrator")
-def test_reopening_one_slot_while_all_are_closed_exits_with_the_gate_message(tmp_path: Path) -> None:
-    table = _write_table(tmp_path)
+def test_reopening_one_slot_while_all_are_closed_exits_with_the_gate_message(tmp_path: Path, slot_table: Path) -> None:
     close_all_slots(tmp_path / "slot-state")
     with pytest.raises(SystemExit, match=r"^watch-slots: slot gate .*reopen all first$"):
-        _run_cli(["watch-slots", "--slot-table", str(table), "--open", "slot-1"])
+        _run_cli(["watch-slots", "--slot-table", str(slot_table), "--open", "slot-1"])
 
 
 def test_a_corrupt_gate_file_during_a_pass_exits_cleanly(tmp_path: Path) -> None:

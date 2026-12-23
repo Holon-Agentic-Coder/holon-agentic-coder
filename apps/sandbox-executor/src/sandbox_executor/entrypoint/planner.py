@@ -8,7 +8,7 @@ import time
 
 from sandbox_executor.agent_runner import get_runner, get_workspace_dir
 from sandbox_executor.artefacts import plan_metrics
-from sandbox_executor.budgets import read_replan_feedback, resolve_entropy_budget
+from sandbox_executor.budgets import format_stage_summary, read_replan_feedback, resolve_entropy_budget
 from sandbox_executor.entrypoint.execution_workspace import start_branch_from_host_fetch
 from sandbox_executor.entrypoint.plan_id_unique import mint_plan_id
 from sandbox_executor.entrypoint.planner_helpers import (
@@ -169,7 +169,7 @@ def main() -> None:
     commit_plan_and_ledger(ctx, runner_version, report, intent_data, hooks)
 
     print(f"Plan branch '{plan_branch}' successfully created and committed.")
-    print(stage_timer.summary("ok"))
+    print(format_stage_summary(stage_timer.stage, "ok", stage_timer.elapsed(), stage_timer.budget_seconds))
 
 
 if __name__ == "__main__":

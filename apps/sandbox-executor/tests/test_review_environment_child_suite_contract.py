@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -12,9 +13,9 @@ from tests.hermetic_fixtures import (
     CHILD_SUITE_SENTINEL,
     REPO_ROOT,
     TESTS_DIR,
+    UV,
     project_environment,
     pytest_suite_command,
-    uv_available,
 )
 from tests.test_review_loop import FakeGitCommands, _run_entrypoint
 
@@ -32,7 +33,7 @@ CHILD_TIMEOUT_SECONDS = 120
 
 pytestmark = [
     pytest.mark.skipif(os.environ.get(CHILD_SUITE_SENTINEL) == "1", reason="child suite must not recurse"),
-    pytest.mark.skipif(not uv_available(), reason="uv is not available to run the child suite"),
+    pytest.mark.skipif(not shutil.which(UV), reason="uv is not available to run the child suite"),
 ]
 
 

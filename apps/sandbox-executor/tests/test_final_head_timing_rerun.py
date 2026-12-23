@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import dataclasses
+from functools import partial
 from pathlib import Path
 
 import pytest
@@ -117,12 +118,16 @@ def _ctx(tmp_path: Path) -> FlowContext:
     return context
 
 
-def _run(tmp_path: Path, fakes: RerunFakes, registration_timeout: float = 0.0) -> dict:
-    return check_final_head_ci(_ctx(tmp_path), str(tmp_path), BRANCH, fakes.seams(registration_timeout))
+def _checked_record(
+    tmp_path: Path, fakes: RerunFakes, state: str, dispatched: list[str], registration_timeout: float = 0.0
+) -> dict:
+    record = check_final_head_ci(_ctx(tmp_path), str(tmp_path), BRANCH, fakes.seams(registration_timeout))
+    assert record["state"] == state
+    assert fakes.dispatched == dispatched
+    return record
 
 
-def _timing_failure(**kwargs: object) -> RerunFakes:
-    return RerunFakes(_status([_check("macos-unit", "fail")]), steps={"macos-unit": [GATE]}, **kwargs)
+_timing_failure = partial(RerunFakes, _status([_check("macos-unit", "fail")]), steps={"macos-unit": [GATE]})
 
 
 def test_passing_rerun_turns_the_record_green_and_keeps_the_approval(
@@ -133,8 +138,7 @@ def test_passing_rerun_turns_the_record_green_and_keeps_the_approval(
         _status([_check("macos-unit", "pass")]),
         steps={"macos-unit": [GATE]},
     )
-    record = _run(tmp_path, fakes)
-    assert record["state"] == "success"
+    record = _checked_record(tmp_path, fakes, "success", ["42"])
     assert record["timing_rerun"] == {
         "attempted": True,
         "run_ids": ["42"],
@@ -142,7 +146,6 @@ def test_passing_rerun_turns_the_record_green_and_keeps_the_approval(
         "attempts": 1,
         "outcomes": ["success"],
     }
-    assert fakes.dispatched == ["42"]
     assert fakes.diff_calls == [(APPROVED, FINAL)]
     context = _ctx(tmp_path)
     invalidated: list[tuple[tuple, dict]] = []
@@ -158,9 +161,8 @@ def test_the_existing_withdrawal_applies_after_the_third_failed_rerun(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     fakes = _timing_failure()
-    record = _run(tmp_path, fakes)
-    unretried = _run(tmp_path, _timing_failure(paths=[*BOOKKEEPING, CODE_PATHS[0]]))
-    assert record["state"] == "failed"
+    record = _checked_record(tmp_path, fakes, "failed", ["42", "42", "42"])
+    unretried = _checked_record(tmp_path, _timing_failure(paths=[*BOOKKEEPING, CODE_PATHS[0]]), "failed", [])
     assert record["failed_checks"] == ["macos-unit"]
     for key in ("state", "failed_checks", "failed_details"):
         assert record[key] == unretried[key]
@@ -171,7 +173,6 @@ def test_the_existing_withdrawal_applies_after_the_third_failed_rerun(
         "attempts": 3,
         "outcomes": ["failed", "failed", "failed"],
     }
-    assert fakes.dispatched == ["42", "42", "42"]
     context = _ctx(tmp_path)
     invalidated: list[tuple[tuple, dict]] = []
 
@@ -189,10 +190,8 @@ def test_the_existing_withdrawal_applies_after_the_third_failed_rerun(
 @pytest.mark.parametrize("paths", [*([path] for path in CODE_PATHS), [*BOOKKEEPING, CODE_PATHS[0]]])
 def test_a_head_with_a_changed_code_test_or_workflow_path_gets_no_rerun(tmp_path: Path, paths: list[str]) -> None:
     fakes = _timing_failure(paths=paths)
-    record = _run(tmp_path, fakes)
-    assert record["state"] == "failed"
+    record = _checked_record(tmp_path, fakes, "failed", [])
     assert "timing_rerun" not in record
-    assert fakes.dispatched == []
 
 
 @pytest.mark.parametrize("paths", [BOOKKEEPING, []])
@@ -201,12 +200,10 @@ def test_a_failed_then_passing_rerun_on_unchanged_code_is_green_after_two_attemp
 ) -> None:
     failed, passed = _status([_check("macos-unit", "fail")]), _status([_check("macos-unit", "pass")])
     fakes = RerunFakes(failed, failed, failed, passed, steps={"macos-unit": [GATE]}, paths=paths)
-    record = _run(tmp_path, fakes)
-    assert record["state"] == "success"
+    record = _checked_record(tmp_path, fakes, "success", ["42", "42"])
     assert record["timing_rerun"]["attempts"] == 2
     assert record["timing_rerun"]["outcomes"] == ["failed", "success"]
     assert record["timing_rerun"]["outcome"] == "success"
-    assert fakes.dispatched == ["42", "42"]
     assert fakes.probes == 5
 
 
@@ -214,22 +211,18 @@ def test_a_rerun_that_turns_into_a_mixed_failure_is_not_retried_again(tmp_path: 
     timing = _status([_check("macos-unit", "fail")])
     mixed = _status([_check("macos-unit", "fail"), _check("unit", "fail")])
     fakes = RerunFakes(timing, timing, mixed, steps={"macos-unit": [GATE], "unit": ["Run unit tests"]})
-    record = _run(tmp_path, fakes)
-    assert record["state"] == "failed"
+    record = _checked_record(tmp_path, fakes, "failed", ["42"])
     assert record["failed_checks"] == ["macos-unit", "unit"]
     assert record["timing_rerun"]["attempts"] == 1
     assert record["timing_rerun"]["outcomes"] == ["failed"]
-    assert fakes.dispatched == ["42"]
 
 
 def test_a_rerun_still_pending_at_the_budget_is_not_retried_again(tmp_path: Path) -> None:
     failed = _status([_check("macos-unit", "fail")])
     fakes = RerunFakes(failed, failed, _status([_check("macos-unit", "pending")]), steps={"macos-unit": [GATE]})
-    record = _run(tmp_path, fakes)
-    assert record["state"] == "unknown"
+    record = _checked_record(tmp_path, fakes, "unknown", ["42"])
     assert record["timing_rerun"]["outcome"] == "unknown"
     assert record["timing_rerun"]["attempts"] == 1
-    assert fakes.dispatched == ["42"]
 
 
 def test_a_code_push_between_attempts_stops_the_loop(tmp_path: Path) -> None:
@@ -239,10 +232,8 @@ def test_a_code_push_between_attempts_stops_the_loop(tmp_path: Path) -> None:
             return BOOKKEEPING if len(self.diff_calls) == 1 else [CODE_PATHS[0]]
 
     fakes = MovingHead(_status([_check("macos-unit", "fail")]), steps={"macos-unit": [GATE]})
-    record = _run(tmp_path, fakes)
-    assert record["state"] == "failed"
+    record = _checked_record(tmp_path, fakes, "failed", ["42"])
     assert record["timing_rerun"]["attempts"] == 1
-    assert fakes.dispatched == ["42"]
     assert len(fakes.diff_calls) == 2
 
 
@@ -253,8 +244,7 @@ def test_a_failed_second_dispatch_keeps_the_first_attempt_record(tmp_path: Path)
             return len(self.dispatched) == 1
 
     fakes = SecondDispatchFails(_status([_check("macos-unit", "fail")]), steps={"macos-unit": [GATE]})
-    record = _run(tmp_path, fakes)
-    assert record["state"] == "failed"
+    record = _checked_record(tmp_path, fakes, "failed", ["42", "42"])
     assert record["timing_rerun"] == {
         "attempted": True,
         "run_ids": ["42"],
@@ -263,7 +253,6 @@ def test_a_failed_second_dispatch_keeps_the_first_attempt_record(tmp_path: Path)
         "outcomes": ["failed"],
         "reason": "the rerun could not be dispatched",
     }
-    assert fakes.dispatched == ["42", "42"]
     assert fakes.probes == 3
 
 
@@ -273,10 +262,8 @@ def test_a_workspace_survival_timing_gate_failure_is_rerun(tmp_path: Path) -> No
         _status([_check("Workspace survival", "pass")]),
         steps={"Workspace survival": ["Timing gate"]},
     )
-    record = _run(tmp_path, fakes)
-    assert record["state"] == "success"
+    record = _checked_record(tmp_path, fakes, "success", ["42"])
     assert record["timing_rerun"]["outcomes"] == ["success"]
-    assert fakes.dispatched == ["42"]
 
 
 @pytest.mark.parametrize(
@@ -297,10 +284,8 @@ def test_failure_detail_recognises_both_timing_gate_step_names(steps: list[str],
 def test_non_timing_and_mixed_failures_get_no_rerun(tmp_path: Path) -> None:
     for steps in ({"macos-unit": ["Run unit tests"]}, {"macos-unit": [GATE, "Run unit tests"]}, {}):
         fakes = RerunFakes(_status([_check("macos-unit", "fail")]), steps=steps)
-        record = _run(tmp_path, fakes)
-        assert record["state"] == "failed"
+        record = _checked_record(tmp_path, fakes, "failed", [])
         assert "timing_rerun" not in record
-        assert fakes.dispatched == []
 
 
 def test_mixed_timing_and_test_check_failures_get_no_rerun(tmp_path: Path) -> None:
@@ -308,51 +293,41 @@ def test_mixed_timing_and_test_check_failures_get_no_rerun(tmp_path: Path) -> No
         _status([_check("macos-unit", "fail"), _check("unit", "fail")]),
         steps={"macos-unit": [GATE], "unit": ["Run unit tests"]},
     )
-    record = _run(tmp_path, fakes)
-    assert record["state"] == "failed"
+    record = _checked_record(tmp_path, fakes, "failed", [])
     assert "timing_rerun" not in record
-    assert fakes.dispatched == []
 
 
 def test_undecidable_inputs_are_fail_closed(tmp_path: Path) -> None:
     unknown_head = _timing_failure(approved=None)
-    assert "timing_rerun" not in _run(tmp_path, unknown_head)
-    assert unknown_head.dispatched == []
+    assert "timing_rerun" not in _checked_record(tmp_path, unknown_head, "failed", [])
     assert unknown_head.diff_calls == []
 
     unresolvable_head = _timing_failure(final=None)
-    assert "timing_rerun" not in _run(tmp_path, unresolvable_head)
-    assert unresolvable_head.dispatched == []
+    assert "timing_rerun" not in _checked_record(tmp_path, unresolvable_head, "failed", [])
     assert unresolvable_head.diff_calls == []
 
     unreadable_diff = _timing_failure(paths=None)
-    assert "timing_rerun" not in _run(tmp_path, unreadable_diff)
-    assert unreadable_diff.dispatched == []
+    assert "timing_rerun" not in _checked_record(tmp_path, unreadable_diff, "failed", [])
 
     no_run_id = RerunFakes(
         _status([_check("macos-unit", "fail", link="https://example.com/not-a-run")]),
         steps={"macos-unit": [GATE]},
     )
-    assert "timing_rerun" not in _run(tmp_path, no_run_id)
-    assert no_run_id.dispatched == []
+    assert "timing_rerun" not in _checked_record(tmp_path, no_run_id, "failed", [])
 
 
 def test_failed_dispatch_keeps_the_original_record_without_a_reprobe(tmp_path: Path) -> None:
     fakes = _timing_failure(dispatch_ok=False)
-    record = _run(tmp_path, fakes)
-    assert record["state"] == "failed"
+    record = _checked_record(tmp_path, fakes, "failed", ["42"])
     assert record["timing_rerun"] == {"attempted": False, "reason": "the rerun could not be dispatched"}
-    assert fakes.dispatched == ["42"]
     assert fakes.probes == 1
     assert reverify_final_head(record, APPROVED, FINAL)["verdict"] == "red"
 
 
 def test_checks_that_never_reregister_stop_after_the_bounded_dispatches(tmp_path: Path) -> None:
     fakes = _timing_failure()
-    record = _run(tmp_path, fakes, registration_timeout=60.0)
-    assert record["state"] == "failed"
+    record = _checked_record(tmp_path, fakes, "failed", ["42", "42", "42"], registration_timeout=60.0)
     assert record["timing_rerun"]["outcome"] == "failed"
-    assert fakes.dispatched == ["42", "42", "42"]
     assert fakes.sleeps
     assert fakes.now >= 180.0
 
@@ -374,15 +349,15 @@ def test_an_injected_adapter_reads_the_pr_head_probes_ci_and_dispatches_the_reru
         "outcomes": ["success"],
     }
     assert ("pr_head_sha", (BRANCH, STEP_LOOKUP_TIMEOUT_SECONDS)) in github.calls
-    assert ("rerun_failed", ("100", STEP_LOOKUP_TIMEOUT_SECONDS)) in github.calls
+    assert ("rerun_run", ("100", STEP_LOOKUP_TIMEOUT_SECONDS, True)) in github.calls
     assert fakes.diff_calls == [(APPROVED, FINAL)]
-    assert set(github.methods()) == {"ci_checks", "pr_head_sha", "rerun_failed"}
+    assert set(github.methods()) == {"ci_checks", "pr_head_sha", "rerun_run"}
 
 
 def test_an_adapter_whose_rerun_raises_is_a_failed_dispatch_not_an_unknown_record(tmp_path: Path) -> None:
     class RaisingRerun(FakeGitHub):
-        def rerun_failed(self, run_id: str, timeout: float = 60) -> bool:
-            self.calls.append(("rerun_failed", (run_id, timeout)))
+        def rerun_run(self, run_id: str, timeout: float | None = None, *, failed_only: bool = False) -> bool:
+            self.calls.append(("rerun_run", (run_id, timeout, failed_only)))
             raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte")
 
     fakes = _timing_failure()
@@ -391,7 +366,7 @@ def test_an_adapter_whose_rerun_raises_is_a_failed_dispatch_not_an_unknown_recor
     record = check_final_head_ci(_ctx(tmp_path), str(tmp_path), BRANCH, seams)
     assert record["state"] == "failed"
     assert record["timing_rerun"] == {"attempted": False, "reason": "the rerun could not be dispatched"}
-    assert github.methods() == ["rerun_failed"]
+    assert github.methods() == ["rerun_run"]
     assert fakes.probes == 1
 
 

@@ -4,13 +4,13 @@ import contextlib
 import json
 import math
 from collections.abc import Iterable, Mapping, Sequence
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from sandbox_executor.flow_observability import (
     NOT_MEASURED,
     TURN_OBSERVABILITY_SCHEMA,
-    utc_now_iso,
 )
 
 OUTSIDE_AGENT_BUCKETS: tuple[str, ...] = (
@@ -89,7 +89,7 @@ def build_overhead_record(
         raise ValueError(f"Invalid overhead bucket {bucket!r}; expected one of: {allowed}")
     measured = _as_non_negative_float(duration_seconds)
     return {
-        "timestamp_utc": utc_now_iso() if timestamp_utc is None else timestamp_utc,
+        "timestamp_utc": datetime.now(UTC).isoformat() if timestamp_utc is None else timestamp_utc,
         "stage": stage.strip() or "turn",
         "bucket": bucket,
         "duration_seconds": measured if measured is not None else NOT_MEASURED,

@@ -97,11 +97,13 @@ def preflight_gate(
         return cooldown
     started_at = clock()
     timeout = resolve_timeout()
-
-    def probe() -> PreflightResult:
-        return run_preflight_probe(agent, model, timeout=timeout)
-
-    outcome = preflight_outage.wait_out_outage(probe, probe(), started_at, sleep=sleep, clock=clock)
+    outcome = preflight_outage.wait_out_outage(
+        lambda: run_preflight_probe(agent, model, timeout=timeout),
+        run_preflight_probe(agent, model, timeout=timeout),
+        started_at,
+        sleep=sleep,
+        clock=clock,
+    )
     result = outcome.result
     preflight_cooldown.sync_cooldown_for_result(result)
     if not result.ok:

@@ -8,7 +8,7 @@ from sandbox_executor.decomposition_rule import DECISION_DECOMPOSED, DECISION_OV
 from sandbox_executor.flow.checkpoint import save_checkpoint
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult
 from sandbox_executor.flow.dispatch import _stage_failure
-from sandbox_executor.flow.git_refs import _latest_execution_summary, _origin_has_branch, _read_ledger_rows
+from sandbox_executor.flow.git_refs import _latest_execution_summary, _origin_has_branch
 from sandbox_executor.flow.github.token_scopes import REFRESH_COMMAND
 from sandbox_executor.flow.host_remote import (
     DEFAULT_REMOTE,
@@ -17,9 +17,10 @@ from sandbox_executor.flow.host_remote import (
     push_commit,
     remote_error,
 )
-from sandbox_executor.flow.partial_head import _execution_id, _execution_seq
+from sandbox_executor.flow.partial_head import _execution_seq
 from sandbox_executor.git import run_git
-from sandbox_executor.ref_names import INTENT_SUFFIX
+from sandbox_executor.ledger import read_merged_rows_at_ref
+from sandbox_executor.ref_names import INTENT_SUFFIX, execution_id_of
 
 # why: a ref in the common repository survives worktree removal and branch deletion when the host push is refused
 RECOVERY_REF_PREFIX = "refs/holon/recovery/"
@@ -41,7 +42,7 @@ def _resolved_commit(repo_dir: str, ref: str) -> str:
 
 
 def _pin(repo_dir: str, branch: str, source: str | None = None) -> RecoveredExecution | None:
-    exec_id = _execution_id(branch)
+    exec_id = execution_id_of(branch)
     sha = _resolved_commit(repo_dir, source or f"refs/heads/{branch}")
     if not sha:
         return None
@@ -131,7 +132,7 @@ def _republish_source(repo_dir: str, branch: str) -> tuple[str, str] | None:
     local_ref = f"refs/heads/{branch}"
     if _resolved_commit(repo_dir, local_ref):
         return local_ref, local_ref
-    recovery_ref = f"{RECOVERY_REF_PREFIX}{_execution_id(branch)}"
+    recovery_ref = f"{RECOVERY_REF_PREFIX}{execution_id_of(branch)}"
     sha = _resolved_commit(repo_dir, recovery_ref)
     return (sha, recovery_ref) if sha else None
 
@@ -154,15 +155,15 @@ def _reusable_execution(context: FlowContext, plan_prefix: str, existing: set[st
     if found is None:
         return None
     source, label = found
-    rows = _read_ledger_rows(repo_dir, source, "executions.jsonl")
-    if _latest_execution_summary(rows, _execution_id(branch), branch) is None:
+    rows = read_merged_rows_at_ref(repo_dir, source, "executions.jsonl")
+    if _latest_execution_summary(rows, execution_id_of(branch), branch) is None:
         return None
     return branch, source, label
 
 
 def _summary_status(repo_dir: str, ref: str, branch: str) -> tuple[bool, str]:
-    rows = _read_ledger_rows(repo_dir, ref, "executions.jsonl")
-    summary = _latest_execution_summary(rows, _execution_id(branch), branch)
+    rows = read_merged_rows_at_ref(repo_dir, ref, "executions.jsonl")
+    summary = _latest_execution_summary(rows, execution_id_of(branch), branch)
     if summary is None:
         return False, ""
     return True, str(summary.get("status") or "")
@@ -220,7 +221,7 @@ def _recovery_ref_candidates(repo_dir: str, plan_prefix: str) -> set[str]:
         if not exec_id.startswith("E-"):
             continue
         branch = f"{plan_prefix}/{exec_id}{INTENT_SUFFIX}"
-        rows = _read_ledger_rows(repo_dir, ref, "executions.jsonl")
+        rows = read_merged_rows_at_ref(repo_dir, ref, "executions.jsonl")
         summary = _latest_execution_summary(rows, exec_id, branch)
         if summary is not None and str(summary.get("plan_branch") or "") == expected_plan_branch:
             candidates.add(branch)

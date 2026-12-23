@@ -18,29 +18,26 @@ from sandbox_executor.review_target import (
 )
 
 from tests.leak_assertions import assert_no_fragment, make_gh_probe
+from tests.process_helpers import checked_git
 
 HEAD_SHA = "0123456789abcdef0123456789abcdef01234567"
 PLAN = "I-1-guard/P-1-claude-agent-m/_"
 EXEC = "I-1-guard/P-1-claude-agent-m/E-2-claude-agent-m/_"
 
 
-def _git(cwd: Path, *args: str) -> str:
-    return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
-
-
 def _commit(repo: Path, path: str, content: str, message: str) -> str:
     target = repo / path
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(content, encoding="utf-8")
-    _git(repo, "add", "-A")
-    _git(repo, "commit", "-q", "-m", message)
-    return _git(repo, "rev-parse", "HEAD")
+    checked_git(repo, "add", "-A")
+    checked_git(repo, "commit", "-q", "-m", message)
+    return checked_git(repo, "rev-parse", "HEAD")
 
 
 def _repo(tmp_path: Path, branch: str = "main") -> Path:
     repo = tmp_path / "repo"
     repo.mkdir()
-    _git(repo, "init", "-q", "-b", branch)
+    checked_git(repo, "init", "-q", "-b", branch)
     _commit(repo, "app.py", "x = 1\n", "base")
     return repo
 
@@ -160,9 +157,9 @@ def test_empty_target_raises(tmp_path):
 
 def test_branch_target_resolves_to_its_full_tip_sha(tmp_path):
     repo = _repo(tmp_path)
-    _git(repo, "checkout", "-q", "-b", "feature")
+    checked_git(repo, "checkout", "-q", "-b", "feature")
     tip = _commit(repo, "app.py", "x = 2\n", "feature")
-    _git(repo, "checkout", "-q", "main")
+    checked_git(repo, "checkout", "-q", "main")
 
     resolved = resolve_review_target(str(repo), "feature")
 
@@ -179,7 +176,7 @@ def test_unknown_branch_raises(tmp_path):
 
 def _execution_repo(tmp_path: Path, change_source: bool) -> Path:
     repo = _repo(tmp_path, branch=PLAN)
-    _git(repo, "checkout", "-q", "-b", EXEC)
+    checked_git(repo, "checkout", "-q", "-b", EXEC)
     _commit(repo, "holon-knowledge/ledger/executions.jsonl", '{"status": "success"}\n', "ledger")
     if change_source:
         _commit(repo, "app.py", "x = 2\n", "implement")
@@ -214,7 +211,7 @@ def test_unresolved_pr_reference_is_unverified(tmp_path):
 
 def test_pr_head_equal_to_its_base_is_empty(tmp_path):
     repo = _repo(tmp_path)
-    base_sha = _git(repo, "rev-parse", "main")
+    base_sha = checked_git(repo, "rev-parse", "main")
     target = ReviewTarget(raw="90", head_branch="feature/x", head_sha=base_sha, pr_number=90)
 
     verdict, _detail = verify_review_diff(str(repo), target, base_branch="main")
@@ -224,9 +221,9 @@ def test_pr_head_equal_to_its_base_is_empty(tmp_path):
 
 def _release_repo(tmp_path: Path) -> tuple[Path, str]:
     repo = _repo(tmp_path)
-    _git(repo, "checkout", "-q", "-b", "release")
+    checked_git(repo, "checkout", "-q", "-b", "release")
     release_sha = _commit(repo, "app.py", "x = 2\n", "release change")
-    _git(repo, "checkout", "-q", "main")
+    checked_git(repo, "checkout", "-q", "main")
     return repo, release_sha
 
 
@@ -242,9 +239,9 @@ def test_pr_head_equal_to_its_non_main_base_is_empty(tmp_path):
 
 def test_pr_base_is_honoured_over_the_target_branch(tmp_path):
     repo, release_sha = _release_repo(tmp_path)
-    _git(repo, "checkout", "-q", "-b", "feature/x", "release")
+    checked_git(repo, "checkout", "-q", "-b", "feature/x", "release")
     head = _commit(repo, "lib.py", "y = 1\n", "feature change")
-    _git(repo, "checkout", "-q", "main")
+    checked_git(repo, "checkout", "-q", "main")
     on_release = ReviewTarget(
         raw="90", head_branch="feature/x", head_sha=release_sha, pr_number=90, base_branch="release"
     )
@@ -261,7 +258,7 @@ def test_pr_base_is_honoured_over_the_target_branch(tmp_path):
 
 def test_pr_head_with_a_code_change_is_verified(tmp_path):
     repo = _repo(tmp_path)
-    _git(repo, "checkout", "-q", "-b", "feature/x")
+    checked_git(repo, "checkout", "-q", "-b", "feature/x")
     head = _commit(repo, "app.py", "x = 3\n", "change")
     target = ReviewTarget(raw="90", head_branch="feature/x", head_sha=head, pr_number=90)
 
@@ -281,8 +278,8 @@ def test_pr_head_missing_from_the_repository_is_unverified(tmp_path):
 
 def test_plain_branch_without_changes_is_empty_and_with_changes_verified(tmp_path):
     repo = _repo(tmp_path)
-    _git(repo, "branch", "same")
-    _git(repo, "checkout", "-q", "-b", "changed")
+    checked_git(repo, "branch", "same")
+    checked_git(repo, "checkout", "-q", "-b", "changed")
     _commit(repo, "lib.py", "y = 1\n", "add lib")
 
     assert verify_review_diff(str(repo), "same")[0] is DiffVerdict.EMPTY
@@ -333,7 +330,7 @@ def _fake_origin(
 
 def test_pr_base_that_cannot_be_fetched_from_origin_is_unverified(tmp_path, monkeypatch):
     repo = _repo(tmp_path)
-    base_sha = _git(repo, "rev-parse", "main")
+    base_sha = checked_git(repo, "rev-parse", "main")
     target = ReviewTarget(raw="90", head_branch="feature/x", head_sha=base_sha, pr_number=90, base_branch="main")
     fake = _fake_origin(monkeypatch, fetch_returncode=128, fetch_stderr="fatal: could not read from remote")
 
@@ -346,8 +343,8 @@ def test_pr_base_that_cannot_be_fetched_from_origin_is_unverified(tmp_path, monk
 
 def test_pr_base_fetched_from_origin_keeps_the_empty_and_verified_verdicts(tmp_path, monkeypatch):
     repo = _repo(tmp_path)
-    base_sha = _git(repo, "rev-parse", "main")
-    _git(repo, "checkout", "-q", "-b", "feature/x")
+    base_sha = checked_git(repo, "rev-parse", "main")
+    checked_git(repo, "checkout", "-q", "-b", "feature/x")
     head = _commit(repo, "app.py", "x = 3\n", "change")
     fake = _fake_origin(monkeypatch, fetch_returncode=0)
 
@@ -365,7 +362,7 @@ def test_pr_base_without_origin_uses_the_local_branch(tmp_path, monkeypatch):
     # why: a repository without origin is a local-only checkout, so its local branch is the only base there is
 
     repo = _repo(tmp_path)
-    _git(repo, "checkout", "-q", "-b", "feature/x")
+    checked_git(repo, "checkout", "-q", "-b", "feature/x")
     head = _commit(repo, "app.py", "x = 3\n", "change")
     calls: list[list[str]] = []
     real = flow.run_git
@@ -386,7 +383,7 @@ def test_pr_base_without_origin_uses_the_local_branch(tmp_path, monkeypatch):
 
 def test_plain_branch_head_that_cannot_be_fetched_from_origin_is_unverified(tmp_path, monkeypatch):
     repo = _repo(tmp_path)
-    _git(repo, "checkout", "-q", "-b", "feature/x")
+    checked_git(repo, "checkout", "-q", "-b", "feature/x")
     _commit(repo, "app.py", "x = 3\n", "unpushed change")
     fake = _fake_origin(monkeypatch, 128, "fatal: couldn't find remote ref feature/x", failing_branch="feature/x")
 
@@ -404,8 +401,8 @@ def test_plain_branch_head_that_cannot_be_fetched_from_origin_is_unverified(tmp_
 
 def test_plain_branch_head_fetched_from_origin_keeps_the_empty_and_verified_verdicts(tmp_path, monkeypatch):
     repo = _repo(tmp_path)
-    _git(repo, "branch", "same")
-    _git(repo, "checkout", "-q", "-b", "changed")
+    checked_git(repo, "branch", "same")
+    checked_git(repo, "checkout", "-q", "-b", "changed")
     _commit(repo, "lib.py", "y = 1\n", "add lib")
     fake = _fake_origin(monkeypatch, fetch_returncode=0)
 
@@ -422,7 +419,7 @@ def test_plain_branch_head_without_origin_uses_the_local_branch_and_never_fetche
     from sandbox_executor import flow
 
     repo = _repo(tmp_path)
-    _git(repo, "checkout", "-q", "-b", "feature/x")
+    checked_git(repo, "checkout", "-q", "-b", "feature/x")
     _commit(repo, "app.py", "x = 3\n", "change")
     calls: list[list[str]] = []
     real = flow.run_git
@@ -490,7 +487,7 @@ def test_classify_review_diff_is_unverified_when_the_pr_cannot_be_resolved(tmp_p
 
 def test_classify_review_diff_passes_a_branch_straight_to_the_guard(tmp_path):
     repo = _repo(tmp_path)
-    _git(repo, "branch", "same")
+    checked_git(repo, "branch", "same")
     gh = FakeGh()
 
     assert classify_review_diff(str(repo), "same", run_gh=gh)[0] is DiffVerdict.EMPTY
@@ -501,10 +498,10 @@ def _mounted_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     from sandbox_executor.flow import git_refs
 
     repo = _repo(tmp_path)
-    _git(repo, "remote", "add", "origin", "ssh://git@example.invalid/acme/widgets.git")
-    _git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    checked_git(repo, "remote", "add", "origin", "ssh://git@example.invalid/acme/widgets.git")
+    checked_git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
     _commit(repo, "feature.py", "y = 2\n", "feature")
-    _git(repo, "update-ref", f"refs/remotes/origin/{PLAN}", "HEAD")
+    checked_git(repo, "update-ref", f"refs/remotes/origin/{PLAN}", "HEAD")
     monkeypatch.setenv("HOLON_TARGET_WORKTREE", SANDBOX_WORKSPACE_MOUNT)
     real_run_git = rt.run_git
 
@@ -565,7 +562,7 @@ def _lookup_fetch_flag(tmp_path, monkeypatch) -> bool:
 
     def fake_resolve(repo_dir, branch, fetch=True):
         seen["fetch"] = fetch
-        return _git(repo, "rev-parse", "--short", "HEAD").strip()
+        return checked_git(repo, "rev-parse", "--short", "HEAD")
 
     monkeypatch.setattr("sandbox_executor.flow.git_refs._resolve_review_commit", fake_resolve)
     rt._resolve_branch(str(repo), "main")
@@ -586,7 +583,7 @@ def test_host_branch_target_resolves_with_fetching(tmp_path, monkeypatch):
 
 def test_mounted_review_refuses_a_branch_that_only_exists_locally(tmp_path, monkeypatch):
     repo = _mounted_repo(tmp_path, monkeypatch)
-    _git(repo, "branch", "local/only", "HEAD")
+    checked_git(repo, "branch", "local/only", "HEAD")
 
     verdict, detail = classify_review_diff(str(repo), "local/only", "main")
 

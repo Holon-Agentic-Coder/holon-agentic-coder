@@ -465,14 +465,10 @@ class TestPrePushMerge:
 REPO_LEDGER_DIR = Path(__file__).resolve().parents[3] / "holon-knowledge" / "ledger"
 
 
-def _digest(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
-
-
 @pytest.mark.skipif(not (REPO_LEDGER_DIR / "intents.jsonl").exists(), reason="repository ledgers are absent")
 def test_repository_ledgers_survive_precheck_and_reconcile_byte_for_byte(tmp_path: Path, fake_git: FakeGit) -> None:
     # why: one row of main's real ledgers mentions a diff3 marker, and the originals must only be read
-    originals = {n: _digest(REPO_LEDGER_DIR / f"{n}.jsonl") for n in LEDGER_NAMES}
+    originals = {n: hashlib.sha256((REPO_LEDGER_DIR / f"{n}.jsonl").read_bytes()).hexdigest() for n in LEDGER_NAMES}
     copy_dir = tmp_path / "holon-knowledge" / "ledger"
     copy_dir.mkdir(parents=True)
     for name in LEDGER_NAMES:
@@ -491,7 +487,9 @@ def test_repository_ledgers_survive_precheck_and_reconcile_byte_for_byte(tmp_pat
     merged = read_merged_rows(str(copy_dir / "intents.jsonl"))
     assert merged[:-1] == parse_jsonl_rows(before["intents"].decode("utf-8"))
     assert merged[-1]["slug"] == "appended"
-    assert {n: _digest(REPO_LEDGER_DIR / f"{n}.jsonl") for n in LEDGER_NAMES} == originals
+    assert {
+        n: hashlib.sha256((REPO_LEDGER_DIR / f"{n}.jsonl").read_bytes()).hexdigest() for n in LEDGER_NAMES
+    } == originals
 
 
 def _run_executor_main(
@@ -651,7 +649,8 @@ def test_superseding_row_commit_message_names_the_row_status(
 ) -> None:
     captured: list[str] = []
     monkeypatch.setattr(
-        "sandbox_executor.flow.git_refs._append_ledger_row", lambda _c, _b, _l, _r, msg: captured.append(msg)
+        "sandbox_executor.flow.git_refs._append_ledger_row",
+        lambda _c, _b, _l, _r, msg: captured.append(msg),
     )
     row = {"execution_id": "E-3", **({"status": status} if status else {})}
     flow._append_superseding_execution_row(_flow_context(tmp_path), "I-1/P-2/E-3/_", row)

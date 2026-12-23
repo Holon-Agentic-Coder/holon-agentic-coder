@@ -38,7 +38,7 @@ class TestDecompositionDetails:
             mp.setattr(plan_decision, "_resolve_branch_ref", lambda *args, **kwargs: "refs/remotes/origin/plan")
             mp.setattr(
                 plan_decision,
-                "_read_ledger_rows",
+                "read_merged_rows_at_ref",
                 lambda *args, **kwargs: [{"intent_branch": "I-1-parent/_", **row} for row in rows],
             )
             mp.setattr(plan_decision, "_git_show_text", lambda _repo, _ref, path: files.get(path))
@@ -75,8 +75,8 @@ class TestDecompositionDetails:
         at_cap = FlowContext(token_reduce=False, intent_data={"sub_intent_depth": MAX_SUB_INTENT_DEPTH - 1})
         past_cap = FlowContext(token_reduce=False, intent_data={"sub_intent_depth": MAX_SUB_INTENT_DEPTH})
 
-        assert flow_module._sub_intent_depth_error(at_cap) is None
-        assert flow_module._sub_intent_depth_error(past_cap) == (
+        assert flow_module.PlanDecomposition(at_cap, [], "").depth_error() is None
+        assert flow_module.PlanDecomposition(past_cap, [], "").depth_error() == (
             f"Execute stage failed: the plan lists a sub-intent list at depth {MAX_SUB_INTENT_DEPTH + 1}, deeper than "
             f"the limit of {MAX_SUB_INTENT_DEPTH}; refusing to recurse further."
         )
@@ -279,7 +279,7 @@ class TestDecompositionDetails:
         _patch_sites(
             monkeypatch,
             (execute_outcome, intent_stage, plan_stage, plan_decision),
-            "_read_ledger_rows",
+            "read_merged_rows_at_ref",
             lambda *args, **kwargs: read_calls.append((args, kwargs)),
         )
         assert flow_module._plan_budget_decision(ctx) is None

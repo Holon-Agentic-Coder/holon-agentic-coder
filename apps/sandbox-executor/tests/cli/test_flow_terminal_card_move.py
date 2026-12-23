@@ -10,8 +10,7 @@ import pytest
 from sandbox_executor.cli.commands import _flow_terminal as terminal_mod
 from sandbox_executor.cli.commands._flow_terminal import apply_terminal_gate
 from sandbox_executor.cli.commands._flow_terminal_card_move import move_card_to_in_review
-from sandbox_executor.cli.commands._flow_terminal_gate import GateSeams, TerminalVerdict
-from sandbox_executor.flow.calibrate_staleness import HeadMoveCheck
+from sandbox_executor.cli.commands._flow_terminal_gate import TerminalVerdict
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.github.adapter import GitHubAdapter
 
@@ -65,7 +64,9 @@ class CardMoveFakeGh:
         key = " ".join(args[:2])
         handlers = {
             "pr view": self._handle_pr_view,
-            "pr diff": self._handle_pr_diff,
+            "pr diff": lambda _a: SimpleNamespace(
+                returncode=0, stdout=f"{CALIBRATION_PATH}\nsrc/feature.py\n", stderr=""
+            ),
             "pr checks": lambda _a: SimpleNamespace(returncode=0, stdout=PASSING_CHECKS, stderr=""),
             "pr comment": self._handle_pr_comment,
             "pr edit": lambda _a: SimpleNamespace(returncode=0, stdout="", stderr=""),
@@ -93,9 +94,6 @@ class CardMoveFakeGh:
             "comments": [],
         }
         return SimpleNamespace(returncode=0, stdout=json.dumps(payload), stderr="")
-
-    def _handle_pr_diff(self, _args: list[str]) -> SimpleNamespace:
-        return SimpleNamespace(returncode=0, stdout=f"{CALIBRATION_PATH}\nsrc/feature.py\n", stderr="")
 
     def _handle_pr_comment(self, _args: list[str]) -> SimpleNamespace:
         if self.pr_comment_fail:
@@ -145,12 +143,8 @@ def _make_context(tmp_path: Path, *, work_item: int | None = 1843, closing_issue
 
 
 def _wire_gate(monkeypatch: pytest.MonkeyPatch, gh: CardMoveFakeGh) -> None:
-    seams = GateSeams(
-        adapter=GitHubAdapter(repo_dir="/repo", run=gh, which=lambda _: "/usr/bin/gh"),
-        read_carried_report=lambda _repo, sha, _path: f"- **Evaluated Commit SHA:** {sha}\n",
-        head_move_rule=lambda _repo, ev, head, _base: HeadMoveCheck(False, ev, head),
-    )
-    monkeypatch.setattr(terminal_mod, "_gate_seams", lambda _ctx: seams)
+    adapter = GitHubAdapter(repo_dir="/repo", run=gh, which=lambda _: "/usr/bin/gh")
+    monkeypatch.setattr(terminal_mod, "GitHubAdapter", lambda _repo, _proxy: adapter)
     monkeypatch.setattr(terminal_mod, "send_completion_notice", lambda _slug, _pr: None)
 
 
@@ -235,7 +229,7 @@ def test_github_unavailable_records_reason_without_crashing(tmp_path: Path, monk
         head_sha="abc1234",
         comments=({"body": "<!-- holon-pr-ready:abc1234 -->"},),
     )
-    monkeypatch.setattr(terminal_mod, "_gate_seams", lambda _ctx: GateSeams(adapter=adapter))
+    monkeypatch.setattr(terminal_mod, "GitHubAdapter", lambda _repo, _proxy: adapter)
     monkeypatch.setattr(terminal_mod, "evaluate_terminal_gate", lambda *_a: verdict)
     monkeypatch.setattr(
         terminal_mod, "verify_and_sync_acceptance", lambda *_a: {"checked": False, "all_met": True, "boxes": []}

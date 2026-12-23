@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from collections.abc import Callable
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -32,13 +33,21 @@ class _FakeClock:
         self._launched = launched
         self.sleeps = 0
 
-    def launch(self, item: SlotQueueItem) -> int:
-        self._launched.append(item.slot_id)
+    def launch(self, slot_id: str) -> int:
+        self._launched.append(slot_id)
         return 0
 
     def sleep(self, seconds: float) -> None:
         self.sleeps += 1
         self._on_sleep(self.sleeps)
+
+
+def _replace_launcher(monkeypatch: pytest.MonkeyPatch, launch: Callable[[str], int]) -> None:
+    def run(command: list[str], check: bool) -> SimpleNamespace:
+        assert command[:-1] == ["holon", "flow"]
+        return SimpleNamespace(returncode=launch(command[-1]))
+
+    monkeypatch.setattr(watch_slots, "subprocess", SimpleNamespace(run=run))
 
 
 def _write_intent(repo: Path, **overrides: Any) -> Path:
@@ -431,7 +440,7 @@ class TestZeroLlmCliDiscovery:
     ) -> None:
         queue_path = tmp_path / "queue.json"
         queue_path.write_text(json.dumps([{"slot_id": "slot-1", "files": ["a.py"]}]), encoding="utf-8")
-        monkeypatch.setattr(watch_slots, "_launch_slot", lambda item: 1)
+        _replace_launcher(monkeypatch, lambda slot_id: 1)
         rc = self._run_cli(
             [
                 "watch-slots",
@@ -468,7 +477,7 @@ class TestZeroLlmCliDiscovery:
             on_sleep=lambda sleeps: release_card_lease(lease_dir, "slot-1"),
             launched=launched,
         )
-        monkeypatch.setattr(watch_slots, "_launch_slot", clock.launch)
+        _replace_launcher(monkeypatch, clock.launch)
         monkeypatch.setattr(watch_slots, "time", clock)
         rc = self._run_cli(
             ["watch-slots", "--queue", str(queue_path), "--cap", "1", "--lease-dir", str(lease_dir), "--json"]
@@ -493,11 +502,8 @@ class TestZeroLlmCliDiscovery:
             encoding="utf-8",
         )
 
-        def late_failure_launcher(item: SlotQueueItem) -> int:
-            return 1 if item.slot_id == "slot-2" else 0
-
         clock = _FakeClock(on_sleep=lambda sleeps: release_card_lease(lease_dir, "slot-1"), launched=[])
-        monkeypatch.setattr(watch_slots, "_launch_slot", late_failure_launcher)
+        _replace_launcher(monkeypatch, lambda slot_id: 1 if slot_id == "slot-2" else 0)
         monkeypatch.setattr(watch_slots, "time", clock)
         rc = self._run_cli(
             ["watch-slots", "--queue", str(queue_path), "--cap", "1", "--lease-dir", str(lease_dir), "--json"]
@@ -519,10 +525,7 @@ class TestZeroLlmCliDiscovery:
             encoding="utf-8",
         )
 
-        def mixed_launcher(item: SlotQueueItem) -> int:
-            return 1 if item.slot_id == "slot-1" else 0
-
-        monkeypatch.setattr(watch_slots, "_launch_slot", mixed_launcher)
+        _replace_launcher(monkeypatch, lambda slot_id: 1 if slot_id == "slot-1" else 0)
         rc = self._run_cli(
             [
                 "watch-slots",

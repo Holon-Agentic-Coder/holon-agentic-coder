@@ -55,13 +55,10 @@ def _validate_intent_schema(intent: dict[str, object]) -> list[str]:
     scope = intent.get("scope")
     if not isinstance(scope, list) or not scope or not all(isinstance(item, str) and item for item in scope):
         errors.append("intent 'scope' must be a non-empty list of file paths")
-    if not _is_self_explaining_code_goal(intent.get("goal")):
+    goal = intent.get("goal")
+    if not isinstance(goal, str) or len(goal.strip()) < _MINIMUM_GOAL_LENGTH:
         errors.append(f"'goal' must be a self-explaining code goal of at least {_MINIMUM_GOAL_LENGTH} characters")
     return errors
-
-
-def _is_self_explaining_code_goal(goal: object) -> bool:
-    return isinstance(goal, str) and len(goal.strip()) >= _MINIMUM_GOAL_LENGTH
 
 
 def _resolve_relative_import_target(source_path: Path, level: int, module: str | None) -> Path:
@@ -115,13 +112,8 @@ def _scoped_python_files(scope: list[str], repo_dir: Path) -> list[tuple[str, Pa
     return scoped
 
 
-def _normalise_path(entry: str) -> str:
-    # why: './pkg/a.py' and 'pkg/a.py' name the same file, so overlap detection must compare normalised forms
-    return Path(entry).as_posix()
-
-
 def is_test_module(entry: str) -> bool:
-    path = _normalise_path(entry)
+    path = Path(entry).as_posix()
     parts = path.split("/")
     return path.endswith(".py") and len(parts) >= 4 and parts[0] == "apps" and parts[2] == "tests"
 
@@ -129,7 +121,7 @@ def is_test_module(entry: str) -> bool:
 def _line_limit_from_budgets(entry: str, budgets: tuple[int, dict[str, int]] | None) -> int:
     source_default, overrides = budgets if budgets is not None else (DEFAULT_MODULE_MAX_LINES, {})
     fallback = TEST_MODULE_MAX_LINES if is_test_module(entry) else source_default
-    return overrides.get(_normalise_path(entry), fallback)
+    return overrides.get(Path(entry).as_posix(), fallback)
 
 
 def already_applied_new_files(scope: list[str], repo_dir: str | Path) -> tuple[str, ...]:
@@ -155,8 +147,9 @@ def _already_applied_error(scope: list[str], repo_dir: Path) -> str | None:
 def _overlapping_files(scope: list[str], open_pr_files: list[str] | None) -> tuple[str, ...]:
     if not open_pr_files:
         return ()
-    open_pr_set = {_normalise_path(entry) for entry in open_pr_files}
-    return tuple(sorted(entry for entry in map(_normalise_path, scope) if entry in open_pr_set))
+    # why: './pkg/a.py' and 'pkg/a.py' name the same file, so overlap detection must compare normalised forms
+    open_pr_set = {Path(entry).as_posix() for entry in open_pr_files}
+    return tuple(sorted(entry for entry in (Path(item).as_posix() for item in scope) if entry in open_pr_set))
 
 
 def run_static_launch_check(

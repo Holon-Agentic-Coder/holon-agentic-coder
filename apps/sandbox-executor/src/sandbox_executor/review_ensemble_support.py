@@ -231,13 +231,20 @@ def _restored(index: int, saved: Mapping[str, Any]) -> ReviewerResult | None:
     return replace(result, report_text=text if isinstance(text, str) else None, elapsed_seconds=None)
 
 
+def _has_reviewer_objection(results: Sequence[ReviewerResult]) -> bool:
+    return not all(
+        result.verdict is ReviewerVerdict.APPROVED and not result.counts.total and not result.findings
+        for result in results
+    )
+
+
 # why: unanimity with no majority vote: a single nit blocks, and unknown mergeability or CI is never clean.
 def decide_consensus(
     results: Sequence[ReviewerResult], configured_size: int, mergeable: bool | None, ci_green: bool | None
 ) -> ConsensusVerdict:
     if _ensemble_failed(results, configured_size):
         return ConsensusVerdict.FAILED
-    if _any_reviewer_objects(results) or mergeable is not True or ci_green is False:
+    if _has_reviewer_objection(results) or mergeable is not True or ci_green is False:
         return ConsensusVerdict.CHANGES_REQUESTED
     if ci_green is None:
         return ConsensusVerdict.PENDING_CI
@@ -251,9 +258,3 @@ def _ensemble_failed(results: Sequence[ReviewerResult], configured_size: int) ->
     if configured_size < 1 or not results or len(results) != configured_size:
         return True
     return any(result.status is not ReviewerStatus.COMPLETED for result in results)
-
-
-def _any_reviewer_objects(results: Sequence[ReviewerResult]) -> bool:
-    return any(
-        result.verdict is not ReviewerVerdict.APPROVED or result.counts.total or result.findings for result in results
-    )

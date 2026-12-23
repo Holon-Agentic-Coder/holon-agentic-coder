@@ -541,10 +541,6 @@ def test_review_loop_cli_json_output(monkeypatch: pytest.MonkeyPatch, capsys: py
     assert parsed["consensus"]["approved"] is True
 
 
-def _urlparse_port_cast_error(head: str) -> ValueError:
-    return ValueError(f"Port could not be cast to integer value as '{head}'")
-
-
 @pytest.mark.parametrize("delim", ["/", "?", "#"])
 def test_review_loop_handler_masks_a_quoted_password_head(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], delim: str
@@ -554,7 +550,7 @@ def test_review_loop_handler_masks_a_quoted_password_head(
     monkeypatch.setattr(sys, "argv", ["holon", "review-loop", "1"])
 
     def fail_coherence(*_args: object, **_kwargs: object) -> bool:
-        raise _urlparse_port_cast_error(head)
+        raise ValueError(f"Port could not be cast to integer value as '{head}'")
 
     monkeypatch.setattr("sandbox_executor.cli.detect_holon_coherence", fail_coherence)
     with pytest.raises(SystemExit) as exit_info:
@@ -578,7 +574,7 @@ def test_flow_handler_masks_a_quoted_password_head(
     monkeypatch.setattr(sys, "argv", ["holon", "flow", "--checkpoint", str(checkpoint)])
 
     def fail_load_checkpoint(*_args: object, **_kwargs: object) -> object:
-        raise _urlparse_port_cast_error(head)
+        raise ValueError(f"Port could not be cast to integer value as '{head}'")
 
     monkeypatch.setattr("sandbox_executor.cli.load_checkpoint", fail_load_checkpoint)
     with pytest.raises(SystemExit) as exit_info:

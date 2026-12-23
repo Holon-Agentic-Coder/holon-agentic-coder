@@ -27,13 +27,9 @@ HAIKU, SONNET, OPUS = "claude-haiku-4-5", "claude-sonnet-4-6", "claude-opus-5-5"
 Edit = Callable[[Path], None]
 
 
-def _resolve(work: Path) -> None:
-    (work / APP).write_text("x = 1\ny = 2\n", encoding="utf-8")
-
-
-def _edit_outside(work: Path) -> None:
-    _resolve(work)
-    (work / "src/other.py").write_text("o = 9\n", encoding="utf-8")
+def _resolve(work: Path, *more_edits: tuple[str, str]) -> None:
+    for path, text in ((APP, "x = 1\ny = 2\n"), *more_edits):
+        (work / path).write_text(text, encoding="utf-8")
 
 
 class FakeDispatcher:
@@ -74,15 +70,7 @@ APP_CONFLICT = (FlowCommit("main", {APP: "y = 2\n"}, "target"), FlowCommit(FLOW_
 
 @pytest.fixture
 def work_with(tmp_path_factory: pytest.TempPathFactory, tmp_path: Path) -> Callable[..., Path]:
-    def make(*commits: FlowCommit, base: dict[str, str] = BASE_FILES) -> Path:
-        return flow_history_copy(tmp_path_factory, tmp_path, base, (*APP_CONFLICT, *commits)).work
-
-    return make
-
-
-@pytest.fixture
-def work(work_with) -> Path:
-    return work_with()
+    return lambda *commits: flow_history_copy(tmp_path_factory, tmp_path, BASE_FILES, (*APP_CONFLICT, *commits)).work
 
 
 @pytest.fixture
@@ -129,7 +117,8 @@ def _merging(work: Path) -> bool:
     return run_git(["rev-parse", "-q", "--verify", "MERGE_HEAD"], cwd=str(work), check=False).returncode == 0
 
 
-def test_first_tier_success_merges_with_one_dispatch(work, pushes):
+def test_first_tier_success_merges_with_one_dispatch(work_with, pushes):
+    work = work_with()
     dispatcher = FakeDispatcher([(_resolve, "resolved")])
     result = _sync(work, dispatcher)
     assert result.status == "merged" and (result.resolver_tier, result.attempts) == (HAIKU, 1)
@@ -142,7 +131,8 @@ def test_first_tier_success_merges_with_one_dispatch(work, pushes):
     assert len(pushes) == 1
 
 
-def test_lint_failure_then_success_escalates_once(work, pushes):
+def test_lint_failure_then_success_escalates_once(work_with, pushes):
+    work = work_with()
     dispatcher = FakeDispatcher([(None, "lint_failed"), (_resolve, "resolved")])
     result = _sync(work, dispatcher)
     assert result.status == "merged" and dispatcher.tiers() == [HAIKU, SONNET] and result.attempts == 2
@@ -150,7 +140,8 @@ def test_lint_failure_then_success_escalates_once(work, pushes):
     assert models_dispatched_per_attempt_tier == [HAIKU, SONNET]
 
 
-def test_each_failure_kind_escalates_in_ladder_order(work, pushes):
+def test_each_failure_kind_escalates_in_ladder_order(work_with, pushes):
+    work = work_with()
     script = [(_resolve, "tests_failed"), (None, "cannot_decide"), (_resolve, "resolved")]
     dispatcher = FakeDispatcher(script)
     result = _sync(work, dispatcher)
@@ -159,15 +150,19 @@ def test_each_failure_kind_escalates_in_ladder_order(work, pushes):
     assert "<<<<<<< " in app_after_tests_failed_reset
 
 
-def test_an_out_of_set_edit_is_reverted_and_the_next_tier_sees_markers(work, pushes):
-    dispatcher = FakeDispatcher([(_edit_outside, "resolved"), (_resolve, "resolved")])
+def test_an_out_of_set_edit_is_reverted_and_the_next_tier_sees_markers(work_with, pushes):
+    work = work_with()
+    dispatcher = FakeDispatcher(
+        [(lambda work: _resolve(work, ("src/other.py", "o = 9\n")), "resolved"), (_resolve, "resolved")]
+    )
     result = _sync(work, dispatcher)
     assert result.status == "merged" and dispatcher.tiers() == [HAIKU, SONNET]
     assert "<<<<<<< " in dispatcher.calls[1]["app"]
     assert (work / "src/other.py").read_text(encoding="utf-8") == "o = 0\n"
 
 
-def test_tampering_stops_after_one_dispatch(work, pushes):
+def test_tampering_stops_after_one_dispatch(work_with, pushes):
+    work = work_with()
     head_before_agent_commit = _git(work, "rev-parse", "HEAD")
 
     def commit(work: Path) -> None:
@@ -183,7 +178,8 @@ def test_tampering_stops_after_one_dispatch(work, pushes):
     assert result.head_after == _git(work, "rev-parse", "HEAD")
 
 
-def test_exhaustion_fails_closed_without_a_push(work, pushes):
+def test_exhaustion_fails_closed_without_a_push(work_with, pushes):
+    work = work_with()
     head = _git(work, "rev-parse", "HEAD")
     dispatcher = FakeDispatcher([(_resolve, "tests_failed"), (_resolve, "lint_failed"), (_resolve, "tests_failed")])
     result = _sync(work, dispatcher)
@@ -210,13 +206,16 @@ def test_the_module_budget_file_blocks_before_any_dispatch(work_with, pushes):
     assert result.test_result == "module budget file in conflict set" and not _merging(work)
 
 
-def test_a_one_tier_ladder_fails_closed_after_one_attempt(work, pushes):
+def test_a_one_tier_ladder_fails_closed_after_one_attempt(work_with, pushes):
+    work = work_with()
     dispatcher = FakeDispatcher([(_resolve, "lint_failed")])
     result = _sync(work, dispatcher, agent="codex-agent")
     assert result.status == "blocked" and dispatcher.tiers() == ["gpt-5-codex"] and result.attempts == 1
 
 
-def test_a_container_without_a_verdict_counts_as_agent_failure(work, pushes):
+def test_a_container_without_a_verdict_counts_as_agent_failure(work_with, pushes):
+    work = work_with()
+
     class Silent(FakeDispatcher):
         def __call__(self, role, runner, model, positional_args, **kwargs) -> int:
             self.calls.append({"tier": positional_args[2]})
@@ -245,7 +244,8 @@ class RaisingDispatcher(FakeDispatcher):
         (RuntimeError("boom"), "dispatch failed: boom"),
     ],
 )
-def test_a_launcher_abort_counts_as_agent_failure(work, pushes, monkeypatch, error, reason):
+def test_a_launcher_abort_counts_as_agent_failure(work_with, pushes, monkeypatch, error, reason):
+    work = work_with()
     verdicts: list[dict] = []
     describe = conflict_resolver_role._describe
     monkeypatch.setattr(conflict_resolver_role, "_describe", lambda v, r="": verdicts.append(v) or describe(v, r))
@@ -256,7 +256,8 @@ def test_a_launcher_abort_counts_as_agent_failure(work, pushes, monkeypatch, err
     assert verdicts == [{"verdict": "agent_failed", "reason": reason}] * 3
 
 
-def test_a_keyboard_interrupt_is_never_swallowed(work, pushes):
+def test_a_keyboard_interrupt_is_never_swallowed(work_with, pushes):
+    work = work_with()
     dispatcher = RaisingDispatcher(KeyboardInterrupt())
     with pytest.raises(KeyboardInterrupt):
         _sync(work, dispatcher)
@@ -275,11 +276,8 @@ def test_resolver_test_edits_propagate_to_sync_result(tmp_path, pushes):
     ]
     work = build_flow_history(tmp_path, {**files, ".gitignore": "tmp/\n"}, commits).work
 
-    def resolve_with_test_edit(w: Path) -> None:
-        _resolve(w)
-        (w / "tests/test_app.py").write_text("assert 1 == 1\n", encoding="utf-8")
-
-    result = _sync(work, FakeDispatcher([(resolve_with_test_edit, "resolved")]))
+    test_edit = ("tests/test_app.py", "assert 1 == 1\n")
+    result = _sync(work, FakeDispatcher([(lambda work: _resolve(work, test_edit), "resolved")]))
     assert result.status == "merged"
     assert result.code_paths == (APP,)
     assert result.resolver_test_edits == ("tests/test_app.py",)

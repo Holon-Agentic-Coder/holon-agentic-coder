@@ -7,7 +7,7 @@ import shutil
 import subprocess
 from typing import Any, Protocol, TypedDict, Unpack
 
-from sandbox_executor.event_hub_error_match import is_event_hub_error
+from sandbox_executor.event_hub_error_match import reraise_unless_event_hub_error
 from sandbox_executor.flow.github.adapter_runner import (
     GH_MISSING,
     GhResult,
@@ -23,6 +23,7 @@ from sandbox_executor.flow.github.rest_client import RestClient, RestClientError
 logger = logging.getLogger(__name__)
 
 PR_TIMEOUT_SECONDS = 60
+PR_HEAD_TIMEOUT_SECONDS = 10.0
 MERGE_TIMEOUT_SECONDS = 120
 RERUN_RUN_TIMEOUT_SECONDS = 30.0
 CI_CHECK_FIELDS = "bucket,name,state,event,workflow,link"
@@ -32,7 +33,6 @@ ALLOWED_MERGE_FLAGS = ("--merge", "--squash")
 
 _PR_VIEW_FIELDS = "number,title,state"
 _INACTIVE_PR_STATES = frozenset({"MERGED", "CLOSED"})
-_PR_LIFECYCLE_FIELDS = "number,state,isDraft,comments"
 _PR_HEAD_SHA_FIELD = "headRefOid"
 _PULL_NUMBER_PATTERN = re.compile(r"/pull/(\d+)")
 _MISSING_GH_EXIT_CODE = 127
@@ -41,8 +41,7 @@ _ADAPTER_OPTION_KEYS = frozenset({"event_client", "rest_client", "repo"})
 
 
 class _EventHubPrReader(Protocol):
-    def get_pr(self, pr_number: int, repo: str | None = None) -> dict[str, Any]: ...
-    def list_open_prs(self, repo: str | None = None) -> dict[str, Any]: ...
+    def read_prs(self, pr_number: int | None = None, *, repo: str | None = None) -> dict[str, Any]: ...
 
 
 class _AdapterOptions(TypedDict, total=False):
@@ -157,7 +156,7 @@ class GitHubAdapter(GitForge):
     def available(self) -> bool:
         return bool((self._which or shutil.which)("gh"))
 
-    def _gh(self, args: list[str], timeout: float) -> GhResult:
+    def gh_result(self, args: list[str], timeout: float = PR_TIMEOUT_SECONDS) -> GhResult:
         if not self.available:
             return GhResult(False, _MISSING_GH_EXIT_CODE, "", GH_MISSING, error=GH_MISSING)
         return spawn_gh(self._runner(), args, self.repo_dir, timeout, gh_env(self.proxy_env))
@@ -166,10 +165,9 @@ class GitHubAdapter(GitForge):
         if self._event_client is None:
             return None
         try:
-            payload = self._event_client.list_open_prs(repo=self._repo)
+            payload = self._event_client.read_prs(repo=self._repo)
         except RuntimeError as exc:
-            if not is_event_hub_error(exc):
-                raise
+            reraise_unless_event_hub_error(exc)
             logger.debug("event_hub pr_view_number fallback branch=%s", branch)
             return None
         prs = payload.get("prs") if isinstance(payload, dict) else None
@@ -184,7 +182,7 @@ class GitHubAdapter(GitForge):
         hub_result = self._pr_view_from_event_hub(branch)
         if hub_result is not None:
             return hub_result
-        result = self._gh(["pr", "view", branch, "--json", _PR_VIEW_FIELDS], PR_TIMEOUT_SECONDS)
+        result = self.gh_result(["pr", "view", branch, "--json", _PR_VIEW_FIELDS], PR_TIMEOUT_SECONDS)
         if result.ok and result.stdout.strip():
             data = parse_gh_json(result.stdout)
             if isinstance(data, dict) and _is_inactive_pr_state(data):
@@ -213,53 +211,38 @@ class GitHubAdapter(GitForge):
                 )
             if not _is_inactive_pr_state(data):
                 number = data.get("number")
-                return "edit", number, self._gh(_build_pr_edit_args(branch, title, body), PR_TIMEOUT_SECONDS)
-        created = self._gh(_build_pr_create_args(branch, base, title, body, draft=draft), PR_TIMEOUT_SECONDS)
+                return "edit", number, self.gh_result(_build_pr_edit_args(branch, title, body), PR_TIMEOUT_SECONDS)
+        created = self.gh_result(_build_pr_create_args(branch, base, title, body, draft=draft), PR_TIMEOUT_SECONDS)
         return "create", _parse_created_pr_number(created), created
 
-    def ci_checks(self, target: str, timeout: float) -> GhResult:
-        return self._gh(["pr", "checks", target, "--json", CI_CHECK_FIELDS], timeout)
-
-    def mergeability(self, branch: str) -> GhResult:
-        return self._gh(["pr", "view", branch, "--json", MERGEABILITY_FIELDS], PR_TIMEOUT_SECONDS)
-
-    def post_review(self, target: str, flag: str, body: str) -> GhResult:
-        return self._gh(["pr", "review", target, flag, "--body", body], PR_TIMEOUT_SECONDS)
-
-    def post_comment(self, target: str, body: str) -> GhResult:
-        return self._gh(["pr", "comment", target, "--body", body], PR_TIMEOUT_SECONDS)
-
-    def rerun_failed(self, run_id: str, timeout: float = PR_TIMEOUT_SECONDS) -> bool:
-        return self._rerun(run_id, ["--failed"], timeout)
-
-    def rerun_run(self, run_id: str, timeout: float = RERUN_RUN_TIMEOUT_SECONDS) -> bool:
-        return self._rerun(run_id, [], timeout)
-
-    def _rerun(self, run_id: str, flags: list[str], timeout: float) -> bool:
-        result = self._gh(["run", "rerun", run_id, *flags], timeout)
+    def rerun_run(self, run_id: str, timeout: float | None = None, *, failed_only: bool = False) -> bool:
+        args = ["run", "rerun", run_id, *(["--failed"] if failed_only else [])]
+        default_timeout = PR_TIMEOUT_SECONDS if failed_only else RERUN_RUN_TIMEOUT_SECONDS
+        result = self.gh_result(args, default_timeout if timeout is None else timeout)
         if not result.ok:
             reason = result.stderr.strip() or result.error or _RERUN_REFUSED_WITHOUT_REASON
             logger.warning("gh run rerun %s failed (exit %s): %s", run_id, result.returncode, reason)
         return result.ok
 
-    def gh(self, args: list[str], cwd: str | None = None) -> subprocess.CompletedProcess[str]:
+    def gh(
+        self, args: list[str], cwd: str | None = None, *, timeout: float = MERGE_TIMEOUT_SECONDS
+    ) -> subprocess.CompletedProcess[str]:
         env = gh_env(self.proxy_env)
-        result = spawn_gh(self._runner(), args, cwd or self.repo_dir, MERGE_TIMEOUT_SECONDS, env)
+        result = spawn_gh(self._runner(), args, cwd or self.repo_dir, timeout, env)
         return subprocess.CompletedProcess(["gh", *args], result.returncode, result.stdout, result.stderr)
 
     def _pr_head_sha_from_clients(self, pr_number: int) -> str | None:
         if self._event_client is not None:
             try:
-                sha = _extract_head_sha(self._event_client.get_pr(pr_number, repo=self._repo))
+                sha = _extract_head_sha(self._event_client.read_prs(pr_number, repo=self._repo))
                 if sha is not None:
                     return sha
             except RuntimeError as exc:
-                if not is_event_hub_error(exc):
-                    raise
+                reraise_unless_event_hub_error(exc)
                 logger.debug("event_hub pr_head_sha fallback pr=%s", pr_number)
         if self._rest_client is not None:
             try:
-                sha = _extract_head_sha(self._rest_client.get_pr(pr_number).data)
+                sha = _extract_head_sha(self._rest_client.get(f"pulls/{pr_number}").data)
                 if sha is not None:
                     return sha
             except RestClientError:
@@ -274,7 +257,7 @@ class GitHubAdapter(GitForge):
             sha = self._pr_head_sha_from_clients(num)
             if sha is not None:
                 return sha
-        result = self._gh(["pr", "view", target, "--json", _PR_HEAD_SHA_FIELD], timeout)
+        result = self.gh_result(["pr", "view", target, "--json", _PR_HEAD_SHA_FIELD], timeout)
         data = parse_gh_json(result.stdout) if result.ok else None
         return (str(data.get(_PR_HEAD_SHA_FIELD) or "") or None) if isinstance(data, dict) else None
 
@@ -288,10 +271,6 @@ def merge_argv(number: int | str, flag: str, head_sha: str, message: MergeMessag
     return ["pr", "merge", str(number), flag, *explicit_message, "--match-head-commit", head_sha]
 
 
-def pr_lifecycle_view(adapter: GitHubAdapter, target: str) -> GhResult:
-    return adapter._gh(["pr", "view", target, "--json", _PR_LIFECYCLE_FIELDS], PR_TIMEOUT_SECONDS)
-
-
 def pr_set_draft_state(adapter: GitHubAdapter, target: str, *, draft: bool) -> GhResult:
     args = ["pr", "ready", "--undo", target] if draft else ["pr", "ready", target]
-    return adapter._gh(args, PR_TIMEOUT_SECONDS)
+    return adapter.gh_result(args, PR_TIMEOUT_SECONDS)

@@ -4,7 +4,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from sandbox_executor.cli.commands._flow_terminal_gate import GateSeams, TerminalVerdict, evaluate_terminal_gate
+from sandbox_executor.cli.commands._flow_terminal_gate import GateSeams, evaluate_terminal_gate
 from sandbox_executor.flow.github.adapter import GitHubAdapter
 
 from tests.calibrate_scenarios import (
@@ -61,17 +61,9 @@ def report_recording(evaluated_sha: str) -> str:
     return f"# Calibration Report for P-2-y\n\n- **Evaluated Commit SHA:** {evaluated_sha}\n"
 
 
-def branch_head(repo: Path) -> str:
-    return run_sync_git(repo, "rev-parse", "HEAD")
-
-
 def pull_request_at_branch_head(repo: Path, **view_overrides: str) -> FakeGh:
-    view = _view_payload(headRefOid=branch_head(repo), **view_overrides)
+    view = _view_payload(headRefOid=run_sync_git(repo, "rev-parse", "HEAD"), **view_overrides)
     return FakeGh(view=(0, view), diff=(0, f"src/feature.py\n{CAL_REPORT_REL}\n"))
-
-
-def gate_with_production_seams(repo: Path, gh: FakeGh) -> TerminalVerdict:
-    return evaluate_terminal_gate(GateSeams(adapter=GitHubAdapter(str(repo), run=gh)), SYNC_EXEC, None)
 
 
 def test_a_carried_report_recording_an_earlier_head_is_refused(execution_repo: Path) -> None:
@@ -80,7 +72,9 @@ def test_a_carried_report_recording_an_earlier_head_is_refused(execution_repo: P
     head = commit_calibration(execution_repo, text=report_recording(evaluated))
     gh = pull_request_at_branch_head(execution_repo)
 
-    verdict = gate_with_production_seams(execution_repo, gh)
+    seams = GateSeams(adapter=GitHubAdapter(str(execution_repo), run=gh))
+
+    verdict = evaluate_terminal_gate(seams, SYNC_EXEC, None)
 
     assert not verdict.ready
     assert verdict.reason == STALE
@@ -96,7 +90,9 @@ def test_only_bookkeeping_commits_after_the_recorded_head_are_ready(execution_re
     ledger_row(execution_repo, "E-review")
     gh = pull_request_at_branch_head(execution_repo)
 
-    verdict = gate_with_production_seams(execution_repo, gh)
+    seams = GateSeams(adapter=GitHubAdapter(str(execution_repo), run=gh))
+
+    verdict = evaluate_terminal_gate(seams, SYNC_EXEC, None)
 
     assert verdict.ready
     assert verdict.head_sha != evaluated
@@ -124,7 +120,9 @@ def test_a_report_named_in_the_diff_but_not_committed_at_the_head_is_refused(exe
     (execution_repo / CAL_REPORT_REL).write_text(report_recording(head), encoding="utf-8")
     gh = pull_request_at_branch_head(execution_repo)
 
-    verdict = gate_with_production_seams(execution_repo, gh)
+    seams = GateSeams(adapter=GitHubAdapter(str(execution_repo), run=gh))
+
+    verdict = evaluate_terminal_gate(seams, SYNC_EXEC, None)
 
     assert not verdict.ready
     assert verdict.reason == STALE

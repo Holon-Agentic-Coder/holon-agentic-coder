@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 import ast
+import contextlib
 import re
 import textwrap
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -13,8 +14,8 @@ import pytest
 COMPLEXITY_RULES: frozenset[str] = frozenset({"C901", "PLR0911", "PLR0912", "PLR0913", "PLR0915"})
 
 # why: baseline frozen by intent I-1793334797-hac-ruff-complexity-gate-with-inline-baseline
-BASELINE_COMPLEXITY_NOQA_COUNT: int = 22
-BASELINE_ANNOTATED_FUNCTIONS_COUNT: int = 22
+BASELINE_COMPLEXITY_NOQA_COUNT: int = 21
+BASELINE_ANNOTATED_FUNCTIONS_COUNT: int = 21
 BASELINE_SCRIPTS_COMPLEXITY_NOQA_COUNT: int = 0
 
 NOQA_DIRECTIVE_PATTERN = re.compile(r"#\s*noqa(?::\s*([A-Za-z0-9_,\s]+))?", re.IGNORECASE)
@@ -44,7 +45,6 @@ BASELINE_SNAPSHOT: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("sandbox_executor/review_ensemble.py", ("PLR0913",)),
     ("sandbox_executor/review_ensemble.py", ("PLR0913",)),
     ("sandbox_executor/review_ensemble.py", ("PLR0913",)),
-    ("sandbox_executor/review_ensemble.py", ("PLR0913",)),
     ("sandbox_executor/review_ensemble_support.py", ("PLR0913",)),
     ("sandbox_executor/review_ensemble_types.py", ("PLR0913",)),
     ("sandbox_executor/turns.py", ("PLR0913",)),
@@ -63,10 +63,6 @@ def extract_complexity_rules_from_line(line: str) -> list[str]:
         return []
     rules = [c.strip() for c in codes_str.split(",") if c.strip()]
     return [r for r in rules if r in COMPLEXITY_RULES]
-
-
-def top_level_python_files(directory: Path) -> list[Path]:
-    return sorted(directory.glob("*.py"))
 
 
 def scan_complexity_noqa_in_files(py_files: list[Path]) -> dict[str, Any]:
@@ -95,10 +91,6 @@ def scan_complexity_noqa_in_files(py_files: list[Path]) -> dict[str, Any]:
         "annotated_functions_count": annotated_functions_count,
         "records": records,
     }
-
-
-def scan_complexity_noqa(src_dir: Path | str) -> dict[str, Any]:
-    return scan_complexity_noqa_in_files(sorted(Path(src_dir).rglob("*.py")))
 
 
 def assert_complexity_baseline(
@@ -147,7 +139,7 @@ def assert_complexity_identity_baseline(
 
 
 def assert_top_level_scripts_carry_no_complexity_noqa(scripts_dir: Path) -> None:
-    scan_result = scan_complexity_noqa_in_files(top_level_python_files(scripts_dir))
+    scan_result = scan_complexity_noqa_in_files(sorted(scripts_dir.glob("*.py")))
     annotated = [f"{record['file']}:{record['line']} -> {record['rules']}" for record in scan_result["records"]]
     try:
         assert_complexity_baseline(
@@ -179,7 +171,7 @@ def complexity_noqa_outside_def_lines(py_files: list[Path]) -> list[str]:
 
 def test_complexity_noqa_baseline_ratchet():
     assert SRC_DIR.is_dir(), f"Source directory not found: {SRC_DIR}"
-    scan_result = scan_complexity_noqa(SRC_DIR)
+    scan_result = scan_complexity_noqa_in_files(sorted(SRC_DIR.rglob("*.py")))
 
     current_rules = scan_result["total_rule_count"]
     current_funcs = scan_result["annotated_functions_count"]
@@ -199,7 +191,7 @@ def test_top_level_scripts_carry_no_complexity_noqa():
 
 def test_complexity_noqa_identity_baseline():
     assert SRC_DIR.is_dir(), f"Source directory not found: {SRC_DIR}"
-    scan_result = scan_complexity_noqa(SRC_DIR)
+    scan_result = scan_complexity_noqa_in_files(sorted(SRC_DIR.rglob("*.py")))
 
     current: Counter[tuple[str, tuple[str, ...]]] = Counter(
         (Path(record["file"]).relative_to(SRC_DIR).as_posix(), tuple(record["rules"]))
@@ -250,7 +242,7 @@ def test_complexity_ratchet_failure_mode():
 
 # why: the scan matches raw line text, so complexity-rule noqa text must stay out of string literals in src and scripts
 def test_no_complexity_noqa_outside_def_lines():
-    gated_files = [*sorted(SRC_DIR.rglob("*.py")), *top_level_python_files(SCRIPTS_DIR)]
+    gated_files = [*sorted(SRC_DIR.rglob("*.py")), *sorted(SCRIPTS_DIR.glob("*.py"))]
     violations = complexity_noqa_outside_def_lines(gated_files)
 
     assert not violations, f"Found complexity # noqa directives outside function definitions: {violations}"
@@ -306,20 +298,16 @@ def function_complexity(node: ast.FunctionDef | ast.AsyncFunctionDef) -> int:
     return total
 
 
-def _max_nesting_depth(nodes: list[ast.AST], depth: int) -> int:
+# why: AST-literal nesting counts elif as a nested If inside orelse, matching the intent's pre-launch scan
+def max_nesting_depth(nodes: Iterable[ast.AST], depth: int = 0) -> int:
     deepest = depth
     for child in nodes:
         if isinstance(child, _NESTED_SCOPE_NODES):
             continue
         next_depth = depth + 1 if isinstance(child, _NESTING_BLOCK_NODES) else depth
-        child_deepest = _max_nesting_depth(list(ast.iter_child_nodes(child)), next_depth)
+        child_deepest = max_nesting_depth(ast.iter_child_nodes(child), next_depth)
         deepest = max(deepest, child_deepest)
     return deepest
-
-
-# why: AST-literal nesting counts elif as a nested If inside orelse, matching the intent's pre-launch scan
-def function_nesting_depth(node: ast.FunctionDef | ast.AsyncFunctionDef) -> int:
-    return _max_nesting_depth(list(node.body), 0)
 
 
 def iter_qualified_functions(
@@ -342,7 +330,7 @@ def scan_function_limits_in_files(py_files: list[Path], root: Path) -> list[tupl
         tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
         rel = py_file.relative_to(root).as_posix()
         for qualname, func in iter_qualified_functions(tree):
-            records.append((rel, qualname, function_complexity(func), function_nesting_depth(func)))
+            records.append((rel, qualname, function_complexity(func), max_nesting_depth(func.body)))
     return records
 
 
@@ -354,7 +342,7 @@ def scan_function_limits(src_dir: Path | str) -> list[tuple[str, str, int, int]]
 def scan_gated_function_limits(
     src_dir: Path = SRC_DIR, scripts_dir: Path = SCRIPTS_DIR
 ) -> list[tuple[str, str, int, int]]:
-    script_records = scan_function_limits_in_files(top_level_python_files(scripts_dir), scripts_dir.parent)
+    script_records = scan_function_limits_in_files(sorted(scripts_dir.glob("*.py")), scripts_dir.parent)
     return scan_function_limits(src_dir) + script_records
 
 
@@ -400,7 +388,7 @@ def _measure_single_function(source: str) -> tuple[int, int]:
     funcs = list(iter_qualified_functions(tree))
     assert funcs, "Expected at least one function in snippet"
     _, node = funcs[0]
-    return function_complexity(node), function_nesting_depth(node)
+    return function_complexity(node), max_nesting_depth(node.body)
 
 
 def test_function_metrics_bare_and_conditionals():
@@ -511,7 +499,7 @@ def test_function_metrics_exclude_nested_scopes_and_qualify_names():
         )
     )
     found = {
-        name: (function_complexity(node), function_nesting_depth(node)) for name, node in iter_qualified_functions(tree)
+        name: (function_complexity(node), max_nesting_depth(node.body)) for name, node in iter_qualified_functions(tree)
     }
     assert found == {
         "outer": (1, 0),
@@ -558,18 +546,22 @@ SYNTHETIC_BASELINE = (KEPT_ESCAPE, KEPT_ESCAPE, RETIRED_ESCAPE)
         ((KEPT_ESCAPE, KEPT_ESCAPE), "no matching complexity # noqa annotation"),
         ((KEPT_ESCAPE, RETIRED_ESCAPE), "no matching complexity # noqa annotation"),
         ((KEPT_ESCAPE, KEPT_ESCAPE, ADDED_ESCAPE), "not present in the frozen baseline snapshot"),
+        (tuple(reversed(SYNTHETIC_BASELINE)), None),
     ],
-    ids=["extra entry", "extra duplicate", "missing entry", "missing duplicate", "one-in-one-out swap"],
+    ids=[
+        "extra entry",
+        "extra duplicate",
+        "missing entry",
+        "missing duplicate",
+        "one-in-one-out swap",
+        "equal multisets",
+    ],
 )
-def test_complexity_identity_guard_fails_on_any_difference_from_the_snapshot(
-    measured: tuple[tuple[str, tuple[str, ...]], ...], message: str
+def test_complexity_identity_guard_passes_only_on_the_snapshot_multiset(
+    measured: tuple[tuple[str, tuple[str, ...]], ...], message: str | None
 ) -> None:
-    with pytest.raises(AssertionError, match=message):
+    with pytest.raises(AssertionError, match=message) if message else contextlib.nullcontext():
         assert_complexity_identity_baseline(Counter(measured), Counter(SYNTHETIC_BASELINE))
-
-
-def test_complexity_identity_guard_passes_on_equal_multisets() -> None:
-    assert_complexity_identity_baseline(Counter(reversed(SYNTHETIC_BASELINE)), Counter(SYNTHETIC_BASELINE))
 
 
 ANNOTATED_SCRIPT = "def crowded(a, b):  # noqa: PLR0913\n    return a\n\n\nLIMIT = 1  # noqa: C901\n"
@@ -600,7 +592,7 @@ def _write_top_level_and_nested_script(scripts_dir: Path, name: str, source: str
 def test_scripts_noqa_guard_fails_on_a_top_level_script_and_skips_subdirectories(tmp_path: Path) -> None:
     top_level_script = _write_top_level_and_nested_script(tmp_path / "scripts", "annotated.py", ANNOTATED_SCRIPT)
 
-    top_level_files = top_level_python_files(tmp_path / "scripts")
+    top_level_files = sorted((tmp_path / "scripts").glob("*.py"))
     assert top_level_files == [top_level_script]
     scan_result = scan_complexity_noqa_in_files(top_level_files)
     assert (scan_result["total_rule_count"], scan_result["annotated_functions_count"]) == (1, 1)

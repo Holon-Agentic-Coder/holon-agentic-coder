@@ -138,7 +138,7 @@ def _build_ci_seams(
 ) -> CiInspectionInputs:
     repo_dir, review_target, proxy_env, github, test_gate = rt_args
     ci_reg_timeout, ci_poll_interval, ci_wait_budget, clock, sleep = timing
-    wait_budget = resolve_review_ci_wait_seconds(os.environ) if ci_wait_budget is None else ci_wait_budget
+    wait_budget = resolve_review_ci_wait_seconds(os.environ, ci_wait_budget)
     probe_ci = functools.partial(probe_ci_checks, repo_dir, review_target, proxy_env=proxy_env, github=github)
     # why: without a gh binary the timing lookup could only fail, so the wait skips it and starts no process
     check_timing = _gh_timing_lookup(repo_dir, proxy_env) if shutil.which("gh") else None

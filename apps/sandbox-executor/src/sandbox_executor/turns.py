@@ -6,12 +6,13 @@ import subprocess
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime
 from typing import Any
 
 from sandbox_executor import turn_process_table, turn_streams, turn_supervision
 from sandbox_executor.artefacts import ArtefactReport, ArtefactSpec, build_reprompt, validate_artefact
 from sandbox_executor.budgets import BudgetBreach, Clock, Sleeper, StageTimer, TurnBudgets
-from sandbox_executor.flow_observability import record_turn_observability, utc_now_iso
+from sandbox_executor.flow_observability import record_turn_observability
 from sandbox_executor.ledger import ActionRecord, append_action_record, generate_action_id
 from sandbox_executor.turn_telemetry import (
     TokenUsage,
@@ -162,7 +163,7 @@ def run_turn(
     request = _resolve_turn_request(cmd, config, kwargs)
     cfg = request.config
     start = cfg.clock()
-    started_utc = utc_now_iso()
+    started_utc = datetime.now(UTC).isoformat()
     try:
         proc = turn_supervision._spawn_turn_process(request)
     except OSError as exc:

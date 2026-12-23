@@ -262,13 +262,15 @@ def _dispatch_with_retry(slots: _ReviewerSlots, index: int) -> ReviewerResult:
     return retry_transient_reviewer(run, result, discard_scratch)
 
 
-def _dispatch_isolated_reviewer(slots: _ReviewerSlots, root: str, index: int) -> ReviewerResult:
+# why: each result is saved as its reviewer finishes, so a container that dies mid-pass keeps the finished reviews.
+def _record_isolated_reviewer(slots: _ReviewerSlots, root: str, results: list[ReviewerResult], index: int) -> None:
     try:
         with isolated_reviewer(slots.request, slots.seams, root, slots.agent) as (request, seams):
-            return _dispatch_reviewer(replace(slots, request=request, seams=seams), index)
+            result = _dispatch_reviewer(replace(slots, request=request, seams=seams), index)
     except (OSError, RuntimeError, ValueError) as error:
         reason = f"isolation from concurrent reviewers could not be guaranteed: {error}"
-        return _undispatched(slots.request, index, slots.agent, slots.model, reason)
+        result = _undispatched(slots.request, index, slots.agent, slots.model, reason)
+    _record(slots.request, results, result)
 
 
 def run_ensemble(
@@ -294,12 +296,13 @@ def run_ensemble(
     results: list[ReviewerResult] = []
     slots = _ReviewerSlots(request, agent, model, seams, OnceSleeper(sleep))
     if concurrency > 1:
+        # why: a resume reads only the latest pass, so the kept results are saved before any new one joins them.
+        for index in kept:
+            _record(request, results, kept[index])
         waiting = [index for index in range(1, size + 1) if index not in kept]
         with unlistable_reviewer_root(request.repo_dir) as root, shared_credentials(seams) as shared:
-            dispatch = functools.partial(_dispatch_isolated_reviewer, replace(slots, seams=shared), root)
-            dispatched = iter(dispatch_reviewers_concurrent(waiting, dispatch, concurrency=concurrency))
-        for index in range(1, size + 1):
-            _record(request, results, kept[index] if index in kept else next(dispatched))
+            dispatch = functools.partial(_record_isolated_reviewer, replace(slots, seams=shared), root, results)
+            dispatch_reviewers_concurrent(waiting, dispatch, concurrency=concurrency)
     else:
         for index in range(1, size + 1):
             if index in kept:
@@ -313,7 +316,7 @@ def run_ensemble(
                 continue
             _record(request, results, _dispatch_reviewer(slots, index))
     _remove_leftovers(request.repo_dir, results, iteration_rel)
-    return results
+    return sorted(results, key=lambda result: result.index)
 
 
 def _undispatched(request: ReviewRequest, index: int, agent: str, model: str, reason: str) -> ReviewerResult:

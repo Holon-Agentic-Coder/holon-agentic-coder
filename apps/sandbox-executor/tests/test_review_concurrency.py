@@ -363,6 +363,33 @@ def test_a_reviewer_that_cannot_be_isolated_fails_closed(request_on_git: ReviewR
     assert decide_consensus(results, REVIEWERS, True, True) is ConsensusVerdict.FAILED
 
 
+@pytest.mark.parametrize("linked_worktree", [False, True])
+def test_reviewers_are_isolated_when_another_uid_owns_the_workspace(
+    request_on_git: ReviewRequest, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, linked_worktree: bool
+) -> None:
+    source = request_on_git.repo_dir
+    if linked_worktree:
+        source = str(tmp_path / "linked")
+        run_git(["worktree", "add", "--quiet", "--detach", source, "reviewed"], cwd=request_on_git.repo_dir)
+    monkeypatch.setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
+    # why: git drops this setting for the upload-pack it starts, so only the check on the source stays in force.
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", "safe.directory")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", "*")
+
+    results = run_ensemble(
+        replace(request_on_git, repo_dir=source),
+        agent="claude-agent",
+        model="model-x",
+        size=REVIEWERS,
+        concurrency=REVIEWERS,
+        turn_runner=_nit_from_the_second_reviewer,
+        runner_factory=_FakeRunner,
+    )
+
+    assert [result.failure_reason for result in results] == [None] * REVIEWERS
+
+
 @pytest.fixture
 def hosted_runners(monkeypatch: pytest.MonkeyPatch) -> pytest.MonkeyPatch:
     for name in ("HOLON_LOCAL_LLM", "HOLON_AGENT_OSS_MODE"):
@@ -401,18 +428,19 @@ def test_the_runner_decides_the_default_concurrency(tmp_path: Path, agent: str, 
 
 
 @pytest.mark.parametrize(
-    ("agent", "variable", "expected"),
+    ("agent", "setting", "expected"),
     [
-        ("pi", "HOLON_LOCAL_LLM", 1),
-        ("codex", "HOLON_AGENT_OSS_MODE", 1),
-        ("claude-agent", "HOLON_LOCAL_LLM", REVIEWERS),
-        ("claude-agent", "HOLON_AGENT_OSS_MODE", REVIEWERS),
+        ("pi", ("HOLON_LOCAL_LLM", "1"), 1),
+        ("codex", ("HOLON_AGENT_OSS_MODE", "1"), 1),
+        ("codex", ("HOLON_AGENT_OSS_MODE", "True"), 1),
+        ("claude-agent", ("HOLON_LOCAL_LLM", "1"), REVIEWERS),
+        ("claude-agent", ("HOLON_AGENT_OSS_MODE", "1"), REVIEWERS),
     ],
 )
 def test_only_a_runner_that_serves_a_local_model_turns_serial(
-    tmp_path: Path, hosted_runners: pytest.MonkeyPatch, agent: str, variable: str, expected: int
+    tmp_path: Path, hosted_runners: pytest.MonkeyPatch, agent: str, setting: tuple[str, str], expected: int
 ) -> None:
-    hosted_runners.setenv(variable, "1")
+    hosted_runners.setenv(*setting)
 
     assert resolve_reviewer_concurrency(_flow_context(tmp_path, agent)) == expected
 

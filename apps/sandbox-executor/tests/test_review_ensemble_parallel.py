@@ -313,6 +313,44 @@ def test_concurrent_ensemble_records_a_crashing_reviewer_and_keeps_the_others(
     assert by_index[3].status is ReviewerStatus.COMPLETED
 
 
+class _ContainerDied(BaseException):
+    pass
+
+
+def test_a_concurrent_pass_that_dies_keeps_every_finished_reviewer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    request = replace(make_request(tmp_path), head_sha=commit_reviewed_repo(tmp_path))
+
+    def run_pass(iteration: int, *, in_flight: list[int], finishing: int) -> list[ReviewerResult]:
+        everyone_started = threading.Barrier(len(in_flight))
+        dispatched: list[int] = []
+
+        def fake(request_arg: ReviewRequest, index: int, agent: str, model: str, **seams: Any) -> ReviewerResult:
+            dispatched.append(index)
+            everyone_started.wait(timeout=30)
+            if index != finishing:
+                raise _ContainerDied
+            return completed(index, agent, model, request_arg.iteration)
+
+        monkeypatch.setattr("sandbox_executor.review_ensemble.run_reviewer", fake)
+        try:
+            return run_ensemble(
+                replace(request, iteration=iteration), agent="claude-agent", model="model-x", size=3, concurrency=3
+            )
+        finally:
+            assert sorted(dispatched) == in_flight
+
+    with pytest.raises(_ContainerDied):
+        run_pass(1, in_flight=[1, 2, 3], finishing=2)
+    with pytest.raises(_ContainerDied):
+        run_pass(2, in_flight=[1, 3], finishing=3)
+    results = run_pass(2, in_flight=[1], finishing=1)
+
+    assert [result.index for result in results] == [1, 2, 3]
+    assert all(result.status is ReviewerStatus.COMPLETED for result in results)
+
+
 def test_cli_defaults_reviewer_concurrency_to_serial() -> None:
     assert build_parser().parse_args(["some/branch"]).reviewer_concurrency == 1
 

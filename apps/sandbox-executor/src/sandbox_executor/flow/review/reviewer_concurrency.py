@@ -2,10 +2,11 @@ from __future__ import annotations
 
 from sandbox_executor import agent_capabilities, local_llm
 from sandbox_executor.agent_id import normalise_agent_id
+from sandbox_executor.env_resolve import env_flag
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.review_ensemble_isolation import has_private_agent_state
 from sandbox_executor.review_ensemble_parallel import DEFAULT_REVIEWER_CONCURRENCY, validate_reviewer_concurrency
-from sandbox_executor.runners import RUNNER_SPECS, codex
+from sandbox_executor.runners import RUNNER_SPECS
 
 INTENT_FIELD = "reviewer_concurrency"
 
@@ -28,4 +29,4 @@ def runs_on_hosted_model(agent: str) -> bool:
         return False
     if agent_capabilities.supports_local_llm(agent) and local_llm.local_llm_requested():
         return False
-    return not (agent_capabilities.supports_oss_mode(agent) and codex._oss_mode_enabled())
+    return not (agent_capabilities.supports_oss_mode(agent) and env_flag("HOLON_AGENT_OSS_MODE"))

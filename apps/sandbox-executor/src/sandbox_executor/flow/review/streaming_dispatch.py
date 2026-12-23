@@ -147,7 +147,7 @@ class _StreamingCoordinator:
                 with self._git_lock:
                     worktree = _create_worktree(cfg.context.target_worktree, base, self._root, issue.issue_key)
             worker_ctx = replace(cfg.context, target_worktree=worktree or cfg.context.target_worktree, skip_push=True)
-            run_record.join_recording_window(cfg.context, worker_ctx)
+            run_record._join_recording_window(cfg.context, worker_ctx)
             resolver_input = ResolverInput(list(issue.findings), cfg.action_ids, tuple(cfg.rejected_findings))
             if cfg.run_resolver_fn is None or not worktree:
                 issue.outcome = _run_resolver_pass(
@@ -215,8 +215,8 @@ class _StreamingCoordinator:
         consolidated = _consolidate_with_verification(request, self._recorder)
         verdict = self._recorder.verdict if self._recorder is not None else None
         reported = verdict.reported_test_run() if verdict is not None else {}
-        run = run_record.started_test_run(run_record.SOURCE_CONSOLIDATED_TREE, reported, self._cfg.iteration)
-        run_record.note_test_run(self._cfg.context, run)
+        run = run_record._started_test_run(run_record._SOURCE_CONSOLIDATED_TREE, reported, self._cfg.iteration)
+        run_record._note_test_run(self._cfg.context, run)
         if verdict is not None and not verdict.tests_measured:
             self._cfg.context.log(
                 "[Review Loop] Consolidated tree: no targeted tests selected, so tests were not measured; "

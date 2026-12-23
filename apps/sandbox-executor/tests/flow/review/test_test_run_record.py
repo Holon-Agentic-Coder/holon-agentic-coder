@@ -16,18 +16,18 @@ from sandbox_executor.flow.review.loop_state import _ReviewLoopState
 from sandbox_executor.flow.review.resolver import ResolverInput, _dispatch_review_resolver
 from sandbox_executor.flow.review.targeted_local_tests import _attach_test_run, _iteration_test_run
 from sandbox_executor.flow.review.test_run_record import (
-    SOURCE_CONFLICT_VERIFICATION,
-    SOURCE_CONSOLIDATED_TREE,
-    SOURCE_RESOLVER_PRE_PUSH,
-    SOURCE_TEST_GATE,
-    StartedTestRun,
-    counts_measurement_once,
-    join_recording_window,
-    mode_and_seconds_text,
-    note_test_run,
-    recording_test_runs,
-    run_ledger_fields,
-    started_test_run,
+    _SOURCE_CONFLICT_VERIFICATION,
+    _SOURCE_CONSOLIDATED_TREE,
+    _SOURCE_RESOLVER_PRE_PUSH,
+    _SOURCE_TEST_GATE,
+    _counts_measurement_once,
+    _join_recording_window,
+    _mode_and_seconds_text,
+    _note_test_run,
+    _recording_test_runs,
+    _run_ledger_fields,
+    _started_test_run,
+    _StartedTestRun,
 )
 from sandbox_executor.ledger.merged import read_merged_rows
 from sandbox_executor.resolver_result import RESOLVER_RESULT_MARKER
@@ -42,8 +42,8 @@ ROW_KEYS = (
 FULL = {"test_mode": "full", "test_seconds": 4}
 
 
-def _pre_push(reported: dict[str, Any], iteration: int | None = None) -> StartedTestRun | None:
-    return started_test_run(SOURCE_RESOLVER_PRE_PUSH, reported, iteration)
+def _pre_push(reported: dict[str, Any], iteration: int | None = None) -> _StartedTestRun | None:
+    return _started_test_run(_SOURCE_RESOLVER_PRE_PUSH, reported, iteration)
 
 
 def _runtime(tmp_path: Path, *, dry_run: bool = False) -> SimpleNamespace:
@@ -67,12 +67,12 @@ def _test_run_logs(context: FlowContext) -> list[str]:
 def test_window_writes_one_row_and_one_log_line_for_each_full_and_targeted_run(tmp_path):
     rt = _runtime(tmp_path)
 
-    with recording_test_runs(rt, 3):
-        note_test_run(rt.context, _pre_push({"test_mode": "full", "test_seconds": 61}))
+    with _recording_test_runs(rt, 3):
+        _note_test_run(rt.context, _pre_push({"test_mode": "full", "test_seconds": 61}))
         targeted = _ConsolidatedTreeVerdict(True, True, test_mode="targeted", test_seconds=0.75049).reported_test_run()
-        note_test_run(rt.context, started_test_run(SOURCE_CONSOLIDATED_TREE, targeted))
+        _note_test_run(rt.context, _started_test_run(_SOURCE_CONSOLIDATED_TREE, targeted))
         conflict_verdict = {"verdict": "resolved", "test_mode": "full", "test_seconds": 30.25}
-        note_test_run(rt.context, started_test_run(SOURCE_CONFLICT_VERIFICATION, conflict_verdict))
+        _note_test_run(rt.context, _started_test_run(_SOURCE_CONFLICT_VERIFICATION, conflict_verdict))
         assert _test_run_logs(rt.context) == []
 
     rows = _test_run_rows(rt)
@@ -100,8 +100,8 @@ def test_window_writes_one_row_and_one_log_line_for_each_full_and_targeted_run(t
 def test_run_that_names_its_own_iteration_is_recorded_under_that_iteration(tmp_path):
     rt = _runtime(tmp_path)
 
-    with recording_test_runs(rt, 3):
-        note_test_run(rt.context, _pre_push({"test_mode": "full", "test_seconds": 9}, 5))
+    with _recording_test_runs(rt, 3):
+        _note_test_run(rt.context, _pre_push({"test_mode": "full", "test_seconds": 9}, 5))
 
     (row,) = _test_run_rows(rt)
     assert (row["review_iteration"], row["labels"][-1]) == (5, "iteration-5")
@@ -115,9 +115,9 @@ def test_run_covered_by_the_iteration_row_is_logged_once_and_writes_no_row_even_
     rt = _runtime(tmp_path)
     gate_run = {"test_mode": "targeted", "test_seconds": 2.5}
 
-    with recording_test_runs(rt, 2):
+    with _recording_test_runs(rt, 2):
         for _attach in range(2):
-            note_test_run(rt.context, started_test_run(SOURCE_TEST_GATE, gate_run, covered_by_action_row=True))
+            _note_test_run(rt.context, _started_test_run(_SOURCE_TEST_GATE, gate_run, covered_by_action_row=True))
 
     assert _test_run_rows(rt) == []
     assert _test_run_logs(rt.context) == [
@@ -128,9 +128,9 @@ def test_run_covered_by_the_iteration_row_is_logged_once_and_writes_no_row_even_
 def test_two_equal_runs_without_an_iteration_row_are_two_rows(tmp_path):
     rt = _runtime(tmp_path)
 
-    with recording_test_runs(rt, 2):
+    with _recording_test_runs(rt, 2):
         for _pass in range(2):
-            note_test_run(rt.context, _pre_push(FULL))
+            _note_test_run(rt.context, _pre_push(FULL))
 
     assert len(_test_run_rows(rt)) == 2
     assert len(_test_run_logs(rt.context)) == 2
@@ -139,8 +139,8 @@ def test_two_equal_runs_without_an_iteration_row_are_two_rows(tmp_path):
 def test_dry_run_window_logs_the_run_and_writes_no_row(tmp_path):
     rt = _runtime(tmp_path, dry_run=True)
 
-    with recording_test_runs(rt, 1):
-        note_test_run(rt.context, _pre_push(FULL))
+    with _recording_test_runs(rt, 1):
+        _note_test_run(rt.context, _pre_push(FULL))
 
     assert _test_run_rows(rt) == []
     assert _test_run_logs(rt.context) == [
@@ -151,11 +151,11 @@ def test_dry_run_window_logs_the_run_and_writes_no_row(tmp_path):
 def test_run_noted_outside_a_window_is_logged_at_once_and_writes_no_row(tmp_path):
     rt = _runtime(tmp_path)
 
-    note_test_run(
-        rt.context, started_test_run(SOURCE_CONFLICT_VERIFICATION, {"test_mode": "targeted", "test_seconds": 1})
+    _note_test_run(
+        rt.context, _started_test_run(_SOURCE_CONFLICT_VERIFICATION, {"test_mode": "targeted", "test_seconds": 1})
     )
-    note_test_run(rt.context, _pre_push({"test_mode": "full", "test_seconds": 8}, 4))
-    note_test_run(rt.context, None)
+    _note_test_run(rt.context, _pre_push({"test_mode": "full", "test_seconds": 8}, 4))
+    _note_test_run(rt.context, None)
 
     assert _test_run_rows(rt) == []
     assert _test_run_logs(rt.context) == [
@@ -167,11 +167,11 @@ def test_run_noted_outside_a_window_is_logged_at_once_and_writes_no_row(tmp_path
 def test_window_restores_the_window_it_replaced_and_records_a_run_noted_before_a_failure(tmp_path):
     rt = _runtime(tmp_path)
 
-    with recording_test_runs(rt, 1):
-        with pytest.raises(RuntimeError), recording_test_runs(rt, 2):
-            note_test_run(rt.context, _pre_push(FULL))
+    with _recording_test_runs(rt, 1):
+        with pytest.raises(RuntimeError), _recording_test_runs(rt, 2):
+            _note_test_run(rt.context, _pre_push(FULL))
             raise RuntimeError("iteration failed")
-        note_test_run(rt.context, started_test_run(SOURCE_CONSOLIDATED_TREE, FULL))
+        _note_test_run(rt.context, _started_test_run(_SOURCE_CONSOLIDATED_TREE, FULL))
 
     assert [(row["review_iteration"], row["test_run_source"]) for row in _test_run_rows(rt)] == [
         (2, "resolver_pre_push"),
@@ -194,7 +194,7 @@ def test_window_restores_the_window_it_replaced_and_records_a_run_noted_before_a
 )
 def test_reported_fields_that_name_no_started_run_build_nothing(reported):
     assert _pre_push(reported) is None
-    assert run_ledger_fields(None) == {}
+    assert _run_ledger_fields(None) == {}
 
 
 def test_run_that_started_and_then_reported_an_error_still_counts_its_seconds():
@@ -202,25 +202,25 @@ def test_run_that_started_and_then_reported_an_error_still_counts_its_seconds():
 
     run = _pre_push(reported, 2)
 
-    assert run == StartedTestRun("resolver_pre_push", "full", 12.346, 2)
-    assert run_ledger_fields(run) == {"test_mode": "full", "test_seconds": 12.346}
+    assert run == _StartedTestRun("resolver_pre_push", "full", 12.346, 2)
+    assert _run_ledger_fields(run) == {"test_mode": "full", "test_seconds": 12.346}
 
 
 def test_fragment_writes_not_measured_when_the_seconds_are_missing():
-    assert mode_and_seconds_text({"test_mode": "targeted"}) == "test_mode=targeted, test_seconds=not measured"
-    assert mode_and_seconds_text(FULL) == "test_mode=full, test_seconds=4.000"
+    assert _mode_and_seconds_text({"test_mode": "targeted"}) == "test_mode=targeted, test_seconds=not measured"
+    assert _mode_and_seconds_text(FULL) == "test_mode=full, test_seconds=4.000"
 
 
 def test_worker_context_copy_joins_the_window_of_the_loop_context(tmp_path):
     rt = _runtime(tmp_path)
     run = {"test_mode": "targeted", "test_seconds": 1.5}
 
-    with recording_test_runs(rt, 4):
+    with _recording_test_runs(rt, 4):
         worker_context = dataclasses.replace(rt.context, skip_push=True)
-        note_test_run(worker_context, _pre_push(run, 4))
+        _note_test_run(worker_context, _pre_push(run, 4))
         assert len(_test_run_logs(rt.context)) == 1
-        join_recording_window(rt.context, worker_context)
-        note_test_run(worker_context, _pre_push(run, 4))
+        _join_recording_window(rt.context, worker_context)
+        _note_test_run(worker_context, _pre_push(run, 4))
 
     assert [(row["review_iteration"], row["test_seconds"]) for row in _test_run_rows(rt)] == [(4, 1.5)]
     assert len(_test_run_logs(rt.context)) == 2
@@ -230,8 +230,8 @@ def test_joining_without_an_open_window_leaves_the_worker_context_logging_at_onc
     rt = _runtime(tmp_path)
     worker_context = dataclasses.replace(rt.context, skip_push=True)
 
-    join_recording_window(rt.context, worker_context)
-    note_test_run(worker_context, _pre_push(FULL, 1))
+    _join_recording_window(rt.context, worker_context)
+    _note_test_run(worker_context, _pre_push(FULL, 1))
 
     assert len(_test_run_logs(rt.context)) == 1
 
@@ -240,20 +240,20 @@ def test_measurement_counts_in_the_window_that_first_sees_it_and_never_in_a_late
     rt = _runtime(tmp_path)
     measured, other = object(), object()
 
-    with recording_test_runs(rt, 1):
-        first = [counts_measurement_once(rt.context, measured), counts_measurement_once(rt.context, measured)]
-    with recording_test_runs(rt, 1):
-        later = [counts_measurement_once(rt.context, measured), counts_measurement_once(rt.context, other)]
+    with _recording_test_runs(rt, 1):
+        first = [_counts_measurement_once(rt.context, measured), _counts_measurement_once(rt.context, measured)]
+    with _recording_test_runs(rt, 1):
+        later = [_counts_measurement_once(rt.context, measured), _counts_measurement_once(rt.context, other)]
 
     assert (first, later) == ([True, True], [False, True])
-    assert counts_measurement_once(rt.context, measured) is True
+    assert _counts_measurement_once(rt.context, measured) is True
 
 
 def test_window_without_a_noted_run_reads_no_ledger_field_of_the_runtime(tmp_path):
     context = FlowContext(repo_dir=str(tmp_path), execution_branch="I-1-x/P-2-a-b/E-3-a-b/_")
 
-    with recording_test_runs(SimpleNamespace(context=context), 1):
-        note_test_run(context, None)
+    with _recording_test_runs(SimpleNamespace(context=context), 1):
+        _note_test_run(context, None)
 
     assert _test_run_logs(context) == []
 
@@ -276,7 +276,7 @@ def test_gate_run_is_stored_in_the_iteration_row_and_logged_once_without_an_addi
     rt, cache = _runtime(tmp_path), _gate_cache(mode, 12.3456)
     state = _ReviewLoopState(first_label=1, last_label=2, budget=2, iteration=1)
 
-    with recording_test_runs(rt, 1):
+    with _recording_test_runs(rt, 1):
         _attached(rt.context, cache)
         state.last_ci_status = _attached(rt.context, cache)
     record = _build_iteration_action_record(state, REVIEW_TARGET, "", "ACT-REV-1", "REV-1")
@@ -292,9 +292,9 @@ def test_gate_run_is_stored_in_the_iteration_row_and_logged_once_without_an_addi
 def test_later_iteration_that_rests_on_the_same_gate_run_counts_no_seconds_and_logs_nothing(tmp_path):
     rt, cache = _runtime(tmp_path), _gate_cache("full", 61.0)
 
-    with recording_test_runs(rt, 1):
+    with _recording_test_runs(rt, 1):
         first = _attached(rt.context, cache)
-    with recording_test_runs(rt, 2):
+    with _recording_test_runs(rt, 2):
         later = _attached(rt.context, cache)
 
     assert (first["test_seconds"], later["test_mode"], later["test_seconds"]) == (61.0, "full", 0.0)
@@ -306,9 +306,9 @@ def test_later_iteration_that_rests_on_the_same_gate_run_counts_no_seconds_and_l
 def test_only_a_run_the_gate_started_itself_costs_seconds(tmp_path, source, seconds):
     rt, cache = _runtime(tmp_path), _gate_cache("full", 61.0)
 
-    with recording_test_runs(rt, 1):
+    with _recording_test_runs(rt, 1):
         first = _attached(rt.context, cache, source)
-    with recording_test_runs(rt, 2):
+    with _recording_test_runs(rt, 2):
         later = _attached(rt.context, cache, source)
 
     assert (first["test_seconds"], later["test_seconds"]) == (seconds, 0.0)
@@ -336,7 +336,7 @@ def test_resolver_pass_without_dispositions_leaves_one_row_and_one_line_for_its_
     monkeypatch.setattr("sandbox_executor.flow.review.resolver._push_resolver_head", lambda *_a: (True, None))
     rt, target = _runtime(tmp_path), ReviewTarget(raw="feature", head_branch="feature", head_sha="old-head")
 
-    with recording_test_runs(rt, 2):
+    with _recording_test_runs(rt, 2):
         outcome = _dispatch_review_resolver(rt.context, target, 2, ResolverInput(findings=[]))
 
     assert (outcome.error, outcome.dispositions) == (None, ())

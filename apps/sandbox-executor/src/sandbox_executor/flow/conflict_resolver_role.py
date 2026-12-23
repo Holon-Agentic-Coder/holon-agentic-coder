@@ -23,10 +23,10 @@ from sandbox_executor.flow.conflict_resolver_tiers import next_tier, tier_ladder
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.dispatch import _dispatch_role
 from sandbox_executor.flow.review.test_run_record import (
-    SOURCE_CONFLICT_VERIFICATION,
-    note_test_run,
-    run_ledger_fields,
-    started_test_run,
+    _SOURCE_CONFLICT_VERIFICATION,
+    _note_test_run,
+    _run_ledger_fields,
+    _started_test_run,
 )
 from sandbox_executor.flow.target_probe import TargetProbe
 from sandbox_executor.flow.target_sync_result import CodeResolution
@@ -144,8 +144,8 @@ class _ConflictCodeResolver:
 
     def _attempt(self, attempt: _Try) -> tuple[CodeResolution, bool]:
         verdict = self._dispatch(attempt)
-        run = started_test_run(SOURCE_CONFLICT_VERIFICATION, verdict)
-        note_test_run(self.context, run)
+        run = _started_test_run(_SOURCE_CONFLICT_VERIFICATION, verdict)
+        _note_test_run(self.context, run)
         check = check_attempt(attempt.worktree, attempt.paths, attempt.before)
         if check.tampered:
             restore_error = discard_tampered(attempt.worktree, attempt.before)
@@ -157,7 +157,7 @@ class _ConflictCodeResolver:
                 return CodeResolution(False, attempt.tier, attempt.number, _bounded(f"staging failed: {error}")), False
             # why: a targeted verdict that started no test reports no test exit code, and that is never a pass.
             tested = "not measured" if self.targeted_tests and verdict.get("test_exit") is None else "passed"
-            measured = run_ledger_fields(run)
+            measured = _run_ledger_fields(run)
             return CodeResolution(True, attempt.tier, attempt.number, tested, check.test_edits, **measured), False
         detail = _describe(verdict, f"rejected edits: {check.reason}" if not check.ok else "")
         label = f"{attempt.probe.target_sha[:12]}-attempt-{attempt.number}-{attempt.tier}"

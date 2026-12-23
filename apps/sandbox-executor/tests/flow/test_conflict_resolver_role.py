@@ -11,7 +11,7 @@ from sandbox_executor.flow import conflict_resolver_role, host_remote
 from sandbox_executor.flow.conflict_resolver_attempt import ARTEFACT_DIR
 from sandbox_executor.flow.conflict_resolver_role import _ConflictCodeResolver
 from sandbox_executor.flow.context import FlowContext
-from sandbox_executor.flow.review.test_run_record import recording_test_runs
+from sandbox_executor.flow.review.test_run_record import _recording_test_runs
 from sandbox_executor.flow.target_probe import TargetProbe
 from sandbox_executor.flow.target_sync import sync_with_target
 from sandbox_executor.flow.target_sync_result import CodeResolution, CodeResolver, SyncBoundary, SyncRequest
@@ -365,7 +365,7 @@ def test_a_verification_run_inside_a_review_iteration_leaves_its_ledger_row_afte
         context=context, exec_file=str(review_ledger), review_target="feature", effective_dry_run=False
     )
 
-    with recording_test_runs(rt, 4):
+    with _recording_test_runs(rt, 4):
         result = _sync(work, dispatcher, code_resolver=_ConflictCodeResolver(context))
         assert result.status == "merged" and not review_ledger.exists()
 

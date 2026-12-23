@@ -26,10 +26,10 @@ from sandbox_executor.flow.review.streaming_dispatch import (
     _StreamingCoordinator,
 )
 from sandbox_executor.flow.review.test_run_record import (
-    SOURCE_RESOLVER_PRE_PUSH,
-    note_test_run,
-    recording_test_runs,
-    started_test_run,
+    _SOURCE_RESOLVER_PRE_PUSH,
+    _note_test_run,
+    _recording_test_runs,
+    _started_test_run,
 )
 from sandbox_executor.git import run_git
 from sandbox_executor.ledger.merged import read_merged_rows
@@ -550,12 +550,12 @@ def test_test_run_of_a_worker_resolver_lands_in_the_ledger_of_the_loop(tmp_path:
 
     def noting_pass(worker_ctx: FlowContext, _target: ReviewTarget, iteration: int, *_rest: Any) -> ResolverOutcome:
         reported = {"test_mode": "targeted", "test_seconds": 1.5}
-        note_test_run(worker_ctx, started_test_run(SOURCE_RESOLVER_PRE_PUSH, reported, iteration))
+        _note_test_run(worker_ctx, _started_test_run(_SOURCE_RESOLVER_PRE_PUSH, reported, iteration))
         return ResolverOutcome(head_sha="b" * 40, pushed=worker_ctx is ctx)
 
     monkeypatch.setattr(streaming_dispatch, "_run_resolver_pass", noting_pass)
     coord = _coordinator(ctx, _ci_inputs(_status))
-    with recording_test_runs(rt, 1):
+    with _recording_test_runs(rt, 1):
         issue = coord._resolve_issue(_Issue("issue-1", (LATE_ROW,)))
         assert not [line for line in ctx.logs if "Test run" in line]
 

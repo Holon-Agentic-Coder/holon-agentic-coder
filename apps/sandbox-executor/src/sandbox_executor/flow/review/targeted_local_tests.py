@@ -12,11 +12,11 @@ from sandbox_executor.flow.review.head_test_evidence import (
     _LocalTestOutcome,
 )
 from sandbox_executor.flow.review.test_run_record import (
-    SOURCE_TEST_GATE,
-    counts_measurement_once,
-    note_test_run,
-    run_ledger_fields,
-    started_test_run,
+    _SOURCE_TEST_GATE,
+    _counts_measurement_once,
+    _note_test_run,
+    _run_ledger_fields,
+    _started_test_run,
 )
 from sandbox_executor.flow.test_evidence import _TEST_MODES, _recorded_test_mode, _recorded_test_seconds
 
@@ -85,11 +85,11 @@ def _attach_test_run(
     started = _gate_started_run(cache, source, head)
     seconds = 0.0
     # why: a later iteration that rests on the cached result of an earlier one started no run of its own.
-    if started is not None and counts_measurement_once(context, started):
+    if started is not None and _counts_measurement_once(context, started):
         seconds = round(started.measurement.seconds or 0.0, 3)
     ci_status["test_seconds"] = seconds
     if seconds > 0:
-        note_test_run(context, started_test_run(SOURCE_TEST_GATE, ci_status, covered_by_action_row=True))
+        _note_test_run(context, _started_test_run(_SOURCE_TEST_GATE, ci_status, covered_by_action_row=True))
 
 
 def _iteration_test_run(ci_status: Mapping[str, Any]) -> dict[str, Any]:
@@ -101,7 +101,7 @@ def _iteration_test_run(ci_status: Mapping[str, Any]) -> dict[str, Any]:
     # why: module pin; a row without the two fields reads as "no run started here".
     if mode is None or seconds <= 0:
         return {}
-    return run_ledger_fields(started_test_run(SOURCE_TEST_GATE, ci_status))
+    return _run_ledger_fields(_started_test_run(_SOURCE_TEST_GATE, ci_status))
 
 
 def _resolver_test_summary(

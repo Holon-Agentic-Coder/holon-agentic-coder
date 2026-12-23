@@ -12,10 +12,10 @@ from sandbox_executor.flow.test_evidence import _recorded_test_mode, _recorded_t
 from sandbox_executor.ledger import generate_action_id
 from sandbox_executor.ledger.order import utc_now_z
 
-SOURCE_TEST_GATE = "test_gate"
-SOURCE_RESOLVER_PRE_PUSH = "resolver_pre_push"
-SOURCE_CONSOLIDATED_TREE = "consolidated_tree"
-SOURCE_CONFLICT_VERIFICATION = "conflict_verification"
+_SOURCE_TEST_GATE = "test_gate"
+_SOURCE_RESOLVER_PRE_PUSH = "resolver_pre_push"
+_SOURCE_CONSOLIDATED_TREE = "consolidated_tree"
+_SOURCE_CONFLICT_VERIFICATION = "conflict_verification"
 
 _WINDOW_ATTR = "_review_test_run_window"
 _COUNTED_MEASUREMENTS_ATTR = "_review_test_run_counted_measurements"
@@ -24,7 +24,7 @@ _SECONDS_DECIMALS = 3
 
 
 @dataclass(frozen=True)
-class StartedTestRun:
+class _StartedTestRun:
     source: str
     mode: str
     seconds: float
@@ -35,7 +35,7 @@ class StartedTestRun:
 @dataclass
 class _RecordingWindow:
     iteration: int
-    runs: list[StartedTestRun] = field(default_factory=list)
+    runs: list[_StartedTestRun] = field(default_factory=list)
 
 
 class _IterationLedger(Protocol):
@@ -45,9 +45,9 @@ class _IterationLedger(Protocol):
     effective_dry_run: bool
 
 
-def started_test_run(
+def _started_test_run(
     source: str, reported: Mapping[str, Any], iteration: int | None = None, *, covered_by_action_row: bool = False
-) -> StartedTestRun | None:
+) -> _StartedTestRun | None:
     mode = _recorded_test_mode(reported.get("test_mode"))
     seconds = _recorded_test_seconds(reported.get("test_seconds"))
     if mode is None or seconds is None:
@@ -55,27 +55,27 @@ def started_test_run(
     # why: a targeted pass that selected no test started no process, so it is not a run.
     if reported.get("test_run_error") and seconds <= 0:
         return None
-    return StartedTestRun(source, mode, round(seconds, _SECONDS_DECIMALS), iteration, covered_by_action_row)
+    return _StartedTestRun(source, mode, round(seconds, _SECONDS_DECIMALS), iteration, covered_by_action_row)
 
 
-def run_ledger_fields(run: StartedTestRun | None) -> dict[str, Any]:
+def _run_ledger_fields(run: _StartedTestRun | None) -> dict[str, Any]:
     return {} if run is None else {"test_mode": run.mode, "test_seconds": run.seconds}
 
 
-def mode_and_seconds_text(reported: Mapping[str, Any]) -> str:
+def _mode_and_seconds_text(reported: Mapping[str, Any]) -> str:
     seconds = _recorded_test_seconds(reported.get("test_seconds"))
     measured = _NOT_MEASURED if seconds is None else f"{seconds:.{_SECONDS_DECIMALS}f}"
     return f"test_mode={reported.get('test_mode')}, test_seconds={measured}"
 
 
-def started_test_run_line(run: StartedTestRun, iteration: int | None) -> str:
-    measured = mode_and_seconds_text(run_ledger_fields(run))
+def _started_test_run_line(run: _StartedTestRun, iteration: int | None) -> str:
+    measured = _mode_and_seconds_text(_run_ledger_fields(run))
     if iteration is None:
         return f"[Test Run] source {run.source}, {measured}."
     return f"[Review Loop] Test run: iteration {iteration}, source {run.source}, {measured}."
 
 
-def _additive_test_run_row(review_target: str, iteration: int, run: StartedTestRun) -> dict[str, Any]:
+def _additive_test_run_row(review_target: str, iteration: int, run: _StartedTestRun) -> dict[str, Any]:
     # why: the row records that a run happened and what it cost; whether the tests passed stays on the rows
     # why: that already say so.
     return {
@@ -89,7 +89,7 @@ def _additive_test_run_row(review_target: str, iteration: int, run: StartedTestR
         "action_origin": "pr_review",
         "review_iteration": iteration,
         "test_run_source": run.source,
-        **run_ledger_fields(run),
+        **_run_ledger_fields(run),
         "labels": ["review", "test-run", f"iteration-{iteration}"],
         "created_at": utc_now_z(),
     }
@@ -103,14 +103,14 @@ def _open_window(context: FlowContext) -> _RecordingWindow | None:
 def _record_collected_runs(rt: _IterationLedger, window: _RecordingWindow) -> None:
     for run in window.runs:
         iteration = window.iteration if run.iteration is None else run.iteration
-        rt.context.log(started_test_run_line(run, iteration))
+        rt.context.log(_started_test_run_line(run, iteration))
         if run.covered_by_action_row or rt.effective_dry_run:
             continue
         record_review_action(rt.context, rt.exec_file, _additive_test_run_row(rt.review_target, iteration, run))
 
 
 @contextlib.contextmanager
-def recording_test_runs(rt: _IterationLedger, iteration: int) -> Generator[None]:
+def _recording_test_runs(rt: _IterationLedger, iteration: int) -> Generator[None]:
     context = rt.context
     previous = getattr(context, _WINDOW_ATTR, None)
     window = _RecordingWindow(iteration)
@@ -122,12 +122,12 @@ def recording_test_runs(rt: _IterationLedger, iteration: int) -> Generator[None]
         _record_collected_runs(rt, window)
 
 
-def note_test_run(context: FlowContext, run: StartedTestRun | None) -> None:
+def _note_test_run(context: FlowContext, run: _StartedTestRun | None) -> None:
     if run is None:
         return
     window = _open_window(context)
     if window is None:
-        context.log(started_test_run_line(run, run.iteration))
+        context.log(_started_test_run_line(run, run.iteration))
         return
     # why: the gate attaches its evidence more than once per iteration, and that is still one run.
     if run.covered_by_action_row and run in window.runs:
@@ -135,7 +135,7 @@ def note_test_run(context: FlowContext, run: StartedTestRun | None) -> None:
     window.runs.append(run)
 
 
-def join_recording_window(loop_context: FlowContext, worker_context: FlowContext) -> None:
+def _join_recording_window(loop_context: FlowContext, worker_context: FlowContext) -> None:
     # why: the worker context is a copy, and a copy drops attributes set after construction; the window is read
     # why: only after the worker pool has finished, so appending from worker threads is safe.
     window = _open_window(loop_context)
@@ -143,7 +143,7 @@ def join_recording_window(loop_context: FlowContext, worker_context: FlowContext
         setattr(worker_context, _WINDOW_ATTR, window)
 
 
-def counts_measurement_once(context: FlowContext, measured: object) -> bool:
+def _counts_measurement_once(context: FlowContext, measured: object) -> bool:
     window = _open_window(context)
     if window is None:
         return True

@@ -180,6 +180,7 @@ class SlotOrchestrator:
         return build_status_payload(
             slots=status_slots(rows, self._running, self._draining, self._state_dir),
             queue=status_queue(state.remaining, state.skipped),
+            launch_refusals=self._launch_refusals.split_held(unparked, cards_by_id, now)[1],
         )
 
     def _queued_entries(self, raw_cards: Iterable[dict[str, object]]) -> list[WorkEntry]:

@@ -6,14 +6,17 @@ from pathlib import Path
 
 from sandbox_executor.orchestration.slot_card_launcher import newest_launch_capture
 from sandbox_executor.orchestration.slot_card_parking import (
+    DEFAULT_CARD_MAX_ATTEMPTS,
     CardAttempt,
     CardFailure,
+    CardParkingState,
     SlotCardParking,
     card_input_fingerprint,
 )
 from sandbox_executor.orchestration.slot_lifecycle import REASON_LAUNCH_REFUSED
 from sandbox_executor.orchestration.slot_redraft import IntentReadiness
 from sandbox_executor.orchestration.slot_stage_runner import CardStages
+from sandbox_executor.orchestration.slot_status import WaitingEntry
 from sandbox_executor.orchestration.work_queue import WorkEntry
 
 LAUNCH_REFUSALS_DIR = "launch-refusals"
@@ -52,6 +55,17 @@ def refusal_detail(captured_text: str, child_env: Mapping[str, str]) -> str:
     return detail[-REFUSAL_DETAIL_MAX_CHARS:] or REASON_LAUNCH_REFUSED
 
 
+def _held_reason(record: CardParkingState | None) -> str:
+    # why: another process can clear the record between the held check and this read
+    if record is None:
+        return REASON_LAUNCH_REFUSED
+    hold = "parked" if record.attempts >= DEFAULT_CARD_MAX_ATTEMPTS else "backing off"
+    parts = [REASON_LAUNCH_REFUSED, f"attempt {record.attempts} of {DEFAULT_CARD_MAX_ATTEMPTS}", hold]
+    if record.detail not in ("", REASON_LAUNCH_REFUSED):
+        parts.append(record.detail)
+    return "; ".join(parts)
+
+
 class SlotLaunchRefusals:
     def __init__(
         self,
@@ -83,9 +97,13 @@ class SlotLaunchRefusals:
 
     def split_held(
         self, entries: Iterable[WorkEntry], cards_by_id: Mapping[str, Mapping[str, object]], now: float
-    ) -> tuple[list[WorkEntry], list[WorkEntry]]:
+    ) -> tuple[list[WorkEntry], tuple[WaitingEntry, ...]]:
         launchable, held = self._store.filter_unparked(entries, cards_by_id, self._readiness, now)
-        return launchable, held
+        records = self._store.load()
+        held_rows = tuple(
+            WaitingEntry(entry.entry_id, entry.pick_class, _held_reason(records.get(entry.entry_id))) for entry in held
+        )
+        return launchable, held_rows
 
     def _echoed_capture(self, attempt: CardAttempt) -> str:
         capture = newest_launch_capture(self._state_dir, attempt.row.slot_id, attempt.entry.entry_id)

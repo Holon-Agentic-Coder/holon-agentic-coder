@@ -15,6 +15,7 @@ from sandbox_executor.orchestration.slot_card_parking import (
     DEFAULT_CARD_MAX_ATTEMPTS,
     SlotCardParking,
 )
+from sandbox_executor.orchestration.slot_gate import close_slots
 from sandbox_executor.orchestration.slot_launch_refusal import (
     CAUSE_LAUNCH_REFUSED,
     LAUNCH_REFUSALS_DIR,
@@ -23,6 +24,7 @@ from sandbox_executor.orchestration.slot_launch_refusal import (
 )
 from sandbox_executor.orchestration.slot_launcher import LaunchedChild, SubprocessLauncher
 from sandbox_executor.orchestration.slot_orchestrator import OrchestratorSeams, SlotOrchestrator
+from sandbox_executor.orchestration.slot_status import SlotStateRow, WaitingEntry, build_status_payload
 from sandbox_executor.orchestration.slot_table import SlotRow
 from sandbox_executor.orchestration.work_queue import WorkEntry
 from tests.orchestration.slot_rigs import SlotRig
@@ -30,6 +32,11 @@ from tests.orchestration.slot_rigs import SlotRig
 _CARD = "42"
 _SLOT = "slot-1"
 _PAST_BACK_OFF = DEFAULT_CARD_BACKOFF_SECONDS + 1.0
+_REFUSAL = "flow: coverage record refused"
+
+
+def _queued(reason: str) -> list[dict[str, str]]:
+    return [{"entry_id": _CARD, "pick_class": "launch_ready", "reason": reason}]
 
 
 @dataclass
@@ -262,3 +269,53 @@ def test_a_refused_plain_launch_records_no_card_failure(harness: _Harness) -> No
     assert [row["outcome"] for row in harness.ledger_rows("launch")] == ["failed", "failed"]
     assert harness.stage_rows("launch", "park") == []
     assert not (harness.state_dir / LAUNCH_REFUSALS_DIR).exists()
+
+
+def test_the_pass_that_refuses_a_launch_lists_the_card_and_is_not_all_idle(harness: _Harness) -> None:
+    payload = harness.pass_after()
+    assert payload["queue"] == _queued(f"launch refused; attempt 1 of 3; backing off; {_REFUSAL}")
+    assert payload["all_idle"] is False
+    assert payload["slots"] == [{"slot_id": _SLOT, "state": "open", "entry_id": "", "runner_class": "local"}]
+
+
+def test_a_later_pass_lists_the_card_as_backing_off_and_then_as_parked(harness: _Harness) -> None:
+    harness.pass_after()
+    backing_off = harness.pass_after(1.0)
+    assert backing_off["queue"] == _queued(f"launch refused; attempt 1 of 3; backing off; {_REFUSAL}")
+    assert backing_off["all_idle"] is False
+    harness.pass_after(_PAST_BACK_OFF)
+    reaching_the_cap = harness.pass_after(_PAST_BACK_OFF)
+    parked = harness.pass_after(_PAST_BACK_OFF)
+    assert (
+        reaching_the_cap["queue"] == parked["queue"] == _queued(f"launch refused; attempt 3 of 3; parked; {_REFUSAL}")
+    )
+    assert (reaching_the_cap["all_idle"], parked["all_idle"]) == (False, False)
+    assert harness.spawn.launches == DEFAULT_CARD_MAX_ATTEMPTS
+
+
+def test_a_card_whose_refusal_was_cleared_is_listed_as_waiting_again(harness: _Harness) -> None:
+    harness.pass_after()
+    close_slots(harness.state_dir, [_SLOT])
+    harness.cards[0]["body"] = "v2"
+    payload = harness.pass_after(1.0)
+    assert payload["queue"] == _queued("waiting")
+    assert payload["all_idle"] is True
+    assert harness.refusal_store().load() == {}
+    assert harness.spawn.launches == 1
+
+
+def test_held_cards_join_the_queue_and_clear_all_idle_in_the_status_payload() -> None:
+    slots = (SlotStateRow("slot-1", "open"),)
+    waiting = (WaitingEntry("41", "launch_ready", "waiting"),)
+    held = (WaitingEntry(_CARD, "launch_ready", "launch refused"),)
+    assert build_status_payload(slots=slots, queue=waiting) == {
+        "slots": [{"slot_id": "slot-1", "state": "open", "entry_id": "", "runner_class": ""}],
+        "queue": [{"entry_id": "41", "pick_class": "launch_ready", "reason": "waiting"}],
+        "all_idle": True,
+    }
+    with_held = build_status_payload(slots=slots, queue=waiting, launch_refusals=held)
+    assert with_held["queue"] == [
+        {"entry_id": "41", "pick_class": "launch_ready", "reason": "waiting"},
+        {"entry_id": _CARD, "pick_class": "launch_ready", "reason": "launch refused"},
+    ]
+    assert with_held["all_idle"] is False

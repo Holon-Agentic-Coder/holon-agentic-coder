@@ -96,11 +96,14 @@ def test_violations_cover_both_source_roots_in_path_order(work: Path) -> None:
 
 
 def test_a_textual_conflict_is_reported_without_violations(work: Path) -> None:
-    head = commit_on(work, FLOW_BRANCH, {"README.md": "flow\n", FEATURE: LINE * 8}, "edit readme")
-    commit_on(work, "main", {"README.md": "main\n", MODULE_BUDGET_CONFIG: _budgets(5)}, "edit readme on main")
+    flow_files = {"README.md": "flow\n", FEATURE: LINE * 8, LEGACY: LINE * 3 + "flow = 1\n"}
+    main_files = {"README.md": "main\n", MODULE_BUDGET_CONFIG: _budgets(5), LEGACY: "main = 1\n" + LINE * 3}
+    head = commit_on(work, FLOW_BRANCH, flow_files, "edit readme")
+    commit_on(work, "main", main_files, "edit readme on main")
     result = evaluate_merged_budget(str(work), BASE, head)
     assert (result.status, result.head_sha, result.violations, result.rerun_from) == ("conflict", head, (), None)
     assert "README.md" in result.detail
+    assert LEGACY not in result.detail
 
 
 @pytest.mark.parametrize("bad_ref", ["no-such-ref", "--output=leak.txt", "^origin/main", "", " "])
@@ -209,9 +212,10 @@ def test_one_failing_pr_does_not_stop_the_others(work: Path) -> None:
     assert "3 (1 clean, 1 stale_budget, 0 conflict, 1 error)" in report.summary
 
 
-def test_a_change_to_a_custom_configuration_triggers_the_recheck(work: Path) -> None:
+@pytest.mark.parametrize("config_path", ["custom.json", "./custom.json"])
+def test_a_change_to_a_custom_configuration_triggers_the_recheck(work: Path, config_path: str) -> None:
     commit_on(work, "main", {"custom.json": _budgets(1)}, "add custom budget")
-    report = recheck_open_prs(str(work), BASE, [(1, FLOW_BRANCH)], OLD_BASE, "custom.json")
+    report = recheck_open_prs(str(work), BASE, [(1, FLOW_BRANCH)], OLD_BASE, config_path)
     assert report.changed_paths == ("custom.json",)
     assert report.results[0].status == "stale_budget"
 

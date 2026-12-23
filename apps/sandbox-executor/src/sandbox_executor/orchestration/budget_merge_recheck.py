@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import os
+import posixpath
 import re
 from collections import Counter
 from collections.abc import Sequence
@@ -94,10 +96,13 @@ def changed_hygiene_paths(
 
 
 def _write_merged_tree(repo_dir: str, base_commit: str, head_commit: str) -> str:
-    merged = run_git(["merge-tree", "--write-tree", base_commit, head_commit], cwd=repo_dir, check=False)
+    # why: git translates its merge messages, and the filter below matches the English text
+    env = {**os.environ, "LC_ALL": "C"}
+    merged = run_git(["merge-tree", "--write-tree", base_commit, head_commit], cwd=repo_dir, check=False, env=env)
     if merged.returncode == 1:
-        # why: git prints the conflicted entries, an empty line, then one message per conflict
-        messages = merged.stdout.partition("\n\n")[2].splitlines()
+        # why: after an empty line git prints its messages, which also name files that merged cleanly
+        printed = merged.stdout.partition("\n\n")[2].splitlines()
+        messages = [message for message in printed if not message.startswith("Auto-merging ")]
         raise _MergeConflictError("; ".join(messages) or "the merge has conflicts")
     if merged.returncode != 0:
         raise RecheckError(f"git merge-tree exited with code {merged.returncode}: {merged.stderr.strip()}")
@@ -220,6 +225,8 @@ def recheck_open_prs(
     old_base: str | None = None,
     config_path: str = MODULE_BUDGET_CONFIG,
 ) -> RecheckReport:
+    # why: git reports changed paths in normalised form, so './custom.json' would never match one
+    config_path = posixpath.normpath(config_path)
     changed: tuple[str, ...] = ()
     if old_base is not None:
         changed = changed_hygiene_paths(repo_dir, old_base, base_ref, (*DEFAULT_HYGIENE_CONFIG_PATHS, config_path))

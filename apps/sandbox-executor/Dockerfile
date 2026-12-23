@@ -78,9 +78,13 @@ ARG SOURCE_COMMIT=unknown
 LABEL org.holon.source-commit="${SOURCE_COMMIT}"
 
 FROM holon-base AS agent-antigravity
+# why: the installer URL has no version, so the checksum is the version pin.
+ARG ANTIGRAVITY_INSTALL_SHA256=588bcc376fb7c3ba60f3720bccb3c431644e1e19aebffb32db2be857dcbd15d5
 RUN --mount=type=cache,id=uv-antigravity,uid=1000,gid=1000,target=/home/holon/.cache/uv \
     --mount=type=cache,id=npm-antigravity,uid=1000,gid=1000,target=/home/holon/.npm \
-    curl --proto '=https' --tlsv1.2 -fsSL --compressed https://antigravity.google/cli/install.sh -o /tmp/install.sh && bash /tmp/install.sh && rm -f /tmp/install.sh
+    curl --proto '=https' --tlsv1.2 -fsSL --compressed https://antigravity.google/cli/install.sh -o /tmp/install.sh && \
+    echo "${ANTIGRAVITY_INSTALL_SHA256}  /tmp/install.sh" | sha256sum -c - && \
+    bash /tmp/install.sh && rm -f /tmp/install.sh
 ARG SOURCE_COMMIT=unknown
 LABEL org.holon.source-commit="${SOURCE_COMMIT}"
 

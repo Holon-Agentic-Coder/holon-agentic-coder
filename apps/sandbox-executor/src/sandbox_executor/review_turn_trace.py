@@ -57,17 +57,13 @@ def log_scoped_inputs(scratch: str, inputs: ScopedInputs) -> None:
         ("addressed findings", inputs.finding_ids),
     )
     listed = "; ".join(f"{name}: {', '.join(map(_safe_text, items)) or 'none'}" for name, items in groups)
-    _emit(f"{_reviewer_label(scratch)} scoped inputs: {listed}")
+    _emit(scratch, f"scoped inputs: {listed}")
 
 
 def log_scoped_turns(scratch: str, turns: Sequence[TurnResult]) -> None:
     for number, turn in enumerate(turns, start=1):
         for line in _turn_lines(turn):
-            _emit(f"{_reviewer_label(scratch)} turn {number} {line}")
-
-
-def _reviewer_label(scratch: str) -> str:
-    return Path(scratch).name.replace("-", " ").capitalize()
+            _emit(scratch, f"turn {number} {line}")
 
 
 def _turn_lines(turn: TurnResult) -> Iterator[str]:
@@ -76,11 +72,12 @@ def _turn_lines(turn: TurnResult) -> Iterator[str]:
     if not calls:
         yield f"summary: commands not measured, the runner reported no tool events; {ending}"
         return
-    yield f"summary: {len(calls)} tool calls, {_summed_seconds(calls):.3f}s measured; {ending}"
+    seconds = [_measured_seconds(call) or 0.0 for call in calls]
+    yield f"summary: {len(calls)} tool calls, {sum(seconds):.3f}s measured; {ending}"
     for position, call in enumerate(calls[:MAX_LOGGED_CALLS], start=1):
         yield f"call {position}/{len(calls)}: {_call_text(call)}"
-    if unlisted := calls[MAX_LOGGED_CALLS:]:
-        yield f"calls not listed: {len(unlisted)}, {_summed_seconds(unlisted):.3f}s measured"
+    if unlisted := seconds[MAX_LOGGED_CALLS:]:
+        yield f"calls not listed: {len(unlisted)}, {sum(unlisted):.3f}s measured"
 
 
 def _ending(turn: TurnResult) -> str:
@@ -103,10 +100,6 @@ def _measured_seconds(call: Mapping[str, Any]) -> float | None:
     return float(seconds) if isinstance(seconds, (int, float)) and not isinstance(seconds, bool) else None
 
 
-def _summed_seconds(calls: Sequence[Mapping[str, Any]]) -> float:
-    return sum(_measured_seconds(call) or 0.0 for call in calls)
-
-
 # why: an agent chose this text, so it is redacted before the cut, and a newline or escape in it cannot forge a line.
 def _safe_text(text: str) -> str:
     redacted = redact_command_args([text])[0]
@@ -115,7 +108,8 @@ def _safe_text(text: str) -> str:
 
 
 # why: the review-loop container configures no log handler, so its stdout is what reaches the flow log.
-def _emit(message: str) -> None:
-    logger.info("%s", message)
+def _emit(scratch: str, message: str) -> None:
+    line = f"{Path(scratch).name.replace('-', ' ').capitalize()} {message}"
+    logger.info("%s", line)
     if not logger.hasHandlers():
-        print(f"{datetime.now(UTC):%Y-%m-%dT%H:%M:%SZ} {message}", flush=True)
+        print(f"{datetime.now(UTC):%Y-%m-%dT%H:%M:%SZ} {line}", flush=True)

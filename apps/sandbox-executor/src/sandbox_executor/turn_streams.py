@@ -34,14 +34,10 @@ _WHOLE_MESSAGE_TYPES = {"assistant", "user"}
 _SSE_KEEPALIVE_EVENTS = {"event: ping", "event: keep-alive", "event: keepalive", "event: heartbeat"}
 
 
-def _is_hosted_event(payload: Mapping[str, Any]) -> bool:
-    return isinstance(payload.get("session_id"), str) and isinstance(payload.get("type"), str)
-
-
 def _json_event_kind(payload: Mapping[str, Any]) -> str:
     # why: a hosted event is a whole message, so the silence after it is thinking; as text it would start the short
     # why: stall window and stop a healthy turn.
-    if _is_hosted_event(payload):
+    if isinstance(payload.get("session_id"), str) and isinstance(payload.get("type"), str):
         return "tool_call" if payload["type"] in _WHOLE_MESSAGE_TYPES else "keep_alive"
     su, delta, block = payload.get("step_update"), payload.get("delta"), payload.get("content_block")
     raw = (

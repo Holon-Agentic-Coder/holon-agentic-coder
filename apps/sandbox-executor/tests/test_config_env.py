@@ -19,7 +19,7 @@ from sandbox_executor.config_env_keys import HOST_SET_KEYS
 from sandbox_executor.scaffold import init_project
 
 from tests.leak_assertions import assert_no_fragment, make_probe
-from tests.shallow_wrapper_helpers import checked_git
+from tests.process_helpers import checked_git
 
 PACKAGE = pathlib.Path(__file__).resolve().parent.parent
 SOURCE = PACKAGE / "src" / "sandbox_executor"

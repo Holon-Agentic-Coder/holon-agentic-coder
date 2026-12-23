@@ -178,11 +178,8 @@ class FakeGitHub:
     def pr_head_sha(self, target: str, timeout: float = 60) -> str | None:
         return None if self._call("pr_head_sha", target, timeout) or not target or timeout <= 0 else self.head_sha
 
-    def rerun_run(self, run_id: str, timeout: float = 30.0) -> bool:
-        return not self._call("rerun_run", run_id, timeout) and self.rerun_ok
-
-    def rerun_failed(self, run_id: str, timeout: float = 60) -> bool:
-        return not self._call("rerun_failed", run_id, timeout) and self.rerun_ok
+    def rerun_run(self, run_id: str, timeout: float | None = None, *, failed_only: bool = False) -> bool:
+        return not self._call("rerun_run", run_id, timeout, failed_only) and self.rerun_ok
 
     def gh(self, args: list[str], cwd: str | None = None, *, timeout: float = 120) -> subprocess.CompletedProcess[str]:
         self.calls.append(("gh", (list(args), cwd)))

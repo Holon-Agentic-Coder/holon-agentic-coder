@@ -10,7 +10,7 @@ from sandbox_executor.entrypoint.executor import pre_push
 from sandbox_executor.entrypoint.executor.pre_push import PrePushPublisher
 from sandbox_executor.git import GitRepository
 
-from tests.shallow_wrapper_helpers import checked_git
+from tests.process_helpers import checked_git
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[3]
 CHECKER_MODULES = (

@@ -12,7 +12,7 @@ from sandbox_executor.worktree_head import (
     restore_branch,
 )
 
-from tests.shallow_wrapper_helpers import checked_git
+from tests.process_helpers import checked_git
 
 BRANCH = "I-1-x/P-2-y/E-3-z/_"
 LEDGER = Path("holon-knowledge") / "ledger" / "executions.jsonl"

@@ -19,7 +19,7 @@ from sandbox_executor.git import EMPTY_DIFF_FAILURE_REASON, EMPTY_DIFF_STATUS
 from sandbox_executor.knowledge import ActionIndexDatabase, compute_context_fingerprint
 
 from tests.flow.lookup_patch import _CallSpy
-from tests.shallow_wrapper_helpers import checked_git
+from tests.process_helpers import checked_git
 
 
 class TestStage3PartialResumeDispatch:

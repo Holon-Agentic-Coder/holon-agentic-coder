@@ -120,13 +120,6 @@ def _parse_created_pr_number(result: GhResult) -> int | None:
     return int(match.group(1)) if match else None
 
 
-def _rerun_accepted(run_id: str, result: GhResult) -> bool:
-    if not result.ok:
-        reason = result.stderr.strip() or result.error or _RERUN_REFUSED_WITHOUT_REASON
-        logger.warning("gh run rerun %s failed (exit %s): %s", run_id, result.returncode, reason)
-    return result.ok
-
-
 class GitHubAdapter(GitForge):
     def __init__(
         self,
@@ -222,13 +215,14 @@ class GitHubAdapter(GitForge):
         created = self.gh_result(_build_pr_create_args(branch, base, title, body, draft=draft), PR_TIMEOUT_SECONDS)
         return "create", _parse_created_pr_number(created), created
 
-    def rerun_failed(self, run_id: str, timeout: float = PR_TIMEOUT_SECONDS) -> bool:
-        result = self.gh_result(["run", "rerun", run_id, "--failed"], timeout)
-        return _rerun_accepted(run_id, result)
-
-    def rerun_run(self, run_id: str, timeout: float = RERUN_RUN_TIMEOUT_SECONDS) -> bool:
-        result = self.gh_result(["run", "rerun", run_id], timeout)
-        return _rerun_accepted(run_id, result)
+    def rerun_run(self, run_id: str, timeout: float | None = None, *, failed_only: bool = False) -> bool:
+        args = ["run", "rerun", run_id, *(["--failed"] if failed_only else [])]
+        default_timeout = PR_TIMEOUT_SECONDS if failed_only else RERUN_RUN_TIMEOUT_SECONDS
+        result = self.gh_result(args, default_timeout if timeout is None else timeout)
+        if not result.ok:
+            reason = result.stderr.strip() or result.error or _RERUN_REFUSED_WITHOUT_REASON
+            logger.warning("gh run rerun %s failed (exit %s): %s", run_id, result.returncode, reason)
+        return result.ok
 
     def gh(
         self, args: list[str], cwd: str | None = None, *, timeout: float = MERGE_TIMEOUT_SECONDS

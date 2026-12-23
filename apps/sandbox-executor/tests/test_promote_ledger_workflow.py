@@ -8,7 +8,7 @@ import pytest
 
 from scripts.self_explaining_comments import find_comments_and_docstrings
 from tests.git_global_isolation import isolate_git_global_config
-from tests.shallow_wrapper_helpers import checked_git
+from tests.process_helpers import checked_git
 from tests.test_workflow_triggers import parse_triggers
 
 _KEY = re.compile(r"^([A-Za-z0-9_-]+):\s*(.*)$")

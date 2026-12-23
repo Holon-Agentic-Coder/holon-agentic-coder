@@ -15,6 +15,7 @@ from tests.flow.github.fake_github import (
     merge_view,
 )
 from tests.flow.lookup_patch import patch_lookup_sites
+from tests.process_helpers import checked_git
 from tests.review_loop_stubs import (
     _GREEN_CI,
     EXEC_TARGET,
@@ -26,7 +27,6 @@ from tests.review_loop_stubs import (
     _rows,
     ledger_rows,
 )
-from tests.shallow_wrapper_helpers import checked_git
 from tests.test_review_loop import (
     _loop,
     _prepared,

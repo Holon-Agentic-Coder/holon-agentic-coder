@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 from sandbox_executor import git_flow, git_flow_worktrees
 
-from tests.shallow_wrapper_helpers import checked_git
+from tests.process_helpers import checked_git
 from tests.worktree_repo_templates import build_primary_with_remote, copy_of
 
 MOUNT = "/sandbox/workspace"

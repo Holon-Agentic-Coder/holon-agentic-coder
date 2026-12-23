@@ -31,7 +31,7 @@ from sandbox_executor.git_flow_worktrees import ensure_flow_worktree_off_default
 from sandbox_executor.launcher import coherence as coherence_module
 from sandbox_executor.launcher.coherence import FlowProxyChoice
 
-from tests.shallow_wrapper_helpers import checked_git
+from tests.process_helpers import checked_git
 from tests.worktree_fixtures import assert_flow_siblings
 from tests.worktree_repo_templates import build_checkout_behind_origin, copy_of
 

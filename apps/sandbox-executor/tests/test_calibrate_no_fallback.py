@@ -22,8 +22,8 @@ from sandbox_executor.ledger import read_merged_rows, read_merged_text
 
 from tests.calibrate_scenarios import build_no_fallback_repo, clone_flow_pair, own_path_copy, run_guarded_template
 from tests.flow.sleep_patch import scoped_sleep_patch
+from tests.process_helpers import checked_git
 from tests.repo_templates import shared_template
-from tests.shallow_wrapper_helpers import checked_git
 
 EXECUTION_BRANCH = "I-100-intent/P-200-plan/E-300-exec/_"
 CALIBRATED_BRANCH = "I-100-intent/P-200-plan/E-300-exec/calibrated"

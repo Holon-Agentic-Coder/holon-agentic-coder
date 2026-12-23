@@ -31,7 +31,6 @@ from sandbox_executor.review_ensemble_support import (
     _clear_iteration,
     _command_builder,
     _contained_path,
-    _has_reviewer_objection,
     _iteration_dir_rel,
     _kept_from_partial_pass,
     _log_turn_completion,
@@ -91,8 +90,6 @@ __all__ = [
     "run_ensemble",
     "run_reviewer",
 ]
-
-_any_reviewer_objects = _has_reviewer_objection
 
 logger = logging.getLogger(__name__)
 

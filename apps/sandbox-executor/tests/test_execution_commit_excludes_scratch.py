@@ -23,7 +23,7 @@ from tests.executor_fixtures import (
     _agent_turns_use_run_cmd,  # noqa: F401  (autouse fixture)
     _workspace_is_mounted,  # noqa: F401  (autouse fixture)
 )
-from tests.shallow_wrapper_helpers import checked_git
+from tests.process_helpers import checked_git
 from tests.test_repository_hygiene import LOCAL_NOTES_DIR
 
 

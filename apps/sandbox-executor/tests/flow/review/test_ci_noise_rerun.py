@@ -380,8 +380,7 @@ class _Pipeline:
         self.dispatches: list[tuple[str, str]] = []
         self.github = SimpleNamespace(
             available=True,
-            rerun_run=lambda run_id: self._dispatched("run", run_id),
-            rerun_failed=lambda run_id: self._dispatched("failed", run_id),
+            rerun_run=lambda run_id, *, failed_only=False: self._dispatched("failed" if failed_only else "run", run_id),
         )
         self.probe = lambda: dict(self.after if self.dispatches else self.before)
 
@@ -443,7 +442,7 @@ def test_noise_beside_a_defect_is_rerun_while_the_defect_goes_to_the_resolver(tm
 
 def test_noise_beside_a_defect_that_cannot_be_rerun_stays_with_the_defect(tmp_path: Path) -> None:
     ctx, pipeline = _ctx(tmp_path), _Pipeline([_failed("test", "11"), _failed("timing", "12")])
-    pipeline.github.rerun_failed = lambda run_id: False
+    pipeline.github.rerun_run = lambda run_id, *, failed_only=False: False
     after = pipeline.judge(ctx)
     assert after.ci_finding and defect_check_names(ctx, HEAD, ["test", "timing"]) == ["test", "timing"]
     last = _last_routing(ctx) or {}
@@ -595,8 +594,7 @@ class _AttemptPipeline:
         self.dispatches: list[tuple[str, str]] = []
         self.github = SimpleNamespace(
             available=True,
-            rerun_run=lambda run_id: self._dispatch("run", run_id),
-            rerun_failed=lambda run_id: self._dispatch("failed", run_id),
+            rerun_run=lambda run_id, *, failed_only=False: self._dispatch("failed" if failed_only else "run", run_id),
         )
 
     def _dispatch(self, kind: str, run_id: str) -> bool:

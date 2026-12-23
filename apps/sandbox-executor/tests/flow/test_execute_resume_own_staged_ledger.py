@@ -21,7 +21,7 @@ from tests.flow.test_execute_resume_salvage_before_sync import (
     _write,
 )
 from tests.ledger_conflict_repos import FLOW_BRANCH
-from tests.shallow_wrapper_helpers import assert_log_lines
+from tests.process_helpers import assert_log_lines
 
 FRAGMENT = "holon-knowledge/ledger/pending/executions/I-1-x.jsonl"
 PLAN_SIDE_ROW = '{"execution_id": "E-0-plan", "status": "planned"}\n'

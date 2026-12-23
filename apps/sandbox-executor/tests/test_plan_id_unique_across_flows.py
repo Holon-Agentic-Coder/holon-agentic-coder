@@ -12,7 +12,7 @@ from sandbox_executor.naming import GENERATION_TICKER, StageIdCollisionError, pa
 from sandbox_executor.plan_paths import PLAN_FILE_PATTERN, plan_file_rel
 from sandbox_executor.ref_names import RefTooLongError, ensure_stage_segment_fits
 
-from tests.shallow_wrapper_helpers import checked_git
+from tests.process_helpers import checked_git
 
 SEQ = 1795000000
 AGENT_MODEL = ("claude-agent", "claude-opus-5-5")

@@ -13,8 +13,8 @@ from sandbox_executor.knowledge import ledger_sync
 from tests.flow.helpers import _git
 from tests.flow.stage_templates import DEFAULT_SPEC, AgentsSpec, StageStart, StageTemplates, _point_consult_at
 from tests.gh_probe_stub import stubbed_mergeability_read
+from tests.process_helpers import checked_git
 from tests.repo_templates import copy_template, shared_template
-from tests.shallow_wrapper_helpers import checked_git
 
 
 @pytest.fixture(autouse=True)

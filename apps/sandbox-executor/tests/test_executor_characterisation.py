@@ -18,7 +18,7 @@ from sandbox_executor.ledger import read_merged_rows_at_ref
 from sandbox_executor.turns import TurnResult
 
 from tests.git_global_isolation import isolate_git_global_config
-from tests.shallow_wrapper_helpers import checked_git
+from tests.process_helpers import checked_git
 
 PLAN = "I-456/P-123/_"
 

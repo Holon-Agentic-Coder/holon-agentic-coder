@@ -16,6 +16,7 @@ from sandbox_executor.flow.review import loop as loop_module
 from sandbox_executor.review_target import DiffVerdict
 
 from tests.flow.github.fake_github import FakeGitHub
+from tests.process_helpers import ProcessResult, checked_git
 from tests.review_fakes import (
     FakeEnsemble,
     clean_reviewer,
@@ -23,7 +24,6 @@ from tests.review_fakes import (
     install_fake_reviewers,
     objecting_reviewer,
 )
-from tests.shallow_wrapper_helpers import ProcessResult, checked_git
 from tests.test_review_ci_wait import (
     CLEAN_MERGE,
     EXEC_TARGET,

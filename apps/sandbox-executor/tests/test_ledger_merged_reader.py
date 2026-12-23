@@ -14,7 +14,7 @@ from sandbox_executor.ledger.fragments import LedgerFragmentLayout, iter_fragmen
 from sandbox_executor.ledger.route import _route_line
 
 from tests.flow.helpers import _git
-from tests.shallow_wrapper_helpers import write_json_lines
+from tests.process_helpers import write_json_lines
 
 LEDGER_REL = "holon-knowledge/ledger"
 SRC_ROOT = Path(__file__).resolve().parents[1] / "src" / "sandbox_executor"

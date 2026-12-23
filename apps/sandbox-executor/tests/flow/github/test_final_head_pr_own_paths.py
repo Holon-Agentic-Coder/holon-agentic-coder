@@ -12,7 +12,7 @@ from sandbox_executor.flow.github.ci_final_head_rerun import (
     _pr_own_changed_paths,
 )
 
-from tests.shallow_wrapper_helpers import checked_git
+from tests.process_helpers import checked_git
 from tests.test_final_head_timing_rerun import BRANCH, GATE, RerunFakes, _check, _ctx, _status
 
 GIT_IDENTITY = (

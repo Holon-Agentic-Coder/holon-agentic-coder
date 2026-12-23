@@ -16,7 +16,7 @@ from sandbox_executor.flow.stages.intent import IntentStage
 from sandbox_executor.intent_refresh import SELF_EXPLAINING_SENTENCE, goal_states_self_explaining_code
 from sandbox_executor.ref_names import MAX_SLUG_LENGTH, root_intent_slug
 
-from tests.shallow_wrapper_helpers import checked_git
+from tests.process_helpers import checked_git
 
 TARGET_ORIGIN = "git@github.com:Owner/target.git"
 ISSUE_BODY = "## Acceptance\n- [ ] first box\n- [ ] second box"

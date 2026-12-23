@@ -7,7 +7,7 @@ from sandbox_executor.calibration import self_explaining_counts
 from sandbox_executor.calibration.report import format_markdown_report
 from sandbox_executor.calibration.self_explaining_counts import measure_self_explaining_counts
 
-from tests.shallow_wrapper_helpers import checked_git
+from tests.process_helpers import checked_git
 from tests.test_calibration_report import _golden_report_dict
 
 SECTION_TITLE = "## 7. Self-Explaining Code Counts"

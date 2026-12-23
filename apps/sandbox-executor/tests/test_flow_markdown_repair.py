@@ -8,7 +8,7 @@ import pytest
 from sandbox_executor import flow_markdown_repair
 from sandbox_executor.flow_markdown_repair import REPAIR_COMMIT_MESSAGE, repair_flow_markdown
 
-from tests.shallow_wrapper_helpers import checked_git
+from tests.process_helpers import checked_git
 
 EXEC_BRANCH = "I-1-x/P-2-AB/E-3-AB/_"
 OWN_PLAN = "plans/I-1-x/P-2-AB.md"

@@ -27,7 +27,7 @@ from sandbox_executor.entrypoint.test_failure_record import STAGE_3, TestFailure
 from sandbox_executor.entrypoint.test_measurement import TestMeasurement
 from sandbox_executor.knowledge.wisdom import promote_repeated_failure_signatures
 
-from tests.shallow_wrapper_helpers import checked_git
+from tests.process_helpers import checked_git
 
 ALPHA = "tests/test_a.py::test_alpha"
 BETA = "tests/test_a.py::test_beta"

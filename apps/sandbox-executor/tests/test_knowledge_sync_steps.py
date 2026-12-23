@@ -22,7 +22,7 @@ from sandbox_executor.knowledge.ledger_sync import (
     sync_ledger_incremental,
 )
 
-from tests.shallow_wrapper_helpers import write_json_lines
+from tests.process_helpers import write_json_lines
 
 
 def test_read_new_rows_resumes_from_offset_and_skips_blank_and_corrupt_lines(tmp_path: Path) -> None:

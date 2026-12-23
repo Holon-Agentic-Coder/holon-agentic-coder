@@ -14,7 +14,7 @@ from sandbox_executor.flow.review import loop
 from sandbox_executor.flow.stages import review
 from sandbox_executor.flow.stages.review import run_review_stage
 
-from tests.shallow_wrapper_helpers import checked_git
+from tests.process_helpers import checked_git
 
 PLAN = "I-1-root--1-child/P-2-ab12cd34-a-m/_"
 EXEC = "I-1-root--1-child/P-2-ab12cd34-a-m/E-3-ef56ab78-a-m/_"

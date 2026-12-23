@@ -13,7 +13,7 @@ from sandbox_executor.flow.stages import codemod_executor, codemod_ops_ast
 from sandbox_executor.flow.stages.codemod_ops_ast import _Codemod
 from sandbox_executor.flow.stages.execute import ExecuteStage
 
-from tests.shallow_wrapper_helpers import checked_git
+from tests.process_helpers import checked_git
 
 PLAN = "I-1-x/P-2-claude-agent-claude-opus-5-5/_"
 PLAN_PREFIX = PLAN.removesuffix("/_")

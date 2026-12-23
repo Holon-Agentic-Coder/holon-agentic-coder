@@ -6,7 +6,7 @@ import pytest
 
 from scripts import check_self_explaining
 from scripts.self_explaining_comments import find_comments_and_docstrings
-from tests.shallow_wrapper_helpers import checked_git
+from tests.process_helpers import checked_git
 
 PYTHON_SNIPPET = textwrap.dedent(
     '''\

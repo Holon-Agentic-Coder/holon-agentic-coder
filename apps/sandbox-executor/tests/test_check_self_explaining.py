@@ -13,7 +13,7 @@ import pytest
 from scripts import check_self_explaining, pre_commit_check, self_explaining_diff
 from scripts.self_explaining_comments import find_comments_and_docstrings
 from scripts.self_explaining_diff import added_line_numbers, removed_line_numbers
-from tests.shallow_wrapper_helpers import checked_git
+from tests.process_helpers import checked_git
 from tests.test_complexity_gate import (
     MAX_FUNCTION_COMPLEXITY,
     MAX_FUNCTION_NESTING,

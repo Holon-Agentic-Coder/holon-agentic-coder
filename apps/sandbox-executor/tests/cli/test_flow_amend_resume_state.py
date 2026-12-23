@@ -18,7 +18,7 @@ from tests.cli.test_flow_amend_intent import (
     _user_fields,
     _write_json,
 )
-from tests.shallow_wrapper_helpers import assert_log_lines
+from tests.process_helpers import assert_log_lines
 
 _RECORDED_EXECUTION = "I-1797263586-amend-resume/P-1797263600-CLA-CO5.5/E-1797000000-CLA-CO5.5/_"
 _SPENT_ITERATIONS = 25

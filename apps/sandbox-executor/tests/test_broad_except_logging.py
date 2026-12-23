@@ -16,10 +16,7 @@ SENTINEL = "SENTINEL-CREDENTIAL-SHOULD-NEVER-BE-LOGGED"
 
 
 class _RaisingGithub:
-    def rerun_run(self, run_id: str) -> bool:
-        raise RuntimeError(f"rerun exploded with {SENTINEL}")
-
-    def rerun_failed(self, run_id: str, timeout: float = 0.0) -> bool:
+    def rerun_run(self, run_id: str, timeout: float | None = None, *, failed_only: bool = False) -> bool:
         raise RuntimeError(f"rerun exploded with {SENTINEL}")
 
 

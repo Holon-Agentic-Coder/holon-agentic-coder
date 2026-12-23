@@ -8,7 +8,7 @@ from sandbox_executor.entrypoint.executor_test_run import measure_executor_tests
 from sandbox_executor.entrypoint.test_failure_loop import LoopOutcome
 from sandbox_executor.entrypoint.test_measurement import TEST_TIMEOUT_ENV, run_test_task
 
-from tests.shallow_wrapper_helpers import ProcessResult
+from tests.process_helpers import ProcessResult
 
 SUITE_BUDGET_KEYS = {
     "test_duration_seconds",

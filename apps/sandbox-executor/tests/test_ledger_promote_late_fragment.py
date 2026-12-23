@@ -10,7 +10,7 @@ from sandbox_executor.ledger import promote
 from sandbox_executor.ledger.lock import LedgerLock
 
 from scripts.check_ledger_rows_append_only import compare_rows, out_of_order_rows
-from tests.shallow_wrapper_helpers import write_json_lines
+from tests.process_helpers import write_json_lines
 
 promote_ledger = import_module("sandbox_executor.ledger.promote")
 

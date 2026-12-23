@@ -11,7 +11,7 @@ from sandbox_executor.flow.review.approval_gates import DiffGate, record_diff_ga
 from tests.flow.sync_boundary_repos import CLEAN_TARGET_MOVE, CODE_BASE, FLOW_CODE, ledger_conflict
 from tests.flow_repo_templates import FlowCommit, flow_history_copy
 from tests.ledger_conflict_repos import FLOW_BRANCH
-from tests.shallow_wrapper_helpers import checked_git
+from tests.process_helpers import checked_git
 
 START = "2026-12-10T00:00:00Z"
 

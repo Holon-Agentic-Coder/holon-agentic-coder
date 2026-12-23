@@ -129,7 +129,7 @@ GOVERNED_MODULES_BY_PACKAGE: dict[str, tuple[str, ...]] = {
         "pr_metadata.py",
         "review_policy.py",
         "review_post.py",
-        "shallow_wrapper_helpers.py",
+        "pr_lifecycle.py",
         "token_scopes.py",
     ),
     "knowledge": (

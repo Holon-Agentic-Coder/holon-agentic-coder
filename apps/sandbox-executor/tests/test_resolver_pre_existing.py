@@ -10,7 +10,7 @@ from sandbox_executor.entrypoint.test_failure_loop import LoopOutcome, LoopPorts
 from sandbox_executor.entrypoint.test_failure_record import STAGE_4, TestFailureEvidence
 from sandbox_executor.entrypoint.test_measurement import measure_from_result
 
-from tests.shallow_wrapper_helpers import checked_git, failed_suite_run
+from tests.process_helpers import checked_git, failed_suite_run
 
 PRE_EXISTING_ID = "tests/test_pre.py::test_known"
 NEW_ID = "tests/test_new.py::test_introduced"

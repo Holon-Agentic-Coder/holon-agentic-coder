@@ -3,7 +3,7 @@ from pathlib import Path
 import pytest
 
 from scripts import check_self_explaining
-from tests.shallow_wrapper_helpers import checked_git
+from tests.process_helpers import checked_git
 
 CLEAN_MODULE = "VALUE = 1\n"
 DIRTY_MODULE = '"""Docstring."""\n# prose comment\nVALUE = 1\n'

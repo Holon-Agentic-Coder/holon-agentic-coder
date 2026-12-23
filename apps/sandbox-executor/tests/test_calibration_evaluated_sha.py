@@ -12,8 +12,8 @@ from sandbox_executor.calibration_evaluated_sha import (
 )
 
 from tests.calibrate_scenarios import build_evaluated_sha_calibrated_repo, build_evaluated_sha_repo, own_path_copy
+from tests.process_helpers import checked_git
 from tests.repo_templates import shared_template
-from tests.shallow_wrapper_helpers import checked_git
 
 REPORT = "plans/I-1-x/P-2-x_calibration.md"
 LEDGER = "holon-knowledge/ledger/executions.jsonl"

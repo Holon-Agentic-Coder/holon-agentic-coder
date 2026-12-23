@@ -27,7 +27,7 @@ from sandbox_executor.ledger.sourced_rows import (
 )
 
 from tests.flow.helpers import OTHER_HEAD, FakeGh
-from tests.shallow_wrapper_helpers import write_json_lines
+from tests.process_helpers import write_json_lines
 
 Row = dict[str, Any]
 SourceLabel = tuple[str, str]

@@ -8,7 +8,7 @@ from sandbox_executor.knowledge import ActionIndexDatabase
 
 from tests.calibrate_scenarios import patch_stage5_calibration
 from tests.flow.helpers import _configure_identity
-from tests.shallow_wrapper_helpers import checked_git
+from tests.process_helpers import checked_git
 
 EXECUTION_BRANCH = "I-100-intent/P-200-plan/E-300-exec/_"
 CALIBRATED_BRANCH = "I-100-intent/P-200-plan/E-300-exec/calibrated"

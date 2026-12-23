@@ -40,7 +40,8 @@ from sandbox_executor.flow.review.swallowed_review_failure import _logged_pr_cre
 from sandbox_executor.flow.review.sync_points import sync_after_resolver_turn, sync_iteration_mergeability
 from sandbox_executor.flow.review.verdict import decide_returned_consensus
 from sandbox_executor.ledger import generate_action_id, parse_commit_trailers
-from sandbox_executor.review_ensemble import _any_reviewer_objects, run_ensemble
+from sandbox_executor.review_ensemble import run_ensemble
+from sandbox_executor.review_ensemble_support import _has_reviewer_objection
 from sandbox_executor.review_pr_open import open_review_pr
 from sandbox_executor.review_report import collect_review_data
 from sandbox_executor.review_target import classify_review_diff
@@ -184,7 +185,7 @@ def _sync_and_review_iteration(
     for blocker in state.blockers:
         rt.context.log(f"[Review Loop] Consensus blocked at iteration {state.iteration}: {blocker}.")
     findings = collect_review_data(state.reviewers).findings
-    reviewer_objected = _any_reviewer_objects(state.reviewers) or bool(findings) or bool(state.blockers)
+    reviewer_objected = _has_reviewer_objection(state.reviewers) or bool(findings) or bool(state.blockers)
     return adjudication, reviewer_objected, (False, None)
 
 

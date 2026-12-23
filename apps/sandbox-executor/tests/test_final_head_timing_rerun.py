@@ -349,15 +349,15 @@ def test_an_injected_adapter_reads_the_pr_head_probes_ci_and_dispatches_the_reru
         "outcomes": ["success"],
     }
     assert ("pr_head_sha", (BRANCH, STEP_LOOKUP_TIMEOUT_SECONDS)) in github.calls
-    assert ("rerun_failed", ("100", STEP_LOOKUP_TIMEOUT_SECONDS)) in github.calls
+    assert ("rerun_run", ("100", STEP_LOOKUP_TIMEOUT_SECONDS, True)) in github.calls
     assert fakes.diff_calls == [(APPROVED, FINAL)]
-    assert set(github.methods()) == {"ci_checks", "pr_head_sha", "rerun_failed"}
+    assert set(github.methods()) == {"ci_checks", "pr_head_sha", "rerun_run"}
 
 
 def test_an_adapter_whose_rerun_raises_is_a_failed_dispatch_not_an_unknown_record(tmp_path: Path) -> None:
     class RaisingRerun(FakeGitHub):
-        def rerun_failed(self, run_id: str, timeout: float = 60) -> bool:
-            self.calls.append(("rerun_failed", (run_id, timeout)))
+        def rerun_run(self, run_id: str, timeout: float | None = None, *, failed_only: bool = False) -> bool:
+            self.calls.append(("rerun_run", (run_id, timeout, failed_only)))
             raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte")
 
     fakes = _timing_failure()
@@ -366,7 +366,7 @@ def test_an_adapter_whose_rerun_raises_is_a_failed_dispatch_not_an_unknown_recor
     record = check_final_head_ci(_ctx(tmp_path), str(tmp_path), BRANCH, seams)
     assert record["state"] == "failed"
     assert record["timing_rerun"] == {"attempted": False, "reason": "the rerun could not be dispatched"}
-    assert github.methods() == ["rerun_failed"]
+    assert github.methods() == ["rerun_run"]
     assert fakes.probes == 1
 
 

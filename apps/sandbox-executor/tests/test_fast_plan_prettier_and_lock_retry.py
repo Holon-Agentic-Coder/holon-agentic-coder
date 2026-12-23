@@ -12,7 +12,7 @@ from sandbox_executor.flow.stages import plan_fast_path
 from sandbox_executor.flow.stages.plan_support import _ROW_METRIC_KEYS
 from sandbox_executor.flow_markdown_repair import _commit_repair
 
-from tests.shallow_wrapper_helpers import ProcessResult
+from tests.process_helpers import ProcessResult
 
 RAW_MARKDOWN = "*   item one\n"
 FORMATTED_MARKDOWN = "- item one\n"

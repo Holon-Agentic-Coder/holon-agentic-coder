@@ -11,7 +11,7 @@ from sandbox_executor.entrypoint.executor.pre_push import PrePushSteps
 from sandbox_executor.git import GitRepository
 from sandbox_executor.ledger import read_merged_rows
 
-from tests.shallow_wrapper_helpers import checked_git
+from tests.process_helpers import checked_git
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[3]
 CHECKER_MODULES = (

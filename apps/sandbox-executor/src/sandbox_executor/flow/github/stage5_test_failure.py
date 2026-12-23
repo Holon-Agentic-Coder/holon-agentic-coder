@@ -11,7 +11,7 @@ from sandbox_executor.entrypoint.test_failure_record import (
     TestFailureEvidence,
     excerpts_by_test,
     record_test_failure,
-    recorded_failure_ids,
+    recorded_failures,
 )
 from sandbox_executor.failure_classification import UNDIAGNOSED_CLASSIFICATION
 from sandbox_executor.flow.context import FlowContext
@@ -29,7 +29,8 @@ def check_log_failures(output: str) -> tuple[tuple[str, ...], str]:
     text = "\n".join(
         _LOG_TIMESTAMP.sub("", line.split("\t", _GH_LOG_PREFIX_COLUMNS)[-1]) for line in output.splitlines()
     )
-    return recorded_failure_ids(text), text
+    ids, _excerpts = recorded_failures(text)
+    return ids, text
 
 
 def _commit_and_push_ledger(context: FlowContext, branch: str) -> str | None:

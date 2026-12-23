@@ -15,7 +15,7 @@ from sandbox_executor.review_target import ReviewTarget
 from sandbox_executor.touch_set import TouchSet
 from sandbox_executor.worktree_head import ReattachOutcome, ReattachStatus
 
-from tests.shallow_wrapper_helpers import ProcessResult
+from tests.process_helpers import ProcessResult
 
 
 def _callbacks(run: Any, log: Any = None) -> CommitCallbacks:

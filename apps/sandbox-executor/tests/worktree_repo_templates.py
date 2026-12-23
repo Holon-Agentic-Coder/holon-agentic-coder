@@ -5,8 +5,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.process_helpers import checked_git
 from tests.repo_templates import copy_template, shared_template
-from tests.shallow_wrapper_helpers import checked_git
 
 
 def _commit(repo: Path, name: str, text: str, message: str) -> None:

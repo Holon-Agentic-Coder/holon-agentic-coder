@@ -17,7 +17,7 @@ from sandbox_executor.plan_ev_calibration import usable_calibration_residuals
 from sandbox_executor.touch_set import TouchSet
 
 from tests.flow.helpers import OTHER_HEAD
-from tests.shallow_wrapper_helpers import write_json_lines
+from tests.process_helpers import write_json_lines
 from tests.test_ledger_sourced_rows import (
     EXECUTIONS,
     OWN_PLAN_BRANCH,

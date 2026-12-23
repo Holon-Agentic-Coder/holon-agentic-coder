@@ -64,12 +64,12 @@ def test_ci_checks_payload_orders_buckets_and_names_checks():
     assert payload[1]["link"] == "https://github.com/o/r/actions/runs/101/job/1"
 
 
-def test_rerun_failed_answers_from_rerun_ok_and_records_the_call():
+def test_rerun_run_answers_from_rerun_ok_and_records_the_call():
     github = FakeGitHub()
-    assert github.rerun_failed("9", 10) is True
-    assert FakeGitHub(rerun_ok=False).rerun_failed("9") is False
-    assert FakeGitHub(available=False).rerun_failed("9") is False
-    assert github.calls == [("rerun_failed", ("9", 10))]
+    assert github.rerun_run("9", 10, failed_only=True) is True
+    assert FakeGitHub(rerun_ok=False).rerun_run("9") is False
+    assert FakeGitHub(available=False).rerun_run("9") is False
+    assert github.calls == [("rerun_run", ("9", 10, True))]
 
 
 def test_pr_head_sha_honours_its_timeout_and_target():

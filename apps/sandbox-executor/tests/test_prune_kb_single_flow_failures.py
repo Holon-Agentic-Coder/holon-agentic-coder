@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from scripts.prune_kb_single_flow_failures import EXECUTIONS_LEDGER, FAILURE_MODES_DIR, classify_tree, main
-from tests.shallow_wrapper_helpers import write_json_lines
+from tests.process_helpers import write_json_lines
 
 ROOT_A = "I-1795000001-alpha-flow"
 ROOT_B = "I-1795000002-beta-flow"

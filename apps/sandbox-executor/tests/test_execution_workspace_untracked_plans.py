@@ -7,7 +7,7 @@ import pytest
 from sandbox_executor.entrypoint.execution_workspace import _foreign_status_lines, validate_mounted_workspace
 from sandbox_executor.git import GitRepository
 
-from tests.shallow_wrapper_helpers import checked_git
+from tests.process_helpers import checked_git
 
 _PLAN = "I-1795691579-planner-ignores-aborted-plan-dir/P-1-x/_"
 _PLAN_DIR = "plans/I-1795691579-planner-ignores-aborted-plan-dir"

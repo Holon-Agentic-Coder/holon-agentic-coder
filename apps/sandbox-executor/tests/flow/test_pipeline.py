@@ -23,7 +23,7 @@ from sandbox_executor.ledger import read_merged_text
 
 from tests.calibrate_scenarios import approved_at_execution_head
 from tests.flow.helpers import _dispatch_context, _prefixed_rows, _review_loop_gh_stubs, seed_empty_ledger
-from tests.shallow_wrapper_helpers import checked_git
+from tests.process_helpers import checked_git
 
 
 def _patch_sites(monkeypatch: pytest.MonkeyPatch, targets: tuple[str, ...], fake: Any) -> None:

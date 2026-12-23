@@ -5,7 +5,7 @@ import pytest
 from sandbox_executor.entrypoint.ledger_commit_retry import Backoff, commit_paths_with_backoff
 from sandbox_executor.git_repository import GitRepository
 
-from tests.shallow_wrapper_helpers import checked_git
+from tests.process_helpers import checked_git
 
 LEDGER = "holon-knowledge/ledger/executions.jsonl"
 FRAGMENT = "holon-knowledge/ledger/pending/executions/E-1-z.jsonl"

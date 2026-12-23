@@ -105,12 +105,9 @@ def branch_exists(repo_dir: str, branch_name: str, check_remote: bool = True) ->
     return False
 
 
-def _repo_stdout_runner(repo_dir: str) -> GitRunner:
-    def repo_stdout(args: list[str]) -> str:
-        result = GitRepository(repo_dir).run(args)
-        return result.stdout
-
-    return repo_stdout
+def _nul_separated(repo_dir: str, args: list[str], git_runner: GitRunner | None) -> list[str]:
+    output = GitRepository(repo_dir).run(args).stdout if git_runner is None else git_runner(args)
+    return output.split("\0")
 
 
 def changed_paths(
@@ -120,15 +117,14 @@ def changed_paths(
     exclude: tuple[str, ...] = EMPTY_DIFF_EXCLUDES,
     git_runner: GitRunner | None = None,
 ) -> list[str]:
-    git = git_runner or _repo_stdout_runner(repo_dir)
     if head:
-        net_changed = set(git(["diff", *_NAME_ONLY_ARGS, f"{base}...{head}", "--"]).split("\0"))
-        own_log = git(["log", "--first-parent", "--no-merges", *_NAME_ONLY_ARGS, "--format=", f"{base}..{head}", "--"])
-        first_parent_own_paths = {entry.strip("\n") for entry in own_log.split("\0")}
+        net_changed = set(_nul_separated(repo_dir, ["diff", *_NAME_ONLY_ARGS, f"{base}...{head}", "--"], git_runner))
+        own_log_args = ["log", "--first-parent", "--no-merges", *_NAME_ONLY_ARGS, "--format=", f"{base}..{head}", "--"]
+        first_parent_own_paths = {entry.strip("\n") for entry in _nul_separated(repo_dir, own_log_args, git_runner)}
         raw = list(net_changed & first_parent_own_paths)
     else:
-        working_tree_changed = git(["diff", *_NAME_ONLY_ARGS, base, "--"]).split("\0")
-        untracked_paths = git(["ls-files", "--others", "--exclude-standard", "-z"]).split("\0")
+        working_tree_changed = _nul_separated(repo_dir, ["diff", *_NAME_ONLY_ARGS, base, "--"], git_runner)
+        untracked_paths = _nul_separated(repo_dir, ["ls-files", "--others", "--exclude-standard", "-z"], git_runner)
         raw = working_tree_changed + untracked_paths
     return sorted({p for p in raw if p and not _is_excluded(p, exclude)})
 
@@ -140,8 +136,7 @@ def net_changed_paths(
     exclude: tuple[str, ...] = EMPTY_DIFF_EXCLUDES,
     git_runner: GitRunner | None = None,
 ) -> list[str]:
-    git = git_runner or _repo_stdout_runner(repo_dir)
-    raw = git(["diff", *_NAME_ONLY_ARGS, base, head, "--"]).split("\0")
+    raw = _nul_separated(repo_dir, ["diff", *_NAME_ONLY_ARGS, base, head, "--"], git_runner)
     return sorted({p for p in raw if p and not _is_excluded(p, exclude)})
 
 

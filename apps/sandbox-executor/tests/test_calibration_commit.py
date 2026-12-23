@@ -31,8 +31,8 @@ from tests.calibrate_scenarios import (
     own_path_copy,
     run_guarded_template,
 )
+from tests.process_helpers import checked_git
 from tests.repo_templates import shared_template
-from tests.shallow_wrapper_helpers import checked_git
 from tests.test_plan_artifact_format import (
     OVERLONG_STATEMENT,
     RUFF_PYPROJECT,

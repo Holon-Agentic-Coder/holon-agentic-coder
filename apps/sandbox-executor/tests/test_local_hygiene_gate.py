@@ -10,7 +10,7 @@ from sandbox_executor.entrypoint.local_hygiene_gate import (
 )
 from sandbox_executor.entrypoint.review_verification import MISSING_TOOL_EXIT_CODE
 
-from tests.shallow_wrapper_helpers import ProcessResult
+from tests.process_helpers import ProcessResult
 
 
 def _lines(count: int) -> str:

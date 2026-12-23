@@ -7,7 +7,7 @@ import pytest
 from sandbox_executor.ledger import promote
 
 from scripts.normalise_ledgers import main as check_main
-from tests.shallow_wrapper_helpers import write_json_lines
+from tests.process_helpers import write_json_lines
 
 LEDGER_REL = "holon-knowledge/ledger"
 LEDGER = "plans.jsonl"

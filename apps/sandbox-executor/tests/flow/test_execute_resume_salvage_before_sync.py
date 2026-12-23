@@ -10,7 +10,7 @@ from sandbox_executor.flow.target_sync_result import SyncBoundary
 from tests.flow.helpers import _git
 from tests.flow.sync_boundary_repos import APP, BASE, CLEAN_TARGET_MOVE, assert_commit_changes, sync_work
 from tests.ledger_conflict_repos import FLOW_BRANCH
-from tests.shallow_wrapper_helpers import assert_log_lines
+from tests.process_helpers import assert_log_lines
 
 NEW = "src/new.py"
 OTHER = "src/other.py"

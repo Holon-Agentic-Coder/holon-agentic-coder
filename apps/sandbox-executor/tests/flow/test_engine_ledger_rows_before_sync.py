@@ -34,7 +34,7 @@ from tests.flow.sync_boundary_repos import (
     sync_work,
 )
 from tests.ledger_conflict_repos import FLOW_BRANCH
-from tests.shallow_wrapper_helpers import assert_log_lines
+from tests.process_helpers import assert_log_lines
 
 OTHER = "src/other.py"
 FRAGMENT = "holon-knowledge/ledger/pending/executions/E-3-z.jsonl"

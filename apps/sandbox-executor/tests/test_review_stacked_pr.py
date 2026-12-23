@@ -9,9 +9,9 @@ import pytest
 from sandbox_executor.flow import FlowContext, check_pr_mergeability, probe_ci_checks, run_review_loop
 from sandbox_executor.review_target import DiffVerdict
 
+from tests.process_helpers import checked_git
 from tests.review_fakes import FakeEnsemble, install_fake_reviewers
 from tests.review_loop_stubs import ledger_rows
-from tests.shallow_wrapper_helpers import checked_git
 
 PARENT_BRANCH = "I-1700000000-parent/_"
 CHILD_EXECUTION_BRANCH = "I-1700000001-child/P-1700000002-a-b/E-1700000003-a-b/_"

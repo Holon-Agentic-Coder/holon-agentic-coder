@@ -64,7 +64,7 @@ def _routed_loop(monkeypatch, tmp_path, statuses, steps, container=False):
             clock=lambda: now[0],
             sleep=sleep,
         )
-    reruns = [args[0] for name, args in stubs.github.calls if name in ("rerun_failed", "rerun_run")]
+    reruns = [args[0] for name, args in stubs.github.calls if name == "rerun_run"]
     return res, resolver_calls, ensemble, reruns
 
 

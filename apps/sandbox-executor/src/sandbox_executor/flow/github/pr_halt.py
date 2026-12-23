@@ -12,8 +12,8 @@ from sandbox_executor.flow.github.adapter import (
 from sandbox_executor.flow.github.ci_reverify import UNVERIFIED
 from sandbox_executor.flow.github.pr_halt_classify import HaltRootCause, classify_halt_cause
 from sandbox_executor.flow.github.pr_hold_clear import clear_held_pr
+from sandbox_executor.flow.github.pr_lifecycle import open_pr_lifecycle
 from sandbox_executor.flow.github.pr_links import superseded_by_sentence
-from sandbox_executor.flow.github.shallow_wrapper_helpers import open_pr_lifecycle
 from sandbox_executor.flow.review.proxy_env import review_proxy_env
 from sandbox_executor.flow.review_restart import approval_stands
 from sandbox_executor.redaction import redact_agent_secrets

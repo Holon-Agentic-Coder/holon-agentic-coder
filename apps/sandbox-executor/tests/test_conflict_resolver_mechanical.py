@@ -13,7 +13,7 @@ from sandbox_executor.entrypoint.conflict_resolver_mechanical import resolve_mec
 from sandbox_executor.entrypoint.conflict_resolver_verify import RESOLVED, Verdict
 
 from tests.hermetic_fixtures import UV
-from tests.shallow_wrapper_helpers import checked_git
+from tests.process_helpers import checked_git
 
 LEDGER_PATHS = [
     "holon-knowledge/ledger/intents.jsonl",

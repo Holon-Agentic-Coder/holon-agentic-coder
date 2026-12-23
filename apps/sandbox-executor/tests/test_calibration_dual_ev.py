@@ -19,7 +19,7 @@ from sandbox_executor.calibration import (
 from sandbox_executor.calibration_ev import evaluate_dual_ev_outcomes
 from sandbox_executor.calibration_rows import is_infrastructure_failure, row_stage
 
-from tests.shallow_wrapper_helpers import ProcessResult
+from tests.process_helpers import ProcessResult
 
 
 def _fake_diff_subprocess(cmd: list[str], **_kwargs: object) -> ProcessResult:

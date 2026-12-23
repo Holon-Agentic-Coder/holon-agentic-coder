@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 from sandbox_executor.git_revisions import qualify_branch_revision, revision_args
 
-from tests.shallow_wrapper_helpers import checked_git
+from tests.process_helpers import checked_git
 
 LOCAL = "I-1-root--1-child/P-2-ab12cd34-a-m/E-3-ef56ab78-a-m/_"
 REMOTE_ONLY = "I-1-root--1-child/P-2-ab12cd34-a-m/_"

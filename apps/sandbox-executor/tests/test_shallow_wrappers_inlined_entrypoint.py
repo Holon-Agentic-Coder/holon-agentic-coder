@@ -28,7 +28,7 @@ REMOVED_WRAPPERS_BY_MODULE: dict[str, frozenset[str]] = {
 }
 
 RENAMED_HELPERS_BY_MODULE: dict[str, tuple[str, str]] = {
-    f"{ENTRYPOINT_PACKAGE}/test_failure_record.py": ("failing_ids_from_output", "recorded_failure_ids"),
+    f"{ENTRYPOINT_PACKAGE}/test_failure_record.py": ("failing_ids_from_output", "recorded_failures"),
 }
 
 DELETED_FORWARDER_MODULES: dict[str, frozenset[str]] = {

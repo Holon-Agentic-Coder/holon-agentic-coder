@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.shallow_wrapper_helpers import (
+from tests.process_helpers import (
     ProcessResult,
     assert_log_lines,
     checked_git,

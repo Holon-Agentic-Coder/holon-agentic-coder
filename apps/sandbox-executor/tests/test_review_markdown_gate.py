@@ -19,7 +19,7 @@ from sandbox_executor.entrypoint.review_markdown_gate import (
 from sandbox_executor.entrypoint.review_verification import MISSING_TOOL_MARKER
 from sandbox_executor.plan_paths import HISTORICAL_PLANS_VIOLATION
 
-from tests.shallow_wrapper_helpers import checked_git
+from tests.process_helpers import checked_git
 
 PATHSPEC = review_loop._RESOLVER_PATHSPEC
 

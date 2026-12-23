@@ -3,10 +3,10 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from sandbox_executor.harness_reference_patterns import HARNESS_PATTERNS, find_references, sample_reference
+from sandbox_executor.harness_reference_patterns import HARNESS_PATTERNS, SAMPLE_REFERENCES, find_references
 
 from scripts.check_no_harness_references import DiffUnreadable, added_lines, main
-from tests.shallow_wrapper_helpers import checked_git
+from tests.process_helpers import checked_git
 
 REPO = Path(__file__).resolve().parents[3]
 WORKFLOW = REPO / ".github" / "workflows" / "test-no-harness-references.yml"
@@ -54,7 +54,7 @@ def _scan(repo: Path, head: str, monkeypatch: pytest.MonkeyPatch, body: str = ""
 def test_added_line_with_a_reference_fails_without_echoing_it(
     repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], label: str
 ) -> None:
-    sample = sample_reference(label)
+    sample = SAMPLE_REFERENCES[label]
     checked_git(repo, "checkout", "-q", "-b", "feature")
     head = _commit(repo, {"docs/guide.txt": f"one\n{sample}\ntwo\n", "src/clean.py": "VALUE = 1\n"})
 
@@ -68,7 +68,7 @@ def test_added_line_with_a_reference_fails_without_echoing_it(
 def test_pull_request_body_with_a_reference_fails(
     repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    sample = sample_reference("task id")
+    sample = SAMPLE_REFERENCES["task id"]
     checked_git(repo, "checkout", "-q", "-b", "feature")
     head = _commit(repo, {"src/clean.py": "VALUE = 1\n"})
 
@@ -86,7 +86,7 @@ def test_clean_diff_and_body_pass(repo: Path, monkeypatch: pytest.MonkeyPatch) -
 
 
 def test_removed_reference_lines_are_not_findings(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    sample = sample_reference("scratch directory")
+    sample = SAMPLE_REFERENCES["scratch directory"]
     _commit(repo, {"docs/old.txt": f"{sample}\n"})
     checked_git(repo, "checkout", "-q", "-b", "feature")
     (repo / "docs" / "old.txt").unlink()

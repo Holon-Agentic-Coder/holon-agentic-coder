@@ -16,7 +16,7 @@ from sandbox_executor.flow import FlowContext
 from sandbox_executor.intent_refresh import SELF_EXPLAINING_MARKER
 from sandbox_executor.ledger.merged import read_merged_rows_at_ref
 
-from tests.shallow_wrapper_helpers import checked_git
+from tests.process_helpers import checked_git
 
 _INTENT_PREFIX = "I-1797595029-amend-record"
 _INTENT_BRANCH = f"{_INTENT_PREFIX}/_"

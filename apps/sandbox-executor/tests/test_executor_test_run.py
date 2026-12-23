@@ -9,7 +9,7 @@ from sandbox_executor.entrypoint.test_failure_classify import Diagnosis, Failure
 from sandbox_executor.entrypoint.test_failure_loop import LoopOutcome
 from sandbox_executor.entrypoint.test_measurement import TEST_TIMEOUT_ENV, run_test_task
 
-from tests.shallow_wrapper_helpers import ProcessResult, checked_git
+from tests.process_helpers import ProcessResult, checked_git
 
 PEAK_KEYS = {"test_peak_memory_fraction", "test_peak_memory_over_budget"}
 

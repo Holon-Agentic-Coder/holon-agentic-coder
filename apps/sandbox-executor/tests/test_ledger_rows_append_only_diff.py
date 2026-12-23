@@ -13,7 +13,7 @@ from scripts.check_ledger_rows_append_only import (
     out_of_order_rows,
     rows,
 )
-from tests.shallow_wrapper_helpers import checked_git
+from tests.process_helpers import checked_git
 
 LEDGER = "holon-knowledge/ledger"
 FRAGMENT = f"{LEDGER}/pending/plans/I-1795000001-alpha.jsonl"

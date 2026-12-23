@@ -56,11 +56,8 @@ class _StubForge:
         assert self._result is not None
         return self._result
 
-    def rerun_failed(self, run_id: str, timeout: float = 0.0) -> bool:
-        raise NotImplementedError(f"{run_id}:{timeout}")
-
-    def rerun_run(self, run_id: str, timeout: float = 0.0) -> bool:
-        raise NotImplementedError(f"{run_id}:{timeout}")
+    def rerun_run(self, run_id: str, timeout: float | None = None, *, failed_only: bool = False) -> bool:
+        raise NotImplementedError(f"{run_id}:{timeout}:{failed_only}")
 
     def gh(self, args: list[str], cwd: str | None = None) -> subprocess.CompletedProcess[str]:
         raise NotImplementedError(f"{args}:{cwd}")

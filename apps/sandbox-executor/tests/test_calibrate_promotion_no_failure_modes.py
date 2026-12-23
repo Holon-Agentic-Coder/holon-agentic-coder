@@ -7,7 +7,7 @@ from sandbox_executor.flow.calibrate_promotion import _commit_stage5_promoted_ar
 from sandbox_executor.flow.context import FlowContext
 
 from scripts.check_no_flow_failure_modes import check_no_added_failure_modes, main
-from tests.shallow_wrapper_helpers import checked_git
+from tests.process_helpers import checked_git
 
 CALIBRATED_BRANCH = "I-1-x/P-2-y/E-3-z/calibrated"
 FAILURE_MODE_REL = "holon-knowledge/kb/failure_modes/KB-failure-34da5cc5f2b1c0b9.json"

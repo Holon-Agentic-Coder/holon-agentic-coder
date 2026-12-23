@@ -24,7 +24,7 @@ from tests.executor_fixtures import (
     _validate_stub,
     _workspace_is_mounted,  # noqa: F401  (autouse fixture)
 )
-from tests.shallow_wrapper_helpers import ProcessResult, checked_git
+from tests.process_helpers import ProcessResult, checked_git
 
 NOT_RECORDED_LINE = (
     "Error: plan I-456/P-123/_ was not executed: its entropy 8.0 exceeds the entropy budget 5.0 and it lists "

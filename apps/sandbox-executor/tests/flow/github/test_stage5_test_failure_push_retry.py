@@ -10,7 +10,7 @@ from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.github.stage5_test_failure import record_stage5_test_failure
 
 from tests.flow.sleep_patch import time_with_sleep
-from tests.shallow_wrapper_helpers import checked_git
+from tests.process_helpers import checked_git
 
 HOST_REMOTE = "sandbox_executor.flow.host_remote"
 BRANCH = "I-1-demo/P-2-CLA-CO5.5/E-3-CLA-CO5.5/_"

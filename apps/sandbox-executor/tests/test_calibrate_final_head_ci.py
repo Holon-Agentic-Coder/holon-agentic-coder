@@ -33,7 +33,7 @@ from tests.flow.github.fake_github import FakeGitHub
 from tests.flow.sync_boundary_repos import CLEAN_TARGET_MOVE, CODE_BASE, FLOW_CODE
 from tests.flow_repo_templates import flow_history_copy
 from tests.ledger_conflict_repos import FLOW_BRANCH
-from tests.shallow_wrapper_helpers import checked_git
+from tests.process_helpers import checked_git
 
 BRANCH = "I-1-x/P-2-y/E-3-z/_"
 GATE = "CI Timing Gate (Check <= 5 min)"

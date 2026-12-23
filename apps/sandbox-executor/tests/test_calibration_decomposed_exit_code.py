@@ -7,7 +7,7 @@ import pytest
 from sandbox_executor.calibration import ActualMetrics, PredictedMetrics, parse_actual_metrics
 from sandbox_executor.calibration_outcome import record_exit_code
 
-from tests.shallow_wrapper_helpers import ProcessResult
+from tests.process_helpers import ProcessResult
 
 PREDICTED = PredictedMetrics(p_success=0.95, entropy=1.0, impact=50.0, cost=4.0, learning_value=2.0, ev=46.0)
 PLAN_BRANCH = "I-t/P-t/_"

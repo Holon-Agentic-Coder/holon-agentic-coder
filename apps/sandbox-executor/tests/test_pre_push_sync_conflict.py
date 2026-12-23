@@ -18,8 +18,8 @@ from sandbox_executor.git import GitRepository
 from sandbox_executor.ledger import read_merged_rows, read_merged_text
 from sandbox_executor.ledger.order import parse_created_at, utc_now_z
 
+from tests.process_helpers import checked_git
 from tests.repo_templates import copy_template, shared_template
-from tests.shallow_wrapper_helpers import checked_git
 
 LEDGER = "holon-knowledge/ledger/executions.jsonl"
 EXEC_BRANCH = "I-1-x/P-2-a-b/E-3-a-b/_"

@@ -4,7 +4,7 @@ from typing import Any
 
 import pytest
 from sandbox_executor.flow.intent_questions import validate_intent_questions
-from sandbox_executor.harness_reference_patterns import sample_reference
+from sandbox_executor.harness_reference_patterns import SAMPLE_REFERENCES
 from sandbox_executor.intent_payload_rules import check_intent_payload
 
 ACCEPTED = (False, [], (True, []))
@@ -244,7 +244,7 @@ def test_existing_rules_remain_unchanged_alongside_valid_assumptions() -> None:
     glob_payload = _real_intent(scope=["apps/sandbox-executor/src/*.py"])
     _assert_refused(glob_payload, "contains a glob character")
 
-    harness_payload = _real_intent(rationale=f"See {sample_reference('scratch directory')}")
+    harness_payload = _real_intent(rationale=f"See {SAMPLE_REFERENCES['scratch directory']}")
     _assert_refused(harness_payload, "names a control-plane scratch directory")
 
     question_payload = _real_intent(open_questions=["Which serializer should we use?"])

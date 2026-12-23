@@ -14,7 +14,7 @@ from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.in_flight_liveness import FOUND_ON_REMOTE, BlockerProvenance
 from sandbox_executor.touch_set import TouchSet, TouchSetEntry
 
-from tests.shallow_wrapper_helpers import checked_git
+from tests.process_helpers import checked_git
 
 _ADMITTED_LINE = "admitted: no overlap with open pull requests, flows in flight or whole-tree ratchet paths"
 _FILES = {"src/pkg/__init__.py": "", "src/pkg/core.py": "VALUE = 1\n"}

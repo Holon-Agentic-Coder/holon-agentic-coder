@@ -13,7 +13,7 @@ from sandbox_executor.flow.dispatch_retry import _dispatch_with_transient_retry
 from sandbox_executor.flow_limits import FlowLimits, flow_limits_scope
 
 from tests.flow.sleep_patch import scoped_sleep_patch
-from tests.shallow_wrapper_helpers import checked_git
+from tests.process_helpers import checked_git
 
 _RETRY_MODULE = "sandbox_executor.flow.dispatch_retry"
 _ROLE_ARGUMENTS = {"reviewer": ["--review"], "planner": ["--plan"], "resolver": []}

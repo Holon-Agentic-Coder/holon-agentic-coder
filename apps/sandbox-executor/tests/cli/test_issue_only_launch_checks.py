@@ -14,7 +14,7 @@ from sandbox_executor.flow.github.pr_links import parse_issue_reference
 from sandbox_executor.flow.in_flight_liveness import FOUND_ON_REMOTE, BlockerProvenance
 from sandbox_executor.orchestration import StaticLaunchReport
 
-from tests.shallow_wrapper_helpers import checked_git
+from tests.process_helpers import checked_git
 
 _ORIGIN_URL = "https://github.com/acme/demo.git"
 _ISSUE_BODY = "Update `src/pkg/core.py`.\n\n## Acceptance\n- [ ] `src/pkg/core.py` reports readiness\n"

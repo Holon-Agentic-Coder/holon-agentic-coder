@@ -8,7 +8,7 @@ from sandbox_executor.flow.github.adapter import (
     GitHubAdapter,
     pr_set_draft_state,
 )
-from sandbox_executor.flow.github.shallow_wrapper_helpers import open_pr_lifecycle
+from sandbox_executor.flow.github.pr_lifecycle import open_pr_lifecycle
 from sandbox_executor.redaction import redact_agent_secrets
 
 _ON_HOLD_MARKER_PREFIX = "<!-- holon-pr-on-hold:"

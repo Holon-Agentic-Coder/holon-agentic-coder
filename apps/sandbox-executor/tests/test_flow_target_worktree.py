@@ -14,7 +14,7 @@ from sandbox_executor.cli.commands import _flow_worktree as flow_worktree
 from sandbox_executor.flow import FlowContext, FlowStage, PipelineEngine, StageResult, StageStatus, save_checkpoint
 from sandbox_executor.git_flow import is_working_tree, target_worktree_problem
 
-from tests.shallow_wrapper_helpers import checked_git
+from tests.process_helpers import checked_git
 from tests.worktree_fixtures import assert_flow_siblings
 
 _FLOW_RUNNER_ARGS = ["--agent", "antigravity-agent", "--model", "gemini-3.8-flash-medium", "--dry-run", "--json"]

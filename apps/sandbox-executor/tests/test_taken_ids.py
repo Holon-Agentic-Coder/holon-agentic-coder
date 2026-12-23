@@ -3,7 +3,7 @@ from pathlib import Path
 from sandbox_executor.entrypoint.taken_ids import taken_child_ids
 from sandbox_executor.git import GitRepository
 
-from tests.shallow_wrapper_helpers import checked_git
+from tests.process_helpers import checked_git
 
 
 def _repo(tmp_path: Path, *branches: str) -> GitRepository:

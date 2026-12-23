@@ -187,12 +187,12 @@ def test_pr_head_sha_reads_head_ref_oid_or_none():
     assert gh_adapter(run=RecordingRun(), which=lambda _: None).pr_head_sha("7") is None
 
 
-def test_rerun_failed_pins_argv_cwd_env_and_timeout_and_reads_the_exit_code():
+def test_rerun_run_of_failed_jobs_pins_argv_cwd_env_and_timeout_and_reads_the_exit_code():
     run = RecordingRun((0, "", ""), (1, "", "run is not failed"))
     github = gh_adapter(run=run)
-    assert github.rerun_failed("4242", 10) is True
+    assert github.rerun_run("4242", 10, failed_only=True) is True
     _assert_pr_call(run.calls[0], ["gh", "run", "rerun", "4242", "--failed"], 10)
-    assert github.rerun_failed("4242") is False
+    assert github.rerun_run("4242", failed_only=True) is False
     assert run.calls[1][1]["timeout"] == 60
 
 
@@ -228,12 +228,15 @@ def test_gh_run_rerunner_dispatches_through_the_injected_adapter_and_builds_one_
     assert gh_run_rerunner("/repo", PROXY, FakeGitHub(rerun_ok=False))("9") is False
 
 
-def test_rerun_failed_is_false_when_gh_is_missing_or_cannot_be_spawned():
+def test_rerun_run_of_failed_jobs_is_false_when_gh_is_missing_or_cannot_be_spawned():
     run = RecordingRun()
-    assert gh_adapter(run=run, which=lambda _: None).rerun_failed("1", 10) is False
+    assert gh_adapter(run=run, which=lambda _: None).rerun_run("1", 10, failed_only=True) is False
     assert run.calls == []
-    assert gh_adapter(run=RecordingRun(OSError("exec failed"))).rerun_failed("1", 10) is False
-    assert gh_adapter(run=RecordingRun(subprocess.TimeoutExpired(["gh"], 10))).rerun_failed("1", 10) is False
+    assert gh_adapter(run=RecordingRun(OSError("exec failed"))).rerun_run("1", 10, failed_only=True) is False
+    assert (
+        gh_adapter(run=RecordingRun(subprocess.TimeoutExpired(["gh"], 10))).rerun_run("1", 10, failed_only=True)
+        is False
+    )
 
 
 @pytest.mark.parametrize("flag", ["--merge", "--squash"])

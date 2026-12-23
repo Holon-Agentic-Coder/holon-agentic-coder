@@ -7,9 +7,9 @@ from sandbox_executor.quota_park import PAYLOAD_KEY
 from sandbox_executor.worktree_head import restore_branch
 
 from tests.flow.helpers import _git
+from tests.process_helpers import assert_log_lines
 from tests.review_flow_repo import added_rows, append_row, flow_worktree_copy
 from tests.review_loop_stubs import EXEC_REF, EXEC_TARGET, execution_context
-from tests.shallow_wrapper_helpers import assert_log_lines
 
 FAILED_STAY_LOCAL_LINE = "Ledger rows stay local after a failed Stage 4 until the resumed run's next push."
 QUOTA_STAY_LOCAL_LINE = "Ledger rows stay local while Stage 4 waits for a quota reset."

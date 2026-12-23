@@ -57,12 +57,8 @@ class StandaloneForge:
         }
         return GhResult(True, 0, json.dumps(answers.get(args[1], "posted")), "")
 
-    def rerun_failed(self, run_id: str, timeout: float = 60.0) -> bool:
-        self.calls.append(("rerun_failed", (run_id, timeout)))
-        return True
-
-    def rerun_run(self, run_id: str, timeout: float = 30.0) -> bool:
-        self.calls.append(("rerun_run", (run_id, timeout)))
+    def rerun_run(self, run_id: str, timeout: float | None = None, *, failed_only: bool = False) -> bool:
+        self.calls.append(("rerun_run", (run_id, timeout, failed_only)))
         return True
 
     def gh(self, args: list[str], cwd: str | None = None) -> subprocess.CompletedProcess[str]:

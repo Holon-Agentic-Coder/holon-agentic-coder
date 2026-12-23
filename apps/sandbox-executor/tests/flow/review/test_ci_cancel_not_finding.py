@@ -63,8 +63,7 @@ class _Pipeline:
         self.clock = _Clock()
         self.github = SimpleNamespace(
             available=True,
-            rerun_run=lambda run_id: self._record("run", run_id),
-            rerun_failed=lambda run_id: self._record("failed", run_id),
+            rerun_run=lambda run_id, *, failed_only=False: self._record("failed" if failed_only else "run", run_id),
         )
 
     def _record(self, kind: str, run_id: str) -> bool:

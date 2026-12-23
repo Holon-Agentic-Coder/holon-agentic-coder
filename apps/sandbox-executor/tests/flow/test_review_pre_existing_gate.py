@@ -19,7 +19,7 @@ from sandbox_executor.flow.review.head_test_evidence import _LocalTestOutcome
 from sandbox_executor.git import run_git
 
 from tests.flow.github.test_ci import TestUnmeasuredTestsStopEarly as _Harness
-from tests.shallow_wrapper_helpers import assert_log_lines, checked_git
+from tests.process_helpers import assert_log_lines, checked_git
 
 HARNESS = _Harness()
 PRE_EXISTING_ID = "tests/test_base_red.py::test_known_red"

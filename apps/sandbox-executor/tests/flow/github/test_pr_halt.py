@@ -19,7 +19,7 @@ from sandbox_executor.flow.github.pr_halt import (
     superseded_marker,
 )
 from sandbox_executor.flow.github.pr_hold_clear import hold_cleared_marker
-from sandbox_executor.flow.github.shallow_wrapper_helpers import open_pr_lifecycle
+from sandbox_executor.flow.github.pr_lifecycle import open_pr_lifecycle
 from sandbox_executor.flow.pipeline import PipelineEngine
 from sandbox_executor.flow.stages.review import _review_loop_with_step_down
 

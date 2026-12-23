@@ -20,9 +20,8 @@ from sandbox_executor.entrypoint.test_failure_classify import (
 from sandbox_executor.entrypoint.test_failure_record import (
     TestFailureEvidence,
     environment_summary,
-    excerpts_by_test,
     failure_signature,
-    recorded_failure_ids,
+    recorded_failures,
 )
 from sandbox_executor.entrypoint.test_measurement import TestMeasurement, run_test_task
 from sandbox_executor.model_tiers import next_tier
@@ -161,8 +160,7 @@ def fix_prompt(request: FixRequest) -> str:
 
 
 def _case_of(measurement: TestMeasurement, output: str) -> _Case:
-    ids = recorded_failure_ids(output)
-    excerpts = excerpts_by_test(output, ids)
+    ids, excerpts = recorded_failures(output)
     return _Case(measurement, ids, excerpts, failure_signature(ids, excerpts))
 
 

@@ -31,9 +31,9 @@ from sandbox_executor.review_report import FindingDisposition, with_reviewer_det
 from sandbox_executor.review_target import ReviewTarget
 
 from tests.flow.helpers import _git
+from tests.process_helpers import assert_log_lines
 from tests.review_fakes import FakeEnsemble, clean_reviewer, install_fake_reviewers
 from tests.review_flow_repo import build_flow_worktree
-from tests.shallow_wrapper_helpers import assert_log_lines
 from tests.test_review_dispatch import EXEC_TARGET
 from tests.test_review_loop import _ensemble_ctx, _LoopStubs
 

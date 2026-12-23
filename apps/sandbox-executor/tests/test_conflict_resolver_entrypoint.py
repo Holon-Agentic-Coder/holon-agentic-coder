@@ -13,7 +13,7 @@ from sandbox_executor.entrypoint import conflict_resolver, conflict_resolver_ver
 from sandbox_executor.entrypoint.conflict_resolver import DECISION_PATH, TEMPLATE_PATH, ResolverInput
 from sandbox_executor.test_slots import SLOT_DIR_NAME
 
-from tests.shallow_wrapper_helpers import checked_git
+from tests.process_helpers import checked_git
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 DISPATCHER = Path(__file__).resolve().parent.parent / "entrypoint" / "role_dispatcher.sh"

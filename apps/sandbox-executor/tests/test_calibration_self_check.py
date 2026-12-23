@@ -19,8 +19,8 @@ from sandbox_executor.calibration_self_check import (
 )
 
 from tests.calibrate_scenarios import build_self_check_flow_repo, own_path_copy
+from tests.process_helpers import checked_git
 from tests.repo_templates import shared_template
-from tests.shallow_wrapper_helpers import checked_git
 
 PLAN = "I-1-sc/P-2-sc/_"
 EXEC_ID = "E-3-sc"

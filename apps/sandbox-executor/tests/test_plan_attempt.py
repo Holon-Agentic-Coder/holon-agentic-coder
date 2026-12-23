@@ -16,7 +16,7 @@ from sandbox_executor.plan_attempt import (
     write_failure_detail,
 )
 
-from tests.shallow_wrapper_helpers import checked_git
+from tests.process_helpers import checked_git
 
 INTENT = "I-1-api-error"
 PLAN_REL = f"plans/{INTENT}/P-1-claude-agent-CO5.5.md"

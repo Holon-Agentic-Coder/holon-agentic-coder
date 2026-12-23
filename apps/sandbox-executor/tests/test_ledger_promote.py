@@ -13,7 +13,7 @@ from sandbox_executor.ledger.promote_threshold import (
     promote_every_from_env,
 )
 
-from tests.shallow_wrapper_helpers import checked_git
+from tests.process_helpers import checked_git
 
 LEDGER_REL = "holon-knowledge/ledger"
 SEED_ROWS = {

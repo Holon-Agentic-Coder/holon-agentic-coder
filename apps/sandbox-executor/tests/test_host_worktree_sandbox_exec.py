@@ -17,7 +17,7 @@ from sandbox_executor.git import GitRepository
 from sandbox_executor.launcher import mounts as mounts_module
 
 from tests.env_file_capture import DockerEnvFileRecorder
-from tests.shallow_wrapper_helpers import checked_git
+from tests.process_helpers import checked_git
 from tests.test_host_worktree_sandbox import _worktrees, create_flow_worktree, prepare_sandbox_repo
 
 # why: a child process plays the review-loop container so it can die with the OOM-kill exit code before any cleanup

@@ -488,6 +488,10 @@
     "clear_held_pr",
     "hold_cleared_marker"
   ],
+  "sandbox_executor.flow.github.pr_lifecycle": [
+    "PR_LIFECYCLE_FIELDS",
+    "open_pr_lifecycle"
+  ],
   "sandbox_executor.flow.github.pr_links": [
     "ACCEPTED_ISSUE_FORMS",
     "IssueReference",
@@ -522,10 +526,6 @@
   ],
   "sandbox_executor.flow.github.review_post": [
     "post_pr_review_consensus"
-  ],
-  "sandbox_executor.flow.github.shallow_wrapper_helpers": [
-    "PR_LIFECYCLE_FIELDS",
-    "open_pr_lifecycle"
   ],
   "sandbox_executor.flow.github.stage5_test_failure": [
     "UNKNOWN_EXECUTION_ID",

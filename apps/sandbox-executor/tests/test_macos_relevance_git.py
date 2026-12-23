@@ -17,7 +17,7 @@ from scripts.macos_relevance_git import (
     first_parent_commits,
     parse_name_status,
 )
-from tests.shallow_wrapper_helpers import checked_git
+from tests.process_helpers import checked_git
 
 NEUTRAL_MODULE = "def add(a, b):\n    return a + b\n" + "".join(f"VALUE_{n} = {n}\n" for n in range(20))
 SUBPROCESS_MODULE = "import subprocess\n" + NEUTRAL_MODULE

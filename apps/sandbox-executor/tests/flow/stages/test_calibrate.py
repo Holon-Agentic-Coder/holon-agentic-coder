@@ -10,7 +10,7 @@ from sandbox_executor.ledger import read_merged_text
 from tests.calibrate_scenarios import patch_stage5_calibration
 from tests.flow.helpers import _configure_identity
 from tests.flow.sleep_patch import scoped_sleep_patch
-from tests.shallow_wrapper_helpers import checked_git
+from tests.process_helpers import checked_git
 
 
 class _FakeReport:

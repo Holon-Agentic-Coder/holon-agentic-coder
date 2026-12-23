@@ -21,8 +21,8 @@ from sandbox_executor.calibration_follow_up_ledger import GitRepo
 from sandbox_executor.flow.github.adapter import GitHubAdapter
 from sandbox_executor.flow.stage5 import Stage5Outcome, Stage5Steps
 
+from tests.process_helpers import checked_git
 from tests.repo_templates import copy_template, shared_template
-from tests.shallow_wrapper_helpers import checked_git
 from tests.test_calibration_follow_up_ledger import (
     CALIBRATED_BRANCH,
     CANONICAL,

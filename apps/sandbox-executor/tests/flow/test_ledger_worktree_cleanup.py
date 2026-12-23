@@ -20,7 +20,7 @@ from sandbox_executor.ledger import LedgerRewriteError, read_merged_rows_at_ref,
 
 from tests.flow.helpers import _git
 from tests.flow_repo_templates import derived_template, replace_with_copy
-from tests.shallow_wrapper_helpers import checked_git
+from tests.process_helpers import checked_git
 
 BRANCH = "I-1-x/P-2-y/E-3-z/_"
 LEDGER_REL = "holon-knowledge/ledger/executions.jsonl"

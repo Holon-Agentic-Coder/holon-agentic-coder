@@ -17,8 +17,8 @@ from sandbox_executor.calibration_diff import (
     target_branch_refs,
 )
 
+from tests.process_helpers import checked_git
 from tests.repo_templates import copy_template, shared_template
-from tests.shallow_wrapper_helpers import checked_git
 
 INTENT = "I-1-prop/_"
 PLAN = "I-1-prop/P-2-prop/_"

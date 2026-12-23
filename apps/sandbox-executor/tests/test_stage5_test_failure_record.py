@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from sandbox_executor.entrypoint.test_failure_record import LEDGER_RELPATH, STAGE_5, recorded_failure_ids
+from sandbox_executor.entrypoint.test_failure_record import LEDGER_RELPATH, STAGE_5, recorded_failures
 from sandbox_executor.failure_classification import UNDIAGNOSED_CLASSIFICATION
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult, StageStatus
 from sandbox_executor.flow.github import ci_reverify
@@ -17,7 +17,7 @@ from sandbox_executor.flow.github.ci_reverify import _gh_failed_check_output, re
 from sandbox_executor.flow.github.stage5_test_failure import check_log_failures
 from sandbox_executor.ledger.merged import read_merged_rows
 
-from tests.shallow_wrapper_helpers import checked_git
+from tests.process_helpers import checked_git
 
 APPROVED = "a" * 40
 FINAL = "b" * 40
@@ -153,7 +153,7 @@ def test_log_prefix_is_stripped_before_parsing() -> None:
     ids, cleaned = check_log_failures(CAPTURED_LOG)
 
     assert cleaned.splitlines()[0] == PYTEST_LINES[0]
-    assert ids == recorded_failure_ids(cleaned) == (ALPHA, BETA)
+    assert ids == recorded_failures(cleaned)[0] == (ALPHA, BETA)
     assert check_log_failures("\n".join(PYTEST_LINES))[1] == "\n".join(PYTEST_LINES)
 
 

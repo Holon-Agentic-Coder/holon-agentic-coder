@@ -21,7 +21,7 @@ from sandbox_executor.calibration_follow_up_ledger import (
     push_follow_up,
 )
 
-from tests.shallow_wrapper_helpers import checked_git
+from tests.process_helpers import checked_git
 
 EXECUTION_BRANCH = "I-1/P-2/E-3/_"
 CALIBRATED_BRANCH = "I-1/P-2/E-3/calibrated"

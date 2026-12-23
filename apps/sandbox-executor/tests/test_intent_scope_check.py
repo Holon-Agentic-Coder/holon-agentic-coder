@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 
 import pytest
-from sandbox_executor.harness_reference_patterns import find_references, sample_reference
+from sandbox_executor.harness_reference_patterns import SAMPLE_REFERENCES, find_references
 from sandbox_executor.intent_assumption_rules import default_assumptions_fields
 from sandbox_executor.intent_scope_check import (
     DraftIntent,
@@ -17,7 +17,7 @@ from sandbox_executor.intent_scope_check import (
 )
 from sandbox_executor.intent_scope_graph import imported_modules, module_name
 
-from tests.shallow_wrapper_helpers import checked_git
+from tests.process_helpers import checked_git
 
 _LAYOUT = {
     "src/pkg/__init__.py": "",
@@ -224,7 +224,7 @@ def test_hub_file_entry_adds_a_warning_only(tmp_path: Path) -> None:
 
 def test_loaded_payload_text_fields_are_checked(tmp_path: Path) -> None:
     repo = _make_repo(tmp_path)
-    sample = sample_reference("task id")
+    sample = SAMPLE_REFERENCES["task id"]
     intent_file = tmp_path / "intent.json"
     intent_file.write_text(
         json.dumps(

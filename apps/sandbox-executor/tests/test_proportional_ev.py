@@ -20,7 +20,7 @@ from sandbox_executor.calibration import (
 from sandbox_executor.calibration_predicted import overall_plan_metrics
 from sandbox_executor.calibration_record import calibration_action_row
 from sandbox_executor.entrypoint.planner_helpers import PlanContext, build_plan_entry
-from sandbox_executor.harness_reference_patterns import sample_reference
+from sandbox_executor.harness_reference_patterns import SAMPLE_REFERENCES
 from sandbox_executor.intent_assumption_rules import default_assumptions_fields
 from sandbox_executor.intent_payload_rules import check_intent_payload
 from sandbox_executor.plan_ev_sync import PlanMetrics, rounded_plan_ev, write_plan_ev
@@ -35,7 +35,7 @@ from sandbox_executor.proportional_metric import (
 )
 
 from tests.calibrate_scenarios import run_sync_git
-from tests.shallow_wrapper_helpers import ProcessResult
+from tests.process_helpers import ProcessResult
 from tests.test_calibration_evaluating_agent import EXEC_BRANCH, build_planned_repo
 from tests.test_calibration_evaluating_agent import PLAN_METRICS as PLANNED_REPO_METRICS
 from tests.test_planner import VALID_PLAN
@@ -96,7 +96,7 @@ def test_malformed_metric_payloads_are_refused(metric: Any) -> None:
 
 
 def test_control_plane_label_in_metric_name_is_refused() -> None:
-    metric = {**COVERAGE_METRIC, "name": sample_reference("task id")}
+    metric = {**COVERAGE_METRIC, "name": SAMPLE_REFERENCES["task id"]}
     findings = check_intent_payload(_clean_payload(metric=metric))
     assert any("control-plane" in violation for violation in findings.violations)
 

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -146,19 +146,19 @@ def test_the_gh_stderr_of_a_refused_dispatch_reaches_the_log_before_the_accepted
 
 
 @pytest.mark.parametrize(
-    ("rerun", "flags"),
-    [(GitHubAdapter.rerun_failed, ["--failed"]), (GitHubAdapter.rerun_run, [])],
-    ids=["rerun_failed", "rerun_run"],
+    ("failed_only", "flags"),
+    [(True, ["--failed"]), (False, [])],
+    ids=["failed_jobs", "whole_run"],
 )
 def test_the_adapter_keeps_its_bool_result_and_logs_the_gh_stderr_only_when_the_rerun_fails(
-    rerun: Callable[[GitHubAdapter, str], bool], flags: list[str], caplog: pytest.LogCaptureFixture
+    failed_only: bool, flags: list[str], caplog: pytest.LogCaptureFixture
 ) -> None:
     caplog.set_level(logging.WARNING, logger=ADAPTER_LOGGER)
     run = RecordingRun((0, GH_STDOUT, ""), (1, GH_STDOUT, f"  {GH_STDERR}\n"))
     github = GitHubAdapter("/repo", {}, run=run, which=lambda _: "/usr/bin/gh")
-    assert rerun(github, RUN) is True
+    assert github.rerun_run(RUN, failed_only=failed_only) is True
     assert _messages(caplog, ADAPTER_LOGGER) == []
-    assert rerun(github, RUN) is False
+    assert github.rerun_run(RUN, failed_only=failed_only) is False
     assert _rerun_argvs(run) == [["gh", "run", "rerun", RUN, *flags]] * 2
     [reason] = _messages(caplog, ADAPTER_LOGGER)
     assert f"run rerun {RUN}" in reason and "exit 1" in reason and reason.endswith(GH_STDERR)
@@ -171,8 +171,8 @@ def test_the_adapter_names_a_reason_when_gh_is_missing_or_silent(caplog: pytest.
     assert GitHubAdapter("/repo", {}, run=never_spawned, which=lambda _: None).rerun_run(RUN) is False
     assert never_spawned.calls == []
     assert (
-        GitHubAdapter("/repo", {}, run=RecordingRun((1, GH_STDOUT, "")), which=lambda _: "/usr/bin/gh").rerun_failed(
-            RUN
+        GitHubAdapter("/repo", {}, run=RecordingRun((1, GH_STDOUT, "")), which=lambda _: "/usr/bin/gh").rerun_run(
+            RUN, failed_only=True
         )
         is False
     )

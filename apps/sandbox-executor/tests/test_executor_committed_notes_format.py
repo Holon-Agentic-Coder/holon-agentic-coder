@@ -14,7 +14,7 @@ from sandbox_executor.entrypoint.executor import seams
 from sandbox_executor.execution_notes_format import format_execution_notes
 from sandbox_executor.git import GitRepository
 
-from tests.shallow_wrapper_helpers import checked_git
+from tests.process_helpers import checked_git
 from tests.test_execution_notes_format import (
     MISALIGNED_NOTES,
     REPOSITORY_PRETTIER_NOTES,

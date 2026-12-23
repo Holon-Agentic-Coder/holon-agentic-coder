@@ -19,7 +19,7 @@ from sandbox_executor.ledger import read_merged_rows_at_ref
 from sandbox_executor.ref_names import calibration_branch
 
 from tests.calibrate_scenarios import own_copy, run_guarded_template
-from tests.shallow_wrapper_helpers import checked_git
+from tests.process_helpers import checked_git
 
 EXEC = "I-1-x/P-2-y/E-3-z/_"
 CALIBRATED = calibration_branch(EXEC)

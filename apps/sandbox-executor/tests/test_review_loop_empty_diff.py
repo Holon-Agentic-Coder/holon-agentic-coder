@@ -10,6 +10,7 @@ from sandbox_executor.entrypoint.review_loop import (
 
 from tests.flow.github.fake_github import FakeGitHub, ci_checks_payload, merge_view
 from tests.leak_assertions import assert_no_fragment, make_gh_probe
+from tests.process_helpers import checked_git
 from tests.review_loop_stubs import (
     _CallSpy,
     _green_patches,
@@ -18,7 +19,6 @@ from tests.review_loop_stubs import (
     _pr_opens,
     ledger_rows,
 )
-from tests.shallow_wrapper_helpers import checked_git
 from tests.test_review_loop import (
     _DESTRUCTIVE_GIT_VERBS,
     ENTRYPOINT,

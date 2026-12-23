@@ -21,8 +21,8 @@ from tests.executor_fixtures import (
     _agent_turns_use_run_cmd,  # noqa: F401  (autouse fixture)
     _workspace_is_mounted,  # noqa: F401  (autouse fixture)
 )
+from tests.process_helpers import checked_git
 from tests.repo_templates import copy_template, finish_template
-from tests.shallow_wrapper_helpers import checked_git
 
 _PLAN = "I-456/P-123/_"
 raw_git = partial(checked_git, strip=False)

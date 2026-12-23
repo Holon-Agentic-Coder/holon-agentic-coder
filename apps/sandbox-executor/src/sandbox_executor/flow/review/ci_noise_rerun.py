@@ -129,7 +129,7 @@ def _dispatch(inputs: CiInspectionInputs, run_id: str, whole_run: bool) -> bool:
     try:
         if inputs.rerun_failed is not None:
             return bool(inputs.rerun_failed(run_id))
-        return bool(inputs.github.rerun_run(run_id) if whole_run else inputs.github.rerun_failed(run_id))
+        return bool(inputs.github.rerun_run(run_id, failed_only=not whole_run))
     except Exception as exc:
         logger.warning("CI noise rerun dispatch for run %s failed (%s)", run_id, type(exc).__name__)
         return False

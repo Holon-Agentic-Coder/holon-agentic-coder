@@ -12,7 +12,7 @@ from sandbox_executor.entrypoint.test_failure_loop import LoopPorts, TestFailure
 from sandbox_executor.entrypoint.test_failure_record import STAGE_4, TestFailureEvidence
 from sandbox_executor.entrypoint.test_measurement import measure_from_result
 
-from tests.shallow_wrapper_helpers import failed_suite_run
+from tests.process_helpers import failed_suite_run
 
 ALPHA = "tests/test_a.py::test_alpha"
 BETA = "tests/test_b.py::test_beta"

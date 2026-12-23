@@ -17,7 +17,7 @@ from sandbox_executor.launcher.coherence import FlowProxyChoice
 from sandbox_executor.preflight import PreflightResult, PreflightStatus, run_preflight_probe
 
 from tests.leak_assertions import assert_no_leak, make_probe
-from tests.shallow_wrapper_helpers import checked_git
+from tests.process_helpers import checked_git
 
 _NO_PROXY = FlowProxyChoice(spawn_sidecar=False, attach_running_proxy=False)
 _CLI_PROBE = "sandbox_executor.cli.preflight.run_preflight_probe"

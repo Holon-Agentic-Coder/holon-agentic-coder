@@ -17,7 +17,7 @@ from sandbox_executor.entrypoint.test_failure_classify import (
     signatures_match_base,
 )
 
-from tests.shallow_wrapper_helpers import checked_git
+from tests.process_helpers import checked_git
 
 IDS = ("tests/test_a.py::test_alpha",)
 PASS = RerunResult(passed=True)

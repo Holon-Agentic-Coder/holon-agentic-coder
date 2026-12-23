@@ -12,8 +12,8 @@ import sandbox_executor.flow.stages.review as review_stage
 from sandbox_executor.flow import FlowContext, StageStatus, run_review_stage
 from sandbox_executor.git import run_git
 
+from tests.process_helpers import checked_git
 from tests.review_fakes import clean_reviewer
-from tests.shallow_wrapper_helpers import checked_git
 
 EXEC = "I-1-x/P-2-y/E-3-z/_"
 LEDGER = Path("holon-knowledge") / "ledger" / "executions.jsonl"

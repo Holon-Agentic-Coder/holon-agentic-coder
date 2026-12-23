@@ -37,7 +37,7 @@ from tests.flow.helpers import (
     stage4_halts_at_consensus,
 )
 from tests.flow.lookup_patch import patch_lookup_sites
-from tests.shallow_wrapper_helpers import checked_git
+from tests.process_helpers import checked_git
 
 _NO_PROXY = FlowProxyChoice(spawn_sidecar=False, attach_running_proxy=False)
 # why: a sentinel tells a summary row without the key apart from one that records None.

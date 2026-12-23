@@ -18,7 +18,7 @@ from sandbox_executor.review_target import (
 )
 
 from tests.leak_assertions import assert_no_fragment, make_gh_probe
-from tests.shallow_wrapper_helpers import checked_git
+from tests.process_helpers import checked_git
 
 HEAD_SHA = "0123456789abcdef0123456789abcdef01234567"
 PLAN = "I-1-guard/P-1-claude-agent-m/_"

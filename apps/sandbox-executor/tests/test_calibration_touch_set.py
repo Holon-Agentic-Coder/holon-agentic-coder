@@ -9,7 +9,7 @@ import pytest
 from sandbox_executor.calibration import PredictedMetrics, actual_evidence, generate_calibration, parse_actual_metrics
 from sandbox_executor.calibration_touch_set import touch_set_metrics, touch_set_report_lines
 
-from tests.shallow_wrapper_helpers import checked_git
+from tests.process_helpers import checked_git
 
 _EXEC_BRANCH = "I-1-ts/P-2/E-3/_"
 _NONE = {"precision": None, "recall": None, "unpredicted_paths": [], "unused_entries": []}

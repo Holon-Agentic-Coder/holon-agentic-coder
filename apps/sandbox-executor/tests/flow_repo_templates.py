@@ -14,8 +14,8 @@ from pathlib import Path
 import pytest
 
 from tests.ledger_conflict_repos import FLOW_BRANCH
+from tests.process_helpers import checked_git
 from tests.repo_templates import copy_template, set_user_write, shared_template
-from tests.shallow_wrapper_helpers import checked_git
 
 Files = Mapping[str, str | bytes | None]
 IDENTITY = "Holon Test <test@holon.invalid>"

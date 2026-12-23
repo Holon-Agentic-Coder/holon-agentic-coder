@@ -42,11 +42,8 @@ HARNESS_PATTERNS: tuple[HarnessPattern, ...] = (
         f"done in {_TRACKER_NOUN.title()} {40 + 2:04d}",
     ),
 )
+SAMPLE_REFERENCES = {pattern.label: pattern.sample for pattern in HARNESS_PATTERNS}
 
 
 def find_references(text: str) -> list[str]:
     return [pattern.label for pattern in HARNESS_PATTERNS if pattern.regex.search(text)]
-
-
-def sample_reference(label: str) -> str:
-    return {pattern.label: pattern.sample for pattern in HARNESS_PATTERNS}[label]

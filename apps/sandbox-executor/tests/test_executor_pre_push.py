@@ -13,7 +13,7 @@ from tests.executor_fixtures import (
     _remote_git_cmds,
     _workspace_is_mounted,  # noqa: F401
 )
-from tests.shallow_wrapper_helpers import checked_git
+from tests.process_helpers import checked_git
 
 
 @pytest.fixture

@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from tests.network_guard import NetworkBlockedError, git_network_violation, is_local_url
-from tests.shallow_wrapper_helpers import checked_git
+from tests.process_helpers import checked_git
 
 NON_LOCAL_URLS = [
     "ssh://git@github.com/o/r.git",

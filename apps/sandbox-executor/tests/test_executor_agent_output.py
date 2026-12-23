@@ -17,7 +17,7 @@ from tests.executor_fixtures import (
     _workspace_is_mounted,  # noqa: F401  (autouse fixture)
 )
 from tests.leak_assertions import make_gh_probe
-from tests.shallow_wrapper_helpers import ProcessResult
+from tests.process_helpers import ProcessResult
 
 
 class _FakeRunner:

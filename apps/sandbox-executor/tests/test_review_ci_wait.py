@@ -25,8 +25,8 @@ from sandbox_executor.flow.stages import review as review_stage
 from sandbox_executor.review_target import DiffVerdict
 
 from tests.flow.github.fake_github import FakeGitHub
+from tests.process_helpers import ProcessResult
 from tests.review_fakes import FakeEnsemble, install_fake_reviewers
-from tests.shallow_wrapper_helpers import ProcessResult
 
 EXEC_TARGET = "I-100-intent/P-200-plan/E-300-exec/_"
 CLEAN_MERGE = {"is_dirty": False, "merge_state_status": "CLEAN", "mergeable": "MERGEABLE"}

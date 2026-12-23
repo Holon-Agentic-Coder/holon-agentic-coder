@@ -21,7 +21,7 @@ from sandbox_executor.calibration import (
 )
 from sandbox_executor.cli import main as cli_main
 
-from tests.shallow_wrapper_helpers import ProcessResult
+from tests.process_helpers import ProcessResult
 
 
 def test_predicted_metrics_defaults_and_dict() -> None:

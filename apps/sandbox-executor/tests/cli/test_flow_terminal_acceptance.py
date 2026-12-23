@@ -12,6 +12,7 @@ from sandbox_executor.cli.commands._flow_terminal_acceptance import verify_and_s
 from sandbox_executor.cli.commands._flow_terminal_gate import TerminalVerdict
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.github.adapter import GitHubAdapter
+from sandbox_executor.flow.github.pr_body_limit import FILES_IN_SCOPE_HEADING, GITHUB_PR_BODY_LIMIT
 
 EXECUTION_BRANCH = "I-1797779931-hac-terminal-acceptance-tick/P-1/E-1/_"
 CALIBRATION_PATH = "plans/I-1797779931-hac-terminal-acceptance-tick/P-1/P-1_calibration.md"
@@ -673,3 +674,40 @@ def test_a_missing_plain_path_decides_a_criterion_that_also_names_an_unreadable_
     assert acceptance["boxes"][0]["reason"] == "missing changed path: src/absent.py"
     assert len(acceptance["unmet_boxes"]) == 1
     assert "error" not in acceptance
+
+
+STORED_PLAN_METADATA_TAIL = (
+    "\n## Plan & Validation Metadata\n"
+    "- **Plan ID:** `P-1798034161-CLA-CF5.2`\n"
+    "- **Expected Value (EV):** `53.36`\n"
+    "- **Agent:** `claude-agent`\n"
+    "- **Model:** `claude-fable-5-2`\n"
+)
+
+
+def test_a_closing_rewrite_of_a_stored_body_at_the_limit_shortens_only_the_file_list(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bullets = [f"- `src/module_{index:04d}.py`" for index in range(2000)]
+    file_list = "\n".join([FILES_IN_SCOPE_HEADING, *bullets])
+    after_the_summary = f"\n\n## Linked Issue\n\nFix #1502\n\n{file_list}\n{STORED_PLAN_METADATA_TAIL}"
+    summary = "## Summary\n" + "x" * (GITHUB_PR_BODY_LIMIT - len("## Summary\n") - len(after_the_summary))
+    stored_body = summary + after_the_summary
+    assert len(stored_body.encode()) == GITHUB_PR_BODY_LIMIT
+    gh = RecordingGh(pr_body=stored_body, issue_body="- [ ] Add `src/missing_module.py`\n")
+    _wire_gate(monkeypatch, gh)
+
+    assert apply_terminal_gate(_make_context(tmp_path), 0, {}) == 1
+
+    assert len(gh.pr_body.encode()) <= GITHUB_PR_BODY_LIMIT
+    assert "Fix #1502" not in gh.pr_body
+    text_before_the_list, _, from_first_bullet = gh.pr_body.partition(f"{FILES_IN_SCOPE_HEADING}\n")
+    assert text_before_the_list == f"{summary}\n\n## Linked Issue\n\nRefs #1502\n\n"
+    assert from_first_bullet.endswith("\n" + STORED_PLAN_METADATA_TAIL)
+    *listed, not_listed_line = from_first_bullet.removesuffix("\n" + STORED_PLAN_METADATA_TAIL).split("\n")
+    assert 0 < len(listed) < len(bullets)
+    assert listed == bullets[: len(listed)]
+    assert not_listed_line == (
+        f"- Not listed: {len(bullets) - len(listed)} more files"
+        " (the full list exceeds GitHub's pull request body limit)"
+    )

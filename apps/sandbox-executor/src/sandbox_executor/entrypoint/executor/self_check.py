@@ -123,13 +123,15 @@ def named_forbidden_tokens(constraints: Iterable[str]) -> list[ForbiddenToken]:
 def added_lines_of_diff(diff_text: str) -> Iterator[AddedLine]:
     path, number, in_header = "", 0, False
     for line in diff_text.splitlines():
+        hunk = _HUNK_HEADER.match(line)
+        if hunk:
+            number, in_header = int(hunk.group(1)), False
+            continue
         if line.startswith("diff --git "):
             in_header = True
-        elif in_header and line.startswith("+++ "):
+        if in_header and line.startswith("+++ "):
             path = line[4:].rstrip("\t").removeprefix("b/")
-        elif hunk := _HUNK_HEADER.match(line):
-            number, in_header = int(hunk.group(1)), False
-        elif line.startswith("+") and not in_header:
+        if not in_header and line.startswith("+"):
             yield path, number, line[1:]
             number += 1
 

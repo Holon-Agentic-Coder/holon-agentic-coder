@@ -18,6 +18,7 @@ from sandbox_executor.flow.stages import execute_outcome, plan_decision
 from sandbox_executor.flow.stages import intent as intent_stage
 from sandbox_executor.flow.stages import plan as plan_stage
 
+from tests.flow.decomposition_fakes import AGENT, MODEL, name_children_without_origin
 from tests.flow.helpers import SUB_INTENT_LIST
 
 
@@ -341,8 +342,9 @@ class TestPlanDecomposition:
         assert set(res.payload) == self.BASE_KEYS | {"plan_branch"}
         assert res.payload["plan_branch"] is None
 
-    def test_a_child_branch_too_long_fails_after_the_target_and_budget_are_recorded(self):
-        ctx = FlowContext(token_reduce=False, intent_data={"target_branch": "develop"})
+    def test_a_child_branch_too_long_fails_after_the_target_and_budget_are_recorded(self, monkeypatch):
+        name_children_without_origin(monkeypatch)
+        ctx = FlowContext(token_reduce=False, intent_data={"target_branch": "develop"}, agent=AGENT, model=MODEL)
         row = {
             "sub_intents": [{"slug": "child"}],
             "plan_branch": f"I-1-{'a' * 300}/P-2-agent-model/_",

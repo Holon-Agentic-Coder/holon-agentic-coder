@@ -226,9 +226,8 @@ def at_stage_boundary(context: FlowContext, stage: FlowStage, boundary: SyncBoun
         blocked = SyncResult("blocked", "", "", "", error=checkout_err)
         return _blocked_stage_failure(context, stage, boundary, branch, blocked)
     ledger, exec_id = os.path.join(worktree, _LEDGER_REL), _execution_id_of(branch, stage, boundary)
-    req = SyncRequest(
-        worktree, branch, target_branch, stage.value, boundary, ledger, exec_id, probe, _ConflictCodeResolver(context)
-    )
+    resolver = _ConflictCodeResolver(context, context.targeted_tests_for(stage))
+    req = SyncRequest(worktree, branch, target_branch, stage.value, boundary, ledger, exec_id, probe, resolver)
     try:
         result = _sync_after_salvage(context, stage, req, probe)
     finally:

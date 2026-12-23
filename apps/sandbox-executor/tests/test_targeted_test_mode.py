@@ -1,15 +1,25 @@
 from __future__ import annotations
 
+import contextlib
 import functools
+import json
 import subprocess
 import sys
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from sandbox_executor.entrypoint import executor_targeted_run, executor_test_run, review_loop_prompt, review_loop_verify
+from sandbox_executor.entrypoint import (
+    conflict_resolver,
+    conflict_resolver_verify,
+    executor_targeted_run,
+    executor_test_run,
+    review_loop_prompt,
+    review_loop_verify,
+)
+from sandbox_executor.entrypoint.conflict_resolver_verify import RESOLVED, TESTS_FAILED, Verdict, verify_resolution
 from sandbox_executor.entrypoint.execution_args import TARGETED_EXECUTE_TESTS_FLAG, ExecutionArgs
 from sandbox_executor.entrypoint.executor_impacted_tests import FULL_SUITE_COMMAND
 from sandbox_executor.entrypoint.executor_targeted_run import (
@@ -679,3 +689,159 @@ def test_codemod_targeted_request_reaches_the_shared_selection_rule(repo: str) -
 
     assert session.commands == [_ALPHA_AND_BETA]
     assert measurement.mode == TEST_MODE_TARGETED
+
+
+_CONFLICT_TEMPLATE = Path(__file__).resolve().parents[3] / conflict_resolver.TEMPLATE_PATH
+_CONFLICT_INPUT = {"paths": ["src/pkg/alpha.py"], "merge_base": "", "tier": "claude-haiku-4-5"}
+_LINT, _EDITED = ["uv", "run", "task", "lint"], ["git", "diff", "--name-only"]
+_NOT_MEASURED_VERDICT = Verdict(RESOLVED, reason=f"lint passed; {NO_TARGETED_TESTS_REASON}", lint_exit=0)
+
+
+class _ConflictCommands:
+    def __init__(self, test_exit: int = 0, test_output: str = "", edited: str = "", edited_exit: int = 0) -> None:
+        self.results = {"git": (edited_exit, edited), "lint": (0, ""), "tests": (test_exit, test_output)}
+        self.calls: list[list[str]] = []
+        self.slots: list[str] = []
+
+    def __call__(self, args: list[str], cwd: str, env: Any = None) -> subprocess.CompletedProcess[str]:
+        self.calls.append([part for part in args if part != "-c" and not part.startswith("safe.directory=")])
+        kind = "git" if args[0] == "git" else ("lint" if args[-1] == "lint" else "tests")
+        returncode, stdout = self.results[kind]
+        return subprocess.CompletedProcess(args, returncode, stdout=stdout, stderr="")
+
+    @contextlib.contextmanager
+    def slot(self, _repo_dir: str) -> Iterator[None]:
+        self.slots.append("held")
+        yield
+        self.slots.append("released")
+
+
+@pytest.fixture
+def conflict_commands(monkeypatch: pytest.MonkeyPatch) -> Any:
+    def scripted(**results: Any) -> _ConflictCommands:
+        commands = _ConflictCommands(**results)
+        monkeypatch.setattr(conflict_resolver_verify, "run_cmd", commands)
+        monkeypatch.setattr(conflict_resolver_verify, "full_suite_slot", commands.slot)
+        return commands
+
+    return scripted
+
+
+@pytest.mark.parametrize(
+    ("payload", "targeted"),
+    [
+        ({"targeted_tests": True}, True),
+        ({}, False),
+        ({"targeted_tests": "true"}, False),
+        ({"targeted_tests": 1}, False),
+    ],
+)
+def test_conflict_resolver_input_turns_targeted_on_only_for_an_exact_true(
+    tmp_path: Path, payload: dict[str, Any], targeted: bool
+) -> None:
+    _write(tmp_path / "input.json", json.dumps({**_CONFLICT_INPUT, **payload}))
+
+    assert conflict_resolver.ResolverInput.from_file(str(tmp_path / "input.json")).targeted_tests is targeted
+
+
+def test_conflict_resolver_prompt_replaces_only_the_full_suite_step_when_targeted(repo: str) -> None:
+    template = _CONFLICT_TEMPLATE.read_text(encoding="utf-8")
+    full_suite_step = template[template.index("3. Verify") : template.index("4. Run tests repeatedly")]
+    _write(Path(repo) / conflict_resolver.TEMPLATE_PATH, template)
+    _write(Path(repo) / "input.json", json.dumps(_CONFLICT_INPUT))
+    _write(Path(repo) / "targeted.json", json.dumps({**_CONFLICT_INPUT, "targeted_tests": True}))
+    full_request = conflict_resolver.ResolverInput.from_file(str(Path(repo) / "input.json"))
+    targeted_request = conflict_resolver.ResolverInput.from_file(str(Path(repo) / "targeted.json"))
+
+    full_prompt = conflict_resolver.build_prompt(repo, full_request, "decision.txt")
+    targeted_prompt = conflict_resolver.build_prompt(repo, targeted_request, "decision.txt")
+
+    targeted_step = conflict_resolver_verify.targeted_verification_step(repo, ["src/pkg/alpha.py"])
+    assert "the full suite once with `uv run task test`" in full_suite_step
+    assert full_suite_step in full_prompt
+    assert targeted_prompt == full_prompt.replace(full_suite_step, f"3. {targeted_step}\n")
+    assert "`uv run pytest -m 'not integration_test and not stress' tests/test_alpha.py`" in targeted_step
+    assert "uv run task test" not in targeted_prompt
+    assert "full suite" not in targeted_prompt
+
+
+def test_conflict_resolver_prompt_without_a_targeted_test_names_no_full_suite_command(repo: str) -> None:
+    step = conflict_resolver_verify.targeted_verification_step(repo, ["docs/guide.md"])
+
+    assert "no targeted test was found for the conflicted files" in step
+    assert "uv run task test" not in step
+    assert "merge-request CI runs every test" in step
+
+
+def test_targeted_conflict_verification_runs_lint_and_only_the_selection(repo: str, conflict_commands: Any) -> None:
+    commands = conflict_commands(edited="tests/test_beta.py\n")
+
+    verdict = verify_resolution(repo, str(Path(repo) / "decision.txt"), ("src/pkg/alpha.py",))
+
+    assert verdict == Verdict(RESOLVED, reason="lint and targeted tests passed", lint_exit=0, test_exit=0)
+    assert commands.calls == [_LINT, _EDITED, _ALPHA_AND_BETA]
+    assert commands.slots == []
+
+
+def test_targeted_conflict_verification_reports_a_failing_selection(repo: str, conflict_commands: Any) -> None:
+    commands = conflict_commands(
+        test_exit=1, test_output="FAILED tests/test_alpha.py::test_value - boom", edited_exit=128
+    )
+
+    verdict = verify_resolution(repo, str(Path(repo) / "decision.txt"), ("src/pkg/alpha.py",))
+
+    assert (verdict.verdict, verdict.reason, verdict.lint_exit, verdict.test_exit) == (
+        TESTS_FAILED,
+        "targeted tests failed",
+        0,
+        1,
+    )
+    assert verdict.failing_tests == ["tests/test_alpha.py::test_value"]
+    assert commands.calls == [_LINT, _EDITED, [*_TARGETED_PREFIX, "tests/test_alpha.py"]]
+
+
+@pytest.mark.parametrize(
+    ("conflict_paths", "test_exit", "test_commands"),
+    [(("docs/guide.md",), 0, 0), (("src/pkg/alpha.py",), 5, 1)],
+)
+def test_targeted_conflict_verification_that_runs_no_test_is_not_measured_and_never_the_full_suite(
+    repo: str, conflict_commands: Any, conflict_paths: tuple[str, ...], test_exit: int, test_commands: int
+) -> None:
+    commands = conflict_commands(test_exit=test_exit)
+
+    verdict = verify_resolution(repo, str(Path(repo) / "decision.txt"), conflict_paths)
+
+    assert verdict == _NOT_MEASURED_VERDICT
+    assert verdict.test_exit is None
+    assert len(commands.calls) == 2 + test_commands
+    assert list(FULL_SUITE_COMMAND) not in commands.calls
+    assert commands.slots == []
+
+
+def test_conflict_verification_without_targeted_paths_keeps_the_full_suite(repo: str, conflict_commands: Any) -> None:
+    commands = conflict_commands()
+
+    verdict = verify_resolution(repo, str(Path(repo) / "decision.txt"))
+
+    assert verdict == Verdict(RESOLVED, reason="lint and tests passed", lint_exit=0, test_exit=0)
+    assert commands.calls == [_LINT, list(FULL_SUITE_COMMAND)]
+    assert commands.slots == ["held", "released"]
+
+
+@pytest.mark.parametrize(
+    ("payload", "verification_arguments"),
+    [({}, 2), ({"targeted_tests": True}, 3)],
+)
+def test_conflict_resolve_hands_every_conflicted_path_to_the_targeted_verification(
+    repo: str, monkeypatch: pytest.MonkeyPatch, payload: dict[str, Any], verification_arguments: int
+) -> None:
+    verifications: list[tuple[Any, ...]] = []
+    _write(Path(repo) / "input.json", json.dumps({**_CONFLICT_INPUT, "paths": ["b.py", "a.py"], **payload}))
+    request = conflict_resolver.ResolverInput.from_file(str(Path(repo) / "input.json"))
+    monkeypatch.setattr(conflict_resolver, "resolve_mechanical_paths", lambda *_a: ((), ()))
+    monkeypatch.setattr(conflict_resolver, "verify_resolution", lambda *given: verifications.append(given))
+
+    conflict_resolver.resolve(repo, request, "claude-agent", "claude-haiku-4-5")
+
+    decision_file = str(Path(repo) / conflict_resolver.DECISION_PATH)
+    assert verifications == [(repo, decision_file, ("b.py", "a.py"))[:verification_arguments]]

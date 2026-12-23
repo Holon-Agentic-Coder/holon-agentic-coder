@@ -36,6 +36,11 @@ NOT_MEASURED = TestMeasurement(
 
 # why: `uv run task test` excludes these marks, so a targeted gate without the marker runs the slow suites too
 UNIT_TEST_MARKER_SELECTION = ("-m", "not integration_test and not stress")
+FOREGROUND_VERIFICATION_RULE = (
+    "Run tests and lint in the foreground and wait for the result in the same turn; never background a command "
+    "(`&`, `nohup` or a background tool option) and end the turn: a backgrounded command cannot report back in the "
+    "container, and the turn supervisor stops the agent as stalled."
+)
 
 _BACKTICKED_PYTHON_PATH_RE = re.compile(r"`([A-Za-z0-9_./-]+\.py)`")
 _LIST_ITEM_LEAD_RE = re.compile(r"[ \t]*(?:\d+\.|[-*])[ \t]+")

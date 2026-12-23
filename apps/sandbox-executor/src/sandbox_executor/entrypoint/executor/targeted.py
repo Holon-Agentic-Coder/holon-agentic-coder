@@ -2,6 +2,7 @@ import shlex
 
 from sandbox_executor.entrypoint.executor_impacted_tests import touch_set_from_plan
 from sandbox_executor.entrypoint.targeted_test_mode import (
+    FOREGROUND_VERIFICATION_RULE,
     plan_named_tests,
     select_targeted_tests,
     targeted_impacted_command,
@@ -9,10 +10,7 @@ from sandbox_executor.entrypoint.targeted_test_mode import (
 
 TARGETED_VERIFICATION_STEP = (
     "Verify from the repository root: run only the targeted tests (the tests the plan names plus the tests that "
-    "import the changed modules) with `uv run pytest <paths>`, and ensure they pass. Run tests and lint in the "
-    "foreground and wait for the result in the same turn; never background a command (`&`, `nohup` or a background "
-    "tool option) and end the turn: a backgrounded command cannot report back in the container, and the turn "
-    "supervisor stops the agent as stalled."
+    f"import the changed modules) with `uv run pytest <paths>`, and ensure they pass. {FOREGROUND_VERIFICATION_RULE}"
 )
 
 # why: the sentence names no test command, so the prompt has no full-suite instruction even where it explains the rule.

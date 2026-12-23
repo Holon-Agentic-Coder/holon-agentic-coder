@@ -11,13 +11,16 @@ from typing import Any
 import pytest
 from sandbox_executor.entrypoint.targeted_test_mode import NO_TARGETED_TESTS_REASON, NOT_MEASURED
 from sandbox_executor.entrypoint.test_measurement import TestMeasurement
-from sandbox_executor.flow import FlowStage, StageResult, StageStatus
+from sandbox_executor.flow import FlowStage, StageResult, StageStatus, conflict_resolver_role, target_sync_hooks
+from sandbox_executor.flow.conflict_resolver_attempt import MergeSnapshot
+from sandbox_executor.flow.conflict_resolver_role import _ConflictCodeResolver, _Try
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.review import (
     consolidated_verification,
     local_tests,
     loop_runtime,
     streaming_dispatch,
+    sync_points,
     targeted_local_tests,
 )
 from sandbox_executor.flow.review.ci_evidence import apply_local_test_evidence
@@ -29,6 +32,8 @@ from sandbox_executor.flow.review.consolidated_verification import (
 from sandbox_executor.flow.review.loop_state import _ReviewLoopState
 from sandbox_executor.flow.review.resolver import ResolverInput, _dispatch_review_resolver
 from sandbox_executor.flow.review.streaming_dispatch import _StreamingConfig, _StreamingCoordinator
+from sandbox_executor.flow.target_probe import TargetProbe
+from sandbox_executor.flow.target_sync_result import SyncBoundary, SyncResult
 from sandbox_executor.resolver_result import RESOLVER_RESULT_MARKER
 from sandbox_executor.review_report import FindingRow
 from sandbox_executor.review_target import ReviewTarget
@@ -351,3 +356,122 @@ def test_verdict_default_keeps_existing_verdicts_measured():
 
     assert fields["tests_measured"] is True
     assert _ConsolidatedTreeVerdict(True, True) == _ConsolidatedTreeVerdict(True, True, "", "", True)
+
+
+PROBE = TargetProbe("origin/main", "theirs-sha", "ours-sha", "base-sha", True)
+HISTORICAL_PAYLOAD_KEYS = ["paths", "merge_base", "ours_sha", "theirs_sha", "target_ref", "intent", "plan_path", "tier"]
+UNCHANGED = SyncResult("unchanged", "", "", "")
+FLOW_BRANCH = "I-1-x/P-2-a-b/E-3-a-b/_"
+
+
+class _VerdictDispatcher:
+    def __init__(self, verdict: dict[str, Any]) -> None:
+        self.verdict = verdict
+        self.payload_texts: list[str] = []
+
+    def __call__(self, _role: str, _agent: str, _model: str, _args: list[str], **options: Any) -> int:
+        result_file = Path(options["result_file"])
+        self.payload_texts.append(result_file.read_text(encoding="utf-8"))
+        result_file.write_text(json.dumps(self.verdict), encoding="utf-8")
+        return 0
+
+
+@pytest.fixture
+def conflict_attempt(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _Try:
+    accepted = SimpleNamespace(tampered=False, ok=True, test_edits=[], reason="")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(conflict_resolver_role, "check_attempt", lambda *_a: accepted)
+    monkeypatch.setattr(conflict_resolver_role, "stage_resolution", lambda *_a: "")
+    return _Try(str(tmp_path), ["src/pkg/a.py"], PROBE, "claude-haiku-4-5", 1, MergeSnapshot("", frozenset(), "", ""))
+
+
+def test_conflict_resolver_payload_gains_the_key_only_when_targeted(tmp_path, conflict_attempt):
+    dispatcher = _VerdictDispatcher({"verdict": "resolved", "test_exit": 0})
+    context = FlowContext(repo_dir=str(tmp_path), token_reduce=False, agent="claude-agent", dispatcher=dispatcher)
+
+    _ConflictCodeResolver(context)._dispatch(conflict_attempt)
+    _ConflictCodeResolver(context, targeted_tests=True)._dispatch(conflict_attempt)
+
+    full_text, targeted_text = dispatcher.payload_texts
+    assert list(json.loads(full_text)) == HISTORICAL_PAYLOAD_KEYS
+    assert full_text == json.dumps({key: json.loads(targeted_text)[key] for key in HISTORICAL_PAYLOAD_KEYS}, indent=2)
+    assert json.loads(targeted_text) == {**json.loads(full_text), "targeted_tests": True}
+
+
+@pytest.mark.parametrize(
+    ("targeted", "verdict", "test_result"),
+    [
+        (True, {"verdict": "resolved", "lint_exit": 0, "test_exit": None}, "not measured"),
+        (True, {"verdict": "resolved", "lint_exit": 0}, "not measured"),
+        (True, {"verdict": "resolved", "lint_exit": 0, "test_exit": 0}, "passed"),
+        (False, {"verdict": "resolved", "lint_exit": 0, "test_exit": 0}, "passed"),
+        (False, {"verdict": "resolved"}, "passed"),
+    ],
+)
+def test_a_targeted_conflict_verdict_that_ran_no_test_is_recorded_as_not_measured(
+    tmp_path, conflict_attempt, targeted, verdict, test_result
+):
+    context = FlowContext(
+        repo_dir=str(tmp_path), token_reduce=False, agent="claude-agent", dispatcher=_VerdictDispatcher(verdict)
+    )
+
+    resolution, escalate = _ConflictCodeResolver(context, targeted)._attempt(conflict_attempt)
+
+    assert (resolution.resolved, resolution.test_result, escalate) == (True, test_result, False)
+
+
+@pytest.mark.parametrize(
+    ("switches", "stage", "targeted"),
+    [
+        ({"targeted_execute_tests": True}, FlowStage.EXECUTE, True),
+        ({"targeted_review_tests": True}, FlowStage.EXECUTE, False),
+        ({"targeted_review_tests": True}, FlowStage.REVIEW, True),
+        ({"targeted_execute_tests": True}, FlowStage.REVIEW, False),
+        ({"targeted_execute_tests": True, "targeted_review_tests": True}, FlowStage.PLAN, False),
+        ({}, FlowStage.EXECUTE, False),
+    ],
+)
+def test_stage_boundary_sync_builds_the_conflict_resolver_with_the_flag_of_its_stage(
+    tmp_path, monkeypatch, switches, stage, targeted
+):
+    synced = _Recorder(UNCHANGED)
+    context = FlowContext(repo_dir=str(tmp_path), token_reduce=False, **switches)
+    monkeypatch.setattr(target_sync_hooks, "_syncable_target_sha", lambda *_a: True)
+    monkeypatch.setattr(target_sync_hooks, "_active_branch_ref", lambda *_a: (FLOW_BRANCH, "refs/heads/flow"))
+    monkeypatch.setattr(target_sync_hooks, "_preflight_sync", lambda *_a, **_k: (PROBE, None))
+    monkeypatch.setattr(target_sync_hooks, "_checkout_after_salvage", lambda *_a: ("", False, None))
+    monkeypatch.setattr(target_sync_hooks, "_restore_checked_out_branch", lambda *_a: None)
+    monkeypatch.setattr(target_sync_hooks, "_sync_after_salvage", synced)
+
+    assert target_sync_hooks.at_stage_boundary(context, stage, SyncBoundary.STAGE_START) is None
+
+    [((_context, _stage, request, _probe), _options)] = synced.calls
+    assert request.code_resolver == _ConflictCodeResolver(context, targeted)
+
+
+@pytest.mark.parametrize(
+    ("switches", "boundary", "targeted"),
+    [
+        ({"targeted_review_tests": True}, SyncBoundary.TURN, True),
+        ({"targeted_execute_tests": True}, SyncBoundary.TURN, False),
+        ({"targeted_execute_tests": True, "targeted_review_tests": True}, SyncBoundary.CALIBRATE, False),
+        ({}, SyncBoundary.PUSH, False),
+    ],
+)
+def test_review_sync_builds_the_conflict_resolver_with_the_review_flag(
+    tmp_path, monkeypatch, switches, boundary, targeted
+):
+    synced = _Recorder(UNCHANGED)
+    context = FlowContext(repo_dir=str(tmp_path), token_reduce=False, **switches)
+    monkeypatch.setattr(sync_points, "_precheck_review_sync", lambda *_a: None)
+    monkeypatch.setattr(sync_points, "probe_target", lambda *_a: PROBE)
+    monkeypatch.setattr(sync_points, "_settled_sync_result", lambda *_a: None)
+    monkeypatch.setattr(sync_points, "_commit_pending_ledger_rows", lambda *_a, **_k: False)
+    monkeypatch.setattr(sync_points, "sync_with_target", synced)
+    monkeypatch.setattr(target_sync_hooks, "_checkout_active_branch", lambda *_a: ("", False, None))
+    monkeypatch.setattr(target_sync_hooks, "_restore_checked_out_branch", lambda *_a: None)
+
+    assert sync_points.sync_review_head(context, FLOW_BRANCH, "main", boundary) == UNCHANGED
+
+    [((request,), _options)] = synced.calls
+    assert request.code_resolver == _ConflictCodeResolver(context, targeted)

@@ -135,6 +135,29 @@ def test_a_record_without_full_suite_is_refused_with_the_full_suite_message(tmp_
     assert issue_coverage.NO_FULL_SUITE in refused.value.message
 
 
+def test_a_record_declaring_its_full_suite_deferred_passes(tmp_path) -> None:
+    record = _full_record(full_suite=issue_coverage.FULL_SUITE_DECLARED_DEFERRED)
+    args = _args(tmp_path, ["--issue", "Owner/target#5", "--coverage", _write_record(tmp_path, record)])
+    assert refuse_uncovered_issue(args, None) is None
+
+
+def test_a_record_with_a_failing_full_suite_run_is_refused_naming_the_field(tmp_path) -> None:
+    record = _full_record(full_suite={**PASSING_FULL_SUITE, "exit_code": 1})
+    args = _args(tmp_path, ["--issue", "Owner/target#5", "--coverage", _write_record(tmp_path, record)])
+    with pytest.raises(CliRefusal) as refused:
+        refuse_uncovered_issue(args, None)
+    assert "full_suite.exit_code must be 0, got 1" in refused.value.message
+
+
+@pytest.mark.parametrize("near_miss", ["Deferred", " deferred", "deferred ", ""])
+def test_a_near_miss_of_the_declared_deferral_is_refused(tmp_path, near_miss: str) -> None:
+    record = _full_record(full_suite=near_miss)
+    args = _args(tmp_path, ["--issue", "Owner/target#5", "--coverage", _write_record(tmp_path, record)])
+    with pytest.raises(CliRefusal) as refused:
+        refuse_uncovered_issue(args, None)
+    assert "full_suite is not an object" in refused.value.message
+
+
 def test_a_ratchet_item_without_maintainer_instruction_is_refused(tmp_path) -> None:
     record = _full_record()
     del record["maintainer_instruction"]

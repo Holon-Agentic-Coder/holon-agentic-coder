@@ -1,0 +1,98 @@
+from __future__ import annotations
+
+import sys
+from collections.abc import Iterable, Mapping
+from pathlib import Path
+
+from sandbox_executor.orchestration.slot_card_launcher import newest_launch_capture
+from sandbox_executor.orchestration.slot_card_parking import (
+    CardAttempt,
+    CardFailure,
+    SlotCardParking,
+    card_input_fingerprint,
+)
+from sandbox_executor.orchestration.slot_lifecycle import REASON_LAUNCH_REFUSED
+from sandbox_executor.orchestration.slot_redraft import IntentReadiness
+from sandbox_executor.orchestration.slot_stage_runner import CardStages
+from sandbox_executor.orchestration.work_queue import WorkEntry
+
+LAUNCH_REFUSALS_DIR = "launch-refusals"
+CAUSE_LAUNCH_REFUSED = "launch_refused"
+REFUSAL_TAIL_LINES = 5
+REFUSAL_DETAIL_MAX_CHARS = 400
+
+
+def _env_value_spans(text: str, child_env: Mapping[str, str]) -> list[tuple[int, int, str]]:
+    spans: list[tuple[int, int, str]] = []
+    for name, value in child_env.items():
+        start = text.find(value) if value else -1
+        while start != -1:
+            spans.append((start, start + len(value), name))
+            start = text.find(value, start + 1)
+    return sorted(spans, key=lambda span: (span[0], -span[1]))
+
+
+def _with_env_values_named(text: str, child_env: Mapping[str, str]) -> str:
+    kept: list[str] = []
+    position = 0
+    for start, end, name in _env_value_spans(text, child_env):
+        if start >= position:
+            kept += [text[position:start], f"<{name}>"]
+        # why: values printed overlapping each other are dropped as one run, so no part of the later one survives
+        position = max(position, end)
+    kept.append(text[position:])
+    return "".join(kept)
+
+
+def refusal_detail(captured_text: str, child_env: Mapping[str, str]) -> str:
+    # why: the values go before any cut or line join, so none can survive in part at a boundary
+    safe_text = _with_env_values_named(captured_text, child_env)
+    lines = [" ".join(line.split()) for line in safe_text.splitlines() if line.strip()]
+    detail = "; ".join(lines[-REFUSAL_TAIL_LINES:])
+    return detail[-REFUSAL_DETAIL_MAX_CHARS:] or REASON_LAUNCH_REFUSED
+
+
+class SlotLaunchRefusals:
+    def __init__(
+        self,
+        state_dir: str | Path,
+        card_stages: CardStages,
+        readiness: IntentReadiness | None,
+        store_type: type[SlotCardParking] = SlotCardParking,
+    ) -> None:
+        self._state_dir = Path(state_dir)
+        self._card_stages = card_stages
+        self._readiness = readiness
+        # why: a passing readiness check clears the card's record in the main store, so the count lives in its own
+        self._store = store_type(self._state_dir / LAUNCH_REFUSALS_DIR, stage_log=card_stages.log)
+
+    def settle_launch(self, attempt: CardAttempt, alive: bool, *, staged: bool, child_env: Mapping[str, str]) -> None:
+        row, entry, now = attempt.row, attempt.entry, attempt.now
+        if alive:
+            self._card_stages.launch_recorded(row, entry, None, now, staged=staged)
+            if staged:
+                self._store.record_success(entry.entry_id)
+            return
+        if not staged:
+            self._card_stages.launch_recorded(row, entry, REASON_LAUNCH_REFUSED, now, staged=False)
+            return
+        detail = refusal_detail(self._echoed_capture(attempt), child_env)
+        self._card_stages.launch_recorded(row, entry, detail, now, staged=True)
+        fingerprint = card_input_fingerprint(entry, attempt.card_payload, self._readiness)
+        self._store.record_failure(entry.entry_id, CardFailure(CAUSE_LAUNCH_REFUSED, detail, fingerprint, row), now)
+
+    def split_held(
+        self, entries: Iterable[WorkEntry], cards_by_id: Mapping[str, Mapping[str, object]], now: float
+    ) -> tuple[list[WorkEntry], list[WorkEntry]]:
+        launchable, held = self._store.filter_unparked(entries, cards_by_id, self._readiness, now)
+        return launchable, held
+
+    def _echoed_capture(self, attempt: CardAttempt) -> str:
+        capture = newest_launch_capture(self._state_dir, attempt.row.slot_id, attempt.entry.entry_id)
+        try:
+            captured_text = capture.read_text(encoding="utf-8", errors="replace") if capture is not None else ""
+        except OSError:
+            return ""
+        if captured_text:
+            sys.stderr.write(captured_text if captured_text.endswith("\n") else f"{captured_text}\n")
+        return captured_text

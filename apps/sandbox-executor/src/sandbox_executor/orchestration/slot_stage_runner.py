@@ -21,7 +21,6 @@ from sandbox_executor.orchestration.slot_exit_settlement import halt_cause_from_
 from sandbox_executor.orchestration.slot_lifecycle import (
     OUTCOME_ADVANCED,
     OUTCOME_STOPPED,
-    REASON_LAUNCH_REFUSED,
     STAGE_LAUNCH,
     STAGE_READINESS,
     STAGE_VERIFY,
@@ -197,8 +196,8 @@ class CardStages:
             return None
         return readiness_rows[-1]
 
-    def launch_recorded(self, row: SlotRow, entry: WorkEntry, alive: bool, now: float, *, staged: bool) -> None:
-        outcome = LAUNCHED_OUTCOME if alive else FAILED_OUTCOME
+    def launch_recorded(self, row: SlotRow, entry: WorkEntry, refusal: str | None, now: float, *, staged: bool) -> None:
+        outcome = LAUNCHED_OUTCOME if refusal is None else FAILED_OUTCOME
         self.ledger.append_row(launch_record(row, entry, outcome, now).to_row())
         if staged:
-            self.log.append(_card_record(row, entry, STAGE_LAUNCH, None if alive else REASON_LAUNCH_REFUSED), now)
+            self.log.append(_card_record(row, entry, STAGE_LAUNCH, refusal), now)

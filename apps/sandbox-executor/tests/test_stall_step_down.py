@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 from sandbox_executor.agent_capabilities import get_model_capabilities
-from sandbox_executor.budgets import BudgetBreach
+from sandbox_executor.budgets import BudgetBreach, StageTimer
 from sandbox_executor.entrypoint import planner_run
 from sandbox_executor.entrypoint.planner_stall_detail import record_stall_detail
 from sandbox_executor.flow.context import FlowContext
@@ -253,7 +253,7 @@ def _fail_on_breach(tmp_path: Path, breach: BudgetBreach, monkeypatch: pytest.Mo
     monkeypatch.setattr(planner_run, "_record_plan_budget_failure", lambda *_a, **_kw: None)
     ctx = SimpleNamespace(repo_dir=str(tmp_path), plan_md_rel="plans/P-1.md")
     outcome = SimpleNamespace(report=None, turns=[], budget_failure=breach, follow_up="resume")
-    stage_timer = SimpleNamespace(summary=lambda _status: "stage plan failed")
+    stage_timer = StageTimer("plan", 90)
     with pytest.raises(SystemExit) as exit_info:
         planner_run._fail_on_outcome_errors(ctx, outcome, "", stage_timer, run_cmd_fn=lambda *_a, **_kw: None)
     return exit_info.value.code

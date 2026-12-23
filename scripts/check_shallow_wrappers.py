@@ -22,22 +22,6 @@ DEFAULT_MAX_WRAPPER_RATIO = 0.0
 
 _EXCLUDED_DECORATORS = frozenset({"property", "overload", "typing.overload", "abstractmethod", "abc.abstractmethod"})
 
-# why: the wrapper rule matches these functions and the zero count leaves them out, so every run reports how many
-JUSTIFIED_SEAMS = {
-    f"apps/sandbox-executor/src/sandbox_executor/{seam}": reason
-    for seam, reason in {
-        "agent_id.py::normalise_agent_id": "agent name rule; inlining would copy it to each caller",
-        "agent_runner_base.py::AgentRunner.build_command": "polymorphic default that runner variants override",
-        "agent_runner_variants.py::AntigravityAgentRunner.build_command": "override that adds stream-json output",
-        "budgets_timer.py::StageTimer.summary": "formats private timer state for every stage",
-        "flow/lazy_exports.py::__dir__": "PEP 562 hook called by dir()",
-        "flow_run_log.py::_TeeStream.__getattr__": "attribute hook called by the interpreter",
-        "ledger/order.py::utc_now_z": "ledger clock and format; inlining would copy them to each caller",
-        "ref_names.py::from_branch_ref": "branch ref rule; inlining would copy it to each caller",
-        "review_target_pr.py::ReviewTargetError.__init__": "constructor that redacts secrets for every raise",
-    }.items()
-}
-
 
 @dataclass(frozen=True)
 class WrapperFinding:
@@ -55,7 +39,6 @@ class RatchetReport:
     wrappers: tuple[WrapperFinding, ...]
     max_count: int
     max_ratio: float
-    exempted: tuple[str, ...] = ()
 
     @property
     def wrapper_count(self) -> int:
@@ -88,7 +71,6 @@ class RatchetReport:
             "max_count": self.max_count,
             "max_ratio": self.max_ratio,
             "passed": self.passed,
-            "exempted": list(self.exempted),
             "wrappers": [asdict(finding) for finding in self.wrappers],
         }
 
@@ -164,23 +146,12 @@ def scan_file(path: Path, root: Path) -> tuple[int, list[WrapperFinding]]:
     except (OSError, UnicodeDecodeError, SyntaxError):
         return 0, []
     rel_path = path.relative_to(root).as_posix()
-    resolved = path.resolve()
-    seam_path = resolved.relative_to(REPO_ROOT).as_posix() if resolved.is_relative_to(REPO_ROOT) else rel_path
-    methods = {
-        member: f"{owner.name}.{member.name}"
-        for owner in ast.walk(tree)
-        if isinstance(owner, ast.ClassDef)
-        for member in owner.body
-        if isinstance(member, (ast.FunctionDef, ast.AsyncFunctionDef))
-    }
     total_functions = 0
     findings: list[WrapperFinding] = []
     for node in ast.walk(tree):
         if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             continue
         total_functions += 1
-        if f"{seam_path}::{methods.get(node, node.name)}" in JUSTIFIED_SEAMS:
-            continue
         if _is_shallow_wrapper(node) and node.end_lineno is not None:
             findings.append(
                 WrapperFinding(
@@ -257,19 +228,12 @@ def evaluate_ratchet(
         files_scanned, total_functions, wrappers = scan_directories(
             root, base_root=base_root, skip_missing=skip_missing
         )
-    scanned_roots = [path.resolve() for path in ((root,) if isinstance(root, Path) else root)]
-    exempted = tuple(
-        seam
-        for seam in JUSTIFIED_SEAMS
-        if any((REPO_ROOT / seam.partition("::")[0]).is_relative_to(scanned) for scanned in scanned_roots)
-    )
     return RatchetReport(
         files_scanned=files_scanned,
         total_functions=total_functions,
         wrappers=wrappers,
         max_count=max_count,
         max_ratio=max_ratio,
-        exempted=exempted,
     )
 
 
@@ -288,8 +252,7 @@ def _emit_failure(report: RatchetReport) -> None:
         breaches.append(f"count {report.wrapper_count} > max {report.max_count}")
     if report.ratio_exceeded:
         breaches.append(f"ratio {report.wrapper_ratio:.4f} > max {report.max_ratio:.4f}")
-    exempted = f"{len(report.exempted)} exempted"
-    print(f"Shallow wrapper ratchet failed ({', '.join(breaches)}; {exempted}):", file=sys.stderr)
+    print(f"Shallow wrapper ratchet failed ({', '.join(breaches)}):", file=sys.stderr)
     for finding in report.wrappers:
         print(
             f"  {finding.path}:{finding.lineno} {finding.name} ({finding.line_count} lines)",
@@ -338,7 +301,7 @@ def main(argv: list[str] | None = None) -> int:
     if report.passed:
         print(
             f"Shallow wrapper ratchet passed: {report.wrapper_count}/{report.max_count} wrappers "
-            f"+ {len(report.exempted)} exempted, {report.total_functions} functions in {report.files_scanned} files "
+            f"across {report.total_functions} functions in {report.files_scanned} files "
             f"(ratio {report.wrapper_ratio:.4f} <= {report.max_ratio:.4f})"
         )
         return 0

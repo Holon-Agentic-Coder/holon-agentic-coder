@@ -144,7 +144,8 @@ class TestBudgets:
         assert timer.stop() == 65
         clock.now += 100
         assert timer.elapsed() == 65
-        assert timer.summary("failed") == "execute: failed (1.1 min / 1 min)"
+        summary = format_stage_summary(timer.stage, "failed", timer.elapsed(), timer.budget_seconds)
+        assert summary == "execute: failed (1.1 min / 1 min)"
 
 
 class TestStageBudgetHanddown:
@@ -318,7 +319,8 @@ def test_the_summary_line_shows_unlimited():
     clock = FakeClock()
     timer = StageTimer("execute", None, clock=clock)
     clock.now += 73.2 * 60
-    assert timer.summary("ok") == "execute: ok (73.2 min / unlimited)"
+    summary = format_stage_summary(timer.stage, "ok", timer.elapsed(), timer.budget_seconds)
+    assert summary == "execute: ok (73.2 min / unlimited)"
 
 
 def test_an_unlimited_timer_hands_down_the_sentinel_and_the_container_honours_it():

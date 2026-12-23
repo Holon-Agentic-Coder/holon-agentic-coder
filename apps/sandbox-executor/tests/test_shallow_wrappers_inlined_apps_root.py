@@ -1,9 +1,12 @@
 from __future__ import annotations
 
 import ast
+import copy
+import io
 from pathlib import Path
 
 import pytest
+from sandbox_executor import flow_run_log
 
 from scripts import check_shallow_wrappers
 
@@ -52,7 +55,7 @@ SCOPED_ROOT_MODULES = (
 
 REMOVED_WRAPPERS_BY_MODULE: dict[str, frozenset[str]] = {
     f"{SRC_PACKAGE}/base_ci_capacity.py": frozenset({"_run_id_of"}),
-    f"{SRC_PACKAGE}/budgets_timer.py": frozenset({"format_minutes", "now"}),
+    f"{SRC_PACKAGE}/budgets_timer.py": frozenset({"format_minutes", "now", "summary"}),
     f"{SRC_PACKAGE}/calibration_outcome.py": frozenset({"is_delivered_record"}),
     f"{SRC_PACKAGE}/flow_completion_notice.py": frozenset({"_ignore_topic_file"}),
     f"{SRC_PACKAGE}/flow_observability.py": frozenset({"utc_now_iso"}),
@@ -92,4 +95,12 @@ def test_scoped_root_module_defines_no_shallow_wrapper(module_name: str) -> None
 def test_guard_covers_every_scoped_module_and_removed_wrapper() -> None:
     assert len(SCOPED_ROOT_MODULES) == 37
     assert len(REMOVED_WRAPPERS_BY_MODULE) == 15
-    assert sum(len(names) for names in REMOVED_WRAPPERS_BY_MODULE.values()) == 19
+    assert sum(len(names) for names in REMOVED_WRAPPERS_BY_MODULE.values()) == 20
+
+
+def test_a_copied_tee_still_reads_attributes_of_the_original_stream() -> None:
+    original = io.TextIOWrapper(io.BytesIO(), encoding="utf-8")
+    copied = copy.copy(flow_run_log._TeeStream(original, io.StringIO()))
+    assert copied.encoding == "utf-8"
+    with pytest.raises(AttributeError):
+        copied.no_such_attribute  # noqa: B018

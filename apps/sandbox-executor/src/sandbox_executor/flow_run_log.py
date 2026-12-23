@@ -38,6 +38,9 @@ class _TeeStream:
         return self._original
 
     def __getattr__(self, name: str) -> Any:
+        # why: copy and pickle probe a tee before __init__ sets _original, and that lookup would recurse into this hook
+        if name == "_original":
+            raise AttributeError(name)
         return getattr(self._original, name)
 
 

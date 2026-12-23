@@ -42,8 +42,16 @@ class EnvMapping:
         self.is_boolean = is_boolean
 
 
+def _with_output_format(cmd: list[str], output_format: str) -> list[str]:
+    if "-p" not in cmd or "--output-format" in cmd:
+        return cmd
+    print_flag = cmd.index("-p")
+    return [*cmd[:print_flag], "--output-format", output_format, *cmd[print_flag:]]
+
+
 class AgentRunner:
     uses_stdin: bool = False
+    turn_output_format: str | None = None
 
     def __init__(self, agent_id: str, binary_name: str, model_flag: str) -> None:
         self.agent_id = agent_id
@@ -64,7 +72,8 @@ class AgentRunner:
         raise NotImplementedError
 
     def build_command(self, prompt: str, model_name: str) -> list[str]:
-        return self.compose_cmd(model_name, prompt)
+        cmd = self.compose_cmd(model_name, prompt)
+        return cmd if self.turn_output_format is None else _with_output_format(cmd, self.turn_output_format)
 
     def get_version(self) -> str:
         raise NotImplementedError

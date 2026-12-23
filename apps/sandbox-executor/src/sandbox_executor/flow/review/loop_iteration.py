@@ -5,7 +5,7 @@ import functools
 from typing import Any
 
 from sandbox_executor.agent_defaults import harness_detection_disabled
-from sandbox_executor.budgets import StageTimer
+from sandbox_executor.budgets import StageTimer, format_stage_summary
 from sandbox_executor.flow.github.adapter import parse_gh_json
 from sandbox_executor.flow.github.forge import GitForge
 from sandbox_executor.flow.github.pr import check_pr_mergeability, create_or_update_pr, format_review_git_trailers
@@ -283,7 +283,11 @@ def _record_iteration_ledger(
         )
     iteration_timer.stop()
     iteration_breached = iteration_timer.breached()
-    iteration_line = f"iteration {state.iteration} " + iteration_timer.summary("failed" if iteration_breached else "ok")
+    status = "failed" if iteration_breached else "ok"
+    stage_summary = format_stage_summary(
+        iteration_timer.stage, status, iteration_timer.elapsed(), iteration_timer.budget_seconds
+    )
+    iteration_line = f"iteration {state.iteration} {stage_summary}"
     state.iteration_summaries.append(iteration_line)
     rt.context.log(f"[Review Loop] {iteration_line}")
     return iteration_breached

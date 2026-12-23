@@ -10,7 +10,7 @@ from typing import Any
 import sandbox_executor.entrypoint.executor.outcome as execution_outcome
 import sandbox_executor.entrypoint.executor.seams as seams
 from sandbox_executor.artefacts import EXECUTION_SPEC, ArtefactReport, execution_write_protocol
-from sandbox_executor.budgets import BudgetBreach, StageTimer, load_budgets, read_replan_feedback
+from sandbox_executor.budgets import BudgetBreach, StageTimer, format_stage_summary, load_budgets, read_replan_feedback
 from sandbox_executor.decomposition_rule import DECISION_OVER_BUDGET, DecompositionDecision
 from sandbox_executor.entrypoint.execution_args import ExecutionArgs, _read_intent_row, _read_plan_row
 from sandbox_executor.entrypoint.execution_workspace import (
@@ -314,7 +314,8 @@ class ExecutionRun:
 
     def _exit_with_status(self, skip_agent: bool) -> None:
         if not skip_agent:
-            print(self.stage_timer.summary("ok" if self.exec_status == "success" else "failed"))
+            timer, status = self.stage_timer, "ok" if self.exec_status == "success" else "failed"
+            print(format_stage_summary(timer.stage, status, timer.elapsed(), timer.budget_seconds))
             if self.budget_breach is not None:
                 sys.exit(1)
             return

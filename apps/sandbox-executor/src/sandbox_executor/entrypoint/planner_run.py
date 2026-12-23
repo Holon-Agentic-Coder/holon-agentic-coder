@@ -17,7 +17,7 @@ from sandbox_executor.artefacts import (
     plan_write_protocol,
     validate_artefact,
 )
-from sandbox_executor.budgets import BudgetBreach, StageTimer, load_budgets, read_replan_feedback
+from sandbox_executor.budgets import BudgetBreach, StageTimer, format_stage_summary, load_budgets, read_replan_feedback
 from sandbox_executor.entrypoint.planner_helpers import (
     PLANNER_GIT_IDENTITY,
     PlanContext,
@@ -229,7 +229,7 @@ def _fail_on_outcome_errors(
         _record_plan_budget_failure(outcome.budget_failure, ctx, stage_timer, reason=reason, run_cmd_fn=run_cmd_fn)
         record_stall_detail(ctx.repo_dir, outcome.budget_failure, reason)
         print(f"Error: {outcome.budget_failure.describe()}; {reason}; the plan is not usable.", file=sys.stderr)
-        print(stage_timer.summary("failed"))
+        print(format_stage_summary(stage_timer.stage, "failed", stage_timer.elapsed(), stage_timer.budget_seconds))
         sys.exit(1)
 
     return outcome

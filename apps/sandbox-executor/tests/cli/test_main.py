@@ -285,7 +285,12 @@ class TestHolonCLI:
         assert run_container.calls == [
             (
                 ("planner", "holon/agent-antigravity", ["intent_branch_name", "antigravity-agent", "gemini-3.5-flash"]),
-                {"agent_id": "antigravity", "token_reduce": False, "target_worktree": "/work/flow-x"},
+                {
+                    "agent_id": "antigravity",
+                    "token_reduce": False,
+                    "model": "gemini-3.5-flash",
+                    "target_worktree": "/work/flow-x",
+                },
             )
         ]
         assert self.host["plan_prepare"].calls == [(("intent_branch_name", None, "intent_branch_name"), {})]
@@ -321,7 +326,12 @@ class TestHolonCLI:
         assert run_container.calls == [
             (
                 ("executor", "holon/agent-antigravity", ["plan_branch_name", "antigravity-agent", "gemini-3.5-flash"]),
-                {"agent_id": "antigravity", "token_reduce": False, "target_worktree": "/work/flow-x"},
+                {
+                    "agent_id": "antigravity",
+                    "token_reduce": False,
+                    "model": "gemini-3.5-flash",
+                    "target_worktree": "/work/flow-x",
+                },
             )
         ]
         assert self.host["execute_push"].calls == [(("/work/flow-x",), {})]
@@ -346,7 +356,12 @@ class TestHolonCLI:
         assert run_container.calls == [
             (
                 ("planner", "holon/agent-antigravity", ["intent_branch_name", "antigravity-agent", "gemini-3.5-flash"]),
-                {"agent_id": "antigravity", "token_reduce": True, "target_worktree": "/work/flow-x"},
+                {
+                    "agent_id": "antigravity",
+                    "token_reduce": True,
+                    "model": "gemini-3.5-flash",
+                    "target_worktree": "/work/flow-x",
+                },
             )
         ]
 
@@ -571,7 +586,13 @@ class TestSharedRoleDispatch:
         assert run_container.calls == [
             (
                 ("executor", "holon/agent-claude", ["I-1-x/P-1/_", "claude-agent", "claude-opus-5-5"]),
-                {"agent_id": "claude", "token_reduce": True, "mitm_web": True, "target_worktree": "/repo"},
+                {
+                    "agent_id": "claude",
+                    "token_reduce": True,
+                    "model": "claude-opus-5-5",
+                    "mitm_web": True,
+                    "target_worktree": "/repo",
+                },
             )
         ]
 

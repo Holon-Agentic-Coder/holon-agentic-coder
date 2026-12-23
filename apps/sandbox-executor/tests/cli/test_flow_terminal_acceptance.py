@@ -493,16 +493,14 @@ def test_reused_and_imported_paths_check_pr_diff_without_relaxing_exact_paths(tm
 CLOSING_PR_BODY = "Summary\n\nCloses #1502\n"
 PATCHED_CALIBRATION = {"filename": CALIBRATION_PATH, "patch": "@@ -0,0 +1 @@\n+report"}
 FEATURE_WITHOUT_PATCH = {"filename": "src/feature.py", "status": "modified", "changes": 4000}
+DIFF_NOT_FOUND = SimpleNamespace(returncode=1, stdout="", stderr="HTTP 404: Not Found")
+LISTING_REFUSED = SimpleNamespace(returncode=1, stdout="", stderr="HTTP 403: Forbidden")
+LISTING_WITH_A_MISSING_PATCH = SimpleNamespace(
+    returncode=0, stdout=json.dumps([[PATCHED_CALIBRATION], [FEATURE_WITHOUT_PATCH]]), stderr=""
+)
+LISTING_AT_THE_LIMIT = SimpleNamespace(returncode=0, stdout=json.dumps([[PATCHED_CALIBRATION] * 3000]), stderr="")
 UNPROVEN_SYMBOL = "Wire `absent_fn` handler"
 UNPROVEN_REUSED_PATH = "Gate reuses `entrypoint/absent_gate.py`"
-
-
-def _listing_answer(*pages: list[dict[str, Any]]) -> SimpleNamespace:
-    return SimpleNamespace(returncode=0, stdout=json.dumps(pages), stderr="")
-
-
-def _failed_answer(stderr: str) -> SimpleNamespace:
-    return SimpleNamespace(returncode=1, stdout="", stderr=stderr)
 
 
 def _gate_too_large_pull_request(
@@ -514,9 +512,8 @@ def _gate_too_large_pull_request(
     )
     gh.names_only_answers = [DIFF_TOO_LARGE, DIFF_TOO_LARGE]
     gh.full_diff_answer = DIFF_TOO_LARGE
-    gh.files_listing = _listing_answer(
-        [PATCHED_CALIBRATION], [{"filename": "src/on_second_page.py", "patch": second_page_patch}]
-    )
+    pages = [[PATCHED_CALIBRATION], [{"filename": "src/on_second_page.py", "patch": second_page_patch}]]
+    gh.files_listing = SimpleNamespace(returncode=0, stdout=json.dumps(pages), stderr="")
     _wire_gate(monkeypatch, gh)
     result: dict[str, Any] = {}
     exit_code = apply_terminal_gate(_make_context(tmp_path), 0, result)
@@ -557,10 +554,10 @@ def test_symbol_and_reused_path_absent_from_a_too_large_pull_request_are_unmet(
 @pytest.mark.parametrize(
     ("diff_and_listing_answers", "failure_text"),
     [
-        ((_failed_answer("HTTP 404: Not Found"), None), "HTTP 404: Not Found"),
-        ((DIFF_TOO_LARGE, _failed_answer("HTTP 403: Forbidden")), "HTTP 403: Forbidden"),
-        ((DIFF_TOO_LARGE, _listing_answer([PATCHED_CALIBRATION], [FEATURE_WITHOUT_PATCH])), "first: src/feature.py"),
-        ((DIFF_TOO_LARGE, _listing_answer([PATCHED_CALIBRATION] * 3000)), "limit of 3000 files"),
+        ((DIFF_NOT_FOUND, None), "HTTP 404: Not Found"),
+        ((DIFF_TOO_LARGE, LISTING_REFUSED), "HTTP 403: Forbidden"),
+        ((DIFF_TOO_LARGE, LISTING_WITH_A_MISSING_PATCH), "first: src/feature.py"),
+        ((DIFF_TOO_LARGE, LISTING_AT_THE_LIMIT), "limit of 3000 files"),
     ],
     ids=["failed_diff", "refused_listing", "entry_without_patch", "listing_limit"],
 )
@@ -604,9 +601,8 @@ def test_an_unreadable_patch_leaves_unproven_criteria_unchecked_without_a_rewrit
 def test_a_partly_read_patch_ticks_only_the_symbol_it_proves(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     gh = RecordingGh(pr_body=CLOSING_PR_BODY, issue_body=f"- [ ] Wire `read_fn` handler\n- [ ] {UNPROVEN_SYMBOL}\n")
     gh.full_diff_answer = DIFF_TOO_LARGE
-    gh.files_listing = _listing_answer(
-        [{"filename": "src/read.py", "patch": "@@ -0,0 +1 @@\n+def read_fn():"}, FEATURE_WITHOUT_PATCH]
-    )
+    pages = [[{"filename": "src/read.py", "patch": "@@ -0,0 +1 @@\n+def read_fn():"}, FEATURE_WITHOUT_PATCH]]
+    gh.files_listing = SimpleNamespace(returncode=0, stdout=json.dumps(pages), stderr="")
     _wire_gate(monkeypatch, gh)
 
     assert apply_terminal_gate(_make_context(tmp_path), 0, {}) == 1
@@ -618,7 +614,7 @@ def test_a_partly_read_patch_ticks_only_the_symbol_it_proves(tmp_path: Path, mon
     ("full_diff_answer", "issue_body"),
     [
         (DIFF_TOO_LARGE, "- [ ] Wire `read_fn` handler\n- [ ] Gate reuses `entrypoint/read_gate.py`\n"),
-        (_failed_answer("HTTP 404: Not Found"), "- [ ] Wire `feature` handler\n"),
+        (DIFF_NOT_FOUND, "- [ ] Wire `feature` handler\n"),
     ],
     ids=["proven_by_the_part_that_was_read", "proven_by_a_changed_path"],
 )
@@ -628,7 +624,8 @@ def test_an_unreadable_patch_does_not_block_criteria_that_are_already_proven(
     gh = RecordingGh(issue_body=issue_body)
     gh.full_diff_answer = full_diff_answer
     read_patch = "@@ -0,0 +1,2 @@\n+from entrypoint.read_gate import gate\n+def read_fn():"
-    gh.files_listing = _listing_answer([{"filename": "src/read.py", "patch": read_patch}, FEATURE_WITHOUT_PATCH])
+    pages = [[{"filename": "src/read.py", "patch": read_patch}, FEATURE_WITHOUT_PATCH]]
+    gh.files_listing = SimpleNamespace(returncode=0, stdout=json.dumps(pages), stderr="")
     _wire_gate(monkeypatch, gh)
     result: dict[str, Any] = {}
 
@@ -643,7 +640,7 @@ def test_a_missing_path_beside_an_unreadable_symbol_still_rewrites_the_closing_k
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     gh = RecordingGh(pr_body=CLOSING_PR_BODY, issue_body=f"- [ ] Add `src/absent.py`\n- [ ] {UNPROVEN_SYMBOL}\n")
-    gh.full_diff_answer = _failed_answer("HTTP 404: Not Found")
+    gh.full_diff_answer = DIFF_NOT_FOUND
     _wire_gate(monkeypatch, gh)
     result: dict[str, Any] = {}
 
@@ -665,7 +662,7 @@ def test_a_missing_plain_path_decides_a_criterion_that_also_names_an_unreadable_
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     gh = RecordingGh(issue_body=f"- [ ] {UNPROVEN_REUSED_PATH} and updates `src/absent.py`\n")
-    gh.full_diff_answer = _failed_answer("HTTP 404: Not Found")
+    gh.full_diff_answer = DIFF_NOT_FOUND
     _wire_gate(monkeypatch, gh)
     result: dict[str, Any] = {}
 

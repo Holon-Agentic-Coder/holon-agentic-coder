@@ -1,13 +1,22 @@
 from __future__ import annotations
 
 import re
-from pathlib import PurePosixPath
 from typing import Any
 
 from sandbox_executor.cli.commands._flow_terminal_acceptance_failure import (
     changed_paths_not_read_result,
     issue_not_fetched_result,
     unreadable_patch_fields,
+)
+from sandbox_executor.cli.commands._flow_terminal_evidence import (
+    _TEST_CI_KEYWORDS,
+    _UNREADABLE_PATCH_REASON,
+    _WORD_RE,
+    _evaluate_path_box,
+    _extract_path_tokens,
+    _extract_reused_path_tokens,
+    _extract_symbol_tokens,
+    _missing_symbol,
 )
 from sandbox_executor.cli.commands._flow_terminal_gate import TerminalVerdict
 from sandbox_executor.flow.context import FlowContext
@@ -20,19 +29,10 @@ from sandbox_executor.flow.pr_changed_files import (
 )
 
 _RESOLUTION_MARKER_PREFIX = "<!-- holon-acceptance-sync:"
-_UNREADABLE_PATCH_REASON = "pr_diff_unavailable"
 _CHECKBOX_RE = re.compile(r"^(\s*[-*]\s+\[)([ xX])(\]\s+)(.+)$")
 _FENCE_RE = re.compile(r"^\s*(?:```|~~~)")
-_URL_RE = re.compile(r"https?://[^\s)\]>\"'`]+")
-_BACKTICK_PATH_RE = re.compile(r"(?:[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+|[A-Za-z0-9_.-]+\.(?:py|md|json|toml|yaml|yml|sh))")
-_FILE_PATH_RE = re.compile(r"(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+\.(?:py|md|json|toml|yaml|yml|sh)\b")
-_BACKTICK_TOKEN_RE = re.compile(r"`([^`\n]+)`")
-_REUSE_IMPORT_PATH_RE = re.compile(r"\b(?:reuses?|imports?)\s+`?([A-Za-z0-9_./-]+)`?", re.IGNORECASE)
-_SYMBOL_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.]*$")
 _CLOSING_ISSUE_NUM_RE = re.compile(r"#?(\d+)\s*$")
 _ISSUE_COMMENT_URL_RE = re.compile(r"issuecomment-(\d+)")
-_WORD_RE = re.compile(r"[a-zA-Z_][a-zA-Z0-9_]*")
-_TEST_CI_KEYWORDS = frozenset({"pytest", "tests", "test", "ci", "lint", "check"})
 _COMMENTS_ENDPOINT = "repos/{owner}/{repo}/issues/comments"
 _CLOSING_KEYWORDS = r"(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)"
 
@@ -85,37 +85,6 @@ def _collect_issue_boxes(issue_data: dict[str, Any]) -> list[dict[str, Any]]:
     return boxes
 
 
-def _extract_path_tokens(text: str) -> list[str]:
-    cleaned = _URL_RE.sub(" ", text)
-    tokens = [
-        tok
-        for raw in _BACKTICK_TOKEN_RE.findall(cleaned)
-        if (tok := raw.strip().rstrip(".")) and _BACKTICK_PATH_RE.fullmatch(tok)
-    ]
-    unquoted = _BACKTICK_TOKEN_RE.sub(" ", cleaned)
-    tokens.extend(raw.rstrip(".") for raw in _FILE_PATH_RE.findall(unquoted))
-    return list(dict.fromkeys(tok for tok in tokens if tok))
-
-
-def _extract_symbol_tokens(text: str, path_tokens: list[str]) -> list[str]:
-    path_set = set(path_tokens)
-    tokens = [
-        tok
-        for raw in _BACKTICK_TOKEN_RE.findall(_URL_RE.sub(" ", text))
-        if (tok := raw.strip()) not in path_set
-        and "/" not in tok
-        and not _BACKTICK_PATH_RE.fullmatch(tok)
-        and _SYMBOL_RE.fullmatch(tok)
-    ]
-    return list(dict.fromkeys(tokens))
-
-
-def _extract_reused_path_tokens(text: str, path_tokens: list[str]) -> set[str]:
-    path_set = set(path_tokens)
-    cleaned = _URL_RE.sub(" ", text)
-    return {tok for raw in _REUSE_IMPORT_PATH_RE.findall(cleaned) if (tok := raw.rstrip(".")) in path_set}
-
-
 def _needs_full_diff(raw_boxes: list[dict[str, Any]]) -> bool:
     for box in raw_boxes:
         if box["checked"]:
@@ -131,52 +100,6 @@ def _needs_full_diff(raw_boxes: list[dict[str, Any]]) -> bool:
         ):
             return True
     return False
-
-
-def _path_matches_changed(tok: str, changed_paths: list[str]) -> bool:
-    clean = tok.lstrip("./")
-    if tok.endswith("/"):
-        dir_base = clean.rstrip("/")
-        if not dir_base:
-            return False
-        dir_prefix = f"{dir_base}/"
-        return any(p.startswith(dir_prefix) or f"/{dir_prefix}" in p for p in changed_paths)
-    return any(p == clean or p.endswith(f"/{clean}") for p in changed_paths)
-
-
-def _reused_path_in_diff(tok: str, diff_text: str) -> bool:
-    if not diff_text:
-        return False
-    clean = tok.lstrip("./")
-    stem = PurePosixPath(clean).stem
-    return clean in diff_text or (bool(stem) and stem != "__init__" and stem in diff_text)
-
-
-def _unproven_paths(
-    path_tokens: list[str], changed_paths: list[str], reused_paths: set[str], diff_text: str
-) -> list[str]:
-    return [
-        tok
-        for tok in path_tokens
-        if not _path_matches_changed(tok, changed_paths)
-        and not (tok in reused_paths and _reused_path_in_diff(tok, diff_text))
-    ]
-
-
-def _missing_symbol(symbols: list[str], diff_text: str, changed_paths: list[str]) -> str | None:
-    haystack = f"{diff_text}\n" + "\n".join(changed_paths)
-    return next((sym for sym in symbols if sym not in haystack), None)
-
-
-def _evaluate_path_box(
-    text: str, path_tokens: list[str], changed_paths: list[str], patch: PullRequestPatch
-) -> tuple[bool, str]:
-    reused_paths = _extract_reused_path_tokens(text, path_tokens)
-    unproven = _unproven_paths(path_tokens, changed_paths, reused_paths, patch.text)
-    definitely_missing = [tok for tok in unproven if patch.unread_reason is None or tok not in reused_paths]
-    if definitely_missing:
-        return False, f"missing changed path: {definitely_missing[0]}"
-    return (False, _UNREADABLE_PATCH_REASON) if unproven else (True, "changed_path_matched")
 
 
 def _evaluate_box(

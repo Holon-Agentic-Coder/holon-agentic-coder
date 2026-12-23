@@ -1,0 +1,218 @@
+from __future__ import annotations
+
+import re
+from collections.abc import Iterable
+from dataclasses import dataclass
+from pathlib import PurePosixPath
+
+from sandbox_executor.flow.pr_changed_files import PullRequestPatch
+from sandbox_executor.orchestration.slot_card_feed import _SLICE_SUFFIX, _STRUCK
+
+_UNREADABLE_PATCH_REASON = "pr_diff_unavailable"
+_URL_RE = re.compile(r"https?://[^\s)\]>\"'`]+")
+_BACKTICK_PATH_RE = re.compile(r"(?:[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+|[A-Za-z0-9_.-]+\.(?:py|md|json|toml|yaml|yml|sh))")
+_FILE_PATH_RE = re.compile(r"(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+\.(?:py|md|json|toml|yaml|yml|sh)\b")
+_BACKTICK_TOKEN_RE = re.compile(r"`([^`\n]+)`")
+_REUSE_IMPORT_PATH_RE = re.compile(r"\b(?:reuses?|imports?)\s+`?([A-Za-z0-9_./-]+)`?", re.IGNORECASE)
+_SYMBOL_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.]*$")
+_WORD_RE = re.compile(r"[a-zA-Z_][a-zA-Z0-9_]*")
+_TEST_CI_KEYWORDS = frozenset({"pytest", "tests", "test", "ci", "lint", "check"})
+_PULL_REQUEST_CITATION_RE = re.compile(
+    r"https?://[^\s)\]>\"'`]+/pull/[1-9]\d*\b|\b(?:PR|pull request) #[1-9]\d*\b", re.IGNORECASE
+)
+_HEAD_SHA_RE = re.compile(r"\b[0-9a-f]{7,40}\b", re.IGNORECASE)
+_TEST_FILE_NAME_PATTERNS = ("test_*.py", "*_test.py")
+ATTESTED_REASON = "attested_by_comment"
+NOT_IN_INTENT_REASON = "not among the acceptance criteria of this intent"
+NO_CHANGED_TEST_FILE_REASON = "no changed test file in the diff"
+NO_CHECKABLE_EVIDENCE_REASON = "the diff holds no checkable evidence"
+
+
+@dataclass(frozen=True)
+class PullRequestEvidence:
+    changed_paths: tuple[str, ...]
+    patch: PullRequestPatch
+    ci_green: bool
+    intent_criteria: tuple[str, ...] = ()
+    attesting_comments: tuple[str, ...] = ()
+
+
+def _extract_path_tokens(text: str) -> list[str]:
+    cleaned = _URL_RE.sub(" ", text)
+    tokens = [
+        tok
+        for raw in _BACKTICK_TOKEN_RE.findall(cleaned)
+        if (tok := raw.strip().rstrip(".")) and _BACKTICK_PATH_RE.fullmatch(tok)
+    ]
+    unquoted = _BACKTICK_TOKEN_RE.sub(" ", cleaned)
+    tokens.extend(raw.rstrip(".") for raw in _FILE_PATH_RE.findall(unquoted))
+    return list(dict.fromkeys(tok for tok in tokens if tok))
+
+
+def _extract_symbol_tokens(text: str, path_tokens: list[str]) -> list[str]:
+    path_set = set(path_tokens)
+    tokens = [
+        tok
+        for raw in _BACKTICK_TOKEN_RE.findall(_URL_RE.sub(" ", text))
+        if (tok := raw.strip()) not in path_set
+        and "/" not in tok
+        and not _BACKTICK_PATH_RE.fullmatch(tok)
+        and _SYMBOL_RE.fullmatch(tok)
+    ]
+    return list(dict.fromkeys(tokens))
+
+
+def _extract_reused_path_tokens(text: str, path_tokens: list[str]) -> set[str]:
+    path_set = set(path_tokens)
+    cleaned = _URL_RE.sub(" ", text)
+    return {tok for raw in _REUSE_IMPORT_PATH_RE.findall(cleaned) if (tok := raw.rstrip(".")) in path_set}
+
+
+def _path_matches_changed(tok: str, changed_paths: list[str]) -> bool:
+    clean = tok.lstrip("./")
+    if tok.endswith("/"):
+        dir_base = clean.rstrip("/")
+        if not dir_base:
+            return False
+        dir_prefix = f"{dir_base}/"
+        return any(p.startswith(dir_prefix) or f"/{dir_prefix}" in p for p in changed_paths)
+    return any(p == clean or p.endswith(f"/{clean}") for p in changed_paths)
+
+
+def _reused_path_in_diff(tok: str, diff_text: str) -> bool:
+    if not diff_text:
+        return False
+    clean = tok.lstrip("./")
+    stem = PurePosixPath(clean).stem
+    return clean in diff_text or (bool(stem) and stem != "__init__" and stem in diff_text)
+
+
+def _unproven_paths(
+    path_tokens: list[str], changed_paths: list[str], reused_paths: set[str], diff_text: str
+) -> list[str]:
+    return [
+        tok
+        for tok in path_tokens
+        if not _path_matches_changed(tok, changed_paths)
+        and not (tok in reused_paths and _reused_path_in_diff(tok, diff_text))
+    ]
+
+
+def _missing_symbol(symbols: list[str], diff_text: str, changed_paths: list[str]) -> str | None:
+    haystack = f"{diff_text}\n" + "\n".join(changed_paths)
+    return next((sym for sym in symbols if sym not in haystack), None)
+
+
+def _evaluate_path_box(
+    text: str, path_tokens: list[str], changed_paths: list[str], patch: PullRequestPatch
+) -> tuple[bool, str]:
+    reused_paths = _extract_reused_path_tokens(text, path_tokens)
+    unproven = _unproven_paths(path_tokens, changed_paths, reused_paths, patch.text)
+    definitely_missing = [tok for tok in unproven if patch.unread_reason is None or tok not in reused_paths]
+    if definitely_missing:
+        return False, f"missing changed path: {definitely_missing[0]}"
+    return (False, _UNREADABLE_PATCH_REASON) if unproven else (True, "changed_path_matched")
+
+
+def split_slice_annotation(text: str) -> tuple[str, str | None]:
+    stripped = text.strip()
+    annotation = _SLICE_SUFFIX.search(stripped)
+    if annotation is None:
+        return stripped, None
+    target = annotation.group(0).removeprefix("(slice:").removesuffix(")").strip()
+    return stripped[: annotation.start()].rstrip(), target or None
+
+
+def normalised_criterion(text: str) -> str:
+    single_spaced = " ".join(text.replace("`", "").split()).removesuffix(".")
+    without_annotation, _slice_target = split_slice_annotation(single_spaced)
+    return without_annotation.removesuffix(".")
+
+
+def is_superseded(text: str) -> bool:
+    return _STRUCK.match(text.lstrip()) is not None
+
+
+def _is_among_intent_criteria(text: str, intent_criteria: tuple[str, ...]) -> bool:
+    if not intent_criteria:
+        return True
+    criterion = normalised_criterion(text)
+    return any(criterion in normalised_criterion(listed) for listed in intent_criteria)
+
+
+def _cites_pull_request_and_head_sha(comment: str) -> bool:
+    cited_shas = [sha for sha in _HEAD_SHA_RE.findall(comment) if not sha.isdecimal()]
+    return bool(cited_shas) and _PULL_REQUEST_CITATION_RE.search(comment) is not None
+
+
+def _is_attested(text: str, attesting_comments: tuple[str, ...]) -> bool:
+    criterion = normalised_criterion(text)
+    if not criterion:
+        return False
+    return any(
+        criterion in normalised_criterion(comment) and _cites_pull_request_and_head_sha(comment)
+        for comment in attesting_comments
+    )
+
+
+def _is_test_file(path: str) -> bool:
+    parsed = PurePosixPath(path)
+    return "tests" in parsed.parts[:-1] or any(parsed.match(pattern) for pattern in _TEST_FILE_NAME_PATTERNS)
+
+
+def _has_test_or_ci_wording(text: str) -> bool:
+    return not _TEST_CI_KEYWORDS.isdisjoint(map(str.lower, _WORD_RE.findall(text)))
+
+
+def _checkable_symbols(text: str, path_tokens: list[str]) -> list[str]:
+    return [sym for sym in _extract_symbol_tokens(text, path_tokens) if sym.lower() not in _TEST_CI_KEYWORDS]
+
+
+def _unmet_test_wording_reason(evidence: PullRequestEvidence) -> str | None:
+    if not any(map(_is_test_file, evidence.changed_paths)):
+        return NO_CHANGED_TEST_FILE_REASON
+    return None if evidence.ci_green else "ci_not_green"
+
+
+def _diff_verdict(text: str, evidence: PullRequestEvidence) -> tuple[bool, str]:
+    changed_paths = list(evidence.changed_paths)
+    path_tokens = _extract_path_tokens(text)
+    symbols = _checkable_symbols(text, path_tokens)
+    test_worded = not path_tokens and _has_test_or_ci_wording(text)
+    if path_tokens:
+        path_verdict = _evaluate_path_box(text, path_tokens, changed_paths, evidence.patch)
+        if not path_verdict[0]:
+            return path_verdict
+    if missing_sym := _missing_symbol(symbols, evidence.patch.text, changed_paths):
+        patch_read_completely = evidence.patch.unread_reason is None
+        return False, f"missing symbol in diff: {missing_sym}" if patch_read_completely else _UNREADABLE_PATCH_REASON
+    if test_worded and (unmet_reason := _unmet_test_wording_reason(evidence)):
+        return False, unmet_reason
+    if not (path_tokens or symbols or test_worded):
+        return False, NO_CHECKABLE_EVIDENCE_REASON
+    return True, "changed_path_matched" if path_tokens else "diff_evidence_matched"
+
+
+def _verdict_without_diff(text: str, ticked: bool, evidence: PullRequestEvidence) -> tuple[bool, str] | None:
+    if ticked and _is_attested(text, evidence.attesting_comments):
+        return True, ATTESTED_REASON
+    if not _is_among_intent_criteria(text, evidence.intent_criteria):
+        return False, NOT_IN_INTENT_REASON
+    return None
+
+
+def criterion_verdict(text: str, ticked: bool, evidence: PullRequestEvidence) -> tuple[bool, str]:
+    settled_without_diff = _verdict_without_diff(text, ticked, evidence)
+    if settled_without_diff is not None:
+        return settled_without_diff
+    return _diff_verdict(text, evidence)
+
+
+def needs_full_patch(criteria: Iterable[tuple[str, bool]], evidence: PullRequestEvidence) -> bool:
+    for text, ticked in criteria:
+        if _verdict_without_diff(text, ticked, evidence) is not None:
+            continue
+        path_tokens = _extract_path_tokens(text)
+        if _extract_reused_path_tokens(text, path_tokens) or _checkable_symbols(text, path_tokens):
+            return True
+    return False

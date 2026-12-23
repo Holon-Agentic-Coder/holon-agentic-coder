@@ -11,7 +11,7 @@ from sandbox_executor.cli.commands._flow_terminal_acceptance_failure import (
     unreadable_patch_fields,
 )
 from sandbox_executor.cli.commands._flow_terminal_evidence import (
-    _UNREADABLE_PATCH_REASON,
+    UNREADABLE_PATCH_REASON,
     PullRequestEvidence,
     criterion_verdict,
     is_superseded,
@@ -19,6 +19,7 @@ from sandbox_executor.cli.commands._flow_terminal_evidence import (
 )
 from sandbox_executor.cli.commands._flow_terminal_gate import TerminalVerdict
 from sandbox_executor.cli.commands._flow_terminal_pr_section import (
+    CHECKBOX_RE,
     FENCE_RE,
     acceptance_summary,
     place_pull_request_section,
@@ -34,7 +35,6 @@ from sandbox_executor.flow.pr_changed_files import (
 )
 
 _RESOLUTION_MARKER_PREFIX = "<!-- holon-acceptance-sync:"
-_CHECKBOX_RE = re.compile(r"^(\s*[-*]\s+\[)([ xX])(\]\s+)(.+)$")
 _CLOSING_ISSUE_NUM_RE = re.compile(r"#?(\d+)\s*$")
 _ISSUE_COMMENT_URL_RE = re.compile(r"issuecomment-(\d+)")
 _COMMENTS_ENDPOINT = "repos/{owner}/{repo}/issues/comments"
@@ -78,7 +78,7 @@ def _parse_checkboxes(markdown: str, source: str, comment_id: str | None) -> lis
     for idx, line in enumerate(markdown.splitlines()):
         if FENCE_RE.match(line):
             in_fence = not in_fence
-        elif not in_fence and (m := _CHECKBOX_RE.match(line)):
+        elif not in_fence and (m := CHECKBOX_RE.match(line)):
             row = {"source": source, "comment_id": comment_id, "line_index": idx}
             boxes.append({**row, "checked": m.group(2).lower() == "x", "text": m.group(4).strip()})
     return boxes
@@ -142,13 +142,13 @@ def _comment_ticks_recorded(
 
 
 def _definitely_unmet_texts(evaluated: list[dict[str, Any]]) -> list[str]:
-    return [b["text"] for b in evaluated if not b["met"] and b["reason"] != _UNREADABLE_PATCH_REASON]
+    return [b["text"] for b in evaluated if not b["met"] and b["reason"] != UNREADABLE_PATCH_REASON]
 
 
 def _resolution_row(box: dict[str, Any]) -> str:
     if box["met"]:
         return f"- met: {box['text']}"
-    status = "not checked" if box["reason"] == _UNREADABLE_PATCH_REASON else "unmet"
+    status = "not checked" if box["reason"] == UNREADABLE_PATCH_REASON else "unmet"
     return f"- {status}: {box['text']} ({box['reason']})"
 
 
@@ -196,7 +196,7 @@ def _acceptance_result(
     all_met = all(b["met"] for b in evaluated)
     meta = {"checked": True, "all_met": all_met, "issue_number": issue_number, "head_sha": head_sha}
     result = {**meta, "boxes": boxes, "unmet_boxes": _definitely_unmet_texts(evaluated)}
-    unreadable = [b["text"] for b in evaluated if b["reason"] == _UNREADABLE_PATCH_REASON]
+    unreadable = [b["text"] for b in evaluated if b["reason"] == UNREADABLE_PATCH_REASON]
     if not unreadable or unread_reason is None:
         return result
     return {**result, **unreadable_patch_fields(unreadable, unread_reason)}
@@ -300,7 +300,7 @@ def verify_and_sync_acceptance(
     if needs_full_patch(((str(box["text"]), box["checked"]) for box in raw_boxes), evidence):
         evidence = replace(evidence, patch=read_pull_request_patch(adapter.gh, verdict.pr_number, adapter.repo_dir))
     evaluated = _evaluate_all_boxes(raw_boxes, evidence)
-    if any(box["reason"] == _UNREADABLE_PATCH_REASON for box in evaluated):
+    if any(box["reason"] == UNREADABLE_PATCH_REASON for box in evaluated):
         _record_unverified(adapter, issue_number, issue_data, verdict, evaluated)
         return _acceptance_result(issue_number, verdict.head_sha, evaluated, evidence.patch.unread_reason)
     return _record_verified(adapter, issue_number, issue_data, verdict, evaluated)

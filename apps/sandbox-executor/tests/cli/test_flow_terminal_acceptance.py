@@ -299,6 +299,32 @@ def test_same_head_rerun_is_idempotent_with_no_redundant_mutations(
     assert not any(call[1] == "api" for call in gh.calls)
 
 
+@pytest.mark.parametrize(
+    "heading_before_the_check_list",
+    ["", "### Criteria\n\n", "# Criteria\n\n"],
+    ids=["check_list", "third_level_heading", "first_level_heading"],
+)
+def test_a_hand_written_section_without_the_end_marker_never_takes_what_follows_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, heading_before_the_check_list: str
+) -> None:
+    hand_written_section = "## Pull request\n\nwritten by hand\n"
+    after_the_section = f"{heading_before_the_check_list}- [ ] Update `src/feature.py`\n- [ ] Add `src/missing.py`\n"
+    gh = RecordingGh(head_sha="3333cccc", issue_body=hand_written_section + after_the_section)
+    _wire_gate(monkeypatch, gh)
+    ctx = _make_context(tmp_path)
+    rerun_result: dict[str, Any] = {}
+
+    assert apply_terminal_gate(ctx, 0, {}) == 0
+    assert apply_terminal_gate(ctx, 0, rerun_result) == 0
+
+    section, _, following_text = gh.issue_body.partition("<!-- holon-pull-request-section:end -->\n\n")
+    assert following_text == after_the_section.replace("- [ ] Update", "- [x] Update")
+    assert "written by hand" not in gh.issue_body and gh.issue_body.count("## Pull request") == 1
+    assert "Partial: 1 of 2 acceptance criteria met" in section
+    state = json.loads(Path(rerun_result["state_file"]).read_text(encoding="utf-8"))
+    assert len(state["acceptance_verification"]["boxes"]) == 2
+
+
 def test_no_issue_and_dry_run_passthrough(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     gh = RecordingGh(head_sha="4444dddd")
     _wire_gate(monkeypatch, gh)
@@ -752,8 +778,9 @@ def test_the_issue_section_names_where_each_unmet_criterion_is_delivered_and_ski
 ) -> None:
     issue_body = (
         "- [ ] Add `src/later.py` (slice: #11)\n"
-        "- [ ] Add `src/missing_module.py`\n"
+        "- [ ] Add `src/missing_module.py`.\n"
         "- [ ] ~~Add `src/dropped.py`~~ superseded by #9\n"
+        "- [ ] ~~Add~~ Rework `src/reworded.py`\n"
     )
     gh = RecordingGh(issue_body=issue_body)
     _wire_gate(monkeypatch, gh)
@@ -763,15 +790,21 @@ def test_the_issue_section_names_where_each_unmet_criterion_is_delivered_and_ski
 
     section, _, criteria = gh.issue_body.partition("<!-- holon-pull-request-section:end -->\n\n")
     assert criteria == issue_body
-    assert "Partial: 0 of 2 acceptance criteria met" in section
+    assert "Partial: 0 of 3 acceptance criteria met" in section
     assert "- Add `src/later.py`: this pull request cannot meet it" in section
     assert "(missing changed path: src/later.py); to be delivered in #11\n" in section
-    assert "(missing changed path: src/missing_module.py); to be delivered in a follow-up slice of #1502\n" in section
+    assert (
+        "- Add `src/missing_module.py`: this pull request cannot meet it"
+        " (missing changed path: src/missing_module.py); to be delivered in a follow-up slice of #1502\n"
+    ) in section
+    assert "- ~~Add~~ Rework `src/reworded.py`: this pull request cannot meet it" in section
+    assert "(missing changed path: src/reworded.py); to be delivered in a follow-up slice of #1502\n" in section
     assert "dropped" not in section and "- [" not in section
     state = json.loads(Path(result["state_file"]).read_text(encoding="utf-8"))
     assert [box["text"] for box in state["acceptance_verification"]["boxes"]] == [
         "Add `src/later.py` (slice: #11)",
-        "Add `src/missing_module.py`",
+        "Add `src/missing_module.py`.",
+        "~~Add~~ Rework `src/reworded.py`",
     ]
 
 

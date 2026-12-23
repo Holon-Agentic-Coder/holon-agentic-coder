@@ -47,6 +47,29 @@ INTENT_CRITERIA = (
     "No docstrings or comments are added except `# why:` comments.",
 )
 WITH_INTENT = replace(EVIDENCE, intent_criteria=INTENT_CRITERIA)
+LEDGER_PATH = "holon-knowledge/ledger/pending/intents/I-1-demo.jsonl"
+PLAN_PATH = "plans/I-1-demo/P-1.md"
+LEDGER_ROW = '+{"acceptance_criteria": ["Wire `quoted_fn` handler", "Gate reuses `entrypoint/quoted_gate.py`"]}'
+PLAN_LINE = "+- Wire `quoted_fn` so the gate reuses `entrypoint/quoted_gate.py`"
+CODE_LINE = "+def present_fn():"
+
+
+def _git_file_diff(path: str, added_line: str) -> str:
+    return (
+        f"diff --git a/{path} b/{path}\nindex 1111111..2222222 100644\n--- a/{path}\n+++ b/{path}\n"
+        f"@@ -1 +1,2 @@\n context\n{added_line}\n"
+    )
+
+
+GIT_PATCH = PullRequestPatch(
+    _git_file_diff(LEDGER_PATH, LEDGER_ROW)
+    + _git_file_diff("src/feature.py", CODE_LINE)
+    + _git_file_diff(PLAN_PATH, PLAN_LINE)
+)
+FILES_LISTING_PATCH = PullRequestPatch(
+    f"{LEDGER_PATH}\n@@ -0,0 +1 @@\n{LEDGER_ROW}\nsrc/feature.py\n@@ -1 +1,2 @@\n context\n{CODE_LINE}\n"
+    f"{PLAN_PATH}\nplans/I-1-demo/P-0.md\n@@ -1 +1,2 @@\n context\n{PLAN_LINE}"
+)
 
 
 @pytest.mark.parametrize(
@@ -84,6 +107,25 @@ def test_an_unticked_criterion_is_met_only_on_diff_evidence(
     criterion: str, evidence: PullRequestEvidence, verdict: tuple[bool, str]
 ) -> None:
     assert criterion_verdict(criterion, False, evidence) == verdict
+
+
+@pytest.mark.parametrize("patch", [GIT_PATCH, FILES_LISTING_PATCH], ids=["git_patch", "files_listing"])
+def test_a_symbol_or_a_reused_path_quoted_only_in_the_flow_bookkeeping_files_is_no_evidence(
+    patch: PullRequestPatch,
+) -> None:
+    evidence = replace(EVIDENCE, changed_paths=(LEDGER_PATH, "src/feature.py", PLAN_PATH), patch=patch)
+
+    assert criterion_verdict("Wire `quoted_fn` handler", False, evidence) == (
+        False,
+        "missing symbol in diff: quoted_fn",
+    )
+    assert criterion_verdict("Gate reuses `entrypoint/quoted_gate.py`", False, evidence) == (
+        False,
+        "missing changed path: entrypoint/quoted_gate.py",
+    )
+    assert criterion_verdict("Wire `demo` handler", False, evidence) == (False, "missing symbol in diff: demo")
+    assert criterion_verdict("Wire `present_fn` handler", False, evidence) == (True, "diff_evidence_matched")
+    assert criterion_verdict("Wire `feature` handler", False, evidence) == (True, "diff_evidence_matched")
 
 
 @pytest.mark.parametrize(
@@ -149,9 +191,28 @@ def test_an_attested_tick_is_met_even_when_the_intent_does_not_list_the_criterio
     assert criterion_verdict(GENERAL_CRITERION, True, WITH_INTENT) == (False, NOT_IN_INTENT_REASON)
 
 
-def test_only_a_criterion_that_starts_struck_through_is_superseded() -> None:
+def test_a_criterion_is_superseded_only_when_no_live_wording_follows_its_struck_start() -> None:
     assert is_superseded("~~Add `src/old.py`~~ superseded by #12")
+    assert is_superseded("~~Add `src/old.py`~~ (Superseded by `src/new.py`)")
+    assert is_superseded("~~Add `src/old.py`~~")
+    assert is_superseded("~~Add `src/old.py`~~ (slice: #11)")
+    assert not is_superseded("~~Add~~ Update `src/feature.py`")
+    assert not is_superseded("~~Add~~ Create src/x.py")
+    assert not is_superseded("~~old~~ new wording")
     assert not is_superseded("Keep the ~~old~~ new wording in `src/feature.py`")
+    assert not is_superseded("Superseded criteria are ~~never~~ not counted")
+
+
+def test_a_reworded_criterion_is_judged_on_the_wording_that_is_not_struck() -> None:
+    reworded = "~~Add `src/absent.py` with `absent_fn`~~ Update `src/feature.py`"
+
+    assert criterion_verdict(reworded, False, EVIDENCE) == (True, "changed_path_matched")
+    assert criterion_verdict("~~Add~~ Rework `src/other.py`", False, EVIDENCE) == (
+        False,
+        "missing changed path: src/other.py",
+    )
+    assert criterion_verdict("~~old~~ new wording", False, EVIDENCE) == (False, NO_CHECKABLE_EVIDENCE_REASON)
+    assert needs_full_patch([(reworded, False)], EVIDENCE) is False
 
 
 def test_slice_annotation_is_split_from_the_criterion() -> None:

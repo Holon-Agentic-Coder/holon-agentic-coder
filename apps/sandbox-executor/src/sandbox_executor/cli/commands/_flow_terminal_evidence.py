@@ -2,13 +2,15 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import PurePosixPath
 
 from sandbox_executor.flow.pr_changed_files import PullRequestPatch
+from sandbox_executor.git_paths import is_metadata_path
 from sandbox_executor.orchestration.slot_card_feed import _SLICE_SUFFIX, _STRUCK
+from sandbox_executor.pr_patch_paths import patch_paths
 
-_UNREADABLE_PATCH_REASON = "pr_diff_unavailable"
+UNREADABLE_PATCH_REASON = "pr_diff_unavailable"
 _URL_RE = re.compile(r"https?://[^\s)\]>\"'`]+")
 _BACKTICK_PATH_RE = re.compile(r"(?:[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+|[A-Za-z0-9_.-]+\.(?:py|md|json|toml|yaml|yml|sh))")
 _FILE_PATH_RE = re.compile(r"(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+\.(?:py|md|json|toml|yaml|yml|sh)\b")
@@ -22,6 +24,9 @@ _PULL_REQUEST_CITATION_RE = re.compile(
 )
 _HEAD_SHA_RE = re.compile(r"\b[0-9a-f]{7,40}\b", re.IGNORECASE)
 _TEST_FILE_NAME_PATTERNS = ("test_*.py", "*_test.py")
+_GIT_FILE_HEADER_RE = re.compile(r"^(?=diff --git )", re.MULTILINE)
+_HUNK_LINE_PREFIXES = ("@@", "+", "-", " ", "\\")
+_NOTHING_LIVE_RE = re.compile(r"\W*(?:superseded\b.*)?", re.IGNORECASE | re.DOTALL)
 ATTESTED_REASON = "attested_by_comment"
 NOT_IN_INTENT_REASON = "not among the acceptance criteria of this intent"
 NO_CHANGED_TEST_FILE_REASON = "no changed test file in the diff"
@@ -98,8 +103,35 @@ def _unproven_paths(
     ]
 
 
+def _is_metadata_file_diff(file_diff: str) -> bool:
+    paths = patch_paths(file_diff)
+    return bool(paths) and all(map(is_metadata_path, paths))
+
+
+def _listing_outside_metadata_files(listing: str) -> str:
+    kept: list[str] = []
+    in_metadata_file = False
+    follows_file_name = False
+    for line in listing.split("\n"):
+        is_file_name = bool(line) and not line.startswith(_HUNK_LINE_PREFIXES)
+        if is_file_name:
+            in_metadata_file = is_metadata_path(line) and (in_metadata_file or not follows_file_name)
+        follows_file_name = is_file_name
+        if not in_metadata_file:
+            kept.append(line)
+    return "\n".join(kept)
+
+
+def _patch_outside_metadata_files(patch: PullRequestPatch) -> PullRequestPatch:
+    file_diffs = _GIT_FILE_HEADER_RE.split(patch.text)
+    if len(file_diffs) == 1:
+        # why: the files listing read for a too large pull request names each file on a line before its hunks
+        return replace(patch, text=_listing_outside_metadata_files(patch.text))
+    return replace(patch, text="".join(diff for diff in file_diffs if not _is_metadata_file_diff(diff)))
+
+
 def _missing_symbol(symbols: list[str], diff_text: str, changed_paths: list[str]) -> str | None:
-    haystack = f"{diff_text}\n" + "\n".join(changed_paths)
+    haystack = f"{diff_text}\n" + "\n".join(path for path in changed_paths if not is_metadata_path(path))
     return next((sym for sym in symbols if sym not in haystack), None)
 
 
@@ -111,7 +143,7 @@ def _evaluate_path_box(
     definitely_missing = [tok for tok in unproven if patch.unread_reason is None or tok not in reused_paths]
     if definitely_missing:
         return False, f"missing changed path: {definitely_missing[0]}"
-    return (False, _UNREADABLE_PATCH_REASON) if unproven else (True, "changed_path_matched")
+    return (False, UNREADABLE_PATCH_REASON) if unproven else (True, "changed_path_matched")
 
 
 def split_slice_annotation(text: str) -> tuple[str, str | None]:
@@ -130,7 +162,10 @@ def normalised_criterion(text: str) -> str:
 
 
 def is_superseded(text: str) -> bool:
-    return _STRUCK.match(text.lstrip()) is not None
+    if _STRUCK.match(text.lstrip()) is None:
+        return False
+    remainder, _slice_target = split_slice_annotation(_STRUCK.sub("", text).strip())
+    return _NOTHING_LIVE_RE.fullmatch(remainder) is not None
 
 
 def _is_among_intent_criteria(text: str, intent_criteria: tuple[str, ...]) -> bool:
@@ -176,16 +211,17 @@ def _unmet_test_wording_reason(evidence: PullRequestEvidence) -> str | None:
 
 def _diff_verdict(text: str, evidence: PullRequestEvidence) -> tuple[bool, str]:
     changed_paths = list(evidence.changed_paths)
+    patch = _patch_outside_metadata_files(evidence.patch)
     path_tokens = _extract_path_tokens(text)
     symbols = _checkable_symbols(text, path_tokens)
     test_worded = not path_tokens and _has_test_or_ci_wording(text)
     if path_tokens:
-        path_verdict = _evaluate_path_box(text, path_tokens, changed_paths, evidence.patch)
+        path_verdict = _evaluate_path_box(text, path_tokens, changed_paths, patch)
         if not path_verdict[0]:
             return path_verdict
-    if missing_sym := _missing_symbol(symbols, evidence.patch.text, changed_paths):
-        patch_read_completely = evidence.patch.unread_reason is None
-        return False, f"missing symbol in diff: {missing_sym}" if patch_read_completely else _UNREADABLE_PATCH_REASON
+    if missing_sym := _missing_symbol(symbols, patch.text, changed_paths):
+        patch_read_completely = patch.unread_reason is None
+        return False, f"missing symbol in diff: {missing_sym}" if patch_read_completely else UNREADABLE_PATCH_REASON
     if test_worded and (unmet_reason := _unmet_test_wording_reason(evidence)):
         return False, unmet_reason
     if not (path_tokens or symbols or test_worded):
@@ -202,17 +238,19 @@ def _verdict_without_diff(text: str, ticked: bool, evidence: PullRequestEvidence
 
 
 def criterion_verdict(text: str, ticked: bool, evidence: PullRequestEvidence) -> tuple[bool, str]:
-    settled_without_diff = _verdict_without_diff(text, ticked, evidence)
+    live_text = _STRUCK.sub("", text).strip()
+    settled_without_diff = _verdict_without_diff(live_text, ticked, evidence)
     if settled_without_diff is not None:
         return settled_without_diff
-    return _diff_verdict(text, evidence)
+    return _diff_verdict(live_text, evidence)
 
 
 def needs_full_patch(criteria: Iterable[tuple[str, bool]], evidence: PullRequestEvidence) -> bool:
     for text, ticked in criteria:
-        if _verdict_without_diff(text, ticked, evidence) is not None:
+        live_text = _STRUCK.sub("", text).strip()
+        if _verdict_without_diff(live_text, ticked, evidence) is not None:
             continue
-        path_tokens = _extract_path_tokens(text)
-        if _extract_reused_path_tokens(text, path_tokens) or _checkable_symbols(text, path_tokens):
+        path_tokens = _extract_path_tokens(live_text)
+        if _extract_reused_path_tokens(live_text, path_tokens) or _checkable_symbols(live_text, path_tokens):
             return True
     return False

@@ -106,10 +106,14 @@ def test_a_module_no_test_imports_gets_one_entry_marked_new(tmp_path: Path) -> N
         "the contest is closed",
         "the result is attested",
         "test_helper.py is renamed",
-        "tests/test_helper.py is renamed",
         "No file under tests/ changes",
         "src/testing/helpers.py keeps its name",
         "docs/how-to-test.md is updated",
+        "docs/how-to-test-it.md is updated",
+        "docs/how-to-test-things.md is updated",
+        "docs/my-test-plan.md is updated",
+        "test-plan.md is updated",
+        "test-unit.yml is unchanged",
         "pytest collects nothing new",
         "",
     ],
@@ -129,6 +133,14 @@ def test_no_criterion_at_all_adds_nothing(tmp_path: Path) -> None:
         ["the module is tested."],
         ["TESTS PASS"],
         ["unit-testing is in place"],
+        ["Tests/docs are updated"],
+        ["Code/tests are updated"],
+        ["Add tests/docs for the new flag"],
+        ["the change is tested/verified"],
+        ["covered by project/tests/test_lonely.py"],
+        ["asserted in tests/test_lonely.py (new)"],
+        ["tests/test_helper.py is renamed."],
+        ["tests/test_lonely.py::test_value passes"],
         ["the latest draft is kept", "Tests cover it"],
     ],
 )
@@ -202,14 +214,9 @@ def test_a_repository_with_no_tracked_tests_directory_gets_tests_beside_the_sour
 def test_two_named_modules_with_the_same_file_name_get_two_different_new_paths(tmp_path: Path) -> None:
     other_lonely = "project/src/other/lonely.py"
     entries = _scoped(tmp_path, [_LONELY, other_lonely], files={**_FIXTURE_FILES, other_lonely: "VALUE = 5\n"})
-    assert entries == [
-        _NEW_LONELY_ENTRY,
-        InferredFile(
-            "project/tests/test_other_lonely.py",
-            "new test file for other.lonely, which no tracked test file imports",
-            marked_new=True,
-        ),
-    ]
+    other_reason = "new test file for other.lonely, which no tracked test file imports"
+    other_entry = InferredFile("project/tests/test_other_lonely.py", other_reason, marked_new=True)
+    assert entries == [_NEW_LONELY_ENTRY, other_entry]
 
 
 def test_a_named_test_file_and_a_named_markdown_file_add_no_entry(tmp_path: Path) -> None:
@@ -264,6 +271,7 @@ _TESTS_CARD_CRITERION = "Tests cover both modules"
 _PLAIN_CARD_CRITERION = "Both modules keep their values"
 _NAMED_SCOPE = [_COVERED, _LONELY]
 _IMPORTING_TESTS = [_NAME_IMPORT_TEST, _PACKAGE_IMPORT_TEST, _PLAIN_IMPORT_TEST]
+_COVERAGE_BESIDE_THE_CRITERIA = {"excluded": {}, "full_suite": FULL_SUITE_DECLARED_DEFERRED}
 
 
 @pytest.fixture
@@ -297,11 +305,7 @@ def test_a_draft_for_a_card_asking_for_tests_scopes_importing_tests_and_a_new_te
     assert [intent["scope_reasons"][test] for test in _IMPORTING_TESTS] == [_COVERED_REASON] * 3
     assert intent["scope_reasons"]["project/tests/test_lonely.py (new)"] == _LONELY_REASON
     assert intent["scope_reasons"][_COVERED] == f"named in the issue text as {_COVERED}"
-    assert coverage == {
-        _TESTS_CARD_CRITERION: _TESTS_CARD_CRITERION,
-        "excluded": {},
-        "full_suite": FULL_SUITE_DECLARED_DEFERRED,
-    }
+    assert coverage == {_TESTS_CARD_CRITERION: _TESTS_CARD_CRITERION, **_COVERAGE_BESIDE_THE_CRITERIA}
 
 
 def test_the_draft_with_a_new_test_file_passes_the_static_check_of_the_readiness_gate(
@@ -342,8 +346,4 @@ def test_a_draft_for_a_card_not_asking_for_tests_keeps_the_previous_shape(tmp_pa
     assert intent["scope_reasons"] == {file.path: file.reason for file in named_files}
     previous_assumptions = issue_assumption_fields(named_files, [_PLAIN_CARD_CRITERION])
     assert {name: intent[name] for name in previous_assumptions} == previous_assumptions
-    assert coverage == {
-        _PLAIN_CARD_CRITERION: _PLAIN_CARD_CRITERION,
-        "excluded": {},
-        "full_suite": FULL_SUITE_DECLARED_DEFERRED,
-    }
+    assert coverage == {_PLAIN_CARD_CRITERION: _PLAIN_CARD_CRITERION, **_COVERAGE_BESIDE_THE_CRITERIA}

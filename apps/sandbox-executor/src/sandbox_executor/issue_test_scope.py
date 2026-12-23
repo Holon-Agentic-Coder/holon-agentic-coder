@@ -8,10 +8,18 @@ from pathlib import Path, PurePosixPath
 from sandbox_executor.intent_scope_graph import imported_modules, is_test_path, module_name
 from sandbox_executor.issue_scope import InferredFile
 
-# why: a tests word inside a path or a file name names a file and does not ask for tests
-_TESTS_WORD = re.compile(r"(?<![\w/])(?:test|tests|tested|testing)(?![\w/]|\.\w)", re.IGNORECASE)
+_TESTS_WORD = re.compile(r"\b(?:test|tests|tested|testing)\b", re.IGNORECASE)
 _TESTS_DIRECTORY = "tests"
 _SOURCE_ROOT = "src"
+# why: a criterion that names a Python file below a tests directory asks for tests with no tests word in its prose
+_NAMED_TEST_FILE = re.compile(rf"(?<![\w.-]){_TESTS_DIRECTORY}/[\w./-]*\.py(?!\w|\.\w)")
+# why: a tests word inside any other path or file name names a file and does not ask for tests
+_FILE_NAMING_TOKEN = re.compile(r"\S*(?:\.\w|/(?!\w))\S*")
+
+
+def _asks_for_tests(criterion: str) -> bool:
+    prose = _FILE_NAMING_TOKEN.sub(" ", criterion)
+    return bool(_NAMED_TEST_FILE.search(criterion) or _TESTS_WORD.search(prose))
 
 
 def _is_test_file(path: str) -> bool:
@@ -86,7 +94,7 @@ def _new_test_file(
 def scoped_test_files(
     named_files: Sequence[InferredFile], criteria: Sequence[str], tracked: Collection[str], worktree: str
 ) -> list[InferredFile]:
-    if not any(_TESTS_WORD.search(criterion) for criterion in criteria):
+    if not any(map(_asks_for_tests, criteria)):
         return []
     imports_by_test = _imports_by_test_file(tracked, worktree)
     directories = _tracked_directories(tracked)

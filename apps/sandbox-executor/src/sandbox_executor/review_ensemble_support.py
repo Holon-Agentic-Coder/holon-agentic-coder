@@ -5,7 +5,7 @@ import json
 import logging
 import os
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import replace
+from dataclasses import asdict, replace
 from typing import Any
 
 from sandbox_executor.agent_runner import AgentRunner
@@ -16,6 +16,13 @@ from sandbox_executor.review_ensemble_types import ConsensusVerdict, ReviewerRes
 from sandbox_executor.review_failure import log_failed_turn, missing_report_reason
 from sandbox_executor.review_request import ReviewRequest, build_scoped_diff, format_scoped_body
 from sandbox_executor.review_target_pr import ReviewTarget
+from sandbox_executor.review_turn_trace import (
+    SCOPED_INPUTS_KEY,
+    log_scoped_inputs,
+    log_scoped_turns,
+    read_scoped_inputs,
+    with_event_stream,
+)
 from sandbox_executor.reviewer_result_store import PassKey, persist_reviewer_result, saved_pass
 from sandbox_executor.turns import AuthoringOutcome
 
@@ -27,6 +34,7 @@ ENSEMBLE_SIZE_HELP = (
 )
 REVIEW_ROOT_REL = "tmp/review"
 REPORT_NAME = "report.md"
+_REQUEST_NAME = "request.json"
 # why: one ensemble is one review iteration, so all of its reviewers share a single stage timer.
 REVIEW_STAGE = "review"
 _AGENT_ARG_DISPLAY_LEN = 100
@@ -61,8 +69,12 @@ def _shared_seams(seams: Mapping[str, Any], load_template: Callable[[], str]) ->
 
 
 def _command_builder(runner: AgentRunner, model: str, prompt_file: str, intent_file: str) -> Callable[[str], list[str]]:
+    scoped = read_scoped_inputs(intent_file) is not None
+
     def build_cmd(prompt_text: str) -> list[str]:
         cmd = runner.build_cmd(model, prompt_file, intent_file, prompt_text)
+        if scoped:
+            cmd = with_event_stream(cmd)
         formatted = format_agent_cmd_for_display(cmd)
         logger.info("Running command: %s", formatted)
         print(f"Running command: {formatted}")
@@ -76,6 +88,10 @@ def _log_turn_completion(outcome: AuthoringOutcome) -> None:
         return
     result = outcome.last
     report = outcome.report
+    if report is not None:
+        scratch = os.path.dirname(report.path)
+        if read_scoped_inputs(os.path.join(scratch, _REQUEST_NAME)) is not None:
+            log_scoped_turns(scratch, outcome.turns)
     if report is not None and report.usable:
         if result.returncode != 0 or result.truncated:
             logger.info(
@@ -171,11 +187,19 @@ def _clear_iteration(repo_dir: str, iteration_rel: str, remove: Callable[[str, s
 
 def _write_turn_inputs(scratch: str, prompt: str, request: ReviewRequest) -> tuple[str, str]:
     prompt_file = os.path.join(scratch, "prompt.md")
-    intent_file = os.path.join(scratch, "request.json")
+    intent_file = os.path.join(scratch, _REQUEST_NAME)
     with open(prompt_file, "w", encoding="utf-8") as handle:
         handle.write(prompt)
+    payload: dict[str, Any] = {
+        "head_sha": request.head_sha,
+        "base_ref": request.base_ref,
+        "iteration": request.iteration,
+    }
+    if request.scoped_inputs is not None:
+        payload[SCOPED_INPUTS_KEY] = asdict(request.scoped_inputs)
+        log_scoped_inputs(scratch, request.scoped_inputs)
     with open(intent_file, "w", encoding="utf-8") as handle:
-        json.dump({"head_sha": request.head_sha, "base_ref": request.base_ref, "iteration": request.iteration}, handle)
+        json.dump(payload, handle)
     return prompt_file, intent_file
 
 

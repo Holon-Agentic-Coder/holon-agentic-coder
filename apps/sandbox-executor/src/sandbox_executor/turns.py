@@ -43,6 +43,7 @@ class TurnResult:
     token_usage: TokenUsage | None = None
     tool_call_stats: ToolCallStats | None = None
     start_error: str | None = None
+    tool_calls: tuple[dict[str, Any], ...] = ()
 
     @property
     def truncated(self) -> bool:
@@ -195,7 +196,8 @@ def run_turn(
         token_usage=token_usage,
         tool_call_stats=stats,
     )
-    record_turn_observability(cfg, result, raw_stdout, started_utc, cmd=request.cmd)
+    record = record_turn_observability(cfg, result, raw_stdout, started_utc, cmd=request.cmd)
+    result.tool_calls = tuple(record["tool_calls"])
     return result
 
 

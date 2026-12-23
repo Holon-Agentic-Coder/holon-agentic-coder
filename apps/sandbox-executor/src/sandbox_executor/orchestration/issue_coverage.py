@@ -15,6 +15,26 @@ GH_TIMEOUT_SECONDS = 30
 NO_ACCEPTANCE_SECTION = "the issue has no acceptance section"
 NO_FULL_SUITE = "the coverage record carries no passing full-suite run"
 FULL_SUITE_DEFERRED = "full suite deferred to Stage 3"
+RATCHET_AND_BUDGET_FILES = (
+    "apps/sandbox-executor/tests/test_complexity_gate.py",
+    "apps/sandbox-executor/tests/test_library_sys_exit_guard.py",
+    "apps/sandbox-executor/tests/test_no_init_logic.py",
+    "apps/sandbox-executor/tests/test_import_cycle_ratchet.py",
+    "apps/sandbox-executor/tests/test_broad_except_ratchet.py",
+    "apps/sandbox-executor/tests/test_module_budget_guard.py",
+    "apps/sandbox-executor/tests/test_silent_except_pass_guard.py",
+    "apps/sandbox-executor/tests/test_direct_env_reads_guard.py",
+    "apps/sandbox-executor/tests/test_gh_write_guard.py",
+    "apps/sandbox-executor/tests/test_holon_dir_guard.py",
+    "apps/sandbox-executor/tests/test_review_loop_budget_guard.py",
+    "apps/sandbox-executor/tests/test_sandbox_hermetic_guard.py",
+    "scripts/check_module_budgets.py",
+    "scripts/check_self_explaining.py",
+    "scripts/check_shallow_wrappers.py",
+    "scripts/check_no_harness_references.py",
+    "holon-config/hygiene/module_budgets.json",
+    "holon-config/hygiene/whole_tree_ratchets.json",
+)
 
 _HEADING_RE = re.compile(r"^(#{1,6})\s+(.*?)\s*#*\s*$")
 _LIST_ITEM_RE = re.compile(r"^\s*(?:[-*]|\d+[.)])\s+(?:\[(?P<mark>[ xX])\]\s*)?(?P<text>.*)$")
@@ -22,6 +42,10 @@ _LEADING_MARKER_RE = re.compile(r"^(?:(?:[-*]|\d+[.)])\s+)?(?:\[[ xX]\]\s*)?")
 _FENCE_RE = re.compile(r"^ {0,3}(?P<fence>`{3,}|~{3,})")
 _BASE_SHA_RE = re.compile(r"^[0-9a-f]{7,40}$")
 _ISSUE_REF_RE = re.compile(r"^(?:(?P<repo>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+))?#(?P<number>[1-9][0-9]*)$")
+_RATCHET_OR_BUDGET_FILE_NAME_RES = {
+    path: re.compile(rf"(?<![\w.-]){re.escape(Path(path).name)}(?![\w-]|\.\w)", re.IGNORECASE)
+    for path in RATCHET_AND_BUDGET_FILES
+}
 _MIN_ACCEPTANCE_HEADING_LEVEL = 2
 _MAX_ACCEPTANCE_HEADING_LEVEL = 4
 _TICKED_MARKS = ("x", "X")
@@ -204,11 +228,15 @@ def ratchet_errors(items: Sequence[str], record: Mapping[str, object]) -> list[s
     instruction = record.get("maintainer_instruction")
     if isinstance(instruction, str) and instruction.strip():
         return []
-    return [
-        f"ratchet or budget acceptance item needs a recorded maintainer instruction: {item}"
-        for item in items
-        if "ratchet" in item.lower() or "budget" in item.lower()
-    ]
+    errors: list[str] = []
+    for item in items:
+        named_files = [path for path, name_re in _RATCHET_OR_BUDGET_FILE_NAME_RES.items() if name_re.search(item)]
+        if named_files:
+            errors.append(
+                "ratchet or budget acceptance item needs a recorded maintainer instruction for "
+                f"{', '.join(named_files)}: {item}"
+            )
+    return errors
 
 
 def _gh_issue_view_argv(ref: str) -> list[str]:

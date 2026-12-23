@@ -3,7 +3,6 @@ from __future__ import annotations
 import argparse
 import functools
 import json
-import re
 import socket
 import subprocess
 import time
@@ -13,12 +12,14 @@ from typing import cast
 
 from sandbox_executor.cli.commands.watch_slots_card_mover import GhProjectCardMover
 from sandbox_executor.cli.commands.watch_slots_cards import add_card_options, card_seams
+from sandbox_executor.cli.commands.watch_slots_queue import load_queue
 from sandbox_executor.cli.commands.watch_slots_stages import add_stage_options, require_intent_dir, stage_seams
 from sandbox_executor.cli.commands.watch_slots_status import SlotStatusReader
 from sandbox_executor.cli.options import add_target_worktree_option
 from sandbox_executor.orchestration import (
     GitHubRequestBudget,
     LaunchLedger,
+    OrchestratorSeams,
     SlotCapacity,
     SlotLaunchOutcome,
     SlotOrchestrator,
@@ -43,13 +44,17 @@ from sandbox_executor.orchestration.slot_superseded import settle_superseded_pas
 from sandbox_executor.orchestration.slot_table import SlotRow
 from sandbox_executor.orchestration.superseded_pr_gh import worktree_runner
 from sandbox_executor.orchestration.superseded_pr_settlement import ClosingResult
+from sandbox_executor.orchestration.watch_slots_sync import (
+    DEFAULT_POLL_SECONDS,
+    MINIMUM_POLL_SECONDS,
+    PushWakeListener,
+    poll_seconds,
+)
 
 ORDER = 71
-_POLL_SECONDS = 5.0
+_POLL_SECONDS = DEFAULT_POLL_SECONDS
 _TERMINAL_STATUSES = frozenset({"launched", "skipped_leased", "skipped_cap", "skipped_overlap"})
 _NOTABLE_STATUSES = frozenset({"launched", "failed"})
-# why: slot_ids become lease file names on shared hosts, so queue rows may only carry plain tokens
-_SAFE_SLOT_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 _ALL_SLOTS = "all"
 
 
@@ -101,49 +106,20 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
         help="Close superseded pull requests once their replacement merges and park the card when the replacement "
         "closes unmerged.",
     )
+    parser.add_argument(
+        "--poll-seconds",
+        type=poll_seconds,
+        default=_POLL_SECONDS,
+        metavar="SECONDS",
+        help="Longest wait between passes when no Event Hub push event arrives "
+        f"(default: {_POLL_SECONDS}, minimum: {MINIMUM_POLL_SECONDS}).",
+    )
     add_target_worktree_option(
         parser, default=".", help="Git worktree the gh and git settlement commands run in (default: current directory)."
     )
     add_stage_options(parser)
     add_card_options(parser)
     parser.set_defaults(_run=run)
-
-
-class _InvalidQueueError(Exception):
-    pass
-
-
-def _queue_item(index: int, row: object) -> SlotQueueItem:
-    if not isinstance(row, dict):
-        raise _InvalidQueueError(f"row {index} must be an object, got {type(row).__name__}: {row!r}")
-    slot_id = row.get("slot_id")
-    if not isinstance(slot_id, str) or not slot_id:
-        raise _InvalidQueueError(f"row {index} needs a non-empty string 'slot_id': {row!r}")
-    if not _SAFE_SLOT_ID.fullmatch(slot_id):
-        raise _InvalidQueueError(f"row {index} has an unsafe 'slot_id' token: {slot_id!r}")
-    files = row.get("files", [])
-    if not isinstance(files, list):
-        raise _InvalidQueueError(f"row {index} ('{slot_id}') has a non-list 'files': {files!r}")
-    return SlotQueueItem(slot_id=slot_id, files=tuple(str(entry) for entry in files))
-
-
-def _queue_rows(queue_path: Path) -> list[object]:
-    try:
-        raw = json.loads(queue_path.read_text(encoding="utf-8"))
-    except OSError as exc:
-        raise _InvalidQueueError(f"cannot be read ({exc})") from exc
-    except json.JSONDecodeError as exc:
-        raise _InvalidQueueError(f"is not valid JSON ({exc})") from exc
-    if not isinstance(raw, list):
-        raise _InvalidQueueError(f"expected a JSON list of objects, got {type(raw).__name__}")
-    return raw
-
-
-def _load_queue(queue_path: Path) -> list[SlotQueueItem]:
-    try:
-        return [_queue_item(index, row) for index, row in enumerate(_queue_rows(queue_path))]
-    except _InvalidQueueError as exc:
-        raise SystemExit(f"watch-slots: invalid queue {queue_path}: {exc}") from exc
 
 
 def _flow_registry_dir(args: argparse.Namespace) -> Path:
@@ -179,7 +155,7 @@ def _report(outcomes: Sequence[SlotLaunchOutcome], as_json: bool) -> None:
 def _watch(
     queue: Sequence[SlotQueueItem],
     lease_dir: Path,
-    cap: int,
+    args: argparse.Namespace,
     first_pass: list[SlotLaunchOutcome],
     flow_lease_dir: Path | None = None,
 ) -> tuple[list[SlotLaunchOutcome], set[str]]:
@@ -187,12 +163,13 @@ def _watch(
     outcomes = list(first_pass)
     launched = {outcome.slot_id for outcome in outcomes if outcome.status == "launched"}
     failed = {outcome.slot_id for outcome in outcomes if outcome.status == "failed"}
+    listener = PushWakeListener()
     # why: an unlaunched slot must keep being polled, since the cap is freed only when the running flows release it
     # why: a failed slot keeps its lease until the TTL, so watching it until the lease expires would hang the watch
     while pending := [item for item in queue if item.slot_id not in launched and item.slot_id not in failed]:
-        time.sleep(_POLL_SECONDS)
+        listener.wait(args.poll_seconds, time.sleep)
         # why: only launched/failed rows are appended so a permanently blocked slot does not grow the report every poll
-        pass_outcomes = _schedule_pass(pending, lease_dir, cap, flow_lease_dir)
+        pass_outcomes = _schedule_pass(pending, lease_dir, args.cap, flow_lease_dir)
         new_outcomes = [o for o in pass_outcomes if o.status in _NOTABLE_STATUSES]
         outcomes.extend(new_outcomes)
         launched.update(o.slot_id for o in new_outcomes if o.status == "launched")
@@ -237,10 +214,10 @@ def _superseded_settlement(
 
 
 def _settled_table_pass(
-    orchestrator: SlotOrchestrator, settlement: Callable[[float], object] | None
+    orchestrator: SlotOrchestrator, settlement: Callable[[float], object] | None, board_changed: Callable[[], None]
 ) -> dict[str, object]:
-    if settlement is not None:
-        settlement(time.time())
+    if settlement is not None and settlement(time.time()):
+        board_changed()
     return _table_payload(orchestrator.run_pass)
 
 
@@ -319,10 +296,13 @@ def _run_table_mode(args: argparse.Namespace) -> int:
         **({} if seams is None else {"seams": seams}),
     )
     settlement = _superseded_settlement(args, state_dir)
-    payload = _settled_table_pass(orchestrator, settlement)
-    while not args.once:
-        time.sleep(_POLL_SECONDS)
-        payload = _settled_table_pass(orchestrator, settlement)
+    board_changed = (seams or OrchestratorSeams()).board_changed
+    payload = _settled_table_pass(orchestrator, settlement, board_changed)
+    listener = None if args.once else PushWakeListener(repo=args.card_repo)
+    while listener is not None:
+        if listener.wait(args.poll_seconds, time.sleep):
+            board_changed()
+        payload = _settled_table_pass(orchestrator, settlement, board_changed)
     _report_payload(payload, args.json)
     return 0
 
@@ -338,10 +318,10 @@ def run(args: argparse.Namespace) -> int:
     queue_path = Path(args.queue)
     lease_dir = Path(args.lease_dir) if args.lease_dir else queue_path.resolve().parent / "slot-leases"
     flow_lease_dir = _flow_registry_dir(args)
-    queue = _load_queue(queue_path)
+    queue = load_queue(queue_path)
     outcomes = _schedule_pass(queue, lease_dir, args.cap, flow_lease_dir)
     failed: set[str] = set()
     if not args.once:
-        outcomes, failed = _watch(queue, lease_dir, args.cap, outcomes, flow_lease_dir)
+        outcomes, failed = _watch(queue, lease_dir, args, outcomes, flow_lease_dir)
     _report(outcomes, args.json)
     return 0 if not failed and all(outcome.status in _TERMINAL_STATUSES for outcome in outcomes) else 1

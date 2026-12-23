@@ -14,7 +14,9 @@ import pytest
 from sandbox_executor.entrypoint import executor
 from sandbox_executor.entrypoint.execution_args import ExecutionArgs
 from sandbox_executor.entrypoint.executor.outcome import classify_execution_outcome
+from sandbox_executor.entrypoint.executor.pre_push import PrePushPublisher
 from sandbox_executor.entrypoint.executor.run import ExecutionRun
+from sandbox_executor.entrypoint.executor_targeted_run import TargetedSelectionInputs
 from sandbox_executor.ledger import read_merged_rows, read_merged_rows_at_ref
 from sandbox_executor.quota_park import QuotaStop, read_quota_stop
 from sandbox_executor.turns import AuthoringOutcome, TurnResult
@@ -759,6 +761,7 @@ def _run_for_measurement(targeted: bool) -> SimpleNamespace:
         repo="repo",
         exec_status="success",
         plan_content="# Plan\n\n## Touch Set\n\n- `src/app.py`\n",
+        pre_push=SimpleNamespace(target_base=lambda: "release"),
     )
 
 
@@ -789,9 +792,28 @@ def test_the_execute_flag_routes_the_measurement_to_the_targeted_run(monkeypatch
         (
             "measure_targeted_executor_tests",
             ("/w", "repo", "success"),
-            {"fixer": "fixer", "plan_content": run.plan_content},
+            {"fixer": "fixer", "inputs": TargetedSelectionInputs(run.plan_content, "release")},
         )
     ]
+
+
+@pytest.mark.parametrize(("environment", "target_ref"), [("release", "release"), ("", "next"), (None, "next")])
+def test_the_targeted_run_reads_its_changed_paths_against_the_base_of_the_pre_push_sync(
+    monkeypatch: pytest.MonkeyPatch, environment: str | None, target_ref: str
+) -> None:
+    import sandbox_executor.entrypoint.executor.seams as executor_seams
+
+    calls = _record_measurement_seams(monkeypatch)
+    monkeypatch.delenv("HOLON_TARGET_BRANCH", raising=False)
+    if environment is not None:
+        monkeypatch.setenv("HOLON_TARGET_BRANCH", environment)
+    run = _run_for_measurement(targeted=True)
+    run.intent_data = {"target_branch": "next"}
+    run.pre_push = PrePushPublisher(run)
+
+    executor_seams.measure_run_tests(run, "fixer")
+
+    assert [call[2]["inputs"] for call in calls] == [TargetedSelectionInputs(run.plan_content, target_ref)]
 
 
 def test_without_the_execute_flag_the_measurement_keeps_the_precheck_seam_and_its_arguments(

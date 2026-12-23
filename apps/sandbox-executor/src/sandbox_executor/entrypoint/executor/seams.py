@@ -13,6 +13,7 @@ from sandbox_executor.entrypoint.execution_workspace import validate_mounted_wor
 from sandbox_executor.entrypoint.execution_workspace import workspace_mounted as workspace_mounted
 from sandbox_executor.entrypoint.executor_impacted_tests import touch_set_from_plan
 from sandbox_executor.entrypoint.executor_targeted_run import (
+    TargetedSelectionInputs,
     execute_tests_are_targeted,
     measure_targeted_executor_tests,
 )
@@ -65,9 +66,9 @@ def measure_executor_tests_with_precheck(
 
 def measure_run_tests(run: Any, fixer: FixRunner) -> dict[str, Any]:
     if execute_tests_are_targeted(run.args):
-        return measure_targeted_executor_tests(
-            run.repo_dir, run.repo, run.exec_status, fixer=fixer, plan_content=run.plan_content
-        )
+        # why: the changed paths are read against the base the pre-push sync merges, which the intent can name.
+        inputs = TargetedSelectionInputs(run.plan_content, run.pre_push.target_base())
+        return measure_targeted_executor_tests(run.repo_dir, run.repo, run.exec_status, fixer=fixer, inputs=inputs)
     return measure_executor_tests_with_precheck(
         run.repo_dir, run.repo, run.exec_status, fixer=fixer, touched_paths=touch_set_from_plan(run.plan_content)
     )

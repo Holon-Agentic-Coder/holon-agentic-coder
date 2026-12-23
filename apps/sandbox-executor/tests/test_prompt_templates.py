@@ -1,3 +1,4 @@
+import json
 import pathlib
 import re
 from collections.abc import Callable
@@ -6,6 +7,7 @@ import pytest
 from sandbox_executor.entrypoint.executor import ExecutionPromptInputs, build_execution_prompt
 from sandbox_executor.entrypoint.executor.targeted import TARGETED_VERIFICATION_STEP
 from sandbox_executor.entrypoint.planner import render_placeholders
+from sandbox_executor.entrypoint.targeted_test_mode import replace_full_suite_steps
 from sandbox_executor.review_ensemble import ReviewerResult, parse_review_trailer
 from sandbox_executor.review_report import ROLES_CLOSE, ROLES_OPEN, parse_reviewer_detail
 from sandbox_executor.scaffold_prompts import EXECUTOR_TEMPLATE, PLANNER_TEMPLATE, REVIEW_LOOP_TEMPLATE
@@ -598,3 +600,120 @@ def test_targeted_executor_prompt_without_a_selection_says_no_tests_were_found(
     assert missing_phrases(prompt, "no targeted tests were found for this plan", SKIP_SENTENCE) == []
     assert "uv run task test" not in prompt
     assert "Targeted test command" not in prompt
+
+
+_WRAPPED_TEMPLATE = """Directives:
+
+1. Implement the plan.
+2. Do not summarise.
+3. Verify from the repository root: run the affected tests first, then the full suite once
+   with `uv run task
+   test`, and ensure all tests pass. Never background
+   a command.
+4. Record every run.
+
+- Keep the lint clean.
+- Run the Full Test Suite before you finish.
+  It must pass.
+
+Closing paragraph that mentions nothing.
+"""
+
+
+def test_a_wrapped_numbered_step_and_a_bullet_are_replaced_as_whole_blocks() -> None:
+    rewritten = replace_full_suite_steps(_WRAPPED_TEMPLATE, "Run only the targeted tests.")
+
+    assert rewritten == (
+        "Directives:\n\n1. Implement the plan.\n2. Do not summarise.\n3. Run only the targeted tests.\n"
+        "4. Record every run.\n\n- Keep the lint clean.\n- Run only the targeted tests.\n\n"
+        "Closing paragraph that mentions nothing.\n"
+    )
+
+
+def test_replacement_keeps_the_indentation_and_the_marker() -> None:
+    text = "  * first\n  * then `uv run task test`\n    wrapped\n  * last"
+
+    assert replace_full_suite_steps(text, "targeted") == "  * first\n  * targeted\n  * last"
+    assert (
+        replace_full_suite_steps("Lint.\n\n  Then the\n  full suite.\n# End", "targeted")
+        == "Lint.\n\n  targeted\n# End"
+    )
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["", "No list here.\n", "1. Run `uv run pytest tests/test_a.py`.\n2. Lint.\n", "## Run uv run task test\n"],
+)
+def test_text_without_a_full_suite_step_comes_back_identical(text: str) -> None:
+    assert replace_full_suite_steps(text, "targeted") == text
+
+
+PLACEHOLDER_PARAGRAPH_TEMPLATE = (
+    "Implement the plan in {repo_dir}.\n\n"
+    "When the work is done, run the full suite once with `uv run task test`.\n"
+    "{plan_content}\n"
+    "**Intent:** {intent_json}\n"
+    "Never background a command.\n"
+)
+
+
+def test_targeted_executor_prompt_keeps_the_plan_and_the_intent_of_a_full_suite_paragraph(
+    tmp_path: pathlib.Path,
+) -> None:
+    repo_dir = _target_repository(tmp_path, PLACEHOLDER_PARAGRAPH_TEMPLATE)
+    intent_json = json.dumps({"intent_id": "I-1-test"}, indent=2)
+
+    prompt = _executor_prompt(repo_dir, TARGETED_PLAN, targeted_tests=True)
+
+    assert prompt.startswith(
+        f"Implement the plan in {repo_dir}.\n\n{TARGETED_VERIFICATION_STEP}\n{TARGETED_PLAN}\n"
+        f"**Intent:** {intent_json}\nNever background a command.\n\n\nTargeted tests for this plan"
+    )
+    assert "uv run task test" not in prompt
+
+
+@pytest.mark.parametrize(
+    ("text", "rewritten"),
+    [
+        ("Run the full suite.\n{plan_content}\n", "targeted\n{plan_content}\n"),
+        ("{plan_content}\nRun the full suite.\n", "{plan_content}\ntargeted\n"),
+        (
+            "3. Run `uv run task test`, then read\n   the plan: {plan_content}\n   and the full suite.\n4. Stop.\n",
+            "3. targeted\n   the plan: {plan_content}\n   targeted\n4. Stop.\n",
+        ),
+        ("Run the full suite for {plan_id}.\n", "Run the full suite for {plan_id}.\n"),
+    ],
+)
+def test_a_placeholder_line_is_never_part_of_a_replaced_block(text: str, rewritten: str) -> None:
+    assert replace_full_suite_steps(text, "targeted") == rewritten
+
+
+@pytest.mark.parametrize(
+    ("text", "rewritten"),
+    [
+        (
+            "1. Lint.\n2. Verify:\n   ```bash\n   # every test\n   uv run task test\n   ```\n3. Record.\n",
+            "1. Lint.\n2. targeted\n3. Record.\n",
+        ),
+        ("Verify:\n~~~bash\n# every test\n```\nuv run task test\n~~~\n# End\n", "targeted\n# End\n"),
+        ("1. Verify:\n   # all of it\n   uv run task test\n2. Record.\n", "1. targeted\n2. Record.\n"),
+        ("- Close issue\n  #42 and run the full suite.\n- Last\n", "- targeted\n- Last\n"),
+        ("- Close issue\n#42 and run the full suite.\n- Last\n", "- targeted\n- Last\n"),
+        ("Close issue\n####### and run the full suite.\n", "targeted\n"),
+    ],
+)
+def test_a_hash_line_that_is_no_heading_stays_in_its_block(text: str, rewritten: str) -> None:
+    assert replace_full_suite_steps(text, "targeted") == rewritten
+
+
+@pytest.mark.parametrize(
+    ("text", "rewritten"),
+    [
+        ("- Run the full suite.\n# The full suite\n", "- targeted\n# The full suite\n"),
+        ("  * Run the full suite.\n  ## The full suite\r\n", "  * targeted\n  ## The full suite\r\n"),
+        ("Run the full suite.\n   ###### The full suite\n", "targeted\n   ###### The full suite\n"),
+        ("Run the full suite.\n#\nthen stop\n", "targeted\n#\nthen stop\n"),
+    ],
+)
+def test_a_heading_ends_the_block_before_it_and_is_never_replaced(text: str, rewritten: str) -> None:
+    assert replace_full_suite_steps(text, "targeted") == rewritten

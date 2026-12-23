@@ -3,6 +3,7 @@ from __future__ import annotations
 import functools
 import time
 from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import Any
 
 from sandbox_executor.entrypoint.executor_impacted_tests import touch_set_from_plan
@@ -23,7 +24,12 @@ from sandbox_executor.entrypoint.targeted_test_mode import (
 )
 from sandbox_executor.entrypoint.test_failure_classify import ShortSummaryRunner, changed_paths_since_merge_base
 from sandbox_executor.entrypoint.test_measurement import TestMeasurement
-from sandbox_executor.env_resolve import env_value
+
+
+@dataclass(frozen=True)
+class TargetedSelectionInputs:
+    plan_content: str = ""
+    target_ref: str = "main"
 
 
 def execute_tests_are_targeted(args: object) -> bool:
@@ -31,11 +37,11 @@ def execute_tests_are_targeted(args: object) -> bool:
     return getattr(args, "targeted_execute_tests", False) is True
 
 
-def _changed_paths(repo_dir: str, plan_content: str) -> list[str]:
+def _changed_paths(repo_dir: str, inputs: TargetedSelectionInputs) -> list[str]:
     # why: a run can change a module its plan never listed, so the paths the branch changed select tests as well;
     # why: the plan touch set stays in, because a branch whose merge base cannot be read yields no changed path.
-    changed = changed_paths_since_merge_base(repo_dir, env_value("HOLON_TARGET_BRANCH") or "main")
-    return sorted({*touch_set_from_plan(plan_content), *(changed or ())})
+    changed = changed_paths_since_merge_base(repo_dir, inputs.target_ref)
+    return sorted({*touch_set_from_plan(inputs.plan_content), *(changed or ())})
 
 
 def _measured_selection(repo_dir: str, selection: Sequence[str]) -> tuple[TestMeasurement, str]:
@@ -50,13 +56,13 @@ def measure_targeted_executor_tests(
     exec_status: str,
     *,
     fixer: FixRunner | None = None,
-    plan_content: str = "",
+    inputs: TargetedSelectionInputs,
 ) -> dict[str, Any]:
     # why: a failed agent run must keep the empty measurement fields, so no test runs before that gate
     if exec_status != "success":
         return {}
     selection = select_targeted_tests(
-        repo_dir, _changed_paths(repo_dir, plan_content), plan_named_tests(repo_dir, plan_content)
+        repo_dir, _changed_paths(repo_dir, inputs), plan_named_tests(repo_dir, inputs.plan_content)
     )
     started = time.monotonic()
     rerun = functools.partial(_measured_selection, repo_dir, selection)

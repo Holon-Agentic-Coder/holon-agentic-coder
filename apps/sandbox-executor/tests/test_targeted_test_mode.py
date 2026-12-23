@@ -22,8 +22,11 @@ from sandbox_executor.entrypoint import (
 )
 from sandbox_executor.entrypoint.conflict_resolver_verify import RESOLVED, TESTS_FAILED, Verdict, verify_resolution
 from sandbox_executor.entrypoint.execution_args import TARGETED_EXECUTE_TESTS_FLAG, ExecutionArgs
+from sandbox_executor.entrypoint.executor import seams as executor_seams
+from sandbox_executor.entrypoint.executor.pre_push import PrePushPublisher
 from sandbox_executor.entrypoint.executor_impacted_tests import FULL_SUITE_COMMAND
 from sandbox_executor.entrypoint.executor_targeted_run import (
+    TargetedSelectionInputs,
     execute_tests_are_targeted,
     measure_targeted_executor_tests,
 )
@@ -38,7 +41,6 @@ from sandbox_executor.entrypoint.targeted_test_mode import (
     ReviewTestRun,
     named_test_modules,
     plan_named_tests,
-    replace_full_suite_steps,
     run_targeted_selection,
     select_targeted_tests,
     targeted_impacted_command,
@@ -325,52 +327,6 @@ def test_targeted_timeout_keeps_the_unmeasured_error_text(repo: str) -> None:
     assert measurement.mode == TEST_MODE_TARGETED
 
 
-_WRAPPED_TEMPLATE = """Directives:
-
-1. Implement the plan.
-2. Do not summarise.
-3. Verify from the repository root: run the affected tests first, then the full suite once
-   with `uv run task
-   test`, and ensure all tests pass. Never background
-   a command.
-4. Record every run.
-
-- Keep the lint clean.
-- Run the Full Test Suite before you finish.
-  It must pass.
-
-Closing paragraph that mentions nothing.
-"""
-
-
-def test_a_wrapped_numbered_step_and_a_bullet_are_replaced_as_whole_blocks() -> None:
-    rewritten = replace_full_suite_steps(_WRAPPED_TEMPLATE, "Run only the targeted tests.")
-
-    assert rewritten == (
-        "Directives:\n\n1. Implement the plan.\n2. Do not summarise.\n3. Run only the targeted tests.\n"
-        "4. Record every run.\n\n- Keep the lint clean.\n- Run only the targeted tests.\n\n"
-        "Closing paragraph that mentions nothing.\n"
-    )
-
-
-def test_replacement_keeps_the_indentation_and_the_marker() -> None:
-    text = "  * first\n  * then `uv run task test`\n    wrapped\n  * last"
-
-    assert replace_full_suite_steps(text, "targeted") == "  * first\n  * targeted\n  * last"
-    assert (
-        replace_full_suite_steps("Lint.\n\n  Then the\n  full suite.\n# End", "targeted")
-        == "Lint.\n\n  targeted\n# End"
-    )
-
-
-@pytest.mark.parametrize(
-    "text",
-    ["", "No list here.\n", "1. Run `uv run pytest tests/test_a.py`.\n2. Lint.\n", "## Run uv run task test\n"],
-)
-def test_text_without_a_full_suite_step_comes_back_identical(text: str) -> None:
-    assert replace_full_suite_steps(text, "targeted") == text
-
-
 class _RecordingSession:
     def __init__(self, stdout: str = "2 passed in 0.10s") -> None:
         self.stdout = stdout
@@ -483,6 +439,11 @@ def _fixing_loop(_workspace: str, _repo: Any, run_selection: Any = None, **_opti
     return TestFailureLoop(ports)
 
 
+def _targeted_fields(repo: str, plan_content: str, status: str = "success", target_ref: str = "main") -> dict[str, Any]:
+    inputs = TargetedSelectionInputs(plan_content, target_ref)
+    return measure_targeted_executor_tests(repo, _CLEAN_REPOSITORY, status, inputs=inputs)
+
+
 @pytest.fixture
 def scripted_execute_runs(monkeypatch: pytest.MonkeyPatch) -> Any:
     def install(*runs: tuple[str, int], changed: frozenset[str] | None = None) -> _ScriptedSession:
@@ -505,7 +466,7 @@ def test_targeted_execute_measurement_runs_the_selection_once_and_no_full_suite(
 ) -> None:
     session = scripted_execute_runs(("3 passed in 0.1s", 0))
 
-    fields = measure_targeted_executor_tests(repo, _CLEAN_REPOSITORY, "success", plan_content=_ALPHA_PLAN)
+    fields = _targeted_fields(repo, _ALPHA_PLAN)
 
     assert session.commands == [_ALPHA_AND_BETA]
     assert (fields["test_pass_rate"], fields["test_exit_code"], fields["test_mode"]) == (1.0, 0, "targeted")
@@ -519,7 +480,7 @@ def test_targeted_execute_failure_reruns_only_the_selection_and_reports_the_full
 ) -> None:
     session = scripted_execute_runs((_FAILING_OUTPUT, 1), (_FAILING_OUTPUT, 1), ("3 passed in 0.1s", 0))
 
-    fields = measure_targeted_executor_tests(repo, _CLEAN_REPOSITORY, "success", plan_content=_ALPHA_PLAN)
+    fields = _targeted_fields(repo, _ALPHA_PLAN)
 
     assert session.commands == [_ALPHA_AND_BETA] * 3
     assert (fields["test_pass_rate"], fields["test_mode"]) == (1.0, "targeted")
@@ -542,7 +503,7 @@ def test_targeted_execute_measurement_without_a_selection_is_not_measured(
 ) -> None:
     session = scripted_execute_runs()
 
-    fields = measure_targeted_executor_tests(repo, _CLEAN_REPOSITORY, "success", plan_content=plan_content)
+    fields = _targeted_fields(repo, plan_content)
 
     assert session.commands == []
     assert fields == {
@@ -574,7 +535,7 @@ def test_targeted_execute_selection_that_collects_no_test_is_not_measured_and_re
 
     monkeypatch.setattr(executor_targeted_run, "default_failure_loop", recording_loop)
 
-    fields = measure_targeted_executor_tests(repo, _CLEAN_REPOSITORY, "success", plan_content=_ALPHA_PLAN)
+    fields = _targeted_fields(repo, _ALPHA_PLAN)
 
     assert session.commands == [_ALPHA_AND_BETA]
     assert rows == []
@@ -584,16 +545,25 @@ def test_targeted_execute_selection_that_collects_no_test_is_not_measured_and_re
     assert fields["test_seconds"] >= 0.0
 
 
-@pytest.mark.parametrize(("target_branch", "target_ref"), [("release", "release"), ("", "main"), (None, "main")])
-def test_targeted_execute_measurement_selects_from_the_paths_the_run_changed(
-    repo: str, scripted_execute_runs: Any, monkeypatch: pytest.MonkeyPatch, target_branch: str | None, target_ref: str
+@pytest.mark.parametrize(
+    ("intent_data", "target_ref"), [({"target_branch": "release"}, "release"), ({}, "main"), (None, "main")]
+)
+def test_targeted_execute_measurement_selects_from_the_paths_the_run_changed_since_the_intent_target(
+    repo: str, scripted_execute_runs: Any, monkeypatch: pytest.MonkeyPatch, intent_data: Any, target_ref: str
 ) -> None:
     monkeypatch.delenv("HOLON_TARGET_BRANCH", raising=False)
-    if target_branch is not None:
-        monkeypatch.setenv("HOLON_TARGET_BRANCH", target_branch)
     session = scripted_execute_runs(("1 passed in 0.1s", 0), changed=frozenset({"src/pkg/alpha.py", "docs/guide.md"}))
+    run = SimpleNamespace(
+        args=SimpleNamespace(targeted_execute_tests=True),
+        repo_dir=repo,
+        repo=_CLEAN_REPOSITORY,
+        exec_status="success",
+        plan_content=_DOCS_PLAN,
+        intent_data=intent_data,
+    )
+    run.pre_push = PrePushPublisher(run)
 
-    fields = measure_targeted_executor_tests(repo, _CLEAN_REPOSITORY, "success", plan_content=_DOCS_PLAN)
+    fields = executor_seams.measure_run_tests(run, None)
 
     assert session.merge_base_reads == [(repo, target_ref)]
     assert session.commands == [[*_TARGETED_PREFIX, "tests/test_alpha.py"]]
@@ -607,7 +577,7 @@ def test_targeted_execute_measurement_over_the_cap_runs_only_the_plan_named_modu
         _write(Path(repo) / "tests" / f"test_many_{index:03d}.py", "from pkg.alpha import VALUE\n")
     session = scripted_execute_runs(("1 passed in 0.1s", 0))
 
-    measure_targeted_executor_tests(repo, _CLEAN_REPOSITORY, "success", plan_content=_ALPHA_PLAN)
+    _targeted_fields(repo, _ALPHA_PLAN)
 
     assert session.commands == [[*_TARGETED_PREFIX, "tests/test_beta.py"]]
 
@@ -617,7 +587,7 @@ def test_targeted_execute_measurement_of_a_failed_agent_run_starts_no_test(
 ) -> None:
     session = scripted_execute_runs()
 
-    assert measure_targeted_executor_tests(repo, _CLEAN_REPOSITORY, "failure", plan_content=_ALPHA_PLAN) == {}
+    assert _targeted_fields(repo, _ALPHA_PLAN, status="failure") == {}
     assert session.commands == []
 
 

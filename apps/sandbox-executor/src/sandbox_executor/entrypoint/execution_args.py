@@ -1,10 +1,12 @@
 import os
 import re
 import sys
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Self
 
 from sandbox_executor.agent_defaults import MissingAgentRunnerError, MissingModelError
+from sandbox_executor.calibration_predicted import plans_row_revision
 from sandbox_executor.ledger import read_merged_rows
 from sandbox_executor.plan_paths import is_row_of_plan
 
@@ -12,6 +14,10 @@ _PLANS_LEDGER_RELPATH = "holon-knowledge/ledger/plans.jsonl"
 _INTENTS_LEDGER_RELPATH = "holon-knowledge/ledger/intents.jsonl"
 _FINDING_ID_SPLIT_RE = re.compile(r"[,;\s]+")
 TARGETED_EXECUTE_TESTS_FLAG = "--targeted-execute-tests"
+_AMENDMENT_IN_PLACE_KEY = "amendment_in_place"
+_ROW_RECORD_KEYS = frozenset(
+    {"status", "amended_at", "created_at", "ledger_revision", "scope_widening", _AMENDMENT_IN_PLACE_KEY}
+)
 
 
 def _read_plan_row(repo_dir: str, plan_branch_prefix: str) -> dict[str, Any] | None:
@@ -24,18 +30,41 @@ def _read_plan_row(repo_dir: str, plan_branch_prefix: str) -> dict[str, Any] | N
     return next((row for row in reversed(rows) if is_row_of_plan(row, plan_branch_prefix)), None)
 
 
-def _read_intent_row(repo_dir: str, target_intent_branch: str) -> dict[str, Any] | None:
+def _intent_rows(repo_dir: str, target_intent_branch: str) -> list[dict[str, Any]]:
     normalized_target_branch = target_intent_branch.rstrip("/_")
-    for row in read_merged_rows(
+    rows = read_merged_rows(
         os.path.join(repo_dir, _INTENTS_LEDGER_RELPATH),
         on_bad_line=lambda _line_no, exc: print(
             f"Warning: skipping unparseable line in intents.jsonl: {exc}", file=sys.stderr
         ),
-    ):
-        branch = row.get("branch")
-        if isinstance(branch, str) and normalized_target_branch == branch.rstrip("/_"):
-            return row
-    return None
+    )
+    return [
+        row
+        for row in rows
+        if isinstance(branch := row.get("branch"), str) and normalized_target_branch == branch.rstrip("/_")
+    ]
+
+
+def _read_intent_row(repo_dir: str, target_intent_branch: str) -> dict[str, Any] | None:
+    rows = _intent_rows(repo_dir, target_intent_branch)
+    return rows[0] if rows else None
+
+
+def recorded_amended_fields(intent_row: Mapping[str, Any] | None) -> list[str]:
+    recorded = intent_row.get(_AMENDMENT_IN_PLACE_KEY) if intent_row else None
+    fields = recorded.get("amended_fields") if isinstance(recorded, Mapping) else None
+    return [str(name) for name in fields] if isinstance(fields, list) else []
+
+
+def amended_intent_fields(repo_dir: str, intent_branch: str) -> list[str]:
+    # why: the stable sort keeps the later of two rows of one revision last, as the ledger readers do
+    rows = sorted(_intent_rows(repo_dir, intent_branch), key=plans_row_revision)
+    if not rows:
+        return []
+    if recorded := recorded_amended_fields(rows[-1]):
+        return recorded
+    newest, earlier = rows[-1], rows[-2] if len(rows) > 1 else rows[-1]
+    return [name for name, value in newest.items() if name not in _ROW_RECORD_KEYS and earlier.get(name) != value]
 
 
 def _parse_review_iteration(raw_iter: Any) -> int | None:

@@ -259,4 +259,4 @@ def test_act_on_out_of_touch_set_halts_when_repeated_after_widening_in_same_iter
     assert len(plan_rows_on_origin(work)) == 2
     assert state.blocked_on is not None
     assert state.blocked_on["kind"] == "out-of-touch-set"
-    assert "already widened in this iteration" in state.blocked_on["reason"]
+    assert "every named path is already in the effective touch set" in state.blocked_on["reason"]

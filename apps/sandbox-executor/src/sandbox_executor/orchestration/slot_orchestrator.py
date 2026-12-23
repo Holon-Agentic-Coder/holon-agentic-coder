@@ -62,12 +62,7 @@ from sandbox_executor.orchestration.slot_stage_runner import launch_record as _l
 from sandbox_executor.orchestration.slot_status import build_status_payload
 from sandbox_executor.orchestration.slot_status_view import draining_slots, status_queue, status_slots
 from sandbox_executor.orchestration.slot_table import SlotRow, load_slot_table
-from sandbox_executor.orchestration.work_queue import (
-    WorkEntry,
-    build_running_context,
-    build_work_entries,
-    pick_ready,
-)
+from sandbox_executor.orchestration.work_queue import WorkEntry, build_work_entries, pick_ready
 
 DEFAULT_GRACE_SECONDS = 30.0
 CAUSE_HOST_LIMIT = "host_limit"
@@ -219,8 +214,8 @@ class SlotOrchestrator:
         return running
 
     def _flow_is_alive(self, slot_id: str) -> bool:
-        # why: a slot with a queued resume holds a finished flow even when its launch record is gone
-        return read_flow_state(self._flow_state_dir, slot_id) is None and self._resumes.queued_for(slot_id) is None
+        # why: a slot whose resume is queued or parked holds a finished flow even when its launch record is gone
+        return read_flow_state(self._flow_state_dir, slot_id) is None and not self._resumes.holds_finished_flow(slot_id)
 
     def _apply_exit_actions(
         self, running: dict[str, WorkEntry], exit_codes: Mapping[str, int], rows: Mapping[str, SlotRow], now: float
@@ -262,10 +257,10 @@ class SlotOrchestrator:
         if plan.quota_cause is not None:
             state.idle[row.slot_id] = plan.quota_cause
             return
-        if (resume := self._resumes.queued_for(row.slot_id)) is not None:
+        if (resume := self._resumes.queued_by_slot().get(row.slot_id)) is not None:
             self._launch(row, resume, state, now)
             return
-        result = pick_ready(plan.remaining, build_running_context(self._running, plan.open_pr_files))
+        result = pick_ready(plan.remaining, self._resumes.running_context(self._running, plan.open_pr_files))
         state.skipped.extend((skip.entry_id, skip.reason) for skip in result.skipped)
         if result.entry is None:
             if result.skipped:
@@ -281,7 +276,7 @@ class SlotOrchestrator:
     ) -> None:
         if self._launch(row, entry, state, now) is not None:
             return
-        refill = pick_ready(plan.remaining, build_running_context(self._running, plan.open_pr_files))
+        refill = pick_ready(plan.remaining, self._resumes.running_context(self._running, plan.open_pr_files))
         if refill.entry is not None:
             plan.remaining.remove(refill.entry)
             self._launch(row, refill.entry, state, now)

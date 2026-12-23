@@ -23,7 +23,7 @@ from sandbox_executor.orchestration.slot_card_parking import (
     CardFailure,
     SlotCardParking,
 )
-from sandbox_executor.orchestration.slot_gate import close_slots
+from sandbox_executor.orchestration.slot_gate import close_slots, reopen_slots
 from sandbox_executor.orchestration.slot_lifecycle import (
     OUTCOME_ADVANCED,
     OUTCOME_STOPPED,
@@ -273,9 +273,13 @@ def test_a_resume_that_cannot_be_built_parks_the_card_with_the_missing_part_name
     assert refusal.startswith(refusal_start) and refusal.endswith(refusal_end)
     assert [(row["card_id"], row["detail"]) for row in rig.stage_rows(STAGE_CARD_PARKED)] == [(_CARD, refusal)]
     assert parked["queue"] == [_resume_row(f"resume parked; {refusal}")]
-    rig.run_pass()
+    assert [slot["state"] for slot in rig.run_pass()["slots"]] == ["open"]
     assert rig.spawned_flow_options() == ["--issue"]
     assert rig.mover.calls == [(_CARD, COLUMN_IN_PROGRESS), (_CARD, COLUMN_READY)]
+    rig.cards.append(dict(_READY_CARD))
+    rig.orchestrator = rig.later_process()
+    assert [slot["state"] for slot in rig.run_pass()["slots"]] == ["running"]
+    assert rig.spawned_flow_options() == ["--issue", "--issue"]
 
 
 def test_a_resume_the_flow_refuses_at_launch_parks_the_card_with_the_refusal_line(tmp_path: Path) -> None:
@@ -308,6 +312,21 @@ def test_a_free_slot_does_not_take_the_resume_queued_for_a_closed_slot(tmp_path:
     assert [(slot["slot_id"], slot["state"]) for slot in waiting["slots"]] == [(_SLOT, "closed"), ("slot-2", "open")]
     assert waiting["queue"] == [_resume_row(_WAITING_FOR_ITS_SLOT)]
     assert rig.spawned_flow_options() == ["--issue"]
+
+
+def test_a_card_sharing_a_file_with_a_resume_queued_for_another_slot_waits_for_that_resume(tmp_path: Path) -> None:
+    rig = _rig_after_its_flow_ended(tmp_path, slots=(_SLOT, "slot-2"))
+    close_slots(rig.state_dir, [_SLOT])
+    rig.cards.append({"entry_id": "43", "files": ["pkg/a.py", "pkg/b.py"], "launch_ready": True})
+    rig.cards.append({"entry_id": "44", "files": ["pkg/c.py"], "launch_ready": True})
+    waiting = rig.run_pass()
+    assert [(slot["state"], slot["entry_id"]) for slot in waiting["slots"]] == [("closed", ""), ("running", "44")]
+    sharing_a_file = {"entry_id": "43", "pick_class": "launch_ready", "reason": "overlap_running_flow"}
+    assert waiting["queue"] == [sharing_a_file, _resume_row(_WAITING_FOR_ITS_SLOT)]
+    reopen_slots(rig.state_dir, [_SLOT])
+    resumed = rig.run_pass()
+    assert [(slot["state"], slot["entry_id"]) for slot in resumed["slots"]] == [("running", _CARD), ("running", "44")]
+    assert rig.spawned_flow_options() == ["--issue", "--issue", "--checkpoint"]
 
 
 _OFF_THE_TABLE = pytest.mark.parametrize(

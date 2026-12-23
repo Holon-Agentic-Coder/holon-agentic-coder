@@ -8,14 +8,21 @@ from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 from sandbox_executor.orchestration.flow_exit import LaunchedFlowState, slot_state_path
+from sandbox_executor.orchestration.launch_ledger import LAUNCH_ROW, LAUNCHED_OUTCOME
 from sandbox_executor.orchestration.slot_card_moves import card_id_for_entry
 from sandbox_executor.orchestration.slot_card_parking import DEFAULT_CARD_MAX_ATTEMPTS, STAGE_CARD_PARKED, CardAttempt
+from sandbox_executor.orchestration.slot_drafting import DRAFTING_PICK_CLASS
 from sandbox_executor.orchestration.slot_exit_settlement import park_halted_card
 from sandbox_executor.orchestration.slot_lifecycle import OUTCOME_STOPPED, StageRecord
 from sandbox_executor.orchestration.slot_stage_runner import CardStages
 from sandbox_executor.orchestration.slot_status import WaitingEntry
 from sandbox_executor.orchestration.slot_table import SlotRow
-from sandbox_executor.orchestration.work_queue import RESUME_PICK_CLASS, WorkEntry
+from sandbox_executor.orchestration.work_queue import (
+    RESUME_PICK_CLASS,
+    EligibilityContext,
+    WorkEntry,
+    build_running_context,
+)
 
 SLOT_RESUMES_FILE = "slot-resumes.json"
 RESUME_QUEUED = "queued"
@@ -191,13 +198,31 @@ class SlotResumes:
             records[entry.entry_id] = replace(record, state=RESUME_IDLE, reason="")
         write_resume_records(self._path, records)
 
-    def queued_for(self, slot_id: str) -> WorkEntry | None:
+    def queued_by_slot(self) -> dict[str, WorkEntry]:
+        queued: dict[str, WorkEntry] = {}
+        if self._card_launches_wired:
+            for card_id, record in read_resume_records(self._path).items():
+                if record.state == RESUME_QUEUED:
+                    queued.setdefault(record.slot_id, WorkEntry(card_id, RESUME_PICK_CLASS, record.files))
+        return queued
+
+    def running_context(
+        self, running: Mapping[str, WorkEntry], open_pr_files: frozenset[str] | None
+    ) -> EligibilityContext:
+        # why: a queued resume launches on its own slot ahead of the queue, so a card picked meanwhile for another
+        # why: slot would end up running beside it
+        return build_running_context({**self.queued_by_slot(), **running}, open_pr_files)
+
+    def holds_finished_flow(self, slot_id: str) -> bool:
         if not self._card_launches_wired:
-            return None
-        for card_id, record in read_resume_records(self._path).items():
-            if record.slot_id == slot_id and record.state == RESUME_QUEUED:
-                return WorkEntry(card_id, RESUME_PICK_CLASS, record.files)
-        return None
+            return False
+        records = read_resume_records(self._path).items()
+        states = {card_id: record.state for card_id, record in records if record.slot_id == slot_id}
+        if RESUME_QUEUED in states.values():
+            return True
+        # why: a resume refused for a missing launch record parks the card with no flow state left to read, while the
+        # why: parked record of an earlier card must not hide the flow of a card launched on the slot since
+        return RESUME_PARKED in states.values() and states.get(self._newest_launch(slot_id)) == RESUME_PARKED
 
     def waiting_rows(self) -> tuple[WaitingEntry, ...]:
         if not self._card_launches_wired:
@@ -208,6 +233,17 @@ class SlotResumes:
             if record.state != RESUME_IDLE
         ]
         return tuple(rows)
+
+    def _newest_launch(self, slot_id: str) -> str:
+        launched = [
+            str(row["entry_id"])
+            for row in self._card_stages.ledger.rows()
+            if row.get("kind") == LAUNCH_ROW
+            and row.get("outcome") == LAUNCHED_OUTCOME
+            and row.get("slot_id") == slot_id
+            and row.get("entry_class") != DRAFTING_PICK_CLASS
+        ]
+        return launched[-1] if launched else ""
 
     def _park(self, card_id: str, row: SlotRow | None, record: ResumeRecord, now: float) -> None:
         agent, model = (row.agent, row.model) if row is not None else ("", "")

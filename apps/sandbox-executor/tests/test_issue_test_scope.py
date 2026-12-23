@@ -137,6 +137,7 @@ def test_no_criterion_at_all_adds_nothing(tmp_path: Path) -> None:
         ["Code/tests are updated"],
         ["Add tests/docs for the new flag"],
         ["the change is tested/verified"],
+        ["Add [tests](docs/testing.md) for the flag"],
         ["covered by project/tests/test_lonely.py"],
         ["asserted in tests/test_lonely.py (new)"],
         ["tests/test_helper.py is renamed."],

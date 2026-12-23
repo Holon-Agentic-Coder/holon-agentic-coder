@@ -11,15 +11,25 @@ from sandbox_executor.issue_scope import InferredFile
 _TESTS_WORD = re.compile(r"\b(?:test|tests|tested|testing)\b", re.IGNORECASE)
 _TESTS_DIRECTORY = "tests"
 _SOURCE_ROOT = "src"
-# why: a criterion that names a Python file below a tests directory asks for tests with no tests word in its prose
-_NAMED_TEST_FILE = re.compile(rf"(?<![\w.-]){_TESTS_DIRECTORY}/[\w./-]*\.py(?!\w|\.\w)")
+# why: brackets, quotes and colons end a token, so a tests word glued to a file name by one still asks for tests
+_PATH_TOKEN = re.compile(r"[\w./-]+")
+# why: a token that names a Python file below a tests directory asks for tests with no tests word in its prose
+_TESTS_DIRECTORY_START = re.compile(rf"(?<![\w.-]){_TESTS_DIRECTORY}/")
+_PYTHON_FILE_END = re.compile(r"\.py(?!\w|\.\w)")
 # why: a tests word inside any other path or file name names a file and does not ask for tests
-_FILE_NAMING_TOKEN = re.compile(r"\S*(?:\.\w|/(?!\w))\S*")
+_FILE_NAMING_MARK = re.compile(r"\.\w|/(?!\w)")
+
+
+def _names_test_file(token: str) -> bool:
+    tests_directory = _TESTS_DIRECTORY_START.search(token)
+    return bool(tests_directory and _PYTHON_FILE_END.search(token, tests_directory.end()))
 
 
 def _asks_for_tests(criterion: str) -> bool:
-    prose = _FILE_NAMING_TOKEN.sub(" ", criterion)
-    return bool(_NAMED_TEST_FILE.search(criterion) or _TESTS_WORD.search(prose))
+    # why: each token is searched a fixed number of times, so a long criterion without whitespace stays linear to read
+    tokens = _PATH_TOKEN.findall(criterion)
+    prose_tokens = (token for token in tokens if not _FILE_NAMING_MARK.search(token))
+    return any(map(_names_test_file, tokens)) or any(map(_TESTS_WORD.search, prose_tokens))
 
 
 def _is_test_file(path: str) -> bool:

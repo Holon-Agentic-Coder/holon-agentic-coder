@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from sandbox_executor.orchestration.card_moves import EVENT_LAUNCH, CardMover
-from sandbox_executor.orchestration.flow_exit import FlowExitClassification, classify_flow_exit, read_flow_state
+from sandbox_executor.orchestration.flow_exit import classify_flow_exit, read_flow_state
 from sandbox_executor.orchestration.github_budget import GitHubRequestBudget
 from sandbox_executor.orchestration.host_limits import HostReading, admissible_runner_classes, stdlib_host_reading
 from sandbox_executor.orchestration.launch_ledger import (
@@ -33,11 +33,8 @@ from sandbox_executor.orchestration.slot_card_parking import (
     card_input_fingerprint,
 )
 from sandbox_executor.orchestration.slot_drafting import DRAFTING_PICK_CLASS, DraftDispatcher
-from sandbox_executor.orchestration.slot_exit_settlement import (
-    park_halted_card,
-    record_busy_slots,
-    resolve_exit_state,
-)
+from sandbox_executor.orchestration.slot_exit_actions import FinishedFlow, SlotExitActions
+from sandbox_executor.orchestration.slot_exit_settlement import record_busy_slots, resolve_exit_state
 from sandbox_executor.orchestration.slot_gate import open_rows
 from sandbox_executor.orchestration.slot_keeper import (
     SlotQueueItem,
@@ -49,7 +46,7 @@ from sandbox_executor.orchestration.slot_launch_env import child_env as _child_e
 from sandbox_executor.orchestration.slot_launcher import FlowLauncher as FlowLauncher
 from sandbox_executor.orchestration.slot_launcher import LaunchedChild as LaunchedChild
 from sandbox_executor.orchestration.slot_launcher import SubprocessLauncher as SubprocessLauncher
-from sandbox_executor.orchestration.slot_post_merge import PostMergeRunner, pr_reference
+from sandbox_executor.orchestration.slot_post_merge import PostMergeRunner
 from sandbox_executor.orchestration.slot_redraft import IntentReadiness
 from sandbox_executor.orchestration.slot_stage_budgets import SlotStageBudgets
 from sandbox_executor.orchestration.slot_stage_runner import (
@@ -57,7 +54,6 @@ from sandbox_executor.orchestration.slot_stage_runner import (
     CardStages,
     SlotStageRunner,
     StageLog,
-    acceptance_verified,
     stage_wiring,
 )
 from sandbox_executor.orchestration.slot_stage_runner import launch_record as _launch_record
@@ -138,13 +134,14 @@ class SlotOrchestrator:
         self._seams = seams if seams is not None else OrchestratorSeams()
         self._flow_state_dir = self._seams.flow_state_dir or self._state_dir
         self._ledger = LaunchLedger(self._state_dir / "launch-ledger.jsonl")
-        self._drafter, self._exit_hooks = stage_wiring(
+        self._drafter, exit_hooks = stage_wiring(
             self._seams.drafter, self._seams.stage_runner, self._state_dir, self._seams.now
         )
         self._budget = self._seams.budget or GitHubRequestBudget(
             read_json=lambda key: None, remaining_calls=lambda: 10_000
         )
         self._card_moves = SlotCardMoves(mover=self._seams.card_mover, budget=self._budget, ledger=self._ledger)
+        self._exit_actions = SlotExitActions(exit_hooks, self._seams.post_merge, self._ledger, self._card_moves)
         self._stage_budgets = SlotStageBudgets(self._state_dir, self._ledger, self._card_moves)
         self._card_stages = CardStages(StageLog(self._state_dir / STAGE_LOG_FILE), self._ledger, self._card_moves)
         self._card_parking = SlotCardParking(self._state_dir, stage_log=self._card_stages.log)
@@ -217,33 +214,12 @@ class SlotOrchestrator:
                 continue
             if not self._stage_budgets.settle_exit(slot_id, running.get(slot_id), state, now):
                 classification = classify_flow_exit(state, exit_codes.get(slot_id, 0))
-                verified = self._flow_exited(rows.get(slot_id), running.get(slot_id), classification, state)
-                self._take_exit_action(classification, slot_id, now, verified=verified)
+                flow = FinishedFlow(slot_id, rows.get(slot_id), running.get(slot_id), classification, state)
+                if (follow_up := self._exit_actions.settle(flow, now)) is not None:
+                    self._pending.append(follow_up)
             release_card_lease(self._lease_dir, slot_id)
             self._running.pop(slot_id, None)
             running.pop(slot_id, None)
-
-    def _flow_exited(
-        self, row: SlotRow | None, entry: WorkEntry | None, classification: FlowExitClassification, state: dict
-    ) -> bool:
-        if self._exit_hooks is None or row is None:
-            return False
-        verified = acceptance_verified(self._exit_hooks.flow_exited(row, classification, entry, state))
-        if verified and entry is not None and self._seams.post_merge is not None:
-            self._seams.post_merge.await_merge(row, entry.entry_id, pr_reference(state))
-        return verified
-
-    def _take_exit_action(
-        self, classification: FlowExitClassification, slot_id: str, now: float, *, verified: bool = False
-    ) -> None:
-        action = classification.action
-        if action == "request_acceptance_check":
-            if not verified:
-                self._pending.append(WorkEntry(entry_id=f"acceptance:{slot_id}", pick_class="unmet_acceptance"))
-        elif action == "requeue_resume":
-            self._pending.append(WorkEntry(entry_id=f"resume:{slot_id}", pick_class="resumable_halted"))
-        else:
-            park_halted_card(self._ledger, self._card_moves, slot_id, self._running.get(slot_id), now)
 
     def _fill_open_slots(self, rows: tuple[SlotRow, ...], state: _PassState, now: float) -> None:
         self._budget.refresh()

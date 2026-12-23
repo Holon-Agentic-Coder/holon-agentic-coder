@@ -3,7 +3,8 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from sandbox_executor.flow import FlowStage, worktree_edit_backup
+from sandbox_executor.flow import FlowContext, FlowStage, StageResult, StageStatus, pipeline, worktree_edit_backup
+from sandbox_executor.flow.pipeline import PipelineEngine
 from sandbox_executor.flow.review.resolver_partial_edits import _PartialEditsError
 from sandbox_executor.flow.worktree_edit_backup import _back_up_uncommitted_worktree_edits
 
@@ -24,6 +25,7 @@ HAND_EDIT = "z = 'edited by hand'\n"
 HAND_EDITED_PATHS = (APP, OTHER, UNTRACKED)
 FINDING = "Warning: uncommitted changes were found in the worktree before the resumed stage 'review'"
 NOT_SAVED = "no copy of them could be saved"
+SYNC_STOPPED_THE_RUN = "the flow-start target sync stopped the run"
 
 
 @pytest.fixture
@@ -136,3 +138,34 @@ def test_a_failed_save_names_the_files_and_the_reason_and_lets_the_run_continue(
     assert f"{NOT_SAVED} ({save_failure}). The run continues." in finding_line
     assert _status(work) == [f" M {OTHER}"]
     assert _patches(work) == []
+
+
+def test_a_resumed_review_run_saves_the_hand_edit_before_the_flow_start_sync(
+    work: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _append(work, OTHER, HAND_EDIT)
+    hand_edited_bytes = (work / OTHER).read_bytes()
+    head_commit = _git(work, "rev-parse", "--short", "HEAD")
+    context = _context(work)
+    engine = PipelineEngine(context, from_stage="review")
+    patches_at_the_sync: list[Path] = []
+
+    def flow_start_sync_that_discards_the_hand_edit(_flow_context: FlowContext, stage: FlowStage, _boundary: object):
+        patches_at_the_sync.extend(_patches(work))
+        _git(work, "checkout", "--", OTHER)
+        return StageResult(stage=stage, status=StageStatus.FAILED, error=SYNC_STOPPED_THE_RUN)
+
+    monkeypatch.setattr(pipeline, "at_stage_boundary", flow_start_sync_that_discards_the_hand_edit)
+    monkeypatch.setattr(pipeline, "validate_stage_ledger", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(engine, "save_checkpoint", lambda *_args, **_kwargs: None)
+
+    results = engine.run()
+
+    assert results[FlowStage.REVIEW.value].error == SYNC_STOPPED_THE_RUN
+    (patch,) = patches_at_the_sync
+    (finding_line,) = [line for line in context.logs if FINDING in line]
+    assert f"({OTHER})" in finding_line
+    assert f"`git apply {patch}` restores it on commit {head_commit}" in finding_line
+    assert _status(work) == []
+    _git(work, "apply", str(patch))
+    assert (work / OTHER).read_bytes() == hand_edited_bytes

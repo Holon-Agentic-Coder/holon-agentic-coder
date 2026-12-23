@@ -179,19 +179,27 @@ def _notify_calibrated(context: FlowContext, verdict: TerminalVerdict) -> None:
         send_completion_notice(context.flow_slug, pr_number)
 
 
-def _report_unmet_acceptance(unmet_boxes: list[str]) -> None:
+def _report_unmet_acceptance(acceptance: dict[str, Any]) -> None:
+    if cause := acceptance.get("cause"):
+        print(f"Acceptance criteria not checked: {cause}", file=sys.stderr)
+        return
     print("Unmet acceptance criteria (follow-up slice required):", file=sys.stderr)
-    for box in unmet_boxes:
+    for box in acceptance.get("unmet_boxes") or []:
         print(f"  - {box}", file=sys.stderr)
 
 
 def _unmet_acceptance_state(base_state: dict[str, Any], acceptance: dict[str, Any]) -> dict[str, Any]:
+    cause = "unmet acceptance criteria on linked issue"
+    next_action = "address the unmet acceptance criteria in a follow-up slice and rerun holon flow"
+    if unchecked_cause := acceptance.get("cause"):
+        cause = unchecked_cause
+        next_action = f"clear the cause and rerun holon flow: {unchecked_cause}"
     return {
         **base_state,
         "status": "not_ready",
         "acceptance_verification": acceptance,
-        "cause": "unmet acceptance criteria on linked issue",
-        "next_action": "address the unmet acceptance criteria in a follow-up slice and rerun holon flow",
+        "cause": cause,
+        "next_action": next_action,
     }
 
 
@@ -231,7 +239,7 @@ def apply_terminal_gate(context: FlowContext, pipeline_exit: int, result_dict: d
     if acceptance.get("checked"):
         if not acceptance.get("all_met", True):
             _write_state_file(path, _unmet_acceptance_state(state, acceptance))
-            _report_unmet_acceptance(list(acceptance.get("unmet_boxes") or []))
+            _report_unmet_acceptance(acceptance)
             return 1
         state = {**state, "acceptance_verification": acceptance}
         _write_state_file(path, state)

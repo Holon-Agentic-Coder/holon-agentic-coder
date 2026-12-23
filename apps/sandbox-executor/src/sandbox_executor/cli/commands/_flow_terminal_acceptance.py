@@ -4,9 +4,14 @@ import re
 from pathlib import PurePosixPath
 from typing import Any
 
+from sandbox_executor.cli.commands._flow_terminal_acceptance_failure import (
+    changed_paths_not_read_result,
+    issue_not_fetched_result,
+)
 from sandbox_executor.cli.commands._flow_terminal_gate import TerminalVerdict
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.github.adapter import GitHubAdapter, parse_gh_json
+from sandbox_executor.flow.pr_changed_files import read_head_changed_paths
 
 _RESOLUTION_MARKER_PREFIX = "<!-- holon-acceptance-sync:"
 _CHECKBOX_RE = re.compile(r"^(\s*[-*]\s+\[)([ xX])(\]\s+)(.+)$")
@@ -263,13 +268,6 @@ def _fetch_issue_data(adapter: GitHubAdapter, issue_number: int) -> dict[str, An
     return data if isinstance(data, dict) else None
 
 
-def _fetch_changed_paths(adapter: GitHubAdapter, pr_number: str) -> list[str]:
-    proc = adapter.gh(["pr", "diff", str(pr_number), "--name-only"])
-    if proc.returncode != 0:
-        return []
-    return [s.strip() for s in str(proc.stdout or "").splitlines() if s.strip()]
-
-
 def _fetch_diff_text(adapter: GitHubAdapter, pr_number: str, raw_boxes: list[dict[str, Any]]) -> str | None:
     if not _needs_full_diff(raw_boxes):
         return None
@@ -295,20 +293,14 @@ def verify_and_sync_acceptance(
         return {"checked": False, "all_met": True, "boxes": []}
     issue_data = _fetch_issue_data(adapter, issue_number)
     if issue_data is None:
-        return {
-            "checked": True,
-            "all_met": False,
-            "issue_number": issue_number,
-            "head_sha": verdict.head_sha,
-            "boxes": [],
-            "unmet_boxes": [f"failed to fetch linked issue #{issue_number} for acceptance verification"],
-            "error": "issue_fetch_failed",
-        }
+        return issue_not_fetched_result(issue_number, verdict.head_sha)
     if not (raw_boxes := _collect_issue_boxes(issue_data)):
         return _acceptance_result(issue_number, verdict.head_sha, [])
-    changed_paths = _fetch_changed_paths(adapter, verdict.pr_number)
+    changed_paths = read_head_changed_paths(adapter.gh, verdict.pr_number, adapter.repo_dir)
+    if isinstance(changed_paths, str):
+        return changed_paths_not_read_result(issue_number, verdict.head_sha, changed_paths)
     diff_text = _fetch_diff_text(adapter, verdict.pr_number, raw_boxes)
-    evaluated = _evaluate_all_boxes(raw_boxes, changed_paths, _is_ci_green(verdict), diff_text)
+    evaluated = _evaluate_all_boxes(raw_boxes, list(changed_paths), _is_ci_green(verdict), diff_text)
     _sync_issue_ticks(adapter, issue_number, issue_data, evaluated)
     _sync_resolution_comment(adapter, issue_number, issue_data, verdict, evaluated)
     if any(not item["met"] for item in evaluated):

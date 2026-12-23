@@ -15,6 +15,11 @@ from sandbox_executor.flow.github.adapter import GitHubAdapter
 
 EXECUTION_BRANCH = "I-1797779931-hac-terminal-acceptance-tick/P-1/E-1/_"
 CALIBRATION_PATH = "plans/I-1797779931-hac-terminal-acceptance-tick/P-1/P-1_calibration.md"
+DIFF_TOO_LARGE = SimpleNamespace(
+    returncode=1,
+    stdout="",
+    stderr="HTTP 406: Sorry, the diff exceeded the maximum number of files (300).\nPullRequest.diff too_large\n",
+)
 PASSING_CHECKS = json.dumps([{"name": "tests", "bucket": "pass", "state": "SUCCESS"}])
 
 
@@ -32,6 +37,8 @@ class RecordingGh:
         self.head_sha = head_sha
         self.pr_body = pr_body
         self.diff_paths = list(diff_paths) if diff_paths is not None else [CALIBRATION_PATH, "src/feature.py"]
+        self.names_only_answers: list[SimpleNamespace] = []
+        self.files_listing: SimpleNamespace | None = None
         self.diff_text = ""
         self.diff_fail = False
         self.issue_body = issue_body
@@ -58,10 +65,14 @@ class RecordingGh:
             return handlers[key](args)
         if args[0] == "api" and "-X" in args and args[args.index("-X") + 1] == "PATCH":
             return self._handle_patch_comment(args)
+        if key == "api --paginate" and self.files_listing is not None:
+            return self.files_listing
         raise AssertionError(f"unexpected gh argv {cmd}")
 
     def _handle_pr_diff(self, args: list[str]) -> SimpleNamespace:
         if "--name-only" in args:
+            if self.names_only_answers:
+                return self.names_only_answers.pop(0)
             return SimpleNamespace(returncode=0, stdout="\n".join(self.diff_paths) + "\n", stderr="")
         if self.diff_fail:
             return SimpleNamespace(returncode=1, stdout="", stderr="diff error")
@@ -342,7 +353,68 @@ def test_issue_view_failure_fails_closed_without_mutations(tmp_path: Path, monke
     assert state["status"] == "not_ready"
     assert state["acceptance_verification"]["checked"] is True
     assert state["acceptance_verification"]["all_met"] is False
-    assert state["acceptance_verification"]["error"] == "issue_fetch_failed"
+    assert state["acceptance_verification"] == {
+        "checked": True,
+        "all_met": False,
+        "issue_number": 1502,
+        "head_sha": "8888bbbb",
+        "boxes": [],
+        "unmet_boxes": ["failed to fetch linked issue #1502 for acceptance verification"],
+        "error": "issue_fetch_failed",
+    }
+    assert state["cause"] == "unmet acceptance criteria on linked issue"
+
+
+def test_a_path_on_a_later_page_of_a_too_large_pull_request_ticks_its_box(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gh = RecordingGh(issue_body="- [ ] Update `src/feature.py`\n- [ ] Add `src/on_second_page.py`\n")
+    gh.names_only_answers = [DIFF_TOO_LARGE, DIFF_TOO_LARGE]
+    pages = [
+        [{"filename": CALIBRATION_PATH}, {"filename": "src/feature.py"}],
+        [{"filename": "src/on_second_page.py"}],
+    ]
+    gh.files_listing = SimpleNamespace(returncode=0, stdout=json.dumps(pages), stderr="")
+    _wire_gate(monkeypatch, gh)
+    result: dict[str, Any] = {}
+
+    assert apply_terminal_gate(_make_context(tmp_path), 0, result) == 0
+    assert "- [x] Add `src/on_second_page.py`" in gh.issue_body
+    assert gh.subcommands().count("api --paginate") == 2
+    state = json.loads(Path(result["state_file"]).read_text(encoding="utf-8"))
+    assert state["status"] == "ready"
+
+
+def test_unreadable_changed_paths_stop_the_acceptance_check_without_mutations(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    issue_body = "- [ ] Update `src/feature.py`\n"
+    pr_body = "Summary\n\nCloses #1502\n"
+    gh = RecordingGh(issue_body=issue_body, pr_body=pr_body)
+    readable_by_the_gate = SimpleNamespace(returncode=0, stdout=f"{CALIBRATION_PATH}\n", stderr="")
+    gh.names_only_answers = [readable_by_the_gate, DIFF_TOO_LARGE]
+    gh.files_listing = SimpleNamespace(returncode=1, stdout="", stderr="HTTP 403: Forbidden")
+    notices = _wire_gate(monkeypatch, gh)
+    result: dict[str, Any] = {}
+
+    assert apply_terminal_gate(_make_context(tmp_path), 0, result) == 1
+
+    assert "issue view" in gh.subcommands()
+    assert {"issue edit", "issue comment", "pr edit", "pr comment", "api -X"}.isdisjoint(gh.subcommands())
+    assert (gh.issue_body, gh.issue_comments, gh.pr_body) == (issue_body, [], pr_body)
+    assert gh.pr_comments == [] and notices == []
+    state = json.loads(Path(result["state_file"]).read_text(encoding="utf-8"))
+    assert state["status"] == "not_ready"
+    assert "could not be read" in state["cause"] and "HTTP 403: Forbidden" in state["cause"]
+    assert state["cause"] in state["next_action"]
+    acceptance = state["acceptance_verification"]
+    assert acceptance["all_met"] is False
+    assert acceptance["error"] == "changed_paths_unreadable"
+    assert acceptance["cause"] == state["cause"]
+    assert acceptance["boxes"] == [] and acceptance["unmet_boxes"] == []
+    stderr = capsys.readouterr().err
+    assert f"Acceptance criteria not checked: {state['cause']}" in stderr
+    assert "Unmet acceptance criteria" not in stderr
 
 
 def test_trailing_slash_directory_tokens_match_or_fail_cleanly(tmp_path: Path) -> None:

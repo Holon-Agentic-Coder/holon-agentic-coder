@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -9,6 +10,7 @@ import pytest
 from sandbox_executor.cli.commands._flow_amend_record import amendment_row, record_amendment_row
 from sandbox_executor.flow import FlowContext, run_review_loop
 from sandbox_executor.flow.review import loop_resolver_step
+from sandbox_executor.flow.review.out_of_touch_set_rounds import _MAX_WIDENINGS_PER_ITERATION
 from sandbox_executor.flow.stages.touch_set_guard import _resolve_effective_touch_set
 from sandbox_executor.review_target import ReviewTarget
 
@@ -27,8 +29,18 @@ PLAN_ROW = {
     "touch_set": [{"path": "src/app.py"}],
 }
 NEEDS_TEST_FILE = "requires out-of-touch-set edit: `tests/test_app.py:12`, tests/test_app.py"
+GUIDE = "docs/guide.md"
+NEEDS_GUIDE = f"requires out-of-touch-set edit: {GUIDE}"
 IN_SCOPE = ["src/app.py", "tests/test_app.py (new)"]
 Resolver = Callable[..., dict[str, Any]]
+
+
+@dataclass(frozen=True)
+class _PushThenAsk:
+    evidence: str
+
+
+ScriptedPass = str | _PushThenAsk | None
 
 
 def _seed_plan_rows(work: Path, rows: list[dict[str, Any]]) -> None:
@@ -52,9 +64,20 @@ def _disposition(finding: Any, disposition: str, evidence: str | None = None) ->
 
 
 class _ScriptedResolver:
-    def __init__(self, ctx_box: list[FlowContext], work: Path, evidences: list[str | None]) -> None:
+    def __init__(self, ctx_box: list[FlowContext], work: Path, evidences: Sequence[ScriptedPass]) -> None:
         self.ctx_box, self.work, self.evidences = ctx_box, work, evidences
         self.calls: list[dict[str, Any]] = []
+        self.pushed_heads: list[str] = []
+
+    def _push_test_file_commit(self) -> str:
+        content = f"def test_app():\n    assert {len(self.calls)}\n"
+        (self.work / "tests").mkdir(exist_ok=True)
+        (self.work / "tests" / "test_app.py").write_text(content, encoding="utf-8")
+        _git(self.work, "add", "tests/test_app.py")
+        _git(self.work, "commit", "-q", "-m", "test the fix")
+        _git(self.work, "push", "-q", "origin", f"HEAD:refs/heads/{EXEC_TARGET}")
+        self.pushed_heads.append(_git(self.work, "rev-parse", "HEAD"))
+        return self.pushed_heads[-1]
 
     def __call__(self, target, iteration, findings, action_ids, rejected_findings) -> dict[str, Any]:
         touch_set = _resolve_effective_touch_set(self.ctx_box[0], head_ref=target.head_sha)
@@ -63,21 +86,20 @@ class _ScriptedResolver:
         heads = {"local_head": _git(self.work, "rev-parse", "HEAD"), "origin_head": origin_head}
         self.calls.append({"iteration": iteration, "ids": [f.id for f in findings], "touch_set": paths, **heads})
         evidence = self.evidences[min(len(self.calls), len(self.evidences)) - 1]
-        if evidence is not None:
+        if isinstance(evidence, str):
             return {"dispositions": [_disposition(f, "open", evidence) for f in findings], "pushed": False}
-        (self.work / "tests").mkdir(exist_ok=True)
-        (self.work / "tests" / "test_app.py").write_text("def test_app():\n    assert True\n", encoding="utf-8")
-        _git(self.work, "add", "tests/test_app.py")
-        _git(self.work, "commit", "-q", "-m", "test the fix")
-        _git(self.work, "push", "-q", "origin", f"HEAD:refs/heads/{EXEC_TARGET}")
-        head = _git(self.work, "rev-parse", "HEAD")
-        return {"dispositions": [_disposition(f, "applied") for f in findings], "head_sha": head, "pushed": True}
+        head = self._push_test_file_commit()
+        if evidence is None:
+            dispositions = [_disposition(f, "applied") for f in findings]
+        else:
+            dispositions = [_disposition(f, "open", evidence.evidence) for f in findings]
+        return {"dispositions": dispositions, "head_sha": head, "pushed": True}
 
 
 def _run_loop(
     work: Path,
     monkeypatch: pytest.MonkeyPatch,
-    evidences: list[str | None],
+    evidences: Sequence[ScriptedPass],
     intent: dict[str, Any],
     max_iterations: int = 2,
 ) -> tuple[dict[str, Any], FlowContext, _ScriptedResolver]:
@@ -234,8 +256,73 @@ def test_a_second_request_after_widening_halts_with_one_correction_row(
     res, ctx, resolver = _run_loop(work, monkeypatch, [NEEDS_TEST_FILE, NEEDS_TEST_FILE], {"scope": IN_SCOPE})
 
     _assert_resolver_iterations(ctx, resolver, [1, 1], started=1)
-    assert "already widened in this iteration" in res["blocked_on"]["reason"]
+    assert "every named path is already in the effective touch set" in res["blocked_on"]["reason"]
     assert len(plan_rows_on_origin(work)) == 2
+
+
+@pytest.mark.parametrize("second_pass", [NEEDS_GUIDE, _PushThenAsk(NEEDS_GUIDE)], ids=["plain", "pushing"])
+def test_two_successive_allowed_requests_both_widen_in_the_same_iteration(
+    second_pass: ScriptedPass, work: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    res, ctx, resolver = _run_loop(
+        work, monkeypatch, [NEEDS_TEST_FILE, second_pass, None], {"scope": IN_SCOPE}, max_iterations=1
+    )
+
+    _assert_resolver_iterations(ctx, resolver, [1, 1, 1], started=1)
+    third_call = resolver.calls[2]
+    assert third_call["touch_set"] == ["src/app.py", "tests/test_app.py", GUIDE]
+    assert third_call["local_head"] == third_call["origin_head"]
+    rows = plan_rows_on_origin(work)
+    assert len(rows) == 3 and rows[-1]["ledger_revision"] == 3
+    assert [entry["path"] for entry in rows[-1]["touch_set"]] == ["src/app.py", "tests/test_app.py", GUIDE]
+    assert [entry["path"] for entry in rows[-1]["scope_expansion"]] == ["tests/test_app.py", GUIDE]
+    assert [entry["path"] for entry in rows[-1]["scope_widening"]] == ["tests/test_app.py", GUIDE]
+    assert not res.get("blocked_on") and "blocked_on" not in ctx.review_state
+    for pushed_head in resolver.pushed_heads[:-1]:
+        assert _git(work, "merge-base", pushed_head, third_call["origin_head"]) == pushed_head
+    assert len(resolver.pushed_heads) == (2 if isinstance(second_pass, _PushThenAsk) else 1)
+
+
+@pytest.mark.parametrize(
+    ("intent", "refusal"),
+    [
+        ({"scope": ["src/app.py"], "out_of_scope": ["docs/"]}, "excluded by the intent"),
+        ({"root_scope": ["src/app.py", "tests/test_app.py"]}, "outside the root scope"),
+    ],
+    ids=["excluded", "outside-root-scope"],
+)
+def test_a_refused_second_request_halts_with_the_refusal_reason_at_the_current_head(
+    intent: dict[str, Any], refusal: str, work: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    res, ctx, resolver = _run_loop(work, monkeypatch, [NEEDS_TEST_FILE, NEEDS_GUIDE], intent)
+
+    _assert_resolver_iterations(ctx, resolver, [1, 1], started=1)
+    assert len(plan_rows_on_origin(work)) == 2
+    blocked = res["blocked_on"]
+    assert refusal in blocked["reason"]
+    assert blocked["kind"] == "out-of-touch-set" and blocked["paths"] == [GUIDE]
+    assert blocked["finding_ids"] == resolver.calls[1]["ids"]
+    assert blocked["head_sha"] == resolver.calls[1]["origin_head"]
+
+
+def test_a_request_after_the_last_allowed_widening_halts_naming_the_limit(
+    work: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    limit = _MAX_WIDENINGS_PER_ITERATION
+    requested = [f"docs/page_{number}.md" for number in range(limit + 1)]
+    evidences = [f"requires out-of-touch-set edit: {path}" for path in requested]
+
+    res, ctx, resolver = _run_loop(work, monkeypatch, evidences, {"scope": IN_SCOPE})
+
+    _assert_resolver_iterations(ctx, resolver, [1] * (limit + 1), started=1)
+    rows = plan_rows_on_origin(work)
+    assert len(rows) - 1 == limit
+    assert [entry["path"] for entry in rows[-1]["touch_set"]] == ["src/app.py", *requested[:limit]]
+    blocked = res["blocked_on"]
+    assert f"limit of {limit} widenings per review iteration" in blocked["reason"]
+    assert blocked["kind"] == "out-of-touch-set" and blocked["paths"] == requested[limit:]
+    assert blocked["finding_ids"] == resolver.calls[-1]["ids"]
+    assert blocked["head_sha"] == resolver.calls[-1]["origin_head"]
 
 
 def test_a_failed_correction_row_write_halts_naming_the_paths(work: Path, monkeypatch: pytest.MonkeyPatch) -> None:

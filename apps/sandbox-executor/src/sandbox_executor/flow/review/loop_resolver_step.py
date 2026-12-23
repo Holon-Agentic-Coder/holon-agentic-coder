@@ -19,6 +19,7 @@ from sandbox_executor.flow.review.local_test_excerpt import local_test_excerpt
 from sandbox_executor.flow.review.local_test_finding import local_test_failure_finding
 from sandbox_executor.flow.review.loop_runtime import _LoopRuntime
 from sandbox_executor.flow.review.loop_state import _ReviewLoopState, rejected_as, undisposed_findings
+from sandbox_executor.flow.review.out_of_touch_set_rounds import _widening_limit_refusal
 from sandbox_executor.flow.review.out_of_touch_set_widening import (
     _is_block_to_decide_again,
     _mark_out_of_touch_set_block,
@@ -251,23 +252,26 @@ def _carried_pass_after_redecision(
 
 
 def _act_on_out_of_touch_set(rt: _LoopRuntime, state: _ReviewLoopState, request: OutOfTouchSetRequest) -> bool:
-    head_sha = state.reviewed_head_sha or ""
-    if not _widen_or_halt(rt, state, request, head_sha):
-        return False
-    carried_before = state.carried_rows
-    still_open = [row for row in carried_before if row.id in request.finding_ids]
-    if not still_open:
-        return True
-    outcome = _dispatch_and_apply(rt, state, still_open)
-    state.carried_rows = undisposed_findings(carried_before, state.all_dispositions)
-    if outcome is None:
-        return False
-    repeated = collect_requests(outcome.dispositions)
-    if repeated is None:
-        return True
-    return _halt_on_out_of_touch_set(
-        rt, state, repeated, "the touch set was already widened in this iteration", head_sha
-    )
+    pending: OutOfTouchSetRequest | None = request
+    widenings_made = 0
+    while pending is not None:
+        # why: a correction row or a resolver push moves the head, and an older head hides the paths widened before.
+        head_sha = state.reviewed_head_sha or ""
+        if limit_refusal := _widening_limit_refusal(widenings_made):
+            return _halt_on_out_of_touch_set(rt, state, pending, limit_refusal, head_sha)
+        if not _widen_or_halt(rt, state, pending, head_sha):
+            return False
+        widenings_made += 1
+        carried_before = state.carried_rows
+        still_open = [row for row in carried_before if row.id in pending.finding_ids]
+        if not still_open:
+            return True
+        outcome = _dispatch_and_apply(rt, state, still_open)
+        state.carried_rows = undisposed_findings(carried_before, state.all_dispositions)
+        if outcome is None:
+            return False
+        pending = collect_requests(outcome.dispositions)
+    return True
 
 
 def _widen_touch_set(

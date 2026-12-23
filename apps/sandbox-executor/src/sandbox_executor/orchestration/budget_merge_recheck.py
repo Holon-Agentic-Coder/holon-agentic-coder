@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import os
 import posixpath
 import re
 from collections import Counter
@@ -96,17 +95,14 @@ def changed_hygiene_paths(
 
 
 def _write_merged_tree(repo_dir: str, base_commit: str, head_commit: str) -> str:
-    # why: git translates its merge messages, and the filter below matches the English text
-    env = {**os.environ, "LC_ALL": "C"}
-    merged = run_git(["merge-tree", "--write-tree", base_commit, head_commit], cwd=repo_dir, check=False, env=env)
+    command = ["merge-tree", "--write-tree", "-z", "--name-only", "--no-messages", base_commit, head_commit]
+    merged = run_git(command, cwd=repo_dir, check=False)
+    tree, *conflicted_paths = merged.stdout.removesuffix("\0").split("\0")
     if merged.returncode == 1:
-        # why: after an empty line git prints its messages, which also name files that merged cleanly
-        printed = merged.stdout.partition("\n\n")[2].splitlines()
-        messages = [message for message in printed if not message.startswith("Auto-merging ")]
-        raise _MergeConflictError("; ".join(messages) or "the merge has conflicts")
+        raise _MergeConflictError(", ".join(conflicted_paths) or "the merge has conflicts")
     if merged.returncode != 0:
         raise RecheckError(f"git merge-tree exited with code {merged.returncode}: {merged.stderr.strip()}")
-    return merged.stdout.splitlines()[0]
+    return tree
 
 
 def _read_blob(repo_dir: str, tree: str, path: str) -> str | None:

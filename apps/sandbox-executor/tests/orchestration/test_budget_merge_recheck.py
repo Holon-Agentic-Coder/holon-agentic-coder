@@ -102,8 +102,7 @@ def test_a_textual_conflict_is_reported_without_violations(work: Path) -> None:
     commit_on(work, "main", main_files, "edit readme on main")
     result = evaluate_merged_budget(str(work), BASE, head)
     assert (result.status, result.head_sha, result.violations, result.rerun_from) == ("conflict", head, (), None)
-    assert "README.md" in result.detail
-    assert LEGACY not in result.detail
+    assert result.detail == "README.md"
 
 
 @pytest.mark.parametrize("bad_ref", ["no-such-ref", "--output=leak.txt", "^origin/main", "", " "])
@@ -273,7 +272,7 @@ def test_command_exits_one_for_a_conflict(work: Path, capsys: pytest.CaptureFixt
     head = commit_on(work, FLOW_BRANCH, {"README.md": "flow\n"}, "edit readme")
     commit_on(work, "main", {"README.md": "main\n"}, "edit readme on main")
     assert _run_command(work, "--pr", f"12:{head}") == 1
-    assert "PR #12: conflict: " in capsys.readouterr().out
+    assert "PR #12: conflict: README.md" in capsys.readouterr().out
 
 
 def test_command_exits_one_for_an_unknown_old_base(work: Path, capsys: pytest.CaptureFixture[str]) -> None:

@@ -14,6 +14,7 @@ from sandbox_executor.budgets import load_budgets
 from sandbox_executor.entrypoint.conflict_resolver_mechanical import resolve_mechanical_paths
 from sandbox_executor.entrypoint.conflict_resolver_verify import AGENT_FAILED, Verdict, run_cmd, verify_resolution
 from sandbox_executor.entrypoint.planner import render_placeholders
+from sandbox_executor.entrypoint.resolver_prompt_delivery import delivered_prompt
 from sandbox_executor.plan_paths import plan_file_for_branch
 from sandbox_executor.resolver_result import bounded_output_tail
 from sandbox_executor.turns import run_turn
@@ -122,21 +123,25 @@ def build_prompt(repo_dir: str, request: ResolverInput, decision_file: str) -> s
 
 
 def run_agent_turn(repo_dir: str, runner_name: str, model: str, prompt: str) -> Verdict | None:
-    runner = get_runner(runner_name)
-    if callable(getattr(runner, "build_command", None)):
-        cmd = runner.build_command(prompt, model)
-    elif callable(getattr(runner, "compose_cmd", None)):
-        cmd = runner.compose_cmd(model, prompt)
-    else:
-        return Verdict(AGENT_FAILED, reason=f"runner '{runner_name}' cannot build an agent command")
-    outcome = run_turn(cmd, cwd=repo_dir, turn_budgets=load_budgets(os.environ).turn, watch_tree=repo_dir)
+    with delivered_prompt(get_runner(runner_name), model, prompt) as delivery:
+        if delivery is None:
+            return Verdict(AGENT_FAILED, reason=f"runner '{runner_name}' cannot build an agent command")
+        outcome = run_turn(
+            delivery.cmd,
+            cwd=repo_dir,
+            turn_budgets=load_budgets(os.environ).turn,
+            watch_tree=repo_dir,
+            **delivery.run_turn_kwargs,
+        )
     output = f"{getattr(outcome, 'stdout', '') or ''}\n{getattr(outcome, 'stderr', '') or ''}"
     breach = getattr(outcome, "breach", None)
     code = getattr(outcome, "returncode", getattr(outcome, "exit_code", 0))
     if breach is not None:
         return Verdict(AGENT_FAILED, reason=f"agent turn timed out: {breach}", output_tail=bounded_output_tail(output))
     if code != 0:
-        label = "usage limit reached" if _USAGE_LIMIT.search(output) else f"exited with code {code}"
+        start_error = getattr(outcome, "start_error", None)
+        exit_label = f"exited with code {code} ({start_error})" if start_error else f"exited with code {code}"
+        label = "usage limit reached" if _USAGE_LIMIT.search(output) else exit_label
         return Verdict(AGENT_FAILED, reason=f"agent turn {label}", output_tail=bounded_output_tail(output))
     return None
 

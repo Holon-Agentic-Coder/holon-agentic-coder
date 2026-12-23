@@ -42,6 +42,7 @@ class TurnResult:
     background_commands: tuple[str, ...] = ()
     token_usage: TokenUsage | None = None
     tool_call_stats: ToolCallStats | None = None
+    start_error: str | None = None
 
     @property
     def truncated(self) -> bool:
@@ -171,6 +172,7 @@ def run_turn(
             returncode=127,
             stderr=f"Failed to start agent: {exc}",
             elapsed_seconds=max(0.0, cfg.clock() - start),
+            start_error=exc.strerror or str(exc),
         )
 
     readers = turn_streams._start_stream_readers(proc)

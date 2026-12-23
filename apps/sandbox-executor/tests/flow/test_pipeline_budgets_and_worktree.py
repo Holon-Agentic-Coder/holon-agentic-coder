@@ -25,9 +25,10 @@ from sandbox_executor.git_flow_worktrees import derive_worktree_layout, ensure_w
 from sandbox_executor.intent_assumption_rules import default_assumptions_fields
 
 from tests.flow.helpers import SteppingClock
-from tests.flow.hermetic_repos import hermetic_repos_copy
+from tests.flow.hermetic_repos import build_hermetic_repos
 from tests.flow.timed_dispatch import dispatch_timed_execute
 from tests.leak_assertions import assert_no_fragment, make_gh_probe
+from tests.repo_templates import copy_template, shared_template
 
 
 def _patch_sites(monkeypatch: pytest.MonkeyPatch, targets: tuple[str, ...], fake: Any) -> None:
@@ -302,9 +303,12 @@ class TestSkipPushRejectedOnEveryNonDryRun:
 
 
 class TestFlowWorktreeHermetic:
+    # why: building the repositories with real git once per run and copying them keeps each test fast.
     @pytest.fixture
     def hermetic_repos(self, tmp_path_factory: pytest.TempPathFactory, tmp_path: Path) -> dict[str, Path]:
-        return hermetic_repos_copy(tmp_path_factory, tmp_path)
+        template, _ = shared_template(tmp_path_factory, "pipeline-hermetic-repos", build_hermetic_repos)
+        root_dir = copy_template(template, tmp_path / "hermetic_env")
+        return {"root": root_dir, "src": root_dir / "src_repo", "bare": root_dir / "bare.git"}
 
     def test_is_bare_and_is_working_tree(self, hermetic_repos: dict[str, Path], tmp_path: Path) -> None:
         assert is_bare_repository(str(hermetic_repos["bare"])) is True

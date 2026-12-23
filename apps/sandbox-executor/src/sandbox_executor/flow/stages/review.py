@@ -11,7 +11,7 @@ from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult, S
 from sandbox_executor.flow.dispatch import _stage_failure, _test_evidence
 from sandbox_executor.flow.github.adapter import GitHubAdapter
 from sandbox_executor.flow.github.pr_halt import hold_superseded_prs
-from sandbox_executor.flow.host_remote import push_branch
+from sandbox_executor.flow.host_remote import push_commit
 from sandbox_executor.flow.review.ci_outcome import NO_BLOCKER_RECORDED, describe_ci_outcome
 from sandbox_executor.flow.review.git_identity import REVIEW_GIT_ENV
 from sandbox_executor.flow.review.ledger_commit import _close_review_stage
@@ -268,7 +268,7 @@ def _prepare_review_worktree(context: FlowContext, start_time: str, on_branch: l
         context.target_worktree,
         branch,
         dry_run=bool(context.dry_run),
-        push=lambda: push_branch(context.target_worktree, branch, log=context.log),
+        push=lambda: push_commit(context.target_worktree, f"refs/heads/{branch}", branch, log=context.log),
         git_env=REVIEW_GIT_ENV,
     )
     return None

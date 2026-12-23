@@ -20,12 +20,6 @@ from sandbox_executor.entrypoint.execution_workspace import (
     unstage_sidecar_scratch,
 )
 from sandbox_executor.entrypoint.executor.agent_output import AgentOutputRecorder
-from sandbox_executor.entrypoint.executor.branch_refs import (
-    execution_branch_ref,
-    fallback_intent_branch,
-    plan_branch_prefix,
-)
-from sandbox_executor.entrypoint.executor.commands import _get_repo
 from sandbox_executor.entrypoint.executor.outcome import OutcomeRecorder, WorkChecker
 from sandbox_executor.entrypoint.executor.pre_push import PrePushPublisher, _reconcile_conflicted_merge
 from sandbox_executor.entrypoint.executor.prompt import ExecutionPromptInputs, build_execution_prompt
@@ -40,6 +34,7 @@ from sandbox_executor.ledger.fragments import ledger_commit_paths
 from sandbox_executor.ledger.order import utc_now_z
 from sandbox_executor.plan_paths import recorded_plan_file
 from sandbox_executor.redaction import redact_agent_secrets
+from sandbox_executor.ref_names import from_branch_ref, to_branch_ref
 from sandbox_executor.turns import TokenUsage, ToolCallStats
 
 
@@ -49,7 +44,7 @@ class ExecutionRun:
         self.args = args
         self.started_at = time.time()
         self.plan_branch = args.plan_branch
-        self.plan_branch_prefix = plan_branch_prefix(args.plan_branch)
+        self.plan_branch_prefix = from_branch_ref(args.plan_branch)
         self.runner: Any = None
         self.repo_dir = ""
         self._repo: GitRepository | None = None
@@ -152,7 +147,7 @@ class ExecutionRun:
         self._exit_with_status(skip_agent)
 
     def prepare_workspace(self) -> None:
-        self._repo = repo = _get_repo(self.repo_dir)
+        self._repo = repo = GitRepository(self.repo_dir, runner=seams.run_cmd)
         # why: the host provisioned, fetched and mounted the worktree, so no clone, fetch, reset or clean here
         mounted_plan_tip = seams.validate_mounted_workspace(repo, self.repo_dir, self.plan_branch)
 
@@ -161,7 +156,7 @@ class ExecutionRun:
         self.exec_id = build_execution_id(
             self.exec_seq, prefix, self.args.agent_name, self.args.model_name, taken=taken_child_ids(repo, prefix, "E")
         )
-        self.exec_branch = execution_branch_ref(prefix, self.exec_id)
+        self.exec_branch = to_branch_ref(f"{from_branch_ref(prefix)}/{self.exec_id}")
 
         # why: the plan tip is the empty-diff guard's base even on a resume
         self.plan_tip = mounted_plan_tip
@@ -187,7 +182,7 @@ class ExecutionRun:
         prefix = self.plan_branch_prefix
         self.plan_data = _read_plan_row(self.repo_dir, prefix) or {
             "plan_id": prefix.split("/")[-1],
-            "intent_branch": fallback_intent_branch(prefix),
+            "intent_branch": to_branch_ref(from_branch_ref(prefix).rsplit("/", 1)[0]),
             "agent": self.args.agent_name,
             "model": self.args.model_name,
             "entropy": 3.0,

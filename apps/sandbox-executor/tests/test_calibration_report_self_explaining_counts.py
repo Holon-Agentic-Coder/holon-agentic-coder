@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import subprocess
 from pathlib import Path
 
 import pytest
@@ -8,6 +7,7 @@ from sandbox_executor.calibration import self_explaining_counts
 from sandbox_executor.calibration.report import format_markdown_report
 from sandbox_executor.calibration.self_explaining_counts import measure_self_explaining_counts
 
+from tests.shallow_wrapper_helpers import checked_git
 from tests.test_calibration_report import _golden_report_dict
 
 SECTION_TITLE = "## 7. Self-Explaining Code Counts"
@@ -16,36 +16,28 @@ EXECUTION_MODULE = 'VALUE = 1\n\n\ndef added():\n    """Added docstring."""\n   
 TEST_IDENTITY = ("-c", "user.name=Counts Test", "-c", "user.email=counts@example.invalid")
 
 
-def git(repo: Path, *args: str) -> None:
-    subprocess.run(["git", *TEST_IDENTITY, *args], cwd=repo, check=True, capture_output=True)
-
-
 def commit_module(repo: Path, text: str, message: str) -> None:
     (repo / "module.py").write_text(text, encoding="utf-8")
-    git(repo, "add", "module.py")
-    git(repo, "commit", "-q", "-m", message)
+    checked_git(repo, *TEST_IDENTITY, "add", "module.py")
+    checked_git(repo, *TEST_IDENTITY, "commit", "-q", "-m", message)
 
 
 @pytest.fixture
 def base_repo(tmp_path: Path) -> Path:
     repo = tmp_path / "repo"
     repo.mkdir()
-    git(repo, "init", "-q", "-b", "main")
+    checked_git(repo, *TEST_IDENTITY, "init", "-q", "-b", "main")
     commit_module(repo, BASE_MODULE, "base")
     return repo
 
 
 @pytest.fixture
 def execution_repo(base_repo: Path) -> Path:
-    git(base_repo, "update-ref", "refs/remotes/origin/main", "HEAD")
-    git(base_repo, "checkout", "-q", "-b", "execution")
+    checked_git(base_repo, *TEST_IDENTITY, "update-ref", "refs/remotes/origin/main", "HEAD")
+    checked_git(base_repo, *TEST_IDENTITY, "checkout", "-q", "-b", "execution")
     commit_module(base_repo, EXECUTION_MODULE, "execution")
-    git(base_repo, "checkout", "-q", "main")
+    checked_git(base_repo, *TEST_IDENTITY, "checkout", "-q", "main")
     return base_repo
-
-
-def report_with_counts(counts: dict) -> str:
-    return format_markdown_report({**_golden_report_dict(), "self_explaining_counts": counts})
 
 
 def test_the_counting_script_is_found_in_the_holon_checkout():
@@ -54,7 +46,7 @@ def test_the_counting_script_is_found_in_the_holon_checkout():
 
 def test_report_states_added_docstring_and_removed_comment(execution_repo):
     counts = measure_self_explaining_counts(str(execution_repo), "execution")
-    markdown = report_with_counts(counts)
+    markdown = format_markdown_report({**_golden_report_dict(), "self_explaining_counts": counts})
     section = markdown.split(SECTION_TITLE, 1)[1]
     assert "added 1 docstring" in section
     assert "removed 1 comment" in section
@@ -71,7 +63,9 @@ def test_report_without_counts_has_no_section():
 def test_missing_merge_base_reports_counts_unavailable(base_repo):
     counts = measure_self_explaining_counts(str(base_repo), "main")
     assert "origin/main" in counts["unavailable"]
-    section = report_with_counts(counts).split(SECTION_TITLE, 1)[1]
+    section = format_markdown_report({**_golden_report_dict(), "self_explaining_counts": counts}).split(
+        SECTION_TITLE, 1
+    )[1]
     assert "- Counts unavailable:" in section
     assert "docstring(s)" not in section
 
@@ -80,4 +74,6 @@ def test_missing_script_reports_counts_unavailable(execution_repo, tmp_path, mon
     monkeypatch.setattr(self_explaining_counts, "SELF_EXPLAINING_SCRIPT", tmp_path / "absent.py")
     counts = measure_self_explaining_counts(str(execution_repo), "execution")
     assert "absent.py is missing" in counts["unavailable"]
-    assert "- Counts unavailable:" in report_with_counts(counts)
+    assert "- Counts unavailable:" in format_markdown_report(
+        {**_golden_report_dict(), "self_explaining_counts": counts}
+    )

@@ -125,18 +125,15 @@ def _child_env(tmp_path: Path, shims: Path) -> dict[str, str]:
     }
 
 
-def _builtin_job_command(worktree: Path) -> str:
-    return shlex.join([sys.executable, "-m", "sandbox_executor.slot_job_worker", "--target-worktree", str(worktree)])
-
-
 def _watch_slots_argv(tmp_path: Path) -> list[str]:
+    worktree = str(tmp_path / "worktree")
     return [
         "holon",
         "watch-slots",
         "--slot-table",
         str(tmp_path / "slots.json"),
         "--job-command",
-        _builtin_job_command(tmp_path / "worktree"),
+        shlex.join([sys.executable, "-m", "sandbox_executor.slot_job_worker", "--target-worktree", worktree]),
         "--intent-dir",
         str(tmp_path / "intents"),
         "--card-project",
@@ -144,7 +141,7 @@ def _watch_slots_argv(tmp_path: Path) -> list[str]:
         "--card-repo",
         "owner/repo",
         "--target-worktree",
-        str(tmp_path / "worktree"),
+        worktree,
         "--grace-seconds",
         "0.5",
         "--once",
@@ -154,14 +151,6 @@ def _watch_slots_argv(tmp_path: Path) -> list[str]:
 
 def _card_rows(stage_log: StageLog) -> list[dict[str, object]]:
     return [row for row in stage_log.rows() if row["card_id"] == _CARD]
-
-
-def _readiness_recorded(stage_log: StageLog) -> bool:
-    return any(row["stage"] == "readiness" for row in _card_rows(stage_log))
-
-
-def _stage_index(rows: list[dict[str, object]], stage: str, outcome: str | None = None) -> int:
-    return next(i for i, row in enumerate(rows) if row["stage"] == stage and outcome in (None, row["outcome"]))
 
 
 def _logged_argvs(path: Path) -> list[list[str]]:
@@ -174,7 +163,7 @@ def test_watch_slots_with_the_builtin_worker_drafts_a_ready_card_and_reaches_rea
     stage_log = StageLog(tmp_path / "slot-state" / STAGE_LOG_FILE)
     passes = 0
     # why: each --once pass advances the lifecycle a bounded amount, so draft and readiness may span passes
-    while passes < _MAX_PASSES and not _readiness_recorded(stage_log):
+    while passes < _MAX_PASSES and "readiness" not in {row["stage"] for row in _card_rows(stage_log)}:
         passes += 1
         completed = subprocess.run(
             _watch_slots_argv(tmp_path),
@@ -187,7 +176,9 @@ def test_watch_slots_with_the_builtin_worker_drafts_a_ready_card_and_reaches_rea
         )
         assert completed.returncode == 0, completed.stderr
     card_rows = _card_rows(stage_log)
-    assert _stage_index(card_rows, "draft", "advanced") < _stage_index(card_rows, "readiness"), (passes, card_rows)
+    stages = [row["stage"] for row in card_rows]
+    first_advanced_draft = [(row["stage"], row["outcome"]) for row in card_rows].index(("draft", "advanced"))
+    assert first_advanced_draft < stages.index("readiness"), (passes, card_rows)
     assert not [row for row in card_rows if row["outcome"] in _FAILURE_OUTCOMES]
     intent = json.loads((tmp_path / "intents" / f"intent-{_CARD}.json").read_text(encoding="utf-8"))
     coverage = json.loads((tmp_path / "intents" / f"intent-coverage-{_CARD}.json").read_text(encoding="utf-8"))

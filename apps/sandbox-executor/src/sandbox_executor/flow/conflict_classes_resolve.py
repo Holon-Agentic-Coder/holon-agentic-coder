@@ -8,10 +8,9 @@ from pathlib import Path
 
 from sandbox_executor.flow.conflict_classes import ConflictClass, ConflictSides, read_sides, unmerged_stages
 from sandbox_executor.flow.conflict_classes_lists import appended_list_union
-from sandbox_executor.flow.ledger_reconcile import _has_conflict_marker_lines
 from sandbox_executor.git import run_git
 from sandbox_executor.ledger.fragments import PENDING_DIR_REL
-from sandbox_executor.ledger.reconcile import _insertion_union, _keeps_lines_in_order
+from sandbox_executor.ledger.reconcile import _CONFLICT_MARKERS, _insertion_union, _keeps_lines_in_order
 
 logger = logging.getLogger(__name__)
 
@@ -36,7 +35,7 @@ def _ledger_union_holds(merged: str, sides: ConflictSides) -> bool:
     kept = {line.rstrip("\r\n") for line in merged.splitlines()}
     return (
         _keeps_lines_in_order(theirs.splitlines(), merged.splitlines())
-        and not _has_conflict_marker_lines(merged)
+        and not any(line.startswith(_CONFLICT_MARKERS) for line in kept)
         and all(line.rstrip("\r\n") in kept for line in ours.splitlines() if line.strip())
     )
 

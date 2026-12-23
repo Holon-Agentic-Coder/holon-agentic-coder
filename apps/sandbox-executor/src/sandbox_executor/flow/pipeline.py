@@ -21,7 +21,7 @@ from sandbox_executor.budgets import (
 from sandbox_executor.flow.calibrate_rerun import rerun_calibration
 from sandbox_executor.flow.calibrate_sync import restore_starting_branch
 from sandbox_executor.flow.checkpoint import save_checkpoint
-from sandbox_executor.flow.checkpoint_guard import kept_dry_run_checkpoint, skipped_by_flag
+from sandbox_executor.flow.checkpoint_guard import kept_dry_run_checkpoint
 from sandbox_executor.flow.child_progress import has_recorded_decomposition
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult, StageStatus
 from sandbox_executor.flow.dispatch import _stage_failure
@@ -40,7 +40,8 @@ from sandbox_executor.flow.stages.execute import run_execute_stage as _dispatch_
 from sandbox_executor.flow.stages.intent import run_intent_stage
 from sandbox_executor.flow.stages.plan import run_plan_stage as _dispatch_plan_stage
 from sandbox_executor.flow.stages.review import run_review_stage
-from sandbox_executor.flow.target_sync_hooks import at_flow_start
+from sandbox_executor.flow.target_sync_hooks import at_stage_boundary
+from sandbox_executor.flow.target_sync_result import SyncBoundary
 from sandbox_executor.flow_guard import pre_run_guard_error
 from sandbox_executor.git_flow import target_worktree_problem
 from sandbox_executor.ledger import validate_stage_ledger
@@ -153,16 +154,13 @@ class PipelineEngine(_ReplanMixin, _StageBudgetMixin):
         return rerun_calibration(self.context, result, run_calibrate_stage)
 
     def _run_stage_once(self, stage: FlowStage) -> StageResult:
-        self.before_stage(stage)
+        self.context.log(f"--> [Flow Engine] Entering stage: {stage.value.upper()}")
         # why: the Stage 5 rerun happens before the result is recorded, so the checkpoint holds the refreshed result.
         return self._rerun_if_calibrate(stage, self.timed_execute_stage(stage))
 
     def _record_stage(self, stage: FlowStage, result: StageResult) -> None:
         self.after_stage(stage, result)
         self.save_checkpoint()
-
-    def before_stage(self, stage: FlowStage) -> None:
-        self.context.log(f"--> [Flow Engine] Entering stage: {stage.value.upper()}")
 
     def _run_execute_stage(self) -> StageResult:
         # why: only the first Execute stage of a Stage 3 resume continues partial work; a re-plan starts afresh.
@@ -177,7 +175,7 @@ class PipelineEngine(_ReplanMixin, _StageBudgetMixin):
 
     def _run_calibrate_stage(self) -> StageResult:
         if self.context.skip_calibrate:
-            return skipped_by_flag(FlowStage.CALIBRATE)
+            return StageResult(stage=FlowStage.CALIBRATE, status=StageStatus.SKIPPED, payload={"skipped_by_flag": True})
         return run_calibrate_stage(self.context)
 
     def execute_stage(self, stage: FlowStage) -> StageResult:
@@ -241,7 +239,7 @@ class PipelineEngine(_ReplanMixin, _StageBudgetMixin):
             _stage_failure(self.context, first_stage, datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"), guard_error)
             self.context.log(f"Pipeline halted due to failure in stage '{first_stage.value}'.")
             return self.context.stage_results
-        if (start_failure := at_flow_start(self.context, first_stage)) is not None:
+        if (start_failure := at_stage_boundary(self.context, first_stage, SyncBoundary.FLOW_START)) is not None:
             self._record_stage(first_stage, start_failure)
             self.context.log(f"Pipeline halted due to failure in stage '{first_stage.value}'.")
             return self.context.stage_results
@@ -306,7 +304,7 @@ class PipelineEngine(_ReplanMixin, _StageBudgetMixin):
 
     def _skip_calibration(self) -> None:
         self.context.log("Stage 5 (CALIBRATE) skipped due to --skip-calibrate flag.")
-        self._record_stage(FlowStage.CALIBRATE, skipped_by_flag(FlowStage.CALIBRATE))
+        self._record_stage(FlowStage.CALIBRATE, self._run_calibrate_stage())
 
 
 def _stamp_stage_runner(context: FlowContext, result: StageResult) -> None:
@@ -316,12 +314,8 @@ def _stamp_stage_runner(context: FlowContext, result: StageResult) -> None:
     result.payload = {**result.payload, STAGE_RUNNER_KEY: {"agent": context.agent, "model": context.model}}
 
 
-def _run_child_pipeline(child: FlowContext, from_stage: FlowStage | None) -> dict[str, StageResult]:
-    return PipelineEngine(child, from_stage=from_stage).run()
-
-
 # why: avoids a children -> pipeline import cycle while preserving patch.object(PipelineEngine, "run", ...).
-_register_child_pipeline_runner(_run_child_pipeline)
+_register_child_pipeline_runner(lambda child, from_stage: PipelineEngine(child, from_stage=from_stage).run())
 
 
 def run_flow_pipeline(

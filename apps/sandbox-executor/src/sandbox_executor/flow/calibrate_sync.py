@@ -3,7 +3,6 @@ from __future__ import annotations
 import subprocess
 import sys
 
-from sandbox_executor.flow.base_files import base_branch_name
 from sandbox_executor.flow.calibrate_fetch_retry import _fetch_execution_branch_with_retry
 from sandbox_executor.flow.calibrate_rebuild import (
     CalibrationSyncError,
@@ -19,7 +18,7 @@ from sandbox_executor.flow.host_remote import DEFAULT_REMOTE, HostRemoteError, _
 from sandbox_executor.flow.review.ledger_commit import _commit_pending_ledger_rows, _only_ledger_commits_ahead
 from sandbox_executor.flow.review.proxy_env import review_proxy_env
 from sandbox_executor.git import run_git
-from sandbox_executor.ledger.fragments import is_ledger_commit_path
+from sandbox_executor.ledger.fragments import select_ledger_commit_paths
 from sandbox_executor.plan_paths import calibration_report_for_branch, legacy_calibration_report_rel, split_plan_branch
 from sandbox_executor.ref_names import calibration_branch
 
@@ -186,9 +185,11 @@ def restore_starting_branch(context: FlowContext, *, commit_ledger_rows: bool = 
     if commit_ledger_rows:
         _commit_pending_ledger_rows(context, context.review_iterations_done, "run exit", push=False)
     # why: after the run-exit commit attempt any engine row still dirty was not committed, so it is named too
-    if dirty_paths := [
-        path for path in _dirty_paths(repo_dir) if commit_ledger_rows or not is_ledger_commit_path(path)
-    ]:
+    dirty_paths = _dirty_paths(repo_dir)
+    if not commit_ledger_rows:
+        ledger_paths = select_ledger_commit_paths(dirty_paths)
+        dirty_paths = [path for path in dirty_paths if path not in ledger_paths]
+    if dirty_paths:
         context.log(
             f"Warning: uncommitted changes remain in the worktree after Stage 5 ({', '.join(dirty_paths)}); "
             "they are carried over."
@@ -220,7 +221,7 @@ def _read_pr_state(context: FlowContext) -> tuple[str, int | None]:
         return "", None
     try:
         verdict = check_pr_mergeability(
-            context.target_worktree, branch, base_branch_name(context), proxy_env=review_proxy_env(context)
+            context.target_worktree, branch, context.target_branch, proxy_env=review_proxy_env(context)
         )
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
         context.log(

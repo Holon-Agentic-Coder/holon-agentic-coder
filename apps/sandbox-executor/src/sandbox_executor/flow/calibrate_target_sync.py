@@ -5,7 +5,6 @@ import os
 from collections.abc import Callable
 
 from sandbox_executor.flow import target_sync_hooks as _hooks
-from sandbox_executor.flow.base_files import base_branch_name
 from sandbox_executor.flow.calibrate_sync import CalibrationSyncError, prepare_calibrated_branch
 from sandbox_executor.flow.conflict_resolver_role import _ConflictCodeResolver
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult
@@ -96,10 +95,12 @@ def _sync_probed_target(context: FlowContext, request: SyncRequest) -> SyncResul
 
 
 def _run_calibrate_sync(context: FlowContext) -> tuple[SyncResult, str]:
-    target_branch = base_branch_name(context)
+    target_branch = context.target_branch
     noop = SyncResult("unchanged", "", "", "")
     worktree, branch = context.target_worktree, context.execution_branch or ""
-    if context.dry_run or not branch or not _hooks._can_sync_worktree(worktree, target_branch):
+    if context.dry_run or not (branch and worktree and os.path.isdir(worktree)):
+        return noop, target_branch
+    if not _hooks._rev_sha(worktree, f"origin/{target_branch}"):
         return noop, target_branch
     if _resolve_branch_ref(worktree, branch, prefer_remote=True) is None:
         return noop, target_branch

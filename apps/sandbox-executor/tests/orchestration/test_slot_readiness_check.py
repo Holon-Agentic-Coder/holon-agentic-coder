@@ -27,13 +27,14 @@ class _Run:
         return subprocess.CompletedProcess(list(argv), self.returncode, self.stdout, "")
 
 
-def _check(run: _Run) -> HolonLaunchCheck:
-    return HolonLaunchCheck(run, "/work/tree", _intent_files, repo="owner/repo")
+def _refusal_for(report: object, returncode: int = 0) -> str | None:
+    run = _Run(report if isinstance(report, str) else json.dumps(report), returncode)
+    return HolonLaunchCheck(run, "/work/tree", _intent_files, repo="owner/repo").refusal(_ENTRY)
 
 
 def test_the_launch_check_argv_is_exact() -> None:
     run = _Run(json.dumps({"ok": True, "errors": [], "gates": []}))
-    _check(run).refusal(_ENTRY)
+    HolonLaunchCheck(run, "/work/tree", _intent_files, repo="owner/repo").refusal(_ENTRY)
     assert run.calls == [
         [
             "holon",
@@ -53,10 +54,7 @@ def test_the_launch_check_argv_is_exact() -> None:
 
 
 def test_an_ok_report_is_no_refusal() -> None:
-    assert (
-        _check(_Run(json.dumps({"ok": True, "errors": [], "gates": [{"name": "ci", "status": "ok"}]}))).refusal(_ENTRY)
-        is None
-    )
+    assert _refusal_for({"ok": True, "errors": [], "gates": [{"name": "ci", "status": "ok"}]}) is None
 
 
 def test_a_refusal_joins_errors_and_failed_gates_on_one_line() -> None:
@@ -65,19 +63,17 @@ def test_a_refusal_joins_errors_and_failed_gates_on_one_line() -> None:
         "errors": ["scope file missing:\n pkg/a.py"],
         "gates": [{"name": "base_ci", "status": "blocked"}, {"name": "overlap", "status": "ok"}],
     }
-    refusal = _check(_Run(json.dumps(report), returncode=1)).refusal(_ENTRY)
+    refusal = _refusal_for(report, returncode=1)
     assert refusal == "scope file missing: pkg/a.py; gate base_ci blocked"
     assert "\n" not in refusal
 
 
 def test_garbage_output_is_a_refusal_naming_the_exit_code() -> None:
-    assert _check(_Run("Traceback", returncode=2)).refusal(_ENTRY) == "launch-check refused the intent (exit 2)"
+    assert _refusal_for("Traceback", returncode=2) == "launch-check refused the intent (exit 2)"
 
 
 def test_a_not_ok_report_without_reasons_is_still_a_refusal() -> None:
-    assert _check(_Run(json.dumps({"ok": False}), returncode=1)).refusal(_ENTRY) == (
-        "launch-check refused the intent (exit 1)"
-    )
+    assert _refusal_for({"ok": False}, returncode=1) == "launch-check refused the intent (exit 1)"
 
 
 def test_a_launch_check_that_cannot_start_is_a_refusal() -> None:
@@ -97,4 +93,5 @@ def test_the_intent_written_at_stamp_is_the_newest_intent_file(tmp_path: Path) -
     os.utime(coverage, (200.0, 200.0))
     check = HolonLaunchCheck(_Run(""), "/work/tree", lambda entry: (str(intent), str(coverage)), repo="owner/repo")
     assert check.intent_written_at(_ENTRY) == 200.0
-    assert _check(_Run("")).intent_written_at(_ENTRY) == 0.0
+    unwritten = HolonLaunchCheck(_Run(""), "/work/tree", _intent_files, repo="owner/repo")
+    assert unwritten.intent_written_at(_ENTRY) == 0.0

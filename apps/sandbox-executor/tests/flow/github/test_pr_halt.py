@@ -7,8 +7,8 @@ from typing import Any
 import pytest
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult, StageStatus
 from sandbox_executor.flow.github.adapter import (
+    PR_TIMEOUT_SECONDS,
     GitHubAdapter,
-    pr_lifecycle_view,
     pr_set_draft_state,
 )
 from sandbox_executor.flow.github.pr_halt import (
@@ -19,6 +19,7 @@ from sandbox_executor.flow.github.pr_halt import (
     superseded_marker,
 )
 from sandbox_executor.flow.github.pr_hold_clear import hold_cleared_marker
+from sandbox_executor.flow.github.shallow_wrapper_helpers import open_pr_lifecycle
 from sandbox_executor.flow.pipeline import PipelineEngine
 from sandbox_executor.flow.stages.review import _review_loop_with_step_down
 
@@ -88,11 +89,11 @@ def test_adapter_lifecycle_helpers_pin_argvs_and_missing_gh() -> None:
     run = RecordingRun((0, _pr_view_json(77), ""), (0, "", ""), (0, "", ""), (0, "", ""), (0, "ok", ""))
     github = _adapter(run)
 
-    assert pr_lifecycle_view(github, "77").ok is True
+    assert open_pr_lifecycle(github, "77", print, "hold clear") == (json.loads(_pr_view_json(77)), None)
     assert pr_set_draft_state(github, "77", draft=True).ok is True
     assert pr_set_draft_state(github, "77", draft=False).ok is True
     assert pr_set_draft_state(github, "77", draft=True).ok is True
-    assert github.post_comment("77", "hold on").ok is True
+    assert github.gh_result(["pr", "comment", "77", "--body", "hold on"]).ok is True
     assert [argv for argv, _ in run.calls] == [
         ["gh", "pr", "view", "77", "--json", "number,state,isDraft,comments"],
         ["gh", "pr", "ready", "--undo", "77"],
@@ -100,18 +101,34 @@ def test_adapter_lifecycle_helpers_pin_argvs_and_missing_gh() -> None:
         ["gh", "pr", "ready", "--undo", "77"],
         ["gh", "pr", "comment", "77", "--body", "hold on"],
     ]
+    assert run.calls[0][1]["timeout"] == PR_TIMEOUT_SECONDS
 
     missing_run = RecordingRun()
     missing = _adapter(missing_run, available=False)
+    assert open_pr_lifecycle(missing, "77", print, "hold clear") == (
+        None,
+        {"target": "77", "ok": False, "skipped": True, "reason": "gh_unavailable"},
+    )
     for res in (
-        pr_lifecycle_view(missing, "77"),
         pr_set_draft_state(missing, "77", draft=True),
         pr_set_draft_state(missing, "77", draft=False),
         pr_set_draft_state(missing, "77", draft=True),
-        missing.post_comment("77", "hold on"),
+        missing.gh_result(["pr", "comment", "77", "--body", "hold on"]),
     ):
         assert (res.available, res.ok, res.returncode) == (False, False, 127)
     assert missing_run.calls == []
+
+
+def test_the_lifecycle_view_failure_is_redacted_logged_and_recorded() -> None:
+    logged: list[str] = []
+    github = _adapter(RecordingRun((1, "", f"denied for {SECRET_TOKEN}")))
+
+    data, failure = open_pr_lifecycle(github, "77", logged.append, "draft/on-hold transition")
+
+    assert data is None and failure is not None
+    assert failure["ok"] is False and failure["skipped"] is False
+    assert SECRET_TOKEN not in failure["error"] and "denied" in failure["error"]
+    assert logged == [f"WARNING: Failed to inspect PR 77 for draft/on-hold transition: {failure['error']}"]
 
 
 @pytest.mark.parametrize(
@@ -404,7 +421,7 @@ def test_pipeline_engine_run_invokes_hold_halted_pr_on_halted_and_skips_on_appro
     with monkeypatch.context() as mp:
         mp.setattr("sandbox_executor.flow.pipeline.pre_run_guard_error", lambda *_a, **_kw: None)
         mp.setattr("sandbox_executor.flow.pipeline._resume_context_error", lambda *_a, **_kw: None)
-        mp.setattr("sandbox_executor.flow.pipeline.at_flow_start", lambda *_a, **_kw: None)
+        mp.setattr("sandbox_executor.flow.pipeline.at_stage_boundary", lambda *_a, **_kw: None)
         mp.setattr("sandbox_executor.flow.pipeline.run_execute_stage", lambda *_a, **_kw: failed_exec)
         mp.setattr("sandbox_executor.flow.pipeline.save_checkpoint", lambda *_a, **_kw: "")
         mp.setattr("sandbox_executor.flow.pipeline.validate_stage_ledger", lambda *_a, **_kw: None)
@@ -427,7 +444,7 @@ def test_pipeline_engine_run_invokes_hold_halted_pr_on_halted_and_skips_on_appro
     with monkeypatch.context() as mp:
         mp.setattr("sandbox_executor.flow.pipeline.pre_run_guard_error", lambda *_a, **_kw: None)
         mp.setattr("sandbox_executor.flow.pipeline._resume_context_error", lambda *_a, **_kw: None)
-        mp.setattr("sandbox_executor.flow.pipeline.at_flow_start", lambda *_a, **_kw: None)
+        mp.setattr("sandbox_executor.flow.pipeline.at_stage_boundary", lambda *_a, **_kw: None)
         mp.setattr("sandbox_executor.flow.pipeline.run_review_stage", lambda *_a, **_kw: approved_review)
         mp.setattr("sandbox_executor.flow.pipeline.finish_flow", lambda *_a, **_kw: end_sync)
         mp.setattr("sandbox_executor.flow.pipeline.save_checkpoint", lambda *_a, **_kw: "")

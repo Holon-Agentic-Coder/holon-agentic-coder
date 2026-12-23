@@ -17,6 +17,8 @@ from tests.repo_templates import (
     shared_template,
 )
 
+LIST_REFS = ("for-each-ref", "--format=%(refname) %(objectname)")
+
 
 def _build(root: Path) -> Path:
     root.mkdir(exist_ok=True)
@@ -36,10 +38,6 @@ def template(tmp_path_factory, hermetic_git_config) -> Path:
     root = _build(tmp_path_factory.mktemp("repo-template"))
     _git(root / "origin.git", "config", "core.hooksPath", str(root / "origin.git" / "hooks"))
     return finish_template(root)
-
-
-def _refs(repo: Path) -> str:
-    return _git(repo, "for-each-ref", "--format=%(refname) %(objectname)")
 
 
 def _commit_and_push(work: Path, name: str) -> str:
@@ -63,13 +61,13 @@ def test_copied_clone_pushes_to_the_copied_origin(template, tmp_path):
 
 
 def test_template_is_unchanged_by_work_in_a_copy(template, tmp_path):
-    refs_before = {name: _refs(template / name) for name in ("origin.git", "work")}
+    refs_before = {name: _git(template / name, *LIST_REFS) for name in ("origin.git", "work")}
     config_before = (template / "work" / ".git" / "config").read_text(encoding="utf-8")
     copy = copy_template(template, tmp_path / "copy")
 
     _commit_and_push(copy / "work", "one.txt")
 
-    assert {name: _refs(template / name) for name in ("origin.git", "work")} == refs_before
+    assert {name: _git(template / name, *LIST_REFS) for name in ("origin.git", "work")} == refs_before
     assert (template / "work" / ".git" / "config").read_text(encoding="utf-8") == config_before
 
 

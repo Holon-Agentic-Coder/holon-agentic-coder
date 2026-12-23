@@ -41,20 +41,17 @@ PRUNED_OVERRIDES = (
     "scripts/ci_timing_noise.py",
 )
 REPOSITORY_ROOT = DEFAULT_CONFIG.parents[2]
-
-
-def _live_config() -> dict:
-    return json.loads(DEFAULT_CONFIG.read_text(encoding="utf-8"))
+LIVE_CONFIG = json.loads(DEFAULT_CONFIG.read_text(encoding="utf-8"))
 
 
 def test_split_modules_carry_no_stale_override() -> None:
-    overrides = _live_config()["overrides"]
+    overrides = LIVE_CONFIG["overrides"]
 
     assert all(module not in overrides for module in SPLIT_MODULES)
 
 
 def test_split_modules_are_within_the_default_limit() -> None:
-    default_max_lines = _live_config()["default_max_lines"]
+    default_max_lines = LIVE_CONFIG["default_max_lines"]
 
     counts, errors = module_line_counts(REPOSITORY_ROOT, SPLIT_MODULES)
 
@@ -68,20 +65,19 @@ def test_live_budget_check_passes_without_the_two_entries() -> None:
 
 
 def test_pruned_overrides_are_absent_from_the_live_configuration() -> None:
-    overrides = _live_config()["overrides"]
+    overrides = LIVE_CONFIG["overrides"]
 
     assert [module for module in PRUNED_OVERRIDES if module in overrides] == []
 
 
 def test_every_remaining_override_equals_its_module_line_count_above_the_default() -> None:
-    live_config = _live_config()
-    overrides = live_config["overrides"]
+    overrides = LIVE_CONFIG["overrides"]
 
     counts, errors = module_line_counts(REPOSITORY_ROOT, overrides)
 
     assert errors == []
     assert counts == overrides
-    assert all(limit > live_config["default_max_lines"] for limit in overrides.values())
+    assert all(limit > LIVE_CONFIG["default_max_lines"] for limit in overrides.values())
 
 
 def test_live_configuration_has_no_ratchet_notice_or_override_warning() -> None:

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -14,13 +13,10 @@ from sandbox_executor.calibration_evaluated_sha import (
 
 from tests.calibrate_scenarios import build_evaluated_sha_calibrated_repo, build_evaluated_sha_repo, own_path_copy
 from tests.repo_templates import shared_template
+from tests.shallow_wrapper_helpers import checked_git
 
 REPORT = "plans/I-1-x/P-2-x_calibration.md"
 LEDGER = "holon-knowledge/ledger/executions.jsonl"
-
-
-def git(repo: Path, *args: str) -> str:
-    return subprocess.run(["git", *args], cwd=repo, capture_output=True, text=True, check=True).stdout.strip()
 
 
 def commit(repo: Path, message: str, *paths: str) -> str:
@@ -29,15 +25,9 @@ def commit(repo: Path, message: str, *paths: str) -> str:
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("a", encoding="utf-8") as f:
             f.write(f"{message}\n")
-    git(repo, "add", "--", *paths)
-    git(repo, "commit", "-qm", message)
-    return git(repo, "rev-parse", "HEAD")
-
-
-@pytest.fixture(scope="session")
-def evaluated_sha_repo_template(tmp_path_factory: pytest.TempPathFactory, hermetic_git_config: str) -> Path:
-    root, _ = shared_template(tmp_path_factory, "calibration-evaluated-sha-repo", build_evaluated_sha_repo)
-    return root
+    checked_git(repo, "add", "--", *paths)
+    checked_git(repo, "commit", "-qm", message)
+    return checked_git(repo, "rev-parse", "HEAD")
 
 
 @pytest.fixture(scope="session")
@@ -53,8 +43,9 @@ def evaluated_sha_calibrated_template(
 
 
 @pytest.fixture
-def repo(evaluated_sha_repo_template: Path, tmp_path: Path) -> Path:
-    return own_path_copy(evaluated_sha_repo_template, tmp_path)
+def repo(tmp_path_factory: pytest.TempPathFactory, hermetic_git_config: str, tmp_path: Path) -> Path:
+    root, _ = shared_template(tmp_path_factory, "calibration-evaluated-sha-repo", build_evaluated_sha_repo)
+    return own_path_copy(root, tmp_path)
 
 
 @pytest.fixture
@@ -88,11 +79,11 @@ def test_review_ledger_rows_after_the_code_are_the_approved_head(repo: Path) -> 
 
 def test_a_merge_of_main_is_returned(repo: Path) -> None:
     commit(repo, "feat: code", "src/a.py")
-    git(repo, "checkout", "-q", "main")
+    checked_git(repo, "checkout", "-q", "main")
     commit(repo, "main moves", "main.txt")
-    git(repo, "checkout", "-q", "exec")
-    git(repo, "merge", "-q", "--no-edit", "main")
-    merge = git(repo, "rev-parse", "HEAD")
+    checked_git(repo, "checkout", "-q", "exec")
+    checked_git(repo, "merge", "-q", "--no-edit", "main")
+    merge = checked_git(repo, "rev-parse", "HEAD")
     assert evaluated_code_commit("HEAD", str(repo)) == merge
     calibrate(repo)
     assert evaluated_code_commit("HEAD", str(repo)) == merge
@@ -110,7 +101,7 @@ def test_a_calibration_subject_touching_code_counts_as_code(repo: Path) -> None:
 
 
 def test_only_calibration_commits_return_the_head(tmp_path: Path) -> None:
-    git(tmp_path, "init", "-q", "-b", "main")
+    checked_git(tmp_path, "init", "-q", "-b", "main")
     head = commit(tmp_path, "chore(calibration): add calibration report for P-2-x", REPORT)
     assert evaluated_code_commit("HEAD", str(tmp_path)) == head
 
@@ -139,10 +130,10 @@ def test_a_commit_with_a_ledger_file_and_a_code_file_is_not_ledger_only(repo: Pa
 
 def test_a_merge_commit_is_not_ledger_only(repo: Path) -> None:
     commit(repo, "chore(review): record review rows", LEDGER)
-    git(repo, "checkout", "-q", "main")
+    checked_git(repo, "checkout", "-q", "main")
     commit(repo, "chore: main ledger", "holon-knowledge/ledger/actions.jsonl")
-    git(repo, "checkout", "-q", "exec")
-    git(repo, "merge", "-q", "--no-ff", "-m", "Merge main", "main")
+    checked_git(repo, "checkout", "-q", "exec")
+    checked_git(repo, "merge", "-q", "--no-ff", "-m", "Merge main", "main")
     assert not is_ledger_only_commit(str(repo), "HEAD")
 
 
@@ -152,6 +143,6 @@ def test_a_commit_under_holon_knowledge_but_outside_the_ledger_is_not_ledger_onl
 
 
 def test_an_empty_commit_and_an_unknown_commit_are_not_ledger_only(repo: Path) -> None:
-    git(repo, "commit", "-q", "--allow-empty", "-m", "chore(review): nothing")
+    checked_git(repo, "commit", "-q", "--allow-empty", "-m", "chore(review): nothing")
     assert not is_ledger_only_commit(str(repo), "HEAD")
     assert not is_ledger_only_commit(str(repo), "0" * 40)

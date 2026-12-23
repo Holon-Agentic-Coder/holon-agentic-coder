@@ -4,7 +4,6 @@ import argparse
 import io
 import json
 
-import pytest
 from sandbox_executor import cli
 from sandbox_executor.cli import doctor
 from sandbox_executor.flow.github import token_scopes
@@ -21,17 +20,16 @@ def _fetcher(scopes: str | None):
     return fetch
 
 
-def _report_environment(monkeypatch, fetch) -> tuple[int, str]:
+def _report_environment(monkeypatch, fetch, token: str | None = SENTINEL) -> tuple[int, str]:
+    if token is None:
+        monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    else:
+        monkeypatch.setenv("GITHUB_TOKEN", token)
     real_scope_report = token_scopes.scope_report
     monkeypatch.setattr(token_scopes, "scope_report", lambda: real_scope_report(fetch=fetch))
     out = io.StringIO()
     code = cli.report_budgets_and_envelope(out=out)
     return code, out.getvalue()
-
-
-@pytest.fixture(autouse=True)
-def _sentinel_token(monkeypatch):
-    monkeypatch.setenv("GITHUB_TOKEN", SENTINEL)
 
 
 def test_a_classic_token_without_workflow_is_reported_and_warned(monkeypatch):
@@ -48,21 +46,20 @@ def test_a_classic_token_with_workflow_has_no_warning(monkeypatch):
 
 
 def test_a_fine_grained_token_is_unverifiable_with_its_warning(monkeypatch):
-    monkeypatch.setenv("GITHUB_TOKEN", "github_pat_TESTSENTINEL")
-    _, output = _report_environment(monkeypatch, _fetcher("repo"))
+    _, output = _report_environment(monkeypatch, _fetcher("repo"), token="github_pat_TESTSENTINEL")
     assert "github_token=fine-grained source=GITHUB_TOKEN scopes=unverifiable" in output
     assert "workflow scope cannot be verified" in output and "Workflows read/write" in output
     assert "github_pat_TESTSENTINEL" not in output
 
 
 def test_no_token_is_reported_without_a_warning(monkeypatch):
-    monkeypatch.delenv("GITHUB_TOKEN")
-    _, output = _report_environment(monkeypatch, _fetcher("repo"))
+    _, output = _report_environment(monkeypatch, _fetcher("repo"), token=None)
     assert "github_token=none (set GITHUB_TOKEN or run gh auth login)" in output
     assert "WARNING: the GitHub token" not in output
 
 
-def test_the_default_report_never_reaches_the_api_and_leaks_nothing():
+def test_the_default_report_never_reaches_the_api_and_leaks_nothing(monkeypatch):
+    monkeypatch.setenv("GITHUB_TOKEN", SENTINEL)
     out = io.StringIO()
     assert cli.report_budgets_and_envelope(out=out) == 0
     assert "scopes=unverifiable" in out.getvalue() and SENTINEL not in out.getvalue()
@@ -72,6 +69,7 @@ def test_a_failing_report_is_isolated_and_value_free(monkeypatch):
     def broken():
         raise RuntimeError(f"boom {SENTINEL}")
 
+    monkeypatch.setenv("GITHUB_TOKEN", SENTINEL)
     monkeypatch.setattr(token_scopes, "scope_report", broken)
     out = io.StringIO()
     assert cli.report_budgets_and_envelope(out=out) == 1
@@ -82,6 +80,7 @@ def test_a_failing_report_is_isolated_and_value_free(monkeypatch):
 def test_json_doctor_lists_the_workflow_warning(monkeypatch, capsys):
     from sandbox_executor.preflight import PreflightResult, PreflightStatus
 
+    monkeypatch.setenv("GITHUB_TOKEN", SENTINEL)
     monkeypatch.setattr(token_scopes, "scope_report", lambda: TokenScopeReport("oauth", "gh", ("repo",)))
     probe = PreflightResult(
         status=PreflightStatus.OK,

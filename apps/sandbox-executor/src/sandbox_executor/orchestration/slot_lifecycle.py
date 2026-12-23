@@ -58,7 +58,7 @@ class StageRecord:
 class LifecycleActions(Protocol):
     def pick(self, row: SlotRow) -> WorkEntry | None: ...
 
-    def intent_files(self, entry: WorkEntry) -> tuple[str, ...]: ...
+    def intent_files(self, entry: WorkEntry, /) -> tuple[str, ...]: ...
 
     def readiness_refusal(self, entry: WorkEntry) -> str | None: ...
 
@@ -144,11 +144,9 @@ class SlotLifecycle:
             if record.outcome in _RUN_HALTS:
                 return current, tuple(records)
 
-    def diagnose_halt(self, row: SlotRow, card_id: str, halt_text: str) -> JobResult:
-        return self.jobs.dispatch(row, JOB_DIAGNOSE_HALT, card_id, {"halt_text": halt_text})
-
     def diagnose(self, row: SlotRow, card_id: str, halt_text: str) -> StageRecord:
-        return _job_record(row, card_id, STAGE_DIAGNOSE, self.diagnose_halt(row, card_id, halt_text))
+        result = self.jobs.dispatch(row, JOB_DIAGNOSE_HALT, card_id, {"halt_text": halt_text})
+        return _job_record(row, card_id, STAGE_DIAGNOSE, result)
 
     def draft_entry(self, row: SlotRow, entry: WorkEntry) -> StageRecord:
         _, record = self._draft(row, LifecycleState(entry=entry, completed=(STAGE_PICK,)))

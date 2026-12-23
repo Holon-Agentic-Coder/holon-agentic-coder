@@ -23,9 +23,9 @@ from sandbox_executor.flow.review_restart import (
     calibrate_with_review_restart,
     stage5_merged_head_gate,
 )
-from sandbox_executor.ledger import read_merged_rows
 
 from tests.review_fakes import clean_reviewer
+from tests.review_loop_stubs import ledger_rows
 
 BRANCH = "I-1-x/P-1-A/E-1-A/_"
 APPROVED = "a" * 40
@@ -45,23 +45,17 @@ def _restart() -> StageResult:
     return StageResult(stage=FlowStage.CALIBRATE, status=StageStatus.SKIPPED, payload=payload)
 
 
-def _calibrated() -> StageResult:
-    return StageResult(stage=FlowStage.CALIBRATE, status=StageStatus.SUCCESS)
-
-
 class ScriptedStageEngine:
     def __init__(self, calibrate: list[StageResult], review: list[StageResult]) -> None:
         self.scripts = {FlowStage.CALIBRATE: calibrate, FlowStage.REVIEW: review}
         self.ran: list[FlowStage] = []
         self.recorded: list[tuple[FlowStage, StageStatus]] = []
+        self.record = lambda stage, result: self.recorded.append((stage, result.status))
 
     def run_stage(self, stage: FlowStage) -> StageResult:
         self.ran.append(stage)
         script = self.scripts[stage]
         return script.pop(0) if len(script) > 1 else script[0]
-
-    def record(self, stage: FlowStage, result: StageResult) -> None:
-        self.recorded.append((stage, result.status))
 
 
 def _ctx(tmp_path: Path, **kwargs: Any) -> FlowContext:
@@ -70,7 +64,7 @@ def _ctx(tmp_path: Path, **kwargs: Any) -> FlowContext:
 
 
 def test_a_green_stage5_needs_no_restart(tmp_path: Path) -> None:
-    engine = ScriptedStageEngine([_calibrated()], [_review()])
+    engine = ScriptedStageEngine([StageResult(FlowStage.CALIBRATE, StageStatus.SUCCESS)], [_review()])
     result = calibrate_with_review_restart(_ctx(tmp_path), engine.run_stage, engine.record)
     assert result.status == StageStatus.SUCCESS
     assert engine.ran == [FlowStage.CALIBRATE]
@@ -78,7 +72,7 @@ def test_a_green_stage5_needs_no_restart(tmp_path: Path) -> None:
 
 def test_a_restart_reruns_stage4_then_stage5(tmp_path: Path) -> None:
     ctx = _ctx(tmp_path)
-    engine = ScriptedStageEngine([_restart(), _calibrated()], [_review()])
+    engine = ScriptedStageEngine([_restart(), StageResult(FlowStage.CALIBRATE, StageStatus.SUCCESS)], [_review()])
     result = calibrate_with_review_restart(ctx, engine.run_stage, engine.record)
     assert result.status == StageStatus.SUCCESS
     assert engine.ran == [FlowStage.CALIBRATE, FlowStage.REVIEW, FlowStage.CALIBRATE]
@@ -196,10 +190,6 @@ class PipelineRunFakes:
             engine.run()
 
 
-def _ledger_rows(tmp_path: Path) -> list[dict[str, Any]]:
-    return read_merged_rows(str(tmp_path / "holon-knowledge" / "ledger" / "executions.jsonl"))
-
-
 def test_pipeline_restarts_stage4_on_a_red_merged_head_and_calibrates_the_green_one(tmp_path: Path) -> None:
     ctx = _ctx(tmp_path, auto_calibrate=True)
     ctx.review_iterations_done = 3
@@ -213,7 +203,7 @@ def test_pipeline_restarts_stage4_on_a_red_merged_head_and_calibrates_the_green_
     assert flow.iterations_at_entry == first_run_then_restart_at_iteration_one
     assert flow.published == only_the_green_head_calibrated
     assert len(flow.comments) == 1 and MERGED_RED in flow.comments[0]
-    rows = [row for row in _ledger_rows(tmp_path) if "consensus-withdrawn" in row.get("labels", [])]
+    rows = ledger_rows(tmp_path, label="consensus-withdrawn")
     assert [(row["approved_head"], row["merged_head"]) for row in rows] == [(APPROVED, MERGED_RED)]
     assert ctx.stage_results["calibrate"].status == StageStatus.SUCCESS
     assert any("review approved, PR ready for maintainer merge" in line for line in ctx.logs)
@@ -230,7 +220,7 @@ def test_pipeline_stops_after_the_cap_and_never_reports_the_withdrawn_approval_r
     assert not any("PR ready for maintainer merge" in line for line in ctx.logs)
     one_comment_per_merged_head = 1
     assert len(flow.comments) == one_comment_per_merged_head
-    rows = [row for row in _ledger_rows(tmp_path) if "consensus-withdrawn" in row.get("labels", [])]
+    rows = ledger_rows(tmp_path, label="consensus-withdrawn")
     assert [row["review_restarted"] for row in rows] == [True] * MAX_MERGED_HEAD_REVIEW_RESTARTS + [False]
     assert "the review was not restarted and the flow stopped" in rows[-1]["error_context"]
 
@@ -247,7 +237,7 @@ def test_a_resumed_stage5_with_a_withdrawn_consensus_restarts_stage4(tmp_path: P
     assert flow.iterations_at_entry == stage4_reran_for_the_new_head
     assert flow.published == [MERGED_GREEN]
     # why: the consensus was already withdrawn before the resume, so a second withdrawal would duplicate it
-    assert flow.comments == [] and _ledger_rows(tmp_path) == []
+    assert flow.comments == [] and ledger_rows(tmp_path) == []
     assert ctx.stage_results["calibrate"].status == StageStatus.SUCCESS
 
 
@@ -278,10 +268,6 @@ SAME_CHANGE = "pf2:" + "f" * 40
 NEW_CHANGE = "pf2:" + "e" * 40
 
 
-def _withdrawn_rows(tmp_path: Path) -> list[dict[str, Any]]:
-    return [row for row in _ledger_rows(tmp_path) if "consensus-withdrawn" in row.get("labels", [])]
-
-
 def test_a_carried_approval_with_green_ci_on_the_merged_head_runs_stage4_once(tmp_path: Path) -> None:
     ctx = _ctx(tmp_path, auto_calibrate=True)
     fingerprints = {APPROVED: SAME_CHANGE, MERGED_GREEN: SAME_CHANGE}
@@ -292,7 +278,7 @@ def test_a_carried_approval_with_green_ci_on_the_merged_head_runs_stage4_once(tm
     assert len(flow.iterations_at_entry) == single_stage4_run_without_redispatching_reviewers
     published_only_after_merged_head_ci_passed = [MERGED_GREEN]
     assert flow.published == published_only_after_merged_head_ci_passed
-    assert flow.comments == [] and _withdrawn_rows(tmp_path) == []
+    assert flow.comments == [] and ledger_rows(tmp_path, label="consensus-withdrawn") == []
     record = ctx.stage_results["calibrate"].payload["merged_head_ci"]
     assert record["state"] == "passed" and record["approval_carry_over"]["approved_head"] == APPROVED
 
@@ -308,9 +294,9 @@ def test_a_carried_approval_with_a_ci_defect_restarts_stage4_scoped_without_with
     assert len(flow.iterations_at_entry) == stage4_restarted_once_for_the_resolver_fix
     assert flow.published == [MERGED_GREEN]
     # why: a CI defect leaves the diff approval standing, so nothing is withdrawn
-    assert _withdrawn_rows(tmp_path) == [] and flow.comments == []
+    assert ledger_rows(tmp_path, label="consensus-withdrawn") == [] and flow.comments == []
     assert any(f"CI defect (defect) on merged head {MERGED_RED}" in line for line in ctx.logs)
-    routed = [row for row in _ledger_rows(tmp_path) if "ci-failure-routing" in row.get("labels", [])]
+    routed = ledger_rows(tmp_path, label="ci-failure-routing")
     assert [row["ci_failure_routing"]["decision"] for row in routed] == ["resolve"]
 
 
@@ -327,7 +313,7 @@ def test_a_resumed_pending_scoped_restart_reruns_stage4_first(tmp_path: Path) ->
     stage4_ran_for_the_fix_before_calibration = [0]
     assert flow.iterations_at_entry == stage4_ran_for_the_fix_before_calibration
     assert flow.published == [MERGED_GREEN]
-    assert flow.comments == [] and _withdrawn_rows(tmp_path) == []
+    assert flow.comments == [] and ledger_rows(tmp_path, label="consensus-withdrawn") == []
 
 
 def test_a_rejected_scoped_restart_withdraws_the_consensus(tmp_path: Path) -> None:
@@ -356,7 +342,7 @@ def test_a_rejected_scoped_restart_withdraws_the_consensus(tmp_path: Path) -> No
 
     result = calibrate_with_review_restart(ctx, run_stage, lambda _s, _r: None)
     assert result is halted
-    (row,) = _withdrawn_rows(tmp_path)
+    (row,) = ledger_rows(tmp_path, label="consensus-withdrawn")
     assert row["merged_head"] == MERGED_RED and row["approved_head"] == APPROVED
     assert row["review_restarted"] is False and "did not approve" in row["action"]
     assert halted.payload["consensus"]["withdrawn"]["merged_head"] == MERGED_RED
@@ -392,7 +378,7 @@ def test_a_changed_pr_own_change_restarts_stage4_for_a_fresh_review(tmp_path: Pa
     assert len(flow.iterations_at_entry) == first_review_then_fresh_review_of_the_changed_change
     fresh_approval_publishes_merged_head_without_carry_over = [MERGED_GREEN]
     assert flow.published == fresh_approval_publishes_merged_head_without_carry_over
-    (row,) = _withdrawn_rows(tmp_path)
+    (row,) = ledger_rows(tmp_path, label="consensus-withdrawn")
     assert "changed since approval" in row["error_context"] and row["merged_head"] == MERGED_GREEN
     assert len(flow.comments) == 1 and "changed since approval" in flow.comments[0]
     assert any("Consensus withdrawn: PR-own change changed since approval" in line for line in ctx.logs)

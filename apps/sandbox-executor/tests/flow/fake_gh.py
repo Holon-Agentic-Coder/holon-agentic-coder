@@ -7,6 +7,8 @@ from typing import Any
 
 from tests.flow.helpers import _git
 
+COMMITS_API_PREFIX = "repos/{owner}/{repo}/commits/"
+
 
 class FakeGitHub:
     def __init__(self, origin: Path, scratch: Path, default_branch: str | None = "main"):
@@ -23,11 +25,23 @@ class FakeGitHub:
         self.allow_squash_merge: object = True
         self.allow_rebase_merge: object = False
         self.repo_settings_fail = False
+        # why: GitHub may append co-author lines to a merge message, so a test can make the fake do the same.
+        self.appended_attribution_line: str | None = None
+        self.commit_messages: dict[str, str] = {}
+        self.commit_message_reads_fail = False
 
-    def open_pr(self, head: str, base: str) -> int:
+    def open_pr(self, head: str, base: str, title: str = "feat: change the application") -> int:
         number = 101 + len(self.prs)
         url = f"https://github.com/example/app/pull/{number}"
-        self.prs[number] = {"number": number, "head": head, "base": base, "state": "OPEN", "oid": None, "url": url}
+        self.prs[number] = {
+            "number": number,
+            "title": title,
+            "head": head,
+            "base": base,
+            "state": "OPEN",
+            "oid": None,
+            "url": url,
+        }
         return number
 
     def verbs(self) -> list[tuple[str, str]]:
@@ -36,8 +50,9 @@ class FakeGitHub:
     def merge_calls(self) -> list[list[str]]:
         return [c for c in self.calls if c[:2] == ["pr", "merge"]]
 
-    def sha(self, branch: str) -> str:
-        return _git(self.origin, "rev-parse", f"refs/heads/{branch}")
+    def tips(self) -> dict[str, str]:
+        refs = _git(self.origin, "for-each-ref", "--format=%(refname:lstrip=2) %(objectname)", "refs/heads")
+        return dict(line.split(" ") for line in refs.splitlines())
 
     def _find(self, ref: str) -> dict[str, Any] | None:
         if ref.isdigit():
@@ -47,10 +62,11 @@ class FakeGitHub:
     def _view(self, pr: dict[str, Any]) -> dict[str, Any]:
         return {
             "number": pr["number"],
+            "title": pr["title"],
             "state": pr["state"],
             "baseRefName": pr["base"],
             "headRefName": pr["head"],
-            "headRefOid": self.sha(pr["head"]),
+            "headRefOid": self.tips()[pr["head"]],
             "mergeable": self.mergeable,
             "mergeCommit": {"oid": pr["oid"]} if pr["oid"] else None,
             "url": pr["url"],
@@ -58,6 +74,8 @@ class FakeGitHub:
 
     def __call__(self, args: list[str], cwd: str) -> subprocess.CompletedProcess[str]:
         self.calls.append(list(args))
+        if args[0] == "api" and args[1].startswith(COMMITS_API_PREFIX):
+            return self._commit(args)
         handlers = {
             ("pr", "view"): self._pr_view,
             ("pr", "list"): self._pr_list,
@@ -107,6 +125,30 @@ class FakeGitHub:
         }
         return self._done(args, 0, settings)
 
+    def commit_reads(self) -> list[str]:
+        return [
+            c[1].removeprefix(COMMITS_API_PREFIX)
+            for c in self.calls
+            if c[0] == "api" and c[1].startswith(COMMITS_API_PREFIX)
+        ]
+
+    def _stored_commit_message(self, sha: str) -> str | None:
+        if sha in self.commit_messages:
+            return self.commit_messages[sha]
+        log = subprocess.run(
+            ["git", "log", "-1", "--format=%B", sha], cwd=self.origin, check=False, capture_output=True, text=True
+        )
+        return log.stdout.strip() if log.returncode == 0 else None
+
+    def _commit(self, args: list[str]) -> subprocess.CompletedProcess[str]:
+        if self.commit_message_reads_fail:
+            return self._done(args, 1, err="HTTP 502")
+        sha = args[1].removeprefix(COMMITS_API_PREFIX)
+        message = self._stored_commit_message(sha)
+        if message is None:
+            return self._done(args, 1, err="HTTP 422: No commit found")
+        return self._done(args, 0, {"sha": sha, "commit": {"message": message}})
+
     def _merge_method_rejection(self, args: list[str]) -> str | None:
         methods = [flag for flag in ("--merge", "--squash", "--rebase") if flag in args]
         allowed = {"--merge": self.allow_merge_commit is True, "--squash": self.allow_squash_merge is True}
@@ -114,23 +156,29 @@ class FakeGitHub:
             return f"merge method {methods} is not allowed on this repository"
         return None
 
+    def _merge_commit_message(self, args: list[str]) -> str:
+        subject, body = (args[args.index(option) + 1] for option in ("--subject", "--body"))
+        return "\n\n".join(part for part in (subject, body, self.appended_attribution_line) if part)
+
     def _pr_merge(self, args: list[str]) -> subprocess.CompletedProcess[str]:
         pr = self._find(args[2])
         expected = args[args.index("--match-head-commit") + 1] if "--match-head-commit" in args else None
-        if pr is None or pr["state"] != "OPEN" or expected != self.sha(pr["head"]):
+        if pr is None or pr["state"] != "OPEN" or expected != self.tips()[pr["head"]]:
             return self._done(args, 1, err="merge refused by the fake")
         merge_method_rejection = self._merge_method_rejection(args)
         if merge_method_rejection:
             return self._done(args, 1, err=merge_method_rejection)
+        if "--subject" not in args or "--body" not in args:
+            return self._done(args, 1, err="the fake merges only with an explicit subject and body")
+        message = self._merge_commit_message(args)
         work = self.scratch / f"merge-{pr['number']}"
         subprocess.run(["git", "clone", "-q", str(self.origin), str(work)], check=True, capture_output=True)
         _git(work, "checkout", "-q", "-B", pr["base"], f"origin/{pr['base']}")
-        title = f"Merge pull request #{pr['number']}"
         if "--squash" in args:
             _git(work, "merge", "--squash", "-q", f"origin/{pr['head']}")
-            _git(work, "commit", "-q", "-m", f"{title} (squash)")
+            _git(work, "commit", "-q", "-m", message)
         else:
-            _git(work, "merge", "--no-ff", "-q", "-m", title, f"origin/{pr['head']}")
+            _git(work, "merge", "--no-ff", "-q", "-m", message, f"origin/{pr['head']}")
         _git(work, "push", "-q", "origin", f"HEAD:refs/heads/{pr['base']}")
         pr["state"], pr["oid"] = "MERGED", _git(work, "rev-parse", "HEAD")
         return self._done(args, 0)

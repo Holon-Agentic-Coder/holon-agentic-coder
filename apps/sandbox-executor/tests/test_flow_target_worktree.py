@@ -14,11 +14,10 @@ from sandbox_executor.cli.commands import _flow_worktree as flow_worktree
 from sandbox_executor.flow import FlowContext, FlowStage, PipelineEngine, StageResult, StageStatus, save_checkpoint
 from sandbox_executor.git_flow import is_working_tree, target_worktree_problem
 
+from tests.shallow_wrapper_helpers import checked_git
+from tests.worktree_fixtures import assert_flow_siblings
+
 _FLOW_RUNNER_ARGS = ["--agent", "antigravity-agent", "--model", "gemini-3.8-flash-medium", "--dry-run", "--json"]
-
-
-def _git(*args: str, cwd: str | None = None) -> None:
-    subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True)
 
 
 @pytest.fixture
@@ -28,19 +27,19 @@ def repos(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Path]:
     monkeypatch.chdir(outside)
     src = tmp_path / "src_repo"
     src.mkdir()
-    _git("init", "-q", cwd=str(src))
-    _git("config", "user.name", "Hermetic Test", cwd=str(src))
-    _git("config", "user.email", "test@hermetic.local", cwd=str(src))
-    _git("checkout", "-q", "-B", "main", cwd=str(src))
+    checked_git(src, "init", "-q")
+    checked_git(src, "config", "user.name", "Hermetic Test")
+    checked_git(src, "config", "user.email", "test@hermetic.local")
+    checked_git(src, "checkout", "-q", "-B", "main")
     (src / "README.md").write_text("# Hermetic\n", encoding="utf-8")
     (src / "pkg").mkdir()
     (src / "pkg" / "mod.py").write_text("", encoding="utf-8")
-    _git("add", ".", cwd=str(src))
-    _git("commit", "-q", "-m", "Initial commit", cwd=str(src))
+    checked_git(src, "add", ".")
+    checked_git(src, "commit", "-q", "-m", "Initial commit")
     bare = tmp_path / "bare.git"
-    _git("clone", "-q", "--bare", str(src), str(bare))
+    checked_git(tmp_path, "clone", "-q", "--bare", str(src), str(bare))
     attached = tmp_path / "attached"
-    _git("worktree", "add", "-q", "-b", "attached-branch", str(attached), "main", cwd=str(src))
+    checked_git(src, "worktree", "add", "-q", "-b", "attached-branch", str(attached), "main")
     plain = tmp_path / "plain"
     plain.mkdir()
     intent = tmp_path / "intent.json"
@@ -173,10 +172,6 @@ def _run_flow(argv: list[str]) -> tuple[list[tuple[tuple[Any, ...], dict[str, An
     return pipeline_calls, exit_codes, stderr.getvalue()
 
 
-def _flow_siblings(path: Path) -> list[str]:
-    return sorted(p.name for p in path.parent.iterdir() if p.name.startswith("flow-"))
-
-
 def _write_checkpoint(repos: dict[str, Path], target_worktree: Path) -> Path:
     checkpoint = repos["root"] / "checkpoint.json"
     ctx = FlowContext(target_worktree=str(target_worktree), intent_data={"slug": "wt-check", "target_branch": "main"})
@@ -195,7 +190,7 @@ def test_flow_rejects_plain_non_git_target_worktree(repos: dict[str, Path]) -> N
     assert pipeline_calls == []
     assert f"Target worktree '{plain}' is not inside a git working tree" in stderr
     assert "git worktree add" in stderr
-    assert _flow_siblings(plain) == []
+    assert_flow_siblings(plain.parent)
 
 
 def test_flow_rejects_deleted_target_worktree(repos: dict[str, Path]) -> None:
@@ -209,7 +204,7 @@ def test_flow_rejects_deleted_target_worktree(repos: dict[str, Path]) -> None:
     assert pipeline_calls == []
     assert "does not exist" in stderr
     assert "git worktree add" in stderr
-    assert _flow_siblings(deleted) == []
+    assert_flow_siblings(deleted.parent)
 
 
 def _worktree_names(repo: Path) -> list[str]:
@@ -232,7 +227,7 @@ def test_flow_rejects_deleted_target_worktree_with_cwd_inside_a_repo(
     assert exit_codes == [1]
     assert pipeline_calls == []
     assert f"Target worktree '{deleted}' does not exist" in stderr
-    assert _flow_siblings(deleted) == []
+    assert_flow_siblings(deleted.parent)
     assert _worktree_names(repos["src"]) == before
 
 
@@ -309,7 +304,7 @@ def test_flow_checkpoint_resume_rejects_non_worktree_target(
     assert pipeline_calls == []
     assert f"Checkpoint '{checkpoint}' target_worktree '{target}'" in stderr
     assert "pass --target-worktree to resume against a different attached worktree" in stderr
-    assert _flow_siblings(target) == []
+    assert_flow_siblings(target.parent)
 
 
 def test_flow_checkpoint_resume_accepts_explicit_valid_target_worktree(repos: dict[str, Path]) -> None:

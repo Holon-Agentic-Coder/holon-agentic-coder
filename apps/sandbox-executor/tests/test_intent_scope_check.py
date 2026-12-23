@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import subprocess
 from pathlib import Path
 
 import pytest
@@ -18,6 +17,8 @@ from sandbox_executor.intent_scope_check import (
 )
 from sandbox_executor.intent_scope_graph import imported_modules, module_name
 
+from tests.shallow_wrapper_helpers import checked_git
+
 _LAYOUT = {
     "src/pkg/__init__.py": "",
     "src/pkg/core.py": "def thing():\n    return 1\n",
@@ -27,19 +28,15 @@ _LAYOUT = {
 }
 
 
-def _git(repo: Path, *args: str) -> str:
-    return subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, text=True).stdout
-
-
 def _commit(repo: Path, message: str) -> None:
-    _git(repo, "add", "-A")
-    _git(repo, "commit", "-q", "-m", message)
+    checked_git(repo, "add", "-A")
+    checked_git(repo, "commit", "-q", "-m", message)
 
 
 def _make_repo(tmp_path: Path, overrides: dict[str, str] | None = None) -> Path:
     repo = tmp_path / "repo"
     repo.mkdir()
-    _git(repo, "init", "-b", "main", "-q")
+    checked_git(repo, "init", "-b", "main", "-q")
     for rel, text in {**_LAYOUT, **(overrides or {})}.items():
         (repo / rel).parent.mkdir(parents=True, exist_ok=True)
         (repo / rel).write_text(text, encoding="utf-8")
@@ -125,7 +122,7 @@ def test_bookkeeping_partner_is_never_proposed(tmp_path: Path) -> None:
 def test_repository_without_history_proposes_nothing(tmp_path: Path) -> None:
     repo = tmp_path / "empty"
     repo.mkdir()
-    _git(repo, "init", "-b", "main", "-q")
+    checked_git(repo, "init", "-b", "main", "-q")
     report = _check(repo, ["new: src/a.py"])
     assert (report.missing, report.proposed) == ([], [])
 
@@ -246,10 +243,6 @@ def test_loaded_payload_text_fields_are_checked(tmp_path: Path) -> None:
     assert find_references(render_text(report)) == []
 
 
-def _lines_text(count: int) -> str:
-    return "".join(f"X_{idx} = {idx}\n" for idx in range(count))
-
-
 @pytest.mark.parametrize(
     ("scope_entry", "existing_files", "expected"),
     [
@@ -338,9 +331,9 @@ def test_module_budget_headroom_warnings_respect_default_override_and_boundaries
         tmp_path,
         {
             "holon-config/hygiene/module_budgets.json": budget_config,
-            "src/pkg/near_default.py": _lines_text(311),
-            "src/pkg/ok_default.py": _lines_text(310),
-            "src/pkg/big.py": _lines_text(461),
+            "src/pkg/near_default.py": "X = 0\n" * 311,
+            "src/pkg/ok_default.py": "X = 0\n" * 310,
+            "src/pkg/big.py": "X = 0\n" * 461,
         },
     )
     near_report = _check(repo, ["src/pkg/near_default.py"], ["near_default.py is updated"])
@@ -358,19 +351,19 @@ def test_module_budget_headroom_warnings_respect_default_override_and_boundaries
     assert "461/500" in override_near.warnings[0]
     assert "39 lines headroom" in override_near.warnings[0]
 
-    (repo / "src/pkg/big.py").write_text(_lines_text(460), encoding="utf-8")
+    (repo / "src/pkg/big.py").write_text("X = 0\n" * 460, encoding="utf-8")
     assert _check(repo, ["src/pkg/big.py"], ["big.py is updated"]).warnings == []
     assert _check(repo, ["src/pkg/brand_new.py (new)"], ["brand_new.py is created"]).warnings == []
 
 
 def test_module_budget_headroom_warning_skipped_without_budget_file(tmp_path: Path) -> None:
-    repo = _make_repo(tmp_path, {"src/pkg/near_default.py": _lines_text(340)})
+    repo = _make_repo(tmp_path, {"src/pkg/near_default.py": "X = 0\n" * 340})
     assert _check(repo, ["src/pkg/near_default.py"], ["near_default.py is updated"]).warnings == []
 
 
 @pytest.mark.parametrize(("line_total", "expects_warning"), [(900, True), (899, False)])
 def test_test_file_headroom_warning_boundary(tmp_path: Path, line_total: int, expects_warning: bool) -> None:
-    repo = _make_repo(tmp_path, {"tests/test_large.py": _lines_text(line_total)})
+    repo = _make_repo(tmp_path, {"tests/test_large.py": "X = 0\n" * line_total})
     report = _check(repo, ["tests/test_large.py"], ["test_large.py is updated"])
     if expects_warning:
         assert len(report.warnings) == 1
@@ -472,7 +465,7 @@ def test_proposals_are_ranked_by_evidence_tier_and_path(tmp_path: Path) -> None:
 def _make_fanout_repo(tmp_path: Path, name: str, test_count: int) -> Path:
     repo = tmp_path / name
     repo.mkdir()
-    _git(repo, "init", "-b", "main", "-q")
+    checked_git(repo, "init", "-b", "main", "-q")
     for rel, text in {
         "src/pkg/core.py": "def thing():\n    return 1\n",
         "src/pkg/__init__.py": "from .core import thing\n",

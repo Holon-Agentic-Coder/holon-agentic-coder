@@ -32,14 +32,6 @@ FORBIDDEN_TEXT_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
 )
 
 
-def is_historical(path: str) -> bool:
-    return path.startswith(HISTORICAL_PREFIXES)
-
-
-def is_allowlisted(path: str, line: str) -> bool:
-    return any(path == allowed_path and line == allowed_line for allowed_path, allowed_line, _ in ALLOWLIST)
-
-
 def find_path_violation(path: str) -> str | None:
     top = path.split("/", 1)[0]
     if top in FORBIDDEN_DIRS:
@@ -48,11 +40,11 @@ def find_path_violation(path: str) -> str | None:
 
 
 def find_hygiene_violations(path: str, text: str) -> list[str]:
-    if is_historical(path):
+    if path.startswith(HISTORICAL_PREFIXES):
         return []
     violations = []
     for line_no, line in enumerate(text.splitlines(), start=1):
-        if is_allowlisted(path, line):
+        if any((path, line) == (allowed_path, allowed_line) for allowed_path, allowed_line, _ in ALLOWLIST):
             continue
         violations.extend(
             f"{path}:{line_no}: {reason}" for pattern, reason in FORBIDDEN_TEXT_PATTERNS if pattern.search(line)
@@ -80,7 +72,7 @@ def test_tracked_tree_has_no_hygiene_violations() -> None:
         pytest.skip("the working tree is not a git checkout, so there is no tracked-file list to scan")
     violations: list[str] = []
     for path in _tracked_files():
-        if is_historical(path):
+        if path.startswith(HISTORICAL_PREFIXES):
             continue
         path_violation = find_path_violation(path)
         if path_violation:

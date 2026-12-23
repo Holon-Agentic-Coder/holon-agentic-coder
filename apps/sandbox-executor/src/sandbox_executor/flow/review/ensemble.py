@@ -23,6 +23,7 @@ from sandbox_executor.flow.review.pre_resolver_scope_filter import render_touch_
 from sandbox_executor.flow.review.records import _attach_transported_detail
 from sandbox_executor.flow.review.selective_rereview import SelectiveRereviewPlan, merge_selective_results
 from sandbox_executor.flow.review.verdict import render_all_reviewer_verdicts
+from sandbox_executor.intent_scope_bound import intent_scope_bound
 from sandbox_executor.quota_park import read_quota_stop
 from sandbox_executor.redaction import redact_agent_secrets
 from sandbox_executor.review_ensemble import (
@@ -97,12 +98,11 @@ def _touch_set_boundary_section(context: FlowContext, head_sha: str) -> str | No
     # why: lazy import keeps entrypoint.review_loop from loading flow.stages at import time.
     from sandbox_executor.flow.stages.touch_set_guard import _resolve_effective_touch_set
 
-    scope = (context.intent_data or {}).get("scope")
     try:
         touch_set = _resolve_effective_touch_set(context, head_ref=head_sha)
     except (RuntimeError, OSError):
         return None
-    return render_touch_set_prompt_section(touch_set, scope if isinstance(scope, list) else None)
+    return render_touch_set_prompt_section(touch_set, intent_scope_bound(context.intent_data))
 
 
 def _with_touch_set_boundary(request: ReviewRequest | None, context: FlowContext) -> ReviewRequest | None:

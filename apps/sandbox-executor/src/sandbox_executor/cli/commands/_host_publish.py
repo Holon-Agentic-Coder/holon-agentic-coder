@@ -4,7 +4,7 @@ import os
 import re
 
 from sandbox_executor import git_flow, git_flow_worktrees
-from sandbox_executor.flow.host_remote import HostRemoteError, fetch_base, push_branch
+from sandbox_executor.flow.host_remote import HostRemoteError, fetch_base, push_commit
 from sandbox_executor.git import run_git
 
 _HOLON_BRANCH_PREFIX_RE = re.compile(r"I-\d+-")
@@ -35,7 +35,7 @@ def push_checked_out_branch(worktree: str) -> str:
             f"branch '{checked_out_branch_name}' checked out in '{worktree}' is not an I-/P-/E- branch; not pushing it"
         )
     try:
-        push_branch(worktree, checked_out_branch_name)
+        push_commit(worktree, f"refs/heads/{checked_out_branch_name}", checked_out_branch_name)
     except HostRemoteError as exc:
         raise RuntimeError(str(exc)) from exc
     return checked_out_branch_name

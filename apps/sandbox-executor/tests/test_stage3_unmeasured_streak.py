@@ -7,7 +7,6 @@ from typing import Any
 from scripts.check_stage3_unmeasured_streak import (
     load_execution_rows,
     main,
-    rows_oldest_first,
     stage_3_execution_rows,
     trailing_unmeasured_streak,
 )
@@ -122,8 +121,10 @@ def test_stage_3_execution_rows_keeps_only_stage_3_source() -> None:
     assert kept == [stage_3_row("2026-12-01T00:00:00.000000Z", 1.0)]
 
 
-def test_rows_oldest_first_sorts_by_created_at() -> None:
-    ordered = rows_oldest_first(
-        [stage_3_row("2026-12-02T00:00:00.000000Z", 1.0), stage_3_row("2026-12-01T00:00:00.000000Z", 1.0)]
-    )
-    assert [row["created_at"] for row in ordered] == ["2026-12-01T00:00:00.000000Z", "2026-12-02T00:00:00.000000Z"]
+def test_streak_over_newest_first_rows_stops_at_the_older_measured_row() -> None:
+    rows = [
+        {**stage_3_row("2026-12-02T00:00:00.000000Z", None), "execution_id": "newest"},
+        {"execution_id": "legacy action row"},
+        {**stage_3_row("2026-12-01T00:00:00.000000Z", 1.0), "execution_id": "older"},
+    ]
+    assert trailing_unmeasured_streak(rows) == 1

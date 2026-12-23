@@ -7,6 +7,7 @@ import socket
 import socketserver
 import threading
 from collections.abc import Iterator, Mapping
+from dataclasses import asdict, dataclass
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from typing import Any, cast
@@ -20,6 +21,21 @@ DEFAULT_READ_SOCKET = "~/.holon/event-hub.sock"
 DEFAULT_CTL_SOCKET = "~/.holon/event-hub-ctl.sock"
 
 _CONTROL_PATHS = frozenset({"/watch", "/unwatch", "/refresh", "/shutdown"})
+
+
+@dataclass(frozen=True)
+class HubEndpoint:
+    path: str
+    control: bool = False
+    fields: tuple[str, ...] = ()
+
+
+BOARD = HubEndpoint("/board", fields=("repo",))
+HEALTH = HubEndpoint("/health")
+WATCH = HubEndpoint("/watch", control=True, fields=("repo", "pr"))
+UNWATCH = HubEndpoint("/unwatch", control=True, fields=("repo", "pr"))
+UPDATE_BOARD = HubEndpoint("/board", control=True, fields=("repo", "snapshot"))
+SHUTDOWN = HubEndpoint("/shutdown", control=True)
 
 
 class EventHubClientError(RuntimeError):
@@ -59,10 +75,6 @@ def _parse_error_message(raw_body: bytes, status: int) -> str:
     return f"event hub request failed with HTTP {status}"
 
 
-def _is_int(value: Any) -> bool:
-    return isinstance(value, int) and not isinstance(value, bool)
-
-
 def _q(params: Mapping[str, list[str]], key: str) -> str | None:
     raw = params.get(key, [None])[0]
     return raw if raw not in (None, "") else None
@@ -77,9 +89,6 @@ class UnixHubServer(socketserver.ThreadingUnixStreamServer):
 
 
 class _HubHandler(BaseHTTPRequestHandler):
-    def _hub(self) -> UnixHubServer:
-        return cast(UnixHubServer, self.server)
-
     def log_message(self, format: str, *args: Any) -> None:
         del format, args
         logger.debug("event_hub_http method=%s path=%s", self.command, self.path)
@@ -102,15 +111,15 @@ class _HubHandler(BaseHTTPRequestHandler):
 
     def _get_open_prs(self, params: Mapping[str, list[str]]) -> None:
         repo = _q(params, "repo")
-        snap = self._hub().daemon.store.get_open_prs(repo)
+        snap = cast(UnixHubServer, self.server).daemon.store.get_open_prs(repo)
         self._send_json(200, snap.to_dict() if snap else {"repo": repo, "prs": [], "files_by_pr": {}})
 
     def _get_board(self, params: Mapping[str, list[str]]) -> None:
-        snap = self._hub().daemon.store.get_board_snapshot(_q(params, "repo"))
+        snap = cast(UnixHubServer, self.server).daemon.store.get_board_snapshot(_q(params, "repo"))
         self._send_json(200, snap.to_dict()) if snap else self._send_json(404, {"error": "not found"})
 
     def do_GET(self) -> None:
-        if not self._hub().read_only:
+        if not cast(UnixHubServer, self.server).read_only:
             self._reject()
             return
         parsed = urlparse(self.path)
@@ -122,7 +131,7 @@ class _HubHandler(BaseHTTPRequestHandler):
             self._handle_pr_or_wait(path[4:], params, is_wait=False)
             return
         routes = {
-            "/health": lambda p: self._send_json(200, self._hub().daemon.health()),
+            "/health": lambda p: self._send_json(200, cast(UnixHubServer, self.server).daemon.health()),
             "/open-prs": self._get_open_prs,
             "/board": self._get_board,
             "/events/wait": lambda p: self._handle_pr_or_wait("", p, is_wait=True),
@@ -134,8 +143,10 @@ class _HubHandler(BaseHTTPRequestHandler):
     def _handle_pr_or_wait(self, pr_part: str, params: Mapping[str, list[str]], *, is_wait: bool) -> None:
         try:
             if not is_wait:
-                snap = self._hub().daemon.store.get_pr_snapshot(int(pr_part), repo=_q(params, "repo"))
-                self._send_json(200, snap.to_dict()) if snap else self._send_json(404, {"error": "pr not found"})
+                snap = cast(UnixHubServer, self.server).daemon.store.get_pr_snapshot(
+                    int(pr_part), repo=_q(params, "repo")
+                )
+                self._send_json(200, asdict(snap)) if snap else self._send_json(404, {"error": "pr not found"})
                 return
             raw_pr, raw_since, raw_timeout = _q(params, "pr"), _q(params, "since"), _q(params, "timeout")
             if raw_pr is None:
@@ -147,7 +158,7 @@ class _HubHandler(BaseHTTPRequestHandler):
                 since_seq=int(raw_since) if raw_since is not None else None,
                 repo=_q(params, "repo"),
             )
-            self._send_json(200, self._hub().daemon.store.wait_for_condition(query))
+            self._send_json(200, cast(UnixHubServer, self.server).daemon.store.wait_for_condition(query))
         except ValueError as exc:
             self._send_json(400, {"error": str(exc)})
 
@@ -158,7 +169,7 @@ class _HubHandler(BaseHTTPRequestHandler):
         except ValueError:
             self._send_json(400, {"error": "invalid stream parameters"})
             return
-        repo, store = _q(params, "repo"), self._hub().daemon.store
+        repo, store = _q(params, "repo"), cast(UnixHubServer, self.server).daemon.store
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.send_header("Cache-Control", "no-cache")
@@ -173,14 +184,14 @@ class _HubHandler(BaseHTTPRequestHandler):
                     self.wfile.flush()
                     continue
                 for ev in events:
-                    self.wfile.write(f"id: {ev.seq}\ndata: {json.dumps(ev.to_dict())}\n\n".encode())
+                    self.wfile.write(f"id: {ev.seq}\ndata: {json.dumps(asdict(ev))}\n\n".encode())
                     self.wfile.flush()
                     cursor = ev.seq
         except (BrokenPipeError, ConnectionResetError, OSError):
             logger.debug("event_hub_sse_disconnected")
 
     def do_POST(self) -> None:
-        if self._hub().read_only:
+        if cast(UnixHubServer, self.server).read_only:
             self._reject()
             return
         try:
@@ -198,10 +209,10 @@ class _HubHandler(BaseHTTPRequestHandler):
             self._send_json(400, {"error": str(exc)})
 
     def _dispatch_control(self, path: str, body: dict[str, Any]) -> None:
-        daemon, repo = self._hub().daemon, body.get("repo")
+        daemon, repo, pr = cast(UnixHubServer, self.server).daemon, body.get("repo"), body.get("pr")
+        pr_is_int = isinstance(pr, int) and not isinstance(pr, bool)
         if path in ("/watch", "/unwatch"):
-            pr = body.get("pr")
-            if not isinstance(repo, str) or not _is_int(pr):
+            if not isinstance(repo, str) or not pr_is_int:
                 self._send_json(400, {"error": "repo (str) and pr (int) are required"})
                 return
             self._send_json(200, daemon.watch(repo, pr) if path == "/watch" else daemon.unwatch(repo, pr))
@@ -212,8 +223,8 @@ class _HubHandler(BaseHTTPRequestHandler):
                 return
             self._send_json(200, daemon.update_board(repo, snap))
         elif path == "/refresh":
-            pr = body.get("pr") if _is_int(body.get("pr")) else None
-            self._send_json(200, daemon.refresh(repo=repo if isinstance(repo, str) else None, pr_number=pr))
+            pr_number = pr if pr_is_int else None
+            self._send_json(200, daemon.refresh(repo=repo if isinstance(repo, str) else None, pr_number=pr_number))
         elif path == "/shutdown":
             self._send_json(200, {"shutting_down": True})
             # why: stopping the control server synchronously inside its request handler would deadlock shutdown().
@@ -260,8 +271,9 @@ class EventHubClient:
             raise EventHubClientError("expected JSON object from event hub", status=resp.status)
         return decoded
 
-    def get_pr(self, pr_number: int, repo: str | None = None) -> dict[str, Any]:
-        return self._request_json(self._read_socket, "GET", f"/pr/{pr_number}{_build_query({'repo': repo})}")
+    def read_prs(self, pr_number: int | None = None, *, repo: str | None = None) -> dict[str, Any]:
+        path = "/open-prs" if pr_number is None else f"/pr/{pr_number}"
+        return self._request_json(self._read_socket, "GET", f"{path}{_build_query({'repo': repo})}")
 
     def wait_pr(
         self,
@@ -323,27 +335,13 @@ class EventHubClient:
                     yield decoded
                     count += 1
 
-    def list_open_prs(self, repo: str | None = None) -> dict[str, Any]:
-        return self._request_json(self._read_socket, "GET", f"/open-prs{_build_query({'repo': repo})}")
-
-    def get_board(self, repo: str | None = None) -> dict[str, Any]:
-        return self._request_json(self._read_socket, "GET", f"/board{_build_query({'repo': repo})}")
-
-    def get_health(self) -> dict[str, Any]:
-        return self._request_json(self._read_socket, "GET", "/health")
-
-    def watch(self, repo: str, pr_number: int) -> dict[str, Any]:
-        return self._request_json(self._ctl_socket, "POST", "/watch", body={"repo": repo, "pr": pr_number})
-
-    def unwatch(self, repo: str, pr_number: int) -> dict[str, Any]:
-        return self._request_json(self._ctl_socket, "POST", "/unwatch", body={"repo": repo, "pr": pr_number})
-
-    def update_board(self, repo: str, snapshot: Mapping[str, Any]) -> dict[str, Any]:
-        return self._request_json(self._ctl_socket, "POST", "/board", body={"repo": repo, "snapshot": dict(snapshot)})
+    def call(self, endpoint: HubEndpoint, **params: Any) -> dict[str, Any]:
+        if params.keys() != set(endpoint.fields):
+            raise TypeError(f"{endpoint.path} takes parameters {sorted(endpoint.fields)}, got {sorted(params)}")
+        if endpoint.control:
+            return self._request_json(self._ctl_socket, "POST", endpoint.path, body=params)
+        return self._request_json(self._read_socket, "GET", f"{endpoint.path}{_build_query(params)}")
 
     def refresh(self, repo: str | None = None, pr_number: int | None = None) -> dict[str, Any]:
         body = {k: v for k, v in (("repo", repo), ("pr", pr_number)) if v is not None}
         return self._request_json(self._ctl_socket, "POST", "/refresh", body=body)
-
-    def shutdown(self) -> dict[str, Any]:
-        return self._request_json(self._ctl_socket, "POST", "/shutdown", body={})

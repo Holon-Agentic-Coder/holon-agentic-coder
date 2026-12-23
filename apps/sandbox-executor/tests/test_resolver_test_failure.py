@@ -1,4 +1,5 @@
 import subprocess
+from functools import partial
 from pathlib import Path
 
 from sandbox_executor.entrypoint import resolver_test_failure, review_loop, test_failure_classify
@@ -87,9 +88,7 @@ def test_the_default_serial_rerun_runs_serial_pytest_under_the_frozen_env(tmp_pa
         launches.append((argv, cwd, dict(env)))
         return subprocess.CompletedProcess(argv, 0, stdout="1 passed in 0.1s", stderr="")
 
-    def recorded_rerun(failing_ids, env, cwd):
-        return test_failure_classify.run_failing_ids(failing_ids, env, cwd, session)
-
+    recorded_rerun = partial(test_failure_classify.run_failing_ids, session=session)
     monkeypatch.setattr(resolver_test_failure, "run_failing_ids", recorded_rerun)
 
     result = resolver_test_failure._default_resolver_serial_rerun(str(tmp_path), (ALPHA,))

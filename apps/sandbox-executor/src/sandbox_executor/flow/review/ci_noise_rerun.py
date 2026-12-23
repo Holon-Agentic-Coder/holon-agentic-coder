@@ -53,10 +53,6 @@ class _Routing:
     lookup: DetailLookup
 
 
-def _detail_lookup_of(inputs: CiInspectionInputs) -> DetailLookup:
-    return inputs.detail_lookup or gh_detail_lookup(inputs.repo_dir, inputs.proxy_env)
-
-
 def _classes_by_run(runs: Sequence[FailedRun], lookup: DetailLookup) -> list[ClassifiedRun]:
     # why: fail safe as classify_ci_failure is: too many or unidentified runs are never assumed noise
     if len(runs) > MAX_JOBS_DESCRIBED or any(run.run_id is None for run in runs):
@@ -314,7 +310,7 @@ def _route_approved(
     if not runs:
         retire_baseline_block(context)
         return ci
-    lookup = _detail_lookup_of(inputs)
+    lookup = inputs.detail_lookup or gh_detail_lookup(inputs.repo_dir, inputs.proxy_env)
     if (recovered := _rerun_budget_label_hygiene(context, inputs, head, runs, lookup)) is not None:
         if recovered.ci_green is not False:
             return recovered
@@ -341,7 +337,8 @@ def rerun_noise_once(
         return ci
     baseline = baseline or BaselineSeams(proxy_env=inputs.proxy_env)
     if inputs.reviewer_objected:
-        classes = _classes_by_run(runs, _detail_lookup_of(inputs))
+        lookup = inputs.detail_lookup or gh_detail_lookup(inputs.repo_dir, inputs.proxy_env)
+        classes = _classes_by_run(runs, lookup)
         dropped = _without_timing_finding(
             context, ci, head, classes, rerun=lambda: _rerun_noise_beside_defects(context, inputs, head, classes)
         )

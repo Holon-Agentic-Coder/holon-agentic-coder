@@ -18,6 +18,7 @@ from sandbox_executor.flow.github.approval_invalidation import CommentRecord
 from sandbox_executor.flow.review.conflict_merge import _merge_target_ledger_only
 from sandbox_executor.ref_names import calibration_branch
 
+from tests.flow.helpers import _append_jsonl
 from tests.repo_templates import copy_template, shared_template
 
 SYNC_EXEC = "I-1-x/P-2-y/E-3-z/_"
@@ -220,14 +221,27 @@ def build_clean_merge_repos(root: Path) -> SimpleNamespace:
     return SimpleNamespace(repos=repos, evaluated=evaluated)
 
 
+def patch_stage5_calibration(
+    monkeypatch: pytest.MonkeyPatch,
+    calibrate: Callable[..., Any],
+    promote: Callable[..., Any] | None = None,
+    action_id: str = "ACT-RECON-1",
+) -> None:
+    stage = "sandbox_executor.flow.stages.calibrate"
+    row = {"entry_type": "action", "action_id": action_id}
+    monkeypatch.setattr(f"{stage}.run_calibrate", calibrate)
+    monkeypatch.setattr(f"{stage}.reconcile_records", lambda **kwargs: _append_jsonl(Path(kwargs["ledger_path"]), row))
+    if promote is not None:
+        monkeypatch.setattr(f"{stage}.promote_pending_candidates", promote)
+
+
 class FakeThread:
     def __init__(self, *bodies: str) -> None:
         self.records = [CommentRecord(f"IC_{n}", body) for n, body in enumerate(bodies)]
         self.posted: list[str] = []
         self.edits: list[tuple[str, str]] = []
-
-    def comments(self, pr_number: str) -> list[CommentRecord]:
-        return list(self.records)
+        self.comments = lambda pr_number: list(self.records)
+        self.seams = RerunSeams(comments=self.comments, poster=self.poster, editor=self.editor)
 
     def poster(self, pr_number: str, body: str) -> bool:
         self.posted.append(body)
@@ -241,9 +255,6 @@ class FakeThread:
         self.edits.append((comment_id, body))
         self.records[index] = CommentRecord(comment_id, body)
         return True
-
-    def seams(self) -> RerunSeams:
-        return RerunSeams(comments=self.comments, poster=self.poster, editor=self.editor)
 
     def stale_bodies(self) -> list[str]:
         return [record.body for record in self.records if STALE_MARKER_FAMILY in record.body]

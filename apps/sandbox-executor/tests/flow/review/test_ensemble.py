@@ -10,7 +10,7 @@ from sandbox_executor.flow import (
     StageStatus,
     run_review_loop,
 )
-from sandbox_executor.flow.review.ensemble import _semantic_pr_text
+from sandbox_executor.flow.review.ensemble import _semantic_pr_text, _touch_set_boundary_section
 from sandbox_executor.review_report import collect_review_data
 from sandbox_executor.review_target import ReviewTarget
 
@@ -198,3 +198,14 @@ def test_semantic_pr_text_prefers_the_plan_payload_runner(tmp_path):
     _, body = _semantic_pr_text(ctx)
     assert "- **Agent:** `plan-agent`" in body.splitlines()
     assert "- **Model:** `plan-model`" in body.splitlines()
+
+
+def test_the_touch_set_boundary_lists_the_root_scope_of_a_sub_intent(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        "sandbox_executor.flow.stages.touch_set_guard._resolve_effective_touch_set", lambda *_a, **_k: None
+    )
+    ctx = FlowContext(repo_dir=str(tmp_path), intent_data={"root_scope": ["src/root_only.py"]})
+
+    section = _touch_set_boundary_section(ctx, "HEAD")
+
+    assert section is not None and "- `src/root_only.py`" in section

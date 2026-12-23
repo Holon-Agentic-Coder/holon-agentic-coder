@@ -17,18 +17,11 @@ LEDGER_DIR_PARTS = ("holon-knowledge", "ledger")
 MARKDOWN_DIRS = ("plans", "executions")
 
 
-def _has_marker_lines(lines: Sequence[str]) -> bool:
-    return any(line.startswith(GIT_MARKERS) for line in lines)
-
-
-def _marker_lines_are_unambiguous(lines: list[str]) -> bool:
-    # why: a setext rule in content mimics a second separator, so a doubled marker line must escalate
-    return all(sum(line.startswith(m) for line in lines) <= 1 for m in GIT_MARKERS)
-
-
 def _split_conflict_sides(content: str) -> tuple[list[str], list[str]] | None:
     lines = content.splitlines(keepends=True)
-    if any(line.startswith(DIFF3_MARKER) for line in lines) or not _marker_lines_are_unambiguous(lines):
+    # why: a setext rule in content mimics a second separator, so a doubled marker line must escalate
+    marker_lines_are_unambiguous = all(sum(line.startswith(m) for line in lines) <= 1 for m in GIT_MARKERS)
+    if any(line.startswith(DIFF3_MARKER) for line in lines) or not marker_lines_are_unambiguous:
         return None
     ours: list[str] = []
     theirs: list[str] = []
@@ -72,7 +65,7 @@ def _is_pure_append(side: list[str], base: list[str]) -> bool:
 
 def _write_settled(repo_dir: str, rel_path: str, lines: list[str]) -> bool:
     text = "".join(lines)
-    if _has_marker_lines(text.splitlines()):
+    if any(line.startswith(GIT_MARKERS) for line in text.splitlines()):
         return False
     try:
         (Path(repo_dir) / rel_path).write_text(text, encoding="utf-8")
@@ -135,7 +128,7 @@ def _lockfile_bytes(repo_dir: str) -> bytes:
 
 def _lockfile_is_settled(repo_dir: str) -> bool:
     text = _lockfile_bytes(repo_dir).decode("utf-8", errors="replace")
-    return bool(text) and not _has_marker_lines(text.splitlines())
+    return bool(text) and not any(line.startswith(GIT_MARKERS) for line in text.splitlines())
 
 
 # why: UV_FROZEN forbids uv from rewriting uv.lock, which is the exact rewrite this resolver must perform
@@ -172,16 +165,12 @@ def _is_ledger_path(posix_path: str) -> bool:
     return len(parts) == 3 or parts[2] == "pending"
 
 
-def _is_markdown_path(posix_path: str) -> bool:
-    return posix_path.split("/")[0] in MARKDOWN_DIRS and posix_path.endswith(".md")
-
-
 def _mechanical_resolver(posix_path: str) -> MechanicalResolver | None:
     if posix_path == LOCK_FILE:
         return _resolve_lockfile
     if _is_ledger_path(posix_path):
         return _resolve_ledger
-    if _is_markdown_path(posix_path):
+    if posix_path.split("/")[0] in MARKDOWN_DIRS and posix_path.endswith(".md"):
         return _resolve_markdown
     return None
 

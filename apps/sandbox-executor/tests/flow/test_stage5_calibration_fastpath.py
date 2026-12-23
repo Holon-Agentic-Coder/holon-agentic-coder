@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import subprocess
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -20,6 +19,7 @@ from sandbox_executor.ledger import read_merged_rows_at_ref
 from sandbox_executor.ref_names import calibration_branch
 
 from tests.calibrate_scenarios import own_copy, run_guarded_template
+from tests.shallow_wrapper_helpers import checked_git
 
 EXEC = "I-1-x/P-2-y/E-3-z/_"
 CALIBRATED = calibration_branch(EXEC)
@@ -34,10 +34,6 @@ class _FixedDatetime(datetime):
     @classmethod
     def now(cls, tz: Any = None) -> datetime:
         return FIXED_NOW if tz is not None else FIXED_NOW.replace(tzinfo=None)
-
-
-def _git(cwd: Path, *args: str) -> str:
-    return subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, check=True).stdout.strip()
 
 
 def _seed_rows() -> list[dict[str, Any]]:
@@ -75,29 +71,29 @@ def _seed_rows() -> list[dict[str, Any]]:
 def _make_repo(root: Path) -> SimpleNamespace:
     origin, host = root / "origin.git", root / "host"
     root.mkdir(parents=True, exist_ok=True)
-    _git(root, "init", "-q", "--bare", "-b", "main", str(origin))
-    _git(root, "clone", "-q", str(origin), str(host))
-    _git(host, "checkout", "-qb", "main")
+    checked_git(root, "init", "-q", "--bare", "-b", "main", str(origin))
+    checked_git(root, "clone", "-q", str(origin), str(host))
+    checked_git(host, "checkout", "-qb", "main")
     (host / ".gitignore").write_text("holon-knowledge/.index/\n")
-    _git(host, "add", ".gitignore")
-    _git(host, "commit", "-qm", "base")
-    _git(host, "push", "-q", "origin", "main")
-    _git(host, "checkout", "-qb", EXEC)
+    checked_git(host, "add", ".gitignore")
+    checked_git(host, "commit", "-qm", "base")
+    checked_git(host, "push", "-q", "origin", "main")
+    checked_git(host, "checkout", "-qb", EXEC)
     plan = host / "plans/I-1-x/P-2-y.md"
     plan.parent.mkdir(parents=True)
     plan.write_text("# Plan P-2-y\n\n| metric | value |\n| --- | --- |\n| p_success_pred | 0.8 |\n")
     ledger = host / LEDGER_REL
     ledger.parent.mkdir(parents=True)
     ledger.write_text("".join(json.dumps(row) + "\n" for row in _seed_rows()))
-    _git(host, "add", "plans", LEDGER_REL)
-    _git(host, "commit", "-qm", "execution")
-    _git(host, "push", "-q", "origin", EXEC)
-    _git(host, "checkout", "-qb", "operator-work", "main")
-    _git(host, "checkout", "-q", EXEC, "--", LEDGER_REL)
+    checked_git(host, "add", "plans", LEDGER_REL)
+    checked_git(host, "commit", "-qm", "execution")
+    checked_git(host, "push", "-q", "origin", EXEC)
+    checked_git(host, "checkout", "-qb", "operator-work", "main")
+    checked_git(host, "checkout", "-q", EXEC, "--", LEDGER_REL)
     ActionIndexDatabase(db_path=str(host / DB_REL)).sync_ledger(str(ledger))
-    _git(host, "rm", "-q", "--cached", LEDGER_REL)
+    checked_git(host, "rm", "-q", "--cached", LEDGER_REL)
     ledger.unlink()
-    return SimpleNamespace(origin=origin, host=host, exec_sha=_git(host, "rev-parse", EXEC))
+    return SimpleNamespace(origin=origin, host=host, exec_sha=checked_git(host, "rev-parse", EXEC))
 
 
 def _own_repo(template: SimpleNamespace, target: Path) -> SimpleNamespace:
@@ -145,6 +141,7 @@ def _mechanical_context(repo_dir: str, *, intent_data: dict[str, Any], dispatche
 def _run_calibrate_hermetic(ctx: FlowContext, monkeypatch: pytest.MonkeyPatch) -> StageResult:
     monkeypatch.setattr(calibrate_stage_module, "sync_before_calibration", lambda *args, **kwargs: None)
     monkeypatch.setattr(calibrate_stage_module, "check_final_head_ci", lambda *args, **kwargs: {"state": "success"})
+    monkeypatch.setattr(calibration_run_module, "format_calibration_report", lambda *args, **kwargs: None)
     return run_calibrate_stage(ctx)
 
 
@@ -152,18 +149,11 @@ def _strip_volatile(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [{k: v for k, v in row.items() if k not in VOLATILE_KEYS} for row in rows]
 
 
-def _calibrated_subjects(repo: SimpleNamespace) -> list[str]:
-    return _git(repo.host, "log", "--reverse", "--format=%s", f"{repo.exec_sha}..refs/heads/{CALIBRATED}").splitlines()
-
-
 def _knowledge_files(repo: SimpleNamespace) -> list[str]:
-    tree = _git(repo.host, "ls-tree", "-r", "--name-only", CALIBRATED, "holon-knowledge/kb", "holon-knowledge/wisdom")
+    tree = checked_git(
+        repo.host, "ls-tree", "-r", "--name-only", CALIBRATED, "holon-knowledge/kb", "holon-knowledge/wisdom"
+    )
     return tree.splitlines()
-
-
-@pytest.fixture(autouse=True)
-def _no_prettier(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(calibration_run_module, "format_calibration_report", lambda *args, **kwargs: None)
 
 
 @pytest.fixture
@@ -395,8 +385,8 @@ def test_fastpath_produces_byte_identical_report_and_ledger_rows(
     assert fast_res.payload["calibration_fast_path"] is True
     assert full_res.payload["calibration_fast_path"] is False
 
-    fast_report = _git(fast_repo.host, "show", f"refs/heads/{CALIBRATED}:{REPORT_REL}")
-    full_report = _git(full_repo.host, "show", f"refs/heads/{CALIBRATED}:{REPORT_REL}")
+    fast_report = checked_git(fast_repo.host, "show", f"refs/heads/{CALIBRATED}:{REPORT_REL}")
+    full_report = checked_git(full_repo.host, "show", f"refs/heads/{CALIBRATED}:{REPORT_REL}")
     assert fast_report == full_report
 
     fast_rows = read_merged_rows_at_ref(str(fast_repo.host), f"refs/heads/{CALIBRATED}", "executions.jsonl")
@@ -409,14 +399,12 @@ def test_fastpath_produces_byte_identical_report_and_ledger_rows(
     assert _strip_volatile(fast_rec) == _strip_volatile(full_rec)
     assert len(fast_rec) == 1
 
-    assert _calibrated_subjects(fast_repo) == [
-        "chore(calibration): add calibration report for P-2-y",
-        "chore(calibration): record stage 5 reconciliation",
-    ]
-    assert _calibrated_subjects(full_repo) == [
-        "chore(calibration): add calibration report for P-2-y",
-        "chore(calibration): record stage 5 reconciliation",
-    ]
+    for repo in (fast_repo, full_repo):
+        calibrated_range = f"{repo.exec_sha}..refs/heads/{CALIBRATED}"
+        assert checked_git(repo.host, "log", "--reverse", "--format=%s", calibrated_range).splitlines() == [
+            "chore(calibration): add calibration report for P-2-y",
+            "chore(calibration): record stage 5 reconciliation",
+        ]
     assert _knowledge_files(fast_repo) == []
     assert _knowledge_files(full_repo) == []
     assert fast_res.payload["promoted_candidates"] == []

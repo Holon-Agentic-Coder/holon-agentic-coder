@@ -3,7 +3,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from sandbox_executor.flow.github.merge import GhRunner
-from sandbox_executor.flow.in_flight import AdmissionUnavailable, InFlightFlow, open_flow_pull_requests, root_intent
+from sandbox_executor.flow.in_flight import AdmissionUnavailable, InFlightFlow, open_flow_pull_requests
+from sandbox_executor.flow.shallow_wrapper_helpers import lineage_root
 from sandbox_executor.git import run_git
 from sandbox_executor.ledger.fragments import FRAGMENT_SUFFIX, pending_rel_dir, root_intent_id
 from sandbox_executor.ledger.merged import GitRunner, Row, _git_text, parse_jsonl_rows
@@ -81,7 +82,7 @@ def read_in_flight_ledger_rows(
     current_branch = (_git_text(git, repo_dir, ["symbolic-ref", "--short", "-q", "HEAD"]) or "").strip()
     if not discover:
         return InFlightLedgerRows(current_branch)
-    flows = _open_flow_pull_requests(repo_dir, root_intent(current_branch), run_gh)
+    flows = _open_flow_pull_requests(repo_dir, lineage_root(current_branch), run_gh)
     if isinstance(flows, AdmissionUnavailable):
         return InFlightLedgerRows(current_branch, warnings=(_discovery_warning(flows),))
     rows_by_branch: dict[str, list[Row]] = {}

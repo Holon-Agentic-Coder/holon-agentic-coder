@@ -6,21 +6,25 @@ import re
 import subprocess
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import partial
 from typing import Any, Protocol
 
+import sandbox_executor.flow.git_refs as git_refs
 from sandbox_executor.event_hub_error_match import is_event_hub_error
 from sandbox_executor.flow.admission_state import BLOCKED_BY_LOCAL_FLOW, BLOCKED_BY_PULL_REQUEST, AdmissionRecord
-from sandbox_executor.flow.git_refs import _read_ledger_rows, _resolve_branch_ref
 from sandbox_executor.flow.github import merge
 from sandbox_executor.flow.pr_changed_files import _pull_request_changed_files
+from sandbox_executor.flow.shallow_wrapper_helpers import lineage_root
 from sandbox_executor.flow.worktree_checkpoints import WorktreeCheckpoint, worktree_checkpoints
 from sandbox_executor.git import run_git
+from sandbox_executor.ledger import read_merged_rows_at_ref
 from sandbox_executor.plan_paths import is_row_of_plan
 from sandbox_executor.redaction import redact_agent_secrets
 from sandbox_executor.ref_names import INTENT_SUFFIX
 from sandbox_executor.touch_set import TouchSet
 
 GitRunner = Callable[[list[str], str], subprocess.CompletedProcess[str]]
+host_git: GitRunner = partial(run_git, check=False)
 
 # why: more open flow pull requests than this make discovery fail closed rather than silently truncate
 MAX_OPEN_PULL_REQUESTS = 50
@@ -64,25 +68,19 @@ class PullRequestRef:
     state: str
 
 
-def host_git(args: list[str], cwd: str) -> subprocess.CompletedProcess[str]:
-    return run_git(args, cwd=cwd, check=False)
-
-
 def read_plan_touch_set(repo_dir: str, plan_branch: str) -> TouchSet | None:
-    plan_ref = _resolve_branch_ref(repo_dir, plan_branch)
+    plan_ref = git_refs._resolve_branch_ref(repo_dir, plan_branch)
     if not plan_ref:
         return None
-    rows = [row for row in _read_ledger_rows(repo_dir, plan_ref, "plans.jsonl") if is_row_of_plan(row, plan_branch)]
+    # why: the ref is read with the same git runner that resolved it.
+    plan_rows = read_merged_rows_at_ref(repo_dir, plan_ref, "plans.jsonl", git=git_refs.run_git)
+    rows = [row for row in plan_rows if is_row_of_plan(row, plan_branch)]
     return TouchSet.from_row(rows[-1].get("touch_set")) if rows else None
 
 
 def _plan_branch_of_head(head: str) -> str | None:
     match = _EXECUTION_HEAD_RE.match(head)
     return match.group("plan") + INTENT_SUFFIX if match else None
-
-
-def root_intent(branch: str) -> str:
-    return branch.split("/", 1)[0].split("--", 1)[0]
 
 
 def command_failure(command: str, result: subprocess.CompletedProcess[str]) -> AdmissionUnavailable:
@@ -155,14 +153,14 @@ def _build_event_hub_flows(
 
 
 class _EventHubPrLister(Protocol):
-    def list_open_prs(self, repo: str | None = None) -> dict[str, Any]: ...
+    def read_prs(self, pr_number: int | None = None, *, repo: str | None = None) -> dict[str, Any]: ...
 
 
 def _event_hub_open_flow_prs(
     event_client: _EventHubPrLister, repo: str | None, own_root: str
 ) -> list[InFlightFlow] | AdmissionUnavailable | None:
     try:
-        payload = event_client.list_open_prs(repo=repo)
+        payload = event_client.read_prs(repo=repo)
     except RuntimeError as exc:
         if not is_event_hub_error(exc):
             raise
@@ -176,7 +174,8 @@ def _event_hub_open_flow_prs(
     others = [
         (pr, head, plan_branch)
         for pr in prs
-        if (plan_branch := _plan_branch_of_head(head := _pr_head_ref(pr))) is not None and root_intent(head) != own_root
+        if (plan_branch := _plan_branch_of_head(head := _pr_head_ref(pr))) is not None
+        and lineage_root(head) != own_root
     ]
     if len(others) > MAX_OPEN_PULL_REQUESTS:
         return AdmissionUnavailable(f"more than {MAX_OPEN_PULL_REQUESTS} open flow pull requests; not all compared")
@@ -207,7 +206,7 @@ def open_flow_pull_requests(
         (pr, head, plan_branch)
         for pr in listed
         if (plan_branch := _plan_branch_of_head(head := str(pr.get("headRefName") or ""))) is not None
-        and root_intent(head) != own_root
+        and lineage_root(head) != own_root
     ]
     if len(others) > MAX_OPEN_PULL_REQUESTS:
         return AdmissionUnavailable(f"more than {MAX_OPEN_PULL_REQUESTS} open flow pull requests; not all compared")
@@ -253,7 +252,7 @@ def _other_worktrees(repo_dir: str, run_git: GitRunner) -> list[str] | Admission
 
 
 def _plan_branch_still_exists(repo_dir: str, plan_branch: str) -> bool:
-    return _resolve_branch_ref(repo_dir, plan_branch) is not None
+    return git_refs._resolve_branch_ref(repo_dir, plan_branch) is not None
 
 
 def other_checkpoints(
@@ -267,7 +266,7 @@ def other_checkpoints(
         for worktree in worktrees
         for checkpoint in worktree_checkpoints(worktree)
         if checkpoint.in_flight_stage
-        and root_intent(checkpoint.plan_branch) != own_root
+        and lineage_root(checkpoint.plan_branch) != own_root
         and _plan_branch_still_exists(repo_dir, checkpoint.plan_branch)
     ]
 
@@ -305,7 +304,7 @@ def discover_in_flight_flows(
     run_git: GitRunner | None = None,
     checkpoints: list[WorktreeCheckpoint] | None = None,
 ) -> list[InFlightFlow] | AdmissionUnavailable:
-    own_root = root_intent(own_branch)
+    own_root = lineage_root(own_branch)
     pull_requests = open_flow_pull_requests(repo_dir, own_root, run_gh)
     if isinstance(pull_requests, AdmissionUnavailable):
         return pull_requests

@@ -98,8 +98,8 @@ class StageResult:
         )
 
 
-def _checkpoint_dict_field(data: dict[str, Any], key: str) -> dict[str, Any]:
-    return dict(data.get(key) or {})
+def _checkpoint_dict_fields(data: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    return {key: dict(data.get(key) or {}) for key in ("review_state", "step_timings", "token_usage")}
 
 
 def _checkpoint_text_field(data: dict[str, Any], key: str) -> str | None:
@@ -182,6 +182,10 @@ class FlowContext:
     def repo_dir(self, value: str) -> None:
         self.target_worktree = value
 
+    @property
+    def target_branch(self) -> str:
+        return str(self.intent_data.get("target_branch") or "main")
+
     def __post_init__(self) -> None:
         if self.token_reduce is None:
             from sandbox_executor.launcher import coherence
@@ -243,6 +247,7 @@ class FlowContext:
                 f"Supported version is {CURRENT_CONTEXT_SCHEMA_VERSION}."
             )
         target_worktree = data.get("target_worktree") or data.get("repo_dir", ".")
+        dict_fields = _checkpoint_dict_fields(data)
         return cls(
             schema_version=schema_version,
             target_worktree=target_worktree,
@@ -271,9 +276,9 @@ class FlowContext:
             review_iterations_done=int(data.get("review_iterations_done") or 0),
             carried_review_findings=list(data.get("carried_review_findings") or []),
             review_scope_paths=list(data.get("review_scope_paths") or []),
-            review_state=dict(data.get("review_state") or {}),
-            step_timings=_checkpoint_dict_field(data, "step_timings"),
-            token_usage=_checkpoint_dict_field(data, "token_usage"),
+            review_state=dict_fields["review_state"],
+            step_timings=dict_fields["step_timings"],
+            token_usage=dict_fields["token_usage"],
             stage_results=parsed_results,
             logs=data.get("logs", []),
         )

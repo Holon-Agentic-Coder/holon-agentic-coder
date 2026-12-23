@@ -4,7 +4,6 @@ import argparse
 import contextlib
 import io
 import json
-import subprocess
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -22,16 +21,14 @@ from sandbox_executor.ledger import read_merged_rows_at_ref, read_merged_text
 from sandbox_executor.ref_names import calibration_branch
 
 from tests.calibrate_scenarios import own_copy, run_guarded_template
+from tests.shallow_wrapper_helpers import checked_git
 
 EXEC = "I-1-x/P-2-y/E-3-z/_"
 CALIBRATED = calibration_branch(EXEC)
+CALIBRATED_REF = f"refs/heads/{CALIBRATED}"
 LEDGER_REL = "holon-knowledge/ledger/executions.jsonl"
 DB_REL = "holon-knowledge/.index/action_index.db"
 VOLATILE_KEYS = ("action_id", "created_at")
-
-
-def git(cwd: Path, *args: str) -> str:
-    return subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, check=True).stdout.strip()
 
 
 def _seed_rows() -> list[dict]:
@@ -69,47 +66,37 @@ def _seed_rows() -> list[dict]:
 def make_repo(root: Path) -> SimpleNamespace:
     origin, host = root / "origin.git", root / "host"
     root.mkdir(parents=True, exist_ok=True)
-    git(root, "init", "-q", "--bare", "-b", "main", str(origin))
-    git(root, "clone", "-q", str(origin), str(host))
-    git(host, "checkout", "-qb", "main")
+    checked_git(root, "init", "-q", "--bare", "-b", "main", str(origin))
+    checked_git(root, "clone", "-q", str(origin), str(host))
+    checked_git(host, "checkout", "-qb", "main")
     (host / ".gitignore").write_text("holon-knowledge/.index/\n")
-    git(host, "add", ".gitignore")
-    git(host, "commit", "-qm", "base")
-    git(host, "push", "-q", "origin", "main")
-    git(host, "checkout", "-qb", EXEC)
+    checked_git(host, "add", ".gitignore")
+    checked_git(host, "commit", "-qm", "base")
+    checked_git(host, "push", "-q", "origin", "main")
+    checked_git(host, "checkout", "-qb", EXEC)
     plan = host / "plans/I-1-x/P-2-y.md"
     plan.parent.mkdir(parents=True)
     plan.write_text("# Plan P-2-y\n\n| metric | value |\n| --- | --- |\n| p_success_pred | 0.8 |\n")
     ledger = host / LEDGER_REL
     ledger.parent.mkdir(parents=True)
     ledger.write_text("".join(json.dumps(row) + "\n" for row in _seed_rows()))
-    git(host, "add", "plans", LEDGER_REL)
-    git(host, "commit", "-qm", "execution")
-    git(host, "push", "-q", "origin", EXEC)
-    git(host, "checkout", "-qb", "operator-work", "main")
-    git(host, "checkout", "-q", EXEC, "--", LEDGER_REL)
+    checked_git(host, "add", "plans", LEDGER_REL)
+    checked_git(host, "commit", "-qm", "execution")
+    checked_git(host, "push", "-q", "origin", EXEC)
+    checked_git(host, "checkout", "-qb", "operator-work", "main")
+    checked_git(host, "checkout", "-q", EXEC, "--", LEDGER_REL)
     ActionIndexDatabase(db_path=str(host / DB_REL)).sync_ledger(str(ledger))
-    git(host, "rm", "-q", "--cached", LEDGER_REL)
+    checked_git(host, "rm", "-q", "--cached", LEDGER_REL)
     ledger.unlink()
-    return SimpleNamespace(origin=origin, host=host, exec_sha=git(host, "rev-parse", EXEC))
-
-
-def _own_repo(template: SimpleNamespace, target: Path) -> SimpleNamespace:
-    own = own_copy(template, target)
-    own.exec_sha = template.exec_sha
-    return own
-
-
-@pytest.fixture(autouse=True)
-def no_prettier(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(calibration_run_module, "format_calibration_report", lambda *args, **kwargs: None)
+    return SimpleNamespace(origin=origin, host=host, exec_sha=checked_git(host, "rev-parse", EXEC))
 
 
 @pytest.fixture
-def full_stage5_repo_template(
+def repo(
     tmp_path_factory: pytest.TempPathFactory,
     gh_write_guard: list[str],
     network_guard_fixture: list[str],
+    tmp_path: Path,
 ) -> SimpleNamespace:
     def build(root: Path) -> SimpleNamespace:
         built = make_repo(root)
@@ -118,23 +105,20 @@ def full_stage5_repo_template(
     root, built = run_guarded_template(
         tmp_path_factory, "calibrate-full-stage5-repo", build, (gh_write_guard, network_guard_fixture)
     )
-    return SimpleNamespace(root=root, repos=built.repos, exec_sha=built.exec_sha)
+    own = own_copy(SimpleNamespace(root=root, repos=built.repos), tmp_path / "cli")
+    own.exec_sha = built.exec_sha
+    return own
 
 
 @pytest.fixture
-def repo(full_stage5_repo_template: SimpleNamespace, tmp_path: Path) -> SimpleNamespace:
-    return _own_repo(full_stage5_repo_template, tmp_path / "cli")
-
-
-@pytest.fixture
-def cli_calibrated_template(
-    full_stage5_repo_template: SimpleNamespace,
+def cli_calibrated(
     tmp_path_factory: pytest.TempPathFactory,
     gh_write_guard: list[str],
     network_guard_fixture: list[str],
+    tmp_path: Path,
 ) -> SimpleNamespace:
     def build(root: Path) -> SimpleNamespace:
-        own = _own_repo(full_stage5_repo_template, root)
+        own = make_repo(root)
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
             run_cli(own, "--json")
@@ -145,13 +129,8 @@ def cli_calibrated_template(
     root, built = run_guarded_template(
         tmp_path_factory, "calibrate-full-stage5-cli-json", build, (gh_write_guard, network_guard_fixture)
     )
-    return SimpleNamespace(root=root, repos=built.repos, exec_sha=built.exec_sha, stdout=built.stdout)
-
-
-@pytest.fixture
-def cli_calibrated(cli_calibrated_template: SimpleNamespace, tmp_path: Path) -> SimpleNamespace:
-    own = _own_repo(cli_calibrated_template, tmp_path / "cli-calibrated")
-    own.stdout = cli_calibrated_template.stdout
+    own = own_copy(SimpleNamespace(root=root, repos=built.repos), tmp_path / "cli-calibrated")
+    own.exec_sha, own.stdout = built.exec_sha, built.stdout
     return own
 
 
@@ -159,6 +138,7 @@ def run_flow(repo: SimpleNamespace) -> StageResult:
     ctx = FlowContext(target_worktree=str(repo.host), execution_branch=EXEC, agent="a", model="m", skip_push=True)
     ctx.stage_results["execute"] = StageResult(stage=FlowStage.EXECUTE, status=StageStatus.SUCCESS, start_time="t")
     with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(calibration_run_module, "format_calibration_report", lambda *args, **kwargs: None)
         mp.setattr(calibrate_stage_module, "sync_before_calibration", lambda *args, **kwargs: None)
         mp.setattr(calibrate_stage_module, "check_final_head_ci", lambda *args, **kwargs: {"state": "success"})
         return run_calibrate_stage(ctx)
@@ -172,41 +152,44 @@ def run_cli(repo: SimpleNamespace, *flags: str, capsys: pytest.CaptureFixture[st
         skip_commit="--no-commit" in flags,
         report_only="--report-only" in flags,
     )
-    assert calibrate_command.run(args) == 0
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(calibration_run_module, "format_calibration_report", lambda *args, **kwargs: None)
+        assert calibrate_command.run(args) == 0
     return capsys.readouterr().out if capsys else ""
 
 
 def calibrated_subjects(repo: SimpleNamespace) -> list[str]:
-    return git(repo.host, "log", "--reverse", "--format=%s", f"{repo.exec_sha}..refs/heads/{CALIBRATED}").splitlines()
-
-
-def ledger_rows(repo: SimpleNamespace, ref: str = f"refs/heads/{CALIBRATED}") -> list[dict]:
-    return read_merged_rows_at_ref(str(repo.host), ref, "executions.jsonl")
+    checked_git(repo.host, "merge-base", "--is-ancestor", repo.exec_sha, CALIBRATED_REF)
+    return checked_git(repo.host, "log", "--reverse", "--format=%s", f"{repo.exec_sha}..{CALIBRATED_REF}").splitlines()
 
 
 def reconciliation_rows(repo: SimpleNamespace) -> list[dict]:
-    rows = [r for r in ledger_rows(repo) if r.get("event_type") == "reconciliation"]
+    rows = [
+        r
+        for r in read_merged_rows_at_ref(str(repo.host), CALIBRATED_REF, "executions.jsonl")
+        if r.get("event_type") == "reconciliation"
+    ]
     return [{k: v for k, v in r.items() if k not in VOLATILE_KEYS} for r in rows]
 
 
 def knowledge_files(repo: SimpleNamespace) -> list[str]:
-    tree = git(repo.host, "ls-tree", "-r", "--name-only", CALIBRATED, "holon-knowledge/kb", "holon-knowledge/wisdom")
+    tree = checked_git(
+        repo.host, "ls-tree", "-r", "--name-only", CALIBRATED, "holon-knowledge/kb", "holon-knowledge/wisdom"
+    )
     return tree.splitlines()
 
 
 def test_cli_produces_the_same_commits_and_ledger_rows_as_the_flow_stage(
-    full_stage5_repo_template: SimpleNamespace, cli_calibrated: SimpleNamespace, tmp_path: Path
+    repo: SimpleNamespace, cli_calibrated: SimpleNamespace
 ) -> None:
-    flow_repo = _own_repo(full_stage5_repo_template, tmp_path / "flow")
-
-    assert run_flow(flow_repo).status == StageStatus.SUCCESS
+    assert run_flow(repo).status == StageStatus.SUCCESS
 
     expected = [
         "chore(calibration): add calibration report for P-2-y",
         "chore(calibration): record stage 5 reconciliation",
     ]
-    assert calibrated_subjects(flow_repo) == calibrated_subjects(cli_calibrated) == expected
-    assert reconciliation_rows(flow_repo) == reconciliation_rows(cli_calibrated)
+    assert calibrated_subjects(repo) == calibrated_subjects(cli_calibrated) == expected
+    assert reconciliation_rows(repo) == reconciliation_rows(cli_calibrated)
     assert reconciliation_rows(cli_calibrated) == [
         {
             "parent_action_id": EXEC,
@@ -216,10 +199,13 @@ def test_cli_produces_the_same_commits_and_ledger_rows_as_the_flow_stage(
             "reason": "Stage 5 calibration reconciled execution outcome to success",
         }
     ]
-    assert [r.get("event_type") for r in ledger_rows(flow_repo)] == [
-        r.get("event_type") for r in ledger_rows(cli_calibrated)
+    assert [
+        r.get("event_type") for r in read_merged_rows_at_ref(str(repo.host), CALIBRATED_REF, "executions.jsonl")
+    ] == [
+        r.get("event_type")
+        for r in read_merged_rows_at_ref(str(cli_calibrated.host), CALIBRATED_REF, "executions.jsonl")
     ]
-    assert knowledge_files(flow_repo) == knowledge_files(cli_calibrated) == []
+    assert knowledge_files(repo) == knowledge_files(cli_calibrated) == []
 
 
 def test_report_only_skips_reconciliation_and_promotion_and_says_so(repo: SimpleNamespace, capsys) -> None:
@@ -256,11 +242,11 @@ def test_second_run_appends_no_duplicate_rows_and_promotes_nothing(cli_calibrate
 
 
 def test_no_commit_leaves_head_refs_and_ledger_unchanged(repo: SimpleNamespace, capsys) -> None:
-    git(repo.host, "checkout", "-q", EXEC)
+    checked_git(repo.host, "checkout", "-q", EXEC)
     ledger = repo.host / LEDGER_REL
     before = (
-        git(repo.host, "rev-parse", "HEAD"),
-        git(repo.host, "for-each-ref"),
+        checked_git(repo.host, "rev-parse", "HEAD"),
+        checked_git(repo.host, "for-each-ref"),
         ledger.read_bytes(),
         read_merged_text(str(ledger)),
     )
@@ -268,8 +254,8 @@ def test_no_commit_leaves_head_refs_and_ledger_unchanged(repo: SimpleNamespace, 
     stage5 = json.loads(run_cli(repo, "--no-commit", "--json", capsys=capsys))["stage5"]
 
     after = (
-        git(repo.host, "rev-parse", "HEAD"),
-        git(repo.host, "for-each-ref"),
+        checked_git(repo.host, "rev-parse", "HEAD"),
+        checked_git(repo.host, "for-each-ref"),
         ledger.read_bytes(),
         read_merged_text(str(ledger)),
     )

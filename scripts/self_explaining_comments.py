@@ -19,8 +19,7 @@ MACHINE_DIRECTIVE = re.compile(
     r"(?:noqa\b|type:\s*\S|pragma:|fmt:\s*(?:off|on|skip)\b|shellcheck\s|eslint-(?:disable|enable)\b)"
 )
 ENCODING_DECLARATION = re.compile(r"coding[:=]")
-COMMENT_MARKER = re.compile(r"^\s*(?:#+|/{2,}|/\*+)\s*")
-BLOCK_COMMENT_END = re.compile(r"\s*\*+/\s*$")
+COMMENT_DELIMITERS = re.compile(r"^\s*(?:#+|/{2,}|/\*+)\s*|\s*\*+/\s*$")
 SHELL_SHEBANG = re.compile(r"^#!.*\b(?:ba)?sh\b")
 SHELL_LIKE_SUFFIXES = frozenset({".sh", ".bash", ".dockerfile"})
 YAML_SUFFIXES = frozenset({".yml", ".yaml"})
@@ -54,16 +53,12 @@ class Finding:
     text: str
 
 
-def comment_body(comment: str) -> str:
-    return BLOCK_COMMENT_END.sub("", COMMENT_MARKER.sub("", comment, count=1)).strip()
-
-
 def is_allowed_comment(comment: str, line: int) -> bool:
     if line == 1 and comment.startswith("#!"):
         return True
     if line <= 2 and ENCODING_DECLARATION.search(comment):
         return True
-    body = comment_body(comment)
+    body = COMMENT_DELIMITERS.sub("", comment).strip()
     return body.lower().startswith(REASON_PREFIX) or MACHINE_DIRECTIVE.match(body) is not None
 
 

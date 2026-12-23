@@ -20,7 +20,7 @@ from tests.flow.helpers import _git
 from tests.ledger_conflict_repos import BRANCH, LEDGER, build_conflicting_repos, refuse_test_runs
 from tests.repo_templates import copy_template, shared_template
 from tests.review_fakes import FakeEnsemble
-from tests.review_loop_stubs import _CLEAN_MERGE, EXEC_TARGET, _ensemble_ctx, _LoopStubs, _rows
+from tests.review_loop_stubs import _CLEAN_MERGE, EXEC_TARGET, _ensemble_ctx, _LoopStubs, _rows, execution_context
 
 
 def _build_conflicting_template(root: Path) -> tuple[str, str]:
@@ -209,10 +209,6 @@ def test_a_clean_head_posts_the_approval_unchanged(tmp_path, monkeypatch):
     assert not _rows(tmp_path, "ACT-GATE")
 
 
-def _stage5_context(tmp_path: Path, **kwargs) -> FlowContext:
-    return FlowContext(repo_dir=str(tmp_path), execution_branch=EXEC_TARGET, token_reduce=False, **kwargs)
-
-
 @pytest.mark.parametrize("dry_run", [False, True])
 def test_stage5_refuses_a_dirty_head_without_calibrating(tmp_path, monkeypatch, dry_run):
     merge = _RecordingSync(CODE_CONFLICT)
@@ -221,7 +217,9 @@ def test_stage5_refuses_a_dirty_head_without_calibrating(tmp_path, monkeypatch, 
     monkeypatch.setattr(conflict_gate.stage_conflicts, "check_pr_mergeability", lambda *a, **k: dict(DIRTY))
     monkeypatch.setattr(calibrate, "_calibrate_execution_branch", calibrate_branch)
 
-    result = calibrate.run_calibrate_stage(_stage5_context(tmp_path, dry_run=dry_run))
+    result = calibrate.run_calibrate_stage(
+        execution_context(repo_dir=str(tmp_path), token_reduce=False, dry_run=dry_run)
+    )
 
     assert result.status is StageStatus.FAILED
     assert "Calibrate stage refused" in result.error
@@ -238,7 +236,7 @@ def test_stage5_proceeds_on_a_clean_or_freshly_merged_head(tmp_path, monkeypatch
     monkeypatch.setattr(sync_points, "sync_review_head", _RecordingSync(outcome))
     monkeypatch.setattr(conflict_gate.stage_conflicts, "check_pr_mergeability", lambda *a, **k: dict(probe))
     monkeypatch.setattr(calibrate, "_calibrate_execution_branch", lambda *a, **k: expected)
-    ctx = _stage5_context(tmp_path)
+    ctx = execution_context(repo_dir=str(tmp_path), token_reduce=False)
 
     with approved_at_execution_head(ctx):
         assert calibrate.run_calibrate_stage(ctx) is expected

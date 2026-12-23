@@ -16,13 +16,9 @@ def _excluded_path_refusals(intent_data: Mapping[str, Any] | None, paths: Sequen
     excluded = excluded_intent_entries(intent_data)
     scope = intent_scope_entries((intent_data or {}).get("scope"))
     # why: a path the intent scope names is no widening, so it is not checked for exclusion (as in _scope_violations).
-    outside_scope = [path for path in paths if not _matches_any(scope, path)]
+    outside_scope = [path for path in paths if not any(entry_matches(entry, path) for entry in scope)]
     refusals = ((path, exclusion_refusal(path, excluded)) for path in outside_scope)
     return {path: refusal for path, refusal in refusals if refusal is not None}
-
-
-def _matches_any(entries: Sequence[TouchSetEntry], path: str) -> bool:
-    return any(entry_matches(entry, path) for entry in entries)
 
 
 def _scope_violations(
@@ -32,11 +28,12 @@ def _scope_violations(
     excluded: Sequence[ExcludedEntry],
 ) -> list[str]:
     # why: a path the intent scope names is no widening, so only a path outside the scope is checked for exclusion.
-    outside_scope = [path for path in paths if not _matches_any(scope, path)]
+    outside_scope = [path for path in paths if not any(entry_matches(entry, path) for entry in scope)]
     return [
         path
         for path in outside_scope
-        if exclusion_refusal(path, excluded) is not None or (bool(scope) and not _matches_any(expansions, path))
+        if exclusion_refusal(path, excluded) is not None
+        or (bool(scope) and not any(entry_matches(entry, path) for entry in expansions))
     ]
 
 

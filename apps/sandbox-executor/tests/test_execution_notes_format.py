@@ -19,6 +19,7 @@ from sandbox_executor.plan_artifact_format import FenceFormatOutcome, FenceForma
 FLOW_BRANCH = "I-1-x/P-1-y/E-1-z/_"
 OWN_NOTES = "executions/E-1-z.md"
 FOREIGN_NOTES = "executions/E-9-other.md"
+UNCHANGED_FENCES = FenceFormatOutcome(OWN_NOTES, FenceFormatStatus.UNCHANGED)
 MISALIGNED_NOTES = (
     "# Execution Record: E-1-x\n\n"
     "## Actual Metrics\n\n"
@@ -63,10 +64,6 @@ def passes_repository_prettier_check(text: str) -> bool:
     return text == REPOSITORY_PRETTIER_NOTES
 
 
-def unchanged_fences(notes_rel: str, _repo_dir: str) -> FenceFormatOutcome:
-    return FenceFormatOutcome(notes_rel, FenceFormatStatus.UNCHANGED)
-
-
 def write_notes(repo: Path, notes_rel: str = OWN_NOTES, content: str = MISALIGNED_NOTES) -> Path:
     notes = repo / notes_rel
     notes.parent.mkdir(parents=True, exist_ok=True)
@@ -79,7 +76,7 @@ def prettier(monkeypatch: pytest.MonkeyPatch) -> RepositoryPrettierStandIn:
     stand_in = RepositoryPrettierStandIn()
     monkeypatch.setattr(execution_notes_format, "_repository_prettier", stand_in)
     monkeypatch.setattr(execution_notes_format, "resolve_prettier_command", lambda _repo_dir: CI_MATCHING_PRETTIER)
-    monkeypatch.setattr(execution_notes_format, "format_plan_artifact", unchanged_fences)
+    monkeypatch.setattr(execution_notes_format, "format_plan_artifact", lambda *_args: UNCHANGED_FENCES)
     return stand_in
 
 
@@ -124,7 +121,7 @@ def test_repository_prettier_argv_writes_then_checks_in_the_repository(
         return ("/opt/prettier/bin/prettier",)
 
     monkeypatch.setattr(execution_notes_format, "resolve_prettier_command", resolve_installed_binary)
-    monkeypatch.setattr(execution_notes_format, "format_plan_artifact", unchanged_fences)
+    monkeypatch.setattr(execution_notes_format, "format_plan_artifact", lambda *_args: UNCHANGED_FENCES)
     monkeypatch.setattr(execution_notes_format.subprocess, "run", record_run)
     format_execution_notes(OWN_NOTES, str(tmp_path))
     argvs = [argv for argv, _ in calls]
@@ -181,7 +178,7 @@ def test_resolver_losing_prettier_before_the_run_warns_once_and_starts_no_proces
     resolutions: list[tuple[str, ...] | None] = [("/opt/prettier/bin/prettier",), None]
     started: list[object] = []
     monkeypatch.setattr(execution_notes_format, "resolve_prettier_command", lambda _repo_dir: resolutions.pop(0))
-    monkeypatch.setattr(execution_notes_format, "format_plan_artifact", unchanged_fences)
+    monkeypatch.setattr(execution_notes_format, "format_plan_artifact", lambda *_args: UNCHANGED_FENCES)
     monkeypatch.setattr(execution_notes_format.subprocess, "run", lambda *args, **_kwargs: started.append(args))
     with caplog.at_level(logging.WARNING):
         assert not format_execution_notes(OWN_NOTES, str(tmp_path))
@@ -246,9 +243,9 @@ def test_fences_are_formatted_before_prettier(
     write_notes(tmp_path)
     order: list[str] = []
 
-    def record_fences(notes_rel: str, repo_dir: str) -> FenceFormatOutcome:
+    def record_fences(_notes_rel: str, _repo_dir: str) -> FenceFormatOutcome:
         order.append("fences")
-        return unchanged_fences(notes_rel, repo_dir)
+        return UNCHANGED_FENCES
 
     def record_prettier(mode: str, notes_rel: str, repo_dir: str) -> subprocess.CompletedProcess[str]:
         order.append(mode)

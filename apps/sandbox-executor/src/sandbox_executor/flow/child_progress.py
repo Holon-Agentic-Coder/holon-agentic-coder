@@ -7,9 +7,15 @@ from typing import Any
 
 from sandbox_executor.base_ci_gate import BaseCiSeams, check_branch_base_ci, child_repairs_base
 from sandbox_executor.flow.context import FlowContext, StageResult, StageStatus
-from sandbox_executor.flow.git_refs import _fetch_branch_prefix_error, _list_child_branches, _origin_has_branch
+from sandbox_executor.flow.git_refs import (
+    _branch_prefix_refspec,
+    _fetch_refspecs_error,
+    _list_child_branches,
+    _origin_has_branch,
+)
 from sandbox_executor.flow.github import ci_head_checks
 from sandbox_executor.flow.github.merge import GhRunner, _merged_result, gh_runner
+from sandbox_executor.flow.github.merge_message import merged_message_error
 from sandbox_executor.ref_names import FitResult, fit_child_intent_branch, truncate_derived_slug
 
 PROGRESS_KEY = "children_progress"
@@ -77,7 +83,7 @@ def next_child_action(entry: dict[str, Any], checkpoint_exists: bool = False) ->
 
 def _execution_branches(repo_dir: str, intent_branch: str) -> list[str] | None:
     intent_prefix = intent_branch.removesuffix("/_")
-    if _fetch_branch_prefix_error(repo_dir, intent_prefix) is not None:
+    if _fetch_refspecs_error(repo_dir, [_branch_prefix_refspec(intent_prefix)]) is not None:
         return None
     branches = [
         execution
@@ -108,6 +114,27 @@ def _apply_fact(entry: dict[str, Any], key: str, value: Any, notes: list[str]) -
     entry[key] = value
 
 
+def _record_merged_pr(
+    repo_dir: str, entry: dict[str, Any], pr: dict[str, Any], plan: str, runner: GhRunner
+) -> list[str]:
+    not_promoted = f"sub-intent '{entry.get('slug')}': PR #{pr.get('number')} not promoted"
+    result = _merged_result(pr, plan, already_merged=True)
+    # why: a PR merged into another base is only noted, so the guarded merge refuses it later
+    if not result.merged:
+        return [f"{not_promoted}: {result.reason}"]
+    message_error = merged_message_error(repo_dir, pr.get("number"), result.merge_commit, runner)
+    if message_error:
+        # why: review_done sends the child to the guarded merge, which reads the message again and halts; any other
+        # why: status would run the child a second time on a PR that is already merged
+        entry.update(status=REVIEW_DONE, merge_error=message_error)
+        return [f"{not_promoted}: {message_error}"]
+    notes: list[str] = []
+    entry.pop("merge_error", None)
+    _apply_fact(entry, "merge_commit", result.merge_commit, notes)
+    _apply_fact(entry, "status", MERGED, notes)
+    return notes
+
+
 def _reconcile_entry(repo_dir: str, entry: dict[str, Any], plan: str, runner: GhRunner, notes: list[str]) -> None:
     intent_branch = str(entry.get("intent_branch") or "")
     branches = _execution_branches(repo_dir, intent_branch)
@@ -127,15 +154,8 @@ def _reconcile_entry(repo_dir: str, entry: dict[str, Any], plan: str, runner: Gh
         return
     _apply_fact(entry, "pr_number", pr.get("number"), notes)
     _apply_fact(entry, "pr_url", pr.get("url"), notes)
-    if str(pr.get("state") or "").upper() != "MERGED":
-        return
-    result = _merged_result(pr, plan, already_merged=True)
-    # why: a PR merged into another base is only noted, so the guarded merge refuses it later
-    if not result.merged:
-        notes.append(f"sub-intent '{entry.get('slug')}': PR #{pr.get('number')} not promoted: {result.reason}")
-        return
-    _apply_fact(entry, "merge_commit", result.merge_commit, notes)
-    _apply_fact(entry, "status", MERGED, notes)
+    if str(pr.get("state") or "").upper() == "MERGED":
+        notes.extend(_record_merged_pr(repo_dir, entry, pr, plan, runner))
 
 
 def reconcile_with_origin(

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from sandbox_executor.flow import admission_state
 from sandbox_executor.flow.admission_decision import AdmissionConflict, AdmissionDecision, decide_admission
 from sandbox_executor.flow.admission_lock import AdmissionLockError, admission_lock
 from sandbox_executor.flow.admission_record import ADMISSION_OVERRIDE_KIND, override_already_recorded
@@ -21,7 +20,7 @@ def record_admission(context: FlowContext, decision: AdmissionDecision) -> Admis
         overridden = [conflict.to_dict() for conflict in decision.conflicts] if decision.overridden else None
         record = admitted_record(overridden, previous)
     elif decision.blocked_by:
-        record = blocked_record(previous, decision.blocked_by, admission_state.utc_now())
+        record = blocked_record(previous, decision.blocked_by, utc_now_z())
     else:
         return decision
     if (error := save_admission(context, record.to_dict())) is None:

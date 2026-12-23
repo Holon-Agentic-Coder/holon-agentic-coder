@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
@@ -35,6 +36,7 @@ from sandbox_executor.proportional_metric import (
 )
 
 from tests.calibrate_scenarios import run_sync_git
+from tests.shallow_wrapper_helpers import ProcessResult
 from tests.test_calibration_evaluating_agent import EXEC_BRANCH, build_planned_repo
 from tests.test_calibration_evaluating_agent import PLAN_METRICS as PLANNED_REPO_METRICS
 from tests.test_planner import VALID_PLAN
@@ -173,15 +175,11 @@ def _metric_worktree(tmp_path: Path, *, with_metric: bool = True) -> str:
     return str(tmp_path)
 
 
-def _completed_process(returncode: int = 0, stdout: str = "") -> subprocess.CompletedProcess:
-    return subprocess.CompletedProcess(args=[], returncode=returncode, stdout=stdout, stderr="")
-
-
 def _numstat_or_shortstat(stdout: str):
     def fake(cmd, **_kwargs):
         if isinstance(cmd, list) and "diff" in cmd:
-            return _completed_process(0, stdout)
-        return _completed_process(1)
+            return ProcessResult(0, stdout)
+        return ProcessResult(1)
 
     return fake
 
@@ -260,9 +258,9 @@ def _report_data(**extra: Any) -> dict[str, Any]:
         "agent_id": "agent",
         "model_name": "model",
         "timestamp": "2026-01-01T00:00:00.000Z",
-        "predicted": predicted.to_dict(),
-        "actual": actual.to_dict(),
-        "deltas": deltas.to_dict(),
+        "predicted": asdict(predicted),
+        "actual": asdict(actual),
+        "deltas": asdict(deltas),
         "entropy_factors": EntropyFactors().to_dict(),
         "accuracy_ratings": ratings,
         "bias_directions": biases,

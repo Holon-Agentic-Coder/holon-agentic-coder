@@ -1,13 +1,15 @@
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass, field
+from dataclasses import InitVar, dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from sandbox_executor.flow.github.adapter import CI_CHECK_FIELDS, MERGEABILITY_FIELDS, PR_TIMEOUT_SECONDS
 from sandbox_executor.flow.github.adapter_runner import GH_MISSING, GhResult
 
 if TYPE_CHECKING:
     import subprocess
+    from collections.abc import Iterable
 
     from sandbox_executor.flow.github.merge import GhRunner
 
@@ -40,6 +42,16 @@ def ci_checks_payload(
     ]
 
 
+def ci_check_row(name: str, run_id: str, bucket: str) -> dict[str, Any]:
+    states = {"cancel": "CANCELLED", "fail": "FAILURE", "pending": "IN_PROGRESS", "pass": "SUCCESS"}
+    return {
+        "name": name,
+        "bucket": bucket,
+        "state": states[bucket],
+        "link": f"https://github.com/o/r/actions/runs/{run_id}/job/{run_id}0",
+    }
+
+
 def merge_view(mergeable: str = "MERGEABLE", state: str = "CLEAN", number: int = 1) -> dict[str, Any]:
     return {"number": number, "mergeable": mergeable, "mergeStateStatus": state}
 
@@ -63,8 +75,7 @@ def checks_for(status: dict[str, Any]) -> list[dict[str, Any]] | None:
     return ci_checks_payload(passed=passed, failed=failed, pending=pending)
 
 
-def spawn_failure(message: str = "timed out after 60 seconds") -> GhResult:
-    return GhResult(True, 127, "", message, error=message)
+SPAWN_TIMED_OUT = GhResult(True, 127, "", "timed out after 60 seconds", error="timed out after 60 seconds")
 
 
 @dataclass
@@ -87,6 +98,14 @@ class FakeGitHub:
     cli: GhRunner | None = None
     repo_dir: str = "/fake/repo"
     calls: list[tuple[str, tuple[Any, ...]]] = field(default_factory=list)
+    probes: InitVar[Iterable[dict[str, Any]] | None] = None
+    merge: InitVar[dict[str, Any] | None] = None
+
+    def __post_init__(self, probes: Iterable[dict[str, Any]] | None, merge: dict[str, Any] | None) -> None:
+        if probes is not None:
+            self.checks_sequence = [checks_for(probe) for probe in probes]
+        if merge is not None:
+            self.standing_view = view_for(merge)
 
     def methods(self) -> list[str]:
         return [name for name, _ in self.calls]
@@ -108,14 +127,26 @@ class FakeGitHub:
         if missing := self._call("open_or_update", branch, base, title, body):
             return "error", None, missing
         if self.open_error:
-            return "error", None, spawn_failure(self.open_error)
+            return "error", None, GhResult(True, 127, "", self.open_error, error=self.open_error)
         if branch in self.prs:
             number = self.prs[branch]
             return "edit", number, GhResult(True, 0 if self.edit_ok else 1, f"https://github.com/o/r/pull/{number}", "")
         url = f"https://github.com/o/r/pull/{self.create_number}\n" if self.create_ok else ""
         return "create", self.create_number if self.create_ok else None, GhResult(True, 0 if url else 1, url, "")
 
-    def ci_checks(self, target: str, timeout: float) -> GhResult:
+    def gh_result(self, args: list[str], timeout: float = PR_TIMEOUT_SECONDS) -> GhResult:
+        match args:
+            case ["pr", "checks", target, "--json", fields] if fields == CI_CHECK_FIELDS:
+                return self._ci_checks(target, timeout)
+            case ["pr", "view", branch, "--json", fields] if fields == MERGEABILITY_FIELDS:
+                return self._mergeability(branch)
+            case ["pr", "review", target, flag, "--body", body]:
+                return self._post_review(target, flag, body)
+            case ["pr", "comment", target, "--body", body]:
+                return self._post_comment(target, body)
+        raise AssertionError(f"FakeGitHub has no scripted answer for gh {args}")
+
+    def _ci_checks(self, target: str, timeout: float) -> GhResult:
         if missing := self._call("ci_checks", target, timeout):
             return missing
         if self.checks_sequence:
@@ -126,7 +157,7 @@ class FakeGitHub:
             return GhResult(True, 0, json.dumps(self.checks), "")
         return _result(self.checks)
 
-    def mergeability(self, branch: str) -> GhResult:
+    def _mergeability(self, branch: str) -> GhResult:
         if missing := self._call("mergeability", branch):
             return missing
         if not self.views and self.standing_view is None:
@@ -134,13 +165,15 @@ class FakeGitHub:
         view = self.views.pop(0) if self.views else self.standing_view
         return GhResult(True, 0, json.dumps(view), "") if isinstance(view, dict) else _result(view)
 
-    def post_review(self, target: str, flag: str, body: str) -> GhResult:
+    def _post_review(self, target: str, flag: str, body: str) -> GhResult:
         if missing := self._call("post_review", target, flag, body):
             return missing
         return _result(self.review_results.pop(0)) if self.review_results else GhResult(True, 0, "reviewed", "")
 
-    def post_comment(self, target: str, body: str) -> GhResult:
-        return self._call("post_comment", target, body) or _result(self.comment_result)
+    def _post_comment(self, target: str, body: str) -> GhResult:
+        if missing := self._call("post_comment", target, body):
+            return missing
+        return _result(self.comment_result)
 
     def pr_head_sha(self, target: str, timeout: float = 60) -> str | None:
         return None if self._call("pr_head_sha", target, timeout) or not target or timeout <= 0 else self.head_sha
@@ -151,7 +184,7 @@ class FakeGitHub:
     def rerun_failed(self, run_id: str, timeout: float = 60) -> bool:
         return not self._call("rerun_failed", run_id, timeout) and self.rerun_ok
 
-    def gh(self, args: list[str], cwd: str | None = None) -> subprocess.CompletedProcess[str]:
+    def gh(self, args: list[str], cwd: str | None = None, *, timeout: float = 120) -> subprocess.CompletedProcess[str]:
         self.calls.append(("gh", (list(args), cwd)))
         if self.cli is None:
             raise AssertionError(f"FakeGitHub has no cli backend for gh {args}")

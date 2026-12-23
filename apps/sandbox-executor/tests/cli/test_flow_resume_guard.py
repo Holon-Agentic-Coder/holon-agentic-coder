@@ -135,18 +135,20 @@ def test_changed_fingerprint_keeps_review_stage(tmp_path: Path) -> None:
 def test_choose_resume_stage_fails_open_and_ignores_fresh_or_dry_run() -> None:
     context = FlowContext(intent_data={"slug": "x"}, execution_branch="feature")
 
-    def _covered(_ctx: Any, _repo: str, _head: str) -> ApprovalCoverage:
-        return ApprovalCoverage(True, SAME_FINGERPRINT, "pf2:abc")
+    covered = ApprovalCoverage(True, SAME_FINGERPRINT, "pf2:abc")
 
     def _boom(*_args: Any) -> Any:
         raise RuntimeError("boom")
 
     for overrides in ({"checkpoint": None}, {"dry_run": True}):
         assert choose_resume_stage(
-            _resume_args(**overrides), context, head_reader=lambda _r, _b: "abc1234", coverage_fn=_covered
+            _resume_args(**overrides), context, head_reader=lambda _r, _b: "abc1234", coverage_fn=lambda *_args: covered
         ) == (FlowStage.REVIEW.value, None)
     args = _resume_args()
-    assert choose_resume_stage(args, context, head_reader=_boom, coverage_fn=_covered) == (FlowStage.REVIEW.value, None)
+    assert choose_resume_stage(args, context, head_reader=_boom, coverage_fn=lambda *_args: covered) == (
+        FlowStage.REVIEW.value,
+        None,
+    )
     assert choose_resume_stage(args, context, head_reader=lambda _r, _b: "abc1234", coverage_fn=_boom) == (
         FlowStage.REVIEW.value,
         None,

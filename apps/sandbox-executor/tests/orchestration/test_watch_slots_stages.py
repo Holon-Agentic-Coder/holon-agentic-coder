@@ -1,12 +1,12 @@
 from __future__ import annotations
 
-import argparse
 import dataclasses
 import functools
 import json
 import shlex
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from sandbox_executor.cli import build_parser
@@ -47,8 +47,9 @@ with open(result_path, "w", encoding="utf-8") as handle:
 """
 
 
-def _parse(*options: str) -> argparse.Namespace:
-    return build_parser().parse_args(["watch-slots", "--slot-table", "slots.json", *options])
+def _parsed_seams(state_dir: Path, *options: str) -> OrchestratorSeams | None:
+    args = build_parser().parse_args(["watch-slots", "--slot-table", "slots.json", *options])
+    return stage_seams(args, state_dir)
 
 
 def _write_table(tmp_path: Path) -> Path:
@@ -59,14 +60,15 @@ def _write_table(tmp_path: Path) -> Path:
 
 
 def test_the_parser_accepts_the_stage_options() -> None:
-    args = _parse("--job-command", "python w.py --flag", "--intent-dir", "intents", "--job-timeout-seconds", "9")
+    stage_options = ["--job-command", "python w.py --flag", "--intent-dir", "intents", "--job-timeout-seconds", "9"]
+    args = build_parser().parse_args(["watch-slots", "--slot-table", "slots.json", *stage_options])
     assert args.job_command == ["python", "w.py", "--flag"]
     assert args.intent_dir == "intents"
     assert args.job_timeout_seconds == 9.0
 
 
 def test_the_stage_options_default_to_unset_with_the_standard_job_timeout() -> None:
-    args = _parse()
+    args = build_parser().parse_args(["watch-slots", "--slot-table", "slots.json"])
     assert (args.job_command, args.intent_dir) == (None, None)
     assert args.job_timeout_seconds == DEFAULT_JOB_TIMEOUT_SECONDS
 
@@ -80,11 +82,11 @@ def test_a_job_command_without_an_intent_dir_exits_with_one_line(tmp_path: Path)
 
 
 def test_no_job_command_gives_no_seams(tmp_path: Path) -> None:
-    assert stage_seams(_parse(), tmp_path) is None
+    assert _parsed_seams(tmp_path) is None
 
 
 def test_a_job_command_gives_seams_carrying_a_stage_runner(tmp_path: Path) -> None:
-    seams = stage_seams(_parse("--job-command", "python w.py", "--intent-dir", str(tmp_path)), tmp_path)
+    seams = _parsed_seams(tmp_path, "--job-command", "python w.py", "--intent-dir", str(tmp_path))
     assert seams is not None
     assert isinstance(seams.stage_runner, SlotStageRunner)
 
@@ -100,14 +102,11 @@ def test_intent_files_name_the_intent_and_coverage_files_by_a_safe_entry_id(tmp_
 def recorded_kwargs(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, object]]:
     recorded: list[dict[str, object]] = []
 
-    class _Recorder:
-        def __init__(self, **kwargs: object) -> None:
-            recorded.append(kwargs)
+    def record(**kwargs: object) -> SimpleNamespace:
+        recorded.append(kwargs)
+        return SimpleNamespace(run_pass=lambda: {"slots": [], "queue": []})
 
-        def run_pass(self) -> dict[str, object]:
-            return {"slots": [], "queue": []}
-
-    monkeypatch.setattr(watch_slots, "SlotOrchestrator", _Recorder)
+    monkeypatch.setattr(watch_slots, "SlotOrchestrator", record)
     return recorded
 
 
@@ -161,10 +160,10 @@ class _RealWorkerSlot:
         fast_queue = functools.partial(CommandJobQueue, clock=JobClock(poll_seconds=0.02))
         monkeypatch.setattr(watch_slots_stages, "CommandJobQueue", fast_queue)
         command = shlex.join([sys.executable, str(worker), str(self.job_log)])
-        self.args = _parse("--job-command", command, "--intent-dir", str(self.intent_dir))
+        self.stage_options = ("--job-command", command, "--intent-dir", str(self.intent_dir))
 
     def orchestrator(self) -> SlotOrchestrator:
-        seams = stage_seams(self.args, self.state_dir)
+        seams = _parsed_seams(self.state_dir, *self.stage_options)
         assert seams is not None
         seams = dataclasses.replace(
             seams,
@@ -224,8 +223,8 @@ def test_a_real_worker_diagnoses_an_unknown_exit(tmp_path: Path, monkeypatch: py
 
 
 def test_the_stage_seams_ignore_the_card_options(tmp_path: Path) -> None:
-    args = _parse("--job-command", "python w.py", "--intent-dir", str(tmp_path), "--card-project", "owner/2")
-    seams = stage_seams(args, tmp_path)
+    stage_options = ("--job-command", "python w.py", "--intent-dir", str(tmp_path))
+    seams = _parsed_seams(tmp_path, *stage_options, "--card-project", "owner/2")
     assert seams is not None
     assert isinstance(seams.stage_runner, SlotStageRunner)
     assert (seams.readiness, seams.post_merge, seams.flow_state_dir) == (None, None, None)

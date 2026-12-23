@@ -8,14 +8,16 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from sandbox_executor.entrypoint.test_failure_record import LEDGER_RELPATH, STAGE_5, failing_ids_from_output
+from sandbox_executor.entrypoint.test_failure_record import LEDGER_RELPATH, STAGE_5, recorded_failure_ids
 from sandbox_executor.failure_classification import UNDIAGNOSED_CLASSIFICATION
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult, StageStatus
 from sandbox_executor.flow.github import ci_reverify
 from sandbox_executor.flow.github.ci_failure_detail import short_sha
 from sandbox_executor.flow.github.ci_reverify import _gh_failed_check_output, reverify_and_report
-from sandbox_executor.flow.github.stage5_test_failure import check_log_text as _check_log_text
+from sandbox_executor.flow.github.stage5_test_failure import check_log_failures
 from sandbox_executor.ledger.merged import read_merged_rows
+
+from tests.shallow_wrapper_helpers import checked_git
 
 APPROVED = "a" * 40
 FINAL = "b" * 40
@@ -148,15 +150,16 @@ def test_gh_lookup_error_gives_empty_output() -> None:
 
 
 def test_log_prefix_is_stripped_before_parsing() -> None:
-    cleaned = _check_log_text(CAPTURED_LOG)
+    ids, cleaned = check_log_failures(CAPTURED_LOG)
 
     assert cleaned.splitlines()[0] == PYTEST_LINES[0]
-    assert failing_ids_from_output(cleaned) == (ALPHA, BETA)
-    assert _check_log_text("\n".join(PYTEST_LINES)) == "\n".join(PYTEST_LINES)
+    assert ids == recorded_failure_ids(cleaned) == (ALPHA, BETA)
+    assert check_log_failures("\n".join(PYTEST_LINES))[1] == "\n".join(PYTEST_LINES)
 
 
 def test_log_content_tabs_survive_prefix_stripping() -> None:
-    assert _check_log_text("unit-tests\tRun tests\tE       assert 'a\tb' == 'ab'") == "E       assert 'a\tb' == 'ab'"
+    _, cleaned = check_log_failures("unit-tests\tRun tests\tE       assert 'a\tb' == 'ab'")
+    assert cleaned == "E       assert 'a\tb' == 'ab'"
 
 
 def test_branch_without_execution_segment_uses_one_unknown_id(context: FlowContext, tmp_path: Path) -> None:
@@ -168,27 +171,23 @@ def test_branch_without_execution_segment_uses_one_unknown_id(context: FlowConte
     assert row["run_id"] == f"E-unknown:{FINAL}"
 
 
-def _git(cwd: Path, *args: str) -> str:
-    return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True).stdout
-
-
 def test_stage5_row_is_committed_and_pushed_leaving_a_clean_tree(context: FlowContext, tmp_path: Path) -> None:
     remote, repo = tmp_path / "remote.git", tmp_path / "repo"
-    _git(tmp_path, "init", "--bare", "-q", str(remote))
-    _git(tmp_path, "init", "-q", "-b", BRANCH, str(repo))
+    checked_git(tmp_path, "init", "--bare", "-q", str(remote))
+    checked_git(tmp_path, "init", "-q", "-b", BRANCH, str(repo))
     for key, value in (("user.name", "t"), ("user.email", "t@example.com"), ("commit.gpgsign", "false")):
-        _git(repo, "config", key, value)
-    _git(repo, "remote", "add", "origin", str(remote))
-    _git(repo, "commit", "-q", "--allow-empty", "-m", "init")
-    _git(repo, "push", "-q", "origin", BRANCH)
+        checked_git(repo, "config", key, value)
+    checked_git(repo, "remote", "add", "origin", str(remote))
+    checked_git(repo, "commit", "-q", "--allow-empty", "-m", "init")
+    checked_git(repo, "push", "-q", "origin", BRANCH)
     context.target_worktree = str(repo)
 
     reverified = reverify_and_report(context, str(repo), RED_RECORD, True, failed_output=lambda r, h: CAPTURED_LOG)
 
     assert reverified["test_failure_record"]["pushed"] is True
-    assert _git(repo, "status", "--porcelain") == ""
-    assert _git(repo, "rev-parse", "HEAD") == _git(remote, "rev-parse", BRANCH)
-    head_after_push = _git(repo, "rev-parse", "HEAD").strip()
+    assert checked_git(repo, "status", "--porcelain", strip=False) == ""
+    assert checked_git(repo, "rev-parse", "HEAD", strip=False) == checked_git(remote, "rev-parse", BRANCH, strip=False)
+    head_after_push = checked_git(repo, "rev-parse", "HEAD")
     assert reverified["test_failure_record"]["head_after_push"] == head_after_push
     assert f"ledger-only commit {short_sha(head_after_push)}" in reverified["report"]
-    assert "test_failure" in _git(remote, "show", BRANCH)
+    assert "test_failure" in checked_git(remote, "show", BRANCH, strip=False)

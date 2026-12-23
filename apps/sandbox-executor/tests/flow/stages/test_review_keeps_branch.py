@@ -13,6 +13,7 @@ from sandbox_executor.flow import FlowContext, StageStatus, run_review_stage
 from sandbox_executor.git import run_git
 
 from tests.review_fakes import clean_reviewer
+from tests.shallow_wrapper_helpers import checked_git
 
 EXEC = "I-1-x/P-2-y/E-3-z/_"
 LEDGER = Path("holon-knowledge") / "ledger" / "executions.jsonl"
@@ -29,18 +30,14 @@ REVIEW_STAGE_MODULES = [
 _SHA = re.compile(r"^[0-9a-f]{40}$")
 
 
-def _git(repo: Path, *args: str) -> str:
-    return subprocess.run(["git", *args], cwd=repo, capture_output=True, text=True, check=True).stdout.strip()
-
-
 @pytest.fixture
 def flow_worktree(tmp_path: Path) -> Path:
     path = tmp_path / "flow"
     subprocess.run(["git", "init", "-q", "-b", EXEC, str(path)], capture_output=True, check=True)
     (path / LEDGER).parent.mkdir(parents=True)
     (path / LEDGER).write_text('{"execution_id": "E-3"}\n', encoding="utf-8")
-    _git(path, "add", "-A")
-    _git(path, "commit", "-qm", "execution")
+    checked_git(path, "add", "-A")
+    checked_git(path, "commit", "-qm", "execution")
     return path
 
 
@@ -84,9 +81,9 @@ def _run_stage(monkeypatch: pytest.MonkeyPatch, worktree: Path, loop) -> tuple[F
 
 
 def _assert_on_branch_with_the_row_committed(worktree: Path) -> None:
-    assert _git(worktree, "symbolic-ref", "--short", "HEAD") == EXEC
-    assert _git(worktree, "status", "--porcelain") == ""
-    assert '"ACT-REV-1"' in _git(worktree, "show", f"HEAD:{LEDGER.as_posix()}")
+    assert checked_git(worktree, "symbolic-ref", "--short", "HEAD") == EXEC
+    assert checked_git(worktree, "status", "--porcelain") == ""
+    assert '"ACT-REV-1"' in checked_git(worktree, "show", f"HEAD:{LEDGER.as_posix()}")
 
 
 def test_after_a_review_iteration_the_worktree_is_on_the_execution_branch(
@@ -120,13 +117,13 @@ def test_a_head_detached_at_the_tip_before_the_stage_is_reattached_not_checked_o
     flow_worktree: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _git(flow_worktree, "checkout", "-q", "--detach", "HEAD")
+    checked_git(flow_worktree, "checkout", "-q", "--detach", "HEAD")
     loop = {"consensus": {"approved": True}, "ensemble_verdict": "APPROVED", "reviewers": [clean_reviewer(1)]}
 
     ctx, result, calls = _run_stage(monkeypatch, flow_worktree, lambda _ctx, **_kw: loop)
 
     assert result.status is StageStatus.APPROVED
-    assert _git(flow_worktree, "symbolic-ref", "--short", "HEAD") == EXEC
+    assert checked_git(flow_worktree, "symbolic-ref", "--short", "HEAD") == EXEC
     assert ["checkout", EXEC] not in calls
     assert (ctx.starting_branch, ctx.starting_detached) == (EXEC, False)
 
@@ -135,16 +132,16 @@ def test_a_failed_pre_review_checkout_is_not_blamed_on_the_review_loop(
     flow_worktree: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _git(flow_worktree, "checkout", "-q", "-b", "operator")
+    checked_git(flow_worktree, "checkout", "-q", "-b", "operator")
     (flow_worktree / LEDGER).write_text('{"execution_id": "operator"}\n', encoding="utf-8")
-    _git(flow_worktree, "commit", "-qam", "operator")
+    checked_git(flow_worktree, "commit", "-qam", "operator")
     (flow_worktree / LEDGER).write_text('{"execution_id": "uncommitted"}\n', encoding="utf-8")
 
     ctx, result, calls = _run_stage(monkeypatch, flow_worktree, _approved_loop)
 
     assert result.status is StageStatus.FAILED
     assert "could not check out execution branch" in (result.error or "")
-    assert _git(flow_worktree, "symbolic-ref", "--short", "HEAD") == "operator"
+    assert checked_git(flow_worktree, "symbolic-ref", "--short", "HEAD") == "operator"
     assert calls.count(["checkout", EXEC]) == 1
     assert not any("Stage 4 review loop" in line for line in ctx.logs)
 
@@ -160,19 +157,19 @@ def _add_submodule_and_break_gitfile(worktree: Path, tmp_path: Path, *, switch_t
     sub_src = tmp_path / "holon_coherence_src"
     subprocess.run(["git", "init", "-q", "-b", "main", str(sub_src)], check=True)
     (sub_src / "README.md").write_text("coherence\n", encoding="utf-8")
-    _git(sub_src, "add", "README.md")
-    _git(sub_src, "commit", "-qm", "init submodule")
-    _git(worktree, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(sub_src), "holon-coherence")
-    _git(worktree, "commit", "-qm", "add submodule")
+    checked_git(sub_src, "add", "README.md")
+    checked_git(sub_src, "commit", "-qm", "init submodule")
+    checked_git(worktree, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(sub_src), "holon-coherence")
+    checked_git(worktree, "commit", "-qm", "add submodule")
     if switch_to is not None:
-        _git(worktree, "checkout", "-q", "-b", switch_to)
-    raw_mod = _git(worktree, "rev-parse", "--git-path", "modules/holon-coherence")
+        checked_git(worktree, "checkout", "-q", "-b", switch_to)
+    raw_mod = checked_git(worktree, "rev-parse", "--git-path", "modules/holon-coherence")
     module_git_dir = Path(raw_mod) if os.path.isabs(raw_mod) else worktree / raw_mod
     (worktree / "holon-coherence" / ".git").write_text(
         "gitdir: /nonexistent-container/workspace/.git/modules/holon-coherence\n",
         encoding="utf-8",
     )
-    _git(
+    checked_git(
         worktree,
         "config",
         "--file",
@@ -196,7 +193,7 @@ def test_stage4_repairs_broken_submodule_gitfile_before_branch_switch(
     gitdir_line = (flow_worktree / "holon-coherence" / ".git").read_text(encoding="utf-8").strip()
     assert gitdir_line.startswith("gitdir: ")
     assert not os.path.isabs(gitdir_line.removeprefix("gitdir: "))
-    assert _git(flow_worktree / "holon-coherence", "rev-parse", "--is-inside-work-tree") == "true"
+    assert checked_git(flow_worktree / "holon-coherence", "rev-parse", "--is-inside-work-tree") == "true"
     assert any("holon-coherence/.git" in line for line in ctx.logs)
 
 
@@ -214,7 +211,7 @@ def test_stage4_repairs_broken_submodule_gitfile_when_already_on_execution_branc
     gitdir_line = (flow_worktree / "holon-coherence" / ".git").read_text(encoding="utf-8").strip()
     assert gitdir_line.startswith("gitdir: ")
     assert not os.path.isabs(gitdir_line.removeprefix("gitdir: "))
-    assert _git(flow_worktree / "holon-coherence", "rev-parse", "--is-inside-work-tree") == "true"
+    assert checked_git(flow_worktree / "holon-coherence", "rev-parse", "--is-inside-work-tree") == "true"
     assert any("holon-coherence/.git" in line for line in ctx.logs)
 
 

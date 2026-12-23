@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 from sandbox_executor.artefacts import PLAN_SPEC, parse_metrics, validate_artefact
-from sandbox_executor.flow import StageStatus, run_plan_stage
+from sandbox_executor.flow import FlowContext, StageStatus, run_plan_stage
 from sandbox_executor.flow.stages import plan_fast_path
 from sandbox_executor.flow.stages.plan_scope_guard import (
     _malformed_touch_set_bullets,
@@ -220,15 +220,19 @@ class TestPendingRow:
 
 
 class TestPlanStageIntegration:
-    def _stage_intent_data(self, **overrides: Any) -> dict[str, Any]:
-        # why: the fake planner's plan always touches src/app.py, so the LLM-path scope check needs that entry.
-        return _intent_data(scope=["src/app.py"], **overrides)
-
-    def test_eligible_intent_completes_stage2_without_planner_dispatch(self, flow_repos, tmp_path):
+    def _planning_flow(
+        self, flow_repos: tuple[Path, Path], tmp_path: Path, intent_branch: str = "I-fast/_", **overrides: Any
+    ) -> tuple[FlowContext, FakeRoleAgents]:
         host, origin = flow_repos
         agents = FakeRoleAgents(tmp_path, origin)
-        context = _dispatch_context(host, agents, intent_branch="I-fast/_", intent_data=self._stage_intent_data())
-        _host_on_intent_branch(host, "I-fast/_")
+        # why: the fake planner's plan always touches src/app.py, so the LLM-path scope check needs that entry.
+        intent_data = _intent_data(scope=["src/app.py"], **overrides)
+        context = _dispatch_context(host, agents, intent_branch=intent_branch, intent_data=intent_data)
+        _host_on_intent_branch(host, intent_branch)
+        return context, agents
+
+    def test_eligible_intent_completes_stage2_without_planner_dispatch(self, flow_repos, tmp_path):
+        context, agents = self._planning_flow(flow_repos, tmp_path)
         result = run_plan_stage(context)
         assert result.status is StageStatus.SUCCESS
         assert agents.roles() == []
@@ -237,10 +241,7 @@ class TestPlanStageIntegration:
         assert result.payload["metrics"]["ev"] == pytest.approx(DEFAULT_EV)
 
     def test_eligible_intent_completes_stage2_under_the_timing_bound(self, flow_repos, tmp_path):
-        host, origin = flow_repos
-        agents = FakeRoleAgents(tmp_path, origin)
-        context = _dispatch_context(host, agents, intent_branch="I-fast/_", intent_data=self._stage_intent_data())
-        _host_on_intent_branch(host, "I-fast/_")
+        context, agents = self._planning_flow(flow_repos, tmp_path)
         started = time.monotonic()
         result = run_plan_stage(context)
         elapsed = time.monotonic() - started
@@ -251,21 +252,13 @@ class TestPlanStageIntegration:
         )
 
     def test_ineligible_intent_dispatches_the_planner(self, flow_repos, tmp_path):
-        host, origin = flow_repos
-        agents = FakeRoleAgents(tmp_path, origin)
-        context = _dispatch_context(
-            host, agents, intent_branch="I-slow/_", intent_data=self._stage_intent_data(fast_plan=False)
-        )
-        _host_on_intent_branch(host, "I-slow/_")
+        context, agents = self._planning_flow(flow_repos, tmp_path, "I-slow/_", fast_plan=False)
         result = run_plan_stage(context)
         assert result.status is StageStatus.SUCCESS
         assert agents.roles().count("planner") == 1
 
     def test_fast_path_failure_falls_back_to_the_planner(self, flow_repos, tmp_path, monkeypatch):
-        host, origin = flow_repos
-        agents = FakeRoleAgents(tmp_path, origin)
-        context = _dispatch_context(host, agents, intent_branch="I-fast/_", intent_data=self._stage_intent_data())
-        _host_on_intent_branch(host, "I-fast/_")
+        context, agents = self._planning_flow(flow_repos, tmp_path)
         # why: a forced publication failure proves the fallback seam without simulating a real git outage.
         monkeypatch.setattr(plan_fast_path, "_publish_fast_path_plan", lambda *args, **kwargs: (None, "forced failure"))
         result = run_plan_stage(context)

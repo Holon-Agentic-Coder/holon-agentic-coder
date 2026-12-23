@@ -14,7 +14,7 @@ from sandbox_executor.benchmark.pass_at_1 import (
     PassAtOneReport,
     TaskHandler,
     run_pass_at_1,
-    utc_now,
+    utc_clock,
 )
 
 # why: an open defect may surface as one of these, and one broken task must not abort the audit run
@@ -46,7 +46,7 @@ def evaluate_held_out_task(task: BenchmarkTask) -> bool:
         return False
 
 
-def run_held_out_suite(commit_sha: str, clock: Clock = utc_now) -> PassAtOneReport:
+def run_held_out_suite(commit_sha: str, clock: Clock = utc_clock) -> PassAtOneReport:
     missing = [task.task_id for task in HELD_OUT_TASKS if task.task_id not in _TASK_HANDLERS]
     if missing:
         raise RuntimeError(f"held-out suite missing handlers for: {', '.join(missing)}")

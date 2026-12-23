@@ -36,12 +36,12 @@ from sandbox_executor.flow.review.pr_closing_guard import guard_closing_issue
 from sandbox_executor.flow.review.rejected_attempt_record import _record_rejected_attempt
 from sandbox_executor.flow.review.stall_guard import _handle_all_stall_round
 from sandbox_executor.flow.review.streaming_dispatch import _run_streaming_pass
-from sandbox_executor.flow.review.swallowed_review_failure import _log_swallowed_review_failure
+from sandbox_executor.flow.review.swallowed_review_failure import _logged_pr_creation_failure
 from sandbox_executor.flow.review.sync_points import sync_after_resolver_turn, sync_iteration_mergeability
 from sandbox_executor.flow.review.verdict import decide_returned_consensus
 from sandbox_executor.ledger import generate_action_id, parse_commit_trailers
 from sandbox_executor.review_ensemble import _any_reviewer_objects, run_ensemble
-from sandbox_executor.review_pr_open import open_review_pr, raised_pr_result
+from sandbox_executor.review_pr_open import open_review_pr
 from sandbox_executor.review_report import collect_review_data
 from sandbox_executor.review_target import classify_review_diff
 
@@ -82,8 +82,7 @@ def _attempt_pr_create(rt: _LoopRuntime) -> dict[str, Any]:
             rt.repo_dir, rt.review_target, rt.target_branch, *rt.pr_text, rt.proxy_env, github=rt.github
         )
     except Exception as exc:
-        _log_swallowed_review_failure("pull request creation", exc)
-        return raised_pr_result(exc)
+        return _logged_pr_creation_failure(exc)
 
 
 def _prepare_target_and_pr(rt: _LoopRuntime, state: loop_state._ReviewLoopState) -> dict[str, Any] | None:
@@ -111,14 +110,8 @@ def _prepare_target_and_pr(rt: _LoopRuntime, state: loop_state._ReviewLoopState)
 
 
 def _sync_carried_target(rt: _LoopRuntime, target: Any, iteration: int) -> tuple[Any, str | None]:
-    was_batching = ledger_commit._is_review_push_batching(rt.context)
-    if was_batching:
-        setattr(rt.context, ledger_commit._BATCH_PUSH_ATTR, False)
-    try:
+    with ledger_commit._review_push_batching_suspended(rt.context):
         return sync_after_resolver_turn(rt.context, target, rt.target_branch, iteration)
-    finally:
-        if was_batching:
-            setattr(rt.context, ledger_commit._BATCH_PUSH_ATTR, True)
 
 
 def _run_carried_pre_pass(rt: _LoopRuntime, state: loop_state._ReviewLoopState) -> None:

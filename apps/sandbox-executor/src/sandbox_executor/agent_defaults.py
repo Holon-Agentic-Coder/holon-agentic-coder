@@ -15,7 +15,7 @@ from sandbox_executor.agent_capabilities import get_model_capabilities as get_mo
 from sandbox_executor.agent_capabilities import is_valid_model_for_runner as is_valid_model_for_runner
 from sandbox_executor.agent_capabilities import normalise_model_and_effort as normalise_model_and_effort
 from sandbox_executor.agent_id import normalise_agent_id as normalise_agent_id
-from sandbox_executor.runners import RUNNER_SPECS, runner_spec_for
+from sandbox_executor.runners import RUNNER_SPECS
 from sandbox_executor.runners import ModelCapability as ModelCapability
 
 logger = logging.getLogger(__name__)
@@ -48,7 +48,7 @@ def _generic_agent_key_present(env: Mapping[str, str]) -> bool:
 
 
 def _detect_api_key_present(norm: str, env: Mapping[str, str]) -> bool:
-    spec = runner_spec_for(norm)
+    spec = RUNNER_SPECS.get(norm)
     if spec is None:
         return _generic_agent_key_present(env)
     if spec.accepts_generic_agent_key and _generic_agent_key_present(env):
@@ -59,7 +59,7 @@ def _detect_api_key_present(norm: str, env: Mapping[str, str]) -> bool:
 
 
 def _detect_session_dir_present(norm: str) -> bool:
-    spec = runner_spec_for(norm)
+    spec = RUNNER_SPECS.get(norm)
     return spec is not None and any(os.path.exists(os.path.expanduser(p)) for p in spec.session_detection_paths)
 
 
@@ -71,7 +71,7 @@ def _detect_harness_marker_present(norm: str, env: Mapping[str, str]) -> bool:
 def _detect_local_gateway_present(norm: str, env: Mapping[str, str]) -> bool:
     if norm in ("local", "local-model"):
         return True
-    spec = runner_spec_for(norm)
+    spec = RUNNER_SPECS.get(norm)
     return (
         spec is not None
         and spec.supports_local_gateway

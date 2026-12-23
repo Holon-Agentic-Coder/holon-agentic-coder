@@ -6,7 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from sandbox_executor import config_env, github_token
+from sandbox_executor import claude_keychain, config_env, github_token
 from sandbox_executor.agent_defaults import detected_harness_markers
 from sandbox_executor.entrypoint import resolver_test_failure
 from sandbox_executor.entrypoint.test_failure_classify import NOT_RUN
@@ -14,11 +14,11 @@ from sandbox_executor.flow import process_reaper, run_lock
 from sandbox_executor.flow.admission import AdmissionDecision
 from sandbox_executor.flow.github import token_scopes
 from sandbox_executor.launcher import coherence, env_files, mounts
-from sandbox_executor.runners import claude_models
+from sandbox_executor.runners import antigravity, claude_models
 
-from tests import fake_keychain as fake_keychain_helper
 from tests import fast_tmp_dirs, network_guard, serial_order_isolation
 from tests.credential_env import CREDENTIAL_ENV_NAMES
+from tests.fake_keychain import FakeKeychain
 from tests.gh_write_guard import guarded_popen
 from tests.hermetic_fixtures import (
     REPO_ROOT,
@@ -26,6 +26,7 @@ from tests.hermetic_fixtures import (
     knowledge_index_snapshot,
 )
 from tests.holon_dir_guard import fail_on_holon_dir_changes, guarded_roots, snapshot_roots
+from tests.review_fakes import FakeEnsemble, install_fake_reviewers
 from tests.worktree_fixtures import init_feature_worktree
 
 _AMBIENT_CREDENTIAL_NAMES = ("GITHUB_TOKEN", "GH_TOKEN", *CREDENTIAL_ENV_NAMES)
@@ -79,8 +80,7 @@ def pytest_configure(config: pytest.Config) -> None:
     claude_models.served_models.cache_clear()
 
 
-def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
-    serial_order_isolation.shuffle_collected_items(config, items)
+pytest_collection_modifyitems = serial_order_isolation.shuffle_collected_items
 
 
 # why: leading _00_ orders this autouse fixture before monkeypatch so teardown checks run after monkeypatch.undo().
@@ -114,7 +114,12 @@ def pytest_make_collect_report(collector: pytest.Collector) -> Iterator[None]:
 
 @pytest.fixture
 def _private_test_root(tmp_path_factory) -> Path:
-    return fast_tmp_dirs.new_private_test_dir(tmp_path_factory.getbasetemp())
+    root = fast_tmp_dirs.PRIVATE_TEST_DIRS.new(tmp_path_factory.getbasetemp())
+    for name in ("claude-home", "env-files", "layered-config"):
+        (root / name).mkdir(mode=0o700)
+    # why: mkdir applies the umask, and the env-file directory must be owner-only and writable whatever it is.
+    os.chmod(root / "env-files", 0o700)
+    return root
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -145,14 +150,16 @@ def no_ambient_credentials(monkeypatch):
             continue
         if name in _AMBIENT_CREDENTIAL_NAMES or name.startswith(_AMBIENT_PREFIX):
             monkeypatch.delenv(name, raising=False)
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
     monkeypatch.setattr(github_token, "_run_gh", lambda argv: subprocess.CompletedProcess(argv, 1, "", "gh disabled"))
     monkeypatch.setattr(mounts, "_run_gh", lambda argv: subprocess.CompletedProcess(argv, 1, "", "gh disabled"))
     monkeypatch.setattr(token_scopes, "_urllib_fetch", _no_github_api)
 
-    def env_token() -> str | None:
-        return os.getenv("GITHUB_TOKEN") or os.getenv("GH_TOKEN")
+    def env_token() -> tuple[str | None, str]:
+        token = os.getenv("GITHUB_TOKEN") or os.getenv("GH_TOKEN")
+        return (token, "env") if token else (None, "none")
 
-    monkeypatch.setattr(mounts, "find_github_token", env_token)
+    monkeypatch.setattr(mounts, "resolve_github_token", env_token)
 
 
 @pytest.fixture(autouse=True)
@@ -160,38 +167,42 @@ def isolated_claude_home(_private_test_root: Path, monkeypatch):
     from sandbox_executor import claude_token_migration
 
     fake_home = str(_private_test_root / "claude-home")
-    os.mkdir(fake_home, 0o700)
     monkeypatch.setenv("HOME", fake_home)
-
-    def legacy_token_file_path() -> str:
-        return os.path.join(os.environ.get("HOME") or fake_home, ".holon", "secrets", "claude-oauth-token")
-
-    monkeypatch.setattr(claude_token_migration, "legacy_token_file_path", legacy_token_file_path)
-
-
-# why: the empty test HOME has no npm cache, so an unpinned npx Prettier would otherwise wait on the registry
-@pytest.fixture(autouse=True)
-def offline_npm(monkeypatch: pytest.MonkeyPatch) -> None:
+    # why: the empty test HOME has no npm cache, so an unpinned npx Prettier would otherwise wait on the registry
     monkeypatch.setenv("NPM_CONFIG_OFFLINE", "true")
+    monkeypatch.setattr(
+        claude_token_migration,
+        "legacy_token_file_path",
+        lambda: os.path.join(os.environ.get("HOME") or fake_home, ".holon", "secrets", "claude-oauth-token"),
+    )
 
 
 _REAL_COHERENCE_INSTALL_PROBE = coherence._coherence_installed
 
 
-# why: a flow context spawns a sidecar when the host has the coherence image or CLI, so no test may depend on the host.
 @pytest.fixture(autouse=True)
-def no_coherence_installed_on_host(monkeypatch: pytest.MonkeyPatch) -> None:
+def stub_host_dependent_flow_checks(monkeypatch: pytest.MonkeyPatch) -> None:
+    from sandbox_executor.entrypoint.test_measurement import TestMeasurement
+
+    # why: a flow context spawns a sidecar when the host has the coherence image or CLI, so no test may depend on it.
     monkeypatch.setattr(coherence, "_coherence_installed", lambda: False)
+    monkeypatch.setattr("sandbox_executor.flow.admission.check_admission", lambda *_a, **_k: AdmissionDecision(True))
+    monkeypatch.setattr("sandbox_executor.entrypoint.executor.seams.measure_executor_tests", lambda *_args, **_kw: {})
+    unmeasured = TestMeasurement(None, None, None, None, 127, "test task not run in this test", "")
+    monkeypatch.setattr("sandbox_executor.flow.review.local_tests.run_measurement", lambda _workspace: unmeasured)
 
 
 @pytest.fixture
-def real_coherence_install_probe(no_coherence_installed_on_host: None, monkeypatch: pytest.MonkeyPatch) -> None:
+def real_coherence_install_probe(stub_host_dependent_flow_checks: None, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(coherence, "_coherence_installed", _REAL_COHERENCE_INSTALL_PROBE)
 
 
 @pytest.fixture(autouse=True)
-def fake_keychain(monkeypatch) -> fake_keychain_helper.FakeKeychain:
-    return fake_keychain_helper.install(monkeypatch)
+def fake_keychain(monkeypatch) -> FakeKeychain:
+    fake = FakeKeychain()
+    monkeypatch.setattr(claude_keychain, "run_keychain_tool", fake.run)
+    monkeypatch.setattr(claude_keychain, "current_platform", lambda: fake.platform)
+    return fake
 
 
 @pytest.fixture(autouse=True)
@@ -203,8 +214,6 @@ def no_resolver_failure_diagnosis(monkeypatch):
 @pytest.fixture(autouse=True)
 def isolated_env_file_dir(_private_test_root: Path, monkeypatch):
     env_dir = _private_test_root / "env-files"
-    env_dir.mkdir(mode=0o700)
-    os.chmod(env_dir, 0o700)
     monkeypatch.setattr(env_files, "env_file_dir", lambda: str(env_dir))
     return env_dir
 
@@ -227,7 +236,6 @@ def isolated_layered_config(
     _isolate_agent_defaults, _private_test_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> Iterator[None]:
     layer_dir = _private_test_root / "layered-config"
-    layer_dir.mkdir(mode=0o700)
     monkeypatch.setattr(config_env, "user_env_path", lambda: layer_dir / "user.env")
     monkeypatch.setattr(config_env, "project_env_path", lambda start: layer_dir / "project.env")
     config_env.remember(None)
@@ -358,22 +366,17 @@ def feature_worktree_cwd(tmp_path_factory, monkeypatch) -> str:
     return path
 
 
-@pytest.fixture(autouse=True)
-def stub_stage3_admission(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("sandbox_executor.flow.admission.check_admission", lambda *_a, **_k: AdmissionDecision(True))
+@pytest.fixture
+def isolated_cooldown_and_discovery(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    # why: cooldown writes under $HOME/.holon/preflight-cooldown and agy discovery shells out if uncached
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(antigravity, "_DISCOVERY_CACHE", [()])
+    return tmp_path
 
 
-@pytest.fixture(autouse=True)
-def stub_executor_test_measurement(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("sandbox_executor.entrypoint.executor.seams.measure_executor_tests", lambda *_args, **_kw: {})
-
-
-@pytest.fixture(autouse=True)
-def stub_review_local_test_measurement(monkeypatch: pytest.MonkeyPatch) -> None:
-    from sandbox_executor.entrypoint.test_measurement import TestMeasurement
-
-    unmeasured = TestMeasurement(None, None, None, None, 127, "test task not run in this test", "")
-    monkeypatch.setattr("sandbox_executor.flow.review.local_tests.run_measurement", lambda _workspace: unmeasured)
+@pytest.fixture
+def sandboxed_clean_reviewers(monkeypatch: pytest.MonkeyPatch) -> Iterator[FakeEnsemble]:
+    yield install_fake_reviewers(monkeypatch)
 
 
 @pytest.fixture(autouse=True)

@@ -18,9 +18,10 @@ from sandbox_executor.flow.github.merge import MergeResult
 from sandbox_executor.flow.github.pr_metadata import generate_semantic_pr_metadata
 from sandbox_executor.flow.stages.children import _build_child_intent, _child_context, _child_run_error, resume_children
 from sandbox_executor.flow.stages.integration import integrate_children
+from sandbox_executor.ledger import read_merged_rows_at_ref
 
 from tests.flow.decomposition_fakes import ChildReviews, decomposed_flow, halted_review
-from tests.flow.helpers import SUB_INTENT_LIST, BudgetRoleAgents, _budget_context, _git, _ledger_rows
+from tests.flow.helpers import SUB_INTENT_LIST, BudgetRoleAgents, _budget_context, _git
 
 
 class _Recorder:
@@ -98,6 +99,38 @@ def test_children_of_a_squash_only_repository_are_squashed_into_the_plan_branch(
     assert all(
         "--squash" in call and not {"--merge", "--rebase", "--delete-branch"} & set(call) for call in merge_calls
     )
+
+
+def _resume_execute_stage(host: Path, agents: BudgetRoleAgents) -> StageResult:
+    checkpoint = load_checkpoint(get_default_checkpoint_path(str(host), "budget-test"))
+    checkpoint.context.dispatcher = agents
+    return PipelineEngine(checkpoint.context, from_stage=checkpoint.current_stage).run()["execute"]
+
+
+def test_an_attribution_line_in_a_squashed_child_halts_stage_3_and_every_resume(flow_repos, tmp_path):
+    host, origin = flow_repos
+    ctx, agents = _decomposed_context(host, origin, tmp_path)
+    co_author = "Co-authored-by: Agent <agent@example.test>"
+
+    with decomposed_flow(origin, tmp_path) as reviews:
+        reviews.gh.allow_merge_commit = False
+        reviews.gh.appended_attribution_line = co_author
+        halted = PipelineEngine(ctx).run()["execute"]
+        merged_as = _git(origin, "rev-parse", f"refs/heads/{ctx.plan_branch}")
+        dispatched_before, reviewed_before = list(agents.calls), list(reviews.reviewed)
+        resumed = _resume_execute_stage(host, agents)
+
+    assert halted.status == resumed.status == StageStatus.FAILED
+    assert halted.error == resumed.error
+    assert halted.error == (
+        f"Execute stage failed: sub-intent 1/2 'add-the-parser' could not be merged into '{ctx.plan_branch}' "
+        f"(PR #101): PR #101 is merged as {merged_as}, but its message carries the attribution line '{co_author}'"
+    )
+    for execute in (halted, resumed):
+        assert [e["status"] for e in execute.payload["children_progress"]] == ["review_done", "pending"]
+    assert len(reviews.gh.merge_calls()) == 1
+    assert (agents.calls, reviews.reviewed) == (dispatched_before, reviewed_before)
+    assert [p["slug"] for p in agents.intent_payloads[1:]] == ["add-the-parser"]
 
 
 def test_a_child_pr_whose_base_is_main_is_refused_and_stage_3_fails_naming_it(flow_repos, tmp_path):
@@ -182,7 +215,7 @@ def _assert_the_parent_branch_carries_every_record_and_stage_4_halts(
         for e in execute.payload["children_progress"]
     }
     assert {parent_plan_file, *child_plan_files} <= files
-    rows = _ledger_rows(origin, exec_ref, "executions.jsonl")
+    rows = read_merged_rows_at_ref(str(origin), exec_ref, "executions.jsonl")
     parent_rows = [r for r in rows if r.get("execution_id") == execute.payload["execution_id"]]
     assert [r.get("integrated", False) for r in parent_rows] == [False, True]
     superseding = parent_rows[-1]
@@ -207,13 +240,17 @@ def _assert_the_parent_branch_carries_every_record_and_stage_4_halts(
     again = integrate_children(ctx, "2026-11-09T00:00:00Z", dict(execute.payload))
     assert again.status == StageStatus.SUCCESS
     assert _git(origin, "rev-parse", exec_ref) == head_before
-    rows = _ledger_rows(origin, exec_ref, "executions.jsonl")
+    rows = read_merged_rows_at_ref(str(origin), exec_ref, "executions.jsonl")
     assert sum(bool(r.get("integrated")) for r in rows) == 1
 
 
 def _plan_rows_on_origin(origin: Path, plan_branch: str) -> list[dict[str, Any]]:
     plan_id = plan_branch.removesuffix("/_").rsplit("/", 1)[-1]
-    return [r for r in _ledger_rows(origin, f"refs/heads/{plan_branch}", "plans.jsonl") if r.get("plan_id") == plan_id]
+    return [
+        r
+        for r in read_merged_rows_at_ref(str(origin), f"refs/heads/{plan_branch}", "plans.jsonl")
+        if r.get("plan_id") == plan_id
+    ]
 
 
 def _assert_stage_3_ran_the_children_the_plan_row_records(
@@ -227,7 +264,7 @@ def _assert_stage_3_ran_the_children_the_plan_row_records(
     assert parent_execution["record"]["plan_branch"] == ctx.plan_branch
     summaries = [
         row
-        for row in _ledger_rows(origin, f"refs/heads/{parent_execution['branch']}", "executions.jsonl")
+        for row in read_merged_rows_at_ref(str(origin), f"refs/heads/{parent_execution['branch']}", "executions.jsonl")
         if row.get("entry_type") == "summary"
     ]
     assert summaries, "the execution branch carries no summary row"
@@ -604,14 +641,16 @@ def test_a_child_promoted_to_merged_on_resume_is_summarised_as_merged():
         progress[0].update(status="merged", merge_commit="m9", pr_number=7)
         return []
 
-    def integrated(context: FlowContext, start_time: str, payload: dict[str, Any]) -> StageResult:
-        return StageResult(stage=FlowStage.EXECUTE, status=StageStatus.SUCCESS, payload=payload)
-
     merge = _Recorder()
     stages = "sandbox_executor.flow.stages.children"
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(f"{stages}.reconcile_with_origin", promote)
-        mp.setattr(f"{stages}.integrate_children", integrated)
+        mp.setattr(
+            f"{stages}.integrate_children",
+            lambda _context, _start_time, payload: StageResult(
+                stage=FlowStage.EXECUTE, status=StageStatus.SUCCESS, payload=payload
+            ),
+        )
         mp.setattr(f"{stages}.merge_child_pr", merge)
         res = resume_children(
             FlowContext(token_reduce=False, intent_data={"slug": "parent"}),

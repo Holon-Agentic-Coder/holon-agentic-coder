@@ -181,7 +181,7 @@ def _stub_pipeline_boundaries(monkeypatch: pytest.MonkeyPatch, harness: ReviewRe
         raise AssertionError(f"Unexpected call to {name} stage during Stage 4 review resume")
 
     monkeypatch.setattr(PipelineEngine, "__init__", spy_init)
-    monkeypatch.setattr("sandbox_executor.flow.pipeline.at_flow_start", lambda *args, **kwargs: None)
+    monkeypatch.setattr("sandbox_executor.flow.pipeline.at_stage_boundary", lambda *args, **kwargs: None)
     monkeypatch.setattr("sandbox_executor.flow.pipeline.hold_halted_pr", lambda *args, **kwargs: {"ok": True})
     monkeypatch.setattr(
         "sandbox_executor.flow.pipeline.finish_flow",
@@ -202,7 +202,7 @@ def _stub_pipeline_boundaries(monkeypatch: pytest.MonkeyPatch, harness: ReviewRe
 def _stub_review_boundaries(monkeypatch: pytest.MonkeyPatch, harness: ReviewResumeHarness) -> None:
     monkeypatch.setattr("sandbox_executor.flow.stages.review.at_stage_boundary", lambda *args, **kwargs: None)
     monkeypatch.setattr("sandbox_executor.flow.stages.review.repair_flow_markdown", lambda *args, **kwargs: None)
-    monkeypatch.setattr("sandbox_executor.flow.stages.review.push_branch", lambda *args, **kwargs: None)
+    monkeypatch.setattr("sandbox_executor.flow.stages.review.push_commit", lambda *args, **kwargs: None)
     monkeypatch.setattr(
         "sandbox_executor.flow.stages.review.GitHubAdapter",
         lambda *args, **kwargs: harness.github,

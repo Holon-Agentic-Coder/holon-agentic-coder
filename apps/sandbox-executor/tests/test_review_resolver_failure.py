@@ -13,7 +13,6 @@ from sandbox_executor.entrypoint.review_loop import _run_resolver_mode, _verify_
 from sandbox_executor.entrypoint.review_verification import missing_tool_result, verification_error
 from sandbox_executor.flow import ResolverInput, _bounded_error_context, run_review_loop
 from sandbox_executor.flow.review.resolver import _dispatch_review_resolver
-from sandbox_executor.ledger import read_merged_rows
 from sandbox_executor.resolver_result import (
     OUTPUT_TAIL_MAX_CHARS,
     bounded_output_tail,
@@ -25,7 +24,8 @@ from sandbox_executor.review_report import FindingRow
 from sandbox_executor.review_target import DiffVerdict, ReviewTarget
 
 from tests.flow.github.fake_github import FakeGitHub, ci_checks_payload, merge_view
-from tests.review_fakes import FakeEnsemble, clean_reviewer, install_fake_reviewers, objecting_reviewer
+from tests.review_fakes import FakeEnsemble, clean_reviewer, objecting_reviewer
+from tests.review_loop_stubs import ledger_rows
 from tests.test_review_dispatch import EXEC_TARGET, _make_context
 from tests.test_review_loop import _ensemble_ctx, _LoopStubs, _rows
 
@@ -77,7 +77,7 @@ def test_verify_before_push_reports_a_tool_that_cannot_be_started(tmp_path: Path
     def raise_permission_error(*_args, **_kwargs):
         raise PermissionError(13, "Permission denied")
 
-    monkeypatch.setattr("sandbox_executor.entrypoint.review_loop.subprocess.run", raise_permission_error)
+    monkeypatch.setattr(subprocess, "run", raise_permission_error)
     lint_ok, tests_ok, error = _verify_before_push(str(tmp_path))
 
     assert (lint_ok, tests_ok) == (False, False)
@@ -182,11 +182,6 @@ def test_resolver_mode_writes_a_result_when_commit_raises(resolver_checkout: Pat
     assert outcome["exit_code"] == 1
 
 
-@pytest.fixture
-def in_simulated_sandbox(monkeypatch: pytest.MonkeyPatch) -> None:
-    install_fake_reviewers(monkeypatch)
-
-
 def _entrypoint_failure(findings: list[FindingRow], head_sha: str) -> dict:
     return {
         "resolver": True,
@@ -200,7 +195,7 @@ def _entrypoint_failure(findings: list[FindingRow], head_sha: str) -> dict:
     }
 
 
-@pytest.mark.usefixtures("in_simulated_sandbox")
+@pytest.mark.usefixtures("sandboxed_clean_reviewers")
 def test_review_loop_halts_when_the_resolver_cannot_run_uv(tmp_path: Path) -> None:
     ensemble = FakeEnsemble([objecting_reviewer(1)])
     resolver_calls: list[int] = []
@@ -228,18 +223,14 @@ def test_review_loop_halts_when_the_resolver_cannot_run_uv(tmp_path: Path) -> No
     assert res["error"].startswith("resolver failed: Resolver pre-push verification could not run")
     assert res["reviewers"][0]["verdict"] == str(ReviewerVerdict.CHANGES_REQUESTED)
     assert not [r for r in _rows(tmp_path, "ACT-RES") if r.get("review_disposition") == "applied"]
-    summary = [r for r in _ledger_rows(tmp_path) if r.get("entry_type") == "summary"]
+    summary = ledger_rows(tmp_path, entry_type="summary")
     assert "resolver failed: Resolver pre-push verification could not run" in summary[-1]["summary"]
     assert stubs.posts() == []
     assert not _rows(tmp_path, "ACT-POST")
     assert any("Not posting a review consensus" in line and "halted" in line for line in ctx.logs)
 
 
-def _ledger_rows(tmp_path: Path) -> list[dict]:
-    return read_merged_rows(str(tmp_path / "holon-knowledge" / "ledger" / "executions.jsonl"))
-
-
-@pytest.mark.usefixtures("in_simulated_sandbox")
+@pytest.mark.usefixtures("sandboxed_clean_reviewers")
 def test_incident_failed_resolver_never_turns_a_dissent_into_unanimous_approval(tmp_path: Path) -> None:
     ensemble = FakeEnsemble([clean_reviewer(1), clean_reviewer(2), objecting_reviewer(3, "nit")])
 
@@ -635,7 +626,7 @@ def _incident_loop(tmp_path: Path, resolver) -> dict:
         )
 
 
-@pytest.mark.usefixtures("in_simulated_sandbox")
+@pytest.mark.usefixtures("sandboxed_clean_reviewers")
 def test_incident_resolver_on_a_usage_limit_leaves_both_nits_open_and_writes_no_adjudication(tmp_path: Path) -> None:
     def usage_limited(target, iteration, findings, action_ids, rejected_findings):
         return {"dispositions": [], "exit_code": 1, "error": SESSION_LIMIT, "output_tail": SESSION_LIMIT}
@@ -649,7 +640,7 @@ def test_incident_resolver_on_a_usage_limit_leaves_both_nits_open_and_writes_no_
     assert res["consensus"]["approved"] is False
 
 
-@pytest.mark.usefixtures("in_simulated_sandbox")
+@pytest.mark.usefixtures("sandboxed_clean_reviewers")
 def test_incident_resolver_that_raises_leaves_both_nits_open_and_writes_no_adjudication(tmp_path: Path) -> None:
     def raising(target, iteration, findings, action_ids, rejected_findings):
         raise RuntimeError(SESSION_LIMIT)

@@ -3,17 +3,11 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from typing import Any
 
-from sandbox_executor.ledger.order import utc_now_z
-
 ADMISSION_BLOCKED = "blocked"
 ADMISSION_ADMITTED = "admitted"
 BLOCKED_BY_PULL_REQUEST = "pull_request"
 BLOCKED_BY_LOCAL_FLOW = "local_flow"
 _STATES = frozenset({ADMISSION_BLOCKED, ADMISSION_ADMITTED})
-
-
-def utc_now() -> str:
-    return utc_now_z()
 
 
 def _int_or_none(value: Any) -> int | None:

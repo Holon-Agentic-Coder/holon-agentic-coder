@@ -8,6 +8,7 @@ from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.in_flight import read_plan_touch_set
 from sandbox_executor.git import EMPTY_DIFF_EXCLUDES, is_generated_path, is_metadata_path, resolve_ref, run_git
 from sandbox_executor.intent_payload_rules import scope_path
+from sandbox_executor.intent_scope_bound import intent_scope_bound
 from sandbox_executor.touch_set import TouchSet, TouchSetEntry, normalise_touch_path, out_of_set_files
 
 
@@ -35,10 +36,8 @@ def _normalised_entries(raw_items: Any) -> tuple[TouchSetEntry, ...]:
 
 
 def _intent_scope_entries(context: FlowContext) -> tuple[TouchSetEntry, ...]:
-    raw_scope = (context.intent_data or {}).get("scope")
-    if not isinstance(raw_scope, list) or not raw_scope:
-        return ()
-    return _normalised_entries(raw_scope)
+    bound = intent_scope_bound(context.intent_data)
+    return () if bound is None else _normalised_entries(bound)
 
 
 def _resolve_base_sha(repo_dir: str, base_name: str) -> str | None:

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import copy
+import functools
 import io
 import json
 import os
@@ -37,10 +38,7 @@ _HOST_LOCAL_CONFIG = {"providers": {"local": {"models": [{"id": _HOST_LOCAL_MODE
 _USERINFO_HOSTS = ("gpu.example.com:8000/v1", "gpu.example.com:abc/v1", "h\u00f4st.example/v1")
 _USERINFO_SEPS = ("", "/", "?", "#", "@")
 _USERINFO_WITHHELD = ("host withheld", "is not a valid URL")
-
-
-def _strict_utf8_stream() -> io.TextIOWrapper:
-    return io.TextIOWrapper(io.BytesIO(), encoding="utf-8", errors="strict", write_through=True)
+_strict_utf8_stream = functools.partial(io.TextIOWrapper, encoding="utf-8", errors="strict", write_through=True)
 
 
 def _set_clean_env(monkeypatch: pytest.MonkeyPatch, env: dict[str, str]) -> None:
@@ -209,7 +207,7 @@ class TestDoctor:
         args = argparse.Namespace(
             agent="antigravity-agent", model="gemini-3.8-flash-medium", json=as_json, timeout=None
         )
-        stream = _strict_utf8_stream()
+        stream = _strict_utf8_stream(io.BytesIO())
         with self._monkeypatch.context() as mp:
             _set_clean_env(mp, env)
             mp.setattr(local_llm, "host_models_json", lambda *_args, **_kwargs: host_config)
@@ -292,7 +290,7 @@ class TestDoctor:
         assert "model=bad\\ud800id" in output
 
     def test_print_encodable_leaves_encodable_text_unchanged(self):
-        stream = _strict_utf8_stream()
+        stream = _strict_utf8_stream(io.BytesIO())
         cli.print_encodable("h\u00f4st ok", file=stream)
         assert stream.buffer.getvalue().decode("utf-8") == "h\u00f4st ok\n"
         ascii_stream = io.TextIOWrapper(io.BytesIO(), encoding="ascii", errors="strict", write_through=True)
@@ -311,8 +309,8 @@ class TestDoctor:
             raise AssertionError("the pre-flight probe must not run for an unresolved model")
 
         args = argparse.Namespace(agent="pi-agent", model=model, json=as_json, timeout=None)
-        stdout = _strict_utf8_stream()
-        stderr = _strict_utf8_stream()
+        stdout = _strict_utf8_stream(io.BytesIO())
+        stderr = _strict_utf8_stream(io.BytesIO())
         with self._monkeypatch.context() as mp:
             _set_clean_env(mp, {})
             mp.setattr(local_llm, "host_models_json", lambda *_args, **_kwargs: _HOST_LOCAL_CONFIG)

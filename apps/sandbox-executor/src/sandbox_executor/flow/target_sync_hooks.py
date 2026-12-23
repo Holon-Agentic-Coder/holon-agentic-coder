@@ -5,7 +5,6 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 
 from sandbox_executor.entrypoint.execution_workspace import workspace_mounted
-from sandbox_executor.flow.base_files import base_branch_name
 from sandbox_executor.flow.conflict_resolver_role import _ConflictCodeResolver
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult
 from sandbox_executor.flow.dispatch import _stage_failure
@@ -14,7 +13,6 @@ from sandbox_executor.flow.target_probe import TargetProbe, TargetProbeError, pr
 from sandbox_executor.flow.target_sync import _preflight_sync, sync_with_target
 from sandbox_executor.flow.target_sync_branch import (
     _best_branch_ref,
-    _can_sync_worktree,
     _checkout_active_branch,
     _restore_checked_out_branch,
     _rev_sha,
@@ -101,7 +99,7 @@ def _blocked_stage_failure(
     detail = f"{base} ({result.test_result})" if result.test_result else base
     msg = (
         f"{stage.value.capitalize()} stage failed at {boundary.value}: target sync of '{branch}' with "
-        f"'origin/{base_branch_name(context)}' was blocked{where}: {detail}"
+        f"'origin/{context.target_branch}' was blocked{where}: {detail}"
     )
     ts = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     return _stage_failure(
@@ -206,28 +204,26 @@ def _checkout_after_salvage(
     return _checkout_active_branch(context, branch, branch_ref)
 
 
-def _run_boundary_sync(
-    context: FlowContext, stage: FlowStage, boundary: SyncBoundary
-) -> tuple[SyncResult, StageResult | None]:
-    worktree, target_branch = context.target_worktree, base_branch_name(context)
-    if context.dry_run or not _can_sync_worktree(worktree, target_branch):
-        return SyncResult("unchanged", "", "", ""), None
+def at_stage_boundary(context: FlowContext, stage: FlowStage, boundary: SyncBoundary) -> StageResult | None:
+    worktree, target_branch = context.target_worktree, context.target_branch
+    if context.dry_run or not (worktree and os.path.isdir(worktree) and _rev_sha(worktree, f"origin/{target_branch}")):
+        return None
     branch, branch_ref = _active_branch_ref(worktree, context, stage, boundary)
     if not branch or branch_ref is None:
-        return SyncResult("unchanged", "", "", ""), None
+        return None
     last = getattr(context, _PROBE_ATTR, None)
     try:
         probe, early = _preflight_sync(worktree, target_branch, boundary, last, head_ref=branch_ref)
     except TargetProbeError as exc:
         blocked = SyncResult("blocked", "", "", "", error=str(exc))
-        return blocked, _blocked_stage_failure(context, stage, boundary, branch, blocked)
+        return _blocked_stage_failure(context, stage, boundary, branch, blocked)
     setattr(context, _PROBE_ATTR, probe)
     if early is not None:
-        return early, None
+        return None
     prev, detached, checkout_err = _checkout_after_salvage(context, stage, boundary, branch, branch_ref)
     if checkout_err is not None:
         blocked = SyncResult("blocked", "", "", "", error=checkout_err)
-        return blocked, _blocked_stage_failure(context, stage, boundary, branch, blocked)
+        return _blocked_stage_failure(context, stage, boundary, branch, blocked)
     ledger, exec_id = os.path.join(worktree, _LEDGER_REL), _execution_id_of(branch, stage, boundary)
     req = SyncRequest(
         worktree, branch, target_branch, stage.value, boundary, ledger, exec_id, probe, _ConflictCodeResolver(context)
@@ -238,21 +234,12 @@ def _run_boundary_sync(
         _restore_checked_out_branch(worktree, prev, detached, branch)
     if result.status == "merged":
         _after_boundary_merge(context, stage, branch, result)
-    failure = _blocked_stage_failure(context, stage, boundary, branch, result) if result.status == "blocked" else None
-    return result, failure
-
-
-def at_flow_start(context: FlowContext, first_stage: FlowStage = FlowStage.INTENT) -> StageResult | None:
-    return _run_boundary_sync(context, first_stage, SyncBoundary.FLOW_START)[1]
-
-
-def at_stage_boundary(context: FlowContext, stage: FlowStage, boundary: SyncBoundary) -> StageResult | None:
-    return _run_boundary_sync(context, stage, boundary)[1]
+    return _blocked_stage_failure(context, stage, boundary, branch, result) if result.status == "blocked" else None
 
 
 def at_turn_boundary(context: FlowContext, stage: FlowStage, turn_index: int = 0) -> StageResult | None:
     del turn_index
-    return _run_boundary_sync(context, stage, SyncBoundary.TURN)[1]
+    return at_stage_boundary(context, stage, SyncBoundary.TURN)
 
 
 def make_turn_boundary_hook(

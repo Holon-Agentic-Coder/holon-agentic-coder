@@ -1,5 +1,4 @@
 import subprocess
-from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -10,25 +9,14 @@ from sandbox_executor.entrypoint.test_failure_classify import Diagnosis, Failure
 from sandbox_executor.entrypoint.test_failure_loop import LoopOutcome
 from sandbox_executor.entrypoint.test_measurement import TEST_TIMEOUT_ENV, run_test_task
 
+from tests.shallow_wrapper_helpers import ProcessResult, checked_git
+
 PEAK_KEYS = {"test_peak_memory_fraction", "test_peak_memory_over_budget"}
-
-
-@dataclass(frozen=True)
-class _RepoResult:
-    returncode: int = 0
-    stdout: str = ""
 
 
 class _FakeRepo:
     def __init__(self, stdout: str = "") -> None:
-        self.stdout = stdout
-
-    def run(self, *_args: object, **_kwargs: object) -> _RepoResult:
-        return _RepoResult(stdout=self.stdout)
-
-
-def _repo(stdout: str = "") -> _FakeRepo:
-    return _FakeRepo(stdout=stdout)
+        self.run = lambda *_args, **_kwargs: ProcessResult(stdout=stdout)
 
 
 def _fake(monkeypatch, stdout: str, returncode: int, raises: BaseException | None = None) -> None:
@@ -57,18 +45,12 @@ class _Clock:
         return self.readings.pop(0) if self.readings else 0.0
 
 
-def _first_run_lasting(monkeypatch: pytest.MonkeyPatch, seconds: float) -> None:
-    monkeypatch.setattr(executor_test_run, "time", _Clock(0.0, seconds))
-
-
-class _UnchangedLoop:
-    def run(self, measurement, output):
-        return LoopOutcome("blocked", measurement)
+UNCHANGED_LOOP = SimpleNamespace(run=lambda measurement, output: LoopOutcome("blocked", measurement))
 
 
 def test_passing_run_fields(monkeypatch) -> None:
     _fake(monkeypatch, "5 passed in 1s", 0)
-    fields = measure_executor_tests("/w", _repo(), "success")
+    fields = measure_executor_tests("/w", _FakeRepo(), "success")
     assert fields["test_pass_rate"] == 1.0
     assert (fields["tests_passed"], fields["tests_failed"], fields["tests_errored"], fields["test_exit_code"]) == (
         5,
@@ -82,14 +64,14 @@ def test_passing_run_fields(monkeypatch) -> None:
 
 def test_failing_run_fields(monkeypatch) -> None:
     _fake(monkeypatch, "1 failed, 3 passed in 1s", 1)
-    fields = measure_executor_tests("/w", _repo(), "success", failure_loop=lambda *_: _UnchangedLoop())
+    fields = measure_executor_tests("/w", _FakeRepo(), "success", failure_loop=lambda *_: UNCHANGED_LOOP)
     assert fields["test_pass_rate"] == 0.75
     assert fields["test_exit_code"] == 1
 
 
 def test_unrunnable_run_records_null_and_error(monkeypatch) -> None:
     _fake(monkeypatch, "", 0, raises=FileNotFoundError(2, "missing", "uv"))
-    fields = measure_executor_tests("/w", _repo(), "success", failure_loop=lambda *_: _UnchangedLoop())
+    fields = measure_executor_tests("/w", _FakeRepo(), "success", failure_loop=lambda *_: UNCHANGED_LOOP)
     assert fields["test_pass_rate"] is None
     assert fields["test_run_error"]
 
@@ -103,7 +85,7 @@ def test_unmeasured_fields_keep_null_rate_and_error() -> None:
 
 def test_non_success_status_is_not_measured(monkeypatch) -> None:
     _fake(monkeypatch, "", 0)
-    assert measure_executor_tests("/w", _repo(), "failure") == {}
+    assert measure_executor_tests("/w", _FakeRepo(), "failure") == {}
 
 
 def test_failing_run_maps_the_failure_loop_outcome(monkeypatch, capsys) -> None:
@@ -114,7 +96,7 @@ def test_failing_run_maps_the_failure_loop_outcome(monkeypatch, capsys) -> None:
             rows = [{"action_id": "ACT-1"}]
             return LoopOutcome("blocked", measurement, "environment", rows, "environment failure", "opus-x")
 
-    fields = measure_executor_tests("/w", _repo(), "success", failure_loop=lambda *_: _EnvironmentLoop())
+    fields = measure_executor_tests("/w", _FakeRepo(), "success", failure_loop=lambda *_: _EnvironmentLoop())
 
     assert fields["test_pass_rate"] == 0.75
     assert fields["test_failure_classification"] == "environment"
@@ -137,7 +119,7 @@ def test_a_failed_fix_turn_verdict_stops_the_fix(monkeypatch) -> None:
     failed = Verdict("agent_failed", reason="agent turn exited with code 1")
     monkeypatch.setattr(executor_test_run, "run_agent_turn", lambda *_: failed)
     clock = executor_test_run._StageClock(None)
-    fix = executor_test_run._fix_turn("/w", _repo(), executor_test_run.FixRunner("claude", "opus"), "b", clock)
+    fix = executor_test_run._fix_turn("/w", _FakeRepo(), executor_test_run.FixRunner("claude", "opus"), "b", clock)
 
     with pytest.raises(RuntimeError, match="exited with code 1"):
         fix(_request())
@@ -148,7 +130,7 @@ def test_the_fix_runner_reaches_the_fix_turn_and_an_alias_starts_at_its_tier(mon
     monkeypatch.setattr(
         executor_test_run, "run_agent_turn", lambda _w, runner, model, _p: turns.append((runner, model))
     )
-    repo = _repo("E-1/branch")
+    repo = _FakeRepo("E-1/branch")
 
     loop = executor_test_run.default_failure_loop("/w", repo, executor_test_run.FixRunner("claude", "opus"))
     assert loop.ports.fix_turn is not None
@@ -170,23 +152,19 @@ def test_the_stage_clock_reads_the_stage_timer_and_reserves_one_run_and_one_fix(
     assert clock.remaining() == 250.0
 
 
-def _git(cwd: Path, *args: str) -> None:
-    subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True)
-
-
 def _init_repo(tmp_path: Path, *, target_branch: str = "main") -> Path:
     repo = tmp_path / "repo"
     (repo / "tests").mkdir(parents=True)
     (repo / "tests" / "test_pre.py").write_text("def test_known(): assert False\n")
     (repo / "app.py").write_text("X = 1\n")
-    _git(repo, "init", "-q", "-b", target_branch)
-    _git(repo, "config", "user.name", "Test")
-    _git(repo, "config", "user.email", "test@example.com")
-    _git(repo, "add", ".")
-    _git(repo, "commit", "-q", "-m", "base")
-    _git(repo, "checkout", "-q", "-b", "feature")
+    checked_git(repo, "init", "-q", "-b", target_branch)
+    checked_git(repo, "config", "user.name", "Test")
+    checked_git(repo, "config", "user.email", "test@example.com")
+    checked_git(repo, "add", ".")
+    checked_git(repo, "commit", "-q", "-m", "base")
+    checked_git(repo, "checkout", "-q", "-b", "feature")
     (repo / "app.py").write_text("X = 2\n")
-    _git(repo, "commit", "-q", "-am", "unrelated change")
+    checked_git(repo, "commit", "-q", "-am", "unrelated change")
     return repo
 
 
@@ -227,7 +205,7 @@ def test_pre_existing_marker_emitted_only_when_verified_and_counts_match(tmp_pat
     test_id = "tests/test_pre.py::test_known"
     _fake(monkeypatch, "1 failed, 3 passed in 1s", 1)
 
-    fields = measure_executor_tests(str(repo), _repo(), "success", failure_loop=_pre_existing_loop(test_id=test_id))
+    fields = measure_executor_tests(str(repo), _FakeRepo(), "success", failure_loop=_pre_existing_loop(test_id=test_id))
 
     assert fields["test_pre_existing_failures"] == [test_id]
     assert fields["test_failure_classification"] == "pre-existing"
@@ -242,7 +220,7 @@ def test_pre_existing_marker_empty_on_count_mismatch(tmp_path: Path, monkeypatch
     test_id = "tests/test_pre.py::test_known"
     _fake(monkeypatch, "2 failed, 3 passed in 1s", 1)
 
-    fields = measure_executor_tests(str(repo), _repo(), "success", failure_loop=_pre_existing_loop(test_id=test_id))
+    fields = measure_executor_tests(str(repo), _FakeRepo(), "success", failure_loop=_pre_existing_loop(test_id=test_id))
 
     assert fields["test_pre_existing_failures"] == []
     assert fields["test_failure_classification"] == "pre-existing"
@@ -257,7 +235,7 @@ def test_pre_existing_marker_empty_when_introduced_or_signature_differs_or_file_
 
     introduced = measure_executor_tests(
         str(repo),
-        _repo(),
+        _FakeRepo(),
         "success",
         failure_loop=_pre_existing_loop(test_id=test_id, classification=FailureClass.INTRODUCED.value),
     )
@@ -265,14 +243,16 @@ def test_pre_existing_marker_empty_when_introduced_or_signature_differs_or_file_
 
     mismatch = measure_executor_tests(
         str(repo),
-        _repo(),
+        _FakeRepo(),
         "success",
         failure_loop=_pre_existing_loop(test_id=test_id, base_error="ValueError: different"),
     )
     assert mismatch["test_pre_existing_failures"] == []
 
     (repo / "tests" / "test_pre.py").write_text("def test_known(): assert 1 == 2\n")
-    touched = measure_executor_tests(str(repo), _repo(), "success", failure_loop=_pre_existing_loop(test_id=test_id))
+    touched = measure_executor_tests(
+        str(repo), _FakeRepo(), "success", failure_loop=_pre_existing_loop(test_id=test_id)
+    )
     assert touched["test_pre_existing_failures"] == []
 
 
@@ -282,7 +262,7 @@ def test_pre_existing_marker_respects_custom_target_ref(tmp_path: Path, monkeypa
     _fake(monkeypatch, "1 failed, 3 passed in 1s", 1)
 
     fields = measure_executor_tests(
-        str(repo), _repo(), "success", failure_loop=_pre_existing_loop(test_id=test_id, target_ref="release")
+        str(repo), _FakeRepo(), "success", failure_loop=_pre_existing_loop(test_id=test_id, target_ref="release")
     )
 
     assert fields["test_pre_existing_failures"] == [test_id]
@@ -296,7 +276,7 @@ def test_pre_existing_marker_fails_closed_when_the_loop_target_ref_has_no_merge_
     _fake(monkeypatch, "1 failed, 3 passed in 1s", 1)
 
     fields = measure_executor_tests(
-        str(repo), _repo(), "success", failure_loop=_pre_existing_loop(test_id=test_id, target_ref="main")
+        str(repo), _FakeRepo(), "success", failure_loop=_pre_existing_loop(test_id=test_id, target_ref="main")
     )
 
     assert fields["test_pre_existing_failures"] == []
@@ -317,7 +297,7 @@ def test_pre_existing_marker_fails_closed_when_the_changed_paths_lookup_raises(
 
     monkeypatch.setattr(test_failure_classify, "changed_paths_since_merge_base", timed_out)
 
-    fields = measure_executor_tests(str(repo), _repo(), "success", failure_loop=_pre_existing_loop(test_id=test_id))
+    fields = measure_executor_tests(str(repo), _FakeRepo(), "success", failure_loop=_pre_existing_loop(test_id=test_id))
 
     assert fields["test_pre_existing_failures"] == []
     assert fields["test_failure_classification"] == "pre-existing"
@@ -348,8 +328,8 @@ def test_pre_existing_marker_is_capped_at_fifty_ids(tmp_path: Path) -> None:
 
 def test_a_first_run_above_80_percent_of_the_timeout_is_flagged(monkeypatch, capsys) -> None:
     _fake(monkeypatch, "5 passed in 1s", 0)
-    _first_run_lasting(monkeypatch, 1400.0)
-    fields = measure_executor_tests("/w", _repo(), "success")
+    monkeypatch.setattr(executor_test_run, "time", _Clock(0.0, 1400.0))
+    fields = measure_executor_tests("/w", _FakeRepo(), "success")
     assert fields["test_duration_seconds"] == 1400.0
     assert fields["test_timeout_seconds"] == 1680.0
     assert fields["test_duration_fraction_of_timeout"] == round(1400.0 / 1680.0, 4)
@@ -361,17 +341,17 @@ def test_a_first_run_above_80_percent_of_the_timeout_is_flagged(monkeypatch, cap
 
 def test_a_first_run_within_budget_is_not_flagged(monkeypatch, capsys) -> None:
     _fake(monkeypatch, "5 passed in 1s", 0)
-    _first_run_lasting(monkeypatch, 900.0)
-    fields = measure_executor_tests("/w", _repo(), "success")
+    monkeypatch.setattr(executor_test_run, "time", _Clock(0.0, 900.0))
+    fields = measure_executor_tests("/w", _FakeRepo(), "success")
     assert fields["test_duration_over_budget"] is False
     assert "Warning: the full test suite" not in capsys.readouterr().err
 
 
 def test_a_peak_above_85_percent_of_the_memory_limit_is_flagged(monkeypatch, capsys) -> None:
     _fake(monkeypatch, "5 passed in 1s", 0)
-    _first_run_lasting(monkeypatch, 900.0)
+    monkeypatch.setattr(executor_test_run, "time", _Clock(0.0, 900.0))
     monkeypatch.setattr(executor_test_run, "peak_memory_fraction", lambda: 0.9)
-    fields = measure_executor_tests("/w", _repo(), "success")
+    fields = measure_executor_tests("/w", _FakeRepo(), "success")
     assert fields["test_peak_memory_fraction"] == 0.9
     assert fields["test_peak_memory_over_budget"] is True
     err = capsys.readouterr().err
@@ -381,8 +361,8 @@ def test_a_peak_above_85_percent_of_the_memory_limit_is_flagged(monkeypatch, cap
 
 def test_a_peak_within_budget_is_recorded_without_a_warning(monkeypatch, capsys) -> None:
     _fake(monkeypatch, "5 passed in 1s", 0)
-    _first_run_lasting(monkeypatch, 900.0)
+    monkeypatch.setattr(executor_test_run, "time", _Clock(0.0, 900.0))
     monkeypatch.setattr(executor_test_run, "peak_memory_fraction", lambda: 0.8)
-    fields = measure_executor_tests("/w", _repo(), "success")
+    fields = measure_executor_tests("/w", _FakeRepo(), "success")
     assert fields["test_peak_memory_over_budget"] is False
     assert "peaked at" not in capsys.readouterr().err

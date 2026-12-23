@@ -11,11 +11,6 @@ from sandbox_executor.calibration.branches import extract_branch_components
 from sandbox_executor.calibration.generate import _calibrated_branch_name
 from sandbox_executor.calibration.predicted import metric_from_intent_branch
 from sandbox_executor.entrypoint.execution_workspace import resolve_partial_head
-from sandbox_executor.entrypoint.executor.branch_refs import (
-    execution_branch_ref,
-    fallback_intent_branch,
-    plan_branch_prefix,
-)
 from sandbox_executor.entrypoint.taken_ids import taken_child_ids
 from sandbox_executor.ref_names import INTENT_SUFFIX, from_branch_ref, to_branch_ref
 
@@ -176,13 +171,13 @@ def test_resolve_partial_head_preserves_trailing_underscore_in_exec_id(monkeypat
     ]
 
 
-def test_executor_branch_ref_helpers_and_calibrated_branch_name() -> None:
-    assert plan_branch_prefix("I-123-slug_/P-456-ANA-G4N_/_") == "I-123-slug_/P-456-ANA-G4N_"
+def test_executor_branch_ref_naming_and_calibrated_branch_name() -> None:
+    assert from_branch_ref("I-123-slug_/P-456-ANA-G4N_/_") == "I-123-slug_/P-456-ANA-G4N_"
     assert (
-        execution_branch_ref("I-123-slug_/P-456-ANA-G4N_/_", "E-789-ANA-G4N_")
+        to_branch_ref(f"{from_branch_ref('I-123-slug_/P-456-ANA-G4N_')}/E-789-ANA-G4N_")
         == "I-123-slug_/P-456-ANA-G4N_/E-789-ANA-G4N_/_"
     )
-    assert fallback_intent_branch("I-123-slug_/P-456-ANA-G4N_/_") == "I-123-slug_/_"
+    assert to_branch_ref(from_branch_ref("I-123-slug_/P-456-ANA-G4N_").rsplit("/", 1)[0]) == "I-123-slug_/_"
     assert (
         _calibrated_branch_name("refs/remotes/origin/I-123-slug_/P-456-ANA-G4N_/E-789-ANA-G4N_/_")
         == "I-123-slug_/P-456-ANA-G4N_/E-789-ANA-G4N_/calibrated"

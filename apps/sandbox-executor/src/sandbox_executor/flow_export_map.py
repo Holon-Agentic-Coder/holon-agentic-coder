@@ -27,9 +27,9 @@ EXTRA_EXPORTS: dict[str, str] = {
     ),
     "sandbox_executor.flow.git_refs": (
         "EXECUTOR_GIT_ENV _append_ledger_row _append_superseding_execution_row _discover_child_branch "
-        "_execution_effective_diff _execution_parent_plan_branch _fetch_branch_prefix _fetch_branch_prefix_error "
+        "_execution_effective_diff _execution_parent_plan_branch _fetch_branch_prefix "
         "_fetch_refspecs_error _git_show_text _has_origin_remote _latest_execution_summary _list_child_branches "
-        "_origin_has_branch _read_ledger_rows _resolve_branch_ref _resolve_review_commit _snapshot_child_branches "
+        "_origin_has_branch _resolve_branch_ref _resolve_review_commit _snapshot_child_branches "
         "_sync_local_execution_refs _track_local_branch"
     ),
     "sandbox_executor.flow.github.approval_invalidation": "MARKER_PREFIX MAX_COMMENT_CHARS",
@@ -42,7 +42,7 @@ EXTRA_EXPORTS: dict[str, str] = {
     "sandbox_executor.flow.ledger_interleave": "LEDGER_DIR_PREFIX",
     "sandbox_executor.flow.ledger_reconcile": (
         "ConflictResolutionError LEDGER_REL_PATHS PrefixSide _CONFLICT_MARKERS _SECTION_AFTER_MARKER "
-        "_has_conflict_marker_lines _ledgers_with_conflict_markers _resolve_conflicting_ledger "
+        "_ledgers_with_conflict_markers _resolve_conflicting_ledger "
         "_resolve_ledger_under_lock _split_conflict_sides _write_resolved_ledger extract_valid_ledger_rows "
         "reconcile_jsonl_ledger_conflict reconcile_ledger_file resolve_append_only_conflict"
     ),
@@ -65,12 +65,13 @@ EXTRA_EXPORTS: dict[str, str] = {
     "sandbox_executor.flow.stage_conflicts": "ConflictDetection",
     "sandbox_executor.flow.stages.calibrate": "_commit_stage5_promoted_artifacts _commit_stage5_reconciliation",
     "sandbox_executor.flow.stages.children": "_PR_URL_RE _child_context _child_review_pr",
-    "sandbox_executor.flow.stages.decomposition": "_run_decomposed_plan _sub_intent_depth_error",
+    "sandbox_executor.flow.stages.decomposition": "_run_decomposed_plan",
     "sandbox_executor.flow.stages.decomposition_summary": "_decomposition_child_lines",
     "sandbox_executor.flow.stages.execute": "_resumable_partial_branch",
     "sandbox_executor.flow.stages.intent": "_reused_intent_conflict",
-    "sandbox_executor.flow.stages.plan": "_format_entropy",
-    "sandbox_executor.flow.stages.plan_decision": "_backfill_plan_row _over_budget_failure _plan_budget_decision",
+    "sandbox_executor.flow.stages.plan_decision": (
+        "_backfill_plan_row _format_entropy _over_budget_failure _plan_budget_decision"
+    ),
     "sandbox_executor.flow.stages.review": "_checkout_execution_branch",
     "sandbox_executor.flow_guard": "SKIP_PUSH_DISPATCH_ERROR",
     "sandbox_executor.git": "run_git",

@@ -7,14 +7,13 @@ from typing import Any
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageStatus
 from sandbox_executor.flow.github.adapter import (
     GitHubAdapter,
-    parse_gh_json,
-    pr_lifecycle_view,
     pr_set_draft_state,
 )
 from sandbox_executor.flow.github.ci_reverify import UNVERIFIED
 from sandbox_executor.flow.github.pr_halt_classify import HaltRootCause, classify_halt_cause
 from sandbox_executor.flow.github.pr_hold_clear import clear_held_pr
 from sandbox_executor.flow.github.pr_links import superseded_by_sentence
+from sandbox_executor.flow.github.shallow_wrapper_helpers import open_pr_lifecycle
 from sandbox_executor.flow.review.proxy_env import review_proxy_env
 from sandbox_executor.flow.review_restart import approval_stands
 from sandbox_executor.redaction import redact_agent_secrets
@@ -159,7 +158,7 @@ def _apply_comment_state(
 ) -> tuple[bool, bool, str | None]:
     if _comment_has_marker(comments, request.marker):
         return True, False, None
-    res = adapter.post_comment(pr_ref, request.comment_body)
+    res = adapter.gh_result(["pr", "comment", pr_ref, "--body", request.comment_body])
     if res.ok:
         return False, True, None
     err = redact_agent_secrets(res.error or res.output or "gh pr comment failed")
@@ -173,20 +172,9 @@ def _ensure_draft_and_comment(
     log: Callable[[str], None],
 ) -> dict[str, Any]:
     try:
-        if not adapter.available:
-            return {"target": request.target, "ok": False, "skipped": True, "reason": "gh_unavailable"}
-        view = pr_lifecycle_view(adapter, request.target)
-        if not view.ok:
-            err = redact_agent_secrets(view.error or view.output or "gh pr view failed")
-            log(f"WARNING: Failed to inspect PR {request.target} for draft/on-hold transition: {err}")
-            return {"target": request.target, "ok": False, "skipped": False, "error": err}
-        data = parse_gh_json(view.stdout)
-        if not isinstance(data, dict):
-            err = "invalid gh pr view JSON"
-            log(f"WARNING: Failed to inspect PR {request.target} for draft/on-hold transition: {err}")
-            return {"target": request.target, "ok": False, "skipped": False, "error": err}
-        if str(data.get("state") or "").upper() != "OPEN":
-            return {"target": request.target, "ok": True, "skipped": True, "reason": "not_open"}
+        data, early_result = open_pr_lifecycle(adapter, request.target, log, "draft/on-hold transition")
+        if early_result is not None or data is None:
+            return early_result or {"target": request.target, "ok": False, "skipped": False, "error": "no PR view"}
         pr_ref = str(data.get("number") or request.target)
         already_draft, marked_draft, draft_err = _apply_draft_state(adapter, pr_ref, bool(data.get("isDraft")), log)
         already_commented, commented, comment_err = _apply_comment_state(

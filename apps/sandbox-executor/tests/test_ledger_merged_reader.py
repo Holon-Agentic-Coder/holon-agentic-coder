@@ -6,27 +6,23 @@ import re
 from pathlib import Path
 
 import pytest
+from sandbox_executor.calibration_follow_up_ledger import ledger_family_of
 from sandbox_executor.cli.commands import execute as execute_command
-from sandbox_executor.flow.git_refs import _read_ledger_rows
 from sandbox_executor.knowledge import ActionIndexDatabase, ConsultEngine
 from sandbox_executor.ledger import query_ledger, read_merged_rows, read_merged_rows_at_ref, read_merged_text
 from sandbox_executor.ledger.fragments import LedgerFragmentLayout, iter_fragment_files, ledger_name_of, root_intent_id
 from sandbox_executor.ledger.route import _route_line
 
 from tests.flow.helpers import _git
+from tests.shallow_wrapper_helpers import write_json_lines
 
 LEDGER_REL = "holon-knowledge/ledger"
 SRC_ROOT = Path(__file__).resolve().parents[1] / "src" / "sandbox_executor"
 
 
-def _jsonl(rows: list[dict]) -> str:
-    return "".join(json.dumps(row) + "\n" for row in rows)
-
-
 def _write(root: Path, rel: str, rows: list[dict]) -> Path:
     path = root / rel
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(_jsonl(rows), encoding="utf-8")
+    write_json_lines(path, rows)
     return path
 
 
@@ -122,7 +118,7 @@ def test_consult_indexes_fragment_rows_beside_a_non_object_json_line(tmp_path: P
     fragment = tmp_path / LEDGER_REL / "pending/executions/I-1-a.jsonl"
     fragment.parent.mkdir(parents=True, exist_ok=True)
     action = {"entry_type": "action", "action_id": "ACT-1", "action": "Wire cache", "verdict": "success"}
-    fragment.write_text("[1]\n" + _jsonl([action]), encoding="utf-8")
+    fragment.write_text("[1]\n" + json.dumps(action) + "\n", encoding="utf-8")
     db = ActionIndexDatabase(db_path=str(tmp_path / "index.db"))
     result = ConsultEngine(db=db, auto_sync_ledgers=[str(canonical)]).consult_records(query_text="cache")
     assert [r["action_id"] for r in result.records] == ["ACT-1"]
@@ -136,7 +132,7 @@ def test_a_promoted_fragment_row_is_not_indexed_again_from_canonical(tmp_path: P
     engine = ConsultEngine(db=db, auto_sync_ledgers=[str(canonical)])
     engine.consult_records(query_text="cache")
     assert _index_counts(db) == (1, 1, 1)
-    canonical.write_text(_jsonl([action]), encoding="utf-8")
+    write_json_lines(canonical, [action])
     fragment.unlink()
     result = engine.consult_records(query_text="cache")
     assert [r["action_id"] for r in result.records] == ["ACT-1"]
@@ -164,7 +160,7 @@ def test_a_missing_canonical_file_still_returns_fragment_rows(tmp_path: Path) ->
     _write(tmp_path, f"{LEDGER_REL}/pending/executions/I-1-a.jsonl", [row])
     assert read_merged_rows(str(canonical)) == [row]
     assert query_ledger(str(canonical), entry_type="summary") == [row]
-    assert read_merged_text(str(canonical)) == _jsonl([row])
+    assert read_merged_text(str(canonical)) == json.dumps(row) + "\n"
 
 
 def test_without_fragments_the_text_is_the_raw_canonical_text(tmp_path: Path) -> None:
@@ -213,9 +209,9 @@ def test_ledger_fragment_layout_owns_the_pending_fragment_paths() -> None:
     assert layout.fragment_path({"execution_id": "E-1"}) == f"{pending}/_unscoped.jsonl"
     assert layout.fragment_path({"execution_id": "E-1"}, "I-9-y") == f"{pending}/I-9-y.jsonl"
     assert layout.fragment_path(None, "I-9-y") == f"{pending}/_unscoped.jsonl"
-    assert layout.holds_fragment(f"{pending}/I-1-x.jsonl") is True
-    assert layout.holds_fragment(f"{pending}/sub/I-1.jsonl") is False
-    assert layout.holds_fragment(f"{pending}/I-1.json") is False
+    assert ledger_family_of(f"{pending}/I-1-x.jsonl") == "plans"
+    assert ledger_family_of(f"{pending}/sub/I-1.jsonl") is None
+    assert ledger_family_of(f"{pending}/I-1.json") is None
 
 
 def _commit_all(repo: Path, message: str) -> None:
@@ -242,7 +238,6 @@ def ledger_repo(tmp_path: Path) -> Path:
 def test_a_git_ref_reader_finds_fragment_rows(ledger_repo: Path) -> None:
     rows = read_merged_rows_at_ref(str(ledger_repo), "HEAD", "intents.jsonl")
     assert [row["branch"] for row in rows] == ["I-1-a/_", "I-2-b/_"]
-    assert _read_ledger_rows(str(ledger_repo), "HEAD", "intents.jsonl") == rows
 
 
 def test_a_git_ref_without_pending_returns_canonical_only(ledger_repo: Path) -> None:
@@ -314,7 +309,7 @@ def test_a_fragment_recreated_larger_at_the_same_path_is_indexed_in_full(tmp_pat
     db = ActionIndexDatabase(db_path=str(tmp_path / "index.db"))
     engine = ConsultEngine(db=db, auto_sync_ledgers=[str(canonical)])
     engine.consult_records(query_text="cache")
-    canonical.write_text(_jsonl([action("ACT-1")]), encoding="utf-8")
+    write_json_lines(canonical, [action("ACT-1")])
     fragment.unlink()
     _write(tmp_path, f"{LEDGER_REL}/pending/executions/I-1-a.jsonl", [action("ACT-2"), action("ACT-3")])
     result = engine.consult_records(query_text="cache")

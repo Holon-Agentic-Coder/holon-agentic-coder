@@ -73,20 +73,23 @@ def test_a_fragment_promoted_on_the_target_keeps_the_branch_copy(tmp_path: Path)
     assert [row["execution_id"] for row in rows] == ["E-base", "E-flow"]
 
 
-def _kb(title: str, updated_at: str) -> str:
-    return json.dumps({"title": title, "meta": {"updated_at": updated_at}, "created_at": "2026-01-01"}, indent=2)
+def _conflicting_kb_entries(tmp_path: Path, *titles: str):
+    base, flow, target = (
+        json.dumps({"title": title, "meta": {"updated_at": str(version)}, "created_at": "2026-01-01"}, indent=2)
+        for version, title in enumerate(titles, start=1)
+    )
+    work, paths = _worktree_mid_conflicting_merge(tmp_path, {KB: base}, {KB: flow}, {KB: target})
+    return work, paths, target
 
 
 def test_a_timestamp_only_kb_entry_keeps_the_target_copy(tmp_path: Path):
-    work, paths = _worktree_mid_conflicting_merge(
-        tmp_path, {KB: _kb("t", "1")}, {KB: _kb("t", "2")}, {KB: _kb("t", "3")}
-    )
+    work, paths, target = _conflicting_kb_entries(tmp_path, "t", "t", "t")
 
     classified, outcome = _classify_and_resolve(work, paths)
 
     assert classified == [(KB, ConflictClass.KB_TIMESTAMP_ONLY)]
     assert outcome.code_paths == []
-    assert (work / KB).read_text(encoding="utf-8") == _kb("t", "3")
+    assert (work / KB).read_text(encoding="utf-8") == target
 
 
 @pytest.mark.parametrize(
@@ -139,9 +142,7 @@ def test_real_kb_and_wisdom_ts_only_conflicts_keep_the_target_copy(tmp_path: Pat
 
 
 def test_a_kb_entry_with_a_different_title_is_code(tmp_path: Path):
-    work, paths = _worktree_mid_conflicting_merge(
-        tmp_path, {KB: _kb("t", "1")}, {KB: _kb("flow", "2")}, {KB: _kb("main", "3")}
-    )
+    work, paths, _ = _conflicting_kb_entries(tmp_path, "t", "flow", "main")
 
     classified, outcome = _classify_and_resolve(work, paths)
 

@@ -12,10 +12,6 @@ from sandbox_executor import config_env, local_llm, local_llm_health
 from sandbox_executor.cli import doctor as cli_doctor
 
 
-def _environment() -> tuple[tuple[str, str], ...]:
-    return tuple(sorted(os.environ.items()))
-
-
 @contextlib.contextmanager
 def replayed_configuration_section() -> Iterator[None]:
     real = cli_doctor._configuration_section
@@ -24,7 +20,7 @@ def replayed_configuration_section() -> Iterator[None]:
     def replaying(args: argparse.Namespace) -> tuple[dict[str, Any], list[str]]:
         if config_env.current() is not None:
             return real(args)
-        key = (_environment(), getattr(args, "agent", None), getattr(args, "model", None))
+        key = (tuple(sorted(os.environ.items())), getattr(args, "agent", None), getattr(args, "model", None))
         if key not in store:
             store[key] = pickle.dumps(real(args))
         return pickle.loads(store[key])
@@ -42,7 +38,7 @@ def replayed_environment_report() -> Iterator[None]:
     def replaying(fetch: local_llm_health.Fetcher | None = None, out: TextIO | None = None) -> int:
         if out is None:
             return real(fetch=fetch)
-        key = (_environment(), local_llm.host_models_json, fetch)
+        key = (tuple(sorted(os.environ.items())), local_llm.host_models_json, fetch)
         if key not in store:
             written = io.StringIO()
             code = real(fetch=fetch, out=written)

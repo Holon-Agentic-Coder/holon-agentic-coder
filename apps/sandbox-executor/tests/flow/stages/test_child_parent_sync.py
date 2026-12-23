@@ -1,19 +1,24 @@
 from __future__ import annotations
 
+import json
 import subprocess
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import pytest
 from sandbox_executor.entrypoint.test_measurement import TestMeasurement
-from sandbox_executor.flow import FlowContext
+from sandbox_executor.flow import FlowContext, PipelineEngine, StageResult, StageStatus
+from sandbox_executor.flow.checkpoint_discovery import get_default_checkpoint_path
+from sandbox_executor.flow.child_progress import next_child_action
+from sandbox_executor.flow.review.decomposed_parent_scope import classify_parent_review_scope
 from sandbox_executor.flow.stages import child_parent_sync
 from sandbox_executor.flow.stages.child_parent_sync import _only_tested_head, _ParentSyncGate, _sync_and_retest_child
 
 from tests.flow.decomposition_fakes import ChildReviews, decomposed_flow, push_commit
 from tests.flow.helpers import _git
+from tests.flow.stages.test_children import _decomposed_context, _is_ancestor, _resume_execute_stage
 
 PLAN = "I-1-parent/P-2-agent-model/_"
 CHILD = "I-1-parent/P-2-agent-model/P-3-agent-model/E-4-agent-model/_"
@@ -21,8 +26,9 @@ SECRET = "ghp_" + "x" * 24
 REFUSED_TO_SYNC = f"could not be merged into '{PLAN}' (PR #101): "
 
 
-def _merge_command(head: str) -> list[str]:
-    return ["pr", "merge", "101", "--merge", "--match-head-commit", head, "--subject", "feat: child", "--body", "body"]
+def _merge_command(head: str, number: int = 101) -> list[str]:
+    message = ["--subject", "feat: add the child", "--body", "The child's change."]
+    return ["pr", "merge", str(number), "--merge", "--match-head-commit", head, *message]
 
 
 @dataclass
@@ -254,3 +260,238 @@ def test_the_runner_forwards_every_command_but_a_merge_of_a_head_that_was_not_te
     assert runner(another, ".").stderr == (
         "refusing to merge head 'another-head': the re-test after the parent sync passed on 'tested-head'"
     )
+
+
+SECOND = "add-the-cli-flag"
+FAILING = TestMeasurement(0.5, 1, 1, 0, 1, None, "")
+SAME_SCOPE = ("scoped_one_reviewer", 1, (), "parent diff matches approved child diffs plus bookkeeping only")
+
+
+def _tip(origin: Path, branch: str) -> str:
+    return _git(origin, "rev-parse", f"refs/heads/{branch}")
+
+
+def _parents(origin: Path, commit: str) -> list[str]:
+    return _git(origin, "rev-list", "--parents", "-n", "1", commit).split()[1:]
+
+
+def _merged_heads(reviews: ChildReviews) -> list[str]:
+    return [call[call.index("--match-head-commit") + 1] for call in reviews.gh.merge_calls()]
+
+
+def _during_the_second_review(reviews: ChildReviews, change: Callable[[FlowContext, int], object]) -> None:
+    def while_reviewing(ctx: FlowContext, number: int) -> None:
+        if ctx.intent_data.get("slug") == SECOND:
+            change(ctx, number)
+
+    reviews.while_reviewing = while_reviewing
+
+
+def _combined_review_scope(origin: Path, ctx: FlowContext, execute: StageResult) -> tuple[Any, ...]:
+    approved = [{**entry, "approval_fingerprint": "approved"} for entry in execute.payload["children_progress"]]
+    head = f"refs/heads/{ctx.execution_branch}"
+    decision = classify_parent_review_scope(str(origin), "refs/heads/main", head, approved)
+    return decision.mode, decision.reviewer_count, decision.unapproved_paths, decision.reason
+
+
+def test_a_child_behind_the_parent_takes_its_tip_and_merges_only_the_head_that_was_tested(flow_repos, tmp_path):
+    host, origin = flow_repos
+    ctx, _agents = _decomposed_context(host, origin, tmp_path)
+    moved: list[str] = []
+
+    with decomposed_flow(origin, tmp_path) as reviews:
+        _during_the_second_review(
+            reviews,
+            lambda _ctx, _number: moved.append(push_commit(origin, ctx.plan_branch, {"plans/late.md": "late\n"})),
+        )
+        execute = PipelineEngine(ctx).run()["execute"]
+
+    assert execute.status == StageStatus.SUCCESS, execute.error
+    first, second = execute.payload["children_progress"]
+    assert (first["status"], second["status"]) == ("merged", "merged")
+    (parent_tip,) = moved
+    synced = _tip(origin, second["execution_branch"])
+    before_the_sync, brought_in = _parents(origin, synced)
+    assert brought_in == parent_tip
+    assert not _is_ancestor(origin, parent_tip, before_the_sync)
+    first_run, second_run = reviews.synced_tests.calls
+    assert (first_run["merge_calls_before"], second_run["merge_calls_before"]) == (0, 1)
+    assert (second_run["head"], second_run["detached"], second_run["request"]) == (synced, True, {})
+    assert _merged_heads(reviews) == [first_run["head"], synced]
+    assert _parents(origin, second["merge_commit"]) == [parent_tip, synced]
+    assert _is_ancestor(origin, first["merge_commit"], second["merge_commit"])
+    assert second["parent_sync"] == {"head": synced, "parent_tip": parent_tip, "mode": "full"}
+    assert _combined_review_scope(origin, ctx, execute) == SAME_SCOPE
+
+
+@pytest.mark.parametrize(("targeted", "mode"), [(False, "full"), (True, "targeted")], ids=["full", "targeted"])
+def test_a_child_that_already_holds_the_parent_tip_is_tested_as_it_is_with_the_selection_of_the_parent(
+    flow_repos, tmp_path, targeted, mode
+):
+    host, origin = flow_repos
+    ctx, _agents = _decomposed_context(host, origin, tmp_path)
+    ctx.targeted_review_tests = targeted
+
+    with decomposed_flow(origin, tmp_path) as reviews:
+        execute = PipelineEngine(ctx).run()["execute"]
+
+    assert execute.status == StageStatus.SUCCESS, execute.error
+    progress = execute.payload["children_progress"]
+    assert reviews.synced_tests.heads() == [_tip(origin, entry["execution_branch"]) for entry in progress]
+    assert _merged_heads(reviews) == reviews.synced_tests.heads()
+    for entry, run in zip(progress, reviews.synced_tests.calls, strict=True):
+        recorded = entry["parent_sync"]
+        assert (recorded["head"], recorded["mode"]) == (run["head"], mode)
+        assert _parents(origin, entry["merge_commit"]) == [recorded["parent_tip"], run["head"]]
+        differing = _git(origin, "diff", "--name-only", "--no-renames", recorded["parent_tip"], run["head"])
+        assert run["request"] == ({"targeted": (sorted(differing.splitlines()), [])} if targeted else {})
+    assert _combined_review_scope(origin, ctx, execute) == SAME_SCOPE
+
+
+def test_a_failing_re_test_stops_stage_3_with_the_child_ready_and_a_resume_tests_again_and_merges(flow_repos, tmp_path):
+    host, origin = flow_repos
+    ctx, agents = _decomposed_context(host, origin, tmp_path)
+
+    with decomposed_flow(origin, tmp_path) as reviews:
+        reviews.synced_tests.outcomes += [reviews.synced_tests.PASSED, FAILING]
+        halted = PipelineEngine(ctx).run()["execute"]
+        first, ready = (dict(entry) for entry in halted.payload["children_progress"])
+        plan_tip_when_halted, merges_when_halted = _tip(origin, ctx.plan_branch), len(reviews.gh.merge_calls())
+        dispatched_before, reviewed_before = list(agents.calls), list(reviews.reviewed)
+        resumed = _resume_execute_stage(host, agents)
+
+    head = _tip(origin, ready["execution_branch"])
+    reason = f"the tests failed on the synced head {head[:12]} (exit code 1, pass rate 0.5)"
+    assert halted.status == StageStatus.FAILED
+    assert halted.error == (
+        f"Execute stage failed: sub-intent 2/2 '{SECOND}' could not be merged into '{ctx.plan_branch}' "
+        f"(PR #{ready['pr_number']}): {reason}"
+    )
+    assert (ready["status"], ready["merge_error"], "parent_sync" in ready) == ("review_done", reason, False)
+    assert next_child_action(ready) == "merge"
+    assert (plan_tip_when_halted, merges_when_halted) == (first["merge_commit"], 1)
+    assert resumed.status == StageStatus.SUCCESS, resumed.error
+    assert agents.calls == dispatched_before
+    assert [review["slug"] for review in reviews.reviewed[len(reviewed_before) :]] == ["budget-test"]
+    assert reviews.synced_tests.heads()[1:] == [head, head]
+    merged = resumed.payload["children_progress"][1]
+    assert (merged["status"], merged["parent_sync"]["head"], "merge_error" in merged) == ("merged", head, False)
+    assert _merged_heads(reviews)[1:] == [head]
+
+
+def _forget_the_recorded_passes(host: Path) -> None:
+    checkpoint = Path(get_default_checkpoint_path(str(host), "budget-test"))
+    saved = json.loads(checkpoint.read_text(encoding="utf-8"))
+    for entry in saved["context"]["stage_results"]["execute"]["payload"]["children_progress"]:
+        del entry["parent_sync"]
+    checkpoint.write_text(json.dumps(saved), encoding="utf-8")
+
+
+@pytest.mark.parametrize("pass_is_recorded", [True, False], ids=["recorded-pass", "no-record"])
+def test_a_resume_after_a_refused_merge_tests_the_head_again_only_when_no_pass_is_recorded_for_it(
+    flow_repos, tmp_path, pass_is_recorded
+):
+    host, origin = flow_repos
+    ctx, agents = _decomposed_context(host, origin, tmp_path)
+
+    with decomposed_flow(origin, tmp_path) as reviews:
+        _during_the_second_review(reviews, lambda _ctx, _number: setattr(reviews.gh, "checks_bucket", "fail"))
+        halted = PipelineEngine(ctx).run()["execute"]
+        tested_before = reviews.synced_tests.heads()
+        refused = dict(halted.payload["children_progress"][1])
+        reviews.gh.checks_bucket = "pass"
+        if not pass_is_recorded:
+            _forget_the_recorded_passes(host)
+        resumed = _resume_execute_stage(host, agents)
+
+    assert halted.status == StageStatus.FAILED
+    assert "CI is not green on the PR head (checks red)" in halted.error
+    assert (refused["status"], refused["parent_sync"]["head"]) == ("review_done", tested_before[-1])
+    assert _tip(origin, refused["execution_branch"]) == tested_before[-1]
+    assert resumed.status == StageStatus.SUCCESS, resumed.error
+    assert reviews.synced_tests.heads() == tested_before + ([] if pass_is_recorded else [tested_before[-1]])
+    assert reviews.synced_tests.calls[-1]["merge_calls_before"] == 1
+    assert _merged_heads(reviews) == tested_before
+    assert resumed.payload["children_progress"][1]["parent_sync"]["head"] == tested_before[-1]
+
+
+def test_a_parent_change_that_conflicts_with_the_child_stops_stage_3_before_any_test(flow_repos, tmp_path):
+    host, origin = flow_repos
+    ctx, _agents = _decomposed_context(host, origin, tmp_path)
+    tips: dict[str, str] = {}
+
+    def conflict(child: FlowContext, _number: int) -> None:
+        ahead = f"refs/heads/{ctx.plan_branch}...refs/heads/{child.execution_branch}"
+        tips["file"] = _git(origin, "diff", "--name-only", ahead, "--", "src").splitlines()[0]
+        tips["parent"] = push_commit(origin, ctx.plan_branch, {tips["file"]: "PLAN = 'the parent wrote this'\n"})
+        tips["child"] = _tip(origin, child.execution_branch)
+
+    with decomposed_flow(origin, tmp_path) as reviews:
+        _during_the_second_review(reviews, conflict)
+        execute = PipelineEngine(ctx).run()["execute"]
+
+    second = execute.payload["children_progress"][1]
+    assert execute.status == StageStatus.FAILED
+    assert execute.error.startswith(
+        f"Execute stage failed: sub-intent 2/2 '{SECOND}' could not be merged into '{ctx.plan_branch}' "
+        f"(PR #{second['pr_number']}): bringing '{ctx.plan_branch}' into the child failed: "
+    )
+    assert f"conflicts in {tips['file']}" in execute.error
+    assert (second["status"], "parent_sync" in second) == ("review_done", False)
+    assert len(reviews.synced_tests.calls) == len(reviews.gh.merge_calls()) == 1
+    assert (_tip(origin, ctx.plan_branch), _tip(origin, second["execution_branch"])) == (tips["parent"], tips["child"])
+
+
+def test_a_pull_request_that_is_already_merged_is_recorded_without_a_sync_or_a_test(flow_repos, tmp_path):
+    host, origin = flow_repos
+    ctx, _agents = _decomposed_context(host, origin, tmp_path)
+    merged_by_hand: list[str] = []
+
+    def merge_by_hand(child: FlowContext, number: int) -> None:
+        merged_by_hand.append(_tip(origin, child.execution_branch))
+        done = reviews.gh(_merge_command(merged_by_hand[0], number), str(host))
+        assert done.returncode == 0, done.stderr
+
+    with decomposed_flow(origin, tmp_path) as reviews:
+        _during_the_second_review(reviews, merge_by_hand)
+        execute = PipelineEngine(ctx).run()["execute"]
+
+    assert execute.status == StageStatus.SUCCESS, execute.error
+    first, second = execute.payload["children_progress"]
+    assert reviews.synced_tests.heads() == [_tip(origin, first["execution_branch"])]
+    assert _tip(origin, second["execution_branch"]) == merged_by_hand[0]
+    assert (second["status"], "parent_sync" in second) == ("merged", False)
+    assert second["merge_commit"] == reviews.gh.prs[second["pr_number"]]["oid"]
+    assert _merged_heads(reviews) == [reviews.synced_tests.heads()[0], merged_by_hand[0]]
+
+
+def test_a_parent_that_moves_during_the_re_test_is_not_merged_into_until_the_new_head_is_tested(flow_repos, tmp_path):
+    host, origin = flow_repos
+    ctx, agents = _decomposed_context(host, origin, tmp_path)
+    moved: list[str] = []
+
+    def move_the_parent_once() -> None:
+        if len(reviews.synced_tests.calls) == 2:
+            moved.append(push_commit(origin, ctx.plan_branch, {"plans/late.md": "late\n"}))
+
+    with decomposed_flow(origin, tmp_path) as reviews:
+        reviews.synced_tests.while_running = move_the_parent_once
+        halted = PipelineEngine(ctx).run()["execute"]
+        refused = dict(halted.payload["children_progress"][1])
+        plan_tip_when_halted, merges_when_halted = _tip(origin, ctx.plan_branch), len(reviews.gh.merge_calls())
+        resumed = _resume_execute_stage(host, agents)
+
+    tested_first, untested = reviews.synced_tests.heads()[1:3]
+    assert halted.status == StageStatus.FAILED
+    assert f"sub-intent 2/2 '{SECOND}' could not be merged into '{ctx.plan_branch}'" in halted.error
+    assert (
+        f"refusing to merge head '{untested}': the re-test after the parent sync passed on '{tested_first}'"
+        in refused["merge_error"]
+    )
+    assert _parents(origin, untested) == [tested_first, moved[0]]
+    assert (refused["status"], plan_tip_when_halted, merges_when_halted) == ("review_done", moved[0], 1)
+    assert resumed.status == StageStatus.SUCCESS, resumed.error
+    assert len(reviews.synced_tests.calls) == 3
+    merged = resumed.payload["children_progress"][1]
+    assert merged["parent_sync"] == {"head": untested, "parent_tip": moved[0], "mode": "full"}
+    assert _parents(origin, merged["merge_commit"]) == [moved[0], untested]

@@ -227,6 +227,8 @@ class ChildReviews:
         self.review_status = review_status
         self.reviewed: list[dict[str, Any]] = []
         self.created: list[int] = []
+        # why: called once the PR under review exists, so a test can change the origin or the forge before the merge.
+        self.while_reviewing: Callable[[FlowContext, int], object] = lambda _ctx, _number: None
 
     def __call__(self, ctx: FlowContext) -> StageResult:
         head = str(ctx.execution_branch)
@@ -239,6 +241,7 @@ class ChildReviews:
         else:
             number = existing["number"]
         self.reviewed.append({"slug": slug, "head": head, "base": base, "number": number})
+        self.while_reviewing(ctx, number)
         if self.fail_once_for and slug == self.fail_once_for:
             self.fail_once_for = None
             # why: like the real stage, a failed review still records the PR it opened.

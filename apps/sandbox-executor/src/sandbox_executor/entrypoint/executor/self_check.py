@@ -11,6 +11,7 @@ from typing import Any
 
 from sandbox_executor.entrypoint.conflict_resolver import run_agent_turn
 from sandbox_executor.entrypoint.executor.commands import _entrypoint_git_runner
+from sandbox_executor.entrypoint.executor.self_check_base_tests import changed_base_verdicts
 from sandbox_executor.entrypoint.executor_impacted_tests import _is_test_module
 from sandbox_executor.git import changed_paths
 from sandbox_executor.redaction import redact_agent_secrets
@@ -28,6 +29,7 @@ CODE_FILE_SUFFIX = ".py"
 CHANGE_SET_STEP = "change set"
 FORBIDDEN_CONSTRUCT_CHECK = "forbidden construct"
 NAMED_TEST_CHECK = "named test"
+CHANGED_VERDICT_CHECK = "changed verdict"
 SELF_CHECK_ERRORS = (OSError, RuntimeError, ValueError, subprocess.SubprocessError)
 
 ENVIRONMENT_READ = "direct environment read"
@@ -220,11 +222,18 @@ class _Inspection:
         detail = "the intent names this test and no added or existing test matches it"
         return SelfCheckFindings(tuple(SelfCheckHit(NAMED_TEST_CHECK, name, detail) for name in unmatched))
 
+    def check_changed_verdicts(self) -> SelfCheckFindings:
+        report = changed_base_verdicts(self.repo_dir, self.plan_tip, self.change_set, self.git)
+        detail = "this test case of the plan tip no longer passes against the change"
+        hits = tuple(SelfCheckHit(CHANGED_VERDICT_CHECK, case, detail) for case in report.changed_test_cases)
+        return SelfCheckFindings(hits, report.bound_statements)
+
     def checks(self) -> tuple[tuple[str, Callable[[], SelfCheckFindings]], ...]:
         return (
             (CHANGE_SET_STEP, self.read_change_set),
             (FORBIDDEN_CONSTRUCT_CHECK, self.check_forbidden_constructs),
             (NAMED_TEST_CHECK, self.check_named_tests),
+            (CHANGED_VERDICT_CHECK, self.check_changed_verdicts),
         )
 
 

@@ -461,6 +461,11 @@
     "create_or_update_pr",
     "format_review_git_trailers"
   ],
+  "sandbox_executor.flow.github.pr_body_limit": [
+    "FILES_IN_SCOPE_HEADING",
+    "GITHUB_PR_BODY_LIMIT",
+    "file_list_within_body_limit"
+  ],
   "sandbox_executor.flow.github.pr_events": [
     "EventStreamConfig",
     "PR_EVENT_TYPES",

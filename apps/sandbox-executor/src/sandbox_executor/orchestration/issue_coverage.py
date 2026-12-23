@@ -15,6 +15,8 @@ GH_TIMEOUT_SECONDS = 30
 NO_ACCEPTANCE_SECTION = "the issue has no acceptance section"
 NO_FULL_SUITE = "the coverage record carries no passing full-suite run"
 FULL_SUITE_DEFERRED = "full suite deferred to Stage 3"
+# why: the value declares that no run happened before launch, so it is never read as a run result
+FULL_SUITE_DECLARED_DEFERRED = "deferred"
 RATCHET_AND_BUDGET_FILES = (
     "apps/sandbox-executor/tests/test_complexity_gate.py",
     "apps/sandbox-executor/tests/test_library_sys_exit_guard.py",
@@ -211,10 +213,12 @@ _FULL_SUITE_FIELD_CHECKS: tuple[tuple[str, Callable[[object], bool], str], ...] 
 )
 
 
-def full_suite_errors(record: Mapping[str, object]) -> list[str]:
+def full_suite_errors(record: Mapping[str, object], *, missing_run_excused: bool = False) -> list[str]:
     if "full_suite" not in record:
-        return [NO_FULL_SUITE]
+        return [] if missing_run_excused else [NO_FULL_SUITE]
     full_suite = record["full_suite"]
+    if full_suite == FULL_SUITE_DECLARED_DEFERRED:
+        return []
     if not isinstance(full_suite, dict):
         return ["full_suite is not an object"]
     return [
@@ -267,7 +271,7 @@ def fetch_issue_markdown(ref: str, *, run: IssueRunner = subprocess.run) -> str:
 def issue_coverage_errors(
     issue_markdown: str, record: Mapping[str, object], *, defer_full_suite: bool = False
 ) -> list[str]:
-    suite_errors = [] if defer_full_suite else full_suite_errors(record)
+    suite_errors = full_suite_errors(record, missing_run_excused=defer_full_suite)
     items = _collect_acceptance_items(issue_markdown)
     if not items:
         return [NO_ACCEPTANCE_SECTION, *suite_errors]

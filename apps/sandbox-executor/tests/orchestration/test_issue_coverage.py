@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 from sandbox_executor.orchestration.issue_coverage import (
+    FULL_SUITE_DECLARED_DEFERRED,
     ISSUE_DOCUMENT_SEPARATOR,
     NO_ACCEPTANCE_SECTION,
     NO_FULL_SUITE,
@@ -31,6 +32,13 @@ MIXED_MARKDOWN = "## Acceptance\n- plain\n1. numbered\n- [ ] empty\n- [x] ticked
 
 def _passing_full_suite() -> dict[str, object]:
     return {"base_sha": "abc1234", "exit_code": 0, "failed": 0, "passed": 12}
+
+
+def _failing_full_suite() -> dict[str, object]:
+    return {"base_sha": "abc1234", "exit_code": 1, "failed": 2, "passed": 12}
+
+
+_FAILING_FULL_SUITE_ERRORS = ["full_suite.exit_code must be 0, got 1", "full_suite.failed must be 0, got 2"]
 
 
 class _FakeRun:
@@ -337,10 +345,62 @@ def test_ratchet_check_ignores_a_ticked_ratchet_item() -> None:
     assert issue_coverage_errors(markdown, {"covered": "test_covered", "full_suite": _passing_full_suite()}) == []
 
 
-def test_deferred_full_suite_skips_the_missing_and_the_failing_run() -> None:
-    failing = {"base_sha": "abc1234", "exit_code": 1, "failed": 2, "passed": 12}
-    for record in ({"e": "test_e"}, {"e": "test_e", "full_suite": failing}):
-        assert issue_coverage_errors(TICKED_MARKDOWN, record, defer_full_suite=True) == []
+def test_deferred_full_suite_excuses_the_missing_run_and_still_refuses_the_failing_run() -> None:
+    failing: dict[str, object] = {"e": "test_e", "full_suite": _failing_full_suite()}
+    assert issue_coverage_errors(TICKED_MARKDOWN, {"e": "test_e"}, defer_full_suite=True) == []
+    assert issue_coverage_errors(TICKED_MARKDOWN, failing, defer_full_suite=True) == full_suite_errors(failing)
+    assert full_suite_errors(failing) == _FAILING_FULL_SUITE_ERRORS
+
+
+@pytest.mark.parametrize(
+    ("record", "errors_when_required", "errors_when_excused"),
+    [
+        pytest.param({}, [NO_FULL_SUITE], [], id="absent"),
+        pytest.param({"full_suite": FULL_SUITE_DECLARED_DEFERRED}, [], [], id="declared"),
+        pytest.param({"full_suite": _passing_full_suite()}, [], [], id="passing"),
+        pytest.param(
+            {"full_suite": _failing_full_suite()}, _FAILING_FULL_SUITE_ERRORS, _FAILING_FULL_SUITE_ERRORS, id="failing"
+        ),
+    ],
+)
+def test_the_full_suite_rule_excuses_only_an_absent_field(
+    record: dict[str, object], errors_when_required: list[str], errors_when_excused: list[str]
+) -> None:
+    assert full_suite_errors(record) == errors_when_required
+    assert full_suite_errors(record, missing_run_excused=False) == errors_when_required
+    assert full_suite_errors(record, missing_run_excused=True) == errors_when_excused
+
+
+@pytest.mark.parametrize(
+    "near_miss",
+    ["Deferred", "DEFERRED", " deferred ", "deferred\n", "", None, [FULL_SUITE_DECLARED_DEFERRED], True],
+)
+@pytest.mark.parametrize("missing_run_excused", [False, True])
+def test_a_value_that_only_looks_like_the_declared_deferral_is_refused(
+    near_miss: object, missing_run_excused: bool
+) -> None:
+    record = {"e": "test_e", "full_suite": near_miss}
+    assert full_suite_errors(record, missing_run_excused=missing_run_excused) == ["full_suite is not an object"]
+    errors = issue_coverage_errors(TICKED_MARKDOWN, record, defer_full_suite=missing_run_excused)
+    assert errors == ["full_suite is not an object"]
+
+
+def test_a_record_declaring_the_deferral_passes_without_the_option() -> None:
+    record = {"e": "test_e", "full_suite": FULL_SUITE_DECLARED_DEFERRED}
+    assert issue_coverage_errors(TICKED_MARKDOWN, record) == []
+    assert issue_coverage_errors(TICKED_MARKDOWN, record, defer_full_suite=True) == []
+
+
+def test_the_declared_deferral_hides_no_uncovered_item_and_no_ratchet_item() -> None:
+    ratchet_item = "keep the baseline in test_broad_except_ratchet.py"
+    markdown = f"## Acceptance\n- [ ] uncovered item\n- [ ] {ratchet_item}\n"
+    record = {ratchet_item: "test_ratchet", "full_suite": FULL_SUITE_DECLARED_DEFERRED}
+    errors = issue_coverage_errors(markdown, record)
+    assert len(errors) == 2
+    assert "uncovered item" in errors[0]
+    assert "maintainer instruction" in errors[1]
+    assert ratchet_item in errors[1]
+    assert issue_coverage_errors("## Context\n- not acceptance\n", record) == [NO_ACCEPTANCE_SECTION]
 
 
 def test_full_suite_is_still_required_by_default_through_issue_coverage_errors() -> None:

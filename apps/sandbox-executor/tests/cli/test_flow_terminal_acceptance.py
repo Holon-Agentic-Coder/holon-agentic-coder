@@ -555,12 +555,12 @@ def test_symbol_and_reused_path_absent_from_a_too_large_pull_request_are_unmet(
 
 
 @pytest.mark.parametrize(
-    ("full_diff_answer", "files_listing", "failure_text"),
+    ("diff_and_listing_answers", "failure_text"),
     [
-        (_failed_answer("HTTP 404: Not Found"), None, "HTTP 404: Not Found"),
-        (DIFF_TOO_LARGE, _failed_answer("HTTP 403: Forbidden"), "HTTP 403: Forbidden"),
-        (DIFF_TOO_LARGE, _listing_answer([PATCHED_CALIBRATION], [FEATURE_WITHOUT_PATCH]), "first: src/feature.py"),
-        (DIFF_TOO_LARGE, _listing_answer([PATCHED_CALIBRATION] * 3000), "limit of 3000 files"),
+        ((_failed_answer("HTTP 404: Not Found"), None), "HTTP 404: Not Found"),
+        ((DIFF_TOO_LARGE, _failed_answer("HTTP 403: Forbidden")), "HTTP 403: Forbidden"),
+        ((DIFF_TOO_LARGE, _listing_answer([PATCHED_CALIBRATION], [FEATURE_WITHOUT_PATCH])), "first: src/feature.py"),
+        ((DIFF_TOO_LARGE, _listing_answer([PATCHED_CALIBRATION] * 3000)), "limit of 3000 files"),
     ],
     ids=["failed_diff", "refused_listing", "entry_without_patch", "listing_limit"],
 )
@@ -568,14 +568,12 @@ def test_an_unreadable_patch_leaves_unproven_criteria_unchecked_without_a_rewrit
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
-    full_diff_answer: SimpleNamespace,
-    files_listing: SimpleNamespace | None,
+    diff_and_listing_answers: tuple[SimpleNamespace, SimpleNamespace | None],
     failure_text: str,
 ) -> None:
     issue_body = f"- [ ] {UNPROVEN_SYMBOL}\n- [ ] {UNPROVEN_REUSED_PATH}\n"
     gh = RecordingGh(pr_body=CLOSING_PR_BODY, issue_body=issue_body)
-    gh.full_diff_answer = full_diff_answer
-    gh.files_listing = files_listing
+    gh.full_diff_answer, gh.files_listing = diff_and_listing_answers
     notices = _wire_gate(monkeypatch, gh)
     result: dict[str, Any] = {}
 

@@ -11,6 +11,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from sandbox_executor.redaction import redact_command, redact_command_args
+
 NOT_MEASURED, DEFAULT_LOG_RELPATH = "not_measured", Path(".holon") / "observability" / "turns.jsonl"
 TOOL_KINDS, TEST_SCOPES = ("read", "search", "edit", "shell", "test_run"), ("targeted", "full_suite")
 _BUCKETS = ("model_wait", "read", "search", "edit", "shell", "test_run", "idle")
@@ -180,7 +182,7 @@ def _normalize_tool(raw: Mapping[str, Any], extra: Mapping[str, Any] | None = No
     return {
         "kind": classify_tool_kind(name, cmd),
         "duration_seconds": dur if dur is not None else NOT_MEASURED,
-        "command": cmd,
+        "command": redact_command(redact_command_args([cmd])[0].split(" ")),
         "files": _extract_files(comb),
         "_lines": _lines_changed(comb),
         "_passed": _passed(comb),
@@ -194,11 +196,12 @@ def _collect_claude(ev: Mapping[str, Any], calls: dict[str, dict[str, Any]], out
         blk, btype = _map(raw_blk), _map(raw_blk).get("type")
         if etype == "assistant" and btype in {"tool_use", "mcp_tool_use", "server_tool_use"}:
             if (cid := str(blk.get("id") or f"anon-{len(out)}")) not in calls:
-                calls[cid] = _normalize_tool(blk, {"started_at": ev.get("timestamp")})
+                calls[cid] = _normalize_tool(blk, start := {"started_at": ev.get("timestamp")}) | {"_start": start}
                 out.append(calls[cid])
         elif etype == "user" and btype in _CLAUDE_RES and (e := calls.get(str(blk.get("tool_use_id") or ""))):
-            if (d := b_dur if (b_dur := _duration(blk)) is not None else _duration(ev)) is not None:
-                e["duration_seconds"] = d
+            span = {**e["_start"], "ended_at": ev.get("timestamp")}
+            if durations := [d for timed in (blk, ev, span) if (d := _duration(timed)) is not None]:
+                e["duration_seconds"] = durations[0]
             if (p := _passed(blk)) != NOT_MEASURED:
                 e["_passed"] = p
 

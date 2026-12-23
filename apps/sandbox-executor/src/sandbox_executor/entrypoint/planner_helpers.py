@@ -236,7 +236,7 @@ def _quota_stop_of(outcome: AuthoringOutcome) -> str | None:
     result = outcome.last
     if result.returncode == 0 or (outcome.report is not None and outcome.report.usable):
         return None
-    cause = rendered_quota_cause(result, datetime.now(UTC))
+    cause = getattr(result, "start_error", None) or rendered_quota_cause(result, datetime.now(UTC))
     return f"the planner agent exited with code {result.returncode} ({cause})" if cause else None
 
 

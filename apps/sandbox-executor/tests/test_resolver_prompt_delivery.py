@@ -8,18 +8,27 @@ import stat
 import sys
 import tempfile
 from collections.abc import Callable
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from sandbox_executor.agent_runner import get_runner, runners
-from sandbox_executor.entrypoint import conflict_resolver, review_loop_resolver
+from sandbox_executor.artefacts import PLAN_SPEC, ArtefactReport
+from sandbox_executor.budgets import StageTimer
+from sandbox_executor.entrypoint import conflict_resolver, planner_run, review_loop_resolver
 from sandbox_executor.entrypoint.conflict_resolver_verify import AGENT_FAILED
+from sandbox_executor.entrypoint.executor.failure_cause import execution_failure_cause
+from sandbox_executor.entrypoint.executor.outcome import classify_execution_outcome
+from sandbox_executor.entrypoint.planner_helpers import _quota_stop_of
 from sandbox_executor.entrypoint.resolver_prompt_delivery import ARGV_ENTRY_LIMIT_BYTES, delivered_prompt
 from sandbox_executor.entrypoint.review_loop_resolver import ResolverTurnError
 from sandbox_executor.exit_errors import CliRefusal
-from sandbox_executor.turns import TurnResult, run_turn
+from sandbox_executor.plan_attempt import read_failure_detail
+from sandbox_executor.quota_park import read_quota_stop
+from sandbox_executor.review_failure import missing_report_reason
+from sandbox_executor.turns import AuthoringOutcome, TurnResult, run_turn
 
 ARGUMENT_LIST_TOO_LONG = os.strerror(errno.E2BIG)
 OVERSIZED_PROMPT = "Resolve the conflict in `café.py`.\n" * 5000 + "END OF PROMPT"
@@ -330,3 +339,48 @@ def test_a_result_without_the_start_error_field_keeps_the_plain_exit_code(
     assert _conflict_resolver_failure(monkeypatch, worktree, older_result) == "agent turn exited with code 127"
     stage_four_error = _stage_four_resolver_failure(monkeypatch, worktree, older_result)
     assert str(stage_four_error) == "Resolver agent exited with code 127 after 0s"
+
+
+def test_the_execution_summary_names_why_the_agent_could_not_start() -> None:
+    status, summary, breach, _reason = classify_execution_outcome(AuthoringOutcome(turns=[_refused_turn()]))
+
+    assert execution_failure_cause(_refused_turn(), datetime.now(UTC)) == ARGUMENT_LIST_TOO_LONG
+    assert (status, breach) == ("failure", None)
+    assert summary == f"Plan execution failed with exit code 127 ({ARGUMENT_LIST_TOO_LONG})"
+
+
+def test_the_plan_failure_detail_names_why_the_agent_could_not_start(tmp_path: Path) -> None:
+    ctx: Any = SimpleNamespace(repo_dir=str(tmp_path), plan_md_rel="plans/P-1.md")
+    outcome = AuthoringOutcome(turns=[_refused_turn()])
+    with pytest.raises(SystemExit) as exit_info:
+        planner_run._fail_on_outcome_errors(
+            ctx, outcome, "", StageTimer("plan", 90), run_cmd_fn=lambda *_a, **_kw: pytest.fail("no command is due")
+        )
+
+    detail = read_failure_detail(str(tmp_path))
+    assert exit_info.value.code == 1
+    assert detail == f"the planner agent exited with code 127 ({ARGUMENT_LIST_TOO_LONG})"
+    assert read_quota_stop(detail) is None
+
+
+def test_a_usable_plan_is_kept_when_the_last_turn_could_not_start() -> None:
+    usable_report = ArtefactReport("plans/P-1.md", PLAN_SPEC, exists=True, size=PLAN_SPEC.size_floor)
+
+    assert _quota_stop_of(AuthoringOutcome(turns=[_refused_turn()], report=usable_report)) is None
+
+
+def test_the_reviewer_reason_names_why_the_agent_could_not_start() -> None:
+    assert ARGUMENT_LIST_TOO_LONG in missing_report_reason(_refused_turn())
+
+
+@pytest.mark.parametrize(
+    ("stderr", "cause"),
+    [("command not found", None), ("API Error: 429 rate limit reached", "quota")],
+    ids=["plain", "quota"],
+)
+def test_reports_of_a_result_without_the_start_error_field_are_unchanged(stderr: str, cause: str | None) -> None:
+    older_result: Any = SimpleNamespace(returncode=127, stdout="", stderr=stderr, breach=None)
+
+    planner_failure = f"the planner agent exited with code 127 ({cause})" if cause else None
+    assert execution_failure_cause(older_result, datetime.now(UTC)) == cause
+    assert _quota_stop_of(AuthoringOutcome(turns=[older_result])) == planner_failure

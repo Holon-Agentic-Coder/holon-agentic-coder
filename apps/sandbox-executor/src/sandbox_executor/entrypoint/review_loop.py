@@ -253,6 +253,7 @@ def _build_review_context(
         token_reduce=args.token_reduce or args.mitm_web,
         mitm_web=args.mitm_web,
         review_scope_paths=review_scope_paths,
+        targeted_review_tests=args.targeted_review_tests,
     )
     _load_delta_request(context, repo_dir, args.delta_request)
     return context

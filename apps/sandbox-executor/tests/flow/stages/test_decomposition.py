@@ -471,6 +471,8 @@ class TestEntropyBudgetHandoffInFlow:
             "review_ensemble_size": 5,
             "mitm_web": True,
             "allow_overlap": True,
+            "targeted_execute_tests": True,
+            "targeted_review_tests": True,
             "superseded_pull_requests": [3, 8],
             "dispatcher": dispatcher,
         }
@@ -534,6 +536,14 @@ class TestEntropyBudgetHandoffInFlow:
         for name, value in expected.items():
             assert getattr(child, name) == value, name
         assert child.dispatcher is dispatcher
+
+    @pytest.mark.parametrize(("execute_flag", "review_flag"), [(False, False), (True, False), (False, True)])
+    def test_child_context_inherits_each_targeted_test_switch(self, execute_flag, review_flag):
+        parent = FlowContext(token_reduce=False, targeted_execute_tests=execute_flag, targeted_review_tests=review_flag)
+
+        child = flow_module._child_context(parent, {"slug": "child"})
+
+        assert (child.targeted_execute_tests, child.targeted_review_tests) == (execute_flag, review_flag)
 
     def test_only_the_review_stage_constructs_a_halt(self):
         package_dir = Path(flow_module.__file__).parent

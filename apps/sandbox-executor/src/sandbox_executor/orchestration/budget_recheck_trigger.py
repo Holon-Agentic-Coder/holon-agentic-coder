@@ -43,6 +43,7 @@ NO_RECORDED_BASE = "no recorded base commit"
 
 _LISTED_FIELDS = "number,headRefName,baseRefName,headRefOid"
 _MAX_FAILURE_CHARS = 500
+_STEP_PATH_ARGS = ("--name-only", "--no-renames", "-z")
 _COMMIT = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 _MARKER = re.compile(MARKER_FORMAT.format(head="([0-9a-f]+)", base="([0-9a-f]+)"))
 _PRINTABLE_PATH = re.compile(r"[A-Za-z0-9_./-]+")
@@ -235,10 +236,16 @@ def _fetch_flow_pr_heads(trigger: RecheckTrigger, failures: list[str]) -> list[t
     return fetched
 
 
-def _has_same_watched_config(trigger: RecheckTrigger, marked_base: str, base_commit: str) -> bool:
+def _has_no_watched_change_since(trigger: RecheckTrigger, marked_base: str, base_commit: str) -> bool:
     if not _COMMIT.fullmatch(marked_base) or resolve_ref(trigger.repo_dir, f"{marked_base}^{{commit}}") is None:
         return False
-    return not watched_config_paths(net_changed_paths(trigger.repo_dir, marked_base, base_commit, exclude=()))
+    ancestry = ["merge-base", "--is-ancestor", marked_base, base_commit]
+    if run_git(ancestry, cwd=trigger.repo_dir, check=False).returncode != 0:
+        return False
+    # why: a net diff hides a watched change that was reverted and re-landed, so every first-parent step is read
+    steps = ["log", "--first-parent", "--diff-merges=first-parent", "--format=", *_STEP_PATH_ARGS]
+    listed = run_git([*steps, f"{marked_base}..{base_commit}", "--"], cwd=trigger.repo_dir).stdout
+    return not watched_config_paths(path.strip("\n") for path in listed.split("\0"))
 
 
 def _is_already_flagged(
@@ -248,8 +255,8 @@ def _is_already_flagged(
     marked_bases = {base for body in bodies for head, base in _MARKER.findall(body) if head == head_commit}
     if base_commit in marked_bases:
         return True
-    # why: a failure holds the record back, so a later base with the same watched config must not repeat the comment
-    return any(_has_same_watched_config(trigger, marked_base, base_commit) for marked_base in sorted(marked_bases))
+    # why: a failure holds the record back, so a later base with no watched change since must not repeat the comment
+    return any(_has_no_watched_change_since(trigger, marked_base, base_commit) for marked_base in sorted(marked_bases))
 
 
 def _flag_stale_pr(

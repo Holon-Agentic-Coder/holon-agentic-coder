@@ -258,6 +258,48 @@ def test_a_held_back_record_repeats_the_comment_only_after_another_watched_chang
     assert [body.splitlines()[0] for body in gh.comments[7]][1:] == [MARKER_FORMAT.format(head=head, base=watched_base)]
 
 
+@pytest.mark.parametrize("held_back", [False, True])
+def test_a_reverted_and_relanded_tightening_flags_the_unchanged_head_again(work: Path, held_back: bool):
+    gh, trigger = _fake_gh_and_trigger(work)
+    head = _open_flow_pr(work, gh, 7, {FEATURE: LINE * 8})
+    if held_back:
+        gh.rows.append(_row(8, head, branch=OTHER_FLOW_BRANCH))
+    flagged_base = commit_on(work, "main", TIGHTER_BUDGET, "tighten budget")
+    assert run_budget_recheck(trigger).flagged == (7,)
+    commit_on(work, "main", {MODULE_BUDGET_CONFIG: _budgets(10)}, "revert the tightening")
+    assert run_budget_recheck(trigger).flagged == ()
+    relanded_base = commit_on(work, "main", TIGHTER_BUDGET, "re-land the tightening")
+
+    outcome = run_budget_recheck(trigger)
+
+    assert (outcome.base_commit, outcome.flagged) == (relanded_base, (7,))
+    run_budget_recheck(trigger)
+    markers = [MARKER_FORMAT.format(head=head, base=base) for base in (flagged_base, relanded_base)]
+    assert [body.splitlines()[0] for body in gh.comments[7]] == markers
+    assert f"Base commit `{relanded_base}`" in gh.comments[7][1]
+    assert trigger.state_file.exists() is not held_back
+
+
+def test_a_watched_change_that_lands_by_a_merge_commit_repeats_the_comment_of_a_held_back_record(work: Path):
+    gh, trigger = _fake_gh_and_trigger(work)
+    head = _open_flow_pr(work, gh, 7, {FEATURE: LINE * 8})
+    gh.rows.append(_row(8, head, branch=OTHER_FLOW_BRANCH))
+    commit_on(work, "main", TIGHTER_BUDGET, "tighten budget")
+    assert run_budget_recheck(trigger).flagged == (7,)
+    _git(work, "checkout", "-q", "-B", "side", "origin/main")
+    side_commit = commit_on(work, "side", {"ruff.toml": "line-length = 120\n"}, "lint config on a side branch")
+    _git(work, "checkout", "-q", "-B", "main", "origin/main")
+    _git(work, "merge", "-q", "--no-ff", "-m", "merge the side branch", side_commit)
+    merge_commit = _git(work, "rev-parse", "HEAD")
+    _git(work, "push", "-q", "origin", "HEAD:refs/heads/main")
+    _git(work, "checkout", "-q", FLOW_BRANCH)
+
+    assert run_budget_recheck(trigger).flagged == (7,)
+
+    assert len(gh.comments[7]) == 2
+    assert gh.comments[7][1].startswith(MARKER_FORMAT.format(head=head, base=merge_commit))
+
+
 def test_a_marker_of_another_head_or_an_unknown_base_does_not_stop_the_comment(work: Path):
     gh, trigger = _fake_gh_and_trigger(work)
     head = _open_flow_pr(work, gh, 7, {FEATURE: LINE * 8})

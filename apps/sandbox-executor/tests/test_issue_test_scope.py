@@ -46,10 +46,6 @@ def _write_files(worktree: Path, files: Mapping[str, str]) -> None:
         target.write_text(content, encoding="utf-8")
 
 
-def _named(path: str) -> InferredFile:
-    return InferredFile(path, f"named in the issue text as {path}")
-
-
 def _scoped(
     worktree: Path,
     named_paths: Sequence[str],
@@ -59,7 +55,7 @@ def _scoped(
     tracked_only: Sequence[str] = (),
 ) -> list[InferredFile]:
     _write_files(worktree, files)
-    named_files = [_named(path) for path in named_paths]
+    named_files = [InferredFile(path, f"named in the issue text as {path}") for path in named_paths]
     return scoped_test_files(named_files, criteria, [*files, *tracked_only], str(worktree))
 
 
@@ -248,7 +244,7 @@ def repository(tmp_path: Path) -> Path:
     return worktree
 
 
-def _drafted(tmp_path: Path, repository: Path, criterion: str) -> tuple[Path, Path]:
+def _drafted(tmp_path: Path, repository: Path, criterion: str) -> tuple[Path, dict[str, Any], dict[str, Any]]:
     body = f"Change {_COVERED} and {_LONELY}.\n\n## Acceptance\n- [ ] {criterion}\n"
     job = _job(tmp_path)
     result = _run(
@@ -256,25 +252,21 @@ def _drafted(tmp_path: Path, repository: Path, criterion: str) -> tuple[Path, Pa
     )
     assert result.ok, result.detail
     intent_path, coverage_path = _writable(job)
-    return intent_path, coverage_path
-
-
-def _document(path: Path) -> dict[str, Any]:
-    return json.loads(path.read_text(encoding="utf-8"))
+    intent, coverage = (json.loads(path.read_text(encoding="utf-8")) for path in (intent_path, coverage_path))
+    return intent_path, intent, coverage
 
 
 def test_a_draft_for_a_card_asking_for_tests_scopes_importing_tests_and_a_new_test_file(
     tmp_path: Path, repository: Path
 ) -> None:
-    intent_path, coverage_path = _drafted(tmp_path, repository, _TESTS_CARD_CRITERION)
-    intent = _document(intent_path)
+    _intent_path, intent, coverage = _drafted(tmp_path, repository, _TESTS_CARD_CRITERION)
     assert intent["scope"] == [*_NAMED_SCOPE, *_IMPORTING_TESTS, "project/tests/test_lonely.py (new)"]
     assert intent["required_files"] == _NAMED_SCOPE
     assert sorted(intent["scope_reasons"]) == sorted(intent["scope"])
     assert [intent["scope_reasons"][test] for test in _IMPORTING_TESTS] == [_COVERED_REASON] * 3
     assert intent["scope_reasons"]["project/tests/test_lonely.py (new)"] == _LONELY_REASON
     assert intent["scope_reasons"][_COVERED] == f"named in the issue text as {_COVERED}"
-    assert _document(coverage_path) == {
+    assert coverage == {
         _TESTS_CARD_CRITERION: _TESTS_CARD_CRITERION,
         "excluded": {},
         "full_suite": FULL_SUITE_DECLARED_DEFERRED,
@@ -284,19 +276,17 @@ def test_a_draft_for_a_card_asking_for_tests_scopes_importing_tests_and_a_new_te
 def test_the_draft_with_a_new_test_file_passes_the_static_check_of_the_readiness_gate(
     tmp_path: Path, repository: Path
 ) -> None:
-    intent_path, _coverage_path = _drafted(tmp_path, repository, _TESTS_CARD_CRITERION)
+    intent_path, intent, _coverage = _drafted(tmp_path, repository, _TESTS_CARD_CRITERION)
     report = run_static_launch_check(intent_path, repository)
     assert report.ok
     assert report.errors == ()
-    intent = _document(intent_path)
     assert ScopeEntry.parse(intent["scope"][-1]) == ScopeEntry(path=_NEW_LONELY_TEST, marked_new=True)
     assert slot_card_feed._intent_scope(str(intent_path)) == [*_NAMED_SCOPE, *_IMPORTING_TESTS, _NEW_LONELY_TEST]
     assert assumption_violations(intent) == []
 
 
 def test_the_drafted_assumptions_do_not_claim_that_the_new_test_file_exists(tmp_path: Path, repository: Path) -> None:
-    intent_path, _coverage_path = _drafted(tmp_path, repository, _TESTS_CARD_CRITERION)
-    intent = _document(intent_path)
+    _intent_path, intent, _coverage = _drafted(tmp_path, repository, _TESTS_CARD_CRITERION)
     new_file_statements = [entry for entry in intent["assumptions"] if _NEW_LONELY_TEST in entry["statement"]]
     assert [entry["statement"] for entry in new_file_statements] == [
         f"{_NEW_LONELY_TEST} is a new file this change adds: {_LONELY_REASON}"
@@ -315,14 +305,13 @@ def test_the_drafted_assumptions_do_not_claim_that_the_new_test_file_exists(tmp_
 
 
 def test_a_draft_for_a_card_not_asking_for_tests_keeps_the_previous_shape(tmp_path: Path, repository: Path) -> None:
-    intent_path, coverage_path = _drafted(tmp_path, repository, _PLAIN_CARD_CRITERION)
-    intent = _document(intent_path)
+    _intent_path, intent, coverage = _drafted(tmp_path, repository, _PLAIN_CARD_CRITERION)
     named_files = [InferredFile(path, f"named in the issue text as {path}") for path in _NAMED_SCOPE]
     assert intent["scope"] == intent["required_files"] == _NAMED_SCOPE
     assert intent["scope_reasons"] == {file.path: file.reason for file in named_files}
     previous_assumptions = issue_assumption_fields(named_files, [_PLAIN_CARD_CRITERION])
     assert {name: intent[name] for name in previous_assumptions} == previous_assumptions
-    assert _document(coverage_path) == {
+    assert coverage == {
         _PLAIN_CARD_CRITERION: _PLAIN_CARD_CRITERION,
         "excluded": {},
         "full_suite": FULL_SUITE_DECLARED_DEFERRED,

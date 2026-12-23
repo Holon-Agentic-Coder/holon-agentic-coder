@@ -7,7 +7,13 @@ from sandbox_executor.flow.review.delta_review import addressed_findings, curren
 from sandbox_executor.flow.review.delta_review_git import DeltaRepo, _pathspecs
 from sandbox_executor.flow.review.delta_review_mode import FULL, ReviewMode
 from sandbox_executor.redaction import redact_agent_secrets
-from sandbox_executor.review_request import ReviewRequest, ScopedDelta, bound_review_diff, format_delta_body
+from sandbox_executor.review_request import (
+    ReviewRequest,
+    ScopedDelta,
+    ScopedInputs,
+    bound_review_diff,
+    format_delta_body,
+)
 from sandbox_executor.review_target import ReviewTarget
 
 CONTEXT_FILES_FACTOR = 4
@@ -54,7 +60,14 @@ def build_delta_request(
     files, omitted = _context_files(git, head, decision.paths, decision.context_bytes)
     addressed = tuple(addressed_findings(context))
     body = format_delta_body(target.body or pr_text[1], ScopedDelta(decision.base, head, files, addressed, omitted))
-    return ReviewRequest(repo_dir, head, decision.base, target.title or pr_text[0], body, diff_text, iteration)
+    in_full = tuple(path for path, _ in files)
+    inputs = ScopedInputs(
+        files_in_full=in_full,
+        files_in_diff_only=tuple(path for path in decision.paths if path not in in_full),
+        finding_ids=tuple(str(row.get("id")) for row in addressed),
+    )
+    title = target.title or pr_text[0]
+    return ReviewRequest(repo_dir, head, decision.base, title, body, diff_text, iteration, inputs)
 
 
 def scoped_review_request(

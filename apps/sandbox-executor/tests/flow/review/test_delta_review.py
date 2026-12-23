@@ -32,8 +32,9 @@ from sandbox_executor.flow.review.delta_review_limits import (
 from sandbox_executor.flow.review.delta_review_mode import FULL, SCOPED, ReviewMode, decision_from_dict
 from sandbox_executor.flow.review.delta_review_request import build_delta_request
 from sandbox_executor.review_accounting import accounting_of, restart_review_passes
+from sandbox_executor.review_ensemble_support import build_review_request
 from sandbox_executor.review_report import FindingRow
-from sandbox_executor.review_request import ScopedDelta, format_delta_body
+from sandbox_executor.review_request import ScopedDelta, ScopedInputs, format_delta_body
 from sandbox_executor.review_target import ReviewTarget
 
 from tests import seeded_secrets
@@ -335,6 +336,33 @@ def test_context_files_are_truncated_redacted_and_bounded(repo):
     assert token not in request.pr_body and token not in request.diff_text
     assert "[... truncated:" in request.pr_body
     assert "`src/b.py`" in request.pr_body and "`src/c.py`" in request.pr_body
+
+
+def test_scoped_request_names_the_inputs_it_was_given(repo):
+    _commit(repo, {"src/gone.py": "g\n"}, "reviewed earlier")
+    context = _reviewed(repo)
+    record_addressed_findings(context, [FindingRow("SEC-7", "critical", APP, 3, (1,), "Line 3 leaks.", "")])
+    _git(repo, "rm", "-q", "src/gone.py")
+    large = dict.fromkeys((APP, "src/b.py", "src/c.py", "src/d.py", "src/e.py"), "x" * 5000 + "\n")
+    head = _commit(repo, large, "fix")
+    decision = decide_review_mode(context, str(repo), head, env={"HOLON_SCOPED_REVIEW_CONTEXT_BYTES": "1000"})
+    set_current(context, decision)
+    target = ReviewTarget(raw="main", head_branch="main", head_sha=head)
+
+    request = build_delta_request(context, target, decision, 2, ("Title", "PR body"))
+
+    assert request.scoped_inputs == ScopedInputs(
+        files_in_full=(APP, "src/b.py", "src/c.py", "src/d.py"),
+        files_in_diff_only=("src/e.py", "src/gone.py"),
+        finding_ids=("SEC-7",),
+    )
+
+
+def test_full_request_carries_no_scoped_inputs(repo):
+    base = _git(repo, "rev-parse", "HEAD")
+    head = _commit(repo, {APP: "changed\n"})
+    target = ReviewTarget(raw="main", head_branch="main", head_sha=head)
+    assert build_review_request(target, base, 1, "Title", "PR body", str(repo)).scoped_inputs is None
 
 
 def test_request_for_another_head_is_refused(repo):

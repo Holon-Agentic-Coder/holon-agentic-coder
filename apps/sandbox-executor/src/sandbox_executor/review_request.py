@@ -48,6 +48,13 @@ _CAP_RULE = (
 )
 
 
+@dataclass(frozen=True)
+class ScopedInputs:
+    files_in_full: tuple[str, ...] = ()
+    files_in_diff_only: tuple[str, ...] = ()
+    finding_ids: tuple[str, ...] = ()
+
+
 # why: nothing in a request comes from another reviewer, so each reviewer judges independently.
 @dataclass(frozen=True)
 class ReviewRequest:
@@ -58,6 +65,8 @@ class ReviewRequest:
     pr_body: str
     diff_text: str
     iteration: int
+    # why: None marks a full review.
+    scoped_inputs: ScopedInputs | None = None
 
 
 def build_scoped_diff(

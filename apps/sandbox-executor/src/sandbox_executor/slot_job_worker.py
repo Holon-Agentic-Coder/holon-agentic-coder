@@ -28,7 +28,10 @@ _TRAILING_ISSUE_NUMBER = re.compile(r"(\d+)$")
 _CARD_ISSUE_NUMBER = re.compile(r"[1-9][0-9]*")
 _PLUS_ITEM = re.compile(r"^\s*\+\s+\[(?P<mark>[ xX])\]\s*(?P<text>.*)$")
 _LIST_MARKER = re.compile(r"^ {0,3}(?:[-*+]|\d{1,9}[.)])(?: {1,4}(?! )| |$)")
-_THEMATIC_BREAK = re.compile(r"^ {0,3}([-*])(?: *\1){2,}$")
+_THEMATIC_BREAK = re.compile(r"^ {0,3}([-*_])(?: *\1){2,}$")
+_HEADING_QUOTE_OR_HTML = re.compile(r"^ {0,3}(?:#{1,6}(?: |$)|[<>])")
+_SETEXT_UNDERLINE = re.compile(r"^ {0,3}(?:=+|-+)$")
+_INDENTED_CODE = " " * 4
 _TAB_WIDTH = 4
 _UNTICKED_MARK = " "
 _UNNAMED_CRITERION = "unnamed criterion"
@@ -143,24 +146,47 @@ def _enter_list_items(content: str, item_offsets: list[int]) -> str:
     return content
 
 
+def _starts_block(content: str) -> bool:
+    patterns = (_HEADING_QUOTE_OR_HTML, _THEMATIC_BREAK, _LIST_MARKER)
+    return _opened_fence(content) is not None or any(pattern.match(content) for pattern in patterns)
+
+
+def _leaves_paragraph_open(content: str, in_paragraph: bool) -> bool:
+    if not content or _starts_block(content):
+        return False
+    return _SETEXT_UNDERLINE.match(content) is None if in_paragraph else not content.startswith(_INDENTED_CODE)
+
+
 def _lines_outside_fences(markdown: str) -> list[str]:
     lines: list[str] = []
     item_offsets = [0]
     open_fence: str | None = None
+    fence_indent = 0
+    in_paragraph = False
     for line in markdown.splitlines():
         text = line.expandtabs(_TAB_WIDTH).rstrip()
-        # why: a line left of a list item's content ends the item and any fence still open in it
-        while text and len(text) - len(text.lstrip()) < item_offsets[-1]:
-            item_offsets.pop()
-            open_fence = None
+        indent = len(text) - len(text.lstrip()) if text else item_offsets[-1]
+        if indent < item_offsets[-1]:
+            enclosing = [offset for offset in item_offsets if offset <= indent]
+            # why: a paragraph wrapped left of its list item's content still belongs to the item
+            if in_paragraph and not _starts_block(text[enclosing[-1] :]):
+                lines.append(line)
+                continue
+            # why: any other line left of a list item's content ends the item and any fence still open in it
+            item_offsets, open_fence, in_paragraph = enclosing, None, False
         content = text[item_offsets[-1] :]
         if open_fence is not None:
-            open_fence = None if _closes_fence(content, open_fence) else open_fence
+            if _closes_fence(content, open_fence):
+                open_fence = None
+            elif text and indent < fence_indent:
+                break
             continue
-        open_fence = _opened_fence(_enter_list_items(content, item_offsets))
+        content = _enter_list_items(content, item_offsets)
+        open_fence, fence_indent = _opened_fence(content), indent
+        in_paragraph = _leaves_paragraph_open(content, in_paragraph)
         if open_fence is None:
             lines.append(line)
-    # why: a fence left open may be a misread one, so no fence in the text is trusted to hide a criterion
+    # why: a fence left open or holding a line left of it may be misread, so no fence is trusted to hide a criterion
     return lines if open_fence is None else markdown.splitlines()
 
 

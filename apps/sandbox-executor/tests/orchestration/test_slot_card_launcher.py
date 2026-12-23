@@ -10,6 +10,11 @@ from pathlib import Path
 from typing import IO, Any
 
 import pytest
+from sandbox_executor.cli import build_parser
+from sandbox_executor.cli.commands._flow_amend import apply_intent_amendment
+from sandbox_executor.flow.checkpoint import load_checkpoint, save_checkpoint
+from sandbox_executor.flow.context import FlowContext
+from sandbox_executor.flow.stages.intent import IntentStage
 from sandbox_executor.orchestration.flow_exit import (
     LAUNCHING,
     LaunchedFlowState,
@@ -78,8 +83,8 @@ def _launcher(tmp_path: Path, spawn: _Spawn) -> CardFlowLauncher:
     return CardFlowLauncher(_flow_target(tmp_path), intent_files, "owner/repo", tmp_path / "state", spawn)
 
 
-def _write_intent(tmp_path: Path) -> dict[str, object]:
-    intent = {"slug": "card-slug", "goal": "Do the work", "scope": ["pkg/a.py"]}
+def _write_intent(tmp_path: Path, **named: str) -> dict[str, object]:
+    intent = {"slug": "card-slug", "goal": "Do the work", "scope": ["pkg/a.py"], **named}
     (tmp_path / "intents").mkdir(exist_ok=True)
     (tmp_path / "intents" / "intent-42.json").write_text(json.dumps(intent), encoding="utf-8")
     return intent
@@ -110,13 +115,31 @@ def test_the_flow_argv_launches_the_card_intent_copy_on_the_slot_agent_and_model
     assert not set(argv) & set(_FORBIDDEN_FLAGS)
 
 
-def test_the_launch_copy_replaces_only_the_slug_inside_the_state_dir(tmp_path: Path) -> None:
+def test_the_launch_copy_replaces_the_slug_and_names_the_target_branch_inside_the_state_dir(tmp_path: Path) -> None:
     intent = _write_intent(tmp_path)
     spawn = _Spawn()
     _launcher(tmp_path, spawn).launch_card(_SLOT, _ENTRY, {})
     copy_path = Path(spawn.calls[0][0][2])
     assert copy_path.resolve().is_relative_to(tmp_path.resolve())
-    assert json.loads(copy_path.read_text(encoding="utf-8")) == {**intent, "slug": "slot-1-c42"}
+    launch_copy = json.loads(copy_path.read_text(encoding="utf-8"))
+    assert launch_copy == {**intent, "slug": "slot-1-c42", "target_branch": "main"}
+
+
+@pytest.mark.parametrize("named", [{}, {"target_branch": "release"}], ids=["no_target_branch", "target_branch"])
+def test_the_engine_accepts_a_launch_copy_on_a_resume_from_its_own_checkpoint(
+    tmp_path: Path, named: dict[str, str]
+) -> None:
+    _write_intent(tmp_path, **named)
+    spawn = _Spawn()
+    _launcher(tmp_path, spawn).launch_card(_SLOT, _ENTRY, {})
+    launch_copy = spawn.calls[0][0][2]
+    launched_intent = json.loads(Path(launch_copy).read_text(encoding="utf-8"))
+    flow = FlowContext(intent_data=launched_intent, agent=SLOT_A.agent, model=SLOT_A.model)
+    assert IntentStage(flow, "", dict(launched_intent)).resolve_branch() is None
+    assert flow.intent_data["target_branch"] == named.get("target_branch", "main")
+    checkpoint = save_checkpoint(flow, str(tmp_path / "checkpoint-slot-1-c42.json"))
+    resume = build_parser().parse_args(["flow", launch_copy, "--checkpoint", checkpoint])
+    apply_intent_amendment(resume, load_checkpoint(checkpoint).context, checkpoint)
 
 
 def test_a_slot_id_longer_than_a_slug_launches_with_a_shortened_slug(tmp_path: Path) -> None:

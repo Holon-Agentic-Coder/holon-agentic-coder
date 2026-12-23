@@ -238,6 +238,7 @@ class SlotOrchestrator:
             self._running.pop(slot_id, None)
             running.pop(slot_id, None)
             self._seams.board_changed()
+        self._resumes.park_unlaunchable(rows, running, now)
 
     def _fill_free_slots(
         self, rows: tuple[SlotRow, ...], free_rows: tuple[SlotRow, ...], state: _PassState, now: float

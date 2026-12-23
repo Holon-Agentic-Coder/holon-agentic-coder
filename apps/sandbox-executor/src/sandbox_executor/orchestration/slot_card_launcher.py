@@ -37,6 +37,7 @@ LAUNCH_STDERR_DIR = "launch-stderr"
 _CAPTURE_SUFFIX = ".log"
 _SLUG_SEPARATORS = re.compile(r"[^a-z0-9]+")
 _SLUG_DIGEST_LENGTH = 8
+_ENGINE_DEFAULT_TARGET_BRANCH = "main"
 
 
 @dataclass(frozen=True)
@@ -170,7 +171,9 @@ class CardFlowLauncher(SubprocessLauncher):
         intent = _read_intent(intent_path)
         if intent is None:
             return None
-        launched_intent = {**intent, "slug": slug}
+        # why: the engine records this target branch for an intent that names none, and it refuses a resume whose
+        # why: intent file lacks a field its checkpoint records
+        launched_intent = {"target_branch": _ENGINE_DEFAULT_TARGET_BRANCH, **intent, "slug": slug}
         launch_copy = self._write_launch_copy(launched_intent)
         record_launching(self._target.flow_state_dir, row.slot_id, self._target.state_path_of(launched_intent))
         return self.flow_argv(row, entry, launch_copy, coverage_path)

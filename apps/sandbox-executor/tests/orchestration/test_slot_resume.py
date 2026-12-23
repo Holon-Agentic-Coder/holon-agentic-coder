@@ -24,7 +24,12 @@ from sandbox_executor.orchestration.slot_card_parking import (
     SlotCardParking,
 )
 from sandbox_executor.orchestration.slot_gate import close_slots
-from sandbox_executor.orchestration.slot_lifecycle import OUTCOME_STOPPED, STAGE_LAUNCH
+from sandbox_executor.orchestration.slot_lifecycle import (
+    OUTCOME_ADVANCED,
+    OUTCOME_STOPPED,
+    STAGE_LAUNCH,
+    STAGE_READINESS,
+)
 from sandbox_executor.orchestration.slot_model_jobs import JobResult, ModelJobDispatcher
 from sandbox_executor.orchestration.slot_orchestrator import OrchestratorSeams, SlotOrchestrator
 from sandbox_executor.orchestration.slot_resume import (
@@ -36,7 +41,7 @@ from sandbox_executor.orchestration.slot_resume import (
     resume_checkpoint_or_refusal,
 )
 from sandbox_executor.orchestration.slot_stage_runner import SlotStageRunner
-from sandbox_executor.orchestration.work_queue import RESUME_PICK_CLASS
+from sandbox_executor.orchestration.work_queue import RESUME_PICK_CLASS, WorkEntry
 from tests.orchestration.slot_rigs import SLOT_A, RecordingMover, SlotRig, card_moves_to
 
 _SLUG = "slot-1-c7"
@@ -115,6 +120,16 @@ class _RecordingSpawn:
         return _FlowChild(self.exit_code)
 
 
+class _RecordingReadiness:
+    def __init__(self) -> None:
+        self.refusal_text: str | None = None
+        self.asked: list[str] = []
+
+    def refusal(self, entry: WorkEntry) -> str | None:
+        self.asked.append(entry.entry_id)
+        return self.refusal_text
+
+
 class _ResumeRig(SlotRig):
     def __init__(self, tmp_path: Path, slots: Sequence[str] = (_SLOT,)) -> None:
         super().__init__(tmp_path, [dict(_READY_CARD)], slots)
@@ -124,6 +139,7 @@ class _ResumeRig(SlotRig):
         self.host = _HOST_FREE
         self.spawn = _RecordingSpawn()
         self.mover = RecordingMover()
+        self.readiness: _RecordingReadiness | None = None
         self.worktree = tmp_path / "worktree"
         self.flow_state_dir = tmp_path / "flows"
         self.flow_state = slot_state_path(self.flow_state_dir, _FLOW_SLUG)
@@ -148,6 +164,7 @@ class _ResumeRig(SlotRig):
             read_intent_cards=lambda: tuple(self.cards),
             card_mover=self.mover,
             stage_runner=SlotStageRunner(ModelJobDispatcher(jobs), lambda entry: intent_files),
+            readiness=self.readiness,
             flow_state_dir=self.flow_state_dir,
         )
         return SlotOrchestrator(
@@ -172,6 +189,12 @@ class _ResumeRig(SlotRig):
 
     def spawned_flow_options(self) -> list[str]:
         return [command[3] for command in self.spawn.commands]
+
+    def slot_leaves_the_table(self, slot_id: str, how: str) -> None:
+        rows = json.loads(self.table.read_text(encoding="utf-8"))
+        removed = [row for row in rows if row["slot_id"] != slot_id]
+        disabled = [{**row, "enabled": row["slot_id"] != slot_id} for row in rows]
+        self.table.write_text(json.dumps(removed if how == "removed" else disabled), encoding="utf-8")
 
 
 @pytest.fixture(autouse=True)
@@ -285,6 +308,60 @@ def test_a_free_slot_does_not_take_the_resume_queued_for_a_closed_slot(tmp_path:
     assert [(slot["slot_id"], slot["state"]) for slot in waiting["slots"]] == [(_SLOT, "closed"), ("slot-2", "open")]
     assert waiting["queue"] == [_resume_row(_WAITING_FOR_ITS_SLOT)]
     assert rig.spawned_flow_options() == ["--issue"]
+
+
+_OFF_THE_TABLE = pytest.mark.parametrize(
+    ("how", "reason"),
+    [("removed", f"slot {_SLOT} is no longer in the slot table"), ("disabled", f"slot {_SLOT} is disabled")],
+    ids=["removed", "disabled"],
+)
+
+
+def _assert_parked_once_and_never_resumed(rig: _ResumeRig, parked: dict[str, Any], reason: str) -> None:
+    assert parked["queue"] == [_resume_row(f"resume parked; {reason}")]
+    assert [slot["slot_id"] for slot in parked["slots"]] == ["slot-2"]
+    assert [(row["card_id"], row["detail"]) for row in rig.stage_rows(STAGE_CARD_PARKED)] == [(_CARD, reason)]
+    rig.run_pass()
+    assert rig.spawned_flow_options() == ["--issue"]
+    assert rig.mover.calls == [(_CARD, COLUMN_IN_PROGRESS), (_CARD, COLUMN_READY)]
+
+
+@_OFF_THE_TABLE
+def test_a_flow_halting_on_a_slot_that_left_the_table_parks_its_card_with_the_slot_named(
+    tmp_path: Path, how: str, reason: str
+) -> None:
+    rig = _ResumeRig(tmp_path, slots=(_SLOT, "slot-2"))
+    rig.run_pass()
+    rig.cards.clear()
+    rig.slot_leaves_the_table(_SLOT, how)
+    assert [slot["state"] for slot in rig.run_pass()["slots"]] == ["open", "draining"]
+    rig.flow_ends("halted", "tests failed")
+    _assert_parked_once_and_never_resumed(rig, rig.run_pass(), reason)
+
+
+@_OFF_THE_TABLE
+def test_a_queued_resume_is_parked_once_its_slot_leaves_the_table(tmp_path: Path, how: str, reason: str) -> None:
+    rig = _rig_after_its_flow_ended(tmp_path, slots=(_SLOT, "slot-2"))
+    rig.host = _HOST_OVER_ITS_LIMIT
+    assert rig.run_pass()["queue"] == [_resume_row(_WAITING_FOR_ITS_SLOT)]
+    rig.host = _HOST_FREE
+    rig.slot_leaves_the_table(_SLOT, how)
+    _assert_parked_once_and_never_resumed(rig, rig.run_pass(), reason)
+
+
+def test_a_resume_is_launched_without_asking_a_readiness_check_that_would_now_refuse_it(tmp_path: Path) -> None:
+    rig = _ResumeRig(tmp_path)
+    readiness = rig.readiness = _RecordingReadiness()
+    rig.orchestrator = rig.later_process()
+    rig.run_pass()
+    rig.cards.clear()
+    rig.flow_ends("halted", "tests failed")
+    readiness.refusal_text = "coverage record refused"
+    assert rig.run_pass()["queue"] == []
+    assert rig.spawned_flow_options() == ["--issue", "--checkpoint"]
+    assert readiness.asked == [_CARD]
+    assert [row["outcome"] for row in rig.stage_rows(STAGE_READINESS)] == [OUTCOME_ADVANCED]
+    assert SlotCardParking(rig.state_dir).load() == {}
 
 
 def test_resumes_stop_at_the_attempt_cap_and_the_card_is_parked_with_the_last_halt_cause(tmp_path: Path) -> None:

@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import os
 import tempfile
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
@@ -125,6 +125,12 @@ def _waiting_reason(record: ResumeRecord) -> str:
     return f"resume {record.resumes} of {DEFAULT_CARD_MAX_ATTEMPTS} waiting for slot {record.slot_id}"
 
 
+def _unavailable_slot(slot_id: str, row: SlotRow | None) -> str | None:
+    if row is None:
+        return f"slot {slot_id} is no longer in the slot table"
+    return None if row.enabled else f"slot {slot_id} is disabled"
+
+
 class SlotResumes:
     def __init__(self, state_dir: str | Path, card_stages: CardStages, card_launches_wired: bool) -> None:
         self._path = Path(state_dir) / SLOT_RESUMES_FILE
@@ -142,11 +148,25 @@ class SlotResumes:
         earlier = read_resume_records(self._path).get(entry.entry_id)
         resumes = earlier.resumes if earlier is not None else 0
         halt = ResumeRecord(slot_id, entry.files, resumes, halt_cause, RESUME_QUEUED)
-        if resumes >= DEFAULT_CARD_MAX_ATTEMPTS:
-            self._park(entry.entry_id, row, replace(halt, reason=halt_cause), now)
+        # why: a pass launches a resume only on its own slot while the table lists it enabled, so a resume queued for
+        # why: any other slot would wait for ever
+        parked_for = halt_cause if resumes >= DEFAULT_CARD_MAX_ATTEMPTS else _unavailable_slot(slot_id, row)
+        if parked_for is not None:
+            self._park(entry.entry_id, row, replace(halt, reason=parked_for), now)
         else:
             self._store(entry.entry_id, replace(halt, resumes=resumes + 1))
         return True
+
+    def park_unlaunchable(self, rows: Mapping[str, SlotRow], running: Collection[str], now: float) -> None:
+        if not self._card_launches_wired:
+            return
+        for card_id, record in read_resume_records(self._path).items():
+            row = rows.get(record.slot_id)
+            parked_for = _unavailable_slot(record.slot_id, row)
+            # why: a process that died between a resume's spawn and its launch note left the record queued over a
+            # why: running flow, and that flow settles the card when it ends
+            if record.state == RESUME_QUEUED and parked_for is not None and record.slot_id not in running:
+                self._park(card_id, row, replace(record, reason=parked_for), now)
 
     def refused(self, attempt: CardAttempt, detail: str) -> None:
         row, entry = attempt.row, attempt.entry

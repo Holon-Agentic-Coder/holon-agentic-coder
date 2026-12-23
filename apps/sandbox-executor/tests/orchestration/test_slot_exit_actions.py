@@ -11,12 +11,18 @@ from sandbox_executor.orchestration.flow_exit import classify_flow_exit
 from sandbox_executor.orchestration.github_budget import GitHubRequestBudget
 from sandbox_executor.orchestration.launch_ledger import LaunchLedger
 from sandbox_executor.orchestration.slot_card_moves import SlotCardMoves
-from sandbox_executor.orchestration.slot_card_parking import DEFAULT_CARD_MAX_ATTEMPTS, STAGE_CARD_PARKED
+from sandbox_executor.orchestration.slot_card_parking import (
+    DEFAULT_CARD_MAX_ATTEMPTS,
+    STAGE_CARD_PARKED,
+    CardAttempt,
+)
 from sandbox_executor.orchestration.slot_exit_actions import FinishedFlow, SlotExitActions
 from sandbox_executor.orchestration.slot_lifecycle import OUTCOME_ADVANCED, OUTCOME_STOPPED, STAGE_VERIFY, StageRecord
 from sandbox_executor.orchestration.slot_model_jobs import REASON_TIMED_OUT
 from sandbox_executor.orchestration.slot_post_merge import PostMergeRunner
 from sandbox_executor.orchestration.slot_resume import (
+    RESUME_IDLE,
+    RESUME_PARKED,
     RESUME_QUEUED,
     SLOT_RESUMES_FILE,
     ResumeRecord,
@@ -202,10 +208,80 @@ def test_a_halted_flow_without_a_card_is_parked_instead_of_queued(tmp_path: Path
     assert not (tmp_path / SLOT_RESUMES_FILE).exists()
 
 
+def _park_details(state_dir: Path) -> list[tuple[str, str, str]]:
+    park_rows = [row for row in StageLog(state_dir / STAGE_LOG_FILE).rows() if row["stage"] == STAGE_CARD_PARKED]
+    return [(row["card_id"], row["slot_id"], row["detail"]) for row in park_rows]
+
+
+@pytest.mark.parametrize(
+    ("row", "reason"),
+    [
+        (None, f"slot {SLOT_A.slot_id} is no longer in the slot table"),
+        (replace(SLOT_A, enabled=False), f"slot {SLOT_A.slot_id} is disabled"),
+    ],
+    ids=["removed", "disabled"],
+)
+def test_a_halt_on_a_slot_that_left_the_table_parks_the_card_with_the_slot_named(
+    tmp_path: Path, row: SlotRow | None, reason: str
+) -> None:
+    mover = RecordingMover()
+    resumes = _resumes(tmp_path, mover)
+    assert resumes.halted(SLOT_A.slot_id, row, _CARD_ENTRY, "tests failed", 1.0)
+    assert resumes.queued_for(SLOT_A.slot_id) is None
+    assert mover.calls == [("7", COLUMN_READY)]
+    assert _park_details(tmp_path) == [("7", SLOT_A.slot_id, reason)]
+    assert resumes.waiting_rows() == (WaitingEntry("7", RESUME_PICK_CLASS, f"resume parked; {reason}"),)
+    assert read_resume_records(tmp_path / SLOT_RESUMES_FILE) == {
+        "7": ResumeRecord(SLOT_A.slot_id, ("pkg/a.py",), 0, "tests failed", RESUME_PARKED, reason)
+    }
+
+
+def test_a_queued_resume_is_parked_once_when_its_slot_left_the_table_and_holds_no_running_flow(tmp_path: Path) -> None:
+    mover = RecordingMover()
+    resumes = _resumes(tmp_path, mover)
+    write_resume_records(tmp_path / SLOT_RESUMES_FILE, {"7": _QUEUED})
+    disabled = replace(SLOT_A, slot_id="slot-1", enabled=False)
+    resumes.park_unlaunchable({"slot-1": replace(disabled, enabled=True)}, (), 1.0)
+    resumes.park_unlaunchable({}, {"slot-1"}, 2.0)
+    resumes.park_unlaunchable({"slot-1": disabled}, {"slot-1"}, 3.0)
+    assert read_resume_records(tmp_path / SLOT_RESUMES_FILE) == {"7": _QUEUED}
+    assert mover.calls == []
+    resumes.park_unlaunchable({"slot-1": disabled}, (), 4.0)
+    resumes.park_unlaunchable({}, (), 5.0)
+    assert mover.calls == [("7", COLUMN_READY)]
+    assert _park_details(tmp_path) == [("7", "slot-1", "slot slot-1 is disabled")]
+    assert read_resume_records(tmp_path / SLOT_RESUMES_FILE) == {
+        "7": replace(_QUEUED, state=RESUME_PARKED, reason="slot slot-1 is disabled")
+    }
+
+
+def test_a_queued_resume_whose_flow_ends_any_way_but_ready_goes_idle_and_keeps_its_count(tmp_path: Path) -> None:
+    resumes = _resumes(tmp_path, RecordingMover())
+    write_resume_records(tmp_path / SLOT_RESUMES_FILE, {"7": _QUEUED})
+    resumes.flow_ended(_CARD_ENTRY, "parked")
+    assert read_resume_records(tmp_path / SLOT_RESUMES_FILE) == {"7": replace(_QUEUED, state=RESUME_IDLE)}
+    assert resumes.queued_for("slot-1") is None
+    assert resumes.waiting_rows() == ()
+
+
+def test_a_refused_resume_with_no_stored_record_still_parks_the_card_with_the_refusal(tmp_path: Path) -> None:
+    mover = RecordingMover()
+    resumes = _resumes(tmp_path, mover)
+    refusal = "resume refused: checkpoint is missing"
+    resumes.refused(CardAttempt(SLOT_A, replace(_CARD_ENTRY, pick_class=RESUME_PICK_CLASS), None, 5.0), refusal)
+    assert mover.calls == [("7", COLUMN_READY)]
+    assert _park_details(tmp_path) == [("7", SLOT_A.slot_id, refusal)]
+    assert resumes.waiting_rows() == (WaitingEntry("7", RESUME_PICK_CLASS, f"resume parked; {refusal}"),)
+    assert read_resume_records(tmp_path / SLOT_RESUMES_FILE) == {
+        "7": ResumeRecord(SLOT_A.slot_id, ("pkg/a.py",), 0, "", RESUME_PARKED, refusal)
+    }
+
+
 def test_without_card_launches_wired_a_halt_is_left_to_the_plain_resume_entry(tmp_path: Path) -> None:
     write_resume_records(tmp_path / SLOT_RESUMES_FILE, {"7": _QUEUED})
     resumes = _resumes(tmp_path, RecordingMover(), card_launches_wired=False)
     assert not resumes.halted(SLOT_A.slot_id, SLOT_A, _CARD_ENTRY, "halt", 1.0)
+    resumes.park_unlaunchable({}, (), 1.0)
     assert resumes.queued_for("slot-1") is None
     assert resumes.waiting_rows() == ()
     assert read_resume_records(tmp_path / SLOT_RESUMES_FILE) == {"7": _QUEUED}

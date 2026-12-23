@@ -41,9 +41,9 @@ def slot_table(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return _write_table(tmp_path)
 
 
-def _stub_orchestrator(monkeypatch: pytest.MonkeyPatch, payload: dict[str, object]) -> None:
-    stub = type("StubOrchestrator", (), {"run_pass": lambda self: payload})
-    monkeypatch.setattr(watch_slots, "SlotOrchestrator", lambda **kwargs: stub())
+def _stub_status_reader(monkeypatch: pytest.MonkeyPatch, payload: dict[str, object]) -> None:
+    stub = type("StubStatusReader", (), {"read_status": lambda self: payload})
+    monkeypatch.setattr(watch_slots, "SlotStatusReader", lambda **kwargs: stub())
 
 
 def test_the_parser_accepts_repeated_close_and_open_options() -> None:
@@ -106,13 +106,14 @@ def test_reopening_one_slot_while_all_are_closed_exits_with_the_gate_message(tmp
         _run_cli(["watch-slots", "--slot-table", str(slot_table), "--open", "slot-1"])
 
 
-def test_a_corrupt_gate_file_during_a_pass_exits_cleanly(tmp_path: Path) -> None:
+@pytest.mark.parametrize("mode", ["--once", "--status"])
+def test_a_corrupt_gate_file_exits_cleanly_for_a_pass_and_a_status_read(tmp_path: Path, mode: str) -> None:
     table = _write_table(tmp_path)
     state_dir = tmp_path / "slot-state"
     state_dir.mkdir()
     (state_dir / GATE_FILE_NAME).write_text("not json", encoding="utf-8")
     with pytest.raises(SystemExit, match=r"^watch-slots: slot gate .*is not valid JSON"):
-        _run_cli(["watch-slots", "--slot-table", str(table), "--status"])
+        _run_cli(["watch-slots", "--slot-table", str(table), mode])
 
 
 @pytest.mark.parametrize(
@@ -130,7 +131,7 @@ def test_status_prints_the_all_idle_line_only_when_the_payload_says_so(
     payload: dict[str, object],
     expected: bool,
 ) -> None:
-    _stub_orchestrator(monkeypatch, payload)
+    _stub_status_reader(monkeypatch, payload)
     table = _write_table(tmp_path)
     assert _run_cli(["watch-slots", "--slot-table", str(table), "--status"]) == 0
     out = capsys.readouterr().out

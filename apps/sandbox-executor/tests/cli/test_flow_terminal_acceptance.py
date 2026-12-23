@@ -39,6 +39,7 @@ class RecordingGh:
         self.diff_paths = list(diff_paths) if diff_paths is not None else [CALIBRATION_PATH, "src/feature.py"]
         self.names_only_answers: list[SimpleNamespace] = []
         self.files_listing: SimpleNamespace | None = None
+        self.full_diff_answer: SimpleNamespace | None = None
         self.diff_text = ""
         self.diff_fail = False
         self.issue_body = issue_body
@@ -74,6 +75,8 @@ class RecordingGh:
             if self.names_only_answers:
                 return self.names_only_answers.pop(0)
             return SimpleNamespace(returncode=0, stdout="\n".join(self.diff_paths) + "\n", stderr="")
+        if self.full_diff_answer is not None:
+            return self.full_diff_answer
         if self.diff_fail:
             return SimpleNamespace(returncode=1, stdout="", stderr="diff error")
         return SimpleNamespace(returncode=0, stdout=self.diff_text, stderr="")
@@ -338,6 +341,8 @@ def test_symbol_box_verification_present_missing_and_diff_unavailable(
     state = json.loads(Path(result["state_file"]).read_text(encoding="utf-8"))
     assert state["acceptance_verification"]["boxes"][0]["reason"] == "pr_diff_unavailable"
     assert gh_fail.pr_comments == []
+    assert state["acceptance_verification"]["unmet_boxes"] == []
+    assert gh_fail.pr_body == "Summary\n\nCloses #1502\n"
 
 
 def test_issue_view_failure_fails_closed_without_mutations(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -472,6 +477,8 @@ def test_reused_and_imported_paths_check_pr_diff_without_relaxing_exact_paths(tm
     res_unavailable = verify_and_sync_acceptance(GitHubAdapter(repo_dir="/repo", run=gh_unavailable), ctx, verdict)
     assert res_unavailable["all_met"] is False
     assert [b["reason"] for b in res_unavailable["boxes"]] == ["pr_diff_unavailable", "pr_diff_unavailable"]
+    assert res_unavailable["unmet_boxes"] == []
+    assert gh_unavailable.pr_body == "Summary\n\nCloses #1502\n"
 
     gh_strict = RecordingGh(
         diff_paths=["src/feature.py"],
@@ -481,3 +488,180 @@ def test_reused_and_imported_paths_check_pr_diff_without_relaxing_exact_paths(tm
     res_strict = verify_and_sync_acceptance(GitHubAdapter(repo_dir="/repo", run=gh_strict), ctx, verdict)
     assert res_strict["all_met"] is False
     assert res_strict["boxes"][0]["reason"] == "missing changed path: entrypoint/review_markdown_gate.py"
+
+
+CLOSING_PR_BODY = "Summary\n\nCloses #1502\n"
+PATCHED_CALIBRATION = {"filename": CALIBRATION_PATH, "patch": "@@ -0,0 +1 @@\n+report"}
+FEATURE_WITHOUT_PATCH = {"filename": "src/feature.py", "status": "modified", "changes": 4000}
+UNPROVEN_SYMBOL = "Wire `absent_fn` handler"
+UNPROVEN_REUSED_PATH = "Gate reuses `entrypoint/absent_gate.py`"
+
+
+def _listing_answer(*pages: list[dict[str, Any]]) -> SimpleNamespace:
+    return SimpleNamespace(returncode=0, stdout=json.dumps(pages), stderr="")
+
+
+def _failed_answer(stderr: str) -> SimpleNamespace:
+    return SimpleNamespace(returncode=1, stdout="", stderr=stderr)
+
+
+def _gate_too_large_pull_request(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, second_page_patch: str
+) -> tuple[int, RecordingGh, dict[str, Any]]:
+    gh = RecordingGh(
+        pr_body=CLOSING_PR_BODY,
+        issue_body="- [ ] Wire `paged_fn` handler\n- [ ] Gate reuses `entrypoint/paged_gate.py`\n",
+    )
+    gh.names_only_answers = [DIFF_TOO_LARGE, DIFF_TOO_LARGE]
+    gh.full_diff_answer = DIFF_TOO_LARGE
+    gh.files_listing = _listing_answer(
+        [PATCHED_CALIBRATION], [{"filename": "src/on_second_page.py", "patch": second_page_patch}]
+    )
+    _wire_gate(monkeypatch, gh)
+    result: dict[str, Any] = {}
+    exit_code = apply_terminal_gate(_make_context(tmp_path), 0, result)
+    return exit_code, gh, json.loads(Path(result["state_file"]).read_text(encoding="utf-8"))
+
+
+def test_symbol_and_reused_path_on_a_later_page_of_a_too_large_pull_request_are_ticked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    exit_code, gh, state = _gate_too_large_pull_request(
+        tmp_path, monkeypatch, "@@ -0,0 +1,2 @@\n+from entrypoint.paged_gate import gate\n+def paged_fn():"
+    )
+
+    assert exit_code == 0
+    assert gh.issue_body.count("- [x]") == 2
+    assert gh.pr_body == CLOSING_PR_BODY
+    assert state["status"] == "ready"
+    assert "error" not in state["acceptance_verification"]
+
+
+def test_symbol_and_reused_path_absent_from_a_too_large_pull_request_are_unmet(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    exit_code, gh, state = _gate_too_large_pull_request(tmp_path, monkeypatch, "@@ -0,0 +1 @@\n+unrelated = 1")
+
+    assert exit_code == 1
+    assert gh.issue_body.count("- [ ]") == 2
+    assert "Refs #1502" in gh.pr_body and "Closes" not in gh.pr_body
+    acceptance = state["acceptance_verification"]
+    assert [box["reason"] for box in acceptance["boxes"]] == [
+        "missing symbol in diff: paged_fn",
+        "missing changed path: entrypoint/paged_gate.py",
+    ]
+    assert len(acceptance["unmet_boxes"]) == 2
+    assert {"error", "cause", "unreadable_boxes"}.isdisjoint(acceptance)
+
+
+@pytest.mark.parametrize(
+    ("full_diff_answer", "files_listing", "failure_text"),
+    [
+        (_failed_answer("HTTP 404: Not Found"), None, "HTTP 404: Not Found"),
+        (DIFF_TOO_LARGE, _failed_answer("HTTP 403: Forbidden"), "HTTP 403: Forbidden"),
+        (DIFF_TOO_LARGE, _listing_answer([PATCHED_CALIBRATION], [FEATURE_WITHOUT_PATCH]), "first: src/feature.py"),
+        (DIFF_TOO_LARGE, _listing_answer([PATCHED_CALIBRATION] * 3000), "limit of 3000 files"),
+    ],
+    ids=["failed_diff", "refused_listing", "entry_without_patch", "listing_limit"],
+)
+def test_an_unreadable_patch_leaves_unproven_criteria_unchecked_without_a_rewrite(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    full_diff_answer: SimpleNamespace,
+    files_listing: SimpleNamespace | None,
+    failure_text: str,
+) -> None:
+    issue_body = f"- [ ] {UNPROVEN_SYMBOL}\n- [ ] {UNPROVEN_REUSED_PATH}\n"
+    gh = RecordingGh(pr_body=CLOSING_PR_BODY, issue_body=issue_body)
+    gh.full_diff_answer = full_diff_answer
+    gh.files_listing = files_listing
+    notices = _wire_gate(monkeypatch, gh)
+    result: dict[str, Any] = {}
+
+    assert apply_terminal_gate(_make_context(tmp_path), 0, result) == 1
+
+    assert notices == [] and gh.pr_comments == []
+    assert {"issue edit", "pr edit"}.isdisjoint(gh.subcommands())
+    assert (gh.issue_body, gh.pr_body) == (issue_body, CLOSING_PR_BODY)
+    state = json.loads(Path(result["state_file"]).read_text(encoding="utf-8"))
+    acceptance = state["acceptance_verification"]
+    assert acceptance["all_met"] is False
+    assert acceptance["unmet_boxes"] == []
+    assert acceptance["unreadable_boxes"] == [UNPROVEN_SYMBOL, UNPROVEN_REUSED_PATH]
+    assert acceptance["error"] == "pr_patch_unreadable"
+    assert "could not be read completely" in acceptance["cause"] and failure_text in acceptance["cause"]
+    comment_body = gh.issue_comments[0]["body"]
+    assert comment_body.count("- not checked: ") == 2
+    assert "- unmet: " not in comment_body
+    assert "Acceptance criteria partially met" in comment_body
+
+
+def test_a_partly_read_patch_ticks_only_the_symbol_it_proves(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    gh = RecordingGh(pr_body=CLOSING_PR_BODY, issue_body=f"- [ ] Wire `read_fn` handler\n- [ ] {UNPROVEN_SYMBOL}\n")
+    gh.full_diff_answer = DIFF_TOO_LARGE
+    gh.files_listing = _listing_answer(
+        [{"filename": "src/read.py", "patch": "@@ -0,0 +1 @@\n+def read_fn():"}, FEATURE_WITHOUT_PATCH]
+    )
+    _wire_gate(monkeypatch, gh)
+
+    assert apply_terminal_gate(_make_context(tmp_path), 0, {}) == 1
+    assert gh.issue_body == f"- [x] Wire `read_fn` handler\n- [ ] {UNPROVEN_SYMBOL}\n"
+    assert gh.pr_body == CLOSING_PR_BODY
+
+
+@pytest.mark.parametrize(
+    ("full_diff_answer", "issue_body"),
+    [
+        (DIFF_TOO_LARGE, "- [ ] Wire `read_fn` handler\n- [ ] Gate reuses `entrypoint/read_gate.py`\n"),
+        (_failed_answer("HTTP 404: Not Found"), "- [ ] Wire `feature` handler\n"),
+    ],
+    ids=["proven_by_the_part_that_was_read", "proven_by_a_changed_path"],
+)
+def test_an_unreadable_patch_does_not_block_criteria_that_are_already_proven(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, full_diff_answer: SimpleNamespace, issue_body: str
+) -> None:
+    gh = RecordingGh(issue_body=issue_body)
+    gh.full_diff_answer = full_diff_answer
+    read_patch = "@@ -0,0 +1,2 @@\n+from entrypoint.read_gate import gate\n+def read_fn():"
+    gh.files_listing = _listing_answer([{"filename": "src/read.py", "patch": read_patch}, FEATURE_WITHOUT_PATCH])
+    _wire_gate(monkeypatch, gh)
+    result: dict[str, Any] = {}
+
+    assert apply_terminal_gate(_make_context(tmp_path), 0, result) == 0
+    assert "- [ ]" not in gh.issue_body
+    state = json.loads(Path(result["state_file"]).read_text(encoding="utf-8"))
+    assert state["status"] == "ready"
+    assert "error" not in state["acceptance_verification"]
+
+
+def test_a_missing_path_beside_an_unreadable_symbol_still_rewrites_the_closing_keyword(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gh = RecordingGh(pr_body=CLOSING_PR_BODY, issue_body=f"- [ ] Add `src/absent.py`\n- [ ] {UNPROVEN_SYMBOL}\n")
+    gh.full_diff_answer = _failed_answer("HTTP 404: Not Found")
+    _wire_gate(monkeypatch, gh)
+    result: dict[str, Any] = {}
+
+    assert apply_terminal_gate(_make_context(tmp_path), 0, result) == 1
+
+    assert "Refs #1502" in gh.pr_body and "Closes" not in gh.pr_body
+    state = json.loads(Path(result["state_file"]).read_text(encoding="utf-8"))
+    assert state["acceptance_verification"]["unmet_boxes"] == ["Add `src/absent.py`"]
+    assert state["acceptance_verification"]["unreadable_boxes"] == [UNPROVEN_SYMBOL]
+
+
+def test_a_missing_plain_path_decides_a_criterion_that_also_names_an_unreadable_reused_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gh = RecordingGh(issue_body=f"- [ ] {UNPROVEN_REUSED_PATH} and updates `src/absent.py`\n")
+    gh.full_diff_answer = _failed_answer("HTTP 404: Not Found")
+    _wire_gate(monkeypatch, gh)
+    result: dict[str, Any] = {}
+
+    assert apply_terminal_gate(_make_context(tmp_path), 0, result) == 1
+
+    state = json.loads(Path(result["state_file"]).read_text(encoding="utf-8"))
+    acceptance = state["acceptance_verification"]
+    assert acceptance["boxes"][0]["reason"] == "missing changed path: src/absent.py"
+    assert len(acceptance["unmet_boxes"]) == 1
+    assert "error" not in acceptance

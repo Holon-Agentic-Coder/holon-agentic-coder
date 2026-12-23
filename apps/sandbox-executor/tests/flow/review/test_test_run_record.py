@@ -6,7 +6,12 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from sandbox_executor.entrypoint.test_measurement import TestMeasurement
 from sandbox_executor.flow.context import FlowContext
+from sandbox_executor.flow.review.head_test_evidence import _LocalTestOutcome
+from sandbox_executor.flow.review.loop_runtime import _build_iteration_action_record
+from sandbox_executor.flow.review.loop_state import _ReviewLoopState
+from sandbox_executor.flow.review.targeted_local_tests import _attach_test_run, _iteration_test_run
 from sandbox_executor.flow.review.test_run_record import (
     SOURCE_CONSOLIDATED_TREE,
     SOURCE_RESOLVER_PRE_PUSH,
@@ -23,6 +28,7 @@ from sandbox_executor.flow.review.test_run_record import (
 from sandbox_executor.ledger.merged import read_merged_rows
 
 REVIEW_TARGET = "https://example.test/pull/7"
+HEAD = "review-head"
 ROW_KEYS = (
     "action_id execution_id action category target outcome entry_type action_origin review_iteration "
     "test_run_source test_mode test_seconds labels created_at"
@@ -238,3 +244,60 @@ def test_window_without_a_noted_run_reads_no_ledger_field_of_the_runtime(tmp_pat
         note_test_run(context, None)
 
     assert _test_run_logs(context) == []
+
+
+def _gate_cache(mode: str, seconds: float) -> dict[str, _LocalTestOutcome]:
+    measurement = TestMeasurement(1.0, 10, 0, 0, 0, None, "tail", mode=mode, seconds=seconds)
+    return {HEAD: _LocalTestOutcome(1.0, False, measurement)}
+
+
+def _attached(
+    context: FlowContext, cache: dict[str, _LocalTestOutcome], source: str = "review_local"
+) -> dict[str, Any]:
+    ci_status = {"test_source": source, "test_head_sha": HEAD}
+    _attach_test_run(ci_status, context, {}, cache)
+    return ci_status
+
+
+@pytest.mark.parametrize("mode", ["full", "targeted"])
+def test_gate_run_is_stored_in_the_iteration_row_and_logged_once_without_an_additive_row(tmp_path, mode):
+    rt, cache = _runtime(tmp_path), _gate_cache(mode, 12.3456)
+    state = _ReviewLoopState(first_label=1, last_label=2, budget=2, iteration=1)
+
+    with recording_test_runs(rt, 1):
+        _attached(rt.context, cache)
+        state.last_ci_status = _attached(rt.context, cache)
+    record = _build_iteration_action_record(state, REVIEW_TARGET, "", "ACT-REV-1", "REV-1")
+
+    position = list(record).index("review_convergence") + 1
+    assert list(record.items())[position : position + 2] == [("test_mode", mode), ("test_seconds", 12.346)]
+    assert _test_run_rows(rt) == []
+    assert _test_run_logs(rt.context) == [
+        f"[Review Loop] Test run: iteration 1, source test_gate, test_mode={mode}, test_seconds=12.346."
+    ]
+
+
+def test_later_iteration_that_rests_on_the_same_gate_run_counts_no_seconds_and_logs_nothing(tmp_path):
+    rt, cache = _runtime(tmp_path), _gate_cache("full", 61.0)
+
+    with recording_test_runs(rt, 1):
+        first = _attached(rt.context, cache)
+    with recording_test_runs(rt, 2):
+        later = _attached(rt.context, cache)
+
+    assert (first["test_seconds"], later["test_mode"], later["test_seconds"]) == (61.0, "full", 0.0)
+    assert _iteration_test_run(later) == {}
+    assert len(_test_run_logs(rt.context)) == 1
+
+
+@pytest.mark.parametrize(("source", "seconds"), [("ci_head", 0.0), ("stage_3", 0.0), ("resolver_evidence", 61.0)])
+def test_only_a_run_the_gate_started_itself_costs_seconds(tmp_path, source, seconds):
+    rt, cache = _runtime(tmp_path), _gate_cache("full", 61.0)
+
+    with recording_test_runs(rt, 1):
+        first = _attached(rt.context, cache, source)
+    with recording_test_runs(rt, 2):
+        later = _attached(rt.context, cache, source)
+
+    assert (first["test_seconds"], later["test_seconds"]) == (seconds, 0.0)
+    assert len(_test_run_logs(rt.context)) == (1 if seconds else 0)

@@ -247,13 +247,15 @@ def test_failure_loop_reruns_the_same_selection(tmp_path, seams, targeted, reque
         ({"test_mode": "targeted"}, {"test_mode": "targeted", "test_seconds": 0.0}),
         ({"test_mode": "targeted", "test_seconds": True}, {"test_mode": "targeted", "test_seconds": 0.0}),
         ({"test_mode": "targeted", "test_seconds": -1.0}, {"test_mode": "targeted", "test_seconds": 0.0}),
-        ({"test_mode": "full", "test_seconds": 4.5}, {}),
+        ({"test_mode": "full", "test_seconds": 4.5}, {"test_mode": "full", "test_seconds": 4.5}),
+        ({"test_mode": "full", "test_seconds": 0.0}, {}),
+        ({"test_mode": "full"}, {}),
         ({"test_mode": "TARGETED", "test_seconds": 4.5}, {}),
         ({"test_mode": ["targeted"]}, {}),
         ({}, {}),
     ],
 )
-def test_iteration_row_carries_the_test_run_only_for_a_targeted_iteration(ci_status, fields):
+def test_iteration_row_carries_a_targeted_run_always_and_a_full_run_only_when_it_cost_seconds(ci_status, fields):
     state = _ReviewLoopState(first_label=1, last_label=2, budget=2, iteration=1)
     historical = loop_runtime._build_iteration_action_record(state, "feat/a", "", "ACT-REV-1", "REV-1")
     state.last_ci_status = ci_status

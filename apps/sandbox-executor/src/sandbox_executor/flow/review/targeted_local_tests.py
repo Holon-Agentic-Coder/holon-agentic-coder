@@ -6,9 +6,17 @@ from typing import Any
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.review.head_test_evidence import (
     TEST_SOURCE_CI_HEAD,
+    TEST_SOURCE_RESOLVER_EVIDENCE,
     TEST_SOURCE_REVIEW_LOCAL,
     TEST_SOURCE_STAGE_3,
     _LocalTestOutcome,
+)
+from sandbox_executor.flow.review.test_run_record import (
+    SOURCE_TEST_GATE,
+    counts_measurement_once,
+    note_test_run,
+    run_ledger_fields,
+    started_test_run,
 )
 from sandbox_executor.flow.test_evidence import _TEST_MODES, _recorded_test_mode, _recorded_test_seconds
 
@@ -59,23 +67,41 @@ def _started_run(cache: Mapping[str, _LocalTestOutcome], head: str) -> _LocalTes
     return measured if first_holder == head else None
 
 
+def _gate_started_run(cache: Mapping[str, _LocalTestOutcome], source: str, head: str) -> _LocalTestOutcome | None:
+    if source == TEST_SOURCE_REVIEW_LOCAL:
+        return _started_run(cache, head)
+    # why: the gate measures a head itself before it accepts the resolver's evidence for it, and the ledger commit
+    # why: that follows carries that result to a new head, so the first iteration that reads it counts it.
+    return cache.get(head) if source == TEST_SOURCE_RESOLVER_EVIDENCE else None
+
+
 def _attach_test_run(
     ci_status: dict[str, Any], context: FlowContext, stage_3: Mapping[str, Any], cache: Mapping[str, _LocalTestOutcome]
 ) -> None:
     source, head = ci_status["test_source"], ci_status["test_head_sha"]
     ci_status["test_mode"] = _evidence_test_mode(context, source, stage_3, cache.get(head))
-    # why: evidence taken from CI, Stage 3 or the resolver started no test run in this stage, so it costs no seconds.
-    started = _started_run(cache, head) if source == TEST_SOURCE_REVIEW_LOCAL else None
-    ci_status["test_seconds"] = round(started.measurement.seconds or 0.0, 3) if started is not None else 0.0
+    # why: evidence taken from CI, from Stage 3 or on the resolver's word started no test run in this stage, so it
+    # why: costs no seconds.
+    started = _gate_started_run(cache, source, head)
+    seconds = 0.0
+    # why: a later iteration that rests on the cached result of an earlier one started no run of its own.
+    if started is not None and counts_measurement_once(context, started):
+        seconds = round(started.measurement.seconds or 0.0, 3)
+    ci_status["test_seconds"] = seconds
+    if seconds > 0:
+        note_test_run(context, started_test_run(SOURCE_TEST_GATE, ci_status, covered_by_action_row=True))
 
 
 def _iteration_test_run(ci_status: Mapping[str, Any]) -> dict[str, Any]:
-    # why: the key list of a full-suite iteration row is pinned to its historical shape, so only a targeted
-    # why: iteration adds the two fields; a row without them reads as a full-suite iteration.
-    if _recorded_test_mode(ci_status.get("test_mode")) != _TARGETED:
+    mode = _recorded_test_mode(ci_status.get("test_mode"))
+    seconds = _recorded_test_seconds(ci_status.get("test_seconds")) or 0.0
+    if mode == _TARGETED:
+        return {"test_mode": _TARGETED, "test_seconds": seconds}
+    # why: a full-suite iteration that started no run keeps its historical key list, which readers outside this
+    # why: module pin; a row without the two fields reads as "no run started here".
+    if mode is None or seconds <= 0:
         return {}
-    seconds = _recorded_test_seconds(ci_status.get("test_seconds"))
-    return {"test_mode": _TARGETED, "test_seconds": 0.0 if seconds is None else seconds}
+    return run_ledger_fields(started_test_run(SOURCE_TEST_GATE, ci_status))
 
 
 def _resolver_test_summary(

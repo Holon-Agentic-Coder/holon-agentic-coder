@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import argparse
 import json
 import re
 import subprocess
@@ -9,8 +10,18 @@ from typing import Any
 
 import pytest
 from sandbox_executor import intent_refresh
+from sandbox_executor.cli.commands import launch_check
+from sandbox_executor.cli.commands._flow_issue_coverage import refuse_uncovered_issue
+from sandbox_executor.cli.main import build_parser
+from sandbox_executor.exit_errors import CliRefusal
 from sandbox_executor.flow.github.issues import GitHubIssues
 from sandbox_executor.git_repository import run_git
+from sandbox_executor.orchestration import issue_coverage
+from sandbox_executor.orchestration.issue_coverage import FULL_SUITE_DECLARED_DEFERRED
+from sandbox_executor.orchestration.slot_card_launcher import CardFlowLauncher, FlowTarget
+from sandbox_executor.orchestration.slot_readiness_check import HolonLaunchCheck
+from sandbox_executor.orchestration.slot_table import SlotRow
+from sandbox_executor.orchestration.work_queue import WorkEntry
 from sandbox_executor.slot_job_worker import SELF_EXPLAINING_SENTENCE, DraftTarget, WorkerResult, main, run_job
 
 _TRACKED_FILE = "pkg/target.py"
@@ -23,6 +34,11 @@ _BODY = f"Change {_TRACKED_FILE}.\n\n## Acceptance\n- [ ] {_SHORT_CRITERION}\n- 
 _TICKED_BODY = f"Change {_TRACKED_FILE}.\n\n## Acceptance\n- [x] {_SHORT_CRITERION}\n"
 _UNTRACKED_BODY = f"Change missing/file.py.\n\n## Acceptance\n- [ ] {_SHORT_CRITERION}\n"
 _OPEN_BLOCKER = {"number": 7, "state": "open", "repository_url": "https://api.github.com/repos/owner/repo"}
+_CARD_REPO = "owner/repo"
+_CARD_ENTRY = WorkEntry(entry_id="4242", pick_class="launch_ready")
+_CARD_SLOT = SlotRow("slot-1", "agent-1", "model-1", "local", (), True)
+_FAILING_FULL_SUITE = {"base_sha": "abc1234", "exit_code": 1, "failed": 0, "passed": 12}
+_FAILING_FIELD_ERROR = "full_suite.exit_code must be 0, got 1"
 
 
 @dataclass
@@ -99,7 +115,86 @@ def test_a_draft_job_writes_the_intent_then_the_coverage_record(tmp_path: Path, 
         _LONG_CRITERION: _LONG_CRITERION,
         _LONG_CRITERION[:80]: _LONG_CRITERION,
         "excluded": {},
+        "full_suite": FULL_SUITE_DECLARED_DEFERRED,
     }
+
+
+class _IssueReads:
+    def __init__(self) -> None:
+        self.refs: list[str] = []
+
+    def __call__(self, ref: str) -> str:
+        self.refs.append(ref)
+        return _BODY
+
+
+@pytest.fixture
+def issue_reads(monkeypatch: pytest.MonkeyPatch) -> _IssueReads:
+    reads = _IssueReads()
+    monkeypatch.setattr(issue_coverage, "fetch_issue_markdown", reads)
+    return reads
+
+
+def _launch_check_never_runs(argv: object) -> subprocess.CompletedProcess[str]:
+    raise AssertionError(f"the readiness check ran {argv}")
+
+
+def _readiness_and_launch_argvs(job: dict[str, Any], worktree: Path) -> tuple[list[str], list[str]]:
+    intent_path, coverage_path = job["payload"]["writable_paths"]
+    flow_state_dir = worktree / "flow-state"
+    flow_target = FlowTarget(worktree, flow_state_dir, lambda _intent: flow_state_dir / "state.json")
+    readiness = HolonLaunchCheck(
+        _launch_check_never_runs, worktree, lambda _entry: (intent_path, coverage_path), repo=_CARD_REPO
+    )
+    launcher = CardFlowLauncher(
+        flow_target, lambda _entry: (intent_path, coverage_path), _CARD_REPO, worktree / "slot-state"
+    )
+    launch_argv = launcher.flow_argv(_CARD_SLOT, _CARD_ENTRY, Path(intent_path), coverage_path)
+    return readiness.argv(_CARD_ENTRY), launch_argv
+
+
+def _parsed(argv: list[str]) -> argparse.Namespace:
+    assert argv[0] == "holon"
+    return build_parser().parse_args(argv[1:])
+
+
+def _launch_refusal(launch_argv: list[str]) -> str | None:
+    try:
+        refuse_uncovered_issue(_parsed(launch_argv), None)
+    except CliRefusal as refused:
+        return refused.message
+    return None
+
+
+def test_the_drafted_coverage_record_passes_the_readiness_arguments_and_the_launch_arguments(
+    tmp_path: Path, worktree: Path, issue_reads: _IssueReads
+) -> None:
+    job = _job(tmp_path)
+    assert _run(job, worktree, FakeGh()).ok
+    coverage_path = job["payload"]["writable_paths"][1]
+    readiness_argv, launch_argv = _readiness_and_launch_argvs(job, worktree)
+    assert readiness_argv[readiness_argv.index("--coverage") + 1] == coverage_path
+    assert launch_argv[launch_argv.index("--coverage") + 1] == coverage_path
+    assert "--full-suite" not in launch_argv
+    assert launch_check._issue_coverage_errors(_parsed(readiness_argv)) == []
+    assert _launch_refusal(launch_argv) is None
+    assert issue_reads.refs == [f"{_CARD_REPO}#4242", f"{_CARD_REPO}#4242"]
+
+
+def test_a_failing_run_in_the_drafted_record_is_refused_by_the_readiness_and_the_launch_arguments(
+    tmp_path: Path, worktree: Path, issue_reads: _IssueReads
+) -> None:
+    job = _job(tmp_path)
+    assert _run(job, worktree, FakeGh()).ok
+    coverage_path = _writable(job)[1]
+    drafted = json.loads(coverage_path.read_text(encoding="utf-8"))
+    coverage_path.write_text(json.dumps({**drafted, "full_suite": _FAILING_FULL_SUITE}), encoding="utf-8")
+    readiness_argv, launch_argv = _readiness_and_launch_argvs(job, worktree)
+    assert launch_check._issue_coverage_errors(_parsed(readiness_argv)) == [_FAILING_FIELD_ERROR]
+    launch_refusal = _launch_refusal(launch_argv)
+    assert launch_refusal is not None
+    assert launch_refusal.endswith(f"coverage gaps:\n  {_FAILING_FIELD_ERROR}")
+    assert len(issue_reads.refs) == 2
 
 
 def test_the_slug_is_cut_to_32_characters_without_a_trailing_dash(tmp_path: Path, worktree: Path) -> None:

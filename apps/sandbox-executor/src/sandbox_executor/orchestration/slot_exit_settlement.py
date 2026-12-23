@@ -6,7 +6,13 @@ from pathlib import Path
 from typing import Any
 
 from sandbox_executor.orchestration.card_moves import EVENT_PARK
-from sandbox_executor.orchestration.flow_exit import FlowExitClassification, flow_state_path, read_flow_state
+from sandbox_executor.orchestration.flow_exit import (
+    LAUNCHED,
+    FlowExitClassification,
+    launch_record_path,
+    read_flow_state,
+    slot_state_path,
+)
 from sandbox_executor.orchestration.launch_ledger import BusyRecord, LaunchLedger, ParkNotificationRecord
 from sandbox_executor.orchestration.slot_card_moves import SlotCardMoves
 from sandbox_executor.orchestration.work_queue import WorkEntry
@@ -41,10 +47,12 @@ def resolve_exit_state(flow_state_dir: Path, slot_id: str, exit_codes: Mapping[s
         "exit_code": exit_code,
         "halt_cause": f"process exited with code {exit_code} without flow-state",
     }
-    path = flow_state_path(flow_state_dir, slot_id)
+    path = slot_state_path(flow_state_dir, slot_id)
     path.parent.mkdir(parents=True, exist_ok=True)
     # why: persisting synthetic state stops _running_slots from treating the settled slot as alive on later passes
     path.write_text(json.dumps(synthetic, sort_keys=True), encoding="utf-8")
+    # why: removed only after the write, so a crash in between leaves the record and the next pass settles again
+    launch_record_path(flow_state_dir, slot_id, LAUNCHED).unlink(missing_ok=True)
     return synthetic
 
 

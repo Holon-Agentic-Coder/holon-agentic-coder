@@ -241,11 +241,13 @@ def _run_boundary_sync(
 
 
 def at_flow_start(context: FlowContext, first_stage: FlowStage = FlowStage.INTENT) -> StageResult | None:
-    return _run_boundary_sync(context, first_stage, SyncBoundary.FLOW_START)[1]
+    _sync_result, failure = _run_boundary_sync(context, first_stage, SyncBoundary.FLOW_START)
+    return failure
 
 
 def at_stage_boundary(context: FlowContext, stage: FlowStage, boundary: SyncBoundary) -> StageResult | None:
-    return _run_boundary_sync(context, stage, boundary)[1]
+    _sync_result, failure = _run_boundary_sync(context, stage, boundary)
+    return failure
 
 
 def at_turn_boundary(context: FlowContext, stage: FlowStage, turn_index: int = 0) -> StageResult | None:

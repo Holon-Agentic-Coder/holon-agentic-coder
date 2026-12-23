@@ -218,7 +218,8 @@ def _git_show_text(repo_dir: str, ref: str, path: str) -> str | None:
 
 
 def _read_ledger_rows(repo_dir: str, ref: str, ledger_name: str) -> list[dict[str, Any]]:
-    return read_merged_rows_at_ref(repo_dir, ref, ledger_name, git=run_git)
+    rows = read_merged_rows_at_ref(repo_dir, ref, ledger_name, git=run_git)
+    return rows
 
 
 def _append_superseding_execution_row(

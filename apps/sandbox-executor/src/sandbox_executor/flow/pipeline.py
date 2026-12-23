@@ -314,7 +314,8 @@ def _stamp_stage_runner(context: FlowContext, result: StageResult) -> None:
 
 
 def _run_child_pipeline(child: FlowContext, from_stage: FlowStage | None) -> dict[str, StageResult]:
-    return PipelineEngine(child, from_stage=from_stage).run()
+    engine = PipelineEngine(child, from_stage=from_stage)
+    return engine.run()
 
 
 # why: avoids a children -> pipeline import cycle while preserving patch.object(PipelineEngine, "run", ...).

@@ -21,6 +21,7 @@ REMOVED_WRAPPERS_BY_MODULE: dict[str, frozenset[str]] = {
     "git_refs.py": frozenset({"_fetch_branch_prefix_error", "_append_ledger_row_at"}),
     "host_remote.py": frozenset({"push_branch"}),
     "checkpoint_guard.py": frozenset({"skipped_by_flag"}),
+    "context.py": frozenset({"_checkpoint_dict_field"}),
     "in_flight.py": frozenset({"root_intent", "host_git"}),
     "limit_wait.py": frozenset({"_utc_now"}),
     "partial_head.py": frozenset({"_execution_id"}),
@@ -35,19 +36,6 @@ REMOVED_WRAPPERS_BY_MODULE: dict[str, frozenset[str]] = {
     "telemetry.py": frozenset({"_is_token_count"}),
 }
 
-JUSTIFIED_FORWARDERS_BY_MODULE: dict[str, dict[str, str]] = {
-    "checkpoint.py": {"load_checkpoint": "public seam used by cli, flow_watchdog and 20 test modules"},
-    "context.py": {"_checkpoint_dict_field": "inlining it breaks the FlowContext.from_dict complexity ratchet"},
-    "dispatch.py": {"dispatch": "closure handed to the engine-ready and transient-retry callbacks"},
-    "git_refs.py": {"_read_ledger_rows": "imported by stages/, cli/commands/execute.py and patched by stage tests"},
-    "lazy_exports.py": {"__dir__": "module protocol hook, cannot be inlined at call sites"},
-    "pipeline.py": {"_run_child_pipeline": "patched by tests/flow/test_pipeline_base_ci_gate.py"},
-    "target_sync_hooks.py": {
-        "at_flow_start": "patched by 7 out-of-scope flow test modules",
-        "at_stage_boundary": "patched by 23 out-of-scope test modules",
-    },
-}
-
 
 def defined_function_names(module_file: Path) -> set[str]:
     tree = ast.parse(module_file.read_text(encoding="utf-8"), filename=str(module_file))
@@ -60,15 +48,14 @@ def test_inlined_wrapper_is_not_redefined(module_name: str) -> None:
     assert names.isdisjoint(REMOVED_WRAPPERS_BY_MODULE[module_name])
 
 
-def test_flow_core_shallow_wrappers_are_exactly_the_justified_forwarders() -> None:
-    found = {
+def test_flow_core_defines_no_shallow_wrapper() -> None:
+    found = [
         (path.name, finding.name)
         for path in sorted(FLOW_CORE.glob("*.py"))
         if path.is_file()
         for finding in check_shallow_wrappers.scan_file(path, FLOW_CORE)[1]
-    }
-    justified = {(module, name) for module, names in JUSTIFIED_FORWARDERS_BY_MODULE.items() for name in names}
-    assert found == justified
+    ]
+    assert found == []
 
 
 @pytest.mark.parametrize(

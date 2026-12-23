@@ -7,11 +7,11 @@ from typing import Any
 import pytest
 from sandbox_executor.entrypoint import execution_workspace, intent_creator
 from sandbox_executor.flow.sub_intent_records import (
-    SubIntentRecord,
-    fetch_child_branches,
-    list_sub_intent_records,
-    match_records_to_items,
-    recorded_sub_intent,
+    _fetch_child_branches,
+    _list_sub_intent_records,
+    _match_records_to_items,
+    _recorded_sub_intent,
+    _SubIntentRecord,
 )
 from sandbox_executor.intent_assumption_rules import default_assumptions_fields
 from sandbox_executor.ledger import read_merged_rows_at_ref
@@ -31,7 +31,7 @@ def _row(branch: str, slug: str, acceptance: str = "done") -> dict[str, Any]:
 def test_the_newest_row_of_the_branch_names_its_sub_intent():
     rows = [_row(CHILD, "first", "old"), _row(CHILD, "first", "amended"), {"branch": CHILD.removesuffix("/_")}]
 
-    assert recorded_sub_intent(rows, CHILD) == SubIntentRecord(CHILD, "first", "amended")
+    assert _recorded_sub_intent(rows, CHILD) == _SubIntentRecord(CHILD, "first", "amended")
 
 
 @pytest.mark.parametrize(
@@ -46,7 +46,7 @@ def test_the_newest_row_of_the_branch_names_its_sub_intent():
     ids=["no-row", "inherited-parent-row", "missing-field", "malformed-field", "missing-slug"],
 )
 def test_a_branch_without_its_own_sub_intent_has_no_record(rows):
-    assert recorded_sub_intent(rows, CHILD) is None
+    assert _recorded_sub_intent(rows, CHILD) is None
 
 
 @pytest.mark.parametrize("field", ["slug", "acceptance"])
@@ -54,9 +54,9 @@ def test_a_sub_intent_with_one_field_missing_never_fails_the_lookup(field):
     row = _row(CHILD, "first")
     del row["sub_intent"][field]
 
-    record = recorded_sub_intent([row], CHILD)
+    record = _recorded_sub_intent([row], CHILD)
 
-    assert record == (None if field == "slug" else SubIntentRecord(CHILD, "first", ""))
+    assert record == (None if field == "slug" else _SubIntentRecord(CHILD, "first", ""))
 
 
 def test_the_listing_reads_each_branch_from_its_own_row_and_ignores_the_inherited_ones(flow_repos):
@@ -66,29 +66,29 @@ def test_the_listing_reads_each_branch_from_its_own_row_and_ignores_the_inherite
     publish_child(host, CHILD, PLAN, "child-item", "the child serves this")
     unlabelled = child_branch(PLAN, 4)
     publish_intent_row(host, unlabelled, PLAN, slug="no-sub-intent")
-    fetch_child_branches(str(host), PLAN)
+    _fetch_child_branches(str(host), PLAN)
 
-    records = list_sub_intent_records(str(host), [PLAN, CHILD, unlabelled])
+    records = _list_sub_intent_records(str(host), [PLAN, CHILD, unlabelled])
 
     assert records == [
-        SubIntentRecord(CHILD, "child-item", "the child serves this"),
-        SubIntentRecord(PLAN, "root-item", "the root plan serves this"),
+        _SubIntentRecord(CHILD, "child-item", "the child serves this"),
+        _SubIntentRecord(PLAN, "root-item", "the root plan serves this"),
     ]
 
 
 def test_items_that_share_a_slug_each_keep_the_branch_cut_for_their_own_goal():
-    second_cut_first = [SubIntentRecord("b/_", "same", "two"), SubIntentRecord("a/_", "same", "one")]
+    second_cut_first = [_SubIntentRecord("b/_", "same", "two"), _SubIntentRecord("a/_", "same", "one")]
     items = [{"slug": "same", "goal": "one"}, {"slug": "same", "goal": "two"}, {"slug": "same", "goal": "three"}]
 
-    matched = match_records_to_items(items, second_cut_first)
+    matched = _match_records_to_items(items, second_cut_first)
 
     assert {index: record.branch for index, record in matched.items()} == {1: "a/_", 2: "b/_"}
 
 
 def test_an_item_whose_goal_was_reworded_still_matches_its_branch_by_slug():
-    records = [SubIntentRecord("a/_", "parser", "Add the parser")]
+    records = [_SubIntentRecord("a/_", "parser", "Add the parser")]
 
-    assert match_records_to_items([{"slug": "other"}, {"slug": "parser", "goal": "Reworded"}], records) == {
+    assert _match_records_to_items([{"slug": "other"}, {"slug": "parser", "goal": "Reworded"}], records) == {
         2: records[0]
     }
 
@@ -122,7 +122,7 @@ def test_the_intent_creator_records_the_sub_intent_in_the_row_and_the_first_comm
 
     assert _git(host, "rev-parse", "HEAD^") == _git(host, "rev-parse", f"origin/{PLAN}")
     rows = read_merged_rows_at_ref(str(host), CHILD, "intents.jsonl")
-    assert recorded_sub_intent(rows, CHILD) == SubIntentRecord(CHILD, "add-parser", "The parser reads both forms")
+    assert _recorded_sub_intent(rows, CHILD) == _SubIntentRecord(CHILD, "add-parser", "The parser reads both forms")
     message = _git(host, "log", "-1", "--format=%B")
     assert message.startswith(f"intent: created {CHILD}\n")
     assert "\nSub-intent: add-parser\n\nAcceptance:\nThe parser reads both forms\n" in message

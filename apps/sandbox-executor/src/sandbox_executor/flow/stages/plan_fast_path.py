@@ -159,7 +159,7 @@ intents and re-plan attempts with feedback keep routing through the LLM planner 
 """
 
 
-def plan_producer(plan_row: Mapping[str, Any]) -> str:
+def _plan_producer(plan_row: Mapping[str, Any]) -> str:
     # why: only the fast path stamps generated_by on its ledger row, so this names the real producer.
     by_fast_path = plan_row.get("generated_by") == _FAST_PATH_GENERATOR
     return "the deterministic Stage 2 fast path" if by_fast_path else "the planner agent"

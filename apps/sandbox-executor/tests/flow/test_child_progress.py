@@ -22,7 +22,7 @@ from sandbox_executor.flow.child_progress import (
     reconcile_with_origin,
 )
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult, StageStatus
-from sandbox_executor.flow.sub_intent_records import SubIntentLookupError
+from sandbox_executor.flow.sub_intent_records import _SubIntentLookupError
 
 from tests.flow.decomposition_fakes import AGENT, MODEL, child_branch, publish_child
 from tests.flow.fake_gh import FakeGitHub
@@ -92,7 +92,7 @@ def test_an_old_form_child_on_origin_is_reused_while_a_new_item_gets_a_plan_bran
 def test_a_failed_fetch_of_the_children_names_no_branch(tmp_path):
     _git(tmp_path, "init", "-q", "-b", "main")
 
-    with pytest.raises(SubIntentLookupError, match="could not fetch the child branches of"):
+    with pytest.raises(_SubIntentLookupError, match="could not fetch the child branches of"):
         _new_entries(tmp_path, ITEMS)
 
     assert _git(tmp_path, "for-each-ref") == ""

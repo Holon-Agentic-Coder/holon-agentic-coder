@@ -138,7 +138,7 @@ def test_a_child_resumed_through_its_parent_keeps_the_fence(child_flow):
     save_checkpoint(child_flow.context, child_flow.context.checkpoint_path)
     fresh = _dispatch_context(child_flow.host, child_flow.agents, intent_branch=CHILD)
 
-    plan_child.carry_superseded_execution(fresh, CHILD)
+    plan_child._carry_superseded_execution(fresh, CHILD)
 
     assert fresh.amendment_superseded_execution == superseded
 

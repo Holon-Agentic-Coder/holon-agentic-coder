@@ -21,7 +21,7 @@ from sandbox_executor.flow.git_refs import (
 from sandbox_executor.flow.host_remote import new_local_child_branches, remote_error
 from sandbox_executor.flow.in_flight import AdmissionUnavailable
 from sandbox_executor.flow.stages import plan_fast_path, plan_scope_guard
-from sandbox_executor.flow.stages.plan_child import ChildPlanSteps, expected_plan_branch, plans_owner_of
+from sandbox_executor.flow.stages.plan_child import _ChildPlanSteps, _expected_plan_branch, _plans_owner_of
 from sandbox_executor.flow.stages.plan_resume import (
     AMBIGUOUS_PLAN_BRANCHES_HINT,
     _clear_downstream_stage_results,
@@ -174,12 +174,12 @@ class PlanStage:
         intent_branch = cast("str", context.intent_branch)
         replan_feedback = str(context.intent_data.get("replan_feedback") or "").strip()
         with replan_feedback_env(replan_feedback, consume_target_merge_notice(context)):
-            attempt_before = snapshot_plan_attempt(self.repo_dir, plans_owner_of(intent_branch))
+            attempt_before = snapshot_plan_attempt(self.repo_dir, _plans_owner_of(intent_branch))
             exit_code = _dispatch_role(context, "planner", [intent_branch, context.agent, context.model])
         push_failure = self.publish_planned(exit_code)
         if exit_code != 0:
             # why: a failed attempt leaves no untracked plan file, and its own failure detail names the cause.
-            detail = settle_failed_plan_attempt(self.repo_dir, plans_owner_of(intent_branch), attempt_before)
+            detail = settle_failed_plan_attempt(self.repo_dir, _plans_owner_of(intent_branch), attempt_before)
             cause = f"Plan stage failed: {detail}" if detail else self.no_plan_error
             error = f"{cause} (planner agent exited with code {exit_code})"
             return _stage_failure(context, FlowStage.PLAN, self.start_time, error)
@@ -306,7 +306,7 @@ class PlanStage:
         )
 
 
-class ChildPlanStage(ChildPlanSteps, PlanStage):
+class _ChildPlanStage(_ChildPlanSteps, PlanStage):
     pass
 
 
@@ -321,13 +321,13 @@ def run_plan_stage(context: FlowContext) -> StageResult:
         return StageResult(stage=FlowStage.PLAN, status=StageStatus.FAILED, start_time=start_time, error=err)
 
     intent_prefix = context.intent_branch.removesuffix("/_").rstrip("/")
-    stage_type = ChildPlanStage if is_child_plan_branch(intent_prefix) else PlanStage
+    stage_type = _ChildPlanStage if is_child_plan_branch(intent_prefix) else PlanStage
     stage = stage_type(context, start_time, intent_prefix, context.target_worktree)
     if (failure := stage.resolve_suffix()) is not None:
         return failure
     consulted_ids = consult_knowledge(context, context.intent_data, match="any", purpose="plan", log=logger)
     if context.dry_run:
-        plan_branch = expected_plan_branch(context, intent_prefix, int(time.time()))
+        plan_branch = _expected_plan_branch(context, intent_prefix, int(time.time()))
         return dry_run_plan_result(context, start_time, plan_branch, consulted_ids)
     failure = stage.produce()
     if failure is not None:
@@ -340,7 +340,7 @@ def run_plan_stage(context: FlowContext) -> StageResult:
     _track_local_branch(context, stage.plan_branch)
     if (end_failure := at_stage_boundary(context, FlowStage.PLAN, SyncBoundary.STAGE_END)) is not None:
         return end_failure
-    producer = plan_fast_path.plan_producer(stage.plan_row)
+    producer = plan_fast_path._plan_producer(stage.plan_row)
     context.log(f"Stage 2 completed: {producer} produced '{stage.plan_file}' on '{stage.plan_branch}'.")
     payload = plan_stage_payload(context, stage.plan_branch, stage.plan_file, metrics, consulted_ids)
     if stage.model_step_downs:

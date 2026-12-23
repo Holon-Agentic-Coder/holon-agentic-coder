@@ -17,10 +17,10 @@ from sandbox_executor.flow.github import ci_head_checks
 from sandbox_executor.flow.github.merge import GhRunner, _merged_result, gh_runner
 from sandbox_executor.flow.github.merge_message import merged_message_error
 from sandbox_executor.flow.sub_intent_records import (
-    fetch_child_branches,
-    item_sub_intent,
-    list_sub_intent_records,
-    match_records_to_items,
+    _fetch_child_branches,
+    _item_sub_intent,
+    _list_sub_intent_records,
+    _match_records_to_items,
 )
 from sandbox_executor.ledger.rows import build_plan_id
 from sandbox_executor.plan_paths import is_child_plan_branch
@@ -69,14 +69,14 @@ def initial_progress(
     items: list[dict[str, Any]], plan_branch: str, context: FlowContext, epoch: int
 ) -> list[dict[str, Any]]:
     repo_dir = context.target_worktree
-    fetch_child_branches(repo_dir, plan_branch)
+    _fetch_child_branches(repo_dir, plan_branch)
     children_on_origin = _list_child_branches(repo_dir, from_branch_ref(plan_branch), "P")
-    recorded = match_records_to_items(items, list_sub_intent_records(repo_dir, children_on_origin))
+    recorded = _match_records_to_items(items, _list_sub_intent_records(repo_dir, children_on_origin))
     # why: a child cut in the second its parent was planned would share the parent's plan id
     taken = {execution_id_of(branch) for branch in children_on_origin} | set(plan_branch.split("/"))
     progress: list[dict[str, Any]] = []
     for index, item in enumerate(items, start=1):
-        slug, original_slug = item_sub_intent(item, index)["slug"], None
+        slug, original_slug = _item_sub_intent(item, index)["slug"], None
         if index in recorded:
             branch = recorded[index].branch
         elif old_form := _old_form_child(repo_dir, plan_branch, index, slug):

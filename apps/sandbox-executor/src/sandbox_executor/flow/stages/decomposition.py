@@ -10,13 +10,13 @@ from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult
 from sandbox_executor.flow.dispatch import _stage_failure
 from sandbox_executor.flow.stages.children import run_children
 from sandbox_executor.flow.stages.decomposition_summary import format_decomposition_summary
-from sandbox_executor.flow.sub_intent_records import SubIntentLookupError
+from sandbox_executor.flow.sub_intent_records import _SubIntentLookupError
 from sandbox_executor.naming import MissingTickerError, StageIdCollisionError
 from sandbox_executor.ref_names import RefTooLongError
 
 __all__ = ["PlanDecomposition", "format_decomposition_summary"]
 
-_CHILD_NAMING_FAILURES = (RefTooLongError, SubIntentLookupError, StageIdCollisionError, MissingTickerError)
+_CHILD_NAMING_FAILURES = (RefTooLongError, _SubIntentLookupError, StageIdCollisionError, MissingTickerError)
 
 
 @dataclass(frozen=True)

@@ -33,27 +33,27 @@ from sandbox_executor.plan_paths import (
 from sandbox_executor.ref_names import to_branch_ref
 
 
-def expected_plan_branch(context: FlowContext, intent_prefix: str, epoch: int) -> str:
+def _expected_plan_branch(context: FlowContext, intent_prefix: str, epoch: int) -> str:
     if is_child_plan_branch(intent_prefix):
         return to_branch_ref(intent_prefix)
     return to_branch_ref(f"{intent_prefix}/{build_plan_id(epoch, intent_prefix, context.agent, context.model)}")
 
 
-def plans_owner_of(intent_branch: str) -> str:
+def _plans_owner_of(intent_branch: str) -> str:
     # why: the plan file of a new-form child lies in its parent's directory, next to those of its siblings
     return split_plan_branch(intent_branch)[0] if is_child_plan_branch(intent_branch) else intent_branch
 
 
-def highest_plan_revision(repo_dir: str, branch: str, ref: str) -> int:
+def _highest_plan_revision(repo_dir: str, branch: str, ref: str) -> int:
     rows = read_merged_rows_at_ref(repo_dir, ref, "plans.jsonl")
     return max((plans_row_revision(row) for row in rows if is_row_of_plan(row, branch)), default=0)
 
 
 def _holds_unpublished_plan(repo_dir: str, branch: str) -> bool:
     local_ref = f"{LOCAL_HEAD_REF_PREFIX}{branch}"
-    published = highest_plan_revision(repo_dir, branch, f"{ORIGIN_REF_PREFIX}{branch}")
+    published = _highest_plan_revision(repo_dir, branch, f"{ORIGIN_REF_PREFIX}{branch}")
     # why: a failed attempt also leaves commits here, and only a higher revision tells its text from a finished plan
-    return highest_plan_revision(repo_dir, branch, local_ref) > published and not _missing_reason(
+    return _highest_plan_revision(repo_dir, branch, local_ref) > published and not _missing_reason(
         repo_dir, branch, local_ref
     )
 
@@ -89,7 +89,7 @@ def _restore_interrupted_plan_file(repo_dir: str, branch: str) -> None:
         run_git(restore, cwd=repo_dir, check=False)
 
 
-def carry_superseded_execution(child: FlowContext, intent_branch: str) -> None:
+def _carry_superseded_execution(child: FlowContext, intent_branch: str) -> None:
     path = get_default_checkpoint_path(child.target_worktree, bare_branch(intent_branch))
     if os.path.exists(path):
         child.amendment_superseded_execution = load_checkpoint(path).context.amendment_superseded_execution
@@ -109,7 +109,7 @@ class _ChildPlanHost(Protocol):
     def child_branch(self) -> str: ...
 
 
-class ChildPlanSteps:
+class _ChildPlanSteps:
     published_revision = 0
 
     @property
@@ -123,7 +123,7 @@ class ChildPlanSteps:
             return _stage_failure(self.context, FlowStage.PLAN, self.start_time, message)
         _restore_interrupted_plan_file(self.repo_dir, self.child_branch)
         origin_ref = f"{ORIGIN_REF_PREFIX}{self.child_branch}"
-        self.published_revision = highest_plan_revision(self.repo_dir, self.child_branch, origin_ref)
+        self.published_revision = _highest_plan_revision(self.repo_dir, self.child_branch, origin_ref)
         return None
 
     def adopt_existing(self: _ChildPlanHost) -> StageResult | None:
@@ -158,7 +158,7 @@ class ChildPlanSteps:
 
     def adopt_plan_branch(self: _ChildPlanHost) -> StageResult | None:
         origin_ref = f"{ORIGIN_REF_PREFIX}{self.child_branch}"
-        if highest_plan_revision(self.repo_dir, self.child_branch, origin_ref) <= self.published_revision:
+        if _highest_plan_revision(self.repo_dir, self.child_branch, origin_ref) <= self.published_revision:
             return _stage_failure(self.context, FlowStage.PLAN, self.start_time, self.no_plan_error)
         self.plan_branch = self.child_branch
         return None

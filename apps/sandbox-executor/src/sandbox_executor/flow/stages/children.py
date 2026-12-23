@@ -32,9 +32,9 @@ from sandbox_executor.flow.github.merge import merge_child_pr
 from sandbox_executor.flow.stage_status import REVIEW_BOUNDARY_STATUSES
 from sandbox_executor.flow.stages.child_resume_state import _load_child_checkpoint
 from sandbox_executor.flow.stages.integration import integrate_children
-from sandbox_executor.flow.stages.plan_child import carry_superseded_execution
+from sandbox_executor.flow.stages.plan_child import _carry_superseded_execution
 from sandbox_executor.flow.stages.work_item_children import propagate_work_item
-from sandbox_executor.flow.sub_intent_records import SUB_INTENT_FIELD, item_sub_intent
+from sandbox_executor.flow.sub_intent_records import SUB_INTENT_FIELD, _item_sub_intent
 from sandbox_executor.flow.target_sync_hooks import _hand_down_target_merge_notice, at_turn_boundary
 from sandbox_executor.intent_assumption_rules import default_assumptions_fields
 from sandbox_executor.plan_paths import is_child_plan_branch
@@ -97,7 +97,7 @@ def _build_child_intent(context: FlowContext, payload: dict[str, Any], entry: di
     item = sub_intent_item(payload, entry)
     slug = str(entry["slug"])
     plan_branch = str(payload["plan_branch"])
-    sub_intent = item_sub_intent({**item, "slug": slug}, int(entry["index"]))
+    sub_intent = _item_sub_intent({**item, "slug": slug}, int(entry["index"]))
     child_data: dict[str, Any] = {
         "branch": str(entry["intent_branch"]).removesuffix("/_"),
         "slug": slug,
@@ -215,7 +215,7 @@ def _run_one_child(
     if error:
         return error
     if from_stage is not None:
-        carry_superseded_execution(child, str(entry["intent_branch"]))
+        _carry_superseded_execution(child, str(entry["intent_branch"]))
     plan_branch = str(payload["plan_branch"])
     # why: Stage 1 cuts the child from origin's plan branch tip, so the local view of it must be fresh first.
     refspec = f"+refs/heads/{plan_branch}:refs/remotes/origin/{plan_branch}"

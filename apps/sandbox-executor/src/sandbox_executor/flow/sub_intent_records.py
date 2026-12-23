@@ -23,41 +23,41 @@ _INTENTS_LEDGER = "intents.jsonl"
 _REFS_PER_SEARCH = 500
 
 
-class SubIntentLookupError(RuntimeError):
+class _SubIntentLookupError(RuntimeError):
     pass
 
 
 @dataclass(frozen=True)
-class SubIntentRecord:
+class _SubIntentRecord:
     branch: str
     slug: str
     acceptance: str
 
 
-def recorded_sub_intent(rows: Iterable[dict[str, Any]], branch: str) -> SubIntentRecord | None:
+def _recorded_sub_intent(rows: Iterable[dict[str, Any]], branch: str) -> _SubIntentRecord | None:
     # why: a child branch also carries its ancestors' rows, and those describe the ancestors' own sub-intents
     own_rows = [row for row in rows if bare_branch(str(row.get("branch") or "")) == bare_branch(branch)]
     for row in reversed(own_rows):
         sub_intent = row.get(SUB_INTENT_FIELD)
         if isinstance(sub_intent, dict) and sub_intent.get("slug"):
-            return SubIntentRecord(branch, str(sub_intent["slug"]), str(sub_intent.get("acceptance") or ""))
+            return _SubIntentRecord(branch, str(sub_intent["slug"]), str(sub_intent.get("acceptance") or ""))
     return None
 
 
-def fetch_child_branches(repo_dir: str, plan_branch: str) -> None:
+def _fetch_child_branches(repo_dir: str, plan_branch: str) -> None:
     plan = bare_branch(plan_branch)
     old_form_children = f"+{LOCAL_HEAD_REF_PREFIX}{plan}--*:{ORIGIN_REF_PREFIX}{plan}--*"
     error = _fetch_refspecs_error(repo_dir, [_branch_prefix_refspec(plan), old_form_children])
     if error is not None:
-        raise SubIntentLookupError(
+        raise _SubIntentLookupError(
             f"could not fetch the child branches of '{plan_branch}' from origin, so no sub-intent branch is named: "
             f"{error}"
         )
 
 
-def list_sub_intent_records(repo_dir: str, plan_branches: Iterable[str]) -> list[SubIntentRecord]:
+def _list_sub_intent_records(repo_dir: str, plan_branches: Iterable[str]) -> list[_SubIntentRecord]:
     records = (
-        recorded_sub_intent(read_merged_rows_at_ref(repo_dir, f"{ORIGIN_REF_PREFIX}{branch}", _INTENTS_LEDGER), branch)
+        _recorded_sub_intent(read_merged_rows_at_ref(repo_dir, f"{ORIGIN_REF_PREFIX}{branch}", _INTENTS_LEDGER), branch)
         for branch in sorted(plan_branches)
     )
     return [record for record in records if record is not None]
@@ -69,7 +69,7 @@ def _known_plan_and_execution_refs(repo_dir: str) -> list[str]:
     return [ref for ref in refs if ref.endswith(INTENT_SUFFIX) and execution_id_of(ref).startswith(("P-", "E-"))]
 
 
-def list_known_sub_intents(repo_dir: str) -> list[SubIntentRecord]:
+def _list_known_sub_intents(repo_dir: str) -> list[_SubIntentRecord]:
     ledgers = [f":(top){LEDGER_DIR_REL}/{_INTENTS_LEDGER}", f":(top){pending_rel_dir(_INTENTS_LEDGER)}"]
     matching: set[str] = set()
     # why: reading every ledger costs several git calls per branch, and few branches in a repository record a sub-intent
@@ -77,24 +77,26 @@ def list_known_sub_intents(repo_dir: str) -> list[SubIntentRecord]:
         search = ["grep", "-l", "-F", "-e", json.dumps(SUB_INTENT_FIELD), *refs, "--", *ledgers]
         found = run_git(search, cwd=repo_dir, check=False).stdout.splitlines()
         matching |= {line.partition(":")[0].removeprefix(ORIGIN_REF_PREFIX) for line in found}
-    return list_sub_intent_records(repo_dir, matching)
+    return _list_sub_intent_records(repo_dir, matching)
 
 
-def item_sub_intent(item: dict[str, Any], index: int) -> dict[str, str]:
+def _item_sub_intent(item: dict[str, Any], index: int) -> dict[str, str]:
     slug = str(item.get("slug") or f"sub-intent-{index}")
     acceptance = str(item.get("goal") or item.get("description") or slug)
     return {"slug": slug, "acceptance": acceptance}
 
 
-def match_records_to_items(items: list[dict[str, Any]], records: list[SubIntentRecord]) -> dict[int, SubIntentRecord]:
+def _match_records_to_items(
+    items: list[dict[str, Any]], records: list[_SubIntentRecord]
+) -> dict[int, _SubIntentRecord]:
     unused = list(records)
-    matched: dict[int, SubIntentRecord] = {}
+    matched: dict[int, _SubIntentRecord] = {}
     # why: an exact match goes first, so two items that share a slug each keep the branch cut for their own goal
     for exact in (True, False):
         for index, item in enumerate(items, start=1):
             if index in matched:
                 continue
-            wanted = item_sub_intent(item, index)
+            wanted = _item_sub_intent(item, index)
             candidates = [record for record in unused if record.slug == wanted["slug"]]
             if exact:
                 candidates = [record for record in candidates if record.acceptance == wanted["acceptance"]]

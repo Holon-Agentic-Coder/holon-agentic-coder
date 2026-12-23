@@ -27,7 +27,7 @@ def child_branch(plan_branch: str, epoch: int, variant: str = "") -> str:
 
 # why: the stubbed child loops have no origin of their own, and the suite blocks a fetch from the real one
 def name_children_without_origin(monkeypatch: pytest.MonkeyPatch, epoch: int = 100) -> None:
-    monkeypatch.setattr("sandbox_executor.flow.child_progress.fetch_child_branches", lambda *_a: None)
+    monkeypatch.setattr("sandbox_executor.flow.child_progress._fetch_child_branches", lambda *_a: None)
     monkeypatch.setattr("sandbox_executor.flow.stages.decomposition.time.time", lambda: float(epoch))
 
 

@@ -7,7 +7,7 @@ import sys
 
 from sandbox_executor import flow_run_log, flow_run_rows
 from sandbox_executor.cli.options import add_target_worktree_option
-from sandbox_executor.flow.sub_intent_records import list_known_sub_intents
+from sandbox_executor.flow.sub_intent_records import _list_known_sub_intents
 
 ORDER = 155
 _NO_FLOW_RUNS_MESSAGE = "no flow runs recorded."
@@ -56,7 +56,7 @@ def run(args: argparse.Namespace) -> int:
 
 def _print_sub_intent_branches(worktree: str) -> None:
     try:
-        records = list_known_sub_intents(worktree)
+        records = _list_known_sub_intents(worktree)
     except OSError as exc:
         print(f"Warning: could not list the sub-intent branches: {exc}", file=sys.stderr)
         return

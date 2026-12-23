@@ -9,10 +9,6 @@ from sandbox_executor.git import parse_numstat, run_git
 _GIT_TIMEOUT_SECONDS = 60
 
 
-def _lines(text: str) -> list[str]:
-    return [line for line in text.splitlines() if line.strip()]
-
-
 def _pathspecs(paths: Sequence[str] | None = None) -> list[str]:
     if not paths:
         return list(reviewable_pathspecs())
@@ -23,7 +19,7 @@ def _pathspecs(paths: Sequence[str] | None = None) -> list[str]:
 class DeltaRepo:
     repo_dir: str
 
-    def _git(self, args: list[str]) -> str:
+    def git_text(self, args: list[str]) -> str:
         try:
             return run_git(args, cwd=self.repo_dir, check=True, timeout=_GIT_TIMEOUT_SECONDS).stdout or ""
         except UnicodeDecodeError as exc:
@@ -37,29 +33,26 @@ class DeltaRepo:
         return proc.returncode == 0
 
     def has_merge_commits(self, base: str, head: str) -> bool:
-        merges = self._git(["rev-list", "--merges", f"{base}..{head}"])
+        merges = self.git_text(["rev-list", "--merges", f"{base}..{head}"])
         return bool(merges.strip())
 
     def changed_paths(self, base: str, head: str, paths: Sequence[str] | None = None) -> list[str]:
-        names = self._git(["diff", "--name-only", "--no-renames", base, head, *_pathspecs(paths)])
-        return _lines(names)
+        names = self.git_text(["diff", "--name-only", "--no-renames", base, head, *_pathspecs(paths)])
+        return [name for name in names.splitlines() if name.strip()]
 
     def own_commit_paths(self, base: str, head: str) -> list[str]:
         log = ["log", "--no-merges", "--first-parent", "--name-only", "--format="]
-        return sorted(set(_lines(self._git([*log, f"{base}..{head}", *_pathspecs()]))))
+        names = self.git_text([*log, f"{base}..{head}", *_pathspecs()])
+        return sorted({name for name in names.splitlines() if name.strip()})
 
     def changed_line_count(self, base: str, head: str, paths: Sequence[str]) -> int | None:
         total = 0
-        raw = self._git(["diff", "--numstat", "--no-renames", base, head, *_pathspecs(paths)])
+        raw = self.git_text(["diff", "--numstat", "--no-renames", base, head, *_pathspecs(paths)])
         for added, deleted, _path in parse_numstat(raw):
             if added < 0 or deleted < 0:
                 return None
             total += added + deleted
         return total
-
-    def diff(self, base: str, head: str, paths: Sequence[str]) -> str:
-        args = ["diff", "--no-renames", base, head, *_pathspecs(paths)]
-        return self._git(args)
 
     def file_at(self, head: str, path: str) -> str | None:
         try:

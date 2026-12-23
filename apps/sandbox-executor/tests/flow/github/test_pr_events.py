@@ -74,7 +74,8 @@ class StubRestClient(RestClient):
         self._responses, self._timeline = list(responses), timeline
         self.get_pr_calls: list[int] = []
 
-    def get_pr(self, number: int) -> RestResponse:
+    def get(self, repo_path: str) -> RestResponse:
+        number = int(repo_path.removeprefix("pulls/"))
         self.get_pr_calls.append(number)
         if self._timeline is not None:
             self._timeline.append(f"rest:get_pr:{number}")

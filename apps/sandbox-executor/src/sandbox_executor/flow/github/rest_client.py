@@ -105,30 +105,6 @@ class RestClient:
         self._config = config or RestClientConfig()
         self._cache: dict[str, _CacheEntry] = {}
 
-    def get_pr(self, number: int) -> RestResponse:
-        repo_path = f"pulls/{number}"
-        return self._request(repo_path)
-
-    def list_open_prs(self, per_page: int = 100) -> RestResponse:
-        repo_path = f"pulls?state=open&per_page={per_page}"
-        return self._request(repo_path)
-
-    def get_pr_files(self, number: int, per_page: int = 100) -> RestResponse:
-        repo_path = f"pulls/{number}/files?per_page={per_page}"
-        return self._request(repo_path)
-
-    def get_check_runs(self, ref: str, per_page: int = 100) -> RestResponse:
-        repo_path = f"commits/{ref}/check-runs?per_page={per_page}"
-        return self._request(repo_path)
-
-    def get_pr_reviews(self, number: int, per_page: int = 100) -> RestResponse:
-        repo_path = f"pulls/{number}/reviews?per_page={per_page}"
-        return self._request(repo_path)
-
-    def get_issue(self, number: int) -> RestResponse:
-        repo_path = f"issues/{number}"
-        return self._request(repo_path)
-
     def _build_argv(self, endpoint: str) -> list[str]:
         argv = ["gh", "api", "--include", endpoint]
         cached = self._cache.get(endpoint)
@@ -172,7 +148,7 @@ class RestClient:
             logger.warning("rest_request_error endpoint=%s status=%s category=invalid_json", endpoint, status)
             raise RestClientError(endpoint, status, "invalid JSON response body") from exc
 
-    def _request(self, repo_path: str) -> RestResponse:
+    def get(self, repo_path: str) -> RestResponse:
         endpoint = f"repos/{self._owner}/{self._repo}/{repo_path}"
         result = self._invoke_gh(endpoint, self._build_argv(endpoint))
         if result.returncode != 0:

@@ -158,7 +158,7 @@ def _apply_comment_state(
 ) -> tuple[bool, bool, str | None]:
     if _comment_has_marker(comments, request.marker):
         return True, False, None
-    res = adapter.post_comment(pr_ref, request.comment_body)
+    res = adapter.gh_result(["pr", "comment", pr_ref, "--body", request.comment_body])
     if res.ok:
         return False, True, None
     err = redact_agent_secrets(res.error or res.output or "gh pr comment failed")

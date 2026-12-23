@@ -26,7 +26,6 @@ from sandbox_executor.flow.git_refs import (
     _is_ancestor_commit,
     _latest_execution_summary,
     _origin_has_branch,
-    _read_ledger_rows,
     _snapshot_child_branches,
 )
 from sandbox_executor.flow.host_remote import push_commit, remote_error
@@ -38,6 +37,7 @@ from sandbox_executor.flow.unrecorded_branch_adoption import (
     _UnrecordedBranch,
 )
 from sandbox_executor.git import run_git
+from sandbox_executor.ledger import read_merged_rows_at_ref
 from sandbox_executor.ledger.order import utc_now_z
 from sandbox_executor.redaction import redact_agent_secrets
 
@@ -121,7 +121,7 @@ def _salvage_row(
     context: FlowContext, target: tuple[str, str], sha: str, file_count: int, extras: dict[str, Any] | None = None
 ) -> dict[str, Any]:
     branch, exec_id = target
-    local = _read_ledger_rows(context.target_worktree, f"refs/remotes/origin/{branch}", "executions.jsonl")
+    local = read_merged_rows_at_ref(context.target_worktree, f"refs/remotes/origin/{branch}", "executions.jsonl")
     prior = _latest_execution_summary(local, exec_id, branch) or {}
     try:
         revision = int(prior.get("ledger_revision") or 0) + 1
@@ -183,7 +183,7 @@ def _unrecorded_salvage_commit(repo_dir: str, branch: str, exec_id: str) -> tupl
         return None
     sha, committed_at = parts[:2]
     recorded = _latest_execution_summary(
-        _read_ledger_rows(repo_dir, f"refs/remotes/origin/{branch}", "executions.jsonl"), exec_id, branch
+        read_merged_rows_at_ref(repo_dir, f"refs/remotes/origin/{branch}", "executions.jsonl"), exec_id, branch
     )
     try:
         if recorded and datetime.fromisoformat(recorded["created_at"]) > datetime.fromisoformat(committed_at):

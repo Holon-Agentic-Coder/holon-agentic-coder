@@ -47,23 +47,15 @@ class StandaloneForge:
         self.calls.append(("open_or_update", (branch, base, title, body)))
         return "edit", 42, GhResult(True, 0, "https://github.com/o/r/pull/42\n", "")
 
-    def ci_checks(self, target: str, timeout: float) -> GhResult:
-        self.calls.append(("ci_checks", (target, timeout)))
-        payload = [{"bucket": "pass", "name": "tests", "state": "SUCCESS", "event": "pull_request", "workflow": "CI"}]
-        return GhResult(True, 0, json.dumps(payload), "")
-
-    def mergeability(self, branch: str) -> GhResult:
-        self.calls.append(("mergeability", (branch,)))
-        payload = {"number": 42, "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN"}
-        return GhResult(True, 0, json.dumps(payload), "")
-
-    def post_review(self, target: str, flag: str, body: str) -> GhResult:
-        self.calls.append(("post_review", (target, flag, body)))
-        return GhResult(True, 0, "reviewed", "")
-
-    def post_comment(self, target: str, body: str) -> GhResult:
-        self.calls.append(("post_comment", (target, body)))
-        return GhResult(True, 0, "commented", "")
+    def gh_result(self, args: list[str], timeout: float = 60.0) -> GhResult:
+        self.calls.append(("gh_result", (list(args), timeout)))
+        answers: dict[str, Any] = {
+            "checks": [
+                {"bucket": "pass", "name": "tests", "state": "SUCCESS", "event": "pull_request", "workflow": "CI"}
+            ],
+            "view": {"number": 42, "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN"},
+        }
+        return GhResult(True, 0, json.dumps(answers.get(args[1], "posted")), "")
 
     def rerun_failed(self, run_id: str, timeout: float = 60.0) -> bool:
         self.calls.append(("rerun_failed", (run_id, timeout)))

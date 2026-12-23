@@ -15,7 +15,7 @@ from sandbox_executor.flow import (
 from sandbox_executor.flow.context import FlowContext, FlowStage
 from sandbox_executor.flow.target_probe import TargetProbe
 from sandbox_executor.flow.target_sync import sync_with_target
-from sandbox_executor.flow.target_sync_hooks import _branch_candidates, at_flow_start, at_stage_boundary
+from sandbox_executor.flow.target_sync_hooks import _branch_candidates, at_stage_boundary
 from sandbox_executor.flow.target_sync_result import CodeResolution, SyncBoundary, SyncRequest
 from sandbox_executor.git import run_git
 from sandbox_executor.ledger import read_merged_rows
@@ -333,7 +333,7 @@ def test_stage3_pre_dispatch_sync_updates_plan_branch_not_prior_execution_branch
     )
 
     if boundary is SyncBoundary.FLOW_START:
-        failure = at_flow_start(ctx, FlowStage.EXECUTE)
+        failure = at_stage_boundary(ctx, FlowStage.EXECUTE, SyncBoundary.FLOW_START)
     else:
         failure = at_stage_boundary(ctx, FlowStage.EXECUTE, SyncBoundary.STAGE_START)
 

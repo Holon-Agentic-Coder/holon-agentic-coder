@@ -18,7 +18,6 @@ from sandbox_executor.flow.git_refs import (
     _branch_prefix_refspec,
     _fetch_refspecs_error,
     _origin_has_branch,
-    _read_ledger_rows,
     _track_local_branch,
 )
 from sandbox_executor.flow.github.issues import (
@@ -43,6 +42,7 @@ from sandbox_executor.flow.target_sync_hooks import at_stage_boundary
 from sandbox_executor.flow.target_sync_result import SyncBoundary
 from sandbox_executor.flow_guard import SKIP_PUSH_DISPATCH_ERROR
 from sandbox_executor.git import run_git
+from sandbox_executor.ledger import read_merged_rows_at_ref
 from sandbox_executor.naming import MissingTickerError
 from sandbox_executor.redaction import redact_agent_secrets
 from sandbox_executor.ref_names import RefTooLongError, SlugTooLongError, resolve_root_intent_branch, root_intent_slug
@@ -55,7 +55,9 @@ _EARLIER_INTENT_READ_FAILURES = (RuntimeError, TimeoutError, OSError, ValueError
 
 def _reused_intent_conflict(repo_dir: str, intent_branch: str, branch: str, intent_data: dict[str, Any]) -> str | None:
     rows = [
-        r for r in _read_ledger_rows(repo_dir, f"origin/{intent_branch}", "intents.jsonl") if r.get("branch") == branch
+        r
+        for r in read_merged_rows_at_ref(repo_dir, f"origin/{intent_branch}", "intents.jsonl")
+        if r.get("branch") == branch
     ]
     if not rows:
         return (
@@ -96,7 +98,7 @@ def _unfinished_intent_rows(context: FlowContext, intent_id: str, target_branch:
     refs = origin_intent_refs(_origin_branch_names(repo_dir))
     if not _origin_has_branch(repo_dir, target_branch):
         raise _EarlierIntentReadError(f"the target branch ref 'origin/{target_branch}' does not resolve to a commit")
-    target_rows = _read_ledger_rows(repo_dir, f"{ORIGIN_REF_PREFIX}{target_branch}", _INTENT_LEDGER)
+    target_rows = read_merged_rows_at_ref(repo_dir, f"{ORIGIN_REF_PREFIX}{target_branch}", _INTENT_LEDGER)
     branches = {candidate: f"{candidate}/_" for candidate in unfinished_intent_ids(refs, intent_id, target_rows)}
     if not branches:
         return {}
@@ -107,7 +109,7 @@ def _unfinished_intent_rows(context: FlowContext, intent_id: str, target_branch:
     for candidate, branch in branches.items():
         if not _origin_has_branch(repo_dir, branch):
             raise _EarlierIntentReadError(f"the fetched ref 'origin/{branch}' does not resolve to a commit")
-        recorded = _read_ledger_rows(repo_dir, f"{ORIGIN_REF_PREFIX}{branch}", _INTENT_LEDGER)
+        recorded = read_merged_rows_at_ref(repo_dir, f"{ORIGIN_REF_PREFIX}{branch}", _INTENT_LEDGER)
         if (row := newest_intent_row(recorded, candidate)) is None:
             context.log(f"Re-cut guard skipped '{branch}': its ledger records no intent row for '{candidate}'.")
         else:

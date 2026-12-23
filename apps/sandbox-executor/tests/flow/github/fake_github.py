@@ -4,6 +4,7 @@ import json
 from dataclasses import InitVar, dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from sandbox_executor.flow.github.adapter import CI_CHECK_FIELDS, MERGEABILITY_FIELDS, PR_TIMEOUT_SECONDS
 from sandbox_executor.flow.github.adapter_runner import GH_MISSING, GhResult
 
 if TYPE_CHECKING:
@@ -133,7 +134,19 @@ class FakeGitHub:
         url = f"https://github.com/o/r/pull/{self.create_number}\n" if self.create_ok else ""
         return "create", self.create_number if self.create_ok else None, GhResult(True, 0 if url else 1, url, "")
 
-    def ci_checks(self, target: str, timeout: float) -> GhResult:
+    def gh_result(self, args: list[str], timeout: float = PR_TIMEOUT_SECONDS) -> GhResult:
+        match args:
+            case ["pr", "checks", target, "--json", fields] if fields == CI_CHECK_FIELDS:
+                return self._ci_checks(target, timeout)
+            case ["pr", "view", branch, "--json", fields] if fields == MERGEABILITY_FIELDS:
+                return self._mergeability(branch)
+            case ["pr", "review", target, flag, "--body", body]:
+                return self._post_review(target, flag, body)
+            case ["pr", "comment", target, "--body", body]:
+                return self._post_comment(target, body)
+        raise AssertionError(f"FakeGitHub has no scripted answer for gh {args}")
+
+    def _ci_checks(self, target: str, timeout: float) -> GhResult:
         if missing := self._call("ci_checks", target, timeout):
             return missing
         if self.checks_sequence:
@@ -144,7 +157,7 @@ class FakeGitHub:
             return GhResult(True, 0, json.dumps(self.checks), "")
         return _result(self.checks)
 
-    def mergeability(self, branch: str) -> GhResult:
+    def _mergeability(self, branch: str) -> GhResult:
         if missing := self._call("mergeability", branch):
             return missing
         if not self.views and self.standing_view is None:
@@ -152,12 +165,12 @@ class FakeGitHub:
         view = self.views.pop(0) if self.views else self.standing_view
         return GhResult(True, 0, json.dumps(view), "") if isinstance(view, dict) else _result(view)
 
-    def post_review(self, target: str, flag: str, body: str) -> GhResult:
+    def _post_review(self, target: str, flag: str, body: str) -> GhResult:
         if missing := self._call("post_review", target, flag, body):
             return missing
         return _result(self.review_results.pop(0)) if self.review_results else GhResult(True, 0, "reviewed", "")
 
-    def post_comment(self, target: str, body: str) -> GhResult:
+    def _post_comment(self, target: str, body: str) -> GhResult:
         if missing := self._call("post_comment", target, body):
             return missing
         return _result(self.comment_result)

@@ -162,7 +162,7 @@ def _ready_comment_posted(comments: tuple[Any, ...], head_sha: str) -> bool:
 def _post_ready_comment(adapter: GitHubAdapter, pr_ref: str, verdict: TerminalVerdict) -> str | None:
     if not verdict.head_sha or _ready_comment_posted(verdict.comments, verdict.head_sha):
         return None
-    res = adapter.post_comment(pr_ref, _ready_comment_body(verdict.head_sha))
+    res = adapter.gh_result(["pr", "comment", pr_ref, "--body", _ready_comment_body(verdict.head_sha)])
     if res.ok:
         return None
     return redact_agent_secrets(res.error or res.output or "gh pr comment failed")

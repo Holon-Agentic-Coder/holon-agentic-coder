@@ -10,6 +10,7 @@ from sandbox_executor import base_ci_gate
 from sandbox_executor.base_ci_gate import BaseCiVerdict
 from sandbox_executor.flow import FlowContext, FlowStage, PipelineEngine, StageResult, StageStatus, pipeline
 from sandbox_executor.flow.github import ci_head_checks
+from sandbox_executor.flow.stages import children as stage_children
 from sandbox_executor.flow.stages import execute as execute_stage_module
 from sandbox_executor.flow.stages import plan as plan_stage_module
 
@@ -62,7 +63,7 @@ def stages(monkeypatch: pytest.MonkeyPatch) -> StageRecorder:
     monkeypatch.setattr(pipeline, "_dispatch_execute_stage", recorder.dispatcher(FlowStage.EXECUTE))
     monkeypatch.setattr(pipeline, "pre_run_guard_error", lambda *_a: None)
     monkeypatch.setattr(pipeline, "_resume_context_error", lambda *_a: None)
-    monkeypatch.setattr(pipeline, "at_flow_start", lambda *_a: None)
+    monkeypatch.setattr(pipeline, "at_stage_boundary", lambda *_a: None)
     monkeypatch.setattr(pipeline, "restore_starting_branch", lambda _context: None)
     monkeypatch.setattr(pipeline, "save_checkpoint", lambda *_a: "")
     monkeypatch.setattr(pipeline, "validate_stage_ledger", lambda *_a: None)
@@ -169,7 +170,7 @@ def test_child_pipeline_engines_go_through_the_gate(
 ) -> None:
     monkeypatch.setattr(pipeline, "check_base_ci", _seamed_gate(FakeBase([FAILED_CHECKS])))
     context = FlowContext(target_worktree=str(tmp_path), intent_data={"target_branch": PLAN_BRANCH}, token_reduce=False)
-    results = pipeline._run_child_pipeline(context, FlowStage.PLAN)
+    results = stage_children._resolve_child_pipeline_runner(None)(context, FlowStage.PLAN)
     assert stages.ran == []
     assert results["plan"].payload["base_ci"]["verdict"] == "failed"
 

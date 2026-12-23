@@ -8,10 +8,11 @@ from sandbox_executor.flow.admission_state import AdmissionRecord
 from sandbox_executor.flow.checkpoint import save_admission
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult
 from sandbox_executor.flow.dispatch import _stage_failure
-from sandbox_executor.flow.git_refs import _append_ledger_row, _read_ledger_rows, fast_forward_local_branch
+from sandbox_executor.flow.git_refs import _append_ledger_row, fast_forward_local_branch
 from sandbox_executor.flow.github.merge import _fetched_tips, merge_branch_detailed
 from sandbox_executor.flow.target_sync_branch import _best_branch_ref, _rev_sha
 from sandbox_executor.git import run_git
+from sandbox_executor.ledger import read_merged_rows_at_ref
 from sandbox_executor.ledger.order import utc_now_z
 from sandbox_executor.plan_paths import REFRESH_MERGE_PREFIX
 
@@ -69,7 +70,7 @@ def refresh_already_recorded(repo_dir: str, plan_branch: str, refreshed_to: str)
         row.get("kind") == PLAN_REFRESH_KIND
         and row.get("plan_branch") == plan_branch
         and row.get("refreshed_to") == refreshed_to
-        for row in _read_ledger_rows(repo_dir, f"refs/remotes/origin/{plan_branch}", "executions.jsonl")
+        for row in read_merged_rows_at_ref(repo_dir, f"refs/remotes/origin/{plan_branch}", "executions.jsonl")
     )
 
 

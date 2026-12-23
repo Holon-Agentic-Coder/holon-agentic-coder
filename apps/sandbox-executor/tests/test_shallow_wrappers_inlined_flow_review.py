@@ -17,7 +17,7 @@ REMOVED_WRAPPERS_BY_MODULE: dict[str, frozenset[str]] = {
     "approval_gates.py": frozenset({"approved"}),
     "ci_noise_rerun.py": frozenset({"_detail_lookup_of"}),
     "consolidated_verification.py": frozenset({"_passed_verdict", "_failed_verdict", "_command_output"}),
-    "delta_review_git.py": frozenset({"merge_commits"}),
+    "delta_review_git.py": frozenset({"_lines", "diff", "merge_commits"}),
     "head_test_evidence.py": frozenset({"_ci_wait_bound_spent", "_needs_ci_registration"}),
     "iteration_attribution.py": frozenset({"wall_seconds"}),
     "ledger_commit.py": frozenset({"_is_review_push_batching"}),

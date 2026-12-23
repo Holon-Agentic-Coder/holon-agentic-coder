@@ -38,7 +38,7 @@ class TestDecompositionDetails:
             mp.setattr(plan_decision, "_resolve_branch_ref", lambda *args, **kwargs: "refs/remotes/origin/plan")
             mp.setattr(
                 plan_decision,
-                "_read_ledger_rows",
+                "read_merged_rows_at_ref",
                 lambda *args, **kwargs: [{"intent_branch": "I-1-parent/_", **row} for row in rows],
             )
             mp.setattr(plan_decision, "_git_show_text", lambda _repo, _ref, path: files.get(path))
@@ -279,7 +279,7 @@ class TestDecompositionDetails:
         _patch_sites(
             monkeypatch,
             (execute_outcome, intent_stage, plan_stage, plan_decision),
-            "_read_ledger_rows",
+            "read_merged_rows_at_ref",
             lambda *args, **kwargs: read_calls.append((args, kwargs)),
         )
         assert flow_module._plan_budget_decision(ctx) is None

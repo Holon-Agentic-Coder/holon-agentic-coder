@@ -14,7 +14,6 @@ from sandbox_executor.flow.git_refs import (
     _execution_parent_plan_branch,
     _has_origin_remote,
     _parse_ledger_revision,
-    _read_ledger_rows,
     _resolve_branch_ref,
 )
 from sandbox_executor.flow.stages.plan_scope_exclusion import _excluded_path_refusals
@@ -25,6 +24,7 @@ from sandbox_executor.intent_refresh import (
     SCOPE_EXPANSION_FIELD,
     listed_expansion_path,
 )
+from sandbox_executor.ledger import read_merged_rows_at_ref
 from sandbox_executor.ledger.order import utc_now_z
 from sandbox_executor.module_budget_guard import budget_config_changes
 from sandbox_executor.plan_paths import is_row_of_plan
@@ -182,7 +182,7 @@ def _latest_plan_row(repo_dir: str, plan_branch: str) -> dict[str, Any] | None:
     ref = _resolve_branch_ref(repo_dir, plan_branch)
     if not ref:
         return None
-    rows = _read_ledger_rows(repo_dir, ref, "plans.jsonl")
+    rows = read_merged_rows_at_ref(repo_dir, ref, "plans.jsonl")
     best: tuple[tuple[int, int], dict[str, Any]] | None = None
     for index, row in enumerate(rows):
         if not is_row_of_plan(row, plan_branch):

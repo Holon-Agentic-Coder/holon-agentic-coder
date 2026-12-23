@@ -10,7 +10,6 @@ from sandbox_executor.flow.git_refs import (
     _git_show_text,
     _list_child_branches,
     _matches_dispatch_suffix,
-    _read_ledger_rows,
     _resolve_branch_ref,
 )
 from sandbox_executor.flow.host_remote import (
@@ -20,6 +19,7 @@ from sandbox_executor.flow.host_remote import (
     remote_error,
 )
 from sandbox_executor.flow.stages.plan_scope_guard import _PLAN_SCOPE_MISMATCH, _scope_drift
+from sandbox_executor.ledger import read_merged_rows_at_ref
 from sandbox_executor.plan_paths import is_row_of_plan, recorded_plan_file, split_plan_branch
 
 AMBIGUOUS_PLAN_BRANCHES_HINT = (
@@ -58,7 +58,7 @@ class PlanCandidate:
 
 
 def _missing_reason(repo_dir: str, branch: str, ref: str) -> str:
-    rows = [r for r in _read_ledger_rows(repo_dir, ref, "plans.jsonl") if is_row_of_plan(r, branch)]
+    rows = [r for r in read_merged_rows_at_ref(repo_dir, ref, "plans.jsonl") if is_row_of_plan(r, branch)]
     if not rows:
         return "no plans.jsonl row"
     plan_file = recorded_plan_file(rows[-1].get("plan_file"), branch)
@@ -168,7 +168,7 @@ def _recorded_intent_row(repo_dir: str, intent_branch: str, intent_prefix: str) 
     if ref is None:
         return None
     branches = {intent_prefix, intent_branch}
-    rows = [row for row in _read_ledger_rows(repo_dir, ref, "intents.jsonl") if row.get("branch") in branches]
+    rows = [row for row in read_merged_rows_at_ref(repo_dir, ref, "intents.jsonl") if row.get("branch") in branches]
     return rows[-1] if rows else None
 
 

@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any
 
 from sandbox_executor.flow.github.ci_failure_detail import DetailLookup, gh_detail_lookup, parse_run_id
 from sandbox_executor.flow.github.ci_head_checks import _run_gh
-from sandbox_executor.flow.github.ci_wait import pending_check_names, wait_for_pending_ci
+from sandbox_executor.flow.github.ci_wait import pending_checks_by_name, wait_for_pending_ci
 from sandbox_executor.flow.github.stage5_test_failure import check_log_failures
 from sandbox_executor.flow.review.carried_findings import deserialize_carried
 from sandbox_executor.flow.review.ci_failure_routing import (
@@ -168,7 +168,7 @@ def settle_fixed_run(
         record = {
             "checks": _check_entries(settled, inputs),
             "handed": _names_in_buckets(ci_status, _FAILED_BUCKETS),
-            "pending": list(pending_check_names(settled)),
+            "pending": list(pending_checks_by_name(settled)),
             "recorded_at": now().astimezone(UTC).strftime(RECORDED_AT_FORMAT),
         }
         _record_fixed_run(context, fixed_head_sha, record)

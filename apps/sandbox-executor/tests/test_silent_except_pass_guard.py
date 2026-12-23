@@ -109,7 +109,7 @@ def test_unrecorded_salvage_commit_logs_debug_on_malformed_timestamp(
         raise AssertionError(f"Unexpected git command: {args}")
 
     monkeypatch.setattr(partial_salvage, "run_git", fake_run_git)
-    monkeypatch.setattr(partial_salvage, "_read_ledger_rows", lambda *_args, **_kwargs: [recorded_summary])
+    monkeypatch.setattr(partial_salvage, "read_merged_rows_at_ref", lambda *_args, **_kwargs: [recorded_summary])
     monkeypatch.setattr(partial_salvage, "_latest_execution_summary", lambda *_args, **_kwargs: recorded_summary)
 
     with caplog.at_level(logging.DEBUG, logger=partial_salvage.__name__):

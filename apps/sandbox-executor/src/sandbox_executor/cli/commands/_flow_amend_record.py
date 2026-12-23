@@ -13,7 +13,6 @@ from sandbox_executor.flow.git_refs import (
     _branch_prefix_refspec,
     _fetch_refspecs_error,
     _parse_ledger_revision,
-    _read_ledger_rows,
     fast_forward_local_branch,
 )
 from sandbox_executor.flow.review.ledger_commit import (
@@ -23,7 +22,7 @@ from sandbox_executor.flow.review.ledger_commit import (
 )
 from sandbox_executor.git import run_git
 from sandbox_executor.intent_payload_rules import scope_path
-from sandbox_executor.ledger import LedgerRewriteError
+from sandbox_executor.ledger import LedgerRewriteError, read_merged_rows_at_ref
 from sandbox_executor.ledger.fragments import LEDGER_DIR_REL, pending_rel_dir
 from sandbox_executor.redaction import redact_agent_secrets
 from sandbox_executor.ref_names import INTENT_SUFFIX, from_branch_ref
@@ -105,7 +104,7 @@ def _append_failure(context: Any, branch: str, row: Mapping[str, Any]) -> str | 
         # why: the row is appended on the origin head, so a local tip holding unpushed ledger commits would diverge.
         if push_error := _push_ledger_only_tip_error(context, branch):
             return f"{_AHEAD_OF_ORIGIN}its ledger commits could not be pushed: {push_error}"
-        origin_rows = _read_ledger_rows(context.target_worktree, f"{ORIGIN_REF_PREFIX}{branch}", _INTENT_LEDGER)
+        origin_rows = read_merged_rows_at_ref(context.target_worktree, f"{ORIGIN_REF_PREFIX}{branch}", _INTENT_LEDGER)
         recorded = [origin_row for origin_row in origin_rows if origin_row.get("branch") in intent_names]
         if recorded and _is_same_amendment(recorded[-1], row):
             logger.info("Branch '%s' already holds the intent amendment row; nothing appended.", branch)

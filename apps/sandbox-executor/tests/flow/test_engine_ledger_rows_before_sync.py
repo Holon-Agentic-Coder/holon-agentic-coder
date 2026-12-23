@@ -11,7 +11,6 @@ from sandbox_executor.flow import (
     FlowStage,
     StageResult,
     StageStatus,
-    at_flow_start,
     at_stage_boundary,
     review_restart,
 )
@@ -113,7 +112,7 @@ def test_resume_with_only_an_uncommitted_engine_ledger_row_passes_the_flow_start
     head_before = _git(work, "rev-parse", "HEAD")
     _append(work, LEDGER, json.dumps({"execution_id": "E-halted"}) + "\n")
 
-    failure = at_flow_start(context, FlowStage.REVIEW)
+    failure = at_stage_boundary(context, FlowStage.REVIEW, SyncBoundary.FLOW_START)
 
     assert failure is None
     (ledger_sha,) = _commits_with_subject(work, head_before, LEDGER_COMMIT_SUBJECT)
@@ -165,7 +164,7 @@ def test_execute_flow_start_resume_with_a_staged_pending_executions_file_reaches
     head_before = _git(work, "rev-parse", "HEAD")
     _stage_routing_row(work)
 
-    assert at_flow_start(context, FlowStage.EXECUTE) is None
+    assert at_stage_boundary(context, FlowStage.EXECUTE, SyncBoundary.FLOW_START) is None
     assert at_stage_boundary(context, FlowStage.REVIEW, SyncBoundary.STAGE_START) is None
 
     _assert_staged_row_committed_and_merged(work, head_before)
@@ -223,7 +222,7 @@ def test_a_non_engine_tracked_edit_still_blocks_and_only_the_ledger_is_committed
     (work / OTHER).write_text("z = 1\n", encoding="utf-8")
     _append(work, FRAGMENT, ROUTING_ROW)
 
-    failure = at_flow_start(context, FlowStage.REVIEW)
+    failure = at_stage_boundary(context, FlowStage.REVIEW, SyncBoundary.FLOW_START)
 
     assert failure is not None
     assert DIRTY_TREE_REFUSAL in (failure.error or "")

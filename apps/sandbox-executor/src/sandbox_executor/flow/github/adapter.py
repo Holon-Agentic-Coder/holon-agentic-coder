@@ -163,7 +163,7 @@ class GitHubAdapter(GitForge):
     def available(self) -> bool:
         return bool((self._which or shutil.which)("gh"))
 
-    def _gh(self, args: list[str], timeout: float) -> GhResult:
+    def gh_result(self, args: list[str], timeout: float = PR_TIMEOUT_SECONDS) -> GhResult:
         if not self.available:
             return GhResult(False, _MISSING_GH_EXIT_CODE, "", GH_MISSING, error=GH_MISSING)
         return spawn_gh(self._runner(), args, self.repo_dir, timeout, gh_env(self.proxy_env))
@@ -190,7 +190,7 @@ class GitHubAdapter(GitForge):
         hub_result = self._pr_view_from_event_hub(branch)
         if hub_result is not None:
             return hub_result
-        result = self._gh(["pr", "view", branch, "--json", _PR_VIEW_FIELDS], PR_TIMEOUT_SECONDS)
+        result = self.gh_result(["pr", "view", branch, "--json", _PR_VIEW_FIELDS], PR_TIMEOUT_SECONDS)
         if result.ok and result.stdout.strip():
             data = parse_gh_json(result.stdout)
             if isinstance(data, dict) and _is_inactive_pr_state(data):
@@ -219,32 +219,16 @@ class GitHubAdapter(GitForge):
                 )
             if not _is_inactive_pr_state(data):
                 number = data.get("number")
-                return "edit", number, self._gh(_build_pr_edit_args(branch, title, body), PR_TIMEOUT_SECONDS)
-        created = self._gh(_build_pr_create_args(branch, base, title, body, draft=draft), PR_TIMEOUT_SECONDS)
+                return "edit", number, self.gh_result(_build_pr_edit_args(branch, title, body), PR_TIMEOUT_SECONDS)
+        created = self.gh_result(_build_pr_create_args(branch, base, title, body, draft=draft), PR_TIMEOUT_SECONDS)
         return "create", _parse_created_pr_number(created), created
 
-    def ci_checks(self, target: str, timeout: float) -> GhResult:
-        args = ["pr", "checks", target, "--json", CI_CHECK_FIELDS]
-        return self._gh(args, timeout)
-
-    def mergeability(self, branch: str) -> GhResult:
-        args = ["pr", "view", branch, "--json", MERGEABILITY_FIELDS]
-        return self._gh(args, PR_TIMEOUT_SECONDS)
-
-    def post_review(self, target: str, flag: str, body: str) -> GhResult:
-        args = ["pr", "review", target, flag, "--body", body]
-        return self._gh(args, PR_TIMEOUT_SECONDS)
-
-    def post_comment(self, target: str, body: str) -> GhResult:
-        args = ["pr", "comment", target, "--body", body]
-        return self._gh(args, PR_TIMEOUT_SECONDS)
-
     def rerun_failed(self, run_id: str, timeout: float = PR_TIMEOUT_SECONDS) -> bool:
-        result = self._gh(["run", "rerun", run_id, "--failed"], timeout)
+        result = self.gh_result(["run", "rerun", run_id, "--failed"], timeout)
         return _rerun_accepted(run_id, result)
 
     def rerun_run(self, run_id: str, timeout: float = RERUN_RUN_TIMEOUT_SECONDS) -> bool:
-        result = self._gh(["run", "rerun", run_id], timeout)
+        result = self.gh_result(["run", "rerun", run_id], timeout)
         return _rerun_accepted(run_id, result)
 
     def gh(
@@ -266,7 +250,7 @@ class GitHubAdapter(GitForge):
                 logger.debug("event_hub pr_head_sha fallback pr=%s", pr_number)
         if self._rest_client is not None:
             try:
-                sha = _extract_head_sha(self._rest_client.get_pr(pr_number).data)
+                sha = _extract_head_sha(self._rest_client.get(f"pulls/{pr_number}").data)
                 if sha is not None:
                     return sha
             except RestClientError:
@@ -281,7 +265,7 @@ class GitHubAdapter(GitForge):
             sha = self._pr_head_sha_from_clients(num)
             if sha is not None:
                 return sha
-        result = self._gh(["pr", "view", target, "--json", _PR_HEAD_SHA_FIELD], timeout)
+        result = self.gh_result(["pr", "view", target, "--json", _PR_HEAD_SHA_FIELD], timeout)
         data = parse_gh_json(result.stdout) if result.ok else None
         return (str(data.get(_PR_HEAD_SHA_FIELD) or "") or None) if isinstance(data, dict) else None
 
@@ -297,4 +281,4 @@ def merge_argv(number: int | str, flag: str, head_sha: str, message: MergeMessag
 
 def pr_set_draft_state(adapter: GitHubAdapter, target: str, *, draft: bool) -> GhResult:
     args = ["pr", "ready", "--undo", target] if draft else ["pr", "ready", target]
-    return adapter._gh(args, PR_TIMEOUT_SECONDS)
+    return adapter.gh_result(args, PR_TIMEOUT_SECONDS)

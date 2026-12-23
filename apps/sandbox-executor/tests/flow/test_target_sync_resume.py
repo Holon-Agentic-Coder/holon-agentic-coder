@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageStatus
-from sandbox_executor.flow.target_sync_hooks import at_flow_start, at_stage_boundary
+from sandbox_executor.flow.target_sync_hooks import at_stage_boundary
 from sandbox_executor.flow.target_sync_merge import SYNC_MERGE_PREFIX, merge_in_progress
 from sandbox_executor.flow.target_sync_result import SyncBoundary, SyncRequest
 from sandbox_executor.flow.target_sync_resume import adopt_merge_in_progress
@@ -161,7 +161,7 @@ def test_stage3_resume_syncs_plan_branch_with_prior_failed_execution_branch(repo
         execution_branch=prior_failed,
     )
 
-    assert at_flow_start(ctx, FlowStage.EXECUTE) is None
+    assert at_stage_boundary(ctx, FlowStage.EXECUTE, SyncBoundary.FLOW_START) is None
     assert at_stage_boundary(ctx, FlowStage.EXECUTE, SyncBoundary.STAGE_START) is None
     plan_tip = _git(work, "rev-parse", f"origin/{FLOW_BRANCH}")
     assert subprocess.run(["git", "merge-base", "--is-ancestor", main_sha, plan_tip], cwd=work).returncode == 0
@@ -184,7 +184,7 @@ def test_stage3_resume_conflict_on_plan_branch_blocks_cleanly_with_prior_executi
         dispatcher=lambda *_a, **_k: 1,
     )
 
-    failure = at_flow_start(ctx, FlowStage.EXECUTE)
+    failure = at_stage_boundary(ctx, FlowStage.EXECUTE, SyncBoundary.FLOW_START)
 
     assert failure is not None and failure.status == StageStatus.FAILED
     assert _git(work, "rev-parse", f"origin/{FLOW_BRANCH}") == old_plan_tip

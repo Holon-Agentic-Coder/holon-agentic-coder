@@ -93,7 +93,7 @@ def test_adapter_lifecycle_helpers_pin_argvs_and_missing_gh() -> None:
     assert pr_set_draft_state(github, "77", draft=True).ok is True
     assert pr_set_draft_state(github, "77", draft=False).ok is True
     assert pr_set_draft_state(github, "77", draft=True).ok is True
-    assert github.post_comment("77", "hold on").ok is True
+    assert github.gh_result(["pr", "comment", "77", "--body", "hold on"]).ok is True
     assert [argv for argv, _ in run.calls] == [
         ["gh", "pr", "view", "77", "--json", "number,state,isDraft,comments"],
         ["gh", "pr", "ready", "--undo", "77"],
@@ -113,7 +113,7 @@ def test_adapter_lifecycle_helpers_pin_argvs_and_missing_gh() -> None:
         pr_set_draft_state(missing, "77", draft=True),
         pr_set_draft_state(missing, "77", draft=False),
         pr_set_draft_state(missing, "77", draft=True),
-        missing.post_comment("77", "hold on"),
+        missing.gh_result(["pr", "comment", "77", "--body", "hold on"]),
     ):
         assert (res.available, res.ok, res.returncode) == (False, False, 127)
     assert missing_run.calls == []
@@ -421,7 +421,7 @@ def test_pipeline_engine_run_invokes_hold_halted_pr_on_halted_and_skips_on_appro
     with monkeypatch.context() as mp:
         mp.setattr("sandbox_executor.flow.pipeline.pre_run_guard_error", lambda *_a, **_kw: None)
         mp.setattr("sandbox_executor.flow.pipeline._resume_context_error", lambda *_a, **_kw: None)
-        mp.setattr("sandbox_executor.flow.pipeline.at_flow_start", lambda *_a, **_kw: None)
+        mp.setattr("sandbox_executor.flow.pipeline.at_stage_boundary", lambda *_a, **_kw: None)
         mp.setattr("sandbox_executor.flow.pipeline.run_execute_stage", lambda *_a, **_kw: failed_exec)
         mp.setattr("sandbox_executor.flow.pipeline.save_checkpoint", lambda *_a, **_kw: "")
         mp.setattr("sandbox_executor.flow.pipeline.validate_stage_ledger", lambda *_a, **_kw: None)
@@ -444,7 +444,7 @@ def test_pipeline_engine_run_invokes_hold_halted_pr_on_halted_and_skips_on_appro
     with monkeypatch.context() as mp:
         mp.setattr("sandbox_executor.flow.pipeline.pre_run_guard_error", lambda *_a, **_kw: None)
         mp.setattr("sandbox_executor.flow.pipeline._resume_context_error", lambda *_a, **_kw: None)
-        mp.setattr("sandbox_executor.flow.pipeline.at_flow_start", lambda *_a, **_kw: None)
+        mp.setattr("sandbox_executor.flow.pipeline.at_stage_boundary", lambda *_a, **_kw: None)
         mp.setattr("sandbox_executor.flow.pipeline.run_review_stage", lambda *_a, **_kw: approved_review)
         mp.setattr("sandbox_executor.flow.pipeline.finish_flow", lambda *_a, **_kw: end_sync)
         mp.setattr("sandbox_executor.flow.pipeline.save_checkpoint", lambda *_a, **_kw: "")

@@ -25,8 +25,8 @@ def dispatch_timed_execute(tmp_path, env, exit_code=7):
     with (
         pytest.MonkeyPatch.context() as mp,
         patch_lookup_sites(
-            "sandbox_executor.flow.stages.execute_outcome._read_ledger_rows",
-            "sandbox_executor.flow.stages.plan_decision._read_ledger_rows",
+            "sandbox_executor.flow.stages.execute_outcome.read_merged_rows_at_ref",
+            "sandbox_executor.flow.stages.plan_decision.read_merged_rows_at_ref",
             return_value=[
                 {"entry_type": "summary", "execution_id": "E-3-claude-agent-claude-opus-5-5", "status": "success"}
             ],

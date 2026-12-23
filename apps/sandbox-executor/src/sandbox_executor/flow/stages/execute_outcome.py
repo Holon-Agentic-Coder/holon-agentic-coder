@@ -11,7 +11,6 @@ from sandbox_executor.flow.git_refs import (
     _discover_child_branch,
     _fetch_refspecs_error,
     _latest_execution_summary,
-    _read_ledger_rows,
     _resolve_branch_ref,
     _track_local_branch,
 )
@@ -25,6 +24,7 @@ from sandbox_executor.flow.stages.plan_decision import _over_budget_failure
 from sandbox_executor.flow.stages.sync_conflict import sync_conflict_result
 from sandbox_executor.git import changed_paths, run_git
 from sandbox_executor.launcher.docker_memory_admission import memory_size_label
+from sandbox_executor.ledger import read_merged_rows_at_ref
 from sandbox_executor.redaction import redact_agent_secrets
 
 
@@ -115,7 +115,7 @@ class _ExecuteOutcomeMixin:
         state.exec_ref = exec_ref = f"refs/remotes/origin/{exec_branch}"
         tip = run_git(["rev-parse", "--verify", f"{exec_ref}^{{commit}}"], cwd=state.repo_dir, check=False)
         state.tested_head = tip.stdout.strip() if tip.returncode == 0 else ""
-        rows = _read_ledger_rows(state.repo_dir, exec_ref, "executions.jsonl")
+        rows = read_merged_rows_at_ref(state.repo_dir, exec_ref, "executions.jsonl")
         state.summary_row = summary_row = _latest_execution_summary(rows, exec_id, exec_ref)
         record_runner_usage(context, "execute", exec_id, summary_row)
         state.container_status = str(summary_row.get("status")) if summary_row else None

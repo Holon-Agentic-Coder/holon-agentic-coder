@@ -89,7 +89,7 @@ def _apply_hold_cleared_comment(
     marker = hold_cleared_marker(on_hold_count)
     if _has_exact_marker(comments, marker):
         return True, False, None
-    res = adapter.post_comment(pr_ref, _render_hold_cleared_comment(on_hold_count))
+    res = adapter.gh_result(["pr", "comment", pr_ref, "--body", _render_hold_cleared_comment(on_hold_count)])
     if res.ok:
         return False, True, None
     err = redact_agent_secrets(res.error or res.output or "gh pr comment failed")

@@ -12,14 +12,19 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 FLOW_GITHUB = REPO_ROOT / "apps" / "sandbox-executor" / "src" / "sandbox_executor" / "flow" / "github"
 
 REMOVED_WRAPPERS_BY_MODULE: dict[str, frozenset[str]] = {
-    "adapter.py": frozenset({"_rerun", "pr_lifecycle_view"}),
+    "adapter.py": frozenset(
+        {"_rerun", "ci_checks", "mergeability", "post_comment", "post_review", "pr_lifecycle_view"}
+    ),
     "ci_final_head.py": frozenset({"not_pushed_record"}),
     "ci_final_head_rerun.py": frozenset({"_net_changed_paths"}),
-    "ci_wait.py": frozenset({"next_poll_interval"}),
-    "issues.py": frozenset({"remove_label"}),
+    "ci_wait.py": frozenset({"next_poll_interval", "pending_check_names"}),
+    "issues.py": frozenset({"labels", "remove_label", "view"}),
     "merge.py": frozenset({"run_gh"}),
     "pr_hold_clear.py": frozenset({"_fetch_open_pr"}),
     "pr_links.py": frozenset({"short_repo_name"}),
+    "rest_client.py": frozenset(
+        {"get_check_runs", "get_issue", "get_pr", "get_pr_files", "get_pr_reviews", "list_open_prs"}
+    ),
     "stage5_test_failure.py": frozenset({"check_log_text"}),
     "watch_merges.py": frozenset({"merged_pull_request_from_node", "high_water_mark", "parse_timestamp"}),
 }

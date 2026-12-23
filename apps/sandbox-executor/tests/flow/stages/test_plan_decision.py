@@ -277,10 +277,10 @@ class TestPlanBudget:
         budget = plan_decision.PlanBudget(self._context(), self.PLAN_BRANCH, "refs/remotes/origin/plan")
         rows = [self._row(entropy=1.0), self._row(entropy=2.0), {**self._row(entropy=3.0), "plan_id": "P-9-other"}]
         reads: list[tuple] = []
-        monkeypatch.setattr(plan_decision, "_read_ledger_rows", lambda *a: reads.append(a) or rows)
+        monkeypatch.setattr(plan_decision, "read_merged_rows_at_ref", lambda *a: reads.append(a) or rows)
         assert budget.latest_row() == self._row(entropy=2.0)
         assert reads == [(budget.context.target_worktree, "refs/remotes/origin/plan", "plans.jsonl")]
-        monkeypatch.setattr(plan_decision, "_read_ledger_rows", lambda *_, **__: [])
+        monkeypatch.setattr(plan_decision, "read_merged_rows_at_ref", lambda *_, **__: [])
         assert budget.latest_row() is None
 
     def test_a_recorded_decision_is_returned_without_a_back_fill(self, monkeypatch):
@@ -288,7 +288,7 @@ class TestPlanBudget:
         budget = plan_decision.PlanBudget(self._context(), self.PLAN_BRANCH, "refs/remotes/origin/plan")
         backfills: list[tuple] = []
         monkeypatch.setattr(
-            plan_decision, "_read_ledger_rows", lambda *_, **__: [self._row(**recorded.to_plan_fields())]
+            plan_decision, "read_merged_rows_at_ref", lambda *_, **__: [self._row(**recorded.to_plan_fields())]
         )
         monkeypatch.setattr(plan_decision, "_backfill_plan_row", lambda *a, **kw: backfills.append((a, kw)))
         assert budget.decision() == recorded
@@ -298,7 +298,7 @@ class TestPlanBudget:
         budget = plan_decision.PlanBudget(self._context(), self.PLAN_BRANCH, "refs/remotes/origin/plan")
         row = self._row(entropy=2.0, plan_file="plans/P-2-agent-model.md")
         backfills: list[tuple] = []
-        monkeypatch.setattr(plan_decision, "_read_ledger_rows", lambda *_, **__: [row])
+        monkeypatch.setattr(plan_decision, "read_merged_rows_at_ref", lambda *_, **__: [row])
         monkeypatch.setattr(plan_decision, "_git_show_text", lambda *_, **__: "# Plan\n")
         monkeypatch.setattr(plan_decision, "_backfill_plan_row", lambda *a: backfills.append(a))
         decision = budget.decision()

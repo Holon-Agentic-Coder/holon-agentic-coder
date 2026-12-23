@@ -11,7 +11,6 @@ from sandbox_executor.flow import (
     FlowContext,
     FlowStage,
     StageStatus,
-    at_flow_start,
     at_stage_boundary,
     at_turn_boundary,
     consume_target_merge_notice,
@@ -111,7 +110,7 @@ def test_stage_and_flow_start_boundaries_resolve_injected_conflicts(
     ctx = _context_for(work, stage)
 
     if boundary is SyncBoundary.FLOW_START:
-        failure = at_flow_start(ctx, stage)
+        failure = at_stage_boundary(ctx, stage, SyncBoundary.FLOW_START)
     else:
         failure = at_stage_boundary(ctx, stage, boundary)
 
@@ -412,7 +411,7 @@ def test_stage5_resume_flow_start_syncs_execution_branch_not_calibrated(
     ctx.calibrated_branch = calibrated
 
     assert _branch_candidates(ctx, FlowStage.CALIBRATE) == (FLOW_BRANCH,)
-    assert at_flow_start(ctx, FlowStage.CALIBRATE) is None
+    assert at_stage_boundary(ctx, FlowStage.CALIBRATE, SyncBoundary.FLOW_START) is None
     assert _git(work, "rev-parse", f"refs/heads/{calibrated}") == exec_before
     exec_after = _git(work, "rev-parse", f"origin/{FLOW_BRANCH}")
     assert exec_after != exec_before

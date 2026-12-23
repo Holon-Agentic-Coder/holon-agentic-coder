@@ -85,7 +85,7 @@ TABLE_BEFORE_DERIVATION: dict[str, str] = {
         "EXECUTOR_GIT_ENV _append_ledger_row _append_superseding_execution_row _discover_child_branch "
         "_execution_effective_diff _execution_parent_plan_branch _fetch_branch_prefix "
         "_fetch_refspecs_error _git_show_text _has_origin_remote _latest_execution_summary _list_child_branches "
-        "_origin_has_branch _read_ledger_rows _resolve_branch_ref _resolve_review_commit _snapshot_child_branches "
+        "_origin_has_branch _resolve_branch_ref _resolve_review_commit _snapshot_child_branches "
         "_sync_local_execution_refs _track_local_branch fast_forward_local_branch"
     ),
     "sandbox_executor.flow.github.adapter": "GitHubAdapter merge_argv parse_gh_json",
@@ -107,7 +107,7 @@ TABLE_BEFORE_DERIVATION: dict[str, str] = {
     ),
     "sandbox_executor.flow.github.ci_reverify": "rerun_note",
     "sandbox_executor.flow.github.ci_wait": (
-        "CiWaitPolicy CiWaitResult is_pending_only pending_check_names settle_pending_ci wait_for_pending_ci"
+        "CiWaitPolicy CiWaitResult is_pending_only pending_checks_by_name settle_pending_ci wait_for_pending_ci"
     ),
     "sandbox_executor.flow.github.forge": "GitForge",
     "sandbox_executor.flow.github.merge": "BranchMerge merge_branch_detailed",
@@ -297,7 +297,7 @@ TABLE_BEFORE_DERIVATION: dict[str, str] = {
     ),
     "sandbox_executor.flow.target_sync": "sync_with_target",
     "sandbox_executor.flow.target_sync_hooks": (
-        "TurnBoundarySyncError at_flow_start at_stage_boundary at_turn_boundary "
+        "TurnBoundarySyncError at_stage_boundary at_turn_boundary "
         "consume_target_merge_notice format_target_merge_notice make_turn_boundary_hook"
     ),
     "sandbox_executor.flow.target_sync_merge": (

@@ -9,14 +9,15 @@ from dataclasses import dataclass
 from functools import partial
 from typing import Any, Protocol
 
+import sandbox_executor.flow.git_refs as git_refs
 from sandbox_executor.event_hub_error_match import is_event_hub_error
 from sandbox_executor.flow.admission_state import BLOCKED_BY_LOCAL_FLOW, BLOCKED_BY_PULL_REQUEST, AdmissionRecord
-from sandbox_executor.flow.git_refs import _read_ledger_rows, _resolve_branch_ref
 from sandbox_executor.flow.github import merge
 from sandbox_executor.flow.pr_changed_files import _pull_request_changed_files
 from sandbox_executor.flow.shallow_wrapper_helpers import lineage_root
 from sandbox_executor.flow.worktree_checkpoints import WorktreeCheckpoint, worktree_checkpoints
 from sandbox_executor.git import run_git
+from sandbox_executor.ledger import read_merged_rows_at_ref
 from sandbox_executor.plan_paths import is_row_of_plan
 from sandbox_executor.redaction import redact_agent_secrets
 from sandbox_executor.ref_names import INTENT_SUFFIX
@@ -68,10 +69,12 @@ class PullRequestRef:
 
 
 def read_plan_touch_set(repo_dir: str, plan_branch: str) -> TouchSet | None:
-    plan_ref = _resolve_branch_ref(repo_dir, plan_branch)
+    plan_ref = git_refs._resolve_branch_ref(repo_dir, plan_branch)
     if not plan_ref:
         return None
-    rows = [row for row in _read_ledger_rows(repo_dir, plan_ref, "plans.jsonl") if is_row_of_plan(row, plan_branch)]
+    # why: the ref is read with the same git runner that resolved it.
+    plan_rows = read_merged_rows_at_ref(repo_dir, plan_ref, "plans.jsonl", git=git_refs.run_git)
+    rows = [row for row in plan_rows if is_row_of_plan(row, plan_branch)]
     return TouchSet.from_row(rows[-1].get("touch_set")) if rows else None
 
 
@@ -249,7 +252,7 @@ def _other_worktrees(repo_dir: str, run_git: GitRunner) -> list[str] | Admission
 
 
 def _plan_branch_still_exists(repo_dir: str, plan_branch: str) -> bool:
-    return _resolve_branch_ref(repo_dir, plan_branch) is not None
+    return git_refs._resolve_branch_ref(repo_dir, plan_branch) is not None
 
 
 def other_checkpoints(

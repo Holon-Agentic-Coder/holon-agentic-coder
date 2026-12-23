@@ -11,7 +11,7 @@ from typing import Any
 import pytest
 from sandbox_executor.flow.github import adapter as adapter_module
 from sandbox_executor.flow.github import adapter_runner
-from sandbox_executor.flow.github.adapter import GitHubAdapter, merge_argv
+from sandbox_executor.flow.github.adapter import CI_CHECK_FIELDS, MERGEABILITY_FIELDS, GitHubAdapter, merge_argv
 from sandbox_executor.flow.github.merge_message import MergeMessage
 
 from tests.gh_write_guard import GhWriteBlockedError
@@ -50,17 +50,25 @@ def _assert_pr_call(call: tuple[list[str], dict[str, Any]], argv: list[str], tim
     ("call", "argv", "timeout"),
     [
         (
-            lambda a: a.ci_checks("42", 12.5),
+            lambda a: a.gh_result(["pr", "checks", "42", "--json", CI_CHECK_FIELDS], 12.5),
             ["gh", "pr", "checks", "42", "--json", "bucket,name,state,event,workflow,link"],
             12.5,
         ),
         (
-            lambda a: a.mergeability("feat"),
+            lambda a: a.gh_result(["pr", "view", "feat", "--json", MERGEABILITY_FIELDS]),
             ["gh", "pr", "view", "feat", "--json", "number,state,mergeable,mergeStateStatus,statusCheckRollup"],
             60,
         ),
-        (lambda a: a.post_review("42", "--approve", "R"), ["gh", "pr", "review", "42", "--approve", "--body", "R"], 60),
-        (lambda a: a.post_comment("42", "R"), ["gh", "pr", "comment", "42", "--body", "R"], 60),
+        (
+            lambda a: a.gh_result(["pr", "review", "42", "--approve", "--body", "R"]),
+            ["gh", "pr", "review", "42", "--approve", "--body", "R"],
+            60,
+        ),
+        (
+            lambda a: a.gh_result(["pr", "comment", "42", "--body", "R"]),
+            ["gh", "pr", "comment", "42", "--body", "R"],
+            60,
+        ),
         (lambda a: a.pr_view_number("feat"), ["gh", "pr", "view", "feat", "--json", "number,title,state"], 60),
     ],
 )
@@ -121,10 +129,10 @@ def test_missing_gh_is_unavailable_and_never_spawns():
     github = gh_adapter(run=run, which=lambda _: None)
     assert github.available is False
     for result in (
-        github.ci_checks("1", 5),
-        github.mergeability("b"),
-        github.post_review("1", "--comment", "r"),
-        github.post_comment("1", "r"),
+        github.gh_result(["pr", "checks", "1", "--json", CI_CHECK_FIELDS], 5),
+        github.gh_result(["pr", "view", "b", "--json", MERGEABILITY_FIELDS]),
+        github.gh_result(["pr", "review", "1", "--comment", "--body", "r"]),
+        github.gh_result(["pr", "comment", "1", "--body", "r"]),
         github.open_or_update("b", "main", "t", "b")[2],
     ):
         assert (result.available, result.ok, result.returncode) == (False, False, 127)
@@ -133,14 +141,15 @@ def test_missing_gh_is_unavailable_and_never_spawns():
 
 @pytest.mark.parametrize("exc", [OSError(f"exec failed {TOKEN}"), subprocess.TimeoutExpired(["gh", TOKEN], 60)])
 def test_spawn_failures_become_redacted_127_results(exc):
-    result = gh_adapter(run=RecordingRun(exc)).post_review("1", "--comment", "r")
+    result = gh_adapter(run=RecordingRun(exc)).gh_result(["pr", "review", "1", "--comment", "--body", "r"])
     assert (result.returncode, result.ok) == (127, False)
     assert result.error and TOKEN not in result.error and TOKEN not in result.stderr
 
 
 def test_stderr_and_output_are_redacted_while_json_stdout_is_byte_identical():
     payload = json.dumps([{"name": "ci", "link": f"https://x/{TOKEN}"}])
-    result = gh_adapter(run=RecordingRun((1, payload, f"bad token {TOKEN}"))).ci_checks("1", 5)
+    github = gh_adapter(run=RecordingRun((1, payload, f"bad token {TOKEN}")))
+    result = github.gh_result(["pr", "checks", "1", "--json", CI_CHECK_FIELDS], 5)
     assert result.stdout == payload
     assert TOKEN not in result.stderr
     assert TOKEN not in result.output
@@ -262,8 +271,8 @@ def test_merge_argv_refuses_an_attributed_or_blank_message(flag, message, fragme
 @pytest.mark.parametrize(
     "write",
     [
-        lambda a: a.post_review("1", "--approve", "report"),
-        lambda a: a.post_comment("1", "report"),
+        lambda a: a.gh_result(["pr", "review", "1", "--approve", "--body", "report"]),
+        lambda a: a.gh_result(["pr", "comment", "1", "--body", "report"]),
         lambda a: a.gh(merge_argv(1, "--merge", "abc", MESSAGE)),
     ],
 )
@@ -297,7 +306,7 @@ def test_global_subprocess_and_which_patches_still_intercept(monkeypatch):
     monkeypatch.setattr("shutil.which", lambda _: "/patched/gh")
     github = GitHubAdapter("/repo")
     assert github.available is True
-    github.ci_checks("1", 5)
+    github.gh_result(["pr", "checks", "1", "--json", CI_CHECK_FIELDS], 5)
     assert run.calls[0][0][:3] == ["gh", "pr", "checks"]
 
 

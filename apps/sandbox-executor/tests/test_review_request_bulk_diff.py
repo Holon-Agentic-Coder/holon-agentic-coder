@@ -4,7 +4,6 @@ from pathlib import Path
 
 import pytest
 from sandbox_executor.flow import FlowContext
-from sandbox_executor.flow.review.delta_review_git import DeltaRepo
 from sandbox_executor.flow.review.delta_review_mode import SCOPED, ReviewMode
 from sandbox_executor.flow.review.delta_review_request import build_delta_request
 from sandbox_executor.git import EMPTY_DIFF_EXCLUDES, run_git
@@ -182,7 +181,7 @@ def test_delta_request_returns_a_small_diff_unchanged(repo):
     request = _delta_request(repo, base, head, (APP,))
 
     raw = run_git(["diff", "--no-renames", base, head], cwd=str(repo), check=True).stdout
-    assert request.diff_text == raw == DeltaRepo(str(repo)).diff(base, head, (APP,))
+    assert request.diff_text == raw
 
 
 def test_delta_request_summarises_a_bulk_deletion(repo):
@@ -194,7 +193,7 @@ def test_delta_request_summarises_a_bulk_deletion(repo):
 
     request = _delta_request(repo, base, head, (APP, "vendor/bulk"))
 
-    raw = DeltaRepo(str(repo)).diff(base, head, (APP, "vendor/bulk"))
+    raw = run_git(["diff", "--no-renames", base, head, "--", APP, "vendor/bulk"], cwd=str(repo), check=True).stdout
     assert request.diff_text == bound_review_diff(raw) != raw
     assert "bulk-content-" not in request.diff_text and "+line 3 changed\n" in request.diff_text
     assert "vendor/bulk/: 30 deleted files" in request.diff_text

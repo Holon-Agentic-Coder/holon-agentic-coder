@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import json
 from collections.abc import Iterable
 from dataclasses import dataclass
+from itertools import batched
 from typing import Any
 
 from sandbox_executor.flow.git_refs import (
@@ -10,10 +12,15 @@ from sandbox_executor.flow.git_refs import (
     _branch_prefix_refspec,
     _fetch_refspecs_error,
 )
+from sandbox_executor.git import run_git
 from sandbox_executor.ledger import read_merged_rows_at_ref
+from sandbox_executor.ledger.fragments import LEDGER_DIR_REL, pending_rel_dir
 from sandbox_executor.plan_paths import bare_branch
+from sandbox_executor.ref_names import INTENT_SUFFIX, execution_id_of
 
 SUB_INTENT_FIELD = "sub_intent"
+_INTENTS_LEDGER = "intents.jsonl"
+_REFS_PER_SEARCH = 500
 
 
 class SubIntentLookupError(RuntimeError):
@@ -50,10 +57,27 @@ def fetch_child_branches(repo_dir: str, plan_branch: str) -> None:
 
 def list_sub_intent_records(repo_dir: str, plan_branches: Iterable[str]) -> list[SubIntentRecord]:
     records = (
-        recorded_sub_intent(read_merged_rows_at_ref(repo_dir, f"{ORIGIN_REF_PREFIX}{branch}", "intents.jsonl"), branch)
+        recorded_sub_intent(read_merged_rows_at_ref(repo_dir, f"{ORIGIN_REF_PREFIX}{branch}", _INTENTS_LEDGER), branch)
         for branch in sorted(plan_branches)
     )
     return [record for record in records if record is not None]
+
+
+def _known_plan_and_execution_refs(repo_dir: str) -> list[str]:
+    listed = run_git(["for-each-ref", "--format=%(refname)", ORIGIN_REF_PREFIX], cwd=repo_dir, check=False)
+    refs = listed.stdout.splitlines() if listed.returncode == 0 else []
+    return [ref for ref in refs if ref.endswith(INTENT_SUFFIX) and execution_id_of(ref).startswith(("P-", "E-"))]
+
+
+def list_known_sub_intents(repo_dir: str) -> list[SubIntentRecord]:
+    ledgers = [f":(top){LEDGER_DIR_REL}/{_INTENTS_LEDGER}", f":(top){pending_rel_dir(_INTENTS_LEDGER)}"]
+    matching: set[str] = set()
+    # why: reading every ledger costs several git calls per branch, and few branches in a repository record a sub-intent
+    for refs in batched(_known_plan_and_execution_refs(repo_dir), _REFS_PER_SEARCH, strict=False):
+        search = ["grep", "-l", "-F", "-e", json.dumps(SUB_INTENT_FIELD), *refs, "--", *ledgers]
+        found = run_git(search, cwd=repo_dir, check=False).stdout.splitlines()
+        matching |= {line.partition(":")[0].removeprefix(ORIGIN_REF_PREFIX) for line in found}
+    return list_sub_intent_records(repo_dir, matching)
 
 
 def item_sub_intent(item: dict[str, Any], index: int) -> dict[str, str]:

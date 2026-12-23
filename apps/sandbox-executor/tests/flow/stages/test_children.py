@@ -30,7 +30,6 @@ from tests.flow.decomposition_fakes import (
     child_branch,
     decomposed_flow,
     halted_review,
-    merge_children_without_parent_sync,
     name_children_without_origin,
 )
 from tests.flow.helpers import SUB_INTENT_LIST, BudgetRoleAgents, _budget_context, _git
@@ -368,7 +367,7 @@ class TestChildLoopWithStubbedPipelines:
         base = {"execution_id": "E-1", "execution_branch": "I-1-parent/P-2-agent-model/E-3-agent-model/_"}
         with pytest.MonkeyPatch.context() as mp:
             name_children_without_origin(mp)
-            merge_children_without_parent_sync(mp)
+            mp.setattr("sandbox_executor.flow.stages.children._sync_and_retest_child", lambda *_a: UNSYNCED_GATE)
             mp.setattr(PipelineEngine, "run", fake_run)
             mp.setattr(
                 "sandbox_executor.flow.stages.children.merge_child_pr", lambda *_a, **_k: MergeResult(True, "m1")
@@ -516,7 +515,7 @@ class TestChildLoopWithStubbedPipelines:
         )
         with pytest.MonkeyPatch.context() as mp:
             name_children_without_origin(mp)
-            merge_children_without_parent_sync(mp)
+            mp.setattr("sandbox_executor.flow.stages.children._sync_and_retest_child", lambda *_a: UNSYNCED_GATE)
             mp.setattr("sandbox_executor.flow.stages.children.merge_child_pr", merge)
             mp.setattr(PipelineEngine, "run", lambda _self, *_a, **_k: self._READY)
             mp.setattr("sandbox_executor.flow.stages.children.save_checkpoint", lambda *_a, **_k: None)

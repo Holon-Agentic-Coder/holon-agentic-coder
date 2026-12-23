@@ -16,7 +16,7 @@ from sandbox_executor.flow.child_progress import (
 from sandbox_executor.flow.github.merge import MergeResult
 from sandbox_executor.flow.stages.children import _build_child_intent, resume_children
 
-from tests.flow.decomposition_fakes import halted_review, merge_children_without_parent_sync
+from tests.flow.decomposition_fakes import UNSYNCED_GATE, halted_review
 from tests.test_base_ci_gate import FAILED_CHECKS, GREEN_CHECKS, PENDING_CHECKS, FakeBase
 
 _READY: dict[str, StageResult] = {
@@ -125,7 +125,7 @@ def _resume_with_fake_base(
         mp.setattr(f"{stages}._sync_sub_intent_plan_branch", lambda *_a, **_k: None)
         mp.setattr(f"{stages}._fetch_refspecs_error", lambda *_a, **_k: None)
         mp.setattr(f"{stages}.save_checkpoint", lambda *_a, **_k: None)
-        merge_children_without_parent_sync(mp)
+        mp.setattr(f"{stages}._sync_and_retest_child", lambda *_a, **_k: UNSYNCED_GATE)
         mp.setattr(f"{stages}.merge_child_pr", lambda *_a, **_k: MergeResult(True, "m2"))
         mp.setattr(
             f"{stages}.integrate_children",

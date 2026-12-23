@@ -18,7 +18,7 @@ from sandbox_executor.flow.stages.children import resume_children
 from sandbox_executor.flow.stages.plan_scope_guard import _out_of_scope_touch_set_paths
 from sandbox_executor.flow.stages.touch_set_guard import TOUCH_SET_VIOLATION
 
-from tests.flow.decomposition_fakes import merge_children_without_parent_sync
+from tests.flow.decomposition_fakes import UNSYNCED_GATE
 
 CHILD_SLUG = "child"
 PARENT_SLUG = "parent"
@@ -154,7 +154,7 @@ def test_an_amended_resume_recovers_a_sub_intent_halted_on_out_of_touch_set_test
         mp.setattr(f"{stages}._fetch_refspecs_error", lambda *_args, **_kwargs: None)
         mp.setattr(f"{stages}.check_child_plan_base_ci", lambda *_args, **_kwargs: None)
         mp.setattr(f"{stages}.save_checkpoint", lambda *_args, **_kwargs: None)
-        merge_children_without_parent_sync(mp)
+        mp.setattr(f"{stages}._sync_and_retest_child", lambda *_args, **_kwargs: UNSYNCED_GATE)
         mp.setattr(f"{stages}.merge_child_pr", lambda *_args, **_kwargs: MergeResult(True, "m1"))
 
         mp.setattr(

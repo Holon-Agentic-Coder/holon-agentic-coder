@@ -34,16 +34,10 @@ def name_children_without_origin(monkeypatch: pytest.MonkeyPatch, epoch: int = 1
     monkeypatch.setattr("sandbox_executor.flow.stages.decomposition.time.time", lambda: float(epoch))
 
 
-def _no_forge(args: list[str], _cwd: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.CompletedProcess(["gh", *args], 1, "", "this test has no forge")
-
-
-UNSYNCED_GATE = _ParentSyncGate(None, _no_forge)
-
-
 # why: a stubbed merge has no repository and no pull request behind the child for the parent sync to work on
-def merge_children_without_parent_sync(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("sandbox_executor.flow.stages.children._sync_and_retest_child", lambda *_a: UNSYNCED_GATE)
+UNSYNCED_GATE = _ParentSyncGate(
+    None, lambda args, _cwd: subprocess.CompletedProcess(["gh", *args], 1, "", "this test has no forge")
+)
 
 
 def push_commit(origin: Path, branch: str, files: dict[str, str], base: str | None = None) -> str:

@@ -33,6 +33,7 @@ from sandbox_executor.turns import AuthoringOutcome, TurnResult, run_turn
 ARGUMENT_LIST_TOO_LONG = os.strerror(errno.E2BIG)
 OVERSIZED_PROMPT = "Resolve the conflict in `café.py`.\n" * 5000 + "END OF PROMPT"
 STDIN_RUNNERS = {"pi", "claude", "codex", "opencode"}
+PROMPT_FILE_PATTERN = "resolver_prompt-*"
 
 DISPOSITIONS = [{"id": "FIND-001", "disposition": "applied", "rejection_reason": None}]
 RECORDER_SOURCE = """
@@ -75,10 +76,6 @@ def stubbed_credentials(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("ANTHROPIC_API_KEY", "dummy")
 
 
-def _prompt_files(prompt_dir: Path) -> list[Path]:
-    return sorted(prompt_dir.glob("resolver_prompt-*"))
-
-
 def _route_naming_runner() -> Any:
     return SimpleNamespace(
         uses_stdin=True,
@@ -91,12 +88,11 @@ def _refuse_to_start(*_args: Any, **_kwargs: Any) -> None:
     raise OSError(errno.E2BIG, ARGUMENT_LIST_TOO_LONG, "agent")
 
 
-def _refused_turn() -> TurnResult:
-    return run_turn(["agent", "prompt"], popen_factory=_refuse_to_start)
+refused_run_turn = functools.partial(run_turn, popen_factory=_refuse_to_start)
 
 
 def test_a_refused_start_records_the_operating_system_error() -> None:
-    result = _refused_turn()
+    result = refused_run_turn(["agent", "prompt"])
 
     assert result.returncode == 127
     assert result.stderr.startswith("Failed to start agent: ")
@@ -137,12 +133,12 @@ def test_the_prompt_file_is_private_and_lives_as_long_as_the_context(
 ) -> None:
     monkeypatch.chdir(worktree)
     with delivered_prompt(get_runner(runner_name), "model", OVERSIZED_PROMPT):
-        (prompt_file,) = _prompt_files(prompt_dir)
+        (prompt_file,) = prompt_dir.glob(PROMPT_FILE_PATTERN)
         assert prompt_file.read_text(encoding="utf-8") == OVERSIZED_PROMPT
         assert stat.S_IMODE(prompt_file.stat().st_mode) == 0o600
         assert list(worktree.iterdir()) == []
 
-    assert _prompt_files(prompt_dir) == []
+    assert list(prompt_dir.glob(PROMPT_FILE_PATTERN)) == []
 
 
 @every_runner
@@ -153,10 +149,10 @@ def test_the_prompt_file_is_removed_when_the_turn_raises(
         pytest.raises(RuntimeError, match="turn crashed"),
         delivered_prompt(get_runner(runner_name), "model", OVERSIZED_PROMPT),
     ):
-        assert len(_prompt_files(prompt_dir)) == 1
+        assert len(list(prompt_dir.glob(PROMPT_FILE_PATTERN))) == 1
         raise RuntimeError("turn crashed")
 
-    assert _prompt_files(prompt_dir) == []
+    assert list(prompt_dir.glob(PROMPT_FILE_PATTERN)) == []
 
 
 @every_runner
@@ -165,7 +161,7 @@ def test_the_prompt_file_reaches_the_agent_by_its_own_route(
 ) -> None:
     with delivered_prompt(get_runner(runner_name), "model", OVERSIZED_PROMPT) as delivery:
         assert delivery is not None
-        (prompt_file,) = _prompt_files(prompt_dir)
+        (prompt_file,) = prompt_dir.glob(PROMPT_FILE_PATTERN)
         file_references = [entry for entry in delivery.cmd if entry.startswith("@")]
         if runner_name in STDIN_RUNNERS:
             assert delivery.run_turn_kwargs == {"stdin_file": str(prompt_file)}
@@ -197,7 +193,7 @@ def test_a_small_prompt_keeps_the_command_of_the_runner(runner_name: str, prompt
         assert delivery is not None
         assert delivery.cmd == runner.build_command("small prompt", "model")
         assert delivery.run_turn_kwargs == {}
-        assert _prompt_files(prompt_dir) == []
+        assert list(prompt_dir.glob(PROMPT_FILE_PATTERN)) == []
 
 
 @pytest.mark.parametrize("prompt", ["small prompt", OVERSIZED_PROMPT], ids=["small", "oversized"])
@@ -207,7 +203,7 @@ def test_a_runner_with_only_compose_cmd_keeps_its_command(prompt: str, prompt_di
         assert delivery is not None
         assert delivery.cmd == ["composed", "model", prompt]
         assert delivery.run_turn_kwargs == {}
-        assert _prompt_files(prompt_dir) == []
+        assert list(prompt_dir.glob(PROMPT_FILE_PATTERN)) == []
 
 
 @pytest.mark.parametrize("prompt", ["small prompt", OVERSIZED_PROMPT], ids=["small", "oversized"])
@@ -224,7 +220,7 @@ def test_missing_credentials_refuse_an_oversized_prompt_and_leave_no_file(
     with pytest.raises(CliRefusal), delivered_prompt(get_runner("codex"), "model", OVERSIZED_PROMPT):
         pytest.fail("the turn must not start without credentials")
 
-    assert _prompt_files(prompt_dir) == []
+    assert list(prompt_dir.glob(PROMPT_FILE_PATTERN)) == []
 
 
 class _AgentRecorder:
@@ -253,28 +249,26 @@ def recorder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stubbed_credential
     return agent_recorder
 
 
-def _run_stage_four_resolver(worktree: Path, dispositions_dir: Path, runner_name: str) -> list[dict[str, Any]]:
-    return review_loop_resolver._run_resolver_agent(
-        str(worktree), runner_name, "model", OVERSIZED_PROMPT, str(dispositions_dir / "dispositions.json")
-    )
-
-
 @every_runner
 def test_the_conflict_resolver_agent_reads_an_oversized_prompt(
     runner_name: str, recorder: _AgentRecorder, prompt_dir: Path, worktree: Path
 ) -> None:
     assert conflict_resolver.run_agent_turn(str(worktree), runner_name, "model", OVERSIZED_PROMPT) is None
     assert recorder.received_prompts() == [OVERSIZED_PROMPT]
-    assert _prompt_files(prompt_dir) == []
+    assert list(prompt_dir.glob(PROMPT_FILE_PATTERN)) == []
 
 
 @every_runner
 def test_the_stage_four_resolver_agent_reads_an_oversized_prompt(
     runner_name: str, recorder: _AgentRecorder, prompt_dir: Path, worktree: Path
 ) -> None:
-    assert _run_stage_four_resolver(worktree, recorder.directory, runner_name) == DISPOSITIONS
+    dispositions = review_loop_resolver._run_resolver_agent(
+        str(worktree), runner_name, "model", OVERSIZED_PROMPT, str(recorder.directory / "dispositions.json")
+    )
+
+    assert dispositions == DISPOSITIONS
     assert recorder.received_prompts() == [OVERSIZED_PROMPT]
-    assert _prompt_files(prompt_dir) == []
+    assert list(prompt_dir.glob(PROMPT_FILE_PATTERN)) == []
 
 
 @every_runner
@@ -283,9 +277,13 @@ def test_a_network_retry_reads_the_full_prompt_again(
 ) -> None:
     recorder.failing_turns = 1
 
-    assert _run_stage_four_resolver(worktree, recorder.directory, runner_name) == DISPOSITIONS
+    dispositions = review_loop_resolver._run_resolver_agent(
+        str(worktree), runner_name, "model", OVERSIZED_PROMPT, str(recorder.directory / "dispositions.json")
+    )
+
+    assert dispositions == DISPOSITIONS
     assert recorder.received_prompts() == [OVERSIZED_PROMPT, OVERSIZED_PROMPT]
-    assert _prompt_files(prompt_dir) == []
+    assert list(prompt_dir.glob(PROMPT_FILE_PATTERN)) == []
 
 
 def _conflict_resolver_failure(monkeypatch: pytest.MonkeyPatch, worktree: Path, turn: Callable[..., Any]) -> str:
@@ -311,9 +309,7 @@ def _stage_four_resolver_failure(
 def test_the_conflict_resolver_names_why_the_agent_could_not_start(
     monkeypatch: pytest.MonkeyPatch, worktree: Path
 ) -> None:
-    refused_turn = functools.partial(run_turn, popen_factory=_refuse_to_start)
-
-    reason = _conflict_resolver_failure(monkeypatch, worktree, refused_turn)
+    reason = _conflict_resolver_failure(monkeypatch, worktree, refused_run_turn)
 
     assert reason == f"agent turn exited with code 127 ({ARGUMENT_LIST_TOO_LONG})"
 
@@ -321,9 +317,7 @@ def test_the_conflict_resolver_names_why_the_agent_could_not_start(
 def test_the_stage_four_resolver_names_why_the_agent_could_not_start(
     monkeypatch: pytest.MonkeyPatch, worktree: Path
 ) -> None:
-    refused_turn = functools.partial(run_turn, popen_factory=_refuse_to_start)
-
-    error = _stage_four_resolver_failure(monkeypatch, worktree, refused_turn)
+    error = _stage_four_resolver_failure(monkeypatch, worktree, refused_run_turn)
 
     assert str(error) == f"Resolver agent exited with code 127 ({ARGUMENT_LIST_TOO_LONG}) after 0s"
     assert error.quota_stop is None
@@ -333,25 +327,27 @@ def test_the_stage_four_resolver_names_why_the_agent_could_not_start(
 def test_a_result_without_the_start_error_field_keeps_the_plain_exit_code(
     monkeypatch: pytest.MonkeyPatch, worktree: Path
 ) -> None:
-    def older_result(*_args: Any, **_kwargs: Any) -> SimpleNamespace:
-        return SimpleNamespace(returncode=127, stdout="", stderr="command not found")
+    older_result = SimpleNamespace(returncode=127, stdout="", stderr="command not found")
+    conflict_reason = _conflict_resolver_failure(monkeypatch, worktree, lambda *_a, **_kw: older_result)
+    stage_four_error = _stage_four_resolver_failure(monkeypatch, worktree, lambda *_a, **_kw: older_result)
 
-    assert _conflict_resolver_failure(monkeypatch, worktree, older_result) == "agent turn exited with code 127"
-    stage_four_error = _stage_four_resolver_failure(monkeypatch, worktree, older_result)
+    assert conflict_reason == "agent turn exited with code 127"
     assert str(stage_four_error) == "Resolver agent exited with code 127 after 0s"
 
 
 def test_the_execution_summary_names_why_the_agent_could_not_start() -> None:
-    status, summary, breach, _reason = classify_execution_outcome(AuthoringOutcome(turns=[_refused_turn()]))
+    status, summary, breach, _reason = classify_execution_outcome(
+        AuthoringOutcome(turns=[refused_run_turn(["agent", "prompt"])])
+    )
 
-    assert execution_failure_cause(_refused_turn(), datetime.now(UTC)) == ARGUMENT_LIST_TOO_LONG
+    assert execution_failure_cause(refused_run_turn(["agent", "prompt"]), datetime.now(UTC)) == ARGUMENT_LIST_TOO_LONG
     assert (status, breach) == ("failure", None)
     assert summary == f"Plan execution failed with exit code 127 ({ARGUMENT_LIST_TOO_LONG})"
 
 
 def test_the_plan_failure_detail_names_why_the_agent_could_not_start(tmp_path: Path) -> None:
     ctx: Any = SimpleNamespace(repo_dir=str(tmp_path), plan_md_rel="plans/P-1.md")
-    outcome = AuthoringOutcome(turns=[_refused_turn()])
+    outcome = AuthoringOutcome(turns=[refused_run_turn(["agent", "prompt"])])
     with pytest.raises(SystemExit) as exit_info:
         planner_run._fail_on_outcome_errors(
             ctx, outcome, "", StageTimer("plan", 90), run_cmd_fn=lambda *_a, **_kw: pytest.fail("no command is due")
@@ -366,11 +362,11 @@ def test_the_plan_failure_detail_names_why_the_agent_could_not_start(tmp_path: P
 def test_a_usable_plan_is_kept_when_the_last_turn_could_not_start() -> None:
     usable_report = ArtefactReport("plans/P-1.md", PLAN_SPEC, exists=True, size=PLAN_SPEC.size_floor)
 
-    assert _quota_stop_of(AuthoringOutcome(turns=[_refused_turn()], report=usable_report)) is None
+    assert _quota_stop_of(AuthoringOutcome(turns=[refused_run_turn(["agent", "prompt"])], report=usable_report)) is None
 
 
 def test_the_reviewer_reason_names_why_the_agent_could_not_start() -> None:
-    assert ARGUMENT_LIST_TOO_LONG in missing_report_reason(_refused_turn())
+    assert ARGUMENT_LIST_TOO_LONG in missing_report_reason(refused_run_turn(["agent", "prompt"]))
 
 
 @pytest.mark.parametrize(

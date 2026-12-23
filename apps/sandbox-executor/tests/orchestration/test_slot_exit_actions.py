@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from dataclasses import dataclass, field, replace
+import json
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any, cast
 
@@ -10,6 +11,7 @@ from sandbox_executor.orchestration.flow_exit import classify_flow_exit
 from sandbox_executor.orchestration.github_budget import GitHubRequestBudget
 from sandbox_executor.orchestration.launch_ledger import LaunchLedger
 from sandbox_executor.orchestration.slot_card_moves import SlotCardMoves
+from sandbox_executor.orchestration.slot_card_parking import DEFAULT_CARD_MAX_ATTEMPTS, STAGE_CARD_PARKED
 from sandbox_executor.orchestration.slot_exit_actions import FinishedFlow, SlotExitActions
 from sandbox_executor.orchestration.slot_lifecycle import OUTCOME_ADVANCED, OUTCOME_STOPPED, STAGE_VERIFY, StageRecord
 from sandbox_executor.orchestration.slot_model_jobs import REASON_TIMED_OUT
@@ -17,12 +19,15 @@ from sandbox_executor.orchestration.slot_post_merge import PostMergeRunner
 from sandbox_executor.orchestration.slot_resume import (
     RESUME_QUEUED,
     SLOT_RESUMES_FILE,
+    ResumeRecord,
     SlotResumes,
     read_resume_records,
+    write_resume_records,
 )
 from sandbox_executor.orchestration.slot_stage_runner import STAGE_LOG_FILE, CardStages, StageExitHooks, StageLog
+from sandbox_executor.orchestration.slot_status import WaitingEntry
 from sandbox_executor.orchestration.slot_table import SlotRow
-from sandbox_executor.orchestration.work_queue import WorkEntry
+from sandbox_executor.orchestration.work_queue import RESUME_PICK_CLASS, WorkEntry
 from tests.orchestration.slot_rigs import LEDGER_FILE, SLOT_A, RecordingMover
 
 _CARD = "4242"
@@ -30,6 +35,8 @@ _NOW = 1_000.0
 _VERIFIED = StageRecord(SLOT_A.slot_id, _CARD, STAGE_VERIFY, SLOT_A.agent, SLOT_A.model, OUTCOME_ADVANCED)
 _NOTHING_HAPPENED: tuple[int, list[Any], list[Any]] = (0, [], [])
 _PARKED_ONCE: tuple[int, list[Any], list[Any]] = (1, [(_CARD, COLUMN_READY)], [])
+_CARD_ENTRY = WorkEntry("7", "launch_ready", ("pkg/a.py",))
+_QUEUED = ResumeRecord("slot-1", ("pkg/a.py",), 2, "tests failed", RESUME_QUEUED)
 
 
 @dataclass
@@ -125,3 +132,80 @@ def test_a_halted_card_flow_with_resumes_wired_is_queued_under_its_card_until_it
     assert rig.effects() == _NOTHING_HAPPENED
     assert rig.settle("ready") is None
     assert read_resume_records(tmp_path / SLOT_RESUMES_FILE) == {}
+
+
+def test_resume_records_survive_a_round_trip_and_ignore_fields_added_later(tmp_path: Path) -> None:
+    path = tmp_path / "state" / SLOT_RESUMES_FILE
+    assert read_resume_records(path) == {}
+    write_resume_records(path, {"7": _QUEUED})
+    assert read_resume_records(path) == {"7": _QUEUED}
+    assert [written.name for written in path.parent.iterdir()] == [SLOT_RESUMES_FILE]
+    path.write_text(json.dumps({"7": {**asdict(_QUEUED), "added_later": 1}}), encoding="utf-8")
+    assert read_resume_records(path) == {"7": _QUEUED}
+
+
+@pytest.mark.parametrize(
+    "unreadable",
+    [
+        b"\xff\xfe not text",
+        b"{not json",
+        b"[]",
+        json.dumps({"7": {**asdict(_QUEUED), "resumes": "2"}}).encode(),
+        json.dumps({"7": {**asdict(_QUEUED), "state": "running"}}).encode(),
+        json.dumps({"7": {**asdict(_QUEUED), "files": "pkg/a.py"}}).encode(),
+        json.dumps({"resume:slot-1": asdict(_QUEUED)}).encode(),
+    ],
+    ids=["not_text", "not_json", "not_an_object", "count_type", "unknown_state", "files_type", "not_a_card_id"],
+)
+def test_an_unreadable_resume_file_or_record_loads_as_no_resumes(tmp_path: Path, unreadable: bytes) -> None:
+    path = tmp_path / SLOT_RESUMES_FILE
+    path.write_bytes(unreadable)
+    assert read_resume_records(path) == {}
+
+
+def _resumes(state_dir: Path, mover: RecordingMover, *, card_launches_wired: bool = True) -> SlotResumes:
+    ledger = LaunchLedger(state_dir / LEDGER_FILE)
+    budget = GitHubRequestBudget(read_json=lambda key: None, remaining_calls=lambda: 10_000)
+    card_stages = CardStages(StageLog(state_dir / STAGE_LOG_FILE), ledger, SlotCardMoves(mover, budget, ledger))
+    return SlotResumes(state_dir, card_stages, card_launches_wired)
+
+
+def test_the_resume_count_rises_per_halt_and_the_halt_after_the_cap_parks_with_its_cause(tmp_path: Path) -> None:
+    mover = RecordingMover()
+    resumes = _resumes(tmp_path, mover)
+    for halt in range(1, DEFAULT_CARD_MAX_ATTEMPTS + 1):
+        assert resumes.halted(SLOT_A.slot_id, SLOT_A, _CARD_ENTRY, f"halt {halt}", float(halt))
+        assert resumes.queued_for(SLOT_A.slot_id) == WorkEntry("7", RESUME_PICK_CLASS, ("pkg/a.py",))
+        assert resumes.queued_for("slot-b") is None
+        assert read_resume_records(tmp_path / SLOT_RESUMES_FILE)["7"].resumes == halt
+        resumes.card_launched("7")
+        assert resumes.queued_for(SLOT_A.slot_id) is None
+        assert resumes.waiting_rows() == ()
+    assert mover.calls == []
+    assert resumes.halted(SLOT_A.slot_id, SLOT_A, _CARD_ENTRY, "the last halt", 9.0)
+    assert resumes.queued_for(SLOT_A.slot_id) is None
+    assert mover.calls == [("7", COLUMN_READY)]
+    park_rows = [row for row in StageLog(tmp_path / STAGE_LOG_FILE).rows() if row["stage"] == STAGE_CARD_PARKED]
+    assert [(row["card_id"], row["agent"], row["detail"]) for row in park_rows] == [
+        ("7", SLOT_A.agent, "the last halt")
+    ]
+    assert resumes.waiting_rows() == (WaitingEntry("7", RESUME_PICK_CLASS, "resume parked; the last halt"),)
+
+
+def test_a_halted_flow_without_a_card_is_parked_instead_of_queued(tmp_path: Path) -> None:
+    resumes = _resumes(tmp_path, RecordingMover())
+    cardless = WorkEntry(f"acceptance:{SLOT_A.slot_id}", "unmet_acceptance")
+    assert resumes.halted(SLOT_A.slot_id, SLOT_A, cardless, "halt", 1.0)
+    assert [row["slot_id"] for row in LaunchLedger(tmp_path / LEDGER_FILE).rows() if row["kind"] == "notify"] == [
+        SLOT_A.slot_id
+    ]
+    assert not (tmp_path / SLOT_RESUMES_FILE).exists()
+
+
+def test_without_card_launches_wired_a_halt_is_left_to_the_plain_resume_entry(tmp_path: Path) -> None:
+    write_resume_records(tmp_path / SLOT_RESUMES_FILE, {"7": _QUEUED})
+    resumes = _resumes(tmp_path, RecordingMover(), card_launches_wired=False)
+    assert not resumes.halted(SLOT_A.slot_id, SLOT_A, _CARD_ENTRY, "halt", 1.0)
+    assert resumes.queued_for("slot-1") is None
+    assert resumes.waiting_rows() == ()
+    assert read_resume_records(tmp_path / SLOT_RESUMES_FILE) == {"7": _QUEUED}

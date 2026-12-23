@@ -1,38 +1,53 @@
 from __future__ import annotations
 
 import json
-from dataclasses import asdict
+import os
+from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
+from types import SimpleNamespace
+from typing import IO, Any
 
 import pytest
 from sandbox_executor.cli import build_parser
 from sandbox_executor.cli.commands._flow_terminal import state_file_path
 from sandbox_executor.flow.checkpoint_discovery import get_default_checkpoint_path
-from sandbox_executor.orchestration.card_moves import COLUMN_READY
-from sandbox_executor.orchestration.flow_exit import LaunchedFlowState, slot_state_path
-from sandbox_executor.orchestration.github_budget import GitHubRequestBudget
-from sandbox_executor.orchestration.launch_ledger import LaunchLedger
-from sandbox_executor.orchestration.slot_card_moves import SlotCardMoves
-from sandbox_executor.orchestration.slot_card_parking import DEFAULT_CARD_MAX_ATTEMPTS, STAGE_CARD_PARKED
+from sandbox_executor.orchestration.card_moves import COLUMN_IN_PROGRESS, COLUMN_READY
+from sandbox_executor.orchestration.flow_exit import LAUNCHED, LaunchedFlowState, launch_record_path, slot_state_path
+from sandbox_executor.orchestration.host_limits import HostReading
+from sandbox_executor.orchestration.launch_ledger import LAUNCH_ROW, LAUNCHED_OUTCOME
+from sandbox_executor.orchestration.slot_card_launcher import LAUNCH_INTENTS_DIR, CardFlowLauncher, FlowTarget
+from sandbox_executor.orchestration.slot_card_parking import (
+    DEFAULT_CARD_MAX_ATTEMPTS,
+    STAGE_CARD_PARKED,
+    CardFailure,
+    SlotCardParking,
+)
+from sandbox_executor.orchestration.slot_gate import close_slots
+from sandbox_executor.orchestration.slot_lifecycle import OUTCOME_STOPPED, STAGE_LAUNCH
+from sandbox_executor.orchestration.slot_model_jobs import JobResult, ModelJobDispatcher
+from sandbox_executor.orchestration.slot_orchestrator import OrchestratorSeams, SlotOrchestrator
 from sandbox_executor.orchestration.slot_resume import (
-    RESUME_QUEUED,
+    RESUME_IDLE,
     SLOT_RESUMES_FILE,
-    ResumeRecord,
-    SlotResumes,
     checkpoint_beside,
     read_resume_records,
     resume_argv,
     resume_checkpoint_or_refusal,
-    write_resume_records,
 )
-from sandbox_executor.orchestration.slot_stage_runner import STAGE_LOG_FILE, CardStages, StageLog
-from sandbox_executor.orchestration.slot_status import WaitingEntry
-from sandbox_executor.orchestration.work_queue import RESUME_PICK_CLASS, WorkEntry
-from tests.orchestration.slot_rigs import LEDGER_FILE, SLOT_A, RecordingMover
+from sandbox_executor.orchestration.slot_stage_runner import SlotStageRunner
+from sandbox_executor.orchestration.work_queue import RESUME_PICK_CLASS
+from tests.orchestration.slot_rigs import SLOT_A, RecordingMover, SlotRig, card_moves_to
 
 _SLUG = "slot-1-c7"
-_CARD_ENTRY = WorkEntry("7", "launch_ready", ("pkg/a.py",))
-_QUEUED = ResumeRecord("slot-1", ("pkg/a.py",), 2, "tests failed", RESUME_QUEUED)
+_CARD = "42"
+_SLOT = "slot-1"
+_FLOW_SLUG = "slot-1-c42"
+_READY_CARD: dict[str, object] = {"entry_id": _CARD, "files": ["pkg/a.py"], "launch_ready": True}
+_AGENT_AND_MODEL = ("--agent", "agent-1", "--model", "model-1")
+_HOST_FREE = HostReading(cpu_load=0.5, free_memory_mb=8_192.0)
+_HOST_OVER_ITS_LIMIT = HostReading(cpu_load=64.0, free_memory_mb=8_192.0)
+_WAITING_FOR_ITS_SLOT = f"resume 1 of {DEFAULT_CARD_MAX_ATTEMPTS} waiting for slot {_SLOT}"
 
 
 @pytest.mark.parametrize("slug", [_SLUG, "slot.1/c 7", "---"])
@@ -67,19 +82,8 @@ def test_a_resume_is_refused_with_the_slot_or_the_missing_file_named(tmp_path: P
 
 def test_the_resume_command_is_read_back_by_the_flow_parser_without_issue_or_coverage() -> None:
     argv = resume_argv(SLOT_A, Path("launch-copy.json"), Path("checkpoint.json"), Path("worktree"))
-    assert argv == [
-        "holon",
-        "flow",
-        "launch-copy.json",
-        "--checkpoint",
-        "checkpoint.json",
-        "--agent",
-        SLOT_A.agent,
-        "--model",
-        SLOT_A.model,
-        "--target-worktree",
-        "worktree",
-    ]
+    slot_options = ["--agent", SLOT_A.agent, "--model", SLOT_A.model, "--target-worktree", "worktree"]
+    assert argv == ["holon", "flow", "launch-copy.json", "--checkpoint", "checkpoint.json", *slot_options]
     args = build_parser().parse_args(argv[1:])
     assert (args.intent_file, args.checkpoint, args.target_worktree) == (
         "launch-copy.json",
@@ -89,78 +93,251 @@ def test_the_resume_command_is_read_back_by_the_flow_parser_without_issue_or_cov
     assert (args.agent, args.model, args.issue, args.coverage) == (SLOT_A.agent, SLOT_A.model, None, None)
 
 
-def test_resume_records_survive_a_round_trip_and_ignore_fields_added_later(tmp_path: Path) -> None:
-    path = tmp_path / "state" / SLOT_RESUMES_FILE
-    assert read_resume_records(path) == {}
-    write_resume_records(path, {"7": _QUEUED})
-    assert read_resume_records(path) == {"7": _QUEUED}
-    assert [written.name for written in path.parent.iterdir()] == [SLOT_RESUMES_FILE]
-    path.write_text(json.dumps({"7": {**asdict(_QUEUED), "added_later": 1}}), encoding="utf-8")
-    assert read_resume_records(path) == {"7": _QUEUED}
+@dataclass
+class _FlowChild:
+    exit_code: int | None
+
+    def poll(self) -> int | None:
+        return self.exit_code
+
+
+class _RecordingSpawn:
+    def __init__(self) -> None:
+        self.commands: list[list[str]] = []
+        self.envs: list[dict[str, str]] = []
+        self.child_stderr = b""
+        self.exit_code: int | None = None
+
+    def __call__(self, argv: Sequence[str], env: dict[str, str], stderr: IO[bytes]) -> _FlowChild:
+        self.commands.append(list(argv))
+        self.envs.append(dict(env))
+        stderr.write(self.child_stderr)
+        return _FlowChild(self.exit_code)
+
+
+class _ResumeRig(SlotRig):
+    def __init__(self, tmp_path: Path, slots: Sequence[str] = (_SLOT,)) -> None:
+        super().__init__(tmp_path, [dict(_READY_CARD)], slots)
+        host_limited = [{**row, "max_cpu_load": 8.0} for row in json.loads(self.table.read_text(encoding="utf-8"))]
+        self.table.write_text(json.dumps(host_limited), encoding="utf-8")
+        self.now = 1_000.0
+        self.host = _HOST_FREE
+        self.spawn = _RecordingSpawn()
+        self.mover = RecordingMover()
+        self.worktree = tmp_path / "worktree"
+        self.flow_state_dir = tmp_path / "flows"
+        self.flow_state = slot_state_path(self.flow_state_dir, _FLOW_SLUG)
+        self.launch_copy = self.state_dir / LAUNCH_INTENTS_DIR / f"{_FLOW_SLUG}.json"
+        self._intent = tmp_path / "intent.json"
+        self._intent.write_text(json.dumps({"slug": "drafted-slug"}), encoding="utf-8")
+        self.orchestrator = self.later_process()
+
+    def later_process(self) -> SlotOrchestrator:
+        target = FlowTarget(
+            self.worktree, self.flow_state_dir, lambda intent: slot_state_path(self.flow_state_dir, intent["slug"])
+        )
+        intent_files = (str(self._intent), "coverage.json")
+        launcher = CardFlowLauncher(target, lambda entry: intent_files, "owner/repo", self.state_dir, self.spawn)
+        jobs = SimpleNamespace(submit=lambda job: "job", wait=lambda job_id, timeout_seconds: JobResult(ok=True))
+        seams = OrchestratorSeams(
+            launcher=launcher,
+            now=lambda: self.now,
+            sleep=lambda seconds: None,
+            host_probe=lambda: self.host,
+            read_open_pr_files=lambda: frozenset(),
+            read_intent_cards=lambda: tuple(self.cards),
+            card_mover=self.mover,
+            stage_runner=SlotStageRunner(ModelJobDispatcher(jobs), lambda entry: intent_files),
+            flow_state_dir=self.flow_state_dir,
+        )
+        return SlotOrchestrator(
+            slot_table_path=self.table,
+            state_dir=self.state_dir,
+            lease_dir=self.lease_dir,
+            grace_seconds=0.0,
+            seams=seams,
+        )
+
+    def run_pass(self) -> dict[str, Any]:
+        self.now += 10.0
+        return self.orchestrator.run_pass()
+
+    def flow_ends(self, status: str, cause: str) -> None:
+        self.flow_state.parent.mkdir(parents=True, exist_ok=True)
+        ended = {"status": status, "cause": cause, "stage": "implement"}
+        self.flow_state.write_text(json.dumps(ended), encoding="utf-8")
+        written_at_ns = int(self.now * 1_000_000_000)
+        os.utime(self.flow_state, ns=(written_at_ns, written_at_ns))
+        checkpoint_beside(self.flow_state).write_text("{}", encoding="utf-8")
+
+    def spawned_flow_options(self) -> list[str]:
+        return [command[3] for command in self.spawn.commands]
+
+
+@pytest.fixture(autouse=True)
+def host_values_absent_from_refusal_texts(monkeypatch: pytest.MonkeyPatch) -> None:
+    # why: the child environment always carries PATH and HOME, and a host value such as '/' would rewrite a refusal
+    monkeypatch.setenv("PATH", "host-path-value")
+    monkeypatch.setenv("HOME", "host-home-value")
+
+
+def _rig_after_its_flow_ended(tmp_path: Path, status: str = "halted", slots: Sequence[str] = (_SLOT,)) -> _ResumeRig:
+    rig = _ResumeRig(tmp_path, slots)
+    rig.run_pass()
+    rig.cards.clear()
+    rig.flow_ends(status, "tests failed")
+    return rig
+
+
+def _resume_row(reason: str) -> dict[str, str]:
+    return {"entry_id": _CARD, "pick_class": RESUME_PICK_CLASS, "reason": reason}
+
+
+def test_a_halted_card_flow_is_resumed_from_its_checkpoint_with_its_intent_agent_and_model(tmp_path: Path) -> None:
+    rig = _rig_after_its_flow_ended(tmp_path)
+    rig.run_pass()
+    launch_command, resume_command = rig.spawn.commands
+    checkpoint = rig.flow_state_dir / f"checkpoint-{_FLOW_SLUG}.json"
+    resume_from_checkpoint = ["holon", "flow", str(rig.launch_copy), "--checkpoint", str(checkpoint)]
+    assert resume_command == [*resume_from_checkpoint, *_AGENT_AND_MODEL, "--target-worktree", str(rig.worktree)]
+    assert launch_command[2] == str(rig.launch_copy)
+    assert json.loads(rig.launch_copy.read_text(encoding="utf-8"))["slug"] == _FLOW_SLUG
+    assert _SLOT not in [command[2] for command in rig.spawn.commands]
+    assert rig.spawn.envs[1] == rig.spawn.envs[0] == {"PATH": "host-path-value", "HOME": "host-home-value"}
+
+
+def test_a_resumed_flow_is_settled_against_the_card_it_was_launched_for(tmp_path: Path) -> None:
+    rig = _rig_after_its_flow_ended(tmp_path)
+    resumed = rig.run_pass()
+    assert resumed["slots"] == [{"slot_id": _SLOT, "state": "running", "entry_id": _CARD, "runner_class": "local"}]
+    newest_launch = rig.ledger_rows(LAUNCH_ROW)[-1]
+    assert (newest_launch["entry_id"], newest_launch["entry_class"]) == (_CARD, RESUME_PICK_CLASS)
+    assert newest_launch["outcome"] == LAUNCHED_OUTCOME
+    rig.flow_ends("parked", "review blocked")
+    rig.run_pass()
+    halt_row = rig.stage_rows("implement")[-1]
+    assert (halt_row["card_id"], halt_row["detail"]) == (_CARD, "review blocked")
+    assert rig.mover.calls[-1] == (_CARD, COLUMN_READY)
+    assert [(move["card_id"], move["slot_id"]) for move in card_moves_to(rig.state_dir, COLUMN_READY)] == [
+        (_CARD, _SLOT)
+    ]
 
 
 @pytest.mark.parametrize(
-    "unreadable",
+    ("removed", "refusal_start", "refusal_end"),
     [
-        b"\xff\xfe not text",
-        b"{not json",
-        b"[]",
-        json.dumps({"7": {**asdict(_QUEUED), "resumes": "2"}}).encode(),
-        json.dumps({"7": {**asdict(_QUEUED), "state": "running"}}).encode(),
-        json.dumps({"7": {**asdict(_QUEUED), "files": "pkg/a.py"}}).encode(),
-        json.dumps({"resume:slot-1": asdict(_QUEUED)}).encode(),
+        ("checkpoint", "resume refused: checkpoint ", f"checkpoint-{_FLOW_SLUG}.json is missing"),
+        ("launch_copy", "resume refused: launch copy ", f"{_FLOW_SLUG}.json is missing"),
+        ("launch_record", f"resume refused: slot {_SLOT} ", "has no launch record"),
     ],
-    ids=["not_text", "not_json", "not_an_object", "count_type", "unknown_state", "files_type", "not_a_card_id"],
+    ids=["checkpoint", "launch_copy", "launch_record"],
 )
-def test_an_unreadable_resume_file_or_record_loads_as_no_resumes(tmp_path: Path, unreadable: bytes) -> None:
-    path = tmp_path / SLOT_RESUMES_FILE
-    path.write_bytes(unreadable)
-    assert read_resume_records(path) == {}
+def test_a_resume_that_cannot_be_built_parks_the_card_with_the_missing_part_named(
+    tmp_path: Path, removed: str, refusal_start: str, refusal_end: str
+) -> None:
+    rig = _rig_after_its_flow_ended(tmp_path)
+    rig.host = _HOST_OVER_ITS_LIMIT
+    rig.run_pass()
+    resume_inputs = {
+        "checkpoint": checkpoint_beside(rig.flow_state),
+        "launch_copy": rig.launch_copy,
+        "launch_record": launch_record_path(rig.flow_state_dir, _SLOT, LAUNCHED),
+    }
+    resume_inputs[removed].unlink()
+    rig.host = _HOST_FREE
+    parked = rig.run_pass()
+    (refusal,) = [row["detail"] for row in rig.stage_rows(STAGE_LAUNCH) if row["outcome"] == OUTCOME_STOPPED]
+    assert refusal.startswith(refusal_start) and refusal.endswith(refusal_end)
+    assert [(row["card_id"], row["detail"]) for row in rig.stage_rows(STAGE_CARD_PARKED)] == [(_CARD, refusal)]
+    assert parked["queue"] == [_resume_row(f"resume parked; {refusal}")]
+    rig.run_pass()
+    assert rig.spawned_flow_options() == ["--issue"]
+    assert rig.mover.calls == [(_CARD, COLUMN_IN_PROGRESS), (_CARD, COLUMN_READY)]
 
 
-def _resumes(state_dir: Path, mover: RecordingMover, *, card_launches_wired: bool = True) -> SlotResumes:
-    ledger = LaunchLedger(state_dir / LEDGER_FILE)
-    budget = GitHubRequestBudget(read_json=lambda key: None, remaining_calls=lambda: 10_000)
-    card_stages = CardStages(StageLog(state_dir / STAGE_LOG_FILE), ledger, SlotCardMoves(mover, budget, ledger))
-    return SlotResumes(state_dir, card_stages, card_launches_wired)
+def test_a_resume_the_flow_refuses_at_launch_parks_the_card_with_the_refusal_line(tmp_path: Path) -> None:
+    rig = _rig_after_its_flow_ended(tmp_path)
+    rig.spawn.child_stderr, rig.spawn.exit_code = b"flow: checkpoint belongs to another intent\n", 1
+    parked = rig.run_pass()
+    assert rig.spawned_flow_options() == ["--issue", "--checkpoint"]
+    refused_and_parked = rig.stage_rows(STAGE_LAUNCH, STAGE_CARD_PARKED)[-2:]
+    assert [row["detail"] for row in refused_and_parked] == ["flow: checkpoint belongs to another intent"] * 2
+    assert parked["queue"] == [_resume_row("resume parked; flow: checkpoint belongs to another intent")]
+    assert rig.mover.calls[-1] == (_CARD, COLUMN_READY)
 
 
-def test_the_resume_count_rises_per_halt_and_the_halt_after_the_cap_parks_with_its_cause(tmp_path: Path) -> None:
-    mover = RecordingMover()
-    resumes = _resumes(tmp_path, mover)
-    for halt in range(1, DEFAULT_CARD_MAX_ATTEMPTS + 1):
-        assert resumes.halted(SLOT_A.slot_id, SLOT_A, _CARD_ENTRY, f"halt {halt}", float(halt))
-        assert resumes.queued_for(SLOT_A.slot_id) == WorkEntry("7", RESUME_PICK_CLASS, ("pkg/a.py",))
-        assert resumes.queued_for("slot-b") is None
-        assert read_resume_records(tmp_path / SLOT_RESUMES_FILE)["7"].resumes == halt
-        resumes.card_launched("7")
-        assert resumes.queued_for(SLOT_A.slot_id) is None
-        assert resumes.waiting_rows() == ()
-    assert mover.calls == []
-    assert resumes.halted(SLOT_A.slot_id, SLOT_A, _CARD_ENTRY, "the last halt", 9.0)
-    assert resumes.queued_for(SLOT_A.slot_id) is None
-    assert mover.calls == [("7", COLUMN_READY)]
-    park_rows = [row for row in StageLog(tmp_path / STAGE_LOG_FILE).rows() if row["stage"] == STAGE_CARD_PARKED]
-    assert [(row["card_id"], row["agent"], row["detail"]) for row in park_rows] == [
-        ("7", SLOT_A.agent, "the last halt")
-    ]
-    assert resumes.waiting_rows() == (WaitingEntry("7", RESUME_PICK_CLASS, "resume parked; the last halt"),)
+def test_a_resume_queued_while_the_host_is_over_its_limit_is_launched_by_a_later_process(tmp_path: Path) -> None:
+    rig = _rig_after_its_flow_ended(tmp_path)
+    rig.host = _HOST_OVER_ITS_LIMIT
+    assert rig.run_pass()["queue"] == [_resume_row(_WAITING_FOR_ITS_SLOT)]
+    assert rig.spawned_flow_options() == ["--issue"]
+    assert set(json.loads((rig.state_dir / SLOT_RESUMES_FILE).read_text(encoding="utf-8"))) == {_CARD}
+    rig.host = _HOST_FREE
+    rig.orchestrator = rig.later_process()
+    assert rig.run_pass()["queue"] == []
+    assert rig.spawned_flow_options() == ["--issue", "--checkpoint"]
 
 
-def test_a_halted_flow_without_a_card_is_parked_instead_of_queued(tmp_path: Path) -> None:
-    resumes = _resumes(tmp_path, RecordingMover())
-    cardless = WorkEntry(f"acceptance:{SLOT_A.slot_id}", "unmet_acceptance")
-    assert resumes.halted(SLOT_A.slot_id, SLOT_A, cardless, "halt", 1.0)
-    assert [row["slot_id"] for row in LaunchLedger(tmp_path / LEDGER_FILE).rows() if row["kind"] == "notify"] == [
-        SLOT_A.slot_id
-    ]
-    assert not (tmp_path / SLOT_RESUMES_FILE).exists()
+def test_a_free_slot_does_not_take_the_resume_queued_for_a_closed_slot(tmp_path: Path) -> None:
+    rig = _rig_after_its_flow_ended(tmp_path, slots=(_SLOT, "slot-2"))
+    close_slots(rig.state_dir, [_SLOT])
+    waiting = rig.run_pass()
+    assert [(slot["slot_id"], slot["state"]) for slot in waiting["slots"]] == [(_SLOT, "closed"), ("slot-2", "open")]
+    assert waiting["queue"] == [_resume_row(_WAITING_FOR_ITS_SLOT)]
+    assert rig.spawned_flow_options() == ["--issue"]
 
 
-def test_without_card_launches_wired_a_halt_is_left_to_the_plain_resume_entry(tmp_path: Path) -> None:
-    write_resume_records(tmp_path / SLOT_RESUMES_FILE, {"7": _QUEUED})
-    resumes = _resumes(tmp_path, RecordingMover(), card_launches_wired=False)
-    assert not resumes.halted(SLOT_A.slot_id, SLOT_A, _CARD_ENTRY, "halt", 1.0)
-    assert resumes.queued_for("slot-1") is None
-    assert resumes.waiting_rows() == ()
-    assert read_resume_records(tmp_path / SLOT_RESUMES_FILE) == {"7": _QUEUED}
+def test_resumes_stop_at_the_attempt_cap_and_the_card_is_parked_with_the_last_halt_cause(tmp_path: Path) -> None:
+    rig = _rig_after_its_flow_ended(tmp_path)
+    for resume in range(1, DEFAULT_CARD_MAX_ATTEMPTS + 1):
+        rig.run_pass()
+        assert rig.spawned_flow_options() == ["--issue", *["--checkpoint"] * resume]
+        rig.flow_ends("halted", f"halt after resume {resume}")
+    parked = rig.run_pass()
+    assert len(rig.spawn.commands) == 1 + DEFAULT_CARD_MAX_ATTEMPTS
+    last_halt_cause = f"halt after resume {DEFAULT_CARD_MAX_ATTEMPTS}"
+    assert [row["detail"] for row in rig.stage_rows(STAGE_CARD_PARKED)] == [last_halt_cause]
+    assert parked["queue"] == [_resume_row(f"resume parked; {last_halt_cause}")]
+    assert rig.mover.calls.count((_CARD, COLUMN_READY)) == 1
+
+
+def test_a_parked_card_flow_is_not_resumed(tmp_path: Path) -> None:
+    rig = _rig_after_its_flow_ended(tmp_path, "parked")
+    assert rig.run_pass()["queue"] == []
+    assert rig.spawned_flow_options() == ["--issue"]
+    assert not (rig.state_dir / SLOT_RESUMES_FILE).exists()
+    assert rig.mover.calls[-1] == (_CARD, COLUMN_READY)
+
+
+@pytest.mark.parametrize("resume_file", [None, b"{not json"], ids=["absent", "unreadable"])
+def test_a_state_dir_without_a_readable_resume_file_runs_its_passes_as_before(
+    tmp_path: Path, resume_file: bytes | None
+) -> None:
+    rig = _ResumeRig(tmp_path)
+    rig.run_pass()
+    rig.cards.clear()
+    SlotCardParking(rig.state_dir).record_failure("77", CardFailure("draft_failed", "", "fingerprint"), rig.now)
+    if resume_file is not None:
+        (rig.state_dir / SLOT_RESUMES_FILE).write_bytes(resume_file)
+    rig.orchestrator = rig.later_process()
+    running = rig.run_pass()
+    assert (running["queue"], [slot["state"] for slot in running["slots"]]) == ([], ["running"])
+    rig.flow_ends("halted", "tests failed")
+    rig.run_pass()
+    assert rig.spawned_flow_options() == ["--issue", "--checkpoint"]
+
+
+def test_a_card_parked_by_a_refused_resume_and_launched_again_keeps_its_resume_count(tmp_path: Path) -> None:
+    rig = _rig_after_its_flow_ended(tmp_path)
+    checkpoint_beside(rig.flow_state).unlink()
+    assert rig.run_pass()["queue"] != []
+    rig.cards.append(dict(_READY_CARD))
+    assert rig.run_pass()["queue"] == []
+    assert rig.spawned_flow_options() == ["--issue", "--issue"]
+    relaunched = read_resume_records(rig.state_dir / SLOT_RESUMES_FILE)[_CARD]
+    assert (relaunched.state, relaunched.resumes) == (RESUME_IDLE, 1)
+    rig.cards.clear()
+    rig.flow_ends("halted", "tests failed again")
+    rig.run_pass()
+    assert rig.spawned_flow_options() == ["--issue", "--issue", "--checkpoint"]
+    assert read_resume_records(rig.state_dir / SLOT_RESUMES_FILE)[_CARD].resumes == 2

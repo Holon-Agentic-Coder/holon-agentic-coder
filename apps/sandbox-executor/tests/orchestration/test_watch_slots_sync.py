@@ -2,22 +2,37 @@ from __future__ import annotations
 
 import argparse
 import subprocess
-from collections.abc import Sequence
+import threading
+from collections.abc import Callable, Iterator, Sequence
+from typing import Any
 
 import pytest
+from sandbox_executor.orchestration.event_hub_client import HEALTH, EventHubClient, EventHubClientError, HubEndpoint
 from sandbox_executor.orchestration.github_budget import DEFAULT_RESERVE_CALLS, GitHubRequestBudget
 from sandbox_executor.orchestration.watch_slots_sync import (
     BOARD_SYNC_SKIPPED,
     DEFAULT_POLL_SECONDS,
     MINIMUM_POLL_SECONDS,
+    READER_THREAD_NAME,
     BoardListingCache,
+    PushWakeListener,
     poll_seconds,
+    wakes_the_watch_loop,
 )
 
 LISTING = ["project", "item-list", "2", "--owner", "owner", "--format", "json", "--limit", "200"]
 WIDER_LISTING = [*LISTING[:-1], "450"]
 CARD_MOVE = ["api", "graphql", "-f", "query=mutation"]
 MAX_AGE_SECONDS = 60.0
+CARD_REPO = "owner/repo"
+LATEST_SEQ = 41
+HEALTHY = {"ok": True, "latest_seq": LATEST_SEQ}
+HUB_ABSENT = EventHubClientError("event hub connection error: no such socket")
+BOARD_UPDATE = {"seq": 42, "source": "control", "event_type": "board.updated", "repo": CARD_REPO}
+WEBHOOK = {"seq": 43, "source": "webhook", "event_type": "pull_request.closed", "repo": CARD_REPO}
+CHECK_UPDATE = {"seq": 44, "source": "pr_stream", "event_type": "check_run.completed", "repo": CARD_REPO}
+HANG_GUARD_SECONDS = 10.0
+StreamScript = Sequence[dict[str, Any]] | EventHubClientError
 
 
 class RecordingGh:
@@ -248,3 +263,196 @@ def test_the_invalidating_runner_invalidates_and_then_forwards_the_command() -> 
     assert (moved.args, moved.stdout) == (CARD_MOVE, "listing 1")
     assert mover_gh.calls == [CARD_MOVE]
     assert rig.cache.run(LISTING).stdout == "listing 2"
+
+
+class FakeHub(EventHubClient):
+    def __init__(self, health: dict[str, Any] | EventHubClientError, streams: Sequence[StreamScript]) -> None:
+        super().__init__(read_socket="/fake-hub/never-opened.sock", ctl_socket="/fake-hub/never-opened-ctl.sock")
+        self._health = health
+        self._streams = list(streams)
+        self.health_calls: list[HubEndpoint] = []
+        self.stream_requests: list[dict[str, object]] = []
+        self.open_streams = 0
+        self.most_open_streams = 0
+        self.stream_opened = threading.Event()
+        self.events_released = threading.Event()
+        self.events_consumed = threading.Event()
+        self.streams_ended = threading.Event()
+        self.events_released.set()
+        self.streams_ended.set()
+
+    def hold_streams_open(self) -> None:
+        self.events_released.clear()
+        self.streams_ended.clear()
+
+    def end_streams(self) -> None:
+        self.events_released.set()
+        self.streams_ended.set()
+
+    def call(self, endpoint: HubEndpoint, **params: Any) -> dict[str, Any]:
+        self.health_calls.append(endpoint)
+        if isinstance(self._health, EventHubClientError):
+            raise self._health
+        return self._health
+
+    def stream_events(
+        self, pr_number: int | None = None, since: int = 0, repo: str | None = None, max_events: int | None = None
+    ) -> Iterator[dict[str, Any]]:
+        self.stream_requests.append({"pr_number": pr_number, "since": since, "repo": repo})
+        script = self._streams.pop(0)
+        if isinstance(script, EventHubClientError):
+            raise script
+        self.open_streams += 1
+        self.most_open_streams = max(self.most_open_streams, self.open_streams)
+        self.stream_opened.set()
+        try:
+            self.events_released.wait(HANG_GUARD_SECONDS)
+            yield from script
+            self.events_consumed.set()
+            self.streams_ended.wait(HANG_GUARD_SECONDS)
+        finally:
+            self.open_streams -= 1
+
+
+def live_readers() -> list[threading.Thread]:
+    return [thread for thread in threading.enumerate() if thread.name == READER_THREAD_NAME]
+
+
+def readers_have_ended() -> bool:
+    readers = live_readers()
+    for reader in readers:
+        reader.join(HANG_GUARD_SECONDS)
+    return not any(reader.is_alive() for reader in readers)
+
+
+@pytest.fixture
+def hub_with() -> Iterator[Callable[..., FakeHub]]:
+    built: list[FakeHub] = []
+
+    def build(*streams: StreamScript, health: dict[str, Any] | EventHubClientError = HEALTHY) -> FakeHub:
+        hub = FakeHub(health, streams)
+        built.append(hub)
+        return hub
+
+    yield build
+    for hub in built:
+        hub.end_streams()
+    assert readers_have_ended()
+
+
+@pytest.mark.parametrize(
+    ("event", "wakes"),
+    [
+        (BOARD_UPDATE, True),
+        (WEBHOOK, True),
+        ({"source": "webhook", "event_type": "board.updated"}, True),
+        (CHECK_UPDATE, False),
+        ({"source": "control", "event_type": "watch.added"}, False),
+        ({"source": "pr_stream", "event_type": "webhook"}, False),
+        ({}, False),
+    ],
+)
+def test_only_board_updates_and_webhook_events_wake_the_watch_loop(event: dict[str, Any], wakes: bool) -> None:
+    assert wakes_the_watch_loop(event) is wakes
+
+
+def test_building_a_listener_starts_no_reader_and_asks_the_hub_nothing(hub_with: Callable[..., FakeHub]) -> None:
+    hub = hub_with([BOARD_UPDATE])
+    PushWakeListener(hub, CARD_REPO)
+    assert (hub.health_calls, hub.stream_requests, live_readers()) == ([], [], [])
+
+
+def test_an_absent_hub_makes_every_wait_sleep_the_full_interval(hub_with: Callable[..., FakeHub]) -> None:
+    hub = hub_with(health=HUB_ABSENT)
+    listener = PushWakeListener(hub)
+    sleeps: list[float] = []
+    assert listener.wait(60.0, sleeps.append) is False
+    assert sleeps == [60.0]
+    assert readers_have_ended()
+    assert listener.wait(120.0, sleeps.append) is False
+    assert sleeps == [60.0, 120.0]
+    assert hub.health_calls == [HEALTH, HEALTH]
+    assert (hub.stream_requests, hub.most_open_streams) == ([], 0)
+
+
+def test_a_stream_that_fails_to_connect_falls_back_to_the_full_sleep(hub_with: Callable[..., FakeHub]) -> None:
+    hub = hub_with(EventHubClientError("event hub stream error: refused"))
+    sleeps: list[float] = []
+    assert PushWakeListener(hub).wait(60.0, sleeps.append) is False
+    assert sleeps == [60.0]
+    assert len(hub.stream_requests) == 1
+
+
+def test_a_stream_that_ends_after_a_check_update_falls_back_to_the_full_sleep(
+    hub_with: Callable[..., FakeHub],
+) -> None:
+    hub = hub_with([CHECK_UPDATE])
+    sleeps: list[float] = []
+    assert PushWakeListener(hub).wait(60.0, sleeps.append) is False
+    assert sleeps == [60.0]
+
+
+@pytest.mark.parametrize("health", [{}, {"latest_seq": None}, {"latest_seq": "41"}, {"latest_seq": True}])
+def test_a_health_reply_without_an_integer_sequence_opens_no_stream(
+    hub_with: Callable[..., FakeHub], health: dict[str, Any]
+) -> None:
+    hub = hub_with([BOARD_UPDATE], health=health)
+    sleeps: list[float] = []
+    assert PushWakeListener(hub).wait(60.0, sleeps.append) is False
+    assert sleeps == [60.0]
+    assert hub.stream_requests == []
+
+
+@pytest.mark.parametrize("event", [BOARD_UPDATE, WEBHOOK])
+def test_a_board_update_or_webhook_event_ends_the_wait_without_sleeping(
+    hub_with: Callable[..., FakeHub], event: dict[str, Any]
+) -> None:
+    hub = hub_with([CHECK_UPDATE, event])
+    sleeps: list[float] = []
+    assert PushWakeListener(hub, CARD_REPO).wait(60.0, sleeps.append) is True
+    assert sleeps == []
+    assert hub.stream_requests == [{"pr_number": None, "since": LATEST_SEQ, "repo": CARD_REPO}]
+
+
+def test_a_listener_without_a_repository_streams_every_repository(hub_with: Callable[..., FakeHub]) -> None:
+    hub = hub_with([WEBHOOK])
+    assert PushWakeListener(hub).wait(60.0, lambda seconds: None) is True
+    assert hub.stream_requests == [{"pr_number": None, "since": LATEST_SEQ, "repo": None}]
+
+
+def test_events_that_arrive_between_waits_coalesce_into_one_wake(hub_with: Callable[..., FakeHub]) -> None:
+    hub = hub_with([BOARD_UPDATE, WEBHOOK, BOARD_UPDATE])
+    hub.hold_streams_open()
+    listener = PushWakeListener(hub, CARD_REPO)
+    sleeps: list[float] = []
+    assert listener.wait(0.0, sleeps.append) is False
+    hub.events_released.set()
+    assert hub.events_consumed.wait(HANG_GUARD_SECONDS)
+    assert listener.wait(0.0, sleeps.append) is True
+    assert listener.wait(0.0, sleeps.append) is False
+    assert sleeps == []
+
+
+def test_a_wait_never_starts_a_second_reader_while_one_is_reading(hub_with: Callable[..., FakeHub]) -> None:
+    hub = hub_with([], [BOARD_UPDATE])
+    hub.hold_streams_open()
+    listener = PushWakeListener(hub)
+    sleeps: list[float] = []
+    assert listener.wait(0.0, sleeps.append) is False
+    assert hub.stream_opened.wait(HANG_GUARD_SECONDS)
+    assert listener.wait(0.0, sleeps.append) is False
+    assert listener.wait(0.0, sleeps.append) is False
+    assert (len(hub.health_calls), len(hub.stream_requests), len(live_readers())) == (1, 1, 1)
+    assert (sleeps, hub.most_open_streams) == ([], 1)
+
+
+def test_a_later_wait_tries_the_hub_again_after_the_stream_ended(hub_with: Callable[..., FakeHub]) -> None:
+    hub = hub_with([CHECK_UPDATE], [BOARD_UPDATE])
+    listener = PushWakeListener(hub, CARD_REPO)
+    sleeps: list[float] = []
+    assert listener.wait(60.0, sleeps.append) is False
+    assert readers_have_ended()
+    assert listener.wait(60.0, sleeps.append) is True
+    assert sleeps == [60.0]
+    assert [request["since"] for request in hub.stream_requests] == [LATEST_SEQ, LATEST_SEQ]
+    assert hub.most_open_streams == 1

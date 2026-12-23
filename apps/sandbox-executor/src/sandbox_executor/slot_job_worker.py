@@ -30,6 +30,7 @@ _PLUS_ITEM = re.compile(r"^\s*\+\s+\[(?P<mark>[ xX])\]\s*(?P<text>.*)$")
 _OUTER_MARKERS = re.compile(r"^[\s>]*(?:(?:[-*+]|\d+[.)])\s[\s>]*(?=(?:[-*+]|\d+[.)])\s))*")
 _LINE_ENDING = re.compile(r"\r\n|\r|\n")
 _LIST_MARKER = re.compile(r"^ {0,3}(?:[-*+]|\d{1,9}[.)])(?: {1,4}(?! )| |$)")
+_PARAGRAPH_TEXT_MARKER = re.compile(r"^ {0,3}(?:(?:[-*+]|\d+[.)])$|(?!0*1[.)])\d)")
 _THEMATIC_BREAK = re.compile(r"^ {0,3}([-*_])(?: *\1){2,}$")
 _HEADING_QUOTE_OR_HTML = re.compile(r"^ {0,3}(?:#{1,6}(?: |$)|[<>])")
 _HTML_OR_AUTOLINK = re.compile(r"^ {0,3}<")
@@ -146,12 +147,25 @@ def _indent(text: str, blank_line_indent: int) -> int:
     return len(text) - len(text.lstrip(" ")) if text else blank_line_indent
 
 
-def _enter_list_items(content: str, item_offsets: list[int]) -> str:
-    while _THEMATIC_BREAK.match(content) is None and (marker := _LIST_MARKER.match(content)) is not None:
+def _item_marker(content: str, in_paragraph: bool) -> re.Match[str] | None:
+    # why: a bare marker or a number other than 1 cannot interrupt a paragraph, so there it opens no item
+    if _THEMATIC_BREAK.match(content) or (in_paragraph and _PARAGRAPH_TEXT_MARKER.match(content)):
+        return None
+    return _LIST_MARKER.match(content)
+
+
+def _enter_list_items(content: str, item_offsets: list[int], in_paragraph: bool) -> tuple[str, bool]:
+    while (marker := _item_marker(content, in_paragraph)) is not None:
         # why: a marker that ends its line puts the item's content one column after it
         item_offsets.append(item_offsets[-1] + marker.end() + (marker.end() == len(content)))
-        content = content[marker.end() :]
-    return content
+        content, in_paragraph = content[marker.end() :], False
+    return content, in_paragraph
+
+
+def _end_empty_item(text: str, item_offsets: list[int], in_empty_item: bool) -> None:
+    # why: a blank line right after a bare marker ends its item, so what follows is not in it
+    if in_empty_item and not text:
+        item_offsets.pop()
 
 
 def _starts_block(content: str) -> bool:
@@ -160,9 +174,11 @@ def _starts_block(content: str) -> bool:
 
 
 def _leaves_paragraph_open(content: str, in_paragraph: bool) -> bool:
-    if not content or _starts_block(content):
+    if in_paragraph and _SETEXT_UNDERLINE.match(content):
         return False
-    return _SETEXT_UNDERLINE.match(content) is None if in_paragraph else not content.startswith(_INDENTED_CODE)
+    if in_paragraph and _PARAGRAPH_TEXT_MARKER.match(content):
+        return True
+    return bool(content) and not _starts_block(content) and (in_paragraph or not content.startswith(_INDENTED_CODE))
 
 
 def _lines_outside_fences(markdown: str) -> list[str]:
@@ -170,10 +186,11 @@ def _lines_outside_fences(markdown: str) -> list[str]:
     item_offsets = [0]
     open_fence: str | None = None
     fence_indent = 0
-    in_paragraph = False
+    in_paragraph = in_empty_item = False
     all_lines = _LINE_ENDING.split(markdown)
     for index, line in enumerate(all_lines):
         text = line.expandtabs(_TAB_WIDTH).rstrip(" ")
+        _end_empty_item(text, item_offsets, in_empty_item)
         indent = _indent(text, item_offsets[-1])
         if indent < item_offsets[-1]:
             enclosing = [offset for offset in item_offsets if offset <= indent]
@@ -191,7 +208,8 @@ def _lines_outside_fences(markdown: str) -> list[str]:
             elif text and indent < fence_indent:
                 break
             continue
-        content = _enter_list_items(content, item_offsets)
+        content, in_paragraph = _enter_list_items(content, item_offsets, in_paragraph)
+        in_empty_item = 0 < len(text) < item_offsets[-1]
         # why: a leading < may wrap a paragraph or open raw HTML, so no fence after it is trusted to hide a criterion
         if _HTML_OR_AUTOLINK.match(content):
             return lines + all_lines[index:]

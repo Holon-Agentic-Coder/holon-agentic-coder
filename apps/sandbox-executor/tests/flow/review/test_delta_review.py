@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import string
 from pathlib import Path
+from typing import Any
 
 import pytest
 from sandbox_executor.flow import FlowContext
@@ -32,18 +34,26 @@ from sandbox_executor.flow.review.delta_review_limits import (
 from sandbox_executor.flow.review.delta_review_mode import FULL, SCOPED, ReviewMode, decision_from_dict
 from sandbox_executor.flow.review.delta_review_request import build_delta_request
 from sandbox_executor.review_accounting import accounting_of, restart_review_passes
+from sandbox_executor.review_ensemble import ReviewerVerdict, run_reviewer
+from sandbox_executor.review_ensemble_parallel import reviewer_prompt_suffix, shared_prompt_prefix
+from sandbox_executor.review_ensemble_prompt import build_reviewer_prompt, reviewer_contract
 from sandbox_executor.review_ensemble_support import build_review_request
+from sandbox_executor.review_ensemble_types import ParsedTrailer, ReviewCounts, ReviewFinding
 from sandbox_executor.review_report import FindingRow
 from sandbox_executor.review_request import ScopedDelta, ScopedInputs, format_delta_body
 from sandbox_executor.review_target import ReviewTarget
+from sandbox_executor.turns import TurnResult
 
 from tests import seeded_secrets
 from tests.flow.helpers import _git
 from tests.review_fakes import clean_reviewer, failed_reviewers, objecting_reviewer
 from tests.review_flow_repo import decide_at_head
+from tests.test_review_ensemble import CLEAN, TEMPLATE_PATH, report, seams
 
 APP = "src/app.py"
 H1, H2 = "1" * 40, "2" * 40
+BOUNDS_HEADING = "SCOPED REVIEW BOUNDS (mandatory)"
+REPORT_NEW_DEFECTS = "Report every defect the diff introduces, at its real severity"
 
 
 def _commit(repo: Path, files: dict[str, str | bytes], message: str = "change") -> str:
@@ -363,6 +373,77 @@ def test_full_request_carries_no_scoped_inputs(repo):
     head = _commit(repo, {APP: "changed\n"})
     target = ReviewTarget(raw="main", head_branch="main", head_sha=head)
     assert build_review_request(target, base, 1, "Title", "PR body", str(repo)).scoped_inputs is None
+
+
+def _fix_of_sec_7(repo: Path, fixed_line: str):
+    _commit(repo, {"src/old.py": "OLD_CHANGE = 1\n"}, "reviewed earlier")
+    context = _reviewed(repo)
+    record_addressed_findings(context, [FindingRow("SEC-7", "critical", APP, 3, (1,), "Line 3 leaks.", "")])
+    _commit(repo, {APP: (repo / APP).read_text(encoding="utf-8").replace("line 3\n", fixed_line)}, "fix")
+    return _scoped_request(repo, context)[0]
+
+
+def test_scoped_prompt_is_bounded_to_the_fix_and_its_addressed_findings(repo):
+    request = _fix_of_sec_7(repo, "line 3 fixed\n")
+    prompt = build_reviewer_prompt(TEMPLATE_PATH.read_text(encoding="utf-8"), request, "R/report.md")
+    assert f"{BOUNDS_HEADING}: judge only the change diff above" in prompt
+    assert "Never run the full test suite (`uv run task test`, or `uv run pytest` without a test path)" in prompt
+    assert prompt.index(REPORT_NEW_DEFECTS) < prompt.index("Read code outside the diff only to confirm")
+    assert prompt.index(BOUNDS_HEADING) < prompt.index("REVIEWER TURN CONTRACT")
+    assert "+line 3 fixed" in prompt and "- `SEC-7` (critical, `src/app.py:3`): Line 3 leaks." in prompt
+    assert "OLD_CHANGE" not in prompt
+
+
+def test_full_prompt_carries_no_scoped_bounds(repo):
+    base = _git(repo, "rev-parse", "HEAD")
+    head = _commit(repo, {APP: "changed\n"})
+    target = ReviewTarget(raw="main", head_branch="main", head_sha=head)
+    request = build_review_request(target, base, 1, "Title", "PR body", str(repo))
+    template = TEMPLATE_PATH.read_text(encoding="utf-8")
+    prefix = shared_prompt_prefix(template, request, reviewer_contract())
+    prompt = build_reviewer_prompt(template, request, "R/report.md")
+    assert prompt == f"{prefix}\n\n{reviewer_prompt_suffix('R/report.md')}"
+    assert BOUNDS_HEADING not in prompt
+
+
+class DiffReadingReviewer:
+    def __init__(self) -> None:
+        self.prompt = ""
+
+    def __call__(self, cmd: list[str], **kwargs: Any) -> TurnResult:
+        self.prompt = cmd[-1]
+        findings = tuple(self._bare_excepts())
+        parsed = ParsedTrailer(ReviewerVerdict.CHANGES_REQUESTED, ReviewCounts(important=len(findings)), findings)
+        Path(kwargs["watch_path"]).write_text(report("Read the diff.", parsed if findings else CLEAN), encoding="utf-8")
+        return TurnResult(0)
+
+    def _bare_excepts(self):
+        path, line = "", 0
+        for text in self.prompt[self.prompt.index("diff --git ") :].splitlines():
+            if text.startswith("+++ b/"):
+                path = text.removeprefix("+++ b/")
+            elif hunk := re.match(r"@@ -\S+ \+(\d+)", text):
+                line = int(hunk[1]) - 1
+            elif text[:1] in ("+", " "):
+                line += 1
+                if text.startswith("+") and text.strip().endswith("except:"):
+                    yield ReviewFinding("important", path, line, "A bare except hides every error.")
+
+
+@pytest.mark.parametrize(
+    ("fixed_line", "verdict", "found_at"),
+    [
+        ("line 3 fixed\n", ReviewerVerdict.APPROVED, []),
+        ("line 3 fixed\nexcept:\n", ReviewerVerdict.CHANGES_REQUESTED, [("important", APP, 5)]),
+    ],
+)
+def test_a_new_defect_in_the_fix_diff_is_still_reported(repo, fixed_line, verdict, found_at):
+    request = _fix_of_sec_7(repo, fixed_line)
+    turns = DiffReadingReviewer()
+    result = run_reviewer(request, 1, "claude-agent", "model-x", **seams(turns))
+    assert result.verdict is verdict
+    assert [(finding.severity, finding.path, finding.line) for finding in result.findings] == found_at
+    assert REPORT_NEW_DEFECTS in turns.prompt
 
 
 def test_request_for_another_head_is_refused(repo):

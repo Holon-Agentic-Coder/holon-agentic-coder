@@ -15,55 +15,69 @@ FULL_SUITE_RULE = (
 )
 FULL_SUITE = "ran the full test suite"
 
-_SEPARATORS = frozenset({";", "&", "&&", "|", "||", "(", ")"})
+_SEPARATOR_CHARS = frozenset("();|&\n")
+_PUNCTUATION_CHARS = "();<>|&\n"
 _REDIRECT_RE = re.compile(r"^[&]?[<>]+[&]?$")
 _ASSIGNMENT_RE = re.compile(r"^[A-Za-z_]\w*=")
 _DURATION_RE = re.compile(r"^\d+(\.\d+)?[smhd]?$")
 _PYTHON_RE = re.compile(r"^python[\d.]*$")
-_AND_RE = re.compile(r"\band\b")
-_EXPANSION_MARKS = ("$", "`")
+_HEREDOC_RE = re.compile(r"(?<!<)<<-?\s*(['\"]?)([A-Za-z_][\w.-]*)\1")
+_EXPRESSION_TOKEN_RE = re.compile(r"[()]|[^\s()]+")
+_EXPANSION_RE = re.compile(r"[$`]")
 _ROLE_PROGRAMS = {
     "wrapper": frozenset({"env", "nohup", "nice", "sudo", "xargs", "stdbuf", "timeout", "time", "command", "exec"}),
     "shell": frozenset({"sh", "bash", "zsh"}),
     "launcher": frozenset({"uv", "uvx", "npx"}),
     "target_runner": frozenset({"make", "task"}),
     "test_program": frozenset({"pytest", "jest", "vitest"}),
+    "package_manager": frozenset({"npm", "pnpm", "yarn", "bun"}),
 }
 _ROLES = {program: role for role, programs in _ROLE_PROGRAMS.items() for program in programs}
 _NPX_CALL_FLAGS = frozenset({"-c", "--call"})
+_PROBE_FLAGS = frozenset({"-v", "-V"})
+_TEST_SCRIPTS = frozenset({"test", "t", "tst"})
+_RUN_SCRIPT_COMMANDS = frozenset({"run", "run-script"})
 _NON_RUN_FLAGS = frozenset(
     {"-h", "--help", "-V", "--version", "--co", "--collect-only", "--fixtures", "--markers", "--setup-plan"}
 )
 _NARROWING_FLAGS = frozenset({"--filter"})
 _EXPRESSION_FLAGS = ("-k", "-m")
-_EXCLUSION_FLAGS = frozenset({"--deselect", "--ignore", "--ignore-glob"})
+_VALUE_FLAGS = frozenset(
+    {"--deselect", "--ignore", "--ignore-glob", "-c", "-p", "-o", "--rootdir", "--confcutdir", "--basetemp"}
+)
 _TEST_FILE_SUFFIXES = (".py", ".ts", ".tsx", ".js", ".jsx")
 
 
 # why: a runner named as an argument (grep pytest) runs nothing, so only a segment's program is judged.
 def command_refusal(command: str) -> str | None:
-    return next(
-        (
-            reason
-            for line in command.splitlines()
-            for segment in _segments(line)
-            if (reason := _segment_verdict(segment)) is not None
-        ),
-        None,
-    )
-
-
-def _segments(line: str) -> Iterator[list[str]]:
-    lexer = shlex.shlex(line, posix=True, punctuation_chars=True)
-    lexer.whitespace_split = True
+    lexer = shlex.shlex(_without_heredoc_bodies(command), posix=True, punctuation_chars=_PUNCTUATION_CHARS)
+    lexer.whitespace, lexer.whitespace_split, lexer.commenters = " \t\r", True, ""
     try:
         tokens = list(lexer)
     except ValueError:
-        tokens = line.split()
+        return _unchecked("the command could not be tokenised")
+    return next((reason for segment in _segments(tokens) if (reason := _segment_verdict(segment)) is not None), None)
+
+
+# why: a heredoc body is data, so a bare runner name on one of its lines runs nothing.
+def _without_heredoc_bodies(command: str) -> str:
+    kept: list[str] = []
+    delimiters: list[str] = []
+    for line in command.splitlines():
+        if delimiters:
+            if line.strip() == delimiters[0]:
+                delimiters.pop(0)
+            continue
+        kept.append(line)
+        delimiters = [match[2] for match in _HEREDOC_RE.finditer(line)]
+    return "\n".join(kept)
+
+
+def _segments(tokens: list[str]) -> Iterator[list[str]]:
     segment: list[str] = []
     words = iter(tokens)
     for token in words:
-        if token in _SEPARATORS:
+        if token and set(token) <= _SEPARATOR_CHARS:
             yield segment
             segment = []
         elif _REDIRECT_RE.match(token):
@@ -92,13 +106,20 @@ def _program_verdict(tokens: list[str]) -> str | None:
     return None if role is None else _ROLE_VERDICTS[role](tokens)
 
 
+# why: a wrapped program built from an expansion (uv run $CMD) cannot be judged, so it is refused.
+def _wrapped_verdict(tokens: list[str], at: int | None) -> str | None:
+    if at is None:
+        return None
+    if _EXPANSION_RE.search(tokens[at]):
+        return _unchecked("the wrapped program expands a variable or a command")
+    return _program_verdict(tokens[at:])
+
+
 # why: option values are skipped without per-tool tables, so an unknown option of a wrapper cannot hide its program.
 def _next_program(tokens: list[str], start: int) -> int | None:
     for at in range(start, len(tokens)):
-        if _role(tokens[at]) is not None:
+        if _role(tokens[at]) is not None or not _skippable(tokens[at], tokens[at - 1] if at > start else ""):
             return at
-        if not _skippable(tokens[at], tokens[at - 1] if at > start else ""):
-            return None
     return None
 
 
@@ -109,7 +130,9 @@ def _skippable(token: str, previous: str) -> bool:
 
 def _wrapper_verdict(tokens: list[str]) -> str | None:
     at = _next_program(tokens, 1)
-    return None if at is None else _program_verdict(tokens[at:])
+    if Path(tokens[0]).name == "command" and _PROBE_FLAGS.intersection(tokens[1:at]):
+        return None
+    return _wrapped_verdict(tokens, at)
 
 
 def _launcher_verdict(tokens: list[str]) -> str | None:
@@ -118,9 +141,9 @@ def _launcher_verdict(tokens: list[str]) -> str | None:
         return _script_verdict(script)
     start = _uv_run_end(tokens) if name == "uv" else 1
     at = None if start is None else _next_program(tokens, start)
-    if at is None or (_PYTHON_RE.match(name) and "-m" not in tokens[1:at]):
+    if at is not None and _PYTHON_RE.match(name) and "-m" not in tokens[1:at]:
         return None
-    return _program_verdict(tokens[at:])
+    return _wrapped_verdict(tokens, at)
 
 
 # why: uv global options (uv --directory x run) may precede run, and uv tool run is uvx spelled out.
@@ -162,18 +185,31 @@ def _shell_inline_script(tokens: list[str]) -> str | None:
 def _script_verdict(script: str) -> str | None:
     if not script.strip():
         return _unchecked("the -c script is missing")
-    if any(mark in script for mark in _EXPANSION_MARKS):
+    if _EXPANSION_RE.search(script):
         return _unchecked("the -c script expands a variable or a command")
     return command_refusal(script)
 
 
 def _target_runner_verdict(tokens: list[str]) -> str | None:
-    return FULL_SUITE if "test" in tokens[1:] else None
+    if "test" in tokens[1:]:
+        return FULL_SUITE
+    targets = (token for at, token in enumerate(tokens[1:], start=1) if not _skippable(token, tokens[at - 1]))
+    return _unchecked("the target expands a variable or a command") if any(map(_EXPANSION_RE.search, targets)) else None
+
+
+# why: npm test, npm run test and their pnpm, yarn and bun forms run the project's whole test script.
+def _package_manager_verdict(tokens: list[str]) -> str | None:
+    at = _next_program(tokens, 1)
+    if at is not None and tokens[at] in _RUN_SCRIPT_COMMANDS:
+        at = _next_program(tokens, at + 1)
+    if at is None or _EXPANSION_RE.search(tokens[at]):
+        return None if at is None else _unchecked("the script name expands a variable or a command")
+    return _test_program_verdict(tokens[at:]) if tokens[at] in _TEST_SCRIPTS else None
 
 
 def _test_program_verdict(tokens: list[str]) -> str | None:
     args = tokens[1:]
-    if any(mark in arg for arg in args for mark in _EXPANSION_MARKS):
+    if any(map(_EXPANSION_RE.search, args)):
         return _unchecked("the test target expands a variable or a command")
     return FULL_SUITE if _unnarrowed(args) else None
 
@@ -187,13 +223,47 @@ def _unnarrowed(args: list[str]) -> bool:
             return False
         if arg.startswith(_EXPRESSION_FLAGS):
             expression = arg[2:].removeprefix("=") or next(operands, "")
-            if not all(term.strip().startswith("not ") for term in _AND_RE.split(expression)):
+            if not _excludes_only(_EXPRESSION_TOKEN_RE.findall(expression)):
                 return False
-        elif arg in _EXCLUSION_FLAGS:
+        elif arg in _VALUE_FLAGS:
             next(operands, None)
         elif not arg.startswith("-") and ("::" in arg or arg.endswith(_TEST_FILE_SUFFIXES)):
             return False
     return True
+
+
+# why: an empty expression selects everything, and an or with an exclusion branch keeps nearly every test.
+def _excludes_only(terms: list[str]) -> bool:
+    while len(terms) > 1 and terms[0] == "(" and _closing_paren(terms) == len(terms) - 1:
+        terms = terms[1:-1]
+    if not terms:
+        return True
+    if len(alternatives := _split_top_level(terms, "or")) > 1:
+        return any(map(_excludes_only, alternatives))
+    if len(conjuncts := _split_top_level(terms, "and")) > 1:
+        return all(map(_excludes_only, conjuncts))
+    return terms[0] == "not"
+
+
+def _closing_paren(terms: list[str]) -> int | None:
+    depth = 0
+    for at, term in enumerate(terms):
+        depth += {"(": 1, ")": -1}.get(term, 0)
+        if depth == 0:
+            return at
+    return None
+
+
+def _split_top_level(terms: list[str], operator: str) -> list[list[str]]:
+    parts: list[list[str]] = [[]]
+    depth = 0
+    for term in terms:
+        depth += {"(": 1, ")": -1}.get(term, 0)
+        if depth == 0 and term == operator:
+            parts.append([])
+        else:
+            parts[-1].append(term)
+    return parts
 
 
 _ROLE_VERDICTS: dict[str, Callable[[list[str]], str | None]] = {
@@ -202,4 +272,5 @@ _ROLE_VERDICTS: dict[str, Callable[[list[str]], str | None]] = {
     "launcher": _launcher_verdict,
     "target_runner": _target_runner_verdict,
     "test_program": _test_program_verdict,
+    "package_manager": _package_manager_verdict,
 }

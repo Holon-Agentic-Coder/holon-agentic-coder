@@ -16,6 +16,7 @@ from typing import Any
 
 import pytest
 from sandbox_executor import git_flow
+from sandbox_executor.env_registry import ENVIRONMENT_VARIABLES
 from sandbox_executor.launcher import containers, event_hub_relay, mounts, run_tracking
 
 WORKTREE = "/work/flow-x"
@@ -65,9 +66,8 @@ def _role_env(cmd: list[str]) -> list[str]:
 def hub(monkeypatch: pytest.MonkeyPatch) -> Iterator[HubEnv]:
     home = Path(tempfile.mkdtemp(prefix="eh-", dir="/tmp"))
     state = HubEnv(home, monkeypatch)
-    for name in list(os.environ):
-        if name.startswith("HOLON_") or name in ("GITHUB_TOKEN", "GH_TOKEN"):
-            monkeypatch.delenv(name)
+    for name in [variable.name for variable in ENVIRONMENT_VARIABLES] + ["GITHUB_TOKEN", "GH_TOKEN"]:
+        monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setattr(sys, "stdin", io.StringIO())
     monkeypatch.setattr(shutil, "which", lambda name: f"/usr/bin/{name}" if name == "docker" else None)

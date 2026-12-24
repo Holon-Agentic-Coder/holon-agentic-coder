@@ -24,6 +24,7 @@ from sandbox_executor.orchestration import event_hub_sockets as sockets
 from sandbox_executor.orchestration.event_hub import EventHubConfig
 from sandbox_executor.orchestration.event_hub_client import BOARD, HEALTH, EventHubClient, UnixHubServer
 from sandbox_executor.orchestration.event_hub_store import EventHubStore, EventInput, PrSnapshot
+from sandbox_executor.turn_supervision import build_turn_env
 
 PACKAGE = Path(__file__).resolve().parents[1]
 REPO = PACKAGE.parents[1]
@@ -224,7 +225,7 @@ def test_events_socket_option_defaults_to_unset_and_an_explicit_value_wins(subco
 
 
 def _events_health(socket_path: str, home: Path) -> subprocess.CompletedProcess[str]:
-    env = {key: value for key, value in os.environ.items() if not key.startswith("HOLON_")}
+    env = {key: value for key, value in build_turn_env().items() if not key.startswith("HOLON_")}
     env.update({"HOME": str(home), "PYTHONPATH": str(PACKAGE / "src"), sockets.ENV_EVENT_HUB_SOCKET: socket_path})
     command = [sys.executable, "-m", "sandbox_executor.cli", "events", "health", "--json"]
     return subprocess.run(command, env=env, capture_output=True, text=True, timeout=60, check=False)

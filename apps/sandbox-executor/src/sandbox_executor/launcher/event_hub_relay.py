@@ -14,6 +14,7 @@ import sandbox_executor.launcher.image_presence as image_presence
 import sandbox_executor.launcher.messages as messages
 import sandbox_executor.launcher.mounts as mounts
 import sandbox_executor.launcher.run_tracking as run_tracking
+from sandbox_executor.turn_supervision import build_turn_env
 
 RELAY_LABEL = "holon.event-hub.relay"
 RELAY_ROLE = "event-hub-relay"
@@ -77,7 +78,7 @@ def _docker(args: Sequence[str], timeout: float = DOCKER_TIMEOUT_SECONDS) -> sub
             text=True,
             check=False,
             timeout=timeout,
-            env={**os.environ, "DOCKER_CLI_HINTS": "false"},
+            env=build_turn_env(),
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         logger.debug("docker %s failed: %s", args[1:2], messages.redact_cli_error(exc))

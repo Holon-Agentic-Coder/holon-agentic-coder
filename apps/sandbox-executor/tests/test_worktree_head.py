@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import subprocess
 from pathlib import Path
 
@@ -10,6 +11,7 @@ from sandbox_executor.worktree_head import (
     read_head_state,
     reattach_branch,
     restore_branch,
+    worktree_holding_branch,
 )
 
 from tests.process_helpers import checked_git
@@ -174,3 +176,61 @@ def test_restore_leaves_a_directory_that_is_not_a_git_worktree_alone(tmp_path: P
     restore_branch(str(tmp_path), BRANCH, "Stage 4 review loop", logs.append)
 
     assert logs == []
+
+
+def _detached_worktree(repo: Path, path: Path) -> Path:
+    checked_git(repo, "worktree", "add", "-q", "--detach", str(path), BRANCH)
+    return path
+
+
+def test_a_worktree_detached_at_the_tip_stays_detached_while_another_worktree_holds_the_branch(
+    repo: Path, tmp_path: Path
+) -> None:
+    resolver = _detached_worktree(repo, tmp_path / "resolver")
+    tip = checked_git(resolver, "rev-parse", "HEAD")
+
+    outcome = reattach_branch(str(resolver), BRANCH)
+
+    assert outcome.status is ReattachStatus.REFUSED
+    assert os.path.realpath(outcome.held_by) == os.path.realpath(repo)
+    assert f"'{BRANCH}' is checked out in another worktree" in outcome.message
+    assert f"stays detached at {tip[:12]}" in outcome.message
+    assert subprocess.run(["git", "symbolic-ref", "-q", "HEAD"], cwd=resolver).returncode != 0
+    assert worktree_holding_branch(str(repo), BRANCH) is None
+
+
+def test_a_detached_flow_worktree_with_no_other_holder_is_reattached(repo: Path, tmp_path: Path) -> None:
+    checked_git(repo, "checkout", "-q", "-b", "operator-work")
+    flow = _detached_worktree(repo, tmp_path / "flow-linked")
+
+    outcome = reattach_branch(str(flow), BRANCH)
+
+    assert outcome.status is ReattachStatus.REATTACHED
+    assert outcome.held_by == ""
+    assert checked_git(flow, "symbolic-ref", "--short", "HEAD") == BRANCH
+
+
+def test_a_holder_whose_directory_moved_away_still_holds_the_branch(repo: Path, tmp_path: Path) -> None:
+    checked_git(repo, "checkout", "-q", "--detach", "HEAD")
+    holder = tmp_path / "holder"
+    checked_git(repo, "worktree", "add", "-q", str(holder), BRANCH)
+    holder.rename(tmp_path / "moved-away")
+
+    outcome = reattach_branch(str(repo), BRANCH)
+
+    assert outcome.status is ReattachStatus.REFUSED
+    assert os.path.realpath(outcome.held_by) == os.path.realpath(holder)
+    assert "checked out in another worktree" in outcome.message
+
+
+def test_restore_does_not_check_out_a_branch_held_by_another_worktree(repo: Path, tmp_path: Path) -> None:
+    resolver = _detached_worktree(repo, tmp_path / "resolver")
+    checked_git(resolver, "checkout", "-q", "-b", "scratch")
+    checked_git(resolver, "checkout", "-q", "--detach", "HEAD")
+    logs: list[str] = []
+
+    restore_branch(str(resolver), BRANCH, "resolver turn", logs.append)
+
+    assert subprocess.run(["git", "symbolic-ref", "-q", "HEAD"], cwd=resolver).returncode != 0
+    assert not any("could not check out" in line for line in logs)
+    assert any("checked out in another worktree" in line for line in logs)

@@ -3,6 +3,7 @@ from __future__ import annotations
 import contextlib
 import dataclasses
 import enum
+import os
 import subprocess
 from collections.abc import Callable, Generator
 
@@ -24,6 +25,7 @@ class ReattachStatus(enum.Enum):
 class ReattachOutcome:
     status: ReattachStatus
     message: str
+    held_by: str = ""
 
 
 @dataclasses.dataclass(frozen=True)
@@ -90,6 +92,57 @@ def _refusal(state: HeadState) -> str | None:
     return None
 
 
+def _read_admin_file(admin_dir: str, name: str) -> str:
+    try:
+        with open(os.path.join(admin_dir, name), encoding="utf-8") as handle:
+            return handle.read().strip()
+    except (OSError, UnicodeDecodeError):
+        return ""
+
+
+def _linked_worktree_path(admin_dir: str) -> str:
+    gitdir = _read_admin_file(admin_dir, "gitdir")
+    return os.path.dirname(gitdir) if gitdir else admin_dir
+
+
+def _branch_holders(common_dir: str, git: GitRunner) -> list[tuple[str, str]]:
+    bare = _stdout(git(["config", "--file", os.path.join(common_dir, "config"), "--bool", "core.bare"], check=False))
+    holders = [] if bare == "true" else [(common_dir, os.path.dirname(common_dir))]
+    linked_root = os.path.join(common_dir, "worktrees")
+    with contextlib.suppress(OSError):
+        for name in sorted(os.listdir(linked_root)):
+            admin_dir = os.path.join(linked_root, name)
+            holders.append((admin_dir, _linked_worktree_path(admin_dir)))
+    return holders
+
+
+# why: git symbolic-ref skips the one-worktree-per-branch rule that checkout enforces, and the holder's directory may
+# why: not be visible inside a container, so the repository's own admin files under the common dir are read instead
+def worktree_holding_branch(repo_dir: str, branch: str, run: GitRunner | None = None) -> str | None:
+    git = run or run_git
+    common = _stdout(git(["rev-parse", "--git-common-dir"], cwd=repo_dir, check=False))
+    own = _stdout(git(["rev-parse", "--absolute-git-dir"], cwd=repo_dir, check=False))
+    if not common or not own:
+        return None
+    common_dir = os.path.realpath(os.path.join(repo_dir, common))
+    wanted = f"ref: refs/heads/{branch}"
+    for admin_dir, path in _branch_holders(common_dir, git):
+        if os.path.realpath(admin_dir) != os.path.realpath(own) and _read_admin_file(admin_dir, "HEAD") == wanted:
+            return path
+    return None
+
+
+def _held_elsewhere(repo_dir: str, state: HeadState, git: GitRunner) -> ReattachOutcome | None:
+    holder = worktree_holding_branch(repo_dir, state.target, git)
+    if holder is None:
+        return None
+    message = (
+        f"the branch '{state.target}' is checked out in another worktree ({holder}); a branch is checked out in one "
+        f"worktree only, so this worktree stays detached at {state.sha[:_SHORT_SHA_LENGTH]}"
+    )
+    return ReattachOutcome(ReattachStatus.REFUSED, message, held_by=holder)
+
+
 def reattach_branch(repo_dir: str, branch: str, run: GitRunner | None = None) -> ReattachOutcome:
     git = run or run_git
     state = read_head_state(repo_dir, branch, git)
@@ -98,6 +151,9 @@ def reattach_branch(repo_dir: str, branch: str, run: GitRunner | None = None) ->
     refusal = _refusal(state)
     if refusal:
         return ReattachOutcome(ReattachStatus.REFUSED, refusal)
+    held_elsewhere = _held_elsewhere(repo_dir, state, git)
+    if held_elsewhere is not None:
+        return held_elsewhere
     ref = f"refs/heads/{branch}"
     res = git(["symbolic-ref", "-m", f"holon: re-attach {branch} at its tip", "HEAD", ref], cwd=repo_dir, check=False)
     if res.returncode != 0:
@@ -151,7 +207,7 @@ def restore_branch(
     git = run or run_git
     try:
         outcome = _repair(repo_dir, branch, step_label, log, git)
-        if outcome is None or outcome.status is not ReattachStatus.REFUSED:
+        if outcome is None or outcome.status is not ReattachStatus.REFUSED or outcome.held_by:
             return
         if not read_head_state(repo_dir, branch, git).branch_tip:
             return

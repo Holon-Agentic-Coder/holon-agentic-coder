@@ -330,8 +330,8 @@ def run(args: argparse.Namespace) -> int | None:
         cap = getattr(args, "max_concurrent_flows", None)
         dry_run = bool(getattr(args, "dry_run", False))
         with (
-            flow_lease_scope(getattr(args, "lease_dir", None), slug, cap, dry_run=dry_run),
             recorded_flow(args, context, slug, resumed=resumed),
+            flow_lease_scope(getattr(args, "lease_dir", None), slug, cap, dry_run=dry_run),
         ):
             sys.exit(_run_pipeline_and_report(args, context))
     except FlowLeaseRefused as refused:

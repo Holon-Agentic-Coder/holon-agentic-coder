@@ -8,7 +8,6 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-
 from sandbox_executor import github_rate_limit_wait
 from sandbox_executor.github_rate_limit_wait import (
     GRAPHQL_RESOURCE,

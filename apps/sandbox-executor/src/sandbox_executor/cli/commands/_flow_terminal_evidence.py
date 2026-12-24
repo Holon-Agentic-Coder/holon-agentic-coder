@@ -7,10 +7,11 @@ from pathlib import PurePosixPath
 
 from sandbox_executor.flow.pr_changed_files import PullRequestPatch
 from sandbox_executor.git_paths import is_metadata_path
-from sandbox_executor.orchestration.slot_card_feed import _SLICE_SUFFIX, _STRUCK
 from sandbox_executor.pr_patch_paths import patch_paths
 
 UNREADABLE_PATCH_REASON = "pr_diff_unavailable"
+_STRUCK = re.compile(r"~~.*?~~")
+_SLICE_SUFFIX = re.compile(r"\(slice: [^)]*\)$")
 _URL_RE = re.compile(r"https?://[^\s)\]>\"'`]+")
 _BACKTICK_PATH_RE = re.compile(r"(?:[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+|[A-Za-z0-9_.-]+\.(?:py|md|json|toml|yaml|yml|sh))")
 _FILE_PATH_RE = re.compile(r"(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+\.(?:py|md|json|toml|yaml|yml|sh)\b")
@@ -19,6 +20,11 @@ _WILDCARD_BEFORE_PATH_RE = re.compile(r"(?:[*?\]]|\S*[*?\[\]]\S*/)$")
 _WILDCARD_AFTER_PATH_RE = re.compile(r"[*?\[]")
 _FILE_HEADER_PREFIXES = ("+++ a/", "+++ b/", "+++ /dev/null")
 _REUSE_IMPORT_PATH_RE = re.compile(r"\b(?:reuses?|imports?)\s+`?([A-Za-z0-9_./-]+)`?", re.IGNORECASE)
+_NOT_CHANGED_PATH_RE = re.compile(
+    r"\b(?:(?:reads?|reading|downloads?|downloaded|downloading)(?:\s+from)?|triggered\s+by|triggers?|triggering)"
+    r"\s+(?:(?:the|a|an)\s+)?(?:remote\s+)?`?([A-Za-z0-9_./-]+)`?",
+    re.IGNORECASE,
+)
 _SYMBOL_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.]*$")
 _WORD_RE = re.compile(r"[a-zA-Z_][a-zA-Z0-9_]*")
 _TEST_CI_KEYWORDS = frozenset({"pytest", "tests", "test", "ci", "lint", "check"})
@@ -55,7 +61,8 @@ def _extract_path_tokens(text: str) -> list[str]:
         for match in _FILE_PATH_RE.finditer(unquoted)
         if not _is_wildcard_pattern_fragment(unquoted, match)
     )
-    return list(dict.fromkeys(tok for tok in tokens if tok))
+    not_changed = {raw.rstrip(".") for raw in _NOT_CHANGED_PATH_RE.findall(cleaned)}
+    return list(dict.fromkeys(tok for tok in tokens if tok and tok not in not_changed))
 
 
 def _is_wildcard_pattern_fragment(text: str, match: re.Match[str]) -> bool:

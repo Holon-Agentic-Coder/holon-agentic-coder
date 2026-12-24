@@ -132,6 +132,23 @@ def test_an_unticked_criterion_is_met_only_on_diff_evidence(
     assert criterion_verdict(criterion, False, evidence) == verdict
 
 
+@pytest.mark.parametrize(
+    ("criterion", "verdict"),
+    [
+        ("The gate reads `config/settings.yaml`", (False, NO_CHECKABLE_EVIDENCE_REASON)),
+        ("Triggered by `.github/workflows/ci.yml`, update `src/feature.py`", (True, "changed_path_matched")),
+        ("Update `src/feature.py` when the job downloads the remote `data/index.json`", (True, "changed_path_matched")),
+        ("Wire `present_fn` that reads from `config/settings.yaml`", (True, "diff_evidence_matched")),
+        ("Update `src/feature.py` that reads `src/absent.py`", (True, "changed_path_matched")),
+        ("Update `src/absent.py` that reads `src/feature.py`", (False, "missing changed path: src/absent.py")),
+    ],
+)
+def test_a_file_named_only_as_read_trigger_or_remote_download_needs_no_changed_path(
+    criterion: str, verdict: tuple[bool, str]
+) -> None:
+    assert criterion_verdict(criterion, False, EVIDENCE) == verdict
+
+
 @pytest.mark.parametrize("patch", [GIT_PATCH, FILES_LISTING_PATCH], ids=["git_patch", "files_listing"])
 def test_a_symbol_or_a_reused_path_quoted_only_in_the_flow_bookkeeping_files_is_no_evidence(
     patch: PullRequestPatch,
@@ -162,6 +179,10 @@ def test_a_symbol_or_a_reused_path_quoted_only_in_the_flow_bookkeeping_files_is_
         (f"{GENERAL_CRITERION} at head abc1234", (False, NO_CHECKABLE_EVIDENCE_REASON)),
         (f"{GENERAL_CRITERION} in PR #41, build 12345678", (False, NO_CHECKABLE_EVIDENCE_REASON)),
         ("Another criterion was met by PR #41 at head abc1234", (False, NO_CHECKABLE_EVIDENCE_REASON)),
+        (f"{GENERAL_CRITERION} in PR #41, it was defaced", (False, NO_CHECKABLE_EVIDENCE_REASON)),
+        (f"{GENERAL_CRITERION} in PR #41 at head defaced", (False, NO_CHECKABLE_EVIDENCE_REASON)),
+        (f"{GENERAL_CRITERION} in PR #41 near abc1234", (False, NO_CHECKABLE_EVIDENCE_REASON)),
+        (f"- [x] {GENERAL_CRITERION}\nPR #41 at head abc1234", (False, NO_CHECKABLE_EVIDENCE_REASON)),
     ],
 )
 def test_a_ticked_criterion_without_diff_evidence_needs_an_attesting_comment(

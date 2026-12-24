@@ -64,7 +64,8 @@ def _created_at(raw: bytes) -> datetime | None:
 
 def _ledger_rows(data: bytes) -> list[bytes]:
     lines = data.split(b"\n")
-    return lines[:-1] if lines[-1] == b"" else lines
+    # why: git blobs arrive through text-mode output that folds CRLF, while worktree rows are raw bytes.
+    return [line.removesuffix(b"\r") for line in (lines[:-1] if lines[-1] == b"" else lines)]
 
 
 def _is_unparsable(raw: bytes) -> bool:

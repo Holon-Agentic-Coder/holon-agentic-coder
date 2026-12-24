@@ -253,6 +253,20 @@ def test_copy_on_the_target_stays_with_a_reason(duplicated: DuplicatedBranch) ->
     assert duplicated.fragment_rows() == [BASE_ROW, PLAN_ROW, EXECUTION_ROW]
 
 
+def test_crlf_copy_on_the_target_stays_with_a_reason(duplicated: DuplicatedBranch) -> None:
+    duplicated.commit_on_target([BASE_ROW + b"\r", EXECUTION_ROW + b"\r"])
+    crlf_rows = [BASE_ROW + b"\r", PLAN_ROW + b"\r", EXECUTION_ROW + b"\r"]
+    _commit_rows(duplicated.host, FRAGMENT, crlf_rows, "crlf rows")
+    before = duplicated.git("rev-parse", "HEAD")
+
+    repair = _repair_duplicate_intent_rows(duplicated.context())
+
+    assert repair.removed == ()
+    assert repair.skipped_reason == f"{FRAGMENT}: 1 copy(ies) not provably later"
+    assert duplicated.git("rev-parse", "HEAD") == before
+    assert (duplicated.host / FRAGMENT).read_bytes() == b"".join(row + b"\n" for row in crlf_rows)
+
+
 def test_rows_differing_in_another_field_stay_quietly(duplicated: DuplicatedBranch) -> None:
     other_goal = intent_row(EXECUTION_CREATED_AT, goal="Another goal")
     _commit_rows(duplicated.host, FRAGMENT, [BASE_ROW, PLAN_ROW, other_goal], "another goal")

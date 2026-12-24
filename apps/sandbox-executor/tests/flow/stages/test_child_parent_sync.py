@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from sandbox_executor.entrypoint.targeted_test_mode import NOT_MEASURED
+from sandbox_executor.entrypoint.targeted_test_mode import NO_TARGETED_TESTS_REASON, NOT_MEASURED
 from sandbox_executor.entrypoint.test_measurement import TestMeasurement
 from sandbox_executor.flow import FlowContext, PipelineEngine, StageResult, StageStatus
 from sandbox_executor.flow.checkpoint_discovery import get_default_checkpoint_path
@@ -545,3 +545,73 @@ def test_a_parent_that_moves_during_the_re_test_is_not_merged_into_until_the_new
     merged = resumed.payload["children_progress"][1]
     assert merged["parent_sync"] == {"head": untested, "parent_tip": moved[0], "mode": "full"}
     assert _git(origin, "show", "-s", "--format=%P", merged["merge_commit"]).split() == [moved[0], untested]
+
+
+def _retest_lines(ready: _ReadyChild) -> list[str]:
+    return [line.split(": ", 2)[2] for line in ready.context.logs if "parent-sync re-test" in line]
+
+
+def _timed(rate: float, exit_code: int, seconds: float, mode: str = "full") -> TestMeasurement:
+    return TestMeasurement(rate, 3, 0, 0, exit_code, None, "", mode=mode, seconds=seconds)
+
+
+@pytest.mark.parametrize(
+    ("targeted", "mode"), [(True, "targeted"), (False, "full")], ids=["c1-targeted", "c3-review-flag-off"]
+)
+def test_c1_c3_a_passing_retest_logs_one_line_with_its_mode_and_seconds(ready, targeted, mode):
+    ready.context.targeted_review_tests = targeted
+    ready.reviews.synced_tests.outcomes.append(_timed(1.0, 0, 2.5, mode))
+
+    _sync_and_retest_child(ready.context, PAYLOAD, ready.entry)
+
+    synced = ready.reviews.gh.tips()[CHILD]
+    (line,) = [line for line in ready.context.logs if "parent-sync re-test" in line]
+    assert line.endswith(
+        f"Stage 3: sub-intent 'add-the-parser' parent-sync re-test on {synced}: "
+        f"source parent_sync_{mode}, test_mode={mode}, test_seconds=2.500."
+    )
+
+
+def test_c2_an_empty_targeted_attempt_and_the_widened_full_run_are_logged_apart(ready):
+    ready.context.targeted_review_tests = True
+    ready.reviews.synced_tests.outcomes += [NOT_MEASURED, _timed(1.0, 0, 9.0)]
+
+    _sync_and_retest_child(ready.context, PAYLOAD, ready.entry)
+
+    assert _retest_lines(ready) == [
+        f"source parent_sync_targeted, test_mode=targeted, test_seconds=0.000, error {NO_TARGETED_TESTS_REASON}.",
+        "source parent_sync_full, test_mode=full, test_seconds=9.000.",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("outcome", "logged"),
+    [
+        (TestMeasurement(0.5, 1, 1, 0, 1, None, "", seconds=6.0), "test_mode=full, test_seconds=6.000."),
+        (
+            TestMeasurement(None, None, None, None, 127, "uv missing", "", seconds=0.25),
+            "test_mode=full, test_seconds=0.250, error uv missing.",
+        ),
+        (RuntimeError("the run broke"), "test_mode=full, test_seconds=0.000, error the tests could not run"),
+    ],
+    ids=["x1-failing", "erroring", "unable-to-run"],
+)
+def test_c4_x1_a_retest_that_blocks_the_sync_logs_its_mode_and_seconds_before_the_block(
+    ready, monkeypatch, outcome, logged
+):
+    ready.reviews.synced_tests.outcomes.append(outcome)
+    blocked_after: list[int] = []
+    block = child_parent_sync._blocked
+
+    def counting_lines_then_blocking(*args: Any) -> Any:
+        blocked_after.append(len(_retest_lines(ready)))
+        return block(*args)
+
+    monkeypatch.setattr(child_parent_sync, "_blocked", counting_lines_then_blocking)
+
+    gate = _sync_and_retest_child(ready.context, PAYLOAD, ready.entry)
+
+    (line,) = _retest_lines(ready)
+    assert gate.error is not None and ready.entry["merge_error"]
+    assert line.startswith(f"source parent_sync_full, {logged}")
+    assert blocked_after == [1]

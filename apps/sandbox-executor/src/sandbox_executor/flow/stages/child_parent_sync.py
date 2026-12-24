@@ -17,11 +17,13 @@ from sandbox_executor.flow.github.merge import (
 )
 from sandbox_executor.flow.review import local_tests
 from sandbox_executor.flow.review.streaming_consolidation import _create_worktree, _remove_worktree
+from sandbox_executor.flow.stages.stage_test_record import _log_parent_sync_retest, _RetestAttempt
 from sandbox_executor.git import run_git
 from sandbox_executor.redaction import redact_agent_secrets
 
 _PARENT_SYNC_KEY = "parent_sync"
 _FULL, _TARGETED = "full", "targeted"
+_SOURCE_FULL, _SOURCE_TARGETED = "parent_sync_full", "parent_sync_targeted"
 _MATCH_HEAD_FLAG = "--match-head-commit"
 _UNRUNNABLE = (RuntimeError, TimeoutError, OSError, ValueError)
 _TestRequest = dict[str, tuple[list[str], list[str]]]
@@ -36,6 +38,9 @@ class _Measurement(Protocol):
 
     @property
     def run_error(self) -> str | None: ...
+
+    @property
+    def seconds(self) -> float | None: ...
 
 
 # why: unset, the review gate's measurement is resolved at call time, so the suite-wide test fixture that replaces it
@@ -98,33 +103,49 @@ def _test_request(context: FlowContext, parent_tip: str, synced_head: str) -> _T
     return {_TARGETED: (sorted(path for path in diff.stdout.split("\0") if path), [])}
 
 
-def _measured_in_detached_worktree(repo_dir: str, synced_head: str, request: _TestRequest) -> tuple[str, _Measurement]:
+def _attempt(mode: str, measurement: _Measurement) -> _RetestAttempt:
+    source = _SOURCE_TARGETED if mode == _TARGETED else _SOURCE_FULL
+    # why: the measurement seam times the test process alone, so the wait for a test slot is not counted.
+    return _RetestAttempt(source, mode, measurement.seconds or 0.0, measurement.run_error)
+
+
+def _measured_in_detached_worktree(
+    repo_dir: str, synced_head: str, request: _TestRequest, attempts: list[_RetestAttempt]
+) -> tuple[str, _Measurement]:
     with tempfile.TemporaryDirectory(prefix="holon-child-retest-", ignore_cleanup_errors=True) as root:
         worktree = _create_worktree(repo_dir, synced_head, root, "child-retest")
         try:
             run_tests = run_synced_head_tests or local_tests.run_measurement
             measurement = run_tests(worktree, **request)
+            attempts.append(_attempt(_TARGETED if request else _FULL, measurement))
             selected_no_test = measurement.run_error and measurement.rate is None and measurement.exit_code == 0
             if not (request and selected_no_test):
                 return (_TARGETED if request else _FULL), measurement
             # why: a selection that names no test measures nothing on the synced head, so the full suite decides.
-            return _FULL, run_tests(worktree)
+            measurement = run_tests(worktree)
+            attempts.append(_attempt(_FULL, measurement))
+            return _FULL, measurement
         finally:
             _remove_worktree(repo_dir, worktree)
 
 
-def _retest(repo_dir: str, synced_head: str, request: _TestRequest) -> tuple[str, str | None]:
+def _retest(repo_dir: str, synced_head: str, request: _TestRequest) -> tuple[str, str | None, list[_RetestAttempt]]:
     head, mode = synced_head[:12], _TARGETED if request else _FULL
+    attempts: list[_RetestAttempt] = []
     try:
-        mode, measurement = _measured_in_detached_worktree(repo_dir, synced_head, request)
+        mode, measurement = _measured_in_detached_worktree(repo_dir, synced_head, request, attempts)
     except _UNRUNNABLE as exc:
-        return mode, f"the tests could not run on the synced head {head}: {type(exc).__name__}: {exc}"
+        failure = f"the tests could not run on the synced head {head}: {type(exc).__name__}: {exc}"
+        mode = _FULL if attempts else mode
+        # why: no process reported seconds, and a wall clock here would count the wait for a test slot.
+        attempts.append(_RetestAttempt(_SOURCE_FULL if mode == _FULL else _SOURCE_TARGETED, mode, 0.0, failure))
+        return mode, failure, attempts
     if measurement.run_error:
-        return mode, f"the tests could not run on the synced head {head}: {measurement.run_error}"
+        return mode, f"the tests could not run on the synced head {head}: {measurement.run_error}", attempts
     if measurement.exit_code != 0 or measurement.rate != 1.0:
         outcome = f"exit code {measurement.exit_code}, pass rate {measurement.rate}"
-        return mode, f"the tests failed on the synced head {head} ({outcome})"
-    return mode, None
+        return mode, f"the tests failed on the synced head {head} ({outcome})", attempts
+    return mode, None, attempts
 
 
 def _blocked(entry: dict[str, Any], plan_branch: str, gh: GhRunner, detail: str) -> _ParentSyncGate:
@@ -153,10 +174,10 @@ def _sync_and_retest_child(context: FlowContext, payload: dict[str, Any], entry:
         return _blocked(entry, plan_branch, gh, f"bringing '{plan_branch}' into the child failed: {synced.reason}")
     synced_head, parent_tip = synced.target_sha, str(synced.source_sha or "")
     if not _recorded_pass_covers(entry, synced_head, _TARGETED if context.targeted_review_tests else _FULL):
-        mode, failure = _retest(repo_dir, synced_head, _test_request(context, parent_tip, synced_head))
+        mode, failure, attempts = _retest(repo_dir, synced_head, _test_request(context, parent_tip, synced_head))
+        _log_parent_sync_retest(context, str(entry.get("slug")), synced_head, attempts)
         if failure:
             return _blocked(entry, plan_branch, gh, failure)
         entry[_PARENT_SYNC_KEY] = {"head": synced_head, "parent_tip": parent_tip, "mode": mode}
         entry.pop("merge_error", None)
-        context.log(f"Stage 3: sub-intent '{entry['slug']}' passed its {mode} tests on the synced head {synced_head}.")
     return _ParentSyncGate(None, _only_tested_head(gh, synced_head))

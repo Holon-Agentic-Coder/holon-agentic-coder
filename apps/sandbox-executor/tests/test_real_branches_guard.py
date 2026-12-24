@@ -55,6 +55,16 @@ def unrelated_repo(tmp_path: Path) -> Path:
         (["git", "-C", "somewhere", "branch"], "git branch"),
         (["git", "-c", "k=v", "for-each-ref", "--format=%(refname)"], "git for-each-ref"),
         ("git for-each-ref refs/remotes/origin/", "git for-each-ref"),
+        (["git", "log", "--all"], "git log"),
+        (["git", "log", "--oneline", "--branches=I-*"], "git log"),
+        (["git", "log", "--remotes"], "git log"),
+        (["git", "rev-parse", "--all"], "git rev-parse"),
+        (["git", "rev-parse", "--branches"], "git rev-parse"),
+        (["git", "rev-parse", "--remotes=origin"], "git rev-parse"),
+        (["git", "describe", "--all"], "git describe"),
+        (["git", "worktree", "list", "--porcelain"], "git worktree list"),
+        (["git", "-C", "x", "worktree", "list"], "git worktree list"),
+        ("git log --all", "git log"),
     ],
 )
 def test_ref_listing_commands_are_classified_as_listings(argv: list[str] | str, listing: str) -> None:
@@ -69,6 +79,13 @@ def test_ref_listing_commands_are_classified_as_listings(argv: list[str] | str, 
         ["git", "branch", "--show-current"],
         ["git", "branch", "new-name"],
         ["git", "branch", "-D", "x"],
+        ["git", "log", "-1", "HEAD"],
+        ["git", "log", "--", "--all"],
+        ["git", "rev-parse", "--show-toplevel"],
+        ["git", "rev-parse", "--all-progress"],
+        ["git", "describe", "--tags"],
+        ["git", "worktree", "add", "x"],
+        ["git", "worktree", "prune"],
         ["gh", "pr", "list"],
         ["ls"],
     ],
@@ -89,6 +106,15 @@ def test_listing_in_a_linked_worktree_of_the_guarded_repository_is_refused(guard
     with pytest.raises(RealBranchesReadBlockedError):
         guarded_popen(blocked, guarded_repo.identity)(["git", "-C", str(guarded_repo.linked), "branch", "-a"])
     assert len(blocked) == 1
+
+
+def test_worktree_list_in_a_linked_worktree_of_the_guarded_repository_is_refused(
+    guarded_repo: GuardedRepository,
+) -> None:
+    blocked: list[str] = []
+    with pytest.raises(RealBranchesReadBlockedError):
+        guarded_popen(blocked, guarded_repo.identity)(["git", "-C", str(guarded_repo.linked), "worktree", "list"])
+    assert blocked == [f"git worktree list in {guarded_repo.linked}"]
 
 
 @pytest.mark.parametrize("relative", [True, False])

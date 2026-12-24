@@ -9,6 +9,12 @@ from tests.network_guard import _argv, split_git_argv
 # why: the identity probe must bypass every patched Popen layer, or a guarded probe would recurse into the guard.
 _REAL_POPEN = subprocess.Popen
 _REF_LISTING_SUBCOMMANDS = frozenset({"for-each-ref", "show-ref"})
+_REF_WALK_ALL_REFS_OPTIONS = frozenset({"--all", "--branches", "--remotes"})
+_REF_WALK_OPTIONS = {
+    "log": _REF_WALK_ALL_REFS_OPTIONS,
+    "rev-parse": _REF_WALK_ALL_REFS_OPTIONS,
+    "describe": frozenset({"--all"}),
+}
 _BRANCH_LIST_OPTIONS = frozenset(
     {"--list", "-l", "-a", "--all", "-r", "--remotes", "-v", "-vv", "--verbose", "--contains", "--no-contains"}
     | {"--merged", "--no-merged", "--points-at", "--format", "--sort"}
@@ -32,6 +38,16 @@ def _is_branch_listing(rest: Sequence[str]) -> bool:
     return not has_positional or bool(options & _BRANCH_LIST_OPTIONS)
 
 
+def _is_ref_walk(subcommand: str | None, rest: Sequence[str]) -> bool:
+    options_before_paths = rest[: rest.index("--")] if "--" in rest else rest
+    option_names = {token.split("=", 1)[0] for token in options_before_paths}
+    return bool(option_names & _REF_WALK_OPTIONS.get(subcommand or "", frozenset()))
+
+
+def _is_worktree_listing(subcommand: str | None, rest: Sequence[str]) -> bool:
+    return subcommand == "worktree" and rest[:1] == ["list"]
+
+
 def _git_argv(args: Any, shell: bool) -> list[str] | None:
     try:
         argv = _argv(args, shell)
@@ -49,6 +65,10 @@ def ref_listing_subcommand(args: Any, shell: bool = False) -> str | None:
     subcommand, rest, _directory = split_git_argv(argv)
     if subcommand in _REF_LISTING_SUBCOMMANDS or (subcommand == "branch" and _is_branch_listing(rest)):
         return f"git {subcommand}"
+    if _is_ref_walk(subcommand, rest):
+        return f"git {subcommand}"
+    if _is_worktree_listing(subcommand, rest):
+        return "git worktree list"
     return None
 
 

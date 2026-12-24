@@ -18,7 +18,6 @@ from sandbox_executor.config_env_keys import PREFLIGHT_DEFAULT_TIMEOUT_SECONDS a
 from sandbox_executor.config_env_keys import PREFLIGHT_SKIP_ENV_VAR as SKIP_ENV_VAR
 from sandbox_executor.config_env_keys import PREFLIGHT_TIMEOUT_ENV_VAR as TIMEOUT_ENV_VAR
 from sandbox_executor.exit_errors import MissingAntigravitySessionError
-from sandbox_executor.preflight_filesystem_denied import filesystem_denied_hint
 from sandbox_executor.preflight_local_opt_in import missing_local_opt_in_hint, unreachable_local_endpoint_hint
 from sandbox_executor.preflight_output import (
     _EXPECTED_REPLY_RE,
@@ -27,6 +26,7 @@ from sandbox_executor.preflight_output import (
     _combine_streams,
     _should_retry_probe,
     classify_probe_output,
+    probe_failure_hint,
 )
 from sandbox_executor.preflight_probe_cmd import (
     _new_probe_container_name,
@@ -339,7 +339,7 @@ def _run_probe(
 
     output = _combine_streams(proc.stdout, proc.stderr)
     status = classify_probe_output(proc.returncode, output)
-    hint = filesystem_denied_hint(redact_output(output)) if status is PreflightStatus.UNKNOWN else None
+    hint = probe_failure_hint(status, redact_output(output), target.image)
     return _result(
         status, target.agent, target.model, target.image, exit_code=proc.returncode, output=output, hint=hint
     )

@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from sandbox_executor import git_ref_helpers
 from sandbox_executor.calibration.predicted import PredictedMetrics
 from sandbox_executor.calibration_predicted import PREDICTED_FIELDS, execution_predicted_metrics, select_plans_row
 from sandbox_executor.flow import git_refs
@@ -200,7 +201,9 @@ def answers_by_form(
     answers: dict[str, dict[str, Any]] = {}
     for form in FORMS:
         worktree = tmp_path / form
-        monkeypatch.setattr(git_refs, "run_git", write_form(worktree, form))
+        fake_git = write_form(worktree, form)
+        monkeypatch.setattr(git_refs, "run_git", fake_git)
+        monkeypatch.setattr(git_ref_helpers, "run_git", fake_git)
         answers[form] = reader_answers(worktree)
     return answers
 

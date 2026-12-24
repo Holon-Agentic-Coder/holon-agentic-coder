@@ -26,7 +26,7 @@ The Pi agent uses the `@earendil-works/pi-coding-agent` package. The planner scr
 environment variable to the `--api-key` argument if set:
 
 ```bash
-docker run --rm \
+docker run --pull=never --rm \
   -e HOLON_ROLE=planner \
   -e PI_API_KEY="your-gemini-key" \
   holon/agent-pi \
@@ -53,7 +53,7 @@ deleted, and a `HOLON_AGENT_OAUTH_TOKEN_FILE` line that names it is ignored; see
 takes the variable directly:
 
 ```bash
-docker run --rm \
+docker run --pull=never --rm \
   -e HOLON_ROLE=planner \
   -e ANTHROPIC_API_KEY="your-anthropic-key" \
   holon/agent-claude \
@@ -68,7 +68,7 @@ sessions, it initiates an OAuth browser flow. For headless executions within the
 1. Provide a `GOOGLE_API_KEY` environment variable.
 2. Or mount the local Google credentials config from the host machine:
    ```bash
-   docker run --rm \
+   docker run --pull=never --rm \
      -e HOLON_ROLE=planner \
      -v "$HOME/.config/gcloud:/home/holon/.config/gcloud:ro" \
      holon/agent-antigravity \
@@ -78,10 +78,10 @@ sessions, it initiates an OAuth browser flow. For headless executions within the
 ## 3. Readiness Check (`holon doctor`)
 
 `holon plan` checks the selected runner with a one-prompt readiness probe before it starts the planner container, and
-aborts with one of `quota_exhausted`, `not_logged_in`, `expired_key` or `unknown` instead of failing part-way through.
-Run `holon doctor` to check a runner on its own, `--skip-preflight` (or `HOLON_SKIP_PREFLIGHT=1`) to bypass the probe,
-and see [Readiness Probe](../executor/agent_credentials_requirements.md#readiness-probe-holon-doctor) for the statuses
-and their remediation.
+aborts with one of `quota_exhausted`, `not_logged_in`, `expired_key`, `image_missing` or `unknown` instead of failing
+part-way through. Run `holon doctor` to check a runner on its own, `--skip-preflight` (or `HOLON_SKIP_PREFLIGHT=1`) to
+bypass the probe, and see [Readiness Probe](../executor/agent_credentials_requirements.md#readiness-probe-holon-doctor)
+for the statuses and their remediation.
 
 When `--agent` and `--model` are omitted, the runner and model come from `HOLON_AGENT` / `HOLON_MODEL`, the detected
 harness agent, and the per-runner defaults described in

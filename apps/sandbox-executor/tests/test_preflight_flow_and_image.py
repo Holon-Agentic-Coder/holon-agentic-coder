@@ -23,6 +23,7 @@ _NO_PROXY = FlowProxyChoice(spawn_sidecar=False, attach_running_proxy=False)
 _CLI_PROBE = "sandbox_executor.cli.preflight.run_preflight_probe"
 _FLOW_GIT_SITES = (
     "sandbox_executor.flow.git_refs.run_git",
+    "sandbox_executor.git_ref_helpers.run_git",
     "sandbox_executor.flow.github.pr.run_git",
     "sandbox_executor.flow.stage_conflicts.run_git",
     "sandbox_executor.flow.stages.calibrate.run_git",

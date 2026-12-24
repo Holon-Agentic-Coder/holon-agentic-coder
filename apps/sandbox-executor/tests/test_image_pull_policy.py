@@ -66,11 +66,7 @@ class ProbeRunner:
 
 
 @pytest.fixture
-def probe_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> list[float]:
-    for name in list(os.environ):
-        if name.startswith("HOLON_"):
-            monkeypatch.delenv(name)
-    monkeypatch.setenv("HOME", str(tmp_path))
+def probe_home(launch_env: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> list[float]:
     monkeypatch.setenv("HOLON_AGENT_KEY", "sk-pull-policy-secret-value")
     sleeps: list[float] = []
     monkeypatch.setattr(preflight, "time", time_with_sleep(sleeps.append))

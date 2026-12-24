@@ -24,7 +24,7 @@ from sandbox_executor.entrypoint.targeted_test_mode import (
 from sandbox_executor.entrypoint.test_failure_classify import FailureClass, RerunResult
 from sandbox_executor.entrypoint.test_failure_loop import LoopOutcome
 from sandbox_executor.entrypoint.test_measurement import TestMeasurement
-from sandbox_executor.entrypoint.test_run_entries import RESOLVER_PRE_PUSH_RUNS
+from sandbox_executor.entrypoint.test_run_entries import RESOLVER_PRE_PUSH_RUNS, drained
 from sandbox_executor.resolver_result import RESOLVER_TEST_RUN_KEYS, TEST_RUNS_KEY, read_container_resolver_result
 from sandbox_executor.test_slots import SLOT_DIR_NAME
 
@@ -457,7 +457,7 @@ def test_cleared_failure_reports_the_failure_loop_selection_reruns_outside_the_p
         lambda _repo_dir, ids: serial_calls.append(ids) or RerunResult(passed=True, seconds=3.0),
     )
     tests = _targeted_run()
-    RESOLVER_PRE_PUSH_RUNS.drain()
+    RESOLVER_PRE_PUSH_RUNS.clear()
 
     outcome = review_loop_verify._verify_tests(str(repo), 1, callbacks=_callbacks(runner), test_run=tests)
 
@@ -465,7 +465,7 @@ def test_cleared_failure_reports_the_failure_loop_selection_reruns_outside_the_p
     assert serial_calls == serial_reruns
     assert tests.outcome_fields()["test_seconds"] < rerun_seconds
     serial_entries = [{"source": "serial_rerun", "test_mode": TEST_MODE_TARGETED, "test_seconds": 3.0}]
-    assert RESOLVER_PRE_PUSH_RUNS.drain() == [selection_rerun, *(serial_entries if serial_reruns else [])]
+    assert drained(RESOLVER_PRE_PUSH_RUNS) == [selection_rerun, *(serial_entries if serial_reruns else [])]
 
 
 def test_full_mode_failure_diagnosis_keeps_its_single_argument_call(

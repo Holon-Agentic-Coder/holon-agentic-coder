@@ -27,7 +27,7 @@ from sandbox_executor.entrypoint.review_loop_prompt import (
     FindingRow,
     serialize_finding_disposition,
 )
-from sandbox_executor.entrypoint.test_run_entries import RESOLVER_PRE_PUSH_RUNS
+from sandbox_executor.entrypoint.test_run_entries import RESOLVER_PRE_PUSH_RUNS, drained
 from sandbox_executor.flow_limits import active_flow_limits, flow_limits_scope
 from sandbox_executor.quota_park import (
     PARKED_QUOTA,
@@ -241,7 +241,7 @@ def _build_resolver_outcome(
         "test_summary": rejected.summary if rejected else None,
         **result.test_fields,
     }
-    if test_runs := RESOLVER_PRE_PUSH_RUNS.drain():
+    if test_runs := drained(RESOLVER_PRE_PUSH_RUNS):
         payload[TEST_RUNS_KEY] = test_runs
     if result.quota_park is not None:
         payload[QUOTA_PARK_KEY] = result.quota_park

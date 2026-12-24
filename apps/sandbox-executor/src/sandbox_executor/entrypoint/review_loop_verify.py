@@ -127,7 +127,7 @@ def _run_pre_push_tests(
     verdict = resolver_test_verdict(repo_dir, test_res, **planned.rerun) if test_res.returncode != 0 else None
     tests.record(planned.mode, seconds)
     if verdict is not None:
-        RESOLVER_PRE_PUSH_RUNS.add(verdict.test_runs)
+        RESOLVER_PRE_PUSH_RUNS.extend(verdict.test_runs)
     if verdict is not None and not verdict.cleared:
         error = verification_error("test", test_res, _bounded_error_context, workspace=repo_dir, iteration=iteration)
         return True, False, f"{error}\n{verdict.note}" if verdict.note else error

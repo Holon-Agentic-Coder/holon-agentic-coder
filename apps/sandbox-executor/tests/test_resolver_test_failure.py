@@ -14,7 +14,7 @@ from sandbox_executor.entrypoint.targeted_test_mode import ReviewTestRun
 from sandbox_executor.entrypoint.test_failure_classify import RERUN_COMMAND, RerunResult
 from sandbox_executor.entrypoint.test_failure_loop import LoopPorts, TestFailureLoop
 from sandbox_executor.entrypoint.test_failure_record import STAGE_4, TestFailureEvidence
-from sandbox_executor.entrypoint.test_run_entries import RESOLVER_PRE_PUSH_RUNS
+from sandbox_executor.entrypoint.test_run_entries import RESOLVER_PRE_PUSH_RUNS, drained
 from sandbox_executor.resolver_result import TEST_RUNS_KEY
 
 ALPHA = "tests/test_a.py::test_alpha"
@@ -160,13 +160,13 @@ def test_diagnosis_reruns_and_a_flaky_serial_rerun_are_reported_as_entries(tmp_p
 
 
 def test_the_resolver_payload_carries_the_collected_reruns_once(tmp_path: Path) -> None:
-    RESOLVER_PRE_PUSH_RUNS.drain()
+    RESOLVER_PRE_PUSH_RUNS.clear()
     args = argparse.Namespace(target="pr", iteration=1)
     result = review_loop_resolver._ResolverRunOutcome(
         (), "sha", True, True, None, "", test_fields={"test_mode": "full", "test_seconds": 10.0}
     )
     entry = {"source": "serial_rerun", "test_mode": "targeted", "test_seconds": 4.0}
-    RESOLVER_PRE_PUSH_RUNS.add([entry])
+    RESOLVER_PRE_PUSH_RUNS.append(entry)
 
     first = review_loop_resolver._build_resolver_outcome(args, "branch", str(tmp_path), [], result)
     second = review_loop_resolver._build_resolver_outcome(args, "branch", str(tmp_path), [], result)
@@ -176,7 +176,7 @@ def test_the_resolver_payload_carries_the_collected_reruns_once(tmp_path: Path) 
 
 
 def test_the_primary_pre_push_seconds_leave_the_reruns_out(tmp_path: Path, monkeypatch) -> None:
-    RESOLVER_PRE_PUSH_RUNS.drain()
+    RESOLVER_PRE_PUSH_RUNS.clear()
     monkeypatch.setattr(
         resolver_test_failure, "resolver_serial_rerun", lambda _repo, _ids: RerunResult(passed=True, seconds=40.0)
     )
@@ -187,4 +187,4 @@ def test_the_primary_pre_push_seconds_leave_the_reruns_out(tmp_path: Path, monke
     verify_tests(review_loop_verify._PrePushTests(("uv", "run", "task", "test"), {}), tests)
 
     assert tests.seconds is not None and tests.seconds < 40.0
-    assert [entry["test_seconds"] for entry in RESOLVER_PRE_PUSH_RUNS.drain()] == [40.0]
+    assert [entry["test_seconds"] for entry in drained(RESOLVER_PRE_PUSH_RUNS)] == [40.0]

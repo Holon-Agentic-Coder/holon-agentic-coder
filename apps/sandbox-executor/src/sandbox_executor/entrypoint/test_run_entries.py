@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 from sandbox_executor.entrypoint.targeted_test_mode import TEST_MODE_TARGETED
@@ -48,20 +48,12 @@ def printed_test_runs(entries: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     return {TEST_RUNS_KEY: [dict(entry) for entry in entries]} if entries else {}
 
 
-class TestRunEntries:
-    __test__ = False
-
-    def __init__(self) -> None:
-        self._entries: list[dict[str, Any]] = []
-
-    def add(self, entries: Iterable[Mapping[str, Any]]) -> None:
-        self._entries.extend(dict(entry) for entry in entries)
-
-    def drain(self) -> list[dict[str, Any]]:
-        drained, self._entries = self._entries, []
-        return drained
+def drained(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    taken = list(entries)
+    entries.clear()
+    return taken
 
 
 # why: the resolver container runs one pass per process and the review loop driver returns no value from its
 # why: verification step, so the payload builder drains what the verification collected.
-RESOLVER_PRE_PUSH_RUNS = TestRunEntries()
+RESOLVER_PRE_PUSH_RUNS: list[dict[str, Any]] = []

@@ -32,6 +32,7 @@ from sandbox_executor.flow.review.ci_noise_objection import _without_timing_find
 from sandbox_executor.flow.review.ci_noise_registration import _rerun_registered
 from sandbox_executor.flow.review.ci_noise_run_wait import _await_cancelled_runs_end
 from sandbox_executor.flow.review.ci_timing_finding import MAX_JOBS_DESCRIBED
+from sandbox_executor.flow.review.ci_wait_exclusion import excluded_iteration_ci_wait
 from sandbox_executor.flow.review.main_baseline_guard import BaselineSeams, inherited_failure, record_baseline_block
 from sandbox_executor.flow.review.off_slice_flake import _off_slice_classes
 
@@ -146,18 +147,15 @@ def _dispatch_all(inputs: CiInspectionInputs, runs: Sequence[FailedRun]) -> tupl
 
 
 def _wait_for_rerun_start(inputs: CiInspectionInputs, names: set[str]) -> tuple[bool, dict[str, Any]]:
-    start = inputs.clock()
-    deadline = start + resolve_ci_registration_timeout(inputs.ci_registration_timeout)
-    registered, status = False, inputs.probe_ci()
-    while not (registered := _rerun_registered(status, names)):
-        remaining = deadline - inputs.clock()
-        if remaining <= 0:
-            break
-        inputs.sleep(max(0.0, min(RERUN_START_POLL_SECONDS, remaining)))
-        status = inputs.probe_ci()
-    if inputs.iteration_timer is not None:
-        # why: the CI wait has its own budget, so it is not charged to the iteration
-        inputs.iteration_timer.credit(max(0.0, inputs.clock() - start))
+    with excluded_iteration_ci_wait(inputs.iteration_timer, inputs.clock) as start:
+        deadline = start + resolve_ci_registration_timeout(inputs.ci_registration_timeout)
+        registered, status = False, inputs.probe_ci()
+        while not (registered := _rerun_registered(status, names)):
+            remaining = deadline - inputs.clock()
+            if remaining <= 0:
+                break
+            inputs.sleep(max(0.0, min(RERUN_START_POLL_SECONDS, remaining)))
+            status = inputs.probe_ci()
     return registered, status
 
 

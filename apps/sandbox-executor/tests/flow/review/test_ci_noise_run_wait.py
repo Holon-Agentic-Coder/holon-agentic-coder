@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import logging
 from collections.abc import Sequence
 from pathlib import Path
@@ -59,6 +60,7 @@ class _CreditedTimer:
     def __init__(self) -> None:
         self.credits: list[float] = []
         self.credit = self.credits.append
+        self.marking_running_outside_budget_wait = contextlib.nullcontext
 
 
 class _RunInProgressRefusingPipeline(_SequencePipeline):

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import json
 import subprocess
 from collections.abc import Callable
@@ -159,7 +160,13 @@ def test_approved_head_with_budget_label_dispatches_fresh_hygiene_and_waits(tmp_
     gh = _GhStub([BUDGET_CHANGE_LABEL])
     credited: list[float] = []
     probes = iter([RED, RED, PENDING, GREEN])
-    inputs = _inputs(gh, lambda: dict(next(probes, GREEN)), iteration_timer=SimpleNamespace(credit=credited.append))
+    inputs = _inputs(
+        gh,
+        lambda: dict(next(probes, GREEN)),
+        iteration_timer=SimpleNamespace(
+            credit=credited.append, marking_running_outside_budget_wait=contextlib.nullcontext
+        ),
+    )
     first = inspect_ci(inputs, ctx)
     after = rerun_noise_once(ctx, inputs, first, HEAD)
     assert after.ci_green is True

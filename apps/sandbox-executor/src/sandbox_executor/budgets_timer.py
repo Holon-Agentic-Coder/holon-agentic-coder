@@ -5,6 +5,7 @@ import math
 import threading
 import time
 from collections.abc import Callable, Generator
+from dataclasses import dataclass
 
 from sandbox_executor.budget_limits import UNLIMITED, minutes_text
 
@@ -23,15 +24,27 @@ Sleeper = Callable[[float], None]
 _ClockSpan = tuple[float, float]
 
 
-def _covered_seconds(started: float, ended: float, spans: list[_ClockSpan]) -> float:
-    covered = 0.0
-    cursor = started
-    for span_start, span_end in sorted(spans):
-        overlap_start, overlap_end = max(cursor, span_start), min(ended, span_end)
-        if overlap_end > overlap_start:
-            covered += overlap_end - overlap_start
-            cursor = overlap_end
-    return covered
+def _overlap_seconds(started: float, ended: float, merged_spans: list[_ClockSpan]) -> float:
+    overlap = 0.0
+    for span_start, span_end in merged_spans:
+        overlap += max(0.0, min(ended, span_end) - max(started, span_start))
+    return overlap
+
+
+def _merge_span(merged_spans: list[_ClockSpan], started: float, ended: float) -> float:
+    if ended <= started:
+        return 0.0
+    newly_covered = (ended - started) - _overlap_seconds(started, ended, merged_spans)
+    touching = [span for span in merged_spans if span[0] <= ended and span[1] >= started]
+    apart = [span for span in merged_spans if span not in touching]
+    joined = (min([started, *(span[0] for span in touching)]), max([ended, *(span[1] for span in touching)]))
+    merged_spans[:] = sorted([*apart, joined])
+    return newly_covered
+
+
+@dataclass
+class OutsideBudgetCredit:
+    credited_seconds: float = 0.0
 
 
 class StageTimer:
@@ -41,15 +54,24 @@ class StageTimer:
         self._clock = clock
         self._start = clock()
         self._stopped_at: float | None = None
-        self._rate_limit_lock = threading.Lock()
+        self._spans_lock = threading.Lock()
+        self._credited_spans: list[_ClockSpan] = []
         self._rate_limit_spans: list[_ClockSpan] = []
-        self._credit_spans: list[_ClockSpan] = []
-        self._open_rate_limit_waits = 0
-        self.rate_limit_wait_seconds = 0.0
+        self._running_wait_starts: list[float] = []
 
     def elapsed(self) -> float:
-        end = self._stopped_at if self._stopped_at is not None else self._clock()
-        return max(0.0, end - self._start)
+        if self._stopped_at is not None:
+            return max(0.0, self._stopped_at - self._start)
+        now = self._clock()
+        with self._spans_lock:
+            running = self._running_uncredited_seconds(now)
+        return max(0.0, now - self._start - running)
+
+    def _running_uncredited_seconds(self, now: float) -> float:
+        if not self._running_wait_starts:
+            return 0.0
+        earliest = min(self._running_wait_starts)
+        return max(0.0, (now - earliest) - _overlap_seconds(earliest, now, self._credited_spans))
 
     @property
     def unlimited(self) -> bool:
@@ -71,36 +93,61 @@ class StageTimer:
     def breached(self) -> bool:
         return self.budget_seconds is not None and self.elapsed() >= self.budget_seconds
 
-    # why: a CI wait credit already contains any rate-limit wait inside it, so only the uncovered part is credited
+    @property
+    def credited_seconds(self) -> float:
+        with self._spans_lock:
+            return sum(span_end - span_start for span_start, span_end in self._credited_spans)
+
+    @property
+    def rate_limit_wait_seconds(self) -> float:
+        with self._spans_lock:
+            return sum(span_end - span_start for span_start, span_end in self._rate_limit_spans)
+
+    def _credit_span(self, started: float, ended: float, *, rate_limit: bool = False) -> float:
+        # why: a span ending after stop() is clipped there, so a post-stop wait never changes the frozen elapsed time
+        clipped_end = ended if self._stopped_at is None else min(ended, self._stopped_at)
+        with self._spans_lock:
+            if rate_limit:
+                _merge_span(self._rate_limit_spans, started, clipped_end)
+            newly_covered = _merge_span(self._credited_spans, started, clipped_end)
+            self._start += newly_covered
+        return newly_covered
+
+    # why: every caller credits a span that ends now; only the part not already credited by anyone moves the start
     def credit(self, seconds: float) -> float:
-        requested = max(0.0, seconds)
-        credited = requested
-        with self._rate_limit_lock:
-            if requested > 0 and (self._rate_limit_spans or self._open_rate_limit_waits):
-                ended = self._clock()
-                credited -= _covered_seconds(ended - requested, ended, self._rate_limit_spans)
-                if self._open_rate_limit_waits:
-                    self._credit_spans.append((ended - requested, ended))
-            self._start += credited
-        return credited
+        if seconds <= 0:
+            return 0.0
+        ended = self._clock()
+        return self._credit_span(ended - seconds, ended)
 
     @contextlib.contextmanager
     def crediting_rate_limit_wait(self) -> Generator[None]:
-        with self._rate_limit_lock:
-            started = self._clock()
-            self._open_rate_limit_waits += 1
+        started = self._clock()
         try:
             yield
         finally:
-            ended = self._clock()
-            with self._rate_limit_lock:
-                self._open_rate_limit_waits -= 1
-                # why: a credit landing while this wait was open already moved the start for the overlap
-                credited_spans = self._rate_limit_spans + self._credit_spans
-                uncovered = (ended - started) - _covered_seconds(started, ended, credited_spans)
-                self._rate_limit_spans.append((started, ended))
-                self.rate_limit_wait_seconds += uncovered
-                self._start += uncovered
+            self._credit_span(started, self._clock(), rate_limit=True)
+
+    # why: a CI wait that will be credited must not shrink the iteration time left while it runs
+    @contextlib.contextmanager
+    def marking_running_outside_budget_wait(self) -> Generator[float]:
+        started = self._clock()
+        with self._spans_lock:
+            self._running_wait_starts.append(started)
+        try:
+            yield started
+        finally:
+            with self._spans_lock:
+                self._running_wait_starts.remove(started)
+
+    @contextlib.contextmanager
+    def excluding_outside_budget_wait(self) -> Generator[OutsideBudgetCredit]:
+        record = OutsideBudgetCredit()
+        with self.marking_running_outside_budget_wait() as started:
+            try:
+                yield record
+            finally:
+                record.credited_seconds = self._credit_span(started, self._clock())
 
     def stop(self) -> float:
         if self._stopped_at is None:

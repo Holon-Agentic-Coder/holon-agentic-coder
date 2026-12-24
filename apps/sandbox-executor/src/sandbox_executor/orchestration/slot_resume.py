@@ -28,7 +28,11 @@ from sandbox_executor.orchestration.slot_resume_records import RESUME_PARKED as 
 from sandbox_executor.orchestration.slot_resume_records import RESUME_QUEUED as RESUME_QUEUED
 from sandbox_executor.orchestration.slot_resume_records import SLOT_RESUMES_FILE as SLOT_RESUMES_FILE
 from sandbox_executor.orchestration.slot_resume_records import ResumeRecord as ResumeRecord
-from sandbox_executor.orchestration.slot_resume_records import ResumeRecordsUnreadable, update_resume_records
+from sandbox_executor.orchestration.slot_resume_records import (
+    ResumeRecordsUnreadable,
+    carried_from,
+    update_resume_records,
+)
 from sandbox_executor.orchestration.slot_resume_records import read_resume_records as read_resume_records
 from sandbox_executor.orchestration.slot_resume_records import write_resume_records as write_resume_records
 from sandbox_executor.orchestration.slot_stage_runner import CardStages
@@ -99,17 +103,14 @@ def _unavailable_slot(slot_id: str, row: SlotRow | None) -> str | None:
     return None if row.enabled else f"slot {slot_id} is disabled"
 
 
-def _resumes_of(earlier: ResumeRecord | None) -> int:
-    return earlier.resumes if earlier is not None else 0
-
-
 def _queue_halt(records: dict[str, ResumeRecord], card_id: str, halt: ResumeRecord, row: SlotRow | None) -> str | None:
-    resumes = _resumes_of(records.get(card_id))
+    earlier = records.get(card_id)
+    resumes = earlier.resumes if earlier is not None else 0
     # why: a pass launches a resume only on its own slot while the table lists it enabled, so a resume queued for
     # why: any other slot would wait for ever
     parked_for = halt.halt_cause if resumes >= DEFAULT_CARD_MAX_ATTEMPTS else _unavailable_slot(halt.slot_id, row)
     if parked_for is None:
-        records[card_id] = replace(halt, resumes=resumes + 1)
+        records[card_id] = carried_from(halt, earlier, resumes=resumes + 1)
     return parked_for
 
 
@@ -169,7 +170,7 @@ class SlotResumes:
             return True
         if parked_for is not None:
             self._park(
-                entry.entry_id, row, lambda earlier: replace(halt, resumes=_resumes_of(earlier), reason=parked_for), now
+                entry.entry_id, row, lambda earlier: replace(carried_from(halt, earlier), reason=parked_for), now
             )
         return True
 
@@ -215,9 +216,9 @@ class SlotResumes:
         checkpoint = flow_checkpoint(self._flow_state_dir, slot_id)
         held = ResumeRecord(slot_id, entry.files, 0, halt_cause, RESUME_PARKED, halt_cause, checkpoint)
         # why: a flow that reached ready used its resumes well, so its next halt starts a fresh count
-        kept_resumes = (lambda earlier: 0) if reached_ready else _resumes_of
+        resumes = 0 if reached_ready else None
         with suppress(ResumeRecordsUnreadable):
-            hold_card(self._path, entry.entry_id, lambda earlier: replace(held, resumes=kept_resumes(earlier)))
+            hold_card(self._path, entry.entry_id, lambda earlier: carried_from(held, earlier, resumes=resumes))
 
     def flow_reached_ready(self, entry: WorkEntry | None) -> None:
         if entry is not None:

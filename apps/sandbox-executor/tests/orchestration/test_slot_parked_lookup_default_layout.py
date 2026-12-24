@@ -258,6 +258,39 @@ def test_an_explicit_flow_state_dir_is_still_where_the_lookup_reads(tmp_path: Pa
     assert cards.record.checkpoint == str(checkpoint_beside(state_path))
 
 
+def test_a_release_of_a_hold_that_also_rests_on_a_state_file_sets_no_branch_aside(
+    tmp_path: Path, checkout: Path
+) -> None:
+    cards = _DefaultLayoutCards(tmp_path, checkout)
+    cards.draft()
+    cards.launch().write_text('{"status": "parked"}', encoding="utf-8")
+    write_resume_records(cards.records_path, {_CARD: _TRACKED})
+    checked_git(checkout, "update-ref", f"refs/heads/I-3-{_LAUNCH_SLUG}/_", "HEAD")
+    assert _held(cards.placed())
+    assert cards.record.held_branches == ()
+
+    release_held_card(cards.records_path, _CARD)
+    assert (cards.record.state, cards.record.set_aside_branches) == (RESUME_IDLE, ())
+    assert _held(cards.placed())
+
+
+def test_a_flow_launched_after_a_branch_only_release_keeps_the_branch_aside_when_it_halts(
+    tmp_path: Path, checkout: Path
+) -> None:
+    cards = _DefaultLayoutCards(tmp_path, checkout)
+    cards.draft()
+    cards.launch()
+    old_branch = f"refs/heads/I-3-{_LAUNCH_SLUG}/_"
+    checked_git(checkout, "update-ref", old_branch, "HEAD")
+    cards.placed()
+    release_held_card(cards.records_path, _CARD)
+
+    assert cards.resumes.halted(_SLOT.slot_id, _SLOT, _ENTRY, "stage failed", 2.0)
+    assert (cards.record.state, cards.record.set_aside_branches) == (RESUME_QUEUED, (old_branch,))
+    cards.resumes.flow_held(_ENTRY, _SLOT.slot_id, "flow parked")
+    assert (cards.record.state, cards.record.set_aside_branches) == (RESUME_PARKED, (old_branch,))
+
+
 def test_a_release_that_lands_between_a_pass_read_and_its_write_survives(tmp_path: Path) -> None:
     records_path = tmp_path / SLOT_RESUMES_FILE
     passing = ResumeRecord("slot-1", (), 2, "halted", RESUME_PARKED, "halted", fingerprint="content-v1:old")

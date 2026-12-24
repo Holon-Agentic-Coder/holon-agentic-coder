@@ -59,6 +59,10 @@ class CardFlowEvidence:
         return bool(self.checkpoint or self.branches or self.state_files or self.unreadable)
 
     @property
+    def held_by_branches_only(self) -> bool:
+        return bool(self.branches) and not (self.checkpoint or self.state_files or self.unreadable)
+
+    @property
     def resumable(self) -> bool:
         return self.checkpoint is not None and self.launch_copy is not None and bool(self.slot_id)
 
@@ -272,6 +276,7 @@ def discovered_hold(
         checkpoint=str(evidence.checkpoint) if evidence.resumable else "",
         fingerprint=fingerprint,
         found=description,
-        held_branches=evidence.branches,
+        # why: a release sets aside only the branches of a hold that rests on nothing else
+        held_branches=evidence.branches if evidence.held_by_branches_only else (),
         set_aside_branches=earlier.set_aside_branches if earlier is not None else (),
     )

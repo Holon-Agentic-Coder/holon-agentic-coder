@@ -6,7 +6,7 @@ import json
 import os
 import tempfile
 from collections.abc import Callable, Generator, Mapping
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -37,6 +37,13 @@ class ResumeRecord:
     found: str = ""
     held_branches: tuple[str, ...] = ()
     set_aside_branches: tuple[str, ...] = ()
+
+
+def carried_from(record: ResumeRecord, earlier: ResumeRecord | None, *, resumes: int | None = None) -> ResumeRecord:
+    kept_resumes = earlier.resumes if earlier is not None else 0
+    # why: a branch a release set aside stays aside when the flow launched after it halts and its record is rebuilt
+    set_aside = earlier.set_aside_branches if earlier is not None else ()
+    return replace(record, resumes=kept_resumes if resumes is None else resumes, set_aside_branches=set_aside)
 
 
 class ResumeRecordsUnreadable(ValueError):

@@ -15,6 +15,9 @@ _URL_RE = re.compile(r"https?://[^\s)\]>\"'`]+")
 _BACKTICK_PATH_RE = re.compile(r"(?:[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+|[A-Za-z0-9_.-]+\.(?:py|md|json|toml|yaml|yml|sh))")
 _FILE_PATH_RE = re.compile(r"(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+\.(?:py|md|json|toml|yaml|yml|sh)\b")
 _BACKTICK_TOKEN_RE = re.compile(r"`([^`\n]+)`")
+_WILDCARD_BEFORE_PATH_RE = re.compile(r"(?:[*?\]]|\S*[*?\[\]]\S*/)$")
+_WILDCARD_AFTER_PATH_RE = re.compile(r"[*?\[]")
+_FILE_HEADER_PREFIXES = ("+++ a/", "+++ b/", "+++ /dev/null")
 _REUSE_IMPORT_PATH_RE = re.compile(r"\b(?:reuses?|imports?)\s+`?([A-Za-z0-9_./-]+)`?", re.IGNORECASE)
 _SYMBOL_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.]*$")
 _WORD_RE = re.compile(r"[a-zA-Z_][a-zA-Z0-9_]*")
@@ -31,6 +34,7 @@ ATTESTED_REASON = "attested_by_comment"
 NOT_IN_INTENT_REASON = "not among the acceptance criteria of this intent"
 NO_CHANGED_TEST_FILE_REASON = "no changed test file in the diff"
 NO_CHECKABLE_EVIDENCE_REASON = "the diff holds no checkable evidence"
+UNVERIFIED_REASONS = frozenset({UNREADABLE_PATCH_REASON, NO_CHECKABLE_EVIDENCE_REASON})
 
 
 @dataclass(frozen=True)
@@ -50,8 +54,17 @@ def _extract_path_tokens(text: str) -> list[str]:
         if (tok := raw.strip().rstrip(".")) and _BACKTICK_PATH_RE.fullmatch(tok)
     ]
     unquoted = _BACKTICK_TOKEN_RE.sub(" ", cleaned)
-    tokens.extend(raw.rstrip(".") for raw in _FILE_PATH_RE.findall(unquoted))
+    tokens.extend(
+        match.group().rstrip(".")
+        for match in _FILE_PATH_RE.finditer(unquoted)
+        if not _is_wildcard_pattern_fragment(unquoted, match)
+    )
     return list(dict.fromkeys(tok for tok in tokens if tok))
+
+
+def _is_wildcard_pattern_fragment(text: str, match: re.Match[str]) -> bool:
+    wildcard_before = _WILDCARD_BEFORE_PATH_RE.search(text, 0, match.start()) is not None
+    return wildcard_before or _WILDCARD_AFTER_PATH_RE.match(text, match.end()) is not None
 
 
 def _extract_symbol_tokens(text: str, path_tokens: list[str]) -> list[str]:
@@ -130,8 +143,17 @@ def _patch_outside_metadata_files(patch: PullRequestPatch) -> PullRequestPatch:
     return replace(patch, text="".join(diff for diff in file_diffs if not _is_metadata_file_diff(diff)))
 
 
+def _added_text(diff_text: str) -> str:
+    added_lines = (
+        line[1:]
+        for line in diff_text.split("\n")
+        if line.startswith("+") and not line.startswith(_FILE_HEADER_PREFIXES)
+    )
+    return "\n".join(added_lines)
+
+
 def _missing_symbol(symbols: list[str], diff_text: str, changed_paths: list[str]) -> str | None:
-    haystack = f"{diff_text}\n" + "\n".join(path for path in changed_paths if not is_metadata_path(path))
+    haystack = f"{_added_text(diff_text)}\n" + "\n".join(path for path in changed_paths if not is_metadata_path(path))
     return next((sym for sym in symbols if sym not in haystack), None)
 
 

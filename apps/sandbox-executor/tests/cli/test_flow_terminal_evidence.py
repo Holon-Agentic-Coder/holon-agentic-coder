@@ -8,6 +8,8 @@ from sandbox_executor.cli.commands._flow_terminal_evidence import (
     NO_CHANGED_TEST_FILE_REASON,
     NO_CHECKABLE_EVIDENCE_REASON,
     NOT_IN_INTENT_REASON,
+    UNREADABLE_PATCH_REASON,
+    UNVERIFIED_REASONS,
     PullRequestEvidence,
     criterion_verdict,
     is_superseded,
@@ -334,3 +336,80 @@ def test_a_section_heading_inside_a_code_fence_is_no_section() -> None:
 
     assert not holds_pull_request_section(fenced)
     assert place_pull_request_section(fenced, SECTION_RUN_ONE) == f"{SECTION_RUN_ONE}\n\n{fenced}"
+
+
+def _patch_with_symbol_on(line_kind: str, listing: bool) -> PullRequestPatch:
+    lines = {
+        "removed": ("@@ -1,2 +1 @@", "-def moved_fn():", " kept"),
+        "context": ("@@ -1,2 +1,3 @@", " def moved_fn():", "+kept"),
+        "hunk_header": ("@@ -1,2 +1,3 @@ def moved_fn():", " kept", "+more"),
+        "added": ("@@ -1 +1,2 @@", " kept", "+def moved_fn():"),
+    }[line_kind]
+    header = "src/feature.py" if listing else _git_file_diff("src/feature.py", "+x").split("@@")[0].rstrip("\n")
+    return PullRequestPatch("\n".join([header, *lines]) + "\n")
+
+
+@pytest.mark.parametrize("listing", [False, True], ids=["git_patch", "files_listing"])
+@pytest.mark.parametrize(
+    ("line_kind", "verdict"),
+    [
+        ("removed", (False, "missing symbol in diff: moved_fn")),
+        ("context", (False, "missing symbol in diff: moved_fn")),
+        ("hunk_header", (False, "missing symbol in diff: moved_fn")),
+        ("added", (True, "diff_evidence_matched")),
+    ],
+)
+def test_a_symbol_is_evidence_only_on_an_added_line(line_kind: str, verdict: tuple[bool, str], listing: bool) -> None:
+    evidence = replace(EVIDENCE, patch=_patch_with_symbol_on(line_kind, listing))
+
+    assert criterion_verdict("Wire `moved_fn` handler", False, evidence) == verdict
+
+
+def test_a_symbol_in_a_file_header_is_no_evidence_but_a_changed_path_is() -> None:
+    patch = PullRequestPatch("--- a/src/moved_fn.py\n+++ b/src/moved_fn.py\n@@ -1 +1 @@\n-x\n+y\n")
+    without_path = replace(EVIDENCE, changed_paths=("tests/test_feature.py",), patch=patch)
+
+    assert criterion_verdict("Wire `moved_fn` handler", False, without_path)[0] is False
+    with_path = replace(without_path, changed_paths=("src/moved_fn.py",))
+    assert criterion_verdict("Wire `moved_fn` handler", False, with_path) == (True, "diff_evidence_matched")
+
+
+@pytest.mark.parametrize(
+    ("criterion", "evidence", "verdict"),
+    [
+        ("Only test modules (test_*.py or *_test.py) are scoped as tests", EVIDENCE, (True, "diff_evidence_matched")),
+        (
+            "Only test modules (test_*.py or *_test.py) are scoped as tests",
+            WITHOUT_TEST_FILE,
+            (False, NO_CHANGED_TEST_FILE_REASON),
+        ),
+        ("Every `*.json` file is formatted", EVIDENCE, (False, NO_CHECKABLE_EVIDENCE_REASON)),
+        (
+            "Files matching src/*_module.py or `config/?.yaml` stay sorted",
+            EVIDENCE,
+            (False, NO_CHECKABLE_EVIDENCE_REASON),
+        ),
+        ("Update `src/feature.py` beside `src/*.py`", EVIDENCE, (True, "changed_path_matched")),
+        ("Update src/feature.py beside *_absent.py and src/[ab].py", EVIDENCE, (True, "changed_path_matched")),
+        ("Update src/feature.py, not src/*/absent.py or absent.py*", EVIDENCE, (True, "changed_path_matched")),
+        (
+            "Update src/feature.py and src/absent.py, not *_x.py",
+            EVIDENCE,
+            (False, "missing changed path: src/absent.py"),
+        ),
+        (
+            "Link [src/absent.py](https://example.org/x) is updated",
+            EVIDENCE,
+            (False, "missing changed path: src/absent.py"),
+        ),
+    ],
+)
+def test_a_file_name_pattern_is_no_named_path(
+    criterion: str, evidence: PullRequestEvidence, verdict: tuple[bool, str]
+) -> None:
+    assert criterion_verdict(criterion, False, evidence) == verdict
+
+
+def test_unverified_reasons_hold_the_unread_patch_and_the_missing_checkable_evidence_only() -> None:
+    assert UNVERIFIED_REASONS == {UNREADABLE_PATCH_REASON, NO_CHECKABLE_EVIDENCE_REASON}
+    assert NOT_IN_INTENT_REASON not in UNVERIFIED_REASONS

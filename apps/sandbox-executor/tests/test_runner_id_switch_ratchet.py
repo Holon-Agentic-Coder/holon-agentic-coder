@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import ast
 import itertools
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
 
@@ -31,14 +31,14 @@ _RUNNER_IDS = frozenset(
 Rule = Callable[[ast.AST, frozenset[str]], str | None]
 
 
-def _is_runner_id(node: ast.AST | None, runner_ids: frozenset[str]) -> bool:
-    return isinstance(node, ast.Constant) and isinstance(node.value, str) and node.value in runner_ids
+def _runner_ids_among(nodes: Iterable[ast.AST | None], runner_ids: frozenset[str]) -> list[str]:
+    values = [node.value for node in nodes if isinstance(node, ast.Constant) and isinstance(node.value, str)]
+    return [value for value in values if value in runner_ids]
 
 
 def _names_runner_id(node: ast.AST, runner_ids: frozenset[str]) -> bool:
-    if isinstance(node, (ast.Tuple, ast.List, ast.Set)):
-        return any(_is_runner_id(elt, runner_ids) for elt in node.elts)
-    return _is_runner_id(node, runner_ids)
+    candidates = node.elts if isinstance(node, (ast.Tuple, ast.List, ast.Set)) else [node]
+    return bool(_runner_ids_among(candidates, runner_ids))
 
 
 def _is_credential_kind_lookup(node: ast.AST) -> bool:
@@ -60,7 +60,7 @@ def _comparison_finding(node: ast.AST, runner_ids: frozenset[str]) -> str | None
 
 
 def _set_finding(node: ast.AST, runner_ids: frozenset[str]) -> str | None:
-    if isinstance(node, ast.Set) and any(_is_runner_id(elt, runner_ids) for elt in node.elts):
+    if isinstance(node, ast.Set) and _runner_ids_among(node.elts, runner_ids):
         return "set"
     return None
 
@@ -68,18 +68,18 @@ def _set_finding(node: ast.AST, runner_ids: frozenset[str]) -> str | None:
 def _collection_finding(node: ast.AST, runner_ids: frozenset[str]) -> str | None:
     if not isinstance(node, (ast.Tuple, ast.List)):
         return None
-    runner_id_count = sum(_is_runner_id(elt, runner_ids) for elt in node.elts)
-    return "collection" if runner_id_count >= _MULTI_ID_COLLECTION_SIZE else None
+    multi_id = len(_runner_ids_among(node.elts, runner_ids)) >= _MULTI_ID_COLLECTION_SIZE
+    return "collection" if multi_id else None
 
 
 def _dict_finding(node: ast.AST, runner_ids: frozenset[str]) -> str | None:
-    if isinstance(node, ast.Dict) and any(_is_runner_id(key, runner_ids) for key in node.keys):
+    if isinstance(node, ast.Dict) and _runner_ids_among(node.keys, runner_ids):
         return "dict"
     return None
 
 
 def _match_finding(node: ast.AST, runner_ids: frozenset[str]) -> str | None:
-    if isinstance(node, ast.MatchValue) and _is_runner_id(node.value, runner_ids):
+    if isinstance(node, ast.MatchValue) and _runner_ids_among([node.value], runner_ids):
         return "match"
     return None
 

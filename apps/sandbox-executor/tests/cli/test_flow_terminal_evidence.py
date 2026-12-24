@@ -14,6 +14,13 @@ from sandbox_executor.cli.commands._flow_terminal_evidence import (
     needs_full_patch,
     split_slice_annotation,
 )
+from sandbox_executor.cli.commands._flow_terminal_pr_section import (
+    CHECKBOX_RE,
+    PULL_REQUEST_HEADING,
+    holds_pull_request_section,
+    place_pull_request_section,
+    pull_request_section,
+)
 from sandbox_executor.flow.pr_changed_files import PullRequestPatch
 
 READ_PATCH = PullRequestPatch("+from entrypoint.review_gate import gate\n+def present_fn():\n+    return gate()\n")
@@ -53,6 +60,7 @@ PLAN_PATH = "plans/I-1-demo/P-1.md"
 LEDGER_ROW = '+{"acceptance_criteria": ["Wire `quoted_fn` handler", "Gate reuses `entrypoint/quoted_gate.py`"]}'
 PLAN_LINE = "+- Wire `quoted_fn` so the gate reuses `entrypoint/quoted_gate.py`"
 CODE_LINE = "+def present_fn():"
+PR_URL = "https://github.com/org/repo/pull/42"
 
 
 def _git_file_diff(path: str, added_line: str) -> str:
@@ -265,3 +273,64 @@ def test_the_full_patch_is_read_only_for_a_symbol_or_a_reused_path_that_the_diff
     criterion: str, ticked: bool, evidence: PullRequestEvidence, full_patch_needed: bool
 ) -> None:
     assert needs_full_patch([(criterion, ticked)], evidence) is full_patch_needed
+
+
+SECTION_RUN_ONE = pull_request_section(PR_URL, "abc1234", 7, [{"text": "Add `src/x.py`", "met": False, "reason": "r"}])
+NUMBERED_ITEMS = "1. [ ] Update `src/feature.py`\n2) [x] Add `src/other.py`\n"
+
+
+@pytest.mark.parametrize(
+    ("line", "counted"),
+    [
+        ("1. [ ] a", True),
+        ("2) [x] b", True),
+        ("+ [X] c", True),
+        ("  3. [ ] d", True),
+        ("10. [ ] e", True),
+        ("1.[ ] e", False),
+        ("- [y] f", False),
+        ("1. Run the migration", False),
+        ("- Add `src/x.py`: this pull request cannot meet it (r); to be delivered in #9", False),
+    ],
+)
+def test_numbered_and_plus_sign_items_are_counted_and_prose_lists_are_not(line: str, counted: bool) -> None:
+    assert (CHECKBOX_RE.match(line) is not None) is counted
+
+
+@pytest.mark.parametrize(
+    "issue_body",
+    [
+        f"{SECTION_RUN_ONE}\n{NUMBERED_ITEMS}",
+        f"{SECTION_RUN_ONE}\n\n{NUMBERED_ITEMS}",
+        f"## Pull request\n\n{NUMBERED_ITEMS}",
+        f"## Pull request\n{PR_URL} at head `abc1234`\nPartial: 1 of 2 acceptance criteria met\n{NUMBERED_ITEMS}",
+    ],
+    ids=["engine_section_directly_above", "engine_section", "markerless_section", "markerless_engine_lines"],
+)
+def test_numbered_items_directly_under_the_section_survive_a_rewrite(issue_body: str) -> None:
+    placed = place_pull_request_section(issue_body, SECTION_RUN_ONE)
+
+    assert placed == f"{SECTION_RUN_ONE}\n\n{NUMBERED_ITEMS}"
+    assert placed.count(PULL_REQUEST_HEADING) == 1
+
+
+def test_a_paragraph_under_a_hand_written_section_is_kept_below_the_new_section_and_a_rerun_changes_nothing() -> None:
+    hand_written = (
+        "## Pull request\n\nReviewers: check the migration first.\n\n- [ ] Update `src/feature.py`\n\n## Notes\nx\n"
+    )
+
+    placed = place_pull_request_section(hand_written, SECTION_RUN_ONE)
+
+    assert placed == (
+        f"{SECTION_RUN_ONE}\n\nReviewers: check the migration first.\n\n- [ ] Update `src/feature.py`\n\n## Notes\nx\n"
+    )
+    assert place_pull_request_section(placed, SECTION_RUN_ONE) == placed
+    assert holds_pull_request_section(placed) and not holds_pull_request_section("## Notes\nx\n")
+    assert placed.count(PULL_REQUEST_HEADING) == 1
+
+
+def test_a_section_heading_inside_a_code_fence_is_no_section() -> None:
+    fenced = "```\n## Pull request\n```\n- [ ] a\n"
+
+    assert not holds_pull_request_section(fenced)
+    assert place_pull_request_section(fenced, SECTION_RUN_ONE) == f"{SECTION_RUN_ONE}\n\n{fenced}"

@@ -275,7 +275,7 @@ def test_new_head_reverification_updates_ticks_and_patches_existing_comment(
         "- [ ] Update `src/feature.py`\n- [ ] Add `src/missing_module.py`",
         "## Pull request\n\nwritten by hand\n\n## Criteria\n\n- [ ] Update `src/feature.py`\n\n## Notes\n",
     ],
-    ids=["all_met", "partly_met_without_final_newline", "hand_written_section_replaced"],
+    ids=["all_met", "partly_met_without_final_newline", "hand_written_section_text_kept"],
 )
 def test_same_head_rerun_is_idempotent_with_no_redundant_mutations(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, issue_body: str
@@ -288,7 +288,7 @@ def test_same_head_rerun_is_idempotent_with_no_redundant_mutations(
     body_after_the_first_run = gh.issue_body
     assert body_after_the_first_run.count("## Pull request") == 1
     assert body_after_the_first_run.endswith(issue_body.partition("- [ ]")[2])
-    assert "written by hand" not in body_after_the_first_run
+    assert ("written by hand" in body_after_the_first_run) is ("written by hand" in issue_body)
     gh.calls.clear()
 
     assert apply_terminal_gate(ctx, 0, {}) == 0
@@ -304,7 +304,7 @@ def test_same_head_rerun_is_idempotent_with_no_redundant_mutations(
     ["", "### Criteria\n\n", "# Criteria\n\n"],
     ids=["check_list", "third_level_heading", "first_level_heading"],
 )
-def test_a_hand_written_section_without_the_end_marker_never_takes_what_follows_it(
+def test_a_hand_written_section_without_the_end_marker_keeps_its_text_and_what_follows_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, heading_before_the_check_list: str
 ) -> None:
     hand_written_section = "## Pull request\n\nwritten by hand\n"
@@ -318,8 +318,8 @@ def test_a_hand_written_section_without_the_end_marker_never_takes_what_follows_
     assert apply_terminal_gate(ctx, 0, rerun_result) == 0
 
     section, _, following_text = gh.issue_body.partition("<!-- holon-pull-request-section:end -->\n\n")
-    assert following_text == after_the_section.replace("- [ ] Update", "- [x] Update")
-    assert "written by hand" not in gh.issue_body and gh.issue_body.count("## Pull request") == 1
+    assert following_text == "written by hand\n" + after_the_section.replace("- [ ] Update", "- [x] Update")
+    assert gh.issue_body.count("## Pull request") == 1
     assert "Partial: 1 of 2 acceptance criteria met" in section
     state = json.loads(Path(rerun_result["state_file"]).read_text(encoding="utf-8"))
     assert len(state["acceptance_verification"]["boxes"]) == 2

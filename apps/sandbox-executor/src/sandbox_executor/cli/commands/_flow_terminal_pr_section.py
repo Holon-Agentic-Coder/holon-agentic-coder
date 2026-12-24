@@ -10,7 +10,11 @@ PULL_REQUEST_HEADING = "## Pull request"
 _SECTION_END_MARKER = "<!-- holon-pull-request-section:end -->"
 _ATX_HEADING_RE = re.compile(r"^ {0,3}#{1,6}(?:\s|$)")
 FENCE_RE = re.compile(r"^\s*(?:```|~~~)")
-CHECKBOX_RE = re.compile(r"^(\s*[-*]\s+\[)([ xX])(\]\s+)(.+)$")
+CHECKBOX_RE = re.compile(r"^(\s*(?:[-*+]|\d+[.)])\s+\[)([ xX])(\]\s+)(.+)$")
+_ENGINE_HEAD_LINE_RE = re.compile(r"https?://\S+/pull/\d+ at head `[0-9a-f]+`")
+_MET_COUNT_RE = re.compile(
+    r"All \d+ acceptance criteria met|Partial: \d+ of \d+ acceptance criteria met|No acceptance criteria counted"
+)
 
 
 def acceptance_summary(evaluated: list[dict[str, Any]]) -> str:
@@ -37,20 +41,51 @@ def pull_request_section(pr_url: str, head_sha: str, issue_number: int, evaluate
     return "\n".join([*lines, "", _SECTION_END_MARKER])
 
 
-def _lines_outside_pull_request_sections(issue_body: str) -> list[str]:
-    kept: list[str] = []
+def _outside_fences(lines: list[str]) -> list[bool]:
+    outside: list[bool] = []
     in_fence = False
-    in_section = False
-    for line in issue_body.splitlines(keepends=True):
+    for line in lines:
         if FENCE_RE.match(line):
             in_fence = not in_fence
-        elif not in_fence and (_ATX_HEADING_RE.match(line) or CHECKBOX_RE.match(line)):
-            in_section = line.rstrip() == PULL_REQUEST_HEADING
-        elif in_section and line.strip() == _SECTION_END_MARKER:
-            in_section = False
+        outside.append(not in_fence and not FENCE_RE.match(line))
+    return outside
+
+
+def _section_spans(lines: list[str]) -> list[tuple[int, int, bool]]:
+    outside = _outside_fences(lines)
+    headings = [index for index, line in enumerate(lines) if outside[index] and _ATX_HEADING_RE.match(line)]
+    spans: list[tuple[int, int, bool]] = []
+    for position, start in enumerate(headings):
+        if lines[start].rstrip() != PULL_REQUEST_HEADING:
             continue
-        if not in_section:
-            kept.append(line)
+        end = headings[position + 1] if position + 1 < len(headings) else len(lines)
+        marker = next(
+            (i for i in range(start + 1, end) if outside[i] and lines[i].strip() == _SECTION_END_MARKER), None
+        )
+        spans.append((start, end, False) if marker is None else (start, marker + 1, True))
+    return spans
+
+
+def _is_engine_line(line: str) -> bool:
+    stripped = line.strip()
+    return bool(_ENGINE_HEAD_LINE_RE.fullmatch(stripped) or _MET_COUNT_RE.fullmatch(stripped))
+
+
+def _kept_section_lines(section_lines: list[str], ends_at_marker: bool) -> list[str]:
+    if ends_at_marker:
+        return [line for line in section_lines if CHECKBOX_RE.match(line)]
+    return [line for line in section_lines[1:] if not _is_engine_line(line)]
+
+
+def _lines_outside_pull_request_sections(issue_body: str) -> list[str]:
+    lines = issue_body.splitlines(keepends=True)
+    kept: list[str] = []
+    cursor = 0
+    for start, end, ends_at_marker in _section_spans(lines):
+        kept.extend(lines[cursor:start])
+        kept.extend(_kept_section_lines(lines[start:end], ends_at_marker))
+        cursor = end
+    kept.extend(lines[cursor:])
     return kept
 
 

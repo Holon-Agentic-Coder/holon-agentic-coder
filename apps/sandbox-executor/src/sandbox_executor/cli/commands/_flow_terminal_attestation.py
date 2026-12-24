@@ -68,10 +68,11 @@ def _met_rows_of_merged_pull_requests(
     engine_comments: Iterable[str],
     current_pr_number: str,
     ticked_criteria: set[str],
-    pull_request_is_merged: Callable[[str], bool],
-) -> set[str]:
-    merged_by_number: dict[str, bool] = {}
+    pull_request_is_merged: Callable[[str], bool | None],
+) -> tuple[set[str], set[str]]:
+    merged_by_number: dict[str, bool | None] = {}
     attested: set[str] = set()
+    unconfirmed: set[str] = set()
     for body in engine_comments:
         marker = _RESOLUTION_MARKER_RE.search(body)
         if marker is None or marker.group(1) == str(current_pr_number):
@@ -82,15 +83,17 @@ def _met_rows_of_merged_pull_requests(
             merged_by_number[number] = pull_request_is_merged(number)
         if met_rows and merged_by_number[number]:
             attested |= met_rows
-    return attested
+        elif met_rows and merged_by_number[number] is None:
+            unconfirmed |= met_rows
+    return attested, unconfirmed - attested
 
 
-def attested_criteria(
+def attestations(
     ticked_texts: Iterable[str],
     comment_bodies: Iterable[str],
     current_pr_number: str,
-    pull_request_is_merged: Callable[[str], bool],
-) -> frozenset[str]:
+    pull_request_is_merged: Callable[[str], bool | None],
+) -> tuple[frozenset[str], frozenset[str]]:
     ticked_criteria = {criterion for text in ticked_texts if (criterion := normalised_criterion(text))}
     bodies = list(comment_bodies)
     engine_comments = [body for body in bodies if is_engine_comment(body)]
@@ -98,8 +101,18 @@ def attested_criteria(
         criterion for body in bodies if not is_engine_comment(body) for criterion in _closed_form_attestations(body)
     } & ticked_criteria
     pending = ticked_criteria - attested
-    if pending and engine_comments:
-        attested |= _met_rows_of_merged_pull_requests(
-            engine_comments, current_pr_number, pending, pull_request_is_merged
-        )
-    return frozenset(attested)
+    if not (pending and engine_comments):
+        return frozenset(attested), frozenset()
+    merged_rows, unconfirmed = _met_rows_of_merged_pull_requests(
+        engine_comments, current_pr_number, pending, pull_request_is_merged
+    )
+    return frozenset(attested | merged_rows), frozenset(unconfirmed)
+
+
+def attested_criteria(
+    ticked_texts: Iterable[str],
+    comment_bodies: Iterable[str],
+    current_pr_number: str,
+    pull_request_is_merged: Callable[[str], bool | None],
+) -> frozenset[str]:
+    return attestations(ticked_texts, comment_bodies, current_pr_number, pull_request_is_merged)[0]

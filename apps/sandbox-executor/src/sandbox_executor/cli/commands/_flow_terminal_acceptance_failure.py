@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Any
 
 from sandbox_executor.cli.commands._flow_terminal_evidence import (
+    ATTESTATION_UNREAD_REASON,
     NO_CHECKABLE_EVIDENCE_REASON,
     UNREADABLE_PATCH_REASON,
 )
@@ -14,6 +15,10 @@ from sandbox_executor.cli.commands._flow_terminal_gate import (
 PR_PATCH_UNREADABLE = "pr_patch_unreadable"
 ACCEPTANCE_RECORD_FAILED = "acceptance_record_failed"
 ACCEPTANCE_UNVERIFIED = "acceptance_unverified"
+_UNVERIFIED_CAUSES = {
+    NO_CHECKABLE_EVIDENCE_REASON: "the pull request diff holds no checkable evidence for",
+    ATTESTATION_UNREAD_REASON: "the merged state of the pull request attesting it could not be read for",
+}
 
 
 def _unverified_result(issue_number: int, head_sha: str) -> dict[str, Any]:
@@ -56,9 +61,9 @@ def _unread_patch_fields(unverified_boxes: list[dict[str, Any]], unread_reason: 
 def unverified_evidence_fields(unverified_boxes: list[dict[str, Any]], unread_reason: str | None) -> dict[str, Any]:
     unread_fields = _unread_patch_fields(unverified_boxes, unread_reason)
     prose_causes = [
-        f"the pull request diff holds no checkable evidence for: {box['text']}"
+        f"{_UNVERIFIED_CAUSES[box['reason']]}: {box['text']}"
         for box in unverified_boxes
-        if box["reason"] == NO_CHECKABLE_EVIDENCE_REASON
+        if box["reason"] in _UNVERIFIED_CAUSES
     ]
     if not prose_causes:
         return unread_fields

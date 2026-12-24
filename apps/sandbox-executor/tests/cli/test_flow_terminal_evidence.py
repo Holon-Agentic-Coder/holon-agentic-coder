@@ -8,8 +8,13 @@ from typing import Any
 
 import pytest
 from sandbox_executor.cli.commands._flow_terminal import apply_terminal_gate
-from sandbox_executor.cli.commands._flow_terminal_attestation import attested_criteria, resolution_marker
+from sandbox_executor.cli.commands._flow_terminal_attestation import (
+    attestations,
+    attested_criteria,
+    resolution_marker,
+)
 from sandbox_executor.cli.commands._flow_terminal_evidence import (
+    ATTESTATION_UNREAD_REASON,
     ATTESTED_REASON,
     NO_CHANGED_TEST_FILE_REASON,
     NO_CHECKABLE_EVIDENCE_REASON,
@@ -232,6 +237,11 @@ def test_intent_membership_excludes_only_when_the_intent_lists_criteria() -> Non
     assert criterion_verdict(part_of_an_intent_criterion, False, WITH_INTENT)[1] == NO_CHECKABLE_EVIDENCE_REASON
     assert criterion_verdict(absent_from_the_intent, False, WITH_INTENT) == (False, NOT_IN_INTENT_REASON)
     assert criterion_verdict(absent_from_the_intent, False, EVIDENCE) == (True, "changed_path_matched")
+
+
+def test_intent_membership_needs_live_wording_that_matches_whole_words() -> None:
+    assert criterion_verdict("~~Wholly struck~~", False, WITH_INTENT) == (False, NOT_IN_INTENT_REASON)
+    assert criterion_verdict("ngine never removes a ti", False, WITH_INTENT) == (False, NOT_IN_INTENT_REASON)
 
 
 def test_an_attested_tick_is_met_even_when_the_intent_does_not_list_the_criterion() -> None:
@@ -520,8 +530,8 @@ def test_a_long_path_only_line_is_checked_in_bounded_time(separator: str) -> Non
     assert met is (separator == " src/*/")
 
 
-def test_unverified_reasons_hold_the_unread_patch_and_the_missing_checkable_evidence_only() -> None:
-    assert {UNREADABLE_PATCH_REASON, NO_CHECKABLE_EVIDENCE_REASON} == UNVERIFIED_REASONS
+def test_unverified_reasons_hold_the_unread_patch_the_missing_evidence_and_the_unread_merged_state_only() -> None:
+    assert {UNREADABLE_PATCH_REASON, NO_CHECKABLE_EVIDENCE_REASON, ATTESTATION_UNREAD_REASON} == UNVERIFIED_REASONS
     assert NOT_IN_INTENT_REASON not in UNVERIFIED_REASONS
 
 
@@ -709,6 +719,50 @@ def test_a_tick_met_by_a_merged_earlier_pull_request_stays_met_on_a_later_one(
     assert ("card_move" in state) is moved
     if moved:
         assert state["acceptance_verification"]["boxes"][0]["reason"] == "attested_by_comment"
+
+
+@pytest.mark.parametrize(
+    ("merged_state", "reason"),
+    [
+        (True, ATTESTED_REASON),
+        (False, "named file not in the diff: src/config.yaml"),
+        (None, ATTESTATION_UNREAD_REASON),
+    ],
+    ids=["earlier_pull_request_merged", "earlier_pull_request_open", "state_unreadable"],
+)
+def test_a_failed_merged_state_read_leaves_a_ticked_path_criterion_unverified(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    merged_state: bool | None,
+    reason: str,
+) -> None:
+    criterion = "Add `src/config.yaml`"
+    gh = CardMoveFakeGh(issue_body=f"- [x] {criterion}\n- [ ] Update `src/feature.py`\n")
+    gh.issue_comments = [{"id": 702, "body": _engine_comment(41, f"- met: {criterion}")}]
+    gh.merged_pull_requests = frozenset({"41"}) if merged_state is not False else frozenset()
+    gh.failing_commands = (("pr", "view", "41", "--json", "state"),) if merged_state is None else ()
+    moved = merged_state is not None
+
+    exit_code, state = _gate_run(tmp_path, monkeypatch, gh)
+
+    assert exit_code == (0 if moved else 1)
+    assert ("card_move" in state) is moved
+    assert state["acceptance_verification"]["boxes"][0]["reason"] == reason
+    if not moved:
+        assert state["status"] == "not_ready" and gh.mutations == []
+        assert state["acceptance_verification"]["unverified_boxes"] == [criterion]
+        assert state["acceptance_verification"]["unmet_boxes"] == []
+        assert f"attesting it could not be read for: {criterion}" in capsys.readouterr().err
+
+
+def test_an_unreadable_merged_state_is_neither_attested_nor_dropped() -> None:
+    comments = [_engine_comment(41, f"- met: {ROLLOUT}"), _engine_comment(43, f"- met: {SIGN_OFF}")]
+
+    def reader(number: str) -> bool | None:
+        return None if number == "41" else True
+
+    assert attestations([ROLLOUT, SIGN_OFF], comments, "42", reader) == ({SIGN_OFF}, {ROLLOUT})
 
 
 def test_an_attested_item_is_reported_as_attested_and_not_as_verified_at_the_current_head(

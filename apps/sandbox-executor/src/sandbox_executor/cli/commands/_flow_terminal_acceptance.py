@@ -12,7 +12,7 @@ from sandbox_executor.cli.commands._flow_terminal_acceptance_failure import (
     unverified_evidence_fields,
 )
 from sandbox_executor.cli.commands._flow_terminal_attestation import (
-    attested_criteria,
+    attestations,
     is_engine_comment,
     resolution_header,
     resolution_marker,
@@ -107,18 +107,19 @@ def _intent_criteria(context: FlowContext) -> tuple[str, ...]:
     return tuple(listed)
 
 
-def _pull_request_is_merged(adapter: GitHubAdapter, pr_number: str) -> bool:
+def _pull_request_is_merged(adapter: GitHubAdapter, pr_number: str) -> bool | None:
     proc = adapter.gh(["pr", "view", str(pr_number), "--json", "state"])
     data = parse_gh_json(proc.stdout) if proc.returncode == 0 else None
-    return isinstance(data, dict) and data.get("state") == "MERGED"
+    state = data.get("state") if isinstance(data, dict) else None
+    return state == "MERGED" if isinstance(state, str) and state else None
 
 
-def _attested_issue_criteria(
+def _issue_attestations(
     adapter: GitHubAdapter, issue_data: dict[str, Any], verdict: TerminalVerdict, raw_boxes: list[dict[str, Any]]
-) -> frozenset[str]:
+) -> tuple[frozenset[str], frozenset[str]]:
     ticked_texts = [str(box["text"]) for box in raw_boxes if box["checked"]]
     bodies = [str(c.get("body") or "") for c in issue_data.get("comments") or [] if isinstance(c, dict)]
-    return attested_criteria(ticked_texts, bodies, verdict.pr_number, partial(_pull_request_is_merged, adapter))
+    return attestations(ticked_texts, bodies, verdict.pr_number, partial(_pull_request_is_merged, adapter))
 
 
 def _tick_markdown_lines(markdown: str, line_indices: set[int]) -> str:
@@ -304,12 +305,14 @@ def verify_and_sync_acceptance(
     changed_paths = read_head_changed_paths(adapter.gh, verdict.pr_number, adapter.repo_dir)
     if isinstance(changed_paths, str):
         return changed_paths_not_read_result(issue_number, verdict.head_sha, changed_paths)
+    attested, unconfirmed = _issue_attestations(adapter, issue_data, verdict, raw_boxes)
     evidence = PullRequestEvidence(
         changed_paths=tuple(changed_paths),
         patch=PullRequestPatch(""),
         ci_green=_is_ci_green(verdict),
         intent_criteria=_intent_criteria(context),
-        attested_criteria=_attested_issue_criteria(adapter, issue_data, verdict, raw_boxes),
+        attested_criteria=attested,
+        unconfirmed_attestations=unconfirmed,
     )
     if needs_full_patch(((str(box["text"]), box["checked"]) for box in raw_boxes), evidence):
         evidence = replace(evidence, patch=read_pull_request_patch(adapter.gh, verdict.pr_number, adapter.repo_dir))

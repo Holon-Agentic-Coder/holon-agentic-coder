@@ -40,7 +40,8 @@ NOT_IN_INTENT_REASON = "not among the acceptance criteria of this intent"
 NO_CHANGED_TEST_FILE_REASON = "no changed test file in the diff"
 NO_CHECKABLE_EVIDENCE_REASON = "the diff holds no checkable evidence"
 NAMED_FILE_NOT_IN_DIFF_REASON = "named file not in the diff"
-UNVERIFIED_REASONS = frozenset({UNREADABLE_PATCH_REASON, NO_CHECKABLE_EVIDENCE_REASON})
+ATTESTATION_UNREAD_REASON = "the merged state of the attesting pull request could not be read"
+UNVERIFIED_REASONS = frozenset({UNREADABLE_PATCH_REASON, NO_CHECKABLE_EVIDENCE_REASON, ATTESTATION_UNREAD_REASON})
 
 
 @dataclass(frozen=True)
@@ -50,6 +51,7 @@ class PullRequestEvidence:
     ci_green: bool
     intent_criteria: tuple[str, ...] = ()
     attested_criteria: frozenset[str] = frozenset()
+    unconfirmed_attestations: frozenset[str] = frozenset()
 
 
 def _without_paired_markup(token: str) -> str:
@@ -222,7 +224,10 @@ def _is_among_intent_criteria(text: str, intent_criteria: tuple[str, ...]) -> bo
     if not intent_criteria:
         return True
     criterion = normalised_criterion(text)
-    return any(criterion in normalised_criterion(listed) for listed in intent_criteria)
+    if not criterion:
+        return False
+    whole_words = re.compile(rf"(?<!\w){re.escape(criterion)}(?!\w)")
+    return any(whole_words.search(normalised_criterion(listed)) for listed in intent_criteria)
 
 
 def _is_test_file(path: str) -> bool:
@@ -277,7 +282,10 @@ def criterion_verdict(text: str, ticked: bool, evidence: PullRequestEvidence) ->
     settled_without_diff = _verdict_without_diff(live_text, ticked, evidence)
     if settled_without_diff is not None:
         return settled_without_diff
-    return _diff_verdict(live_text, evidence)
+    met, reason = _diff_verdict(live_text, evidence)
+    if not met and ticked and normalised_criterion(live_text) in evidence.unconfirmed_attestations:
+        return False, ATTESTATION_UNREAD_REASON
+    return met, reason
 
 
 def needs_full_patch(criteria: Iterable[tuple[str, bool]], evidence: PullRequestEvidence) -> bool:

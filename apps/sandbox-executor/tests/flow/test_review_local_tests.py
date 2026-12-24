@@ -7,10 +7,17 @@ import pytest
 from sandbox_executor.entrypoint.test_failure_loop import LoopOutcome
 from sandbox_executor.entrypoint.test_measurement import TestMeasurement
 from sandbox_executor.flow import FlowStage, StageResult, StageStatus
+from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.dispatch import _test_evidence
 from sandbox_executor.flow.review import local_tests
 from sandbox_executor.flow.review.ci_evidence import apply_local_test_evidence
 from sandbox_executor.flow.review.ci_outcome import gate_ci_flags
+from sandbox_executor.flow.review.targeted_local_tests import (
+    _iteration_test_run,
+    _record_iteration_row,
+    _recording_gate_runs,
+)
+from sandbox_executor.ledger.merged import read_merged_rows
 from sandbox_executor.review_report import _ci_summary
 
 from tests.flow.github.test_ci import TestUnmeasuredTestsStopEarly as _Harness
@@ -646,3 +653,61 @@ def test_review_test_gate_evidence_attaches_checkpoint_path_and_parked_record(tm
     assert probe["test_failure"]["blocked_on"] == "none"
     assert probe["test_failure"]["parked_record"]["checkpoint_path"] == ctx.checkpoint_path
     assert probe["test_failure"]["parked_record"]["rows"] == [{"action_id": "ACT-1"}]
+
+
+GATE_RERUNS = [
+    {"source": "rerun_same_env", "test_mode": "targeted", "test_seconds": 1.0},
+    {"source": "rerun_scrubbed_env", "test_mode": "targeted", "test_seconds": 2.0},
+    {"source": "rerun_base_snapshot", "test_mode": "targeted", "test_seconds": 4.0},
+]
+
+
+def _gate_runtime(tmp_path, monkeypatch, loop: SimpleNamespace) -> SimpleNamespace:
+    first = TestMeasurement(0.8, 8, 2, 0, 1, None, "", seconds=30.0)
+    monkeypatch.setattr(local_tests, "run_measurement", lambda *_a, **_k: first)
+    monkeypatch.setattr(local_tests, "_review_failure_loop", lambda *_: loop)
+    _patch_git_head(monkeypatch, "gate-head")
+    context = FlowContext(repo_dir=str(tmp_path), execution_branch="I-1-x/P-2-a-b/E-3-a-b/_")
+    rt = SimpleNamespace(
+        context=context, exec_file=str(tmp_path / "executions.jsonl"), review_target="pr", effective_dry_run=False
+    )
+    rt.test_gate = local_tests._ReviewTestGate(context, str(tmp_path), pr_head=lambda _target: None)
+    return rt
+
+
+def _iteration_with_gate_evidence(rt: SimpleNamespace, iteration: int) -> None:
+    ci_status: dict[str, Any] = {"source": "local_tests"}
+    with _recording_gate_runs(rt, iteration):
+        rt.test_gate.evidence(ci_status)
+        row = {
+            "action_id": f"ACT-REV-{iteration}",
+            "execution_id": f"REV-{iteration}",
+            "action": "review",
+            "target": "pr",
+        }
+        _record_iteration_row(rt, {**row, "category": "code", "outcome": "failure", **_iteration_test_run(ci_status)})
+
+
+def test_c11_each_gate_rerun_is_its_own_row_and_the_iteration_row_keeps_the_first_run_only(tmp_path, monkeypatch):
+    loop = SimpleNamespace(
+        run=lambda measurement, _output: LoopOutcome("blocked", measurement, "introduced", test_runs=GATE_RERUNS)
+    )
+    rt = _gate_runtime(tmp_path, monkeypatch, loop)
+
+    _iteration_with_gate_evidence(rt, 1)
+    _iteration_with_gate_evidence(rt, 2)
+
+    rows = read_merged_rows(rt.exec_file)
+    reruns = [
+        (row["test_run_source"], row["test_seconds"], row["review_iteration"])
+        for row in rows
+        if "test_run_source" in row
+    ]
+    assert reruns == [
+        ("test_gate.rerun_same_env", 1.0, 1),
+        ("test_gate.rerun_scrubbed_env", 2.0, 1),
+        ("test_gate.rerun_base_snapshot", 4.0, 1),
+    ]
+    iteration_rows = [row for row in rows if row["action_id"].startswith("ACT-REV-")]
+    assert [(row["test_mode"], row["test_seconds"]) for row in iteration_rows[:1]] == [("full", 30.0)]
+    assert "test_seconds" not in iteration_rows[1]

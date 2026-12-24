@@ -68,26 +68,26 @@ _TEST_FILE_SUFFIXES = (".py", ".ts", ".tsx", ".js", ".jsx")
 
 # why: a runner named as an argument (grep pytest) runs nothing, so only a segment's program is judged.
 def command_refusal(command: str) -> str | None:
-    script, bodies = _split_heredoc_bodies(command)
+    script, bodies, swallowed = _split_heredoc_bodies(command)
     lexer = shlex.shlex(script, posix=True, punctuation_chars=_PUNCTUATION_CHARS)
     lexer.whitespace, lexer.whitespace_split, lexer.commenters = " \t\r", True, ""
     try:
         tokens = list(lexer)
     except ValueError:
         return _unchecked("the command could not be tokenised")
-    # why: a quoted <<WORD (grep "<<EOF" src) is no heredoc; only a real << or a swallowed line makes a mismatch unsafe.
-    if bodies and tokens.count("<<") != len(bodies) and ("<<" in tokens or any(bodies)):
+    # why: a quoted <<WORD (grep "<<EOF" src) is no heredoc; a real << or any swallowed line makes a mismatch unsafe.
+    if bodies and tokens.count("<<") != len(bodies) and ("<<" in tokens or swallowed):
         return _unchecked("a heredoc could not be matched to its body")
     segments = _segments(tokens, iter(bodies))
     return next((reason for words, stdin in segments if (reason := _program_verdict(words, stdin)) is not None), None)
 
 
 # why: a heredoc body is data unless a shell or python reads it as its script, so it is kept apart from the command.
-def _split_heredoc_bodies(command: str) -> tuple[str, list[str]]:
+def _split_heredoc_bodies(command: str) -> tuple[str, list[str], bool]:
     kept: list[str] = []
     bodies: list[list[str]] = []
     delimiters: list[str] = []
-    for line in command.splitlines():
+    for line in (lines := command.splitlines()):
         if delimiters:
             if line.strip() == delimiters[0]:
                 delimiters.pop(0)
@@ -97,7 +97,7 @@ def _split_heredoc_bodies(command: str) -> tuple[str, list[str]]:
         kept.append(line)
         delimiters = [match[2] for match in _HEREDOC_RE.finditer(line)]
         bodies.extend([] for _ in delimiters)
-    return "\n".join(kept), ["\n".join(body) for body in bodies]
+    return "\n".join(kept), ["\n".join(body) for body in bodies], len(kept) < len(lines)
 
 
 # why: each segment carries its heredoc or here-string text as stdin; a pipe or file leaves stdin unknown (None).

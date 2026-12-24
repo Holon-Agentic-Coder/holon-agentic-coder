@@ -29,8 +29,12 @@ _ROLE_PROGRAMS = {
     "test_program": frozenset({"pytest", "jest", "vitest"}),
     "package_manager": frozenset({"npm", "pnpm", "yarn", "bun"}),
 }
+_SCRIPT_LAUNCHERS = frozenset({"poetry", "pdm", "hatch"})
 # why: a value after a boolean flag is the wrapped program (xargs -0 grep), while unknown flags still take a value.
 _WRAPPER_BOOLEAN_FLAGS = {
+    **dict.fromkeys(_SCRIPT_LAUNCHERS, frozenset({"-v", "--verbose", "-q", "--quiet", "-n", "-s", "-l", "--list"})),
+    "watch": frozenset({"-d", "--differences", "-c", "--color", "-t", "--no-title", "-b", "-e", "-g", "-p", "-x"}),
+    "parallel": frozenset({"-k", "--keep-order", "-v", "-u", "--ungroup", "--tag", "-0", "--null", "-m", "--pipe"}),
     "env": frozenset({"-", "-i", "--ignore-environment", "-0", "--null", "-v", "--debug"}),
     "xargs": frozenset({"-0", "--null", "-r", "--no-run-if-empty", "-t", "--verbose", "-p", "-x", "-o", "--open-tty"}),
     "timeout": frozenset({"--preserve-status", "--foreground", "-v", "--verbose"}),
@@ -40,7 +44,6 @@ _WRAPPER_BOOLEAN_FLAGS = {
     "exec": frozenset({"-c", "-l"}),
 }
 _ROLES = {program: role for role, programs in _ROLE_PROGRAMS.items() for program in programs}
-_SCRIPT_LAUNCHERS = frozenset({"poetry", "pdm", "hatch"})
 _RUN_LAUNCHERS = frozenset({"uv", "pipx"}) | _SCRIPT_LAUNCHERS
 _FIND_EXEC = frozenset({"-exec", "-execdir", "-ok", "-okdir"})
 _NPX_CALL_FLAGS = frozenset({"-c", "--call"})
@@ -164,11 +167,13 @@ def _wrapper_verdict(tokens: list[str], stdin: str | None) -> str | None:
     return _wrapped_verdict(tokens, at, stdin)
 
 
-# why: watch and parallel hand their words to a shell, and parallel with no command runs each ::: argument instead.
+# why: watch and parallel hand their words to a shell, and parallel with no command runs each ::: argument instead;
+# why: commands from stdin or a :::: file, or a quoted command read as an unknown option's value, cannot be checked.
 def _shell_wrapper_verdict(tokens: list[str], stdin: str | None) -> str | None:
-    if (at := _next_program(tokens, 1)) is None:
-        return _unchecked("parallel reads its commands from stdin") if Path(tokens[0]).name == "parallel" else None
-    scripts = tokens[at + 1 :] if tokens[at] == ":::" else [" ".join(tokens[at:])]
+    at = _next_program(tokens, 1, _WRAPPER_BOOLEAN_FLAGS[name := Path(tokens[0]).name])
+    if at is None or tokens[at] in ("::::", "::::+") or any(" " in token for token in tokens[1:at]):
+        return _unchecked(f"{name} reads its commands from stdin, a file or an option value")
+    scripts = tokens[at + 1 :] if tokens[at] in (":::", ":::+") else [" ".join(tokens[at:])]
     return next(filter(None, map(_script_verdict, scripts)), None)
 
 
@@ -178,8 +183,9 @@ def _launcher_verdict(tokens: list[str], stdin: str | None) -> str | None:
         return _script_verdict(script)
     start = _uv_run_end(tokens) if name in _RUN_LAUNCHERS else 1
     at = None if start is None else _next_program(tokens, start)
-    scripts = (i for i, arg in enumerate(tokens[1:][:at], start=1) if _TEST_SCRIPTS.intersection(arg.split(":")))
-    if name in _SCRIPT_LAUNCHERS and (script_at := next(scripts, None)) is not None:
+    # why: only the script slot (after run, else the first operand) names a script, not poetry install --with test.
+    script_at = _next_program(tokens, start or 1, _WRAPPER_BOOLEAN_FLAGS.get(name, frozenset()))
+    if name in _SCRIPT_LAUNCHERS and script_at is not None and _TEST_SCRIPTS.intersection(tokens[script_at].split(":")):
         return _test_program_verdict(tokens[script_at:], stdin)
     if _PYTHON_RE.match(name) and (script := _python_inline_script(tokens)) is not None:
         return _script_verdict(script, python=True)
@@ -338,12 +344,7 @@ def _split_top_level(terms: list[str], operator: str) -> list[list[str]]:
     return [terms[start + 1 : end] for start, end in pairwise([-1, *cuts, len(terms)])]
 
 
+# why: each role's verdict function is named _<role>_verdict.
 _ROLE_VERDICTS: dict[str, Callable[[list[str], str | None], str | None]] = {
-    "wrapper": _wrapper_verdict,
-    "shell_wrapper": _shell_wrapper_verdict,
-    "shell": _shell_verdict,
-    "launcher": _launcher_verdict,
-    "target_runner": _target_runner_verdict,
-    "test_program": _test_program_verdict,
-    "package_manager": _package_manager_verdict,
+    role: globals()[f"_{role}_verdict"] for role in _ROLE_PROGRAMS
 }

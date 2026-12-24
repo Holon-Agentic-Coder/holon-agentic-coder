@@ -93,6 +93,10 @@ from sandbox_executor.review_full_suite_command import FULL_SUITE, command_refus
         "hatch test",
         "pdm test",
         "pdm run -v test",
+        'watch -d "uv run task test"',
+        'watch -c "uv run pytest"',
+        'parallel -k "uv run pytest" ::: a',
+        "hatch -e test test",
     ],
 )
 def test_a_full_suite_command_is_refused(command: str) -> None:
@@ -127,7 +131,13 @@ def test_a_full_suite_command_is_refused(command: str) -> None:
         ("echo 'import pytest' | python -", "python reads its script from stdin"),
         ('echo "<<A"; bash <<B\nuv run task test\nB', "a heredoc could not be matched to its body"),
         ('echo "<<pytest"\npytest', "a heredoc could not be matched to its body"),
-        ("echo pytest | parallel", "parallel reads its commands from stdin"),
+        ("echo pytest | parallel", "parallel reads its commands from stdin, a file or an option value"),
+        ("parallel :::: cmds.txt", "parallel reads its commands from stdin, a file or an option value"),
+        (
+            'parallel --unknown "uv run pytest" ::: a',
+            "parallel reads its commands from stdin, a file or an option value",
+        ),
+        ("watch", "watch reads its commands from stdin, a file or an option value"),
     ],
 )
 def test_a_command_whose_script_or_target_cannot_be_determined_is_refused(command: str, why: str) -> None:
@@ -189,6 +199,13 @@ def test_a_command_whose_script_or_target_cannot_be_determined_is_refused(comman
         'parallel ::: "git status" "ruff check"',
         "hatch test tests/a.py",
         "pdm run lint",
+        "poetry install --with test",
+        "pdm install -G test",
+        "hatch env create test",
+        "pdm run -p test lint",
+        "hatch -e test run lint",
+        'watch -n 5 "git status"',
+        'watch -d "git status"',
     ],
 )
 def test_a_harmless_or_targeted_command_is_not_refused(command: str) -> None:

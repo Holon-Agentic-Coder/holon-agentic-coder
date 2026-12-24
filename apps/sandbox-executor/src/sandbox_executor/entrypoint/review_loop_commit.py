@@ -9,6 +9,7 @@ from collections.abc import Callable
 from typing import Any, NotRequired, Required, TypedDict, Unpack
 
 from sandbox_executor.calibration_format import repository_prettier_failure
+from sandbox_executor.entrypoint.failure_mode_leftovers import FAILURE_MODE_LEFTOVER_EXCLUDE
 from sandbox_executor.entrypoint.review_loop_prompt import FindingDisposition, _parse_touch_set
 from sandbox_executor.execution_notes_format import (
     format_own_execution_notes,
@@ -39,8 +40,14 @@ logger = logging.getLogger("holon.entrypoint.review_loop")
 
 _FORBIDDEN_GIT_FLAGS = frozenset({"--force", "-f", "--force-with-lease", "--amend", "rebase"})
 _SEVERITY_ORDER = {"clean": 0, "nit": 1, "important": 2, "critical": 3}
-# why: the host loop's uncommitted ledger rows in the shared worktree stay out of the resolver commit
-_RESOLVER_PATHSPEC = ["--", ".", ":(exclude)holon-knowledge/ledger/executions.jsonl", PENDING_EXCLUDE_PATHSPEC]
+# why: host ledger rows and calibration's failure mode files left uncommitted in the worktree stay out of the commit
+_RESOLVER_PATHSPEC = [
+    "--",
+    ".",
+    ":(exclude)holon-knowledge/ledger/executions.jsonl",
+    PENDING_EXCLUDE_PATHSPEC,
+    FAILURE_MODE_LEFTOVER_EXCLUDE,
+]
 
 RunCmd = Callable[..., subprocess.CompletedProcess[str]]
 

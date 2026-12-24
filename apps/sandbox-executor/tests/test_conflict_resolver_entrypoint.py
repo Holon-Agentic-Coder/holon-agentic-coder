@@ -4,6 +4,7 @@ import json
 import os
 import shutil
 import subprocess
+from dataclasses import asdict
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -205,3 +206,64 @@ def test_verify_resolution_releases_slot_on_error_and_skips_on_lint_failure(
         conflict_resolver_verify.verify_resolution(str(repo), str(repo / DECISION_PATH))
     assert slots_during_test == [["slot-0"]]
     assert _slots_in(repo) == []
+
+
+def _scripted_clock(monkeypatch: pytest.MonkeyPatch, *readings: float) -> list[float]:
+    unread = list(readings)
+    monkeypatch.setattr(conflict_resolver_verify, "time", SimpleNamespace(monotonic=lambda: unread.pop(0)))
+    return unread
+
+
+@pytest.mark.parametrize(
+    ("targeted_paths", "test_exit", "expected"),
+    [
+        (None, 0, ("resolved", "full")),
+        (None, 1, ("tests_failed", "full")),
+        (("a.py",), 0, ("resolved", "targeted")),
+        (("a.py",), 1, ("tests_failed", "targeted")),
+        (("a.py",), 5, ("resolved", "targeted")),
+    ],
+)
+def test_verification_times_the_test_command_alone_and_names_its_mode(
+    harness, monkeypatch, targeted_paths, test_exit, expected
+):
+    monkeypatch.setattr(conflict_resolver_verify, "select_targeted_tests", lambda *_paths: ["tests/test_a.py"])
+    exited = subprocess.CompletedProcess(["uv"], test_exit, "", "")
+    harness.uv["test"] = harness.uv["tests/test_a.py"] = exited
+    unread = _scripted_clock(monkeypatch, 50.0, 53.4567, 99.0)
+    decision_file = str(harness.repo / DECISION_PATH)
+
+    verdict = conflict_resolver_verify.verify_resolution(str(harness.repo), decision_file, targeted_paths)
+
+    assert (verdict.verdict, verdict.test_mode, verdict.test_seconds) == (*expected, 3.457)
+    assert unread == [99.0]
+    assert harness.uv_calls()[0] == "lint" and len(harness.uv_calls()) == 2
+
+
+@pytest.mark.parametrize("targeted_paths", [None, ("a.py",)])
+def test_a_lint_failure_names_no_mode_and_no_seconds_and_never_reads_the_clock(
+    harness, repo, monkeypatch, targeted_paths
+):
+    harness.uv["lint"] = subprocess.CompletedProcess(["uv"], 1, "E501 line too long", "")
+    unread = _scripted_clock(monkeypatch, 50.0)
+
+    verdict = conflict_resolver_verify.verify_resolution(str(repo), str(repo / DECISION_PATH), targeted_paths)
+
+    assert verdict.verdict == "lint_failed" and unread == [50.0]
+    assert (asdict(verdict)["test_mode"], asdict(verdict)["test_seconds"]) == ("", None)
+
+
+def test_the_result_file_holds_the_mode_and_the_seconds_of_the_verification_run(
+    harness, repo, request_input, tmp_path, monkeypatch
+):
+    harness.turn_edit = lambda root: (root / "a.py").write_text(RESOLVED_SOURCE, "utf-8")
+    _scripted_clock(monkeypatch, 10.0, 12.5)
+    result_file = tmp_path / "result.json"
+    payload = {"paths": ["a.py"], "merge_base": request_input.merge_base, "tier": "claude-haiku-4-5"}
+    result_file.write_text(json.dumps(payload), encoding="utf-8")
+    argv = [str(result_file), "claude-agent", "claude-haiku-4-5", "--result-file", str(result_file)]
+
+    assert conflict_resolver.main([*argv, "--workspace", str(repo)]) == 0
+
+    result = json.loads(result_file.read_text(encoding="utf-8"))
+    assert (result["verdict"], result["test_mode"], result["test_seconds"]) == ("resolved", "full", 2.5)

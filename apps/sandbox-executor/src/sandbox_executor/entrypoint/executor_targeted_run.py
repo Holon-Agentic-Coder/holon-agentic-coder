@@ -24,6 +24,7 @@ from sandbox_executor.entrypoint.targeted_test_mode import (
 )
 from sandbox_executor.entrypoint.test_failure_classify import ShortSummaryRunner, changed_paths_since_merge_base
 from sandbox_executor.entrypoint.test_measurement import TestMeasurement
+from sandbox_executor.entrypoint.test_run_entries import mode_and_seconds, printed_test_runs
 
 
 @dataclass(frozen=True)
@@ -69,7 +70,8 @@ def measure_targeted_executor_tests(
     first = rerun()
     # why: a selection that collects no test has no failure to diagnose, so it never enters the failure loop.
     if ran_no_tests(first[0]):
-        print(f"Test measurement: not measured ({NO_TARGETED_TESTS_REASON}); the full suite is left to CI.")
+        run = mode_and_seconds(first[0])
+        print(f"Test measurement: not measured ({NO_TARGETED_TESTS_REASON}); {run}; the full suite is left to CI.")
         return measurement_fields(first[0])
     # why: every re-run of the failure loop repeats this selection, so a failing targeted run never widens.
     factory = functools.partial(
@@ -79,5 +81,5 @@ def measure_targeted_executor_tests(
     outcome, marked = loop_result if loop_result is not None else (None, [])
     measurement = outcome.measurement if outcome is not None else first[0]
     _report_measurement(measurement, started)
-    extra = loop_fields(outcome, marked) if outcome is not None else {}
+    extra = {**loop_fields(outcome, marked), **printed_test_runs(outcome.test_runs)} if outcome is not None else {}
     return {**measurement_fields(measurement), **extra}

@@ -367,7 +367,7 @@ def _halted_card_flow(tmp_path: Path, checkpoint_data: dict[str, Any], checkpoin
     return launcher
 
 
-def _resumed_argv(tmp_path: Path, launcher: CardFlowLauncher) -> list[str]:
+def _resumed_argv(launcher: CardFlowLauncher) -> list[str]:
     spawn = _Spawn()
     launcher._spawn = spawn
     assert launcher.launch_card(_SLOT, _RESUME, {}) is not None
@@ -391,7 +391,7 @@ def test_an_older_launch_copy_gets_the_target_branch_its_checkpoint_records_befo
     checkpoint = {"current_stage": "execute", "intent_slug": "slot-1-c42", "context": {"intent_data": intent_data}}
     launcher = _halted_card_flow(tmp_path, checkpoint, "checkpoint-slot-1-c42.json")
     launch_copy = _launch_copy_without_target_branch(tmp_path)
-    assert _resumed_argv(tmp_path, launcher)[2] == str(launch_copy)
+    assert _resumed_argv(launcher)[2] == str(launch_copy)
     assert json.loads(launch_copy.read_text(encoding="utf-8"))["target_branch"] == (recorded or "main")
 
 
@@ -408,7 +408,7 @@ def test_the_engine_accepts_a_filled_launch_copy_against_a_checkpoint_that_recor
     (tmp_path / "flows").mkdir()
     (tmp_path / "flows" / "state-slot-1-c42.json").write_text("{}", encoding="utf-8")
     checkpoint = save_checkpoint(flow, str(tmp_path / "flows" / "checkpoint-slot-1-c42.json"))
-    resume = build_parser().parse_args(_resumed_argv(tmp_path, launcher)[1:])
+    resume = build_parser().parse_args(_resumed_argv(launcher)[1:])
     apply_intent_amendment(resume, load_checkpoint(checkpoint).context, checkpoint)
     assert json.loads(launch_copy.read_text(encoding="utf-8"))["target_branch"] == "main"
 
@@ -429,7 +429,7 @@ def test_a_sub_intent_flow_resumes_from_the_checkpoint_that_records_its_launch_s
     own = {"current_stage": "execute", "intent_slug": "slot-1-c42"}
     own_checkpoint = tmp_path / "flows" / "checkpoint-I-2-card-P-2.json"
     own_checkpoint.write_text(json.dumps(own), encoding="utf-8")
-    argv = _resumed_argv(tmp_path, launcher)
+    argv = _resumed_argv(launcher)
     assert argv[3:5] == ["--checkpoint", str(own_checkpoint)]
 
 
@@ -449,7 +449,7 @@ def test_a_completed_checkpoint_resumes_from_review_and_any_other_from_its_own_s
 ) -> None:
     checkpoint = {"current_stage": stage, "intent_slug": "slot-1-c42"}
     launcher = _halted_card_flow(tmp_path, checkpoint, "checkpoint-slot-1-c42.json")
-    resume = build_parser().parse_args(_resumed_argv(tmp_path, launcher)[1:])
+    resume = build_parser().parse_args(_resumed_argv(launcher)[1:])
     assert (resume.checkpoint, resume.from_stage) == (
         str(tmp_path / "flows" / "checkpoint-slot-1-c42.json"),
         from_stage,
@@ -464,7 +464,7 @@ def test_a_recorded_checkpoint_resumes_its_launch_copy_after_the_slot_launched_a
     other_card = tmp_path / "flows" / "state-slot-1-c44.json"
     record_launching(tmp_path / "flow-state", "slot-1", other_card)
     confirm_launching(tmp_path / "flow-state", "slot-1")
-    argv = _resumed_argv(tmp_path, launcher)
+    argv = _resumed_argv(launcher)
     assert argv[2:5] == [
         str(tmp_path / "state" / "launch-intents" / "slot-1-c42.json"),
         "--checkpoint",

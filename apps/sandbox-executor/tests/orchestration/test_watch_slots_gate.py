@@ -155,6 +155,16 @@ def test_release_card_without_a_slot_table_exits_with_the_documented_message() -
         _run_cli(["watch-slots", "--release-card", "41"])
 
 
+@pytest.mark.parametrize("gate_option", ["--close", "--open"])
+def test_release_card_with_a_gate_option_exits_without_changing_the_gate(
+    tmp_path: Path, slot_table: Path, gate_option: str
+) -> None:
+    argv = ["watch-slots", "--slot-table", str(slot_table), gate_option, "slot-1", "--release-card", "41"]
+    with pytest.raises(SystemExit, match=r"^watch-slots: --release-card cannot be combined with --close or --open$"):
+        _run_cli(argv)
+    assert not (tmp_path / "slot-state" / GATE_FILE_NAME).exists()
+
+
 def test_releasing_a_card_that_is_not_held_exits_without_changing_the_records(tmp_path: Path, slot_table: Path) -> None:
     records_path = tmp_path / "slot-state" / SLOT_RESUMES_FILE
     write_resume_records(records_path, {"41": replace(_HELD, state=RESUME_QUEUED)})

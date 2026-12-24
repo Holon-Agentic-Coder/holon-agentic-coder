@@ -311,12 +311,19 @@ def _run_table_mode(args: argparse.Namespace) -> int:
     return 0
 
 
-def run(args: argparse.Namespace) -> int:
-    require_intent_dir(args)
-    if (args.close_slots or args.open_slots) and not args.slot_table:
+def _refuse_table_option_misuse(args: argparse.Namespace) -> None:
+    gating = bool(args.close_slots or args.open_slots)
+    if gating and not args.slot_table:
         raise SystemExit("watch-slots: --close and --open require --slot-table")
     if args.release_cards and not args.slot_table:
         raise SystemExit("watch-slots: --release-card requires --slot-table")
+    if args.release_cards and gating:
+        raise SystemExit("watch-slots: --release-card cannot be combined with --close or --open")
+
+
+def run(args: argparse.Namespace) -> int:
+    require_intent_dir(args)
+    _refuse_table_option_misuse(args)
     if args.slot_table:
         return _run_table_mode(args)
     if not args.queue:

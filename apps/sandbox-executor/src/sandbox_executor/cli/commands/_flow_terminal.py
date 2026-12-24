@@ -7,7 +7,7 @@ import sys
 from dataclasses import replace
 from typing import Any
 
-from sandbox_executor.cli.commands._flow_terminal_acceptance import _resolve_issue_number, verify_and_sync_acceptance
+from sandbox_executor.cli.commands._flow_terminal_acceptance import resolve_issue_number, verify_and_sync_acceptance
 from sandbox_executor.cli.commands._flow_terminal_card_move import move_card_to_in_review
 from sandbox_executor.cli.commands._flow_terminal_closing import (
     hold_closing_keyword,
@@ -153,7 +153,7 @@ def _write_state_file(path: str, record: dict[str, Any]) -> None:
 
 
 def _hold_closing_keyword(adapter: GitHubAdapter, context: FlowContext, pr_number: str) -> str | None:
-    issue_number = _resolve_issue_number(context)
+    issue_number = resolve_issue_number(context)
     # why: without the gh CLI no pull request body can be read or written, and the card move reports it
     if context.dry_run or issue_number is None or not pr_number or not adapter.available:
         return None
@@ -164,7 +164,7 @@ def _hold_closing_keyword(adapter: GitHubAdapter, context: FlowContext, pr_numbe
 
 
 def _restore_closing_keyword(adapter: GitHubAdapter, context: FlowContext, pr_number: str) -> str | None:
-    issue_number = _resolve_issue_number(context)
+    issue_number = resolve_issue_number(context)
     # why: without the gh CLI no pull request body can be read or written, and the card move reports it
     if context.dry_run or issue_number is None or not pr_number or not adapter.available:
         return None

@@ -10,7 +10,7 @@ import pytest
 from sandbox_executor.cli.commands import _flow_terminal as terminal_mod
 from sandbox_executor.cli.commands._flow_terminal import apply_terminal_gate
 from sandbox_executor.cli.commands._flow_terminal_card_move import move_card_to_in_review
-from sandbox_executor.cli.commands._flow_terminal_closing import hold_closing_keyword
+from sandbox_executor.cli.commands._flow_terminal_closing import hold_closing_keyword, ready_comment_body
 from sandbox_executor.cli.commands._flow_terminal_gate import TerminalVerdict
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult, StageStatus
 from sandbox_executor.flow.github.adapter import GitHubAdapter
@@ -495,6 +495,36 @@ def test_a_partial_verdict_replaces_an_earlier_all_met_section_and_ready_comment
     assert "Partial: 1 of 2 acceptance criteria met" in gh.pr_comments[0]["body"]
     assert "pr comment" in gh.subcommands()
     assert gh.pr_body == "Refs #1843 <!-- holon-closes:1843 -->\n"
+
+
+def test_a_partial_verdict_at_the_same_head_replaces_the_all_met_ready_comment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gh = CardMoveFakeGh(issue_body=PARTLY_MET_ISSUE_BODY)
+    all_met_body = ready_comment_body("abc1234", "All 2 acceptance criteria met")
+    gh.pr_comments = [{"id": 902, "body": all_met_body}]
+
+    exit_code, state = _gate_once(tmp_path, monkeypatch, gh)
+
+    assert exit_code == 0 and "comment_error" not in state
+    assert "All 2 acceptance criteria met" not in gh.pr_comments[0]["body"]
+    assert "Acceptance: Partial: 1 of 2 acceptance criteria met" in gh.pr_comments[0]["body"]
+    assert "<!-- holon-pr-ready:abc1234 -->" in gh.pr_comments[0]["body"]
+    assert "pr comment" not in gh.subcommands()
+
+
+def test_an_unchanged_ready_comment_at_the_same_head_is_left_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gh = CardMoveFakeGh(issue_body=PARTLY_MET_ISSUE_BODY)
+    partial_body = ready_comment_body("abc1234", "Partial: 1 of 2 acceptance criteria met")
+    gh.pr_comments = [{"id": 903, "body": partial_body}]
+
+    exit_code, _state = _gate_once(tmp_path, monkeypatch, gh)
+
+    assert exit_code == 0 and gh.pr_comments[0]["body"] == partial_body
+    assert "pr comment" not in gh.subcommands()
+    assert not any(call[1:4] == ["api", "-X", "PATCH"] and call[4].endswith("/903") for call in gh.calls)
 
 
 HELD_PR_BODY = "Refs #1843 <!-- holon-closes:1843 -->\n"

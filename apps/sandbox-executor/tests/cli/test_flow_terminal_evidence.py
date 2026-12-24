@@ -10,7 +10,6 @@ import pytest
 from sandbox_executor.cli.commands._flow_terminal import apply_terminal_gate
 from sandbox_executor.cli.commands._flow_terminal_attestation import (
     attestations,
-    attested_criteria,
     resolution_marker,
 )
 from sandbox_executor.cli.commands._flow_terminal_evidence import (
@@ -80,7 +79,7 @@ PR_URL = "https://github.com/org/repo/pull/42"
 
 
 def _attested_by(evidence: PullRequestEvidence, comment: str, ticked_text: str) -> PullRequestEvidence:
-    attested = attested_criteria([ticked_text], [comment], "42", lambda _number: False)
+    attested = attestations([ticked_text], [comment], "42", lambda _number: False)[0]
     return replace(evidence, attested_criteria=attested)
 
 
@@ -272,14 +271,14 @@ def test_a_criterion_struck_in_the_middle_is_matched_on_its_live_wording_by_the_
     assert criterion_verdict("General draft readiness verified", True, quoted) == (False, NOT_IN_INTENT_REASON)
 
 
-def test_a_criterion_is_superseded_only_when_no_live_wording_follows_its_struck_start() -> None:
+def test_a_criterion_is_superseded_only_when_a_reference_follows_its_struck_start() -> None:
     assert is_superseded("~~Add `src/old.py`~~ superseded by #12")
-    assert is_superseded("~~Add `src/old.py`~~")
-    assert is_superseded("~~Add `src/old.py`~~ (slice: #11)")
     assert is_superseded("~~Add `src/old.py`~~ _superseded by #9_")
     assert is_superseded("~~Add `src/old.py`~~ (Superseded by PR #9).")
     assert is_superseded("~~Add `src/old.py`~~ superseded by https://github.com/o/r/pull/9")
     assert is_superseded("~~Add `src/old.py`~~ superseded by maintainer decision 2026-12-01")
+    assert not is_superseded("~~Add `src/old.py`~~")
+    assert not is_superseded("~~Add `src/old.py`~~ (slice: #11)")
     assert not is_superseded("~~Add `src/old.py`~~ (Superseded by `src/new.py`)")
     assert not is_superseded("~~Add `src/old.py`~~ _superseded_")
     assert not is_superseded("~~Add `src/old.py`~~ __Superseded__ (slice: #11)")
@@ -601,7 +600,7 @@ def test_an_attestation_counts_only_from_a_merged_earlier_pull_request_or_the_cl
 ) -> None:
     reader = MergedStateReader({"41"})
 
-    assert attested_criteria([ROLLOUT, SIGN_OFF], comments, "42", reader) == attested
+    assert attestations([ROLLOUT, SIGN_OFF], comments, "42", reader)[0] == attested
     assert "42" not in reader.asked
 
 
@@ -609,10 +608,10 @@ def test_the_merged_state_is_asked_once_per_earlier_pull_request_and_only_for_a_
     reader = MergedStateReader({"41"})
     comments = [_engine_comment(41, f"- met: {ROLLOUT}"), _engine_comment(41, f"- met: {ROLLOUT}")]
 
-    assert attested_criteria([ROLLOUT], comments, "42", reader) == {ROLLOUT}
+    assert attestations([ROLLOUT], comments, "42", reader)[0] == {ROLLOUT}
     assert reader.asked == ["41"]
-    assert attested_criteria([], comments, "42", reader) == frozenset()
-    assert attested_criteria([SIGN_OFF], comments, "42", reader) == frozenset()
+    assert attestations([], comments, "42", reader)[0] == frozenset()
+    assert attestations([SIGN_OFF], comments, "42", reader)[0] == frozenset()
     assert reader.asked == ["41"]
 
 
@@ -620,7 +619,7 @@ def test_a_criterion_that_itself_says_unmet_can_still_be_attested() -> None:
     criterion = "Do not refuse merely because named criteria are unmet"
     comment = f"Met: {criterion} (PR #41 at head abc1234)"
 
-    assert attested_criteria([criterion], [comment], "42", MergedStateReader(set())) == {criterion}
+    assert attestations([criterion], [comment], "42", MergedStateReader(set()))[0] == {criterion}
 
 
 def _gate_run(
@@ -865,7 +864,7 @@ STRUCK_THEN_LIVE = "~~Add a.py~~ superseded by #9; still add `src/config.yaml`"
 def test_every_named_path_missing_from_the_diff_is_unmet_whatever_the_wording(
     criterion: str, ticked: bool, comment: str | None, named_file: str
 ) -> None:
-    attested = attested_criteria([criterion] if ticked else [], [comment] if comment else [], "42", lambda _n: False)
+    attested = attestations([criterion] if ticked else [], [comment] if comment else [], "42", lambda _n: False)[0]
     evidence = replace(OTHER_CHANGES, attested_criteria=attested)
 
     assert not is_superseded(criterion)

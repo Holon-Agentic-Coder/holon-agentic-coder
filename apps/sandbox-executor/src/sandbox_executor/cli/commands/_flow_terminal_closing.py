@@ -77,15 +77,26 @@ def ready_comment_body(head_sha: str, acceptance_summary: str | None = None) -> 
     return f"{body}\n\n{READY_MARKER_PREFIX}{head_sha} -->"
 
 
-def ready_comment_posted(comments: tuple[Any, ...], head_sha: str) -> bool:
+def _ready_comments_at(comments: tuple[Any, ...], head_sha: str) -> list[dict[str, Any]]:
     marker = f"{READY_MARKER_PREFIX}{head_sha} -->"
-    return any(isinstance(comment, dict) and marker in str(comment.get("body") or "") for comment in comments)
+    return [comment for comment in comments if isinstance(comment, dict) and marker in str(comment.get("body") or "")]
 
 
 def post_ready_comment(adapter: GitHubAdapter, verdict: TerminalVerdict, acceptance_summary: str | None) -> str | None:
-    if not verdict.head_sha or ready_comment_posted(verdict.comments, verdict.head_sha):
+    if not verdict.head_sha:
         return None
     body = ready_comment_body(verdict.head_sha, acceptance_summary)
+    posted = _ready_comments_at(verdict.comments, verdict.head_sha)
+    if any(str(comment.get("body") or "").strip() == body for comment in posted):
+        return None
+    # why: a rerun at the same head with another acceptance verdict must not leave the earlier summary standing
+    if posted:
+        comment_id = comment_numeric_id(posted[0])
+        if comment_id is None:
+            return f"the Ready comment for head {verdict.head_sha} has no id to update"
+        endpoint = f"{_COMMENTS_ENDPOINT}/{comment_id}"
+        res = adapter.gh_result(["api", "-X", "PATCH", endpoint, "-f", f"body={body}"])
+        return None if res.ok else redact_agent_secrets(res.error or res.output or "gh api PATCH failed")
     res = adapter.gh_result(["pr", "comment", verdict.pr_number, "--body", body])
     return None if res.ok else redact_agent_secrets(res.error or res.output or "gh pr comment failed")
 

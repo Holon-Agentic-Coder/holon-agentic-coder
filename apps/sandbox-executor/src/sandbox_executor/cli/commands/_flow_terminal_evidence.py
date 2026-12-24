@@ -41,7 +41,6 @@ _TEST_FILE_NAME_PATTERNS = ("test_*.py", "*_test.py")
 _GIT_FILE_HEADER_RE = re.compile(r"^(?=diff --git )", re.MULTILINE)
 _HUNK_LINE_PREFIXES = ("@@", "+", "-", " ", "\\")
 _MIN_PARTIAL_MATCH_WORDS = 3
-_NOTHING_LIVE_RE = re.compile(r"[\W_]*")
 _SUPERSEDED_BY_REFERENCE_RE = re.compile(
     r"[(\[]?superseded by (?:(?:PR )?#[1-9]\d*|https?://[^\s)\]]+|maintainer decision \d{4}-\d{2}-\d{2})[)\].,;:!]*",
     re.IGNORECASE,
@@ -260,7 +259,7 @@ def is_superseded(text: str) -> bool:
         return False
     remainder, _slice_target = split_slice_annotation(_STRUCK.sub("", text).strip())
     live_remainder = _without_paired_markup(remainder)
-    return any(form.fullmatch(live_remainder) for form in (_NOTHING_LIVE_RE, _SUPERSEDED_BY_REFERENCE_RE))
+    return _SUPERSEDED_BY_REFERENCE_RE.fullmatch(live_remainder) is not None
 
 
 def _is_among_intent_criteria(text: str, intent_criteria: tuple[str, ...]) -> bool:

@@ -107,12 +107,3 @@ def attestations(
         engine_comments, current_pr_number, pending, pull_request_is_merged
     )
     return frozenset(attested | merged_rows), frozenset(unconfirmed)
-
-
-def attested_criteria(
-    ticked_texts: Iterable[str],
-    comment_bodies: Iterable[str],
-    current_pr_number: str,
-    pull_request_is_merged: Callable[[str], bool | None],
-) -> frozenset[str]:
-    return attestations(ticked_texts, comment_bodies, current_pr_number, pull_request_is_merged)[0]

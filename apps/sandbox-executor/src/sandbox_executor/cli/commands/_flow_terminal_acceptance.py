@@ -47,13 +47,17 @@ _CLOSING_ISSUE_NUM_RE = re.compile(r"#?(\d+)\s*$")
 _COMMENTS_ENDPOINT = "repos/{owner}/{repo}/issues/comments"
 
 
-def _resolve_issue_number(context: FlowContext) -> int | None:
+def resolve_issue_number(context: FlowContext) -> int | None:
     for raw in (context.closing_issue, context.intent_data.get("work_item")):
         if isinstance(raw, int) and not isinstance(raw, bool) and raw > 0:
             return raw
         if isinstance(raw, str) and (m := _CLOSING_ISSUE_NUM_RE.search(raw.strip())) and (val := int(m.group(1))) > 0:
             return val
     return None
+
+
+# why: _flow_terminal_card_move still imports the old private name.
+_resolve_issue_number = resolve_issue_number
 
 
 def _is_ci_green(verdict: TerminalVerdict) -> bool:
@@ -280,7 +284,7 @@ def _record_without_criteria(
 def verify_and_sync_acceptance(
     adapter: GitHubAdapter, context: FlowContext, verdict: TerminalVerdict
 ) -> dict[str, Any]:
-    issue_number = _resolve_issue_number(context)
+    issue_number = resolve_issue_number(context)
     if context.dry_run or not verdict.ready or issue_number is None:
         return {"checked": False, "all_met": True, "boxes": []}
     issue_data = _fetch_issue_data(adapter, issue_number)

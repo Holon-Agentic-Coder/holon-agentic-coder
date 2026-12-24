@@ -12,6 +12,7 @@ from sandbox_executor.flow.review.records import _SEVERITY_RANK
 from sandbox_executor.flow.review.resolver import ResolverOutcome
 from sandbox_executor.git import run_git
 from sandbox_executor.redaction import redact_agent_secrets
+from sandbox_executor.worktree_head import holding_worktree
 
 if TYPE_CHECKING:
     from sandbox_executor.flow.review.consolidated_verification import _TreeVerifier
@@ -83,12 +84,23 @@ def _apply_patch(worktree: str, patch_text: str, snapshot: str) -> str:
             os.remove(patch_file)
 
 
+# why: only consolidation moves the execution branch, by fast-forwarding the worktree that has it checked out (so its
+# why: index and files follow) or by a compare-and-swap ref update when no worktree holds it
 def _advance_branch(repo_dir: str, branch: str, base_sha: str, new_sha: str) -> None:
     if not branch:
         return
-    if run_git(["rev-parse", "--abbrev-ref", "HEAD"], cwd=repo_dir, check=False).stdout.strip() == branch:
+    if run_git(["symbolic-ref", "--short", "-q", "HEAD"], cwd=repo_dir, check=False).stdout.strip() == branch:
+        head = run_git(["rev-parse", "--verify", "HEAD^{commit}"], cwd=repo_dir).stdout.strip()
+        if head != base_sha:
+            raise ValueError(
+                f"the execution branch moved from {base_sha[:12]} to {head[:12]} during consolidation; "
+                "refusing to advance"
+            )
         run_git(["merge", "--ff-only", new_sha], cwd=repo_dir)
         return
+    holder = holding_worktree(repo_dir, branch)
+    if holder:
+        raise ValueError(f"the branch '{branch}' is checked out in another worktree ({holder}); refusing to advance")
     run_git(["update-ref", f"refs/heads/{branch}", new_sha, base_sha], cwd=repo_dir)
 
 

@@ -96,6 +96,7 @@ class TestContainerExecutionNonRoot:
         cmd = [
             "docker",
             "run",
+            "--pull=never",
             "--rm",
             "-u",
             "1000:1000",
@@ -156,7 +157,7 @@ class TestContainerUvExecutionNonRoot:
         if inspect_res.returncode != 0:
             pytest.skip(f"Docker image {image_name} not available locally")
 
-        cmd = ["docker", "run", "--rm", "-u", "1000:1000", image_name, "sh", "-c", "uv --version"]
+        cmd = ["docker", "run", "--pull=never", "--rm", "-u", "1000:1000", image_name, "sh", "-c", "uv --version"]
         result = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=30)
         assert result.returncode == 0, f"uv execution failed in {image_name}: {result.stderr}"
         assert result.stdout.startswith("uv ")

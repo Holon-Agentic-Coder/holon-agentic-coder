@@ -349,7 +349,7 @@ def test_the_ledger_step_runs_its_whole_worktree_lifecycle_through_the_git_refs_
 
 
 def test_pr_head_review_ref_resolves_through_git_refs_gh_seam(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from sandbox_executor.flow import git_refs
+    from sandbox_executor import git_ref_helpers
 
     payload = {"number": 90, "headRefName": "feature", "headRefOid": "abc123", "baseRefName": "main"}
     calls: list[list[str]] = []
@@ -358,17 +358,17 @@ def test_pr_head_review_ref_resolves_through_git_refs_gh_seam(tmp_path: Path, mo
         calls.append(argv)
         return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(payload), stderr="")
 
-    monkeypatch.setattr(git_refs, "_default_run_gh", _fake_gh)
-    assert git_refs._resolve_non_head_review_ref(str(tmp_path), "90", fetch=False) == "abc123"
+    monkeypatch.setattr(git_ref_helpers, "_default_run_gh", _fake_gh)
+    assert git_ref_helpers._resolve_non_head_review_ref(str(tmp_path), "90", fetch=False) == "abc123"
     assert calls and calls[0][:4] == ["gh", "pr", "view", "90"]
 
 
 def test_pr_head_review_ref_falls_back_to_head_when_gh_fails(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from sandbox_executor.flow import git_refs
+    from sandbox_executor import git_ref_helpers
 
     no_pull_request = subprocess.CompletedProcess(["gh"], 1, stdout="", stderr="no pull requests found")
-    monkeypatch.setattr(git_refs, "_default_run_gh", lambda argv, cwd: no_pull_request)
-    assert git_refs._resolve_non_head_review_ref(str(tmp_path), "90", fetch=False) == "HEAD"
+    monkeypatch.setattr(git_ref_helpers, "_default_run_gh", lambda argv, cwd: no_pull_request)
+    assert git_ref_helpers._resolve_non_head_review_ref(str(tmp_path), "90", fetch=False) == "HEAD"
 
 
 def test_child_listing_stops_at_direct_children_in_both_branch_forms(tmp_path: Path) -> None:

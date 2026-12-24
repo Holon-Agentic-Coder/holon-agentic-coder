@@ -257,7 +257,9 @@ class TestUnmeasuredTestsStopEarly:
                 lambda *_a, **_k: SimpleNamespace(returncode=0, stdout=""),
             )
             mp.setattr("sandbox_executor.flow.stages.review.at_stage_boundary", lambda *_a, **_k: None)
-            mp.setattr("sandbox_executor.flow.git_refs._execution_effective_diff", lambda *_a, **_k: (has_diff, detail))
+            mp.setattr(
+                "sandbox_executor.git_ref_helpers._execution_effective_diff", lambda *_a, **_k: (has_diff, detail)
+            )
             mp.setattr("sandbox_executor.flow.stages.review.GitHubAdapter", lambda *_a, **_k: github)
             mp.setattr(
                 "sandbox_executor.flow.stage_conflicts.check_pr_mergeability", lambda *_a, **_k: {"is_dirty": False}
@@ -311,7 +313,7 @@ class TestUnmeasuredTestsStopEarly:
             )
             mp.setattr("sandbox_executor.flow.stages.review.at_stage_boundary", lambda *_a, **_k: None)
             mp.setattr(
-                "sandbox_executor.flow.git_refs._execution_effective_diff", lambda *_a, **_k: (None, "fetch failed")
+                "sandbox_executor.git_ref_helpers._execution_effective_diff", lambda *_a, **_k: (None, "fetch failed")
             )
             mp.setattr("sandbox_executor.flow.stages.review.GitHubAdapter", lambda *_a, **_k: github)
             mp.setattr("sandbox_executor.flow.review.loop.GitHubAdapter", lambda *_a, **_k: github)

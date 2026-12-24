@@ -3,6 +3,7 @@ from __future__ import annotations
 import contextlib
 import json
 import math
+import os
 from collections.abc import Iterable, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
@@ -102,6 +103,38 @@ def append_overhead_record(path: str | Path, record: Mapping[str, Any]) -> None:
     target.parent.mkdir(parents=True, exist_ok=True)
     with target.open("a", encoding="utf-8") as fh:
         fh.write(json.dumps(dict(record), separators=(",", ":")) + "\n")
+
+
+# why: the log lives inside target repositories and must never show in their git status
+def _ignore_observability_dir(directory: Path) -> None:
+    directory.mkdir(parents=True, exist_ok=True)
+    gitignore = directory / ".gitignore"
+    if not gitignore.exists():
+        gitignore.write_text("*\n", encoding="utf-8")
+
+
+def record_overhead_to_dir(
+    worktree: str | os.PathLike[str] | None,
+    stage: str,
+    bucket: str,
+    duration_seconds: float,
+    *,
+    detail: str = "",
+) -> None:
+    if not worktree or not os.path.isdir(worktree):
+        return
+    log_path = Path(worktree) / DEFAULT_OVERHEAD_LOG_RELPATH
+    row = build_overhead_record(stage, bucket, duration_seconds, detail=detail)
+    with contextlib.suppress(OSError):
+        _ignore_observability_dir(log_path.parent)
+        append_overhead_record(log_path, row)
+
+
+def record_overhead_timing(
+    context: object, stage: str, bucket: str, duration_seconds: float, *, detail: str = ""
+) -> None:
+    worktree = getattr(context, "target_worktree", None)
+    record_overhead_to_dir(worktree, stage, bucket, duration_seconds, detail=detail)
 
 
 def read_overhead_rows(path: str | Path) -> list[dict[str, Any]]:

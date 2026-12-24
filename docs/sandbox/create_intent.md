@@ -116,7 +116,7 @@ JSON file you created.
 > `$(pwd)` in Fish shell as command substitution does not evaluate inside double quotes.
 
 ```bash
-docker run --rm \
+docker run --pull=never --rm \
   -e HOLON_ROLE=intent-creator \
   -v "$PWD/intents/intent.json:/tmp/intent.json" \
   -v <worktree>:/home/holon/.holon-sandbox/workspace \

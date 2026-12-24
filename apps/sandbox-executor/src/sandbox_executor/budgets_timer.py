@@ -2,6 +2,7 @@ import contextlib
 import contextvars
 import logging
 import math
+import threading
 import time
 from collections.abc import Callable, Generator
 
@@ -19,6 +20,18 @@ ENV_TURN_STALL_SECONDS = "HOLON_TURN_STALL_SECONDS"
 
 Clock = Callable[[], float]
 Sleeper = Callable[[float], None]
+_ClockSpan = tuple[float, float]
+
+
+def _covered_seconds(started: float, ended: float, spans: list[_ClockSpan]) -> float:
+    covered = 0.0
+    cursor = started
+    for span_start, span_end in sorted(spans):
+        overlap_start, overlap_end = max(cursor, span_start), min(ended, span_end)
+        if overlap_end > overlap_start:
+            covered += overlap_end - overlap_start
+            cursor = overlap_end
+    return covered
 
 
 class StageTimer:
@@ -28,6 +41,9 @@ class StageTimer:
         self._clock = clock
         self._start = clock()
         self._stopped_at: float | None = None
+        self._rate_limit_lock = threading.Lock()
+        self._rate_limit_spans: list[_ClockSpan] = []
+        self.rate_limit_wait_seconds = 0.0
 
     def elapsed(self) -> float:
         end = self._stopped_at if self._stopped_at is not None else self._clock()
@@ -53,8 +69,28 @@ class StageTimer:
     def breached(self) -> bool:
         return self.budget_seconds is not None and self.elapsed() >= self.budget_seconds
 
-    def credit(self, seconds: float) -> None:
-        self._start += max(0.0, seconds)
+    # why: a CI wait credit already contains any rate-limit wait inside it, so only the uncovered part is credited
+    def credit(self, seconds: float) -> float:
+        credited = max(0.0, seconds)
+        with self._rate_limit_lock:
+            if self._rate_limit_spans:
+                ended = self._clock()
+                credited -= _covered_seconds(ended - credited, ended, self._rate_limit_spans)
+            self._start += credited
+        return credited
+
+    @contextlib.contextmanager
+    def crediting_rate_limit_wait(self) -> Generator[None]:
+        started = self._clock()
+        try:
+            yield
+        finally:
+            ended = self._clock()
+            with self._rate_limit_lock:
+                uncovered = (ended - started) - _covered_seconds(started, ended, self._rate_limit_spans)
+                self._rate_limit_spans.append((started, ended))
+                self.rate_limit_wait_seconds += uncovered
+                self._start += uncovered
 
     def stop(self) -> float:
         if self._stopped_at is None:

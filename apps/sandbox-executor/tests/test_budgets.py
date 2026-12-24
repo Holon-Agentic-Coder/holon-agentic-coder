@@ -424,3 +424,39 @@ def test_explicit_stall_override_wins_for_long_thinking_agent_id(raw, expected):
 def test_turn_timeout_clamps_scaled_stall_for_long_thinking_agent_id():
     budgets = load_budgets({"HOLON_AGENT_ID": "antigravity", ENV_TURN_TIMEOUT: "150"})
     assert budgets.turn.stall_seconds == 150.0
+
+
+def test_rate_limit_wait_span_is_credited_once_and_recorded():
+    clock = FakeClock()
+    timer = StageTimer("plan", 600, clock=clock)
+    clock.now += 10
+    with timer.crediting_rate_limit_wait():
+        clock.now += 30
+    assert timer.elapsed() == 10
+    assert timer.rate_limit_wait_seconds == 30
+
+
+def test_concurrent_rate_limit_wait_spans_are_merged():
+    clock = FakeClock()
+    timer = StageTimer("plan", 600, clock=clock)
+    outer_wait = timer.crediting_rate_limit_wait()
+    outer_wait.__enter__()
+    clock.now += 5
+    with timer.crediting_rate_limit_wait():
+        clock.now += 20
+    clock.now += 5
+    outer_wait.__exit__(None, None, None)
+    assert timer.rate_limit_wait_seconds == 30
+    assert timer.elapsed() == 0
+
+
+def test_credit_is_netted_against_a_rate_limit_wait_inside_it():
+    clock = FakeClock()
+    timer = StageTimer("plan", 600, clock=clock)
+    clock.now += 10
+    with timer.crediting_rate_limit_wait():
+        clock.now += 30
+    clock.now += 20
+    assert timer.credit(60) == 30
+    assert timer.elapsed() == 0
+    assert StageTimer("plan", 600, clock=clock).credit(12) == 12

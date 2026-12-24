@@ -1,4 +1,3 @@
-import os
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -95,9 +94,6 @@ def test_every_role_launches_with_the_engine_init_before_the_image(
 
 
 def test_readiness_probe_launches_with_the_engine_init_before_the_image(monkeypatch: pytest.MonkeyPatch) -> None:
-    for name in list(os.environ):
-        if name.startswith("HOLON_"):
-            monkeypatch.delenv(name)
     monkeypatch.setattr("sandbox_executor.launcher.mounts.build_network_isolation_args", lambda *_a, **_kw: [])
 
     cmd, _secret_env = preflight_probe_cmd.build_probe_docker_cmd("claude", "m", "holon/agent-claude", "probe", [])

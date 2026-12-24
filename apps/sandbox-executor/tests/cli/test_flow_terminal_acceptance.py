@@ -147,9 +147,7 @@ class RecordingGh:
         return [" ".join(call[1:3]) for call in self.calls]
 
 
-def _make_context(
-    tmp_path: Path, *, work_item: int | None = 1502, closing_issue: str | None = None, dry_run: bool = False
-) -> FlowContext:
+def _make_context(tmp_path: Path, *, work_item: int | None = 1502, closing_issue: str | None = None) -> FlowContext:
     intent: dict[str, Any] = {"slug": "demo-acceptance"}
     if work_item is not None:
         intent["work_item"] = work_item
@@ -158,7 +156,6 @@ def _make_context(
         intent_data=intent,
         execution_branch=EXECUTION_BRANCH,
         closing_issue=closing_issue,
-        dry_run=dry_run,
         token_reduce=False,
     )
 

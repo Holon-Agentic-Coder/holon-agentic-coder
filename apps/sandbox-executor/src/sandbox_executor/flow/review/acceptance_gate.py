@@ -45,10 +45,13 @@ _NEGATION = re.compile(
 )
 _TEST_MODULE = re.compile(r"test_\w*\.py")
 _SENTENCE_END = re.compile(r"(?<=[.!?])\s+")
-_TARGET = re.compile(r"\S*\.py(?:::\S+)?")
-_FILTER_OPTIONS = ("-k", "-m", "--deselect")
-# why: outside a code span the line goes on in prose, so only the leading options and paths are the command.
-_LEADING_ARGUMENTS = re.compile(r"((?:\s+(?:-[\w-]+(?:=\S+|\s+(?!-)[^\s/:,)]+)?|[^\s:,)]*(?:/|\.py)[^\s:,)]*))*).*")
+_TARGET = re.compile(r"(?!-)(?:\S*\.py(?:::\S+)?|\S*/\S*)")
+_FILTER_OPTIONS = ("-k", "-m", "--deselect", "--ignore")
+_VALUE_OPTIONS = frozenset({*_FILTER_OPTIONS, "--ignore-glob", "-n", "-p", "-c", "-o", "-W", "--tb", "--maxfail"})
+# why: outside a code span the line goes on in prose, so only leading options and whole path tokens are the command.
+_LEADING_ARGUMENTS = re.compile(
+    r"((?:\s+(?:-[\w-]+(?:=\S+|\s+(?!-)[^\s/:,)]+(?![^\s:,)]))?|[^\s:,)]*(?:/|\.py)[^\s:,)]*))*).*"
+)
 _FENCE = "```"
 _LIST_ITEM_START = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+")
 
@@ -63,9 +66,7 @@ class AcceptanceGateResult:
 
 def _acceptance_criteria_of(context: FlowContext) -> list[str]:
     criteria = (context.intent_data or {}).get("acceptance_criteria")
-    if not isinstance(criteria, list):
-        return []
-    return [str(item).strip() for item in criteria if str(item).strip()]
+    return [str(item).strip() for item in criteria if str(item).strip()] if isinstance(criteria, list) else []
 
 
 def resolve_execution_notes_path(context: FlowContext, repo_dir: str) -> str | None:
@@ -260,8 +261,8 @@ class _Run:
 
 
 def _targets_of(commands: _Commands) -> frozenset[str] | None:
-    arguments = [argument for argument_list in commands.pytest_arguments for argument in argument_list]
-    targets = frozenset(argument for argument in arguments if _TARGET.fullmatch(argument) or "/" in argument)
+    pairs = [pair for argument_list in commands.pytest_arguments for pair in pairwise(["", *argument_list])]
+    targets = frozenset(token for before, token in pairs if before not in _VALUE_OPTIONS and _TARGET.fullmatch(token))
     return targets or None
 
 
@@ -300,8 +301,7 @@ def _runs_of_block(block: _NoteBlock) -> list[_Run]:
 def _covers(passing: _Run, failure: _Run) -> bool:
     if failure.complete_suite or failure.targets is None or passing.targets is None:
         return False
-    passing_targets = passing.targets
-    return all(target.split("::", 1)[0] in passing_targets or target in passing_targets for target in failure.targets)
+    return all(target.split("::", 1)[0] in passing.targets or target in passing.targets for target in failure.targets)
 
 
 def _outstanding_failures(notes_text: str) -> list[_Run]:

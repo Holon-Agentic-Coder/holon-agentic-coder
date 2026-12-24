@@ -356,10 +356,31 @@ def test_a_pass_that_is_not_a_strict_complete_suite_pass_keeps_the_complete_suit
             "- uv run pytest tests/b/test_two.py: 12 passed, tests/a/test_one.py untouched.\n",
             id="unquoted-command-colon-then-prose-path",
         ),
+        pytest.param(
+            "- `uv run pytest tests/b/test_two.py --ignore tests/a/test_one.py`: `12 passed`.\n",
+            id="ignored-failing-module",
+        ),
+        pytest.param("- `uv run pytest tests/a/ --ignore-glob=*one.py`: `12 passed`.\n", id="ignore-glob-option"),
     ],
 )
 def test_a_filtered_or_mixed_targeted_pass_clears_nothing(later):
     assert _reported_failures(TARGETED_ONE_FAIL + later) == FAILED_4
+
+
+def test_a_pass_ignoring_part_of_a_failing_directory_clears_nothing():
+    notes = (
+        "- `uv run pytest tests/a/`: `4 failed, 8 passed`.\n"
+        "- `uv run pytest tests/a/ --ignore tests/a/test_one.py`: `8 passed`.\n"
+    )
+    assert _reported_failures(notes) == FAILED_4
+
+
+def test_an_unquoted_flag_before_a_path_keeps_every_path_a_failure_target():
+    notes = (
+        "- uv run pytest tests/a/test_one.py -x tests/b/test_two.py: 4 failed, 8 passed.\n"
+        "- `uv run pytest tests/a/test_one.py`: `12 passed`.\n"
+    )
+    assert _reported_failures(notes) == FAILED_4
 
 
 @pytest.mark.parametrize(

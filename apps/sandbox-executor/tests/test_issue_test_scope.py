@@ -299,6 +299,99 @@ def test_a_package_re_export_and_a_literal_import_module_call_scope_their_tests(
     ]
 
 
+def test_a_module_only_conftest_and_helper_modules_import_gets_one_entry_marked_new(tmp_path: Path) -> None:
+    files = {
+        **_FIXTURE_FILES,
+        "project/tests/conftest.py": "import pkg.lonely\n",
+        "project/tests/lonely_helpers.py": "from pkg import lonely\n",
+        "project/tests/support/__init__.py": "from pkg.lonely import VALUE\n",
+    }
+    assert _scoped(tmp_path, [_LONELY], files=files) == [_NEW_LONELY_ENTRY]
+
+
+@pytest.mark.parametrize("named_path", ["project/tests/conftest.py", "project/tests/lonely_helpers.py"])
+def test_a_named_conftest_or_helper_below_a_tests_directory_is_no_source_module(
+    tmp_path: Path, named_path: str
+) -> None:
+    files = {**_FIXTURE_FILES, named_path: "import pkg.lonely\n"}
+    assert _scoped(tmp_path, [named_path], files=files) == []
+
+
+def test_a_test_file_named_with_the_test_suffix_is_scoped(tmp_path: Path) -> None:
+    suffix_test = "project/tests/lonely_test.py"
+    files = {**_FIXTURE_FILES, suffix_test: "import pkg.lonely\n"}
+    assert _scoped(tmp_path, [_LONELY], files=files) == [
+        InferredFile(suffix_test, "tracked test file that imports pkg.lonely")
+    ]
+
+
+_RANKED = "project/src/pkg/ranked.py"
+_RANKED_SOURCES = {_RANKED: "VALUE = 1\n", _PACKAGE_INIT: "from .ranked import VALUE\n"}
+_DIRECT_IMPORT = "import pkg.ranked\n"
+_RE_EXPORT_IMPORT = "from pkg import VALUE\n"
+_IMPORTLIB_CALL = 'import importlib\n\nRANKED = importlib.import_module("pkg.ranked")\n'
+_IMPORTING_TESTS_IN_RANK_ORDER = {
+    "project/tests/sub/test_ranked_values.py": _DIRECT_IMPORT,
+    "project/tests/test_values_of_ranked.py": "from pkg.ranked import VALUE\n",
+    "project/tests/ranked_test.py": _RE_EXPORT_IMPORT,
+    "project/tests/test_ranked.py": _IMPORTLIB_CALL,
+    "project/tests/test_z_direct.py": _DIRECT_IMPORT,
+    "project/tests/z/test_direct.py": f"{_IMPORTLIB_CALL}{_DIRECT_IMPORT}",
+    "project/tests/z/test_from_package.py": "from pkg import ranked\n",
+    "project/tests/test_a_re_export.py": _RE_EXPORT_IMPORT,
+    "project/tests/test_b_importlib.py": _IMPORTLIB_CALL,
+    "project/tests/test_c_re_export.py": _RE_EXPORT_IMPORT,
+    "project/tests/test_unranked.py": _RE_EXPORT_IMPORT,
+}
+_RANKED_FILES = {**_RANKED_SOURCES, **_IMPORTING_TESTS_IN_RANK_ORDER}
+_FIRST_EIGHT_RANKED_TESTS = list(_IMPORTING_TESTS_IN_RANK_ORDER)[:8]
+_RANKED_REASON = "tracked test file that imports pkg.ranked"
+
+
+def _capped_reason(module: str, left_out: int) -> str:
+    return (
+        f"tracked test file that imports {module}; at most 8 test files are scoped per module; "
+        "ranked by test files named after the module first, "
+        "then direct imports before package re-exports and importlib calls, then path order; "
+        f"importing test files left out: {left_out}"
+    )
+
+
+_CAPPED_RANKED_REASON = _capped_reason("pkg.ranked", left_out=3)
+
+
+def test_more_importing_tests_than_the_cap_scope_the_first_eight_by_rank_and_state_the_rule(tmp_path: Path) -> None:
+    assert _scoped(tmp_path, [_RANKED], files=_RANKED_FILES) == [
+        InferredFile(test, _CAPPED_RANKED_REASON) for test in _FIRST_EIGHT_RANKED_TESTS
+    ]
+
+
+def test_exactly_as_many_importing_tests_as_the_cap_keep_the_plain_reason(tmp_path: Path) -> None:
+    eight_tests = {test: _IMPORTING_TESTS_IN_RANK_ORDER[test] for test in _FIRST_EIGHT_RANKED_TESTS}
+    assert _scoped(tmp_path, [_RANKED], files={**_RANKED_SOURCES, **eight_tests}) == [
+        InferredFile(test, _RANKED_REASON) for test in _FIRST_EIGHT_RANKED_TESTS
+    ]
+
+
+def test_a_ranked_test_the_card_already_names_counts_towards_the_cap_and_is_not_added_again(tmp_path: Path) -> None:
+    already_named = _FIRST_EIGHT_RANKED_TESTS[4]
+    remaining_ranked_tests = [test for test in _FIRST_EIGHT_RANKED_TESTS if test != already_named]
+    assert _scoped(tmp_path, [already_named, _RANKED], files=_RANKED_FILES) == [
+        InferredFile(test, _CAPPED_RANKED_REASON) for test in remaining_ranked_tests
+    ]
+
+
+def test_two_named_modules_are_capped_independently(tmp_path: Path) -> None:
+    crowded = "project/src/pkg/crowded.py"
+    crowded_tests = [f"project/tests/crowd/test_importer_{number}.py" for number in range(1, 10)]
+    files = {**_RANKED_FILES, crowded: "VALUE = 2\n", **dict.fromkeys(crowded_tests, "import pkg.crowded\n")}
+    crowded_reason = _capped_reason("pkg.crowded", left_out=1)
+    assert _scoped(tmp_path, [_RANKED, crowded], files=files) == [
+        *(InferredFile(test, _CAPPED_RANKED_REASON) for test in _FIRST_EIGHT_RANKED_TESTS),
+        *(InferredFile(test, crowded_reason) for test in crowded_tests[:8]),
+    ]
+
+
 _TESTS_CARD_CRITERION = "Tests cover both modules"
 _PLAIN_CARD_CRITERION = "Both modules keep their values"
 _NAMED_SCOPE = [_COVERED, _LONELY]

@@ -43,6 +43,8 @@ class StageTimer:
         self._stopped_at: float | None = None
         self._rate_limit_lock = threading.Lock()
         self._rate_limit_spans: list[_ClockSpan] = []
+        self._credit_spans: list[_ClockSpan] = []
+        self._open_rate_limit_waits = 0
         self.rate_limit_wait_seconds = 0.0
 
     def elapsed(self) -> float:
@@ -71,23 +73,31 @@ class StageTimer:
 
     # why: a CI wait credit already contains any rate-limit wait inside it, so only the uncovered part is credited
     def credit(self, seconds: float) -> float:
-        credited = max(0.0, seconds)
+        requested = max(0.0, seconds)
+        credited = requested
         with self._rate_limit_lock:
-            if self._rate_limit_spans:
+            if requested > 0 and (self._rate_limit_spans or self._open_rate_limit_waits):
                 ended = self._clock()
-                credited -= _covered_seconds(ended - credited, ended, self._rate_limit_spans)
+                credited -= _covered_seconds(ended - requested, ended, self._rate_limit_spans)
+                if self._open_rate_limit_waits:
+                    self._credit_spans.append((ended - requested, ended))
             self._start += credited
         return credited
 
     @contextlib.contextmanager
     def crediting_rate_limit_wait(self) -> Generator[None]:
-        started = self._clock()
+        with self._rate_limit_lock:
+            started = self._clock()
+            self._open_rate_limit_waits += 1
         try:
             yield
         finally:
             ended = self._clock()
             with self._rate_limit_lock:
-                uncovered = (ended - started) - _covered_seconds(started, ended, self._rate_limit_spans)
+                self._open_rate_limit_waits -= 1
+                # why: a credit landing while this wait was open already moved the start for the overlap
+                credited_spans = self._rate_limit_spans + self._credit_spans
+                uncovered = (ended - started) - _covered_seconds(started, ended, credited_spans)
                 self._rate_limit_spans.append((started, ended))
                 self.rate_limit_wait_seconds += uncovered
                 self._start += uncovered

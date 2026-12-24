@@ -460,3 +460,18 @@ def test_credit_is_netted_against_a_rate_limit_wait_inside_it():
     assert timer.credit(60) == 30
     assert timer.elapsed() == 0
     assert StageTimer("plan", 600, clock=clock).credit(12) == 12
+
+
+def test_credit_landing_during_an_open_rate_limit_wait_is_not_counted_twice():
+    clock = FakeClock()
+    timer = StageTimer("plan", 600, clock=clock)
+    clock.now += 10
+    open_wait = timer.crediting_rate_limit_wait()
+    open_wait.__enter__()
+    clock.now += 30
+    assert timer.credit(40) == 40
+    clock.now += 20
+    open_wait.__exit__(None, None, None)
+    clock.now += 5
+    assert timer.rate_limit_wait_seconds == 20
+    assert timer.elapsed() == 5

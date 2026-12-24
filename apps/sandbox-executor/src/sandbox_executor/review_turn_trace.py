@@ -29,9 +29,9 @@ _NON_RUN_FLAGS = frozenset(
     {"-h", "--help", "-V", "--version", "--co", "--collect-only", "--fixtures", "--markers", "--setup-plan"}
 )
 _NARROWING_FLAGS = frozenset({"--filter"})
-_KEYWORD_FLAG = "-k"
+_EXPRESSION_FLAGS = ("-k", "-m")
 _VALUE_FLAGS = frozenset(
-    {"-m", "-c", "-p", "-o", "-n", "--cov", "--rootdir", "--dist", "--deselect"}
+    {"-c", "-p", "-o", "-n", "--cov", "--rootdir", "--dist", "--deselect"}
     | {"--junitxml", "--basetemp", "--ignore", "--confcutdir"}
 )
 _AND_RE = re.compile(r"\band\b")
@@ -45,9 +45,18 @@ _UV_VALUE_FLAGS = frozenset(
 _ASSIGNMENT_RE = re.compile(r"^[A-Za-z_]\w*=")
 _SHELLS = frozenset({"sh", "bash", "zsh"})
 _COMMAND_KINDS = frozenset({"test_run", "shell"})
-_ENV_VALUE_FLAGS = frozenset({"-u", "--unset", "-C", "--chdir", "-S", "--split-string"})
 _NPX_VALUE_FLAGS = frozenset({"-p", "--package"})
 _NPX_CALL_FLAGS = frozenset({"-c", "--call"})
+_PREFIX_VALUE_FLAGS = {
+    "env": frozenset({"-u", "--unset", "-C", "--chdir", "-S", "--split-string"}),
+    "nohup": frozenset(),
+    "nice": frozenset({"-n", "--adjustment"}),
+    "sudo": frozenset({"-u", "--user", "-g", "--group", "-C", "--close-from", "-D", "--chdir", "-h", "--host"})
+    | frozenset({"-p", "--prompt", "-r", "--role", "-t", "--type", "-U", "--other-user", "-T", "--command-timeout"}),
+    "xargs": frozenset({"-a", "--arg-file", "-d", "--delimiter", "-E", "-I", "-L", "-n", "--max-args"})
+    | frozenset({"-P", "--max-procs", "-s", "--max-chars"}),
+    "stdbuf": frozenset({"-i", "--input", "-o", "--output", "-e", "--error"}),
+}
 
 
 def with_event_stream(argv: list[str]) -> list[str]:
@@ -185,8 +194,8 @@ def _wrapper_length(tokens: list[str]) -> int:
     head = Path(tokens[0]).name
     if _ASSIGNMENT_RE.match(tokens[0]):
         return 1
-    if head == "env":
-        return _options_end(tokens, 1, _ENV_VALUE_FLAGS)
+    if head in _PREFIX_VALUE_FLAGS:
+        return _options_end(tokens, 1, _PREFIX_VALUE_FLAGS[head])
     if head == "npx":
         # why: npx -c runs its value as a command line, which _inline_script re-splits.
         return 0 if _npx_script(tokens) is not None else _options_end(tokens, 1, _NPX_VALUE_FLAGS)
@@ -212,8 +221,8 @@ def _unnarrowed(args: list[str]) -> bool:
         flag = arg.split("=", 1)[0]
         if flag in _NON_RUN_FLAGS or flag in _NARROWING_FLAGS:
             return False
-        if arg.startswith(_KEYWORD_FLAG):
-            expression = arg[len(_KEYWORD_FLAG) :].removeprefix("=") or next(operands, "")
+        if arg.startswith(_EXPRESSION_FLAGS):
+            expression = arg[2:].removeprefix("=") or next(operands, "")
             if not all(term.strip().startswith("not ") for term in _AND_RE.split(expression)):
                 return False
         elif _REDIRECT_RE.match(arg) or arg in _VALUE_FLAGS:

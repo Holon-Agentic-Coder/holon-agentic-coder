@@ -56,6 +56,12 @@ def _test_run(command: str) -> dict[str, Any]:
         "npx --call 'jest --ci'",
         "npx --call=jest",
         "env -u X uv run pytest",
+        "nohup uv run pytest &",
+        "nice -n 10 pytest",
+        "sudo -u ci uv run task test",
+        "echo | xargs pytest",
+        "stdbuf -o L uv run pytest",
+        "uv run pytest -m 'not slow'",
     ],
 )
 def test_a_recorded_full_suite_command_is_named_and_refused(command: str) -> None:
@@ -70,6 +76,9 @@ def test_targeted_test_commands_and_other_calls_are_not_refused() -> None:
         _test_run("pytest tests/x.py::test_y"),
         _test_run("uv run pytest -k reviewer apps/sandbox-executor/tests"),
         _test_run('uv run pytest -k "not stress and reviewer"'),
+        _test_run("pytest -m smoke"),
+        _test_run("uv run pytest -msmoke"),
+        _test_run("nohup pytest tests/x.py &"),
         _test_run("timeout -s KILL 60 uv run --with pytest-xdist pytest tests/test_app.py > /tmp/log"),
         {"kind": "read", "command": "", "files": ["src/app.py"]},
         {"kind": "shell", "command": "git log"},

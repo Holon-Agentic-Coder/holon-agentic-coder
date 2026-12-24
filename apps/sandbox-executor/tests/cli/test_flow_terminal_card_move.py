@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, NamedTuple
@@ -9,8 +10,13 @@ from typing import Any, NamedTuple
 import pytest
 from sandbox_executor.cli.commands import _flow_terminal as terminal_mod
 from sandbox_executor.cli.commands._flow_terminal import apply_terminal_gate
+from sandbox_executor.cli.commands._flow_terminal_acceptance import verify_and_sync_acceptance
 from sandbox_executor.cli.commands._flow_terminal_card_move import move_card_to_in_review
-from sandbox_executor.cli.commands._flow_terminal_closing import hold_closing_keyword, ready_comment_body
+from sandbox_executor.cli.commands._flow_terminal_closing import (
+    hold_closing_keyword,
+    ready_comment_body,
+    restore_closing_keyword,
+)
 from sandbox_executor.cli.commands._flow_terminal_gate import TerminalVerdict
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult, StageStatus
 from sandbox_executor.flow.github.adapter import GitHubAdapter
@@ -69,6 +75,8 @@ class CardMoveFakeGh:
         self.pr_body = "Closes #1843\n"
         self.pr_comments: list[dict[str, Any]] = []
         self.issue_body_on_reread: str | None = None
+        self._next_pr_comment_id = 900
+        self.comment_body_on_reread: dict[str, str] = {}
 
     def __call__(self, cmd: list[str], **_kwargs: Any) -> SimpleNamespace:
         self.calls.append(list(cmd))
@@ -94,6 +102,8 @@ class CardMoveFakeGh:
         }
         if key in handlers:
             return handlers[key](args)
+        if args[0] == "api" and len(args) == 2 and "issues/comments/" in args[1]:
+            return self._handle_comment_get(args)
         raise AssertionError(f"unexpected gh argv {cmd}")
 
     def _handle_pr_view(self, args: list[str]) -> SimpleNamespace:
@@ -114,10 +124,20 @@ class CardMoveFakeGh:
         }
         return SimpleNamespace(returncode=0, stdout=json.dumps(payload), stderr="")
 
-    def _handle_pr_comment(self, _args: list[str]) -> SimpleNamespace:
+    def _handle_pr_comment(self, args: list[str]) -> SimpleNamespace:
         if self.pr_comment_fail:
             return SimpleNamespace(returncode=1, stdout="", stderr="comment post failed")
+        self._next_pr_comment_id += 1
+        self.pr_comments.append({"id": self._next_pr_comment_id, "body": args[args.index("--body") + 1]})
         return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    def _handle_comment_get(self, args: list[str]) -> SimpleNamespace:
+        comment_id = args[1].rsplit("/", 1)[1]
+        for comment in [*self.issue_comments, *self.pr_comments]:
+            if str(comment["id"]) == comment_id:
+                comment["body"] = self.comment_body_on_reread.get(comment_id, comment["body"])
+                return SimpleNamespace(returncode=0, stdout=json.dumps({"body": comment["body"]}), stderr="")
+        return SimpleNamespace(returncode=1, stdout="", stderr="not found")
 
     def _handle_pr_edit(self, args: list[str]) -> SimpleNamespace:
         self.pr_body = args[args.index("--body") + 1]
@@ -426,6 +446,38 @@ def _gate_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, gh: CardMoveFake
     return exit_code, json.loads(Path(result["state_file"]).read_text(encoding="utf-8"))
 
 
+def test_no_issue_and_dry_run_passthrough(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    gh = CardMoveFakeGh()
+    _wire_gate(monkeypatch, gh)
+    result: dict[str, Any] = {}
+
+    assert apply_terminal_gate(_make_context(tmp_path, work_item=None), 0, result) == 0
+    assert "issue view" not in gh.subcommands()
+    assert "pr edit" not in gh.subcommands()
+    state = json.loads(Path(result["state_file"]).read_text(encoding="utf-8"))
+    assert "acceptance_verification" not in state
+
+    adapter = GitHubAdapter(repo_dir="/repo", run=gh)
+    verdict = TerminalVerdict(
+        ready=True, pr_number="42", head_sha="abc1234", ci={"failed": 0, "pending": 0, "total": 1}
+    )
+    dry_context = replace(_make_context(tmp_path), dry_run=True)
+    assert verify_and_sync_acceptance(adapter, dry_context, verdict) == {"checked": False, "all_met": True, "boxes": []}
+
+
+def test_a_comment_line_written_by_hand_during_the_gate_is_kept_beside_the_tick(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gh = CardMoveFakeGh(issue_body="Context\n")
+    gh.issue_comments = [{"id": 555, "body": "Follow-up:\n- [ ] Update `src/feature.py`\n"}]
+    gh.comment_body_on_reread["555"] = "Follow-up:\nWritten by hand\n- [ ] Update `src/feature.py`\n"
+
+    exit_code, _state = _gate_once(tmp_path, monkeypatch, gh)
+
+    assert exit_code == 0
+    assert gh.issue_comments[0]["body"] == "Follow-up:\nWritten by hand\n- [x] Update `src/feature.py`\n"
+
+
 def test_a_line_written_by_hand_during_the_gate_is_kept_beside_the_section_and_the_tick(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -546,12 +598,29 @@ def _with_review_pr_number(context: FlowContext, status: StageStatus, **payload:
 
 
 @pytest.mark.parametrize("closing_form", CLOSING_KEYWORD_FORMS)
-def test_every_closing_form_is_rewritten_to_refs(closing_form: str) -> None:
+def test_every_closing_form_is_held_as_refs_and_restored_verbatim(closing_form: str) -> None:
     gh = CardMoveFakeGh()
     gh.pr_body = f"{closing_form}\n"
+    adapter = GitHubAdapter(repo_dir="/repo", run=gh)
 
-    assert hold_closing_keyword(GitHubAdapter(repo_dir="/repo", run=gh), "42", 1843) is None
-    assert gh.pr_body == HELD_PR_BODY
+    assert hold_closing_keyword(adapter, "42", 1843) is None
+    held_body = gh.pr_body
+    assert held_body.startswith("Refs ") and "<!-- holon-closes:1843" in held_body
+    assert held_body == HELD_PR_BODY or closing_form not in held_body
+    assert hold_closing_keyword(adapter, "42", 1843) is None and gh.pr_body == held_body
+    assert restore_closing_keyword(adapter, "42", 1843) is None
+    assert gh.pr_body == f"{closing_form}\n"
+
+
+def test_a_cross_repository_closing_reference_keeps_its_repository_while_held() -> None:
+    gh = CardMoveFakeGh()
+    gh.pr_body = "Fixes other-org/other-repo#1843\n"
+    adapter = GitHubAdapter(repo_dir="/repo", run=gh)
+
+    assert hold_closing_keyword(adapter, "42", 1843) is None
+    assert gh.pr_body.startswith("Refs other-org/other-repo#1843 <!-- holon-closes:1843 ")
+    assert restore_closing_keyword(adapter, "42", 1843) is None
+    assert gh.pr_body == "Fixes other-org/other-repo#1843\n"
 
 
 @pytest.mark.parametrize("pr_body", ["Closes #18430\n", "Refs #1843\n", HELD_PR_BODY])
@@ -658,3 +727,18 @@ def test_a_failed_restore_holds_the_card(tmp_path: Path, monkeypatch: pytest.Mon
     assert exit_code == 1 and gh.mutations == [] and "card_move" not in state
     assert state["status"] == "not_ready"
     assert state["cause"].startswith("the closing keyword could not be restored: ")
+
+
+def test_a_failed_restore_withdraws_the_ready_comment_it_posted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gh = CardMoveFakeGh()
+    gh.pr_body = HELD_PR_BODY
+    gh.failing_commands = (("pr", "edit", "42"),)
+
+    exit_code, state = _gate_once(tmp_path, monkeypatch, gh)
+
+    assert exit_code == 1 and state["status"] == "not_ready"
+    assert gh.pr_comments and all("<!-- holon-pr-ready:" not in comment["body"] for comment in gh.pr_comments)
+    assert "<!-- holon-pr-ready-superseded:abc1234 -->" in gh.pr_comments[0]["body"]
+    assert "ready_withdrawal_error" not in state

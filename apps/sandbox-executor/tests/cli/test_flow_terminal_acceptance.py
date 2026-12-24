@@ -68,6 +68,8 @@ class RecordingGh:
             return handlers[key](args)
         if args[0] == "api" and "-X" in args and args[args.index("-X") + 1] == "PATCH":
             return self._handle_patch_comment(args)
+        if args[0] == "api" and len(args) == 2 and "issues/comments/" in args[1]:
+            return self._handle_get_comment(args)
         if key == "api --paginate" and self.files_listing is not None:
             return self.files_listing
         raise AssertionError(f"unexpected gh argv {cmd}")
@@ -122,6 +124,13 @@ class RecordingGh:
             "url": PR_URL,
         }
         return SimpleNamespace(returncode=0, stdout=json.dumps(payload), stderr="")
+
+    def _handle_get_comment(self, args: list[str]) -> SimpleNamespace:
+        cid = int(args[1].rsplit("/", 1)[-1])
+        bodies = [c["body"] for c in self.issue_comments if cid in (c.get("id"), c.get("databaseId"))]
+        return SimpleNamespace(
+            returncode=0 if bodies else 1, stdout=json.dumps({"body": next(iter(bodies), "")}), stderr=""
+        )
 
     def _handle_patch_comment(self, args: list[str]) -> SimpleNamespace:
         endpoint = next(arg for arg in args if "issues/comments/" in arg)
@@ -324,25 +333,6 @@ def test_a_hand_written_section_without_the_end_marker_keeps_its_text_and_what_f
     assert "Partial: 1 of 2 acceptance criteria met" in section
     state = json.loads(Path(rerun_result["state_file"]).read_text(encoding="utf-8"))
     assert len(state["acceptance_verification"]["boxes"]) == 2
-
-
-def test_no_issue_and_dry_run_passthrough(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    gh = RecordingGh(head_sha="4444dddd")
-    _wire_gate(monkeypatch, gh)
-    result: dict[str, Any] = {}
-
-    assert apply_terminal_gate(_make_context(tmp_path, work_item=None), 0, result) == 0
-    assert "issue view" not in gh.subcommands()
-    assert "pr edit" not in gh.subcommands()
-    state = json.loads(Path(result["state_file"]).read_text(encoding="utf-8"))
-    assert "acceptance_verification" not in state
-
-    adapter = GitHubAdapter(repo_dir="/repo", run=gh)
-    verdict = TerminalVerdict(
-        ready=True, pr_number="42", head_sha="4444dddd", ci={"failed": 0, "pending": 0, "total": 1}
-    )
-    dry_res = verify_and_sync_acceptance(adapter, _make_context(tmp_path, work_item=1502, dry_run=True), verdict)
-    assert dry_res == {"checked": False, "all_met": True, "boxes": []}
 
 
 def test_fenced_code_blocks_ignored_and_comment_checkboxes_ticked(
@@ -764,7 +754,8 @@ def test_a_closing_rewrite_of_a_stored_body_at_the_limit_shortens_only_the_file_
     assert len(gh.pr_body.encode()) <= GITHUB_PR_BODY_LIMIT
     assert "Fix #1502" not in gh.pr_body
     text_before_the_list, _, from_first_bullet = gh.pr_body.partition(f"{FILES_IN_SCOPE_HEADING}\n")
-    assert text_before_the_list == f"{summary}\n\n## Linked Issue\n\nRefs #1502 <!-- holon-closes:1502 -->\n\n"
+    held_reference = "Refs #1502 <!-- holon-closes:1502 Fix%20%231502 -->"
+    assert text_before_the_list == f"{summary}\n\n## Linked Issue\n\n{held_reference}\n\n"
     assert from_first_bullet.endswith("\n" + STORED_PLAN_METADATA_TAIL)
     *listed, not_listed_line = from_first_bullet.removesuffix("\n" + STORED_PLAN_METADATA_TAIL).split("\n")
     assert 0 < len(listed) < len(bullets)

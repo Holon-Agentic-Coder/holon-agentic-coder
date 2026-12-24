@@ -13,6 +13,7 @@ from sandbox_executor.cli.commands._flow_terminal_closing import (
     hold_closing_keyword,
     post_ready_comment,
     restore_closing_keyword,
+    withdraw_every_ready_comment,
     withdraw_ready_comments,
 )
 from sandbox_executor.cli.commands._flow_terminal_gate import (
@@ -281,6 +282,9 @@ def _finish_ready_gate(
     keyword_stays_held = acceptance.get("all_met", True) is not True or bool(record_errors)
     restore_error = None if keyword_stays_held else _restore_closing_keyword(adapter, context, verdict.pr_number)
     if restore_error is not None:
+        if withdrawal_error := withdraw_every_ready_comment(adapter, verdict.pr_number, f"not ready: {restore_error}"):
+            print(f"WARNING: {withdrawal_error} on PR {verdict.pr_number}", file=sys.stderr)
+            state = {**state, "ready_withdrawal_error": withdrawal_error}
         return _not_ready_after_ready_gate(path, state, restore_error)
     state = _record_card_move(adapter, context, path, state)
     _notify_calibrated(context, verdict)

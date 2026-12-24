@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable
+from functools import partial
 from typing import Any
+from urllib.parse import quote, unquote
 
 from sandbox_executor.cli.commands._flow_terminal_gate import TerminalVerdict
 from sandbox_executor.flow.github.adapter import GitHubAdapter, parse_gh_json
@@ -19,12 +21,16 @@ _COMMENTS_ENDPOINT = "repos/{owner}/{repo}/issues/comments"
 
 
 def closing_reference_pattern(issue_number: int) -> re.Pattern[str]:
-    reference = rf"{_ISSUE_REFERENCE_PREFIX}{issue_number}(?!\d)"
+    reference = rf"(?P<reference>{_ISSUE_REFERENCE_PREFIX}{issue_number}(?!\d))"
     return re.compile(rf"{_CLOSING_KEYWORD}(?:\s*:\s*|\s+){reference}", re.IGNORECASE)
 
 
-def held_closing_reference(issue_number: int) -> str:
-    return f"Refs #{issue_number} <!-- holon-closes:{issue_number} -->"
+def _held_closing_match(issue_number: int, match: re.Match[str]) -> str:
+    original = match.group(0)
+    if original == f"Closes #{issue_number}":
+        return f"Refs #{issue_number} <!-- holon-closes:{issue_number} -->"
+    # why: the original is percent-encoded so a later hold cannot match the closing keyword inside the marker
+    return f"Refs {match.group('reference')} <!-- holon-closes:{issue_number} {quote(original, safe='')} -->"
 
 
 def comment_numeric_id(comment: dict[str, Any]) -> str | None:
@@ -58,13 +64,18 @@ def _rewrite_pull_request_body(adapter: GitHubAdapter, pr_number: str, rewrite: 
 
 def hold_closing_keyword(adapter: GitHubAdapter, pr_number: str, issue_number: int) -> str | None:
     pattern = closing_reference_pattern(issue_number)
-    held = held_closing_reference(issue_number)
+    held = partial(_held_closing_match, issue_number)
     return _rewrite_pull_request_body(adapter, pr_number, lambda body: pattern.sub(held, body))
 
 
 def restore_closing_keyword(adapter: GitHubAdapter, pr_number: str, issue_number: int) -> str | None:
-    held = held_closing_reference(issue_number)
-    return _rewrite_pull_request_body(adapter, pr_number, lambda body: body.replace(held, f"Closes #{issue_number}"))
+    pattern = re.compile(rf"Refs \S+ <!-- holon-closes:{issue_number}(?: (?P<original>\S+))? -->")
+
+    def restored(match: re.Match[str]) -> str:
+        original = match.group("original")
+        return unquote(original) if original else f"Closes #{issue_number}"
+
+    return _rewrite_pull_request_body(adapter, pr_number, lambda body: pattern.sub(restored, body))
 
 
 def ready_comment_body(head_sha: str, acceptance_summary: str | None = None) -> str:
@@ -129,3 +140,13 @@ def withdraw_ready_comments(
         if not _withdraw_ready_comment(adapter, comment, old_head, redact_agent_secrets(verdict_line))
     ]
     return f"the Ready comment for head {failed_heads[0]} could not be withdrawn" if failed_heads else None
+
+
+def withdraw_every_ready_comment(adapter: GitHubAdapter, pr_number: str, verdict_line: str) -> str | None:
+    # why: the comments are read again so a Ready comment posted earlier in this gate run is withdrawn too
+    proc = adapter.gh(["pr", "view", str(pr_number), "--json", "comments"])
+    data = parse_gh_json(proc.stdout) if proc.returncode == 0 else None
+    comments = data.get("comments") if isinstance(data, dict) else None
+    if not isinstance(comments, list):
+        return f"the comments of PR {pr_number} could not be read to withdraw the Ready comment"
+    return withdraw_ready_comments(adapter, tuple(comments), None, verdict_line)

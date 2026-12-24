@@ -117,9 +117,16 @@ def _tick_markdown_lines(markdown: str, line_indices: set[int]) -> str:
     return "".join(lines)
 
 
-def _ticked_by_criterion_line(fresh_body: str, evaluated: list[dict[str, Any]]) -> str | None:
-    newly_met = [b["text"] for b in evaluated if b["source"] == "body" and not b["was_checked"] and b["met"]]
-    unticked = [box for box in _parse_checkboxes(fresh_body, "body", None) if not box["checked"]]
+def _ticked_by_criterion_line(
+    fresh_body: str, evaluated: list[dict[str, Any]], comment_id: str | None = None
+) -> str | None:
+    source = "body" if comment_id is None else "comment"
+    newly_met = [
+        b["text"]
+        for b in evaluated
+        if b["source"] == source and b["comment_id"] == comment_id and not b["was_checked"] and b["met"]
+    ]
+    unticked = [box for box in _parse_checkboxes(fresh_body, source, comment_id) if not box["checked"]]
     ticked_lines: set[int] = set()
     for text in newly_met:
         matching = (box["line_index"] for box in unticked if box["text"] == text)
@@ -148,17 +155,22 @@ def _write_engine_changes(
     return None if edited.returncode == 0 else "the issue body edit failed"
 
 
-def _tick_comment_boxes(adapter: GitHubAdapter, issue_data: dict[str, Any], evaluated: list[dict[str, Any]]) -> bool:
+def _read_comment_body(adapter: GitHubAdapter, comment_id: str) -> str | None:
+    proc = adapter.gh(["api", f"{_COMMENTS_ENDPOINT}/{comment_id}"])
+    data = parse_gh_json(proc.stdout) if proc.returncode == 0 else None
+    return str(data.get("body") or "") if isinstance(data, dict) else None
+
+
+def _tick_comment_boxes(adapter: GitHubAdapter, evaluated: list[dict[str, Any]]) -> bool:
     newly_met = [b for b in evaluated if b["source"] == "comment" and not b["was_checked"] and b["met"]]
     all_recorded = all(box["comment_id"] for box in newly_met)
-    line_indices: dict[str, set[int]] = {}
-    for box in newly_met:
-        if box["comment_id"]:
-            line_indices.setdefault(box["comment_id"], set()).add(box["line_index"])
-    for comment in issue_data.get("comments") or []:
-        cid = comment_numeric_id(comment) if isinstance(comment, dict) else None
-        if cid and cid in line_indices:
-            ticked = _tick_markdown_lines(str(comment.get("body") or ""), line_indices[cid])
+    for cid in dict.fromkeys(box["comment_id"] for box in newly_met if box["comment_id"]):
+        # why: the comment is read again so a hand edit made during the gate is kept
+        fresh_body = _read_comment_body(adapter, cid)
+        ticked = None if fresh_body is None else _ticked_by_criterion_line(fresh_body, evaluated, cid)
+        if ticked is None:
+            all_recorded = False
+        elif ticked != fresh_body:
             patched = adapter.gh(["api", "-X", "PATCH", f"{_COMMENTS_ENDPOINT}/{cid}", "-f", f"body={ticked}"])
             all_recorded = all_recorded and patched.returncode == 0
     return all_recorded
@@ -234,7 +246,7 @@ def _record_unverified(
         pr_url = _read_pull_request_url(adapter, verdict.pr_number)
         section = None if pr_url is None else pull_request_section(pr_url, verdict.head_sha, issue_number, evaluated)
     _write_engine_changes(adapter, issue_number, evaluated, section)
-    _tick_comment_boxes(adapter, issue_data, evaluated)
+    _tick_comment_boxes(adapter, evaluated)
     _sync_resolution_comment(adapter, issue_number, issue_data, verdict, evaluated)
 
 
@@ -251,7 +263,7 @@ def _record_until_first_failure(
     section = pull_request_section(pr_url, verdict.head_sha, issue_number, evaluated)
     if engine_write_failure := _write_engine_changes(adapter, issue_number, evaluated, section):
         return engine_write_failure
-    if not _tick_comment_boxes(adapter, issue_data, evaluated):
+    if not _tick_comment_boxes(adapter, evaluated):
         return "a comment tick failed"
     if not _sync_resolution_comment(adapter, issue_number, issue_data, verdict, evaluated):
         return "the resolution comment failed"

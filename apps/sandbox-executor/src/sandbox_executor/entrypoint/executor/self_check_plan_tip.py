@@ -20,10 +20,6 @@ CASE_FAILURE_EXIT_CODE = 1
 UNBOUNDED_TIMEOUT = math.inf
 
 
-def run_output(result: subprocess.CompletedProcess[str]) -> str:
-    return "\n".join(part for part in (result.stdout, result.stderr) if part)
-
-
 def errored_for_the_whole_file(result: RerunResult) -> bool:
     if result.exit_code in UNCHANGED_EXIT_CODES:
         return False
@@ -54,7 +50,8 @@ class PlanTipComparison:
             return failing_ids
         if result.returncode in UNCHANGED_EXIT_CODES:
             return ()
-        reported_again = set(failed_test_ids(run_output(result)))
+        output = "\n".join(part for part in (result.stdout, result.stderr) if part)
+        reported_again = set(failed_test_ids(output))
         return tuple(case for case in failing_ids if case in reported_again) or failing_ids
 
     def changed_against_plan_tip(self, original_ids: tuple[str, ...]) -> tuple[str, ...]:

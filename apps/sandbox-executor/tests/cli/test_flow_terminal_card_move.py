@@ -63,6 +63,7 @@ class CardMoveFakeGh:
         self.pr_comment_fail = pr_comment_fail
         self.graphql_error = graphql_error
         self.failing_commands: tuple[tuple[str, ...], ...] = ()
+        self.merged_pull_requests: frozenset[str] = frozenset()
 
     def __call__(self, cmd: list[str], **_kwargs: Any) -> SimpleNamespace:
         self.calls.append(list(cmd))
@@ -84,6 +85,7 @@ class CardMoveFakeGh:
             "issue comment": self._handle_issue_comment,
             "repo view": self._handle_repo_view,
             "api graphql": self._handle_graphql,
+            "api -X": self._handle_comment_patch,
         }
         if key in handlers:
             return handlers[key](args)
@@ -92,6 +94,8 @@ class CardMoveFakeGh:
     def _handle_pr_view(self, args: list[str]) -> SimpleNamespace:
         if "--json" in args and args[args.index("--json") + 1] == "body":
             return SimpleNamespace(returncode=0, stdout=json.dumps({"body": "Closes #1843\n"}), stderr="")
+        if args[2] in self.merged_pull_requests:
+            return SimpleNamespace(returncode=0, stdout=json.dumps({"state": "MERGED"}), stderr="")
         payload = {
             "number": 42,
             "state": "OPEN",
@@ -120,6 +124,14 @@ class CardMoveFakeGh:
 
     def _handle_issue_comment(self, args: list[str]) -> SimpleNamespace:
         self.issue_comments.append({"id": 100, "body": args[args.index("--body") + 1]})
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    def _handle_comment_patch(self, args: list[str]) -> SimpleNamespace:
+        comment_id = args[3].rsplit("/", 1)[1]
+        body = args[args.index("-f") + 1].removeprefix("body=")
+        for comment in self.issue_comments:
+            if str(comment["id"]) == comment_id:
+                comment["body"] = body
         return SimpleNamespace(returncode=0, stdout="", stderr="")
 
     def _handle_repo_view(self, _args: list[str]) -> SimpleNamespace:

@@ -1,9 +1,13 @@
 from __future__ import annotations
 
+import json
 from dataclasses import replace
+from pathlib import Path
+from typing import Any
 
 import pytest
-from sandbox_executor.cli.commands._flow_terminal_attestation import attested_criteria
+from sandbox_executor.cli.commands._flow_terminal import apply_terminal_gate
+from sandbox_executor.cli.commands._flow_terminal_attestation import attested_criteria, resolution_marker
 from sandbox_executor.cli.commands._flow_terminal_evidence import (
     ATTESTED_REASON,
     NO_CHANGED_TEST_FILE_REASON,
@@ -25,6 +29,8 @@ from sandbox_executor.cli.commands._flow_terminal_pr_section import (
     pull_request_section,
 )
 from sandbox_executor.flow.pr_changed_files import PullRequestPatch
+
+from tests.cli.test_flow_terminal_card_move import CardMoveFakeGh, _make_context, _wire_gate
 
 READ_PATCH = PullRequestPatch("+from entrypoint.review_gate import gate\n+def present_fn():\n+    return gate()\n")
 UNREAD_PATCH = PullRequestPatch("", "'gh pr diff 42' failed: HTTP 404: Not Found")
@@ -420,3 +426,186 @@ def test_a_file_name_pattern_is_no_named_path(
 def test_unverified_reasons_hold_the_unread_patch_and_the_missing_checkable_evidence_only() -> None:
     assert {UNREADABLE_PATCH_REASON, NO_CHECKABLE_EVIDENCE_REASON} == UNVERIFIED_REASONS
     assert NOT_IN_INTENT_REASON not in UNVERIFIED_REASONS
+
+
+ROLLOUT = "Rollout agreed with the maintainer"
+SIGN_OFF = "Sign-off recorded by the release owner"
+
+
+def _engine_comment(pr_number: int, *rows: str) -> str:
+    return "\n".join(
+        [
+            f"**Acceptance criteria partially met** — PR #{pr_number}.",
+            "",
+            *rows,
+            "",
+            resolution_marker(str(pr_number)),
+        ]
+    )
+
+
+class MergedStateReader:
+    def __init__(self, merged: set[str]) -> None:
+        self.merged = merged
+        self.asked: list[str] = []
+
+    def __call__(self, number: str) -> bool:
+        self.asked.append(number)
+        return number in self.merged
+
+
+@pytest.mark.parametrize(
+    ("comments", "attested"),
+    [
+        ([_engine_comment(41, f"- met: {ROLLOUT}")], {ROLLOUT}),
+        ([f"Not met: {ROLLOUT} (PR #1, head abc1234)"], set()),
+        ([f"{ROLLOUT} is unmet in PR #1 at head abc1234"], set()),
+        ([f"> {ROLLOUT}\n\nnot checked yet, PR #1 at head abc1234"], {ROLLOUT}),
+        ([f"> {ROLLOUT}: not checked\n\nPR #1 at head abc1234"], set()),
+        ([_engine_comment(41, f"- unmet: {ROLLOUT} (reason)")], set()),
+        ([_engine_comment(41, f"- not checked: {ROLLOUT} (reason)")], set()),
+        ([_engine_comment(40, f"- met: {ROLLOUT}")], set()),
+        ([_engine_comment(42, f"- met: {ROLLOUT}")], set()),
+        ([_engine_comment(40, f"- met: {ROLLOUT}"), _engine_comment(41, f"- met: {SIGN_OFF}")], {SIGN_OFF}),
+        ([f"- met: {ROLLOUT}"], set()),
+    ],
+    ids=[
+        "met_row_of_a_merged_earlier_pull_request",
+        "not_met_comment",
+        "unmet_comment",
+        "negation_in_another_paragraph",
+        "not_checked_in_the_quoting_paragraph",
+        "unmet_row",
+        "not_checked_row",
+        "met_row_of_an_open_pull_request",
+        "met_row_of_the_current_pull_request",
+        "merged_and_open_side_by_side",
+        "met_row_without_the_engine_marker_or_a_citation",
+    ],
+)
+def test_an_attestation_counts_only_from_a_merged_earlier_pull_request_or_a_non_negated_citing_comment(
+    comments: list[str], attested: set[str]
+) -> None:
+    reader = MergedStateReader({"41"})
+
+    assert attested_criteria([ROLLOUT, SIGN_OFF], comments, "42", reader) == attested
+    assert "42" not in reader.asked
+
+
+def test_the_merged_state_is_asked_once_per_earlier_pull_request_and_only_for_a_ticked_met_row() -> None:
+    reader = MergedStateReader({"41"})
+    comments = [_engine_comment(41, f"- met: {ROLLOUT}"), _engine_comment(41, f"- met: {ROLLOUT}")]
+
+    assert attested_criteria([ROLLOUT], comments, "42", reader) == {ROLLOUT}
+    assert reader.asked == ["41"]
+    assert attested_criteria([], comments, "42", reader) == frozenset()
+    assert attested_criteria([SIGN_OFF], comments, "42", reader) == frozenset()
+    assert reader.asked == ["41"]
+
+
+def test_a_criterion_that_itself_says_unmet_can_still_be_attested() -> None:
+    criterion = "Do not refuse merely because named criteria are unmet"
+    comment = f"> {criterion}\n\nPR #41 at head abc1234"
+
+    assert attested_criteria([criterion], [comment], "42", MergedStateReader(set())) == {criterion}
+
+
+def _gate_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, gh: CardMoveFakeGh, intent_criteria: list[str] | None = None
+) -> tuple[int, dict[str, Any]]:
+    _wire_gate(monkeypatch, gh)
+    context = _make_context(tmp_path)
+    if intent_criteria is not None:
+        context.intent_data["acceptance_criteria"] = intent_criteria
+    result: dict[str, Any] = {}
+    exit_code = apply_terminal_gate(context, 0, result)
+    return exit_code, json.loads(Path(result["state_file"]).read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize(
+    "issue_body",
+    [
+        "1. [ ] Update `src/feature.py`\n2. [ ] Add `src/missing.py`\n",
+        "- [ ] Update `src/feature.py`\n+ [ ] Add `src/missing.py`\n",
+        "1) [ ] Update `src/feature.py`\n  * [ ] Add `src/missing.py`\n",
+    ],
+    ids=["numbered_only", "plus_sign_beside_dash", "parenthesised_and_indented"],
+)
+def test_numbered_and_plus_sign_items_in_the_body_are_counted_by_the_gate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, issue_body: str
+) -> None:
+    gh = CardMoveFakeGh(issue_body=issue_body)
+
+    exit_code, state = _gate_run(tmp_path, monkeypatch, gh)
+
+    assert exit_code == 0
+    assert len(state["acceptance_verification"]["boxes"]) == 2
+    assert state["acceptance_verification"]["unmet_boxes"] == ["Add `src/missing.py`"]
+    assert "Partial: 1 of 2 acceptance criteria met" in gh.issue_body
+    assert "] Update `src/feature.py`" in gh.issue_body and "[ ] Update" not in gh.issue_body
+
+
+def test_numbered_items_in_a_comment_are_ticked_when_met_and_named_when_unmet(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gh = CardMoveFakeGh(issue_body="Criteria are in the comment below.\n")
+    gh.issue_comments = [{"id": 555, "body": "1) [ ] Update `src/feature.py`\n2) [ ] Add `src/missing.py`\n"}]
+
+    exit_code, state = _gate_run(tmp_path, monkeypatch, gh)
+
+    assert exit_code == 0
+    assert gh.issue_comments[0]["body"] == "1) [x] Update `src/feature.py`\n2) [ ] Add `src/missing.py`\n"
+    assert "Partial: 1 of 2 acceptance criteria met" in gh.issue_body
+    assert "- Add `src/missing.py`: this pull request cannot meet it" in gh.issue_body
+    assert state["card_move"]["moved"] is True
+
+
+@pytest.mark.parametrize(
+    ("issue_body", "intent_criteria"),
+    [
+        (f"- [ ] {ROLLOUT}\n", [ROLLOUT, "Update `src/feature.py`"]),
+        (f"- [ ] {ROLLOUT}\n", None),
+        (f"- [ ] Update `src/feature.py`\n- [ ] {ROLLOUT}\n", None),
+    ],
+    ids=["listed_by_the_intent", "intent_lists_none", "beside_a_met_item"],
+)
+def test_a_prose_criterion_without_checkable_evidence_blocks_the_card_move_and_is_named(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    issue_body: str,
+    intent_criteria: list[str] | None,
+) -> None:
+    gh = CardMoveFakeGh(issue_body=issue_body)
+
+    exit_code, state = _gate_run(tmp_path, monkeypatch, gh, intent_criteria)
+
+    assert exit_code == 1
+    assert f"the pull request diff holds no checkable evidence for: {ROLLOUT}" in capsys.readouterr().err
+    assert state["status"] == "not_ready"
+    assert state["acceptance_verification"]["error"] == "acceptance_unverified"
+    assert state["acceptance_verification"]["unverified_boxes"] == [ROLLOUT]
+    assert gh.mutations == [] and "pr comment" not in gh.subcommands()
+    assert "card_move" not in state and "## Pull request" not in gh.issue_body
+
+
+@pytest.mark.parametrize(
+    ("merged", "failing_state_read", "moved"),
+    [({"41"}, False, True), (set(), False, False), ({"41"}, True, False)],
+    ids=["earlier_pull_request_merged", "earlier_pull_request_open", "state_unreadable"],
+)
+def test_a_tick_met_by_a_merged_earlier_pull_request_stays_met_on_a_later_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, merged: set[str], failing_state_read: bool, moved: bool
+) -> None:
+    gh = CardMoveFakeGh(issue_body=f"- [x] {ROLLOUT}\n- [ ] Update `src/feature.py`\n")
+    gh.issue_comments = [{"id": 700, "body": _engine_comment(41, f"- met: {ROLLOUT}")}]
+    gh.merged_pull_requests = frozenset(merged)
+    gh.failing_commands = (("pr", "view", "41", "--json", "state"),) if failing_state_read else ()
+
+    exit_code, state = _gate_run(tmp_path, monkeypatch, gh)
+
+    assert ["gh", "pr", "view", "41", "--json", "state"] in gh.calls
+    assert exit_code == (0 if moved else 1)
+    assert ("card_move" in state) is moved
+    if moved:
+        assert state["acceptance_verification"]["boxes"][0]["reason"] == "attested_by_comment"

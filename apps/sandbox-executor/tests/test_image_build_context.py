@@ -35,6 +35,8 @@ PACKAGE_FILES = {
     "tests/test_x.py": "def test_x(): pass\n",
     ".env": "TOKEN=secret\n",
     "credentials.pem": "-----BEGIN-----\n",
+    "credentials.json": '{"token": "secret"}\n',
+    "flow/client_secret.json": '{"secret": "x"}\n',
     "image_build_commit.txt": f"{STAMPED_COMMIT}\n",
     "image_build_inputs/leftover.json": "{}\n",
 }
@@ -77,6 +79,7 @@ def assert_holds_no_excluded_files(directory: Path) -> None:
         assert not path.name.startswith("."), path
         assert not FORBIDDEN_SUFFIXES.intersection(path.suffixes), path
         assert not path.name.endswith(".egg-info"), path
+        assert not (path.suffix == ".json" and ("credential" in path.stem or "secret" in path.stem)), path
 
 
 def dockerfile_copy_sources(dockerfile: Path) -> list[str]:

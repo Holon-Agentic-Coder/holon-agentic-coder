@@ -18,6 +18,8 @@ ENTRYPOINT_DIRNAME = "entrypoint"
 DISPATCHER = PurePosixPath(ENTRYPOINT_DIRNAME, "role_dispatcher.sh")
 SOURCE_SUFFIXES = frozenset({".py", ".json"})
 ENTRYPOINT_SUFFIXES = frozenset({".sh"})
+DATA_SUFFIX = ".json"
+CREDENTIAL_NAME_MARKERS = ("credential", "secret")
 SKIPPED_DIRNAMES = frozenset(
     {"__pycache__", "tests", ".pytest_cache", ".mypy_cache", ".ruff_cache", PACKAGED_INPUTS_DIRNAME}
 )
@@ -42,6 +44,13 @@ def build_inputs_root(package_dir: Path) -> Path:
     raise FileNotFoundError(f"no image build inputs in {packaged_inputs} or {checkout_app_dir}")
 
 
+def _is_selected_source(path: Path, suffixes: frozenset[str]) -> bool:
+    if path.suffix not in suffixes or path.name.startswith(".") or path.is_symlink() or not path.is_file():
+        return False
+    # why: package modules may be named after credentials, but a credential-named data file may hold one
+    return path.suffix != DATA_SUFFIX or not any(marker in path.stem.lower() for marker in CREDENTIAL_NAME_MARKERS)
+
+
 def _copied_source_files(root: Path, suffixes: frozenset[str]) -> list[PurePosixPath]:
     copied: list[PurePosixPath] = []
     for current, dirnames, filenames in os.walk(root):
@@ -52,7 +61,7 @@ def _copied_source_files(root: Path, suffixes: frozenset[str]) -> list[PurePosix
         ]
         for name in filenames:
             path = Path(current, name)
-            if path.suffix in suffixes and not name.startswith(".") and path.is_file() and not path.is_symlink():
+            if _is_selected_source(path, suffixes):
                 copied.append(PurePosixPath(path.relative_to(root).as_posix()))
     return sorted(copied, key=str)
 

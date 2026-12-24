@@ -10,6 +10,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from sandbox_executor.cli.commands._flow_registry_launch import spawn_with_lease_dir, watch_slots_registry_dir
 from sandbox_executor.cli.commands._flow_terminal import state_file_path
 from sandbox_executor.cli.commands.watch_slots_card_mover import GhProjectCardMover
 from sandbox_executor.cli.commands.watch_slots_stages import intent_files_in
@@ -135,6 +136,7 @@ def card_seams(args: argparse.Namespace, state_dir: Path, stage: OrchestratorSea
     mover = GhProjectCardMover(board_listings.invalidating(gh), project[1])
     card_moves = SlotCardMoves(mover=mover, budget=budget, ledger=LaunchLedger(state_dir / "launch-ledger.jsonl"))
     only_cards = frozenset(args.cards) if args.cards else None
+    spawn = functools.partial(spawn_with_lease_dir, watch_slots_registry_dir(args))
     feed = ProjectCardFeed(
         # why: a status read shows the live board and spends no quota refresh
         gh if args.status else board_listings.run,
@@ -159,7 +161,7 @@ def card_seams(args: argparse.Namespace, state_dir: Path, stage: OrchestratorSea
             intent_files,
             repo=repo,
         ),
-        launcher=CardFlowLauncher(flow_target, intent_files, repo, state_dir),
+        launcher=CardFlowLauncher(flow_target, intent_files, repo, state_dir, spawn=spawn),
         post_merge=PostMergeRunner(gh, card_moves, StageLog(state_dir / STAGE_LOG_FILE), time.time, state_dir),
         card_mover=mover,
         budget=budget,

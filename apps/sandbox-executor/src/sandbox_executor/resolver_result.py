@@ -11,7 +11,22 @@ RESOLVER_RESULT_MARKER = "resolver"
 # why: half the 2,000-character error context bound, so a short error plus its tail survives the halt reason intact.
 OUTPUT_TAIL_MAX_CHARS = 1000
 # why: only these keys of the resolver's test record cross to the host, which validates each value before use.
-RESOLVER_TEST_RUN_KEYS = ("test_mode", "test_seconds", "test_run_error")
+TEST_RUNS_KEY = "test_runs"
+RESOLVER_TEST_RUN_KEYS = ("test_mode", "test_seconds", "test_run_error", TEST_RUNS_KEY)
+# why: a test run entry crosses from the container to the host, so its source is checked against this closed list.
+TEST_RUN_ENTRY_SOURCES = frozenset(
+    {
+        "impacted_precheck",
+        "selection_rerun",
+        "rerun_same_env",
+        "rerun_scrubbed_env",
+        "rerun_base_snapshot",
+        "flaky_rerun",
+        "serial_rerun",
+        "parent_sync_targeted",
+        "parent_sync_full",
+    }
+)
 
 
 def bounded_output_tail(text: str | None, limit: int = OUTPUT_TAIL_MAX_CHARS) -> str:

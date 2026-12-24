@@ -1,9 +1,13 @@
+import dataclasses
+import subprocess
 from collections.abc import Mapping
 from pathlib import Path
 
 import pytest
+from sandbox_executor.entrypoint import test_failure_classify
 from sandbox_executor.entrypoint.test_failure_classify import (
     NOT_RUN,
+    BaseSnapshot,
     Diagnosis,
     FailureClass,
     RerunResult,
@@ -13,6 +17,7 @@ from sandbox_executor.entrypoint.test_failure_classify import (
     failing_files_untouched,
     file_of_test_node,
     pre_existing_untouched,
+    run_failing_ids,
     scrubbed_environment,
     signatures_match_base,
 )
@@ -319,3 +324,42 @@ def test_pre_existing_untouched_decision(tmp_path: Path) -> None:
 
     (repo / "tests" / "test_a.py").write_text("def test_alpha(): assert 1 == 2\n")
     assert pre_existing_untouched(str(repo), "main", FailureClass.PRE_EXISTING.value, IDS, matching) is False
+
+
+class _SteppingClock:
+    def __init__(self, step: float) -> None:
+        self.now, self.step = 0.0, step
+
+    def monotonic(self) -> float:
+        self.now += self.step
+        return self.now
+
+
+@pytest.mark.parametrize(
+    ("returncode", "raised", "ran"),
+    [(0, None, True), (1, None, True), (None, OSError("uv"), False)],
+)
+def test_a_failing_id_rerun_reports_the_seconds_of_its_own_process(
+    monkeypatch: pytest.MonkeyPatch, returncode: int | None, raised: Exception | None, ran: bool
+) -> None:
+    monkeypatch.setattr(test_failure_classify, "time", _SteppingClock(4.0))
+
+    def session(argv: list[str], cwd: str, timeout: float, env: Mapping[str, str]) -> subprocess.CompletedProcess:
+        if raised is not None:
+            raise raised
+        return subprocess.CompletedProcess(argv, returncode, "", "")
+
+    rerun = run_failing_ids(IDS, {}, "/nonexistent", session)
+
+    assert (rerun.ran, rerun.seconds) == (ran, 4.0)
+
+
+def test_rerun_equality_ignores_the_seconds() -> None:
+    assert RerunResult(passed=True, seconds=4.0) == PASS
+    assert dataclasses.replace(NOT_RUN, seconds=1.5) == NOT_RUN
+
+
+def test_a_base_snapshot_without_a_merge_base_attempts_no_process(tmp_path: Path) -> None:
+    checked_git(tmp_path, "init", "-q")
+
+    assert BaseSnapshot(str(tmp_path), "no-such-branch")(IDS).seconds is None

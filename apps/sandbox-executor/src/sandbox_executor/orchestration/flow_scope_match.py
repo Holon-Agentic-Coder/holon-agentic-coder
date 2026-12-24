@@ -33,6 +33,8 @@ def _may_name_a_directory(path: str) -> bool:
 def _glob_overlaps_path(glob: str, path: str) -> bool:
     if entry_matches(TouchSetEntry(glob), path):
         return True
+    if _static_prefix(glob).startswith(_as_directory(path)):
+        return True
     return _may_name_a_directory(path) and _on_one_path_line(_static_prefix(glob), _as_directory(path))
 
 

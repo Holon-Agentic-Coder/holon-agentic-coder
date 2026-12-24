@@ -25,6 +25,7 @@ from sandbox_executor.orchestration.flow_scope_match import (
         ("src/pkg/*.py", "src/"),
         ("src/*.py", "src/pkg/"),
         ("src/pkg/*.py", "src/pkg"),
+        ("pkg.d/*.py", "pkg.d"),
         ("**/*.md", "docs/readme.md"),
         ("**/*.md", "docs/"),
         ("**/*.md", "src/*.py"),

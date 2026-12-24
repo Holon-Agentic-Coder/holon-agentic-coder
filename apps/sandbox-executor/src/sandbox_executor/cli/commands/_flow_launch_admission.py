@@ -62,7 +62,7 @@ def _sleep_one_overlap_poll(
 ) -> None:
     started = time.monotonic()
     try:
-        _sleep_one_overlap_poll(sleep, poll, root, decision)
+        sleep(poll)
     finally:
         elapsed = time.monotonic() - started
         record_overhead_to_dir(root, "admission", "slot_wait", elapsed, detail=format_refusal(decision))
@@ -87,5 +87,5 @@ def refuse_overlapping_launch(
             raise CliRefusal("\n".join(_refusal_lines(decision)))
         poll = getattr(args, "overlap_poll_seconds", 60)
         print("\n".join([*_refusal_lines(decision), f"waiting; polling every {poll} s"]), file=sys.stderr)
-        sleep(poll)
+        _sleep_one_overlap_poll(sleep, poll, root, decision)
         decision = decide_admission(_launch_admission_context(args, root, draft), None, None, own=own)

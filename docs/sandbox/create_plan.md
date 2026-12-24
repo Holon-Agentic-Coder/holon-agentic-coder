@@ -127,7 +127,7 @@ If you need to invoke Docker manually, run the following command to start the pl
 needed:
 
 ```bash
-docker run --rm \
+docker run --pull=never --rm \
   -e HOLON_ROLE=planner \
   -v <worktree>:/home/holon/.holon-sandbox/workspace \
   -e HOLON_TARGET_WORKTREE=/home/holon/.holon-sandbox/workspace \

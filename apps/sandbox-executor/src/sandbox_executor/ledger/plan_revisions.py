@@ -5,8 +5,7 @@ from itertools import chain
 
 from sandbox_executor.git import run_git
 from sandbox_executor.ledger.fragments import LEDGER_DIR_REL
-from sandbox_executor.ledger.merged import GitRunner, read_merged_rows, read_merged_rows_at_ref
-from sandbox_executor.ledger.query import _ledger_revision
+from sandbox_executor.ledger.merged import GitRunner, plans_row_revision, read_merged_rows, read_merged_rows_at_ref
 from sandbox_executor.naming import parse_stage_id
 from sandbox_executor.plan_paths import is_row_of_plan, plan_branch_of
 from sandbox_executor.ref_names import INTENT_SUFFIX, REF_PREFIX
@@ -63,5 +62,5 @@ def next_plan_revision(
         for ref in plan_revision_refs(repo_dir, plan_branch, execution_branch, git=git)
         for row in read_merged_rows_at_ref(repo_dir, ref, _PLANS_LEDGER, git=git)
     )
-    revisions = [_ledger_revision(row) for row in chain(worktree_rows, ref_rows) if is_row_of_plan(row, plan_branch)]
+    revisions = [plans_row_revision(row) for row in chain(worktree_rows, ref_rows) if is_row_of_plan(row, plan_branch)]
     return max(revisions, default=0) + 1

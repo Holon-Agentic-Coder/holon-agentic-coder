@@ -20,13 +20,13 @@ from sandbox_executor.flow.review.ledger_commit import (
     _unpushed_tip_refusal,
     _verified_rev,
 )
+from sandbox_executor.flow.stages.plan_amend import recorded_in_place_amendment
 from sandbox_executor.git import run_git
-from sandbox_executor.intent_payload_rules import scope_path
+from sandbox_executor.intent_refresh import listed_expansion_path
 from sandbox_executor.ledger import LedgerRewriteError, read_merged_rows_at_ref
 from sandbox_executor.ledger.fragments import LEDGER_DIR_REL, pending_rel_dir
 from sandbox_executor.redaction import redact_agent_secrets
 from sandbox_executor.ref_names import INTENT_SUFFIX, from_branch_ref
-from sandbox_executor.touch_set import normalise_touch_path
 
 logger = logging.getLogger(__name__)
 
@@ -50,8 +50,7 @@ def _listed_paths(intent: Mapping[str, Any], field: str) -> list[str]:
     raw_list = intent.get(field)
     if not isinstance(raw_list, list):
         return []
-    cleaned = (normalise_touch_path(scope_path(raw)) for raw in raw_list if isinstance(raw, str))
-    return list(dict.fromkeys(path for path in cleaned if path))
+    return list(dict.fromkeys(path for path in map(listed_expansion_path, raw_list) if path))
 
 
 def _widening_entries(paths: Sequence[str], reason: str) -> list[dict[str, str]]:
@@ -189,7 +188,11 @@ def record_amendment_row(context: Any, row: Mapping[str, Any]) -> None:
             f"amendment: {fetch_error}. No amendment row was recorded, the checkpoint is unchanged and no stage ran."
         )
     recorded_on: list[str] = []
-    branches = list(dict.fromkeys(name for name in (intent_branch, context.execution_branch) if name))
+    in_place = recorded_in_place_amendment(row)
+    # why: the planner reads the intent on the plan branch, so a plan revised in place must find the amendment there
+    revised_plan_branch = in_place.plan_branch if in_place is not None else None
+    flow_branches = (intent_branch, revised_plan_branch, context.execution_branch)
+    branches = list(dict.fromkeys(name for name in flow_branches if name))
     # why: every branch is checked before the first push, so a refusal here leaves no branch holding the row.
     for branch in branches:
         if (unpushable := _unpushable_tip_failure(context, branch)) is not None:

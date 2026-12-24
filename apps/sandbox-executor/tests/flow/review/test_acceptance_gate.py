@@ -218,43 +218,58 @@ def test_fixed_and_rerun_notes_with_clean_reviewers_and_green_ci_approve_the_dif
     assert not any("Acceptance gate blocker" in line for line in ctx.logs)
 
 
+REPO_ROOT = Path(__file__).resolve().parents[5]
+COMMITTED_FIXED_RECORD = REPO_ROOT / "executions" / "E-1798065982-CLA-CF5.2.md"
+FAILED_3 = {"reported test failures: 3 failed"}
+FAILED_2 = {"reported test failures: 2 failed"}
+FAILED_4 = {"reported test failures: 4 failed"}
+
+
+def _reported_failures(notes: str) -> set[str]:
+    blockers = evaluate_acceptance_notes(CRITERIA, notes).blockers
+    return {blocker for blocker in blockers if blocker.startswith("reported test failures")}
+
+
 @pytest.mark.parametrize(
     "notes, expected",
     [
-        (COMPLETE_PASS + COMPLETE_FAIL, {"reported test failures: 3 failed"}),
-        (COMPLETE_FAIL + TARGETED_PASS, {"reported test failures: 3 failed"}),
+        (COMPLETE_PASS + COMPLETE_FAIL, FAILED_3),
+        (COMPLETE_FAIL + TARGETED_PASS, FAILED_3),
         (TARGETED_FAIL + COMPLETE_PASS, set()),
-        (TARGETED_PASS + TARGETED_FAIL, {"reported test failures: 4 failed"}),
+        (TARGETED_PASS + TARGETED_FAIL, FAILED_4),
         ("Example tests: `1 failed, 154 passed in 12.30s`.\n", {"reported test failures: 1 failed"}),
-        (TARGETED_FAIL + "\nExample tests: `2 failed, 10 passed`.\n", {"reported test failures: 2 failed"}),
-        (TARGETED_FAIL + "\nExample tests: `12 passed, 1 error in 1.00s`.\n", {"reported test failures: 4 failed"}),
-        (TARGETED_FAIL + COMPLETE_FAIL, {"reported test failures: 4 failed", "reported test failures: 3 failed"}),
+        (TARGETED_FAIL + "\nExample tests: `2 failed, 10 passed`.\n", FAILED_4 | FAILED_2),
+        (TARGETED_FAIL + "\nExample tests: `12 passed, 1 error in 1.00s`.\n", FAILED_4),
+        (TARGETED_FAIL + COMPLETE_FAIL, FAILED_4 | FAILED_3),
     ],
 )
-def test_the_latest_run_of_each_scope_decides_the_reported_test_failures(notes, expected):
-    blockers = evaluate_acceptance_notes(CRITERIA, notes).blockers
-
-    assert {blocker for blocker in blockers if blocker.startswith("reported test failures")} == expected
+def test_every_failure_without_a_later_covering_pass_is_reported(notes, expected):
+    assert _reported_failures(notes) == expected
 
 
 @pytest.mark.parametrize(
-    "marker",
-    ["UV RUN TASK TEST", "`uv run pytest`", "Complete suite", "FULL SUITE", "complete test suite", "Full Test Suite"],
+    "heading", ["## Complete suite", "## FULL SUITE", "## complete test suite", "## Full Test Suite"]
 )
-def test_each_complete_suite_marker_lets_a_passing_run_clear_a_complete_suite_failure(marker):
-    notes = f"- {marker}:\n  `2 failed, 40 passed`.\n\nRe-run of the {marker}: `42 passed in 5.00s`.\n"
+def test_a_complete_suite_heading_records_a_failure_but_never_clears_one(heading):
+    failing_under_heading = f"{heading}\n\nResult: `2 failed, 40 passed`.\n\n"
+    passing_under_heading = f"{heading}\n\nResult: `42 passed in 5.00s`.\n"
 
-    assert evaluate_acceptance_notes(CRITERIA, notes).passed is True
+    assert _reported_failures(failing_under_heading + TARGETED_PASS) == FAILED_2
+    assert _reported_failures(COMPLETE_FAIL + passing_under_heading) == FAILED_3
+
+
+@pytest.mark.parametrize("words", ["complete suite", "full suite", "`uv run pytest`", "UV RUN TASK TEST"])
+def test_in_block_words_never_make_a_pass_clear_a_complete_suite_failure(words):
+    assert _reported_failures(f"{COMPLETE_FAIL}- {words}:\n  `42 passed in 5.00s`.\n") == FAILED_3
 
 
 def test_a_table_row_is_its_own_block():
-    notes = (
-        "| scope | result |\n| --- | --- |\n"
-        "| full suite | 2 failed, 48 passed |\n| full suite | 0 failed, 50 passed |\n"
-        "| example tests | 7 passed |\n"
-    )
+    passing_row = "| `uv run task test` | `50 passed, 8 skipped` |\n"
+    complete_rows = "| scope | result |\n| --- | --- |\n| `uv run task test` | `2 failed, 48 passed` |\n"
+    unnamed_rows = "| full suite | 2 failed, 48 passed |\n| full suite | 0 failed, 50 passed |\n"
 
-    assert evaluate_acceptance_notes(CRITERIA, notes).passed is True
+    assert _reported_failures(complete_rows + passing_row) == set()
+    assert _reported_failures(unnamed_rows + "| example tests | 7 passed |\n") == FAILED_2
 
 
 def test_a_heading_reporting_an_uncleared_failure_blocks():
@@ -271,3 +286,99 @@ def test_a_passing_targeted_run_never_clears_a_complete_suite_failure(targeted_m
     notes = f"{COMPLETE_FAIL}- {targeted_marker}:\n  `50 passed in 3.00s`.\n"
 
     assert evaluate_acceptance_notes(CRITERIA, notes).blockers == ("reported test failures: 3 failed",)
+
+
+TARGETED_ONE_FAIL = "- `uv run pytest tests/a/test_one.py`: `4 failed, 8 passed`.\n"
+
+
+@pytest.mark.parametrize(
+    "notes",
+    [
+        pytest.param("- `uv run task test`: `2 failed / 15556 passed, 8 skipped`\n", id="slash"),
+        pytest.param("- `uv run task test`:\n  `2 failed; 15556 passed`.\n", id="semicolon"),
+        pytest.param("| `uv run task test` | 2 failed | 15556 passed |\n", id="table-cells"),
+        pytest.param("- `uv run task test`: `2 failed` and later `15556 passed`.\n", id="separate-spans"),
+        pytest.param("- `uv run task test`: `2 failed, 20,900 passed`.\n", id="thousands-separator"),
+        pytest.param("- `uv run task test`: 2 failed. The rerun gave 15556 passed.\n", id="several-sentences"),
+        pytest.param("## Complete suite\n\n`2 failed, 40 passed`.\n\n" + TARGETED_PASS, id="heading-then-targeted"),
+        pytest.param(
+            "- `uv run pytest tests/a/test_one.py`: `2 failed, 8 passed`.\n"
+            "- `uv run pytest tests/a/test_two.py`: `10 passed`.\n",
+            id="targeted-pass-of-another-module",
+        ),
+        pytest.param("- `uv run task test`, run 2: `2 failed, 15556 passed`.\n", id="single-run-label"),
+    ],
+)
+def test_a_failing_block_is_one_run_whatever_separates_its_counts(notes):
+    assert _reported_failures(notes) == FAILED_2
+
+
+@pytest.mark.parametrize(
+    "later",
+    [
+        pytest.param("- `uv run pytest --lf`, the complete suite failed-only rerun: `3 passed`.\n", id="failed-only"),
+        pytest.param("- `uv run task test`: 19 checks passed.\n", id="checks-passed"),
+        pytest.param("- `uv run pytest tests/test_x.py`, full suite not rerun: `5 passed`.\n", id="suite-not-rerun"),
+        pytest.param("`uv run pytest` on the files listed below, after the fix: 458 passed.\n", id="files-below"),
+        pytest.param(
+            "`uv run task test` was not run again; `uv run pytest tests/test_x.py` gave 5 passed.\n",
+            id="one-module-not-run-again",
+        ),
+        pytest.param("- `uv run task test`: full suite not rerun; 5 passed.\n", id="bullet-not-rerun"),
+        pytest.param("| `uv run task test` | skipped | 50 passed |\n", id="row-skipped"),
+        pytest.param("- `uv run task test` run without xdist: 50 passed.\n", id="run-without"),
+        pytest.param("`uv run task test` did not run; 50 passed.\n", id="did-not-run"),
+        pytest.param("- `uv run task test` on the branch after rebasing: 50 passed.\n", id="other-gap-words"),
+        pytest.param("- `uv run task test` (`test_example.py` rerun): 50 passed.\n", id="names-a-test-module"),
+        pytest.param("- `uv run task test` and `uv run pytest tests/x/`: 50 passed.\n", id="with-a-pytest-command"),
+    ],
+)
+def test_a_pass_that_is_not_a_strict_complete_suite_pass_keeps_the_complete_suite_failure(later):
+    assert _reported_failures(f"{COMPLETE_FAIL}\n{later}") == FAILED_3
+
+
+@pytest.mark.parametrize(
+    "later",
+    [
+        pytest.param("- `uv run pytest tests/a/test_one.py -k name`: `12 passed`.\n", id="keyword-filter"),
+        pytest.param("- `uv run pytest tests/a/test_one.py -m slow`: `12 passed`.\n", id="marker-filter"),
+        pytest.param("- `uv run pytest tests/a/test_one.py --deselect x`: `12 passed`.\n", id="deselect-option"),
+        pytest.param("- `uv run pytest tests/a/test_one.py`: `1 passed, 64 deselected`.\n", id="deselected-count"),
+        pytest.param(
+            "- `uv run pytest tests/a/test_one.py` and `uv run pytest tests/b/test_two.py`: `20 passed`.\n",
+            id="two-pytest-commands",
+        ),
+    ],
+)
+def test_a_filtered_or_mixed_targeted_pass_clears_nothing(later):
+    assert _reported_failures(TARGETED_ONE_FAIL + later) == FAILED_4
+
+
+@pytest.mark.parametrize(
+    "notes",
+    [
+        pytest.param(COMPLETE_FAIL + "- `uv run task test`: `50 passed, 8 skipped`\n", id="bullet"),
+        pytest.param(COMPLETE_FAIL + "\n| `uv run task test` | `50 passed, 8 skipped` |\n", id="table-row"),
+        pytest.param(
+            COMPLETE_FAIL + "\n```\nuv run task test -n auto --dist worksteal\n50 passed, 8 skipped\n```\n",
+            id="fenced-block",
+        ),
+        pytest.param(TARGETED_ONE_FAIL + "- `uv run pytest tests/a/test_one.py`: `12 passed`.\n", id="same-module"),
+        pytest.param(
+            "- `uv run pytest tests/a/test_one.py::test_x`: `1 failed`.\n"
+            "- `uv run pytest tests/a/test_one.py`: `12 passed`.\n",
+            id="file-covers-its-ids",
+        ),
+        pytest.param("- `uv run pytest tests/a/test_one.py`: run 1 `1 failed`, run 2 `1 passed`.\n", id="run-labels"),
+    ],
+)
+def test_a_covering_later_pass_clears_the_failure(notes):
+    assert _reported_failures(notes) == set()
+
+
+def test_the_committed_fixed_record_gives_no_reported_test_failure_blocker():
+    record = COMMITTED_FIXED_RECORD.read_text(encoding="utf-8")
+    before_final_complete_pass = record[: record.index("- Step 5, complete suite (`uv run task test`), run 2")]
+
+    assert _reported_failures(record) == set()
+    assert _reported_failures(before_final_complete_pass) == FAILED_2

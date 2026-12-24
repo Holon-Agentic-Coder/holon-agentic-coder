@@ -28,6 +28,10 @@ class _Repos:
     flow: Path
     scratch: Path
 
+    @property
+    def tip(self) -> str:
+        return checked_git(self.main, "rev-parse", f"refs/heads/{BRANCH}")
+
 
 @pytest.fixture
 def repos(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _Repos:
@@ -45,12 +49,8 @@ def repos(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _Repos:
     return _Repos(main, flow, scratch)
 
 
-def _tip(repos: _Repos) -> str:
-    return checked_git(repos.main, "rev-parse", f"refs/heads/{BRANCH}")
-
-
 def _resolver_worktree(repos: _Repos, key: str) -> Path:
-    resolver = Path(_create_worktree(str(repos.flow), _tip(repos), str(repos.scratch), key))
+    resolver = Path(_create_worktree(str(repos.flow), repos.tip, str(repos.scratch), key))
     target = ReviewTarget(raw=BRANCH, head_branch=BRANCH, head_sha="")
     prepared = review_loop_prepare._validate_mounted_workspace(str(resolver), target)
     assert prepared.head_sha == checked_git(resolver, "rev-parse", "HEAD")
@@ -78,56 +78,56 @@ def _consolidate(repos: _Repos, base: str, patches: list[tuple[str, str]]) -> tu
 
 
 def test_a_resolver_worktree_stays_detached_through_the_container_preparation(repos: _Repos) -> None:
-    tip = _tip(repos)
+    tip = repos.tip
 
     resolver = _resolver_worktree(repos, "finding-1")
 
     assert _is_detached(resolver)
     assert checked_git(resolver, "rev-parse", "HEAD") == tip
-    assert _tip(repos) == tip
+    assert repos.tip == tip
 
 
 def test_a_resolver_commit_moves_no_branch_and_consolidation_leaves_the_flow_worktree_clean(repos: _Repos) -> None:
-    base = _tip(repos)
+    base = repos.tip
     resolver = _resolver_worktree(repos, "finding-1")
 
     _commit_file(resolver, "fix.py", "fixed = True\n")
 
-    assert _tip(repos) == base
+    assert repos.tip == base
     assert checked_git(repos.flow, "status", "--porcelain") == ""
     new_sha, applied, error = _consolidate(repos, base, [("finding-1", _collected_patch(resolver, base))])
 
     assert error is None and applied == ("finding-1",)
-    assert _tip(repos) == new_sha != base
+    assert repos.tip == new_sha != base
     assert checked_git(repos.flow, "show", f"{BRANCH}:fix.py") == "fixed = True"
     assert (repos.flow / "fix.py").read_text(encoding="utf-8") == "fixed = True\n"
     assert checked_git(repos.flow, "status", "--porcelain") == ""
 
 
 def test_two_concurrent_resolvers_resetting_to_their_start_keep_both_commits(repos: _Repos) -> None:
-    base = _tip(repos)
+    base = repos.tip
     first, second = _resolver_worktree(repos, "finding-1"), _resolver_worktree(repos, "finding-2")
 
     _commit_file(first, "one.py", "one = 1\n")
     _commit_file(second, "two.py", "two = 2\n")
     checked_git(first, "reset", "--soft", base)
     checked_git(first, "commit", "-qm", "fix(review): finding-1")
-    assert _tip(repos) == base
+    assert repos.tip == base
     checked_git(second, "reset", "--soft", base)
     checked_git(second, "commit", "-qm", "fix(review): finding-2")
-    assert _tip(repos) == base
+    assert repos.tip == base
     patches = [("finding-1", _collected_patch(first, base)), ("finding-2", _collected_patch(second, base))]
 
     new_sha, applied, error = _consolidate(repos, base, patches)
 
     assert error is None and applied == ("finding-1", "finding-2")
-    assert _tip(repos) == new_sha
+    assert repos.tip == new_sha
     assert checked_git(repos.flow, "ls-tree", "--name-only", BRANCH).split() == ["app.py", "one.py", "two.py"]
     assert checked_git(repos.flow, "status", "--porcelain") == ""
 
 
 def test_reattach_refuses_a_branch_whose_holding_worktree_directory_is_not_visible(repos: _Repos) -> None:
-    resolver = Path(_create_worktree(str(repos.flow), _tip(repos), str(repos.scratch), "finding-1"))
+    resolver = Path(_create_worktree(str(repos.flow), repos.tip, str(repos.scratch), "finding-1"))
     os.rename(repos.flow, repos.flow.with_name("flow-moved-away"))
 
     outcome = reattach_branch(str(resolver), BRANCH)
@@ -139,7 +139,7 @@ def test_reattach_refuses_a_branch_whose_holding_worktree_directory_is_not_visib
 
 
 def test_the_flow_worktree_is_reattached_after_the_engine_removes_a_resolver_worktree(repos: _Repos) -> None:
-    resolver = Path(_create_worktree(str(repos.flow), _tip(repos), str(repos.scratch), "finding-1"))
+    resolver = Path(_create_worktree(str(repos.flow), repos.tip, str(repos.scratch), "finding-1"))
     checked_git(repos.flow, "checkout", "-q", "--detach")
     checked_git(resolver, "symbolic-ref", "HEAD", f"refs/heads/{BRANCH}")
     _remove_worktree(str(repos.flow), str(resolver))
@@ -151,23 +151,23 @@ def test_the_flow_worktree_is_reattached_after_the_engine_removes_a_resolver_wor
 
 
 def test_consolidation_refuses_when_the_branch_moved_and_changes_nothing(repos: _Repos) -> None:
-    base = _tip(repos)
+    base = repos.tip
     resolver = _resolver_worktree(repos, "finding-1")
     _commit_file(resolver, "fix.py", "fixed = True\n")
     patch = _collected_patch(resolver, base)
     _commit_file(repos.flow, "operator.py", "operator = True\n")
-    moved = _tip(repos)
+    moved = repos.tip
 
     _sha, applied, error = _consolidate(repos, base, [("finding-1", patch)])
 
     assert error is not None and "refusing to advance" in error and applied == ()
-    assert _tip(repos) == moved
+    assert repos.tip == moved
     assert not (repos.flow / "fix.py").exists()
     assert checked_git(repos.flow, "status", "--porcelain") == ""
 
 
 def test_consolidation_never_moves_a_branch_another_worktree_holds(repos: _Repos) -> None:
-    base = _tip(repos)
+    base = repos.tip
     resolver = _resolver_worktree(repos, "finding-1")
     _commit_file(resolver, "fix.py", "fixed = True\n")
     request = _ConsolidationRequest(
@@ -177,5 +177,5 @@ def test_consolidation_never_moves_a_branch_another_worktree_holds(repos: _Repos
     _sha, applied, error = _consolidate_with_verification(request, None)
 
     assert error is not None and "checked out in another worktree" in error and applied == ()
-    assert _tip(repos) == base
+    assert repos.tip == base
     assert checked_git(repos.flow, "status", "--porcelain") == ""

@@ -1,5 +1,6 @@
 import json
 import subprocess
+from functools import partial
 from pathlib import Path
 
 import pytest
@@ -140,15 +141,12 @@ def test_a_resume_refused_for_its_branch_never_adopts_the_merge(tmp_path, monkey
     assert adopted == [FlowStage.REVIEW]
 
 
-def _stale_resume_context(flow: Path, dry_run: bool = False) -> FlowContext:
-    return FlowContext(
-        target_worktree=str(flow), intent_data={"slug": "x"}, execution_branch=STALE_BRANCH, dry_run=dry_run
-    )
+_stale_resume_context = partial(FlowContext, intent_data={"slug": "x"}, execution_branch=STALE_BRANCH)
 
 
 def test_a_resume_brings_a_stale_flow_worktree_to_the_head_of_its_branch(tmp_path):
     repos = build_stale_flow_worktree(tmp_path)
-    context = _stale_resume_context(repos.flow)
+    context = _stale_resume_context(target_worktree=str(repos.flow))
 
     assert _resume_context_error(context, FlowStage.REVIEW, None) is None
 
@@ -159,7 +157,7 @@ def test_a_resume_brings_a_stale_flow_worktree_to_the_head_of_its_branch(tmp_pat
 def test_a_dry_run_resume_reports_a_stale_flow_worktree_and_leaves_it_untouched(tmp_path):
     repos = build_stale_flow_worktree(tmp_path)
     before = worktree_snapshot(repos.flow)
-    context = _stale_resume_context(repos.flow, dry_run=True)
+    context = _stale_resume_context(target_worktree=str(repos.flow), dry_run=True)
 
     assert _resume_context_error(context, FlowStage.REVIEW, None) is None
 
@@ -171,7 +169,7 @@ def test_a_refused_stale_state_is_not_a_resume_error_and_stays_untouched(tmp_pat
     repos = build_stale_flow_worktree(tmp_path)
     (repos.flow / "app.py").write_text("print('operator')\n", encoding="utf-8")
     before = worktree_snapshot(repos.flow)
-    context = _stale_resume_context(repos.flow)
+    context = _stale_resume_context(target_worktree=str(repos.flow))
 
     assert _resume_context_error(context, FlowStage.REVIEW, None) is None
 

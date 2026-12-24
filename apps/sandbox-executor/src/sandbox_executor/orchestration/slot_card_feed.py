@@ -278,6 +278,7 @@ class ProjectCardFeed:
         launch_ready = Path(intent_path).is_file() and Path(coverage_path).is_file()
         return {
             "entry_id": entry_id,
+            **({"body": body} if body else {}),
             "files": _intent_scope(intent_path),
             "launch_ready": launch_ready,
             "needs_draft": not launch_ready,

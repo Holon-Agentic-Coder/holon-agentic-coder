@@ -45,7 +45,7 @@ class _FakeClock:
 
 def _replace_launcher(monkeypatch: pytest.MonkeyPatch, launch: Callable[[str], int]) -> None:
     def run(command: list[str], check: bool) -> SimpleNamespace:
-        assert command[:-1] == ["holon", "flow"]
+        assert command[:3] == ["holon", "flow", "--lease-dir"]
         return SimpleNamespace(returncode=launch(command[-1]))
 
     monkeypatch.setattr(watch_slots, "subprocess", SimpleNamespace(run=run))

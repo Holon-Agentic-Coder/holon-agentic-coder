@@ -39,6 +39,7 @@ def _assert_agent_fails_fast(volume: str, intent_branch: str, agent: str) -> Non
     cmd = [
         "docker",
         "run",
+        "--pull=never",
         "--rm",
         "--network",
         "none",
@@ -82,7 +83,7 @@ def test_planner_docker_usage() -> None:
     if not _is_docker_available():
         pytest.skip("Docker daemon is not available in test environment.")
 
-    cmd = ["docker", "run", "--rm", "-e", "HOLON_ROLE=planner", "holon/orchestrator"]
+    cmd = ["docker", "run", "--pull=never", "--rm", "-e", "HOLON_ROLE=planner", "holon/orchestrator"]
 
     try:
         result = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
@@ -113,6 +114,7 @@ def test_planner_docker_execution_all_agents_fail_fast(tmp_path: Path) -> None:
         creator_cmd = [
             "docker",
             "run",
+            "--pull=never",
             "--rm",
             "--network",
             "none",

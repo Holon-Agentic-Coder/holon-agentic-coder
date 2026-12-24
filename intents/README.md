@@ -54,7 +54,7 @@ host `flow-<slug>` worktree mounted (see
 breakdown):
 
 ```bash
-docker run --rm \
+docker run --pull=never --rm \
   -e HOLON_ROLE=intent-creator \
   -v "$PWD/intents/intent.json:/tmp/intent.json" \
   -v <worktree>:/home/holon/.holon-sandbox/workspace \

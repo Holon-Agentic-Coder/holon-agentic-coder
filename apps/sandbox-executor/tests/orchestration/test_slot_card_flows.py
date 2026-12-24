@@ -20,7 +20,8 @@ from sandbox_executor.orchestration.slot_card_flows import (
     flow_branches,
     slot_of,
 )
-from sandbox_executor.orchestration.slot_resume_parking import HOLD_FINGERPRINT_FORM, RESUME_PARKED, ResumeRecord
+from sandbox_executor.orchestration.slot_resume_parking import HOLD_FINGERPRINT_FORM
+from sandbox_executor.orchestration.slot_resume_records import RESUME_PARKED, ResumeRecord
 from sandbox_executor.orchestration.static_launch_check import MAX_SLUG_LENGTH
 from sandbox_executor.orchestration.work_queue import WorkEntry
 from tests.process_helpers import checked_git

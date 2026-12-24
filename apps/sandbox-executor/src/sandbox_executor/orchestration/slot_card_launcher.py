@@ -32,13 +32,15 @@ from sandbox_executor.orchestration.slot_launch_survival import launch_survived
 from sandbox_executor.orchestration.slot_launcher import FlowLauncher, LaunchedChild, SubprocessLauncher
 from sandbox_executor.orchestration.slot_resume import resume_argv, resume_checkpoint_or_refusal
 from sandbox_executor.orchestration.slot_resume_parking import (
-    SLOT_RESUMES_FILE,
-    ResumeRecordsUnreadable,
     launch_copy_with_amended_intent,
     launch_copy_with_target_branch,
     read_checkpoint_data,
-    read_resume_records,
     resume_stage_options,
+)
+from sandbox_executor.orchestration.slot_resume_records import (
+    SLOT_RESUMES_FILE,
+    ResumeRecordsUnreadable,
+    read_resume_records,
 )
 from sandbox_executor.orchestration.slot_table import SlotRow
 from sandbox_executor.orchestration.work_queue import RESUME_PICK_CLASS, WorkEntry

@@ -34,11 +34,11 @@ from sandbox_executor.orchestration.slot_card_launcher import (
     survived_launch,
 )
 from sandbox_executor.orchestration.slot_launcher import SubprocessLauncher
-from sandbox_executor.orchestration.slot_resume_parking import (
+from sandbox_executor.orchestration.slot_resume_parking import launch_copy_with_amended_intent
+from sandbox_executor.orchestration.slot_resume_records import (
     RESUME_QUEUED,
     SLOT_RESUMES_FILE,
     ResumeRecord,
-    launch_copy_with_amended_intent,
     write_resume_records,
 )
 from sandbox_executor.orchestration.slot_table import SlotRow

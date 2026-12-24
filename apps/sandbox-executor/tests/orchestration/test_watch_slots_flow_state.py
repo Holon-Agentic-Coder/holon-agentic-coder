@@ -22,7 +22,8 @@ from sandbox_executor.orchestration.slot_card_launcher import CardFlowLauncher, 
 from sandbox_executor.orchestration.slot_keeper import DEFAULT_LEASE_TTL_SECONDS
 from sandbox_executor.orchestration.slot_launcher import LaunchedChild
 from sandbox_executor.orchestration.slot_orchestrator import OrchestratorSeams, SlotOrchestrator
-from sandbox_executor.orchestration.slot_resume_parking import SLOT_RESUMES_FILE, release_held_card
+from sandbox_executor.orchestration.slot_resume_parking import release_held_card
+from sandbox_executor.orchestration.slot_resume_records import SLOT_RESUMES_FILE
 from sandbox_executor.orchestration.slot_table import SlotRow
 from sandbox_executor.orchestration.work_queue import WorkEntry
 from tests.orchestration.slot_rigs import RecordingMover, SlotRig

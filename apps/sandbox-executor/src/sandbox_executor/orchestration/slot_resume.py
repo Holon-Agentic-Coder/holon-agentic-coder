@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Collection, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import replace
 from pathlib import Path
@@ -14,23 +14,23 @@ from sandbox_executor.orchestration.slot_drafting import DRAFTING_PICK_CLASS
 from sandbox_executor.orchestration.slot_exit_settlement import park_halted_card
 from sandbox_executor.orchestration.slot_lifecycle import OUTCOME_STOPPED, StageRecord
 from sandbox_executor.orchestration.slot_resume_parking import REASON_RESUME_PARKED as REASON_RESUME_PARKED
-from sandbox_executor.orchestration.slot_resume_parking import RESUME_IDLE as RESUME_IDLE
-from sandbox_executor.orchestration.slot_resume_parking import RESUME_PARKED as RESUME_PARKED
-from sandbox_executor.orchestration.slot_resume_parking import RESUME_QUEUED as RESUME_QUEUED
-from sandbox_executor.orchestration.slot_resume_parking import SLOT_RESUMES_FILE as SLOT_RESUMES_FILE
 from sandbox_executor.orchestration.slot_resume_parking import (
     HeldSplit,
     HoldInputs,
-    ResumeRecordsUnreadable,
     checkpoint_for_card,
     flow_checkpoint,
     hold_card,
     split_held_cards,
 )
-from sandbox_executor.orchestration.slot_resume_parking import ResumeRecord as ResumeRecord
 from sandbox_executor.orchestration.slot_resume_parking import checkpoint_beside as checkpoint_beside
-from sandbox_executor.orchestration.slot_resume_parking import read_resume_records as read_resume_records
-from sandbox_executor.orchestration.slot_resume_parking import write_resume_records as write_resume_records
+from sandbox_executor.orchestration.slot_resume_records import RESUME_IDLE as RESUME_IDLE
+from sandbox_executor.orchestration.slot_resume_records import RESUME_PARKED as RESUME_PARKED
+from sandbox_executor.orchestration.slot_resume_records import RESUME_QUEUED as RESUME_QUEUED
+from sandbox_executor.orchestration.slot_resume_records import SLOT_RESUMES_FILE as SLOT_RESUMES_FILE
+from sandbox_executor.orchestration.slot_resume_records import ResumeRecord as ResumeRecord
+from sandbox_executor.orchestration.slot_resume_records import ResumeRecordsUnreadable, update_resume_records
+from sandbox_executor.orchestration.slot_resume_records import read_resume_records as read_resume_records
+from sandbox_executor.orchestration.slot_resume_records import write_resume_records as write_resume_records
 from sandbox_executor.orchestration.slot_stage_runner import CardStages
 from sandbox_executor.orchestration.slot_status import WaitingEntry
 from sandbox_executor.orchestration.slot_table import SlotRow
@@ -99,6 +99,40 @@ def _unavailable_slot(slot_id: str, row: SlotRow | None) -> str | None:
     return None if row.enabled else f"slot {slot_id} is disabled"
 
 
+def _resumes_of(earlier: ResumeRecord | None) -> int:
+    return earlier.resumes if earlier is not None else 0
+
+
+def _queue_halt(records: dict[str, ResumeRecord], card_id: str, halt: ResumeRecord, row: SlotRow | None) -> str | None:
+    resumes = _resumes_of(records.get(card_id))
+    # why: a pass launches a resume only on its own slot while the table lists it enabled, so a resume queued for
+    # why: any other slot would wait for ever
+    parked_for = halt.halt_cause if resumes >= DEFAULT_CARD_MAX_ATTEMPTS else _unavailable_slot(halt.slot_id, row)
+    if parked_for is None:
+        records[card_id] = replace(halt, resumes=resumes + 1)
+    return parked_for
+
+
+def _record_launched(records: dict[str, ResumeRecord], card_id: str) -> None:
+    record = records.get(card_id)
+    if record is not None and record.state != RESUME_IDLE:
+        records[card_id] = replace(record, state=RESUME_IDLE, reason="")
+
+
+def _record_flow_end(records: dict[str, ResumeRecord], card_id: str, flow_class: str) -> None:
+    record = records.pop(card_id, None)
+    if record is not None and flow_class != FINISHED_FLOW_CLASS:
+        # why: a process that died between a resume's spawn and its launch note left the record queued, and a
+        # why: flow that then ends any other way must not be resumed
+        records[card_id] = replace(record, state=RESUME_IDLE, reason="")
+
+
+def _reset_resumes(records: dict[str, ResumeRecord], card_id: str) -> None:
+    record = records.get(card_id)
+    if record is not None and record.resumes:
+        records[card_id] = replace(record, resumes=0)
+
+
 class SlotResumes:
     def __init__(
         self,
@@ -124,21 +158,19 @@ class SlotResumes:
             # why: slot id to the flow as its intent file
             park_halted_card(self._card_stages.ledger, self._card_stages.card_moves, slot_id, entry, now)
             return True
-        records = self._readable_records()
-        if records is None:
+        checkpoint = flow_checkpoint(self._flow_state_dir, slot_id)
+        halt = ResumeRecord(slot_id, entry.files, 0, halt_cause, RESUME_QUEUED, checkpoint=checkpoint)
+        try:
+            parked_for = update_resume_records(
+                self._path, lambda records: _queue_halt(records, entry.entry_id, halt, row)
+            )
+        except ResumeRecordsUnreadable:
             park_halted_card(self._card_stages.ledger, self._card_stages.card_moves, slot_id, entry, now)
             return True
-        earlier = records.get(entry.entry_id)
-        resumes = earlier.resumes if earlier is not None else 0
-        checkpoint = flow_checkpoint(self._flow_state_dir, slot_id)
-        halt = ResumeRecord(slot_id, entry.files, resumes, halt_cause, RESUME_QUEUED, checkpoint=checkpoint)
-        # why: a pass launches a resume only on its own slot while the table lists it enabled, so a resume queued for
-        # why: any other slot would wait for ever
-        parked_for = halt_cause if resumes >= DEFAULT_CARD_MAX_ATTEMPTS else _unavailable_slot(slot_id, row)
         if parked_for is not None:
-            self._park(entry.entry_id, row, replace(halt, reason=parked_for), now)
-        else:
-            self._store(entry.entry_id, replace(halt, resumes=resumes + 1))
+            self._park(
+                entry.entry_id, row, lambda earlier: replace(halt, resumes=_resumes_of(earlier), reason=parked_for), now
+            )
         return True
 
     def park_unlaunchable(self, rows: Mapping[str, SlotRow], running: Collection[str], now: float) -> None:
@@ -150,48 +182,47 @@ class SlotResumes:
             # why: a process that died between a resume's spawn and its launch note left the record queued over a
             # why: running flow, and that flow settles the card when it ends
             if record.state == RESUME_QUEUED and parked_for is not None and record.slot_id not in running:
-                self._park(card_id, row, replace(record, reason=parked_for), now)
+                self._park(
+                    card_id,
+                    row,
+                    lambda earlier, unparked=record, cause=parked_for: replace(earlier or unparked, reason=cause),
+                    now,
+                )
 
     def refused(self, attempt: CardAttempt, detail: str) -> None:
         row, entry = attempt.row, attempt.entry
-        earlier = (self._readable_records() or {}).get(entry.entry_id)
         # why: another process can clear the record between the queued read and this refusal
-        record = earlier or ResumeRecord(row.slot_id, entry.files, 0, "", RESUME_QUEUED)
-        self._park(entry.entry_id, row, replace(record, slot_id=row.slot_id, reason=detail), attempt.now)
+        cleared = ResumeRecord(row.slot_id, entry.files, 0, "", RESUME_QUEUED)
+        self._park(
+            entry.entry_id,
+            row,
+            lambda earlier: replace(earlier or cleared, slot_id=row.slot_id, reason=detail),
+            attempt.now,
+        )
 
     def card_launched(self, card_id: str) -> None:
-        record = (self._readable_records() or {}).get(card_id)
-        if record is not None and record.state != RESUME_IDLE:
-            self._store(card_id, replace(record, state=RESUME_IDLE, reason=""))
+        with suppress(ResumeRecordsUnreadable):
+            update_resume_records(self._path, lambda records: _record_launched(records, card_id))
 
     def flow_ended(self, entry: WorkEntry | None, flow_class: str) -> None:
-        records = self._readable_records()
-        record = records.pop(entry.entry_id, None) if entry is not None and records is not None else None
-        if entry is None or records is None or record is None:
-            return
-        if flow_class != FINISHED_FLOW_CLASS:
-            # why: a process that died between a resume's spawn and its launch note left the record queued, and a
-            # why: flow that then ends any other way must not be resumed
-            records[entry.entry_id] = replace(record, state=RESUME_IDLE, reason="")
-        write_resume_records(self._path, records)
+        if entry is not None:
+            with suppress(ResumeRecordsUnreadable):
+                update_resume_records(self._path, lambda records: _record_flow_end(records, entry.entry_id, flow_class))
 
     def flow_held(self, entry: WorkEntry | None, slot_id: str, halt_cause: str, *, reached_ready: bool = False) -> None:
         if not self._card_launches_wired or entry is None or card_id_for_entry(entry.entry_id) is None:
             return
-        earlier = (self._readable_records() or {}).get(entry.entry_id)
-        # why: a flow that reached ready used its resumes well, so its next halt starts a fresh count
-        resumes = earlier.resumes if earlier is not None and not reached_ready else 0
         checkpoint = flow_checkpoint(self._flow_state_dir, slot_id)
-        held = ResumeRecord(slot_id, entry.files, resumes, halt_cause, RESUME_PARKED, halt_cause, checkpoint)
+        held = ResumeRecord(slot_id, entry.files, 0, halt_cause, RESUME_PARKED, halt_cause, checkpoint)
+        # why: a flow that reached ready used its resumes well, so its next halt starts a fresh count
+        kept_resumes = (lambda earlier: 0) if reached_ready else _resumes_of
         with suppress(ResumeRecordsUnreadable):
-            hold_card(self._path, entry.entry_id, held)
+            hold_card(self._path, entry.entry_id, lambda earlier: replace(held, resumes=kept_resumes(earlier)))
 
     def flow_reached_ready(self, entry: WorkEntry | None) -> None:
-        records = self._readable_records()
-        if entry is None or records is None or (record := records.get(entry.entry_id)) is None or not record.resumes:
-            return
-        records[entry.entry_id] = replace(record, resumes=0)
-        write_resume_records(self._path, records)
+        if entry is not None:
+            with suppress(ResumeRecordsUnreadable):
+                update_resume_records(self._path, lambda records: _reset_resumes(records, entry.entry_id))
 
     def split_held(
         self,
@@ -294,11 +325,15 @@ class SlotResumes:
                 failed = True
         return failed
 
-    def _park(self, card_id: str, row: SlotRow | None, record: ResumeRecord, now: float) -> None:
+    def _park(
+        self, card_id: str, row: SlotRow | None, parked_from: Callable[[ResumeRecord | None], ResumeRecord], now: float
+    ) -> None:
         agent, model = (row.agent, row.model) if row is not None else ("", "")
         # why: the hold is written before the card moves, so a process stopped in between never leaves it unheld
-        with suppress(ResumeRecordsUnreadable):
-            hold_card(self._path, card_id, record)
+        try:
+            record = hold_card(self._path, card_id, parked_from)
+        except ResumeRecordsUnreadable:
+            record = parked_from(None)
         parked = StageRecord(record.slot_id, card_id, STAGE_CARD_PARKED, agent, model, OUTCOME_STOPPED, record.reason)
         self._card_stages.log.append(parked, now)
         entry = WorkEntry(card_id, RESUME_PICK_CLASS, record.files)
@@ -309,8 +344,3 @@ class SlotResumes:
                 record.slot_id, card_id, RESUME_PICK_CLASS, FAILED_OUTCOME, now, (), record.files, agent, model
             )
             self._card_stages.ledger.append_row(unlaunched.to_row())
-
-    def _store(self, card_id: str, record: ResumeRecord) -> None:
-        records = read_resume_records(self._path)
-        records[card_id] = record
-        write_resume_records(self._path, records)

@@ -14,11 +14,10 @@ from sandbox_executor.orchestration.flow_exit import slot_state_path
 from sandbox_executor.orchestration.launch_ledger import LAUNCH_ROW
 from sandbox_executor.orchestration.slot_resume_parking import (
     HOLD_FINGERPRINT_FORM,
-    RESUME_PARKED,
-    ResumeRecord,
     checkpoint_beside,
     sub_intent_checkpoint,
 )
+from sandbox_executor.orchestration.slot_resume_records import RESUME_PARKED, ResumeRecord
 from sandbox_executor.orchestration.static_launch_check import MAX_SLUG_LENGTH
 from sandbox_executor.orchestration.work_queue import WorkEntry
 

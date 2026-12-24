@@ -3,7 +3,8 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
-from sandbox_executor.orchestration.slot_resume_parking import SLOT_RESUMES_FILE, release_held_card
+from sandbox_executor.orchestration.slot_resume_parking import release_held_card
+from sandbox_executor.orchestration.slot_resume_records import SLOT_RESUMES_FILE
 
 
 def add_release_option(parser: argparse.ArgumentParser) -> None:

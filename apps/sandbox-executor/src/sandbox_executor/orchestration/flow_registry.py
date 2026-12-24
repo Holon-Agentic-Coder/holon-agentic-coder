@@ -65,13 +65,9 @@ class UnreadableRecord:
 RecordBlocker = RecordOverlap | UnreadableRecord
 
 
-def _load_payload(path: Path) -> object:
-    return json.loads(path.read_text(encoding="utf-8"))
-
-
 def read_record(path: Path) -> FlowRecord | None:
     try:
-        raw = _load_payload(path)
+        raw = json.loads(path.read_text(encoding="utf-8"))
         scope = raw["scope"]
         if not isinstance(scope, list):
             return None
@@ -91,7 +87,7 @@ def read_record(path: Path) -> FlowRecord | None:
 
 def _unreadable_record(path: Path) -> UnreadableRecord:
     try:
-        raw = _load_payload(path)
+        raw = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError, ValueError):
         return UnreadableRecord(path)
     fields = raw if isinstance(raw, dict) else {}

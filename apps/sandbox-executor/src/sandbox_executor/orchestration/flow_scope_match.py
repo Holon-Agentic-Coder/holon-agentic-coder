@@ -1,15 +1,12 @@
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable
 
 from sandbox_executor.touch_set import TouchSetEntry, entry_matches, normalise_touch_path
 
-GLOB_CHARACTERS = ("*", "?", "[")
 HOLDS_EVERY_FILE = "**"
-
-
-def _is_glob(entry: str) -> bool:
-    return any(character in entry for character in GLOB_CHARACTERS)
+_GLOB_CHARACTER = re.compile(r"[*?\[]")
 
 
 def _as_directory(entry: str) -> str:
@@ -17,24 +14,20 @@ def _as_directory(entry: str) -> str:
 
 
 def _static_prefix(glob: str) -> str:
-    first_wildcard = min(glob.index(character) for character in GLOB_CHARACTERS if character in glob)
-    head = glob[:first_wildcard]
+    first_wildcard = _GLOB_CHARACTER.search(glob)
+    head = glob[: first_wildcard.start()] if first_wildcard else glob
     return head[: head.rfind("/") + 1]
 
 
 def _on_one_path_line(left_directory: str, right_directory: str) -> bool:
-    return left_directory.startswith(right_directory) or right_directory.startswith(left_directory)
+    shorter, longer = sorted((left_directory, right_directory), key=len)
+    return longer.startswith(shorter)
 
 
 def _may_name_a_directory(path: str) -> bool:
+    last_segment = path.rstrip("/").rsplit("/", 1)[-1]
     # why: a scope may name a directory without its trailing slash; a dotless last segment reads as one
-    return path.endswith("/") or "." not in path.rstrip("/").rsplit("/", 1)[-1]
-
-
-def _paths_overlap(left: str, right: str) -> bool:
-    if left.rstrip("/") == right.rstrip("/"):
-        return True
-    return _as_directory(right).startswith(_as_directory(left)) or _as_directory(left).startswith(_as_directory(right))
+    return path.endswith("/") or "." not in last_segment
 
 
 def _glob_overlaps_path(glob: str, path: str) -> bool:
@@ -49,9 +42,9 @@ def entries_overlap(left: str, right: str) -> bool:
         return False
     if left == right:
         return True
-    left_is_glob, right_is_glob = _is_glob(left), _is_glob(right)
+    left_is_glob, right_is_glob = bool(_GLOB_CHARACTER.search(left)), bool(_GLOB_CHARACTER.search(right))
     if not left_is_glob and not right_is_glob:
-        return _paths_overlap(left, right)
+        return _on_one_path_line(_as_directory(left), _as_directory(right))
     # why: an undecidable pair counts as overlapping; a missed overlap launches two flows over one file,
     # why: while a false one only queues a launch
     if (left_is_glob and not _static_prefix(left)) or (right_is_glob and not _static_prefix(right)):

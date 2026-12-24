@@ -95,8 +95,8 @@ class _Launches:
     def record_path(self, slug: str) -> Path:
         return self.lease_dir / f"{flow_slot_id(slug)}{RECORD_SUFFIX}"
 
-    def leased_slugs(self) -> list[str]:
-        return sorted(lease.slot_id.removeprefix("flow-") for lease in active_leases(self.lease_dir))
+    def leased_slugs(self) -> set[str]:
+        return {lease.slot_id.removeprefix("flow-") for lease in active_leases(self.lease_dir)}
 
     def kill_all(self) -> None:
         for child in self.children:
@@ -138,9 +138,8 @@ def _tell(child: subprocess.Popen[bytes]) -> None:
 
 
 def _finish(child: subprocess.Popen[bytes]) -> tuple[int, str]:
-    if child.poll() is None:
-        _tell(child)
-    _stdout, stderr = child.communicate(timeout=HANG_GUARD_SECONDS)
+    # why: communicate tolerates the broken pipe of a child that already exited on its own
+    _stdout, stderr = child.communicate(input=b"go\n", timeout=HANG_GUARD_SECONDS)
     return child.returncode, stderr.decode()
 
 
@@ -164,7 +163,7 @@ def test_a_refused_duplicate_keeps_the_running_record_and_a_third_overlap_is_sti
 
     assert _finish(running) == (0, "")
     assert not launches.record_path("shared").exists()
-    assert launches.leased_slugs() == []
+    assert launches.leased_slugs() == set()
 
 
 def test_a_launch_waiting_on_an_overlap_holds_no_lease_and_records_once_the_overlap_ends(
@@ -174,16 +173,16 @@ def test_a_launch_waiting_on_an_overlap_holds_no_lease_and_records_once_the_over
     assert _next_line(running) == "recorded"
     waiting = launches.start("second", "pkg/a.py", parent_releases_each_poll=True)
     assert _next_line(waiting) == "waiting"
-    assert launches.leased_slugs() == ["first"]
+    assert launches.leased_slugs() == {"first"}
     assert not launches.record_path("second").exists()
 
     assert _finish(running)[0] == 0
     _tell(waiting)
     assert _next_line(waiting) == "recorded"
-    assert launches.leased_slugs() == ["second"]
+    assert launches.leased_slugs() == {"second"}
     assert launches.record_path("second").exists()
     assert _finish(waiting)[0] == 0
-    assert launches.leased_slugs() == []
+    assert launches.leased_slugs() == set()
 
 
 def test_two_concurrent_overlapping_launches_record_exactly_one(launches: _Launches) -> None:
@@ -201,4 +200,4 @@ def test_two_concurrent_overlapping_launches_record_exactly_one(launches: _Launc
     assert loser_exit == 1
     assert "running flow" in loser_err
     assert _finish(winner)[0] == 0
-    assert launches.leased_slugs() == []
+    assert launches.leased_slugs() == set()

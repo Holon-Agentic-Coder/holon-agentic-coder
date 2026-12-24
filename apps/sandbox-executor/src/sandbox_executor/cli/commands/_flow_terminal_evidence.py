@@ -16,7 +16,7 @@ _URL_RE = re.compile(r"https?://[^\s)\]>\"'`]+")
 _BACKTICK_PATH_RE = re.compile(r"(?:[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+|[A-Za-z0-9_.-]+\.(?:py|md|json|toml|yaml|yml|sh))")
 _FILE_PATH_RE = re.compile(r"(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+\.(?:py|md|json|toml|yaml|yml|sh)\b")
 _BACKTICK_TOKEN_RE = re.compile(r"`([^`\n]+)`")
-_WILDCARD_BEFORE_PATH_RE = re.compile(r"(?:[*?\]]|\S*[*?\[\]]\S*/)$")
+_WILDCARD_CHARS = frozenset("*?[]")
 _WILDCARD_AFTER_PATH_RE = re.compile(r"[*?\[]")
 _FILE_HEADER_PREFIXES = ("+++ a/", "+++ b/", "+++ /dev/null")
 _REUSE_IMPORT_PATH_RE = re.compile(r"\b(?:reuses?|imports?)\s+`?([A-Za-z0-9_./-]+)`?", re.IGNORECASE)
@@ -66,8 +66,14 @@ def _extract_path_tokens(text: str) -> list[str]:
 
 
 def _is_wildcard_pattern_fragment(text: str, match: re.Match[str]) -> bool:
-    wildcard_before = _WILDCARD_BEFORE_PATH_RE.search(text, 0, match.start()) is not None
-    return wildcard_before or _WILDCARD_AFTER_PATH_RE.match(text, match.end()) is not None
+    if _WILDCARD_AFTER_PATH_RE.match(text, match.end()) is not None:
+        return True
+    prefix = text[: match.start()]
+    if prefix.endswith(("*", "?", "]")):
+        return True
+    if not prefix.endswith("/"):
+        return False
+    return not _WILDCARD_CHARS.isdisjoint(prefix.rsplit(maxsplit=1)[-1])
 
 
 def _extract_symbol_tokens(text: str, path_tokens: list[str]) -> list[str]:

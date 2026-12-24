@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import time
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -442,6 +443,15 @@ def test_a_file_name_pattern_is_no_named_path(
     criterion: str, evidence: PullRequestEvidence, verdict: tuple[bool, str]
 ) -> None:
     assert criterion_verdict(criterion, False, evidence) == verdict
+
+
+@pytest.mark.parametrize("separator", [",", ",/", " src/*/"], ids=["comma", "slash", "wildcard_dir"])
+def test_a_long_path_only_line_is_checked_in_bounded_time(separator: str) -> None:
+    criterion = "Update src/feature.py" + f"{separator}x.py" * 2000
+    started = time.perf_counter()
+    met, _reason = criterion_verdict(criterion, False, EVIDENCE)
+    assert time.perf_counter() - started < 1.0
+    assert met is (separator == " src/*/")
 
 
 def test_unverified_reasons_hold_the_unread_patch_and_the_missing_checkable_evidence_only() -> None:

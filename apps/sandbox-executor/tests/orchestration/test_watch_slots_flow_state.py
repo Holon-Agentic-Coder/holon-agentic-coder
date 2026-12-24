@@ -226,7 +226,7 @@ def test_a_failed_launch_leaves_the_finished_card_before_it_settled(tmp_path: Pa
 def test_a_launch_without_a_card_reads_the_plain_slot_state_again(tmp_path: Path, checkout: Path) -> None:
     watched = _WatchedCheckout(tmp_path, checkout)
     watched.slot_states_after_pass("42")
-    watched.flow_writes_state(watched.spawn.flows[0].slug, "halted")
+    watched.flow_writes_state(watched.spawn.flows[0].slug, "ready")
 
     assert watched.slot_states_after_pass() == {"slot-1": "running"}
     assert watched.launcher.cardless_launches == 1

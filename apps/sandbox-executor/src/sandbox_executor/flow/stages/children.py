@@ -30,6 +30,7 @@ from sandbox_executor.flow.dispatch import _stage_failure
 from sandbox_executor.flow.git_refs import _fetch_refspecs_error
 from sandbox_executor.flow.github.merge import merge_child_pr
 from sandbox_executor.flow.stage_status import REVIEW_BOUNDARY_STATUSES
+from sandbox_executor.flow.stages.child_parent_sync import _sync_and_retest_child
 from sandbox_executor.flow.stages.child_resume_state import _load_child_checkpoint
 from sandbox_executor.flow.stages.integration import integrate_children
 from sandbox_executor.flow.stages.plan_child import _carry_superseded_execution
@@ -238,8 +239,11 @@ def _run_one_child(
 
 def _merge_ready_child(context: FlowContext, payload: dict[str, Any], entry: dict[str, Any]) -> str | None:
     plan_branch = str(payload["plan_branch"])
-    expected_head = str(entry.get("execution_branch") or "")
-    result = merge_child_pr(context.target_worktree, entry["pr_number"], plan_branch, expected_head=expected_head)
+    gate = _sync_and_retest_child(context, payload, entry)
+    if gate.error:
+        return gate.error
+    head = str(entry.get("execution_branch") or "")
+    result = merge_child_pr(context.target_worktree, entry["pr_number"], plan_branch, gate.gh, expected_head=head)
     if not result.merged:
         # why: stay review_done so a resume retries only this guarded merge, not the child's Stage 4/5.
         entry["merge_error"] = result.reason

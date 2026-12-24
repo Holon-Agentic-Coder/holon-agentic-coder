@@ -2,8 +2,9 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import IO, Any
@@ -34,15 +35,20 @@ from sandbox_executor.orchestration.slot_model_jobs import JobResult, ModelJobDi
 from sandbox_executor.orchestration.slot_orchestrator import OrchestratorSeams, SlotOrchestrator
 from sandbox_executor.orchestration.slot_resume import (
     RESUME_IDLE,
+    RESUME_PARKED,
     SLOT_RESUMES_FILE,
+    ResumeRecord,
     checkpoint_beside,
     read_resume_records,
     resume_argv,
     resume_checkpoint_or_refusal,
+    write_resume_records,
 )
+from sandbox_executor.orchestration.slot_resume_parking import HOLD_FINGERPRINT_FORM, release_held_card
 from sandbox_executor.orchestration.slot_stage_runner import SlotStageRunner
 from sandbox_executor.orchestration.work_queue import RESUME_PICK_CLASS, WorkEntry
 from tests.orchestration.slot_rigs import SLOT_A, RecordingMover, SlotRig, card_moves_to
+from tests.process_helpers import checked_git
 
 _SLUG = "slot-1-c7"
 _CARD = "42"
@@ -53,6 +59,7 @@ _AGENT_AND_MODEL = ("--agent", "agent-1", "--model", "model-1")
 _HOST_FREE = HostReading(cpu_load=0.5, free_memory_mb=8_192.0)
 _HOST_OVER_ITS_LIMIT = HostReading(cpu_load=64.0, free_memory_mb=8_192.0)
 _WAITING_FOR_ITS_SLOT = f"resume 1 of {DEFAULT_CARD_MAX_ATTEMPTS} waiting for slot {_SLOT}"
+_GIT_DIR = str(Path(shutil.which("git") or "git").parent)
 
 
 @pytest.mark.parametrize("slug", [_SLUG, "slot.1/c 7", "---"])
@@ -78,7 +85,8 @@ def test_a_resume_is_refused_with_the_slot_or_the_missing_file_named(tmp_path: P
     checkpoint_beside(launch.state_path).unlink()
     missing_checkpoint = resume_checkpoint_or_refusal(launch, "slot-1", _SLUG, launch_copy)
     assert str(missing_checkpoint).startswith("resume refused: checkpoint ")
-    assert str(missing_checkpoint).endswith("checkpoint-slot-1-c7.json is missing")
+    assert "checkpoint-slot-1-c7.json is missing and no checkpoint in " in str(missing_checkpoint)
+    assert str(missing_checkpoint).endswith(" records intent slug slot-1-c7")
     launch_copy.unlink()
     missing_copy = resume_checkpoint_or_refusal(launch, "slot-1", _SLUG, launch_copy)
     assert str(missing_copy).startswith("resume refused: launch copy ")
@@ -247,16 +255,16 @@ def test_a_resumed_flow_is_settled_against_the_card_it_was_launched_for(tmp_path
 
 
 @pytest.mark.parametrize(
-    ("removed", "refusal_start", "refusal_end"),
+    ("removed", "refusal_start", "refusal_end", "released_as"),
     [
-        ("checkpoint", "resume refused: checkpoint ", f"checkpoint-{_FLOW_SLUG}.json is missing"),
-        ("launch_copy", "resume refused: launch copy ", f"{_FLOW_SLUG}.json is missing"),
-        ("launch_record", f"resume refused: slot {_SLOT} ", "has no launch record"),
+        ("checkpoint", "resume refused: checkpoint ", f"checkpoint-{_FLOW_SLUG}.json is missing", []),
+        ("launch_copy", "resume refused: launch copy ", f"{_FLOW_SLUG}.json is missing", []),
+        ("launch_record", f"resume refused: slot {_SLOT} ", "has no launch record", ["--checkpoint"]),
     ],
     ids=["checkpoint", "launch_copy", "launch_record"],
 )
 def test_a_resume_that_cannot_be_built_parks_the_card_with_the_missing_part_named(
-    tmp_path: Path, removed: str, refusal_start: str, refusal_end: str
+    tmp_path: Path, removed: str, refusal_start: str, refusal_end: str, released_as: list[str]
 ) -> None:
     rig = _rig_after_its_flow_ended(tmp_path)
     rig.host = _HOST_OVER_ITS_LIMIT
@@ -267,6 +275,8 @@ def test_a_resume_that_cannot_be_built_parks_the_card_with_the_missing_part_name
         "launch_record": launch_record_path(rig.flow_state_dir, _SLOT, LAUNCHED),
     }
     resume_inputs[removed].unlink()
+    if removed == "launch_record":
+        _record_written_before_checkpoints_were_kept(rig)
     rig.host = _HOST_FREE
     parked = rig.run_pass()
     (refusal,) = [row["detail"] for row in rig.stage_rows(STAGE_LAUNCH) if row["outcome"] == OUTCOME_STOPPED]
@@ -278,8 +288,16 @@ def test_a_resume_that_cannot_be_built_parks_the_card_with_the_missing_part_name
     assert rig.mover.calls == [(_CARD, COLUMN_IN_PROGRESS), (_CARD, COLUMN_READY)]
     rig.cards.append(dict(_READY_CARD))
     rig.orchestrator = rig.later_process()
-    assert [slot["state"] for slot in rig.run_pass()["slots"]] == ["running"]
-    assert rig.spawned_flow_options() == ["--issue", "--issue"]
+    assert [slot["state"] for slot in rig.run_pass()["slots"]] == ["open"]
+    rig.cards[-1] = {**_READY_CARD, "body": "amended"}
+    rig.run_pass()
+    assert rig.spawned_flow_options() == ["--issue", *released_as]
+
+
+def _record_written_before_checkpoints_were_kept(rig: _ResumeRig) -> None:
+    records_path = rig.state_dir / SLOT_RESUMES_FILE
+    records = read_resume_records(records_path)
+    write_resume_records(records_path, {card: replace(record, checkpoint="") for card, record in records.items()})
 
 
 def test_a_resume_the_flow_refuses_at_launch_parks_the_card_with_the_refusal_line(tmp_path: Path) -> None:
@@ -399,22 +417,18 @@ def test_resumes_stop_at_the_attempt_cap_and_the_card_is_parked_with_the_last_ha
 
 def test_a_parked_card_flow_is_not_resumed(tmp_path: Path) -> None:
     rig = _rig_after_its_flow_ended(tmp_path, "parked")
-    assert rig.run_pass()["queue"] == []
+    assert rig.run_pass()["queue"] == [_resume_row("resume parked; tests failed")]
     assert rig.spawned_flow_options() == ["--issue"]
-    assert not (rig.state_dir / SLOT_RESUMES_FILE).exists()
+    held = read_resume_records(rig.state_dir / SLOT_RESUMES_FILE)[_CARD]
+    assert (held.state, held.checkpoint) == (RESUME_PARKED, str(checkpoint_beside(rig.flow_state)))
     assert rig.mover.calls[-1] == (_CARD, COLUMN_READY)
 
 
-@pytest.mark.parametrize("resume_file", [None, b"{not json"], ids=["absent", "unreadable"])
-def test_a_state_dir_without_a_readable_resume_file_runs_its_passes_as_before(
-    tmp_path: Path, resume_file: bytes | None
-) -> None:
+def test_a_state_dir_without_a_resume_file_runs_its_passes_as_before(tmp_path: Path) -> None:
     rig = _ResumeRig(tmp_path)
     rig.run_pass()
     rig.cards.clear()
     SlotCardParking(rig.state_dir).record_failure("77", CardFailure("draft_failed", "", "fingerprint"), rig.now)
-    if resume_file is not None:
-        (rig.state_dir / SLOT_RESUMES_FILE).write_bytes(resume_file)
     rig.orchestrator = rig.later_process()
     running = rig.run_pass()
     assert (running["queue"], [slot["state"] for slot in running["slots"]]) == ([], ["running"])
@@ -423,20 +437,25 @@ def test_a_state_dir_without_a_readable_resume_file_runs_its_passes_as_before(
     assert rig.spawned_flow_options() == ["--issue", "--checkpoint"]
 
 
-def test_a_card_parked_by_a_refused_resume_and_launched_again_keeps_its_resume_count(tmp_path: Path) -> None:
+def test_a_card_parked_by_a_refused_resume_stays_parked_on_an_input_change_while_its_state_file_is_left(
+    tmp_path: Path,
+) -> None:
     rig = _rig_after_its_flow_ended(tmp_path)
     checkpoint_beside(rig.flow_state).unlink()
     assert rig.run_pass()["queue"] != []
     rig.cards.append(dict(_READY_CARD))
+    assert rig.run_pass()["queue"] != []
+    rig.cards[-1] = {**_READY_CARD, "body": "amended"}
+    still_parked = f"resume parked; existing flow: state file {rig.flow_state}; no checkpoint to resume"
+    assert rig.run_pass()["queue"] == [_resume_row(still_parked)]
+    assert rig.spawned_flow_options() == ["--issue"]
+    parked = read_resume_records(rig.state_dir / SLOT_RESUMES_FILE)[_CARD]
+    assert (parked.state, parked.resumes) == (RESUME_PARKED, 0)
+    rig.flow_state.unlink()
+    rig.cards[-1] = {**_READY_CARD, "body": "amended again"}
     assert rig.run_pass()["queue"] == []
     assert rig.spawned_flow_options() == ["--issue", "--issue"]
-    relaunched = read_resume_records(rig.state_dir / SLOT_RESUMES_FILE)[_CARD]
-    assert (relaunched.state, relaunched.resumes) == (RESUME_IDLE, 1)
-    rig.cards.clear()
-    rig.flow_ends("halted", "tests failed again")
-    rig.run_pass()
-    assert rig.spawned_flow_options() == ["--issue", "--issue", "--checkpoint"]
-    assert read_resume_records(rig.state_dir / SLOT_RESUMES_FILE)[_CARD].resumes == 2
+    assert read_resume_records(rig.state_dir / SLOT_RESUMES_FILE)[_CARD].state == RESUME_IDLE
 
 
 def test_a_slot_whose_resume_was_refused_stays_open_once_its_parked_card_runs_on_another_slot(tmp_path: Path) -> None:
@@ -449,6 +468,7 @@ def test_a_slot_whose_resume_was_refused_stays_open_once_its_parked_card_runs_on
     rig.host = _HOST_OVER_ITS_LIMIT
     rig.run_pass()
     launch_record_path(rig.flow_state_dir, _SLOT, LAUNCHED).unlink()
+    checkpoint_beside(rig.flow_state).unlink()
     rig.host = _HOST_FREE
     assert [slot["state"] for slot in rig.run_pass()["slots"]] == ["open", "open"]
     assert [row["outcome"] for row in rig.ledger_rows(LAUNCH_ROW) if row["slot_id"] == _SLOT] == [
@@ -456,7 +476,10 @@ def test_a_slot_whose_resume_was_refused_stays_open_once_its_parked_card_runs_on
         FAILED_OUTCOME,
     ]
     close_slots(rig.state_dir, [_SLOT])
-    rig.cards.append(dict(_READY_CARD))
+    rig.cards.append({**_READY_CARD, "body": "amended"})
+    assert rig.run_pass()["slots"][1]["state"] == "open"
+    release_held_card(rig.state_dir / SLOT_RESUMES_FILE, _CARD)
+    rig.flow_state.unlink()
     relaunched = rig.run_pass()
     assert [(slot["state"], slot["entry_id"]) for slot in relaunched["slots"]] == [("closed", ""), ("running", _CARD)]
     reopen_slots(rig.state_dir, [_SLOT])
@@ -465,3 +488,180 @@ def test_a_slot_whose_resume_was_refused_stays_open_once_its_parked_card_runs_on
         rig.cards.extend(cards)
         rig.orchestrator = rig.later_process()
         assert [(slot["state"], slot["entry_id"]) for slot in rig.run_pass()["slots"]] == [slot_1, ("running", _CARD)]
+
+
+def _held_after_the_attempt_cap(tmp_path: Path, slots: Sequence[str] = (_SLOT,)) -> _ResumeRig:
+    rig = _rig_after_its_flow_ended(tmp_path, slots=slots)
+    for resume in range(1, DEFAULT_CARD_MAX_ATTEMPTS + 1):
+        rig.run_pass()
+        rig.flow_ends("halted", f"halt after resume {resume}")
+    rig.run_pass()
+    return rig
+
+
+def test_a_card_held_after_its_last_resume_stays_held_across_passes_and_a_second_orchestrator(tmp_path: Path) -> None:
+    rig = _held_after_the_attempt_cap(tmp_path)
+    spawned = rig.spawned_flow_options()
+    rig.cards.append({**_READY_CARD, "column": "Ready"})
+    for orchestrator in (rig.orchestrator, rig.later_process(), rig.later_process()):
+        rig.orchestrator = orchestrator
+        held = rig.run_pass()
+        assert held["queue"] == [_resume_row(f"resume parked; halt after resume {DEFAULT_CARD_MAX_ATTEMPTS}")]
+        assert [slot["state"] for slot in held["slots"]] == ["open"]
+    assert rig.spawned_flow_options() == spawned
+
+
+def test_a_held_card_moved_between_columns_stays_held_and_an_input_change_resumes_its_flow(tmp_path: Path) -> None:
+    rig = _rig_after_its_flow_ended(tmp_path, "parked")
+    rig.run_pass()
+    rig.cards.append({**_READY_CARD, "column": "Ready"})
+    rig.run_pass()
+    recorded = read_resume_records(rig.state_dir / SLOT_RESUMES_FILE)[_CARD]
+    assert (recorded.state, recorded.fingerprint[: len(HOLD_FINGERPRINT_FORM)]) == (
+        RESUME_PARKED,
+        HOLD_FINGERPRINT_FORM,
+    )
+    rig.cards[-1] = {**_READY_CARD, "column": "In progress"}
+    rig.orchestrator = rig.later_process()
+    rig.run_pass()
+    assert read_resume_records(rig.state_dir / SLOT_RESUMES_FILE)[_CARD] == recorded
+    assert rig.spawned_flow_options() == ["--issue"]
+    rig.cards[-1] = {**_READY_CARD, "body": "an amended card"}
+    rig.run_pass()
+    assert rig.spawn.commands[-1][3:5] == ["--checkpoint", str(checkpoint_beside(rig.flow_state))]
+
+
+def test_a_held_card_released_after_its_slot_ran_another_card_resumes_its_own_checkpoint(tmp_path: Path) -> None:
+    rig = _rig_after_its_flow_ended(tmp_path, "parked")
+    rig.run_pass()
+    rig.cards.append({"entry_id": "44", "files": ["pkg/c.py"], "launch_ready": True})
+    assert [slot["entry_id"] for slot in rig.run_pass()["slots"]] == ["44"]
+    released = release_held_card(rig.state_dir / SLOT_RESUMES_FILE, _CARD)
+    assert released == f"released card {_CARD} (resume queued on slot {_SLOT})"
+    rig.cards.clear()
+    other_flow = slot_state_path(rig.flow_state_dir, "slot-1-c44")
+    other_flow.write_text(json.dumps({"status": "parked"}), encoding="utf-8")
+    resumed = rig.run_pass()
+    assert [slot["entry_id"] for slot in resumed["slots"]] == [_CARD]
+    checkpoint = rig.flow_state_dir / f"checkpoint-{_FLOW_SLUG}.json"
+    assert rig.spawn.commands[-1][2:5] == [str(rig.launch_copy), "--checkpoint", str(checkpoint)]
+    assert rig.spawned_flow_options() == ["--issue", "--issue", "--checkpoint"]
+
+
+def test_a_record_written_before_holds_kept_a_checkpoint_still_loads_and_holds_its_card(tmp_path: Path) -> None:
+    rig = _ResumeRig(tmp_path)
+    older_shape = {"slot_id": _SLOT, "files": ["pkg/a.py"], "resumes": 3, "halt_cause": "tests failed"}
+    older_record = {**older_shape, "state": "parked", "reason": "tests failed"}
+    (rig.state_dir).mkdir(parents=True)
+    (rig.state_dir / SLOT_RESUMES_FILE).write_text(json.dumps({_CARD: older_record}), encoding="utf-8")
+    held = rig.run_pass()
+    assert held["queue"] == [_resume_row("resume parked; tests failed")]
+    assert rig.spawn.commands == []
+    loaded = read_resume_records(rig.state_dir / SLOT_RESUMES_FILE)[_CARD]
+    assert (loaded.state, loaded.checkpoint, loaded.resumes) == (RESUME_PARKED, "", 3)
+
+
+def test_a_card_whose_resume_waits_for_its_own_slot_is_not_launched_fresh_on_another(tmp_path: Path) -> None:
+    rig = _rig_after_its_flow_ended(tmp_path, slots=(_SLOT, "slot-2"))
+    close_slots(rig.state_dir, [_SLOT])
+    rig.cards.append(dict(_READY_CARD))
+    waiting = rig.run_pass()
+    assert [(slot["slot_id"], slot["state"]) for slot in waiting["slots"]] == [(_SLOT, "closed"), ("slot-2", "open")]
+    assert waiting["queue"] == [_resume_row(_WAITING_FOR_ITS_SLOT)]
+    assert rig.spawned_flow_options() == ["--issue"]
+
+
+def _flow_branch_in_worktree(rig: _ResumeRig, monkeypatch: pytest.MonkeyPatch, branch: str) -> None:
+    monkeypatch.setenv("PATH", _GIT_DIR)
+    rig.worktree.mkdir(parents=True, exist_ok=True)
+    checked_git(rig.worktree, "init", "-q")
+    checked_git(rig.worktree, "commit", "-q", "--allow-empty", "-m", "base")
+    checked_git(rig.worktree, "update-ref", branch, "HEAD")
+
+
+def test_a_card_whose_flow_left_a_branch_is_never_launched_fresh_across_passes_and_processes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rig = _ResumeRig(tmp_path)
+    branch = f"refs/heads/I-123-{_FLOW_SLUG}/_"
+    _flow_branch_in_worktree(rig, monkeypatch, branch)
+    reason = f"existing flow: branch {branch}; no checkpoint to resume"
+    for orchestrator in (rig.orchestrator, rig.later_process(), rig.later_process()):
+        rig.orchestrator = orchestrator
+        assert rig.run_pass()["queue"] == [_resume_row(f"resume parked; {reason}")]
+    assert rig.spawn.commands == []
+    released = release_held_card(rig.state_dir / SLOT_RESUMES_FILE, _CARD)
+    assert (
+        released
+        == f"released card {_CARD} (no checkpoint; {reason}; the next pass holds it again unless no flow is found)"
+    )
+    rig.cards[-1] = {**_READY_CARD, "body": "an amended card"}
+    assert rig.run_pass()["queue"] == [_resume_row(f"resume parked; {reason}")]
+    assert rig.spawn.commands == []
+    checked_git(rig.worktree, "update-ref", "-d", branch)
+    rig.cards[-1] = {**_READY_CARD, "body": "amended again"}
+    rig.run_pass()
+    assert rig.spawned_flow_options() == ["--issue"]
+
+
+def test_a_card_whose_flow_left_only_a_checkpoint_is_held_until_released_and_then_resumed_once(tmp_path: Path) -> None:
+    rig = _rig_after_its_flow_ended(tmp_path)
+    rig.host = _HOST_OVER_ITS_LIMIT
+    rig.run_pass()
+    (rig.state_dir / SLOT_RESUMES_FILE).unlink()
+    rig.host = _HOST_FREE
+    rig.cards.append(dict(_READY_CARD))
+    checkpoint = checkpoint_beside(rig.flow_state)
+    assert rig.run_pass()["queue"] == [_resume_row(f"resume parked; existing flow: checkpoint {checkpoint}")]
+    assert rig.spawned_flow_options() == ["--issue"]
+    released = release_held_card(rig.state_dir / SLOT_RESUMES_FILE, _CARD)
+    assert released == f"released card {_CARD} (resume queued on slot {_SLOT})"
+    rig.cards.clear()
+    rig.run_pass()
+    rig.run_pass()
+    assert rig.spawned_flow_options() == ["--issue", "--checkpoint"]
+    assert rig.spawn.commands[-1][4] == str(checkpoint)
+
+
+def test_a_damaged_resume_file_stops_every_launch_and_resume_and_is_never_rewritten(tmp_path: Path) -> None:
+    rig = _ResumeRig(tmp_path)
+    rig.run_pass()
+    records_path = rig.state_dir / SLOT_RESUMES_FILE
+    records_path.write_bytes(b"{not json")
+    rig.flow_ends("halted", "tests failed")
+    stopped = rig.run_pass()
+    assert stopped["queue"] == [
+        _resume_row(f"resume records file {records_path} cannot be read; no card launches or resumes")
+    ]
+    assert rig.spawned_flow_options() == ["--issue"]
+    assert rig.mover.calls == [(_CARD, COLUMN_IN_PROGRESS), (_CARD, COLUMN_READY)]
+    with pytest.raises(ValueError, match="cannot be read"):
+        release_held_card(records_path, _CARD)
+    rig.orchestrator = rig.later_process()
+    rig.run_pass()
+    assert rig.spawned_flow_options() == ["--issue"]
+    assert records_path.read_bytes() == b"{not json"
+
+
+def test_a_hold_recorded_with_the_earlier_fingerprint_form_stays_held_and_is_recorded_again(tmp_path: Path) -> None:
+    rig = _ResumeRig(tmp_path)
+    earlier_form = ResumeRecord(_SLOT, ("pkg/a.py",), 3, "tests failed", RESUME_PARKED, "tests failed", "", "0" * 64)
+    write_resume_records(rig.state_dir / SLOT_RESUMES_FILE, {_CARD: earlier_form})
+    assert rig.run_pass()["queue"] == [_resume_row("resume parked; tests failed")]
+    recorded = read_resume_records(rig.state_dir / SLOT_RESUMES_FILE)[_CARD]
+    assert (recorded.state, recorded.fingerprint.startswith(HOLD_FINGERPRINT_FORM)) == (RESUME_PARKED, True)
+    assert rig.spawn.commands == []
+    rig.cards[-1] = {**_READY_CARD, "body": "an amended card"}
+    rig.run_pass()
+    assert rig.spawned_flow_options() == ["--issue"]
+
+
+def test_an_input_change_releasing_a_card_held_at_the_attempt_cap_resets_its_resume_count(tmp_path: Path) -> None:
+    rig = _held_after_the_attempt_cap(tmp_path)
+    rig.cards.append(dict(_READY_CARD))
+    rig.run_pass()
+    assert read_resume_records(rig.state_dir / SLOT_RESUMES_FILE)[_CARD].resumes == DEFAULT_CARD_MAX_ATTEMPTS
+    rig.cards[-1] = {**_READY_CARD, "body": "an amended card"}
+    rig.run_pass()
+    assert rig.spawned_flow_options()[-1] == "--checkpoint"
+    assert read_resume_records(rig.state_dir / SLOT_RESUMES_FILE)[_CARD].resumes == 0

@@ -137,7 +137,11 @@ class TestEntropyBudgetHandoffInFlow:
         assert agents.roles() == ["intent-creator", "planner", "executor"] * 5
         for payload in (agents.intent_payloads[1], agents.intent_payloads[4]):
             assert payload["target_branch"] == plan_branch
-            assert payload["parent_intent_id"] == plan_branch
+            assert payload["parent_intent_id"] == ctx.intent_branch.removesuffix("/_")
+            assert payload["parent_intent_branch"] == ctx.intent_branch
+            assert payload["deciding_branch"] == plan_branch
+            assert payload["parent_plan_id"] == plan_branch.removesuffix("/_").rsplit("/", 1)[-1]
+            assert "parent_execution_id" not in payload
             assert payload["branch"].startswith(plan_branch.removesuffix("/_") + "/P-")
             assert payload["sub_intent"] == {"slug": payload["slug"], "acceptance": payload["goal"]}
             assert payload["entropy_budget"] == 5.0
@@ -192,6 +196,8 @@ class TestEntropyBudgetHandoffInFlow:
         ]
         assert [p["sub_intent_depth"] for p in agents.intent_payloads[1:]] == [1, 2, 2, 1]
         assert [p["target_branch"] for p in agents.intent_payloads[2:4]] == [child_plan] * 2
+        assert [p["parent_intent_id"] for p in agents.intent_payloads[2:4]] == [child_plan.removesuffix("/_")] * 2
+        assert [p["deciding_branch"] for p in agents.intent_payloads[2:4]] == [child_plan] * 2
         assert [(r["slug"], r["base"]) for r in reviews.reviewed] == [
             ("add-the-parser", child_plan),
             ("add-the-cli-flag", child_plan),

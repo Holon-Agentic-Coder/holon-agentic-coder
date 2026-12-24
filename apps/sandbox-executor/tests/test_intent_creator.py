@@ -111,6 +111,8 @@ class TestIntentCreator:
         assert written_file.writes
         written_data = json.loads(written_file.writes[-1].strip())
         assert written_data["branch"] == "I-12345"
+        assert written_data["intent_id"] == "I-12345"
+        assert written_data["intent_branch"] == "I-12345/_"
         assert written_data["status"] == "proposed"
 
     def test_intent_creator_generate_branch_on_the_fly(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -310,3 +312,96 @@ def test_run_cmd_clone_echo_and_failure_carry_no_token_fragment(
     assert "Running: git clone --branch I-1792762862-x/_ --single-branch" in output
     assert "github.com/myorg/myrepo.git" in output
     assert "returned error: 403" in output
+
+
+def _written_intent_row(file_contents: dict[str, _CapturedFile]) -> dict[str, object]:
+    written_file_path = next(k for k in file_contents if "ledger/pending/intents/" in k)
+    return json.loads(file_contents[written_file_path].writes[-1].strip())
+
+
+def _commit_subject(run_calls: list[list[str]]) -> str:
+    commit_call = next(cmd for cmd in run_calls if "commit" in cmd)
+    return commit_call[commit_call.index("-m") + 1].splitlines()[0]
+
+
+_BASE_INTENT = {**default_assumptions_fields(), "description": "Test description", "goal": "Test goal", "slug": "s"}
+_ROW_NAMES_OF_I_12345 = {"intent_id": "I-12345", "intent_branch": "I-12345/_", "branch": "I-12345"}
+_ROW_NAME_KEYS = tuple(_ROW_NAMES_OF_I_12345)
+
+
+@pytest.mark.parametrize(
+    "given_id",
+    [
+        {"branch": "I-12345"},
+        {"intent_id": "I-12345"},
+        {"intent_id": "I-12345/_"},
+        {"branch": "I-12345/_"},
+        {"intent_id": "I-12345", "branch": "I-99999-loses"},
+        {"intent_id": "", "branch": "I-12345"},
+    ],
+)
+def test_every_shape_of_the_input_id_writes_the_same_row_names_branch_and_commit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, given_id: dict[str, str]
+) -> None:
+    run_calls, start_calls, file_contents = _run_intent_creator(monkeypatch, tmp_path, {**_BASE_INTENT, **given_id})
+
+    row = _written_intent_row(file_contents)
+    assert {key: row[key] for key in _ROW_NAME_KEYS} == _ROW_NAMES_OF_I_12345
+    assert start_calls[0][2:] == ("main", "I-12345/_")
+    assert _commit_subject(run_calls) == "intent: created I-12345/_"
+
+
+def test_a_minted_intent_records_the_three_row_names_of_its_new_branch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    intent_json_data = {**_BASE_INTENT, "slug": "test-slug"}
+    _run_calls, start_calls, file_contents = _run_intent_creator(monkeypatch, tmp_path, intent_json_data)
+
+    row = _written_intent_row(file_contents)
+    minted_branch = str(start_calls[0][3])
+    assert re.fullmatch(r"I-\d+-test-slug/_", minted_branch)
+    assert row["intent_branch"] == minted_branch
+    assert row["intent_id"] == row["branch"] == minted_branch.removesuffix("/_")
+
+
+def test_an_input_without_id_and_without_slug_is_refused_with_the_accepted_names(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    data = json.dumps({**default_assumptions_fields(), "description": "d", "goal": "g"})
+    start_calls: list[object] = []
+
+    with monkeypatch.context() as mp:
+        mp.setattr(os.path, "exists", lambda _path: True)
+        mp.setattr(builtins, "open", lambda *_args, **_kwargs: io.StringIO(data))
+        mp.setattr(intent_creator, "get_workspace_dir", lambda: "/ws")
+        mp.setattr(intent_creator, "start_branch_from_host_fetch", lambda *args, **_kwargs: start_calls.append(args))
+        with pytest.raises(SystemExit) as exc_info:
+            intent_creator.main()
+    assert exc_info.value.code == 1 and start_calls == []
+    message = capsys.readouterr().out
+    assert "'intent_id' (or its deprecated alias 'branch') or 'slug' must be provided" in message
+
+
+def test_a_sub_intent_row_carries_its_lineage_names_unchanged_next_to_its_own_names(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    child_id = "I-1-parent/P-2-CLA-X/P-3-CLA-X"
+    lineage = {
+        "parent_intent_id": "I-1-parent",
+        "parent_intent_branch": "I-1-parent/_",
+        "deciding_branch": "I-1-parent/P-2-CLA-X/E-4-CLA-X/_",
+        "parent_plan_id": "P-2-CLA-X",
+        "parent_execution_id": "E-4-CLA-X",
+        "target_branch": "I-1-parent/P-2-CLA-X/E-4-CLA-X/_",
+    }
+    intent_json_data = {**_BASE_INTENT, "branch": child_id, **lineage}
+    _run_calls, start_calls, file_contents = _run_intent_creator(monkeypatch, tmp_path, intent_json_data)
+
+    row = _written_intent_row(file_contents)
+    assert {key: row[key] for key in lineage} == lineage
+    assert {key: row[key] for key in _ROW_NAME_KEYS} == {
+        "intent_id": child_id,
+        "intent_branch": f"{child_id}/_",
+        "branch": child_id,
+    }
+    assert start_calls[0][2:] == (lineage["target_branch"], f"{child_id}/_")

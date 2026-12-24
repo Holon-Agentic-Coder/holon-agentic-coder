@@ -256,7 +256,7 @@ def split_held_cards(
 
 def _set_aside_message(set_aside: tuple[str, ...]) -> str:
     if not set_aside:
-        return "no branches recorded to set aside; the next pass holds it again unless no flow is found"
+        return "the next pass holds it again unless no flow is found"
     return (
         f"set aside {', '.join(set_aside)}; the next pass holds it again on any other branch, state file or checkpoint"
     )

@@ -238,6 +238,8 @@ class TestDoctor:
             "local_llm=disabled (set HOLON_LOCAL_LLM=1 to inspect the model envelope)"
             in payload["environment"]["lines"]
         )
+        assert "github_graphql_remaining=unknown" in payload["environment"]["lines"]
+        assert not [line for line in payload["environment"]["warnings"] if "github_graphql_remaining" in line]
 
     def test_unified_doctor_fails_on_envelope_config_error_even_when_probe_passes(self):
         code, output = self.run_unified_doctor({"HOLON_LOCAL_LLM": "1"}, _fetcher(HEALTH_OFF), _config({"id": "m"}))

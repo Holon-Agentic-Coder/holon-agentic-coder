@@ -14,8 +14,8 @@ CLAUDE_CREDENTIAL_ENV_NAMES: tuple[str, ...] = (OAUTH_TOKEN_ENV, API_KEY_ENV)
 # why: CLAUDE_CODE_OAUTH_TOKEN, so exactly one copy of the credential is forwarded
 HOLON_OAUTH_TOKEN_ENV = "HOLON_AGENT_OAUTH_TOKEN"
 OAUTH_TOKEN_PREFIX = "sk-ant-oat"
-# why: the runner specs import this module, so it cannot look up a spec's credential kind without an import cycle; the
-# why: claude runner spec declares this kind and is the only runner whose id names its credential kind.
+# why: tests/test_import_cycle_ratchet.py counts function-level imports and the runner specs import this module, so
+# why: reading the claude spec's credential kind from here would add new cycle edges; the spec declares this kind.
 CLAUDE_CREDENTIAL_KIND = "claude"
 
 _GROUP_OR_OTHER_MODE_MASK = 0o077

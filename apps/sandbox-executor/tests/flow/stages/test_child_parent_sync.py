@@ -6,6 +6,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 from sandbox_executor.entrypoint.targeted_test_mode import NO_TARGETED_TESTS_REASON, NOT_MEASURED
@@ -16,6 +17,7 @@ from sandbox_executor.flow.child_progress import next_child_action
 from sandbox_executor.flow.review.decomposed_parent_scope import classify_parent_review_scope
 from sandbox_executor.flow.stages import child_parent_sync
 from sandbox_executor.flow.stages.child_parent_sync import _only_tested_head, _sync_and_retest_child
+from sandbox_executor.ledger import read_merged_rows_at_ref
 
 from tests.flow.decomposition_fakes import ChildReviews, decomposed_flow, push_commit
 from tests.flow.helpers import _git
@@ -551,16 +553,12 @@ def _retest_lines(ready: _ReadyChild) -> list[str]:
     return [line.split(": ", 2)[2] for line in ready.context.logs if "parent-sync re-test" in line]
 
 
-def _timed(rate: float, exit_code: int, seconds: float, mode: str = "full") -> TestMeasurement:
-    return TestMeasurement(rate, 3, 0, 0, exit_code, None, "", mode=mode, seconds=seconds)
-
-
 @pytest.mark.parametrize(
     ("targeted", "mode"), [(True, "targeted"), (False, "full")], ids=["c1-targeted", "c3-review-flag-off"]
 )
 def test_c1_c3_a_passing_retest_logs_one_line_with_its_mode_and_seconds(ready, targeted, mode):
     ready.context.targeted_review_tests = targeted
-    ready.reviews.synced_tests.outcomes.append(_timed(1.0, 0, 2.5, mode))
+    ready.reviews.synced_tests.outcomes.append(TestMeasurement(1.0, 3, 0, 0, 0, None, "", mode=mode, seconds=2.5))
 
     _sync_and_retest_child(ready.context, PAYLOAD, ready.entry)
 
@@ -574,7 +572,7 @@ def test_c1_c3_a_passing_retest_logs_one_line_with_its_mode_and_seconds(ready, t
 
 def test_c2_an_empty_targeted_attempt_and_the_widened_full_run_are_logged_apart(ready):
     ready.context.targeted_review_tests = True
-    ready.reviews.synced_tests.outcomes += [NOT_MEASURED, _timed(1.0, 0, 9.0)]
+    ready.reviews.synced_tests.outcomes += [NOT_MEASURED, TestMeasurement(1.0, 3, 0, 0, 0, None, "", seconds=9.0)]
 
     _sync_and_retest_child(ready.context, PAYLOAD, ready.entry)
 
@@ -615,3 +613,68 @@ def test_c4_x1_a_retest_that_blocks_the_sync_logs_its_mode_and_seconds_before_th
     assert gate.error is not None and ready.entry["merge_error"]
     assert line.startswith(f"source parent_sync_full, {logged}")
     assert blocked_after == [1]
+
+
+PARENT_EXEC = "I-1-parent/P-2-agent-model/E-9-agent-model/_"
+ROW_PAYLOAD = {"plan_branch": PLAN, "execution_branch": PARENT_EXEC, "execution_id": "E-9-agent-model"}
+
+
+def _push_parent_execution(ready: _ReadyChild) -> None:
+    push_commit(ready.origin, PARENT_EXEC, {"plans/exec.md": "the parent execution\n"}, base="main")
+    _git(ready.host, "fetch", "origin", f"+refs/heads/{PARENT_EXEC}:refs/remotes/origin/{PARENT_EXEC}")
+
+
+def _retest_rows(ready: _ReadyChild) -> list[dict[str, Any]]:
+    rows = read_merged_rows_at_ref(str(ready.origin), PARENT_EXEC, "executions.jsonl")
+    return [row for row in rows if row.get("action") == "parent_sync_retest"]
+
+
+def test_c2_a_widened_retest_commits_one_row_naming_the_full_run_and_the_empty_targeted_attempt(ready):
+    _push_parent_execution(ready)
+    host_status = _git(ready.host, "status", "--porcelain")
+    ready.context.targeted_review_tests = True
+    ready.reviews.synced_tests.outcomes += [NOT_MEASURED, TestMeasurement(1.0, 3, 0, 0, 0, None, "", seconds=9.0)]
+
+    gate = _sync_and_retest_child(ready.context, ROW_PAYLOAD, ready.entry)
+
+    (row,) = _retest_rows(ready)
+    assert gate.error is None
+    assert (row["outcome"], row["parent_execution_id"], row["synced_head"]) == (
+        "success",
+        "E-9-agent-model",
+        ready.reviews.gh.tips()[CHILD],
+    )
+    assert (row["test_run_source"], row["test_mode"], row["test_seconds"]) == ("parent_sync_full", "full", 9.0)
+    assert row["test_runs"] == [{"source": "parent_sync_targeted", "test_mode": "targeted", "test_seconds": 0.0}]
+    assert _git(ready.host, "status", "--porcelain") == host_status
+
+
+def test_c4_x1_a_failing_retest_commits_its_row_before_the_sync_is_blocked(ready, monkeypatch):
+    _push_parent_execution(ready)
+    ready.reviews.synced_tests.outcomes.append(TestMeasurement(0.5, 1, 1, 0, 1, None, "", seconds=6.0))
+    rows_before_block: list[int] = []
+    block = child_parent_sync._blocked
+
+    def counting_rows_then_blocking(*args: Any) -> Any:
+        rows_before_block.append(len(_retest_rows(ready)))
+        return block(*args)
+
+    monkeypatch.setattr(child_parent_sync, "_blocked", counting_rows_then_blocking)
+
+    gate = _sync_and_retest_child(ready.context, ROW_PAYLOAD, ready.entry)
+
+    (row,) = _retest_rows(ready)
+    assert gate.error is not None and rows_before_block == [1]
+    assert (row["outcome"], row["test_mode"], row["test_seconds"], row["test_runs"]) == ("blocked", "full", 6.0, [])
+    assert row["error_context"].startswith("the tests failed on the synced head")
+
+
+def test_a_cleanup_that_raises_after_a_passing_targeted_run_adds_no_attempt_of_its_own(ready, monkeypatch):
+    ready.context.targeted_review_tests = True
+    ready.reviews.synced_tests.outcomes.append(TestMeasurement(1.0, 3, 0, 0, 0, None, "", mode="targeted", seconds=2.5))
+    monkeypatch.setattr(child_parent_sync, "_remove_worktree", Mock(side_effect=OSError("busy")))
+
+    gate = _sync_and_retest_child(ready.context, PAYLOAD, ready.entry)
+
+    assert gate.error is not None and "OSError: busy" in gate.error
+    assert _retest_lines(ready) == ["source parent_sync_targeted, test_mode=targeted, test_seconds=2.500."]

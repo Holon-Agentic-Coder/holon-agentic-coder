@@ -56,16 +56,19 @@ def measure_executor_tests_with_precheck(
     # why: a failed agent run must keep the empty measurement fields, so no targeted pytest runs before that gate
     if exec_status != "success":
         return {}
-    precheck = run_impacted_precheck(repo_dir, touched_paths) if touched_paths else None
+    unstarted: list[dict[str, Any]] = []
+    precheck = run_impacted_precheck(repo_dir, touched_paths, unstarted=unstarted) if touched_paths else None
     if precheck is not None and not measurement_passed(precheck):
         print("The impacted-test pre-check failed; the full suite is skipped.")
         return measurement_fields(precheck)
     fields = measure_executor_tests(repo_dir, repo, exec_status, fixer=fixer)
     # why: a pre-check without seconds measured no process, and its summary row keeps the historical key list.
     if precheck is not None and precheck.seconds is not None:
-        entry = run_entry("impacted_precheck", precheck.mode, precheck.seconds)
+        unstarted.append(run_entry("impacted_precheck", precheck.mode, precheck.seconds))
+    for entry in unstarted:
         print(run_entry_line(entry))
-        fields[TEST_RUNS_KEY] = [entry, *fields.get(TEST_RUNS_KEY, [])]
+    if unstarted:
+        fields[TEST_RUNS_KEY] = [*unstarted, *fields.get(TEST_RUNS_KEY, [])]
     return fields
 
 

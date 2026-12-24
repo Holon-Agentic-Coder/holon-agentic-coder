@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Protocol
+from typing import Any, Protocol
 
 from sandbox_executor.flow.target_probe import TargetProbe
 
@@ -29,6 +29,7 @@ class CodeResolution:
     test_edits: tuple[str, ...] = ()
     test_mode: str = ""
     test_seconds: float | None = None
+    test_runs: tuple[dict[str, Any], ...] = ()
 
 
 class CodeResolver(Protocol):
@@ -75,3 +76,4 @@ class SyncResult:
     resolver_test_edits: tuple[str, ...] = ()
     test_mode: str = ""
     test_seconds: float | None = None
+    test_runs: tuple[dict[str, Any], ...] = ()

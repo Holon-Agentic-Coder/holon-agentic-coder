@@ -342,7 +342,7 @@ def test_a_reported_verification_run_reaches_the_resolution_the_sync_row_and_one
 
 
 @pytest.mark.parametrize(("last_verdict", "outcome"), [("resolved", "success"), ("tests_failed", "blocked")])
-def test_every_attempt_that_ran_tests_logs_its_own_run_and_the_sync_row_sums_them(
+def test_every_attempt_that_ran_tests_logs_its_own_run_and_the_sync_row_lists_the_earlier_ones_apart(
     work_with, pushes, last_verdict, outcome
 ):
     work = work_with()
@@ -357,9 +357,12 @@ def test_every_attempt_that_ran_tests_logs_its_own_run_and_the_sync_row_sums_the
         resolver.test_run_lines()
         == ["[Test Run] source conflict_verification, test_mode=full, test_seconds=12.000."] * 3
     )
-    assert [(found.test_mode, found.test_seconds) for found in resolver.resolutions] == [("full", 36.0)]
+    earlier = {"source": "conflict_verification", "test_mode": "full", "test_seconds": 12.0}
+    assert [(found.test_mode, found.test_seconds) for found in resolver.resolutions] == [("full", 12.0)]
+    assert resolver.resolutions[0].test_runs == (earlier, earlier)
     row = _rows(work)[-1]
-    assert (row["outcome"], row["attempts"], row["test_mode"], row["test_seconds"]) == (outcome, 3, "full", 36.0)
+    assert (row["outcome"], row["attempts"], row["test_mode"], row["test_seconds"]) == (outcome, 3, "full", 12.0)
+    assert row["test_runs"] == [earlier, earlier]
 
 
 def test_a_verification_run_inside_a_review_iteration_is_counted_in_its_own_row_and_not_in_the_sync_row(

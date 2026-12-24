@@ -5,6 +5,7 @@ from typing import Any
 
 from sandbox_executor.entrypoint.targeted_test_mode import TEST_MODE_TARGETED
 from sandbox_executor.entrypoint.test_failure_classify import Diagnosis, RerunResult
+from sandbox_executor.entrypoint.test_measurement import TestMeasurement
 from sandbox_executor.resolver_result import TEST_RUN_ENTRY_SOURCES, TEST_RUNS_KEY
 
 _SECONDS_DECIMALS = 3
@@ -32,6 +33,11 @@ def diagnosis_entries(diagnosis: Diagnosis | None) -> list[dict[str, Any]]:
         ("rerun_base_snapshot", diagnosis.base),
     )
     return [entry for source, rerun in reruns if (entry := rerun_entry(source, rerun)) is not None]
+
+
+def mode_and_seconds(measurement: TestMeasurement) -> str:
+    seconds = "not measured" if measurement.seconds is None else f"{measurement.seconds:.{_SECONDS_DECIMALS}f}"
+    return f"test_mode={measurement.mode}; test_seconds={seconds}"
 
 
 def run_entry_line(entry: Mapping[str, Any]) -> str:

@@ -544,7 +544,7 @@ def test_review_sync_builds_the_conflict_resolver_with_the_review_flag(
 
 
 @pytest.mark.parametrize("scan_exit", [0, 1])
-def test_documentation_only_scan_run_records_the_full_mode_and_its_seconds(tmp_path, monkeypatch, scan_exit):
+def test_documentation_only_scan_run_records_the_targeted_mode_and_its_seconds(tmp_path, monkeypatch, scan_exit):
     readings = [10.0, 12.5]
     monkeypatch.setattr(review_loop_verify, "time", SimpleNamespace(monotonic=lambda: readings.pop(0)))
     monkeypatch.setattr(review_loop_verify, "_documentation_only_change", lambda *_args: ["docs/guide.md"])
@@ -560,4 +560,4 @@ def test_documentation_only_scan_run_records_the_full_mode_and_its_seconds(tmp_p
     verified = review_loop_verify._verify_tests(str(tmp_path), None, callbacks=callbacks, test_run=tests)
 
     assert verified[:2] == (True, scan_exit == 0)
-    assert tests.outcome_fields() == {"test_mode": "full", "test_seconds": 2.5}
+    assert tests.outcome_fields() == {"test_mode": "targeted", "test_seconds": 2.5}

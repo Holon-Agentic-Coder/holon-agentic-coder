@@ -166,8 +166,10 @@ def _row_fields_outside_a_window(context: FlowContext, runs: Sequence[_StartedTe
     # why: a run noted in an open window gets an additive row of its own, so the caller's row must not count it again.
     if not runs or _open_window(context) is not None:
         return {}
-    seconds = round(sum(run.seconds for run in runs), _SECONDS_DECIMALS)
-    return {"test_mode": runs[-1].mode, "test_seconds": seconds}
+    # why: the pair is the deciding run's own process; each earlier run is an entry, so no seconds are summed.
+    *earlier, last = runs
+    entries = tuple({"source": run.source, **_run_ledger_fields(run)} for run in earlier)
+    return {**_run_ledger_fields(last), TEST_RUNS_KEY: entries}
 
 
 def _join_recording_window(loop_context: FlowContext, worker_context: FlowContext) -> None:

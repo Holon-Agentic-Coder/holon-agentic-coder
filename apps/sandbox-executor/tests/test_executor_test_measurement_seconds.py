@@ -13,7 +13,11 @@ from sandbox_executor.entrypoint import (
 from sandbox_executor.entrypoint.executor import seams as executor_seams
 from sandbox_executor.entrypoint.executor_impacted_tests import ImpactedTestSelection
 from sandbox_executor.entrypoint.executor_targeted_run import TargetedSelectionInputs, measure_targeted_executor_tests
-from sandbox_executor.entrypoint.executor_test_run import measure_executor_tests, measurement_fields
+from sandbox_executor.entrypoint.executor_test_run import (
+    measure_executor_tests,
+    measurement_fields,
+    run_impacted_precheck,
+)
 from sandbox_executor.entrypoint.targeted_test_mode import NO_TARGETED_TESTS_REASON, NOT_MEASURED
 from sandbox_executor.entrypoint.test_failure_classify import RerunResult
 from sandbox_executor.entrypoint.test_failure_loop import LoopOutcome, LoopPorts, TestFailureLoop
@@ -263,3 +267,24 @@ def test_the_impacted_test_precheck_names_its_mode_and_seconds(monkeypatch, caps
     assert capsys.readouterr().out.splitlines() == [
         f"Impacted-test pre-check: test_mode=targeted; test_seconds=5.250; exit code {returncode}"
     ]
+
+
+def test_a_precheck_that_times_out_is_an_entry_with_its_seconds_and_the_full_suite_still_runs(monkeypatch) -> None:
+    selection = ImpactedTestSelection(("tests/test_reads.py",), ("uv", "run", "pytest", "tests/test_reads.py"))
+    monkeypatch.setattr(executor_impacted_tests, "resolve_impacted_tests", lambda *_a: selection)
+    monkeypatch.setattr(test_measurement, "time", _ScriptedClock(100.0, 105.0))
+
+    def timing_out(argv: list[str], _cwd: str, limit: float) -> subprocess.CompletedProcess[str]:
+        raise subprocess.TimeoutExpired(argv, limit)
+
+    monkeypatch.setattr(executor_seams, "run_impacted_precheck", partial(run_impacted_precheck, session=timing_out))
+    monkeypatch.setattr(executor_seams, "measure_executor_tests", lambda *_a, **_kw: {"test_mode": "full"})
+
+    fields = executor_seams.measure_executor_tests_with_precheck(
+        "/w", CLEAN_REPO, "success", fixer=None, touched_paths=["src/app.py"]
+    )
+
+    assert fields == {
+        "test_mode": "full",
+        "test_runs": [{"source": "impacted_precheck", "test_mode": "targeted", "test_seconds": 5.0}],
+    }

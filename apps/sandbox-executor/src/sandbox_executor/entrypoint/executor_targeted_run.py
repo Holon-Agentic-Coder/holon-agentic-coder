@@ -9,7 +9,6 @@ from typing import Any
 from sandbox_executor.entrypoint.executor_impacted_tests import touch_set_from_plan
 from sandbox_executor.entrypoint.executor_test_run import (
     FixRunner,
-    _mode_and_seconds,
     _report_measurement,
     _run_failure_loop,
     default_failure_loop,
@@ -25,7 +24,7 @@ from sandbox_executor.entrypoint.targeted_test_mode import (
 )
 from sandbox_executor.entrypoint.test_failure_classify import ShortSummaryRunner, changed_paths_since_merge_base
 from sandbox_executor.entrypoint.test_measurement import TestMeasurement
-from sandbox_executor.entrypoint.test_run_entries import printed_test_runs
+from sandbox_executor.entrypoint.test_run_entries import mode_and_seconds, printed_test_runs
 
 
 @dataclass(frozen=True)
@@ -71,7 +70,7 @@ def measure_targeted_executor_tests(
     first = rerun()
     # why: a selection that collects no test has no failure to diagnose, so it never enters the failure loop.
     if ran_no_tests(first[0]):
-        run = _mode_and_seconds(first[0])
+        run = mode_and_seconds(first[0])
         print(f"Test measurement: not measured ({NO_TARGETED_TESTS_REASON}); {run}; the full suite is left to CI.")
         return measurement_fields(first[0])
     # why: every re-run of the failure loop repeats this selection, so a failing targeted run never widens.

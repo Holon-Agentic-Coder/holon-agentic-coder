@@ -109,8 +109,8 @@ class _ConflictCodeResolver:
             if not escalate:
                 break
             tier = next_tier(ladder, tier)
-        # why: the target_sync row is the only ledger row of a sync outside a review iteration, so it carries the
-        # why: mode and the summed seconds of every attempt that started a test run, resolved or not.
+        # why: the target_sync row is the only ledger row of a sync outside a review iteration, so it carries every
+        # why: attempt that started a test run, resolved or not.
         return replace(resolution, **_row_fields_outside_a_window(self.context, runs))
 
     def _dispatch(self, attempt: _Try) -> dict[str, Any]:

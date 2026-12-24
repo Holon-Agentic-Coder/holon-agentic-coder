@@ -114,8 +114,8 @@ def test_the_default_serial_rerun_runs_serial_pytest_under_the_frozen_env(tmp_pa
 CRASH_OUTPUT = f"{FAILING_OUTPUT}\n[gw0] node down: worker 'gw0' crashed while running '{ALPHA}'"
 
 
-def _failed_run(output: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.CompletedProcess(["uv"], 1, stdout=output, stderr="")
+CRASH_RUN = subprocess.CompletedProcess(["uv"], 1, stdout=CRASH_OUTPUT, stderr="")
+FAILING_RUN = subprocess.CompletedProcess(["uv"], 1, stdout=FAILING_OUTPUT, stderr="")
 
 
 def test_a_crash_only_serial_rerun_is_reported_as_its_own_entry(tmp_path: Path, monkeypatch) -> None:
@@ -123,7 +123,7 @@ def test_a_crash_only_serial_rerun_is_reported_as_its_own_entry(tmp_path: Path, 
         resolver_test_failure, "resolver_serial_rerun", lambda _repo, _ids: RerunResult(passed=True, seconds=4.0)
     )
 
-    verdict = resolver_test_failure.resolver_test_verdict(str(tmp_path), _failed_run(CRASH_OUTPUT))
+    verdict = resolver_test_failure.resolver_test_verdict(str(tmp_path), CRASH_RUN)
 
     assert verdict.cleared
     assert verdict.test_runs == ({"source": "serial_rerun", "test_mode": "targeted", "test_seconds": 4.0},)
@@ -148,7 +148,7 @@ def test_diagnosis_reruns_and_a_flaky_serial_rerun_are_reported_as_entries(tmp_p
         resolver_test_failure, "resolver_serial_rerun", lambda _repo, _ids: RerunResult(passed=True, seconds=2.0)
     )
 
-    verdict = resolver_test_failure.resolver_test_verdict(str(tmp_path), _failed_run(FAILING_OUTPUT))
+    verdict = resolver_test_failure.resolver_test_verdict(str(tmp_path), FAILING_RUN)
 
     assert verdict.cleared
     assert [(entry["source"], entry["test_seconds"]) for entry in verdict.test_runs] == [
@@ -180,7 +180,7 @@ def test_the_primary_pre_push_seconds_leave_the_reruns_out(tmp_path: Path, monke
     monkeypatch.setattr(
         resolver_test_failure, "resolver_serial_rerun", lambda _repo, _ids: RerunResult(passed=True, seconds=40.0)
     )
-    monkeypatch.setattr(review_loop, "run_cmd", lambda args, **_kw: _failed_run(CRASH_OUTPUT))
+    monkeypatch.setattr(review_loop, "run_cmd", lambda args, **_kw: CRASH_RUN)
     tests = ReviewTestRun()
 
     verify_tests = partial(review_loop_verify._run_pre_push_tests, str(tmp_path), 1, review_loop.run_cmd)

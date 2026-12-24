@@ -17,7 +17,11 @@ from sandbox_executor.flow.github.merge import (
 )
 from sandbox_executor.flow.review import local_tests
 from sandbox_executor.flow.review.streaming_consolidation import _create_worktree, _remove_worktree
-from sandbox_executor.flow.stages.stage_test_record import _log_parent_sync_retest, _RetestAttempt
+from sandbox_executor.flow.stages.stage_test_record import (
+    _ParentSyncRetest,
+    _record_parent_sync_retest,
+    _RetestAttempt,
+)
 from sandbox_executor.git import run_git
 from sandbox_executor.redaction import redact_agent_secrets
 
@@ -110,20 +114,22 @@ def _attempt(mode: str, measurement: _Measurement) -> _RetestAttempt:
 
 
 def _measured_in_detached_worktree(
-    repo_dir: str, synced_head: str, request: _TestRequest, attempts: list[_RetestAttempt]
+    repo_dir: str, synced_head: str, request: _TestRequest, attempts: list[_RetestAttempt], running: list[str]
 ) -> tuple[str, _Measurement]:
     with tempfile.TemporaryDirectory(prefix="holon-child-retest-", ignore_cleanup_errors=True) as root:
         worktree = _create_worktree(repo_dir, synced_head, root, "child-retest")
         try:
             run_tests = run_synced_head_tests or local_tests.run_measurement
+            running.append(_TARGETED if request else _FULL)
             measurement = run_tests(worktree, **request)
-            attempts.append(_attempt(_TARGETED if request else _FULL, measurement))
+            attempts.append(_attempt(running.pop(), measurement))
             selected_no_test = measurement.run_error and measurement.rate is None and measurement.exit_code == 0
             if not (request and selected_no_test):
                 return (_TARGETED if request else _FULL), measurement
             # why: a selection that names no test measures nothing on the synced head, so the full suite decides.
+            running.append(_FULL)
             measurement = run_tests(worktree)
-            attempts.append(_attempt(_FULL, measurement))
+            attempts.append(_attempt(running.pop(), measurement))
             return _FULL, measurement
         finally:
             _remove_worktree(repo_dir, worktree)
@@ -132,13 +138,17 @@ def _measured_in_detached_worktree(
 def _retest(repo_dir: str, synced_head: str, request: _TestRequest) -> tuple[str, str | None, list[_RetestAttempt]]:
     head, mode = synced_head[:12], _TARGETED if request else _FULL
     attempts: list[_RetestAttempt] = []
+    running: list[str] = []
     try:
-        mode, measurement = _measured_in_detached_worktree(repo_dir, synced_head, request, attempts)
+        mode, measurement = _measured_in_detached_worktree(repo_dir, synced_head, request, attempts, running)
     except _UNRUNNABLE as exc:
         failure = f"the tests could not run on the synced head {head}: {type(exc).__name__}: {exc}"
-        mode = _FULL if attempts else mode
-        # why: no process reported seconds, and a wall clock here would count the wait for a test slot.
-        attempts.append(_RetestAttempt(_SOURCE_FULL if mode == _FULL else _SOURCE_TARGETED, mode, 0.0, failure))
+        # why: a raise outside a test process (worktree cleanup after the runs) adds no attempt of its own.
+        mode = running[-1] if running else (attempts[-1].mode if attempts else mode)
+        if running or not attempts:
+            # why: no process reported seconds, and a wall clock here would count the wait for a test slot.
+            source = _SOURCE_FULL if mode == _FULL else _SOURCE_TARGETED
+            attempts.append(_RetestAttempt(source, mode, 0.0, failure))
         return mode, failure, attempts
     if measurement.run_error:
         return mode, f"the tests could not run on the synced head {head}: {measurement.run_error}", attempts
@@ -175,7 +185,8 @@ def _sync_and_retest_child(context: FlowContext, payload: dict[str, Any], entry:
     synced_head, parent_tip = synced.target_sha, str(synced.source_sha or "")
     if not _recorded_pass_covers(entry, synced_head, _TARGETED if context.targeted_review_tests else _FULL):
         mode, failure, attempts = _retest(repo_dir, synced_head, _test_request(context, parent_tip, synced_head))
-        _log_parent_sync_retest(context, str(entry.get("slug")), synced_head, attempts)
+        retest = _ParentSyncRetest(str(entry.get("slug")), synced_head, attempts, failure)
+        _record_parent_sync_retest(context, payload, retest)
         if failure:
             return _blocked(entry, plan_branch, gh, failure)
         entry[_PARENT_SYNC_KEY] = {"head": synced_head, "parent_tip": parent_tip, "mode": mode}

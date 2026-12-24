@@ -46,7 +46,7 @@ from sandbox_executor.entrypoint.test_measurement import (
     run_in_process_group,
     run_test_task,
 )
-from sandbox_executor.entrypoint.test_run_entries import printed_test_runs
+from sandbox_executor.entrypoint.test_run_entries import mode_and_seconds, printed_test_runs, run_entry
 from sandbox_executor.env_resolve import env_value
 from sandbox_executor.model_tiers import start_tier, tier_ladder
 
@@ -161,6 +161,7 @@ def run_impacted_precheck(
     touched_paths: Sequence[str],
     session: Callable[[list[str], str, float], subprocess.CompletedProcess[str]] = run_in_process_group,
     timeout: float | None = None,
+    unstarted: list[dict[str, Any]] | None = None,
 ) -> TestMeasurement | None:
     # why: the leaf import stays function-level so importing this module never pulls in the executor package
     from sandbox_executor.entrypoint.executor_impacted_tests import resolve_impacted_tests
@@ -177,19 +178,17 @@ def run_impacted_precheck(
             f"Warning: the impacted-test pre-check could not run: {type(exc).__name__}: {exc}; running the full suite.",
             file=sys.stderr,
         )
+        # why: an attempt that timed out or could not start still cost its seconds, so the summary row lists it.
+        if unstarted is not None:
+            unstarted.append(run_entry("impacted_precheck", TEST_MODE_TARGETED, timed.seconds))
         return None
     measurement = replace(measure_from_result(result), mode=TEST_MODE_TARGETED, seconds=timed.seconds)
-    print(f"Impacted-test pre-check: {_mode_and_seconds(measurement)}; exit code {measurement.exit_code}")
+    print(f"Impacted-test pre-check: {mode_and_seconds(measurement)}; exit code {measurement.exit_code}")
     return measurement
 
 
-def _mode_and_seconds(measurement: TestMeasurement) -> str:
-    seconds = "not measured" if measurement.seconds is None else f"{measurement.seconds:.3f}"
-    return f"test_mode={measurement.mode}; test_seconds={seconds}"
-
-
 def _report_measurement(measurement: TestMeasurement, started: float) -> None:
-    run = f"{_mode_and_seconds(measurement)}; exit code {measurement.exit_code}; {time.monotonic() - started:.1f} s"
+    run = f"{mode_and_seconds(measurement)}; exit code {measurement.exit_code}; {time.monotonic() - started:.1f} s"
     if measurement.rate is None:
         print(f"Test measurement: not measured ({measurement.run_error}); {run}")
     else:

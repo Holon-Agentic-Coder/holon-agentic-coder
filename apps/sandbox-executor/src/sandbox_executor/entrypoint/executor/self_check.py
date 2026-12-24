@@ -20,12 +20,13 @@ from sandbox_executor.entrypoint.executor.self_check_base_tests import (
     readable_text,
 )
 from sandbox_executor.entrypoint.executor.self_check_constructs import (
+    CONSTRUCT_FILE_SUFFIXES,
     FORBIDDEN_CONSTRUCT_CHECK,
     AddedLine,
     SelfCheckHit,
     comment_hits,
     docstring_hits,
-    is_construct_file,
+    is_shell_script,
     selected_constructs,
 )
 from sandbox_executor.entrypoint.executor.self_check_python_constructs import construct_hits
@@ -171,7 +172,11 @@ class _Inspection:
 
     def check_forbidden_constructs(self) -> SelfCheckFindings:
         selection = selected_constructs(self.texts[CONSTRAINTS_FIELD])
-        code_files = [path for path in self.change_set if is_construct_file(self.repo_dir, path)]
+        code_files = [
+            path
+            for path in self.change_set
+            if path.endswith(CONSTRUCT_FILE_SUFFIXES) or is_shell_script(self.repo_dir, path)
+        ]
         if not (selection.tokens or selection.docstrings or selection.comments) or not code_files:
             return SelfCheckFindings()
         diff_text = self.git([*_ADDED_LINES_DIFF, self.plan_tip, "--", *code_files])

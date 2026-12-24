@@ -186,10 +186,6 @@ def is_shell_script(repo_dir: str, path: str) -> bool:
     return SHELL_INTERPRETER.match(first_line) is not None
 
 
-def is_construct_file(repo_dir: str, path: str) -> bool:
-    return path.endswith(CONSTRUCT_FILE_SUFFIXES) or is_shell_script(repo_dir, path)
-
-
 def shell_sleep_hits(shell_lines: Iterable[AddedLine]) -> list[SelfCheckHit]:
     return [
         SelfCheckHit(FORBIDDEN_CONSTRUCT_CHECK, f"{path}:{number}", f"{SLEEPING_CALL} `{SHELL_SLEEP_SPELLING}`")

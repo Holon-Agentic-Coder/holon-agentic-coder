@@ -223,6 +223,19 @@ def test_a_holder_whose_directory_moved_away_still_holds_the_branch(repo: Path, 
     assert "checked out in another worktree" in outcome.message
 
 
+def test_a_holder_with_a_relative_gitdir_entry_resolves_against_its_admin_dir(repo: Path, tmp_path: Path) -> None:
+    checked_git(repo, "checkout", "-q", "--detach", "HEAD")
+    holder = tmp_path / "holder"
+    checked_git(repo, "worktree", "add", "-q", str(holder), BRANCH)
+    admin_dir = Path(checked_git(holder, "rev-parse", "--absolute-git-dir"))
+    (admin_dir / "gitdir").write_text(os.path.relpath(holder / ".git", admin_dir) + "\n", encoding="utf-8")
+
+    holder_path = worktree_holding_branch(str(repo), BRANCH)
+
+    assert holder_path is not None
+    assert os.path.realpath(holder_path) == os.path.realpath(holder)
+
+
 def test_restore_does_not_check_out_a_branch_held_by_another_worktree(repo: Path, tmp_path: Path) -> None:
     resolver = _detached_worktree(repo, tmp_path / "resolver")
     checked_git(resolver, "checkout", "-q", "-b", "scratch")

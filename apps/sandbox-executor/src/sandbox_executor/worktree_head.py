@@ -102,7 +102,7 @@ def _read_admin_file(admin_dir: str, name: str) -> str:
 
 def _linked_worktree_path(admin_dir: str) -> str:
     gitdir = _read_admin_file(admin_dir, "gitdir")
-    return os.path.dirname(gitdir) if gitdir else admin_dir
+    return os.path.dirname(os.path.normpath(os.path.join(admin_dir, gitdir))) if gitdir else admin_dir
 
 
 def _branch_holders(common_dir: str, git: GitRunner) -> list[tuple[str, str]]:

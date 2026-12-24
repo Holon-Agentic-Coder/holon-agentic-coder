@@ -177,3 +177,91 @@ def test_consensus_blockers_prepends_acceptance_blockers_and_keeps_the_old_signa
     assert consensus_blockers(reviewers, None, Adjudication(), acceptance_blockers=("x",)) == ["x"]
     assert consensus_blockers(reviewers, None, Adjudication()) == []
     assert consensus_blockers(reviewers, None, Adjudication(), ()) == []
+
+
+NOTES_FIXED_AND_RERUN = """# Execution Record
+
+## Tests Run
+
+- Step 5, after the fixes,
+  `uv run pytest apps/sandbox-executor/tests/test_example.py`:
+  run 1 `1 failed, 154 passed in 12.30s` (fixed in the test), run 2 `155 passed in 10.00s`.
+- Step 5, complete suite (`uv run task test`), run 1:
+  `2 failed, 20900 passed, 8 skipped in 395.48s`.
+- Step 5, complete suite (`uv run task test`), run 2 on the fixed commit:
+  `20902 passed, 8 skipped in 373.64s`.
+"""
+COMPLETE_PASS = "- complete suite (`uv run task test`):\n  `30 passed in 9.00s`.\n"
+COMPLETE_FAIL = "- complete suite (`uv run task test`):\n  `3 failed, 10 passed in 9.00s`.\n"
+TARGETED_PASS = "- `uv run pytest apps/sandbox-executor/tests/test_example.py`:\n  `12 passed in 1.00s`.\n"
+TARGETED_FAIL = "- `uv run pytest apps/sandbox-executor/tests/test_example.py`:\n  `4 failed, 8 passed in 1.00s`.\n"
+
+
+def test_fixed_and_rerun_failures_give_no_reported_test_failure_blocker():
+    result = evaluate_acceptance_notes(CRITERIA, NOTES_FIXED_AND_RERUN)
+
+    assert not [blocker for blocker in result.blockers if blocker.startswith("reported test failures")]
+    assert result.passed is True
+
+
+def test_fixed_and_rerun_notes_with_clean_reviewers_and_green_ci_approve_the_diff_gate(tmp_path):
+    _write_notes(tmp_path, NOTES_FIXED_AND_RERUN)
+    ctx = _ctx(tmp_path, execution_branch=BRANCH, criteria=list(CRITERIA))
+    reviewers = [clean_reviewer(1), clean_reviewer(2), clean_reviewer(3)]
+
+    assert acceptance_gate_blockers(ctx, str(tmp_path)) == ()
+
+    gates = IterationGates(HEAD, 1, reviewers, len(reviewers), True, [], True, {}, "main", None)
+    record_iteration_gates(ctx, gates, ConsensusVerdict.APPROVED)
+    assert diff_gate_of(ctx).approved is True
+    assert APPROVED_REVIEWERS in ctx.review_state
+    assert not any("Acceptance gate blocker" in line for line in ctx.logs)
+
+
+@pytest.mark.parametrize(
+    "notes, expected",
+    [
+        (COMPLETE_PASS + COMPLETE_FAIL, {"reported test failures: 3 failed"}),
+        (COMPLETE_FAIL + TARGETED_PASS, {"reported test failures: 3 failed"}),
+        (TARGETED_FAIL + COMPLETE_PASS, set()),
+        (TARGETED_PASS + TARGETED_FAIL, {"reported test failures: 4 failed"}),
+        ("Example tests: `1 failed, 154 passed in 12.30s`.\n", {"reported test failures: 1 failed"}),
+        (TARGETED_FAIL + "\nExample tests: `2 failed, 10 passed`.\n", {"reported test failures: 2 failed"}),
+        (TARGETED_FAIL + "\nExample tests: `12 passed, 1 error in 1.00s`.\n", {"reported test failures: 4 failed"}),
+        (TARGETED_FAIL + COMPLETE_FAIL, {"reported test failures: 4 failed", "reported test failures: 3 failed"}),
+    ],
+)
+def test_the_latest_run_of_each_scope_decides_the_reported_test_failures(notes, expected):
+    blockers = evaluate_acceptance_notes(CRITERIA, notes).blockers
+
+    assert {blocker for blocker in blockers if blocker.startswith("reported test failures")} == expected
+
+
+@pytest.mark.parametrize(
+    "marker",
+    ["UV RUN TASK TEST", "`uv run pytest`", "Complete suite", "FULL SUITE", "complete test suite", "Full Test Suite"],
+)
+def test_each_complete_suite_marker_lets_a_passing_run_clear_a_complete_suite_failure(marker):
+    notes = f"- {marker}:\n  `2 failed, 40 passed`.\n\nRe-run of the {marker}: `42 passed in 5.00s`.\n"
+
+    assert evaluate_acceptance_notes(CRITERIA, notes).passed is True
+
+
+def test_a_table_row_is_its_own_block():
+    notes = (
+        "| scope | result |\n| --- | --- |\n"
+        "| full suite | 2 failed, 48 passed |\n| full suite | 0 failed, 50 passed |\n"
+        "| example tests | 7 passed |\n"
+    )
+
+    assert evaluate_acceptance_notes(CRITERIA, notes).passed is True
+
+
+@pytest.mark.parametrize(
+    "targeted_marker",
+    ["`uv run task test-unit`", "`uv run pytest tests/x.py`"],
+)
+def test_a_passing_targeted_run_never_clears_a_complete_suite_failure(targeted_marker):
+    notes = f"{COMPLETE_FAIL}- {targeted_marker}:\n  `50 passed in 3.00s`.\n"
+
+    assert evaluate_acceptance_notes(CRITERIA, notes).blockers == ("reported test failures: 3 failed",)

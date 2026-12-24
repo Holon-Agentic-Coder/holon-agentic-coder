@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -390,6 +390,54 @@ def test_two_named_modules_are_capped_independently(tmp_path: Path) -> None:
         *(InferredFile(test, _CAPPED_RANKED_REASON) for test in _FIRST_EIGHT_RANKED_TESTS),
         *(InferredFile(test, crowded_reason) for test in crowded_tests[:8]),
     ]
+
+
+_TEST_CHANGE_BANS = [
+    "no test files change",
+    "no tests change",
+    "no changes to tests",
+    "tests are unchanged",
+    "tests stay unchanged",
+    "do not change tests",
+    "without changing tests",
+]
+_SENTENCES_AROUND_A_BAN = ["{ban}", "{ban}.", "The flag is renamed and {ban}", "The flag is renamed ({ban})"]
+
+
+@pytest.mark.parametrize("ban", _TEST_CHANGE_BANS)
+@pytest.mark.parametrize("sentence", _SENTENCES_AROUND_A_BAN)
+@pytest.mark.parametrize("letter_case", [str.lower, str.upper, str.title])
+def test_a_criterion_that_only_forbids_test_changes_adds_nothing(
+    tmp_path: Path, ban: str, sentence: str, letter_case: Callable[[str], str]
+) -> None:
+    criterion = sentence.format(ban=letter_case(ban))
+    assert _scoped(tmp_path, [_COVERED, _LONELY], criteria=[criterion]) == []
+
+
+def test_a_ban_with_any_whitespace_between_its_words_adds_nothing(tmp_path: Path) -> None:
+    criteria = ["No  tests\tchange", "Tests stay\nunchanged."]
+    assert _scoped(tmp_path, [_COVERED, _LONELY], criteria=criteria) == []
+
+
+@pytest.mark.parametrize(
+    "criteria",
+    [
+        pytest.param(["no tests changed"], id="longer-last-word"),
+        pytest.param(["don't change tests"], id="contraction"),
+        pytest.param(["never change tests"], id="another-negation"),
+        pytest.param(["the piano tests change"], id="word-ending-in-the-first-word"),
+        pytest.param(["do not change tests/test_lonely.py"], id="ban-running-into-a-test-path"),
+        pytest.param(["project/tests are unchanged"], id="ban-starting-inside-a-path"),
+        pytest.param(["no tests change-over"], id="ban-running-into-a-hyphenated-word"),
+        pytest.param(["No tests change", "A test covers the flag"], id="second-criterion-asks"),
+        pytest.param(["No tests change, but a new test covers the flag"], id="ban-and-ask-in-one-criterion"),
+        pytest.param(["No tests change except tests/test_lonely.py"], id="ban-except-a-named-test-file"),
+    ],
+)
+def test_a_near_miss_of_a_ban_or_a_further_ask_for_tests_still_adds_the_entry(
+    tmp_path: Path, criteria: list[str]
+) -> None:
+    assert _scoped(tmp_path, [_LONELY], criteria=criteria) == [_NEW_LONELY_ENTRY]
 
 
 _TESTS_CARD_CRITERION = "Tests cover both modules"

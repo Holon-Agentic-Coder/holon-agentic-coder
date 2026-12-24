@@ -19,6 +19,19 @@ _TESTS_DIRECTORY_START = re.compile(rf"(?<![\w.-]){_TESTS_DIRECTORY}/")
 _PYTHON_FILE_END = re.compile(r"\.py(?!\w|\.\w)")
 # why: a tests word inside any other path or file name names a file and does not ask for tests
 _FILE_NAMING_MARK = re.compile(r"\.\w|/(?!\w)")
+_TEST_CHANGE_BANS = (
+    "no test files change",
+    "no tests change",
+    "no changes to tests",
+    "tests are unchanged",
+    "tests stay unchanged",
+    "do not change tests",
+    "without changing tests",
+)
+_ANY_TEST_CHANGE_BAN = "|".join(r"\s+".join(ban.split()) for ban in _TEST_CHANGE_BANS)
+# why: a ban on test changes holds a tests word and asks for no test file; the set is closed, so no negation is guessed
+# why: a phrasing that runs into a path or a longer word is part of that name and bans nothing
+_TEST_CHANGE_BAN = re.compile(rf"(?<![\w./\\-])(?:{_ANY_TEST_CHANGE_BAN})(?![\w/\\-]|\.\w)", re.IGNORECASE)
 _MOST_TEST_FILES_SCOPED_PER_MODULE = 8
 _RANKING_RULE = (
     "ranked by test files named after the module first, "
@@ -33,7 +46,7 @@ def _names_test_file(token: str) -> bool:
 
 def _asks_for_tests(criterion: str) -> bool:
     # why: each token is searched a fixed number of times, so a long criterion without whitespace stays linear to read
-    tokens = _PATH_TOKEN.findall(criterion)
+    tokens = _PATH_TOKEN.findall(_TEST_CHANGE_BAN.sub(" ", criterion))
     prose_tokens = (token for token in tokens if not _FILE_NAMING_MARK.search(token))
     return any(map(_names_test_file, tokens)) or any(map(_TESTS_WORD.search, prose_tokens))
 

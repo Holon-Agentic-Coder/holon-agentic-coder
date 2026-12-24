@@ -48,8 +48,8 @@ _WRAPPER_BOOLEAN_FLAGS = {
 _Verdict = Callable[[list[str], str | None], str | None]
 _ROLES = {program: role for role, programs in _ROLE_PROGRAMS.items() for program in programs}
 _RUN_LAUNCHERS = frozenset({"uv", "pipx", "coverage"}) | _SCRIPT_LAUNCHERS
-# why: a reserved word (if, do, {, !) opens a compound command, so the program is the word after it.
-_RESERVED_WORDS = frozenset({"if", "then", "elif", "else", "do", "while", "until", "!", "{"})
+# why: a reserved word (if, do, {, !) opens a compound command and function or coproc may take a NAME before it.
+_RESERVED_WORDS = frozenset({"if", "then", "elif", "else", "do", "while", "until", "!", "{", "function", "coproc"})
 _FIND_EXEC = frozenset({"-exec", "-execdir", "-ok", "-okdir"})
 _INFO_FLAGS = frozenset({"-h", "--help", "-V", "-VV", "--version"})
 _SHELL_LONG_OPTIONS = "--rcfile= --init-file= --norc --noprofile --login --posix --verbose --noediting --restricted"
@@ -154,7 +154,7 @@ def _next_program(tokens: list[str], start: int, boolean_flags: frozenset[str] =
 
 def _skippable(token: str, previous: str, boolean_flags: frozenset[str] = frozenset()) -> bool:
     option_value = previous not in boolean_flags and bool(_VALUE_OPTION_RE.match(previous))
-    words = token.startswith("-") or option_value or token in _RESERVED_WORDS
+    words = token.startswith("-") or option_value or token in _RESERVED_WORDS or previous in ("function", "coproc")
     return words or bool(_ASSIGNMENT_RE.match(token) or _DURATION_RE.match(token))
 
 

@@ -668,6 +668,41 @@ def test_test_file_not_naming_the_changed_script_is_not_run(script_repo: PlanTip
     assert base_tests.tests_naming_files(str(script_repo.root), [CHECK_SCRIPT], script_repo.git) == [SCRIPT_TEST]
 
 
+def test_test_file_naming_a_dot_prefixed_file_is_found(script_repo: PlanTipRepo) -> None:
+    script_repo.write("tests/test_formatting.py", "CONFIG = '.prettierrc.json'\n")
+    script_repo.commit_as_plan_tip()
+
+    found = base_tests.tests_naming_files(str(script_repo.root), [".prettierrc.json"], script_repo.git)
+
+    assert found == ["tests/test_formatting.py"]
+    assert base_tests.tests_naming_files(str(script_repo.root), ["prettierrc.json"], script_repo.git) == []
+
+
+def test_case_failing_at_the_plan_tip_under_a_rootdir_relative_id_is_not_changed(
+    plan_tip_run: PlanTipRunFake,
+) -> None:
+    plan_tip_run.result = RerunResult(passed=False, failing_ids=(f"sandbox/{ACCEPTS_CASE}",), exit_code=1)
+    comparison = plan_tip_check.PlanTipComparison("/worktree", "a" * 40, SessionFake(), deadline=float("inf"))
+
+    verdicts = comparison.changed_against_plan_tip((ACCEPTS_CASE, REFUSES_CASE))
+
+    assert verdicts == plan_tip_check.PlanTipVerdicts((REFUSES_CASE,))
+
+
+def test_one_by_one_plan_tip_runs_stop_at_the_deadline_and_leave_the_rest_uncomparable(
+    plan_tip_run: PlanTipRunFake,
+) -> None:
+    plan_tip_run.result = NOT_FOUND_AT_PLAN_TIP
+    plan_tip_run.by_ids = {(ACCEPTS_CASE,): PASSING_AT_PLAN_TIP}
+    readings = iter([1000.0, 1100.0])
+    comparison = plan_tip_check.PlanTipComparison("/worktree", "a" * 40, SessionFake(), 1100.0, lambda: next(readings))
+
+    verdicts = comparison.changed_against_plan_tip((ACCEPTS_CASE, NEW_CASE, REFUSES_CASE))
+
+    assert verdicts == plan_tip_check.PlanTipVerdicts((ACCEPTS_CASE,), (NEW_CASE, REFUSES_CASE))
+    assert plan_tip_run.received_ids == [(ACCEPTS_CASE, NEW_CASE, REFUSES_CASE), (ACCEPTS_CASE,)]
+
+
 def test_collected_ids_keep_the_run_file_ids_rebased_onto_the_run_path(tmp_path: Path) -> None:
     (tmp_path / "tests").mkdir()
     (tmp_path / IMPORTER_FILE).write_text(IMPORTER_TEST, encoding="utf-8")

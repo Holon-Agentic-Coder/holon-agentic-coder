@@ -153,16 +153,26 @@ class PlanTipComparison:
         if not result.ran:
             return PlanTipVerdicts(original_ids)
         if absent_at_plan_tip(result):
-            return compared_one_by_one(original_ids, plan_tip_run)
+            return compared_one_by_one(original_ids, plan_tip_run, self.out_of_time)
         if errored_for_the_whole_file(result):
             return PlanTipVerdicts()
-        return PlanTipVerdicts(tuple(case for case in original_ids if not named_by(case, result.failing_ids)))
+        # why: pytest reports ids relative to its rootdir, which can differ from the worktree-relative case ids.
+        failing_at_plan_tip = rebased_onto(result.failing_ids, original_ids)
+        return PlanTipVerdicts(tuple(case for case in original_ids if not named_by(case, failing_at_plan_tip)))
+
+    def out_of_time(self) -> bool:
+        return self.deadline - self.clock() <= 0
 
 
-def compared_one_by_one(original_ids: tuple[str, ...], plan_tip_run: BaseRerun) -> PlanTipVerdicts:
+def compared_one_by_one(
+    original_ids: tuple[str, ...], plan_tip_run: BaseRerun, out_of_time: Callable[[], bool]
+) -> PlanTipVerdicts:
     changed: list[str] = []
     uncomparable: list[str] = []
-    for case in original_ids:
+    for index, case in enumerate(original_ids):
+        if out_of_time():
+            # why: each run extracts a whole plan tip snapshot first, so the budget is checked before it starts.
+            return PlanTipVerdicts(tuple(changed), (*uncomparable, *original_ids[index:]))
         result = plan_tip_run((case,))
         if result.ran and absent_at_plan_tip(result):
             uncomparable.append(case)

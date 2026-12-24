@@ -120,7 +120,7 @@ def tests_naming_files(worktree: str, named_sources: Iterable[str], git: GitRunn
     file_names = sorted({os.path.basename(path) for path in named_sources})
     if not file_names:
         return []
-    whole_name = re.compile(r"\b(?:" + "|".join(re.escape(name) for name in file_names) + r")\b")
+    whole_name = re.compile(r"(?<![\w.])(?:" + "|".join(re.escape(name) for name in file_names) + r")(?!\w)")
     test_modules = (path for path in git(list(_TRACKED_LISTING)).split("\0") if path and _is_test_module(path))
     return [path for path in test_modules if whole_name.search(readable_text(worktree, path))]
 

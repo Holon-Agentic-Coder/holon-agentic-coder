@@ -220,7 +220,13 @@ ROW_KEYS = [
     "elapsed_seconds",
     "budget_seconds",
 ]
-SUCCESS_ROW_KEYS = [*ROW_KEYS, "self_check_hits_found", "self_check_hits_remaining", "self_check_seconds"]
+SUCCESS_ROW_KEYS = [
+    *ROW_KEYS,
+    "self_check_hits_found",
+    "self_check_hits_remaining",
+    "self_check_seconds",
+    "self_check_errors",
+]
 
 
 def test_success_run_pins_the_row_messages_commit_and_exit(tmp_path: Path) -> None:
@@ -312,6 +318,7 @@ SUCCESS_ROW = {
     "self_check_hits_found": 0,
     "self_check_hits_remaining": 0,
     "self_check_seconds": "<self-check seconds>",
+    "self_check_errors": 0,
 }
 
 SALVAGE_ROW = {

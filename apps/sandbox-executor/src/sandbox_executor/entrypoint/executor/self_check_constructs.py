@@ -9,6 +9,7 @@ from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 
 from sandbox_executor.entrypoint.executor.self_check_base_tests import CODE_FILE_SUFFIX, readable_text
+from sandbox_executor.entrypoint.executor.self_check_constraint_wording import negated_subject_classes
 
 AddedLine = tuple[str, int, str]
 
@@ -65,6 +66,18 @@ COMMENT_PHRASES: tuple[str, ...] = (
     "docstrings or comments",
     "only allowed comment",
 )
+
+SUBJECT_WORD_CLASSES: dict[str, str] = {
+    **dict.fromkeys(("sleep", "sleeps", "sleeping"), SLEEPING_CALL),
+    **dict.fromkeys(("environment", "env"), ENVIRONMENT_READ),
+    **dict.fromkeys(("exception", "exceptions"), BROAD_HANDLER),
+    **dict.fromkeys(("comment", "comments"), COMMENT),
+    **dict.fromkeys(("docstring", "docstrings"), DOCSTRING),
+    "shell": SHELL_EXECUTION,
+    **dict.fromkeys(("suppression", "suppressions"), SUPPRESSION_MARKER),
+}
+HANDLING_WORDS = frozenset({"catch", "catches", "catching", "caught", "handler", "handlers", "handle", "handles"})
+SUBJECT_CONTEXTS: dict[str, frozenset[str]] = dict.fromkeys(("exception", "exceptions"), HANDLING_WORDS)
 
 _DOCSTRING_OWNERS = (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)
 
@@ -137,7 +150,7 @@ def phrase_selected_classes(constraints: Iterable[str]) -> set[str]:
     }
     if any(phrase in text for phrase in COMMENT_PHRASES for text in folded):
         classes.add(COMMENT)
-    return classes
+    return classes | negated_subject_classes(folded, SUBJECT_WORD_CLASSES, SUBJECT_CONTEXTS)
 
 
 def selected_constructs(constraints: Iterable[str]) -> SelectedConstructs:

@@ -97,16 +97,13 @@ def _branch_pairs(node: ast.AST) -> Iterator[tuple[ast.expr, ast.expr]]:
             yield right, left
 
 
-def _module_and_class_statements(tree: ast.Module) -> Iterator[ast.stmt]:
-    for stmt in tree.body:
-        yield stmt
-        if isinstance(stmt, ast.ClassDef):
-            yield from stmt.body
+def _all_statements(tree: ast.Module) -> Iterator[ast.stmt]:
+    return (node for node in ast.walk(tree) if isinstance(node, ast.stmt))
 
 
 def _own_runner_constants(tree: ast.Module) -> set[str]:
     names: set[str] = set()
-    for stmt in _module_and_class_statements(tree):
+    for stmt in _all_statements(tree):
         targets = stmt.targets if isinstance(stmt, ast.Assign) else [getattr(stmt, "target", None)]
         value = getattr(stmt, "value", None)
         if (
@@ -136,7 +133,7 @@ def _runner_constants(trees: Mapping[str, ast.Module]) -> dict[str, set[str]]:
         changed = False
         for label, tree in trees.items():
             own = by_module[_module_name(label)]
-            statements = _module_and_class_statements(tree)
+            statements = _all_statements(tree)
             found = set().union(*(_constant_bindings(stmt, by_module, own) for stmt in statements))
             changed = changed or not found <= own
             own |= found
@@ -353,6 +350,9 @@ _HELPERS = "def same(agent, wanted):\n    return agent == wanted\ndef echo(agent
         ("comparison", (_CLAUDE, f"{_IMPORT_M0}if agent == m0.CLAUDE: pass")),
         ("comparison", (f"{_CLAUDE}\nKIND: str = CLAUDE\nif agent == KIND: pass",)),
         ("comparison", (_CLASS_CONSTANT,)),
+        ("comparison", ('def f(agent):\n    wanted = "claude"\n    return agent == wanted',)),
+        ("comparison", ('if ready:\n    WANTED = "codex"\nif agent == WANTED: pass',)),
+        ("comparison", ('try:\n    WANTED = "pi"\nexcept ImportError:\n    pass\nif agent == WANTED: pass',)),
         ("comparison", (f"credential_kind = normalize_agent_id(agent_id)\n{_IS_KIND_CLAUDE}",)),
         ("comparison", (f"def f(agent_id):\n    credential_kind = agent_id\n    {_IS_KIND_CLAUDE}",)),
         ("comparison", (f"def f(credential_kind):\n    credential_kind = agent\n    {_IS_KIND_CLAUDE}",)),

@@ -1,21 +1,45 @@
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Mapping
-from typing import Any
+import contextlib
+from collections.abc import Callable, Generator, Iterable, Mapping
+from typing import Any, Protocol, runtime_checkable
 
 from sandbox_executor.flow.context import FlowContext
+from sandbox_executor.flow.review import records
 from sandbox_executor.flow.review.head_test_evidence import (
     TEST_SOURCE_CI_HEAD,
     TEST_SOURCE_REVIEW_LOCAL,
     TEST_SOURCE_STAGE_3,
     _LocalTestOutcome,
 )
+from sandbox_executor.flow.review.test_run_record import (
+    _SOURCE_TEST_GATE,
+    _counts_measurement_once,
+    _is_counted_measurement,
+    _IterationLedger,
+    _note_reported_test_runs,
+    _note_test_run,
+    _open_window,
+    _recording_test_runs,
+    _run_ledger_fields,
+    _started_test_run,
+)
 from sandbox_executor.flow.test_evidence import _TEST_MODES, _recorded_test_mode, _recorded_test_seconds
+from sandbox_executor.resolver_result import TEST_RUNS_KEY
 
 _TARGETED, _FULL = _TEST_MODES
 
 _TargetedRequest = dict[str, tuple[list[str], list[str]]]
 _ChangedPathsSince = Callable[[str, str], Iterable[str] | None]
+
+
+class _GatedIterationLedger(_IterationLedger, Protocol):
+    test_gate: Any
+
+
+@runtime_checkable
+class _RunReportingGate(Protocol):
+    def started_runs(self) -> tuple[tuple[_LocalTestOutcome, ...], tuple[Any, ...]]: ...
 
 
 def _review_test_request(
@@ -64,18 +88,71 @@ def _attach_test_run(
 ) -> None:
     source, head = ci_status["test_source"], ci_status["test_head_sha"]
     ci_status["test_mode"] = _evidence_test_mode(context, source, stage_3, cache.get(head))
-    # why: evidence taken from CI, Stage 3 or the resolver started no test run in this stage, so it costs no seconds.
+    # why: evidence taken from CI, from Stage 3 or on the resolver's word started no test run when it was read, so
+    # why: it costs no seconds; the run the gate starts before it accepts the resolver's evidence is recorded by the
+    # why: iteration in which it started.
     started = _started_run(cache, head) if source == TEST_SOURCE_REVIEW_LOCAL else None
-    ci_status["test_seconds"] = round(started.measurement.seconds or 0.0, 3) if started is not None else 0.0
+    seconds = 0.0
+    # why: a later iteration that rests on the cached result of an earlier one started no run of its own.
+    if started is not None and _counts_measurement_once(context, started):
+        seconds = round(started.measurement.seconds or 0.0, 3)
+    ci_status["test_seconds"] = seconds
+    if seconds > 0:
+        _note_test_run(context, _started_test_run(_SOURCE_TEST_GATE, ci_status, covered_by_action_row=True))
+
+
+def _record_iteration_row(rt: _IterationLedger, row: dict[str, Any]) -> None:
+    stored = records.record_review_action(rt.context, rt.exec_file, row)
+    window = _open_window(rt.context)
+    # why: only a row that reached the ledger can stand for the test run of its iteration.
+    if stored is not None and window is not None:
+        window.iteration_row_run = {key: row[key] for key in ("test_mode", "test_seconds") if key in row}
+
+
+def _note_gate_rerun_entries(context: FlowContext, loop_outcomes: Iterable[Any]) -> None:
+    for outcome in loop_outcomes:
+        # why: the first window that sees a failure loop's outcome owns its re-runs; a cached head adds nothing later.
+        if _counts_measurement_once(context, outcome):
+            _note_reported_test_runs(context, _SOURCE_TEST_GATE, {TEST_RUNS_KEY: outcome.test_runs})
+
+
+def _note_unread_gate_runs(context: FlowContext, test_gate: object) -> None:
+    # why: a stand-in gate that reports no runs started none, so there is nothing to look through.
+    if not isinstance(test_gate, _RunReportingGate):
+        return
+    measured_runs, loop_outcomes = test_gate.started_runs()
+    _note_gate_rerun_entries(context, loop_outcomes)
+    for measured in measured_runs:
+        # why: the gate measures a head itself before it accepts the resolver's evidence for it; no evidence read
+        # why: counts that run when its check fails or no iteration follows, so the iteration in which it started
+        # why: records it and a later iteration that rests on its result adds nothing.
+        if _is_counted_measurement(context, measured) or not _counts_measurement_once(context, measured):
+            continue
+        mode = _recorded_test_mode(measured.measurement.mode) or _FULL
+        seconds = measured.measurement.seconds or 0.0
+        if seconds > 0:
+            _note_test_run(context, _started_test_run(_SOURCE_TEST_GATE, {"test_mode": mode, "test_seconds": seconds}))
+
+
+@contextlib.contextmanager
+def _recording_gate_runs(rt: _GatedIterationLedger, iteration: int) -> Generator[None]:
+    with _recording_test_runs(rt, iteration):
+        try:
+            yield
+        finally:
+            _note_unread_gate_runs(rt.context, rt.test_gate)
 
 
 def _iteration_test_run(ci_status: Mapping[str, Any]) -> dict[str, Any]:
-    # why: the key list of a full-suite iteration row is pinned to its historical shape, so only a targeted
-    # why: iteration adds the two fields; a row without them reads as a full-suite iteration.
-    if _recorded_test_mode(ci_status.get("test_mode")) != _TARGETED:
+    mode = _recorded_test_mode(ci_status.get("test_mode"))
+    seconds = _recorded_test_seconds(ci_status.get("test_seconds")) or 0.0
+    if mode == _TARGETED:
+        return {"test_mode": _TARGETED, "test_seconds": seconds}
+    # why: a full-suite iteration that started no run keeps its historical key list, which readers outside this
+    # why: module pin; a row without the two fields reads as "no run started here".
+    if mode is None or seconds <= 0:
         return {}
-    seconds = _recorded_test_seconds(ci_status.get("test_seconds"))
-    return {"test_mode": _TARGETED, "test_seconds": 0.0 if seconds is None else seconds}
+    return _run_ledger_fields(_started_test_run(_SOURCE_TEST_GATE, ci_status))
 
 
 def _resolver_test_summary(
@@ -84,12 +161,8 @@ def _resolver_test_summary(
     mode = _recorded_test_mode(test_run.get("test_mode"))
     if mode != _TARGETED:
         return test_summary
-    seconds = _recorded_test_seconds(test_run.get("test_seconds"))
     reason = test_run.get("test_run_error")
     if not (isinstance(reason, str) and reason):
-        # why: a targeted pass that stopped before its tests (lint failure, resolver error) records no seconds.
-        if seconds is not None:
-            context.log(f"[Review Loop] Resolver iteration {iteration} ran the targeted tests only ({seconds:.1f}s).")
         return test_summary
     context.log(f"[Review Loop] Resolver iteration {iteration} tests not measured: {reason}.")
     # why: reuse of a resolver-verified head needs a test summary, so an unmeasured targeted run never counts as a pass.

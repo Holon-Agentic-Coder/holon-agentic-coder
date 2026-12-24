@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextvars
 import logging
 import subprocess
 import sys
@@ -19,6 +20,7 @@ from sandbox_executor.flow.review.approval_coverage import (
     SAME_HEAD,
     approval_covers,
 )
+from sandbox_executor.github_rate_limit_wait import watcher_wait_scope
 
 logger = logging.getLogger(__name__)
 
@@ -247,18 +249,22 @@ class _PrWatchContext:
         self._watcher: threading.Thread | None = None
 
     def _poll_loop(self) -> None:
-        while not self._stop_event.wait(self._poll_seconds):
-            state = _safe_pr_state(self._state_reader, self._repo_dir, self._branch)
-            if state in _STOP_STATES:
-                self._coordinator.trigger(state)
-                self._stop_event.set()
-                return
+        with watcher_wait_scope(self._stop_event):
+            while not self._stop_event.wait(self._poll_seconds):
+                state = _safe_pr_state(self._state_reader, self._repo_dir, self._branch)
+                if state in _STOP_STATES:
+                    self._coordinator.trigger(state)
+                    self._stop_event.set()
+                    return
 
     def __enter__(self) -> threading.Event:
         initial_state = _safe_pr_state(self._state_reader, self._repo_dir, self._branch)
         if initial_state in _STOP_STATES:
             raise PrMergeStopped(self._coordinator.trigger(initial_state))
-        self._watcher = threading.Thread(target=self._poll_loop, name=f"holon-pr-watch-{self._branch}", daemon=True)
+        started_context = contextvars.copy_context()
+        self._watcher = threading.Thread(
+            target=started_context.run, args=(self._poll_loop,), name=f"holon-pr-watch-{self._branch}", daemon=True
+        )
         self._watcher.start()
         return self._stop_event
 

@@ -19,6 +19,9 @@ from sandbox_executor.orchestration.slot_resume_records import (
     recorded_checkpoint_intent,
     update_resume_records,
 )
+from sandbox_executor.orchestration.slot_resume_records import SLOT_RESUMES_FILE as SLOT_RESUMES_FILE
+from sandbox_executor.orchestration.slot_resume_records import ResumeRecordsUnreadable as ResumeRecordsUnreadable
+from sandbox_executor.orchestration.slot_resume_records import write_resume_records as write_resume_records
 from sandbox_executor.orchestration.slot_status import WaitingEntry
 from sandbox_executor.orchestration.work_queue import RESUME_PICK_CLASS, WorkEntry
 

@@ -39,7 +39,6 @@ from sandbox_executor.orchestration.slot_resume_parking import (
 )
 from sandbox_executor.orchestration.slot_resume_records import (
     SLOT_RESUMES_FILE,
-    ResumeRecord,
     ResumeRecordsUnreadable,
     checkpoint_lacks_drafted_intent,
     read_resume_records,
@@ -172,7 +171,12 @@ class CardFlowLauncher(SubprocessLauncher):
         return LaunchedChild(poll=child.poll)
 
     def existing_flow(
-        self, entry: WorkEntry, launch_rows: Sequence[Mapping[str, Any]], earlier: ResumeRecord | None
+        self,
+        entry: WorkEntry,
+        launch_rows: Sequence[Mapping[str, Any]],
+        has_record: bool,
+        *,
+        set_aside: frozenset[str] = frozenset(),
     ) -> CardFlowEvidence:
         drafted_intent = _read_intent(self._intent_files(entry)[0]) or {}
         target_branch = drafted_intent.get("target_branch") or _ENGINE_DEFAULT_TARGET_BRANCH
@@ -181,8 +185,9 @@ class CardFlowLauncher(SubprocessLauncher):
             self._target.flow_state_dir,
             self._target.worktree,
             lambda slug: self._target.state_path_of({"slug": slug, "target_branch": target_branch}),
+            set_aside,
         )
-        return card_flow_evidence(entry.entry_id, places, launch_rows, drafted_intent.get("slug"), earlier)
+        return card_flow_evidence(entry.entry_id, places, launch_rows, drafted_intent.get("slug"), has_record)
 
     def hold_fingerprint(self, entry: WorkEntry, card_payload: Mapping[str, object] | None) -> str:
         card_body = card_payload.get("body", "") if card_payload is not None else None

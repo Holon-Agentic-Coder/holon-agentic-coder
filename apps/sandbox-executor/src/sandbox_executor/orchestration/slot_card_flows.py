@@ -68,13 +68,20 @@ class CardFlowPlaces:
     launch_intents_dir: Path
     flow_state_dir: Path
     repo_dir: Path
-    state_path_of: Callable[[str], Path]
+    state_path_of: Callable[[str], Path] | None = None
+    # why: a branch a release set aside is no longer evidence of this card's flow
+    set_aside_branches: frozenset[str] = frozenset()
 
 
 @runtime_checkable
 class CardFlowFinder(Protocol):
     def existing_flow(
-        self, entry: WorkEntry, launch_rows: Sequence[Mapping[str, Any]], earlier: ResumeRecord | None
+        self,
+        entry: WorkEntry,
+        launch_rows: Sequence[Mapping[str, Any]],
+        has_record: bool,
+        *,
+        set_aside: frozenset[str] = frozenset(),
     ) -> CardFlowEvidence: ...
 
     def hold_fingerprint(self, entry: WorkEntry, card_payload: Mapping[str, object] | None) -> str: ...
@@ -128,7 +135,10 @@ def state_paths_for(places: CardFlowPlaces, slugs: Iterable[str]) -> tuple[tuple
     configured_then_launched = (
         (slug, state_path)
         for slug in slugs
-        for state_path in (slot_state_path(places.flow_state_dir, slug), places.state_path_of(slug))
+        for state_path in (
+            slot_state_path(places.flow_state_dir, slug),
+            *((places.state_path_of(slug),) if places.state_path_of is not None else ()),
+        )
     )
     return tuple(dict.fromkeys(configured_then_launched))
 
@@ -192,17 +202,16 @@ def card_flow_evidence(
     places: CardFlowPlaces,
     launch_rows: Sequence[Mapping[str, Any]],
     drafted_slug: object,
-    earlier: ResumeRecord | None,
+    has_record: bool,
 ) -> CardFlowEvidence:
     copy_slugs = sorted(copy.stem for copy in places.launch_intents_dir.glob(f"*-c{glob.escape(card_id)}.json"))
     slugs = candidate_slugs(card_id, copy_slugs, launch_rows, drafted_slug)
     slot_id = slot_of(card_id, launch_rows, copy_slugs)
     launch_copy = places.launch_intents_dir / f"{card_flow_slug(slot_id, card_id)}.json" if slot_id else None
-    set_aside = earlier.set_aside_branches if earlier is not None else ()
-    branches, unreadable = flow_branches(places.repo_dir, slugs, card_id, set_aside)
+    branches, unreadable = flow_branches(places.repo_dir, slugs, card_id, places.set_aside_branches)
     slug_state_paths = state_paths_for(places, slugs)
     # why: every launch from this orchestrator leaves a state file, so only a card it already tracks reads one
-    state_files = dict.fromkeys(path for _, path in slug_state_paths if earlier is not None and path.is_file())
+    state_files = dict.fromkeys(path for _, path in slug_state_paths if has_record and path.is_file())
     return CardFlowEvidence(
         checkpoint=find_checkpoint(slug_state_paths),
         branches=branches,

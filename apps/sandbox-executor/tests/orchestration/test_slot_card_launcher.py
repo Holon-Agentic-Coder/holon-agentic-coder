@@ -567,7 +567,7 @@ def test_the_launcher_finds_the_flow_branches_of_its_card_in_the_target_worktree
         checked_git(worktree, "update-ref", branch, "HEAD")
     launcher = _launcher(tmp_path, _Spawn())
     assert isinstance(launcher, CardFlowFinder)
-    evidence = launcher.existing_flow(_ENTRY, [], earlier=None)
+    evidence = launcher.existing_flow(_ENTRY, [], has_record=False)
     assert (evidence.branches, evidence.checkpoint, evidence.found) == (flow_branches, None, True)
     fingerprint = launcher.hold_fingerprint(_ENTRY, {"body": "card body"})
     assert fingerprint != launcher.hold_fingerprint(_ENTRY, {"body": "amended body"})

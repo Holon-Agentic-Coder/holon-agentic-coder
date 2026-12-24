@@ -6,7 +6,6 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
-from unittest.mock import Mock
 
 import pytest
 from sandbox_executor.entrypoint.targeted_test_mode import NO_TARGETED_TESTS_REASON, NOT_MEASURED
@@ -672,7 +671,11 @@ def test_c4_x1_a_failing_retest_commits_its_row_before_the_sync_is_blocked(ready
 def test_a_cleanup_that_raises_after_a_passing_targeted_run_adds_no_attempt_of_its_own(ready, monkeypatch):
     ready.context.targeted_review_tests = True
     ready.reviews.synced_tests.outcomes.append(TestMeasurement(1.0, 3, 0, 0, 0, None, "", mode="targeted", seconds=2.5))
-    monkeypatch.setattr(child_parent_sync, "_remove_worktree", Mock(side_effect=OSError("busy")))
+
+    def busy_cleanup(*_args: Any, **_kwargs: Any) -> None:
+        raise OSError("busy")
+
+    monkeypatch.setattr(child_parent_sync, "_remove_worktree", busy_cleanup)
 
     gate = _sync_and_retest_child(ready.context, PAYLOAD, ready.entry)
 

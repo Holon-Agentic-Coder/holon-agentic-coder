@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import contextlib
 from collections.abc import Callable, Generator, Iterable, Mapping
-from typing import Any, Protocol
+from typing import Any, Protocol, runtime_checkable
 
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.review import records
@@ -35,6 +35,11 @@ _ChangedPathsSince = Callable[[str, str], Iterable[str] | None]
 
 class _GatedIterationLedger(_IterationLedger, Protocol):
     test_gate: Any
+
+
+@runtime_checkable
+class _RunReportingGate(Protocol):
+    def started_runs(self) -> tuple[tuple[_LocalTestOutcome, ...], tuple[Any, ...]]: ...
 
 
 def _review_test_request(
@@ -104,19 +109,20 @@ def _record_iteration_row(rt: _IterationLedger, row: dict[str, Any]) -> None:
         window.iteration_row_run = {key: row[key] for key in ("test_mode", "test_seconds") if key in row}
 
 
-def _note_gate_rerun_entries(context: FlowContext, loop_outcomes: object) -> None:
-    for outcome in list(loop_outcomes.values()) if isinstance(loop_outcomes, dict) else []:
+def _note_gate_rerun_entries(context: FlowContext, loop_outcomes: Iterable[Any]) -> None:
+    for outcome in loop_outcomes:
         # why: the first window that sees a failure loop's outcome owns its re-runs; a cached head adds nothing later.
         if _counts_measurement_once(context, outcome):
-            _note_reported_test_runs(context, _SOURCE_TEST_GATE, {TEST_RUNS_KEY: getattr(outcome, "test_runs", None)})
+            _note_reported_test_runs(context, _SOURCE_TEST_GATE, {TEST_RUNS_KEY: outcome.test_runs})
 
 
 def _note_unread_gate_runs(context: FlowContext, test_gate: object) -> None:
-    tester = getattr(test_gate, "_tester", None)
-    _note_gate_rerun_entries(context, getattr(tester, "loop_outcomes", None))
-    # why: a stand-in gate without a measurement cache started no run, so there is nothing to look through.
-    cache = getattr(tester, "_cache", None)
-    for measured in list(cache.values()) if isinstance(cache, dict) else []:
+    # why: a stand-in gate that reports no runs started none, so there is nothing to look through.
+    if not isinstance(test_gate, _RunReportingGate):
+        return
+    measured_runs, loop_outcomes = test_gate.started_runs()
+    _note_gate_rerun_entries(context, loop_outcomes)
+    for measured in measured_runs:
         # why: the gate measures a head itself before it accepts the resolver's evidence for it; no evidence read
         # why: counts that run when its check fails or no iteration follows, so the iteration in which it started
         # why: records it and a later iteration that rests on its result adds nothing.

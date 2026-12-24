@@ -115,9 +115,11 @@ def test_x2_a_passing_precheck_is_its_own_targeted_entry_and_the_full_pair_holds
 
     assert (fields["test_mode"], fields["test_seconds"]) == ("full", 10.0)
     assert fields["test_runs"] == [{"source": "impacted_precheck", "test_mode": "targeted", "test_seconds": 5.0}]
-    assert _test_run_lines(capsys.readouterr().out) == [
-        "Test run: source impacted_precheck, test_mode=targeted, test_seconds=5.000"
+    out = capsys.readouterr().out
+    assert [line for line in out.splitlines() if "test_seconds=5.000" in line] == [
+        "Impacted-test pre-check: test_mode=targeted; test_seconds=5.000; exit code 0"
     ]
+    assert _test_run_lines(out) == []
 
 
 def test_c6_a_failing_precheck_is_a_targeted_row_and_starts_no_full_run(monkeypatch: pytest.MonkeyPatch) -> None:

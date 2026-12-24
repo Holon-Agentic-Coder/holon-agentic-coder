@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 import subprocess
+from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -27,6 +28,14 @@ from sandbox_executor.entrypoint.test_measurement import TestMeasurement
 from sandbox_executor.entrypoint.test_run_entries import RESOLVER_PRE_PUSH_RUNS, drained
 from sandbox_executor.resolver_result import RESOLVER_TEST_RUN_KEYS, TEST_RUNS_KEY, read_container_resolver_result
 from sandbox_executor.test_slots import SLOT_DIR_NAME
+
+
+@pytest.fixture(autouse=True)
+def _no_leaked_pre_push_runs() -> Iterator[None]:
+    RESOLVER_PRE_PUSH_RUNS.clear()
+    yield
+    RESOLVER_PRE_PUSH_RUNS.clear()
+
 
 CHANGED_STATUS = " M pkg/widget.py\0"
 FULL_SUITE = ["uv", "run", "task", "test"]
@@ -457,7 +466,6 @@ def test_cleared_failure_reports_the_failure_loop_selection_reruns_outside_the_p
         lambda _repo_dir, ids: serial_calls.append(ids) or RerunResult(passed=True, seconds=3.0),
     )
     tests = _targeted_run()
-    RESOLVER_PRE_PUSH_RUNS.clear()
 
     outcome = review_loop_verify._verify_tests(str(repo), 1, callbacks=_callbacks(runner), test_run=tests)
 

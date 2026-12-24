@@ -161,7 +161,7 @@ def run_impacted_precheck(
     touched_paths: Sequence[str],
     session: Callable[[list[str], str, float], subprocess.CompletedProcess[str]] = run_in_process_group,
     timeout: float | None = None,
-    unstarted: list[dict[str, Any]] | None = None,
+    precheck_runs: list[dict[str, Any]] | None = None,
 ) -> TestMeasurement | None:
     # why: the leaf import stays function-level so importing this module never pulls in the executor package
     from sandbox_executor.entrypoint.executor_impacted_tests import resolve_impacted_tests
@@ -179,8 +179,8 @@ def run_impacted_precheck(
             file=sys.stderr,
         )
         # why: an attempt that timed out or could not start still cost its seconds, so the summary row lists it.
-        if unstarted is not None:
-            unstarted.append(run_entry("impacted_precheck", TEST_MODE_TARGETED, timed.seconds))
+        if precheck_runs is not None:
+            precheck_runs.append(run_entry("impacted_precheck", TEST_MODE_TARGETED, timed.seconds))
         return None
     measurement = replace(measure_from_result(result), mode=TEST_MODE_TARGETED, seconds=timed.seconds)
     print(f"Impacted-test pre-check: {mode_and_seconds(measurement)}; exit code {measurement.exit_code}")

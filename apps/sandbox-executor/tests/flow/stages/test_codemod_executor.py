@@ -322,7 +322,13 @@ class TestExecutionArtifacts:
             f"Stage 3: codemod fast path test run: test_mode={mode}, test_seconds=4.568."
         ]
 
-    def test_a_failing_test_gate_logs_its_run_and_leaves_no_row(self, repo_dir, monkeypatch):
+    def test_a_failing_test_gate_logs_its_run_and_records_an_additive_row_on_the_plan_branch(
+        self, repo_dir, tmp_path, monkeypatch
+    ):
+        origin = str(tmp_path.parent / f"{tmp_path.name}-origin.git")
+        checked_git(str(tmp_path.parent), "init", "-q", "--bare", origin)
+        checked_git(repo_dir, "remote", "add", "origin", origin)
+        checked_git(repo_dir, "push", "-q", "-u", "origin", PLAN)
         failing = TestMeasurement(0.5, 1, 1, 0, 1, None, "", mode="targeted", seconds=3.0)
         monkeypatch.setattr(local_tests, "run_measurement", lambda _workspace, **_selection: failing)
         codemods = [{"op": "replace_text", "path": "src/a.py", "old": "oldpkg", "new": "newpkg"}]
@@ -332,8 +338,17 @@ class TestExecutionArtifacts:
         assert logged_test_runs(context) == [
             "Stage 3: codemod fast path test run: test_mode=targeted, test_seconds=3.000."
         ]
-        assert checked_git(repo_dir, "rev-list", "--count", "HEAD") == "1"
         assert checked_git(repo_dir, "status", "--porcelain") == ""
+        assert "E-" not in checked_git(repo_dir, "branch", "--list")
+        (row,) = [
+            json.loads(line)
+            for rel in checked_git(origin, "ls-tree", "-r", "--name-only", PLAN).splitlines()
+            if rel.startswith("holon-knowledge/ledger/") and rel.endswith(".jsonl")
+            for line in checked_git(origin, "show", f"{PLAN}:{rel}").splitlines()
+        ]
+        assert (row["action"], row["outcome"], row["target"]) == ("codemod_test_gate", "failure", PLAN)
+        assert (row["test_mode"], row["test_seconds"], row["test_exit_code"]) == ("targeted", 3.0, 1)
+        assert "verification gate 'uv run task test' failed" in row["error_context"]
 
     def test_a_failing_lint_gate_starts_no_test_and_logs_no_test_run(self, repo_dir, monkeypatch):
         started: list[str] = []

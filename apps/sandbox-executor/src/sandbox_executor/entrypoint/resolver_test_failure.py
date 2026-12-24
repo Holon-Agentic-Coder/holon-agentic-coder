@@ -35,7 +35,6 @@ _WORKER_CRASH = re.compile(r"worker '(gw\d+)' crashed while running '([^']+)'")
 class ResolverTestVerdict:
     cleared: bool
     note: str
-    rerun_seconds: float = field(default=0.0, compare=False)
     test_runs: tuple[dict[str, Any], ...] = field(default=(), compare=False)
 
 
@@ -142,17 +141,15 @@ def _loop_verdict(
     target_ref: str = "main",
 ) -> ResolverTestVerdict:
     note = _classification_note(outcome)
-    rerun_seconds = outcome.measurement.seconds or 0.0
     runs = (*_serial_rerun_entries(spent), *outcome.test_runs)
     if outcome.status == "flaky_passed":
-        return ResolverTestVerdict(True, f"{note} Cleared after a passing re-run.", rerun_seconds, runs)
+        return ResolverTestVerdict(True, f"{note} Cleared after a passing re-run.", runs)
     if pre_existing_untouched(repo_dir, target_ref, outcome.classification, outcome.failing_ids, outcome.diagnosis):
         named = ", ".join(outcome.failing_ids[:MAX_NAMED_FAILURES])
         return ResolverTestVerdict(
             True,
             f"{note} Not blocking because the failure is pre-existing on the base with the same signature and"
             f" untouched by this change: {named}.",
-            rerun_seconds,
             runs,
         )
     rerun, rerun_ids = spent, spent_ids
@@ -161,10 +158,10 @@ def _loop_verdict(
         runs = (*runs, *_serial_rerun_entries(rerun))
         if _rerun_cleared(rerun):
             return ResolverTestVerdict(
-                True, f"{note} Serial rerun passed: {', '.join(rerun_ids[:MAX_NAMED_FAILURES])}.", rerun_seconds, runs
+                True, f"{note} Serial rerun passed: {', '.join(rerun_ids[:MAX_NAMED_FAILURES])}.", runs
             )
     failed_note = " ".join(part for part in (note, _failed_again_note(rerun, rerun_ids)) if part)
-    return ResolverTestVerdict(False, failed_note, rerun_seconds, runs)
+    return ResolverTestVerdict(False, failed_note, runs)
 
 
 def _verdict(repo_dir: str, result: subprocess.CompletedProcess[str], selection: dict[str, Any]) -> ResolverTestVerdict:

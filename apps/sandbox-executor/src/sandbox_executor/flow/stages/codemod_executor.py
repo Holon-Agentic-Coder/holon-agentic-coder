@@ -18,7 +18,7 @@ from sandbox_executor.flow.stages.codemod_ops_ast import (
     _touched_paths,
     _validated_codemods,
 )
-from sandbox_executor.flow.stages.codemod_test_log import _log_codemod_test_run
+from sandbox_executor.flow.stages.codemod_test_log import _log_codemod_test_run, _record_failed_codemod_test_run
 from sandbox_executor.flow.stages.targeted_codemod import (
     _codemod_measurement_args,
     _codemod_test_fields,
@@ -312,6 +312,7 @@ def _run_codemods(
         failure = f"the codemod fast path could not finish: {exc}"
     if failure is not None:
         _restore_execution_tree(repo_dir, exec_id, exec_branch, original_branch, before)
+        _record_failed_codemod_test_run(context, measurement, failure)
     return (0, None) if failure is None else (1, failure)
 
 

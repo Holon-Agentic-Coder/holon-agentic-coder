@@ -1,8 +1,10 @@
 import argparse
 import subprocess
+from collections.abc import Iterator
 from functools import partial
 from pathlib import Path
 
+import pytest
 from sandbox_executor.entrypoint import (
     resolver_test_failure,
     review_loop,
@@ -16,6 +18,14 @@ from sandbox_executor.entrypoint.test_failure_loop import LoopPorts, TestFailure
 from sandbox_executor.entrypoint.test_failure_record import STAGE_4, TestFailureEvidence
 from sandbox_executor.entrypoint.test_run_entries import RESOLVER_PRE_PUSH_RUNS, drained
 from sandbox_executor.resolver_result import TEST_RUNS_KEY
+
+
+@pytest.fixture(autouse=True)
+def _no_leaked_pre_push_runs() -> Iterator[None]:
+    RESOLVER_PRE_PUSH_RUNS.clear()
+    yield
+    RESOLVER_PRE_PUSH_RUNS.clear()
+
 
 ALPHA = "tests/test_a.py::test_alpha"
 FAILING_OUTPUT = f"E       assert 1 == 2\nFAILED {ALPHA} - assert 1 == 2\n1 failed, 2 passed in 0.1s"
@@ -160,7 +170,6 @@ def test_diagnosis_reruns_and_a_flaky_serial_rerun_are_reported_as_entries(tmp_p
 
 
 def test_the_resolver_payload_carries_the_collected_reruns_once(tmp_path: Path) -> None:
-    RESOLVER_PRE_PUSH_RUNS.clear()
     args = argparse.Namespace(target="pr", iteration=1)
     result = review_loop_resolver._ResolverRunOutcome(
         (), "sha", True, True, None, "", test_fields={"test_mode": "full", "test_seconds": 10.0}
@@ -176,7 +185,6 @@ def test_the_resolver_payload_carries_the_collected_reruns_once(tmp_path: Path) 
 
 
 def test_the_primary_pre_push_seconds_leave_the_reruns_out(tmp_path: Path, monkeypatch) -> None:
-    RESOLVER_PRE_PUSH_RUNS.clear()
     monkeypatch.setattr(
         resolver_test_failure, "resolver_serial_rerun", lambda _repo, _ids: RerunResult(passed=True, seconds=40.0)
     )

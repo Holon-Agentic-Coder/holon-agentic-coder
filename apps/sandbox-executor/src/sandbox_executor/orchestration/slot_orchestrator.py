@@ -142,7 +142,10 @@ class SlotOrchestrator:
         )
         self._card_moves = SlotCardMoves(mover=self._seams.card_mover, budget=self._budget, ledger=self._ledger)
         self._card_stages = CardStages(StageLog(self._state_dir / STAGE_LOG_FILE), self._ledger, self._card_moves)
-        self._resumes = SlotResumes(self._state_dir, self._card_stages, isinstance(self._seams.launcher, CardLauncher))
+        card_launches_wired = isinstance(self._seams.launcher, CardLauncher)
+        self._resumes = SlotResumes(
+            self._state_dir, self._card_stages, card_launches_wired, flow_state_dir=self._flow_state_dir
+        )
         self._exit_actions = SlotExitActions(
             exit_hooks, self._seams.post_merge, self._ledger, self._card_moves, self._resumes
         )
@@ -172,7 +175,9 @@ class SlotOrchestrator:
             self._queued_entries(raw_cards), raw_cards, self._seams.readiness, now
         )
         launchable, held = self._launch_refusals.split_held(unparked, cards_by_id, now)
-        state = _PassState(remaining=launchable, cards_by_id=cards_by_id, parked_any=parked_any or bool(held))
+        unheld = self._resumes.split_held(launchable, cards_by_id, self._seams.readiness, persist=True)
+        parked_any = parked_any or bool(held) or bool(unheld.held)
+        state = _PassState(remaining=unheld.launchable, cards_by_id=cards_by_id, parked_any=parked_any)
         self._fill_free_slots(rows, free_rows, state, now)
         self._retain_pending(state)
         for slot_id, cause in state.idle.items():

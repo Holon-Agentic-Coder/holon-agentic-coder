@@ -6,7 +6,6 @@ import sys
 from collections.abc import Mapping, MutableMapping
 
 from sandbox_executor import claude_keychain
-from sandbox_executor.agent_id import normalise_agent_id
 
 OAUTH_TOKEN_ENV = "CLAUDE_CODE_OAUTH_TOKEN"
 API_KEY_ENV = "ANTHROPIC_API_KEY"
@@ -93,7 +92,7 @@ def _warn_if_not_oauth(value: str) -> None:
 
 
 def pin_claude_credential(env_to_forward: MutableMapping[str, str], credential_kind: str) -> None:
-    if normalise_agent_id(credential_kind) != CLAUDE_CREDENTIAL_KIND:
+    if credential_kind != CLAUDE_CREDENTIAL_KIND:
         env_to_forward.pop(HOLON_OAUTH_TOKEN_ENV, None)
         return
     env_to_forward.pop("HOLON_AGENT_KEY", None)

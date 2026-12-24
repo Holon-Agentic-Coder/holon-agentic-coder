@@ -96,40 +96,27 @@ def test_a_stale_index_under_a_later_ledger_commit_is_brought_to_the_head(stale:
     assert any("2 commit(s) ahead" in line for line in logs)
 
 
-def _edit_a_tracked_file(worktree: Path) -> None:
-    (worktree / "other.txt").write_text("operator edit\n", encoding="utf-8")
-
-
-def _stage_a_real_change(worktree: Path) -> None:
-    _edit_a_tracked_file(worktree)
-    checked_git(worktree, "add", "other.txt")
-
-
-def _put_an_untracked_file_at_an_added_path(worktree: Path) -> None:
-    (worktree / "added file.py").write_text("operator scratch\n", encoding="utf-8")
-
-
-def _edit_a_stale_path(worktree: Path) -> None:
-    (worktree / "app.py").write_text("print('operator')\n", encoding="utf-8")
-
-
-def _stage_a_different_content_at_a_stale_path(worktree: Path) -> None:
-    _edit_a_stale_path(worktree)
-    checked_git(worktree, "add", "app.py")
-
-
 @pytest.mark.parametrize(
-    ("extra_change", "reason"),
+    ("path", "content", "staged", "reason"),
     [
-        (_edit_a_tracked_file, "paths changed after staging: other.txt"),
-        (_stage_a_real_change, "not the content of one of the last"),
-        (_put_an_untracked_file_at_an_added_path, "untracked files are in the way of the branch head: added file.py"),
-        (_edit_a_stale_path, "paths changed after staging: app.py"),
-        (_stage_a_different_content_at_a_stale_path, "not the content of one of the last"),
+        ("other.txt", "operator edit\n", False, "paths changed after staging: other.txt"),
+        ("other.txt", "operator edit\n", True, "not the content of one of the last"),
+        (
+            "added file.py",
+            "operator scratch\n",
+            False,
+            "untracked files are in the way of the branch head: added file.py",
+        ),
+        ("app.py", "print('operator')\n", False, "paths changed after staging: app.py"),
+        ("app.py", "print('operator')\n", True, "not the content of one of the last"),
     ],
 )
-def test_a_stale_index_with_any_further_change_is_left_as_it_is_and_reported(stale: Path, extra_change, reason) -> None:
-    extra_change(stale)
+def test_a_stale_index_with_any_further_change_is_left_as_it_is_and_reported(
+    stale: Path, path: str, content: str, staged: bool, reason: str
+) -> None:
+    (stale / path).write_text(content, encoding="utf-8")
+    if staged:
+        checked_git(stale, "add", path)
     before = _snapshot(stale)
     logs: list[str] = []
 

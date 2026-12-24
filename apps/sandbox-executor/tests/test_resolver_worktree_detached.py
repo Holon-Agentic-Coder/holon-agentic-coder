@@ -28,10 +28,6 @@ def _container_run_cmd(
     return run_cmd(args, cwd=cwd, env=env, check=check)
 
 
-def _prepare(resolver: Path) -> ReviewTarget:
-    return _validate_mounted_workspace(str(resolver), TARGET, _container_run_cmd)
-
-
 @pytest.fixture
 def main_checkout(tmp_path: Path) -> Path:
     path = tmp_path / "main"
@@ -75,7 +71,7 @@ def test_a_resolver_worktree_passes_the_container_preparation_and_stays_detached
     resolver = _resolver(flow, tmp_path / "resolver")
     tip = checked_git(flow, "rev-parse", BRANCH)
 
-    prepared = _prepare(resolver)
+    prepared = _validate_mounted_workspace(str(resolver), TARGET, _container_run_cmd)
 
     assert prepared.head_sha == tip
     assert _is_detached(resolver)
@@ -88,7 +84,7 @@ def test_the_container_accepts_the_resolver_while_the_flow_worktree_directory_is
     resolver = _resolver(flow, tmp_path / "resolver")
     flow.rename(tmp_path / "flow-on-the-host")
 
-    _prepare(resolver)
+    _validate_mounted_workspace(str(resolver), TARGET, _container_run_cmd)
 
     assert _is_detached(resolver)
     outcome = reattach_branch(str(resolver), BRANCH)
@@ -100,7 +96,7 @@ def test_a_detached_head_that_is_not_the_review_head_is_still_refused(flow: Path
     resolver = _resolver(flow, tmp_path / "resolver", f"{BRANCH}~1")
 
     with pytest.raises(ReviewPreparationError, match="not at the tip"):
-        _prepare(resolver)
+        _validate_mounted_workspace(str(resolver), TARGET, _container_run_cmd)
 
     assert _is_detached(resolver)
 
@@ -108,7 +104,7 @@ def test_a_detached_head_that_is_not_the_review_head_is_still_refused(flow: Path
 def test_a_resolver_commit_does_not_move_the_branch(flow: Path, tmp_path: Path) -> None:
     resolver = _resolver(flow, tmp_path / "resolver")
     tip = checked_git(flow, "rev-parse", BRANCH)
-    _prepare(resolver)
+    _validate_mounted_workspace(str(resolver), TARGET, _container_run_cmd)
 
     _commit(resolver, "app.py", "print('fixed')\n")
 

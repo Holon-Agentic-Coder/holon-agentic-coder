@@ -25,8 +25,9 @@ from sandbox_executor.orchestration.flow_scope_match import (
         ("src/pkg/*.py", "src/"),
         ("src/*.py", "src/pkg/"),
         ("src/pkg/*.py", "src/pkg"),
-        ("**/x.py", "docs/readme.md"),
-        ("*.md", "src/a.py"),
+        ("**/*.md", "docs/readme.md"),
+        ("**/*.md", "docs/"),
+        ("**/*.md", "src/*.py"),
         (HOLDS_EVERY_FILE, "anything/at/all.txt"),
     ],
 )
@@ -45,6 +46,8 @@ def test_entries_that_overlap(left: str, right: str) -> None:
         ("src/*.py", "src/readme.md"),
         ("src/pkg/*.py", "docs/"),
         ("src/pkg/*.py", "src/other/*.py"),
+        ("**/x.py", "docs/readme.md"),
+        ("*.md", "src/a.py"),
         ("", "src/a.py"),
     ],
 )

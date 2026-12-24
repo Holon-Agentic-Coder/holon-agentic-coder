@@ -46,9 +46,7 @@ def entries_overlap(left: str, right: str) -> bool:
     if not left_is_glob and not right_is_glob:
         return _on_one_path_line(_as_directory(left), _as_directory(right))
     # why: an undecidable pair counts as overlapping; a missed overlap launches two flows over one file,
-    # why: while a false one only queues a launch
-    if (left_is_glob and not _static_prefix(left)) or (right_is_glob and not _static_prefix(right)):
-        return True
+    # why: while a false one only queues a launch; an empty static prefix lies on every path line
     if left_is_glob and right_is_glob:
         return _on_one_path_line(_static_prefix(left), _static_prefix(right))
     glob, path = (left, right) if left_is_glob else (right, left)

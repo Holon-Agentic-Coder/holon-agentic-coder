@@ -8,6 +8,9 @@ from sandbox_executor.flow.checkpoint import save_checkpoint
 from sandbox_executor.flow.resume_guard import REQUIRED_BRANCH, _resume_context_error, _resume_sync_request
 from sandbox_executor.flow.target_sync_merge import SYNC_MERGE_PREFIX, merge_in_progress
 
+from tests.flow.helpers import logged_messages
+from tests.flow.test_stale_worktree_recovery import BRANCH as STALE_BRANCH
+from tests.flow.test_stale_worktree_recovery import build_stale_flow_worktree, worktree_snapshot
 from tests.ledger_conflict_repos import FLOW_BRANCH, build_flow_repos, commit_on
 
 ALL_BRANCHES = {
@@ -135,3 +138,42 @@ def test_a_resume_refused_for_its_branch_never_adopts_the_merge(tmp_path, monkey
     assert adopted == []
     assert _resume_error(tmp_path, FlowStage.REVIEW, **ALL_BRANCHES) is None
     assert adopted == [FlowStage.REVIEW]
+
+
+def _stale_resume_context(flow: Path, dry_run: bool = False) -> FlowContext:
+    return FlowContext(
+        target_worktree=str(flow), intent_data={"slug": "x"}, execution_branch=STALE_BRANCH, dry_run=dry_run
+    )
+
+
+def test_a_resume_brings_a_stale_flow_worktree_to_the_head_of_its_branch(tmp_path):
+    repos = build_stale_flow_worktree(tmp_path)
+    context = _stale_resume_context(repos.flow)
+
+    assert _resume_context_error(context, FlowStage.REVIEW, None) is None
+
+    assert subprocess.run(["git", "status", "--porcelain"], cwd=repos.flow, capture_output=True, text=True).stdout == ""
+    assert any("brought 3 path(s) to the head" in line for line in logged_messages(context))
+
+
+def test_a_dry_run_resume_reports_a_stale_flow_worktree_and_leaves_it_untouched(tmp_path):
+    repos = build_stale_flow_worktree(tmp_path)
+    before = worktree_snapshot(repos.flow)
+    context = _stale_resume_context(repos.flow, dry_run=True)
+
+    assert _resume_context_error(context, FlowStage.REVIEW, None) is None
+
+    assert worktree_snapshot(repos.flow) == before
+    assert any(line.startswith("Dry run: the flow worktree index is stale") for line in logged_messages(context))
+
+
+def test_a_refused_stale_state_is_not_a_resume_error_and_stays_untouched(tmp_path):
+    repos = build_stale_flow_worktree(tmp_path)
+    (repos.flow / "app.py").write_text("print('operator')\n", encoding="utf-8")
+    before = worktree_snapshot(repos.flow)
+    context = _stale_resume_context(repos.flow)
+
+    assert _resume_context_error(context, FlowStage.REVIEW, None) is None
+
+    assert worktree_snapshot(repos.flow) == before
+    assert any("left untouched" in line and "app.py" in line for line in logged_messages(context))

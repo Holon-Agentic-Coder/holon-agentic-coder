@@ -13,7 +13,7 @@ from sandbox_executor.module_budget_guard import MODULE_BUDGET_CONFIG
 from sandbox_executor.review_report import FindingDisposition, FindingRow
 from sandbox_executor.review_target import ReviewTarget
 from sandbox_executor.touch_set import TouchSet
-from sandbox_executor.worktree_head import ReattachOutcome, ReattachStatus
+from sandbox_executor.worktree_head import HeadState, ReattachOutcome, ReattachStatus
 
 from tests.process_helpers import ProcessResult
 
@@ -452,3 +452,30 @@ def test_review_loop_reexports_and_monkeypatch_forwarding(tmp_path: Path, monkey
     assert (head, lint_ok, tests_ok, err) == ("sha-new", True, True, None)
     assert updated[0].commit_sha == "sha-new"
     assert {"restore_budget", "format_plan", "verify", "run:status", "run:add", "run:commit"}.issubset(events)
+
+
+@pytest.mark.parametrize(
+    ("sha", "raises"),
+    [("a" * 40, False), ("b" * 40, True)],
+)
+def test_a_branch_held_elsewhere_keeps_the_mounted_head_detached_only_at_the_tip(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sha: str, raises: bool
+) -> None:
+    target = ReviewTarget(raw="feat", head_branch="feat", head_sha="")
+    monkeypatch.setattr(review_loop_prepare, "run_cmd", lambda args, **_k: ProcessResult(1, ""))
+    monkeypatch.setattr(
+        review_loop_prepare,
+        "reattach_branch",
+        lambda *_a, **_k: ReattachOutcome(ReattachStatus.REFUSED, "held", held_by="/elsewhere"),
+    )
+    monkeypatch.setattr(
+        review_loop_prepare,
+        "read_head_state",
+        lambda *_a, **_k: HeadState(target="feat", branch=None, sha=sha, branch_tip="a" * 40),
+    )
+
+    if raises:
+        with pytest.raises(ReviewPreparationError, match="detached HEAD: held"):
+            review_loop_prepare._validate_checked_out_branch(str(tmp_path), target)
+    else:
+        review_loop_prepare._validate_checked_out_branch(str(tmp_path), target)

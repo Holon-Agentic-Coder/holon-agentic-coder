@@ -20,7 +20,7 @@ from sandbox_executor.review_target import (
     is_pr_reference,
     resolve_review_target,
 )
-from sandbox_executor.worktree_head import ReattachStatus, read_head_state, reattach_branch
+from sandbox_executor.worktree_head import GitRunner, ReattachStatus, read_head_state, reattach_branch
 
 
 # why: git's own error messages can carry the GitHub token when a remote URL embeds it
@@ -87,10 +87,12 @@ def _resolve_mounted_head_sha(repo_dir: str, run_cmd_fn: RunCmd | None = None) -
     return sha
 
 
-def _detached_head_outcome(repo_dir: str, branch: str, runner: RunCmd) -> str:
-    def git(args: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
-        return runner(["git", *args], check=kwargs.pop("check", False), **kwargs)
+def _as_git_runner(runner: RunCmd) -> GitRunner:
+    return lambda args, **kwargs: runner(["git", *args], check=kwargs.pop("check", False), **kwargs)
 
+
+def _detached_head_outcome(repo_dir: str, branch: str, runner: RunCmd) -> str:
+    git = _as_git_runner(runner)
     outcome = reattach_branch(repo_dir, branch, run=git)
     if outcome.status is ReattachStatus.REATTACHED:
         print(outcome.message, file=sys.stderr)

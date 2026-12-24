@@ -174,3 +174,32 @@ def test_restore_leaves_a_directory_that_is_not_a_git_worktree_alone(tmp_path: P
     restore_branch(str(tmp_path), BRANCH, "Stage 4 review loop", logs.append)
 
     assert logs == []
+
+
+def test_a_detached_worktree_whose_branch_another_worktree_holds_is_refused(repo: Path, tmp_path: Path) -> None:
+    linked = tmp_path / "linked"
+    checked_git(repo, "worktree", "add", "-q", "--detach", str(linked), BRANCH)
+    before = _uncommitted_state(linked)
+
+    outcome = reattach_branch(str(linked), BRANCH)
+
+    assert outcome.status is ReattachStatus.REFUSED
+    assert outcome.held_by and Path(outcome.held_by).resolve() == repo.resolve()
+    assert "is checked out in another worktree" in outcome.message
+    assert "a branch is checked out in one worktree only" in outcome.message
+    assert subprocess.run(["git", "symbolic-ref", "-q", "HEAD"], cwd=linked).returncode != 0
+    assert _uncommitted_state(linked) == before
+
+
+def test_a_detached_worktree_is_reattached_when_the_other_linked_worktree_is_detached(
+    repo: Path, tmp_path: Path
+) -> None:
+    linked = tmp_path / "linked"
+    checked_git(repo, "worktree", "add", "-q", "--detach", str(linked), BRANCH)
+    checked_git(repo, "checkout", "-q", "--detach", "HEAD")
+
+    outcome = reattach_branch(str(repo), BRANCH)
+
+    assert outcome.status is ReattachStatus.REATTACHED
+    assert outcome.held_by == ""
+    assert checked_git(repo, "symbolic-ref", "--short", "HEAD") == BRANCH

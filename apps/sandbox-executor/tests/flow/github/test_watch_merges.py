@@ -4,9 +4,11 @@ import json
 import subprocess
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from sandbox_executor.cli.commands import watch_merges as watch_merges_command
 from sandbox_executor.cli.main import build_parser
 from sandbox_executor.flow.github import watch_merges
 from sandbox_executor.flow.github.adapter import GitHubAdapter
@@ -24,6 +26,12 @@ from sandbox_executor.flow.github.watch_merges import (
     save_watch_state,
     utc_timestamp,
 )
+from sandbox_executor.module_budget_guard import MODULE_BUDGET_CONFIG
+from sandbox_executor.orchestration import budget_recheck_trigger
+
+from tests.flow.helpers import _git
+from tests.ledger_conflict_repos import FLOW_BRANCH, build_flow_repos, commit_on
+from tests.orchestration.test_budget_merge_recheck import FEATURE, LINE, _budgets
 
 NOW = datetime(2026, 6, 1, 12, 0, 0, tzinfo=UTC)
 WATERMARK = "2026-05-31T00:00:00Z"
@@ -352,3 +360,121 @@ def test_once_without_a_github_remote_exits_one_with_a_clean_error(tmp_path: Pat
     )
     assert args._run(args) == 1
     assert "Error:" in capsys.readouterr().err
+
+
+POLL_PAYLOAD = {
+    "repo": "o/r",
+    "merge_queue_length": 2,
+    "merged": [{"number": 5, "title": "Add guard", "merged_at": "2026-06-01T11:00:00Z"}],
+}
+FAILED_RECHECK = budget_recheck_trigger.TriggerOutcome(failures=("the fetch of main failed",))
+
+
+class TriggerRecorder:
+    def __init__(self) -> None:
+        self.triggers: list[budget_recheck_trigger.RecheckTrigger] = []
+
+    def __call__(self, trigger: budget_recheck_trigger.RecheckTrigger) -> budget_recheck_trigger.TriggerOutcome:
+        self.triggers.append(trigger)
+        return FAILED_RECHECK
+
+
+@pytest.fixture
+def recorder(monkeypatch: pytest.MonkeyPatch) -> TriggerRecorder:
+    trigger_recorder = TriggerRecorder()
+    monkeypatch.setattr(watch_merges, "MergeQueueWatcher", FakeWatcher)
+    monkeypatch.setattr(watch_merges, "repo_from_remote", lambda _worktree=None: "O/R")
+    monkeypatch.setattr(budget_recheck_trigger, "run_budget_recheck", trigger_recorder)
+    return trigger_recorder
+
+
+def _watch_args(tmp_path: Path, *options: str):
+    worktree_and_state = ["--target-worktree", str(tmp_path), "--state-file", str(_state_file(tmp_path))]
+    return build_parser().parse_args(["watch-merges", *worktree_and_state, "--json", *options])
+
+
+def test_budget_recheck_is_on_by_default_and_the_help_says_it_may_comment(capsys: pytest.CaptureFixture):
+    assert build_parser().parse_args(["watch-merges"]).no_budget_recheck is False
+    with pytest.raises(SystemExit):
+        build_parser().parse_args(["watch-merges", "--help"])
+    command_help = capsys.readouterr().out
+    assert "--no-budget-recheck" in command_help and "comment" in command_help
+
+
+def test_each_poll_runs_the_trigger_and_prints_its_lines_to_stderr_only(
+    tmp_path: Path, recorder: TriggerRecorder, capsys: pytest.CaptureFixture
+):
+    args = _watch_args(tmp_path, "--repo", "o/r", "--once")
+    assert args._run(args) == 0
+    captured = capsys.readouterr()
+    assert json.loads(captured.out) == POLL_PAYLOAD
+    assert captured.err == "budget re-check failed: the fetch of main failed\n"
+    [trigger] = recorder.triggers
+    assert (trigger.repo_dir, trigger.repo, trigger.base) == (str(tmp_path), "O/R", "main")
+    assert trigger.state_file == _state_file(tmp_path).with_name("o-r.budget-recheck.json")
+
+
+def test_the_loop_runs_the_trigger_after_every_poll(
+    tmp_path: Path, recorder: TriggerRecorder, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+):
+    slept: list[int] = []
+
+    def interrupt_the_second_sleep(seconds: int) -> None:
+        slept.append(seconds)
+        if len(slept) == 2:
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(watch_merges_command, "time", SimpleNamespace(sleep=interrupt_the_second_sleep))
+    args = _watch_args(tmp_path, "--repo", "o/r")
+    assert args._run(args) == 0
+    assert (len(recorder.triggers), slept) == (2, [240, 240])
+    assert capsys.readouterr().out.count('"merge_queue_length"') == 2
+
+
+def test_no_budget_recheck_keeps_the_poll_read_only(
+    tmp_path: Path, recorder: TriggerRecorder, capsys: pytest.CaptureFixture
+):
+    args = _watch_args(tmp_path, "--repo", "o/r", "--once", "--no-budget-recheck")
+    assert args._run(args) == 0
+    captured = capsys.readouterr()
+    assert (json.loads(captured.out), captured.err, recorder.triggers) == (POLL_PAYLOAD, "", [])
+
+
+def test_the_trigger_is_disabled_when_origin_is_not_the_watched_repository(
+    tmp_path: Path, recorder: TriggerRecorder, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+):
+    monkeypatch.setattr(watch_merges, "repo_from_remote", lambda _worktree=None: "other/fork")
+    args = _watch_args(tmp_path, "--repo", "o/r", "--once")
+    assert args._run(args) == 0
+    captured = capsys.readouterr()
+    assert json.loads(captured.out) == POLL_PAYLOAD
+    assert captured.err == "budget re-check disabled: origin is other/fork, the watched repository is o/r\n"
+    assert recorder.triggers == []
+
+
+def test_a_budget_merge_is_flagged_through_the_command(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+):
+    _, work = build_flow_repos(tmp_path, {MODULE_BUDGET_CONFIG: _budgets(10), FEATURE: LINE * 2})
+    head = commit_on(work, FLOW_BRANCH, {FEATURE: LINE * 8}, "grow feature")
+    _git(work, "push", "-q", "origin", f"{head}:refs/pull/7/head")
+    base_commit = commit_on(work, "main", {MODULE_BUDGET_CONFIG: _budgets(5)}, "tighten budget")
+    listing = [{"number": 7, "headRefName": FLOW_BRANCH, "baseRefName": "main", "headRefOid": head}]
+    run = RecordingRun(listing, {"comments": []}, (0, ""))
+    monkeypatch.setattr(watch_merges, "MergeQueueWatcher", FakeWatcher)
+    monkeypatch.setattr(watch_merges, "repo_from_remote", lambda _worktree=None: "o/r")
+    fake_gh_adapter = GitHubAdapter(str(work), None, run=run, which=lambda _: "/usr/bin/gh")
+    monkeypatch.setattr(watch_merges_command, "GitHubAdapter", lambda _worktree: fake_gh_adapter)
+    args = build_parser().parse_args(
+        ["watch-merges", "--target-worktree", str(work), "--state-file", str(_state_file(tmp_path)), "--once", "--json"]
+    )
+    assert args._run(args) == 0
+    captured = capsys.readouterr()
+    assert json.loads(captured.out) == POLL_PAYLOAD
+    assert "budget re-check: pull request #7 flagged rerun_from=review" in captured.err
+    assert [argv[1:3] for argv in run.calls] == [["pr", "list"], ["pr", "view"], ["pr", "comment"]]
+    comment = run.calls[2][run.calls[2].index("--body") + 1]
+    assert f"`{FEATURE}`: 8 lines, limit 5" in comment and "rerun_from=review" in comment
+    record = json.loads(_state_file(tmp_path).with_name("o-r.budget-recheck.json").read_text(encoding="utf-8"))
+    assert record == {"base": "main", "base_commit": base_commit}
+    assert sorted(path.name for path in _state_file(tmp_path).parent.iterdir()) == ["o-r.budget-recheck.json"]

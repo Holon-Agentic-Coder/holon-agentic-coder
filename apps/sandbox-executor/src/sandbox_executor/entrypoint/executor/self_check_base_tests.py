@@ -157,13 +157,11 @@ class _HeadFailures:
     unparsed_exit_code: int | None = None
     unresolved: tuple[str, ...] = ()
 
-    def original_ids(self, run_ids: Iterable[str]) -> tuple[str, ...]:
-        return tuple(dict.fromkeys(_original_id(case, self.test_file) for case in run_ids))
-
     def listed(self, comparison: PlanTipComparison) -> BaseVerdictReport:
-        verdicts = comparison.changed_against_plan_tip(self.original_ids(self.still_failing))
+        still_failing = tuple(dict.fromkeys(_original_id(case, self.test_file) for case in self.still_failing))
+        verdicts = comparison.changed_against_plan_tip(still_failing)
         uncomparable = (
-            *((case, ID_NOT_RESOLVED) for case in self.original_ids(self.unresolved)),
+            *((_original_id(case, self.test_file), ID_NOT_RESOLVED) for case in self.unresolved),
             *((case, ABSENT_AT_PLAN_TIP) for case in verdicts.uncomparable),
         )
         changed = verdicts.changed

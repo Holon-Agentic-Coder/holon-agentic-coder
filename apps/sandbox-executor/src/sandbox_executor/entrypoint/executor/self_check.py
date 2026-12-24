@@ -19,9 +19,11 @@ from sandbox_executor.entrypoint.executor.self_check_base_tests import (
     readable_text,
 )
 from sandbox_executor.entrypoint.executor.self_check_constructs import (
+    CONSTRUCT_FILE_SUFFIXES,
     FORBIDDEN_CONSTRUCT_CHECK,
     AddedLine,
     SelfCheckHit,
+    comment_hits,
     docstring_hits,
     forbidden_construct_hits,
     selected_constructs,
@@ -165,14 +167,16 @@ class _Inspection:
 
     def check_forbidden_constructs(self) -> SelfCheckFindings:
         selection = selected_constructs(self.texts[CONSTRAINTS_FIELD])
-        code_files = [path for path in self.change_set if path.endswith(CODE_FILE_SUFFIX)]
-        if not (selection.tokens or selection.docstrings) or not code_files:
+        code_files = [path for path in self.change_set if path.endswith(CONSTRUCT_FILE_SUFFIXES)]
+        if not (selection.tokens or selection.docstrings or selection.comments) or not code_files:
             return SelfCheckFindings()
         diff_text = self.git([*_ADDED_LINES_DIFF, self.plan_tip, "--", *code_files])
         added_lines = (*added_lines_of_diff(diff_text), *_untracked_file_lines(self.repo_dir, self.git, code_files))
         hits = forbidden_construct_hits(selection.tokens, added_lines)
         if selection.docstrings:
             hits.extend(docstring_hits(self.repo_dir, added_lines))
+        if selection.comments:
+            hits.extend(comment_hits(self.repo_dir, added_lines))
         return SelfCheckFindings(tuple(hits))
 
     def check_named_tests(self) -> SelfCheckFindings:

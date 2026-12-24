@@ -442,8 +442,9 @@ class SessionFake:
 
 
 class PlanTipRunFake:
-    def __init__(self, result: RerunResult) -> None:
+    def __init__(self, result: RerunResult, by_ids: Mapping[tuple[str, ...], RerunResult] | None = None) -> None:
         self.result = result
+        self.by_ids = dict(by_ids or {})
         self.received_ids: list[tuple[str, ...]] = []
         self.sessions: list[Callable[..., Any]] = []
 
@@ -453,4 +454,4 @@ class PlanTipRunFake:
 
     def __call__(self, failing_ids: tuple[str, ...]) -> RerunResult:
         self.received_ids.append(failing_ids)
-        return self.result
+        return self.by_ids.get(failing_ids, self.result)

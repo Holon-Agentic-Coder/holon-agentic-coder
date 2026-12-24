@@ -33,7 +33,9 @@ NO_DOCSTRINGS = ["Code is self-explaining: no docstrings and no comments."]
 PASSING_AT_PLAN_TIP = RerunResult(passed=True)
 SLEEPING_TOKEN = next(token for token in constructs.FORBIDDEN_TOKENS if token.token_class == constructs.SLEEPING_CALL)
 TOKEN_PHRASES = [
-    phrase for phrase, token_class in constructs.PHRASE_TOKEN_CLASSES.items() if token_class != "docstring"
+    phrase
+    for phrase, token_class in constructs.PHRASE_TOKEN_CLASSES.items()
+    if token_class not in {constructs.DOCSTRING, constructs.COMMENT}
 ]
 CHANGED_TEST_FILES = [f"tests/test_rules_{letter}.py" for letter in "edcba"]
 ACCEPTS_FAILED = f"FAILED {ACCEPTS_CASE} - AssertionError: assert False\n"
@@ -434,3 +436,231 @@ def test_clean_run_counts_no_error_and_starts_no_turn(repo: PlanTipRepo, repair_
 
     assert (fields[self_check.HITS_FOUND_FIELD], fields[self_check.ERRORS_FIELD]) == (0, 0)
     assert repair_turn.prompts == []
+
+
+def _sample_of(token_class: str) -> str:
+    return next(token.sample for token in constructs.FORBIDDEN_TOKENS if token.token_class == token_class)
+
+
+ENVIRONMENT_SAMPLE = _sample_of(constructs.ENVIRONMENT_READ)
+HANDLER_SAMPLE = _sample_of(constructs.BROAD_HANDLER)
+SHELL_SAMPLE = _sample_of(constructs.SHELL_EXECUTION)
+SUPPRESSION_SAMPLE = _sample_of(constructs.SUPPRESSION_MARKER)
+SLEEPING_SAMPLE = _sample_of(constructs.SLEEPING_CALL)
+EXPLAINING_LINE = "VALUE = 1  " + "# explains the value"
+WHY_LINE = constructs.WHY_COMMENT_PREFIX + " the runner needs the flag."
+INTERPRETER_LINE = constructs.INTERPRETER_PREFIX + "/bin/sh"
+PYTHON_SAMPLE = "src/sample.py"
+SHELL_SCRIPT = "scripts/run.sh"
+YAML_FILE = "config/flow.yaml"
+SCOPE_ONLY = "Edit only files in scope."
+NO_COMMENTS = "No comments."
+COMMENT_PHRASES = [
+    phrase for phrase, token_class in constructs.PHRASE_TOKEN_CLASSES.items() if token_class == constructs.COMMENT
+]
+
+CONSTRUCT_CASES = [
+    ("Add no direct environment read.", PYTHON_SAMPLE, (ENVIRONMENT_SAMPLE,), [(1, constructs.ENVIRONMENT_READ)]),
+    ("No bare except in the change.", PYTHON_SAMPLE, (HANDLER_SAMPLE,), [(1, constructs.BROAD_HANDLER)]),
+    ("No shell execution.", PYTHON_SAMPLE, (SHELL_SAMPLE,), [(1, constructs.SHELL_EXECUTION)]),
+    ("No suppression marker.", PYTHON_SAMPLE, (SUPPRESSION_SAMPLE,), [(1, constructs.SUPPRESSION_MARKER)]),
+    ("No sleeping call.", PYTHON_SAMPLE, (SLEEPING_SAMPLE,), [(1, constructs.SLEEPING_CALL)]),
+    ("No docstrings.", PYTHON_SAMPLE, (f"{QUOTES}Module text.{QUOTES}",), [(1, constructs.DOCSTRING)]),
+    ("No docstrings or comments except # why: comments", PYTHON_SAMPLE, (EXPLAINING_LINE,), [(1, constructs.COMMENT)]),
+    ("No test sleeps for real", PYTHON_SAMPLE, (SLEEPING_SAMPLE,), [(1, constructs.SLEEPING_CALL)]),
+    ("No new environment read", PYTHON_SAMPLE, (ENVIRONMENT_SAMPLE,), [(1, constructs.ENVIRONMENT_READ)]),
+    (NO_COMMENTS, SHELL_SCRIPT, (INTERPRETER_LINE, "# explains the step", "echo done"), [(2, constructs.COMMENT)]),
+    ("Explanatory comments are refused.", YAML_FILE, ("# explains the key", "key: 1"), [(1, constructs.COMMENT)]),
+    ("No test sleeps for real", SHELL_SCRIPT, (f"python -c '{SLEEPING_SAMPLE}'",), [(1, constructs.SLEEPING_CALL)]),
+    ("No new environment read", YAML_FILE, (f'run: "{ENVIRONMENT_SAMPLE}"',), [(1, constructs.ENVIRONMENT_READ)]),
+    ("Run nothing through a shell.", YAML_FILE, (f"run: {SHELL_SAMPLE}",), [(1, constructs.SHELL_EXECUTION)]),
+    (SCOPE_ONLY, PYTHON_SAMPLE, (ENVIRONMENT_SAMPLE,), []),
+    (SCOPE_ONLY, PYTHON_SAMPLE, (HANDLER_SAMPLE,), []),
+    (SCOPE_ONLY, PYTHON_SAMPLE, (SHELL_SAMPLE,), []),
+    (SCOPE_ONLY, PYTHON_SAMPLE, (SUPPRESSION_SAMPLE,), []),
+    (SCOPE_ONLY, YAML_FILE, (f"run: python -c '{SLEEPING_SAMPLE}'",), []),
+    ("No docstrings.", PYTHON_SAMPLE, (f"TEXT = {QUOTES}first", f"second{QUOTES}"), []),
+    (SCOPE_ONLY, PYTHON_SAMPLE, (EXPLAINING_LINE,), []),
+    (NO_COMMENTS, PYTHON_SAMPLE, (WHY_LINE, 'VALUE = "# kept inside a string"'), []),
+    (NO_COMMENTS, SHELL_SCRIPT, (INTERPRETER_LINE, WHY_LINE, "echo done"), []),
+]
+
+
+def _construct_hits(repo: PlanTipRepo, constraint: str, path: str, lines: tuple[str, ...]) -> list[tuple[int, str]]:
+    repo.write(path, "\n".join(lines) + "\n")
+    return sorted(
+        (int(location.rpartition(":")[2]), detail.partition(" `")[0])
+        for check, location, detail in _hits(repo, constraints=[constraint])
+        if check == constructs.FORBIDDEN_CONSTRUCT_CHECK and location.startswith(f"{path}:")
+    )
+
+
+@pytest.mark.parametrize(("constraint", "path", "lines", "expected"), CONSTRUCT_CASES)
+def test_construct_of_each_class_is_reported_only_when_a_constraint_states_it(
+    repo: PlanTipRepo, constraint: str, path: str, lines: tuple[str, ...], expected: list[tuple[int, str]]
+) -> None:
+    assert _construct_hits(repo, constraint, path, lines) == expected
+
+
+@pytest.mark.parametrize("phrase", COMMENT_PHRASES)
+def test_each_comment_wording_reports_an_added_comment(repo: PlanTipRepo, phrase: str) -> None:
+    hits = _construct_hits(repo, f"Keep {phrase} out of the change.", PYTHON_SAMPLE, (EXPLAINING_LINE,))
+
+    assert hits == [(1, constructs.COMMENT)]
+
+
+def test_comment_left_untouched_at_the_plan_tip_is_not_reported(repo: PlanTipRepo) -> None:
+    repo.write(SHELL_SCRIPT, "# explains the step\necho done\n")
+    repo.commit_as_plan_tip()
+    repo.append(SHELL_SCRIPT, "echo again\n")
+
+    assert _hits(repo, constraints=[NO_COMMENTS]) == []
+
+
+def test_python_file_that_does_not_tokenize_holds_no_comment() -> None:
+    assert list(constructs.python_comment_lines(f"TEXT = {QUOTES}never closed\n# inside\n")) == []
+
+
+NEW_CASE = f"{IMPORTER_FILE}::test_rule_case[strict]"
+NOT_FOUND_AT_PLAN_TIP = RerunResult(passed=False, output=f"ERROR: not found: {NEW_CASE}\n", exit_code=4)
+CUT_CASE = f"{IMPORTER_FILE}::test_rule_case[a - b]"
+CUT_FAILED = f"FAILED {CUT_CASE} - AssertionError: assert False\n"
+
+
+def test_case_absent_at_the_plan_tip_keeps_the_other_changed_verdict(
+    repo: PlanTipRepo, plan_tip_run: PlanTipRunFake
+) -> None:
+    plan_tip_run.result = NOT_FOUND_AT_PLAN_TIP
+    plan_tip_run.by_ids = {(ACCEPTS_CASE,): PASSING_AT_PLAN_TIP}
+    failed_lines = ACCEPTS_FAILED + f"FAILED {NEW_CASE} - AssertionError: assert False\n"
+
+    report = _source_only_verdicts(repo, SessionFake(1, failed_lines))
+
+    assert report == base_tests.BaseVerdictReport(
+        changed_test_cases=(ACCEPTS_CASE,), uncomparable_test_cases=((NEW_CASE, base_tests.ABSENT_AT_PLAN_TIP),)
+    )
+    assert plan_tip_run.received_ids == [(ACCEPTS_CASE, NEW_CASE), (ACCEPTS_CASE,), (NEW_CASE,)]
+
+
+@pytest.mark.parametrize(
+    ("single_result", "changed"),
+    [(NOT_RUN, (ACCEPTS_CASE,)), (RerunResult(passed=False, failing_ids=(ACCEPTS_CASE,), exit_code=1), ())],
+)
+def test_one_by_one_plan_tip_run_keeps_an_unrun_case_and_drops_an_already_failing_one(
+    plan_tip_run: PlanTipRunFake, single_result: RerunResult, changed: tuple[str, ...]
+) -> None:
+    plan_tip_run.result = NOT_FOUND_AT_PLAN_TIP
+    plan_tip_run.by_ids = {(ACCEPTS_CASE,): single_result}
+    comparison = plan_tip_check.PlanTipComparison("/worktree", "a" * 40, SessionFake(), deadline=float("inf"))
+
+    verdicts = comparison.changed_against_plan_tip((ACCEPTS_CASE, NEW_CASE))
+
+    assert verdicts == plan_tip_check.PlanTipVerdicts(changed, (NEW_CASE,))
+
+
+def test_case_whose_id_holds_space_hyphen_space_is_listed_by_its_full_id(
+    repo: PlanTipRepo, plan_tip_run: PlanTipRunFake
+) -> None:
+    collected = f"{CUT_CASE}\n{IMPORTER_FILE}::test_rule_case[c]\n\n2 tests collected in 0.01s\n"
+    session = SessionFake(results=[(1, CUT_FAILED), (0, collected), (1, CUT_FAILED)])
+
+    report = _source_only_verdicts(repo, session)
+
+    assert report == base_tests.BaseVerdictReport(changed_test_cases=(CUT_CASE,))
+    assert session.argument_lists[1] == [*rerun_ids_command(()), plan_tip_check.COLLECT_ONLY_FLAG, IMPORTER_FILE]
+    assert session.argument_lists[2] == rerun_ids_command((CUT_CASE,))
+    assert plan_tip_run.received_ids == [(CUT_CASE,)]
+
+
+def test_cut_id_matching_no_single_collected_id_is_an_uncomparable_case(
+    repo: PlanTipRepo, plan_tip_run: PlanTipRunFake
+) -> None:
+    collected = f"{CUT_CASE}\n{IMPORTER_FILE}::test_rule_case[a - c]\n"
+    session = SessionFake(results=[(1, CUT_FAILED), (0, collected)])
+
+    report = _source_only_verdicts(repo, session)
+
+    cut_id = f"{IMPORTER_FILE}::test_rule_case[a"
+    assert report == base_tests.BaseVerdictReport(uncomparable_test_cases=((cut_id, base_tests.ID_NOT_RESOLVED),))
+    assert len(session.argument_lists) == 2
+    assert plan_tip_run.received_ids == []
+
+
+def test_uncomparable_case_is_an_unrun_test_file_hit(repo: PlanTipRepo, monkeypatch: pytest.MonkeyPatch) -> None:
+    report = base_tests.BaseVerdictReport(uncomparable_test_cases=((NEW_CASE, base_tests.ABSENT_AT_PLAN_TIP),))
+    monkeypatch.setattr(self_check, "changed_base_verdicts", lambda *args: report)
+
+    assert _hits(repo) == [(self_check.UNRUN_TEST_FILE_CHECK, NEW_CASE, base_tests.ABSENT_AT_PLAN_TIP)]
+
+
+def test_deleted_test_file_runs_its_plan_tip_copy_and_lists_its_failing_case(repo: PlanTipRepo) -> None:
+    copy_failed = f"FAILED tests/{base_tests.base_copy_name(IMPORTER_FILE)}::test_accepts_a_named_rule - assert\n"
+    session = SessionFake(1, copy_failed)
+    repo.replace(SOURCE_FILE, "return bool(rule)", "return rule == 'strict'")
+    (repo.root / IMPORTER_FILE).unlink()
+
+    report = base_tests.changed_base_verdicts(
+        str(repo.root), repo.plan_tip, [SOURCE_FILE, IMPORTER_FILE], repo.git, session
+    )
+
+    assert report == base_tests.BaseVerdictReport(changed_test_cases=(ACCEPTS_CASE,))
+    assert session.copy_contents[0] == IMPORTER_TEST
+    assert not (repo.root / IMPORTER_FILE).exists()
+
+
+CHECK_SCRIPT = "scripts/check_rule.sh"
+SCRIPT_TEST = "tests/test_check_rule_script.py"
+SCRIPT_CASE = f"{SCRIPT_TEST}::test_script_accepts_a_named_rule"
+SCRIPT_TEST_TEXT = (
+    "SCRIPT = 'scripts/check_rule.sh'\n\n\ndef test_script_accepts_a_named_rule():\n    assert SCRIPT.endswith('.sh')\n"
+)
+
+
+@pytest.fixture
+def script_repo(repo: PlanTipRepo) -> PlanTipRepo:
+    repo.write(CHECK_SCRIPT, 'test -n "$1"\n')
+    repo.write(SCRIPT_TEST, SCRIPT_TEST_TEXT)
+    repo.commit_as_plan_tip()
+    return repo
+
+
+def _script_verdicts(repo: PlanTipRepo, change_set: list[str], session: Any) -> base_tests.BaseVerdictReport:
+    return base_tests.changed_base_verdicts(str(repo.root), repo.plan_tip, change_set, repo.git, session)
+
+
+def test_shell_rule_narrowed_with_no_test_edit_lists_the_case_of_the_test_naming_it(script_repo: PlanTipRepo) -> None:
+    script_repo.replace(CHECK_SCRIPT, '-n "$1"', '"$1" = strict')
+    session = SessionFake(1, f"FAILED {SCRIPT_CASE} - AssertionError: assert False\n")
+
+    report = _script_verdicts(script_repo, [CHECK_SCRIPT], session)
+
+    assert report == base_tests.BaseVerdictReport(changed_test_cases=(SCRIPT_CASE,))
+    assert session.argument_lists[0] == rerun_ids_command((SCRIPT_TEST,))
+
+
+def test_changed_shell_file_with_an_edited_test_runs_the_plan_tip_copy_of_that_test(script_repo: PlanTipRepo) -> None:
+    script_repo.replace(CHECK_SCRIPT, '-n "$1"', '"$1" = strict')
+    script_repo.replace(SCRIPT_TEST, "endswith('.sh')", "endswith('check_rule.sh')")
+    session = SessionFake()
+
+    assert _script_verdicts(script_repo, [CHECK_SCRIPT, SCRIPT_TEST], session) == base_tests.BaseVerdictReport()
+    assert session.argument_lists == [rerun_ids_command((f"tests/{base_tests.base_copy_name(SCRIPT_TEST)}",))]
+    assert session.copy_contents == [SCRIPT_TEST_TEXT]
+
+
+def test_changed_markdown_file_with_an_edited_test_runs_nothing(tmp_path: Path) -> None:
+    def session_that_must_not_run(*args: Any) -> Any:
+        raise AssertionError("no test may run for a Markdown change")
+
+    report = base_tests.changed_base_verdicts(
+        str(tmp_path), "a" * 40, ["docs/check_rule.md", SCRIPT_TEST], _git_that_must_not_run, session_that_must_not_run
+    )
+
+    assert report == base_tests.BaseVerdictReport()
+
+
+def test_test_file_not_naming_the_changed_script_is_not_run(script_repo: PlanTipRepo) -> None:
+    script_repo.write("scripts/other_rule.sh", "true\n")
+
+    assert base_tests.tests_naming_files(str(script_repo.root), ["scripts/other_rule.sh"], script_repo.git) == []
+    assert base_tests.tests_naming_files(str(script_repo.root), [CHECK_SCRIPT], script_repo.git) == [SCRIPT_TEST]

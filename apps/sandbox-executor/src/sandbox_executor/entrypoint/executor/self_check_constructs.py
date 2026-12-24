@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import ast
+import io
+import tokenize
 from collections import defaultdict
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
@@ -17,6 +19,11 @@ SHELL_EXECUTION = "shell execution of a subprocess"
 SUPPRESSION_MARKER = "lint or type suppression marker"
 SLEEPING_CALL = "sleeping call"
 DOCSTRING = "docstring"
+COMMENT = "comment other than a why comment"
+CONSTRUCT_FILE_SUFFIXES = (".py", ".sh", ".yaml", ".yml")
+HASH_COMMENT_SUFFIXES = (".sh", ".yaml", ".yml")
+WHY_COMMENT_PREFIX = "# why:"
+INTERPRETER_PREFIX = "#!"
 
 PHRASE_TOKEN_CLASSES: dict[str, str] = {
     "direct environment read": ENVIRONMENT_READ,
@@ -36,6 +43,23 @@ PHRASE_TOKEN_CLASSES: dict[str, str] = {
     "sleep call": SLEEPING_CALL,
     "wall-clock wait": SLEEPING_CALL,
     "docstring": DOCSTRING,
+    "sleeps for real": SLEEPING_CALL,
+    "test sleeps": SLEEPING_CALL,
+    "real sleep": SLEEPING_CALL,
+    "no sleeping": SLEEPING_CALL,
+    "new environment read": ENVIRONMENT_READ,
+    "no environment read": ENVIRONMENT_READ,
+    "read no environment variables": ENVIRONMENT_READ,
+    "no broad handler": BROAD_HANDLER,
+    "blanket except": BROAD_HANDLER,
+    "catch-all except": BROAD_HANDLER,
+    "no exception handler": BROAD_HANDLER,
+    "through a shell": SHELL_EXECUTION,
+    "comments except": COMMENT,
+    "no comments": COMMENT,
+    "explanatory comments": COMMENT,
+    "docstrings or comments": COMMENT,
+    "only allowed comment": COMMENT,
 }
 
 _DOCSTRING_OWNERS = (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)
@@ -62,6 +86,7 @@ class ForbiddenToken:
 class SelectedConstructs:
     tokens: tuple[ForbiddenToken, ...] = ()
     docstrings: bool = False
+    comments: bool = False
 
 
 def _token(token_class: str, fragments: tuple[str, ...], sample_template: str) -> ForbiddenToken:
@@ -101,7 +126,7 @@ def selected_constructs(constraints: Iterable[str]) -> SelectedConstructs:
         for token in FORBIDDEN_TOKENS
         if token.token_class in classes or any(token.literal in text for text in constraint_texts)
     )
-    return SelectedConstructs(tokens, DOCSTRING in classes)
+    return SelectedConstructs(tokens, DOCSTRING in classes, COMMENT in classes)
 
 
 def forbidden_construct_hits(tokens: Iterable[ForbiddenToken], added_lines: Iterable[AddedLine]) -> list[SelfCheckHit]:
@@ -134,14 +159,55 @@ def docstring_spans(text: str) -> Iterator[tuple[int, int]]:
             yield docstring.lineno, docstring.end_lineno or docstring.lineno
 
 
-def docstring_hits(repo_dir: str, added_lines: Iterable[AddedLine]) -> list[SelfCheckHit]:
+def added_numbers_by_path(added_lines: Iterable[AddedLine], suffixes: tuple[str, ...]) -> dict[str, set[int]]:
     added_numbers: dict[str, set[int]] = defaultdict(set)
     for path, number, _text in added_lines:
-        if path.endswith(CODE_FILE_SUFFIX):
+        if path.endswith(suffixes):
             added_numbers[path].add(number)
+    return added_numbers
+
+
+def docstring_hits(repo_dir: str, added_lines: Iterable[AddedLine]) -> list[SelfCheckHit]:
+    added_numbers = added_numbers_by_path(added_lines, (CODE_FILE_SUFFIX,))
     return [
         SelfCheckHit(FORBIDDEN_CONSTRUCT_CHECK, f"{path}:{start}", DOCSTRING)
         for path, numbers in sorted(added_numbers.items())
         for start, end in docstring_spans(readable_text(repo_dir, path))
         if numbers.intersection(range(start, end + 1))
+    ]
+
+
+def is_allowed_comment(text: str, line: int) -> bool:
+    comment = text.lstrip()
+    return comment.startswith(WHY_COMMENT_PREFIX) or (line == 1 and comment.startswith(INTERPRETER_PREFIX))
+
+
+def python_comment_lines(text: str) -> Iterator[tuple[int, str]]:
+    try:
+        for token in tokenize.generate_tokens(io.StringIO(text).readline):
+            if token.type == tokenize.COMMENT:
+                yield token.start[0], token.string
+    except (tokenize.TokenError, SyntaxError):
+        # why: a file that does not tokenize has no reliable comment tokens, mirroring the docstring check.
+        return
+
+
+def hash_comment_lines(added_lines: Iterable[AddedLine]) -> Iterator[tuple[str, int, str]]:
+    for path, number, text in added_lines:
+        if path.endswith(HASH_COMMENT_SUFFIXES) and text.lstrip().startswith("#"):
+            yield path, number, text
+
+
+def comment_hits(repo_dir: str, added_lines: Iterable[AddedLine]) -> list[SelfCheckHit]:
+    lines = list(added_lines)
+    python_comments = (
+        (path, number, comment)
+        for path, numbers in sorted(added_numbers_by_path(lines, (CODE_FILE_SUFFIX,)).items())
+        for number, comment in python_comment_lines(readable_text(repo_dir, path))
+        if number in numbers
+    )
+    return [
+        SelfCheckHit(FORBIDDEN_CONSTRUCT_CHECK, f"{path}:{number}", COMMENT)
+        for path, number, comment in (*python_comments, *hash_comment_lines(lines))
+        if not is_allowed_comment(comment, number)
     ]

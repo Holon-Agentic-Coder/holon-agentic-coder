@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from sandbox_executor.entrypoint.review_failure_detail import failed_test_ids
 from sandbox_executor.entrypoint.test_failure_classify import (
     PYTEST_NO_TESTS_COLLECTED,
+    BaseRerun,
     BaseSnapshot,
     RerunResult,
     SessionRun,
@@ -40,10 +41,11 @@ class ResolvedIds:
 
 
 def named_by(case: str, reported_ids: Iterable[str]) -> bool:
-    return any(
-        case == reported or (case.startswith(reported) and _CUT_ID_REMAINDER.match(case, len(reported)) is not None)
-        for reported in reported_ids
-    )
+    for reported in reported_ids:
+        cut_from_case = case.startswith(reported) and _CUT_ID_REMAINDER.match(case, len(reported)) is not None
+        if case == reported or cut_from_case:
+            return True
+    return False
 
 
 def looks_cut(failed_id: str) -> bool:
@@ -120,28 +122,27 @@ class PlanTipComparison:
             return ResolvedIds(parsed)
         return resolve_failed_ids(parsed, self.collected_ids(run_path, env))
 
-    def plan_tip_run(self, original_ids: tuple[str, ...]) -> RerunResult:
-        return BaseSnapshot(self.worktree, self.plan_tip, self.budgeted_session)(original_ids)
-
     def changed_against_plan_tip(self, original_ids: tuple[str, ...]) -> PlanTipVerdicts:
         if not original_ids:
             return PlanTipVerdicts()
-        result = self.plan_tip_run(original_ids)
+        plan_tip_run = BaseSnapshot(self.worktree, self.plan_tip, self.budgeted_session)
+        result = plan_tip_run(original_ids)
         if not result.ran:
             return PlanTipVerdicts(original_ids)
         if absent_at_plan_tip(result):
-            return self.compared_one_by_one(original_ids)
+            return compared_one_by_one(original_ids, plan_tip_run)
         if errored_for_the_whole_file(result):
             return PlanTipVerdicts()
         return PlanTipVerdicts(tuple(case for case in original_ids if not named_by(case, result.failing_ids)))
 
-    def compared_one_by_one(self, original_ids: tuple[str, ...]) -> PlanTipVerdicts:
-        changed: list[str] = []
-        uncomparable: list[str] = []
-        for case in original_ids:
-            result = self.plan_tip_run((case,))
-            if result.ran and absent_at_plan_tip(result):
-                uncomparable.append(case)
-            elif not result.ran or result.passed:
-                changed.append(case)
-        return PlanTipVerdicts(tuple(changed), tuple(uncomparable))
+
+def compared_one_by_one(original_ids: tuple[str, ...], plan_tip_run: BaseRerun) -> PlanTipVerdicts:
+    changed: list[str] = []
+    uncomparable: list[str] = []
+    for case in original_ids:
+        result = plan_tip_run((case,))
+        if result.ran and absent_at_plan_tip(result):
+            uncomparable.append(case)
+        elif not result.ran or result.passed:
+            changed.append(case)
+    return PlanTipVerdicts(tuple(changed), tuple(uncomparable))

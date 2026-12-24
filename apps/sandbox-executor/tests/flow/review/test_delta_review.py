@@ -36,10 +36,9 @@ from sandbox_executor.flow.review.delta_review_request import build_delta_reques
 from sandbox_executor.review_accounting import accounting_of, restart_review_passes
 from sandbox_executor.review_ensemble import ReviewerVerdict, run_reviewer
 from sandbox_executor.review_ensemble_parallel import reviewer_prompt_suffix, shared_prompt_prefix
-from sandbox_executor.review_ensemble_prompt import build_reviewer_prompt, reviewer_contract
+from sandbox_executor.review_ensemble_prompt import FULL_SUITE_RULE, build_reviewer_prompt, reviewer_contract
 from sandbox_executor.review_ensemble_support import build_review_request
 from sandbox_executor.review_ensemble_types import ParsedTrailer, ReviewCounts, ReviewFinding
-from sandbox_executor.review_full_suite_command import FULL_SUITE_RULE
 from sandbox_executor.review_report import FindingRow
 from sandbox_executor.review_request import ScopedDelta, ScopedInputs, format_delta_body
 from sandbox_executor.review_target import ReviewTarget

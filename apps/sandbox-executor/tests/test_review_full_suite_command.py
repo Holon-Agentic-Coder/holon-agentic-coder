@@ -99,6 +99,15 @@ def test_a_full_suite_command_is_refused(command: str) -> None:
         ("echo pytest | bash", "the shell reads its script from stdin"),
         ("echo 'import pytest' | python", "python reads its script from stdin"),
         ("python - <<EOF\nimport pytest\npytest.main()\nEOF", "the -c script runs a test runner"),
+        ("echo pytest | bash -o pipefail", "the shell reads its script from stdin"),
+        ("echo pytest | bash -eo pipefail", "the shell reads its script from stdin"),
+        ("echo pytest | bash --rcfile x", "the shell reads its script from stdin"),
+        ("echo pytest | bash -s arg", "the shell reads its script from stdin"),
+        ("echo pytest | bash --unknown-option x", "the shell reads its script from stdin"),
+        ("echo 'import pytest' | python -W ignore", "python reads its script from stdin"),
+        ("echo 'import pytest' | python -X dev -u", "python reads its script from stdin"),
+        ("echo 'import pytest' | python -", "python reads its script from stdin"),
+        ('echo "<<A"; bash <<B\nuv run task test\nB', "a heredoc could not be matched to its body"),
     ],
 )
 def test_a_command_whose_script_or_target_cannot_be_determined_is_refused(command: str, why: str) -> None:
@@ -134,6 +143,16 @@ def test_a_command_whose_script_or_target_cannot_be_determined_is_refused(comman
         "bash <<EOF\ngrep -rn pytest src\nEOF",
         "python - <<EOF\nprint(1)\nEOF",
         "bash scripts/check.sh",
+        "python --version",
+        "python3 -V",
+        "uv run python --version",
+        "bash --version",
+        "bash -h",
+        "python tool.py - < in.txt",
+        "python -W ignore tool.py",
+        "bash -o pipefail scripts/check.sh",
+        "bash -- scripts/check.sh",
+        "python -m pip --version",
     ],
 )
 def test_a_harmless_or_targeted_command_is_not_refused(command: str) -> None:

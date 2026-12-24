@@ -3,16 +3,9 @@ from __future__ import annotations
 import re
 import shlex
 from collections.abc import Callable, Iterator
+from itertools import accumulate
 from pathlib import Path
 
-FULL_SUITE_RULE = (
-    "A test run counts as the full test suite unless it names a test file or a `::` node id, or selects tests with a "
-    "`-k` or `-m` expression that is not only exclusions (`not ...`). A run with no test path, a directory path, "
-    "`--deselect`, `--lf` or an exclusion-only `-k` or `-m` expression still counts, and so does any wrapped form of "
-    "it (`uv run`, `uvx`, `npx`, `python -m`, `make test`, `task test`, `bash -c`, `env`, `timeout`, `xargs` and the "
-    "like). A command whose `-c` script or test target cannot be determined (built from a `$` expansion or a "
-    "backtick), or a shell or `python` reading its script from a pipe, is refused; a heredoc script is checked."
-)
 FULL_SUITE = "ran the full test suite"
 
 _SEPARATOR_CHARS = frozenset("();|&\n")
@@ -46,6 +39,13 @@ _WRAPPER_BOOLEAN_FLAGS = {
 _ROLES = {program: role for role, programs in _ROLE_PROGRAMS.items() for program in programs}
 _NPX_CALL_FLAGS = frozenset({"-c", "--call"})
 _PROBE_FLAGS = frozenset({"-v", "-V"})
+_INFO_FLAGS = frozenset({"-h", "--help", "-V", "-VV", "--version"})
+_SHELL_LONG_OPTIONS = "--rcfile= --init-file= --norc --noprofile --login --posix --verbose --noediting --restricted"
+# why: a shell or python script is a -c or -m value, else the first operand; -s, - or no operand reads stdin.
+_STDIN_OPTIONS = {
+    "shell": ("c", "oO", "abefhkmnptuvxBCHPTilrDE", frozenset(_SHELL_LONG_OPTIONS.split())),
+    "python": ("cm", "WX", "bBdEhiIOPqsSuvRx", frozenset({"--check-hash-based-pycs="})),
+}
 _TEST_SCRIPTS = frozenset({"test", "t", "tst"})
 _RUN_SCRIPT_COMMANDS = frozenset({"run", "run-script"})
 _EXEC_COMMANDS = frozenset({"exec", "dlx", "x"})
@@ -58,6 +58,7 @@ _NON_RUN_FLAGS = frozenset(
 )
 _NARROWING_FLAGS = frozenset({"--filter"})
 _EXPRESSION_FLAGS = ("-k", "-m")
+_DEPTH = {"(": 1, ")": -1}
 _VALUE_FLAGS = frozenset(
     {"--deselect", "--ignore", "--ignore-glob", "-c", "-p", "-o", "--rootdir", "--confcutdir", "--basetemp"}
 )
@@ -73,6 +74,8 @@ def command_refusal(command: str) -> str | None:
         tokens = list(lexer)
     except ValueError:
         return _unchecked("the command could not be tokenised")
+    if bodies and tokens.count("<<") != len(bodies):
+        return _unchecked("a heredoc could not be matched to its body")
     segments = _segments(tokens, iter(bodies))
     return next((reason for words, stdin in segments if (reason := _segment_verdict(words, stdin)) is not None), None)
 
@@ -105,16 +108,11 @@ def _segments(tokens: list[str], bodies: Iterator[str]) -> Iterator[tuple[list[s
             yield segment, stdin
             segment, stdin = [], None
         elif _REDIRECT_RE.match(token):
-            stdin = _redirected_stdin(token, next(words, None), bodies, stdin)
+            word = next(words, None)
+            stdin = next(bodies, None) if token == "<<" else word if token == "<<<" else stdin
         else:
             segment.append(token)
     yield segment, stdin
-
-
-def _redirected_stdin(operator: str, word: str | None, bodies: Iterator[str], stdin: str | None) -> str | None:
-    if operator == "<<":
-        return next(bodies, None)
-    return word if operator == "<<<" else stdin
 
 
 def _unchecked(why: str) -> str:
@@ -145,7 +143,7 @@ def _wrapped_verdict(tokens: list[str], at: int | None, stdin: str | None) -> st
     return _program_verdict(tokens[at:], stdin)
 
 
-# why: option values are skipped without per-tool tables, so an unknown option of a wrapper cannot hide its program.
+# why: an option takes a value unless the wrapper's boolean-flag table lists it, so no unknown option hides a program.
 def _next_program(tokens: list[str], start: int, boolean_flags: frozenset[str] = frozenset()) -> int | None:
     for at in range(start, len(tokens)):
         previous = tokens[at - 1] if at > start else ""
@@ -175,27 +173,45 @@ def _launcher_verdict(tokens: list[str], stdin: str | None) -> str | None:
     at = None if start is None else _next_program(tokens, start)
     if _PYTHON_RE.match(name) and (script := _python_inline_script(tokens)) is not None:
         return _python_script_verdict(script)
-    if _PYTHON_RE.match(name) and _reads_stdin(tokens[1:]):
+    if _PYTHON_RE.match(name) and _reads_stdin(tokens[1:], "python"):
         return _unchecked("python reads its script from stdin") if stdin is None else _python_script_verdict(stdin)
     if at is not None and _PYTHON_RE.match(name) and "-m" not in tokens[1:at]:
         return None
     return _wrapped_verdict(tokens, at, stdin)
 
 
-# why: with no script operand, or with -s or -, a shell or python takes its script from stdin.
-def _reads_stdin(args: list[str]) -> bool:
-    if "-s" in args or "-" in args:
-        return True
-    return all(arg.startswith(("-", "+")) for arg in args)
+# why: a version or help probe runs no script, and an unknown option or a missing script operand reads stdin.
+def _reads_stdin(args: list[str], program: str) -> bool:
+    operands = iter(args)
+    for arg in operands:
+        if arg in _INFO_FLAGS or arg == "--" or not arg.startswith(("-", "+")) or arg == "-":
+            return arg not in _INFO_FLAGS and (next(operands, "-") if arg == "--" else arg) == "-"
+        verdict, takes_value = _option_kind(arg, program)
+        if verdict is not None:
+            return verdict
+        next(operands, None) if takes_value else None
+    return True
+
+
+# why: returns the stdin verdict an option settles (None if it settles nothing) and whether the next word is its value.
+def _option_kind(arg: str, program: str) -> tuple[bool | None, bool]:
+    script, value, boolean, long_options = _STDIN_OPTIONS[program]
+    name, inline, _ = arg.partition("=")
+    if arg.startswith("--"):
+        return (None if (known := {name, f"{name}="} & long_options) else True), f"{name}=" in known and not inline
+    for at, letter in enumerate(arg[1:], start=1):
+        if letter in script or letter not in value + boolean:
+            return letter not in script, False
+        if letter in value:
+            return None, at == len(arg) - 1
+    return None, False
 
 
 # why: uv global options (uv --directory x run) may precede run, and uv tool run is uvx spelled out.
 def _uv_run_end(tokens: list[str]) -> int | None:
     for at in range(1, len(tokens)):
-        if tokens[at] == "run":
-            return at + 1
-        if tokens[at : at + 2] == ["tool", "run"]:
-            return at + 2
+        if tokens[at] == "run" or tokens[at : at + 2] == ["tool", "run"]:
+            return at + 1 + (tokens[at] == "tool")
         if not _skippable(tokens[at], tokens[at - 1]):
             return None
     return None
@@ -230,7 +246,7 @@ def _npx_inline_script(tokens: list[str]) -> str | None:
 # why: a shell with no -c script or script file reads its script from stdin, so a heredoc is checked and a pipe refused.
 def _shell_verdict(tokens: list[str], stdin: str | None) -> str | None:
     script = _shell_inline_script(tokens)
-    if script is None and _reads_stdin(tokens[1:]):
+    if script is None and _reads_stdin(tokens[1:], "shell"):
         return _unchecked("the shell reads its script from stdin") if stdin is None else _script_verdict(stdin)
     return None if script is None else _script_verdict(script)
 
@@ -276,10 +292,9 @@ def _package_manager_verdict(tokens: list[str], stdin: str | None) -> str | None
 
 
 def _test_program_verdict(tokens: list[str], stdin: str | None) -> str | None:
-    args = tokens[1:]
-    if any(map(_EXPANSION_RE.search, args)):
+    if any(map(_EXPANSION_RE.search, tokens[1:])):
         return _unchecked("the test target expands a variable or a command")
-    return FULL_SUITE if _unnarrowed(args) else None
+    return FULL_SUITE if _unnarrowed(tokens[1:]) else None
 
 
 # why: only a test file, a node id or a selection flag narrows; an exclusion or a directory still runs a suite.
@@ -302,7 +317,7 @@ def _unnarrowed(args: list[str]) -> bool:
 
 # why: an empty expression selects everything, and an or with an exclusion branch keeps nearly every test.
 def _excludes_only(terms: list[str]) -> bool:
-    while len(terms) > 1 and terms[0] == "(" and _closing_paren(terms) == len(terms) - 1:
+    while len(terms) > 1 and terms[0] == "(" and 0 not in list(accumulate(_DEPTH.get(term, 0) for term in terms))[:-1]:
         terms = terms[1:-1]
     if not terms:
         return True
@@ -313,20 +328,11 @@ def _excludes_only(terms: list[str]) -> bool:
     return terms[0] == "not"
 
 
-def _closing_paren(terms: list[str]) -> int | None:
-    depth = 0
-    for at, term in enumerate(terms):
-        depth += {"(": 1, ")": -1}.get(term, 0)
-        if depth == 0:
-            return at
-    return None
-
-
 def _split_top_level(terms: list[str], operator: str) -> list[list[str]]:
     parts: list[list[str]] = [[]]
     depth = 0
     for term in terms:
-        depth += {"(": 1, ")": -1}.get(term, 0)
+        depth += _DEPTH.get(term, 0)
         if depth == 0 and term == operator:
             parts.append([])
         else:

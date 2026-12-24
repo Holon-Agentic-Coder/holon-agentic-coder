@@ -14,9 +14,17 @@ from sandbox_executor.review_ensemble_types import (
     ReviewerVerdict,
     ReviewFinding,
 )
-from sandbox_executor.review_full_suite_command import FULL_SUITE_RULE
 from sandbox_executor.review_request import ReviewRequest
 from sandbox_executor.scaffold import REVIEW_LOOP_TEMPLATE
+
+FULL_SUITE_RULE = (
+    "A test run counts as the full test suite unless it names a test file or a `::` node id, or selects tests with a "
+    "`-k` or `-m` expression that is not only exclusions (`not ...`). A run with no test path, a directory path, "
+    "`--deselect`, `--lf` or an exclusion-only `-k` or `-m` expression still counts, and so does any wrapped form of "
+    "it (`uv run`, `uvx`, `npx`, `python -m`, `make test`, `task test`, `bash -c`, `env`, `timeout`, `xargs` and the "
+    "like). A command whose `-c` script or test target cannot be determined (built from a `$` expansion or a "
+    "backtick), or a shell or `python` reading its script from a pipe, is refused; a heredoc script is checked."
+)
 
 TEMPLATE_REL = "holon-config/prompts/review_loop.template.md"
 

@@ -57,6 +57,12 @@ class InstalledContext:
     commit: str
 
 
+@dataclass(frozen=True)
+class GitArtifacts:
+    sdist: Path
+    wheel_from_sdist: Path
+
+
 def _source_tree_snapshot(project_dir: Path) -> dict[str, int]:
     return {
         path.relative_to(project_dir).as_posix(): path.stat().st_mtime_ns
@@ -144,32 +150,30 @@ def head_commit(git_project: Path) -> str:
 
 
 @pytest.fixture(scope="module")
-def git_sdist(git_project: Path, tmp_path_factory: pytest.TempPathFactory) -> Path:
-    return _build(git_project, "build_sdist", tmp_path_factory.mktemp("git-sdist"))
-
-
-@pytest.fixture(scope="module")
-def wheel_from_sdist(git_sdist: Path, tmp_path_factory: pytest.TempPathFactory) -> Path:
+def git_artifacts(git_project: Path, tmp_path_factory: pytest.TempPathFactory) -> GitArtifacts:
+    sdist = _build(git_project, "build_sdist", tmp_path_factory.mktemp("git-sdist"))
     unpacked = tmp_path_factory.mktemp("unpacked-sdist")
-    with tarfile.open(git_sdist) as archive:
+    with tarfile.open(sdist) as archive:
         archive.extractall(unpacked, filter="data")
-    project_dir = next(unpacked.iterdir())
-    return _build(project_dir, "build_wheel", tmp_path_factory.mktemp("wheel-from-sdist"))
+    wheel = _build(next(unpacked.iterdir()), "build_wheel", tmp_path_factory.mktemp("wheel-from-sdist"))
+    return GitArtifacts(sdist=sdist, wheel_from_sdist=wheel)
 
 
 @pytest.fixture(scope="module")
-def git_installed(wheel_from_sdist: Path, tmp_path_factory: pytest.TempPathFactory) -> InstalledContext:
+def git_installed(git_artifacts: GitArtifacts, tmp_path_factory: pytest.TempPathFactory) -> InstalledContext:
     work_dir = tmp_path_factory.mktemp("git-install")
-    return _assemble_installed(_install(wheel_from_sdist, work_dir / "site"), work_dir)
+    return _assemble_installed(_install(git_artifacts.wheel_from_sdist, work_dir / "site"), work_dir)
 
 
 @pytest.fixture(scope="module")
 def plain_wheel(source_copy: Path, tmp_path_factory: pytest.TempPathFactory) -> Path:
-    return _build(source_copy, "build_wheel", tmp_path_factory.mktemp("plain-wheel"))
+    wheel = _build(source_copy, "build_wheel", tmp_path_factory.mktemp("plain-wheel"))
+    assert WHEEL_STAMP not in _wheel_members(wheel)
+    return wheel
 
 
-def test_sdist_carries_the_stamp_and_the_build_inputs(git_sdist: Path, head_commit: str) -> None:
-    with tarfile.open(git_sdist) as archive:
+def test_sdist_carries_the_stamp_and_the_build_inputs(git_artifacts: GitArtifacts, head_commit: str) -> None:
+    with tarfile.open(git_artifacts.sdist) as archive:
         root = archive.getnames()[0].split("/")[0]
         names = set(archive.getnames())
         stamp = archive.extractfile(f"{root}/src/sandbox_executor/{IMAGE_BUILD_COMMIT_STAMP}")
@@ -178,8 +182,8 @@ def test_sdist_carries_the_stamp_and_the_build_inputs(git_sdist: Path, head_comm
     assert {f"{root}/{member}" for member in SDIST_MEMBERS} <= names
 
 
-def test_wheel_from_the_sdist_carries_the_inputs_and_one_stamp(wheel_from_sdist: Path) -> None:
-    with zipfile.ZipFile(wheel_from_sdist) as archive:
+def test_wheel_from_the_sdist_carries_the_inputs_and_one_stamp(git_artifacts: GitArtifacts) -> None:
+    with zipfile.ZipFile(git_artifacts.wheel_from_sdist) as archive:
         names = archive.namelist()
     assert set(PACKAGED_INPUTS) <= set(names)
     assert names.count(WHEEL_STAMP) == 1
@@ -198,7 +202,6 @@ def test_installed_wheel_assembles_a_complete_context_with_its_commit(
 def test_wheel_without_a_known_commit_reports_unknown_with_the_same_digest(
     plain_wheel: Path, tmp_path: Path, checkout_digest: str
 ) -> None:
-    assert WHEEL_STAMP not in _wheel_members(plain_wheel)
     site_dir = _install(plain_wheel, tmp_path / "site")
     assert not (site_dir / PACKAGED_INPUTS[2]).stat().st_mode & stat.S_IXUSR
     installed = _assemble_installed(site_dir, tmp_path)

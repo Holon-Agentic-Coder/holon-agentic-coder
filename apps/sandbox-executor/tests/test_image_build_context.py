@@ -117,13 +117,14 @@ def write_fake_package(root: Path, *, reverse: bool = False) -> Path:
         path = app_dir / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(files[name], encoding="utf-8")
-    (app_dir / "entrypoint/role_dispatcher.sh").chmod(0o644)
     return app_dir / "src/sandbox_executor"
 
 
 @pytest.fixture
 def package_dir(tmp_path: Path) -> Path:
-    return write_fake_package(tmp_path / "checkout")
+    package = write_fake_package(tmp_path / "checkout")
+    (package.parents[1] / "entrypoint/role_dispatcher.sh").chmod(0o644)
+    return package
 
 
 def test_assembled_layout_mirrors_the_repository(package_dir: Path, tmp_path: Path) -> None:

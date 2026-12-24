@@ -376,31 +376,19 @@ NOW = 1_800_000_000.0
 RESET = int(NOW) + 300
 
 
-class StoppedClock:
-    def __init__(self) -> None:
-        self.slept: list[float] = []
-
-    def now(self) -> float:
-        return NOW + sum(self.slept)
-
-    def sleep(self, seconds: float) -> None:
-        self.slept.append(seconds)
-
-
 def _exhausted_graphql_headers() -> tuple[int, str, str]:
     headers = f"HTTP/2.0 200 OK\r\nX-Ratelimit-Remaining: 0\r\nX-Ratelimit-Reset: {RESET}\r\n\r\n{{}}"
     return (1, headers, GRAPHQL_REFUSAL)
 
 
 @pytest.fixture
-def stopped_clock(monkeypatch: pytest.MonkeyPatch) -> StoppedClock:
+def stopped_clock(monkeypatch: pytest.MonkeyPatch) -> list[float]:
     from sandbox_executor import github_rate_limit_wait
 
-    clock = StoppedClock()
-    monkeypatch.setattr(
-        github_rate_limit_wait, "default_clock", github_rate_limit_wait.RateLimitClock(clock.now, clock.sleep)
-    )
-    return clock
+    slept: list[float] = []
+    clock = github_rate_limit_wait.RateLimitClock(now=lambda: NOW + sum(slept), sleep=slept.append)
+    monkeypatch.setattr(github_rate_limit_wait, "default_clock", clock)
+    return slept
 
 
 def test_a_pr_creation_refused_by_the_rate_limit_succeeds_after_the_reset(stopped_clock, caplog):
@@ -419,7 +407,7 @@ def test_a_pr_creation_refused_by_the_rate_limit_succeeds_after_the_reset(stoppe
     assert refused_create[0][:3] == ["gh", "pr", "create"]
     assert retried_create == refused_create
     assert header_call[0][:4] == ["gh", "api", "--include", "graphql"]
-    assert stopped_clock.slept == [302.0]
+    assert stopped_clock == [302.0]
     assert not [word for argv, _ in run.calls for word in argv if "rate_limit" in word]
     assert "remaining=0, reset=2027-01-15T08:05:00Z" in caplog.text
     assert "Confidential body" not in caplog.text
@@ -436,4 +424,4 @@ def test_a_rate_limit_reset_beyond_the_wait_bound_fails_the_pr_creation_as_befor
     assert (action, number, result.ok, result.returncode) == ("create", None, False, 1)
     assert GRAPHQL_REFUSAL in result.output
     assert len(run.calls) == 3
-    assert stopped_clock.slept == []
+    assert stopped_clock == []

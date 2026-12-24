@@ -290,11 +290,13 @@ def _non_stdlib_imports(source_file: Path) -> list[str]:
     return sorted({target for target in targets if target.split(".")[0] not in allowed})
 
 
-def _is_leaf_import(target: str) -> bool:
-    return any(target == leaf or target.startswith(f"{leaf}.") for leaf in _GITHUB_TOKEN_LEAF_IMPORTS)
-
-
 def test_github_token_is_acyclic_stdlib_leaf_module():
-    assert [target for target in _non_stdlib_imports(_GITHUB_TOKEN_FILE) if not _is_leaf_import(target)] == []
+    leaf_prefixes = tuple(f"{leaf}." for leaf in _GITHUB_TOKEN_LEAF_IMPORTS)
+    non_leaf = [
+        target
+        for target in _non_stdlib_imports(_GITHUB_TOKEN_FILE)
+        if target not in _GITHUB_TOKEN_LEAF_IMPORTS and not target.startswith(leaf_prefixes)
+    ]
+    assert non_leaf == []
     for leaf_file in _GITHUB_TOKEN_LEAF_IMPORTS.values():
         assert _non_stdlib_imports(leaf_file) == []

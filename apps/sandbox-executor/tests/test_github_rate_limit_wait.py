@@ -4,6 +4,7 @@ import logging
 import os
 import subprocess
 import sys
+from functools import partial
 from types import SimpleNamespace
 from typing import Any
 
@@ -44,8 +45,7 @@ SPAWN_OPTIONS = {
 }
 
 
-def gh_answer(returncode: int = 0, stdout: str = "", stderr: str = "") -> subprocess.CompletedProcess[str]:
-    return subprocess.CompletedProcess(args=[], returncode=returncode, stdout=stdout, stderr=stderr)
+gh_answer = partial(subprocess.CompletedProcess[str], [])
 
 
 def quota_headers(
@@ -85,6 +85,7 @@ class WallClock:
     def __init__(self, instant: float = NOW) -> None:
         self.instant = instant
         self.slept: list[float] = []
+        self.rate_limit_clock = RateLimitClock(now=self.now, sleep=self.sleep)
 
     def now(self) -> float:
         return self.instant
@@ -92,13 +93,6 @@ class WallClock:
     def sleep(self, seconds: float) -> None:
         self.slept.append(seconds)
         self.instant += seconds
-
-    def rate_limit_clock(self) -> RateLimitClock:
-        return RateLimitClock(now=self.now, sleep=self.sleep)
-
-
-def waiting_gh(gh: ScriptedGh, clock: WallClock) -> GitHubRateLimitWait:
-    return GitHubRateLimitWait(gh, clock.rate_limit_clock())
 
 
 def assert_rate_limit_endpoint_is_never_called(gh: ScriptedGh) -> None:
@@ -124,7 +118,7 @@ def warnings(caplog: pytest.LogCaptureFixture) -> pytest.LogCaptureFixture:
 def test_a_call_github_did_not_refuse_is_spawned_once_and_never_waits(answer):
     gh, clock = ScriptedGh(answer), WallClock()
 
-    result = waiting_gh(gh, clock)(PR_CREATE, **SPAWN_OPTIONS)
+    result = GitHubRateLimitWait(gh, clock.rate_limit_clock)(PR_CREATE, **SPAWN_OPTIONS)
 
     assert result is answer
     assert gh.calls == [(PR_CREATE, SPAWN_OPTIONS)]
@@ -135,7 +129,7 @@ def test_a_command_that_is_not_gh_passes_through_even_when_its_output_reads_like
     refusal_like = gh_answer(1, stderr=GRAPHQL_REFUSAL)
     gh, clock = ScriptedGh(refusal_like), WallClock()
 
-    result = waiting_gh(gh, clock)(["git", "fetch", "origin"], cwd="/repo")
+    result = GitHubRateLimitWait(gh, clock.rate_limit_clock)(["git", "fetch", "origin"], cwd="/repo")
 
     assert result is refusal_like
     assert gh.commands == [["git", "fetch", "origin"]]
@@ -147,7 +141,7 @@ def test_a_graphql_refusal_waits_until_the_reset_and_retries_the_same_command(wa
     gh = ScriptedGh(gh_answer(1, stderr=GRAPHQL_REFUSAL), quota_headers(0), created)
     clock = WallClock()
 
-    result = waiting_gh(gh, clock)(PR_CREATE, **SPAWN_OPTIONS)
+    result = GitHubRateLimitWait(gh, clock.rate_limit_clock)(PR_CREATE, **SPAWN_OPTIONS)
 
     assert result is created
     assert gh.commands == [PR_CREATE, GRAPHQL_HEADER_CALL, PR_CREATE]
@@ -166,7 +160,7 @@ def test_a_rest_refusal_reads_the_reset_from_a_rest_header_call():
     exhausted_rest = quota_headers(0, resource=REST_RESOURCE)
     gh, clock = ScriptedGh(gh_answer(1, stderr=REST_REFUSAL), exhausted_rest, viewed), WallClock()
 
-    result = waiting_gh(gh, clock)(RUN_VIEW, **SPAWN_OPTIONS)
+    result = GitHubRateLimitWait(gh, clock.rate_limit_clock)(RUN_VIEW, **SPAWN_OPTIONS)
 
     assert result is viewed
     assert gh.commands == [RUN_VIEW, REST_HEADER_CALL, RUN_VIEW]
@@ -180,7 +174,7 @@ def test_headers_in_the_refused_output_spare_the_header_call():
     answered = gh_answer(0, stdout="{}")
     gh, clock = ScriptedGh(refused_with_headers, answered), WallClock()
 
-    result = waiting_gh(gh, clock)(api_call, **SPAWN_OPTIONS)
+    result = GitHubRateLimitWait(gh, clock.rate_limit_clock)(api_call, **SPAWN_OPTIONS)
 
     assert result is answered
     assert gh.commands == [api_call, api_call]
@@ -197,7 +191,7 @@ def test_the_other_quota_is_read_when_the_guessed_one_is_not_exhausted(warnings)
     )
     clock = WallClock()
 
-    result = waiting_gh(gh, clock)(PR_CREATE, **SPAWN_OPTIONS)
+    result = GitHubRateLimitWait(gh, clock.rate_limit_clock)(PR_CREATE, **SPAWN_OPTIONS)
 
     assert result is created
     assert gh.commands == [PR_CREATE, GRAPHQL_HEADER_CALL, REST_HEADER_CALL, PR_CREATE]
@@ -212,7 +206,7 @@ def test_a_refusal_with_no_exhausted_quota_is_retried_at_once_without_waiting(wa
     )
     clock = WallClock()
 
-    result = waiting_gh(gh, clock)(PR_CREATE, **SPAWN_OPTIONS)
+    result = GitHubRateLimitWait(gh, clock.rate_limit_clock)(PR_CREATE, **SPAWN_OPTIONS)
 
     assert result is created
     assert clock.slept == []
@@ -224,7 +218,7 @@ def test_a_reset_beyond_the_wait_bound_returns_the_refusal_unchanged_and_logs_wh
     beyond_the_quota_window = int(NOW + PRIMARY_QUOTA_WINDOW_SECONDS + 60)
     gh, clock = ScriptedGh(refusal, quota_headers(0, reset=beyond_the_quota_window)), WallClock()
 
-    result = waiting_gh(gh, clock)(PR_CREATE, **SPAWN_OPTIONS)
+    result = GitHubRateLimitWait(gh, clock.rate_limit_clock)(PR_CREATE, **SPAWN_OPTIONS)
 
     assert result is refusal
     assert gh.commands == [PR_CREATE, GRAPHQL_HEADER_CALL]
@@ -249,7 +243,7 @@ def test_an_unreadable_reset_returns_the_refusal_unchanged_and_logs_why(header_c
     refusal = gh_answer(1, stderr=GRAPHQL_REFUSAL)
     gh, clock = ScriptedGh(refusal, header_call_outcome), WallClock()
 
-    result = waiting_gh(gh, clock)(PR_CREATE, **SPAWN_OPTIONS)
+    result = GitHubRateLimitWait(gh, clock.rate_limit_clock)(PR_CREATE, **SPAWN_OPTIONS)
 
     assert result is refusal
     assert gh.commands == [PR_CREATE, GRAPHQL_HEADER_CALL]
@@ -262,7 +256,7 @@ def test_a_refusal_that_persists_is_retried_a_bounded_number_of_times():
     gh = ScriptedGh(refusals[0], quota_headers(0), refusals[1], quota_headers(0, reset=RESET + 700), refusals[2])
     clock = WallClock()
 
-    result = waiting_gh(gh, clock)(PR_CREATE, **SPAWN_OPTIONS)
+    result = GitHubRateLimitWait(gh, clock.rate_limit_clock)(PR_CREATE, **SPAWN_OPTIONS)
 
     assert result is refusals[2]
     assert gh.commands.count(PR_CREATE) == 3
@@ -278,9 +272,9 @@ def test_the_wait_bound_shortens_the_limit_and_the_quota_window_returns_afterwar
     seconds_left_in_stage = [EXPECTED_WAIT_SECONDS - 1]
 
     with rate_limit_wait_bound(lambda: seconds_left_in_stage[0]):
-        bounded = waiting_gh(gh, clock)(PR_CREATE, **SPAWN_OPTIONS)
+        bounded = GitHubRateLimitWait(gh, clock.rate_limit_clock)(PR_CREATE, **SPAWN_OPTIONS)
         slept_inside_the_bound = list(clock.slept)
-    unbounded = waiting_gh(gh, clock)(PR_CREATE, **SPAWN_OPTIONS)
+    unbounded = GitHubRateLimitWait(gh, clock.rate_limit_clock)(PR_CREATE, **SPAWN_OPTIONS)
 
     assert bounded is refusal
     assert slept_inside_the_bound == []
@@ -295,7 +289,7 @@ def test_the_wait_bound_is_read_when_the_refusal_arrives_not_when_the_scope_open
 
     with rate_limit_wait_bound(lambda: seconds_left_in_stage[0]):
         seconds_left_in_stage[0] = EXPECTED_WAIT_SECONDS
-        result = waiting_gh(gh, clock)(PR_CREATE, **SPAWN_OPTIONS)
+        result = GitHubRateLimitWait(gh, clock.rate_limit_clock)(PR_CREATE, **SPAWN_OPTIONS)
 
     assert result is created
     assert clock.slept == [EXPECTED_WAIT_SECONDS]
@@ -308,7 +302,7 @@ def test_the_wait_bound_is_restored_when_the_scope_ends_with_an_error():
     with pytest.raises(RuntimeError), rate_limit_wait_bound(lambda: 0.0):
         raise RuntimeError("stage failed")
 
-    assert waiting_gh(gh, clock)(PR_CREATE, **SPAWN_OPTIONS) is created
+    assert GitHubRateLimitWait(gh, clock.rate_limit_clock)(PR_CREATE, **SPAWN_OPTIONS) is created
     assert clock.slept == [EXPECTED_WAIT_SECONDS]
 
 
@@ -317,7 +311,7 @@ def test_a_past_reset_waits_only_the_margin():
     gh = ScriptedGh(gh_answer(1, stderr=GRAPHQL_REFUSAL), quota_headers(0, reset=int(NOW) - 30), created)
     clock = WallClock()
 
-    assert waiting_gh(gh, clock)(PR_CREATE, **SPAWN_OPTIONS) is created
+    assert GitHubRateLimitWait(gh, clock.rate_limit_clock)(PR_CREATE, **SPAWN_OPTIONS) is created
     assert clock.slept == [WAIT_MARGIN_SECONDS]
 
 
@@ -325,7 +319,7 @@ def test_the_default_clock_is_resolved_when_the_refusal_arrives(monkeypatch):
     created = gh_answer(0, stdout="ok")
     gh, clock = ScriptedGh(gh_answer(1, stderr=GRAPHQL_REFUSAL), quota_headers(0), created), WallClock()
     waiting = GitHubRateLimitWait(gh)
-    monkeypatch.setattr(github_rate_limit_wait, "default_clock", clock.rate_limit_clock())
+    monkeypatch.setattr(github_rate_limit_wait, "default_clock", clock.rate_limit_clock)
 
     assert waiting(PR_CREATE, **SPAWN_OPTIONS) is created
     assert clock.slept == [EXPECTED_WAIT_SECONDS]
@@ -344,21 +338,23 @@ def test_a_refusal_is_recognised_in_any_result_shape_a_runner_returns(refusal):
     created = gh_answer(0, stdout="ok")
     gh, clock = ScriptedGh(refusal, quota_headers(0), created), WallClock()
 
-    assert waiting_gh(gh, clock)(PR_CREATE, **SPAWN_OPTIONS) is created
+    assert GitHubRateLimitWait(gh, clock.rate_limit_clock)(PR_CREATE, **SPAWN_OPTIONS) is created
     assert clock.slept == [EXPECTED_WAIT_SECONDS]
 
 
 def test_a_result_without_a_return_code_passes_through():
     gh, clock = ScriptedGh(None), WallClock()
 
-    assert waiting_gh(gh, clock)(PR_CREATE, **SPAWN_OPTIONS) is None
+    assert GitHubRateLimitWait(gh, clock.rate_limit_clock)(PR_CREATE, **SPAWN_OPTIONS) is None
     assert gh.commands == [PR_CREATE]
 
 
 def test_a_command_word_outside_the_known_gh_words_is_never_logged(warnings):
     gh = ScriptedGh(gh_answer(1, stderr=GRAPHQL_REFUSAL), OSError("gh is not installed"))
 
-    waiting_gh(gh, WallClock())(["gh", "issue", "confidential-word", "--body", PR_BODY], **SPAWN_OPTIONS)
+    GitHubRateLimitWait(gh, WallClock().rate_limit_clock)(
+        ["gh", "issue", "confidential-word", "--body", PR_BODY], **SPAWN_OPTIONS
+    )
 
     assert "refusal of 'gh issue' is returned unchanged" in warnings.text
     assert "confidential" not in warnings.text
@@ -476,7 +472,7 @@ def _issue_coverage_fetch(gh: ScriptedGh, _monkeypatch: pytest.MonkeyPatch) -> N
 )
 def test_every_direct_gh_call_site_waits_out_a_rate_limit_refusal(call_site, monkeypatch):
     clock = WallClock()
-    monkeypatch.setattr(github_rate_limit_wait, "default_clock", clock.rate_limit_clock())
+    monkeypatch.setattr(github_rate_limit_wait, "default_clock", clock.rate_limit_clock)
     answered = gh_answer(0, stdout="[]")
     exhausted_rest = quota_headers(0, resource=REST_RESOURCE)
     gh = ScriptedGh(gh_answer(1, stderr=REST_REFUSAL), exhausted_rest, answered, answered, answered)

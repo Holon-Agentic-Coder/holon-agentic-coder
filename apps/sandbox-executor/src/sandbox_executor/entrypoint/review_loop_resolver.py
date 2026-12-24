@@ -27,6 +27,7 @@ from sandbox_executor.entrypoint.review_loop_prompt import (
     FindingRow,
     serialize_finding_disposition,
 )
+from sandbox_executor.entrypoint.test_run_entries import RESOLVER_PRE_PUSH_RUNS, drained
 from sandbox_executor.flow_limits import active_flow_limits, flow_limits_scope
 from sandbox_executor.quota_park import (
     PARKED_QUOTA,
@@ -41,7 +42,7 @@ from sandbox_executor.quota_park import (
 from sandbox_executor.quota_park import PAYLOAD_KEY as QUOTA_PARK_KEY
 from sandbox_executor.quota_step_down import PAYLOAD_KEY as STEP_DOWNS_KEY
 from sandbox_executor.quota_step_down import step_down_for_quota
-from sandbox_executor.resolver_result import RESOLVER_RESULT_MARKER, bounded_output_tail
+from sandbox_executor.resolver_result import RESOLVER_RESULT_MARKER, TEST_RUNS_KEY, bounded_output_tail
 from sandbox_executor.turns import TurnResult, run_turn
 
 _USAGE_LIMIT = re.compile(r"session limit|usage limit|rate limit", re.IGNORECASE)
@@ -240,6 +241,8 @@ def _build_resolver_outcome(
         "test_summary": rejected.summary if rejected else None,
         **result.test_fields,
     }
+    if test_runs := drained(RESOLVER_PRE_PUSH_RUNS):
+        payload[TEST_RUNS_KEY] = test_runs
     if result.quota_park is not None:
         payload[QUOTA_PARK_KEY] = result.quota_park
     if result.model_step_downs:

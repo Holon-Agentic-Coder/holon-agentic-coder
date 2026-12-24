@@ -84,12 +84,13 @@ def test_unmeasured_fields_keep_null_rate_and_error() -> None:
     assert fields["test_mode"] == "full" and "test_seconds" not in fields
 
 
-def test_measurement_fields_record_the_mode_and_the_seconds_rounded_to_milliseconds() -> None:
+@pytest.mark.parametrize("mode", ["targeted", "full"])
+def test_measurement_fields_record_the_mode_and_the_seconds_rounded_to_milliseconds(mode: str) -> None:
     from sandbox_executor.entrypoint.test_measurement import TestMeasurement
 
-    fields = measurement_fields(TestMeasurement(1.0, 3, 0, 0, 0, None, "", mode="targeted", seconds=1.23456))
+    fields = measurement_fields(TestMeasurement(1.0, 3, 0, 0, 0, None, "", mode=mode, seconds=1.23456))
 
-    assert (fields["test_mode"], fields["test_seconds"]) == ("targeted", 1.235)
+    assert (fields["test_mode"], fields["test_seconds"]) == (mode, 1.235)
     assert "test_run_error" not in fields
 
 

@@ -7,6 +7,7 @@ from functools import partial
 
 import pytest
 from sandbox_executor import (
+    agent_capabilities,
     budgets,
     claude_credential,
     claude_keychain,
@@ -451,7 +452,7 @@ def test_pinning_forwards_exactly_the_layered_token(monkeypatch):
     token = fake_token()
     monkeypatch.setenv("HOLON_AGENT_OAUTH_TOKEN", token)
     env = {"HOLON_AGENT_OAUTH_TOKEN": token, "HOLON_AGENT_KEY": "stale", "CLAUDE_CODE_OAUTH_TOKEN": "stale"}
-    claude_credential.pin_claude_credential(env, "claude-agent")
+    claude_credential.pin_claude_credential(env, agent_capabilities.credential_kind("claude-agent"))
     assert env == {"HOLON_AGENT_OAUTH_TOKEN": token}
 
 
@@ -460,13 +461,13 @@ def test_explicit_claude_variable_wins_and_drops_the_layered_token(monkeypatch):
     monkeypatch.setenv("HOLON_AGENT_OAUTH_TOKEN", fake_token())
     monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", explicit)
     env = {"HOLON_AGENT_OAUTH_TOKEN": "layered"}
-    claude_credential.pin_claude_credential(env, "claude")
+    claude_credential.pin_claude_credential(env, agent_capabilities.credential_kind("claude"))
     assert env == {"CLAUDE_CODE_OAUTH_TOKEN": explicit}
 
 
 def test_other_runners_never_receive_the_layered_token(monkeypatch):
     env = {"HOLON_AGENT_OAUTH_TOKEN": fake_token(), "HOLON_AGENT_KEY": "pi-key"}
-    claude_credential.pin_claude_credential(env, "pi")
+    claude_credential.pin_claude_credential(env, agent_capabilities.credential_kind("pi"))
     assert env == {"HOLON_AGENT_KEY": "pi-key"}
 
 

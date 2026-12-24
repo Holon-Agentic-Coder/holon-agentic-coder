@@ -184,6 +184,8 @@ def _normalised_row(row: dict, root: str) -> dict:
     out = {k: _normalise(v, root) if isinstance(v, str) else v for k, v in row.items()}
     if isinstance(out.get("elapsed_seconds"), float):
         out["elapsed_seconds"] = "<elapsed>"
+    if isinstance(out.get("self_check_seconds"), float):
+        out["self_check_seconds"] = "<self-check seconds>"
     return out
 
 
@@ -218,6 +220,13 @@ ROW_KEYS = [
     "elapsed_seconds",
     "budget_seconds",
 ]
+SUCCESS_ROW_KEYS = [
+    *ROW_KEYS,
+    "self_check_hits_found",
+    "self_check_hits_remaining",
+    "self_check_seconds",
+    "self_check_errors",
+]
 
 
 def test_success_run_pins_the_row_messages_commit_and_exit(tmp_path: Path) -> None:
@@ -226,7 +235,7 @@ def test_success_run_pins_the_row_messages_commit_and_exit(tmp_path: Path) -> No
 
     assert code is None
     row = run.summary_row()
-    assert list(row) == ROW_KEYS
+    assert list(row) == SUCCESS_ROW_KEYS
     assert _normalised_row(row, run.root) == SUCCESS_ROW
     assert run.subjects() == ["execute: E-<id> completed for plan I-456/P-123/_"]
     assert out == SUCCESS_STDOUT
@@ -302,7 +311,15 @@ _COMMON_ROW = {
     "budget_seconds": 2700.0,
 }
 
-SUCCESS_ROW = {**_COMMON_ROW, "status": "success", "summary": "Plan executed successfully"}
+SUCCESS_ROW = {
+    **_COMMON_ROW,
+    "status": "success",
+    "summary": "Plan executed successfully",
+    "self_check_hits_found": 0,
+    "self_check_hits_remaining": 0,
+    "self_check_seconds": "<self-check seconds>",
+    "self_check_errors": 0,
+}
 
 SALVAGE_ROW = {
     **_COMMON_ROW,
@@ -345,6 +362,8 @@ _RECORD_STDOUT = [
 
 SUCCESS_STDOUT = [
     *_BRANCH_START_STDOUT,
+    "Running: git diff --name-only --no-renames -z <sha> --",
+    "Running: git ls-files --others --exclude-standard -z",
     "Running: git diff --name-only --no-renames -z <sha> --",
     "Running: git ls-files --others --exclude-standard -z",
     "Running: git status --porcelain",

@@ -22,6 +22,7 @@ from sandbox_executor.orchestration.slot_card_launcher import CardFlowLauncher, 
 from sandbox_executor.orchestration.slot_keeper import DEFAULT_LEASE_TTL_SECONDS
 from sandbox_executor.orchestration.slot_launcher import LaunchedChild
 from sandbox_executor.orchestration.slot_orchestrator import OrchestratorSeams, SlotOrchestrator
+from sandbox_executor.orchestration.slot_resume_parking import SLOT_RESUMES_FILE, release_held_card
 from sandbox_executor.orchestration.slot_table import SlotRow
 from sandbox_executor.orchestration.work_queue import WorkEntry
 from tests.orchestration.slot_rigs import RecordingMover, SlotRig
@@ -180,6 +181,8 @@ def test_a_state_file_of_an_earlier_launch_is_not_the_result_of_the_new_one(tmp_
     slug = watched.spawn.flows[0].slug
     stale_state = watched.flow_writes_state(slug, "parked")
     os.utime(stale_state, ns=(_LONG_AGO_NS, _LONG_AGO_NS))
+    assert watched.slot_states_after_pass("42") == {"slot-1": "open"}
+    release_held_card(watched.state_dir / SLOT_RESUMES_FILE, "42")
 
     assert watched.slot_states_after_pass("42") == {"slot-1": "running"}
     assert [flow.slug for flow in watched.spawn.flows] == [slug, slug]
@@ -226,7 +229,7 @@ def test_a_failed_launch_leaves_the_finished_card_before_it_settled(tmp_path: Pa
 def test_a_launch_without_a_card_reads_the_plain_slot_state_again(tmp_path: Path, checkout: Path) -> None:
     watched = _WatchedCheckout(tmp_path, checkout)
     watched.slot_states_after_pass("42")
-    watched.flow_writes_state(watched.spawn.flows[0].slug, "halted")
+    watched.flow_writes_state(watched.spawn.flows[0].slug, "ready")
 
     assert watched.slot_states_after_pass() == {"slot-1": "running"}
     assert watched.launcher.cardless_launches == 1

@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import sys
 import time
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 
 import pytest
@@ -11,7 +11,7 @@ from sandbox_executor.cli import build_parser
 from sandbox_executor.cli.commands import watch_slots
 from sandbox_executor.cli.commands.watch_slots_status import SlotStatusReader
 from sandbox_executor.orchestration.flow_exit import confirm_launching, record_launching
-from sandbox_executor.orchestration.launch_ledger import LAUNCHED_OUTCOME, LaunchLedger, LaunchRecord
+from sandbox_executor.orchestration.launch_ledger import FAILED_OUTCOME, LAUNCHED_OUTCOME, LaunchLedger, LaunchRecord
 from sandbox_executor.orchestration.slot_card_parking import (
     CardFailure,
     SlotCardParking,
@@ -22,7 +22,13 @@ from sandbox_executor.orchestration.slot_keeper import SlotQueueItem, claim_card
 from sandbox_executor.orchestration.slot_launch_refusal import CAUSE_LAUNCH_REFUSED, LAUNCH_REFUSALS_DIR
 from sandbox_executor.orchestration.slot_orchestrator import OrchestratorSeams
 from sandbox_executor.orchestration.slot_post_merge import AWAITING_FILE, AwaitedMerge
-from sandbox_executor.orchestration.work_queue import build_work_entries
+from sandbox_executor.orchestration.slot_resume import (
+    RESUME_PARKED,
+    SLOT_RESUMES_FILE,
+    ResumeRecord,
+    write_resume_records,
+)
+from sandbox_executor.orchestration.work_queue import RESUME_PICK_CLASS, build_work_entries
 from tests.orchestration.slot_rigs import LEDGER_FILE
 
 _HELD_REASON = "launch refused; attempt 1 of 3; backing off; coverage record refused"
@@ -202,6 +208,70 @@ def test_status_leaves_out_a_parked_card_and_keeps_the_record_of_a_changed_card(
     assert watched.snapshot() == before
     assert set(parking.load()) == {"41", "42"}
     assert json.loads(capsys.readouterr().out)["queue"] == [_waiting("42", "launch_ready")]
+
+
+def test_status_lists_a_card_parked_by_a_refused_resume_and_leaves_the_resume_file_alone(
+    watched: _WatchedTable, capsys: pytest.CaptureFixture[str]
+) -> None:
+    watched.has_slots("slot-open")
+    watched.offers_ready_cards()
+    parked = ResumeRecord("slot-open", (), 1, "tests failed", RESUME_PARKED, "resume refused: checkpoint is missing")
+    write_resume_records(watched.state_dir / SLOT_RESUMES_FILE, {"41": parked})
+    before = watched.snapshot()
+
+    watched.run("--status")
+
+    assert watched.snapshot() == before
+    assert json.loads(capsys.readouterr().out)["queue"] == [
+        {
+            "entry_id": "41",
+            "pick_class": RESUME_PICK_CLASS,
+            "reason": "resume parked; resume refused: checkpoint is missing",
+        }
+    ]
+
+
+def test_status_lists_an_offered_held_card_once_and_records_no_fingerprint_or_release(
+    watched: _WatchedTable, capsys: pytest.CaptureFixture[str]
+) -> None:
+    watched.has_slots("slot-open")
+    watched.offers_ready_cards(41, 42)
+    watched.has_drafted(41, 42)
+    unseen = ResumeRecord("slot-open", (), 3, "tests failed", RESUME_PARKED, "tests failed")
+    changed = replace(unseen, checkpoint=str(watched.work / "checkpoint.json"), fingerprint="before the change")
+    write_resume_records(watched.state_dir / SLOT_RESUMES_FILE, {"41": unseen, "42": changed})
+    before = watched.snapshot()
+
+    watched.run("--status")
+
+    assert watched.snapshot() == before
+    held_row = {"pick_class": RESUME_PICK_CLASS, "reason": "resume parked; tests failed"}
+    assert json.loads(capsys.readouterr().out)["queue"] == [
+        {"entry_id": "41", **held_row},
+        {"entry_id": "42", **held_row},
+    ]
+
+
+def test_status_lists_a_card_whose_flow_left_a_checkpoint_as_held_and_writes_nothing(
+    watched: _WatchedTable, capsys: pytest.CaptureFixture[str]
+) -> None:
+    watched.has_slots("slot-open")
+    watched.offers_ready_cards(42)
+    watched.has_drafted(42)
+    refused = LaunchRecord("slot-open", "42", "launch_ready", FAILED_OUTCOME, time.time())
+    LaunchLedger(watched.state_dir / LEDGER_FILE).append_row(refused.to_row())
+    watched.flow_state_dir.mkdir(parents=True)
+    checkpoint = watched.flow_state_dir / "checkpoint-slot-open-c42.json"
+    checkpoint.write_text("{}", encoding="utf-8")
+    before = watched.snapshot()
+
+    watched.run("--status")
+
+    assert watched.snapshot() == before
+    found = f"existing flow: checkpoint {checkpoint}; no launch copy for slot slot-open"
+    assert json.loads(capsys.readouterr().out)["queue"] == [
+        {"entry_id": "42", "pick_class": RESUME_PICK_CLASS, "reason": f"resume parked; {found}"}
+    ]
 
 
 def test_a_pass_acts_on_the_open_slot_and_card_that_status_only_reports(watched: _WatchedTable) -> None:

@@ -24,6 +24,7 @@ from sandbox_executor.plan_paths import plan_file_for_branch
 from tests.flow.decomposition_fakes import (
     AGENT,
     MODEL,
+    UNSYNCED_GATE,
     ChildReviews,
     NestedRoleAgents,
     child_branch,
@@ -366,6 +367,7 @@ class TestChildLoopWithStubbedPipelines:
         base = {"execution_id": "E-1", "execution_branch": "I-1-parent/P-2-agent-model/E-3-agent-model/_"}
         with pytest.MonkeyPatch.context() as mp:
             name_children_without_origin(mp)
+            mp.setattr("sandbox_executor.flow.stages.children._sync_and_retest_child", lambda *_a: UNSYNCED_GATE)
             mp.setattr(PipelineEngine, "run", fake_run)
             mp.setattr(
                 "sandbox_executor.flow.stages.children.merge_child_pr", lambda *_a, **_k: MergeResult(True, "m1")
@@ -425,7 +427,11 @@ class TestChildLoopWithStubbedPipelines:
         plan = "I-1-parent/P-2-agent-model/_"
         assert res.payload["plan_branch"] == plan
         assert [c.intent_data["target_branch"] for c in children] == [plan] * 2
-        assert [c.intent_data["parent_intent_id"] for c in children] == [plan] * 2
+        assert [c.intent_data["parent_intent_id"] for c in children] == ["I-1-parent"] * 2
+        assert [c.intent_data["parent_intent_branch"] for c in children] == ["I-1-parent/_"] * 2
+        assert [c.intent_data["deciding_branch"] for c in children] == [plan] * 2
+        assert [c.intent_data["parent_plan_id"] for c in children] == ["P-2-agent-model"] * 2
+        assert not any("parent_execution_id" in c.intent_data for c in children)
         assert [c.intent_data["branch"] for c in children] == [
             child_branch(plan, 100).removesuffix("/_"),
             child_branch(plan, 100, "-2").removesuffix("/_"),
@@ -466,7 +472,9 @@ class TestChildLoopWithStubbedPipelines:
 
         assert res.payload["plan_branch"] == "I-9-parent/P-3-a-m/_"
         (child,) = (c.intent_data for c in children)
-        assert child["target_branch"] == child["parent_intent_id"] == "I-9-parent/P-3-a-m/_"
+        assert child["target_branch"] == child["deciding_branch"] == "I-9-parent/P-3-a-m/_"
+        assert child["parent_intent_id"] == "I-9-parent"
+        assert child["parent_intent_branch"] == _ctx.intent_branch == "I-9-parent/_"
         assert child["entropy_budget"] == 5.0
         assert (child["description"], child["goal"]) == ("Add the parser\n- with tests", "Add the parser")
         assert "labels" not in child
@@ -513,6 +521,7 @@ class TestChildLoopWithStubbedPipelines:
         )
         with pytest.MonkeyPatch.context() as mp:
             name_children_without_origin(mp)
+            mp.setattr("sandbox_executor.flow.stages.children._sync_and_retest_child", lambda *_a: UNSYNCED_GATE)
             mp.setattr("sandbox_executor.flow.stages.children.merge_child_pr", merge)
             mp.setattr(PipelineEngine, "run", lambda _self, *_a, **_k: self._READY)
             mp.setattr("sandbox_executor.flow.stages.children.save_checkpoint", lambda *_a, **_k: None)
@@ -521,7 +530,7 @@ class TestChildLoopWithStubbedPipelines:
             mp.setattr("sandbox_executor.flow.stages.children.reconcile_with_origin", lambda *_a, **_k: [])
             res = flow_module._run_decomposed_plan(ctx, "2026-10-26T00:00:00Z", self._ROW, {"execution_id": "E-1"})
         # why: the stubbed child records no execution branch, so the expected head is empty and fails closed
-        assert merge.calls == [((".", 7, "I-1-parent/P-2-agent-model/_"), {"expected_head": ""})]
+        assert merge.calls == [((".", 7, "I-1-parent/P-2-agent-model/_", UNSYNCED_GATE.gh), {"expected_head": ""})]
         assert res.payload["children_progress"][0]["status"] == "review_done"
         assert res.status == StageStatus.FAILED
         assert res.error == (
@@ -802,3 +811,35 @@ def test_children_module_stays_within_line_and_complexity_budgets():
     for fn in (n for n in ast.parse(source).body if isinstance(n, ast.FunctionDef)):
         cc = 1 + sum(len(n.values) - 1 if isinstance(n, ast.BoolOp) else isinstance(n, branches) for n in ast.walk(fn))
         assert cc <= 15 and _max_nesting(fn) <= 4
+
+
+@pytest.mark.parametrize(
+    ("deciding_branch", "parent_intent_id", "parent_plan_id", "parent_execution_id"),
+    [
+        ("I-1-p/_", "I-1-p", None, None),
+        ("I-1-p/P-2-a-m/_", "I-1-p", "P-2-a-m", None),
+        ("I-1-p/P-2-a-m/E-3-a-m/_", "I-1-p", "P-2-a-m", "E-3-a-m"),
+        ("I-1-p/P-2-a-m/P-3-a-m/_", "I-1-p/P-2-a-m/P-3-a-m", "P-3-a-m", None),
+        ("I-1-p/P-2-a-m/P-3-a-m/E-4-a-m/_", "I-1-p/P-2-a-m/P-3-a-m", "P-3-a-m", "E-4-a-m"),
+        ("I-1-p--1-c/P-2-a-m/_", "I-1-p--1-c", "P-2-a-m", None),
+        ("I-1-p/P-2-a-m--1-c/P-5-a-m/_", "I-1-p/P-2-a-m--1-c", "P-5-a-m", None),
+        ("I-1-p/P-2-a-m", "I-1-p", "P-2-a-m", None),
+    ],
+)
+def test_a_child_records_the_lineage_of_its_deciding_branch(
+    deciding_branch: str, parent_intent_id: str, parent_plan_id: str | None, parent_execution_id: str | None
+) -> None:
+    deciding_ref = f"{deciding_branch.removesuffix('/_')}/_"
+    payload = {"plan_branch": deciding_branch, "sub_intents": [{"slug": "kid", "goal": "Add the kid"}]}
+    entry = {"index": 1, "slug": "kid", "intent_branch": f"{deciding_branch.removesuffix('/_')}/P-9-a-m/_"}
+
+    child = _build_child_intent(FlowContext(token_reduce=False, intent_data={"slug": "parent"}), payload, entry)
+
+    assert child["parent_intent_id"] == parent_intent_id and not child["parent_intent_id"].endswith("/_")
+    assert child["parent_intent_branch"] == f"{parent_intent_id}/_"
+    assert child["deciding_branch"] == deciding_ref
+    assert child["target_branch"] == deciding_branch
+    assert child.get("parent_plan_id") == parent_plan_id and ("parent_plan_id" in child) == bool(parent_plan_id)
+    assert child.get("parent_execution_id") == parent_execution_id
+    assert ("parent_execution_id" in child) == bool(parent_execution_id)
+    assert "intent_id" not in child and "intent_branch" not in child

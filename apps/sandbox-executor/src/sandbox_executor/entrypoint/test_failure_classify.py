@@ -9,8 +9,9 @@ import shutil
 import subprocess
 import tarfile
 import tempfile
+import time
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 
 from sandbox_executor.entrypoint.review_failure_detail import with_short_summary
@@ -60,6 +61,7 @@ class RerunResult:
     ran: bool = True
     output: str = ""
     exit_code: int = 0
+    seconds: float | None = field(default=None, compare=False)
 
 
 NOT_RUN = RerunResult(passed=False, ran=False)
@@ -158,13 +160,15 @@ def rerun_ids_command(failing_ids: tuple[str, ...]) -> list[str]:
 def run_failing_ids(
     failing_ids: tuple[str, ...], env: Mapping[str, str], cwd: str, session: SessionRun = run_in_process_group
 ) -> RerunResult:
+    started = time.monotonic()
     try:
         result = session(rerun_ids_command(failing_ids), cwd, configured_timeout(), env)
     except (OSError, subprocess.SubprocessError):
-        return NOT_RUN
+        return replace(NOT_RUN, seconds=time.monotonic() - started)
+    seconds = time.monotonic() - started
     output = "\n".join(part for part in (result.stdout, result.stderr) if part)
     ids, _excerpts = recorded_failures(output)
-    return RerunResult(result.returncode == 0, ids, True, output, result.returncode)
+    return RerunResult(result.returncode == 0, ids, True, output, result.returncode, seconds)
 
 
 def _merge_base(workspace: str, target_ref: str) -> str | None:

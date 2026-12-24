@@ -324,7 +324,7 @@ def _fake_origin(
     from sandbox_executor import flow
 
     fake = FakeOriginGit(flow.run_git, fetch_returncode, fetch_stderr, failing_branch)
-    monkeypatch.setattr("sandbox_executor.flow.git_refs.run_git", fake)
+    monkeypatch.setattr("sandbox_executor.git_ref_helpers.run_git", fake)
     return fake
 
 
@@ -371,7 +371,7 @@ def test_pr_base_without_origin_uses_the_local_branch(tmp_path, monkeypatch):
         calls.append(args)
         return real(args, *a, **kw)
 
-    monkeypatch.setattr("sandbox_executor.flow.git_refs.run_git", recording)
+    monkeypatch.setattr("sandbox_executor.git_ref_helpers.run_git", recording)
     target = ReviewTarget(raw="90", head_branch="feature/x", head_sha=head, pr_number=90, base_branch="main")
 
     verdict, detail = verify_review_diff(str(repo), target)
@@ -428,7 +428,7 @@ def test_plain_branch_head_without_origin_uses_the_local_branch_and_never_fetche
         calls.append(args)
         return real(args, *a, **kw)
 
-    monkeypatch.setattr("sandbox_executor.flow.git_refs.run_git", recording)
+    monkeypatch.setattr("sandbox_executor.git_ref_helpers.run_git", recording)
 
     verdict, detail = verify_review_diff(str(repo), "feature/x")
 
@@ -450,7 +450,7 @@ def test_git_timeout_during_the_diff_check_is_unverified_and_redacted(tmp_path, 
             raise TimeoutError(f"Git command timed out after 300s: git fetch https://x:{secret}@github.com/a/b")
         raise subprocess.TimeoutExpired(["git", "fetch", f"https://x:{secret}@github.com/a/b"], 300)
 
-    monkeypatch.setattr("sandbox_executor.flow.git_refs.run_git", timing_out)
+    monkeypatch.setattr("sandbox_executor.git_ref_helpers.run_git", timing_out)
 
     verdict, detail = verify_review_diff(str(repo), "feature/x")
 
@@ -495,7 +495,7 @@ def test_classify_review_diff_passes_a_branch_straight_to_the_guard(tmp_path):
 
 
 def _mounted_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    from sandbox_executor.flow import git_refs
+    from sandbox_executor import git_ref_helpers
 
     repo = _repo(tmp_path)
     checked_git(repo, "remote", "add", "origin", "ssh://git@example.invalid/acme/widgets.git")
@@ -510,7 +510,7 @@ def _mounted_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         return real_run_git(args, *a, **kw)
 
     monkeypatch.setattr(rt, "run_git", no_fetch)
-    monkeypatch.setattr(git_refs, "run_git", no_fetch)
+    monkeypatch.setattr(git_ref_helpers, "run_git", no_fetch)
     return repo
 
 
@@ -545,10 +545,10 @@ def test_mounted_review_never_fetches_a_missing_pr_head_sha(tmp_path, monkeypatc
 def test_host_review_still_fetches_before_resolving(tmp_path, monkeypatch):
     repo = _mounted_repo(tmp_path, monkeypatch)
     monkeypatch.delenv("HOLON_TARGET_WORKTREE")
-    from sandbox_executor.flow import git_refs
+    from sandbox_executor import git_ref_helpers
 
     fetched: list[list[str]] = []
-    monkeypatch.setattr(git_refs, "_fetch_refspecs_error", lambda _repo, refspecs: fetched.append(refspecs))
+    monkeypatch.setattr(git_ref_helpers, "_fetch_refspecs_error", lambda _repo, refspecs: fetched.append(refspecs))
 
     verdict, _ = classify_review_diff(str(repo), PLAN, "main")
 
@@ -564,7 +564,7 @@ def _lookup_fetch_flag(tmp_path, monkeypatch) -> bool:
         seen["fetch"] = fetch
         return checked_git(repo, "rev-parse", "--short", "HEAD")
 
-    monkeypatch.setattr("sandbox_executor.flow.git_refs._resolve_review_commit", fake_resolve)
+    monkeypatch.setattr("sandbox_executor.git_ref_helpers._resolve_review_commit", fake_resolve)
     rt._resolve_branch(str(repo), "main")
     return seen["fetch"]
 

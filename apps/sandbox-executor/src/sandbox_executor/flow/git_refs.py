@@ -1,40 +1,44 @@
 from __future__ import annotations
 
 import json
-import logging
 import os
 import re
 from typing import Any
 
-from sandbox_executor.flow.combined_base import OriginFetch, _combined_diff_verdict, _integrated_plan_recorded
 from sandbox_executor.flow.context import FlowContext
-from sandbox_executor.flow.git_refs_branches import (
-    BRANCH_TIP_SUFFIX,
-    EXECUTOR_GIT_ENV,
-    _execution_parent_plan_branch,
-    _matches_dispatch_suffix,
-)
-from sandbox_executor.flow.git_refs_branches import EXECUTION_BRANCH_MARKER as EXECUTION_BRANCH_MARKER
+from sandbox_executor.flow.git_refs_branches import EXECUTOR_GIT_ENV, _matches_dispatch_suffix
 from sandbox_executor.flow.git_refs_ledger import DEFAULT_LEDGER_REVISION as DEFAULT_LEDGER_REVISION
 from sandbox_executor.flow.git_refs_ledger import _latest_execution_summary as _latest_execution_summary
 from sandbox_executor.flow.git_refs_ledger import _ledger_unique_id_keys
 from sandbox_executor.flow.git_refs_ledger import _parse_ledger_revision as _parse_ledger_revision
 from sandbox_executor.flow.ledger_worktree import _ledger_worktree
-from sandbox_executor.git import changed_paths, empty_diff_summary, run_git
-from sandbox_executor.ledger import atomic_ledger_append, read_merged_rows_at_ref, validate_ledger_file_unique_ids
+from sandbox_executor.git import run_git
+from sandbox_executor.git_ref_helpers import BRANCH_TIP_SUFFIX as BRANCH_TIP_SUFFIX
+from sandbox_executor.git_ref_helpers import EXECUTION_BRANCH_MARKER as EXECUTION_BRANCH_MARKER
+from sandbox_executor.git_ref_helpers import GIT_REMOTE_TIMEOUT_SECONDS as GIT_REMOTE_TIMEOUT_SECONDS
+from sandbox_executor.git_ref_helpers import LOCAL_HEAD_REF_PREFIX as LOCAL_HEAD_REF_PREFIX
+from sandbox_executor.git_ref_helpers import ORIGIN_REF_PREFIX as ORIGIN_REF_PREFIX
+from sandbox_executor.git_ref_helpers import ORIGIN_REMOTE as ORIGIN_REMOTE
+from sandbox_executor.git_ref_helpers import SHORT_SHA_LOG_LENGTH as SHORT_SHA_LOG_LENGTH
+from sandbox_executor.git_ref_helpers import OriginFetch as OriginFetch
+from sandbox_executor.git_ref_helpers import _combined_diff_verdict as _combined_diff_verdict
+from sandbox_executor.git_ref_helpers import _execution_effective_diff as _execution_effective_diff
+from sandbox_executor.git_ref_helpers import _execution_parent_plan_branch as _execution_parent_plan_branch
+from sandbox_executor.git_ref_helpers import _fetch_refspecs_error as _fetch_refspecs_error
+from sandbox_executor.git_ref_helpers import _has_origin_remote as _has_origin_remote
+from sandbox_executor.git_ref_helpers import _integrated_plan_recorded as _integrated_plan_recorded
+from sandbox_executor.git_ref_helpers import _origin_refs_error as _origin_refs_error
+from sandbox_executor.git_ref_helpers import _resolve_branch_ref as _resolve_branch_ref
+from sandbox_executor.git_ref_helpers import _resolve_effective_diff_refs as _resolve_effective_diff_refs
+from sandbox_executor.git_ref_helpers import _resolve_non_head_review_ref as _resolve_non_head_review_ref
+from sandbox_executor.git_ref_helpers import _resolve_review_commit as _resolve_review_commit
+from sandbox_executor.git_ref_helpers import _short_commit_sha as _short_commit_sha
+from sandbox_executor.git_ref_helpers import _unfetched_branch_message as _unfetched_branch_message
+from sandbox_executor.ledger import atomic_ledger_append, validate_ledger_file_unique_ids
 from sandbox_executor.ledger.fragments import ledger_commit_paths
 from sandbox_executor.ledger.lock import LedgerRewriteError
 from sandbox_executor.redaction import redact_agent_secrets
-from sandbox_executor.review_target_pr import ReviewTargetError, _default_run_gh, _resolve_pr, is_pr_reference
-from sandbox_executor.workspace_mount import workspace_mounted
 
-logger = logging.getLogger(__name__)
-
-ORIGIN_REMOTE = "origin"
-ORIGIN_REF_PREFIX = f"refs/remotes/{ORIGIN_REMOTE}/"
-LOCAL_HEAD_REF_PREFIX = "refs/heads/"
-GIT_REMOTE_TIMEOUT_SECONDS = 300
-SHORT_SHA_LOG_LENGTH = 12
 LEDGER_DIR_PREFIX = "holon-knowledge/ledger/"
 
 
@@ -42,72 +46,8 @@ def _branch_prefix_refspec(prefix: str) -> str:
     return f"+{LOCAL_HEAD_REF_PREFIX}{prefix}/*:{ORIGIN_REF_PREFIX}{prefix}/*"
 
 
-def _fetch_refspecs_error(repo_dir: str, refspecs: list[str], remote: str = ORIGIN_REMOTE) -> str | None:
-    res = run_git(
-        ["fetch", "--no-tags", remote, *refspecs],
-        cwd=repo_dir,
-        check=False,
-        timeout=GIT_REMOTE_TIMEOUT_SECONDS,
-    )
-    if res.returncode == 0:
-        return None
-    stderr = res.stderr.strip() if isinstance(res.stderr, str) else ""
-    return redact_agent_secrets(stderr) if stderr else f"git fetch exited with code {res.returncode}"
-
-
 def _fetch_branch_prefix(repo_dir: str, prefix: str) -> bool:
     return _fetch_refspecs_error(repo_dir, [_branch_prefix_refspec(prefix)]) is None
-
-
-def _resolve_branch_ref(repo_dir: str, branch: str, prefer_remote: bool = True) -> str | None:
-    remote_ref = f"{ORIGIN_REF_PREFIX}{branch}"
-    local_ref = f"{LOCAL_HEAD_REF_PREFIX}{branch}"
-    candidates = (remote_ref, local_ref) if prefer_remote else (local_ref, remote_ref)
-    for ref in candidates:
-        res = run_git(["rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"], cwd=repo_dir, check=False)
-        if res.returncode == 0:
-            return ref
-    return None
-
-
-def _resolve_non_head_review_ref(repo_dir: str, target: str, fetch: bool) -> str | None:
-    if is_pr_reference(target):
-        try:
-            return _resolve_pr(repo_dir, target, _default_run_gh).head_sha
-        except ReviewTargetError as exc:
-            logger.debug("Could not resolve the PR head for %s: %s", target, exc)
-            return "HEAD"
-    if fetch:
-        run_git(
-            [
-                "fetch",
-                "--no-tags",
-                ORIGIN_REMOTE,
-                f"+{LOCAL_HEAD_REF_PREFIX}{target}:{ORIGIN_REF_PREFIX}{target}",
-            ],
-            cwd=repo_dir,
-            check=False,
-            timeout=GIT_REMOTE_TIMEOUT_SECONDS,
-        )
-    return _resolve_branch_ref(repo_dir, target, prefer_remote=True)
-
-
-def _short_commit_sha(repo_dir: str, rev: str) -> str:
-    proc = run_git(["rev-parse", "--short", "--verify", f"{rev}^{{commit}}"], cwd=repo_dir, check=False)
-    return proc.stdout.strip() if proc.returncode == 0 and isinstance(proc.stdout, str) else ""
-
-
-def _resolve_review_commit(repo_dir: str, review_target: str, fetch: bool = True) -> str:
-    clean_target = review_target.strip()
-    is_explicit_target = bool(clean_target) and clean_target != "HEAD"
-    rev = "HEAD"
-    if is_explicit_target:
-        resolved_ref = _resolve_non_head_review_ref(repo_dir, clean_target, fetch)
-        if resolved_ref is None:
-            return clean_target
-        rev = resolved_ref
-    short_sha = _short_commit_sha(repo_dir, rev)
-    return short_sha or (clean_target if is_explicit_target else "HEAD")
 
 
 def _origin_has_branch(repo_dir: str, branch: str) -> bool:
@@ -265,75 +205,3 @@ def _sync_local_execution_refs(context: FlowContext, exec_branch: str, pushed_sh
             f"Warning: could not update '{remote_ref}' to the pushed commit {pushed_sha[:SHORT_SHA_LOG_LENGTH]}."
         )
     fast_forward_local_branch(context, exec_branch, pushed_sha)
-
-
-def _has_origin_remote(repo_dir: str) -> bool:
-    return run_git(["remote", "get-url", ORIGIN_REMOTE], cwd=repo_dir, check=False).returncode == 0
-
-
-def _unfetched_branch_message(repo_dir: str, branches: list[str], role: str = "") -> str | None:
-    for branch in branches:
-        ref = f"{ORIGIN_REF_PREFIX}{branch}"
-        if run_git(["rev-parse", "--verify", "--quiet", ref], cwd=repo_dir, check=False).returncode != 0:
-            label = f"{role} '{branch}'" if role else f"'{branch}'"
-            return f"{label} is not fetched from origin; the host must fetch it before dispatch"
-    return None
-
-
-def _origin_refs_error(repo_dir: str, plan_branch: str, execution_branch: str) -> str | None:
-    branches = [plan_branch, execution_branch]
-    if workspace_mounted():
-        return _unfetched_branch_message(repo_dir, branches)
-    fetch_error = _fetch_refspecs_error(
-        repo_dir,
-        [f"+{LOCAL_HEAD_REF_PREFIX}{branch}:{ORIGIN_REF_PREFIX}{branch}" for branch in branches],
-    )
-    if fetch_error:
-        return f"fetching '{plan_branch}' and '{execution_branch}' from origin failed: {fetch_error}"
-    return None
-
-
-def _resolve_effective_diff_refs(
-    repo_dir: str, plan_branch: str, execution_branch: str
-) -> tuple[str | None, str | None, str, str | None]:
-    if _has_origin_remote(repo_dir):
-        origin_error = _origin_refs_error(repo_dir, plan_branch, execution_branch)
-        if origin_error:
-            return None, None, ORIGIN_REMOTE, origin_error
-        return (
-            f"{ORIGIN_REF_PREFIX}{plan_branch}",
-            f"{ORIGIN_REF_PREFIX}{execution_branch}",
-            ORIGIN_REMOTE,
-            None,
-        )
-    plan_ref = _resolve_branch_ref(repo_dir, plan_branch, prefer_remote=False)
-    exec_ref = _resolve_branch_ref(repo_dir, execution_branch, prefer_remote=False)
-    if not plan_ref or not exec_ref:
-        return (
-            None,
-            None,
-            "",
-            f"no '{ORIGIN_REMOTE}' remote and cannot resolve '{plan_branch}' and '{execution_branch}' locally",
-        )
-    return plan_ref, exec_ref, f"local branches (no '{ORIGIN_REMOTE}' remote)", None
-
-
-def _execution_effective_diff(
-    repo_dir: str, execution_branch: str, target_branch: str = "main"
-) -> tuple[bool | None, str]:
-    plan_branch = _execution_parent_plan_branch(execution_branch)
-    if plan_branch is None:
-        return True, "not an execution branch"
-    plan_ref, exec_ref, source, ref_error = _resolve_effective_diff_refs(repo_dir, plan_branch, execution_branch)
-    if ref_error or not plan_ref or not exec_ref:
-        return None, ref_error or f"cannot resolve '{plan_branch}' and '{execution_branch}'"
-    if _integrated_plan_recorded(read_merged_rows_at_ref(repo_dir, exec_ref, "executions.jsonl"), plan_branch):
-        mounted = workspace_mounted() if source == ORIGIN_REMOTE else None
-        origin = None if mounted is None else OriginFetch(mounted, _fetch_refspecs_error, _unfetched_branch_message)
-        return _combined_diff_verdict(repo_dir, (execution_branch, exec_ref), target_branch, origin, source)
-    try:
-        changed = changed_paths(repo_dir, plan_ref, exec_ref)
-    except (RuntimeError, TimeoutError) as exc:
-        return None, f"diff against {plan_branch} failed: {redact_agent_secrets(str(exc))}"
-    empty = f"{empty_diff_summary(plan_branch)} (compared on {source})"
-    return bool(changed), f"{len(changed)} changed path(s) on {source}" if changed else empty

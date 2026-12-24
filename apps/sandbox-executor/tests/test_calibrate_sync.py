@@ -32,6 +32,7 @@ git = run_sync_git
 commit_file = commit_sync_file
 make_repos = build_sync_repos
 push_ahead = push_sync_ahead
+STATUS_ARGS = ["status", "--porcelain", "--untracked-files=all", "--no-renames"]
 
 
 @pytest.fixture(scope="session")
@@ -275,10 +276,10 @@ def test_restore_starting_branch_names_dirty_paths_without_truncating(
 ) -> None:
     from sandbox_executor.flow.calibrate_sync import restore_starting_branch
 
-    porcelain = " M src/a.py\nA  src/b.py\n?? tmp.txt\nR  old.py -> new.py\n"
+    porcelain = " M src/a.py\nA  src/b.py\n?? tmp.txt\nD  old.py\nA  new.py\n"
 
     def fake_run_git(args: list[str], **_kwargs: object) -> SimpleNamespace:
-        if args == ["status", "--porcelain"]:
+        if args == STATUS_ARGS:
             return SimpleNamespace(returncode=0, stdout=porcelain, stderr="")
         return SimpleNamespace(returncode=0, stdout="", stderr="")
 
@@ -294,7 +295,7 @@ def test_restore_starting_branch_names_dirty_paths_without_truncating(
 
     warnings = [line for line in ctx.logs if "uncommitted changes remain" in line]
     assert len(warnings) == 1
-    for expected in ("src/a.py", "src/b.py", "tmp.txt", "old.py -> new.py"):
+    for expected in ("src/a.py", "src/b.py", "tmp.txt", "old.py", "new.py"):
         assert expected in warnings[0]
 
 
@@ -304,7 +305,7 @@ def test_restore_starting_branch_emits_no_warning_on_clean_worktree(
     from sandbox_executor.flow.calibrate_sync import restore_starting_branch
 
     def fake_run_git(args: list[str], **_kwargs: object) -> SimpleNamespace:
-        if args == ["status", "--porcelain"]:
+        if args == STATUS_ARGS:
             return SimpleNamespace(returncode=0, stdout="   \n", stderr="")
         return SimpleNamespace(returncode=0, stdout="", stderr="")
 

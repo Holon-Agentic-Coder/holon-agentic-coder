@@ -1,0 +1,29 @@
+from __future__ import annotations
+
+import argparse
+from pathlib import Path
+
+from sandbox_executor.orchestration.slot_resume_parking import SLOT_RESUMES_FILE, release_held_card
+
+
+def add_release_option(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--release-card",
+        dest="release_cards",
+        action="append",
+        default=None,
+        metavar="CARD",
+        help="Release a card the orchestrator holds parked and reset its resume count; it resumes its flow from a "
+        "checkpoint, and a card whose flow left only a branch or state file stays parked at the next pass with the "
+        "reason named (repeatable, requires --slot-table).",
+    )
+
+
+def run_release_mode(args: argparse.Namespace, state_dir: Path) -> int:
+    records_path = state_dir / SLOT_RESUMES_FILE
+    for card_id in args.release_cards:
+        try:
+            print(release_held_card(records_path, card_id))
+        except ValueError as exc:
+            raise SystemExit(f"watch-slots: {exc}") from exc
+    return 0

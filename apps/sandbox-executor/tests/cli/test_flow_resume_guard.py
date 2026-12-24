@@ -9,14 +9,15 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from sandbox_executor.budgets import StageTimer
 from sandbox_executor.cli.commands import flow as flow_cmd
+from sandbox_executor.cli.commands._flow_pr_state import pr_merge_or_queued_state
 from sandbox_executor.cli.commands._flow_resume import apply_run_switches
 from sandbox_executor.cli.commands._flow_resume_guard import (
     PrMergeStopped,
     PrMergeStopResult,
     PrWatchHooks,
     choose_resume_stage,
-    pr_merge_or_queued_state,
     seed_last_reviewed_head,
     watch_pr_while_running,
 )
@@ -24,6 +25,9 @@ from sandbox_executor.flow import FlowContext, FlowStage, StageResult, StageStat
 from sandbox_executor.flow.review.approval_coverage import SAME_FINGERPRINT, ApprovalCoverage
 from sandbox_executor.flow.review.approval_fingerprint import approval_fingerprint_of
 from sandbox_executor.flow.review.delta_review import decide_review_mode
+from sandbox_executor.github_rate_limit_wait import GitHubRateLimitWait, rate_limit_wait_bound, scope_wait_bound_seconds
+
+from tests.test_github_rate_limit_wait import WallClock, quota_headers
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -349,3 +353,39 @@ def test_seed_last_reviewed_head_consensus_unapproved_and_last_critical_preserve
     assert seed_last_reviewed_head(critical_ctx) == base_head
     assert critical_ctx.review_state["delta"]["last_critical"] is True
     assert critical_ctx.review_state["delta"]["scoped_chain"] == 0
+
+
+def test_watcher_inherits_the_wait_bound_and_returns_a_refusal_once_stopped(tmp_path: Path) -> None:
+    clock = WallClock()
+    stage_timer = StageTimer("plan", 7200.0, clock=clock.now)
+    watcher_stop: list[threading.Event] = []
+    published, read_done = threading.Event(), threading.Event()
+    seen: list[tuple[float | None, int]] = []
+    gh_calls: list[list[str]] = []
+
+    def refusing_gh(argv: list[str], **_options: Any) -> Any:
+        gh_calls.append(argv)
+        watcher_stop[0].set()
+        return quota_headers(0)
+
+    def state_reader(_repo_dir: str, _branch: str) -> str | None:
+        if threading.current_thread().name.startswith("holon-pr-watch-"):
+            published.wait(timeout=5)
+            result = GitHubRateLimitWait(refusing_gh, clock.rate_limit_clock)(["gh", "pr", "view"])
+            seen.append((scope_wait_bound_seconds(), result.returncode))
+            read_done.set()
+        return None
+
+    hooks = PrWatchHooks(state_reader=state_reader)
+    with (
+        rate_limit_wait_bound(lambda: 900.0, credit_timer=stage_timer),
+        watch_pr_while_running(str(tmp_path), "feature-rl", poll_seconds=0.0, hooks=hooks) as stop_event,
+    ):
+        watcher_stop.append(stop_event)
+        published.set()
+        assert read_done.wait(timeout=5)
+
+    assert seen == [(900.0, 1)]
+    assert len(gh_calls) == 1
+    assert clock.slept == []
+    assert stage_timer.rate_limit_wait_seconds == 0.0

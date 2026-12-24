@@ -26,7 +26,7 @@ from sandbox_executor.issue_intent import IssueIntentError, intent_from_issue
 from sandbox_executor.issue_overlap import overlap_refusal
 from sandbox_executor.issue_scope import infer_scope, scope_fields, tracked_paths
 from sandbox_executor.launcher import coherence
-from sandbox_executor.ref_names import root_intent_slug
+from sandbox_executor.ref_names import recorded_intent_id, root_intent_slug
 from sandbox_executor.review_ensemble import DEFAULT_ENSEMBLE_SIZE
 
 logger = logging.getLogger(__name__)
@@ -44,7 +44,7 @@ def _restore_checkpoint_slug(checkpoint: Any, context: Any) -> None:
         if stripped and stripped not in _PLACEHOLDER_SLUGS:
             intent_data["slug"] = stripped
             return
-    if intent_data.get("branch"):
+    if recorded_intent_id(intent_data):
         derived_slug, _ = _checkpoint_names(intent_data)
         if derived_slug and derived_slug != "default":
             intent_data["slug"] = derived_slug

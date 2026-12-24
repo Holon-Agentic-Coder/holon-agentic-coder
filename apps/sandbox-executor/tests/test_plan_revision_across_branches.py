@@ -52,7 +52,8 @@ def _publish_only(repo: Path, branch: str) -> None:
     _git(repo, "branch", "-q", "-D", branch)
 
 
-def _plan_repos(tmp_path: Path, *, pushed: bool) -> PlanRepos:
+@pytest.fixture(params=[True, False], ids=["pushed", "local-only"])
+def plan_repos(request: pytest.FixtureRequest, tmp_path: Path) -> PlanRepos:
     origin, clone = tmp_path / "origin.git", tmp_path / "clone"
     _git(tmp_path, "init", "-q", "--bare", "-b", "main", str(origin))
     _git(tmp_path, "clone", "-q", str(origin), str(clone))
@@ -61,16 +62,11 @@ def _plan_repos(tmp_path: Path, *, pushed: bool) -> PlanRepos:
     _branch_with_rows(clone, PLAN_BRANCH, "main", [PLAN_ROW])
     _git(clone, "push", "-q", "origin", PLAN_BRANCH)
     _branch_with_rows(clone, EXECUTION_BRANCH, PLAN_BRANCH, [REVIEW_ROW])
-    if pushed:
+    if request.param:
         _publish_only(clone, EXECUTION_BRANCH)
     worktree = tmp_path / "wt"
     _git(clone, "worktree", "add", "-q", str(worktree), PLAN_BRANCH)
     return PlanRepos(clone, worktree)
-
-
-@pytest.fixture(params=[True, False], ids=["pushed", "local-only"])
-def plan_repos(request: pytest.FixtureRequest, tmp_path: Path) -> PlanRepos:
-    return _plan_repos(tmp_path, pushed=request.param)
 
 
 def test_execution_branch_refs_are_visible_from_the_linked_plan_worktree(plan_repos: PlanRepos) -> None:
@@ -87,11 +83,7 @@ def test_execution_branch_refs_are_visible_from_the_linked_plan_worktree(plan_re
 
 def _written_rows(monkeypatch: pytest.MonkeyPatch, module: Any) -> list[dict[str, Any]]:
     written: list[dict[str, Any]] = []
-
-    def record_row(_ctx: FlowContext, _branch: str, _ledger: str, row: dict[str, Any], _msg: str) -> None:
-        written.append(row)
-
-    monkeypatch.setattr(module, "_append_ledger_row", record_row)
+    monkeypatch.setattr(module, "_append_ledger_row", lambda _ctx, _branch, _ledger, row, _msg: written.append(row))
     return written
 
 
@@ -108,27 +100,29 @@ def test_a_review_row_only_on_the_execution_branch_raises_the_next_plan_revision
     assert next_plan_revision(str(plan_repos.worktree), PLAN_BRANCH) == 3
 
 
-def test_refs_of_sibling_plans_and_child_sub_intents_are_not_read(tmp_path: Path) -> None:
-    repos = _plan_repos(tmp_path, pushed=False)
+@pytest.mark.parametrize("plan_repos", [False], ids=["local-only"], indirect=True)
+def test_refs_of_sibling_plans_and_child_sub_intents_are_not_read(plan_repos: PlanRepos) -> None:
     raised = {**PLAN_ROW, "ledger_revision": 7}
-    _branch_with_rows(repos.clone, "I-1-x/P-9-BBB/_", "main", [raised])
-    _branch_with_rows(repos.clone, f"{PLAN_PREFIX}/P-4-CCC/_", PLAN_BRANCH, [raised])
+    _branch_with_rows(plan_repos.clone, "I-1-x/P-9-BBB/_", "main", [raised])
+    _branch_with_rows(plan_repos.clone, f"{PLAN_PREFIX}/P-4-CCC/_", PLAN_BRANCH, [raised])
 
-    refs = plan_revision_refs(str(repos.worktree), PLAN_BRANCH)
+    refs = plan_revision_refs(str(plan_repos.worktree), PLAN_BRANCH)
 
     assert refs == (
         f"refs/heads/{EXECUTION_BRANCH}",
         f"refs/heads/{PLAN_BRANCH}",
         f"refs/remotes/origin/{PLAN_BRANCH}",
     )
-    assert next_plan_revision(str(repos.worktree), PLAN_BRANCH) == 3
+    assert next_plan_revision(str(plan_repos.worktree), PLAN_BRANCH) == 3
 
 
-def test_a_same_plan_id_row_of_another_intent_does_not_raise_the_revision(tmp_path: Path) -> None:
-    repos = _plan_repos(tmp_path, pushed=False)
-    _commit_plan_rows(repos.clone, EXECUTION_BRANCH, [{**PLAN_ROW, "intent_branch": "I-2-y/_", "ledger_revision": 9}])
+@pytest.mark.parametrize("plan_repos", [False], ids=["local-only"], indirect=True)
+def test_a_same_plan_id_row_of_another_intent_does_not_raise_the_revision(plan_repos: PlanRepos) -> None:
+    _commit_plan_rows(
+        plan_repos.clone, EXECUTION_BRANCH, [{**PLAN_ROW, "intent_branch": "I-2-y/_", "ledger_revision": 9}]
+    )
 
-    assert next_plan_revision(str(repos.worktree), PLAN_BRANCH) == 3
+    assert next_plan_revision(str(plan_repos.worktree), PLAN_BRANCH) == 3
 
 
 def test_without_a_foreign_row_the_numbering_is_unchanged(tmp_path: Path) -> None:

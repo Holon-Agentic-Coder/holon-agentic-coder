@@ -182,14 +182,19 @@ def test_dry_run_takes_the_same_decision_and_writes_nothing(repos: InPlaceRepos)
     assert repos.written_state() == written_before
 
 
-def test_unpublished_local_plan_revision_raises_the_recorded_baseline(repos: InPlaceRepos) -> None:
+@pytest.mark.parametrize("dry_run", [pytest.param(True, id="dry-run"), pytest.param(False, id="real-run")])
+def test_unpublished_local_plan_revision_is_refused_alike_in_both_modes(repos: InPlaceRepos, dry_run: bool) -> None:
     checked_git(repos.host, "checkout", "-q", _PLAN_BRANCH)
     _commit_plan_revision(repos.host, 2)
     checked_git(repos.host, "checkout", "-q", _EXECUTION_BRANCH)
+    written_before = repos.written_state()
 
-    context = repos.amend(_amended(goal=_AMENDED_GOAL), dry_run=True)
+    with pytest.raises(CliRefusal) as refusal:
+        repos.amend(_amended(goal=_AMENDED_GOAL), dry_run=dry_run)
 
-    assert context.intent_data[AMENDMENT_IN_PLACE_KEY]["plan_revision"] == 2
+    assert f"'{_PLAN_BRANCH}' holds an unpublished plan revision (revision 2)" in refusal.value.message
+    assert "Nothing was written" in refusal.value.message
+    assert repos.written_state() == written_before
 
 
 @pytest.mark.parametrize(

@@ -87,10 +87,12 @@ def test_steps_run_in_the_documented_order(ctx):
         "preflight",
         "admit_and_refresh_plan",
         "resume_point",
+        "continue_amended_execution",
         "salvage_partial",
         "dispatch_executor",
         "adopt_execution_branch",
         "check_container_outcome",
+        "guard_amended_empty_diff",
         "guard_empty_diff",
     ]
 

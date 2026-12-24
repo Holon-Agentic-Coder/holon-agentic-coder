@@ -3,6 +3,7 @@ import os
 import pathlib
 import re
 import subprocess
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -521,3 +522,61 @@ class TestPlannerMain:
         h._seed_workspace = seed_with_stale_detail
         h.run()
         assert h.exit_code == 0, h.stderr
+
+
+REVISED_BRANCH = "I-12345/P-2-CLA-CO5.5/_"
+AMENDED_INTENT = {**INTENT, "amendment_in_place": {"amended_fields": ["acceptance_criteria"]}}
+
+
+def _run_revising(harness, revised_branch):
+    planner_main = planner.main
+
+    def main_with_revise_token():
+        sys.argv.append(f"--revise-plan={revised_branch}")
+        planner_main()
+
+    with pytest.MonkeyPatch.context() as patched:
+        patched.setattr(planner, "main", main_with_revise_token)
+        return harness.run()
+
+
+class TestPlannerRevisesInPlace:
+    def test_the_token_is_split_from_the_positional_arguments(self):
+        argv = ["planner.py", "--revise-plan=I-1/P-1-CLA-CO5.5/_", "I-1/_", "agent", f"--revise-plan={REVISED_BRANCH}"]
+
+        assert planner._split_revise_token(argv) == (["planner.py", "I-1/_", "agent"], REVISED_BRANCH)
+        assert planner._split_revise_token(["planner.py", "I-1/_"]) == (["planner.py", "I-1/_"], None)
+
+    def test_the_plan_is_written_on_the_named_branch_without_minting_an_id(self, make_harness):
+        h = _run_revising(make_harness([write_file(VALID_PLAN)], intent=AMENDED_INTENT), REVISED_BRANCH)
+
+        assert h.exit_code == 0, h.stderr
+        assert h.branch_args == (h.repo_dir, REVISED_BRANCH, REVISED_BRANCH)
+        assert not [cmd for cmd in h.git_cmds if "update-ref" in cmd]
+        (row,) = h.ledger_lines("plans.jsonl")
+        assert (row["plan_id"], row["intent_branch"]) == ("P-2-CLA-CO5.5", "I-12345/_")
+        assert row["plan_file"] == "plans/I-12345/P-2-CLA-CO5.5.md"
+        assert f"The intent was amended after the plan on '{REVISED_BRANCH}' was written." in h.turn_prompts[0]
+        assert "Amended intent field(s): acceptance_criteria." in h.turn_prompts[0]
+        assert f"Plan branch '{REVISED_BRANCH}' successfully created and committed." in h.stdout
+
+    @pytest.mark.parametrize(
+        "revised_branch",
+        ["I-99999/P-2-CLA-CO5.5/_", "I-12345/P-two/_", "I-12345/_", "main"],
+        ids=["other-intent", "malformed-id", "intent-branch", "base-branch"],
+    )
+    def test_a_token_outside_the_plan_branches_of_the_intent_is_refused(self, make_harness, revised_branch):
+        h = _run_revising(make_harness([write_file(VALID_PLAN)]), revised_branch)
+
+        assert h.exit_code == 1
+        assert f"Error: '{revised_branch}' is not a plan branch of the intent 'I-12345/_'" in h.stderr
+        assert (h.git_cmds, h.turn_prompts) == ([], [])
+        assert not hasattr(h, "branch_args")
+
+    def test_without_the_token_a_plan_id_is_minted_and_no_notice_is_written(self, run_harness):
+        h = run_harness([write_file(VALID_PLAN)], intent=AMENDED_INTENT)
+
+        assert h.exit_code == 0, h.stderr
+        assert h.branch_args[1] == "I-12345/_" != h.branch_args[2]
+        assert [cmd for cmd in h.git_cmds if "update-ref" in cmd]
+        assert "The intent was amended" not in h.turn_prompts[0]

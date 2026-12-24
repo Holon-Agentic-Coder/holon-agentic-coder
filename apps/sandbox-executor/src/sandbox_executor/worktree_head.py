@@ -24,6 +24,7 @@ class ReattachStatus(enum.Enum):
 class ReattachOutcome:
     status: ReattachStatus
     message: str
+    held_by: str = ""
 
 
 @dataclasses.dataclass(frozen=True)
@@ -90,11 +91,34 @@ def _refusal(state: HeadState) -> str | None:
     return None
 
 
+# why: symbolic-ref skips git's checked-out-elsewhere guard, and a holder whose directory is not visible from here
+# why: (a container mount, or a directory moved away) still holds the branch
+def holding_worktree(repo_dir: str, branch: str, run: GitRunner | None = None) -> str:
+    git = run or run_git
+    return _stdout(git(["for-each-ref", "--format=%(worktreepath)", f"refs/heads/{branch}"], cwd=repo_dir, check=False))
+
+
+def _held_elsewhere_outcome(repo_dir: str, state: HeadState, git: GitRunner) -> ReattachOutcome | None:
+    if state.branch or not state.sha or not state.branch_tip:
+        return None
+    holder = holding_worktree(repo_dir, state.target, git)
+    if not holder:
+        return None
+    message = (
+        f"the branch '{state.target}' is checked out in another worktree ({holder}); a branch is checked out in one "
+        f"worktree only, so this worktree stays detached at {state.sha[:_SHORT_SHA_LENGTH]}"
+    )
+    return ReattachOutcome(ReattachStatus.REFUSED, message, held_by=holder)
+
+
 def reattach_branch(repo_dir: str, branch: str, run: GitRunner | None = None) -> ReattachOutcome:
     git = run or run_git
     state = read_head_state(repo_dir, branch, git)
     if state.on_branch:
         return ReattachOutcome(ReattachStatus.ON_BRANCH, f"the worktree is on '{branch}'")
+    held_elsewhere = _held_elsewhere_outcome(repo_dir, state, git)
+    if held_elsewhere is not None:
+        return held_elsewhere
     refusal = _refusal(state)
     if refusal:
         return ReattachOutcome(ReattachStatus.REFUSED, refusal)

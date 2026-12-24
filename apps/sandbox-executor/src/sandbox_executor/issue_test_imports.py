@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ast
 import importlib.util
+import json
 from collections import defaultdict
 from collections.abc import Collection, Iterable, Iterator, Mapping
 from pathlib import Path, PurePosixPath
@@ -11,6 +12,8 @@ from sandbox_executor.intent_scope_graph import module_name, parse_python_trees
 
 _PACKAGE_INIT_NAME = "__init__.py"
 _STAR_NAME = "*"
+_LAZY_EXPORTS_NAME = "lazy_exports.json"
+_LAZY_ATTRIBUTE = "__getattr__"
 # why: an except handler and a match case are no statements and hold statements; an expression holds none
 _STATEMENT_HOLDERS = (ast.stmt, ast.excepthandler, ast.match_case)
 
@@ -62,6 +65,50 @@ def _re_exports_of_packages(init_trees: Mapping[str, ast.Module]) -> dict[_Impor
         for base, alias in _from_imported_aliases(_module_level_nodes(tree), init_path):
             if alias.name != _STAR_NAME:
                 re_exports[package, alias.asname or alias.name].add((base, alias.name))
+    return re_exports
+
+
+def _module_level_bound_names(tree: ast.Module) -> Iterator[str]:
+    for node in _module_level_nodes(tree):
+        match node:
+            case ast.Import(names=aliases) | ast.ImportFrom(names=aliases):
+                yield from (alias.asname or alias.name for alias in aliases)
+            case ast.FunctionDef(name=name) | ast.AsyncFunctionDef(name=name) | ast.AnnAssign(target=ast.Name(id=name)):
+                yield name
+            case ast.Assign(targets=targets):
+                yield from (target.id for target in targets if isinstance(target, ast.Name))
+
+
+def _lazy_exports_by_owner(worktree: str, data_path: str) -> dict[str, list[str]]:
+    try:
+        lazy_exports = json.loads(Path(worktree, data_path).read_text(encoding="utf-8"))
+    # why: the data file is repository content, so an unreadable one adds no re-export and never stops the draft
+    except (OSError, UnicodeDecodeError, ValueError, RecursionError):
+        return {}
+    if not isinstance(lazy_exports, dict):
+        return {}
+    # why: a partly malformed map is ignored whole, so no half of it is followed
+    if not all(
+        isinstance(names, list) and all(isinstance(name, str) for name in names) for names in lazy_exports.values()
+    ):
+        return {}
+    return lazy_exports
+
+
+def _lazy_re_exports(
+    init_trees: Mapping[str, ast.Module], tracked: Collection[str], worktree: str
+) -> dict[_ImportedName, set[_ImportedName]]:
+    re_exports: dict[_ImportedName, set[_ImportedName]] = defaultdict(set)
+    for init_path, tree in init_trees.items():
+        package = module_name(init_path)
+        data_path = (PurePosixPath(init_path).parent / _LAZY_EXPORTS_NAME).as_posix()
+        if package is None or data_path not in tracked or not _files_that_are_no_symlink([data_path], worktree):
+            continue
+        if _LAZY_ATTRIBUTE not in set(_module_level_bound_names(tree)):
+            continue
+        for owner, names in _lazy_exports_by_owner(worktree, data_path).items():
+            for name in names:
+                re_exports[package, name].add((owner, name))
     return re_exports
 
 
@@ -125,6 +172,8 @@ def modules_reached_by_test_file(
     package_inits = [path for path in tracked if PurePosixPath(path).name == _PACKAGE_INIT_NAME]
     init_trees = parse_python_trees(worktree, _files_that_are_no_symlink(package_inits, worktree))
     re_exports = _re_exports_of_packages(init_trees)
+    for imported, origins in _lazy_re_exports(init_trees, set(tracked), worktree).items():
+        re_exports[imported] |= origins
     tracked_modules = {module for path in tracked if (module := module_name(path))}
     test_trees = parse_python_trees(worktree, _files_that_are_no_symlink(test_files, worktree))
     return {

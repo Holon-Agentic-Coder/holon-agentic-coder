@@ -31,7 +31,7 @@ def test_list_mode_shows_latest_attempt_per_slug_newest_first(
     _append_row(tmp_path, "newer", 1, "2026-02-01T00:00:00Z", 3)
     _append_row(tmp_path, "newer", 2, "2026-02-02T00:00:00Z", 1)
     with pytest.raises(SystemExit) as exit_info:
-        main(["--flow-log-dir", str(tmp_path), "flow-status"])
+        main(["--flow-log-dir", str(tmp_path), "flow-status", "--target-worktree", str(tmp_path)])
     assert exit_info.value.code == 0
     printed = capsys.readouterr().out.splitlines()
     assert len(printed) == 2

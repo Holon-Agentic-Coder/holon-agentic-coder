@@ -74,6 +74,23 @@ def test_a_ready_issue_of_the_repo_is_returned_as_a_drafting_card(tmp_path: Path
     assert gh.calls == [["project", "item-list", "2", "--owner", "owner", "--format", "json", "--limit", "200"]]
 
 
+def test_a_ready_issue_of_the_repo_is_returned_as_a_drafting_card_with_its_body(tmp_path: Path) -> None:
+    gh = _Gh(json.dumps({"items": [_item(body="the card body", updatedAt="2026-12-24T00:00:00Z")], "totalCount": 1}))
+    (card,) = ProjectCardFeed(gh, ("owner", 2), _REPO, tmp_path, _intent_files).read_intent_cards()
+    assert "updated_at" not in card
+    assert card == {
+        "entry_id": "7",
+        "body": "the card body",
+        "files": [],
+        "launch_ready": False,
+        "needs_draft": True,
+        "acceptance_unmet": False,
+        "blocked_by": [],
+        "attempt_count": 0,
+    }
+    assert gh.calls == [["project", "item-list", "2", "--owner", "owner", "--format", "json", "--limit", "200"]]
+
+
 def test_items_that_are_not_ready_open_issues_of_the_repo_are_dropped(tmp_path: Path) -> None:
     todo = _item(1, status="Todo")
     pull_request = _item(2, type="PullRequest")

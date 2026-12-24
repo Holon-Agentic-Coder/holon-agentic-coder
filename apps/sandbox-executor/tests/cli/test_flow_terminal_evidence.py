@@ -411,5 +411,5 @@ def test_a_file_name_pattern_is_no_named_path(
 
 
 def test_unverified_reasons_hold_the_unread_patch_and_the_missing_checkable_evidence_only() -> None:
-    assert UNVERIFIED_REASONS == {UNREADABLE_PATCH_REASON, NO_CHECKABLE_EVIDENCE_REASON}
+    assert {UNREADABLE_PATCH_REASON, NO_CHECKABLE_EVIDENCE_REASON} == UNVERIFIED_REASONS
     assert NOT_IN_INTENT_REASON not in UNVERIFIED_REASONS

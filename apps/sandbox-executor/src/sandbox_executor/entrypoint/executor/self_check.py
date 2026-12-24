@@ -19,33 +19,12 @@ from sandbox_executor.entrypoint.executor.self_check_base_tests import (
     readable_text,
 )
 from sandbox_executor.entrypoint.executor.self_check_constructs import (
-    BROAD_HANDLER as BROAD_HANDLER,
-)
-from sandbox_executor.entrypoint.executor.self_check_constructs import (
-    ENVIRONMENT_READ as ENVIRONMENT_READ,
-)
-from sandbox_executor.entrypoint.executor.self_check_constructs import (
     FORBIDDEN_CONSTRUCT_CHECK,
     AddedLine,
     SelfCheckHit,
     docstring_hits,
     forbidden_construct_hits,
     selected_constructs,
-)
-from sandbox_executor.entrypoint.executor.self_check_constructs import (
-    FORBIDDEN_TOKENS as FORBIDDEN_TOKENS,
-)
-from sandbox_executor.entrypoint.executor.self_check_constructs import (
-    SHELL_EXECUTION as SHELL_EXECUTION,
-)
-from sandbox_executor.entrypoint.executor.self_check_constructs import (
-    SLEEPING_CALL as SLEEPING_CALL,
-)
-from sandbox_executor.entrypoint.executor.self_check_constructs import (
-    SUPPRESSION_MARKER as SUPPRESSION_MARKER,
-)
-from sandbox_executor.entrypoint.executor.self_check_constructs import (
-    ForbiddenToken as ForbiddenToken,
 )
 from sandbox_executor.entrypoint.executor_impacted_tests import _is_test_module
 from sandbox_executor.git import GitRunner, changed_paths

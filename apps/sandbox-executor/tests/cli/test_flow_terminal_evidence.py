@@ -100,7 +100,7 @@ FILES_LISTING_PATCH = PullRequestPatch(
     ("criterion", "evidence", "verdict"),
     [
         ("Update `src/feature.py`", EVIDENCE, (True, "changed_path_matched")),
-        ("Update `src/feature.py` and `src/absent.py`", EVIDENCE, (False, "missing changed path: src/absent.py")),
+        ("Update `src/feature.py` and `src/absent.py`", EVIDENCE, (False, "named file not in the diff: src/absent.py")),
         ("Gate reuses `entrypoint/review_gate.py`", EVIDENCE, (True, "changed_path_matched")),
         ("Add `present_fn` to `src/feature.py`", EVIDENCE, (True, "changed_path_matched")),
         ("Add `absent_fn` to `src/feature.py`", EVIDENCE, (False, "missing symbol in diff: absent_fn")),
@@ -133,23 +133,6 @@ def test_an_unticked_criterion_is_met_only_on_diff_evidence(
     assert criterion_verdict(criterion, False, evidence) == verdict
 
 
-@pytest.mark.parametrize(
-    ("criterion", "verdict"),
-    [
-        ("The gate reads `config/settings.yaml`", (False, NO_CHECKABLE_EVIDENCE_REASON)),
-        ("Triggered by `.github/workflows/ci.yml`, update `src/feature.py`", (True, "changed_path_matched")),
-        ("Update `src/feature.py` when the job downloads the remote `data/index.json`", (True, "changed_path_matched")),
-        ("Wire `present_fn` that reads from `config/settings.yaml`", (True, "diff_evidence_matched")),
-        ("Update `src/feature.py` that reads `src/absent.py`", (True, "changed_path_matched")),
-        ("Update `src/absent.py` that reads `src/feature.py`", (False, "missing changed path: src/absent.py")),
-    ],
-)
-def test_a_file_named_only_as_read_trigger_or_remote_download_needs_no_changed_path(
-    criterion: str, verdict: tuple[bool, str]
-) -> None:
-    assert criterion_verdict(criterion, False, EVIDENCE) == verdict
-
-
 @pytest.mark.parametrize("patch", [GIT_PATCH, FILES_LISTING_PATCH], ids=["git_patch", "files_listing"])
 def test_a_symbol_or_a_reused_path_quoted_only_in_the_flow_bookkeeping_files_is_no_evidence(
     patch: PullRequestPatch,
@@ -162,7 +145,7 @@ def test_a_symbol_or_a_reused_path_quoted_only_in_the_flow_bookkeeping_files_is_
     )
     assert criterion_verdict("Gate reuses `entrypoint/quoted_gate.py`", False, evidence) == (
         False,
-        "missing changed path: entrypoint/quoted_gate.py",
+        "named file not in the diff: entrypoint/quoted_gate.py",
     )
     assert criterion_verdict("Wire `demo` handler", False, evidence) == (False, "missing symbol in diff: demo")
     assert criterion_verdict("Wire `present_fn` handler", False, evidence) == (True, "diff_evidence_matched")
@@ -199,7 +182,10 @@ def test_attestation_never_meets_an_unticked_criterion_and_a_ticked_one_is_still
 
     assert criterion_verdict(GENERAL_CRITERION, False, attested) == (False, NO_CHECKABLE_EVIDENCE_REASON)
     assert criterion_verdict("Update `src/feature.py`", True, EVIDENCE) == (True, "changed_path_matched")
-    assert criterion_verdict("Add `src/absent.py`", True, EVIDENCE) == (False, "missing changed path: src/absent.py")
+    assert criterion_verdict("Add `src/absent.py`", True, EVIDENCE) == (
+        False,
+        "named file not in the diff: src/absent.py",
+    )
 
 
 def _issue_wordings(intent_criterion: str) -> list[str]:
@@ -256,12 +242,18 @@ def test_a_criterion_struck_in_the_middle_is_matched_on_its_live_wording_by_the_
 
 def test_a_criterion_is_superseded_only_when_no_live_wording_follows_its_struck_start() -> None:
     assert is_superseded("~~Add `src/old.py`~~ superseded by #12")
-    assert is_superseded("~~Add `src/old.py`~~ (Superseded by `src/new.py`)")
     assert is_superseded("~~Add `src/old.py`~~")
     assert is_superseded("~~Add `src/old.py`~~ (slice: #11)")
     assert is_superseded("~~Add `src/old.py`~~ _superseded by #9_")
-    assert is_superseded("~~Add `src/old.py`~~ _superseded_")
-    assert is_superseded("~~Add `src/old.py`~~ __Superseded__ (slice: #11)")
+    assert is_superseded("~~Add `src/old.py`~~ (Superseded by PR #9).")
+    assert is_superseded("~~Add `src/old.py`~~ superseded by https://github.com/o/r/pull/9")
+    assert is_superseded("~~Add `src/old.py`~~ superseded by maintainer decision 2026-12-01")
+    assert not is_superseded("~~Add `src/old.py`~~ (Superseded by `src/new.py`)")
+    assert not is_superseded("~~Add `src/old.py`~~ _superseded_")
+    assert not is_superseded("~~Add `src/old.py`~~ __Superseded__ (slice: #11)")
+    assert not is_superseded("~~Add a.py~~ superseded by #9; still add `src/config.yaml`")
+    assert not is_superseded("~~Add `src/old.py`~~ superseded by #9 and #10")
+    assert not is_superseded("~~Add `src/old.py`~~ superseded by maintainer decision")
     assert not is_superseded("~~Add~~ Update `src/feature.py`")
     assert not is_superseded("~~Add~~ Create src/x.py")
     assert not is_superseded("~~old~~ new wording")
@@ -277,7 +269,7 @@ def test_a_reworded_criterion_is_judged_on_the_wording_that_is_not_struck() -> N
     assert criterion_verdict(reworded, False, EVIDENCE) == (True, "changed_path_matched")
     assert criterion_verdict("~~Add~~ Rework `src/other.py`", False, EVIDENCE) == (
         False,
-        "missing changed path: src/other.py",
+        "named file not in the diff: src/other.py",
     )
     assert criterion_verdict("~~old~~ new wording", False, EVIDENCE) == (False, NO_CHECKABLE_EVIDENCE_REASON)
     assert needs_full_patch([(reworded, False)], EVIDENCE) is False
@@ -436,16 +428,20 @@ def test_a_symbol_in_a_file_header_is_no_evidence_but_a_changed_path_is() -> Non
         ),
         ("Update `src/feature.py` beside `src/*.py`", EVIDENCE, (True, "changed_path_matched")),
         ("Update src/feature.py beside *_absent.py and src/[ab].py", EVIDENCE, (True, "changed_path_matched")),
-        ("Update src/feature.py, not src/*/absent.py or absent.py*", EVIDENCE, (True, "changed_path_matched")),
+        (
+            "Update src/feature.py, not src/*/absent.py or absent.py*",
+            EVIDENCE,
+            (False, "named file not in the diff: absent.py"),
+        ),
         (
             "Update src/feature.py and src/absent.py, not *_x.py",
             EVIDENCE,
-            (False, "missing changed path: src/absent.py"),
+            (False, "named file not in the diff: src/absent.py"),
         ),
         (
             "Link [src/absent.py](https://example.org/x) is updated",
             EVIDENCE,
-            (False, "missing changed path: src/absent.py"),
+            (False, "named file not in the diff: src/absent.py"),
         ),
     ],
 )
@@ -453,6 +449,42 @@ def test_a_file_name_pattern_is_no_named_path(
     criterion: str, evidence: PullRequestEvidence, verdict: tuple[bool, str]
 ) -> None:
     assert criterion_verdict(criterion, False, evidence) == verdict
+
+
+@pytest.mark.parametrize(
+    "token",
+    [
+        "**src/config.yaml**",
+        "__src/config.yaml__",
+        "*src/config.yaml*",
+        "_src/config.yaml_",
+        "src/config.yaml?",
+        "src/config.yaml[^1]",
+        "src/config.yaml[1]",
+        "src/config.yaml\u2020",
+        "src/config.yaml*",
+        "(**src/config.yaml**);",
+        "`src/config.yaml`.",
+    ],
+)
+def test_markup_footnotes_and_punctuation_around_a_path_never_make_it_a_pattern(token: str) -> None:
+    assert criterion_verdict(f"Update {token} soon", False, EVIDENCE) == (
+        False,
+        "named file not in the diff: src/config.yaml",
+    )
+
+
+@pytest.mark.parametrize("pattern", ["src/*.py", "test_?.py", "src/[ab].py", "**/*.py", "`src/*.py`"])
+def test_a_real_wildcard_inside_the_cleaned_token_is_a_pattern(pattern: str) -> None:
+    assert criterion_verdict(f"Files matching {pattern} stay sorted", False, EVIDENCE) == (
+        False,
+        NO_CHECKABLE_EVIDENCE_REASON,
+    )
+
+
+@pytest.mark.parametrize("name", ["_flow_terminal.py", "__init__.py", "src/__init__.py"])
+def test_leading_underscores_of_a_file_name_are_kept(name: str) -> None:
+    assert criterion_verdict(f"Update {name}", False, EVIDENCE) == (False, f"named file not in the diff: {name}")
 
 
 @pytest.mark.parametrize("separator", [",", ",/", " src/*/"], ids=["comma", "slash", "wildcard_dir"])

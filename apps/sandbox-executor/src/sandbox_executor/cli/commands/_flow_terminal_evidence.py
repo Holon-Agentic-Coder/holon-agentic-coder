@@ -13,29 +13,33 @@ UNREADABLE_PATCH_REASON = "pr_diff_unavailable"
 _STRUCK = re.compile(r"~~.*?~~")
 _SLICE_SUFFIX = re.compile(r"\(slice: [^)]*\)$")
 _URL_RE = re.compile(r"https?://[^\s)\]>\"'`]+")
-_BACKTICK_PATH_RE = re.compile(r"(?:[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+|[A-Za-z0-9_.-]+\.(?:py|md|json|toml|yaml|yml|sh))")
-_FILE_PATH_RE = re.compile(r"(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+\.(?:py|md|json|toml|yaml|yml|sh)\b")
+_KNOWN_EXTENSION = r"\.(?:py|md|json|toml|yaml|yml|sh)"
+_BACKTICK_PATH_RE = re.compile(rf"(?:[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+|[A-Za-z0-9_.-]+{_KNOWN_EXTENSION})")
+_FILE_PATH_RE = re.compile(rf"/?(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+{_KNOWN_EXTENSION}")
 _BACKTICK_TOKEN_RE = re.compile(r"`([^`\n]+)`")
-_WILDCARD_CHARS = frozenset("*?[]")
-_WILDCARD_AFTER_PATH_RE = re.compile(r"[*?\[]")
+_TOKEN_OPENERS = "(\"'\u201c\u2018"
+_TOKEN_CLOSERS = ".,;:!?()\"'\u201d\u2019"
+_PAIRED_MARKUP = ("**", "__", "*", "_")
+_FOOTNOTE_REFERENCE_RE = re.compile(r"\[\^?\d+\]$")
+_EXTENSION_FOOTNOTE_MARK_RE = re.compile(rf"({_KNOWN_EXTENSION})[*\u2020\u2021]+$")
 _FILE_HEADER_PREFIXES = ("+++ a/", "+++ b/", "+++ /dev/null")
 _REUSE_IMPORT_PATH_RE = re.compile(r"\b(?:reuses?|imports?)\s+`?([A-Za-z0-9_./-]+)`?", re.IGNORECASE)
-_NOT_CHANGED_PATH_RE = re.compile(
-    r"\b(?:(?:reads?|reading|downloads?|downloaded|downloading)(?:\s+from)?|triggered\s+by|triggers?|triggering)"
-    r"\s+(?:(?:the|a|an)\s+)?(?:remote\s+)?`?([A-Za-z0-9_./-]+)`?",
-    re.IGNORECASE,
-)
 _SYMBOL_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.]*$")
 _WORD_RE = re.compile(r"[a-zA-Z_][a-zA-Z0-9_]*")
 _TEST_CI_KEYWORDS = frozenset({"pytest", "tests", "test", "ci", "lint", "check"})
 _TEST_FILE_NAME_PATTERNS = ("test_*.py", "*_test.py")
 _GIT_FILE_HEADER_RE = re.compile(r"^(?=diff --git )", re.MULTILINE)
 _HUNK_LINE_PREFIXES = ("@@", "+", "-", " ", "\\")
-_NOTHING_LIVE_RE = re.compile(r"[\W_]*(?:superseded(?=_*(?:\W|$)).*)?", re.IGNORECASE | re.DOTALL)
+_NOTHING_LIVE_RE = re.compile(r"[\W_]*")
+_SUPERSEDED_BY_REFERENCE_RE = re.compile(
+    r"[(\[]?superseded by (?:(?:PR )?#[1-9]\d*|https?://[^\s)\]]+|maintainer decision \d{4}-\d{2}-\d{2})[)\].,;:!]*",
+    re.IGNORECASE,
+)
 ATTESTED_REASON = "attested_by_comment"
 NOT_IN_INTENT_REASON = "not among the acceptance criteria of this intent"
 NO_CHANGED_TEST_FILE_REASON = "no changed test file in the diff"
 NO_CHECKABLE_EVIDENCE_REASON = "the diff holds no checkable evidence"
+NAMED_FILE_NOT_IN_DIFF_REASON = "named file not in the diff"
 UNVERIFIED_REASONS = frozenset({UNREADABLE_PATCH_REASON, NO_CHECKABLE_EVIDENCE_REASON})
 
 
@@ -48,32 +52,49 @@ class PullRequestEvidence:
     attested_criteria: frozenset[str] = frozenset()
 
 
+def _without_paired_markup(token: str) -> str:
+    for _layer in range(2):
+        marker = next(
+            (m for m in _PAIRED_MARKUP if len(token) > 2 * len(m) and token.startswith(m) and token.endswith(m)), None
+        )
+        if marker is not None:
+            token = token[len(marker) : -len(marker)]
+        elif token.startswith("[") and token.endswith("]"):
+            token = token[1:-1]
+    return token
+
+
+def _without_footnote_marks(token: str) -> str:
+    return _EXTENSION_FOOTNOTE_MARK_RE.sub(r"\1", _FOOTNOTE_REFERENCE_RE.sub("", token))
+
+
+def _cleaned_path_token(token: str) -> str:
+    cleaned = token.replace("`", "")
+    for _pass in range(2):
+        cleaned = _without_paired_markup(cleaned.lstrip(_TOKEN_OPENERS).rstrip(_TOKEN_CLOSERS))
+        cleaned = _without_footnote_marks(cleaned)
+    return cleaned.rstrip(_TOKEN_CLOSERS)
+
+
+def _is_path_pattern(token: str) -> bool:
+    class_start = token.find("[")
+    return "*" in token or "?" in token or (class_start >= 0 and "]" in token[class_start:])
+
+
+def _named_paths(raw_tokens: Iterable[str], path_re: re.Pattern[str]) -> list[str]:
+    cleaned_tokens = (_cleaned_path_token(raw) for raw in raw_tokens)
+    return [tok for tok in cleaned_tokens if tok and not _is_path_pattern(tok) and path_re.fullmatch(tok)]
+
+
+def _unquoted_tokens(text: str) -> list[str]:
+    return [part for word in _BACKTICK_TOKEN_RE.sub(" ", text).split() for part in word.split(",")]
+
+
 def _extract_path_tokens(text: str) -> list[str]:
     cleaned = _URL_RE.sub(" ", text)
-    tokens = [
-        tok
-        for raw in _BACKTICK_TOKEN_RE.findall(cleaned)
-        if (tok := raw.strip().rstrip(".")) and _BACKTICK_PATH_RE.fullmatch(tok)
-    ]
-    unquoted = _BACKTICK_TOKEN_RE.sub(" ", cleaned)
-    tokens.extend(
-        match.group().rstrip(".")
-        for match in _FILE_PATH_RE.finditer(unquoted)
-        if not _is_wildcard_pattern_fragment(unquoted, match)
-    )
-    not_changed = {raw.rstrip(".") for raw in _NOT_CHANGED_PATH_RE.findall(cleaned)}
-    return list(dict.fromkeys(tok for tok in tokens if tok and tok not in not_changed))
-
-
-def _is_wildcard_pattern_fragment(text: str, match: re.Match[str]) -> bool:
-    if _WILDCARD_AFTER_PATH_RE.match(text, match.end()) is not None:
-        return True
-    prefix = text[: match.start()]
-    if prefix.endswith(("*", "?", "]")):
-        return True
-    if not prefix.endswith("/"):
-        return False
-    return not _WILDCARD_CHARS.isdisjoint(prefix.rsplit(maxsplit=1)[-1])
+    tokens = _named_paths(_BACKTICK_TOKEN_RE.findall(cleaned), _BACKTICK_PATH_RE)
+    tokens.extend(_named_paths(_unquoted_tokens(cleaned), _FILE_PATH_RE))
+    return list(dict.fromkeys(tokens))
 
 
 def _extract_symbol_tokens(text: str, path_tokens: list[str]) -> list[str]:
@@ -173,7 +194,7 @@ def _evaluate_path_box(
     unproven = _unproven_paths(path_tokens, changed_paths, reused_paths, patch.text)
     definitely_missing = [tok for tok in unproven if patch.unread_reason is None or tok not in reused_paths]
     if definitely_missing:
-        return False, f"missing changed path: {definitely_missing[0]}"
+        return False, f"{NAMED_FILE_NOT_IN_DIFF_REASON}: {definitely_missing[0]}"
     return (False, UNREADABLE_PATCH_REASON) if unproven else (True, "changed_path_matched")
 
 
@@ -197,7 +218,8 @@ def is_superseded(text: str) -> bool:
     if _STRUCK.match(text.lstrip()) is None:
         return False
     remainder, _slice_target = split_slice_annotation(_STRUCK.sub("", text).strip())
-    return _NOTHING_LIVE_RE.fullmatch(remainder) is not None
+    live_remainder = _without_paired_markup(remainder)
+    return any(form.fullmatch(live_remainder) for form in (_NOTHING_LIVE_RE, _SUPERSEDED_BY_REFERENCE_RE))
 
 
 def _is_among_intent_criteria(text: str, intent_criteria: tuple[str, ...]) -> bool:

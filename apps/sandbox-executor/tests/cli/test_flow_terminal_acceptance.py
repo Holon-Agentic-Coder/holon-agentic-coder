@@ -223,7 +223,7 @@ def test_unmet_box_rewrites_closes_to_refs_names_it_on_the_issue_and_still_repor
         f"## Pull request\n\n{PR_URL} at head `deadbeef`\n\n"
         "Partial: 1 of 2 acceptance criteria met\n\n"
         "- Add `src/missing_module.py`: this pull request cannot meet it"
-        " (missing changed path: src/missing_module.py); to be delivered in a follow-up slice of #1502\n"
+        " (named file not in the diff: src/missing_module.py); to be delivered in a follow-up slice of #1502\n"
     )
     assert "Refs #1502" in gh.pr_body
     assert "Closes #1502" not in gh.pr_body
@@ -504,7 +504,7 @@ def test_trailing_slash_directory_tokens_match_or_fail_cleanly(tmp_path: Path) -
     )
     res_fail = verify_and_sync_acceptance(GitHubAdapter(repo_dir="/repo", run=gh_fail), ctx, verdict)
     assert res_fail["all_met"] is False
-    assert res_fail["boxes"][0]["reason"] == "missing changed path: cli/commands/"
+    assert res_fail["boxes"][0]["reason"] == "named file not in the diff: cli/commands/"
 
 
 def test_reused_and_imported_paths_check_pr_diff_without_relaxing_exact_paths(tmp_path: Path) -> None:
@@ -529,8 +529,8 @@ def test_reused_and_imported_paths_check_pr_diff_without_relaxing_exact_paths(tm
     res_missing = verify_and_sync_acceptance(GitHubAdapter(repo_dir="/repo", run=gh_missing), ctx, verdict)
     assert res_missing["all_met"] is False
     assert [b["reason"] for b in res_missing["boxes"]] == [
-        "missing changed path: entrypoint/review_markdown_gate.py",
-        "missing changed path: entrypoint/review_markdown_gate.py",
+        "named file not in the diff: entrypoint/review_markdown_gate.py",
+        "named file not in the diff: entrypoint/review_markdown_gate.py",
     ]
 
     gh_unavailable = RecordingGh(diff_paths=["src/feature.py"], issue_body=reuse_body)
@@ -548,7 +548,7 @@ def test_reused_and_imported_paths_check_pr_diff_without_relaxing_exact_paths(tm
     gh_strict.diff_text = "+from entrypoint.review_markdown_gate import validate_markdown\n"
     res_strict = verify_and_sync_acceptance(GitHubAdapter(repo_dir="/repo", run=gh_strict), ctx, verdict)
     assert res_strict["all_met"] is False
-    assert res_strict["boxes"][0]["reason"] == "missing changed path: entrypoint/review_markdown_gate.py"
+    assert res_strict["boxes"][0]["reason"] == "named file not in the diff: entrypoint/review_markdown_gate.py"
 
 
 CLOSING_PR_BODY = "Summary\n\nCloses #1502\n"
@@ -606,7 +606,7 @@ def test_symbol_and_reused_path_absent_from_a_too_large_pull_request_are_unmet(
     acceptance = state["acceptance_verification"]
     assert [box["reason"] for box in acceptance["boxes"]] == [
         "missing symbol in diff: paged_fn",
-        "missing changed path: entrypoint/paged_gate.py",
+        "named file not in the diff: entrypoint/paged_gate.py",
     ]
     assert len(acceptance["unmet_boxes"]) == 2
     assert {"error", "cause", "unreadable_boxes"}.isdisjoint(acceptance)
@@ -731,7 +731,7 @@ def test_a_missing_plain_path_decides_a_criterion_that_also_names_an_unreadable_
 
     state = json.loads(Path(result["state_file"]).read_text(encoding="utf-8"))
     acceptance = state["acceptance_verification"]
-    assert acceptance["boxes"][0]["reason"] == "missing changed path: src/absent.py"
+    assert acceptance["boxes"][0]["reason"] == "named file not in the diff: src/absent.py"
     assert len(acceptance["unmet_boxes"]) == 1
     assert "error" not in acceptance
 
@@ -792,13 +792,13 @@ def test_the_issue_section_names_where_each_unmet_criterion_is_delivered_and_ski
     assert criteria == issue_body
     assert "Partial: 0 of 3 acceptance criteria met" in section
     assert "- Add `src/later.py`: this pull request cannot meet it" in section
-    assert "(missing changed path: src/later.py); to be delivered in #11\n" in section
+    assert "(named file not in the diff: src/later.py); to be delivered in #11\n" in section
     assert (
         "- Add `src/missing_module.py`: this pull request cannot meet it"
-        " (missing changed path: src/missing_module.py); to be delivered in a follow-up slice of #1502\n"
+        " (named file not in the diff: src/missing_module.py); to be delivered in a follow-up slice of #1502\n"
     ) in section
     assert "- ~~Add~~ Rework `src/reworded.py`: this pull request cannot meet it" in section
-    assert "(missing changed path: src/reworded.py); to be delivered in a follow-up slice of #1502\n" in section
+    assert "(named file not in the diff: src/reworded.py); to be delivered in a follow-up slice of #1502\n" in section
     assert "dropped" not in section and "- [" not in section
     state = json.loads(Path(result["state_file"]).read_text(encoding="utf-8"))
     assert [box["text"] for box in state["acceptance_verification"]["boxes"]] == [

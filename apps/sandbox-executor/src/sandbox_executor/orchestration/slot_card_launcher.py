@@ -175,7 +175,7 @@ class CardFlowLauncher(SubprocessLauncher):
         return card_flow_evidence(entry.entry_id, places, launch_rows, drafted_intent.get("slug"), has_record)
 
     def hold_fingerprint(self, entry: WorkEntry, card_payload: Mapping[str, object] | None) -> str:
-        card_body = card_payload.get("body") if card_payload is not None else None
+        card_body = card_payload.get("body", "") if card_payload is not None else None
         return content_fingerprint(entry, card_body, self._intent_files(entry))
 
     def _recorded_launch_argv(self, row: SlotRow, entry: WorkEntry, slug: str) -> list[str] | None:

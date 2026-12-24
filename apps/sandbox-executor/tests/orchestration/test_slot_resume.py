@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -58,7 +59,7 @@ _AGENT_AND_MODEL = ("--agent", "agent-1", "--model", "model-1")
 _HOST_FREE = HostReading(cpu_load=0.5, free_memory_mb=8_192.0)
 _HOST_OVER_ITS_LIMIT = HostReading(cpu_load=64.0, free_memory_mb=8_192.0)
 _WAITING_FOR_ITS_SLOT = f"resume 1 of {DEFAULT_CARD_MAX_ATTEMPTS} waiting for slot {_SLOT}"
-_HOST_PATH = os.environ.get("PATH", "")
+_GIT_DIR = str(Path(shutil.which("git") or "git").parent)
 
 
 @pytest.mark.parametrize("slug", [_SLUG, "slot.1/c 7", "---"])
@@ -571,7 +572,7 @@ def test_a_card_whose_resume_waits_for_its_own_slot_is_not_launched_fresh_on_ano
 
 
 def _flow_branch_in_worktree(rig: _ResumeRig, monkeypatch: pytest.MonkeyPatch, branch: str) -> None:
-    monkeypatch.setenv("PATH", _HOST_PATH)
+    monkeypatch.setenv("PATH", _GIT_DIR)
     rig.worktree.mkdir(parents=True, exist_ok=True)
     checked_git(rig.worktree, "init", "-q")
     checked_git(rig.worktree, "commit", "-q", "--allow-empty", "-m", "base")

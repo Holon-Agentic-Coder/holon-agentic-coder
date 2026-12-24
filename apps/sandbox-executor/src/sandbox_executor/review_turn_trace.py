@@ -11,7 +11,6 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from sandbox_executor.flow_observability import classify_test_scope
 from sandbox_executor.redaction import TRUNCATION_MARKER, redact_command_args
 from sandbox_executor.review_request import ScopedInputs
 from sandbox_executor.turns import TurnResult
@@ -29,7 +28,18 @@ _PROGRAM_RUNNERS = frozenset({"pytest", "jest", "vitest"})
 _NON_RUN_FLAGS = frozenset(
     {"-h", "--help", "-V", "--version", "--co", "--collect-only", "--fixtures", "--markers", "--setup-plan"}
 )
-_NARROWING_FLAGS = frozenset({"-k", "-m", "--filter", "--deselect", "--lf", "--last-failed"})
+_NARROWING_FLAGS = frozenset({"-k", "--filter", "--deselect", "--lf", "--last-failed"})
+_VALUE_FLAGS = frozenset(
+    {"-m", "-c", "-p", "-o", "-n", "--cov", "--rootdir", "--dist"}
+    | {"--junitxml", "--basetemp", "--ignore", "--confcutdir"}
+)
+_REDIRECT_RE = re.compile(r"^[&]?[<>]+[&]?$")
+_TEST_FILE_SUFFIXES = (".py", ".ts", ".tsx", ".js", ".jsx")
+_TIMEOUT_VALUE_FLAGS = frozenset({"-s", "--signal", "-k", "--kill-after"})
+_UV_VALUE_FLAGS = frozenset(
+    {"--with", "--with-requirements", "--with-editable", "-p", "--python", "--package", "--project", "--directory"}
+    | {"--env-file", "--extra", "--group", "--index", "--default-index", "--index-url", "--extra-index-url"}
+)
 _ASSIGNMENT_RE = re.compile(r"^[A-Za-z_]\w*=")
 _SHELLS = frozenset({"sh", "bash", "zsh"})
 
@@ -104,7 +114,7 @@ def _full_suite_command(call: Any) -> str | None:
     return command if _runs_full_suite(command) else None
 
 
-# why: a runner named as an argument (grep pytest) runs nothing, and a path or filter narrows the run.
+# why: a runner named as an argument (grep pytest) runs nothing.
 def _runs_full_suite(command: str) -> bool:
     return any(
         (args := _runner_args(segment)) is not None and _unnarrowed(args)
@@ -152,19 +162,30 @@ def _wrapper_length(tokens: list[str]) -> int:
     if _ASSIGNMENT_RE.match(tokens[0]) or head == "env":
         return 1
     if head == "timeout":
-        return min(2, len(tokens))
+        # why: the duration follows timeout's own options, so it is one past their end.
+        return min(_options_end(tokens, 1, _TIMEOUT_VALUE_FLAGS) + 1, len(tokens))
     if head == "uv" and tokens[1:2] == ["run"]:
-        return 2 + sum(1 for _ in itertools.takewhile(lambda token: token.startswith("-"), tokens[2:]))
+        return _options_end(tokens, 2, _UV_VALUE_FLAGS)
     return 2 if head.startswith("python") and tokens[1:2] == ["-m"] else 0
 
 
+def _options_end(tokens: list[str], start: int, value_flags: frozenset[str]) -> int:
+    at = start
+    while at < len(tokens) and tokens[at].startswith("-"):
+        at += 2 if tokens[at] in value_flags else 1
+    return min(at, len(tokens))
+
+
+# why: only a test file, a node id or a selection flag narrows; a marker exclusion or a directory still runs a suite.
 def _unnarrowed(args: list[str]) -> bool:
-    for arg in args:
+    operands = iter(args)
+    for arg in operands:
         flag = arg.split("=", 1)[0]
         if flag in _NON_RUN_FLAGS or flag in _NARROWING_FLAGS:
             return False
-        path = "/" in arg or "::" in arg or arg.endswith((".py", ".ts", ".js"))
-        if path and not arg.startswith("-") and "..." not in arg:
+        if _REDIRECT_RE.match(arg) or arg in _VALUE_FLAGS:
+            next(operands, None)
+        elif not arg.startswith("-") and ("::" in arg or arg.endswith(_TEST_FILE_SUFFIXES)):
             return False
     return True
 
@@ -191,7 +212,7 @@ def _ending(turn: TurnResult) -> str:
 
 def _call_text(call: Mapping[str, Any]) -> str:
     kind, command = str(call.get("kind") or "unknown"), str(call.get("command") or "")
-    scope = f" ({classify_test_scope(command)})" if kind == "test_run" else ""
+    scope = f" ({'full_suite' if _runs_full_suite(command) else 'targeted'})" if kind == "test_run" else ""
     seconds = _measured_seconds(call)
     time_taken = "not measured" if seconds is None else f"{seconds:.3f}s"
     subject = command or ", ".join(_strings(call.get("files")) or ())

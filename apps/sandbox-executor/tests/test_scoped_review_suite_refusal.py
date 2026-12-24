@@ -35,6 +35,14 @@ def _test_run(command: str) -> dict[str, Any]:
         "CI=1 python -m pytest -x",
         "git status; uv run --frozen pytest | tail -5",
         "bash -c 'uv run task test'",
+        'pytest -n auto --dist worksteal -m "not integration_test and not stress"',
+        "pytest tests/",
+        "uv run pytest apps/sandbox-executor/tests",
+        "uv run pytest > /tmp/out.txt 2>&1",
+        "uv run task test > /tmp/log",
+        "uv run pytest -c config/pytest.ini --rootdir src/app",
+        "timeout -s KILL 600 uv run pytest",
+        "uv run --with pytest-xdist pytest -n auto",
     ],
 )
 def test_a_recorded_full_suite_command_is_named_and_refused(command: str) -> None:
@@ -47,6 +55,8 @@ def test_targeted_test_commands_and_other_calls_are_not_refused() -> None:
     turns = _recorded(
         _test_run(TARGETED_TEST),
         _test_run("pytest tests/x.py::test_y"),
+        _test_run("uv run pytest -k reviewer apps/sandbox-executor/tests"),
+        _test_run("timeout -s KILL 60 uv run --with pytest-xdist pytest tests/test_app.py > /tmp/log"),
         {"kind": "read", "command": "", "files": ["src/app.py"]},
         {"kind": "shell", "command": "git log"},
     )
@@ -63,8 +73,6 @@ def test_targeted_test_commands_and_other_calls_are_not_refused() -> None:
         "pytest --help",
         "uv run pytest --collect-only -q",
         "uv run pytest --co",
-        "pytest tests/",
-        "uv run pytest apps/sandbox-executor/tests",
         "echo 'pytest; done'",
         "cat Makefile | grep 'make test'",
     ],

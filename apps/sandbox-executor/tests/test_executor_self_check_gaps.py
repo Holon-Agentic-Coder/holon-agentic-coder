@@ -36,14 +36,8 @@ TOKEN_PHRASES = [
     phrase for phrase, token_class in constructs.PHRASE_TOKEN_CLASSES.items() if token_class != "docstring"
 ]
 CHANGED_TEST_FILES = [f"tests/test_rules_{letter}.py" for letter in "edcba"]
-
-
-def _failed(*cases: str) -> str:
-    return "".join(f"FAILED {case} - AssertionError: assert False\n" for case in cases)
-
-
-def _passing_session(argv: list[str], cwd: str, timeout: float, env: Mapping[str, str]) -> Any:
-    return subprocess.CompletedProcess(argv, 0, "", "")
+ACCEPTS_FAILED = f"FAILED {ACCEPTS_CASE} - AssertionError: assert False\n"
+REFUSES_FAILED = f"FAILED {REFUSES_CASE} - AssertionError: assert False\n"
 
 
 def _git_that_must_not_run(args: list[str]) -> str:
@@ -184,7 +178,7 @@ def test_text_that_is_not_an_added_docstring_is_not_reported(
 
 
 def test_unedited_importing_test_lists_its_broken_case_when_only_source_changes(repo: PlanTipRepo) -> None:
-    session = SessionFake(1, _failed(ACCEPTS_CASE))
+    session = SessionFake(1, ACCEPTS_FAILED)
 
     report = _source_only_verdicts(repo, session)
 
@@ -204,7 +198,7 @@ def test_unedited_importing_test_that_passes_is_not_listed(repo: PlanTipRepo, pl
 def test_case_failing_on_both_trees_is_not_listed(repo: PlanTipRepo, plan_tip_run: PlanTipRunFake) -> None:
     plan_tip_run.result = RerunResult(passed=False, failing_ids=(REFUSES_CASE,), exit_code=1)
 
-    report = _source_only_verdicts(repo, SessionFake(1, _failed(ACCEPTS_CASE, REFUSES_CASE)))
+    report = _source_only_verdicts(repo, SessionFake(1, ACCEPTS_FAILED + REFUSES_FAILED))
 
     assert report.changed_test_cases == (ACCEPTS_CASE,)
     assert plan_tip_run.received_ids == [(ACCEPTS_CASE, REFUSES_CASE)]
@@ -213,7 +207,7 @@ def test_case_failing_on_both_trees_is_not_listed(repo: PlanTipRepo, plan_tip_ru
 def test_case_passing_on_the_head_rerun_is_not_listed_and_never_compared(
     repo: PlanTipRepo, plan_tip_run: PlanTipRunFake
 ) -> None:
-    session = SessionFake(results=[(1, _failed(ACCEPTS_CASE)), (0, "1 passed in 0.01s\n")])
+    session = SessionFake(results=[(1, ACCEPTS_FAILED), (0, "1 passed in 0.01s\n")])
 
     assert _source_only_verdicts(repo, session) == base_tests.BaseVerdictReport()
     assert len(session.argument_lists) == 2
@@ -223,7 +217,7 @@ def test_case_passing_on_the_head_rerun_is_not_listed_and_never_compared(
 def test_case_whose_plan_tip_run_cannot_run_stays_listed(repo: PlanTipRepo, plan_tip_run: PlanTipRunFake) -> None:
     plan_tip_run.result = NOT_RUN
 
-    report = _source_only_verdicts(repo, SessionFake(1, _failed(ACCEPTS_CASE)))
+    report = _source_only_verdicts(repo, SessionFake(1, ACCEPTS_FAILED))
 
     assert report.changed_test_cases == (ACCEPTS_CASE,)
 
@@ -242,7 +236,7 @@ def test_whole_file_error_at_the_plan_tip_drops_the_file_level_entry(
 def test_plan_tip_snapshot_runs_the_plan_tip_sources_outside_the_worktree(tmp_path: Path) -> None:
     repo = PlanTipRepo(tmp_path, PLAN_TIP_FILES, FLOW_BRANCH)
     repo.write(IMPORTER_FILE, "def test_accepts_a_named_rule():\n    assert True\n")
-    session = SessionFake(1, _failed(ACCEPTS_CASE))
+    session = SessionFake(1, ACCEPTS_FAILED)
     comparison = plan_tip_check.PlanTipComparison(str(repo.root), repo.plan_tip, session, deadline=float("inf"))
 
     assert comparison.changed_against_plan_tip((ACCEPTS_CASE,)) == ()
@@ -265,7 +259,7 @@ def test_budgeted_session_clamps_the_timeout_and_refuses_after_the_deadline() ->
 
     def session(argv: list[str], cwd: str, timeout: float, env: Mapping[str, str]) -> Any:
         timeouts.append(timeout)
-        return _passing_session(argv, cwd, timeout, env)
+        return subprocess.CompletedProcess(argv, 0, "", "")
 
     comparison = plan_tip_check.PlanTipComparison("/worktree", "a" * 40, session, 1100.0, lambda: clock.now)
     argv = ["pytest", "tests/test_rules.py"]
@@ -343,7 +337,11 @@ def test_importers_beyond_the_discovery_limit_are_unrun_files(tmp_path: Path, mo
     monkeypatch.setattr(base_tests, "impacted_test_files", lambda worktree, paths, cap: found)
 
     report = base_tests.changed_base_verdicts(
-        str(tmp_path), "a" * 40, [SOURCE_FILE], _git_that_must_not_run, _passing_session
+        str(tmp_path),
+        "a" * 40,
+        [SOURCE_FILE],
+        _git_that_must_not_run,
+        lambda argv, cwd, timeout, env: subprocess.CompletedProcess(argv, 0, "", ""),
     )
 
     assert report == base_tests.BaseVerdictReport(

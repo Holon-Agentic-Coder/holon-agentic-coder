@@ -43,7 +43,8 @@ from sandbox_executor.orchestration.slot_resume import (
     read_resume_records,
     write_resume_records,
 )
-from sandbox_executor.orchestration.slot_resume_parking import ResumeRecordsUnreadable, hold_card, release_held_card
+from sandbox_executor.orchestration.slot_resume_parking import hold_card, release_held_card
+from sandbox_executor.orchestration.slot_resume_records import ResumeRecordsUnreadable
 from sandbox_executor.orchestration.slot_stage_budgets import SlotStageBudgets
 from sandbox_executor.orchestration.slot_stage_runner import STAGE_LOG_FILE, CardStages, StageExitHooks, StageLog
 from sandbox_executor.orchestration.slot_status import WaitingEntry
@@ -214,7 +215,7 @@ def test_a_damaged_resume_file_or_record_refuses_to_load_and_is_never_rewritten(
     with pytest.raises(ResumeRecordsUnreadable, match=f"resume records file {path} cannot be read"):
         read_resume_records(path)
     with pytest.raises(ResumeRecordsUnreadable):
-        hold_card(path, "7", _QUEUED)
+        hold_card(path, "7", lambda earlier: _QUEUED)
     with pytest.raises(ResumeRecordsUnreadable):
         release_held_card(path, "7")
     assert path.read_bytes() == unreadable

@@ -180,7 +180,7 @@ def test_a_refusal_late_in_a_running_settle_wait_is_bounded_by_the_iteration_tim
         settled = timeline.now >= 2700.0
         return {**pending, "pending": 0, "passed": 1} if settled else dict(pending)
 
-    with rate_limit_wait_bound(lambda: timer.remaining_capped(3600.0), credit_timer=timer):
+    with rate_limit_wait_bound(lambda: timer.remaining_capped(3600.0), credit_timer=timer, credits_ci_wait=True):
         timeline.advance_to(CI_WAIT_STARTS)
         _, waited = settle_pending_ci(FlowContext(), probe, dict(pending), policy, False)
         assert waited is not None
@@ -191,3 +191,24 @@ def test_a_refusal_late_in_a_running_settle_wait_is_bounded_by_the_iteration_tim
     assert set(bounds_seen) == {ITERATION_BUDGET_SECONDS - CI_WAIT_STARTS}
     assert late_bound == ITERATION_BUDGET_SECONDS - CI_WAIT_STARTS
     assert timer.ci_wait_seconds == timeline.now - CI_WAIT_STARTS
+
+
+def test_a_settle_wait_in_a_scope_that_never_credits_it_does_not_freeze_that_timer() -> None:
+    timeline = _Timeline()
+    stage_timer = StageTimer("review", 7200.0, timeline)
+    policy = CiWaitPolicy(3000.0, 15.0, ceiling=15.0, clock=timeline, sleep=timeline.sleep)
+    pending = {"source": "github_cli", "pending": 1, "failed": 0, "total": 1, "checks": []}
+    elapsed_seen: list[float] = []
+
+    def probe() -> dict[str, Any]:
+        elapsed_seen.append(stage_timer.elapsed())
+        settled = timeline.now >= 400.0
+        return {**pending, "pending": 0, "passed": 1} if settled else dict(pending)
+
+    with rate_limit_wait_bound(lambda: stage_timer.remaining_capped(3600.0), credit_timer=stage_timer):
+        timeline.advance_to(CI_WAIT_STARTS)
+        settle_pending_ci(FlowContext(), probe, dict(pending), policy, False)
+
+    assert elapsed_seen == sorted(elapsed_seen)
+    assert elapsed_seen[-1] > CI_WAIT_STARTS
+    assert stage_timer.elapsed() == timeline.now

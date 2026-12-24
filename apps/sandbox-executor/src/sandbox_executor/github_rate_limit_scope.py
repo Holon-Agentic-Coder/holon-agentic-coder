@@ -22,6 +22,7 @@ class _WaitScope:
     bound: _ScopeBound
     timers: tuple[RateLimitCreditedTimer, ...] = ()
     stop_event: threading.Event | None = None
+    ci_wait_timer: RateLimitCreditedTimer | None = None
 
 
 _INNERMOST_SCOPE: contextvars.ContextVar[_WaitScope | None] = contextvars.ContextVar(
@@ -57,14 +58,19 @@ def _narrowed_bound(outer: _WaitScope | None, seconds_a_wait_may_take: SecondsAW
 
 
 def _nested_scope(
-    outer: _WaitScope | None, seconds_a_wait_may_take: SecondsAWaitMayTake, credit_timer: RateLimitCreditedTimer | None
+    outer: _WaitScope | None,
+    seconds_a_wait_may_take: SecondsAWaitMayTake,
+    credit_timer: RateLimitCreditedTimer | None,
+    credits_ci_wait: bool,
 ) -> _WaitScope:
     outer_timers = outer.timers if outer is not None else ()
     own_timers = (credit_timer,) if credit_timer is not None else ()
+    outer_ci_wait_timer = outer.ci_wait_timer if outer is not None else None
     return _WaitScope(
         bound=_narrowed_bound(outer, seconds_a_wait_may_take),
         timers=(*outer_timers, *own_timers),
         stop_event=outer.stop_event if outer is not None else None,
+        ci_wait_timer=credit_timer if credits_ci_wait and credit_timer is not None else outer_ci_wait_timer,
     )
 
 
@@ -83,9 +89,11 @@ def _pop_owner_scope(owner: int) -> None:
 
 @contextlib.contextmanager
 def rate_limit_wait_bound(
-    seconds_a_wait_may_take: SecondsAWaitMayTake, credit_timer: RateLimitCreditedTimer | None = None
+    seconds_a_wait_may_take: SecondsAWaitMayTake,
+    credit_timer: RateLimitCreditedTimer | None = None,
+    credits_ci_wait: bool = False,
 ) -> Generator[None]:
-    scope = _nested_scope(_current_scope(), seconds_a_wait_may_take, credit_timer)
+    scope = _nested_scope(_current_scope(), seconds_a_wait_may_take, credit_timer, credits_ci_wait)
     owner = threading.get_ident()
     token = _INNERMOST_SCOPE.set(scope)
     _push_owner_scope(owner, scope)
@@ -126,9 +134,9 @@ def stopped_while_waiting(seconds: float, sleep: Callable[[float], None]) -> boo
 @contextlib.contextmanager
 def marking_running_ci_wait() -> Generator[None]:
     scope = _current_scope()
-    if scope is None or not scope.timers:
+    if scope is None or scope.ci_wait_timer is None:
         yield
         return
-    # why: the innermost credit timer is the one every CI wait caller credits; the CI inspection module cannot pass it
-    with scope.timers[-1].marking_running_outside_budget_wait():
+    # why: only a timer whose callers credit the CI wait is marked; the CI inspection module cannot pass it
+    with scope.ci_wait_timer.marking_running_outside_budget_wait():
         yield

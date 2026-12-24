@@ -116,7 +116,7 @@ def _attributed_iteration(rt: _LoopRuntime, iteration: int) -> Generator[_Attrib
     record = _IterationRecord()
     setattr(rt.context, _ITERATION_RECORD_ATTR, record)
     iteration_bound = rate_limit_wait_bound(
-        lambda: timer.remaining_capped(PRIMARY_QUOTA_WINDOW_SECONDS), credit_timer=timer
+        lambda: timer.remaining_capped(PRIMARY_QUOTA_WINDOW_SECONDS), credit_timer=timer, credits_ci_wait=True
     )
     try:
         with iteration_bound:

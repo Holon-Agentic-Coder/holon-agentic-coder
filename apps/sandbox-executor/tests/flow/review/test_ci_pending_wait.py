@@ -147,7 +147,7 @@ def test_the_loop_seam_settle_wait_is_marked_while_running_and_credited_once(tmp
     fake.sleep = sleep
     seams = _dirty_pending_ci_seams(tmp_path, fake, pr_heads=["head-a"], review_heads=["head-a"])
     iteration_seams = dataclasses.replace(seams, iteration_timer=timer)
-    with rate_limit_wait_bound(lambda: timer.remaining_capped(3600.0), credit_timer=timer):
+    with rate_limit_wait_bound(lambda: timer.remaining_capped(3600.0), credit_timer=timer, credits_ci_wait=True):
         assert iteration_seams.probe_ci()["ci_wait_exhausted"] is True
     assert left_while_waiting and set(left_while_waiting) == {600.0}
     assert timer.credited_seconds == 30.0

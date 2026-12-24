@@ -140,7 +140,7 @@ def test_the_running_run_end_wait_leaves_the_iteration_time_left_and_is_credited
         return observed_probe()
 
     inputs = pipeline.inputs(iteration_timer=timer, probe_ci=probe)
-    with rate_limit_wait_bound(lambda: timer.remaining_capped(3600.0), credit_timer=timer):
+    with rate_limit_wait_bound(lambda: timer.remaining_capped(3600.0), credit_timer=timer, credits_ci_wait=True):
         after = rerun_noise_once(ctx, inputs, inspect_ci(inputs, ctx), HEAD, baseline=NEVER_READ)
     assert after.ci_green is True
     assert left_while_polling and set(left_while_polling) == {600.0}

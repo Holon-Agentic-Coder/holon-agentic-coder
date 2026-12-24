@@ -196,7 +196,7 @@ def test_running_registration_and_settle_waits_leave_the_iteration_time_left(tmp
         return dict(next(probes, GREEN))
 
     iteration_inputs = dataclasses.replace(inputs, probe_ci=probe, iteration_timer=timer)
-    with rate_limit_wait_bound(lambda: timer.remaining_capped(3600.0), credit_timer=timer):
+    with rate_limit_wait_bound(lambda: timer.remaining_capped(3600.0), credit_timer=timer, credits_ci_wait=True):
         first = inspect_ci(iteration_inputs, ctx)
         assert rerun_noise_once(ctx, iteration_inputs, first, HEAD).ci_green is True
     assert left_while_polling and set(left_while_polling) == {600.0}

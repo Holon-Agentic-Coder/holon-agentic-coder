@@ -7,7 +7,7 @@ import pytest
 from sandbox_executor.budgets import MAX_REPLAN_ATTEMPTS
 from sandbox_executor.flow import FlowContext, FlowStage, PipelineEngine, StageResult, StageStatus, pipeline
 from sandbox_executor.flow.admission_decision import AdmissionConflict, AdmissionDecision
-from sandbox_executor.flow.stages import touch_set_guard, touch_set_widening
+from sandbox_executor.flow.stages import touch_set_guard, touch_set_widening, widened_plan_row_write
 from sandbox_executor.flow.stages.touch_set_guard import (
     _TOUCH_SET_WIDENING_EXCLUDED,
     TOUCH_SET_VIOLATION,
@@ -436,6 +436,36 @@ def test_persist_widened_plan_touch_set_merges_scope_widening_and_resolves_paren
     assert row["ledger_revision"] == 3
     assert [entry["path"] for entry in row["scope_widening"]] == [SIBLING_COMPANION, TEST_MIRROR_COMPANION]
     assert row["scope_widening"][0]["reason"] == "prior widening"
+
+
+def test_persist_widened_plan_touch_set_numbers_above_an_execution_branch_revision(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    (tmp_path / ".git").mkdir()
+    ctx = _context()
+    ctx.target_worktree = str(tmp_path)
+    ctx.execution_branch = EXEC_BRANCH
+    branches_read: list[tuple[str, str | None]] = []
+    written: list[dict[str, Any]] = []
+
+    def revision_on_branches(_repo: str, plan_branch: str, execution_branch: str | None = None) -> int:
+        branches_read.append((plan_branch, execution_branch))
+        return 3
+
+    monkeypatch.setattr(touch_set_widening, "_has_origin_remote", lambda _repo: True)
+    monkeypatch.setattr(
+        touch_set_widening,
+        "_latest_plan_row",
+        lambda _repo, branch: {"plan_id": "P-1", "plan_branch": branch, "ledger_revision": 1},
+    )
+    monkeypatch.setattr(widened_plan_row_write, "next_plan_revision", revision_on_branches)
+    monkeypatch.setattr(touch_set_widening, "_append_ledger_row", lambda _c, _b, _f, row, _m: written.append(row))
+
+    error = touch_set_widening._persist_widened_plan_touch_set(ctx, TouchSet((TouchSetEntry(DECLARED_FILE),)), [])
+
+    assert error is None
+    assert branches_read == [(PLAN_BRANCH, EXEC_BRANCH)]
+    assert [row["ledger_revision"] for row in written] == [3]
 
 
 def test_guard_falls_back_to_replan_when_persisting_widened_plan_fails(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):

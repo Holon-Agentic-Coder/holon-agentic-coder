@@ -325,7 +325,7 @@ def release_held_card(records_path: Path, card_id: str) -> str:
     if record is None or record.state != RESUME_PARKED:
         raise ValueError(f"card {card_id} is not held")
     released = replace(record, reason="", fingerprint="", resumes=0)
-    if record.checkpoint and Path(record.checkpoint).is_file():
+    if record.checkpoint:
         records[card_id] = replace(released, state=RESUME_QUEUED)
         message = f"released card {card_id} (resume queued on slot {record.slot_id})"
     else:

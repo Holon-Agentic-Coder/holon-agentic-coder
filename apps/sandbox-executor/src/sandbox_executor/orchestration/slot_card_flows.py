@@ -102,17 +102,13 @@ def _card_launch_rows(card_id: str, launch_rows: Iterable[Mapping[str, Any]]) ->
     ]
 
 
-def launch_copy_slugs(card_id: str, launch_intents_dir: Path) -> list[str]:
-    return sorted(copy.stem for copy in launch_intents_dir.glob(f"*-c{glob.escape(card_id)}.json"))
-
-
 def candidate_slugs(
-    card_id: str, launch_intents_dir: Path, launch_rows: Sequence[Mapping[str, Any]], drafted_slug: object
+    card_id: str, copy_slugs: Sequence[str], launch_rows: Sequence[Mapping[str, Any]], drafted_slug: object
 ) -> tuple[str, ...]:
     newest_first = reversed(_card_launch_rows(card_id, launch_rows))
     launched = [card_flow_slug(str(row["slot_id"]), card_id) for row in newest_first]
     drafted = [drafted_slug] if isinstance(drafted_slug, str) and drafted_slug else []
-    return tuple(dict.fromkeys([*launched, *launch_copy_slugs(card_id, launch_intents_dir), *drafted]))
+    return tuple(dict.fromkeys([*launched, *copy_slugs, *drafted]))
 
 
 def slot_of(card_id: str, launch_rows: Sequence[Mapping[str, Any]], copy_slugs: Sequence[str]) -> str:
@@ -133,10 +129,6 @@ def find_checkpoint(flow_state_dir: Path, slugs: Iterable[str]) -> Path | None:
         if recording_slug is not None:
             return recording_slug
     return None
-
-
-def state_files(flow_state_dir: Path, slugs: Iterable[str]) -> tuple[Path, ...]:
-    return tuple(path for slug in slugs if (path := slot_state_path(flow_state_dir, slug)).is_file())
 
 
 def _intent_segments(ref: str) -> tuple[str, ...]:
@@ -175,15 +167,17 @@ def card_flow_evidence(
     drafted_slug: object,
     has_record: bool,
 ) -> CardFlowEvidence:
-    slugs = candidate_slugs(card_id, places.launch_intents_dir, launch_rows, drafted_slug)
-    slot_id = slot_of(card_id, launch_rows, launch_copy_slugs(card_id, places.launch_intents_dir))
+    copy_slugs = sorted(copy.stem for copy in places.launch_intents_dir.glob(f"*-c{glob.escape(card_id)}.json"))
+    slugs = candidate_slugs(card_id, copy_slugs, launch_rows, drafted_slug)
+    slot_id = slot_of(card_id, launch_rows, copy_slugs)
     launch_copy = places.launch_intents_dir / f"{card_flow_slug(slot_id, card_id)}.json" if slot_id else None
     branches, unreadable = flow_branches(places.repo_dir, slugs, card_id)
+    # why: every launch from this orchestrator leaves a state file, so only a card it already tracks reads one
+    state_files = [path for slug in slugs if (path := slot_state_path(places.flow_state_dir, slug)).is_file()]
     return CardFlowEvidence(
         checkpoint=find_checkpoint(places.flow_state_dir, slugs),
         branches=branches,
-        # why: every launch from this orchestrator leaves a state file, so only a card it already tracks reads one
-        state_files=state_files(places.flow_state_dir, slugs) if has_record else (),
+        state_files=tuple(state_files) if has_record else (),
         launch_copy=launch_copy if launch_copy is not None and launch_copy.is_file() else None,
         slot_id=slot_id,
         unreadable=unreadable,

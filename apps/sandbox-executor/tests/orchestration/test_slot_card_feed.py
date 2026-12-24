@@ -59,11 +59,13 @@ def _cards_of(tmp_path: Path, *items: object) -> tuple[dict[str, object], ...]:
     return ProjectCardFeed(gh, ("owner", 2), _REPO, tmp_path, _intent_files).read_intent_cards()
 
 
-def test_a_ready_issue_of_the_repo_is_returned_as_a_drafting_card(tmp_path: Path) -> None:
-    gh = _Gh(json.dumps({"items": [_item()], "totalCount": 1}))
+def test_a_ready_issue_of_the_repo_is_returned_as_a_drafting_card_with_its_body(tmp_path: Path) -> None:
+    gh = _Gh(json.dumps({"items": [_item(body="the card body", updatedAt="2026-12-24T00:00:00Z")], "totalCount": 1}))
     (card,) = ProjectCardFeed(gh, ("owner", 2), _REPO, tmp_path, _intent_files).read_intent_cards()
+    assert "updated_at" not in card
     assert card == {
         "entry_id": "7",
+        "body": "the card body",
         "files": [],
         "launch_ready": False,
         "needs_draft": True,
@@ -177,6 +179,7 @@ def test_only_cards_returns_named_ready_cards_without_reading_other_cards(tmp_pa
     assert cards == (
         {
             "entry_id": "20",
+            "body": "",
             "files": [],
             "launch_ready": False,
             "needs_draft": True,
@@ -186,6 +189,7 @@ def test_only_cards_returns_named_ready_cards_without_reading_other_cards(tmp_pa
         },
         {
             "entry_id": "40",
+            "body": "",
             "files": [],
             "launch_ready": False,
             "needs_draft": True,

@@ -44,6 +44,7 @@ from sandbox_executor.orchestration.slot_resume import (
     write_resume_records,
 )
 from sandbox_executor.orchestration.slot_resume_parking import ResumeRecordsUnreadable, hold_card, release_held_card
+from sandbox_executor.orchestration.slot_stage_budgets import SlotStageBudgets
 from sandbox_executor.orchestration.slot_stage_runner import STAGE_LOG_FILE, CardStages, StageExitHooks, StageLog
 from sandbox_executor.orchestration.slot_status import WaitingEntry
 from sandbox_executor.orchestration.slot_table import SlotRow
@@ -387,3 +388,72 @@ def test_without_card_launches_wired_a_halt_is_left_to_the_plain_resume_entry(tm
     assert resumes.queued_by_slot().get("slot-1") is None
     assert resumes.waiting_rows() == ()
     assert read_resume_records(tmp_path / SLOT_RESUMES_FILE) == {"7": _QUEUED}
+
+
+class _HoldReadingMover(RecordingMover):
+    def __init__(self, records_path: Path) -> None:
+        super().__init__()
+        self.records_path = records_path
+        self.held_at_move: list[ResumeRecord | None] = []
+
+    def move(self, card_id: str, column: str) -> None:
+        self.held_at_move.append(read_resume_records(self.records_path).get(card_id))
+        super().move(card_id, column)
+
+
+@dataclass
+class _StageBudgetParks:
+    parks: bool
+    settled: list[str] = field(default_factory=list)
+
+    def settle_exit(self, slot_id: str, entry: WorkEntry | None, flow_state: Any, now: float) -> bool:
+        self.settled.append(slot_id)
+        return self.parks
+
+
+def _rig_after_two_resumes(tmp_path: Path, record: StageRecord) -> tuple[_Rig, _HoldReadingMover]:
+    rig = _Rig(tmp_path, record)
+    mover = _HoldReadingMover(tmp_path / SLOT_RESUMES_FILE)
+    budget = GitHubRequestBudget(read_json=lambda key: None, remaining_calls=lambda: 10_000)
+    card_moves = SlotCardMoves(mover, budget, rig.ledger)
+    resumes = SlotResumes(tmp_path, CardStages(StageLog(tmp_path / STAGE_LOG_FILE), rig.ledger, card_moves), True)
+    rig.mover = mover
+    rig.actions = replace(rig.actions, card_moves=card_moves, resumes=resumes)
+    resumed = ResumeRecord(SLOT_A.slot_id, (), 2, "halted (exit_code=0)", RESUME_IDLE)
+    write_resume_records(tmp_path / SLOT_RESUMES_FILE, {_CARD: resumed})
+    return rig, mover
+
+
+@pytest.mark.parametrize(("status", "resumes"), [("ready", 0), ("parked", 2)], ids=["ready_unverified", "parked"])
+def test_a_resumed_flow_held_on_exit_is_held_before_its_card_moves_and_a_ready_one_resets_its_count(
+    tmp_path: Path, status: str, resumes: int
+) -> None:
+    rig, mover = _rig_after_two_resumes(tmp_path, replace(_VERIFIED, outcome=OUTCOME_STOPPED))
+    assert rig.settle(status) is None
+    held = read_resume_records(tmp_path / SLOT_RESUMES_FILE)[_CARD]
+    assert (held.state, held.resumes) == (RESUME_PARKED, resumes)
+    assert mover.held_at_move == [held]
+    assert mover.calls == [(_CARD, COLUMN_READY)]
+
+
+@pytest.mark.parametrize(("status", "resumes"), [("ready", 0), ("halted", 2)], ids=["ready", "halted"])
+def test_a_flow_parked_by_a_stage_budget_resets_its_resume_count_only_once_it_reached_ready(
+    tmp_path: Path, status: str, resumes: int
+) -> None:
+    rig, mover = _rig_after_two_resumes(tmp_path, _VERIFIED)
+    stage_budgets = _StageBudgetParks(parks=True)
+    rig.actions = replace(rig.actions, stage_budgets=cast(SlotStageBudgets, stage_budgets))
+    assert rig.settle(status) is None
+    assert stage_budgets.settled == [SLOT_A.slot_id]
+    assert rig.hooks is not None and rig.hooks.exited == []
+    settled = read_resume_records(tmp_path / SLOT_RESUMES_FILE)[_CARD]
+    assert (settled.state, settled.resumes) == (RESUME_IDLE, resumes)
+    assert mover.calls == []
+
+
+def test_a_flow_a_stage_budget_leaves_alone_is_settled_by_its_exit_action(tmp_path: Path) -> None:
+    rig, _ = _rig_after_two_resumes(tmp_path, _VERIFIED)
+    rig.actions = replace(rig.actions, stage_budgets=cast(SlotStageBudgets, _StageBudgetParks(parks=False)))
+    assert rig.settle("halted") is None
+    queued = read_resume_records(tmp_path / SLOT_RESUMES_FILE)[_CARD]
+    assert (queued.state, queued.resumes) == (RESUME_QUEUED, 3)

@@ -5,6 +5,7 @@ import shlex
 from collections.abc import Callable, Iterator
 from itertools import accumulate
 from pathlib import Path
+from typing import NamedTuple
 
 FULL_SUITE = "ran the full test suite"
 
@@ -74,10 +75,11 @@ def command_refusal(command: str) -> str | None:
         tokens = list(lexer)
     except ValueError:
         return _unchecked("the command could not be tokenised")
-    if bodies and tokens.count("<<") != len(bodies):
+    # why: a quoted <<WORD (grep "<<EOF" src) is no heredoc; only a real << or a swallowed line makes a mismatch unsafe.
+    if bodies and tokens.count("<<") != len(bodies) and ("<<" in tokens or any(bodies)):
         return _unchecked("a heredoc could not be matched to its body")
     segments = _segments(tokens, iter(bodies))
-    return next((reason for words, stdin in segments if (reason := _segment_verdict(words, stdin)) is not None), None)
+    return next((reason for words, stdin in segments if (reason := _program_verdict(words, stdin)) is not None), None)
 
 
 # why: a heredoc body is data unless a shell or python reads it as its script, so it is kept apart from the command.
@@ -124,14 +126,10 @@ def _role(token: str) -> str | None:
     return "launcher" if _PYTHON_RE.match(name) else _ROLES.get(name)
 
 
-def _segment_verdict(tokens: list[str], stdin: str | None) -> str | None:
-    at = _next_program(tokens, 0)
-    return None if at is None else _program_verdict(tokens[at:], stdin)
-
-
 def _program_verdict(tokens: list[str], stdin: str | None) -> str | None:
-    role = _role(tokens[0])
-    return None if role is None else _ROLE_VERDICTS[role](tokens, stdin)
+    at = _next_program(tokens, 0)
+    role = None if at is None else _role(tokens[at])
+    return None if role is None else _ROLE_VERDICTS[role](tokens[at:], stdin)
 
 
 # why: a wrapped program built from an expansion (uv run $CMD) cannot be judged, so it is refused.
@@ -172,9 +170,9 @@ def _launcher_verdict(tokens: list[str], stdin: str | None) -> str | None:
     start = _uv_run_end(tokens) if name == "uv" else 1
     at = None if start is None else _next_program(tokens, start)
     if _PYTHON_RE.match(name) and (script := _python_inline_script(tokens)) is not None:
-        return _python_script_verdict(script)
+        return _script_verdict(script, python=True)
     if _PYTHON_RE.match(name) and _reads_stdin(tokens[1:], "python"):
-        return _unchecked("python reads its script from stdin") if stdin is None else _python_script_verdict(stdin)
+        return _script_verdict(stdin, python=True)
     if at is not None and _PYTHON_RE.match(name) and "-m" not in tokens[1:at]:
         return None
     return _wrapped_verdict(tokens, at, stdin)
@@ -186,25 +184,30 @@ def _reads_stdin(args: list[str], program: str) -> bool:
     for arg in operands:
         if arg in _INFO_FLAGS or arg == "--" or not arg.startswith(("-", "+")) or arg == "-":
             return arg not in _INFO_FLAGS and (next(operands, "-") if arg == "--" else arg) == "-"
-        verdict, takes_value = _option_kind(arg, program)
-        if verdict is not None:
-            return verdict
-        next(operands, None) if takes_value else None
+        kind = _option_kind(arg, program)
+        if kind.settles_stdin is not None:
+            return kind.settles_stdin
+        next(operands, None) if kind.takes_value else None
     return True
 
 
-# why: returns the stdin verdict an option settles (None if it settles nothing) and whether the next word is its value.
-def _option_kind(arg: str, program: str) -> tuple[bool | None, bool]:
+class _OptionKind(NamedTuple):
+    settles_stdin: bool | None
+    takes_value: bool
+
+
+def _option_kind(arg: str, program: str) -> _OptionKind:
     script, value, boolean, long_options = _STDIN_OPTIONS[program]
     name, inline, _ = arg.partition("=")
     if arg.startswith("--"):
-        return (None if (known := {name, f"{name}="} & long_options) else True), f"{name}=" in known and not inline
+        known = {name, f"{name}="} & long_options
+        return _OptionKind(None if known else True, f"{name}=" in known and not inline)
     for at, letter in enumerate(arg[1:], start=1):
         if letter in script or letter not in value + boolean:
-            return letter not in script, False
+            return _OptionKind(letter not in script, False)
         if letter in value:
-            return None, at == len(arg) - 1
-    return None, False
+            return _OptionKind(None, at == len(arg) - 1)
+    return _OptionKind(None, False)
 
 
 # why: uv global options (uv --directory x run) may precede run, and uv tool run is uvx spelled out.
@@ -226,13 +229,6 @@ def _python_inline_script(tokens: list[str]) -> str | None:
     return None
 
 
-# why: a python -c script is Python, not shell, so one that names a test runner is refused rather than parsed.
-def _python_script_verdict(script: str) -> str | None:
-    if not script.strip():
-        return _unchecked("the -c script is missing")
-    return _unchecked("the -c script runs a test runner") if _PYTHON_TEST_RUNNER_RE.search(script) else None
-
-
 def _npx_inline_script(tokens: list[str]) -> str | None:
     for at in range(1, len(tokens)):
         flag, inline, value = tokens[at].partition("=")
@@ -245,9 +241,8 @@ def _npx_inline_script(tokens: list[str]) -> str | None:
 
 # why: a shell with no -c script or script file reads its script from stdin, so a heredoc is checked and a pipe refused.
 def _shell_verdict(tokens: list[str], stdin: str | None) -> str | None:
-    script = _shell_inline_script(tokens)
-    if script is None and _reads_stdin(tokens[1:], "shell"):
-        return _unchecked("the shell reads its script from stdin") if stdin is None else _script_verdict(stdin)
+    if (script := _shell_inline_script(tokens)) is None and _reads_stdin(tokens[1:], "shell"):
+        return _script_verdict(stdin)
     return None if script is None else _script_verdict(script)
 
 
@@ -260,9 +255,14 @@ def _shell_inline_script(tokens: list[str]) -> str | None:
     return None
 
 
-def _script_verdict(script: str) -> str | None:
+# why: a python -c script is Python, not shell, so one that names a test runner is refused rather than parsed.
+def _script_verdict(script: str | None, *, python: bool = False) -> str | None:
+    if script is None:
+        return _unchecked(f"{'python' if python else 'the shell'} reads its script from stdin")
     if not script.strip():
         return _unchecked("the -c script is missing")
+    if python:
+        return _unchecked("the -c script runs a test runner") if _PYTHON_TEST_RUNNER_RE.search(script) else None
     if _EXPANSION_RE.search(script):
         return _unchecked("the -c script expands a variable or a command")
     return command_refusal(script)

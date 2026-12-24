@@ -153,6 +153,11 @@ def test_a_command_whose_script_or_target_cannot_be_determined_is_refused(comman
         "bash -o pipefail scripts/check.sh",
         "bash -- scripts/check.sh",
         "python -m pip --version",
+        'grep -rn "<<EOF" src',
+        "grep -rn '<<EOF' scripts/",
+        'rg -n "cat <<EOF" .',
+        'git log -S "<<EOF"',
+        "echo '<<X'",
     ],
 )
 def test_a_harmless_or_targeted_command_is_not_refused(command: str) -> None:

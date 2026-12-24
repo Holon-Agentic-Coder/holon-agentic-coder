@@ -49,6 +49,21 @@ def named_by(case: str, reported_ids: Iterable[str]) -> bool:
     return False
 
 
+def on_run_path(failed_id: str, run_path: str) -> str:
+    _file_part, separator, node = failed_id.partition(NODE_SEPARATOR)
+    return f"{run_path}{separator}{node}"
+
+
+def rebased_onto(reported_ids: Iterable[str], cases: Iterable[str]) -> tuple[str, ...]:
+    run_paths = {os.path.basename(path): path for path in (case.partition(NODE_SEPARATOR)[0] for case in cases)}
+    rebased: list[str] = []
+    for reported in reported_ids:
+        file_part = reported.partition(NODE_SEPARATOR)[0]
+        run_path = run_paths.get(os.path.basename(file_part))
+        rebased.append(on_run_path(reported, run_path) if run_path else reported)
+    return tuple(rebased)
+
+
 def looks_cut(failed_id: str) -> bool:
     return "[" in failed_id and not failed_id.endswith("]")
 
@@ -105,7 +120,8 @@ class PlanTipComparison:
         if result.returncode in UNCHANGED_EXIT_CODES:
             return ()
         output = "\n".join(part for part in (result.stdout, result.stderr) if part)
-        reported_again = failed_test_ids(output)
+        # why: pytest reports ids relative to its rootdir, which can differ from the worktree-relative run path.
+        reported_again = rebased_onto(failed_test_ids(output), failing_ids)
         return tuple(case for case in failing_ids if named_by(case, reported_again)) or failing_ids
 
     def collected_ids(self, run_path: str, env: Mapping[str, str]) -> tuple[str, ...]:
@@ -119,7 +135,7 @@ class PlanTipComparison:
         lines = (line.strip() for line in (result.stdout or "").splitlines())
         # why: collect-only prints ids relative to the pytest rootdir, which can differ from the run path.
         return tuple(
-            line
+            on_run_path(line, run_path)
             for line in lines
             if NODE_SEPARATOR in line and os.path.basename(line.partition(NODE_SEPARATOR)[0]) == run_name
         )

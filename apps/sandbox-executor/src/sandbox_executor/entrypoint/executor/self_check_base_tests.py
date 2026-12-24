@@ -13,6 +13,7 @@ from sandbox_executor.entrypoint.executor.self_check_plan_tip import (
     UNBOUNDED_TIMEOUT,
     UNCHANGED_EXIT_CODES,
     PlanTipComparison,
+    on_run_path,
 )
 from sandbox_executor.entrypoint.executor_impacted_tests import (
     DEFAULT_IMPACTED_TEST_CAP,
@@ -145,7 +146,7 @@ def failing_run_ids(result: subprocess.CompletedProcess[str], run_path: str) -> 
     output = "\n".join(part for part in (result.stdout, result.stderr) if part)
     run_name = os.path.basename(run_path)
     return tuple(
-        failed_id
+        on_run_path(failed_id, run_path)
         for failed_id in failed_test_ids(output)
         if os.path.basename(failed_id.partition(NODE_SEPARATOR)[0]) == run_name
     )

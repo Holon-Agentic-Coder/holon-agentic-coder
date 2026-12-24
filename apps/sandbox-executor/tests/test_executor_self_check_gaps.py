@@ -441,6 +441,9 @@ ENVIRONMENT_SAMPLE = SAMPLE_BY_CLASS[constructs.ENVIRONMENT_READ]
 HANDLER_SAMPLE = SAMPLE_BY_CLASS[constructs.BROAD_HANDLER]
 SHELL_SAMPLE = SAMPLE_BY_CLASS[constructs.SHELL_EXECUTION]
 SUPPRESSION_SAMPLE = SAMPLE_BY_CLASS[constructs.SUPPRESSION_MARKER]
+SUPPRESSION_SAMPLES = tuple(
+    token.sample for token in constructs.FORBIDDEN_TOKENS if token.token_class == constructs.SUPPRESSION_MARKER
+)
 SLEEPING_SAMPLE = SAMPLE_BY_CLASS[constructs.SLEEPING_CALL]
 EXPLAINING_LINE = "VALUE = 1  " + "# explains the value"
 WHY_LINE = constructs.WHY_COMMENT_PREFIX + " the runner needs the flag."
@@ -476,6 +479,9 @@ CONSTRUCT_CASES = [
     (SCOPE_ONLY, PYTHON_SAMPLE, (EXPLAINING_LINE,), []),
     (NO_COMMENTS, PYTHON_SAMPLE, (WHY_LINE, 'VALUE = "# kept inside a string"'), []),
     (NO_COMMENTS, SHELL_SCRIPT, (INTERPRETER_LINE, WHY_LINE, "echo done"), []),
+    (NO_COMMENTS, PYTHON_SAMPLE, ("# -*- coding: utf-8 -*-", *SUPPRESSION_SAMPLES), []),
+    (NO_COMMENTS, PYTHON_SAMPLE, ("# fmt: off", "VALUE = 1  # pragma: no cover"), []),
+    (NO_COMMENTS, SHELL_SCRIPT, (INTERPRETER_LINE, "# shellcheck disable=SC2086", "echo $1"), []),
 ]
 
 
@@ -662,11 +668,37 @@ def test_test_file_not_naming_the_changed_script_is_not_run(script_repo: PlanTip
     assert base_tests.tests_naming_files(str(script_repo.root), [CHECK_SCRIPT], script_repo.git) == [SCRIPT_TEST]
 
 
-def test_collected_ids_keep_rootdir_relative_ids_of_the_run_file_only(tmp_path: Path) -> None:
+def test_collected_ids_keep_the_run_file_ids_rebased_onto_the_run_path(tmp_path: Path) -> None:
     (tmp_path / "tests").mkdir()
     (tmp_path / IMPORTER_FILE).write_text(IMPORTER_TEST, encoding="utf-8")
     rootdir_id = f"sandbox/{CUT_CASE}"
     output = f"{rootdir_id}\nsandbox/tests/test_other.py::test_one\n\n2 tests collected in 0.01s\n"
     comparison = plan_tip_check.PlanTipComparison(str(tmp_path), "a" * 40, SessionFake(0, output), float("inf"))
 
-    assert comparison.collected_ids(IMPORTER_FILE, {}) == (rootdir_id,)
+    assert comparison.collected_ids(IMPORTER_FILE, {}) == (CUT_CASE,)
+
+
+def test_head_rerun_runs_rootdir_relative_ids_by_their_run_path_and_drops_a_passing_case(
+    repo: PlanTipRepo, plan_tip_run: PlanTipRunFake
+) -> None:
+    rootdir_failed = f"FAILED sandbox/{ACCEPTS_CASE} - AssertionError: assert False\n"
+    session = SessionFake(results=[(1, rootdir_failed), (0, "")])
+
+    report = _source_only_verdicts(repo, session)
+
+    assert report == base_tests.BaseVerdictReport()
+    assert session.argument_lists[1] == rerun_ids_command((ACCEPTS_CASE,))
+    assert plan_tip_run.received_ids == []
+
+
+def test_head_rerun_reporting_rootdir_relative_ids_keeps_only_the_case_failing_again(
+    repo: PlanTipRepo, plan_tip_run: PlanTipRunFake
+) -> None:
+    both_failed = f"FAILED sandbox/{ACCEPTS_CASE} - assert\nFAILED sandbox/{REFUSES_CASE} - assert\n"
+    session = SessionFake(results=[(1, both_failed), (1, f"FAILED sandbox/{ACCEPTS_CASE} - assert\n")])
+
+    report = _source_only_verdicts(repo, session)
+
+    assert report == base_tests.BaseVerdictReport(changed_test_cases=(ACCEPTS_CASE,))
+    assert session.argument_lists[1] == rerun_ids_command((ACCEPTS_CASE, REFUSES_CASE))
+    assert plan_tip_run.received_ids == [(ACCEPTS_CASE,)]

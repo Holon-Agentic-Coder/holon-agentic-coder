@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ast
 import io
+import re
 import tokenize
 from collections import defaultdict
 from collections.abc import Iterable, Iterator
@@ -114,6 +115,21 @@ FORBIDDEN_TOKENS: tuple[ForbiddenToken, ...] = (
 )
 
 
+# why: tools read directives, so a comment constraint never forbids them; suppression keeps its own token class.
+MACHINE_DIRECTIVES = (
+    "no" + r"qa\b",
+    "type:",
+    "pyright:",
+    "mypy:",
+    r"pragma\b",
+    "fmt:",
+    "isort:",
+    r"shellcheck\b",
+    "coding[:=]",
+)
+MACHINE_DIRECTIVE = re.compile(rf"#\s*(-\*-.*)?({'|'.join(MACHINE_DIRECTIVES)})")
+
+
 def phrase_selected_classes(constraints: Iterable[str]) -> set[str]:
     folded = [constraint.casefold() for constraint in constraints]
     classes = {
@@ -185,7 +201,11 @@ def docstring_hits(repo_dir: str, added_lines: Iterable[AddedLine]) -> list[Self
 
 def is_allowed_comment(text: str, line: int) -> bool:
     comment = text.lstrip()
-    return comment.startswith(WHY_COMMENT_PREFIX) or (line == 1 and comment.startswith(INTERPRETER_PREFIX))
+    return (
+        comment.startswith(WHY_COMMENT_PREFIX)
+        or MACHINE_DIRECTIVE.match(comment) is not None
+        or (line == 1 and comment.startswith(INTERPRETER_PREFIX))
+    )
 
 
 def python_comment_lines(text: str) -> Iterator[tuple[int, str]]:

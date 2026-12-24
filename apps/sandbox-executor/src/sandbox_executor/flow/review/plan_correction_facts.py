@@ -3,9 +3,8 @@ from __future__ import annotations
 import dataclasses
 from typing import Any
 
-from sandbox_executor.flow.git_refs import _append_ledger_row, _parse_ledger_revision, _resolve_branch_ref
+from sandbox_executor.flow.git_refs import _parse_ledger_revision, _resolve_branch_ref
 from sandbox_executor.flow.review.loop_runtime import _LoopRuntime
-from sandbox_executor.flow.review.out_of_touch_set_widening import _unpublished_local_tip_refusal
 from sandbox_executor.git import run_git
 from sandbox_executor.ledger import read_merged_rows_at_ref
 from sandbox_executor.ledger.plan_revisions import next_plan_revision
@@ -46,14 +45,6 @@ def _plan_correction_facts(rt: _LoopRuntime, head_sha: str) -> _PlanCorrectionFa
 
 def _numbered_correction_row(row: dict[str, Any], next_revision: int) -> dict[str, Any]:
     return {**row, "ledger_revision": max(_parse_ledger_revision(row), next_revision)}
-
-
-def _push_correction_row(rt: _LoopRuntime, exec_branch: str, row: dict[str, Any], finding_ids: str) -> str | None:
-    if unpublished := _unpublished_local_tip_refusal(rt.context, exec_branch):
-        return unpublished
-    message = f"review: widen touch set for {finding_ids}"
-    error = _append_ledger_row(rt.context, exec_branch, "plans.jsonl", row, message)
-    return f"recording the plans correction row failed: {error}" if error else None
 
 
 def _pushed_execution_head(rt: _LoopRuntime, exec_branch: str) -> str:

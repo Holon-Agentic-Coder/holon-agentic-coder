@@ -10,7 +10,7 @@ from sandbox_executor.decomposition_rule import DECISION_EXECUTE, DecompositionD
 from sandbox_executor.entrypoint import planner
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.review.plan_correction_facts import _numbered_correction_row
-from sandbox_executor.flow.stages import plan_decision, widened_plan_row_write
+from sandbox_executor.flow.stages import plan_decision, touch_set_widening
 from sandbox_executor.ledger import plan_revisions
 from sandbox_executor.ledger.plan_revisions import next_plan_revision, plan_revision_refs
 from sandbox_executor.touch_set import TouchSet, TouchSetEntry
@@ -163,10 +163,10 @@ def test_the_decision_back_fill_numbers_above_the_execution_branch_row(
 def test_the_stage_widening_numbers_above_the_execution_branch_row(
     plan_repos: PlanRepos, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    written = _written_rows(monkeypatch, widened_plan_row_write)
+    written = _written_rows(monkeypatch, touch_set_widening)
     widened = TouchSet((TouchSetEntry("a.py"), TouchSetEntry("b.py")))
 
-    error = widened_plan_row_write._persist_widened_plan_touch_set(_flow_context(plan_repos), widened, [])
+    error = touch_set_widening._persist_widened_plan_touch_set(_flow_context(plan_repos), widened, [])
 
     assert error is None
     assert [row["ledger_revision"] for row in written] == [3]

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from collections.abc import Iterable, Mapping, Sequence
 from pathlib import PurePosixPath
 from typing import Any
@@ -8,9 +9,15 @@ from sandbox_executor.flow.admission import record_admission
 from sandbox_executor.flow.admission_decision import AdmissionDecision, decide_admission
 from sandbox_executor.flow.admission_lock import AdmissionLockError, admission_lock
 from sandbox_executor.flow.context import FlowContext
+from sandbox_executor.flow.git_refs import _append_ledger_row, _has_origin_remote
 from sandbox_executor.flow.stages.plan_scope_exclusion import _excluded_path_refusals
 from sandbox_executor.flow.stages.root_scope_widening import decide_root_scope_admission
-from sandbox_executor.flow.stages.widened_plan_row_write import _merge_widening_entries, _persist_widened_plan_touch_set
+from sandbox_executor.flow.stages.widened_plan_row_write import (
+    _latest_plan_row,
+    _merge_widening_entries,
+    _superseding_plan_row,
+    _widened_plan_branches,
+)
 from sandbox_executor.flow.test_evidence import recorded_test_pass_rate
 from sandbox_executor.intent_refresh import (
     ENGINE_RECORDED_STAGE_KEY,
@@ -154,6 +161,35 @@ def readmit_widened_touch_set(context: FlowContext, widened: TouchSet) -> Admiss
             return record_admission(context, decide_admission(context, None, None, None, own=widened))
     except AdmissionLockError as exc:
         return AdmissionDecision(False, reason=f"the admission lock could not be taken: {exc}", refusal_kind=exc.kind)
+
+
+def _persist_widened_plan_touch_set(
+    context: FlowContext,
+    widened: TouchSet,
+    widening: Sequence[Mapping[str, str]],
+    *,
+    execution_branch: str | None = None,
+) -> str | None:
+    plan_branch, exec_branch = _widened_plan_branches(context, execution_branch)
+    repo_dir = context.target_worktree
+    if (
+        context.dry_run
+        or not plan_branch
+        or not repo_dir
+        or not os.path.exists(os.path.join(repo_dir, ".git"))
+        or not _has_origin_remote(repo_dir)
+    ):
+        return None
+    latest = _latest_plan_row(repo_dir, plan_branch)
+    if latest is None:
+        return None
+    superseding = _superseding_plan_row(repo_dir, (plan_branch, exec_branch), latest, widened, widening)
+    plan_id = str(latest.get("plan_id") or plan_branch)
+    message = f"execute: widen touch set of {plan_id} for preserved passing execution"
+    write_error = _append_ledger_row(context, plan_branch, "plans.jsonl", superseding, message)
+    if write_error is not None:
+        return f"could not persist widened touch set on '{plan_branch}': {write_error}"
+    return None
 
 
 def _persist_widened_execution(

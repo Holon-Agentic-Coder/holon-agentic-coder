@@ -3,7 +3,9 @@ from __future__ import annotations
 import dataclasses
 import functools
 from collections.abc import Callable
+from typing import Any
 
+from sandbox_executor.flow.git_refs import _append_ledger_row
 from sandbox_executor.flow.github.ci import _extract_failed_ci_check_names
 from sandbox_executor.flow.review import (
     adjudication as review_adjudication,
@@ -22,6 +24,7 @@ from sandbox_executor.flow.review.out_of_touch_set_widening import (
     _is_block_to_decide_again,
     _mark_out_of_touch_set_block,
     _request_from_block,
+    _unpublished_local_tip_refusal,
     _unsynced_local_tip_refusal,
 )
 from sandbox_executor.flow.review.plan_correction_facts import (
@@ -29,7 +32,6 @@ from sandbox_executor.flow.review.plan_correction_facts import (
     _numbered_correction_row,
     _plan_correction_facts,
     _PlanCorrectionFacts,
-    _push_correction_row,
     _pushed_execution_head,
 )
 from sandbox_executor.flow.review.pre_resolver_scope_filter import pre_resolver_out_of_scope_request
@@ -278,6 +280,14 @@ def _widen_touch_set(
     if not all(any(entry_matches(entry, path) for entry in entries) for path in decision.paths_to_add):
         return "the widened touch set is not visible at the new execution head"
     return None
+
+
+def _push_correction_row(rt: _LoopRuntime, exec_branch: str, row: dict[str, Any], finding_ids: str) -> str | None:
+    if unpublished := _unpublished_local_tip_refusal(rt.context, exec_branch):
+        return unpublished
+    message = f"review: widen touch set for {finding_ids}"
+    error = _append_ledger_row(rt.context, exec_branch, "plans.jsonl", row, message)
+    return f"recording the plans correction row failed: {error}" if error else None
 
 
 def _halt_on_out_of_touch_set(

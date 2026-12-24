@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 from sandbox_executor.cli.commands._flow_amend_record import amendment_row, record_amendment_row
 from sandbox_executor.flow import FlowContext, run_review_loop
-from sandbox_executor.flow.review import plan_correction_facts
+from sandbox_executor.flow.review import loop_resolver_step
 from sandbox_executor.flow.review.out_of_touch_set_rounds import _MAX_WIDENINGS_PER_ITERATION
 from sandbox_executor.flow.stages.touch_set_guard import _resolve_effective_touch_set
 from sandbox_executor.out_of_touch_set_evidence import CORRECTION_RECORDED_BY
@@ -349,7 +349,7 @@ def test_a_request_after_the_last_allowed_widening_halts_naming_the_limit(
 
 
 def test_a_failed_correction_row_write_halts_naming_the_paths(work: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(plan_correction_facts, "_append_ledger_row", lambda *_args: "push rejected")
+    monkeypatch.setattr(loop_resolver_step, "_append_ledger_row", lambda *_args: "push rejected")
 
     res, ctx, resolver = _run_loop(work, monkeypatch, [NEEDS_TEST_FILE], {"scope": IN_SCOPE})
 
@@ -394,7 +394,7 @@ def test_a_block_written_in_a_run_halts_that_run_once_and_is_decided_again_only_
 ) -> None:
     redecision = "Deciding the recorded out-of-touch-set block"
     with monkeypatch.context() as failing_push:
-        failing_push.setattr(plan_correction_facts, "_append_ledger_row", lambda *_args: "push rejected")
+        failing_push.setattr(loop_resolver_step, "_append_ledger_row", lambda *_args: "push rejected")
         res, ctx, resolver = _run_loop(work, failing_push, [NEEDS_TEST_FILE, None], {"scope": ["src/app.py"]})
 
     _assert_resolver_iterations(ctx, resolver, [1], started=1)
@@ -426,7 +426,7 @@ def test_a_local_tip_holding_an_unpushed_code_commit_halts_the_resumed_widening_
     work: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     with monkeypatch.context() as failing_push:
-        failing_push.setattr(plan_correction_facts, "_append_ledger_row", lambda *_args: "push rejected")
+        failing_push.setattr(loop_resolver_step, "_append_ledger_row", lambda *_args: "push rejected")
         res, ctx, resolver = _run_loop(work, failing_push, [NEEDS_TEST_FILE, None], {"scope": ["src/app.py"]})
     (work / "src" / "app.py").write_text("VALUE = 2\n", encoding="utf-8")
     _git(work, "commit", "-q", "-am", "unpushed code change")

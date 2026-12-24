@@ -402,9 +402,9 @@ def test_persist_widened_plan_touch_set_merges_scope_widening_and_resolves_paren
     prior = {"path": SIBLING_COMPANION, "reason": "prior widening", "recorded_by_stage": "execute"}
     written: list[tuple[str, dict[str, Any]]] = []
 
-    monkeypatch.setattr(widened_plan_row_write, "_has_origin_remote", lambda _repo: True)
+    monkeypatch.setattr(touch_set_widening, "_has_origin_remote", lambda _repo: True)
     monkeypatch.setattr(
-        widened_plan_row_write,
+        touch_set_widening,
         "_latest_plan_row",
         lambda _repo, branch: {
             "plan_id": "P-1",
@@ -418,7 +418,7 @@ def test_persist_widened_plan_touch_set_merges_scope_widening_and_resolves_paren
         written.append((branch, row))
         return None
 
-    monkeypatch.setattr(widened_plan_row_write, "_append_ledger_row", fake_append)
+    monkeypatch.setattr(touch_set_widening, "_append_ledger_row", fake_append)
     widened = TouchSet(
         (TouchSetEntry(DECLARED_FILE), TouchSetEntry(SIBLING_COMPANION), TouchSetEntry(TEST_MIRROR_COMPANION))
     )
@@ -427,7 +427,7 @@ def test_persist_widened_plan_touch_set_merges_scope_widening_and_resolves_paren
         {"path": TEST_MIRROR_COMPANION, "reason": "new widening", "recorded_by_stage": "execute"},
     ]
 
-    error = widened_plan_row_write._persist_widened_plan_touch_set(ctx, widened, new_entries)
+    error = touch_set_widening._persist_widened_plan_touch_set(ctx, widened, new_entries)
 
     assert error is None
     assert len(written) == 1
@@ -452,16 +452,16 @@ def test_persist_widened_plan_touch_set_numbers_above_an_execution_branch_revisi
         branches_read.append((plan_branch, execution_branch))
         return 3
 
-    monkeypatch.setattr(widened_plan_row_write, "_has_origin_remote", lambda _repo: True)
+    monkeypatch.setattr(touch_set_widening, "_has_origin_remote", lambda _repo: True)
     monkeypatch.setattr(
-        widened_plan_row_write,
+        touch_set_widening,
         "_latest_plan_row",
         lambda _repo, branch: {"plan_id": "P-1", "plan_branch": branch, "ledger_revision": 1},
     )
     monkeypatch.setattr(widened_plan_row_write, "next_plan_revision", revision_on_branches)
-    monkeypatch.setattr(widened_plan_row_write, "_append_ledger_row", lambda _c, _b, _f, row, _m: written.append(row))
+    monkeypatch.setattr(touch_set_widening, "_append_ledger_row", lambda _c, _b, _f, row, _m: written.append(row))
 
-    error = widened_plan_row_write._persist_widened_plan_touch_set(ctx, TouchSet((TouchSetEntry(DECLARED_FILE),)), [])
+    error = touch_set_widening._persist_widened_plan_touch_set(ctx, TouchSet((TouchSetEntry(DECLARED_FILE),)), [])
 
     assert error is None
     assert branches_read == [(PLAN_BRANCH, EXEC_BRANCH)]
@@ -478,14 +478,14 @@ def test_guard_falls_back_to_replan_when_persisting_widened_plan_fails(monkeypat
         "readmit_widened_touch_set",
         lambda _ctx, _widened: AdmissionDecision(admitted=True),
     )
-    monkeypatch.setattr(widened_plan_row_write, "_has_origin_remote", lambda _repo: True)
+    monkeypatch.setattr(touch_set_widening, "_has_origin_remote", lambda _repo: True)
     monkeypatch.setattr(
-        widened_plan_row_write,
+        touch_set_widening,
         "_latest_plan_row",
         lambda _repo, branch: {"plan_id": "P-1", "plan_branch": branch, "ledger_revision": 1},
     )
     monkeypatch.setattr(
-        widened_plan_row_write,
+        touch_set_widening,
         "_append_ledger_row",
         lambda *_args, **_kwargs: "push rejected: non-fast-forward",
     )

@@ -143,7 +143,9 @@ class FlowRegistry:
 
     def live_scope_entries(self) -> frozenset[str]:
         entries = self._live_entries()
-        held = {normalise_touch_path(path) for entry in entries if isinstance(entry, FlowRecord) for path in entry.scope}
+        held = {
+            normalise_touch_path(path) for entry in entries if isinstance(entry, FlowRecord) for path in entry.scope
+        }
         # why: an unreadable record may belong to a running flow whose scope is unknown, so it holds every file
         if any(isinstance(entry, UnreadableRecord) for entry in entries):
             held.add(HOLDS_EVERY_FILE)

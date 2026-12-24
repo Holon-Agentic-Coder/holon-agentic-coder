@@ -72,8 +72,8 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
     parser.add_argument(
         "--flow-lease-dir",
         default=None,
-        help="Host-wide flow lease registry that holon flow writes (default: --lease-dir when given, "
-        "else ~/.holon/flow-leases).",
+        help="Host-wide flow lease and flow record registry that holon flow writes (default: ~/.holon/flow-leases, "
+        "whatever --lease-dir is).",
     )
     parser.add_argument("--once", action="store_true", help="Run a single scheduling pass and exit.")
     parser.add_argument("--json", action="store_true", help="Emit the launch outcomes as JSON.")
@@ -127,10 +127,9 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
 
 
 def _schedule_pass(
-    queue: Sequence[SlotQueueItem], lease_dir: Path, cap: int, flow_lease_dir: Path | None = None
+    queue: Sequence[SlotQueueItem], lease_dir: Path, cap: int, registry: Path
 ) -> list[SlotLaunchOutcome]:
     # why: a launched flow holds both a queue lease and its own flow lease, so the larger count never double counts
-    registry = flow_lease_dir or lease_dir
     active = max(len(active_leases(lease_dir)), live_flow_count(registry, host=socket.gethostname()))
     held_files = FlowRegistry(registry).live_scope_entries()
     return schedule_ready_slots(
@@ -157,7 +156,7 @@ def _watch(
     lease_dir: Path,
     args: argparse.Namespace,
     first_pass: list[SlotLaunchOutcome],
-    flow_lease_dir: Path | None = None,
+    flow_lease_dir: Path,
 ) -> tuple[list[SlotLaunchOutcome], set[str]]:
     # why: outcomes accumulate across passes so a failure seen on an intermediate pass stays in the report
     outcomes = list(first_pass)

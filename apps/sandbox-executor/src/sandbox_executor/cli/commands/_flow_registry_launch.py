@@ -28,11 +28,8 @@ def flow_registry_dir(args: argparse.Namespace) -> Path:
 
 
 def watch_slots_registry_dir(args: argparse.Namespace, host_default: Callable[[], Path] = default_lease_dir) -> Path:
-    if args.flow_lease_dir:
-        return Path(args.flow_lease_dir)
-    if args.lease_dir:
-        return Path(args.lease_dir)
-    return host_default()
+    # why: a plain holon flow records in the host default, so watch-slots reads there whatever its queue lease dir is
+    return Path(args.flow_lease_dir) if args.flow_lease_dir else host_default()
 
 
 def intent_scope_paths(intent_data: Any) -> tuple[str, ...]:

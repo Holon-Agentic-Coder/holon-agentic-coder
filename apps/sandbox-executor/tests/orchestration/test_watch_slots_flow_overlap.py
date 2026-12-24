@@ -14,7 +14,7 @@ from sandbox_executor.cli.commands._flow_registry_launch import (
     open_pr_and_recorded_files,
     seams_reading_flow_registry,
 )
-from sandbox_executor.orchestration import slot_launcher
+from sandbox_executor.orchestration import flow_registry, slot_launcher
 from sandbox_executor.orchestration.flow_lease import FlowLeaseRequest, claim_flow_lease
 from sandbox_executor.orchestration.flow_registry import FlowRecord, FlowRegistry
 from sandbox_executor.orchestration.host_limits import HostReading
@@ -74,11 +74,12 @@ def _recording_queue_launcher(monkeypatch: pytest.MonkeyPatch) -> list[list[str]
 
 
 def _queue_statuses(
-    capsys: pytest.CaptureFixture[str], tmp_path: Path, queue: list[dict[str, object]], registry: Path
+    capsys: pytest.CaptureFixture[str], tmp_path: Path, queue: list[dict[str, object]], registry: Path | None
 ) -> list[str]:
     queue_path = tmp_path / "queue.json"
     queue_path.write_text(json.dumps(queue), encoding="utf-8")
-    options = ["--lease-dir", str(tmp_path / "leases"), "--flow-lease-dir", str(registry), "--once", "--json"]
+    registry_options = [] if registry is None else ["--flow-lease-dir", str(registry)]
+    options = ["--lease-dir", str(tmp_path / "leases"), *registry_options, "--once", "--json"]
     args = build_parser().parse_args(["watch-slots", "--queue", str(queue_path), *options])
     args._run(args)
     return [outcome["status"] for outcome in json.loads(capsys.readouterr().out)]
@@ -108,6 +109,57 @@ def test_a_queue_item_overlapping_a_recorded_flow_is_skipped(
     assert [command[-1] for command in commands] == ["slot-2"]
 
 
+def test_a_plain_flow_record_in_the_host_default_is_seen_by_a_queue_run_with_only_a_lease_dir(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    commands = _recording_queue_launcher(monkeypatch)
+    host_default = tmp_path / "host-flow-leases"
+    monkeypatch.setattr(watch_slots, "default_lease_dir", lambda: host_default)
+    _seed_record(host_default, "src/a.py")
+    queue: list[dict[str, object]] = [
+        {"slot_id": "slot-1", "files": ["src/a.py"]},
+        {"slot_id": "slot-2", "files": ["src/b.py"]},
+    ]
+    assert _queue_statuses(capsys, tmp_path, queue, None) == ["skipped_overlap", "launched"]
+    assert commands == [["holon", "flow", "--lease-dir", str(host_default), "slot-2"]]
+
+
+@pytest.mark.parametrize("held", ["src/pkg/", "src/pkg", "src/pkg/*.py", "src/**"])
+def test_a_directory_or_glob_scoped_record_holds_back_a_queue_item_under_it(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str], held: str
+) -> None:
+    _recording_queue_launcher(monkeypatch)
+    registry = tmp_path / "flow-leases"
+    _seed_record(registry, held)
+    queue: list[dict[str, object]] = [
+        {"slot_id": "slot-1", "files": ["src/pkg/a.py"]},
+        {"slot_id": "slot-2", "files": ["docs/b.md"]},
+    ]
+    assert _queue_statuses(capsys, tmp_path, queue, registry) == ["skipped_overlap", "launched"]
+
+
+@pytest.mark.parametrize("held", ["src/pkg/", "src/pkg", "src/pkg/*.py", "src/**"])
+def test_a_directory_or_glob_scoped_record_holds_back_a_card_under_it(tmp_path: Path, held: str) -> None:
+    _seed_record(tmp_path, held)
+    seams = seams_reading_flow_registry(OrchestratorSeams(read_open_pr_files=frozenset), tmp_path)
+    covered = WorkEntry(entry_id="42", pick_class="launch_ready", files=("src/pkg/a.py",))
+    free = WorkEntry(entry_id="43", pick_class="launch_ready", files=("docs/b.md",))
+    picked = pick_ready([covered, free], build_running_context({}, seams.read_open_pr_files()))
+    assert picked.entry == free
+    assert [(skipped.entry_id, skipped.reason) for skipped in picked.skipped] == [("42", "overlap_open_pr")]
+
+
+def test_a_dead_directory_scoped_record_holds_back_no_queue_item(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _recording_queue_launcher(monkeypatch)
+    registry = tmp_path / "flow-leases"
+    _seed_record(registry, "src/", pid=_DEAD_PID)
+    monkeypatch.setattr(flow_registry, "pid_alive", _alive_unless_dead)
+    queue: list[dict[str, object]] = [{"slot_id": "slot-1", "files": ["src/a.py"]}]
+    assert _queue_statuses(capsys, tmp_path, queue, registry) == ["launched"]
+
+
 def test_a_plain_slot_table_launch_passes_the_registry_as_lease_dir(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -133,10 +185,13 @@ def test_a_live_record_joins_the_open_pull_request_files_and_blocks_the_card(tmp
     seams = seams_reading_flow_registry(OrchestratorSeams(read_open_pr_files=lambda: frozenset({"pr.py"})), tmp_path)
     open_files = seams.read_open_pr_files()
     assert open_files == frozenset({"pr.py", "src/a.py", "src/*.md"})
-    entry = WorkEntry(entry_id="42", pick_class="launch_ready", files=("src/a.py",))
-    picked = pick_ready([entry], build_running_context({}, open_files))
+    entries = [
+        WorkEntry(entry_id="42", pick_class="launch_ready", files=("src/a.py",)),
+        WorkEntry(entry_id="43", pick_class="launch_ready", files=("src/notes.md",)),
+    ]
+    picked = pick_ready(entries, build_running_context({}, open_files))
     assert picked.entry is None
-    assert [skipped.reason for skipped in picked.skipped] == ["overlap_open_pr"]
+    assert [skipped.reason for skipped in picked.skipped] == ["overlap_open_pr", "overlap_open_pr"]
 
 
 def test_an_unavailable_github_stays_unavailable(tmp_path: Path) -> None:

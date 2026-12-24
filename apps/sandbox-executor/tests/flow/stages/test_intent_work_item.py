@@ -359,7 +359,14 @@ def test_an_intent_branch_without_a_row_for_its_own_intent_is_skipped_and_logged
     assert any("Re-cut guard skipped 'I-1797000000-stale/_'" in line for line in stage.context.logs)
 
 
-@pytest.mark.parametrize("intent_extra", [{"work_item": None}, {"parent_intent_id": "I-1797000000-parent"}])
+@pytest.mark.parametrize(
+    "intent_extra",
+    [
+        {"work_item": None},
+        {"parent_intent_id": "I-1797000000-parent"},
+        {"parent_intent_id": "I-1797000000-parent/P-1-CLA-X/_"},
+    ],
+)
 def test_an_intent_without_work_item_and_a_child_intent_never_list_the_origin_branches(
     flow_repos: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, intent_extra: dict[str, Any]
 ) -> None:
@@ -373,15 +380,16 @@ def test_an_intent_without_work_item_and_a_child_intent_never_list_the_origin_br
     assert failure is None and agents.roles() == ["intent-creator", "intent-creator"]
 
 
+@pytest.mark.parametrize("intent_id_key", ["branch", "intent_id"])
 def test_a_reused_intent_branch_never_lists_the_origin_branches(
-    flow_repos: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    flow_repos: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, intent_id_key: str
 ) -> None:
     host, origin = flow_repos
     agents = FakeRoleAgents(tmp_path, origin)
     first_id = _unfinished_first_cut(host, agents)
     _forbid_the_origin_listing(monkeypatch)
 
-    resumed, failure = _establish(host, agents, "first-cut", branch=first_id)
+    resumed, failure = _establish(host, agents, "first-cut", **{intent_id_key: first_id})
 
     assert failure is None and resumed.dispatched is False
     assert resumed.branch == first_id and agents.roles() == ["intent-creator"]

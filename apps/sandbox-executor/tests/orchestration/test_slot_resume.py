@@ -579,7 +579,7 @@ def _flow_branch_in_worktree(rig: _ResumeRig, monkeypatch: pytest.MonkeyPatch, b
     checked_git(rig.worktree, "update-ref", branch, "HEAD")
 
 
-def test_a_card_whose_flow_left_a_branch_is_never_launched_fresh_across_passes_and_processes(
+def test_a_card_whose_flow_left_a_branch_is_held_across_passes_until_a_release_sets_that_branch_aside(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     rig = _ResumeRig(tmp_path)
@@ -589,19 +589,17 @@ def test_a_card_whose_flow_left_a_branch_is_never_launched_fresh_across_passes_a
     for orchestrator in (rig.orchestrator, rig.later_process(), rig.later_process()):
         rig.orchestrator = orchestrator
         assert rig.run_pass()["queue"] == [_resume_row(f"resume parked; {reason}")]
-    assert rig.spawn.commands == []
-    released = release_held_card(rig.state_dir / SLOT_RESUMES_FILE, _CARD)
-    assert (
-        released
-        == f"released card {_CARD} (no checkpoint; {reason}; the next pass holds it again unless no flow is found)"
-    )
     rig.cards[-1] = {**_READY_CARD, "body": "an amended card"}
     assert rig.run_pass()["queue"] == [_resume_row(f"resume parked; {reason}")]
     assert rig.spawn.commands == []
-    checked_git(rig.worktree, "update-ref", "-d", branch)
-    rig.cards[-1] = {**_READY_CARD, "body": "amended again"}
+    released = release_held_card(rig.state_dir / SLOT_RESUMES_FILE, _CARD)
+    assert released == (
+        f"released card {_CARD} (no checkpoint; {reason}; set aside {branch}; the next pass holds it again on any "
+        "other branch, state file or checkpoint)"
+    )
     rig.run_pass()
     assert rig.spawned_flow_options() == ["--issue"]
+    assert checked_git(rig.worktree, "for-each-ref", "--format=%(refname)", branch) == branch
 
 
 def test_a_card_whose_flow_left_only_a_checkpoint_is_held_until_released_and_then_resumed_once(tmp_path: Path) -> None:

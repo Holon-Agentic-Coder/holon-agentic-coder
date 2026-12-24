@@ -251,6 +251,14 @@ def split_held_cards(
     )
 
 
+def _set_aside_message(set_aside: tuple[str, ...]) -> str:
+    if not set_aside:
+        return "no branches recorded to set aside; the next pass holds it again unless no flow is found"
+    return (
+        f"set aside {', '.join(set_aside)}; the next pass holds it again on any other branch, state file or checkpoint"
+    )
+
+
 def _released_record(card_id: str, record: ResumeRecord | None) -> tuple[ResumeRecord, str]:
     if record is None or record.state != RESUME_PARKED:
         raise ValueError(f"card {card_id} is not held")
@@ -259,10 +267,11 @@ def _released_record(card_id: str, record: ResumeRecord | None) -> tuple[ResumeR
         return replace(
             released, state=RESUME_QUEUED
         ), f"released card {card_id} (resume queued on slot {record.slot_id})"
-    # why: the next pass looks for the card's flow again and holds it once more if anything of it is left
+    # why: only the branches a hold named are set aside, so the next pass still holds the card on any other trace
+    set_aside = tuple(dict.fromkeys((*record.set_aside_branches, *record.held_branches)))
     found = f"; {record.found}" if record.found else ""
-    message = f"released card {card_id} (no checkpoint{found}; the next pass holds it again unless no flow is found)"
-    return replace(released, state=RESUME_IDLE), message
+    message = f"released card {card_id} (no checkpoint{found}; {_set_aside_message(record.held_branches)})"
+    return replace(released, state=RESUME_IDLE, set_aside_branches=set_aside), message
 
 
 def release_held_card(records_path: Path, card_id: str) -> str:

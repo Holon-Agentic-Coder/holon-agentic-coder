@@ -185,7 +185,8 @@ def test_releasing_held_cards_resets_their_resume_counts_and_queues_only_a_flow_
     assert _run_cli(argv) == 0
     assert capsys.readouterr().out.splitlines() == [
         "released card 41 (resume queued on slot slot-1)",
-        f"released card 42 (no checkpoint; {found}; the next pass holds it again unless no flow is found)",
+        f"released card 42 (no checkpoint; {found}; no branches recorded to set aside; the next pass holds it again "
+        "unless no flow is found)",
     ]
     released = read_resume_records(records_path)
     assert (released["41"].state, released["41"].resumes, released["41"].checkpoint) == (RESUME_QUEUED, 0, "c.json")

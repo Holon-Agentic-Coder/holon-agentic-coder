@@ -14,6 +14,7 @@ from tests import seeded_secrets
 from tests.test_review_turn_trace import FULL_SUITE, TARGETED_TEST, ScriptedTurns, _hosted_turn, _review, _tool_run
 
 REFUSAL = "scoped review ran the full test suite"
+UNCHECKED = "scoped review could not be checked"
 
 
 def _recorded(*calls: Any) -> list[TurnResult]:
@@ -59,7 +60,6 @@ def _test_run(command: str) -> dict[str, Any]:
         "nohup uv run pytest &",
         "nice -n 10 pytest",
         "sudo -u ci uv run task test",
-        "echo | xargs pytest",
         "stdbuf -o L uv run pytest",
         "uv run pytest -m 'not slow'",
         "uv --directory apps/x run pytest",
@@ -84,6 +84,13 @@ def test_a_recorded_full_suite_command_is_named_and_refused(command: str) -> Non
     turns = _recorded({"kind": "read", "command": "", "files": ["src/app.py"]}, _test_run(command))
     assert full_suite_commands(turns) == (command,)
     assert full_suite_refusal(turns) == f"{REFUSAL}: {command}"
+
+
+@pytest.mark.parametrize("command", ["echo | xargs pytest", 'bash -c "$CMD"', "pytest $TARGETS"])
+def test_a_recorded_command_that_cannot_be_checked_is_named_and_refused(command: str) -> None:
+    reason = full_suite_refusal(_recorded(_test_run(command)))
+    assert reason is not None and reason.startswith(f"{UNCHECKED} (")
+    assert reason.endswith(f"): {command}")
 
 
 def test_targeted_test_commands_and_other_calls_are_not_refused() -> None:

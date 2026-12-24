@@ -3,8 +3,6 @@ from __future__ import annotations
 import itertools
 import json
 import logging
-import re
-import shlex
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import fields
 from datetime import UTC, datetime
@@ -12,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from sandbox_executor.redaction import TRUNCATION_MARKER, redact_command_args
+from sandbox_executor.review_full_suite_command import command_refusal
 from sandbox_executor.review_request import ScopedInputs
 from sandbox_executor.turns import TurnResult
 
@@ -22,52 +21,7 @@ MAX_TEXT_CHARS = 200
 MAX_LOGGED_CALLS = 60
 _OUTPUT_FORMAT_FLAG = "--output-format"
 _VERBOSE_FLAG = "--verbose"
-_SEPARATORS = frozenset({";", "&", "&&", "|", "||", "(", ")"})
-_RUNNER_VALUE_FLAGS = {
-    "task": frozenset({"-d", "--dir", "-t", "--taskfile", "-C", "--concurrency"}),
-    "make": frozenset({"-C", "--directory", "-f", "--file", "--makefile", "-I", "--include-dir", "-o", "--old-file"})
-    | frozenset({"-W", "--what-if", "--assume-new", "--assume-old"}),
-    "npm": frozenset({"--prefix", "-w", "--workspace"}),
-    "cargo": frozenset({"-C", "--config", "-Z"}),
-    "go": frozenset({"-C"}),
-}
-# why: make -j and -l take a count only when one follows, so make -j test still runs the test target.
-_NUMERIC_VALUE_FLAGS = frozenset({"-j", "--jobs", "-l", "--load-average", "--max-load"})
-_PROGRAM_RUNNERS = frozenset({"pytest", "jest", "vitest"})
-_NON_RUN_FLAGS = frozenset(
-    {"-h", "--help", "-V", "--version", "--co", "--collect-only", "--fixtures", "--markers", "--setup-plan"}
-)
-_NARROWING_FLAGS = frozenset({"--filter"})
-_EXPRESSION_FLAGS = ("-k", "-m")
-_VALUE_FLAGS = frozenset(
-    {"-c", "-p", "-o", "-n", "--cov", "--rootdir", "--dist", "--deselect"}
-    | {"--junitxml", "--basetemp", "--ignore", "--confcutdir"}
-)
-_AND_RE = re.compile(r"\band\b")
-_REDIRECT_RE = re.compile(r"^[&]?[<>]+[&]?$")
-_TEST_FILE_SUFFIXES = (".py", ".ts", ".tsx", ".js", ".jsx")
-_TIMEOUT_VALUE_FLAGS = frozenset({"-s", "--signal", "-k", "--kill-after"})
-_UV_VALUE_FLAGS = frozenset(
-    {"--with", "--with-requirements", "--with-editable", "-p", "--python", "--package", "--project", "--directory"}
-    | {"--env-file", "--extra", "--group", "--index", "--default-index", "--index-url", "--extra-index-url"}
-    | {"--from", "--cache-dir", "--config-file", "--color"}
-)
-_ASSIGNMENT_RE = re.compile(r"^[A-Za-z_]\w*=")
-_SHELLS = frozenset({"sh", "bash", "zsh"})
-_SHELL_VALUE_FLAGS = frozenset({"-o", "+o", "-O", "+O", "--rcfile", "--init-file"})
 _COMMAND_KINDS = frozenset({"test_run", "shell"})
-_NPX_VALUE_FLAGS = frozenset({"-p", "--package"})
-_NPX_CALL_FLAGS = frozenset({"-c", "--call"})
-_PREFIX_VALUE_FLAGS = {
-    "env": frozenset({"-u", "--unset", "-C", "--chdir", "-S", "--split-string"}),
-    "nohup": frozenset(),
-    "nice": frozenset({"-n", "--adjustment"}),
-    "sudo": frozenset({"-u", "--user", "-g", "--group", "-C", "--close-from", "-D", "--chdir", "-h", "--host"})
-    | frozenset({"-p", "--prompt", "-r", "--role", "-t", "--type", "-U", "--other-user", "-T", "--command-timeout"}),
-    "xargs": frozenset({"-a", "--arg-file", "-d", "--delimiter", "-E", "-I", "-L", "-n", "--max-args"})
-    | frozenset({"-P", "--max-procs", "-s", "--max-chars"}),
-    "stdbuf": frozenset({"-i", "--input", "-o", "--output", "-e", "--error"}),
-}
 
 
 def with_event_stream(argv: list[str]) -> list[str]:
@@ -115,166 +69,33 @@ def log_scoped_turns(scratch: str, turns: Sequence[TurnResult]) -> None:
 
 
 def full_suite_commands(turns: Sequence[TurnResult]) -> tuple[str, ...]:
-    return tuple(
-        _safe_text(command)
-        for turn in turns
-        for call in turn.tool_calls
-        if (command := _full_suite_command(call)) is not None
-    )
+    return tuple(command for command, _ in _refused_commands(turns))
 
 
 def full_suite_refusal(turns: Sequence[TurnResult]) -> str | None:
-    commands = full_suite_commands(turns)
-    if not commands:
+    refused = _refused_commands(turns)
+    if not refused:
         return None
-    more = f" (and {len(commands) - 1} more)" if len(commands) > 1 else ""
-    return f"scoped review ran the full test suite: {commands[0]}{more}"
+    (command, reason), others = refused[0], len(refused) - 1
+    more = f" (and {others} more)" if others else ""
+    return f"scoped review {reason}: {command}{more}"
 
 
-def _full_suite_command(call: Any) -> str | None:
+def _refused_commands(turns: Sequence[TurnResult]) -> list[tuple[str, str]]:
+    return [
+        (_safe_text(command), reason)
+        for turn in turns
+        for call in turn.tool_calls
+        if (command := _recorded_command(call)) is not None and (reason := command_refusal(command)) is not None
+    ]
+
+
+def _recorded_command(call: Any) -> str | None:
     # why: the tool-kind regex labels a wrapped or flagged suite run (uv run --frozen task test) shell, not test_run.
     if not isinstance(call, Mapping) or call.get("kind") not in _COMMAND_KINDS:
         return None
     command = call.get("command")
-    if not isinstance(command, str) or not command.strip():
-        return None
-    return command if _runs_full_suite(command) else None
-
-
-# why: a runner named as an argument (grep pytest) runs nothing.
-def _runs_full_suite(command: str) -> bool:
-    return any(
-        (args := _runner_args(segment)) is not None and _unnarrowed(args)
-        for line in command.splitlines()
-        for segment in _segments(line)
-    )
-
-
-def _segments(line: str) -> Iterator[list[str]]:
-    lexer = shlex.shlex(line, posix=True, punctuation_chars=True)
-    lexer.whitespace_split = True
-    try:
-        tokens = list(lexer)
-    except ValueError:
-        tokens = line.split()
-    segment: list[str] = []
-    for token in tokens:
-        if token in _SEPARATORS:
-            yield segment
-            segment = []
-        else:
-            segment.append(token)
-    yield segment
-
-
-def _runner_args(tokens: list[str]) -> list[str] | None:
-    tokens = _program_tokens(tokens)
-    if (script := _inline_script(tokens)) is not None:
-        return next((args for segment in _segments(script) if (args := _runner_args(segment)) is not None), None)
-    if tokens and Path(tokens[0]).name in _PROGRAM_RUNNERS:
-        return tokens[1:]
-    if tokens and (value_flags := _RUNNER_VALUE_FLAGS.get(Path(tokens[0]).name)) is not None:
-        at = _runner_options_end(tokens, value_flags)
-        return tokens[at + 1 :] if tokens[at : at + 1] == ["test"] else None
-    return None
-
-
-def _runner_options_end(tokens: list[str], value_flags: frozenset[str]) -> int:
-    at = 1
-    while at < len(tokens) and tokens[at].startswith("-"):
-        numeric = tokens[at] in _NUMERIC_VALUE_FLAGS and "".join(tokens[at + 1 : at + 2]).isdigit()
-        at += 2 if tokens[at] in value_flags or numeric else 1
-    return min(at, len(tokens))
-
-
-def _inline_script(tokens: list[str]) -> str | None:
-    head = Path(tokens[0]).name if tokens else ""
-    if head in _SHELLS:
-        return _shell_script(tokens)
-    return _npx_script(tokens) if head == "npx" else None
-
-
-# why: short flags cluster, so bash -lc and sh -ec carry the inline-script flag too.
-def _shell_script(tokens: list[str]) -> str | None:
-    at = 1
-    while at < len(tokens) and tokens[at].startswith(("-", "+")) and tokens[at] not in {"-", "--"}:
-        token = tokens[at]
-        if token in _SHELL_VALUE_FLAGS:
-            at += 2
-            continue
-        if token.startswith("-") and not token.startswith("--") and "c" in token[1:]:
-            return next(iter(tokens[at + 1 :]), None)
-        at += 1
-    return None
-
-
-def _npx_script(tokens: list[str]) -> str | None:
-    at = 1
-    while at < len(tokens) and tokens[at].startswith("-"):
-        flag, inline, value = tokens[at].partition("=")
-        if flag in _NPX_CALL_FLAGS:
-            return value if inline else next(iter(tokens[at + 1 :]), None)
-        at += 2 if tokens[at] in _NPX_VALUE_FLAGS else 1
-    return None
-
-
-def _program_tokens(tokens: list[str]) -> list[str]:
-    while tokens and (prefix := _wrapper_length(tokens)):
-        tokens = tokens[prefix:]
-    return tokens
-
-
-def _wrapper_length(tokens: list[str]) -> int:
-    head = Path(tokens[0]).name
-    if _ASSIGNMENT_RE.match(tokens[0]):
-        return 1
-    if head in _PREFIX_VALUE_FLAGS:
-        return _options_end(tokens, 1, _PREFIX_VALUE_FLAGS[head])
-    if head == "npx":
-        # why: npx -c runs its value as a command line, which _inline_script re-splits.
-        return 0 if _npx_script(tokens) is not None else _options_end(tokens, 1, _NPX_VALUE_FLAGS)
-    if head == "timeout":
-        # why: the duration follows timeout's own options, so it is one past their end.
-        return min(_options_end(tokens, 1, _TIMEOUT_VALUE_FLAGS) + 1, len(tokens))
-    if head in {"uv", "uvx"}:
-        return _uv_run_length(tokens)
-    return 2 if head.startswith("python") and tokens[1:2] == ["-m"] else 0
-
-
-# why: uv global options (uv --directory x run) may precede run, and uv tool run is uvx spelled out.
-def _uv_run_length(tokens: list[str]) -> int:
-    at = _options_end(tokens, 1, _UV_VALUE_FLAGS)
-    if Path(tokens[0]).name == "uvx":
-        return at
-    for subcommand in (["run"], ["tool", "run"]):
-        if tokens[at : at + len(subcommand)] == subcommand:
-            return _options_end(tokens, at + len(subcommand), _UV_VALUE_FLAGS)
-    return 0
-
-
-def _options_end(tokens: list[str], start: int, value_flags: frozenset[str]) -> int:
-    at = start
-    while at < len(tokens) and tokens[at].startswith("-"):
-        at += 2 if tokens[at] in value_flags else 1
-    return min(at, len(tokens))
-
-
-# why: only a test file, a node id or a selection flag narrows; an exclusion or a directory still runs a suite.
-def _unnarrowed(args: list[str]) -> bool:
-    operands = iter(args)
-    for arg in operands:
-        flag = arg.split("=", 1)[0]
-        if flag in _NON_RUN_FLAGS or flag in _NARROWING_FLAGS:
-            return False
-        if arg.startswith(_EXPRESSION_FLAGS):
-            expression = arg[2:].removeprefix("=") or next(operands, "")
-            if not all(term.strip().startswith("not ") for term in _AND_RE.split(expression)):
-                return False
-        elif _REDIRECT_RE.match(arg) or arg in _VALUE_FLAGS:
-            next(operands, None)
-        elif not arg.startswith("-") and ("::" in arg or arg.endswith(_TEST_FILE_SUFFIXES)):
-            return False
-    return True
+    return command if isinstance(command, str) and command.strip() else None
 
 
 def _turn_lines(turn: TurnResult) -> Iterator[str]:
@@ -299,7 +120,7 @@ def _ending(turn: TurnResult) -> str:
 
 def _call_text(call: Mapping[str, Any]) -> str:
     kind, command = str(call.get("kind") or "unknown"), str(call.get("command") or "")
-    scope = f" ({'full_suite' if _runs_full_suite(command) else 'targeted'})" if kind == "test_run" else ""
+    scope = f" ({'full_suite' if command_refusal(command) else 'targeted'})" if kind == "test_run" else ""
     seconds = _measured_seconds(call)
     time_taken = "not measured" if seconds is None else f"{seconds:.3f}s"
     subject = command or ", ".join(_strings(call.get("files")) or ())

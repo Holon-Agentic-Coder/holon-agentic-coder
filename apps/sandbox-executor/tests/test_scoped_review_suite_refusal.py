@@ -25,7 +25,17 @@ def _test_run(command: str) -> dict[str, Any]:
 
 
 @pytest.mark.parametrize(
-    "command", [FULL_SUITE, "uv run pytest", "pytest -q -n auto", "uv run pytest -n auto --dist worksteal"]
+    "command",
+    [
+        FULL_SUITE,
+        "uv run pytest",
+        "pytest -q -n auto",
+        "uv run pytest -n auto --dist worksteal",
+        "cd apps/x && uv run task test",
+        "CI=1 python -m pytest -x",
+        "git status; uv run --frozen pytest | tail -5",
+        "bash -c 'uv run task test'",
+    ],
 )
 def test_a_recorded_full_suite_command_is_named_and_refused(command: str) -> None:
     turns = _recorded({"kind": "read", "command": "", "files": ["src/app.py"]}, _test_run(command))
@@ -42,6 +52,25 @@ def test_targeted_test_commands_and_other_calls_are_not_refused() -> None:
     )
     assert full_suite_commands(turns) == ()
     assert full_suite_refusal(turns) is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "grep -rn pytest src",
+        "git log --grep pytest",
+        "rg 'uv run task test' docs",
+        "pytest --help",
+        "uv run pytest --collect-only -q",
+        "uv run pytest --co",
+        "pytest tests/",
+        "uv run pytest apps/sandbox-executor/tests",
+        "echo 'pytest; done'",
+        "cat Makefile | grep 'make test'",
+    ],
+)
+def test_a_command_that_names_a_runner_without_running_the_whole_suite_is_not_refused(command: str) -> None:
+    assert full_suite_commands(_recorded(_test_run(command))) == ()
 
 
 @pytest.mark.parametrize(

@@ -3,6 +3,8 @@ from __future__ import annotations
 import itertools
 import json
 import logging
+import re
+import shlex
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import fields
 from datetime import UTC, datetime
@@ -21,6 +23,15 @@ MAX_TEXT_CHARS = 200
 MAX_LOGGED_CALLS = 60
 _OUTPUT_FORMAT_FLAG = "--output-format"
 _VERBOSE_FLAG = "--verbose"
+_SEPARATORS = frozenset({";", "&", "&&", "|", "||", "(", ")"})
+_SUBCOMMAND_RUNNERS = frozenset((program, "test") for program in ("task", "make", "npm", "cargo", "go"))
+_PROGRAM_RUNNERS = frozenset({"pytest", "jest", "vitest"})
+_NON_RUN_FLAGS = frozenset(
+    {"-h", "--help", "-V", "--version", "--co", "--collect-only", "--fixtures", "--markers", "--setup-plan"}
+)
+_NARROWING_FLAGS = frozenset({"-k", "-m", "--filter", "--deselect", "--lf", "--last-failed"})
+_ASSIGNMENT_RE = re.compile(r"^[A-Za-z_]\w*=")
+_SHELLS = frozenset({"sh", "bash", "zsh"})
 
 
 def with_event_stream(argv: list[str]) -> list[str]:
@@ -90,7 +101,72 @@ def _full_suite_command(call: Any) -> str | None:
     command = call.get("command")
     if not isinstance(command, str) or not command.strip():
         return None
-    return command if classify_test_scope(command) == "full_suite" else None
+    return command if _runs_full_suite(command) else None
+
+
+# why: a runner named as an argument (grep pytest) runs nothing, and a path or filter narrows the run.
+def _runs_full_suite(command: str) -> bool:
+    return any(
+        (args := _runner_args(segment)) is not None and _unnarrowed(args)
+        for line in command.splitlines()
+        for segment in _segments(line)
+    )
+
+
+def _segments(line: str) -> Iterator[list[str]]:
+    lexer = shlex.shlex(line, posix=True, punctuation_chars=True)
+    lexer.whitespace_split = True
+    try:
+        tokens = list(lexer)
+    except ValueError:
+        tokens = line.split()
+    segment: list[str] = []
+    for token in tokens:
+        if token in _SEPARATORS:
+            yield segment
+            segment = []
+        else:
+            segment.append(token)
+    yield segment
+
+
+def _runner_args(tokens: list[str]) -> list[str] | None:
+    tokens = _program_tokens(tokens)
+    if len(tokens) >= 3 and Path(tokens[0]).name in _SHELLS and tokens[1] == "-c":
+        return next((args for segment in _segments(tokens[2]) if (args := _runner_args(segment)) is not None), None)
+    if tokens and Path(tokens[0]).name in _PROGRAM_RUNNERS:
+        return tokens[1:]
+    if len(tokens) >= 2 and (Path(tokens[0]).name, tokens[1]) in _SUBCOMMAND_RUNNERS:
+        return tokens[2:]
+    return None
+
+
+def _program_tokens(tokens: list[str]) -> list[str]:
+    while tokens and (prefix := _wrapper_length(tokens)):
+        tokens = tokens[prefix:]
+    return tokens
+
+
+def _wrapper_length(tokens: list[str]) -> int:
+    head = Path(tokens[0]).name
+    if _ASSIGNMENT_RE.match(tokens[0]) or head == "env":
+        return 1
+    if head == "timeout":
+        return min(2, len(tokens))
+    if head == "uv" and tokens[1:2] == ["run"]:
+        return 2 + sum(1 for _ in itertools.takewhile(lambda token: token.startswith("-"), tokens[2:]))
+    return 2 if head.startswith("python") and tokens[1:2] == ["-m"] else 0
+
+
+def _unnarrowed(args: list[str]) -> bool:
+    for arg in args:
+        flag = arg.split("=", 1)[0]
+        if flag in _NON_RUN_FLAGS or flag in _NARROWING_FLAGS:
+            return False
+        path = "/" in arg or "::" in arg or arg.endswith((".py", ".ts", ".js"))
+        if path and not arg.startswith("-") and "..." not in arg:
+            return False
+    return True
 
 
 def _turn_lines(turn: TurnResult) -> Iterator[str]:

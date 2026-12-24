@@ -11,7 +11,7 @@ FULL_SUITE_RULE = (
     "`--deselect`, `--lf` or an exclusion-only `-k` or `-m` expression still counts, and so does any wrapped form of "
     "it (`uv run`, `uvx`, `npx`, `python -m`, `make test`, `task test`, `bash -c`, `env`, `timeout`, `xargs` and the "
     "like). A command whose `-c` script or test target cannot be determined (built from a `$` expansion or a "
-    "backtick) is refused."
+    "backtick), or a shell or `python` reading its script from a pipe, is refused; a heredoc script is checked."
 )
 FULL_SUITE = "ran the full test suite"
 
@@ -32,6 +32,16 @@ _ROLE_PROGRAMS = {
     "target_runner": frozenset({"make", "task"}),
     "test_program": frozenset({"pytest", "jest", "vitest"}),
     "package_manager": frozenset({"npm", "pnpm", "yarn", "bun"}),
+}
+# why: a value after a boolean flag is the wrapped program (xargs -0 grep), while unknown flags still take a value.
+_WRAPPER_BOOLEAN_FLAGS = {
+    "env": frozenset({"-", "-i", "--ignore-environment", "-0", "--null", "-v", "--debug"}),
+    "xargs": frozenset({"-0", "--null", "-r", "--no-run-if-empty", "-t", "--verbose", "-p", "-x", "-o", "--open-tty"}),
+    "timeout": frozenset({"--preserve-status", "--foreground", "-v", "--verbose"}),
+    "sudo": frozenset({"-E", "--preserve-env", "-H", "-n", "--non-interactive", "-S", "-b", "-i", "-s", "-k", "-A"}),
+    "time": frozenset({"-p", "-v", "--verbose", "--portability", "-a", "--append", "-q", "--quiet"}),
+    "command": frozenset({"-p", "-v", "-V"}),
+    "exec": frozenset({"-c", "-l"}),
 }
 _ROLES = {program: role for role, programs in _ROLE_PROGRAMS.items() for program in programs}
 _NPX_CALL_FLAGS = frozenset({"-c", "--call"})
@@ -56,41 +66,55 @@ _TEST_FILE_SUFFIXES = (".py", ".ts", ".tsx", ".js", ".jsx")
 
 # why: a runner named as an argument (grep pytest) runs nothing, so only a segment's program is judged.
 def command_refusal(command: str) -> str | None:
-    lexer = shlex.shlex(_without_heredoc_bodies(command), posix=True, punctuation_chars=_PUNCTUATION_CHARS)
+    script, bodies = _split_heredoc_bodies(command)
+    lexer = shlex.shlex(script, posix=True, punctuation_chars=_PUNCTUATION_CHARS)
     lexer.whitespace, lexer.whitespace_split, lexer.commenters = " \t\r", True, ""
     try:
         tokens = list(lexer)
     except ValueError:
         return _unchecked("the command could not be tokenised")
-    return next((reason for segment in _segments(tokens) if (reason := _segment_verdict(segment)) is not None), None)
+    segments = _segments(tokens, iter(bodies))
+    return next((reason for words, stdin in segments if (reason := _segment_verdict(words, stdin)) is not None), None)
 
 
-# why: a heredoc body is data, so a bare runner name on one of its lines runs nothing.
-def _without_heredoc_bodies(command: str) -> str:
+# why: a heredoc body is data unless a shell or python reads it as its script, so it is kept apart from the command.
+def _split_heredoc_bodies(command: str) -> tuple[str, list[str]]:
     kept: list[str] = []
+    bodies: list[list[str]] = []
     delimiters: list[str] = []
     for line in command.splitlines():
         if delimiters:
             if line.strip() == delimiters[0]:
                 delimiters.pop(0)
+            else:
+                bodies[-len(delimiters)].append(line)
             continue
         kept.append(line)
         delimiters = [match[2] for match in _HEREDOC_RE.finditer(line)]
-    return "\n".join(kept)
+        bodies.extend([] for _ in delimiters)
+    return "\n".join(kept), ["\n".join(body) for body in bodies]
 
 
-def _segments(tokens: list[str]) -> Iterator[list[str]]:
+# why: each segment carries its heredoc or here-string text as stdin; a pipe or file leaves stdin unknown (None).
+def _segments(tokens: list[str], bodies: Iterator[str]) -> Iterator[tuple[list[str], str | None]]:
     segment: list[str] = []
+    stdin: str | None = None
     words = iter(tokens)
     for token in words:
         if token and set(token) <= _SEPARATOR_CHARS:
-            yield segment
-            segment = []
+            yield segment, stdin
+            segment, stdin = [], None
         elif _REDIRECT_RE.match(token):
-            next(words, None)
+            stdin = _redirected_stdin(token, next(words, None), bodies, stdin)
         else:
             segment.append(token)
-    yield segment
+    yield segment, stdin
+
+
+def _redirected_stdin(operator: str, word: str | None, bodies: Iterator[str], stdin: str | None) -> str | None:
+    if operator == "<<":
+        return next(bodies, None)
+    return word if operator == "<<<" else stdin
 
 
 def _unchecked(why: str) -> str:
@@ -102,46 +126,48 @@ def _role(token: str) -> str | None:
     return "launcher" if _PYTHON_RE.match(name) else _ROLES.get(name)
 
 
-def _segment_verdict(tokens: list[str]) -> str | None:
+def _segment_verdict(tokens: list[str], stdin: str | None) -> str | None:
     at = _next_program(tokens, 0)
-    return None if at is None else _program_verdict(tokens[at:])
+    return None if at is None else _program_verdict(tokens[at:], stdin)
 
 
-def _program_verdict(tokens: list[str]) -> str | None:
+def _program_verdict(tokens: list[str], stdin: str | None) -> str | None:
     role = _role(tokens[0])
-    return None if role is None else _ROLE_VERDICTS[role](tokens)
+    return None if role is None else _ROLE_VERDICTS[role](tokens, stdin)
 
 
 # why: a wrapped program built from an expansion (uv run $CMD) cannot be judged, so it is refused.
-def _wrapped_verdict(tokens: list[str], at: int | None) -> str | None:
+def _wrapped_verdict(tokens: list[str], at: int | None, stdin: str | None) -> str | None:
     if at is None:
         return None
     if _EXPANSION_RE.search(tokens[at]):
         return _unchecked("the wrapped program expands a variable or a command")
-    return _program_verdict(tokens[at:])
+    return _program_verdict(tokens[at:], stdin)
 
 
 # why: option values are skipped without per-tool tables, so an unknown option of a wrapper cannot hide its program.
-def _next_program(tokens: list[str], start: int) -> int | None:
+def _next_program(tokens: list[str], start: int, boolean_flags: frozenset[str] = frozenset()) -> int | None:
     for at in range(start, len(tokens)):
-        if _role(tokens[at]) is not None or not _skippable(tokens[at], tokens[at - 1] if at > start else ""):
+        previous = tokens[at - 1] if at > start else ""
+        if _role(tokens[at]) is not None or not _skippable(tokens[at], previous, boolean_flags):
             return at
     return None
 
 
-def _skippable(token: str, previous: str) -> bool:
-    option_value = previous.startswith("-") and "=" not in previous
+def _skippable(token: str, previous: str, boolean_flags: frozenset[str] = frozenset()) -> bool:
+    option_value = previous.startswith("-") and "=" not in previous and previous not in boolean_flags
     return token.startswith("-") or option_value or bool(_ASSIGNMENT_RE.match(token) or _DURATION_RE.match(token))
 
 
-def _wrapper_verdict(tokens: list[str]) -> str | None:
-    at = _next_program(tokens, 1)
-    if Path(tokens[0]).name == "command" and _PROBE_FLAGS.intersection(tokens[1:at]):
+def _wrapper_verdict(tokens: list[str], stdin: str | None) -> str | None:
+    name = Path(tokens[0]).name
+    at = _next_program(tokens, 1, _WRAPPER_BOOLEAN_FLAGS.get(name, frozenset()))
+    if name == "command" and _PROBE_FLAGS.intersection(tokens[1:at]):
         return None
-    return _wrapped_verdict(tokens, at)
+    return _wrapped_verdict(tokens, at, stdin)
 
 
-def _launcher_verdict(tokens: list[str]) -> str | None:
+def _launcher_verdict(tokens: list[str], stdin: str | None) -> str | None:
     name = Path(tokens[0]).name
     if name == "npx" and (script := _npx_inline_script(tokens)) is not None:
         return _script_verdict(script)
@@ -149,9 +175,18 @@ def _launcher_verdict(tokens: list[str]) -> str | None:
     at = None if start is None else _next_program(tokens, start)
     if _PYTHON_RE.match(name) and (script := _python_inline_script(tokens)) is not None:
         return _python_script_verdict(script)
+    if _PYTHON_RE.match(name) and _reads_stdin(tokens[1:]):
+        return _unchecked("python reads its script from stdin") if stdin is None else _python_script_verdict(stdin)
     if at is not None and _PYTHON_RE.match(name) and "-m" not in tokens[1:at]:
         return None
-    return _wrapped_verdict(tokens, at)
+    return _wrapped_verdict(tokens, at, stdin)
+
+
+# why: with no script operand, or with -s or -, a shell or python takes its script from stdin.
+def _reads_stdin(args: list[str]) -> bool:
+    if "-s" in args or "-" in args:
+        return True
+    return all(arg.startswith(("-", "+")) for arg in args)
 
 
 # why: uv global options (uv --directory x run) may precede run, and uv tool run is uvx spelled out.
@@ -192,8 +227,11 @@ def _npx_inline_script(tokens: list[str]) -> str | None:
     return None
 
 
-def _shell_verdict(tokens: list[str]) -> str | None:
+# why: a shell with no -c script or script file reads its script from stdin, so a heredoc is checked and a pipe refused.
+def _shell_verdict(tokens: list[str], stdin: str | None) -> str | None:
     script = _shell_inline_script(tokens)
+    if script is None and _reads_stdin(tokens[1:]):
+        return _unchecked("the shell reads its script from stdin") if stdin is None else _script_verdict(stdin)
     return None if script is None else _script_verdict(script)
 
 
@@ -215,7 +253,7 @@ def _script_verdict(script: str) -> str | None:
 
 
 # why: only a directory or file option value (make -C test lint) is not a target; any other test word fails closed.
-def _target_runner_verdict(tokens: list[str]) -> str | None:
+def _target_runner_verdict(tokens: list[str], stdin: str | None) -> str | None:
     value_flags = _TARGET_RUNNER_VALUE_FLAGS[Path(tokens[0]).name]
     if any(token == "test" and tokens[at - 1] not in value_flags for at, token in enumerate(tokens[1:], start=1)):
         return FULL_SUITE
@@ -224,20 +262,20 @@ def _target_runner_verdict(tokens: list[str]) -> str | None:
 
 
 # why: npm test and npm run test run the whole test script, and npm exec jest or yarn jest run the runner itself.
-def _package_manager_verdict(tokens: list[str]) -> str | None:
+def _package_manager_verdict(tokens: list[str], stdin: str | None) -> str | None:
     at = _next_program(tokens, 1)
     if at is not None and tokens[at] in _EXEC_COMMANDS:
-        return _wrapped_verdict(tokens, _next_program(tokens, at + 1))
+        return _wrapped_verdict(tokens, _next_program(tokens, at + 1), stdin)
     if at is not None and _role(tokens[at]) is not None:
-        return _wrapped_verdict(tokens, at)
+        return _wrapped_verdict(tokens, at, stdin)
     if at is not None and tokens[at] in _RUN_SCRIPT_COMMANDS:
         at = _next_program(tokens, at + 1)
     if at is None or _EXPANSION_RE.search(tokens[at]):
         return None if at is None else _unchecked("the script name expands a variable or a command")
-    return _test_program_verdict(tokens[at:]) if tokens[at] in _TEST_SCRIPTS else None
+    return _test_program_verdict(tokens[at:], stdin) if tokens[at] in _TEST_SCRIPTS else None
 
 
-def _test_program_verdict(tokens: list[str]) -> str | None:
+def _test_program_verdict(tokens: list[str], stdin: str | None) -> str | None:
     args = tokens[1:]
     if any(map(_EXPANSION_RE.search, args)):
         return _unchecked("the test target expands a variable or a command")
@@ -296,7 +334,7 @@ def _split_top_level(terms: list[str], operator: str) -> list[list[str]]:
     return parts
 
 
-_ROLE_VERDICTS: dict[str, Callable[[list[str]], str | None]] = {
+_ROLE_VERDICTS: dict[str, Callable[[list[str], str | None], str | None]] = {
     "wrapper": _wrapper_verdict,
     "shell": _shell_verdict,
     "launcher": _launcher_verdict,

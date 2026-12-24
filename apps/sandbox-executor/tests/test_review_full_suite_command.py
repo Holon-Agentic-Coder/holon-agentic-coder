@@ -71,6 +71,10 @@ from sandbox_executor.review_full_suite_command import FULL_SUITE, command_refus
         "yarn jest",
         "bunx jest",
         "task -d dir test",
+        "xargs -0 pytest",
+        "env -i pytest",
+        "bash <<EOF\nuv run task test\nEOF",
+        "bash <<< 'pytest'",
     ],
 )
 def test_a_full_suite_command_is_refused(command: str) -> None:
@@ -92,6 +96,9 @@ def test_a_full_suite_command_is_refused(command: str) -> None:
         ("npm run $SCRIPT", "the script name expands a variable or a command"),
         ('python -c "import pytest; pytest.main()"', "the -c script runs a test runner"),
         ("python -c ''", "the -c script is missing"),
+        ("echo pytest | bash", "the shell reads its script from stdin"),
+        ("echo 'import pytest' | python", "python reads its script from stdin"),
+        ("python - <<EOF\nimport pytest\npytest.main()\nEOF", "the -c script runs a test runner"),
     ],
 )
 def test_a_command_whose_script_or_target_cannot_be_determined_is_refused(command: str, why: str) -> None:
@@ -122,6 +129,11 @@ def test_a_command_whose_script_or_target_cannot_be_determined_is_refused(comman
         "task --dir test lint",
         'python -c "print(1)"',
         "npm exec eslint",
+        "xargs -0 grep -l pytest",
+        "env -i grep -rn pytest src",
+        "bash <<EOF\ngrep -rn pytest src\nEOF",
+        "python - <<EOF\nprint(1)\nEOF",
+        "bash scripts/check.sh",
     ],
 )
 def test_a_harmless_or_targeted_command_is_not_refused(command: str) -> None:

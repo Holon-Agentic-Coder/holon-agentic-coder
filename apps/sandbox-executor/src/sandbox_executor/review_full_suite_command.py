@@ -5,7 +5,6 @@ import shlex
 from collections.abc import Callable, Iterator
 from itertools import accumulate, pairwise
 from pathlib import Path
-from typing import NamedTuple
 
 FULL_SUITE = "ran the full test suite"
 
@@ -14,6 +13,8 @@ _PUNCTUATION_CHARS = "();<>|&\n"
 _REDIRECT_RE = re.compile(r"^[&]?[<>]+[&]?$")
 _ASSIGNMENT_RE = re.compile(r"^[A-Za-z_]\w*=")
 _DURATION_RE = re.compile(r"^\d+(\.\d+)?[smhd]?$")
+# why: -- ends the options, and -n2 or --dir=x carries its own value, so neither takes the next word as its value.
+_VALUE_OPTION_RE = re.compile(r"^-(?!-$)(?![A-Za-z]\d)[^=]*$")
 _PYTHON_RE = re.compile(r"^python[\d.]*$")
 _HEREDOC_RE = re.compile(r"(?<!<)<<-?\s*(['\"]?)([A-Za-z_][\w.-]*)\1")
 _EXPRESSION_TOKEN_RE = re.compile(r"[()]|[^\s()]+")
@@ -43,6 +44,7 @@ _WRAPPER_BOOLEAN_FLAGS = {
     "command": frozenset({"-p", "-v", "-V"}),
     "exec": frozenset({"-c", "-l"}),
 }
+_Verdict = Callable[[list[str], str | None], str | None]
 _ROLES = {program: role for role, programs in _ROLE_PROGRAMS.items() for program in programs}
 _RUN_LAUNCHERS = frozenset({"uv", "pipx"}) | _SCRIPT_LAUNCHERS
 _FIND_EXEC = frozenset({"-exec", "-execdir", "-ok", "-okdir"})
@@ -127,8 +129,7 @@ def _unchecked(why: str) -> str:
 
 
 def _role(token: str) -> str | None:
-    name = Path(token).name
-    return "launcher" if _PYTHON_RE.match(name) else _ROLES.get(name)
+    return "launcher" if _PYTHON_RE.match(name := Path(token).name) else _ROLES.get(name)
 
 
 def _program_verdict(tokens: list[str], stdin: str | None) -> str | None:
@@ -154,7 +155,7 @@ def _next_program(tokens: list[str], start: int, boolean_flags: frozenset[str] =
 
 
 def _skippable(token: str, previous: str, boolean_flags: frozenset[str] = frozenset()) -> bool:
-    option_value = previous.startswith("-") and "=" not in previous and previous not in boolean_flags
+    option_value = previous not in boolean_flags and bool(_VALUE_OPTION_RE.match(previous))
     return token.startswith("-") or option_value or bool(_ASSIGNMENT_RE.match(token) or _DURATION_RE.match(token))
 
 
@@ -162,13 +163,11 @@ def _wrapper_verdict(tokens: list[str], stdin: str | None) -> str | None:
     name = Path(tokens[0]).name
     start = next((i + 1 for i, arg in enumerate(tokens) if arg in _FIND_EXEC), len(tokens)) if name == "find" else 1
     at = _next_program(tokens, start, _WRAPPER_BOOLEAN_FLAGS.get(name, frozenset()))
-    if name == "command" and _PROBE_FLAGS.intersection(tokens[1:at]):
-        return None
-    return _wrapped_verdict(tokens, at, stdin)
+    probe = name == "command" and _PROBE_FLAGS.intersection(tokens[1:at])
+    return None if probe else _wrapped_verdict(tokens, at, stdin)
 
 
-# why: watch and parallel hand their words to a shell, and parallel with no command runs each ::: argument instead;
-# why: commands from stdin or a :::: file, or a quoted command read as an unknown option's value, cannot be checked.
+# why: watch and parallel run words in a shell and parallel ::: runs each one; stdin, :::: or option values fail closed.
 def _shell_wrapper_verdict(tokens: list[str], stdin: str | None) -> str | None:
     at = _next_program(tokens, 1, _WRAPPER_BOOLEAN_FLAGS[name := Path(tokens[0]).name])
     if at is None or tokens[at] in ("::::", "::::+") or any(" " in token for token in tokens[1:at]):
@@ -183,9 +182,7 @@ def _launcher_verdict(tokens: list[str], stdin: str | None) -> str | None:
         return _script_verdict(script)
     start = _uv_run_end(tokens) if name in _RUN_LAUNCHERS else 1
     at = None if start is None else _next_program(tokens, start)
-    # why: only the script slot (after run, else the first operand) names a script, not poetry install --with test.
-    script_at = _next_program(tokens, start or 1, _WRAPPER_BOOLEAN_FLAGS.get(name, frozenset()))
-    if name in _SCRIPT_LAUNCHERS and script_at is not None and _TEST_SCRIPTS.intersection(tokens[script_at].split(":")):
+    if name in _SCRIPT_LAUNCHERS and (script_at := _test_script_at(tokens, start or 1, name)) is not None:
         return _test_program_verdict(tokens[script_at:], stdin)
     if _PYTHON_RE.match(name) and (script := _python_inline_script(tokens)) is not None:
         return _script_verdict(script, python=True)
@@ -196,36 +193,39 @@ def _launcher_verdict(tokens: list[str], stdin: str | None) -> str | None:
     return _wrapped_verdict(tokens, at, stdin)
 
 
+# why: the script slot (after run, else the first operand) names a script, or any test word if no slot is found.
+def _test_script_at(tokens: list[str], start: int, name: str) -> int | None:
+    slot_at = _next_program(tokens, start, _WRAPPER_BOOLEAN_FLAGS[name])
+    candidates = range(start, len(tokens)) if slot_at is None else [slot_at]
+    return next((i for i in candidates if _TEST_SCRIPTS.intersection(tokens[i].split(":"))), None)
+
+
 # why: a version or help probe runs no script, and an unknown option or a missing script operand reads stdin.
 def _reads_stdin(args: list[str], program: str) -> bool:
     operands = iter(args)
     for arg in operands:
         if arg in _INFO_FLAGS or arg == "--" or not arg.startswith(("-", "+")) or arg == "-":
             return arg not in _INFO_FLAGS and (next(operands, "-") if arg == "--" else arg) == "-"
-        kind = _option_kind(arg, program)
-        if kind.settles_stdin is not None:
-            return kind.settles_stdin
-        next(operands, None) if kind.takes_value else None
+        settles_stdin, takes_value = _option_kind(arg, program)
+        if settles_stdin is not None:
+            return settles_stdin
+        next(operands, None) if takes_value else None
     return True
 
 
-class _OptionKind(NamedTuple):
-    settles_stdin: bool | None
-    takes_value: bool
-
-
-def _option_kind(arg: str, program: str) -> _OptionKind:
+# why: an option settles whether stdin is read (True/False) or leaves it open (None), and may take the next word.
+def _option_kind(arg: str, program: str) -> tuple[bool | None, bool]:
     script, value, boolean, long_options = _STDIN_OPTIONS[program]
     name, inline, _ = arg.partition("=")
     if arg.startswith("--"):
         known = {name, f"{name}="} & long_options
-        return _OptionKind(None if known else True, f"{name}=" in known and not inline)
+        return (None if known else True, f"{name}=" in known and not inline)
     for at, letter in enumerate(arg[1:], start=1):
         if letter in script or letter not in value + boolean:
-            return _OptionKind(letter not in script, False)
+            return (letter not in script, False)
         if letter in value:
-            return _OptionKind(None, at == len(arg) - 1)
-    return _OptionKind(None, False)
+            return (None, at == len(arg) - 1)
+    return (None, False)
 
 
 # why: global options (uv --directory x run) may precede run, and uv tool run is uvx spelled out.
@@ -344,7 +344,5 @@ def _split_top_level(terms: list[str], operator: str) -> list[list[str]]:
     return [terms[start + 1 : end] for start, end in pairwise([-1, *cuts, len(terms)])]
 
 
-# why: each role's verdict function is named _<role>_verdict.
-_ROLE_VERDICTS: dict[str, Callable[[list[str], str | None], str | None]] = {
-    role: globals()[f"_{role}_verdict"] for role in _ROLE_PROGRAMS
-}
+# why: a role added to _ROLE_PROGRAMS without a _<role>_verdict function fails at import, not at its first command.
+_ROLE_VERDICTS: dict[str, _Verdict] = {role: globals()[f"_{role}_verdict"] for role in _ROLE_PROGRAMS}

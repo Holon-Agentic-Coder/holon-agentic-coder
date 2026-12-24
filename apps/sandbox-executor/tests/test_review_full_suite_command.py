@@ -97,6 +97,11 @@ from sandbox_executor.review_full_suite_command import FULL_SUITE, command_refus
         'watch -c "uv run pytest"',
         'parallel -k "uv run pytest" ::: a',
         "hatch -e test test",
+        "hatch run -- test",
+        "pdm run -- test",
+        "poetry run -- test",
+        "hatch run --unknown test",
+        'watch -n2 "uv run task test"',
     ],
 )
 def test_a_full_suite_command_is_refused(command: str) -> None:
@@ -206,6 +211,9 @@ def test_a_command_whose_script_or_target_cannot_be_determined_is_refused(comman
         "hatch -e test run lint",
         'watch -n 5 "git status"',
         'watch -d "git status"',
+        'watch -n2 "git status"',
+        'parallel -j4 "pytest {}" ::: tests/a.py',
+        "pdm run -- lint",
     ],
 )
 def test_a_harmless_or_targeted_command_is_not_refused(command: str) -> None:

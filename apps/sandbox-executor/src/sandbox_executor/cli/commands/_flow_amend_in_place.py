@@ -4,17 +4,15 @@ import logging
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from sandbox_executor.cli.commands._flow_amend_record import SCOPE_ONLY_FIELDS, _fetch_failure, _listed_paths
+from sandbox_executor.cli.commands._flow_amend_record import (
+    SCOPE_ONLY_FIELDS,
+    _fetch_failure,
+    _listed_paths,
+    _unpushable_tip_failure,
+)
 from sandbox_executor.exit_errors import CliRefusal
 from sandbox_executor.flow.child_progress import has_recorded_decomposition
 from sandbox_executor.flow.context import FlowStage
-from sandbox_executor.flow.git_refs import LOCAL_HEAD_REF_PREFIX, ORIGIN_REF_PREFIX
-from sandbox_executor.flow.review.ledger_commit import (
-    _approved_unpushed_heads,
-    _is_ancestor,
-    _only_ledger_commits_ahead,
-    _verified_rev,
-)
 from sandbox_executor.flow.stages.plan_amend import (
     _PROBE_FAILURES,
     AMENDMENT_IN_PLACE_KEY,
@@ -64,28 +62,14 @@ def _refuse_unappliable_amendment(context: Any, amended_intent: Mapping[str, Any
         )
 
 
-def _holds_unpublished_plan_commits(context: Any, plan_branch: str) -> bool:
-    repo_dir = context.target_worktree
-    try:
-        local = _verified_rev(repo_dir, f"{LOCAL_HEAD_REF_PREFIX}{plan_branch}")
-        origin = _verified_rev(repo_dir, f"{ORIGIN_REF_PREFIX}{plan_branch}")
-        if not local or not origin or _is_ancestor(repo_dir, local, origin):
-            return False
-        if not _is_ancestor(repo_dir, origin, local):
-            return True
-        return not _only_ledger_commits_ahead(repo_dir, local, plan_branch, _approved_unpushed_heads(context))
-    except _PROBE_FAILURES:
-        return False
-
-
 # why: the real run records the row on the plan branch and refuses there, so a dry run must refuse alike
 def _refuse_unpublished_plan_revision(context: Any, snapshot: InPlaceAmendment) -> None:
-    if _holds_unpublished_plan_commits(context, snapshot.plan_branch):
+    if (unpushable := _unpushable_tip_failure(context, snapshot.plan_branch)) is not None:
         raise CliRefusal(
             f"Error: the local plan branch '{snapshot.plan_branch}' holds an unpublished plan revision (revision "
-            f"{snapshot.plan_revision}) that origin does not have, and an amendment applied in place records its "
-            f"row on that branch. {_NOTHING_WRITTEN} Publish or discard the local plan revision, then run the same "
-            "command again."
+            f"{snapshot.plan_revision}) that origin does not have ({unpushable}), and an amendment applied in place "
+            f"records its row on that branch. {_NOTHING_WRITTEN} Publish or discard the local plan revision, then "
+            "run the same command again."
         )
 
 

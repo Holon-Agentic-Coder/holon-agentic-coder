@@ -154,7 +154,8 @@ def _write_state_file(path: str, record: dict[str, Any]) -> None:
 
 def _hold_closing_keyword(adapter: GitHubAdapter, context: FlowContext, pr_number: str) -> str | None:
     issue_number = _resolve_issue_number(context)
-    if context.dry_run or issue_number is None or not pr_number:
+    # why: without the gh CLI no pull request body can be read or written, and the card move reports it
+    if context.dry_run or issue_number is None or not pr_number or not adapter.available:
         return None
     failure = hold_closing_keyword(adapter, pr_number, issue_number)
     if failure is None:
@@ -164,7 +165,8 @@ def _hold_closing_keyword(adapter: GitHubAdapter, context: FlowContext, pr_numbe
 
 def _restore_closing_keyword(adapter: GitHubAdapter, context: FlowContext, pr_number: str) -> str | None:
     issue_number = _resolve_issue_number(context)
-    if context.dry_run or issue_number is None or not pr_number:
+    # why: without the gh CLI no pull request body can be read or written, and the card move reports it
+    if context.dry_run or issue_number is None or not pr_number or not adapter.available:
         return None
     failure = restore_closing_keyword(adapter, pr_number, issue_number)
     return None if failure is None else redact_agent_secrets(f"the closing keyword could not be restored: {failure}")

@@ -225,8 +225,10 @@ def _record_unverified(
     verdict: TerminalVerdict,
     evaluated: list[dict[str, Any]],
 ) -> None:
-    pr_url = _read_pull_request_url(adapter, verdict.pr_number)
-    section = None if pr_url is None else pull_request_section(pr_url, verdict.head_sha, issue_number, evaluated)
+    section = None
+    if holds_pull_request_section(str(issue_data.get("body") or "")):
+        pr_url = _read_pull_request_url(adapter, verdict.pr_number)
+        section = None if pr_url is None else pull_request_section(pr_url, verdict.head_sha, issue_number, evaluated)
     _write_engine_changes(adapter, issue_number, evaluated, section)
     _tick_comment_boxes(adapter, issue_data, evaluated)
     _sync_resolution_comment(adapter, issue_number, issue_data, verdict, evaluated)

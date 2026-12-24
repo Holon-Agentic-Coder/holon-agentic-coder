@@ -640,8 +640,8 @@ def test_an_unreadable_patch_leaves_unproven_criteria_unchecked_without_a_rewrit
     assert apply_terminal_gate(_make_context(tmp_path), 0, result) == 1
 
     assert notices == [] and gh.pr_comments == []
-    assert "Unverified: 2 of 2 acceptance criteria could not be judged at this head" in gh.issue_body
-    assert (gh.issue_body.endswith(f"-->\n\n{issue_body}"), gh.pr_body) == (True, HELD_PR_BODY)
+    assert "issue edit" not in gh.subcommands()
+    assert (gh.issue_body, gh.pr_body) == (issue_body, HELD_PR_BODY)
     state = json.loads(Path(result["state_file"]).read_text(encoding="utf-8"))
     acceptance = state["acceptance_verification"]
     assert acceptance["all_met"] is False
@@ -669,7 +669,7 @@ def test_a_partly_read_patch_ticks_only_the_symbol_it_proves(tmp_path: Path, mon
     _wire_gate(monkeypatch, gh)
 
     assert apply_terminal_gate(_make_context(tmp_path), 0, {}) == 1
-    assert gh.issue_body.endswith(f"-->\n\n- [x] Wire `read_fn` handler\n- [ ] {UNPROVEN_SYMBOL}\n")
+    assert gh.issue_body == f"- [x] Wire `read_fn` handler\n- [ ] {UNPROVEN_SYMBOL}\n"
     assert gh.pr_body == HELD_PR_BODY
 
 
@@ -884,7 +884,7 @@ def test_a_ticked_criterion_without_evidence_or_attestation_is_unverified_and_ke
 
     assert apply_terminal_gate(_make_context(tmp_path), 0, result) == 1
 
-    assert gh.issue_body.endswith(f"-->\n\n{issue_body}") and "Unverified: 1 of 2" in gh.issue_body
+    assert gh.issue_body == issue_body
     assert gh.pr_body == HELD_PR_BODY and "pr comment" not in gh.subcommands()
     state = json.loads(Path(result["state_file"]).read_text(encoding="utf-8"))
     assert "General readiness verified" in state["cause"]

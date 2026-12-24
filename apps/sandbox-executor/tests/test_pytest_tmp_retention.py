@@ -50,10 +50,6 @@ CHILD_TESTS = "\n".join(
 )
 
 
-def _pytest_table(pyproject: Path) -> dict[str, object]:
-    return tomllib.loads(pyproject.read_text(encoding="utf-8"))["tool"]["pytest"]["ini_options"]
-
-
 def _hermetic_child_env(temproot: Path) -> dict[str, str]:
     env = {key: value for key, value in os.environ.items() if not key.startswith("PYTEST_")}
     env["PYTEST_DEBUG_TEMPROOT"] = str(temproot)
@@ -63,7 +59,7 @@ def _hermetic_child_env(temproot: Path) -> dict[str, str]:
 
 @pytest.mark.parametrize("pyproject", PYTEST_CONFIGURATIONS.values(), ids=PYTEST_CONFIGURATIONS.keys())
 def test_pytest_table_keeps_only_failed_tmp_paths_of_one_session(pyproject: Path) -> None:
-    table = _pytest_table(pyproject)
+    table = tomllib.loads(pyproject.read_text(encoding="utf-8"))["tool"]["pytest"]["ini_options"]
 
     assert {key: table[key] for key in EXPECTED_RETENTION} == EXPECTED_RETENTION
     assert type(table["tmp_path_retention_count"]) is int
@@ -71,7 +67,7 @@ def test_pytest_table_keeps_only_failed_tmp_paths_of_one_session(pyproject: Path
 
 @pytest.mark.parametrize("pyproject", PYTEST_CONFIGURATIONS.values(), ids=PYTEST_CONFIGURATIONS.keys())
 def test_child_session_removes_passing_tmp_path_and_keeps_failing_one(tmp_path: Path, pyproject: Path) -> None:
-    table = _pytest_table(pyproject)
+    table = tomllib.loads(pyproject.read_text(encoding="utf-8"))["tool"]["pytest"]["ini_options"]
     project = tmp_path / "project"
     records = project / "records"
     temproot = tmp_path / "temproot"

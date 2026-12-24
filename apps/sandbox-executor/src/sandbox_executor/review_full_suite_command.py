@@ -24,10 +24,11 @@ _PYTHON_RE = re.compile(r"^python[\d.]*$")
 _HEREDOC_RE = re.compile(r"(?<!<)<<-?\s*(['\"]?)([A-Za-z_][\w.-]*)\1")
 _EXPRESSION_TOKEN_RE = re.compile(r"[()]|[^\s()]+")
 _EXPANSION_RE = re.compile(r"[$`]")
+_PYTHON_TEST_RUNNER_RE = re.compile(r"\bpytest\b")
 _ROLE_PROGRAMS = {
     "wrapper": frozenset({"env", "nohup", "nice", "sudo", "xargs", "stdbuf", "timeout", "time", "command", "exec"}),
     "shell": frozenset({"sh", "bash", "zsh"}),
-    "launcher": frozenset({"uv", "uvx", "npx"}),
+    "launcher": frozenset({"uv", "uvx", "npx", "bunx"}),
     "target_runner": frozenset({"make", "task"}),
     "test_program": frozenset({"pytest", "jest", "vitest"}),
     "package_manager": frozenset({"npm", "pnpm", "yarn", "bun"}),
@@ -37,6 +38,11 @@ _NPX_CALL_FLAGS = frozenset({"-c", "--call"})
 _PROBE_FLAGS = frozenset({"-v", "-V"})
 _TEST_SCRIPTS = frozenset({"test", "t", "tst"})
 _RUN_SCRIPT_COMMANDS = frozenset({"run", "run-script"})
+_EXEC_COMMANDS = frozenset({"exec", "dlx", "x"})
+_TARGET_RUNNER_VALUE_FLAGS = {
+    "make": frozenset({"-C", "--directory", "-f", "--file", "--makefile", "-I", "--include-dir", "-o", "-W"}),
+    "task": frozenset({"-d", "--dir", "-t", "--taskfile", "-o", "--output"}),
+}
 _NON_RUN_FLAGS = frozenset(
     {"-h", "--help", "-V", "--version", "--co", "--collect-only", "--fixtures", "--markers", "--setup-plan"}
 )
@@ -141,6 +147,8 @@ def _launcher_verdict(tokens: list[str]) -> str | None:
         return _script_verdict(script)
     start = _uv_run_end(tokens) if name == "uv" else 1
     at = None if start is None else _next_program(tokens, start)
+    if _PYTHON_RE.match(name) and (script := _python_inline_script(tokens)) is not None:
+        return _python_script_verdict(script)
     if at is not None and _PYTHON_RE.match(name) and "-m" not in tokens[1:at]:
         return None
     return _wrapped_verdict(tokens, at)
@@ -156,6 +164,22 @@ def _uv_run_end(tokens: list[str]) -> int | None:
         if not _skippable(tokens[at], tokens[at - 1]):
             return None
     return None
+
+
+def _python_inline_script(tokens: list[str]) -> str | None:
+    for at in range(1, len(tokens)):
+        if tokens[at] == "-c":
+            return next(iter(tokens[at + 1 :]), "")
+        if tokens[at] == "-m" or not tokens[at].startswith("-"):
+            return None
+    return None
+
+
+# why: a python -c script is Python, not shell, so one that names a test runner is refused rather than parsed.
+def _python_script_verdict(script: str) -> str | None:
+    if not script.strip():
+        return _unchecked("the -c script is missing")
+    return _unchecked("the -c script runs a test runner") if _PYTHON_TEST_RUNNER_RE.search(script) else None
 
 
 def _npx_inline_script(tokens: list[str]) -> str | None:
@@ -190,16 +214,22 @@ def _script_verdict(script: str) -> str | None:
     return command_refusal(script)
 
 
+# why: only a directory or file option value (make -C test lint) is not a target; any other test word fails closed.
 def _target_runner_verdict(tokens: list[str]) -> str | None:
-    if "test" in tokens[1:]:
+    value_flags = _TARGET_RUNNER_VALUE_FLAGS[Path(tokens[0]).name]
+    if any(token == "test" and tokens[at - 1] not in value_flags for at, token in enumerate(tokens[1:], start=1)):
         return FULL_SUITE
     targets = (token for at, token in enumerate(tokens[1:], start=1) if not _skippable(token, tokens[at - 1]))
     return _unchecked("the target expands a variable or a command") if any(map(_EXPANSION_RE.search, targets)) else None
 
 
-# why: npm test, npm run test and their pnpm, yarn and bun forms run the project's whole test script.
+# why: npm test and npm run test run the whole test script, and npm exec jest or yarn jest run the runner itself.
 def _package_manager_verdict(tokens: list[str]) -> str | None:
     at = _next_program(tokens, 1)
+    if at is not None and tokens[at] in _EXEC_COMMANDS:
+        return _wrapped_verdict(tokens, _next_program(tokens, at + 1))
+    if at is not None and _role(tokens[at]) is not None:
+        return _wrapped_verdict(tokens, at)
     if at is not None and tokens[at] in _RUN_SCRIPT_COMMANDS:
         at = _next_program(tokens, at + 1)
     if at is None or _EXPANSION_RE.search(tokens[at]):

@@ -64,6 +64,13 @@ from sandbox_executor.review_full_suite_command import FULL_SUITE, command_refus
         "pnpm test",
         "yarn test",
         "cat <<EOF > notes.txt\npytest\nEOF\nuv run task test",
+        "npm exec jest",
+        "npm exec -- jest",
+        "pnpm exec vitest",
+        "pnpm dlx vitest",
+        "yarn jest",
+        "bunx jest",
+        "task -d dir test",
     ],
 )
 def test_a_full_suite_command_is_refused(command: str) -> None:
@@ -83,6 +90,8 @@ def test_a_full_suite_command_is_refused(command: str) -> None:
         ("make $T", "the target expands a variable or a command"),
         ("uv run task $T", "the target expands a variable or a command"),
         ("npm run $SCRIPT", "the script name expands a variable or a command"),
+        ('python -c "import pytest; pytest.main()"', "the -c script runs a test runner"),
+        ("python -c ''", "the -c script is missing"),
     ],
 )
 def test_a_command_whose_script_or_target_cannot_be_determined_is_refused(command: str, why: str) -> None:
@@ -109,6 +118,10 @@ def test_a_command_whose_script_or_target_cannot_be_determined_is_refused(comman
         "pytest -k 'a and not b'",
         "pytest -k '(a or b) and not c'",
         "echo $((1<<2))",
+        "make -C test lint",
+        "task --dir test lint",
+        'python -c "print(1)"',
+        "npm exec eslint",
     ],
 )
 def test_a_harmless_or_targeted_command_is_not_refused(command: str) -> None:

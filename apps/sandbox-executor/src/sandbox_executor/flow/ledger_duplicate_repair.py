@@ -195,10 +195,6 @@ def _publish_repair(context: FlowContext, commit: _LedgerCommit, branch: str, ru
     _push_ledger_commit(context, commit, branch)
 
 
-def _restore_fragments(repo: str, paths: Sequence[str], run: Callable[..., Any]) -> None:
-    run(["checkout", "HEAD", "--", *paths], cwd=repo, check=False)
-
-
 def _commit_rewritten(context: FlowContext, branch: str, removed: Sequence[str]) -> _LedgerCommit | None:
     message = f"ledger: drop {len(removed)} duplicate intent row(s) differing only in created_at"
     return _commit_ledger_rows(context.target_worktree, branch, message, context.log)
@@ -208,14 +204,15 @@ def _commit_repair(
     context: FlowContext, branch: str, removable: Mapping[str, _FragmentScan], run: Callable[..., Any]
 ) -> _DuplicateRepair:
     repo = context.target_worktree
+    restore_fragments = ["checkout", "HEAD", "--", *removable]
     try:
         removed = _rewrite_fragments(repo, removable)
         commit = _commit_rewritten(context, branch, removed) if removed is not None else None
     except (GitCommandError, OSError):
-        _restore_fragments(repo, list(removable), run)
+        run(restore_fragments, cwd=repo, check=False)
         raise
     if removed is None or commit is None:
-        _restore_fragments(repo, list(removable), run)
+        run(restore_fragments, cwd=repo, check=False)
         reason = "ledger commit refused" if removed else "rewritten fragment did not match the planned removal"
         return _DuplicateRepair(skipped_reason=reason)
     _publish_repair(context, commit, branch, run)

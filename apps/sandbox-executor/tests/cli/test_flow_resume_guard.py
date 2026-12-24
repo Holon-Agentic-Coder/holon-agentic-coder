@@ -378,11 +378,13 @@ def test_watcher_inherits_the_wait_bound_and_returns_a_refusal_once_stopped(tmp_
         return None
 
     hooks = PrWatchHooks(state_reader=state_reader)
-    with rate_limit_wait_bound(lambda: 900.0, credit_timer=stage_timer):
-        with watch_pr_while_running(str(tmp_path), "feature-rl", poll_seconds=0.0, hooks=hooks) as stop_event:
-            watcher_stop.append(stop_event)
-            published.set()
-            assert read_done.wait(timeout=5)
+    with (
+        rate_limit_wait_bound(lambda: 900.0, credit_timer=stage_timer),
+        watch_pr_while_running(str(tmp_path), "feature-rl", poll_seconds=0.0, hooks=hooks) as stop_event,
+    ):
+        watcher_stop.append(stop_event)
+        published.set()
+        assert read_done.wait(timeout=5)
 
     assert seen == [(900.0, 1)]
     assert len(gh_calls) == 1

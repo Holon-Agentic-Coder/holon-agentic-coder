@@ -72,6 +72,7 @@ class RateLimitClock:
 
 default_clock = RateLimitClock()
 
+
 def _wait_bound_seconds() -> float:
     scope_bound = scope_wait_bound_seconds()
     return PRIMARY_QUOTA_WINDOW_SECONDS if scope_bound is None else scope_bound

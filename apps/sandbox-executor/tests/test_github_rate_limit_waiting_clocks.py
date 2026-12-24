@@ -1,11 +1,16 @@
 from __future__ import annotations
 
+import subprocess
 import threading
+from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 from sandbox_executor import github_rate_limit_wait
 from sandbox_executor.budgets import StageTimer
+from sandbox_executor.e2e_guards import enforce_zero_pr_guard
+from sandbox_executor.e2e_types import ZeroPRGuardViolationError
 from sandbox_executor.flow.context import FlowContext, FlowStage
 from sandbox_executor.flow.pipeline_stage_scope import _stage_scope
 from sandbox_executor.flow.review.iteration_attribution import _attributed_iteration
@@ -16,6 +21,7 @@ from sandbox_executor.github_rate_limit_wait import (
     rate_limit_wait_bound,
 )
 
+from tests.test_flow_e2e_harness import FakeE2EGhRunner
 from tests.test_github_rate_limit_wait import (
     EXPECTED_WAIT_SECONDS,
     PR_CREATE,
@@ -27,6 +33,8 @@ from tests.test_github_rate_limit_wait import (
 
 _JOIN_TIMEOUT_SECONDS = 5.0
 _CREATED = gh_answer(0, stdout="https://github.com/o/r/pull/7\n")
+_E2E_PREFIX = "I-123456-e2e-run"
+_STRAY_E2E_PR = {"number": 77, "headRefName": f"{_E2E_PREFIX}/_", "baseRefName": "main", "state": "OPEN"}
 
 
 def _refused_then_created() -> ScriptedGh:
@@ -154,7 +162,11 @@ def test_scopes_are_removed_when_the_body_raises() -> None:
     with pytest.raises(RuntimeError), rate_limit_wait_bound(lambda: 10.0, credit_timer=stage_timer):
         raise RuntimeError("stage failed")
     bound_on_a_plain_thread: list[float] = []
-    plain = threading.Thread(target=lambda: bound_on_a_plain_thread.append(github_rate_limit_wait._wait_bound_seconds()))
+
+    def read_bound() -> None:
+        bound_on_a_plain_thread.append(github_rate_limit_wait._wait_bound_seconds())
+
+    plain = threading.Thread(target=read_bound)
     plain.start()
     plain.join(timeout=_JOIN_TIMEOUT_SECONDS)
 
@@ -179,3 +191,45 @@ def test_a_stopped_watcher_wait_returns_the_refusal_after_one_call_and_credits_n
     assert clock.slept == []
     assert stage_timer.rate_limit_wait_seconds == 0.0
     assert stage_timer.elapsed() == 0.0
+
+
+def _pr_commands(fake_gh: FakeE2EGhRunner, command: str) -> list[list[str]]:
+    return [call for call in fake_gh.calls if call[:2] == ["pr", command]]
+
+
+def test_a_close_refused_once_by_a_rate_limit_posts_its_comment_once(tmp_path: Path) -> None:
+    fake_gh = FakeE2EGhRunner(prs=[_STRAY_E2E_PR])
+    refused_closes: list[list[str]] = []
+
+    def gh(argv: list[str], **spawn_options: Any) -> subprocess.CompletedProcess[str]:
+        if argv[1:3] == ["pr", "comment"]:
+            fake_gh.calls.append(argv[1:])
+            return gh_answer(0)
+        if argv[1:3] == ["pr", "close"] and not refused_closes:
+            refused_closes.append(argv)
+            return quota_headers(0)
+        return fake_gh(argv[1:], cwd=spawn_options.get("cwd"))
+
+    clock = WallClock()
+    waiting_gh = GitHubRateLimitWait(gh, clock.rate_limit_clock)
+    with pytest.raises(ZeroPRGuardViolationError, match="#77"):
+        enforce_zero_pr_guard(
+            str(tmp_path), _E2E_PREFIX, gh_runner=lambda args, cwd: waiting_gh(["gh", *args], cwd=cwd)
+        )
+
+    assert len(_pr_commands(fake_gh, "comment")) == 1
+    assert fake_gh.closed_pr_numbers == [77]
+    assert len(refused_closes) == 1
+    assert clock.slept == [EXPECTED_WAIT_SECONDS]
+
+
+def test_a_comment_refused_for_another_reason_still_closes_the_pull_request(tmp_path: Path) -> None:
+    fake_gh = FakeE2EGhRunner(prs=[_STRAY_E2E_PR])
+
+    with pytest.raises(ZeroPRGuardViolationError, match="#77"):
+        enforce_zero_pr_guard(str(tmp_path), _E2E_PREFIX, gh_runner=fake_gh)
+
+    assert _pr_commands(fake_gh, "comment") == [
+        ["pr", "comment", "77", "--body", f"Closed stray E2E pull request for disposable intent {_E2E_PREFIX}."]
+    ]
+    assert fake_gh.closed_pr_numbers == [77]

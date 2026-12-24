@@ -29,13 +29,11 @@ from sandbox_executor.e2e_harness import (
 from sandbox_executor.e2e_retry import run_e2e_with_retry
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult, StageStatus
 from sandbox_executor.git import run_git
-from sandbox_executor.github_rate_limit_wait import GitHubRateLimitWait
 from sandbox_executor.ledger import LedgerRewriteError
 from sandbox_executor.local_llm import LocalLLMConfigError
 
 from tests.flow.helpers import FakeRoleAgents, _git
 from tests.repo_templates import copy_template, shared_template
-from tests.test_github_rate_limit_wait import WallClock, quota_headers
 
 REFUSED_GH_CALL = subprocess.CompletedProcess(["gh"], 1, "", "HTTP 401: Bad credentials")
 
@@ -94,22 +92,16 @@ def _remote_branches(origin: Path) -> set[str]:
 
 
 class FakeE2EGhRunner:
-    def __init__(self, prs: list[dict[str, Any]], *, close_returncode: int = 0, comment_returncode: int = 0) -> None:
+    def __init__(self, prs: list[dict[str, Any]], *, close_returncode: int = 0) -> None:
         self.prs = list(prs)
         self.close_returncode = close_returncode
-        self.comment_returncode = comment_returncode
         self.calls: list[list[str]] = []
         self.closed_pr_numbers: list[int] = []
-        self.commented_pr_numbers: list[int] = []
 
     def __call__(self, args: list[str], cwd: str | None = None) -> subprocess.CompletedProcess[str]:
         self.calls.append(list(args))
         if args[:2] == ["pr", "list"]:
             return subprocess.CompletedProcess(["gh", *args], 0, json.dumps(self.prs), "")
-        if args[:2] == ["pr", "comment"]:
-            if self.comment_returncode == 0:
-                self.commented_pr_numbers.append(int(args[2]))
-            return subprocess.CompletedProcess(["gh", *args], self.comment_returncode, "", "")
         if args[:2] == ["pr", "close"]:
             num = int(args[2])
             if self.close_returncode == 0:
@@ -406,37 +398,6 @@ class TestZeroPRGuardAndNoSkipReview:
         with pytest.raises(ZeroPRGuardViolationError, match="#77"):
             enforce_zero_pr_guard(str(tmp_path), prefix, gh_runner=fake_gh)
 
-        assert fake_gh.closed_pr_numbers == [77]
-        assert fake_gh.commented_pr_numbers == [77]
-
-    def test_enforce_zero_pr_guard_comments_once_when_the_close_is_refused_and_retried(self, tmp_path: Path) -> None:
-        prefix = "I-123456-e2e-run"
-        stray = {"number": 77, "headRefName": f"{prefix}/_", "baseRefName": "main", "state": "OPEN"}
-        fake_gh = FakeE2EGhRunner(prs=[stray])
-        refused_once: list[list[str]] = []
-
-        def gh(argv: list[str], **spawn_options: Any) -> subprocess.CompletedProcess[str]:
-            if argv[1:3] == ["pr", "close"] and not refused_once:
-                refused_once.append(argv)
-                return quota_headers(0)
-            return fake_gh(argv[1:], cwd=spawn_options.get("cwd"))
-
-        waiting_gh = GitHubRateLimitWait(gh, WallClock().rate_limit_clock)
-        with pytest.raises(ZeroPRGuardViolationError, match="#77"):
-            enforce_zero_pr_guard(str(tmp_path), prefix, gh_runner=lambda args, cwd: waiting_gh(["gh", *args], cwd=cwd))
-
-        assert fake_gh.commented_pr_numbers == [77]
-        assert fake_gh.closed_pr_numbers == [77]
-        assert len(refused_once) == 1
-
-    def test_enforce_zero_pr_guard_still_closes_when_the_comment_is_refused(self, tmp_path: Path) -> None:
-        prefix = "I-123456-e2e-run"
-        stray = {"number": 77, "headRefName": f"{prefix}/_", "baseRefName": "main", "state": "OPEN"}
-        fake_gh = FakeE2EGhRunner(prs=[stray], comment_returncode=1)
-        with pytest.raises(ZeroPRGuardViolationError, match="#77"):
-            enforce_zero_pr_guard(str(tmp_path), prefix, gh_runner=fake_gh)
-
-        assert fake_gh.commented_pr_numbers == []
         assert fake_gh.closed_pr_numbers == [77]
 
     def test_enforce_zero_pr_guard_fails_closed_when_gh_pr_list_exits_nonzero(self, tmp_path: Path) -> None:

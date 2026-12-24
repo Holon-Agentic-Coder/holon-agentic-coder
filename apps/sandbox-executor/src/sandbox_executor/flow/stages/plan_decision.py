@@ -9,6 +9,7 @@ from sandbox_executor.flow.dispatch import _stage_failure
 from sandbox_executor.flow.git_refs import _append_ledger_row, _git_show_text, _resolve_branch_ref
 from sandbox_executor.ledger import read_merged_rows_at_ref
 from sandbox_executor.ledger.order import utc_now_z
+from sandbox_executor.ledger.plan_revisions import next_plan_revision
 from sandbox_executor.plan_paths import is_row_of_plan, recorded_plan_file
 
 
@@ -75,14 +76,14 @@ def _backfill_plan_row(context: FlowContext, plan_row: dict[str, Any], decision:
         prior_revision = int(plan_row.get("ledger_revision") or 1)
     except (TypeError, ValueError):
         prior_revision = 1
+    plan_branch = str(context.plan_branch)
     row = {
         **plan_row,
         **decision.to_plan_fields(),
-        "ledger_revision": prior_revision + 1,
+        "ledger_revision": max(prior_revision + 1, _next_revision_on_branches(context, plan_branch)),
         "created_at": utc_now_z(),
         "decision_recorded_by": "flow",
     }
-    plan_branch = str(context.plan_branch)
     commit_msg = f"plan: record the decomposition decision of {row.get('plan_id')}"
     error = _append_ledger_row(context, plan_branch, "plans.jsonl", row, commit_msg)
     # why: a failed write is only logged; the decision is still the one rule applied to the same inputs.
@@ -91,6 +92,12 @@ def _backfill_plan_row(context: FlowContext, plan_row: dict[str, Any], decision:
         return error
     context.log(f"Recorded the decomposition decision '{decision.decision}' on '{plan_branch}'.")
     return None
+
+
+def _next_revision_on_branches(context: FlowContext, plan_branch: str) -> int:
+    if not context.target_worktree:
+        return 0
+    return next_plan_revision(context.target_worktree, plan_branch, context.execution_branch)
 
 
 def _over_budget_failure(

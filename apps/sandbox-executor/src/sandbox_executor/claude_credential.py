@@ -14,6 +14,9 @@ CLAUDE_CREDENTIAL_ENV_NAMES: tuple[str, ...] = (OAUTH_TOKEN_ENV, API_KEY_ENV)
 # why: CLAUDE_CODE_OAUTH_TOKEN, so exactly one copy of the credential is forwarded
 HOLON_OAUTH_TOKEN_ENV = "HOLON_AGENT_OAUTH_TOKEN"
 OAUTH_TOKEN_PREFIX = "sk-ant-oat"
+# why: the runner specs import this module, so it cannot look up a spec's credential kind without an import cycle; the
+# why: claude runner spec declares this kind and is the only runner whose id names its credential kind.
+CLAUDE_CREDENTIAL_KIND = "claude"
 
 _GROUP_OR_OTHER_MODE_MASK = 0o077
 _WARNED_FORMAT: set[str] = set()
@@ -90,7 +93,7 @@ def _warn_if_not_oauth(value: str) -> None:
 
 
 def pin_claude_credential(env_to_forward: MutableMapping[str, str], agent_id: str) -> None:
-    if local_llm.normalize_agent_id(agent_id) != "claude":
+    if local_llm.normalize_agent_id(agent_id) != CLAUDE_CREDENTIAL_KIND:
         env_to_forward.pop(HOLON_OAUTH_TOKEN_ENV, None)
         return
     env_to_forward.pop("HOLON_AGENT_KEY", None)

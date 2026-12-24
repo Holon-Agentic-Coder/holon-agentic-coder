@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+from bisect import bisect_left, bisect_right
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from pathlib import PurePosixPath
@@ -15,7 +16,16 @@ _SLICE_SUFFIX = re.compile(r"\(slice: [^)]*\)$")
 _URL_RE = re.compile(r"https?://[^\s)\]>\"'`]+")
 _KNOWN_EXTENSION = r"\.(?:py|md|json|toml|yaml|yml|sh)"
 _BACKTICK_PATH_RE = re.compile(rf"(?:[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+|[A-Za-z0-9_.-]+{_KNOWN_EXTENSION})")
-_FILE_PATH_RE = re.compile(rf"/?(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+{_KNOWN_EXTENSION}")
+_PATH_CHAR = r"[A-Za-z0-9_.\[\]-]"
+_NAMED_BACKTICK_PATH_RE = re.compile(rf"(?:{_PATH_CHAR}+/(?:{_PATH_CHAR}|/)+|{_PATH_CHAR}+{_KNOWN_EXTENSION})")
+_FILE_PATH_RE = re.compile(rf"/?(?:{_PATH_CHAR}+/)*{_PATH_CHAR}+{_KNOWN_EXTENSION}")
+_GLOB_TOKEN_RE = re.compile(r"[A-Za-z0-9_.\[\]*?/-]+")
+_GLOB_TAIL_RE = re.compile(rf"(?:{_KNOWN_EXTENSION}|\.\*)$")
+_GLOB_WILDCARD_RE = re.compile(r"(\*\*/?|\*|\?)")
+_GLOB_WILDCARD_PATTERNS = {"**/": "(?:.*/)?", "**": ".*", "*": "[^/]*", "?": "[^/]"}
+_PATH_RUN_RE = re.compile(r"[A-Za-z0-9_./-]+")
+_EXTENSION_END_RE = re.compile(rf"(?<=[A-Za-z0-9_.-]){_KNOWN_EXTENSION}\b")
+_DOUBLE_SLASH_RE = re.compile(r"/(?=/)")
 _BACKTICK_TOKEN_RE = re.compile(r"`([^`\n]+)`")
 _TOKEN_OPENERS = "(\"'\u201c\u2018"
 _TOKEN_CLOSERS = ".,;:!?()\"'\u201d\u2019"
@@ -75,28 +85,55 @@ def _cleaned_path_token(token: str) -> str:
     return cleaned.rstrip(_TOKEN_CLOSERS)
 
 
-def _is_path_pattern(token: str) -> bool:
-    class_start = token.find("[")
-    return "*" in token or "?" in token or (class_start >= 0 and "]" in token[class_start:])
+@dataclass(frozen=True)
+class NamedPaths:
+    paths: tuple[str, ...]
+    globs: tuple[str, ...]
 
 
-def _named_paths(raw_tokens: Iterable[str], path_re: re.Pattern[str]) -> list[str]:
+def _is_glob(token: str) -> bool:
+    path_shaped = "/" in token or _GLOB_TAIL_RE.search(token) is not None
+    return ("*" in token or "?" in token) and path_shaped and _GLOB_TOKEN_RE.fullmatch(token) is not None
+
+
+def _named_tokens(raw_tokens: Iterable[str], path_re: re.Pattern[str]) -> list[str]:
     cleaned_tokens = (_cleaned_path_token(raw) for raw in raw_tokens)
-    return [tok for tok in cleaned_tokens if tok and not _is_path_pattern(tok) and path_re.fullmatch(tok)]
+    return [tok for tok in cleaned_tokens if tok and (_is_glob(tok) or path_re.fullmatch(tok))]
 
 
-def _unquoted_tokens(text: str) -> list[str]:
-    return [part for word in _BACKTICK_TOKEN_RE.sub(" ", text).split() for part in word.split(",")]
+def _target_branch_file_paths(text: str) -> list[str]:
+    # why: findall of the target branch file path pattern backtracks quadratically on a long run without an extension
+    extension_ends = list(_EXTENSION_END_RE.finditer(text))
+    dots, ends = [m.start() for m in extension_ends], [m.end() for m in extension_ends]
+    double_slashes = [m.start() for m in _DOUBLE_SLASH_RE.finditer(text)] + [len(text)]
+    found: list[str] = []
+    for run in _PATH_RUN_RE.finditer(text):
+        start, run_end = run.span()
+        while start < run_end:
+            chain_end = min(run_end, double_slashes[bisect_left(double_slashes, start)])
+            last = bisect_right(ends, chain_end) - 1
+            if text[start] != "/" and last >= 0 and dots[last] > start:
+                found.append(text[start : ends[last]])
+                start = ends[last]
+            else:
+                next_slash = text.find("/", start, run_end)
+                start = run_end if next_slash < 0 else next_slash + 1
+    return found
 
 
-def _extract_path_tokens(text: str) -> list[str]:
+def _extract_path_tokens(text: str) -> NamedPaths:
     cleaned = _URL_RE.sub(" ", text)
-    tokens = _named_paths(_BACKTICK_TOKEN_RE.findall(cleaned), _BACKTICK_PATH_RE)
-    tokens.extend(_named_paths(_unquoted_tokens(cleaned), _FILE_PATH_RE))
-    return list(dict.fromkeys(tokens))
+    backticked = _BACKTICK_TOKEN_RE.findall(cleaned)
+    unquoted_text = _BACKTICK_TOKEN_RE.sub(" ", cleaned)
+    named = _named_tokens(backticked, _NAMED_BACKTICK_PATH_RE)
+    named.extend(_named_tokens((part for word in unquoted_text.split() for part in word.split(",")), _FILE_PATH_RE))
+    named.extend(tok for raw in backticked if (tok := raw.strip().rstrip(".")) and _BACKTICK_PATH_RE.fullmatch(tok))
+    named.extend(_target_branch_file_paths(unquoted_text))
+    globs = tuple(tok for tok in dict.fromkeys(named) if _is_glob(tok))
+    return NamedPaths(paths=tuple(tok for tok in dict.fromkeys(named) if tok not in globs), globs=globs)
 
 
-def _extract_symbol_tokens(text: str, path_tokens: list[str]) -> list[str]:
+def _extract_symbol_tokens(text: str, path_tokens: tuple[str, ...]) -> list[str]:
     path_set = set(path_tokens)
     tokens = [
         tok
@@ -109,7 +146,7 @@ def _extract_symbol_tokens(text: str, path_tokens: list[str]) -> list[str]:
     return list(dict.fromkeys(tokens))
 
 
-def _extract_reused_path_tokens(text: str, path_tokens: list[str]) -> set[str]:
+def _extract_reused_path_tokens(text: str, path_tokens: tuple[str, ...]) -> set[str]:
     path_set = set(path_tokens)
     cleaned = _URL_RE.sub(" ", text)
     return {tok for raw in _REUSE_IMPORT_PATH_RE.findall(cleaned) if (tok := raw.rstrip(".")) in path_set}
@@ -126,6 +163,12 @@ def _path_matches_changed(tok: str, changed_paths: list[str]) -> bool:
     return any(p == clean or p.endswith(f"/{clean}") for p in changed_paths)
 
 
+def _glob_matches_changed(glob: str, changed_paths: list[str]) -> bool:
+    parts = _GLOB_WILDCARD_RE.split(glob.lstrip("./"))
+    whole_or_suffix = re.compile("(?:.*/)?" + "".join(_GLOB_WILDCARD_PATTERNS.get(p, re.escape(p)) for p in parts))
+    return any(whole_or_suffix.fullmatch(path) for path in changed_paths)
+
+
 def _reused_path_in_diff(tok: str, diff_text: str) -> bool:
     if not diff_text:
         return False
@@ -134,15 +177,14 @@ def _reused_path_in_diff(tok: str, diff_text: str) -> bool:
     return clean in diff_text or (bool(stem) and stem != "__init__" and stem in diff_text)
 
 
-def _unproven_paths(
-    path_tokens: list[str], changed_paths: list[str], reused_paths: set[str], diff_text: str
-) -> list[str]:
-    return [
+def _unproven_paths(named: NamedPaths, changed_paths: list[str], reused_paths: set[str], diff_text: str) -> list[str]:
+    unproven = [
         tok
-        for tok in path_tokens
+        for tok in named.paths
         if not _path_matches_changed(tok, changed_paths)
         and not (tok in reused_paths and _reused_path_in_diff(tok, diff_text))
     ]
+    return unproven + [glob for glob in named.globs if not _glob_matches_changed(glob, changed_paths)]
 
 
 def _is_metadata_file_diff(file_diff: str) -> bool:
@@ -187,10 +229,10 @@ def _missing_symbol(symbols: list[str], diff_text: str, changed_paths: list[str]
 
 
 def _evaluate_path_box(
-    text: str, path_tokens: list[str], changed_paths: list[str], patch: PullRequestPatch
+    text: str, named: NamedPaths, changed_paths: list[str], patch: PullRequestPatch
 ) -> tuple[bool, str]:
-    reused_paths = _extract_reused_path_tokens(text, path_tokens)
-    unproven = _unproven_paths(path_tokens, changed_paths, reused_paths, patch.text)
+    reused_paths = _extract_reused_path_tokens(text, named.paths)
+    unproven = _unproven_paths(named, changed_paths, reused_paths, patch.text)
     definitely_missing = [tok for tok in unproven if patch.unread_reason is None or tok not in reused_paths]
     if definitely_missing:
         return False, f"{NAMED_FILE_NOT_IN_DIFF_REASON}: {definitely_missing[0]}"
@@ -245,7 +287,7 @@ def _has_test_or_ci_wording(text: str) -> bool:
     return not _TEST_CI_KEYWORDS.isdisjoint(map(str.lower, _WORD_RE.findall(text)))
 
 
-def _checkable_symbols(text: str, path_tokens: list[str]) -> list[str]:
+def _checkable_symbols(text: str, path_tokens: tuple[str, ...]) -> list[str]:
     return [sym for sym in _extract_symbol_tokens(text, path_tokens) if sym.lower() not in _TEST_CI_KEYWORDS]
 
 
@@ -258,11 +300,12 @@ def _unmet_test_wording_reason(evidence: PullRequestEvidence) -> str | None:
 def _diff_verdict(text: str, evidence: PullRequestEvidence) -> tuple[bool, str]:
     changed_paths = list(evidence.changed_paths)
     patch = _patch_outside_metadata_files(evidence.patch)
-    path_tokens = _extract_path_tokens(text)
-    symbols = _checkable_symbols(text, path_tokens)
+    named = _extract_path_tokens(text)
+    path_tokens = named.paths + named.globs
+    symbols = _checkable_symbols(text, named.paths)
     test_worded = not path_tokens and _has_test_or_ci_wording(text)
     if path_tokens:
-        path_verdict = _evaluate_path_box(text, path_tokens, changed_paths, patch)
+        path_verdict = _evaluate_path_box(text, named, changed_paths, patch)
         if not path_verdict[0]:
             return path_verdict
     if missing_sym := _missing_symbol(symbols, patch.text, changed_paths):
@@ -301,7 +344,7 @@ def needs_full_patch(criteria: Iterable[tuple[str, bool]], evidence: PullRequest
         live_text = _STRUCK.sub("", text).strip()
         if _verdict_without_diff(live_text, ticked, evidence) is not None:
             continue
-        path_tokens = _extract_path_tokens(live_text)
+        path_tokens = _extract_path_tokens(live_text).paths
         if _extract_reused_path_tokens(live_text, path_tokens) or _checkable_symbols(live_text, path_tokens):
             return True
     return False

@@ -75,6 +75,7 @@ PLAN_PATH = "plans/I-1-demo/P-1.md"
 LEDGER_ROW = '+{"acceptance_criteria": ["Wire `quoted_fn` handler", "Gate reuses `entrypoint/quoted_gate.py`"]}'
 PLAN_LINE = "+- Wire `quoted_fn` so the gate reuses `entrypoint/quoted_gate.py`"
 CODE_LINE = "+def present_fn():"
+NAMED_ABSENT_BRACKETED = "named file not in the diff: src/[ab].py"
 PR_URL = "https://github.com/org/repo/pull/42"
 
 
@@ -450,20 +451,20 @@ def test_a_symbol_in_a_file_header_is_no_evidence_but_a_changed_path_is() -> Non
 @pytest.mark.parametrize(
     ("criterion", "evidence", "verdict"),
     [
-        ("Only test modules (test_*.py or *_test.py) are scoped as tests", EVIDENCE, (True, "diff_evidence_matched")),
+        ("Only test modules (test_*.py) are scoped as tests", EVIDENCE, (True, "changed_path_matched")),
         (
             "Only test modules (test_*.py or *_test.py) are scoped as tests",
             WITHOUT_TEST_FILE,
-            (False, NO_CHANGED_TEST_FILE_REASON),
+            (False, "named file not in the diff: _test.py"),
         ),
-        ("Every `*.json` file is formatted", EVIDENCE, (False, NO_CHECKABLE_EVIDENCE_REASON)),
+        ("Every `*.json` file is formatted", EVIDENCE, (False, "named file not in the diff: *.json")),
         (
-            "Files matching src/*_module.py or `config/?.yaml` stay sorted",
+            "Files matching src/*.py or `config/?.yaml` stay sorted",
             EVIDENCE,
-            (False, NO_CHECKABLE_EVIDENCE_REASON),
+            (False, "named file not in the diff: config/?.yaml"),
         ),
         ("Update `src/feature.py` beside `src/*.py`", EVIDENCE, (True, "changed_path_matched")),
-        ("Update src/feature.py beside *_absent.py and src/[ab].py", EVIDENCE, (True, "changed_path_matched")),
+        ("Update src/feature.py beside *_absent.py and src/[ab].py", EVIDENCE, (False, NAMED_ABSENT_BRACKETED)),
         (
             "Update src/feature.py, not src/*/absent.py or absent.py*",
             EVIDENCE,
@@ -481,7 +482,7 @@ def test_a_symbol_in_a_file_header_is_no_evidence_but_a_changed_path_is() -> Non
         ),
     ],
 )
-def test_a_file_name_pattern_is_no_named_path(
+def test_a_file_name_pattern_is_judged_as_a_glob(
     criterion: str, evidence: PullRequestEvidence, verdict: tuple[bool, str]
 ) -> None:
     assert criterion_verdict(criterion, False, evidence) == verdict
@@ -510,12 +511,13 @@ def test_markup_footnotes_and_punctuation_around_a_path_never_make_it_a_pattern(
     )
 
 
-@pytest.mark.parametrize("pattern", ["src/*.py", "test_?.py", "src/[ab].py", "**/*.py", "`src/*.py`"])
-def test_a_real_wildcard_inside_the_cleaned_token_is_a_pattern(pattern: str) -> None:
-    assert criterion_verdict(f"Files matching {pattern} stay sorted", False, EVIDENCE) == (
-        False,
-        NO_CHECKABLE_EVIDENCE_REASON,
-    )
+@pytest.mark.parametrize(
+    ("pattern", "met"), [("src/*.py", True), ("test_?.py", False), ("**/*.py", True), ("`src/*.py`", True)]
+)
+def test_a_real_wildcard_inside_the_cleaned_token_is_judged_as_a_glob(pattern: str, met: bool) -> None:
+    unmet = (False, f"named file not in the diff: {pattern.strip('`')}")
+    verdict = (True, "changed_path_matched") if met else unmet
+    assert criterion_verdict(f"Files matching {pattern} stay sorted", False, EVIDENCE) == verdict
 
 
 @pytest.mark.parametrize("name", ["_flow_terminal.py", "__init__.py", "src/__init__.py"])
@@ -529,7 +531,7 @@ def test_a_long_path_only_line_is_checked_in_bounded_time(separator: str) -> Non
     started = time.perf_counter()
     met, _reason = criterion_verdict(criterion, False, EVIDENCE)
     assert time.perf_counter() - started < 1.0
-    assert met is (separator == " src/*/")
+    assert met is False
 
 
 def test_unverified_reasons_hold_the_unread_patch_the_missing_evidence_and_the_unread_merged_state_only() -> None:

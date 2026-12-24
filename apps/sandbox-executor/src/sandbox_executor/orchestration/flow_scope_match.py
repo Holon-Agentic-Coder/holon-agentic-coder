@@ -63,9 +63,9 @@ def entries_overlap(left: str, right: str) -> bool:
 
 
 def scope_overlap(own: Iterable[str], other: Iterable[str]) -> list[str]:
-    other_entries = tuple(other)
+    other_entries = tuple(normalise_touch_path(entry) for entry in other)
     matched: set[str] = set()
-    for own_entry in own:
+    for own_entry in map(normalise_touch_path, own):
         if covering := [entry for entry in other_entries if entries_overlap(own_entry, entry)]:
             matched.update([own_entry, *covering])
     return sorted(matched)

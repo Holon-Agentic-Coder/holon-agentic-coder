@@ -132,7 +132,7 @@ def test_a_live_record_joins_the_open_pull_request_files_and_blocks_the_card(tmp
     _seed_record(tmp_path, "src/a.py", "src/*.md")
     seams = seams_reading_flow_registry(OrchestratorSeams(read_open_pr_files=lambda: frozenset({"pr.py"})), tmp_path)
     open_files = seams.read_open_pr_files()
-    assert open_files == frozenset({"pr.py", "src/a.py"})
+    assert open_files == frozenset({"pr.py", "src/a.py", "src/*.md"})
     entry = WorkEntry(entry_id="42", pick_class="launch_ready", files=("src/a.py",))
     picked = pick_ready([entry], build_running_context({}, open_files))
     assert picked.entry is None

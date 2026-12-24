@@ -132,7 +132,7 @@ def _schedule_pass(
     # why: a launched flow holds both a queue lease and its own flow lease, so the larger count never double counts
     registry = flow_lease_dir or lease_dir
     active = max(len(active_leases(lease_dir)), live_flow_count(registry, host=socket.gethostname()))
-    held_files = FlowRegistry(registry).live_files()
+    held_files = FlowRegistry(registry).live_scope_entries()
     return schedule_ready_slots(
         queue,
         capacity=SlotCapacity(cap=cap, active_count=active, held_files=held_files),

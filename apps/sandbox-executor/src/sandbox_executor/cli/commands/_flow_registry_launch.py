@@ -15,7 +15,7 @@ from typing import IO, Any
 from sandbox_executor.exit_errors import CliRefusal
 from sandbox_executor.intent_scope_check import ScopeEntry
 from sandbox_executor.orchestration.flow_lease import default_lease_dir
-from sandbox_executor.orchestration.flow_registry import FlowRecord, FlowRegistry, RecordOverlap
+from sandbox_executor.orchestration.flow_registry import FlowRecord, FlowRegistry, RecordBlocker
 from sandbox_executor.orchestration.slot_launcher import SubprocessLauncher
 from sandbox_executor.orchestration.slot_orchestrator import OrchestratorSeams
 
@@ -57,8 +57,8 @@ def _flow_record(args: argparse.Namespace, context: Any, slug: str, host: str) -
     )
 
 
-def _overlap_lines(overlaps: Sequence[RecordOverlap]) -> list[str]:
-    return [f"the launch's scope overlaps a {overlap.describe}" for overlap in overlaps]
+def _overlap_lines(overlaps: Sequence[RecordBlocker]) -> list[str]:
+    return [overlap.describe for overlap in overlaps]
 
 
 def _claim_waiting_on_overlap(
@@ -110,7 +110,7 @@ def open_pr_and_recorded_files(
     # why: an unreadable GitHub keeps its refusal; joining the records would turn it into a blind launch
     if open_pr_files is None:
         return None
-    return open_pr_files | registry.live_files()
+    return open_pr_files | registry.live_scope_entries()
 
 
 def seams_reading_flow_registry(seams: OrchestratorSeams | None, registry_dir: Path) -> OrchestratorSeams:

@@ -5,13 +5,13 @@ import fcntl
 import json
 import os
 import socket
-from collections.abc import Callable, Generator, Sequence
+from collections.abc import Callable, Generator
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from sandbox_executor.orchestration.flow_lease import flow_slot_id, pid_alive
-from sandbox_executor.touch_set import TouchSet, TouchSetEntry, is_literal_entry, normalise_touch_path
-from sandbox_executor.touch_set_overlap import declared_overlap
+from sandbox_executor.orchestration.flow_scope_match import HOLDS_EVERY_FILE, scope_overlap
+from sandbox_executor.touch_set import normalise_touch_path
 
 # why: the suffix never matches the lease glob *.lease.json, so the lease listing ignores the records beside it
 RECORD_SUFFIX = ".flow-record.json"
@@ -44,13 +44,34 @@ class RecordOverlap:
     def describe(self) -> str:
         record = self.record
         issue = f" for {record.issue}" if record.issue else ""
-        holder = f"running flow {record.slug}{issue} (pid {record.pid} on {record.host})"
-        return f"{holder} holds {', '.join(self.files)}"
+        holder = f"the launch overlaps running flow {record.slug}{issue} (pid {record.pid} on {record.host})"
+        return f"{holder}, which holds {', '.join(self.files) or 'the same flow slug'}"
+
+
+@dataclass(frozen=True)
+class UnreadableRecord:
+    path: Path
+    pid: int | None = None
+    host: str | None = None
+
+    @property
+    def describe(self) -> str:
+        return (
+            f"the flow record {self.path} is unreadable and may belong to a running flow; "
+            f"remove {self.path} once no flow uses it"
+        )
+
+
+RecordBlocker = RecordOverlap | UnreadableRecord
+
+
+def _load_payload(path: Path) -> object:
+    return json.loads(path.read_text(encoding="utf-8"))
 
 
 def read_record(path: Path) -> FlowRecord | None:
     try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
+        raw = _load_payload(path)
         scope = raw["scope"]
         if not isinstance(scope, list):
             return None
@@ -68,13 +89,22 @@ def read_record(path: Path) -> FlowRecord | None:
         return None
 
 
-def scope_overlap(own: Sequence[str], other: Sequence[str]) -> list[str]:
-    own_set, other_set = (
-        TouchSet(tuple(TouchSetEntry(normalise_touch_path(path)) for path in scope)) for scope in (own, other)
-    )
-    # why: the base branch is not listed; the literal paths of both sides are the files a glob entry can match
-    literal_paths = frozenset(entry.path for entry in (*own_set.entries, *other_set.entries) if is_literal_entry(entry))
-    return declared_overlap(own_set, other_set, literal_paths)
+def _unreadable_record(path: Path) -> UnreadableRecord:
+    try:
+        raw = _load_payload(path)
+    except (OSError, json.JSONDecodeError, ValueError):
+        return UnreadableRecord(path)
+    fields = raw if isinstance(raw, dict) else {}
+    pid, host = fields.get("pid"), fields.get("host")
+    known_pid = pid if isinstance(pid, int) and not isinstance(pid, bool) else None
+    return UnreadableRecord(path, known_pid, host if isinstance(host, str) else None)
+
+
+def read_entry(path: Path) -> FlowRecord | UnreadableRecord | None:
+    if (record := read_record(path)) is not None:
+        return record
+    # why: a record released between the listing and the read is gone, not unreadable
+    return _unreadable_record(path) if path.exists() else None
 
 
 @contextlib.contextmanager
@@ -109,18 +139,24 @@ class FlowRegistry:
         return path
 
     def live_records(self) -> list[FlowRecord]:
-        return [record for _path, record in self._records() if self._is_live(record)]
+        return [entry for entry in self._live_entries() if isinstance(entry, FlowRecord)]
 
-    def live_files(self) -> frozenset[str]:
-        entries = [TouchSetEntry(normalise_touch_path(path)) for record in self.live_records() for path in record.scope]
-        return frozenset(entry.path for entry in entries if is_literal_entry(entry))
+    def live_scope_entries(self) -> frozenset[str]:
+        entries = self._live_entries()
+        held = {normalise_touch_path(path) for entry in entries if isinstance(entry, FlowRecord) for path in entry.scope}
+        # why: an unreadable record may belong to a running flow whose scope is unknown, so it holds every file
+        if any(isinstance(entry, UnreadableRecord) for entry in entries):
+            held.add(HOLDS_EVERY_FILE)
+        return frozenset(held)
 
-    def claim(self, record: FlowRecord, *, refuse_overlap: bool) -> list[RecordOverlap]:
+    def claim(self, record: FlowRecord, *, refuse_overlap: bool) -> list[RecordBlocker]:
         with registry_lock(self.directory):
             self._sweep_dead_records()
-            overlaps = self._overlaps(record)
-            if overlaps and refuse_overlap:
-                return overlaps
+            if same_slug := self._live_same_slug_of_another_process(record):
+                return [same_slug]
+            blockers = self._blockers(record)
+            if blockers and refuse_overlap:
+                return blockers
             self._write(record)
         return []
 
@@ -133,33 +169,42 @@ class FlowRegistry:
             path.unlink(missing_ok=True)
         return True
 
-    def _is_live(self, record: FlowRecord) -> bool:
-        if record.host != self.host:
+    def _is_live(self, entry: FlowRecord | UnreadableRecord) -> bool:
+        if entry.host != self.host or entry.pid is None:
             return True
-        return self._alive(record.pid)
+        return self._alive(entry.pid)
 
-    def _records(self) -> list[tuple[Path, FlowRecord]]:
+    def _records(self) -> list[tuple[Path, FlowRecord | UnreadableRecord]]:
         if not self.directory.is_dir():
             return []
-        found: list[tuple[Path, FlowRecord]] = []
+        found: list[tuple[Path, FlowRecord | UnreadableRecord]] = []
         for path in sorted(self.directory.glob(f"*{RECORD_SUFFIX}")):
-            if (record := read_record(path)) is not None:
-                found.append((path, record))
+            if (entry := read_entry(path)) is not None:
+                found.append((path, entry))
         return found
 
+    def _live_entries(self) -> list[FlowRecord | UnreadableRecord]:
+        return [entry for _path, entry in self._records() if self._is_live(entry)]
+
     def _sweep_dead_records(self) -> None:
-        for path, record in self._records():
-            if not self._is_live(record):
+        for path, entry in self._records():
+            if not self._is_live(entry):
                 path.unlink(missing_ok=True)
 
-    def _overlaps(self, record: FlowRecord) -> list[RecordOverlap]:
-        overlaps: list[RecordOverlap] = []
-        for other in self.live_records():
-            if other.slug == record.slug:
-                continue
-            if files := scope_overlap(record.scope, other.scope):
-                overlaps.append(RecordOverlap(other, tuple(files)))
-        return overlaps
+    def _live_same_slug_of_another_process(self, record: FlowRecord) -> RecordOverlap | None:
+        current = read_record(self.record_path(record.slug))
+        if current is None or (current.pid, current.host) == (record.pid, record.host) or not self._is_live(current):
+            return None
+        return RecordOverlap(current, current.scope)
+
+    def _blockers(self, record: FlowRecord) -> list[RecordBlocker]:
+        blockers: list[RecordBlocker] = []
+        for other in self._live_entries():
+            if isinstance(other, UnreadableRecord):
+                blockers.append(other)
+            elif other.slug != record.slug and (files := scope_overlap(record.scope, other.scope)):
+                blockers.append(RecordOverlap(other, tuple(files)))
+        return blockers
 
     def _write(self, record: FlowRecord) -> None:
         path = self.record_path(record.slug)

@@ -46,13 +46,21 @@ class ResumeRecord:
     reason: str = ""
     checkpoint: str = ""
     fingerprint: str = ""
+    found: str = ""
 
 
-def _hold_fields_from_raw(raw: Mapping[str, object]) -> tuple[str, str] | None:
-    checkpoint, fingerprint = raw.get("checkpoint", ""), raw.get("fingerprint", "")
-    if not (isinstance(checkpoint, str) and isinstance(fingerprint, str)):
+class ResumeRecordsUnreadable(ValueError):
+    def __init__(self, path: Path) -> None:
+        super().__init__(f"resume records file {path} cannot be read")
+        self.path = path
+
+
+def _hold_fields_from_raw(raw: Mapping[str, object]) -> tuple[str, str, str] | None:
+    hold_fields = (raw.get("checkpoint", ""), raw.get("fingerprint", ""), raw.get("found", ""))
+    if not all(isinstance(field, str) for field in hold_fields):
         return None
-    return checkpoint, fingerprint
+    checkpoint, fingerprint, found = hold_fields
+    return str(checkpoint), str(fingerprint), str(found)
 
 
 def _record_from_raw(raw: object) -> ResumeRecord | None:
@@ -74,11 +82,16 @@ def _record_from_raw(raw: object) -> ResumeRecord | None:
 def read_resume_records(path: Path) -> dict[str, ResumeRecord]:
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+    except FileNotFoundError:
         return {}
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ResumeRecordsUnreadable(path) from exc
     if not isinstance(raw, dict):
-        return {}
+        raise ResumeRecordsUnreadable(path)
     parsed = {card_id: _record_from_raw(item) for card_id, item in raw.items() if card_id_for_entry(card_id)}
+    # why: a damaged record must stop every write, since rewriting the file would drop it without a trace
+    if any(record is None for record in parsed.values()):
+        raise ResumeRecordsUnreadable(path)
     return {card_id: record for card_id, record in parsed.items() if record is not None}
 
 

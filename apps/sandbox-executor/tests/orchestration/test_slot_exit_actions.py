@@ -43,6 +43,7 @@ from sandbox_executor.orchestration.slot_resume import (
     read_resume_records,
     write_resume_records,
 )
+from sandbox_executor.orchestration.slot_resume_parking import ResumeRecordsUnreadable, hold_card, release_held_card
 from sandbox_executor.orchestration.slot_stage_runner import STAGE_LOG_FILE, CardStages, StageExitHooks, StageLog
 from sandbox_executor.orchestration.slot_status import WaitingEntry
 from sandbox_executor.orchestration.slot_table import SlotRow
@@ -200,14 +201,28 @@ def test_resume_records_survive_a_round_trip_and_ignore_fields_added_later(tmp_p
         json.dumps({"7": {**asdict(_QUEUED), "resumes": "2"}}).encode(),
         json.dumps({"7": {**asdict(_QUEUED), "state": "running"}}).encode(),
         json.dumps({"7": {**asdict(_QUEUED), "files": "pkg/a.py"}}).encode(),
-        json.dumps({"resume:slot-1": asdict(_QUEUED)}).encode(),
+        json.dumps({"7": {**asdict(_QUEUED), "found": 3}}).encode(),
     ],
-    ids=["not_text", "not_json", "not_an_object", "count_type", "unknown_state", "files_type", "not_a_card_id"],
+    ids=["not_text", "not_json", "not_an_object", "count_type", "unknown_state", "files_type", "found_type"],
 )
-def test_an_unreadable_resume_file_or_record_loads_as_no_resumes(tmp_path: Path, unreadable: bytes) -> None:
+def test_a_damaged_resume_file_or_record_refuses_to_load_and_is_never_rewritten(
+    tmp_path: Path, unreadable: bytes
+) -> None:
     path = tmp_path / SLOT_RESUMES_FILE
     path.write_bytes(unreadable)
-    assert read_resume_records(path) == {}
+    with pytest.raises(ResumeRecordsUnreadable, match=f"resume records file {path} cannot be read"):
+        read_resume_records(path)
+    with pytest.raises(ResumeRecordsUnreadable):
+        hold_card(path, "7", _QUEUED)
+    with pytest.raises(ResumeRecordsUnreadable):
+        release_held_card(path, "7")
+    assert path.read_bytes() == unreadable
+
+
+def test_a_key_that_names_no_card_is_skipped_rather_than_read_as_damage(tmp_path: Path) -> None:
+    path = tmp_path / SLOT_RESUMES_FILE
+    path.write_text(json.dumps({"resume:slot-1": asdict(_QUEUED), "7": asdict(_QUEUED)}), encoding="utf-8")
+    assert read_resume_records(path) == {"7": _QUEUED}
 
 
 def _resumes(state_dir: Path, mover: RecordingMover, *, card_launches_wired: bool = True) -> SlotResumes:

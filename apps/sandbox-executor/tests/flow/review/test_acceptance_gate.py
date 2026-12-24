@@ -361,10 +361,38 @@ def test_a_pass_that_is_not_a_strict_complete_suite_pass_keeps_the_complete_suit
             id="ignored-failing-module",
         ),
         pytest.param("- `uv run pytest tests/a/ --ignore-glob=*one.py`: `12 passed`.\n", id="ignore-glob-option"),
+        pytest.param("- `uv run pytest tests/a/test_one.py --lf`: `4 passed`.\n", id="last-failed-short"),
+        pytest.param("- `uv run pytest tests/a/test_one.py --last-failed`: `4 passed`.\n", id="last-failed"),
+        pytest.param("- `uv run pytest tests/a/test_one.py --sw`: `4 passed`.\n", id="stepwise-short"),
+        pytest.param("- `uv run pytest tests/a/test_one.py --stepwise`: `4 passed`.\n", id="stepwise"),
     ],
 )
 def test_a_filtered_or_mixed_targeted_pass_clears_nothing(later):
     assert _reported_failures(TARGETED_ONE_FAIL + later) == FAILED_4
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        pytest.param(
+            "```\nuv run pytest tests/a/test_one.py \\\n  tests/b/test_two.py\n4 failed, 8 passed\n```\n",
+            id="backslash-continuation",
+        ),
+        pytest.param(
+            "- `uv run pytest tests/a/test_one.py` and `tests/b/test_two.py`: `4 failed, 8 passed`.\n",
+            id="second-backticked-path",
+        ),
+        pytest.param(
+            "- uv run pytest tests/a/test_one.py, tests/b/test_two.py: 4 failed, 8 passed.\n", id="comma-separated"
+        ),
+        pytest.param(
+            "- uv run pytest tests/a/test_one.py and tests/b/test_two.py: 4 failed, 8 passed.\n", id="and-separated"
+        ),
+    ],
+)
+def test_a_failure_naming_an_unparsed_path_is_not_cleared_by_a_pass_of_one_file(failure):
+    later = "- `uv run pytest tests/a/test_one.py`: `12 passed`.\n"
+    assert _reported_failures(failure + later) == FAILED_4
 
 
 def test_a_pass_ignoring_part_of_a_failing_directory_clears_nothing():

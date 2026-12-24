@@ -47,6 +47,9 @@ _TEST_MODULE = re.compile(r"test_\w*\.py")
 _SENTENCE_END = re.compile(r"(?<=[.!?])\s+")
 _TARGET = re.compile(r"(?!-)(?:\S*\.py(?:::\S+)?|\S*/\S*)")
 _FILTER_OPTIONS = ("-k", "-m", "--deselect", "--ignore")
+# why: a failed-only or stepwise rerun passes a subset of a module, so it filters tests like -k does.
+_FILTER_PREFIXES = (*_FILTER_OPTIONS, "--lf", "--last-failed", "--sw", "--stepwise")
+_PATH_MENTION = re.compile(r"[\w./-]*(?:\.py\b|\btests?\w*/)[\w./-]*")
 _VALUE_OPTIONS = frozenset({*_FILTER_OPTIONS, "--ignore-glob", "-n", "-p", "-c", "-o", "-W", "--tb", "--maxfail"})
 # why: outside a code span the line goes on in prose, so only leading options and whole path tokens are the command.
 _LEADING_ARGUMENTS = re.compile(
@@ -224,28 +227,19 @@ def _commands_in(run_text: str) -> _Commands:
     return _Commands(bool(_COMPLETE_SUITE_COMMAND.search(run_text)), pytest_arguments)
 
 
-def _is_gap_word(token: str) -> bool:
-    lowered = token.lower()
-    return lowered.isdigit() or lowered in _GAP_WORDS or bool(_COMMIT_HASH.fullmatch(lowered))
-
-
 def _complete_suite_result_follows_directly(run_text: str) -> bool:
     for command in _COMPLETE_SUITE_COMMAND.finditer(run_text):
         first_count = _FIRST_RESULT_COUNT.search(run_text, command.end())
         gap = run_text[command.end() : first_count.start()] if first_count else ""
-        if first_count and all(_is_gap_word(token) for token in _WORD.findall(gap)):
+        gap_words = [token.lower() for token in _WORD.findall(gap)]
+        if first_count and all(w.isdigit() or w in _GAP_WORDS or _COMMIT_HASH.fullmatch(w) for w in gap_words):
             return True
     return False
 
 
-def _units_holding_complete_suite_command(run_text: str, block: _NoteBlock) -> list[str]:
-    if block.kind in {"item", "row", "heading"}:
-        return [block.text]
-    return [sentence for sentence in _SENTENCE_END.split(run_text) if _COMPLETE_SUITE_COMMAND.search(sentence)]
-
-
 def _reads_as_strict_complete_pass(run_text: str, block: _NoteBlock) -> bool:
-    units = _units_holding_complete_suite_command(run_text, block)
+    sentences = [sentence for sentence in _SENTENCE_END.split(run_text) if _COMPLETE_SUITE_COMMAND.search(sentence)]
+    units = [block.text] if block.kind in {"item", "row", "heading"} else sentences
     negated = any(_NEGATION.search(_NEUTRAL_COUNT_FORM.sub("", unit)) or _TEST_MODULE.search(unit) for unit in units)
     alone = not _PYTEST_COMMAND.search(run_text)
     return bool(units) and not negated and alone and _complete_suite_result_follows_directly(run_text)
@@ -260,15 +254,19 @@ class _Run:
     clears_everything: bool
 
 
-def _targets_of(commands: _Commands) -> frozenset[str] | None:
+def _targets_of(commands: _Commands, run_text: str, *, failed: bool) -> frozenset[str] | None:
     pairs = [pair for argument_list in commands.pytest_arguments for pair in pairwise(["", *argument_list])]
     targets = frozenset(token for before, token in pairs if before not in _VALUE_OPTIONS and _TARGET.fullmatch(token))
-    return targets or None
+    # why: a test path the command parser missed may have failed too, so the failure's scope becomes unknown.
+    paths = {target.split("::", 1)[0].rstrip("/") for target in targets}
+    mentions = {mention.rstrip("./") for mention in _PATH_MENTION.findall(run_text)} if failed else set()
+    known = all(any(path == m or path.endswith(f"/{m}") for path in paths) for m in mentions if m)
+    return targets if targets and known else None
 
 
 def _filters_tests(commands: _Commands, totals: Counter[str]) -> bool:
     arguments = [argument for argument_list in commands.pytest_arguments for argument in argument_list]
-    return totals["deselected"] > 0 or any(argument.startswith(_FILTER_OPTIONS) for argument in arguments)
+    return totals["deselected"] > 0 or any(argument.startswith(_FILTER_PREFIXES) for argument in arguments)
 
 
 def _run_of(run_text: str, block: _NoteBlock, commands: _Commands) -> _Run:
@@ -276,7 +274,7 @@ def _run_of(run_text: str, block: _NoteBlock, commands: _Commands) -> _Run:
     passing = totals["failed"] == 0 and totals["error"] == 0 and totals["passed"] > 0
     under_complete_heading = not commands.named and block.heading.lower() in _COMPLETE_SUITE_HEADINGS
     complete_suite = commands.complete_suite or under_complete_heading
-    targets = _targets_of(commands)
+    targets = _targets_of(commands, run_text, failed=totals["failed"] > 0)
     single_pytest = len(set(commands.pytest_arguments)) == 1
     unfiltered = not _filters_tests(commands, totals)
     return _Run(

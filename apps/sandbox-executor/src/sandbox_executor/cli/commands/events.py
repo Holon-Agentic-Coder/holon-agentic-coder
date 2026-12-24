@@ -5,7 +5,6 @@ import json
 import sys
 
 from sandbox_executor.orchestration.event_hub_client import (
-    DEFAULT_READ_SOCKET,
     HEALTH,
     EventHubClient,
     EventHubClientError,
@@ -15,7 +14,11 @@ ORDER = 80
 
 
 def _add_common_read_options(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--socket", default=DEFAULT_READ_SOCKET, help="Read-only Event Hub Unix socket path.")
+    parser.add_argument(
+        "--socket",
+        default=None,
+        help="Read-only Event Hub Unix socket path (default: $HOLON_EVENT_HUB_SOCKET, else ~/.holon/event-hub.sock).",
+    )
     parser.add_argument("--json", action="store_true", help="Print output as JSON.")
 
 

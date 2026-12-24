@@ -15,11 +15,11 @@ from sandbox_executor.orchestration.flow_exit import (
     slot_state_path,
 )
 from sandbox_executor.orchestration.slot_card_launcher import LAUNCH_INTENTS_DIR, CardFlowLauncher, FlowTarget
-from sandbox_executor.orchestration.slot_resume_parking import (
+from sandbox_executor.orchestration.slot_resume_parking import checkpoint_beside
+from sandbox_executor.orchestration.slot_resume_records import (
     RESUME_QUEUED,
     SLOT_RESUMES_FILE,
     ResumeRecord,
-    checkpoint_beside,
     write_resume_records,
 )
 from sandbox_executor.orchestration.work_queue import RESUME_PICK_CLASS, WorkEntry

@@ -25,6 +25,7 @@ TEST_RUN_ENTRY_SOURCES = frozenset(
         "serial_rerun",
         "parent_sync_targeted",
         "parent_sync_full",
+        "self_check_base_test",
     }
 )
 

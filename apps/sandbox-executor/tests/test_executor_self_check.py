@@ -18,6 +18,7 @@ from sandbox_executor.entrypoint.executor import self_check_plan_tip as plan_tip
 from sandbox_executor.entrypoint.test_failure_classify import RerunResult, rerun_ids_command
 from sandbox_executor.entrypoint.test_measurement import run_in_process_group
 from sandbox_executor.entrypoint.uv_lock import FROZEN_ENV_NAME, LOCK_FILE
+from sandbox_executor.resolver_result import TEST_RUNS_KEY
 
 from tests.executor_fixtures import PlanTipRepo, PlanTipRunFake, RepairTurnFake, SessionFake, _git_without_command_trace
 
@@ -50,6 +51,8 @@ CHANGED_BASE_CASE = f"{TEST_FILE}::test_accepts_a_named_rule"
 WORKTREE_STATUS = ["status", "--porcelain", "--untracked-files=all"]
 GAPS_TEST_FILE = str(Path(__file__).with_name("test_executor_self_check_gaps.py"))
 SELF_CHECK_FIELDS = ["self_check_hits_found", "self_check_hits_remaining", "self_check_seconds", "self_check_errors"]
+SELF_CHECK_FIELDS_WITH_BASE_TEST_RUNS = [*SELF_CHECK_FIELDS, TEST_RUNS_KEY]
+BASE_TEST_RUN_LINE_PREFIX = "Test run: source self_check_base_test, test_mode=targeted, test_seconds="
 PLAN_TIP_FILES = {
     SOURCE_FILE: BASE_SOURCE,
     LEGACY_SOURCE_FILE: f"import time\n\n\ndef wait():\n    {SLEEPING_TOKEN.sample}\n",
@@ -84,6 +87,15 @@ def _change_the_rule_and_its_test(repo: PlanTipRepo) -> list[str]:
     repo.replace(SOURCE_FILE, BASE_SOURCE_RULE, "return rule == 'strict'")
     repo.replace(TEST_FILE, BASE_TEST_ASSERTION, "assert accepts('strict')")
     return [SOURCE_FILE, TEST_FILE]
+
+
+def _without_base_test_run_lines(out: str) -> list[str]:
+    return [line for line in out.splitlines() if not line.startswith(BASE_TEST_RUN_LINE_PREFIX)]
+
+
+def _assert_each_base_test_run_printed_once(out: str, test_runs: list[dict[str, Any]]) -> None:
+    printed = [line for line in out.splitlines() if line.startswith(BASE_TEST_RUN_LINE_PREFIX)]
+    assert len(printed) == len(test_runs)
 
 
 def _hit_counts(fields: dict[str, Any]) -> tuple[int, int]:
@@ -798,7 +810,7 @@ def test_work_checker_runs_one_repair_turn_after_the_guard_and_before_the_measur
 
     assert work_check.calls == ["empty-diff guard", "repair turn", "measurement"]
     assert len(work_check.repair_turn.prompts) == 1
-    assert list(run.test_fields) == [*MEASURED_TEST_FIELDS, *SELF_CHECK_FIELDS]
+    assert list(run.test_fields) == [*MEASURED_TEST_FIELDS, *SELF_CHECK_FIELDS_WITH_BASE_TEST_RUNS]
     assert _hit_counts(run.test_fields) == (1, 1)
     assert isinstance(run.test_fields[self_check.SECONDS_FIELD], float)
     assert {name: run.test_fields[name] for name in MEASURED_TEST_FIELDS} == MEASURED_TEST_FIELDS
@@ -849,7 +861,7 @@ def test_remaining_hits_and_a_raising_check_leave_the_execution_status_unchanged
     assert warning in capsys.readouterr().err
 
 
-def test_no_hit_adds_no_agent_turn_and_only_the_four_fields(
+def test_no_hit_adds_no_agent_turn_and_only_the_four_fields_and_its_base_test_runs(
     work_check: WorkCheck, capsys: pytest.CaptureFixture[str]
 ) -> None:
     work_check.repo.append(SOURCE_FILE, "LIMIT = 3\n")
@@ -858,7 +870,10 @@ def test_no_hit_adds_no_agent_turn_and_only_the_four_fields(
 
     assert work_check.calls == ["empty-diff guard", "measurement"]
     assert work_check.repair_turn.prompts == []
-    assert [name for name in run.test_fields if name not in MEASURED_TEST_FIELDS] == SELF_CHECK_FIELDS
+    assert [
+        name for name in run.test_fields if name not in MEASURED_TEST_FIELDS
+    ] == SELF_CHECK_FIELDS_WITH_BASE_TEST_RUNS
     assert _hit_counts(run.test_fields) == (0, 0)
     captured = capsys.readouterr()
-    assert (captured.out, captured.err) == ("", "")
+    _assert_each_base_test_run_printed_once(captured.out, run.test_fields[TEST_RUNS_KEY])
+    assert (_without_base_test_run_lines(captured.out), captured.err) == ([], "")

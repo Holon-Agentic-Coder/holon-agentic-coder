@@ -135,3 +135,41 @@ def test_a_resume_refused_for_its_branch_never_adopts_the_merge(tmp_path, monkey
     assert adopted == []
     assert _resume_error(tmp_path, FlowStage.REVIEW, **ALL_BRANCHES) is None
     assert adopted == [FlowStage.REVIEW]
+
+
+def _stale_flow_worktree(tmp_path: Path) -> Path:
+    _, work = build_flow_repos(tmp_path, {"app.py": "one\n"})
+    resolver = tmp_path / "resolver"
+    subprocess.run(["git", "worktree", "add", "-q", "--detach", str(resolver), FLOW_BRANCH], cwd=work, check=True)
+    (resolver / "app.py").write_text("two\n", encoding="utf-8")
+    subprocess.run(["git", "commit", "-qam", "resolver fix"], cwd=resolver, check=True)
+    resolver_commit = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=resolver, capture_output=True, text=True, check=True
+    ).stdout.strip()
+    subprocess.run(["git", "update-ref", f"refs/heads/{FLOW_BRANCH}", resolver_commit], cwd=work, check=True)
+    return work
+
+
+def _porcelain(work: Path) -> str:
+    return subprocess.run(
+        ["git", "status", "--porcelain=v2", "--untracked-files=all"], cwd=work, capture_output=True, text=True
+    ).stdout
+
+
+def test_a_resume_brings_a_stale_flow_worktree_to_its_head(tmp_path):
+    work = _stale_flow_worktree(tmp_path)
+    assert _porcelain(work) != ""
+
+    assert _resume_error(work, FlowStage.REVIEW, **ALL_BRANCHES) is None
+    assert _porcelain(work) == ""
+    assert (work / "app.py").read_text(encoding="utf-8") == "two\n"
+
+
+def test_a_resume_leaves_a_stale_flow_worktree_with_a_further_edit_untouched(tmp_path):
+    work = _stale_flow_worktree(tmp_path)
+    (work / "app.py").write_text("operator edit\n", encoding="utf-8")
+    before = _porcelain(work)
+
+    assert _resume_error(work, FlowStage.REVIEW, **ALL_BRANCHES) is None
+    assert _porcelain(work) == before
+    assert (work / "app.py").read_text(encoding="utf-8") == "operator edit\n"

@@ -86,17 +86,13 @@ def _tree_entries(worktree: str, commit: str, paths: tuple[str, ...]) -> dict[st
     return {path: entry for path, entry in entries.items() if path in paths}
 
 
-def _is_ledger_commit(paths: tuple[str, ...]) -> bool:
-    return bool(paths) and all(path.startswith(LEDGER_DIR_PREFIX) for path in paths)
-
-
 # why: ledger-only commits land on the branch while the index is stale, so their paths may or may not be staged
 def _candidates(worktree: str, max_depth: int) -> Iterator[_CandidateChanges]:
     walk = _records(worktree, "rev-list", "--first-parent", f"--max-count={max_depth + 1}", "HEAD", separator="\n")
     work_paths: set[str] = set()
     for ahead, (newer, candidate) in enumerate(itertools.pairwise(walk), start=1):
         changed = _records(worktree, "diff-tree", "--name-only", "-r", "--no-renames", "-z", candidate, newer)
-        if not _is_ledger_commit(changed):
+        if not all(path.startswith(LEDGER_DIR_PREFIX) for path in changed):
             work_paths.update(changed)
         yield _CandidateChanges(candidate, ahead, frozenset(work_paths))
 
@@ -116,10 +112,6 @@ def _paths_in_the_way(worktree: str, staged: tuple[str, ...]) -> tuple[str, ...]
     return tuple(p for p in staged if p not in index and os.path.lexists(os.path.join(worktree, p)))
 
 
-def _refused(reason: str, staged: tuple[str, ...]) -> _StaleWorktreeVerdict:
-    return _StaleWorktreeVerdict(False, "", staged, f"{reason}: {_listed(staged)}" if staged else reason)
-
-
 def _inspect_stale_worktree(worktree: str, max_depth: int = _MAX_DEPTH) -> _StaleWorktreeVerdict | None:
     if not _is_worktree_root(worktree):
         return None
@@ -131,10 +123,12 @@ def _inspect_stale_worktree(worktree: str, max_depth: int = _MAX_DEPTH) -> _Stal
         return _StaleWorktreeVerdict(False, "", staged, refusal)
     match = next((c for c in _candidates(worktree, max_depth) if _matches(worktree, c, staged)), None)
     if match is None:
-        return _refused(f"staged changes are not the content of one of the last {max_depth} commits", staged)
+        reason = f"staged changes are not the content of one of the last {max_depth} commits: {_listed(staged)}"
+        return _StaleWorktreeVerdict(False, "", staged, reason)
     blocked = _paths_in_the_way(worktree, staged)
     if blocked:
-        return _refused("untracked files are in the way of the branch head", blocked)
+        reason = f"untracked files are in the way of the branch head: {_listed(blocked)}"
+        return _StaleWorktreeVerdict(False, "", staged, reason)
     return _StaleWorktreeVerdict(True, match.commit, staged, "", match.commits_ahead)
 
 

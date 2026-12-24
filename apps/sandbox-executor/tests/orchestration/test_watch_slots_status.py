@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import sys
 import time
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 
 import pytest
@@ -228,6 +228,27 @@ def test_status_lists_a_card_parked_by_a_refused_resume_and_leaves_the_resume_fi
             "pick_class": RESUME_PICK_CLASS,
             "reason": "resume parked; resume refused: checkpoint is missing",
         }
+    ]
+
+
+def test_status_lists_an_offered_held_card_once_and_records_no_fingerprint_or_release(
+    watched: _WatchedTable, capsys: pytest.CaptureFixture[str]
+) -> None:
+    watched.has_slots("slot-open")
+    watched.offers_ready_cards(41, 42)
+    watched.has_drafted(41, 42)
+    unseen = ResumeRecord("slot-open", (), 3, "tests failed", RESUME_PARKED, "tests failed")
+    changed = replace(unseen, checkpoint=str(watched.work / "checkpoint.json"), fingerprint="before the change")
+    write_resume_records(watched.state_dir / SLOT_RESUMES_FILE, {"41": unseen, "42": changed})
+    before = watched.snapshot()
+
+    watched.run("--status")
+
+    assert watched.snapshot() == before
+    held_row = {"pick_class": RESUME_PICK_CLASS, "reason": "resume parked; tests failed"}
+    assert json.loads(capsys.readouterr().out)["queue"] == [
+        {"entry_id": "41", **held_row},
+        {"entry_id": "42", **held_row},
     ]
 
 

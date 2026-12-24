@@ -33,12 +33,14 @@ from sandbox_executor.redaction import redact_agent_secrets
 HITS_FOUND_FIELD = "self_check_hits_found"
 HITS_REMAINING_FIELD = "self_check_hits_remaining"
 SECONDS_FIELD = "self_check_seconds"
+ERRORS_FIELD = "self_check_errors"
 PRINTED_HIT_LIMIT = 20
 INTENT_TEXT_FIELDS = ("goal", "description", "acceptance_criteria", "constraints")
 CONSTRAINTS_FIELD = "constraints"
 CHANGE_SET_STEP = "change set"
 NAMED_TEST_CHECK = "named test"
 CHANGED_VERDICT_CHECK = "changed verdict"
+UNRUN_TEST_FILE_CHECK = "unrun test file"
 SELF_CHECK_ERRORS = (OSError, RuntimeError, ValueError, subprocess.SubprocessError)
 
 REPAIR_PROMPT = (
@@ -47,7 +49,8 @@ REPAIR_PROMPT = (
     "the reported line with one the intent constraints allow. For a named test, add the test the intent names; "
     "leave the name alone when the intent does not mean it as a test. For a changed verdict, a test case of the plan "
     "tip no longer passes against your change: restore the behaviour, but keep a verdict change the intent asks for. "
-    "Do not commit, push, switch branches or edit the ledger."
+    "For an unrun test file, the self-check could not run it: run that test file yourself against your change and "
+    "fix what fails. Do not commit, push, switch branches or edit the ledger."
 )
 
 _ADDED_LINES_DIFF = [
@@ -55,7 +58,7 @@ _ADDED_LINES_DIFF = [
     *("--unified=0", "--inter-hunk-context=0", "--src-prefix=a/", "--dst-prefix=b/"),
 ]
 _UNTRACKED_LISTING = ["ls-files", "--others", "--exclude-standard", "-z"]
-_TEST_FILE_LISTING = ["ls-files", "--cached", "--others", "--exclude-standard", "-z"]
+_FILE_LISTING = ["ls-files", "--cached", "--others", "--exclude-standard", "-z"]
 _HEAD_BRANCH = ["rev-parse", "--abbrev-ref", "HEAD"]
 _HUNK_HEADER = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
 _INTENT_WORD = re.compile(r"[^\s`'\"(),;]+")
@@ -68,7 +71,7 @@ _SENTENCE_PUNCTUATION = ".:!?"
 @dataclass(frozen=True)
 class SelfCheckFindings:
     hits: tuple[SelfCheckHit, ...] = ()
-    bound_statements: tuple[str, ...] = ()
+    step_errors: int = 0
 
 
 def intent_texts(intent_data: Any) -> dict[str, list[str]]:
@@ -121,6 +124,24 @@ def unmatched_named_paths(paths: set[str], test_files: list[str]) -> set[str]:
     return {path for path in paths if not any(f"/{test_file}".endswith(f"/{path}") for test_file in test_files)}
 
 
+def bare_test_identifiers(texts: Iterable[str]) -> set[str]:
+    words = (word.rstrip(_SENTENCE_PUNCTUATION) for text in texts for word in _INTENT_WORD.findall(text))
+    names = (_PARAMETER_SUFFIX.sub("", word) for word in words)
+    return {name for name in names if _TEST_IDENTIFIER.fullmatch(name)}
+
+
+def words_used_in_code(repo_dir: str, code_files: Iterable[str], names: set[str]) -> set[str]:
+    if not names:
+        return set()
+    whole_word = re.compile(r"\b(" + "|".join(re.escape(name) for name in sorted(names)) + r")\b")
+    used: set[str] = set()
+    for code_file in code_files:
+        used.update(whole_word.findall(readable_text(repo_dir, code_file)))
+        if used == names:
+            break
+    return used
+
+
 def _undefined_test_functions(repo_dir: str, test_files: list[str], identifiers: set[str]) -> set[str]:
     undefined = set(identifiers)
     for test_file in test_files:
@@ -155,16 +176,20 @@ class _Inspection:
         return SelfCheckFindings(tuple(hits))
 
     def check_named_tests(self) -> SelfCheckFindings:
-        paths, identifiers = tests_named_in(text for field_texts in self.texts.values() for text in field_texts)
+        intent_text = [text for field_texts in self.texts.values() for text in field_texts]
+        paths, identifiers = tests_named_in(intent_text)
         if not paths and not identifiers:
             return SelfCheckFindings()
-        test_files = [
+        code_files = [
             path
-            for path in self.git(list(_TEST_FILE_LISTING)).split("\0")
-            if _is_test_module(path) and os.path.isfile(os.path.join(self.repo_dir, path))
+            for path in self.git(list(_FILE_LISTING)).split("\0")
+            if path.endswith(CODE_FILE_SUFFIX) and os.path.isfile(os.path.join(self.repo_dir, path))
         ]
+        test_files = [path for path in code_files if _is_test_module(path)]
         stems = {os.path.basename(test_file).removesuffix(CODE_FILE_SUFFIX) for test_file in test_files}
         undefined = _undefined_test_functions(self.repo_dir, test_files, identifiers - stems)
+        source_files = (path for path in code_files if not _is_test_module(path))
+        undefined -= words_used_in_code(self.repo_dir, source_files, undefined & bare_test_identifiers(intent_text))
         unmatched = unmatched_named_paths(paths, test_files) | undefined
         detail = "the intent names this test and no added or existing test matches it"
         return SelfCheckFindings(tuple(SelfCheckHit(NAMED_TEST_CHECK, name, detail) for name in unmatched))
@@ -172,8 +197,9 @@ class _Inspection:
     def check_changed_verdicts(self) -> SelfCheckFindings:
         report = changed_base_verdicts(self.repo_dir, self.plan_tip, self.change_set, self.git)
         detail = "this test case of the plan tip no longer passes against the change"
-        hits = tuple(SelfCheckHit(CHANGED_VERDICT_CHECK, case, detail) for case in report.changed_test_cases)
-        return SelfCheckFindings(hits, report.bound_statements)
+        changed = (SelfCheckHit(CHANGED_VERDICT_CHECK, case, detail) for case in report.changed_test_cases)
+        unrun = (SelfCheckHit(UNRUN_TEST_FILE_CHECK, path, reason) for path, reason in report.unrun_test_files)
+        return SelfCheckFindings((*changed, *unrun))
 
     def checks(self) -> tuple[tuple[str, Callable[[], SelfCheckFindings]], ...]:
         return (
@@ -191,16 +217,16 @@ def _warn(subject: str, error: BaseException) -> None:
 
 def collect_findings(run: Any) -> SelfCheckFindings:
     hits: set[SelfCheckHit] = set()
-    bound_statements: list[str] = []
+    step_errors = 0
     for check_name, check in _Inspection(run).checks():
         try:
             findings = check()
         except SELF_CHECK_ERRORS as error:
             _warn(f"step '{check_name}'", error)
+            step_errors += 1
             continue
         hits.update(findings.hits)
-        bound_statements.extend(findings.bound_statements)
-    return SelfCheckFindings(tuple(sorted(hits)), tuple(bound_statements))
+    return SelfCheckFindings(tuple(sorted(hits)), step_errors)
 
 
 def _run_one_repair_turn(run: Any, hits: tuple[SelfCheckHit, ...]) -> None:
@@ -219,11 +245,9 @@ def _run_one_repair_turn(run: Any, hits: tuple[SelfCheckHit, ...]) -> None:
 
 
 def _print_summary(found: SelfCheckFindings, remaining: SelfCheckFindings) -> None:
-    bound_statements = tuple(dict.fromkeys((*found.bound_statements, *remaining.bound_statements)))
-    if not found.hits and not bound_statements:
+    if not found.hits:
         return
-    counts = f"Self-check: {len(found.hits)} hit(s) found, {len(remaining.hits)} remaining"
-    print(redact_agent_secrets("; ".join((counts, *bound_statements))))
+    print(f"Self-check: {len(found.hits)} hit(s) found, {len(remaining.hits)} remaining")
     for hit in remaining.hits[:PRINTED_HIT_LIMIT]:
         print(redact_agent_secrets(hit.as_line()))
     if len(remaining.hits) > PRINTED_HIT_LIMIT:
@@ -239,4 +263,10 @@ def run_self_check(run: Any) -> dict[str, Any]:
         remaining = collect_findings(run)
     seconds = round(time.monotonic() - started, 1)
     _print_summary(found, remaining)
-    return {HITS_FOUND_FIELD: len(found.hits), HITS_REMAINING_FIELD: len(remaining.hits), SECONDS_FIELD: seconds}
+    step_errors = found.step_errors + (remaining.step_errors if remaining is not found else 0)
+    return {
+        HITS_FOUND_FIELD: len(found.hits),
+        HITS_REMAINING_FIELD: len(remaining.hits),
+        SECONDS_FIELD: seconds,
+        ERRORS_FIELD: step_errors,
+    }

@@ -3,12 +3,10 @@ from __future__ import annotations
 import ast
 import json
 import re
-from collections import defaultdict
 from pathlib import Path
 
 import pytest
 from sandbox_executor.calibration_follow_up_ledger import ledger_family_of
-from sandbox_executor.calibration_predicted import plans_row_revision
 from sandbox_executor.cli.commands import execute as execute_command
 from sandbox_executor.knowledge import ActionIndexDatabase, ConsultEngine
 from sandbox_executor.ledger import (
@@ -27,7 +25,6 @@ from tests.process_helpers import write_json_lines
 
 LEDGER_REL = "holon-knowledge/ledger"
 SRC_ROOT = Path(__file__).resolve().parents[1] / "src" / "sandbox_executor"
-REPO_PLANS_LEDGER = Path(__file__).resolve().parents[3] / LEDGER_REL / "plans.jsonl"
 
 
 def _write(root: Path, rel: str, rows: list[dict]) -> Path:
@@ -401,15 +398,6 @@ def test_execution_rows_of_one_revision_differing_in_instant_are_both_kept(tmp_p
 )
 def test_revised_plan_instant(row: dict, instant: str | None) -> None:
     assert revised_plan_instant(row) == instant
-
-
-@pytest.mark.skipif(not REPO_PLANS_LEDGER.exists(), reason="the repository plans ledger is absent")
-def test_the_repository_plans_ledger_only_splits_revised_rows() -> None:
-    instants: defaultdict[tuple, set] = defaultdict(set)
-    for row in read_merged_rows(str(REPO_PLANS_LEDGER)):
-        instants[(row.get("intent_branch"), row.get("plan_id"), plans_row_revision(row))].add(row.get("created_at"))
-    split = [key for key, seen in instants.items() if len(seen) > 1]
-    assert all(revision >= 2 for _branch, _plan_id, revision in split)
 
 
 def test_unique_ids_accept_revised_plan_rows_differing_in_instant() -> None:

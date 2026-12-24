@@ -2,16 +2,18 @@ from __future__ import annotations
 
 import functools
 import json
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
+from datetime import UTC, datetime
 from typing import Any
 
 from sandbox_executor.git import run_git
 from sandbox_executor.ledger.fragments import LEDGER_DIR_REL, iter_fragment_files, ledger_name_of, pending_rel_dir
-from sandbox_executor.ledger.order import merge_by_instant, to_utc_z
+from sandbox_executor.ledger.order import merge_by_instant, parse_created_at, to_utc_z
 
 Row = dict[str, Any]
 BadLineHandler = Callable[[int, Exception], None]
 GitRunner = Callable[..., Any]
+_EARLIEST = datetime.min.replace(tzinfo=UTC)
 
 _IDENTITY_KEYS: dict[str, tuple[str, ...]] = {
     "plans.jsonl": ("intent_branch", "plan_id", "ledger_revision"),
@@ -43,15 +45,20 @@ def parse_jsonl_rows(text: str, on_bad_line: BadLineHandler | None = None) -> li
     return rows
 
 
-def _revision(row: Row) -> int:
+def plans_row_revision(row: Mapping[str, Any]) -> int:
     try:
         return int(row.get("ledger_revision") or 1)
     except (TypeError, ValueError):
         return 1
 
 
+def plan_row_rank(indexed: tuple[int, Mapping[str, Any]]) -> tuple[int, datetime, int]:
+    index, row = indexed
+    return plans_row_revision(row), parse_created_at(row.get("created_at")) or _EARLIEST, index
+
+
 def revised_plan_instant(row: Row) -> str | None:
-    return to_utc_z(row.get("created_at")) if _revision(row) >= 2 else None
+    return to_utc_z(row.get("created_at")) if plans_row_revision(row) >= 2 else None
 
 
 def _plans_identity_extras(row: Row) -> dict[str, str]:

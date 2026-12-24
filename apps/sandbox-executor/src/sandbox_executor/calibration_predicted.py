@@ -3,12 +3,12 @@ from __future__ import annotations
 import logging
 import os
 import re
-from datetime import datetime
 from typing import Any, NamedTuple
 
 from sandbox_executor.calibration_ev import is_matching_record, parse_summary_records
-from sandbox_executor.calibration_outcome import latest_summary_row, summary_row_order_key
+from sandbox_executor.calibration_outcome import latest_summary_row
 from sandbox_executor.ledger import read_merged_text
+from sandbox_executor.ledger.merged import plan_row_rank, plans_row_revision
 from sandbox_executor.out_of_touch_set_evidence import CORRECTION_RECORDED_BY
 from sandbox_executor.plan_metric_fields import with_plan_metrics
 from sandbox_executor.plan_paths import is_row_of_plan, plan_file_candidates, recorded_plan_file, split_plan_branch
@@ -42,18 +42,6 @@ class PredictedMismatch(NamedTuple):
     other: float
 
 
-def plans_row_revision(row: dict[str, Any]) -> int:
-    try:
-        return int(row.get("ledger_revision") or 1)
-    except (TypeError, ValueError):
-        return 1
-
-
-def _plan_row_rank(item: tuple[int, dict[str, Any]]) -> tuple[int, datetime, int]:
-    index, row = item
-    return plans_row_revision(row), summary_row_order_key(row)[0], index
-
-
 def _rows_of_plan(rows: list[dict[str, Any]], plan_branch: str) -> list[tuple[int, dict[str, Any]]]:
     return [(index, row) for index, row in enumerate(rows) if is_row_of_plan(row, plan_branch)]
 
@@ -64,14 +52,14 @@ def select_metrics_row(rows: list[dict[str, Any]], plan_branch: str) -> dict[str
         for item in _rows_of_plan(rows, plan_branch)
         if item[1].get("correction_recorded_by") != CORRECTION_RECORDED_BY
     ]
-    return max(authored, key=_plan_row_rank)[1] if authored else None
+    return max(authored, key=plan_row_rank)[1] if authored else None
 
 
 def select_plans_row(rows: list[dict[str, Any]], plan_branch: str) -> dict[str, Any] | None:
     matching = _rows_of_plan(rows, plan_branch)
     if not matching:
         return None
-    _, current = max(matching, key=_plan_row_rank)
+    _, current = max(matching, key=plan_row_rank)
     return with_plan_metrics(current, select_metrics_row(rows, plan_branch))
 
 

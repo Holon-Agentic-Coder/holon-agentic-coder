@@ -519,3 +519,21 @@ def test_a_draft_for_a_card_not_asking_for_tests_keeps_the_previous_shape(tmp_pa
     previous_assumptions = issue_assumption_fields(named_files, [_PLAIN_CARD_CRITERION])
     assert {name: intent[name] for name in previous_assumptions} == previous_assumptions
     assert coverage == {_PLAIN_CARD_CRITERION: _PLAIN_CARD_CRITERION, **_COVERAGE_BESIDE_THE_CRITERIA}
+
+
+def test_a_draft_for_a_module_with_more_importing_tests_than_the_cap_states_the_rule_in_its_assumptions(
+    tmp_path: Path, repository: Path
+) -> None:
+    _write_files(repository, _RANKED_FILES)
+    run_git(["add", *_RANKED_FILES], cwd=str(repository))
+    intent_path, intent, _coverage = _drafted(tmp_path, repository, f"Tests cover {_RANKED}")
+    assert _RANKED in intent["scope"]
+    assert [entry for entry in intent["scope"] if entry in _IMPORTING_TESTS_IN_RANK_ORDER] == _FIRST_EIGHT_RANKED_TESTS
+    statements = [entry["statement"] for entry in intent["assumptions"]]
+    statements_about_ranked_tests = [statement for statement in statements if _RANKED_REASON in statement]
+    assert statements_about_ranked_tests == [
+        f"{test} is a file this change belongs in: {_CAPPED_RANKED_REASON}" for test in _FIRST_EIGHT_RANKED_TESTS
+    ]
+    assert assumption_violations(intent) == []
+    report = run_static_launch_check(intent_path, repository)
+    assert (report.ok, report.errors) == (True, ())

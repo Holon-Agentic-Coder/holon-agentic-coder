@@ -226,7 +226,7 @@ class TestStageBudgets:
     def test_a_github_rate_limit_wait_is_credited_to_the_running_stage(
         self, stage: FlowStage, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ):
-        from sandbox_executor.github_rate_limit_scope import stopped_while_waiting
+        from sandbox_executor.github_rate_limit_wait import stopped_while_waiting
 
         ctx = FlowContext(repo_dir=str(tmp_path), intent_data={"slug": "c", "goal": "C"}, dry_run=True)
         clock = SteppingClock(step=0.0)

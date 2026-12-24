@@ -14,11 +14,11 @@ from sandbox_executor.e2e_types import ZeroPRGuardViolationError
 from sandbox_executor.flow.context import FlowContext, FlowStage
 from sandbox_executor.flow.pipeline_stage_scope import _stage_scope
 from sandbox_executor.flow.review.iteration_attribution import _attributed_iteration
-from sandbox_executor.github_rate_limit_scope import watcher_wait_scope
 from sandbox_executor.github_rate_limit_wait import (
     PRIMARY_QUOTA_WINDOW_SECONDS,
     GitHubRateLimitWait,
     rate_limit_wait_bound,
+    watcher_wait_scope,
 )
 
 from tests.test_flow_e2e_harness import FakeE2EGhRunner

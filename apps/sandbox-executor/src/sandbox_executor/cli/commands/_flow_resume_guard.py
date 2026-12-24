@@ -20,7 +20,7 @@ from sandbox_executor.flow.review.approval_coverage import (
     SAME_HEAD,
     approval_covers,
 )
-from sandbox_executor.github_rate_limit_scope import watcher_wait_scope
+from sandbox_executor.github_rate_limit_wait import watcher_wait_scope
 
 logger = logging.getLogger(__name__)
 

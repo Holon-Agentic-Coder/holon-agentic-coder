@@ -25,8 +25,7 @@ from sandbox_executor.flow import FlowContext, FlowStage, StageResult, StageStat
 from sandbox_executor.flow.review.approval_coverage import SAME_FINGERPRINT, ApprovalCoverage
 from sandbox_executor.flow.review.approval_fingerprint import approval_fingerprint_of
 from sandbox_executor.flow.review.delta_review import decide_review_mode
-from sandbox_executor.github_rate_limit_scope import scope_wait_bound_seconds
-from sandbox_executor.github_rate_limit_wait import GitHubRateLimitWait, rate_limit_wait_bound
+from sandbox_executor.github_rate_limit_wait import GitHubRateLimitWait, rate_limit_wait_bound, scope_wait_bound_seconds
 
 from tests.test_github_rate_limit_wait import WallClock, quota_headers
 

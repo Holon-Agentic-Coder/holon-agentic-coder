@@ -280,8 +280,7 @@ def test_flow_github_package_has_zero_launcher_imports():
 
 
 _GITHUB_TOKEN_LEAF_IMPORTS = {
-    "sandbox_executor.github_rate_limit_wait": _GITHUB_TOKEN_FILE.with_name("github_rate_limit_wait.py"),
-    "sandbox_executor.github_rate_limit_scope": _GITHUB_TOKEN_FILE.with_name("github_rate_limit_scope.py"),
+    "sandbox_executor.github_rate_limit_wait": _GITHUB_TOKEN_FILE.with_name("github_rate_limit_wait.py")
 }
 
 
@@ -293,10 +292,11 @@ def _non_stdlib_imports(source_file: Path) -> list[str]:
 
 def test_github_token_is_acyclic_stdlib_leaf_module():
     leaf_prefixes = tuple(f"{leaf}." for leaf in _GITHUB_TOKEN_LEAF_IMPORTS)
-    for source_file in (_GITHUB_TOKEN_FILE, *_GITHUB_TOKEN_LEAF_IMPORTS.values()):
-        non_leaf = [
-            target
-            for target in _non_stdlib_imports(source_file)
-            if target not in _GITHUB_TOKEN_LEAF_IMPORTS and not target.startswith(leaf_prefixes)
-        ]
-        assert non_leaf == []
+    non_leaf = [
+        target
+        for target in _non_stdlib_imports(_GITHUB_TOKEN_FILE)
+        if target not in _GITHUB_TOKEN_LEAF_IMPORTS and not target.startswith(leaf_prefixes)
+    ]
+    assert non_leaf == []
+    for leaf_file in _GITHUB_TOKEN_LEAF_IMPORTS.values():
+        assert _non_stdlib_imports(leaf_file) == []

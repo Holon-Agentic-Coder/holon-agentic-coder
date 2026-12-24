@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import contextlib
 from collections.abc import Callable
 from typing import Any, NamedTuple
 
@@ -24,7 +23,7 @@ class _Timeline:
     def __init__(self) -> None:
         self.now = 0.0
         self._due: list[tuple[float, Callable[[], object]]] = []
-        self.open_waits = contextlib.ExitStack()
+        self.sleep: Callable[[float], None] = lambda seconds: self.advance_to(self.now + seconds)
 
     def __call__(self) -> float:
         return self.now
@@ -37,9 +36,6 @@ class _Timeline:
             self.now, fire = self._due.pop(0)
             fire()
         self.now = max(self.now, moment)
-
-    def sleep(self, seconds: float) -> None:
-        self.advance_to(self.now + seconds)
 
 
 def _rate_limit_wait_on_another_thread(timeline: _Timeline, timer: StageTimer, span: tuple[float, float]) -> None:

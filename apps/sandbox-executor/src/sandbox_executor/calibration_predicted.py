@@ -54,29 +54,24 @@ def _plan_row_rank(item: tuple[int, dict[str, Any]]) -> tuple[int, datetime, int
     return plans_row_revision(row), summary_row_order_key(row)[0], index
 
 
-def _newest_plan_row(
-    rows: list[dict[str, Any]], plan_branch: str, *, skip_review_widening: bool
-) -> dict[str, Any] | None:
-    matching = [
-        (index, row)
-        for index, row in enumerate(rows)
-        if is_row_of_plan(row, plan_branch)
-        and not (skip_review_widening and row.get("correction_recorded_by") == CORRECTION_RECORDED_BY)
-    ]
-    if not matching:
-        return None
-    _, selected = max(matching, key=_plan_row_rank)
-    return selected
+def _rows_of_plan(rows: list[dict[str, Any]], plan_branch: str) -> list[tuple[int, dict[str, Any]]]:
+    return [(index, row) for index, row in enumerate(rows) if is_row_of_plan(row, plan_branch)]
 
 
 def select_metrics_row(rows: list[dict[str, Any]], plan_branch: str) -> dict[str, Any] | None:
-    return _newest_plan_row(rows, plan_branch, skip_review_widening=True)
+    authored = [
+        item
+        for item in _rows_of_plan(rows, plan_branch)
+        if item[1].get("correction_recorded_by") != CORRECTION_RECORDED_BY
+    ]
+    return max(authored, key=_plan_row_rank)[1] if authored else None
 
 
 def select_plans_row(rows: list[dict[str, Any]], plan_branch: str) -> dict[str, Any] | None:
-    current = _newest_plan_row(rows, plan_branch, skip_review_widening=False)
-    if current is None:
+    matching = _rows_of_plan(rows, plan_branch)
+    if not matching:
         return None
+    _, current = max(matching, key=_plan_row_rank)
     return with_plan_metrics(current, select_metrics_row(rows, plan_branch))
 
 

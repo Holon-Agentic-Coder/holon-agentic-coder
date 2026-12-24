@@ -69,7 +69,7 @@ def _fetch_flow_branches(context: Any) -> str:
     return intent_prefix
 
 
-def _amendment_awaiting_replan(context: Any) -> InPlaceAmendment | None:
+def _amendment_awaiting_replan(context: Any, amended_intent: Mapping[str, Any]) -> InPlaceAmendment | None:
     recorded = recorded_in_place_amendment(context.intent_data)
     if recorded is None:
         return None
@@ -79,6 +79,13 @@ def _amendment_awaiting_replan(context: Any) -> InPlaceAmendment | None:
         return None
     if replan is None or replan.action != REVISE_IN_PLACE:
         return None
+    if narrowed := _narrowed_scope(context.intent_data, amended_intent):
+        raise CliRefusal(
+            f"Error: the in-place amendment of {', '.join(recorded.amended_fields)} still awaits its re-plan, and "
+            f"this amendment narrows the scope ({'; '.join(narrowed)}). It would be applied in place on the existing "
+            f"plan and execution branches, which cannot give up paths the earlier run was allowed to change. "
+            f"{_NOTHING_WRITTEN} Amend without narrowing the scope, or start a fresh flow."
+        )
     logger.info(
         "The in-place amendment of %s still awaits its re-plan, so this amendment is also recorded on plan "
         "branch '%s' and the resume stays at planning.",
@@ -94,7 +101,7 @@ def decide_in_place_amendment(
     replanning = [name for name in changed_fields if name not in SCOPE_ONLY_FIELDS]
     if not replanning:
         # why: the planner of a pending in-place amendment reads the intent on the plan branch, scope included
-        return _amendment_awaiting_replan(context)
+        return _amendment_awaiting_replan(context, amended_intent)
     # why: metadata of an earlier amendment no longer describes the pending one
     amended_intent.pop(AMENDMENT_IN_PLACE_KEY, None)
     if not is_amendable_in_place(context):

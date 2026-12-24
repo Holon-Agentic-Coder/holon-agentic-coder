@@ -328,6 +328,21 @@ def test_scope_only_amendment_awaiting_the_re_plan_reaches_the_plan_branch_and_s
     assert load_checkpoint(str(repos.checkpoint)).current_stage is FlowStage.PLAN
 
 
+def test_scope_only_amendment_awaiting_the_re_plan_that_narrows_the_scope_is_refused_before_any_write(
+    repos: InPlaceRepos,
+) -> None:
+    repos.amend(_amended(goal=_AMENDED_GOAL))
+    written_before = repos.written_state()
+
+    with pytest.raises(CliRefusal) as refusal:
+        repos.amend(_amended(goal=_AMENDED_GOAL, scope=["src/app.py"]))
+
+    assert "amendment of goal still awaits its re-plan" in refusal.value.message
+    assert "scope removes src/handler.py" in refusal.value.message
+    assert "Nothing was written" in refusal.value.message
+    assert repos.written_state() == written_before
+
+
 def test_scope_only_amendment_after_the_re_plan_leaves_the_plan_branch(repos: InPlaceRepos) -> None:
     repos.amend(_amended(goal=_AMENDED_GOAL))
     checked_git(repos.host, "checkout", "-q", _PLAN_BRANCH)

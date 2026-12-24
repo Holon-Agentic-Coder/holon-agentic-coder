@@ -50,6 +50,7 @@ PERMITTING_SENTENCES = [
     "Do not modify existing comments",
     "Do not alter the environment handling",
     "Never move, rename or reformat the sleep helper",
+    "Do not read files from the test environment",
 ]
 
 
@@ -150,6 +151,15 @@ def test_broad_class_added_on_its_own_line_of_a_handler_tuple_is_reported(repo: 
     repo.write(SOURCE_FILE, _guarded_source("        ValueError,\n        Exception,\n"))
 
     assert _construct_hits(repo, "Never catch Exception") == [(f"{SOURCE_FILE}:10", HANDLER_DETAIL)]
+
+
+def test_broad_class_added_after_an_unchanged_broad_class_of_a_handler_tuple_is_reported(repo: PlanTipRepo) -> None:
+    repo.write(SOURCE_FILE, _guarded_source("        Exception,\n"))
+    repo.commit_as_plan_tip()
+    repo.write(SOURCE_FILE, _guarded_source("        Exception,\n        BaseException,\n"))
+    base_detail = f"{constructs.BROAD_HANDLER} `{' '.join(('except', 'BaseException'))}`"
+
+    assert _construct_hits(repo, "Never catch Exception") == [(f"{SOURCE_FILE}:10", base_detail)]
 
 
 def test_construct_on_an_unchanged_line_is_not_reported(repo: PlanTipRepo) -> None:

@@ -21,6 +21,7 @@ PROTECTIVE_VERBS = frozenset(
 PERMIT_CUES = frozenset({"may", "allow", "allows", "allowed", "permit", "permits", "permitted"})
 INFINITIVE_MARKER = "to"
 TYPOGRAPHIC_APOSTROPHE = chr(0x2019)
+CONTEXT_WINDOW = 3
 
 _SENTENCE_BREAK = re.compile(r"[.;:!?\n]+")
 _CLAUSE_BREAK = re.compile(r",|\b(?:but|unless|except|while|although|whereas)\b")
@@ -59,13 +60,19 @@ def banned_words(words: list[str]) -> list[str]:
     return words if permits else words[negations[0] + 1 :]
 
 
-def _holds_phrase(words: list[str], phrase: str) -> bool:
+def _phrase_starts(words: list[str], phrase: str) -> list[int]:
     parts = phrase.split()
-    return any(words[start : start + len(parts)] == parts for start in range(len(words) - len(parts) + 1))
+    return [start for start in range(len(words) - len(parts) + 1) if words[start : start + len(parts)] == parts]
 
 
-def _context_holds(words: list[str], required_context: frozenset[str] | None) -> bool:
-    return required_context is None or not required_context.isdisjoint(words)
+def _context_holds(words: list[str], subject: str, required_context: frozenset[str] | None) -> bool:
+    if required_context is None:
+        return True
+    # why: a context word bound to the subject keeps "read files from the test environment" from naming env reads.
+    return any(
+        not required_context.isdisjoint(words[max(start - CONTEXT_WINDOW, 0) : start + CONTEXT_WINDOW + 1])
+        for start in _phrase_starts(words, subject)
+    )
 
 
 def negated_subject_classes(
@@ -77,6 +84,6 @@ def negated_subject_classes(
         classes.update(
             subject_class
             for subject, subject_class in subject_classes.items()
-            if _holds_phrase(banned, subject) and _context_holds(words, subject_contexts.get(subject))
+            if _phrase_starts(banned, subject) and _context_holds(words, subject, subject_contexts.get(subject))
         )
     return classes

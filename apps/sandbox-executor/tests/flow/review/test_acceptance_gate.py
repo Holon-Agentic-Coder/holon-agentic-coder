@@ -352,6 +352,10 @@ def test_a_pass_that_is_not_a_strict_complete_suite_pass_keeps_the_complete_suit
             "- uv run pytest tests/b/test_two.py after fixing tests/a/test_one.py again: 12 passed.\n",
             id="unquoted-command-then-prose-path",
         ),
+        pytest.param(
+            "- uv run pytest tests/b/test_two.py: 12 passed, tests/a/test_one.py untouched.\n",
+            id="unquoted-command-colon-then-prose-path",
+        ),
     ],
 )
 def test_a_filtered_or_mixed_targeted_pass_clears_nothing(later):

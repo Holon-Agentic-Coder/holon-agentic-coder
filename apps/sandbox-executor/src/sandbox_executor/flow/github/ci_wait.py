@@ -9,6 +9,7 @@ from typing import Any
 from sandbox_executor.flow.constants import CI_REGISTRATION_POLL_SECONDS
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.github.ci_wait_timing import _slowest_suffix, _TimingLookup
+from sandbox_executor.github_rate_limit_scope import marking_running_ci_wait
 
 CI_WAIT_POLL_CEILING_SECONDS = 15.0
 _PENDING_BUCKET = "pending"
@@ -223,4 +224,5 @@ def settle_pending_ci(
         return ci_status, None
     # why: only the review gate grants it; the fixed-run settle derives its policy from the review policy
     review_policy = replace(policy, queued_allowance_seconds=policy.budget_seconds)
-    return wait_for_pending_ci(context, probe, ci_status, review_policy)
+    with marking_running_ci_wait():
+        return wait_for_pending_ci(context, probe, ci_status, review_policy)

@@ -89,6 +89,16 @@ def _outside_tests(path: str) -> bool:
     return TESTS_PATH_SEGMENT not in path.split("/")
 
 
+def _source_and_plan_tip_tests(
+    outside_tests: set[str], test_named: list[str], worktree: str, plan_tip: str, git: GitRunner
+) -> tuple[set[str], tuple[str, ...]]:
+    at_plan_tip = set(git([*_PLAN_TIP_LISTING, plan_tip, "--", *test_named]).split("\0")) if test_named else set()
+    # why: a test-named module outside a tests directory is source unless its plan tip, or worktree if new, has a test.
+    named_outside_tests = outside_tests.intersection(test_named)
+    source = outside_tests - _defining_a_test_function(named_outside_tests, at_plan_tip, worktree, plan_tip, git)
+    return source, tuple(path for path in test_named if path in at_plan_tip and path not in source)
+
+
 def changed_source_and_tests(
     worktree: str, change_set: Iterable[str], plan_tip: str, git: GitRunner
 ) -> ChangeSelection:
@@ -99,13 +109,9 @@ def changed_source_and_tests(
     outside_tests = {path for path in changed if _outside_tests(path)}
     if not outside_tests and not named_sources:
         return ChangeSelection()
-    at_plan_tip = set(git([*_PLAN_TIP_LISTING, plan_tip, "--", *test_named]).split("\0")) if test_named else set()
-    # why: a test-named module outside a tests directory is source unless its plan tip, or worktree if new, has a test.
-    named_outside_tests = outside_tests.intersection(test_named)
-    source = outside_tests - _defining_a_test_function(named_outside_tests, at_plan_tip, worktree, plan_tip, git)
+    source, changed_tests = _source_and_plan_tip_tests(outside_tests, test_named, worktree, plan_tip, git)
     if not source and not named_sources:
         return ChangeSelection()
-    changed_tests = tuple(path for path in test_named if path in at_plan_tip and path not in source)
     return ChangeSelection(tuple(sorted(source)), changed_tests, named_sources)
 
 

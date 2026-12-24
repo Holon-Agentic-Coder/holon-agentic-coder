@@ -55,12 +55,15 @@ PHRASE_TOKEN_CLASSES: dict[str, str] = {
     "catch-all except": BROAD_HANDLER,
     "no exception handler": BROAD_HANDLER,
     "through a shell": SHELL_EXECUTION,
-    "comments except": COMMENT,
-    "no comments": COMMENT,
-    "explanatory comments": COMMENT,
-    "docstrings or comments": COMMENT,
-    "only allowed comment": COMMENT,
 }
+
+COMMENT_PHRASES: tuple[str, ...] = (
+    "comments except",
+    "no comments",
+    "explanatory comments",
+    "docstrings or comments",
+    "only allowed comment",
+)
 
 _DOCSTRING_OWNERS = (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)
 
@@ -113,9 +116,12 @@ FORBIDDEN_TOKENS: tuple[ForbiddenToken, ...] = (
 
 def phrase_selected_classes(constraints: Iterable[str]) -> set[str]:
     folded = [constraint.casefold() for constraint in constraints]
-    return {
+    classes = {
         token_class for phrase, token_class in PHRASE_TOKEN_CLASSES.items() if any(phrase in text for text in folded)
     }
+    if any(phrase in text for phrase in COMMENT_PHRASES for text in folded):
+        classes.add(COMMENT)
+    return classes
 
 
 def selected_constructs(constraints: Iterable[str]) -> SelectedConstructs:

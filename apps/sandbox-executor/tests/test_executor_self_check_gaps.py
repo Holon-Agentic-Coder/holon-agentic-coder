@@ -33,9 +33,7 @@ NO_DOCSTRINGS = ["Code is self-explaining: no docstrings and no comments."]
 PASSING_AT_PLAN_TIP = RerunResult(passed=True)
 SLEEPING_TOKEN = next(token for token in constructs.FORBIDDEN_TOKENS if token.token_class == constructs.SLEEPING_CALL)
 TOKEN_PHRASES = [
-    phrase
-    for phrase, token_class in constructs.PHRASE_TOKEN_CLASSES.items()
-    if token_class not in {constructs.DOCSTRING, constructs.COMMENT}
+    phrase for phrase, token_class in constructs.PHRASE_TOKEN_CLASSES.items() if token_class != constructs.DOCSTRING
 ]
 CHANGED_TEST_FILES = [f"tests/test_rules_{letter}.py" for letter in "edcba"]
 ACCEPTS_FAILED = f"FAILED {ACCEPTS_CASE} - AssertionError: assert False\n"
@@ -438,15 +436,12 @@ def test_clean_run_counts_no_error_and_starts_no_turn(repo: PlanTipRepo, repair_
     assert repair_turn.prompts == []
 
 
-def _sample_of(token_class: str) -> str:
-    return next(token.sample for token in constructs.FORBIDDEN_TOKENS if token.token_class == token_class)
-
-
-ENVIRONMENT_SAMPLE = _sample_of(constructs.ENVIRONMENT_READ)
-HANDLER_SAMPLE = _sample_of(constructs.BROAD_HANDLER)
-SHELL_SAMPLE = _sample_of(constructs.SHELL_EXECUTION)
-SUPPRESSION_SAMPLE = _sample_of(constructs.SUPPRESSION_MARKER)
-SLEEPING_SAMPLE = _sample_of(constructs.SLEEPING_CALL)
+SAMPLE_BY_CLASS = {token.token_class: token.sample for token in reversed(constructs.FORBIDDEN_TOKENS)}
+ENVIRONMENT_SAMPLE = SAMPLE_BY_CLASS[constructs.ENVIRONMENT_READ]
+HANDLER_SAMPLE = SAMPLE_BY_CLASS[constructs.BROAD_HANDLER]
+SHELL_SAMPLE = SAMPLE_BY_CLASS[constructs.SHELL_EXECUTION]
+SUPPRESSION_SAMPLE = SAMPLE_BY_CLASS[constructs.SUPPRESSION_MARKER]
+SLEEPING_SAMPLE = SAMPLE_BY_CLASS[constructs.SLEEPING_CALL]
 EXPLAINING_LINE = "VALUE = 1  " + "# explains the value"
 WHY_LINE = constructs.WHY_COMMENT_PREFIX + " the runner needs the flag."
 INTERPRETER_LINE = constructs.INTERPRETER_PREFIX + "/bin/sh"
@@ -455,9 +450,7 @@ SHELL_SCRIPT = "scripts/run.sh"
 YAML_FILE = "config/flow.yaml"
 SCOPE_ONLY = "Edit only files in scope."
 NO_COMMENTS = "No comments."
-COMMENT_PHRASES = [
-    phrase for phrase, token_class in constructs.PHRASE_TOKEN_CLASSES.items() if token_class == constructs.COMMENT
-]
+COMMENT_PHRASES = list(constructs.COMMENT_PHRASES)
 
 CONSTRUCT_CASES = [
     ("Add no direct environment read.", PYTHON_SAMPLE, (ENVIRONMENT_SAMPLE,), [(1, constructs.ENVIRONMENT_READ)]),
@@ -624,15 +617,13 @@ def script_repo(repo: PlanTipRepo) -> PlanTipRepo:
     return repo
 
 
-def _script_verdicts(repo: PlanTipRepo, change_set: list[str], session: Any) -> base_tests.BaseVerdictReport:
-    return base_tests.changed_base_verdicts(str(repo.root), repo.plan_tip, change_set, repo.git, session)
-
-
 def test_shell_rule_narrowed_with_no_test_edit_lists_the_case_of_the_test_naming_it(script_repo: PlanTipRepo) -> None:
     script_repo.replace(CHECK_SCRIPT, '-n "$1"', '"$1" = strict')
     session = SessionFake(1, f"FAILED {SCRIPT_CASE} - AssertionError: assert False\n")
 
-    report = _script_verdicts(script_repo, [CHECK_SCRIPT], session)
+    report = base_tests.changed_base_verdicts(
+        str(script_repo.root), script_repo.plan_tip, [CHECK_SCRIPT], script_repo.git, session
+    )
 
     assert report == base_tests.BaseVerdictReport(changed_test_cases=(SCRIPT_CASE,))
     assert session.argument_lists[0] == rerun_ids_command((SCRIPT_TEST,))
@@ -643,7 +634,12 @@ def test_changed_shell_file_with_an_edited_test_runs_the_plan_tip_copy_of_that_t
     script_repo.replace(SCRIPT_TEST, "endswith('.sh')", "endswith('check_rule.sh')")
     session = SessionFake()
 
-    assert _script_verdicts(script_repo, [CHECK_SCRIPT, SCRIPT_TEST], session) == base_tests.BaseVerdictReport()
+    assert (
+        base_tests.changed_base_verdicts(
+            str(script_repo.root), script_repo.plan_tip, [CHECK_SCRIPT, SCRIPT_TEST], script_repo.git, session
+        )
+        == base_tests.BaseVerdictReport()
+    )
     assert session.argument_lists == [rerun_ids_command((f"tests/{base_tests.base_copy_name(SCRIPT_TEST)}",))]
     assert session.copy_contents == [SCRIPT_TEST_TEXT]
 

@@ -118,8 +118,7 @@ def test_named_forbidden_token_in_an_added_line_is_reported_with_file_and_line(
     findings = self_check.collect_findings(repo.execution(constraints=_naming(token)))
 
     location, detail = f"{SOURCE_FILE}:{line_number}", f"{token.token_class} `{token.literal}`"
-    located_hits = [hit for hit in findings.hits if hit.location.startswith(f"{SOURCE_FILE}:")]
-    assert located_hits == [self_check.SelfCheckHit(self_check.FORBIDDEN_CONSTRUCT_CHECK, location, detail)]
+    assert findings.hits == (self_check.SelfCheckHit(self_check.FORBIDDEN_CONSTRUCT_CHECK, location, detail),)
 
 
 def _token_named_by_no_constraint(repo: PlanTipRepo) -> list[str]:

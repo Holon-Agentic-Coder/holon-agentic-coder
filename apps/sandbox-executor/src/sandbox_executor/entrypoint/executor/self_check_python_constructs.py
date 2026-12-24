@@ -104,6 +104,16 @@ def tree_construct_hits(
     ]
 
 
+def _unparsed_file_hits(
+    path: str, tokens: list[ForbiddenToken], file_lines: list[AddedLine], error_line: int | None
+) -> list[SelfCheckHit]:
+    hits = forbidden_construct_hits(tokens, file_lines)
+    # why: a parse error on a line the token check reported is that construct itself, so nothing is left unchecked.
+    if f"{path}:{error_line}" in {hit.location for hit in hits}:
+        return hits
+    return [*hits, SelfCheckHit(FORBIDDEN_CONSTRUCT_CHECK, path, UNCHECKED_DETAIL)]
+
+
 def python_file_hits(
     repo_dir: str, path: str, tokens: list[ForbiddenToken], file_lines: list[AddedLine]
 ) -> list[SelfCheckHit]:
@@ -112,12 +122,9 @@ def python_file_hits(
         return forbidden_construct_hits(tokens, file_lines)
     try:
         tree = ast.parse(readable_text(repo_dir, path))
-    except (SyntaxError, ValueError):
+    except (SyntaxError, ValueError) as error:
         # why: a file that does not parse keeps the line-token check and is reported, so a miss is never silent.
-        return [
-            *forbidden_construct_hits(tokens, file_lines),
-            SelfCheckHit(FORBIDDEN_CONSTRUCT_CHECK, path, UNCHECKED_DETAIL),
-        ]
+        return _unparsed_file_hits(path, tokens, file_lines, getattr(error, "lineno", None))
     line_tokens = [token for token in tokens if token.token_class not in TREE_CLASSES]
     added_numbers = {number for _path, number, _text in file_lines}
     return [

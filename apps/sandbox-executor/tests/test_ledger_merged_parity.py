@@ -10,6 +10,7 @@ from sandbox_executor.calibration_execution_owner import unique_plan_branch_of_e
 from sandbox_executor.calibration_predicted import execution_predicted_metrics, select_plans_row
 from sandbox_executor.entrypoint.execution_args import _read_intent_row, _read_plan_row
 from sandbox_executor.entrypoint.plan_id_unique import _ledger_plan_ids
+from sandbox_executor.flow.git_refs import _latest_execution_summary
 from sandbox_executor.ledger import query_ledger, read_merged_rows, read_merged_text, validate_stage_ledger
 from sandbox_executor.ledger.fragments import LEDGER_NAMES, root_intent_id
 
@@ -22,6 +23,14 @@ ROWS: dict[str, list[dict[str, Any]]] = {
     "intents.jsonl": [
         {"branch": "I-1-a/_", "intent_id": "I-1-a", "goal": "a", "created_at": "2026-11-25T08:00:00Z"},
         {"branch": "I-2-b/_", "intent_id": "I-2-b", "goal": "b", "created_at": "2026-11-25T08:30:00+00:00"},
+        {
+            "branch": "I-2-b/_",
+            "intent_id": "I-2-b",
+            "goal": "b amended",
+            "status": "amended",
+            "ledger_revision": 2,
+            "created_at": "2026-11-25T14:30:00Z",
+        },
     ],
     "plans.jsonl": [
         {"intent_branch": "I-1-a/_", "plan_id": "P-10-a", "ev_pred": 1.0, "created_at": "2026-11-25T09:00:00Z"},
@@ -86,6 +95,7 @@ def _lay_out(repo: Path, form: str) -> None:
 def _answers(repo: Path) -> dict[str, Any]:
     ledger = repo / LEDGER_REL
     plans = read_merged_rows(str(ledger / "plans.jsonl"))
+    executions = read_merged_rows(str(ledger / "executions.jsonl"))
     validate_stage_ledger(str(repo), "plan")
     validate_stage_ledger(str(repo), "execute")
     return {
@@ -95,6 +105,7 @@ def _answers(repo: Path) -> dict[str, Any]:
         "predicted_a": execution_predicted_metrics(str(ledger / "executions.jsonl"), "E-100-a", PLAN_A),
         "admission_plan_row": _read_plan_row(str(repo), PLAN_A),
         "admission_intent_row": _read_intent_row(str(repo), "I-2-b/_"),
+        "latest_summary_a": _latest_execution_summary(executions, "E-100-a", PLAN_A),
         "taken_plan_ids": _ledger_plan_ids(str(repo)),
         "actions": query_ledger(str(ledger / "executions.jsonl"), entry_type="action"),
     }
@@ -108,6 +119,8 @@ def test_calibration_and_admission_are_identical_in_every_form(tmp_path: Path, f
     assert expected["plans_row_a"]["ev_pred"] == 3.0
     assert expected["predicted_a"] == {"ev": 9.5}
     assert expected["owner"] == PLAN_B
+    assert expected["admission_intent_row"]["goal"] == "b amended"
+    assert expected["latest_summary_a"]["predicted_metrics"] == {"ev": 9.5}
     assert expected["taken_plan_ids"] == {"P-10-a", "P-11-a", "P-20-b"}
     assert _answers(tmp_path / form) == expected
     for name in LEDGER_NAMES:

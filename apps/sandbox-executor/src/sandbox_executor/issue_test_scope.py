@@ -27,8 +27,25 @@ _TEST_CHANGE_BANS = (
     "tests stay unchanged",
     "do not change tests",
     "without changing tests",
+    "don't change tests",
+    "do not change the tests",
+    "don't change the tests",
+    "never change tests",
+    "no test changes",
+    "no test file changes",
+    "no tests changed",
+    "tests are not changed",
+    "no test file is changed",
+    "no test files are changed",
+    "no tests are changed",
+    "tests do not change",
+    "tests remain unchanged",
 )
-_ANY_TEST_CHANGE_BAN = "|".join(r"\s+".join(ban.split()) for ban in _TEST_CHANGE_BANS)
+# why: an apostrophe is typed straight or curly, and either one writes the same ban
+_EITHER_APOSTROPHE = "['\u2019]"
+_ANY_TEST_CHANGE_BAN = "|".join(
+    r"\s+".join(re.escape(word).replace("'", _EITHER_APOSTROPHE) for word in ban.split()) for ban in _TEST_CHANGE_BANS
+)
 # why: a ban on test changes holds a tests word and asks for no test file; the set is closed, so no negation is guessed
 # why: a phrasing that runs into a path or a longer word is part of that name and bans nothing
 _TEST_CHANGE_BAN = re.compile(rf"(?<![\w./\\-])(?:{_ANY_TEST_CHANGE_BAN})(?![\w/\\-]|\.\w)", re.IGNORECASE)

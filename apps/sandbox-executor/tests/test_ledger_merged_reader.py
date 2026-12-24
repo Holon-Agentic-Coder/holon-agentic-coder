@@ -413,7 +413,13 @@ def test_the_repository_plans_ledger_only_splits_revised_rows() -> None:
 
 
 def test_unique_ids_accept_revised_plan_rows_differing_in_instant() -> None:
-    validate_ledger_unique_ids(_defect_rows())
+    rows = _defect_rows()
+    validate_ledger_unique_ids(rows)
+    assert [revised_plan_instant(row) for row in rows] == [
+        None,
+        "2026-12-24T00:20:00.000000Z",
+        "2026-12-24T03:20:00.000000Z",
+    ]
 
 
 @pytest.mark.parametrize(

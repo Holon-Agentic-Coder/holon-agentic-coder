@@ -322,8 +322,10 @@ def _revision_rows() -> list[str]:
     ]
 
 
-def _promote_plans(root: Path) -> None:
-    apply_promotion(PromotionPlan((plan_ledger(str(root / LEDGER_REL / "plans.jsonl")),)))
+def _promote_plans(root: Path) -> bytes:
+    canonical = root / LEDGER_REL / "plans.jsonl"
+    apply_promotion(PromotionPlan((plan_ledger(str(canonical)),)))
+    return canonical.read_bytes()
 
 
 def _seed_plans_canonical(root: Path, lines: list[str]) -> Path:
@@ -346,12 +348,10 @@ def test_promotion_keeps_both_revised_rows_differing_in_instant(tmp_path: Path) 
 
 def test_promoting_revised_rows_again_changes_nothing(tmp_path: Path) -> None:
     original, widening, amended = _revision_rows()
-    canonical = _seed_plans_canonical(tmp_path, [original])
+    _seed_plans_canonical(tmp_path, [original])
     _write_fragment(tmp_path, "plans", "I-7-amend", [widening, amended])
-    _promote_plans(tmp_path)
-    promoted = canonical.read_bytes()
-    _promote_plans(tmp_path)
-    assert canonical.read_bytes() == promoted
+    promoted = _promote_plans(tmp_path)
+    assert _promote_plans(tmp_path) == promoted
 
 
 def test_promotion_adds_only_the_amended_row_beside_a_canonical_widening(tmp_path: Path) -> None:

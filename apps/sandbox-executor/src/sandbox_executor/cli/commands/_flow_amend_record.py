@@ -25,6 +25,7 @@ from sandbox_executor.git import run_git
 from sandbox_executor.intent_refresh import listed_expansion_path
 from sandbox_executor.ledger import LedgerRewriteError, read_merged_rows_at_ref
 from sandbox_executor.ledger.fragments import LEDGER_DIR_REL, pending_rel_dir
+from sandbox_executor.ledger.order import utc_now_z
 from sandbox_executor.redaction import redact_agent_secrets
 from sandbox_executor.ref_names import INTENT_SUFFIX, from_branch_ref
 
@@ -89,32 +90,84 @@ def _is_same_amendment(recorded: Mapping[str, Any], row: Mapping[str, Any]) -> b
     }
 
 
+def _failure_cause(exc: BaseException) -> str:
+    return redact_agent_secrets(str(exc)) or type(exc).__name__
+
+
 def _unpushable_tip_failure(context: Any, branch: str) -> str | None:
     try:
         refusal = _unpushed_tip_refusal(context, branch)
     except _RECORD_FAILURES as exc:
-        return redact_agent_secrets(str(exc)) or type(exc).__name__
+        return _failure_cause(exc)
     return f"{_AHEAD_OF_ORIGIN}{refusal}" if refusal else None
 
 
-def _append_failure(context: Any, branch: str, row: Mapping[str, Any]) -> str | None:
+def _kept_intent_rows(context: Any, branch: str, row: Mapping[str, Any]) -> list[dict[str, Any]]:
     intent_names = {row["branch"], context.intent_branch}
+    origin_rows = read_merged_rows_at_ref(context.target_worktree, f"{ORIGIN_REF_PREFIX}{branch}", _INTENT_LEDGER)
+    return [origin_row for origin_row in origin_rows if origin_row.get("branch") in intent_names]
+
+
+def _recorded_intent_rows(
+    context: Any, branches: Sequence[str], row: Mapping[str, Any]
+) -> dict[str, list[dict[str, Any]]]:
+    recorded_by_branch: dict[str, list[dict[str, Any]]] = {}
+    for branch in branches:
+        try:
+            recorded_by_branch[branch] = _kept_intent_rows(context, branch, row)
+        except _RECORD_FAILURES as exc:
+            raise _record_refusal(branch, _failure_cause(exc), []) from exc
+    return recorded_by_branch
+
+
+def _is_newest_same_amendment(recorded: Sequence[Mapping[str, Any]], row: Mapping[str, Any]) -> bool:
+    return bool(recorded) and _is_same_amendment(recorded[-1], row)
+
+
+def _numbered_amendment(
+    row: Mapping[str, Any], recorded_by_branch: Mapping[str, Sequence[Mapping[str, Any]]]
+) -> dict[str, Any]:
+    for recorded in recorded_by_branch.values():
+        if _is_newest_same_amendment(recorded, row):
+            return dict(recorded[-1])
+    kept_rows = [kept for recorded in recorded_by_branch.values() for kept in recorded]
+    highest = max(map(_parse_ledger_revision, kept_rows), default=DEFAULT_LEDGER_REVISION)
+    # why: the merged ledger reader drops a row whose branch and revision equal an earlier row's.
+    return {**row, "ledger_revision": highest + 1, "created_at": utc_now_z()}
+
+
+def _revision_taken_by_other_row(
+    numbered: Mapping[str, Any], recorded_by_branch: Mapping[str, Sequence[Mapping[str, Any]]]
+) -> str | None:
+    revision = _parse_ledger_revision(numbered)
+    for branch, recorded in recorded_by_branch.items():
+        if any(_parse_ledger_revision(kept) == revision and not _is_same_amendment(kept, numbered) for kept in recorded):
+            return branch
+    return None
+
+
+def _revision_taken_cause(numbered: Mapping[str, Any]) -> str:
+    return (
+        f"ledger revision {_parse_ledger_revision(numbered)} of '{numbered['branch']}' is already held there by a "
+        "different intent row, so the merged ledger reader would drop the amendment row"
+    )
+
+
+def _append_failure(context: Any, branch: str, numbered: dict[str, Any]) -> str | None:
     try:
         # why: the row is appended on the origin head, so a local tip holding unpushed ledger commits would diverge.
         if push_error := _push_ledger_only_tip_error(context, branch):
             return f"{_AHEAD_OF_ORIGIN}its ledger commits could not be pushed: {push_error}"
-        origin_rows = read_merged_rows_at_ref(context.target_worktree, f"{ORIGIN_REF_PREFIX}{branch}", _INTENT_LEDGER)
-        recorded = [origin_row for origin_row in origin_rows if origin_row.get("branch") in intent_names]
-        if recorded and _is_same_amendment(recorded[-1], row):
+        recorded = _kept_intent_rows(context, branch, numbered)
+        if _is_newest_same_amendment(recorded, numbered):
             logger.info("Branch '%s' already holds the intent amendment row; nothing appended.", branch)
             return None
-        newest_revision = max(map(_parse_ledger_revision, recorded), default=DEFAULT_LEDGER_REVISION)
-        # why: the merged ledger reader drops a row whose branch and revision equal an earlier row's.
-        numbered = {**row, "ledger_revision": newest_revision + 1}
-        message = f"intent: record amendment row for {row['branch']}"
+        if _revision_taken_by_other_row(numbered, {branch: recorded}) is not None:
+            return _revision_taken_cause(numbered)
+        message = f"intent: record amendment row for {numbered['branch']}"
         return _append_ledger_row(context, branch, _INTENT_LEDGER, numbered, message)
     except _RECORD_FAILURES as exc:
-        return redact_agent_secrets(str(exc)) or type(exc).__name__
+        return _failure_cause(exc)
 
 
 def _record_refusal(branch: str, cause: str, recorded_on: Sequence[str]) -> CliRefusal:
@@ -151,7 +204,7 @@ def _fetch_failure(repo_dir: str, intent_prefix: str) -> str | None:
     try:
         return _fetch_refspecs_error(repo_dir, [_branch_prefix_refspec(intent_prefix)])
     except _RECORD_FAILURES as exc:
-        return redact_agent_secrets(str(exc)) or type(exc).__name__
+        return _failure_cause(exc)
 
 
 def _uncommitted_ledger_paths(repo_dir: str) -> list[str]:
@@ -197,8 +250,12 @@ def record_amendment_row(context: Any, row: Mapping[str, Any]) -> None:
     for branch in branches:
         if (unpushable := _unpushable_tip_failure(context, branch)) is not None:
             raise _record_refusal(branch, unpushable, recorded_on)
+    recorded_by_branch = _recorded_intent_rows(context, branches, row)
+    numbered = _numbered_amendment(row, recorded_by_branch)
+    if (taken_on := _revision_taken_by_other_row(numbered, recorded_by_branch)) is not None:
+        raise _record_refusal(taken_on, _revision_taken_cause(numbered), recorded_on)
     for branch in branches:
-        if (failure := _append_failure(context, branch, row)) is not None:
+        if (failure := _append_failure(context, branch, numbered)) is not None:
             raise _record_refusal(branch, failure, recorded_on)
         _refuse_unsynced_local_branch(context, branch)
         recorded_on.append(branch)

@@ -289,13 +289,14 @@ def test_same_head_rerun_is_idempotent_with_no_redundant_mutations(
     assert body_after_the_first_run.count("## Pull request") == 1
     assert body_after_the_first_run.endswith(issue_body.partition("- [ ]")[2])
     assert ("written by hand" in body_after_the_first_run) is ("written by hand" in issue_body)
+    pr_body_after_the_first_run = gh.pr_body
     gh.calls.clear()
 
     assert apply_terminal_gate(ctx, 0, {}) == 0
     assert gh.issue_body == body_after_the_first_run
     assert "issue edit" not in gh.subcommands()
     assert "issue comment" not in gh.subcommands()
-    assert "pr edit" not in gh.subcommands()
+    assert gh.pr_body == pr_body_after_the_first_run
     assert not any(call[1] == "api" for call in gh.calls)
 
 
@@ -403,7 +404,7 @@ def test_symbol_box_verification_present_missing_and_diff_unavailable(
     assert state["acceptance_verification"]["boxes"][0]["reason"] == "pr_diff_unavailable"
     assert gh_fail.pr_comments == []
     assert state["acceptance_verification"]["unmet_boxes"] == []
-    assert gh_fail.pr_body == "Summary\n\nCloses #1502\n"
+    assert gh_fail.pr_body == "Summary\n\nRefs #1502 <!-- holon-closes:1502 -->\n"
 
 
 def test_issue_view_failure_fails_closed_without_mutations(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -414,7 +415,7 @@ def test_issue_view_failure_fails_closed_without_mutations(tmp_path: Path, monke
 
     assert apply_terminal_gate(_make_context(tmp_path), 0, result) == 1
     assert gh.pr_comments == [] and notices == []
-    assert "issue edit" not in gh.subcommands() and "pr edit" not in gh.subcommands()
+    assert "issue edit" not in gh.subcommands() and "Closes #1502" not in gh.pr_body
     state = json.loads(Path(result["state_file"]).read_text(encoding="utf-8"))
     assert state["status"] == "not_ready"
     assert state["acceptance_verification"]["checked"] is True
@@ -466,8 +467,8 @@ def test_unreadable_changed_paths_stop_the_acceptance_check_without_mutations(
     assert apply_terminal_gate(_make_context(tmp_path), 0, result) == 1
 
     assert "issue view" in gh.subcommands()
-    assert {"issue edit", "issue comment", "pr edit", "pr comment", "api -X"}.isdisjoint(gh.subcommands())
-    assert (gh.issue_body, gh.issue_comments, gh.pr_body) == (issue_body, [], pr_body)
+    assert {"issue edit", "issue comment", "pr comment", "api -X"}.isdisjoint(gh.subcommands())
+    assert (gh.issue_body, gh.issue_comments, gh.pr_body) == (issue_body, [], HELD_PR_BODY)
     assert gh.pr_comments == [] and notices == []
     state = json.loads(Path(result["state_file"]).read_text(encoding="utf-8"))
     assert state["status"] == "not_ready"
@@ -552,6 +553,7 @@ def test_reused_and_imported_paths_check_pr_diff_without_relaxing_exact_paths(tm
 
 
 CLOSING_PR_BODY = "Summary\n\nCloses #1502\n"
+HELD_PR_BODY = "Summary\n\nRefs #1502 <!-- holon-closes:1502 -->\n"
 PATCHED_CALIBRATION = {"filename": CALIBRATION_PATH, "patch": "@@ -0,0 +1 @@\n+report"}
 FEATURE_WITHOUT_PATCH = {"filename": "src/feature.py", "status": "modified", "changes": 4000}
 DIFF_NOT_FOUND = SimpleNamespace(returncode=1, stdout="", stderr="HTTP 404: Not Found")
@@ -638,8 +640,8 @@ def test_an_unreadable_patch_leaves_unproven_criteria_unchecked_without_a_rewrit
     assert apply_terminal_gate(_make_context(tmp_path), 0, result) == 1
 
     assert notices == [] and gh.pr_comments == []
-    assert {"issue edit", "pr edit"}.isdisjoint(gh.subcommands())
-    assert (gh.issue_body, gh.pr_body) == (issue_body, CLOSING_PR_BODY)
+    assert "issue edit" not in gh.subcommands()
+    assert (gh.issue_body, gh.pr_body) == (issue_body, HELD_PR_BODY)
     state = json.loads(Path(result["state_file"]).read_text(encoding="utf-8"))
     acceptance = state["acceptance_verification"]
     assert acceptance["all_met"] is False
@@ -668,7 +670,7 @@ def test_a_partly_read_patch_ticks_only_the_symbol_it_proves(tmp_path: Path, mon
 
     assert apply_terminal_gate(_make_context(tmp_path), 0, {}) == 1
     assert gh.issue_body == f"- [x] Wire `read_fn` handler\n- [ ] {UNPROVEN_SYMBOL}\n"
-    assert gh.pr_body == CLOSING_PR_BODY
+    assert gh.pr_body == HELD_PR_BODY
 
 
 @pytest.mark.parametrize(
@@ -762,7 +764,7 @@ def test_a_closing_rewrite_of_a_stored_body_at_the_limit_shortens_only_the_file_
     assert len(gh.pr_body.encode()) <= GITHUB_PR_BODY_LIMIT
     assert "Fix #1502" not in gh.pr_body
     text_before_the_list, _, from_first_bullet = gh.pr_body.partition(f"{FILES_IN_SCOPE_HEADING}\n")
-    assert text_before_the_list == f"{summary}\n\n## Linked Issue\n\nRefs #1502\n\n"
+    assert text_before_the_list == f"{summary}\n\n## Linked Issue\n\nRefs #1502 <!-- holon-closes:1502 -->\n\n"
     assert from_first_bullet.endswith("\n" + STORED_PLAN_METADATA_TAIL)
     *listed, not_listed_line = from_first_bullet.removesuffix("\n" + STORED_PLAN_METADATA_TAIL).split("\n")
     assert 0 < len(listed) < len(bullets)
@@ -844,7 +846,7 @@ def test_an_issue_without_a_counted_criterion_or_an_earlier_section_is_verified_
 
     assert apply_terminal_gate(_make_context(tmp_path), 0, result) == 0
 
-    assert not {"issue edit", "issue comment", "pr edit"} & set(gh.subcommands())
+    assert not {"issue edit", "issue comment"} & set(gh.subcommands()) and gh.pr_body == CLOSING_PR_BODY
     assert gh.issue_body.startswith("Notes only\n") and gh.issue_comments == []
     acceptance = json.loads(Path(result["state_file"]).read_text(encoding="utf-8"))["acceptance_verification"]
     assert acceptance["verified"] is True and acceptance["boxes"] == [] and "summary" not in acceptance
@@ -883,7 +885,7 @@ def test_a_ticked_criterion_without_evidence_or_attestation_is_unverified_and_ke
     assert apply_terminal_gate(_make_context(tmp_path), 0, result) == 1
 
     assert gh.issue_body == issue_body
-    assert "Closes #1502" in gh.pr_body and "pr comment" not in gh.subcommands()
+    assert gh.pr_body == HELD_PR_BODY and "pr comment" not in gh.subcommands()
     state = json.loads(Path(result["state_file"]).read_text(encoding="utf-8"))
     assert "General readiness verified" in state["cause"]
     assert [(box["met"], box["reason"]) for box in state["acceptance_verification"]["boxes"]] == [

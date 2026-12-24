@@ -226,7 +226,6 @@ class FailedRecord(NamedTuple):
             issue_comments=({"id": 555, "body": "- [ ] Update `src/feature.py`\n"},),
         ),
         FailedRecord(("issue", "comment", "1843"), "the resolution comment"),
-        FailedRecord(("pr", "edit", "42"), "the pull request body rewrite"),
         FailedRecord(("issue", "edit", "1843"), "the issue body edit", issue_body=SECTION_OF_AN_EARLIER_RUN_ONLY),
     ],
     ids=[
@@ -234,7 +233,6 @@ class FailedRecord(NamedTuple):
         "issue_body_edit",
         "comment_tick",
         "resolution_comment",
-        "pull_request_body_rewrite",
         "section_of_an_earlier_run_without_a_counted_criterion",
     ],
 )
@@ -339,6 +337,8 @@ def test_github_unavailable_records_reason_without_crashing(tmp_path: Path, monk
         terminal_mod, "verify_and_sync_acceptance", lambda *_a: {"checked": False, "all_met": True, "boxes": []}
     )
     monkeypatch.setattr(terminal_mod, "send_completion_notice", lambda _slug, _pr: None)
+    monkeypatch.setattr(terminal_mod, "hold_closing_keyword", lambda *_a: None)
+    monkeypatch.setattr(terminal_mod, "restore_closing_keyword", lambda *_a: None)
 
     result: dict[str, Any] = {}
     assert apply_terminal_gate(ctx, 0, result) == 0

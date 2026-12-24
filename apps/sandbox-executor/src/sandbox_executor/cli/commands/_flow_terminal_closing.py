@@ -1,0 +1,124 @@
+from __future__ import annotations
+
+import re
+from collections.abc import Callable
+from typing import Any
+
+from sandbox_executor.cli.commands._flow_terminal_gate import TerminalVerdict
+from sandbox_executor.flow.github.adapter import GitHubAdapter, parse_gh_json
+from sandbox_executor.flow.github.pr_body_limit import file_list_within_body_limit
+from sandbox_executor.redaction import redact_agent_secrets
+
+READY_MARKER_PREFIX = "<!-- holon-pr-ready:"
+_READY_MARKER_RE = re.compile(r"<!-- holon-pr-ready:(\S+) -->")
+_SUPERSEDED_READY_MARKER_PREFIX = "<!-- holon-pr-ready-superseded:"
+_CLOSING_KEYWORD = r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)"
+_ISSUE_REFERENCE_PREFIX = r"(?:#|GH-|[\w.-]+/[\w.-]+#|https?://(?:www\.)?github\.com/[\w.-]+/[\w.-]+/issues/)"
+_ISSUE_COMMENT_URL_RE = re.compile(r"issuecomment-(\d+)")
+_COMMENTS_ENDPOINT = "repos/{owner}/{repo}/issues/comments"
+
+
+def closing_reference_pattern(issue_number: int) -> re.Pattern[str]:
+    reference = rf"{_ISSUE_REFERENCE_PREFIX}{issue_number}(?!\d)"
+    return re.compile(rf"{_CLOSING_KEYWORD}(?:\s*:\s*|\s+){reference}", re.IGNORECASE)
+
+
+def held_closing_reference(issue_number: int) -> str:
+    return f"Refs #{issue_number} <!-- holon-closes:{issue_number} -->"
+
+
+def comment_numeric_id(comment: dict[str, Any]) -> str | None:
+    for key in ("databaseId", "id"):
+        value = comment.get(key)
+        if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+            return str(value)
+        if isinstance(value, str) and value.isdecimal() and int(value) > 0:
+            return value
+    url = comment.get("url")
+    match = _ISSUE_COMMENT_URL_RE.search(url) if isinstance(url, str) else None
+    return match.group(1) if match else None
+
+
+def _failure_text(output: str | None, error: str | None, fallback: str) -> str:
+    return redact_agent_secrets(error or output or fallback)
+
+
+def _read_pull_request_body(adapter: GitHubAdapter, pr_number: str) -> str | None:
+    proc = adapter.gh(["pr", "view", str(pr_number), "--json", "body"])
+    data = parse_gh_json(proc.stdout) if proc.returncode == 0 else None
+    return str(data.get("body") or "") if isinstance(data, dict) else None
+
+
+def _rewrite_pull_request_body(adapter: GitHubAdapter, pr_number: str, rewrite: Callable[[str], str]) -> str | None:
+    body = _read_pull_request_body(adapter, pr_number)
+    if body is None:
+        return "the pull request body could not be read"
+    rewritten = rewrite(body)
+    if rewritten == body:
+        return None
+    edited = adapter.gh_result(["pr", "edit", str(pr_number), "--body", file_list_within_body_limit(rewritten)])
+    return None if edited.ok else _failure_text(edited.output, edited.error, "gh pr edit failed")
+
+
+def hold_closing_keyword(adapter: GitHubAdapter, pr_number: str, issue_number: int) -> str | None:
+    pattern = closing_reference_pattern(issue_number)
+    held = held_closing_reference(issue_number)
+    return _rewrite_pull_request_body(adapter, pr_number, lambda body: pattern.sub(held, body))
+
+
+def restore_closing_keyword(adapter: GitHubAdapter, pr_number: str, issue_number: int) -> str | None:
+    held = held_closing_reference(issue_number)
+    return _rewrite_pull_request_body(adapter, pr_number, lambda body: body.replace(held, f"Closes #{issue_number}"))
+
+
+def ready_comment_body(head_sha: str, acceptance_summary: str | None = None) -> str:
+    body = (
+        f"**Ready to merge** — head `{head_sha}` passed the terminal gate; "
+        "this comment supersedes the earlier on-hold comment."
+    )
+    if acceptance_summary:
+        body = f"{body}\n\nAcceptance: {acceptance_summary}"
+    return f"{body}\n\n{READY_MARKER_PREFIX}{head_sha} -->"
+
+
+def ready_comment_posted(comments: tuple[Any, ...], head_sha: str) -> bool:
+    marker = f"{READY_MARKER_PREFIX}{head_sha} -->"
+    return any(isinstance(comment, dict) and marker in str(comment.get("body") or "") for comment in comments)
+
+
+def post_ready_comment(adapter: GitHubAdapter, verdict: TerminalVerdict, acceptance_summary: str | None) -> str | None:
+    if not verdict.head_sha or ready_comment_posted(verdict.comments, verdict.head_sha):
+        return None
+    body = ready_comment_body(verdict.head_sha, acceptance_summary)
+    res = adapter.gh_result(["pr", "comment", verdict.pr_number, "--body", body])
+    return None if res.ok else _failure_text(res.output, res.error, "gh pr comment failed")
+
+
+def _ready_head_of(comment: Any) -> str | None:
+    match = _READY_MARKER_RE.search(str(comment.get("body") or "")) if isinstance(comment, dict) else None
+    return match.group(1) if match else None
+
+
+def _withdraw_ready_comment(adapter: GitHubAdapter, comment: dict[str, Any], old_head: str, verdict_line: str) -> bool:
+    comment_id = comment_numeric_id(comment)
+    if comment_id is None:
+        return False
+    superseded_marker = f"{_SUPERSEDED_READY_MARKER_PREFIX}{old_head} -->"
+    body = f"**Superseded** — the terminal gate now reports: {verdict_line}\n\n{superseded_marker}"
+    return adapter.gh_result(["api", "-X", "PATCH", f"{_COMMENTS_ENDPOINT}/{comment_id}", "-f", f"body={body}"]).ok
+
+
+def withdraw_ready_comments(
+    adapter: GitHubAdapter, comments: tuple[Any, ...], current_head: str | None, verdict_line: str
+) -> str | None:
+    withdrawn_heads = [
+        (comment, old_head)
+        for comment in comments
+        if (old_head := _ready_head_of(comment)) is not None and old_head != current_head
+    ]
+    failed_heads = [
+        old_head
+        for comment, old_head in withdrawn_heads
+        if not _withdraw_ready_comment(adapter, comment, old_head, redact_agent_secrets(verdict_line))
+    ]
+    return f"the Ready comment for head {failed_heads[0]} could not be withdrawn" if failed_heads else None

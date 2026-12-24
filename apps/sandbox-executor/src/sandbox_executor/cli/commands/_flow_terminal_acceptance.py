@@ -18,6 +18,7 @@ from sandbox_executor.cli.commands._flow_terminal_attestation import (
     resolution_marker,
     resolution_row,
 )
+from sandbox_executor.cli.commands._flow_terminal_closing import comment_numeric_id
 from sandbox_executor.cli.commands._flow_terminal_evidence import (
     UNVERIFIED_REASONS,
     PullRequestEvidence,
@@ -36,7 +37,6 @@ from sandbox_executor.cli.commands._flow_terminal_pr_section import (
 )
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.github.adapter import GitHubAdapter, parse_gh_json
-from sandbox_executor.flow.github.pr_body_limit import file_list_within_body_limit
 from sandbox_executor.flow.pr_changed_files import (
     PullRequestPatch,
     read_head_changed_paths,
@@ -44,12 +44,7 @@ from sandbox_executor.flow.pr_changed_files import (
 )
 
 _CLOSING_ISSUE_NUM_RE = re.compile(r"#?(\d+)\s*$")
-_ISSUE_COMMENT_URL_RE = re.compile(r"issuecomment-(\d+)")
 _COMMENTS_ENDPOINT = "repos/{owner}/{repo}/issues/comments"
-_CLOSING_KEYWORDS = r"(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)"
-_NOTHING_TO_REWRITE = "nothing_to_rewrite"
-_REWRITTEN = "rewritten"
-_REWRITE_FAILED = "rewrite_failed"
 
 
 def _resolve_issue_number(context: FlowContext) -> int | None:
@@ -68,18 +63,6 @@ def _is_ci_green(verdict: TerminalVerdict) -> bool:
     return isinstance(ci, dict) and ci.get("failed") == 0 and ci.get("pending") == 0 and int(ci.get("total") or 0) > 0
 
 
-def _comment_numeric_id(comment: dict[str, Any]) -> str | None:
-    for key in ("databaseId", "id"):
-        value = comment.get(key)
-        if isinstance(value, int) and not isinstance(value, bool) and value > 0:
-            return str(value)
-        if isinstance(value, str) and value.isdecimal() and int(value) > 0:
-            return value
-    url = comment.get("url")
-    match = _ISSUE_COMMENT_URL_RE.search(url) if isinstance(url, str) else None
-    return match.group(1) if match else None
-
-
 def _parse_checkboxes(markdown: str, source: str, comment_id: str | None) -> list[dict[str, Any]]:
     boxes: list[dict[str, Any]] = []
     in_fence = False
@@ -96,7 +79,7 @@ def _collect_issue_boxes(issue_data: dict[str, Any]) -> list[dict[str, Any]]:
     boxes = _parse_checkboxes(str(issue_data.get("body") or ""), "body", None)
     for comment in issue_data.get("comments") or []:
         if isinstance(comment, dict) and not is_engine_comment(body := str(comment.get("body") or "")):
-            boxes.extend(_parse_checkboxes(body, "comment", _comment_numeric_id(comment)))
+            boxes.extend(_parse_checkboxes(body, "comment", comment_numeric_id(comment)))
     return boxes
 
 
@@ -149,7 +132,7 @@ def _tick_comment_boxes(adapter: GitHubAdapter, issue_data: dict[str, Any], eval
         if box["comment_id"]:
             line_indices.setdefault(box["comment_id"], set()).add(box["line_index"])
     for comment in issue_data.get("comments") or []:
-        cid = _comment_numeric_id(comment) if isinstance(comment, dict) else None
+        cid = comment_numeric_id(comment) if isinstance(comment, dict) else None
         if cid and cid in line_indices:
             ticked = _tick_markdown_lines(str(comment.get("body") or ""), line_indices[cid])
             patched = adapter.gh(["api", "-X", "PATCH", f"{_COMMENTS_ENDPOINT}/{cid}", "-f", f"body={ticked}"])
@@ -176,25 +159,11 @@ def _sync_resolution_comment(
             continue
         if str(comment.get("body") or "").strip() == body.strip():
             return True
-        if cid := _comment_numeric_id(comment):
+        if cid := comment_numeric_id(comment):
             patched = adapter.gh(["api", "-X", "PATCH", f"{_COMMENTS_ENDPOINT}/{cid}", "-f", f"body={body}"])
             return patched.returncode == 0
         break
     return adapter.gh(["issue", "comment", str(issue_number), "--body", body]).returncode == 0
-
-
-def _rewrite_closing_to_refs(adapter: GitHubAdapter, pr_number: str, issue_number: int) -> str:
-    proc = adapter.gh(["pr", "view", str(pr_number), "--json", "body"])
-    data = parse_gh_json(proc.stdout) if proc.returncode == 0 else None
-    if not isinstance(data, dict):
-        return _REWRITE_FAILED
-    body = str(data.get("body") or "")
-    updated = re.sub(rf"\b{_CLOSING_KEYWORDS}\s+#{issue_number}\b", f"Refs #{issue_number}", body, flags=re.IGNORECASE)
-    if updated == body:
-        return _NOTHING_TO_REWRITE
-    bounded = file_list_within_body_limit(updated)
-    edited = adapter.gh(["pr", "edit", str(pr_number), "--body", bounded])
-    return _REWRITTEN if edited.returncode == 0 else _REWRITE_FAILED
 
 
 def _acceptance_result(
@@ -239,8 +208,6 @@ def _record_unverified(
     _write_issue_body(adapter, issue_number, issue_data, _ticked_issue_body(issue_data, evaluated))
     _tick_comment_boxes(adapter, issue_data, evaluated)
     _sync_resolution_comment(adapter, issue_number, issue_data, verdict, evaluated)
-    if _definitely_unmet_texts(evaluated):
-        _rewrite_closing_to_refs(adapter, verdict.pr_number, issue_number)
 
 
 def _record_until_first_failure(
@@ -261,10 +228,7 @@ def _record_until_first_failure(
         return "a comment tick"
     if not _sync_resolution_comment(adapter, issue_number, issue_data, verdict, evaluated):
         return "the resolution comment"
-    closing_keyword_stays = bool(_definitely_unmet_texts(evaluated)) and (
-        _rewrite_closing_to_refs(adapter, verdict.pr_number, issue_number) == _REWRITE_FAILED
-    )
-    return "the pull request body rewrite" if closing_keyword_stays else None
+    return None
 
 
 def _record_verified(

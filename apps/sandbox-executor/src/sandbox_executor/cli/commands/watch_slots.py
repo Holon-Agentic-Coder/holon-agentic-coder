@@ -13,6 +13,7 @@ from typing import cast
 from sandbox_executor.cli.commands.watch_slots_card_mover import GhProjectCardMover
 from sandbox_executor.cli.commands.watch_slots_cards import add_card_options, card_seams
 from sandbox_executor.cli.commands.watch_slots_queue import load_queue
+from sandbox_executor.cli.commands.watch_slots_release import add_release_option, run_release_mode
 from sandbox_executor.cli.commands.watch_slots_stages import add_stage_options, require_intent_dir, stage_seams
 from sandbox_executor.cli.commands.watch_slots_status import SlotStatusReader
 from sandbox_executor.cli.options import add_target_worktree_option
@@ -119,6 +120,7 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
     )
     add_stage_options(parser)
     add_card_options(parser)
+    add_release_option(parser)
     parser.set_defaults(_run=run)
 
 
@@ -281,6 +283,8 @@ def _run_table_mode(args: argparse.Namespace) -> int:
     state_dir = _table_state_dir(args, table_path)
     if args.close_slots or args.open_slots:
         return _run_gate_mode(args, rows, state_dir)
+    if args.release_cards:
+        return run_release_mode(args, state_dir)
     table_dir = table_path.resolve().parent
     lease_dir = Path(args.lease_dir) if args.lease_dir else table_dir / "slot-leases"
     seams = card_seams(args, state_dir, stage_seams(args, state_dir))
@@ -311,6 +315,8 @@ def run(args: argparse.Namespace) -> int:
     require_intent_dir(args)
     if (args.close_slots or args.open_slots) and not args.slot_table:
         raise SystemExit("watch-slots: --close and --open require --slot-table")
+    if args.release_cards and not args.slot_table:
+        raise SystemExit("watch-slots: --release-card requires --slot-table")
     if args.slot_table:
         return _run_table_mode(args)
     if not args.queue:

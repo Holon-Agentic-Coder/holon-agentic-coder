@@ -31,7 +31,7 @@ def test_intent_creator_docker_usage_no_file() -> None:
     if not _is_docker_available():
         pytest.skip("Docker daemon is not available in test environment.")
 
-    cmd = ["docker", "run", "--rm", "-e", "HOLON_ROLE=intent-creator", "holon/orchestrator"]
+    cmd = ["docker", "run", "--pull=never", "--rm", "-e", "HOLON_ROLE=intent-creator", "holon/orchestrator"]
 
     try:
         result = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
@@ -61,6 +61,7 @@ def test_intent_creator_docker_execution(tmp_path: Path) -> None:
         cmd = [
             "docker",
             "run",
+            "--pull=never",
             "--rm",
             "--network",
             "none",

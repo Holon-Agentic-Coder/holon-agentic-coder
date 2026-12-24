@@ -75,6 +75,18 @@ from sandbox_executor.review_full_suite_command import FULL_SUITE, command_refus
         "env -i pytest",
         "bash <<EOF\nuv run task test\nEOF",
         "bash <<< 'pytest'",
+        "poetry run pytest",
+        "pdm run pytest",
+        "pipx run pytest",
+        "hatch run test",
+        "hatch run test:all",
+        "poetry run test",
+        "watch pytest",
+        "watch -n 5 pytest",
+        "parallel pytest",
+        "parallel pytest ::: tests/unit tests/e2e",
+        "find . -exec pytest {} +",
+        "find tests -type d -execdir uv run pytest {} ;",
     ],
 )
 def test_a_full_suite_command_is_refused(command: str) -> None:
@@ -159,6 +171,13 @@ def test_a_command_whose_script_or_target_cannot_be_determined_is_refused(comman
         'rg -n "cat <<EOF" .',
         'git log -S "<<EOF"',
         "echo '<<X'",
+        "poetry install",
+        "hatch run lint",
+        "pipx run ruff check",
+        "find . -name pytest",
+        "find . -exec grep -l pytest {} +",
+        "watch git status",
+        "parallel pytest {} ::: tests/a.py tests/b.py",
     ],
 )
 def test_a_harmless_or_targeted_command_is_not_refused(command: str) -> None:

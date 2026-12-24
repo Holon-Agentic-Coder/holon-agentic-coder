@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from sandbox_executor.redaction import TRUNCATION_MARKER, redact_command_args
-from sandbox_executor.review_full_suite_command import command_refusal
+from sandbox_executor.review_full_suite_command import FULL_SUITE, command_refusal
 from sandbox_executor.review_request import ScopedInputs
 from sandbox_executor.turns import TurnResult
 
@@ -114,11 +114,15 @@ def _ending(turn: TurnResult) -> str:
 
 def _call_text(call: Mapping[str, Any]) -> str:
     kind, command = str(call.get("kind") or "unknown"), str(call.get("command") or "")
-    scope = f" ({'full_suite' if command_refusal(command) else 'targeted'})" if kind == "test_run" else ""
+    scope = f" ({_scope(command_refusal(command))})" if kind == "test_run" else ""
     seconds = _measured_seconds(call)
     time_taken = "not measured" if seconds is None else f"{seconds:.3f}s"
     subject = command or ", ".join(_strings(call.get("files")) or ())
     return f"{kind}{scope} {time_taken}: {_safe_text(subject) or 'no command or file reported'}"
+
+
+def _scope(refusal: str | None) -> str:
+    return "targeted" if refusal is None else "full_suite" if refusal == FULL_SUITE else "unchecked"
 
 
 def _measured_seconds(call: Mapping[str, Any]) -> float | None:

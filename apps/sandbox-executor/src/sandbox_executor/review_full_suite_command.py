@@ -5,7 +5,6 @@ import shlex
 from collections.abc import Callable, Iterator
 from itertools import accumulate
 from pathlib import Path
-from typing import NamedTuple
 
 FULL_SUITE = "ran the full test suite"
 
@@ -20,9 +19,10 @@ _EXPRESSION_TOKEN_RE = re.compile(r"[()]|[^\s()]+")
 _EXPANSION_RE = re.compile(r"[$`]")
 _PYTHON_TEST_RUNNER_RE = re.compile(r"\bpytest\b")
 _ROLE_PROGRAMS = {
-    "wrapper": frozenset({"env", "nohup", "nice", "sudo", "xargs", "stdbuf", "timeout", "time", "command", "exec"}),
+    "wrapper": frozenset({"env", "nohup", "nice", "sudo", "xargs", "stdbuf", "timeout", "time", "command", "exec"})
+    | {"watch", "parallel", "find"},
     "shell": frozenset({"sh", "bash", "zsh"}),
-    "launcher": frozenset({"uv", "uvx", "npx", "bunx"}),
+    "launcher": frozenset({"uv", "uvx", "npx", "bunx", "poetry", "pdm", "hatch", "pipx"}),
     "target_runner": frozenset({"make", "task"}),
     "test_program": frozenset({"pytest", "jest", "vitest"}),
     "package_manager": frozenset({"npm", "pnpm", "yarn", "bun"}),
@@ -38,8 +38,10 @@ _WRAPPER_BOOLEAN_FLAGS = {
     "exec": frozenset({"-c", "-l"}),
 }
 _ROLES = {program: role for role, programs in _ROLE_PROGRAMS.items() for program in programs}
+# why: these launchers run a program only after run, and a True one (poetry, pdm, hatch) also runs a script by name.
+_RUN_LAUNCHERS = {"uv": False, "pipx": False, "poetry": True, "pdm": True, "hatch": True}
+_FIND_EXEC = frozenset({"-exec", "-execdir", "-ok", "-okdir"})
 _NPX_CALL_FLAGS = frozenset({"-c", "--call"})
-_PROBE_FLAGS = frozenset({"-v", "-V"})
 _INFO_FLAGS = frozenset({"-h", "--help", "-V", "-VV", "--version"})
 _SHELL_LONG_OPTIONS = "--rcfile= --init-file= --norc --noprofile --login --posix --verbose --noediting --restricted"
 # why: a shell or python script is a -c or -m value, else the first operand; -s, - or no operand reads stdin.
@@ -54,10 +56,9 @@ _TARGET_RUNNER_VALUE_FLAGS = {
     "make": frozenset({"-C", "--directory", "-f", "--file", "--makefile", "-I", "--include-dir", "-o", "-W"}),
     "task": frozenset({"-d", "--dir", "-t", "--taskfile", "-o", "--output"}),
 }
-_NON_RUN_FLAGS = frozenset(
-    {"-h", "--help", "-V", "--version", "--co", "--collect-only", "--fixtures", "--markers", "--setup-plan"}
+_NARROWS = frozenset(
+    {"-h", "--help", "-V", "--version", "--co", "--collect-only", "--fixtures", "--markers", "--setup-plan", "--filter"}
 )
-_NARROWING_FLAGS = frozenset({"--filter"})
 _EXPRESSION_FLAGS = ("-k", "-m")
 _DEPTH = {"(": 1, ")": -1}
 _VALUE_FLAGS = frozenset(
@@ -134,10 +135,8 @@ def _program_verdict(tokens: list[str], stdin: str | None) -> str | None:
 
 # why: a wrapped program built from an expansion (uv run $CMD) cannot be judged, so it is refused.
 def _wrapped_verdict(tokens: list[str], at: int | None, stdin: str | None) -> str | None:
-    if at is None:
-        return None
-    if _EXPANSION_RE.search(tokens[at]):
-        return _unchecked("the wrapped program expands a variable or a command")
+    if at is None or _EXPANSION_RE.search(tokens[at]):
+        return None if at is None else _unchecked("the wrapped program expands a variable or a command")
     return _program_verdict(tokens[at:], stdin)
 
 
@@ -157,8 +156,9 @@ def _skippable(token: str, previous: str, boolean_flags: frozenset[str] = frozen
 
 def _wrapper_verdict(tokens: list[str], stdin: str | None) -> str | None:
     name = Path(tokens[0]).name
-    at = _next_program(tokens, 1, _WRAPPER_BOOLEAN_FLAGS.get(name, frozenset()))
-    if name == "command" and _PROBE_FLAGS.intersection(tokens[1:at]):
+    start = next((i + 1 for i, arg in enumerate(tokens) if arg in _FIND_EXEC), len(tokens)) if name == "find" else 1
+    at = _next_program(tokens, start, _WRAPPER_BOOLEAN_FLAGS.get(name, frozenset()))
+    if name == "command" and {"-v", "-V"}.intersection(tokens[1:at]):
         return None
     return _wrapped_verdict(tokens, at, stdin)
 
@@ -167,8 +167,10 @@ def _launcher_verdict(tokens: list[str], stdin: str | None) -> str | None:
     name = Path(tokens[0]).name
     if name == "npx" and (script := _npx_inline_script(tokens)) is not None:
         return _script_verdict(script)
-    start = _uv_run_end(tokens) if name == "uv" else 1
+    start = _uv_run_end(tokens) if name in _RUN_LAUNCHERS else 1
     at = None if start is None else _next_program(tokens, start)
+    if at is not None and _RUN_LAUNCHERS.get(name) and _TEST_SCRIPTS.intersection(tokens[at].split(":")):
+        return _test_program_verdict(tokens[at:], stdin)
     if _PYTHON_RE.match(name) and (script := _python_inline_script(tokens)) is not None:
         return _script_verdict(script, python=True)
     if _PYTHON_RE.match(name) and _reads_stdin(tokens[1:], "python"):
@@ -184,33 +186,29 @@ def _reads_stdin(args: list[str], program: str) -> bool:
     for arg in operands:
         if arg in _INFO_FLAGS or arg == "--" or not arg.startswith(("-", "+")) or arg == "-":
             return arg not in _INFO_FLAGS and (next(operands, "-") if arg == "--" else arg) == "-"
-        kind = _option_kind(arg, program)
-        if kind.settles_stdin is not None:
-            return kind.settles_stdin
-        next(operands, None) if kind.takes_value else None
+        settles_stdin, takes_value = _option_kind(arg, program)
+        if settles_stdin is not None:
+            return settles_stdin
+        next(operands, None) if takes_value else None
     return True
 
 
-class _OptionKind(NamedTuple):
-    settles_stdin: bool | None
-    takes_value: bool
-
-
-def _option_kind(arg: str, program: str) -> _OptionKind:
+# why: an option either settles whether stdin is read or not (None), and may take the next argument as its value.
+def _option_kind(arg: str, program: str) -> tuple[bool | None, bool]:
     script, value, boolean, long_options = _STDIN_OPTIONS[program]
     name, inline, _ = arg.partition("=")
     if arg.startswith("--"):
         known = {name, f"{name}="} & long_options
-        return _OptionKind(None if known else True, f"{name}=" in known and not inline)
+        return (None if known else True, f"{name}=" in known and not inline)
     for at, letter in enumerate(arg[1:], start=1):
         if letter in script or letter not in value + boolean:
-            return _OptionKind(letter not in script, False)
+            return (letter not in script, False)
         if letter in value:
-            return _OptionKind(None, at == len(arg) - 1)
-    return _OptionKind(None, False)
+            return (None, at == len(arg) - 1)
+    return (None, False)
 
 
-# why: uv global options (uv --directory x run) may precede run, and uv tool run is uvx spelled out.
+# why: global options (uv --directory x run) may precede run, and uv tool run is uvx spelled out.
 def _uv_run_end(tokens: list[str]) -> int | None:
     for at in range(1, len(tokens)):
         if tokens[at] == "run" or tokens[at : at + 2] == ["tool", "run"]:
@@ -302,7 +300,7 @@ def _unnarrowed(args: list[str]) -> bool:
     operands = iter(args)
     for arg in operands:
         flag = arg.split("=", 1)[0]
-        if flag in _NON_RUN_FLAGS or flag in _NARROWING_FLAGS:
+        if flag in _NARROWS:
             return False
         if arg.startswith(_EXPRESSION_FLAGS):
             expression = arg[2:].removeprefix("=") or next(operands, "")
@@ -310,7 +308,7 @@ def _unnarrowed(args: list[str]) -> bool:
                 return False
         elif arg in _VALUE_FLAGS:
             next(operands, None)
-        elif not arg.startswith("-") and ("::" in arg or arg.endswith(_TEST_FILE_SUFFIXES)):
+        elif not arg.startswith("-") and ("::" in arg.strip(":") or arg.endswith(_TEST_FILE_SUFFIXES)):
             return False
     return True
 

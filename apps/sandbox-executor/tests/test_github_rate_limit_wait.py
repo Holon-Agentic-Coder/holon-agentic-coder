@@ -400,3 +400,92 @@ def test_a_real_child_process_runs_under_the_given_environment_and_directory(tmp
 
     assert result.returncode == 0, result.stderr
     assert result.stdout.split(maxsplit=1) == ["probe-value", f"{os.path.realpath(tmp_path)}\n"]
+
+
+RUN_LINK = "https://github.com/o/r/actions/runs/4242/job/77"
+CHECK = {"name": "Tests", "link": RUN_LINK}
+
+
+def _patched_subprocess_run(monkeypatch: pytest.MonkeyPatch, gh: ScriptedGh) -> None:
+    monkeypatch.setattr(subprocess, "run", gh)
+    monkeypatch.setattr("shutil.which", lambda _name: "/usr/bin/gh")
+
+
+def _calibration_pr_head(gh: ScriptedGh, monkeypatch: pytest.MonkeyPatch) -> None:
+    from sandbox_executor.calibration.refs import _pull_request_head_via_gh
+
+    _patched_subprocess_run(monkeypatch, gh)
+    _pull_request_head_via_gh("7", "/repo")
+
+
+def _review_target_pr_view(gh: ScriptedGh, monkeypatch: pytest.MonkeyPatch) -> None:
+    from sandbox_executor.review_target_pr import _default_run_gh
+
+    _patched_subprocess_run(monkeypatch, gh)
+    _default_run_gh(["gh", "pr", "view", "7", "--json", "headRefOid"], "/repo")
+
+
+def _resume_guard_pr_state(gh: ScriptedGh, _monkeypatch: pytest.MonkeyPatch) -> None:
+    from sandbox_executor.cli.commands._flow_pr_state import pr_merge_or_queued_state
+
+    pr_merge_or_queued_state("/repo", "feature", gh_runner=gh)
+
+
+def _ci_failure_detail(gh: ScriptedGh, _monkeypatch: pytest.MonkeyPatch) -> None:
+    from sandbox_executor.flow.github.ci_failure_detail import gh_detail_lookup
+
+    gh_detail_lookup("/repo", {}, run=gh)(dict(CHECK))
+
+
+def _ci_failed_check_output(gh: ScriptedGh, _monkeypatch: pytest.MonkeyPatch) -> None:
+    from sandbox_executor.flow.github.ci_reverify import _gh_failed_check_output
+
+    _gh_failed_check_output("/repo", "abc1234", run=gh)
+
+
+def _ci_slowest_tests(gh: ScriptedGh, _monkeypatch: pytest.MonkeyPatch) -> None:
+    from sandbox_executor.flow.github.ci_slowest_tests import gh_slowest_lookup
+
+    gh_slowest_lookup("/repo", {}, run=gh)(dict(CHECK))
+
+
+def _ci_wait_timing(gh: ScriptedGh, _monkeypatch: pytest.MonkeyPatch) -> None:
+    from sandbox_executor.flow.github.ci_wait_timing import _gh_timing_lookup
+
+    _gh_timing_lookup("/repo", {}, run=gh)(dict(CHECK))
+
+
+def _issue_coverage_fetch(gh: ScriptedGh, _monkeypatch: pytest.MonkeyPatch) -> None:
+    from sandbox_executor.orchestration.issue_coverage import fetch_issue_markdown
+
+    fetch_issue_markdown("o/r#5", run=gh)
+
+
+@pytest.mark.parametrize(
+    "call_site",
+    [
+        _calibration_pr_head,
+        _review_target_pr_view,
+        _resume_guard_pr_state,
+        _ci_failure_detail,
+        _ci_failed_check_output,
+        _ci_slowest_tests,
+        _ci_wait_timing,
+        _issue_coverage_fetch,
+    ],
+)
+def test_every_direct_gh_call_site_waits_out_a_rate_limit_refusal(call_site, monkeypatch):
+    clock = WallClock()
+    monkeypatch.setattr(github_rate_limit_wait, "default_clock", clock.rate_limit_clock())
+    answered = gh_answer(0, stdout="[]")
+    exhausted_rest = quota_headers(0, resource=REST_RESOURCE)
+    gh = ScriptedGh(gh_answer(1, stderr=REST_REFUSAL), exhausted_rest, answered, answered, answered)
+
+    call_site(gh, monkeypatch)
+
+    refused, header_call, retried = gh.calls[:3]
+    assert refused[0][0] == "gh"
+    assert header_call[0] == REST_HEADER_CALL
+    assert retried == refused
+    assert clock.slept == [EXPECTED_WAIT_SECONDS]
+    assert_rate_limit_endpoint_is_never_called(gh)

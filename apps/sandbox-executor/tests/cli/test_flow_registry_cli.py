@@ -104,7 +104,8 @@ def _intent_args(tmp_path: Path, *extra: str) -> argparse.Namespace:
 
 
 def _slugs(registry_dir: Path) -> list[str]:
-    return sorted(record.slug for record in FlowRegistry(registry_dir).live_records())
+    records = FlowRegistry(registry_dir).live_records()
+    return sorted(record.slug for record in records)
 
 
 def test_an_intent_file_launch_is_recorded_while_running_and_removed_after(

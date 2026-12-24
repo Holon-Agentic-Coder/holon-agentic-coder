@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import contextlib
+import functools
 import json
 import os
 from collections.abc import Generator
@@ -31,8 +32,7 @@ def _alive(pid: int) -> bool:
     return pid != _DEAD_PID
 
 
-def _registry(directory: Path, host: str = _HOST) -> FlowRegistry:
-    return FlowRegistry(directory, host=host, alive=_alive)
+_registry = functools.partial(FlowRegistry, host=_HOST, alive=_alive)
 
 
 def _record(slug: str, *scope: str, pid: int = _LIVE_PID, host: str = _HOST) -> FlowRecord:

@@ -8,9 +8,9 @@ import os
 import subprocess
 import sys
 import time
-from collections.abc import Callable, Generator, Sequence
+from collections.abc import Callable, Generator, Mapping, Sequence
 from pathlib import Path
-from typing import Any
+from typing import IO, Any
 
 from sandbox_executor.exit_errors import CliRefusal
 from sandbox_executor.intent_scope_check import ScopeEntry
@@ -96,9 +96,11 @@ def recorded_flow(
     return _held_record(registry, record, args, refuse)
 
 
-def spawn_with_lease_dir(lease_dir: Path, argv: Sequence[str], **popen_kwargs: Any) -> subprocess.Popen[bytes]:
+def spawn_with_lease_dir(
+    lease_dir: Path, argv: Sequence[str], *, env: Mapping[str, str] | None = None, stderr: IO[bytes] | None = None
+) -> subprocess.Popen[bytes]:
     flow_argv = [*argv, "--lease-dir", str(lease_dir)]
-    return subprocess.Popen(flow_argv, **popen_kwargs)
+    return subprocess.Popen(flow_argv, env=env, stderr=stderr)
 
 
 def open_pr_and_recorded_files(

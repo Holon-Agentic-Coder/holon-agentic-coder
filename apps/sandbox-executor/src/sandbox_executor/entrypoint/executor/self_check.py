@@ -51,7 +51,10 @@ REPAIR_PROMPT = (
     "Do not commit, push, switch branches or edit the ledger."
 )
 
-_ADDED_LINES_DIFF = ["-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff", "--no-renames", "--unified=0"]
+_ADDED_LINES_DIFF = [
+    *("-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff", "--no-renames"),
+    *("--unified=0", "--inter-hunk-context=0", "--src-prefix=a/", "--dst-prefix=b/"),
+]
 _UNTRACKED_LISTING = ["ls-files", "--others", "--exclude-standard", "-z"]
 _TEST_FILE_LISTING = ["ls-files", "--cached", "--others", "--exclude-standard", "-z"]
 _HEAD_BRANCH = ["rev-parse", "--abbrev-ref", "HEAD"]

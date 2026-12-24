@@ -366,6 +366,10 @@ class PlanTipRepo:
         checked_git(self.root, "commit", "-q", "-m", "plan tip")
         self.plan_tip = checked_git(self.root, "rev-parse", "HEAD")
 
+    def configure(self, settings: Mapping[str, str]) -> None:
+        for name, value in settings.items():
+            checked_git(self.root, "config", name, value)
+
     def write(self, relative: str, content: str) -> None:
         target = self.root / relative
         target.parent.mkdir(parents=True, exist_ok=True)

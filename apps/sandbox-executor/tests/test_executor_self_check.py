@@ -176,6 +176,15 @@ def test_untracked_code_file_counts_as_added_lines(repo: PlanTipRepo) -> None:
     assert [hit.location for hit in findings.hits] == ["src/poller.py:5"]
 
 
+def test_added_line_path_and_number_ignore_the_repository_diff_configuration(repo: PlanTipRepo) -> None:
+    repo.configure({"diff.mnemonicPrefix": "true", "diff.interHunkContext": "3"})
+    repo.write(SOURCE_FILE, f"{SLEEPING_TOKEN.sample}\n{BASE_SOURCE}{SLEEPING_TOKEN.sample}\n")
+
+    findings = self_check.collect_findings(repo.execution(constraints=_naming(SLEEPING_TOKEN)))
+
+    assert [hit.location for hit in findings.hits] == [f"{SOURCE_FILE}:1", f"{SOURCE_FILE}:4"]
+
+
 def test_added_lines_of_a_diff_carry_the_new_file_line_numbers() -> None:
     diff_text = (
         "diff --git a/src/rules.py b/src/rules.py\nindex 1..2 100644\n--- a/src/rules.py\n+++ b/src/rules.py\n"

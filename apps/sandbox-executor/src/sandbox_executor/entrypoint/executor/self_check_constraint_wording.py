@@ -1,0 +1,89 @@
+from __future__ import annotations
+
+import re
+from collections.abc import Iterable, Iterator, Mapping
+
+NEGATION_WORDS = frozenset(
+    {
+        *("no", "not", "never", "without", "nor", "don't", "doesn't", "mustn't", "cannot", "can't"),
+        *("forbid", "forbids", "forbidden", "ban", "bans", "banned", "avoid"),
+    }
+)
+PROTECTIVE_VERBS = frozenset(
+    {
+        *("remove", "removes", "removing", "removal", "delete", "deletes", "deleting", "deletion"),
+        *("drop", "drops", "dropping", "edit", "edits", "editing", "change", "changes", "changing"),
+        *("rewrite", "rewrites", "rewriting", "touch", "touches", "touching", "break", "breaks", "breaking"),
+        *("modify", "modifies", "modifying", "modification", "modifications", "alter", "alters", "altering"),
+        *("move", "moves", "moving", "rename", "renames", "renaming", "reformat", "reformats", "reformatting"),
+    }
+)
+PERMIT_CUES = frozenset({"may", "allow", "allows", "allowed", "permit", "permits", "permitted"})
+INFINITIVE_MARKER = "to"
+TYPOGRAPHIC_APOSTROPHE = chr(0x2019)
+CONTEXT_WINDOW = 3
+
+_SENTENCE_BREAK = re.compile(r"[.;:!?\n]+")
+_CLAUSE_BREAK = re.compile(r",|\b(?:but|unless|except|while|although|whereas)\b")
+_WORD = re.compile(r"[a-z0-9]+(?:'[a-z]+)?")
+
+
+def constraint_clauses(constraints: Iterable[str]) -> Iterator[list[str]]:
+    for constraint in constraints:
+        folded = constraint.casefold().replace(TYPOGRAPHIC_APOSTROPHE, "'")
+        for sentence in _SENTENCE_BREAK.split(folded):
+            for clause in _CLAUSE_BREAK.split(sentence):
+                words = _WORD.findall(clause)
+                if words:
+                    yield words
+
+
+def _word_after(words: list[str], position: int) -> str:
+    following = words[position + 1 : position + 3]
+    if following and following[0] == INFINITIVE_MARKER:
+        following = following[1:]
+    return following[0] if following else ""
+
+
+def _is_negated_permit(words: list[str], position: int) -> bool:
+    neighbours = words[max(position - 1, 0) : position] + words[position + 1 : position + 2]
+    return any(word in NEGATION_WORDS for word in neighbours)
+
+
+def banned_words(words: list[str]) -> list[str]:
+    negations = [position for position, word in enumerate(words) if word in NEGATION_WORDS]
+    if not negations or _word_after(words, negations[0]) in PROTECTIVE_VERBS:
+        return []
+    permits = [position for position, word in enumerate(words) if word in PERMIT_CUES]
+    if any(not _is_negated_permit(words, position) for position in permits):
+        return []
+    return words if permits else words[negations[0] + 1 :]
+
+
+def _phrase_starts(words: list[str], phrase: str) -> list[int]:
+    parts = phrase.split()
+    return [start for start in range(len(words) - len(parts) + 1) if words[start : start + len(parts)] == parts]
+
+
+def _context_holds(words: list[str], subject: str, required_context: frozenset[str] | None) -> bool:
+    if required_context is None:
+        return True
+    # why: a context word bound to the subject keeps "read files from the test environment" from naming env reads.
+    return any(
+        not required_context.isdisjoint(words[max(start - CONTEXT_WINDOW, 0) : start + CONTEXT_WINDOW + 1])
+        for start in _phrase_starts(words, subject)
+    )
+
+
+def negated_subject_classes(
+    constraints: Iterable[str], subject_classes: Mapping[str, str], subject_contexts: Mapping[str, frozenset[str]]
+) -> set[str]:
+    classes: set[str] = set()
+    for words in constraint_clauses(constraints):
+        banned = banned_words(words)
+        classes.update(
+            subject_class
+            for subject, subject_class in subject_classes.items()
+            if _phrase_starts(banned, subject) and _context_holds(words, subject, subject_contexts.get(subject))
+        )
+    return classes

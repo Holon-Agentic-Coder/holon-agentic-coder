@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ast
 import io
+import os
 import re
 import tokenize
 from collections import defaultdict
@@ -9,6 +10,7 @@ from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 
 from sandbox_executor.entrypoint.executor.self_check_base_tests import CODE_FILE_SUFFIX, readable_text
+from sandbox_executor.entrypoint.executor.self_check_constraint_wording import negated_subject_classes
 
 AddedLine = tuple[str, int, str]
 
@@ -21,10 +23,14 @@ SUPPRESSION_MARKER = "lint or type suppression marker"
 SLEEPING_CALL = "sleeping call"
 DOCSTRING = "docstring"
 COMMENT = "comment other than a why comment"
-CONSTRUCT_FILE_SUFFIXES = (".py", ".sh", ".yaml", ".yml")
-HASH_COMMENT_SUFFIXES = (".sh", ".yaml", ".yml")
+SHELL_SCRIPT_SUFFIXES = (".sh", ".bash", ".dash", ".zsh", ".ksh")
+HASH_COMMENT_SUFFIXES = (*SHELL_SCRIPT_SUFFIXES, ".yaml", ".yml")
+CONSTRUCT_FILE_SUFFIXES = (".py", *HASH_COMMENT_SUFFIXES)
 WHY_COMMENT_PREFIX = "# why:"
 INTERPRETER_PREFIX = "#!"
+SHELL_SLEEP_SPELLING = "sleep"
+SHELL_INTERPRETER = re.compile(r"#!\s*(?:\S*/)?(?:env\s+)?(?:\S*/)?(?:sh|bash|dash|zsh|ksh)(?:\s|$)")
+SHELL_SLEEP_COMMAND = re.compile(r"(?:^|[;&|({]|\b(?:then|do|else)\b)\s*sleep\s+[^\s;&|]")
 
 PHRASE_TOKEN_CLASSES: dict[str, str] = {
     "direct environment read": ENVIRONMENT_READ,
@@ -65,6 +71,22 @@ COMMENT_PHRASES: tuple[str, ...] = (
     "docstrings or comments",
     "only allowed comment",
 )
+
+SUBJECT_WORD_CLASSES: dict[str, str] = {
+    **dict.fromkeys(("sleep", "sleeps", "sleeping"), SLEEPING_CALL),
+    **dict.fromkeys(("environment", "env"), ENVIRONMENT_READ),
+    **dict.fromkeys(("exception", "exceptions"), BROAD_HANDLER),
+    **dict.fromkeys(("comment", "comments"), COMMENT),
+    **dict.fromkeys(("docstring", "docstrings"), DOCSTRING),
+    "shell": SHELL_EXECUTION,
+    **dict.fromkeys(("suppression", "suppressions"), SUPPRESSION_MARKER),
+}
+HANDLING_WORDS = frozenset({"catch", "catches", "catching", "caught", "handler", "handlers", "handle", "handles"})
+READING_WORDS = frozenset({"read", "reads", "reading", "variable", "variables"})
+SUBJECT_CONTEXTS: dict[str, frozenset[str]] = {
+    **dict.fromkeys(("exception", "exceptions"), HANDLING_WORDS),
+    **dict.fromkeys(("environment", "env"), READING_WORDS),
+}
 
 _DOCSTRING_OWNERS = (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)
 
@@ -137,7 +159,7 @@ def phrase_selected_classes(constraints: Iterable[str]) -> set[str]:
     }
     if any(phrase in text for phrase in COMMENT_PHRASES for text in folded):
         classes.add(COMMENT)
-    return classes
+    return classes | negated_subject_classes(folded, SUBJECT_WORD_CLASSES, SUBJECT_CONTEXTS)
 
 
 def selected_constructs(constraints: Iterable[str]) -> SelectedConstructs:
@@ -158,6 +180,21 @@ def forbidden_construct_hits(tokens: Iterable[ForbiddenToken], added_lines: Iter
         for path, number, text in added_lines
         for token in named_tokens
         if token.literal in text
+    ]
+
+
+def is_shell_script(repo_dir: str, path: str) -> bool:
+    if path.endswith(SHELL_SCRIPT_SUFFIXES):
+        return True
+    first_line = readable_text(repo_dir, path).split("\n", 1)[0] if not os.path.splitext(path)[1] else ""
+    return SHELL_INTERPRETER.match(first_line) is not None
+
+
+def shell_sleep_hits(shell_lines: Iterable[AddedLine]) -> list[SelfCheckHit]:
+    return [
+        SelfCheckHit(FORBIDDEN_CONSTRUCT_CHECK, f"{path}:{number}", f"{SLEEPING_CALL} `{SHELL_SLEEP_SPELLING}`")
+        for path, number, text in shell_lines
+        if not text.lstrip().startswith("#") and SHELL_SLEEP_COMMAND.search(text)
     ]
 
 

@@ -26,9 +26,10 @@ from sandbox_executor.entrypoint.executor.self_check_constructs import (
     SelfCheckHit,
     comment_hits,
     docstring_hits,
-    forbidden_construct_hits,
+    is_shell_script,
     selected_constructs,
 )
+from sandbox_executor.entrypoint.executor.self_check_python_constructs import construct_hits
 from sandbox_executor.entrypoint.executor.self_check_test_runs import TimedBaseTestSession
 from sandbox_executor.entrypoint.executor_impacted_tests import _is_test_module
 from sandbox_executor.entrypoint.test_run_entries import printed_test_runs
@@ -171,12 +172,16 @@ class _Inspection:
 
     def check_forbidden_constructs(self) -> SelfCheckFindings:
         selection = selected_constructs(self.texts[CONSTRAINTS_FIELD])
-        code_files = [path for path in self.change_set if path.endswith(CONSTRUCT_FILE_SUFFIXES)]
+        code_files = [
+            path
+            for path in self.change_set
+            if path.endswith(CONSTRUCT_FILE_SUFFIXES) or is_shell_script(self.repo_dir, path)
+        ]
         if not (selection.tokens or selection.docstrings or selection.comments) or not code_files:
             return SelfCheckFindings()
         diff_text = self.git([*_ADDED_LINES_DIFF, self.plan_tip, "--", *code_files])
         added_lines = (*added_lines_of_diff(diff_text), *_untracked_file_lines(self.repo_dir, self.git, code_files))
-        hits = forbidden_construct_hits(selection.tokens, added_lines)
+        hits = construct_hits(self.repo_dir, selection.tokens, added_lines)
         if selection.docstrings:
             hits.extend(docstring_hits(self.repo_dir, added_lines))
         if selection.comments:

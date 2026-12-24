@@ -10,6 +10,7 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import cast
 
+from sandbox_executor.cli.commands._flow_registry_launch import seams_reading_flow_registry, watch_slots_registry_dir
 from sandbox_executor.cli.commands.watch_slots_card_mover import GhProjectCardMover
 from sandbox_executor.cli.commands.watch_slots_cards import add_card_options, card_seams
 from sandbox_executor.cli.commands.watch_slots_queue import load_queue
@@ -31,6 +32,7 @@ from sandbox_executor.orchestration import (
     schedule_ready_slots,
 )
 from sandbox_executor.orchestration.flow_lease import default_lease_dir, live_flow_count
+from sandbox_executor.orchestration.flow_registry import FlowRegistry
 from sandbox_executor.orchestration.slot_card_moves import SlotCardMoves
 from sandbox_executor.orchestration.slot_gate import (
     SlotGate,
@@ -70,8 +72,8 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
     parser.add_argument(
         "--flow-lease-dir",
         default=None,
-        help="Host-wide flow lease registry that holon flow writes (default: --lease-dir when given, "
-        "else ~/.holon/flow-leases).",
+        help="Host-wide flow lease and flow record registry that holon flow writes (default: ~/.holon/flow-leases, "
+        "whatever --lease-dir is).",
     )
     parser.add_argument("--once", action="store_true", help="Run a single scheduling pass and exit.")
     parser.add_argument("--json", action="store_true", help="Emit the launch outcomes as JSON.")
@@ -124,25 +126,20 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
     parser.set_defaults(_run=run)
 
 
-def _flow_registry_dir(args: argparse.Namespace) -> Path:
-    if args.flow_lease_dir:
-        return Path(args.flow_lease_dir)
-    if args.lease_dir:
-        return Path(args.lease_dir)
-    return default_lease_dir()
-
-
 def _schedule_pass(
-    queue: Sequence[SlotQueueItem], lease_dir: Path, cap: int, flow_lease_dir: Path | None = None
+    queue: Sequence[SlotQueueItem], lease_dir: Path, cap: int, registry: Path
 ) -> list[SlotLaunchOutcome]:
     # why: a launched flow holds both a queue lease and its own flow lease, so the larger count never double counts
-    active = max(len(active_leases(lease_dir)), live_flow_count(flow_lease_dir or lease_dir, host=socket.gethostname()))
+    active = max(len(active_leases(lease_dir)), live_flow_count(registry, host=socket.gethostname()))
+    held_files = FlowRegistry(registry).live_files()
     return schedule_ready_slots(
         queue,
-        capacity=SlotCapacity(cap=cap, active_count=active),
+        capacity=SlotCapacity(cap=cap, active_count=active, held_files=held_files),
         lease_dir=lease_dir,
         # why: launching a flow goes through the holon CLI so slot scheduling stays a 0-LLM host-side decision
-        launcher_fn=lambda item: subprocess.run(["holon", "flow", item.slot_id], check=False).returncode,
+        launcher_fn=lambda item: (
+            subprocess.run(["holon", "flow", "--lease-dir", str(registry), item.slot_id], check=False).returncode
+        ),
     )
 
 
@@ -159,7 +156,7 @@ def _watch(
     lease_dir: Path,
     args: argparse.Namespace,
     first_pass: list[SlotLaunchOutcome],
-    flow_lease_dir: Path | None = None,
+    flow_lease_dir: Path,
 ) -> tuple[list[SlotLaunchOutcome], set[str]]:
     # why: outcomes accumulate across passes so a failure seen on an intermediate pass stays in the report
     outcomes = list(first_pass)
@@ -287,7 +284,8 @@ def _run_table_mode(args: argparse.Namespace) -> int:
         return run_release_mode(args, state_dir)
     table_dir = table_path.resolve().parent
     lease_dir = Path(args.lease_dir) if args.lease_dir else table_dir / "slot-leases"
-    seams = card_seams(args, state_dir, stage_seams(args, state_dir))
+    registry = watch_slots_registry_dir(args, default_lease_dir)
+    seams = seams_reading_flow_registry(card_seams(args, state_dir, stage_seams(args, state_dir)), registry)
     if args.status:
         reader = SlotStatusReader(slot_table_path=table_path, state_dir=state_dir, lease_dir=lease_dir, seams=seams)
         _report_payload(_table_payload(reader.read_status), args.json)
@@ -297,7 +295,7 @@ def _run_table_mode(args: argparse.Namespace) -> int:
         state_dir=state_dir,
         lease_dir=lease_dir,
         grace_seconds=args.grace_seconds,
-        **({} if seams is None else {"seams": seams}),
+        seams=seams,
     )
     settlement = _superseded_settlement(args, state_dir)
     board_changed = (seams or OrchestratorSeams()).board_changed
@@ -330,7 +328,7 @@ def run(args: argparse.Namespace) -> int:
         raise SystemExit("watch-slots: one of --queue or --slot-table is required")
     queue_path = Path(args.queue)
     lease_dir = Path(args.lease_dir) if args.lease_dir else queue_path.resolve().parent / "slot-leases"
-    flow_lease_dir = _flow_registry_dir(args)
+    flow_lease_dir = watch_slots_registry_dir(args, default_lease_dir)
     queue = load_queue(queue_path)
     outcomes = _schedule_pass(queue, lease_dir, args.cap, flow_lease_dir)
     failed: set[str] = set()

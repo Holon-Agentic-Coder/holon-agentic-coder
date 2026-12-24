@@ -4,7 +4,7 @@ import os
 import subprocess
 import sys
 import tempfile
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
@@ -14,6 +14,7 @@ import pytest
 from sandbox_executor.entrypoint import executor
 from sandbox_executor.entrypoint.conflict_resolver_verify import Verdict
 from sandbox_executor.entrypoint.executor import seams
+from sandbox_executor.entrypoint.test_failure_classify import RerunResult
 from sandbox_executor.ledger import read_merged_rows
 from sandbox_executor.turns import TurnResult
 
@@ -413,13 +414,18 @@ class RepairTurnFake:
 
 
 class SessionFake:
-    def __init__(self, returncode: int = 0, stdout: str = "", failure: Exception | None = None) -> None:
+    def __init__(
+        self,
+        returncode: int = 0,
+        stdout: str = "",
+        failure: Exception | None = None,
+        results: Sequence[tuple[int, str]] = (),
+    ) -> None:
         self.argument_lists: list[list[str]] = []
         self.working_directories: list[str] = []
         self.timeouts: list[float] = []
         self.copy_contents: list[str] = []
-        self._returncode = returncode
-        self._stdout = stdout
+        self._results = list(results) or [(returncode, stdout)]
         self._failure = failure
 
     def __call__(
@@ -428,7 +434,24 @@ class SessionFake:
         self.argument_lists.append(argv)
         self.working_directories.append(cwd)
         self.timeouts.append(timeout)
-        self.copy_contents.append(Path(cwd, argv[-1]).read_text(encoding="utf-8"))
+        self.copy_contents.append(Path(cwd, argv[-1].split("::")[0]).read_text(encoding="utf-8"))
         if self._failure is not None:
             raise self._failure
-        return subprocess.CompletedProcess(argv, self._returncode, self._stdout, "")
+        returncode, stdout = self._results[min(len(self.argument_lists), len(self._results)) - 1]
+        return subprocess.CompletedProcess(argv, returncode, stdout, "")
+
+
+class PlanTipRunFake:
+    def __init__(self, result: RerunResult, by_ids: Mapping[tuple[str, ...], RerunResult] | None = None) -> None:
+        self.result = result
+        self.by_ids = dict(by_ids or {})
+        self.received_ids: list[tuple[str, ...]] = []
+        self.sessions: list[Callable[..., Any]] = []
+
+    def snapshot(self, worktree: str, plan_tip: str, session: Callable[..., Any]) -> "PlanTipRunFake":
+        self.sessions.append(session)
+        return self
+
+    def __call__(self, failing_ids: tuple[str, ...]) -> RerunResult:
+        self.received_ids.append(failing_ids)
+        return self.by_ids.get(failing_ids, self.result)

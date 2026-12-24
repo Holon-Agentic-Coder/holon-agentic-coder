@@ -9,7 +9,8 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from sandbox_executor.entrypoint.targeted_test_mode import NO_TARGETED_TESTS_REASON, NOT_MEASURED
+from sandbox_executor.entrypoint import review_loop_verify
+from sandbox_executor.entrypoint.targeted_test_mode import NO_TARGETED_TESTS_REASON, NOT_MEASURED, ReviewTestRun
 from sandbox_executor.entrypoint.test_measurement import TestMeasurement
 from sandbox_executor.flow import FlowStage, StageResult, StageStatus, conflict_resolver_role, target_sync_hooks
 from sandbox_executor.flow.conflict_resolver_attempt import MergeSnapshot
@@ -247,13 +248,15 @@ def test_failure_loop_reruns_the_same_selection(tmp_path, seams, targeted, reque
         ({"test_mode": "targeted"}, {"test_mode": "targeted", "test_seconds": 0.0}),
         ({"test_mode": "targeted", "test_seconds": True}, {"test_mode": "targeted", "test_seconds": 0.0}),
         ({"test_mode": "targeted", "test_seconds": -1.0}, {"test_mode": "targeted", "test_seconds": 0.0}),
-        ({"test_mode": "full", "test_seconds": 4.5}, {}),
+        ({"test_mode": "full", "test_seconds": 4.5}, {"test_mode": "full", "test_seconds": 4.5}),
+        ({"test_mode": "full", "test_seconds": 0.0}, {}),
+        ({"test_mode": "full"}, {}),
         ({"test_mode": "TARGETED", "test_seconds": 4.5}, {}),
         ({"test_mode": ["targeted"]}, {}),
         ({}, {}),
     ],
 )
-def test_iteration_row_carries_the_test_run_only_for_a_targeted_iteration(ci_status, fields):
+def test_iteration_row_carries_a_targeted_run_always_and_a_full_run_only_when_it_cost_seconds(ci_status, fields):
     state = _ReviewLoopState(first_label=1, last_label=2, budget=2, iteration=1)
     historical = loop_runtime._build_iteration_action_record(state, "feat/a", "", "ACT-REV-1", "REV-1")
     state.last_ci_status = ci_status
@@ -269,8 +272,8 @@ def test_iteration_row_carries_the_test_run_only_for_a_targeted_iteration(ci_sta
 @pytest.mark.parametrize(
     ("test_run", "kept", "logged"),
     [
-        ({"test_mode": "targeted", "test_seconds": 3.26}, True, "iteration 4 ran the targeted tests only (3.3s)."),
-        ({"test_mode": "targeted", "test_seconds": 0.0}, True, "iteration 4 ran the targeted tests only (0.0s)."),
+        ({"test_mode": "targeted", "test_seconds": 3.26}, True, None),
+        ({"test_mode": "targeted", "test_seconds": 0.0}, True, None),
         ({"test_mode": "targeted"}, True, None),
         ({"test_mode": "targeted", "test_seconds": "3.26"}, True, None),
         (
@@ -538,3 +541,23 @@ def test_review_sync_builds_the_conflict_resolver_with_the_review_flag(
 
     [((request,), _options)] = synced.calls
     assert request.code_resolver == _ConflictCodeResolver(context, targeted)
+
+
+@pytest.mark.parametrize("scan_exit", [0, 1])
+def test_documentation_only_scan_run_records_the_targeted_mode_and_its_seconds(tmp_path, monkeypatch, scan_exit):
+    readings = [10.0, 12.5]
+    monkeypatch.setattr(review_loop_verify, "time", SimpleNamespace(monotonic=lambda: readings.pop(0)))
+    monkeypatch.setattr(review_loop_verify, "_documentation_only_change", lambda *_args: ["docs/guide.md"])
+    monkeypatch.setattr(review_loop_verify, "_repo_wide_scan_tests", lambda _repo: ["tests/test_scan.py"])
+    monkeypatch.setattr(review_loop_verify, "_register_untracked", lambda *_args: None)
+    monkeypatch.setattr(review_loop_verify, "frozen_env", lambda cwd: {})
+    scan = subprocess.CompletedProcess(["pytest"], scan_exit, stdout="scan output", stderr="")
+    callbacks = review_loop_verify.VerifyCallbacks(
+        lambda *_a, **_k: scan, lambda *_a, **_k: None, lambda *_a, **_k: None
+    )
+    tests = ReviewTestRun()
+
+    verified = review_loop_verify._verify_tests(str(tmp_path), None, callbacks=callbacks, test_run=tests)
+
+    assert verified[:2] == (True, scan_exit == 0)
+    assert tests.outcome_fields() == {"test_mode": "targeted", "test_seconds": 2.5}

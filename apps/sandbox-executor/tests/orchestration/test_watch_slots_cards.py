@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 from sandbox_executor.cli import build_parser
-from sandbox_executor.cli.commands import watch_slots_cards
+from sandbox_executor.cli.commands import _flow_registry_launch, watch_slots_cards
 from sandbox_executor.cli.commands._flow_terminal import state_file_path
 from sandbox_executor.cli.commands.watch_slots_card_mover import GhProjectCardMover
 from sandbox_executor.cli.commands.watch_slots_cards import (
@@ -23,7 +23,10 @@ from sandbox_executor.orchestration.github_budget import BACKOFF_CAUSE, DEFAULT_
 from sandbox_executor.orchestration.slot_card_launcher import CardFlowLauncher
 from sandbox_executor.orchestration.slot_post_merge import PostMergeRunner
 from sandbox_executor.orchestration.slot_readiness_check import HolonLaunchCheck
+from sandbox_executor.orchestration.slot_resume import resume_argv
 from sandbox_executor.orchestration.slot_stage_runner import SlotStageRunner
+from sandbox_executor.orchestration.slot_table import SlotRow
+from sandbox_executor.orchestration.work_queue import WorkEntry
 from tests.process_helpers import checked_git
 from tests.worktree_repo_templates import build_checkout_behind_origin, copy_of
 
@@ -106,6 +109,24 @@ def test_a_card_project_merges_the_card_seams_over_the_stage_seams(tmp_path: Pat
     assert seams.post_merge._card_moves.budget is seams.budget
     assert seams.flow_state_dir == tmp_path.resolve() / ".holon" / "flow"
     assert seams.read_finished_flows() == ()
+
+
+def test_card_launch_and_card_resume_pass_the_flow_registry_as_lease_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    spawned: list[list[str]] = []
+    monkeypatch.setattr(_flow_registry_launch.subprocess, "Popen", lambda argv, **_kwargs: spawned.append(list(argv)))
+    registry = tmp_path / "flow-leases"
+    args = _parse(tmp_path, *_CARD_OPTIONS, "--flow-lease-dir", str(registry), staged=True)
+    seams = card_seams(args, tmp_path / "state", stage_seams(args, tmp_path / "state"))
+    assert seams is not None
+    assert isinstance(seams.launcher, CardFlowLauncher)
+    row = SlotRow("slot-1", "a", "m", "local", (), True)
+    launch = seams.launcher.flow_argv(row, WorkEntry("42", "launch_ready"), tmp_path / "copy.json", "coverage.json")
+    resume = resume_argv(row, tmp_path / "copy.json", tmp_path / "checkpoint.json", tmp_path)
+    for argv in (launch, resume):
+        seams.launcher._spawn(argv, env={}, stderr=None)
+    assert spawned == [[*launch, "--lease-dir", str(registry)], [*resume, "--lease-dir", str(registry)]]
 
 
 def test_no_card_project_returns_the_stage_seams_unchanged(tmp_path: Path) -> None:

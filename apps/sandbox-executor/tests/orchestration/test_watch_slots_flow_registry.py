@@ -73,14 +73,15 @@ def test_live_flow_count_keeps_a_lease_of_another_host_whatever_alive_says(tmp_p
     assert live_flow_count(tmp_path, host="this-host", alive=lambda _pid: False) == 1
 
 
-def test_watch_slots_defaults_the_registry_to_the_explicit_lease_dir(
+def test_watch_slots_keeps_the_host_registry_when_only_a_queue_lease_dir_is_given(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     seen = _recording_registry(monkeypatch)
     _recording_launcher(monkeypatch)
-    lease_dir = tmp_path / "leases"
-    _run_queue_once(tmp_path, 3, "--lease-dir", str(lease_dir))
-    assert seen == [lease_dir]
+    registry = tmp_path / "flow-leases"
+    monkeypatch.setattr(watch_slots, "default_lease_dir", lambda: registry)
+    _run_queue_once(tmp_path, 3, "--lease-dir", str(tmp_path / "leases"))
+    assert seen == [registry]
 
 
 def test_watch_slots_defaults_the_registry_to_the_host_flow_registry_without_a_lease_dir(

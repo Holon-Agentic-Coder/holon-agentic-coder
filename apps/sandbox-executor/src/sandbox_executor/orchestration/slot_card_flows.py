@@ -20,7 +20,6 @@ from sandbox_executor.orchestration.slot_resume_parking import (
 from sandbox_executor.orchestration.slot_resume_records import RESUME_PARKED, ResumeRecord
 from sandbox_executor.orchestration.static_launch_check import MAX_SLUG_LENGTH
 from sandbox_executor.orchestration.work_queue import WorkEntry
-from sandbox_executor.ref_names import SlugTooLongError, root_intent_slug
 
 EXISTING_FLOW = "existing flow"
 _SLUG_SEPARATORS = re.compile(r"[^a-z0-9]+")
@@ -153,6 +152,9 @@ def _intent_segments(ref: str) -> tuple[str, ...]:
 
 
 def _intent_branch_slug(slug: str) -> str:
+    # why: ref_names loads the model runners through naming, and the launch check must import no LLM module
+    from sandbox_executor.ref_names import SlugTooLongError, root_intent_slug
+
     try:
         return root_intent_slug({"slug": slug}, slug)
     except SlugTooLongError:

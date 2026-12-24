@@ -30,8 +30,8 @@ from sandbox_executor.flow.stages import codemod_executor
 from sandbox_executor.flow.stages.decomposition import PlanDecomposition
 from sandbox_executor.flow.stages.execute_amend import (
     _AmendedExecutionMixin,
+    continued_push_recovery,
     dry_run_execution_payload,
-    push_continued_branch,
 )
 from sandbox_executor.flow.stages.execute_outcome import ExecuteState, _ExecuteOutcomeMixin, _oom_failure_reason
 from sandbox_executor.flow.stages.execute_resume_id import _local_executions_before_dispatch
@@ -75,6 +75,7 @@ class ExecuteStage(_AmendedExecutionMixin, _ExecuteOutcomeMixin):
             self.dispatch_executor,
             self.adopt_execution_branch,
             self.check_container_outcome,
+            self.guard_amended_empty_diff,
             self.guard_empty_diff,
         )
 
@@ -205,12 +206,12 @@ class ExecuteStage(_AmendedExecutionMixin, _ExecuteOutcomeMixin):
         state.push_error = remote_error(
             publish_new_child_branches, state.repo_dir, state.plan_prefix, "E", left_alone, context.log
         )
-        state.push_error = state.push_error or push_continued_branch(context, state)
         held = left_alone - state.existing_executions - predates
         # why: an over-budget exit's committed row decides, and a failure below returns before the recovery error
         exit_failed = exit_code not in (0, OVER_BUDGET_EXIT_CODE)
         log = context.log if held or exit_failed else None
         recovery = rejected_push_recovery(state.repo_dir, state.plan_prefix, left_alone, state.push_error, log)
+        recovery = recovery or continued_push_recovery(context, state, state.continued_branch, log)
         if held_failure := held_execution_failure(context, state.start_time, held, exit_code):
             return held_failure
         if exit_failed:

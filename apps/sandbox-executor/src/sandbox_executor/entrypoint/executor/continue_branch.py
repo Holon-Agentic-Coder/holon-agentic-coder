@@ -87,7 +87,7 @@ def _check_out_continued_branch(repo: GitRepository, branch: str) -> None:
 
 def start_continued_branch(
     repo: GitRepository, branch: str, plan_tip: str | None, merge: Callable[[str], str | None]
-) -> None:
+) -> str | None:
     _check_out_continued_branch(repo, branch)
     print(f"Continuing the existing execution branch '{branch}' after an intent amendment.")
     merge_error = merge(plan_tip) if plan_tip else None
@@ -96,6 +96,8 @@ def start_continued_branch(
             f"the revised plan does not merge into the existing execution branch '{branch}': {merge_error} "
             "The merge was aborted and the branch is unchanged."
         )
+    # why: the amended run is measured from the tip it starts on, so the work of the earlier run is not counted as its
+    return _stdout(repo, ["rev-parse", "HEAD"]) or plan_tip
 
 
 def amendment_note(branch: str, intent_row: Mapping[str, Any] | None, notes_rel: str) -> str:

@@ -92,6 +92,7 @@ def test_steps_run_in_the_documented_order(ctx):
         "dispatch_executor",
         "adopt_execution_branch",
         "check_container_outcome",
+        "guard_amended_empty_diff",
         "guard_empty_diff",
     ]
 

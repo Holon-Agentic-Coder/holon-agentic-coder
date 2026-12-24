@@ -172,7 +172,8 @@ class ExecutionRun:
         resolve = partial(resolve_partial_head, repo, plan_tip=self.plan_tip, plan_branch_prefix=prefix)
         clear_abandoned_locks(self.repo_dir, run_started_at=self.started_at)
         if self.args.continued_branch is not None:
-            start_continued_branch(repo, self.exec_branch, self.plan_tip, merge)
+            # why: measured from the plan tip, the earlier run's diff would pass for a no-op amended run
+            self.plan_tip = start_continued_branch(repo, self.exec_branch, self.plan_tip, merge)
         else:
             self.partial_head = start_execution_branch(
                 repo, (self.plan_branch, self.exec_branch), self.args.partial_branch, self.plan_tip, (resolve, merge)

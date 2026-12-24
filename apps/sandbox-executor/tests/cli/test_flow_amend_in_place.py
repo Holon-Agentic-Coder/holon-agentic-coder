@@ -312,6 +312,35 @@ def test_scope_only_amendment_keeps_the_metadata_of_the_pending_amendment(repos:
     assert saved[AMENDMENT_IN_PLACE_KEY] == {"amended_fields": ["goal"], **_RECORDED_BASELINE}
 
 
+def test_scope_only_amendment_awaiting_the_re_plan_reaches_the_plan_branch_and_stays_at_planning(
+    repos: InPlaceRepos,
+) -> None:
+    widened = ["src/app.py", "src/handler.py", "src/extra.py"]
+    recorded = {"amended_fields": ["goal"], **_RECORDED_BASELINE}
+    repos.amend(_amended(goal=_AMENDED_GOAL))
+
+    repos.amend(_amended(goal=_AMENDED_GOAL, scope=widened))
+
+    assert repos.row_counts() == [3, 3, 3]
+    for branch in _FLOW_BRANCHES:
+        newest = repos.newest_intent_row(branch)
+        assert (newest["scope"], newest[AMENDMENT_IN_PLACE_KEY]) == (widened, recorded)
+    assert load_checkpoint(str(repos.checkpoint)).current_stage is FlowStage.PLAN
+
+
+def test_scope_only_amendment_after_the_re_plan_leaves_the_plan_branch(repos: InPlaceRepos) -> None:
+    repos.amend(_amended(goal=_AMENDED_GOAL))
+    checked_git(repos.host, "checkout", "-q", _PLAN_BRANCH)
+    _commit_plan_revision(repos.host, 2)
+    checked_git(repos.host, "push", "-q", "origin", _PLAN_BRANCH)
+    checked_git(repos.host, "checkout", "-q", _EXECUTION_BRANCH)
+
+    repos.amend(_amended(goal=_AMENDED_GOAL, scope=["src/app.py", "src/handler.py", "src/extra.py"]))
+
+    assert repos.row_counts() == [3, 2, 3]
+    assert load_checkpoint(str(repos.checkpoint)).current_stage is not FlowStage.PLAN
+
+
 def test_later_resume_with_the_unchanged_intent_file_reports_no_difference(repos: InPlaceRepos) -> None:
     repos.amend(_amended(goal=_AMENDED_GOAL))
     written_before = repos.written_state()

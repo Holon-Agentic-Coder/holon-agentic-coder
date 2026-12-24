@@ -106,7 +106,8 @@ class AmendingRoleAgents(FakeRoleAgents):
         execution_id = execution_id_of(branch)
         ledger = work / LEDGER_DIR / "executions.jsonl"
         earlier = [row for row in read_merged_rows(str(ledger)) if row.get("execution_id") == execution_id]
-        (work / "src" / "app.py").write_text(f"print('amended after {len(earlier)} run(s)')\n", encoding="utf-8")
+        if self.executor_mode != "empty":
+            (work / "src" / "app.py").write_text(f"print('amended after {len(earlier)} run(s)')\n", encoding="utf-8")
         if self.executor_records_run:
             # why: the executor container numbers every summary row 1 and only the creation time tells runs apart
             written_at = f"2100-01-01T00:00:{len(earlier):02d}Z"

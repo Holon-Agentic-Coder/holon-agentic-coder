@@ -9,9 +9,13 @@ from sandbox_executor.exit_errors import CliRefusal
 from sandbox_executor.flow.child_progress import has_recorded_decomposition
 from sandbox_executor.flow.context import FlowStage
 from sandbox_executor.flow.stages.plan_amend import (
+    _PROBE_FAILURES,
     AMENDMENT_IN_PLACE_KEY,
+    REVISE_IN_PLACE,
     InPlaceAmendment,
+    in_place_replan,
     is_amendable_in_place,
+    recorded_in_place_amendment,
     snapshot_in_place_amendment,
 )
 from sandbox_executor.ref_names import from_branch_ref
@@ -53,18 +57,8 @@ def _refuse_unappliable_amendment(context: Any, amended_intent: Mapping[str, Any
         )
 
 
-def decide_in_place_amendment(
-    context: Any, amended_intent: dict[str, Any], changed_fields: Sequence[str]
-) -> InPlaceAmendment | None:
-    replanning = [name for name in changed_fields if name not in SCOPE_ONLY_FIELDS]
-    if not replanning:
-        return None
-    # why: metadata of an earlier amendment no longer describes the pending one
-    amended_intent.pop(AMENDMENT_IN_PLACE_KEY, None)
-    if not is_amendable_in_place(context):
-        return None
-    _refuse_unappliable_amendment(context, amended_intent, replanning)
-    intent_prefix = from_branch_ref(context.intent_branch)
+def _fetch_flow_branches(context: Any) -> str:
+    intent_prefix = from_branch_ref(context.intent_branch or "")
     if (fetch_error := _fetch_failure(context.target_worktree or ".", intent_prefix)) is not None:
         logger.warning(
             "Could not fetch the origin branches under '%s' before deciding the in-place amendment: %s. "
@@ -72,6 +66,41 @@ def decide_in_place_amendment(
             intent_prefix,
             fetch_error,
         )
+    return intent_prefix
+
+
+def _amendment_awaiting_replan(context: Any) -> InPlaceAmendment | None:
+    recorded = recorded_in_place_amendment(context.intent_data)
+    if recorded is None:
+        return None
+    try:
+        replan = in_place_replan(context, _fetch_flow_branches(context))
+    except _PROBE_FAILURES:
+        return None
+    if replan is None or replan.action != REVISE_IN_PLACE:
+        return None
+    logger.info(
+        "The in-place amendment of %s still awaits its re-plan, so this amendment is also recorded on plan "
+        "branch '%s' and the resume stays at planning.",
+        ", ".join(recorded.amended_fields),
+        recorded.plan_branch,
+    )
+    return recorded
+
+
+def decide_in_place_amendment(
+    context: Any, amended_intent: dict[str, Any], changed_fields: Sequence[str]
+) -> InPlaceAmendment | None:
+    replanning = [name for name in changed_fields if name not in SCOPE_ONLY_FIELDS]
+    if not replanning:
+        # why: the planner of a pending in-place amendment reads the intent on the plan branch, scope included
+        return _amendment_awaiting_replan(context)
+    # why: metadata of an earlier amendment no longer describes the pending one
+    amended_intent.pop(AMENDMENT_IN_PLACE_KEY, None)
+    if not is_amendable_in_place(context):
+        return None
+    _refuse_unappliable_amendment(context, amended_intent, replanning)
+    _fetch_flow_branches(context)
     snapshot = snapshot_in_place_amendment(context, list(changed_fields))
     if snapshot is None:
         logger.info("The amendment is not applied in place: origin holds no plan branch '%s'.", context.plan_branch)

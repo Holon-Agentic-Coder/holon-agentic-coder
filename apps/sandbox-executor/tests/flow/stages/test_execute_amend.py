@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import pytest
 from sandbox_executor.decomposition_rule import DECISION_DECOMPOSED, DecompositionDecision
 from sandbox_executor.flow import StageStatus, run_execute_stage, run_plan_stage
+from sandbox_executor.flow.host_remote import HostRemoteError
 from sandbox_executor.flow.stages.execute import ExecuteStage
 from sandbox_executor.flow.stages.execute_amend import CONTINUE_EXECUTION_TOKEN, in_place_execution
 from sandbox_executor.flow.stages.plan_amend import AMENDMENT_IN_PLACE_KEY, execution_summary_rows
@@ -181,6 +182,65 @@ def test_resume_after_a_failed_amended_run_continues_on_the_same_branch(executed
     assert executed.execution_branches(executed.origin) == {branch}
 
 
+def test_amended_run_that_changes_nothing_is_an_empty_diff_whatever_the_earlier_run_changed(
+    executed: AmendedFlow,
+) -> None:
+    branch = _amended_and_replanned(executed, "goal")
+    executed.agents.executor_mode = "empty"
+
+    result = run_execute_stage(executed.context)
+
+    assert result.status == StageStatus.FAILED
+    assert result.payload["failure_reason"] == "empty_diff"
+    assert f"the amended run changed nothing on '{branch}'" in executed.stage_3_log
+    statuses = [row["status"] for row in execution_summary_rows(str(executed.origin), branch, "refs/heads/")]
+    assert sorted(statuses) == ["failed", "success", "success"]
+
+    executed.agents.executor_mode = "change"
+    resumed = run_execute_stage(executed.context, True)
+
+    assert resumed.status == StageStatus.SUCCESS, resumed.error
+    assert [args[-1] for args in executed.executor_dispatches()] == [_continue_token(branch)] * 2
+
+
+def _refuse_push(_repo_dir: str, _source: str, branch: str, remote: str, _log: object) -> None:
+    raise HostRemoteError("push", branch, remote, "remote: permission denied")
+
+
+@pytest.mark.parametrize("resume_partial", [False, True])
+def test_completed_run_whose_push_was_refused_is_pushed_and_adopted_by_a_resume(
+    executed: AmendedFlow, monkeypatch: pytest.MonkeyPatch, resume_partial: bool
+) -> None:
+    branch = _amended_and_replanned(executed, "goal")
+    earlier_tip = _git(executed.origin, "rev-parse", branch)
+
+    with monkeypatch.context() as refusing:
+        refusing.setattr(f"{EXECUTE_AMEND}.push_commit", _refuse_push)
+        refused = run_execute_stage(executed.context)
+
+    assert refused.status == StageStatus.FAILED
+    kept_tip = _git(executed.host, "rev-parse", branch)
+    error = str(refused.error)
+    assert f"host push of '{branch}'" in error
+    assert f"were kept on refs/heads/{branch} ({kept_tip[:12]})" in error
+    assert f"git push origin refs/heads/{branch}:refs/heads/{branch}" in error
+    assert "A resume of the flow pushes that branch again" in error
+    assert "No new local execution branch" not in error
+    assert refused.payload["recovery_refs"] == [f"refs/heads/{branch}"]
+    assert (_git(executed.origin, "rev-parse", branch), kept_tip != earlier_tip) == (earlier_tip, True)
+    assert executed.dry_run(run_execute_stage).payload["execution_adoption"] == "publish"
+    assert _git(executed.origin, "rev-parse", branch) == earlier_tip
+
+    resumed = run_execute_stage(executed.context, resume_partial)
+
+    assert resumed.status == StageStatus.SUCCESS, resumed.error
+    assert len(executed.executor_dispatches()) == 1
+    assert _git(executed.origin, "rev-parse", branch) == _git(executed.host, "rev-parse", branch) == kept_tip
+    assert (resumed.payload["execution_branch"], resumed.payload["head_sha"]) == (branch, kept_tip)
+    assert f"the completed amended run kept on the local branch '{branch}'" in executed.stage_3_log
+    assert "is pushed and adopted and no executor is dispatched" in executed.stage_3_log
+
+
 def test_revised_plan_that_conflicts_fails_before_dispatch_and_changes_no_branch(executed: AmendedFlow) -> None:
     executed.agents.plan_revision_files = {"src/app.py": "print('planned differently')\n"}
     branch = _amended_and_replanned(executed, "goal")
@@ -244,8 +304,29 @@ def test_branch_advanced_on_origin_during_the_run_is_never_overwritten(executed:
 
     assert result.status == StageStatus.FAILED
     assert f"host push of '{branch}'" in str(result.error)
+    assert f"first merge refs/remotes/origin/{branch} into it" in str(result.error)
     assert [_git(executed.origin, "rev-parse", branch)] == foreign_tips
     assert len(execution_summary_rows(str(executed.origin), branch, "refs/heads/")) == 1
+    executed.agents.during_dispatch = None
+    heads = _all_heads(executed)
+
+    diverged = run_execute_stage(executed.context, True)
+
+    assert diverged.status == StageStatus.FAILED
+    assert "each hold commits the other lacks" in str(diverged.error)
+    assert f"Merge refs/remotes/origin/{branch} into refs/heads/{branch}" in str(diverged.error)
+    assert (diverged.payload["dispatched"], len(executed.executor_dispatches())) == (False, 1)
+    assert _all_heads(executed) == heads
+
+    _git(executed.host, "checkout", "-q", branch)
+    _git(executed.host, "merge", "-q", "--no-edit", f"refs/remotes/origin/{branch}")
+    merged = run_execute_stage(executed.context, True)
+
+    assert merged.status == StageStatus.SUCCESS, merged.error
+    assert len(executed.executor_dispatches()) == 1
+    assert _git(executed.origin, "rev-parse", branch) == _git(executed.host, "rev-parse", branch)
+    assert _git(executed.origin, "merge-base", foreign_tips[0], branch) == foreign_tips[0]
+    assert len(execution_summary_rows(str(executed.origin), branch, "refs/heads/")) == 2
 
 
 def test_amendment_without_an_execution_branch_executes_on_a_new_branch(

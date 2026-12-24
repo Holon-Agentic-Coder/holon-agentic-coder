@@ -115,7 +115,7 @@ def continued_args(branch: str = EXEC) -> ExecutionArgs:
     return args
 
 
-def start(repo: Path, branch: str = EXEC) -> None:
+def start(repo: Path, branch: str = EXEC) -> str | None:
     git_repo = GitRepository(repo)
     merge = partial(
         merge_plan_tip,
@@ -123,7 +123,7 @@ def start(repo: Path, branch: str = EXEC) -> None:
         configure_identity=partial(executor._configure_executor_identity, str(repo)),
         reconcile=partial(executor._reconcile_conflicted_merge, git_repo, str(repo)),
     )
-    start_continued_branch(git_repo, branch, git(repo, "rev-parse", f"refs/remotes/origin/{PLAN}"), merge)
+    return start_continued_branch(git_repo, branch, git(repo, "rev-parse", f"refs/remotes/origin/{PLAN}"), merge)
 
 
 def push_foreign_commit(repo: Path, branch: str, path: str, text: str, mode: str = "a") -> str:
@@ -248,8 +248,9 @@ def test_the_existing_branch_is_checked_out_and_the_revised_plan_is_merged(host:
     earlier_tip = git(host, "rev-parse", f"refs/heads/{EXEC}")
     plan_tip = git(host, "rev-parse", f"refs/remotes/origin/{PLAN}")
 
-    start(host)
+    guard_base = start(host)
 
+    assert guard_base == git(host, "rev-parse", "HEAD")
     assert git(host, "rev-parse", "--abbrev-ref", "HEAD") == EXEC
     git(host, "merge-base", "--is-ancestor", earlier_tip, "HEAD")
     git(host, "merge-base", "--is-ancestor", plan_tip, "HEAD")
@@ -391,11 +392,36 @@ def test_a_continued_run_keeps_its_id_and_is_told_what_the_amendment_needs(
     assert run.intent_data["goal"] == "amended goal"
     assert git(host, "rev-parse", "--abbrev-ref", "HEAD") == EXEC
     assert git(host, "rev-parse", "HEAD^1") == earlier_tip
-    assert run.plan_tip == git(host, "rev-parse", "HEAD^2")
+    assert run.plan_tip == git(host, "rev-parse", "HEAD")
     assert amendment_note(EXEC, run.intent_data, NOTES) in prompt
     assert "Amended intent field(s): acceptance_criteria, goal." in prompt
     assert "revision 2" in prompt
     assert execution_branches(host) == [EXEC]
+
+
+def test_a_continued_run_that_changes_nothing_is_an_empty_diff_whatever_the_earlier_run_changed(
+    host: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run, _prompt = _prompt_of_a_run(host, monkeypatch, continued_args())
+    assert "EARLIER = 2" in (host / "src/app.py").read_text(encoding="utf-8")
+    commit_file(host, NOTES, "amended run notes\n", "notes of a run that changed no code")
+    run.exec_status = "success"
+
+    run.work_checker._guard_empty_diff()
+
+    assert (run.exec_status, run.failure_reason) == ("failed", "empty_diff")
+
+
+def test_a_continued_run_that_changes_code_passes_the_empty_diff_guard(
+    host: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run, _prompt = _prompt_of_a_run(host, monkeypatch, continued_args())
+    commit_file(host, "src/app.py", "AMENDED = 3\n", "amended run")
+    run.exec_status = "success"
+
+    run.work_checker._guard_empty_diff()
+
+    assert (run.exec_status, run.failure_reason) == ("success", None)
 
 
 def test_a_run_without_the_token_starts_a_new_branch_and_gets_no_amendment_note(

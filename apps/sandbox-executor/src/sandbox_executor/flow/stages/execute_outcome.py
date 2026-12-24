@@ -51,6 +51,7 @@ class ExecuteState:
     push_error: str | None = None
     republished: bool = False
     continued_branch: str = ""
+    continued_from: str = ""
     exec_branch: str = ""
     exec_id: str = ""
     exec_ref: str = ""

@@ -1229,9 +1229,9 @@
   "sandbox_executor.flow.stages.execute_amend": [
     "CONTINUE_EXECUTION_TOKEN",
     "InPlaceExecution",
+    "continued_push_recovery",
     "dry_run_execution_payload",
-    "in_place_execution",
-    "push_continued_branch"
+    "in_place_execution"
   ],
   "sandbox_executor.flow.stages.execute_outcome": [
     "ExecuteState",

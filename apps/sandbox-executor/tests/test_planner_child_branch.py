@@ -11,12 +11,13 @@ from sandbox_executor import calibration_format
 from sandbox_executor.budgets import BudgetBreach
 from sandbox_executor.entrypoint import execution_workspace, planner
 from sandbox_executor.flow import stage_conflicts
+from sandbox_executor.flow.stages.plan_amend import AMENDMENT_IN_PLACE_KEY, InPlaceAmendment, revise_plan_args
 from sandbox_executor.ledger import read_merged_rows, validate_ledger_file_unique_ids
 from sandbox_executor.plan_paths import is_row_of_plan, plan_file_for_branch, split_plan_branch
 
 from tests.flow.conftest import _flow_repos_template, flow_repos
 from tests.flow.decomposition_fakes import AGENT, MODEL, child_branch, publish_child, publish_intent_row
-from tests.flow.helpers import _git
+from tests.flow.helpers import _append_jsonl, _dispatch_context, _git
 from tests.git_global_isolation import isolate_git_global_config
 from tests.test_planner import VALID_PLAN, _FakeRunner, stdout_only, write_file
 
@@ -44,10 +45,10 @@ def run_planner(flow_repos, tmp_path, monkeypatch) -> RunPlanner:
     monkeypatch.setattr(calibration_format, "repository_prettier_failure", lambda *_a, **_k: None)
     monkeypatch.setattr(stage_conflicts, "check_and_resolve_stage_conflicts", lambda **_kwargs: None)
 
-    def run(branch: str, *turns: Any) -> int:
+    def run(branch: str, *turns: Any, extra_args: tuple[str, ...] = ()) -> int:
         scripted = list(turns)
         monkeypatch.setattr(planner, "run_turn", lambda cmd, **kw: scripted.pop(0)(cmd, kw["watch_path"]))
-        monkeypatch.setattr(sys, "argv", ["planner.py", branch, AGENT, MODEL])
+        monkeypatch.setattr(sys, "argv", ["planner.py", branch, AGENT, MODEL, *extra_args])
         try:
             planner.main()
         except SystemExit as stopped:
@@ -170,3 +171,124 @@ def test_an_intent_branch_still_gets_a_new_plan_branch(flow_repos, run_planner, 
     (row,) = _plan_rows(host, plan_branch)
     assert row["intent_branch"] == branch
     assert row["plan_file"] == f"plans/{parent}/{plan_id}.md"
+
+
+AMENDED_GOAL = "The parser reads both forms and reports the line"
+
+
+def _published_root_plan(host: Path, run_planner: RunPlanner) -> str:
+    publish_intent_row(host, ROOT, "main", slug="parser", goal="The parser reads both forms")
+    assert run_planner(ROOT, write_file(VALID_PLAN)) == 0
+    plan_branch = _git(host, "branch", "--show-current")
+    _git(host, "push", "-q", "origin", plan_branch)
+    return plan_branch
+
+
+def _record_amendment(host: Path, plan_branch: str, **row_fields: Any) -> str:
+    row = {"branch": ROOT.removesuffix("/_"), "slug": "parser", "status": "amended", "ledger_revision": 2}
+    _append_jsonl(host / "holon-knowledge/ledger/intents.jsonl", {**row, **row_fields})
+    _git(host, "commit", "-q", "-am", "intent: record amendment row")
+    _git(host, "push", "-q", "origin", plan_branch)
+    return _git(host, "rev-parse", "HEAD")
+
+
+def _prompt_recorder(prompts: list[str]) -> Callable[[list[str], str], Any]:
+    def turn(cmd: list[str], watch_path: str) -> Any:
+        prompts.append(cmd[-1])
+        return write_file(SMALLER_PLAN)(cmd, watch_path)
+
+    return turn
+
+
+def test_the_host_token_revises_a_root_plan_on_top_of_its_own_tip(flow_repos, run_planner):
+    host, _origin = flow_repos
+    plan_branch = _published_root_plan(host, run_planner)
+    amendment = InPlaceAmendment(("goal", "acceptance_criteria"), plan_branch, 1)
+    amended_tip = _record_amendment(
+        host, plan_branch, goal=AMENDED_GOAL, **{AMENDMENT_IN_PLACE_KEY: amendment.as_metadata()}
+    )
+    context = _dispatch_context(host, None, intent_branch=ROOT, plan_branch=plan_branch)
+    context.intent_data[AMENDMENT_IN_PLACE_KEY] = amendment.as_metadata()
+    host_args = revise_plan_args(context, ROOT.removesuffix("/_"))
+    prompts: list[str] = []
+
+    assert run_planner(ROOT, _prompt_recorder(prompts), extra_args=tuple(host_args)) == 0
+
+    assert host_args == [f"--revise-plan={plan_branch}"]
+    assert _plan_branches(host) == {plan_branch}
+    assert _git(host, "branch", "--show-current") == plan_branch
+    assert _git(host, "merge-base", amended_tip, "HEAD") == amended_tip != _git(host, "rev-parse", "HEAD")
+    first, second = _plan_rows(host, plan_branch)
+    assert (second["plan_id"], second["plan_file"]) == (first["plan_id"], first["plan_file"])
+    assert (first.get("ledger_revision", 1), second["ledger_revision"]) == (1, 2)
+    assert "Add half of the validator" in _git(host, "show", f"HEAD:{second['plan_file']}")
+    notice = prompts[0].split("## Re-plan request", 1)[1]
+    assert f"The intent was amended after the plan on '{plan_branch}' was written." in notice
+    assert "Amended intent field(s): goal, acceptance_criteria." in notice
+    assert f"`git show HEAD:{second['plan_file']}`" in notice
+    assert "Do not add a sub-intent list" in notice
+    served = json.loads(prompts[0].split("Intent metadata:\n", 1)[1].split("\n\n", 1)[0])
+    assert served["goal"] == AMENDED_GOAL
+
+
+def test_an_amendment_row_without_recorded_fields_is_named_from_the_row_difference(flow_repos, run_planner):
+    host, _origin = flow_repos
+    plan_branch = _published_root_plan(host, run_planner)
+    _record_amendment(host, plan_branch, goal=AMENDED_GOAL)
+    prompts: list[str] = []
+
+    assert run_planner(ROOT, _prompt_recorder(prompts), extra_args=(f"--revise-plan={plan_branch}",)) == 0
+
+    assert "Amended intent field(s): goal." in prompts[0]
+
+
+def test_the_amendment_notice_stands_in_front_of_pending_replan_feedback(flow_repos, run_planner, monkeypatch):
+    host, _origin = flow_repos
+    plan_branch = _published_root_plan(host, run_planner)
+    monkeypatch.setenv("HOLON_REPLAN_FEEDBACK", "Split the first step.")
+    prompts: list[str] = []
+
+    assert run_planner(ROOT, _prompt_recorder(prompts), extra_args=(f"--revise-plan={plan_branch}",)) == 0
+
+    request = prompts[0].split("## Re-plan request", 1)[1]
+    assert 0 < request.index("The intent was amended") < request.index("Split the first step.")
+    assert "Amended intent field(s): not recorded" in request
+
+
+@pytest.mark.parametrize(
+    "revised",
+    [
+        "I-2-other/P-2-CLA-CO5.5/_",
+        "I-1-root/P-x/_",
+        "I-1-root/P-2-CLA-CO5.5",
+        "I-1-root/P-2-CLA-CO5.5/P-3-CLA-CO5.5/_",
+        "I-1-root/../I-1-root/P-2-CLA-CO5.5/_",
+        "I-1-root/P-2-CLA-CO5.5/_",
+        "",
+    ],
+    ids=["other-intent", "malformed-id", "no-branch-suffix", "nested", "path-walk", "absent-branch", "empty"],
+)
+def test_a_token_naming_no_existing_plan_branch_of_the_intent_is_refused(flow_repos, run_planner, capsys, revised):
+    host, _origin = flow_repos
+    plan_branch = _published_root_plan(host, run_planner)
+    tip = _git(host, "rev-parse", "HEAD")
+
+    assert run_planner(ROOT, write_file(SMALLER_PLAN), extra_args=(f"--revise-plan={revised}",)) == 1
+
+    printed = capsys.readouterr()
+    assert f"Error: '{revised}' is not a plan branch" in printed.err or f"branch '{revised}' does not" in printed.out
+    assert _plan_branches(host) == {plan_branch}
+    assert (_git(host, "rev-parse", "HEAD"), _git(host, "status", "--porcelain")) == (tip, "")
+    assert len(_plan_rows(host, plan_branch)) == 1
+
+
+def test_a_sub_intent_branch_is_never_revised_through_the_token(flow_repos, run_planner, capsys):
+    host, _origin = flow_repos
+    intent_commit = _publish_nested_child(host)
+    nested = child_branch(CHILD, 4)
+
+    assert run_planner(CHILD, write_file(VALID_PLAN), extra_args=(f"--revise-plan={nested}",)) == 1
+
+    assert f"Error: '{nested}' is not a plan branch of the intent '{CHILD}'" in capsys.readouterr().err
+    assert _plan_branches(host) == {CHILD}
+    assert (_git(host, "rev-parse", CHILD), _plan_rows(host, CHILD)) == (intent_commit, [])

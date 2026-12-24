@@ -13,6 +13,7 @@ from sandbox_executor.cli.commands._flow_amend import apply_intent_amendment
 from sandbox_executor.cli.commands._flow_amend_record import amendment_row, amendment_scope_widening
 from sandbox_executor.exit_errors import CliRefusal
 from sandbox_executor.flow import FlowContext
+from sandbox_executor.flow.stages.plan_amend import AMENDMENT_IN_PLACE_KEY, InPlaceAmendment
 from sandbox_executor.intent_refresh import SELF_EXPLAINING_MARKER
 from sandbox_executor.ledger.merged import read_merged_rows_at_ref
 
@@ -132,6 +133,23 @@ def test_amendment_row_is_committed_and_pushed_on_both_branches(repos: AmendRepo
     assert saved["intent_data"]["scope"] == ["src/app.py", "./src/extra.py (new)"]
     assert saved["intent_branch"] == _INTENT_BRANCH
     assert saved["intent_data"]["branch"] == _INTENT_PREFIX
+
+
+def test_row_of_a_plan_revised_in_place_is_also_pushed_on_that_plan_branch(repos: AmendRepos) -> None:
+    plan_branch = f"{_INTENT_PREFIX}/P-1797595056-CLA-X/_"
+    checked_git(repos.host, "push", "-q", "origin", f"refs/heads/{_INTENT_BRANCH}:refs/heads/{plan_branch}")
+    context = FlowContext.from_dict(json.loads(repos.checkpoint.read_text(encoding="utf-8"))["context"])
+    in_place = InPlaceAmendment(("goal",), plan_branch, 1).as_metadata()
+    amended_fields = {**_user_fields(), "goal": "A changed goal", AMENDMENT_IN_PLACE_KEY: in_place}
+    row = amendment_row(_INTENT_BRANCH, _checkpoint_intent(), amended_fields, "2026-12-18T00:00:00Z")
+
+    amend_record.record_amendment_row(context, row)
+
+    plan_rows = read_merged_rows_at_ref(str(repos.origin), f"refs/heads/{plan_branch}", "intents.jsonl")
+    assert [plan_row["status"] for plan_row in plan_rows] == ["created", "amended"]
+    assert plan_rows[-1][AMENDMENT_IN_PLACE_KEY] == in_place
+    assert [len(rows) for rows in repos.origin_rows().values()] == [2, 2]
+    assert checked_git(repos.host, "status", "--porcelain") == ""
 
 
 def test_pushed_row_names_every_widened_path(repos: AmendRepos) -> None:

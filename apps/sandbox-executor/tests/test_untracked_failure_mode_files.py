@@ -13,7 +13,11 @@ from sandbox_executor.entrypoint.execution_workspace import (
     unstage_sidecar_scratch,
     validate_mounted_workspace,
 )
-from sandbox_executor.entrypoint.review_loop_commit import CommitCallbacks, _stage_and_commit_resolution
+from sandbox_executor.entrypoint.review_loop_commit import (
+    CommitCallbacks,
+    _stage_and_commit_resolution,
+    _worktree_changed_paths,
+)
 from sandbox_executor.flow import FlowContext
 from sandbox_executor.flow.partial_salvage import SalvageResult, _commit_leftovers, _status_paths, salvage_leftovers
 from sandbox_executor.git import GitRepository
@@ -184,24 +188,45 @@ def test_a_mixed_salvage_commits_the_real_work_only(repo: Path) -> None:
     _assert_kept_untracked(repo, _LEFTOVER)
 
 
-def test_the_resolver_commit_leaves_leftovers_out(repo: Path) -> None:
-    _write(repo, _LEFTOVER)
-    _write(repo, "src/app.py", "fixed\n")
-    callbacks = CommitCallbacks(
+def _resolver_callbacks() -> CommitCallbacks:
+    return CommitCallbacks(
         run_cmd=partial(subprocess.run, text=True, capture_output=True),
         verify_before_push=lambda _r, _i: (True, True, None),
         checked=lambda cmd, cwd, _stage: subprocess.run(cmd, cwd=cwd, check=True, text=True, capture_output=True),
         restore_budget_config=lambda _r, _i: None,
         log_stderr=lambda _m: None,
     )
+
+
+def _resolver_commit(repo: Path) -> str:
     applied = FindingDisposition(
         id="F1", severity="important", path="src/app.py", line=1, summary="fix", disposition="applied"
     )
-
-    _, new_head, error = _stage_and_commit_resolution(str(repo), _EXEC_BRANCH, 1, (applied,), callbacks=callbacks)
-
+    _, new_head, error = _stage_and_commit_resolution(
+        str(repo), _EXEC_BRANCH, 1, (applied,), callbacks=_resolver_callbacks()
+    )
     assert error is None
-    assert checked_git(repo, "show", "--name-only", "--format=", new_head or "HEAD").splitlines() == ["src/app.py"]
+    return checked_git(repo, "show", "--name-only", "--format=", new_head or "HEAD")
+
+
+def test_the_resolver_commit_leaves_leftovers_out(repo: Path) -> None:
+    _write(repo, _LEFTOVER)
+    _write(repo, "src/app.py", "fixed\n")
+
+    assert _resolver_commit(repo).splitlines() == ["src/app.py"]
+    _assert_kept_untracked(repo, _LEFTOVER)
+    assert _worktree_changed_paths(str(repo), callbacks=_resolver_callbacks()) == []
+
+
+def test_the_resolver_commits_a_tracked_failure_mode_edit(repo: Path) -> None:
+    _write(repo, _LEFTOVER)
+    _write(repo, _SEED, "edited\n")
+    _write(repo, f"{_FAILURE_MODES}/KB-failure-x.json.bak")
+
+    changed = _worktree_changed_paths(str(repo), callbacks=_resolver_callbacks())
+
+    assert sorted(changed or []) == [_SEED, f"{_FAILURE_MODES}/KB-failure-x.json.bak"]
+    assert sorted(_resolver_commit(repo).splitlines()) == [_SEED, f"{_FAILURE_MODES}/KB-failure-x.json.bak"]
     _assert_kept_untracked(repo, _LEFTOVER)
 
 

@@ -9,7 +9,11 @@ from collections.abc import Callable
 from typing import Any, NotRequired, Required, TypedDict, Unpack
 
 from sandbox_executor.calibration_format import repository_prettier_failure
-from sandbox_executor.entrypoint.failure_mode_leftovers import FAILURE_MODE_LEFTOVER_EXCLUDE
+from sandbox_executor.entrypoint.failure_mode_leftovers import (
+    has_changes_besides_leftovers,
+    is_failure_mode_leftover,
+    untracked_leftover_excludes,
+)
 from sandbox_executor.entrypoint.review_loop_prompt import FindingDisposition, _parse_touch_set
 from sandbox_executor.execution_notes_format import (
     format_own_execution_notes,
@@ -40,14 +44,8 @@ logger = logging.getLogger("holon.entrypoint.review_loop")
 
 _FORBIDDEN_GIT_FLAGS = frozenset({"--force", "-f", "--force-with-lease", "--amend", "rebase"})
 _SEVERITY_ORDER = {"clean": 0, "nit": 1, "important": 2, "critical": 3}
-# why: host ledger rows and calibration's failure mode files left uncommitted in the worktree stay out of the commit
-_RESOLVER_PATHSPEC = [
-    "--",
-    ".",
-    ":(exclude)holon-knowledge/ledger/executions.jsonl",
-    PENDING_EXCLUDE_PATHSPEC,
-    FAILURE_MODE_LEFTOVER_EXCLUDE,
-]
+# why: the host loop's uncommitted ledger rows in the shared worktree stay out of the resolver commit
+_RESOLVER_PATHSPEC = ["--", ".", ":(exclude)holon-knowledge/ledger/executions.jsonl", PENDING_EXCLUDE_PATHSPEC]
 
 RunCmd = Callable[..., subprocess.CompletedProcess[str]]
 
@@ -101,6 +99,8 @@ def _worktree_changed_paths(repo_dir: str, *, callbacks: CommitCallbacks) -> lis
         if len(token) <= 3:
             continue
         status = token[:2]
+        if status == "??" and is_failure_mode_leftover(token[3:]):
+            continue
         paths.append(token[3:])
         if ("R" in status or "C" in status) and idx < len(tokens):
             if tokens[idx]:
@@ -235,7 +235,10 @@ def _stage_and_commit_resolution(
     cb = callbacks
     applied_items = [d for d in dispositions if d.disposition == "applied"]
     stage_pathspec = _stage_pathspec(repo_dir, head_branch, bool(applied_items))
-    cb.run_cmd(["git", "add", "-A", *stage_pathspec], cwd=repo_dir, check=True)
+    # why: only untracked failure mode leftovers stay out; tracked failure mode edits are committed like any fix
+    status_cmd = ["git", "status", "--porcelain", "--untracked-files=all", *stage_pathspec]
+    leftover_excludes = untracked_leftover_excludes(cb.run_cmd(status_cmd, cwd=repo_dir, check=False).stdout)
+    cb.run_cmd(["git", "add", "-A", *stage_pathspec, *leftover_excludes], cwd=repo_dir, check=True)
     commit_cmd = ["git", "commit", "-m", _resolver_commit_message(iteration, applied_items)]
     _assert_safe_git_args(commit_cmd)
     # why: the review git identity reaches only the resolver commit, never the process environment
@@ -273,8 +276,8 @@ def _commit_resolution(
     own_notes_formatted = format_own_execution_notes(repo_dir, head_branch)
     repair_targets = _own_markdown_repair_targets(head_branch, dispositions)
     own_markdown_formatted = _prettier_format_own_flow_markdown(repo_dir, head_branch, repair_targets)
-    status_proc = cb.run_cmd(["git", "status", "--porcelain", *_RESOLVER_PATHSPEC], cwd=repo_dir, check=False)
-    has_worktree_changes = bool((status_proc.stdout or "").strip())
+    status_cmd = ["git", "status", "--porcelain", "--untracked-files=all", *_RESOLVER_PATHSPEC]
+    has_worktree_changes = has_changes_besides_leftovers(cb.run_cmd(status_cmd, cwd=repo_dir, check=False).stdout)
     applied_items = [d for d in dispositions if d.disposition == "applied"]
 
     if (not applied_items and not own_notes_formatted and not own_markdown_formatted) or not has_worktree_changes:

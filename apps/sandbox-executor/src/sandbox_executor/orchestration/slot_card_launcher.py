@@ -41,6 +41,7 @@ from sandbox_executor.orchestration.slot_resume_records import (
     SLOT_RESUMES_FILE,
     ResumeRecord,
     ResumeRecordsUnreadable,
+    checkpoint_lacks_drafted_intent,
     read_resume_records,
 )
 from sandbox_executor.orchestration.slot_table import SlotRow
@@ -208,14 +209,17 @@ class CardFlowLauncher(SubprocessLauncher):
             launch_stderr.write(f"{checkpoint}\n".encode())
             return None
         checkpoint_data = read_checkpoint_data(checkpoint)
+        drafted_intent = _read_intent(self._intent_files(entry)[0])
         refusal = launch_copy_with_target_branch(launch_copy, checkpoint_data, _ENGINE_DEFAULT_TARGET_BRANCH)
-        amended = refusal or launch_copy_with_amended_intent(launch_copy, _read_intent(self._intent_files(entry)[0]))
+        amended = refusal or launch_copy_with_amended_intent(launch_copy, drafted_intent)
         if isinstance(amended, str):
             launch_stderr.write(f"{amended}\n".encode())
             return None
         # why: stamping the settled halted state as stale makes the resumed flow's next state read as its own
         record_launching(self._target.flow_state_dir, row.slot_id, slot_state_path(checkpoint.parent, slug))
-        stage_options = (*resume_stage_options(checkpoint_data), *(("--amend-intent",) if amended else ()))
+        # why: a resume that died before its checkpoint recorded the amendment left a launch copy that already holds it
+        amend = amended or checkpoint_lacks_drafted_intent(drafted_intent, checkpoint_data)
+        stage_options = (*resume_stage_options(checkpoint_data), *(("--amend-intent",) if amend else ()))
         return resume_argv(row, launch_copy, checkpoint, self._target.worktree, stage_options)
 
     def _resume_checkpoint(self, row: SlotRow, entry: WorkEntry, slug: str, launch_copy: Path) -> Path | str:

@@ -5,8 +5,9 @@ from pathlib import Path
 
 import pytest
 from sandbox_executor import git as git_module
+from sandbox_executor import git_ref_helpers
 from sandbox_executor.agent_runner import SANDBOX_WORKSPACE_MOUNT
-from sandbox_executor.flow import _execution_effective_diff, git_refs
+from sandbox_executor.flow import _execution_effective_diff
 from sandbox_executor.review_target import DiffVerdict, classify_review_diff
 
 PLAN = "I-1-x/P-2-y/_"
@@ -145,13 +146,13 @@ def test_review_entry_path_in_mounted_workspace_never_fetches(
     repo_with_host_fetched_refs: Path, fetch_attempts: list[list[str]], monkeypatch: pytest.MonkeyPatch
 ):
     reached: list[str] = []
-    real = git_refs._origin_refs_error
+    real = git_ref_helpers._origin_refs_error
 
     def spy(repo_dir, plan_branch, execution_branch):
         reached.append(execution_branch)
         return real(repo_dir, plan_branch, execution_branch)
 
-    monkeypatch.setattr(git_refs, "_origin_refs_error", spy)
+    monkeypatch.setattr(git_ref_helpers, "_origin_refs_error", spy)
     verdict, _detail = classify_review_diff(str(repo_with_host_fetched_refs), EXEC, base_branch="main")
     assert verdict is DiffVerdict.VERIFIED
     assert reached == [EXEC]

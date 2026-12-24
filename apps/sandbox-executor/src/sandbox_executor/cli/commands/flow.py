@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import functools
 import logging
 import sys
 
@@ -15,7 +16,7 @@ from sandbox_executor.cli.commands._flow_context import _update_flow_context as 
 from sandbox_executor.cli.commands._flow_issue_coverage import refuse_uncovered_issue
 from sandbox_executor.cli.commands._flow_launch_admission import refuse_overlapping_launch
 from sandbox_executor.cli.commands._flow_launch_options import add_launch_gate_options
-from sandbox_executor.cli.commands._flow_registry_launch import recorded_flow
+from sandbox_executor.cli.commands._flow_registry_launch import leased_flow_record
 from sandbox_executor.cli.commands._flow_report import _calibrated_head_line as _calibrated_head_line
 from sandbox_executor.cli.commands._flow_report import _report_flow_summary
 from sandbox_executor.cli.commands._flow_report import _report_review_outcome as _report_review_outcome
@@ -329,10 +330,8 @@ def run(args: argparse.Namespace) -> int | None:
         slug = _extract_flow_slug(args, context, intent_data)
         cap = getattr(args, "max_concurrent_flows", None)
         dry_run = bool(getattr(args, "dry_run", False))
-        with (
-            recorded_flow(args, context, slug, resumed=resumed),
-            flow_lease_scope(getattr(args, "lease_dir", None), slug, cap, dry_run=dry_run),
-        ):
+        lease = functools.partial(flow_lease_scope, getattr(args, "lease_dir", None), slug, cap, dry_run=dry_run)
+        with leased_flow_record(args, context, slug, resumed=resumed, lease=lease):
             sys.exit(_run_pipeline_and_report(args, context))
     except FlowLeaseRefused as refused:
         print(f"Error: {refused}", file=sys.stderr)

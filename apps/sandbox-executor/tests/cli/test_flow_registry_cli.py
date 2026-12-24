@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import os
 import socket
+from collections.abc import Callable, Generator
 from pathlib import Path
 from typing import Any
 
@@ -12,8 +14,9 @@ from sandbox_executor.cli.commands import _flow_registry_launch
 from sandbox_executor.cli.commands import flow as flow_command
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult, StageStatus
 from sandbox_executor.orchestration import flow_registry
-from sandbox_executor.orchestration.flow_lease import HOSTED_FLOW_CAP_ENV, LOCAL_FLOW_CAP_ENV
-from sandbox_executor.orchestration.flow_registry import FlowRecord, FlowRegistry
+from sandbox_executor.orchestration.flow_lease import HOSTED_FLOW_CAP_ENV, LOCAL_FLOW_CAP_ENV, owner_text
+from sandbox_executor.orchestration.flow_registry import RECORD_SUFFIX, FlowRecord, FlowRegistry
+from sandbox_executor.orchestration.slot_keeper import SlotQueueItem, active_leases, claim_card_lease
 
 from tests.cli.test_flow_limit_wait_cli import _parse
 
@@ -52,7 +55,7 @@ class _RegistryReadingPipeline:
 def _launch(
     monkeypatch: pytest.MonkeyPatch,
     args: argparse.Namespace,
-    pipeline: _RegistryReadingPipeline,
+    pipeline: Callable[..., dict[str, Any]],
     intent_data: dict[str, Any],
     resumed: FlowContext | None = None,
 ) -> SystemExit:
@@ -250,3 +253,78 @@ def test_the_argument_shape_watch_slots_builds_records_in_its_lease_dir(
     pipeline = _RegistryReadingPipeline(registry_dir)
     assert _launch(monkeypatch, args, pipeline, {"slug": "demo", "scope": _INTENT_SCOPE}).code == 0
     assert pipeline.own_record().intent_path == str(tmp_path / "launch-intents" / "demo.json")
+
+
+def _lease_slot_ids(lease_dir: Path) -> list[str]:
+    return [lease.slot_id for lease in active_leases(lease_dir)]
+
+
+def test_the_lease_is_taken_before_the_record_and_released_after_it(tmp_path: Path) -> None:
+    registry_dir = tmp_path / "leases"
+    events: list[str] = []
+
+    @contextlib.contextmanager
+    def ordering_lease() -> Generator[None]:
+        events.append(f"lease taken, records {_slugs(registry_dir)}")
+        yield
+        events.append(f"lease released, records {_slugs(registry_dir)}")
+
+    args = _intent_args(tmp_path)
+    context = FlowContext(intent_data={"slug": "demo", "scope": _INTENT_SCOPE}, dry_run=False)
+    with _flow_registry_launch.leased_flow_record(args, context, "demo", resumed=False, lease=ordering_lease):
+        events.append(f"running, records {_slugs(registry_dir)}")
+    assert events == ["lease taken, records []", "running, records ['demo']", "lease released, records []"]
+
+
+def test_a_waiting_launch_holds_no_lease_of_its_slug_while_it_polls(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    registry_dir = tmp_path / "leases"
+    blocker = _seed_blocker(registry_dir, "src/shared.py")
+    leases_seen_while_waiting: list[list[str]] = []
+
+    def observe_leases_then_release(_seconds: float) -> None:
+        leases_seen_while_waiting.append(_lease_slot_ids(registry_dir))
+        assert FlowRegistry(registry_dir).release(blocker)
+
+    monkeypatch.setattr(_flow_registry_launch, "_sleep", observe_leases_then_release)
+    pipeline = _RegistryReadingPipeline(registry_dir)
+    assert _launch(monkeypatch, _intent_args(tmp_path), pipeline, {"slug": "demo", "scope": _INTENT_SCOPE}).code == 0
+    assert leases_seen_while_waiting == [[]]
+    assert _lease_slot_ids(registry_dir) == []
+
+
+def test_a_duplicate_launch_refused_by_the_lease_leaves_the_running_record_untouched(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    registry_dir = tmp_path / "leases"
+    running_pid = os.getppid()
+    owner = owner_text(running_pid, "hosted", socket.gethostname())
+    assert claim_card_lease(registry_dir, SlotQueueItem("flow-demo"), owner) is not None
+    running = FlowRecord("demo", _ISSUE, running_pid, socket.gethostname(), "/work/demo", "", ("src/a.py",), 1.0)
+    assert FlowRegistry(registry_dir).claim(running, refuse_overlap=True) == []
+    record_path = registry_dir / f"flow-demo{RECORD_SUFFIX}"
+    before = record_path.read_bytes()
+    pipeline = _RegistryReadingPipeline(registry_dir)
+    assert _launch(monkeypatch, _intent_args(tmp_path), pipeline, {"slug": "demo", "scope": ["src/b.py"]}).code == 1
+    assert "a live flow already holds demo" in capsys.readouterr().err
+    assert pipeline.records_seen == []
+    assert record_path.read_bytes() == before
+
+
+def test_an_unscoped_launch_warns_and_blocks_no_other_launch(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    registry_dir = tmp_path / "leases"
+    pipeline = _RegistryReadingPipeline(registry_dir)
+    later = FlowRecord("later", "", _BLOCKER_PID, socket.gethostname(), "/work/later", "", ("src/a.py",), 1.0)
+    admitted_while_running: list[object] = []
+
+    def claim_a_later_launch(context: FlowContext, **kwargs: Any) -> dict[str, Any]:
+        admitted_while_running.append(FlowRegistry(registry_dir).claim(later, refuse_overlap=True))
+        return pipeline(context, **kwargs)
+
+    assert _launch(monkeypatch, _intent_args(tmp_path), claim_a_later_launch, {"slug": "demo", "scope": []}).code == 0
+    assert "flow demo declares no scope; its scope is unknown and it blocks no other launch" in capsys.readouterr().err
+    assert pipeline.own_record().scope == ()
+    assert admitted_while_running == [[]]

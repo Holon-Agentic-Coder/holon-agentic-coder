@@ -61,39 +61,62 @@ def _overlap_lines(overlaps: Sequence[RecordBlocker]) -> list[str]:
     return [overlap.describe for overlap in overlaps]
 
 
-def _claim_waiting_on_overlap(
-    registry: FlowRegistry, record: FlowRecord, args: argparse.Namespace, refuse: bool
-) -> None:
+@dataclasses.dataclass(frozen=True)
+class _LeasedClaim:
+    registry: FlowRegistry
+    record: FlowRecord
+    refuse: bool
+    lease: Callable[[], contextlib.AbstractContextManager[object]]
+
+    def attempt(self) -> tuple[contextlib.ExitStack, list[RecordBlocker]]:
+        with contextlib.ExitStack() as attempt:
+            attempt.enter_context(self.lease())
+            if blockers := self.registry.claim(self.record, refuse_overlap=self.refuse):
+                return contextlib.ExitStack(), blockers
+            attempt.callback(self.registry.release, self.record)
+            return attempt.pop_all(), []
+
+
+def _hold_lease_and_record(claim: _LeasedClaim, args: argparse.Namespace) -> contextlib.ExitStack:
     # why: no deadline, matching refuse_overlapping_launch; a timed-out wait would only relaunch into the same refusal
-    while overlaps := registry.claim(record, refuse_overlap=refuse):
+    # why: a waiting launch gives its lease back, so it neither counts against the cap nor blocks its own slug
+    while True:
+        held, blockers = claim.attempt()
+        if not blockers:
+            return held
         if getattr(args, "no_wait_on_overlap", False):
-            raise CliRefusal("Error: " + "\n".join(_overlap_lines(overlaps)))
+            raise CliRefusal("Error: " + "\n".join(_overlap_lines(blockers)))
         poll = getattr(args, "overlap_poll_seconds", 60)
-        print("\n".join([*_overlap_lines(overlaps), f"waiting; polling every {poll} s"]), file=sys.stderr)
+        print("\n".join([*_overlap_lines(blockers), f"waiting; polling every {poll} s"]), file=sys.stderr)
         _sleep(poll)
 
 
 @contextlib.contextmanager
-def _held_record(
-    registry: FlowRegistry, record: FlowRecord, args: argparse.Namespace, refuse: bool
-) -> Generator[FlowRecord]:
-    _claim_waiting_on_overlap(registry, record, args, refuse)
-    try:
-        yield record
-    finally:
-        registry.release(record)
+def _leased_record(claim: _LeasedClaim, args: argparse.Namespace) -> Generator[FlowRecord]:
+    with _hold_lease_and_record(claim, args):
+        yield claim.record
 
 
-def recorded_flow(
-    args: argparse.Namespace, context: Any, slug: str, *, resumed: bool
-) -> contextlib.AbstractContextManager[FlowRecord | None]:
+def leased_flow_record(
+    args: argparse.Namespace,
+    context: Any,
+    slug: str,
+    *,
+    resumed: bool,
+    lease: Callable[[], contextlib.AbstractContextManager[object]],
+) -> contextlib.AbstractContextManager[object]:
     if getattr(args, "dry_run", False) or getattr(context, "dry_run", False):
-        return contextlib.nullcontext()
+        return lease()
     registry = FlowRegistry(flow_registry_dir(args))
     record = _flow_record(args, context, slug, registry.host)
+    if not record.scope:
+        print(
+            f"Warning: flow {slug} declares no scope; its scope is unknown and it blocks no other launch",
+            file=sys.stderr,
+        )
     # why: a resume replays stages already admitted, so its own or a later record must never refuse it
     refuse = not resumed and not getattr(args, "allow_overlap", False)
-    return _held_record(registry, record, args, refuse)
+    return _leased_record(_LeasedClaim(registry, record, refuse, lease), args)
 
 
 def spawn_with_lease_dir(

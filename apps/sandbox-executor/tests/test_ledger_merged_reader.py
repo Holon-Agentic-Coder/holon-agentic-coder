@@ -3,14 +3,23 @@ from __future__ import annotations
 import ast
 import json
 import re
+from collections import defaultdict
 from pathlib import Path
 
 import pytest
 from sandbox_executor.calibration_follow_up_ledger import ledger_family_of
+from sandbox_executor.calibration_predicted import plans_row_revision
 from sandbox_executor.cli.commands import execute as execute_command
 from sandbox_executor.knowledge import ActionIndexDatabase, ConsultEngine
-from sandbox_executor.ledger import query_ledger, read_merged_rows, read_merged_rows_at_ref, read_merged_text
+from sandbox_executor.ledger import (
+    query_ledger,
+    read_merged_rows,
+    read_merged_rows_at_ref,
+    read_merged_text,
+    validate_ledger_unique_ids,
+)
 from sandbox_executor.ledger.fragments import LedgerFragmentLayout, iter_fragment_files, ledger_name_of, root_intent_id
+from sandbox_executor.ledger.merged import revised_plan_instant
 from sandbox_executor.ledger.route import _route_line
 
 from tests.flow.helpers import _git
@@ -18,6 +27,7 @@ from tests.process_helpers import write_json_lines
 
 LEDGER_REL = "holon-knowledge/ledger"
 SRC_ROOT = Path(__file__).resolve().parents[1] / "src" / "sandbox_executor"
+REPO_PLANS_LEDGER = Path(__file__).resolve().parents[3] / LEDGER_REL / "plans.jsonl"
 
 
 def _write(root: Path, rel: str, rows: list[dict]) -> Path:
@@ -324,3 +334,95 @@ def test_repeated_canonical_rows_without_fragments_are_each_indexed(tmp_path: Pa
     ConsultEngine(db=db, auto_sync_ledgers=[str(canonical)]).consult_records(query_text="cache")
     _, fts, successes = _index_counts(db)
     assert (fts, successes) == (2, 2)
+
+
+def _defect_rows() -> list[dict]:
+    return [
+        _plan("P-1", "I-1-a", "2026-12-24T00:00:00Z", ev=10.9425),
+        _plan(
+            "P-1", "I-1-a", "2026-12-24T00:20:00Z", revision=2, ev=10.9425, correction_recorded_by="stage4-review-loop"
+        ),
+        _plan("P-1", "I-1-a", "2026-12-24T03:20:00Z", revision=2, ev=10.59),
+    ]
+
+
+def test_revised_plan_rows_differing_in_instant_survive_canonical_and_fragment(tmp_path: Path) -> None:
+    original, widening, amended = _defect_rows()
+    canonical = _write(tmp_path, f"{LEDGER_REL}/plans.jsonl", [original, widening])
+    _write(tmp_path, f"{LEDGER_REL}/pending/plans/I-1-a.jsonl", [amended])
+    assert read_merged_rows(str(canonical)) == [original, widening, amended]
+
+
+@pytest.mark.parametrize("fragment_names", [("I-1-a", "I-9-z"), ("I-9-z", "I-1-a")])
+def test_revised_plan_rows_differing_in_instant_survive_across_two_fragments(
+    tmp_path: Path, fragment_names: tuple[str, str]
+) -> None:
+    original, widening, amended = _defect_rows()
+    canonical = _write(tmp_path, f"{LEDGER_REL}/plans.jsonl", [original])
+    _write(tmp_path, f"{LEDGER_REL}/pending/plans/{fragment_names[0]}.jsonl", [widening])
+    _write(tmp_path, f"{LEDGER_REL}/pending/plans/{fragment_names[1]}.jsonl", [amended])
+    assert read_merged_rows(str(canonical)) == [original, widening, amended]
+
+
+def test_one_instant_written_with_z_and_offset_is_one_revised_identity(tmp_path: Path) -> None:
+    canonical = _write(tmp_path, f"{LEDGER_REL}/plans.jsonl", [_plan("P-1", "I-1-a", "2026-12-24T03:20:00Z", 2)])
+    _write(
+        tmp_path,
+        f"{LEDGER_REL}/pending/plans/I-1-a.jsonl",
+        [_plan("P-1", "I-1-a", "2026-12-24T03:20:00+00:00", 2, summary="copy")],
+    )
+    assert len(read_merged_rows(str(canonical))) == 1
+
+
+def test_first_revision_plan_rows_differing_in_instant_are_still_one_identity(tmp_path: Path) -> None:
+    canonical = tmp_path / LEDGER_REL / "plans.jsonl"
+    _write(tmp_path, f"{LEDGER_REL}/pending/plans/I-1-a.jsonl", [_plan("P-1", "I-1-a", "2026-12-24T00:00:00Z", 1)])
+    _write(tmp_path, f"{LEDGER_REL}/pending/plans/I-9-z.jsonl", [_plan("P-1", "I-1-a", "2026-12-24T05:00:00Z", 1)])
+    assert [row["created_at"] for row in read_merged_rows(str(canonical))] == ["2026-12-24T00:00:00Z"]
+
+
+def test_execution_rows_of_one_revision_differing_in_instant_are_both_kept(tmp_path: Path) -> None:
+    row = {"entry_type": "summary", "plan_branch": "I-1-a/P-1/_", "execution_id": "E-1", "ledger_revision": 2}
+    canonical = _write(tmp_path, f"{LEDGER_REL}/executions.jsonl", [row | {"created_at": "2026-12-24T00:00:00Z"}])
+    _write(tmp_path, f"{LEDGER_REL}/pending/executions/I-1-a.jsonl", [row | {"created_at": "2026-12-24T03:00:00Z"}])
+    assert len(read_merged_rows(str(canonical))) == 2
+
+
+@pytest.mark.parametrize(
+    ("row", "instant"),
+    [
+        ({"created_at": "2026-12-24T03:20:00+00:00", "ledger_revision": 2}, "2026-12-24T03:20:00.000000Z"),
+        ({"created_at": "2026-12-24T03:20:00Z", "ledger_revision": "3"}, "2026-12-24T03:20:00.000000Z"),
+        ({"created_at": "2026-12-24T03:20:00Z", "ledger_revision": 1}, None),
+        ({"created_at": "2026-12-24T03:20:00Z"}, None),
+        ({"created_at": "2026-12-24T03:20:00Z", "ledger_revision": "bad"}, None),
+        ({"created_at": "not a time", "ledger_revision": 2}, None),
+    ],
+)
+def test_revised_plan_instant(row: dict, instant: str | None) -> None:
+    assert revised_plan_instant(row) == instant
+
+
+@pytest.mark.skipif(not REPO_PLANS_LEDGER.exists(), reason="the repository plans ledger is absent")
+def test_the_repository_plans_ledger_only_splits_revised_rows() -> None:
+    instants: defaultdict[tuple, set] = defaultdict(set)
+    for row in read_merged_rows(str(REPO_PLANS_LEDGER)):
+        instants[(row.get("intent_branch"), row.get("plan_id"), plans_row_revision(row))].add(row.get("created_at"))
+    split = [key for key, seen in instants.items() if len(seen) > 1]
+    assert all(revision >= 2 for _branch, _plan_id, revision in split)
+
+
+def test_unique_ids_accept_revised_plan_rows_differing_in_instant() -> None:
+    validate_ledger_unique_ids(_defect_rows())
+
+
+@pytest.mark.parametrize(
+    "pair",
+    [
+        [_plan("P-1", "I-1-a", "2026-12-24T03:20:00Z", 2), _plan("P-1", "I-1-a", "2026-12-24T03:20:00+00:00", 2)],
+        [_plan("P-1", "I-1-a", "2026-12-24T00:00:00Z", 1), _plan("P-1", "I-1-a", "2026-12-24T05:00:00Z", 1)],
+    ],
+)
+def test_unique_ids_still_refuse_one_instant_or_a_first_revision_pair(pair: list[dict]) -> None:
+    with pytest.raises(ValueError, match="Duplicate plan_id 'P-1'"):
+        validate_ledger_unique_ids(pair)

@@ -1,0 +1,99 @@
+from __future__ import annotations
+
+import string
+from pathlib import Path
+from typing import Any
+
+import pytest
+from sandbox_executor.redaction import REDACTION_MARKER
+from sandbox_executor.review_ensemble import ReviewerStatus
+from sandbox_executor.review_turn_trace import full_suite_commands, full_suite_refusal
+from sandbox_executor.turns import TurnResult
+
+from tests import seeded_secrets
+from tests.test_review_turn_trace import FULL_SUITE, TARGETED_TEST, ScriptedTurns, _hosted_turn, _review, _tool_run
+
+REFUSAL = "scoped review ran the full test suite"
+
+
+def _recorded(*calls: Any) -> list[TurnResult]:
+    return [TurnResult(0, tool_calls=calls)]
+
+
+def _test_run(command: str) -> dict[str, Any]:
+    return {"kind": "test_run", "command": command, "duration_seconds": 1.0, "files": []}
+
+
+@pytest.mark.parametrize(
+    "command", [FULL_SUITE, "uv run pytest", "pytest -q -n auto", "uv run pytest -n auto --dist worksteal"]
+)
+def test_a_recorded_full_suite_command_is_named_and_refused(command: str) -> None:
+    turns = _recorded({"kind": "read", "command": "", "files": ["src/app.py"]}, _test_run(command))
+    assert full_suite_commands(turns) == (command,)
+    assert full_suite_refusal(turns) == f"{REFUSAL}: {command}"
+
+
+def test_targeted_test_commands_and_other_calls_are_not_refused() -> None:
+    turns = _recorded(
+        _test_run(TARGETED_TEST),
+        _test_run("pytest tests/x.py::test_y"),
+        {"kind": "read", "command": "", "files": ["src/app.py"]},
+        {"kind": "shell", "command": "git log"},
+    )
+    assert full_suite_commands(turns) == ()
+    assert full_suite_refusal(turns) is None
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        {"command": FULL_SUITE},
+        {"kind": "test_run", "command": None},
+        {"kind": "test_run", "command": "   "},
+        {"kind": "test_run", "command": ["uv", "run", "task", "test"]},
+        "uv run task test",
+        None,
+    ],
+)
+def test_a_malformed_call_never_counts_as_a_full_suite_run(call: Any) -> None:
+    assert full_suite_commands(_recorded(call)) == ()
+
+
+def test_several_full_suite_runs_across_turns_are_counted_in_the_refusal() -> None:
+    turns = [*_recorded(_test_run(FULL_SUITE)), *_recorded(_test_run(TARGETED_TEST), _test_run("uv run pytest"))]
+    assert full_suite_commands(turns) == (FULL_SUITE, "uv run pytest")
+    assert full_suite_refusal(turns) == f"{REFUSAL}: {FULL_SUITE} (and 1 more)"
+
+
+def test_a_secret_in_a_refused_command_is_masked() -> None:
+    rng = seeded_secrets.generator("scoped-review-suite-refusal:command")
+    secret = "".join(rng.choice(string.ascii_letters) for _ in range(24))
+    reason = full_suite_refusal(_recorded(_test_run(f"API_TOKEN={secret} {FULL_SUITE}")))
+    assert reason is not None and reason.startswith(REFUSAL)
+    assert secret not in reason
+    assert REDACTION_MARKER in reason
+
+
+def test_scoped_reviewer_whose_trace_ran_the_full_suite_is_refused(tmp_path: Path) -> None:
+    turn = _hosted_turn(
+        tmp_path,
+        _tool_run(1, 2, "Bash", {"command": TARGETED_TEST}),
+        _tool_run(3, 40, "Bash", {"command": FULL_SUITE}),
+    )
+    result = _review(tmp_path, ScriptedTurns([turn]))
+    assert result.status is ReviewerStatus.FAILED
+    assert result.reason == f"{REFUSAL}: {FULL_SUITE}"
+
+
+def test_scoped_reviewer_whose_trace_ran_only_targeted_tests_completes(tmp_path: Path) -> None:
+    turn = _hosted_turn(
+        tmp_path,
+        _tool_run(1, 1.5, "Read", {"file_path": "src/app.py"}),
+        _tool_run(2, 9, "Bash", {"command": TARGETED_TEST}),
+    )
+    assert _review(tmp_path, ScriptedTurns([turn])).status is ReviewerStatus.COMPLETED
+
+
+def test_full_reviewer_that_ran_the_suite_is_not_refused(tmp_path: Path) -> None:
+    turn = _hosted_turn(tmp_path, _tool_run(1, 40, "Bash", {"command": FULL_SUITE}))
+    assert _review(tmp_path, ScriptedTurns([turn]), inputs=None).status is ReviewerStatus.COMPLETED

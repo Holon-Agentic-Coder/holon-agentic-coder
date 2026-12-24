@@ -209,7 +209,7 @@ def _trace_lines(caplog: pytest.LogCaptureFixture) -> list[str]:
     return [record.getMessage() for record in caplog.records if record.name == review_turn_trace.logger.name]
 
 
-def test_scoped_reviewer_logs_its_inputs_and_each_command_with_its_time(
+def test_scoped_reviewer_logs_its_inputs_and_each_command_with_its_time_before_refusal(
     tmp_path: Path, trace: pytest.LogCaptureFixture
 ) -> None:
     turn = _hosted_turn(
@@ -219,7 +219,7 @@ def test_scoped_reviewer_logs_its_inputs_and_each_command_with_its_time(
         _tool_run(15, None, "Bash", {"command": FULL_SUITE}),
     )
     turns = ScriptedTurns([turn])
-    assert _review(tmp_path, turns).status is ReviewerStatus.COMPLETED
+    assert _review(tmp_path, turns).status is ReviewerStatus.FAILED
     assert _trace_lines(trace) == [
         "Reviewer 2 scoped inputs: files in full: src/app.py; files truncated: src/big.py; "
         "files in the diff only: src/gone.py; addressed findings: SEC-7",

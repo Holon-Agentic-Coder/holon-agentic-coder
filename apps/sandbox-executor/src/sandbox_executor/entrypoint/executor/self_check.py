@@ -267,7 +267,7 @@ def _print_summary(found: SelfCheckFindings, remaining: SelfCheckFindings) -> No
         print(f"- and {len(remaining.hits) - PRINTED_HIT_LIMIT} more")
 
 
-def run_self_check(run: Any) -> dict[str, Any]:
+def run_self_check(run: Any, record_base_test_runs: bool = False) -> dict[str, Any]:
     started = time.monotonic()
     base_test_runs: list[dict[str, Any]] = []
     found = collect_findings(run, base_test_runs)
@@ -283,5 +283,5 @@ def run_self_check(run: Any) -> dict[str, Any]:
         HITS_REMAINING_FIELD: len(remaining.hits),
         SECONDS_FIELD: seconds,
         ERRORS_FIELD: step_errors,
-        **printed_test_runs(base_test_runs),
+        **(printed_test_runs(base_test_runs) if record_base_test_runs else {}),
     }

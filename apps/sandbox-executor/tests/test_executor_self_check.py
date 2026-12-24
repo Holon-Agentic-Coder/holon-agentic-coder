@@ -323,10 +323,9 @@ def test_hits_start_one_repair_turn_and_the_recheck_records_what_remains(
     assert "Do not commit, push, switch branches or edit the ledger." in turn.prompts[0]
     assert _hit_counts(fields) == (2, 1)
     assert isinstance(fields[self_check.SECONDS_FIELD], float)
-    assert list(fields) == SELF_CHECK_FIELDS_WITH_BASE_TEST_RUNS
+    assert list(fields) == SELF_CHECK_FIELDS
     captured = capsys.readouterr()
-    _assert_each_base_test_run_printed_once(captured.out, fields[TEST_RUNS_KEY])
-    assert _without_base_test_run_lines(captured.out) == [
+    assert captured.out.splitlines() == [
         "Self-check: 2 hit(s) found, 1 remaining",
         "- named test: test_refuses_a_blank_rule: the intent names this test and no added or existing test matches it",
     ]
@@ -334,7 +333,7 @@ def test_hits_start_one_repair_turn_and_the_recheck_records_what_remains(
     assert run.exec_status == "success"
 
 
-def test_no_hit_starts_no_turn_and_prints_only_its_base_test_runs(
+def test_no_hit_starts_no_turn_and_prints_nothing(
     repo: PlanTipRepo, repair_turn: RepairTurnFake, capsys: pytest.CaptureFixture[str]
 ) -> None:
     repo.append(SOURCE_FILE, "LIMIT = 3\n")
@@ -345,9 +344,7 @@ def test_no_hit_starts_no_turn_and_prints_only_its_base_test_runs(
     assert repair_turn.prompts == []
     assert _hit_counts(fields) == (0, 0)
     captured = capsys.readouterr()
-    assert len(fields[TEST_RUNS_KEY]) == 1
-    _assert_each_base_test_run_printed_once(captured.out, fields[TEST_RUNS_KEY])
-    assert (_without_base_test_run_lines(captured.out), captured.err) == ([], "")
+    assert (captured.out, captured.err) == ("", "")
 
 
 def test_more_remaining_hits_than_the_print_limit_are_counted_and_cut(
@@ -359,7 +356,7 @@ def test_more_remaining_hits_than_the_print_limit_are_counted_and_cut(
     fields = self_check.run_self_check(repo.execution(constraints=_naming(SLEEPING_TOKEN)))
 
     assert fields[self_check.HITS_REMAINING_FIELD] == hit_count
-    printed = _without_base_test_run_lines(capsys.readouterr().out)
+    printed = capsys.readouterr().out.splitlines()
     assert len(printed) == self_check.PRINTED_HIT_LIMIT + 2
     assert printed[-1] == "- and 2 more"
 
@@ -710,10 +707,7 @@ def test_changed_verdict_is_a_hit_that_starts_the_repair_turn(
     assert _hit_counts(fields) == (1, 1)
     assert len(repair_turn.prompts) == 1
     assert hit_line in repair_turn.prompts[0]
-    assert _without_base_test_run_lines(capsys.readouterr().out) == [
-        "Self-check: 1 hit(s) found, 1 remaining",
-        hit_line,
-    ]
+    assert capsys.readouterr().out.splitlines() == ["Self-check: 1 hit(s) found, 1 remaining", hit_line]
 
 
 def test_stopped_file_is_an_unrun_file_hit_that_starts_the_repair_turn(
@@ -728,10 +722,7 @@ def test_stopped_file_is_an_unrun_file_hit_that_starts_the_repair_turn(
     assert _hit_counts(fields) == (1, 1)
     assert len(repair_turn.prompts) == 1
     assert hit_line in repair_turn.prompts[0]
-    assert _without_base_test_run_lines(capsys.readouterr().out) == [
-        "Self-check: 1 hit(s) found, 1 remaining",
-        hit_line,
-    ]
+    assert capsys.readouterr().out.splitlines() == ["Self-check: 1 hit(s) found, 1 remaining", hit_line]
 
 
 class ChildPytestUnderTheRunningInterpreter:

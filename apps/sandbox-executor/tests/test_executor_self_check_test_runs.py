@@ -152,7 +152,7 @@ def test_both_self_check_passes_keep_one_list_and_print_each_entry_once(
     turn = RepairTurnFake()
     monkeypatch.setattr(self_check, "run_agent_turn", turn)
 
-    fields = self_check.run_self_check(repo.execution(goal=ABSENT_TEST_GOAL))
+    fields = self_check.run_self_check(repo.execution(goal=ABSENT_TEST_GOAL), record_base_test_runs=True)
 
     assert len(turn.prompts) == 1
     assert list(fields) == [*SELF_CHECK_FIELDS, TEST_RUNS_KEY]
@@ -172,7 +172,7 @@ def test_an_entry_recorded_before_a_step_raises_is_kept(
     monkeypatch.setattr(base_tests, "run_in_process_group", SessionFake(1, CUT_FAILED))
     monkeypatch.setattr(base_tests, "failing_run_ids", _raising_parse)
 
-    fields = self_check.run_self_check(repo.execution())
+    fields = self_check.run_self_check(repo.execution(), record_base_test_runs=True)
 
     assert fields[self_check.ERRORS_FIELD] == 1
     _assert_targeted_base_test_entries(fields[TEST_RUNS_KEY], 1)
@@ -184,7 +184,7 @@ def test_a_self_check_that_starts_no_process_keeps_its_four_fields_and_prints_no
 ) -> None:
     repo.write("docs/notes.txt", "a note\n")
 
-    fields = self_check.run_self_check(repo.execution())
+    fields = self_check.run_self_check(repo.execution(), record_base_test_runs=True)
 
     assert list(fields) == SELF_CHECK_FIELDS
     assert _base_test_run_lines(capsys.readouterr().out) == []

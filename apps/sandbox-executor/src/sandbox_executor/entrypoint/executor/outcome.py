@@ -116,7 +116,7 @@ class WorkChecker:
         run.notes_valid = finalise_execution_notes(run.notes_path, run.notes_report)
         self._require_healthy_repo()
         self._guard_empty_diff()
-        self_check_fields = run_self_check(run) if run.exec_status == "success" else {}
+        self_check_fields = run_self_check(run, record_base_test_runs=True) if run.exec_status == "success" else {}
         fixer = FixRunner(run.args.agent_name, run.args.model_name, run._stage_timer)
         run.test_fields = measured_and_self_check_fields(seams.measure_run_tests(run, fixer), self_check_fields)
         self._converge_markdown()

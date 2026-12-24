@@ -1,4 +1,6 @@
+import logging
 import os
+from pathlib import Path
 
 from sandbox_executor.agent_id import normalise_agent_id
 from sandbox_executor.github_token import (
@@ -12,7 +14,10 @@ from sandbox_executor.github_token import (
 )
 from sandbox_executor.launcher.antigravity_mounts import antigravity_session_mounts as antigravity_session_mounts
 from sandbox_executor.launcher.pi_mounts import get_pi_mounts as get_pi_mounts
+from sandbox_executor.orchestration.event_hub_sockets import CONTAINER_READ_SOCKET
 from sandbox_executor.runners import RUNNER_SPECS
+
+logger = logging.getLogger(__name__)
 
 # why: --add-host only overrides name resolution inside the container; a direct request to 169.254.169.254 is not
 # why: blocked, and a per-container network-level block needs a host firewall rule a plain docker run cannot set.
@@ -22,6 +27,7 @@ BLOCKED_METADATA_HOSTS: list[str] = [
     "instance-data",
 ]
 SINKHOLE_IP: str = "127.0.0.1"
+ROLE_CONTAINER_UID = 1000
 
 
 # why: role containers omit --read-only because runtime writes and baked caches live directly under /home/holon/:
@@ -53,3 +59,18 @@ def build_network_isolation_args(
 def get_agent_session_mounts(agent_id: str) -> list[str]:
     spec = RUNNER_SPECS.get(normalise_agent_id(agent_id))
     return [] if spec is None else spec.build_session_mounts(os.path.expanduser("~"))
+
+
+# why: --mount refuses a missing source where -v would create a host directory, and the hub socket stays owner-only,
+# why: so the container user can connect only when uid 1000 owns it; host permissions are never changed.
+def event_hub_socket_mount(host_socket: Path) -> list[str]:
+    owner_uid = host_socket.stat().st_uid
+    if owner_uid == ROLE_CONTAINER_UID:
+        return ["--mount", f"type=bind,source={host_socket},target={CONTAINER_READ_SOCKET},readonly"]
+    logger.warning(
+        "Event hub socket %s is not readable by role containers: owned by uid %d, role containers run as uid %d.",
+        host_socket,
+        owner_uid,
+        ROLE_CONTAINER_UID,
+    )
+    return []

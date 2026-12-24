@@ -68,12 +68,12 @@ def _module_path(module: str) -> Path:
     return Path(spec.origin)
 
 
-def _package_of(module: str) -> str:
-    return module.rsplit(".", 1)[0]
-
-
-def _is_forbidden(target: str, forbidden: tuple[str, ...]) -> bool:
-    return any(target == prefix or target.startswith(f"{prefix}.") for prefix in forbidden)
+def _imports_under(targets: list[tuple[int, str]], forbidden: tuple[str, ...]) -> list[str]:
+    return [
+        f"line {line}: imports {target}"
+        for line, target in targets
+        if any(target == prefix or target.startswith(f"{prefix}.") for prefix in forbidden)
+    ]
 
 
 def _dynamic_import_uses(tree: ast.AST) -> list[str]:
@@ -86,16 +86,10 @@ def _dynamic_import_uses(tree: ast.AST) -> list[str]:
     return uses
 
 
-def _importlib_imports(targets: list[tuple[int, str]]) -> list[str]:
-    return [f"line {line}: imports {target}" for line, target in targets if _is_forbidden(target, ("importlib",))]
-
-
 def forbidden_import_violations(source: str, module: str, forbidden: tuple[str, ...]) -> list[str]:
-    targets = extract_imported_targets(source, _package_of(module))
-    forbidden_targets = [
-        f"line {line}: imports {target}" for line, target in targets if _is_forbidden(target, forbidden)
-    ]
-    dynamic = _importlib_imports(targets) + _dynamic_import_uses(ast.parse(source))
+    targets = extract_imported_targets(source, module.rsplit(".", 1)[0])
+    forbidden_targets = _imports_under(targets, forbidden)
+    dynamic = _imports_under(targets, ("importlib",)) + _dynamic_import_uses(ast.parse(source))
     return sorted(set(forbidden_targets + dynamic))
 
 

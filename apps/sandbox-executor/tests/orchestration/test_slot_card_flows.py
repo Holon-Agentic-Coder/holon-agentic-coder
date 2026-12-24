@@ -36,10 +36,6 @@ def _places(tmp_path: Path) -> CardFlowPlaces:
     return places
 
 
-def _launch_row(slot_id: str, entry_id: str = _CARD, outcome: str = LAUNCHED_OUTCOME) -> dict[str, object]:
-    return LaunchRecord(slot_id, entry_id, "launch_ready", outcome, 1_000.0).to_row()
-
-
 def _repository_with(repo_dir: Path, *refs: str) -> None:
     checked_git(repo_dir, "init", "-q")
     checked_git(repo_dir, "commit", "-q", "--allow-empty", "-m", "base")
@@ -61,7 +57,9 @@ def test_a_checkpoint_beside_the_launch_slug_state_file_is_found_and_resumable(t
     checkpoint = places.flow_state_dir / "checkpoint-slot-1-c42.json"
     checkpoint.write_text("{}", encoding="utf-8")
     (places.launch_intents_dir / "slot-1-c42.json").write_text("{}", encoding="utf-8")
-    evidence = card_flow_evidence(_CARD, places, [_launch_row("slot-1")], None, False)
+    evidence = card_flow_evidence(
+        _CARD, places, [LaunchRecord("slot-1", _CARD, "launch_ready", LAUNCHED_OUTCOME, 1.0).to_row()], None, False
+    )
     assert (evidence.checkpoint, evidence.slot_id, evidence.resumable) == (checkpoint, "slot-1", True)
     assert describe_evidence(evidence) == f"existing flow: checkpoint {checkpoint}"
 
@@ -94,7 +92,7 @@ def test_a_state_file_counts_only_for_a_card_that_already_has_a_record(tmp_path:
     places = _places(tmp_path)
     state_file = places.flow_state_dir / "state-slot-1-c42.json"
     state_file.write_text("{}", encoding="utf-8")
-    rows = [_launch_row("slot-1", outcome=FAILED_OUTCOME)]
+    rows = [LaunchRecord("slot-1", _CARD, "launch_ready", FAILED_OUTCOME, 1.0).to_row()]
     assert card_flow_evidence(_CARD, places, rows, None, False).found is False
     tracked = card_flow_evidence(_CARD, places, rows, None, True)
     assert describe_evidence(tracked) == f"existing flow: state file {state_file}; no checkpoint to resume"
@@ -133,7 +131,8 @@ def test_a_git_failure_inside_a_repository_reads_as_unreadable_evidence(
 
 def test_candidate_slugs_come_from_ledger_rows_launch_copies_and_the_drafted_slug() -> None:
     long_slot = "s" * MAX_SLUG_LENGTH
-    rows = [_launch_row("slot-1"), _launch_row(long_slot), _launch_row("slot-9", "draft:42"), _launch_row("x", "43")]
+    launches = [("slot-1", _CARD), (long_slot, _CARD), ("slot-9", "draft:42"), ("x", "43")]
+    rows = [LaunchRecord(slot, entry, "launch_ready", LAUNCHED_OUTCOME, 1.0).to_row() for slot, entry in launches]
     digest_slug = card_flow_slug(long_slot, _CARD)
     assert not digest_slug.endswith("-c42")
     assert candidate_slugs(_CARD, ["slot-2-c42", "slot-1-c42"], rows, "drafted-slug") == (

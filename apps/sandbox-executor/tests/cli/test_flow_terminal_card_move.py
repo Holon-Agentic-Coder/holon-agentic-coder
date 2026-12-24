@@ -64,6 +64,9 @@ class CardMoveFakeGh:
         self.graphql_error = graphql_error
         self.failing_commands: tuple[tuple[str, ...], ...] = ()
         self.merged_pull_requests: frozenset[str] = frozenset()
+        self.pr_body = "Closes #1843\n"
+        self.pr_comments: list[dict[str, Any]] = []
+        self.issue_body_on_reread: str | None = None
 
     def __call__(self, cmd: list[str], **_kwargs: Any) -> SimpleNamespace:
         self.calls.append(list(cmd))
@@ -79,7 +82,7 @@ class CardMoveFakeGh:
             ),
             "pr checks": lambda _a: SimpleNamespace(returncode=0, stdout=PASSING_CHECKS, stderr=""),
             "pr comment": self._handle_pr_comment,
-            "pr edit": lambda _a: SimpleNamespace(returncode=0, stdout="", stderr=""),
+            "pr edit": self._handle_pr_edit,
             "issue view": self._handle_issue_view,
             "issue edit": self._handle_issue_edit,
             "issue comment": self._handle_issue_comment,
@@ -93,7 +96,7 @@ class CardMoveFakeGh:
 
     def _handle_pr_view(self, args: list[str]) -> SimpleNamespace:
         if "--json" in args and args[args.index("--json") + 1] == "body":
-            return SimpleNamespace(returncode=0, stdout=json.dumps({"body": "Closes #1843\n"}), stderr="")
+            return SimpleNamespace(returncode=0, stdout=json.dumps({"body": self.pr_body}), stderr="")
         if args[2] in self.merged_pull_requests:
             return SimpleNamespace(returncode=0, stdout=json.dumps({"state": "MERGED"}), stderr="")
         payload = {
@@ -104,7 +107,7 @@ class CardMoveFakeGh:
             "baseRefName": "main",
             "mergeable": self.mergeable,
             "mergeStateStatus": self.merge_state,
-            "comments": [],
+            "comments": self.pr_comments,
             "url": "https://github.com/holon-org/holon-repo/pull/42",
         }
         return SimpleNamespace(returncode=0, stdout=json.dumps(payload), stderr="")
@@ -114,7 +117,13 @@ class CardMoveFakeGh:
             return SimpleNamespace(returncode=1, stdout="", stderr="comment post failed")
         return SimpleNamespace(returncode=0, stdout="", stderr="")
 
-    def _handle_issue_view(self, _args: list[str]) -> SimpleNamespace:
+    def _handle_pr_edit(self, args: list[str]) -> SimpleNamespace:
+        self.pr_body = args[args.index("--body") + 1]
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    def _handle_issue_view(self, args: list[str]) -> SimpleNamespace:
+        if args[-1] == "body" and self.issue_body_on_reread is not None:
+            self.issue_body = self.issue_body_on_reread
         payload = {"body": self.issue_body, "comments": self.issue_comments}
         return SimpleNamespace(returncode=0, stdout=json.dumps(payload), stderr="")
 
@@ -129,7 +138,7 @@ class CardMoveFakeGh:
     def _handle_comment_patch(self, args: list[str]) -> SimpleNamespace:
         comment_id = args[3].rsplit("/", 1)[1]
         body = args[args.index("-f") + 1].removeprefix("body=")
-        for comment in self.issue_comments:
+        for comment in [*self.issue_comments, *self.pr_comments]:
             if str(comment["id"]) == comment_id:
                 comment["body"] = body
         return SimpleNamespace(returncode=0, stdout="", stderr="")
@@ -398,3 +407,89 @@ def test_comment_error_is_preserved_alongside_card_move(tmp_path: Path, monkeypa
     state = json.loads(Path(result["state_file"]).read_text(encoding="utf-8"))
     assert "comment_error" in state
     assert state["card_move"] == {"moved": True, "issue_number": 1843, "column": "In review"}
+
+
+EARLIER_ALL_MET_ISSUE_BODY = (
+    "## Pull request\n\nhttps://github.com/holon-org/holon-repo/pull/42 at head `0ld0000`\n\n"
+    "All 2 acceptance criteria met\n\n<!-- holon-pull-request-section:end -->\n\n"
+    "- [x] Update `src/feature.py`\n- [x] {second}\n"
+)
+EARLIER_READY_COMMENT = {"id": 901, "body": "**Ready to merge** — head `0ld0000`\n\n<!-- holon-pr-ready:0ld0000 -->"}
+
+
+def _gate_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, gh: CardMoveFakeGh) -> tuple[int, dict[str, Any]]:
+    _wire_gate(monkeypatch, gh)
+    result: dict[str, Any] = {}
+    exit_code = apply_terminal_gate(_make_context(tmp_path), 0, result)
+    return exit_code, json.loads(Path(result["state_file"]).read_text(encoding="utf-8"))
+
+
+def test_a_line_written_by_hand_during_the_gate_is_kept_beside_the_section_and_the_tick(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gh = CardMoveFakeGh(issue_body=PARTLY_MET_ISSUE_BODY)
+    gh.issue_body_on_reread = f"Context written by hand\n\n{PARTLY_MET_ISSUE_BODY}"
+
+    exit_code, state = _gate_once(tmp_path, monkeypatch, gh)
+
+    assert exit_code == 0 and state["card_move"]["moved"] is True
+    assert gh.issue_body.startswith("## Pull request\n")
+    assert gh.issue_body.endswith(
+        "Context written by hand\n\n- [x] Update `src/feature.py`\n- [ ] Add `src/missing.py`\n"
+    )
+    issue_views = [call for call in gh.calls if call[1:3] == ["issue", "view"]]
+    assert gh.calls.index(issue_views[-1]) < gh.calls.index(next(c for c in gh.calls if c[1:3] == ["issue", "edit"]))
+
+
+def test_a_criterion_reworded_during_the_gate_holds_the_card(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    gh = CardMoveFakeGh(issue_body=PARTLY_MET_ISSUE_BODY)
+    gh.issue_body_on_reread = PARTLY_MET_ISSUE_BODY.replace("Update `src/feature.py`", "Update `src/feature.py` now")
+
+    exit_code, state = _gate_once(tmp_path, monkeypatch, gh)
+
+    assert exit_code == 1 and gh.mutations == [] and "card_move" not in state
+    assert "the issue body changed during the gate" in state["cause"]
+    assert "issue edit" not in gh.subcommands()
+
+
+def test_a_failed_issue_body_reread_holds_the_card(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    gh = CardMoveFakeGh(issue_body=PARTLY_MET_ISSUE_BODY)
+    gh.failing_commands = (("issue", "view", "1843", "--json", "body", END_OF_COMMAND),)
+
+    exit_code, state = _gate_once(tmp_path, monkeypatch, gh)
+
+    assert exit_code == 1 and gh.mutations == [] and "card_move" not in state
+    assert "the issue body re-read failed" in state["cause"]
+
+
+def test_an_unverified_verdict_replaces_an_earlier_all_met_section_and_ready_comment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gh = CardMoveFakeGh(issue_body=EARLIER_ALL_MET_ISSUE_BODY.format(second="Rollout agreed with the maintainer"))
+    gh.pr_comments = [dict(EARLIER_READY_COMMENT)]
+
+    exit_code, state = _gate_once(tmp_path, monkeypatch, gh)
+
+    assert exit_code == 1 and gh.mutations == [] and "card_move" not in state
+    assert "All 2 acceptance criteria met" not in gh.issue_body
+    assert "Unverified: 1 of 2 acceptance criteria could not be judged at this head" in gh.issue_body
+    assert gh.pr_comments[0]["body"].startswith("**Superseded** — the terminal gate now reports: not ready: ")
+    assert "<!-- holon-pr-ready:" not in gh.pr_comments[0]["body"]
+    assert "pr comment" not in gh.subcommands()
+
+
+def test_a_partial_verdict_replaces_an_earlier_all_met_section_and_ready_comment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gh = CardMoveFakeGh(issue_body=EARLIER_ALL_MET_ISSUE_BODY.format(second="Add `src/missing.py`"))
+    gh.pr_comments = [dict(EARLIER_READY_COMMENT)]
+
+    exit_code, state = _gate_once(tmp_path, monkeypatch, gh)
+
+    assert exit_code == 0 and state["card_move"]["moved"] is True
+    assert "All 2 acceptance criteria met" not in gh.issue_body
+    assert "Partial: 1 of 2 acceptance criteria met" in gh.issue_body
+    assert "<!-- holon-pr-ready-superseded:0ld0000 -->" in gh.pr_comments[0]["body"]
+    assert "Partial: 1 of 2 acceptance criteria met" in gh.pr_comments[0]["body"]
+    assert "pr comment" in gh.subcommands()
+    assert gh.pr_body == "Refs #1843 <!-- holon-closes:1843 -->\n"

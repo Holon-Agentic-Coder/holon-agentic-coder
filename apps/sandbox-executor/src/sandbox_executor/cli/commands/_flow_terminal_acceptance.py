@@ -113,15 +113,35 @@ def _tick_markdown_lines(markdown: str, line_indices: set[int]) -> str:
     return "".join(lines)
 
 
-def _ticked_issue_body(issue_data: dict[str, Any], evaluated: list[dict[str, Any]]) -> str:
-    body_idx = {b["line_index"] for b in evaluated if b["source"] == "body" and not b["was_checked"] and b["met"]}
-    return _tick_markdown_lines(str(issue_data.get("body") or ""), body_idx)
+def _ticked_by_criterion_line(fresh_body: str, evaluated: list[dict[str, Any]]) -> str | None:
+    newly_met = [b["text"] for b in evaluated if b["source"] == "body" and not b["was_checked"] and b["met"]]
+    unticked = [box for box in _parse_checkboxes(fresh_body, "body", None) if not box["checked"]]
+    ticked_lines: set[int] = set()
+    for text in newly_met:
+        matching = (box["line_index"] for box in unticked if box["text"] == text)
+        line_index = next((index for index in matching if index not in ticked_lines), None)
+        if line_index is None:
+            return None
+        ticked_lines.add(line_index)
+    return _tick_markdown_lines(fresh_body, ticked_lines)
 
 
-def _write_issue_body(adapter: GitHubAdapter, issue_number: int, issue_data: dict[str, Any], body: str) -> bool:
-    if body == str(issue_data.get("body") or ""):
-        return True
-    return adapter.gh(["issue", "edit", str(issue_number), "--body", body]).returncode == 0
+def _write_engine_changes(
+    adapter: GitHubAdapter, issue_number: int, evaluated: list[dict[str, Any]], section: str | None
+) -> str | None:
+    proc = adapter.gh(["issue", "view", str(issue_number), "--json", "body"])
+    data = parse_gh_json(proc.stdout) if proc.returncode == 0 else None
+    if not isinstance(data, dict):
+        return "the issue body re-read failed"
+    fresh_body = str(data.get("body") or "")
+    ticked_body = _ticked_by_criterion_line(fresh_body, evaluated)
+    if ticked_body is None:
+        return "the issue body changed during the gate"
+    written_body = ticked_body if section is None else place_pull_request_section(ticked_body, section)
+    if written_body == fresh_body:
+        return None
+    edited = adapter.gh(["issue", "edit", str(issue_number), "--body", written_body])
+    return None if edited.returncode == 0 else "the issue body edit failed"
 
 
 def _tick_comment_boxes(adapter: GitHubAdapter, issue_data: dict[str, Any], evaluated: list[dict[str, Any]]) -> bool:
@@ -205,7 +225,9 @@ def _record_unverified(
     verdict: TerminalVerdict,
     evaluated: list[dict[str, Any]],
 ) -> None:
-    _write_issue_body(adapter, issue_number, issue_data, _ticked_issue_body(issue_data, evaluated))
+    pr_url = _read_pull_request_url(adapter, verdict.pr_number)
+    section = None if pr_url is None else pull_request_section(pr_url, verdict.head_sha, issue_number, evaluated)
+    _write_engine_changes(adapter, issue_number, evaluated, section)
     _tick_comment_boxes(adapter, issue_data, evaluated)
     _sync_resolution_comment(adapter, issue_number, issue_data, verdict, evaluated)
 
@@ -219,15 +241,14 @@ def _record_until_first_failure(
 ) -> str | None:
     pr_url = _read_pull_request_url(adapter, verdict.pr_number)
     if pr_url is None:
-        return "the pull request URL read"
+        return "the pull request URL read failed"
     section = pull_request_section(pr_url, verdict.head_sha, issue_number, evaluated)
-    body_with_section = place_pull_request_section(_ticked_issue_body(issue_data, evaluated), section)
-    if not _write_issue_body(adapter, issue_number, issue_data, body_with_section):
-        return "the issue body edit"
+    if engine_write_failure := _write_engine_changes(adapter, issue_number, evaluated, section):
+        return engine_write_failure
     if not _tick_comment_boxes(adapter, issue_data, evaluated):
-        return "a comment tick"
+        return "a comment tick failed"
     if not _sync_resolution_comment(adapter, issue_number, issue_data, verdict, evaluated):
-        return "the resolution comment"
+        return "the resolution comment failed"
     return None
 
 

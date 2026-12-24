@@ -79,5 +79,5 @@ def acceptance_record_failed_result(evaluated_result: dict[str, Any], failed_rec
     return {
         **evaluated_result,
         "error": ACCEPTANCE_RECORD_FAILED,
-        "cause": f"the acceptance verification could not be recorded: {failed_record} failed",
+        "cause": f"the acceptance verification could not be recorded: {failed_record}",
     }

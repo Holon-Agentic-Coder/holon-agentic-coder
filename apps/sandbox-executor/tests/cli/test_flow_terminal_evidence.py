@@ -700,7 +700,7 @@ def test_a_prose_criterion_without_checkable_evidence_blocks_the_card_move_and_i
     assert state["acceptance_verification"]["error"] == "acceptance_unverified"
     assert state["acceptance_verification"]["unverified_boxes"] == [ROLLOUT]
     assert gh.mutations == [] and "pr comment" not in gh.subcommands()
-    assert "card_move" not in state and "## Pull request" not in gh.issue_body
+    assert "card_move" not in state and f"- {ROLLOUT}: not judged (" in gh.issue_body
 
 
 @pytest.mark.parametrize(

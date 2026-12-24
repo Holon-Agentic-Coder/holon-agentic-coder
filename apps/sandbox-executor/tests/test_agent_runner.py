@@ -783,20 +783,22 @@ def test_clear_dir_contents_removes_readonly_symlink_and_nested_dir(
         chmod_calls.append(path)
         real_chmod(path, mode, *args, **kwargs)
 
-    monkeypatch.setattr(os, "unlink", flaky_unlink)
-    monkeypatch.setattr(os, "chmod", tracking_chmod)
-    _clear_dir_contents(str(target_dir))
-    assert list(target_dir.iterdir()) == []
-    assert outside_target.exists()
-    assert str(readonly_file) in chmod_calls
-    assert str(symlink_entry) not in chmod_calls
+    # why: the shared monkeypatch is undone only after tmp_path teardown removes the directory, which needs os.unlink.
+    with monkeypatch.context() as scoped_patch:
+        scoped_patch.setattr(os, "unlink", flaky_unlink)
+        scoped_patch.setattr(os, "chmod", tracking_chmod)
+        _clear_dir_contents(str(target_dir))
+        assert list(target_dir.iterdir()) == []
+        assert outside_target.exists()
+        assert str(readonly_file) in chmod_calls
+        assert str(symlink_entry) not in chmod_calls
 
-    symlink_entry.symlink_to(outside_target)
-    chmod_calls.clear()
-    monkeypatch.setattr(os, "unlink", lambda _p: (_ for _ in ()).throw(PermissionError("denied")))
-    _clear_dir_contents(str(target_dir))
-    assert chmod_calls == []
-    assert "Warning: Failed to remove" in capsys.readouterr().err
+        symlink_entry.symlink_to(outside_target)
+        chmod_calls.clear()
+        scoped_patch.setattr(os, "unlink", lambda _p: (_ for _ in ()).throw(PermissionError("denied")))
+        _clear_dir_contents(str(target_dir))
+        assert chmod_calls == []
+        assert "Warning: Failed to remove" in capsys.readouterr().err
 
 
 def test_clear_dir_contents_error_modes_warn_or_raise(

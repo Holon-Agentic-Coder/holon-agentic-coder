@@ -54,6 +54,8 @@ markers = [
     "stress: marks long-running checks that re-run the unit suite in a child process (workspace survival, hermetic canary)",
     "e2e: marks opt-in end-to-end flow tests against a host-local model endpoint",
 ]
+tmp_path_retention_policy = "failed"
+tmp_path_retention_count = 1
 
 [tool.ty.environment]
 python-version = "3.13"

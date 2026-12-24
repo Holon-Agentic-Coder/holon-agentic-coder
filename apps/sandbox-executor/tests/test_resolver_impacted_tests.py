@@ -24,7 +24,7 @@ from sandbox_executor.entrypoint.targeted_test_mode import (
 from sandbox_executor.entrypoint.test_failure_classify import FailureClass, RerunResult
 from sandbox_executor.entrypoint.test_failure_loop import LoopOutcome
 from sandbox_executor.entrypoint.test_measurement import TestMeasurement
-from sandbox_executor.resolver_result import RESOLVER_TEST_RUN_KEYS, read_container_resolver_result
+from sandbox_executor.resolver_result import RESOLVER_TEST_RUN_KEYS, TEST_RUNS_KEY, read_container_resolver_result
 from sandbox_executor.test_slots import SLOT_DIR_NAME
 
 CHANGED_STATUS = " M pkg/widget.py\0"
@@ -571,6 +571,6 @@ def test_resolver_outcome_keys_cross_to_the_host_through_an_allow_list() -> None
 
     parsed = read_container_resolver_result(payload, 0, "sha")
 
-    assert tuple(container_fields) == RESOLVER_TEST_RUN_KEYS
+    assert (*container_fields, TEST_RUNS_KEY) == RESOLVER_TEST_RUN_KEYS
     assert parsed.test_run == container_fields
     assert read_container_resolver_result({"resolver": True, "dispositions": []}, 0, "sha").test_run == {}

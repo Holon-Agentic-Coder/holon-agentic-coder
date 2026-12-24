@@ -1,0 +1,60 @@
+from __future__ import annotations
+
+from collections.abc import Iterable, Mapping
+from typing import Any
+
+from sandbox_executor.entrypoint.targeted_test_mode import TEST_MODE_TARGETED
+from sandbox_executor.entrypoint.test_failure_classify import Diagnosis, RerunResult
+from sandbox_executor.resolver_result import TEST_RUN_ENTRY_SOURCES
+
+_SECONDS_DECIMALS = 3
+
+
+def run_entry(source: str, mode: str, seconds: float) -> dict[str, Any]:
+    if source not in TEST_RUN_ENTRY_SOURCES:
+        raise ValueError(f"unknown test run source: {source}")
+    return {"source": source, "test_mode": mode, "test_seconds": round(seconds, _SECONDS_DECIMALS)}
+
+
+def rerun_entry(source: str, rerun: RerunResult | None) -> dict[str, Any] | None:
+    # why: a re-run without seconds was never attempted, so it started no process.
+    if rerun is None or rerun.seconds is None:
+        return None
+    return run_entry(source, TEST_MODE_TARGETED, rerun.seconds)
+
+
+def diagnosis_entries(diagnosis: Diagnosis | None) -> list[dict[str, Any]]:
+    if diagnosis is None:
+        return []
+    reruns = (
+        ("rerun_same_env", diagnosis.same_env),
+        ("rerun_scrubbed_env", diagnosis.scrubbed),
+        ("rerun_base_snapshot", diagnosis.base),
+    )
+    return [entry for source, rerun in reruns if (entry := rerun_entry(source, rerun)) is not None]
+
+
+def run_entry_line(entry: Mapping[str, Any]) -> str:
+    return (
+        f"Test run: source {entry['source']}, test_mode={entry['test_mode']},"
+        f" test_seconds={entry['test_seconds']:.{_SECONDS_DECIMALS}f}"
+    )
+
+
+class TestRunEntries:
+    __test__ = False
+
+    def __init__(self) -> None:
+        self._entries: list[dict[str, Any]] = []
+
+    def add(self, entries: Iterable[Mapping[str, Any]]) -> None:
+        self._entries.extend(dict(entry) for entry in entries)
+
+    def drain(self) -> list[dict[str, Any]]:
+        drained, self._entries = self._entries, []
+        return drained
+
+
+# why: the resolver container runs one pass per process and the review loop driver returns no value from its
+# why: verification step, so the payload builder drains what the verification collected.
+RESOLVER_PRE_PUSH_RUNS = TestRunEntries()

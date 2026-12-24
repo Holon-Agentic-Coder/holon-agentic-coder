@@ -13,8 +13,9 @@ def add_release_option(parser: argparse.ArgumentParser) -> None:
         action="append",
         default=None,
         metavar="CARD",
-        help="Release a card the orchestrator holds parked and reset its resume count; a card that left a flow "
-        "checkpoint resumes that flow (repeatable, requires --slot-table).",
+        help="Release a card the orchestrator holds parked and reset its resume count; it resumes its flow from a "
+        "checkpoint, and a card whose flow left only a branch or state file stays parked at the next pass with the "
+        "reason named (repeatable, requires --slot-table).",
     )
 
 

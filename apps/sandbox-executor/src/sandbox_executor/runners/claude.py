@@ -4,10 +4,15 @@ import os
 from collections.abc import Mapping
 
 from sandbox_executor import claude_keychain, claude_token_migration
-from sandbox_executor.claude_credential import CLAUDE_CREDENTIAL_ENV_NAMES, resolve_claude_credential
+from sandbox_executor.claude_credential import (
+    CLAUDE_CREDENTIAL_ENV_NAMES,
+    CLAUDE_CREDENTIAL_KIND,
+    resolve_claude_credential,
+)
 from sandbox_executor.runners.claude_models import discover_claude_models
 from sandbox_executor.runners.spec import (
     ModelCapability,
+    ReviewerPrivateState,
     RunnerSpec,
     SessionMountSpec,
 )
@@ -62,7 +67,17 @@ SPEC = RunnerSpec(
     harness_marker_priority=20,
     session_mount_specs=(SessionMountSpec(".config/claude", _CONTAINER_SESSION_PATH),),
     quota_fallback_ladder=("claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-4-6", "claude-haiku-4-5"),
-    credential_kind="claude",
+    credential_kind=CLAUDE_CREDENTIAL_KIND,
     legacy_token_migrator=claude_token_migration.migrate_legacy_token_file,
     not_logged_in_hint_provider=claude_token_migration.claude_not_logged_in_hint,
+    turn_command_names=("claude",),
+    # why: claude saves a refreshed login by renaming a file over the old one, which would replace a link, so it is
+    # why: pointed at the shared login instead.
+    reviewer_private_state=ReviewerPrivateState(
+        "CLAUDE_CONFIG_DIR",
+        "~/.claude",
+        ("settings.json",),
+        temp_variable="CLAUDE_CODE_TMPDIR",
+        login_variable="CLAUDE_SECURESTORAGE_CONFIG_DIR",
+    ),
 )

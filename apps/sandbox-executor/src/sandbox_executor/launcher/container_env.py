@@ -68,7 +68,7 @@ def forwarded_env(role: str, agent_id: str, pin_workspace: bool) -> dict[str, st
     if gh_token:
         env_to_forward["GITHUB_TOKEN"] = gh_token
 
-    claude_credential.pin_claude_credential(env_to_forward, agent_id)
+    claude_credential.pin_claude_credential(env_to_forward, agent_capabilities.credential_kind(agent_id))
     env_to_forward.update(budgets.stage_budget_handdown_env())
     _apply_workspace_pin(env_to_forward, pin_workspace)
     env_to_forward[SANDBOX_XDIST_AUTO_WORKERS_ENV] = xdist_auto_workers()

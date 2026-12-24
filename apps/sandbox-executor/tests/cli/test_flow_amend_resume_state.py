@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from sandbox_executor.flow import FlowContext
+from sandbox_executor.flow import FlowContext, FlowStage
 from sandbox_executor.flow.checkpoint import load_checkpoint
 from sandbox_executor.flow.review.loop import _review_window
 
@@ -18,8 +18,9 @@ from tests.cli.test_flow_amend_intent import (
     _user_fields,
     _write_json,
 )
-from tests.process_helpers import assert_log_lines
+from tests.process_helpers import assert_log_lines, checked_git
 
+_RECORDED_PLAN = "I-1797263586-amend-resume/P-1797263600-CLA-CO5.5/_"
 _RECORDED_EXECUTION = "I-1797263586-amend-resume/P-1797263600-CLA-CO5.5/E-1797000000-CLA-CO5.5/_"
 _SPENT_ITERATIONS = 25
 _BUDGET_RESET_LOG = f"reset the Stage 4 review iteration budget to {_SPENT_ITERATIONS} iteration(s)"
@@ -79,6 +80,30 @@ def test_amended_resume_restarts_review_budget_and_records_superseded_execution(
     assert saved.review_state["accounting"]["generation"] == 3
     assert saved.amendment_superseded_execution == _RECORDED_EXECUTION
     assert_log_lines(saved.logs, _BUDGET_RESET_LOG)
+
+
+@pytest.mark.usefixtures("resume_workspace")
+def test_amendment_applied_in_place_saves_planning_as_the_resume_stage(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    worktree = tmp_path / "worktree"
+    identity = ("-c", "user.name=Flow Test", "-c", "user.email=flow@example.invalid")
+    checked_git(worktree, *identity, "commit", "-q", "--allow-empty", "-m", "plan")
+    checked_git(worktree, "update-ref", f"refs/remotes/origin/{_RECORDED_PLAN}", "HEAD")
+    context = _spent_review_context(tmp_path, _RECORDED_EXECUTION)
+    context.plan_branch = _RECORDED_PLAN
+    checkpoint_path = _write_json(
+        tmp_path / "checkpoint.json", {"context": context.to_dict(), "current_stage": "review"}
+    )
+    intent_file = _write_json(tmp_path / "intent.json", _amended_intent())
+    _stub_pipeline(monkeypatch, [])
+
+    code = _run_flow(monkeypatch, ["holon", "flow", intent_file, "--checkpoint", checkpoint_path, "--amend-intent"])
+
+    assert code == 0
+    saved = load_checkpoint(checkpoint_path)
+    assert saved.current_stage is FlowStage.PLAN
+    assert saved.context.intent_data["amendment_in_place"]["plan_branch"] == _RECORDED_PLAN
 
 
 @pytest.mark.usefixtures("resume_workspace")

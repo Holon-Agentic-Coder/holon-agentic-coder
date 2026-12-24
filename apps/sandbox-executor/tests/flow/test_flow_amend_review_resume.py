@@ -4,6 +4,7 @@ import contextlib
 import json
 import subprocess
 import sys
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -16,7 +17,10 @@ from sandbox_executor.flow.end_of_flow_sync import EndOfFlowSyncResult
 from sandbox_executor.flow.pipeline import PipelineEngine
 from sandbox_executor.flow.review.ci_inspection import CiInspection
 from sandbox_executor.flow.review.ci_inspection import inspect_ci as real_inspect_ci
+from sandbox_executor.flow.stages.execute_amend import CONTINUE_EXECUTION_TOKEN
+from sandbox_executor.flow.stages.plan_amend import AMENDMENT_IN_PLACE_KEY, REVISE_IN_PLACE, REVISE_PLAN_TOKEN
 from sandbox_executor.intent_refresh import SELF_EXPLAINING_MARKER
+from sandbox_executor.ledger import read_merged_rows_at_ref
 from sandbox_executor.review_ensemble_types import (
     ConsensusVerdict,
     ReviewCounts,
@@ -26,6 +30,8 @@ from sandbox_executor.review_ensemble_types import (
 )
 
 from tests.flow.github.fake_github import FakeGitHub, ci_checks_payload, merge_view
+from tests.flow.stage_templates import AgentsSpec, StageStart
+from tests.flow.stages.test_plan_amend import AmendedFlow, amended_flow_from
 
 _SLUG = "hac-amended-resume-existing-pr"
 _INTENT_BRANCH = f"I-1797719516-{_SLUG}/_"
@@ -33,6 +39,11 @@ _PLAN_BRANCH = f"I-1797719516-{_SLUG}/P-1797719726-ANA-G4N/_"
 _EXEC_BRANCH = f"I-1797719516-{_SLUG}/P-1797719726-ANA-G4N/E-1797720000-ANA-G4N/_"
 _EXISTING_PR = 1630
 _SPENT_ITERATIONS = 25
+_SELF_EXPLAINING_GOAL = AgentsSpec(intent_extra=(("goal", f"Change the application; {SELF_EXPLAINING_MARKER}."),))
+_AMENDED_GOAL = f"Change the application and print its version; {SELF_EXPLAINING_MARKER}."
+_AMENDED_ACCEPTANCE = {"acceptance_criteria": ["The application prints its version"]}
+_ADAPTER_READS = frozenset({"mergeability", "ci_checks"})
+_ALL_REFS = ("for-each-ref", "--format=%(refname) %(objectname)")
 _BUDGET_RESET_LOG = f"reset the Stage 4 review iteration budget to {_SPENT_ITERATIONS} iteration(s)"
 
 
@@ -145,6 +156,10 @@ def _stub_cli_boundaries(monkeypatch: pytest.MonkeyPatch, harness: ReviewResumeH
         "sandbox_executor.cli.commands._flow_amend.record_amendment_row",
         lambda context, row: harness.amendment_rows.append(dict(row)),
     )
+    _stub_launch_gates(monkeypatch)
+
+
+def _stub_launch_gates(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("sandbox_executor.cli.preflight_gate", lambda *args, **kwargs: None)
     monkeypatch.setattr("sandbox_executor.cli.commands.flow.refresh_stale_runner_image", lambda *args, **kwargs: None)
     monkeypatch.setattr("sandbox_executor.cli.commands.flow.refuse_overlapping_launch", lambda *args, **kwargs: None)
@@ -161,7 +176,9 @@ def _stub_cli_boundaries(monkeypatch: pytest.MonkeyPatch, harness: ReviewResumeH
     )
 
 
-def _stub_pipeline_boundaries(monkeypatch: pytest.MonkeyPatch, harness: ReviewResumeHarness) -> None:
+def _stub_engine_boundaries(
+    monkeypatch: pytest.MonkeyPatch, harness: ReviewResumeHarness, dispatcher: Any = None
+) -> None:
     original_init = PipelineEngine.__init__
 
     def spy_init(
@@ -172,12 +189,10 @@ def _stub_pipeline_boundaries(monkeypatch: pytest.MonkeyPatch, harness: ReviewRe
         *args: Any,
         **kwargs: Any,
     ) -> None:
+        if dispatcher is not None:
+            context.dispatcher = dispatcher
         harness.captured_runs.append({"context": context, "from_stage": from_stage, "checkpoint_path": checkpoint_path})
         original_init(self, context, from_stage, checkpoint_path, *args, **kwargs)
-
-    def unexpected_stage(name: str) -> StageResult:
-        harness.skipped_stage_calls.append(name)
-        raise AssertionError(f"Unexpected call to {name} stage during Stage 4 review resume")
 
     monkeypatch.setattr(PipelineEngine, "__init__", spy_init)
     monkeypatch.setattr("sandbox_executor.flow.pipeline.at_stage_boundary", lambda *args, **kwargs: None)
@@ -190,6 +205,14 @@ def _stub_pipeline_boundaries(monkeypatch: pytest.MonkeyPatch, harness: ReviewRe
         "sandbox_executor.flow.pipeline.calibrate_with_review_restart",
         lambda *args, **kwargs: StageResult(stage=FlowStage.CALIBRATE, status=StageStatus.SUCCESS),
     )
+
+
+def _stub_pipeline_boundaries(monkeypatch: pytest.MonkeyPatch, harness: ReviewResumeHarness) -> None:
+    def unexpected_stage(name: str) -> StageResult:
+        harness.skipped_stage_calls.append(name)
+        raise AssertionError(f"Unexpected call to {name} stage during Stage 4 review resume")
+
+    _stub_engine_boundaries(monkeypatch, harness)
     monkeypatch.setattr(
         "sandbox_executor.flow.pipeline.run_plan_stage", lambda *args, **kwargs: unexpected_stage("plan")
     )
@@ -356,3 +379,190 @@ def test_dry_run_scope_only_review_resume_keeps_execution_branch(
     assert context.review_iterations_done < _SPENT_ITERATIONS
     assert review_resume_harness.amendment_rows == []
     assert checkpoint_file.read_bytes() == before_bytes
+
+
+@dataclass
+class InPlaceResume:
+    flow: AmendedFlow
+    harness: ReviewResumeHarness
+    user_fields: dict[str, Any]
+
+    def run(self, monkeypatch: pytest.MonkeyPatch, *flags: str, **amended: Any) -> int:
+        _write_json(Path(self.harness.amended_intent_file), {**self.user_fields, **amended})
+        argv = ["holon", "flow", self.harness.amended_intent_file, "--checkpoint", self.harness.checkpoint_path]
+        return _run_flow_cli(monkeypatch, [*argv, *flags])
+
+    def pull_request_updates(self) -> list[tuple[str, int, str]]:
+        github = self.harness.github
+        updated = [args[0] for name, args in github.calls if name == "open_or_update"]
+        results = [run["context"].stage_results for run in self.harness.captured_runs]
+        reviewed = [stages["review"].payload["pr"] for stages in results if "review" in stages]
+        assert len(updated) == len(reviewed)
+        return [(branch, pr["pr_number"], pr["action"]) for branch, pr in zip(updated, reviewed, strict=True)]
+
+    def written_state(self) -> tuple[str, str, str, bytes, list[str]]:
+        host, origin = self.flow.host, self.flow.origin
+        checkpoint = Path(self.harness.checkpoint_path).read_bytes()
+        return (
+            _git(origin, *_ALL_REFS),
+            _git(host, *_ALL_REFS),
+            _git(host, "status", "--porcelain"),
+            checkpoint,
+            [name for name, _args in self.harness.github.calls if name not in _ADAPTER_READS],
+        )
+
+
+@pytest.fixture
+def in_place(stage_start: Callable[..., StageStart], monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> InPlaceResume:
+    flow = amended_flow_from(stage_start("execute", _SELF_EXPLAINING_GOAL), tmp_path)
+    context = flow.context
+    execution_branch = str(context.execution_branch)
+    context.stage_results["review"] = StageResult(stage=FlowStage.REVIEW, status=StageStatus.APPROVED)
+    checkpoint = _write_json(tmp_path / "checkpoint.json", {"context": context.to_dict(), "current_stage": "review"})
+    github = FakeGitHub(
+        prs={execution_branch: _EXISTING_PR},
+        standing_view=merge_view(number=_EXISTING_PR),
+        checks=ci_checks_payload(passed=1),
+        head_sha=_git(flow.origin, "rev-parse", execution_branch),
+        repo_dir=str(flow.host),
+    )
+    harness = ReviewResumeHarness(flow.host, checkpoint, str(tmp_path / "amended_intent.json"), github)
+    monkeypatch.setenv("HOLON_AGENT", str(context.agent))
+    monkeypatch.setenv("HOLON_MODEL", str(context.model))
+    _stub_launch_gates(monkeypatch)
+    _stub_engine_boundaries(monkeypatch, harness, flow.agents)
+    _stub_review_boundaries(monkeypatch, harness)
+    user_fields = {key: value for key, value in context.intent_data.items() if key != "branch"}
+    return InPlaceResume(flow, harness, user_fields)
+
+
+def test_acceptance_amendment_after_approval_continues_the_branch_and_its_pull_request(
+    monkeypatch: pytest.MonkeyPatch, in_place: InPlaceResume
+) -> None:
+    flow, harness = in_place.flow, in_place.harness
+    execution_branch = str(flow.context.execution_branch)
+    earlier_tip = _git(flow.origin, "rev-parse", execution_branch)
+
+    exit_code = in_place.run(monkeypatch, "--amend-intent", **_AMENDED_ACCEPTANCE)
+
+    assert exit_code == 0
+    assert [run["from_stage"] for run in harness.captured_runs] == ["plan"]
+    assert (flow.plan_branches(flow.origin), flow.revisions()) == ({flow.plan_branch}, [1, 2])
+    assert flow.execution_branches(flow.origin) == {execution_branch}
+    assert (flow.agents.revised_branches, flow.agents.continued_branches) == ([flow.plan_branch], [execution_branch])
+    amended_tip = _git(flow.origin, "rev-parse", execution_branch)
+    assert amended_tip != earlier_tip
+    assert _git(flow.origin, "merge-base", earlier_tip, amended_tip) == earlier_tip
+    changed = _git(flow.origin, "diff", "--name-only", earlier_tip, amended_tip).splitlines()
+    assert [path for path in changed if not path.startswith(("holon-knowledge/", "plans/"))] == ["src/app.py"]
+    assert in_place.pull_request_updates() == [(execution_branch, _EXISTING_PR, "edit")]
+    saved = load_checkpoint(harness.checkpoint_path).context
+    assert (saved.plan_branch, saved.execution_branch) == (flow.plan_branch, execution_branch)
+    assert saved.superseded_pull_requests == []
+
+
+def test_goal_amendment_hands_both_tokens_over_and_the_amended_intent_is_the_newest_row(
+    monkeypatch: pytest.MonkeyPatch, in_place: InPlaceResume
+) -> None:
+    flow = in_place.flow
+    execution_branch = str(flow.context.execution_branch)
+
+    exit_code = in_place.run(monkeypatch, "--amend-intent", goal=_AMENDED_GOAL)
+
+    assert exit_code == 0
+    assert [args[-1] for args in flow.planner_dispatches()] == [f"{REVISE_PLAN_TOKEN}{flow.plan_branch}"]
+    assert [args[-1] for args in flow.executor_dispatches()] == [f"{CONTINUE_EXECUTION_TOKEN}{execution_branch}"]
+    for branch in (flow.plan_branch, execution_branch):
+        newest = read_merged_rows_at_ref(str(flow.origin), f"refs/heads/{branch}", "intents.jsonl")[-1]
+        assert (newest["status"], newest["goal"]) == ("amended", _AMENDED_GOAL)
+        assert newest[AMENDMENT_IN_PLACE_KEY]["amended_fields"] == ["goal"]
+    assert (flow.plan_branches(flow.origin), flow.revisions()) == ({flow.plan_branch}, [1, 2])
+    assert flow.execution_branches(flow.origin) == {execution_branch}
+    assert in_place.pull_request_updates() == [(execution_branch, _EXISTING_PR, "edit")]
+
+
+def test_resume_after_a_halt_before_the_new_revision_plans_again_and_adopts_no_older_plan(
+    monkeypatch: pytest.MonkeyPatch, in_place: InPlaceResume
+) -> None:
+    flow, harness = in_place.flow, in_place.harness
+    flow.agents.planner_writes_plan, flow.agents.planner_exit_code = False, 1
+    assert in_place.run(monkeypatch, "--amend-intent", **_AMENDED_ACCEPTANCE) == 1
+    assert (flow.revisions(), flow.executor_dispatches(), harness.github.calls) == ([1], [], [])
+    halted_dispatches = len(flow.planner_dispatches())
+    flow.agents.planner_writes_plan, flow.agents.planner_exit_code = True, 0
+
+    exit_code = in_place.run(monkeypatch, **_AMENDED_ACCEPTANCE)
+
+    assert exit_code == 0
+    assert [run["from_stage"] for run in harness.captured_runs] == ["plan", "plan"]
+    resumed: FlowContext = harness.captured_runs[-1]["context"]
+    assert f"the plan on '{flow.plan_branch}' (revision 1) predates the amendment" in "\n".join(resumed.logs)
+    assert len(flow.planner_dispatches()) == halted_dispatches + 1
+    assert set(flow.agents.revised_branches) == {flow.plan_branch}
+    assert (flow.plan_branches(flow.origin), flow.revisions()) == ({flow.plan_branch}, [1, 2])
+    assert flow.agents.continued_branches == [str(flow.context.execution_branch)]
+    assert in_place.pull_request_updates() == [(str(flow.context.execution_branch), _EXISTING_PR, "edit")]
+
+
+def test_later_resume_after_the_amended_run_dispatches_nothing_and_keeps_the_pull_request(
+    monkeypatch: pytest.MonkeyPatch, in_place: InPlaceResume
+) -> None:
+    flow, harness = in_place.flow, in_place.harness
+    execution_branch = str(flow.context.execution_branch)
+    assert in_place.run(monkeypatch, "--amend-intent", **_AMENDED_ACCEPTANCE) == 0
+    tips_after_amended_run = flow.heads(flow.origin)
+    dispatches_of_amended_run = len(flow.agents.calls)
+
+    exit_code = in_place.run(monkeypatch, "--from-stage", "plan", **_AMENDED_ACCEPTANCE)
+
+    assert exit_code == 0
+    assert len(flow.agents.calls) == dispatches_of_amended_run
+    assert flow.heads(flow.origin) == tips_after_amended_run
+    later: FlowContext = harness.captured_runs[-1]["context"]
+    later_log = "\n".join(later.logs)
+    assert f"revision 2 of the plan on '{flow.plan_branch}' was written after the amendment" in later_log
+    assert f"the completed amended run on '{execution_branch}'" in later_log
+    assert in_place.pull_request_updates() == [(execution_branch, _EXISTING_PR, "edit")] * 2
+    assert load_checkpoint(harness.checkpoint_path).context.superseded_pull_requests == []
+
+
+def test_goal_amendment_that_narrows_the_scope_is_refused_before_anything_is_written(
+    monkeypatch: pytest.MonkeyPatch, in_place: InPlaceResume, capsys: pytest.CaptureFixture[str]
+) -> None:
+    written_before = in_place.written_state()
+
+    exit_code = in_place.run(monkeypatch, "--amend-intent", goal=_AMENDED_GOAL, out_of_scope=["src/app.py"])
+
+    assert exit_code == 1
+    refusal = capsys.readouterr().err
+    assert "the amendment changes the replanning field(s) goal and also narrows the scope" in refusal
+    assert "out_of_scope adds src/app.py" in refusal
+    assert "Nothing was written: no ledger row, no branch and no pull request." in refusal
+    assert in_place.written_state() == written_before
+    assert (in_place.harness.captured_runs, in_place.flow.agents.calls) == ([], [])
+
+
+def test_dry_run_of_an_amended_resume_reports_the_decisions_of_the_real_run_and_writes_nothing(
+    monkeypatch: pytest.MonkeyPatch, in_place: InPlaceResume
+) -> None:
+    flow, harness = in_place.flow, in_place.harness
+    execution_branch = str(flow.context.execution_branch)
+    written_before = in_place.written_state()
+
+    assert in_place.run(monkeypatch, "--amend-intent", "--dry-run", **_AMENDED_ACCEPTANCE) == 0
+
+    dry_run: FlowContext = harness.captured_runs[0]["context"]
+    planned, executed = dry_run.stage_results["plan"].payload, dry_run.stage_results["execute"].payload
+    assert (planned["plan_branch"], planned["plan_adoption"]) == (flow.plan_branch, REVISE_IN_PLACE)
+    assert (executed["execution_branch"], executed["execution_adoption"]) == (execution_branch, "continue")
+    dry_run_log = "\n".join(dry_run.logs)
+    assert f"the plan on '{flow.plan_branch}' (revision 1) predates the amendment" in dry_run_log
+    assert f"execution continues on the existing branch '{execution_branch}'" in dry_run_log
+    assert in_place.written_state() == written_before
+    assert flow.agents.calls == []
+
+    assert in_place.run(monkeypatch, "--amend-intent", **_AMENDED_ACCEPTANCE) == 0
+
+    assert (flow.agents.revised_branches, flow.agents.continued_branches) == ([flow.plan_branch], [execution_branch])
+    assert (flow.plan_branches(flow.origin), flow.revisions()) == ({flow.plan_branch}, [1, 2])
+    assert flow.execution_branches(flow.origin) == {execution_branch}

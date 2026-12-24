@@ -16,6 +16,7 @@ from sandbox_executor.entrypoint.executor.self_check_base_tests import (
     NODE_SEPARATOR,
     TEST_FUNCTION_DEFINITION,
     changed_base_verdicts,
+    readable_text,
 )
 from sandbox_executor.entrypoint.executor_impacted_tests import _is_test_module
 from sandbox_executor.git import GitRunner, changed_paths
@@ -137,20 +138,11 @@ def added_lines_of_diff(diff_text: str) -> Iterator[AddedLine]:
             number += 1
 
 
-def _readable_text(repo_dir: str, path: str) -> str:
-    try:
-        with open(os.path.join(repo_dir, path), encoding="utf-8") as handle:
-            return handle.read()
-    except (OSError, UnicodeDecodeError):
-        # why: a deleted, binary or unreadable file holds no added line and defines no test, so it reads as empty.
-        return ""
-
-
 def _untracked_file_lines(repo_dir: str, git: GitRunner, code_files: list[str]) -> Iterator[AddedLine]:
     untracked = set(git([*_UNTRACKED_LISTING, "--", *code_files]).split("\0"))
     for path in code_files:
         if path in untracked:
-            lines = _readable_text(repo_dir, path).split("\n")
+            lines = readable_text(repo_dir, path).split("\n")
             yield from ((path, number, text) for number, text in enumerate(lines, start=1))
 
 
@@ -186,7 +178,7 @@ def _undefined_test_functions(repo_dir: str, test_files: list[str], identifiers:
     for test_file in test_files:
         if not undefined:
             break
-        undefined.difference_update(TEST_FUNCTION_DEFINITION.findall(_readable_text(repo_dir, test_file)))
+        undefined.difference_update(TEST_FUNCTION_DEFINITION.findall(readable_text(repo_dir, test_file)))
     return undefined
 
 

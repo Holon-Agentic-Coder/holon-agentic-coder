@@ -40,20 +40,37 @@ def base_copy_name(test_file: str) -> str:
     return f"{BASE_COPY_PREFIX}{stem}{BASE_COPY_SUFFIX}"
 
 
-def _defining_a_test_function(paths: Iterable[str], plan_tip: str, git: GitRunner) -> set[str]:
-    return {path for path in paths if TEST_FUNCTION_DEFINITION.search(git(["show", f"{plan_tip}:{path}"]))}
+def readable_text(repo_dir: str, path: str) -> str:
+    try:
+        with open(os.path.join(repo_dir, path), encoding="utf-8") as handle:
+            return handle.read()
+    except (OSError, UnicodeDecodeError):
+        # why: a deleted, binary or unreadable file holds no added line and defines no test, so it reads as empty.
+        return ""
 
 
-def changed_tests_with_a_base_version(change_set: Iterable[str], plan_tip: str, git: GitRunner) -> list[str]:
+def _defining_a_test_function(
+    paths: Iterable[str], at_plan_tip: set[str], worktree: str, plan_tip: str, git: GitRunner
+) -> set[str]:
+    texts = {
+        path: git(["show", f"{plan_tip}:{path}"]) if path in at_plan_tip else readable_text(worktree, path)
+        for path in paths
+    }
+    return {path for path, text in texts.items() if TEST_FUNCTION_DEFINITION.search(text)}
+
+
+def changed_tests_with_a_base_version(
+    worktree: str, change_set: Iterable[str], plan_tip: str, git: GitRunner
+) -> list[str]:
     changed = [path for path in change_set if path.endswith(CODE_FILE_SUFFIX)]
     test_named = sorted({path for path in changed if _is_test_module(path)})
     outside_tests = {path for path in changed if TESTS_PATH_SEGMENT not in path.split("/")}
     if not test_named or not outside_tests:
         return []
     at_plan_tip = set(git([*_PLAN_TIP_LISTING, plan_tip, "--", *test_named]).split("\0"))
-    named_outside_tests = sorted(outside_tests.intersection(test_named, at_plan_tip))
-    # why: a module named like a test outside a tests directory is source unless its plan tip defines a test function.
-    source = outside_tests - _defining_a_test_function(named_outside_tests, plan_tip, git)
+    # why: a test-named module outside a tests directory is source unless its plan tip, or worktree if new, has a test.
+    named_outside_tests = outside_tests.intersection(test_named)
+    source = outside_tests - _defining_a_test_function(named_outside_tests, at_plan_tip, worktree, plan_tip, git)
     if not source:
         return []
     return [path for path in test_named if path in at_plan_tip and path not in source]
@@ -109,7 +126,7 @@ class _BaseTestRun:
 def changed_base_verdicts(
     worktree: str, plan_tip: str, change_set: Iterable[str], git: GitRunner, session: SessionRun | None = None
 ) -> BaseVerdictReport:
-    kept = changed_tests_with_a_base_version(change_set, plan_tip, git)
+    kept = changed_tests_with_a_base_version(worktree, change_set, plan_tip, git)
     selected = kept[:BASE_TEST_FILE_LIMIT]
     statements: list[str] = []
     if len(kept) > len(selected):

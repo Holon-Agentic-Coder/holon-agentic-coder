@@ -33,6 +33,7 @@ SOURCE_MODULES_NAMED_AS_TESTS = (
 )
 COLOCATED_TEST_FILE = "src/rules_test.py"
 COLOCATED_BASE_COPY_FILE = "src/base_copy_rules_test_verdicts.py"
+ADDED_COLOCATED_TEST_FILE = "src/limits_test.py"
 BASE_COPY_FILE = "tests/base_copy_test_rules_verdicts.py"
 BASE_SOURCE_RULE = "return bool(rule)"
 BASE_TEST_ASSERTION = "assert accepts(named_rule)"
@@ -518,6 +519,24 @@ def test_test_file_outside_a_tests_directory_is_a_test_file_when_its_plan_tip_de
         rerun_ids_command((COLOCATED_BASE_COPY_FILE,)),
         rerun_ids_command((BASE_COPY_FILE,)),
     ]
+
+
+def test_added_test_file_outside_a_tests_directory_is_a_test_file_when_its_worktree_defines_a_test(
+    repo: PlanTipRepo,
+) -> None:
+    repo.write(ADDED_COLOCATED_TEST_FILE, "def test_added_colocated_rule():\n    assert True\n")
+    repo.replace(TEST_FILE, BASE_TEST_ASSERTION, "assert accepts('strict')")
+    session = SessionFake()
+
+    test_only_report = base_tests.changed_base_verdicts(
+        str(repo.root), repo.plan_tip, [ADDED_COLOCATED_TEST_FILE, TEST_FILE], repo.git, _session_that_must_not_run
+    )
+    report = base_tests.changed_base_verdicts(
+        str(repo.root), repo.plan_tip, [SOURCE_FILE, ADDED_COLOCATED_TEST_FILE, TEST_FILE], repo.git, session
+    )
+
+    assert (test_only_report, report) == (base_tests.BaseVerdictReport(), base_tests.BaseVerdictReport())
+    assert session.argument_lists == [rerun_ids_command((BASE_COPY_FILE,))]
 
 
 def test_test_file_without_a_base_version_is_skipped(repo: PlanTipRepo, repair_turn: RepairTurnFake) -> None:

@@ -692,3 +692,16 @@ uv run task check
 # Automatically format Python and markdown files
 uv run task format
 ```
+
+### Image build context from an installed package
+
+The `holon` wheel and sdist carry the sandbox image build inputs: the `Dockerfile`, the bake file and the entrypoint
+directory, next to the `sandbox_executor` source itself.
+`sandbox_executor.image_build_context.assemble_image_build_context` assembles a context root shaped like the repository,
+from a checkout or from an installed package, so the unchanged bake file resolves from that root. The module is the
+source of truth for what is copied and what is left out.
+
+The function returns the directory, a content digest and the source commit. The digest covers the relative path and
+bytes of every assembled file, so a checkout and a wheel built from it give the same digest. The commit comes from the
+stamp `hatch_build.py` writes at build time, else from the installer's VCS metadata, else from the git checkout, and is
+`unknown` when none of them knows it. Building from a checkout with `make build-images` is unchanged.

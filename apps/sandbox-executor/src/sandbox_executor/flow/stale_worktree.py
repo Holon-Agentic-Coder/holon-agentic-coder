@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import enum
+import itertools
 import os
 from dataclasses import dataclass
 
@@ -88,9 +89,7 @@ def _is_ledger_only(paths: frozenset[str]) -> bool:
     return all(path.startswith(LEDGER_DIR_PREFIX) for path in paths)
 
 
-def _candidate_matches(
-    probe: _StaleProbe, candidate: str, staged: tuple[str, ...], changed_by_work: set[str]
-) -> bool:
+def _candidate_matches(probe: _StaleProbe, candidate: str, staged: tuple[str, ...], changed_by_work: set[str]) -> bool:
     changed = frozenset(probe.paths("diff", "--name-only", "-z", "--no-renames", candidate, "HEAD", "--"))
     required = changed & changed_by_work
     if not required or not required <= set(staged) <= changed:
@@ -102,7 +101,7 @@ def _candidate_matches(
 def _matching_base(probe: _StaleProbe, staged: tuple[str, ...]) -> str:
     walk = probe.output("rev-list", "--first-parent", f"--max-count={_MAX_LOOKBACK + 1}", "HEAD").split()
     changed_by_work: set[str] = set()
-    for newer, candidate in zip(walk, walk[1:], strict=False):
+    for newer, candidate in itertools.pairwise(walk):
         commit_paths = _commit_paths(probe, newer)
         if not _is_ledger_only(commit_paths):
             changed_by_work.update(commit_paths)

@@ -12,6 +12,7 @@ from sandbox_executor.flow.stage_status import (
     _context_intent_id,
     _stage_payload_id,
 )
+from sandbox_executor.flow.stale_worktree import _bring_stale_worktree_to_head, _StaleStatus
 from sandbox_executor.flow.target_sync_merge import merge_in_progress
 from sandbox_executor.flow.target_sync_result import SyncBoundary, SyncRequest
 from sandbox_executor.flow.target_sync_resume import adopt_merge_in_progress
@@ -70,11 +71,39 @@ def _resume_context_error(
     if start_stage is None:
         return None
     # why: the branch check runs first, so a resume it refuses never adopts (merges, records and pushes) a merge.
-    return (
-        _missing_branch_error(context, start_stage, checkpoint_path)
-        or _discard_halt_resume_error(context, start_stage, checkpoint_path)
-        or resume_merge_error(context, start_stage)
+    error = _missing_branch_error(context, start_stage, checkpoint_path) or _discard_halt_resume_error(
+        context, start_stage, checkpoint_path
     )
+    if error:
+        return error
+    # why: recovery runs before the FLOW_START salvage and target sync, which would commit the stale reverse diff
+    _recover_stale_flow_worktree(context, start_stage)
+    return resume_merge_error(context, start_stage)
+
+
+def _recover_stale_flow_worktree(context: FlowContext, start_stage: FlowStage) -> None:
+    worktree = context.target_worktree
+    stage = _first_running_stage(context, start_stage)
+    field = REQUIRED_BRANCH.get(stage) if stage is not None else None
+    branch = str(getattr(context, field, None) or "") if field else ""
+    if not branch or merge_in_progress(worktree):
+        return
+    verdict = _bring_stale_worktree_to_head(worktree, branch, context.dry_run)
+    count, base = len(verdict.paths), verdict.base_sha[:12]
+    if verdict.status is _StaleStatus.RECOVERED:
+        context.log(
+            f"Resume: the flow worktree index was stale at {base}; brought {count} path(s) to the head of '{branch}'."
+        )
+    elif verdict.status is _StaleStatus.WOULD_RECOVER:
+        context.log(
+            f"Dry run: the flow worktree index is stale at {base}; a real resume brings {count} path(s) to the head "
+            f"of '{branch}'."
+        )
+    elif verdict.status is _StaleStatus.REFUSED:
+        context.log(
+            "Resume: the flow worktree has staged changes that are not a stale earlier commit "
+            f"({verdict.reason}); left untouched."
+        )
 
 
 def _discard_halt_resume_error(

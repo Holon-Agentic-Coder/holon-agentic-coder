@@ -1,15 +1,16 @@
 from __future__ import annotations
 
-import contextlib
-import contextvars
 import logging
 import re
 import subprocess
 import time
-from collections.abc import Callable, Generator, Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
+
+from sandbox_executor.github_rate_limit_scope import rate_limit_wait_bound as rate_limit_wait_bound
+from sandbox_executor.github_rate_limit_scope import scope_wait_bound_seconds, stopped_while_waiting
 
 logger = logging.getLogger(__name__)
 
@@ -71,23 +72,9 @@ class RateLimitClock:
 
 default_clock = RateLimitClock()
 
-_WAIT_BOUND: contextvars.ContextVar[Callable[[], float] | None] = contextvars.ContextVar(
-    "holon_github_rate_limit_wait_bound", default=None
-)
-
-
-@contextlib.contextmanager
-def rate_limit_wait_bound(seconds_a_wait_may_take: Callable[[], float]) -> Generator[None]:
-    token = _WAIT_BOUND.set(seconds_a_wait_may_take)
-    try:
-        yield
-    finally:
-        _WAIT_BOUND.reset(token)
-
-
 def _wait_bound_seconds() -> float:
-    seconds_a_wait_may_take = _WAIT_BOUND.get()
-    return PRIMARY_QUOTA_WINDOW_SECONDS if seconds_a_wait_may_take is None else seconds_a_wait_may_take()
+    scope_bound = scope_wait_bound_seconds()
+    return PRIMARY_QUOTA_WINDOW_SECONDS if scope_bound is None else scope_bound
 
 
 def _stream_text(stream: Any) -> str:
@@ -191,11 +178,11 @@ def _decide_wait(reading: _QuotaReading, now: float, bound_seconds: float) -> _W
     return _WaitDecision(seconds=seconds, quota=quota)
 
 
-def _wait_out(decision: _WaitDecision, command_label: str, sleep: Callable[[float], None]) -> None:
+def _wait_out(decision: _WaitDecision, command_label: str, sleep: Callable[[float], None]) -> bool:
     quota = decision.quota
     if quota is None:
         logger.warning("GitHub refused '%s' with a rate limit but no quota is exhausted; retrying now", command_label)
-        return
+        return False
     logger.warning(
         "GitHub %s rate limit reached (remaining=%d, reset=%s); waiting %.0f s before retrying '%s'",
         quota.resource,
@@ -204,7 +191,7 @@ def _wait_out(decision: _WaitDecision, command_label: str, sleep: Callable[[floa
         decision.seconds,
         command_label,
     )
-    sleep(decision.seconds)
+    return stopped_while_waiting(decision.seconds, sleep)
 
 
 # why: a refused gh call changed nothing on GitHub, so repeating the same command after the reset is safe
@@ -231,6 +218,10 @@ class GitHubRateLimitWait:
                     decision.refusal_stands_because,
                 )
                 return result
-            _wait_out(decision, command_label, clock.sleep)
+            if _wait_out(decision, command_label, clock.sleep):
+                logger.warning(
+                    "GitHub rate limit refusal of '%s' is returned unchanged: the wait was stopped", command_label
+                )
+                return result
             result = self.run(argv, **spawn_options)
         return result

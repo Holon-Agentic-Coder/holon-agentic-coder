@@ -1,37 +1,40 @@
 from __future__ import annotations
 
 import json
-import os
-import tempfile
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import asdict, dataclass, field, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
 from sandbox_executor.orchestration.flow_exit import recorded_launch
 from sandbox_executor.orchestration.slot_card_moves import card_id_for_entry
+from sandbox_executor.orchestration.slot_resume_records import (
+    LAUNCH_LINEAGE_KEYS,
+    RESUME_IDLE,
+    RESUME_PARKED,
+    RESUME_QUEUED,
+    ResumeRecord,
+    drafted_fields,
+    read_resume_records,
+    recorded_checkpoint_intent,
+    update_resume_records,
+)
+from sandbox_executor.orchestration.slot_resume_records import SLOT_RESUMES_FILE as SLOT_RESUMES_FILE
+from sandbox_executor.orchestration.slot_resume_records import ResumeRecordsUnreadable as ResumeRecordsUnreadable
+from sandbox_executor.orchestration.slot_resume_records import write_resume_records as write_resume_records
 from sandbox_executor.orchestration.slot_status import WaitingEntry
 from sandbox_executor.orchestration.work_queue import RESUME_PICK_CLASS, WorkEntry
 
-SLOT_RESUMES_FILE = "slot-resumes.json"
-RESUME_QUEUED = "queued"
-RESUME_PARKED = "parked"
-RESUME_IDLE = "idle"
 REASON_RESUME_PARKED = "resume parked"
-HOLD_FINGERPRINT_FORM = "content-v2:"
+HOLD_FINGERPRINT_FORM = "content-v3:"
 RESUME_FROM_COMPLETED_STAGE = "review"
-_RESUME_STATES = frozenset({RESUME_QUEUED, RESUME_PARKED, RESUME_IDLE})
 _STATE_PREFIX = "state-"
 _CHECKPOINT_PREFIX = "checkpoint-"
 _CHECKPOINT_PATTERN = "checkpoint-*.json"
 _COMPLETED_STAGE = "completed"
 _CURRENT_STAGE_KEY = "current_stage"
 _INTENT_SLUG_KEY = "intent_slug"
-_CONTEXT_KEY = "context"
-_INTENT_DATA_KEY = "intent_data"
 _TARGET_BRANCH_KEY = "target_branch"
-_LAUNCH_SLUG_KEY = "slug"
-_KEPT_LAUNCH_KEYS = frozenset({_LAUNCH_SLUG_KEY, _TARGET_BRANCH_KEY})
 
 
 def checkpoint_beside(state_path: Path) -> Path:
@@ -39,82 +42,6 @@ def checkpoint_beside(state_path: Path) -> Path:
     # why: package cannot import the engine helper that says so
     checkpoint_name = _CHECKPOINT_PREFIX + state_path.name.removeprefix(_STATE_PREFIX)
     return state_path.with_name(checkpoint_name)
-
-
-@dataclass(frozen=True)
-class ResumeRecord:
-    slot_id: str
-    files: tuple[str, ...]
-    resumes: int
-    halt_cause: str
-    state: str
-    reason: str = ""
-    checkpoint: str = ""
-    fingerprint: str = ""
-    found: str = ""
-
-
-class ResumeRecordsUnreadable(ValueError):
-    def __init__(self, path: Path) -> None:
-        super().__init__(f"resume records file {path} cannot be read")
-        self.path = path
-
-
-def _hold_fields_from_raw(raw: Mapping[str, object]) -> tuple[str, str, str] | None:
-    hold_fields = (raw.get("checkpoint", ""), raw.get("fingerprint", ""), raw.get("found", ""))
-    if not all(isinstance(field, str) for field in hold_fields):
-        return None
-    checkpoint, fingerprint, found = hold_fields
-    return str(checkpoint), str(fingerprint), str(found)
-
-
-def _record_from_raw(raw: object) -> ResumeRecord | None:
-    if not isinstance(raw, dict):
-        return None
-    slot_id, files, resumes = raw.get("slot_id"), raw.get("files"), raw.get("resumes")
-    halt_cause, state, reason = raw.get("halt_cause"), raw.get("state"), raw.get("reason")
-    if not (isinstance(slot_id, str) and isinstance(halt_cause, str) and isinstance(reason, str)):
-        return None
-    if not isinstance(state, str) or state not in _RESUME_STATES or type(resumes) is not int:
-        return None
-    hold_fields = _hold_fields_from_raw(raw)
-    if not isinstance(files, list) or hold_fields is None:
-        return None
-    names = tuple(str(name) for name in files)
-    return ResumeRecord(slot_id, names, resumes, halt_cause, state, reason, *hold_fields)
-
-
-def read_resume_records(path: Path) -> dict[str, ResumeRecord]:
-    try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        return {}
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise ResumeRecordsUnreadable(path) from exc
-    if not isinstance(raw, dict):
-        raise ResumeRecordsUnreadable(path)
-    parsed = {card_id: _record_from_raw(item) for card_id, item in raw.items() if card_id_for_entry(card_id)}
-    # why: a damaged record must stop every write, since rewriting the file would drop it without a trace
-    if any(record is None for record in parsed.values()):
-        raise ResumeRecordsUnreadable(path)
-    return {card_id: record for card_id, record in parsed.items() if record is not None}
-
-
-def write_resume_records(path: Path, records: Mapping[str, ResumeRecord]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    content = json.dumps({card_id: asdict(record) for card_id, record in records.items()}, sort_keys=True)
-    # why: a pass and a later --once process share this file, and a half-written one reads as no resumes at all,
-    # why: which would drop a queued resume without a trace
-    with tempfile.NamedTemporaryFile(
-        "w", encoding="utf-8", dir=path.parent, delete=False, prefix=f".{path.name}.", suffix=".tmp"
-    ) as handle:
-        temp_path = Path(handle.name)
-        try:
-            handle.write(content)
-            handle.flush()
-            os.replace(temp_path, path)
-        finally:
-            temp_path.unlink(missing_ok=True)
 
 
 def read_checkpoint_data(path: Path) -> dict[str, Any] | None:
@@ -174,9 +101,7 @@ def resume_stage_options(checkpoint_data: Mapping[str, Any] | None) -> tuple[str
 
 
 def _recorded_target_branch(checkpoint_data: Mapping[str, Any] | None, default_branch: str) -> str:
-    context = (checkpoint_data or {}).get(_CONTEXT_KEY)
-    intent = context.get(_INTENT_DATA_KEY) if isinstance(context, dict) else None
-    branch = intent.get(_TARGET_BRANCH_KEY) if isinstance(intent, dict) else None
+    branch = (recorded_checkpoint_intent(checkpoint_data) or {}).get(_TARGET_BRANCH_KEY)
     return branch if isinstance(branch, str) and branch else default_branch
 
 
@@ -197,17 +122,13 @@ def launch_copy_with_target_branch(
     return None
 
 
-def _drafted_fields(intent: Mapping[str, Any]) -> dict[str, Any]:
-    return {key: value for key, value in intent.items() if key not in _KEPT_LAUNCH_KEYS}
-
-
 def launch_copy_with_amended_intent(launch_copy: Path, drafted_intent: Mapping[str, Any] | None) -> bool | str:
     launched_intent = read_checkpoint_data(launch_copy)
     if drafted_intent is None or launched_intent is None:
         return False
-    if _drafted_fields(drafted_intent) == _drafted_fields(launched_intent):
+    if drafted_fields(drafted_intent) == drafted_fields(launched_intent):
         return False
-    kept = {key: launched_intent[key] for key in _KEPT_LAUNCH_KEYS if key in launched_intent}
+    kept = {key: launched_intent[key] for key in LAUNCH_LINEAGE_KEYS if key in launched_intent}
     try:
         launch_copy.write_text(json.dumps({**drafted_intent, **kept}, indent=2), encoding="utf-8")
     except OSError:
@@ -215,11 +136,16 @@ def launch_copy_with_amended_intent(launch_copy: Path, drafted_intent: Mapping[s
     return True
 
 
-def hold_card(records_path: Path, card_id: str, record: ResumeRecord) -> None:
-    kept_checkpoint = record.checkpoint if record.checkpoint and Path(record.checkpoint).is_file() else ""
-    records = read_resume_records(records_path)
-    records[card_id] = replace(record, state=RESUME_PARKED, checkpoint=kept_checkpoint, fingerprint="")
-    write_resume_records(records_path, records)
+def hold_card(
+    records_path: Path, card_id: str, held_from: Callable[[ResumeRecord | None], ResumeRecord]
+) -> ResumeRecord:
+    def hold(records: dict[str, ResumeRecord]) -> ResumeRecord:
+        record = held_from(records.get(card_id))
+        kept_checkpoint = record.checkpoint if record.checkpoint and Path(record.checkpoint).is_file() else ""
+        records[card_id] = replace(record, state=RESUME_PARKED, checkpoint=kept_checkpoint, fingerprint="")
+        return records[card_id]
+
+    return update_resume_records(records_path, hold)
 
 
 @dataclass(frozen=True)
@@ -250,7 +176,14 @@ def _released_on_changed_inputs(
             released, state=RESUME_QUEUED, slot_id=hold.slot_id, checkpoint=hold.checkpoint, found=hold.found
         )
     # why: a flow whose checkpoint, launch copy or slot is missing cannot resume and must not start a second flow
-    return replace(record, reason=hold.reason, found=hold.found, fingerprint=fingerprint, resumes=0)
+    return replace(
+        record,
+        reason=hold.reason,
+        found=hold.found,
+        held_branches=hold.held_branches,
+        fingerprint=fingerprint,
+        resumes=0,
+    )
 
 
 @dataclass
@@ -261,7 +194,11 @@ class _HeldSplitPass:
     launchable: list[WorkEntry] = field(default_factory=list)
     held: list[str] = field(default_factory=list)
     discovered: list[WaitingEntry] = field(default_factory=list)
-    changed: bool = False
+
+    def split(self, entries: Iterable[WorkEntry]) -> HeldSplit:
+        for entry in entries:
+            self.place(entry)
+        return HeldSplit(self.launchable, tuple(self.held), tuple(self.discovered))
 
     def place(self, entry: WorkEntry) -> None:
         record = self.records.get(entry.entry_id)
@@ -283,7 +220,6 @@ class _HeldSplitPass:
         self.held.append(entry.entry_id)
         if self.persist:
             self.records[entry.entry_id] = hold
-            self.changed = True
         else:
             self.discovered.append(
                 WaitingEntry(entry.entry_id, RESUME_PICK_CLASS, f"{REASON_RESUME_PARKED}; {hold.reason}")
@@ -294,7 +230,6 @@ class _HeldSplitPass:
         if not self.persist or record.fingerprint == fingerprint:
             self.held.append(entry.entry_id)
             return
-        self.changed = True
         if not record.fingerprint.startswith(HOLD_FINGERPRINT_FORM):
             # why: a fingerprint of an earlier form cannot tell a changed input from a changed form, so it is recorded
             self.records[entry.entry_id] = replace(record, fingerprint=fingerprint)
@@ -311,29 +246,40 @@ class _HeldSplitPass:
 def split_held_cards(
     records_path: Path, entries: Iterable[WorkEntry], inputs: HoldInputs, *, persist: bool
 ) -> HeldSplit:
-    split = _HeldSplitPass(read_resume_records(records_path), inputs, persist)
-    for entry in entries:
-        split.place(entry)
-    if split.changed:
-        write_resume_records(records_path, split.records)
-    return HeldSplit(split.launchable, tuple(split.held), tuple(split.discovered))
+    entries = list(entries)
+    if not persist:
+        return _HeldSplitPass(read_resume_records(records_path), inputs, persist=False).split(entries)
+    return update_resume_records(
+        records_path, lambda records: _HeldSplitPass(records, inputs, persist=True).split(entries)
+    )
 
 
-def release_held_card(records_path: Path, card_id: str) -> str:
-    records = read_resume_records(records_path)
-    record = records.get(card_id)
+def _set_aside_message(set_aside: tuple[str, ...]) -> str:
+    if not set_aside:
+        return "the next pass holds it again unless no flow is found"
+    return (
+        f"set aside {', '.join(set_aside)}; the next pass holds it again on any other branch, state file or checkpoint"
+    )
+
+
+def _released_record(card_id: str, record: ResumeRecord | None) -> tuple[ResumeRecord, str]:
     if record is None or record.state != RESUME_PARKED:
         raise ValueError(f"card {card_id} is not held")
     released = replace(record, reason="", fingerprint="", resumes=0)
     if record.checkpoint:
-        records[card_id] = replace(released, state=RESUME_QUEUED)
-        message = f"released card {card_id} (resume queued on slot {record.slot_id})"
-    else:
-        # why: the next pass looks for the card's flow again and holds it once more if anything of it is left
-        records[card_id] = replace(released, state=RESUME_IDLE)
-        found = f"; {record.found}" if record.found else ""
-        message = (
-            f"released card {card_id} (no checkpoint{found}; the next pass holds it again unless no flow is found)"
-        )
-    write_resume_records(records_path, records)
-    return message
+        return replace(
+            released, state=RESUME_QUEUED
+        ), f"released card {card_id} (resume queued on slot {record.slot_id})"
+    # why: only the branches a hold named are set aside, so the next pass still holds the card on any other trace
+    set_aside = tuple(dict.fromkeys((*record.set_aside_branches, *record.held_branches)))
+    found = f"; {record.found}" if record.found else ""
+    message = f"released card {card_id} (no checkpoint{found}; {_set_aside_message(record.held_branches)})"
+    return replace(released, state=RESUME_IDLE, set_aside_branches=set_aside), message
+
+
+def release_held_card(records_path: Path, card_id: str) -> str:
+    def release(records: dict[str, ResumeRecord]) -> str:
+        records[card_id], message = _released_record(card_id, records.get(card_id))
+        return message
+
+    return update_resume_records(records_path, release)

@@ -34,11 +34,11 @@ from sandbox_executor.orchestration.slot_card_launcher import (
     survived_launch,
 )
 from sandbox_executor.orchestration.slot_launcher import SubprocessLauncher
-from sandbox_executor.orchestration.slot_resume_parking import (
+from sandbox_executor.orchestration.slot_resume_parking import launch_copy_with_amended_intent
+from sandbox_executor.orchestration.slot_resume_records import (
     RESUME_QUEUED,
     SLOT_RESUMES_FILE,
     ResumeRecord,
-    launch_copy_with_amended_intent,
     write_resume_records,
 )
 from sandbox_executor.orchestration.slot_table import SlotRow
@@ -507,6 +507,36 @@ def test_a_resume_after_the_drafted_intent_changed_amends_the_launch_copy_and_th
     context = load_checkpoint(checkpoint).context
     apply_intent_amendment(resume, context, checkpoint)
     assert context.intent_data["goal"] == "Do the amended work"
+
+
+def test_an_amendment_survives_a_resume_that_died_before_its_checkpoint_recorded_it(tmp_path: Path) -> None:
+    _write_intent(tmp_path)
+    launcher, launch_copy, checkpoint = _launched_with_a_checkpoint(tmp_path)
+    _write_intent(tmp_path, goal="Do the amended work")
+    assert _resumed_argv(launcher)[-1] == "--amend-intent"
+    assert json.loads(launch_copy.read_text(encoding="utf-8"))["goal"] == "Do the amended work"
+    assert load_checkpoint(checkpoint).context.intent_data["goal"] == "Do the work"
+    confirm_launching(tmp_path / "flow-state", "slot-1")
+
+    argv = _resumed_argv(launcher)
+    assert argv[-1] == "--amend-intent"
+    context = load_checkpoint(checkpoint).context
+    apply_intent_amendment(build_parser().parse_args([*argv[1:], "--dry-run"]), context, checkpoint)
+    assert context.intent_data["goal"] == "Do the amended work"
+
+
+def test_an_intent_the_engine_checkpoint_already_records_resumes_without_the_amend_flag(tmp_path: Path) -> None:
+    _write_intent(tmp_path)
+    launcher = _launcher(tmp_path, _Spawn())
+    launcher.launch_card(_SLOT, _ENTRY, {})
+    confirm_launching(tmp_path / "flow-state", "slot-1")
+    launched_intent = json.loads((tmp_path / "state" / "launch-intents" / "slot-1-c42.json").read_text("utf-8"))
+    flow = FlowContext(intent_data=dict(launched_intent), agent=SLOT_A.agent, model=SLOT_A.model)
+    assert IntentStage(flow, "", dict(launched_intent)).resolve_branch() is None
+    (tmp_path / "flows").mkdir()
+    (tmp_path / "flows" / "state-slot-1-c42.json").write_text("{}", encoding="utf-8")
+    save_checkpoint(flow, str(tmp_path / "flows" / "checkpoint-slot-1-c42.json"))
+    assert "--amend-intent" not in _resumed_argv(launcher)
 
 
 def test_a_launch_copy_that_cannot_take_the_amended_intent_refuses_the_resume(

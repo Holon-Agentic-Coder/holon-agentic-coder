@@ -306,7 +306,7 @@ class SlotResumes:
     ) -> ResumeRecord | None:
         if self._flows is None:
             return None
-        evidence = self._flows.existing_flow(entry, launch_rows, earlier is not None)
+        evidence = self._flows.existing_flow(entry, launch_rows, earlier)
         if not evidence.found:
             return None
         return discovered_hold(

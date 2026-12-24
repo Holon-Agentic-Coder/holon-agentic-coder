@@ -22,7 +22,7 @@ from sandbox_executor.orchestration.slot_card_launcher import CardFlowLauncher, 
 from sandbox_executor.orchestration.slot_keeper import DEFAULT_LEASE_TTL_SECONDS
 from sandbox_executor.orchestration.slot_launcher import LaunchedChild
 from sandbox_executor.orchestration.slot_orchestrator import OrchestratorSeams, SlotOrchestrator
-from sandbox_executor.orchestration.slot_resume_parking import release_held_card
+from sandbox_executor.orchestration.slot_resume_parking import checkpoint_beside, release_held_card
 from sandbox_executor.orchestration.slot_resume_records import SLOT_RESUMES_FILE
 from sandbox_executor.orchestration.slot_table import SlotRow
 from sandbox_executor.orchestration.work_queue import WorkEntry
@@ -181,9 +181,10 @@ def test_a_state_file_of_an_earlier_launch_is_not_the_result_of_the_new_one(tmp_
     watched.slot_states_after_pass("42")
     slug = watched.spawn.flows[0].slug
     stale_state = watched.flow_writes_state(slug, "parked")
+    checkpoint_beside(stale_state).write_text("{}", encoding="utf-8")
     os.utime(stale_state, ns=(_LONG_AGO_NS, _LONG_AGO_NS))
     assert watched.slot_states_after_pass("42") == {"slot-1": "open"}
-    release_held_card(watched.state_dir / SLOT_RESUMES_FILE, "42")
+    assert "resume queued" in release_held_card(watched.state_dir / SLOT_RESUMES_FILE, "42")
 
     assert watched.slot_states_after_pass("42") == {"slot-1": "running"}
     assert [flow.slug for flow in watched.spawn.flows] == [slug, slug]

@@ -173,7 +173,14 @@ def _released_on_changed_inputs(
             released, state=RESUME_QUEUED, slot_id=hold.slot_id, checkpoint=hold.checkpoint, found=hold.found
         )
     # why: a flow whose checkpoint, launch copy or slot is missing cannot resume and must not start a second flow
-    return replace(record, reason=hold.reason, found=hold.found, fingerprint=fingerprint, resumes=0)
+    return replace(
+        record,
+        reason=hold.reason,
+        found=hold.found,
+        held_branches=hold.held_branches,
+        fingerprint=fingerprint,
+        resumes=0,
+    )
 
 
 @dataclass

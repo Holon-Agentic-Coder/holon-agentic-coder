@@ -4,7 +4,7 @@ import glob
 import hashlib
 import json
 import re
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
@@ -20,6 +20,7 @@ from sandbox_executor.orchestration.slot_resume_parking import (
 from sandbox_executor.orchestration.slot_resume_records import RESUME_PARKED, ResumeRecord
 from sandbox_executor.orchestration.static_launch_check import MAX_SLUG_LENGTH
 from sandbox_executor.orchestration.work_queue import WorkEntry
+from sandbox_executor.ref_names import SlugTooLongError, root_intent_slug
 
 EXISTING_FLOW = "existing flow"
 _SLUG_SEPARATORS = re.compile(r"[^a-z0-9]+")
@@ -64,12 +65,13 @@ class CardFlowPlaces:
     launch_intents_dir: Path
     flow_state_dir: Path
     repo_dir: Path
+    state_path_of: Callable[[str], Path]
 
 
 @runtime_checkable
 class CardFlowFinder(Protocol):
     def existing_flow(
-        self, entry: WorkEntry, launch_rows: Sequence[Mapping[str, Any]], has_record: bool
+        self, entry: WorkEntry, launch_rows: Sequence[Mapping[str, Any]], earlier: ResumeRecord | None
     ) -> CardFlowEvidence: ...
 
     def hold_fingerprint(self, entry: WorkEntry, card_payload: Mapping[str, object] | None) -> str: ...
@@ -119,12 +121,21 @@ def slot_of(card_id: str, launch_rows: Sequence[Mapping[str, Any]], copy_slugs: 
     return slots[-1] if slots else ""
 
 
-def find_checkpoint(flow_state_dir: Path, slugs: Iterable[str]) -> Path | None:
-    for slug in slugs:
-        beside = checkpoint_beside(slot_state_path(flow_state_dir, slug))
+def state_paths_for(places: CardFlowPlaces, slugs: Iterable[str]) -> tuple[tuple[str, Path], ...]:
+    configured_then_launched = (
+        (slug, state_path)
+        for slug in slugs
+        for state_path in (slot_state_path(places.flow_state_dir, slug), places.state_path_of(slug))
+    )
+    return tuple(dict.fromkeys(configured_then_launched))
+
+
+def find_checkpoint(slug_state_paths: Iterable[tuple[str, Path]]) -> Path | None:
+    for slug, state_path in slug_state_paths:
+        beside = checkpoint_beside(state_path)
         if beside.is_file():
             return beside
-        recording_slug = sub_intent_checkpoint(flow_state_dir, slug)
+        recording_slug = sub_intent_checkpoint(state_path.parent, slug)
         if recording_slug is not None:
             return recording_slug
     return None
@@ -137,13 +148,23 @@ def _intent_segments(ref: str) -> tuple[str, ...]:
     return tuple(ref.removeprefix(_REMOTES_PREFIX).split("/")[1:]) if ref.startswith(_REMOTES_PREFIX) else ()
 
 
+def _intent_branch_slug(slug: str) -> str:
+    try:
+        return root_intent_slug({"slug": slug}, slug)
+    except SlugTooLongError:
+        return root_intent_slug({}, slug)
+
+
 def _flow_branch_pattern(slugs: Iterable[str], card_id: str) -> re.Pattern[str]:
-    named_slugs = "|".join(re.escape(slug) for slug in slugs)
+    branch_slugs = dict.fromkeys(form for slug in slugs for form in (slug, _intent_branch_slug(slug)) if form)
+    named_slugs = "|".join(re.escape(slug) for slug in branch_slugs)
     launch_slug = rf"[^/]*-c{re.escape(card_id)}"
     return re.compile(rf"I-[0-9]+-(?:{named_slugs + '|' if named_slugs else ''}{launch_slug})")
 
 
-def flow_branches(repo_dir: Path, slugs: Iterable[str], card_id: str) -> tuple[tuple[str, ...], str]:
+def flow_branches(
+    repo_dir: Path, slugs: Iterable[str], card_id: str, set_aside: Iterable[str] = ()
+) -> tuple[tuple[str, ...], str]:
     # why: a host without git has no repository to ask, so only a directory under a .git entry is read with git
     if not repo_dir.is_dir() or not any((folder / ".git").exists() for folder in (repo_dir, *repo_dir.parents)):
         return (), ""
@@ -155,7 +176,8 @@ def flow_branches(repo_dir: Path, slugs: Iterable[str], card_id: str) -> tuple[t
         cause = (listed.stderr.strip().splitlines() or [f"exit {listed.returncode}"])[0]
         return (), f"git for-each-ref failed in {repo_dir}: {cause}"
     pattern = _flow_branch_pattern(slugs, card_id)
-    refs = listed.stdout.splitlines()
+    set_aside_refs = frozenset(set_aside)
+    refs = [ref for ref in listed.stdout.splitlines() if ref not in set_aside_refs]
     return tuple(ref for ref in refs if any(pattern.fullmatch(segment) for segment in _intent_segments(ref))), ""
 
 
@@ -164,19 +186,21 @@ def card_flow_evidence(
     places: CardFlowPlaces,
     launch_rows: Sequence[Mapping[str, Any]],
     drafted_slug: object,
-    has_record: bool,
+    earlier: ResumeRecord | None,
 ) -> CardFlowEvidence:
     copy_slugs = sorted(copy.stem for copy in places.launch_intents_dir.glob(f"*-c{glob.escape(card_id)}.json"))
     slugs = candidate_slugs(card_id, copy_slugs, launch_rows, drafted_slug)
     slot_id = slot_of(card_id, launch_rows, copy_slugs)
     launch_copy = places.launch_intents_dir / f"{card_flow_slug(slot_id, card_id)}.json" if slot_id else None
-    branches, unreadable = flow_branches(places.repo_dir, slugs, card_id)
+    set_aside = earlier.set_aside_branches if earlier is not None else ()
+    branches, unreadable = flow_branches(places.repo_dir, slugs, card_id, set_aside)
+    slug_state_paths = state_paths_for(places, slugs)
     # why: every launch from this orchestrator leaves a state file, so only a card it already tracks reads one
-    state_files = [path for slug in slugs if (path := slot_state_path(places.flow_state_dir, slug)).is_file()]
+    state_files = dict.fromkeys(path for _, path in slug_state_paths if earlier is not None and path.is_file())
     return CardFlowEvidence(
-        checkpoint=find_checkpoint(places.flow_state_dir, slugs),
+        checkpoint=find_checkpoint(slug_state_paths),
         branches=branches,
-        state_files=tuple(state_files) if has_record else (),
+        state_files=tuple(state_files),
         launch_copy=launch_copy if launch_copy is not None and launch_copy.is_file() else None,
         slot_id=slot_id,
         unreadable=unreadable,
@@ -215,4 +239,6 @@ def discovered_hold(
         checkpoint=str(evidence.checkpoint) if evidence.resumable else "",
         fingerprint=fingerprint,
         found=description,
+        held_branches=evidence.branches,
+        set_aside_branches=earlier.set_aside_branches if earlier is not None else (),
     )

@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 from sandbox_executor.orchestration import slot_card_flows
+from sandbox_executor.orchestration.flow_exit import slot_state_path
 from sandbox_executor.orchestration.launch_ledger import FAILED_OUTCOME, LAUNCHED_OUTCOME, LaunchRecord
 from sandbox_executor.orchestration.slot_card_flows import (
     CardFlowEvidence,
@@ -30,8 +31,14 @@ _CARD = "42"
 _ENTRY = WorkEntry(_CARD, "launch_ready", ("pkg/a.py",))
 
 
+_TRACKED = ResumeRecord("slot-1", ("pkg/a.py",), 0, "", RESUME_PARKED)
+
+
 def _places(tmp_path: Path) -> CardFlowPlaces:
-    places = CardFlowPlaces(tmp_path / "launch-intents", tmp_path / "flows", tmp_path / "worktree")
+    flows = tmp_path / "flows"
+    places = CardFlowPlaces(
+        tmp_path / "launch-intents", flows, tmp_path / "worktree", lambda slug: slot_state_path(flows, slug)
+    )
     for directory in (places.launch_intents_dir, places.flow_state_dir, places.repo_dir):
         directory.mkdir(parents=True, exist_ok=True)
     return places
@@ -47,7 +54,7 @@ def _repository_with(repo_dir: Path, *refs: str) -> None:
 def test_a_card_that_never_ran_has_no_flow_evidence(tmp_path: Path) -> None:
     places = _places(tmp_path)
     _repository_with(places.repo_dir, "refs/heads/I-1-other-card/_")
-    evidence = card_flow_evidence(_CARD, places, [], "drafted-slug", True)
+    evidence = card_flow_evidence(_CARD, places, [], "drafted-slug", _TRACKED)
     assert (evidence, evidence.found, evidence.resumable) == (CardFlowEvidence(), False, False)
 
 
@@ -59,7 +66,7 @@ def test_a_checkpoint_beside_the_launch_slug_state_file_is_found_and_resumable(t
     checkpoint.write_text("{}", encoding="utf-8")
     (places.launch_intents_dir / "slot-1-c42.json").write_text("{}", encoding="utf-8")
     evidence = card_flow_evidence(
-        _CARD, places, [LaunchRecord("slot-1", _CARD, "launch_ready", LAUNCHED_OUTCOME, 1.0).to_row()], None, False
+        _CARD, places, [LaunchRecord("slot-1", _CARD, "launch_ready", LAUNCHED_OUTCOME, 1.0).to_row()], None, None
     )
     assert (evidence.checkpoint, evidence.slot_id, evidence.resumable) == (checkpoint, "slot-1", True)
     assert describe_evidence(evidence) == f"existing flow: checkpoint {checkpoint}"
@@ -69,7 +76,7 @@ def test_a_sub_intent_checkpoint_recording_the_drafted_slug_is_found(tmp_path: P
     places = _places(tmp_path)
     checkpoint = places.flow_state_dir / "checkpoint-I-9-drafted-slug-P-1.json"
     checkpoint.write_text(json.dumps({"intent_slug": "drafted-slug"}), encoding="utf-8")
-    evidence = card_flow_evidence(_CARD, places, [], "drafted-slug", False)
+    evidence = card_flow_evidence(_CARD, places, [], "drafted-slug", None)
     assert (evidence.checkpoint, evidence.resumable) == (checkpoint, False)
     assert describe_evidence(evidence) == f"existing flow: checkpoint {checkpoint}; no slot recorded"
 
@@ -78,7 +85,7 @@ def test_a_local_and_a_remote_flow_branch_are_found_without_a_checkpoint(tmp_pat
     places = _places(tmp_path)
     local, remote = "refs/heads/I-123-slot-1-c42/_", "refs/remotes/origin/I-124-drafted-slug/P-1/_"
     _repository_with(places.repo_dir, local, remote, "refs/heads/I-125-slot-1-c4/_", "refs/heads/I-126-x-c142/_")
-    evidence = card_flow_evidence(_CARD, places, [], "drafted-slug", False)
+    evidence = card_flow_evidence(_CARD, places, [], "drafted-slug", None)
     assert (evidence.branches, evidence.found, evidence.resumable) == ((local, remote), True, False)
     assert describe_evidence(evidence) == f"existing flow: branch {local}; branch {remote}; no checkpoint to resume"
 
@@ -94,8 +101,8 @@ def test_a_state_file_counts_only_for_a_card_that_already_has_a_record(tmp_path:
     state_file = places.flow_state_dir / "state-slot-1-c42.json"
     state_file.write_text("{}", encoding="utf-8")
     rows = [LaunchRecord("slot-1", _CARD, "launch_ready", FAILED_OUTCOME, 1.0).to_row()]
-    assert card_flow_evidence(_CARD, places, rows, None, False).found is False
-    tracked = card_flow_evidence(_CARD, places, rows, None, True)
+    assert card_flow_evidence(_CARD, places, rows, None, None).found is False
+    tracked = card_flow_evidence(_CARD, places, rows, None, _TRACKED)
     assert describe_evidence(tracked) == f"existing flow: state file {state_file}; no checkpoint to resume"
 
 
@@ -126,7 +133,7 @@ def test_a_git_failure_inside_a_repository_reads_as_unreadable_evidence(
 
     monkeypatch.setattr(slot_card_flows, "run_git", failing_git)
     assert flow_branches(repo_dir, ("slot-1-c42",), _CARD) == ((), f"git for-each-ref failed in {repo_dir}: {cause}")
-    evidence = card_flow_evidence(_CARD, _places(tmp_path), [], None, False)
+    evidence = card_flow_evidence(_CARD, _places(tmp_path), [], None, None)
     assert (evidence.found, evidence.resumable) == (True, False)
 
 

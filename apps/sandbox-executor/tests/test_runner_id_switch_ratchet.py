@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ast
 import itertools
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -13,89 +14,143 @@ from sandbox_executor.preflight_result import PreflightStatus
 from sandbox_executor.runners import RUNNER_SPECS, RunnerSpec
 
 _PACKAGE_ROOT = Path(__file__).resolve().parents[1] / "src" / "sandbox_executor"
-# why: runners/ owns runner definitions; claude_credential and local_llm are low-level helpers kept cycle-free.
-_EXEMPT_RELATIVE_PATHS = frozenset({"claude_credential.py", "local_llm.py"})
-_RUNNER_ID_NAMES = frozenset({"agent_id", "norm_agent_id"})
-_NORMALISE_CALL_NAMES = frozenset({"normalise_agent_id", "normalize_agent_id"})
-_RUNNER_IDS = frozenset(RUNNER_SPECS)
+_VARIANTS_MODULE = "agent_runner_variants.py"
+_AGENT_SUFFIX = "-agent"
+_CREDENTIAL_KIND_LOOKUP = "credential_kind"
+_MULTI_ID_COLLECTION_SIZE = 2
+# why: agy is the antigravity binary name; it is pinned so the rule does not depend on what the specs declare.
+_RUNNER_IDS = frozenset(
+    {
+        "agy",
+        *RUNNER_SPECS,
+        *(agent_id + _AGENT_SUFFIX for agent_id in RUNNER_SPECS),
+        *(name for spec in RUNNER_SPECS.values() for name in spec.turn_command_names),
+    }
+)
+
+Rule = Callable[[ast.AST, frozenset[str]], str | None]
 
 
-def _is_exempt(path: Path) -> bool:
-    rel = path.relative_to(_PACKAGE_ROOT)
-    return rel.parts[0] == "runners" or rel.as_posix() in _EXEMPT_RELATIVE_PATHS
+def _is_runner_id(node: ast.AST | None, runner_ids: frozenset[str]) -> bool:
+    return isinstance(node, ast.Constant) and isinstance(node.value, str) and node.value in runner_ids
 
 
-def _is_agent_id_expr(node: ast.AST) -> bool:
-    if isinstance(node, ast.Name) and node.id in _RUNNER_ID_NAMES:
-        return True
-    if isinstance(node, ast.Attribute) and node.attr in _RUNNER_ID_NAMES:
-        return True
-    if isinstance(node, ast.Call):
-        func = node.func
-        if isinstance(func, ast.Name) and func.id in _NORMALISE_CALL_NAMES:
-            return True
-        if isinstance(func, ast.Attribute) and func.attr in _NORMALISE_CALL_NAMES:
-            return True
-    return False
-
-
-def _has_runner_id_literal(node: ast.AST, runner_ids: frozenset[str]) -> bool:
-    if isinstance(node, ast.Constant) and isinstance(node.value, str):
-        return node.value in runner_ids
+def _names_runner_id(node: ast.AST, runner_ids: frozenset[str]) -> bool:
     if isinstance(node, (ast.Tuple, ast.List, ast.Set)):
-        return any(
-            isinstance(elt, ast.Constant) and isinstance(elt.value, str) and elt.value in runner_ids
-            for elt in node.elts
-        )
-    return False
+        return any(_is_runner_id(elt, runner_ids) for elt in node.elts)
+    return _is_runner_id(node, runner_ids)
 
 
-def _find_switches_in_source(source: str, label: str, runner_ids: frozenset[str] = _RUNNER_IDS) -> list[str]:
-    tree = ast.parse(source, filename=label)
-    hits: list[str] = []
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.Compare):
-            continue
-        sides = [node.left, *node.comparators]
-        for left, right in itertools.pairwise(sides):
-            matched = (_is_agent_id_expr(left) and _has_runner_id_literal(right, runner_ids)) or (
-                _is_agent_id_expr(right) and _has_runner_id_literal(left, runner_ids)
-            )
-            if matched:
-                hits.append(f"{label}:{node.lineno}")
-    return hits
+def _is_credential_kind_lookup(node: ast.AST) -> bool:
+    if not isinstance(node, ast.Call):
+        return False
+    func = node.func
+    name = func.id if isinstance(func, ast.Name) else getattr(func, "attr", None)
+    return name == _CREDENTIAL_KIND_LOOKUP
+
+
+def _comparison_finding(node: ast.AST, runner_ids: frozenset[str]) -> str | None:
+    if not isinstance(node, ast.Compare):
+        return None
+    for left, right in itertools.pairwise([node.left, *node.comparators]):
+        for literal, other in ((left, right), (right, left)):
+            if _names_runner_id(literal, runner_ids) and not _is_credential_kind_lookup(other):
+                return "comparison"
+    return None
+
+
+def _set_finding(node: ast.AST, runner_ids: frozenset[str]) -> str | None:
+    if isinstance(node, ast.Set) and any(_is_runner_id(elt, runner_ids) for elt in node.elts):
+        return "set"
+    return None
+
+
+def _collection_finding(node: ast.AST, runner_ids: frozenset[str]) -> str | None:
+    if not isinstance(node, (ast.Tuple, ast.List)):
+        return None
+    runner_id_count = sum(_is_runner_id(elt, runner_ids) for elt in node.elts)
+    return "collection" if runner_id_count >= _MULTI_ID_COLLECTION_SIZE else None
+
+
+def _dict_finding(node: ast.AST, runner_ids: frozenset[str]) -> str | None:
+    if isinstance(node, ast.Dict) and any(_is_runner_id(key, runner_ids) for key in node.keys):
+        return "dict"
+    return None
+
+
+def _match_finding(node: ast.AST, runner_ids: frozenset[str]) -> str | None:
+    if isinstance(node, ast.MatchValue) and _is_runner_id(node.value, runner_ids):
+        return "match"
+    return None
+
+
+_TABLE_RULES: tuple[Rule, ...] = (_set_finding, _collection_finding, _dict_finding, _match_finding)
+
+
+def _rules_for(label: str) -> tuple[Rule, ...]:
+    if label == _VARIANTS_MODULE:
+        return (_comparison_finding,)
+    return (_comparison_finding, *_TABLE_RULES)
+
+
+def _find_dispatch_in_source(source: str, label: str, runner_ids: frozenset[str] = _RUNNER_IDS) -> list[str]:
+    rules = _rules_for(label)
+    return [
+        f"{label}:{node.lineno}:{finding}"
+        for node in ast.walk(ast.parse(source, filename=label))
+        for rule in rules
+        if (finding := rule(node, runner_ids))
+    ]
 
 
 def _scan_package() -> list[str]:
     violations: list[str] = []
     for py_file in sorted(_PACKAGE_ROOT.rglob("*.py")):
-        if _is_exempt(py_file):
+        rel = py_file.relative_to(_PACKAGE_ROOT)
+        if rel.parts[0] == "runners":
             continue
-        rel = py_file.relative_to(_PACKAGE_ROOT).as_posix()
-        violations.extend(_find_switches_in_source(py_file.read_text(encoding="utf-8"), rel))
+        violations.extend(_find_dispatch_in_source(py_file.read_text(encoding="utf-8"), rel.as_posix()))
     return violations
 
 
 def test_no_literal_runner_id_switches_outside_runners() -> None:
     violations = _scan_package()
-    assert violations == [], f"Literal runner-ID switches found outside runners/: {violations}"
+    assert violations == [], f"Literal runner-ID dispatch found outside runners/: {violations}"
 
 
 @pytest.mark.parametrize(
-    ("snippet", "expected_count"),
+    ("snippet", "expected"),
     [
-        ('if agent_id == "claude": pass', 1),
-        ('if norm_agent_id != "pi": pass', 1),
-        ('if normalise_agent_id(agent) == "codex": pass', 1),
-        ('if local_llm.normalize_agent_id(self.agent_id) != "pi": pass', 1),
-        ('if self.agent_id != "claude": pass', 1),
-        ('if agent_id in ("claude", "codex"): pass', 1),
-        ('if agent_capabilities.credential_kind(agent_id) == "claude": pass', 0),
-        ("if agent_capabilities.supports_local_llm(agent_id): pass", 0),
+        ('if agent_id == "claude": pass', True),
+        ('if norm_agent_id != "pi": pass', True),
+        ('if kind == "codex": pass', True),
+        ('if normalise_agent_id(agent) == "codex": pass', True),
+        ('if self.agent_id != "claude": pass', True),
+        ('if runner is not None and runner == "agy": pass', True),
+        ('if name == "codex-agent": pass', True),
+        ('if agent in ("claude", "codex"): pass', True),
+        ('NAMES = frozenset({"claude", "opencode"})\nif name in NAMES: pass', True),
+        ('WRAPPED = frozenset({"codex"})', True),
+        ('IDS = ("pi", "antigravity")', True),
+        ('match agent:\n    case "claude":\n        pass', True),
+        ('match agent:\n    case "pi" | "codex":\n        pass', True),
+        ('TABLE = {"codex": 1}', True),
+        ('if agent_capabilities.credential_kind(agent_id) == "claude": pass', False),
+        ('if credential_kind(agent) != "claude": pass', False),
+        ("if agent_capabilities.supports_local_llm(agent_id): pass", False),
+        ('subprocess.run(["codex", "exec", "--json"])', False),
+        ('cmd = ("claude", "-p", prompt)', False),
+        ('TOOLS = {"read", "grep"}', False),
+        ('if norm in ("local", "local-model"): pass', False),
     ],
 )
-def test_ast_detector_matches_switches_and_ignores_capabilities(snippet: str, expected_count: int) -> None:
-    assert len(_find_switches_in_source(snippet, "<snippet>")) == expected_count
+def test_ast_detector_flags_runner_id_dispatch_forms(snippet: str, expected: bool) -> None:
+    assert bool(_find_dispatch_in_source(snippet, "<snippet>")) is expected
+
+
+def test_variants_module_may_hold_runner_tables_but_not_comparisons() -> None:
+    assert _find_dispatch_in_source('TABLE = {"codex": 1}', _VARIANTS_MODULE) == []
+    assert _find_dispatch_in_source('if agent == "codex": pass', _VARIANTS_MODULE) != []
 
 
 def _register_fake_runner(monkeypatch: pytest.MonkeyPatch, spec: RunnerSpec) -> None:

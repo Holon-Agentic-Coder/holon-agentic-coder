@@ -245,6 +245,13 @@ The final lines of a report with no findings:
 
 ---
 
+## Event Hub (read-only)
+
+Cached GitHub state is available read-only inside this container through `holon events pr <N> --json`,
+`holon events wait <N> --until ci-settled`, `holon events stream <N>`, `holon events open-prs` and
+`holon events health`. These commands cannot open or close subscriptions. When no hub runs they report a connection
+error; carry on without them.
+
 ## Evaluation Context
 
 - **Target Ref**: `{target}`

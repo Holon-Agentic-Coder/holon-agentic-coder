@@ -58,8 +58,16 @@ class FlowRepos:
         context.intent_branch, context.execution_branch = _INTENT_BRANCH, _EXECUTION_BRANCH
         return context
 
-    def rows(self, branch: str) -> list[dict[str, Any]]:
-        return read_merged_rows_at_ref(str(self.origin), f"refs/heads/{branch}", "intents.jsonl")
+    def newest_rows(self) -> list[dict[str, Any]]:
+        rows_by_branch = [
+            read_merged_rows_at_ref(str(self.origin), f"refs/heads/{branch}", "intents.jsonl")
+            for branch in _FLOW_BRANCHES
+        ]
+        return [rows[-1] for rows in rows_by_branch]
+
+    def amended_row_count(self, branch: str) -> int:
+        rows = read_merged_rows_at_ref(str(self.origin), f"refs/heads/{branch}", "intents.jsonl")
+        return sum(row["status"] == "amended" for row in rows)
 
     def last_ledger_line(self, branch: str) -> str:
         ref = f"refs/heads/{branch}"
@@ -111,7 +119,7 @@ def test_every_flow_branch_holds_one_byte_identical_amendment_row(repos: FlowRep
 
     lines = {repos.last_ledger_line(branch) for branch in _FLOW_BRANCHES}
     assert len(lines) == 1
-    newest_rows = [repos.rows(branch)[-1] for branch in _FLOW_BRANCHES]
+    newest_rows = repos.newest_rows()
     assert {row["created_at"] for row in newest_rows} == {newest_rows[0]["created_at"]}
     assert {row["ledger_revision"] for row in newest_rows} == {2}
     assert newest_rows[0]["created_at"].endswith("Z")
@@ -123,7 +131,7 @@ def test_stage3_merge_of_the_plan_branch_passes_the_append_only_check(repos: Flo
     merged_tip = repos.merge_plan_into_execution()
 
     assert repos.append_problems(merged_tip) == []
-    assert [row["status"] for row in repos.rows(_EXECUTION_BRANCH)].count("amended") == 1
+    assert repos.amended_row_count(_EXECUTION_BRANCH) == 1
 
 
 def test_retry_after_only_the_intent_branch_holds_the_row_reuses_it(
@@ -139,16 +147,15 @@ def test_retry_after_only_the_intent_branch_holds_the_row_reuses_it(
         with pytest.raises(CliRefusal):
             record_amendment_row(repos.context(), _amended_row("2026-12-18T00:00:00Z"))
 
-    intent_row = repos.rows(_INTENT_BRANCH)[-1]
+    intent_row = repos.newest_rows()[0]
     record_amendment_row(repos.context(), _amended_row("2026-12-19T00:00:00Z"))
 
     assert {repos.last_ledger_line(branch) for branch in _FLOW_BRANCHES} == {repos.last_ledger_line(_INTENT_BRANCH)}
-    for branch in (_PLAN_BRANCH, _EXECUTION_BRANCH):
-        assert repos.rows(branch)[-1] == intent_row
+    assert repos.newest_rows() == [intent_row, intent_row, intent_row]
     assert intent_row["amended_at"] == "2026-12-18T00:00:00Z"
     merged_tip = repos.merge_plan_into_execution()
     assert repos.append_problems(merged_tip) == []
-    assert [row["status"] for row in repos.rows(_EXECUTION_BRANCH)].count("amended") == 1
+    assert repos.amended_row_count(_EXECUTION_BRANCH) == 1
 
 
 def test_new_revision_is_above_every_branch(repos: FlowRepos) -> None:
@@ -160,7 +167,7 @@ def test_new_revision_is_above_every_branch(repos: FlowRepos) -> None:
 
     record_amendment_row(repos.context(), _amended_row("2026-12-18T00:00:00Z"))
 
-    assert [repos.rows(branch)[-1]["ledger_revision"] for branch in _FLOW_BRANCHES] == [3, 3, 3]
+    assert [row["ledger_revision"] for row in repos.newest_rows()] == [3, 3, 3]
     assert len({repos.last_ledger_line(branch) for branch in _FLOW_BRANCHES}) == 1
 
 

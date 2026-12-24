@@ -90,15 +90,11 @@ def _is_same_amendment(recorded: Mapping[str, Any], row: Mapping[str, Any]) -> b
     }
 
 
-def _failure_cause(exc: BaseException) -> str:
-    return redact_agent_secrets(str(exc)) or type(exc).__name__
-
-
 def _unpushable_tip_failure(context: Any, branch: str) -> str | None:
     try:
         refusal = _unpushed_tip_refusal(context, branch)
     except _RECORD_FAILURES as exc:
-        return _failure_cause(exc)
+        return redact_agent_secrets(str(exc)) or type(exc).__name__
     return f"{_AHEAD_OF_ORIGIN}{refusal}" if refusal else None
 
 
@@ -116,19 +112,15 @@ def _recorded_intent_rows(
         try:
             recorded_by_branch[branch] = _kept_intent_rows(context, branch, row)
         except _RECORD_FAILURES as exc:
-            raise _record_refusal(branch, _failure_cause(exc), []) from exc
+            raise _record_refusal(branch, redact_agent_secrets(str(exc)) or type(exc).__name__, []) from exc
     return recorded_by_branch
 
 
-def _is_newest_same_amendment(recorded: Sequence[Mapping[str, Any]], row: Mapping[str, Any]) -> bool:
-    return bool(recorded) and _is_same_amendment(recorded[-1], row)
-
-
 def _numbered_amendment(
-    row: Mapping[str, Any], recorded_by_branch: Mapping[str, Sequence[Mapping[str, Any]]]
+    row: Mapping[str, Any], recorded_by_branch: Mapping[str, list[dict[str, Any]]]
 ) -> dict[str, Any]:
     for recorded in recorded_by_branch.values():
-        if _is_newest_same_amendment(recorded, row):
+        if recorded and _is_same_amendment(recorded[-1], row):
             return dict(recorded[-1])
     kept_rows = [kept for recorded in recorded_by_branch.values() for kept in recorded]
     highest = max(map(_parse_ledger_revision, kept_rows), default=DEFAULT_LEDGER_REVISION)
@@ -136,20 +128,20 @@ def _numbered_amendment(
     return {**row, "ledger_revision": highest + 1, "created_at": utc_now_z()}
 
 
-def _holds_other_row_at(recorded: Sequence[Mapping[str, Any]], numbered: Mapping[str, Any]) -> bool:
+def _holds_other_row_at(recorded: Sequence[dict[str, Any]], numbered: dict[str, Any]) -> bool:
     revision = _parse_ledger_revision(numbered)
     return any(_parse_ledger_revision(kept) == revision and not _is_same_amendment(kept, numbered) for kept in recorded)
 
 
 def _revision_taken_by_other_row(
-    numbered: Mapping[str, Any], recorded_by_branch: Mapping[str, Sequence[Mapping[str, Any]]]
+    numbered: dict[str, Any], recorded_by_branch: Mapping[str, list[dict[str, Any]]]
 ) -> str | None:
     return next(
         (branch for branch, recorded in recorded_by_branch.items() if _holds_other_row_at(recorded, numbered)), None
     )
 
 
-def _revision_taken_cause(numbered: Mapping[str, Any]) -> str:
+def _revision_taken_cause(numbered: dict[str, Any]) -> str:
     return (
         f"ledger revision {_parse_ledger_revision(numbered)} of '{numbered['branch']}' is already held there by a "
         "different intent row, so the merged ledger reader would drop the amendment row"
@@ -162,7 +154,7 @@ def _append_failure(context: Any, branch: str, numbered: dict[str, Any]) -> str 
         if push_error := _push_ledger_only_tip_error(context, branch):
             return f"{_AHEAD_OF_ORIGIN}its ledger commits could not be pushed: {push_error}"
         recorded = _kept_intent_rows(context, branch, numbered)
-        if _is_newest_same_amendment(recorded, numbered):
+        if recorded and _is_same_amendment(recorded[-1], numbered):
             logger.info("Branch '%s' already holds the intent amendment row; nothing appended.", branch)
             return None
         if _revision_taken_by_other_row(numbered, {branch: recorded}) is not None:
@@ -170,7 +162,7 @@ def _append_failure(context: Any, branch: str, numbered: dict[str, Any]) -> str 
         message = f"intent: record amendment row for {numbered['branch']}"
         return _append_ledger_row(context, branch, _INTENT_LEDGER, numbered, message)
     except _RECORD_FAILURES as exc:
-        return _failure_cause(exc)
+        return redact_agent_secrets(str(exc)) or type(exc).__name__
 
 
 def _record_refusal(branch: str, cause: str, recorded_on: Sequence[str]) -> CliRefusal:
@@ -207,7 +199,7 @@ def _fetch_failure(repo_dir: str, intent_prefix: str) -> str | None:
     try:
         return _fetch_refspecs_error(repo_dir, [_branch_prefix_refspec(intent_prefix)])
     except _RECORD_FAILURES as exc:
-        return _failure_cause(exc)
+        return redact_agent_secrets(str(exc)) or type(exc).__name__
 
 
 def _uncommitted_ledger_paths(repo_dir: str) -> list[str]:

@@ -18,7 +18,7 @@ from sandbox_executor.orchestration.launch_ledger import BusyRecord, LaunchLedge
 from sandbox_executor.orchestration.slot_card_moves import SlotCardMoves
 from sandbox_executor.orchestration.work_queue import WorkEntry
 
-_HALT_CAUSE_KEYS = ("halt_cause", "error", "reason", "detail")
+_HALT_CAUSE_KEYS = ("halt_cause", "error", "reason", "detail", "cause")
 ALREADY_APPLIED_CAUSE = "already_applied"
 _NO_CHANGES_MARKER = "produced no changes"
 

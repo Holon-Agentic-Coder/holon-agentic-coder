@@ -3,7 +3,8 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 
-PICK_ORDER = ("unmet_acceptance", "resumable_halted", "launch_ready", "earlier_attempt", "untouched", "drafting")
+RESUME_PICK_CLASS = "resumable_halted"
+PICK_ORDER = ("unmet_acceptance", RESUME_PICK_CLASS, "launch_ready", "earlier_attempt", "untouched", "drafting")
 
 RESUMABLE_FLOW_STATUSES = frozenset({"halted", "not_ready"})
 
@@ -145,7 +146,7 @@ def _entry_from_flow(flow: dict[str, object]) -> WorkEntry:
     files = flow.get("files", [])
     return WorkEntry(
         entry_id=f"resume:{flow['entry_id']}",
-        pick_class="resumable_halted",
+        pick_class=RESUME_PICK_CLASS,
         files=tuple(str(entry) for entry in files) if isinstance(files, list) else (),
     )
 

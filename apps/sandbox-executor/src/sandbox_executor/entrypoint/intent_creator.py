@@ -11,13 +11,19 @@ from typing import Any
 from sandbox_executor.agent_runner import get_workspace_dir
 from sandbox_executor.entrypoint.execution_workspace import start_branch_from_host_fetch
 from sandbox_executor.git import GitRepository
+from sandbox_executor.intent_row_names import intent_row_names
 from sandbox_executor.knowledge.records import validated_work_item
 from sandbox_executor.ledger import atomic_ledger_append
 from sandbox_executor.ledger.fragments import ledger_commit_paths
 from sandbox_executor.ledger.order import utc_now_z
 from sandbox_executor.ledger.route import route_lines
 from sandbox_executor.redaction import redact_agent_secrets, redact_command
-from sandbox_executor.ref_names import SlugTooLongError, resolve_root_intent_branch, validate_supplied_slug
+from sandbox_executor.ref_names import (
+    SlugTooLongError,
+    recorded_intent_id,
+    resolve_root_intent_branch,
+    validate_supplied_slug,
+)
 
 _INTENT_JSON_PATH = "/tmp/intent.json"
 _LEDGER_DIR_RELPATH = "holon-knowledge/ledger"
@@ -135,11 +141,11 @@ def main() -> None:  # noqa: PLR0915
     description = intent_data.get("description", "No description provided")
     goal = intent_data.get("goal", "No goal provided")
     slug = intent_data.get("slug", "")
-    branch = intent_data.get("branch")
+    branch = recorded_intent_id(intent_data)
 
     if not branch:
         if not slug:
-            print("Error: Either 'branch' or 'slug' must be provided in intent JSON.")
+            print("Error: 'intent_id' (or its deprecated alias 'branch') or 'slug' must be provided in intent JSON.")
             sys.exit(1)
         try:
             validate_supplied_slug(str(slug).strip())
@@ -153,9 +159,9 @@ def main() -> None:  # noqa: PLR0915
 
         flow_sequence = _flow_sequence(int(time.time()), slug_clean)
         branch = resolve_root_intent_branch(intent_data, slug_clean, flow_sequence, "", "")
-        intent_data["branch"] = branch
 
-    intent_branch = f"{branch}/_"
+    intent_data.update(intent_row_names(branch))
+    intent_branch = intent_data["intent_branch"]
 
     target_branch = intent_data.get("target_branch", "main")
 

@@ -877,8 +877,7 @@ The execution ledger contains summary, action and admission override entries, di
 
 ##### 1. Summary Records (`"entry_type": "summary"`)
 
-Appended when a plan execution begins, completes, fails, decomposes into its sub-intent list, or is rejected as over
-budget:
+Appended when a plan execution begins, completes, fails, decomposes into sub-intents, or is rejected as over budget:
 
 - `entry_type`: Always `"summary"` (defaults to `"summary"` for backward compatibility if omitted).
 - `execution_id`: Unique identifier for the execution record.
@@ -909,8 +908,7 @@ budget:
   `git.METADATA_PATH_PREFIXES` extends).
 - `execution_notes_valid`: Boolean; `true` when the notes exist and are usable. Validation is report-only: `false` never
   discards the code changes, and when the agent wrote no notes only the output size (`agent_output_bytes`) is recorded.
-- `elapsed_seconds`: Wall-clock seconds the execute stage had used when the executor container wrote the summary (one
-  decimal).
+- `elapsed_seconds`: Execute-stage wall-clock seconds used when the executor container wrote the summary (one decimal).
 - `budget_seconds`: The execute stage's wall-clock ceiling in force for the executor, in seconds (the handed-down
   remaining stage time when the host set `HOLON_STAGE_BUDGET_SECONDS`; see [Turn and Stage Budgets](budgets.md)), or
   `null` when the execute stage is unlimited.
@@ -939,6 +937,10 @@ budget:
   Rows that are not a successful executed run (decomposition, over budget, failed, empty diff) carry none of these keys,
   and a superseding row drops them all. Old readers ignore the keys. The review loop's own `test_source` values (`"ci"`,
   `"ci_head"`, `"resolver_evidence"`, `"stage_3"`, `"review_local"`) go to the review evidence, not this row.
+- `self_check_hits_found`, `self_check_hits_remaining`, `self_check_seconds`: _(Optional; only on the executor's own
+  `success` summary row)_ The Stage 3 self-check's advisory results, which never change `status`: the hits before the
+  single repair turn, the hits after the one re-check (`0` without a hit, when no turn starts), and the wall-clock
+  seconds of both, the turn included (one decimal). Unlike the test keys above, a superseding row repeats all three.
 - `sub_intents`: _(Historic `decomposed` rows only)_ The plan's sub-intent list as the executor once copied it, each
   `{slug, description, goal}`. New rows never carry it and the flow no longer reads it.
 - `created_at`: Creation timestamp.
@@ -1026,8 +1028,7 @@ and the time used against it, whether or not anything fired. Example (standard f
 
 ###### PR Review Provenance & Review Criticality
 
-When actions originate from pull request reviews (`action_origin == "pr_review"`), provenance fields provide granular
-review tracking:
+When actions originate from pull request reviews (`action_origin == "pr_review"`), provenance fields track the review:
 
 - `review_severity`: Severity of finding (`critical`, `important`, `nit`).
 - `review_iteration`: Integer iteration or review round (>= 1).
@@ -1042,8 +1043,7 @@ review tracking:
 
 ###### Resolver Commit Trailers
 
-When committing fixes, agents and operators include standardised commit trailers to record provenance directly in git
-history:
+When committing fixes, agents and operators include standardised commit trailers that record provenance in git history:
 
 - `Action-Origin`: Origin category (e.g. `pr_review`, `ci_fix`).
 - `Review-Severity`: Severity level (`critical`, `important`, `nit`).

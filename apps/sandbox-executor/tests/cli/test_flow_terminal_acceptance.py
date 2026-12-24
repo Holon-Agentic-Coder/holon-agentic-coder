@@ -884,8 +884,8 @@ def test_a_ticked_criterion_without_evidence_or_attestation_is_unverified_and_ke
 
     assert gh.issue_body == issue_body
     assert "Closes #1502" in gh.pr_body and "pr comment" not in gh.subcommands()
-    assert "General readiness verified" in json.loads(Path(result["state_file"]).read_text())["cause"]
     state = json.loads(Path(result["state_file"]).read_text(encoding="utf-8"))
+    assert "General readiness verified" in state["cause"]
     assert [(box["met"], box["reason"]) for box in state["acceptance_verification"]["boxes"]] == [
         (False, "the diff holds no checkable evidence"),
         (True, "attested_by_comment"),

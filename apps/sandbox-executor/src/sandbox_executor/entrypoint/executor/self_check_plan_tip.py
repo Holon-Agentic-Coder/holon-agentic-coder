@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+import os
 import re
 import subprocess
 import time
@@ -114,8 +115,14 @@ class PlanTipComparison:
         except subprocess.TimeoutExpired:
             # why: a collection stopped by the budget names no id, so every cut id stays unresolved and is reported.
             return ()
+        run_name = os.path.basename(run_path)
         lines = (line.strip() for line in (result.stdout or "").splitlines())
-        return tuple(line for line in lines if line.startswith(f"{run_path}{NODE_SEPARATOR}"))
+        # why: collect-only prints ids relative to the pytest rootdir, which can differ from the run path.
+        return tuple(
+            line
+            for line in lines
+            if NODE_SEPARATOR in line and os.path.basename(line.partition(NODE_SEPARATOR)[0]) == run_name
+        )
 
     def resolved_head_ids(self, parsed: tuple[str, ...], run_path: str, env: Mapping[str, str]) -> ResolvedIds:
         if not any(looks_cut(failed_id) for failed_id in parsed):

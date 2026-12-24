@@ -664,3 +664,13 @@ def test_test_file_not_naming_the_changed_script_is_not_run(script_repo: PlanTip
 
     assert base_tests.tests_naming_files(str(script_repo.root), ["scripts/other_rule.sh"], script_repo.git) == []
     assert base_tests.tests_naming_files(str(script_repo.root), [CHECK_SCRIPT], script_repo.git) == [SCRIPT_TEST]
+
+
+def test_collected_ids_keep_rootdir_relative_ids_of_the_run_file_only(tmp_path: Path) -> None:
+    (tmp_path / "tests").mkdir()
+    (tmp_path / IMPORTER_FILE).write_text(IMPORTER_TEST, encoding="utf-8")
+    rootdir_id = f"sandbox/{CUT_CASE}"
+    output = f"{rootdir_id}\nsandbox/tests/test_other.py::test_one\n\n2 tests collected in 0.01s\n"
+    comparison = plan_tip_check.PlanTipComparison(str(tmp_path), "a" * 40, SessionFake(0, output), float("inf"))
+
+    assert comparison.collected_ids(IMPORTER_FILE, {}) == (rootdir_id,)

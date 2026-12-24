@@ -28,7 +28,7 @@ from tests.hermetic_fixtures import (
 )
 from tests.holon_dir_guard import fail_on_holon_dir_changes, guarded_roots, snapshot_roots
 from tests.real_branches_guard import guarded_popen as real_branches_popen
-from tests.real_branches_guard import guarded_repository_identity
+from tests.real_branches_guard import repository_identity
 from tests.review_fakes import FakeEnsemble, install_fake_reviewers
 from tests.worktree_fixtures import init_feature_worktree
 
@@ -343,7 +343,7 @@ def network_guard_fixture(monkeypatch: pytest.MonkeyPatch, gh_write_guard: list[
 
 @pytest.fixture(scope="session")
 def real_branches_identity() -> frozenset[str]:
-    identity = guarded_repository_identity()
+    identity = repository_identity(REPO_ROOT)
     if not identity:
         pytest.fail(f"The ref listing guard cannot identify the repository holding {REPO_ROOT}.", pytrace=False)
     return identity

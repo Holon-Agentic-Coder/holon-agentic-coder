@@ -4,7 +4,6 @@ import subprocess
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from tests.hermetic_fixtures import REPO_ROOT
 from tests.network_guard import _argv, split_git_argv
 
 # why: the identity probe must bypass every patched Popen layer, or a guarded probe would recurse into the guard.
@@ -25,12 +24,8 @@ class RealBranchesReadBlockedError(RuntimeError):
     pass
 
 
-def _option_name(token: str) -> str:
-    return token.split("=", 1)[0]
-
-
 def _is_branch_listing(rest: Sequence[str]) -> bool:
-    options = {_option_name(token) for token in rest if token.startswith("-")}
+    options = {token.split("=", 1)[0] for token in rest if token.startswith("-")}
     if options & _BRANCH_NON_LIST_OPTIONS:
         return False
     has_positional = any(not token.startswith("-") for token in rest)
@@ -104,10 +99,6 @@ def repository_identity(directory: str, git_dir: str | None = None) -> frozenset
     top_level = _probe(directory, git_dir, "--show-toplevel")
     identity = {os.path.normpath(common_dir)} if common_dir else set()
     return frozenset(identity | ({os.path.realpath(top_level)} if top_level else set()))
-
-
-def guarded_repository_identity() -> frozenset[str]:
-    return repository_identity(REPO_ROOT)
 
 
 def guarded_popen(blocked: list[str], guarded_identity: frozenset[str]) -> type[subprocess.Popen]:  # type: ignore[type-arg]

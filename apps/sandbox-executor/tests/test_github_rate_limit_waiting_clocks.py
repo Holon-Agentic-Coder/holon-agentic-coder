@@ -1,0 +1,181 @@
+from __future__ import annotations
+
+import threading
+from types import SimpleNamespace
+
+import pytest
+from sandbox_executor import github_rate_limit_wait
+from sandbox_executor.budgets import StageTimer
+from sandbox_executor.flow.context import FlowContext, FlowStage
+from sandbox_executor.flow.pipeline_stage_scope import _stage_scope
+from sandbox_executor.flow.review.iteration_attribution import _attributed_iteration
+from sandbox_executor.github_rate_limit_scope import watcher_wait_scope
+from sandbox_executor.github_rate_limit_wait import (
+    PRIMARY_QUOTA_WINDOW_SECONDS,
+    GitHubRateLimitWait,
+    rate_limit_wait_bound,
+)
+
+from tests.test_github_rate_limit_wait import (
+    EXPECTED_WAIT_SECONDS,
+    PR_CREATE,
+    ScriptedGh,
+    WallClock,
+    gh_answer,
+    quota_headers,
+)
+
+_JOIN_TIMEOUT_SECONDS = 5.0
+_CREATED = gh_answer(0, stdout="https://github.com/o/r/pull/7\n")
+
+
+def _refused_then_created() -> ScriptedGh:
+    return ScriptedGh(quota_headers(0), _CREATED)
+
+
+def _iteration_runtime(clock: WallClock, iteration_budget_seconds: float | None = 7200.0) -> SimpleNamespace:
+    return SimpleNamespace(context=FlowContext(), clock=clock.now, iteration_budget_seconds=iteration_budget_seconds)
+
+
+def _call_through_wait(gh: ScriptedGh, clock: WallClock) -> object:
+    return GitHubRateLimitWait(gh, clock.rate_limit_clock)(PR_CREATE)
+
+
+@pytest.mark.parametrize("stage", [FlowStage.PLAN, FlowStage.REVIEW])
+def test_a_wait_inside_a_stage_leaves_the_stage_elapsed_time_unchanged(stage: FlowStage) -> None:
+    clock = WallClock()
+    stage_timer = StageTimer(stage.value, 7200.0, clock=clock.now)
+
+    with _stage_scope(stage, stage_timer):
+        result = _call_through_wait(_refused_then_created(), clock)
+        clock.instant += 30.0
+
+    assert result is _CREATED
+    assert clock.slept == [EXPECTED_WAIT_SECONDS]
+    assert stage_timer.elapsed() == 30.0
+    assert stage_timer.rate_limit_wait_seconds == EXPECTED_WAIT_SECONDS
+
+
+def test_a_wait_inside_an_iteration_leaves_the_stage_and_the_iteration_unchanged() -> None:
+    clock = WallClock()
+    stage_timer = StageTimer("review", 7200.0, clock=clock.now)
+    runtime = _iteration_runtime(clock)
+
+    with _stage_scope(FlowStage.REVIEW, stage_timer), _attributed_iteration(runtime, 1) as iteration_timer:
+        _call_through_wait(_refused_then_created(), clock)
+        clock.instant += 20.0
+
+    assert stage_timer.elapsed() == 20.0
+    assert iteration_timer.elapsed() == 20.0
+    assert iteration_timer.ci_wait_seconds is None
+    assert "GitHub rate-limit wait 602.0s, unattributed 20.0s" in runtime.context.logs[-1]
+
+
+def test_a_wait_inside_a_credited_ci_wait_is_credited_once_and_not_reported_as_ci_wait() -> None:
+    clock = WallClock()
+    runtime = _iteration_runtime(clock)
+
+    with _attributed_iteration(runtime, 1) as iteration_timer:
+        ci_wait_started = clock.now()
+        _call_through_wait(_refused_then_created(), clock)
+        clock.instant += 100.0
+        iteration_timer.credit(clock.now() - ci_wait_started)
+
+    assert iteration_timer.elapsed() == 0.0
+    assert iteration_timer.ci_wait_seconds == 100.0
+    assert iteration_timer.rate_limit_wait_seconds == EXPECTED_WAIT_SECONDS
+
+
+def test_the_iteration_bound_is_the_time_left_when_the_refusal_arrives() -> None:
+    clock = WallClock()
+    gh = _refused_then_created()
+
+    with _attributed_iteration(_iteration_runtime(clock, iteration_budget_seconds=600.0), 1):
+        clock.instant += 100.0
+        with rate_limit_wait_bound(lambda: PRIMARY_QUOTA_WINDOW_SECONDS):
+            bound_inside_a_wider_scope = github_rate_limit_wait._wait_bound_seconds()
+        result = _call_through_wait(gh, clock)
+
+    assert bound_inside_a_wider_scope == 500.0
+    assert result is not _CREATED
+    assert clock.slept == []
+    assert gh.answers == [_CREATED]
+
+
+def test_a_plain_worker_thread_started_in_an_iteration_is_bounded_and_credits_the_iteration() -> None:
+    clock = WallClock()
+    seen_on_worker: list[tuple[float, object]] = []
+
+    def worker() -> None:
+        bound = github_rate_limit_wait._wait_bound_seconds()
+        seen_on_worker.append((bound, _call_through_wait(_refused_then_created(), clock)))
+
+    with _attributed_iteration(_iteration_runtime(clock, iteration_budget_seconds=1000.0), 1) as iteration_timer:
+        clock.instant += 100.0
+        worker_thread = threading.Thread(target=worker)
+        worker_thread.start()
+        worker_thread.join(timeout=_JOIN_TIMEOUT_SECONDS)
+
+    assert seen_on_worker == [(900.0, _CREATED)]
+    assert iteration_timer.elapsed() == 100.0
+
+
+def test_two_owning_threads_leave_a_plain_thread_with_the_quota_window_and_no_credit() -> None:
+    clock = WallClock()
+    first_owner_timer = StageTimer("plan", 7200.0, clock=clock.now)
+    second_owner_timer = StageTimer("plan", 7200.0, clock=clock.now)
+    seen_on_plain_thread: list[float] = []
+
+    def plain_thread() -> None:
+        seen_on_plain_thread.append(github_rate_limit_wait._wait_bound_seconds())
+        _call_through_wait(_refused_then_created(), clock)
+
+    def second_owner() -> None:
+        with rate_limit_wait_bound(lambda: 700.0, credit_timer=second_owner_timer):
+            plain = threading.Thread(target=plain_thread)
+            plain.start()
+            plain.join(timeout=_JOIN_TIMEOUT_SECONDS)
+
+    with rate_limit_wait_bound(lambda: 800.0, credit_timer=first_owner_timer):
+        owner = threading.Thread(target=second_owner)
+        owner.start()
+        owner.join(timeout=_JOIN_TIMEOUT_SECONDS)
+
+    assert seen_on_plain_thread == [PRIMARY_QUOTA_WINDOW_SECONDS]
+    assert clock.slept == [EXPECTED_WAIT_SECONDS]
+    assert first_owner_timer.rate_limit_wait_seconds == 0.0
+    assert second_owner_timer.rate_limit_wait_seconds == 0.0
+
+
+def test_scopes_are_removed_when_the_body_raises() -> None:
+    clock = WallClock()
+    stage_timer = StageTimer("plan", 7200.0, clock=clock.now)
+
+    with pytest.raises(RuntimeError), rate_limit_wait_bound(lambda: 10.0, credit_timer=stage_timer):
+        raise RuntimeError("stage failed")
+    bound_on_a_plain_thread: list[float] = []
+    plain = threading.Thread(target=lambda: bound_on_a_plain_thread.append(github_rate_limit_wait._wait_bound_seconds()))
+    plain.start()
+    plain.join(timeout=_JOIN_TIMEOUT_SECONDS)
+
+    assert github_rate_limit_wait._wait_bound_seconds() == PRIMARY_QUOTA_WINDOW_SECONDS
+    assert bound_on_a_plain_thread == [PRIMARY_QUOTA_WINDOW_SECONDS]
+
+
+def test_a_stopped_watcher_wait_returns_the_refusal_after_one_call_and_credits_no_timer() -> None:
+    clock = WallClock()
+    stage_timer = StageTimer("plan", 7200.0, clock=clock.now)
+    stop_event = threading.Event()
+    stop_event.set()
+    gh = _refused_then_created()
+
+    with rate_limit_wait_bound(lambda: 900.0, credit_timer=stage_timer), watcher_wait_scope(stop_event):
+        bound_in_watcher = github_rate_limit_wait._wait_bound_seconds()
+        result = _call_through_wait(gh, clock)
+
+    assert bound_in_watcher == 900.0
+    assert result is not _CREATED
+    assert len(gh.calls) == 1
+    assert clock.slept == []
+    assert stage_timer.rate_limit_wait_seconds == 0.0
+    assert stage_timer.elapsed() == 0.0

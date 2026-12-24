@@ -871,7 +871,7 @@ def test_a_criterion_absent_from_the_intent_criteria_is_unmet_and_never_ticked(
     ]
 
 
-def test_a_ticked_criterion_without_evidence_or_attestation_is_unmet_and_keeps_its_tick(
+def test_a_ticked_criterion_without_evidence_or_attestation_is_unverified_and_keeps_its_tick(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     issue_body = "- [x] General readiness verified\n- [x] Rollout agreed with the maintainer\n"
@@ -880,11 +880,11 @@ def test_a_ticked_criterion_without_evidence_or_attestation_is_unmet_and_keeps_i
     _wire_gate(monkeypatch, gh)
     result: dict[str, Any] = {}
 
-    assert apply_terminal_gate(_make_context(tmp_path), 0, result) == 0
+    assert apply_terminal_gate(_make_context(tmp_path), 0, result) == 1
 
-    assert gh.issue_body.endswith(issue_body)
-    assert "Partial: 1 of 2 acceptance criteria met" in gh.issue_body
-    assert "Refs #1502" in gh.pr_body
+    assert gh.issue_body == issue_body
+    assert "Closes #1502" in gh.pr_body and "pr comment" not in gh.subcommands()
+    assert "General readiness verified" in json.loads(Path(result["state_file"]).read_text())["cause"]
     state = json.loads(Path(result["state_file"]).read_text(encoding="utf-8"))
     assert [(box["met"], box["reason"]) for box in state["acceptance_verification"]["boxes"]] == [
         (False, "the diff holds no checkable evidence"),

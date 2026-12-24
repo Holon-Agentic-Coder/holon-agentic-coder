@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import replace
 
 import pytest
+from sandbox_executor.cli.commands._flow_terminal_attestation import attested_criteria
 from sandbox_executor.cli.commands._flow_terminal_evidence import (
     ATTESTED_REASON,
     NO_CHANGED_TEST_FILE_REASON,
@@ -63,6 +64,11 @@ LEDGER_ROW = '+{"acceptance_criteria": ["Wire `quoted_fn` handler", "Gate reuses
 PLAN_LINE = "+- Wire `quoted_fn` so the gate reuses `entrypoint/quoted_gate.py`"
 CODE_LINE = "+def present_fn():"
 PR_URL = "https://github.com/org/repo/pull/42"
+
+
+def _attested_by(evidence: PullRequestEvidence, comment: str, ticked_text: str) -> PullRequestEvidence:
+    attested = attested_criteria([ticked_text], [comment], "42", lambda _number: False)
+    return replace(evidence, attested_criteria=attested)
 
 
 def _git_file_diff(path: str, added_line: str) -> str:
@@ -155,13 +161,13 @@ def test_a_symbol_or_a_reused_path_quoted_only_in_the_flow_bookkeeping_files_is_
 def test_a_ticked_criterion_without_diff_evidence_needs_an_attesting_comment(
     comment: str | None, verdict: tuple[bool, str]
 ) -> None:
-    evidence = replace(EVIDENCE, attesting_comments=(comment,) if comment else ())
+    evidence = _attested_by(EVIDENCE, comment, GENERAL_CRITERION) if comment else EVIDENCE
 
     assert criterion_verdict(GENERAL_CRITERION, True, evidence) == verdict
 
 
 def test_attestation_never_meets_an_unticked_criterion_and_a_ticked_one_is_still_met_by_the_diff() -> None:
-    attested = replace(EVIDENCE, attesting_comments=(f"{GENERAL_CRITERION} - PR #41 at head abc1234",))
+    attested = _attested_by(EVIDENCE, f"{GENERAL_CRITERION} - PR #41 at head abc1234", GENERAL_CRITERION)
 
     assert criterion_verdict(GENERAL_CRITERION, False, attested) == (False, NO_CHECKABLE_EVIDENCE_REASON)
     assert criterion_verdict("Update `src/feature.py`", True, EVIDENCE) == (True, "changed_path_matched")
@@ -196,7 +202,7 @@ def test_intent_membership_excludes_only_when_the_intent_lists_criteria() -> Non
 
 
 def test_an_attested_tick_is_met_even_when_the_intent_does_not_list_the_criterion() -> None:
-    attested = replace(WITH_INTENT, attesting_comments=(f"{GENERAL_CRITERION} - PR #41 at head abc1234",))
+    attested = _attested_by(WITH_INTENT, f"{GENERAL_CRITERION} - PR #41 at head abc1234", GENERAL_CRITERION)
 
     assert criterion_verdict(GENERAL_CRITERION, True, attested) == (True, ATTESTED_REASON)
     assert criterion_verdict(GENERAL_CRITERION, True, WITH_INTENT) == (False, NOT_IN_INTENT_REASON)
@@ -211,7 +217,8 @@ def test_a_criterion_struck_in_the_middle_is_matched_on_its_live_wording_by_the_
     listed_or_quoted: str,
 ) -> None:
     listed = replace(EVIDENCE, intent_criteria=(listed_or_quoted,))
-    quoted = replace(listed, attesting_comments=(f"> {listed_or_quoted}\n\nPR #41 at head abc1234",))
+    comment = f"> {listed_or_quoted}\n\nPR #41 at head abc1234"
+    quoted = _attested_by(listed, comment, STRUCK_IN_THE_MIDDLE)
 
     assert criterion_verdict(STRUCK_IN_THE_MIDDLE, False, listed) == (False, NO_CHECKABLE_EVIDENCE_REASON)
     assert criterion_verdict(GENERAL_CRITERION, False, listed) == (False, NO_CHECKABLE_EVIDENCE_REASON)
@@ -266,7 +273,7 @@ def test_slice_annotation_is_split_from_the_criterion() -> None:
         (
             "Wire `present_fn` handler",
             True,
-            replace(EVIDENCE, attesting_comments=("Wire present_fn handler - PR #41 at head abc1234",)),
+            _attested_by(EVIDENCE, "Wire present_fn handler - PR #41 at head abc1234", "Wire `present_fn` handler"),
             False,
         ),
     ],

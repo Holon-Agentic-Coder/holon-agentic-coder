@@ -22,10 +22,6 @@ _REUSE_IMPORT_PATH_RE = re.compile(r"\b(?:reuses?|imports?)\s+`?([A-Za-z0-9_./-]
 _SYMBOL_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.]*$")
 _WORD_RE = re.compile(r"[a-zA-Z_][a-zA-Z0-9_]*")
 _TEST_CI_KEYWORDS = frozenset({"pytest", "tests", "test", "ci", "lint", "check"})
-_PULL_REQUEST_CITATION_RE = re.compile(
-    r"https?://[^\s)\]>\"'`]+/pull/[1-9]\d*\b|\b(?:PR|pull request) #[1-9]\d*\b", re.IGNORECASE
-)
-_HEAD_SHA_RE = re.compile(r"\b[0-9a-f]{7,40}\b", re.IGNORECASE)
 _TEST_FILE_NAME_PATTERNS = ("test_*.py", "*_test.py")
 _GIT_FILE_HEADER_RE = re.compile(r"^(?=diff --git )", re.MULTILINE)
 _HUNK_LINE_PREFIXES = ("@@", "+", "-", " ", "\\")
@@ -43,7 +39,7 @@ class PullRequestEvidence:
     patch: PullRequestPatch
     ci_green: bool
     intent_criteria: tuple[str, ...] = ()
-    attesting_comments: tuple[str, ...] = ()
+    attested_criteria: frozenset[str] = frozenset()
 
 
 def _extract_path_tokens(text: str) -> list[str]:
@@ -198,21 +194,6 @@ def _is_among_intent_criteria(text: str, intent_criteria: tuple[str, ...]) -> bo
     return any(criterion in normalised_criterion(listed) for listed in intent_criteria)
 
 
-def _cites_pull_request_and_head_sha(comment: str) -> bool:
-    cited_shas = [sha for sha in _HEAD_SHA_RE.findall(comment) if not sha.isdecimal()]
-    return bool(cited_shas) and _PULL_REQUEST_CITATION_RE.search(comment) is not None
-
-
-def _is_attested(text: str, attesting_comments: tuple[str, ...]) -> bool:
-    criterion = normalised_criterion(text)
-    if not criterion:
-        return False
-    return any(
-        criterion in normalised_criterion(comment) and _cites_pull_request_and_head_sha(comment)
-        for comment in attesting_comments
-    )
-
-
 def _is_test_file(path: str) -> bool:
     parsed = PurePosixPath(path)
     return "tests" in parsed.parts[:-1] or any(parsed.match(pattern) for pattern in _TEST_FILE_NAME_PATTERNS)
@@ -253,7 +234,7 @@ def _diff_verdict(text: str, evidence: PullRequestEvidence) -> tuple[bool, str]:
 
 
 def _verdict_without_diff(text: str, ticked: bool, evidence: PullRequestEvidence) -> tuple[bool, str] | None:
-    if ticked and _is_attested(text, evidence.attesting_comments):
+    if ticked and normalised_criterion(text) in evidence.attested_criteria:
         return True, ATTESTED_REASON
     if not _is_among_intent_criteria(text, evidence.intent_criteria):
         return False, NOT_IN_INTENT_REASON

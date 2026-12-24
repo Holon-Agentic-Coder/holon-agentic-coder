@@ -2,16 +2,24 @@ from __future__ import annotations
 
 import re
 from dataclasses import replace
+from functools import partial
 from typing import Any
 
 from sandbox_executor.cli.commands._flow_terminal_acceptance_failure import (
     acceptance_record_failed_result,
     changed_paths_not_read_result,
     issue_not_fetched_result,
-    unreadable_patch_fields,
+    unverified_evidence_fields,
+)
+from sandbox_executor.cli.commands._flow_terminal_attestation import (
+    attested_criteria,
+    is_engine_comment,
+    resolution_heading,
+    resolution_marker,
+    resolution_row,
 )
 from sandbox_executor.cli.commands._flow_terminal_evidence import (
-    UNREADABLE_PATCH_REASON,
+    UNVERIFIED_REASONS,
     PullRequestEvidence,
     criterion_verdict,
     is_superseded,
@@ -35,7 +43,6 @@ from sandbox_executor.flow.pr_changed_files import (
     read_pull_request_patch,
 )
 
-_RESOLUTION_MARKER_PREFIX = "<!-- holon-acceptance-sync:"
 _CLOSING_ISSUE_NUM_RE = re.compile(r"#?(\d+)\s*$")
 _ISSUE_COMMENT_URL_RE = re.compile(r"issuecomment-(\d+)")
 _COMMENTS_ENDPOINT = "repos/{owner}/{repo}/issues/comments"
@@ -88,7 +95,7 @@ def _parse_checkboxes(markdown: str, source: str, comment_id: str | None) -> lis
 def _collect_issue_boxes(issue_data: dict[str, Any]) -> list[dict[str, Any]]:
     boxes = _parse_checkboxes(str(issue_data.get("body") or ""), "body", None)
     for comment in issue_data.get("comments") or []:
-        if isinstance(comment, dict) and _RESOLUTION_MARKER_PREFIX not in (body := str(comment.get("body") or "")):
+        if isinstance(comment, dict) and not is_engine_comment(body := str(comment.get("body") or "")):
             boxes.extend(_parse_checkboxes(body, "comment", _comment_numeric_id(comment)))
     return boxes
 
@@ -100,9 +107,18 @@ def _intent_criteria(context: FlowContext) -> tuple[str, ...]:
     return tuple(listed)
 
 
-def _attesting_comment_bodies(issue_data: dict[str, Any]) -> tuple[str, ...]:
+def _pull_request_is_merged(adapter: GitHubAdapter, pr_number: str) -> bool:
+    proc = adapter.gh(["pr", "view", str(pr_number), "--json", "state"])
+    data = parse_gh_json(proc.stdout) if proc.returncode == 0 else None
+    return isinstance(data, dict) and data.get("state") == "MERGED"
+
+
+def _attested_issue_criteria(
+    adapter: GitHubAdapter, issue_data: dict[str, Any], verdict: TerminalVerdict, raw_boxes: list[dict[str, Any]]
+) -> frozenset[str]:
+    ticked_texts = [str(box["text"]) for box in raw_boxes if box["checked"]]
     bodies = [str(c.get("body") or "") for c in issue_data.get("comments") or [] if isinstance(c, dict)]
-    return tuple(body for body in bodies if _RESOLUTION_MARKER_PREFIX not in body)
+    return attested_criteria(ticked_texts, bodies, verdict.pr_number, partial(_pull_request_is_merged, adapter))
 
 
 def _tick_markdown_lines(markdown: str, line_indices: set[int]) -> str:
@@ -141,20 +157,7 @@ def _tick_comment_boxes(adapter: GitHubAdapter, issue_data: dict[str, Any], eval
 
 
 def _definitely_unmet_texts(evaluated: list[dict[str, Any]]) -> list[str]:
-    return [b["text"] for b in evaluated if not b["met"] and b["reason"] != UNREADABLE_PATCH_REASON]
-
-
-def _resolution_row(box: dict[str, Any]) -> str:
-    if box["met"]:
-        return f"- met: {box['text']}"
-    status = "not checked" if box["reason"] == UNREADABLE_PATCH_REASON else "unmet"
-    return f"- {status}: {box['text']} ({box['reason']})"
-
-
-def _resolution_heading(evaluated: list[dict[str, Any]]) -> str:
-    if not evaluated:
-        return acceptance_summary(evaluated)
-    return "All acceptance criteria met" if all(b["met"] for b in evaluated) else "Acceptance criteria partially met"
+    return [b["text"] for b in evaluated if not b["met"] and b["reason"] not in UNVERIFIED_REASONS]
 
 
 def _sync_resolution_comment(
@@ -164,10 +167,10 @@ def _sync_resolution_comment(
     verdict: TerminalVerdict,
     evaluated: list[dict[str, Any]],
 ) -> bool:
-    marker = f"{_RESOLUTION_MARKER_PREFIX}pr-{verdict.pr_number} -->"
-    heading = _resolution_heading(evaluated)
+    marker = resolution_marker(verdict.pr_number)
+    heading = resolution_heading(evaluated)
     header = f"**{heading}** — verified against PR #{verdict.pr_number} at head `{verdict.head_sha}`."
-    body = "\n".join([header, "", *map(_resolution_row, evaluated), "", marker])
+    body = "\n".join([header, "", *map(resolution_row, evaluated), "", marker])
     for comment in issue_data.get("comments") or []:
         if not isinstance(comment, dict) or marker not in str(comment.get("body") or ""):
             continue
@@ -201,10 +204,8 @@ def _acceptance_result(
     all_met = all(b["met"] for b in evaluated)
     meta = {"checked": True, "all_met": all_met, "issue_number": issue_number, "head_sha": head_sha}
     result = {**meta, "boxes": boxes, "unmet_boxes": _definitely_unmet_texts(evaluated)}
-    unreadable = [b["text"] for b in evaluated if b["reason"] == UNREADABLE_PATCH_REASON]
-    if not unreadable or unread_reason is None:
-        return result
-    return {**result, **unreadable_patch_fields(unreadable, unread_reason)}
+    unverified = [b for b in evaluated if b["reason"] in UNVERIFIED_REASONS]
+    return {**result, **unverified_evidence_fields(unverified, unread_reason)}
 
 
 def _fetch_issue_data(adapter: GitHubAdapter, issue_number: int) -> dict[str, Any] | None:
@@ -309,12 +310,12 @@ def verify_and_sync_acceptance(
         patch=PullRequestPatch(""),
         ci_green=_is_ci_green(verdict),
         intent_criteria=_intent_criteria(context),
-        attesting_comments=_attesting_comment_bodies(issue_data),
+        attested_criteria=_attested_issue_criteria(adapter, issue_data, verdict, raw_boxes),
     )
     if needs_full_patch(((str(box["text"]), box["checked"]) for box in raw_boxes), evidence):
         evidence = replace(evidence, patch=read_pull_request_patch(adapter.gh, verdict.pr_number, adapter.repo_dir))
     evaluated = _evaluate_all_boxes(raw_boxes, evidence)
-    if any(box["reason"] == UNREADABLE_PATCH_REASON for box in evaluated):
+    if any(box["reason"] in UNVERIFIED_REASONS for box in evaluated):
         _record_unverified(adapter, issue_number, issue_data, verdict, evaluated)
         return _acceptance_result(issue_number, verdict.head_sha, evaluated, evidence.patch.unread_reason)
     return _record_verified(adapter, issue_number, issue_data, verdict, evaluated)

@@ -2,6 +2,10 @@ from __future__ import annotations
 
 from typing import Any
 
+from sandbox_executor.cli.commands._flow_terminal_evidence import (
+    NO_CHECKABLE_EVIDENCE_REASON,
+    UNREADABLE_PATCH_REASON,
+)
 from sandbox_executor.cli.commands._flow_terminal_gate import (
     CHANGED_PATHS_UNREADABLE,
     changed_paths_unreadable_cause,
@@ -9,6 +13,7 @@ from sandbox_executor.cli.commands._flow_terminal_gate import (
 
 PR_PATCH_UNREADABLE = "pr_patch_unreadable"
 ACCEPTANCE_RECORD_FAILED = "acceptance_record_failed"
+ACCEPTANCE_UNVERIFIED = "acceptance_unverified"
 
 
 def _unverified_result(issue_number: int, head_sha: str) -> dict[str, Any]:
@@ -38,6 +43,30 @@ def unreadable_patch_fields(unreadable_boxes: list[str], unread_reason: str) -> 
         "unreadable_boxes": unreadable_boxes,
         "error": PR_PATCH_UNREADABLE,
         "cause": f"the patch of the pull request could not be read completely: {single_line_reason}",
+    }
+
+
+def _unread_patch_fields(unverified_boxes: list[dict[str, Any]], unread_reason: str | None) -> dict[str, Any]:
+    unreadable_texts = [box["text"] for box in unverified_boxes if box["reason"] == UNREADABLE_PATCH_REASON]
+    if not unreadable_texts or unread_reason is None:
+        return {}
+    return unreadable_patch_fields(unreadable_texts, unread_reason)
+
+
+def unverified_evidence_fields(unverified_boxes: list[dict[str, Any]], unread_reason: str | None) -> dict[str, Any]:
+    unread_fields = _unread_patch_fields(unverified_boxes, unread_reason)
+    prose_causes = [
+        f"the pull request diff holds no checkable evidence for: {box['text']}"
+        for box in unverified_boxes
+        if box["reason"] == NO_CHECKABLE_EVIDENCE_REASON
+    ]
+    if not prose_causes:
+        return unread_fields
+    return {
+        **unread_fields,
+        "unverified_boxes": [box["text"] for box in unverified_boxes],
+        "error": unread_fields.get("error", ACCEPTANCE_UNVERIFIED),
+        "cause": "; ".join([*prose_causes, *filter(None, [unread_fields.get("cause")])]),
     }
 
 

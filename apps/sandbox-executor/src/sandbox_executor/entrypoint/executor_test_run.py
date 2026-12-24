@@ -176,7 +176,9 @@ def run_impacted_precheck(
             file=sys.stderr,
         )
         return None
-    return replace(measure_from_result(result), seconds=timed.seconds)
+    measurement = replace(measure_from_result(result), seconds=timed.seconds)
+    print(f"Impacted-test pre-check: {_mode_and_seconds(measurement)}; exit code {measurement.exit_code}")
+    return measurement
 
 
 def _mode_and_seconds(measurement: TestMeasurement) -> str:

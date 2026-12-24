@@ -4,8 +4,14 @@ from functools import partial
 from types import SimpleNamespace
 
 import pytest
-from sandbox_executor.entrypoint import executor_targeted_run, executor_test_run, test_measurement
+from sandbox_executor.entrypoint import (
+    executor_impacted_tests,
+    executor_targeted_run,
+    executor_test_run,
+    test_measurement,
+)
 from sandbox_executor.entrypoint.executor import seams as executor_seams
+from sandbox_executor.entrypoint.executor_impacted_tests import ImpactedTestSelection
 from sandbox_executor.entrypoint.executor_targeted_run import TargetedSelectionInputs, measure_targeted_executor_tests
 from sandbox_executor.entrypoint.executor_test_run import measure_executor_tests, measurement_fields
 from sandbox_executor.entrypoint.targeted_test_mode import NO_TARGETED_TESTS_REASON, NOT_MEASURED
@@ -230,3 +236,20 @@ def test_a_failing_precheck_records_its_own_seconds_and_the_full_mode(monkeypatc
     )
 
     assert (fields["test_exit_code"], fields["test_mode"], fields["test_seconds"]) == (1, "full", 5.0)
+
+
+@pytest.mark.parametrize(("stdout", "returncode"), [("1 failed in 1s", 1), ("2 passed in 1s", 0)])
+def test_the_impacted_test_precheck_names_its_mode_and_seconds(monkeypatch, capsys, stdout, returncode) -> None:
+    selection = ImpactedTestSelection(("tests/test_reads.py",), ("uv", "run", "pytest", "tests/test_reads.py"))
+    monkeypatch.setattr(executor_impacted_tests, "resolve_impacted_tests", lambda *_a: selection)
+    monkeypatch.setattr(test_measurement, "time", _ScriptedClock(100.0, 105.25))
+    session = partial(subprocess.CompletedProcess, returncode=returncode, stdout=stdout, stderr="")
+
+    measurement = executor_test_run.run_impacted_precheck(
+        "/w", ["src/app.py"], session=lambda argv, _cwd, _limit: session(argv), timeout=5
+    )
+
+    assert (measurement.mode, measurement.seconds, measurement.exit_code) == ("full", 5.25, returncode)
+    assert capsys.readouterr().out.splitlines() == [
+        f"Impacted-test pre-check: test_mode=full; test_seconds=5.250; exit code {returncode}"
+    ]

@@ -1,12 +1,13 @@
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Mapping
-from typing import Any
+import contextlib
+from collections.abc import Callable, Generator, Iterable, Mapping
+from typing import Any, Protocol
 
 from sandbox_executor.flow.context import FlowContext
+from sandbox_executor.flow.review import records
 from sandbox_executor.flow.review.head_test_evidence import (
     TEST_SOURCE_CI_HEAD,
-    TEST_SOURCE_RESOLVER_EVIDENCE,
     TEST_SOURCE_REVIEW_LOCAL,
     TEST_SOURCE_STAGE_3,
     _LocalTestOutcome,
@@ -14,7 +15,11 @@ from sandbox_executor.flow.review.head_test_evidence import (
 from sandbox_executor.flow.review.test_run_record import (
     _SOURCE_TEST_GATE,
     _counts_measurement_once,
+    _is_counted_measurement,
+    _IterationLedger,
     _note_test_run,
+    _open_window,
+    _recording_test_runs,
     _run_ledger_fields,
     _started_test_run,
 )
@@ -24,6 +29,10 @@ _TARGETED, _FULL = _TEST_MODES
 
 _TargetedRequest = dict[str, tuple[list[str], list[str]]]
 _ChangedPathsSince = Callable[[str, str], Iterable[str] | None]
+
+
+class _GatedIterationLedger(_IterationLedger, Protocol):
+    test_gate: Any
 
 
 def _review_test_request(
@@ -67,22 +76,15 @@ def _started_run(cache: Mapping[str, _LocalTestOutcome], head: str) -> _LocalTes
     return measured if first_holder == head else None
 
 
-def _gate_started_run(cache: Mapping[str, _LocalTestOutcome], source: str, head: str) -> _LocalTestOutcome | None:
-    if source == TEST_SOURCE_REVIEW_LOCAL:
-        return _started_run(cache, head)
-    # why: the gate measures a head itself before it accepts the resolver's evidence for it, and the ledger commit
-    # why: that follows carries that result to a new head, so the first iteration that reads it counts it.
-    return cache.get(head) if source == TEST_SOURCE_RESOLVER_EVIDENCE else None
-
-
 def _attach_test_run(
     ci_status: dict[str, Any], context: FlowContext, stage_3: Mapping[str, Any], cache: Mapping[str, _LocalTestOutcome]
 ) -> None:
     source, head = ci_status["test_source"], ci_status["test_head_sha"]
     ci_status["test_mode"] = _evidence_test_mode(context, source, stage_3, cache.get(head))
-    # why: evidence taken from CI, from Stage 3 or on the resolver's word started no test run in this stage, so it
-    # why: costs no seconds.
-    started = _gate_started_run(cache, source, head)
+    # why: evidence taken from CI, from Stage 3 or on the resolver's word started no test run when it was read, so
+    # why: it costs no seconds; the run the gate starts before it accepts the resolver's evidence is recorded by the
+    # why: iteration in which it started.
+    started = _started_run(cache, head) if source == TEST_SOURCE_REVIEW_LOCAL else None
     seconds = 0.0
     # why: a later iteration that rests on the cached result of an earlier one started no run of its own.
     if started is not None and _counts_measurement_once(context, started):
@@ -90,6 +92,38 @@ def _attach_test_run(
     ci_status["test_seconds"] = seconds
     if seconds > 0:
         _note_test_run(context, _started_test_run(_SOURCE_TEST_GATE, ci_status, covered_by_action_row=True))
+
+
+def _record_iteration_row(rt: _IterationLedger, row: dict[str, Any]) -> None:
+    stored = records.record_review_action(rt.context, rt.exec_file, row)
+    window = _open_window(rt.context)
+    # why: only a row that reached the ledger can stand for the test run of its iteration.
+    if stored is not None and window is not None:
+        window.iteration_row_run = {key: row[key] for key in ("test_mode", "test_seconds") if key in row}
+
+
+def _note_unread_gate_runs(context: FlowContext, test_gate: object) -> None:
+    # why: a stand-in gate without a measurement cache started no run, so there is nothing to look through.
+    cache = getattr(getattr(test_gate, "_tester", None), "_cache", None)
+    for measured in list(cache.values()) if isinstance(cache, dict) else []:
+        # why: the gate measures a head itself before it accepts the resolver's evidence for it; no evidence read
+        # why: counts that run when its check fails or no iteration follows, so the iteration in which it started
+        # why: records it and a later iteration that rests on its result adds nothing.
+        if _is_counted_measurement(context, measured) or not _counts_measurement_once(context, measured):
+            continue
+        mode = _recorded_test_mode(measured.measurement.mode) or _FULL
+        seconds = measured.measurement.seconds or 0.0
+        if seconds > 0:
+            _note_test_run(context, _started_test_run(_SOURCE_TEST_GATE, {"test_mode": mode, "test_seconds": seconds}))
+
+
+@contextlib.contextmanager
+def _recording_gate_runs(rt: _GatedIterationLedger, iteration: int) -> Generator[None]:
+    with _recording_test_runs(rt, iteration):
+        try:
+            yield
+        finally:
+            _note_unread_gate_runs(rt.context, rt.test_gate)
 
 
 def _iteration_test_run(ci_status: Mapping[str, Any]) -> dict[str, Any]:

@@ -204,12 +204,12 @@ def _dispatch_review_resolver(
 
         # why: fail closed: a non-zero exit, or a file still holding the input payload, is a failed pass.
         parsed = read_container_resolver_result(data, exit_code, target.head_sha)
+        _note_test_run(context, _started_test_run(_SOURCE_RESOLVER_PRE_PUSH, parsed.test_run, iteration))
         pushed, push_error = _push_resolver_head(context, target, parsed.head_sha, parsed.error, hook)
         _log_resolver_pass_timing(context, iteration, started, dispatched)
         err = parsed.error or push_error
         # why: a failed pass carries no dispositions, so its findings stay open and no adjudication row is written.
         dispositions = () if err else deserialize_finding_dispositions(parsed.raw_dispositions, findings, lookup)
-        _note_test_run(context, _started_test_run(_SOURCE_RESOLVER_PRE_PUSH, parsed.test_run, iteration))
         return ResolverOutcome(
             dispositions=dispositions,
             head_sha=parsed.head_sha,

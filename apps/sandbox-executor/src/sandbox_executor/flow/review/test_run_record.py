@@ -36,6 +36,7 @@ class _StartedTestRun:
 class _RecordingWindow:
     iteration: int
     runs: list[_StartedTestRun] = field(default_factory=list)
+    iteration_row_run: dict[str, Any] = field(default_factory=dict)
 
 
 class _IterationLedger(Protocol):
@@ -104,7 +105,10 @@ def _record_collected_runs(rt: _IterationLedger, window: _RecordingWindow) -> No
     for run in window.runs:
         iteration = window.iteration if run.iteration is None else run.iteration
         rt.context.log(_started_test_run_line(run, iteration))
-        if run.covered_by_action_row or rt.effective_dry_run:
+        # why: the iteration row is built from the last evidence read of the iteration, so it covers a run only
+        # why: when it carries that run's own mode and seconds; any other started run gets a row of its own.
+        covered = run.covered_by_action_row and _run_ledger_fields(run) == window.iteration_row_run
+        if covered or rt.effective_dry_run:
             continue
         record_review_action(rt.context, rt.exec_file, _additive_test_run_row(rt.review_target, iteration, run))
 
@@ -157,3 +161,8 @@ def _counts_measurement_once(context: FlowContext, measured: object) -> bool:
         counted.append((measured, window))
         return True
     return owner is window
+
+
+def _is_counted_measurement(context: FlowContext, measured: object) -> bool:
+    counted = getattr(context, _COUNTED_MEASUREMENTS_ATTR, None)
+    return isinstance(counted, list) and any(known is measured for known, _window in counted)

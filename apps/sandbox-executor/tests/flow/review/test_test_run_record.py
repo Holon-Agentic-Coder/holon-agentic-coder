@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import dataclasses
+import functools
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -9,12 +10,18 @@ from typing import Any
 import pytest
 from sandbox_executor.entrypoint.test_measurement import TestMeasurement
 from sandbox_executor.flow.context import FlowContext
+from sandbox_executor.flow.review import local_tests
 from sandbox_executor.flow.review.consolidated_verification import _ConsolidatedTreeVerdict
 from sandbox_executor.flow.review.head_test_evidence import _LocalTestOutcome
 from sandbox_executor.flow.review.loop_runtime import _build_iteration_action_record
 from sandbox_executor.flow.review.loop_state import _ReviewLoopState
 from sandbox_executor.flow.review.resolver import ResolverInput, _dispatch_review_resolver
-from sandbox_executor.flow.review.targeted_local_tests import _attach_test_run, _iteration_test_run
+from sandbox_executor.flow.review.targeted_local_tests import (
+    _attach_test_run,
+    _iteration_test_run,
+    _record_iteration_row,
+    _recording_gate_runs,
+)
 from sandbox_executor.flow.review.test_run_record import (
     _SOURCE_CONFLICT_VERIFICATION,
     _SOURCE_CONSOLIDATED_TREE,
@@ -40,10 +47,11 @@ ROW_KEYS = (
     "test_run_source test_mode test_seconds labels created_at"
 )
 FULL = {"test_mode": "full", "test_seconds": 4}
+PASSING_CI_REJECTION = [
+    {"id": "FIND-CI-001", "disposition": "rejected", "evidence": "tests/test_app.py::test_ok passed"}
+]
 
-
-def _pre_push(reported: dict[str, Any], iteration: int | None = None) -> _StartedTestRun | None:
-    return _started_test_run(_SOURCE_RESOLVER_PRE_PUSH, reported, iteration)
+_pre_push = functools.partial(_started_test_run, _SOURCE_RESOLVER_PRE_PUSH)
 
 
 def _runtime(tmp_path: Path, *, dry_run: bool = False) -> SimpleNamespace:
@@ -58,6 +66,17 @@ def _runtime(tmp_path: Path, *, dry_run: bool = False) -> SimpleNamespace:
 
 def _test_run_rows(rt: SimpleNamespace) -> list[dict[str, Any]]:
     return [row for row in read_merged_rows(rt.exec_file) if "test_run_source" in row]
+
+
+def _iteration_row(iteration: int, ci_status: dict[str, Any]) -> dict[str, Any]:
+    state = _ReviewLoopState(first_label=1, last_label=9, budget=9, iteration=iteration)
+    state.last_ci_status = ci_status
+    return _build_iteration_action_record(state, REVIEW_TARGET, "", f"ACT-REV-{iteration}", f"REV-{iteration}")
+
+
+def _recorded_runs(rt: SimpleNamespace) -> list[tuple[str, str, float, int]]:
+    rows = _test_run_rows(rt)
+    return [(r["test_run_source"], r["test_mode"], r["test_seconds"], r["review_iteration"]) for r in rows]
 
 
 def _test_run_logs(context: FlowContext) -> list[str]:
@@ -118,6 +137,7 @@ def test_run_covered_by_the_iteration_row_is_logged_once_and_writes_no_row_even_
     with _recording_test_runs(rt, 2):
         for _attach in range(2):
             _note_test_run(rt.context, _started_test_run(_SOURCE_TEST_GATE, gate_run, covered_by_action_row=True))
+        _record_iteration_row(rt, _iteration_row(2, gate_run))
 
     assert _test_run_rows(rt) == []
     assert _test_run_logs(rt.context) == [
@@ -274,12 +294,11 @@ def _attached(
 @pytest.mark.parametrize("mode", ["full", "targeted"])
 def test_gate_run_is_stored_in_the_iteration_row_and_logged_once_without_an_additive_row(tmp_path, mode):
     rt, cache = _runtime(tmp_path), _gate_cache(mode, 12.3456)
-    state = _ReviewLoopState(first_label=1, last_label=2, budget=2, iteration=1)
 
     with _recording_test_runs(rt, 1):
         _attached(rt.context, cache)
-        state.last_ci_status = _attached(rt.context, cache)
-    record = _build_iteration_action_record(state, REVIEW_TARGET, "", "ACT-REV-1", "REV-1")
+        record = _iteration_row(1, _attached(rt.context, cache))
+        _record_iteration_row(rt, record)
 
     position = list(record).index("review_convergence") + 1
     assert list(record.items())[position : position + 2] == [("test_mode", mode), ("test_seconds", 12.346)]
@@ -302,8 +321,48 @@ def test_later_iteration_that_rests_on_the_same_gate_run_counts_no_seconds_and_l
     assert len(_test_run_logs(rt.context)) == 1
 
 
-@pytest.mark.parametrize(("source", "seconds"), [("ci_head", 0.0), ("stage_3", 0.0), ("resolver_evidence", 61.0)])
-def test_only_a_run_the_gate_started_itself_costs_seconds(tmp_path, source, seconds):
+@pytest.mark.parametrize("mode", ["full", "targeted"])
+def test_gate_run_that_a_later_evidence_read_drops_from_the_iteration_row_gets_a_row_of_its_own(tmp_path, mode):
+    rt, cache = _runtime(tmp_path), _gate_cache(mode, 12.3456)
+
+    with _recording_test_runs(rt, 1):
+        _attached(rt.context, cache)
+        from_ci = _attached(rt.context, cache, "ci_head")
+        record = _iteration_row(1, from_ci)
+        _record_iteration_row(rt, record)
+
+    assert (from_ci["test_mode"], from_ci["test_seconds"]) == ("full", 0.0)
+    assert "test_mode" not in record
+    assert "test_seconds" not in record
+    assert _recorded_runs(rt) == [("test_gate", mode, 12.346, 1)]
+    assert _test_run_logs(rt.context) == [
+        f"[Review Loop] Test run: iteration 1, source test_gate, test_mode={mode}, test_seconds=12.346."
+    ]
+
+
+def test_gate_run_whose_iteration_row_did_not_reach_the_ledger_gets_a_row_of_its_own(tmp_path):
+    rt, cache = _runtime(tmp_path), _gate_cache("targeted", 2.5)
+
+    with _recording_test_runs(rt, 3):
+        malformed_row = {"action_id": "ACT-REV-3", **_iteration_test_run(_attached(rt.context, cache))}
+        _record_iteration_row(rt, malformed_row)
+
+    assert _recorded_runs(rt) == [("test_gate", "targeted", 2.5, 3)]
+
+
+def test_gate_run_of_an_iteration_that_ends_before_its_row_is_built_gets_a_row_of_its_own(tmp_path):
+    rt, cache = _runtime(tmp_path), _gate_cache("targeted", 2.5)
+
+    with pytest.raises(RuntimeError), _recording_test_runs(rt, 3):
+        _attached(rt.context, cache)
+        raise RuntimeError("iteration failed")
+
+    assert _recorded_runs(rt) == [("test_gate", "targeted", 2.5, 3)]
+    assert len(_test_run_logs(rt.context)) == 1
+
+
+@pytest.mark.parametrize("source", ["ci_head", "stage_3", "resolver_evidence"])
+def test_evidence_the_gate_did_not_measure_when_it_read_it_costs_no_seconds(tmp_path, source):
     rt, cache = _runtime(tmp_path), _gate_cache("full", 61.0)
 
     with _recording_test_runs(rt, 1):
@@ -311,8 +370,84 @@ def test_only_a_run_the_gate_started_itself_costs_seconds(tmp_path, source, seco
     with _recording_test_runs(rt, 2):
         later = _attached(rt.context, cache, source)
 
-    assert (first["test_seconds"], later["test_seconds"]) == (seconds, 0.0)
-    assert len(_test_run_logs(rt.context)) == (1 if seconds else 0)
+    assert (first["test_seconds"], later["test_seconds"]) == (0.0, 0.0)
+    assert _test_run_logs(rt.context) == []
+
+
+def _git_at(head: str) -> Any:
+    checked_out = SimpleNamespace(returncode=0, stdout=f"{head}\n")
+    return lambda *_args, **_kwargs: checked_out
+
+
+def _gated_runtime(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rate: float, exit_code: int) -> SimpleNamespace:
+    measurement = TestMeasurement(rate, 10, 0, 0, exit_code, None, "tail", seconds=42.5)
+    monkeypatch.setattr(local_tests, "run_measurement", lambda *_a, **_k: measurement)
+    monkeypatch.setattr(local_tests, "_review_failure_loop", lambda *_a: None)
+    monkeypatch.setattr(local_tests, "run_git", _git_at(HEAD))
+    rt = _runtime(tmp_path)
+    rt.test_gate = local_tests._ReviewTestGate(rt.context, str(tmp_path), pr_head=lambda _target: None)
+    return rt
+
+
+@pytest.mark.parametrize(
+    ("rate", "exit_code", "later_source"), [(1.0, 0, "resolver_evidence"), (0.5, 1, "review_local")]
+)
+def test_run_the_gate_starts_to_check_resolver_evidence_is_recorded_in_the_iteration_that_started_it(
+    tmp_path, monkeypatch, rate, exit_code, later_source
+):
+    rt = _gated_runtime(tmp_path, monkeypatch, rate, exit_code)
+    gate_run = ("test_gate", "full", 42.5, 1)
+
+    with _recording_gate_runs(rt, 1):
+        rt.test_gate.accept_resolver_evidence(HEAD, PASSING_CI_REJECTION)
+    recorded_without_a_later_iteration = _recorded_runs(rt)
+    rt.test_gate.advance_ledger_head(HEAD, "ledger-head")
+    monkeypatch.setattr(local_tests, "run_git", _git_at("ledger-head"))
+    later = {"source": "local_tests"}
+    with _recording_gate_runs(rt, 2):
+        rt.test_gate.evidence(later)
+        _record_iteration_row(rt, _iteration_row(2, later))
+
+    assert (recorded_without_a_later_iteration, _recorded_runs(rt)) == ([gate_run], [gate_run])
+    assert (later["test_source"], later["test_mode"], later["test_seconds"]) == (later_source, "full", 0.0)
+    assert _test_run_logs(rt.context) == [
+        "[Review Loop] Test run: iteration 1, source test_gate, test_mode=full, test_seconds=42.500."
+    ]
+
+
+def test_gate_run_the_iteration_row_carries_is_not_recorded_again_when_the_iteration_ends(tmp_path, monkeypatch):
+    rt = _gated_runtime(tmp_path, monkeypatch, 1.0, 0)
+    ci_status = {"source": "local_tests"}
+
+    with _recording_gate_runs(rt, 1):
+        rt.test_gate.evidence(ci_status)
+        _record_iteration_row(rt, _iteration_row(1, ci_status))
+        rt.test_gate.accept_resolver_evidence(HEAD, PASSING_CI_REJECTION)
+
+    assert _iteration_test_run(ci_status) == {"test_mode": "full", "test_seconds": 42.5}
+    assert _recorded_runs(rt) == []
+    assert len(_test_run_logs(rt.context)) == 1
+
+
+@pytest.mark.parametrize("stand_in", [None, SimpleNamespace(advance_ledger_head=print)])
+def test_window_of_a_gate_without_a_measurement_cache_still_records_the_noted_runs(tmp_path, stand_in):
+    rt = _runtime(tmp_path)
+    rt.test_gate = stand_in
+
+    with _recording_gate_runs(rt, 1):
+        _note_test_run(rt.context, _pre_push(FULL))
+
+    assert _recorded_runs(rt) == [("resolver_pre_push", "full", 4.0, 1)]
+
+
+def _script_resolver_result(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, test_run: dict[str, Any]) -> None:
+    def fake_dispatch(_ctx: FlowContext, _role: str, _args: list[str], *, result_file: str) -> int:
+        result = {RESOLVER_RESULT_MARKER: True, "dispositions": [], "head_sha": "new-head", "tests_passed": True}
+        Path(result_file).write_text(json.dumps({**result, **test_run}), encoding="utf-8")
+        return 0
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr("sandbox_executor.flow.review.resolver._dispatch_role", fake_dispatch)
 
 
 @pytest.mark.parametrize(
@@ -326,13 +461,7 @@ def test_only_a_run_the_gate_started_itself_costs_seconds(tmp_path, source, seco
 def test_resolver_pass_without_dispositions_leaves_one_row_and_one_line_for_its_pre_push_run(
     tmp_path, monkeypatch, test_run, recorded
 ):
-    def fake_dispatch(_ctx: FlowContext, _role: str, _args: list[str], *, result_file: str) -> int:
-        result = {RESOLVER_RESULT_MARKER: True, "dispositions": [], "head_sha": "new-head", "tests_passed": True}
-        Path(result_file).write_text(json.dumps({**result, **test_run}), encoding="utf-8")
-        return 0
-
-    monkeypatch.setenv("HOME", str(tmp_path))
-    monkeypatch.setattr("sandbox_executor.flow.review.resolver._dispatch_role", fake_dispatch)
+    _script_resolver_result(tmp_path, monkeypatch, test_run)
     monkeypatch.setattr("sandbox_executor.flow.review.resolver._push_resolver_head", lambda *_a: (True, None))
     rt, target = _runtime(tmp_path), ReviewTarget(raw="feature", head_branch="feature", head_sha="old-head")
 
@@ -340,8 +469,21 @@ def test_resolver_pass_without_dispositions_leaves_one_row_and_one_line_for_its_
         outcome = _dispatch_review_resolver(rt.context, target, 2, ResolverInput(findings=[]))
 
     assert (outcome.error, outcome.dispositions) == (None, ())
-    rows = [
-        (r["test_run_source"], r["test_mode"], r["test_seconds"], r["review_iteration"]) for r in _test_run_rows(rt)
-    ]
-    assert rows == recorded
+    assert _recorded_runs(rt) == recorded
     assert len(_test_run_logs(rt.context)) == len(recorded)
+
+
+def test_resolver_pass_that_fails_after_its_result_was_read_still_records_its_pre_push_run(tmp_path, monkeypatch):
+    def failing_push(*_args: Any) -> tuple[bool, str | None]:
+        raise OSError("push failed")
+
+    _script_resolver_result(tmp_path, monkeypatch, {"test_mode": "full", "test_seconds": 90.5})
+    monkeypatch.setattr("sandbox_executor.flow.review.resolver._push_resolver_head", failing_push)
+    rt, target = _runtime(tmp_path), ReviewTarget(raw="feature", head_branch="feature", head_sha="old-head")
+
+    with _recording_test_runs(rt, 2):
+        outcome = _dispatch_review_resolver(rt.context, target, 2, ResolverInput(findings=[]))
+
+    assert "push failed" in (outcome.error or "")
+    assert _recorded_runs(rt) == [("resolver_pre_push", "full", 90.5, 2)]
+    assert len(_test_run_logs(rt.context)) == 1

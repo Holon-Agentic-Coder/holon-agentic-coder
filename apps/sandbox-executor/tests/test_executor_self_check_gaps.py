@@ -689,7 +689,7 @@ def test_case_failing_at_the_plan_tip_under_a_rootdir_relative_id_is_not_changed
     assert verdicts == plan_tip_check.PlanTipVerdicts((REFUSES_CASE,))
 
 
-def test_one_by_one_plan_tip_runs_stop_at_the_deadline_and_leave_the_rest_uncomparable(
+def test_one_by_one_plan_tip_runs_stop_at_the_deadline_and_leave_the_rest_stopped(
     plan_tip_run: PlanTipRunFake,
 ) -> None:
     plan_tip_run.result = NOT_FOUND_AT_PLAN_TIP
@@ -699,8 +699,18 @@ def test_one_by_one_plan_tip_runs_stop_at_the_deadline_and_leave_the_rest_uncomp
 
     verdicts = comparison.changed_against_plan_tip((ACCEPTS_CASE, NEW_CASE, REFUSES_CASE))
 
-    assert verdicts == plan_tip_check.PlanTipVerdicts((ACCEPTS_CASE,), (NEW_CASE, REFUSES_CASE))
+    assert verdicts == plan_tip_check.PlanTipVerdicts((ACCEPTS_CASE,), stopped=(NEW_CASE, REFUSES_CASE))
     assert plan_tip_run.received_ids == [(ACCEPTS_CASE, NEW_CASE, REFUSES_CASE), (ACCEPTS_CASE,)]
+
+
+def test_case_stopped_by_the_budget_is_listed_with_the_budget_reason(plan_tip_run: PlanTipRunFake) -> None:
+    plan_tip_run.result = NOT_FOUND_AT_PLAN_TIP
+    comparison = plan_tip_check.PlanTipComparison("/worktree", "a" * 40, SessionFake(), 1100.0, lambda: 1100.0)
+    failures = base_tests._HeadFailures(IMPORTER_FILE, still_failing=(NEW_CASE,))
+
+    report = failures.listed(comparison)
+
+    assert report == base_tests.BaseVerdictReport(uncomparable_test_cases=((NEW_CASE, base_tests.STOPPED_BY_BUDGET),))
 
 
 def test_collected_ids_keep_the_run_file_ids_rebased_onto_the_run_path(tmp_path: Path) -> None:

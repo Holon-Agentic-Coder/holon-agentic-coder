@@ -33,6 +33,7 @@ _CUT_ID_REMAINDER = re.compile(r"\s+-\s")
 class PlanTipVerdicts:
     changed: tuple[str, ...] = ()
     uncomparable: tuple[str, ...] = ()
+    stopped: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -172,7 +173,7 @@ def compared_one_by_one(
     for index, case in enumerate(original_ids):
         if out_of_time():
             # why: each run extracts a whole plan tip snapshot first, so the budget is checked before it starts.
-            return PlanTipVerdicts(tuple(changed), (*uncomparable, *original_ids[index:]))
+            return PlanTipVerdicts(tuple(changed), tuple(uncomparable), original_ids[index:])
         result = plan_tip_run((case,))
         if result.ran and absent_at_plan_tip(result):
             uncomparable.append(case)

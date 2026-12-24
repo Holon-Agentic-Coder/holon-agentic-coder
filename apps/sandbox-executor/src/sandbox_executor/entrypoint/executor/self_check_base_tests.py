@@ -170,6 +170,7 @@ class _HeadFailures:
         uncomparable = (
             *((_original_id(case, self.test_file), ID_NOT_RESOLVED) for case in self.unresolved),
             *((case, ABSENT_AT_PLAN_TIP) for case in verdicts.uncomparable),
+            *((case, STOPPED_BY_BUDGET) for case in verdicts.stopped),
         )
         changed = verdicts.changed
         if self.unparsed_exit_code is not None:

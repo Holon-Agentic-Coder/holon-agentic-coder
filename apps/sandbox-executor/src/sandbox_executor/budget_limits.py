@@ -1,5 +1,7 @@
 from collections.abc import Mapping, Sequence
 
+from sandbox_executor.runner_dispatch_tables import LONG_THINKING_AGENT_IDS
+
 UNLIMITED = "unlimited"
 _SECONDS_PER_MINUTE = 60.0
 _WHOLE_MINUTE_TOLERANCE = 1e-9
@@ -8,7 +10,6 @@ LONG_THINKING_STALL_SECONDS = 300.0
 MODEL_STALL_SECONDS: tuple[tuple[str, float], ...] = (("claude-fable", 600.0),)
 _REASONING_OFF_VALUES = frozenset({"off", "false", "0", "no", "none", "disabled"})
 _LONG_THINKING_EFFORTS = frozenset({"high", "xhigh", "max"})
-_LONG_THINKING_AGENTS = frozenset({"antigravity", "antigravity-agent", "codex", "codex-agent"})
 _LONG_THINKING_MODEL_TOKENS = (
     "gemini-4-neon",
     "gemini-4-carbon",
@@ -45,7 +46,7 @@ def is_long_thinking_env(env: Mapping[str, str]) -> bool:
     if effort in _LONG_THINKING_EFFORTS:
         return True
     if any(
-        str(env.get(key, "")).strip().casefold() in _LONG_THINKING_AGENTS for key in ("HOLON_AGENT", "HOLON_AGENT_ID")
+        str(env.get(key, "")).strip().casefold() in LONG_THINKING_AGENT_IDS for key in ("HOLON_AGENT", "HOLON_AGENT_ID")
     ):
         return True
     model = str(env.get("HOLON_MODEL", "")).strip().casefold()

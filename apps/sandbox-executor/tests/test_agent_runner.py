@@ -295,7 +295,7 @@ def test_real_images_have_binaries(agent_id: str) -> None:
     if not docker_image_available(image_name):
         pytest.skip(f"Docker image '{image_name}' is not built in this environment.")
 
-    cmd = ["docker", "run", "--rm", image_name, runner.binary_name, "--help"]
+    cmd = ["docker", "run", "--pull=never", "--rm", image_name, runner.binary_name, "--help"]
     try:
         result = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
         assert result.returncode != COMMAND_NOT_FOUND_EXIT, (
@@ -326,7 +326,7 @@ def test_real_images_get_version(agent_id: str) -> None:
         f"version = get_runner('{agent_id}').get_version(); "
         f"print(version)"
     )
-    cmd = ["docker", "run", "--rm", image_name, "python3", "-c", code]
+    cmd = ["docker", "run", "--pull=never", "--rm", image_name, "python3", "-c", code]
     try:
         result = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
         assert result.returncode == 0, (

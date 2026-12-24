@@ -1,0 +1,234 @@
+from __future__ import annotations
+
+import json
+import shutil
+import stat
+import subprocess
+import sys
+import tarfile
+import zipfile
+from dataclasses import dataclass
+from pathlib import Path
+
+import pytest
+from sandbox_executor.image_build_commit import IMAGE_BUILD_COMMIT_STAMP, UNKNOWN_SOURCE_COMMIT
+from sandbox_executor.image_build_context import assemble_image_build_context
+
+from tests.test_image_build_context import (
+    REAL_APP_DIR,
+    UNTRACKED,
+    assert_build_references_resolve,
+    assert_dispatcher_executable,
+    assert_holds_no_excluded_files,
+)
+
+BUILD_TIMEOUT_SECONDS = 120
+INSTALLER_COMMIT = "d" * 40
+PACKAGED_INPUTS = (
+    "sandbox_executor/image_build_inputs/Dockerfile",
+    "sandbox_executor/image_build_inputs/docker-bake.hcl",
+    "sandbox_executor/image_build_inputs/entrypoint/role_dispatcher.sh",
+)
+WHEEL_STAMP = f"sandbox_executor/{IMAGE_BUILD_COMMIT_STAMP}"
+SDIST_MEMBERS = ("Dockerfile", "docker-bake.hcl", "entrypoint/role_dispatcher.sh", "hatch_build.py")
+BUILD_PROGRAM = """
+import os, sys
+import hatchling.build as backend
+project_dir, hook_name, out_dir = sys.argv[1:4]
+os.chdir(project_dir)
+print(getattr(backend, hook_name)(out_dir))
+"""
+ASSEMBLE_PROGRAM = """
+import json, sys
+from pathlib import Path
+site_dir, destination = sys.argv[1:3]
+sys.path.insert(0, site_dir)
+import sandbox_executor.image_build_context as image_build_context
+assert Path(image_build_context.__file__).resolve().is_relative_to(Path(site_dir).resolve())
+context = image_build_context.assemble_image_build_context(Path(destination))
+print(json.dumps({"directory": str(context.directory), "digest": context.digest, "commit": context.source_commit}))
+"""
+
+
+@dataclass(frozen=True)
+class InstalledContext:
+    directory: Path
+    digest: str
+    commit: str
+
+
+@dataclass(frozen=True)
+class GitArtifacts:
+    sdist: Path
+    wheel_from_sdist: Path
+
+
+def _source_tree_snapshot(project_dir: Path) -> dict[str, int]:
+    return {
+        path.relative_to(project_dir).as_posix(): path.stat().st_mtime_ns
+        for path in project_dir.rglob("*")
+        if ".git" not in path.relative_to(project_dir).parts
+    }
+
+
+def _build(project_dir: Path, hook_name: str, out_dir: Path) -> Path:
+    before = _source_tree_snapshot(project_dir)
+    completed = subprocess.run(
+        [sys.executable, "-I", "-B", "-c", BUILD_PROGRAM, str(project_dir), hook_name, str(out_dir)],
+        cwd=project_dir,
+        check=True,
+        timeout=BUILD_TIMEOUT_SECONDS,
+        capture_output=True,
+        text=True,
+    )
+    assert _source_tree_snapshot(project_dir) == before
+    return out_dir / completed.stdout.strip().splitlines()[-1]
+
+
+def _install(wheel: Path, site_dir: Path, direct_url: dict[str, object] | None = None) -> Path:
+    with zipfile.ZipFile(wheel) as archive:
+        archive.extractall(site_dir)
+    if direct_url is not None:
+        dist_info = next(site_dir.glob("holon-*.dist-info"))
+        (dist_info / "direct_url.json").write_text(json.dumps(direct_url), encoding="utf-8")
+    return site_dir
+
+
+def _assemble_installed(site_dir: Path, work_dir: Path) -> InstalledContext:
+    completed = subprocess.run(
+        [sys.executable, "-I", "-S", "-B", "-c", ASSEMBLE_PROGRAM, str(site_dir), str(work_dir / "context")],
+        cwd=work_dir,
+        check=True,
+        timeout=BUILD_TIMEOUT_SECONDS,
+        capture_output=True,
+        text=True,
+    )
+    reported = json.loads(completed.stdout)
+    return InstalledContext(Path(reported["directory"]), reported["digest"], reported["commit"])
+
+
+def _wheel_members(wheel: Path) -> set[str]:
+    with zipfile.ZipFile(wheel) as archive:
+        return set(archive.namelist())
+
+
+def _copy_project(source: Path, destination: Path) -> Path:
+    shutil.copytree(source, destination)
+    return destination
+
+
+@pytest.fixture(scope="module")
+def source_copy(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    ignored = shutil.ignore_patterns(
+        "__pycache__", "tests", "docs", ".*", "*.egg-info", "build", "dist", "uv.lock", "build_all_images.sh"
+    )
+    destination = tmp_path_factory.mktemp("image-build-source") / "sandbox-executor"
+    shutil.copytree(REAL_APP_DIR, destination, ignore=ignored)
+    return destination
+
+
+@pytest.fixture(scope="module")
+def checkout_digest(source_copy: Path, tmp_path_factory: pytest.TempPathFactory) -> str:
+    destination = tmp_path_factory.mktemp("checkout-context") / "context"
+    return assemble_image_build_context(destination, source_copy / "src/sandbox_executor", UNTRACKED).digest
+
+
+@pytest.fixture(scope="module")
+def git_project(source_copy: Path, tmp_path_factory: pytest.TempPathFactory, hermetic_git_config: str) -> Path:
+    project_dir = _copy_project(source_copy, tmp_path_factory.mktemp("git-project") / "sandbox-executor")
+    for git_args in (["init", "-q"], ["add", "-A"], ["commit", "-q", "-m", "image build inputs"]):
+        subprocess.run(["git", *git_args], cwd=project_dir, check=True, capture_output=True, timeout=30)
+    return project_dir
+
+
+@pytest.fixture(scope="module")
+def head_commit(git_project: Path) -> str:
+    completed = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=git_project, check=True, capture_output=True, text=True, timeout=30
+    )
+    return completed.stdout.strip()
+
+
+@pytest.fixture(scope="module")
+def git_artifacts(git_project: Path, tmp_path_factory: pytest.TempPathFactory) -> GitArtifacts:
+    sdist = _build(git_project, "build_sdist", tmp_path_factory.mktemp("git-sdist"))
+    unpacked = tmp_path_factory.mktemp("unpacked-sdist")
+    with tarfile.open(sdist) as archive:
+        archive.extractall(unpacked, filter="data")
+    wheel = _build(next(unpacked.iterdir()), "build_wheel", tmp_path_factory.mktemp("wheel-from-sdist"))
+    return GitArtifacts(sdist=sdist, wheel_from_sdist=wheel)
+
+
+@pytest.fixture(scope="module")
+def git_installed(git_artifacts: GitArtifacts, tmp_path_factory: pytest.TempPathFactory) -> InstalledContext:
+    work_dir = tmp_path_factory.mktemp("git-install")
+    return _assemble_installed(_install(git_artifacts.wheel_from_sdist, work_dir / "site"), work_dir)
+
+
+@pytest.fixture(scope="module")
+def plain_wheel(source_copy: Path, tmp_path_factory: pytest.TempPathFactory) -> Path:
+    wheel = _build(source_copy, "build_wheel", tmp_path_factory.mktemp("plain-wheel"))
+    assert WHEEL_STAMP not in _wheel_members(wheel)
+    return wheel
+
+
+def test_sdist_carries_the_stamp_and_the_build_inputs(git_artifacts: GitArtifacts, head_commit: str) -> None:
+    with tarfile.open(git_artifacts.sdist) as archive:
+        root = archive.getnames()[0].split("/")[0]
+        names = set(archive.getnames())
+        stamp = archive.extractfile(f"{root}/src/sandbox_executor/{IMAGE_BUILD_COMMIT_STAMP}")
+        assert stamp is not None
+        assert stamp.read().decode("utf-8").strip() == head_commit
+    assert {f"{root}/{member}" for member in SDIST_MEMBERS} <= names
+
+
+def test_wheel_from_the_sdist_carries_the_inputs_and_one_stamp(git_artifacts: GitArtifacts) -> None:
+    with zipfile.ZipFile(git_artifacts.wheel_from_sdist) as archive:
+        names = archive.namelist()
+    assert set(PACKAGED_INPUTS) <= set(names)
+    assert names.count(WHEEL_STAMP) == 1
+
+
+def test_installed_wheel_assembles_a_complete_context_with_its_commit(
+    git_installed: InstalledContext, head_commit: str, checkout_digest: str
+) -> None:
+    assert git_installed.commit == head_commit
+    assert_dispatcher_executable(git_installed.directory)
+    assert_build_references_resolve(git_installed.directory)
+    assert_holds_no_excluded_files(git_installed.directory)
+    assert git_installed.digest == checkout_digest
+
+
+def test_wheel_without_a_known_commit_reports_unknown_with_the_same_digest(
+    plain_wheel: Path, tmp_path: Path, checkout_digest: str
+) -> None:
+    site_dir = _install(plain_wheel, tmp_path / "site")
+    assert not (site_dir / PACKAGED_INPUTS[2]).stat().st_mode & stat.S_IXUSR
+    installed = _assemble_installed(site_dir, tmp_path)
+    assert installed.commit == UNKNOWN_SOURCE_COMMIT
+    assert installed.digest == checkout_digest
+    assert_dispatcher_executable(installed.directory)
+
+
+def test_installer_vcs_metadata_supplies_the_commit(plain_wheel: Path, tmp_path: Path) -> None:
+    direct_url = {"url": "https://example.invalid/holon.git", "vcs_info": {"vcs": "git", "commit_id": INSTALLER_COMMIT}}
+    installed = _assemble_installed(_install(plain_wheel, tmp_path / "site", direct_url), tmp_path)
+    assert installed.commit == INSTALLER_COMMIT
+
+
+def test_changed_dockerfile_changes_the_installed_digest(
+    source_copy: Path, tmp_path: Path, checkout_digest: str
+) -> None:
+    project_dir = _copy_project(source_copy, tmp_path / "changed-project")
+    dockerfile = project_dir / "Dockerfile"
+    dockerfile.write_bytes(dockerfile.read_bytes() + b"\n")
+    wheel = _build(project_dir, "build_wheel", tmp_path / "wheel")
+    installed = _assemble_installed(_install(wheel, tmp_path / "site"), tmp_path)
+    assert installed.digest != checkout_digest
+
+
+def test_editable_wheel_holds_no_stamp_and_no_input_copies(git_project: Path, tmp_path: Path) -> None:
+    members = _wheel_members(_build(git_project, "build_editable", tmp_path))
+    assert WHEEL_STAMP not in members
+    assert not set(PACKAGED_INPUTS) & members
+    assert any(member.endswith(".pth") for member in members)

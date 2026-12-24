@@ -194,6 +194,7 @@ class TestReviewMergeabilityGuards:
         with patch_lookup_sites(
             "sandbox_executor.flow.git_refs.run_git",
             "sandbox_executor.flow.github.pr.run_git",
+            "sandbox_executor.git_ref_helpers.run_git",
             "sandbox_executor.flow.host_remote.run_git",
             "sandbox_executor.flow.stage_conflicts.run_git",
         ) as mock_git:
@@ -228,6 +229,10 @@ class TestReviewMergeabilityGuards:
         monkeypatch.setattr("sandbox_executor.flow.github.adapter.shutil.which", lambda *a, **k: "/usr/bin/gh")
         monkeypatch.setattr(
             "sandbox_executor.flow.git_refs.run_git",
+            lambda *a, **k: SimpleNamespace(returncode=0, stdout="", stderr=""),
+        )
+        monkeypatch.setattr(
+            "sandbox_executor.git_ref_helpers.run_git",
             lambda *a, **k: SimpleNamespace(returncode=0, stdout="", stderr=""),
         )
         monkeypatch.setattr("sandbox_executor.flow.github.adapter.subprocess.run", subproc_recorder)

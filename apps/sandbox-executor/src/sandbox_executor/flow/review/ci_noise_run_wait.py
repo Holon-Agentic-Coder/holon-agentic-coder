@@ -10,6 +10,7 @@ from sandbox_executor.flow.github.ci_policy import _is_pending
 from sandbox_executor.flow.github.ci_wait import _initial_poll_interval
 from sandbox_executor.flow.review.ci_failure_routing import _failed_runs_from_status
 from sandbox_executor.flow.review.ci_inspection import CiInspection, CiInspectionInputs, inspect_ci
+from sandbox_executor.flow.review.ci_wait_exclusion import _excluded_iteration_ci_wait
 
 
 def _cancelled_run_ids(ci_status: Mapping[str, Any]) -> list[str]:
@@ -37,21 +38,18 @@ def _poll_until_runs_end(
     inputs: CiInspectionInputs, run_ids: Sequence[str], ci_status: dict[str, Any]
 ) -> dict[str, Any]:
     policy = inputs.ci_policy
-    start = policy.clock()
-    deadline = start + max(0.0, policy.budget_seconds)
-    interval = _initial_poll_interval(policy)
-    while _jobs_still_running(ci_status, run_ids):
-        remaining = deadline - policy.clock()
-        if remaining <= 0:
-            break
-        policy.sleep(min(interval, remaining))
-        interval = min(interval * 2, policy.ceiling)
-        probed = inputs.probe_ci()
-        if _reports_every_run(probed, run_ids):
-            ci_status = probed
-    if inputs.iteration_timer is not None:
-        # why: the CI wait has its own budget, so it is not charged to the iteration
-        inputs.iteration_timer.credit(max(0.0, policy.clock() - start))
+    with _excluded_iteration_ci_wait(inputs.iteration_timer, policy.clock) as start:
+        deadline = start + max(0.0, policy.budget_seconds)
+        interval = _initial_poll_interval(policy)
+        while _jobs_still_running(ci_status, run_ids):
+            remaining = deadline - policy.clock()
+            if remaining <= 0:
+                break
+            policy.sleep(min(interval, remaining))
+            interval = min(interval * 2, policy.ceiling)
+            probed = inputs.probe_ci()
+            if _reports_every_run(probed, run_ids):
+                ci_status = probed
     return ci_status
 
 

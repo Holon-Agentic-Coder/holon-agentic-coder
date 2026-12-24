@@ -1,6 +1,7 @@
 import argparse
 import json
 import subprocess
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -9,6 +10,7 @@ from sandbox_executor.entrypoint import review_loop as review_loop_ep
 from sandbox_executor.entrypoint import review_loop_resolver
 from sandbox_executor.entrypoint.review_loop import _run_resolver_mode
 from sandbox_executor.entrypoint.review_loop_resolver import _run_resolver_agent
+from sandbox_executor.entrypoint.test_run_entries import RESOLVER_PRE_PUSH_RUNS
 from sandbox_executor.turns import TurnResult
 
 from tests.flow.github.fake_github import checks_for
@@ -23,6 +25,14 @@ from tests.test_review_loop import (
     _real_git,
     _seed_local_remote,
 )
+
+
+@pytest.fixture(autouse=True)
+def _no_leaked_pre_push_runs() -> Iterator[None]:
+    RESOLVER_PRE_PUSH_RUNS.clear()
+    yield
+    RESOLVER_PRE_PUSH_RUNS.clear()
+
 
 pytestmark = pytest.mark.usefixtures("sandboxed_clean_reviewers")
 

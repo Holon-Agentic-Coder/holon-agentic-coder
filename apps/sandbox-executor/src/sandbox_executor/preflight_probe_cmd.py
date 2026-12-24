@@ -20,6 +20,7 @@ def _new_probe_container_name() -> str:
 
 
 def _collect_forwarded_holon_env(agent_id: str) -> dict[str, str]:
+    from sandbox_executor import agent_capabilities
     from sandbox_executor.agent_runner import RETIRED_ENV_VARS
     from sandbox_executor.config_env import RESOLVED_MARKER
 
@@ -31,7 +32,7 @@ def _collect_forwarded_holon_env(agent_id: str) -> dict[str, str]:
         and key not in RETIRED_ENV_VARS
         and key not in HOST_ONLY_KEYS
     }
-    pin_claude_credential(forwarded, agent_id)
+    pin_claude_credential(forwarded, agent_capabilities.credential_kind(agent_id))
     forwarded["HOLON_AGENT_ID"] = agent_id
     forwarded[RESOLVED_MARKER] = "1"
     forwarded[SKIP_ENV_VAR] = "1"
@@ -70,10 +71,10 @@ def build_probe_docker_cmd(
     agent: str, model: str, image: str, container_name: str, session_mounts: list[str]
 ) -> tuple[list[str], dict[str, str]]:
     from sandbox_executor.agent_runner import runners
-    from sandbox_executor.launcher import mounts, proxy_paths
+    from sandbox_executor.launcher import image_presence, mounts, proxy_paths
 
     agent_id = normalise_agent_id(agent)
-    cmd = ["docker", "run", "--rm", "-i", "--name", container_name]
+    cmd = ["docker", "run", image_presence.NEVER_PULL_OPTION, "--rm", "-i", "--name", container_name]
     env = _collect_forwarded_holon_env(agent_id)
     secret_env = _append_docker_env_args(cmd, env)
     cmd.extend(proxy_paths._gateway_host_args())

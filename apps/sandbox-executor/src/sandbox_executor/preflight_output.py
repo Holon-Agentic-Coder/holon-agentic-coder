@@ -3,6 +3,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from sandbox_executor.preflight_filesystem_denied import filesystem_denied_hint
 from sandbox_executor.preflight_model_error import is_model_error
 from sandbox_executor.preflight_result import PreflightResult, PreflightStatus
 
@@ -28,6 +29,10 @@ HINTS: dict[PreflightStatus, str] = {
     PreflightStatus.EXPIRED_KEY: (
         "The provider rejected the credential as invalid or expired. Renew HOLON_AGENT_KEY or re-authorise the "
         "mounted session."
+    ),
+    PreflightStatus.IMAGE_MISSING: (
+        "The runner image is missing locally and Holon never pulls it from a registry. Build it in a Holon checkout "
+        "with make build-images."
     ),
     PreflightStatus.UNKNOWN: (
         "The probe failed for an unrecognised reason; check the output below. Check that the model name is valid "
@@ -71,7 +76,11 @@ _PATTERNS: tuple[tuple[PreflightStatus, re.Pattern[str]], ...] = (
 
 
 def classify_probe_output(exit_code: int | None, output: str) -> PreflightStatus:
+    from sandbox_executor.launcher import image_presence
+
     text = output or ""
+    if image_presence.engine_refused_missing_image(exit_code, text):
+        return PreflightStatus.IMAGE_MISSING
     if exit_code == 0 and _EXPECTED_REPLY_RE.search(text):
         return PreflightStatus.OK
     for status, pattern in _PATTERNS:
@@ -80,6 +89,16 @@ def classify_probe_output(exit_code: int | None, output: str) -> PreflightStatus
     if exit_code == 0 and text.strip():
         return PreflightStatus.OK
     return PreflightStatus.UNKNOWN
+
+
+def probe_failure_hint(status: PreflightStatus, output: str, image: str) -> str | None:
+    if status is PreflightStatus.IMAGE_MISSING:
+        from sandbox_executor.launcher import image_presence
+
+        return image_presence.missing_image_message(image)
+    if status is PreflightStatus.UNKNOWN:
+        return filesystem_denied_hint(output)
+    return None
 
 
 def matching_statuses(text: str) -> set[PreflightStatus]:

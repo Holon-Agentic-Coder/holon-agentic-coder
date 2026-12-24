@@ -92,3 +92,43 @@ def test_starts_total_resets_the_excluded_total_for_a_new_stage_run() -> None:
         _outside_stage_budget(context, "deferred head", waiting(clock, 10.0), starts_total=True)
 
     assert vars(context).get(_EXCLUDED_TOTAL_KEY, 0.0) == 10.0
+
+
+def test_a_rate_limit_wait_inside_the_ci_wait_is_credited_once_and_not_reported_as_ci_wait() -> None:
+    clock = FakeClock()
+    timer = StageTimer("calibrate", 600.0, clock=clock)
+    context: Any = RecordingContext()
+
+    def wait_with_a_rate_limit_wait_inside() -> None:
+        clock.advance(100.0)
+        with timer.crediting_rate_limit_wait():
+            clock.advance(300.0)
+        clock.advance(200.0)
+
+    with active_stage_timer(timer):
+        clock.advance(30.0)
+        _outside_stage_budget(context, "final head", wait_with_a_rate_limit_wait_inside, starts_total=True)
+        clock.advance(10.0)
+
+    assert timer.elapsed() == 40.0
+    assert timer.rate_limit_wait_seconds == 300.0
+    assert vars(context).get(_EXCLUDED_TOTAL_KEY, 0.0) == 300.0
+    assert context.lines == ["Stage 5 budget excludes 300.0s of external CI wait (final head)."]
+
+
+def test_a_wait_ending_after_stop_is_credited_only_up_to_the_stop() -> None:
+    clock = FakeClock()
+    timer = StageTimer("calibrate", 600.0, clock=clock)
+    context: Any = RecordingContext()
+
+    def wait_across_the_stop() -> None:
+        clock.advance(50.0)
+        timer.stop()
+        clock.advance(400.0)
+
+    with active_stage_timer(timer):
+        clock.advance(20.0)
+        _outside_stage_budget(context, "deferred head", wait_across_the_stop, starts_total=True)
+
+    assert timer.elapsed() == 20.0
+    assert vars(context).get(_EXCLUDED_TOTAL_KEY, 0.0) == 50.0

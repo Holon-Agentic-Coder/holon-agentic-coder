@@ -11,12 +11,12 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from sandbox_executor.runner_dispatch_tables import RECOGNISED_RUNNER_COMMANDS
 from sandbox_executor.turn_streams import recorded_command
 
 NOT_MEASURED, DEFAULT_LOG_RELPATH = "not_measured", Path(".holon") / "observability" / "turns.jsonl"
 TOOL_KINDS, TEST_SCOPES = ("read", "search", "edit", "shell", "test_run"), ("targeted", "full_suite")
 _BUCKETS = ("model_wait", "read", "search", "edit", "shell", "test_run", "idle")
-_RUNNERS = frozenset({"claude", "codex", "agy", "gemini", "opencode", "aider", "cursor", "antigravity"})
 _READ_TOOLS = frozenset({"read", "read_file", "view_file", "cat", "head", "tail", "open_file"})
 _SEARCH_TOOLS = frozenset({"grep", "glob", "find", "search", "ripgrep", "rg", "list_dir", "grep_search"})
 _EDIT_TOOLS = frozenset({"edit", "write", "edit_file", "write_file", "apply_patch", "patch", "file_change"})
@@ -141,7 +141,7 @@ def _parse_jsonl(lines: Iterable[str]) -> list[dict[str, Any]]:
 
 def _infer_from_cmd(cmd: Sequence[str] | None, runner: str, model: str) -> tuple[str, str]:
     for idx, tok in enumerate(tokens := list(cmd or ())):
-        if runner == NOT_MEASURED and (base := os.path.basename(tok).lower()) in _RUNNERS:
+        if runner == NOT_MEASURED and (base := os.path.basename(tok).lower()) in RECOGNISED_RUNNER_COMMANDS:
             runner = base
         if model == NOT_MEASURED and tok in {"--model", "-m"} and idx + 1 < len(tokens):
             model = tokens[idx + 1]

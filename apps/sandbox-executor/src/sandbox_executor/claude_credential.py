@@ -5,7 +5,7 @@ import stat
 import sys
 from collections.abc import Mapping, MutableMapping
 
-from sandbox_executor import claude_keychain, local_llm
+from sandbox_executor import claude_keychain
 
 OAUTH_TOKEN_ENV = "CLAUDE_CODE_OAUTH_TOKEN"
 API_KEY_ENV = "ANTHROPIC_API_KEY"
@@ -14,6 +14,8 @@ CLAUDE_CREDENTIAL_ENV_NAMES: tuple[str, ...] = (OAUTH_TOKEN_ENV, API_KEY_ENV)
 # why: CLAUDE_CODE_OAUTH_TOKEN, so exactly one copy of the credential is forwarded
 HOLON_OAUTH_TOKEN_ENV = "HOLON_AGENT_OAUTH_TOKEN"
 OAUTH_TOKEN_PREFIX = "sk-ant-oat"
+# why: must equal the claude runner spec's credential kind; callers pass the kind in as the runner specs import this.
+CLAUDE_CREDENTIAL_KIND = "claude"
 
 _GROUP_OR_OTHER_MODE_MASK = 0o077
 _WARNED_FORMAT: set[str] = set()
@@ -89,8 +91,8 @@ def _warn_if_not_oauth(value: str) -> None:
     )
 
 
-def pin_claude_credential(env_to_forward: MutableMapping[str, str], agent_id: str) -> None:
-    if local_llm.normalize_agent_id(agent_id) != "claude":
+def pin_claude_credential(env_to_forward: MutableMapping[str, str], credential_kind: str) -> None:
+    if credential_kind != CLAUDE_CREDENTIAL_KIND:
         env_to_forward.pop(HOLON_OAUTH_TOKEN_ENV, None)
         return
     env_to_forward.pop("HOLON_AGENT_KEY", None)

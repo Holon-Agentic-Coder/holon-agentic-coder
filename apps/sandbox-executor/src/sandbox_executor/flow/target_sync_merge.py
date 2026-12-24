@@ -59,6 +59,9 @@ def _resolve(request: SyncRequest, probe: TargetProbe, result: SyncResult) -> Sy
         resolver_tier=code.tier,
         attempts=code.attempts,
         test_result=code.test_result,
+        test_mode=code.test_mode,
+        test_seconds=code.test_seconds,
+        test_runs=code.test_runs,
     )
     if not code.resolved:
         return replace(result, status="blocked", error=f"code conflicts unresolved: {', '.join(outcome.code_paths)}")

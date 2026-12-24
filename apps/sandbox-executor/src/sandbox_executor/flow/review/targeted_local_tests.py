@@ -17,6 +17,7 @@ from sandbox_executor.flow.review.test_run_record import (
     _counts_measurement_once,
     _is_counted_measurement,
     _IterationLedger,
+    _note_reported_test_runs,
     _note_test_run,
     _open_window,
     _recording_test_runs,
@@ -24,6 +25,7 @@ from sandbox_executor.flow.review.test_run_record import (
     _started_test_run,
 )
 from sandbox_executor.flow.test_evidence import _TEST_MODES, _recorded_test_mode, _recorded_test_seconds
+from sandbox_executor.resolver_result import TEST_RUNS_KEY
 
 _TARGETED, _FULL = _TEST_MODES
 
@@ -102,9 +104,18 @@ def _record_iteration_row(rt: _IterationLedger, row: dict[str, Any]) -> None:
         window.iteration_row_run = {key: row[key] for key in ("test_mode", "test_seconds") if key in row}
 
 
+def _note_gate_rerun_entries(context: FlowContext, loop_outcomes: object) -> None:
+    for outcome in list(loop_outcomes.values()) if isinstance(loop_outcomes, dict) else []:
+        # why: the first window that sees a failure loop's outcome owns its re-runs; a cached head adds nothing later.
+        if _counts_measurement_once(context, outcome):
+            _note_reported_test_runs(context, _SOURCE_TEST_GATE, {TEST_RUNS_KEY: getattr(outcome, "test_runs", None)})
+
+
 def _note_unread_gate_runs(context: FlowContext, test_gate: object) -> None:
+    tester = getattr(test_gate, "_tester", None)
+    _note_gate_rerun_entries(context, getattr(tester, "loop_outcomes", None))
     # why: a stand-in gate without a measurement cache started no run, so there is nothing to look through.
-    cache = getattr(getattr(test_gate, "_tester", None), "_cache", None)
+    cache = getattr(tester, "_cache", None)
     for measured in list(cache.values()) if isinstance(cache, dict) else []:
         # why: the gate measures a head itself before it accepts the resolver's evidence for it; no evidence read
         # why: counts that run when its check fails or no iteration follows, so the iteration in which it started

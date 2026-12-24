@@ -24,6 +24,7 @@ from sandbox_executor.entrypoint.targeted_test_mode import (
 from sandbox_executor.entrypoint.test_failure_classify import FailureClass, RerunResult
 from sandbox_executor.entrypoint.test_failure_loop import LoopOutcome
 from sandbox_executor.entrypoint.test_measurement import TestMeasurement
+from sandbox_executor.entrypoint.test_run_entries import RESOLVER_PRE_PUSH_RUNS
 from sandbox_executor.resolver_result import RESOLVER_TEST_RUN_KEYS, TEST_RUNS_KEY, read_container_resolver_result
 from sandbox_executor.test_slots import SLOT_DIR_NAME
 
@@ -431,7 +432,7 @@ def test_failing_targeted_verification_reruns_the_same_targeted_selection(
         (FailureClass.FLAKY.value, False, [(WIDGET_TEST_ID,)]),
     ],
 )
-def test_cleared_failure_keeps_the_seconds_of_the_failure_loop_selection_reruns(
+def test_cleared_failure_reports_the_failure_loop_selection_reruns_outside_the_pre_push_seconds(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     classification: str,
@@ -442,7 +443,10 @@ def test_cleared_failure_keeps_the_seconds_of_the_failure_loop_selection_reruns(
     runner = _RecordingRunCmd(status_output=CHANGED_STATUS, test_returncode=1, test_output=FAILING_OUTPUT)
     rerun_seconds = 40.0
     measurement = TestMeasurement(0.0, 0, 1, 0, 1, None, "", mode=TEST_MODE_TARGETED, seconds=rerun_seconds)
-    blocked = LoopOutcome("blocked", measurement, classification, failing_ids=(WIDGET_TEST_ID,))
+    selection_rerun = {"source": "selection_rerun", "test_mode": TEST_MODE_TARGETED, "test_seconds": rerun_seconds}
+    blocked = LoopOutcome(
+        "blocked", measurement, classification, failing_ids=(WIDGET_TEST_ID,), test_runs=[selection_rerun]
+    )
     loop = SimpleNamespace(ports=SimpleNamespace(base_rerun=None), run=lambda _first, _output: blocked)
     serial_calls: list[tuple[str, ...]] = []
     monkeypatch.setattr(resolver_test_failure, "resolver_failure_loop", lambda _repo_dir, **_selection: loop)
@@ -450,15 +454,18 @@ def test_cleared_failure_keeps_the_seconds_of_the_failure_loop_selection_reruns(
     monkeypatch.setattr(
         resolver_test_failure,
         "resolver_serial_rerun",
-        lambda _repo_dir, ids: serial_calls.append(ids) or RerunResult(passed=True),
+        lambda _repo_dir, ids: serial_calls.append(ids) or RerunResult(passed=True, seconds=3.0),
     )
     tests = _targeted_run()
+    RESOLVER_PRE_PUSH_RUNS.drain()
 
     outcome = review_loop_verify._verify_tests(str(repo), 1, callbacks=_callbacks(runner), test_run=tests)
 
     assert outcome == (True, True, None)
     assert serial_calls == serial_reruns
-    assert tests.outcome_fields()["test_seconds"] >= rerun_seconds
+    assert tests.outcome_fields()["test_seconds"] < rerun_seconds
+    serial_entries = [{"source": "serial_rerun", "test_mode": TEST_MODE_TARGETED, "test_seconds": 3.0}]
+    assert RESOLVER_PRE_PUSH_RUNS.drain() == [selection_rerun, *(serial_entries if serial_reruns else [])]
 
 
 def test_full_mode_failure_diagnosis_keeps_its_single_argument_call(

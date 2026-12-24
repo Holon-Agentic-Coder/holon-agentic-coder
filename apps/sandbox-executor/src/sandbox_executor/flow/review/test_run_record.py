@@ -11,6 +11,7 @@ from sandbox_executor.flow.review.records import record_review_action
 from sandbox_executor.flow.test_evidence import _recorded_test_mode, _recorded_test_seconds
 from sandbox_executor.ledger import generate_action_id
 from sandbox_executor.ledger.order import utc_now_z
+from sandbox_executor.resolver_result import TEST_RUN_ENTRY_SOURCES, TEST_RUNS_KEY
 
 _SOURCE_TEST_GATE = "test_gate"
 _SOURCE_RESOLVER_PRE_PUSH = "resolver_pre_push"
@@ -137,6 +138,28 @@ def _note_test_run(context: FlowContext, run: _StartedTestRun | None) -> None:
     if run.covered_by_action_row and run in window.runs:
         return
     window.runs.append(run)
+
+
+def _reported_entry_runs(
+    owner_source: str, reported: Mapping[str, Any], iteration: int | None
+) -> list[_StartedTestRun]:
+    entries = reported.get(TEST_RUNS_KEY)
+    # why: an older container reports no entries, and anything it does report is checked against the closed list.
+    valid = [
+        entry
+        for entry in (entries if isinstance(entries, (list, tuple)) else ())
+        if isinstance(entry, Mapping) and entry.get("source") in TEST_RUN_ENTRY_SOURCES
+    ]
+    runs = (_started_test_run(f"{owner_source}.{entry['source']}", entry, iteration) for entry in valid)
+    return [run for run in runs if run is not None]
+
+
+def _note_reported_test_runs(
+    context: FlowContext, owner_source: str, reported: Mapping[str, Any], iteration: int | None = None
+) -> None:
+    _note_test_run(context, _started_test_run(owner_source, reported, iteration))
+    for run in _reported_entry_runs(owner_source, reported, iteration):
+        _note_test_run(context, run)
 
 
 def _row_fields_outside_a_window(context: FlowContext, runs: Sequence[_StartedTestRun]) -> dict[str, Any]:

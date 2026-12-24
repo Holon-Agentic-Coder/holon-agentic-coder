@@ -38,6 +38,7 @@ from sandbox_executor.entrypoint.targeted_test_mode import (
     targeted_impacted_command,
 )
 from sandbox_executor.entrypoint.test_failure_loop import measure_selection
+from sandbox_executor.entrypoint.test_run_entries import RESOLVER_PRE_PUSH_RUNS
 from sandbox_executor.entrypoint.uv_lock import LockfileMismatchError, frozen_env
 from sandbox_executor.env_resolve import env_value, is_truthy
 from sandbox_executor.test_slots import full_suite_slot
@@ -124,7 +125,9 @@ def _run_pre_push_tests(
     if planned.mode == TEST_MODE_TARGETED and test_res.returncode == PYTEST_NO_TESTS_COLLECTED_EXIT:
         return _targeted_not_measured(tests, seconds)
     verdict = resolver_test_verdict(repo_dir, test_res, **planned.rerun) if test_res.returncode != 0 else None
-    tests.record(planned.mode, seconds + (verdict.rerun_seconds if verdict is not None else 0.0))
+    tests.record(planned.mode, seconds)
+    if verdict is not None:
+        RESOLVER_PRE_PUSH_RUNS.add(verdict.test_runs)
     if verdict is not None and not verdict.cleared:
         error = verification_error("test", test_res, _bounded_error_context, workspace=repo_dir, iteration=iteration)
         return True, False, f"{error}\n{verdict.note}" if verdict.note else error

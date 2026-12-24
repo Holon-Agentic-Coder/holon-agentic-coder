@@ -30,6 +30,7 @@ from sandbox_executor.flow.review.test_run_record import (
     _counts_measurement_once,
     _join_recording_window,
     _mode_and_seconds_text,
+    _note_reported_test_runs,
     _note_test_run,
     _recording_test_runs,
     _run_ledger_fields,
@@ -37,7 +38,7 @@ from sandbox_executor.flow.review.test_run_record import (
     _StartedTestRun,
 )
 from sandbox_executor.ledger.merged import read_merged_rows
-from sandbox_executor.resolver_result import RESOLVER_RESULT_MARKER
+from sandbox_executor.resolver_result import RESOLVER_RESULT_MARKER, TEST_RUNS_KEY
 from sandbox_executor.review_target import ReviewTarget
 
 REVIEW_TARGET = "https://example.test/pull/7"
@@ -487,3 +488,38 @@ def test_resolver_pass_that_fails_after_its_result_was_read_still_records_its_pr
     assert "push failed" in (outcome.error or "")
     assert _recorded_runs(rt) == [("resolver_pre_push", "full", 90.5, 2)]
     assert len(_test_run_logs(rt.context)) == 1
+
+
+def test_reported_entries_are_noted_after_the_primary_run_and_unknown_entries_are_skipped(tmp_path):
+    rt = _runtime(tmp_path)
+    serial = {"source": "serial_rerun", "test_mode": "targeted", "test_seconds": 4}
+    reported = {**FULL, TEST_RUNS_KEY: [serial, {"source": "lint", "test_mode": "full", "test_seconds": 9}, "x", {}]}
+
+    with _recording_test_runs(rt, 2):
+        _note_reported_test_runs(rt.context, _SOURCE_RESOLVER_PRE_PUSH, reported)
+        _note_reported_test_runs(rt.context, _SOURCE_RESOLVER_PRE_PUSH, {TEST_RUNS_KEY: "not a list"})
+
+    assert _recorded_runs(rt) == [
+        ("resolver_pre_push", "full", 4.0, 2),
+        ("resolver_pre_push.serial_rerun", "targeted", 4.0, 2),
+    ]
+    assert len(_test_run_logs(rt.context)) == 2
+
+
+def test_c12_resolver_reruns_reported_on_the_result_are_each_recorded_as_a_row(tmp_path, monkeypatch):
+    reruns = [
+        {"source": "selection_rerun", "test_mode": "full", "test_seconds": 40.0},
+        {"source": "serial_rerun", "test_mode": "targeted", "test_seconds": 4.0},
+    ]
+    _script_resolver_result(tmp_path, monkeypatch, {"test_mode": "full", "test_seconds": 90.5, TEST_RUNS_KEY: reruns})
+    monkeypatch.setattr("sandbox_executor.flow.review.resolver._push_resolver_head", lambda *_a: (True, None))
+    rt, target = _runtime(tmp_path), ReviewTarget(raw="feature", head_branch="feature", head_sha="old-head")
+
+    with _recording_test_runs(rt, 2):
+        _dispatch_review_resolver(rt.context, target, 2, ResolverInput(findings=[]))
+
+    assert _recorded_runs(rt) == [
+        ("resolver_pre_push", "full", 90.5, 2),
+        ("resolver_pre_push.selection_rerun", "full", 40.0, 2),
+        ("resolver_pre_push.serial_rerun", "targeted", 4.0, 2),
+    ]

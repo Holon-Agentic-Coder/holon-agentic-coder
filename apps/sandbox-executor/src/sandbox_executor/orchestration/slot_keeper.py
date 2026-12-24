@@ -44,6 +44,8 @@ class SlotCapacity:
     # why: ruff PLR0913 caps functions at 5 parameters, so the concurrency window travels as one value
     cap: int
     active_count: int = 0
+    # why: files running flows hold narrow the window as the cap does; a new parameter would exceed ruff PLR0913
+    held_files: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -228,6 +230,7 @@ def schedule_ready_slots(
     # why: the lease payload carries them when the local queue has no entry for the slot
     claimed_files = {file for lease in leases for file in lease.files}
     claimed_files.update(file for entry in ordered for file in entry.files if entry.slot_id in claimed)
+    claimed_files.update(capacity.held_files)
     state = _ScheduleState(
         capacity=capacity,
         lease_dir=directory,

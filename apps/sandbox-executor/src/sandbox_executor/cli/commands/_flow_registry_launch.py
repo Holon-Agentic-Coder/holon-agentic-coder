@@ -2,10 +2,13 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import dataclasses
+import functools
 import os
+import subprocess
 import sys
 import time
-from collections.abc import Generator, Sequence
+from collections.abc import Callable, Generator, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -13,6 +16,8 @@ from sandbox_executor.exit_errors import CliRefusal
 from sandbox_executor.intent_scope_check import ScopeEntry
 from sandbox_executor.orchestration.flow_lease import default_lease_dir
 from sandbox_executor.orchestration.flow_registry import FlowRecord, FlowRegistry, RecordOverlap
+from sandbox_executor.orchestration.slot_launcher import SubprocessLauncher
+from sandbox_executor.orchestration.slot_orchestrator import OrchestratorSeams
 
 _sleep = time.sleep
 
@@ -20,6 +25,14 @@ _sleep = time.sleep
 def flow_registry_dir(args: argparse.Namespace) -> Path:
     lease_dir = getattr(args, "lease_dir", None)
     return Path(lease_dir) if lease_dir else default_lease_dir()
+
+
+def watch_slots_registry_dir(args: argparse.Namespace) -> Path:
+    if args.flow_lease_dir:
+        return Path(args.flow_lease_dir)
+    if args.lease_dir:
+        return Path(args.lease_dir)
+    return default_lease_dir()
 
 
 def intent_scope_paths(intent_data: Any) -> tuple[str, ...]:
@@ -81,3 +94,27 @@ def recorded_flow(
     # why: a resume replays stages already admitted, so its own or a later record must never refuse it
     refuse = not resumed and not getattr(args, "allow_overlap", False)
     return _held_record(registry, record, args, refuse)
+
+
+def spawn_with_lease_dir(lease_dir: Path, argv: Sequence[str], **popen_kwargs: Any) -> subprocess.Popen[bytes]:
+    flow_argv = [*argv, "--lease-dir", str(lease_dir)]
+    return subprocess.Popen(flow_argv, **popen_kwargs)
+
+
+def open_pr_and_recorded_files(
+    read_open_pr_files: Callable[[], frozenset[str] | None], registry: FlowRegistry
+) -> frozenset[str] | None:
+    open_pr_files = read_open_pr_files()
+    # why: an unreadable GitHub keeps its refusal; joining the records would turn it into a blind launch
+    if open_pr_files is None:
+        return None
+    return open_pr_files | registry.live_files()
+
+
+def seams_reading_flow_registry(seams: OrchestratorSeams | None, registry_dir: Path) -> OrchestratorSeams:
+    base = seams or OrchestratorSeams()
+    plain_launcher = type(base.launcher) is SubprocessLauncher
+    launcher = SubprocessLauncher(flow_lease_dir=registry_dir) if plain_launcher else base.launcher
+    registry = FlowRegistry(registry_dir)
+    read_files = functools.partial(open_pr_and_recorded_files, base.read_open_pr_files, registry)
+    return dataclasses.replace(base, launcher=launcher, read_open_pr_files=read_files)

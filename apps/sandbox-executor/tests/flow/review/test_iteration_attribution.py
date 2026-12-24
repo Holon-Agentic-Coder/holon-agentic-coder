@@ -135,7 +135,7 @@ def test_iteration_timer_reads_a_zero_credit_as_a_measured_zero_ci_wait() -> Non
 
 
 def test_iteration_timer_accumulates_credits_as_ci_wait_and_keeps_them_in_the_wall_seconds() -> None:
-    clock = _ScriptedClock(100.0, 160.0)
+    clock = _ScriptedClock(100.0, 130.0, 150.0, 160.0)
     timer = _AttributedIterationTimer("review", 7200.0, clock)
 
     timer.credit(30.0)
@@ -145,7 +145,7 @@ def test_iteration_timer_accumulates_credits_as_ci_wait_and_keeps_them_in_the_wa
     assert timer.ci_wait_seconds == pytest.approx(50.0)
     assert timer.elapsed() == pytest.approx(10.0)
     assert 160.0 - timer.iteration_started == pytest.approx(60.0)
-    assert clock.reads == 2
+    assert clock.reads == 4
 
 
 def test_iteration_timer_wall_seconds_never_go_negative() -> None:
@@ -271,8 +271,29 @@ def test_iteration_scope_leaves_no_resolver_seconds_for_the_next_iteration() -> 
     assert "model API not measured, host CPU not measured" in second
 
 
+def test_a_rate_limit_wait_closing_after_the_ci_credit_is_reported_once_and_never_as_ci_wait() -> None:
+    now = [0.0]
+    rt = SimpleNamespace(context=FlowContext(), clock=lambda: now[0], iteration_budget_seconds=7200.0)
+
+    with _attributed_iteration(rt, 1) as timer:
+        now[0] = 100.0
+        rate_limit_wait = timer.crediting_rate_limit_wait()
+        rate_limit_wait.__enter__()
+        now[0] = 160.0
+        timer.credit(160.0 - 40.0)
+        now[0] = 200.0
+        rate_limit_wait.__exit__(None, None, None)
+        now[0] = 230.0
+
+    assert timer.rate_limit_wait_seconds == pytest.approx(100.0)
+    assert timer.ci_wait_seconds == pytest.approx(60.0)
+    assert timer.elapsed() == pytest.approx(70.0)
+    [line] = _attribution_lines(rt.context)
+    assert "tests 60.0s (local tests not measured), GitHub rate-limit wait 100.0s, unattributed 70.0s" in line
+
+
 def test_iteration_scope_reports_credited_ci_wait_under_tests_and_keeps_it_in_the_wall_seconds() -> None:
-    rt = _runtime(0.0, 600.0)
+    rt = _runtime(0.0, 600.0, 600.0)
 
     with _attributed_iteration(rt, 1) as timer:
         timer.credit(480.0)

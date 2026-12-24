@@ -38,13 +38,19 @@ class _AttributedIterationTimer(StageTimer):
     def __init__(self, stage: str, budget_seconds: float | None, clock: Callable[[], float]) -> None:
         super().__init__(stage, budget_seconds, clock)
         self.iteration_started = self._start
-        self.ci_wait_seconds: float | None = None
+        self._ci_wait_credited = False
 
     def credit(self, seconds: float) -> float:
-        # why: every credit except a rate-limit wait is CI waiting excluded from the iteration budget.
         credited = super().credit(seconds)
-        self.ci_wait_seconds = (self.ci_wait_seconds or 0.0) + credited
+        self._ci_wait_credited = True
         return credited
+
+    @property
+    def ci_wait_seconds(self) -> float | None:
+        if not self._ci_wait_credited:
+            return None
+        # why: every credit except a rate-limit wait is CI waiting excluded from the iteration budget.
+        return max(0.0, self.credited_seconds - self.rate_limit_wait_seconds)
 
 
 def _measured_seconds(phases: Sequence[_LabelledPhase]) -> list[float]:

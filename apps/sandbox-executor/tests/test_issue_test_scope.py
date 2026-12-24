@@ -282,6 +282,23 @@ def test_a_test_file_with_a_syntax_error_is_not_counted_as_an_importing_test(tmp
     assert _scoped(tmp_path, [_LONELY], files=files) == [_NEW_LONELY_ENTRY]
 
 
+def test_a_package_re_export_and_a_literal_import_module_call_scope_their_tests(tmp_path: Path) -> None:
+    re_export_test = "project/tests/test_re_export.py"
+    import_module_test = "project/tests/test_import_module.py"
+    files = {
+        **_FIXTURE_FILES,
+        _PACKAGE_INIT: "from .lonely import VALUE\nfrom .covered_extra import VALUE as EXTRA\n",
+        re_export_test: "from pkg import VALUE\n",
+        import_module_test: 'import importlib\n\nLONELY = importlib.import_module("pkg.lonely")\n',
+        "project/tests/test_unrelated_name.py": "from pkg import EXTRA\n",
+    }
+    lonely_reason = "tracked test file that imports pkg.lonely"
+    assert _scoped(tmp_path, [_LONELY], files=files) == [
+        InferredFile(import_module_test, lonely_reason),
+        InferredFile(re_export_test, lonely_reason),
+    ]
+
+
 _TESTS_CARD_CRITERION = "Tests cover both modules"
 _PLAIN_CARD_CRITERION = "Both modules keep their values"
 _NAMED_SCOPE = [_COVERED, _LONELY]

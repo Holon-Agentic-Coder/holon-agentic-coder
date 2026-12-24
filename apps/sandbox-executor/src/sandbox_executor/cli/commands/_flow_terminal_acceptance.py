@@ -14,7 +14,7 @@ from sandbox_executor.cli.commands._flow_terminal_acceptance_failure import (
 from sandbox_executor.cli.commands._flow_terminal_attestation import (
     attested_criteria,
     is_engine_comment,
-    resolution_heading,
+    resolution_header,
     resolution_marker,
     resolution_row,
 )
@@ -168,8 +168,7 @@ def _sync_resolution_comment(
     evaluated: list[dict[str, Any]],
 ) -> bool:
     marker = resolution_marker(verdict.pr_number)
-    heading = resolution_heading(evaluated)
-    header = f"**{heading}** — verified against PR #{verdict.pr_number} at head `{verdict.head_sha}`."
+    header = resolution_header(verdict.pr_number, verdict.head_sha, evaluated)
     body = "\n".join([header, "", *map(resolution_row, evaluated), "", marker])
     for comment in issue_data.get("comments") or []:
         if not isinstance(comment, dict) or marker not in str(comment.get("body") or ""):

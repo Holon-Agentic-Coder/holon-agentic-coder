@@ -875,7 +875,7 @@ def test_a_ticked_criterion_without_evidence_or_attestation_is_unverified_and_ke
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     issue_body = "- [x] General readiness verified\n- [x] Rollout agreed with the maintainer\n"
-    attesting_comment = {"id": 778, "body": "Rollout agreed with the maintainer: PR #40 at head `0a1b2c3d`"}
+    attesting_comment = {"id": 778, "body": "Met: Rollout agreed with the maintainer (PR #40 at head 0a1b2c3d)"}
     gh = RecordingGh(pr_body=CLOSING_PR_BODY, issue_body=issue_body, issue_comments=[attesting_comment])
     _wire_gate(monkeypatch, gh)
     result: dict[str, Any] = {}

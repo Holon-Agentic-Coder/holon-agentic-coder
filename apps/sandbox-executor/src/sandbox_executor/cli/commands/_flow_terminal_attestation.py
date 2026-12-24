@@ -4,19 +4,19 @@ import re
 from collections.abc import Callable, Iterable
 from typing import Any
 
-from sandbox_executor.cli.commands._flow_terminal_evidence import UNVERIFIED_REASONS, normalised_criterion
-from sandbox_executor.cli.commands._flow_terminal_pr_section import CHECKBOX_RE, acceptance_summary
+from sandbox_executor.cli.commands._flow_terminal_evidence import (
+    ATTESTED_REASON,
+    UNVERIFIED_REASONS,
+    normalised_criterion,
+)
+from sandbox_executor.cli.commands._flow_terminal_pr_section import ATTESTED_ROW_NOTE, acceptance_summary
 
 RESOLUTION_MARKER_PREFIX = "<!-- holon-acceptance-sync:"
 _RESOLUTION_MARKER_RE = re.compile(rf"{re.escape(RESOLUTION_MARKER_PREFIX)}pr-([1-9]\d*) -->")
 _MET_ROW_RE = re.compile(r"^- met: (.+)$", re.MULTILINE)
-_NEGATION_RE = re.compile(r"\b(?:not met|unmet|not checked)\b", re.IGNORECASE)
 _PARAGRAPH_BREAK_RE = re.compile(r"\n[ \t]*\n")
-_PULL_REQUEST_CITATION_RE = re.compile(
-    r"https?://[^\s)\]>\"'`]+/pull/[1-9]\d*\b|\b(?:PR|pull request) #[1-9]\d*\b", re.IGNORECASE
-)
-_HEAD_SHA_RE = re.compile(
-    r"\b(?:head|at)\s+`?(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}(?![0-9a-z])", re.IGNORECASE
+_CLOSED_MET_LINE_RE = re.compile(
+    r"\s*Met: (?P<criterion>.+?) \(PR (?:#?[1-9]\d*|https://\S+/pull/[1-9]\d*) at head (?=[a-f]*\d)[0-9a-f]{7,40}\)\s*"
 )
 
 
@@ -29,6 +29,8 @@ def is_engine_comment(body: str) -> bool:
 
 
 def resolution_row(box: dict[str, Any]) -> str:
+    if box["reason"] == ATTESTED_REASON:
+        return f"- attested: {box['text']} ({ATTESTED_ROW_NOTE})"
     if box["met"]:
         return f"- met: {box['text']}"
     status = "not checked" if box["reason"] in UNVERIFIED_REASONS else "unmet"
@@ -41,23 +43,25 @@ def resolution_heading(evaluated: list[dict[str, Any]]) -> str:
     return "All acceptance criteria met" if all(b["met"] for b in evaluated) else "Acceptance criteria partially met"
 
 
-def _cites_pull_request_and_head_sha(comment: str) -> bool:
-    return _HEAD_SHA_RE.search(comment) is not None and _PULL_REQUEST_CITATION_RE.search(comment) is not None
+def resolution_header(pr_number: str, head_sha: str, evaluated: list[dict[str, Any]]) -> str:
+    verified_at_head = f"verified against PR #{pr_number} at head `{head_sha}`"
+    attested_count = sum(1 for box in evaluated if box["reason"] == ATTESTED_REASON)
+    if not attested_count:
+        return f"**{resolution_heading(evaluated)}** — {verified_at_head}."
+    diff_verified_count = len(evaluated) - attested_count
+    return (
+        f"**{resolution_heading(evaluated)}** — {diff_verified_count} {verified_at_head};"
+        f" {attested_count} {ATTESTED_ROW_NOTE}."
+    )
 
 
-def _quotes_without_negation(paragraph: str, criterion: str) -> bool:
-    # why: a checklist comment must not attest its own ticked items
-    prose_lines = (line for line in paragraph.split("\n") if not CHECKBOX_RE.match(line))
-    quoting_paragraph = normalised_criterion("\n".join(prose_lines))
-    if criterion not in quoting_paragraph:
-        return False
-    return _NEGATION_RE.search(quoting_paragraph.replace(criterion, " ")) is None
-
-
-def _is_attested_by_comment(criterion: str, comment: str) -> bool:
-    if not _cites_pull_request_and_head_sha(comment):
-        return False
-    return any(_quotes_without_negation(paragraph, criterion) for paragraph in _PARAGRAPH_BREAK_RE.split(comment))
+def _closed_form_attestations(comment: str) -> set[str]:
+    attested: set[str] = set()
+    for paragraph in _PARAGRAPH_BREAK_RE.split(comment):
+        matches = [_CLOSED_MET_LINE_RE.fullmatch(line) for line in paragraph.split("\n") if line.strip()]
+        if matches and all(matches):
+            attested |= {normalised_criterion(match.group("criterion")) for match in matches if match}
+    return attested
 
 
 def _met_rows_of_merged_pull_requests(
@@ -91,11 +95,8 @@ def attested_criteria(
     bodies = list(comment_bodies)
     engine_comments = [body for body in bodies if is_engine_comment(body)]
     attested = {
-        criterion
-        for criterion in ticked_criteria
-        for body in bodies
-        if not is_engine_comment(body) and _is_attested_by_comment(criterion, body)
-    }
+        criterion for body in bodies if not is_engine_comment(body) for criterion in _closed_form_attestations(body)
+    } & ticked_criteria
     pending = ticked_criteria - attested
     if pending and engine_comments:
         attested |= _met_rows_of_merged_pull_requests(

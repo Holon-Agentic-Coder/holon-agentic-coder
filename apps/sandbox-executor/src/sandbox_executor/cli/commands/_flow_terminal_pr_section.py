@@ -3,7 +3,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from sandbox_executor.cli.commands._flow_terminal_evidence import split_slice_annotation
+from sandbox_executor.cli.commands._flow_terminal_evidence import ATTESTED_REASON, split_slice_annotation
 
 PULL_REQUEST_HEADING = "## Pull request"
 # why: a section followed by text without a heading has no other end, and a rerun must not take that text with it
@@ -15,6 +15,8 @@ _ENGINE_HEAD_LINE_RE = re.compile(r"https?://\S+/pull/\d+ at head `[0-9a-f]+`")
 _MET_COUNT_RE = re.compile(
     r"All \d+ acceptance criteria met|Partial: \d+ of \d+ acceptance criteria met|No acceptance criteria counted"
 )
+ATTESTED_ROW_NOTE = "attested by an earlier record, not verified at the current head"
+_ATTESTED_LINE_RE = re.compile(rf"- .+: {ATTESTED_ROW_NOTE}")
 # why: an unmet line that read as a checkbox would be kept on rewrite and counted again as a new criterion
 _LEADING_CHECKBOX_TOKEN_RE = re.compile(r"^(?:\s*\[[ xX]\]\s+)+")
 
@@ -28,18 +30,28 @@ def acceptance_summary(evaluated: list[dict[str, Any]]) -> str:
     return f"Partial: {met_count} of {len(evaluated)} acceptance criteria met"
 
 
-def _unmet_criterion_item(box: dict[str, Any], issue_number: int) -> str:
+def _criterion_wording(box: dict[str, Any]) -> tuple[str, str | None]:
     criterion, slice_target = split_slice_annotation(str(box["text"]))
+    return _LEADING_CHECKBOX_TOKEN_RE.sub("", criterion).removesuffix("."), slice_target
+
+
+def _unmet_criterion_item(box: dict[str, Any], issue_number: int) -> str:
+    wording, slice_target = _criterion_wording(box)
     delivery = slice_target or f"a follow-up slice of #{issue_number}"
-    wording = _LEADING_CHECKBOX_TOKEN_RE.sub("", criterion).removesuffix(".")
     return f"- {wording}: this pull request cannot meet it ({box['reason']}); to be delivered in {delivery}"
+
+
+def _attested_criterion_item(box: dict[str, Any]) -> str:
+    wording, _slice_target = _criterion_wording(box)
+    return f"- {wording}: {ATTESTED_ROW_NOTE}"
 
 
 def pull_request_section(pr_url: str, head_sha: str, issue_number: int, evaluated: list[dict[str, Any]]) -> str:
     lines = [PULL_REQUEST_HEADING, "", f"{pr_url} at head `{head_sha}`", "", acceptance_summary(evaluated)]
+    attested_items = [_attested_criterion_item(box) for box in evaluated if box["reason"] == ATTESTED_REASON]
     unmet_items = [_unmet_criterion_item(box, issue_number) for box in evaluated if not box["met"]]
-    if unmet_items:
-        lines.extend(["", *unmet_items])
+    if attested_items or unmet_items:
+        lines.extend(["", *attested_items, *unmet_items])
     return "\n".join([*lines, "", _SECTION_END_MARKER])
 
 
@@ -70,7 +82,8 @@ def _section_spans(lines: list[str]) -> list[tuple[int, int, bool]]:
 
 def _is_engine_line(line: str) -> bool:
     stripped = line.strip()
-    return bool(_ENGINE_HEAD_LINE_RE.fullmatch(stripped) or _MET_COUNT_RE.fullmatch(stripped))
+    engine_line_forms = (_ENGINE_HEAD_LINE_RE, _MET_COUNT_RE, _ATTESTED_LINE_RE)
+    return any(form.fullmatch(stripped) for form in engine_line_forms)
 
 
 def _kept_section_lines(section_lines: list[str], ends_at_marker: bool) -> list[str]:

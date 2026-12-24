@@ -156,17 +156,36 @@ def test_a_symbol_or_a_reused_path_quoted_only_in_the_flow_bookkeeping_files_is_
     ("comment", "verdict"),
     [
         (None, (False, NO_CHECKABLE_EVIDENCE_REASON)),
-        (f"{GENERAL_CRITERION} - PR #41 at head `abc1234`", (True, ATTESTED_REASON)),
-        ("> General   readiness `verified`.\n\npull request #41, head 0f9e8d7c6b5a", (True, ATTESTED_REASON)),
-        (f"{GENERAL_CRITERION}: https://github.com/org/repo/pull/41 at 1a2b3c4d", (True, ATTESTED_REASON)),
-        (f"{GENERAL_CRITERION} in PR #41", (False, NO_CHECKABLE_EVIDENCE_REASON)),
-        (f"{GENERAL_CRITERION} at head abc1234", (False, NO_CHECKABLE_EVIDENCE_REASON)),
-        (f"{GENERAL_CRITERION} in PR #41, build 12345678", (False, NO_CHECKABLE_EVIDENCE_REASON)),
-        ("Another criterion was met by PR #41 at head abc1234", (False, NO_CHECKABLE_EVIDENCE_REASON)),
-        (f"{GENERAL_CRITERION} in PR #41, it was defaced", (False, NO_CHECKABLE_EVIDENCE_REASON)),
-        (f"{GENERAL_CRITERION} in PR #41 at head defaced", (False, NO_CHECKABLE_EVIDENCE_REASON)),
-        (f"{GENERAL_CRITERION} in PR #41 near abc1234", (False, NO_CHECKABLE_EVIDENCE_REASON)),
-        (f"- [x] {GENERAL_CRITERION}\nPR #41 at head abc1234", (False, NO_CHECKABLE_EVIDENCE_REASON)),
+        (f"Met: {GENERAL_CRITERION} (PR #41 at head abc1234)", (True, ATTESTED_REASON)),
+        (f"Met: {GENERAL_CRITERION} (PR 41 at head abc1234)", (True, ATTESTED_REASON)),
+        (f"Met: {GENERAL_CRITERION} (PR https://github.com/o/r/pull/41 at head 1a2b3c4d)", (True, ATTESTED_REASON)),
+        (
+            f"Met: Another criterion (PR #40 at head 0a1b2c3d)\nMet: {GENERAL_CRITERION} (PR #41 at head abc1234)",
+            (True, ATTESTED_REASON),
+        ),
+        (f"Thanks!\n\nMet: {GENERAL_CRITERION} (PR #41 at head abc1234)\n\nSee above.", (True, ATTESTED_REASON)),
+        (f"{GENERAL_CRITERION} - PR #41 at head `abc1234`", (False, NO_CHECKABLE_EVIDENCE_REASON)),
+        (
+            "> General   readiness `verified`.\n\npull request #41, head 0f9e8d7c6b5a",
+            (False, NO_CHECKABLE_EVIDENCE_REASON),
+        ),
+        (
+            f"{GENERAL_CRITERION}: https://github.com/org/repo/pull/41 at 1a2b3c4d",
+            (False, NO_CHECKABLE_EVIDENCE_REASON),
+        ),
+        (
+            f"Met: {GENERAL_CRITERION} (PR #41 at head abc1234)\nbut it still fails on main",
+            (False, NO_CHECKABLE_EVIDENCE_REASON),
+        ),
+        (f"Not met: {GENERAL_CRITERION} (PR #41 at head abc1234)", (False, NO_CHECKABLE_EVIDENCE_REASON)),
+        (f"Met: {GENERAL_CRITERION} (PR #41 at head abc1234) - not really", (False, NO_CHECKABLE_EVIDENCE_REASON)),
+        (f"Met: {GENERAL_CRITERION} (PR #41 at head defaced)", (False, NO_CHECKABLE_EVIDENCE_REASON)),
+        (f"Met: {GENERAL_CRITERION} (PR #41)", (False, NO_CHECKABLE_EVIDENCE_REASON)),
+        (f"Met: {GENERAL_CRITERION} partly (PR #41 at head abc1234)", (False, NO_CHECKABLE_EVIDENCE_REASON)),
+        (
+            f"- [x] {GENERAL_CRITERION}\nMet: {GENERAL_CRITERION} (PR #41 at head abc1234)",
+            (False, NO_CHECKABLE_EVIDENCE_REASON),
+        ),
     ],
 )
 def test_a_ticked_criterion_without_diff_evidence_needs_an_attesting_comment(
@@ -178,7 +197,7 @@ def test_a_ticked_criterion_without_diff_evidence_needs_an_attesting_comment(
 
 
 def test_attestation_never_meets_an_unticked_criterion_and_a_ticked_one_is_still_met_by_the_diff() -> None:
-    attested = _attested_by(EVIDENCE, f"{GENERAL_CRITERION} - PR #41 at head abc1234", GENERAL_CRITERION)
+    attested = _attested_by(EVIDENCE, f"Met: {GENERAL_CRITERION} (PR #41 at head abc1234)", GENERAL_CRITERION)
 
     assert criterion_verdict(GENERAL_CRITERION, False, attested) == (False, NO_CHECKABLE_EVIDENCE_REASON)
     assert criterion_verdict("Update `src/feature.py`", True, EVIDENCE) == (True, "changed_path_matched")
@@ -216,7 +235,7 @@ def test_intent_membership_excludes_only_when_the_intent_lists_criteria() -> Non
 
 
 def test_an_attested_tick_is_met_even_when_the_intent_does_not_list_the_criterion() -> None:
-    attested = _attested_by(WITH_INTENT, f"{GENERAL_CRITERION} - PR #41 at head abc1234", GENERAL_CRITERION)
+    attested = _attested_by(WITH_INTENT, f"Met: {GENERAL_CRITERION} (PR #41 at head abc1234)", GENERAL_CRITERION)
 
     assert criterion_verdict(GENERAL_CRITERION, True, attested) == (True, ATTESTED_REASON)
     assert criterion_verdict(GENERAL_CRITERION, True, WITH_INTENT) == (False, NOT_IN_INTENT_REASON)
@@ -231,7 +250,7 @@ def test_a_criterion_struck_in_the_middle_is_matched_on_its_live_wording_by_the_
     listed_or_quoted: str,
 ) -> None:
     listed = replace(EVIDENCE, intent_criteria=(listed_or_quoted,))
-    comment = f"> {listed_or_quoted}\n\nPR #41 at head abc1234"
+    comment = f"Met: {listed_or_quoted} (PR #41 at head abc1234)"
     quoted = _attested_by(listed, comment, STRUCK_IN_THE_MIDDLE)
 
     assert criterion_verdict(STRUCK_IN_THE_MIDDLE, False, listed) == (False, NO_CHECKABLE_EVIDENCE_REASON)
@@ -293,7 +312,9 @@ def test_slice_annotation_is_split_from_the_criterion() -> None:
         (
             "Wire `present_fn` handler",
             True,
-            _attested_by(EVIDENCE, "Wire present_fn handler - PR #41 at head abc1234", "Wire `present_fn` handler"),
+            _attested_by(
+                EVIDENCE, "Met: Wire `present_fn` handler (PR #41 at head abc1234)", "Wire `present_fn` handler"
+            ),
             False,
         ),
     ],
@@ -533,7 +554,7 @@ class MergedStateReader:
         ([_engine_comment(41, f"- met: {ROLLOUT}")], {ROLLOUT}),
         ([f"Not met: {ROLLOUT} (PR #1, head abc1234)"], set()),
         ([f"{ROLLOUT} is unmet in PR #1 at head abc1234"], set()),
-        ([f"> {ROLLOUT}\n\nnot checked yet, PR #1 at head abc1234"], {ROLLOUT}),
+        ([f"> {ROLLOUT}\n\nnot checked yet, PR #1 at head abc1234"], set()),
         ([f"> {ROLLOUT}: not checked\n\nPR #1 at head abc1234"], set()),
         ([_engine_comment(41, f"- unmet: {ROLLOUT} (reason)")], set()),
         ([_engine_comment(41, f"- not checked: {ROLLOUT} (reason)")], set()),
@@ -541,12 +562,13 @@ class MergedStateReader:
         ([_engine_comment(42, f"- met: {ROLLOUT}")], set()),
         ([_engine_comment(40, f"- met: {ROLLOUT}"), _engine_comment(41, f"- met: {SIGN_OFF}")], {SIGN_OFF}),
         ([f"- met: {ROLLOUT}"], set()),
+        ([f"Met: {ROLLOUT} (PR #1 at head abc1234)"], {ROLLOUT}),
     ],
     ids=[
         "met_row_of_a_merged_earlier_pull_request",
         "not_met_comment",
         "unmet_comment",
-        "negation_in_another_paragraph",
+        "quote_and_citation_in_free_wording",
         "not_checked_in_the_quoting_paragraph",
         "unmet_row",
         "not_checked_row",
@@ -554,9 +576,10 @@ class MergedStateReader:
         "met_row_of_the_current_pull_request",
         "merged_and_open_side_by_side",
         "met_row_without_the_engine_marker_or_a_citation",
+        "closed_met_line",
     ],
 )
-def test_an_attestation_counts_only_from_a_merged_earlier_pull_request_or_a_non_negated_citing_comment(
+def test_an_attestation_counts_only_from_a_merged_earlier_pull_request_or_the_closed_met_line(
     comments: list[str], attested: set[str]
 ) -> None:
     reader = MergedStateReader({"41"})
@@ -578,7 +601,7 @@ def test_the_merged_state_is_asked_once_per_earlier_pull_request_and_only_for_a_
 
 def test_a_criterion_that_itself_says_unmet_can_still_be_attested() -> None:
     criterion = "Do not refuse merely because named criteria are unmet"
-    comment = f"> {criterion}\n\nPR #41 at head abc1234"
+    comment = f"Met: {criterion} (PR #41 at head abc1234)"
 
     assert attested_criteria([criterion], [comment], "42", MergedStateReader(set())) == {criterion}
 
@@ -682,3 +705,24 @@ def test_a_tick_met_by_a_merged_earlier_pull_request_stays_met_on_a_later_one(
     assert ("card_move" in state) is moved
     if moved:
         assert state["acceptance_verification"]["boxes"][0]["reason"] == "attested_by_comment"
+
+
+def test_an_attested_item_is_reported_as_attested_and_not_as_verified_at_the_current_head(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gh = CardMoveFakeGh(issue_body=f"- [x] {ROLLOUT}\n- [ ] Update `src/feature.py`\n")
+    gh.issue_comments = [{"id": 701, "body": f"Met: {ROLLOUT} (PR #40 at head 0a1b2c3d)"}]
+    note = "attested by an earlier record, not verified at the current head"
+
+    exit_code, state = _gate_run(tmp_path, monkeypatch, gh)
+
+    assert exit_code == 0 and state["card_move"]["moved"] is True
+    resolution = gh.issue_comments[-1]["body"]
+    assert resolution.startswith(
+        f"**All acceptance criteria met** — 1 verified against PR #42 at head `abc1234`; 1 {note}.\n"
+    )
+    assert f"\n- attested: {ROLLOUT} ({note})\n" in resolution
+    assert "\n- met: Update `src/feature.py`\n" in resolution and f"- met: {ROLLOUT}" not in resolution
+    assert f"All 2 acceptance criteria met\n\n- {ROLLOUT}: {note}\n" in gh.issue_body
+    rerun_exit_code, _rerun_state = _gate_run(tmp_path, monkeypatch, gh)
+    assert rerun_exit_code == 0 and gh.issue_body.count(f"- {ROLLOUT}: {note}") == 1

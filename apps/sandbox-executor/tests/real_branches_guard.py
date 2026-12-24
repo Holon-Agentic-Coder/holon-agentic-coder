@@ -64,10 +64,10 @@ def _git_dir_option(global_options: Sequence[str]) -> str | None:
 
 def _working_directory(cwd: Any, directory: str | None) -> str | None:
     try:
-        base = os.fsdecode(cwd) if cwd else os.getcwd()
+        base = os.path.abspath(os.fsdecode(cwd)) if cwd else os.getcwd()
     except FileNotFoundError:
         return None
-    return os.path.join(base, directory) if directory else base
+    return os.path.abspath(os.path.join(base, directory)) if directory else base
 
 
 def listing_target(argv: Sequence[str], cwd: Any, env: Mapping[str, str] | None) -> tuple[str, str | None] | None:

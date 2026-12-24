@@ -102,6 +102,30 @@ def test_listing_aimed_by_dash_c_from_another_cwd_is_refused(
     assert len(blocked) == 1
 
 
+@pytest.mark.parametrize("guarded_first", [True, False])
+@pytest.mark.parametrize("command", [["git", "for-each-ref"], ["git", "-C", ".", "for-each-ref"]])
+def test_dot_listings_from_different_directories_are_judged_on_their_own_directory(
+    guarded_repo: GuardedRepository,
+    unrelated_repo: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    guarded_first: bool,
+    command: list[str],
+) -> None:
+    repository_identity.cache_clear()
+    blocked: list[str] = []
+    directories = [guarded_repo.main, unrelated_repo] if guarded_first else [unrelated_repo, guarded_repo.main]
+    for directory in directories:
+        monkeypatch.chdir(directory)
+        if directory == guarded_repo.main:
+            with pytest.raises(RealBranchesReadBlockedError):
+                guarded_popen(blocked, guarded_repo.identity)(command, cwd=".", stdout=subprocess.PIPE)
+        else:
+            listing = guarded_popen(blocked, guarded_repo.identity)(command, cwd=".", stdout=subprocess.PIPE)
+            listing.communicate()
+            assert listing.returncode == 0
+    assert blocked == [f"git for-each-ref in {os.path.realpath(guarded_repo.main)}"]
+
+
 def test_a_swallowed_refusal_stays_recorded_for_teardown(
     guarded_repo: GuardedRepository, monkeypatch: pytest.MonkeyPatch
 ) -> None:

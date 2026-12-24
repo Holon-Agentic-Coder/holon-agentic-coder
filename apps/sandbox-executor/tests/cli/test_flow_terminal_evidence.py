@@ -340,7 +340,10 @@ NUMBERED_ITEMS = "1. [ ] Update `src/feature.py`\n2) [x] Add `src/other.py`\n"
         ("1.[ ] e", False),
         ("- [y] f", False),
         ("1. Run the migration", False),
-        ("- Add `src/x.py`: this pull request cannot meet it (r); to be delivered in #9", False),
+        (
+            "- Add `src/x.py`: this pull request cannot meet it (r); to be delivered in #9 (as named by the criterion)",
+            False,
+        ),
     ],
 )
 def test_numbered_and_plus_sign_items_are_counted_and_prose_lists_are_not(line: str, counted: bool) -> None:
@@ -662,8 +665,9 @@ def test_numbered_items_in_a_comment_are_ticked_when_met_and_named_when_unmet(
         (f"- [ ] {ROLLOUT}\n", [ROLLOUT, "Update `src/feature.py`"]),
         (f"- [ ] {ROLLOUT}\n", None),
         (f"- [ ] Update `src/feature.py`\n- [ ] {ROLLOUT}\n", None),
+        (f"- [ ] Reads `src/config.yaml` and updates it\n- [ ] {ROLLOUT}\n", None),
     ],
-    ids=["listed_by_the_intent", "intent_lists_none", "beside_a_met_item"],
+    ids=["listed_by_the_intent", "intent_lists_none", "beside_a_met_item", "beside_a_named_file_not_in_the_diff"],
 )
 def test_a_prose_criterion_without_checkable_evidence_blocks_the_card_move_and_is_named(
     tmp_path: Path,
@@ -726,3 +730,86 @@ def test_an_attested_item_is_reported_as_attested_and_not_as_verified_at_the_cur
     assert f"All 2 acceptance criteria met\n\n- {ROLLOUT}: {note}\n" in gh.issue_body
     rerun_exit_code, _rerun_state = _gate_run(tmp_path, monkeypatch, gh)
     assert rerun_exit_code == 0 and gh.issue_body.count(f"- {ROLLOUT}: {note}") == 1
+
+
+OTHER_CHANGES = PullRequestEvidence(
+    changed_paths=("src/other.py", "tests/test_other.py"),
+    patch=PullRequestPatch(_git_file_diff("src/other.py", "+x = 1") + _git_file_diff("tests/test_other.py", "+y = 2")),
+    ci_green=True,
+)
+STRUCK_THEN_LIVE = "~~Add a.py~~ superseded by #9; still add `src/config.yaml`"
+
+
+@pytest.mark.parametrize(
+    ("criterion", "ticked", "comment", "named_file"),
+    [
+        ("Reads `src/config.yaml` and updates it; tests pass", False, None, "src/config.yaml"),
+        ("Download `data/model.json` into `src/other.py`", False, None, "data/model.json"),
+        ("Editing src/other.py triggers `docs/guide.md` regeneration", False, None, "docs/guide.md"),
+        ("Stop reading `src/config.yaml` and delete the file; tests pass", False, None, "src/config.yaml"),
+        ("Update src/config.yaml so that src/other.py reads src/config.yaml", False, None, "src/config.yaml"),
+        ("Update **src/config.yaml**; tests pass", False, None, "src/config.yaml"),
+        ("Update src/other.py and **src/config.yaml**", False, None, "src/config.yaml"),
+        ("Is the key in src/config.yaml? Covered by a test", False, None, "src/config.yaml"),
+        (STRUCK_THEN_LIVE, False, None, "src/config.yaml"),
+        (
+            "Add `src/config.yaml`",
+            True,
+            "Add `src/config.yaml` is not done yet; tried PR #40 at head 0a1b2c3d",
+            "src/config.yaml",
+        ),
+        (
+            "Add `src/config.yaml`",
+            True,
+            "Add `src/config.yaml` still failing; PR #40 at head 0a1b2c3d",
+            "src/config.yaml",
+        ),
+        (
+            "Add `src/config.yaml`",
+            True,
+            "Add `src/config.yaml` never delivered; PR #40 at head 0a1b2c3d",
+            "src/config.yaml",
+        ),
+    ],
+    ids=[
+        "read_and_updated",
+        "downloaded",
+        "triggered",
+        "no_longer_read",
+        "updated_then_read",
+        "bold",
+        "bold_beside_a_changed_path",
+        "question_mark",
+        "struck_start_then_live_text",
+        "not_done_yet",
+        "still_failing",
+        "never_delivered",
+    ],
+)
+def test_every_named_path_missing_from_the_diff_is_unmet_whatever_the_wording(
+    criterion: str, ticked: bool, comment: str | None, named_file: str
+) -> None:
+    attested = attested_criteria([criterion] if ticked else [], [comment] if comment else [], "42", lambda _n: False)
+    evidence = replace(OTHER_CHANGES, attested_criteria=attested)
+
+    assert not is_superseded(criterion)
+    assert criterion_verdict(criterion, ticked, evidence) == (False, f"named file not in the diff: {named_file}")
+
+
+def test_a_named_file_missing_from_the_diff_still_moves_a_partly_met_card_and_keeps_refs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gh = CardMoveFakeGh(issue_body="- [ ] Update `src/feature.py`\n- [ ] Reads `src/config.yaml` and updates it\n")
+
+    exit_code, state = _gate_run(tmp_path, monkeypatch, gh)
+
+    assert exit_code == 0
+    assert len(gh.mutations) == 1 and "option=opt_in_review" in gh.mutations[0]
+    assert state["card_move"] == {"moved": True, "issue_number": 1843, "column": "In review"}
+    assert "Partial: 1 of 2 acceptance criteria met" in gh.issue_body
+    assert (
+        "- Reads `src/config.yaml` and updates it: this pull request cannot meet it"
+        " (named file not in the diff: src/config.yaml); to be delivered in a follow-up slice of #1843\n"
+    ) in gh.issue_body
+    pr_body_edits = [call[call.index("--body") + 1] for call in gh.calls if call[1:3] == ["pr", "edit"]]
+    assert pr_body_edits and all("Refs #1843" in body and "Closes" not in body for body in pr_body_edits)

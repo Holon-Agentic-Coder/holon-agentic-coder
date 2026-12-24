@@ -37,7 +37,8 @@ def _criterion_wording(box: dict[str, Any]) -> tuple[str, str | None]:
 
 def _unmet_criterion_item(box: dict[str, Any], issue_number: int) -> str:
     wording, slice_target = _criterion_wording(box)
-    delivery = slice_target or f"a follow-up slice of #{issue_number}"
+    named_slice = f"{slice_target} (as named by the criterion; that card is not checked to exist)"
+    delivery = named_slice if slice_target else f"a follow-up slice of #{issue_number}"
     return f"- {wording}: this pull request cannot meet it ({box['reason']}); to be delivered in {delivery}"
 
 

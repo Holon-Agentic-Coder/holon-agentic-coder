@@ -792,7 +792,7 @@ def test_the_issue_section_names_where_each_unmet_criterion_is_delivered_and_ski
     assert criteria == issue_body
     assert "Partial: 0 of 3 acceptance criteria met" in section
     assert "- Add `src/later.py`: this pull request cannot meet it" in section
-    assert "(named file not in the diff: src/later.py); to be delivered in #11\n" in section
+    assert "to be delivered in #11 (as named by the criterion; that card is not checked to exist)\n" in section
     assert (
         "- Add `src/missing_module.py`: this pull request cannot meet it"
         " (named file not in the diff: src/missing_module.py); to be delivered in a follow-up slice of #1502\n"

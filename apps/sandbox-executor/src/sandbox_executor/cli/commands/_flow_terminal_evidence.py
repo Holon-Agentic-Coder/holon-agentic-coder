@@ -64,15 +64,11 @@ def _without_paired_markup(token: str) -> str:
     return token
 
 
-def _without_footnote_marks(token: str) -> str:
-    return _EXTENSION_FOOTNOTE_MARK_RE.sub(r"\1", _FOOTNOTE_REFERENCE_RE.sub("", token))
-
-
 def _cleaned_path_token(token: str) -> str:
     cleaned = token.replace("`", "")
     for _pass in range(2):
         cleaned = _without_paired_markup(cleaned.lstrip(_TOKEN_OPENERS).rstrip(_TOKEN_CLOSERS))
-        cleaned = _without_footnote_marks(cleaned)
+        cleaned = _EXTENSION_FOOTNOTE_MARK_RE.sub(r"\1", _FOOTNOTE_REFERENCE_RE.sub("", cleaned))
     return cleaned.rstrip(_TOKEN_CLOSERS)
 
 

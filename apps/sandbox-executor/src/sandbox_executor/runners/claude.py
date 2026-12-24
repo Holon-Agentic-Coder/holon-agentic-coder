@@ -8,6 +8,7 @@ from sandbox_executor.claude_credential import CLAUDE_CREDENTIAL_ENV_NAMES, reso
 from sandbox_executor.runners.claude_models import discover_claude_models
 from sandbox_executor.runners.spec import (
     ModelCapability,
+    ReviewerPrivateState,
     RunnerSpec,
     SessionMountSpec,
 )
@@ -65,4 +66,14 @@ SPEC = RunnerSpec(
     credential_kind="claude",
     legacy_token_migrator=claude_token_migration.migrate_legacy_token_file,
     not_logged_in_hint_provider=claude_token_migration.claude_not_logged_in_hint,
+    turn_command_names=("claude",),
+    # why: claude saves a refreshed login by renaming a file over the old one, which would replace a link, so it is
+    # why: pointed at the shared login instead.
+    reviewer_private_state=ReviewerPrivateState(
+        "CLAUDE_CONFIG_DIR",
+        "~/.claude",
+        ("settings.json",),
+        temp_variable="CLAUDE_CODE_TMPDIR",
+        login_variable="CLAUDE_SECURESTORAGE_CONFIG_DIR",
+    ),
 )

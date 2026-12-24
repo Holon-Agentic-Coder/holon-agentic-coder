@@ -14,7 +14,6 @@ from sandbox_executor.github_token import (
 )
 from sandbox_executor.launcher.antigravity_mounts import antigravity_session_mounts as antigravity_session_mounts
 from sandbox_executor.launcher.pi_mounts import get_pi_mounts as get_pi_mounts
-from sandbox_executor.orchestration.event_hub_sockets import CONTAINER_READ_SOCKET
 from sandbox_executor.runners import RUNNER_SPECS
 
 logger = logging.getLogger(__name__)
@@ -28,6 +27,9 @@ BLOCKED_METADATA_HOSTS: list[str] = [
 ]
 SINKHOLE_IP: str = "127.0.0.1"
 ROLE_CONTAINER_UID = 1000
+# why: launcher may not import orchestration (orchestration reaches launcher through flow, so the edge closes a package
+# why: import cycle); the value equals orchestration.event_hub_sockets.CONTAINER_READ_SOCKET, pinned by a drift test.
+CONTAINER_EVENT_HUB_SOCKET = "/run/holon/event-hub.sock"
 
 
 # why: role containers omit --read-only because runtime writes and baked caches live directly under /home/holon/:
@@ -66,7 +68,7 @@ def get_agent_session_mounts(agent_id: str) -> list[str]:
 def event_hub_socket_mount(host_socket: Path) -> list[str]:
     owner_uid = host_socket.stat().st_uid
     if owner_uid == ROLE_CONTAINER_UID:
-        return ["--mount", f"type=bind,source={host_socket},target={CONTAINER_READ_SOCKET},readonly"]
+        return ["--mount", f"type=bind,source={host_socket},target={CONTAINER_EVENT_HUB_SOCKET},readonly"]
     logger.warning(
         "Event hub socket %s is not readable by role containers: owned by uid %d, role containers run as uid %d.",
         host_socket,

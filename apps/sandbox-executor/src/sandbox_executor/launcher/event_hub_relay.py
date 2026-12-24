@@ -14,13 +14,17 @@ import sandbox_executor.launcher.image_presence as image_presence
 import sandbox_executor.launcher.messages as messages
 import sandbox_executor.launcher.mounts as mounts
 import sandbox_executor.launcher.run_tracking as run_tracking
-from sandbox_executor.orchestration.event_hub_relay import HOST_SOCKET, LISTEN_SOCKET
-from sandbox_executor.orchestration.event_hub_sockets import CONTAINER_SOCKET_DIR, DEFAULT_READ_SOCKET
 
 RELAY_LABEL = "holon.event-hub.relay"
 RELAY_ROLE = "event-hub-relay"
 RELAY_MEMORY = "64m"
 RELAY_MODULE = "sandbox_executor.orchestration.event_hub_relay"
+# why: launcher may not import orchestration (package import-cycle ratchet); these equal the relay program's and
+# why: orchestration.event_hub_sockets' paths, pinned by a drift test.
+HOST_HUB_SOCKET = "~/.holon/event-hub.sock"
+CONTAINER_SOCKET_DIR = "/run/holon"
+RELAY_LISTEN_SOCKET = mounts.CONTAINER_EVENT_HUB_SOCKET
+RELAY_UPSTREAM_SOCKET = "/run/holon-host/event-hub.sock"
 READY_TIMEOUT_SECONDS = 10.0
 READY_POLL_SECONDS = 0.2
 DOCKER_TIMEOUT_SECONDS = 10.0
@@ -29,7 +33,7 @@ logger = logging.getLogger(__name__)
 
 
 def hub_socket_path() -> Path:
-    return Path(DEFAULT_READ_SOCKET).expanduser()
+    return Path(HOST_HUB_SOCKET).expanduser()
 
 
 # why: Docker Desktop for macOS presents a mounted host socket as root:root 0660, so this one hardened, networkless,
@@ -58,7 +62,7 @@ def relay_run_args(image: str, volume: str, host_socket: Path, identity_args: Se
         "--cpus=0.25",
         "--pids-limit=64",
         "--mount",
-        f"type=bind,source={host_socket},target={HOST_SOCKET},readonly",
+        f"type=bind,source={host_socket},target={RELAY_UPSTREAM_SOCKET},readonly",
         "--mount",
         f"type=volume,source={volume},target={CONTAINER_SOCKET_DIR}",
         "--entrypoint",
@@ -157,7 +161,7 @@ def _relay_running(container_id: str) -> bool:
 def _relay_ready(container_id: str) -> bool:
     deadline = time.monotonic() + READY_TIMEOUT_SECONDS
     while (remaining := deadline - time.monotonic()) > 0:
-        if _succeeded(_docker(["docker", "exec", container_id, "test", "-S", LISTEN_SOCKET], timeout=remaining)):
+        if _succeeded(_docker(["docker", "exec", container_id, "test", "-S", RELAY_LISTEN_SOCKET], timeout=remaining)):
             return True
         if not _relay_running(container_id):
             return False

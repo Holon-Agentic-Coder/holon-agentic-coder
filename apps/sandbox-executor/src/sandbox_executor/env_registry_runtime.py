@@ -66,8 +66,9 @@ RUNTIME_ENVIRONMENT_VARIABLES: tuple[EnvironmentVariable, ...] = (
         name="HOLON_EVENT_HUB_SOCKET",
         area=Area.RUNNER_AND_AGENT,
         purpose=(
-            "Read-only Event Hub socket that `EventHubClient` and `holon events` use by default; the launcher sets it "
-            "to `/run/holon/event-hub.sock` in role containers that receive the hub and removes any host value otherwise."
+            "Read-only Event Hub socket that `EventHubClient` and `holon events` use by default; the launcher sets "
+            "it to `/run/holon/event-hub.sock` in role containers that receive the hub and removes any host value "
+            "otherwise."
         ),
         value_type="absolute Unix socket path",
         default="`~/.holon/event-hub.sock`",

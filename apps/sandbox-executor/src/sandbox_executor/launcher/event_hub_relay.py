@@ -32,10 +32,6 @@ DOCKER_TIMEOUT_SECONDS = 10.0
 logger = logging.getLogger(__name__)
 
 
-def hub_socket_path() -> Path:
-    return Path(HOST_HUB_SOCKET).expanduser()
-
-
 # why: Docker Desktop for macOS presents a mounted host socket as root:root 0660, so this one hardened, networkless,
 # why: credential-free container joins group 0 instead of any role container.
 def relay_run_args(image: str, volume: str, host_socket: Path, identity_args: Sequence[str]) -> list[str]:
@@ -232,7 +228,7 @@ def _linux_access(path: Path) -> EventHubAccess:
 
 
 def open_event_hub_access(image: str) -> EventHubAccess:
-    path = hub_socket_path()
+    path = Path(HOST_HUB_SOCKET).expanduser()
     if not _socket_present(path):
         return EventHubAccess()
     if sys.platform != "darwin":

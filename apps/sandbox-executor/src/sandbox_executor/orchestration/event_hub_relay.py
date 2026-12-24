@@ -53,9 +53,5 @@ def serve(listen_path: str, upstream_path: str, ready: threading.Event | None = 
         threading.Thread(target=_relay_client, args=(client, upstream_path), daemon=True).start()
 
 
-def main() -> None:
-    serve(LISTEN_SOCKET, HOST_SOCKET)
-
-
 if __name__ == "__main__":
-    main()
+    serve(LISTEN_SOCKET, HOST_SOCKET)

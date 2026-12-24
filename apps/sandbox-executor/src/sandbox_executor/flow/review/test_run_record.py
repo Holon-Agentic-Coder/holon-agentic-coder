@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import contextlib
 import time
-from collections.abc import Generator, Mapping
+from collections.abc import Generator, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
@@ -137,6 +137,14 @@ def _note_test_run(context: FlowContext, run: _StartedTestRun | None) -> None:
     if run.covered_by_action_row and run in window.runs:
         return
     window.runs.append(run)
+
+
+def _row_fields_outside_a_window(context: FlowContext, runs: Sequence[_StartedTestRun]) -> dict[str, Any]:
+    # why: a run noted in an open window gets an additive row of its own, so the caller's row must not count it again.
+    if not runs or _open_window(context) is not None:
+        return {}
+    seconds = round(sum(run.seconds for run in runs), _SECONDS_DECIMALS)
+    return {"test_mode": runs[-1].mode, "test_seconds": seconds}
 
 
 def _join_recording_window(loop_context: FlowContext, worker_context: FlowContext) -> None:

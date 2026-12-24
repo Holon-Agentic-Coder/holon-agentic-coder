@@ -324,7 +324,7 @@ class _RecordingResolver:
         ({"test_mode": "", "test_seconds": None}, ("", None), []),
     ],
 )
-def test_a_reported_verification_run_reaches_the_resolution_and_one_flow_log_line(
+def test_a_reported_verification_run_reaches_the_resolution_the_sync_row_and_one_flow_log_line(
     work_with, pushes, test_run, measured, lines
 ):
     work = work_with()
@@ -335,26 +335,34 @@ def test_a_reported_verification_run_reaches_the_resolution_and_one_flow_log_lin
 
     assert result.status == "merged"
     assert [(found.test_mode, found.test_seconds) for found in resolver.resolutions] == [measured]
+    assert (result.test_mode, result.test_seconds) == measured
+    row_run = {key: value for key, value in _rows(work)[-1].items() if key in ("test_mode", "test_seconds")}
+    assert row_run == ({"test_mode": measured[0], "test_seconds": measured[1]} if lines else {})
     assert resolver.test_run_lines() == lines
 
 
-def test_every_attempt_that_ran_tests_logs_its_own_run(work_with, pushes):
+@pytest.mark.parametrize(("last_verdict", "outcome"), [("resolved", "success"), ("tests_failed", "blocked")])
+def test_every_attempt_that_ran_tests_logs_its_own_run_and_the_sync_row_sums_them(
+    work_with, pushes, last_verdict, outcome
+):
     work = work_with()
-    script = [(_resolve, "tests_failed"), (_resolve, "tests_failed"), (_resolve, "resolved")]
+    script = [(_resolve, "tests_failed"), (_resolve, "tests_failed"), (_resolve, last_verdict)]
     dispatcher = FakeDispatcher(script, {"test_mode": "full", "test_seconds": 12})
     resolver = _RecordingResolver(_context(work, dispatcher))
 
-    result = _sync(work, dispatcher, code_resolver=resolver)
+    _sync(work, dispatcher, code_resolver=resolver)
 
-    assert result.status == "merged" and dispatcher.tiers() == [HAIKU, SONNET, OPUS]
+    assert dispatcher.tiers() == [HAIKU, SONNET, OPUS]
     assert (
         resolver.test_run_lines()
         == ["[Test Run] source conflict_verification, test_mode=full, test_seconds=12.000."] * 3
     )
-    assert [(found.test_mode, found.test_seconds) for found in resolver.resolutions] == [("full", 12.0)]
+    assert [(found.test_mode, found.test_seconds) for found in resolver.resolutions] == [("full", 36.0)]
+    row = _rows(work)[-1]
+    assert (row["outcome"], row["attempts"], row["test_mode"], row["test_seconds"]) == (outcome, 3, "full", 36.0)
 
 
-def test_a_verification_run_inside_a_review_iteration_leaves_its_ledger_row_after_the_merge(
+def test_a_verification_run_inside_a_review_iteration_is_counted_in_its_own_row_and_not_in_the_sync_row(
     work_with, pushes, tmp_path
 ):
     work = work_with()
@@ -369,6 +377,8 @@ def test_a_verification_run_inside_a_review_iteration_leaves_its_ledger_row_afte
         result = _sync(work, dispatcher, code_resolver=_ConflictCodeResolver(context))
         assert result.status == "merged" and not review_ledger.exists()
 
+    assert (result.test_mode, result.test_seconds) == ("", None)
+    assert not {"test_mode", "test_seconds"} & set(_rows(work)[-1])
     rows = read_merged_rows(str(review_ledger))
     assert [
         (row["test_run_source"], row["test_mode"], row["test_seconds"], row["review_iteration"]) for row in rows

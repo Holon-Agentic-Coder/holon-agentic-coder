@@ -48,6 +48,9 @@ def sync_row(request: SyncRequest, result: SyncResult, supersedes: str) -> dict[
     }
     if request.reentry_round > 0 or request.boundary is SyncBoundary.FLOW_END:
         row["reentry_round"] = request.reentry_round
+    # why: only a sync whose conflict verification started a test run names it, so every other row keeps its keys
+    if result.test_mode and result.test_seconds is not None:
+        row.update(test_mode=result.test_mode, test_seconds=result.test_seconds)
     return row
 
 

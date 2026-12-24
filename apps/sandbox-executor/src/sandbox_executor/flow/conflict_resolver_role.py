@@ -5,7 +5,7 @@ import json
 import logging
 import os
 import tempfile
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from sandbox_executor.agent_runner import CONFLICT_RESOLVER_ROLE
@@ -25,8 +25,9 @@ from sandbox_executor.flow.dispatch import _dispatch_role
 from sandbox_executor.flow.review.test_run_record import (
     _SOURCE_CONFLICT_VERIFICATION,
     _note_test_run,
-    _run_ledger_fields,
+    _row_fields_outside_a_window,
     _started_test_run,
+    _StartedTestRun,
 )
 from sandbox_executor.flow.target_probe import TargetProbe
 from sandbox_executor.flow.target_sync_result import CodeResolution
@@ -85,6 +86,7 @@ class _Try:
     tier: str
     number: int
     before: MergeSnapshot
+    runs: list[_StartedTestRun] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -100,13 +102,16 @@ class _ConflictCodeResolver:
         tier: str | None = ladder[0]
         number = 0
         resolution = CodeResolution(resolved=False, tier=ladder[0])
+        runs: list[_StartedTestRun] = []
         while tier is not None:
             number += 1
-            resolution, escalate = self._attempt(_Try(worktree, list(code_paths), probe, tier, number, before))
+            resolution, escalate = self._attempt(_Try(worktree, list(code_paths), probe, tier, number, before, runs))
             if not escalate:
-                return resolution
+                break
             tier = next_tier(ladder, tier)
-        return resolution
+        # why: the target_sync row is the only ledger row of a sync outside a review iteration, so it carries the
+        # why: mode and the summed seconds of every attempt that started a test run, resolved or not.
+        return replace(resolution, **_row_fields_outside_a_window(self.context, runs))
 
     def _dispatch(self, attempt: _Try) -> dict[str, Any]:
         payload = {
@@ -146,6 +151,8 @@ class _ConflictCodeResolver:
         verdict = self._dispatch(attempt)
         run = _started_test_run(_SOURCE_CONFLICT_VERIFICATION, verdict)
         _note_test_run(self.context, run)
+        if run is not None:
+            attempt.runs.append(run)
         check = check_attempt(attempt.worktree, attempt.paths, attempt.before)
         if check.tampered:
             restore_error = discard_tampered(attempt.worktree, attempt.before)
@@ -157,8 +164,7 @@ class _ConflictCodeResolver:
                 return CodeResolution(False, attempt.tier, attempt.number, _bounded(f"staging failed: {error}")), False
             # why: a targeted verdict that started no test reports no test exit code, and that is never a pass.
             tested = "not measured" if self.targeted_tests and verdict.get("test_exit") is None else "passed"
-            measured = _run_ledger_fields(run)
-            return CodeResolution(True, attempt.tier, attempt.number, tested, check.test_edits, **measured), False
+            return CodeResolution(True, attempt.tier, attempt.number, tested, check.test_edits), False
         detail = _describe(verdict, f"rejected edits: {check.reason}" if not check.ok else "")
         label = f"{attempt.probe.target_sha[:12]}-attempt-{attempt.number}-{attempt.tier}"
         save_attempt_diff(attempt.worktree, [*attempt.paths, *check.test_edits], label)

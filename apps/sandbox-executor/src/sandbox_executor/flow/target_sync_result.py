@@ -73,3 +73,5 @@ class SyncResult:
     error: str = ""
     conflicted_paths: tuple[str, ...] = field(default=())
     resolver_test_edits: tuple[str, ...] = ()
+    test_mode: str = ""
+    test_seconds: float | None = None

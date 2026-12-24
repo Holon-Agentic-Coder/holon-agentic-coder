@@ -476,7 +476,7 @@ def test_child_result_maps_to_changed_cases_under_the_original_path(
     [
         [SOURCE_FILE, LEGACY_SOURCE_FILE],
         [TEST_FILE, "tests/test_rule_limits.py"],
-        [TEST_FILE, "docs/rules.md", "src/rules.json"],
+        [TEST_FILE, "docs/rules.md", "src/rules.txt"],
         [TEST_FILE, TEST_FIXTURES_FILE, "tests/helpers/builders.py", "tests/unit/rules_test.py"],
         [],
     ],

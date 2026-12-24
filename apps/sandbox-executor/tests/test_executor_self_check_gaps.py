@@ -239,7 +239,7 @@ def test_plan_tip_snapshot_runs_the_plan_tip_sources_outside_the_worktree(tmp_pa
     session = SessionFake(1, ACCEPTS_FAILED)
     comparison = plan_tip_check.PlanTipComparison(str(repo.root), repo.plan_tip, session, deadline=float("inf"))
 
-    assert comparison.changed_against_plan_tip((ACCEPTS_CASE,)) == ()
+    assert comparison.changed_against_plan_tip((ACCEPTS_CASE,)) == plan_tip_check.PlanTipVerdicts()
     assert session.copy_contents == [IMPORTER_TEST]
     assert os.path.commonpath([session.working_directories[0], str(repo.root)]) != str(repo.root)
 

@@ -199,7 +199,10 @@ class _Inspection:
         detail = "this test case of the plan tip no longer passes against the change"
         changed = (SelfCheckHit(CHANGED_VERDICT_CHECK, case, detail) for case in report.changed_test_cases)
         unrun = (SelfCheckHit(UNRUN_TEST_FILE_CHECK, path, reason) for path, reason in report.unrun_test_files)
-        return SelfCheckFindings((*changed, *unrun))
+        uncomparable = (
+            SelfCheckHit(UNRUN_TEST_FILE_CHECK, case, reason) for case, reason in report.uncomparable_test_cases
+        )
+        return SelfCheckFindings((*changed, *unrun, *uncomparable))
 
     def checks(self) -> tuple[tuple[str, Callable[[], SelfCheckFindings]], ...]:
         return (

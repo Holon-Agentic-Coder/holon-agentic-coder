@@ -90,3 +90,28 @@ def test_a_real_child_process_runs_under_the_composed_gh_environment(tmp_path: P
     assert proxy == "http://proxy:3128"
     assert hints == "false"
     assert Path(cwd).resolve() == tmp_path.resolve()
+
+
+def test_the_shared_runner_waits_out_a_rate_limit_refusal_and_retries(monkeypatch: pytest.MonkeyPatch) -> None:
+    from sandbox_executor import github_rate_limit_wait
+
+    now, reset = 1_800_000_000.0, 1_800_000_100
+    slept: list[float] = []
+    monkeypatch.setattr(
+        github_rate_limit_wait, "default_clock", github_rate_limit_wait.RateLimitClock(lambda: now, slept.append)
+    )
+    refusal = "gh: API rate limit exceeded for user ID 1. (HTTP 403)"
+    headers = f"X-Ratelimit-Remaining: 0\r\nX-Ratelimit-Reset: {reset}\r\nX-Ratelimit-Resource: core\r\n"
+    answers = [(1, "", refusal), (1, headers, refusal), (0, "out", "")]
+    calls: list[list[str]] = []
+
+    def scripted_run(argv: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+        calls.append(argv)
+        returncode, stdout, stderr = answers.pop(0)
+        return subprocess.CompletedProcess(argv, returncode, stdout, stderr)
+
+    monkeypatch.setattr(subprocess, "run", scripted_run)
+
+    assert GhCli(1.0).stdout(ARGV) == "out"
+    assert calls == [ARGV, ["gh", "api", "--include", "user"], ARGV]
+    assert slept == [102.0]

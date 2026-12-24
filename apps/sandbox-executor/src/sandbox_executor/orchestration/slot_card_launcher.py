@@ -1,10 +1,9 @@
 from __future__ import annotations
 
-import hashlib
 import json
 import re
 import subprocess
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import IO, Any, Protocol, runtime_checkable
@@ -20,13 +19,28 @@ from sandbox_executor.orchestration.flow_exit import (
     recorded_launch,
     slot_state_path,
 )
+from sandbox_executor.orchestration.slot_card_flows import (
+    CardFlowEvidence,
+    CardFlowPlaces,
+    card_flow_evidence,
+    content_fingerprint,
+)
+from sandbox_executor.orchestration.slot_card_flows import card_flow_slug as card_flow_slug
 from sandbox_executor.orchestration.slot_card_moves import card_id_for_entry
 from sandbox_executor.orchestration.slot_launch_env import state_mtime_ns
 from sandbox_executor.orchestration.slot_launch_survival import launch_survived
 from sandbox_executor.orchestration.slot_launcher import FlowLauncher, LaunchedChild, SubprocessLauncher
 from sandbox_executor.orchestration.slot_resume import resume_argv, resume_checkpoint_or_refusal
+from sandbox_executor.orchestration.slot_resume_parking import (
+    SLOT_RESUMES_FILE,
+    ResumeRecordsUnreadable,
+    launch_copy_with_amended_intent,
+    launch_copy_with_target_branch,
+    read_checkpoint_data,
+    read_resume_records,
+    resume_stage_options,
+)
 from sandbox_executor.orchestration.slot_table import SlotRow
-from sandbox_executor.orchestration.static_launch_check import MAX_SLUG_LENGTH
 from sandbox_executor.orchestration.work_queue import RESUME_PICK_CLASS, WorkEntry
 
 IntentFiles = Callable[[WorkEntry], tuple[str, str]]
@@ -35,8 +49,6 @@ Spawn = Callable[..., subprocess.Popen[bytes]]
 LAUNCH_INTENTS_DIR = "launch-intents"
 LAUNCH_STDERR_DIR = "launch-stderr"
 _CAPTURE_SUFFIX = ".log"
-_SLUG_SEPARATORS = re.compile(r"[^a-z0-9]+")
-_SLUG_DIGEST_LENGTH = 8
 _ENGINE_DEFAULT_TARGET_BRANCH = "main"
 
 
@@ -45,18 +57,6 @@ class FlowTarget:
     worktree: Path
     flow_state_dir: Path
     state_path_of: Callable[[dict[str, Any]], Path]
-
-
-def card_flow_slug(slot_id: str, entry_id: str) -> str:
-    card_on_slot = f"{slot_id}-c{entry_id}"
-    # why: the engine names the flow worktree from the raw slug but the state file from its normalised form, so only
-    # why: a slug that is already normalised names both alike
-    normalised = _SLUG_SEPARATORS.sub("-", card_on_slot.lower()).strip("-")
-    if normalised == card_on_slot and len(normalised) <= MAX_SLUG_LENGTH:
-        return normalised
-    digest = hashlib.sha256(card_on_slot.encode("utf-8")).hexdigest()[:_SLUG_DIGEST_LENGTH]
-    head = normalised[: MAX_SLUG_LENGTH - _SLUG_DIGEST_LENGTH - 1].rstrip("-")
-    return f"{head}-{digest}"
 
 
 @runtime_checkable
@@ -146,6 +146,7 @@ class CardFlowLauncher(SubprocessLauncher):
         self._repo = repo
         self._launch_intents_dir = Path(state_dir) / LAUNCH_INTENTS_DIR
         self._launch_stderr_dir = Path(state_dir) / LAUNCH_STDERR_DIR
+        self._resumes_path = Path(state_dir) / SLOT_RESUMES_FILE
         self._spawn = spawn
 
     def launch_card(self, row: SlotRow, entry: WorkEntry, child_env: dict[str, str]) -> LaunchedChild | None:
@@ -155,7 +156,7 @@ class CardFlowLauncher(SubprocessLauncher):
             # why: capture leaves an earlier launch's as the newest
             with self._next_capture(slug).open("wb") as launch_stderr:
                 if entry.pick_class == RESUME_PICK_CLASS:
-                    argv = self._recorded_resume_argv(row, slug, launch_stderr)
+                    argv = self._recorded_resume_argv(row, entry, slug, launch_stderr)
                 else:
                     argv = self._recorded_launch_argv(row, entry, slug)
                 if argv is None:
@@ -165,6 +166,17 @@ class CardFlowLauncher(SubprocessLauncher):
             return None
         self._children[row.slot_id] = child
         return LaunchedChild(poll=child.poll)
+
+    def existing_flow(
+        self, entry: WorkEntry, launch_rows: Sequence[Mapping[str, Any]], has_record: bool
+    ) -> CardFlowEvidence:
+        drafted_intent = _read_intent(self._intent_files(entry)[0]) or {}
+        places = CardFlowPlaces(self._launch_intents_dir, self._target.flow_state_dir, self._target.worktree)
+        return card_flow_evidence(entry.entry_id, places, launch_rows, drafted_intent.get("slug"), has_record)
+
+    def hold_fingerprint(self, entry: WorkEntry, card_payload: Mapping[str, object] | None) -> str:
+        card_body = card_payload.get("body", "") if card_payload is not None else None
+        return content_fingerprint(entry, card_body, self._intent_files(entry))
 
     def _recorded_launch_argv(self, row: SlotRow, entry: WorkEntry, slug: str) -> list[str] | None:
         intent_path, coverage_path = self._intent_files(entry)
@@ -178,16 +190,33 @@ class CardFlowLauncher(SubprocessLauncher):
         record_launching(self._target.flow_state_dir, row.slot_id, self._target.state_path_of(launched_intent))
         return self.flow_argv(row, entry, launch_copy, coverage_path)
 
-    def _recorded_resume_argv(self, row: SlotRow, slug: str, launch_stderr: IO[bytes]) -> list[str] | None:
-        launch = recorded_launch(self._target.flow_state_dir, row.slot_id)
+    def _recorded_resume_argv(
+        self, row: SlotRow, entry: WorkEntry, slug: str, launch_stderr: IO[bytes]
+    ) -> list[str] | None:
         launch_copy = self._launch_copy_path(slug)
-        checkpoint = resume_checkpoint_or_refusal(launch, row.slot_id, slug, launch_copy)
-        if launch is None or isinstance(checkpoint, str):
+        checkpoint = self._resume_checkpoint(row, entry, slug, launch_copy)
+        if isinstance(checkpoint, str):
             launch_stderr.write(f"{checkpoint}\n".encode())
             return None
+        checkpoint_data = read_checkpoint_data(checkpoint)
+        refusal = launch_copy_with_target_branch(launch_copy, checkpoint_data, _ENGINE_DEFAULT_TARGET_BRANCH)
+        amended = refusal or launch_copy_with_amended_intent(launch_copy, _read_intent(self._intent_files(entry)[0]))
+        if isinstance(amended, str):
+            launch_stderr.write(f"{amended}\n".encode())
+            return None
         # why: stamping the settled halted state as stale makes the resumed flow's next state read as its own
-        record_launching(self._target.flow_state_dir, row.slot_id, launch.state_path)
-        return resume_argv(row, launch_copy, checkpoint, self._target.worktree)
+        record_launching(self._target.flow_state_dir, row.slot_id, slot_state_path(checkpoint.parent, slug))
+        stage_options = (*resume_stage_options(checkpoint_data), *(("--amend-intent",) if amended else ()))
+        return resume_argv(row, launch_copy, checkpoint, self._target.worktree, stage_options)
+
+    def _resume_checkpoint(self, row: SlotRow, entry: WorkEntry, slug: str, launch_copy: Path) -> Path | str:
+        try:
+            record = read_resume_records(self._resumes_path).get(entry.entry_id)
+        except ResumeRecordsUnreadable as exc:
+            return f"resume refused: {exc}"
+        recorded_checkpoint = record.checkpoint if record is not None else ""
+        launch = recorded_launch(self._target.flow_state_dir, row.slot_id)
+        return resume_checkpoint_or_refusal(launch, row.slot_id, slug, launch_copy, recorded_checkpoint)
 
     def _next_capture(self, slug: str) -> Path:
         self._launch_stderr_dir.mkdir(parents=True, exist_ok=True)

@@ -1,4 +1,5 @@
 import os
+from collections.abc import Iterator
 from pathlib import Path
 
 import _pytest.tmpdir
@@ -11,7 +12,7 @@ from tests.fast_tmp_dirs import NumberedDirAllocator, PrivateTestDirs
 
 
 @pytest.fixture
-def scandir_calls(monkeypatch) -> list[str]:
+def scandir_calls() -> Iterator[list[str]]:
     calls: list[str] = []
     real_scandir = os.scandir
 
@@ -19,8 +20,10 @@ def scandir_calls(monkeypatch) -> list[str]:
         calls.append(os.fspath(path))
         return real_scandir(path)
 
-    monkeypatch.setattr(os, "scandir", counting_scandir)
-    return calls
+    # why: the shared monkeypatch is undone only after tmp_path teardown removes the directory, which needs os.scandir.
+    with pytest.MonkeyPatch.context() as scoped_patch:
+        scoped_patch.setattr(os, "scandir", counting_scandir)
+        yield calls
 
 
 def test_allocator_scans_a_root_only_once_while_names_are_free(tmp_path, scandir_calls):

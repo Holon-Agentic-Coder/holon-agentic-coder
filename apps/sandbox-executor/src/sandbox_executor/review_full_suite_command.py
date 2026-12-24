@@ -126,7 +126,7 @@ def _launcher_verdict(tokens: list[str]) -> str | None:
     return _program_verdict(tokens[at:])
 
 
-# why: uv global options (uv --directory x run) may precede run, uv tool run is uvx spelled out, and uv sync runs no test.
+# why: uv global options (uv --directory x run) may precede run, and uv tool run is uvx spelled out.
 def _uv_run_end(tokens: list[str]) -> int | None:
     for at in range(1, len(tokens)):
         if tokens[at] == "run":

@@ -105,9 +105,9 @@ def _note_blocks(notes_text: str) -> list[str]:
     open_block: list[str] | None = None
     for line in notes_text.splitlines():
         stripped = line.strip()
-        if not stripped or stripped.startswith("#"):
+        if not stripped:
             open_block = None
-        elif stripped.startswith("|"):
+        elif stripped.startswith(("#", "|")):
             blocks.append([line])
             open_block = None
         elif _LIST_ITEM_START.match(line) or open_block is None:

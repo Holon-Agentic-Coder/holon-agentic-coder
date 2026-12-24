@@ -257,6 +257,12 @@ def test_a_table_row_is_its_own_block():
     assert evaluate_acceptance_notes(CRITERIA, notes).passed is True
 
 
+def test_a_heading_reporting_an_uncleared_failure_blocks():
+    notes = "# Execution notes\n\n## Tests: 3 failed\n\nWork summary.\n"
+
+    assert evaluate_acceptance_notes(CRITERIA, notes).blockers == ("reported test failures: 3 failed",)
+
+
 @pytest.mark.parametrize(
     "targeted_marker",
     ["`uv run task test-unit`", "`uv run pytest tests/x.py`"],

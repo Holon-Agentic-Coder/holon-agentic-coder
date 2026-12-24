@@ -3,9 +3,7 @@ from __future__ import annotations
 import dataclasses
 import functools
 from collections.abc import Callable
-from typing import Any
 
-from sandbox_executor.flow.git_refs import _append_ledger_row, _resolve_branch_ref
 from sandbox_executor.flow.github.ci import _extract_failed_ci_check_names
 from sandbox_executor.flow.review import (
     adjudication as review_adjudication,
@@ -24,8 +22,15 @@ from sandbox_executor.flow.review.out_of_touch_set_widening import (
     _is_block_to_decide_again,
     _mark_out_of_touch_set_block,
     _request_from_block,
-    _unpublished_local_tip_refusal,
     _unsynced_local_tip_refusal,
+)
+from sandbox_executor.flow.review.plan_correction_facts import (
+    _effective_touch_set_at,
+    _numbered_correction_row,
+    _plan_correction_facts,
+    _PlanCorrectionFacts,
+    _push_correction_row,
+    _pushed_execution_head,
 )
 from sandbox_executor.flow.review.pre_resolver_scope_filter import pre_resolver_out_of_scope_request
 from sandbox_executor.flow.review.refused_head_rollback import _roll_back_refused_resolver_head
@@ -38,8 +43,7 @@ from sandbox_executor.flow.review.resolver import (
 )
 from sandbox_executor.flow.review.resolver_partial_edits import _preserve_partial_resolver_edits
 from sandbox_executor.flow.review.widen_decision import review_widen_decision
-from sandbox_executor.git import run_git
-from sandbox_executor.ledger import generate_action_id, read_merged_rows_at_ref
+from sandbox_executor.ledger import generate_action_id
 from sandbox_executor.ledger.order import utc_now_z
 from sandbox_executor.out_of_touch_set_evidence import (
     OutOfTouchSetRequest,
@@ -50,7 +54,7 @@ from sandbox_executor.out_of_touch_set_evidence import (
     widened_plan_row,
 )
 from sandbox_executor.review_report import FindingRow, ci_failure_finding, finding_signature
-from sandbox_executor.touch_set import TouchSet, entry_matches
+from sandbox_executor.touch_set import entry_matches
 
 
 def _collect_resolver_findings(
@@ -188,36 +192,6 @@ def _dispatch_and_apply(
     return resolver_outcome
 
 
-@dataclasses.dataclass(frozen=True)
-class _PlanCorrectionFacts:
-    rows: list[dict[str, Any]]
-    effective: TouchSet | None
-
-
-def _effective_touch_set_at(rt: _LoopRuntime, head_sha: str) -> TouchSet | None:
-    # why: lazy import keeps entrypoint.review_loop from loading flow.stages at import time.
-    from sandbox_executor.flow.stages.touch_set_guard import _resolve_effective_touch_set
-
-    return _resolve_effective_touch_set(rt.context, head_ref=head_sha or None)
-
-
-def _plan_correction_facts(rt: _LoopRuntime, head_sha: str) -> _PlanCorrectionFacts:
-    # why: lazy import keeps entrypoint.review_loop from loading flow.stages at import time.
-    from sandbox_executor.flow.stages.touch_set_guard import _effective_plan_branch, _is_replan_row_for_plan
-
-    repo_dir, plan_branch = rt.context.target_worktree, _effective_plan_branch(rt.context)
-    exec_branch = str(rt.context.execution_branch or "")
-    ledger_ref = _resolve_branch_ref(repo_dir, exec_branch) if exec_branch and plan_branch else None
-    if not ledger_ref or not plan_branch:
-        return _PlanCorrectionFacts([], _effective_touch_set_at(rt, head_sha))
-    rows = [
-        row
-        for row in read_merged_rows_at_ref(repo_dir, ledger_ref, "plans.jsonl")
-        if _is_replan_row_for_plan(row, plan_branch)
-    ]
-    return _PlanCorrectionFacts(rows, _effective_touch_set_at(rt, head_sha))
-
-
 def _widening_unavailable(rt: _LoopRuntime, facts: _PlanCorrectionFacts) -> str | None:
     if rt.effective_dry_run or rt.context.skip_push:
         return "touch-set widening unavailable: this run neither writes nor pushes ledger rows"
@@ -284,6 +258,7 @@ def _widen_touch_set(
     row = widened_plan_row(facts.rows, facts.effective, decision, request, utc_now_z())
     if row is None or state.resolved_target is None:
         return "touch-set widening unavailable: no plan row on the execution branch to correct"
+    row = _numbered_correction_row(row, facts.next_revision)
     exec_branch, finding_ids = str(rt.context.execution_branch), ", ".join(request.finding_ids)
     if refusal := _push_correction_row(rt, exec_branch, row, finding_ids):
         return refusal
@@ -303,20 +278,6 @@ def _widen_touch_set(
     if not all(any(entry_matches(entry, path) for entry in entries) for path in decision.paths_to_add):
         return "the widened touch set is not visible at the new execution head"
     return None
-
-
-def _push_correction_row(rt: _LoopRuntime, exec_branch: str, row: dict[str, Any], finding_ids: str) -> str | None:
-    if unpublished := _unpublished_local_tip_refusal(rt.context, exec_branch):
-        return unpublished
-    message = f"review: widen touch set for {finding_ids}"
-    error = _append_ledger_row(rt.context, exec_branch, "plans.jsonl", row, message)
-    return f"recording the plans correction row failed: {error}" if error else None
-
-
-def _pushed_execution_head(rt: _LoopRuntime, exec_branch: str) -> str:
-    ref = _resolve_branch_ref(rt.context.target_worktree, exec_branch) or exec_branch
-    res = run_git(["rev-parse", "--verify", f"{ref}^{{commit}}"], cwd=rt.context.target_worktree, check=False)
-    return res.stdout.strip() if res.returncode == 0 and isinstance(res.stdout, str) else ""
 
 
 def _halt_on_out_of_touch_set(

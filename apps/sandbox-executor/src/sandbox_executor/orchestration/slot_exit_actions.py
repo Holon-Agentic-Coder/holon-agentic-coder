@@ -6,12 +6,13 @@ from typing import Any
 from sandbox_executor.orchestration.flow_exit import FlowExitClassification
 from sandbox_executor.orchestration.launch_ledger import LaunchLedger
 from sandbox_executor.orchestration.slot_card_moves import SlotCardMoves
-from sandbox_executor.orchestration.slot_exit_settlement import park_halted_card
+from sandbox_executor.orchestration.slot_exit_settlement import halt_cause_from_state, park_halted_card
 from sandbox_executor.orchestration.slot_lifecycle import StageRecord
 from sandbox_executor.orchestration.slot_post_merge import PostMergeRunner, pr_reference
+from sandbox_executor.orchestration.slot_resume import SlotResumes
 from sandbox_executor.orchestration.slot_stage_runner import ACCEPTANCE_ACTION, StageExitHooks, acceptance_verified
 from sandbox_executor.orchestration.slot_table import SlotRow
-from sandbox_executor.orchestration.work_queue import WorkEntry
+from sandbox_executor.orchestration.work_queue import RESUME_PICK_CLASS, WorkEntry
 
 _RESUME_ACTION = "requeue_resume"
 
@@ -31,12 +32,15 @@ class SlotExitActions:
     post_merge: PostMergeRunner | None
     ledger: LaunchLedger
     card_moves: SlotCardMoves
+    resumes: SlotResumes | None = None
 
     def settle(self, flow: FinishedFlow, now: float) -> WorkEntry | None:
         record = self._stage_record(flow)
         action = flow.classification.action
         if action == _RESUME_ACTION:
-            return WorkEntry(entry_id=f"resume:{flow.slot_id}", pick_class="resumable_halted")
+            return self._resume_entry(flow, now)
+        if self.resumes is not None:
+            self.resumes.flow_ended(flow.entry, flow.classification.flow_class)
         if action == ACCEPTANCE_ACTION and record is None:
             return WorkEntry(entry_id=f"acceptance:{flow.slot_id}", pick_class="unmet_acceptance")
         if action == ACCEPTANCE_ACTION and acceptance_verified(record):
@@ -44,6 +48,12 @@ class SlotExitActions:
         else:
             park_halted_card(self.ledger, self.card_moves, flow.slot_id, flow.entry, now)
         return None
+
+    def _resume_entry(self, flow: FinishedFlow, now: float) -> WorkEntry | None:
+        halt_cause = halt_cause_from_state(flow.state, flow.classification)
+        if self.resumes is not None and self.resumes.halted(flow.slot_id, flow.row, flow.entry, halt_cause, now):
+            return None
+        return WorkEntry(entry_id=f"resume:{flow.slot_id}", pick_class=RESUME_PICK_CLASS)
 
     def _stage_record(self, flow: FinishedFlow) -> StageRecord | None:
         if self.exit_hooks is None or flow.row is None:

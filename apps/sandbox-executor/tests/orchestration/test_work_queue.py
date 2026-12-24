@@ -103,6 +103,20 @@ def test_overlap_with_open_pull_request_files_skips_the_entry() -> None:
     assert _pick_head({"files": ["pkg/a.py"]}, context) == (None, [("head", "overlap_open_pr")])
 
 
+@pytest.mark.parametrize("held", ["pkg/", "pkg", "pkg/*.py", "pkg/**"])
+def test_a_directory_or_glob_held_by_a_running_flow_skips_the_files_it_covers(held: str) -> None:
+    context = EligibilityContext(running_files=frozenset({held}), open_pr_files=frozenset())
+    assert _pick_head({"files": ["pkg/a.py"]}, context) == (None, [("head", "overlap_running_flow")])
+    assert _pick_head({"files": ["pkgx/a.py"]}, context) == ("head", [])
+
+
+@pytest.mark.parametrize("held", ["pkg/", "pkg", "pkg/*.py", "pkg/**"])
+def test_a_directory_or_glob_held_by_an_open_pull_request_skips_the_files_it_covers(held: str) -> None:
+    context = EligibilityContext(open_pr_files=frozenset({held}))
+    assert _pick_head({"files": ["pkg/a.py"]}, context) == (None, [("head", "overlap_open_pr")])
+    assert _pick_head({"files": ["docs/a.md"]}, context) == ("head", [])
+
+
 def test_solo_only_entries_wait_while_any_flow_runs() -> None:
     context = EligibilityContext(running_flow_count=1)
     assert _pick_head({"solo_only": True}, context) == (None, [("head", "solo_only")])

@@ -94,6 +94,10 @@ def find_worktree_sidecar_scratch(repo_dir: str) -> list[str]:
 
 
 def _unstage_new_failure_mode_leftovers(repo: GitRepository) -> None:
+    failure_modes_dir = os.path.join(repo.repo_dir, FAILURE_MODES_DIR)
+    names = sorted(os.listdir(failure_modes_dir)) if os.path.isdir(failure_modes_dir) else []
+    if not any(is_failure_mode_leftover(f"{FAILURE_MODES_DIR}/{name}") for name in names):
+        return
     # why: the executor stages with "git add -A" and flow branches never commit calibration's failure mode files
     staged = repo.run(
         ["diff", "--cached", "--name-only", "--diff-filter=A", "-z", "--", FAILURE_MODES_DIR], check=False
@@ -129,15 +133,26 @@ def _foreign_status_lines(stdout: str) -> list[str]:
     ]
 
 
+def _foreign_status_entries(repo: GitRepository) -> list[str] | None:
+    status = repo.run(["status", "--porcelain", "--", ".", *_ENGINE_OWNED_EXCLUDES], check=False)
+    if status.returncode != 0:
+        return None
+    foreign = _foreign_status_lines(status.stdout or "")
+    if not any(line.startswith("?? ") and line.rstrip('"').endswith("/") for line in foreign):
+        return foreign
+    # why: git collapses fully untracked directories, so calibration's failure mode leftovers are judged per file
+    expanded = repo.run(
+        ["status", "--porcelain", "--untracked-files=all", "--", ".", *_ENGINE_OWNED_EXCLUDES], check=False
+    )
+    return _foreign_status_lines(expanded.stdout or "") if expanded.returncode == 0 else None
+
+
 def validate_mounted_workspace(repo: GitRepository, repo_dir: str, plan_branch: str) -> str:
     repo.run(["config", "--global", "--add", "safe.directory", repo_dir], check=False)
     if repo.rev_parse("HEAD^{commit}", verify=True).returncode != 0:
         raise RuntimeError(f"mounted workspace at '{repo_dir}' has no readable HEAD commit")
-    # why: calibration leaves failure mode files untracked and git would collapse them into one "?? holon-knowledge/"
-    status = repo.run(
-        ["status", "--porcelain", "--untracked-files=all", "--", ".", *_ENGINE_OWNED_EXCLUDES], check=False
-    )
-    if status.returncode != 0 or _foreign_status_lines(status.stdout or ""):
+    foreign = _foreign_status_entries(repo)
+    if foreign is None or foreign:
         raise RuntimeError(
             f"mounted workspace at '{repo_dir}' has uncommitted changes, which are kept on the host; commit, stash or "
             "discard them in the host worktree before executing"

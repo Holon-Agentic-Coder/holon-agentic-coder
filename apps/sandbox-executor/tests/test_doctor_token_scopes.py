@@ -4,6 +4,7 @@ import argparse
 import io
 import json
 
+import pytest
 from sandbox_executor import cli
 from sandbox_executor.cli import doctor
 from sandbox_executor.flow.github import token_scopes
@@ -97,3 +98,47 @@ def test_json_doctor_lists_the_workflow_warning(monkeypatch, capsys):
     environment = json.loads(capsys.readouterr().out)["environment"]
     assert "github_token=oauth source=gh scopes=repo" in environment["lines"]
     assert any(line.startswith(WORKFLOW_WARNING) for line in environment["warnings"])
+
+
+GRAPHQL_RESET = 1_800_000_600
+
+
+@pytest.mark.parametrize(
+    ("remaining", "line"),
+    [(17, "github_graphql_remaining=17 reset=2027-01-15T08:10:00Z"), (None, "github_graphql_remaining=unknown")],
+    ids=["known", "unknown"],
+)
+def test_the_graphql_remaining_figure_is_reported_without_changing_the_exit_code(monkeypatch, remaining, line):
+    from sandbox_executor.cli import doctor_env
+    from sandbox_executor.github_rate_limit_wait import GRAPHQL_RESOURCE, GitHubQuota
+
+    quota = None if remaining is None else GitHubQuota(GRAPHQL_RESOURCE, remaining, GRAPHQL_RESET)
+    monkeypatch.setattr(doctor_env, "read_quota", lambda *_args, **_kwargs: quota)
+
+    code, output = _report_environment(monkeypatch, _fetcher("repo, workflow"))
+
+    assert f"{line}\n" in output
+    assert f"WARNING: {line}" not in output
+    assert code == 0
+
+
+def test_the_graphql_figure_comes_from_one_header_printing_graphql_call(monkeypatch):
+    import subprocess
+
+    from sandbox_executor import github_rate_limit_wait
+    from sandbox_executor.cli import doctor_env
+
+    calls: list[list[str]] = []
+    headers = f"X-Ratelimit-Remaining: 4999\r\nX-Ratelimit-Reset: {GRAPHQL_RESET}\r\nX-Ratelimit-Resource: graphql\r\n"
+
+    def header_printing_gh(argv, **_kwargs):
+        calls.append(list(argv))
+        return subprocess.CompletedProcess(argv, 0, headers, "")
+
+    monkeypatch.setattr(doctor_env, "read_quota", github_rate_limit_wait.read_quota)
+    monkeypatch.setattr(subprocess, "run", header_printing_gh)
+
+    assert doctor_env._github_graphql_quota_line() == "github_graphql_remaining=4999 reset=2027-01-15T08:10:00Z"
+    [argv] = calls
+    assert argv[:4] == ["gh", "api", "--include", "graphql"]
+    assert not [word for word in argv if "rate_limit" in word]

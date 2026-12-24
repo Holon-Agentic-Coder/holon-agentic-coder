@@ -242,6 +242,8 @@ def test_intent_membership_excludes_only_when_the_intent_lists_criteria() -> Non
 def test_intent_membership_needs_live_wording_that_matches_whole_words() -> None:
     assert criterion_verdict("~~Wholly struck~~", False, WITH_INTENT) == (False, NOT_IN_INTENT_REASON)
     assert criterion_verdict("ngine never removes a ti", False, WITH_INTENT) == (False, NOT_IN_INTENT_REASON)
+    for too_short in ("tick", "the", "the engine"):
+        assert criterion_verdict(too_short, False, WITH_INTENT) == (False, NOT_IN_INTENT_REASON)
 
 
 def test_an_attested_tick_is_met_even_when_the_intent_does_not_list_the_criterion() -> None:
@@ -754,6 +756,24 @@ def test_a_failed_merged_state_read_leaves_a_ticked_path_criterion_unverified(
         assert state["acceptance_verification"]["unverified_boxes"] == [criterion]
         assert state["acceptance_verification"]["unmet_boxes"] == []
         assert f"attesting it could not be read for: {criterion}" in capsys.readouterr().err
+
+
+def test_a_failed_merged_state_read_leaves_a_tick_the_intent_does_not_list_unverified(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    gh = CardMoveFakeGh(issue_body=f"- [x] {ROLLOUT}\n- [ ] Update `src/feature.py`\n")
+    gh.issue_comments = [{"id": 703, "body": _engine_comment(41, f"- met: {ROLLOUT}")}]
+    gh.merged_pull_requests = frozenset({"41"})
+    gh.failing_commands = (("pr", "view", "41", "--json", "state"),)
+
+    exit_code, state = _gate_run(tmp_path, monkeypatch, gh, ["Update `src/feature.py`"])
+
+    assert exit_code == 1
+    assert state["status"] == "not_ready" and "card_move" not in state and gh.mutations == []
+    assert state["acceptance_verification"]["boxes"][0]["reason"] == ATTESTATION_UNREAD_REASON
+    assert state["acceptance_verification"]["unverified_boxes"] == [ROLLOUT]
+    assert state["acceptance_verification"]["unmet_boxes"] == []
+    assert f"attesting it could not be read for: {ROLLOUT}" in capsys.readouterr().err
 
 
 def test_an_unreadable_merged_state_is_neither_attested_nor_dropped() -> None:

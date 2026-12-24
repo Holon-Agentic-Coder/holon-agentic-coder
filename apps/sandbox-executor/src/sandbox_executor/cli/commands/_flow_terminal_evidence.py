@@ -30,6 +30,7 @@ _TEST_CI_KEYWORDS = frozenset({"pytest", "tests", "test", "ci", "lint", "check"}
 _TEST_FILE_NAME_PATTERNS = ("test_*.py", "*_test.py")
 _GIT_FILE_HEADER_RE = re.compile(r"^(?=diff --git )", re.MULTILINE)
 _HUNK_LINE_PREFIXES = ("@@", "+", "-", " ", "\\")
+_MIN_PARTIAL_MATCH_WORDS = 3
 _NOTHING_LIVE_RE = re.compile(r"[\W_]*")
 _SUPERSEDED_BY_REFERENCE_RE = re.compile(
     r"[(\[]?superseded by (?:(?:PR )?#[1-9]\d*|https?://[^\s)\]]+|maintainer decision \d{4}-\d{2}-\d{2})[)\].,;:!]*",
@@ -226,8 +227,13 @@ def _is_among_intent_criteria(text: str, intent_criteria: tuple[str, ...]) -> bo
     criterion = normalised_criterion(text)
     if not criterion:
         return False
+    listed_criteria = [normalised_criterion(listed) for listed in intent_criteria]
+    if criterion in listed_criteria:
+        return True
+    if len(criterion.split()) < _MIN_PARTIAL_MATCH_WORDS:
+        return False
     whole_words = re.compile(rf"(?<!\w){re.escape(criterion)}(?!\w)")
-    return any(whole_words.search(normalised_criterion(listed)) for listed in intent_criteria)
+    return any(whole_words.search(listed) for listed in listed_criteria)
 
 
 def _is_test_file(path: str) -> bool:
@@ -273,6 +279,8 @@ def _verdict_without_diff(text: str, ticked: bool, evidence: PullRequestEvidence
     if ticked and normalised_criterion(text) in evidence.attested_criteria:
         return True, ATTESTED_REASON
     if not _is_among_intent_criteria(text, evidence.intent_criteria):
+        if ticked and normalised_criterion(text) in evidence.unconfirmed_attestations:
+            return False, ATTESTATION_UNREAD_REASON
         return False, NOT_IN_INTENT_REASON
     return None
 

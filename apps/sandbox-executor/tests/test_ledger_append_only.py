@@ -83,6 +83,7 @@ class FakeGit:
 def fake_git(monkeypatch: pytest.MonkeyPatch) -> FakeGit:
     fake = FakeGit()
     monkeypatch.setattr("sandbox_executor.flow.git_refs.run_git", fake)
+    monkeypatch.setattr("sandbox_executor.git_ref_helpers.run_git", fake)
     monkeypatch.setattr("sandbox_executor.flow.stage_conflicts.run_git", fake)
     monkeypatch.setattr(
         "sandbox_executor.flow.stage_conflicts.check_pr_mergeability", lambda *_a, **_k: {"mergeable": "MERGEABLE"}

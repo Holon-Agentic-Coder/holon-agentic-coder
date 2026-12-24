@@ -67,6 +67,32 @@ def log_scoped_turns(scratch: str, turns: Sequence[TurnResult]) -> None:
             _emit(scratch, f"turn {number} {line}")
 
 
+def full_suite_commands(turns: Sequence[TurnResult]) -> tuple[str, ...]:
+    return tuple(
+        _safe_text(command)
+        for turn in turns
+        for call in turn.tool_calls
+        if (command := _full_suite_command(call)) is not None
+    )
+
+
+def full_suite_refusal(turns: Sequence[TurnResult]) -> str | None:
+    commands = full_suite_commands(turns)
+    if not commands:
+        return None
+    more = f" (and {len(commands) - 1} more)" if len(commands) > 1 else ""
+    return f"scoped review ran the full test suite: {commands[0]}{more}"
+
+
+def _full_suite_command(call: Any) -> str | None:
+    if not isinstance(call, Mapping) or call.get("kind") != "test_run":
+        return None
+    command = call.get("command")
+    if not isinstance(command, str) or not command.strip():
+        return None
+    return command if classify_test_scope(command) == "full_suite" else None
+
+
 def _turn_lines(turn: TurnResult) -> Iterator[str]:
     calls = turn.tool_calls
     ending = f"{turn.elapsed_seconds:.3f}s wall, {_ending(turn)}"

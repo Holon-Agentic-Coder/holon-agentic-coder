@@ -18,6 +18,7 @@ from sandbox_executor.entrypoint.executor import self_check_plan_tip as plan_tip
 from sandbox_executor.entrypoint.test_failure_classify import RerunResult, rerun_ids_command
 from sandbox_executor.entrypoint.test_measurement import run_in_process_group
 from sandbox_executor.entrypoint.uv_lock import FROZEN_ENV_NAME, LOCK_FILE
+from sandbox_executor.resolver_result import TEST_RUNS_KEY
 
 from tests.executor_fixtures import PlanTipRepo, PlanTipRunFake, RepairTurnFake, SessionFake, _git_without_command_trace
 
@@ -50,6 +51,8 @@ CHANGED_BASE_CASE = f"{TEST_FILE}::test_accepts_a_named_rule"
 WORKTREE_STATUS = ["status", "--porcelain", "--untracked-files=all"]
 GAPS_TEST_FILE = str(Path(__file__).with_name("test_executor_self_check_gaps.py"))
 SELF_CHECK_FIELDS = ["self_check_hits_found", "self_check_hits_remaining", "self_check_seconds", "self_check_errors"]
+SELF_CHECK_FIELDS_WITH_BASE_TEST_RUNS = [*SELF_CHECK_FIELDS, TEST_RUNS_KEY]
+BASE_TEST_RUN_LINE_PREFIX = "Test run: source self_check_base_test, test_mode=targeted, test_seconds="
 PLAN_TIP_FILES = {
     SOURCE_FILE: BASE_SOURCE,
     LEGACY_SOURCE_FILE: f"import time\n\n\ndef wait():\n    {SLEEPING_TOKEN.sample}\n",
@@ -84,6 +87,14 @@ def _change_the_rule_and_its_test(repo: PlanTipRepo) -> list[str]:
     repo.replace(SOURCE_FILE, BASE_SOURCE_RULE, "return rule == 'strict'")
     repo.replace(TEST_FILE, BASE_TEST_ASSERTION, "assert accepts('strict')")
     return [SOURCE_FILE, TEST_FILE]
+
+
+def _without_base_test_run_lines(out: str) -> list[str]:
+    return [line for line in out.splitlines() if not line.startswith(BASE_TEST_RUN_LINE_PREFIX)]
+
+
+def _base_test_run_line_count(out: str) -> int:
+    return sum(line.startswith(BASE_TEST_RUN_LINE_PREFIX) for line in out.splitlines())
 
 
 def _hit_counts(fields: dict[str, Any]) -> tuple[int, int]:
@@ -311,9 +322,10 @@ def test_hits_start_one_repair_turn_and_the_recheck_records_what_remains(
     assert "Do not commit, push, switch branches or edit the ledger." in turn.prompts[0]
     assert _hit_counts(fields) == (2, 1)
     assert isinstance(fields[self_check.SECONDS_FIELD], float)
-    assert list(fields) == SELF_CHECK_FIELDS
+    assert list(fields) == SELF_CHECK_FIELDS_WITH_BASE_TEST_RUNS
     captured = capsys.readouterr()
-    assert captured.out.splitlines() == [
+    assert _base_test_run_line_count(captured.out) == len(fields[TEST_RUNS_KEY])
+    assert _without_base_test_run_lines(captured.out) == [
         "Self-check: 2 hit(s) found, 1 remaining",
         "- named test: test_refuses_a_blank_rule: the intent names this test and no added or existing test matches it",
     ]
@@ -321,7 +333,7 @@ def test_hits_start_one_repair_turn_and_the_recheck_records_what_remains(
     assert run.exec_status == "success"
 
 
-def test_no_hit_starts_no_turn_and_prints_nothing(
+def test_no_hit_starts_no_turn_and_prints_only_its_base_test_runs(
     repo: PlanTipRepo, repair_turn: RepairTurnFake, capsys: pytest.CaptureFixture[str]
 ) -> None:
     repo.append(SOURCE_FILE, "LIMIT = 3\n")
@@ -332,7 +344,8 @@ def test_no_hit_starts_no_turn_and_prints_nothing(
     assert repair_turn.prompts == []
     assert _hit_counts(fields) == (0, 0)
     captured = capsys.readouterr()
-    assert (captured.out, captured.err) == ("", "")
+    assert _base_test_run_line_count(captured.out) == len(fields[TEST_RUNS_KEY]) == 1
+    assert (_without_base_test_run_lines(captured.out), captured.err) == ([], "")
 
 
 def test_more_remaining_hits_than_the_print_limit_are_counted_and_cut(
@@ -344,7 +357,7 @@ def test_more_remaining_hits_than_the_print_limit_are_counted_and_cut(
     fields = self_check.run_self_check(repo.execution(constraints=_naming(SLEEPING_TOKEN)))
 
     assert fields[self_check.HITS_REMAINING_FIELD] == hit_count
-    printed = capsys.readouterr().out.splitlines()
+    printed = _without_base_test_run_lines(capsys.readouterr().out)
     assert len(printed) == self_check.PRINTED_HIT_LIMIT + 2
     assert printed[-1] == "- and 2 more"
 
@@ -695,7 +708,10 @@ def test_changed_verdict_is_a_hit_that_starts_the_repair_turn(
     assert _hit_counts(fields) == (1, 1)
     assert len(repair_turn.prompts) == 1
     assert hit_line in repair_turn.prompts[0]
-    assert capsys.readouterr().out.splitlines() == ["Self-check: 1 hit(s) found, 1 remaining", hit_line]
+    assert _without_base_test_run_lines(capsys.readouterr().out) == [
+        "Self-check: 1 hit(s) found, 1 remaining",
+        hit_line,
+    ]
 
 
 def test_stopped_file_is_an_unrun_file_hit_that_starts_the_repair_turn(
@@ -710,7 +726,10 @@ def test_stopped_file_is_an_unrun_file_hit_that_starts_the_repair_turn(
     assert _hit_counts(fields) == (1, 1)
     assert len(repair_turn.prompts) == 1
     assert hit_line in repair_turn.prompts[0]
-    assert capsys.readouterr().out.splitlines() == ["Self-check: 1 hit(s) found, 1 remaining", hit_line]
+    assert _without_base_test_run_lines(capsys.readouterr().out) == [
+        "Self-check: 1 hit(s) found, 1 remaining",
+        hit_line,
+    ]
 
 
 class ChildPytestUnderTheRunningInterpreter:
@@ -798,7 +817,7 @@ def test_work_checker_runs_one_repair_turn_after_the_guard_and_before_the_measur
 
     assert work_check.calls == ["empty-diff guard", "repair turn", "measurement"]
     assert len(work_check.repair_turn.prompts) == 1
-    assert list(run.test_fields) == [*MEASURED_TEST_FIELDS, *SELF_CHECK_FIELDS]
+    assert list(run.test_fields) == [*MEASURED_TEST_FIELDS, *SELF_CHECK_FIELDS_WITH_BASE_TEST_RUNS]
     assert _hit_counts(run.test_fields) == (1, 1)
     assert isinstance(run.test_fields[self_check.SECONDS_FIELD], float)
     assert {name: run.test_fields[name] for name in MEASURED_TEST_FIELDS} == MEASURED_TEST_FIELDS
@@ -849,7 +868,7 @@ def test_remaining_hits_and_a_raising_check_leave_the_execution_status_unchanged
     assert warning in capsys.readouterr().err
 
 
-def test_no_hit_adds_no_agent_turn_and_only_the_four_fields(
+def test_no_hit_adds_no_agent_turn_and_only_the_four_fields_and_its_base_test_runs(
     work_check: WorkCheck, capsys: pytest.CaptureFixture[str]
 ) -> None:
     work_check.repo.append(SOURCE_FILE, "LIMIT = 3\n")
@@ -858,7 +877,10 @@ def test_no_hit_adds_no_agent_turn_and_only_the_four_fields(
 
     assert work_check.calls == ["empty-diff guard", "measurement"]
     assert work_check.repair_turn.prompts == []
-    assert [name for name in run.test_fields if name not in MEASURED_TEST_FIELDS] == SELF_CHECK_FIELDS
+    assert [
+        name for name in run.test_fields if name not in MEASURED_TEST_FIELDS
+    ] == SELF_CHECK_FIELDS_WITH_BASE_TEST_RUNS
     assert _hit_counts(run.test_fields) == (0, 0)
     captured = capsys.readouterr()
-    assert (captured.out, captured.err) == ("", "")
+    assert _base_test_run_line_count(captured.out) == len(run.test_fields[TEST_RUNS_KEY])
+    assert (_without_base_test_run_lines(captured.out), captured.err) == ([], "")

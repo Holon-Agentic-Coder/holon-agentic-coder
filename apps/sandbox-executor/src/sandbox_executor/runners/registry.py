@@ -13,7 +13,6 @@ from sandbox_executor.runners.pi import CONTAINER_HOME
 from sandbox_executor.runners.pi import SPEC as PI
 from sandbox_executor.runners.spec import ReviewerPrivateState, RunnerSpec
 
-# why: other in-flight work owns the antigravity runner module, so its dispatch fields are replaced onto it here.
 _ANTIGRAVITY_DISPATCHED = replace(
     ANTIGRAVITY,
     long_thinking=True,

@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 
 import pytest
-from sandbox_executor import review_ensemble_isolation
+from sandbox_executor import agent_capabilities, review_ensemble_isolation
 from sandbox_executor.budget_limits import is_long_thinking_env
 from sandbox_executor.claude_credential import HOLON_OAUTH_TOKEN_ENV, pin_claude_credential
 from sandbox_executor.runner_dispatch_tables import (
@@ -83,7 +83,7 @@ def test_bare_runner_spec_has_neutral_dispatch_defaults() -> None:
 def test_non_claude_runner_drops_the_forwarded_claude_token() -> None:
     generic_key = make_probe("generic")
     forwarded = {HOLON_OAUTH_TOKEN_ENV: make_probe("oauth"), "HOLON_AGENT_KEY": generic_key}
-    pin_claude_credential(forwarded, "codex")
+    pin_claude_credential(forwarded, agent_capabilities.credential_kind("codex"))
     assert forwarded == {"HOLON_AGENT_KEY": generic_key}
 
 

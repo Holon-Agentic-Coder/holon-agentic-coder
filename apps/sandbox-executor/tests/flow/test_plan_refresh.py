@@ -88,36 +88,34 @@ def _build_host_on_main_with_plan_branch(root: Path, *, main_moved: bool) -> str
         git(repo, "push", "-q", "origin", f"refs/remotes/origin/{parent}:refs/heads/{branch}")
         git(repo, "fetch", "-q", "origin")
         commit_and_push_on_branch(repo, branch, {path: "# doc\n"}, f"add {path}")
-    return merge_overlapping_change_on_main(repo) if main_moved else None
-
-
-def _private_copy_of_host_template(
-    tmp_path_factory: pytest.TempPathFactory, tmp_path: Path, *, main_moved: bool
-) -> tuple[Path, str | None]:
-    name = f"plan-refresh-host{'-main-moved' if main_moved else ''}"
-    template, main_sha = shared_template(
-        tmp_path_factory, name, lambda root: _build_host_on_main_with_plan_branch(root, main_moved=main_moved)
+    return (
+        commit_and_push_on_branch(repo, "main", {"docs/overlap.md": "merged while the flow waited\n"}, "overlap")
+        if main_moved
+        else None
     )
-    copy_template(template, tmp_path)
-    return tmp_path / "host", main_sha
 
 
 @pytest.fixture
 def host(tmp_path_factory: pytest.TempPathFactory, tmp_path: Path) -> Path:
-    return _private_copy_of_host_template(tmp_path_factory, tmp_path, main_moved=False)[0]
+    template, _main_sha = shared_template(
+        tmp_path_factory,
+        "plan-refresh-host",
+        lambda root: _build_host_on_main_with_plan_branch(root, main_moved=False),
+    )
+    copy_template(template, tmp_path)
+    return tmp_path / "host"
 
 
 @pytest.fixture
 def host_with_overlap_merged_on_main(tmp_path_factory: pytest.TempPathFactory, tmp_path: Path) -> tuple[Path, str]:
-    repo, main_sha = _private_copy_of_host_template(tmp_path_factory, tmp_path, main_moved=True)
-    assert main_sha is not None
-    return repo, main_sha
-
-
-def merge_overlapping_change_on_main(repo: Path, files: dict[str, str] | None = None) -> str:
-    return commit_and_push_on_branch(
-        repo, "main", files or {"docs/overlap.md": "merged while the flow waited\n"}, "overlap"
+    template, main_sha = shared_template(
+        tmp_path_factory,
+        "plan-refresh-host-main-moved",
+        lambda root: _build_host_on_main_with_plan_branch(root, main_moved=True),
     )
+    assert main_sha is not None
+    copy_template(template, tmp_path)
+    return tmp_path / "host", main_sha
 
 
 def stage_context(repo: Path, admission: dict | None) -> FlowContext:
@@ -175,8 +173,9 @@ def run_stage(repo: Path, ctx: FlowContext, executor: PlanTipRecordingExecutor) 
     return result
 
 
-def saved_admission(repo: Path) -> dict | None:
-    return load_checkpoint(get_default_checkpoint_path(str(repo), "x")).context.admission
+def assert_saved_admission(repo: Path, expected: dict[str, str]) -> None:
+    saved = load_checkpoint(get_default_checkpoint_path(str(repo), "x")).context
+    assert saved.admission == expected
 
 
 def refresh_rows(repo: Path, ref: str = f"refs/remotes/origin/{PLAN}") -> list[dict]:
@@ -222,7 +221,7 @@ def test_ac1_a_flow_admitted_after_a_wait_gets_main_merged_before_dispatch(
     fast_forwarded_local_plan_tip = git(host, "rev-parse", f"refs/heads/{PLAN}")
     assert fast_forwarded_local_plan_tip == refreshed_plan_tip
 
-    assert saved_admission(host) == {**REFRESHED, "refreshed_to": main_sha}
+    assert_saved_admission(host, {**REFRESHED, "refreshed_to": main_sha})
     assert result.payload["plan_refreshed_to"] == main_sha
     [recorded] = refresh_rows(host)
     assert recorded["refreshed_to"] == main_sha and recorded["merge_commit"] == merge
@@ -240,7 +239,7 @@ def test_ac2_a_flow_admitted_on_its_first_check_is_left_untouched(host: Path) ->
     assert result.status == StageStatus.SUCCESS, result.error
     assert git(host, "rev-parse", f"origin/{PLAN}") == old_tip and executor.plan_tips == [old_tip]
     assert refresh_rows(host) == [] and "plan_refreshed_to" not in result.payload
-    assert saved_admission(host) == {"state": "admitted"}
+    assert_saved_admission(host, {"state": "admitted"})
 
 
 def test_ac3_ledger_only_conflicts_are_interleaved_by_created_at(host: Path) -> None:
@@ -248,8 +247,8 @@ def test_ac3_ledger_only_conflicts_are_interleaved_by_created_at(host: Path) -> 
         host, PLAN, {EXECUTIONS: row("plan-1", "2026-11-20T01:00:00.000Z"), PLANS: row("plan", "1")}, "plan"
     )
     commit_and_push_on_branch(host, PLAN, {EXECUTIONS: row("plan-3", "2026-11-20T03:00:00.000Z")}, "plan again")
-    main_sha = merge_overlapping_change_on_main(
-        host, {EXECUTIONS: row("main-2", "2026-11-20T02:00:00.000Z"), PLANS: row("main", "2")}
+    main_sha = commit_and_push_on_branch(
+        host, "main", {EXECUTIONS: row("main-2", "2026-11-20T02:00:00.000Z"), PLANS: row("main", "2")}, "overlap"
     )
     base = git(host, "show", f"origin/main~1:{EXECUTIONS}") + "\n"
     executor = PlanTipRecordingExecutor(host)
@@ -263,12 +262,12 @@ def test_ac3_ledger_only_conflicts_are_interleaved_by_created_at(host: Path) -> 
     appended = [json.loads(line) for line in merged[len(base) :].splitlines()]
     assert [r.get("id") for r in appended if r.get("entry_type") == "note"] == ["plan-1", "main-2", "plan-3"]
     assert "<<<<<<<" not in git(host, "show", f"origin/{PLAN}:{PLANS}")
-    assert saved_admission(host)["refreshed_to"] == main_sha
+    assert_saved_admission(host, {**REFRESHED, "refreshed_to": main_sha})
 
 
 def test_ac4_a_non_ledger_conflict_stops_stage_3_before_dispatch_and_stays_resumable(host: Path) -> None:
     old_tip = commit_and_push_on_branch(host, PLAN, {"src/app.py": "APP = 2\n"}, "plan edits app", append=False)
-    main_sha = merge_overlapping_change_on_main(host, {"src/app.py": "APP = 3\n", "README.md": "readme\n"})
+    main_sha = commit_and_push_on_branch(host, "main", {"src/app.py": "APP = 3\n", "README.md": "readme\n"}, "overlap")
     executor = PlanTipRecordingExecutor(host)
 
     result = run_stage(host, stage_context(host, BLOCKED), executor)
@@ -280,7 +279,7 @@ def test_ac4_a_non_ledger_conflict_stops_stage_3_before_dispatch_and_stays_resum
     assert len(git(host, "worktree", "list").splitlines()) == 1
     assert subprocess.run(["git", "rev-parse", "-q", "--verify", "MERGE_HEAD"], cwd=host).returncode != 0
     refresh_still_due = {"state": "admitted", "waited_since": WAITED_SINCE}
-    assert saved_admission(host) == refresh_still_due
+    assert_saved_admission(host, refresh_still_due)
 
     resolve_conflict_by_merging_main_into_plan(host)
     resumed = load_checkpoint(get_default_checkpoint_path(str(host), "x")).context
@@ -289,7 +288,7 @@ def test_ac4_a_non_ledger_conflict_stops_stage_3_before_dispatch_and_stays_resum
 
     assert again.status == StageStatus.SUCCESS, again.error
     assert executor.plan_tips == [git(host, "rev-parse", f"origin/{PLAN}")]
-    assert saved_admission(host)["refreshed_to"] == main_sha
+    assert_saved_admission(host, {**REFRESHED, "refreshed_to": main_sha})
     [recorded] = refresh_rows(host)
     assert recorded["refreshed_to"] == main_sha and recorded["merge_commit"] is None
 
@@ -306,7 +305,7 @@ def test_a_rerun_after_a_lost_checkpoint_write_records_no_second_row(
     assert plan_refresh_stage_failure(stage_context(host, admission_that_lost_refreshed_to), "t") is None
 
     assert git(host, "rev-parse", f"origin/{PLAN}") == tip and len(refresh_rows(host)) == 1
-    assert saved_admission(host)["refreshed_to"] == main_sha
+    assert_saved_admission(host, {**REFRESHED, "refreshed_to": main_sha})
 
 
 def test_a_dry_run_only_logs_the_refresh(host_with_overlap_merged_on_main: tuple[Path, str]) -> None:
@@ -373,7 +372,7 @@ def test_stale_plan_branch_is_refreshed_without_admission_wait(
 
 def test_non_ledger_conflict_halts_fail_closed_without_admission_wait(host: Path) -> None:
     old_tip = commit_and_push_on_branch(host, PLAN, {"src/app.py": "APP = 2\n"}, "plan edits app", append=False)
-    merge_overlapping_change_on_main(host, {"src/app.py": "APP = 3\n"})
+    commit_and_push_on_branch(host, "main", {"src/app.py": "APP = 3\n"}, "overlap")
     executor = PlanTipRecordingExecutor(host)
 
     result = run_stage(host, stage_context(host, None), executor)

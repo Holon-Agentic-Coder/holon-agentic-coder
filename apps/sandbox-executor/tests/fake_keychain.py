@@ -1,7 +1,6 @@
 import shlex
 import subprocess
 
-import pytest
 from sandbox_executor import claude_keychain
 
 REAL_RUN_KEYCHAIN_TOOL = claude_keychain.run_keychain_tool
@@ -76,10 +75,3 @@ class FakeKeychain:
         if not self.write_is_silent_noop:
             self.entry = value
         return subprocess.CompletedProcess(argv, 0, "", "")
-
-
-def install(monkeypatch: pytest.MonkeyPatch) -> FakeKeychain:
-    fake = FakeKeychain()
-    monkeypatch.setattr(claude_keychain, "run_keychain_tool", fake.run)
-    monkeypatch.setattr(claude_keychain, "current_platform", lambda: fake.platform)
-    return fake

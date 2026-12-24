@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -19,24 +20,20 @@ from sandbox_executor.orchestration.slot_stage_budgets import (
 from sandbox_executor.orchestration.stage_budgets import StageBudget
 from sandbox_executor.orchestration.stage_metrics import StageMetricsLog
 from sandbox_executor.orchestration.work_queue import WorkEntry
+from tests.orchestration.slot_rigs import LEDGER_FILE, RecordingMover
 
 _NOW = 5000.0
 
 
-class StubMover:
-    def __init__(self) -> None:
-        self.calls: list[tuple[str, str]] = []
-
-    def move(self, card_id: str, column: str) -> None:
-        self.calls.append((card_id, column))
-
-
 class BudgetRig:
-    def __init__(self, tmp_path: Path) -> None:
+    def __init__(self, tmp_path: Path, limits: list[dict[str, object]] | None = None) -> None:
         tmp_path.mkdir(parents=True, exist_ok=True)
+        if limits is not None:
+            (tmp_path / BUDGETS_FILE).write_text(json.dumps(limits), encoding="utf-8")
         self.state_dir = tmp_path
-        self.mover = StubMover()
-        self.ledger = LaunchLedger(tmp_path / "launch-ledger.jsonl")
+        self.mover = RecordingMover()
+        self.ledger = LaunchLedger(tmp_path / LEDGER_FILE)
+        self.metrics = StageMetricsLog(tmp_path / METRICS_FILE)
         card_moves = SlotCardMoves(
             mover=self.mover,
             budget=GitHubRequestBudget(read_json=lambda _key: None, remaining_calls=lambda: 500),
@@ -44,18 +41,12 @@ class BudgetRig:
         )
         self.budgets = SlotStageBudgets(tmp_path, self.ledger, card_moves)
 
-    def write_budgets(self, payload: object) -> None:
-        (self.state_dir / BUDGETS_FILE).write_text(json.dumps(payload), encoding="utf-8")
-
     def settle(self, seconds: float, flow_state: dict[str, object] | None = None, slot_id: str = "slot-1") -> bool:
         state = flow_state if flow_state is not None else {"status": "parked"}
         return self.budgets.settle(slot_id, "card-1", state, AttemptWindow(_NOW - seconds, _NOW), _NOW)
 
     def notify_rows(self) -> list[dict[str, object]]:
         return [row for row in self.ledger.rows() if row.get("kind") == "notify"]
-
-    def metrics_rows(self) -> list[dict[str, object]]:
-        return StageMetricsLog(self.state_dir / METRICS_FILE).rows()
 
     def park_rows(self) -> list[dict[str, object]]:
         return [row for row in StageMetricsLog(self.state_dir / PARK_FILE).rows() if row.get("kind") == "budget_park"]
@@ -72,13 +63,13 @@ def test_a_malformed_budget_file_is_ignored(tmp_path: Path) -> None:
     rig = BudgetRig(tmp_path)
     (tmp_path / BUDGETS_FILE).write_text("{not json", encoding="utf-8")
     assert rig.budgets.budgets() == ()
-    rig.write_budgets({"stage": "flow", "max_seconds": 1})
+    (tmp_path / BUDGETS_FILE).write_text(json.dumps({"stage": "flow", "max_seconds": 1}), encoding="utf-8")
     assert rig.budgets.budgets() == ()
 
 
 def test_an_entry_with_a_bad_limit_is_skipped(tmp_path: Path) -> None:
-    rig = BudgetRig(tmp_path)
-    rig.write_budgets(
+    rig = BudgetRig(
+        tmp_path,
         [
             {"stage": "flow", "max_seconds": "60"},
             {"stage": "flow", "max_tokens": True},
@@ -86,7 +77,7 @@ def test_an_entry_with_a_bad_limit_is_skipped(tmp_path: Path) -> None:
             {"stage": "flow", "max_tokens": float("inf")},
             {"stage": "flow", "max_seconds": float("nan")},
             {"stage": "flow", "max_tokens": 1000, "max_seconds": 60},
-        ]
+        ],
     )
     assert rig.budgets.budgets() == (StageBudget(stage="flow", max_tokens=1000, max_seconds=60.0),)
 
@@ -94,7 +85,7 @@ def test_an_entry_with_a_bad_limit_is_skipped(tmp_path: Path) -> None:
 def test_a_finished_flow_is_recorded_as_a_stage_attempt_with_its_seconds(tmp_path: Path) -> None:
     rig = BudgetRig(tmp_path)
     rig.settle(120.0, {"status": "halted"})
-    rows = rig.metrics_rows()
+    rows = rig.metrics.rows()
     assert len(rows) == 1
     row = rows[0]
     assert row["stage"] == "flow"
@@ -106,27 +97,23 @@ def test_a_finished_flow_is_recorded_as_a_stage_attempt_with_its_seconds(tmp_pat
 
 
 def test_tokens_in_the_flow_state_count_toward_the_token_limit(tmp_path: Path) -> None:
-    rig = BudgetRig(tmp_path)
-    rig.write_budgets([{"stage": "flow", "max_tokens": 1000}])
+    rig = BudgetRig(tmp_path, [{"stage": "flow", "max_tokens": 1000}])
     assert rig.settle(1.0, {"status": "halted", "stage": "flow", "tokens_in": True, "tokens_out": 2000}) is True
-    assert rig.metrics_rows()[0]["tokens_in"] == "not_measured"
+    assert rig.metrics.rows()[0]["tokens_in"] == "not_measured"
 
-    other = BudgetRig(tmp_path / "other")
-    other.write_budgets([{"stage": "flow", "max_tokens": 1000}])
+    other = BudgetRig(tmp_path / "other", [{"stage": "flow", "max_tokens": 1000}])
     assert other.settle(1.0, {"status": "halted", "stage": "flow", "tokens_in": 600, "tokens_out": 500}) is True
 
 
 def test_a_card_over_its_time_limit_is_parked_once(tmp_path: Path) -> None:
-    rig = BudgetRig(tmp_path)
-    rig.write_budgets([{"stage": "flow", "max_seconds": 60}])
+    rig = BudgetRig(tmp_path, [{"stage": "flow", "max_seconds": 60}])
     assert rig.settle(90.0) is True
     assert rig.settle(90.0) is True
     assert len(rig.park_rows()) == 1
 
 
 def test_the_park_moves_the_card_and_notifies_once_under_a_card_specific_id(tmp_path: Path) -> None:
-    rig = BudgetRig(tmp_path)
-    rig.write_budgets([{"stage": "flow", "max_seconds": 60}])
+    rig = BudgetRig(tmp_path, [{"stage": "flow", "max_seconds": 60}])
     rig.settle(90.0)
     assert rig.mover.calls == [("card-1", COLUMN_READY)]
     notify_rows = rig.notify_rows()
@@ -136,8 +123,7 @@ def test_the_park_moves_the_card_and_notifies_once_under_a_card_specific_id(tmp_
 
 
 def test_a_second_settle_of_a_parked_card_neither_moves_nor_notifies_again(tmp_path: Path) -> None:
-    rig = BudgetRig(tmp_path)
-    rig.write_budgets([{"stage": "flow", "max_seconds": 60}])
+    rig = BudgetRig(tmp_path, [{"stage": "flow", "max_seconds": 60}])
     rig.settle(90.0)
     assert rig.settle(5.0) is True
     assert rig.mover.calls == [("card-1", COLUMN_READY)]
@@ -145,37 +131,36 @@ def test_a_second_settle_of_a_parked_card_neither_moves_nor_notifies_again(tmp_p
 
 
 def test_every_attempt_of_the_card_counts_across_launch_and_resume(tmp_path: Path) -> None:
-    rig = BudgetRig(tmp_path)
-    rig.write_budgets([{"stage": "flow", "max_seconds": 60}])
+    rig = BudgetRig(tmp_path, [{"stage": "flow", "max_seconds": 60}])
     assert rig.settle(40.0, slot_id="slot-1") is False
     assert rig.settle(40.0, slot_id="slot-2") is True
     assert rig.mover.calls == [("card-1", COLUMN_READY)]
 
 
 def test_resume_with_a_command_clears_the_park(tmp_path: Path) -> None:
-    rig = BudgetRig(tmp_path)
-    rig.write_budgets([{"stage": "flow", "max_seconds": 60}])
+    rig = BudgetRig(tmp_path, [{"stage": "flow", "max_seconds": 60}])
     rig.settle(90.0)
-    assert rig.budgets.resume("card-1", "holon slot resume card-1", _NOW) is True
-    assert rig.budgets.is_parked("card-1") is False
+    assert (
+        rig.budgets.park_log.resume("card-1", "holon slot resume card-1", datetime.fromtimestamp(_NOW, UTC).isoformat())
+        is True
+    )
+    assert rig.budgets.park_log.is_parked("card-1") is False
 
 
 def test_a_blank_resume_command_is_refused(tmp_path: Path) -> None:
-    rig = BudgetRig(tmp_path)
-    rig.write_budgets([{"stage": "flow", "max_seconds": 60}])
+    rig = BudgetRig(tmp_path, [{"stage": "flow", "max_seconds": 60}])
     rig.settle(90.0)
     with pytest.raises(ValueError):
-        rig.budgets.resume("card-1", "  ", _NOW)
-    assert rig.budgets.is_parked("card-1") is True
+        rig.budgets.park_log.resume("card-1", "  ", datetime.fromtimestamp(_NOW, UTC).isoformat())
+    assert rig.budgets.park_log.is_parked("card-1") is True
 
 
 def test_settle_exit_without_a_card_entry_does_nothing(tmp_path: Path) -> None:
-    rig = BudgetRig(tmp_path)
-    rig.write_budgets([{"stage": "flow", "max_seconds": 0}])
+    rig = BudgetRig(tmp_path, [{"stage": "flow", "max_seconds": 0}])
     assert rig.budgets.settle_exit("slot-1", None, {"status": "parked"}, _NOW) is False
     resume_entry = WorkEntry(entry_id="resume:slot-1", pick_class="resumable_halted")
     assert rig.budgets.settle_exit("slot-1", resume_entry, {"status": "parked"}, _NOW) is False
-    assert rig.metrics_rows() == []
+    assert rig.metrics.rows() == []
 
 
 def test_settle_exit_measures_from_the_launch(tmp_path: Path) -> None:
@@ -183,25 +168,23 @@ def test_settle_exit_measures_from_the_launch(tmp_path: Path) -> None:
     rig.budgets.launched("slot-1", _NOW - 30.0)
     card_entry = WorkEntry(entry_id="card-1", pick_class="ready")
     assert rig.budgets.settle_exit("slot-1", card_entry, {"status": "halted"}, _NOW) is False
-    row = rig.metrics_rows()[0]
+    row = rig.metrics.rows()[0]
     assert row["ended_at"] - row["started_at"] == pytest.approx(30.0)
 
 
 def test_a_resumed_attempt_counts_toward_the_card_that_halted(tmp_path: Path) -> None:
-    rig = BudgetRig(tmp_path)
-    rig.write_budgets([{"stage": "flow", "max_seconds": 60}])
+    rig = BudgetRig(tmp_path, [{"stage": "flow", "max_seconds": 60}])
     card_entry = WorkEntry(entry_id="card-1", pick_class="ready")
     rig.budgets.launched("slot-1", _NOW - 40.0)
     assert rig.budgets.settle_exit("slot-1", card_entry, {"status": "halted"}, _NOW) is False
     resume_entry = WorkEntry(entry_id="resume:slot-1", pick_class="resumable_halted")
     rig.budgets.launched("slot-2", _NOW - 40.0)
     assert rig.budgets.settle_exit("slot-2", resume_entry, {"status": "halted"}, _NOW) is True
-    assert [row["card_id"] for row in rig.metrics_rows()] == ["card-1", "card-1"]
+    assert [row["card_id"] for row in rig.metrics.rows()] == ["card-1", "card-1"]
 
 
 def test_unparked_drops_only_parked_cards(tmp_path: Path) -> None:
-    rig = BudgetRig(tmp_path)
-    rig.write_budgets([{"stage": "flow", "max_seconds": 60}])
+    rig = BudgetRig(tmp_path, [{"stage": "flow", "max_seconds": 60}])
     card_entry = WorkEntry(entry_id="card-1", pick_class="ready")
     rig.budgets.launched("slot-1", _NOW - 90.0)
     rig.budgets.settle_exit("slot-1", card_entry, {"status": "halted"}, _NOW)
@@ -221,31 +204,29 @@ def _stage_token_state(tokens_in: int, tokens_out: int) -> dict[str, object]:
 
 
 def test_per_stage_totals_become_zero_duration_stage_rows_that_park_once(tmp_path: Path) -> None:
-    rig = BudgetRig(tmp_path)
-    rig.write_budgets([{"stage": "execute", "max_tokens": 100}])
+    rig = BudgetRig(tmp_path, [{"stage": "execute", "max_tokens": 100}])
     assert rig.settle(30.0, _stage_token_state(60, 20)) is False
     assert rig.settle(30.0, _stage_token_state(110, 40)) is True
     assert rig.settle(30.0, _stage_token_state(110, 40)) is True
-    execute_rows = [row for row in rig.metrics_rows() if row["stage"] == "execute"]
+    execute_rows = [row for row in rig.metrics.rows() if row["stage"] == "execute"]
     assert [(row["tokens_in"], row["tokens_out"]) for row in execute_rows] == [(60, 20), (50, 20)]
     assert all(row["started_at"] == row["ended_at"] == _NOW for row in execute_rows)
-    assert [row["stage"] for row in rig.metrics_rows()].count("flow") == 3
+    assert [row["stage"] for row in rig.metrics.rows()].count("flow") == 3
     assert len(rig.park_rows()) == 1 and len(rig.notify_rows()) == 1
     assert rig.mover.calls == [("card-1", COLUMN_READY)]
 
 
 def test_a_state_without_stage_totals_writes_only_the_flow_row(tmp_path: Path) -> None:
-    rig = BudgetRig(tmp_path)
-    rig.write_budgets([{"stage": "execute", "max_tokens": 100}])
+    rig = BudgetRig(tmp_path, [{"stage": "execute", "max_tokens": 100}])
     assert rig.settle(30.0, {"status": "halted", "tokens_in": 500, "tokens_out": 500}) is False
-    assert [row["stage"] for row in rig.metrics_rows()] == ["flow"]
+    assert [row["stage"] for row in rig.metrics.rows()] == ["flow"]
 
 
 def test_a_legacy_stage_row_counts_toward_its_stage_and_is_not_doubled(tmp_path: Path) -> None:
     rig = BudgetRig(tmp_path)
     legacy = {"stage": "execute", "tokens_in": 60, "tokens_out": 20, **_stage_token_state(60, 20)}
     rig.settle(30.0, legacy)
-    assert [(row["stage"], row["tokens_in"]) for row in rig.metrics_rows()] == [("execute", 60)]
+    assert [(row["stage"], row["tokens_in"]) for row in rig.metrics.rows()] == [("execute", 60)]
 
 
 def test_one_settle_with_stage_totals_summarises_as_one_attempt(tmp_path: Path) -> None:
@@ -258,7 +239,7 @@ def test_one_settle_with_stage_totals_summarises_as_one_attempt(tmp_path: Path) 
         },
     }
     rig.settle(30.0, state)
-    totals = summarise(rig.metrics_rows())["per_card"]["card-1"]
+    totals = summarise(rig.metrics.rows())["per_card"]["card-1"]
     assert isinstance(totals, dict)
     assert totals["attempts"] == 1
     assert totals["review_iterations"] == 0

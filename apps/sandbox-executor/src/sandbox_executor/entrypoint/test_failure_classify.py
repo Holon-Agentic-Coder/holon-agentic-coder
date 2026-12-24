@@ -17,8 +17,8 @@ from sandbox_executor.entrypoint.review_failure_detail import with_short_summary
 from sandbox_executor.entrypoint.test_failure_record import (
     IDENTITY_PREFIXES,
     excerpts_by_test,
-    failing_ids_from_output,
     failure_signature,
+    recorded_failures,
 )
 from sandbox_executor.entrypoint.test_measurement import configured_timeout, run_in_process_group
 from sandbox_executor.entrypoint.uv_lock import frozen_env
@@ -163,7 +163,8 @@ def run_failing_ids(
     except (OSError, subprocess.SubprocessError):
         return NOT_RUN
     output = "\n".join(part for part in (result.stdout, result.stderr) if part)
-    return RerunResult(result.returncode == 0, failing_ids_from_output(output), True, output, result.returncode)
+    ids, _excerpts = recorded_failures(output)
+    return RerunResult(result.returncode == 0, ids, True, output, result.returncode)
 
 
 def _merge_base(workspace: str, target_ref: str) -> str | None:

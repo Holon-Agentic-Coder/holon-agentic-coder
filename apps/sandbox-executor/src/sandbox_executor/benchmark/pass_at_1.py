@@ -5,6 +5,7 @@ import re
 from collections.abc import Callable, Iterable
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 
 METRIC_NAME = "held_out_pass_at_1"
@@ -50,9 +51,7 @@ Evaluator = Callable[[BenchmarkTask], bool]
 TaskHandler = Callable[[BenchmarkTask], str]
 Clock = Callable[[], datetime]
 
-
-def utc_now() -> datetime:
-    return datetime.now(UTC)
+utc_clock: Clock = partial(datetime.now, UTC)
 
 
 def require_commit_sha(commit_sha: str) -> str:
@@ -83,7 +82,7 @@ def run_pass_at_1(
     tasks: Iterable[BenchmarkTask],
     evaluator: Evaluator,
     commit_sha: str,
-    clock: Clock = utc_now,
+    clock: Clock = utc_clock,
 ) -> PassAtOneReport:
     normalised_sha = require_commit_sha(commit_sha)
     ordered_tasks = require_unique_tasks(tasks)

@@ -1,7 +1,6 @@
 from __future__ import annotations
 
-import os
-import subprocess
+import shutil
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -14,33 +13,12 @@ from sandbox_executor.flow.dispatch_retry import _dispatch_with_transient_retry
 from sandbox_executor.flow_limits import FlowLimits, flow_limits_scope
 
 from tests.flow.sleep_patch import scoped_sleep_patch
+from tests.process_helpers import checked_git
 
 _RETRY_MODULE = "sandbox_executor.flow.dispatch_retry"
-# why: a commit dated long ago is older than any try's start, so only work done during a try looks new.
-_PAST_DATE = "2020-01-01T00:00:00Z"
+_ROLE_ARGUMENTS = {"reviewer": ["--review"], "planner": ["--plan"], "resolver": []}
 
 Step = tuple[int, Callable[[], None] | None]
-
-
-def _git(repo: Path, *args: str, env: dict[str, str] | None = None) -> None:
-    subprocess.run(["git", *args], cwd=str(repo), check=True, capture_output=True, env=env)
-
-
-def _make_past_repo(repo: Path) -> Path:
-    repo.mkdir()
-    _git(repo, "init", "-q")
-    _git(repo, "config", "user.name", "Retry Test")
-    _git(repo, "config", "user.email", "retry@test.local")
-    (repo / "tracked.txt").write_text("original\n", encoding="utf-8")
-    _git(repo, "add", "tracked.txt")
-    past_env = {**os.environ, "GIT_AUTHOR_DATE": _PAST_DATE, "GIT_COMMITTER_DATE": _PAST_DATE}
-    _git(repo, "commit", "-q", "-m", "Initial commit", env=past_env)
-    return repo
-
-
-@pytest.fixture
-def past_repo(tmp_path: Path) -> Path:
-    return _make_past_repo(tmp_path / "repo")
 
 
 class _ScriptedDispatcher:
@@ -56,16 +34,18 @@ class _ScriptedDispatcher:
         return exit_code
 
 
-def _context(worktree: Path, dispatcher: _ScriptedDispatcher) -> FlowContext:
-    return FlowContext(repo_dir=str(worktree), token_reduce=False, dispatcher=dispatcher)
+def _dispatch_under_patched_sleep(
+    worktree: Path, dispatcher: _ScriptedDispatcher, role: str = "reviewer", **extra: Any
+) -> tuple[int, FlowContext, list[float]]:
+    context = FlowContext(repo_dir=str(worktree), token_reduce=False, dispatcher=dispatcher)
+    sleeps: list[float] = []
+    with scoped_sleep_patch(_RETRY_MODULE, sleeps.append):
+        exit_code = _dispatch_role(context, role, _ROLE_ARGUMENTS[role], **extra)
+    return exit_code, context, sleeps
 
 
 def _transient_lines(context: FlowContext) -> list[str]:
     return [line for line in context.logs if "transient infrastructure" in line]
-
-
-def _slept_seconds(sleep: Any) -> list[float]:
-    return [args[0] for args, _ in sleep.calls]
 
 
 def _dirty(repo: Path) -> Callable[[], None]:
@@ -77,11 +57,7 @@ def _write_result(result_file: Path) -> Callable[[], None]:
 
 
 def _commit_now(repo: Path) -> Callable[[], None]:
-    return lambda: _git(repo, "commit", "-q", "--allow-empty", "-m", "Work done during the try")
-
-
-def _dispatch_reviewer(context: FlowContext, result_file: Path, **extra: Any) -> int:
-    return _dispatch_role(context, "reviewer", ["--review"], result_file=str(result_file), **extra)
+    return lambda: checked_git(repo, "commit", "-q", "--allow-empty", "-m", "Work done during the try")
 
 
 def _fake_clock(*readings: float) -> Callable[[], float]:
@@ -95,13 +71,13 @@ def _exit_lines(context: FlowContext) -> list[str]:
 
 def test_start_failures_that_changed_nothing_are_retried_to_success(past_repo: Path, tmp_path: Path) -> None:
     dispatcher = _ScriptedDispatcher([(125, None), (125, None), (0, None)])
-    context = _context(past_repo, dispatcher)
-    with scoped_sleep_patch(_RETRY_MODULE) as sleep:
-        exit_code = _dispatch_reviewer(context, tmp_path / "review.json")
+    exit_code, context, sleeps = _dispatch_under_patched_sleep(
+        past_repo, dispatcher, result_file=str(tmp_path / "review.json")
+    )
     assert exit_code == 0
     assert len(dispatcher.calls) == 3
     assert dispatcher.calls[0] == dispatcher.calls[2]
-    assert _slept_seconds(sleep) == [5.0, 30.0]
+    assert sleeps == [5.0, 30.0]
     lines = _transient_lines(context)
     assert len(lines) == 2
     assert "reviewer container exited with code 125 and changed nothing (try 1 of 4); retrying in 5s." in lines[0]
@@ -110,85 +86,83 @@ def test_start_failures_that_changed_nothing_are_retried_to_success(past_repo: P
 
 def test_start_failure_with_dirty_worktree_is_not_retried(past_repo: Path, tmp_path: Path) -> None:
     dispatcher = _ScriptedDispatcher([(125, _dirty(past_repo))])
-    context = _context(past_repo, dispatcher)
-    with scoped_sleep_patch(_RETRY_MODULE) as sleep:
-        exit_code = _dispatch_reviewer(context, tmp_path / "review.json")
+    exit_code, context, sleeps = _dispatch_under_patched_sleep(
+        past_repo, dispatcher, result_file=str(tmp_path / "review.json")
+    )
     assert exit_code == 125
     assert len(dispatcher.calls) == 1
-    sleep.assert_not_called()
+    assert sleeps == []
     assert _transient_lines(context) == []
 
 
 def test_dispatch_without_result_file_is_never_retried(past_repo: Path) -> None:
     dispatcher = _ScriptedDispatcher([(125, None)])
-    context = _context(past_repo, dispatcher)
-    with scoped_sleep_patch(_RETRY_MODULE) as sleep:
-        exit_code = _dispatch_role(context, "planner", ["--plan"])
+    exit_code, context, sleeps = _dispatch_under_patched_sleep(past_repo, dispatcher, role="planner")
     assert exit_code == 125
     assert len(dispatcher.calls) == 1
     assert "result_file" not in dispatcher.calls[0][1]
-    sleep.assert_not_called()
+    assert sleeps == []
     assert _transient_lines(context) == []
 
 
 def test_guard_inspects_extra_target_worktree_when_it_is_clean(past_repo: Path, tmp_path: Path) -> None:
-    other = _make_past_repo(tmp_path / "other")
+    other = tmp_path / "other"
+    shutil.copytree(past_repo, other)
     (past_repo / "tracked.txt").write_text("dirty context worktree\n", encoding="utf-8")
     dispatcher = _ScriptedDispatcher([(125, None), (0, None)])
-    context = _context(past_repo, dispatcher)
-    with scoped_sleep_patch(_RETRY_MODULE) as sleep:
-        exit_code = _dispatch_reviewer(context, tmp_path / "result.json", target_worktree=str(other))
+    exit_code, _context, sleeps = _dispatch_under_patched_sleep(
+        past_repo, dispatcher, result_file=str(tmp_path / "result.json"), target_worktree=str(other)
+    )
     assert exit_code == 0
     assert len(dispatcher.calls) == 2
     assert dispatcher.calls[0][1]["target_worktree"] == str(other)
-    assert _slept_seconds(sleep) == [5.0]
+    assert sleeps == [5.0]
 
 
 def test_guard_inspects_extra_target_worktree_when_it_is_dirty(past_repo: Path, tmp_path: Path) -> None:
-    other = _make_past_repo(tmp_path / "other")
+    other = tmp_path / "other"
+    shutil.copytree(past_repo, other)
     (other / "tracked.txt").write_text("dirty extra worktree\n", encoding="utf-8")
     dispatcher = _ScriptedDispatcher([(125, None)])
-    context = _context(past_repo, dispatcher)
-    with scoped_sleep_patch(_RETRY_MODULE) as sleep:
-        exit_code = _dispatch_reviewer(context, tmp_path / "result.json", target_worktree=str(other))
+    exit_code, _context, sleeps = _dispatch_under_patched_sleep(
+        past_repo, dispatcher, result_file=str(tmp_path / "result.json"), target_worktree=str(other)
+    )
     assert exit_code == 125
     assert len(dispatcher.calls) == 1
-    sleep.assert_not_called()
+    assert sleeps == []
 
 
 def test_resolver_result_file_left_unchanged_is_retried(past_repo: Path, tmp_path: Path) -> None:
     result_file = tmp_path / "resolution.json"
     result_file.write_text('{"request": "resolve"}\n', encoding="utf-8")
     dispatcher = _ScriptedDispatcher([(125, None), (0, None)])
-    context = _context(past_repo, dispatcher)
-    with scoped_sleep_patch(_RETRY_MODULE) as sleep:
-        exit_code = _dispatch_role(context, "resolver", [], result_file=str(result_file))
+    exit_code, _context, sleeps = _dispatch_under_patched_sleep(
+        past_repo, dispatcher, role="resolver", result_file=str(result_file)
+    )
     assert exit_code == 0
     assert len(dispatcher.calls) == 2
-    assert _slept_seconds(sleep) == [5.0]
+    assert sleeps == [5.0]
 
 
 def test_resolver_result_file_written_is_not_retried(past_repo: Path, tmp_path: Path) -> None:
     result_file = tmp_path / "resolution.json"
     result_file.write_text('{"request": "resolve"}\n', encoding="utf-8")
     dispatcher = _ScriptedDispatcher([(125, _write_result(result_file))])
-    context = _context(past_repo, dispatcher)
-    with scoped_sleep_patch(_RETRY_MODULE) as sleep:
-        exit_code = _dispatch_role(context, "resolver", [], result_file=str(result_file))
+    exit_code, _context, sleeps = _dispatch_under_patched_sleep(
+        past_repo, dispatcher, role="resolver", result_file=str(result_file)
+    )
     assert exit_code == 125
     assert len(dispatcher.calls) == 1
-    sleep.assert_not_called()
+    assert sleeps == []
 
 
 def test_result_file_created_by_the_try_is_not_retried(past_repo: Path, tmp_path: Path) -> None:
     result_file = tmp_path / "review.json"
     dispatcher = _ScriptedDispatcher([(125, _write_result(result_file))])
-    context = _context(past_repo, dispatcher)
-    with scoped_sleep_patch(_RETRY_MODULE) as sleep:
-        exit_code = _dispatch_reviewer(context, result_file)
+    exit_code, _context, sleeps = _dispatch_under_patched_sleep(past_repo, dispatcher, result_file=str(result_file))
     assert exit_code == 125
     assert len(dispatcher.calls) == 1
-    sleep.assert_not_called()
+    assert sleeps == []
 
 
 def _halt_lines(context: FlowContext) -> list[str]:
@@ -197,12 +171,12 @@ def _halt_lines(context: FlowContext) -> list[str]:
 
 def test_exhausted_default_retries_halt_with_a_readable_report(past_repo: Path, tmp_path: Path) -> None:
     dispatcher = _ScriptedDispatcher([(125, None)] * 4)
-    context = _context(past_repo, dispatcher)
-    with scoped_sleep_patch(_RETRY_MODULE) as sleep:
-        exit_code = _dispatch_reviewer(context, tmp_path / "review.json")
+    exit_code, context, sleeps = _dispatch_under_patched_sleep(
+        past_repo, dispatcher, result_file=str(tmp_path / "review.json")
+    )
     assert exit_code == 125
     assert len(dispatcher.calls) == 4
-    assert _slept_seconds(sleep) == [5.0, 30.0, 30.0]
+    assert sleeps == [5.0, 30.0, 30.0]
     halt = _halt_lines(context)
     assert len(halt) == 1
     assert "reviewer container failed to start (exit code 125) and changed nothing on all 4 tries" in halt[0]
@@ -212,23 +186,25 @@ def test_exhausted_default_retries_halt_with_a_readable_report(past_repo: Path, 
 
 def test_retry_cap_of_one_halts_after_two_tries(past_repo: Path, tmp_path: Path) -> None:
     dispatcher = _ScriptedDispatcher([(125, None)] * 2)
-    context = _context(past_repo, dispatcher)
-    with flow_limits_scope(FlowLimits(max_transient_retries=1)), scoped_sleep_patch(_RETRY_MODULE) as sleep:
-        exit_code = _dispatch_reviewer(context, tmp_path / "review.json")
+    with flow_limits_scope(FlowLimits(max_transient_retries=1)):
+        exit_code, context, sleeps = _dispatch_under_patched_sleep(
+            past_repo, dispatcher, result_file=str(tmp_path / "review.json")
+        )
     assert exit_code == 125
     assert len(dispatcher.calls) == 2
-    assert _slept_seconds(sleep) == [5.0]
+    assert sleeps == [5.0]
     assert "(--max-transient-retries 1)" in _halt_lines(context)[0]
 
 
 def test_retry_cap_of_zero_never_retries(past_repo: Path, tmp_path: Path) -> None:
     dispatcher = _ScriptedDispatcher([(125, None)])
-    context = _context(past_repo, dispatcher)
-    with flow_limits_scope(FlowLimits(max_transient_retries=0)), scoped_sleep_patch(_RETRY_MODULE) as sleep:
-        exit_code = _dispatch_reviewer(context, tmp_path / "review.json")
+    with flow_limits_scope(FlowLimits(max_transient_retries=0)):
+        exit_code, context, sleeps = _dispatch_under_patched_sleep(
+            past_repo, dispatcher, result_file=str(tmp_path / "review.json")
+        )
     assert exit_code == 125
     assert len(dispatcher.calls) == 1
-    sleep.assert_not_called()
+    assert sleeps == []
     halt = _halt_lines(context)
     assert len(halt) == 1
     assert "changed nothing on its only try (--max-transient-retries 0)" in halt[0]
@@ -236,22 +212,22 @@ def test_retry_cap_of_zero_never_retries(past_repo: Path, tmp_path: Path) -> Non
 
 def test_commit_made_during_the_try_is_never_retried(past_repo: Path, tmp_path: Path) -> None:
     dispatcher = _ScriptedDispatcher([(125, _commit_now(past_repo))])
-    context = _context(past_repo, dispatcher)
-    with scoped_sleep_patch(_RETRY_MODULE) as sleep:
-        exit_code = _dispatch_reviewer(context, tmp_path / "review.json")
+    exit_code, _context, sleeps = _dispatch_under_patched_sleep(
+        past_repo, dispatcher, result_file=str(tmp_path / "review.json")
+    )
     assert exit_code == 125
     assert len(dispatcher.calls) == 1
-    sleep.assert_not_called()
+    assert sleeps == []
 
 
 def test_other_exit_codes_return_at_once(past_repo: Path, tmp_path: Path) -> None:
     dispatcher = _ScriptedDispatcher([(1, None)])
-    context = _context(past_repo, dispatcher)
-    with scoped_sleep_patch(_RETRY_MODULE) as sleep:
-        exit_code = _dispatch_reviewer(context, tmp_path / "review.json")
+    exit_code, _context, sleeps = _dispatch_under_patched_sleep(
+        past_repo, dispatcher, result_file=str(tmp_path / "review.json")
+    )
     assert exit_code == 1
     assert len(dispatcher.calls) == 1
-    sleep.assert_not_called()
+    assert sleeps == []
 
 
 def test_worktree_that_is_not_a_repository_is_not_retried(tmp_path: Path) -> None:
@@ -277,12 +253,12 @@ def test_every_try_logs_its_container_exit_code_and_seconds(
     past_repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     dispatcher = _ScriptedDispatcher([(125, None), (0, None)])
-    context = _context(past_repo, dispatcher)
     monkeypatch.setattr(dispatch_retry, "_clock", _fake_clock(1000.0, 1002.5, 2000.0, 2001.0))
-    with scoped_sleep_patch(_RETRY_MODULE) as sleep:
-        exit_code = _dispatch_reviewer(context, tmp_path / "review.json")
+    exit_code, context, sleeps = _dispatch_under_patched_sleep(
+        past_repo, dispatcher, result_file=str(tmp_path / "review.json")
+    )
     assert exit_code == 0
-    assert _slept_seconds(sleep) == [5.0]
+    assert sleeps == [5.0]
     exit_lines = _exit_lines(context)
     assert len(exit_lines) == 2
     assert "reviewer container exited with code 125 after 2.5s; checking its result file." in exit_lines[0]
@@ -296,12 +272,12 @@ def test_exit_line_names_the_role_and_a_non_start_failure_exit_code(
     past_repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     dispatcher = _ScriptedDispatcher([(1, None)])
-    context = _context(past_repo, dispatcher)
     monkeypatch.setattr(dispatch_retry, "_clock", _fake_clock(10.0, 11.5))
-    with scoped_sleep_patch(_RETRY_MODULE) as sleep:
-        exit_code = _dispatch_reviewer(context, tmp_path / "review.json")
+    exit_code, context, sleeps = _dispatch_under_patched_sleep(
+        past_repo, dispatcher, result_file=str(tmp_path / "review.json")
+    )
     assert exit_code == 1
-    sleep.assert_not_called()
+    assert sleeps == []
     exit_lines = _exit_lines(context)
     assert len(exit_lines) == 1
     assert "reviewer container exited with code 1 after 1.5s; checking its result file." in exit_lines[0]
@@ -309,8 +285,8 @@ def test_exit_line_names_the_role_and_a_non_start_failure_exit_code(
 
 def test_exit_line_is_not_a_transient_infrastructure_line(past_repo: Path, tmp_path: Path) -> None:
     dispatcher = _ScriptedDispatcher([(125, None), (0, None)])
-    context = _context(past_repo, dispatcher)
-    with scoped_sleep_patch(_RETRY_MODULE):
-        _dispatch_reviewer(context, tmp_path / "review.json")
+    _exit_code, context, _sleeps = _dispatch_under_patched_sleep(
+        past_repo, dispatcher, result_file=str(tmp_path / "review.json")
+    )
     assert _exit_lines(context)
     assert not [line for line in _exit_lines(context) if "transient infrastructure" in line]

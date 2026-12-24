@@ -58,10 +58,6 @@ def _int_value(record: Mapping[str, Any], key: str) -> int:
     return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 0
 
 
-def _first_int(record: Mapping[str, Any], keys: Sequence[str]) -> int:
-    return next((value for key in keys if (value := _int_value(record, key)) > 0), 0)
-
-
 def _add(bucket: dict[str, int], name: str, amount: int) -> None:
     bucket[name] = bucket.get(name, 0) + amount
 
@@ -70,7 +66,7 @@ def _accumulate_record(totals: TokenTotals, record: Mapping[str, Any]) -> None:
     usage = record.get("usage")
     usage_record = usage if isinstance(usage, Mapping) else record
     input_tokens = _int_value(usage_record, "input_tokens")
-    cache_read_tokens = _first_int(usage_record, _CACHE_READ_KEYS)
+    cache_read_tokens = next((value for key in _CACHE_READ_KEYS if (value := _int_value(usage_record, key)) > 0), 0)
     output_tokens = _int_value(usage_record, "output_tokens")
     category = str(record.get("category") or _UNCATEGORIZED)
     model = str(record.get("model") or _UNKNOWN_MODEL)

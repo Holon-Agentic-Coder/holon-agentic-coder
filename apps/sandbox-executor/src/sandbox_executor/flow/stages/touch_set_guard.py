@@ -11,7 +11,6 @@ from sandbox_executor.flow.git_refs import (
     _append_superseding_execution_row,
     _execution_parent_plan_branch,
     _parse_ledger_revision,
-    _read_ledger_rows,
     _resolve_branch_ref,
 )
 from sandbox_executor.flow.in_flight import read_plan_touch_set
@@ -20,8 +19,10 @@ from sandbox_executor.flow.stages.touch_set_widening import (
     _EXECUTE_WIDENING_STAGE,
     _record_scope_expansion,
     _widening_entries,
+    try_preserve_passing_widening,
 )
 from sandbox_executor.git import run_git
+from sandbox_executor.ledger import read_merged_rows_at_ref
 from sandbox_executor.ledger.order import utc_now_z
 from sandbox_executor.module_budget_guard import (
     MODULE_BUDGET_CHANGE_REFUSED,
@@ -82,7 +83,7 @@ def _is_replan_row_for_plan(row: dict[str, Any], plan_branch: str) -> bool:
 
 
 def _ranked_touch_set_at_ref(repo_dir: str, ref: str, plan_branch: str) -> tuple[tuple[int, int], TouchSet] | None:
-    rows = _read_ledger_rows(repo_dir, ref, "plans.jsonl")
+    rows = read_merged_rows_at_ref(repo_dir, ref, "plans.jsonl")
     best: tuple[tuple[int, int], TouchSet] | None = None
     for index, row in enumerate(rows):
         if not _is_replan_row_for_plan(row, plan_branch):
@@ -113,6 +114,16 @@ def _resolve_plan_touch_set(
     return read_plan_touch_set(repo_dir, plan_branch)
 
 
+def _intent_declared_touch_set(intent_data: dict[str, Any] | None) -> TouchSet | None:
+    for key in ("root_scope", "scope"):
+        value = (intent_data or {}).get(key)
+        if isinstance(value, list) and value:
+            resolved = TouchSet.from_row(value)
+            if resolved is not None:
+                return resolved
+    return None
+
+
 def _resolve_effective_touch_set(context: FlowContext, *, head_ref: str | None = None) -> TouchSet | None:
     repo_dir = context.target_worktree
     plan_branch = _effective_plan_branch(context)
@@ -120,10 +131,7 @@ def _resolve_effective_touch_set(context: FlowContext, *, head_ref: str | None =
         resolved = _resolve_plan_touch_set(context, repo_dir, plan_branch, head_ref)
         if resolved is not None:
             return resolved
-    scope = (context.intent_data or {}).get("scope")
-    if isinstance(scope, list) and scope:
-        return TouchSet.from_row(scope)
-    return None
+    return _intent_declared_touch_set(context.intent_data)
 
 
 def touch_set_violation(context: FlowContext, changed: list[str], *, head_ref: str | None = None) -> list[str]:
@@ -240,13 +248,32 @@ def touch_set_violation_result(
     refused = _budget_refusal_result(context, start_time, summary_row, changed, base_payload)
     if refused is not None:
         return refused
-    files = touch_set_violation(context, changed)
+    declared = _resolve_effective_touch_set(context)
+    files = out_of_set_files(declared, changed) if declared is not None else []
     if not files:
         return None
     excluded_result = _excluded_widening_result(context, start_time, summary_row, files, base_payload)
     if excluded_result is not None:
         return excluded_result
     execution = base_payload["execution_branch"]
+    preserved, _widened, decision = try_preserve_passing_widening(
+        context, declared, files, summary_row, execution_branch=str(execution or "")
+    )
+    if preserved:
+        widening = _widening_entries(
+            files, f"execution {execution} widened the touch set on a passing run", _EXECUTE_WIDENING_STAGE
+        )
+        base_payload.update(
+            {
+                "touch_set_widened": True,
+                "widened_touch_set_paths": list(files),
+                "scope_widening": widening,
+                "execution_branch_preserved": True,
+            }
+        )
+        return None
+    if decision is not None and not decision.admitted:
+        context.log("Stage 3: widened touch set admission refused; falling back to Stage 2 re-plan.")
     widening = _widening_entries(
         files, f"execution {execution} changed the file outside the plan touch set", _EXECUTE_WIDENING_STAGE
     )

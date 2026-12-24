@@ -13,6 +13,8 @@ from sandbox_executor.flow.review.ci_inspection import CiInspectionInputs, inspe
 from sandbox_executor.flow.review.ci_noise_rerun import rerun_noise_once
 from sandbox_executor.flow.review.main_baseline_guard import BaselineSeams
 
+from tests.flow.github.fake_github import ci_check_row
+
 SHORT_HEAD = "abc1234"
 HEAD = SHORT_HEAD + "0" * 33
 CANCELLED_ONLY_LINE = "failed only by cancelled checks"
@@ -38,27 +40,6 @@ class _Clock:
         self.now += seconds
 
 
-def _check(name: str, run_id: str, bucket: str, state: str) -> dict[str, Any]:
-    return {
-        "name": name,
-        "bucket": bucket,
-        "state": state,
-        "link": f"https://github.com/o/r/actions/runs/{run_id}/job/{run_id}0",
-    }
-
-
-def _cancelled(name: str, run_id: str) -> dict[str, Any]:
-    return _check(name, run_id, "cancel", "CANCELLED")
-
-
-def _failed(name: str, run_id: str) -> dict[str, Any]:
-    return _check(name, run_id, "fail", "FAILURE")
-
-
-def _passed(name: str, run_id: str) -> dict[str, Any]:
-    return _check(name, run_id, "pass", "SUCCESS")
-
-
 def _never_read(*_args: Any) -> Any:
     raise AssertionError("the baseline was read unexpectedly")
 
@@ -82,8 +63,7 @@ class _Pipeline:
         self.clock = _Clock()
         self.github = SimpleNamespace(
             available=True,
-            rerun_run=lambda run_id: self._record("run", run_id),
-            rerun_failed=lambda run_id: self._record("failed", run_id),
+            rerun_run=lambda run_id, *, failed_only=False: self._record("failed" if failed_only else "run", run_id),
         )
 
     def _record(self, kind: str, run_id: str) -> bool:
@@ -123,7 +103,9 @@ def _cancelled_only_lines(ctx: FlowContext) -> list[str]:
 
 def test_objection_with_only_a_cancelled_check_drops_the_ci_finding(tmp_path: Path) -> None:
     ctx = _ctx(tmp_path)
-    pipeline = _Pipeline([_cancelled("unit (macos-latest, shard 2 of 2)", "11"), _passed("lint", "12")])
+    pipeline = _Pipeline(
+        [ci_check_row("unit (macos-latest, shard 2 of 2)", "11", "cancel"), ci_check_row("lint", "12", "pass")]
+    )
     inputs = pipeline.inputs(reviewer_objected=True)
     first = inspect_ci(inputs, ctx)
     assert first.ci_green is False and first.ci_finding
@@ -141,7 +123,13 @@ def test_objection_with_only_a_cancelled_check_drops_the_ci_finding(tmp_path: Pa
 
 def test_objection_names_the_cancelled_checks_in_first_seen_order(tmp_path: Path) -> None:
     ctx = _ctx(tmp_path)
-    pipeline = _Pipeline([_cancelled("unit-b", "11"), _cancelled("unit-a", "12"), _passed("lint", "13")])
+    pipeline = _Pipeline(
+        [
+            ci_check_row("unit-b", "11", "cancel"),
+            ci_check_row("unit-a", "12", "cancel"),
+            ci_check_row("lint", "13", "pass"),
+        ]
+    )
     inputs = pipeline.inputs(reviewer_objected=True)
     first = inspect_ci(inputs, ctx)
     after = rerun_noise_once(ctx, inputs, first, HEAD, baseline=NEVER_READ)
@@ -151,7 +139,7 @@ def test_objection_names_the_cancelled_checks_in_first_seen_order(tmp_path: Path
 
 def test_objection_with_a_cancelled_and_a_failed_check_keeps_the_ci_finding(tmp_path: Path) -> None:
     ctx = _ctx(tmp_path)
-    pipeline = _Pipeline([_cancelled("docs", "11"), _failed("lint", "12")])
+    pipeline = _Pipeline([ci_check_row("docs", "11", "cancel"), ci_check_row("lint", "12", "fail")])
     inputs = pipeline.inputs(reviewer_objected=True)
     first = inspect_ci(inputs, ctx)
     after = rerun_noise_once(ctx, inputs, first, HEAD, baseline=NEVER_READ)
@@ -162,7 +150,7 @@ def test_objection_with_a_cancelled_and_a_failed_check_keeps_the_ci_finding(tmp_
 
 def test_objection_with_only_a_failed_check_keeps_the_ci_finding(tmp_path: Path) -> None:
     ctx = _ctx(tmp_path)
-    pipeline = _Pipeline([_failed("lint", "12"), _passed("docs", "13")])
+    pipeline = _Pipeline([ci_check_row("lint", "12", "fail"), ci_check_row("docs", "13", "pass")])
     inputs = pipeline.inputs(reviewer_objected=True)
     first = inspect_ci(inputs, ctx)
     after = rerun_noise_once(ctx, inputs, first, HEAD, baseline=NEVER_READ)
@@ -174,8 +162,8 @@ def test_objection_with_only_a_failed_check_keeps_the_ci_finding(tmp_path: Path)
 def test_no_objection_still_reruns_a_cancelled_only_failure(tmp_path: Path) -> None:
     ctx = _ctx(tmp_path)
     pipeline = _Pipeline(
-        [_cancelled("docs", "11"), _passed("lint", "12")],
-        [[_passed("docs", "11"), _passed("lint", "12")]],
+        [ci_check_row("docs", "11", "cancel"), ci_check_row("lint", "12", "pass")],
+        [[ci_check_row("docs", "11", "pass"), ci_check_row("lint", "12", "pass")]],
     )
     inputs = pipeline.inputs()
     first = inspect_ci(inputs, ctx)
@@ -187,7 +175,7 @@ def test_no_objection_still_reruns_a_cancelled_only_failure(tmp_path: Path) -> N
 
 def test_no_objection_refused_rerun_keeps_the_ci_finding(tmp_path: Path) -> None:
     ctx = _ctx(tmp_path)
-    pipeline = _Pipeline([_cancelled("docs", "11"), _passed("lint", "12")])
+    pipeline = _Pipeline([ci_check_row("docs", "11", "cancel"), ci_check_row("lint", "12", "pass")])
     pipeline.refuse_dispatch = True
     inputs = pipeline.inputs()
     first = inspect_ci(inputs, ctx)

@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Iterable
 from pathlib import Path
 
 import pytest
 
 from scripts.prune_kb_single_flow_failures import EXECUTIONS_LEDGER, FAILURE_MODES_DIR, classify_tree, main
+from tests.process_helpers import write_json_lines
 
 ROOT_A = "I-1795000001-alpha-flow"
 ROOT_B = "I-1795000002-beta-flow"
@@ -31,11 +33,11 @@ def _write(repo: Path, rel: str, text: str) -> None:
     path.write_text(text, encoding="utf-8")
 
 
-def _rows_text(rows: list[tuple[str, str]]) -> str:
-    return "".join(
-        json.dumps({"action_id": action_id, "target": target, "created_at": f"2026-11-20T00:00:{i:02d}+00:00"}) + "\n"
+def _ledger_rows(rows: Iterable[tuple[str, str]]) -> list[dict[str, str]]:
+    return [
+        {"action_id": action_id, "target": target, "created_at": f"2026-11-20T00:00:{i:02d}+00:00"}
         for i, (action_id, target) in enumerate(rows)
-    )
+    ]
 
 
 def _failure(repo: Path, kb_id: str, refs: object, payload_target: str = TARGET_A) -> None:
@@ -49,9 +51,9 @@ def _failure(repo: Path, kb_id: str, refs: object, payload_target: str = TARGET_
 
 
 def _build_repo(repo: Path, failures: dict[str, tuple[object, str]], pending: tuple[tuple[str, str], ...] = ()) -> Path:
-    _write(repo, EXECUTIONS_LEDGER, _rows_text(LEDGER_ROWS))
+    write_json_lines(repo / EXECUTIONS_LEDGER, _ledger_rows(LEDGER_ROWS))
     if pending:
-        _write(repo, PENDING_FRAGMENT, _rows_text(list(pending)))
+        write_json_lines(repo / PENDING_FRAGMENT, _ledger_rows(pending))
     for kb_id, (refs, payload_target) in failures.items():
         _failure(repo, kb_id, refs, payload_target)
     _write(repo, "holon-knowledge/kb/patterns/KB-pattern-x.json", '{"kb_id": "KB-pattern-x"}\n')

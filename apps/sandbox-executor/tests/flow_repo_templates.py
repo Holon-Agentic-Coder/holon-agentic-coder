@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 
 from tests.ledger_conflict_repos import FLOW_BRANCH
+from tests.process_helpers import checked_git
 from tests.repo_templates import copy_template, set_user_write, shared_template
 
 Files = Mapping[str, str | bytes | None]
@@ -33,10 +34,6 @@ class FlowRepos:
     origin: Path
     work: Path
     shas: tuple[str, ...] = field(default=())
-
-
-def _git(cwd: Path, *args: str, stdin: bytes | None = None) -> None:
-    subprocess.run(["git", *args], cwd=cwd, input=stdin, check=True, capture_output=True)
 
 
 def _data(payload: bytes) -> bytes:
@@ -77,7 +74,13 @@ def fast_import(
     for branch, index in (branches or {}).items():
         stream += f"reset refs/heads/{branch}\nfrom :{index + 1}\n\n".encode()
     marks = repo / ".git" / "fast-import.marks" if (repo / ".git").is_dir() else repo / "fast-import.marks"
-    _git(repo, "fast-import", "--quiet", f"--export-marks={marks}", stdin=stream)
+    subprocess.run(
+        ["git", "fast-import", "--quiet", f"--export-marks={marks}"],
+        cwd=repo,
+        input=stream,
+        check=True,
+        capture_output=True,
+    )
     shas = dict(line.split() for line in marks.read_text(encoding="utf-8").splitlines())
     marks.unlink()
     return tuple(shas[f":{mark}"] for mark in range(1, len(commits) + 1))
@@ -116,10 +119,10 @@ def _as_after_build_flow_repos(work: Path, main_sha: str) -> None:
 
 def build_flow_history(root: Path, base_files: Files | None = None, commits: Sequence[FlowCommit] = ()) -> FlowRepos:
     origin, work = root / "origin.git", root / "work"
-    _git(root, "init", "-q", "--bare", "-b", "main", str(origin))
+    checked_git(root, "init", "-q", "--bare", "-b", "main", str(origin))
     graph, flow_tip = _flow_graph(base_files or DEFAULT_BASE, commits)
     shas = fast_import(origin, graph, {FLOW_BRANCH: flow_tip})
-    _git(root, "clone", "-q", "-b", FLOW_BRANCH, str(origin), str(work))
+    checked_git(root, "clone", "-q", "-b", FLOW_BRANCH, str(origin), str(work))
     main_tip = max(index for index, commit in enumerate(graph) if commit.branch == "main")
     _as_after_build_flow_repos(work, shas[main_tip])
     return FlowRepos(origin, work, shas[1 : len(commits) + 1])

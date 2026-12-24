@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import json
 import subprocess
+from dataclasses import asdict
+from functools import partial
 from types import SimpleNamespace
 from typing import Any
 
@@ -40,8 +42,9 @@ def _conflict_flow(
     return rows
 
 
-def _evaluate(rows: list[dict[str, Any]]) -> Any:
-    return evaluate_dual_ev_outcomes(rows, "E-1", PLAN, IMPACT, COST)
+_evaluate = partial(
+    evaluate_dual_ev_outcomes, execution_id="E-1", plan_branch=PLAN, predicted_impact=IMPACT, cost_effort=COST
+)
 
 
 class TestResolvedSyncConflict:
@@ -62,17 +65,19 @@ class TestResolvedSyncConflict:
 
 
 class TestUnresolvedSyncConflict:
-    def _assert_failed(self, metrics: Any) -> None:
+    @pytest.mark.parametrize(
+        "conflict_exit_code",
+        [
+            pytest.param(0, id="test_final_conflict_with_copied_zero_exit_scores_failed"),
+            pytest.param(1, id="test_final_conflict_with_nonzero_exit_scores_failed"),
+        ],
+    )
+    def test_final_conflict_scores_failed(self, conflict_exit_code: int) -> None:
+        metrics = _evaluate(_conflict_flow(conflict_exit_code=conflict_exit_code, resolved=False))
         assert metrics.p_success_clean == 0.0
         assert metrics.impact_clean == 0.0
         assert metrics.p_success_with_bugs == 0.0
         assert metrics.ev_with_bugs == -COST
-
-    def test_final_conflict_with_copied_zero_exit_scores_failed(self) -> None:
-        self._assert_failed(_evaluate(_conflict_flow(resolved=False)))
-
-    def test_final_conflict_with_nonzero_exit_scores_failed(self) -> None:
-        self._assert_failed(_evaluate(_conflict_flow(conflict_exit_code=1, resolved=False)))
 
 
 class TestOrderingByInstant:
@@ -182,7 +187,7 @@ class TestConvergedRecords:
 
 
 def _ev_pred_line(ev: float) -> str:
-    pred = PredictedMetrics(p_success=0.9, entropy=2.0, impact=40.0, cost=5.0, learning_value=2.0, ev=ev).to_dict()
+    pred = asdict(PredictedMetrics(p_success=0.9, entropy=2.0, impact=40.0, cost=5.0, learning_value=2.0, ev=ev))
     assert "ev_bias_correction" not in pred
     return format_dual_ev_derivation_lines(pred, {}, {}, 0.3, 0.5)[0]
 

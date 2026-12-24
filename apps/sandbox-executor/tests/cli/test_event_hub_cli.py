@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import functools
 import json
 import signal
 import tempfile
@@ -7,13 +8,14 @@ import threading
 import time
 from collections.abc import Iterator
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from sandbox_executor.cli.commands import event_hub as event_hub_cmd
 from sandbox_executor.cli.main import build_parser
 from sandbox_executor.orchestration.event_hub import EventHubConfig, EventHubDaemon
-from sandbox_executor.orchestration.event_hub_client import EventHubClientError
+from sandbox_executor.orchestration.event_hub_client import HEALTH, EventHubClientError, HubEndpoint
 
 
 def test_event_hub_cli_discovered_and_parses_subcommands() -> None:
@@ -69,21 +71,12 @@ def test_event_hub_cli_dispatch_and_error_handling(
         def __init__(self, read_socket: str = "", ctl_socket: str = "") -> None:
             del read_socket, ctl_socket
 
-        def watch(self, repo: str, pr: int) -> dict[str, Any]:
-            calls.append(("watch", (repo, pr)))
-            return {"watching": True, "repo": repo, "pr": pr}
-
-        def unwatch(self, repo: str, pr: int) -> dict[str, Any]:
-            calls.append(("unwatch", (repo, pr)))
-            return {"unwatched": True, "repo": repo, "pr": pr}
-
-        def shutdown(self) -> dict[str, Any]:
-            calls.append(("shutdown", ()))
-            return {"shutting_down": True}
-
-        def get_health(self) -> dict[str, Any]:
-            calls.append(("status", ()))
-            return {"ok": True, "watched_prs": [], "buffered_events": 2, "webhook": {"mode": "push"}}
+        def call(self, endpoint: HubEndpoint, **params: Any) -> dict[str, Any]:
+            if endpoint is HEALTH:
+                calls.append(("status", ()))
+                return {"ok": True, "watched_prs": [], "buffered_events": 2, "webhook": {"mode": "push"}}
+            calls.append((endpoint.path.lstrip("/"), tuple(params.values())))
+            return {"ok": True, **params}
 
     monkeypatch.setattr(event_hub_cmd, "EventHubClient", _FakeClient)
     parser = build_parser()
@@ -105,7 +98,7 @@ def test_event_hub_cli_dispatch_and_error_handling(
         def __init__(self, **kwargs: Any) -> None:
             del kwargs
 
-        def get_health(self) -> dict[str, Any]:
+        def call(self, endpoint: HubEndpoint, **params: Any) -> dict[str, Any]:
             raise EventHubClientError("socket unreachable")
 
     monkeypatch.setattr(event_hub_cmd, "EventHubClient", _FailingClient)
@@ -140,11 +133,7 @@ def test_event_hub_cli_start_and_stop_hermetic(sock_dir: Path) -> None:
         ]
     )
     results: list[int] = []
-
-    def _run_daemon() -> None:
-        results.append(event_hub_cmd.run(start_args))
-
-    thread = threading.Thread(target=_run_daemon, daemon=True)
+    thread = threading.Thread(target=lambda: results.append(event_hub_cmd.run(start_args)), daemon=True)
     thread.start()
     deadline = time.monotonic() + 3.0
     while time.monotonic() < deadline and not ctl_sock.exists():
@@ -164,28 +153,27 @@ def test_event_hub_daemon_config_defaults() -> None:
     assert daemon.store.latest_seq() == 0
 
 
-def test_event_hub_signal_handler_uses_request_stop(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+def test_event_hub_signal_handler_sets_the_stop_event(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     events: list[str] = []
     handlers: dict[int, Any] = {}
 
-    class _FakeDaemon:
-        def __init__(self, _cfg: EventHubConfig) -> None:
-            pass
+    class _FakeStopEvent:
+        def __init__(self) -> None:
+            self.set = functools.partial(events.append, "request_stop")
 
-        def start(self) -> None:
-            events.append("start")
-
-        def wait_until_stopped(self) -> None:
+        def wait(self) -> None:
             events.append("wait")
             handlers[signal.SIGTERM](signal.SIGTERM, None)
 
-        def request_stop(self) -> None:
-            events.append("request_stop")
-
-        def stop(self) -> None:
-            events.append("stop")
-
-    monkeypatch.setattr(event_hub_cmd, "EventHubDaemon", _FakeDaemon)
+    monkeypatch.setattr(
+        event_hub_cmd,
+        "EventHubDaemon",
+        lambda _cfg: SimpleNamespace(
+            stop_event=_FakeStopEvent(),
+            start=functools.partial(events.append, "start"),
+            stop=functools.partial(events.append, "stop"),
+        ),
+    )
     monkeypatch.setattr(signal, "getsignal", lambda _sig: signal.SIG_DFL)
     monkeypatch.setattr(signal, "signal", lambda sig, fn: handlers.__setitem__(sig, fn))
 

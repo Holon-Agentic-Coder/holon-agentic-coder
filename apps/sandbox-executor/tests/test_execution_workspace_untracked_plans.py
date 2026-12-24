@@ -1,19 +1,16 @@
 from __future__ import annotations
 
 import shutil
-import subprocess
 from pathlib import Path
 
 import pytest
 from sandbox_executor.entrypoint.execution_workspace import _foreign_status_lines, validate_mounted_workspace
 from sandbox_executor.git import GitRepository
 
+from tests.process_helpers import checked_git
+
 _PLAN = "I-1795691579-planner-ignores-aborted-plan-dir/P-1-x/_"
 _PLAN_DIR = "plans/I-1795691579-planner-ignores-aborted-plan-dir"
-
-
-def _git(cwd: Path, *args: str) -> str:
-    return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
 
 
 def _isolate_git_identity(monkeypatch: pytest.MonkeyPatch, config_dir: Path) -> None:
@@ -33,10 +30,10 @@ def template_repo(tmp_path_factory: pytest.TempPathFactory) -> Path:
         (repo / "plans").mkdir(parents=True)
         (repo / "README.md").write_text("seed\n", encoding="utf-8")
         (repo / "plans" / "README.md").write_text("plans\n", encoding="utf-8")
-        _git(root, "init", "-q", "-b", "main", str(repo))
-        _git(repo, "add", "-A")
-        _git(repo, "commit", "-q", "-m", "seed")
-        _git(repo, "branch", _PLAN)
+        checked_git(root, "init", "-q", "-b", "main", str(repo))
+        checked_git(repo, "add", "-A")
+        checked_git(repo, "commit", "-q", "-m", "seed")
+        checked_git(repo, "branch", _PLAN)
     return repo
 
 
@@ -48,10 +45,6 @@ def repo(template_repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
     return copy.resolve()
 
 
-def _validate(repo: Path) -> str:
-    return validate_mounted_workspace(GitRepository(repo), str(repo), _PLAN)
-
-
 def _write(repo: Path, rel_path: str, text: str = "leftover\n") -> None:
     path = repo / rel_path
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -61,7 +54,9 @@ def _write(repo: Path, rel_path: str, text: str = "leftover\n") -> None:
 def test_an_untracked_plan_directory_from_an_aborted_attempt_is_accepted(repo: Path) -> None:
     _write(repo, f"{_PLAN_DIR}/P-1-x.md")
 
-    assert _validate(repo) == _git(repo, "rev-parse", f"refs/heads/{_PLAN}")
+    assert validate_mounted_workspace(GitRepository(repo), str(repo), _PLAN) == checked_git(
+        repo, "rev-parse", f"refs/heads/{_PLAN}"
+    )
     assert (repo / _PLAN_DIR / "P-1-x.md").read_text(encoding="utf-8") == "leftover\n"
 
 
@@ -70,7 +65,7 @@ def test_an_untracked_file_outside_the_plan_directories_is_refused(repo: Path, r
     _write(repo, rel_path)
 
     with pytest.raises(RuntimeError, match="has uncommitted changes"):
-        _validate(repo)
+        validate_mounted_workspace(GitRepository(repo), str(repo), _PLAN)
 
 
 @pytest.mark.parametrize("rel_path", ["README.md", "plans/README.md"])
@@ -78,7 +73,7 @@ def test_a_modified_tracked_file_is_refused_even_under_plans(repo: Path, rel_pat
     _write(repo, rel_path, "edited\n")
 
     with pytest.raises(RuntimeError, match="has uncommitted changes"):
-        _validate(repo)
+        validate_mounted_workspace(GitRepository(repo), str(repo), _PLAN)
 
 
 def test_a_foreign_untracked_file_beside_a_leftover_plan_directory_is_refused(repo: Path) -> None:
@@ -86,7 +81,7 @@ def test_a_foreign_untracked_file_beside_a_leftover_plan_directory_is_refused(re
     _write(repo, "notes.txt")
 
     with pytest.raises(RuntimeError, match="has uncommitted changes"):
-        _validate(repo)
+        validate_mounted_workspace(GitRepository(repo), str(repo), _PLAN)
 
 
 def test_the_porcelain_filter_keeps_tracked_codes_and_strips_quoted_plan_paths() -> None:

@@ -6,11 +6,11 @@ from typing import Any
 
 import pytest
 from sandbox_executor.flow import FlowContext, run_review_loop
-from sandbox_executor.flow.git_refs import _read_ledger_rows
 from sandbox_executor.flow.review.pre_resolver_scope_filter import (
     pre_resolver_out_of_scope_request,
     render_touch_set_prompt_section,
 )
+from sandbox_executor.ledger import read_merged_rows_at_ref
 from sandbox_executor.review_ensemble import (
     ParsedTrailer,
     ReviewCounts,
@@ -232,7 +232,7 @@ class TestPreResolverShortCircuit:
         assert len(resolver.calls) == 1
         assert not res.get("blocked_on")
         assert "blocked_on" not in ctx.review_state
-        assert _read_ledger_rows(str(work), f"refs/remotes/origin/{EXEC_TARGET}", "plans.jsonl") == [PLAN_ROW]
+        assert read_merged_rows_at_ref(str(work), f"refs/remotes/origin/{EXEC_TARGET}", "plans.jsonl") == [PLAN_ROW]
 
     @pytest.mark.parametrize(
         ("list_name", "entry"),

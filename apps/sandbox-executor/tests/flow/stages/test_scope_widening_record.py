@@ -18,15 +18,14 @@ from sandbox_executor.flow import (
 from sandbox_executor.flow.admission import check_admission as REAL_CHECK
 from sandbox_executor.flow.stages.plan_scope_guard import PLAN_SCOPE_VIOLATION
 from sandbox_executor.flow.stages.touch_set_guard import touch_set_replan_feedback
-from sandbox_executor.flow.stages.touch_set_widening import _follows_touch_set_violation
 from sandbox_executor.intent_assumption_rules import default_assumptions_fields
+from sandbox_executor.ledger import read_merged_rows_at_ref
 
 from tests.flow.helpers import (
     FakeGh,
     FakeRoleAgents,
     _dispatch_context,
     _git,
-    _ledger_rows,
     no_worktrees,
     stage4_halts_at_consensus,
 )
@@ -84,7 +83,7 @@ def _intent(slug: str, scope: list[str], **lists: Any) -> dict[str, Any]:
 
 
 def _failed_rows(host: Path, exec_branch: str) -> list[dict[str, Any]]:
-    rows = _ledger_rows(host, f"origin/{exec_branch}", "executions.jsonl")
+    rows = read_merged_rows_at_ref(str(host), f"origin/{exec_branch}", "executions.jsonl")
     return [row for row in rows if row.get("status") == "failed"]
 
 
@@ -117,7 +116,7 @@ def test_a_violation_records_scope_widening_and_the_re_plan_is_accepted_for_furt
     assert ctx.intent_data["scope_expansion"] == recorded and ctx.intent_data["scope"] == FIRST_TOUCH_SET
 
     resumed = FlowContext.from_dict(json.loads(json.dumps(ctx.to_dict())))
-    assert _follows_touch_set_violation(resumed.intent_data)
+    assert resumed.intent_data["scope_expansion"] == recorded
 
     ctx.intent_data["replan_feedback"] = touch_set_replan_feedback(str(ctx.plan_branch), [CHANGED_FILE], 1)
     ctx.plan_branch = None
@@ -147,7 +146,7 @@ def test_a_first_plan_with_an_outside_path_and_no_expansion_is_still_refused(flo
     assert refused.payload["failure_reason"] == PLAN_SCOPE_VIOLATION
     assert refused.payload["out_of_scope_touch_set"] == [FURTHER_FILE]
     assert "without a recorded scope expansion" in str(refused.error)
-    assert "scope_expansion" not in ctx.intent_data and not _follows_touch_set_violation(ctx.intent_data)
+    assert "scope_expansion" not in ctx.intent_data
 
 
 def test_a_changed_file_inside_the_intent_scope_is_recorded_the_same_way_and_the_flow_continues(
@@ -166,7 +165,7 @@ def test_a_changed_file_inside_the_intent_scope_is_recorded_the_same_way_and_the
     assert [row["scope_widening"] for row in _failed_rows(host, agents.exec_branches[0])] == [recorded]
     assert ctx.intent_data["scope_expansion"] == recorded
     assert "scope_widening" not in results["plan"].payload
-    assert len(_ledger_rows(host, f"origin/{ctx.intent_branch}", "intents.jsonl")) == 1
+    assert len(read_merged_rows_at_ref(str(host), f"origin/{ctx.intent_branch}", "intents.jsonl")) == 1
 
 
 def test_a_resume_of_a_halted_flow_keeps_the_intent_id_and_creates_no_new_intent_row(
@@ -179,10 +178,10 @@ def test_a_resume_of_a_halted_flow_keeps_the_intent_id_and_creates_no_new_intent
     assert results["execute"].status == StageStatus.FAILED
 
     halted_branch = ctx.intent_branch
-    halted_rows = len(_ledger_rows(host, f"origin/{halted_branch}", "intents.jsonl"))
+    halted_rows = len(read_merged_rows_at_ref(str(host), f"origin/{halted_branch}", "intents.jsonl"))
     resumed = run_intent_stage(ctx)
 
     assert resumed.status == StageStatus.SUCCESS, resumed.error
     assert ctx.intent_branch == halted_branch
     assert agents.roles().count("intent-creator") == 1
-    assert len(_ledger_rows(host, f"origin/{ctx.intent_branch}", "intents.jsonl")) == halted_rows
+    assert len(read_merged_rows_at_ref(str(host), f"origin/{ctx.intent_branch}", "intents.jsonl")) == halted_rows

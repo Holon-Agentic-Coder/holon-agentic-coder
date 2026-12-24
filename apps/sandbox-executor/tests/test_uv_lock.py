@@ -22,10 +22,7 @@ def _fixture_dir(tmp_path: Path) -> str:
 
 
 def _runner(returncode: int, stderr: str = ""):
-    def run(args, cwd):
-        return subprocess.CompletedProcess(args, returncode, stdout="", stderr=stderr)
-
-    return run
+    return lambda args, cwd: subprocess.CompletedProcess(args, returncode, stdout="", stderr=stderr)
 
 
 def test_frozen_env_sets_uv_frozen_without_mutating_the_base(tmp_path: Path) -> None:

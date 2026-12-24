@@ -105,7 +105,7 @@ class TestKillWindowResume:
 
         with (
             stage4_halts_at_consensus(),
-            _kill_stage2_at("_fetch_branch_prefix_error", monkeypatch),
+            _kill_stage2_at("_fetch_refspecs_error", monkeypatch),
             pytest.raises(KeyboardInterrupt),
         ):
             PipelineEngine(first_ctx, checkpoint_path=str(cp_path)).run()

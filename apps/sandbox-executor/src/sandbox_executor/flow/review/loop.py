@@ -12,10 +12,14 @@ from sandbox_executor.agent_defaults import harness_detection_disabled
 from sandbox_executor.budgets import load_budgets
 from sandbox_executor.flow.constants import CI_REGISTRATION_POLL_SECONDS
 from sandbox_executor.flow.context import FlowContext
-from sandbox_executor.flow.github.adapter import GitHubAdapter, parse_gh_json
+from sandbox_executor.flow.github.adapter import (
+    MERGEABILITY_FIELDS,
+    PR_HEAD_TIMEOUT_SECONDS,
+    GitHubAdapter,
+    parse_gh_json,
+)
 from sandbox_executor.flow.github.ci_wait import CiWaitResult, is_pending_only, settle_pending_ci
 from sandbox_executor.flow.github.forge import GitForge
-from sandbox_executor.flow.github.pr_head import PR_HEAD_TIMEOUT_SECONDS
 from sandbox_executor.flow.review import budget_window, carried_findings, ledger_commit
 from sandbox_executor.flow.review.ci_inspection import CiInspectionInputs
 from sandbox_executor.flow.review.head_test_evidence import _CI_WAIT_EXHAUSTED_KEY
@@ -37,6 +41,7 @@ from sandbox_executor.flow.review.loop_runtime import _LoopResultInputs as _Loop
 from sandbox_executor.flow.review.loop_state import _ReviewLoopState
 from sandbox_executor.flow.review.proxy_env import review_proxy_env
 from sandbox_executor.flow.review.resolver import DispositionRecorder
+from sandbox_executor.flow.review.reviewer_concurrency import resolve_reviewer_concurrency
 from sandbox_executor.flow.review.stall_guard import _stall_retry_refusal
 from sandbox_executor.flow.review.verdict import _loop_status as _loop_status
 from sandbox_executor.review_accounting import accounting_of
@@ -72,12 +77,6 @@ class _PendingCiSettlingSeams(CiInspectionInputs):
         # why: waits out its pending CI checks even when the reviewers objected.
         return self.is_dirty
 
-    def _head_under_review(self) -> str:
-        return str(self.test_gate._tester._head())
-
-    def _pr_head_of_review_target(self) -> str | None:
-        return self.github.pr_head_sha(self.review_target, timeout=PR_HEAD_TIMEOUT_SECONDS)
-
     def _probe_that_settles_pending_ci(
         self, raw_probe: Callable[[], dict[str, Any]], context: FlowContext
     ) -> Callable[[], dict[str, Any]]:
@@ -85,12 +84,12 @@ class _PendingCiSettlingSeams(CiInspectionInputs):
             status = raw_probe()
             if not is_pending_only(status):
                 return status
-            target_head = self._pr_head_of_review_target()
+            target_head = self.github.pr_head_sha(self.review_target, timeout=PR_HEAD_TIMEOUT_SECONDS)
             # why: a spent bound stays spent for every later inspection of that head, and is never carried to a
             # why: later head, which still earns its own bounded wait.
             if target_head and target_head in self.ci_wait_spent_heads:
                 return {**status, _CI_WAIT_EXHAUSTED_KEY: True}
-            if not target_head or not _decides_this_head(target_head, self._head_under_review()):
+            if not target_head or not _decides_this_head(target_head, str(self.test_gate._tester._head())):
                 return status
             settled, waited = settle_pending_ci(context, raw_probe, status, self.ci_policy, False)
             if waited is not None:
@@ -132,7 +131,7 @@ def _probe_merged_pr(github: GitForge, branch: str) -> tuple[bool, int | None]:
     if not branch or not github.available:
         return False, None
     try:
-        res = github.mergeability(branch)
+        res = github.gh_result(["pr", "view", branch, "--json", MERGEABILITY_FIELDS])
     except (OSError, ValueError):
         return False, None
     data = parse_gh_json(res.stdout) if res.ok else None
@@ -338,6 +337,7 @@ def _run_engine_review_loop(context: FlowContext, *, github: GitForge | None = N
         dry_run=context.dry_run,
         first_iteration=first_label,
         github=github,
+        reviewer_concurrency=resolve_reviewer_concurrency(context),
     )
     budget_window._record_engine_loop_iterations(context, loop_res)
     if "open_findings" in loop_res:

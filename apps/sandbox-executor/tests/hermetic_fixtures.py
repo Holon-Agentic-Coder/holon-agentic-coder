@@ -2,11 +2,11 @@
 # why: ownership and the image's uid 1000 cannot write it; 0o777 is CWE-732 and --user breaks the
 # why: entrypoint. A named volume has one owner inside, stays off the host and is reclaimed by
 # why: docker volume rm regardless of inner ownership.
+import contextlib
 import os
-import shutil
 import subprocess
 import uuid
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 
 DEFAULT_FIXTURE_IMAGE = "holon/orchestrator"
 IMAGE_UID = "1000:1000"
@@ -39,15 +39,8 @@ chown -R {IMAGE_UID} {workspace}
 class RemoteFixtureError(RuntimeError): ...
 
 
-# why: callers reclaim the volume via addCleanup(remove_remote_volume) so a failing assertion
-# why: cannot leak it.
-def create_seeded_remote(image: str = DEFAULT_FIXTURE_IMAGE) -> str:
-    volume = f"holon-it-{uuid.uuid4().hex[:16]}"
+def _seed_volume(volume: str, image: str) -> None:
     remote = remote_path(volume)
-    create = subprocess.run(["docker", "volume", "create", volume], capture_output=True, text=True, check=False)
-    if create.returncode != 0:
-        raise RemoteFixtureError(f"docker volume create failed: {create.stderr}")
-
     try:
         result = subprocess.run(
             [
@@ -72,20 +65,27 @@ def create_seeded_remote(image: str = DEFAULT_FIXTURE_IMAGE) -> str:
             check=False,
         )
     except subprocess.SubprocessError as exc:
-        remove_remote_volume(volume)
         raise RemoteFixtureError(f"seeding docker run failed: {exc}") from exc
 
     if result.returncode != 0:
-        remove_remote_volume(volume)
         raise RemoteFixtureError(
             f"seeding remote fixture failed with code {result.returncode}.\n"
             f"Stdout:\n{result.stdout}\nStderr:\n{result.stderr}"
         )
-    return volume
 
 
-def remove_remote_volume(volume: str) -> None:
-    subprocess.run(["docker", "volume", "rm", "-f", volume], capture_output=True, text=True, check=False)
+# why: every exit removes the volume, so neither a failed seeding nor a failing assertion can leak it.
+@contextlib.contextmanager
+def seeded_remote(image: str = DEFAULT_FIXTURE_IMAGE) -> Iterator[str]:
+    volume = f"holon-it-{uuid.uuid4().hex[:16]}"
+    create = subprocess.run(["docker", "volume", "create", volume], capture_output=True, text=True, check=False)
+    if create.returncode != 0:
+        raise RemoteFixtureError(f"docker volume create failed: {create.stderr}")
+    try:
+        _seed_volume(volume, image)
+        yield volume
+    finally:
+        subprocess.run(["docker", "volume", "rm", "-f", volume], capture_output=True, text=True, check=False)
 
 
 def remote_volume_args(volume: str) -> list[str]:
@@ -125,6 +125,8 @@ def remote_show_file(
 # why: and marker selection of .github/workflows/test-unit.yml.
 # why: uv run pytest is the only sanctioned test runner; other runners ignore pytest markers and
 # why: would re-run integration tests that need images the unit job never builds.
+# why: callers skip when it is missing rather than fall back to another runner; silently switching
+# why: runners made the original guard measure the wrong artifact.
 UV = "uv"
 
 # why: stress tests re-run the whole suite, so a child selecting them would spawn another child.
@@ -192,12 +194,6 @@ def project_environment() -> str:
     if active and os.path.isdir(active):
         return os.path.abspath(active)
     return os.path.join(REPO_ROOT, ".venv")
-
-
-# why: callers skip rather than fall back to another runner; silently switching runners made the
-# why: original guard measure the wrong artifact.
-def uv_available() -> bool:
-    return bool(shutil.which(UV))
 
 
 # why: limited to the index; broader walks would include the append-only ledgers other guards

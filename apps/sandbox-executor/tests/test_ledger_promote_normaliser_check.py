@@ -7,6 +7,7 @@ import pytest
 from sandbox_executor.ledger import promote
 
 from scripts.normalise_ledgers import main as check_main
+from tests.process_helpers import write_json_lines
 
 LEDGER_REL = "holon-knowledge/ledger"
 LEDGER = "plans.jsonl"
@@ -17,47 +18,14 @@ NEW_ROW: dict[str, object] = {"plan_id": "P-3", "intent_branch": "I-3/_", "creat
 LATE_INSTANT = "2026-01-02T00:00:00Z"
 # why: a non-canonical spelling here would fail the check on spelling and hide the ordering claim this file proves
 LATE_ROW: dict[str, object] = {"plan_id": "P-9", "intent_branch": "I-9-late/_", "created_at": LATE_INSTANT}
+LATE_FRAGMENT_REL = f"{LEDGER_REL}/pending/plans/I-9-late.jsonl"
 UNTIMED_ROW: dict[str, object] = {"plan_id": "P-0", "intent_branch": "I-0-untimed/_"}
 ORDER_VIOLATION = "is earlier than a row before it"
-
-
-def _row_line(row: dict[str, object]) -> str:
-    return json.dumps(row)
-
-
-def _seed_canonical_ledger(root: Path, rows: list[dict[str, object]]) -> bytes:
-    ledger_dir = root / LEDGER_REL
-    ledger_dir.mkdir(parents=True, exist_ok=True)
-    data = "".join(_row_line(row) + "\n" for row in rows).encode("utf-8")
-    (ledger_dir / LEDGER).write_bytes(data)
-    return data
-
-
-def _write_pending_fragment(root: Path, fragment_root: str, rows: list[dict[str, object]]) -> None:
-    path = root / LEDGER_REL / "pending" / "plans" / f"{fragment_root}.jsonl"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("".join(_row_line(row) + "\n" for row in rows), encoding="utf-8")
 
 
 def _append_line_to_canonical_ledger(root: Path, line: str) -> None:
     with (root / LEDGER_REL / LEDGER).open("a", encoding="utf-8") as handle:
         handle.write(line + "\n")
-
-
-def _canonical_lines(root: Path) -> list[str]:
-    return (root / LEDGER_REL / LEDGER).read_text(encoding="utf-8").splitlines()
-
-
-def _canonical_bytes(root: Path) -> bytes:
-    return (root / LEDGER_REL / LEDGER).read_bytes()
-
-
-def _check_promoted_ledger(root: Path) -> int:
-    return check_main(["--check", str(root / LEDGER_REL / LEDGER)])
-
-
-def _seeded_row_bytes(seeded: bytes) -> list[bytes]:
-    return seeded.split(b"\n")[:-1]
 
 
 def _keeps_seeded_rows_in_order(seeded_rows: list[bytes], lines: list[str]) -> bool:
@@ -71,23 +39,25 @@ def _keeps_seeded_rows_in_order(seeded_rows: list[bytes], lines: list[str]) -> b
 def test_promotion_of_a_late_older_fragment_keeps_the_normaliser_check_green(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    seeded = _seed_canonical_ledger(tmp_path, [OLD_ROW, MIDDLE_ROW, NEW_ROW])
-    _write_pending_fragment(tmp_path, "I-9-late", [LATE_ROW])
+    canonical = tmp_path / LEDGER_REL / LEDGER
+    seeded = write_json_lines(canonical, [OLD_ROW, MIDDLE_ROW, NEW_ROW]).encode("utf-8")
+    write_json_lines(tmp_path / LATE_FRAGMENT_REL, [LATE_ROW])
     result = promote(str(tmp_path), force=True, environ={})
     assert result.appended == {LEDGER: 1}
-    assert _canonical_lines(tmp_path) == [
-        _row_line(OLD_ROW),
-        _row_line(LATE_ROW),
-        _row_line(MIDDLE_ROW),
-        _row_line(NEW_ROW),
+    lines = canonical.read_text(encoding="utf-8").splitlines()
+    assert lines == [
+        json.dumps(OLD_ROW),
+        json.dumps(LATE_ROW),
+        json.dumps(MIDDLE_ROW),
+        json.dumps(NEW_ROW),
     ]
-    assert _keeps_seeded_rows_in_order(_seeded_row_bytes(seeded), _canonical_lines(tmp_path))
-    assert _check_promoted_ledger(tmp_path) == 0
+    assert _keeps_seeded_rows_in_order(seeded.split(b"\n")[:-1], lines)
+    assert check_main(["--check", str(canonical)]) == 0
     assert capsys.readouterr().err == ""
-    after_first_promotion = _canonical_bytes(tmp_path)
+    after_first_promotion = canonical.read_bytes()
     assert promote(str(tmp_path), force=True, environ={}).appended == {}
-    assert _canonical_bytes(tmp_path) == after_first_promotion
-    assert _check_promoted_ledger(tmp_path) == 0
+    assert canonical.read_bytes() == after_first_promotion
+    assert check_main(["--check", str(canonical)]) == 0
     assert capsys.readouterr().err == ""
 
 
@@ -95,9 +65,10 @@ def test_check_refuses_the_same_late_row_appended_at_the_end(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     # why: appending bypasses promotion on purpose; it is the only way to build the disordered ledger for this control
-    _seed_canonical_ledger(tmp_path, [OLD_ROW, MIDDLE_ROW, NEW_ROW])
-    _append_line_to_canonical_ledger(tmp_path, _row_line(LATE_ROW))
-    assert _check_promoted_ledger(tmp_path) == 1
+    canonical = tmp_path / LEDGER_REL / LEDGER
+    write_json_lines(canonical, [OLD_ROW, MIDDLE_ROW, NEW_ROW])
+    _append_line_to_canonical_ledger(tmp_path, json.dumps(LATE_ROW))
+    assert check_main(["--check", str(canonical)]) == 1
     reported = capsys.readouterr().err
     assert ORDER_VIOLATION in reported
     assert f"created_at {LATE_INSTANT!r}" in reported
@@ -105,16 +76,17 @@ def test_check_refuses_the_same_late_row_appended_at_the_end(
 
 
 def test_promotion_never_moves_or_restamps_a_canonical_row(tmp_path: Path) -> None:
-    seeded = _seed_canonical_ledger(tmp_path, [UNTIMED_ROW, OLD_ROW, MIDDLE_ROW, NEW_ROW])
-    _write_pending_fragment(tmp_path, "I-9-late", [LATE_ROW])
+    canonical = tmp_path / LEDGER_REL / LEDGER
+    seeded = write_json_lines(canonical, [UNTIMED_ROW, OLD_ROW, MIDDLE_ROW, NEW_ROW]).encode("utf-8")
+    write_json_lines(tmp_path / LATE_FRAGMENT_REL, [LATE_ROW])
     promote(str(tmp_path), force=True, environ={})
-    lines = _canonical_lines(tmp_path)
+    lines = canonical.read_text(encoding="utf-8").splitlines()
     assert lines == [
-        _row_line(UNTIMED_ROW),
-        _row_line(OLD_ROW),
-        _row_line(LATE_ROW),
-        _row_line(MIDDLE_ROW),
-        _row_line(NEW_ROW),
+        json.dumps(UNTIMED_ROW),
+        json.dumps(OLD_ROW),
+        json.dumps(LATE_ROW),
+        json.dumps(MIDDLE_ROW),
+        json.dumps(NEW_ROW),
     ]
-    assert _keeps_seeded_rows_in_order(_seeded_row_bytes(seeded), lines)
-    assert _check_promoted_ledger(tmp_path) == 0
+    assert _keeps_seeded_rows_in_order(seeded.split(b"\n")[:-1], lines)
+    assert check_main(["--check", str(canonical)]) == 0

@@ -4,10 +4,7 @@ from pathlib import Path
 
 import pytest
 from sandbox_executor.entrypoint import ledger_commit_retry
-from sandbox_executor.entrypoint.executor import (
-    _get_repo,
-    sync_and_reconcile_pre_push,
-)
+from sandbox_executor.entrypoint.executor import seams, sync_and_reconcile_pre_push
 from sandbox_executor.entrypoint.sync_conflict import (
     SYNC_CONFLICT_STATUS,
     record_sync_failure,
@@ -21,21 +18,18 @@ from sandbox_executor.git import GitRepository
 from sandbox_executor.ledger import read_merged_rows, read_merged_text
 from sandbox_executor.ledger.order import parse_created_at, utc_now_z
 
+from tests.process_helpers import checked_git
 from tests.repo_templates import copy_template, shared_template
 
 LEDGER = "holon-knowledge/ledger/executions.jsonl"
 EXEC_BRANCH = "I-1-x/P-2-a-b/E-3-a-b/_"
 
 
-def git(repo: Path, *args: str) -> str:
-    return subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, text=True).stdout.strip()
-
-
 def commit_file(repo: Path, name: str, text: str, message: str) -> None:
     (repo / name).parent.mkdir(parents=True, exist_ok=True)
     (repo / name).write_text(text, encoding="utf-8")
-    git(repo, "add", "-A")
-    git(repo, "commit", "-q", "-m", message)
+    checked_git(repo, "add", "-A")
+    checked_git(repo, "commit", "-q", "-m", message)
 
 
 def _build_repos(root: Path) -> None:
@@ -46,15 +40,15 @@ def _build_repos(root: Path) -> None:
         clone = root / name
         subprocess.run(["git", "clone", "-q", str(remote), str(clone)], check=True, capture_output=True)
         for key, value in (("user.email", "t@holon.com"), ("user.name", "T"), ("commit.gpgsign", "false")):
-            git(clone, "config", key, value)
+            checked_git(clone, "config", key, value)
         clones.append(clone)
     work, peer = clones
-    git(work, "checkout", "-q", "-b", "main")
+    checked_git(work, "checkout", "-q", "-b", "main")
     commit_file(work, "code.py", "x = 0\n", "base")
     commit_file(work, LEDGER, json.dumps({"execution_id": "E-base"}) + "\n", "ledger")
-    git(work, "push", "-q", "origin", "main")
-    git(peer, "pull", "-q", "origin", "main")
-    git(work, "checkout", "-q", "-b", "feature")
+    checked_git(work, "push", "-q", "origin", "main")
+    checked_git(peer, "pull", "-q", "origin", "main")
+    checked_git(work, "checkout", "-q", "-b", "feature")
 
 
 @pytest.fixture
@@ -65,18 +59,18 @@ def repos(tmp_path: Path, tmp_path_factory: pytest.TempPathFactory) -> tuple[Pat
 
 def advance_main(work: Path, peer: Path, name: str, text: str | None) -> None:
     if text is None:
-        git(peer, "rm", "-q", name)
-        git(peer, "commit", "-q", "-m", f"delete {name}")
+        checked_git(peer, "rm", "-q", name)
+        checked_git(peer, "commit", "-q", "-m", f"delete {name}")
     else:
         commit_file(peer, name, text, f"change {name}")
-    git(peer, "push", "-q", "origin", "main")
-    git(work, "fetch", "-q", "origin")
+    checked_git(peer, "push", "-q", "origin", "main")
+    checked_git(work, "fetch", "-q", "origin")
 
 
 def test_non_ledger_conflict_keeps_the_branch_and_records_a_sync_conflict_row(repos: tuple[Path, Path]) -> None:
     work, peer = repos
     commit_file(work, "code.py", "x = 1\n", "executor edit")
-    plan_tip = git(work, "rev-parse", "HEAD~1")
+    plan_tip = checked_git(work, "rev-parse", "HEAD~1")
     advance_main(work, peer, "code.py", None)
 
     ok, message = sync_and_reconcile_pre_push(str(work))
@@ -84,26 +78,28 @@ def test_non_ledger_conflict_keeps_the_branch_and_records_a_sync_conflict_row(re
     assert not ok
     assert "Non-ledger merge conflicts detected" in message
     assert sync_conflict_paths(message) == ("code.py",)
-    assert git(work, "status", "--porcelain") == ""
+    assert checked_git(work, "status", "--porcelain") == ""
     subprocess.run(["git", "merge-base", "--is-ancestor", plan_tip, "HEAD"], cwd=work, check=True)
-    assert git(work, "rev-list", "--merges", "HEAD") == ""
+    assert checked_git(work, "rev-list", "--merges", "HEAD") == ""
 
     ledger_dir = work / "holon-knowledge" / "ledger"
     exec_entry = {"execution_id": "E-3", "status": "success", "ledger_revision": 1}
-    assert record_sync_failure(_get_repo(str(work)), exec_entry, "E-3", str(ledger_dir), message) is True
+    repo_at_work = GitRepository(str(work), runner=seams.run_cmd)
+    assert record_sync_failure(repo_at_work, exec_entry, "E-3", str(ledger_dir), message) is True
     row = read_merged_rows(str(work / LEDGER))[-1]
     assert row["status"] == SYNC_CONFLICT_STATUS
     assert row["conflicted_paths"] == ["code.py"]
     assert row["ledger_revision"] == 2
-    assert git(work, "status", "--porcelain") == ""
-    assert git(work, "show", "HEAD:code.py") == "x = 1"
+    assert checked_git(work, "status", "--porcelain") == ""
+    assert checked_git(work, "show", "HEAD:code.py") == "x = 1"
 
 
 def test_other_sync_failures_still_record_a_failure_and_do_not_publish(repos: tuple[Path, Path]) -> None:
     work, _ = repos
     exec_entry = {"execution_id": "E-3", "status": "success", "ledger_revision": 1}
+    repo_at_work = GitRepository(str(work), runner=seams.run_cmd)
     published = record_sync_failure(
-        _get_repo(str(work)), exec_entry, "E-3", str(work / "holon-knowledge" / "ledger"), "Failed to reconcile ledger"
+        repo_at_work, exec_entry, "E-3", str(work / "holon-knowledge" / "ledger"), "Failed to reconcile ledger"
     )
     assert published is False
     row = read_merged_rows(str(work / LEDGER))[-1]
@@ -136,8 +132,8 @@ def test_a_commit_that_fails_once_still_commits_the_failure_row_and_leaves_a_cle
     assert resumable is False
     assert len(commit_calls) == 2
     assert sleeps == [0.5]
-    assert git(work, "status", "--porcelain") == ""
-    assert git(work, "log", "-1", "--format=%s") == "execute: record sync failure for E-3"
+    assert checked_git(work, "status", "--porcelain") == ""
+    assert checked_git(work, "log", "-1", "--format=%s") == "execute: record sync failure for E-3"
     assert read_merged_rows(str(work / LEDGER))[-1]["status"] == "failure"
 
 
@@ -152,7 +148,8 @@ def test_conflict_after_a_non_success_execution_keeps_a_failure_and_does_not_pub
     exec_entry = {"execution_id": "E-3", "status": status, "ledger_revision": 1}
 
     ledger_dir = str(work / "holon-knowledge" / "ledger")
-    published = record_sync_failure(_get_repo(str(work)), exec_entry, "E-3", ledger_dir, message)
+    repo_at_work = GitRepository(str(work), runner=seams.run_cmd)
+    published = record_sync_failure(repo_at_work, exec_entry, "E-3", ledger_dir, message)
 
     assert published is False
     row = read_merged_rows(str(work / LEDGER))[-1]

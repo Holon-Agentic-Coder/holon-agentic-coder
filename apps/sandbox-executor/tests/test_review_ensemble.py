@@ -96,12 +96,10 @@ class FakeTurnRunner:
     def __call__(self, cmd: list[str], **kwargs: Any) -> TurnResult:
         assert {"watch_path", "cwd", "turn_budgets", "stage_timer", "stage"} <= set(kwargs)
         assert kwargs["cwd"] == str(self.repo_dir)
-        self.calls.append(Call(cmd[-1], kwargs["watch_path"], self._existing_reports()))
+        existing_reports = sorted(str(path) for path in (self.repo_dir / "tmp" / "review").rglob("report.md"))
+        self.calls.append(Call(cmd[-1], kwargs["watch_path"], existing_reports))
         action = self.actions.pop(0) if self.actions else ("nothing",)
         return self._play(action, kwargs["watch_path"])
-
-    def _existing_reports(self) -> list[str]:
-        return sorted(str(path) for path in (self.repo_dir / "tmp" / "review").rglob("report.md"))
 
     def _play(self, action: tuple[Any, ...], watch_path: str) -> TurnResult:
         kind = action[0]
@@ -564,35 +562,19 @@ def test_ensemble_defaults_to_three_reviewers(tmp_path: Path) -> None:
     assert [result.status for result in results] == [ReviewerStatus.COMPLETED] * 3
 
 
-def completed(index: int, parsed: ParsedTrailer = CLEAN) -> ReviewerResult:
-    return ReviewerResult.completed(index, "a", "m", f"r{index}", "text", parsed)
-
-
-def failed(index: int) -> ReviewerResult:
-    return ReviewerResult.failed(index, "a", "m", f"r{index}", "invalid review trailer")
-
-
-CLEAN_THREE = [completed(1), completed(2), completed(3)]
 CHANGES = ParsedTrailer(ReviewerVerdict.CHANGES_REQUESTED, ReviewCounts())
+CLEAN_THREE = [ReviewerResult.completed(index, "a", "m", f"r{index}", "text", CLEAN) for index in (1, 2, 3)]
+FAILED_THREE = [ReviewerResult.failed(index, "a", "m", f"r{index}", "invalid review trailer") for index in (1, 2, 3)]
+SECOND_FAILED = [CLEAN_THREE[0], FAILED_THREE[1], CLEAN_THREE[2]]
+SECOND_OBJECTS = [CLEAN_THREE[0], ReviewerResult.completed(2, "a", "m", "r2", "text", CHANGES), CLEAN_THREE[2]]
+THIRD_HAS_A_NIT = [*CLEAN_THREE[:2], ReviewerResult.completed(3, "a", "m", "r3", "text", ONE_NIT)]
 
 CONSENSUS_CASES = {
     "three clean reviewers approve": (CLEAN_THREE, 3, True, True, ConsensusVerdict.APPROVED),
-    "one failed reviewer blocks": ([completed(1), failed(2), completed(3)], 3, True, True, ConsensusVerdict.FAILED),
-    "all failed cannot approve": ([failed(1), failed(2), failed(3)], 3, True, True, ConsensusVerdict.FAILED),
-    "changes requested blocks": (
-        [completed(1), completed(2, CHANGES), completed(3)],
-        3,
-        True,
-        True,
-        ConsensusVerdict.CHANGES_REQUESTED,
-    ),
-    "a single nit blocks": (
-        [completed(1), completed(2), completed(3, ONE_NIT)],
-        3,
-        True,
-        True,
-        ConsensusVerdict.CHANGES_REQUESTED,
-    ),
+    "one failed reviewer blocks": (SECOND_FAILED, 3, True, True, ConsensusVerdict.FAILED),
+    "all failed cannot approve": (FAILED_THREE, 3, True, True, ConsensusVerdict.FAILED),
+    "changes requested blocks": (SECOND_OBJECTS, 3, True, True, ConsensusVerdict.CHANGES_REQUESTED),
+    "a single nit blocks": (THIRD_HAS_A_NIT, 3, True, True, ConsensusVerdict.CHANGES_REQUESTED),
     "zero dispatched": ([], 0, True, True, ConsensusVerdict.FAILED),
     "zero dispatched of three": ([], 3, True, True, ConsensusVerdict.FAILED),
     "fewer results than configured": (CLEAN_THREE[:2], 3, True, True, ConsensusVerdict.FAILED),
@@ -601,29 +583,11 @@ CONSENSUS_CASES = {
     "mergeability unknown": (CLEAN_THREE, 3, None, True, ConsensusVerdict.CHANGES_REQUESTED),
     "red ci": (CLEAN_THREE, 3, True, False, ConsensusVerdict.CHANGES_REQUESTED),
     "ci unknown": (CLEAN_THREE, 3, True, None, ConsensusVerdict.PENDING_CI),
-    "ci unknown with reviewer objection": (
-        [completed(1), completed(2, CHANGES), completed(3)],
-        3,
-        True,
-        None,
-        ConsensusVerdict.CHANGES_REQUESTED,
-    ),
-    "ci unknown with nit finding": (
-        [completed(1), completed(2), completed(3, ONE_NIT)],
-        3,
-        True,
-        None,
-        ConsensusVerdict.CHANGES_REQUESTED,
-    ),
+    "ci unknown with reviewer objection": (SECOND_OBJECTS, 3, True, None, ConsensusVerdict.CHANGES_REQUESTED),
+    "ci unknown with nit finding": (THIRD_HAS_A_NIT, 3, True, None, ConsensusVerdict.CHANGES_REQUESTED),
     "ci unknown and not mergeable": (CLEAN_THREE, 3, False, None, ConsensusVerdict.CHANGES_REQUESTED),
     "ci unknown and mergeability unknown": (CLEAN_THREE, 3, None, None, ConsensusVerdict.CHANGES_REQUESTED),
-    "ci unknown with failed reviewer": (
-        [completed(1), failed(2), completed(3)],
-        3,
-        True,
-        None,
-        ConsensusVerdict.FAILED,
-    ),
+    "ci unknown with failed reviewer": (SECOND_FAILED, 3, True, None, ConsensusVerdict.FAILED),
 }
 
 

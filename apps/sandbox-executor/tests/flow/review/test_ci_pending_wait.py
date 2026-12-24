@@ -19,8 +19,9 @@ from sandbox_executor.flow.review.head_test_evidence import (
 )
 from sandbox_executor.flow.review.loop import _pending_ci_settling_seams, _PendingCiSettlingSeams
 
+from tests.flow.github.fake_github import FakeGitHub
 from tests.review_fakes import FakeEnsemble, install_fake_reviewers, objecting_reviewer
-from tests.test_review_ci_wait import EXEC_TARGET, PASSED, CallRecorder, FakeTime, _context, _github, _probe
+from tests.test_review_ci_wait import EXEC_TARGET, PASSED, CallRecorder, FakeTime, _context, _probe
 from tests.test_review_ci_wait_loop import _patch_loop_env
 
 UNMEASURED = TestMeasurement(None, None, None, None, 127, "host suite not run in this test", "")
@@ -45,7 +46,7 @@ def pending_ci_loop(monkeypatch: pytest.MonkeyPatch) -> PendingCiLoop:
             run_ensemble_fn=FakeEnsemble(),
             clock=fake.clock,
             sleep=fake.sleep,
-            github=_github(*probes, merge=DIRTY_MERGE, head_sha="stage3-head"),
+            github=FakeGitHub(probes=probes, merge=DIRTY_MERGE, head_sha="stage3-head"),
             ci_wait_budget=ci_wait_budget,
         )
 
@@ -147,7 +148,7 @@ def _objected_ci_loop_runner(
             run_ensemble_fn=FakeEnsemble([objecting_reviewer(1)]),
             clock=fake.clock,
             sleep=fake.sleep,
-            github=_github(*probes, merge=DIRTY_MERGE, head_sha="stage3-head"),
+            github=FakeGitHub(probes=probes, merge=DIRTY_MERGE, head_sha="stage3-head"),
             ci_wait_budget=ci_wait_budget,
         )
 

@@ -5,6 +5,7 @@ _SECONDS_PER_MINUTE = 60.0
 _WHOLE_MINUTE_TOLERANCE = 1e-9
 
 LONG_THINKING_STALL_SECONDS = 300.0
+MODEL_STALL_SECONDS: tuple[tuple[str, float], ...] = (("claude-fable", 600.0),)
 _REASONING_OFF_VALUES = frozenset({"off", "false", "0", "no", "none", "disabled"})
 _LONG_THINKING_EFFORTS = frozenset({"high", "xhigh", "max"})
 _LONG_THINKING_AGENTS = frozenset({"antigravity", "antigravity-agent", "codex", "codex-agent"})
@@ -51,13 +52,19 @@ def is_long_thinking_env(env: Mapping[str, str]) -> bool:
     return _matches_long_thinking_model(model)
 
 
+def _model_stall_seconds(env: Mapping[str, str]) -> float | None:
+    model = str(env.get("HOLON_MODEL", "")).strip().casefold()
+    return next((seconds for token, seconds in MODEL_STALL_SECONDS if token in model), None)
+
+
 def resolve_default_stall_seconds(
     env: Mapping[str, str], turn_seconds: float | None, base_stall_seconds: float = 90.0
 ) -> float:
     base = float(base_stall_seconds)
-    if not is_long_thinking_env(env):
+    model_seconds = _model_stall_seconds(env)
+    if model_seconds is None and not is_long_thinking_env(env):
         return base
-    candidate = max(base, LONG_THINKING_STALL_SECONDS)
+    candidate = max(base, LONG_THINKING_STALL_SECONDS if model_seconds is None else model_seconds)
     if turn_seconds is not None:
         return min(candidate, float(turn_seconds))
     return candidate

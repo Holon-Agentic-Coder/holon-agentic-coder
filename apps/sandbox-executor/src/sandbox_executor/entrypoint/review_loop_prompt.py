@@ -6,7 +6,9 @@ import shlex
 from collections.abc import Sequence
 from typing import Any
 
-from sandbox_executor.entrypoint.executor.impacted_tests import TARGETED_COMMAND_PREFIX, resolve_impacted_tests
+from sandbox_executor.entrypoint.executor.impacted_tests import resolve_impacted_tests
+from sandbox_executor.entrypoint.targeted_test_mode import UNIT_TEST_MARKER_SELECTION as UNIT_TEST_MARKER_SELECTION
+from sandbox_executor.entrypoint.targeted_test_mode import select_targeted_tests, targeted_impacted_command
 from sandbox_executor.execution_notes_format import own_execution_notes_for_branch
 from sandbox_executor.module_budget_guard import MODULE_BUDGET_CONFIG
 from sandbox_executor.plan_artifact_format import own_plan_artifacts_for_branch
@@ -142,14 +144,6 @@ def _touch_set_prompt_section(touch_set: Any, head_branch: str = "") -> str:
     )
 
 
-# why: `uv run task test` excludes these marks, so a targeted gate without the marker runs the slow suites too
-UNIT_TEST_MARKER_SELECTION = ("-m", "not integration_test and not stress")
-
-
-def targeted_impacted_command(files: Sequence[str]) -> tuple[str, ...]:
-    return (*TARGETED_COMMAND_PREFIX, *UNIT_TEST_MARKER_SELECTION, *files)
-
-
 def _impacted_test_prompt_line(repo_dir: str, candidate_paths: Sequence[str]) -> str:
     if not repo_dir or not os.path.isdir(repo_dir):
         return ""
@@ -166,6 +160,26 @@ def _resolver_impacted_paths(findings: list[FindingRow], touch_set: Any) -> tupl
     parsed = _parse_touch_set(touch_set)
     touch_paths = [entry.path for entry in parsed.entries] if parsed else []
     return tuple(dict.fromkeys([*touch_paths, *(row.path for row in findings)]))
+
+
+_FULL_VERIFICATION = "`uv run task lint` and `uv run task test`"
+_TARGETED_VERIFICATION = "`uv run task lint` and the targeted tests named below"
+# why: the sentence names no test command, so the targeted prompt has no full-suite instruction even in the rule.
+_CI_RUNS_EVERY_TEST = (
+    "never run the complete test suite here, because merge-request CI runs every test before the merge.\n"
+)
+
+
+def _targeted_test_prompt_line(repo_dir: str, findings: list[FindingRow], touch_set: Any) -> str:
+    files = select_targeted_tests(
+        repo_dir, _resolver_impacted_paths(findings, touch_set), [row.path for row in findings]
+    )
+    if not files:
+        return f"- No targeted tests were found for these findings, so run no tests; {_CI_RUNS_EVERY_TEST}"
+    return (
+        "- Run only the targeted tests (the tests the findings name plus the tests that import the changed modules) "
+        f"with `{shlex.join(targeted_impacted_command(files))}`; {_CI_RUNS_EVERY_TEST}"
+    )
 
 
 def _build_resolver_prompt(
@@ -189,19 +203,26 @@ def _build_resolver_prompt(
     ]
     reasons = ", ".join(f"`{r}`" for r in VALID_REJECTION_REASONS if r != "no-convergence")
     has_ci = any(row.id.startswith("FIND-CI") for row in findings)
+    targeted = kwargs.get("targeted_tests") is True
+    verification = _TARGETED_VERIFICATION if targeted else _FULL_VERIFICATION
     ci_instruction = (
         "- For `FIND-CI` findings, inspect the failing linters or tests, fix the underlying errors, and verify "
-        "locally with `uv run task lint` and `uv run task test` before marking `applied`.\n"
+        f"locally with {verification} before marking `applied`.\n"
         if has_ci
         else ""
     )
-    touch_section = _touch_set_prompt_section(kwargs.get("touch_set"), head_branch=head_branch)
-    impacted_line = _impacted_test_prompt_line(repo_dir, _resolver_impacted_paths(findings, kwargs.get("touch_set")))
+    touch_set = kwargs.get("touch_set")
+    touch_section = _touch_set_prompt_section(touch_set, head_branch=head_branch)
+    impacted_line = (
+        _targeted_test_prompt_line(repo_dir, findings, touch_set)
+        if targeted
+        else _impacted_test_prompt_line(repo_dir, _resolver_impacted_paths(findings, touch_set))
+    )
     return (
         f"# Holon Stage 4 Resolver Pass (Iteration {iteration})\n\n"
         f"You are operating in `{repo_dir}` on branch `{head_branch}`.\n"
         "Adjudicate EVERY finding below (critical, important, and nit) to exactly one disposition:\n"
-        "- `applied`: fix the code in the working tree so `uv run task lint` and `uv run task test` pass.\n"
+        f"- `applied`: fix the code in the working tree so {verification} pass.\n"
         f"- `rejected`: provide a one-line `rejection_reason` from: {reasons}. To reject a `critical` or "
         "`important` finding you must also give an `evidence` value naming the code you checked "
         "(`path/to/file.py:LINE` or a test such as `tests/test_x.py::test_name`); `out of scope` alone is not "

@@ -5,7 +5,7 @@ import functools
 from typing import Any
 
 from sandbox_executor.agent_defaults import harness_detection_disabled
-from sandbox_executor.budgets import StageTimer
+from sandbox_executor.budgets import StageTimer, format_stage_summary
 from sandbox_executor.flow.github.adapter import parse_gh_json
 from sandbox_executor.flow.github.forge import GitForge
 from sandbox_executor.flow.github.pr import check_pr_mergeability, create_or_update_pr, format_review_git_trailers
@@ -29,18 +29,20 @@ from sandbox_executor.flow.review.iteration_attribution import _attributed_itera
 from sandbox_executor.flow.review.iteration_ids import build_iteration_execution_id
 from sandbox_executor.flow.review.ledger_commit import _advance_past_ledger_commit, _commit_pending_ledger_rows
 from sandbox_executor.flow.review.loop_concurrency import _bound_iteration_ensemble
+from sandbox_executor.flow.review.loop_iteration_events import _mergeability_probe
 from sandbox_executor.flow.review.loop_resolver_step import _carried_pass_after_redecision, _run_resolver_step
 from sandbox_executor.flow.review.loop_runtime import _build_iteration_action_record, _LoopRuntime
 from sandbox_executor.flow.review.pr_closing_guard import guard_closing_issue
 from sandbox_executor.flow.review.rejected_attempt_record import _record_rejected_attempt
 from sandbox_executor.flow.review.stall_guard import _handle_all_stall_round
 from sandbox_executor.flow.review.streaming_dispatch import _run_streaming_pass
-from sandbox_executor.flow.review.swallowed_review_failure import _log_swallowed_review_failure
+from sandbox_executor.flow.review.swallowed_review_failure import _logged_pr_creation_failure
 from sandbox_executor.flow.review.sync_points import sync_after_resolver_turn, sync_iteration_mergeability
 from sandbox_executor.flow.review.verdict import decide_returned_consensus
 from sandbox_executor.ledger import generate_action_id, parse_commit_trailers
-from sandbox_executor.review_ensemble import _any_reviewer_objects, run_ensemble
-from sandbox_executor.review_pr_open import open_review_pr, raised_pr_result
+from sandbox_executor.review_ensemble import run_ensemble
+from sandbox_executor.review_ensemble_support import _has_reviewer_objection
+from sandbox_executor.review_pr_open import open_review_pr
 from sandbox_executor.review_report import collect_review_data
 from sandbox_executor.review_target import classify_review_diff
 
@@ -81,8 +83,7 @@ def _attempt_pr_create(rt: _LoopRuntime) -> dict[str, Any]:
             rt.repo_dir, rt.review_target, rt.target_branch, *rt.pr_text, rt.proxy_env, github=rt.github
         )
     except Exception as exc:
-        _log_swallowed_review_failure("pull request creation", exc)
-        return raised_pr_result(exc)
+        return _logged_pr_creation_failure(exc)
 
 
 def _prepare_target_and_pr(rt: _LoopRuntime, state: loop_state._ReviewLoopState) -> dict[str, Any] | None:
@@ -110,14 +111,8 @@ def _prepare_target_and_pr(rt: _LoopRuntime, state: loop_state._ReviewLoopState)
 
 
 def _sync_carried_target(rt: _LoopRuntime, target: Any, iteration: int) -> tuple[Any, str | None]:
-    was_batching = ledger_commit._is_review_push_batching(rt.context)
-    if was_batching:
-        setattr(rt.context, ledger_commit._BATCH_PUSH_ATTR, False)
-    try:
+    with ledger_commit._review_push_batching_suspended(rt.context):
         return sync_after_resolver_turn(rt.context, target, rt.target_branch, iteration)
-    finally:
-        if was_batching:
-            setattr(rt.context, ledger_commit._BATCH_PUSH_ATTR, True)
 
 
 def _run_carried_pre_pass(rt: _LoopRuntime, state: loop_state._ReviewLoopState) -> None:
@@ -144,13 +139,13 @@ def _run_carried_pre_pass(rt: _LoopRuntime, state: loop_state._ReviewLoopState) 
 def _sync_mergeability_guarded(
     rt: _LoopRuntime, state: loop_state._ReviewLoopState, initial: dict[str, Any] | None
 ) -> tuple[bool, int | None]:
-    mp = functools.partial(
+    base = functools.partial(
         check_pr_mergeability, rt.repo_dir, rt.review_target, rt.target_branch, rt.proxy_env, github=rt.github
     )
-    first = mp() if initial is None else initial
-    if (merged_info := _mergeability_is_merged(rt, first))[0]:
+    mp = functools.partial(_mergeability_probe, base, rt, state)
+    cached = [mp() if initial is None else initial]
+    if (merged_info := _mergeability_is_merged(rt, cached[0]))[0]:
         return merged_info
-    cached = [first]
     target, m, dirty, err = sync_iteration_mergeability(
         rt.context, state.resolved_target, rt.target_branch, state.iteration, lambda: cached.pop() if cached else mp()
     )
@@ -190,7 +185,7 @@ def _sync_and_review_iteration(
     for blocker in state.blockers:
         rt.context.log(f"[Review Loop] Consensus blocked at iteration {state.iteration}: {blocker}.")
     findings = collect_review_data(state.reviewers).findings
-    reviewer_objected = _any_reviewer_objects(state.reviewers) or bool(findings) or bool(state.blockers)
+    reviewer_objected = _has_reviewer_objection(state.reviewers) or bool(findings) or bool(state.blockers)
     return adjudication, reviewer_objected, (False, None)
 
 
@@ -288,7 +283,11 @@ def _record_iteration_ledger(
         )
     iteration_timer.stop()
     iteration_breached = iteration_timer.breached()
-    iteration_line = f"iteration {state.iteration} " + iteration_timer.summary("failed" if iteration_breached else "ok")
+    status = "failed" if iteration_breached else "ok"
+    stage_summary = format_stage_summary(
+        iteration_timer.stage, status, iteration_timer.elapsed(), iteration_timer.budget_seconds
+    )
+    iteration_line = f"iteration {state.iteration} {stage_summary}"
     state.iteration_summaries.append(iteration_line)
     rt.context.log(f"[Review Loop] {iteration_line}")
     return iteration_breached

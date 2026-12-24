@@ -4,16 +4,20 @@ import argparse
 import json
 import logging
 import os
+from collections.abc import Mapping
 from typing import Any
 
+from sandbox_executor.cli.commands._flow_amend_in_place import decide_in_place_amendment
 from sandbox_executor.cli.commands._flow_amend_record import SCOPE_ONLY_FIELDS, amendment_row, record_amendment_row
 from sandbox_executor.exit_errors import CliRefusal
 from sandbox_executor.flow.checkpoint import save_checkpoint
+from sandbox_executor.flow.context import FlowStage
+from sandbox_executor.flow.stages.plan_amend import AMENDMENT_IN_PLACE_KEY
 from sandbox_executor.intent_refresh import (
+    ENGINE_RECORDED_STAGE_KEY,
     REFRESHED_INTENT_FIELDS,
     REFRESHED_SCOPE_EXPANSION_FIELDS,
     SCOPE_EXPANSION_FIELD,
-    is_engine_recorded_expansion,
     with_engine_recorded_expansions,
 )
 from sandbox_executor.ledger.order import utc_now_z
@@ -36,6 +40,8 @@ _RUNTIME_METADATA_KEYS = frozenset(
         "parent_intent_id",
         "sub_intent_depth",
         "repairs_base",
+        "root_scope",
+        AMENDMENT_IN_PLACE_KEY,
     }
 )
 # why: the resume refresh path already adopts these fields, so they are never silently ignored
@@ -76,7 +82,7 @@ def _holds_only_engine_recorded_expansions(field: str, stored_value: Any) -> boo
     return (
         field == SCOPE_EXPANSION_FIELD
         and isinstance(stored_value, list)
-        and all(is_engine_recorded_expansion(item) for item in stored_value)
+        and all(isinstance(item, Mapping) and ENGINE_RECORDED_STAGE_KEY in item for item in stored_value)
     )
 
 
@@ -184,16 +190,23 @@ def apply_intent_amendment(args: argparse.Namespace, context: Any, checkpoint_pa
         return
     _refuse_dropped_fields(intent_file, payload, checkpoint_intent)
     amended_intent = _amended_intent_data(checkpoint_intent, payload)
+    # why: decided before the dry-run split, so both modes decide alike and a refusal precedes every write
+    in_place = decide_in_place_amendment(context, amended_intent, changed_fields)
     # why: the current invocation decides the skip; a stale checkpointed dry_run must not drop the amendment row
     if bool(getattr(args, "dry_run", False)):
         context.intent_data = amended_intent
         _restart_for_amended_intent(context)
         logger.info("Skipped the intent amendment ledger row and checkpoint save for a dry run.")
     else:
-        row = amendment_row(context.intent_branch, checkpoint_intent, _user_authored_fields(payload), utc_now_z())
+        row_fields = _user_authored_fields(payload)
+        if in_place is not None:
+            row_fields[AMENDMENT_IN_PLACE_KEY] = in_place.as_metadata()
+        row = amendment_row(context.intent_branch, checkpoint_intent, row_fields, utc_now_z())
         # why: the row is committed and pushed first, so a refusal leaves the checkpoint as it was.
         record_amendment_row(context, row)
         context.intent_data = amended_intent
         _restart_for_amended_intent(context)
-        save_checkpoint(context, checkpoint_path)
+        # why: a run halted before Stage 2 saves must still resume at planning, never at the stage reached before
+        save_checkpoint(context, checkpoint_path, in_flight_stage=FlowStage.PLAN if in_place is not None else None)
+    context.intent_amended = True
     _choose_resume_stage(args, intent_file, changed_fields)

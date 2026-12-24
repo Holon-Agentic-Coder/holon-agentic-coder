@@ -18,7 +18,14 @@ from sandbox_executor.intent_refresh import IntentContractError, refresh_intent_
 
 logger = logging.getLogger(__name__)
 
-RUN_SWITCHES = ("dry_run", "skip_push", "skip_calibrate", "allow_overlap")
+RUN_SWITCHES = (
+    "dry_run",
+    "skip_push",
+    "skip_calibrate",
+    "allow_overlap",
+    "targeted_execute_tests",
+    "targeted_review_tests",
+)
 _PROXY_SWITCHES = ("token_reduce", "mitm_web")
 
 

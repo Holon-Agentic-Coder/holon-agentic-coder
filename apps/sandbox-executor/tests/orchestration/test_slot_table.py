@@ -8,7 +8,6 @@ from sandbox_executor.orchestration.slot_table import (
     SlotRow,
     SlotTableError,
     draining_slot_ids,
-    enabled_rows,
     load_slot_table,
 )
 
@@ -41,7 +40,7 @@ def test_valid_mixed_local_and_hosted_slots_load(tmp_path: Path) -> None:
     assert [row.slot_id for row in rows] == ["slot-1", "slot-2", "slot-3"]
     assert rows[0].env_var_names == ("RUNNER_TOKEN",)
     assert rows[1].runner_class == "hosted" and rows[1].max_cpu_load == 4.0
-    assert [row.slot_id for row in enabled_rows(rows)] == ["slot-1", "slot-2"]
+    assert [row.slot_id for row in rows if row.enabled] == ["slot-1", "slot-2"]
 
 
 @pytest.mark.parametrize(

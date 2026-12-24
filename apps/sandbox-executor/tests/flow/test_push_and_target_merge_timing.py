@@ -1,14 +1,14 @@
 from __future__ import annotations
 
 import logging
-import time
-from typing import Any
 
 import pytest
 from sandbox_executor.flow.host_remote import HostRemoteError, push_commit
 from sandbox_executor.flow.target_sync import sync_with_target
 from sandbox_executor.flow.target_sync_result import SyncBoundary, SyncRequest, SyncResult
 from sandbox_executor.ref_names import named_push_rejection
+
+from tests.flow.sleep_patch import time_with_sleep
 
 HOST_REMOTE = "sandbox_executor.flow.host_remote"
 TARGET_SYNC = "sandbox_executor.flow.target_sync"
@@ -19,7 +19,6 @@ STALE_TIP_REFUSAL = f"! [rejected] {SOURCE_SHA} -> {BRANCH} (non-fast-forward)"
 PUSH_SUBJECT = f"host push of aaaaaaaaaaaa to '{BRANCH}' through 'origin'"
 
 
-# why: patching <module>.time instead of time.sleep keeps the fake out of subprocess, threading and the ledger lock.
 class _FakeClock:
     def __init__(self) -> None:
         self.now = 0.0
@@ -35,15 +34,14 @@ class _FakeClock:
         self.sleeps.append(seconds)
         self.now += seconds
 
-    def __getattr__(self, name: str) -> Any:
-        return getattr(time, name)
-
 
 @pytest.fixture
 def clock(monkeypatch: pytest.MonkeyPatch) -> _FakeClock:
     fake = _FakeClock()
-    monkeypatch.setattr(f"{HOST_REMOTE}.time", fake)
-    monkeypatch.setattr(f"{TARGET_SYNC}.time", fake)
+    fake_time = time_with_sleep(fake.sleep)
+    fake_time.monotonic = fake.monotonic
+    monkeypatch.setattr(f"{HOST_REMOTE}.time", fake_time)
+    monkeypatch.setattr(f"{TARGET_SYNC}.time", fake_time)
     return fake
 
 

@@ -53,7 +53,7 @@ def merge_by_instant(canonical_rows: list[dict[str, Any]], fragment_rows: list[d
 
 
 def utc_now_z() -> str:
-    return datetime.now(UTC).strftime(_UTC_Z_FORMAT)
+    return f"{datetime.now(UTC):{_UTC_Z_FORMAT}}"
 
 
 def to_utc_z(value: object) -> str | None:

@@ -15,6 +15,7 @@ import sandbox_executor.launcher.memory_sizing as memory_sizing
 import sandbox_executor.launcher.messages as messages
 import sandbox_executor.launcher.mounts as mount_args
 import sandbox_executor.launcher.proxy_paths as proxy_paths
+import sandbox_executor.launcher.role_model_env as role_model_env
 import sandbox_executor.launcher.role_session_mounts as role_session_mounts
 import sandbox_executor.launcher.run_tracking as run_tracking
 import sandbox_executor.launcher.sidecar as sidecar
@@ -162,8 +163,8 @@ class ContainerLaunch:
             *self._resource_limit_args(),
         ]
         self.docker_cmd.extend(["-e", "DOCKER_CLI_HINTS=false"])
-        self.forwarded_env = container_env.forwarded_env(
-            self.role, self.agent_id, pin_workspace=bool(self.workspace_mounts)
+        self.forwarded_env = role_model_env.env_with_role_model(
+            container_env.forwarded_env(self.role, self.agent_id, pin_workspace=bool(self.workspace_mounts)), self.model
         )
         self._stage_replan_feedback()
         # why: a forwarded HOLON_* value may hold a non-UTF-8 byte (surrogateescape); it must not crash the run.

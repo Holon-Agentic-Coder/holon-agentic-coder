@@ -11,6 +11,12 @@ from sandbox_executor.entrypoint.changed_markdown import markdown_to_format as m
 from sandbox_executor.entrypoint.execution_args import ExecutionArgs as ExecutionArgs
 from sandbox_executor.entrypoint.execution_workspace import validate_mounted_workspace as validate_mounted_workspace
 from sandbox_executor.entrypoint.execution_workspace import workspace_mounted as workspace_mounted
+from sandbox_executor.entrypoint.executor_impacted_tests import touch_set_from_plan
+from sandbox_executor.entrypoint.executor_targeted_run import (
+    TargetedSelectionInputs,
+    execute_tests_are_targeted,
+    measure_targeted_executor_tests,
+)
 from sandbox_executor.entrypoint.executor_test_run import (
     FixRunner as FixRunner,
 )
@@ -52,7 +58,20 @@ def measure_executor_tests_with_precheck(
     if precheck is not None and not measurement_passed(precheck):
         print("The impacted-test pre-check failed; the full suite is skipped.")
         return measurement_fields(precheck)
-    return measure_executor_tests(repo_dir, repo, exec_status, fixer=fixer)
+    fields = measure_executor_tests(repo_dir, repo, exec_status, fixer=fixer)
+    if precheck is not None and precheck.seconds is not None and "test_seconds" in fields:
+        fields["test_seconds"] = round(fields["test_seconds"] + precheck.seconds, 3)
+    return fields
+
+
+def measure_run_tests(run: Any, fixer: FixRunner) -> dict[str, Any]:
+    if execute_tests_are_targeted(run.args):
+        # why: the changed paths are read against the base the pre-push sync merges, which the intent can name.
+        inputs = TargetedSelectionInputs(run.plan_content, run.pre_push.target_base())
+        return measure_targeted_executor_tests(run.repo_dir, run.repo, run.exec_status, fixer=fixer, inputs=inputs)
+    return measure_executor_tests_with_precheck(
+        run.repo_dir, run.repo, run.exec_status, fixer=fixer, touched_paths=touch_set_from_plan(run.plan_content)
+    )
 
 
 EXECUTOR_GIT_EMAIL = "executor-agent@holon-agentic-coder.com"

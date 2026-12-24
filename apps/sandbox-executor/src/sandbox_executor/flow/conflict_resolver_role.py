@@ -84,6 +84,7 @@ class _Try:
 @dataclass(frozen=True)
 class _ConflictCodeResolver:
     context: FlowContext
+    targeted_tests: bool = False
 
     def __call__(self, worktree: str, code_paths: list[str], probe: TargetProbe) -> CodeResolution:
         if MODULE_BUDGET_CONFIG in code_paths and not module_budget_change_authorised(self.context.intent_data):
@@ -112,6 +113,8 @@ class _ConflictCodeResolver:
             "plan_path": plan_file_for_branch(self.context.plan_branch or ""),
             "tier": attempt.tier,
         }
+        if self.targeted_tests:
+            payload["targeted_tests"] = True
         path = _transport_file(payload)
         args = [_CONTAINER_TRANSPORT, self.context.agent, attempt.tier, f"--result-file={_CONTAINER_TRANSPORT}"]
         try:
@@ -144,7 +147,9 @@ class _ConflictCodeResolver:
             error = stage_resolution(attempt.worktree, attempt.paths, check.test_edits)
             if error:
                 return CodeResolution(False, attempt.tier, attempt.number, _bounded(f"staging failed: {error}")), False
-            return CodeResolution(True, attempt.tier, attempt.number, "passed", check.test_edits), False
+            # why: a targeted verdict that started no test reports no test exit code, and that is never a pass.
+            tested = "not measured" if self.targeted_tests and verdict.get("test_exit") is None else "passed"
+            return CodeResolution(True, attempt.tier, attempt.number, tested, check.test_edits), False
         detail = _describe(verdict, f"rejected edits: {check.reason}" if not check.ok else "")
         label = f"{attempt.probe.target_sha[:12]}-attempt-{attempt.number}-{attempt.tier}"
         save_attempt_diff(attempt.worktree, [*attempt.paths, *check.test_edits], label)

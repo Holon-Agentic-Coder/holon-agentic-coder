@@ -2,6 +2,7 @@ import ast
 import json
 import re
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -36,28 +37,28 @@ RECORDED_AT = "2026-11-27T08:45:00Z"
 RUNNER = ExhaustedRunner("claude-agent", "claude-fable-5-2")
 
 
-def _turn(stderr: str = "", stdout: str = "", breach: BudgetBreach | None = None) -> TurnResult:
-    return TurnResult(returncode=3, stdout=stdout, stderr=stderr, breach=breach)
+_turn = partial(TurnResult, 3)
 
 
 def test_quota_turn_with_named_reset_renders_the_reset() -> None:
-    assert rendered_quota_cause(_turn(NAMED_QUOTA), NOW) == "quota (resets 2026-11-27T10:30Z)"
+    assert rendered_quota_cause(_turn(stderr=NAMED_QUOTA), NOW) == "quota (resets 2026-11-27T10:30Z)"
 
 
 def test_individual_quota_renders_the_account_wide_marker_after_the_reset() -> None:
-    assert rendered_quota_cause(_turn(ACCOUNT_WIDE_QUOTA), NOW) == "quota (resets 2026-11-27T10:30Z): account-wide"
+    cause = rendered_quota_cause(_turn(stderr=ACCOUNT_WIDE_QUOTA), NOW)
+    assert cause == "quota (resets 2026-11-27T10:30Z): account-wide"
 
 
 def test_quota_turn_without_reset_renders_bare_quota() -> None:
-    assert rendered_quota_cause(_turn(BARE_QUOTA), NOW) == "quota"
+    assert rendered_quota_cause(_turn(stderr=BARE_QUOTA), NOW) == "quota"
 
 
 @pytest.mark.parametrize(
     "turn",
     [
-        _turn("Invalid API key · Please run /login"),
-        _turn("Traceback: something broke"),
-        _turn(NAMED_QUOTA, breach=BudgetBreach("execute", "turn", 60.0, 61.0)),
+        _turn(stderr="Invalid API key · Please run /login"),
+        _turn(stderr="Traceback: something broke"),
+        _turn(stderr=NAMED_QUOTA, breach=BudgetBreach("execute", "turn", 60.0, 61.0)),
         _turn(),
     ],
 )
@@ -71,7 +72,7 @@ def test_non_quota_turns_render_nothing(turn: TurnResult) -> None:
 )
 @pytest.mark.parametrize("message", [NAMED_QUOTA, BARE_QUOTA])
 def test_rendered_cause_reads_back_to_the_classified_reset(template: str, message: str) -> None:
-    cause = rendered_quota_cause(_turn(message), NOW)
+    cause = rendered_quota_cause(_turn(stderr=message), NOW)
     stop = read_quota_stop(template.format(cause=cause))
     expected = datetime(2026, 11, 27, 10, 30, tzinfo=UTC) if message == NAMED_QUOTA else None
     assert stop == QuotaStop(expected)
@@ -109,7 +110,7 @@ def test_account_wide_forms_are_read_with_their_reset(text: str, reset_at: datet
     ["Plan execution failed with exit code 3 ({cause})", "the reviewer exited with code 3 ({cause}: error: quota"],
 )
 def test_account_wide_cause_reads_back_as_account_wide(template: str) -> None:
-    cause = rendered_quota_cause(_turn(ACCOUNT_WIDE_QUOTA), NOW)
+    cause = rendered_quota_cause(_turn(stderr=ACCOUNT_WIDE_QUOTA), NOW)
     assert read_quota_stop(template.format(cause=cause)) == QuotaStop(RESET, account_wide=True)
 
 

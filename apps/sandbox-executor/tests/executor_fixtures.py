@@ -4,17 +4,21 @@ import os
 import subprocess
 import sys
 import tempfile
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from sandbox_executor.entrypoint import executor
+from sandbox_executor.entrypoint.conflict_resolver_verify import Verdict
 from sandbox_executor.entrypoint.executor import seams
 from sandbox_executor.ledger import read_merged_rows
 from sandbox_executor.turns import TurnResult
 
 from tests.git_global_isolation import isolate_git_global_config
+from tests.process_helpers import checked_git
 
 # why: autouse fixtures apply only where their name is imported, so importers opt in by importing them by name
 # why: pytest collects a TestCase subclass once per importing module, so shared harnesses are plain mixins
@@ -63,12 +67,14 @@ def _fake_token(prefix: str, body: str = "9f3Aq7ZxR2tKp8Wm") -> str:
     return prefix + _FAKE_FILLER + body
 
 
-def _unscoped_add_all(cmds) -> bool:
-    return any(c[:3] == ["git", "add", "-A"] and "--" not in c for c in cmds)
-
-
-def _salvage_add(cmds) -> bool:
-    return any(c[:3] == ["git", "add", "-A"] and ":(exclude)holon-knowledge/ledger/executions.jsonl" in c for c in cmds)
+def _add_all_kinds(cmds) -> set[str]:
+    kinds = set()
+    for cmd in cmds:
+        if cmd[:3] == ["git", "add", "-A"] and "--" not in cmd:
+            kinds.add("unscoped")
+        if cmd[:3] == ["git", "add", "-A"] and ":(exclude)holon-knowledge/ledger/executions.jsonl" in cmd:
+            kinds.add("salvage")
+    return kinds
 
 
 def _superseded_bound_then_redact(stream: str, budget: int) -> str:
@@ -290,9 +296,6 @@ class IncrementalNotesHarness:
 
         return turn
 
-    def summary(self, run):
-        return next(e for e in run["entries"] if e.get("entry_type") == "summary")
-
 
 class GitRemoteHarness:
     def _create_bare_remote_with_plan(self, base_dir: str, plan_branch: str) -> tuple[str, str]:
@@ -343,3 +346,89 @@ class GitRemoteHarness:
             capture_output=True,
         )
         return workspace_dir
+
+
+def _git_without_command_trace(repo_dir: Path | str) -> Callable[[list[str]], str]:
+    return lambda args: checked_git(repo_dir, *args, strip=False)
+
+
+class PlanTipRepo:
+    def __init__(self, root: Path, files: Mapping[str, str], branch: str) -> None:
+        self.root = root
+        self.git = _git_without_command_trace(root)
+        checked_git(root, "init", "-q", "-b", branch)
+        for relative, content in files.items():
+            self.write(relative, content)
+        self.commit_as_plan_tip()
+
+    def commit_as_plan_tip(self) -> None:
+        checked_git(self.root, "add", "-A")
+        checked_git(self.root, "commit", "-q", "-m", "plan tip")
+        self.plan_tip = checked_git(self.root, "rev-parse", "HEAD")
+
+    def configure(self, settings: Mapping[str, str]) -> None:
+        for name, value in settings.items():
+            checked_git(self.root, "config", name, value)
+
+    def write(self, relative: str, content: str) -> None:
+        target = self.root / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content, encoding="utf-8")
+
+    def append(self, relative: str, content: str) -> int:
+        target = self.root / relative
+        target.write_text(target.read_text(encoding="utf-8") + content, encoding="utf-8")
+        return len(target.read_text(encoding="utf-8").splitlines())
+
+    def execution(self, **intent: Any) -> SimpleNamespace:
+        return SimpleNamespace(
+            repo_dir=str(self.root),
+            plan_tip=self.plan_tip,
+            intent_data=intent,
+            exec_status="success",
+            args=SimpleNamespace(agent_name="fake-agent", model_name="fake-model"),
+        )
+
+    def replace(self, relative: str, old: str, new: str) -> None:
+        target = self.root / relative
+        content = target.read_text(encoding="utf-8")
+        assert old in content
+        target.write_text(content.replace(old, new), encoding="utf-8")
+
+    def listing(self) -> list[str]:
+        entries = (entry.relative_to(self.root) for entry in self.root.rglob("*"))
+        return sorted(entry.as_posix() for entry in entries if entry.parts[0] != ".git")
+
+
+class RepairTurnFake:
+    def __init__(self, repair: Callable[[], Any] = lambda: None, verdict: Verdict | None = None) -> None:
+        self.prompts: list[str] = []
+        self._repair = repair
+        self._verdict = verdict
+
+    def __call__(self, repo_dir: str, agent_name: str, model_name: str, prompt: str) -> Verdict | None:
+        self.prompts.append(prompt)
+        self._repair()
+        return self._verdict
+
+
+class SessionFake:
+    def __init__(self, returncode: int = 0, stdout: str = "", failure: Exception | None = None) -> None:
+        self.argument_lists: list[list[str]] = []
+        self.working_directories: list[str] = []
+        self.timeouts: list[float] = []
+        self.copy_contents: list[str] = []
+        self._returncode = returncode
+        self._stdout = stdout
+        self._failure = failure
+
+    def __call__(
+        self, argv: list[str], cwd: str, timeout: float, env: Mapping[str, str]
+    ) -> subprocess.CompletedProcess[str]:
+        self.argument_lists.append(argv)
+        self.working_directories.append(cwd)
+        self.timeouts.append(timeout)
+        self.copy_contents.append(Path(cwd, argv[-1]).read_text(encoding="utf-8"))
+        if self._failure is not None:
+            raise self._failure
+        return subprocess.CompletedProcess(argv, self._returncode, self._stdout, "")

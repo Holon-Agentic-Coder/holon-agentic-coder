@@ -250,7 +250,11 @@ the paths. The decision before the resolver runs and the decision after it use t
 
 A widening appends a plans correction row (see [Ledger rows](#ledger-rows)) that adds the paths to `touch_set`, to
 `scope_expansion` and to a `scope_widening` list with `stage: "review"` and a reason naming the finding, and the
-resolver is dispatched again. Within one run a block halts once.
+resolver is dispatched again. A further request in the same review iteration is decided under the same rule at the
+current execution head: an allowed one appends the next correction row and dispatches the resolver again, a refused one
+halts with the refusal reason. At most five widenings happen per review iteration; a request after the fifth halts with
+a reason that names the limit. The count starts again with the next iteration and with a resumed run. Within one run a
+block halts once.
 
 The correction row is committed on the `origin` head of the execution branch. Ledger commits the local execution branch
 holds ahead of `origin` (a failed Stage 4 leaves its ledger rows local) are pushed first, so the local branch

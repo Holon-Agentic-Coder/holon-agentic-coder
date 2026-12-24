@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import io
 import json
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -19,7 +19,6 @@ from sandbox_executor.flow_observability import (
     read_observability_rows,
     record_turn_observability,
     summarise_flow_observability,
-    utc_now_iso,
 )
 from sandbox_executor.turn_telemetry import TokenUsage
 from sandbox_executor.turns import TurnConfig, TurnResult, run_turn
@@ -219,7 +218,7 @@ def test_codex_and_agy_stream_json_events_are_normalised() -> None:
 
 
 def test_plain_text_runner_uses_not_measured_and_never_estimates() -> None:
-    ts = utc_now_iso()
+    ts = datetime.now(UTC).isoformat()
     assert datetime.fromisoformat(ts).tzinfo is not None
     record = build_turn_record(
         SimpleNamespace(stage="review"),
@@ -320,7 +319,9 @@ def test_record_turn_observability_does_not_raise_on_io_error(tmp_path: Path) ->
     blocker = tmp_path / "file_not_dir"
     blocker.write_text("x", encoding="utf-8")
     cfg = SimpleNamespace(stage="execute", observability_log_path=blocker / "turns.jsonl")
-    record = record_turn_observability(cfg, TurnResult(returncode=0, elapsed_seconds=1.0), "", utc_now_iso())
+    record = record_turn_observability(
+        cfg, TurnResult(returncode=0, elapsed_seconds=1.0), "", datetime.now(UTC).isoformat()
+    )
     assert record["wall_seconds"] == 1.0
 
 

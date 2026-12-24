@@ -4,7 +4,7 @@ import logging
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 
-from sandbox_executor.flow.github.adapter import GitHubAdapter, parse_gh_json
+from sandbox_executor.flow.github.adapter import MERGEABILITY_FIELDS, GitHubAdapter, parse_gh_json
 from sandbox_executor.flow.github.ci_head_checks import HeadCheck, RunRerunner, is_cancelled
 from sandbox_executor.flow.github.forge import GitForge
 
@@ -51,7 +51,7 @@ class CancelledReruns:
 
         def check() -> bool:
             try:
-                result = adapter.mergeability(branch)
+                result = adapter.gh_result(["pr", "view", branch, "--json", MERGEABILITY_FIELDS])
             except (OSError, ValueError):
                 return False
             if not result.ok:

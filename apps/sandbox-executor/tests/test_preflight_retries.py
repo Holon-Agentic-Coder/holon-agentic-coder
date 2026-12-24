@@ -1,26 +1,18 @@
 import logging
 import os
 import subprocess
-import time
 
 import pytest
 from sandbox_executor import preflight
 from sandbox_executor.preflight import PreflightStatus, run_preflight_probe
 from sandbox_executor.preflight_cooldown import COOLDOWN_HINT_PREFIX, marker_path, read_active_marker
 
-
-class _ScopedTime:
-    # why: patching preflight.time instead of time.sleep avoids leaking into subprocess, threading, and ledger locks.
-    def __init__(self, sleep):
-        self.sleep = sleep
-
-    def __getattr__(self, name):
-        return getattr(time, name)
+from tests.flow.sleep_patch import time_with_sleep
 
 
 def _patch_preflight_sleep(monkeypatch):
     sleeps = []
-    monkeypatch.setattr(preflight, "time", _ScopedTime(sleeps.append))
+    monkeypatch.setattr(preflight, "time", time_with_sleep(sleeps.append))
     return sleeps
 
 

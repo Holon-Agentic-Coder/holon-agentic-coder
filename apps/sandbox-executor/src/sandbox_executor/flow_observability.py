@@ -7,9 +7,11 @@ import os
 import re
 import statistics
 from collections.abc import Iterable, Mapping, Sequence
-from datetime import UTC, datetime
+from datetime import datetime
 from pathlib import Path
 from typing import Any
+
+from sandbox_executor.turn_streams import recorded_command
 
 NOT_MEASURED, DEFAULT_LOG_RELPATH = "not_measured", Path(".holon") / "observability" / "turns.jsonl"
 TOOL_KINDS, TEST_SCOPES = ("read", "search", "edit", "shell", "test_run"), ("targeted", "full_suite")
@@ -49,10 +51,6 @@ TURN_OBSERVABILITY_SCHEMA: dict[str, Any] = {
         "wall_seconds": "Engine wall-clock seconds",
     },
 }
-
-
-def utc_now_iso() -> str:
-    return datetime.now(UTC).isoformat()
 
 
 def default_observability_log_path(cwd: str | Path | None) -> Path:
@@ -184,7 +182,7 @@ def _normalize_tool(raw: Mapping[str, Any], extra: Mapping[str, Any] | None = No
     return {
         "kind": classify_tool_kind(name, cmd),
         "duration_seconds": dur if dur is not None else NOT_MEASURED,
-        "command": cmd,
+        "command": recorded_command(cmd),
         "files": _extract_files(comb),
         "_lines": _lines_changed(comb),
         "_passed": _passed(comb),
@@ -198,11 +196,12 @@ def _collect_claude(ev: Mapping[str, Any], calls: dict[str, dict[str, Any]], out
         blk, btype = _map(raw_blk), _map(raw_blk).get("type")
         if etype == "assistant" and btype in {"tool_use", "mcp_tool_use", "server_tool_use"}:
             if (cid := str(blk.get("id") or f"anon-{len(out)}")) not in calls:
-                calls[cid] = _normalize_tool(blk, {"started_at": ev.get("timestamp")})
+                calls[cid] = _normalize_tool(blk, start := {"started_at": ev.get("timestamp")}) | {"_start": start}
                 out.append(calls[cid])
         elif etype == "user" and btype in _CLAUDE_RES and (e := calls.get(str(blk.get("tool_use_id") or ""))):
-            if (d := b_dur if (b_dur := _duration(blk)) is not None else _duration(ev)) is not None:
-                e["duration_seconds"] = d
+            span = {**e["_start"], "ended_at": ev.get("timestamp")}
+            if durations := [d for timed in (blk, ev, span) if (d := _duration(timed)) is not None]:
+                e["duration_seconds"] = durations[0]
             if (p := _passed(blk)) != NOT_MEASURED:
                 e["_passed"] = p
 
@@ -246,7 +245,7 @@ def _split_tool_items(items: Sequence[Mapping[str, Any]]) -> tuple[list[dict[str
 def build_turn_record(
     cfg: Any, result: Any, raw_stdout: str, started_utc: str, *, cmd: Sequence[str] | None = None
 ) -> dict[str, Any]:
-    events = _parse_jsonl((raw_stdout or "").splitlines())
+    events = _parse_jsonl((raw_stdout or "").split("\n"))
     (runner, model), model_wait = _infer_runner_and_model(cmd, events), _model_wait(events)
     tool_calls, edits, test_runs = _split_tool_items(_collect_stream_tools(events))
     wall, u = round(max(0.0, float(getattr(result, "elapsed_seconds", 0.0))), 6), getattr(result, "token_usage", None)
@@ -320,16 +319,17 @@ def _summarise_stage(stage_rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     }
 
 
-def _row_has_edit(row: Mapping[str, Any]) -> bool:
-    return bool(row.get("edits")) or any(_map(tc).get("kind") == "edit" for tc in (row.get("tool_calls") or ()))
+def _cycle_signals(row: Mapping[str, Any]) -> tuple[float, bool, list[Mapping[str, Any]]]:
+    tool_kinds = [_map(tc).get("kind") for tc in (row.get("tool_calls") or ())]
+    test_runs = [tr for tr in (row.get("test_runs") or ()) if isinstance(tr, Mapping)]
+    return _as_float(row.get("wall_seconds")) or 0.0, bool(row.get("edits")) or "edit" in tool_kinds, test_runs
 
 
 def _summarise_cycles(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     durations, first_green, elapsed, c_wall, active, saw_edit = [], None, 0.0, 0.0, False, False
     for row in rows:
-        wall, has_edit = _as_float(row.get("wall_seconds")) or 0.0, _row_has_edit(row)
+        wall, has_edit, trs = _cycle_signals(row)
         elapsed += wall
-        trs = [tr for tr in (row.get("test_runs") or ()) if isinstance(tr, Mapping)]
         active, c_wall, saw_edit = (True, wall, has_edit) if not active else (True, c_wall + wall, saw_edit or has_edit)
         if saw_edit and trs:
             durations.append(round(c_wall, 6))

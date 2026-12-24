@@ -33,10 +33,6 @@ def _failing_checks(*names: str) -> dict:
     )
 
 
-def _two_failing_checks() -> dict:
-    return _failing_checks("lint", "unit-tests")
-
-
 def _test_step_failures(repo_dir, proxy_env):
     return lambda check: {
         "name": check["name"],
@@ -96,7 +92,7 @@ class _Replay:
 
 
 def test_three_unanimous_approvals_with_the_same_failing_checks_halt_after_iteration_3(tmp_path, monkeypatch):
-    replay = _Replay(lambda _: _two_failing_checks())
+    replay = _Replay(lambda _: _failing_checks("lint", "unit-tests"))
     res = replay.run(monkeypatch, tmp_path)
     assert res["total_iterations"] == 3
     assert res["consensus"]["approved"] is False
@@ -105,7 +101,7 @@ def test_three_unanimous_approvals_with_the_same_failing_checks_halt_after_itera
 
 
 def _checks_changing_on_iteration_3(iteration: int) -> dict:
-    return _two_failing_checks() if iteration < 3 else _failing_checks("lint", "e2e")
+    return _failing_checks("lint", "unit-tests") if iteration < 3 else _failing_checks("lint", "e2e")
 
 
 def _resolver_pushing_a_new_head_on_iteration_2(target, iteration, findings, action_ids, rejected_findings):
@@ -132,13 +128,15 @@ def test_a_changed_failing_set_resets_the_count(tmp_path, monkeypatch):
 
 
 def test_a_new_head_resets_the_count(tmp_path, monkeypatch):
-    replay = _Replay(lambda _: _two_failing_checks(), resolver=_resolver_pushing_a_new_head_on_iteration_2)
+    replay = _Replay(
+        lambda _: _failing_checks("lint", "unit-tests"), resolver=_resolver_pushing_a_new_head_on_iteration_2
+    )
     res = replay.run(monkeypatch, tmp_path)
     _assert_rearmed_halt_at_iteration_5(replay, res)
 
 
 def test_a_reviewer_finding_resets_the_count(tmp_path, monkeypatch):
-    replay = _Replay(lambda _: _two_failing_checks(), reviewers_for_iteration=_finding_on_iteration_2)
+    replay = _Replay(lambda _: _failing_checks("lint", "unit-tests"), reviewers_for_iteration=_finding_on_iteration_2)
     res = replay.run(monkeypatch, tmp_path)
     _assert_rearmed_halt_at_iteration_5(replay, res)
 

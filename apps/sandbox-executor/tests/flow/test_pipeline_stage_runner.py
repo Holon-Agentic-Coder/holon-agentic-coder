@@ -7,15 +7,11 @@ def _engine_over(tmp_path, slug: str) -> PipelineEngine:
     return PipelineEngine(context)
 
 
-def _success_result(stage: FlowStage, payload: dict | None = None) -> StageResult:
-    return StageResult(stage=stage, status=StageStatus.SUCCESS, payload=payload if payload is not None else {})
-
-
 def test_after_stage_records_the_context_agent_and_model_in_the_payload(tmp_path):
     engine = _engine_over(tmp_path, "rec")
     engine.context.agent = "runner-agent"
     engine.context.model = "runner-model"
-    result = _success_result(FlowStage.PLAN)
+    result = StageResult(stage=FlowStage.PLAN, status=StageStatus.SUCCESS)
     engine.after_stage(FlowStage.PLAN, result)
     recorded = engine.context.stage_results[FlowStage.PLAN.value]
     assert recorded.payload[STAGE_RUNNER_KEY] == {"agent": "runner-agent", "model": "runner-model"}
@@ -25,7 +21,7 @@ def test_a_step_down_before_recording_stores_the_replacement_model(tmp_path):
     engine = _engine_over(tmp_path, "step")
     engine.context.agent = "runner-agent"
     engine.context.model = "first-rung"
-    result = _success_result(FlowStage.PLAN)
+    result = StageResult(stage=FlowStage.PLAN, status=StageStatus.SUCCESS)
     engine.context.model = "replacement-rung"
     engine.after_stage(FlowStage.PLAN, result)
     recorded = engine.context.stage_results[FlowStage.PLAN.value]
@@ -36,7 +32,7 @@ def test_the_record_survives_a_stage_result_and_context_round_trip(tmp_path):
     engine = _engine_over(tmp_path, "round")
     engine.context.agent = "runner-agent"
     engine.context.model = "runner-model"
-    engine.after_stage(FlowStage.PLAN, _success_result(FlowStage.PLAN))
+    engine.after_stage(FlowStage.PLAN, StageResult(stage=FlowStage.PLAN, status=StageStatus.SUCCESS))
     restored_result = StageResult.from_dict(engine.context.stage_results[FlowStage.PLAN.value].to_dict())
     restored_context = FlowContext.from_dict(engine.context.to_dict())
     assert restored_result.payload[STAGE_RUNNER_KEY] == {"agent": "runner-agent", "model": "runner-model"}
@@ -61,7 +57,9 @@ def test_an_existing_runner_record_is_kept(tmp_path):
     engine.context.agent = "runner-agent"
     engine.context.model = "runner-model"
     own_record = {STAGE_RUNNER_KEY: {"agent": "own-agent", "model": "own-model"}}
-    engine.after_stage(FlowStage.EXECUTE, _success_result(FlowStage.EXECUTE, payload=dict(own_record)))
+    engine.after_stage(
+        FlowStage.EXECUTE, StageResult(stage=FlowStage.EXECUTE, status=StageStatus.SUCCESS, payload=dict(own_record))
+    )
     recorded = engine.context.stage_results[FlowStage.EXECUTE.value]
     assert recorded.payload[STAGE_RUNNER_KEY] == {"agent": "own-agent", "model": "own-model"}
 
@@ -70,9 +68,9 @@ def test_every_recorded_stage_has_its_own_record(tmp_path):
     engine = _engine_over(tmp_path, "each")
     engine.context.agent = "runner-agent"
     engine.context.model = "first-model"
-    engine.after_stage(FlowStage.PLAN, _success_result(FlowStage.PLAN))
+    engine.after_stage(FlowStage.PLAN, StageResult(stage=FlowStage.PLAN, status=StageStatus.SUCCESS))
     engine.context.model = "second-model"
-    engine.after_stage(FlowStage.EXECUTE, _success_result(FlowStage.EXECUTE))
+    engine.after_stage(FlowStage.EXECUTE, StageResult(stage=FlowStage.EXECUTE, status=StageStatus.SUCCESS))
     plan_record = engine.context.stage_results[FlowStage.PLAN.value].payload[STAGE_RUNNER_KEY]
     execute_record = engine.context.stage_results[FlowStage.EXECUTE.value].payload[STAGE_RUNNER_KEY]
     assert plan_record == {"agent": "runner-agent", "model": "first-model"}

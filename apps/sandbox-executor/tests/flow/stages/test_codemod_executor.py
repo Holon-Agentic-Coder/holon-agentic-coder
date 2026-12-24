@@ -13,32 +13,19 @@ from sandbox_executor.flow import FlowContext
 from sandbox_executor.flow.review import local_tests
 from sandbox_executor.flow.stages import codemod_executor
 from sandbox_executor.flow.stages.execute import ExecuteStage
-from sandbox_executor.git import run_git
+
+from tests.process_helpers import checked_git
 
 PLAN = "I-1-x/P-2-claude-agent-claude-opus-5-5/_"
 PLAN_PREFIX = PLAN.removesuffix("/_")
 EXEC_BRANCH_RE = re.compile(rf"^{re.escape(PLAN_PREFIX)}/E-\d+-[^/]+/_$")
 EXECUTE = "sandbox_executor.flow.stages.execute"
-_IDENTITY = {
-    "GIT_AUTHOR_NAME": "Test",
-    "GIT_AUTHOR_EMAIL": "test@example.com",
-    "GIT_COMMITTER_NAME": "Test",
-    "GIT_COMMITTER_EMAIL": "test@example.com",
-}
-
-
-def _git(repo_dir: str, *args: str) -> Any:
-    return run_git([*args], cwd=repo_dir, env={**os.environ, **_IDENTITY})
 
 
 def _write(repo_dir: str, rel: str, content: str) -> None:
     path = Path(repo_dir) / rel
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(content, encoding="utf-8")
-
-
-def _read(repo_dir: str, rel: str) -> str:
-    return (Path(repo_dir) / rel).read_text(encoding="utf-8")
 
 
 def ok_gate(_repo_dir: str, _argv: tuple[str, ...]) -> int:
@@ -58,11 +45,11 @@ def stub_codemod_test_gate(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.fixture
 def repo_dir(tmp_path: Path) -> str:
     root = str(tmp_path)
-    _git(root, "init", "-q")
+    checked_git(root, "init", "-q")
     _write(root, "src/a.py", "import oldpkg\n\nvalue = oldpkg.thing\n")
-    _git(root, "add", "--", ".")
-    _git(root, "commit", "-q", "-m", "seed")
-    _git(root, "checkout", "-q", "-b", PLAN)
+    checked_git(root, "add", "--", ".")
+    checked_git(root, "commit", "-q", "-m", "seed")
+    checked_git(root, "checkout", "-q", "-b", PLAN)
     return root
 
 
@@ -81,16 +68,12 @@ def context_for(
     )
 
 
-def head_branch(repo_dir: str) -> str:
-    return _git(repo_dir, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
-
-
 def committed_ledger_rows(repo_dir: str, rel: str) -> list[dict[str, Any]]:
-    return [json.loads(line) for line in _read(repo_dir, rel).splitlines()]
+    return [json.loads(line) for line in Path(repo_dir, rel).read_text(encoding="utf-8").splitlines()]
 
 
 def committed_notes_rel(repo_dir: str) -> str:
-    listed = _git(repo_dir, "ls-tree", "-r", "--name-only", "HEAD").stdout
+    listed = checked_git(repo_dir, "ls-tree", "-r", "--name-only", "HEAD")
     return next(line for line in listed.splitlines() if line.startswith("executions/") and line.endswith(".md"))
 
 
@@ -109,7 +92,7 @@ class TestCodemodOperations:
         context = context_for(repo_dir, [{"op": "delete_file", "path": "src/a.py"}])
         assert codemod_executor.run_codemod_execution(context, context.intent_data["codemods"], ok_gate) == 0
         assert not os.path.exists(os.path.join(repo_dir, "src/a.py"))
-        assert EXEC_BRANCH_RE.match(head_branch(repo_dir))
+        assert EXEC_BRANCH_RE.match(checked_git(repo_dir, "rev-parse", "--abbrev-ref", "HEAD"))
         assert any("0 LLM calls" in line for line in context.logs)
 
     def test_delete_file_is_idempotent_for_a_missing_file(self, repo_dir):
@@ -120,13 +103,13 @@ class TestCodemodOperations:
         codemods = [{"op": "replace_text", "path": "src/a.py", "old": "oldpkg", "new": "newpkg"}]
         context = context_for(repo_dir, codemods)
         assert codemod_executor.run_codemod_execution(context, codemods, ok_gate) == 0
-        assert _read(repo_dir, "src/a.py") == "import newpkg\n\nvalue = newpkg.thing\n"
+        assert Path(repo_dir, "src/a.py").read_text(encoding="utf-8") == "import newpkg\n\nvalue = newpkg.thing\n"
 
     def test_replace_text_refuses_when_the_pattern_is_missing(self, repo_dir):
         codemods = [{"op": "replace_text", "path": "src/a.py", "old": "absent", "new": "x"}]
         context = context_for(repo_dir, codemods)
         assert codemod_executor.run_codemod_execution(context, codemods, ok_gate) == 1
-        assert _read(repo_dir, "src/a.py") == "import oldpkg\n\nvalue = oldpkg.thing\n"
+        assert Path(repo_dir, "src/a.py").read_text(encoding="utf-8") == "import oldpkg\n\nvalue = oldpkg.thing\n"
         assert any("no occurrence" in line for line in context.logs)
 
     def test_replace_import_rewrites_only_import_lines(self, repo_dir):
@@ -134,35 +117,35 @@ class TestCodemodOperations:
         codemods = [{"op": "replace_import", "path": "src/a.py", "old": "oldpkg", "new": "newpkg"}]
         context = context_for(repo_dir, codemods)
         assert codemod_executor.run_codemod_execution(context, codemods, ok_gate) == 0
-        assert _read(repo_dir, "src/a.py") == "import newpkg\nx = 'oldpkg in a string'\n"
+        assert Path(repo_dir, "src/a.py").read_text(encoding="utf-8") == "import newpkg\nx = 'oldpkg in a string'\n"
 
     def test_replace_import_rewrites_the_from_module_position(self, repo_dir):
         _write(repo_dir, "src/a.py", "from oldpkg import thing\n")
         codemods = [{"op": "replace_import", "path": "src/a.py", "old": "oldpkg", "new": "newpkg"}]
         context = context_for(repo_dir, codemods)
         assert codemod_executor.run_codemod_execution(context, codemods, ok_gate) == 0
-        assert _read(repo_dir, "src/a.py") == "from newpkg import thing\n"
+        assert Path(repo_dir, "src/a.py").read_text(encoding="utf-8") == "from newpkg import thing\n"
 
     def test_replace_import_leaves_a_member_name_outside_module_position_alone(self, repo_dir):
         _write(repo_dir, "src/a.py", "from other import oldpkg\n")
         codemods = [{"op": "replace_import", "path": "src/a.py", "old": "oldpkg", "new": "newpkg"}]
         context = context_for(repo_dir, codemods)
         assert codemod_executor.run_codemod_execution(context, codemods, ok_gate) == 1
-        assert _read(repo_dir, "src/a.py") == "from other import oldpkg\n"
+        assert Path(repo_dir, "src/a.py").read_text(encoding="utf-8") == "from other import oldpkg\n"
         assert any("no import" in line for line in context.logs)
 
     def test_replace_import_inserts_the_new_value_verbatim(self, repo_dir):
         codemods = [{"op": "replace_import", "path": "src/a.py", "old": "oldpkg", "new": "new\\pkg"}]
         context = context_for(repo_dir, codemods)
         assert codemod_executor.run_codemod_execution(context, codemods, ok_gate) == 0
-        assert _read(repo_dir, "src/a.py") == "import new\\pkg\n\nvalue = oldpkg.thing\n"
+        assert Path(repo_dir, "src/a.py").read_text(encoding="utf-8") == "import new\\pkg\n\nvalue = oldpkg.thing\n"
 
     def test_replace_import_refuses_without_a_matching_import(self, repo_dir):
         _write(repo_dir, "src/a.py", "x = 1\n")
         codemods = [{"op": "replace_import", "path": "src/a.py", "old": "oldpkg", "new": "newpkg"}]
         context = context_for(repo_dir, codemods)
         assert codemod_executor.run_codemod_execution(context, codemods, ok_gate) == 1
-        assert _read(repo_dir, "src/a.py") == "x = 1\n"
+        assert Path(repo_dir, "src/a.py").read_text(encoding="utf-8") == "x = 1\n"
         assert any("no import" in line for line in context.logs)
 
     def test_ruff_format_invokes_the_formatter_on_the_target(self, repo_dir, monkeypatch):
@@ -178,7 +161,7 @@ class TestCodemodOperations:
         codemods = [{"op": "ruff_format", "path": "src/a.py"}]
         context = context_for(repo_dir, codemods)
         assert codemod_executor.run_codemod_execution(context, codemods, ok_gate) == 1
-        assert _read(repo_dir, "src/a.py") == "import oldpkg\n\nvalue = oldpkg.thing\n"
+        assert Path(repo_dir, "src/a.py").read_text(encoding="utf-8") == "import oldpkg\n\nvalue = oldpkg.thing\n"
         assert any("ruff format failed" in line for line in context.logs)
 
 
@@ -187,8 +170,8 @@ class TestValidationRefusals:
         codemods = [{"op": "explode", "path": "src/a.py"}]
         context = context_for(repo_dir, codemods)
         assert codemod_executor.run_codemod_execution(context, codemods, ok_gate) == 1
-        assert _read(repo_dir, "src/a.py").startswith("import oldpkg")
-        assert head_branch(repo_dir) == PLAN
+        assert Path(repo_dir, "src/a.py").read_text(encoding="utf-8").startswith("import oldpkg")
+        assert checked_git(repo_dir, "rev-parse", "--abbrev-ref", "HEAD") == PLAN
         assert any("unsupported codemod op" in line for line in context.logs)
 
     def test_missing_required_fields_are_refused(self, repo_dir):
@@ -206,7 +189,7 @@ class TestValidationRefusals:
         codemods = [{"op": "replace_text", "path": "src/a.py", "old": "oldpkg", "new": "newpkg"}]
         context = context_for(repo_dir, codemods, scope=("src/other.py",))
         assert codemod_executor.run_codemod_execution(context, codemods, ok_gate) == 1
-        assert _read(repo_dir, "src/a.py").startswith("import oldpkg")
+        assert Path(repo_dir, "src/a.py").read_text(encoding="utf-8").startswith("import oldpkg")
         assert any("outside the plan touch set" in line for line in context.logs)
 
     def test_missing_target_files_are_refused(self, repo_dir):
@@ -232,7 +215,7 @@ class TestValidationRefusals:
         assert codemod_executor.run_codemod_execution(context, codemods, ok_gate) == 1
         assert target.read_text(encoding="utf-8") == "keep\n"
         assert any("escapes the target worktree" in line for line in context.logs)
-        assert head_branch(repo_dir) == PLAN
+        assert checked_git(repo_dir, "rev-parse", "--abbrev-ref", "HEAD") == PLAN
 
 
 class TestExecutionArtifacts:
@@ -240,17 +223,17 @@ class TestExecutionArtifacts:
         codemods = [{"op": "replace_text", "path": "src/a.py", "old": "oldpkg", "new": "newpkg"}]
         context = context_for(repo_dir, codemods)
         assert codemod_executor.run_codemod_execution(context, codemods, failing_gate) == 1
-        assert _git(repo_dir, "rev-list", "--count", "HEAD").stdout.strip() == "1"
+        assert checked_git(repo_dir, "rev-list", "--count", "HEAD") == "1"
         assert any("verification gate" in line for line in context.logs)
 
     def test_lint_gate_failure_restores_the_plan_branch_and_worktree(self, repo_dir):
         codemods = [{"op": "replace_text", "path": "src/a.py", "old": "oldpkg", "new": "newpkg"}]
         context = context_for(repo_dir, codemods)
         assert codemod_executor.run_codemod_execution(context, codemods, failing_gate) == 1
-        assert head_branch(repo_dir) == PLAN
-        assert _read(repo_dir, "src/a.py") == "import oldpkg\n\nvalue = oldpkg.thing\n"
-        assert _git(repo_dir, "status", "--porcelain").stdout.strip() == ""
-        assert "E-" not in _git(repo_dir, "branch", "--list").stdout
+        assert checked_git(repo_dir, "rev-parse", "--abbrev-ref", "HEAD") == PLAN
+        assert Path(repo_dir, "src/a.py").read_text(encoding="utf-8") == "import oldpkg\n\nvalue = oldpkg.thing\n"
+        assert checked_git(repo_dir, "status", "--porcelain") == ""
+        assert "E-" not in checked_git(repo_dir, "branch", "--list")
 
     def test_test_gate_failure_restores_the_plan_branch_and_worktree(self, repo_dir, monkeypatch):
         failing = TestMeasurement(0.0, 1, 1, 0, 1, None, "")
@@ -258,10 +241,10 @@ class TestExecutionArtifacts:
         codemods = [{"op": "replace_text", "path": "src/a.py", "old": "oldpkg", "new": "newpkg"}]
         context = context_for(repo_dir, codemods)
         assert codemod_executor.run_codemod_execution(context, codemods, ok_gate) == 1
-        assert head_branch(repo_dir) == PLAN
-        assert _read(repo_dir, "src/a.py") == "import oldpkg\n\nvalue = oldpkg.thing\n"
-        assert _git(repo_dir, "status", "--porcelain").stdout.strip() == ""
-        assert "E-" not in _git(repo_dir, "branch", "--list").stdout
+        assert checked_git(repo_dir, "rev-parse", "--abbrev-ref", "HEAD") == PLAN
+        assert Path(repo_dir, "src/a.py").read_text(encoding="utf-8") == "import oldpkg\n\nvalue = oldpkg.thing\n"
+        assert checked_git(repo_dir, "status", "--porcelain") == ""
+        assert "E-" not in checked_git(repo_dir, "branch", "--list")
         assert any("verification gate 'uv run task test' failed" in line for line in context.logs)
 
     def test_a_failing_second_codemod_restores_every_earlier_edit(self, repo_dir):
@@ -271,42 +254,42 @@ class TestExecutionArtifacts:
         ]
         context = context_for(repo_dir, codemods)
         assert codemod_executor.run_codemod_execution(context, codemods, ok_gate) == 1
-        assert head_branch(repo_dir) == PLAN
-        assert _read(repo_dir, "src/a.py") == "import oldpkg\n\nvalue = oldpkg.thing\n"
-        assert _git(repo_dir, "status", "--porcelain").stdout.strip() == ""
-        assert "E-" not in _git(repo_dir, "branch", "--list").stdout
+        assert checked_git(repo_dir, "rev-parse", "--abbrev-ref", "HEAD") == PLAN
+        assert Path(repo_dir, "src/a.py").read_text(encoding="utf-8") == "import oldpkg\n\nvalue = oldpkg.thing\n"
+        assert checked_git(repo_dir, "status", "--porcelain") == ""
+        assert "E-" not in checked_git(repo_dir, "branch", "--list")
 
     def test_a_non_utf8_target_restores_the_plan_branch_and_worktree(self, repo_dir):
         (Path(repo_dir) / "src/a.py").write_bytes(b"import oldpkg\nvalue = b'\xff'\n")
-        _git(repo_dir, "add", "--", "src/a.py")
-        _git(repo_dir, "commit", "-q", "-m", "non-utf-8 target")
+        checked_git(repo_dir, "add", "--", "src/a.py")
+        checked_git(repo_dir, "commit", "-q", "-m", "non-utf-8 target")
         codemods = [{"op": "replace_text", "path": "src/a.py", "old": "oldpkg", "new": "newpkg"}]
         context = context_for(repo_dir, codemods)
         assert codemod_executor.run_codemod_execution(context, codemods, ok_gate) == 1
-        assert head_branch(repo_dir) == PLAN
-        assert _git(repo_dir, "status", "--porcelain").stdout.strip() == ""
-        assert "E-" not in _git(repo_dir, "branch", "--list").stdout
+        assert checked_git(repo_dir, "rev-parse", "--abbrev-ref", "HEAD") == PLAN
+        assert checked_git(repo_dir, "status", "--porcelain") == ""
+        assert "E-" not in checked_git(repo_dir, "branch", "--list")
         assert any("could not finish" in line for line in context.logs)
 
     def test_commit_carries_the_report_and_a_success_ledger_row(self, repo_dir):
         codemods = [{"op": "replace_text", "path": "src/a.py", "old": "oldpkg", "new": "newpkg"}]
         context = context_for(repo_dir, codemods)
         assert codemod_executor.run_codemod_execution(context, codemods, ok_gate) == 0
-        listed = _git(repo_dir, "ls-tree", "-r", "--name-only", "HEAD").stdout.splitlines()
+        listed = checked_git(repo_dir, "ls-tree", "-r", "--name-only", "HEAD").splitlines()
         ledger_files = [
             path for path in listed if path.startswith("holon-knowledge/ledger/") and path.endswith(".jsonl")
         ]
         assert ledger_files, "no committed ledger file carries the execution row"
-        assert f"executions/{head_branch(repo_dir).split('/')[-2]}.md" in listed
+        assert f"executions/{checked_git(repo_dir, 'rev-parse', '--abbrev-ref', 'HEAD').split('/')[-2]}.md" in listed
         (row,) = committed_ledger_rows(repo_dir, ledger_files[0])
         assert row["status"] == "success"
         assert row["plan_branch"] == PLAN
-        assert row["execution_id"] == head_branch(repo_dir).split("/")[-2]
+        assert row["execution_id"] == checked_git(repo_dir, "rev-parse", "--abbrev-ref", "HEAD").split("/")[-2]
         assert row["test_exit_code"] == 0
         assert row["test_pass_rate"] == 1.0
         assert row["tests_passed"] == 2
         assert row["tests_failed"] == 0
-        notes = _read(repo_dir, committed_notes_rel(repo_dir))
+        notes = Path(repo_dir, committed_notes_rel(repo_dir)).read_text(encoding="utf-8")
         assert "test_pass_rate 1.000 (2 passed, 0 failed, 0 errored)" in notes
         for heading in ("# Execution Record:", "## Summary", "## Steps Executed", "## Tests Run", "## Actual Metrics"):
             assert heading in notes

@@ -3,10 +3,10 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from typing import Any
 
 from sandbox_executor.orchestration.event_hub_client import (
     DEFAULT_READ_SOCKET,
+    HEALTH,
     EventHubClient,
     EventHubClientError,
 )
@@ -53,50 +53,46 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
     parser.set_defaults(_run=run)
 
 
-def _emit_payload(payload: dict[str, Any], as_json: bool, summary_line: str) -> None:
-    print(json.dumps(payload, indent=2) if as_json else summary_line)
+def _print_stream(args: argparse.Namespace, client: EventHubClient) -> None:
+    for event in client.stream_events(
+        pr_number=args.number, since=args.since, repo=args.repo, max_events=args.max_events
+    ):
+        if args.json:
+            print(json.dumps(event))
+        else:
+            print(f"{event.get('seq')} {event.get('event_type')} {event.get('repo')} pr={event.get('pr_number')}")
 
 
 def _run_action(args: argparse.Namespace, client: EventHubClient) -> int:
     action = args.events_action
-    if action == "pr":
-        payload = client.get_pr(args.number, repo=args.repo)
-        pr_state = payload.get("pr", {}).get("state", "unknown") if isinstance(payload.get("pr"), dict) else "unknown"
-        _emit_payload(payload, args.json, f"pr={args.number} repo={payload.get('repo')} state={pr_state}")
-        return 0
-    if action == "wait":
-        payload = client.wait_pr(args.number, until=args.until, timeout=args.timeout, since=args.since, repo=args.repo)
-        _emit_payload(
-            payload,
-            args.json,
-            f"matched={payload.get('matched')} condition={payload.get('condition')} last_seq={payload.get('last_seq')}",
-        )
-        return 0 if payload.get("matched") else 1
     if action == "stream":
-        for event in client.stream_events(
-            pr_number=args.number, since=args.since, repo=args.repo, max_events=args.max_events
-        ):
-            if args.json:
-                print(json.dumps(event))
-            else:
-                print(f"{event.get('seq')} {event.get('event_type')} {event.get('repo')} pr={event.get('pr_number')}")
+        _print_stream(args, client)
         return 0
-    if action == "open-prs":
-        payload = client.list_open_prs(repo=args.repo)
+    if action == "pr":
+        payload = client.read_prs(args.number, repo=args.repo)
+        pr_state = payload.get("pr", {}).get("state", "unknown") if isinstance(payload.get("pr"), dict) else "unknown"
+        summary = f"pr={args.number} repo={payload.get('repo')} state={pr_state}"
+    elif action == "wait":
+        payload = client.wait_pr(args.number, until=args.until, timeout=args.timeout, since=args.since, repo=args.repo)
+        summary = (
+            f"matched={payload.get('matched')} condition={payload.get('condition')} last_seq={payload.get('last_seq')}"
+        )
+    elif action == "open-prs":
+        payload = client.read_prs(repo=args.repo)
         raw_prs = payload.get("prs")
         prs = raw_prs if isinstance(raw_prs, list) else []
-        _emit_payload(payload, args.json, f"repo={payload.get('repo')} open_prs={len(prs)}")
-        return 0
-    if action == "health":
-        payload = client.get_health()
+        summary = f"repo={payload.get('repo')} open_prs={len(prs)}"
+    elif action == "health":
+        payload = client.call(HEALTH)
         summary = (
             f"ok={payload.get('ok')} cached_prs={payload.get('cached_prs', 0)} "
             f"latest_seq={payload.get('latest_seq', 0)}"
         )
-        _emit_payload(payload, args.json, summary)
-        return 0
-    print(f"Error: unknown action {action}", file=sys.stderr)
-    return 2
+    else:
+        print(f"Error: unknown action {action}", file=sys.stderr)
+        return 2
+    print(json.dumps(payload, indent=2) if args.json else summary)
+    return 1 if action == "wait" and not payload.get("matched") else 0
 
 
 def run(args: argparse.Namespace) -> int:

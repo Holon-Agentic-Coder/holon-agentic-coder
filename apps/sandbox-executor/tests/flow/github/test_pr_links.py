@@ -9,7 +9,6 @@ from sandbox_executor.flow.github.pr_links import (
     pull_request_links,
     qualify_issue_reference,
     repo_name_from_pull_request_url,
-    short_repo_name,
     superseded_by_sentence,
 )
 
@@ -121,8 +120,10 @@ def test_link_lines_are_empty_without_links():
     ("name", "short"),
     [("holon-agentic-coder", "hac"), ("holon-coherence", "coh"), ("widgets", "widgets")],
 )
-def test_short_repo_name(name, short):
-    assert short_repo_name(name) == short
+def test_the_link_lines_shorten_known_repository_names(name, short):
+    url = f"https://github.com/octo/{name}/pull/9"
+    assert link_lines(pull_request_links(None, [5], f"octo/{name}"), []) == [f"Supersedes {short}#5"]
+    assert superseded_by_sentence(7, url) == f"Superseded by {short}#7: {url}"
 
 
 @pytest.mark.parametrize(

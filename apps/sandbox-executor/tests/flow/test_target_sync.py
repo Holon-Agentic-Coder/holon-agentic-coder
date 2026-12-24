@@ -15,7 +15,7 @@ from sandbox_executor.flow import (
 from sandbox_executor.flow.context import FlowContext, FlowStage
 from sandbox_executor.flow.target_probe import TargetProbe
 from sandbox_executor.flow.target_sync import sync_with_target
-from sandbox_executor.flow.target_sync_hooks import _branch_candidates, at_flow_start, at_stage_boundary
+from sandbox_executor.flow.target_sync_hooks import _branch_candidates, at_stage_boundary
 from sandbox_executor.flow.target_sync_result import CodeResolution, SyncBoundary, SyncRequest
 from sandbox_executor.git import run_git
 from sandbox_executor.ledger import read_merged_rows
@@ -51,11 +51,7 @@ def git_calls(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
 
 @pytest.fixture
 def repos_with(tmp_path_factory: pytest.TempPathFactory, tmp_path: Path) -> Callable[..., FlowRepos]:
-
-    def make(*commits: FlowCommit, base: dict[str, str] = BASE_FILES) -> FlowRepos:
-        return flow_history_copy(tmp_path_factory, tmp_path, base, commits)
-
-    return make
+    return lambda *commits, base=BASE_FILES: flow_history_copy(tmp_path_factory, tmp_path, base, commits)
 
 
 @pytest.fixture
@@ -91,8 +87,9 @@ def _sync_rows(work: Path) -> list[dict]:
     return [row for row in read_merged_rows(str(work / LEDGER)) if row.get("action") == "target_sync"]
 
 
-def _origin_flow_sha(work: Path) -> str:
-    return _git(work, "ls-remote", "origin", f"refs/heads/{FLOW_BRANCH}").split()[0]
+def _local_and_origin_flow_shas(work: Path, local_rev: str = "HEAD") -> tuple[str, str]:
+    published = _git(work, "ls-remote", "origin", f"refs/heads/{FLOW_BRANCH}")
+    return _git(work, "rev-parse", local_rev), published.split()[0]
 
 
 def test_an_unchanged_target_does_nothing(repos, git_calls):
@@ -125,7 +122,7 @@ def test_a_clean_target_move_is_merged_and_pushed_at_a_stage_start(repos_with, g
 
     assert result.status == "merged"
     assert len(_git(work, "rev-list", "--parents", "-n1", "HEAD").split()) == 3
-    assert _origin_flow_sha(work) == result.head_after == _git(work, "rev-parse", "HEAD")
+    assert _local_and_origin_flow_shas(work) == (result.head_after, result.head_after)
     assert "docs/new.md" in result.changed_paths
     assert len(_sync_rows(work)) == 1
     assert not [call for call in git_calls if "rebase" in call or any(a.startswith("--force") for a in call)]
@@ -137,7 +134,7 @@ def test_a_clean_target_move_is_merged_and_pushed_at_a_stage_start(repos_with, g
 
 def test_push_false_commits_target_merge_locally_without_pushing(repos_with, git_calls):
     work = repos_with(TARGET_MOVE).work
-    origin_before = _origin_flow_sha(work)
+    head_before, origin_before = _local_and_origin_flow_shas(work)
     req = SyncRequest(
         str(work), FLOW_BRANCH, "main", "review", SyncBoundary.STAGE_START, str(work / LEDGER), "E-3-z", push=False
     )
@@ -145,11 +142,11 @@ def test_push_false_commits_target_merge_locally_without_pushing(repos_with, git
     result = sync_with_target(req)
 
     assert result.status == "merged"
-    assert result.head_after == _git(work, "rev-parse", "HEAD") != result.head_before
+    assert result.head_after != result.head_before == head_before
     assert "docs/new.md" in result.changed_paths
     assert len(_sync_rows(work)) == 1
     assert [call for call in git_calls if call[0] == "push"] == []
-    assert _origin_flow_sha(work) == origin_before
+    assert _local_and_origin_flow_shas(work) == (result.head_after, origin_before)
 
 
 def test_a_ledger_only_conflict_merges_with_one_row_and_no_agent(repos_with):
@@ -174,14 +171,14 @@ def test_a_ledger_only_conflict_merges_with_one_row_and_no_agent(repos_with):
 
 def test_a_code_conflict_with_the_default_resolver_blocks_cleanly(repos_with):
     work = repos_with(*CODE_CONFLICT).work
-    head, pushed = _git(work, "rev-parse", "HEAD"), _origin_flow_sha(work)
+    heads_before = _local_and_origin_flow_shas(work)
 
     result = sync_with_target(_request(work))
 
     assert result.status == "blocked"
     assert result.code_paths == ("src/app.py",)
     assert run_git(["rev-parse", "-q", "--verify", "MERGE_HEAD"], cwd=str(work), check=False).returncode != 0
-    assert (_git(work, "rev-parse", "HEAD~1"), _origin_flow_sha(work)) == (head, pushed)
+    assert _local_and_origin_flow_shas(work, "HEAD~1") == heads_before
     assert result.head_after == _git(work, "rev-parse", "HEAD")
     assert _git(work, "diff", "--name-only", "HEAD~1", "HEAD") == FRAGMENT
     assert [row["outcome"] for row in _sync_rows(work)] == ["blocked"]
@@ -336,7 +333,7 @@ def test_stage3_pre_dispatch_sync_updates_plan_branch_not_prior_execution_branch
     )
 
     if boundary is SyncBoundary.FLOW_START:
-        failure = at_flow_start(ctx, FlowStage.EXECUTE)
+        failure = at_stage_boundary(ctx, FlowStage.EXECUTE, SyncBoundary.FLOW_START)
     else:
         failure = at_stage_boundary(ctx, FlowStage.EXECUTE, SyncBoundary.STAGE_START)
 

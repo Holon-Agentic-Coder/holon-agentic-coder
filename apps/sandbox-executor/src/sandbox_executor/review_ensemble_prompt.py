@@ -39,8 +39,20 @@ def load_review_template(repo_dir: str) -> str:
         return handle.read()
 
 
+_SCOPED_REVIEW_BOUNDS = (
+    "SCOPED REVIEW BOUNDS (mandatory): judge only the change diff above and whether each finding under "
+    '"Addressed findings" is resolved. Report every defect the diff introduces, at its real severity, also when no '
+    "addressed finding mentions it. Read code outside the diff only to confirm or rule out a suspected defect in the "
+    "diff. Never run the full test suite (`uv run task test`, or `uv run pytest` without a test path). Run a single "
+    "named test only to confirm a suspected defect."
+)
+
+
 def build_reviewer_prompt(template_text: str, request: ReviewRequest, report_rel: str) -> str:
-    prefix = shared_prompt_prefix(template_text, request, reviewer_contract())
+    contract = reviewer_contract()
+    if request.scoped_inputs is not None:
+        contract = f"{_SCOPED_REVIEW_BOUNDS}\n\n{contract}"
+    prefix = shared_prompt_prefix(template_text, request, contract)
     return f"{prefix}\n\n{reviewer_prompt_suffix(report_rel)}"
 
 

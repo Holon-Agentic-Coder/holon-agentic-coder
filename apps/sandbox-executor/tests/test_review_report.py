@@ -2,6 +2,7 @@ import hashlib
 import json
 import re
 import subprocess
+from functools import partial
 
 import pytest
 from sandbox_executor import review_report
@@ -30,10 +31,10 @@ from sandbox_executor.review_report import (
 )
 from sandbox_executor.review_target import ReviewTarget
 
-from tests.review_fakes import failed_reviewer
+from tests.review_fakes import failed_reviewers
 
 # why: the posted shape is read from the shipped template, so a prompt or generator change not made to both fails here
-from tests.test_prompt_templates import MARKDOWN_TEMPLATE, posted_shape_block
+from tests.test_prompt_templates import MARKDOWN_TEMPLATE, POSTED_SHAPE_HEADING, fenced_block
 
 COMMIT = "abc1234"
 FORMER_FALLBACK_TITLE = "Audit Remediation and Flow Review Hardening"
@@ -86,7 +87,7 @@ def changes_reviewers() -> list[ReviewerResult]:
     return [
         _reviewer(1, APP_FINDING, DOC_FINDING, block=CHANGES_BLOCK),
         _reviewer(2, APP_FINDING),
-        failed_reviewer(3, f"runner crashed with token {SECRET}"),
+        *failed_reviewers(3, reason=f"runner crashed with token {SECRET}"),
     ]
 
 
@@ -114,12 +115,8 @@ def _consensus(**overrides):
     return data
 
 
-def _approved(**overrides):
-    return _consensus(approved=True, status="approved", ensemble_verdict="APPROVED", **overrides)
-
-
-def _report(reviewers, title=None, **overrides) -> str:
-    return build_pr_review_consensus_report("/nonexistent", "42", _consensus(**overrides), reviewers, title)
+_approved = partial(_consensus, approved=True, status="approved", ensemble_verdict="APPROVED")
+_report = partial(build_pr_review_consensus_report, "/nonexistent", "42")
 
 
 def _cells(line: str) -> list[str]:
@@ -130,16 +127,8 @@ def _unpadded_table_header(line: str) -> str:
     return "| " + " | ".join(_cells(line)) + " |"
 
 
-def _text_before_first_placeholder(line: str) -> str:
-    return line.split("{", 1)[0]
-
-
-def _is_example_bullet(line: str) -> bool:
-    return line.startswith("- ") and "{" not in line
-
-
 def shape_markers() -> list[str]:
-    lines = posted_shape_block(MARKDOWN_TEMPLATE).splitlines()
+    lines = fenced_block(MARKDOWN_TEMPLATE, POSTED_SHAPE_HEADING).splitlines()
     markers = []
     for number, line in enumerate(lines):
         following = lines[number + 1] if number + 1 < len(lines) else ""
@@ -147,8 +136,9 @@ def shape_markers() -> list[str]:
             if following.startswith("| -"):
                 markers.append(_unpadded_table_header(line))
             continue
-        prefix = _text_before_first_placeholder(line)
-        if prefix.strip() and not _is_example_bullet(line):
+        prefix, placeholder, _ = line.partition("{")
+        is_example_bullet = line.startswith("- ") and not placeholder
+        if prefix.strip() and not is_example_bullet:
             markers.append(prefix)
     return markers
 
@@ -183,7 +173,7 @@ def test_template_shape_yields_the_seven_parts():
 
 
 def test_changes_requested_report_follows_the_template_shape():
-    body = _report(changes_reviewers())
+    body = _report(_consensus(), changes_reviewers())
 
     assert_in_order(body, _markers_without_the_other_verdict(shape_markers(), approved=False))
     assert body.startswith("## ❌ Ensemble Consensus Review — CHANGES REQUESTED (Iteration 2)")
@@ -204,21 +194,19 @@ FINGERPRINT = "pf1:0123456789abcdef0123456789abcdef01234567"
 CARRIED_TO = "def5678def5678def5678def5678def5678def56"
 
 
-def _stamp_line(body: str) -> str:
-    return next(line for line in body.splitlines() if line.startswith("**Covers head**"))
-
-
 def test_approval_stamp_without_a_fingerprint_is_unchanged():
     body = build_review_consensus_report("/nonexistent", "42", _approved(), approved_reviewers())
 
-    assert _stamp_line(body) == f"**Covers head** `{COMMIT}`; CI at that commit: 2 of 2 checks passed."
+    stamp = next(line for line in body.splitlines() if line.startswith("**Covers head**"))
+    assert stamp == f"**Covers head** `{COMMIT}`; CI at that commit: 2 of 2 checks passed."
 
 
 def test_approval_stamp_names_the_head_the_fingerprint_and_the_ci_result():
     consensus = _approved(approval_fingerprint=FINGERPRINT)
     body = build_review_consensus_report("/nonexistent", "42", consensus, approved_reviewers())
 
-    assert _stamp_line(body) == (
+    stamp = next(line for line in body.splitlines() if line.startswith("**Covers head**"))
+    assert stamp == (
         f"**Covers head** `{COMMIT}`; change fingerprint `pf1:0123456789ab`; CI at that commit: 2 of 2 checks passed."
     )
 
@@ -230,14 +218,15 @@ def test_carried_approval_stamp_names_both_heads_and_never_the_old_heads_ci():
     )
     body = build_review_consensus_report("/nonexistent", "42", consensus, approved_reviewers())
 
-    assert _stamp_line(body) == (
+    stamp = next(line for line in body.splitlines() if line.startswith("**Covers head**"))
+    assert stamp == (
         "**Covers head** `def5678`; change fingerprint `pf1:0123456789ab`; carried over from "
         f"`{COMMIT}` (same change); CI at that commit: not measured."
     )
 
 
 def test_evaluation_paragraph_names_commit_base_counts_ci_and_mergeability():
-    body = _report(changes_reviewers(), title="Widget fix")
+    body = _report(_consensus(), changes_reviewers(), "Widget fix")
     paragraph = body.split("\n\n")[1]
 
     assert paragraph.startswith("Reviewed [Widget fix](https://github.com/acme/widgets/pull/42) at")
@@ -247,7 +236,7 @@ def test_evaluation_paragraph_names_commit_base_counts_ci_and_mergeability():
 
 
 def test_role_table_lists_only_roles_reviewers_declared():
-    body = _report(changes_reviewers())
+    body = _report(_consensus(), changes_reviewers())
 
     assert "| Security | PASS | Checked reviewer text redaction; nothing leaks. |" in body
     assert "| Testing | CHANGES | The error path has no test. |" in body
@@ -256,7 +245,7 @@ def test_role_table_lists_only_roles_reviewers_declared():
 
 
 def test_without_any_data_block_no_role_row_is_invented():
-    body = _report([_reviewer(1, APP_FINDING), _reviewer(2)])
+    body = _report(_consensus(), [_reviewer(1, APP_FINDING), _reviewer(2)])
 
     assert "**Role reviews:** No reviewer reported an activated role." in body
     assert "| Role (activated) |" not in body
@@ -271,7 +260,7 @@ def test_a_role_any_reviewer_marked_changes_renders_changes():
 
 
 def test_a_finding_several_reviewers_raised_renders_once_with_every_contributor():
-    body = _report(changes_reviewers())
+    body = _report(_consensus(), changes_reviewers())
 
     rows = [line for line in body.splitlines() if "src/app.py:12" in line]
     assert rows == [
@@ -309,7 +298,7 @@ def test_the_same_finding_raised_by_several_reviewers_keeps_one_shared_id():
 
 
 def test_a_reviewer_without_a_block_gets_generated_ids_and_no_recommendation():
-    body = _report([_reviewer(2, APP_FINDING)])
+    body = _report(_consensus(), [_reviewer(2, APP_FINDING)])
 
     assert "| R2-F1 | important | src/app.py:12 | 2 | The handler drops the error. | not supplied |" in body
 
@@ -354,11 +343,11 @@ def test_a_role_with_an_unknown_verdict_is_dropped():
 
 
 def test_a_failed_reviewer_appears_only_as_failed_in_the_breakdown():
-    body = _report(changes_reviewers())
+    body = _report(_consensus(), changes_reviewers())
 
     assert "- **Reviewer 3** (`fake-agent / fake-model`): `FAILED` (runner crashed with token" in body
     assert SECRET not in body
-    assert parse_reviewer_detail(failed_reviewer(3)).roles == ()
+    assert parse_reviewer_detail(*failed_reviewers(3)).roles == ()
     assert "- **Reviewer 1** (`agent-1 / model-1`): `CHANGES_REQUESTED` (critical: 0, important: 1, nit: 1)" in body
     assert "- **Ensemble Consensus Verdict**: `CHANGES_REQUESTED`" in body
     assert "Reviewed by `claude-agent` (3-Agent Ensemble) · Model `model-x`" in body
@@ -379,7 +368,7 @@ def test_review_data_survives_the_container_transport():
 
 @pytest.mark.parametrize("verdict", [None, "FAILED", "CHANGES_REQUESTED", "approved"])
 def test_heading_follows_the_ensemble_verdict_alone(verdict):
-    body = _report(approved_reviewers(), approved=True, status="approved", ensemble_verdict=verdict)
+    body = _report(_consensus(approved=True, status="approved", ensemble_verdict=verdict), approved_reviewers())
 
     assert body.startswith("## ❌ Ensemble Consensus Review — CHANGES REQUESTED (Iteration 2)")
     assert "APPROVED (" not in body
@@ -389,7 +378,7 @@ def test_two_approvals_and_one_open_nit_render_as_two_of_three_with_the_nit_list
     reviewers = [_reviewer(1), _reviewer(2), _reviewer(3, DOC_FINDING)]
     (nit_row,) = collect_review_data(reviewers).findings
 
-    body = _report(reviewers)
+    body = _report(_consensus(), reviewers)
     heading = body.splitlines()[0]
 
     assert heading == "## ❌ Ensemble Consensus Review — CHANGES REQUESTED (Iteration 2) — 2/3 approved"
@@ -400,7 +389,7 @@ def test_two_approvals_and_one_open_nit_render_as_two_of_three_with_the_nit_list
 
 
 def test_approval_fraction_counts_only_completed_approving_reviewers():
-    body = _report([_reviewer(1), failed_reviewer(2), _reviewer(3, APP_FINDING)])
+    body = _report(_consensus(), [_reviewer(1), *failed_reviewers(2), _reviewer(3, APP_FINDING)])
 
     assert body.splitlines()[0].endswith("— 1/3 approved")
 
@@ -454,7 +443,7 @@ def test_an_approved_finding_does_not_count_as_a_clean_approval():
         ParsedTrailer(ReviewerVerdict.APPROVED, ReviewCounts(nit=1), (DOC_FINDING,)),
     )
 
-    body = _report([_reviewer(1), noisy, _reviewer(3)])
+    body = _report(_consensus(), [_reviewer(1), noisy, _reviewer(3)])
 
     assert body.splitlines()[0].endswith("— 2/3 approved")
 
@@ -480,7 +469,7 @@ def test_an_approval_without_evidenced_claims_has_no_verified_bullet():
     ids=["unmeasured", "missing", "no-checks"],
 )
 def test_unmeasured_ci_is_never_reported_as_a_pass(ci_checks):
-    body = _report([_reviewer(1)], ci_checks=ci_checks)
+    body = _report(_consensus(ci_checks=ci_checks), [_reviewer(1)])
 
     assert "· CI unmeasured" in body
     assert "CI unmeasured; mergeability" in body
@@ -491,14 +480,16 @@ def test_pending_ci_after_a_spent_wait_names_the_wait_in_the_evaluation():
     ci = {"total": 2, "passed": 1, "failed": 0, "pending": 1, "source": "github_cli"}
     wait = {"state": "pending", "budget_seconds": 1800.0, "waited_seconds": 1800.0, "pending_checks": ["unit"]}
 
-    assert "CI pending after a 1800 s wait; mergeability" in _report([], ci_checks=ci, ci_wait=wait)
-    assert "CI pending; mergeability" in _report([], ci_checks=ci)
+    assert "CI pending after a 1800 s wait; mergeability" in _report(_consensus(ci_checks=ci, ci_wait=wait), [])
+    assert "CI pending; mergeability" in _report(_consensus(ci_checks=ci), [])
 
 
 def test_measured_ci_renders_passed_total_failing_and_pending():
     ci = {"total": 5, "passed": 3, "failed": 1, "pending": 1, "source": "github_cli"}
 
-    assert "**Checks:** Mergeability CLEAN · CI 3/5 passed, 1 failing, 1 pending" in _report([], ci_checks=ci)
+    assert "**Checks:** Mergeability CLEAN · CI 3/5 passed, 1 failing, 1 pending" in _report(
+        _consensus(ci_checks=ci), []
+    )
 
 
 @pytest.mark.parametrize(
@@ -514,7 +505,7 @@ def test_measured_ci_renders_passed_total_failing_and_pending():
     ],
 )
 def test_mergeability_renders_the_probe_word(mergeability, note, word):
-    body = _report([], mergeability=mergeability, mergeability_note=note)
+    body = _report(_consensus(mergeability=mergeability, mergeability_note=note), [])
 
     assert f"**Checks:** Mergeability {word} · " in body
     assert f"mergeability {word}" in body
@@ -528,7 +519,7 @@ def test_untrusted_block_text_is_escaped_redacted_and_bounded():
         "roles": [{"role": "Sec|urity <b>", "verdict": "pass", "review": hostile}],
         "findings": [{"id": "S-1", "recommendation": hostile}],
     }
-    body = _report([_reviewer(1, APP_FINDING, block=block)])
+    body = _report(_consensus(), [_reviewer(1, APP_FINDING, block=block)])
 
     row = next(line for line in body.splitlines() if line.startswith("| Sec"))
     assert row.startswith("| Sec\\|urity &lt;b&gt; | PASS | a \\| b 'code' &lt;script&gt;x&lt;/script&gt; ## heading")
@@ -541,7 +532,7 @@ def test_untrusted_block_text_is_escaped_redacted_and_bounded():
 
 def test_untrusted_finding_text_cannot_break_out_of_its_row():
     finding = ReviewFinding("nit", "a`b|c.py", None, "line one\n## injected heading <script>`x`</script>")
-    body = _report([_reviewer(1, finding)])
+    body = _report(_consensus(), [_reviewer(1, finding)])
 
     row = next(line for line in body.splitlines() if line.startswith("| R1-F1 "))
     assert row == (
@@ -553,7 +544,7 @@ def test_untrusted_finding_text_cannot_break_out_of_its_row():
 
 def test_the_on_disk_trailer_never_appears_in_a_posted_body():
     reviewers = changes_reviewers()
-    body = _report(reviewers)
+    body = _report(_consensus(), reviewers)
     on_disk = build_on_disk_review_report(body, _consensus(), reviewers, "tmp/review/r.md")
 
     for key in ("VERDICT:", "CI:", "REPORT:", "CRITICAL:", "IMPORTANT:", "NIT:", "FINDINGS:"):
@@ -592,7 +583,7 @@ def test_the_alias_keeps_its_positional_and_keyword_parameters():
 
 
 def test_report_has_no_commit_derived_reviewer_ids_or_fabricated_sections():
-    body = _report([_reviewer(i) for i in range(1, 4)])
+    body = _report(_consensus(), [_reviewer(i) for i in range(1, 4)])
 
     hashed = {hashlib.sha256(f"{COMMIT}-reviewer-{i}".encode()).hexdigest()[:8] for i in range(1, 10)}
     assert not hashed & set(re.findall(r"[0-9a-f]{8}", body))
@@ -630,8 +621,10 @@ def test_title_is_intent_title_then_slug_then_pr_title_then_pr_number_or_branch(
 
 
 def test_report_uses_the_resolved_title_and_falls_back_to_the_target_without_one():
-    assert "\n\nReviewed [PR title](https://github.com/acme/widgets/pull/42) at" in _report([], title="PR title")
-    assert "\n\nReviewed [acme/widgets#42](https://github.com/acme/widgets/pull/42) at" in _report([])
+    assert "\n\nReviewed [PR title](https://github.com/acme/widgets/pull/42) at" in _report(
+        _consensus(), [], "PR title"
+    )
+    assert "\n\nReviewed [acme/widgets#42](https://github.com/acme/widgets/pull/42) at" in _report(_consensus(), [])
 
 
 HIERARCHICAL_REF = "/".join(["I-1795167569-" + "x" * 40, "P-1795167586-" + "y" * 40, "E-1795178363-CLA-CO5.5", "_"])
@@ -659,7 +652,7 @@ def test_evaluation_without_a_label_names_a_branch_link_once():
 def test_evaluation_shows_an_eight_character_commit():
     full_sha = "".join(f"{n:x}" for n in range(16)) * 2 + "abcdef12"
     assert len(full_sha) == 40
-    paragraph = _report([], target_commit=full_sha).split("\n\n")[1]
+    paragraph = _report(_consensus(target_commit=full_sha), []).split("\n\n")[1]
 
     assert f"at `{full_sha[:8]}` against" in paragraph
     assert full_sha[:9] not in paragraph
@@ -715,6 +708,7 @@ def test_a_nit_rejected_without_a_reason_stays_open():
 @pytest.mark.parametrize(
     ("consensus_factory", "reviewers_factory"),
     [(_approved, approved_reviewers), (_consensus, changes_reviewers)],
+    ids=["_approved-approved_reviewers", "_consensus-changes_reviewers"],
 )
 def test_report_renders_prior_iteration_history_for_terminal_posts(consensus_factory, reviewers_factory):
     full_sha = "deadbeef1234567890abcdef1234567890abcdef"

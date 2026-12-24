@@ -16,6 +16,7 @@ from sandbox_executor.preflight_probe_cmd import build_probe_docker_cmd
 from sandbox_executor.preflight_result import PreflightStatus
 
 from tests import test_container_launch_characterisation as characterisation
+from tests.flow.sleep_patch import time_with_sleep
 
 launch_env = characterisation.launch_env
 
@@ -72,7 +73,7 @@ def probe_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> list[float]:
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("HOLON_AGENT_KEY", "sk-pull-policy-secret-value")
     sleeps: list[float] = []
-    monkeypatch.setattr(preflight.time, "sleep", sleeps.append)
+    monkeypatch.setattr(preflight, "time", time_with_sleep(sleeps.append))
     return sleeps
 
 

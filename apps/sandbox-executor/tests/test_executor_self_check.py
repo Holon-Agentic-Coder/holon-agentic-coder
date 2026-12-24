@@ -13,8 +13,10 @@ from sandbox_executor.entrypoint.conflict_resolver_verify import Verdict
 from sandbox_executor.entrypoint.executor import outcome as executor_outcome
 from sandbox_executor.entrypoint.executor import self_check
 from sandbox_executor.entrypoint.executor import self_check_base_tests as base_tests
+from sandbox_executor.entrypoint.executor import self_check_constraint_wording as constraint_wording
 from sandbox_executor.entrypoint.executor import self_check_constructs as constructs
 from sandbox_executor.entrypoint.executor import self_check_plan_tip as plan_tip_check
+from sandbox_executor.entrypoint.executor import self_check_python_constructs as python_constructs
 from sandbox_executor.entrypoint.test_failure_classify import RerunResult, rerun_ids_command
 from sandbox_executor.entrypoint.test_measurement import run_in_process_group
 from sandbox_executor.entrypoint.uv_lock import FROZEN_ENV_NAME, LOCK_FILE
@@ -50,6 +52,7 @@ TEST_FIXTURES = "import pytest\n\n\n@pytest.fixture\ndef named_rule():\n    retu
 CHANGED_BASE_CASE = f"{TEST_FILE}::test_accepts_a_named_rule"
 WORKTREE_STATUS = ["status", "--porcelain", "--untracked-files=all"]
 GAPS_TEST_FILE = str(Path(__file__).with_name("test_executor_self_check_gaps.py"))
+CONSTRUCT_MISSES_TEST_FILE = str(Path(__file__).with_name("test_executor_self_check_constructs_misses.py"))
 SELF_CHECK_FIELDS = ["self_check_hits_found", "self_check_hits_remaining", "self_check_seconds", "self_check_errors"]
 SELF_CHECK_FIELDS_WITH_BASE_TEST_RUNS = [*SELF_CHECK_FIELDS, TEST_RUNS_KEY]
 BASE_TEST_RUN_LINE_PREFIX = "Test run: source self_check_base_test, test_mode=targeted, test_seconds="
@@ -115,7 +118,8 @@ def test_named_forbidden_token_in_an_added_line_is_reported_with_file_and_line(
     findings = self_check.collect_findings(repo.execution(constraints=_naming(token)))
 
     location, detail = f"{SOURCE_FILE}:{line_number}", f"{token.token_class} `{token.literal}`"
-    assert findings.hits == (self_check.SelfCheckHit(self_check.FORBIDDEN_CONSTRUCT_CHECK, location, detail),)
+    located_hits = [hit for hit in findings.hits if hit.location.startswith(f"{SOURCE_FILE}:")]
+    assert located_hits == [self_check.SelfCheckHit(self_check.FORBIDDEN_CONSTRUCT_CHECK, location, detail)]
 
 
 def _token_named_by_no_constraint(repo: PlanTipRepo) -> list[str]:
@@ -183,7 +187,11 @@ def test_every_token_sample_holds_its_literal_and_no_literal_twice() -> None:
 
 @pytest.mark.parametrize(
     "module_file",
-    [self_check.__file__, base_tests.__file__, constructs.__file__, plan_tip_check.__file__, __file__, GAPS_TEST_FILE],
+    [
+        *(self_check.__file__, base_tests.__file__, constructs.__file__, plan_tip_check.__file__),
+        *(constraint_wording.__file__, python_constructs.__file__),
+        *(__file__, GAPS_TEST_FILE, CONSTRUCT_MISSES_TEST_FILE),
+    ],
 )
 def test_no_line_of_the_self_check_or_its_test_holds_a_listed_token(module_file: str) -> None:
     lines = Path(module_file).read_text(encoding="utf-8").splitlines()

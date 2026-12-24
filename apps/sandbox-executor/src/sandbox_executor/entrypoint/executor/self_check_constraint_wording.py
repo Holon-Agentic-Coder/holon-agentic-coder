@@ -12,6 +12,7 @@ NEGATION_WORDS = frozenset(
 PROTECTIVE_VERBS = frozenset({"remove", "delete", "drop", "edit", "change", "rewrite", "touch", "break"})
 PERMIT_CUES = frozenset({"may", "allow", "allows", "allowed", "permit", "permits", "permitted"})
 INFINITIVE_MARKER = "to"
+TYPOGRAPHIC_APOSTROPHE = chr(0x2019)
 
 _SENTENCE_BREAK = re.compile(r"[.;:!?\n]+")
 _CLAUSE_BREAK = re.compile(r",|\b(?:but|unless|except|while|although|whereas)\b")
@@ -20,7 +21,7 @@ _WORD = re.compile(r"[a-z0-9]+(?:'[a-z]+)?")
 
 def constraint_clauses(constraints: Iterable[str]) -> Iterator[list[str]]:
     for constraint in constraints:
-        folded = constraint.casefold().replace("’", "'")
+        folded = constraint.casefold().replace(TYPOGRAPHIC_APOSTROPHE, "'")
         for sentence in _SENTENCE_BREAK.split(folded):
             for clause in _CLAUSE_BREAK.split(sentence):
                 words = _WORD.findall(clause)

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ast
 import io
+import os
 import re
 import tokenize
 from collections import defaultdict
@@ -26,6 +27,10 @@ CONSTRUCT_FILE_SUFFIXES = (".py", ".sh", ".yaml", ".yml")
 HASH_COMMENT_SUFFIXES = (".sh", ".yaml", ".yml")
 WHY_COMMENT_PREFIX = "# why:"
 INTERPRETER_PREFIX = "#!"
+SHELL_SCRIPT_SUFFIX = ".sh"
+SHELL_SLEEP_SPELLING = "sleep"
+SHELL_INTERPRETER = re.compile(r"#!\s*(?:\S*/)?(?:env\s+)?(?:\S*/)?(?:sh|bash|dash|zsh|ksh)(?:\s|$)")
+SHELL_SLEEP_COMMAND = re.compile(r"(?:^|[;&|({]|\b(?:then|do|else)\b)\s*sleep\s+[^\s;&|]")
 
 PHRASE_TOKEN_CLASSES: dict[str, str] = {
     "direct environment read": ENVIRONMENT_READ,
@@ -171,6 +176,25 @@ def forbidden_construct_hits(tokens: Iterable[ForbiddenToken], added_lines: Iter
         for path, number, text in added_lines
         for token in named_tokens
         if token.literal in text
+    ]
+
+
+def is_shell_script(repo_dir: str, path: str) -> bool:
+    if path.endswith(SHELL_SCRIPT_SUFFIX):
+        return True
+    first_line = readable_text(repo_dir, path).split("\n", 1)[0] if not os.path.splitext(path)[1] else ""
+    return SHELL_INTERPRETER.match(first_line) is not None
+
+
+def is_construct_file(repo_dir: str, path: str) -> bool:
+    return path.endswith(CONSTRUCT_FILE_SUFFIXES) or is_shell_script(repo_dir, path)
+
+
+def shell_sleep_hits(shell_lines: Iterable[AddedLine]) -> list[SelfCheckHit]:
+    return [
+        SelfCheckHit(FORBIDDEN_CONSTRUCT_CHECK, f"{path}:{number}", f"{SLEEPING_CALL} `{SHELL_SLEEP_SPELLING}`")
+        for path, number, text in shell_lines
+        if not text.lstrip().startswith("#") and SHELL_SLEEP_COMMAND.search(text)
     ]
 
 

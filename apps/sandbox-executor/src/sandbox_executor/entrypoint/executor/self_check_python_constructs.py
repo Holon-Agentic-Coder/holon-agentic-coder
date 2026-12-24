@@ -1,0 +1,149 @@
+from __future__ import annotations
+
+import ast
+from collections import defaultdict
+from collections.abc import Iterable, Iterator
+
+from sandbox_executor.entrypoint.executor.self_check_base_tests import CODE_FILE_SUFFIX, readable_text
+from sandbox_executor.entrypoint.executor.self_check_constructs import (
+    BROAD_HANDLER,
+    ENVIRONMENT_READ,
+    FORBIDDEN_CONSTRUCT_CHECK,
+    SLEEPING_CALL,
+    AddedLine,
+    ForbiddenToken,
+    SelfCheckHit,
+    forbidden_construct_hits,
+    is_shell_script,
+    shell_sleep_hits,
+)
+
+QualifiedName = tuple[str, ...]
+SpelledConstruct = tuple[int, str, str]
+
+QUALIFIED_NAMES_BY_CLASS: dict[str, tuple[QualifiedName, ...]] = {
+    SLEEPING_CALL: (("time", "sleep"), ("asyncio", "sleep")),
+    ENVIRONMENT_READ: (("os", "environ"), ("os", "environb"), ("os", "getenv"), ("os", "putenv")),
+}
+BROAD_EXCEPTION_NAMES: frozenset[QualifiedName] = frozenset(
+    {("Exception",), ("BaseException",), ("builtins", "Exception"), ("builtins", "BaseException")}
+)
+TREE_CLASSES = frozenset({*QUALIFIED_NAMES_BY_CLASS, BROAD_HANDLER})
+HANDLER_KEYWORD = "except"
+UNCHECKED_DETAIL = "unchecked: the file does not parse, line tokens only"
+
+
+def import_bindings(tree: ast.AST) -> dict[str, QualifiedName]:
+    bindings: dict[str, QualifiedName] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                parts = tuple(alias.name.split("."))
+                bindings[alias.asname or parts[0]] = parts if alias.asname else parts[:1]
+        elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
+            module_parts = tuple(node.module.split("."))
+            bindings.update({alias.asname or alias.name: (*module_parts, alias.name) for alias in node.names})
+    return bindings
+
+
+def qualified_name(node: ast.AST, bindings: dict[str, QualifiedName]) -> QualifiedName | None:
+    attributes: list[str] = []
+    while isinstance(node, ast.Attribute):
+        attributes.append(node.attr)
+        node = node.value
+    if not isinstance(node, ast.Name):
+        return None
+    return (*bindings.get(node.id, (node.id,)), *reversed(attributes))
+
+
+def outermost_name_chains(tree: ast.AST) -> Iterator[ast.Name | ast.Attribute]:
+    inner_links = {id(node.value) for node in ast.walk(tree) if isinstance(node, ast.Attribute)}
+    for node in ast.walk(tree):
+        is_chain = isinstance(node, (ast.Name, ast.Attribute)) and id(node) not in inner_links
+        if is_chain and not isinstance(node.ctx, ast.Store):
+            yield node
+
+
+def name_spellings(
+    tree: ast.AST, bindings: dict[str, QualifiedName], classes: frozenset[str]
+) -> Iterator[SpelledConstruct]:
+    targets = [(name, construct) for construct in classes for name in QUALIFIED_NAMES_BY_CLASS.get(construct, ())]
+    for node in outermost_name_chains(tree):
+        resolved = qualified_name(node, bindings) or ()
+        for name, construct in targets:
+            if resolved[: len(name)] == name:
+                yield node.lineno, construct, ".".join(name)
+
+
+def broad_handler_spelling(handler: ast.ExceptHandler, bindings: dict[str, QualifiedName]) -> str | None:
+    if handler.type is None:
+        return f"{HANDLER_KEYWORD}:"
+    caught = handler.type.elts if isinstance(handler.type, ast.Tuple) else [handler.type]
+    broad_names = (qualified_name(node, bindings) for node in caught)
+    broad = next((name for name in broad_names if name in BROAD_EXCEPTION_NAMES), None)
+    return f"{HANDLER_KEYWORD} {broad[-1]}" if broad else None
+
+
+def handler_spellings(tree: ast.AST, bindings: dict[str, QualifiedName]) -> Iterator[SpelledConstruct]:
+    handlers = (node for node in ast.walk(tree) if isinstance(node, ast.ExceptHandler))
+    for handler in handlers:
+        spelling = broad_handler_spelling(handler, bindings)
+        if spelling is not None:
+            yield handler.lineno, BROAD_HANDLER, spelling
+
+
+def tree_construct_hits(
+    path: str, tree: ast.AST, classes: frozenset[str], added_numbers: set[int]
+) -> list[SelfCheckHit]:
+    bindings = import_bindings(tree)
+    handlers = handler_spellings(tree, bindings) if BROAD_HANDLER in classes else iter(())
+    return [
+        SelfCheckHit(FORBIDDEN_CONSTRUCT_CHECK, f"{path}:{line}", f"{construct} `{spelling}`")
+        for line, construct, spelling in (*name_spellings(tree, bindings, classes), *handlers)
+        if line in added_numbers
+    ]
+
+
+def python_file_hits(
+    repo_dir: str, path: str, tokens: list[ForbiddenToken], file_lines: list[AddedLine]
+) -> list[SelfCheckHit]:
+    tree_classes = TREE_CLASSES.intersection(token.token_class for token in tokens)
+    if not tree_classes:
+        return forbidden_construct_hits(tokens, file_lines)
+    try:
+        tree = ast.parse(readable_text(repo_dir, path))
+    except (SyntaxError, ValueError):
+        # why: a file that does not parse keeps the line-token check and is reported, so a miss is never silent.
+        return [
+            *forbidden_construct_hits(tokens, file_lines),
+            SelfCheckHit(FORBIDDEN_CONSTRUCT_CHECK, path, UNCHECKED_DETAIL),
+        ]
+    line_tokens = [token for token in tokens if token.token_class not in TREE_CLASSES]
+    added_numbers = {number for _path, number, _text in file_lines}
+    return [
+        *forbidden_construct_hits(line_tokens, file_lines),
+        *tree_construct_hits(path, tree, tree_classes, added_numbers),
+    ]
+
+
+def _lines_by_path(added_lines: Iterable[AddedLine]) -> dict[str, list[AddedLine]]:
+    grouped: dict[str, list[AddedLine]] = defaultdict(list)
+    for added_line in added_lines:
+        grouped[added_line[0]].append(added_line)
+    return grouped
+
+
+def construct_hits(
+    repo_dir: str, tokens: Iterable[ForbiddenToken], added_lines: Iterable[AddedLine]
+) -> list[SelfCheckHit]:
+    selected_tokens = list(tokens)
+    hits: list[SelfCheckHit] = []
+    sleeping_selected = any(token.token_class == SLEEPING_CALL for token in selected_tokens)
+    for path, file_lines in sorted(_lines_by_path(added_lines).items()):
+        if path.endswith(CODE_FILE_SUFFIX):
+            hits.extend(python_file_hits(repo_dir, path, selected_tokens, file_lines))
+            continue
+        hits.extend(forbidden_construct_hits(selected_tokens, file_lines))
+        if sleeping_selected and is_shell_script(repo_dir, path):
+            hits.extend(shell_sleep_hits(file_lines))
+    return hits

@@ -369,3 +369,71 @@ def test_open_or_update_refuses_to_edit_inactive_pr_returned_directly_by_pr_view
     assert (action, number, result.ok) == ("create", 789, True)
     assert len(run.calls) == 1
     assert run.calls[0][0][:3] == ["gh", "pr", "create"]
+
+
+GRAPHQL_REFUSAL = "GraphQL: API rate limit already exceeded for user ID 1234."
+NOW = 1_800_000_000.0
+RESET = int(NOW) + 300
+
+
+class StoppedClock:
+    def __init__(self) -> None:
+        self.slept: list[float] = []
+
+    def now(self) -> float:
+        return NOW + sum(self.slept)
+
+    def sleep(self, seconds: float) -> None:
+        self.slept.append(seconds)
+
+
+def _exhausted_graphql_headers() -> tuple[int, str, str]:
+    headers = f"HTTP/2.0 200 OK\r\nX-Ratelimit-Remaining: 0\r\nX-Ratelimit-Reset: {RESET}\r\n\r\n{{}}"
+    return (1, headers, GRAPHQL_REFUSAL)
+
+
+@pytest.fixture
+def stopped_clock(monkeypatch: pytest.MonkeyPatch) -> StoppedClock:
+    from sandbox_executor import github_rate_limit_wait
+
+    clock = StoppedClock()
+    monkeypatch.setattr(
+        github_rate_limit_wait, "default_clock", github_rate_limit_wait.RateLimitClock(clock.now, clock.sleep)
+    )
+    return clock
+
+
+def test_a_pr_creation_refused_by_the_rate_limit_succeeds_after_the_reset(stopped_clock, caplog):
+    caplog.set_level("WARNING", logger="sandbox_executor.github_rate_limit_wait")
+    run = RecordingRun(
+        (1, "", "no pull requests found"),
+        (1, "", GRAPHQL_REFUSAL),
+        _exhausted_graphql_headers(),
+        (0, "https://github.com/o/r/pull/321\n", ""),
+    )
+
+    action, number, result = gh_adapter(run=run).open_or_update("feat", "main", "Title", "Confidential body")
+
+    assert (action, number, result.ok) == ("create", 321, True)
+    refused_create, header_call, retried_create = run.calls[1:]
+    assert refused_create[0][:3] == ["gh", "pr", "create"]
+    assert retried_create == refused_create
+    assert header_call[0][:4] == ["gh", "api", "--include", "graphql"]
+    assert stopped_clock.slept == [302.0]
+    assert not [word for argv, _ in run.calls for word in argv if "rate_limit" in word]
+    assert "remaining=0, reset=2027-01-15T08:05:00Z" in caplog.text
+    assert "Confidential body" not in caplog.text
+
+
+def test_a_rate_limit_reset_beyond_the_wait_bound_fails_the_pr_creation_as_before(stopped_clock):
+    from sandbox_executor.github_rate_limit_wait import rate_limit_wait_bound
+
+    run = RecordingRun((1, "", "no pull requests found"), (1, "", GRAPHQL_REFUSAL), _exhausted_graphql_headers())
+
+    with rate_limit_wait_bound(lambda: 60.0):
+        action, number, result = gh_adapter(run=run).open_or_update("feat", "main", "Title", "Body")
+
+    assert (action, number, result.ok, result.returncode) == ("create", None, False, 1)
+    assert GRAPHQL_REFUSAL in result.output
+    assert len(run.calls) == 3
+    assert stopped_clock.slept == []

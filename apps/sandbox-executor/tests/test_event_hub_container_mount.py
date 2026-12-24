@@ -271,6 +271,7 @@ RELAY_FAILURES = {
     "relay-run-fails": {"run": (125, "", "no such image")},
     "never-ready": {"exec": (1, "", "")},
     "old-image-exits": {"exec": (1, "", ""), "inspect": (0, "false\n", "")},
+    "old-image-removed": {"exec": (1, "", ""), "inspect": (1, "", "Error: No such object: relay")},
 }
 
 
@@ -286,8 +287,9 @@ def test_relay_failure_warns_once_and_the_role_runs_without_the_hub(hub_socket, 
         assert hub_socket.verbs()[-1] == "volume rm"
 
 
-def test_old_image_stops_the_readiness_wait_at_once(hub_socket):
-    hub_socket.script.update(RELAY_FAILURES["old-image-exits"])
+@pytest.mark.parametrize("failure", ["old-image-exits", "old-image-removed"])
+def test_old_image_stops_the_readiness_wait_at_once(hub_socket, failure):
+    hub_socket.script.update(RELAY_FAILURES[failure])
     _launch(hub_socket, "darwin")
     assert hub_socket.verbs().count("exec") == 1
 

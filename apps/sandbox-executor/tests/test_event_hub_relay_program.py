@@ -172,7 +172,7 @@ def test_relay_copies_bytes_unchanged_and_honours_half_close(short_dir):
 def _exchange_or_reset(path: str) -> bytes:
     try:
         return _raw_exchange(path, b"GET /health HTTP/1.1\r\n\r\n")
-    except ConnectionResetError:
+    except (ConnectionResetError, BrokenPipeError):
         return b""
 
 

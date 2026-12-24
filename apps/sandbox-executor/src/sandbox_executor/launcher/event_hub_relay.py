@@ -152,6 +152,8 @@ class EventHubRelay:
 
 def _relay_running(container_id: str) -> bool:
     state = _docker(["docker", "inspect", "-f", "{{.State.Running}}", container_id])
+    if state is not None and state.returncode != 0 and "no such" in state.stderr.lower():
+        return False
     return state is None or state.returncode != 0 or state.stdout.strip() != "false"
 
 

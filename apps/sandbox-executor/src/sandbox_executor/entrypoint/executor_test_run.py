@@ -20,6 +20,7 @@ from sandbox_executor.entrypoint.suite_budget import (
     peak_memory_over_budget,
     suite_budget_fields,
 )
+from sandbox_executor.entrypoint.targeted_test_mode import TEST_MODE_TARGETED
 from sandbox_executor.entrypoint.test_failure_classify import (
     BaseSnapshot,
     ShortSummaryRunner,
@@ -45,6 +46,7 @@ from sandbox_executor.entrypoint.test_measurement import (
     run_in_process_group,
     run_test_task,
 )
+from sandbox_executor.entrypoint.test_run_entries import printed_test_runs
 from sandbox_executor.env_resolve import env_value
 from sandbox_executor.model_tiers import start_tier, tier_ladder
 
@@ -176,7 +178,7 @@ def run_impacted_precheck(
             file=sys.stderr,
         )
         return None
-    measurement = replace(measure_from_result(result), seconds=timed.seconds)
+    measurement = replace(measure_from_result(result), mode=TEST_MODE_TARGETED, seconds=timed.seconds)
     print(f"Impacted-test pre-check: {_mode_and_seconds(measurement)}; exit code {measurement.exit_code}")
     return measurement
 
@@ -287,5 +289,5 @@ def measure_executor_tests(
     if stray:
         logged_paths = "; ".join(stray[:_MAX_LOGGED_STRAY_PATHS])
         print(f"Warning: the test run changed {len(stray)} path(s) in the worktree: {logged_paths}")
-    extra = loop_fields(outcome, marked) if outcome is not None else {}
+    extra = {**loop_fields(outcome, marked), **printed_test_runs(outcome.test_runs)} if outcome is not None else {}
     return {**measurement_fields(measurement), **extra, **budget}

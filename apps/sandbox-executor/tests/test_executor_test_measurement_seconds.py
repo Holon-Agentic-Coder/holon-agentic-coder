@@ -185,7 +185,7 @@ def _selection_loop(*reruns: tuple[TestMeasurement, str]) -> TestFailureLoop:
     )
 
 
-def test_loop_outcome_sums_the_seconds_of_the_first_run_and_every_selection_rerun() -> None:
+def test_loop_outcome_keeps_the_first_run_seconds_and_lists_every_selection_rerun() -> None:
     passing = TestMeasurement(1.0, 3, 0, 0, 0, None, "3 passed in 0.1s", seconds=2.5)
     loop = _selection_loop(_failing_run("tests/test_a.py::test_alpha", 4.0), (passing, "3 passed in 0.1s"))
 
@@ -193,8 +193,12 @@ def test_loop_outcome_sums_the_seconds_of_the_first_run_and_every_selection_reru
 
     assert outcome.status == "passed"
     assert outcome.measurement.rate == 1.0
-    assert outcome.measurement.seconds == 16.5
+    assert outcome.measurement.seconds == 10.0
     assert outcome.measurement.mode == "targeted"
+    assert [(entry["source"], entry["test_seconds"]) for entry in outcome.test_runs] == [
+        ("selection_rerun", 4.0),
+        ("selection_rerun", 2.5),
+    ]
 
 
 def test_loop_outcome_without_a_selection_rerun_returns_the_first_measurement() -> None:
@@ -208,12 +212,12 @@ def test_loop_outcome_without_a_selection_rerun_returns_the_first_measurement() 
     assert outcome.measurement is first
 
 
-def test_full_mode_seconds_are_the_precheck_the_first_run_and_every_selection_rerun(monkeypatch) -> None:
+def test_full_mode_seconds_are_the_first_run_only_and_the_precheck_and_reruns_are_entries(monkeypatch) -> None:
     _script_test_run(monkeypatch, "FAILED tests/test_a.py::test_alpha - assert 1 == 2\n1 failed, 2 passed in 1s", 1)
     monkeypatch.setattr(test_measurement, "time", _ScriptedClock(100.0, 110.0))
     passing = TestMeasurement(1.0, 3, 0, 0, 0, None, "3 passed in 0.1s", seconds=2.5)
     loop = _selection_loop(_failing_run("tests/test_a.py::test_alpha", 4.0), (passing, "3 passed in 0.1s"))
-    precheck = TestMeasurement(1.0, 1, 0, 0, 0, None, "1 passed in 1s", seconds=5.0)
+    precheck = TestMeasurement(1.0, 1, 0, 0, 0, None, "1 passed in 1s", mode="targeted", seconds=5.0)
     monkeypatch.setattr(executor_seams, "run_impacted_precheck", lambda *_a, **_kw: precheck)
     monkeypatch.setattr(
         executor_seams, "measure_executor_tests", partial(measure_executor_tests, failure_loop=lambda *_: loop)
@@ -224,18 +228,24 @@ def test_full_mode_seconds_are_the_precheck_the_first_run_and_every_selection_re
     )
 
     assert (fields["test_pass_rate"], fields["test_mode"], fields["test_failure_status"]) == (1.0, "full", "passed")
-    assert fields["test_seconds"] == 5.0 + 10.0 + 4.0 + 2.5
+    assert fields["test_seconds"] == 10.0
+    assert fields["test_runs"] == [
+        {"source": "impacted_precheck", "test_mode": "targeted", "test_seconds": 5.0},
+        {"source": "selection_rerun", "test_mode": "full", "test_seconds": 4.0},
+        {"source": "selection_rerun", "test_mode": "full", "test_seconds": 2.5},
+    ]
 
 
-def test_a_failing_precheck_records_its_own_seconds_and_the_full_mode(monkeypatch) -> None:
-    failing = TestMeasurement(0.0, 0, 1, 0, 1, None, "1 failed in 1s", seconds=5.0)
+def test_a_failing_precheck_records_its_own_seconds_and_the_targeted_mode(monkeypatch) -> None:
+    failing = TestMeasurement(0.0, 0, 1, 0, 1, None, "1 failed in 1s", mode="targeted", seconds=5.0)
     monkeypatch.setattr(executor_seams, "run_impacted_precheck", lambda *_a, **_kw: failing)
 
     fields = executor_seams.measure_executor_tests_with_precheck(
         "/w", CLEAN_REPO, "success", fixer=None, touched_paths=["src/app.py"]
     )
 
-    assert (fields["test_exit_code"], fields["test_mode"], fields["test_seconds"]) == (1, "full", 5.0)
+    assert (fields["test_exit_code"], fields["test_mode"], fields["test_seconds"]) == (1, "targeted", 5.0)
+    assert "test_runs" not in fields
 
 
 @pytest.mark.parametrize(("stdout", "returncode"), [("1 failed in 1s", 1), ("2 passed in 1s", 0)])
@@ -249,7 +259,7 @@ def test_the_impacted_test_precheck_names_its_mode_and_seconds(monkeypatch, caps
         "/w", ["src/app.py"], session=lambda argv, _cwd, _limit: session(argv), timeout=5
     )
 
-    assert (measurement.mode, measurement.seconds, measurement.exit_code) == ("full", 5.25, returncode)
+    assert (measurement.mode, measurement.seconds, measurement.exit_code) == ("targeted", 5.25, returncode)
     assert capsys.readouterr().out.splitlines() == [
-        f"Impacted-test pre-check: test_mode=full; test_seconds=5.250; exit code {returncode}"
+        f"Impacted-test pre-check: test_mode=targeted; test_seconds=5.250; exit code {returncode}"
     ]

@@ -1,11 +1,11 @@
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
 from sandbox_executor.entrypoint.targeted_test_mode import TEST_MODE_TARGETED
 from sandbox_executor.entrypoint.test_failure_classify import Diagnosis, RerunResult
-from sandbox_executor.resolver_result import TEST_RUN_ENTRY_SOURCES
+from sandbox_executor.resolver_result import TEST_RUN_ENTRY_SOURCES, TEST_RUNS_KEY
 
 _SECONDS_DECIMALS = 3
 
@@ -39,6 +39,13 @@ def run_entry_line(entry: Mapping[str, Any]) -> str:
         f"Test run: source {entry['source']}, test_mode={entry['test_mode']},"
         f" test_seconds={entry['test_seconds']:.{_SECONDS_DECIMALS}f}"
     )
+
+
+def printed_test_runs(entries: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    for entry in entries:
+        print(run_entry_line(entry))
+    # why: a step without a secondary process keeps the historical key list of its summary row.
+    return {TEST_RUNS_KEY: [dict(entry) for entry in entries]} if entries else {}
 
 
 class TestRunEntries:

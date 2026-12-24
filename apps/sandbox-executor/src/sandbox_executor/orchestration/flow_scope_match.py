@@ -3,7 +3,7 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable
 
-from sandbox_executor.touch_set import TouchSetEntry, entry_matches, normalise_touch_path
+from sandbox_executor.touch_set import TouchSetEntry, entry_matches, is_literal_entry, normalise_touch_path
 
 HOLDS_EVERY_FILE = "**"
 _GLOB_CHARACTER = re.compile(r"[*?\[]")
@@ -59,8 +59,13 @@ def scope_overlap(own: Iterable[str], other: Iterable[str]) -> list[str]:
     other_entries = tuple(normalise_touch_path(entry) for entry in other)
     matched: set[str] = set()
     for own_entry in map(normalise_touch_path, own):
-        if covering := [entry for entry in other_entries if entries_overlap(own_entry, entry)]:
-            matched.update([own_entry, *covering])
+        for other_entry in other_entries:
+            if not entries_overlap(own_entry, other_entry):
+                continue
+            pair = (own_entry, other_entry)
+            literal_paths = [entry for entry in pair if is_literal_entry(TouchSetEntry(entry))]
+            # why: the files are what an overlap names; two directory or glob entries name only themselves
+            matched.update(literal_paths or pair)
     return sorted(matched)
 
 

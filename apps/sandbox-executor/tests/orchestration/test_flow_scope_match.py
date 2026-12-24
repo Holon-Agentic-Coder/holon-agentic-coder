@@ -53,8 +53,12 @@ def test_entries_that_do_not_overlap(left: str, right: str) -> None:
     assert not entries_overlap(right, left)
 
 
-def test_scope_overlap_names_the_entries_on_both_sides() -> None:
-    assert scope_overlap(["src/pkg/a.py", "docs/x.md"], ["src/pkg/", "tests/t.py"]) == ["src/pkg/", "src/pkg/a.py"]
+def test_scope_overlap_names_the_covered_files() -> None:
+    assert scope_overlap(["src/pkg/a.py", "docs/x.md"], ["src/pkg/", "tests/t.py"]) == ["src/pkg/a.py"]
+
+
+def test_scope_overlap_of_directory_and_glob_entries_names_the_entries() -> None:
+    assert scope_overlap(["src/pkg/*.py"], ["src/", "docs/"]) == ["src/", "src/pkg/*.py"]
 
 
 def test_scope_overlap_of_disjoint_scopes_is_empty() -> None:

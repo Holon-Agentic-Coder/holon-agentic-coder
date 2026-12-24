@@ -158,7 +158,7 @@ def test_a_refused_duplicate_keeps_the_running_record_and_a_third_overlap_is_sti
     third_exit, third_err = _finish(launches.start("third", "pkg/a.py"))
     assert third_exit == 1
     assert "running flow shared" in third_err
-    assert "pkg/, pkg/a.py" in third_err
+    assert "which holds pkg/a.py" in third_err
     assert not launches.record_path("third").exists()
 
     assert _finish(running) == (0, "")

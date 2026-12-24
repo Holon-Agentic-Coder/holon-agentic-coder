@@ -106,10 +106,10 @@ def test_an_admitted_overlap_is_written_despite_the_overlap(tmp_path: Path) -> N
     [
         (("src/a.py",), ("src/a.py",), ["src/a.py"]),
         (("./src/a.py",), ("src/a.py",), ["src/a.py"]),
-        (("src/*.py",), ("src/a.py", "docs/x.md"), ["src/*.py", "src/a.py"]),
-        (("src/a.py",), ("src/**",), ["src/**", "src/a.py"]),
-        (("src/",), ("src/deep/a.py",), ["src/", "src/deep/a.py"]),
-        (("src/pkg",), ("src/pkg/",), ["src/pkg", "src/pkg/"]),
+        (("src/*.py",), ("src/a.py", "docs/x.md"), ["src/a.py"]),
+        (("src/a.py",), ("src/**",), ["src/a.py"]),
+        (("src/",), ("src/deep/a.py",), ["src/deep/a.py"]),
+        (("src/pkg",), ("src/pkg/",), ["src/pkg"]),
         (("src/*.py",), ("src/*.py",), ["src/*.py"]),
         (("src/pkg/*.py",), ("src/",), ["src/", "src/pkg/*.py"]),
         (("src/a.py",), ("src/b.py",), []),
@@ -126,7 +126,7 @@ def test_a_dead_pid_on_this_host_is_ignored_and_swept_by_the_next_claim(tmp_path
     registry = _registry(tmp_path)
     registry.claim(_record("alpha", "src/a.py", pid=_DEAD_PID), refuse_overlap=True)
     assert registry.live_records() == []
-    assert registry.live_scope_entries() == frozenset()
+    assert registry.live_files() == frozenset()
     assert registry.claim(_record("beta", "src/a.py"), refuse_overlap=True) == []
     assert not (tmp_path / f"flow-alpha{RECORD_SUFFIX}").exists()
 
@@ -143,13 +143,13 @@ def test_a_record_from_another_host_stays_live_whatever_its_pid(tmp_path: Path) 
 def test_directory_and_glob_scoped_records_hold_back_the_files_they_cover(tmp_path: Path) -> None:
     registry = _registry(tmp_path)
     registry.claim(_record("alpha", "./src/a.py", "src/*.md", "docs/"), refuse_overlap=True)
-    assert registry.live_scope_entries() == frozenset({"src/a.py", "src/*.md", "docs/"})
+    assert registry.live_files() == frozenset({"src/a.py", "src/*.md", "docs/"})
     (overlap,) = registry.claim(_record("beta", "docs/guide/x.md"), refuse_overlap=True)
     assert isinstance(overlap, RecordOverlap)
-    assert overlap.files == ("docs/", "docs/guide/x.md")
+    assert overlap.files == ("docs/guide/x.md",)
     (glob_overlap,) = registry.claim(_record("gamma", "src/notes.md"), refuse_overlap=True)
     assert isinstance(glob_overlap, RecordOverlap)
-    assert glob_overlap.files == ("src/*.md", "src/notes.md")
+    assert glob_overlap.files == ("src/notes.md",)
 
 
 def test_release_removes_only_the_record_of_the_same_process(tmp_path: Path) -> None:
@@ -213,7 +213,7 @@ def test_a_corrupt_record_of_a_live_pid_blocks_a_fresh_claim_naming_the_file(tmp
     assert blocker == UnreadableRecord(path, _LIVE_PID, _HOST)
     assert f"remove {path} once no flow uses it" in blocker.describe
     assert not (tmp_path / f"flow-beta{RECORD_SUFFIX}").exists()
-    assert registry.live_scope_entries() == frozenset({HOLDS_EVERY_FILE})
+    assert registry.live_files() == frozenset({HOLDS_EVERY_FILE})
     assert path.exists()
 
 
@@ -229,7 +229,7 @@ def test_a_corrupt_record_whose_process_is_undeterminable_blocks_a_fresh_claim(t
 def test_a_corrupt_record_of_a_dead_pid_is_swept_and_blocks_nothing(tmp_path: Path) -> None:
     path = _write_corrupt_record(tmp_path, json.dumps({"slug": "broken", "pid": _DEAD_PID, "host": _HOST}))
     registry = _registry(tmp_path)
-    assert registry.live_scope_entries() == frozenset()
+    assert registry.live_files() == frozenset()
     assert registry.claim(_record("beta", "src/a.py"), refuse_overlap=True) == []
     assert not path.exists()
 
@@ -265,6 +265,6 @@ def test_an_unscoped_record_is_written_and_blocks_no_claim(tmp_path: Path) -> No
     registry = _registry(tmp_path)
     assert registry.claim(_record("alpha"), refuse_overlap=True) == []
     assert [record.slug for record in registry.live_records()] == ["alpha"]
-    assert registry.live_scope_entries() == frozenset()
+    assert registry.live_files() == frozenset()
     assert registry.claim(_record("beta", "src/a.py"), refuse_overlap=True) == []
     assert registry.claim(_record("gamma"), refuse_overlap=True) == []

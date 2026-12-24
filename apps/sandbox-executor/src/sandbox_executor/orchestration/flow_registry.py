@@ -137,7 +137,7 @@ class FlowRegistry:
     def live_records(self) -> list[FlowRecord]:
         return [entry for entry in self._live_entries() if isinstance(entry, FlowRecord)]
 
-    def live_scope_entries(self) -> frozenset[str]:
+    def live_files(self) -> frozenset[str]:
         entries = self._live_entries()
         held = {
             normalise_touch_path(path) for entry in entries if isinstance(entry, FlowRecord) for path in entry.scope

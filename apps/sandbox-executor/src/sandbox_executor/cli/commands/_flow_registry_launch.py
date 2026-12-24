@@ -130,7 +130,7 @@ def open_pr_and_recorded_files(
     # why: an unreadable GitHub keeps its refusal; joining the records would turn it into a blind launch
     if open_pr_files is None:
         return None
-    return open_pr_files | registry.live_scope_entries()
+    return open_pr_files | registry.live_files()
 
 
 def seams_reading_flow_registry(seams: OrchestratorSeams | None, registry_dir: Path) -> OrchestratorSeams:

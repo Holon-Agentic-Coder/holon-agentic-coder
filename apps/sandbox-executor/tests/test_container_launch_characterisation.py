@@ -122,7 +122,8 @@ def _executing(command: str) -> str:
 
 
 _PLANNER_CLAUDE_ARGV = (
-    "docker run --env-file <ENV_FILE> --rm -i --memory=3584m --cpus=2 --pids-limit=4096 -e DOCKER_CLI_HINTS=false -e "
+    "docker run --env-file <ENV_FILE> --pull=never --rm -i --memory=3584m --cpus=2 --pids-limit=4096 "
+    "-e DOCKER_CLI_HINTS=false -e "
     "PYTEST_XDIST_AUTO_NUM_WORKERS=3 -e UV_FROZEN=1 -e UV_PROJECT_ENVIRONMENT=/home/holon/.cache/holon-venv "
     "--add-host host.docker.internal:host-gateway "
     "-v /work/flow-x:/home/holon/.holon-sandbox/workspace --cap-drop=ALL --security-opt=no-new-privileges --add-host "
@@ -131,7 +132,8 @@ _PLANNER_CLAUDE_ARGV = (
 )
 
 _EXECUTOR_RESULT_FILE_ARGV = (
-    "docker run --env-file <ENV_FILE> --rm -i --memory=3584m --cpus=2 --pids-limit=4096 -e DOCKER_CLI_HINTS=false -e "
+    "docker run --env-file <ENV_FILE> --pull=never --rm -i --memory=3584m --cpus=2 --pids-limit=4096 "
+    "-e DOCKER_CLI_HINTS=false -e "
     "PYTEST_XDIST_AUTO_NUM_WORKERS=3 -e UV_FROZEN=1 -e UV_PROJECT_ENVIRONMENT=/home/holon/.cache/holon-venv "
     "--add-host host.docker.internal:host-gateway "
     "-v <TMP>/result.json:/tmp/review_result.json -v /work/flow-x:/home/holon/.holon-sandbox/workspace --cap-drop=ALL "
@@ -141,7 +143,8 @@ _EXECUTOR_RESULT_FILE_ARGV = (
 )
 
 _INTENT_CREATOR_ARGV = (
-    "docker run --env-file <ENV_FILE> --rm -i --memory=3584m --cpus=2 --pids-limit=4096 -e DOCKER_CLI_HINTS=false -e "
+    "docker run --env-file <ENV_FILE> --pull=never --rm -i --memory=3584m --cpus=2 --pids-limit=4096 "
+    "-e DOCKER_CLI_HINTS=false -e "
     "PYTEST_XDIST_AUTO_NUM_WORKERS=3 -e UV_FROZEN=1 -e UV_PROJECT_ENVIRONMENT=/home/holon/.cache/holon-venv "
     "--add-host host.docker.internal:host-gateway "
     "-v <TMP>/intent.json:/tmp/intent.json:ro -v /work/flow-x:/home/holon/.holon-sandbox/workspace --cap-drop=ALL "
@@ -150,7 +153,8 @@ _INTENT_CREATOR_ARGV = (
 )
 
 _PI_LOCAL_LLM_ARGV = (
-    "docker run --env-file <ENV_FILE> --rm -i --memory=3584m --cpus=2 --pids-limit=4096 -e DOCKER_CLI_HINTS=false -e "
+    "docker run --env-file <ENV_FILE> --pull=never --rm -i --memory=3584m --cpus=2 --pids-limit=4096 "
+    "-e DOCKER_CLI_HINTS=false -e "
     "PYTEST_XDIST_AUTO_NUM_WORKERS=3 -e UV_FROZEN=1 -e UV_PROJECT_ENVIRONMENT=/home/holon/.cache/holon-venv "
     "--add-host host.docker.internal:host-gateway "
     "-v <TMP>/home/.holon/tmp/holon-pi-agent-<ID>:/home/holon/.holon-pi-agent:rw -e "
@@ -161,7 +165,8 @@ _PI_LOCAL_LLM_ARGV = (
 )
 
 _TOKEN_REDUCE_ATTACH_ARGV = (
-    "docker run --env-file <ENV_FILE> --rm -i --memory=3584m --cpus=2 --pids-limit=4096 -e DOCKER_CLI_HINTS=false -e "
+    "docker run --env-file <ENV_FILE> --pull=never --rm -i --memory=3584m --cpus=2 --pids-limit=4096 "
+    "-e DOCKER_CLI_HINTS=false -e "
     "PYTEST_XDIST_AUTO_NUM_WORKERS=3 -e UV_FROZEN=1 -e UV_PROJECT_ENVIRONMENT=/home/holon/.cache/holon-venv "
     "--add-host host.docker.internal:host-gateway "
     "-v <TMP>/home/.holon/certs/ca.crt:/usr/local/share/ca-certificates/ca.crt:ro -e "

@@ -46,6 +46,7 @@ def _seed_volume(volume: str, image: str) -> None:
             [
                 "docker",
                 "run",
+                "--pull=never",
                 "--rm",
                 "--network",
                 "none",
@@ -101,6 +102,7 @@ def remote_show_file(
         [
             "docker",
             "run",
+            "--pull=never",
             "--rm",
             "--network",
             "none",

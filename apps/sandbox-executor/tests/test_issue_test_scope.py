@@ -392,6 +392,25 @@ def test_two_named_modules_are_capped_independently(tmp_path: Path) -> None:
     ]
 
 
+@pytest.mark.parametrize(
+    ("named_path", "module", "named_after_the_module"),
+    [
+        pytest.param("project/src/pkg/_hidden.py", "pkg._hidden", "project/tests/test_hidden.py", id="private-module"),
+        pytest.param(_PACKAGE_INIT, "pkg", "project/tests/test_pkg.py", id="package"),
+    ],
+)
+def test_a_test_named_after_a_private_module_or_a_package_ranks_before_an_earlier_path(
+    tmp_path: Path, named_path: str, module: str, named_after_the_module: str
+) -> None:
+    earlier_path = "project/tests/test_a_first_by_path.py"
+    files = {named_path: "VALUE = 1\n", **dict.fromkeys([earlier_path, named_after_the_module], f"import {module}\n")}
+    reason = f"tracked test file that imports {module}"
+    assert _scoped(tmp_path, [named_path], files=files) == [
+        InferredFile(named_after_the_module, reason),
+        InferredFile(earlier_path, reason),
+    ]
+
+
 _TEST_CHANGE_BANS = [
     "no test files change",
     "no tests change",

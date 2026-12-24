@@ -11,6 +11,8 @@ from sandbox_executor.intent_scope_graph import module_name, parse_python_trees
 
 _PACKAGE_INIT_NAME = "__init__.py"
 _STAR_NAME = "*"
+# why: an except handler and a match case are no statements and hold statements; an expression holds none
+_STATEMENT_HOLDERS = (ast.stmt, ast.excepthandler, ast.match_case)
 
 _ImportedName = tuple[str, str]
 _ReExports = Mapping[_ImportedName, Collection[_ImportedName]]
@@ -38,12 +40,17 @@ def _from_imported_aliases(nodes: Iterable[ast.AST], importer: str) -> Iterator[
                 yield base, alias
 
 
-def _module_level_nodes(parent: ast.AST) -> Iterator[ast.AST]:
-    for node in ast.iter_child_nodes(parent):
-        yield node
+def _module_level_nodes(tree: ast.Module) -> Iterator[ast.AST]:
+    # why: a package init can nest deeper than the recursion limit, so the blocks are walked with a stack
+    blocks_to_walk: list[ast.AST] = [tree]
+    while blocks_to_walk:
+        block = blocks_to_walk.pop()
+        yield block
         # why: a name imported inside a function or class body is not a name of the package
-        if not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
-            yield from _module_level_nodes(node)
+        if not isinstance(block, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+            blocks_to_walk.extend(
+                child for child in ast.iter_child_nodes(block) if isinstance(child, _STATEMENT_HOLDERS)
+            )
 
 
 def _re_exports_of_packages(init_trees: Mapping[str, ast.Module]) -> dict[_ImportedName, set[_ImportedName]]:

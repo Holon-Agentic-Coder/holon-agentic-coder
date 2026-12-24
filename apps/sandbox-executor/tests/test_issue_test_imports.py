@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sys
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -16,6 +17,11 @@ _SOURCES = {_COVERED: "def thing(): ...\n", _OTHER: "def unrelated(): ...\n"}
 _RE_EXPORT = "from .covered import thing\n"
 _IMPORT_FROM_PACKAGE = "from pkg import thing\n"
 _ONLY_THE_PACKAGE = ReachedModules(directly=frozenset({"pkg"}), indirectly=frozenset())
+_NESTING_PAST_THE_RECURSION_LIMIT = sys.getrecursionlimit() + 100
+_DEEP_EXPRESSION = " + ".join(["1"] * _NESTING_PAST_THE_RECURSION_LIMIT)
+_DEEP_ELIF_CHAIN = "if FLAG == 0:\n    pass\n" + "".join(
+    f"elif FLAG == {number}:\n    pass\n" for number in range(1, _NESTING_PAST_THE_RECURSION_LIMIT)
+)
 
 
 def _reached(worktree: Path, files: Mapping[str, str], test_file: str = _TEST) -> ReachedModules:
@@ -53,6 +59,20 @@ def test_each_direct_import_form_reaches_the_module_directly_and_nothing_indirec
         pytest.param(f"import sys\n\nif sys.platform:\n    {_RE_EXPORT}", _IMPORT_FROM_PACKAGE, id="if-block"),
         pytest.param(
             f"try:\n    {_RE_EXPORT}except ImportError:\n    thing = None\n", _IMPORT_FROM_PACKAGE, id="try-block"
+        ),
+        pytest.param(
+            f"try:\n    import speedups\nexcept ImportError:\n    {_RE_EXPORT}",
+            _IMPORT_FROM_PACKAGE,
+            id="except-handler",
+        ),
+        pytest.param(
+            f"import sys\n\nmatch sys.platform:\n    case _:\n        {_RE_EXPORT}",
+            _IMPORT_FROM_PACKAGE,
+            id="match-case",
+        ),
+        pytest.param(f"{_RE_EXPORT}TOTAL = {_DEEP_EXPRESSION}\n", _IMPORT_FROM_PACKAGE, id="beside-a-deep-expression"),
+        pytest.param(
+            f"FLAG = 0\n{_DEEP_ELIF_CHAIN}else:\n    {_RE_EXPORT}", _IMPORT_FROM_PACKAGE, id="end-of-a-deep-elif-chain"
         ),
         pytest.param(
             "from .other import unrelated\nfrom .covered import first, thing, last\n",

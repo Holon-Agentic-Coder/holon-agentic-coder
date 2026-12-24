@@ -23,8 +23,16 @@ MAX_LOGGED_CALLS = 60
 _OUTPUT_FORMAT_FLAG = "--output-format"
 _VERBOSE_FLAG = "--verbose"
 _SEPARATORS = frozenset({";", "&", "&&", "|", "||", "(", ")"})
-_SUBCOMMAND_RUNNERS = frozenset({"task", "make", "npm", "cargo", "go"})
-_RUNNER_VALUE_FLAGS = frozenset({"-C", "--directory", "-d", "--dir", "-f", "--file", "-t", "--taskfile", "--prefix"})
+_RUNNER_VALUE_FLAGS = {
+    "task": frozenset({"-d", "--dir", "-t", "--taskfile", "-C", "--concurrency"}),
+    "make": frozenset({"-C", "--directory", "-f", "--file", "--makefile", "-I", "--include-dir", "-o", "--old-file"})
+    | frozenset({"-W", "--what-if", "--assume-new", "--assume-old"}),
+    "npm": frozenset({"--prefix", "-w", "--workspace"}),
+    "cargo": frozenset({"-C", "--config", "-Z"}),
+    "go": frozenset({"-C"}),
+}
+# why: make -j and -l take a count only when one follows, so make -j test still runs the test target.
+_NUMERIC_VALUE_FLAGS = frozenset({"-j", "--jobs", "-l", "--load-average", "--max-load"})
 _PROGRAM_RUNNERS = frozenset({"pytest", "jest", "vitest"})
 _NON_RUN_FLAGS = frozenset(
     {"-h", "--help", "-V", "--version", "--co", "--collect-only", "--fixtures", "--markers", "--setup-plan"}
@@ -46,6 +54,7 @@ _UV_VALUE_FLAGS = frozenset(
 )
 _ASSIGNMENT_RE = re.compile(r"^[A-Za-z_]\w*=")
 _SHELLS = frozenset({"sh", "bash", "zsh"})
+_SHELL_VALUE_FLAGS = frozenset({"-o", "+o", "-O", "+O", "--rcfile", "--init-file"})
 _COMMAND_KINDS = frozenset({"test_run", "shell"})
 _NPX_VALUE_FLAGS = frozenset({"-p", "--package"})
 _NPX_CALL_FLAGS = frozenset({"-c", "--call"})
@@ -164,10 +173,18 @@ def _runner_args(tokens: list[str]) -> list[str] | None:
         return next((args for segment in _segments(script) if (args := _runner_args(segment)) is not None), None)
     if tokens and Path(tokens[0]).name in _PROGRAM_RUNNERS:
         return tokens[1:]
-    if tokens and Path(tokens[0]).name in _SUBCOMMAND_RUNNERS:
-        at = _options_end(tokens, 1, _RUNNER_VALUE_FLAGS)
+    if tokens and (value_flags := _RUNNER_VALUE_FLAGS.get(Path(tokens[0]).name)) is not None:
+        at = _runner_options_end(tokens, value_flags)
         return tokens[at + 1 :] if tokens[at : at + 1] == ["test"] else None
     return None
+
+
+def _runner_options_end(tokens: list[str], value_flags: frozenset[str]) -> int:
+    at = 1
+    while at < len(tokens) and tokens[at].startswith("-"):
+        numeric = tokens[at] in _NUMERIC_VALUE_FLAGS and "".join(tokens[at + 1 : at + 2]).isdigit()
+        at += 2 if tokens[at] in value_flags or numeric else 1
+    return min(at, len(tokens))
 
 
 def _inline_script(tokens: list[str]) -> str | None:
@@ -179,11 +196,15 @@ def _inline_script(tokens: list[str]) -> str | None:
 
 # why: short flags cluster, so bash -lc and sh -ec carry the inline-script flag too.
 def _shell_script(tokens: list[str]) -> str | None:
-    for at, token in enumerate(tokens[1:], start=1):
-        if not token.startswith("-") or token.startswith("--"):
-            return None
-        if "c" in token[1:]:
+    at = 1
+    while at < len(tokens) and tokens[at].startswith(("-", "+")) and tokens[at] not in {"-", "--"}:
+        token = tokens[at]
+        if token in _SHELL_VALUE_FLAGS:
+            at += 2
+            continue
+        if token.startswith("-") and not token.startswith("--") and "c" in token[1:]:
             return next(iter(tokens[at + 1 :]), None)
+        at += 1
     return None
 
 

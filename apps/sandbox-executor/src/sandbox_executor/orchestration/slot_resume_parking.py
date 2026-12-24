@@ -23,7 +23,7 @@ from sandbox_executor.orchestration.slot_status import WaitingEntry
 from sandbox_executor.orchestration.work_queue import RESUME_PICK_CLASS, WorkEntry
 
 REASON_RESUME_PARKED = "resume parked"
-HOLD_FINGERPRINT_FORM = "content-v2:"
+HOLD_FINGERPRINT_FORM = "content-v3:"
 RESUME_FROM_COMPLETED_STAGE = "review"
 _STATE_PREFIX = "state-"
 _CHECKPOINT_PREFIX = "checkpoint-"

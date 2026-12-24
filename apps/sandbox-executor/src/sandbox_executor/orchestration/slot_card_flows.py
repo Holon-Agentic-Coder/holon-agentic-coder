@@ -28,6 +28,10 @@ _SLUG_DIGEST_LENGTH = 8
 _HEADS_PREFIX = "refs/heads/"
 _REMOTES_PREFIX = "refs/remotes/"
 _LIST_FLOW_REFS = ["for-each-ref", "--format=%(refname)", "refs/heads", "refs/remotes"]
+_CODE_FENCE = re.compile(r"\s*(```|~~~)")
+_HEADING = re.compile(r"(#{1,6})\s+(.*)")
+_CHECKBOX = re.compile(r"^(\s*(?:[-*+]|[0-9]+[.)])\s+)\[[ xX]\]")
+_PULL_REQUEST_HEADING = "pull request"
 
 
 def card_flow_slug(slot_id: str, entry_id: str) -> str:
@@ -214,11 +218,29 @@ def _content_digest(path: str) -> str | None:
         return None
 
 
+def launch_input_body(card_body: object) -> object:
+    if not isinstance(card_body, str):
+        return card_body
+    kept: list[str] = []
+    in_code_fence = False
+    pull_request_level = 0
+    for line in card_body.splitlines():
+        heading = None if in_code_fence else _HEADING.fullmatch(line)
+        if heading is not None and (not pull_request_level or len(heading[1]) <= pull_request_level):
+            starts_pull_request = heading[2].lower().startswith(_PULL_REQUEST_HEADING)
+            pull_request_level = len(heading[1]) if starts_pull_request else 0
+        if _CODE_FENCE.match(line):
+            in_code_fence = not in_code_fence
+        if line.strip() and not pull_request_level:
+            kept.append(line if in_code_fence else _CHECKBOX.sub(r"\1[ ]", line, count=1))
+    return "\n".join(kept)
+
+
 def content_fingerprint(entry: WorkEntry, card_body: object, file_paths: Iterable[str]) -> str:
     payload = {
         "entry_id": entry.entry_id,
         "files": list(entry.files),
-        "body": card_body,
+        "body": launch_input_body(card_body),
         "contents": [_content_digest(path) for path in file_paths],
     }
     encoded = json.dumps(payload, sort_keys=True, default=str).encode("utf-8")

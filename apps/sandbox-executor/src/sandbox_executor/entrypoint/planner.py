@@ -74,10 +74,10 @@ from sandbox_executor.entrypoint.planner_run import (
 )
 from sandbox_executor.git import GitRepository
 from sandbox_executor.ledger import _sanitize_string
-from sandbox_executor.ledger.plan_revisions import next_plan_revision
 from sandbox_executor.plan_attempt import clear_failure_detail
 from sandbox_executor.plan_ev_sync import check_plan_ev
 from sandbox_executor.plan_paths import is_child_plan_branch, plan_file_rel, split_plan_branch
+from sandbox_executor.plan_revisions import next_plan_revision
 from sandbox_executor.redaction import redact_agent_secrets
 from sandbox_executor.ref_names import from_branch_ref, to_branch_ref
 from sandbox_executor.turns import run_turn

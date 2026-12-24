@@ -9,8 +9,8 @@ from sandbox_executor.flow.dispatch import _stage_failure
 from sandbox_executor.flow.git_refs import _append_ledger_row, _git_show_text, _resolve_branch_ref
 from sandbox_executor.ledger import read_merged_rows_at_ref
 from sandbox_executor.ledger.order import utc_now_z
-from sandbox_executor.ledger.plan_revisions import next_plan_revision
 from sandbox_executor.plan_paths import is_row_of_plan, recorded_plan_file
+from sandbox_executor.plan_revisions import next_plan_revision
 
 
 def _format_entropy(value: Any) -> str:

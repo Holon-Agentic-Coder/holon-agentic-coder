@@ -1,8 +1,6 @@
 from __future__ import annotations
 
-import json
 import logging
-import shutil
 import subprocess
 import sys
 import threading
@@ -11,6 +9,7 @@ from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
 from typing import Any
 
+from sandbox_executor.cli.commands._flow_pr_state import pr_merge_or_queued_state
 from sandbox_executor.flow import FlowStage
 from sandbox_executor.flow.github.ci_reverify import approved_head_of
 from sandbox_executor.flow.process_reaper import reap_flow_run
@@ -24,7 +23,6 @@ from sandbox_executor.flow.review.approval_coverage import (
 logger = logging.getLogger(__name__)
 
 _GIT_TIMEOUT_SECONDS = 15
-_GH_TIMEOUT_SECONDS = 15
 _JOIN_TIMEOUT_SECONDS = 5.0
 _COVERED_METHODS = frozenset({SAME_HEAD, SAME_FINGERPRINT, BOOKKEEPING})
 _STOP_STATES = frozenset({"merged", "queued"})
@@ -178,44 +176,6 @@ def choose_resume_stage(
     )
     _emit_guard_notice(context, reason)
     return FlowStage.CALIBRATE.value, reason
-
-
-def _parse_pr_state(payload: Any) -> str | None:
-    if not isinstance(payload, dict):
-        return None
-    if str(payload.get("state") or "").upper() == "MERGED":
-        return "merged"
-    queue_entry = payload.get("mergeQueueEntry")
-    if isinstance(queue_entry, dict) and bool(queue_entry):
-        return "queued"
-    return None
-
-
-def pr_merge_or_queued_state(
-    repo_dir: str,
-    branch: str,
-    *,
-    gh_runner: Callable[..., Any] | None = None,
-) -> str | None:
-    if gh_runner is None and shutil.which("gh") is None:
-        return None
-    runner = gh_runner or subprocess.run
-    try:
-        proc = runner(
-            ["gh", "pr", "view", branch, "--json", "state,mergeQueueEntry"],
-            cwd=repo_dir,
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=_GH_TIMEOUT_SECONDS,
-        )
-        if getattr(proc, "returncode", 1) != 0:
-            return None
-        payload = json.loads(str(getattr(proc, "stdout", "") or ""))
-    except (OSError, subprocess.SubprocessError, json.JSONDecodeError, ValueError, TypeError) as exc:
-        logger.debug("PR merge/queue lookup failed for %s (%s): %s", branch, type(exc).__name__, exc)
-        return None
-    return _parse_pr_state(payload)
 
 
 def _safe_pr_state(state_reader: Callable[[str, str], str | None], repo_dir: str, branch: str) -> str | None:

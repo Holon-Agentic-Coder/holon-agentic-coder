@@ -43,6 +43,13 @@ def _test_run(command: str) -> dict[str, Any]:
         "uv run pytest -c config/pytest.ini --rootdir src/app",
         "timeout -s KILL 600 uv run pytest",
         "uv run --with pytest-xdist pytest -n auto",
+        "uv run pytest --deselect tests/a.py::t",
+        "uv run pytest --deselect=tests/a.py::t",
+        'uv run pytest -k "not stress"',
+        'uv run pytest -k "not stress and not slow"',
+        "uv run pytest -k'not stress'",
+        "uv run pytest --lf",
+        "uv run pytest --last-failed",
     ],
 )
 def test_a_recorded_full_suite_command_is_named_and_refused(command: str) -> None:
@@ -56,6 +63,7 @@ def test_targeted_test_commands_and_other_calls_are_not_refused() -> None:
         _test_run(TARGETED_TEST),
         _test_run("pytest tests/x.py::test_y"),
         _test_run("uv run pytest -k reviewer apps/sandbox-executor/tests"),
+        _test_run('uv run pytest -k "not stress and reviewer"'),
         _test_run("timeout -s KILL 60 uv run --with pytest-xdist pytest tests/test_app.py > /tmp/log"),
         {"kind": "read", "command": "", "files": ["src/app.py"]},
         {"kind": "shell", "command": "git log"},

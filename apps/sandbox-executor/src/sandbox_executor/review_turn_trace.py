@@ -28,11 +28,13 @@ _PROGRAM_RUNNERS = frozenset({"pytest", "jest", "vitest"})
 _NON_RUN_FLAGS = frozenset(
     {"-h", "--help", "-V", "--version", "--co", "--collect-only", "--fixtures", "--markers", "--setup-plan"}
 )
-_NARROWING_FLAGS = frozenset({"-k", "--filter", "--deselect", "--lf", "--last-failed"})
+_NARROWING_FLAGS = frozenset({"--filter"})
+_KEYWORD_FLAG = "-k"
 _VALUE_FLAGS = frozenset(
-    {"-m", "-c", "-p", "-o", "-n", "--cov", "--rootdir", "--dist"}
+    {"-m", "-c", "-p", "-o", "-n", "--cov", "--rootdir", "--dist", "--deselect"}
     | {"--junitxml", "--basetemp", "--ignore", "--confcutdir"}
 )
+_AND_RE = re.compile(r"\band\b")
 _REDIRECT_RE = re.compile(r"^[&]?[<>]+[&]?$")
 _TEST_FILE_SUFFIXES = (".py", ".ts", ".tsx", ".js", ".jsx")
 _TIMEOUT_VALUE_FLAGS = frozenset({"-s", "--signal", "-k", "--kill-after"})
@@ -176,14 +178,18 @@ def _options_end(tokens: list[str], start: int, value_flags: frozenset[str]) -> 
     return min(at, len(tokens))
 
 
-# why: only a test file, a node id or a selection flag narrows; a marker exclusion or a directory still runs a suite.
+# why: only a test file, a node id or a selection flag narrows; an exclusion or a directory still runs a suite.
 def _unnarrowed(args: list[str]) -> bool:
     operands = iter(args)
     for arg in operands:
         flag = arg.split("=", 1)[0]
         if flag in _NON_RUN_FLAGS or flag in _NARROWING_FLAGS:
             return False
-        if _REDIRECT_RE.match(arg) or arg in _VALUE_FLAGS:
+        if arg.startswith(_KEYWORD_FLAG):
+            expression = arg[len(_KEYWORD_FLAG) :].removeprefix("=") or next(operands, "")
+            if not all(term.strip().startswith("not ") for term in _AND_RE.split(expression)):
+                return False
+        elif _REDIRECT_RE.match(arg) or arg in _VALUE_FLAGS:
             next(operands, None)
         elif not arg.startswith("-") and ("::" in arg or arg.endswith(_TEST_FILE_SUFFIXES)):
             return False

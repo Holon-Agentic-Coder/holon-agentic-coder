@@ -19,7 +19,9 @@ BASELINE_CYCLE_EDGE_COUNTS: dict[tuple[str, str], int] = {
     ("entrypoint", "review_ensemble"): 1,
     ("entrypoint", "review_report"): 1,
     ("entrypoint", "review_target"): 1,
-    ("flow", "entrypoint"): 15,
+    # why: partial_salvage imports is_untracked_failure_mode_leftover from the failure_mode_leftovers leaf instead of
+    # why: the execution_workspace re-export, so the same entrypoint dependency spans one extra import site.
+    ("flow", "entrypoint"): 16,
     ("flow", "flow_guard"): 4,
     ("flow", "review_ensemble"): 14,
     ("flow", "review_finding_outcomes"): 2,

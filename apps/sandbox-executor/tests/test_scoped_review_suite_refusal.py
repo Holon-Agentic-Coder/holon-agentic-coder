@@ -62,6 +62,15 @@ def _test_run(command: str) -> dict[str, Any]:
         "echo | xargs pytest",
         "stdbuf -o L uv run pytest",
         "uv run pytest -m 'not slow'",
+        "uv --directory apps/x run pytest",
+        "uv --project apps/x run --frozen task test",
+        "make -C apps/x test",
+        "task -d apps/x test",
+        "bash -lc 'uv run task test'",
+        "sh -ec 'pytest'",
+        "uvx pytest",
+        "uvx --from pytest pytest -q",
+        "uv tool run pytest",
     ],
 )
 def test_a_recorded_full_suite_command_is_named_and_refused(command: str) -> None:
@@ -98,6 +107,9 @@ def test_targeted_test_commands_and_other_calls_are_not_refused() -> None:
         "uv run pytest --co",
         "echo 'pytest; done'",
         "cat Makefile | grep 'make test'",
+        "make -C apps/x lint",
+        "bash --norc script.sh",
+        "uv --directory apps/x sync",
     ],
 )
 def test_a_command_that_names_a_runner_without_running_the_whole_suite_is_not_refused(command: str) -> None:

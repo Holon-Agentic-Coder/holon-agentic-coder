@@ -23,7 +23,8 @@ MAX_LOGGED_CALLS = 60
 _OUTPUT_FORMAT_FLAG = "--output-format"
 _VERBOSE_FLAG = "--verbose"
 _SEPARATORS = frozenset({";", "&", "&&", "|", "||", "(", ")"})
-_SUBCOMMAND_RUNNERS = frozenset((program, "test") for program in ("task", "make", "npm", "cargo", "go"))
+_SUBCOMMAND_RUNNERS = frozenset({"task", "make", "npm", "cargo", "go"})
+_RUNNER_VALUE_FLAGS = frozenset({"-C", "--directory", "-d", "--dir", "-f", "--file", "-t", "--taskfile", "--prefix"})
 _PROGRAM_RUNNERS = frozenset({"pytest", "jest", "vitest"})
 _NON_RUN_FLAGS = frozenset(
     {"-h", "--help", "-V", "--version", "--co", "--collect-only", "--fixtures", "--markers", "--setup-plan"}
@@ -41,6 +42,7 @@ _TIMEOUT_VALUE_FLAGS = frozenset({"-s", "--signal", "-k", "--kill-after"})
 _UV_VALUE_FLAGS = frozenset(
     {"--with", "--with-requirements", "--with-editable", "-p", "--python", "--package", "--project", "--directory"}
     | {"--env-file", "--extra", "--group", "--index", "--default-index", "--index-url", "--extra-index-url"}
+    | {"--from", "--cache-dir", "--config-file", "--color"}
 )
 _ASSIGNMENT_RE = re.compile(r"^[A-Za-z_]\w*=")
 _SHELLS = frozenset({"sh", "bash", "zsh"})
@@ -162,16 +164,27 @@ def _runner_args(tokens: list[str]) -> list[str] | None:
         return next((args for segment in _segments(script) if (args := _runner_args(segment)) is not None), None)
     if tokens and Path(tokens[0]).name in _PROGRAM_RUNNERS:
         return tokens[1:]
-    if len(tokens) >= 2 and (Path(tokens[0]).name, tokens[1]) in _SUBCOMMAND_RUNNERS:
-        return tokens[2:]
+    if tokens and Path(tokens[0]).name in _SUBCOMMAND_RUNNERS:
+        at = _options_end(tokens, 1, _RUNNER_VALUE_FLAGS)
+        return tokens[at + 1 :] if tokens[at : at + 1] == ["test"] else None
     return None
 
 
 def _inline_script(tokens: list[str]) -> str | None:
     head = Path(tokens[0]).name if tokens else ""
-    if len(tokens) >= 3 and head in _SHELLS and tokens[1] == "-c":
-        return tokens[2]
+    if head in _SHELLS:
+        return _shell_script(tokens)
     return _npx_script(tokens) if head == "npx" else None
+
+
+# why: short flags cluster, so bash -lc and sh -ec carry the inline-script flag too.
+def _shell_script(tokens: list[str]) -> str | None:
+    for at, token in enumerate(tokens[1:], start=1):
+        if not token.startswith("-") or token.startswith("--"):
+            return None
+        if "c" in token[1:]:
+            return next(iter(tokens[at + 1 :]), None)
+    return None
 
 
 def _npx_script(tokens: list[str]) -> str | None:
@@ -202,9 +215,20 @@ def _wrapper_length(tokens: list[str]) -> int:
     if head == "timeout":
         # why: the duration follows timeout's own options, so it is one past their end.
         return min(_options_end(tokens, 1, _TIMEOUT_VALUE_FLAGS) + 1, len(tokens))
-    if head == "uv" and tokens[1:2] == ["run"]:
-        return _options_end(tokens, 2, _UV_VALUE_FLAGS)
+    if head in {"uv", "uvx"}:
+        return _uv_run_length(tokens)
     return 2 if head.startswith("python") and tokens[1:2] == ["-m"] else 0
+
+
+# why: uv global options (uv --directory x run) may precede run, and uv tool run is uvx spelled out.
+def _uv_run_length(tokens: list[str]) -> int:
+    at = _options_end(tokens, 1, _UV_VALUE_FLAGS)
+    if Path(tokens[0]).name == "uvx":
+        return at
+    for subcommand in (["run"], ["tool", "run"]):
+        if tokens[at : at + len(subcommand)] == subcommand:
+            return _options_end(tokens, at + len(subcommand), _UV_VALUE_FLAGS)
+    return 0
 
 
 def _options_end(tokens: list[str], start: int, value_flags: frozenset[str]) -> int:

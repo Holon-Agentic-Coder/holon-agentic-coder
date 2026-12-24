@@ -45,10 +45,9 @@ class FakeDaemon:
     store: EventHubStore = field(default_factory=EventHubStore)
     control_calls: list[str] = field(default_factory=list)
 
-    def health(self) -> dict[str, Any]:
-        return self.store.health_summary()
-
     def __getattr__(self, name: str) -> Any:
+        if name == "health":
+            return self.store.health_summary
         if name in ("watch", "unwatch", "refresh", "update_board", "stop"):
             return lambda *args, **kwargs: self.control_calls.append(name) or {}
         raise AttributeError(name)
@@ -61,8 +60,11 @@ class RelayedHub:
     daemon: FakeDaemon
 
 
-def _short_dir() -> Path:
-    return Path(tempfile.mkdtemp(prefix="ehr-", dir="/tmp"))
+@pytest.fixture
+def short_dir() -> Iterator[Path]:
+    root = Path(tempfile.mkdtemp(prefix="ehr-", dir="/tmp"))
+    yield root
+    shutil.rmtree(root, ignore_errors=True)
 
 
 def _start_relay(listen: str, upstream: str) -> None:
@@ -81,9 +83,8 @@ def _seeded_daemon() -> FakeDaemon:
 
 
 @pytest.fixture
-def relayed_hub() -> Iterator[RelayedHub]:
-    root = _short_dir()
-    upstream, listen = str(root / "up.sock"), str(root / "relay.sock")
+def relayed_hub(short_dir: Path) -> Iterator[RelayedHub]:
+    upstream, listen = str(short_dir / "up.sock"), str(short_dir / "relay.sock")
     daemon = _seeded_daemon()
     server = UnixHubServer(upstream, daemon, read_only=True)
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -92,7 +93,6 @@ def relayed_hub() -> Iterator[RelayedHub]:
     daemon.store.mark_closed()
     server.shutdown()
     server.server_close()
-    shutil.rmtree(root, ignore_errors=True)
 
 
 def _raw_exchange(path: str, payload: bytes) -> bytes:
@@ -158,16 +158,14 @@ def _echo_upstream(path: str) -> socket.socket:
     return server
 
 
-def test_relay_copies_bytes_unchanged_and_honours_half_close():
-    root = _short_dir()
-    upstream = _echo_upstream(str(root / "up.sock"))
-    _start_relay(str(root / "relay.sock"), str(root / "up.sock"))
+def test_relay_copies_bytes_unchanged_and_honours_half_close(short_dir):
+    upstream = _echo_upstream(str(short_dir / "up.sock"))
+    _start_relay(str(short_dir / "relay.sock"), str(short_dir / "up.sock"))
     payload = bytes(range(256)) * 600
     try:
-        assert _raw_exchange(str(root / "relay.sock"), payload) == payload
+        assert _raw_exchange(str(short_dir / "relay.sock"), payload) == payload
     finally:
         upstream.close()
-        shutil.rmtree(root, ignore_errors=True)
 
 
 def _exchange_or_reset(path: str) -> bytes:
@@ -177,16 +175,12 @@ def _exchange_or_reset(path: str) -> bytes:
         return b""
 
 
-def test_refused_upstream_closes_only_that_client():
-    root = _short_dir()
-    listen = str(root / "relay.sock")
-    _start_relay(listen, str(root / "missing.sock"))
-    try:
-        assert _exchange_or_reset(listen) == b""
-        assert _exchange_or_reset(listen) == b""
-        assert stat.S_IMODE(os.stat(listen).st_mode) == relay.LISTEN_MODE == 0o600
-    finally:
-        shutil.rmtree(root, ignore_errors=True)
+def test_refused_upstream_closes_only_that_client(short_dir):
+    listen = str(short_dir / "relay.sock")
+    _start_relay(listen, str(short_dir / "missing.sock"))
+    assert _exchange_or_reset(listen) == b""
+    assert _exchange_or_reset(listen) == b""
+    assert stat.S_IMODE(os.stat(listen).st_mode) == relay.LISTEN_MODE == 0o600
 
 
 def test_relay_program_imports_only_allow_listed_stdlib_modules():

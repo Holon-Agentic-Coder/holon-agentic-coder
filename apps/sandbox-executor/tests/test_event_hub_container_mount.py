@@ -169,20 +169,14 @@ def test_owner_uid_rule_binds_a_uid_1000_socket():
     assert args[0] == "--mount" and args[1].endswith(",target=/run/holon/event-hub.sock,readonly")
 
 
-def _make_directory(path: Path) -> None:
-    path.mkdir()
-
-
-def _make_regular_file(path: Path) -> None:
-    path.write_text("", encoding="utf-8")
-
-
 @pytest.mark.parametrize("platform", ["linux", "darwin"])
-@pytest.mark.parametrize("make", [None, _make_directory, _make_regular_file])
-def test_no_socket_means_no_mount_relay_volume_or_variable(hub, platform, make):
+@pytest.mark.parametrize("kind", ["absent", "directory", "regular-file"])
+def test_no_socket_means_no_mount_relay_volume_or_variable(hub, platform, kind):
     hub.socket_path.parent.mkdir()
-    if make is not None:
-        make(hub.socket_path)
+    if kind == "directory":
+        hub.socket_path.mkdir()
+    elif kind == "regular-file":
+        hub.socket_path.write_text("", encoding="utf-8")
     before = sorted(os.listdir(hub.socket_path.parent))
     assert _launch(hub, platform) == 0
     _assert_no_hub(hub)

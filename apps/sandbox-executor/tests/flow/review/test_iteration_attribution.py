@@ -359,3 +359,11 @@ def test_review_loop_keeps_its_existing_iteration_lines_next_to_the_attribution_
         assert len(_lines_containing(context, f"[Review Loop] iteration {iteration} review: ok (")) == 1
         assert len(_lines_containing(context, f"[Review Loop] Iteration {iteration} took ")) == 1
     assert len(_lines_containing(context, "[Review Loop] Iteration budget (2) exhausted without consensus.")) == 1
+
+
+def test_rate_limit_wait_gets_its_own_clause_and_leaves_the_unattributed_remainder() -> None:
+    phases = _IterationPhaseSeconds(reviewer_ensemble=300.0, ci_wait=480.0, rate_limit_wait=95.0)
+
+    line = _format_iteration_attribution(2, 900.0, phases)
+
+    assert line.endswith("GitHub rate-limit wait 95.0s, unattributed 25.0s")

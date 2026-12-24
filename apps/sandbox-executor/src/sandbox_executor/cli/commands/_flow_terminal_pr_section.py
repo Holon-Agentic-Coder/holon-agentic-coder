@@ -15,6 +15,8 @@ _ENGINE_HEAD_LINE_RE = re.compile(r"https?://\S+/pull/\d+ at head `[0-9a-f]+`")
 _MET_COUNT_RE = re.compile(
     r"All \d+ acceptance criteria met|Partial: \d+ of \d+ acceptance criteria met|No acceptance criteria counted"
 )
+# why: an unmet line that read as a checkbox would be kept on rewrite and counted again as a new criterion
+_LEADING_CHECKBOX_TOKEN_RE = re.compile(r"^(?:\s*\[[ xX]\]\s+)+")
 
 
 def acceptance_summary(evaluated: list[dict[str, Any]]) -> str:
@@ -29,7 +31,7 @@ def acceptance_summary(evaluated: list[dict[str, Any]]) -> str:
 def _unmet_criterion_item(box: dict[str, Any], issue_number: int) -> str:
     criterion, slice_target = split_slice_annotation(str(box["text"]))
     delivery = slice_target or f"a follow-up slice of #{issue_number}"
-    wording = criterion.removesuffix(".")
+    wording = _LEADING_CHECKBOX_TOKEN_RE.sub("", criterion).removesuffix(".")
     return f"- {wording}: this pull request cannot meet it ({box['reason']}); to be delivered in {delivery}"
 
 

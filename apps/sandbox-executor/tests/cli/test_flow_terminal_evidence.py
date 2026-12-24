@@ -366,6 +366,16 @@ def test_a_paragraph_under_a_hand_written_section_is_kept_below_the_new_section_
     assert placed.count(PULL_REQUEST_HEADING) == 1
 
 
+def test_an_unmet_criterion_worded_as_a_checkbox_is_not_kept_as_a_criterion_on_rerun() -> None:
+    unmet = {"text": "[x] [ ] Add `src/x.py`", "met": False, "reason": "r"}
+    section = pull_request_section(PR_URL, "abc1234", 7, [unmet])
+
+    placed = place_pull_request_section("- [ ] a\n", section)
+
+    assert "- Add `src/x.py`: this pull request cannot meet it" in section
+    assert place_pull_request_section(placed, section) == placed == f"{section}\n\n- [ ] a\n"
+
+
 def test_a_section_heading_inside_a_code_fence_is_no_section() -> None:
     fenced = "```\n## Pull request\n```\n- [ ] a\n"
 

@@ -9,7 +9,15 @@ NEGATION_WORDS = frozenset(
         *("forbid", "forbids", "forbidden", "ban", "bans", "banned", "avoid"),
     }
 )
-PROTECTIVE_VERBS = frozenset({"remove", "delete", "drop", "edit", "change", "rewrite", "touch", "break"})
+PROTECTIVE_VERBS = frozenset(
+    {
+        *("remove", "removes", "removing", "removal", "delete", "deletes", "deleting", "deletion"),
+        *("drop", "drops", "dropping", "edit", "edits", "editing", "change", "changes", "changing"),
+        *("rewrite", "rewrites", "rewriting", "touch", "touches", "touching", "break", "breaks", "breaking"),
+        *("modify", "modifies", "modifying", "modification", "modifications", "alter", "alters", "altering"),
+        *("move", "moves", "moving", "rename", "renames", "renaming", "reformat", "reformats", "reformatting"),
+    }
+)
 PERMIT_CUES = frozenset({"may", "allow", "allows", "allowed", "permit", "permits", "permitted"})
 INFINITIVE_MARKER = "to"
 TYPOGRAPHIC_APOSTROPHE = chr(0x2019)

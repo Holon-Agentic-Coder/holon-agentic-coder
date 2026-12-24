@@ -43,6 +43,13 @@ PERMITTING_SENTENCES = [
     "Read the environment through the resolver",
     "Exceptions are logged",
     "No Docker or network",
+    "No network access in the test environment",
+    "Avoid removing existing comments",
+    "Never modify the shell wrapper",
+    "No changes to sleep timings",
+    "Do not modify existing comments",
+    "Do not alter the environment handling",
+    "Never move, rename or reformat the sleep helper",
 ]
 
 
@@ -124,6 +131,25 @@ def test_shell_sleep_command_in_an_extensionless_bash_script_is_reported(repo: P
     repo.write(EXTENSIONLESS_SCRIPT, "#!/usr/bin/env bash\nset -eu\nsleep 5\n")
 
     assert _construct_hits(repo, NO_SLEEPS) == [(f"{EXTENSIONLESS_SCRIPT}:3", SHELL_SLEEP_DETAIL)]
+
+
+def test_shell_sleep_command_in_a_bash_suffixed_script_is_reported(repo: PlanTipRepo) -> None:
+    repo.write("scripts/wait.bash", "#!/usr/bin/env bash\nsleep 5\n")
+
+    assert _construct_hits(repo, NO_SLEEPS) == [("scripts/wait.bash:2", SHELL_SLEEP_DETAIL)]
+
+
+def _guarded_source(caught: str) -> str:
+    guarded = f"def guarded():\n    try:\n        return 1\n    except (\n{caught}    ):\n        return 0\n"
+    return f"{BASE_SOURCE}\n\n{guarded}"
+
+
+def test_broad_class_added_on_its_own_line_of_a_handler_tuple_is_reported(repo: PlanTipRepo) -> None:
+    repo.write(SOURCE_FILE, _guarded_source("        ValueError,\n"))
+    repo.commit_as_plan_tip()
+    repo.write(SOURCE_FILE, _guarded_source("        ValueError,\n        Exception,\n"))
+
+    assert _construct_hits(repo, "Never catch Exception") == [(f"{SOURCE_FILE}:10", HANDLER_DETAIL)]
 
 
 def test_construct_on_an_unchanged_line_is_not_reported(repo: PlanTipRepo) -> None:

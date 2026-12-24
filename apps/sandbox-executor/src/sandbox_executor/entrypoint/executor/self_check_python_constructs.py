@@ -75,13 +75,13 @@ def name_spellings(
                 yield node.lineno, construct, ".".join(name)
 
 
-def broad_handler_spelling(handler: ast.ExceptHandler, bindings: dict[str, QualifiedName]) -> str | None:
+def broad_handler_spelling(handler: ast.ExceptHandler, bindings: dict[str, QualifiedName]) -> tuple[int, str] | None:
     if handler.type is None:
-        return f"{HANDLER_KEYWORD}:"
+        return handler.lineno, f"{HANDLER_KEYWORD}:"
     caught = handler.type.elts if isinstance(handler.type, ast.Tuple) else [handler.type]
-    broad_names = (qualified_name(node, bindings) for node in caught)
-    broad = next((name for name in broad_names if name in BROAD_EXCEPTION_NAMES), None)
-    return f"{HANDLER_KEYWORD} {broad[-1]}" if broad else None
+    broad_nodes = ((node, qualified_name(node, bindings)) for node in caught)
+    broad = next(((node, name) for node, name in broad_nodes if name in BROAD_EXCEPTION_NAMES), None)
+    return (broad[0].lineno, f"{HANDLER_KEYWORD} {broad[1][-1]}") if broad and broad[1] else None
 
 
 def handler_spellings(tree: ast.AST, bindings: dict[str, QualifiedName]) -> Iterator[SpelledConstruct]:
@@ -89,7 +89,7 @@ def handler_spellings(tree: ast.AST, bindings: dict[str, QualifiedName]) -> Iter
     for handler in handlers:
         spelling = broad_handler_spelling(handler, bindings)
         if spelling is not None:
-            yield handler.lineno, BROAD_HANDLER, spelling
+            yield spelling[0], BROAD_HANDLER, spelling[1]
 
 
 def tree_construct_hits(

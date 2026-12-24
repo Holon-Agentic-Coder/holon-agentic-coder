@@ -23,11 +23,11 @@ SUPPRESSION_MARKER = "lint or type suppression marker"
 SLEEPING_CALL = "sleeping call"
 DOCSTRING = "docstring"
 COMMENT = "comment other than a why comment"
-CONSTRUCT_FILE_SUFFIXES = (".py", ".sh", ".yaml", ".yml")
-HASH_COMMENT_SUFFIXES = (".sh", ".yaml", ".yml")
+SHELL_SCRIPT_SUFFIXES = (".sh", ".bash", ".dash", ".zsh", ".ksh")
+HASH_COMMENT_SUFFIXES = (*SHELL_SCRIPT_SUFFIXES, ".yaml", ".yml")
+CONSTRUCT_FILE_SUFFIXES = (".py", *HASH_COMMENT_SUFFIXES)
 WHY_COMMENT_PREFIX = "# why:"
 INTERPRETER_PREFIX = "#!"
-SHELL_SCRIPT_SUFFIX = ".sh"
 SHELL_SLEEP_SPELLING = "sleep"
 SHELL_INTERPRETER = re.compile(r"#!\s*(?:\S*/)?(?:env\s+)?(?:\S*/)?(?:sh|bash|dash|zsh|ksh)(?:\s|$)")
 SHELL_SLEEP_COMMAND = re.compile(r"(?:^|[;&|({]|\b(?:then|do|else)\b)\s*sleep\s+[^\s;&|]")
@@ -82,7 +82,11 @@ SUBJECT_WORD_CLASSES: dict[str, str] = {
     **dict.fromkeys(("suppression", "suppressions"), SUPPRESSION_MARKER),
 }
 HANDLING_WORDS = frozenset({"catch", "catches", "catching", "caught", "handler", "handlers", "handle", "handles"})
-SUBJECT_CONTEXTS: dict[str, frozenset[str]] = dict.fromkeys(("exception", "exceptions"), HANDLING_WORDS)
+READING_WORDS = frozenset({"read", "reads", "reading", "variable", "variables"})
+SUBJECT_CONTEXTS: dict[str, frozenset[str]] = {
+    **dict.fromkeys(("exception", "exceptions"), HANDLING_WORDS),
+    **dict.fromkeys(("environment", "env"), READING_WORDS),
+}
 
 _DOCSTRING_OWNERS = (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)
 
@@ -180,7 +184,7 @@ def forbidden_construct_hits(tokens: Iterable[ForbiddenToken], added_lines: Iter
 
 
 def is_shell_script(repo_dir: str, path: str) -> bool:
-    if path.endswith(SHELL_SCRIPT_SUFFIX):
+    if path.endswith(SHELL_SCRIPT_SUFFIXES):
         return True
     first_line = readable_text(repo_dir, path).split("\n", 1)[0] if not os.path.splitext(path)[1] else ""
     return SHELL_INTERPRETER.match(first_line) is not None

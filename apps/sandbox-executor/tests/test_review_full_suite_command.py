@@ -154,6 +154,7 @@ def test_a_full_suite_command_is_refused(command: str) -> None:
         ("echo 'import pytest' | python -", "python reads its script from stdin"),
         ('echo "<<A"; bash <<B\nuv run task test\nB', "a heredoc could not be matched to its body"),
         ('echo "<<pytest"\npytest', "a heredoc could not be matched to its body"),
+        ("make function $T", "the target expands a variable or a command"),
         ("echo pytest | parallel", "parallel reads its commands from stdin, a file or an option value"),
         ("parallel :::: cmds.txt", "parallel reads its commands from stdin, a file or an option value"),
         (
@@ -242,6 +243,7 @@ def test_a_command_whose_script_or_target_cannot_be_determined_is_refused(comman
         "if grep -q pytest setup.cfg; then echo found; fi",
         "function t { git status; }; t",
         "coproc runner { grep pytest setup.cfg; }",
+        "coproc grep -rn pytest src",
         "! grep -rn pytest src",
     ],
 )

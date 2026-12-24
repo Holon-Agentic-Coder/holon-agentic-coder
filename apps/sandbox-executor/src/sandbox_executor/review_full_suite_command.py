@@ -11,8 +11,7 @@ FULL_SUITE = "ran the full test suite"
 _SEPARATOR_CHARS = frozenset("();|&\n")
 _PUNCTUATION_CHARS = "();<>|&\n"
 _REDIRECT_RE = re.compile(r"^[&]?[<>]+[&]?$")
-_ASSIGNMENT_RE = re.compile(r"^[A-Za-z_]\w*=")
-_DURATION_RE = re.compile(r"^\d+(\.\d+)?[smhd]?$")
+_ASSIGNMENT_OR_DURATION_RE = re.compile(r"^(?:[A-Za-z_]\w*=|\d+(\.\d+)?[smhd]?$)")
 # why: -- ends the options, and -n2 or --dir=x carries its own value, so neither takes the next word as its value.
 _VALUE_OPTION_RE = re.compile(r"^-(?!-$)(?![A-Za-z]\d)[^=]*$")
 _PYTHON_RE = re.compile(r"^python[\d.]*$")
@@ -48,7 +47,7 @@ _WRAPPER_BOOLEAN_FLAGS = {
 _Verdict = Callable[[list[str], str | None], str | None]
 _ROLES = {program: role for role, programs in _ROLE_PROGRAMS.items() for program in programs}
 _RUN_LAUNCHERS = frozenset({"uv", "pipx", "coverage"}) | _SCRIPT_LAUNCHERS
-# why: a reserved word (if, do, {, !) opens a compound command and function or coproc may take a NAME before it.
+# why: a reserved word (if, do, {, !) opens a compound command; only program lookup skips a function or coproc NAME.
 _RESERVED_WORDS = frozenset({"if", "then", "elif", "else", "do", "while", "until", "!", "{", "function", "coproc"})
 _FIND_EXEC = frozenset({"-exec", "-execdir", "-ok", "-okdir"})
 _INFO_FLAGS = frozenset({"-h", "--help", "-V", "-VV", "--version"})
@@ -146,16 +145,17 @@ def _wrapped_verdict(tokens: list[str], at: int | None, stdin: str | None) -> st
 # why: an option takes a value unless the wrapper's boolean-flag table lists it, so no unknown option hides a program.
 def _next_program(tokens: list[str], start: int, boolean_flags: frozenset[str] = frozenset()) -> int | None:
     for at in range(start, len(tokens)):
-        previous = tokens[at - 1] if at > start else ""
-        if _role(tokens[at]) is not None or not _skippable(tokens[at], previous, boolean_flags):
+        previous, following = tokens[at - 1] if at > start else "", tokens[at + 1 : at + 2]
+        named = previous == "function" or (previous == "coproc" and bool(following) and following[0] in _RESERVED_WORDS)
+        if _role(tokens[at]) is not None or not (named or _skippable(tokens[at], previous, boolean_flags)):
             return at
     return None
 
 
 def _skippable(token: str, previous: str, boolean_flags: frozenset[str] = frozenset()) -> bool:
     option_value = previous not in boolean_flags and bool(_VALUE_OPTION_RE.match(previous))
-    words = token.startswith("-") or option_value or token in _RESERVED_WORDS or previous in ("function", "coproc")
-    return words or bool(_ASSIGNMENT_RE.match(token) or _DURATION_RE.match(token))
+    words = token.startswith("-") or option_value or token in _RESERVED_WORDS
+    return words or bool(_ASSIGNMENT_OR_DURATION_RE.match(token))
 
 
 def _wrapper_verdict(tokens: list[str], stdin: str | None) -> str | None:

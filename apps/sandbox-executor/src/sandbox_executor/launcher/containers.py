@@ -11,6 +11,7 @@ from typing import TypedDict, Unpack, cast
 import sandbox_executor.launcher.container_env as container_env
 import sandbox_executor.launcher.cpu_limit as cpu_limit
 import sandbox_executor.launcher.env_files as env_files
+import sandbox_executor.launcher.event_hub_relay as event_hub_relay
 import sandbox_executor.launcher.image_presence as image_presence
 import sandbox_executor.launcher.memory_sizing as memory_sizing
 import sandbox_executor.launcher.messages as messages
@@ -99,6 +100,7 @@ class ContainerLaunch:
     local_agent_dir: str | None = field(default=None, init=False)
     replan_feedback_host_path: str | None = field(default=None, init=False)
     _owned_replan_feedback_file: str | None = field(default=None, init=False)
+    event_hub: event_hub_relay.EventHubAccess = field(default_factory=event_hub_relay.EventHubAccess, init=False)
 
     def run(self) -> int:
         if not shutil.which("docker"):
@@ -166,9 +168,10 @@ class ContainerLaunch:
             *self._resource_limit_args(),
         ]
         self.docker_cmd.extend(["-e", "DOCKER_CLI_HINTS=false"])
-        self.forwarded_env = role_model_env.env_with_role_model(
-            container_env.forwarded_env(self.role, self.agent_id, pin_workspace=bool(self.workspace_mounts)), self.model
-        )
+        self.event_hub = event_hub_relay.open_event_hub_access(self.image_name)
+        pin_workspace, event_hub_mounted = bool(self.workspace_mounts), self.event_hub.mounted
+        role_env = container_env.forwarded_env(self.role, self.agent_id, pin_workspace, event_hub_mounted)
+        self.forwarded_env = role_model_env.env_with_role_model(role_env, self.model)
         self._stage_replan_feedback()
         # why: a forwarded HOLON_* value may hold a non-UTF-8 byte (surrogateescape); it must not crash the run.
         for key, value in sorted(self.forwarded_env.items()):
@@ -217,6 +220,7 @@ class ContainerLaunch:
         self.docker_cmd.extend(self.workspace_mounts)
 
         self.docker_cmd.extend(role_session_mounts.role_session_mounts(self.role, self.agent_id))
+        self.docker_cmd.extend(self.event_hub.mount_args)
 
         network_isolation_args = mount_args.build_network_isolation_args(token_reduce=self.token_reduce)
         self.docker_cmd.extend(network_isolation_args)
@@ -311,6 +315,7 @@ class ContainerLaunch:
             self.docker_cmd.extend(["-v", f"{abs_result}:{_RESULT_CONTAINER_PATH}"])
 
     def _release(self) -> None:
+        self.event_hub.close()
         if self.env_file_path:
             with contextlib.suppress(FileNotFoundError):
                 os.remove(self.env_file_path)

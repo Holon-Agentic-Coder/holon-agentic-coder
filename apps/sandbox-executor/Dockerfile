@@ -33,6 +33,9 @@ WORKDIR /home/holon
 
 COPY --chown=holon:holon src/ /home/holon/src/
 COPY --chown=holon:holon entrypoint/role_dispatcher.sh /home/holon/entrypoint/role_dispatcher.sh
+RUN install -d -o holon -g holon -m 0755 /run/holon && \
+    printf '%s\n' '#!/bin/sh' 'PYTHONPATH=/home/holon/src exec /usr/local/bin/python3 -m sandbox_executor.cli "$@"' > /usr/local/bin/holon && \
+    chmod 0755 /usr/local/bin/holon
 
 ENV PYTHONPATH="/home/holon/src"
 

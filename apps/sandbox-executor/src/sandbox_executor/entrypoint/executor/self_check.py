@@ -9,6 +9,7 @@ from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from typing import Any
 
+import sandbox_executor.entrypoint.executor.self_check_base_tests as base_tests
 from sandbox_executor.entrypoint.conflict_resolver import run_agent_turn
 from sandbox_executor.entrypoint.executor.commands import _entrypoint_git_runner
 from sandbox_executor.entrypoint.executor.self_check_base_tests import (
@@ -28,7 +29,9 @@ from sandbox_executor.entrypoint.executor.self_check_constructs import (
     forbidden_construct_hits,
     selected_constructs,
 )
+from sandbox_executor.entrypoint.executor.self_check_test_runs import TimedBaseTestSession
 from sandbox_executor.entrypoint.executor_impacted_tests import _is_test_module
+from sandbox_executor.entrypoint.test_run_entries import printed_test_runs
 from sandbox_executor.git import GitRunner, changed_paths
 from sandbox_executor.redaction import redact_agent_secrets
 
@@ -154,12 +157,13 @@ def _undefined_test_functions(repo_dir: str, test_files: list[str], identifiers:
 
 
 class _Inspection:
-    def __init__(self, run: Any) -> None:
+    def __init__(self, run: Any, base_test_runs: list[dict[str, Any]] | None = None) -> None:
         self.repo_dir: str = run.repo_dir
         self.plan_tip: str = run.plan_tip
         self.git: GitRunner = _entrypoint_git_runner(run.repo_dir)
         self.texts = intent_texts(run.intent_data)
         self.change_set: list[str] = []
+        self.base_test_runs: list[dict[str, Any]] = base_test_runs if base_test_runs is not None else []
 
     def read_change_set(self) -> SelfCheckFindings:
         self.change_set = changed_paths(self.repo_dir, self.plan_tip, git_runner=self.git)
@@ -199,7 +203,9 @@ class _Inspection:
         return SelfCheckFindings(tuple(SelfCheckHit(NAMED_TEST_CHECK, name, detail) for name in unmatched))
 
     def check_changed_verdicts(self) -> SelfCheckFindings:
-        report = changed_base_verdicts(self.repo_dir, self.plan_tip, self.change_set, self.git)
+        # why: the default session is read from its module at call time so a test that replaces it is still timed.
+        session = TimedBaseTestSession(base_tests.run_in_process_group, time.monotonic, self.base_test_runs)
+        report = changed_base_verdicts(self.repo_dir, self.plan_tip, self.change_set, self.git, session)
         detail = "this test case of the plan tip no longer passes against the change"
         changed = (SelfCheckHit(CHANGED_VERDICT_CHECK, case, detail) for case in report.changed_test_cases)
         unrun = (SelfCheckHit(UNRUN_TEST_FILE_CHECK, path, reason) for path, reason in report.unrun_test_files)
@@ -222,10 +228,10 @@ def _warn(subject: str, error: BaseException) -> None:
     print(f"Warning: the self-check {subject} could not run ({cause}); continuing.", file=sys.stderr)
 
 
-def collect_findings(run: Any) -> SelfCheckFindings:
+def collect_findings(run: Any, base_test_runs: list[dict[str, Any]] | None = None) -> SelfCheckFindings:
     hits: set[SelfCheckHit] = set()
     step_errors = 0
-    for check_name, check in _Inspection(run).checks():
+    for check_name, check in _Inspection(run, base_test_runs).checks():
         try:
             findings = check()
         except SELF_CHECK_ERRORS as error:
@@ -261,13 +267,14 @@ def _print_summary(found: SelfCheckFindings, remaining: SelfCheckFindings) -> No
         print(f"- and {len(remaining.hits) - PRINTED_HIT_LIMIT} more")
 
 
-def run_self_check(run: Any) -> dict[str, Any]:
+def run_self_check(run: Any, record_base_test_runs: bool = False) -> dict[str, Any]:
     started = time.monotonic()
-    found = collect_findings(run)
+    base_test_runs: list[dict[str, Any]] = []
+    found = collect_findings(run, base_test_runs)
     remaining = found
     if found.hits:
         _run_one_repair_turn(run, found.hits)
-        remaining = collect_findings(run)
+        remaining = collect_findings(run, base_test_runs)
     seconds = round(time.monotonic() - started, 1)
     _print_summary(found, remaining)
     step_errors = found.step_errors + (remaining.step_errors if remaining is not found else 0)
@@ -276,4 +283,5 @@ def run_self_check(run: Any) -> dict[str, Any]:
         HITS_REMAINING_FIELD: len(remaining.hits),
         SECONDS_FIELD: seconds,
         ERRORS_FIELD: step_errors,
+        **(printed_test_runs(base_test_runs) if record_base_test_runs else {}),
     }

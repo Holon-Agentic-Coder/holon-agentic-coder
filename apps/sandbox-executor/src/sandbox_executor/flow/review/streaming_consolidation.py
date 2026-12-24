@@ -12,6 +12,7 @@ from sandbox_executor.flow.review.records import _SEVERITY_RANK
 from sandbox_executor.flow.review.resolver import ResolverOutcome
 from sandbox_executor.git import run_git
 from sandbox_executor.redaction import redact_agent_secrets
+from sandbox_executor.worktree_head import worktree_holding_branch
 
 if TYPE_CHECKING:
     from sandbox_executor.flow.review.consolidated_verification import _TreeVerifier
@@ -89,7 +90,21 @@ def _advance_branch(repo_dir: str, branch: str, base_sha: str, new_sha: str) -> 
     if run_git(["rev-parse", "--abbrev-ref", "HEAD"], cwd=repo_dir, check=False).stdout.strip() == branch:
         run_git(["merge", "--ff-only", new_sha], cwd=repo_dir)
         return
-    run_git(["update-ref", f"refs/heads/{branch}", new_sha, base_sha], cwd=repo_dir)
+    holder = worktree_holding_branch(repo_dir, branch)
+    if holder is None:
+        run_git(["update-ref", f"refs/heads/{branch}", new_sha, base_sha], cwd=repo_dir)
+        return
+    _fast_forward_holder(holder, branch, base_sha, new_sha)
+
+
+# why: moving the ref under the worktree that holds the branch would leave its index and files at the old head
+def _fast_forward_holder(holder: str, branch: str, base_sha: str, new_sha: str) -> None:
+    if not os.path.isdir(holder):
+        raise ValueError(f"'{branch}' is checked out in '{holder}', which is not reachable; the branch was not moved")
+    holder_head = run_git(["rev-parse", "--verify", "HEAD^{commit}"], cwd=holder, check=False).stdout.strip()
+    if holder_head != base_sha:
+        raise ValueError(f"'{branch}' moved in '{holder}' to {holder_head[:12]} during consolidation; it was not moved")
+    run_git(["merge", "--ff-only", new_sha], cwd=holder)
 
 
 def _consolidated_message(iteration: int, ok: list[_Issue]) -> str:

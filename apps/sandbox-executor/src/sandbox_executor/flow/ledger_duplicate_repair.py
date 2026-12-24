@@ -4,6 +4,7 @@ import json
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -194,21 +195,39 @@ def _publish_repair(context: FlowContext, commit: _LedgerCommit, branch: str, ru
     _push_ledger_commit(context, commit, branch)
 
 
+def _restore_fragments(repo: str, paths: Sequence[str], run: Callable[..., Any]) -> None:
+    run(["checkout", "HEAD", "--", *paths], cwd=repo, check=False)
+
+
+def _commit_rewritten(context: FlowContext, branch: str, removed: Sequence[str]) -> _LedgerCommit | None:
+    message = f"ledger: drop {len(removed)} duplicate intent row(s) differing only in created_at"
+    return _commit_ledger_rows(context.target_worktree, branch, message, context.log)
+
+
 def _commit_repair(
     context: FlowContext, branch: str, removable: Mapping[str, _FragmentScan], run: Callable[..., Any]
 ) -> _DuplicateRepair:
     repo = context.target_worktree
-    removed = _rewrite_fragments(repo, removable)
-    if removed is None:
-        run(["checkout", "--", *removable], cwd=repo, check=False)
-        return _DuplicateRepair(skipped_reason="rewritten fragment did not match the planned removal")
-    message = f"ledger: drop {len(removed)} duplicate intent row(s) differing only in created_at"
-    commit = _commit_ledger_rows(repo, branch, message, context.log)
-    if commit is None:
-        run(["checkout", "--", *removable], cwd=repo, check=False)
-        return _DuplicateRepair(skipped_reason="ledger commit refused")
+    try:
+        removed = _rewrite_fragments(repo, removable)
+        commit = _commit_rewritten(context, branch, removed) if removed is not None else None
+    except (GitCommandError, OSError):
+        _restore_fragments(repo, list(removable), run)
+        raise
+    if removed is None or commit is None:
+        _restore_fragments(repo, list(removable), run)
+        reason = "ledger commit refused" if removed else "rewritten fragment did not match the planned removal"
+        return _DuplicateRepair(skipped_reason=reason)
     _publish_repair(context, commit, branch, run)
     return _DuplicateRepair(removed=tuple(removed), commit_sha=commit.sha)
+
+
+def _shared_rows(
+    repo: str, revs: tuple[str, str], canonical_set: set[bytes], run: Callable[..., Any], path: str
+) -> set[bytes]:
+    target_rows = _ledger_rows(_blob(repo, revs[0], path, run))
+    merge_base_rows = _ledger_rows(_blob(repo, revs[1], path, run))
+    return canonical_set | set(target_rows) | set(merge_base_rows)
 
 
 def _repair_on_branch(context: FlowContext, run: Callable[..., Any]) -> _DuplicateRepair:
@@ -227,11 +246,7 @@ def _repair_on_branch(context: FlowContext, run: Callable[..., Any]) -> _Duplica
     if isinstance(revs, str):
         return _DuplicateRepair(skipped_reason=revs)
     worktree_fragments = {path: (Path(repo) / path).read_bytes() for path in fragments}
-
-    def protected(path: str) -> set[bytes]:
-        shared = _blob(repo, revs[0], path, run) + b"\n" + _blob(repo, revs[1], path, run)
-        return canonical_set | set(_ledger_rows(shared))
-
+    protected = partial(_shared_rows, repo, revs, canonical_set, run)
     scans = _scan_all(worktree_fragments, canonical_rows, protected)
     removable = {path: scan for path, scan in scans.items() if scan.later_copies and not scan.unparsable}
     notes = _skip_notes(scans)

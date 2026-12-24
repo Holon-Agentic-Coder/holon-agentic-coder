@@ -14,6 +14,7 @@ _PACKAGE_ROOT = Path(__file__).resolve().parents[1] / "src" / _PACKAGE
 _VARIANTS_MODULE = "agent_runner_variants.py"
 _AGENT_SUFFIX = "-agent"
 _CREDENTIAL_KIND = "credential_kind"
+_CAPABILITIES_MODULE = "agent_capabilities"
 _OPTION_PREFIX = "-"
 _AFFIX_METHODS = frozenset({"startswith", "endswith"})
 _OPERATOR_COMPARISONS = frozenset({"eq", "ne", "contains"})
@@ -34,6 +35,7 @@ class ModuleFacts:
     package_modules: set[str] = field(default_factory=set)
     dotted_constants: frozenset[str] = frozenset()
     compared_parameters: Mapping[str, set[int | str]] = field(default_factory=dict)
+    credential_kinds: frozenset[int] = frozenset()
 
 
 Rule = Callable[[ast.AST, ModuleFacts], str | None]
@@ -44,10 +46,45 @@ def _module_name(label: str) -> str:
     return f"{_PACKAGE}.{dotted}".removesuffix(".__init__")
 
 
-def _is_credential_kind(node: ast.AST) -> bool:
-    target = node.func if isinstance(node, ast.Call) else node
-    name = target.id if isinstance(target, ast.Name) else getattr(target, "attr", None)
-    return name == _CREDENTIAL_KIND and isinstance(node, (ast.Call, ast.Name))
+def _binds_capabilities(node: ast.AST) -> bool:
+    if isinstance(node, ast.ImportFrom) and node.module == _PACKAGE:
+        return any((alias.asname or alias.name) == _CAPABILITIES_MODULE for alias in node.names)
+    target = f"{_PACKAGE}.{_CAPABILITIES_MODULE}"
+    return isinstance(node, ast.Import) and any(alias.name == target for alias in node.names)
+
+
+def _rebinds_credential_kind(function: ast.AST) -> bool:
+    for node in ast.walk(function):
+        if isinstance(node, ast.Name) and node.id == _CREDENTIAL_KIND and not isinstance(node.ctx, ast.Load):
+            return True
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and node.name == _CREDENTIAL_KIND:
+            return True
+    return False
+
+
+def _credential_kind_parameter_reads(function: ast.FunctionDef | ast.AsyncFunctionDef) -> Iterator[int]:
+    arguments = function.args
+    parameters = {arg.arg for arg in (*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs)}
+    if _CREDENTIAL_KIND not in parameters or _rebinds_credential_kind(function):
+        return
+    for node in ast.walk(function):
+        if isinstance(node, ast.Name) and node.id == _CREDENTIAL_KIND:
+            yield id(node)
+
+
+def _is_capability_accessor(node: ast.AST) -> bool:
+    func = node.func if isinstance(node, ast.Call) else None
+    is_attribute = isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name)
+    return is_attribute and func.attr == _CREDENTIAL_KIND and func.value.id == _CAPABILITIES_MODULE
+
+
+def _credential_kind_operands(tree: ast.Module) -> frozenset[int]:
+    operands: set[int] = set()
+    if any(map(_binds_capabilities, ast.walk(tree))):
+        operands.update(id(node) for node in ast.walk(tree) if _is_capability_accessor(node))
+    for function in (node for node in ast.walk(tree) if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))):
+        operands.update(_credential_kind_parameter_reads(function))
+    return frozenset(operands)
 
 
 def _branch_pairs(node: ast.AST) -> Iterator[tuple[ast.expr, ast.expr]]:
@@ -60,9 +97,16 @@ def _branch_pairs(node: ast.AST) -> Iterator[tuple[ast.expr, ast.expr]]:
             yield right, left
 
 
+def _module_and_class_statements(tree: ast.Module) -> Iterator[ast.stmt]:
+    for stmt in tree.body:
+        yield stmt
+        if isinstance(stmt, ast.ClassDef):
+            yield from stmt.body
+
+
 def _own_runner_constants(tree: ast.Module) -> set[str]:
     names: set[str] = set()
-    for stmt in tree.body:
+    for stmt in _module_and_class_statements(tree):
         targets = stmt.targets if isinstance(stmt, ast.Assign) else [getattr(stmt, "target", None)]
         value = getattr(stmt, "value", None)
         if (
@@ -75,8 +119,10 @@ def _own_runner_constants(tree: ast.Module) -> set[str]:
 
 
 def _constant_bindings(stmt: ast.stmt, known: Mapping[str, set[str]], own: set[str]) -> set[str]:
-    if isinstance(stmt, ast.Assign) and isinstance(stmt.value, ast.Name) and stmt.value.id in own:
-        return {target.id for target in stmt.targets if isinstance(target, ast.Name)}
+    targets = stmt.targets if isinstance(stmt, ast.Assign) else [getattr(stmt, "target", None)]
+    value = getattr(stmt, "value", None)
+    if isinstance(stmt, (ast.Assign, ast.AnnAssign)) and isinstance(value, ast.Name) and value.id in own:
+        return {target.id for target in targets if isinstance(target, ast.Name)}
     if isinstance(stmt, ast.ImportFrom) and stmt.module in known:
         source = known[stmt.module]
         return {alias.asname or alias.name for alias in stmt.names if alias.name in source}
@@ -90,7 +136,8 @@ def _runner_constants(trees: Mapping[str, ast.Module]) -> dict[str, set[str]]:
         changed = False
         for label, tree in trees.items():
             own = by_module[_module_name(label)]
-            found = set().union(*(_constant_bindings(stmt, by_module, own) for stmt in tree.body))
+            statements = _module_and_class_statements(tree)
+            found = set().union(*(_constant_bindings(stmt, by_module, own) for stmt in statements))
             changed = changed or not found <= own
             own |= found
     return {label: by_module[_module_name(label)] for label in trees}
@@ -125,31 +172,39 @@ def _parameter_keys(function: ast.FunctionDef | ast.AsyncFunctionDef) -> dict[st
     return keywords | {name: index for index, name in enumerate(positional)}
 
 
-def _compared_names(function: ast.AST) -> Iterator[str]:
+def _compared_names(function: ast.AST, credential_kinds: frozenset[int]) -> Iterator[str]:
     for node in ast.walk(function):
         for operand, other in _branch_pairs(node):
-            if isinstance(operand, ast.Name) and not _is_credential_kind(other):
+            if isinstance(operand, ast.Name) and id(other) not in credential_kinds:
                 yield operand.id
         func = node.func if isinstance(node, ast.Call) else None
         if isinstance(func, ast.Attribute) and func.attr in _AFFIX_METHODS and isinstance(func.value, ast.Name):
             yield func.value.id
 
 
-def _compared_parameters(trees: Mapping[str, ast.Module]) -> dict[str, set[int | str]]:
+def _compared_parameters(
+    trees: Mapping[str, ast.Module], credential_kinds: Mapping[str, frozenset[int]]
+) -> dict[str, set[int | str]]:
     compared: dict[str, set[int | str]] = {}
-    for tree in trees.values():
+    for label, tree in trees.items():
         for function in (node for node in ast.walk(tree) if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))):
             keys = _parameter_keys(function)
-            for name in set(_compared_names(function)) & keys.keys():
+            for name in set(_compared_names(function, credential_kinds[label])) & keys.keys():
                 compared.setdefault(function.name, set()).update({keys[name], name})
     return compared
 
 
 def _package_facts(trees: Mapping[str, ast.Module]) -> dict[str, ModuleFacts]:
     constants = _runner_constants(trees)
-    dotted, compared = frozenset().union(*constants.values()), _compared_parameters(trees)
+    kinds = {label: _credential_kind_operands(tree) for label, tree in trees.items()}
+    dotted, compared = frozenset().union(*constants.values()), _compared_parameters(trees, kinds)
     return {
-        label: _module_facts(tree, ModuleFacts(constants[label], dotted_constants=dotted, compared_parameters=compared))
+        label: _module_facts(
+            tree,
+            ModuleFacts(
+                constants[label], dotted_constants=dotted, compared_parameters=compared, credential_kinds=kinds[label]
+            ),
+        )
         for label, tree in trees.items()
     }
 
@@ -166,7 +221,7 @@ def _names_runner_id(node: ast.AST | None, facts: ModuleFacts) -> bool:
 
 def _comparison_finding(node: ast.AST, facts: ModuleFacts) -> str | None:
     for operand, other in _branch_pairs(node):
-        if _names_runner_id(operand, facts) and not _is_credential_kind(other):
+        if _names_runner_id(operand, facts) and id(other) not in facts.credential_kinds:
             return "comparison"
     return None
 
@@ -277,6 +332,9 @@ def test_no_literal_runner_id_switches_outside_runners() -> None:
 _CLAUDE = 'CLAUDE = "claude"'
 _FROM_M0 = "from sandbox_executor.m0 import"
 _IMPORT_M0 = "from sandbox_executor import m0\n"
+_IMPORT_CAPABILITIES = "from sandbox_executor import agent_capabilities\n"
+_IS_KIND_CLAUDE = 'if credential_kind == "claude": pass'
+_CLASS_CONSTANT = 'class Ids:\n    CLAUDE = "claude"\n    def check(self, agent):\n        return agent == self.CLAUDE'
 _HELPERS = "def same(agent, wanted):\n    return agent == wanted\ndef echo(agent):\n    return agent"
 
 
@@ -293,6 +351,13 @@ _HELPERS = "def same(agent, wanted):\n    return agent == wanted\ndef echo(agent
         ("comparison", (f"{_CLAUDE}\nKIND = CLAUDE\nif agent == KIND: pass",)),
         ("comparison", (_CLAUDE, f"{_FROM_M0} CLAUDE as KIND\nif agent == KIND: pass")),
         ("comparison", (_CLAUDE, f"{_IMPORT_M0}if agent == m0.CLAUDE: pass")),
+        ("comparison", (f"{_CLAUDE}\nKIND: str = CLAUDE\nif agent == KIND: pass",)),
+        ("comparison", (_CLASS_CONSTANT,)),
+        ("comparison", (f"credential_kind = normalize_agent_id(agent_id)\n{_IS_KIND_CLAUDE}",)),
+        ("comparison", (f"def f(agent_id):\n    credential_kind = agent_id\n    {_IS_KIND_CLAUDE}",)),
+        ("comparison", (f"def f(credential_kind):\n    credential_kind = agent\n    {_IS_KIND_CLAUDE}",)),
+        ("comparison", ('def credential_kind(a):\n    return a\nif credential_kind(agent_id) == "claude": pass',)),
+        ("comparison", ('if helpers.credential_kind(agent_id) == "claude": pass',)),
         ("collection", ('NAMES = frozenset({"claude", "opencode"})\nif name in NAMES: pass',)),
         ("affix", ('if agent.startswith("codex"): pass',)),
         ("affix", ('if agent.endswith(("pi", "opencode")): pass',)),
@@ -325,7 +390,7 @@ def test_detector_flags_every_runner_id_dispatch_form(rule: str, sources: tuple[
 @pytest.mark.parametrize(
     "sources",
     [
-        ('if agent_capabilities.credential_kind(agent_id) == "claude": pass',),
+        (f'{_IMPORT_CAPABILITIES}if agent_capabilities.credential_kind(agent_id) == "claude": pass',),
         ('CLAUDE_KIND = "claude"\ndef pin(env, credential_kind):\n    if credential_kind != CLAUDE_KIND: pass',),
         ('subprocess.run(["codex", "exec", "--json"])',),
         ('cmd = ("claude", f"--model={model}", prompt)',),

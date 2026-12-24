@@ -47,6 +47,8 @@ _TEST_MODULE = re.compile(r"test_\w*\.py")
 _SENTENCE_END = re.compile(r"(?<=[.!?])\s+")
 _TARGET = re.compile(r"\S*\.py(?:::\S+)?")
 _FILTER_OPTIONS = ("-k", "-m", "--deselect")
+# why: outside a code span the line goes on in prose, so only the leading options and paths are the command.
+_LEADING_ARGUMENTS = re.compile(r"((?:\s+(?:-[\w-]+(?:=\S+|\s+(?!-)[^\s/:,)]+)?|[^\s:,)]*(?:/|\.py)[^\s:,)]*))*).*")
 _FENCE = "```"
 _LIST_ITEM_START = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+")
 
@@ -208,10 +210,9 @@ class _Commands:
 
 
 def _pytest_arguments_after(text: str, command_end: int) -> tuple[str, ...]:
-    line_start = text.rfind("\n", 0, command_end) + 1
     rest_of_line = text[command_end:].split("\n", 1)[0]
-    inside_code_span = text[line_start:command_end].count("`") % 2 == 1
-    arguments = rest_of_line.split("`", 1)[0] if inside_code_span else rest_of_line
+    inside_code_span = text[text.rfind("\n", 0, command_end) + 1 : command_end].count("`") % 2 == 1
+    arguments = rest_of_line.split("`", 1)[0] if inside_code_span else _LEADING_ARGUMENTS.sub(r"\1", rest_of_line, 1)
     return tuple(arguments.split())
 
 

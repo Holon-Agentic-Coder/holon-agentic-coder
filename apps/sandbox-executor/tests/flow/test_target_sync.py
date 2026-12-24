@@ -61,21 +61,22 @@ def repos(repos_with) -> tuple[Path, Path]:
 
 
 class RecordingResolver:
-    def __init__(self, resolve: bool = False, error: Exception | None = None) -> None:
+    def __init__(self, resolve: bool = False, error: Exception | None = None, test_run: dict | None = None) -> None:
         self.calls: list[list[str]] = []
         self.resolve = resolve
         self.error = error
+        self.test_run = test_run or {}
 
     def __call__(self, worktree: str, code_paths: list[str], probe: TargetProbe) -> CodeResolution:
         self.calls.append(list(code_paths))
         if self.error is not None:
             raise self.error
         if not self.resolve:
-            return CodeResolution(resolved=False, tier="none")
+            return CodeResolution(resolved=False, tier="none", **self.test_run)
         for path in code_paths:
             _git(Path(worktree), "checkout", "--theirs", "--", path)
             _git(Path(worktree), "add", "--", path)
-        return CodeResolution(resolved=True, tier="fake", attempts=1, test_result="passed")
+        return CodeResolution(resolved=True, tier="fake", attempts=1, test_result="passed", **self.test_run)
 
 
 def _request(work: Path, boundary: SyncBoundary = SyncBoundary.STAGE_START, resolver=None) -> SyncRequest:
@@ -243,6 +244,27 @@ def test_an_injected_resolver_that_resolves_merges_with_its_tier(repos_with):
     assert (result.resolver_tier, result.attempts, result.test_result) == ("fake", 1, "passed")
     assert (work / "src/app.py").read_text(encoding="utf-8") == "x = 1\n"
     assert _sync_rows(work)[0]["resolver_tier"] == "fake"
+    assert (result.test_mode, result.test_seconds) == ("", None)
+    assert not {"test_mode", "test_seconds"} & set(_sync_rows(work)[0])
+
+
+@pytest.mark.parametrize(
+    ("resolve", "test_run", "outcome"),
+    [
+        (True, {"test_mode": "full", "test_seconds": 41.5}, "success"),
+        (True, {"test_mode": "targeted", "test_seconds": 0.0}, "success"),
+        (False, {"test_mode": "targeted", "test_seconds": 2.25}, "blocked"),
+    ],
+)
+def test_a_measured_conflict_verification_reaches_the_sync_result_and_its_row(repos_with, resolve, test_run, outcome):
+    work = repos_with(*CODE_CONFLICT).work
+
+    result = sync_with_target(_request(work, resolver=RecordingResolver(resolve=resolve, test_run=test_run)))
+
+    assert {"test_mode": result.test_mode, "test_seconds": result.test_seconds} == test_run
+    rows = _sync_rows(work)
+    assert [row["outcome"] for row in rows] == [outcome]
+    assert {key: rows[0][key] for key in test_run} == test_run
 
 
 def test_a_resolver_error_aborts_the_merge_and_blocks(repos_with):

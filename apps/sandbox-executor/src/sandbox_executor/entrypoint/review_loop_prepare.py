@@ -20,7 +20,7 @@ from sandbox_executor.review_target import (
     is_pr_reference,
     resolve_review_target,
 )
-from sandbox_executor.worktree_head import ReattachStatus, reattach_branch
+from sandbox_executor.worktree_head import ReattachStatus, read_head_state, reattach_branch
 
 
 # why: git's own error messages can carry the GitHub token when a remote URL embeds it
@@ -87,6 +87,20 @@ def _resolve_mounted_head_sha(repo_dir: str, run_cmd_fn: RunCmd | None = None) -
     return sha
 
 
+def _detached_head_outcome(repo_dir: str, branch: str, runner: RunCmd) -> str:
+    def git(args: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        return runner(["git", *args], check=kwargs.pop("check", False), **kwargs)
+
+    outcome = reattach_branch(repo_dir, branch, run=git)
+    if outcome.status is ReattachStatus.REATTACHED:
+        print(outcome.message, file=sys.stderr)
+        return branch
+    if outcome.held_by and read_head_state(repo_dir, branch, run=git).detached_at_tip:
+        print(f"staying detached: {redact_agent_secrets(outcome.message)}", file=sys.stderr)
+        return ""
+    raise ReviewPreparationError("validate", f"mounted workspace is on a detached HEAD: {outcome.message}")
+
+
 def _validate_checked_out_branch(repo_dir: str, target: ReviewTarget, run_cmd_fn: RunCmd | None = None) -> None:
     runner = run_cmd_fn or run_cmd
     if not target.head_branch:
@@ -94,15 +108,7 @@ def _validate_checked_out_branch(repo_dir: str, target: ReviewTarget, run_cmd_fn
     branch_proc = runner(["git", "symbolic-ref", "--short", "-q", "HEAD"], cwd=repo_dir, check=False)
     current_branch = branch_proc.stdout.strip() if branch_proc.returncode == 0 else ""
     if not current_branch and not target.is_pr:
-        outcome = reattach_branch(
-            repo_dir,
-            target.head_branch,
-            run=lambda args, **kwargs: runner(["git", *args], check=kwargs.pop("check", False), **kwargs),
-        )
-        if outcome.status is not ReattachStatus.REATTACHED:
-            raise ReviewPreparationError("validate", f"mounted workspace is on a detached HEAD: {outcome.message}")
-        print(outcome.message, file=sys.stderr)
-        current_branch = target.head_branch
+        current_branch = _detached_head_outcome(repo_dir, target.head_branch, runner)
     if current_branch and current_branch != target.head_branch:
         raise ReviewPreparationError(
             "validate",

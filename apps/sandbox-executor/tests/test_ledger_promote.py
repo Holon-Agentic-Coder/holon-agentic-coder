@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 from sandbox_executor.ledger import PromotionRaceError, apply_promotion, promote, read_merged_rows
-from sandbox_executor.ledger.merged import row_identity
+from sandbox_executor.ledger.merged import fragment_sync_plan, row_identity
 from sandbox_executor.ledger.promote import PromotionPlan, plan_ledger
 from sandbox_executor.ledger.promote_threshold import (
     canonical_ledger_paths,
@@ -302,3 +302,72 @@ def test_reader_order_is_unchanged_when_fragments_are_not_older(tmp_path: Path) 
     before = read_merged_rows(canonical)
     promote(str(tmp_path), force=True, environ={})
     assert read_merged_rows(canonical) == before
+
+
+def _revision_rows() -> list[str]:
+    root = "I-7-amend"
+    return [
+        json.dumps(_plan_row("P-7", root, "2026-12-24T00:00:00Z", ev=10.9425)),
+        json.dumps(
+            _plan_row(
+                "P-7",
+                root,
+                "2026-12-24T00:20:00Z",
+                ledger_revision=2,
+                ev=10.9425,
+                correction_recorded_by="stage4-review-loop",
+            )
+        ),
+        json.dumps(_plan_row("P-7", root, "2026-12-24T03:20:00Z", ledger_revision=2, ev=10.59)),
+    ]
+
+
+def _promote_plans(root: Path) -> bytes:
+    canonical = root / LEDGER_REL / "plans.jsonl"
+    apply_promotion(PromotionPlan((plan_ledger(str(canonical)),)))
+    return canonical.read_bytes()
+
+
+def _seed_plans_canonical(root: Path, lines: list[str]) -> Path:
+    canonical = root / LEDGER_REL / "plans.jsonl"
+    canonical.parent.mkdir(parents=True, exist_ok=True)
+    canonical.write_text("".join(line + "\n" for line in lines), encoding="utf-8")
+    return canonical
+
+
+def test_promotion_keeps_both_revised_rows_differing_in_instant(tmp_path: Path) -> None:
+    original, widening, amended = _revision_rows()
+    canonical = _seed_plans_canonical(tmp_path, [original])
+    before = canonical.read_bytes()
+    _write_fragment(tmp_path, "plans", "I-7-amend", [widening, amended])
+    _promote_plans(tmp_path)
+    assert canonical.read_text(encoding="utf-8").splitlines() == [original, widening, amended]
+    assert canonical.read_bytes().startswith(before)
+    assert _pending_files(tmp_path) == []
+
+
+def test_promoting_revised_rows_again_changes_nothing(tmp_path: Path) -> None:
+    original, widening, amended = _revision_rows()
+    _seed_plans_canonical(tmp_path, [original])
+    _write_fragment(tmp_path, "plans", "I-7-amend", [widening, amended])
+    promoted = _promote_plans(tmp_path)
+    assert _promote_plans(tmp_path) == promoted
+
+
+def test_promotion_adds_only_the_amended_row_beside_a_canonical_widening(tmp_path: Path) -> None:
+    original, widening, amended = _revision_rows()
+    canonical = _seed_plans_canonical(tmp_path, [original, widening])
+    before = canonical.read_bytes()
+    _write_fragment(tmp_path, "plans", "I-7-amend", [widening, amended])
+    _promote_plans(tmp_path)
+    assert canonical.read_bytes() == before + (amended + "\n").encode("utf-8")
+    assert _pending_files(tmp_path) == []
+
+
+def test_fragment_sync_does_not_know_the_amended_row_from_the_widening(tmp_path: Path) -> None:
+    original, widening, amended = _revision_rows()
+    canonical = _seed_plans_canonical(tmp_path, [original, widening])
+    _write_fragment(tmp_path, "plans", "I-7-amend", [amended])
+    [(_path, already_known)] = fragment_sync_plan(str(canonical))
+    assert already_known(json.loads(widening))
+    assert not already_known(json.loads(amended))

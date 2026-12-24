@@ -13,7 +13,6 @@ from pathlib import Path
 from sandbox_executor.agent_runner import get_runner, get_workspace_dir
 from sandbox_executor.artefacts import plan_metrics
 from sandbox_executor.budgets import format_stage_summary, read_replan_feedback, resolve_entropy_budget
-from sandbox_executor.calibration_predicted import plans_row_revision
 from sandbox_executor.entrypoint.execution_args import amended_intent_fields
 from sandbox_executor.entrypoint.execution_workspace import start_branch_from_host_fetch
 from sandbox_executor.entrypoint.plan_id_unique import _is_plan_id, mint_plan_id
@@ -74,10 +73,11 @@ from sandbox_executor.entrypoint.planner_run import (
     _record_plan_budget_failure as _record_plan_budget_failure,
 )
 from sandbox_executor.git import GitRepository
-from sandbox_executor.ledger import _sanitize_string, read_merged_rows
+from sandbox_executor.ledger import _sanitize_string
+from sandbox_executor.ledger.plan_revisions import next_plan_revision
 from sandbox_executor.plan_attempt import clear_failure_detail
 from sandbox_executor.plan_ev_sync import check_plan_ev
-from sandbox_executor.plan_paths import is_child_plan_branch, is_row_of_plan, plan_file_rel, split_plan_branch
+from sandbox_executor.plan_paths import is_child_plan_branch, plan_file_rel, split_plan_branch
 from sandbox_executor.redaction import redact_agent_secrets
 from sandbox_executor.ref_names import from_branch_ref, to_branch_ref
 from sandbox_executor.turns import run_turn
@@ -143,12 +143,6 @@ def _amendment_notice(ctx: PlanContext, amended_fields: Sequence[str]) -> str:
         "whole diff of the execution branch against the Touch Set. "
         "Do not add a sub-intent list: an amended plan is applied on the existing execution branch and cannot be split."
     )
-
-
-# why: the host can add a revision of its own when it backfills a plan decision, so the rows are not counted
-def _next_plan_revision(repo_dir: str, plan_branch: str) -> int:
-    rows = read_merged_rows(os.path.join(repo_dir, "holon-knowledge/ledger/plans.jsonl"))
-    return max((plans_row_revision(row) for row in rows if is_row_of_plan(row, plan_branch)), default=0) + 1
 
 
 # why: the earlier plan is valid, so an attempt that writes nothing would pass validation with the old text
@@ -234,7 +228,8 @@ def main() -> None:
         entropy_budget=entropy_budget,
         plan_md_rel=plan_md_rel,
         plan_md_path=os.path.join(repo_dir, plan_md_rel),
-        ledger_revision=_next_plan_revision(repo_dir, plan_branch),
+        # why: the host can add a revision of its own when it backfills a plan decision, so the rows are not counted
+        ledger_revision=next_plan_revision(repo_dir, plan_branch),
     )
     if revised_branch is not None:
         notice = _amendment_notice(ctx, amended_intent_fields(repo_dir, intent_branch))

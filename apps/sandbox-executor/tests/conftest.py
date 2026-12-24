@@ -6,8 +6,9 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from sandbox_executor import claude_keychain, config_env, github_token
+from sandbox_executor import claude_keychain, config_env, github_rate_limit_wait, github_token
 from sandbox_executor.agent_defaults import detected_harness_markers
+from sandbox_executor.cli import doctor_env
 from sandbox_executor.entrypoint import resolver_test_failure
 from sandbox_executor.entrypoint.test_failure_classify import NOT_RUN
 from sandbox_executor.flow import process_reaper, run_lock
@@ -142,6 +143,17 @@ def _no_github_api(url, headers, timeout):
     raise OSError("the GitHub API is not reachable from the test suite")
 
 
+def _no_github_quota(*_args, **_kwargs):
+    return None
+
+
+def _no_real_rate_limit_sleep(seconds: float) -> None:
+    raise AssertionError(f"a test reached a real {seconds:.0f} s GitHub rate limit wait; install a fake clock")
+
+
+_SLEEP_REFUSING_CLOCK = github_rate_limit_wait.RateLimitClock(sleep=_no_real_rate_limit_sleep)
+
+
 # why: strip ambient credentials and HOLON_* vars so tests never hit real tokens; set explicitly via monkeypatch.setenv.
 @pytest.fixture(autouse=True)
 def no_ambient_credentials(monkeypatch):
@@ -154,6 +166,8 @@ def no_ambient_credentials(monkeypatch):
     monkeypatch.setattr(github_token, "_run_gh", lambda argv: subprocess.CompletedProcess(argv, 1, "", "gh disabled"))
     monkeypatch.setattr(mounts, "_run_gh", lambda argv: subprocess.CompletedProcess(argv, 1, "", "gh disabled"))
     monkeypatch.setattr(token_scopes, "_urllib_fetch", _no_github_api)
+    monkeypatch.setattr(doctor_env, "read_quota", _no_github_quota)
+    monkeypatch.setattr(github_rate_limit_wait, "default_clock", _SLEEP_REFUSING_CLOCK)
 
     def env_token() -> tuple[str | None, str]:
         token = os.getenv("GITHUB_TOKEN") or os.getenv("GH_TOKEN")

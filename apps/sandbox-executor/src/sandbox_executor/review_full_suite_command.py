@@ -3,6 +3,7 @@ from __future__ import annotations
 import re
 import shlex
 from collections.abc import Callable, Iterator
+from itertools import takewhile
 from pathlib import Path
 
 FULL_SUITE_RULE = (
@@ -21,12 +22,16 @@ _ASSIGNMENT_RE = re.compile(r"^[A-Za-z_]\w*=")
 _DURATION_RE = re.compile(r"^\d+(\.\d+)?[smhd]?$")
 _PYTHON_RE = re.compile(r"^python[\d.]*$")
 _AND_RE = re.compile(r"\band\b")
+_OR_RE = re.compile(r"\bor\b")
+_NOT_RE = re.compile(r"not\b")
+_HEREDOC_RE = re.compile(r"(?<!<)<<-?\s*(['\"]?)(\w+)\1")
 _EXPANSION_MARKS = ("$", "`")
 _ROLE_PROGRAMS = {
     "wrapper": frozenset({"env", "nohup", "nice", "sudo", "xargs", "stdbuf", "timeout", "time", "command", "exec"}),
     "shell": frozenset({"sh", "bash", "zsh"}),
     "launcher": frozenset({"uv", "uvx", "npx"}),
     "target_runner": frozenset({"make", "task"}),
+    "package_manager": frozenset({"npm", "pnpm", "yarn"}),
     "test_program": frozenset({"pytest", "jest", "vitest"}),
 }
 _ROLES = {program: role for role, programs in _ROLE_PROGRAMS.items() for program in programs}
@@ -36,7 +41,10 @@ _NON_RUN_FLAGS = frozenset(
 )
 _NARROWING_FLAGS = frozenset({"--filter"})
 _EXPRESSION_FLAGS = ("-k", "-m")
-_EXCLUSION_FLAGS = frozenset({"--deselect", "--ignore", "--ignore-glob"})
+_VALUE_FLAGS = frozenset(
+    {"--deselect", "--ignore", "--ignore-glob", "-c", "-p", "-o", "--rootdir", "--confcutdir", "--basetemp"}
+)
+_PROBE_FLAGS = frozenset({"-v", "-V"})
 _TEST_FILE_SUFFIXES = (".py", ".ts", ".tsx", ".js", ".jsx")
 
 
@@ -45,12 +53,23 @@ def command_refusal(command: str) -> str | None:
     return next(
         (
             reason
-            for line in command.splitlines()
+            for line in _command_lines(command)
             for segment in _segments(line)
             if (reason := _segment_verdict(segment)) is not None
         ),
         None,
     )
+
+
+# why: a heredoc body is data unless the line hands it to a shell (bash <<EOF, cat <<EOF | sh).
+def _command_lines(command: str) -> Iterator[str]:
+    lines = iter(command.splitlines())
+    for line in lines:
+        yield line
+        for end in (match.group(2) for match in _HEREDOC_RE.finditer(line)):
+            body = list(takewhile(lambda text, end=end: text.strip() != end, lines))
+            if any(_role(word) == "shell" for word in line.split()):
+                yield from body
 
 
 def _segments(line: str) -> Iterator[list[str]]:
@@ -108,6 +127,8 @@ def _skippable(token: str, previous: str) -> bool:
 
 
 def _wrapper_verdict(tokens: list[str]) -> str | None:
+    if Path(tokens[0]).name == "command" and tokens[1:2] and tokens[1] in _PROBE_FLAGS:
+        return None
     at = _next_program(tokens, 1)
     return None if at is None else _program_verdict(tokens[at:])
 
@@ -171,6 +192,13 @@ def _target_runner_verdict(tokens: list[str]) -> str | None:
     return FULL_SUITE if "test" in tokens[1:] else None
 
 
+def _package_manager_verdict(tokens: list[str]) -> str | None:
+    args = tokens[2:] if tokens[1:2] == ["run"] else tokens[1:]
+    if args[:1] != ["test"]:
+        return None
+    return _test_program_verdict([*args[:1], *(arg for arg in args[1:] if arg != "--")])
+
+
 def _test_program_verdict(tokens: list[str]) -> str | None:
     args = tokens[1:]
     if any(mark in arg for arg in args for mark in _EXPANSION_MARKS):
@@ -186,14 +214,21 @@ def _unnarrowed(args: list[str]) -> bool:
         if flag in _NON_RUN_FLAGS or flag in _NARROWING_FLAGS:
             return False
         if arg.startswith(_EXPRESSION_FLAGS):
-            expression = arg[2:].removeprefix("=") or next(operands, "")
-            if not all(term.strip().startswith("not ") for term in _AND_RE.split(expression)):
+            if not _exclusion_only(arg[2:].removeprefix("=") or next(operands, "")):
                 return False
-        elif arg in _EXCLUSION_FLAGS:
+        elif arg in _VALUE_FLAGS:
             next(operands, None)
         elif not arg.startswith("-") and ("::" in arg or arg.endswith(_TEST_FILE_SUFFIXES)):
             return False
     return True
+
+
+# why: an empty expression selects everything, and one or-branch of only exclusions selects almost everything.
+def _exclusion_only(expression: str) -> bool:
+    flat = expression.replace("(", " ").replace(")", " ")
+    return not flat.strip() or any(
+        all(_NOT_RE.match(term.strip()) for term in _AND_RE.split(branch)) for branch in _OR_RE.split(flat)
+    )
 
 
 _ROLE_VERDICTS: dict[str, Callable[[list[str]], str | None]] = {
@@ -201,5 +236,6 @@ _ROLE_VERDICTS: dict[str, Callable[[list[str]], str | None]] = {
     "shell": _shell_verdict,
     "launcher": _launcher_verdict,
     "target_runner": _target_runner_verdict,
+    "package_manager": _package_manager_verdict,
     "test_program": _test_program_verdict,
 }

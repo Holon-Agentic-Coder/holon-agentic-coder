@@ -44,6 +44,19 @@ from sandbox_executor.review_full_suite_command import FULL_SUITE, command_refus
         "bash -o pipefail -c 'pytest'",
         'bash --login -c "pytest"',
         "xargs pytest",
+        "pytest -k ''",
+        "pytest -k",
+        "pytest -k 'not(slow)'",
+        "pytest -k '(not slow)'",
+        "pytest -k 'a or not b'",
+        "pytest -c tests/conftest.py",
+        "pytest -p tests/plugin.py",
+        "pytest -o addopts= --rootdir tests/root.py",
+        "npm test",
+        "npm run test",
+        "pnpm test",
+        "yarn test",
+        "bash <<EOF\npytest\nEOF",
     ],
 )
 def test_a_full_suite_command_is_refused(command: str) -> None:
@@ -73,6 +86,13 @@ def test_a_command_whose_script_or_target_cannot_be_determined_is_refused(comman
         "uv run pytest tests/a.py::t",
         "uv run pytest -k x",
         "uv run pytest -m smoke",
+        "uv run pytest -k 'not slow and fast'",
+        "command -v pytest",
+        "command -V pytest",
+        "cat <<EOF > notes.txt\npytest\nEOF",
+        "cat <<-'EOF' > notes.txt\npytest\nEOF\ngit status",
+        "npm test -- tests/a.test.ts",
+        "npm install",
     ],
 )
 def test_a_harmless_or_targeted_command_is_not_refused(command: str) -> None:

@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -14,11 +15,18 @@ from sandbox_executor import (
     local_llm,
     preflight,
     preflight_cooldown,
+    preflight_probe_cmd,
     review_ensemble_isolation,
 )
 from sandbox_executor.agent_runner_base import StandardAgentRunner
 from sandbox_executor.budget_limits import is_long_thinking_env
-from sandbox_executor.claude_credential import HOLON_OAUTH_TOKEN_ENV, pin_claude_credential
+from sandbox_executor.claude_credential import (
+    CLAUDE_CREDENTIAL_ENV_NAMES,
+    CLAUDE_CREDENTIAL_KIND,
+    HOLON_OAUTH_TOKEN_ENV,
+    OAUTH_TOKEN_PREFIX,
+    pin_claude_credential,
+)
 from sandbox_executor.launcher import container_env, containers
 from sandbox_executor.preflight_result import PreflightStatus
 from sandbox_executor.runner_dispatch_tables import (
@@ -251,3 +259,34 @@ def test_fake_runner_legacy_migrator_and_not_logged_in_hint_honoured_by_prefligh
     assert migrator_calls == ["migrated"]
     assert result.status is PreflightStatus.NOT_LOGGED_IN
     assert result.hint == "run fake-hook login"
+
+
+_FAKE_RUNNER_OF_CLAUDE_KIND = RunnerSpec(
+    agent_id="fake-claude-kind",
+    image="holon/agent-fake-claude-kind",
+    default_model="m",
+    ticker=None,
+    api_key_env_vars=(),
+    credential_kind=CLAUDE_CREDENTIAL_KIND,
+)
+_CLAUDE_OF_GENERIC_KIND = replace(RUNNER_SPECS["claude"], credential_kind="generic")
+
+
+@pytest.mark.parametrize(("spec", "pinned"), [(_FAKE_RUNNER_OF_CLAUDE_KIND, True), (_CLAUDE_OF_GENERIC_KIND, False)])
+def test_pin_follows_the_declared_credential_kind_not_the_runner_id(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, spec: RunnerSpec, pinned: bool
+) -> None:
+    _clear_holon_env(monkeypatch, tmp_path)
+    _register_fake_runner(monkeypatch, spec)
+    for name in CLAUDE_CREDENTIAL_ENV_NAMES:
+        monkeypatch.delenv(name, raising=False)
+    token = OAUTH_TOKEN_PREFIX + make_probe("pinned")
+    monkeypatch.setenv(HOLON_OAUTH_TOKEN_ENV, token)
+    expected = token if pinned else None
+
+    forwarded = preflight_probe_cmd._collect_forwarded_holon_env(spec.agent_id)
+    direct = {HOLON_OAUTH_TOKEN_ENV: token}
+    pin_claude_credential(direct, agent_capabilities.credential_kind(spec.agent_id))
+
+    assert forwarded.get(HOLON_OAUTH_TOKEN_ENV) == expected
+    assert direct.get(HOLON_OAUTH_TOKEN_ENV) == expected

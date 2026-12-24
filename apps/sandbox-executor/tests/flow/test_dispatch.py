@@ -385,6 +385,7 @@ class TestFlowRoleDispatch:
 
         with patch_lookup_sites(
             "sandbox_executor.flow.git_refs.run_git",
+            "sandbox_executor.git_ref_helpers.run_git",
             "sandbox_executor.flow.stage_conflicts.run_git",
             side_effect=fake_run_git,
         ):
@@ -402,6 +403,7 @@ class TestFlowRoleDispatch:
 
         with patch_lookup_sites(
             "sandbox_executor.flow.git_refs.run_git",
+            "sandbox_executor.git_ref_helpers.run_git",
             "sandbox_executor.flow.stage_conflicts.run_git",
             side_effect=self._fail_fetch_after(agents, "intent-creator"),
         ):
@@ -420,6 +422,7 @@ class TestFlowRoleDispatch:
 
         with patch_lookup_sites(
             "sandbox_executor.flow.git_refs.run_git",
+            "sandbox_executor.git_ref_helpers.run_git",
             "sandbox_executor.flow.github.pr.run_git",
             "sandbox_executor.flow.stage_conflicts.run_git",
             side_effect=self._fail_fetch_after(agents, "planner"),
@@ -439,6 +442,7 @@ class TestFlowRoleDispatch:
 
         with patch_lookup_sites(
             "sandbox_executor.flow.git_refs.run_git",
+            "sandbox_executor.git_ref_helpers.run_git",
             "sandbox_executor.flow.github.pr.run_git",
             "sandbox_executor.flow.stage_conflicts.run_git",
             side_effect=self._fail_fetch_after(agents, "executor"),

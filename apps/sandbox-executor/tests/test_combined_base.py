@@ -156,7 +156,7 @@ def test_mounted_container_without_target_ref_is_unverifiable(
     host = _host(tmp_path)
     _git(host, "fetch", "-q", "origin", f"+refs/heads/{PLAN}:refs/remotes/origin/{PLAN}")
     _git(host, "fetch", "-q", "origin", f"+refs/heads/{EXEC}:refs/remotes/origin/{EXEC}")
-    monkeypatch.setattr("sandbox_executor.flow.git_refs.workspace_mounted", lambda: True)
+    monkeypatch.setattr("sandbox_executor.git_ref_helpers.workspace_mounted", lambda: True)
     has_diff, reason = _execution_effective_diff(str(host), EXEC, target_branch="main")
     assert has_diff is None
     assert reason == "'main' is not fetched from origin; the host must fetch it before dispatch"

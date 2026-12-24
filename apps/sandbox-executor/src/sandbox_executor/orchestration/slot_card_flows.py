@@ -13,6 +13,7 @@ from sandbox_executor.git import run_git
 from sandbox_executor.orchestration.flow_exit import slot_state_path
 from sandbox_executor.orchestration.launch_ledger import LAUNCH_ROW
 from sandbox_executor.orchestration.slot_resume_parking import (
+    HOLD_FINGERPRINT_FORM,
     RESUME_PARKED,
     ResumeRecord,
     checkpoint_beside,
@@ -21,7 +22,6 @@ from sandbox_executor.orchestration.slot_resume_parking import (
 from sandbox_executor.orchestration.static_launch_check import MAX_SLUG_LENGTH
 from sandbox_executor.orchestration.work_queue import WorkEntry
 
-HOLD_FINGERPRINT_FORM = "content-v2:"
 EXISTING_FLOW = "existing flow"
 _SLUG_SEPARATORS = re.compile(r"[^a-z0-9]+")
 _SLUG_DIGEST_LENGTH = 8
@@ -153,15 +153,13 @@ def _flow_branch_pattern(slugs: Iterable[str], card_id: str) -> re.Pattern[str]:
 
 
 def flow_branches(repo_dir: Path, slugs: Iterable[str], card_id: str) -> tuple[tuple[str, ...], str]:
-    if not repo_dir.is_dir():
+    # why: a host without git has no repository to ask, so only a directory under a .git entry is read with git
+    if not repo_dir.is_dir() or not any((folder / ".git").exists() for folder in (repo_dir, *repo_dir.parents)):
         return (), ""
     try:
-        inside = run_git(["rev-parse", "--is-inside-work-tree"], cwd=str(repo_dir), check=False)
-        listed = run_git(_LIST_FLOW_REFS, cwd=str(repo_dir), check=False) if inside.returncode == 0 else None
+        listed = run_git(_LIST_FLOW_REFS, cwd=str(repo_dir), check=False)
     except (OSError, TimeoutError) as exc:
         return (), f"git for-each-ref failed in {repo_dir}: {exc}"
-    if listed is None:
-        return (), ""
     if listed.returncode != 0:
         cause = (listed.stderr.strip().splitlines() or [f"exit {listed.returncode}"])[0]
         return (), f"git for-each-ref failed in {repo_dir}: {cause}"

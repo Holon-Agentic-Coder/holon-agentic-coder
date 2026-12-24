@@ -4,18 +4,21 @@ import json
 import os
 import tempfile
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
 from sandbox_executor.orchestration.flow_exit import recorded_launch
 from sandbox_executor.orchestration.slot_card_moves import card_id_for_entry
-from sandbox_executor.orchestration.work_queue import WorkEntry
+from sandbox_executor.orchestration.slot_status import WaitingEntry
+from sandbox_executor.orchestration.work_queue import RESUME_PICK_CLASS, WorkEntry
 
 SLOT_RESUMES_FILE = "slot-resumes.json"
 RESUME_QUEUED = "queued"
 RESUME_PARKED = "parked"
 RESUME_IDLE = "idle"
+REASON_RESUME_PARKED = "resume parked"
+HOLD_FINGERPRINT_FORM = "content-v2:"
 RESUME_FROM_COMPLETED_STAGE = "review"
 _RESUME_STATES = frozenset({RESUME_QUEUED, RESUME_PARKED, RESUME_IDLE})
 _STATE_PREFIX = "state-"
@@ -220,50 +223,100 @@ def hold_card(records_path: Path, card_id: str, record: ResumeRecord) -> None:
 
 
 @dataclass(frozen=True)
+class HoldInputs:
+    fingerprint_of: Callable[[WorkEntry], str]
+    flow_hold_of: Callable[[WorkEntry, ResumeRecord | None], ResumeRecord | None]
+    running: frozenset[str] = frozenset()
+
+
+@dataclass(frozen=True)
 class HeldSplit:
     launchable: list[WorkEntry]
     held: tuple[str, ...]
+    discovered: tuple[WaitingEntry, ...] = ()
 
 
-def _release(records: dict[str, ResumeRecord], card_id: str, *, reset_count: bool) -> str:
-    record = records[card_id]
-    resumes = 0 if reset_count else record.resumes
-    if record.checkpoint:
-        records[card_id] = replace(record, state=RESUME_QUEUED, reason="", fingerprint="", resumes=resumes)
-        return f"released card {card_id} (resume queued on slot {record.slot_id})"
-    records[card_id] = replace(record, state=RESUME_IDLE, reason="", fingerprint="", resumes=resumes)
-    return f"released card {card_id} (no flow checkpoint; launches fresh)"
+def _released_on_changed_inputs(
+    record: ResumeRecord, flow_hold: Callable[[], ResumeRecord | None], fingerprint: str
+) -> ResumeRecord:
+    released = replace(record, reason="", fingerprint="", resumes=0)
+    if record.checkpoint and Path(record.checkpoint).is_file():
+        return replace(released, state=RESUME_QUEUED)
+    hold = flow_hold()
+    if hold is None:
+        return replace(released, state=RESUME_IDLE, found="")
+    if hold.checkpoint:
+        return replace(
+            released, state=RESUME_QUEUED, slot_id=hold.slot_id, checkpoint=hold.checkpoint, found=hold.found
+        )
+    # why: a flow whose checkpoint, launch copy or slot is missing cannot resume and must not start a second flow
+    return replace(record, reason=hold.reason, found=hold.found, fingerprint=fingerprint, resumes=0)
+
+
+@dataclass
+class _HeldSplitPass:
+    records: dict[str, ResumeRecord]
+    inputs: HoldInputs
+    persist: bool
+    launchable: list[WorkEntry] = field(default_factory=list)
+    held: list[str] = field(default_factory=list)
+    discovered: list[WaitingEntry] = field(default_factory=list)
+    changed: bool = False
+
+    def place(self, entry: WorkEntry) -> None:
+        record = self.records.get(entry.entry_id)
+        # why: a queued resume launches only on its own slot, so the card must not start fresh on another one
+        if record is not None and record.state == RESUME_QUEUED:
+            return
+        if record is not None and record.state == RESUME_PARKED:
+            self._place_parked(entry, record)
+        elif card_id_for_entry(entry.entry_id) is None or entry.entry_id in self.inputs.running:
+            self.launchable.append(entry)
+        else:
+            self._place_untracked(entry, record)
+
+    def _place_untracked(self, entry: WorkEntry, record: ResumeRecord | None) -> None:
+        hold = self.inputs.flow_hold_of(entry, record)
+        if hold is None:
+            self.launchable.append(entry)
+            return
+        self.held.append(entry.entry_id)
+        if self.persist:
+            self.records[entry.entry_id] = hold
+            self.changed = True
+        else:
+            self.discovered.append(
+                WaitingEntry(entry.entry_id, RESUME_PICK_CLASS, f"{REASON_RESUME_PARKED}; {hold.reason}")
+            )
+
+    def _place_parked(self, entry: WorkEntry, record: ResumeRecord) -> None:
+        fingerprint = self.inputs.fingerprint_of(entry)
+        if not self.persist or record.fingerprint == fingerprint:
+            self.held.append(entry.entry_id)
+            return
+        self.changed = True
+        if not record.fingerprint.startswith(HOLD_FINGERPRINT_FORM):
+            # why: a fingerprint of an earlier form cannot tell a changed input from a changed form, so it is recorded
+            self.records[entry.entry_id] = replace(record, fingerprint=fingerprint)
+            self.held.append(entry.entry_id)
+            return
+        released = _released_on_changed_inputs(record, lambda: self.inputs.flow_hold_of(entry, record), fingerprint)
+        self.records[entry.entry_id] = released
+        if released.state == RESUME_IDLE:
+            self.launchable.append(entry)
+        elif released.state == RESUME_PARKED:
+            self.held.append(entry.entry_id)
 
 
 def split_held_cards(
-    records_path: Path, entries: Iterable[WorkEntry], fingerprint_of: Callable[[WorkEntry], str], *, persist: bool
+    records_path: Path, entries: Iterable[WorkEntry], inputs: HoldInputs, *, persist: bool
 ) -> HeldSplit:
-    records = read_resume_records(records_path)
-    launchable: list[WorkEntry] = []
-    held: list[str] = []
-    changed = False
+    split = _HeldSplitPass(read_resume_records(records_path), inputs, persist)
     for entry in entries:
-        record = records.get(entry.entry_id)
-        if record is None or record.state == RESUME_IDLE:
-            launchable.append(entry)
-            continue
-        # why: a queued resume launches only on its own slot, so the card must not start fresh on another one
-        if record.state == RESUME_QUEUED:
-            continue
-        fingerprint = fingerprint_of(entry)
-        if persist and record.fingerprint and record.fingerprint != fingerprint:
-            changed = True
-            _release(records, entry.entry_id, reset_count=False)
-            if records[entry.entry_id].state == RESUME_IDLE:
-                launchable.append(entry)
-            continue
-        if persist and not record.fingerprint:
-            changed = True
-            records[entry.entry_id] = replace(record, fingerprint=fingerprint)
-        held.append(entry.entry_id)
-    if changed:
-        write_resume_records(records_path, records)
-    return HeldSplit(launchable, tuple(held))
+        split.place(entry)
+    if split.changed:
+        write_resume_records(records_path, split.records)
+    return HeldSplit(split.launchable, tuple(split.held), tuple(split.discovered))
 
 
 def release_held_card(records_path: Path, card_id: str) -> str:
@@ -271,6 +324,16 @@ def release_held_card(records_path: Path, card_id: str) -> str:
     record = records.get(card_id)
     if record is None or record.state != RESUME_PARKED:
         raise ValueError(f"card {card_id} is not held")
-    message = _release(records, card_id, reset_count=True)
+    released = replace(record, reason="", fingerprint="", resumes=0)
+    if record.checkpoint and Path(record.checkpoint).is_file():
+        records[card_id] = replace(released, state=RESUME_QUEUED)
+        message = f"released card {card_id} (resume queued on slot {record.slot_id})"
+    else:
+        # why: the next pass looks for the card's flow again and holds it once more if anything of it is left
+        records[card_id] = replace(released, state=RESUME_IDLE)
+        found = f"; {record.found}" if record.found else ""
+        message = (
+            f"released card {card_id} (no checkpoint{found}; the next pass holds it again unless no flow is found)"
+        )
     write_resume_records(records_path, records)
     return message

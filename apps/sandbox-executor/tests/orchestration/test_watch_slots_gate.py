@@ -8,7 +8,7 @@ import pytest
 from sandbox_executor.cli import build_parser
 from sandbox_executor.cli.commands import watch_slots
 from sandbox_executor.orchestration.slot_gate import GATE_FILE_NAME, close_all_slots
-from sandbox_executor.orchestration.slot_resume_parking import (
+from sandbox_executor.orchestration.slot_resume_records import (
     RESUME_IDLE,
     RESUME_PARKED,
     RESUME_QUEUED,

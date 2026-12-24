@@ -185,6 +185,6 @@ def compared_one_by_one(
         result = plan_tip_run((case,))
         if result.ran and absent_at_plan_tip(result):
             uncomparable.append(case)
-        elif not result.ran or result.passed:
+        elif not result.ran or result.passed or failed_without_a_verdict(result):
             changed.append(case)
     return PlanTipVerdicts(tuple(changed), tuple(uncomparable))

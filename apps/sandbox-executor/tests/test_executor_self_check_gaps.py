@@ -556,9 +556,14 @@ def test_case_absent_at_the_plan_tip_keeps_the_other_changed_verdict(
 
 @pytest.mark.parametrize(
     ("single_result", "changed"),
-    [(NOT_RUN, (ACCEPTS_CASE,)), (RerunResult(passed=False, failing_ids=(ACCEPTS_CASE,), exit_code=1), ())],
+    [
+        (NOT_RUN, (ACCEPTS_CASE,)),
+        (RerunResult(passed=False, exit_code=3), (ACCEPTS_CASE,)),
+        (RerunResult(passed=False, exit_code=1), (ACCEPTS_CASE,)),
+        (RerunResult(passed=False, failing_ids=(ACCEPTS_CASE,), exit_code=1), ()),
+    ],
 )
-def test_one_by_one_plan_tip_run_keeps_an_unrun_case_and_drops_an_already_failing_one(
+def test_one_by_one_plan_tip_run_keeps_an_unrun_or_verdictless_case_and_drops_an_already_failing_one(
     plan_tip_run: PlanTipRunFake, single_result: RerunResult, changed: tuple[str, ...]
 ) -> None:
     plan_tip_run.result = NOT_FOUND_AT_PLAN_TIP

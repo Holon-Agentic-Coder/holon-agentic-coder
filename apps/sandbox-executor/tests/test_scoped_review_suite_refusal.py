@@ -52,6 +52,8 @@ def _test_run(command: str) -> dict[str, Any]:
         "uv run pytest --last-failed",
         "npx jest",
         "npx vitest run",
+        "npx -c jest",
+        "npx --call 'jest --ci'",
         "env -u X uv run pytest",
     ],
 )

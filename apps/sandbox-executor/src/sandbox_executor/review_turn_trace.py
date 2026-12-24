@@ -46,7 +46,8 @@ _ASSIGNMENT_RE = re.compile(r"^[A-Za-z_]\w*=")
 _SHELLS = frozenset({"sh", "bash", "zsh"})
 _COMMAND_KINDS = frozenset({"test_run", "shell"})
 _ENV_VALUE_FLAGS = frozenset({"-u", "--unset", "-C", "--chdir", "-S", "--split-string"})
-_NPX_VALUE_FLAGS = frozenset({"-p", "--package", "-c", "--call"})
+_NPX_VALUE_FLAGS = frozenset({"-p", "--package"})
+_NPX_CALL_FLAGS = frozenset({"-c", "--call"})
 
 
 def with_event_stream(argv: list[str]) -> list[str]:
@@ -148,13 +149,29 @@ def _segments(line: str) -> Iterator[list[str]]:
 
 def _runner_args(tokens: list[str]) -> list[str] | None:
     tokens = _program_tokens(tokens)
-    if len(tokens) >= 3 and Path(tokens[0]).name in _SHELLS and tokens[1] == "-c":
-        return next((args for segment in _segments(tokens[2]) if (args := _runner_args(segment)) is not None), None)
+    if (script := _inline_script(tokens)) is not None:
+        return next((args for segment in _segments(script) if (args := _runner_args(segment)) is not None), None)
     if tokens and Path(tokens[0]).name in _PROGRAM_RUNNERS:
         return tokens[1:]
     if len(tokens) >= 2 and (Path(tokens[0]).name, tokens[1]) in _SUBCOMMAND_RUNNERS:
         return tokens[2:]
     return None
+
+
+def _inline_script(tokens: list[str]) -> str | None:
+    head = Path(tokens[0]).name if tokens else ""
+    if len(tokens) >= 3 and head in _SHELLS and tokens[1] == "-c":
+        return tokens[2]
+    if head == "npx" and (at := _npx_call_at(tokens)) < len(tokens) - 1:
+        return tokens[at + 1]
+    return None
+
+
+def _npx_call_at(tokens: list[str]) -> int:
+    at = 1
+    while at < len(tokens) and tokens[at].startswith("-") and tokens[at] not in _NPX_CALL_FLAGS:
+        at += 2 if tokens[at] in _NPX_VALUE_FLAGS else 1
+    return at if at < len(tokens) and tokens[at] in _NPX_CALL_FLAGS else len(tokens)
 
 
 def _program_tokens(tokens: list[str]) -> list[str]:
@@ -170,7 +187,8 @@ def _wrapper_length(tokens: list[str]) -> int:
     if head == "env":
         return _options_end(tokens, 1, _ENV_VALUE_FLAGS)
     if head == "npx":
-        return _options_end(tokens, 1, _NPX_VALUE_FLAGS)
+        # why: npx -c runs its value as a command line, which _inline_script re-splits.
+        return 0 if _npx_call_at(tokens) < len(tokens) else _options_end(tokens, 1, _NPX_VALUE_FLAGS)
     if head == "timeout":
         # why: the duration follows timeout's own options, so it is one past their end.
         return min(_options_end(tokens, 1, _TIMEOUT_VALUE_FLAGS) + 1, len(tokens))

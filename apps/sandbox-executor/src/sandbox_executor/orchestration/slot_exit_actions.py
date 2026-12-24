@@ -39,14 +39,17 @@ class SlotExitActions:
         action = flow.classification.action
         if action == _RESUME_ACTION:
             return self._resume_entry(flow, now)
+        if action != ACCEPTANCE_ACTION or (record is not None and not acceptance_verified(record)):
+            park_halted_card(self.ledger, self.card_moves, flow.slot_id, flow.entry, now)
+            if self.resumes is not None:
+                halt_cause = halt_cause_from_state(flow.state, flow.classification)
+                self.resumes.flow_held(flow.entry, flow.slot_id, halt_cause)
+            return None
         if self.resumes is not None:
             self.resumes.flow_ended(flow.entry, flow.classification.flow_class)
-        if action == ACCEPTANCE_ACTION and record is None:
+        if record is None:
             return WorkEntry(entry_id=f"acceptance:{flow.slot_id}", pick_class="unmet_acceptance")
-        if action == ACCEPTANCE_ACTION and acceptance_verified(record):
-            self._await_post_merge(flow)
-        else:
-            park_halted_card(self.ledger, self.card_moves, flow.slot_id, flow.entry, now)
+        self._await_post_merge(flow)
         return None
 
     def _resume_entry(self, flow: FinishedFlow, now: float) -> WorkEntry | None:

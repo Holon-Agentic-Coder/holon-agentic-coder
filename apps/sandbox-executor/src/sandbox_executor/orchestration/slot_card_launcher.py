@@ -25,6 +25,13 @@ from sandbox_executor.orchestration.slot_launch_env import state_mtime_ns
 from sandbox_executor.orchestration.slot_launch_survival import launch_survived
 from sandbox_executor.orchestration.slot_launcher import FlowLauncher, LaunchedChild, SubprocessLauncher
 from sandbox_executor.orchestration.slot_resume import resume_argv, resume_checkpoint_or_refusal
+from sandbox_executor.orchestration.slot_resume_parking import (
+    SLOT_RESUMES_FILE,
+    launch_copy_with_target_branch,
+    read_checkpoint_data,
+    read_resume_records,
+    resume_stage_options,
+)
 from sandbox_executor.orchestration.slot_table import SlotRow
 from sandbox_executor.orchestration.static_launch_check import MAX_SLUG_LENGTH
 from sandbox_executor.orchestration.work_queue import RESUME_PICK_CLASS, WorkEntry
@@ -146,6 +153,7 @@ class CardFlowLauncher(SubprocessLauncher):
         self._repo = repo
         self._launch_intents_dir = Path(state_dir) / LAUNCH_INTENTS_DIR
         self._launch_stderr_dir = Path(state_dir) / LAUNCH_STDERR_DIR
+        self._resumes_path = Path(state_dir) / SLOT_RESUMES_FILE
         self._spawn = spawn
 
     def launch_card(self, row: SlotRow, entry: WorkEntry, child_env: dict[str, str]) -> LaunchedChild | None:
@@ -155,7 +163,7 @@ class CardFlowLauncher(SubprocessLauncher):
             # why: capture leaves an earlier launch's as the newest
             with self._next_capture(slug).open("wb") as launch_stderr:
                 if entry.pick_class == RESUME_PICK_CLASS:
-                    argv = self._recorded_resume_argv(row, slug, launch_stderr)
+                    argv = self._recorded_resume_argv(row, entry, slug, launch_stderr)
                 else:
                     argv = self._recorded_launch_argv(row, entry, slug)
                 if argv is None:
@@ -178,16 +186,29 @@ class CardFlowLauncher(SubprocessLauncher):
         record_launching(self._target.flow_state_dir, row.slot_id, self._target.state_path_of(launched_intent))
         return self.flow_argv(row, entry, launch_copy, coverage_path)
 
-    def _recorded_resume_argv(self, row: SlotRow, slug: str, launch_stderr: IO[bytes]) -> list[str] | None:
-        launch = recorded_launch(self._target.flow_state_dir, row.slot_id)
+    def _recorded_resume_argv(
+        self, row: SlotRow, entry: WorkEntry, slug: str, launch_stderr: IO[bytes]
+    ) -> list[str] | None:
         launch_copy = self._launch_copy_path(slug)
-        checkpoint = resume_checkpoint_or_refusal(launch, row.slot_id, slug, launch_copy)
-        if launch is None or isinstance(checkpoint, str):
+        checkpoint = self._resume_checkpoint(row, entry, slug, launch_copy)
+        if isinstance(checkpoint, str):
             launch_stderr.write(f"{checkpoint}\n".encode())
             return None
+        checkpoint_data = read_checkpoint_data(checkpoint)
+        refusal = launch_copy_with_target_branch(launch_copy, checkpoint_data, _ENGINE_DEFAULT_TARGET_BRANCH)
+        if refusal is not None:
+            launch_stderr.write(f"{refusal}\n".encode())
+            return None
         # why: stamping the settled halted state as stale makes the resumed flow's next state read as its own
-        record_launching(self._target.flow_state_dir, row.slot_id, launch.state_path)
-        return resume_argv(row, launch_copy, checkpoint, self._target.worktree)
+        record_launching(self._target.flow_state_dir, row.slot_id, slot_state_path(checkpoint.parent, slug))
+        stage_options = resume_stage_options(checkpoint_data)
+        return resume_argv(row, launch_copy, checkpoint, self._target.worktree, stage_options)
+
+    def _resume_checkpoint(self, row: SlotRow, entry: WorkEntry, slug: str, launch_copy: Path) -> Path | str:
+        record = read_resume_records(self._resumes_path).get(entry.entry_id)
+        recorded_checkpoint = record.checkpoint if record is not None else ""
+        launch = recorded_launch(self._target.flow_state_dir, row.slot_id)
+        return resume_checkpoint_or_refusal(launch, row.slot_id, slug, launch_copy, recorded_checkpoint)
 
     def _next_capture(self, slug: str) -> Path:
         self._launch_stderr_dir.mkdir(parents=True, exist_ok=True)

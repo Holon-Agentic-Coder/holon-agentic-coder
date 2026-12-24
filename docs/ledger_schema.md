@@ -940,7 +940,13 @@ Appended when a plan execution begins, completes, fails, decomposes into sub-int
 - `self_check_hits_found`, `self_check_hits_remaining`, `self_check_seconds`: _(Optional; only on the executor's own
   `success` summary row)_ The Stage 3 self-check's advisory results, which never change `status`: the hits before the
   single repair turn, the hits after the one re-check (`0` without a hit, when no turn starts), and the wall-clock
-  seconds of both, the turn included (one decimal). Unlike the test keys above, a superseding row repeats all three.
+  seconds of both, the turn included (one decimal). Unlike the test keys above, a superseding row repeats all three. A
+  base test file that the self-check could not run or had to stop (its 600 seconds budget was used, its temporary copy
+  had no free place, or impacted test discovery found more importing files than its limit) counts as a hit.
+- `self_check_errors`: _(Optional; only on the executor's own `success` summary row)_ The number of self-check steps
+  that could not run, summed over the check and the one re-check. It is `0` on a clean run; a value of `1` or more means
+  the hit counts above are incomplete. It never changes `status`, and a superseding row repeats it like the other
+  self-check keys. Old readers ignore it.
 - `sub_intents`: _(Historic `decomposed` rows only)_ The plan's sub-intent list as the executor once copied it, each
   `{slug, description, goal}`. New rows never carry it and the flow no longer reads it.
 - `created_at`: Creation timestamp.

@@ -4,13 +4,16 @@ import contextlib
 import json
 import os
 import re
+import subprocess
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from sandbox_executor.entrypoint.test_measurement import TestMeasurement
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult, StageStatus
+from sandbox_executor.flow.stages.child_parent_sync import _ParentSyncGate
 from sandbox_executor.ledger import read_merged_rows
 from sandbox_executor.plan_paths import is_child_plan_branch, is_row_of_plan, plan_file_for_branch, split_plan_branch
 
@@ -29,6 +32,59 @@ def child_branch(plan_branch: str, epoch: int, variant: str = "") -> str:
 def name_children_without_origin(monkeypatch: pytest.MonkeyPatch, epoch: int = 100) -> None:
     monkeypatch.setattr("sandbox_executor.flow.child_progress._fetch_child_branches", lambda *_a: None)
     monkeypatch.setattr("sandbox_executor.flow.stages.decomposition.time.time", lambda: float(epoch))
+
+
+# why: a stubbed merge has no repository and no pull request behind the child for the parent sync to work on
+UNSYNCED_GATE = _ParentSyncGate(
+    None, lambda args, _cwd: subprocess.CompletedProcess(["gh", *args], 1, "", "this test has no forge")
+)
+
+
+def push_commit(origin: Path, branch: str, files: dict[str, str], base: str | None = None) -> str:
+    work = origin.parent / "pushed-commits"
+    if not work.exists():
+        subprocess.run(["git", "clone", "-q", str(origin), str(work)], check=True, capture_output=True)
+    _git(work, "fetch", "-q", "origin")
+    _git(work, "checkout", "-q", "-B", branch, f"origin/{base or branch}")
+    for path, text in files.items():
+        (work / path).parent.mkdir(parents=True, exist_ok=True)
+        (work / path).write_text(text, encoding="utf-8")
+    _git(work, "add", "-A")
+    _git(work, "commit", "-q", "-m", f"change {', '.join(sorted(files))}")
+    _git(work, "push", "-q", "origin", f"HEAD:refs/heads/{branch}")
+    return _git(work, "rev-parse", "HEAD")
+
+
+class SyncedHeadTests:
+    PASSED = TestMeasurement(1.0, 3, 0, 0, 0, None, "3 passed")
+
+    def __init__(self, gh: FakeGitHub):
+        self.gh = gh
+        self.calls: list[dict[str, Any]] = []
+        self.outcomes: list[TestMeasurement | Exception] = []
+        self.while_running: Callable[[], object] | None = None
+
+    def __call__(self, workspace: str, **request: Any) -> TestMeasurement:
+        work = Path(workspace)
+        on_a_branch = subprocess.run(["git", "symbolic-ref", "-q", "HEAD"], cwd=work, check=False, capture_output=True)
+        self.calls.append(
+            {
+                "directory": work,
+                "request": request,
+                "head": _git(work, "rev-parse", "HEAD"),
+                "detached": on_a_branch.returncode != 0,
+                "merge_calls_before": len(self.gh.merge_calls()),
+            }
+        )
+        if self.while_running is not None:
+            self.while_running()
+        outcome = self.outcomes.pop(0) if self.outcomes else self.PASSED
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    def heads(self) -> list[str]:
+        return [call["head"] for call in self.calls]
 
 
 class NestedRoleAgents(BudgetRoleAgents):
@@ -158,12 +214,15 @@ class ChildReviews:
         review_status: StageStatus = StageStatus.HALTED_FOR_HUMAN,
     ):
         self.gh = gh
+        self.synced_tests = SyncedHeadTests(gh)
         self.fail_once_for = fail_once_for
         # why: a PR base per slug overrides the intent's target_branch to model a mis-recorded or edited base.
         self.bases = bases or {}
         self.review_status = review_status
         self.reviewed: list[dict[str, Any]] = []
         self.created: list[int] = []
+        # why: called once the PR under review exists, so a test can change the origin or the forge before the merge.
+        self.while_reviewing: Callable[[FlowContext, int], object] = lambda _ctx, _number: None
 
     def __call__(self, ctx: FlowContext) -> StageResult:
         head = str(ctx.execution_branch)
@@ -176,6 +235,7 @@ class ChildReviews:
         else:
             number = existing["number"]
         self.reviewed.append({"slug": slug, "head": head, "base": base, "number": number})
+        self.while_reviewing(ctx, number)
         if self.fail_once_for and slug == self.fail_once_for:
             self.fail_once_for = None
             # why: like the real stage, a failed review still records the PR it opened.
@@ -198,4 +258,5 @@ def decomposed_flow(origin: Path, tmp_path: Path, **review_options: Any) -> Iter
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr("sandbox_executor.flow.pipeline.run_review_stage", reviews)
         mp.setattr("sandbox_executor.flow.github.merge.GitHubAdapter", _adapter_over(reviews.gh))
+        mp.setattr("sandbox_executor.flow.stages.child_parent_sync.run_synced_head_tests", reviews.synced_tests)
         yield reviews

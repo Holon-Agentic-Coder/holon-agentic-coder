@@ -222,6 +222,13 @@ def test_halt_cause_from_state_collapses_whitespace_and_falls_back() -> None:
     assert halt_cause_from_state({}, classification) == "parked (exit_code=2)"
 
 
+def test_halt_cause_from_state_reads_the_engine_cause_after_every_older_key() -> None:
+    classification = FlowExitClassification(flow_class="halted", action="requeue_resume", status="halted", exit_code=0)
+    assert halt_cause_from_state({"cause": "review\n  blocked"}, classification) == "review blocked"
+    for older_key in ("halt_cause", "error", "reason", "detail"):
+        assert halt_cause_from_state({"cause": "engine text", older_key: "older text"}, classification) == "older text"
+
+
 def test_halt_cause_from_state_names_a_no_changes_halt_already_applied() -> None:
     classification = FlowExitClassification(
         flow_class="parked", action="park_and_notify_once", status="parked", exit_code=0

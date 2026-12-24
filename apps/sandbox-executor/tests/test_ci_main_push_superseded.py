@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ast
 import json
+import logging
 import urllib.error
 from dataclasses import replace
 from email.message import Message
@@ -17,6 +18,7 @@ from scripts.ci_main_push_gate import MAIN_PUSH_RUN_RULES, MAIN_PUSH_SKIP_RULES,
 from scripts.ci_main_push_superseded import RULE_SUPERSEDED, SUPERSEDED_SKIP_RULES
 from scripts.ci_merge_push_gate import MERGE_PUSH_RUN_RULES, MERGE_PUSH_SKIP_RULES, GateRules
 from tests.ci_bookkeeping_fakes import API, FULL_RUN_DONE, REPO, TOKEN, FakeGitHub, comparison, job, pull
+from tests.test_broad_except_visibility import silent_broad_handlers_in_package
 
 MERGE = "e" * 40
 HEAD = "c" * 40
@@ -27,6 +29,7 @@ CURRENT_RUN = 90
 HEAD_RUN = 80
 GATE_RULES = GateRules(diff_rule, is_bookkeeping_path)
 REF_READ = "git/ref/heads/main"
+ANSWER_TEXT = "answer text that stays out of the log"
 SUPERSEDED = Decision(True, RULE_SUPERSEDED, f"pushed {MERGE[:12]} superseded by tip {MAIN_TIP[:12]}")
 
 
@@ -102,6 +105,34 @@ def test_a_tip_lookup_that_raises_keeps_the_existing_rules() -> None:
 
     assert decision == Decision(False, "main-push-no-pull-request", MERGE[:12])
     assert fake.calls("compare/") == []
+
+
+def test_a_failed_check_logs_the_error_class_without_its_text_and_decides_nothing(
+    caplog: pytest.LogCaptureFixture, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fake = burst_scene()
+    fake.errors[REF_READ] = urllib.error.HTTPError(f"{API}{REF_READ}", 403, ANSWER_TEXT, Message(), None)
+
+    with caplog.at_level(logging.WARNING, logger=ci_main_push_superseded.__name__):
+        decision = ci_main_push_superseded.superseded_check(push_context(), fake.client)
+
+    assert decision is None
+    assert [(record.name, record.levelno) for record in caplog.records] == [
+        (ci_main_push_superseded.__name__, logging.WARNING)
+    ]
+    assert "HTTPError" in caplog.text
+    assert "the existing gate rules decide" in caplog.text
+    assert ANSWER_TEXT not in caplog.text
+    assert API not in caplog.text
+    assert capsys.readouterr().out == ""
+
+
+def test_no_script_swallows_a_broad_exception_unseen() -> None:
+    script = Path(ci_main_push_superseded.__file__).resolve()
+    scripts_dir = script.parent
+
+    assert script.name in {path.name for path in scripts_dir.rglob("*.py")}
+    assert silent_broad_handlers_in_package(scripts_dir) == []
 
 
 def test_a_ref_answer_without_a_commit_keeps_the_existing_rules() -> None:

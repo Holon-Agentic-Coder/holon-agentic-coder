@@ -8,6 +8,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
+from sandbox_executor.github_rate_limit_wait import GitHubRateLimitWait
 from sandbox_executor.redaction import redact_agent_secrets
 
 PR_VIEW_FIELDS = "number,headRefName,headRefOid,baseRefName,title,body"
@@ -47,7 +48,9 @@ def is_pr_reference(target: str) -> bool:
 def _default_run_gh(argv: list[str], cwd: str | None) -> subprocess.CompletedProcess[str]:
     if shutil.which("gh") is None:
         raise ReviewTargetError("gh is not available on PATH, so the pull request head cannot be resolved")
-    return subprocess.run(argv, cwd=cwd, capture_output=True, text=True, check=False, timeout=GH_TIMEOUT_SECONDS)
+    return GitHubRateLimitWait(subprocess.run)(
+        argv, cwd=cwd, capture_output=True, text=True, check=False, timeout=GH_TIMEOUT_SECONDS
+    )
 
 
 def _pr_number(target: str) -> int:

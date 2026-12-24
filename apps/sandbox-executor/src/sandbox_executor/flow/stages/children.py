@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import copy
 import logging
 import os
 import re
@@ -8,7 +7,6 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 
-from sandbox_executor.base_ci_gate import REPAIRS_BASE_FIELD, child_repairs_base
 from sandbox_executor.flow.checkpoint import save_checkpoint
 from sandbox_executor.flow.checkpoint_discovery import get_default_checkpoint_path
 from sandbox_executor.flow.child_progress import (
@@ -18,26 +16,22 @@ from sandbox_executor.flow.child_progress import (
     MERGED,
     PROGRESS_KEY,
     REVIEW_DONE,
-    _sub_intent_depth,
     check_child_plan_base_ci,
     mark_held_if_base_ci_blocked,
     next_child_action,
     reconcile_with_origin,
-    sub_intent_item,
 )
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult, StageStatus
 from sandbox_executor.flow.dispatch import _stage_failure
 from sandbox_executor.flow.git_refs import _fetch_refspecs_error
 from sandbox_executor.flow.github.merge import merge_child_pr
 from sandbox_executor.flow.stage_status import REVIEW_BOUNDARY_STATUSES
+from sandbox_executor.flow.stages.child_parent_sync import _sync_and_retest_child
 from sandbox_executor.flow.stages.child_resume_state import _load_child_checkpoint
+from sandbox_executor.flow.stages.children_lineage import _build_child_intent
 from sandbox_executor.flow.stages.integration import integrate_children
 from sandbox_executor.flow.stages.plan_child import _carry_superseded_execution
-from sandbox_executor.flow.stages.work_item_children import propagate_work_item
-from sandbox_executor.flow.sub_intent_records import _SUB_INTENT_FIELD, _item_sub_intent
 from sandbox_executor.flow.target_sync_hooks import _hand_down_target_merge_notice, at_turn_boundary
-from sandbox_executor.intent_assumption_rules import default_assumptions_fields
-from sandbox_executor.plan_paths import is_child_plan_branch
 from sandbox_executor.redaction import redact_agent_secrets
 
 logger = logging.getLogger(__name__)
@@ -93,44 +87,6 @@ def _child_context(context: FlowContext, intent_data: dict[str, Any]) -> FlowCon
     )
     _hand_down_target_merge_notice(context, child)
     return child
-
-
-def _build_child_intent(context: FlowContext, payload: dict[str, Any], entry: dict[str, Any]) -> dict[str, Any]:
-    item = sub_intent_item(payload, entry)
-    slug = str(entry["slug"])
-    plan_branch = str(payload["plan_branch"])
-    sub_intent = _item_sub_intent({**item, "slug": slug}, int(entry["index"]))
-    child_data: dict[str, Any] = {
-        "branch": str(entry["intent_branch"]).removesuffix("/_"),
-        "slug": slug,
-        "description": str(item.get("description") or item.get("goal") or slug),
-        "goal": sub_intent["acceptance"],
-        "parent_intent_id": plan_branch,
-        "target_branch": plan_branch,
-        "sub_intent_depth": _sub_intent_depth(context.intent_data) + 1,
-    }
-    if is_child_plan_branch(child_data["branch"]):
-        child_data[_SUB_INTENT_FIELD] = sub_intent
-    if child_repairs_base(context.intent_data, item):
-        child_data[REPAIRS_BASE_FIELD] = True
-    if payload.get("entropy_budget") is not None:
-        child_data["entropy_budget"] = payload["entropy_budget"]
-    labels = context.intent_data.get("labels")
-    if isinstance(labels, list):
-        child_data["labels"] = list(labels)
-    if entry.get("original_slug"):
-        child_data["original_slug"] = entry["original_slug"]
-    for field_name, default_value in default_assumptions_fields().items():
-        value = item.get(field_name)
-        if value is None:
-            value = context.intent_data.get(field_name)
-        child_data[field_name] = copy.deepcopy(default_value if value is None else value)
-    propagate_work_item(context.intent_data, child_data, payload, entry)
-    # why: a deeper child inherits the root scope from its parent's root_scope; only the root intent carries scope
-    root_scope = context.intent_data.get("root_scope") or context.intent_data.get("scope")
-    if isinstance(root_scope, list) and root_scope:
-        child_data["root_scope"] = list(root_scope)
-    return child_data
 
 
 def _save_progress(context: FlowContext, start_time: str, payload: dict[str, Any]) -> None:
@@ -238,8 +194,11 @@ def _run_one_child(
 
 def _merge_ready_child(context: FlowContext, payload: dict[str, Any], entry: dict[str, Any]) -> str | None:
     plan_branch = str(payload["plan_branch"])
-    expected_head = str(entry.get("execution_branch") or "")
-    result = merge_child_pr(context.target_worktree, entry["pr_number"], plan_branch, expected_head=expected_head)
+    gate = _sync_and_retest_child(context, payload, entry)
+    if gate.error:
+        return gate.error
+    head = str(entry.get("execution_branch") or "")
+    result = merge_child_pr(context.target_worktree, entry["pr_number"], plan_branch, gate.gh, expected_head=head)
     if not result.merged:
         # why: stay review_done so a resume retries only this guarded merge, not the child's Stage 4/5.
         entry["merge_error"] = result.reason

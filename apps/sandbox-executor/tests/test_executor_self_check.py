@@ -93,8 +93,9 @@ def _without_base_test_run_lines(out: str) -> list[str]:
     return [line for line in out.splitlines() if not line.startswith(BASE_TEST_RUN_LINE_PREFIX)]
 
 
-def _base_test_run_line_count(out: str) -> int:
-    return sum(line.startswith(BASE_TEST_RUN_LINE_PREFIX) for line in out.splitlines())
+def _assert_each_base_test_run_printed_once(out: str, test_runs: list[dict[str, Any]]) -> None:
+    printed = [line for line in out.splitlines() if line.startswith(BASE_TEST_RUN_LINE_PREFIX)]
+    assert len(printed) == len(test_runs)
 
 
 def _hit_counts(fields: dict[str, Any]) -> tuple[int, int]:
@@ -324,7 +325,7 @@ def test_hits_start_one_repair_turn_and_the_recheck_records_what_remains(
     assert isinstance(fields[self_check.SECONDS_FIELD], float)
     assert list(fields) == SELF_CHECK_FIELDS_WITH_BASE_TEST_RUNS
     captured = capsys.readouterr()
-    assert _base_test_run_line_count(captured.out) == len(fields[TEST_RUNS_KEY])
+    _assert_each_base_test_run_printed_once(captured.out, fields[TEST_RUNS_KEY])
     assert _without_base_test_run_lines(captured.out) == [
         "Self-check: 2 hit(s) found, 1 remaining",
         "- named test: test_refuses_a_blank_rule: the intent names this test and no added or existing test matches it",
@@ -344,7 +345,8 @@ def test_no_hit_starts_no_turn_and_prints_only_its_base_test_runs(
     assert repair_turn.prompts == []
     assert _hit_counts(fields) == (0, 0)
     captured = capsys.readouterr()
-    assert _base_test_run_line_count(captured.out) == len(fields[TEST_RUNS_KEY]) == 1
+    assert len(fields[TEST_RUNS_KEY]) == 1
+    _assert_each_base_test_run_printed_once(captured.out, fields[TEST_RUNS_KEY])
     assert (_without_base_test_run_lines(captured.out), captured.err) == ([], "")
 
 
@@ -882,5 +884,5 @@ def test_no_hit_adds_no_agent_turn_and_only_the_four_fields_and_its_base_test_ru
     ] == SELF_CHECK_FIELDS_WITH_BASE_TEST_RUNS
     assert _hit_counts(run.test_fields) == (0, 0)
     captured = capsys.readouterr()
-    assert _base_test_run_line_count(captured.out) == len(run.test_fields[TEST_RUNS_KEY])
+    _assert_each_base_test_run_printed_once(captured.out, run.test_fields[TEST_RUNS_KEY])
     assert (_without_base_test_run_lines(captured.out), captured.err) == ([], "")

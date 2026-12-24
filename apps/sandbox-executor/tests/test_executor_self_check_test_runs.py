@@ -28,6 +28,8 @@ IMPORTER_FILE = "tests/test_rules_importer.py"
 FLOW_BRANCH = "flow-branch"
 BASE_SOURCE = "def accepts(rule):\n    return bool(rule)\n"
 IMPORTER_TEST = "from src.rules import accepts\n\n\ndef test_accepts_a_named_rule():\n    assert accepts('named')\n"
+BASE_RULE = "return bool(rule)"
+CHANGED_RULE = "return rule == 'strict'"
 PLAN_TIP_FILES = {SOURCE_FILE: BASE_SOURCE, IMPORTER_FILE: IMPORTER_TEST}
 CUT_CASE = f"{IMPORTER_FILE}::test_rule_case[a - b]"
 CUT_FAILED = f"FAILED {CUT_CASE} - AssertionError: assert False\n"
@@ -64,10 +66,6 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> PlanTipRepo:
     monkeypatch.setattr(self_check, "_entrypoint_git_runner", _git_without_command_trace)
     monkeypatch.setattr(base_tests, "run_in_process_group", SessionFake())
     return PlanTipRepo(tmp_path, PLAN_TIP_FILES, FLOW_BRANCH)
-
-
-def _change_the_rule(repo: PlanTipRepo) -> None:
-    repo.replace(SOURCE_FILE, "return bool(rule)", "return rule == 'strict'")
 
 
 def _base_test_run_lines(out: str) -> list[str]:
@@ -128,7 +126,7 @@ def test_a_budget_refusal_starts_no_process_and_records_nothing() -> None:
 
 
 def test_each_process_of_the_base_test_check_records_one_entry_including_the_plan_tip_run(repo: PlanTipRepo) -> None:
-    _change_the_rule(repo)
+    repo.replace(SOURCE_FILE, BASE_RULE, CHANGED_RULE)
     inner = SessionFake(results=[(1, CUT_FAILED), (0, COLLECTED_CUT_CASE), (1, CUT_FAILED), (0, PASSED_AT_PLAN_TIP)])
     runs: list[dict[str, Any]] = []
     timed = TimedBaseTestSession(inner, _SteppingClock(*range(8)).monotonic, runs)
@@ -150,7 +148,7 @@ def test_each_process_of_the_base_test_check_records_one_entry_including_the_pla
 def test_both_self_check_passes_keep_one_list_and_print_each_entry_once(
     repo: PlanTipRepo, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    _change_the_rule(repo)
+    repo.replace(SOURCE_FILE, BASE_RULE, CHANGED_RULE)
     turn = RepairTurnFake()
     monkeypatch.setattr(self_check, "run_agent_turn", turn)
 
@@ -170,7 +168,7 @@ def _raising_parse(*arguments: Any) -> tuple[str, ...]:
 def test_an_entry_recorded_before_a_step_raises_is_kept(
     repo: PlanTipRepo, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    _change_the_rule(repo)
+    repo.replace(SOURCE_FILE, BASE_RULE, CHANGED_RULE)
     monkeypatch.setattr(base_tests, "run_in_process_group", SessionFake(1, CUT_FAILED))
     monkeypatch.setattr(base_tests, "failing_run_ids", _raising_parse)
 
@@ -278,7 +276,7 @@ def test_full_and_targeted_executions_leave_a_row_with_base_test_mode_and_second
     test_seconds: float,
     measured_entry: dict[str, Any],
 ) -> None:
-    _change_the_rule(repo)
+    repo.replace(SOURCE_FILE, BASE_RULE, CHANGED_RULE)
     measured = {"test_pass_rate": 1.0, "test_mode": test_mode, "test_seconds": test_seconds}
 
     row = _work_checked_summary_row(repo, monkeypatch, lambda run, fixer: {**measured, TEST_RUNS_KEY: [measured_entry]})

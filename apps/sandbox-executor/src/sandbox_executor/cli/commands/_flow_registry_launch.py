@@ -27,12 +27,12 @@ def flow_registry_dir(args: argparse.Namespace) -> Path:
     return Path(lease_dir) if lease_dir else default_lease_dir()
 
 
-def watch_slots_registry_dir(args: argparse.Namespace) -> Path:
+def watch_slots_registry_dir(args: argparse.Namespace, host_default: Callable[[], Path] = default_lease_dir) -> Path:
     if args.flow_lease_dir:
         return Path(args.flow_lease_dir)
     if args.lease_dir:
         return Path(args.lease_dir)
-    return default_lease_dir()
+    return host_default()
 
 
 def intent_scope_paths(intent_data: Any) -> tuple[str, ...]:
@@ -120,3 +120,12 @@ def seams_reading_flow_registry(seams: OrchestratorSeams | None, registry_dir: P
     registry = FlowRegistry(registry_dir)
     read_files = functools.partial(open_pr_and_recorded_files, base.read_open_pr_files, registry)
     return dataclasses.replace(base, launcher=launcher, read_open_pr_files=read_files)
+
+
+def table_seams(
+    seams: OrchestratorSeams | None, registry_dir: Path, host_default_dir: Path
+) -> OrchestratorSeams | None:
+    # why: holon flow without --lease-dir records in the host default already, so plain table mode keeps its defaults
+    if seams is None and registry_dir == host_default_dir:
+        return None
+    return seams_reading_flow_registry(seams, registry_dir)

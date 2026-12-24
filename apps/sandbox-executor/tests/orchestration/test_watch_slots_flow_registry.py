@@ -7,7 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from sandbox_executor.cli.commands import _flow_registry_launch, watch_slots
+from sandbox_executor.cli.commands import watch_slots
 from sandbox_executor.orchestration.flow_lease import live_flow_count, owner_text
 from sandbox_executor.orchestration.slot_keeper import SlotQueueItem, claim_card_lease
 from tests.orchestration.test_watch_slots_table_mode import _run_cli
@@ -89,7 +89,7 @@ def test_watch_slots_defaults_the_registry_to_the_host_flow_registry_without_a_l
     seen = _recording_registry(monkeypatch)
     _recording_launcher(monkeypatch)
     registry = tmp_path / "flow-leases"
-    monkeypatch.setattr(_flow_registry_launch, "default_lease_dir", lambda: registry)
+    monkeypatch.setattr(watch_slots, "default_lease_dir", lambda: registry)
     _run_queue_once(tmp_path, 3)
     assert seen == [registry]
 

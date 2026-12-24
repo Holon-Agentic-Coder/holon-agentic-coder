@@ -123,15 +123,13 @@ def test_the_cli_passes_the_stage_seams_to_the_orchestrator(
     assert isinstance(seams.stage_runner, SlotStageRunner)
 
 
-def test_the_cli_without_a_job_command_passes_seams_without_a_stage_runner(
+def test_the_cli_without_a_job_command_passes_no_seams(
     tmp_path: Path, recorded_kwargs: list[dict[str, object]]
 ) -> None:
     args = build_parser().parse_args(["watch-slots", "--slot-table", str(_write_table(tmp_path)), "--once"])
     assert args._run(args) == 0
     (kwargs,) = recorded_kwargs
-    seams = kwargs["seams"]
-    assert isinstance(seams, OrchestratorSeams)
-    assert seams.stage_runner is None
+    assert "seams" not in kwargs
 
 
 class _StubLauncher:

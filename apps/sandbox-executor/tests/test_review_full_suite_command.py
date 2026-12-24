@@ -87,6 +87,12 @@ from sandbox_executor.review_full_suite_command import FULL_SUITE, command_refus
         "parallel pytest ::: tests/unit tests/e2e",
         "find . -exec pytest {} +",
         "find tests -type d -execdir uv run pytest {} ;",
+        'watch "uv run task test"',
+        'parallel "uv run pytest" ::: a',
+        'parallel ::: "uv run task test"',
+        "hatch test",
+        "pdm test",
+        "pdm run -v test",
     ],
 )
 def test_a_full_suite_command_is_refused(command: str) -> None:
@@ -121,6 +127,7 @@ def test_a_full_suite_command_is_refused(command: str) -> None:
         ("echo 'import pytest' | python -", "python reads its script from stdin"),
         ('echo "<<A"; bash <<B\nuv run task test\nB', "a heredoc could not be matched to its body"),
         ('echo "<<pytest"\npytest', "a heredoc could not be matched to its body"),
+        ("echo pytest | parallel", "parallel reads its commands from stdin"),
     ],
 )
 def test_a_command_whose_script_or_target_cannot_be_determined_is_refused(command: str, why: str) -> None:
@@ -178,6 +185,10 @@ def test_a_command_whose_script_or_target_cannot_be_determined_is_refused(comman
         "find . -exec grep -l pytest {} +",
         "watch git status",
         "parallel pytest {} ::: tests/a.py tests/b.py",
+        'parallel "uv run pytest {}" ::: tests/a.py',
+        'parallel ::: "git status" "ruff check"',
+        "hatch test tests/a.py",
+        "pdm run lint",
     ],
 )
 def test_a_harmless_or_targeted_command_is_not_refused(command: str) -> None:

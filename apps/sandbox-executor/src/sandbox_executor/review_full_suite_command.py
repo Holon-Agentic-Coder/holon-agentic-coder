@@ -3,8 +3,9 @@ from __future__ import annotations
 import re
 import shlex
 from collections.abc import Callable, Iterator
-from itertools import accumulate
+from itertools import accumulate, pairwise
 from pathlib import Path
+from typing import NamedTuple
 
 FULL_SUITE = "ran the full test suite"
 
@@ -20,7 +21,8 @@ _EXPANSION_RE = re.compile(r"[$`]")
 _PYTHON_TEST_RUNNER_RE = re.compile(r"\bpytest\b")
 _ROLE_PROGRAMS = {
     "wrapper": frozenset({"env", "nohup", "nice", "sudo", "xargs", "stdbuf", "timeout", "time", "command", "exec"})
-    | {"watch", "parallel", "find"},
+    | {"find"},
+    "shell_wrapper": frozenset({"watch", "parallel"}),
     "shell": frozenset({"sh", "bash", "zsh"}),
     "launcher": frozenset({"uv", "uvx", "npx", "bunx", "poetry", "pdm", "hatch", "pipx"}),
     "target_runner": frozenset({"make", "task"}),
@@ -38,10 +40,11 @@ _WRAPPER_BOOLEAN_FLAGS = {
     "exec": frozenset({"-c", "-l"}),
 }
 _ROLES = {program: role for role, programs in _ROLE_PROGRAMS.items() for program in programs}
-# why: these launchers run a program only after run, and a True one (poetry, pdm, hatch) also runs a script by name.
-_RUN_LAUNCHERS = {"uv": False, "pipx": False, "poetry": True, "pdm": True, "hatch": True}
+_SCRIPT_LAUNCHERS = frozenset({"poetry", "pdm", "hatch"})
+_RUN_LAUNCHERS = frozenset({"uv", "pipx"}) | _SCRIPT_LAUNCHERS
 _FIND_EXEC = frozenset({"-exec", "-execdir", "-ok", "-okdir"})
 _NPX_CALL_FLAGS = frozenset({"-c", "--call"})
+_PROBE_FLAGS = frozenset({"-v", "-V"})
 _INFO_FLAGS = frozenset({"-h", "--help", "-V", "-VV", "--version"})
 _SHELL_LONG_OPTIONS = "--rcfile= --init-file= --norc --noprofile --login --posix --verbose --noediting --restricted"
 # why: a shell or python script is a -c or -m value, else the first operand; -s, - or no operand reads stdin.
@@ -56,9 +59,7 @@ _TARGET_RUNNER_VALUE_FLAGS = {
     "make": frozenset({"-C", "--directory", "-f", "--file", "--makefile", "-I", "--include-dir", "-o", "-W"}),
     "task": frozenset({"-d", "--dir", "-t", "--taskfile", "-o", "--output"}),
 }
-_NARROWS = frozenset(
-    {"-h", "--help", "-V", "--version", "--co", "--collect-only", "--fixtures", "--markers", "--setup-plan", "--filter"}
-)
+_NARROWS = _INFO_FLAGS | {"--co", "--collect-only", "--fixtures", "--markers", "--setup-plan", "--filter"}
 _EXPRESSION_FLAGS = ("-k", "-m")
 _DEPTH = {"(": 1, ")": -1}
 _VALUE_FLAGS = frozenset(
@@ -158,9 +159,17 @@ def _wrapper_verdict(tokens: list[str], stdin: str | None) -> str | None:
     name = Path(tokens[0]).name
     start = next((i + 1 for i, arg in enumerate(tokens) if arg in _FIND_EXEC), len(tokens)) if name == "find" else 1
     at = _next_program(tokens, start, _WRAPPER_BOOLEAN_FLAGS.get(name, frozenset()))
-    if name == "command" and {"-v", "-V"}.intersection(tokens[1:at]):
+    if name == "command" and _PROBE_FLAGS.intersection(tokens[1:at]):
         return None
     return _wrapped_verdict(tokens, at, stdin)
+
+
+# why: watch and parallel hand their words to a shell, and parallel with no command runs each ::: argument instead.
+def _shell_wrapper_verdict(tokens: list[str], stdin: str | None) -> str | None:
+    if (at := _next_program(tokens, 1)) is None:
+        return _unchecked("parallel reads its commands from stdin") if Path(tokens[0]).name == "parallel" else None
+    scripts = tokens[at + 1 :] if tokens[at] == ":::" else [" ".join(tokens[at:])]
+    return next(filter(None, map(_script_verdict, scripts)), None)
 
 
 def _launcher_verdict(tokens: list[str], stdin: str | None) -> str | None:
@@ -169,13 +178,14 @@ def _launcher_verdict(tokens: list[str], stdin: str | None) -> str | None:
         return _script_verdict(script)
     start = _uv_run_end(tokens) if name in _RUN_LAUNCHERS else 1
     at = None if start is None else _next_program(tokens, start)
-    if at is not None and _RUN_LAUNCHERS.get(name) and _TEST_SCRIPTS.intersection(tokens[at].split(":")):
-        return _test_program_verdict(tokens[at:], stdin)
+    scripts = (i for i, arg in enumerate(tokens[1:][:at], start=1) if _TEST_SCRIPTS.intersection(arg.split(":")))
+    if name in _SCRIPT_LAUNCHERS and (script_at := next(scripts, None)) is not None:
+        return _test_program_verdict(tokens[script_at:], stdin)
     if _PYTHON_RE.match(name) and (script := _python_inline_script(tokens)) is not None:
         return _script_verdict(script, python=True)
     if _PYTHON_RE.match(name) and _reads_stdin(tokens[1:], "python"):
         return _script_verdict(stdin, python=True)
-    if at is not None and _PYTHON_RE.match(name) and "-m" not in tokens[1:at]:
+    if _PYTHON_RE.match(name) and "-m" not in tokens[1:at]:
         return None
     return _wrapped_verdict(tokens, at, stdin)
 
@@ -186,26 +196,30 @@ def _reads_stdin(args: list[str], program: str) -> bool:
     for arg in operands:
         if arg in _INFO_FLAGS or arg == "--" or not arg.startswith(("-", "+")) or arg == "-":
             return arg not in _INFO_FLAGS and (next(operands, "-") if arg == "--" else arg) == "-"
-        settles_stdin, takes_value = _option_kind(arg, program)
-        if settles_stdin is not None:
-            return settles_stdin
-        next(operands, None) if takes_value else None
+        kind = _option_kind(arg, program)
+        if kind.settles_stdin is not None:
+            return kind.settles_stdin
+        next(operands, None) if kind.takes_value else None
     return True
 
 
-# why: an option either settles whether stdin is read or not (None), and may take the next argument as its value.
-def _option_kind(arg: str, program: str) -> tuple[bool | None, bool]:
+class _OptionKind(NamedTuple):
+    settles_stdin: bool | None
+    takes_value: bool
+
+
+def _option_kind(arg: str, program: str) -> _OptionKind:
     script, value, boolean, long_options = _STDIN_OPTIONS[program]
     name, inline, _ = arg.partition("=")
     if arg.startswith("--"):
         known = {name, f"{name}="} & long_options
-        return (None if known else True, f"{name}=" in known and not inline)
+        return _OptionKind(None if known else True, f"{name}=" in known and not inline)
     for at, letter in enumerate(arg[1:], start=1):
         if letter in script or letter not in value + boolean:
-            return (letter not in script, False)
+            return _OptionKind(letter not in script, False)
         if letter in value:
-            return (None, at == len(arg) - 1)
-    return (None, False)
+            return _OptionKind(None, at == len(arg) - 1)
+    return _OptionKind(None, False)
 
 
 # why: global options (uv --directory x run) may precede run, and uv tool run is uvx spelled out.
@@ -219,12 +233,8 @@ def _uv_run_end(tokens: list[str]) -> int | None:
 
 
 def _python_inline_script(tokens: list[str]) -> str | None:
-    for at in range(1, len(tokens)):
-        if tokens[at] == "-c":
-            return next(iter(tokens[at + 1 :]), "")
-        if tokens[at] == "-m" or not tokens[at].startswith("-"):
-            return None
-    return None
+    at = next((i for i in range(1, len(tokens)) if tokens[i] in ("-c", "-m") or not tokens[i].startswith("-")), None)
+    return next(iter(tokens[at + 1 :]), "") if at is not None and tokens[at] == "-c" else None
 
 
 def _npx_inline_script(tokens: list[str]) -> str | None:
@@ -246,8 +256,7 @@ def _shell_verdict(tokens: list[str], stdin: str | None) -> str | None:
 
 # why: short flags cluster, so bash -lc and sh -ec carry the inline-script flag too.
 def _shell_inline_script(tokens: list[str]) -> str | None:
-    for at in range(1, len(tokens)):
-        token = tokens[at]
+    for at, token in enumerate(tokens[1:], start=1):
         if token.startswith("-") and not token.startswith("--") and "c" in token[1:]:
             return next((word for word in tokens[at + 1 :] if not word.startswith(("-", "+"))), "")
     return None
@@ -299,8 +308,7 @@ def _test_program_verdict(tokens: list[str], stdin: str | None) -> str | None:
 def _unnarrowed(args: list[str]) -> bool:
     operands = iter(args)
     for arg in operands:
-        flag = arg.split("=", 1)[0]
-        if flag in _NARROWS:
+        if arg.split("=", 1)[0] in _NARROWS:
             return False
         if arg.startswith(_EXPRESSION_FLAGS):
             expression = arg[2:].removeprefix("=") or next(operands, "")
@@ -317,29 +325,22 @@ def _unnarrowed(args: list[str]) -> bool:
 def _excludes_only(terms: list[str]) -> bool:
     while len(terms) > 1 and terms[0] == "(" and 0 not in list(accumulate(_DEPTH.get(term, 0) for term in terms))[:-1]:
         terms = terms[1:-1]
-    if not terms:
-        return True
     if len(alternatives := _split_top_level(terms, "or")) > 1:
         return any(map(_excludes_only, alternatives))
     if len(conjuncts := _split_top_level(terms, "and")) > 1:
         return all(map(_excludes_only, conjuncts))
-    return terms[0] == "not"
+    return not terms or terms[0] == "not"
 
 
 def _split_top_level(terms: list[str], operator: str) -> list[list[str]]:
-    parts: list[list[str]] = [[]]
-    depth = 0
-    for term in terms:
-        depth += _DEPTH.get(term, 0)
-        if depth == 0 and term == operator:
-            parts.append([])
-        else:
-            parts[-1].append(term)
-    return parts
+    depths = accumulate(_DEPTH.get(term, 0) for term in terms)
+    cuts = [at for at, (term, depth) in enumerate(zip(terms, depths, strict=True)) if depth == 0 and term == operator]
+    return [terms[start + 1 : end] for start, end in pairwise([-1, *cuts, len(terms)])]
 
 
 _ROLE_VERDICTS: dict[str, Callable[[list[str], str | None], str | None]] = {
     "wrapper": _wrapper_verdict,
+    "shell_wrapper": _shell_wrapper_verdict,
     "shell": _shell_verdict,
     "launcher": _launcher_verdict,
     "target_runner": _target_runner_verdict,

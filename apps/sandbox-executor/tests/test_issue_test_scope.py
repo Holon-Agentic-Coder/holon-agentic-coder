@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -282,6 +282,183 @@ def test_a_test_file_with_a_syntax_error_is_not_counted_as_an_importing_test(tmp
     assert _scoped(tmp_path, [_LONELY], files=files) == [_NEW_LONELY_ENTRY]
 
 
+def test_a_package_re_export_and_a_literal_import_module_call_scope_their_tests(tmp_path: Path) -> None:
+    re_export_test = "project/tests/test_re_export.py"
+    import_module_test = "project/tests/test_import_module.py"
+    files = {
+        **_FIXTURE_FILES,
+        _PACKAGE_INIT: "from .lonely import VALUE\nfrom .covered_extra import VALUE as EXTRA\n",
+        re_export_test: "from pkg import VALUE\n",
+        import_module_test: 'import importlib\n\nLONELY = importlib.import_module("pkg.lonely")\n',
+        "project/tests/test_unrelated_name.py": "from pkg import EXTRA\n",
+    }
+    lonely_reason = "tracked test file that imports pkg.lonely"
+    assert _scoped(tmp_path, [_LONELY], files=files) == [
+        InferredFile(import_module_test, lonely_reason),
+        InferredFile(re_export_test, lonely_reason),
+    ]
+
+
+def test_a_module_only_conftest_and_helper_modules_import_gets_one_entry_marked_new(tmp_path: Path) -> None:
+    files = {
+        **_FIXTURE_FILES,
+        "project/tests/conftest.py": "import pkg.lonely\n",
+        "project/tests/lonely_helpers.py": "from pkg import lonely\n",
+        "project/tests/support/__init__.py": "from pkg.lonely import VALUE\n",
+    }
+    assert _scoped(tmp_path, [_LONELY], files=files) == [_NEW_LONELY_ENTRY]
+
+
+@pytest.mark.parametrize("named_path", ["project/tests/conftest.py", "project/tests/lonely_helpers.py"])
+def test_a_named_conftest_or_helper_below_a_tests_directory_is_no_source_module(
+    tmp_path: Path, named_path: str
+) -> None:
+    files = {**_FIXTURE_FILES, named_path: "import pkg.lonely\n"}
+    assert _scoped(tmp_path, [named_path], files=files) == []
+
+
+def test_a_test_file_named_with_the_test_suffix_is_scoped(tmp_path: Path) -> None:
+    suffix_test = "project/tests/lonely_test.py"
+    files = {**_FIXTURE_FILES, suffix_test: "import pkg.lonely\n"}
+    assert _scoped(tmp_path, [_LONELY], files=files) == [
+        InferredFile(suffix_test, "tracked test file that imports pkg.lonely")
+    ]
+
+
+_RANKED = "project/src/pkg/ranked.py"
+_RANKED_SOURCES = {_RANKED: "VALUE = 1\n", _PACKAGE_INIT: "from .ranked import VALUE\n"}
+_DIRECT_IMPORT = "import pkg.ranked\n"
+_RE_EXPORT_IMPORT = "from pkg import VALUE\n"
+_IMPORTLIB_CALL = 'import importlib\n\nRANKED = importlib.import_module("pkg.ranked")\n'
+_IMPORTING_TESTS_IN_RANK_ORDER = {
+    "project/tests/sub/test_ranked_values.py": _DIRECT_IMPORT,
+    "project/tests/test_values_of_ranked.py": "from pkg.ranked import VALUE\n",
+    "project/tests/ranked_test.py": _RE_EXPORT_IMPORT,
+    "project/tests/test_ranked.py": _IMPORTLIB_CALL,
+    "project/tests/test_z_direct.py": _DIRECT_IMPORT,
+    "project/tests/z/test_direct.py": f"{_IMPORTLIB_CALL}{_DIRECT_IMPORT}",
+    "project/tests/z/test_from_package.py": "from pkg import ranked\n",
+    "project/tests/test_a_re_export.py": _RE_EXPORT_IMPORT,
+    "project/tests/test_b_importlib.py": _IMPORTLIB_CALL,
+    "project/tests/test_c_re_export.py": _RE_EXPORT_IMPORT,
+    "project/tests/test_unranked.py": _RE_EXPORT_IMPORT,
+}
+_RANKED_FILES = {**_RANKED_SOURCES, **_IMPORTING_TESTS_IN_RANK_ORDER}
+_FIRST_EIGHT_RANKED_TESTS = list(_IMPORTING_TESTS_IN_RANK_ORDER)[:8]
+_RANKED_REASON = "tracked test file that imports pkg.ranked"
+
+
+def _capped_reason(module: str, left_out: int) -> str:
+    return (
+        f"tracked test file that imports {module}; at most 8 test files are scoped per module; "
+        "ranked by test files named after the module first, "
+        "then direct imports before package re-exports and importlib calls, then path order; "
+        f"importing test files left out: {left_out}"
+    )
+
+
+_CAPPED_RANKED_REASON = _capped_reason("pkg.ranked", left_out=3)
+
+
+def test_more_importing_tests_than_the_cap_scope_the_first_eight_by_rank_and_state_the_rule(tmp_path: Path) -> None:
+    assert _scoped(tmp_path, [_RANKED], files=_RANKED_FILES) == [
+        InferredFile(test, _CAPPED_RANKED_REASON) for test in _FIRST_EIGHT_RANKED_TESTS
+    ]
+
+
+def test_exactly_as_many_importing_tests_as_the_cap_keep_the_plain_reason(tmp_path: Path) -> None:
+    eight_tests = {test: _IMPORTING_TESTS_IN_RANK_ORDER[test] for test in _FIRST_EIGHT_RANKED_TESTS}
+    assert _scoped(tmp_path, [_RANKED], files={**_RANKED_SOURCES, **eight_tests}) == [
+        InferredFile(test, _RANKED_REASON) for test in _FIRST_EIGHT_RANKED_TESTS
+    ]
+
+
+def test_a_ranked_test_the_card_already_names_counts_towards_the_cap_and_is_not_added_again(tmp_path: Path) -> None:
+    already_named = _FIRST_EIGHT_RANKED_TESTS[4]
+    remaining_ranked_tests = [test for test in _FIRST_EIGHT_RANKED_TESTS if test != already_named]
+    assert _scoped(tmp_path, [already_named, _RANKED], files=_RANKED_FILES) == [
+        InferredFile(test, _CAPPED_RANKED_REASON) for test in remaining_ranked_tests
+    ]
+
+
+def test_two_named_modules_are_capped_independently(tmp_path: Path) -> None:
+    crowded = "project/src/pkg/crowded.py"
+    crowded_tests = [f"project/tests/crowd/test_importer_{number}.py" for number in range(1, 10)]
+    files = {**_RANKED_FILES, crowded: "VALUE = 2\n", **dict.fromkeys(crowded_tests, "import pkg.crowded\n")}
+    crowded_reason = _capped_reason("pkg.crowded", left_out=1)
+    assert _scoped(tmp_path, [_RANKED, crowded], files=files) == [
+        *(InferredFile(test, _CAPPED_RANKED_REASON) for test in _FIRST_EIGHT_RANKED_TESTS),
+        *(InferredFile(test, crowded_reason) for test in crowded_tests[:8]),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("named_path", "module", "named_after_the_module"),
+    [
+        pytest.param("project/src/pkg/_hidden.py", "pkg._hidden", "project/tests/test_hidden.py", id="private-module"),
+        pytest.param(_PACKAGE_INIT, "pkg", "project/tests/test_pkg.py", id="package"),
+    ],
+)
+def test_a_test_named_after_a_private_module_or_a_package_ranks_before_an_earlier_path(
+    tmp_path: Path, named_path: str, module: str, named_after_the_module: str
+) -> None:
+    earlier_path = "project/tests/test_a_first_by_path.py"
+    files = {named_path: "VALUE = 1\n", **dict.fromkeys([earlier_path, named_after_the_module], f"import {module}\n")}
+    reason = f"tracked test file that imports {module}"
+    assert _scoped(tmp_path, [named_path], files=files) == [
+        InferredFile(named_after_the_module, reason),
+        InferredFile(earlier_path, reason),
+    ]
+
+
+_TEST_CHANGE_BANS = [
+    "no test files change",
+    "no tests change",
+    "no changes to tests",
+    "tests are unchanged",
+    "tests stay unchanged",
+    "do not change tests",
+    "without changing tests",
+]
+_SENTENCES_AROUND_A_BAN = ["{ban}", "{ban}.", "The flag is renamed and {ban}", "The flag is renamed ({ban})"]
+
+
+@pytest.mark.parametrize("ban", _TEST_CHANGE_BANS)
+@pytest.mark.parametrize("sentence", _SENTENCES_AROUND_A_BAN)
+@pytest.mark.parametrize("letter_case", [str.lower, str.upper, str.title])
+def test_a_criterion_that_only_forbids_test_changes_adds_nothing(
+    tmp_path: Path, ban: str, sentence: str, letter_case: Callable[[str], str]
+) -> None:
+    criterion = sentence.format(ban=letter_case(ban))
+    assert _scoped(tmp_path, [_COVERED, _LONELY], criteria=[criterion]) == []
+
+
+def test_a_ban_with_any_whitespace_between_its_words_adds_nothing(tmp_path: Path) -> None:
+    criteria = ["No  tests\tchange", "Tests stay\nunchanged."]
+    assert _scoped(tmp_path, [_COVERED, _LONELY], criteria=criteria) == []
+
+
+@pytest.mark.parametrize(
+    "criteria",
+    [
+        pytest.param(["no tests changed"], id="longer-last-word"),
+        pytest.param(["don't change tests"], id="contraction"),
+        pytest.param(["never change tests"], id="another-negation"),
+        pytest.param(["the piano tests change"], id="word-ending-in-the-first-word"),
+        pytest.param(["do not change tests/test_lonely.py"], id="ban-running-into-a-test-path"),
+        pytest.param(["project/tests are unchanged"], id="ban-starting-inside-a-path"),
+        pytest.param(["no tests change-over"], id="ban-running-into-a-hyphenated-word"),
+        pytest.param(["No tests change", "A test covers the flag"], id="second-criterion-asks"),
+        pytest.param(["No tests change, but a new test covers the flag"], id="ban-and-ask-in-one-criterion"),
+        pytest.param(["No tests change except tests/test_lonely.py"], id="ban-except-a-named-test-file"),
+    ],
+)
+def test_a_near_miss_of_a_ban_or_a_further_ask_for_tests_still_adds_the_entry(
+    tmp_path: Path, criteria: list[str]
+) -> None:
+    assert _scoped(tmp_path, [_LONELY], criteria=criteria) == [_NEW_LONELY_ENTRY]
+
+
 _TESTS_CARD_CRITERION = "Tests cover both modules"
 _PLAIN_CARD_CRITERION = "Both modules keep their values"
 _NAMED_SCOPE = [_COVERED, _LONELY]
@@ -361,3 +538,21 @@ def test_a_draft_for_a_card_not_asking_for_tests_keeps_the_previous_shape(tmp_pa
     previous_assumptions = issue_assumption_fields(named_files, [_PLAIN_CARD_CRITERION])
     assert {name: intent[name] for name in previous_assumptions} == previous_assumptions
     assert coverage == {_PLAIN_CARD_CRITERION: _PLAIN_CARD_CRITERION, **_COVERAGE_BESIDE_THE_CRITERIA}
+
+
+def test_a_draft_for_a_module_with_more_importing_tests_than_the_cap_states_the_rule_in_its_assumptions(
+    tmp_path: Path, repository: Path
+) -> None:
+    _write_files(repository, _RANKED_FILES)
+    run_git(["add", *_RANKED_FILES], cwd=str(repository))
+    intent_path, intent, _coverage = _drafted(tmp_path, repository, f"Tests cover {_RANKED}")
+    assert _RANKED in intent["scope"]
+    assert [entry for entry in intent["scope"] if entry in _IMPORTING_TESTS_IN_RANK_ORDER] == _FIRST_EIGHT_RANKED_TESTS
+    statements = [entry["statement"] for entry in intent["assumptions"]]
+    statements_about_ranked_tests = [statement for statement in statements if _RANKED_REASON in statement]
+    assert statements_about_ranked_tests == [
+        f"{test} is a file this change belongs in: {_CAPPED_RANKED_REASON}" for test in _FIRST_EIGHT_RANKED_TESTS
+    ]
+    assert assumption_violations(intent) == []
+    report = run_static_launch_check(intent_path, repository)
+    assert (report.ok, report.errors) == (True, ())

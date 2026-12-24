@@ -162,16 +162,17 @@ def _inline_script(tokens: list[str]) -> str | None:
     head = Path(tokens[0]).name if tokens else ""
     if len(tokens) >= 3 and head in _SHELLS and tokens[1] == "-c":
         return tokens[2]
-    if head == "npx" and (at := _npx_call_at(tokens)) < len(tokens) - 1:
-        return tokens[at + 1]
-    return None
+    return _npx_script(tokens) if head == "npx" else None
 
 
-def _npx_call_at(tokens: list[str]) -> int:
+def _npx_script(tokens: list[str]) -> str | None:
     at = 1
-    while at < len(tokens) and tokens[at].startswith("-") and tokens[at] not in _NPX_CALL_FLAGS:
+    while at < len(tokens) and tokens[at].startswith("-"):
+        flag, inline, value = tokens[at].partition("=")
+        if flag in _NPX_CALL_FLAGS:
+            return value if inline else next(iter(tokens[at + 1 :]), None)
         at += 2 if tokens[at] in _NPX_VALUE_FLAGS else 1
-    return at if at < len(tokens) and tokens[at] in _NPX_CALL_FLAGS else len(tokens)
+    return None
 
 
 def _program_tokens(tokens: list[str]) -> list[str]:
@@ -188,7 +189,7 @@ def _wrapper_length(tokens: list[str]) -> int:
         return _options_end(tokens, 1, _ENV_VALUE_FLAGS)
     if head == "npx":
         # why: npx -c runs its value as a command line, which _inline_script re-splits.
-        return 0 if _npx_call_at(tokens) < len(tokens) else _options_end(tokens, 1, _NPX_VALUE_FLAGS)
+        return 0 if _npx_script(tokens) is not None else _options_end(tokens, 1, _NPX_VALUE_FLAGS)
     if head == "timeout":
         # why: the duration follows timeout's own options, so it is one past their end.
         return min(_options_end(tokens, 1, _TIMEOUT_VALUE_FLAGS) + 1, len(tokens))

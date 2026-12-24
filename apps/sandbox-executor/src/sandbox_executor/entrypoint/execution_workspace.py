@@ -4,6 +4,11 @@ import os
 import re
 
 from sandbox_executor.agent_runner import SANDBOX_WORKSPACE_MOUNT
+from sandbox_executor.entrypoint.failure_mode_leftovers import (
+    FAILURE_MODES_DIR,
+    is_failure_mode_leftover,
+    is_untracked_failure_mode_leftover,
+)
 from sandbox_executor.entrypoint.partial_resume import (
     ResumeStart,
     intent_branch_tip,
@@ -88,11 +93,22 @@ def find_worktree_sidecar_scratch(repo_dir: str) -> list[str]:
     return sorted(found)
 
 
+def _unstage_new_failure_mode_leftovers(repo: GitRepository) -> None:
+    # why: the executor stages with "git add -A" and flow branches never commit calibration's failure mode files
+    staged = repo.run(
+        ["diff", "--cached", "--name-only", "--diff-filter=A", "-z", "--", FAILURE_MODES_DIR], check=False
+    )
+    listing = staged.stdout if staged.returncode == 0 and isinstance(staged.stdout, str) else ""
+    leftovers = [path for path in listing.split("\0") if path and is_failure_mode_leftover(path)]
+    if leftovers:
+        repo.reset(None, "--", *leftovers)
+
+
 def unstage_sidecar_scratch(repo: GitRepository) -> list[str]:
+    _unstage_new_failure_mode_leftovers(repo)
     candidates = find_worktree_sidecar_scratch(repo.repo_dir)
-    if not candidates:
-        return []
-    repo.reset(None, "--", *candidates)
+    if candidates:
+        repo.reset(None, "--", *candidates)
     return candidates
 
 
@@ -106,14 +122,21 @@ def _is_untracked_engine_plan_entry(line: str) -> bool:
 
 
 def _foreign_status_lines(stdout: str) -> list[str]:
-    return [line for line in stdout.splitlines() if line and not _is_untracked_engine_plan_entry(line)]
+    return [
+        line
+        for line in stdout.splitlines()
+        if line and not _is_untracked_engine_plan_entry(line) and not is_untracked_failure_mode_leftover(line)
+    ]
 
 
 def validate_mounted_workspace(repo: GitRepository, repo_dir: str, plan_branch: str) -> str:
     repo.run(["config", "--global", "--add", "safe.directory", repo_dir], check=False)
     if repo.rev_parse("HEAD^{commit}", verify=True).returncode != 0:
         raise RuntimeError(f"mounted workspace at '{repo_dir}' has no readable HEAD commit")
-    status = repo.run(["status", "--porcelain", "--", ".", *_ENGINE_OWNED_EXCLUDES], check=False)
+    # why: calibration leaves failure mode files untracked and git would collapse them into one "?? holon-knowledge/"
+    status = repo.run(
+        ["status", "--porcelain", "--untracked-files=all", "--", ".", *_ENGINE_OWNED_EXCLUDES], check=False
+    )
     if status.returncode != 0 or _foreign_status_lines(status.stdout or ""):
         raise RuntimeError(
             f"mounted workspace at '{repo_dir}' has uncommitted changes, which are kept on the host; commit, stash or "

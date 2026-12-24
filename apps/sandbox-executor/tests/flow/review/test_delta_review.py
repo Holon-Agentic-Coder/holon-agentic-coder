@@ -39,6 +39,7 @@ from sandbox_executor.review_ensemble_parallel import reviewer_prompt_suffix, sh
 from sandbox_executor.review_ensemble_prompt import build_reviewer_prompt, reviewer_contract
 from sandbox_executor.review_ensemble_support import build_review_request
 from sandbox_executor.review_ensemble_types import ParsedTrailer, ReviewCounts, ReviewFinding
+from sandbox_executor.review_full_suite_command import FULL_SUITE_RULE
 from sandbox_executor.review_report import FindingRow
 from sandbox_executor.review_request import ScopedDelta, ScopedInputs, format_delta_body
 from sandbox_executor.review_target import ReviewTarget
@@ -388,7 +389,7 @@ def test_scoped_prompt_is_bounded_to_the_fix_and_its_addressed_findings(repo):
     request = _fix_of_sec_7(repo, "line 3 fixed\n")
     prompt = build_reviewer_prompt(TEMPLATE_PATH.read_text(encoding="utf-8"), request, "R/report.md")
     assert f"{BOUNDS_HEADING}: judge only the change diff above" in prompt
-    assert "Never run the full test suite (`uv run task test`, or `uv run pytest` without a test path)" in prompt
+    assert FULL_SUITE_RULE in prompt and all(f"`{word}`" in prompt for word in ("--deselect", "--lf", "-k", "-m"))
     assert prompt.index(REPORT_NEW_DEFECTS) < prompt.index("Read code outside the diff only to confirm")
     assert prompt.index(BOUNDS_HEADING) < prompt.index("REVIEWER TURN CONTRACT")
     assert "+line 3 fixed" in prompt and "- `SEC-7` (critical, `src/app.py:3`): Line 3 leaks." in prompt

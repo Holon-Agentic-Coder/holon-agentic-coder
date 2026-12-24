@@ -233,6 +233,19 @@ def test_whole_file_error_at_the_plan_tip_drops_the_file_level_entry(
     assert plan_tip_run.received_ids == [(IMPORTER_FILE,)]
 
 
+@pytest.mark.parametrize(
+    "plan_tip_result", [RerunResult(passed=False, exit_code=3), RerunResult(passed=False, exit_code=1)]
+)
+def test_plan_tip_run_failing_without_a_verdict_keeps_the_case_listed(
+    repo: PlanTipRepo, plan_tip_run: PlanTipRunFake, plan_tip_result: RerunResult
+) -> None:
+    plan_tip_run.result = plan_tip_result
+
+    report = _source_only_verdicts(repo, SessionFake(1, ACCEPTS_FAILED))
+
+    assert report.changed_test_cases == (ACCEPTS_CASE,)
+
+
 def test_plan_tip_snapshot_runs_the_plan_tip_sources_outside_the_worktree(tmp_path: Path) -> None:
     repo = PlanTipRepo(tmp_path, PLAN_TIP_FILES, FLOW_BRANCH)
     repo.write(IMPORTER_FILE, "def test_accepts_a_named_rule():\n    assert True\n")

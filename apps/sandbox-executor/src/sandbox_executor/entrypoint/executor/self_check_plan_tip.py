@@ -21,6 +21,7 @@ from sandbox_executor.entrypoint.test_failure_classify import (
 
 UNCHANGED_EXIT_CODES = (0, PYTEST_NO_TESTS_COLLECTED)
 CASE_FAILURE_EXIT_CODE = 1
+COLLECTION_ERROR_EXIT_CODE = 2
 UNBOUNDED_TIMEOUT = math.inf
 NODE_SEPARATOR = "::"
 COLLECT_ONLY_FLAG = "--collect-only"
@@ -91,7 +92,11 @@ def absent_at_plan_tip(result: RerunResult) -> bool:
 
 
 def errored_for_the_whole_file(result: RerunResult) -> bool:
-    if result.exit_code in UNCHANGED_EXIT_CODES:
+    return result.exit_code == COLLECTION_ERROR_EXIT_CODE
+
+
+def failed_without_a_verdict(result: RerunResult) -> bool:
+    if result.exit_code in (*UNCHANGED_EXIT_CODES, COLLECTION_ERROR_EXIT_CODE):
         return False
     return result.exit_code != CASE_FAILURE_EXIT_CODE or not result.failing_ids
 
@@ -157,6 +162,9 @@ class PlanTipComparison:
             return compared_one_by_one(original_ids, plan_tip_run, self.out_of_time)
         if errored_for_the_whole_file(result):
             return PlanTipVerdicts()
+        if failed_without_a_verdict(result):
+            # why: an internal error or an unparsed failure proves nothing, so every case stays listed.
+            return PlanTipVerdicts(original_ids)
         # why: pytest reports ids relative to its rootdir, which can differ from the worktree-relative case ids.
         failing_at_plan_tip = rebased_onto(result.failing_ids, original_ids)
         return PlanTipVerdicts(tuple(case for case in original_ids if not named_by(case, failing_at_plan_tip)))

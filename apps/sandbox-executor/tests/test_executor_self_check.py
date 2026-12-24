@@ -16,7 +16,7 @@ from sandbox_executor.entrypoint.executor import self_check_base_tests as base_t
 from sandbox_executor.entrypoint.test_failure_classify import rerun_ids_command
 from sandbox_executor.entrypoint.uv_lock import FROZEN_ENV_NAME, LOCK_FILE
 
-from tests.process_helpers import checked_git
+from tests.executor_fixtures import PlanTipRepo, RepairTurnFake, SessionFake, _git_without_command_trace
 
 SOURCE_FILE = "src/rules.py"
 LEGACY_SOURCE_FILE = "src/legacy.py"
@@ -25,6 +25,14 @@ FLOW_BRANCH = "flow-branch"
 SLEEPING_TOKEN = next(token for token in self_check.FORBIDDEN_TOKENS if token.token_class == self_check.SLEEPING_CALL)
 BASE_SOURCE = "def accepts(rule):\n    return bool(rule)\n"
 TEST_FIXTURES_FILE = "tests/conftest.py"
+SOURCE_MODULE_NAMED_AS_A_TEST = "src/pkg/test_measurement.py"
+SOURCE_MODULES_NAMED_AS_TESTS = (
+    "src/pkg/test_evidence.py",
+    "src/pkg/test_failure_loop.py",
+    SOURCE_MODULE_NAMED_AS_A_TEST,
+)
+COLOCATED_TEST_FILE = "src/rules_test.py"
+COLOCATED_BASE_COPY_FILE = "src/base_copy_rules_test_verdicts.py"
 BASE_COPY_FILE = "tests/base_copy_test_rules_verdicts.py"
 BASE_SOURCE_RULE = "return bool(rule)"
 BASE_TEST_ASSERTION = "assert accepts(named_rule)"
@@ -37,6 +45,12 @@ TEST_FIXTURES = "import pytest\n\n\n@pytest.fixture\ndef named_rule():\n    retu
 CHANGED_BASE_CASE = f"{TEST_FILE}::test_accepts_a_named_rule"
 WORKTREE_STATUS = ["status", "--porcelain", "--untracked-files=all"]
 SELF_CHECK_FIELDS = ["self_check_hits_found", "self_check_hits_remaining", "self_check_seconds"]
+PLAN_TIP_FILES = {
+    SOURCE_FILE: BASE_SOURCE,
+    LEGACY_SOURCE_FILE: f"import time\n\n\ndef wait():\n    {SLEEPING_TOKEN.sample}\n",
+    TEST_FILE: BASE_TEST,
+    TEST_FIXTURES_FILE: TEST_FIXTURES,
+}
 REQUIRED_TOKEN_CLASSES = {
     self_check.ENVIRONMENT_READ,
     self_check.BROAD_HANDLER,
@@ -46,74 +60,10 @@ REQUIRED_TOKEN_CLASSES = {
 }
 
 
-def _git_without_command_trace(repo_dir: Path | str) -> Callable[[list[str]], str]:
-    return lambda args: checked_git(repo_dir, *args, strip=False)
-
-
-class PlanTipRepo:
-    def __init__(self, root: Path) -> None:
-        self.root = root
-        self.git = _git_without_command_trace(root)
-        checked_git(root, "init", "-q", "-b", FLOW_BRANCH)
-        self.write(SOURCE_FILE, BASE_SOURCE)
-        self.write(LEGACY_SOURCE_FILE, f"import time\n\n\ndef wait():\n    {SLEEPING_TOKEN.sample}\n")
-        self.write(TEST_FILE, BASE_TEST)
-        self.write(TEST_FIXTURES_FILE, TEST_FIXTURES)
-        checked_git(root, "add", "-A")
-        checked_git(root, "commit", "-q", "-m", "plan tip")
-        self.plan_tip = checked_git(root, "rev-parse", "HEAD")
-
-    def write(self, relative: str, content: str) -> None:
-        target = self.root / relative
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(content, encoding="utf-8")
-
-    def append(self, relative: str, content: str) -> int:
-        target = self.root / relative
-        target.write_text(target.read_text(encoding="utf-8") + content, encoding="utf-8")
-        return len(target.read_text(encoding="utf-8").splitlines())
-
-    def execution(self, **intent: Any) -> SimpleNamespace:
-        return SimpleNamespace(
-            repo_dir=str(self.root),
-            plan_tip=self.plan_tip,
-            intent_data=intent,
-            exec_status="success",
-            args=SimpleNamespace(agent_name="fake-agent", model_name="fake-model"),
-        )
-
-    def replace(self, relative: str, old: str, new: str) -> None:
-        target = self.root / relative
-        content = target.read_text(encoding="utf-8")
-        assert old in content
-        target.write_text(content.replace(old, new), encoding="utf-8")
-
-    def change_the_rule_and_its_test(self) -> list[str]:
-        self.replace(SOURCE_FILE, BASE_SOURCE_RULE, "return rule == 'strict'")
-        self.replace(TEST_FILE, BASE_TEST_ASSERTION, "assert accepts('strict')")
-        return [SOURCE_FILE, TEST_FILE]
-
-    def listing(self) -> list[str]:
-        entries = (entry.relative_to(self.root) for entry in self.root.rglob("*"))
-        return sorted(entry.as_posix() for entry in entries if entry.parts[0] != ".git")
-
-
-class RepairTurnFake:
-    def __init__(self, repair: Callable[[], Any] = lambda: None, verdict: Verdict | None = None) -> None:
-        self.prompts: list[str] = []
-        self._repair = repair
-        self._verdict = verdict
-
-    def __call__(self, repo_dir: str, agent_name: str, model_name: str, prompt: str) -> Verdict | None:
-        self.prompts.append(prompt)
-        self._repair()
-        return self._verdict
-
-
 @pytest.fixture
 def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> PlanTipRepo:
     monkeypatch.setattr(self_check, "_entrypoint_git_runner", _git_without_command_trace)
-    return PlanTipRepo(tmp_path)
+    return PlanTipRepo(tmp_path, PLAN_TIP_FILES, FLOW_BRANCH)
 
 
 @pytest.fixture
@@ -121,6 +71,12 @@ def repair_turn(monkeypatch: pytest.MonkeyPatch) -> RepairTurnFake:
     turn = RepairTurnFake()
     monkeypatch.setattr(self_check, "run_agent_turn", turn)
     return turn
+
+
+def _change_the_rule_and_its_test(repo: PlanTipRepo) -> list[str]:
+    repo.replace(SOURCE_FILE, BASE_SOURCE_RULE, "return rule == 'strict'")
+    repo.replace(TEST_FILE, BASE_TEST_ASSERTION, "assert accepts('strict')")
+    return [SOURCE_FILE, TEST_FILE]
 
 
 def _hit_counts(fields: dict[str, Any]) -> tuple[int, int]:
@@ -212,7 +168,7 @@ def test_no_line_of_the_self_check_or_its_test_holds_a_listed_token(module_file:
 
 
 def test_untracked_code_file_counts_as_added_lines(repo: PlanTipRepo) -> None:
-    repo.write("src/poller.py", f"import time\n\n\ndef poll():\n    {SLEEPING_TOKEN.sample}\n")
+    repo.write("src/poller.py", f"import time\n\n\x0c\ndef poll():\n    {SLEEPING_TOKEN.sample}\n")
 
     findings = self_check.collect_findings(repo.execution(constraints=_naming(SLEEPING_TOKEN)))
 
@@ -222,13 +178,13 @@ def test_untracked_code_file_counts_as_added_lines(repo: PlanTipRepo) -> None:
 def test_added_lines_of_a_diff_carry_the_new_file_line_numbers() -> None:
     diff_text = (
         "diff --git a/src/rules.py b/src/rules.py\nindex 1..2 100644\n--- a/src/rules.py\n+++ b/src/rules.py\n"
-        "@@ -1 +1,2 @@\n-old\n+first\n+second\n@@ -7,0 +9 @@ def later():\n+third\n"
+        "@@ -1 +1,2 @@\n-old\n+first\x0cpage\n+second\n@@ -7,0 +9 @@ def later():\n+third\n"
         "diff --git a/src/gone.py b/src/gone.py\ndeleted file mode 100644\n--- a/src/gone.py\n+++ /dev/null\n"
         "@@ -1 +0,0 @@\n-removed\n"
     )
 
     assert list(self_check.added_lines_of_diff(diff_text)) == [
-        ("src/rules.py", 1, "first"),
+        ("src/rules.py", 1, "first\x0cpage"),
         ("src/rules.py", 2, "second"),
         ("src/rules.py", 9, "third"),
     ]
@@ -256,6 +212,7 @@ def _existing_tracked_tests(repo: PlanTipRepo) -> dict[str, Any]:
     return {
         "goal": "Keep `test_accepts_a_named_rule` and test_refuses_an_empty_rule green.",
         "description": "See tests/test_rules.py and ./tests/test_rules.py::test_accepts_a_named_rule.",
+        "constraints": ["The module test_rules stays."],
     }
 
 
@@ -263,7 +220,7 @@ def _added_untracked_tests(repo: PlanTipRepo) -> dict[str, Any]:
     repo.write("tests/unit/test_rule_limits.py", "async def test_refuses_a_long_rule():\n    assert True\n")
     return {
         "acceptance_criteria": ["`test_refuses_a_long_rule` passes."],
-        "constraints": ["New cases go in unit/test_rule_limits.py."],
+        "constraints": ["New cases go in unit/test_rule_limits.py, the module test_rule_limits."],
     }
 
 
@@ -437,28 +394,6 @@ FAILED_BASE_CASE_SUMMARY = (
 )
 
 
-class SessionFake:
-    def __init__(self, returncode: int = 0, stdout: str = "", failure: Exception | None = None) -> None:
-        self.argument_lists: list[list[str]] = []
-        self.working_directories: list[str] = []
-        self.timeouts: list[float] = []
-        self.copy_contents: list[str] = []
-        self._returncode = returncode
-        self._stdout = stdout
-        self._failure = failure
-
-    def __call__(
-        self, argv: list[str], cwd: str, timeout: float, env: Mapping[str, str]
-    ) -> subprocess.CompletedProcess[str]:
-        self.argument_lists.append(argv)
-        self.working_directories.append(cwd)
-        self.timeouts.append(timeout)
-        self.copy_contents.append(Path(cwd, argv[-1]).read_text(encoding="utf-8"))
-        if self._failure is not None:
-            raise self._failure
-        return subprocess.CompletedProcess(argv, self._returncode, self._stdout, "")
-
-
 def _session_that_must_not_run(*session_arguments: Any) -> subprocess.CompletedProcess[str]:
     raise AssertionError(f"no base test may run here, got {session_arguments}")
 
@@ -468,7 +403,7 @@ def _git_that_must_not_run(args: list[str]) -> str:
 
 
 def test_base_case_that_fails_against_the_head_is_listed_and_an_unchanged_one_is_not(repo: PlanTipRepo) -> None:
-    change_set = repo.change_the_rule_and_its_test()
+    change_set = _change_the_rule_and_its_test(repo)
     session = SessionFake(1, FAILED_BASE_CASE_SUMMARY)
 
     report = base_tests.changed_base_verdicts(str(repo.root), repo.plan_tip, change_set, repo.git, session)
@@ -501,7 +436,7 @@ def test_base_case_that_fails_against_the_head_is_listed_and_an_unchanged_one_is
 def test_child_result_maps_to_changed_cases_under_the_original_path(
     repo: PlanTipRepo, returncode: int, output: str, changed_test_cases: tuple[str, ...]
 ) -> None:
-    change_set = repo.change_the_rule_and_its_test()
+    change_set = _change_the_rule_and_its_test(repo)
     session = SessionFake(returncode, output)
 
     report = base_tests.changed_base_verdicts(str(repo.root), repo.plan_tip, change_set, repo.git, session)
@@ -515,7 +450,7 @@ def test_child_result_maps_to_changed_cases_under_the_original_path(
         [SOURCE_FILE, LEGACY_SOURCE_FILE],
         [TEST_FILE, "tests/test_rule_limits.py"],
         [TEST_FILE, "docs/rules.md", "src/rules.json"],
-        [TEST_FILE, TEST_FIXTURES_FILE, "tests/helpers/builders.py", "src/rules_test.py"],
+        [TEST_FILE, TEST_FIXTURES_FILE, "tests/helpers/builders.py", "tests/unit/rules_test.py"],
         [],
     ],
 )
@@ -525,6 +460,64 @@ def test_source_only_change_and_test_only_change_run_no_base_test(tmp_path: Path
     )
 
     assert report == base_tests.BaseVerdictReport()
+
+
+def _changed_source_module_named_as_a_test(repo: PlanTipRepo) -> list[str]:
+    repo.replace(SOURCE_MODULE_NAMED_AS_A_TEST, "return 1", "return 2")
+    return [SOURCE_MODULE_NAMED_AS_A_TEST, TEST_FILE]
+
+
+def _new_source_module_named_as_a_test(repo: PlanTipRepo) -> list[str]:
+    repo.write("src/pkg/test_slots.py", "def free_slots():\n    return 3\n")
+    return ["src/pkg/test_slots.py", TEST_FILE]
+
+
+def _source_modules_named_as_tests_ahead_of_the_test_file(repo: PlanTipRepo) -> list[str]:
+    repo.replace(SOURCE_FILE, BASE_SOURCE_RULE, "return rule == 'strict'")
+    return [SOURCE_FILE, *SOURCE_MODULES_NAMED_AS_TESTS, TEST_FILE]
+
+
+@pytest.mark.parametrize(
+    "arrange",
+    [
+        _changed_source_module_named_as_a_test,
+        _new_source_module_named_as_a_test,
+        _source_modules_named_as_tests_ahead_of_the_test_file,
+    ],
+)
+def test_source_module_named_as_a_test_counts_as_changed_source_and_is_never_run(
+    repo: PlanTipRepo, arrange: Callable[[PlanTipRepo], list[str]]
+) -> None:
+    for module in SOURCE_MODULES_NAMED_AS_TESTS:
+        repo.write(module, "def measure():\n    return 1\n")
+    repo.commit_as_plan_tip()
+    change_set = arrange(repo)
+    session = SessionFake()
+
+    report = base_tests.changed_base_verdicts(str(repo.root), repo.plan_tip, change_set, repo.git, session)
+
+    assert report == base_tests.BaseVerdictReport()
+    assert session.argument_lists == [rerun_ids_command((BASE_COPY_FILE,))]
+
+
+def test_test_file_outside_a_tests_directory_is_a_test_file_when_its_plan_tip_defines_a_test(repo: PlanTipRepo) -> None:
+    repo.write(COLOCATED_TEST_FILE, "def test_colocated_rule():\n    assert True\n")
+    repo.commit_as_plan_tip()
+    repo.append(COLOCATED_TEST_FILE, "\n\ndef test_second_colocated_rule():\n    assert True\n")
+    session = SessionFake()
+
+    test_only_report = base_tests.changed_base_verdicts(
+        str(repo.root), repo.plan_tip, [TEST_FILE, COLOCATED_TEST_FILE], repo.git, _session_that_must_not_run
+    )
+    report = base_tests.changed_base_verdicts(
+        str(repo.root), repo.plan_tip, [SOURCE_FILE, TEST_FILE, COLOCATED_TEST_FILE], repo.git, session
+    )
+
+    assert (test_only_report, report) == (base_tests.BaseVerdictReport(), base_tests.BaseVerdictReport())
+    assert session.argument_lists == [
+        rerun_ids_command((COLOCATED_BASE_COPY_FILE,)),
+        rerun_ids_command((BASE_COPY_FILE,)),
+    ]
 
 
 def test_test_file_without_a_base_version_is_skipped(repo: PlanTipRepo, repair_turn: RepairTurnFake) -> None:
@@ -565,7 +558,7 @@ def test_base_copy_is_removed_after_success_failure_and_timeout(
     raised: type[Exception] | None,
     statements: tuple[str, ...],
 ) -> None:
-    change_set = repo.change_the_rule_and_its_test()
+    change_set = _change_the_rule_and_its_test(repo)
     listing_before = repo.listing()
     session = SessionFake(**session_outcome)
 
@@ -677,7 +670,7 @@ def test_stray_base_copy_is_never_collected_by_default_discovery() -> None:
 def test_failing_test_runner_is_logged_and_the_status_is_unchanged(
     repo: PlanTipRepo, monkeypatch: pytest.MonkeyPatch, repair_turn: RepairTurnFake, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    repo.change_the_rule_and_its_test()
+    _change_the_rule_and_its_test(repo)
     listing_before = repo.listing()
     monkeypatch.setattr(base_tests, "run_in_process_group", SessionFake(failure=MISSING_RUNNER))
     run = repo.execution()
@@ -699,7 +692,7 @@ def test_failing_test_runner_is_logged_and_the_status_is_unchanged(
 def test_changed_verdict_is_a_hit_that_starts_the_repair_turn(
     repo: PlanTipRepo, monkeypatch: pytest.MonkeyPatch, repair_turn: RepairTurnFake, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    repo.change_the_rule_and_its_test()
+    _change_the_rule_and_its_test(repo)
     monkeypatch.setattr(base_tests, "run_in_process_group", SessionFake(1, FAILED_BASE_CASE_SUMMARY))
 
     fields = self_check.run_self_check(repo.execution())
@@ -716,7 +709,7 @@ def test_changed_verdict_is_a_hit_that_starts_the_repair_turn(
 def test_bound_statement_alone_is_printed_and_starts_no_repair_turn(
     repo: PlanTipRepo, monkeypatch: pytest.MonkeyPatch, repair_turn: RepairTurnFake, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    repo.change_the_rule_and_its_test()
+    _change_the_rule_and_its_test(repo)
     monkeypatch.setattr(base_tests, "run_in_process_group", SessionFake(failure=TIME_LIMIT_REACHED))
 
     fields = self_check.run_self_check(repo.execution())
@@ -747,7 +740,7 @@ class ChildPytestUnderTheRunningInterpreter:
 
 def test_base_version_runs_in_a_child_pytest_under_the_worktree_environment(repo: PlanTipRepo) -> None:
     repo.write(LOCK_FILE, "version = 1\n")
-    change_set = repo.change_the_rule_and_its_test()
+    change_set = _change_the_rule_and_its_test(repo)
     status_before, listing_before = repo.git(WORKTREE_STATUS), repo.listing()
     session = ChildPytestUnderTheRunningInterpreter()
 

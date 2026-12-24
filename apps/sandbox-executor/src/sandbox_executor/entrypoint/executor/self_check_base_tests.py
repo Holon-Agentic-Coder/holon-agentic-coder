@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Iterable
 from dataclasses import dataclass
 
 from sandbox_executor.entrypoint.executor_impacted_tests import _is_test_module
@@ -11,8 +12,7 @@ from sandbox_executor.entrypoint.review_failure_detail import failed_test_ids
 from sandbox_executor.entrypoint.test_failure_classify import PYTEST_NO_TESTS_COLLECTED, SessionRun, rerun_ids_command
 from sandbox_executor.entrypoint.test_measurement import run_in_process_group
 from sandbox_executor.entrypoint.uv_lock import frozen_env
-
-GitRunner = Callable[[list[str]], str]
+from sandbox_executor.git import GitRunner
 
 BASE_TEST_FILE_LIMIT = 3
 BASE_TEST_SECONDS_LIMIT = 120.0
@@ -23,8 +23,10 @@ TESTS_PATH_SEGMENT = "tests"
 NO_BYTECODE_OVERLAY = {"PYTHONDONTWRITEBYTECODE": "1"}
 UNCHANGED_EXIT_CODES = (0, PYTEST_NO_TESTS_COLLECTED)
 
+NODE_SEPARATOR = "::"
+TEST_FUNCTION_DEFINITION = re.compile(r"^[ \t]*(?:async[ \t]+)?def[ \t]+(test_\w+)", re.MULTILINE)
+
 _PLAN_TIP_LISTING = ["ls-tree", "-r", "-z", "--name-only"]
-_NODE_SEPARATOR = "::"
 
 
 @dataclass(frozen=True)
@@ -33,23 +35,28 @@ class BaseVerdictReport:
     bound_statements: tuple[str, ...] = ()
 
 
-def is_non_test_source(path: str) -> bool:
-    in_a_tests_directory = TESTS_PATH_SEGMENT in path.split("/")
-    return path.endswith(CODE_FILE_SUFFIX) and not _is_test_module(path) and not in_a_tests_directory
-
-
 def base_copy_name(test_file: str) -> str:
     stem = os.path.basename(test_file).removesuffix(CODE_FILE_SUFFIX)
     return f"{BASE_COPY_PREFIX}{stem}{BASE_COPY_SUFFIX}"
 
 
+def _defining_a_test_function(paths: Iterable[str], plan_tip: str, git: GitRunner) -> set[str]:
+    return {path for path in paths if TEST_FUNCTION_DEFINITION.search(git(["show", f"{plan_tip}:{path}"]))}
+
+
 def changed_tests_with_a_base_version(change_set: Iterable[str], plan_tip: str, git: GitRunner) -> list[str]:
-    changed = list(change_set)
-    candidates = sorted({path for path in changed if _is_test_module(path)})
-    if not candidates or not any(is_non_test_source(path) for path in changed):
+    changed = [path for path in change_set if path.endswith(CODE_FILE_SUFFIX)]
+    test_named = sorted({path for path in changed if _is_test_module(path)})
+    outside_tests = {path for path in changed if TESTS_PATH_SEGMENT not in path.split("/")}
+    if not test_named or not outside_tests:
         return []
-    at_plan_tip = set(git([*_PLAN_TIP_LISTING, plan_tip, "--", *candidates]).split("\0"))
-    return [path for path in candidates if path in at_plan_tip]
+    at_plan_tip = set(git([*_PLAN_TIP_LISTING, plan_tip, "--", *test_named]).split("\0"))
+    named_outside_tests = sorted(outside_tests.intersection(test_named, at_plan_tip))
+    # why: a module named like a test outside a tests directory is source unless its plan tip defines a test function.
+    source = outside_tests - _defining_a_test_function(named_outside_tests, plan_tip, git)
+    if not source:
+        return []
+    return [path for path in test_named if path in at_plan_tip and path not in source]
 
 
 def _copy_can_be_placed(worktree: str, copy_path: str) -> bool:
@@ -67,7 +74,7 @@ def _changed_cases(result: subprocess.CompletedProcess[str], test_file: str) -> 
     # why: the base cases are taken to pass at the plan tip, so a failing or erroring case is a changed verdict.
     cases: list[str] = []
     for failed_id in failed_test_ids(output):
-        file_part, separator, node = failed_id.partition(_NODE_SEPARATOR)
+        file_part, separator, node = failed_id.partition(NODE_SEPARATOR)
         if os.path.basename(file_part) == copy_name:
             cases.append(f"{test_file}{separator}{node}")
     return tuple(cases) or (f"{test_file} (pytest exit code {result.returncode})",)

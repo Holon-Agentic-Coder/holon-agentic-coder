@@ -11,12 +11,16 @@ from typing import Any
 
 from sandbox_executor.entrypoint.conflict_resolver import run_agent_turn
 from sandbox_executor.entrypoint.executor.commands import _entrypoint_git_runner
-from sandbox_executor.entrypoint.executor.self_check_base_tests import changed_base_verdicts
+from sandbox_executor.entrypoint.executor.self_check_base_tests import (
+    CODE_FILE_SUFFIX,
+    NODE_SEPARATOR,
+    TEST_FUNCTION_DEFINITION,
+    changed_base_verdicts,
+)
 from sandbox_executor.entrypoint.executor_impacted_tests import _is_test_module
-from sandbox_executor.git import changed_paths
+from sandbox_executor.git import GitRunner, changed_paths
 from sandbox_executor.redaction import redact_agent_secrets
 
-GitRunner = Callable[[list[str]], str]
 AddedLine = tuple[str, int, str]
 
 HITS_FOUND_FIELD = "self_check_hits_found"
@@ -25,7 +29,6 @@ SECONDS_FIELD = "self_check_seconds"
 PRINTED_HIT_LIMIT = 20
 INTENT_TEXT_FIELDS = ("goal", "description", "acceptance_criteria", "constraints")
 CONSTRAINTS_FIELD = "constraints"
-CODE_FILE_SUFFIX = ".py"
 CHANGE_SET_STEP = "change set"
 FORBIDDEN_CONSTRUCT_CHECK = "forbidden construct"
 NAMED_TEST_CHECK = "named test"
@@ -56,8 +59,6 @@ _INTENT_WORD = re.compile(r"[^\s`'\"(),;]+")
 _PATH_WORD = re.compile(r"[\w./-]+")
 _TEST_IDENTIFIER = re.compile(r"test_\w+")
 _PARAMETER_SUFFIX = re.compile(r"\[.*\]$")
-_TEST_FUNCTION_DEFINITION = re.compile(r"^[ \t]*(?:async[ \t]+)?def[ \t]+(test_\w+)", re.MULTILINE)
-_NODE_SEPARATOR = "::"
 _SENTENCE_PUNCTUATION = ".:!?"
 
 
@@ -122,7 +123,7 @@ def named_forbidden_tokens(constraints: Iterable[str]) -> list[ForbiddenToken]:
 
 def added_lines_of_diff(diff_text: str) -> Iterator[AddedLine]:
     path, number, in_header = "", 0, False
-    for line in diff_text.splitlines():
+    for line in diff_text.split("\n"):
         hunk = _HUNK_HEADER.match(line)
         if hunk:
             number, in_header = int(hunk.group(1)), False
@@ -149,7 +150,7 @@ def _untracked_file_lines(repo_dir: str, git: GitRunner, code_files: list[str]) 
     untracked = set(git([*_UNTRACKED_LISTING, "--", *code_files]).split("\0"))
     for path in code_files:
         if path in untracked:
-            lines = _readable_text(repo_dir, path).splitlines()
+            lines = _readable_text(repo_dir, path).split("\n")
             yield from ((path, number, text) for number, text in enumerate(lines, start=1))
 
 
@@ -168,7 +169,7 @@ def tests_named_in(texts: Iterable[str]) -> tuple[set[str], set[str]]:
     identifiers: set[str] = set()
     for text in texts:
         for word in _INTENT_WORD.findall(text):
-            file_part, *node_parts = word.rstrip(_SENTENCE_PUNCTUATION).split(_NODE_SEPARATOR)
+            file_part, *node_parts = word.rstrip(_SENTENCE_PUNCTUATION).split(NODE_SEPARATOR)
             if _PATH_WORD.fullmatch(file_part) and _is_test_module(file_part):
                 paths.add(file_part.removeprefix("./").lstrip("/"))
             node_names = (_PARAMETER_SUFFIX.sub("", part) for part in (file_part, *node_parts))
@@ -185,7 +186,7 @@ def _undefined_test_functions(repo_dir: str, test_files: list[str], identifiers:
     for test_file in test_files:
         if not undefined:
             break
-        undefined.difference_update(_TEST_FUNCTION_DEFINITION.findall(_readable_text(repo_dir, test_file)))
+        undefined.difference_update(TEST_FUNCTION_DEFINITION.findall(_readable_text(repo_dir, test_file)))
     return undefined
 
 
@@ -219,7 +220,8 @@ class _Inspection:
             for path in self.git(list(_TEST_FILE_LISTING)).split("\0")
             if _is_test_module(path) and os.path.isfile(os.path.join(self.repo_dir, path))
         ]
-        undefined = _undefined_test_functions(self.repo_dir, test_files, identifiers)
+        stems = {os.path.basename(test_file).removesuffix(CODE_FILE_SUFFIX) for test_file in test_files}
+        undefined = _undefined_test_functions(self.repo_dir, test_files, identifiers - stems)
         unmatched = unmatched_named_paths(paths, test_files) | undefined
         detail = "the intent names this test and no added or existing test matches it"
         return SelfCheckFindings(tuple(SelfCheckHit(NAMED_TEST_CHECK, name, detail) for name in unmatched))

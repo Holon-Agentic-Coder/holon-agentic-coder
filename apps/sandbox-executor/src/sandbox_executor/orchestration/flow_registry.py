@@ -95,11 +95,11 @@ class FlowRegistry:
         directory: str | Path,
         *,
         host: str | None = None,
-        alive: Callable[[int], bool] = pid_alive,
+        alive: Callable[[int], bool] | None = None,
     ) -> None:
         self.directory = Path(directory)
         self.host = host or socket.gethostname()
-        self._alive = alive
+        self._alive = alive or pid_alive
 
     def record_path(self, slug: str) -> Path:
         directory = self.directory.resolve()

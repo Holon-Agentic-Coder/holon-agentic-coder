@@ -8,10 +8,17 @@ from typing import Any
 import pytest
 from sandbox_executor import base_ci_gate
 from sandbox_executor.base_ci_gate import BASE_CI_PENDING_ENV, BaseCiVerdict
-from sandbox_executor.budgets import ENV_STAGE_BUDGET_SECONDS, Budgets, stage_budget_handdown_env
+from sandbox_executor.budgets import (
+    ENV_STAGE_BUDGET_SECONDS,
+    Budgets,
+    StageTimer,
+    active_stage_timer,
+    stage_budget_handdown_env,
+)
 from sandbox_executor.flow import FlowContext, FlowStage, PipelineEngine, StageResult, StageStatus, pipeline
 from sandbox_executor.flow.child_progress import HELD, mark_held_if_base_ci_blocked
 from sandbox_executor.flow.github import ci_head_checks
+from sandbox_executor.flow.pipeline_base_ci import _exclude_base_ci_wait
 from sandbox_executor.flow.stages import children as stage_children
 from sandbox_executor.flow.stages import execute as execute_stage_module
 from sandbox_executor.flow.stages import plan as plan_stage_module
@@ -394,3 +401,20 @@ def test_executor_failure_after_a_wait_does_not_hold_the_child(
     assert results["execute"].status == StageStatus.FAILED
     assert results["execute"].payload[WAIT_KEY] == 30.0
     assert entry == {}
+
+
+def test_the_base_ci_wait_credit_adds_only_the_seconds_a_rate_limit_wait_inside_it_did_not_credit() -> None:
+    now = [0.0]
+    timer = StageTimer("execute", 600.0, clock=lambda: now[0])
+    waited = BaseCiVerdict(branch="main", head_sha=HEAD, verdict="green", waited_seconds=300.0)
+    with active_stage_timer(timer):
+        now[0] = 20.0
+        with timer.crediting_rate_limit_wait():
+            now[0] = 120.0
+        now[0] = 320.0
+        _exclude_base_ci_wait(FlowContext(), waited)
+        now[0] = 330.0
+
+    assert timer.rate_limit_wait_seconds == 100.0
+    assert timer.credited_seconds == 300.0
+    assert timer.elapsed() == 30.0

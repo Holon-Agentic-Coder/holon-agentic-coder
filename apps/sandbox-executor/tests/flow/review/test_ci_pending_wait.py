@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import dataclasses
 from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from sandbox_executor.budgets import StageTimer
 from sandbox_executor.entrypoint.test_measurement import TestMeasurement
 from sandbox_executor.flow import run_review_loop
 from sandbox_executor.flow.github.ci_wait import CiWaitPolicy
@@ -18,6 +20,7 @@ from sandbox_executor.flow.review.head_test_evidence import (
     choose_evidence,
 )
 from sandbox_executor.flow.review.loop import _pending_ci_settling_seams, _PendingCiSettlingSeams
+from sandbox_executor.github_rate_limit_wait import rate_limit_wait_bound
 
 from tests.flow.github.fake_github import FakeGitHub
 from tests.review_fakes import FakeEnsemble, install_fake_reviewers, objecting_reviewer
@@ -129,6 +132,26 @@ def test_a_spent_wait_bound_earns_no_free_pass_for_the_next_head(tmp_path: Path)
 
     # why: the spent bound belongs to head-a, so head-b still polls out its own 30s budget instead of being stamped.
     assert sum(fake.sleeps) == 60.0
+
+
+def test_the_loop_seam_settle_wait_is_marked_while_running_and_credited_once(tmp_path: Path) -> None:
+    fake = FakeTime()
+    timer = StageTimer("review", 600.0, clock=fake.clock)
+    left_while_waiting: list[float | None] = []
+    sleep_on_the_fake_clock = fake.sleep
+
+    def sleep(seconds: float) -> None:
+        sleep_on_the_fake_clock(seconds)
+        left_while_waiting.append(timer.remaining())
+
+    fake.sleep = sleep
+    seams = _dirty_pending_ci_seams(tmp_path, fake, pr_heads=["head-a"], review_heads=["head-a"])
+    iteration_seams = dataclasses.replace(seams, iteration_timer=timer)
+    with rate_limit_wait_bound(lambda: timer.remaining_capped(3600.0), credit_timer=timer):
+        assert iteration_seams.probe_ci()["ci_wait_exhausted"] is True
+    assert left_while_waiting and set(left_while_waiting) == {600.0}
+    assert timer.credited_seconds == 30.0
+    assert timer.elapsed() == 0.0
 
 
 def _objected_ci_loop_runner(

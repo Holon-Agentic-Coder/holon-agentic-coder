@@ -5,6 +5,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+from sandbox_executor.budgets import StageTimer
 from sandbox_executor.flow import FlowContext
 from sandbox_executor.flow.github.ci_policy import local_tests_ci_status, summarise_ci_checks
 from sandbox_executor.flow.github.ci_wait import CiWaitPolicy, CiWaitResult
@@ -209,6 +210,24 @@ def test_the_rerun_start_wait_is_credited_to_the_iteration_timer(tmp_path: Path)
     late = _inputs(ci, probe_ci=lambda: dict(next(probes, GREEN)), iteration_timer=timer, rerun_failed=ci.rerun)
     assert rerun_noise_once(ctx, late, first, HEAD).ci_green is True
     assert 10.0 in credited
+
+
+def test_the_running_rerun_start_wait_leaves_the_iteration_time_left_and_is_credited_once(tmp_path: Path) -> None:
+    ctx, ci = _ctx(tmp_path), _Ci(GREEN)
+    first = inspect_ci(_inputs(ci), ctx)
+    clock = _Clock()
+    timer = StageTimer("review", 600.0, clock=clock)
+    probes, left_while_polling = iter([RED, RED]), []
+
+    def probe() -> dict[str, Any]:
+        left_while_polling.append(timer.remaining())
+        return dict(next(probes, GREEN))
+
+    late = _inputs(ci, probe_ci=probe, iteration_timer=timer, clock=clock, sleep=clock.sleep, rerun_failed=ci.rerun)
+    assert rerun_noise_once(ctx, late, first, HEAD).ci_green is True
+    assert left_while_polling and set(left_while_polling) == {600.0}
+    assert timer.credited_seconds == 10.0
+    assert timer.elapsed() == 0.0
 
 
 RED_UNIT = {**RED, "checks": [{**RED["checks"][0], "name": "unit"}]}

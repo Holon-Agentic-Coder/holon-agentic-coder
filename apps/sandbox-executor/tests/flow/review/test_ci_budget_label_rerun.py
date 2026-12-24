@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import json
 import subprocess
 from collections.abc import Callable
@@ -9,6 +10,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from sandbox_executor.budgets import StageTimer
 from sandbox_executor.flow import FlowContext
 from sandbox_executor.flow.github.ci_policy import local_tests_ci_status
 from sandbox_executor.flow.github.ci_wait import CiWaitPolicy
@@ -25,6 +27,7 @@ from sandbox_executor.flow.review.ci_failure_routing import DEFECT, RESOLVE, _la
 from sandbox_executor.flow.review.ci_inspection import CiInspectionInputs, inspect_ci
 from sandbox_executor.flow.review.ci_noise_rerun import rerun_noise_once
 from sandbox_executor.flow.review.main_baseline_guard import BASELINE_STATE_KEY, BaselineSeams
+from sandbox_executor.github_rate_limit_wait import rate_limit_wait_bound
 
 HEAD = "b" * 40
 LINK = "https://github.com/o/r/actions/runs/91/job/1"
@@ -179,6 +182,27 @@ def test_approved_head_with_budget_label_dispatches_fresh_hygiene_and_waits(tmp_
     assert ctx.review_state["ci_routing"][BUDGET_LABEL_RERUNS_KEY][HEAD] == 1
     assert 5.0 in credited
     assert any(BUDGET_CHANGE_LABEL in line and "fresh hygiene run" in line for line in ctx.logs)
+
+
+def test_running_registration_and_settle_waits_leave_the_iteration_time_left(tmp_path: Path) -> None:
+    ctx = _ctx(tmp_path)
+    ctx.execution_branch = ""
+    probes, left_while_polling = iter([RED, RED, PENDING, GREEN]), []
+    inputs = _inputs(_GhStub([BUDGET_CHANGE_LABEL]), lambda: dict(next(probes, GREEN)))
+    timer = StageTimer("review", 600.0, clock=inputs.clock)
+
+    def probe() -> dict[str, Any]:
+        left_while_polling.append(timer.remaining())
+        return dict(next(probes, GREEN))
+
+    iteration_inputs = dataclasses.replace(inputs, probe_ci=probe, iteration_timer=timer)
+    with rate_limit_wait_bound(lambda: timer.remaining_capped(3600.0), credit_timer=timer):
+        first = inspect_ci(iteration_inputs, ctx)
+        assert rerun_noise_once(ctx, iteration_inputs, first, HEAD).ci_green is True
+    assert left_while_polling and set(left_while_polling) == {600.0}
+    assert inputs.clock() > 0.0
+    assert timer.credited_seconds == inputs.clock()
+    assert timer.elapsed() == 0.0
 
 
 def test_reopen_retry_recovers_after_transient_reopen_failure(tmp_path: Path) -> None:

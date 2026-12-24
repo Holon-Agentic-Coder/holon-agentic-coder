@@ -32,13 +32,16 @@ from sandbox_executor.orchestration.slot_launch_survival import launch_survived
 from sandbox_executor.orchestration.slot_launcher import FlowLauncher, LaunchedChild, SubprocessLauncher
 from sandbox_executor.orchestration.slot_resume import resume_argv, resume_checkpoint_or_refusal
 from sandbox_executor.orchestration.slot_resume_parking import (
-    SLOT_RESUMES_FILE,
-    ResumeRecordsUnreadable,
     launch_copy_with_amended_intent,
     launch_copy_with_target_branch,
     read_checkpoint_data,
-    read_resume_records,
     resume_stage_options,
+)
+from sandbox_executor.orchestration.slot_resume_records import (
+    SLOT_RESUMES_FILE,
+    ResumeRecordsUnreadable,
+    checkpoint_lacks_drafted_intent,
+    read_resume_records,
 )
 from sandbox_executor.orchestration.slot_table import SlotRow
 from sandbox_executor.orchestration.work_queue import RESUME_PICK_CLASS, WorkEntry
@@ -168,10 +171,22 @@ class CardFlowLauncher(SubprocessLauncher):
         return LaunchedChild(poll=child.poll)
 
     def existing_flow(
-        self, entry: WorkEntry, launch_rows: Sequence[Mapping[str, Any]], has_record: bool
+        self,
+        entry: WorkEntry,
+        launch_rows: Sequence[Mapping[str, Any]],
+        has_record: bool,
+        *,
+        set_aside: frozenset[str] = frozenset(),
     ) -> CardFlowEvidence:
         drafted_intent = _read_intent(self._intent_files(entry)[0]) or {}
-        places = CardFlowPlaces(self._launch_intents_dir, self._target.flow_state_dir, self._target.worktree)
+        target_branch = drafted_intent.get("target_branch") or _ENGINE_DEFAULT_TARGET_BRANCH
+        places = CardFlowPlaces(
+            self._launch_intents_dir,
+            self._target.flow_state_dir,
+            self._target.worktree,
+            lambda slug: self._target.state_path_of({"slug": slug, "target_branch": target_branch}),
+            set_aside,
+        )
         return card_flow_evidence(entry.entry_id, places, launch_rows, drafted_intent.get("slug"), has_record)
 
     def hold_fingerprint(self, entry: WorkEntry, card_payload: Mapping[str, object] | None) -> str:
@@ -199,14 +214,17 @@ class CardFlowLauncher(SubprocessLauncher):
             launch_stderr.write(f"{checkpoint}\n".encode())
             return None
         checkpoint_data = read_checkpoint_data(checkpoint)
+        drafted_intent = _read_intent(self._intent_files(entry)[0])
         refusal = launch_copy_with_target_branch(launch_copy, checkpoint_data, _ENGINE_DEFAULT_TARGET_BRANCH)
-        amended = refusal or launch_copy_with_amended_intent(launch_copy, _read_intent(self._intent_files(entry)[0]))
+        amended = refusal or launch_copy_with_amended_intent(launch_copy, drafted_intent)
         if isinstance(amended, str):
             launch_stderr.write(f"{amended}\n".encode())
             return None
         # why: stamping the settled halted state as stale makes the resumed flow's next state read as its own
         record_launching(self._target.flow_state_dir, row.slot_id, slot_state_path(checkpoint.parent, slug))
-        stage_options = (*resume_stage_options(checkpoint_data), *(("--amend-intent",) if amended else ()))
+        # why: a resume that died before its checkpoint recorded the amendment left a launch copy that already holds it
+        amend = amended or checkpoint_lacks_drafted_intent(drafted_intent, checkpoint_data)
+        stage_options = (*resume_stage_options(checkpoint_data), *(("--amend-intent",) if amend else ()))
         return resume_argv(row, launch_copy, checkpoint, self._target.worktree, stage_options)
 
     def _resume_checkpoint(self, row: SlotRow, entry: WorkEntry, slug: str, launch_copy: Path) -> Path | str:

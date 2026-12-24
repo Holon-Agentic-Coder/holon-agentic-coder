@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 from typing import Any
 
 import pytest
@@ -30,8 +31,11 @@ def test_list_mode_shows_latest_attempt_per_slug_newest_first(
     _append_row(tmp_path, "older", 1, "2026-01-01T00:00:00Z", 0)
     _append_row(tmp_path, "newer", 1, "2026-02-01T00:00:00Z", 3)
     _append_row(tmp_path, "newer", 2, "2026-02-02T00:00:00Z", 1)
+    # why: the listing also reads the target repository's sub-intent branches, so an empty repository isolates it
+    empty_repo = tmp_path / "repo"
+    subprocess.run(["git", "init", "-q", str(empty_repo)], check=True)
     with pytest.raises(SystemExit) as exit_info:
-        main(["--flow-log-dir", str(tmp_path), "flow-status", "--target-worktree", str(tmp_path)])
+        main(["--flow-log-dir", str(tmp_path), "flow-status", "--target-worktree", str(empty_repo)])
     assert exit_info.value.code == 0
     printed = capsys.readouterr().out.splitlines()
     assert len(printed) == 2
@@ -86,15 +90,19 @@ def test_unknown_slug_exits_with_two(tmp_path: Any, capsys: pytest.CaptureFixtur
 
 
 def test_empty_directory_reports_no_runs_and_exits_zero(tmp_path: Any, capsys: pytest.CaptureFixture[str]) -> None:
+    empty_repo = tmp_path / "repo"
+    subprocess.run(["git", "init", "-q", str(empty_repo)], check=True)
     with pytest.raises(SystemExit) as exit_info:
-        main(["--flow-log-dir", str(tmp_path), "flow-status"])
+        main(["--flow-log-dir", str(tmp_path), "flow-status", "--target-worktree", str(empty_repo)])
     assert exit_info.value.code == 0
     assert "no flow runs recorded" in capsys.readouterr().out
 
 
 def test_missing_directory_reports_no_runs_and_exits_zero(tmp_path: Any, capsys: pytest.CaptureFixture[str]) -> None:
     missing = tmp_path / "does-not-exist"
+    empty_repo = tmp_path / "repo"
+    subprocess.run(["git", "init", "-q", str(empty_repo)], check=True)
     with pytest.raises(SystemExit) as exit_info:
-        main(["--flow-log-dir", str(missing), "flow-status"])
+        main(["--flow-log-dir", str(missing), "flow-status", "--target-worktree", str(empty_repo)])
     assert exit_info.value.code == 0
     assert "no flow runs recorded" in capsys.readouterr().out

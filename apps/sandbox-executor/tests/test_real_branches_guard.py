@@ -1,0 +1,150 @@
+import json
+import os
+import subprocess
+from pathlib import Path
+from typing import NamedTuple
+
+import pytest
+from sandbox_executor import flow_run_rows
+from sandbox_executor.cli import main
+
+from tests import network_guard
+from tests.hermetic_fixtures import REPO_ROOT
+from tests.process_helpers import checked_git
+from tests.real_branches_guard import (
+    RealBranchesReadBlockedError,
+    guarded_popen,
+    ref_listing_subcommand,
+    repository_identity,
+)
+
+
+class GuardedRepository(NamedTuple):
+    main: Path
+    linked: Path
+    identity: frozenset[str]
+
+
+@pytest.fixture
+def guarded_repo(tmp_path: Path) -> GuardedRepository:
+    main_worktree = tmp_path / "guarded"
+    linked = tmp_path / "linked"
+    checked_git(tmp_path, "init", "-q", str(main_worktree))
+    checked_git(main_worktree, "commit", "--allow-empty", "-q", "-m", "init")
+    checked_git(main_worktree, "worktree", "add", "-q", str(linked), "-b", "feature")
+    return GuardedRepository(main_worktree, linked, repository_identity(str(main_worktree)))
+
+
+@pytest.fixture
+def unrelated_repo(tmp_path: Path) -> Path:
+    unrelated = tmp_path / "unrelated"
+    checked_git(tmp_path, "init", "-q", str(unrelated))
+    checked_git(unrelated, "commit", "--allow-empty", "-q", "-m", "init")
+    return unrelated
+
+
+@pytest.mark.parametrize(
+    ("argv", "listing"),
+    [
+        (["git", "for-each-ref"], "git for-each-ref"),
+        (["git", "show-ref"], "git show-ref"),
+        (["git", "branch"], "git branch"),
+        (["git", "branch", "--list", "I-*"], "git branch"),
+        (["git", "branch", "-a"], "git branch"),
+        (["git", "branch", "-r"], "git branch"),
+        (["git", "-C", "somewhere", "branch"], "git branch"),
+        (["git", "-c", "k=v", "for-each-ref", "--format=%(refname)"], "git for-each-ref"),
+        ("git for-each-ref refs/remotes/origin/", "git for-each-ref"),
+    ],
+)
+def test_ref_listing_commands_are_classified_as_listings(argv: list[str] | str, listing: str) -> None:
+    assert ref_listing_subcommand(argv, shell=isinstance(argv, str)) == listing
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["git", "status"],
+        ["git", "rev-parse", "HEAD"],
+        ["git", "branch", "--show-current"],
+        ["git", "branch", "new-name"],
+        ["git", "branch", "-D", "x"],
+        ["gh", "pr", "list"],
+        ["ls"],
+    ],
+)
+def test_non_listing_commands_are_not_classified(argv: list[str]) -> None:
+    assert ref_listing_subcommand(argv) is None
+
+
+def test_listing_in_the_guarded_repository_by_cwd_is_refused(guarded_repo: GuardedRepository) -> None:
+    blocked: list[str] = []
+    with pytest.raises(RealBranchesReadBlockedError):
+        guarded_popen(blocked, guarded_repo.identity)(["git", "for-each-ref"], cwd=guarded_repo.main)
+    assert blocked == [f"git for-each-ref in {guarded_repo.main}"]
+
+
+def test_listing_in_a_linked_worktree_of_the_guarded_repository_is_refused(guarded_repo: GuardedRepository) -> None:
+    blocked: list[str] = []
+    with pytest.raises(RealBranchesReadBlockedError):
+        guarded_popen(blocked, guarded_repo.identity)(["git", "-C", str(guarded_repo.linked), "branch", "-a"])
+    assert len(blocked) == 1
+
+
+@pytest.mark.parametrize("relative", [True, False])
+def test_listing_aimed_by_dash_c_from_another_cwd_is_refused(
+    guarded_repo: GuardedRepository, tmp_path: Path, relative: bool
+) -> None:
+    blocked: list[str] = []
+    directory = "guarded" if relative else str(guarded_repo.main)
+    with pytest.raises(RealBranchesReadBlockedError):
+        guarded_popen(blocked, guarded_repo.identity)(["git", "-C", directory, "show-ref"], cwd=tmp_path)
+    assert len(blocked) == 1
+
+
+def test_a_swallowed_refusal_stays_recorded_for_teardown(
+    guarded_repo: GuardedRepository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    blocked: list[str] = []
+    monkeypatch.setattr(subprocess, "Popen", guarded_popen(blocked, guarded_repo.identity))
+    with pytest.raises(RealBranchesReadBlockedError):
+        subprocess.run(["git", "for-each-ref"], cwd=guarded_repo.main, check=False)
+    assert blocked == [f"git for-each-ref in {guarded_repo.main}"]
+
+
+def test_listing_in_an_unrelated_repository_runs_unchanged(
+    guarded_repo: GuardedRepository, unrelated_repo: Path
+) -> None:
+    blocked: list[str] = []
+    listing = guarded_popen(blocked, guarded_repo.identity)(
+        ["git", "for-each-ref", "--format=%(refname)"], cwd=unrelated_repo, stdout=subprocess.PIPE, text=True
+    )
+    out, _ = listing.communicate()
+    assert listing.returncode == 0
+    assert out.splitlines() == ["refs/heads/main"]
+    assert blocked == []
+
+
+def test_non_listing_command_in_the_guarded_repository_runs_unchanged(guarded_repo: GuardedRepository) -> None:
+    blocked: list[str] = []
+    status = guarded_popen(blocked, guarded_repo.identity)(
+        ["git", "status", "--short"], cwd=guarded_repo.main, stdout=subprocess.PIPE, text=True
+    )
+    status.communicate()
+    assert status.returncode == 0
+    assert blocked == []
+
+
+def test_flow_status_list_mode_aimed_at_the_checkout_is_caught(tmp_path: Path, real_branches_guard: list[str]) -> None:
+    row = {"slug": "listed", "attempt": 1, "pid": 100, "started_at": "2026-01-01T00:00:00Z", "exit_code": 0}
+    (tmp_path / flow_run_rows.RUN_ROWS_FILENAME).write_text(json.dumps(row) + "\n", encoding="utf-8")
+    with pytest.raises((RealBranchesReadBlockedError, SystemExit)):
+        main(["--flow-log-dir", str(tmp_path), "flow-status", "--target-worktree", REPO_ROOT])
+    recorded = list(real_branches_guard)
+    real_branches_guard.clear()
+    assert recorded == [f"git for-each-ref in {os.path.abspath(REPO_ROOT)}"]
+
+
+def test_the_guard_wraps_the_network_guarded_popen() -> None:
+    assert subprocess.Popen.__name__ == "_RealBranchesGuardedPopen"
+    assert any(base.__module__ == network_guard.__name__ for base in subprocess.Popen.__mro__)

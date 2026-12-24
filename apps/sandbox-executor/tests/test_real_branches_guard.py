@@ -9,6 +9,11 @@ from sandbox_executor import flow_run_rows
 from sandbox_executor.cli import main
 
 from tests import network_guard
+
+# why: a module object, because importing the test functions by name would collect them a second time here
+from tests.cli import test_flow_status_cli as flow_status_cli_tests
+from tests.flow.conftest import _flow_repos_template, flow_repos
+from tests.flow.decomposition_fakes import child_branch, publish_child, publish_intent_row
 from tests.hermetic_fixtures import REPO_ROOT
 from tests.process_helpers import checked_git
 from tests.real_branches_guard import (
@@ -17,6 +22,17 @@ from tests.real_branches_guard import (
     ref_listing_subcommand,
     repository_identity,
 )
+
+__all__ = ["_flow_repos_template", "flow_repos"]
+
+AFFECTED_LIST_MODE_TESTS = (
+    flow_status_cli_tests.test_list_mode_shows_latest_attempt_per_slug_newest_first,
+    flow_status_cli_tests.test_empty_directory_reports_no_runs_and_exits_zero,
+    flow_status_cli_tests.test_missing_directory_reports_no_runs_and_exits_zero,
+)
+STAND_IN_ROOT = "I-1-root/_"
+STAND_IN_PLAN = "I-1-root/P-2-CLA-CO5.5/_"
+STAND_IN_CHILD = child_branch(STAND_IN_PLAN, 3)
 
 
 class GuardedRepository(NamedTuple):
@@ -198,3 +214,35 @@ def test_flow_status_list_mode_aimed_at_the_checkout_is_caught(tmp_path: Path, r
 def test_the_guard_wraps_the_network_guarded_popen() -> None:
     assert subprocess.Popen.__name__ == "_RealBranchesGuardedPopen"
     assert any(base.__module__ == network_guard.__name__ for base in subprocess.Popen.__mro__)
+
+
+def _run_affected_list_mode_tests(base: Path, capsys: pytest.CaptureFixture[str]) -> list[str]:
+    completed: list[str] = []
+    for affected_test in AFFECTED_LIST_MODE_TESTS:
+        test_directory = base / affected_test.__name__
+        test_directory.mkdir(parents=True)
+        affected_test(test_directory, capsys)
+        capsys.readouterr()
+        completed.append(affected_test.__name__)
+    return completed
+
+
+def _plant_sub_intent_branches(stand_in: Path) -> None:
+    publish_intent_row(stand_in, STAND_IN_ROOT, "main", slug="root", goal="Change the application")
+    publish_child(stand_in, STAND_IN_CHILD, STAND_IN_ROOT, "child", "The child works")
+
+
+def test_affected_list_mode_tests_ignore_sub_intent_branches_of_a_stand_in_checkout(
+    flow_repos: tuple[Path, Path], tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stand_in, _origin = flow_repos
+    monkeypatch.chdir(stand_in)
+    before = _run_affected_list_mode_tests(tmp_path / "before", capsys)
+    _plant_sub_intent_branches(stand_in)
+    monkeypatch.chdir(stand_in)
+    with pytest.raises(SystemExit) as exit_info:
+        main(["--flow-log-dir", str(tmp_path / "control"), "flow-status"])
+    assert exit_info.value.code == 0
+    assert f'{STAND_IN_CHILD}  sub_intent="child"' in capsys.readouterr().out.splitlines()
+    after = _run_affected_list_mode_tests(tmp_path / "after", capsys)
+    assert after == before == [affected_test.__name__ for affected_test in AFFECTED_LIST_MODE_TESTS]

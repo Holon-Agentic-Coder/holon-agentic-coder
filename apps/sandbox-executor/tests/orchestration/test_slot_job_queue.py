@@ -29,12 +29,9 @@ _JOB = ModelJob(JOB_DRAFT_INTENT, "card-1", "slot-1", "agent-1", "model-1", {"wr
 
 class _FakeChild:
     def __init__(self, on_poll: Callable[[], int | None]) -> None:
-        self._on_poll = on_poll
+        self.poll = on_poll
         self.terminated = False
         self.waited = False
-
-    def poll(self) -> int | None:
-        return self._on_poll()
 
     def terminate(self) -> None:
         self.terminated = True

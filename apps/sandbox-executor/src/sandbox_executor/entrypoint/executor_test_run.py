@@ -7,7 +7,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from sandbox_executor.budgets import StageTimer, load_budgets
@@ -39,6 +39,7 @@ from sandbox_executor.entrypoint.test_failure_loop import (
 from sandbox_executor.entrypoint.test_failure_record import LEDGER_RELPATH, STAGE_3, record_test_failure
 from sandbox_executor.entrypoint.test_measurement import (
     TestMeasurement,
+    TimedRun,
     configured_timeout,
     measure_from_result,
     run_in_process_group,
@@ -62,9 +63,12 @@ def measurement_fields(measurement: TestMeasurement) -> dict[str, Any]:
         "tests_errored": measurement.errored,
         "test_exit_code": measurement.exit_code,
         "test_source": TEST_SOURCE_STAGE_3,
+        "test_mode": measurement.mode,
     }
     if measurement.run_error:
         fields["test_run_error"] = measurement.run_error
+    if measurement.seconds is not None:
+        fields["test_seconds"] = round(measurement.seconds, 3)
     return fields
 
 
@@ -120,7 +124,11 @@ def _fix_turn(workspace: str, repo: Any, fixer: FixRunner, branch: str, clock: _
 
 
 def default_failure_loop(
-    workspace: str, repo: Any, fixer: FixRunner | None = None, first_run_seconds: float = 0.0
+    workspace: str,
+    repo: Any,
+    fixer: FixRunner | None = None,
+    first_run_seconds: float = 0.0,
+    run_selection: Callable[[], tuple[TestMeasurement, str]] | None = None,
 ) -> TestFailureLoop:
     branch = _git_output(repo, "rev-parse", "--abbrev-ref", "HEAD")
     execution_id = next((part for part in branch.split("/") if part.startswith("E-")), "")
@@ -128,7 +136,9 @@ def default_failure_loop(
     clock = _StageClock(fixer.stage_timer if fixer else None)
     clock.longest_run = first_run_seconds
     ports = LoopPorts(
-        run_selection=functools.partial(clock.timed_run, functools.partial(measure_selection, workspace)),
+        run_selection=functools.partial(
+            clock.timed_run, run_selection or functools.partial(measure_selection, workspace)
+        ),
         rerun_ids=functools.partial(run_failing_ids, cwd=workspace),
         base_rerun=BaseSnapshot(workspace, env_value("HOLON_TARGET_BRANCH") or "main"),
         record=functools.partial(
@@ -157,15 +167,16 @@ def run_impacted_precheck(
     if selection.runs_full_suite:
         return None
     limit = timeout if timeout is not None else configured_timeout()
+    timed = TimedRun(session)
     try:
-        result = session(list(selection.command), workspace, limit)
+        result = timed(list(selection.command), workspace, limit)
     except (OSError, subprocess.SubprocessError) as exc:
         print(
             f"Warning: the impacted-test pre-check could not run: {type(exc).__name__}: {exc}; running the full suite.",
             file=sys.stderr,
         )
         return None
-    return measure_from_result(result)
+    return replace(measure_from_result(result), seconds=timed.seconds)
 
 
 def _report_measurement(measurement: TestMeasurement, started: float) -> None:

@@ -57,10 +57,6 @@ def _refusing_popen(argv: list[str], **kwargs: Any) -> Any:
     return REAL_POPEN(argv, **kwargs)
 
 
-def _quick_waits(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(run_tracking, "DOCKER_POLL_INTERVAL_SECONDS", 0.0)
-
-
 def test_inspect_output_carries_the_oom_flag_and_memory_limit() -> None:
     state = run_tracking._parse_inspect_output(OOM_INSPECT_LINE)
 
@@ -118,7 +114,7 @@ def test_wait_loop_reports_an_oom_kill_seen_while_the_container_runs() -> None:
 
 
 def test_the_active_run_hands_out_observed_oom_kills_once(monkeypatch: pytest.MonkeyPatch) -> None:
-    _quick_waits(monkeypatch)
+    monkeypatch.setattr(run_tracking, "DOCKER_POLL_INTERVAL_SECONDS", 0.0)
     run_tracking.start_run("x", "r")
     monkeypatch.setattr(
         run_tracking, "_inspect_container", lambda *_a: run_tracking._parse_inspect_output(OOM_INSPECT_LINE)

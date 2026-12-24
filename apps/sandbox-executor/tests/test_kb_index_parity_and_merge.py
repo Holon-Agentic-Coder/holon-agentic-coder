@@ -88,11 +88,7 @@ CREATED_TS_BY_BRANCH = {
     "right": "2026-01-02T00:00:00+00:00",
     "left": "2026-01-03T00:00:00+00:00",
 }
-
-
-@pytest.fixture(scope="module")
-def retired_index() -> dict[str, Any]:
-    return json.loads(RETIRED_INDEX_ROWS_FIXTURE.read_text(encoding="utf-8"))
+RETIRED_INDEX: dict[str, Any] = json.loads(RETIRED_INDEX_ROWS_FIXTURE.read_text(encoding="utf-8"))
 
 
 def _row_id(row: dict[str, Any]) -> str:
@@ -119,10 +115,8 @@ def _differing_fields(derived_row: dict[str, Any], retired_row: dict[str, Any]) 
 
 
 @pytest.fixture(scope="module")
-def derived_failure_mode_rows(
-    retired_index: dict[str, Any], tmp_path_factory: pytest.TempPathFactory
-) -> list[dict[str, Any]]:
-    failure_modes = retired_index["failure_modes"]
+def derived_failure_mode_rows(tmp_path_factory: pytest.TempPathFactory) -> list[dict[str, Any]]:
+    failure_modes = RETIRED_INDEX["failure_modes"]
     directory = tmp_path_factory.mktemp("retired_failure_modes")
     _write_entry_files(failure_modes["rows"], directory, failure_modes["entry_created_ts_by_drifted_id"])
     return load_index(str(directory))
@@ -130,24 +124,24 @@ def derived_failure_mode_rows(
 
 @pytest.mark.parametrize(("folder", "retired_row_count"), [("patterns", 7), ("heuristics", 4)])
 def test_load_index_reproduces_retired_rows_in_committed_order(
-    folder: str, retired_row_count: int, retired_index: dict[str, Any], tmp_path: Path
+    folder: str, retired_row_count: int, tmp_path: Path
 ) -> None:
-    retired_rows = retired_index[folder]["rows"]
+    retired_rows = RETIRED_INDEX[folder]["rows"]
     _write_entry_files(retired_rows, tmp_path, {})
 
     assert len(retired_rows) == retired_row_count
     assert load_index(str(tmp_path)) == retired_rows
 
 
-def test_fixture_names_exactly_the_54_drifted_failure_mode_ids(retired_index: dict[str, Any]) -> None:
+def test_fixture_names_exactly_the_54_drifted_failure_mode_ids() -> None:
     assert len(DRIFTED_FAILURE_MODE_IDS) == 54
-    assert set(retired_index["failure_modes"]["entry_created_ts_by_drifted_id"]) == DRIFTED_FAILURE_MODE_IDS
+    assert set(RETIRED_INDEX["failure_modes"]["entry_created_ts_by_drifted_id"]) == DRIFTED_FAILURE_MODE_IDS
 
 
 def test_load_index_differs_from_retired_failure_mode_rows_only_in_created_ts_of_the_drifted_ids(
-    retired_index: dict[str, Any], derived_failure_mode_rows: list[dict[str, Any]]
+    derived_failure_mode_rows: list[dict[str, Any]],
 ) -> None:
-    failure_modes = retired_index["failure_modes"]
+    failure_modes = RETIRED_INDEX["failure_modes"]
     retired_row_by_id = {_row_id(row): row for row in failure_modes["rows"]}
     derived_row_by_id = {_row_id(row): row for row in derived_failure_mode_rows}
 
@@ -167,9 +161,9 @@ def test_load_index_differs_from_retired_failure_mode_rows_only_in_created_ts_of
 
 
 def test_load_index_orders_failure_modes_by_entry_created_ts_then_id(
-    retired_index: dict[str, Any], derived_failure_mode_rows: list[dict[str, Any]]
+    derived_failure_mode_rows: list[dict[str, Any]],
 ) -> None:
-    failure_modes = retired_index["failure_modes"]
+    failure_modes = RETIRED_INDEX["failure_modes"]
     entry_created_ts_by_id = {_row_id(row): row["created_ts"] for row in failure_modes["rows"]} | failure_modes[
         "entry_created_ts_by_drifted_id"
     ]
@@ -180,12 +174,10 @@ def test_load_index_orders_failure_modes_by_entry_created_ts_then_id(
     assert [_row_id(row) for row in derived_failure_mode_rows] == ids_by_entry_created_ts_then_id
 
 
-def test_retired_failure_mode_order_departs_from_created_ts_then_id_only_at_the_two_named_neighbours(
-    retired_index: dict[str, Any],
-) -> None:
+def test_retired_failure_mode_order_departs_from_created_ts_then_id_only_at_the_two_named_neighbours() -> None:
     out_of_order_neighbours = [
         (_row_id(preceding), _row_id(following))
-        for preceding, following in itertools.pairwise(retired_index["failure_modes"]["rows"])
+        for preceding, following in itertools.pairwise(RETIRED_INDEX["failure_modes"]["rows"])
         if _created_ts_then_id(preceding) > _created_ts_then_id(following)
     ]
 

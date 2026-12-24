@@ -22,10 +22,6 @@ from sandbox_executor.flow.review.adjudication import (
 from sandbox_executor.flow.review.container_agent import container_agent
 from sandbox_executor.flow.review.ensemble import _ENGINE_PASSES_PER_DISPATCH
 from sandbox_executor.flow.review.records import _bounded_error_context, record_review_action
-from sandbox_executor.flow.review.resolver_failure import (
-    _container_dispatch_failure_outcome,
-    _resolver_run_failure_outcome,
-)
 from sandbox_executor.flow.review.resolver_normalize import PushHook as PushHook
 from sandbox_executor.flow.review.resolver_normalize import (
     ResolverInput as ResolverInput,
@@ -39,8 +35,12 @@ from sandbox_executor.flow.review.resolver_normalize import (
 )
 from sandbox_executor.flow.review.resolver_step_down import _adopt_container_step_downs
 from sandbox_executor.flow.review.resolver_timing import _log_resolver_pass_timing
-from sandbox_executor.flow.review.swallowed_review_failure import _log_swallowed_review_failure
+from sandbox_executor.flow.review.swallowed_review_failure import (
+    _logged_resolver_dispatch_failure,
+    _logged_resolver_run_failure,
+)
 from sandbox_executor.flow.review.sync_points import finalize_resolver_turn
+from sandbox_executor.flow.review.targeted_local_tests import _resolver_test_summary
 from sandbox_executor.flow_limits import no_fallback_payload_entry
 from sandbox_executor.git import run_git
 from sandbox_executor.ledger import generate_action_id
@@ -218,11 +218,10 @@ def _dispatch_review_resolver(
             rejected_patch=parsed.rejected_patch,
             rejected_patch_text=parsed.rejected_patch_text,
             failed_tests=parsed.failed_tests,
-            test_summary=parsed.test_summary,
+            test_summary=_resolver_test_summary(context, iteration, parsed.test_run, parsed.test_summary),
         )
     except Exception as exc:
-        _log_swallowed_review_failure("resolver container dispatch", exc)
-        return _container_dispatch_failure_outcome(target.head_sha, exc)
+        return _logged_resolver_dispatch_failure(target.head_sha, exc)
     finally:
         with contextlib.suppress(OSError):
             os.remove(result_file)
@@ -335,8 +334,7 @@ def _run_resolver_pass(
     except TypeError:
         raw = run_resolver_fn(list(resolved_input.findings), iteration)
     except Exception as exc:
-        _log_swallowed_review_failure("resolver run", exc)
-        return _resolver_run_failure_outcome(target.head_sha, exc)
+        return _logged_resolver_run_failure(target.head_sha, exc)
     outcome = _normalize_resolver_result(raw, target.head_sha, iteration, resolved_input)
     return _enforce_resolver_touch_set(context, target, outcome)
 

@@ -5,12 +5,15 @@ import time
 import pytest
 from sandbox_executor.launcher import proxy_readiness
 
+BAD_GATEWAY_ANSWER = b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n"
+
 
 class _LoopbackListener:
     def __init__(self, handler):
         self.handler = handler
         self.requests: list[bytes] = []
         self.server = socket.create_server(("127.0.0.1", 0))
+        self.close = self.server.close
         self.port = self.server.getsockname()[1]
         threading.Thread(target=self._serve, daemon=True).start()
 
@@ -28,9 +31,6 @@ class _LoopbackListener:
                 except OSError:
                     pass
 
-    def close(self):
-        self.server.close()
-
 
 @pytest.fixture
 def loopback_listener(monkeypatch):
@@ -47,10 +47,6 @@ def loopback_listener(monkeypatch):
         listener.close()
 
 
-def _answer_502(connection, _index):
-    connection.sendall(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n")
-
-
 def test_wait_for_proxy_retries_silent_close_until_deadline(loopback_listener):
     listener = loopback_listener(lambda connection, index: None)
 
@@ -63,14 +59,14 @@ def test_wait_for_proxy_retries_silent_close_until_deadline(loopback_listener):
 
 
 def test_wait_for_proxy_immediate_502_is_ready(loopback_listener):
-    listener = loopback_listener(_answer_502)
+    listener = loopback_listener(lambda connection, index: connection.sendall(BAD_GATEWAY_ANSWER))
 
     assert proxy_readiness.wait_for_proxy("127.0.0.1", listener.port, timeout=2.0) is True
     assert listener.requests[0].startswith(b"GET http://holon-proxy-readiness.invalid/ HTTP/1.1\r\n")
 
 
 def test_wait_for_proxy_becomes_ready_once_proxy_answers(loopback_listener):
-    listener = loopback_listener(lambda connection, index: index > 2 and _answer_502(connection, index))
+    listener = loopback_listener(lambda connection, index: index > 2 and connection.sendall(BAD_GATEWAY_ANSWER))
 
     assert proxy_readiness.wait_for_proxy("127.0.0.1", listener.port, timeout=3.0) is True
     assert len(listener.requests) >= 3

@@ -13,7 +13,7 @@ from sandbox_executor.benchmark.pass_at_1 import TaskResult as TaskResult
 from sandbox_executor.benchmark.pass_at_1 import report_from_json as report_from_json
 from sandbox_executor.benchmark.pass_at_1 import report_to_json as report_to_json
 from sandbox_executor.benchmark.pass_at_1 import run_pass_at_1 as run_pass_at_1
-from sandbox_executor.benchmark.pass_at_1 import utc_now as utc_now
+from sandbox_executor.benchmark.pass_at_1 import utc_clock as utc_clock
 from sandbox_executor.benchmark.pass_at_1 import write_report as write_report
 
 __all__ = [
@@ -30,6 +30,6 @@ __all__ = [
     "report_to_json",
     "run_held_out_suite",
     "run_pass_at_1",
-    "utc_now",
+    "utc_clock",
     "write_report",
 ]

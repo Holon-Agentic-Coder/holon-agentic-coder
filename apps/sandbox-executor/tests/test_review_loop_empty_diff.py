@@ -8,23 +8,26 @@ from sandbox_executor.entrypoint.review_loop import (
     main as review_loop_main,
 )
 
+from tests.flow.github.fake_github import FakeGitHub, ci_checks_payload, merge_view
 from tests.leak_assertions import assert_no_fragment, make_gh_probe
+from tests.process_helpers import checked_git
 from tests.review_loop_stubs import (
-    _green_github,
+    _CallSpy,
     _green_patches,
     _loop_ctx,
     _posts,
     _pr_opens,
+    ledger_rows,
 )
-from tests.test_review_loop import (  # noqa: F401 - _sandboxed_clean_reviewers is an autouse fixture
+from tests.test_review_loop import (
     _DESTRUCTIVE_GIT_VERBS,
     ENTRYPOINT,
     PR_HEAD_SHA,
     FakeGitCommands,
-    _ledger_rows,
     _run_entrypoint,
-    _sandboxed_clean_reviewers,
 )
+
+pytestmark = pytest.mark.usefixtures("sandboxed_clean_reviewers")
 
 
 class TestReviewLoopEmptyDiffGuard:
@@ -35,31 +38,28 @@ class TestReviewLoopEmptyDiffGuard:
     def _repo(tmp_path: Path, change_source: bool) -> Path:
         repo = tmp_path / "repo"
 
-        def git(*args: str) -> None:
-            subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True)
-
         repo.mkdir()
-        git("init", "-q", "-b", TestReviewLoopEmptyDiffGuard.PLAN)
-        git("config", "user.email", "test@holon.com")
-        git("config", "user.name", "Holon Test")
+        checked_git(repo, "init", "-q", "-b", TestReviewLoopEmptyDiffGuard.PLAN)
+        checked_git(repo, "config", "user.email", "test@holon.com")
+        checked_git(repo, "config", "user.name", "Holon Test")
         (repo / "holon-knowledge" / "ledger").mkdir(parents=True)
         (repo / "holon-knowledge" / "ledger" / "executions.jsonl").write_text("", encoding="utf-8")
         (repo / "app.py").write_text("x = 1\n", encoding="utf-8")
-        git("add", "-A")
-        git("commit", "-q", "-m", "plan")
-        git("checkout", "-q", "-b", TestReviewLoopEmptyDiffGuard.EXEC)
+        checked_git(repo, "add", "-A")
+        checked_git(repo, "commit", "-q", "-m", "plan")
+        checked_git(repo, "checkout", "-q", "-b", TestReviewLoopEmptyDiffGuard.EXEC)
         (repo / "holon-knowledge" / "ledger" / "executions.jsonl").write_text('{"status": "success"}\n')
         if change_source:
             (repo / "app.py").write_text("x = 2\n", encoding="utf-8")
-        git("add", "-A")
-        git("commit", "-q", "-m", "exec")
+        checked_git(repo, "add", "-A")
+        checked_git(repo, "commit", "-q", "-m", "exec")
         return repo
 
     def _run(self, repo: Path, monkeypatch: pytest.MonkeyPatch, first_iteration: int = 1):
         from sandbox_executor.flow import FlowContext, run_review_loop
 
         ctx = FlowContext(repo_dir=str(repo), execution_branch=self.EXEC, token_reduce=False)
-        github = _green_github(head_sha="stage3-head")
+        github = FakeGitHub(standing_view=merge_view(), checks=ci_checks_payload(passed=1), head_sha="stage3-head")
         with monkeypatch.context() as mp:
             mp.setattr("shutil.which", lambda _name: "/usr/bin/gh")
             res = run_review_loop(
@@ -119,43 +119,39 @@ class TestReviewLoopEmptyDiffGuardOrigin:
     PLAN = TestReviewLoopEmptyDiffGuard.PLAN
     EXEC = TestReviewLoopEmptyDiffGuard.EXEC
 
-    @staticmethod
-    def _git(cwd: Path, *args: str) -> str:
-        return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
-
     def _commit(self, repo: Path, path: str, content: str, message: str) -> None:
         target = repo / path
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(content, encoding="utf-8")
-        self._git(repo, "add", "-A")
-        self._git(repo, "commit", "-q", "-m", message)
+        checked_git(repo, "add", "-A")
+        checked_git(repo, "commit", "-q", "-m", message)
 
     def _setup(self, tmp_path: Path) -> tuple[Path, Path, Path]:
         origin = tmp_path / "origin.git"
-        self._git(tmp_path, "init", "-q", "--bare", str(origin))
+        checked_git(tmp_path, "init", "-q", "--bare", str(origin))
         container = tmp_path / "container"
         container.mkdir()
-        self._git(container, "init", "-q", "-b", self.PLAN)
-        self._git(container, "config", "user.email", "test@holon.com")
-        self._git(container, "config", "user.name", "Holon Test")
-        self._git(container, "remote", "add", "origin", str(origin))
+        checked_git(container, "init", "-q", "-b", self.PLAN)
+        checked_git(container, "config", "user.email", "test@holon.com")
+        checked_git(container, "config", "user.name", "Holon Test")
+        checked_git(container, "remote", "add", "origin", str(origin))
         self._commit(container, "holon-knowledge/ledger/executions.jsonl", "", "plan base")
         self._commit(container, "app.py", "x = 1\n", "plan app")
-        self._git(container, "push", "-q", "origin", self.PLAN)
-        self._git(container, "checkout", "-q", "-b", self.EXEC)
+        checked_git(container, "push", "-q", "origin", self.PLAN)
+        checked_git(container, "checkout", "-q", "-b", self.EXEC)
         host = tmp_path / "host"
         host.mkdir()
-        self._git(host, "init", "-q", "-b", "main")
-        self._git(host, "config", "user.email", "test@holon.com")
-        self._git(host, "config", "user.name", "Holon Test")
-        self._git(host, "remote", "add", "origin", str(origin))
+        checked_git(host, "init", "-q", "-b", "main")
+        checked_git(host, "config", "user.email", "test@holon.com")
+        checked_git(host, "config", "user.name", "Holon Test")
+        checked_git(host, "remote", "add", "origin", str(origin))
         return origin, container, host
 
     def _run(self, host: Path, monkeypatch: pytest.MonkeyPatch):
         from sandbox_executor.flow import FlowContext, run_review_loop
 
         ctx = FlowContext(repo_dir=str(host), execution_branch=self.EXEC, token_reduce=False)
-        github = _green_github(head_sha="stage3-head")
+        github = FakeGitHub(standing_view=merge_view(), checks=ci_checks_payload(passed=1), head_sha="stage3-head")
         with monkeypatch.context() as mp:
             mp.setattr("shutil.which", lambda _name: "/usr/bin/gh")
             res = run_review_loop(ctx, target=self.EXEC, max_iterations=1, dry_run=False, github=github)
@@ -164,7 +160,7 @@ class TestReviewLoopEmptyDiffGuardOrigin:
     def test_unfetched_host_with_non_empty_origin_branch_gets_pr(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         _origin, container, host = self._setup(tmp_path)
         self._commit(container, "app.py", "x = 2\n", "implement")
-        self._git(container, "push", "-q", "origin", self.EXEC)
+        checked_git(container, "push", "-q", "origin", self.EXEC)
         res, github = self._run(host, monkeypatch)
         assert [args[0] for args in _pr_opens(github)] == [self.EXEC]
         assert res["pr"]["success"] is True
@@ -172,10 +168,10 @@ class TestReviewLoopEmptyDiffGuardOrigin:
     def test_stale_empty_local_branch_follows_non_empty_origin(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         _origin, container, host = self._setup(tmp_path)
         self._commit(container, "holon-knowledge/ledger/executions.jsonl", '{"status": "running"}\n', "ledger")
-        self._git(container, "push", "-q", "origin", self.EXEC)
-        self._git(host, "fetch", "-q", "origin", f"+refs/heads/{self.EXEC}:refs/heads/{self.EXEC}")
+        checked_git(container, "push", "-q", "origin", self.EXEC)
+        checked_git(host, "fetch", "-q", "origin", f"+refs/heads/{self.EXEC}:refs/heads/{self.EXEC}")
         self._commit(container, "app.py", "x = 2\n", "implement")
-        self._git(container, "push", "-q", "origin", self.EXEC)
+        checked_git(container, "push", "-q", "origin", self.EXEC)
         res, github = self._run(host, monkeypatch)
         assert len(_pr_opens(github)) == 1
         assert res["pr"]["success"] is True
@@ -185,10 +181,10 @@ class TestReviewLoopEmptyDiffGuardOrigin:
     ):
         _origin, container, host = self._setup(tmp_path)
         self._commit(container, "holon-knowledge/ledger/executions.jsonl", '{"status": "success"}\n', "ledger")
-        self._git(container, "push", "-q", "origin", self.EXEC)
-        self._git(host, "fetch", "-q", "origin", f"+refs/heads/{self.EXEC}:refs/heads/{self.EXEC}")
-        self._git(host, "fetch", "-q", "origin", self.PLAN)
-        self._git(host, "checkout", "-q", self.EXEC)
+        checked_git(container, "push", "-q", "origin", self.EXEC)
+        checked_git(host, "fetch", "-q", "origin", f"+refs/heads/{self.EXEC}:refs/heads/{self.EXEC}")
+        checked_git(host, "fetch", "-q", "origin", self.PLAN)
+        checked_git(host, "checkout", "-q", self.EXEC)
         self._commit(host, "app.py", "x = 3\n", "unpushed local change")
         res, github = self._run(host, monkeypatch)
         assert _pr_opens(github) == []
@@ -197,8 +193,8 @@ class TestReviewLoopEmptyDiffGuardOrigin:
 
     def test_missing_origin_branch_skips_pr_with_fetch_error(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         _origin, _container, host = self._setup(tmp_path)
-        self._git(host, "fetch", "-q", "origin", f"+refs/heads/{self.PLAN}:refs/heads/{self.EXEC}")
-        self._git(host, "checkout", "-q", self.EXEC)
+        checked_git(host, "fetch", "-q", "origin", f"+refs/heads/{self.PLAN}:refs/heads/{self.EXEC}")
+        checked_git(host, "checkout", "-q", self.EXEC)
         self._commit(host, "app.py", "x = 4\n", "never pushed")
         res, github = self._run(host, monkeypatch)
         assert _pr_opens(github) == []
@@ -210,8 +206,8 @@ class TestReviewLoopEmptyDiffGuardOrigin:
         token = make_gh_probe()
         host = tmp_path / "host"
         host.mkdir()
-        self._git(host, "init", "-q")
-        self._git(host, "remote", "add", "origin", f"https://x-access-token:{token}@127.0.0.1:9/r.git")
+        checked_git(host, "init", "-q")
+        checked_git(host, "remote", "add", "origin", f"https://x-access-token:{token}@127.0.0.1:9/r.git")
         has_diff, detail = _execution_effective_diff(str(host), self.EXEC)
         assert has_diff is None
         assert "from origin failed" in detail
@@ -260,7 +256,7 @@ def test_stale_mounted_head_is_refused_rather_than_reviewed_as_the_pr_head(tmp_p
     assert code == 1
     mock_loop.assert_not_called()
     assert _posts(github) == []
-    (row,) = _ledger_rows(tmp_path)
+    (row,) = ledger_rows(tmp_path)
     assert row["action"] == "Review Loop preparation (validate) failed for 90"
     assert f"mounted workspace HEAD {stale} is not the review head {PR_HEAD_SHA}" in row["error_context"]
     assert not any(c[1] in _DESTRUCTIVE_GIT_VERBS for c in fake_git.calls), fake_git.calls
@@ -296,7 +292,7 @@ def test_unreadable_mounted_head_exits_one_posts_nothing_and_writes_one_failure_
     assert code == 1
     mock_loop.assert_not_called()
     assert _posts(github) == []
-    rows = _ledger_rows(tmp_path)
+    rows = ledger_rows(tmp_path)
     assert len(rows) == 1
     assert rows[0]["action_id"].startswith("ACT-REV-")
     assert rows[0]["outcome"] == "failure"
@@ -324,26 +320,22 @@ def test_unreadable_mounted_head_without_a_ledger_reports_on_stderr_only(tmp_pat
 
 def test_failing_resolution_exits_one_before_any_git_command(tmp_path, capsys, monkeypatch):
     fake_git = FakeGitCommands()
-    loop_calls: list[tuple[tuple, dict]] = []
-
-    def _failing_gh(argv, cwd):
-        return subprocess.CompletedProcess(argv, 1, stdout="", stderr="no pull requests found")
-
-    def _record_loop(*args, **kwargs):
-        loop_calls.append((args, kwargs))
-
+    mock_loop = _CallSpy()
     runner_args = ["--agent=claude-agent", "--model=claude-fable-5-2"]
     monkeypatch.setattr(sys, "argv", ["review_loop", "90", *runner_args, f"--target-worktree={tmp_path}", "--json"])
-    monkeypatch.setattr("sandbox_executor.review_target._default_run_gh", _failing_gh)
+    monkeypatch.setattr(
+        "sandbox_executor.review_target._default_run_gh",
+        lambda argv, cwd: subprocess.CompletedProcess(argv, 1, stdout="", stderr="no pull requests found"),
+    )
     monkeypatch.setattr(f"{ENTRYPOINT}.run_cmd", fake_git)
-    monkeypatch.setattr(f"{ENTRYPOINT}.run_review_loop", _record_loop)
+    monkeypatch.setattr(f"{ENTRYPOINT}.run_review_loop", mock_loop)
 
     with pytest.raises(SystemExit) as exit_info:
         review_loop_main()
 
     assert exit_info.value.code == 1
     assert fake_git.calls == []
-    assert loop_calls == []
+    assert mock_loop.calls == []
     data = json.loads(capsys.readouterr().out)
     assert data["consensus"] == {"approved": False, "status": "failed", "iterations": 0}
     assert "no pull requests found" in data["error"]

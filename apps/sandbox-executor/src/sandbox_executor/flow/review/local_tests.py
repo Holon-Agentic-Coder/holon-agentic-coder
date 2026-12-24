@@ -10,15 +10,11 @@ from typing import Any
 from sandbox_executor.entrypoint.test_failure_classify import (
     BaseSnapshot,
     FailureClass,
+    changed_paths_since_merge_base,
     pre_existing_untouched,
     run_failing_ids,
 )
-from sandbox_executor.entrypoint.test_failure_loop import (
-    LoopOutcome,
-    LoopPorts,
-    TestFailureLoop,
-    measure_selection,
-)
+from sandbox_executor.entrypoint.test_failure_loop import LoopOutcome, LoopPorts, TestFailureLoop, measure_selection
 from sandbox_executor.entrypoint.test_failure_record import (
     BLOCKED_CLASSIFICATIONS,
     LEDGER_RELPATH,
@@ -28,7 +24,7 @@ from sandbox_executor.entrypoint.test_failure_record import (
 from sandbox_executor.entrypoint.test_measurement import TestMeasurement
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.dispatch import _test_evidence
-from sandbox_executor.flow.github.pr_head import pr_head_sha
+from sandbox_executor.flow.github.adapter import PR_HEAD_TIMEOUT_SECONDS, GitHubAdapter
 from sandbox_executor.flow.review.head_test_evidence import (
     TEST_SOURCE_CI_HEAD,
     TEST_SOURCE_RESOLVER_EVIDENCE,
@@ -40,14 +36,12 @@ from sandbox_executor.flow.review.head_test_evidence import (
     _discard_stale_github_pass,
     _failed,
     _has_passing_ci_rejection,
+    _is_stage_3_measured,
     _LocalTestOutcome,
-    _needs_ci_registration,
     _needs_pr_head,
     choose_evidence,
 )
-from sandbox_executor.flow.review.head_test_evidence import (
-    has_pass_marker as has_pass_marker,
-)
+from sandbox_executor.flow.review.head_test_evidence import has_pass_marker as has_pass_marker
 from sandbox_executor.flow.review.local_test_excerpt import (
     _pre_existing_detail,
     attach_local_test_excerpt,
@@ -59,6 +53,7 @@ from sandbox_executor.flow.review.resolver_test_head import (
     _resolver_reuse_note,
     _resolver_verified_head,
 )
+from sandbox_executor.flow.review.targeted_local_tests import _attach_test_run, _review_test_request, _stage_3_head
 from sandbox_executor.git import run_git
 
 logger = logging.getLogger(__name__)
@@ -69,19 +64,20 @@ class _MeasurementWithOutput(TestMeasurement):
     full_output: str = ""
 
 
-def _measure_with_short_summary(repo_dir: str) -> TestMeasurement:
-    measurement, output = measure_selection(repo_dir)
+def _measure_with_short_summary(repo_dir: str, **targeted: Any) -> TestMeasurement:
+    measurement, output = measure_selection(repo_dir, **targeted)
     return _MeasurementWithOutput(**vars(measurement), full_output=output)
 
 
 # why: a seam tests replace, so no real ``uv run task test`` starts.
-run_measurement: Callable[[str], TestMeasurement] = _measure_with_short_summary
+run_measurement: Callable[..., TestMeasurement] = _measure_with_short_summary
 
 FailureLoopFactory = Callable[[], "TestFailureLoop | None"]
+_targeted_request = functools.partial(_review_test_request, changed_paths_since=changed_paths_since_merge_base)
 
 
-def _measured_with_output(repo_dir: str) -> tuple[TestMeasurement, str]:
-    measurement = run_measurement(repo_dir)
+def _measured_with_output(repo_dir: str, **targeted: Any) -> tuple[TestMeasurement, str]:
+    measurement = run_measurement(repo_dir, **targeted)
     return measurement, getattr(measurement, "full_output", "") or measurement.output_excerpt
 
 
@@ -93,7 +89,7 @@ def _git_head(repo_dir: str) -> str:
 def _default_review_failure_loop(repo_dir: str, context: FlowContext) -> TestFailureLoop:
     branch = context.execution_branch or context.intent_branch or ""
     ports = LoopPorts(
-        run_selection=functools.partial(_measured_with_output, repo_dir),
+        run_selection=functools.partial(_measured_with_output, repo_dir, **_targeted_request(context, repo_dir)),
         rerun_ids=functools.partial(run_failing_ids, cwd=repo_dir),
         base_rerun=BaseSnapshot(repo_dir, str(context.intent_data.get("target_branch") or "main")),
         record=functools.partial(
@@ -144,6 +140,8 @@ def _head_pre_existing_ids(repo_dir: str, loop: TestFailureLoop, outcome: LoopOu
 
 
 class _ReviewLocalTests:
+    targeted: Callable[[], dict[str, Any]] = dict
+
     def __init__(self, repo_dir: str, head_sha: str = "", *, failure_loop: FailureLoopFactory | None = None) -> None:
         self._repo_dir = repo_dir
         self._head_sha = head_sha
@@ -159,7 +157,7 @@ class _ReviewLocalTests:
     def measure(self) -> _LocalTestOutcome:
         head = self._head() or "unknown"
         if head not in self._cache:
-            measurement = run_measurement(self._repo_dir)
+            measurement = run_measurement(self._repo_dir, **self.targeted())
             if self._failure_loop is not None and _failed(measurement) and (loop := self._failure_loop()) is not None:
                 measurement = self._diagnosed(head, loop, measurement)
             failed = False if head in self.pre_existing_failures else _failed(measurement)
@@ -222,10 +220,10 @@ class _ReviewTestGate:
         self._stage_3_pre_existing = _stage_3_pre_existing_ids(self._stage_3)
         stage_3_failed = not self._stage_3_pre_existing and (exit_code != 0 or (rate is not None and rate < 1.0))
         self.stage_3_evidence = (rate, stage_3_failed)
-        # why: without a tested commit, Stage 3 evidence applies to no head and the gate measures locally.
-        self.stage_3_head = str(self._stage_3.get("head_sha") or "").strip()
+        self.stage_3_head = _stage_3_head(context, self._stage_3)
 
         self._tester = _ReviewLocalTests(repo_dir, failure_loop=lambda: _review_failure_loop(repo_dir, context))
+        self._tester.targeted = functools.partial(_targeted_request, context, repo_dir)
         self._resolver_heads: set[str] = set()
         self._resolver_passed_heads: set[str] = set()
         self._resolver_measured_heads: set[str] = set()
@@ -235,7 +233,8 @@ class _ReviewTestGate:
     def _get_pr_head(self, local_head: str) -> str | None:
         if local_head and self._pr_heads.get(local_head) == local_head:
             return local_head
-        reader = self.pr_head or (lambda t: pr_head_sha(self._repo_dir, t, self._proxy_env))
+        repo, env = self._repo_dir, self._proxy_env
+        reader = self.pr_head or (lambda t: GitHubAdapter(repo, env).pr_head_sha(t, PR_HEAD_TIMEOUT_SECONDS))
         # why: only a lookup matched to the local head is cached, so stale or failed lookups retry.
         if (sha := reader(self._target)) == local_head and local_head:
             self._pr_heads[local_head] = sha
@@ -258,9 +257,9 @@ class _ReviewTestGate:
             self._resolver_passed_heads.add(verified)
 
     def needs_ci_registration(self) -> bool:
-        return _needs_ci_registration(
-            self.stage_3_evidence, self.stage_3_head, self._tester._head(), self._resolver_heads
-        )
+        current_head = self._tester._head()
+        is_resolver_head = bool(current_head) and current_head in self._resolver_heads
+        return not is_resolver_head and not _is_stage_3_measured(self.stage_3_evidence, self.stage_3_head, current_head)
 
     def advance_ledger_head(self, old_head: str, new_head: str) -> None:
         if not old_head or not new_head or old_head == new_head:
@@ -340,6 +339,7 @@ class _ReviewTestGate:
 
         ci_status["test_source"] = source
         ci_status["test_head_sha"] = current_head
+        _attach_test_run(ci_status, self._context, self._stage_3, self._tester._cache)
 
         sha7 = current_head[:7] if current_head else "unknown"
         if (current_head, source) not in self._logged_evidence:

@@ -36,7 +36,7 @@ from sandbox_executor.review_ensemble_parallel import (
 )
 from sandbox_executor.review_target import ReviewTarget
 
-from tests.review_fakes import clean_reviewer, install_fake_reviewers
+from tests.review_fakes import clean_reviewer, commit_reviewed_repo, install_fake_reviewers
 from tests.review_loop_stubs import EXEC_TARGET, _ensemble_ctx, _LoopStubs
 
 TEMPLATE_PATH = Path(__file__).resolve().parents[3] / "holon-config" / "prompts" / "review_loop.template.md"
@@ -256,7 +256,8 @@ def test_default_ensemble_dispatch_stays_serial(tmp_path: Path, monkeypatch: pyt
 def test_concurrent_ensemble_overlaps_reviewer_slots(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     reviewer = _TimingReviewer(0.1)
     monkeypatch.setattr("sandbox_executor.review_ensemble.run_reviewer", reviewer)
-    results = run_ensemble(make_request(tmp_path), agent="claude-agent", model="model-x", size=3, concurrency=3)
+    request = replace(make_request(tmp_path), head_sha=commit_reviewed_repo(tmp_path))
+    results = run_ensemble(request, agent="claude-agent", model="model-x", size=3, concurrency=3)
     assert reviewer.peak_active >= 2
     assert [result.index for result in results] == [1, 2, 3]
 
@@ -264,7 +265,7 @@ def test_concurrent_ensemble_overlaps_reviewer_slots(tmp_path: Path, monkeypatch
 def test_concurrent_ensemble_overlaps_reviewer_slots_and_keeps_consensus(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    request = make_request(tmp_path)
+    request = replace(make_request(tmp_path), head_sha=commit_reviewed_repo(tmp_path))
     # why: the barrier only releases once all three slots run at once, so the test needs no wall-clock ratio.
     reviewer = _BarrierReviewer(3)
     monkeypatch.setattr("sandbox_executor.review_ensemble.run_reviewer", reviewer)
@@ -293,32 +294,10 @@ def test_serial_mode_keeps_scratch_isolation_between_reviewers(tmp_path: Path, m
     assert observed == [["reviewer-1"], ["reviewer-2"], ["reviewer-3"]]
 
 
-def test_concurrent_reviewers_share_iteration_scratch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    request = make_request(tmp_path)
-    iteration_dir = tmp_path / "tmp" / "review" / "iter-1"
-    barrier = threading.Barrier(3)
-    lock = threading.Lock()
-    observed: list[list[str]] = []
-
-    def fake(request_arg: ReviewRequest, index: int, agent: str, model: str, **seams: Any) -> ReviewerResult:
-        scratch = iteration_dir / f"reviewer-{index}"
-        scratch.mkdir(parents=True, exist_ok=True)
-        (scratch / "report.md").write_text("# Report\n", encoding="utf-8")
-        barrier.wait(timeout=5)
-        with lock:
-            observed.append(sorted(path.name for path in iteration_dir.iterdir()))
-        return completed(index, agent, model, request_arg.iteration)
-
-    monkeypatch.setattr("sandbox_executor.review_ensemble.run_reviewer", fake)
-    run_ensemble(request, agent="claude-agent", model="model-x", size=3, concurrency=3)
-    # why: this pins the documented concurrent trade-off: every reviewer sees the others' in-flight scratch.
-    assert observed == [["reviewer-1", "reviewer-2", "reviewer-3"]] * 3
-
-
 def test_concurrent_ensemble_records_a_crashing_reviewer_and_keeps_the_others(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    request = make_request(tmp_path)
+    request = replace(make_request(tmp_path), head_sha=commit_reviewed_repo(tmp_path))
 
     def fake(request_arg: ReviewRequest, index: int, agent: str, model: str, **seams: Any) -> ReviewerResult:
         if index == 2:
@@ -332,6 +311,44 @@ def test_concurrent_ensemble_records_a_crashing_reviewer_and_keeps_the_others(
     assert by_index[2].failure_reason is not None and "RuntimeError" in by_index[2].failure_reason
     assert by_index[1].status is ReviewerStatus.COMPLETED
     assert by_index[3].status is ReviewerStatus.COMPLETED
+
+
+class _ContainerDied(BaseException):
+    pass
+
+
+def test_a_concurrent_pass_that_dies_keeps_every_finished_reviewer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    request = replace(make_request(tmp_path), head_sha=commit_reviewed_repo(tmp_path))
+
+    def run_pass(iteration: int, *, in_flight: list[int], finishing: int) -> list[ReviewerResult]:
+        everyone_started = threading.Barrier(len(in_flight))
+        dispatched: list[int] = []
+
+        def fake(request_arg: ReviewRequest, index: int, agent: str, model: str, **seams: Any) -> ReviewerResult:
+            dispatched.append(index)
+            everyone_started.wait(timeout=30)
+            if index != finishing:
+                raise _ContainerDied
+            return completed(index, agent, model, request_arg.iteration)
+
+        monkeypatch.setattr("sandbox_executor.review_ensemble.run_reviewer", fake)
+        try:
+            return run_ensemble(
+                replace(request, iteration=iteration), agent="claude-agent", model="model-x", size=3, concurrency=3
+            )
+        finally:
+            assert sorted(dispatched) == in_flight
+
+    with pytest.raises(_ContainerDied):
+        run_pass(1, in_flight=[1, 2, 3], finishing=2)
+    with pytest.raises(_ContainerDied):
+        run_pass(2, in_flight=[1, 3], finishing=3)
+    results = run_pass(2, in_flight=[1], finishing=1)
+
+    assert [result.index for result in results] == [1, 2, 3]
+    assert all(result.status is ReviewerStatus.COMPLETED for result in results)
 
 
 def test_cli_defaults_reviewer_concurrency_to_serial() -> None:

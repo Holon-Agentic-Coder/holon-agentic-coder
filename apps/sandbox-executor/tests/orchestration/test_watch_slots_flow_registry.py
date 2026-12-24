@@ -4,6 +4,7 @@ import json
 import os
 import socket
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from sandbox_executor.cli.commands import watch_slots
@@ -23,12 +24,6 @@ def _seed_queue_lease(lease_dir: Path, slot_id: str) -> None:
     assert claim_card_lease(lease_dir, SlotQueueItem(slot_id), "slot-keeper") is not None
 
 
-def _write_queue(tmp_path: Path) -> Path:
-    queue_path = tmp_path / "queue.json"
-    queue_path.write_text(json.dumps([{"slot_id": "slot-1", "files": []}]), encoding="utf-8")
-    return queue_path
-
-
 def _recording_registry(monkeypatch: pytest.MonkeyPatch) -> list[Path]:
     seen: list[Path] = []
 
@@ -43,11 +38,11 @@ def _recording_registry(monkeypatch: pytest.MonkeyPatch) -> list[Path]:
 def _recording_launcher(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     launched: list[str] = []
 
-    def launch(item: SlotQueueItem) -> int:
-        launched.append(item.slot_id)
-        return 0
+    def launch(command: list[str], check: bool) -> SimpleNamespace:
+        launched.append(command[-1])
+        return SimpleNamespace(returncode=0)
 
-    monkeypatch.setattr(watch_slots, "_launch_slot", launch)
+    monkeypatch.setattr(watch_slots, "subprocess", SimpleNamespace(run=launch))
     return launched
 
 
@@ -55,8 +50,11 @@ def _statuses(capsys: pytest.CaptureFixture[str]) -> list[str]:
     return [outcome["status"] for outcome in json.loads(capsys.readouterr().out)]
 
 
-def _run_queue_once(queue_path: Path, cap: int, *extra: str) -> int:
-    return _run_cli(["watch-slots", "--queue", str(queue_path), "--cap", str(cap), *extra, "--once", "--json"])
+def _run_queue_once(tmp_path: Path, cap: int, *extra: str) -> None:
+    queue_path = tmp_path / "queue.json"
+    queue_path.write_text(json.dumps([{"slot_id": "slot-1", "files": []}]), encoding="utf-8")
+    argv = ["watch-slots", "--queue", str(queue_path), "--cap", str(cap), *extra, "--once", "--json"]
+    assert _run_cli(argv) == 0
 
 
 def test_live_flow_count_counts_only_flow_owned_leases(tmp_path: Path) -> None:
@@ -81,7 +79,7 @@ def test_watch_slots_defaults_the_registry_to_the_explicit_lease_dir(
     seen = _recording_registry(monkeypatch)
     _recording_launcher(monkeypatch)
     lease_dir = tmp_path / "leases"
-    assert _run_queue_once(_write_queue(tmp_path), 3, "--lease-dir", str(lease_dir)) == 0
+    _run_queue_once(tmp_path, 3, "--lease-dir", str(lease_dir))
     assert seen == [lease_dir]
 
 
@@ -92,7 +90,7 @@ def test_watch_slots_defaults_the_registry_to_the_host_flow_registry_without_a_l
     _recording_launcher(monkeypatch)
     registry = tmp_path / "flow-leases"
     monkeypatch.setattr(watch_slots, "default_lease_dir", lambda: registry)
-    assert _run_queue_once(_write_queue(tmp_path), 3) == 0
+    _run_queue_once(tmp_path, 3)
     assert seen == [registry]
 
 
@@ -104,7 +102,7 @@ def test_flow_leases_from_direct_launches_fill_the_cap_so_no_slot_launches(
     for index in range(3):
         _seed_flow_lease(registry, f"flow-direct-{index}")
     args = ("--lease-dir", str(tmp_path / "leases"), "--flow-lease-dir", str(registry))
-    assert _run_queue_once(_write_queue(tmp_path), 3, *args) == 0
+    _run_queue_once(tmp_path, 3, *args)
     assert _statuses(capsys) == ["skipped_cap"]
     assert launched == []
 
@@ -117,7 +115,7 @@ def test_flow_registry_below_the_cap_still_launches(
     for index in range(2):
         _seed_flow_lease(registry, f"flow-direct-{index}")
     args = ("--lease-dir", str(tmp_path / "leases"), "--flow-lease-dir", str(registry))
-    assert _run_queue_once(_write_queue(tmp_path), 3, *args) == 0
+    _run_queue_once(tmp_path, 3, *args)
     assert _statuses(capsys) == ["launched"]
     assert launched == ["slot-1"]
 
@@ -132,6 +130,6 @@ def test_the_queue_side_count_still_applies_when_it_is_larger(
     _seed_queue_lease(lease_dir, "slot-b")
     _seed_flow_lease(registry, "flow-direct-0")
     args = ("--lease-dir", str(lease_dir), "--flow-lease-dir", str(registry))
-    assert _run_queue_once(_write_queue(tmp_path), 2, *args) == 0
+    _run_queue_once(tmp_path, 2, *args)
     assert _statuses(capsys) == ["skipped_cap"]
     assert launched == []

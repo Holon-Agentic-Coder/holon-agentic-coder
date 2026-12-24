@@ -184,12 +184,8 @@ def _select_probe(check: _FinalHeadCheck) -> tuple[Probe, str | None]:
     return _commit_probe(check, pushed), f"{PR_HEAD_LAGGED_REASON} ({pr_head[:8]} vs {pushed[:8]})"
 
 
-def _record(state: str, reason: str = "", **extra: Any) -> dict[str, Any]:
+def final_head_record(state: str, reason: str = "", **extra: Any) -> dict[str, Any]:
     return {"state": state, "failed_checks": [], "failed_details": [], "ci_wait": None, "reason": reason, **extra}
-
-
-def not_pushed_record() -> dict[str, Any]:
-    return _record("skipped", "nothing pushed")
 
 
 def _failed_details(ci_status: dict[str, Any], names: list[str], detail_lookup: DetailLookup) -> list[dict[str, Any]]:
@@ -204,17 +200,17 @@ def classify_final_head(
     names = _extract_failed_ci_check_names(ci_status) if ci_status.get("source") == "github_cli" else []
     if names:
         details = _failed_details(ci_status, names, detail_lookup)
-        return _record("failed", failed_checks=names, failed_details=details, ci_wait=wait_record)
+        return final_head_record("failed", failed_checks=names, failed_details=details, ci_wait=wait_record)
     if not core_ci_registered(ci_status):
         reason = ci_status.get("unknown_reason") or "CI checks were not measured on GitHub."
-        return _record("unknown", reason, ci_wait=wait_record)
+        return final_head_record("unknown", reason, ci_wait=wait_record)
     if ci_status.get("pending", 0) > 0:
         pending = ", ".join((wait_record or {}).get("pending_checks") or [])
         reason = f"CI checks were still pending when the wait budget ran out: {pending}".rstrip(": ")
-        return _record("unknown", reason, ci_wait=wait_record)
+        return final_head_record("unknown", reason, ci_wait=wait_record)
     if ci_status.get("all_passed") is True:
-        return _record("success", ci_wait=wait_record)
-    return _record("unknown", "CI reported no checks.", ci_wait=wait_record)
+        return final_head_record("success", ci_wait=wait_record)
+    return final_head_record("unknown", "CI reported no checks.", ci_wait=wait_record)
 
 
 def _branch_status(check: _FinalHeadCheck, probe: Probe, policy: CiWaitPolicy) -> dict[str, Any]:
@@ -286,7 +282,7 @@ def check_final_head_ci(
     context: FlowContext, repo_dir: str, branch: str, seams: FinalHeadSeams | None = None
 ) -> dict[str, Any]:
     if context.dry_run or context.skip_push:
-        return _record("skipped", "dry run" if context.dry_run else "push skipped")
+        return final_head_record("skipped", "dry run" if context.dry_run else "push skipped")
     seams = seams or FinalHeadSeams()
     github = seams.github or GitHubAdapter(repo_dir, dict(seams.proxy_env))
     check = _FinalHeadCheck(context, repo_dir, branch, seams, github)
@@ -301,7 +297,7 @@ def check_final_head_ci(
         return _retry_timing_noise(context.log, record, ci_status, eligible, rerun_once)
     except Exception as exc:
         logger.warning("final head CI record failed (%s)", type(exc).__name__)
-        return _record("unknown", CredentialRedactor.redact_text(str(exc))[:MAX_REASON_CHARS])
+        return final_head_record("unknown", CredentialRedactor.redact_text(str(exc))[:MAX_REASON_CHARS])
 
 
 def format_final_head_ci(record: Mapping[str, Any] | None) -> str:

@@ -3,6 +3,7 @@ import pathlib
 import re
 import subprocess
 import sys
+from functools import partial
 
 import pytest
 from sandbox_executor import (
@@ -18,6 +19,7 @@ from sandbox_executor.config_env_keys import HOST_SET_KEYS
 from sandbox_executor.scaffold import init_project
 
 from tests.leak_assertions import assert_no_fragment, make_probe
+from tests.process_helpers import checked_git
 
 PACKAGE = pathlib.Path(__file__).resolve().parent.parent
 SOURCE = PACKAGE / "src" / "sandbox_executor"
@@ -159,12 +161,11 @@ def test_project_path_follows_a_git_file_and_is_none_outside_a_repository(tmp_pa
         assert project_env_path(tmp_path / "plain") is None
 
 
-def parse(text: str):
-    return config_env.parse_env_text(text, "f.env")
+parse_env = partial(config_env.parse_env_text, origin="f.env")
 
 
 def test_comments_blank_lines_and_quotes():
-    parsed = parse(
+    parsed = parse_env(
         "# comment\n   # indented comment\n\n"
         "HOLON_A='single # kept'\nHOLON_B=\"double\"\nHOLON_D=plain value  # trailing\nHOLON_E=a#b\n"
     )
@@ -179,23 +180,23 @@ def test_comments_blank_lines_and_quotes():
 
 def test_export_prefix_is_rejected_by_line_number():
     probe = make_probe("e")
-    parsed = parse(f"HOLON_A=1\nexport HOLON_C={probe}\n")
+    parsed = parse_env(f"HOLON_A=1\nexport HOLON_C={probe}\n")
     assert parsed.values == {"HOLON_A": "1"}
     assert parsed.warnings == ["Warning: f.env:2: line ignored (an export prefix is not supported)."]
 
 
 def test_nothing_is_expanded_or_executed():
-    parsed = parse('HOLON_A="$HOME"\nHOLON_B=${X}\nHOLON_C=`touch /tmp/pwned`\nHOLON_D=$(id)\n')
+    parsed = parse_env('HOLON_A="$HOME"\nHOLON_B=${X}\nHOLON_C=`touch /tmp/pwned`\nHOLON_D=$(id)\n')
     assert parsed.values == {"HOLON_A": "$HOME", "HOLON_B": "${X}", "HOLON_C": "`touch /tmp/pwned`", "HOLON_D": "$(id)"}
 
 
 def test_crlf_line_endings_and_a_bom():
-    assert parse("﻿HOLON_A=1\r\nHOLON_B='2'\r\n").values == {"HOLON_A": "1", "HOLON_B": "2"}
+    assert parse_env("﻿HOLON_A=1\r\nHOLON_B='2'\r\n").values == {"HOLON_A": "1", "HOLON_B": "2"}
 
 
 def test_malformed_lines_warn_with_the_line_number_and_never_the_value():
     probe = make_probe("m")
-    parsed = parse(f'HOLON_A="{probe}\nnot an assignment {probe}\n1BAD={probe}\nHOLON_B="{probe}" tail\n')
+    parsed = parse_env(f'HOLON_A="{probe}\nnot an assignment {probe}\n1BAD={probe}\nHOLON_B="{probe}" tail\n')
     assert parsed.values == {}
     assert [w.split(": line")[0] for w in parsed.warnings] == [f"Warning: f.env:{n}" for n in (1, 2, 3, 4)]
     assert "unmatched quote" in parsed.warnings[0]
@@ -204,7 +205,7 @@ def test_malformed_lines_warn_with_the_line_number_and_never_the_value():
 
 
 def test_duplicate_key_keeps_the_last_value_and_warns_with_the_key():
-    parsed = parse("HOLON_A=first\nHOLON_A=second\n")
+    parsed = parse_env("HOLON_A=first\nHOLON_A=second\n")
     assert parsed.values == {"HOLON_A": "second"}
     assert parsed.warnings == ["Warning: f.env: duplicate key HOLON_A; the last value wins."]
 
@@ -281,16 +282,12 @@ def test_loose_token_file_warns_once_without_the_value(layers, tmp_path):
     assert_no_fragment("\n".join(config.warnings), token)
 
 
-def _git(repo: pathlib.Path, *args: str) -> None:
-    subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True)
-
-
 def test_tracked_secret_bearing_project_file_warns(layers):
     (layers.repo / ".git").rmdir()
-    _git(layers.repo, "init", "-q")
+    checked_git(layers.repo, "init", "-q")
     write(layers.project, "HOLON_AGENT_KEY=fake-agent-key\n")
     assert not any("tracked by git" in w for w in layers.load().warnings)
-    _git(layers.repo, "add", ".env")
+    checked_git(layers.repo, "add", ".env")
     warnings = layers.load().warnings
     assert warnings[0] == (
         f"Warning: {layers.project} is tracked by git and holds secret keys (HOLON_AGENT_KEY); untrack it."
@@ -299,19 +296,19 @@ def test_tracked_secret_bearing_project_file_warns(layers):
 
 def test_tracked_project_file_without_secret_keys_does_not_warn(layers):
     (layers.repo / ".git").rmdir()
-    _git(layers.repo, "init", "-q")
+    checked_git(layers.repo, "init", "-q")
     write(layers.project, "HOLON_MODEL=m\n")
-    _git(layers.repo, "add", ".env")
+    checked_git(layers.repo, "add", ".env")
     assert layers.load().warnings == []
 
 
 def test_project_token_file_reference_is_ignored_with_a_warning(layers, tmp_path):
     (layers.repo / ".git").rmdir()
-    _git(layers.repo, "init", "-q")
+    checked_git(layers.repo, "init", "-q")
     token = fake_token()
     token_file = write(tmp_path / "token", token)
     write(layers.project, f"HOLON_AGENT_OAUTH_TOKEN_FILE={token_file}\n")
-    _git(layers.repo, "add", ".env")
+    checked_git(layers.repo, "add", ".env")
     config = layers.load()
     assert "HOLON_AGENT_OAUTH_TOKEN" not in config.settings
     assert "HOLON_AGENT_OAUTH_TOKEN_FILE" not in config.settings

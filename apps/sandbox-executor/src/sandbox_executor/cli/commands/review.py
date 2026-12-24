@@ -163,6 +163,7 @@ def _run_container_review(args: argparse.Namespace, effective_token_reduce: bool
         "agent_id": agent_id,
         "token_reduce": effective_token_reduce,
         "target_worktree": _container_review_worktree(args),
+        "model": args.model,
     }
     if getattr(args, "mitm_web", False):
         kwargs["mitm_web"] = True

@@ -7,7 +7,7 @@ from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.github.ci_failure_detail import parse_run_id, short_sha
 from sandbox_executor.flow.github.ci_head_checks import CANCELLED_CONCLUSIONS
 from sandbox_executor.flow.github.ci_policy import _is_pending
-from sandbox_executor.flow.github.ci_wait import _initial_poll_interval, next_poll_interval
+from sandbox_executor.flow.github.ci_wait import _initial_poll_interval
 from sandbox_executor.flow.review.ci_failure_routing import _failed_runs_from_status
 from sandbox_executor.flow.review.ci_inspection import CiInspection, CiInspectionInputs, inspect_ci
 
@@ -45,7 +45,7 @@ def _poll_until_runs_end(
         if remaining <= 0:
             break
         policy.sleep(min(interval, remaining))
-        interval = next_poll_interval(interval, policy.ceiling)
+        interval = min(interval * 2, policy.ceiling)
         probed = inputs.probe_ci()
         if _reports_every_run(probed, run_ids):
             ci_status = probed

@@ -24,10 +24,6 @@ class GatedPullRequest:
     diff_paths: tuple[str, ...]
 
 
-def read_carried_report_at_head(repo_dir: str, head_sha: str, report_path: str) -> str | None:
-    return read_git_file(head_sha, report_path, target_worktree=repo_dir)
-
-
 def _recorded_evaluated_sha(report_text: str) -> str | None:
     # why: the parser opens a single-line text that does not start with a dash as a file path
     if "\n" not in report_text and not report_text.startswith("-"):
@@ -56,12 +52,10 @@ def carried_report_refusal_cause(
     )
 
 
-def is_carried_report(path: str) -> bool:
-    return path.startswith(f"{PLANS_DIR}/") and path.endswith(CALIBRATION_REPORT_SUFFIX)
-
-
 def carried_reports_to_judge(diff_paths: Sequence[str], execution_branch: str) -> tuple[str, ...]:
-    carried = tuple(path for path in diff_paths if is_carried_report(path))
+    carried = tuple(
+        path for path in diff_paths if path.startswith(f"{PLANS_DIR}/") and path.endswith(CALIBRATION_REPORT_SUFFIX)
+    )
     _, plan_id = split_plan_branch(execution_branch)
     own_report_name = f"{plan_id}{CALIBRATION_REPORT_SUFFIX}"
     own = tuple(path for path in carried if plan_id and path.rsplit("/", 1)[-1] == own_report_name)
@@ -75,14 +69,19 @@ def stale_carried_report_cause(
     head_move_rule: HeadMoveRule | None = None,
 ) -> str | None:
     # why: resolved at call time, so a test that replaces the module's reader reaches the gate's default
-    read = read_report or read_carried_report_at_head
+    read = read_report or (
+        lambda repo_dir, head_sha, report_path: read_git_file(head_sha, report_path, target_worktree=repo_dir)
+    )
     rule = head_move_rule or head_move_since_calibration
-
-    def head_move(evaluated_sha: str, head_sha: str) -> HeadMoveCheck:
-        return rule(pull_request.repo_dir, evaluated_sha, head_sha, pull_request.base_branch or None)
 
     for report_path in carried_reports_to_judge(pull_request.diff_paths, pull_request.execution_branch):
         report_text = read(pull_request.repo_dir, pull_request.head_sha, report_path)
-        if cause := carried_report_refusal_cause(report_text, pull_request.head_sha, head_move):
+        if cause := carried_report_refusal_cause(
+            report_text,
+            pull_request.head_sha,
+            lambda evaluated_sha, head_sha: rule(
+                pull_request.repo_dir, evaluated_sha, head_sha, pull_request.base_branch or None
+            ),
+        ):
             return f"{report_path}: {cause}"
     return None

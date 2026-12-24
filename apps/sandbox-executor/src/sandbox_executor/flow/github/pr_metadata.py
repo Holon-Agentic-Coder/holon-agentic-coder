@@ -3,6 +3,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from sandbox_executor.flow.github.pr_body_limit import FILES_IN_SCOPE_HEADING, file_list_within_body_limit
 from sandbox_executor.flow.github.pr_links import PullRequestLinks, link_lines
 from sandbox_executor.knowledge.records import validated_work_item
 
@@ -198,7 +199,7 @@ def _scope_file_lines(intent_data: dict[str, Any]) -> list[str]:
     if not paths:
         return []
     return [
-        "## Files in Scope",
+        FILES_IN_SCOPE_HEADING,
         *(f"- `{path}`" for path in paths),
         "",
         "<details>",
@@ -263,15 +264,18 @@ def generate_semantic_pr_metadata(
     raw_title = _raw_title(intent_data)
     title = _title(_conventional_prefix(intent_data), scope, _title_subject(intent_data, scope))
     goal = intent_data.get("goal")
+    scope_file_lines = _scope_file_lines(intent_data)
     body_lines = [
         *_summary_lines(intent_data.get("description"), goal),
         *_issue_link_lines(intent_data, links),
         *_key_change_lines(goal, raw_title),
-        *_scope_file_lines(intent_data),
+        *scope_file_lines,
         *_reference_lines(intent_data.get("references")),
         *_plan_metadata_lines(plan_metadata, intent_data, runner),
     ]
     body = "\n".join(body_lines)
-    if links is None:
-        return title, body
-    return title, "\n".join([*body_lines, *link_lines(links, body.splitlines(), _closed_work_item(intent_data, links))])
+    if links is not None:
+        closing_lines = link_lines(links, body.splitlines(), _closed_work_item(intent_data, links))
+        body = "\n".join([*body_lines, *closing_lines])
+    # why: without a generated file list there is nothing in the body that may be shortened
+    return title, file_list_within_body_limit(body) if scope_file_lines else body

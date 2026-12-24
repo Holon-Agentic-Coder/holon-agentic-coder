@@ -1,6 +1,10 @@
 from __future__ import annotations
 
 import ast
+import os
+import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 
@@ -27,10 +31,38 @@ REMOVED_WRAPPERS: dict[str, frozenset[str]] = {
     f"{SANDBOX_EXECUTOR_SRC}/review_report.py": frozenset({"_ci_word"}),
     f"{SANDBOX_EXECUTOR_SRC}/review_target.py": frozenset({"_base_ref"}),
     "scripts/check_commit_trailers.py": frozenset({"is_comment_line"}),
-    "scripts/check_self_explaining.py": frozenset({"touches_added_line"}),
+    "scripts/check_ledger_rows_append_only.py": frozenset({"_has_other_raw_row"}),
+    "scripts/check_self_explaining.py": frozenset({"is_docstring", "spans_any_line", "to_dict", "touches_added_line"}),
+    "scripts/check_stage3_unmeasured_streak.py": frozenset({"rows_oldest_first"}),
+    "scripts/ci_capacity_rerun.py": frozenset({"_job_names"}),
+    "scripts/ci_durations_collect.py": frozenset({"seconds_between"}),
+    "scripts/ci_merge_push_gate.py": frozenset({"changed_paths"}),
+    "scripts/ci_timing_gate.py": frozenset({"github_fetcher"}),
+    "scripts/ci_timing_noise.py": frozenset({"with_reason"}),
+    "scripts/flow_log_queue_stats.py": frozenset({"warn_unlistable", "warn_unreadable"}),
+    "scripts/macos_relevance_judgement.py": frozenset({"printable"}),
     "scripts/measure_deleted_why_comments.py": frozenset({"is_why_comment"}),
-    "scripts/self_explaining_comments.py": frozenset({"is_checked_markdown"}),
+    "scripts/module_budget_config.py": frozenset({"is_excluded", "limit_for"}),
+    "scripts/self_explaining_comments.py": frozenset({"comment_body", "is_checked_markdown"}),
 }
+SCRIPTS_ROOT = check_shallow_wrappers.REPO_ROOT / "scripts"
+SCRIPT_FILE_ENTRY_POINTS = (
+    "check_module_budgets",
+    "check_self_explaining",
+    "check_stage3_unmeasured_streak",
+    "ci_timing_gate",
+    "flow_log_queue_stats",
+    "measure_ci_head_durations",
+    "measure_deleted_why_comments",
+)
+MODULE_ENTRY_POINTS = (
+    *SCRIPT_FILE_ENTRY_POINTS,
+    "check_ledger_rows_append_only",
+    "ci_bookkeeping_gate",
+    "ci_capacity_rerun",
+    "ci_durations",
+    "macos_relevance",
+)
 
 
 def defined_function_names(source: str) -> set[str]:
@@ -50,10 +82,39 @@ def test_inlined_wrapper_is_not_defined_again(relative_path: str, removed_names:
 
 
 def test_guard_covers_every_inlined_wrapper() -> None:
-    assert len(REMOVED_WRAPPERS) == 21
-    assert sum(len(names) for names in REMOVED_WRAPPERS.values()) == 22
+    assert len(REMOVED_WRAPPERS) == 31
+    assert sum(len(names) for names in REMOVED_WRAPPERS.values()) == 38
 
 
 def test_guard_detects_a_reintroduced_wrapper() -> None:
     source = "class LedgerLock:\n    @staticmethod\n    def _supports_posix_flock() -> bool:\n        return True\n"
     assert REMOVED_WRAPPERS[f"{SANDBOX_EXECUTOR_SRC}/ledger/lock.py"] <= defined_function_names(source)
+
+
+def test_scripts_hold_no_shallow_wrapper() -> None:
+    files_scanned, _, findings = check_shallow_wrappers.scan_directory(SCRIPTS_ROOT)
+
+    assert [f"{finding.path}:{finding.lineno} {finding.name}" for finding in findings] == []
+    assert files_scanned >= 50
+
+
+@pytest.mark.parametrize(
+    ("name", "as_module"),
+    [*((name, False) for name in SCRIPT_FILE_ENTRY_POINTS), *((name, True) for name in MODULE_ENTRY_POINTS)],
+)
+def test_script_entry_point_starts(name: str, as_module: bool, tmp_path: Path) -> None:
+    target = ["-m", f"scripts.{name}"] if as_module else [str(SCRIPTS_ROOT / f"{name}.py")]
+    working_directory = check_shallow_wrappers.REPO_ROOT if as_module else tmp_path
+    # why: a child must not read an event, use a token or write to a CI output file of the job that runs the tests
+    environ = {key: value for key, value in os.environ.items() if key != "PYTHONPATH" and not key.startswith("GITHUB_")}
+
+    child = subprocess.run(
+        [sys.executable, *target, "--help"],
+        cwd=working_directory,
+        env=environ,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+
+    assert child.returncode == 0, child.stderr

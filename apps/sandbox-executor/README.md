@@ -260,6 +260,26 @@ PR) when the execution changes nothing outside `holon-knowledge/ledger/`, `plans
 only accepted with `--dry-run`, which validates without dispatching. See
 [the flow equivalence guarantee](../../docs/git_flow.md#flow-equivalence-guarantee).
 
+Two independent switches, both off by default, limit the tests the engine itself runs to a targeted selection: the tests
+the plan or the review findings name plus the tests that import the changed modules. Merge-request CI stays the
+full-suite gate in every case.
+
+| Switch                     | Stage       | Engine runs limited to the targeted selection                                                       |
+| -------------------------- | ----------- | --------------------------------------------------------------------------------------------------- |
+| `--targeted-execute-tests` | 3 (execute) | Pre-check, measurement, failure loop, codemod fast path and merge-conflict verification.            |
+| `--targeted-review-tests`  | 4 (review)  | Resolver verification, review test gate, consolidated verification and merge-conflict verification. |
+
+With a switch on, the agent prompt of that stage asks for the same targeted tests only. The execute, review and resolver
+test results record `test_mode` (`targeted` or `full`) and `test_seconds` in both modes; a review iteration ledger row
+carries the two fields only for a targeted iteration, so a row without them is a full-suite iteration. An empty
+selection is recorded as "not measured": it is never a pass and never falls back to the full suite. Without
+merge-request CI, a review iteration whose targeted selection is empty, or is above the selection cap with no named
+test, therefore ends as `not_measured` and the review loop halts without consensus; re-run without
+`--targeted-review-tests` to measure such a change. A review without `--targeted-review-tests` never accepts a targeted
+Stage 3 result as its test evidence: it takes merge-request CI or runs the full suite itself. With both switches off,
+prompts, dispatched arguments and payloads are unchanged. A `--from-stage` resume applies the switches given on its own
+command line, not the ones stored in the checkpoint.
+
 ```bash
 # Run complete lifecycle
 ./holon flow intents/my-task.json
@@ -272,6 +292,9 @@ only accepted with `--dry-run`, which validates without dispatching. See
 
 # Skip the calibration stage
 ./holon flow intents/quick-task.json --skip-calibrate
+
+# Run only the targeted tests in the execute and review stages
+./holon flow intents/my-task.json --targeted-execute-tests --targeted-review-tests
 ```
 
 ### `holon flow-watchdog`
@@ -669,3 +692,16 @@ uv run task check
 # Automatically format Python and markdown files
 uv run task format
 ```
+
+### Image build context from an installed package
+
+The `holon` wheel and sdist carry the sandbox image build inputs: the `Dockerfile`, the bake file and the entrypoint
+directory, next to the `sandbox_executor` source itself.
+`sandbox_executor.image_build_context.assemble_image_build_context` assembles a context root shaped like the repository,
+from a checkout or from an installed package, so the unchanged bake file resolves from that root. The module is the
+source of truth for what is copied and what is left out.
+
+The function returns the directory, a content digest and the source commit. The digest covers the relative path and
+bytes of every assembled file, so a checkout and a wheel built from it give the same digest. The commit comes from the
+stamp `hatch_build.py` writes at build time, else from the installer's VCS metadata, else from the git checkout, and is
+`unknown` when none of them knows it. Building from a checkout with `make build-images` is unchanged.

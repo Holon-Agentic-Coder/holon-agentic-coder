@@ -1,5 +1,6 @@
 import os
 
+from sandbox_executor.agent_id import normalise_agent_id
 from sandbox_executor.github_token import (
     CommandRunner as CommandRunner,
 )
@@ -11,7 +12,7 @@ from sandbox_executor.github_token import (
 )
 from sandbox_executor.launcher.antigravity_mounts import antigravity_session_mounts as antigravity_session_mounts
 from sandbox_executor.launcher.pi_mounts import get_pi_mounts as get_pi_mounts
-from sandbox_executor.runners import runner_spec_for
+from sandbox_executor.runners import RUNNER_SPECS
 
 # why: --add-host only overrides name resolution inside the container; a direct request to 169.254.169.254 is not
 # why: blocked, and a per-container network-level block needs a host firewall rule a plain docker run cannot set.
@@ -49,10 +50,6 @@ def build_network_isolation_args(
     return args
 
 
-def find_github_token() -> str | None:
-    return resolve_github_token()[0]
-
-
 def get_agent_session_mounts(agent_id: str) -> list[str]:
-    spec = runner_spec_for(agent_id)
+    spec = RUNNER_SPECS.get(normalise_agent_id(agent_id))
     return [] if spec is None else spec.build_session_mounts(os.path.expanduser("~"))

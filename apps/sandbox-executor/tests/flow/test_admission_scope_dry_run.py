@@ -10,9 +10,10 @@ from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.whole_tree_ratchets import WHOLE_TREE_RATCHETS_CONFIG
 from sandbox_executor.touch_set import TouchSet, TouchSetEntry
 
+from tests.flow.admission_scenarios import OTHER_PULL_REQUEST, OWN_PLAN
 from tests.flow.helpers import OTHER_HEAD, FakeGh, _git, make_plan_branch, no_worktrees, seed_base_files
 
-OWN_PLAN = "I-100-own/P-101-cccccccc-claude-agent-claude-opus-5-5/_"
+APP_SCOPE = TouchSet((TouchSetEntry("src/app.py"),))
 RATCHET_TEST = "apps/sandbox-executor/tests/test_complexity_gate.py"
 GUARDED_SOURCE = "apps/sandbox-executor/src/sandbox_executor/new_mod.py"
 RATCHETS_CONFIG = {
@@ -47,12 +48,10 @@ def _draft_context(host: Path, **overrides) -> FlowContext:
     )
 
 
-def _scope(*paths: str) -> TouchSet:
-    return TouchSet(tuple(TouchSetEntry(path) for path in paths))
-
-
-def _other_pr(diff: list[str]) -> FakeGh:
-    return FakeGh([{"number": 7, "headRefName": OTHER_HEAD, "baseRefName": "main"}], {7: diff})
+def _decide_for_scope(host: Path, diff: list[str], *paths: str) -> AdmissionDecision:
+    scope = TouchSet(tuple(TouchSetEntry(path) for path in paths))
+    gh = FakeGh([OTHER_PULL_REQUEST], {7: diff})
+    return decide_admission(_draft_context(host), gh, RecordingGitWithoutFetch(), own=scope)
 
 
 def _host_with_other_flow_head(flow_repos: tuple[Path, Path], base_paths: tuple[str, ...] = ()) -> Path:
@@ -86,12 +85,7 @@ def _repository_state(host: Path) -> tuple[str, str, str, list[str]]:
 
 def test_a_scope_sharing_a_file_with_an_open_pull_request_is_refused_and_names_the_blocker(flow_repos):
     host = _host_with_other_flow_head(flow_repos)
-    decision = decide_admission(
-        _draft_context(host),
-        _other_pr(["src/app.py", "lib/x.py"]),
-        RecordingGitWithoutFetch(),
-        own=_scope("src/app.py", "src/brand_new.py"),
-    )
+    decision = _decide_for_scope(host, ["src/app.py", "lib/x.py"], "src/app.py", "src/brand_new.py")
     assert not decision.admitted and not decision.overridden
     assert [(conflict.label, conflict.files) for conflict in decision.conflicts] == [
         (f"pull request #7 (branch {OTHER_HEAD})", ("src/app.py",))
@@ -105,35 +99,28 @@ def test_a_scope_sharing_a_file_with_an_open_pull_request_is_refused_and_names_t
 
 def test_a_scope_sharing_only_markdown_with_an_open_pull_request_is_admitted_as_deferred(flow_repos):
     host = _host_with_other_flow_head(flow_repos)
-    decision = decide_admission(
-        _draft_context(host),
-        _other_pr(["docs/new_guide.md"]),
-        RecordingGitWithoutFetch(),
-        own=_scope("docs/new_guide.md"),
-    )
+    decision = _decide_for_scope(host, ["docs/new_guide.md"], "docs/new_guide.md")
     assert decision.admitted and not decision.overridden
     assert [(c.files, c.overlap_class) for c in decision.deferred_overlaps] == [(("docs/new_guide.md",), "low-risk")]
 
 
 def test_a_scope_disjoint_from_the_open_pull_request_is_admitted(flow_repos):
     host = _host_with_other_flow_head(flow_repos)
-    decision = decide_admission(
-        _draft_context(host), _other_pr(["src/app.py"]), RecordingGitWithoutFetch(), own=_scope("src/brand_new.py")
-    )
+    decision = _decide_for_scope(host, ["src/app.py"], "src/brand_new.py")
     assert decision == AdmissionDecision(admitted=True)
 
 
 def test_a_whole_tree_ratchet_path_in_scope_is_refused_only_while_another_flow_is_in_flight(flow_repos):
     host = _host_with_other_flow_head(flow_repos, base_paths=(RATCHET_TEST,))
     _publish_ratchets_config(host)
-    refused = decide_admission(
-        _draft_context(host), _other_pr([GUARDED_SOURCE]), RecordingGitWithoutFetch(), own=_scope(RATCHET_TEST)
-    )
+    refused = _decide_for_scope(host, [GUARDED_SOURCE], RATCHET_TEST)
     assert not refused.admitted
     assert RATCHET_TEST in refused.conflicts[0].files and GUARDED_SOURCE in refused.conflicts[0].files
     assert format_refusal(refused).startswith("Stage 3 refused: blocked by")
     assert format_refusal(refused).endswith(" is strict.")
-    alone = decide_admission(_draft_context(host), FakeGh([], {}), RecordingGitWithoutFetch(), own=_scope(RATCHET_TEST))
+    alone = decide_admission(
+        _draft_context(host), FakeGh([], {}), RecordingGitWithoutFetch(), own=TouchSet((TouchSetEntry(RATCHET_TEST),))
+    )
     assert alone == AdmissionDecision(admitted=True)
 
 
@@ -144,14 +131,14 @@ def test_a_given_scope_means_the_plan_branch_is_never_read(flow_repos, monkeypat
 
     def recording_plan_read(repo_dir: str, plan_branch: str) -> TouchSet | None:
         plan_reads.append((repo_dir, plan_branch))
-        return _scope("docs/guide.md")
+        return TouchSet((TouchSetEntry("docs/guide.md"),))
 
     monkeypatch.setattr("sandbox_executor.flow.admission_decision.read_plan_touch_set", recording_plan_read)
     decision = decide_admission(
         _draft_context(host, plan_branch=OWN_PLAN),
-        _other_pr(["src/app.py"]),
+        FakeGh([OTHER_PULL_REQUEST], {7: ["src/app.py"]}),
         RecordingGitWithoutFetch(),
-        own=_scope("src/app.py"),
+        own=APP_SCOPE,
     )
     assert plan_reads == []
     assert not decision.admitted
@@ -161,7 +148,7 @@ def test_a_given_scope_means_the_plan_branch_is_never_read(flow_repos, monkeypat
 def test_without_a_given_scope_a_plan_that_records_no_touch_set_is_still_refused(flow_repos):
     host = _host_with_other_flow_head(flow_repos)
     make_plan_branch(host, OWN_PLAN, None)
-    gh = _other_pr(["src/app.py"])
+    gh = FakeGh([OTHER_PULL_REQUEST], {7: ["src/app.py"]})
     decision = decide_admission(_draft_context(host, plan_branch=OWN_PLAN), gh, RecordingGitWithoutFetch())
     assert not decision.admitted and "records no touch set" in str(decision.reason)
     assert gh.calls == []
@@ -169,7 +156,7 @@ def test_without_a_given_scope_a_plan_that_records_no_touch_set_is_still_refused
 
 def test_without_a_given_scope_and_without_a_plan_branch_the_refusal_names_the_active_plan(flow_repos):
     host = _host_with_other_flow_head(flow_repos)
-    gh = _other_pr(["src/app.py"])
+    gh = FakeGh([OTHER_PULL_REQUEST], {7: ["src/app.py"]})
     decision = decide_admission(_draft_context(host), gh, RecordingGitWithoutFetch())
     assert not decision.admitted and "the active plan" in str(decision.reason)
     assert gh.calls == []
@@ -180,8 +167,13 @@ def test_the_decision_fetches_once_and_writes_nothing(flow_repos):
     git = RecordingGitWithoutFetch()
     context = _draft_context(host)
     before = _repository_state(host)
-    refused = decide_admission(context, _other_pr(["src/app.py"]), git, own=_scope("src/app.py"))
-    admitted = decide_admission(context, _other_pr(["src/app.py"]), git, own=_scope("src/brand_new.py"))
+    refused = decide_admission(context, FakeGh([OTHER_PULL_REQUEST], {7: ["src/app.py"]}), git, own=APP_SCOPE)
+    admitted = decide_admission(
+        context,
+        FakeGh([OTHER_PULL_REQUEST], {7: ["src/app.py"]}),
+        git,
+        own=TouchSet((TouchSetEntry("src/brand_new.py"),)),
+    )
     assert not refused.admitted and admitted.admitted
     assert _repository_state(host) == before
     assert [call for call in git.calls if call[:1] == ["fetch"]] == [["fetch", "--prune", "origin"]] * 2
@@ -191,8 +183,8 @@ def test_the_decision_fetches_once_and_writes_nothing(flow_repos):
 
 def test_a_failing_fetch_refuses_before_discovery(flow_repos):
     host = _host_with_other_flow_head(flow_repos)
-    gh = _other_pr(["src/app.py"])
+    gh = FakeGh([OTHER_PULL_REQUEST], {7: ["src/app.py"]})
     git = RecordingGitWithoutFetch(fetch_fails=True)
-    decision = decide_admission(_draft_context(host), gh, git, own=_scope("src/app.py"))
+    decision = decide_admission(_draft_context(host), gh, git, own=APP_SCOPE)
     assert not decision.admitted and "the remote could not be fetched" in str(decision.reason)
     assert gh.calls == [] and git.calls == [["fetch", "--prune", "origin"]]

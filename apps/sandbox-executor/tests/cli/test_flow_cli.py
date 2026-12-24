@@ -1,13 +1,16 @@
 from __future__ import annotations
 
+import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
 from sandbox_executor.cli import main
+from sandbox_executor.cli.commands._flow_targeted_options import add_targeted_test_options
 from sandbox_executor.flow import SKIP_PUSH_DISPATCH_ERROR, FlowContext, FlowStage, StageResult, StageStatus
 from sandbox_executor.review_convergence import DEFAULT_MAX_REVIEW_ITERATIONS
 
@@ -100,6 +103,96 @@ def test_flow_skip_calibrate_flag(monkeypatch: pytest.MonkeyPatch, tmp_path: Pat
     assert len(captured) == 1
     assert captured[0].skip_calibrate is True
     assert captured[0].auto_calibrate is False
+
+
+def _captured_flow_context(monkeypatch: pytest.MonkeyPatch, argv: list[str]) -> FlowContext:
+    captured: list[FlowContext] = []
+
+    def fake_pipeline(*, context: FlowContext, **_kwargs: object) -> dict[str, str]:
+        captured.append(context)
+        return {"status": "ok"}
+
+    monkeypatch.setattr("sandbox_executor.cli.run_flow_pipeline", fake_pipeline)
+    monkeypatch.setattr(sys, "argv", ["holon", "flow", *argv])
+    with pytest.raises(SystemExit) as exc_info:
+        main()
+    assert exc_info.value.code == 0
+    assert len(captured) == 1
+    return captured[0]
+
+
+@pytest.mark.parametrize(
+    ("flags", "expected"),
+    [
+        ([], (False, False)),
+        (["--targeted-execute-tests"], (True, False)),
+        (["--targeted-review-tests"], (False, True)),
+        (["--targeted-execute-tests", "--targeted-review-tests"], (True, True)),
+    ],
+)
+def test_flow_targeted_test_flags_are_independent_and_default_off(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, flags: list[str], expected: tuple[bool, bool]
+) -> None:
+    intent_file = _write_json(tmp_path / "intent.json", {"slug": "test-targeted"})
+
+    context = _captured_flow_context(monkeypatch, [intent_file, *flags])
+
+    assert (context.targeted_execute_tests, context.targeted_review_tests) == expected
+    assert context.targeted_tests_for(FlowStage.EXECUTE) is expected[0]
+    assert context.targeted_tests_for("review") is expected[1]
+    assert context.targeted_tests_for(FlowStage.CALIBRATE) is False
+
+
+def test_targeted_test_switches_round_trip_through_the_checkpoint() -> None:
+    context = FlowContext(token_reduce=False, targeted_execute_tests=True, targeted_review_tests=True)
+
+    stored = context.to_dict()
+    restored = FlowContext.from_dict(stored)
+
+    assert (stored["targeted_execute_tests"], stored["targeted_review_tests"]) == (True, True)
+    assert (restored.targeted_execute_tests, restored.targeted_review_tests) == (True, True)
+
+
+def test_checkpoint_without_the_targeted_test_switches_loads_with_both_off() -> None:
+    stored = FlowContext(token_reduce=False).to_dict()
+    del stored["targeted_execute_tests"], stored["targeted_review_tests"]
+
+    restored = FlowContext.from_dict(stored)
+    not_boolean = FlowContext.from_dict({**stored, "targeted_execute_tests": "yes", "targeted_review_tests": 1})
+
+    assert (restored.targeted_execute_tests, restored.targeted_review_tests) == (False, False)
+    assert (not_boolean.targeted_execute_tests, not_boolean.targeted_review_tests) == (False, False)
+
+
+def test_resume_applies_the_given_targeted_switch_and_drops_the_stored_one(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    subprocess.run(["git", "init", "-q", "-b", "feature-x", str(tmp_path)], check=True, capture_output=True)
+    stored = FlowContext(target_worktree=str(tmp_path), intent_data={"slug": "test-resume"}, targeted_review_tests=True)
+    checkpoint_file = _write_json(
+        tmp_path / "checkpoint.json", {"context": stored.to_dict(), "current_stage": "execute"}
+    )
+
+    context = _captured_flow_context(monkeypatch, ["--checkpoint", checkpoint_file, "--targeted-execute-tests"])
+
+    assert (context.targeted_execute_tests, context.targeted_review_tests) == (True, False)
+    assert any(
+        "Resume dropped the stored targeted_review_tests" in line and "--targeted-review-tests" in line
+        for line in context.logs
+    )
+
+
+def test_readme_flow_section_documents_exactly_the_registered_targeted_switches() -> None:
+    parser = argparse.ArgumentParser()
+    add_targeted_test_options(parser, "")
+    registered = {option for action in parser._actions for option in action.option_strings if "targeted" in option}
+    readme = (Path(__file__).resolve().parents[2] / "README.md").read_text(encoding="utf-8")
+    flow_section = " ".join(readme.split("### `holon flow`\n", 1)[1].split("\n### ", 1)[0].split())
+
+    assert registered == {"--targeted-execute-tests", "--targeted-review-tests"}
+    assert set(re.findall(r"--targeted-[a-z-]+", flow_section)) == registered
+    assert "Merge-request CI stays the full-suite gate" in flow_section
+    assert "never a pass and never falls back to the full suite" in flow_section
 
 
 def test_flow_max_review_iterations_flag(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -541,10 +634,6 @@ def test_review_loop_cli_json_output(monkeypatch: pytest.MonkeyPatch, capsys: py
     assert parsed["consensus"]["approved"] is True
 
 
-def _urlparse_port_cast_error(head: str) -> ValueError:
-    return ValueError(f"Port could not be cast to integer value as '{head}'")
-
-
 @pytest.mark.parametrize("delim", ["/", "?", "#"])
 def test_review_loop_handler_masks_a_quoted_password_head(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], delim: str
@@ -554,7 +643,7 @@ def test_review_loop_handler_masks_a_quoted_password_head(
     monkeypatch.setattr(sys, "argv", ["holon", "review-loop", "1"])
 
     def fail_coherence(*_args: object, **_kwargs: object) -> bool:
-        raise _urlparse_port_cast_error(head)
+        raise ValueError(f"Port could not be cast to integer value as '{head}'")
 
     monkeypatch.setattr("sandbox_executor.cli.detect_holon_coherence", fail_coherence)
     with pytest.raises(SystemExit) as exit_info:
@@ -578,7 +667,7 @@ def test_flow_handler_masks_a_quoted_password_head(
     monkeypatch.setattr(sys, "argv", ["holon", "flow", "--checkpoint", str(checkpoint)])
 
     def fail_load_checkpoint(*_args: object, **_kwargs: object) -> object:
-        raise _urlparse_port_cast_error(head)
+        raise ValueError(f"Port could not be cast to integer value as '{head}'")
 
     monkeypatch.setattr("sandbox_executor.cli.load_checkpoint", fail_load_checkpoint)
     with pytest.raises(SystemExit) as exit_info:

@@ -9,6 +9,8 @@ from collections.abc import Callable, Mapping
 from datetime import datetime
 from typing import Any
 
+from sandbox_executor.github_rate_limit_wait import GitHubRateLimitWait
+
 logger = logging.getLogger(__name__)
 
 TIMING_GATE_STEP_PREFIX = "CI Timing Gate"
@@ -58,7 +60,7 @@ def gh_detail_lookup(
         if run_id is None:
             return None
         try:
-            proc = run(
+            proc = GitHubRateLimitWait(run)(
                 ["gh", "run", "view", run_id, "--json", "jobs"],
                 cwd=repo_dir,
                 capture_output=True,
@@ -91,4 +93,4 @@ def describe_failure(detail: Mapping[str, Any]) -> str:
 
 
 def short_sha(sha: str | None) -> str:
-    return str(sha or "")[:SHORT_SHA_CHARS] or "unknown"
+    return (sha or "")[:SHORT_SHA_CHARS] or "unknown"

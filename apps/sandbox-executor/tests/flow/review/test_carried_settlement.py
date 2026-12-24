@@ -43,6 +43,10 @@ MISSING_OUTCOME = "without a resolver outcome (applied with a commit or rejected
 SETTLED = "carried finding(s) answered applied without a new diff"
 OTHER_FINDING = FindingRow("R1-F2", "important", "src/other.py", 3, (2,), "unchecked input", "Check it.")
 REUSED_ID_FINDING = dataclasses.replace(OTHER_FINDING, id=CODE_FINDING.id)
+CODE_APPLIED, CI_APPLIED, OTHER_APPLIED, REUSED_ID_APPLIED = (
+    FindingDisposition(row.id, row.severity, row.path, row.line, row.summary, disposition="applied")
+    for row in (CODE_FINDING, CI_FINDING, OTHER_FINDING, REUSED_ID_FINDING)
+)
 
 
 def _awaited(*rows: FindingRow) -> list[str]:
@@ -102,13 +106,14 @@ def _settled_lines(ctx: FlowContext) -> list[str]:
     return [line for line in ctx.logs if SETTLED in line]
 
 
-def _names_missing_outcome(blockers: Sequence[str], finding_id: str) -> bool:
-    return any(MISSING_OUTCOME in b and finding_id in b.split(MISSING_OUTCOME)[1].split(", ") for b in blockers)
+def _assert_outcome_missing(blockers: Sequence[str], finding_id: str) -> None:
+    listed = [blocker.split(MISSING_OUTCOME)[1].split(", ") for blocker in blockers if MISSING_OUTCOME in blocker]
+    assert any(finding_id in finding_ids for finding_ids in listed)
 
 
 def _assert_still_blocked(res: dict[str, Any], ctx: FlowContext) -> None:
     assert res["consensus"]["approved"] is False
-    assert _names_missing_outcome(res["consensus_blockers"], CODE_FINDING.id)
+    _assert_outcome_missing(res["consensus_blockers"], CODE_FINDING.id)
     assert _settled_lines(ctx) == []
 
 
@@ -208,16 +213,10 @@ def test_in_loop_finding_reusing_an_awaited_id_stays_blocked_when_answered_witho
     res = _run_with_seams(ctx, monkeypatch, head_sha=HEAD_B, ci_statuses=[RED_CI, GREEN_CI])
 
     assert res["consensus"]["approved"] is False
-    assert _names_missing_outcome(res["consensus_blockers"], REUSED_ID_FINDING.id)
+    _assert_outcome_missing(res["consensus_blockers"], REUSED_ID_FINDING.id)
     (settled_line,) = _settled_lines(ctx)
     assert f"Settled 2 {SETTLED} on {HEAD_B[:8]}" in settled_line
     assert AWAITING_KEY not in ctx.review_state
-
-
-def _applied(row: FindingRow, commit_sha: str | None = None) -> FindingDisposition:
-    return FindingDisposition(
-        row.id, row.severity, row.path, row.line, row.summary, disposition="applied", commit_sha=commit_sha
-    )
 
 
 def _settleable_state(ctx: FlowContext, pending: Sequence[FindingDisposition]) -> _ReviewLoopState:
@@ -234,41 +233,41 @@ def _settleable_state(ctx: FlowContext, pending: Sequence[FindingDisposition]) -
 
 def test_in_loop_check_does_not_settle_while_the_iteration_has_a_ci_finding(tmp_path: Path):
     ctx = _make_context(tmp_path, intent_data={"slug": "settle-ci-finding"})
-    state = _settleable_state(ctx, [_applied(CODE_FINDING)])
+    state = _settleable_state(ctx, [CODE_APPLIED])
 
     cleared = carried_findings._clear_stale_ci_in_loop(ctx, state, True)
 
     assert cleared is False
-    assert state.pending_dispositions == (_applied(CODE_FINDING),)
+    assert state.pending_dispositions == (CODE_APPLIED,)
     assert ctx.review_state[AWAITING_KEY] == _awaited(CODE_FINDING)
     blockers = verdict._finding_outcome_blockers(state.reviewers, state.iter_findings, state.pending_dispositions)
-    assert _names_missing_outcome(blockers, CODE_FINDING.id)
+    _assert_outcome_missing(blockers, CODE_FINDING.id)
     assert _settled_lines(ctx) == []
 
 
 def test_in_loop_check_settles_when_the_iteration_has_no_ci_finding(tmp_path: Path):
     ctx = _make_context(tmp_path, intent_data={"slug": "settle-in-loop"})
-    state = _settleable_state(ctx, [_applied(CODE_FINDING)])
+    state = _settleable_state(ctx, [CODE_APPLIED])
 
     settled = carried_findings._clear_stale_ci_in_loop(ctx, state, False)
 
     assert settled is True
-    assert state.pending_dispositions == (_applied(CODE_FINDING, HEAD_B),)
+    assert state.pending_dispositions == (dataclasses.replace(CODE_APPLIED, commit_sha=HEAD_B),)
     assert verdict._finding_outcome_blockers(state.reviewers, state.iter_findings, state.pending_dispositions) == []
 
 
 def test_await_green_ci_stores_only_applied_answers_without_a_commit(tmp_path: Path):
     ctx = _make_context(tmp_path, intent_data={"slug": "await"})
     rejected = FindingDisposition("R1-F3", "nit", "src/app.py", 4, "naming", rejection_reason="style only")
-    pending = [_applied(CODE_FINDING), _applied(OTHER_FINDING, HEAD_A), rejected, _applied(CI_FINDING)]
+    pending = [CODE_APPLIED, dataclasses.replace(OTHER_APPLIED, commit_sha=HEAD_A), rejected, CI_APPLIED]
 
-    carried_settlement.await_green_ci(ctx, [*pending, _applied(CODE_FINDING)])
+    carried_settlement.await_green_ci(ctx, [*pending, CODE_APPLIED])
 
     assert ctx.review_state[AWAITING_KEY] == _awaited(CODE_FINDING, CI_FINDING)
     assert type(ctx.review_state[AWAITING_KEY]) is list
 
 
-@pytest.mark.parametrize("pending", [[], [_applied(CODE_FINDING, HEAD_A)]])
+@pytest.mark.parametrize("pending", [[], [dataclasses.replace(CODE_APPLIED, commit_sha=HEAD_A)]])
 def test_await_green_ci_stores_nothing_without_an_uncommitted_applied_answer(
     tmp_path: Path, pending: list[FindingDisposition]
 ):
@@ -283,7 +282,7 @@ def test_await_green_ci_stores_nothing_without_an_uncommitted_applied_answer(
 def test_forget_awaiting_green_ci_removes_the_record_and_tolerates_its_absence(tmp_path: Path):
     ctx = _make_context(tmp_path, intent_data={"slug": "forget"})
     ctx.review_state["delta"] = {"last_reviewed_head": HEAD_A}
-    carried_settlement.await_green_ci(ctx, [_applied(CODE_FINDING)])
+    carried_settlement.await_green_ci(ctx, [CODE_APPLIED])
 
     carried_settlement.forget_awaiting_green_ci(ctx)
     carried_settlement.forget_awaiting_green_ci(ctx)
@@ -293,7 +292,7 @@ def test_forget_awaiting_green_ci_removes_the_record_and_tolerates_its_absence(t
 
 def test_awaiting_record_round_trips_through_the_flow_context_dict(tmp_path: Path):
     ctx = _make_context(tmp_path, intent_data={"slug": "round-trip"})
-    carried_settlement.await_green_ci(ctx, [_applied(CODE_FINDING), _applied(CI_FINDING)])
+    carried_settlement.await_green_ci(ctx, [CODE_APPLIED, CI_APPLIED])
 
     restored = FlowContext.from_dict(json.loads(json.dumps(ctx.to_dict())))
 
@@ -312,10 +311,6 @@ def _leave_ci_unmeasured(_ctx: FlowContext, state: _ReviewLoopState) -> None:
     state.last_ci_status = local_tests_ci_status()
 
 
-def _raise_a_consensus_blocker(_ctx: FlowContext, state: _ReviewLoopState) -> None:
-    state.blockers.append("reviewer 1 security role CHANGES")
-
-
 def _return_two_verdicts(_ctx: FlowContext, state: _ReviewLoopState) -> None:
     state.reviewers = state.reviewers[:2]
 
@@ -328,10 +323,6 @@ def _let_one_approval_raise_a_finding(_ctx: FlowContext, state: _ReviewLoopState
     state.reviewers = _two_clean_approvals_and(_reviewer(3, ReviewerVerdict.APPROVED, "nit"))
 
 
-def _drop_the_record(ctx: FlowContext, _state: _ReviewLoopState) -> None:
-    carried_settlement.forget_awaiting_green_ci(ctx)
-
-
 def _store_a_malformed_record(ctx: FlowContext, _state: _ReviewLoopState) -> None:
     ctx.review_state[AWAITING_KEY] = _awaited(CODE_FINDING)[0]
 
@@ -339,12 +330,18 @@ def _store_a_malformed_record(ctx: FlowContext, _state: _ReviewLoopState) -> Non
 @pytest.mark.parametrize(
     "break_one_condition",
     [
-        _drop_the_record,
+        pytest.param(
+            lambda ctx, _state: carried_settlement.forget_awaiting_green_ci(ctx),
+            id="drop_the_record",
+        ),
         _store_a_malformed_record,
         _lose_the_reviewed_head,
         _turn_ci_red,
         _leave_ci_unmeasured,
-        _raise_a_consensus_blocker,
+        pytest.param(
+            lambda _ctx, state: state.blockers.append("reviewer 1 security role CHANGES"),
+            id="raise_a_consensus_blocker",
+        ),
         _return_two_verdicts,
         _let_one_reviewer_request_changes,
         _let_one_approval_raise_a_finding,
@@ -354,32 +351,32 @@ def test_settle_on_green_ci_changes_nothing_unless_every_condition_holds(
     tmp_path: Path, break_one_condition: Callable[[FlowContext, _ReviewLoopState], None]
 ):
     ctx = _make_context(tmp_path, intent_data={"slug": "settle-guard"})
-    state = _settleable_state(ctx, [_applied(CODE_FINDING)])
+    state = _settleable_state(ctx, [CODE_APPLIED])
     break_one_condition(ctx, state)
     review_state_before = json.loads(json.dumps(ctx.review_state))
 
     settled = carried_settlement.settle_on_green_ci(ctx, state)
 
     assert settled is False
-    assert state.pending_dispositions == (_applied(CODE_FINDING),)
+    assert state.pending_dispositions == (CODE_APPLIED,)
     assert ctx.review_state == review_state_before
     assert _settled_lines(ctx) == []
 
 
 def test_settle_on_green_ci_stamps_only_the_awaited_applied_answers(tmp_path: Path):
     ctx = _make_context(tmp_path, intent_data={"slug": "settle"})
-    awaited = [_applied(CODE_FINDING), _applied(CI_FINDING, HEAD_A)]
+    awaited = [CODE_APPLIED, dataclasses.replace(CI_APPLIED, commit_sha=HEAD_A)]
     state = _settleable_state(ctx, awaited)
     ctx.review_state[AWAITING_KEY] = _awaited(CODE_FINDING, CI_FINDING)
-    state.pending_dispositions = (*awaited, _applied(OTHER_FINDING))
+    state.pending_dispositions = (*awaited, OTHER_APPLIED)
 
     settled = carried_settlement.settle_on_green_ci(ctx, state)
 
     assert settled is True
     assert state.pending_dispositions == (
-        _applied(CODE_FINDING, HEAD_B),
-        _applied(CI_FINDING, HEAD_A),
-        _applied(OTHER_FINDING),
+        dataclasses.replace(CODE_APPLIED, commit_sha=HEAD_B),
+        dataclasses.replace(CI_APPLIED, commit_sha=HEAD_A),
+        OTHER_APPLIED,
     )
     assert AWAITING_KEY not in ctx.review_state
     (settled_line,) = _settled_lines(ctx)
@@ -390,41 +387,44 @@ def test_settle_on_green_ci_stamps_only_the_awaited_applied_answers(tmp_path: Pa
 
 def test_settle_on_green_ci_leaves_an_in_loop_answer_that_reuses_an_awaited_id(tmp_path: Path):
     ctx = _make_context(tmp_path, intent_data={"slug": "settle-reused-id"})
-    state = _settleable_state(ctx, [_applied(CODE_FINDING)])
+    state = _settleable_state(ctx, [CODE_APPLIED])
     state.iter_findings = [CODE_FINDING, REUSED_ID_FINDING]
-    state.pending_dispositions = (_applied(CODE_FINDING), _applied(REUSED_ID_FINDING))
+    state.pending_dispositions = (CODE_APPLIED, REUSED_ID_APPLIED)
 
     settled = carried_settlement.settle_on_green_ci(ctx, state)
 
     assert settled is True
-    assert state.pending_dispositions == (_applied(CODE_FINDING, HEAD_B), _applied(REUSED_ID_FINDING))
+    assert state.pending_dispositions == (dataclasses.replace(CODE_APPLIED, commit_sha=HEAD_B), REUSED_ID_APPLIED)
     assert f"Settled 1 {SETTLED}" in _settled_lines(ctx)[0]
     blockers = verdict._finding_outcome_blockers(state.reviewers, state.iter_findings, state.pending_dispositions)
-    assert _names_missing_outcome(blockers, REUSED_ID_FINDING.id)
+    _assert_outcome_missing(blockers, REUSED_ID_FINDING.id)
 
 
 def test_settle_on_green_ci_counts_a_finding_answered_twice_once(tmp_path: Path):
     ctx = _make_context(tmp_path, intent_data={"slug": "settle-count"})
-    state = _settleable_state(ctx, [_applied(CODE_FINDING)])
-    raised_again = dataclasses.replace(CODE_FINDING, id="R2-F1")
-    state.pending_dispositions = (_applied(CODE_FINDING), _applied(raised_again))
+    state = _settleable_state(ctx, [CODE_APPLIED])
+    raised_again = dataclasses.replace(CODE_APPLIED, id="R2-F1")
+    state.pending_dispositions = (CODE_APPLIED, raised_again)
 
     settled = carried_settlement.settle_on_green_ci(ctx, state)
 
     assert settled is True
-    assert state.pending_dispositions == (_applied(CODE_FINDING, HEAD_B), _applied(raised_again, HEAD_B))
+    assert state.pending_dispositions == (
+        dataclasses.replace(CODE_APPLIED, commit_sha=HEAD_B),
+        dataclasses.replace(raised_again, commit_sha=HEAD_B),
+    )
     assert f"Settled 1 {SETTLED}" in _settled_lines(ctx)[0]
 
 
 def test_settle_on_green_ci_drops_a_record_without_a_matching_pending_answer(tmp_path: Path):
     ctx = _make_context(tmp_path, intent_data={"slug": "settle-stale"})
-    state = _settleable_state(ctx, [_applied(CODE_FINDING)])
-    state.pending_dispositions = (_applied(OTHER_FINDING),)
+    state = _settleable_state(ctx, [CODE_APPLIED])
+    state.pending_dispositions = (OTHER_APPLIED,)
 
     settled = carried_settlement.settle_on_green_ci(ctx, state)
 
     assert settled is False
-    assert state.pending_dispositions == (_applied(OTHER_FINDING),)
+    assert state.pending_dispositions == (OTHER_APPLIED,)
     assert AWAITING_KEY not in ctx.review_state
     assert ctx.logs == []
 

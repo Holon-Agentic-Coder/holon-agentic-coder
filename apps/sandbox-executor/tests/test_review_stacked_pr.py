@@ -7,10 +7,11 @@ from typing import Any
 
 import pytest
 from sandbox_executor.flow import FlowContext, check_pr_mergeability, probe_ci_checks, run_review_loop
-from sandbox_executor.ledger import read_merged_rows
 from sandbox_executor.review_target import DiffVerdict
 
+from tests.process_helpers import checked_git
 from tests.review_fakes import FakeEnsemble, install_fake_reviewers
+from tests.review_loop_stubs import ledger_rows
 
 PARENT_BRANCH = "I-1700000000-parent/_"
 CHILD_EXECUTION_BRANCH = "I-1700000001-child/P-1700000002-a-b/E-1700000003-a-b/_"
@@ -76,10 +77,6 @@ def _stacked_context(tmp_path: Path) -> FlowContext:
     return ctx
 
 
-def _ledger_rows(tmp_path: Path) -> list[dict[str, Any]]:
-    return read_merged_rows(str(tmp_path / "holon-knowledge" / "ledger" / "executions.jsonl"))
-
-
 def _with_gh_present(monkeypatch: pytest.MonkeyPatch, fake_gh: FakeGh) -> None:
     real_which = shutil.which
     monkeypatch.setattr(shutil, "which", lambda name, *a, **k: "/usr/bin/gh" if name == "gh" else real_which(name))
@@ -127,29 +124,25 @@ def test_review_loop_awaits_reads_and_records_checks_of_a_pull_request_into_a_pa
     assert res["ci_checks"]["source"] == "github_cli"
     assert res["ci_checks"]["all_passed"] is True
     assert len([cmd for cmd in fake_gh.calls if cmd[1:3] == ["pr", "review"]]) == 1
-    summaries = [row for row in _ledger_rows(tmp_path) if row.get("entry_type") == "summary"]
+    summaries = ledger_rows(tmp_path, entry_type="summary")
     assert [row["ci_checks_summary"]["checks"] for row in summaries] == [[_PASS]]
-
-
-def _git(repo: Path, *args: str) -> None:
-    subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, text=True)
 
 
 def _commit(repo: Path, name: str, text: str) -> None:
     (repo / name).write_text(text, encoding="utf-8")
-    _git(repo, "add", name)
-    _git(repo, "commit", "-q", "-m", f"edit {name}")
+    checked_git(repo, "add", name)
+    checked_git(repo, "commit", "-q", "-m", f"edit {name}")
 
 
 @pytest.fixture
 def stacked_repo_without_main(tmp_path: Path) -> Path:
     repo = tmp_path / "repo"
     repo.mkdir()
-    _git(repo, "init", "-q", "-b", PARENT_BRANCH)
+    checked_git(repo, "init", "-q", "-b", PARENT_BRANCH)
     _commit(repo, "app.py", "value = 1\n")
-    _git(repo, "checkout", "-q", "-b", CHILD_EXECUTION_BRANCH)
+    checked_git(repo, "checkout", "-q", "-b", CHILD_EXECUTION_BRANCH)
     _commit(repo, "app.py", "value = 2\n")
-    _git(repo, "checkout", "-q", PARENT_BRANCH)
+    checked_git(repo, "checkout", "-q", PARENT_BRANCH)
     branches = subprocess.run(
         ["git", "branch", "--format=%(refname:short)"], cwd=repo, check=True, capture_output=True, text=True
     ).stdout.split()

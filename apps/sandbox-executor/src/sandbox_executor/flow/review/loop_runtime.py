@@ -18,6 +18,7 @@ from sandbox_executor.flow.review.ci_inspection import CiInspectionInputs
 from sandbox_executor.flow.review.local_tests import _ReviewTestGate
 from sandbox_executor.flow.review.loop_state import _ReviewLoopState
 from sandbox_executor.flow.review.resolver import DispositionRecorder
+from sandbox_executor.flow.review.targeted_local_tests import _iteration_test_run
 from sandbox_executor.ledger.order import utc_now_z
 from sandbox_executor.review_convergence import convergence_signal
 from sandbox_executor.review_ensemble import ConsensusVerdict, ReviewerResult
@@ -123,6 +124,7 @@ def _build_iteration_action_record(
         "review_iteration": state.iteration,
         "review_finding_ids": state.finding_ids if state.finding_ids else None,
         "review_convergence": _iteration_convergence(state),
+        **_iteration_test_run(state.last_ci_status),
         "labels": ["review", "review-loop", f"iteration-{state.iteration}"],
         "error_context": (
             records._bounded_error_context(findings_context) if (state.finding_ids or state.infra_error) else None
@@ -138,7 +140,7 @@ def _build_ci_seams(
 ) -> CiInspectionInputs:
     repo_dir, review_target, proxy_env, github, test_gate = rt_args
     ci_reg_timeout, ci_poll_interval, ci_wait_budget, clock, sleep = timing
-    wait_budget = resolve_review_ci_wait_seconds(os.environ) if ci_wait_budget is None else ci_wait_budget
+    wait_budget = resolve_review_ci_wait_seconds(os.environ, ci_wait_budget)
     probe_ci = functools.partial(probe_ci_checks, repo_dir, review_target, proxy_env=proxy_env, github=github)
     # why: without a gh binary the timing lookup could only fail, so the wait skips it and starts no process
     check_timing = _gh_timing_lookup(repo_dir, proxy_env) if shutil.which("gh") else None

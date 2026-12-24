@@ -103,10 +103,6 @@ def _moved_warning_line(finding: Finding) -> str:
     )
 
 
-def _names_referencing_file(statements: list[str], finding: Finding) -> bool:
-    return any(_names_path(statement, finding.path) for statement in statements)
-
-
 def _moved_pipeline(
     moved: list[Finding], tree: PrototypeTree, statements: list[str], scope_paths: set[str]
 ) -> tuple[list[str], list[str], list[Finding]]:
@@ -119,7 +115,7 @@ def _moved_pipeline(
             continue
         if finding.name not in reexports.get(finding.changed_path, frozenset()):
             refused.append(_moved_refusal_line(finding))
-        elif _names_referencing_file(statements, finding):
+        elif any(_names_path(statement, finding.path) for statement in statements):
             warnings.append(_moved_warning_line(finding))
         else:
             unwaived.append(finding)

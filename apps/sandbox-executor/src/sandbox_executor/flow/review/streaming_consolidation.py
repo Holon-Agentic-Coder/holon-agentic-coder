@@ -39,10 +39,6 @@ class _ConsolidationRequest:
     message: str
 
 
-def _resolve_commit(cwd: str, ref: str) -> str:
-    return run_git(["rev-parse", "--verify", f"{ref}^{{commit}}"], cwd=cwd).stdout.strip()
-
-
 def _is_commit(repo_dir: str, sha: str) -> bool:
     if not repo_dir or not sha or not os.path.exists(os.path.join(repo_dir, ".git")):
         return False
@@ -54,7 +50,8 @@ def _create_worktree(repo_dir: str, base_sha: str, root: str, issue_key: str) ->
         raise ValueError(f"base '{base_sha}' is not a commit of '{repo_dir}'")
     slug = "".join(ch if ch.isalnum() else "-" for ch in issue_key).strip("-")[:40] or "issue"
     path = tempfile.mkdtemp(prefix=f"wt-{slug}-", dir=root)
-    run_git(["worktree", "add", "--detach", path, _resolve_commit(repo_dir, base_sha)], cwd=repo_dir)
+    base_commit = run_git(["rev-parse", "--verify", f"{base_sha}^{{commit}}"], cwd=repo_dir).stdout.strip()
+    run_git(["worktree", "add", "--detach", path, base_commit], cwd=repo_dir)
     return path
 
 
@@ -73,7 +70,8 @@ def _apply_patch(worktree: str, patch_text: str, snapshot: str) -> str:
         with os.fdopen(handle, "w", encoding="utf-8") as stream:
             stream.write(patch_text)
         # why: a failed --3way apply leaves conflict markers staged in the worktree, so the pre-patch snapshot is
-        # why: restored and the failure raised; _consolidate then refuses to commit that dirtied worktree at all.
+        # why: restored and the failure raised; _consolidate_with_verification then refuses to commit that dirtied
+        # why: worktree at all.
         if run_git(["apply", "--3way", patch_file], cwd=worktree, check=False).returncode != 0:
             run_git(["read-tree", "--reset", "-u", snapshot], cwd=worktree, check=False)
             run_git(["clean", "-fd"], cwd=worktree, check=False)
@@ -118,7 +116,7 @@ def _consolidate_with_verification(
     repo_dir, branch, base_sha = request.repo_dir, request.branch, request.base_sha
     if not _is_commit(repo_dir, base_sha):
         return base_sha, (), f"base '{base_sha}' is not a commit of '{repo_dir}'"
-    expected = _resolve_commit(repo_dir, base_sha)
+    expected = run_git(["rev-parse", "--verify", f"{base_sha}^{{commit}}"], cwd=repo_dir).stdout.strip()
     root, worktree = tempfile.mkdtemp(prefix="holon-stream-merge-"), ""
     applied: list[str] = []
     try:
@@ -132,7 +130,7 @@ def _consolidate_with_verification(
         if not run_git(["status", "--porcelain"], cwd=worktree).stdout.strip():
             return expected, tuple(applied), None
         run_git(["commit", "-m", request.message], cwd=worktree, env=_review_git_env(os.environ))
-        new_sha = _resolve_commit(worktree, "HEAD")
+        new_sha = run_git(["rev-parse", "--verify", "HEAD^{commit}"], cwd=worktree).stdout.strip()
         failure = _verification_failure(verify, worktree) if verify is not None else None
         if failure is not None:
             return expected, (), failure
@@ -144,9 +142,3 @@ def _consolidate_with_verification(
         if worktree:
             _remove_worktree(repo_dir, worktree)
         shutil.rmtree(root, ignore_errors=True)
-
-
-def _consolidate(
-    repo_dir: str, branch: str, base_sha: str, patches: list[tuple[str, str]], message: str
-) -> tuple[str, tuple[str, ...], str | None]:
-    return _consolidate_with_verification(_ConsolidationRequest(repo_dir, branch, base_sha, patches, message), None)

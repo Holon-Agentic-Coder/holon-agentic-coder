@@ -18,6 +18,7 @@ from sandbox_executor.ledger import read_merged_rows_at_ref
 from sandbox_executor.turns import TurnResult
 
 from tests.git_global_isolation import isolate_git_global_config
+from tests.process_helpers import checked_git
 
 PLAN = "I-456/P-123/_"
 
@@ -60,10 +61,6 @@ def _normalise(text: str, tmp_root: str) -> str:
     text = _TIMESTAMP_RE.sub("<timestamp>", text)
     text = _PROMPT_FILE_RE.sub(r"exec_\1-<seq>", text)
     return _STAGE_MINUTES_RE.sub("(<n> min /", text)
-
-
-def _git(cwd: str, *args: str) -> str:
-    return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True).stdout
 
 
 class _NotesFormatterFake:
@@ -119,12 +116,12 @@ class _Run:
             os.makedirs(os.path.dirname(os.path.join(seed, rel)), exist_ok=True)
             with open(os.path.join(seed, rel), "w") as f:
                 f.write(content)
-        _git(seed, "add", "-A")
-        _git(seed, "commit", "-q", "-m", "plan")
-        _git(seed, "push", "-q", bare, f"HEAD:refs/heads/{PLAN}")
-        self.plan_tip = _git(seed, "rev-parse", "HEAD").strip()
+        checked_git(seed, "add", "-A")
+        checked_git(seed, "commit", "-q", "-m", "plan")
+        checked_git(seed, "push", "-q", bare, f"HEAD:refs/heads/{PLAN}")
+        self.plan_tip = checked_git(seed, "rev-parse", "HEAD")
         self.workspace = os.path.join(self.root, "workspace")
-        _git(self.root, "clone", "-q", "--branch", PLAN, bare, self.workspace)
+        checked_git(self.root, "clone", "-q", "--branch", PLAN, bare, self.workspace)
         self.notes_formatter = _NotesFormatterFake()
 
     def main(
@@ -168,7 +165,9 @@ class _Run:
         )
 
     def exec_branch(self) -> str:
-        out = _git(self.workspace, "for-each-ref", "--format=%(refname:short)", "refs/heads/I-456/P-123/")
+        out = checked_git(
+            self.workspace, "for-each-ref", "--format=%(refname:short)", "refs/heads/I-456/P-123/", strip=False
+        )
         [branch] = [b for b in out.split() if "/E-" in b]
         return branch
 
@@ -177,7 +176,7 @@ class _Run:
         return [row for row in rows if row.get("entry_type") == "summary"][-1]
 
     def subjects(self) -> list[str]:
-        log = _git(self.workspace, "log", "--format=%s", f"{self.plan_tip}..{self.exec_branch()}")
+        log = checked_git(self.workspace, "log", "--format=%s", f"{self.plan_tip}..{self.exec_branch()}", strip=False)
         return [_normalise(line, self.root) for line in log.splitlines()]
 
 
@@ -185,6 +184,8 @@ def _normalised_row(row: dict, root: str) -> dict:
     out = {k: _normalise(v, root) if isinstance(v, str) else v for k, v in row.items()}
     if isinstance(out.get("elapsed_seconds"), float):
         out["elapsed_seconds"] = "<elapsed>"
+    if isinstance(out.get("self_check_seconds"), float):
+        out["self_check_seconds"] = "<self-check seconds>"
     return out
 
 
@@ -219,6 +220,7 @@ ROW_KEYS = [
     "elapsed_seconds",
     "budget_seconds",
 ]
+SUCCESS_ROW_KEYS = [*ROW_KEYS, "self_check_hits_found", "self_check_hits_remaining", "self_check_seconds"]
 
 
 def test_success_run_pins_the_row_messages_commit_and_exit(tmp_path: Path) -> None:
@@ -227,7 +229,7 @@ def test_success_run_pins_the_row_messages_commit_and_exit(tmp_path: Path) -> No
 
     assert code is None
     row = run.summary_row()
-    assert list(row) == ROW_KEYS
+    assert list(row) == SUCCESS_ROW_KEYS
     assert _normalised_row(row, run.root) == SUCCESS_ROW
     assert run.subjects() == ["execute: E-<id> completed for plan I-456/P-123/_"]
     assert out == SUCCESS_STDOUT
@@ -241,7 +243,7 @@ def test_budget_breach_salvages_partial_work_and_exits_1(tmp_path: Path) -> None
     assert code == 1
     row = run.summary_row()
     assert list(row) == [*ROW_KEYS, "partial_head"]
-    assert row["partial_head"] == _git(run.workspace, "rev-parse", f"{run.exec_branch()}~1").strip()
+    assert row["partial_head"] == checked_git(run.workspace, "rev-parse", f"{run.exec_branch()}~1")
     assert _normalised_row(row, run.root) == SALVAGE_ROW
     assert run.subjects() == [
         "execute: E-<id> failed for plan I-456/P-123/_",
@@ -303,7 +305,14 @@ _COMMON_ROW = {
     "budget_seconds": 2700.0,
 }
 
-SUCCESS_ROW = {**_COMMON_ROW, "status": "success", "summary": "Plan executed successfully"}
+SUCCESS_ROW = {
+    **_COMMON_ROW,
+    "status": "success",
+    "summary": "Plan executed successfully",
+    "self_check_hits_found": 0,
+    "self_check_hits_remaining": 0,
+    "self_check_seconds": "<self-check seconds>",
+}
 
 SALVAGE_ROW = {
     **_COMMON_ROW,
@@ -346,6 +355,8 @@ _RECORD_STDOUT = [
 
 SUCCESS_STDOUT = [
     *_BRANCH_START_STDOUT,
+    "Running: git diff --name-only --no-renames -z <sha> --",
+    "Running: git ls-files --others --exclude-standard -z",
     "Running: git diff --name-only --no-renames -z <sha> --",
     "Running: git ls-files --others --exclude-standard -z",
     "Running: git status --porcelain",

@@ -36,14 +36,10 @@ def _group_lines(label: str, groups: dict[str, dict[str, object]]) -> list[str]:
     ]
 
 
-def _summary_group(payload: dict[str, object], key: str) -> dict[str, dict[str, object]]:
-    return cast("dict[str, dict[str, object]]", payload[key])
-
-
 def _text_lines(payload: dict[str, object]) -> list[str]:
     lines: list[str] = []
     for label, key in (("slot", "per_slot"), ("agent/model", "per_agent_model"), ("card", "per_card")):
-        lines.extend(_group_lines(label, _summary_group(payload, key)))
+        lines.extend(_group_lines(label, cast("dict[str, dict[str, object]]", payload[key])))
     lines.append(f"orchestrator tokens: {payload['orchestrator_tokens']}")
     return lines
 

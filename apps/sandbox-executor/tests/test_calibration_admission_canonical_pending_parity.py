@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
@@ -15,6 +17,7 @@ from sandbox_executor.plan_ev_calibration import usable_calibration_residuals
 from sandbox_executor.touch_set import TouchSet
 
 from tests.flow.helpers import OTHER_HEAD
+from tests.process_helpers import write_json_lines
 from tests.test_ledger_sourced_rows import (
     EXECUTIONS,
     OWN_PLAN_BRANCH,
@@ -22,14 +25,11 @@ from tests.test_ledger_sourced_rows import (
     PLANS,
     FakeGitTree,
     Row,
-    ThreeSourceLedgers,
     action_row,
     build_three_source_ledgers,
     calibration_row,
     fragment_rel_path,
-    jsonl_text,
     plan_row,
-    write_jsonl,
 )
 
 SRC_DIR = Path(__file__).resolve().parents[1] / "src" / "sandbox_executor"
@@ -53,11 +53,6 @@ TRIPWIRED_READERS = (
 
 
 @pytest.fixture
-def ledgers(tmp_path: Path) -> ThreeSourceLedgers:
-    return build_three_source_ledgers(tmp_path)
-
-
-@pytest.fixture
 def in_flight_readers_raise(monkeypatch: pytest.MonkeyPatch) -> None:
     def tripwire(*args: Any, **kwargs: Any) -> None:
         raise AssertionError("calibration and admission must not read in-flight rows")
@@ -66,7 +61,8 @@ def in_flight_readers_raise(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(dotted_name, tripwire)
 
 
-def test_the_query_shows_the_head_only_rows_that_calibration_must_ignore(ledgers: ThreeSourceLedgers) -> None:
+def test_the_query_shows_the_head_only_rows_that_calibration_must_ignore(tmp_path: Path) -> None:
+    ledgers = build_three_source_ledgers(tmp_path)
     plans, executions = ledgers.in_flight(PLANS), ledgers.in_flight(EXECUTIONS)
     plan_rows = query_sourced_rows(ledgers.ledger_path(PLANS), plans.current_branch, plans.rows_by_branch)
     assert [(sourced.row["ledger_revision"], sourced.source, sourced.branch) for sourced in plan_rows][-1] == (
@@ -83,7 +79,8 @@ def test_the_query_shows_the_head_only_rows_that_calibration_must_ignore(ledgers
 
 
 @pytest.mark.usefixtures("in_flight_readers_raise")
-def test_calibration_ledger_reads_hold_no_head_only_row(ledgers: ThreeSourceLedgers) -> None:
+def test_calibration_ledger_reads_hold_no_head_only_row(tmp_path: Path) -> None:
+    ledgers = build_three_source_ledgers(tmp_path)
     path = ledgers.ledger_path()
     merged_rows, queried_rows = read_merged_rows(path), query_ledger(path)
     assert merged_rows == queried_rows
@@ -94,20 +91,22 @@ def test_calibration_ledger_reads_hold_no_head_only_row(ledgers: ThreeSourceLedg
     merged_plan_rows = read_merged_rows(plans_path)
     assert [row["ledger_revision"] for row in merged_plan_rows] == [1, SELECTED_REVISION]
     assert query_ledger(plans_path) == merged_plan_rows
-    assert read_merged_text(plans_path) == jsonl_text(merged_plan_rows)
+    assert read_merged_text(plans_path) == "".join(json.dumps(row) + "\n" for row in merged_plan_rows)
 
 
 @pytest.mark.usefixtures("in_flight_readers_raise")
-def test_calibration_selects_the_pending_plan_revision_not_the_head_only_one(ledgers: ThreeSourceLedgers) -> None:
+def test_calibration_selects_the_pending_plan_revision_not_the_head_only_one(tmp_path: Path) -> None:
+    ledgers = build_three_source_ledgers(tmp_path)
     selected = select_plans_row(read_merged_rows(ledgers.ledger_path(PLANS)), OWN_PLAN_BRANCH)
     assert selected == SELECTED_PLAN_ROW
     predicted, record = PredictedMetrics.from_plan(OWN_PLAN_BRANCH, str(ledgers.worktree))
-    assert (predicted.to_dict(), record) == (SELECTED_METRICS, SELECTED_PLAN_ROW)
+    assert (asdict(predicted), record) == (SELECTED_METRICS, SELECTED_PLAN_ROW)
     assert predicted.impact != plan_row(HEAD_ONLY_REVISION)["impact"]
 
 
 @pytest.mark.usefixtures("in_flight_readers_raise")
-def test_the_calibration_window_counts_only_canonical_and_pending_rows(ledgers: ThreeSourceLedgers) -> None:
+def test_the_calibration_window_counts_only_canonical_and_pending_rows(tmp_path: Path) -> None:
+    ledgers = build_three_source_ledgers(tmp_path)
     usable_on_checked_out_branch = [
         action_id
         for action_id, (source, _branch) in ledgers.expected_labels.items()
@@ -172,8 +171,7 @@ def write_form(worktree: Path, form: str) -> FakeGitTree:
         }
         for rel_path, file_rows in files.items():
             if file_rows:
-                write_jsonl(worktree / rel_path, file_rows)
-                plan_branch_tree[rel_path] = jsonl_text(file_rows)
+                plan_branch_tree[rel_path] = write_json_lines(worktree / rel_path, file_rows)
     git = FakeGitTree()
     git.files_by_ref[f"refs/remotes/origin/{OWN_PLAN_BRANCH}"] = plan_branch_tree
     return git
@@ -184,7 +182,7 @@ def reader_answers(worktree: Path) -> dict[str, Any]:
     plans_path, executions_path = (str(worktree / LEDGER_DIR_REL / name) for name in (PLANS, EXECUTIONS))
     predicted, record = PredictedMetrics.from_plan(OWN_PLAN_BRANCH, repo_dir, execution_id=EXECUTION_ID)
     answers = (
-        (predicted.to_dict(), record),
+        (asdict(predicted), record),
         select_plans_row(read_merged_rows(plans_path), OWN_PLAN_BRANCH),
         usable_calibration_residuals(repo_dir, EV_LAMBDA, EV_MU),
         execution_predicted_metrics(executions_path, EXECUTION_ID, OWN_PLAN_BRANCH),

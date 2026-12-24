@@ -1,32 +1,28 @@
-import subprocess
 from pathlib import Path
 
 import pytest
 
 from scripts import check_self_explaining
+from tests.process_helpers import checked_git
 
 CLEAN_MODULE = "VALUE = 1\n"
 DIRTY_MODULE = '"""Docstring."""\n# prose comment\nVALUE = 1\n'
-
-
-def git(repo: Path, *args: str) -> None:
-    subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True)
 
 
 @pytest.fixture
 def tracked_repo(tmp_path: Path) -> Path:
     repo = tmp_path / "tree"
     repo.mkdir()
-    git(repo, "init", "-q", "-b", "main")
+    checked_git(repo, "init", "-q", "-b", "main")
     (repo / "module.py").write_text(CLEAN_MODULE, encoding="utf-8")
-    git(repo, "add", ".")
-    git(repo, "commit", "-q", "-m", "clean tree")
+    checked_git(repo, "add", ".")
+    checked_git(repo, "commit", "-q", "-m", "clean tree")
     return repo
 
 
 def commit_all(repo: Path, message: str) -> None:
-    git(repo, "add", ".")
-    git(repo, "commit", "-q", "-m", message)
+    checked_git(repo, "add", ".")
+    checked_git(repo, "commit", "-q", "-m", message)
 
 
 @pytest.mark.parametrize("directory", ["docs", "plans", "executions", "holon-knowledge"])
@@ -46,12 +42,12 @@ def test_all_mode_ignores_untracked_files(tracked_repo: Path):
 def test_all_mode_skips_submodule_gitlinks(tracked_repo: Path):
     nested = tracked_repo / "nested"
     nested.mkdir()
-    git(nested, "init", "-q", "-b", "main")
+    checked_git(nested, "init", "-q", "-b", "main")
     (nested / "module.py").write_text(DIRTY_MODULE, encoding="utf-8")
-    git(nested, "add", ".")
-    git(nested, "commit", "-q", "-m", "nested content")
+    checked_git(nested, "add", ".")
+    checked_git(nested, "commit", "-q", "-m", "nested content")
     commit_all(tracked_repo, "record nested gitlink")
-    assert "160000" in git_stdout(tracked_repo, "ls-files", "--stage", "nested")
+    assert "160000" in checked_git(tracked_repo, "ls-files", "--stage", "nested", strip=False)
     assert check_self_explaining.main(["--root", str(tracked_repo), "--all"]) == 0
 
 
@@ -182,7 +178,3 @@ def test_all_mode_posts_step_summary_counts(tracked_repo: Path, tmp_path: Path, 
     assert "| Docstrings found | 1 |" in text
     assert "| Comments found | 1 |" in text
     assert "Removed" not in text
-
-
-def git_stdout(repo: Path, *args: str) -> str:
-    return subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, text=True).stdout

@@ -8,6 +8,7 @@ from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.review.approval_fingerprint import is_bookkeeping_only_move
 from sandbox_executor.flow.review.loop_runtime import _LoopRuntime
 from sandbox_executor.flow.review.loop_state import _ReviewLoopState
+from sandbox_executor.launcher.role_model_env import env_with_role_model
 
 _STALL_STOP_KEY = "review_stall_stop"
 _STALL_REASON_MARKERS = ("stall budget of", "exceeded")
@@ -38,9 +39,14 @@ def _recorded_stall_stop(context: FlowContext) -> dict[str, Any]:
     return stop if isinstance(stop, dict) else {}
 
 
+def _flow_model_stall_seconds(context: FlowContext) -> float:
+    turn_budgets = load_budgets(env_with_role_model(os.environ, context.model)).turn
+    return turn_budgets.stall_seconds
+
+
 def _handle_all_stall_round(rt: _LoopRuntime, state: _ReviewLoopState) -> bool:
     if _every_reviewer_stalled(state.reviewers):
-        stall_seconds = load_budgets(os.environ).turn.stall_seconds
+        stall_seconds = _flow_model_stall_seconds(rt.context)
         message = _stall_failure_message(stall_seconds, len(state.reviewers))
         state.iteration -= 1
         state.infra_error = message
@@ -97,7 +103,7 @@ def _stall_retry_refusal(context: FlowContext, repo_dir: str, state: _ReviewLoop
     recorded_budget = stop.get("stall_budget_seconds")
     if not recorded_head or not isinstance(recorded_budget, int | float):
         return None
-    if load_budgets(os.environ).turn.stall_seconds != float(recorded_budget):
+    if _flow_model_stall_seconds(context) != float(recorded_budget):
         return None
     if not _retry_head_unchanged(repo_dir, recorded_head, state.reviewed_head_sha or ""):
         return None

@@ -5,7 +5,7 @@ import functools
 from collections.abc import Callable
 from typing import Any
 
-from sandbox_executor.flow.git_refs import _append_ledger_row, _read_ledger_rows, _resolve_branch_ref
+from sandbox_executor.flow.git_refs import _append_ledger_row, _resolve_branch_ref
 from sandbox_executor.flow.github.ci import _extract_failed_ci_check_names
 from sandbox_executor.flow.review import (
     adjudication as review_adjudication,
@@ -19,6 +19,7 @@ from sandbox_executor.flow.review.local_test_excerpt import local_test_excerpt
 from sandbox_executor.flow.review.local_test_finding import local_test_failure_finding
 from sandbox_executor.flow.review.loop_runtime import _LoopRuntime
 from sandbox_executor.flow.review.loop_state import _ReviewLoopState, rejected_as, undisposed_findings
+from sandbox_executor.flow.review.out_of_touch_set_rounds import _widening_limit_refusal
 from sandbox_executor.flow.review.out_of_touch_set_widening import (
     _is_block_to_decide_again,
     _mark_out_of_touch_set_block,
@@ -36,15 +37,14 @@ from sandbox_executor.flow.review.resolver import (
     _lookup_introducing_action_id,
 )
 from sandbox_executor.flow.review.resolver_partial_edits import _preserve_partial_resolver_edits
+from sandbox_executor.flow.review.widen_decision import review_widen_decision
 from sandbox_executor.git import run_git
-from sandbox_executor.ledger import generate_action_id
+from sandbox_executor.ledger import generate_action_id, read_merged_rows_at_ref
 from sandbox_executor.ledger.order import utc_now_z
 from sandbox_executor.out_of_touch_set_evidence import (
     OutOfTouchSetRequest,
     WidenDecision,
     collect_requests,
-    decide,
-    excluded_intent_entries,
     halt_reason,
     prior_expansion_paths,
     widened_plan_row,
@@ -113,20 +113,6 @@ def _run_resolver_step(
     return request is None or _act_on_out_of_touch_set(rt, state, request)
 
 
-def _widen_decision(
-    rt: _LoopRuntime, request: OutOfTouchSetRequest, effective: TouchSet | None, prior_expansions: frozenset[str]
-) -> WidenDecision:
-    intent_data = rt.context.intent_data or {}
-    intent_scope = intent_data.get("scope")
-    return decide(
-        request,
-        intent_scope if isinstance(intent_scope, list) else None,
-        effective,
-        prior_expansions,
-        excluded=excluded_intent_entries(intent_data),
-    )
-
-
 def _pre_resolver_short_circuit(rt: _LoopRuntime, state: _ReviewLoopState, to_resolve: list[FindingRow]) -> bool | None:
     try:
         effective = _effective_touch_set_at(rt, state.reviewed_head_sha or "")
@@ -139,7 +125,7 @@ def _pre_resolver_short_circuit(rt: _LoopRuntime, state: _ReviewLoopState, to_re
     if request is None:
         return None
     # why: prior expansions stay empty here so an already-tried widening falls through to the post-dispatch path.
-    decision = _widen_decision(rt, request, effective, frozenset())
+    decision = review_widen_decision(rt.context.intent_data or {}, request, effective, frozenset())
     if decision.action != "halt":
         return None
     return _halt_on_out_of_touch_set(rt, state, request, decision.reason, state.reviewed_head_sha or "")
@@ -226,7 +212,7 @@ def _plan_correction_facts(rt: _LoopRuntime, head_sha: str) -> _PlanCorrectionFa
         return _PlanCorrectionFacts([], _effective_touch_set_at(rt, head_sha))
     rows = [
         row
-        for row in _read_ledger_rows(repo_dir, ledger_ref, "plans.jsonl")
+        for row in read_merged_rows_at_ref(repo_dir, ledger_ref, "plans.jsonl")
         if _is_replan_row_for_plan(row, plan_branch)
     ]
     return _PlanCorrectionFacts(rows, _effective_touch_set_at(rt, head_sha))
@@ -242,7 +228,9 @@ def _widening_unavailable(rt: _LoopRuntime, facts: _PlanCorrectionFacts) -> str 
 
 def _widen_or_halt(rt: _LoopRuntime, state: _ReviewLoopState, request: OutOfTouchSetRequest, head_sha: str) -> bool:
     facts = _plan_correction_facts(rt, head_sha)
-    decision = _widen_decision(rt, request, facts.effective, prior_expansion_paths(facts.rows))
+    decision = review_widen_decision(
+        rt.context.intent_data or {}, request, facts.effective, prior_expansion_paths(facts.rows)
+    )
     refusal = decision.reason if decision.action == "halt" else _widening_unavailable(rt, facts)
     refusal = refusal or _widen_touch_set(rt, state, request, decision, facts)
     return not refusal or _halt_on_out_of_touch_set(rt, state, request, refusal, head_sha)
@@ -264,23 +252,26 @@ def _carried_pass_after_redecision(
 
 
 def _act_on_out_of_touch_set(rt: _LoopRuntime, state: _ReviewLoopState, request: OutOfTouchSetRequest) -> bool:
-    head_sha = state.reviewed_head_sha or ""
-    if not _widen_or_halt(rt, state, request, head_sha):
-        return False
-    carried_before = state.carried_rows
-    still_open = [row for row in carried_before if row.id in request.finding_ids]
-    if not still_open:
-        return True
-    outcome = _dispatch_and_apply(rt, state, still_open)
-    state.carried_rows = undisposed_findings(carried_before, state.all_dispositions)
-    if outcome is None:
-        return False
-    repeated = collect_requests(outcome.dispositions)
-    if repeated is None:
-        return True
-    return _halt_on_out_of_touch_set(
-        rt, state, repeated, "the touch set was already widened in this iteration", head_sha
-    )
+    pending: OutOfTouchSetRequest | None = request
+    widenings_made = 0
+    while pending is not None:
+        # why: a correction row or a resolver push moves the head, and an older head hides the paths widened before.
+        head_sha = state.reviewed_head_sha or ""
+        if limit_refusal := _widening_limit_refusal(widenings_made):
+            return _halt_on_out_of_touch_set(rt, state, pending, limit_refusal, head_sha)
+        if not _widen_or_halt(rt, state, pending, head_sha):
+            return False
+        widenings_made += 1
+        carried_before = state.carried_rows
+        still_open = [row for row in carried_before if row.id in pending.finding_ids]
+        if not still_open:
+            return True
+        outcome = _dispatch_and_apply(rt, state, still_open)
+        state.carried_rows = undisposed_findings(carried_before, state.all_dispositions)
+        if outcome is None:
+            return False
+        pending = collect_requests(outcome.dispositions)
+    return True
 
 
 def _widen_touch_set(

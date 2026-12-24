@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import functools
 import shutil
 import tempfile
 import threading
@@ -12,8 +13,8 @@ from typing import Any
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.github.ci_failure_detail import gh_detail_lookup
 from sandbox_executor.flow.github.ci_head_checks import CANCELLED_CONCLUSIONS
-from sandbox_executor.flow.github.ci_wait import _notify_transitions, pending_check_names, wait_for_pending_ci
-from sandbox_executor.flow.review import adjudication, carried_findings, fixed_run_failures
+from sandbox_executor.flow.github.ci_wait import _notify_transitions, pending_checks_by_name, wait_for_pending_ci
+from sandbox_executor.flow.review import adjudication, carried_findings, fixed_run_failures, local_tests
 from sandbox_executor.flow.review.ci_failure_routing import DEFECT, NOISE_CLASSES
 from sandbox_executor.flow.review.ci_inspection import CiInspectionInputs
 from sandbox_executor.flow.review.ci_noise_rerun import _dispatch as _rerun_run
@@ -21,6 +22,7 @@ from sandbox_executor.flow.review.consolidated_verification import (
     _ConsolidatedTreeVerdict,
     _TreeVerifier,
     _verify_consolidated_tree,
+    _verify_targeted_tree,
 )
 from sandbox_executor.flow.review.loop_runtime import _LoopRuntime
 from sandbox_executor.flow.review.loop_state import _apply_resolver_outcome, _ReviewLoopState, undisposed_findings
@@ -44,12 +46,6 @@ from sandbox_executor.flow.review.streaming_consolidation import (
 )
 from sandbox_executor.flow.review.streaming_consolidation import (
     _apply_patch as _apply_patch,
-)
-from sandbox_executor.flow.review.streaming_consolidation import (
-    _consolidate as _consolidate,
-)
-from sandbox_executor.flow.review.streaming_consolidation import (
-    _resolve_commit as _resolve_commit,
 )
 from sandbox_executor.git import run_git
 from sandbox_executor.redaction import redact_agent_secrets
@@ -214,14 +210,21 @@ class _StreamingCoordinator:
             [(i.issue_key, i.patch) for i in ok if i.patch.strip()],
             _consolidated_message(self._cfg.iteration, ok),
         )
-        return _consolidate_with_verification(request, self._recorder)
+        consolidated = _consolidate_with_verification(request, self._recorder)
+        verdict = self._recorder.verdict if self._recorder is not None else None
+        if verdict is not None and not verdict.tests_measured:
+            self._cfg.context.log(
+                "[Review Loop] Consolidated tree: no targeted tests selected, so tests were not measured; "
+                "merge-request CI runs every test."
+            )
+        return consolidated
 
     def _record_fixed_run(self, settled: Mapping[str, Any], resolved: tuple[str, ...]) -> tuple[str, ...]:
         base = self._cfg.target.head_sha
         if settled.get("source") != fixed_run_failures.GITHUB_CLI_SOURCE or not base:
             return ()
         entries = list(self._entries.values())
-        record = {"checks": entries, "handed": list(resolved), "pending": list(pending_check_names(dict(settled)))}
+        record = {"checks": entries, "handed": list(resolved), "pending": list(pending_checks_by_name(dict(settled)))}
         record["recorded_at"] = datetime.now(UTC).strftime(fixed_run_failures.RECORDED_AT_FORMAT)
         fixed_run_failures._record_fixed_run(self._cfg.context, base, record)
         defects = (entry for entry in entries if entry.get("classification") == DEFECT and entry.get("name"))
@@ -292,6 +295,17 @@ def _drop_streamed_ci_flake_observations(context: FlowContext, state: _ReviewLoo
     )
 
 
+def _consolidated_tree_verifier(context: FlowContext, findings: Sequence[FindingRow]) -> _TreeVerifier:
+    if not context.targeted_review_tests:
+        return _verify_consolidated_tree
+    named = sorted({row.path for row in findings if row.path})
+    # why: the consolidated commit is part of the branch diff, so its changed modules select tests here too.
+    return functools.partial(
+        _verify_targeted_tree,
+        lambda tree: local_tests.run_measurement(tree, **local_tests._targeted_request(context, tree, named)),
+    )
+
+
 def _run_streaming_pass(rt: _LoopRuntime, state: _ReviewLoopState, actionable: Sequence[FindingRow]) -> bool:
     ci, target = state.last_ci_status, state.resolved_target
     if not rt.resolver_enabled or rt.effective_dry_run or target is None:
@@ -311,7 +325,7 @@ def _run_streaming_pass(rt: _LoopRuntime, state: _ReviewLoopState, actionable: S
         rt.run_resolver_fn,
         state.finding_action_ids,
         rejected,
-        verify_fn=_verify_consolidated_tree,
+        verify_fn=_consolidated_tree_verifier(rt.context, to_resolve),
     )
     outcome, settled, _rerun, _resolved, _unseen = _StreamingCoordinator(cfg).run(ci, to_resolve)
     state.last_ci_status = settled

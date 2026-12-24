@@ -12,7 +12,7 @@ from sandbox_executor.flow.limit_wait import BEYOND_WINDOW, LIMIT_WAIT_KEY
 from sandbox_executor.flow_completion_notice import ENV_NTFY_SERVER, ENV_NTFY_TOPIC, ENV_NTFY_TOPIC_FILE
 
 from tests.cli.test_flow_terminal_gate import FakeGh, _view_payload
-from tests.cli.test_flow_terminal_gate_cli import _STATE_KEYS, _context, _parse, _pipeline_filling, _run, _state
+from tests.cli.test_flow_terminal_gate_cli import _STATE_KEYS, _gate_context, _parse, _pipeline_filling, _run, _state
 
 
 class RecordingSender:
@@ -57,7 +57,7 @@ def cli_stderr_logging(caplog: pytest.LogCaptureFixture) -> Iterator[None]:
 
 def _ready_run(monkeypatch: pytest.MonkeyPatch, worktree: Path) -> int:
     gh = FakeGh(view=(0, _view_payload(number=77)))
-    return _run(monkeypatch, _parse(), _context(worktree), gh, _pipeline_filling(review=_approved_review(77)))
+    return _run(monkeypatch, _parse(), _gate_context(worktree), gh, _pipeline_filling(review=_approved_review(77)))
 
 
 def test_ready_flow_sends_one_notice_with_slug_and_pr_number(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -70,15 +70,15 @@ def test_ready_flow_sends_one_notice_with_slug_and_pr_number(monkeypatch: pytest
 def test_not_ready_verdict_sends_none(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     sender = _record_notices(monkeypatch)
     gh = FakeGh(view=(0, _view_payload(mergeable="CONFLICTING", mergeStateStatus="DIRTY")))
-    assert _run(monkeypatch, _parse(), _context(tmp_path), gh) == 1
+    assert _run(monkeypatch, _parse(), _gate_context(tmp_path), gh) == 1
     assert sender.calls == []
 
 
 def test_halted_pipeline_sends_none(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     sender = _record_notices(monkeypatch)
-    context = _context(tmp_path)
-    context.stage_results["execute"] = StageResult(
-        stage=FlowStage.EXECUTE, status=StageStatus.FAILED, payload={}, error="the executor halted"
+    context = _gate_context(
+        tmp_path,
+        StageResult(stage=FlowStage.EXECUTE, status=StageStatus.FAILED, payload={}, error="the executor halted"),
     )
     assert _run(monkeypatch, _parse(), context, FakeGh()) == 1
     assert sender.calls == []
@@ -86,12 +86,14 @@ def test_halted_pipeline_sends_none(monkeypatch: pytest.MonkeyPatch, tmp_path: P
 
 def test_limit_parked_pipeline_sends_none(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     sender = _record_notices(monkeypatch)
-    context = _context(tmp_path)
-    context.stage_results["review"] = StageResult(
-        stage=FlowStage.REVIEW,
-        status=StageStatus.FAILED,
-        payload={LIMIT_WAIT_KEY: {"status": BEYOND_WINDOW, "resume_after": "2025-01-01T00:00:00+00:00"}},
-        error="out of quota",
+    context = _gate_context(
+        tmp_path,
+        StageResult(
+            stage=FlowStage.REVIEW,
+            status=StageStatus.FAILED,
+            payload={LIMIT_WAIT_KEY: {"status": BEYOND_WINDOW, "resume_after": "2025-01-01T00:00:00+00:00"}},
+            error="out of quota",
+        ),
     )
     assert _run(monkeypatch, _parse(), context, FakeGh()) == 3
     assert sender.calls == []

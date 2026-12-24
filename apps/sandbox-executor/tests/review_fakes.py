@@ -1,9 +1,12 @@
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Sequence
+from functools import partial
+from pathlib import Path
 from typing import Any
 
 import pytest
+from sandbox_executor.git import run_git
 from sandbox_executor.review_ensemble import (
     ParsedTrailer,
     ReviewCounts,
@@ -16,6 +19,21 @@ from sandbox_executor.review_ensemble import (
 from sandbox_executor.review_target import ReviewTarget
 
 FAKE_HEAD_SHA = "0123456789abcdef0123456789abcdef01234567"
+
+
+def commit_reviewed_repo(repo_dir: Path) -> str:
+    repo_dir.mkdir(parents=True, exist_ok=True)
+    git = partial(run_git, cwd=str(repo_dir))
+    git(["init", "--quiet", "--initial-branch=main"])
+    (repo_dir / "app.py").write_text("x = 0\n", encoding="utf-8")
+    git(["add", "app.py"])
+    git(["commit", "--quiet", "-m", "base"])
+    git(["update-ref", "refs/remotes/origin/main", "HEAD"])
+    git(["commit", "--quiet", "--allow-empty", "-m", "local main moved on"])
+    git(["checkout", "--quiet", "-b", "reviewed", "origin/main"])
+    (repo_dir / "app.py").write_text("x = 1\n", encoding="utf-8")
+    git(["commit", "--quiet", "--all", "-m", "change"])
+    return git(["rev-parse", "HEAD"]).stdout.strip()
 
 
 def clean_reviewer(index: int, agent: str = "fake-agent", model: str = "fake-model") -> ReviewerResult:
@@ -36,8 +54,11 @@ def objecting_reviewer(
     return ReviewerResult.completed(index, "fake-agent", "fake-model", reviewer_report_rel(1, index), "report", parsed)
 
 
-def failed_reviewer(index: int, reason: str = "runner exited before writing a report") -> ReviewerResult:
-    return ReviewerResult.failed(index, "fake-agent", "fake-model", reviewer_report_rel(1, index), reason)
+def failed_reviewers(*indexes: int, reason: str = "runner exited before writing a report") -> list[ReviewerResult]:
+    return [
+        ReviewerResult.failed(index, "fake-agent", "fake-model", reviewer_report_rel(1, index), reason)
+        for index in indexes
+    ]
 
 
 class FakeEnsemble:
@@ -77,8 +98,3 @@ def install_fake_reviewers(monkeypatch: pytest.MonkeyPatch, ensemble: FakeEnsemb
     monkeypatch.setattr("sandbox_executor.flow.review.ensemble.build_review_request", fake_review_request)
     monkeypatch.setattr("sandbox_executor.flow.review.loop_iteration.run_ensemble", ensemble)
     return ensemble
-
-
-@pytest.fixture
-def sandboxed_clean_reviewers(monkeypatch: pytest.MonkeyPatch) -> Iterator[FakeEnsemble]:
-    yield install_fake_reviewers(monkeypatch)

@@ -10,18 +10,6 @@ from tests.flow.github.fake_github import FakeGitHub
 BRANCH = "I-1-x/P-2-y/E-3-z/_"
 
 
-def _registered_status(checks: list[dict]) -> dict:
-    return summarise_ci_checks(checks)
-
-
-def _pending_status() -> dict:
-    return _registered_status([{"name": "unit", "bucket": "pending", "state": "PENDING"}])
-
-
-def _passed_status() -> dict:
-    return _registered_status([{"name": "unit", "bucket": "pass", "state": "SUCCESS"}])
-
-
 def _unreadable_status() -> dict:
     return {"source": "unregistered", "total": 0, "pending": 0, "checks": []}
 
@@ -62,14 +50,22 @@ def _record(tmp_path, probe: ScriptedProbe, budget: float = 600.0) -> dict:
 
 
 def test_transient_unreadable_poll_does_not_end_the_final_head_wait(tmp_path) -> None:
-    probe = ScriptedProbe([_pending_status(), _unreadable_status(), _passed_status()])
+    probe = ScriptedProbe(
+        [
+            summarise_ci_checks([{"name": "unit", "bucket": "pending", "state": "PENDING"}]),
+            _unreadable_status(),
+            summarise_ci_checks([{"name": "unit", "bucket": "pass", "state": "SUCCESS"}]),
+        ]
+    )
     record = _record(tmp_path, probe)
     assert record["state"] == "success"
     assert probe.calls == 3
 
 
 def test_persistently_unreadable_polls_end_pending_not_unmeasured(tmp_path) -> None:
-    probe = ScriptedProbe([_pending_status(), _unreadable_status()])
+    probe = ScriptedProbe(
+        [summarise_ci_checks([{"name": "unit", "bucket": "pending", "state": "PENDING"}]), _unreadable_status()]
+    )
     record = _record(tmp_path, probe, budget=30.0)
     assert record["state"] == "unknown"
     assert record["reason"].startswith("CI checks were still pending")

@@ -328,3 +328,97 @@ def test_duplicate_intent_rows_caps_output() -> None:
     ]
     assert problems[-1] == "x.jsonl: ... and 10 more"
     assert len(problems) == 21
+
+
+INTENTS = f"{LEDGER}/intents.jsonl"
+FIRST_MOVED = _intent_row("2026-12-17T10:00:00Z")
+SECOND_MOVED = _intent_row("2026-12-17T11:00:00Z")
+DUPLICATE = "duplicate intent row differing only in created_at"
+OTHER_INTENT_FRAGMENT = f"{LEDGER}/pending/intents/I-1795000010-moved.jsonl"
+
+
+@pytest.fixture
+def seeded_fragment(base: tuple[Path, str]) -> tuple[Path, str]:
+    repo, _ = base
+    return repo, _commit(repo, {INTENT_FRAGMENT: FIRST_MOVED + SECOND_MOVED})
+
+
+def _seeded_problems(seeded_fragment: tuple[Path, str], files: dict[str, str | None]) -> list[str]:
+    repo, seeded = seeded_fragment
+    return check_append_only(repo, seeded, _commit(repo, files))[0]
+
+
+@pytest.mark.parametrize(
+    "files",
+    [
+        {INTENT_FRAGMENT: None, INTENTS: BASE_FILES[INTENTS] + FIRST_MOVED + SECOND_MOVED},
+        {INTENTS: BASE_FILES[INTENTS] + FIRST_MOVED},
+    ],
+    ids=["both-rows-moved-fragment-removed", "one-row-copied-fragment-stays"],
+)
+def test_verbatim_move_of_a_base_intent_fragment_passes(
+    seeded_fragment: tuple[Path, str], files: dict[str, str | None]
+) -> None:
+    assert _seeded_problems(seeded_fragment, files) == []
+
+
+@pytest.mark.parametrize(
+    ("files", "expected"),
+    [
+        (
+            {
+                INTENT_FRAGMENT: None,
+                INTENTS: BASE_FILES[INTENTS] + FIRST_MOVED + SECOND_MOVED + _intent_row("2026-12-17T12:00:00Z"),
+            },
+            [f"{INTENTS}:5: {DUPLICATE}"],
+        ),
+        (
+            {
+                INTENT_FRAGMENT: None,
+                INTENTS: BASE_FILES[INTENTS] + _intent_row("2026-12-17T09:00:00Z") + FIRST_MOVED + SECOND_MOVED,
+            },
+            [f"{INTENTS}:3: {DUPLICATE}"],
+        ),
+        (
+            {
+                INTENT_FRAGMENT: None,
+                INTENTS: BASE_FILES[INTENTS]
+                + FIRST_MOVED
+                + json.dumps(json.loads(SECOND_MOVED), separators=(",", ":"))
+                + "\n",
+            },
+            [f"{INTENT_FRAGMENT}: fragment removed", f"{INTENTS}:4: {DUPLICATE}"],
+        ),
+        (
+            {INTENTS: BASE_FILES[INTENTS] + FIRST_MOVED + SECOND_MOVED},
+            [f"{INTENTS}:4: {DUPLICATE}"],
+        ),
+        ({INTENT_FRAGMENT: None}, [f"{INTENT_FRAGMENT}: fragment removed"]),
+        (
+            {INTENT_FRAGMENT: None, INTENTS: BASE_FILES[INTENTS] + FIRST_MOVED},
+            [f"{INTENT_FRAGMENT}: fragment removed"],
+        ),
+        (
+            {INTENT_FRAGMENT: None, INTENTS: BASE_FILES[INTENTS] + (FIRST_MOVED + SECOND_MOVED) * 2},
+            [f"{INTENTS}:5: out of created_at order", f"{INTENTS}:5: {DUPLICATE}", f"{INTENTS}:6: {DUPLICATE}"],
+        ),
+        (
+            {INTENT_FRAGMENT: None, OTHER_INTENT_FRAGMENT: FIRST_MOVED + SECOND_MOVED},
+            [f"{INTENT_FRAGMENT}: fragment removed", f"{OTHER_INTENT_FRAGMENT}:2: {DUPLICATE}"],
+        ),
+    ],
+    ids=[
+        "new-duplicate-after-move",
+        "new-duplicate-before-move",
+        "re-serialised-move",
+        "moved-while-fragment-stays",
+        "fragment-removed-without-rows",
+        "only-one-row-moved",
+        "rows-moved-twice",
+        "moved-into-another-intent-fragment",
+    ],
+)
+def test_a_move_beyond_the_removed_base_intent_fragment_fails(
+    seeded_fragment: tuple[Path, str], files: dict[str, str | None], expected: list[str]
+) -> None:
+    assert _seeded_problems(seeded_fragment, files) == expected

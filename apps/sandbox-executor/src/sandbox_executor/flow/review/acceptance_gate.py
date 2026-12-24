@@ -3,7 +3,8 @@ from __future__ import annotations
 import re
 from collections import Counter
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from itertools import pairwise
 from pathlib import Path
 
 from sandbox_executor.execution_notes_format import own_execution_notes_for_branch
@@ -19,15 +20,34 @@ _CRITERION_CUE = re.compile(r"\b(?:acceptance|criteri\w*|require\w*|threshold|co
 # why: notes report failing tests as "9 failed", "12 tests failed" or "Tests failed: 5"; all three must count.
 _FAILURE_COUNT = re.compile(r"\b(?:(\d+)\s+(?:tests?\s+)?failed\b|(?:tests?\s+)?failed:\s*(\d+)\b)", re.IGNORECASE)
 _TEST_CUE = re.compile(r"\b(?:tests?|unit|selection|pass(?:es|ed)?)\b", re.IGNORECASE)
-_RUN_COUNT_PATTERN = (
-    r"\b(?:(\d+)\s+(?:tests?\s+)?(passed|failed|skipped|deselected|errors?|xfailed|warnings?)\b"
-    r"|(?:tests?\s+)?failed:\s*(\d+)\b)"
+_COUNT_NUMBER = r"(\d{1,3}(?:,\d{3})+|\d+)"
+_RUN_COUNT = re.compile(
+    rf"\b(?:{_COUNT_NUMBER}\s+(?:tests?\s+)?(passed|failed|skipped|deselected|errors?)\b"
+    rf"|(?:tests?\s+)?failed:\s*{_COUNT_NUMBER}\b)",
+    re.IGNORECASE,
 )
-_RUN_COUNT = re.compile(_RUN_COUNT_PATTERN, re.IGNORECASE)
-_RUN_RESULT = re.compile(rf"{_RUN_COUNT_PATTERN}(?:\s*(?:,|\band\b)\s*{_RUN_COUNT_PATTERN})*", re.IGNORECASE)
-_COMPLETE_SUITE_MARKER = re.compile(
-    r"uv run task test(?![\w-])|`uv run pytest`|\b(?:complete|full)(?: test)? suite\b", re.IGNORECASE
+_FIRST_RESULT_COUNT = re.compile(rf"\b{_COUNT_NUMBER}\s+(?:tests?\s+)?(?:passed|failed|skipped)\b", re.IGNORECASE)
+_NEUTRAL_COUNT_FORM = re.compile(rf"\b{_COUNT_NUMBER}\s+(?:tests?\s+)?(?:skipped|deselected)\b", re.IGNORECASE)
+_RUN_LABEL = re.compile(r"\brun\s+(\d+)\b", re.IGNORECASE)
+_COMPLETE_SUITE_COMMAND = re.compile(r"uv run task test(?![\w-])")
+_PYTEST_COMMAND = re.compile(r"uv run pytest(?![\w-])")
+_COMPLETE_SUITE_HEADINGS = frozenset({"complete suite", "full suite", "complete test suite", "full test suite"})
+_GAP_WORDS = frozenset(
+    {"run", "step", "exit", "code", "status", "on", "the", "fixed", "final", "commit", "tree", "full", "unit"}
+    | {"complete", "suite", "once", "gives", "n", "auto", "dist", "worksteal"}
 )
+_COMMIT_HASH = re.compile(r"[0-9a-f]{7,40}")
+_WORD = re.compile(r"\w+")
+_NEGATION = re.compile(
+    r"\b(?:not|never|no|none|nor|neither|without|skip|skips|skipped|skipping|instead|omit|omits|omitted|unable"
+    r"|cannot|\w+n['\u2019]t)\b",
+    re.IGNORECASE,
+)
+_TEST_MODULE = re.compile(r"test_\w*\.py")
+_SENTENCE_END = re.compile(r"(?<=[.!?])\s+")
+_TARGET = re.compile(r"\S*\.py(?:::\S+)?")
+_FILTER_OPTIONS = ("-k", "-m", "--deselect")
+_FENCE = "```"
 _LIST_ITEM_START = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+")
 
 
@@ -94,65 +114,212 @@ def _unmet_phrasing_blockers(notes_text: str) -> list[str]:
 
 
 @dataclass(frozen=True)
-class _RunResult:
-    complete_suite: bool
-    failed: int
-    passing: bool
+class _NoteBlock:
+    text: str
+    kind: str
+    heading: str
 
 
-def _note_blocks(notes_text: str) -> list[str]:
-    blocks: list[list[str]] = []
-    open_block: list[str] | None = None
-    for line in notes_text.splitlines():
+@dataclass
+class _NoteBlockReader:
+    blocks: list[_NoteBlock] = field(default_factory=list)
+    heading: str = ""
+    open_lines: list[str] | None = None
+    open_kind: str = ""
+    inside_fence: bool = False
+
+    def close_block(self) -> None:
+        if self.open_lines:
+            self.blocks.append(_NoteBlock("\n".join(self.open_lines), self.open_kind, self.heading))
+        self.open_lines = None
+
+    def open_block(self, line: str, kind: str) -> None:
+        self.close_block()
+        self.open_lines = [line]
+        self.open_kind = kind
+
+    def read_fence_line(self, line: str) -> None:
+        if self.open_lines is not None:
+            self.open_lines.append(line)
+        if line.strip().startswith(_FENCE):
+            self.inside_fence = False
+            self.close_block()
+
+    def read(self, line: str) -> None:
         stripped = line.strip()
-        if not stripped:
-            open_block = None
+        if self.inside_fence:
+            self.read_fence_line(line)
+        elif stripped.startswith(_FENCE):
+            self.open_block(line, "fence")
+            self.inside_fence = True
+        elif not stripped:
+            self.close_block()
         elif stripped.startswith(("#", "|")):
-            blocks.append([line])
-            open_block = None
-        elif _LIST_ITEM_START.match(line) or open_block is None:
-            open_block = [line]
-            blocks.append(open_block)
+            self.open_block(line, "heading" if stripped.startswith("#") else "row")
+            self.close_block()
+            self.heading = stripped.lstrip("#").strip() if stripped.startswith("#") else self.heading
+        elif _LIST_ITEM_START.match(line):
+            self.open_block(line, "item")
+        elif self.open_lines is None:
+            self.open_block(line, "paragraph")
         else:
-            open_block.append(line)
-    return ["\n".join(block) for block in blocks]
+            self.open_lines.append(line)
 
 
-def _run_result_of(group_text: str, complete_suite: bool) -> _RunResult:
+def _note_blocks(notes_text: str) -> list[_NoteBlock]:
+    reader = _NoteBlockReader()
+    for line in notes_text.splitlines():
+        reader.read(line)
+    reader.close_block()
+    return reader.blocks
+
+
+def _run_texts(block_text: str) -> list[str]:
+    labels = list(_RUN_LABEL.finditer(block_text))
+    numbers = [int(label.group(1)) for label in labels]
+    if not any(number + 1 in numbers[index + 1 :] for index, number in enumerate(numbers)):
+        return [block_text]
+    cuts = [0, *(label.start() for label in labels[1:]), len(block_text)]
+    return [block_text[start:end] for start, end in pairwise(cuts)]
+
+
+def _count_totals(run_text: str) -> Counter[str]:
     totals: Counter[str] = Counter()
-    for count in _RUN_COUNT.finditer(group_text):
+    for count in _RUN_COUNT.finditer(run_text):
         number, kind = (count.group(3), "failed") if count.group(3) else (count.group(1), count.group(2).lower())
-        totals[kind.removesuffix("s")] += int(number)
-    reports_outcome = "passed" in totals or "failed" in totals
-    passing = reports_outcome and totals["failed"] == 0 and totals["error"] == 0
-    return _RunResult(complete_suite=complete_suite, failed=totals["failed"], passing=passing)
+        totals[kind.removesuffix("s")] += int(number.replace(",", ""))
+    return totals
 
 
-def _run_results(notes_text: str) -> list[_RunResult]:
-    results: list[_RunResult] = []
-    for block in _note_blocks(notes_text):
-        complete_suite = bool(_COMPLETE_SUITE_MARKER.search(block))
-        results.extend(_run_result_of(group.group(0), complete_suite) for group in _RUN_RESULT.finditer(block))
-    return results
+@dataclass(frozen=True)
+class _Commands:
+    complete_suite: bool
+    pytest_arguments: tuple[tuple[str, ...], ...]
+
+    @property
+    def named(self) -> bool:
+        return self.complete_suite or bool(self.pytest_arguments)
 
 
-def _still_failing_counts(results: Sequence[_RunResult]) -> list[int]:
-    latest_failure = {False: 0, True: 0}
-    # why: notes list runs in the order they ran, so the last result of a scope is its latest run.
-    for result in results:
-        if result.failed > 0:
-            latest_failure[result.complete_suite] = result.failed
-        elif result.passing and result.complete_suite:
-            latest_failure = {False: 0, True: 0}
-        elif result.passing:
-            latest_failure[False] = 0
-    return [count for count in (latest_failure[False], latest_failure[True]) if count > 0]
+def _pytest_arguments_after(text: str, command_end: int) -> tuple[str, ...]:
+    line_start = text.rfind("\n", 0, command_end) + 1
+    rest_of_line = text[command_end:].split("\n", 1)[0]
+    inside_code_span = text[line_start:command_end].count("`") % 2 == 1
+    arguments = rest_of_line.split("`", 1)[0] if inside_code_span else rest_of_line
+    return tuple(arguments.split())
+
+
+def _commands_in(run_text: str) -> _Commands:
+    pytest_arguments = tuple(
+        _pytest_arguments_after(run_text, command.end()) for command in _PYTEST_COMMAND.finditer(run_text)
+    )
+    return _Commands(bool(_COMPLETE_SUITE_COMMAND.search(run_text)), pytest_arguments)
+
+
+def _is_gap_word(token: str) -> bool:
+    lowered = token.lower()
+    return lowered.isdigit() or lowered in _GAP_WORDS or bool(_COMMIT_HASH.fullmatch(lowered))
+
+
+def _complete_suite_result_follows_directly(run_text: str) -> bool:
+    for command in _COMPLETE_SUITE_COMMAND.finditer(run_text):
+        first_count = _FIRST_RESULT_COUNT.search(run_text, command.end())
+        gap = run_text[command.end() : first_count.start()] if first_count else ""
+        if first_count and all(_is_gap_word(token) for token in _WORD.findall(gap)):
+            return True
+    return False
+
+
+def _units_holding_complete_suite_command(run_text: str, block: _NoteBlock) -> list[str]:
+    if block.kind in {"item", "row", "heading"}:
+        return [block.text]
+    return [sentence for sentence in _SENTENCE_END.split(run_text) if _COMPLETE_SUITE_COMMAND.search(sentence)]
+
+
+def _unit_is_unqualified(unit: str) -> bool:
+    without_count_forms = _NEUTRAL_COUNT_FORM.sub("", unit)
+    return not _NEGATION.search(without_count_forms) and not _TEST_MODULE.search(unit)
+
+
+def _reads_as_strict_complete_pass(run_text: str, block: _NoteBlock) -> bool:
+    units = _units_holding_complete_suite_command(run_text, block)
+    return bool(units) and _complete_suite_result_follows_directly(run_text) and all(map(_unit_is_unqualified, units))
+
+
+@dataclass(frozen=True)
+class _Run:
+    failed: int
+    complete_suite: bool
+    targets: frozenset[str] | None
+    clears_covered_targets: bool
+    clears_everything: bool
+
+
+def _targets_of(commands: _Commands) -> frozenset[str] | None:
+    arguments = [argument for argument_list in commands.pytest_arguments for argument in argument_list]
+    targets = frozenset(argument for argument in arguments if _TARGET.fullmatch(argument) or "/" in argument)
+    return targets or None
+
+
+def _filters_tests(commands: _Commands, totals: Counter[str]) -> bool:
+    arguments = [argument for argument_list in commands.pytest_arguments for argument in argument_list]
+    return totals["deselected"] > 0 or any(argument.startswith(_FILTER_OPTIONS) for argument in arguments)
+
+
+def _run_of(run_text: str, block: _NoteBlock, own: _Commands, commands: _Commands) -> _Run:
+    totals = _count_totals(run_text)
+    passing = totals["failed"] == 0 and totals["error"] == 0 and totals["passed"] > 0
+    under_complete_heading = not commands.named and block.heading.lower() in _COMPLETE_SUITE_HEADINGS
+    complete_suite = commands.complete_suite or under_complete_heading
+    targets = _targets_of(commands)
+    single_pytest = len(set(commands.pytest_arguments)) == 1
+    unfiltered = not _filters_tests(commands, totals)
+    return _Run(
+        failed=totals["failed"],
+        complete_suite=complete_suite,
+        targets=targets,
+        clears_covered_targets=passing and not complete_suite and bool(targets) and single_pytest and unfiltered,
+        clears_everything=passing
+        and own.complete_suite
+        and not own.pytest_arguments
+        and _reads_as_strict_complete_pass(run_text, block),
+    )
+
+
+def _runs_of_block(block: _NoteBlock) -> list[_Run]:
+    runs: list[_Run] = []
+    inherited = _Commands(complete_suite=False, pytest_arguments=())
+    for run_text in _run_texts(block.text):
+        own = _commands_in(run_text)
+        inherited = own if own.named else inherited
+        runs.append(_run_of(run_text, block, own, inherited))
+    return runs
+
+
+def _covers(passing: _Run, failure: _Run) -> bool:
+    if failure.complete_suite or failure.targets is None or passing.targets is None:
+        return False
+    passing_targets = passing.targets
+    return all(target.split("::", 1)[0] in passing_targets or target in passing_targets for target in failure.targets)
+
+
+def _outstanding_failures(notes_text: str) -> list[_Run]:
+    outstanding: list[_Run] = []
+    # why: notes list runs in the order they ran, so only a later run can clear an earlier failure.
+    for run in (run for block in _note_blocks(notes_text) for run in _runs_of_block(block)):
+        if run.failed > 0:
+            outstanding.append(run)
+        elif run.clears_everything:
+            outstanding = []
+        elif run.clears_covered_targets:
+            outstanding = [failure for failure in outstanding if not _covers(run, failure)]
+    return outstanding
 
 
 def _reported_failure_blockers(criteria: Sequence[str], notes_text: str) -> list[str]:
     if not any(_TEST_CUE.search(criterion) for criterion in criteria):
         return []
-    return [f"reported test failures: {count} failed" for count in _still_failing_counts(_run_results(notes_text))]
+    return [f"reported test failures: {failure.failed} failed" for failure in _outstanding_failures(notes_text)]
 
 
 def evaluate_acceptance_notes(acceptance_criteria: Sequence[str], notes_text: str) -> AcceptanceGateResult:

@@ -25,10 +25,11 @@ _ROLE_PROGRAMS = {
     | {"find"},
     "shell_wrapper": frozenset({"watch", "parallel"}),
     "shell": frozenset({"sh", "bash", "zsh"}),
-    "launcher": frozenset({"uv", "uvx", "npx", "bunx", "poetry", "pdm", "hatch", "pipx"}),
+    "launcher": frozenset({"uv", "uvx", "npx", "bunx", "poetry", "pdm", "hatch", "pipx", "coverage"}),
     "target_runner": frozenset({"make", "task"}),
     "test_program": frozenset({"pytest", "jest", "vitest"}),
     "package_manager": frozenset({"npm", "pnpm", "yarn", "bun"}),
+    "python": frozenset(),
 }
 _SCRIPT_LAUNCHERS = frozenset({"poetry", "pdm", "hatch"})
 # why: a value after a boolean flag is the wrapped program (xargs -0 grep), while unknown flags still take a value.
@@ -46,10 +47,10 @@ _WRAPPER_BOOLEAN_FLAGS = {
 }
 _Verdict = Callable[[list[str], str | None], str | None]
 _ROLES = {program: role for role, programs in _ROLE_PROGRAMS.items() for program in programs}
-_RUN_LAUNCHERS = frozenset({"uv", "pipx"}) | _SCRIPT_LAUNCHERS
+_RUN_LAUNCHERS = frozenset({"uv", "pipx", "coverage"}) | _SCRIPT_LAUNCHERS
+# why: a reserved word (if, do, {, !) opens a compound command, so the program is the word after it.
+_RESERVED_WORDS = frozenset({"if", "then", "elif", "else", "do", "while", "until", "!", "{"})
 _FIND_EXEC = frozenset({"-exec", "-execdir", "-ok", "-okdir"})
-_NPX_CALL_FLAGS = frozenset({"-c", "--call"})
-_PROBE_FLAGS = frozenset({"-v", "-V"})
 _INFO_FLAGS = frozenset({"-h", "--help", "-V", "-VV", "--version"})
 _SHELL_LONG_OPTIONS = "--rcfile= --init-file= --norc --noprofile --login --posix --verbose --noediting --restricted"
 # why: a shell or python script is a -c or -m value, else the first operand; -s, - or no operand reads stdin.
@@ -58,14 +59,11 @@ _STDIN_OPTIONS = {
     "python": ("cm", "WX", "bBdEhiIOPqsSuvRx", frozenset({"--check-hash-based-pycs="})),
 }
 _TEST_SCRIPTS = frozenset({"test", "t", "tst"})
-_RUN_SCRIPT_COMMANDS = frozenset({"run", "run-script"})
-_EXEC_COMMANDS = frozenset({"exec", "dlx", "x"})
 _TARGET_RUNNER_VALUE_FLAGS = {
     "make": frozenset({"-C", "--directory", "-f", "--file", "--makefile", "-I", "--include-dir", "-o", "-W"}),
     "task": frozenset({"-d", "--dir", "-t", "--taskfile", "-o", "--output"}),
 }
 _NARROWS = _INFO_FLAGS | {"--co", "--collect-only", "--fixtures", "--markers", "--setup-plan", "--filter"}
-_EXPRESSION_FLAGS = ("-k", "-m")
 _DEPTH = {"(": 1, ")": -1}
 _VALUE_FLAGS = frozenset(
     {"--deselect", "--ignore", "--ignore-glob", "-c", "-p", "-o", "--rootdir", "--confcutdir", "--basetemp"}
@@ -129,7 +127,7 @@ def _unchecked(why: str) -> str:
 
 
 def _role(token: str) -> str | None:
-    return "launcher" if _PYTHON_RE.match(name := Path(token).name) else _ROLES.get(name)
+    return "python" if _PYTHON_RE.match(name := Path(token).name) else _ROLES.get(name)
 
 
 def _program_verdict(tokens: list[str], stdin: str | None) -> str | None:
@@ -156,14 +154,15 @@ def _next_program(tokens: list[str], start: int, boolean_flags: frozenset[str] =
 
 def _skippable(token: str, previous: str, boolean_flags: frozenset[str] = frozenset()) -> bool:
     option_value = previous not in boolean_flags and bool(_VALUE_OPTION_RE.match(previous))
-    return token.startswith("-") or option_value or bool(_ASSIGNMENT_RE.match(token) or _DURATION_RE.match(token))
+    words = token.startswith("-") or option_value or token in _RESERVED_WORDS
+    return words or bool(_ASSIGNMENT_RE.match(token) or _DURATION_RE.match(token))
 
 
 def _wrapper_verdict(tokens: list[str], stdin: str | None) -> str | None:
     name = Path(tokens[0]).name
     start = next((i + 1 for i, arg in enumerate(tokens) if arg in _FIND_EXEC), len(tokens)) if name == "find" else 1
     at = _next_program(tokens, start, _WRAPPER_BOOLEAN_FLAGS.get(name, frozenset()))
-    probe = name == "command" and _PROBE_FLAGS.intersection(tokens[1:at])
+    probe = name == "command" and {"-v", "-V"}.intersection(tokens[1:at])
     return None if probe else _wrapped_verdict(tokens, at, stdin)
 
 
@@ -184,13 +183,21 @@ def _launcher_verdict(tokens: list[str], stdin: str | None) -> str | None:
     at = None if start is None else _next_program(tokens, start)
     if name in _SCRIPT_LAUNCHERS and (script_at := _test_script_at(tokens, start or 1, name)) is not None:
         return _test_program_verdict(tokens[script_at:], stdin)
-    if _PYTHON_RE.match(name) and (script := _python_inline_script(tokens)) is not None:
-        return _script_verdict(script, python=True)
-    if _PYTHON_RE.match(name) and _reads_stdin(tokens[1:], "python"):
-        return _script_verdict(stdin, python=True)
-    if _PYTHON_RE.match(name) and "-m" not in tokens[1:at]:
-        return None
     return _wrapped_verdict(tokens, at, stdin)
+
+
+# why: python options cluster (-Im pytest, -mpytest, -cSCRIPT), so a -c or -m letter is read inside a cluster too.
+def _python_verdict(tokens: list[str], stdin: str | None) -> str | None:
+    at = 1
+    while at < len(tokens) and tokens[at].startswith("-") and tokens[at] not in ("-", "--"):
+        settles_stdin, takes_value = _option_kind(cluster := tokens[at], "python")
+        at += 1 + takes_value
+        if settles_stdin is False and (switch := re.match(r"-[^cm]*([cm])(.*)", cluster)):
+            rest = [switch[2], *tokens[at:]] if switch[2] else tokens[at:]
+            if switch[1] == "c":
+                return _script_verdict(next(iter(rest), ""), python=True)
+            return _wrapped_verdict(rest, 0 if rest else None, stdin)
+    return _script_verdict(stdin, python=True) if _reads_stdin(tokens[1:], "python") else None
 
 
 # why: the script slot (after run, else the first operand) names a script, or any test word if no slot is found.
@@ -238,15 +245,10 @@ def _uv_run_end(tokens: list[str]) -> int | None:
     return None
 
 
-def _python_inline_script(tokens: list[str]) -> str | None:
-    at = next((i for i in range(1, len(tokens)) if tokens[i] in ("-c", "-m") or not tokens[i].startswith("-")), None)
-    return next(iter(tokens[at + 1 :]), "") if at is not None and tokens[at] == "-c" else None
-
-
 def _npx_inline_script(tokens: list[str]) -> str | None:
     for at in range(1, len(tokens)):
         flag, inline, value = tokens[at].partition("=")
-        if flag in _NPX_CALL_FLAGS:
+        if flag in ("-c", "--call"):
             return value if inline else next(iter(tokens[at + 1 :]), "")
         if _role(tokens[at]) is not None:
             return None
@@ -293,11 +295,11 @@ def _target_runner_verdict(tokens: list[str], stdin: str | None) -> str | None:
 # why: npm test and npm run test run the whole test script, and npm exec jest or yarn jest run the runner itself.
 def _package_manager_verdict(tokens: list[str], stdin: str | None) -> str | None:
     at = _next_program(tokens, 1)
-    if at is not None and tokens[at] in _EXEC_COMMANDS:
+    if at is not None and tokens[at] in ("exec", "dlx", "x"):
         return _wrapped_verdict(tokens, _next_program(tokens, at + 1), stdin)
     if at is not None and _role(tokens[at]) is not None:
         return _wrapped_verdict(tokens, at, stdin)
-    if at is not None and tokens[at] in _RUN_SCRIPT_COMMANDS:
+    if at is not None and tokens[at] in ("run", "run-script"):
         at = _next_program(tokens, at + 1)
     if at is None or _EXPANSION_RE.search(tokens[at]):
         return None if at is None else _unchecked("the script name expands a variable or a command")
@@ -316,7 +318,7 @@ def _unnarrowed(args: list[str]) -> bool:
     for arg in operands:
         if arg.split("=", 1)[0] in _NARROWS:
             return False
-        if arg.startswith(_EXPRESSION_FLAGS):
+        if arg.startswith(("-k", "-m")):
             expression = arg[2:].removeprefix("=") or next(operands, "")
             if not _excludes_only(_EXPRESSION_TOKEN_RE.findall(expression)):
                 return False

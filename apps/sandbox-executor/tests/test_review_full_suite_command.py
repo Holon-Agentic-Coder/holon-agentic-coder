@@ -102,6 +102,19 @@ from sandbox_executor.review_full_suite_command import FULL_SUITE, command_refus
         "poetry run -- test",
         "hatch run --unknown test",
         'watch -n2 "uv run task test"',
+        "coverage run -m pytest",
+        "uv run coverage run --branch -m pytest",
+        "python -m coverage run -m pytest",
+        "python -Im pytest",
+        "python -um pytest",
+        "python -mpytest",
+        "python -W ignore -Im pytest",
+        "if pytest; then echo ok; fi",
+        "if true; then pytest; fi",
+        "for d in a b; do pytest; done",
+        "while true; do uv run task test; done",
+        "{ pytest; }",
+        "! pytest",
     ],
 )
 def test_a_full_suite_command_is_refused(command: str) -> None:
@@ -143,6 +156,9 @@ def test_a_full_suite_command_is_refused(command: str) -> None:
             "parallel reads its commands from stdin, a file or an option value",
         ),
         ("watch", "watch reads its commands from stdin, a file or an option value"),
+        ("python -c'import pytest; pytest.main()'", "the -c script runs a test runner"),
+        ("python -Ic 'import pytest; pytest.main()'", "the -c script runs a test runner"),
+        ("python -m $MODULE", "the wrapped program expands a variable or a command"),
     ],
 )
 def test_a_command_whose_script_or_target_cannot_be_determined_is_refused(command: str, why: str) -> None:
@@ -214,6 +230,12 @@ def test_a_command_whose_script_or_target_cannot_be_determined_is_refused(comman
         'watch -n2 "git status"',
         'parallel -j4 "pytest {}" ::: tests/a.py',
         "pdm run -- lint",
+        "coverage run -m pytest tests/a.py",
+        "coverage report",
+        "python -Im pip --version",
+        "python -m",
+        "if grep -q pytest setup.cfg; then echo found; fi",
+        "! grep -rn pytest src",
     ],
 )
 def test_a_harmless_or_targeted_command_is_not_refused(command: str) -> None:

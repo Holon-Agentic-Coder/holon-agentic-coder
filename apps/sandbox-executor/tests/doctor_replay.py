@@ -10,6 +10,7 @@ from typing import Any, TextIO
 import pytest
 from sandbox_executor import config_env, local_llm, local_llm_health
 from sandbox_executor.cli import doctor as cli_doctor
+from sandbox_executor.cli import doctor_env
 
 
 @contextlib.contextmanager
@@ -38,7 +39,7 @@ def replayed_environment_report() -> Iterator[None]:
     def replaying(fetch: local_llm_health.Fetcher | None = None, out: TextIO | None = None) -> int:
         if out is None:
             return real(fetch=fetch)
-        key = (tuple(sorted(os.environ.items())), local_llm.host_models_json, fetch)
+        key = (tuple(sorted(os.environ.items())), local_llm.host_models_json, doctor_env.read_quota, fetch)
         if key not in store:
             written = io.StringIO()
             code = real(fetch=fetch, out=written)

@@ -15,9 +15,10 @@ from sandbox_executor.orchestration.slot_card_parking import (
 )
 from sandbox_executor.orchestration.slot_lifecycle import REASON_LAUNCH_REFUSED
 from sandbox_executor.orchestration.slot_redraft import IntentReadiness
+from sandbox_executor.orchestration.slot_resume import SlotResumes
 from sandbox_executor.orchestration.slot_stage_runner import CardStages
 from sandbox_executor.orchestration.slot_status import WaitingEntry
-from sandbox_executor.orchestration.work_queue import WorkEntry
+from sandbox_executor.orchestration.work_queue import RESUME_PICK_CLASS, WorkEntry
 
 LAUNCH_REFUSALS_DIR = "launch-refusals"
 CAUSE_LAUNCH_REFUSED = "launch_refused"
@@ -73,10 +74,13 @@ class SlotLaunchRefusals:
         card_stages: CardStages,
         readiness: IntentReadiness | None,
         store_type: type[SlotCardParking] = SlotCardParking,
+        *,
+        resumes: SlotResumes | None = None,
     ) -> None:
         self._state_dir = Path(state_dir)
         self._card_stages = card_stages
         self._readiness = readiness
+        self._resumes = resumes
         # why: a passing readiness check clears the card's record in the main store, so the count lives in its own
         self._store = store_type(self._state_dir / LAUNCH_REFUSALS_DIR, stage_log=card_stages.log)
 
@@ -89,12 +93,18 @@ class SlotLaunchRefusals:
             self._card_stages.launch_recorded(row, entry, None, now, staged=staged)
             if staged:
                 self._store.record_success(entry.entry_id)
+                if self._resumes is not None:
+                    self._resumes.card_launched(entry.entry_id)
             return True
         if not staged:
             self._card_stages.launch_recorded(row, entry, REASON_LAUNCH_REFUSED, now, staged=False)
             return False
         detail = refusal_detail(self._echoed_capture(attempt, earlier_capture), child_env)
         self._card_stages.launch_recorded(row, entry, detail, now, staged=True)
+        if self._resumes is not None and entry.pick_class == RESUME_PICK_CLASS:
+            # why: a refused resume parks the card at once, so it has no backoff to count
+            self._resumes.refused(attempt, detail)
+            return False
         fingerprint = card_input_fingerprint(entry, attempt.card_payload, self._readiness)
         self._store.record_failure(entry.entry_id, CardFailure(CAUSE_LAUNCH_REFUSED, detail, fingerprint, row), now)
         return False

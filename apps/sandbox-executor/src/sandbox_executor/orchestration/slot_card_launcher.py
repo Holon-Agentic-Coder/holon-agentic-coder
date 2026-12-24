@@ -7,7 +7,7 @@ import subprocess
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Protocol, runtime_checkable
+from typing import IO, Any, Protocol, runtime_checkable
 
 from sandbox_executor.orchestration.flow_exit import (
     LAUNCHING,
@@ -24,9 +24,17 @@ from sandbox_executor.orchestration.slot_card_moves import card_id_for_entry
 from sandbox_executor.orchestration.slot_launch_env import state_mtime_ns
 from sandbox_executor.orchestration.slot_launch_survival import launch_survived
 from sandbox_executor.orchestration.slot_launcher import FlowLauncher, LaunchedChild, SubprocessLauncher
+from sandbox_executor.orchestration.slot_resume import resume_argv, resume_checkpoint_or_refusal
+from sandbox_executor.orchestration.slot_resume_parking import (
+    SLOT_RESUMES_FILE,
+    launch_copy_with_target_branch,
+    read_checkpoint_data,
+    read_resume_records,
+    resume_stage_options,
+)
 from sandbox_executor.orchestration.slot_table import SlotRow
 from sandbox_executor.orchestration.static_launch_check import MAX_SLUG_LENGTH
-from sandbox_executor.orchestration.work_queue import WorkEntry
+from sandbox_executor.orchestration.work_queue import RESUME_PICK_CLASS, WorkEntry
 
 IntentFiles = Callable[[WorkEntry], tuple[str, str]]
 Spawn = Callable[..., subprocess.Popen[bytes]]
@@ -36,6 +44,7 @@ LAUNCH_STDERR_DIR = "launch-stderr"
 _CAPTURE_SUFFIX = ".log"
 _SLUG_SEPARATORS = re.compile(r"[^a-z0-9]+")
 _SLUG_DIGEST_LENGTH = 8
+_ENGINE_DEFAULT_TARGET_BRANCH = "main"
 
 
 @dataclass(frozen=True)
@@ -144,27 +153,62 @@ class CardFlowLauncher(SubprocessLauncher):
         self._repo = repo
         self._launch_intents_dir = Path(state_dir) / LAUNCH_INTENTS_DIR
         self._launch_stderr_dir = Path(state_dir) / LAUNCH_STDERR_DIR
+        self._resumes_path = Path(state_dir) / SLOT_RESUMES_FILE
         self._spawn = spawn
 
     def launch_card(self, row: SlotRow, entry: WorkEntry, child_env: dict[str, str]) -> LaunchedChild | None:
-        intent_path, coverage_path = self._intent_files(entry)
         slug = card_flow_slug(row.slot_id, entry.entry_id)
         try:
             # why: the capture is opened before anything else can refuse, so only a launch that cannot create its
             # why: capture leaves an earlier launch's as the newest
             with self._next_capture(slug).open("wb") as launch_stderr:
-                intent = _read_intent(intent_path)
-                if intent is None:
+                if entry.pick_class == RESUME_PICK_CLASS:
+                    argv = self._recorded_resume_argv(row, entry, slug, launch_stderr)
+                else:
+                    argv = self._recorded_launch_argv(row, entry, slug)
+                if argv is None:
                     return None
-                launched_intent = {**intent, "slug": slug}
-                launch_copy = self._write_launch_copy(launched_intent)
-                record_launching(self._target.flow_state_dir, row.slot_id, self._target.state_path_of(launched_intent))
-                argv = self.flow_argv(row, entry, launch_copy, coverage_path)
                 child = self._spawn(argv, env=child_env, stderr=launch_stderr)
         except OSError:
             return None
         self._children[row.slot_id] = child
         return LaunchedChild(poll=child.poll)
+
+    def _recorded_launch_argv(self, row: SlotRow, entry: WorkEntry, slug: str) -> list[str] | None:
+        intent_path, coverage_path = self._intent_files(entry)
+        intent = _read_intent(intent_path)
+        if intent is None:
+            return None
+        # why: the engine records this target branch for an intent that names none, and it refuses a resume whose
+        # why: intent file lacks a field its checkpoint records
+        launched_intent = {"target_branch": _ENGINE_DEFAULT_TARGET_BRANCH, **intent, "slug": slug}
+        launch_copy = self._write_launch_copy(launched_intent)
+        record_launching(self._target.flow_state_dir, row.slot_id, self._target.state_path_of(launched_intent))
+        return self.flow_argv(row, entry, launch_copy, coverage_path)
+
+    def _recorded_resume_argv(
+        self, row: SlotRow, entry: WorkEntry, slug: str, launch_stderr: IO[bytes]
+    ) -> list[str] | None:
+        launch_copy = self._launch_copy_path(slug)
+        checkpoint = self._resume_checkpoint(row, entry, slug, launch_copy)
+        if isinstance(checkpoint, str):
+            launch_stderr.write(f"{checkpoint}\n".encode())
+            return None
+        checkpoint_data = read_checkpoint_data(checkpoint)
+        refusal = launch_copy_with_target_branch(launch_copy, checkpoint_data, _ENGINE_DEFAULT_TARGET_BRANCH)
+        if refusal is not None:
+            launch_stderr.write(f"{refusal}\n".encode())
+            return None
+        # why: stamping the settled halted state as stale makes the resumed flow's next state read as its own
+        record_launching(self._target.flow_state_dir, row.slot_id, slot_state_path(checkpoint.parent, slug))
+        stage_options = resume_stage_options(checkpoint_data)
+        return resume_argv(row, launch_copy, checkpoint, self._target.worktree, stage_options)
+
+    def _resume_checkpoint(self, row: SlotRow, entry: WorkEntry, slug: str, launch_copy: Path) -> Path | str:
+        record = read_resume_records(self._resumes_path).get(entry.entry_id)
+        recorded_checkpoint = record.checkpoint if record is not None else ""
+        launch = recorded_launch(self._target.flow_state_dir, row.slot_id)
+        return resume_checkpoint_or_refusal(launch, row.slot_id, slug, launch_copy, recorded_checkpoint)
 
     def _next_capture(self, slug: str) -> Path:
         self._launch_stderr_dir.mkdir(parents=True, exist_ok=True)
@@ -188,8 +232,11 @@ class CardFlowLauncher(SubprocessLauncher):
             str(self._target.worktree),
         ]
 
+    def _launch_copy_path(self, slug: str) -> Path:
+        return self._launch_intents_dir / f"{slug}.json"
+
     def _write_launch_copy(self, launched_intent: dict[str, Any]) -> Path:
-        launch_copy = self._launch_intents_dir / f"{launched_intent['slug']}.json"
+        launch_copy = self._launch_copy_path(launched_intent["slug"])
         self._launch_intents_dir.mkdir(parents=True, exist_ok=True)
         launch_copy.write_text(json.dumps(launched_intent, indent=2), encoding="utf-8")
         return launch_copy

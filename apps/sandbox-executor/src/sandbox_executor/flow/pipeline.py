@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import contextlib
 import logging
 import os
 import subprocess
@@ -11,12 +10,7 @@ from typing import Any, ClassVar
 
 from sandbox_executor.base_ci_gate import check_base_ci, guard_stage_runner
 from sandbox_executor.budget_limits import UNLIMITED, minutes_text, unlimited_stage_warning
-from sandbox_executor.budgets import (
-    Budgets,
-    StageTimer,
-    active_stage_timer,
-    load_budgets,
-)
+from sandbox_executor.budgets import Budgets, StageTimer, load_budgets
 from sandbox_executor.flow.calibrate_rerun import rerun_calibration
 from sandbox_executor.flow.calibrate_sync import restore_starting_branch
 from sandbox_executor.flow.checkpoint import save_checkpoint
@@ -31,6 +25,7 @@ from sandbox_executor.flow.limit_wait import LimitClock, run_stage_waiting_out_l
 from sandbox_executor.flow.pipeline_base_ci import _exclude_base_ci_wait, _record_base_ci_wait, _refuse_execution
 from sandbox_executor.flow.pipeline_budget import _StageBudgetMixin
 from sandbox_executor.flow.pipeline_replan import _ReplanMixin
+from sandbox_executor.flow.pipeline_stage_scope import _stage_scope
 from sandbox_executor.flow.resume_guard import _resume_context_error
 from sandbox_executor.flow.review_restart import approval_stands, calibrate_with_review_restart
 from sandbox_executor.flow.stage_status import _PIPELINE_STOP_STATUSES, REVIEW_BOUNDARY_STATUSES
@@ -42,6 +37,7 @@ from sandbox_executor.flow.stages.plan import run_plan_stage
 from sandbox_executor.flow.stages.review import run_review_stage
 from sandbox_executor.flow.target_sync_hooks import at_stage_boundary
 from sandbox_executor.flow.target_sync_result import SyncBoundary
+from sandbox_executor.flow.worktree_edit_backup import _back_up_uncommitted_worktree_edits
 from sandbox_executor.flow_guard import pre_run_guard_error
 from sandbox_executor.git_flow import target_worktree_problem
 from sandbox_executor.ledger import validate_stage_ledger
@@ -96,10 +92,8 @@ class PipelineEngine(_ReplanMixin, _StageBudgetMixin):
         timer = StageTimer(stage.value, self.stage_budget_seconds(stage), clock=self.clock)
         if timer.unlimited:
             self.context.log(f"WARNING: {unlimited_stage_warning(stage.value)}")
-        # why: role containers read HOLON_STAGE_BUDGET_SECONDS from the active stage timer; review times each pass.
-        scope = active_stage_timer(timer) if stage != FlowStage.REVIEW else contextlib.nullcontext(timer)
         try:
-            with scope:
+            with _stage_scope(stage, timer):
                 result = self.execute_stage(stage)
         except Exception as e:
             logger.warning("stage execution failed (%s)", type(e).__name__)
@@ -223,6 +217,7 @@ class PipelineEngine(_ReplanMixin, _StageBudgetMixin):
             f"Pipeline run initiated from stage: {first_stage.value.upper()} "
             f"(dry_run={self.context.dry_run}, auto_calibrate={self.context.auto_calibrate})"
         )
+        _back_up_uncommitted_worktree_edits(self.context, self.from_stage)
         guard_error = pre_run_guard_error(
             self.context, self.worktree_validator, self.from_stage
         ) or _resume_context_error(self.context, self.from_stage, self.checkpoint_path)

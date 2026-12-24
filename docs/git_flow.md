@@ -77,10 +77,14 @@ branch/sub-branch naming collisions in Git and enabling the creation of a clean,
 - **The `/_` leaf suffix appears only on git branch refs**, never on bare IDs. Code converts between bare IDs and branch
   refs solely through `to_branch_ref` and `from_branch_ref` in `sandbox_executor/ref_names.py`.
 - **Legacy fields (read-only compatibility; historic rows are never rewritten):**
-  - `branch` on `intents.jsonl` rows: historically stored as a bare intent ID or deprecated alias for the intent branch
-    ref (`intent_branch`).
-  - Ref-shaped `parent_intent_id` on older sub-intent rows: historically carried a trailing `/_` branch-ref suffix
-    before bare-ID normalisation.
+  - `branch` on `intents.jsonl` rows: new rows still write `branch`, equal to the bare `intent_id`, for existing
+    readers. Older rows carry only `branch` and no `intent_id` or `intent_branch`.
+  - Ref-shaped `parent_intent_id` on older sub-intent rows: it ends in `/_` and named the deciding plan branch. New rows
+    record the bare ID of the parent intent.
+
+**Intent file input.** `intent_id` names an existing intent. `branch` is a deprecated alias of it. When both are given,
+`intent_id` wins. The value may be a bare ID or a branch ref. Every reader of the input ID goes through one function,
+`recorded_intent_id` in `sandbox_executor/ref_names.py`.
 
 ### 2.1 Root Intent Branch
 
@@ -151,7 +155,8 @@ branch, so a child and a grandchild sharing a slug never overwrite each other's.
 
 **Provenance.** A sub-intent's `intents.jsonl` row and its plan header record the node that decided the split:
 
-- `parent_intent_id`: the parent intent.
+- `parent_intent_id`: the bare ID of the intent that listed the sub-intent, never the deciding plan.
+- `parent_intent_branch`: the branch ref of that intent.
 - `deciding_branch`: the deciding node's branch (`I-.../_`, `I-.../P-.../_` or `I-.../P-.../E-.../_`).
 - `parent_plan_id`: the deciding plan, when a plan, an execution of that plan or a review decided the split (a
   review-decided split records the reviewed plan).
@@ -161,10 +166,15 @@ branch, so a child and a grandchild sharing a slug never overwrite each other's.
   `deciding_branch`).
 - `sub_intent`: the `slug` and `acceptance` of the item in the deciding node's sub-intent list that the branch serves.
 
+The row also records the sub-intent's own names: `intent_id`, `intent_branch` and `branch`, which equals `intent_id`.
+
 ```json
 {
+  "intent_id": "I-1771890389-refactor-metrics/P-1771890390-CLA-CS4.6/P-1771890392-CLA-CS4.6",
+  "intent_branch": "I-1771890389-refactor-metrics/P-1771890390-CLA-CS4.6/P-1771890392-CLA-CS4.6/_",
   "branch": "I-1771890389-refactor-metrics/P-1771890390-CLA-CS4.6/P-1771890392-CLA-CS4.6",
   "parent_intent_id": "I-1771890389-refactor-metrics",
+  "parent_intent_branch": "I-1771890389-refactor-metrics/_",
   "deciding_branch": "I-1771890389-refactor-metrics/P-1771890390-CLA-CS4.6/_",
   "parent_plan_id": "P-1771890390-CLA-CS4.6",
   "target_branch": "I-1771890389-refactor-metrics/P-1771890390-CLA-CS4.6/_",
@@ -254,8 +264,9 @@ every sub-intent and execution branch at any depth.
   its branch name, so a level of nesting adds one short plan segment whatever the slug is. A root intent with a
   32-character slug and two levels of sub-intents fit the limit (including `refs/heads/` and `/calibrated`) with no
   shortening; the length check refuses a deeper tree that does not.
-- **Resume:** a resumed flow keeps the names it already created. The recorded `branch` (intent), the checkpoint and the
-  per-child progress entries are used as they are and the shortening rule is never re-run on them.
+- **Resume:** a resumed flow keeps the names it already created. The recorded `intent_id` (or its deprecated alias
+  `branch`), the checkpoint and the per-child progress entries are used as they are and the shortening rule is never
+  re-run on them.
 - **Ledger:** the original text stays recoverable. An intent row records `original_slug` only when its slug was
   shortened. Plan and execution rows record the full `agent` and `model`; the ticker and model code appear only in
   names. Older rows may still carry `original_agent` and `original_model` from the retired label shortening; readers
@@ -402,11 +413,12 @@ Stage 3 never halts for a human. The executor's outcome is judged against the pl
   (intent, plan, execute, review, calibrate). Nesting is bounded by `MAX_SUB_INTENT_DEPTH`, checked against the plan
   before the executor is dispatched when the plan can be read.
   - **Nesting under the plan branch.** Each child is named `{plan}/P-{timestamp}-{ticker}-{model code}/_` (`{plan}` is
-    the plan branch without `/_`) and records the plan branch that listed it as both its `target_branch` and its
-    `parent_intent_id`, never the intent branch and never `main`. Its intents row records the item's slug and acceptance
-    as `sub_intent` (section 2.2). Stage 1 cuts the child from `origin/{plan branch}`, so it starts from the plan branch
-    tip as it stands then. The plan branch comes from the flow context, else from the decision record; when neither is
-    known, Stage 3 fails rather than fall back.
+    the plan branch without `/_`) and records the plan branch that listed it as its `target_branch` and its
+    `deciding_branch`, never the intent branch and never `main`. Its `parent_intent_id` is the bare ID of the intent
+    that owns that plan, `parent_intent_branch` is that intent's ref, and `parent_plan_id` is the plan's bare ID. Its
+    intents row records the item's slug and acceptance as `sub_intent` (section 2.2). Stage 1 cuts the child from
+    `origin/{plan branch}`, so it starts from the plan branch tip as it stands then. The plan branch comes from the flow
+    context, else from the decision record; when neither is known, Stage 3 fails rather than fall back.
   - **Planning on the child branch.** The child's Stage 2 commits the plan onto the child branch itself, and the plan
     row's `intent_branch` is the parent plan branch. The host publishes it only as a fast-forward, and only when its
     `ledger_revision` is higher than the one on `origin`; the commits of a failed planner stay local. A re-plan replaces

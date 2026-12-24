@@ -20,7 +20,7 @@ from sandbox_executor.orchestration.slot_stage_runner import (
     StageLog,
 )
 from sandbox_executor.orchestration.slot_table import SlotRow
-from sandbox_executor.orchestration.work_queue import WorkEntry
+from sandbox_executor.orchestration.work_queue import RESUME_PICK_CLASS, WorkEntry
 
 DEFAULT_CARD_MAX_ATTEMPTS = 3
 DEFAULT_CARD_BACKOFF_SECONDS = READINESS_RECHECK_SECONDS
@@ -316,6 +316,9 @@ class SlotCardParking:
         cause: str = "readiness_refused",
     ) -> str | None:
         if readiness is None or card_id_for_entry(attempt.entry.entry_id) is None:
+            return None
+        # why: a resume relaunches the copy that already passed this check, and the engine skips coverage on a resume
+        if attempt.entry.pick_class == RESUME_PICK_CLASS:
             return None
         fingerprint = card_input_fingerprint(attempt.entry, attempt.card_payload, readiness)
         with self.claimed_attempt(attempt.entry.entry_id, attempt.row.slot_id, fingerprint, attempt.now) as claimed:

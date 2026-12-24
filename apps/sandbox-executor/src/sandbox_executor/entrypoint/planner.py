@@ -5,7 +5,7 @@ import os
 import sys
 import tempfile
 import time
-from collections.abc import Generator
+from collections.abc import Generator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -14,8 +14,9 @@ from sandbox_executor.agent_runner import get_runner, get_workspace_dir
 from sandbox_executor.artefacts import plan_metrics
 from sandbox_executor.budgets import format_stage_summary, read_replan_feedback, resolve_entropy_budget
 from sandbox_executor.calibration_predicted import plans_row_revision
+from sandbox_executor.entrypoint.execution_args import amended_intent_fields
 from sandbox_executor.entrypoint.execution_workspace import start_branch_from_host_fetch
-from sandbox_executor.entrypoint.plan_id_unique import mint_plan_id
+from sandbox_executor.entrypoint.plan_id_unique import _is_plan_id, mint_plan_id
 from sandbox_executor.entrypoint.planner_helpers import (
     PLANNER_GIT_IDENTITY as PLANNER_GIT_IDENTITY,
 )
@@ -83,6 +84,7 @@ from sandbox_executor.turns import run_turn
 
 # why: the plan validator's parser, so plans.jsonl and holon flow never read different numbers from one plan
 parse_metrics = plan_metrics
+_REVISE_PLAN_TOKEN = "--revise-plan="
 
 
 def _unique_temp_file(prefix: str, suffix: str) -> str:
@@ -108,6 +110,39 @@ def _place_plan(
     prefix = from_branch_ref(intent_branch)
     plan_id = mint_plan_id(repo, repo_dir, prefix, plan_seq, agent_model)
     return PlanPlacement(intent_branch, plan_id, to_branch_ref(f"{prefix}/{plan_id}"))
+
+
+def _split_revise_token(argv: list[str]) -> tuple[list[str], str | None]:
+    revised = [arg.removeprefix(_REVISE_PLAN_TOKEN) for arg in argv if arg.startswith(_REVISE_PLAN_TOKEN)]
+    return [arg for arg in argv if not arg.startswith(_REVISE_PLAN_TOKEN)], revised[-1] if revised else None
+
+
+def _place_revised_plan(intent_branch: str, revised_branch: str) -> PlanPlacement:
+    prefix = from_branch_ref(intent_branch)
+    plan_id = from_branch_ref(revised_branch).rpartition("/")[2]
+    is_plan_of_intent = _is_plan_id(plan_id) and revised_branch == to_branch_ref(f"{prefix}/{plan_id}")
+    # why: the token is repository-controlled input, so only the branch form of a plan of this root intent passes
+    if is_child_plan_branch(intent_branch) or not is_plan_of_intent:
+        raise ValueError(
+            f"'{revised_branch}' is not a plan branch of the intent '{intent_branch}'; "
+            f"{_REVISE_PLAN_TOKEN}<plan branch> names the existing plan branch whose plan is revised in place"
+        )
+    return PlanPlacement(intent_branch, plan_id, revised_branch)
+
+
+def _amendment_notice(ctx: PlanContext, amended_fields: Sequence[str]) -> str:
+    named = ", ".join(amended_fields) or "not recorded; compare the intent metadata with the earlier plan"
+    return (
+        f"The intent was amended after the plan on '{ctx.plan_branch}' was written. "
+        f"Amended intent field(s): {named}. "
+        "The earlier revision of the plan is committed at the branch tip: read it with "
+        f"`git show HEAD:{ctx.plan_md_rel}`. Write revision {ctx.ledger_revision} of the same plan to the same file. "
+        "Revise the plan so that the execution changes only what the amendment needs, and mark every step that the "
+        "earlier execution already delivered as done. "
+        "Keep every path of the earlier Touch Set and add only the paths the amendment needs: the host checks the "
+        "whole diff of the execution branch against the Touch Set. "
+        "Do not add a sub-intent list: an amended plan is applied on the existing execution branch and cannot be split."
+    )
 
 
 # why: the host can add a revision of its own when it backfills a plan decision, so the rows are not counted
@@ -137,13 +172,14 @@ def _earlier_plan_set_aside(ctx: PlanContext) -> Generator[None]:
 
 
 def main() -> None:
-    if len(sys.argv) < 4:
+    argv, revised_branch = _split_revise_token(sys.argv)
+    if len(argv) < 4:
         print("Usage: planner.py <intent_branch> <agent_name> <model_name>")
         sys.exit(1)
 
-    intent_branch = sys.argv[1]
-    agent_name = sys.argv[2]
-    model_name = sys.argv[3]
+    intent_branch = argv[1]
+    agent_name = argv[2]
+    model_name = argv[3]
 
     runner = get_runner(agent_name)
     runner.validate()
@@ -156,7 +192,10 @@ def main() -> None:
     safe_model = _sanitize_string(model_name, fallback="unknown-model")
     repo = GitRepository(repo_dir, runner=run_cmd)
     try:
-        placement = _place_plan(repo, repo_dir, intent_branch, plan_seq, (agent_name, model_name))
+        if revised_branch is None:
+            placement = _place_plan(repo, repo_dir, intent_branch, plan_seq, (agent_name, model_name))
+        else:
+            placement = _place_revised_plan(intent_branch, revised_branch)
     except ValueError as exc:
         print(f"Error: {exc}", file=sys.stderr)
         sys.exit(1)
@@ -164,7 +203,9 @@ def main() -> None:
 
     # why: the host already fetched the intent branch into the mounted worktree
     try:
-        start_branch_from_host_fetch(repo, repo_dir, intent_branch, plan_branch)
+        # why: a plan revised in place starts from its own tip, so the earlier revisions stay below the new one
+        base_branch = intent_branch if revised_branch is None else plan_branch
+        start_branch_from_host_fetch(repo, repo_dir, base_branch, plan_branch)
     except RuntimeError as exc:
         print(f"Error: {redact_agent_secrets(str(exc))}")
         sys.exit(1)
@@ -195,6 +236,9 @@ def main() -> None:
         plan_md_path=os.path.join(repo_dir, plan_md_rel),
         ledger_revision=_next_plan_revision(repo_dir, plan_branch),
     )
+    if revised_branch is not None:
+        notice = _amendment_notice(ctx, amended_intent_fields(repo_dir, intent_branch))
+        replan_feedback = "\n\n".join(part for part in (notice, replan_feedback) if part)
     hooks = PlannerHooks(
         run_cmd=run_cmd,
         run_turn=run_turn,

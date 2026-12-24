@@ -10,13 +10,13 @@ from typing import Any
 
 import pytest
 from sandbox_executor.cli.commands import flow as flow_cmd
+from sandbox_executor.cli.commands._flow_pr_state import pr_merge_or_queued_state
 from sandbox_executor.cli.commands._flow_resume import apply_run_switches
 from sandbox_executor.cli.commands._flow_resume_guard import (
     PrMergeStopped,
     PrMergeStopResult,
     PrWatchHooks,
     choose_resume_stage,
-    pr_merge_or_queued_state,
     seed_last_reviewed_head,
     watch_pr_while_running,
 )

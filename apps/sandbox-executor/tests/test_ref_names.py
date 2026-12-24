@@ -7,6 +7,9 @@ from pathlib import Path
 import pytest
 from sandbox_executor import ref_names
 from sandbox_executor.budgets import MAX_SUB_INTENT_DEPTH
+from sandbox_executor.cli.commands import intent as intent_command
+from sandbox_executor.cli.commands._flow_context import _restore_checkpoint_slug
+from sandbox_executor.flow.checkpoint_discovery import _checkpoint_names
 from sandbox_executor.flow.context import FlowContext, StageStatus
 from sandbox_executor.flow.stages.intent import run_intent_stage
 from sandbox_executor.intent_assumption_rules import default_assumptions_fields
@@ -27,6 +30,7 @@ from sandbox_executor.ref_names import (
     fit_parts,
     measured_length,
     named_push_rejection,
+    recorded_intent_id,
     resolve_root_intent_branch,
     root_intent_slug,
     shorten_text,
@@ -277,6 +281,8 @@ def test_root_intent_slug_keeps_an_accepted_recorded_branch_and_sanitises_a_supp
     assert root_intent_slug({"slug": "Fix The Thing!"}, "ignored") == "fix-the-thing"
     recorded = {"slug": "s" * 40, "branch": f"I-1-{'s' * 40}"}
     assert root_intent_slug(recorded, "ignored") == "s" * 40
+    recorded_by_id = {"slug": "s" * 40, "intent_id": f"I-1-{'s' * 40}"}
+    assert root_intent_slug(recorded_by_id, "ignored") == "s" * 40
     with pytest.raises(SlugTooLongError):
         root_intent_slug({"slug": "s" * 33}, "ignored")
 
@@ -339,3 +345,78 @@ def test_root_name_is_shortened_only_when_it_exceeds_the_limit_or_leaves_no_room
     assert "original_slug" in over_limit_data
     at_limit = resolve_root_intent_branch({}, "s" * room, SEQ, "", "")
     assert measured_length(at_limit) + 2 * ref_names._MIN_SEGMENT_LENGTH <= MAX_REF_LENGTH
+
+
+INTENT_ID_KEYS = ("intent_id", "branch")
+
+
+@pytest.mark.parametrize(
+    ("intent_data", "expected"),
+    [
+        ({"intent_id": "I-1-root"}, "I-1-root"),
+        ({"branch": "I-1-root"}, "I-1-root"),
+        ({"intent_id": "I-1-root/_"}, "I-1-root"),
+        ({"branch": "I-1-root/_"}, "I-1-root"),
+        ({"intent_id": "I-1-root/P-2-CLA-X--1-kid/_"}, "I-1-root/P-2-CLA-X--1-kid"),
+        ({"intent_id": "I-1-wins", "branch": "I-2-loses"}, "I-1-wins"),
+        ({"intent_id": "", "branch": "I-2-alias"}, "I-2-alias"),
+        ({"intent_id": None, "branch": "I-2-alias/_"}, "I-2-alias"),
+        ({}, ""),
+        ({"slug": "only-a-slug"}, ""),
+    ],
+)
+def test_recorded_intent_id_reads_the_bare_id_and_prefers_intent_id_over_its_alias(
+    intent_data: dict[str, str | None], expected: str
+):
+    assert recorded_intent_id(intent_data) == expected
+
+
+@pytest.mark.parametrize("recorded", [f"I-1-{SLUG_32}", f"I-1-{SLUG_32}/_"])
+def test_an_input_with_intent_id_resolves_like_one_with_branch(monkeypatch: pytest.MonkeyPatch, recorded: str):
+    monkeypatch.setattr("sandbox_executor.ref_names._fit_intent_parts", _fail_recomputed)
+    resolved = {}
+    for key in INTENT_ID_KEYS:
+        data = {key: recorded}
+        resolved[key] = (resolve_root_intent_branch(data, SLUG_32, 99, AGENT, MODEL), data["slug"], sorted(data))
+    assert resolved["intent_id"][:2] == resolved["branch"][:2] == (f"I-1-{SLUG_32}", SLUG_32)
+    assert resolved["intent_id"][2] == ["intent_id", "slug"] and resolved["branch"][2] == ["branch", "slug"]
+
+
+@pytest.mark.parametrize("key", INTENT_ID_KEYS)
+@pytest.mark.parametrize("recorded", ["I-1797000000-recut", "I-1797000000-recut/_"])
+def test_every_reader_of_the_input_id_accepts_intent_id_and_its_alias(key: str, recorded: str):
+    assert _checkpoint_names({key: recorded}) == ("recut", "recut")
+    assert _checkpoint_names({key: recorded, "slug": "given"}) == ("given", "given")
+    assert intent_command._flow_slug({key: recorded}) == "recut"
+    assert intent_command._flow_slug({key: recorded, "slug": "Given Slug"}) == "given-slug"
+
+
+@pytest.mark.parametrize("key", INTENT_ID_KEYS)
+@pytest.mark.parametrize("parent_intent_id", ["I-1797000000-parent", "I-1797000000-parent/P-1-CLA-X/_"])
+@pytest.mark.parametrize("recorded_suffix", ["", "/_"])
+def test_a_sub_intent_checkpoint_is_keyed_on_its_bare_id_for_both_input_keys(
+    key: str, parent_intent_id: str, recorded_suffix: str
+):
+    child_id = "I-1797000000-parent/P-1-CLA-X--1-kid"
+    child_data = {key: f"{child_id}{recorded_suffix}", "slug": "kid", "parent_intent_id": parent_intent_id}
+    assert _checkpoint_names(child_data) == ("kid", child_id)
+
+
+class _CheckpointWithoutSlug:
+    intent_slug = None
+
+
+class _ContextOf:
+    def __init__(self, intent_data: dict[str, str]) -> None:
+        self.intent_data = intent_data
+
+
+@pytest.mark.parametrize("key", INTENT_ID_KEYS)
+def test_the_checkpoint_slug_is_restored_from_intent_id_and_from_its_alias(key: str):
+    context = _ContextOf({key: "I-1797000000-recut"})
+    _restore_checkpoint_slug(_CheckpointWithoutSlug(), context)
+    assert context.intent_data == {key: "I-1797000000-recut", "slug": "recut"}
+
+
+def test_the_intent_command_falls_back_when_no_id_and_no_slug_is_given():
+    assert intent_command._flow_slug({}) == intent_command._FALLBACK_BRANCH_NAME

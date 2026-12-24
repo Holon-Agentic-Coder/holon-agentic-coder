@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 
 from sandbox_executor.budgets import StageTimer
 from sandbox_executor.flow.review import resolver_timing
+from sandbox_executor.github_rate_limit_wait import PRIMARY_QUOTA_WINDOW_SECONDS, rate_limit_wait_bound
 
 if TYPE_CHECKING:
     from sandbox_executor.flow.context import FlowContext
@@ -25,6 +26,7 @@ class _IterationPhaseSeconds:
     resolver_guards_and_push: float | None = None
     local_tests: float | None = None
     ci_wait: float | None = None
+    rate_limit_wait: float = 0.0
 
 
 @dataclasses.dataclass
@@ -36,12 +38,19 @@ class _AttributedIterationTimer(StageTimer):
     def __init__(self, stage: str, budget_seconds: float | None, clock: Callable[[], float]) -> None:
         super().__init__(stage, budget_seconds, clock)
         self.iteration_started = self._start
-        self.ci_wait_seconds: float | None = None
+        self._ci_wait_credited = False
 
-    def credit(self, seconds: float) -> None:
-        # why: every credit on the iteration timer is CI waiting excluded from the iteration budget.
-        self.ci_wait_seconds = (self.ci_wait_seconds or 0.0) + max(0.0, seconds)
-        super().credit(seconds)
+    def credit(self, seconds: float) -> float:
+        credited = super().credit(seconds)
+        self._ci_wait_credited = True
+        return credited
+
+    @property
+    def ci_wait_seconds(self) -> float | None:
+        if not self._ci_wait_credited:
+            return None
+        # why: every credit except a rate-limit wait is CI waiting excluded from the iteration budget.
+        return max(0.0, self.credited_seconds - self.rate_limit_wait_seconds)
 
 
 def _measured_seconds(phases: Sequence[_LabelledPhase]) -> list[float]:
@@ -61,11 +70,13 @@ def _format_iteration_attribution(iteration: int, wall_seconds: float, phases: _
     model_api = (("reviewer ensemble", phases.reviewer_ensemble), ("resolver container", phases.resolver_container))
     host_cpu = (("guards and push", phases.resolver_guards_and_push),)
     tests = (("local tests", phases.local_tests), ("CI wait", phases.ci_wait))
-    unattributed = max(0.0, wall_seconds - sum(_measured_seconds((*model_api, *host_cpu, *tests))))
+    measured = sum(_measured_seconds((*model_api, *host_cpu, *tests))) + phases.rate_limit_wait
+    unattributed = max(0.0, wall_seconds - measured)
+    rate_limit = f"GitHub rate-limit wait {phases.rate_limit_wait:.1f}s, " if phases.rate_limit_wait > 0 else ""
     return (
         f"[Review Loop] Iteration {iteration} took {wall_seconds:.1f}s: "
         f"model API {_category_text(model_api)}, host CPU {_category_text(host_cpu)}, "
-        f"tests {_category_text(tests)}, unattributed {unattributed:.1f}s"
+        f"tests {_category_text(tests)}, {rate_limit}unattributed {unattributed:.1f}s"
     )
 
 
@@ -93,6 +104,7 @@ def _iteration_phases(
         resolver_guards_and_push=resolver_pass.guards_and_push,
         local_tests=None,
         ci_wait=timer.ci_wait_seconds,
+        rate_limit_wait=timer.rate_limit_wait_seconds,
     )
 
 
@@ -103,8 +115,12 @@ def _attributed_iteration(rt: _LoopRuntime, iteration: int) -> Generator[_Attrib
     resolver_timing._take_resolver_pass_seconds(rt.context)
     record = _IterationRecord()
     setattr(rt.context, _ITERATION_RECORD_ATTR, record)
+    iteration_bound = rate_limit_wait_bound(
+        lambda: timer.remaining_capped(PRIMARY_QUOTA_WINDOW_SECONDS), credit_timer=timer, credits_ci_wait=True
+    )
     try:
-        yield timer
+        with iteration_bound:
+            yield timer
     finally:
         delattr(rt.context, _ITERATION_RECORD_ATTR)
         wall_seconds = max(0.0, rt.clock() - timer.iteration_started)

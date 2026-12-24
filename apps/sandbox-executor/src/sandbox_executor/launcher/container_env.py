@@ -17,6 +17,7 @@ from sandbox_executor.env_resolve import env_value
 from sandbox_executor.launcher.docker_memory_admission import docker_memory_bytes
 
 ENV_CONTAINER_XDIST_WORKERS = "HOLON_CONTAINER_XDIST_WORKERS"
+ENV_EVENT_HUB_SOCKET = "HOLON_EVENT_HUB_SOCKET"
 
 
 class InvalidContainerSetting(ValueError):
@@ -60,15 +61,18 @@ def _merge_no_proxy_entries(existing_raw: str, exempted: list[str]) -> str:
     return ",".join(dict.fromkeys(existing_no_proxy + exempted))
 
 
-def forwarded_env(role: str, agent_id: str, pin_workspace: bool) -> dict[str, str]:
+def forwarded_env(role: str, agent_id: str, pin_workspace: bool, event_hub_mounted: bool = False) -> dict[str, str]:
     gh_token, _ = mounts.resolve_github_token()
     env_to_forward = _host_env()
+    env_to_forward.pop(ENV_EVENT_HUB_SOCKET, None)
+    if event_hub_mounted:
+        env_to_forward[ENV_EVENT_HUB_SOCKET] = mounts.CONTAINER_EVENT_HUB_SOCKET
     env_to_forward[RESOLVED_MARKER] = "1"
 
     if gh_token:
         env_to_forward["GITHUB_TOKEN"] = gh_token
 
-    claude_credential.pin_claude_credential(env_to_forward, agent_id)
+    claude_credential.pin_claude_credential(env_to_forward, agent_capabilities.credential_kind(agent_id))
     env_to_forward.update(budgets.stage_budget_handdown_env())
     _apply_workspace_pin(env_to_forward, pin_workspace)
     env_to_forward[SANDBOX_XDIST_AUTO_WORKERS_ENV] = xdist_auto_workers()

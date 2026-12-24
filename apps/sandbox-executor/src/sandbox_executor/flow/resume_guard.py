@@ -12,6 +12,7 @@ from sandbox_executor.flow.stage_status import (
     _context_intent_id,
     _stage_payload_id,
 )
+from sandbox_executor.flow.stale_worktree import _recover_stale_worktree
 from sandbox_executor.flow.target_sync_merge import merge_in_progress
 from sandbox_executor.flow.target_sync_result import SyncBoundary, SyncRequest
 from sandbox_executor.flow.target_sync_resume import adopt_merge_in_progress
@@ -70,11 +71,15 @@ def _resume_context_error(
     if start_stage is None:
         return None
     # why: the branch check runs first, so a resume it refuses never adopts (merges, records and pushes) a merge.
-    return (
+    error = (
         _missing_branch_error(context, start_stage, checkpoint_path)
         or _discard_halt_resume_error(context, start_stage, checkpoint_path)
         or resume_merge_error(context, start_stage)
     )
+    if error is None:
+        # why: a stale index left by a branch moved under the flow worktree would halt the target sync
+        _recover_stale_worktree(context.target_worktree, context.dry_run, context.log)
+    return error
 
 
 def _discard_halt_resume_error(

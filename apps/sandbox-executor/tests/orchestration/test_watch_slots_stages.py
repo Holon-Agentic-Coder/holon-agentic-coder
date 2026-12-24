@@ -15,6 +15,7 @@ from sandbox_executor.cli.commands.watch_slots_stages import intent_files_in, st
 from sandbox_executor.orchestration.flow_exit import flow_state_path
 from sandbox_executor.orchestration.host_limits import HostReading
 from sandbox_executor.orchestration.slot_job_queue import CommandJobQueue, JobClock
+from sandbox_executor.orchestration.slot_launcher import SubprocessLauncher
 from sandbox_executor.orchestration.slot_model_jobs import (
     DEFAULT_JOB_TIMEOUT_SECONDS,
     JOB_DIAGNOSE_HALT,
@@ -123,13 +124,19 @@ def test_the_cli_passes_the_stage_seams_to_the_orchestrator(
     assert isinstance(seams.stage_runner, SlotStageRunner)
 
 
-def test_the_cli_without_a_job_command_passes_no_seams(
+def test_the_cli_without_a_job_command_passes_only_the_flow_registry_seams(
     tmp_path: Path, recorded_kwargs: list[dict[str, object]]
 ) -> None:
-    args = build_parser().parse_args(["watch-slots", "--slot-table", str(_write_table(tmp_path)), "--once"])
+    registry = tmp_path / "registry"
+    argv = ["--slot-table", str(_write_table(tmp_path)), "--once", "--flow-lease-dir", str(registry)]
+    args = build_parser().parse_args(["watch-slots", *argv])
     assert args._run(args) == 0
     (kwargs,) = recorded_kwargs
-    assert "seams" not in kwargs
+    seams = kwargs["seams"]
+    assert isinstance(seams, OrchestratorSeams)
+    assert seams.stage_runner is None
+    assert isinstance(seams.launcher, SubprocessLauncher)
+    assert seams.launcher._flow_lease_dir == registry
 
 
 class _StubLauncher:

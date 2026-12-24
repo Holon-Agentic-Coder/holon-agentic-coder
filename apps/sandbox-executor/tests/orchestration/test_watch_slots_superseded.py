@@ -81,14 +81,13 @@ def test_without_the_flag_the_orchestrator_is_built_as_before_and_gh_never_runs(
     install(monkeypatch, recorder)
     table = _write_table(tmp_path)
     assert _run_cli(["watch-slots", "--slot-table", str(table), "--once"]) == 0
-    assert recorder.orchestrator_kwargs == [
-        {
-            "slot_table_path": table,
-            "state_dir": tmp_path / "slot-state",
-            "lease_dir": tmp_path / "slot-leases",
-            "grace_seconds": 30.0,
-        }
-    ]
+    (kwargs,) = recorder.orchestrator_kwargs
+    assert {key: value for key, value in kwargs.items() if key != "seams"} == {
+        "slot_table_path": table,
+        "state_dir": tmp_path / "slot-state",
+        "lease_dir": tmp_path / "slot-leases",
+        "grace_seconds": 30.0,
+    }
     assert recorder.events == ["pass"]
     assert recorder.worktrees == []
 
@@ -112,7 +111,13 @@ def test_once_with_the_flag_settles_once_before_the_single_pass(
     assert _run_cli(argv) == 0
     assert recorder.events == ["settle", "pass"]
     assert recorder.worktrees == [worktree]
-    assert recorder.orchestrator_kwargs[0].keys() == {"slot_table_path", "state_dir", "lease_dir", "grace_seconds"}
+    assert recorder.orchestrator_kwargs[0].keys() == {
+        "slot_table_path",
+        "state_dir",
+        "lease_dir",
+        "grace_seconds",
+        "seams",
+    }
 
 
 def test_watching_with_the_flag_settles_before_every_pass(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

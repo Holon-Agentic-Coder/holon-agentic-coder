@@ -3,16 +3,30 @@ from __future__ import annotations
 import logging
 import os
 import re
+from datetime import datetime
 from typing import Any, NamedTuple
 
 from sandbox_executor.calibration_ev import is_matching_record, parse_summary_records
 from sandbox_executor.calibration_outcome import latest_summary_row, summary_row_order_key
 from sandbox_executor.ledger import read_merged_text
+from sandbox_executor.out_of_touch_set_evidence import CORRECTION_RECORDED_BY
 from sandbox_executor.plan_paths import is_row_of_plan, plan_file_candidates, recorded_plan_file, split_plan_branch
 
 logger = logging.getLogger(__name__)
 
 PREDICTED_FIELDS = ("p_success", "entropy", "impact", "cost", "learning_value", "ev")
+PLAN_METRIC_FIELDS = (
+    "model",
+    "p_success",
+    "entropy",
+    "impact",
+    "cost",
+    "learning_value",
+    "ev",
+    "ev_uncorrected",
+    "ev_bias_correction",
+    "ev_bias_rows",
+)
 MISMATCH_TOLERANCE = 0.01
 OVERALL_HEADING = "## Overall Plan Metrics"
 EXECUTIONS_JSONL_REL = os.path.join("holon-knowledge", "ledger", "executions.jsonl")
@@ -46,14 +60,41 @@ def plans_row_revision(row: dict[str, Any]) -> int:
         return 1
 
 
-def select_plans_row(rows: list[dict[str, Any]], plan_branch: str) -> dict[str, Any] | None:
-    matching = [(index, row) for index, row in enumerate(rows) if is_row_of_plan(row, plan_branch)]
+def _plan_row_rank(item: tuple[int, dict[str, Any]]) -> tuple[int, datetime, int]:
+    index, row = item
+    return plans_row_revision(row), summary_row_order_key(row)[0], index
+
+
+def _newest_plan_row(
+    rows: list[dict[str, Any]], plan_branch: str, *, skip_review_widening: bool
+) -> dict[str, Any] | None:
+    matching = [
+        (index, row)
+        for index, row in enumerate(rows)
+        if is_row_of_plan(row, plan_branch)
+        and not (skip_review_widening and row.get("correction_recorded_by") == CORRECTION_RECORDED_BY)
+    ]
     if not matching:
         return None
-    _, selected = max(
-        matching, key=lambda item: (plans_row_revision(item[1]), summary_row_order_key(item[1])[0], item[0])
-    )
+    _, selected = max(matching, key=_plan_row_rank)
     return selected
+
+
+def select_metrics_row(rows: list[dict[str, Any]], plan_branch: str) -> dict[str, Any] | None:
+    return _newest_plan_row(rows, plan_branch, skip_review_widening=True)
+
+
+def with_plan_metrics(current: dict[str, Any], metrics_row: dict[str, Any] | None) -> dict[str, Any]:
+    if metrics_row is None or metrics_row is current:
+        return current
+    return {**current, **{field: metrics_row[field] for field in PLAN_METRIC_FIELDS if field in metrics_row}}
+
+
+def select_plans_row(rows: list[dict[str, Any]], plan_branch: str) -> dict[str, Any] | None:
+    current = _newest_plan_row(rows, plan_branch, skip_review_widening=False)
+    if current is None:
+        return None
+    return with_plan_metrics(current, select_metrics_row(rows, plan_branch))
 
 
 def metrics_from_row(source: dict[str, Any], strip_suffix: str = "") -> dict[str, float]:

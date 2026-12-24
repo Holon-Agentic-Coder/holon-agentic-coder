@@ -10,7 +10,7 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import cast
 
-from sandbox_executor.cli.commands._flow_registry_launch import table_seams, watch_slots_registry_dir
+from sandbox_executor.cli.commands._flow_registry_launch import seams_reading_flow_registry, watch_slots_registry_dir
 from sandbox_executor.cli.commands.watch_slots_card_mover import GhProjectCardMover
 from sandbox_executor.cli.commands.watch_slots_cards import add_card_options, card_seams
 from sandbox_executor.cli.commands.watch_slots_queue import load_queue
@@ -285,7 +285,7 @@ def _run_table_mode(args: argparse.Namespace) -> int:
     table_dir = table_path.resolve().parent
     lease_dir = Path(args.lease_dir) if args.lease_dir else table_dir / "slot-leases"
     registry = watch_slots_registry_dir(args, default_lease_dir)
-    seams = table_seams(card_seams(args, state_dir, stage_seams(args, state_dir)), registry, default_lease_dir())
+    seams = seams_reading_flow_registry(card_seams(args, state_dir, stage_seams(args, state_dir)), registry)
     if args.status:
         reader = SlotStatusReader(slot_table_path=table_path, state_dir=state_dir, lease_dir=lease_dir, seams=seams)
         _report_payload(_table_payload(reader.read_status), args.json)
@@ -295,7 +295,7 @@ def _run_table_mode(args: argparse.Namespace) -> int:
         state_dir=state_dir,
         lease_dir=lease_dir,
         grace_seconds=args.grace_seconds,
-        **({} if seams is None else {"seams": seams}),
+        seams=seams,
     )
     settlement = _superseded_settlement(args, state_dir)
     board_changed = (seams or OrchestratorSeams()).board_changed

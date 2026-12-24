@@ -432,6 +432,13 @@ _TEST_CHANGE_BANS = [
     "no tests are changed",
     "tests do not change",
     "tests remain unchanged",
+    "don't modify tests",
+    "leave the tests untouched",
+    "tests must not be changed",
+    "no tests are modified",
+    "do not touch any tests",
+    "no changes to the tests",
+    "tests aren't changed",
 ]
 _SENTENCES_AROUND_A_BAN = ["{ban}", "{ban}.", "The flag is renamed and {ban}", "The flag is renamed ({ban})"]
 
@@ -451,7 +458,15 @@ def test_a_ban_with_any_whitespace_between_its_words_adds_nothing(tmp_path: Path
     assert _scoped(tmp_path, [_COVERED, _LONELY], criteria=criteria) == []
 
 
-@pytest.mark.parametrize("criterion", ["don\u2019t change tests", "Don\u2019t change the tests."])
+@pytest.mark.parametrize(
+    "criterion",
+    [
+        "don\u2019t change tests",
+        "Don\u2019t change the tests.",
+        "Don\u2019t modify tests",
+        "Tests aren\u2019t changed.",
+    ],
+)
 def test_a_ban_typed_with_a_curly_apostrophe_adds_nothing(tmp_path: Path, criterion: str) -> None:
     assert _scoped(tmp_path, [_COVERED, _LONELY], criteria=[criterion]) == []
 
@@ -470,6 +485,14 @@ def test_a_ban_typed_with_a_curly_apostrophe_adds_nothing(tmp_path: Path, criter
         pytest.param(["No tests change", "A test covers the flag"], id="second-criterion-asks"),
         pytest.param(["No tests change, but a new test covers the flag"], id="ban-and-ask-in-one-criterion"),
         pytest.param(["No tests change except tests/test_lonely.py"], id="ban-except-a-named-test-file"),
+        pytest.param(["Don't modify tests/test_lonely.py"], id="new-ban-running-into-a-test-path"),
+        pytest.param(
+            ["Leave the tests untouched, but a new test covers the flag"], id="new-ban-and-ask-in-one-criterion"
+        ),
+        pytest.param(
+            ["No changes to the tests", "A test covers the flag"], id="new-ban-and-a-second-criterion-that-asks"
+        ),
+        pytest.param(["tests must not be modified"], id="new-wording-outside-the-closed-set"),
     ],
 )
 def test_a_near_miss_of_a_ban_or_a_further_ask_for_tests_still_adds_the_entry(

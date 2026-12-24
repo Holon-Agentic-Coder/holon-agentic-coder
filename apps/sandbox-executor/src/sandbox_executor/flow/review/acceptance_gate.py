@@ -133,11 +133,6 @@ class _NoteBlockReader:
             self.blocks.append(_NoteBlock("\n".join(self.open_lines), self.open_kind, self.heading))
         self.open_lines = None
 
-    def open_block(self, line: str, kind: str) -> None:
-        self.close_block()
-        self.open_lines = [line]
-        self.open_kind = kind
-
     def read_fence_line(self, line: str) -> None:
         if self.open_lines is not None:
             self.open_lines.append(line)
@@ -146,24 +141,35 @@ class _NoteBlockReader:
             self.close_block()
 
     def read(self, line: str) -> None:
-        stripped = line.strip()
         if self.inside_fence:
             self.read_fence_line(line)
-        elif stripped.startswith(_FENCE):
-            self.open_block(line, "fence")
-            self.inside_fence = True
-        elif not stripped:
-            self.close_block()
-        elif stripped.startswith(("#", "|")):
-            self.open_block(line, "heading" if stripped.startswith("#") else "row")
-            self.close_block()
-            self.heading = stripped.lstrip("#").strip() if stripped.startswith("#") else self.heading
-        elif _LIST_ITEM_START.match(line):
-            self.open_block(line, "item")
-        elif self.open_lines is None:
-            self.open_block(line, "paragraph")
-        else:
+            return
+        kind = _block_kind_of(line, continues_open_block=self.open_lines is not None)
+        if kind == "continuation" and self.open_lines is not None:
             self.open_lines.append(line)
+            return
+        self.close_block()
+        if kind == "blank":
+            return
+        self.open_lines, self.open_kind = [line], kind
+        self.inside_fence = kind == "fence"
+        if kind in {"heading", "row"}:
+            self.close_block()
+        if kind == "heading":
+            self.heading = line.strip().lstrip("#").strip()
+
+
+def _block_kind_of(line: str, *, continues_open_block: bool) -> str:
+    stripped = line.strip()
+    if not stripped:
+        return "blank"
+    if stripped.startswith(_FENCE):
+        return "fence"
+    if stripped.startswith(("#", "|")):
+        return "heading" if stripped.startswith("#") else "row"
+    if _LIST_ITEM_START.match(line):
+        return "item"
+    return "continuation" if continues_open_block else "paragraph"
 
 
 def _note_blocks(notes_text: str) -> list[_NoteBlock]:
@@ -236,14 +242,11 @@ def _units_holding_complete_suite_command(run_text: str, block: _NoteBlock) -> l
     return [sentence for sentence in _SENTENCE_END.split(run_text) if _COMPLETE_SUITE_COMMAND.search(sentence)]
 
 
-def _unit_is_unqualified(unit: str) -> bool:
-    without_count_forms = _NEUTRAL_COUNT_FORM.sub("", unit)
-    return not _NEGATION.search(without_count_forms) and not _TEST_MODULE.search(unit)
-
-
 def _reads_as_strict_complete_pass(run_text: str, block: _NoteBlock) -> bool:
     units = _units_holding_complete_suite_command(run_text, block)
-    return bool(units) and _complete_suite_result_follows_directly(run_text) and all(map(_unit_is_unqualified, units))
+    negated = any(_NEGATION.search(_NEUTRAL_COUNT_FORM.sub("", unit)) or _TEST_MODULE.search(unit) for unit in units)
+    alone = not _PYTEST_COMMAND.search(run_text)
+    return bool(units) and not negated and alone and _complete_suite_result_follows_directly(run_text)
 
 
 @dataclass(frozen=True)
@@ -266,7 +269,7 @@ def _filters_tests(commands: _Commands, totals: Counter[str]) -> bool:
     return totals["deselected"] > 0 or any(argument.startswith(_FILTER_OPTIONS) for argument in arguments)
 
 
-def _run_of(run_text: str, block: _NoteBlock, own: _Commands, commands: _Commands) -> _Run:
+def _run_of(run_text: str, block: _NoteBlock, commands: _Commands) -> _Run:
     totals = _count_totals(run_text)
     passing = totals["failed"] == 0 and totals["error"] == 0 and totals["passed"] > 0
     under_complete_heading = not commands.named and block.heading.lower() in _COMPLETE_SUITE_HEADINGS
@@ -279,10 +282,7 @@ def _run_of(run_text: str, block: _NoteBlock, own: _Commands, commands: _Command
         complete_suite=complete_suite,
         targets=targets,
         clears_covered_targets=passing and not complete_suite and bool(targets) and single_pytest and unfiltered,
-        clears_everything=passing
-        and own.complete_suite
-        and not own.pytest_arguments
-        and _reads_as_strict_complete_pass(run_text, block),
+        clears_everything=passing and _reads_as_strict_complete_pass(run_text, block),
     )
 
 
@@ -292,7 +292,7 @@ def _runs_of_block(block: _NoteBlock) -> list[_Run]:
     for run_text in _run_texts(block.text):
         own = _commands_in(run_text)
         inherited = own if own.named else inherited
-        runs.append(_run_of(run_text, block, own, inherited))
+        runs.append(_run_of(run_text, block, inherited))
     return runs
 
 

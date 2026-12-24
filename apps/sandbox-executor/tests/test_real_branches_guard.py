@@ -239,7 +239,6 @@ def test_affected_list_mode_tests_ignore_sub_intent_branches_of_a_stand_in_check
     monkeypatch.chdir(stand_in)
     before = _run_affected_list_mode_tests(tmp_path / "before", capsys)
     _plant_sub_intent_branches(stand_in)
-    monkeypatch.chdir(stand_in)
     with pytest.raises(SystemExit) as exit_info:
         main(["--flow-log-dir", str(tmp_path / "control"), "flow-status"])
     assert exit_info.value.code == 0

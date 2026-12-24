@@ -424,3 +424,129 @@ def test_explicit_stall_override_wins_for_long_thinking_agent_id(raw, expected):
 def test_turn_timeout_clamps_scaled_stall_for_long_thinking_agent_id():
     budgets = load_budgets({"HOLON_AGENT_ID": "antigravity", ENV_TURN_TIMEOUT: "150"})
     assert budgets.turn.stall_seconds == 150.0
+
+
+def test_rate_limit_wait_span_is_credited_once_and_recorded():
+    clock = FakeClock()
+    timer = StageTimer("plan", 600, clock=clock)
+    clock.now += 10
+    with timer.crediting_rate_limit_wait():
+        clock.now += 30
+    assert timer.elapsed() == 10
+    assert timer.rate_limit_wait_seconds == 30
+
+
+def test_concurrent_rate_limit_wait_spans_are_merged():
+    clock = FakeClock()
+    timer = StageTimer("plan", 600, clock=clock)
+    outer_wait = timer.crediting_rate_limit_wait()
+    outer_wait.__enter__()
+    clock.now += 5
+    with timer.crediting_rate_limit_wait():
+        clock.now += 20
+    clock.now += 5
+    outer_wait.__exit__(None, None, None)
+    assert timer.rate_limit_wait_seconds == 30
+    assert timer.elapsed() == 0
+
+
+def test_credit_is_netted_against_a_rate_limit_wait_inside_it():
+    clock = FakeClock()
+    timer = StageTimer("plan", 600, clock=clock)
+    clock.now += 10
+    with timer.crediting_rate_limit_wait():
+        clock.now += 30
+    clock.now += 20
+    assert timer.credit(60) == 30
+    assert timer.elapsed() == 0
+    assert StageTimer("plan", 600, clock=clock).credit(12) == 12
+
+
+def test_credit_landing_during_an_open_rate_limit_wait_is_not_counted_twice():
+    clock = FakeClock()
+    timer = StageTimer("plan", 600, clock=clock)
+    clock.now += 10
+    open_wait = timer.crediting_rate_limit_wait()
+    open_wait.__enter__()
+    clock.now += 30
+    assert timer.credit(40) == 40
+    clock.now += 20
+    open_wait.__exit__(None, None, None)
+    clock.now += 5
+    assert timer.rate_limit_wait_seconds == 50
+    assert timer.elapsed() == 5
+
+
+@pytest.mark.parametrize(
+    ("credits", "expected_credited"),
+    [
+        pytest.param([(30, 0), (20, 0)], [30, 0], id="nested"),
+        pytest.param([(30, 0), (20, 20)], [30, 20], id="touching"),
+        pytest.param([(10, 0), (10, 40)], [10, 10], id="disjoint"),
+        pytest.param([(10, 0), (20, 5)], [10, 10], id="overlapping"),
+    ],
+)
+def test_each_second_is_credited_once_whatever_the_order_of_credits(credits, expected_credited):
+    clock = FakeClock()
+    timer = StageTimer("review", 600, clock=clock)
+    clock.now += 100
+    credited = []
+    for seconds, advance_before in credits:
+        clock.now += advance_before
+        credited.append(timer.credit(seconds))
+    assert credited == expected_credited
+    assert timer.credited_seconds == sum(expected_credited)
+    assert timer.elapsed() == clock.now - 100 - sum(expected_credited)
+
+
+def test_a_credit_after_stop_leaves_the_frozen_elapsed_time_unchanged():
+    clock = FakeClock()
+    timer = StageTimer("plan", 600, clock=clock)
+    clock.now += 50
+    assert timer.stop() == 50
+    clock.now += 40
+    assert timer.credit(30) == 0
+    with timer.crediting_rate_limit_wait():
+        clock.now += 10
+    assert timer.elapsed() == 50
+
+
+def test_a_credit_spanning_stop_credits_only_the_part_before_stop():
+    clock = FakeClock()
+    timer = StageTimer("plan", 600, clock=clock)
+    clock.now += 50
+    timer.stop()
+    clock.now += 10
+    assert timer.credit(30) == 20
+    assert timer.elapsed() == 30
+
+
+def test_a_running_outside_budget_wait_is_kept_out_of_the_elapsed_time_and_credited_once():
+    clock = FakeClock()
+    timer = StageTimer("review", 600, clock=clock)
+    clock.now += 10
+    with timer.marking_running_outside_budget_wait(), timer.marking_running_outside_budget_wait():
+        clock.now += 200
+        assert timer.elapsed() == 10
+        assert timer.remaining() == 590
+        timer.credit(150)
+        clock.now += 50
+        assert timer.elapsed() == 10
+    assert timer.credit(250) == 100
+    clock.now += 5
+    assert timer.elapsed() == 15
+
+
+def test_an_excluded_outside_budget_wait_reports_only_the_newly_credited_seconds():
+    clock = FakeClock()
+    timer = StageTimer("pr_publish", 600, clock=clock)
+    clock.now += 10
+    with timer.excluding_outside_budget_wait() as excluded:
+        clock.now += 20
+        with timer.crediting_rate_limit_wait():
+            clock.now += 30
+        clock.now += 40
+    assert excluded.credited_seconds == 60
+    assert timer.rate_limit_wait_seconds == 30
+    assert timer.credited_seconds == 90
+    assert timer.elapsed() == 10

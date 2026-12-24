@@ -71,10 +71,19 @@ def build_probe_docker_cmd(
     agent: str, model: str, image: str, container_name: str, session_mounts: list[str]
 ) -> tuple[list[str], dict[str, str]]:
     from sandbox_executor.agent_runner import runners
-    from sandbox_executor.launcher import image_presence, mounts, proxy_paths
+    from sandbox_executor.launcher import container_init, image_presence, mounts, proxy_paths
 
     agent_id = normalise_agent_id(agent)
-    cmd = ["docker", "run", image_presence.NEVER_PULL_OPTION, "--rm", "-i", "--name", container_name]
+    cmd = [
+        "docker",
+        "run",
+        image_presence.NEVER_PULL_OPTION,
+        "--rm",
+        "-i",
+        container_init.ENGINE_INIT_FLAG,
+        "--name",
+        container_name,
+    ]
     env = _collect_forwarded_holon_env(agent_id)
     secret_env = _append_docker_env_args(cmd, env)
     cmd.extend(proxy_paths._gateway_host_args())

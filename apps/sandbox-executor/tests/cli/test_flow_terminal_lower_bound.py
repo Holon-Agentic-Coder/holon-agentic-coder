@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 import time
+from dataclasses import replace
 
 import pytest
 from sandbox_executor.cli.commands._flow_terminal_evidence import (
@@ -61,10 +62,6 @@ def target_branch_path_tokens(text: str) -> list[str]:
     return list(dict.fromkeys(tok for tok in tokens if tok))
 
 
-def with_patch_of(changed_paths: tuple[str, ...]) -> PullRequestEvidence:
-    return PullRequestEvidence(changed_paths=changed_paths, patch=EVIDENCE.patch, ci_green=True)
-
-
 @pytest.mark.parametrize("case", LOWER_BOUND_CASES)
 def test_the_gate_names_every_path_the_target_branch_patterns_find(case: str) -> None:
     named = _extract_path_tokens(f"Update {case}")
@@ -98,8 +95,11 @@ def test_a_bracketed_segment_is_part_of_the_path_name() -> None:
     criterion = "Update src/[id]/page.py"
 
     assert "src/[id]/page.py" in _extract_path_tokens(criterion).paths
-    assert criterion_verdict(criterion, False, with_patch_of(("src/[id]/page.py",))) == (True, "changed_path_matched")
-    assert criterion_verdict(criterion, False, with_patch_of(("src/id/page.py",)))[0] is False
+    assert criterion_verdict(criterion, False, replace(EVIDENCE, changed_paths=("src/[id]/page.py",))) == (
+        True,
+        "changed_path_matched",
+    )
+    assert criterion_verdict(criterion, False, replace(EVIDENCE, changed_paths=("src/id/page.py",)))[0] is False
 
 
 @pytest.mark.parametrize(
@@ -123,8 +123,11 @@ def test_a_glob_is_proven_only_when_a_changed_path_matches_it(glob: str, met: bo
 def test_brackets_inside_a_glob_match_only_a_literal_segment() -> None:
     criterion = "Files matching src/[ab]*.py stay sorted"
 
-    assert criterion_verdict(criterion, False, with_patch_of(("src/a.py",)))[0] is False
-    assert criterion_verdict(criterion, False, with_patch_of(("src/[ab]x.py",))) == (True, "changed_path_matched")
+    assert criterion_verdict(criterion, False, replace(EVIDENCE, changed_paths=("src/a.py",)))[0] is False
+    assert criterion_verdict(criterion, False, replace(EVIDENCE, changed_paths=("src/[ab]x.py",))) == (
+        True,
+        "changed_path_matched",
+    )
 
 
 def test_a_reused_path_exemption_never_applies_to_a_glob() -> None:

@@ -39,10 +39,6 @@ def comment_numeric_id(comment: dict[str, Any]) -> str | None:
     return match.group(1) if match else None
 
 
-def _failure_text(output: str | None, error: str | None, fallback: str) -> str:
-    return redact_agent_secrets(error or output or fallback)
-
-
 def _read_pull_request_body(adapter: GitHubAdapter, pr_number: str) -> str | None:
     proc = adapter.gh(["pr", "view", str(pr_number), "--json", "body"])
     data = parse_gh_json(proc.stdout) if proc.returncode == 0 else None
@@ -57,7 +53,7 @@ def _rewrite_pull_request_body(adapter: GitHubAdapter, pr_number: str, rewrite: 
     if rewritten == body:
         return None
     edited = adapter.gh_result(["pr", "edit", str(pr_number), "--body", file_list_within_body_limit(rewritten)])
-    return None if edited.ok else _failure_text(edited.output, edited.error, "gh pr edit failed")
+    return None if edited.ok else redact_agent_secrets(edited.error or edited.output or "gh pr edit failed")
 
 
 def hold_closing_keyword(adapter: GitHubAdapter, pr_number: str, issue_number: int) -> str | None:
@@ -91,7 +87,7 @@ def post_ready_comment(adapter: GitHubAdapter, verdict: TerminalVerdict, accepta
         return None
     body = ready_comment_body(verdict.head_sha, acceptance_summary)
     res = adapter.gh_result(["pr", "comment", verdict.pr_number, "--body", body])
-    return None if res.ok else _failure_text(res.output, res.error, "gh pr comment failed")
+    return None if res.ok else redact_agent_secrets(res.error or res.output or "gh pr comment failed")
 
 
 def _ready_head_of(comment: Any) -> str | None:

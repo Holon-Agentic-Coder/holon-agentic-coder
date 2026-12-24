@@ -10,9 +10,11 @@ import pytest
 from sandbox_executor.cli.commands import _flow_terminal as terminal_mod
 from sandbox_executor.cli.commands._flow_terminal import apply_terminal_gate
 from sandbox_executor.cli.commands._flow_terminal_card_move import move_card_to_in_review
+from sandbox_executor.cli.commands._flow_terminal_closing import hold_closing_keyword
 from sandbox_executor.cli.commands._flow_terminal_gate import TerminalVerdict
-from sandbox_executor.flow.context import FlowContext
+from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult, StageStatus
 from sandbox_executor.flow.github.adapter import GitHubAdapter
+from sandbox_executor.flow.limit_wait import BEYOND_WINDOW, LIMIT_WAIT_KEY
 
 EXECUTION_BRANCH = "I-1797805994-hac-terminal-move-in-review/P-1/E-1/_"
 CALIBRATION_PATH = "plans/I-1797805994-hac-terminal-move-in-review/P-1/P-1_calibration.md"
@@ -493,3 +495,136 @@ def test_a_partial_verdict_replaces_an_earlier_all_met_section_and_ready_comment
     assert "Partial: 1 of 2 acceptance criteria met" in gh.pr_comments[0]["body"]
     assert "pr comment" in gh.subcommands()
     assert gh.pr_body == "Refs #1843 <!-- holon-closes:1843 -->\n"
+
+
+HELD_PR_BODY = "Refs #1843 <!-- holon-closes:1843 -->\n"
+CLOSING_KEYWORD_FORMS = [
+    "Closes #1843",
+    "closes: #1843",
+    "FIXED #1843",
+    "Resolve:#1843",
+    "fixes GH-1843",
+    "Resolves owner/repo#1843",
+    "closed https://github.com/owner/repo/issues/1843",
+]
+
+
+def _with_review_pr_number(context: FlowContext, status: StageStatus, **payload: Any) -> FlowContext:
+    review_payload = {"consensus": {"pr_number": 42}, **payload}
+    context.stage_results["review"] = StageResult(stage=FlowStage.REVIEW, status=status, payload=review_payload)
+    return context
+
+
+@pytest.mark.parametrize("closing_form", CLOSING_KEYWORD_FORMS)
+def test_every_closing_form_is_rewritten_to_refs(closing_form: str) -> None:
+    gh = CardMoveFakeGh()
+    gh.pr_body = f"{closing_form}\n"
+
+    assert hold_closing_keyword(GitHubAdapter(repo_dir="/repo", run=gh), "42", 1843) is None
+    assert gh.pr_body == HELD_PR_BODY
+
+
+@pytest.mark.parametrize("pr_body", ["Closes #18430\n", "Refs #1843\n", HELD_PR_BODY])
+def test_a_body_without_a_closing_reference_to_the_issue_is_left_alone(pr_body: str) -> None:
+    gh = CardMoveFakeGh()
+    gh.pr_body = pr_body
+
+    assert hold_closing_keyword(GitHubAdapter(repo_dir="/repo", run=gh), "42", 1843) is None
+    assert gh.pr_body == pr_body and "pr edit" not in gh.subcommands()
+
+
+@pytest.mark.parametrize(
+    ("failing_command", "fake_options"),
+    [
+        (("issue", "view", "1843", "--json", "body,comments"), {}),
+        (("pr", "diff", "42", "--name-only"), {}),
+        (("pr", "checks", "42"), {"mergeable": "MERGEABLE"}),
+    ],
+    ids=["unfetched_issue", "unread_changed_paths", "not_ready_verdict"],
+)
+def test_the_body_says_refs_before_any_step_that_can_fail(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failing_command: tuple[str, ...], fake_options: dict[str, str]
+) -> None:
+    gh = CardMoveFakeGh(**fake_options)
+    gh.failing_commands = (failing_command,)
+    _wire_gate(monkeypatch, gh)
+    result: dict[str, Any] = {}
+
+    exit_code = apply_terminal_gate(_with_review_pr_number(_make_context(tmp_path), StageStatus.SUCCESS), 0, result)
+
+    assert exit_code == 1 and gh.mutations == []
+    first_failing_call = next(
+        i for i, call in enumerate(gh.calls) if tuple(call[1:])[: len(failing_command)] == failing_command
+    )
+    assert gh.subcommands().index("pr edit") < first_failing_call
+    assert gh.pr_body == HELD_PR_BODY
+    assert "card_move" not in json.loads(Path(result["state_file"]).read_text(encoding="utf-8"))
+
+
+def test_a_halted_flow_with_a_known_pull_request_says_refs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    gh = CardMoveFakeGh()
+    _wire_gate(monkeypatch, gh)
+    parked_marker = {"status": BEYOND_WINDOW, "resume_after": "2025-01-01T00:00:00+00:00", "max_wait_seconds": 3600}
+    context = _with_review_pr_number(_make_context(tmp_path), StageStatus.FAILED, **{LIMIT_WAIT_KEY: parked_marker})
+    result: dict[str, Any] = {}
+
+    assert apply_terminal_gate(context, 1, result) != 0
+    assert gh.pr_body == HELD_PR_BODY
+    assert "closing_rewrite_error" not in json.loads(Path(result["state_file"]).read_text(encoding="utf-8"))
+
+
+def test_a_failed_refs_rewrite_holds_the_card(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    gh = CardMoveFakeGh()
+    gh.failing_commands = (("pr", "edit", "42"),)
+
+    exit_code, state = _gate_once(tmp_path, monkeypatch, gh)
+
+    assert exit_code == 1 and gh.mutations == [] and "card_move" not in state
+    assert state["status"] == "not_ready"
+    assert state["cause"].startswith("the pull request body could not be rewritten to Refs #1843: ")
+    assert "issue view" not in gh.subcommands()
+
+
+def test_the_closing_keyword_returns_only_after_every_criterion_is_met_and_recorded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gh = CardMoveFakeGh()
+
+    exit_code, state = _gate_once(tmp_path, monkeypatch, gh)
+
+    assert exit_code == 0 and state["card_move"]["moved"] is True
+    assert gh.pr_body == "Closes #1843\n"
+    assert gh.subcommands().count("pr edit") == 2
+
+
+def test_a_failed_ready_comment_keeps_the_body_at_refs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    gh = CardMoveFakeGh(pr_comment_fail=True)
+
+    exit_code, state = _gate_once(tmp_path, monkeypatch, gh)
+
+    assert exit_code == 0 and "comment_error" in state
+    assert gh.pr_body == HELD_PR_BODY
+
+
+def test_a_body_that_only_said_refs_stays_refs_after_an_all_met_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gh = CardMoveFakeGh()
+    gh.pr_body = "Refs #1843\n"
+
+    exit_code, _state = _gate_once(tmp_path, monkeypatch, gh)
+
+    assert exit_code == 0
+    assert gh.pr_body == "Refs #1843\n" and "pr edit" not in gh.subcommands()
+
+
+def test_a_failed_restore_holds_the_card(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    gh = CardMoveFakeGh()
+    gh.pr_body = HELD_PR_BODY
+    gh.failing_commands = (("pr", "edit", "42"),)
+
+    exit_code, state = _gate_once(tmp_path, monkeypatch, gh)
+
+    assert exit_code == 1 and gh.mutations == [] and "card_move" not in state
+    assert state["status"] == "not_ready"
+    assert state["cause"].startswith("the closing keyword could not be restored: ")

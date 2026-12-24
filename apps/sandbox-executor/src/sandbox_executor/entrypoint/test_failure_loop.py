@@ -25,6 +25,7 @@ from sandbox_executor.entrypoint.test_failure_record import (
     recorded_failures,
 )
 from sandbox_executor.entrypoint.test_measurement import TestMeasurement, run_test_task
+from sandbox_executor.entrypoint.test_run_entries import diagnosis_entries, rerun_entry, run_entry
 from sandbox_executor.model_tiers import next_tier
 
 # why: each full selection can take up to the configured test timeout, so the loop must stay inside the stage budget.
@@ -74,6 +75,7 @@ class LoopOutcome:
     blocked_on: str | None = None
     checkpoint_path: str | None = None
     diagnosis: Diagnosis | None = None
+    test_runs: list[dict[str, Any]] = field(default_factory=list)
 
     @property
     def parked(self) -> bool:
@@ -200,20 +202,19 @@ class TestFailureLoop:
         self.tier = ports.start_tier
         self.fix_turns = 0
         self.flaky_seen = False
-        self.selection_reruns = 0
-        self.rerun_seconds = 0.0
+        self.test_runs: list[dict[str, Any]] = []
 
     def run(self, first: TestMeasurement, first_output: str) -> LoopOutcome:
         outcome = self._diagnosed_outcome(first, first_output)
-        if self.selection_reruns:
-            total_seconds = (first.seconds or 0.0) + self.rerun_seconds
-            outcome.measurement = replace(outcome.measurement, mode=first.mode, seconds=total_seconds)
+        # why: the outcome's pair stands for the first process only; every re-run is an entry of its own.
+        if outcome.measurement is not first:
+            outcome.measurement = replace(outcome.measurement, mode=first.mode, seconds=first.seconds)
+        outcome.test_runs = list(self.test_runs)
         return outcome
 
     def _rerun_selection(self) -> tuple[TestMeasurement, str]:
         measurement, output = self.ports.run_selection()
-        self.selection_reruns += 1
-        self.rerun_seconds += measurement.seconds or 0.0
+        self.test_runs.append(run_entry("selection_rerun", measurement.mode, measurement.seconds or 0.0))
         return measurement, output
 
     def _diagnosed_outcome(self, first: TestMeasurement, first_output: str) -> LoopOutcome:
@@ -275,6 +276,7 @@ class TestFailureLoop:
         case.diagnosis = diagnose(
             case.failing_ids, self.ports.rerun_ids, self.ports.base_rerun, self.ports.environment()
         )
+        self.test_runs.extend(diagnosis_entries(case.diagnosis))
         self._record(case, case.diagnosis.classification.value)
         return case
 
@@ -296,6 +298,8 @@ class TestFailureLoop:
         self.flaky_seen = True
         for _ in range(MAX_FLAKY_RERUNS):
             rerun = self.ports.rerun_ids(case.failing_ids, self.ports.environment())
+            if (entry := rerun_entry("flaky_rerun", rerun)) is not None:
+                self.test_runs.append(entry)
             self._record(case, FailureClass.FLAKY.value, "success" if rerun.passed else "failure")
             if not rerun.passed:
                 return self._finish("blocked", case, "flaky test failed again on re-run")

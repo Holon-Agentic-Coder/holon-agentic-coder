@@ -18,11 +18,17 @@ from sandbox_executor.entrypoint.executor.self_check_base_tests import (
     changed_base_verdicts,
     readable_text,
 )
+from sandbox_executor.entrypoint.executor.self_check_constructs import (
+    FORBIDDEN_CONSTRUCT_CHECK,
+    AddedLine,
+    SelfCheckHit,
+    docstring_hits,
+    forbidden_construct_hits,
+    selected_constructs,
+)
 from sandbox_executor.entrypoint.executor_impacted_tests import _is_test_module
 from sandbox_executor.git import GitRunner, changed_paths
 from sandbox_executor.redaction import redact_agent_secrets
-
-AddedLine = tuple[str, int, str]
 
 HITS_FOUND_FIELD = "self_check_hits_found"
 HITS_REMAINING_FIELD = "self_check_hits_remaining"
@@ -31,16 +37,9 @@ PRINTED_HIT_LIMIT = 20
 INTENT_TEXT_FIELDS = ("goal", "description", "acceptance_criteria", "constraints")
 CONSTRAINTS_FIELD = "constraints"
 CHANGE_SET_STEP = "change set"
-FORBIDDEN_CONSTRUCT_CHECK = "forbidden construct"
 NAMED_TEST_CHECK = "named test"
 CHANGED_VERDICT_CHECK = "changed verdict"
 SELF_CHECK_ERRORS = (OSError, RuntimeError, ValueError, subprocess.SubprocessError)
-
-ENVIRONMENT_READ = "direct environment read"
-BROAD_HANDLER = "broad or bare exception handler"
-SHELL_EXECUTION = "shell execution of a subprocess"
-SUPPRESSION_MARKER = "lint or type suppression marker"
-SLEEPING_CALL = "sleeping call"
 
 REPAIR_PROMPT = (
     "Stage 3 ran its deterministic self-check on your changes against the plan tip, before the tests are measured, "
@@ -66,49 +65,10 @@ _PARAMETER_SUFFIX = re.compile(r"\[.*\]$")
 _SENTENCE_PUNCTUATION = ".:!?"
 
 
-@dataclass(frozen=True, order=True)
-class SelfCheckHit:
-    check: str
-    location: str
-    detail: str
-
-    def as_line(self) -> str:
-        return f"- {self.check}: {self.location}: {self.detail}"
-
-
-@dataclass(frozen=True)
-class ForbiddenToken:
-    token_class: str
-    literal: str
-    sample: str
-
-
 @dataclass(frozen=True)
 class SelfCheckFindings:
     hits: tuple[SelfCheckHit, ...] = ()
     bound_statements: tuple[str, ...] = ()
-
-
-def _token(token_class: str, fragments: tuple[str, ...], sample_template: str) -> ForbiddenToken:
-    literal = "".join(fragments)
-    return ForbiddenToken(token_class, literal, sample_template.format(token=literal))
-
-
-# why: every literal is joined from fragments so no line of this module holds a token the check reports.
-FORBIDDEN_TOKENS: tuple[ForbiddenToken, ...] = (
-    _token(ENVIRONMENT_READ, ("os.", "environ"), "home = {token}['HOME']"),
-    _token(ENVIRONMENT_READ, ("os.", "getenv"), "home = {token}('HOME')"),
-    _token(BROAD_HANDLER, ("except ", "Exception"), "{token} as error:"),
-    _token(BROAD_HANDLER, ("except ", "BaseException"), "{token}:"),
-    _token(BROAD_HANDLER, ("except", ":"), "{token}"),
-    _token(SHELL_EXECUTION, ("shell", "=True"), "subprocess.run(command, {token})"),
-    _token(SHELL_EXECUTION, ("os.", "system"), "{token}(command)"),
-    _token(SUPPRESSION_MARKER, ("no", "qa"), "import unused  # {token}"),
-    _token(SUPPRESSION_MARKER, ("type: ", "ignore"), "value = call()  # {token}"),
-    _token(SUPPRESSION_MARKER, ("pyright: ", "ignore"), "value = call()  # {token}"),
-    _token(SLEEPING_CALL, ("time.", "sleep"), "{token}(1)"),
-    _token(SLEEPING_CALL, ("asyncio.", "sleep"), "await {token}(1)"),
-)
 
 
 def intent_texts(intent_data: Any) -> dict[str, list[str]]:
@@ -118,11 +78,6 @@ def intent_texts(intent_data: Any) -> dict[str, list[str]]:
         entries = [value] if isinstance(value, str) else value if isinstance(value, list) else []
         texts[field_name] = [entry for entry in entries if isinstance(entry, str)]
     return texts
-
-
-def named_forbidden_tokens(constraints: Iterable[str]) -> list[ForbiddenToken]:
-    constraint_texts = list(constraints)
-    return [token for token in FORBIDDEN_TOKENS if any(token.literal in text for text in constraint_texts)]
 
 
 def added_lines_of_diff(diff_text: str) -> Iterator[AddedLine]:
@@ -147,16 +102,6 @@ def _untracked_file_lines(repo_dir: str, git: GitRunner, code_files: list[str]) 
         if path in untracked:
             lines = readable_text(repo_dir, path).split("\n")
             yield from ((path, number, text) for number, text in enumerate(lines, start=1))
-
-
-def forbidden_construct_hits(tokens: Iterable[ForbiddenToken], added_lines: Iterable[AddedLine]) -> list[SelfCheckHit]:
-    named_tokens = list(tokens)
-    return [
-        SelfCheckHit(FORBIDDEN_CONSTRUCT_CHECK, f"{path}:{number}", f"{token.token_class} `{token.literal}`")
-        for path, number, text in added_lines
-        for token in named_tokens
-        if token.literal in text
-    ]
 
 
 def tests_named_in(texts: Iterable[str]) -> tuple[set[str], set[str]]:
@@ -198,13 +143,16 @@ class _Inspection:
         return SelfCheckFindings()
 
     def check_forbidden_constructs(self) -> SelfCheckFindings:
-        tokens = named_forbidden_tokens(self.texts[CONSTRAINTS_FIELD])
+        selection = selected_constructs(self.texts[CONSTRAINTS_FIELD])
         code_files = [path for path in self.change_set if path.endswith(CODE_FILE_SUFFIX)]
-        if not tokens or not code_files:
+        if not (selection.tokens or selection.docstrings) or not code_files:
             return SelfCheckFindings()
         diff_text = self.git([*_ADDED_LINES_DIFF, self.plan_tip, "--", *code_files])
         added_lines = (*added_lines_of_diff(diff_text), *_untracked_file_lines(self.repo_dir, self.git, code_files))
-        return SelfCheckFindings(tuple(forbidden_construct_hits(tokens, added_lines)))
+        hits = forbidden_construct_hits(selection.tokens, added_lines)
+        if selection.docstrings:
+            hits.extend(docstring_hits(self.repo_dir, added_lines))
+        return SelfCheckFindings(tuple(hits))
 
     def check_named_tests(self) -> SelfCheckFindings:
         paths, identifiers = tests_named_in(text for field_texts in self.texts.values() for text in field_texts)

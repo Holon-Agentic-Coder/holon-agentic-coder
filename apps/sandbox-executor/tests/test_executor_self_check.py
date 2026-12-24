@@ -13,6 +13,7 @@ from sandbox_executor.entrypoint.conflict_resolver_verify import Verdict
 from sandbox_executor.entrypoint.executor import outcome as executor_outcome
 from sandbox_executor.entrypoint.executor import self_check
 from sandbox_executor.entrypoint.executor import self_check_base_tests as base_tests
+from sandbox_executor.entrypoint.executor import self_check_constructs as constructs
 from sandbox_executor.entrypoint.test_failure_classify import rerun_ids_command
 from sandbox_executor.entrypoint.uv_lock import FROZEN_ENV_NAME, LOCK_FILE
 
@@ -22,7 +23,7 @@ SOURCE_FILE = "src/rules.py"
 LEGACY_SOURCE_FILE = "src/legacy.py"
 TEST_FILE = "tests/test_rules.py"
 FLOW_BRANCH = "flow-branch"
-SLEEPING_TOKEN = next(token for token in self_check.FORBIDDEN_TOKENS if token.token_class == self_check.SLEEPING_CALL)
+SLEEPING_TOKEN = next(token for token in constructs.FORBIDDEN_TOKENS if token.token_class == constructs.SLEEPING_CALL)
 BASE_SOURCE = "def accepts(rule):\n    return bool(rule)\n"
 TEST_FIXTURES_FILE = "tests/conftest.py"
 SOURCE_MODULE_NAMED_AS_A_TEST = "src/pkg/test_measurement.py"
@@ -53,11 +54,11 @@ PLAN_TIP_FILES = {
     TEST_FIXTURES_FILE: TEST_FIXTURES,
 }
 REQUIRED_TOKEN_CLASSES = {
-    self_check.ENVIRONMENT_READ,
-    self_check.BROAD_HANDLER,
-    self_check.SHELL_EXECUTION,
-    self_check.SUPPRESSION_MARKER,
-    self_check.SLEEPING_CALL,
+    constructs.ENVIRONMENT_READ,
+    constructs.BROAD_HANDLER,
+    constructs.SHELL_EXECUTION,
+    constructs.SUPPRESSION_MARKER,
+    constructs.SLEEPING_CALL,
 }
 
 
@@ -84,13 +85,13 @@ def _hit_counts(fields: dict[str, Any]) -> tuple[int, int]:
     return fields[self_check.HITS_FOUND_FIELD], fields[self_check.HITS_REMAINING_FIELD]
 
 
-def _naming(token: self_check.ForbiddenToken) -> list[str]:
+def _naming(token: constructs.ForbiddenToken) -> list[str]:
     return ["Edit only files in scope.", f"Never add `{token.literal}` to the code."]
 
 
-@pytest.mark.parametrize("token", self_check.FORBIDDEN_TOKENS, ids=lambda token: token.literal.replace(" ", "_"))
+@pytest.mark.parametrize("token", constructs.FORBIDDEN_TOKENS, ids=lambda token: token.literal.replace(" ", "_"))
 def test_named_forbidden_token_in_an_added_line_is_reported_with_file_and_line(
-    repo: PlanTipRepo, token: self_check.ForbiddenToken
+    repo: PlanTipRepo, token: constructs.ForbiddenToken
 ) -> None:
     line_number = repo.append(SOURCE_FILE, f"{token.sample}\n")
 
@@ -102,7 +103,7 @@ def test_named_forbidden_token_in_an_added_line_is_reported_with_file_and_line(
 
 def _token_named_by_no_constraint(repo: PlanTipRepo) -> list[str]:
     repo.append(SOURCE_FILE, f"{SLEEPING_TOKEN.sample}\n")
-    return _naming(self_check.FORBIDDEN_TOKENS[0])
+    return _naming(constructs.FORBIDDEN_TOKENS[0])
 
 
 def _token_only_in_a_removed_line(repo: PlanTipRepo) -> list[str]:
@@ -127,7 +128,6 @@ def _prose_that_describes_the_class_without_its_literal(repo: PlanTipRepo) -> li
         _token_named_by_no_constraint,
         _token_only_in_a_removed_line,
         _token_in_a_file_that_is_not_code,
-        _prose_that_describes_the_class_without_its_literal,
     ],
 )
 def test_token_not_named_or_not_in_an_added_line_is_not_reported(
@@ -138,6 +138,14 @@ def test_token_not_named_or_not_in_an_added_line_is_not_reported(
     assert self_check.collect_findings(repo.execution(constraints=constraints)).hits == ()
 
 
+def test_prose_that_describes_the_class_without_its_literal_is_reported(repo: PlanTipRepo) -> None:
+    constraints = _prose_that_describes_the_class_without_its_literal(repo)
+
+    hits = self_check.collect_findings(repo.execution(constraints=constraints)).hits
+
+    assert [hit.detail for hit in hits] == [f"{SLEEPING_TOKEN.token_class} `{SLEEPING_TOKEN.literal}`"]
+
+
 def test_token_named_outside_the_constraints_is_not_reported(repo: PlanTipRepo) -> None:
     repo.append(SOURCE_FILE, f"{SLEEPING_TOKEN.sample}\n")
     intent = {"goal": f"Replace `{SLEEPING_TOKEN.literal}` in the poller.", "constraints": ["Edit only scope files."]}
@@ -146,13 +154,13 @@ def test_token_named_outside_the_constraints_is_not_reported(repo: PlanTipRepo) 
 
 
 def test_the_token_table_covers_the_five_required_classes() -> None:
-    assert {token.token_class for token in self_check.FORBIDDEN_TOKENS} == REQUIRED_TOKEN_CLASSES
+    assert {token.token_class for token in constructs.FORBIDDEN_TOKENS} == REQUIRED_TOKEN_CLASSES
 
 
 def test_every_token_sample_holds_its_literal_and_no_literal_twice() -> None:
-    literals = [token.literal for token in self_check.FORBIDDEN_TOKENS]
+    literals = [token.literal for token in constructs.FORBIDDEN_TOKENS]
 
-    assert all(token.literal in token.sample for token in self_check.FORBIDDEN_TOKENS)
+    assert all(token.literal in token.sample for token in constructs.FORBIDDEN_TOKENS)
     assert len(set(literals)) == len(literals)
 
 
@@ -163,7 +171,7 @@ def test_no_line_of_the_self_check_or_its_test_holds_a_listed_token(module_file:
     assert [
         (number, token.literal)
         for number, line in enumerate(lines, start=1)
-        for token in self_check.FORBIDDEN_TOKENS
+        for token in constructs.FORBIDDEN_TOKENS
         if token.literal in line
     ] == []
 

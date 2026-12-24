@@ -46,23 +46,17 @@ BASELINE_CYCLE_EDGE_COUNTS: dict[tuple[str, str], int] = {
 }
 
 
-def _top_level_node_name(child: Path) -> str | None:
-    if child.name.startswith(".") or child.name == "__pycache__":
-        return None
-    if child.is_dir():
-        return child.name if any(child.rglob("*.py")) else None
-    if child.is_file() and child.suffix == ".py" and child.name != "__init__.py":
-        return child.stem
-    return None
-
-
 def discover_top_level_nodes(package_dir: Path) -> frozenset[str]:
-    # why: PEP 420 namespace subpackages such as entrypoint omit __init__.py
-    return frozenset(name for child in package_dir.iterdir() if (name := _top_level_node_name(child)) is not None)
-
-
-def owning_package_name(py_file: Path, src_dir: Path) -> str:
-    return ".".join(py_file.parent.relative_to(src_dir).parts)
+    nodes: set[str] = set()
+    for child in package_dir.iterdir():
+        if child.name.startswith(".") or child.name == "__pycache__":
+            continue
+        # why: PEP 420 namespace subpackages such as entrypoint omit __init__.py
+        if child.is_dir() and any(child.rglob("*.py")):
+            nodes.add(child.name)
+        elif child.is_file() and child.suffix == ".py" and child.name != "__init__.py":
+            nodes.add(child.stem)
+    return frozenset(nodes)
 
 
 def resolve_import_from(node: ast.ImportFrom, package: str) -> str:
@@ -119,7 +113,7 @@ def _file_cross_node_sites(
     rel_parts = py_file.relative_to(package_dir).parts
     source_node = py_file.stem if len(rel_parts) == 1 else rel_parts[0]
     source_text = py_file.read_text(encoding="utf-8")
-    package = owning_package_name(py_file, src_dir)
+    package = ".".join(py_file.parent.relative_to(src_dir).parts)
     rel_path = py_file.relative_to(src_dir).as_posix()
     sites: set[tuple[str, int, str]] = set()
     for lineno, target in extract_imported_targets(source_text, package):
@@ -162,12 +156,6 @@ def _reachable_from(start: str, adjacency: dict[str, set[str]]) -> set[str]:
     return visited
 
 
-def _mutual_component(node: str, nodes: set[str], reachability: dict[str, set[str]]) -> frozenset[str]:
-    return frozenset(
-        other for other in nodes if other == node or (other in reachability[node] and node in reachability[other])
-    )
-
-
 def strongly_connected_components(edges: dict[tuple[str, str], int]) -> list[frozenset[str]]:
     adjacency = _positive_adjacency(edges)
     nodes = {node for src, dsts in adjacency.items() for node in (src, *dsts)}
@@ -177,7 +165,8 @@ def strongly_connected_components(edges: dict[tuple[str, str], int]) -> list[fro
     for node in sorted(nodes):
         if node in seen:
             continue
-        component = _mutual_component(node, nodes, reachability)
+        mutually_reachable = (other for other in reachability[node] if node in reachability[other])
+        component = frozenset({node, *mutually_reachable})
         seen.update(component)
         if len(component) >= 2:
             components.append(component)

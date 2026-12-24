@@ -37,15 +37,13 @@ class QueryRun:
     exit_code: int
     stdout: str
     stderr: str
-
-    def json_rows(self) -> list[Row]:
-        return json.loads(self.stdout)
+    rows: list[Row]
 
     def labels(self) -> dict[str, SourceLabel]:
-        return {row["action_id"]: (row["source"], row["source_branch"]) for row in self.json_rows()}
+        return {row["action_id"]: (row["source"], row["source_branch"]) for row in self.rows}
 
     def stored_rows(self) -> list[Row]:
-        return [{key: value for key, value in row.items() if key not in LABEL_KEYS} for row in self.json_rows()]
+        return [{key: value for key, value in row.items() if key not in LABEL_KEYS} for row in self.rows]
 
     def warning_lines(self) -> list[str]:
         lines = self.stderr.splitlines()
@@ -58,7 +56,9 @@ def run_query(capsys: pytest.CaptureFixture[str], worktree: Path | None, *option
     with pytest.raises(SystemExit) as exit_info:
         cli_main(["ledger", "query", *target_worktree, *options])
     captured = capsys.readouterr()
-    return QueryRun(int(exit_info.value.code or 0), captured.out, captured.err)
+    exit_code = int(exit_info.value.code or 0)
+    rows = json.loads(captured.out) if "--json" in options and exit_code == 0 else []
+    return QueryRun(exit_code, captured.out, captured.err, rows)
 
 
 def read_with_fake_runners(monkeypatch: pytest.MonkeyPatch, ledgers: ThreeSourceLedgers) -> None:
@@ -83,8 +83,8 @@ def test_json_labels_every_row_with_its_source_and_branch(
     run = run_query(capsys, ledgers.worktree, "--json")
     assert (run.exit_code, run.stderr) == (0, "")
     assert run.labels() == ledgers.expected_labels
-    assert len(run.json_rows()) == len(ledgers.expected_labels)
-    assert all(tuple(row)[-2:] == LABEL_KEYS for row in run.json_rows())
+    assert len(run.rows) == len(ledgers.expected_labels)
+    assert all(tuple(row)[-2:] == LABEL_KEYS for row in run.rows)
     assert ledgers.git.commands() == {"symbolic-ref", "rev-parse", "show"}
 
 
@@ -107,7 +107,7 @@ def test_a_promoted_row_is_printed_once_as_canonical(
     run = run_query(capsys, ledgers.worktree, "--json")
     promoted = {PROMOTABLE_ROW["action_id"]: (SOURCE_CANONICAL, CHECKED_OUT_BRANCH)}
     assert run.labels() == {**ledgers.expected_labels, **promoted}
-    assert len(run.json_rows()) == len(ledgers.expected_labels)
+    assert len(run.rows) == len(ledgers.expected_labels)
 
 
 def test_no_in_flight_prints_the_previous_rows_and_makes_no_gh_call(
@@ -171,9 +171,9 @@ def test_filters_and_limit_reach_in_flight_rows(
 ) -> None:
     run = run_query(capsys, ledgers.worktree, "--json", "--query", HEAD_ONLY_NEEDLE)
     assert run.labels() == {"A-head-only": (SOURCE_IN_FLIGHT, OTHER_HEAD)}
-    assert len(run_query(capsys, ledgers.worktree, "--json", "--limit", "1").json_rows()) == 1
+    assert len(run_query(capsys, ledgers.worktree, "--json", "--limit", "1").rows) == 1
     calibrations = run_query(capsys, ledgers.worktree, "--json", "--origin", "calibration", "--in-flight")
-    assert [row["source"] for row in calibrations.json_rows()] == ["canonical", "pending", "in-flight"]
+    assert [row["source"] for row in calibrations.rows] == ["canonical", "pending", "in-flight"]
 
 
 @pytest.fixture
@@ -194,7 +194,7 @@ def test_a_ledger_copy_outside_the_worktree_is_read_as_canonical_only(
     worktree = ledgers.worktree if names_the_fixture_worktree else None
     run = run_query(capsys, worktree, "--json", "--ledger-file", ledger_copy)
     assert (run.exit_code, run.stderr) == (0, "")
-    assert {(row["source"], row["source_branch"]) for row in run.json_rows()} == {(SOURCE_CANONICAL, "")}
+    assert {(row["source"], row["source_branch"]) for row in run.rows} == {(SOURCE_CANONICAL, "")}
     assert run.stored_rows() == query_ledger(ledger_copy)
     assert ledgers.gh.calls == [] and ledgers.git.calls == []
 

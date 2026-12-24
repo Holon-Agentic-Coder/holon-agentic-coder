@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import functools
 import http.client
 import io
 import json
@@ -292,14 +293,10 @@ def run_compare(
     return Verdict(verdict.passed, (*warnings, *fetch_warnings, *lines, *report))
 
 
-def github_fetcher(repo: str, name: str, runs: int) -> list[TimingRecord]:
-    return fetch_baseline(repo, name, runs, os.environ.get("GITHUB_TOKEN", ""))
-
-
 def main(
     argv: Sequence[str] | None = None,
     clock: Callable[[], float] = time.time,
-    fetcher: Callable[[str, str, int], list[TimingRecord]] = github_fetcher,
+    fetcher: Callable[[str, str, int], list[TimingRecord]] | None = None,
 ) -> int:
     try:
         args = build_parser().parse_args(argv)
@@ -312,9 +309,11 @@ def main(
         ceiling=args.ceiling,
         advisory_ceiling=args.ceiling_advisory == "true",
     )
-    verdict = (
-        run_record(args, clock, thresholds) if args.mode == "record" else run_compare(args, clock, fetcher, thresholds)
-    )
+    if args.mode == "record":
+        verdict = run_record(args, clock, thresholds)
+    else:
+        fetch = fetcher or functools.partial(fetch_baseline, token=os.environ.get("GITHUB_TOKEN", ""))
+        verdict = run_compare(args, clock, fetch, thresholds)
     for line in verdict.lines:
         print(line)
     return 0 if verdict.passed else 1

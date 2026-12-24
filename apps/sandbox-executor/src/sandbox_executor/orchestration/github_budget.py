@@ -18,19 +18,16 @@ class GitHubRequestBudget:
     exhausted: bool = False
     backed_off: bool = False
 
-    def _refresh_quota_state(self) -> None:
+    def refresh(self) -> None:
         remaining = self.remaining_calls()
         # why: both flags are recomputed from every reading so a transient dip clears when the quota recovers
         self.exhausted = remaining <= 0
         self.backed_off = 0 < remaining < self.reserve_calls
 
-    def refresh(self) -> None:
-        self._refresh_quota_state()
-
     def fetch(self, key: str) -> Any | None:
         if key in self.cache:
             return self.cache[key]
-        self._refresh_quota_state()
+        self.refresh()
         if self.exhausted or self.backed_off:
             return None
         value = self.read_json(key)

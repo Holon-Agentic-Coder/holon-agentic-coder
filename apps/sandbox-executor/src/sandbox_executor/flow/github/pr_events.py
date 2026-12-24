@@ -279,7 +279,7 @@ class PrEventStream:
             logger.warning("pr_stream_error pr=%s category=teardown_error", self._pr_number)
 
     def _check_pr_closed(self) -> bool:
-        resp = self._rest_client.get_pr(self._pr_number)
+        resp = self._rest_client.get(f"pulls/{self._pr_number}")
         self._last_fallback_at = self._config.clock()
         logger.debug("pr_rest_check pr=%s status=%s cached=%s", self._pr_number, resp.status, resp.not_modified)
         return _is_pr_closed_or_merged(resp.data)

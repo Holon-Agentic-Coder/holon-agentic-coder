@@ -75,24 +75,12 @@ def _git_stdout(repo_dir: str, args: list[str]) -> str | None:
     return output or None
 
 
-def git_origin_url(repo_dir: str) -> str | None:
-    return _git_stdout(repo_dir, ["remote", "get-url", "origin"])
-
-
 def fetch_origin_base(repo_dir: str, branch: str) -> bool:
     refspec = f"+refs/heads/{branch}:refs/remotes/origin/{branch}"
     try:
         return run_git(["fetch", "--quiet", "origin", refspec], cwd=repo_dir, check=False).returncode == 0
     except OSError:
         return False
-
-
-def origin_base_head_sha(repo_dir: str, branch: str) -> str | None:
-    return _git_stdout(repo_dir, ["rev-parse", "--verify", "--quiet", f"refs/remotes/origin/{branch}^{{commit}}"])
-
-
-def starting_base_head_sha(repo_dir: str, branch: str) -> str | None:
-    return _git_stdout(repo_dir, ["merge-base", "HEAD", f"refs/remotes/origin/{branch}"])
 
 
 def pending_wait_seconds(env: Mapping[str, str] | None = None) -> int:
@@ -106,13 +94,17 @@ def pending_wait_seconds(env: Mapping[str, str] | None = None) -> int:
 
 @dataclass(frozen=True)
 class BaseCiSeams:
-    origin_url: OriginUrlReader = git_origin_url
+    origin_url: OriginUrlReader = lambda repo_dir: _git_stdout(repo_dir, ["remote", "get-url", "origin"])
     fetch: BaseFetcher = fetch_origin_base
-    head_sha: BaseHeadReader = origin_base_head_sha
+    head_sha: BaseHeadReader = lambda repo_dir, branch: _git_stdout(
+        repo_dir, ["rev-parse", "--verify", "--quiet", f"refs/remotes/origin/{branch}^{{commit}}"]
+    )
     probe: HeadChecksProbe | None = None
     clock: Callable[[], float] = time.monotonic
     sleep: Callable[[float], None] = time.sleep
-    starting_base_sha: BaseHeadReader = starting_base_head_sha
+    starting_base_sha: BaseHeadReader = lambda repo_dir, branch: _git_stdout(
+        repo_dir, ["merge-base", "HEAD", f"refs/remotes/origin/{branch}"]
+    )
     pending_seconds: Callable[[], int] = pending_wait_seconds
     capacity: CapacityRerun | None = None
 
@@ -128,6 +120,7 @@ class BaseCiVerdict:
     proceed: bool = True
     wait_seconds: int = BASE_CI_WAIT_SECONDS
     starting_base_sha: str | None = None
+    waited_seconds: float = 0.0
 
     def message(self, *, waited: bool = True) -> str:
         names = self.pending_checks if self.verdict == PENDING else self.failing_checks
@@ -200,17 +193,19 @@ def _wait_while_pending(
 ) -> BaseCiVerdict:
     wait_seconds = seams.pending_seconds()
     verdict = replace(first, wait_seconds=wait_seconds)
-    deadline = seams.clock() + wait_seconds
+    started = seams.clock()
+    deadline = started + wait_seconds
     while verdict.verdict == PENDING and (remaining := deadline - seams.clock()) > 0:
         seams.sleep(min(BASE_CI_POLL_SECONDS, remaining))
         checks = probe(str(verdict.head_sha))
         if checks is None:
-            return replace(verdict, verdict=UNREADABLE, failing_checks=(), pending_checks=())
+            verdict = replace(verdict, verdict=UNREADABLE, failing_checks=(), pending_checks=())
+            break
         verdict = replace(
             _checks_verdict(head_checks, verdict.branch, str(verdict.head_sha), checks),
             wait_seconds=wait_seconds,
         )
-    return verdict
+    return replace(verdict, waited_seconds=round(seams.clock() - started, 1))
 
 
 def _read_base_checks(
@@ -335,11 +330,11 @@ def guard_stage_runner[GatedContextT, StageOutcomeT](
     runner: Callable[..., StageOutcomeT],
     gate: Callable[[GatedContextT], BaseCiVerdict],
     refuse: Callable[[GatedContextT, BaseCiVerdict], StageOutcomeT],
+    record: Callable[[StageOutcomeT, BaseCiVerdict], StageOutcomeT] | None = None,
 ) -> Callable[..., StageOutcomeT]:
     def run_when_base_ci_allows(context: GatedContextT, **runner_options: Any) -> StageOutcomeT:
         verdict = gate(context)
-        if not verdict.proceed:
-            return refuse(context, verdict)
-        return runner(context, **runner_options)
+        outcome = runner(context, **runner_options) if verdict.proceed else refuse(context, verdict)
+        return record(outcome, verdict) if record else outcome
 
     return run_when_base_ci_allows

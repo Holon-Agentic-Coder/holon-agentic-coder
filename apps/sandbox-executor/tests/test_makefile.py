@@ -14,9 +14,7 @@ from sandbox_executor.calibration_format import detect_pinned_prettier_version
 
 from tests.make_dry_run import SharedMakeRuns
 
-
-def _get_repo_root() -> pathlib.Path:
-    return pathlib.Path(__file__).resolve().parent.parent.parent.parent
+REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent.parent.parent
 
 
 def _run_make(
@@ -25,10 +23,9 @@ def _run_make(
     env: dict[str, str] | None = None,
     check: bool = False,
 ) -> subprocess.CompletedProcess[str]:
-    repo_root = _get_repo_root()
     return subprocess.run(
         ["make", *args],
-        cwd=repo_root,
+        cwd=REPO_ROOT,
         env=env,
         capture_output=True,
         text=True,
@@ -143,8 +140,9 @@ def _write_exe(path: pathlib.Path, script: str) -> None:
     path.chmod(0o755)
 
 
-def _create_openssl(bin_dir: pathlib.Path) -> None:
-    _write_exe(bin_dir / "openssl", "#!/bin/sh\necho 'OpenSSL 3.0.0'\n")
+_SILENT_SCRIPT = "#!/bin/sh\nexit 0\n"
+_UV_SCRIPT = "#!/bin/sh\necho 'uv 0.12.0'\n"
+_OPENSSL_SCRIPT = "#!/bin/sh\necho 'OpenSSL 3.0.0'\n"
 
 
 def _gh_script(auth_exit: int, auth_output: str = "") -> str:
@@ -157,38 +155,31 @@ def _gh_script(auth_exit: int, auth_output: str = "") -> str:
     )
 
 
-def _create_auth_gh(bin_dir: pathlib.Path) -> None:
-    _write_exe(bin_dir / "gh", _gh_script(0, "Logged in to github.com"))
+_AUTHENTICATED_GH_SCRIPT = _gh_script(0, "Logged in to github.com")
+_UNAUTHENTICATED_GH_SCRIPT = _gh_script(1)
 
 
-def _create_unauth_gh(bin_dir: pathlib.Path) -> None:
-    _write_exe(bin_dir / "gh", _gh_script(1))
-
-
-def _create_uv(bin_dir: pathlib.Path) -> None:
-    _write_exe(bin_dir / "uv", "#!/bin/sh\necho 'uv 0.12.0'\n")
-
-
-def _create_silent_docker(bin_dir: pathlib.Path) -> None:
-    docker_script = (
-        "#!/bin/sh\n"
-        'if [ "$1" = "--version" ]; then exit 0; fi\n'
-        'if [ "$1" = "buildx" ] && [ "$2" = "version" ]; then echo "github.com/docker/buildx v0.15.0"; exit 0; fi\n'
-        'if [ "$1" = "info" ]; then echo "Server Version: 27.0.0"; exit 0; fi\n'
-        "exit 0\n"
-    )
-    _write_exe(bin_dir / "docker", docker_script)
-
-
-def _create_silent_buildx(bin_dir: pathlib.Path) -> None:
-    docker_script = (
-        "#!/bin/sh\n"
-        'if [ "$1" = "--version" ]; then echo "Docker version 27.0.0"; exit 0; fi\n'
-        'if [ "$1" = "buildx" ] && [ "$2" = "version" ]; then exit 0; fi\n'
-        'if [ "$1" = "info" ]; then echo "Server Version: 27.0.0"; exit 0; fi\n'
-        "exit 0\n"
-    )
-    _write_exe(bin_dir / "docker", docker_script)
+_DOCKER_SCRIPT = (
+    "#!/bin/sh\n"
+    'if [ "$1" = "--version" ]; then echo "Docker version 27.0.0"; exit 0; fi\n'
+    'if [ "$1" = "buildx" ] && [ "$2" = "version" ]; then echo "github.com/docker/buildx v0.15.0"; exit 0; fi\n'
+    'if [ "$1" = "info" ]; then echo "Server Version: 27.0.0"; exit 0; fi\n'
+    "exit 0\n"
+)
+_SILENT_DOCKER_SCRIPT = (
+    "#!/bin/sh\n"
+    'if [ "$1" = "--version" ]; then exit 0; fi\n'
+    'if [ "$1" = "buildx" ] && [ "$2" = "version" ]; then echo "github.com/docker/buildx v0.15.0"; exit 0; fi\n'
+    'if [ "$1" = "info" ]; then echo "Server Version: 27.0.0"; exit 0; fi\n'
+    "exit 0\n"
+)
+_SILENT_BUILDX_SCRIPT = (
+    "#!/bin/sh\n"
+    'if [ "$1" = "--version" ]; then echo "Docker version 27.0.0"; exit 0; fi\n'
+    'if [ "$1" = "buildx" ] && [ "$2" = "version" ]; then exit 0; fi\n'
+    'if [ "$1" = "info" ]; then echo "Server Version: 27.0.0"; exit 0; fi\n'
+    "exit 0\n"
+)
 
 
 def _create_mock_toolbelt(bin_dir: pathlib.Path) -> None:
@@ -221,10 +212,10 @@ def _create_mock_toolbelt(bin_dir: pathlib.Path) -> None:
 
 @dataclasses.dataclass(frozen=True)
 class _MockTools:
-    mock_gh: typing.Callable[[pathlib.Path], None] | None = None
-    mock_openssl: typing.Callable[[pathlib.Path], None] | None = None
-    mock_docker: bool | typing.Callable[[pathlib.Path], None] = True
-    mock_uv: typing.Callable[[pathlib.Path], None] | None = None
+    mock_gh: str | None = None
+    mock_openssl: str | None = None
+    mock_docker: bool | str = True
+    mock_uv: str = _UV_SCRIPT
     uv_present: bool = True
     npx_present: bool = True
     mock_toolbelt: bool = False
@@ -237,27 +228,19 @@ def _setup_mock_env(tmp_path: pathlib.Path, **tool_overrides: typing.Any) -> dic
     bin_dir.mkdir(parents=True, exist_ok=True)
 
     if tools.uv_present:
-        (tools.mock_uv or _create_uv)(bin_dir)
+        _write_exe(bin_dir / "uv", tools.mock_uv)
     if tools.npx_present:
         _write_exe(bin_dir / "npx", "#!/bin/sh\necho '11.0.0'\n")
 
-    if callable(tools.mock_docker):
-        tools.mock_docker(bin_dir)
-    elif tools.mock_docker:
-        docker_script = (
-            "#!/bin/sh\n"
-            'if [ "$1" = "--version" ]; then echo "Docker version 27.0.0"; exit 0; fi\n'
-            'if [ "$1" = "buildx" ] && [ "$2" = "version" ]; then echo "github.com/docker/buildx v0.15.0"; exit 0; fi\n'
-            'if [ "$1" = "info" ]; then echo "Server Version: 27.0.0"; exit 0; fi\n'
-            "exit 0\n"
-        )
+    if tools.mock_docker:
+        docker_script = _DOCKER_SCRIPT if tools.mock_docker is True else tools.mock_docker
         _write_exe(bin_dir / "docker", docker_script)
 
     if tools.mock_gh is not None:
-        tools.mock_gh(bin_dir)
+        _write_exe(bin_dir / "gh", tools.mock_gh)
 
     if tools.mock_openssl is not None:
-        tools.mock_openssl(bin_dir)
+        _write_exe(bin_dir / "openssl", tools.mock_openssl)
 
     if tools.mock_toolbelt:
         _create_mock_toolbelt(bin_dir)
@@ -297,7 +280,7 @@ def _setup_mock_env(tmp_path: pathlib.Path, **tool_overrides: typing.Any) -> dic
 
 
 def test_check_prerequisites_fails_when_gh_missing(tmp_path: pathlib.Path) -> None:
-    env = _setup_mock_env(tmp_path, mock_gh=None, mock_openssl=_create_openssl)
+    env = _setup_mock_env(tmp_path, mock_gh=None, mock_openssl=_OPENSSL_SCRIPT)
 
     result = _run_make(["check-prerequisites", OS_LINUX], env=env)
     assert result.returncode == MAKE_RECIPE_FAILURE_EXIT
@@ -306,7 +289,7 @@ def test_check_prerequisites_fails_when_gh_missing(tmp_path: pathlib.Path) -> No
 
 
 def test_check_prerequisites_warns_when_gh_unauthenticated(tmp_path: pathlib.Path) -> None:
-    env = _setup_mock_env(tmp_path, mock_gh=_create_unauth_gh, mock_openssl=_create_openssl)
+    env = _setup_mock_env(tmp_path, mock_gh=_UNAUTHENTICATED_GH_SCRIPT, mock_openssl=_OPENSSL_SCRIPT)
 
     result = _run_make(["check-prerequisites", OS_LINUX], env=env)
     assert result.returncode == 0
@@ -317,7 +300,7 @@ def test_check_prerequisites_warns_when_gh_unauthenticated(tmp_path: pathlib.Pat
 
 
 def test_check_prerequisites_passes_when_gh_authenticated(tmp_path: pathlib.Path) -> None:
-    env = _setup_mock_env(tmp_path, mock_gh=_create_auth_gh, mock_openssl=_create_openssl)
+    env = _setup_mock_env(tmp_path, mock_gh=_AUTHENTICATED_GH_SCRIPT, mock_openssl=_OPENSSL_SCRIPT)
 
     result = _run_make(["check-prerequisites", OS_LINUX], env=env)
     assert result.returncode == 0
@@ -327,7 +310,7 @@ def test_check_prerequisites_passes_when_gh_authenticated(tmp_path: pathlib.Path
 
 
 def test_check_prerequisites_fails_when_openssl_missing(tmp_path: pathlib.Path) -> None:
-    env = _setup_mock_env(tmp_path, mock_gh=_create_auth_gh, mock_openssl=None)
+    env = _setup_mock_env(tmp_path, mock_gh=_AUTHENTICATED_GH_SCRIPT, mock_openssl=None)
 
     result = _run_make(["check-prerequisites", OS_LINUX], env=env)
     assert result.returncode == MAKE_RECIPE_FAILURE_EXIT
@@ -351,14 +334,14 @@ def test_prerequisite_list_is_identical_in_make_help_and_readme(default_make: Sh
     assert help_result.returncode == 0, help_result.stderr
     help_stdout = help_result.stdout
     assert PREREQUISITE_HELP_LIST in help_stdout
-    readme_text = (_get_repo_root() / "README.md").read_text(encoding="utf-8")
+    readme_text = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
     assert PREREQUISITE_HELP_LIST in readme_text, "README's prerequisite list drifted from the list `make help` prints"
 
 
 # why: only the fatal half was tested; turning Docker probes fatal stayed green and would fail CI on
 # why: machines without a daemon.
 def test_check_prerequisites_treats_docker_as_advisory_not_fatal(tmp_path: pathlib.Path) -> None:
-    env = _setup_mock_env(tmp_path, mock_gh=_create_auth_gh, mock_openssl=_create_openssl, mock_docker=False)
+    env = _setup_mock_env(tmp_path, mock_gh=_AUTHENTICATED_GH_SCRIPT, mock_openssl=_OPENSSL_SCRIPT, mock_docker=False)
     result = _run_make(["check-prerequisites", OS_LINUX], env=env)
 
     assert result.returncode == 0, f"the advisory Docker check was treated as fatal:\n{result.stdout}"
@@ -366,18 +349,10 @@ def test_check_prerequisites_treats_docker_as_advisory_not_fatal(tmp_path: pathl
     assert "All prerequisites are satisfied!" not in result.stdout
 
 
-def _create_silent_gh(bin_dir: pathlib.Path) -> None:
-    _write_exe(bin_dir / "gh", "#!/bin/sh\nexit 0\n")
-
-
-def _create_silent_openssl(bin_dir: pathlib.Path) -> None:
-    _write_exe(bin_dir / "openssl", "#!/bin/sh\nexit 0\n")
-
-
 # why: command -v succeeds for a broken or shadowed gh, and the probe used to print a green tick with an
 # why: empty version and exit 0.
 def test_check_prerequisites_fails_when_gh_is_present_but_unusable(tmp_path: pathlib.Path) -> None:
-    env = _setup_mock_env(tmp_path, mock_gh=_create_silent_gh, mock_openssl=_create_openssl)
+    env = _setup_mock_env(tmp_path, mock_gh=_SILENT_SCRIPT, mock_openssl=_OPENSSL_SCRIPT)
 
     result = _run_make(["check-prerequisites", OS_LINUX], env=env)
 
@@ -390,7 +365,7 @@ def test_check_prerequisites_fails_when_gh_is_present_but_unusable(tmp_path: pat
 def test_check_prerequisites_fails_when_openssl_is_present_but_unusable(
     tmp_path: pathlib.Path,
 ) -> None:
-    env = _setup_mock_env(tmp_path, mock_gh=_create_auth_gh, mock_openssl=_create_silent_openssl)
+    env = _setup_mock_env(tmp_path, mock_gh=_AUTHENTICATED_GH_SCRIPT, mock_openssl=_SILENT_SCRIPT)
 
     result = _run_make(["check-prerequisites", OS_LINUX], env=env)
 
@@ -399,8 +374,7 @@ def test_check_prerequisites_fails_when_openssl_is_present_but_unusable(
     assert "All prerequisites are satisfied!" not in result.stdout
 
 
-def _create_libressl(bin_dir: pathlib.Path) -> None:
-    _write_exe(bin_dir / "openssl", "#!/bin/sh\necho 'LibreSSL 3.3.6'\n")
+_LIBRESSL_SCRIPT = "#!/bin/sh\necho 'LibreSSL 3.3.6'\n"
 
 
 # why: launcher/root_ca_openssl.py passes -addext, which LibreSSL lacks; the intent asked only for a
@@ -408,7 +382,7 @@ def _create_libressl(bin_dir: pathlib.Path) -> None:
 def test_check_prerequisites_warns_when_the_gate_is_satisfied_by_libressl(
     tmp_path: pathlib.Path,
 ) -> None:
-    env = _setup_mock_env(tmp_path, mock_gh=_create_auth_gh, mock_openssl=_create_libressl)
+    env = _setup_mock_env(tmp_path, mock_gh=_AUTHENTICATED_GH_SCRIPT, mock_openssl=_LIBRESSL_SCRIPT)
 
     result = _run_make(["check-prerequisites", OS_LINUX], env=env)
 
@@ -418,13 +392,11 @@ def test_check_prerequisites_warns_when_the_gate_is_satisfied_by_libressl(
     assert "optional/advisory check(s) raised warnings" in result.stdout
 
 
-def _create_silent_uv(bin_dir: pathlib.Path) -> None:
-    _write_exe(bin_dir / "uv", "#!/bin/sh\nexit 0\n")
-
-
 # why: make help names uv as fatal, and deleting the whole uv block used to leave every test green.
 def test_check_prerequisites_fails_when_uv_is_present_but_unusable(tmp_path: pathlib.Path) -> None:
-    env = _setup_mock_env(tmp_path, mock_gh=_create_auth_gh, mock_openssl=_create_openssl, mock_uv=_create_silent_uv)
+    env = _setup_mock_env(
+        tmp_path, mock_gh=_AUTHENTICATED_GH_SCRIPT, mock_openssl=_OPENSSL_SCRIPT, mock_uv=_SILENT_SCRIPT
+    )
 
     result = _run_make(["check-prerequisites", OS_LINUX], env=env)
 
@@ -434,7 +406,7 @@ def test_check_prerequisites_fails_when_uv_is_present_but_unusable(tmp_path: pat
 
 
 def test_check_prerequisites_fails_when_uv_is_missing(tmp_path: pathlib.Path) -> None:
-    env = _setup_mock_env(tmp_path, mock_gh=_create_auth_gh, mock_openssl=_create_openssl, uv_present=False)
+    env = _setup_mock_env(tmp_path, mock_gh=_AUTHENTICATED_GH_SCRIPT, mock_openssl=_OPENSSL_SCRIPT, uv_present=False)
 
     result = _run_make(["check-prerequisites", OS_LINUX], env=env)
 
@@ -449,8 +421,8 @@ def test_check_prerequisites_warns_without_failing_when_npx_is_missing(
 ) -> None:
     env = _setup_mock_env(
         tmp_path,
-        mock_gh=_create_auth_gh,
-        mock_openssl=_create_openssl,
+        mock_gh=_AUTHENTICATED_GH_SCRIPT,
+        mock_openssl=_OPENSSL_SCRIPT,
         npx_present=False,
     )
 
@@ -467,7 +439,7 @@ def test_check_prerequisites_warns_without_failing_when_npx_is_missing(
 def test_check_prerequisites_reports_unusable_npx_without_calling_it_found(
     tmp_path: pathlib.Path,
 ) -> None:
-    env = _setup_mock_env(tmp_path, mock_gh=_create_auth_gh, mock_openssl=_create_openssl)
+    env = _setup_mock_env(tmp_path, mock_gh=_AUTHENTICATED_GH_SCRIPT, mock_openssl=_OPENSSL_SCRIPT)
     _write_exe(tmp_path / "bin" / "npx", "#!/bin/sh\nexit 0\n")
 
     result = _run_make(["check-prerequisites", OS_LINUX], env=env)
@@ -478,15 +450,14 @@ def test_check_prerequisites_reports_unusable_npx_without_calling_it_found(
 
 
 # why: [ -z ] alone calls a whitespace-only version non-empty.
-def _create_whitespace_gh(bin_dir: pathlib.Path) -> None:
-    _write_exe(bin_dir / "gh", "#!/bin/sh\nprintf '   '\n")
+_WHITESPACE_GH_SCRIPT = "#!/bin/sh\nprintf '   '\n"
 
 
 def test_check_prerequisites_treats_a_whitespace_version_as_unusable(tmp_path: pathlib.Path) -> None:
     env = _setup_mock_env(
         tmp_path,
-        mock_gh=_create_whitespace_gh,
-        mock_openssl=_create_openssl,
+        mock_gh=_WHITESPACE_GH_SCRIPT,
+        mock_openssl=_OPENSSL_SCRIPT,
     )
 
     result = _run_make(["check-prerequisites", OS_LINUX], env=env)
@@ -497,7 +468,7 @@ def test_check_prerequisites_treats_a_whitespace_version_as_unusable(tmp_path: p
 
 # why: hardcoding DETECTED_OS := Darwin passes the host-matching test on a macOS runner.
 def test_detected_os_is_derived_from_uname_not_written_as_a_constant() -> None:
-    makefile_lines = (_get_repo_root() / "Makefile").read_text(encoding="utf-8").splitlines()
+    makefile_lines = (REPO_ROOT / "Makefile").read_text(encoding="utf-8").splitlines()
     detected = [line for line in makefile_lines if line.startswith("DETECTED_OS")]
     assert detected == ["DETECTED_OS := $(shell uname -s)"], (
         f"DETECTED_OS must be derived from `uname -s`, found: {detected}"
@@ -509,7 +480,7 @@ def _probe_lines(stdout: str) -> list[str]:
 
 
 def test_check_prerequisites_stays_inert_under_every_dry_run_spelling(tmp_path: pathlib.Path) -> None:
-    env = _setup_mock_env(tmp_path, mock_gh=_create_auth_gh, mock_openssl=_create_openssl)
+    env = _setup_mock_env(tmp_path, mock_gh=_AUTHENTICATED_GH_SCRIPT, mock_openssl=_OPENSSL_SCRIPT)
     for flags in (["-n"], ["-n", "-s"], ["-Bn"], ["--dry-run"]):
         result = _run_make([*flags, "check-prerequisites"], env=env)
         assert result.returncode == 0, f"{flags} failed: {result.stderr}"
@@ -521,7 +492,7 @@ def test_check_prerequisites_stays_inert_under_every_dry_run_spelling(tmp_path: 
 def test_check_prerequisites_runs_when_an_option_argument_spells_n(tmp_path: pathlib.Path) -> None:
     include_dir = tmp_path / "incdir_n"
     include_dir.mkdir()
-    env = _setup_mock_env(tmp_path, mock_gh=_create_auth_gh, mock_openssl=_create_openssl)
+    env = _setup_mock_env(tmp_path, mock_gh=_AUTHENTICATED_GH_SCRIPT, mock_openssl=_OPENSSL_SCRIPT)
     result = _run_make(["-I", str(include_dir), "check-prerequisites"], env=env)
 
     probes = _probe_lines(result.stdout)
@@ -533,7 +504,7 @@ def test_check_prerequisites_runs_when_an_option_argument_spells_n(tmp_path: pat
 def test_check_prerequisites_runs_when_a_command_line_assignment_spells_n(
     tmp_path: pathlib.Path,
 ) -> None:
-    env = _setup_mock_env(tmp_path, mock_gh=_create_auth_gh, mock_openssl=_create_openssl)
+    env = _setup_mock_env(tmp_path, mock_gh=_AUTHENTICATED_GH_SCRIPT, mock_openssl=_OPENSSL_SCRIPT)
     result = _run_make(["DETECTED_OS=Linux", "check-prerequisites"], env=env)
 
     probes = _probe_lines(result.stdout)
@@ -543,29 +514,19 @@ def test_check_prerequisites_runs_when_a_command_line_assignment_spells_n(
 
 # why: both wrong detector shapes are measurable, so the compacted-option-cluster form is pinned.
 def test_dry_run_guard_does_not_scan_every_makeflags_word() -> None:
-    makefile = (_get_repo_root() / "Makefile").read_text(encoding="utf-8")
+    makefile = (REPO_ROOT / "Makefile").read_text(encoding="utf-8")
     assert "findstring n,$(foreach" not in makefile, "MAKEFLAGS word scan is back"
     assert "DRY_RUN := $(if $(findstring n,$(MF_OPTION_CLUSTER)),1,)" in makefile
 
 
-def _create_noisy_gh(bin_dir: pathlib.Path) -> None:
-    _write_exe(
-        bin_dir / "gh",
-        "#!/bin/sh\nprintf 'dyld: warning, malformed path\\n'\nprintf 'gh version 2.50.0 (2026-05-01)\\n'\n",
-    )
-
-
-def _create_noisy_openssl(bin_dir: pathlib.Path) -> None:
-    _write_exe(
-        bin_dir / "openssl",
-        "#!/bin/sh\nprintf 'dyld: warning, malformed path\\n'\nprintf 'OpenSSL 3.0.0  1 Jan 2026\\n'\n",
-    )
+_NOISY_GH_SCRIPT = "#!/bin/sh\nprintf 'dyld: warning, malformed path\\n'\nprintf 'gh version 2.50.0 (2026-05-01)\\n'\n"
+_NOISY_OPENSSL_SCRIPT = "#!/bin/sh\nprintf 'dyld: warning, malformed path\\n'\nprintf 'OpenSSL 3.0.0  1 Jan 2026\\n'\n"
 
 
 # why: taking the first line showed a dyld warning as the version and warned Not OpenSSL about a
 # why: working OpenSSL.
 def test_version_probes_pick_the_version_line_not_the_first_line(tmp_path: pathlib.Path) -> None:
-    env = _setup_mock_env(tmp_path, mock_gh=_create_noisy_gh, mock_openssl=_create_noisy_openssl)
+    env = _setup_mock_env(tmp_path, mock_gh=_NOISY_GH_SCRIPT, mock_openssl=_NOISY_OPENSSL_SCRIPT)
 
     result = _run_make(["check-prerequisites", OS_LINUX], env=env)
 
@@ -576,24 +537,17 @@ def test_version_probes_pick_the_version_line_not_the_first_line(tmp_path: pathl
     assert "dyld" not in result.stdout, f"loader noise reported as a version: {result.stdout}"
 
 
-def _create_failing_gh(bin_dir: pathlib.Path) -> None:
-    _write_exe(bin_dir / "gh", "#!/bin/sh\nprintf 'gh version 2.50.0 (2026-05-01)\\n'\nexit 3\n")
-
-
-def _create_failing_openssl(bin_dir: pathlib.Path) -> None:
-    _write_exe(bin_dir / "openssl", "#!/bin/sh\nprintf 'OpenSSL 3.0.0  1 Jan 2026\\n'\nexit 2\n")
-
-
-def _create_compatible_not_openssl(bin_dir: pathlib.Path) -> None:
-    _write_exe(bin_dir / "openssl", "#!/bin/sh\nprintf 'FooSSL 1.0 (OpenSSL compatible)\\n'\n")
+_FAILING_GH_SCRIPT = "#!/bin/sh\nprintf 'gh version 2.50.0 (2026-05-01)\\n'\nexit 3\n"
+_FAILING_OPENSSL_SCRIPT = "#!/bin/sh\nprintf 'OpenSSL 3.0.0  1 Jan 2026\\n'\nexit 2\n"
+_COMPATIBLE_NOT_OPENSSL_SCRIPT = "#!/bin/sh\nprintf 'FooSSL 1.0 (OpenSSL compatible)\\n'\n"
 
 
 # why: `|| true` discarded the status, so a gh that printed its version and exited 3 passed.
 def test_check_prerequisites_fails_when_a_fatal_probe_exits_nonzero(tmp_path: pathlib.Path) -> None:
     env = _setup_mock_env(
         tmp_path,
-        mock_gh=_create_failing_gh,
-        mock_openssl=_create_failing_openssl,
+        mock_gh=_FAILING_GH_SCRIPT,
+        mock_openssl=_FAILING_OPENSSL_SCRIPT,
     )
 
     result = _run_make(["check-prerequisites", OS_LINUX], env=env)
@@ -607,7 +561,7 @@ def test_check_prerequisites_fails_when_a_fatal_probe_exits_nonzero(tmp_path: pa
 def test_check_prerequisites_warns_when_the_advisory_npx_probe_exits_nonzero(
     tmp_path: pathlib.Path,
 ) -> None:
-    env = _setup_mock_env(tmp_path, mock_gh=_create_auth_gh, mock_openssl=_create_openssl)
+    env = _setup_mock_env(tmp_path, mock_gh=_AUTHENTICATED_GH_SCRIPT, mock_openssl=_OPENSSL_SCRIPT)
     _write_exe(tmp_path / "bin" / "npx", "#!/bin/sh\nprintf '11.0.0\\n'\nexit 4\n")
 
     result = _run_make(["check-prerequisites", OS_LINUX], env=env)
@@ -624,8 +578,8 @@ def test_check_prerequisites_warns_for_a_build_that_only_claims_openssl_compatib
 ) -> None:
     env = _setup_mock_env(
         tmp_path,
-        mock_gh=_create_auth_gh,
-        mock_openssl=_create_compatible_not_openssl,
+        mock_gh=_AUTHENTICATED_GH_SCRIPT,
+        mock_openssl=_COMPATIBLE_NOT_OPENSSL_SCRIPT,
     )
 
     result = _run_make(["check-prerequisites", OS_LINUX], env=env)
@@ -638,9 +592,9 @@ def test_check_prerequisites_warns_for_a_build_that_only_claims_openssl_compatib
 def test_check_docker_fails_when_docker_is_present_but_unusable(tmp_path: pathlib.Path) -> None:
     env = _setup_mock_env(
         tmp_path,
-        mock_docker=_create_silent_docker,
-        mock_gh=_create_auth_gh,
-        mock_openssl=_create_openssl,
+        mock_docker=_SILENT_DOCKER_SCRIPT,
+        mock_gh=_AUTHENTICATED_GH_SCRIPT,
+        mock_openssl=_OPENSSL_SCRIPT,
     )
     result = _run_make(["check-docker", OS_LINUX], env=env)
     assert result.returncode != 0, f"Expected non-zero exit code, got {result.returncode}"
@@ -651,9 +605,9 @@ def test_check_docker_fails_when_docker_is_present_but_unusable(tmp_path: pathli
 def test_check_docker_fails_when_buildx_is_present_but_unusable(tmp_path: pathlib.Path) -> None:
     env = _setup_mock_env(
         tmp_path,
-        mock_docker=_create_silent_buildx,
-        mock_gh=_create_auth_gh,
-        mock_openssl=_create_openssl,
+        mock_docker=_SILENT_BUILDX_SCRIPT,
+        mock_gh=_AUTHENTICATED_GH_SCRIPT,
+        mock_openssl=_OPENSSL_SCRIPT,
     )
     result = _run_make(["check-docker", OS_LINUX, "AUTO_INSTALL=false"], env=env)
     assert result.returncode != 0, f"Expected non-zero exit code, got {result.returncode}"
@@ -664,8 +618,8 @@ def test_check_docker_fails_when_buildx_is_present_but_unusable(tmp_path: pathli
 def test_tools_target_reports_paths_and_versions(tmp_path: pathlib.Path) -> None:
     env = _setup_mock_env(
         tmp_path,
-        mock_gh=_create_auth_gh,
-        mock_openssl=_create_openssl,
+        mock_gh=_AUTHENTICATED_GH_SCRIPT,
+        mock_openssl=_OPENSSL_SCRIPT,
         mock_docker=True,
         mock_toolbelt=True,
     )
@@ -678,7 +632,7 @@ def test_tools_target_reports_paths_and_versions(tmp_path: pathlib.Path) -> None
 
 
 def _install_failing_pinned_prettier(tmp_path: pathlib.Path, env: dict[str, str]) -> pathlib.Path:
-    pinned = detect_pinned_prettier_version(str(_get_repo_root()))
+    pinned = detect_pinned_prettier_version(str(REPO_ROOT))
     assert pinned is not None, "the repository names no Prettier pin"
     invocation_record = tmp_path / "prettier-invocation.txt"
     package_dir = tmp_path / "prettier-package"
@@ -749,8 +703,7 @@ def test_lint_md_fails_on_unformatted_fixture(tmp_path: pathlib.Path) -> None:
     assert invocation_record.read_text(encoding="utf-8").splitlines() == ["--check", str(fixture_dir)], result.stderr
 
 
-def _create_stopped_daemon_docker(bin_dir: pathlib.Path) -> None:
-    _write_exe(bin_dir / "docker", '#!/bin/sh\nif [ "$1" = "info" ]; then exit 1; fi\necho "Docker version 27.0.0"\n')
+_STOPPED_DAEMON_DOCKER_SCRIPT = '#!/bin/sh\nif [ "$1" = "info" ]; then exit 1; fi\necho "Docker version 27.0.0"\n'
 
 
 def _create_make_reporting(bin_dir: pathlib.Path, version_line: str) -> pathlib.Path:
@@ -760,10 +713,6 @@ def _create_make_reporting(bin_dir: pathlib.Path, version_line: str) -> pathlib.
         f'#!/bin/sh\nif [ "$1" = "--version" ]; then echo "{version_line}"; exit 0; fi\nexec make "$@"\n',
     )
     return reporting_make
-
-
-def _healthy_env(tmp_path: pathlib.Path) -> dict[str, str]:
-    return _setup_mock_env(tmp_path, mock_gh=_create_auth_gh, mock_openssl=_create_openssl)
 
 
 HEALTHY_PROBE_REPORTS = (
@@ -780,7 +729,10 @@ ONE_ADVISORY_WARNING = "but 1 optional/advisory check(s) raised warnings"
 
 
 def test_check_prerequisites_reports_every_tool_found_when_all_are_healthy(tmp_path: pathlib.Path) -> None:
-    result = _run_make(["check-prerequisites", OS_LINUX], env=_healthy_env(tmp_path))
+    result = _run_make(
+        ["check-prerequisites", OS_LINUX],
+        env=_setup_mock_env(tmp_path, mock_gh=_AUTHENTICATED_GH_SCRIPT, mock_openssl=_OPENSSL_SCRIPT),
+    )
 
     assert result.returncode == 0, result.stdout
     probes = _probe_lines(result.stdout)
@@ -794,7 +746,10 @@ def test_check_prerequisites_reports_every_tool_found_when_all_are_healthy(tmp_p
 
 
 def test_check_docker_reports_cli_buildx_and_running_daemon_when_healthy(tmp_path: pathlib.Path) -> None:
-    result = _run_make(["check-docker", OS_LINUX, "AUTO_INSTALL=false"], env=_healthy_env(tmp_path))
+    result = _run_make(
+        ["check-docker", OS_LINUX, "AUTO_INSTALL=false"],
+        env=_setup_mock_env(tmp_path, mock_gh=_AUTHENTICATED_GH_SCRIPT, mock_openssl=_OPENSSL_SCRIPT),
+    )
 
     assert result.returncode == 0, result.stdout
     for _label, report in HEALTHY_PROBE_REPORTS[-3:]:
@@ -809,7 +764,10 @@ def test_check_docker_reports_cli_buildx_and_running_daemon_when_healthy(tmp_pat
 def test_check_prerequisites_warns_without_failing_when_make_is_below_the_minimum(
     tmp_path: pathlib.Path, detected_os: str, install_hint: str
 ) -> None:
-    result = _run_make(["check-prerequisites", detected_os, "MIN_MAKE_VERSION=99.0"], env=_healthy_env(tmp_path))
+    result = _run_make(
+        ["check-prerequisites", detected_os, "MIN_MAKE_VERSION=99.0"],
+        env=_setup_mock_env(tmp_path, mock_gh=_AUTHENTICATED_GH_SCRIPT, mock_openssl=_OPENSSL_SCRIPT),
+    )
 
     assert result.returncode == 0, result.stdout
     assert "Below minimum: found GNU Make version" in result.stdout
@@ -820,9 +778,12 @@ def test_check_prerequisites_warns_without_failing_when_make_is_below_the_minimu
 
 
 def test_check_prerequisites_accepts_the_running_make_at_the_default_minimum(tmp_path: pathlib.Path) -> None:
-    result = _run_make(["check-prerequisites", OS_LINUX], env=_healthy_env(tmp_path))
+    result = _run_make(
+        ["check-prerequisites", OS_LINUX],
+        env=_setup_mock_env(tmp_path, mock_gh=_AUTHENTICATED_GH_SCRIPT, mock_openssl=_OPENSSL_SCRIPT),
+    )
 
-    makefile_lines = (_get_repo_root() / "Makefile").read_text(encoding="utf-8").splitlines()
+    makefile_lines = (REPO_ROOT / "Makefile").read_text(encoding="utf-8").splitlines()
     assert "MIN_MAKE_VERSION ?= 3.81" in makefile_lines
     assert "✅ Found: GNU Make" in result.stdout, result.stdout
     assert "Below minimum" not in result.stdout
@@ -832,9 +793,9 @@ def test_check_prerequisites_accepts_the_running_make_at_the_default_minimum(tmp
 def test_stopped_daemon_fails_check_docker_but_only_warns_in_check_prerequisites(tmp_path: pathlib.Path) -> None:
     env = _setup_mock_env(
         tmp_path,
-        mock_gh=_create_auth_gh,
-        mock_openssl=_create_openssl,
-        mock_docker=_create_stopped_daemon_docker,
+        mock_gh=_AUTHENTICATED_GH_SCRIPT,
+        mock_openssl=_OPENSSL_SCRIPT,
+        mock_docker=_STOPPED_DAEMON_DOCKER_SCRIPT,
     )
 
     docker_result = _run_make(["check-docker", OS_LINUX, "AUTO_INSTALL=false"], env=env)
@@ -850,7 +811,7 @@ def test_stopped_daemon_fails_check_docker_but_only_warns_in_check_prerequisites
 
 # why: runners export CI=true; AUTO_INSTALL turning on there would start a Docker install inside CI.
 def test_ci_keeps_auto_install_off_and_a_missing_docker_advisory(tmp_path: pathlib.Path) -> None:
-    env = _setup_mock_env(tmp_path, mock_gh=_create_auth_gh, mock_openssl=_create_openssl, mock_docker=False)
+    env = _setup_mock_env(tmp_path, mock_gh=_AUTHENTICATED_GH_SCRIPT, mock_openssl=_OPENSSL_SCRIPT, mock_docker=False)
     env["CI"] = "true"
     env.pop("AUTO_INSTALL", None)
 
@@ -876,7 +837,7 @@ def test_ci_keeps_auto_install_off_and_a_missing_docker_advisory(tmp_path: pathl
 def test_check_prerequisites_warns_once_for_an_old_unversioned_or_non_gnu_make(
     tmp_path: pathlib.Path, version_line: str, expected_warning: str
 ) -> None:
-    env = _healthy_env(tmp_path)
+    env = _setup_mock_env(tmp_path, mock_gh=_AUTHENTICATED_GH_SCRIPT, mock_openssl=_OPENSSL_SCRIPT)
     reporting_make = _create_make_reporting(tmp_path / "bin", version_line)
 
     result = _run_make(["check-prerequisites", OS_LINUX, f"MAKE={reporting_make}"], env=env)
@@ -889,7 +850,7 @@ def test_check_prerequisites_warns_once_for_an_old_unversioned_or_non_gnu_make(
 
 @pytest.mark.parametrize("version_line", ["GNU Make 3.81", "GNU Make 3.82", "GNU Make 3.100"])
 def test_check_prerequisites_accepts_make_at_or_above_the_minimum(tmp_path: pathlib.Path, version_line: str) -> None:
-    env = _healthy_env(tmp_path)
+    env = _setup_mock_env(tmp_path, mock_gh=_AUTHENTICATED_GH_SCRIPT, mock_openssl=_OPENSSL_SCRIPT)
     reporting_make = _create_make_reporting(tmp_path / "bin", version_line)
 
     result = _run_make(["check-prerequisites", OS_LINUX, f"MAKE={reporting_make}"], env=env)

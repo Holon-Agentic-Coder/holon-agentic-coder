@@ -301,14 +301,16 @@ class TestExecutor(GitRemoteHarness):
             _check_forbidden_root(path)
         assert "Refusing to perform operation on system root-level directory" in str(ctx.value)
 
-    def test_check_forbidden_root_mac_var_folders_allowed(self) -> None:
-        _check_forbidden_root("/private/var/folders/xx/yyyy/T/workspace")
-
-    def test_check_forbidden_root_linux_var_allowed(self) -> None:
-        _check_forbidden_root("/var/tmp/workspace")
+    @pytest.mark.parametrize(
+        ("allowed", "forbidden"),
+        [("/private/var/folders/xx/yyyy/T/workspace", "/private/var/log"), ("/var/tmp/workspace", "/var/log")],
+        ids=["mac_var_folders", "linux_var"],
+    )
+    def test_check_forbidden_root_allows_scratch_space_under_var(self, allowed: str, forbidden: str) -> None:
+        _check_forbidden_root(allowed)
 
         with pytest.raises(RuntimeError) as ctx:
-            _check_forbidden_root("/var/log")
+            _check_forbidden_root(forbidden)
         assert "Refusing to perform operation on system root-level directory" in str(ctx.value)
 
     def test_check_forbidden_root_symlinks(self, monkeypatch: pytest.MonkeyPatch) -> None:

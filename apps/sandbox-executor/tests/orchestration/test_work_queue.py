@@ -5,12 +5,11 @@ from sandbox_executor.orchestration.slot_drafting import DRAFTING_PICK_CLASS
 from sandbox_executor.orchestration.work_queue import (
     PICK_ORDER,
     EligibilityContext,
-    PickResult,
     WorkEntry,
     build_eligibility_context,
     build_running_context,
     build_work_entries,
-    order_entries,
+    pick_order_key,
     pick_ready,
     resumable_flows,
 )
@@ -41,7 +40,7 @@ def test_a_card_that_needs_a_draft_classifies_as_drafting() -> None:
 
 def test_drafting_entries_rank_after_untouched() -> None:
     entries = [WorkEntry("a", "drafting"), WorkEntry("z", "untouched")]
-    assert [entry.entry_id for entry in order_entries(entries)] == ["z", "a"]
+    assert [entry.entry_id for entry in sorted(entries, key=pick_order_key)] == ["z", "a"]
 
 
 def test_a_launch_ready_card_that_needs_a_draft_stays_launch_ready() -> None:
@@ -58,7 +57,7 @@ def test_an_earlier_class_wins_over_needs_draft(overrides: dict[str, object], ex
     assert entry.pick_class == expected_class
 
 
-def test_order_entries_puts_every_class_boundary_in_pick_order() -> None:
+def test_pick_order_key_puts_every_class_boundary_in_pick_order() -> None:
     entries = [
         WorkEntry("c", "untouched"),
         WorkEntry("b", "earlier_attempt", attempt_count=1),
@@ -66,63 +65,56 @@ def test_order_entries_puts_every_class_boundary_in_pick_order() -> None:
         WorkEntry("z", "resumable_halted"),
         WorkEntry("u", "unmet_acceptance"),
     ]
-    assert [entry.entry_id for entry in order_entries(entries)] == ["u", "z", "a", "b", "c"]
+    assert [entry.entry_id for entry in sorted(entries, key=pick_order_key)] == ["u", "z", "a", "b", "c"]
 
 
-def test_order_entries_ties_break_by_attempt_count_then_entry_id() -> None:
+def test_pick_order_key_ties_break_by_attempt_count_then_entry_id() -> None:
     entries = [WorkEntry("b1", "earlier_attempt", attempt_count=1), WorkEntry("a3", "earlier_attempt", attempt_count=3)]
-    assert [entry.entry_id for entry in order_entries(entries)] == ["a3", "b1"]
+    assert [entry.entry_id for entry in sorted(entries, key=pick_order_key)] == ["a3", "b1"]
     same = [WorkEntry("zeta", "untouched"), WorkEntry("alpha", "untouched")]
-    assert [entry.entry_id for entry in order_entries(same)] == ["alpha", "zeta"]
+    assert [entry.entry_id for entry in sorted(same, key=pick_order_key)] == ["alpha", "zeta"]
+
+
+def _pick_head(
+    card_overrides: dict[str, object], context: EligibilityContext
+) -> tuple[str | None, list[tuple[str, str]]]:
+    result = pick_ready(build_work_entries([_card("head", **card_overrides)], []), context)
+    skips = [(skip.entry_id, skip.reason) for skip in result.skipped]
+    return (result.entry.entry_id if result.entry else None), skips
 
 
 def test_eligible_head_is_picked_with_no_skips() -> None:
-    result = _pick_with({}, EligibilityContext())
-    assert result.entry is not None and result.entry.entry_id == "head"
-    assert result.skipped == ()
-
-
-def _pick_with(card_overrides: dict[str, object], context: EligibilityContext) -> PickResult:
-    return pick_ready(build_work_entries([_card("head", **card_overrides)], []), context)
+    assert _pick_head({}, EligibilityContext()) == ("head", [])
 
 
 def test_overlap_with_running_flow_files_skips_the_entry() -> None:
-    result = _pick_with({"files": ["pkg/a.py"]}, EligibilityContext(running_files=frozenset({"pkg/a.py"})))
-    assert result.entry is None
-    assert [(skip.entry_id, skip.reason) for skip in result.skipped] == [("head", "overlap_running_flow")]
+    context = EligibilityContext(running_files=frozenset({"pkg/a.py"}))
+    assert _pick_head({"files": ["pkg/a.py"]}, context) == (None, [("head", "overlap_running_flow")])
 
 
 def test_unavailable_pull_request_files_yield_the_waiting_reason() -> None:
-    result = _pick_with({"files": ["pkg/a.py"]}, EligibilityContext(open_pr_files=None))
-    assert result.entry is None
-    assert [skip.reason for skip in result.skipped] == ["github_unavailable"]
+    context = EligibilityContext(open_pr_files=None)
+    assert _pick_head({"files": ["pkg/a.py"]}, context) == (None, [("head", "github_unavailable")])
 
 
 def test_overlap_with_open_pull_request_files_skips_the_entry() -> None:
     context = EligibilityContext(open_pr_files=frozenset({"pkg/a.py"}))
-    result = _pick_with({"files": ["pkg/b.py"]}, context)
-    assert result.entry is not None and result.entry.entry_id == "head"
-    context_overlap = EligibilityContext(open_pr_files=frozenset({"pkg/a.py"}))
-    result = _pick_with({"files": ["pkg/a.py"]}, context_overlap)
-    assert result.entry is None and result.skipped[0].reason == "overlap_open_pr"
+    assert _pick_head({"files": ["pkg/b.py"]}, context) == ("head", [])
+    assert _pick_head({"files": ["pkg/a.py"]}, context) == (None, [("head", "overlap_open_pr")])
 
 
 def test_solo_only_entries_wait_while_any_flow_runs() -> None:
     context = EligibilityContext(running_flow_count=1)
-    result = _pick_with({"solo_only": True}, context)
-    assert result.entry is None and result.skipped[0].reason == "solo_only"
-    idle = _pick_with({"solo_only": True}, EligibilityContext())
-    assert idle.entry is not None
+    assert _pick_head({"solo_only": True}, context) == (None, [("head", "solo_only")])
+    assert _pick_head({"solo_only": True}, EligibilityContext()) == ("head", [])
 
 
 def test_blocked_by_entries_never_launch() -> None:
-    result = _pick_with({"blocked_by": ["I-1"]}, EligibilityContext())
-    assert result.entry is None and result.skipped[0].reason == "blocked_by"
+    assert _pick_head({"blocked_by": ["I-1"]}, EligibilityContext()) == (None, [("head", "blocked_by")])
 
 
 def test_rebuild_in_progress_entries_never_launch() -> None:
-    result = _pick_with({"rebuild_in_progress": True}, EligibilityContext())
-    assert result.entry is None and result.skipped[0].reason == "rebuild_in_progress"
+    assert _pick_head({"rebuild_in_progress": True}, EligibilityContext()) == (None, [("head", "rebuild_in_progress")])
 
 
 def test_an_ineligible_head_never_blocks_a_later_eligible_entry() -> None:
@@ -134,7 +126,7 @@ def test_an_ineligible_head_never_blocks_a_later_eligible_entry() -> None:
 
 def test_unmet_acceptance_entries_sort_before_resume_and_launch_entries() -> None:
     entries = build_work_entries([_card("accept", acceptance_unmet=True)], [{"entry_id": "flow-1"}])
-    assert [entry.entry_id for entry in order_entries(entries)] == ["accept", "resume:flow-1"]
+    assert [entry.entry_id for entry in sorted(entries, key=pick_order_key)] == ["accept", "resume:flow-1"]
 
 
 def test_resumable_flows_collect_only_halted_and_not_ready_states() -> None:

@@ -8,7 +8,12 @@ from pathlib import Path
 
 import sandbox_executor.orchestration.superseded_drift as drift_check
 from sandbox_executor.cli.options import add_target_worktree_option
-from sandbox_executor.orchestration.superseded_pr_gh import GhRunner, read_open_pull_requests, read_replacement, run_gh
+from sandbox_executor.orchestration.superseded_pr_gh import (
+    GhRunner,
+    read_open_pull_requests,
+    read_replacement,
+    worktree_runner,
+)
 from sandbox_executor.orchestration.superseded_prs import superseded_records
 
 ORDER = 77
@@ -54,7 +59,7 @@ def _exit_code(report: drift_check.DriftReport) -> int:
 
 
 def run(args: argparse.Namespace) -> int:
-    gh = functools.partial(run_gh, worktree=Path(args.target_worktree))
+    gh = worktree_runner("gh", Path(args.target_worktree))
     open_pull_requests = read_open_pull_requests(gh)
     if open_pull_requests is None:
         raise SystemExit(_LIST_FAILED_MESSAGE)

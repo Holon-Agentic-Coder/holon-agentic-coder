@@ -6,9 +6,11 @@ from pathlib import Path
 
 import pytest
 from sandbox_executor.orchestration.issue_coverage import (
+    FULL_SUITE_DECLARED_DEFERRED,
     ISSUE_DOCUMENT_SEPARATOR,
     NO_ACCEPTANCE_SECTION,
     NO_FULL_SUITE,
+    RATCHET_AND_BUDGET_FILES,
     CoverageRecordError,
     coverage_errors,
     fetch_issue_markdown,
@@ -20,6 +22,8 @@ from sandbox_executor.orchestration.issue_coverage import (
     ratchet_errors,
 )
 
+REPOSITORY_ROOT = Path(__file__).resolve().parents[4]
+RATCHET_CONFIG_FILE = "holon-config/hygiene/whole_tree_ratchets.json"
 FAKE_GH_TOKEN = "ghp_" + "A1b2C3d4E5f6G7h8I9j0"
 GH_JSON_TAIL = ["--json", "body,comments", "--jq", '[.body] + [.comments[].body] | join("\\u0000")']
 TICKED_MARKDOWN = "## Acceptance\n- [x] a\n- [X] b\n- [x] ~~c~~ superseded by d\n- [ ] e\n"
@@ -28,6 +32,13 @@ MIXED_MARKDOWN = "## Acceptance\n- plain\n1. numbered\n- [ ] empty\n- [x] ticked
 
 def _passing_full_suite() -> dict[str, object]:
     return {"base_sha": "abc1234", "exit_code": 0, "failed": 0, "passed": 12}
+
+
+def _failing_full_suite() -> dict[str, object]:
+    return {"base_sha": "abc1234", "exit_code": 1, "failed": 2, "passed": 12}
+
+
+_FAILING_FULL_SUITE_ERRORS = ["full_suite.exit_code must be 0, got 1", "full_suite.failed must be 0, got 2"]
 
 
 class _FakeRun:
@@ -177,14 +188,76 @@ def test_bool_counts_are_not_accepted_as_passed() -> None:
 
 
 def test_ratchet_or_budget_item_needs_a_maintainer_instruction() -> None:
-    items = ["Ratchet lowered", "Module budget unchanged", "Docs updated"]
+    ratchet_item = "Lower the baseline in test_broad_except_ratchet.py"
+    budget_item = "Raise the entry in holon-config/hygiene/module_budgets.json"
+    items = [ratchet_item, budget_item, "Docs updated"]
     for record in ({}, {"maintainer_instruction": ""}, {"maintainer_instruction": "   "}):
         errors = ratchet_errors(items, record)
         assert len(errors) == 2
-        assert "Ratchet lowered" in errors[0]
-        assert "Module budget unchanged" in errors[1]
+        assert ratchet_item in errors[0]
+        assert "apps/sandbox-executor/tests/test_broad_except_ratchet.py" in errors[0]
+        assert budget_item in errors[1]
+        assert "for holon-config/hygiene/module_budgets.json:" in errors[1]
         assert all("maintainer instruction" in error for error in errors)
     assert ratchet_errors(items, {"maintainer_instruction": "lower the ratchet to 3"}) == []
+
+
+def test_the_file_set_equals_the_committed_ratchet_configuration() -> None:
+    config = json.loads((REPOSITORY_ROOT / RATCHET_CONFIG_FILE).read_text(encoding="utf-8"))
+    assert sorted(RATCHET_AND_BUDGET_FILES) == sorted([*config["ratchet_paths"], RATCHET_CONFIG_FILE])
+
+
+@pytest.mark.parametrize("path", RATCHET_AND_BUDGET_FILES)
+def test_an_item_naming_a_listed_file_is_refused_with_its_path(path: str) -> None:
+    name = Path(path).name
+    for mention in (name, path, name.upper(), f"`{path}`."):
+        item = f"Update {mention}"
+        errors = ratchet_errors([item], {})
+        assert len(errors) == 1
+        assert f"for {path}: {item}" in errors[0]
+
+
+@pytest.mark.parametrize("wording", ["Read", "Never edit", "Change"])
+def test_the_wording_around_a_listed_file_is_not_interpreted(wording: str) -> None:
+    item = f"{wording} module_budgets.json"
+    errors = ratchet_errors([item], {})
+    assert len(errors) == 1
+    assert "holon-config/hygiene/module_budgets.json" in errors[0]
+    assert ratchet_errors([item], {"maintainer_instruction": "follow the item"}) == []
+
+
+def test_an_item_naming_several_listed_files_gives_one_error_with_every_path() -> None:
+    errors = ratchet_errors(["Run check_module_budgets.py against module_budgets.json"], {})
+    assert len(errors) == 1
+    assert "scripts/check_module_budgets.py, holon-config/hygiene/module_budgets.json" in errors[0]
+
+
+@pytest.mark.parametrize(
+    "longer_name",
+    [
+        "old_module_budgets.json",
+        "my-module_budgets.json",
+        "module_budgets.json.bak",
+        "module_budgets.jsonl",
+        "module_budgets.json-old",
+        "x.module_budgets.json",
+        "test_check_module_budgets.py",
+    ],
+)
+def test_a_longer_file_name_containing_a_listed_name_is_not_refused(longer_name: str) -> None:
+    assert ratchet_errors([f"Update {longer_name}"], {}) == []
+
+
+@pytest.mark.parametrize(
+    "item",
+    [
+        "Ratchet lowered",
+        "Module budget unchanged",
+        "skips the sync when the remaining GraphQL budget is below the low-budget reserve threshold",
+    ],
+)
+def test_an_item_with_only_the_words_ratchet_or_budget_is_not_refused(item: str) -> None:
+    assert ratchet_errors([item], {}) == []
 
 
 def test_fetch_builds_the_gh_command_for_qualified_and_bare_refs() -> None:
@@ -268,14 +341,66 @@ def test_an_issue_with_only_ticked_items_has_no_coverage_errors_and_no_missing_s
 
 
 def test_ratchet_check_ignores_a_ticked_ratchet_item() -> None:
-    markdown = "## Acceptance\n- [x] keep the ratchet baseline\n- [ ] covered\n"
+    markdown = "## Acceptance\n- [x] keep the baseline in test_broad_except_ratchet.py\n- [ ] covered\n"
     assert issue_coverage_errors(markdown, {"covered": "test_covered", "full_suite": _passing_full_suite()}) == []
 
 
-def test_deferred_full_suite_skips_the_missing_and_the_failing_run() -> None:
-    failing = {"base_sha": "abc1234", "exit_code": 1, "failed": 2, "passed": 12}
-    for record in ({"e": "test_e"}, {"e": "test_e", "full_suite": failing}):
-        assert issue_coverage_errors(TICKED_MARKDOWN, record, defer_full_suite=True) == []
+def test_deferred_full_suite_excuses_the_missing_run_and_still_refuses_the_failing_run() -> None:
+    failing: dict[str, object] = {"e": "test_e", "full_suite": _failing_full_suite()}
+    assert issue_coverage_errors(TICKED_MARKDOWN, {"e": "test_e"}, defer_full_suite=True) == []
+    assert issue_coverage_errors(TICKED_MARKDOWN, failing, defer_full_suite=True) == full_suite_errors(failing)
+    assert full_suite_errors(failing) == _FAILING_FULL_SUITE_ERRORS
+
+
+@pytest.mark.parametrize(
+    ("record", "errors_when_required", "errors_when_excused"),
+    [
+        pytest.param({}, [NO_FULL_SUITE], [], id="absent"),
+        pytest.param({"full_suite": FULL_SUITE_DECLARED_DEFERRED}, [], [], id="declared"),
+        pytest.param({"full_suite": _passing_full_suite()}, [], [], id="passing"),
+        pytest.param(
+            {"full_suite": _failing_full_suite()}, _FAILING_FULL_SUITE_ERRORS, _FAILING_FULL_SUITE_ERRORS, id="failing"
+        ),
+    ],
+)
+def test_the_full_suite_rule_excuses_only_an_absent_field(
+    record: dict[str, object], errors_when_required: list[str], errors_when_excused: list[str]
+) -> None:
+    assert full_suite_errors(record) == errors_when_required
+    assert full_suite_errors(record, missing_run_excused=False) == errors_when_required
+    assert full_suite_errors(record, missing_run_excused=True) == errors_when_excused
+
+
+@pytest.mark.parametrize(
+    "near_miss",
+    ["Deferred", "DEFERRED", " deferred ", "deferred\n", "", None, [FULL_SUITE_DECLARED_DEFERRED], True],
+)
+@pytest.mark.parametrize("missing_run_excused", [False, True])
+def test_a_value_that_only_looks_like_the_declared_deferral_is_refused(
+    near_miss: object, missing_run_excused: bool
+) -> None:
+    record = {"e": "test_e", "full_suite": near_miss}
+    assert full_suite_errors(record, missing_run_excused=missing_run_excused) == ["full_suite is not an object"]
+    errors = issue_coverage_errors(TICKED_MARKDOWN, record, defer_full_suite=missing_run_excused)
+    assert errors == ["full_suite is not an object"]
+
+
+def test_a_record_declaring_the_deferral_passes_without_the_option() -> None:
+    record = {"e": "test_e", "full_suite": FULL_SUITE_DECLARED_DEFERRED}
+    assert issue_coverage_errors(TICKED_MARKDOWN, record) == []
+    assert issue_coverage_errors(TICKED_MARKDOWN, record, defer_full_suite=True) == []
+
+
+def test_the_declared_deferral_hides_no_uncovered_item_and_no_ratchet_item() -> None:
+    ratchet_item = "keep the baseline in test_broad_except_ratchet.py"
+    markdown = f"## Acceptance\n- [ ] uncovered item\n- [ ] {ratchet_item}\n"
+    record = {ratchet_item: "test_ratchet", "full_suite": FULL_SUITE_DECLARED_DEFERRED}
+    errors = issue_coverage_errors(markdown, record)
+    assert len(errors) == 2
+    assert "uncovered item" in errors[0]
+    assert "maintainer instruction" in errors[1]
+    assert ratchet_item in errors[1]
+    assert issue_coverage_errors("## Context\n- not acceptance\n", record) == [NO_ACCEPTANCE_SECTION]
 
 
 def test_full_suite_is_still_required_by_default_through_issue_coverage_errors() -> None:

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import functools
 from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
@@ -27,6 +28,20 @@ def _get_dispatcher(context: FlowContext) -> Callable[..., int]:
     return role_dispatch.dispatch_role_agent
 
 
+# why: each flag goes only to the role whose parser accepts it; the container side holds its own literals.
+_TARGETED_TEST_FLAGS = {
+    "executor": ("--targeted-execute-tests", "targeted_execute_tests"),
+    "review-loop": ("--targeted-review-tests", "targeted_review_tests"),
+}
+
+
+def _role_arguments(context: FlowContext, role: str, positional_args: list[str]) -> list[str]:
+    flag, switch = _TARGETED_TEST_FLAGS.get(role, ("", ""))
+    if switch and getattr(context, switch, False) is True:
+        return [*positional_args, flag]
+    return positional_args
+
+
 def _dispatch_role(
     context: FlowContext,
     role: str,
@@ -51,15 +66,15 @@ def _dispatch_role(
     # why: None extras are dropped so injected dispatchers without those parameters keep working.
     kwargs.update({key: value for key, value in extra.items() if value is not None})
 
-    def dispatch() -> int:
-        return int(dispatcher(role, context.agent, context.model, positional_args, **kwargs))
-
+    role_args = _role_arguments(context, role, positional_args)
+    dispatch = functools.partial(dispatcher, role, context.agent, context.model, role_args, **kwargs)
     with module_budget_flag(context.intent_data):
         if result_file is None:
-            return dispatch()
+            return int(dispatch())
         # why: an injected dispatcher starts no container, so there is no engine to wait for.
         attempt = _after_engine_ready(dispatch, context.log) if context.dispatcher is None else dispatch
-        return _dispatch_with_transient_retry(attempt, role, result_file, str(kwargs["target_worktree"]), context.log)
+        worktree = str(kwargs["target_worktree"])
+        return int(_dispatch_with_transient_retry(attempt, role, result_file, worktree, context.log))
 
 
 def _stage_failure(context: FlowContext, stage: FlowStage, start_time: str, error: str, **payload: Any) -> StageResult:

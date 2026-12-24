@@ -35,10 +35,6 @@ def state_file_path(target_worktree: str, slug: str) -> str:
     return os.path.join(target_worktree, ".holon", "flow", f"state-{clean}.json")
 
 
-def _flow_slug(context: FlowContext) -> str:
-    return str(context.intent_data.get("slug") or "").strip() or "default"
-
-
 def _stage_reached(context: FlowContext) -> str:
     reached = [stage for stage in _STAGE_ORDER if stage in context.stage_results]
     return reached[-1] if reached else ""
@@ -48,10 +44,6 @@ def _review_payload(context: FlowContext) -> dict[str, Any]:
     review = context.stage_results.get("review")
     payload = review.payload if review else {}
     return payload if isinstance(payload, dict) else {}
-
-
-def _consensus_of(context: FlowContext) -> Any:
-    return _review_payload(context).get("consensus")
 
 
 def _review_pr_number(context: FlowContext) -> int | None:
@@ -89,7 +81,7 @@ def _halted_state(context: FlowContext, path: str) -> dict[str, Any]:
         "pr_number": None,
         "head_sha": None,
         "stage_reached": _stage_reached(context),
-        "consensus": _consensus_of(context),
+        "consensus": _review_payload(context).get("consensus"),
         "calibration_ev": _calibration_ev_of(context),
         "merge_state": None,
         "ci": None,
@@ -97,7 +89,7 @@ def _halted_state(context: FlowContext, path: str) -> dict[str, Any]:
         "next_action": f"resolve the halt, then resume holon flow; state file at {path}",
         "stage_token_totals": stage_token_totals(context),
         "step_timings": context.step_timings,
-        "slug": _flow_slug(context),
+        "slug": context.flow_slug,
         "cause": _halt_cause(context),
     }
 
@@ -135,7 +127,7 @@ def _verdict_state(context: FlowContext, verdict: TerminalVerdict, path: str) ->
         "pr_number": verdict.pr_number,
         "head_sha": verdict.head_sha,
         "stage_reached": _stage_reached(context),
-        "consensus": _consensus_of(context),
+        "consensus": _review_payload(context).get("consensus"),
         "calibration_ev": _calibration_ev_of(context),
         "merge_state": verdict.merge_state,
         "ci": verdict.ci,
@@ -143,7 +135,7 @@ def _verdict_state(context: FlowContext, verdict: TerminalVerdict, path: str) ->
         "next_action": next_action,
         "stage_token_totals": stage_token_totals(context),
         "step_timings": context.step_timings,
-        "slug": _flow_slug(context),
+        "slug": context.flow_slug,
         "cause": verdict.cause,
     }
 
@@ -170,14 +162,10 @@ def _ready_comment_posted(comments: tuple[Any, ...], head_sha: str) -> bool:
 def _post_ready_comment(adapter: GitHubAdapter, pr_ref: str, verdict: TerminalVerdict) -> str | None:
     if not verdict.head_sha or _ready_comment_posted(verdict.comments, verdict.head_sha):
         return None
-    res = adapter.post_comment(pr_ref, _ready_comment_body(verdict.head_sha))
+    res = adapter.gh_result(["pr", "comment", pr_ref, "--body", _ready_comment_body(verdict.head_sha)])
     if res.ok:
         return None
     return redact_agent_secrets(res.error or res.output or "gh pr comment failed")
-
-
-def _gate_seams(context: FlowContext) -> GateSeams:
-    return GateSeams(adapter=GitHubAdapter(context.target_worktree, review_proxy_env(context)))
 
 
 def _notice_pr_number(verdict: TerminalVerdict) -> int | None:
@@ -188,22 +176,34 @@ def _notice_pr_number(verdict: TerminalVerdict) -> int | None:
 def _notify_calibrated(context: FlowContext, verdict: TerminalVerdict) -> None:
     pr_number = _notice_pr_number(verdict)
     if pr_number is not None:
-        send_completion_notice(_flow_slug(context), pr_number)
+        send_completion_notice(context.flow_slug, pr_number)
 
 
-def _report_unmet_acceptance(unmet_boxes: list[str]) -> None:
+def _report_unmet_acceptance(acceptance: dict[str, Any]) -> None:
+    unmet_boxes = acceptance.get("unmet_boxes") or []
+    if cause := acceptance.get("cause"):
+        print(f"Acceptance criteria not checked: {cause}", file=sys.stderr)
+        if not unmet_boxes:
+            return
     print("Unmet acceptance criteria (follow-up slice required):", file=sys.stderr)
     for box in unmet_boxes:
         print(f"  - {box}", file=sys.stderr)
 
 
 def _unmet_acceptance_state(base_state: dict[str, Any], acceptance: dict[str, Any]) -> dict[str, Any]:
+    cause = "unmet acceptance criteria on linked issue"
+    next_action = "address the unmet acceptance criteria in a follow-up slice and rerun holon flow"
+    if unchecked_cause := acceptance.get("cause"):
+        cause = unchecked_cause
+        next_action = f"clear the cause and rerun holon flow: {unchecked_cause}"
+        if acceptance.get("unmet_boxes"):
+            next_action = f"{next_action}; address the unmet acceptance criteria in a follow-up slice"
     return {
         **base_state,
         "status": "not_ready",
         "acceptance_verification": acceptance,
-        "cause": "unmet acceptance criteria on linked issue",
-        "next_action": "address the unmet acceptance criteria in a follow-up slice and rerun holon flow",
+        "cause": cause,
+        "next_action": next_action,
     }
 
 
@@ -223,7 +223,7 @@ def _record_card_move(adapter: GitHubAdapter, context: FlowContext, path: str, s
 
 
 def apply_terminal_gate(context: FlowContext, pipeline_exit: int, result_dict: dict[str, Any]) -> int:
-    path = state_file_path(context.target_worktree, _flow_slug(context))
+    path = state_file_path(context.target_worktree, context.flow_slug)
     result_dict["state_file"] = path
     if pipeline_exit != 0:
         parked = limit_parked_exit_code(context.stage_results.values()) == LIMIT_PARKED_EXIT_CODE
@@ -232,7 +232,7 @@ def apply_terminal_gate(context: FlowContext, pipeline_exit: int, result_dict: d
         if not parked:
             release_flow_work_item(context)
         return pipeline_exit
-    seams = _gate_seams(context)
+    seams = GateSeams(adapter=GitHubAdapter(context.target_worktree, review_proxy_env(context)))
     verdict = evaluate_terminal_gate(seams, context.execution_branch or "", _review_pr_number(context))
     state = _verdict_state(context, verdict, path)
     _write_state_file(path, state)
@@ -243,7 +243,7 @@ def apply_terminal_gate(context: FlowContext, pipeline_exit: int, result_dict: d
     if acceptance.get("checked"):
         if not acceptance.get("all_met", True):
             _write_state_file(path, _unmet_acceptance_state(state, acceptance))
-            _report_unmet_acceptance(list(acceptance.get("unmet_boxes") or []))
+            _report_unmet_acceptance(acceptance)
             return 1
         state = {**state, "acceptance_verification": acceptance}
         _write_state_file(path, state)

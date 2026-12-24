@@ -57,18 +57,6 @@ def _check(check_run_id: int, name: str, status: str, conclusion: str = "", **ex
     }
 
 
-def _queued_macos() -> dict[str, Any]:
-    return _check(1, "unit (macos-14)", "queued")
-
-
-def _running_linux() -> dict[str, Any]:
-    return _check(2, "unit (ubuntu-24.04)", "in_progress")
-
-
-def _context(tmp_path: Path) -> FlowContext:
-    return FlowContext(repo_dir=str(tmp_path), execution_branch=BRANCH, agent="a", model="m")
-
-
 def _gate(
     tmp_path: Path, timeline: HeadTimeline, budget: float, allowance: float
 ) -> tuple[dict[str, Any], float, list[str]]:
@@ -79,14 +67,14 @@ def _gate(
         rerun_dispatcher=lambda _run_id: True,
         registration_timeout=0.0,
     )
-    context = _context(tmp_path)
+    context = FlowContext(repo_dir=str(tmp_path), execution_branch=BRANCH, agent="a", model="m")
     record = gate_merged_head_ci(context, str(tmp_path), MERGED, seams)
     return record, fake.now, [line for line in context.logs if CREDIT_LINE_START in line]
 
 
 def _queued_then_running(now: float) -> list[dict[str, Any]]:
     if now < 300.0:
-        return [_queued_macos()]
+        return [_check(1, "unit (macos-14)", "queued")]
     if now < 600.0:
         return [_check(1, "unit (macos-14)", "in_progress")]
     return [_check(1, "unit (macos-14)", "completed", "success")]
@@ -107,7 +95,7 @@ def test_merged_head_finished_sibling_in_running_suite_keeps_the_credit(tmp_path
     finished_linux = _check(2, "unit (ubuntu-24.04)", "completed", "success", suite_status="in_progress")
 
     record, ended_at, credit_lines = _gate(
-        tmp_path, lambda _now: [finished_linux, _queued_macos()], budget=300.0, allowance=300.0
+        tmp_path, lambda _now: [finished_linux, _check(1, "unit (macos-14)", "queued")], budget=300.0, allowance=300.0
     )
 
     assert record["state"] == "pending"
@@ -116,7 +104,9 @@ def test_merged_head_finished_sibling_in_running_suite_keeps_the_credit(tmp_path
 
 
 def test_merged_head_running_check_is_charged_to_the_budget(tmp_path: Path) -> None:
-    record, ended_at, credit_lines = _gate(tmp_path, lambda _now: [_running_linux()], budget=300.0, allowance=300.0)
+    record, ended_at, credit_lines = _gate(
+        tmp_path, lambda _now: [_check(2, "unit (ubuntu-24.04)", "in_progress")], budget=300.0, allowance=300.0
+    )
 
     assert record["state"] == "pending"
     assert ended_at == 300.0
@@ -125,7 +115,10 @@ def test_merged_head_running_check_is_charged_to_the_budget(tmp_path: Path) -> N
 
 def test_merged_head_queued_check_beside_a_running_one_is_charged(tmp_path: Path) -> None:
     record, ended_at, credit_lines = _gate(
-        tmp_path, lambda _now: [_queued_macos(), _running_linux()], budget=300.0, allowance=300.0
+        tmp_path,
+        lambda _now: [_check(1, "unit (macos-14)", "queued"), _check(2, "unit (ubuntu-24.04)", "in_progress")],
+        budget=300.0,
+        allowance=300.0,
     )
 
     assert record["state"] == "pending"
@@ -134,7 +127,9 @@ def test_merged_head_queued_check_beside_a_running_one_is_charged(tmp_path: Path
 
 
 def test_merged_head_credit_stops_at_the_allowance(tmp_path: Path) -> None:
-    record, ended_at, credit_lines = _gate(tmp_path, lambda _now: [_queued_macos()], budget=300.0, allowance=120.0)
+    record, ended_at, credit_lines = _gate(
+        tmp_path, lambda _now: [_check(1, "unit (macos-14)", "queued")], budget=300.0, allowance=120.0
+    )
 
     assert record["state"] == "pending"
     assert ended_at == 420.0
@@ -143,7 +138,9 @@ def test_merged_head_credit_stops_at_the_allowance(tmp_path: Path) -> None:
 
 
 def test_merged_head_zero_allowance_charges_queued_time(tmp_path: Path) -> None:
-    record, ended_at, credit_lines = _gate(tmp_path, lambda _now: [_queued_macos()], budget=300.0, allowance=0.0)
+    record, ended_at, credit_lines = _gate(
+        tmp_path, lambda _now: [_check(1, "unit (macos-14)", "queued")], budget=300.0, allowance=0.0
+    )
 
     assert record["state"] == "pending"
     assert ended_at == 300.0
@@ -155,7 +152,11 @@ def test_both_stage5_default_policies_grant_an_allowance_equal_to_the_budget(
 ) -> None:
     monkeypatch.setenv(ENV_REVIEW_CI_WAIT, "900")
     final_head_check = _FinalHeadCheck(
-        _context(tmp_path), str(tmp_path), BRANCH, FinalHeadSeams(probe=lambda: {}), FakeGitHub()
+        FlowContext(repo_dir=str(tmp_path), execution_branch=BRANCH, agent="a", model="m"),
+        str(tmp_path),
+        BRANCH,
+        FinalHeadSeams(probe=lambda: {}),
+        FakeGitHub(),
     )
 
     merged_head_policy = merged_head_gate._default_policy("/repo", MergedHeadSeams(probe=lambda _sha: []))
@@ -189,7 +190,7 @@ def test_final_head_wait_credits_time_while_every_check_is_queued(tmp_path: Path
         registration_timeout=0,
         pushed_head=lambda: None,
     )
-    context = _context(tmp_path)
+    context = FlowContext(repo_dir=str(tmp_path), execution_branch=BRANCH, agent="a", model="m")
 
     record = check_final_head_ci(context, str(tmp_path), BRANCH, seams)
 

@@ -10,9 +10,9 @@ from typing import Any
 import sandbox_executor.entrypoint.executor.outcome as execution_outcome
 import sandbox_executor.entrypoint.executor.seams as seams
 from sandbox_executor.artefacts import EXECUTION_SPEC, ArtefactReport, execution_write_protocol
-from sandbox_executor.budgets import BudgetBreach, StageTimer, load_budgets, read_replan_feedback
+from sandbox_executor.budgets import BudgetBreach, StageTimer, format_stage_summary, load_budgets, read_replan_feedback
 from sandbox_executor.decomposition_rule import DECISION_OVER_BUDGET, DecompositionDecision
-from sandbox_executor.entrypoint.execution_args import ExecutionArgs, _read_intent_row, _read_plan_row
+from sandbox_executor.entrypoint.execution_args import ExecutionArgs, _read_plan_row
 from sandbox_executor.entrypoint.execution_workspace import (
     continuation_note,
     format_skipped_scratch_message,
@@ -20,26 +20,27 @@ from sandbox_executor.entrypoint.execution_workspace import (
     unstage_sidecar_scratch,
 )
 from sandbox_executor.entrypoint.executor.agent_output import AgentOutputRecorder
-from sandbox_executor.entrypoint.executor.branch_refs import (
-    execution_branch_ref,
-    fallback_intent_branch,
-    plan_branch_prefix,
+from sandbox_executor.entrypoint.executor.child_intent import read_executed_intent
+from sandbox_executor.entrypoint.executor.continue_branch import (
+    execution_identity,
+    start_continued_branch,
+    with_amendment_note,
 )
-from sandbox_executor.entrypoint.executor.commands import _get_repo
 from sandbox_executor.entrypoint.executor.outcome import OutcomeRecorder, WorkChecker
 from sandbox_executor.entrypoint.executor.pre_push import PrePushPublisher, _reconcile_conflicted_merge
 from sandbox_executor.entrypoint.executor.prompt import ExecutionPromptInputs, build_execution_prompt
 from sandbox_executor.entrypoint.executor.repair import _configure_executor_identity
 from sandbox_executor.entrypoint.executor.sub_intents import SubIntentRecorder
+from sandbox_executor.entrypoint.executor_targeted_run import execute_tests_are_targeted
 from sandbox_executor.entrypoint.git_locks import clear_abandoned_locks
 from sandbox_executor.entrypoint.partial_resume import merge_plan_tip, start_execution_branch
-from sandbox_executor.entrypoint.taken_ids import taken_child_ids
 from sandbox_executor.git import GitRepository
-from sandbox_executor.ledger import LedgerRewriteError, build_execution_id
+from sandbox_executor.ledger import LedgerRewriteError
 from sandbox_executor.ledger.fragments import ledger_commit_paths
 from sandbox_executor.ledger.order import utc_now_z
 from sandbox_executor.plan_paths import recorded_plan_file
 from sandbox_executor.redaction import redact_agent_secrets
+from sandbox_executor.ref_names import from_branch_ref, to_branch_ref
 from sandbox_executor.turns import TokenUsage, ToolCallStats
 
 
@@ -49,7 +50,7 @@ class ExecutionRun:
         self.args = args
         self.started_at = time.time()
         self.plan_branch = args.plan_branch
-        self.plan_branch_prefix = plan_branch_prefix(args.plan_branch)
+        self.plan_branch_prefix = from_branch_ref(args.plan_branch)
         self.runner: Any = None
         self.repo_dir = ""
         self._repo: GitRepository | None = None
@@ -152,16 +153,13 @@ class ExecutionRun:
         self._exit_with_status(skip_agent)
 
     def prepare_workspace(self) -> None:
-        self._repo = repo = _get_repo(self.repo_dir)
+        self._repo = repo = GitRepository(self.repo_dir, runner=seams.run_cmd)
         # why: the host provisioned, fetched and mounted the worktree, so no clone, fetch, reset or clean here
         mounted_plan_tip = seams.validate_mounted_workspace(repo, self.repo_dir, self.plan_branch)
 
         prefix = self.plan_branch_prefix
-        self.exec_seq = int(time.time())
-        self.exec_id = build_execution_id(
-            self.exec_seq, prefix, self.args.agent_name, self.args.model_name, taken=taken_child_ids(repo, prefix, "E")
-        )
-        self.exec_branch = execution_branch_ref(prefix, self.exec_id)
+        identity = execution_identity(repo, self.args, prefix)
+        self.exec_seq, self.exec_id, self.exec_branch = identity.seq, identity.exec_id, identity.branch
 
         # why: the plan tip is the empty-diff guard's base even on a resume
         self.plan_tip = mounted_plan_tip
@@ -173,9 +171,13 @@ class ExecutionRun:
         )
         resolve = partial(resolve_partial_head, repo, plan_tip=self.plan_tip, plan_branch_prefix=prefix)
         clear_abandoned_locks(self.repo_dir, run_started_at=self.started_at)
-        self.partial_head = start_execution_branch(
-            repo, (self.plan_branch, self.exec_branch), self.args.partial_branch, self.plan_tip, (resolve, merge)
-        )
+        if self.args.continued_branch is not None:
+            # why: measured from the plan tip, the earlier run's diff would pass for a no-op amended run
+            self.plan_tip = start_continued_branch(repo, self.exec_branch, self.plan_tip, merge)
+        else:
+            self.partial_head = start_execution_branch(
+                repo, (self.plan_branch, self.exec_branch), self.args.partial_branch, self.plan_tip, (resolve, merge)
+            )
         # why: before the agent runs, so the commits it makes step by step land on the execution branch
         _configure_executor_identity(self.repo_dir)
 
@@ -187,7 +189,7 @@ class ExecutionRun:
         prefix = self.plan_branch_prefix
         self.plan_data = _read_plan_row(self.repo_dir, prefix) or {
             "plan_id": prefix.split("/")[-1],
-            "intent_branch": fallback_intent_branch(prefix),
+            "intent_branch": to_branch_ref(from_branch_ref(prefix).rsplit("/", 1)[0]),
             "agent": self.args.agent_name,
             "model": self.args.model_name,
             "entropy": 3.0,
@@ -199,7 +201,7 @@ class ExecutionRun:
                 self.plan_content = f.read()
 
         intent_branch = self.plan_data.get("intent_branch", "")
-        self.intent_data = _read_intent_row(self.repo_dir, intent_branch) or {
+        self.intent_data = read_executed_intent(self.repo_dir, prefix, intent_branch) or {
             "branch": self.plan_data.get("intent_branch", "I-unknown")
         }
 
@@ -210,11 +212,14 @@ class ExecutionRun:
         base_prompt = build_execution_prompt(
             self.repo_dir,
             self.plan_branch,
-            ExecutionPromptInputs(self.plan_data, self.plan_content, self.intent_data),
+            ExecutionPromptInputs(
+                self.plan_data, self.plan_content, self.intent_data, execute_tests_are_targeted(self.args)
+            ),
             str(self.exec_id),
         )
         if self.args.partial_branch and self.partial_head:
             base_prompt = f"{base_prompt}\n\n{continuation_note(self.args.partial_branch, self.partial_head)}"
+        base_prompt = with_amendment_note(base_prompt, self.args, self.intent_data, self.notes_rel)
         # why: consume=True strips feedback vars before spawning the executor agent subprocess.
         merged_notice = read_replan_feedback(os.environ, consume=True)
         if merged_notice and "## Target branch merged" in merged_notice:
@@ -319,7 +324,8 @@ class ExecutionRun:
 
     def _exit_with_status(self, skip_agent: bool) -> None:
         if not skip_agent:
-            print(self.stage_timer.summary("ok" if self.exec_status == "success" else "failed"))
+            timer, status = self.stage_timer, "ok" if self.exec_status == "success" else "failed"
+            print(format_stage_summary(timer.stage, status, timer.elapsed(), timer.budget_seconds))
             if self.budget_breach is not None:
                 sys.exit(1)
             return

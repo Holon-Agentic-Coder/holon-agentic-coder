@@ -64,7 +64,3 @@ def _context_intent_id(context: Any) -> str | None:
     if not context.intent_branch:
         return None
     return _branch_leaf_id(context.intent_branch) or context.intent_branch
-
-
-def _context_plan_id(context: Any) -> str | None:
-    return _branch_leaf_id(context.plan_branch)

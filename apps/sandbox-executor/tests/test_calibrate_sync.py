@@ -32,12 +32,7 @@ git = run_sync_git
 commit_file = commit_sync_file
 make_repos = build_sync_repos
 push_ahead = push_sync_ahead
-
-
-@pytest.fixture(scope="session")
-def sync_repos_template(tmp_path_factory: pytest.TempPathFactory, hermetic_git_config: str) -> SimpleNamespace:
-    root, built = shared_template(tmp_path_factory, "calibrate-sync-repos", build_sync_repos)
-    return SimpleNamespace(root=root, repos=built)
+STATUS_ARGS = ["status", "--porcelain", "--untracked-files=all", "--no-renames"]
 
 
 @pytest.fixture(scope="session")
@@ -47,8 +42,9 @@ def sync_repos_ahead_template(tmp_path_factory: pytest.TempPathFactory, hermetic
 
 
 @pytest.fixture
-def repos(sync_repos_template: SimpleNamespace, tmp_path: Path) -> SimpleNamespace:
-    return own_copy(sync_repos_template, tmp_path)
+def repos(tmp_path_factory: pytest.TempPathFactory, hermetic_git_config: str, tmp_path: Path) -> SimpleNamespace:
+    root, built = shared_template(tmp_path_factory, "calibrate-sync-repos", build_sync_repos)
+    return own_copy(SimpleNamespace(root=root, repos=built), tmp_path)
 
 
 @pytest.fixture
@@ -249,15 +245,12 @@ def test_a_detached_head_is_resolved_through_the_callers_git_runner_too(
     ]
     answer_iter = iter(answers)
 
-    def fake(*_args: object, **_kwargs: object) -> SimpleNamespace:
-        return next(answer_iter)
-
     def forbid_real_git(*_args: object, **_kwargs: object) -> None:
         raise AssertionError("spawned a real git")
 
     ctx = FlowContext(target_worktree=str(tmp_path), execution_branch=EXEC, agent="a", model="m")
     monkeypatch.setattr("sandbox_executor.flow.calibrate_sync.run_git", forbid_real_git)
-    record_starting_branch(ctx, fake)
+    record_starting_branch(ctx, lambda *_args, **_kwargs: next(answer_iter))
     assert (ctx.starting_branch, ctx.starting_detached) == ("abc123", True)
 
 
@@ -283,10 +276,10 @@ def test_restore_starting_branch_names_dirty_paths_without_truncating(
 ) -> None:
     from sandbox_executor.flow.calibrate_sync import restore_starting_branch
 
-    porcelain = " M src/a.py\nA  src/b.py\n?? tmp.txt\nR  old.py -> new.py\n"
+    porcelain = " M src/a.py\nA  src/b.py\n?? tmp.txt\nD  old.py\nA  new.py\n"
 
     def fake_run_git(args: list[str], **_kwargs: object) -> SimpleNamespace:
-        if args == ["status", "--porcelain"]:
+        if args == STATUS_ARGS:
             return SimpleNamespace(returncode=0, stdout=porcelain, stderr="")
         return SimpleNamespace(returncode=0, stdout="", stderr="")
 
@@ -302,7 +295,7 @@ def test_restore_starting_branch_names_dirty_paths_without_truncating(
 
     warnings = [line for line in ctx.logs if "uncommitted changes remain" in line]
     assert len(warnings) == 1
-    for expected in ("src/a.py", "src/b.py", "tmp.txt", "old.py -> new.py"):
+    for expected in ("src/a.py", "src/b.py", "tmp.txt", "old.py", "new.py"):
         assert expected in warnings[0]
 
 
@@ -312,7 +305,7 @@ def test_restore_starting_branch_emits_no_warning_on_clean_worktree(
     from sandbox_executor.flow.calibrate_sync import restore_starting_branch
 
     def fake_run_git(args: list[str], **_kwargs: object) -> SimpleNamespace:
-        if args == ["status", "--porcelain"]:
+        if args == STATUS_ARGS:
             return SimpleNamespace(returncode=0, stdout="   \n", stderr="")
         return SimpleNamespace(returncode=0, stdout="", stderr="")
 

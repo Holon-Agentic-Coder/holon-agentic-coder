@@ -95,10 +95,6 @@ def _reported_failure_blockers(criteria: Sequence[str], notes_text: str) -> list
     return [f"reported test failures: {count} failed" for count in _reported_failure_counts(notes_text) if count > 0]
 
 
-def _checked_box_count(notes_text: str) -> int:
-    return sum(1 for line in _acceptance_section_lines(notes_text) if _CHECKED_BOX.match(line))
-
-
 def evaluate_acceptance_notes(acceptance_criteria: Sequence[str], notes_text: str) -> AcceptanceGateResult:
     criteria = [str(text).strip() for text in acceptance_criteria if str(text).strip()]
     if not criteria:
@@ -109,9 +105,8 @@ def evaluate_acceptance_notes(acceptance_criteria: Sequence[str], notes_text: st
         *_reported_failure_blockers(criteria, notes_text),
     ]
     unique = tuple(dict.fromkeys(blockers))
-    return AcceptanceGateResult(
-        passed=not unique, blockers=unique, checked_criteria=_checked_box_count(notes_text), notes_path=None
-    )
+    checked = sum(1 for line in _acceptance_section_lines(notes_text) if _CHECKED_BOX.match(line))
+    return AcceptanceGateResult(passed=not unique, blockers=unique, checked_criteria=checked, notes_path=None)
 
 
 def acceptance_gate_blockers(context: FlowContext, repo_dir: str) -> tuple[str, ...]:

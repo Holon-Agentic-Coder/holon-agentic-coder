@@ -54,12 +54,10 @@ def unlistable_directory(tmp_path: Path) -> Iterator[Path]:
     directory.chmod(0o700)
 
 
-def utc(text: str) -> datetime:
-    return datetime.strptime(text, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
-
-
 def samples_in_one_window(queued_values: list[int]) -> list[Sample]:
-    return [Sample(at=utc("2026-01-01T08:30:00Z"), queued_seconds=queued) for queued in queued_values]
+    return [
+        Sample(at=datetime.fromisoformat("2026-01-01T08:30:00Z"), queued_seconds=queued) for queued in queued_values
+    ]
 
 
 def test_parse_line_reads_timestamp_and_queued_seconds_of_a_macos_check() -> None:
@@ -69,7 +67,7 @@ def test_parse_line_reads_timestamp_and_queued_seconds_of_a_macos_check() -> Non
 
 def test_parse_line_matches_macos_in_any_letter_case() -> None:
     sample = parse_line(settled_line("2026-01-01T08:30:00Z", "Tests (macOS-14)", 45))
-    assert sample == Sample(at=utc("2026-01-01T08:30:00Z"), queued_seconds=45)
+    assert sample == Sample(at=datetime.fromisoformat("2026-01-01T08:30:00Z"), queued_seconds=45)
 
 
 @pytest.mark.parametrize(
@@ -97,7 +95,7 @@ def test_parse_line_yields_no_sample(line: str) -> None:
     ],
 )
 def test_window_start_aligns_to_the_utc_epoch_not_to_midnight(at: str, window_hours: int, expected_start: str) -> None:
-    assert window_start(utc(at), window_hours) == utc(expected_start)
+    assert window_start(datetime.fromisoformat(at), window_hours) == datetime.fromisoformat(expected_start)
 
 
 @pytest.mark.parametrize(

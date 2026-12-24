@@ -6,20 +6,24 @@ import re
 import subprocess
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any
+from functools import partial
+from typing import Any, Protocol
 
+import sandbox_executor.flow.git_refs as git_refs
+from sandbox_executor.event_hub_error_match import reraise_unless_event_hub_error
 from sandbox_executor.flow.admission_state import BLOCKED_BY_LOCAL_FLOW, BLOCKED_BY_PULL_REQUEST, AdmissionRecord
-from sandbox_executor.flow.git_refs import _read_ledger_rows, _resolve_branch_ref
 from sandbox_executor.flow.github import merge
 from sandbox_executor.flow.pr_changed_files import _pull_request_changed_files
 from sandbox_executor.flow.worktree_checkpoints import WorktreeCheckpoint, worktree_checkpoints
 from sandbox_executor.git import run_git
+from sandbox_executor.ledger import read_merged_rows_at_ref
 from sandbox_executor.plan_paths import is_row_of_plan
 from sandbox_executor.redaction import redact_agent_secrets
-from sandbox_executor.ref_names import INTENT_SUFFIX
+from sandbox_executor.ref_names import INTENT_SUFFIX, lineage_root
 from sandbox_executor.touch_set import TouchSet
 
 GitRunner = Callable[[list[str], str], subprocess.CompletedProcess[str]]
+host_git: GitRunner = partial(run_git, check=False)
 
 # why: more open flow pull requests than this make discovery fail closed rather than silently truncate
 MAX_OPEN_PULL_REQUESTS = 50
@@ -63,25 +67,19 @@ class PullRequestRef:
     state: str
 
 
-def host_git(args: list[str], cwd: str) -> subprocess.CompletedProcess[str]:
-    return run_git(args, cwd=cwd, check=False)
-
-
 def read_plan_touch_set(repo_dir: str, plan_branch: str) -> TouchSet | None:
-    plan_ref = _resolve_branch_ref(repo_dir, plan_branch)
+    plan_ref = git_refs._resolve_branch_ref(repo_dir, plan_branch)
     if not plan_ref:
         return None
-    rows = [row for row in _read_ledger_rows(repo_dir, plan_ref, "plans.jsonl") if is_row_of_plan(row, plan_branch)]
+    # why: the ref is read with the same git runner that resolved it.
+    plan_rows = read_merged_rows_at_ref(repo_dir, plan_ref, "plans.jsonl", git=git_refs.run_git)
+    rows = [row for row in plan_rows if is_row_of_plan(row, plan_branch)]
     return TouchSet.from_row(rows[-1].get("touch_set")) if rows else None
 
 
 def _plan_branch_of_head(head: str) -> str | None:
     match = _EXECUTION_HEAD_RE.match(head)
     return match.group("plan") + INTENT_SUFFIX if match else None
-
-
-def root_intent(branch: str) -> str:
-    return branch.split("/", 1)[0].split("--", 1)[0]
 
 
 def command_failure(command: str, result: subprocess.CompletedProcess[str]) -> AdmissionUnavailable:
@@ -107,9 +105,93 @@ def _pull_request_diff(run_gh: merge.GhRunner, number: int, repo_dir: str) -> tu
     return AdmissionUnavailable(changed) if isinstance(changed, str) else changed
 
 
+def _pr_head_ref(pr: dict[str, Any]) -> str:
+    head = pr.get("head")
+    if isinstance(head, dict) and isinstance(head.get("ref"), str):
+        return head["ref"]
+    ref = pr.get("headRefName")
+    return ref if isinstance(ref, str) else ""
+
+
+def _pr_number(pr: dict[str, Any]) -> int | None:
+    num = pr.get("number")
+    return num if isinstance(num, int) and not isinstance(num, bool) and num > 0 else None
+
+
+def _pr_changed_paths(files_by_pr: dict[str, Any], pr: dict[str, Any], number: int) -> tuple[str, ...] | None:
+    raw = files_by_pr.get(str(number))
+    if raw is None and number in files_by_pr:
+        raw = files_by_pr.get(number)
+    if raw is None:
+        raw = pr.get("files")
+    if not isinstance(raw, list):
+        return None
+    paths: list[str] = []
+    for entry in raw:
+        if isinstance(entry, str) and entry:
+            paths.append(entry)
+        elif isinstance(entry, dict):
+            path = entry.get("filename") or entry.get("path")
+            if isinstance(path, str) and path:
+                paths.append(path)
+    return tuple(paths)
+
+
+def _build_event_hub_flows(
+    others: list[tuple[dict[str, Any], str, str]], files_by_pr: dict[str, Any]
+) -> list[InFlightFlow] | None:
+    flows: list[InFlightFlow] = []
+    for pr, head, plan_branch in others:
+        number = _pr_number(pr)
+        changed = _pr_changed_paths(files_by_pr, pr, number) if number is not None else None
+        if number is None or changed is None:
+            return None
+        label = f"pull request #{number} (branch {head})"
+        flows.append(InFlightFlow(label, plan_branch, None, changed, number=number, head=head))
+    return flows
+
+
+class _EventHubPrLister(Protocol):
+    def read_prs(self, pr_number: int | None = None, *, repo: str | None = None) -> dict[str, Any]: ...
+
+
+def _event_hub_open_flow_prs(
+    event_client: _EventHubPrLister, repo: str | None, own_root: str
+) -> list[InFlightFlow] | AdmissionUnavailable | None:
+    try:
+        payload = event_client.read_prs(repo=repo)
+    except RuntimeError as exc:
+        reraise_unless_event_hub_error(exc)
+        return None
+    prs = payload.get("prs") if isinstance(payload, dict) else None
+    files_by_pr = payload.get("files_by_pr") if isinstance(payload, dict) else None
+    if not isinstance(prs, list) or not isinstance(files_by_pr, dict) or not all(isinstance(p, dict) for p in prs):
+        return None
+    if len(prs) > MAX_LISTED_PULL_REQUESTS:
+        return AdmissionUnavailable(f"more than {MAX_LISTED_PULL_REQUESTS} open pull requests; not all could be listed")
+    others = [
+        (pr, head, plan_branch)
+        for pr in prs
+        if (plan_branch := _plan_branch_of_head(head := _pr_head_ref(pr))) is not None
+        and lineage_root(head) != own_root
+    ]
+    if len(others) > MAX_OPEN_PULL_REQUESTS:
+        return AdmissionUnavailable(f"more than {MAX_OPEN_PULL_REQUESTS} open flow pull requests; not all compared")
+    return _build_event_hub_flows(others, files_by_pr)
+
+
 def open_flow_pull_requests(
-    repo_dir: str, own_root: str, run_gh: merge.GhRunner | None = None
+    repo_dir: str,
+    own_root: str,
+    run_gh: merge.GhRunner | None = None,
+    *,
+    event_client: _EventHubPrLister | None = None,
+    repo: str | None = None,
 ) -> list[InFlightFlow] | AdmissionUnavailable:
+    if event_client is not None:
+        hub_result = _event_hub_open_flow_prs(event_client, repo, own_root)
+        if hub_result is not None:
+            return hub_result
     gh = merge.gh_runner(run_gh)
     limit = str(MAX_LISTED_PULL_REQUESTS + 1)
     fields = ["--state", "open", "--limit", limit, "--json", "number,headRefName,baseRefName"]
@@ -122,7 +204,7 @@ def open_flow_pull_requests(
         (pr, head, plan_branch)
         for pr in listed
         if (plan_branch := _plan_branch_of_head(head := str(pr.get("headRefName") or ""))) is not None
-        and root_intent(head) != own_root
+        and lineage_root(head) != own_root
     ]
     if len(others) > MAX_OPEN_PULL_REQUESTS:
         return AdmissionUnavailable(f"more than {MAX_OPEN_PULL_REQUESTS} open flow pull requests; not all compared")
@@ -168,7 +250,7 @@ def _other_worktrees(repo_dir: str, run_git: GitRunner) -> list[str] | Admission
 
 
 def _plan_branch_still_exists(repo_dir: str, plan_branch: str) -> bool:
-    return _resolve_branch_ref(repo_dir, plan_branch) is not None
+    return git_refs._resolve_branch_ref(repo_dir, plan_branch) is not None
 
 
 def other_checkpoints(
@@ -182,7 +264,7 @@ def other_checkpoints(
         for worktree in worktrees
         for checkpoint in worktree_checkpoints(worktree)
         if checkpoint.in_flight_stage
-        and root_intent(checkpoint.plan_branch) != own_root
+        and lineage_root(checkpoint.plan_branch) != own_root
         and _plan_branch_still_exists(repo_dir, checkpoint.plan_branch)
     ]
 
@@ -220,7 +302,7 @@ def discover_in_flight_flows(
     run_git: GitRunner | None = None,
     checkpoints: list[WorktreeCheckpoint] | None = None,
 ) -> list[InFlightFlow] | AdmissionUnavailable:
-    own_root = root_intent(own_branch)
+    own_root = lineage_root(own_branch)
     pull_requests = open_flow_pull_requests(repo_dir, own_root, run_gh)
     if isinstance(pull_requests, AdmissionUnavailable):
         return pull_requests

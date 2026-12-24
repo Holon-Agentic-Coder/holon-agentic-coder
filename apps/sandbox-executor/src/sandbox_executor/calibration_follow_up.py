@@ -21,10 +21,10 @@ from sandbox_executor.calibration_follow_up_ledger import (
 )
 from sandbox_executor.flow.constants import CI_REGISTRATION_POLL_SECONDS
 from sandbox_executor.flow.context import FlowContext
-from sandbox_executor.flow.github.adapter import GitHubAdapter, parse_gh_json
+from sandbox_executor.flow.github.adapter import CI_CHECK_FIELDS, MERGEABILITY_FIELDS, GitHubAdapter, parse_gh_json
 from sandbox_executor.flow.github.adapter_runner import GhResult
 from sandbox_executor.flow.github.ci_policy import summarise_ci_checks
-from sandbox_executor.flow.github.ci_wait import next_poll_interval
+from sandbox_executor.flow.github.ci_wait import CI_WAIT_POLL_CEILING_SECONDS
 from sandbox_executor.flow.github.mergeability_policy import gh_view_verdict
 from sandbox_executor.flow.stage5 import Stage5Outcome, run_stage5
 from sandbox_executor.flow.stage5_verdict import resolve_execution_verdict
@@ -256,12 +256,13 @@ def _open_follow_up_pr(
 
 
 def _read_ci_status(adapter: GitHubAdapter, follow_up: str) -> dict[str, Any]:
-    checks = parse_gh_json(adapter.ci_checks(follow_up, CI_READ_TIMEOUT_SECONDS).stdout)
+    args = ["pr", "checks", follow_up, "--json", CI_CHECK_FIELDS]
+    checks = parse_gh_json(adapter.gh_result(args, CI_READ_TIMEOUT_SECONDS).stdout)
     return summarise_ci_checks(checks if isinstance(checks, list) else [])
 
 
 def _read_mergeability(adapter: GitHubAdapter, follow_up: str) -> tuple[str, bool]:
-    view = adapter.mergeability(follow_up)
+    view = adapter.gh_result(["pr", "view", follow_up, "--json", MERGEABILITY_FIELDS])
     data = parse_gh_json(view.stdout) if view.ok else None
     verdict, unknown = gh_view_verdict(data if isinstance(data, dict) else {})
     return str(verdict["mergeable"]), unknown
@@ -269,7 +270,7 @@ def _read_mergeability(adapter: GitHubAdapter, follow_up: str) -> tuple[str, boo
 
 def _pause(seams: FollowUpSeams, deadline: float, interval: float) -> float:
     seams.sleep(max(0.0, min(interval, deadline - seams.clock())))
-    return next_poll_interval(interval)
+    return min(interval * 2, CI_WAIT_POLL_CEILING_SECONDS)
 
 
 def wait_for_follow_up_gate(seams: FollowUpSeams, follow_up: str) -> FollowUpGate:

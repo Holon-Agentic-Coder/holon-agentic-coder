@@ -61,7 +61,7 @@ def _merge_no_proxy_entries(existing_raw: str, exempted: list[str]) -> str:
 
 
 def forwarded_env(role: str, agent_id: str, pin_workspace: bool) -> dict[str, str]:
-    gh_token = mounts.find_github_token()
+    gh_token, _ = mounts.resolve_github_token()
     env_to_forward = _host_env()
     env_to_forward[RESOLVED_MARKER] = "1"
 

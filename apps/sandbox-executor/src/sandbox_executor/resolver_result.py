@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from sandbox_executor.redaction import redact_agent_secrets
@@ -10,6 +10,8 @@ from sandbox_executor.redaction import redact_agent_secrets
 RESOLVER_RESULT_MARKER = "resolver"
 # why: half the 2,000-character error context bound, so a short error plus its tail survives the halt reason intact.
 OUTPUT_TAIL_MAX_CHARS = 1000
+# why: only these keys of the resolver's test record cross to the host, which validates each value before use.
+RESOLVER_TEST_RUN_KEYS = ("test_mode", "test_seconds", "test_run_error")
 
 
 def bounded_output_tail(text: str | None, limit: int = OUTPUT_TAIL_MAX_CHARS) -> str:
@@ -49,6 +51,7 @@ class ContainerResolverResult:
     rejected_patch_text: str = ""
     failed_tests: tuple[str, ...] = ()
     test_summary: str | None = None
+    test_run: Mapping[str, Any] = field(default_factory=dict)
 
 
 def rejected_attempt_fields(data: Mapping[str, Any]) -> dict[str, Any]:
@@ -88,4 +91,5 @@ def read_container_resolver_result(
         tests_passed=bool(data.get("tests_passed", True)),
         error=resolver_error_text(data.get("error"), exit_code, data.get("output_tail")),
         **rejected_attempt_fields(data),
+        test_run={key: data[key] for key in RESOLVER_TEST_RUN_KEYS if key in data},
     )

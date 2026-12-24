@@ -1,4 +1,3 @@
-import subprocess
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -17,6 +16,8 @@ from sandbox_executor.entrypoint.test_failure_classify import (
     scrubbed_environment,
     signatures_match_base,
 )
+
+from tests.process_helpers import checked_git
 
 IDS = ("tests/test_a.py::test_alpha",)
 PASS = RerunResult(passed=True)
@@ -222,10 +223,6 @@ def test_signatures_match_base_handles_matching_normalised_and_fail_closed_cases
     assert not signatures_match_base(IDS, Diagnosis(FailureClass.PRE_EXISTING, same_env=empty, base=empty))
 
 
-def _git(cwd: Path, *args: str) -> None:
-    subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True)
-
-
 def test_changed_paths_since_merge_base_and_untouched_check(tmp_path: Path) -> None:
     assert changed_paths_since_merge_base(str(tmp_path), "main") is None
     assert not failing_files_untouched(IDS, None)
@@ -236,22 +233,22 @@ def test_changed_paths_since_merge_base_and_untouched_check(tmp_path: Path) -> N
     (repo / "tests" / "test_b.py").write_text("def test_beta(): assert True\n")
     (repo / "tests" / "test_c.py").write_text("def test_gamma(): assert True\n")
     (repo / "other.py").write_text("X = 1\n")
-    _git(repo, "init", "-q", "-b", "main")
-    _git(repo, "config", "user.name", "Test")
-    _git(repo, "config", "user.email", "test@example.com")
-    _git(repo, "add", ".")
-    _git(repo, "commit", "-q", "-m", "base")
-    _git(repo, "checkout", "-q", "-b", "feature")
+    checked_git(repo, "init", "-q", "-b", "main")
+    checked_git(repo, "config", "user.name", "Test")
+    checked_git(repo, "config", "user.email", "test@example.com")
+    checked_git(repo, "add", ".")
+    checked_git(repo, "commit", "-q", "-m", "base")
+    checked_git(repo, "checkout", "-q", "-b", "feature")
 
     (repo / "other.py").write_text("X = 2\n")
-    _git(repo, "commit", "-q", "-am", "committed unrelated")
+    checked_git(repo, "commit", "-q", "-am", "committed unrelated")
 
     paths = changed_paths_since_merge_base(str(repo), "main")
     assert paths == frozenset({"other.py"})
     assert failing_files_untouched(IDS, paths)
 
     (repo / "tests" / "test_b.py").write_text("def test_beta(): assert False\n")
-    _git(repo, "add", "tests/test_b.py")
+    checked_git(repo, "add", "tests/test_b.py")
     (repo / "tests" / "test_c.py").write_text("def test_gamma(): assert False\n")
     (repo / "tests" / "test_new.py").write_text("def test_new(): assert False\n")
 
@@ -269,14 +266,14 @@ def test_pre_existing_untouched_decision(tmp_path: Path) -> None:
     (repo / "tests").mkdir(parents=True)
     (repo / "tests" / "test_a.py").write_text("def test_alpha(): assert False\n")
     (repo / "other.py").write_text("X = 1\n")
-    _git(repo, "init", "-q", "-b", "main")
-    _git(repo, "config", "user.name", "Test")
-    _git(repo, "config", "user.email", "test@example.com")
-    _git(repo, "add", ".")
-    _git(repo, "commit", "-q", "-m", "base")
-    _git(repo, "checkout", "-q", "-b", "feature")
+    checked_git(repo, "init", "-q", "-b", "main")
+    checked_git(repo, "config", "user.name", "Test")
+    checked_git(repo, "config", "user.email", "test@example.com")
+    checked_git(repo, "add", ".")
+    checked_git(repo, "commit", "-q", "-m", "base")
+    checked_git(repo, "checkout", "-q", "-b", "feature")
     (repo / "other.py").write_text("X = 2\n")
-    _git(repo, "commit", "-q", "-am", "unrelated change")
+    checked_git(repo, "commit", "-q", "-am", "unrelated change")
 
     same = RerunResult(passed=False, failing_ids=IDS, exit_code=1, output=_rerun_output(IDS[0], "AssertionError: boom"))
     base_match = RerunResult(

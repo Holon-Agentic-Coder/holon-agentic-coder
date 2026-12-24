@@ -48,7 +48,7 @@ def column_for_event(event: str) -> str:
 
 
 def _record_move(ledger: LaunchLedger, request: CardMoveRequest, result: CardMoveResult) -> None:
-    ledger.record_card_move(
+    ledger.append_row(
         CardMoveRecord(
             slot_id=request.slot_id,
             card_id=result.card_id,
@@ -56,7 +56,7 @@ def _record_move(ledger: LaunchLedger, request: CardMoveRequest, result: CardMov
             moved=result.moved,
             cause=result.cause,
             timestamp=request.timestamp,
-        )
+        ).to_row()
     )
 
 

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
@@ -19,7 +20,7 @@ from sandbox_executor.calibration import (
 from sandbox_executor.calibration_predicted import overall_plan_metrics
 from sandbox_executor.calibration_record import calibration_action_row
 from sandbox_executor.entrypoint.planner_helpers import PlanContext, build_plan_entry
-from sandbox_executor.harness_reference_patterns import sample_reference
+from sandbox_executor.harness_reference_patterns import SAMPLE_REFERENCES
 from sandbox_executor.intent_assumption_rules import default_assumptions_fields
 from sandbox_executor.intent_payload_rules import check_intent_payload
 from sandbox_executor.plan_ev_sync import PlanMetrics, rounded_plan_ev, write_plan_ev
@@ -28,13 +29,13 @@ from sandbox_executor.proportional_metric import (
     delivered_delta,
     format_metric_section,
     metric_from_payload,
-    planned_delta,
-    proportional_impact,
+    metric_report_payload,
     proportional_plan_impact,
     resolve_measured_after,
 )
 
 from tests.calibrate_scenarios import run_sync_git
+from tests.process_helpers import ProcessResult
 from tests.test_calibration_evaluating_agent import EXEC_BRANCH, build_planned_repo
 from tests.test_calibration_evaluating_agent import PLAN_METRICS as PLANNED_REPO_METRICS
 from tests.test_planner import VALID_PLAN
@@ -95,7 +96,7 @@ def test_malformed_metric_payloads_are_refused(metric: Any) -> None:
 
 
 def test_control_plane_label_in_metric_name_is_refused() -> None:
-    metric = {**COVERAGE_METRIC, "name": sample_reference("task id")}
+    metric = {**COVERAGE_METRIC, "name": SAMPLE_REFERENCES["task id"]}
     findings = check_intent_payload(_clean_payload(metric=metric))
     assert any("control-plane" in violation for violation in findings.violations)
 
@@ -142,12 +143,12 @@ def test_build_plan_entry_keeps_legacy_shape_without_metric(tmp_path: Path) -> N
 
 def test_metric_from_payload_reads_both_directions() -> None:
     decreasing = metric_from_payload({"metric": COVERAGE_METRIC})
-    assert decreasing is not None and planned_delta(decreasing) == 60.0
+    assert decreasing is not None and decreasing.target_after == 40.0
     assert delivered_delta(55.0, decreasing) == 45.0
     increasing = metric_from_payload(
         {"metric": {"name": "speed", "before": 10.0, "target_after": 30.0, "ev_per_unit": 1.0}}
     )
-    assert increasing is not None and planned_delta(increasing) == 20.0
+    assert increasing is not None and increasing.target_after == 30.0
     assert delivered_delta(15.0, increasing) == 5.0
     assert delivered_delta(None, increasing) == 0.0
 
@@ -173,15 +174,11 @@ def _metric_worktree(tmp_path: Path, *, with_metric: bool = True) -> str:
     return str(tmp_path)
 
 
-def _completed_process(returncode: int = 0, stdout: str = "") -> subprocess.CompletedProcess:
-    return subprocess.CompletedProcess(args=[], returncode=returncode, stdout=stdout, stderr="")
-
-
 def _numstat_or_shortstat(stdout: str):
     def fake(cmd, **_kwargs):
         if isinstance(cmd, list) and "diff" in cmd:
-            return _completed_process(0, stdout)
-        return _completed_process(1)
+            return ProcessResult(0, stdout)
+        return ProcessResult(1)
 
     return fake
 
@@ -260,9 +257,9 @@ def _report_data(**extra: Any) -> dict[str, Any]:
         "agent_id": "agent",
         "model_name": "model",
         "timestamp": "2026-01-01T00:00:00.000Z",
-        "predicted": predicted.to_dict(),
-        "actual": actual.to_dict(),
-        "deltas": deltas.to_dict(),
+        "predicted": asdict(predicted),
+        "actual": asdict(actual),
+        "deltas": asdict(deltas),
         "entropy_factors": EntropyFactors().to_dict(),
         "accuracy_ratings": ratings,
         "bias_directions": biases,
@@ -305,13 +302,13 @@ def test_legacy_act_cal_row_keys_are_unchanged_and_metric_appends() -> None:
 
 def test_splitting_one_metric_into_three_prs_sums_to_the_whole() -> None:
     whole = ProportionalMetric("coverage", 100.0, 40.0, 40.0, 2.0)
-    whole_impact = proportional_impact(delivered_delta(40.0, whole), whole.ev_per_unit)
+    whole_impact = metric_report_payload(whole, 40.0)["impact"]
     parts = [
         ProportionalMetric("coverage", 100.0, 80.0, 80.0, 2.0),
         ProportionalMetric("coverage", 80.0, 60.0, 60.0, 2.0),
         ProportionalMetric("coverage", 60.0, 40.0, 40.0, 2.0),
     ]
-    part_impacts = [proportional_impact(delivered_delta(part.after, part), part.ev_per_unit) for part in parts]
+    part_impacts = [metric_report_payload(part, part.after)["impact"] for part in parts]
     assert sum(part_impacts) == pytest.approx(whole_impact, abs=0.01)
 
     whole_ev = rounded_plan_ev(PlanMetrics(1.0, whole_impact, 3.0, 3.0, 3.0), 0.3, 0.5)

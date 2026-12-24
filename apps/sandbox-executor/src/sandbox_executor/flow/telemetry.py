@@ -93,7 +93,11 @@ def _usage_from_stage_payload(payload: dict[str, Any]) -> dict[str, Any]:
 
 
 def _usage_with_token_keys_only(usage: dict[str, Any]) -> dict[str, Any]:
-    return {key: usage[key] for key in TOKEN_KEYS if _is_token_count(usage.get(key))}
+    return {
+        key: usage[key]
+        for key in TOKEN_KEYS
+        if isinstance(count := usage.get(key), (int, float)) and not isinstance(count, bool)
+    }
 
 
 def _summed_token_totals(scopes: dict[str, Any]) -> dict[str, float]:
@@ -105,10 +109,6 @@ def _summed_token_totals(scopes: dict[str, Any]) -> dict[str, float]:
         if not isinstance(usage, dict):
             continue
         for key in TOKEN_KEYS:
-            if _is_token_count(usage.get(key)):
+            if isinstance(count := usage.get(key), (int, float)) and not isinstance(count, bool):
                 totals[key] = totals.get(key, 0.0) + usage[key]
     return totals
-
-
-def _is_token_count(value: Any) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool)

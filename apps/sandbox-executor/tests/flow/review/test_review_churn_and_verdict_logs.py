@@ -1,23 +1,39 @@
 from __future__ import annotations
 
+import json
+from pathlib import Path
 from typing import Any
 
+import pytest
+from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.review.adjudication import Adjudication
+from sandbox_executor.flow.review.ci_failure_routing import NOISE_TIMING, RERUN, FailedRun, note_rerun, record_routing
+from sandbox_executor.flow.review.ensemble import _dispatch_review_ensemble, _ensemble_iteration
 from sandbox_executor.flow.review.sync_points import _record_merged_sync
 from sandbox_executor.flow.review.verdict import (
     consensus_blockers,
     render_all_reviewer_verdicts,
+    review_summary_lines,
 )
 from sandbox_executor.flow.target_sync_result import SyncResult
 from sandbox_executor.review_accounting import (
     accounting_of,
-    count_rejected_rereview_churn,
-    count_target_merge_churn,
+    count_accounting,
     render_accounting_lines,
 )
-from sandbox_executor.review_ensemble import ConsensusVerdict
+from sandbox_executor.review_ensemble import ConsensusVerdict, serialize_review_outcome
+from sandbox_executor.review_target import ReviewTarget
 
-from tests.review_fakes import clean_reviewer, failed_reviewer, objecting_reviewer
+from tests.review_fakes import (
+    FAKE_HEAD_SHA,
+    FakeEnsemble,
+    clean_reviewer,
+    failed_reviewers,
+    fake_review_request,
+    objecting_reviewer,
+)
+
+REVIEW_TARGET = ReviewTarget(raw="feature", head_branch="feature", head_sha=FAKE_HEAD_SHA)
 
 
 class _ChurnContext:
@@ -26,65 +42,62 @@ class _ChurnContext:
         self.review_iterations_done = 0
 
 
-def _merged_sync_result(head_after: str, target_sha: str) -> SyncResult:
-    return SyncResult("merged", "aaa111", head_after, target_sha, changed_paths=("src/app.py",))
+def _record_target_merge(context: _ChurnContext, head_after: str) -> None:
+    merged = SyncResult("merged", "aaa111", head_after, "sha-target", changed_paths=("src/app.py",))
+    _record_merged_sync(context, "feature", merged, push=False)
+
+
+def _noise_runs(*run_ids: str) -> list[FailedRun]:
+    return [FailedRun("test", run_id, "failure") for run_id in run_ids]
+
+
+@pytest.fixture
+def routed_context(tmp_path: Path) -> FlowContext:
+    (tmp_path / "holon-knowledge" / "ledger").mkdir(parents=True)
+    return FlowContext(repo_dir=str(tmp_path), execution_branch="I-1-x/P-1-x/E-1-x/_")
 
 
 def test_target_merge_churn_increments_the_counter():
     context = _ChurnContext()
-    count_target_merge_churn(context, "sha-target", "sha-head")
+    _record_target_merge(context, "sha-head")
     assert accounting_of(context)["non_defect_churn"]["target_merge"] == 1
 
 
 def test_repeated_target_merge_for_the_same_head_never_double_counts():
     context = _ChurnContext()
-    count_target_merge_churn(context, "sha-target", "sha-head")
-    count_target_merge_churn(context, "sha-target", "sha-head")
+    _record_target_merge(context, "sha-head")
+    _record_target_merge(context, "sha-head")
     assert accounting_of(context)["non_defect_churn"]["target_merge"] == 1
 
 
 def test_target_merge_deduplicates_on_target_sha_when_head_after_is_empty():
     context = _ChurnContext()
-    count_target_merge_churn(context, "sha-target")
-    count_target_merge_churn(context, "sha-target")
+    _record_target_merge(context, "")
+    _record_target_merge(context, "")
     assert accounting_of(context)["non_defect_churn"]["target_merge"] == 1
 
 
 def test_distinct_target_merge_heads_each_count_once():
     context = _ChurnContext()
-    count_target_merge_churn(context, "sha-target", "sha-head-1")
-    count_target_merge_churn(context, "sha-target", "sha-head-2")
+    _record_target_merge(context, "sha-head-1")
+    _record_target_merge(context, "sha-head-2")
     assert accounting_of(context)["non_defect_churn"]["target_merge"] == 2
 
 
 def test_target_merge_churn_appears_in_rendered_accounting_lines():
     context = _ChurnContext()
-    count_target_merge_churn(context, "sha-target", "sha-head")
+    _record_target_merge(context, "sha-head")
     rendered = "\n".join(render_accounting_lines(accounting_of(context)))
     assert "Non-defect churn: target merge 1, bookkeeping 0, CI noise 0" in rendered
 
 
-def test_rejected_rereview_churn_increments_bookkeeping_once_per_head_and_iteration():
+def test_bookkeeping_churn_counts_once_per_event():
     context = _ChurnContext()
-    count_rejected_rereview_churn(context, "sha-head", 2)
-    count_rejected_rereview_churn(context, "sha-head", 2)
-    count_rejected_rereview_churn(context, "sha-head", 3)
+    for iteration in (2, 2, 3):
+        count_accounting(context, "non_defect_churn", "bookkeeping", event=f"rejected_rereview:sha-head:{iteration}")
     churn = accounting_of(context)["non_defect_churn"]
     assert churn["bookkeeping"] == 2
     assert churn["target_merge"] == 0
-
-
-def test_record_merged_sync_counts_target_merge_churn():
-    context = _ChurnContext()
-    _record_merged_sync(context, "feature", _merged_sync_result("sha-head", "sha-target"), push=False)
-    assert accounting_of(context)["non_defect_churn"]["target_merge"] == 1
-
-
-def test_record_merged_sync_counts_each_stage4_target_sync_merge():
-    context = _ChurnContext()
-    _record_merged_sync(context, "feature", _merged_sync_result("sha-head-1", "sha-target"), push=False)
-    _record_merged_sync(context, "feature", _merged_sync_result("sha-head-2", "sha-target"), push=False)
-    assert accounting_of(context)["non_defect_churn"]["target_merge"] == 2
 
 
 def test_render_all_reviewer_verdicts_lists_every_reviewer_on_changes_requested():
@@ -97,7 +110,7 @@ def test_render_all_reviewer_verdicts_lists_every_reviewer_on_changes_requested(
 
 
 def test_render_all_reviewer_verdicts_survives_a_container_verdict_failure():
-    reviewers = [clean_reviewer(1), failed_reviewer(2), clean_reviewer(3)]
+    reviewers = [clean_reviewer(1), *failed_reviewers(2), clean_reviewer(3)]
     lines = render_all_reviewer_verdicts(reviewers)
     assert lines[0] == "Reviewer 1: APPROVED (critical 0, important 0, nit 0)"
     assert lines[1] == "Reviewer 2: FAILED (critical 0, important 0, nit 0)"
@@ -147,3 +160,115 @@ def test_failed_container_verdict_is_unaffected_by_ci_blockers():
     reviewers = [clean_reviewer(1), clean_reviewer(2), clean_reviewer(3)]
     blockers = consensus_blockers(reviewers, ConsensusVerdict.FAILED, Adjudication(), ("lint job red",))
     assert blockers == ["reviewer container reported ensemble verdict FAILED"]
+
+
+def _assert_logged_verdicts(logs: list[str], expected_reviewers: list[Any]) -> None:
+    for line in render_all_reviewer_verdicts(expected_reviewers):
+        suffix = f"[Review Loop] {line}"
+        assert any(entry.endswith(suffix) for entry in logs)
+
+
+def test_ci_noise_churn_increments_and_deduplicates_across_run_id_order(routed_context: FlowContext):
+    context = routed_context
+    record_routing(context, "sha-head", NOISE_TIMING, RERUN, _noise_runs("12", "11"))
+    assert accounting_of(context)["non_defect_churn"]["ci_noise"] == 1
+    record_routing(context, "sha-head", NOISE_TIMING, RERUN, _noise_runs("11", "12"))
+    assert accounting_of(context)["non_defect_churn"]["ci_noise"] == 1
+    note_rerun(context, "sha-head", ["11", "12"])
+    record_routing(context, "sha-head", NOISE_TIMING, RERUN, _noise_runs("11", "12"))
+    assert accounting_of(context)["non_defect_churn"]["ci_noise"] == 2
+    record_routing(context, "sha-head-2", NOISE_TIMING, RERUN, _noise_runs("11", "12"))
+    assert accounting_of(context)["non_defect_churn"]["ci_noise"] == 3
+
+
+def test_ci_noise_churn_renders_in_accounting_and_review_summary_lines(routed_context: FlowContext):
+    context = routed_context
+    record_routing(context, "sha-head", NOISE_TIMING, RERUN, _noise_runs("12", "11"))
+    expected = "Non-defect churn: target merge 0, bookkeeping 0, CI noise 1"
+    assert expected in "\n".join(render_accounting_lines(accounting_of(context)))
+    summary = "\n".join(
+        review_summary_lines(
+            {
+                "ensemble_verdict": "APPROVED",
+                "reviewers": [],
+                "review_accounting": accounting_of(context),
+            }
+        )
+    )
+    assert expected in summary
+
+
+def test_record_routing_ci_noise_updates_review_summary_lines(routed_context: FlowContext):
+    ctx = routed_context
+    record_routing(ctx, "a" * 40, NOISE_TIMING, RERUN, _noise_runs("11"))
+    summary = "\n".join(
+        review_summary_lines(
+            {
+                "ensemble_verdict": "APPROVED",
+                "reviewers": [],
+                "review_accounting": accounting_of(ctx),
+            }
+        )
+    )
+    assert "CI noise 1" in summary
+    assert "CI noise 0" not in summary
+
+
+def test_dispatch_review_ensemble_logs_all_reviewer_verdicts_on_changes_requested(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    ctx = FlowContext(repo_dir=str(tmp_path), execution_branch="feature")
+    expected_reviewers = [clean_reviewer(1), objecting_reviewer(2), objecting_reviewer(3)]
+
+    def dispatch(_context: Any, _role: str, _args: list[str], result_file: str) -> int:
+        payload = serialize_review_outcome(expected_reviewers, ConsensusVerdict.CHANGES_REQUESTED)
+        Path(result_file).write_text(json.dumps(payload), encoding="utf-8")
+        return 1
+
+    monkeypatch.setattr("sandbox_executor.flow.review.ensemble._dispatch_role", dispatch)
+    reviewers, verdict, outcome_err = _dispatch_review_ensemble(ctx, REVIEW_TARGET, 1, 3)
+
+    assert verdict is ConsensusVerdict.CHANGES_REQUESTED
+    assert outcome_err is None
+    assert len(reviewers) == 3
+    _assert_logged_verdicts(ctx.logs, expected_reviewers)
+
+
+def test_dispatch_review_ensemble_logs_all_reviewer_verdicts_with_outcome_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    ctx = FlowContext(repo_dir=str(tmp_path), execution_branch="feature")
+    expected_reviewers = [clean_reviewer(1), *failed_reviewers(2), clean_reviewer(3)]
+
+    def dispatch(_context: Any, _role: str, _args: list[str], result_file: str) -> int:
+        payload = serialize_review_outcome(
+            expected_reviewers, ConsensusVerdict.FAILED, error="container verdict failed"
+        )
+        Path(result_file).write_text(json.dumps(payload), encoding="utf-8")
+        return 1
+
+    monkeypatch.setattr("sandbox_executor.flow.review.ensemble._dispatch_role", dispatch)
+    reviewers, verdict, outcome_err = _dispatch_review_ensemble(ctx, REVIEW_TARGET, 1, 3)
+
+    assert verdict is ConsensusVerdict.FAILED
+    assert outcome_err == "container verdict failed"
+    assert len(reviewers) == 3
+    _assert_logged_verdicts(ctx.logs, expected_reviewers)
+
+
+def test_ensemble_iteration_logs_all_reviewer_verdicts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    ctx = FlowContext(repo_dir=str(tmp_path), execution_branch="feature")
+    expected_reviewers = [clean_reviewer(1), objecting_reviewer(2), *failed_reviewers(3)]
+    monkeypatch.setattr(
+        "sandbox_executor.flow.review.ensemble._review_base_ref",
+        lambda _repo_dir, _target, target_branch: f"origin/{target_branch}",
+    )
+    monkeypatch.setattr("sandbox_executor.flow.review.ensemble.build_review_request", fake_review_request)
+
+    reviewers, error = _ensemble_iteration(
+        ctx, REVIEW_TARGET, "main", 1, ("T", "B"), FakeEnsemble(expected_reviewers), 3
+    )
+
+    assert error is None
+    assert len(reviewers) == 3
+    _assert_logged_verdicts(ctx.logs, expected_reviewers)

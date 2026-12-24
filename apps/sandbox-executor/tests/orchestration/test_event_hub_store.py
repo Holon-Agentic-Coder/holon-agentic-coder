@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import threading
 import time
+from dataclasses import asdict
 
 import pytest
 from sandbox_executor.orchestration.event_hub_store import (
@@ -232,7 +233,7 @@ def test_invalid_wait_condition_and_health_summary() -> None:
             summary={"action": "opened", "number": 12},
         )
     )
-    payload = record.to_dict()
+    payload = asdict(record)
     assert set(payload) == {"seq", "source", "event_type", "repo", "pr_number", "summary", "occurred_at"}
     health = store.health_summary({"watched_prs": 1})
     assert health["ok"] is True

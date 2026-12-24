@@ -1,11 +1,11 @@
 from __future__ import annotations
 
+from functools import partial
 from pathlib import Path
 from typing import Any
 
 import pytest
 from sandbox_executor.base_ci_gate import (
-    BASE_CI_PENDING_ENV,
     BASE_CI_POLL_SECONDS,
     BASE_CI_WAIT_SECONDS,
     BaseCiVerdict,
@@ -32,32 +32,15 @@ def _check(
     return check if event is None else {**check, "event": event}
 
 
-def _queue_green(name: str) -> dict[str, Any]:
-    return _check(name, event="merge_group")
+_queue_green = partial(_check, event="merge_group")
+_queued = partial(_check, status="queued", conclusion="")
 
-
-def _push_running(name: str = "build (macos-latest)") -> dict[str, Any]:
-    return _check(name, "in_progress", "", "push")
-
-
-def _queued(name: str) -> dict[str, Any]:
-    return _check(name, "queued", "")
-
-
-MERGE_QUEUE_GREEN_CHECKS = [_queue_green("build"), _queue_green("unit"), _push_running()]
-
-
-@pytest.fixture(autouse=True)
-def _clear_pending_budget_env(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv(BASE_CI_PENDING_ENV, raising=False)
-
-
-def _context(tmp_path: Path, dry_run: bool = False) -> FlowContext:
-    return FlowContext(target_worktree=str(tmp_path), intent_data={}, dry_run=dry_run, token_reduce=False)
+PUSH_RUNNING = _check("build (macos-latest)", "in_progress", "", "push")
+MERGE_QUEUE_GREEN_CHECKS = [_queue_green("build"), _queue_green("unit"), PUSH_RUNNING]
 
 
 def _gate(tmp_path: Path, base: FakeBase, dry_run: bool = False) -> tuple[BaseCiVerdict, list[str]]:
-    context = _context(tmp_path, dry_run)
+    context = FlowContext(target_worktree=str(tmp_path), dry_run=dry_run, token_reduce=False)
     return check_base_ci(context, ci_head_checks, base.seams()), context.logs
 
 
@@ -105,7 +88,7 @@ def test_failed_push_leg_beside_a_green_merge_queue_still_refuses(tmp_path: Path
 
 
 def test_merge_queue_still_running_keeps_the_base_pending_until_the_budget_ends(tmp_path: Path) -> None:
-    base = FakeBase([[_check("build", "in_progress", "", "merge_group"), _push_running()]])
+    base = FakeBase([[_check("build", "in_progress", "", "merge_group"), PUSH_RUNNING]])
 
     verdict, logs = _gate(tmp_path, base)
 
@@ -115,7 +98,7 @@ def test_merge_queue_still_running_keeps_the_base_pending_until_the_budget_ends(
 
 
 def test_cancelled_merge_queue_leg_still_refuses_as_cancelled(tmp_path: Path) -> None:
-    checks = [_queue_green("build"), _check("unit", conclusion="cancelled", event="merge_group"), _push_running()]
+    checks = [_queue_green("build"), _check("unit", conclusion="cancelled", event="merge_group"), PUSH_RUNNING]
     base = FakeBase([checks])
 
     verdict, logs = _gate(tmp_path, base)
@@ -126,13 +109,13 @@ def test_cancelled_merge_queue_leg_still_refuses_as_cancelled(tmp_path: Path) ->
 
 
 def test_planned_flow_accepts_a_merge_queue_green_starting_base(tmp_path: Path) -> None:
-    head_running = [_check("hygiene"), _push_running()]
+    head_running = [_check("hygiene"), PUSH_RUNNING]
     base = FakeBase(
         [head_running],
         starting_sha=STARTING_HEAD,
         answers_by_sha={HEAD: [head_running], STARTING_HEAD: [MERGE_QUEUE_GREEN_CHECKS]},
     )
-    context = _context(tmp_path)
+    context = FlowContext(target_worktree=str(tmp_path), token_reduce=False)
     context.plan_branch = PLAN_BRANCH
 
     verdict = check_base_ci(context, ci_head_checks, base.seams())
@@ -155,10 +138,10 @@ def test_dry_run_logs_the_settled_line_and_never_sleeps(tmp_path: Path) -> None:
     ("checks", "expected"),
     [
         ([_check("hygiene"), _check("unit", "in_progress", "")], None),
-        ([_check("build", event="merge_group", suite_status="in_progress"), _push_running()], None),
+        ([_check("build", event="merge_group", suite_status="in_progress"), PUSH_RUNNING], None),
         ([_check("hygiene"), _check("unit", "waiting", "")], None),
         ([_check("hygiene"), _check("unit", "requested", "")], None),
-        ([_queue_green("build"), _push_running()], MERGE_QUEUE_GREEN),
+        ([_queue_green("build"), PUSH_RUNNING], MERGE_QUEUE_GREEN),
         ([_check("hygiene"), _queued("unit"), _queued("macos")], QUEUED_ONLY),
     ],
     ids=[

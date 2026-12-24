@@ -6,6 +6,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from sandbox_executor.github_rate_limit_wait import GitHubRateLimitWait
 from sandbox_executor.redaction import redact_agent_secrets
 
 RunFn = Callable[..., Any]
@@ -39,7 +40,9 @@ def gh_env(proxy_env: Mapping[str, str] | None) -> dict[str, str]:
 
 def spawn_gh(run: RunFn, args: list[str], cwd: str, timeout: float, env: dict[str, str]) -> GhResult:
     try:
-        proc = run(["gh", *args], cwd=cwd, capture_output=True, text=True, check=False, timeout=timeout, env=env)
+        proc = GitHubRateLimitWait(run)(
+            ["gh", *args], cwd=cwd, capture_output=True, text=True, check=False, timeout=timeout, env=env
+        )
     except (OSError, subprocess.TimeoutExpired) as exc:
         message = redact_agent_secrets(str(exc))
         return GhResult(True, _SPAWN_FAILURE_EXIT_CODE, "", message, error=message or type(exc).__name__)

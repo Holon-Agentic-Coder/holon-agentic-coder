@@ -12,7 +12,7 @@ def clean_holon_env(monkeypatch: pytest.MonkeyPatch) -> None:
     for name in list(os.environ):
         if name.startswith("HOLON_"):
             monkeypatch.delenv(name)
-    monkeypatch.setattr(container_env.mounts, "find_github_token", lambda: None)
+    monkeypatch.setattr(container_env.mounts, "resolve_github_token", lambda: (None, "none"))
 
 
 def test_forwarded_env_sets_holon_agent_and_resolves_long_thinking_stall(clean_holon_env: None) -> None:

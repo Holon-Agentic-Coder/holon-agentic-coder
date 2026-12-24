@@ -9,6 +9,8 @@ from sandbox_executor.entrypoint.executor.impacted_tests import (
     resolve_impacted_tests,
     touch_set_from_plan,
 )
+from sandbox_executor.entrypoint.executor.targeted import TARGETED_VERIFICATION_STEP, targeted_test_guidance
+from sandbox_executor.entrypoint.targeted_test_mode import replace_full_suite_steps
 
 
 @dataclass(frozen=True)
@@ -16,6 +18,7 @@ class ExecutionPromptInputs:
     plan_data: dict[str, Any]
     plan_content: str
     intent_data: dict[str, Any]
+    targeted_tests: bool = False
 
 
 def _impacted_test_guidance(repo_dir: str, plan_content: str) -> str:
@@ -33,7 +36,8 @@ def _impacted_test_guidance(repo_dir: str, plan_content: str) -> str:
 def build_execution_prompt(repo_dir: str, plan_branch: str, inputs: ExecutionPromptInputs, exec_id: str) -> str:
     plan_data, plan_content, intent_data = inputs.plan_data, inputs.plan_content, inputs.intent_data
     intent_json = json.dumps(intent_data, indent=2)
-    guidance = _impacted_test_guidance(repo_dir, plan_content)
+    guidance_for = targeted_test_guidance if inputs.targeted_tests else _impacted_test_guidance
+    guidance = guidance_for(repo_dir, plan_content)
     template_path = os.path.join(repo_dir, "holon-config/prompts/executor.template.md")
     template = None
     if os.path.isfile(template_path):
@@ -44,6 +48,9 @@ def build_execution_prompt(repo_dir: str, plan_branch: str, inputs: ExecutionPro
             print(f"Warning: Failed to read {template_path}: {e}; using the built-in prompt.", file=sys.stderr)
     if not template:
         return f"Execute plan {plan_branch}.\n\nPlan content:\n{plan_content}\n\nIntent data:\n{intent_json}{guidance}"
+    if inputs.targeted_tests:
+        # why: rewritten before any substitution, so the plan and intent text are never rewritten.
+        template = replace_full_suite_steps(template, TARGETED_VERIFICATION_STEP)
     replacements = {
         "{repo_dir}": repo_dir,
         "{plan_id}": str(plan_data.get("plan_id", plan_branch)),

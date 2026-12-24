@@ -79,7 +79,8 @@ def _closes_work_item(links: PullRequestLinks, closed_work_item: int | None) -> 
 def _supersedes_line(number: int, origin_slug: str | None) -> str:
     if origin_slug is None or "/" not in origin_slug:
         return f"Supersedes #{number}"
-    return f"Supersedes {short_repo_name(origin_slug.rpartition('/')[2])}#{number}"
+    repo_name = origin_slug.rpartition("/")[2]
+    return f"Supersedes {_SHORT_REPO_NAMES.get(repo_name, repo_name)}#{number}"
 
 
 def link_lines(
@@ -93,10 +94,6 @@ def link_lines(
     return [line for line in candidates if line not in existing]
 
 
-def short_repo_name(repo_name: str) -> str:
-    return _SHORT_REPO_NAMES.get(repo_name, repo_name)
-
-
 def repo_name_from_pull_request_url(url: Any) -> str | None:
     match = _PULL_REQUEST_URL.fullmatch(url.strip()) if isinstance(url, str) else None
     return match["name"] if match else None
@@ -106,4 +103,4 @@ def superseded_by_sentence(replacement_pr: int, pr_url: str | None) -> str:
     repo_name = repo_name_from_pull_request_url(pr_url)
     if repo_name is None:
         return f"Superseded by #{replacement_pr}"
-    return f"Superseded by {short_repo_name(repo_name)}#{replacement_pr}: {pr_url}"
+    return f"Superseded by {_SHORT_REPO_NAMES.get(repo_name, repo_name)}#{replacement_pr}: {pr_url}"

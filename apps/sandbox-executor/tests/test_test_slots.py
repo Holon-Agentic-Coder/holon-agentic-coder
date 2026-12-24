@@ -297,10 +297,11 @@ def test_consolidated_verification_releases_slot_on_error_and_skips_on_lint_fail
     subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
     monkeypatch.setenv("HOLON_TEST_SLOTS", "2")
 
-    def failing_lint(args: tuple[str, ...], cwd: str, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
-        return subprocess.CompletedProcess(list(args), 1, stdout="", stderr="lint error")
-
-    monkeypatch.setattr(consolidated_verification, "_runner", failing_lint)
+    monkeypatch.setattr(
+        consolidated_verification,
+        "_runner",
+        lambda args, cwd, env: subprocess.CompletedProcess(list(args), 1, stdout="", stderr="lint error"),
+    )
     verdict = consolidated_verification._verify_consolidated_tree(str(tmp_path))
     assert not verdict.lint_passed
     assert not _slot_root(tmp_path).exists()

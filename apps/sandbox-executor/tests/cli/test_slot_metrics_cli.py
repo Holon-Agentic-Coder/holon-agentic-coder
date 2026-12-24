@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any
 
 import pytest
 from sandbox_executor import cli
@@ -48,21 +47,21 @@ def _log_path(tmp_path: Path) -> str:
     return str(path)
 
 
-def _namespace(*argv: str) -> Any:
-    return cli.build_parser().parse_args(["slot-metrics", *argv])
+def _output(capsys: pytest.CaptureFixture[str], *argv: str) -> str:
+    assert slot_metrics.run(cli.build_parser().parse_args(["slot-metrics", *argv])) == 0
+    return capsys.readouterr().out
 
 
 def test_the_command_is_discovered_and_wired_into_the_parser() -> None:
     names = [module.__name__.rsplit(".", 1)[-1] for module in discover()]
     assert "slot_metrics" in names
-    assert _namespace("--schema")._run is slot_metrics.run
+    assert cli.build_parser().parse_args(["slot-metrics", "--schema"])._run is slot_metrics.run
 
 
 def test_the_text_output_prints_one_line_per_group_and_the_orchestrator_token_line(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    assert slot_metrics.run(_namespace("--log", _log_path(tmp_path))) == 0
-    output = capsys.readouterr().out
+    output = _output(capsys, "--log", _log_path(tmp_path))
     assert "slot slot-1: attempts 2, seconds 2.0, tokens in 30 out 20, clean-finish 1.0, review iterations 1" in output
     assert (
         "agent/model codex/gpt-5: attempts 2, seconds 2.0, tokens in 30 out 20, clean-finish 1.0, review iterations 1"
@@ -74,33 +73,29 @@ def test_the_text_output_prints_one_line_per_group_and_the_orchestrator_token_li
 
 def test_the_json_output_parses_and_equals_the_summary(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     log_path = _log_path(tmp_path)
-    assert slot_metrics.run(_namespace("--log", log_path, "--json")) == 0
-    payload = json.loads(capsys.readouterr().out)
+    payload = json.loads(_output(capsys, "--log", log_path, "--json"))
     assert payload == summarise(StageMetricsLog(log_path).rows())
 
 
 def test_the_schema_output_equals_the_row_schema_and_needs_no_log(capsys: pytest.CaptureFixture[str]) -> None:
-    assert slot_metrics.run(_namespace("--schema")) == 0
-    assert json.loads(capsys.readouterr().out) == STAGE_ATTEMPT_SCHEMA
+    assert json.loads(_output(capsys, "--schema")) == STAGE_ATTEMPT_SCHEMA
 
 
 def test_without_log_or_schema_the_command_exits_with_the_required_message(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     with pytest.raises(SystemExit) as exc_info:
-        slot_metrics.run(_namespace())
+        slot_metrics.run(cli.build_parser().parse_args(["slot-metrics"]))
     assert exc_info.value.code == "slot-metrics: --log is required"
 
 
 def test_a_missing_log_file_reads_as_an_empty_summary(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    assert slot_metrics.run(_namespace("--log", str(tmp_path / "absent.jsonl"), "--json")) == 0
-    assert json.loads(capsys.readouterr().out) == summarise([])
+    assert json.loads(_output(capsys, "--log", str(tmp_path / "absent.jsonl"), "--json")) == summarise([])
 
 
 def test_since_and_until_narrow_the_reported_groups(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     log_path = _log_path(tmp_path)
-    assert slot_metrics.run(_namespace("--log", log_path, "--since", "3.0", "--json")) == 0
-    payload = json.loads(capsys.readouterr().out)
+    payload = json.loads(_output(capsys, "--log", log_path, "--since", "3.0", "--json"))
     slot_totals = payload["per_slot"]["slot-1"]
     assert isinstance(slot_totals, dict)
     assert slot_totals["attempts"] == 1

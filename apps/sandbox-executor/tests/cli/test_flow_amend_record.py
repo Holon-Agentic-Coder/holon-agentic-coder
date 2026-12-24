@@ -13,18 +13,17 @@ from sandbox_executor.cli.commands._flow_amend import apply_intent_amendment
 from sandbox_executor.cli.commands._flow_amend_record import amendment_row, amendment_scope_widening
 from sandbox_executor.exit_errors import CliRefusal
 from sandbox_executor.flow import FlowContext
+from sandbox_executor.flow.stages.plan_amend import AMENDMENT_IN_PLACE_KEY, InPlaceAmendment
 from sandbox_executor.intent_refresh import SELF_EXPLAINING_MARKER
 from sandbox_executor.ledger.merged import read_merged_rows_at_ref
+
+from tests.process_helpers import checked_git
 
 _INTENT_PREFIX = "I-1797595029-amend-record"
 _INTENT_BRANCH = f"{_INTENT_PREFIX}/_"
 _EXECUTION_BRANCH = f"{_INTENT_PREFIX}/P-1797595056-CLA-X/E-1797596524-CLA-X/_"
 _LEDGER_REL = "holon-knowledge/ledger/intents.jsonl"
 _BRANCHES = (_INTENT_BRANCH, _EXECUTION_BRANCH)
-
-
-def _git(repo: Path, *args: str) -> str:
-    return subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, text=True).stdout.strip()
 
 
 def _user_fields() -> dict[str, Any]:
@@ -60,17 +59,17 @@ class AmendRepos:
     intent_file: Path
     original_ledger: bytes
 
-    def origin_rows(self, branch: str) -> list[dict[str, Any]]:
-        return read_merged_rows_at_ref(str(self.origin), f"refs/heads/{branch}", "intents.jsonl")
+    def origin_rows(self) -> dict[str, list[dict[str, Any]]]:
+        return {
+            branch: read_merged_rows_at_ref(str(self.origin), f"refs/heads/{branch}", "intents.jsonl")
+            for branch in _BRANCHES
+        }
 
     def origin_ledger(self, branch: str) -> bytes:
         shown = subprocess.run(
             ["git", "show", f"refs/heads/{branch}:{_LEDGER_REL}"], cwd=self.origin, check=True, capture_output=True
         )
         return shown.stdout
-
-    def origin_branches(self) -> set[str]:
-        return set(_git(self.origin, "for-each-ref", "--format=%(refname:short)", "refs/heads/").splitlines())
 
     def amend(self, fields: dict[str, Any]) -> argparse.Namespace:
         self.intent_file.write_text(json.dumps(fields), encoding="utf-8")
@@ -90,18 +89,18 @@ def repos(tmp_path: Path) -> AmendRepos:
     ledger.write_text("", encoding="utf-8")
     (host / "src").mkdir()
     (host / "src" / "app.py").write_text("print('hi')\n", encoding="utf-8")
-    _git(host, "add", "-A")
-    _git(host, "commit", "-q", "-m", "seed")
-    _git(host, "remote", "add", "origin", str(origin))
-    _git(host, "push", "-q", "origin", "main")
-    _git(host, "checkout", "-q", "-b", _INTENT_BRANCH)
+    checked_git(host, "add", "-A")
+    checked_git(host, "commit", "-q", "-m", "seed")
+    checked_git(host, "remote", "add", "origin", str(origin))
+    checked_git(host, "push", "-q", "origin", "main")
+    checked_git(host, "checkout", "-q", "-b", _INTENT_BRANCH)
     original_ledger = (json.dumps(_checkpoint_intent()) + "\n").encode()
     ledger.write_bytes(original_ledger)
-    _git(host, "commit", "-q", "-am", "intent")
-    _git(host, "checkout", "-q", "-b", _EXECUTION_BRANCH)
+    checked_git(host, "commit", "-q", "-am", "intent")
+    checked_git(host, "checkout", "-q", "-b", _EXECUTION_BRANCH)
     (host / "src" / "app.py").write_text("print('executed')\n", encoding="utf-8")
-    _git(host, "commit", "-q", "-am", "execute")
-    _git(host, "push", "-q", "origin", *_BRANCHES)
+    checked_git(host, "commit", "-q", "-am", "execute")
+    checked_git(host, "push", "-q", "origin", *_BRANCHES)
     context = FlowContext(target_worktree=str(host), intent_data=_checkpoint_intent())
     context.intent_branch, context.execution_branch = _INTENT_BRANCH, _EXECUTION_BRANCH
     checkpoint = tmp_path / "checkpoint.json"
@@ -110,12 +109,12 @@ def repos(tmp_path: Path) -> AmendRepos:
 
 
 def test_amendment_row_is_committed_and_pushed_on_both_branches(repos: AmendRepos) -> None:
-    branches_before = repos.origin_branches()
+    list_origin_branches = ("for-each-ref", "--format=%(refname:short)", "refs/heads/")
+    branches_before = checked_git(repos.origin, *list_origin_branches)
 
     args = repos.amend(_widened_fields())
 
-    for branch in _BRANCHES:
-        rows = repos.origin_rows(branch)
+    for branch, rows in repos.origin_rows().items():
         assert len(rows) == 2
         assert repos.origin_ledger(branch) == repos.original_ledger
         assert rows[0] == _checkpoint_intent()
@@ -124,9 +123,11 @@ def test_amendment_row_is_committed_and_pushed_on_both_branches(repos: AmendRepo
         assert rows[-1]["scope"] == ["src/app.py", "./src/extra.py (new)"]
         assert rows[-1]["ledger_revision"] == 2
         assert rows[-1]["amended_at"].endswith("Z")
-    assert _git(repos.host, "status", "--porcelain") == ""
-    assert repos.origin_branches() == branches_before
-    assert _git(repos.host, "rev-parse", "HEAD") == _git(repos.origin, "rev-parse", f"refs/heads/{_EXECUTION_BRANCH}")
+    assert checked_git(repos.host, "status", "--porcelain") == ""
+    assert checked_git(repos.origin, *list_origin_branches) == branches_before
+    assert checked_git(repos.host, "rev-parse", "HEAD") == checked_git(
+        repos.origin, "rev-parse", f"refs/heads/{_EXECUTION_BRANCH}"
+    )
     assert args.from_stage is None
     saved = json.loads(repos.checkpoint.read_text(encoding="utf-8"))["context"]
     assert saved["intent_data"]["scope"] == ["src/app.py", "./src/extra.py (new)"]
@@ -134,12 +135,30 @@ def test_amendment_row_is_committed_and_pushed_on_both_branches(repos: AmendRepo
     assert saved["intent_data"]["branch"] == _INTENT_PREFIX
 
 
+def test_row_of_a_plan_revised_in_place_is_also_pushed_on_that_plan_branch(repos: AmendRepos) -> None:
+    plan_branch = f"{_INTENT_PREFIX}/P-1797595056-CLA-X/_"
+    checked_git(repos.host, "push", "-q", "origin", f"refs/heads/{_INTENT_BRANCH}:refs/heads/{plan_branch}")
+    context = FlowContext.from_dict(json.loads(repos.checkpoint.read_text(encoding="utf-8"))["context"])
+    in_place = InPlaceAmendment(("goal",), plan_branch, 1).as_metadata()
+    amended_fields = {**_user_fields(), "goal": "A changed goal", AMENDMENT_IN_PLACE_KEY: in_place}
+    row = amendment_row(_INTENT_BRANCH, _checkpoint_intent(), amended_fields, "2026-12-18T00:00:00Z")
+
+    amend_record.record_amendment_row(context, row)
+
+    plan_rows = read_merged_rows_at_ref(str(repos.origin), f"refs/heads/{plan_branch}", "intents.jsonl")
+    assert [plan_row["status"] for plan_row in plan_rows] == ["created", "amended"]
+    assert plan_rows[-1][AMENDMENT_IN_PLACE_KEY] == in_place
+    assert [len(rows) for rows in repos.origin_rows().values()] == [2, 2]
+    assert checked_git(repos.host, "status", "--porcelain") == ""
+
+
 def test_pushed_row_names_every_widened_path(repos: AmendRepos) -> None:
     repos.amend(_widened_fields())
 
-    widening = repos.origin_rows(_INTENT_BRANCH)[-1]["scope_widening"]
+    origin_rows = repos.origin_rows()
+    widening = origin_rows[_INTENT_BRANCH][-1]["scope_widening"]
 
-    assert widening == repos.origin_rows(_EXECUTION_BRANCH)[-1]["scope_widening"]
+    assert widening == origin_rows[_EXECUTION_BRANCH][-1]["scope_widening"]
     assert {entry["stage"] for entry in widening} == {"amendment"}
     reasons = {entry["path"]: entry["reason"] for entry in widening}
     assert set(reasons) == {"src/extra.py", "src/frozen.py", "src/held.py"}
@@ -149,7 +168,7 @@ def test_pushed_row_names_every_widened_path(repos: AmendRepos) -> None:
 
 
 def test_failed_push_refuses_naming_branch_and_cause_and_keeps_the_checkpoint(repos: AmendRepos) -> None:
-    _git(repos.host, "remote", "set-url", "--push", "origin", str(repos.origin.parent / "unreachable.git"))
+    checked_git(repos.host, "remote", "set-url", "--push", "origin", str(repos.origin.parent / "unreachable.git"))
     checkpoint_before = repos.checkpoint.read_bytes()
 
     with pytest.raises(CliRefusal) as refusal:
@@ -159,12 +178,12 @@ def test_failed_push_refuses_naming_branch_and_cause_and_keeps_the_checkpoint(re
     assert "unreachable.git" in refusal.value.message
     assert "No amendment row was recorded" in refusal.value.message
     assert repos.checkpoint.read_bytes() == checkpoint_before
-    assert [len(repos.origin_rows(branch)) for branch in _BRANCHES] == [1, 1]
-    assert _git(repos.host, "status", "--porcelain") == ""
+    assert [len(rows) for rows in repos.origin_rows().values()] == [1, 1]
+    assert checked_git(repos.host, "status", "--porcelain") == ""
 
 
 def test_unreachable_origin_refuses_before_any_row(repos: AmendRepos) -> None:
-    _git(repos.host, "remote", "set-url", "origin", str(repos.origin.parent / "unreachable.git"))
+    checked_git(repos.host, "remote", "set-url", "origin", str(repos.origin.parent / "unreachable.git"))
     checkpoint_before = repos.checkpoint.read_bytes()
 
     with pytest.raises(CliRefusal) as refusal:
@@ -173,7 +192,7 @@ def test_unreachable_origin_refuses_before_any_row(repos: AmendRepos) -> None:
     assert "could not fetch" in refusal.value.message
     assert _INTENT_PREFIX in refusal.value.message
     assert repos.checkpoint.read_bytes() == checkpoint_before
-    assert [len(repos.origin_rows(branch)) for branch in _BRANCHES] == [1, 1]
+    assert [len(rows) for rows in repos.origin_rows().values()] == [1, 1]
 
 
 def test_retry_after_a_half_failed_attempt_appends_no_duplicate(
@@ -197,22 +216,22 @@ def test_retry_after_a_half_failed_attempt_appends_no_duplicate(
     assert f"'{_INTENT_BRANCH}' already holds the amendment row" in refusal.value.message
     assert "run the same command again" in refusal.value.message
     assert repos.checkpoint.read_bytes() == checkpoint_before
-    assert [len(repos.origin_rows(branch)) for branch in _BRANCHES] == [2, 1]
+    assert [len(rows) for rows in repos.origin_rows().values()] == [2, 1]
 
     repos.amend(_widened_fields())
 
-    assert [len(repos.origin_rows(branch)) for branch in _BRANCHES] == [2, 2]
-    assert repos.origin_rows(_EXECUTION_BRANCH)[-1]["status"] == "amended"
-    assert _git(repos.host, "status", "--porcelain") == ""
+    assert [len(rows) for rows in repos.origin_rows().values()] == [2, 2]
+    assert repos.origin_rows()[_EXECUTION_BRANCH][-1]["status"] == "amended"
+    assert checked_git(repos.host, "status", "--porcelain") == ""
 
 
 def _commit_on_the_execution_branch(host: Path, rel_path: str, message: str) -> str:
     changed = host / rel_path
     changed.parent.mkdir(parents=True, exist_ok=True)
     changed.write_text('{"action_id": "ACT-REVIEW-1"}\n', encoding="utf-8")
-    _git(host, "add", "-A")
-    _git(host, "commit", "-q", "-m", message)
-    return _git(host, "rev-parse", "HEAD")
+    checked_git(host, "add", "-A")
+    checked_git(host, "commit", "-q", "-m", message)
+    return checked_git(host, "rev-parse", "HEAD")
 
 
 def test_unpushed_ledger_commit_on_the_execution_branch_is_pushed_below_the_amendment_row(repos: AmendRepos) -> None:
@@ -222,11 +241,11 @@ def test_unpushed_ledger_commit_on_the_execution_branch_is_pushed_below_the_amen
 
     repos.amend(_widened_fields())
 
-    origin_head = _git(repos.origin, "rev-parse", f"refs/heads/{_EXECUTION_BRANCH}")
-    assert _git(repos.host, "rev-parse", "HEAD") == origin_head
-    assert _git(repos.origin, "rev-parse", f"{origin_head}~1") == ledger_commit
-    assert [row["status"] for row in repos.origin_rows(_EXECUTION_BRANCH)] == ["created", "amended"]
-    assert _git(repos.host, "status", "--porcelain") == ""
+    origin_head = checked_git(repos.origin, "rev-parse", f"refs/heads/{_EXECUTION_BRANCH}")
+    assert checked_git(repos.host, "rev-parse", "HEAD") == origin_head
+    assert checked_git(repos.origin, "rev-parse", f"{origin_head}~1") == ledger_commit
+    assert [row["status"] for row in repos.origin_rows()[_EXECUTION_BRANCH]] == ["created", "amended"]
+    assert checked_git(repos.host, "status", "--porcelain") == ""
     saved = json.loads(repos.checkpoint.read_text(encoding="utf-8"))["context"]
     assert saved["intent_data"]["scope"] == ["src/app.py", "./src/extra.py (new)"]
 
@@ -243,14 +262,14 @@ def test_unpushed_code_commit_on_the_execution_branch_refuses_before_any_row(rep
     assert "commits beyond the ledger rows, which are never pushed" in refusal.value.message
     assert "No amendment row was recorded" in refusal.value.message
     assert repos.checkpoint.read_bytes() == checkpoint_before
-    assert [len(repos.origin_rows(branch)) for branch in _BRANCHES] == [1, 1]
+    assert [len(rows) for rows in repos.origin_rows().values()] == [1, 1]
 
 
 def test_local_branch_that_cannot_be_fast_forwarded_refuses_until_it_reaches_origin(
     repos: AmendRepos, tmp_path: Path
 ) -> None:
     other_worktree = tmp_path / "other"
-    _git(repos.host, "worktree", "add", "-q", str(other_worktree), _INTENT_BRANCH)
+    checked_git(repos.host, "worktree", "add", "-q", str(other_worktree), _INTENT_BRANCH)
     checkpoint_before = repos.checkpoint.read_bytes()
 
     with pytest.raises(CliRefusal) as refusal:
@@ -259,13 +278,15 @@ def test_local_branch_that_cannot_be_fast_forwarded_refuses_until_it_reaches_ori
     assert f"committed and pushed on '{_INTENT_BRANCH}'" in refusal.value.message
     assert "could not be fast-forwarded" in refusal.value.message
     assert repos.checkpoint.read_bytes() == checkpoint_before
-    assert [len(repos.origin_rows(branch)) for branch in _BRANCHES] == [2, 1]
+    assert [len(rows) for rows in repos.origin_rows().values()] == [2, 1]
 
-    _git(other_worktree, "merge", "-q", "--ff-only", f"origin/{_INTENT_BRANCH}")
+    checked_git(other_worktree, "merge", "-q", "--ff-only", f"origin/{_INTENT_BRANCH}")
     repos.amend(_widened_fields())
 
-    assert [len(repos.origin_rows(branch)) for branch in _BRANCHES] == [2, 2]
-    assert _git(repos.host, "rev-parse", "HEAD") == _git(repos.origin, "rev-parse", f"refs/heads/{_EXECUTION_BRANCH}")
+    assert [len(rows) for rows in repos.origin_rows().values()] == [2, 2]
+    assert checked_git(repos.host, "rev-parse", "HEAD") == checked_git(
+        repos.origin, "rev-parse", f"refs/heads/{_EXECUTION_BRANCH}"
+    )
     assert repos.checkpoint.read_bytes() != checkpoint_before
 
 
@@ -273,8 +294,7 @@ def test_second_amendment_is_the_newest_row_on_both_branches(repos: AmendRepos) 
     repos.amend(_widened_fields())
     repos.amend({**_widened_fields(), "scope": ["src/app.py", "src/extra.py", "src/third.py"]})
 
-    for branch in _BRANCHES:
-        rows = repos.origin_rows(branch)
+    for branch, rows in repos.origin_rows().items():
         assert [row.get("ledger_revision") for row in rows] == [None, 2, 3]
         assert rows[-1]["scope"] == ["src/app.py", "src/extra.py", "src/third.py"]
         assert [entry["path"] for entry in rows[-1]["scope_widening"]] == ["src/third.py"]
@@ -299,10 +319,9 @@ def test_goal_amendment_records_no_scope_widening_and_rewinds(repos: AmendRepos)
     args = repos.amend({**_user_fields(), "goal": f"A changed goal; {SELF_EXPLAINING_MARKER}."})
 
     assert args.from_stage == "plan"
-    for branch in _BRANCHES:
-        newest = repos.origin_rows(branch)[-1]
-        assert newest["status"] == "amended"
-        assert "scope_widening" not in newest
+    for rows in repos.origin_rows().values():
+        assert rows[-1]["status"] == "amended"
+        assert "scope_widening" not in rows[-1]
 
 
 def test_scope_widening_compares_normalised_paths() -> None:
@@ -341,6 +360,34 @@ def test_row_keeps_the_lineage_keys_of_the_checkpoint_intent() -> None:
 
     assert {key: row[key] for key in lineage} == lineage
     assert "created_at" not in row
+
+
+def test_a_scope_only_amendment_marks_the_context_and_stays_out_of_the_checkpoint(tmp_path: Path) -> None:
+    context = FlowContext(target_worktree=str(tmp_path / "absent"), intent_data=_checkpoint_intent())
+    context.intent_branch = _INTENT_BRANCH
+    checkpoint = tmp_path / "checkpoint.json"
+    checkpoint.write_text(json.dumps({"context": context.to_dict(), "current_stage": "review"}), encoding="utf-8")
+    intent_file = tmp_path / "intent.json"
+    intent_file.write_text(json.dumps({**_user_fields(), "scope": ["src/app.py", "src/extra.py"]}), encoding="utf-8")
+    args = argparse.Namespace(intent_file=str(intent_file), amend_intent=True, dry_run=True, from_stage=None)
+
+    apply_intent_amendment(args, context, str(checkpoint))
+
+    assert context.intent_amended is True
+    assert "intent_amended" not in context.to_dict()
+
+
+def test_a_refused_amendment_leaves_the_amendment_flag_unset(tmp_path: Path) -> None:
+    context = FlowContext(target_worktree=str(tmp_path / "absent"), intent_data=_checkpoint_intent())
+    context.intent_branch = _INTENT_BRANCH
+    intent_file = tmp_path / "intent.json"
+    intent_file.write_text(json.dumps({**_user_fields(), "title": "Amended title"}), encoding="utf-8")
+    args = argparse.Namespace(intent_file=str(intent_file), amend_intent=False, dry_run=False, from_stage=None)
+
+    with pytest.raises(CliRefusal):
+        apply_intent_amendment(args, context, str(tmp_path / "checkpoint.json"))
+
+    assert context.intent_amended is False
 
 
 def test_checkpoint_without_an_intent_branch_records_no_row(tmp_path: Path) -> None:

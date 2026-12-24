@@ -89,22 +89,20 @@ def _own_change_reason(unchanged: bool | None, own_commits: int, listed_commits:
 def head_move_since_calibration(
     repo_dir: str, evaluated_sha: str, current_head: str, target_branch: str | None = None
 ) -> HeadMoveCheck:
-
-    def verdict(moved: bool, reason: str) -> HeadMoveCheck:
-        return HeadMoveCheck(moved, evaluated_sha, current_head, reason)
-
     if not evaluated_sha or not current_head:
-        return verdict(False, "the evaluated SHA or the current head is unknown")
+        return HeadMoveCheck(False, evaluated_sha, current_head, "the evaluated SHA or the current head is unknown")
     if evaluated_sha.startswith(current_head) or current_head.startswith(evaluated_sha):
-        return verdict(False, "the head is the evaluated commit")
+        return HeadMoveCheck(False, evaluated_sha, current_head, "the head is the evaluated commit")
     # why: unknown is stale; a rewritten history, an unreadable range or a missing fingerprint all read as a move
     if not is_ancestor(repo_dir, evaluated_sha, current_head):
-        return verdict(True, "the evaluated commit is not an ancestor of the head")
+        return HeadMoveCheck(True, evaluated_sha, current_head, "the evaluated commit is not an ancestor of the head")
     commits = _first_parent_commits(repo_dir, evaluated_sha, current_head)
     if commits is None:
-        return verdict(True, "the commits past the evaluated commit are unreadable")
+        return HeadMoveCheck(True, evaluated_sha, current_head, "the commits past the evaluated commit are unreadable")
     own = [sha for sha in commits if not (is_calibration_commit(repo_dir, sha) or is_ledger_only_commit(repo_dir, sha))]
     if not own:
-        return verdict(False, ONLY_BOOKKEEPING)
+        return HeadMoveCheck(False, evaluated_sha, current_head, ONLY_BOOKKEEPING)
     unchanged = _own_change_is_unchanged(repo_dir, evaluated_sha, current_head, target_branch)
-    return verdict(not unchanged, _own_change_reason(unchanged, len(own), len(commits)))
+    return HeadMoveCheck(
+        not unchanged, evaluated_sha, current_head, _own_change_reason(unchanged, len(own), len(commits))
+    )

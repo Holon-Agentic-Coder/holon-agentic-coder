@@ -1226,8 +1226,17 @@
     "_resumable_partial_branch",
     "run_execute_stage"
   ],
+  "sandbox_executor.flow.stages.execute_amend": [
+    "CONTINUE_EXECUTION_TOKEN",
+    "InPlaceExecution",
+    "continued_push_recovery",
+    "dry_run_execution_payload",
+    "in_place_execution"
+  ],
   "sandbox_executor.flow.stages.execute_outcome": [
-    "ExecuteState"
+    "ExecuteState",
+    "amended_run_summary",
+    "unrecorded_amended_run_failure"
   ],
   "sandbox_executor.flow.stages.execute_veto": [
     "execution_veto_error"
@@ -1252,6 +1261,23 @@
   "sandbox_executor.flow.stages.plan": [
     "PlanStage",
     "run_plan_stage"
+  ],
+  "sandbox_executor.flow.stages.plan_amend": [
+    "ADOPT_REVISION",
+    "AMENDMENT_IN_PLACE_KEY",
+    "InPlaceAmendment",
+    "InPlaceReplan",
+    "PUBLISH_REVISION",
+    "REVISE_IN_PLACE",
+    "REVISE_PLAN_TOKEN",
+    "dry_run_plan_stage",
+    "execution_summary_rows",
+    "in_place_replan",
+    "is_amendable_in_place",
+    "is_direct_stage_branch",
+    "recorded_in_place_amendment",
+    "revise_plan_args",
+    "snapshot_in_place_amendment"
   ],
   "sandbox_executor.flow.stages.plan_decision": [
     "PlanBudget",

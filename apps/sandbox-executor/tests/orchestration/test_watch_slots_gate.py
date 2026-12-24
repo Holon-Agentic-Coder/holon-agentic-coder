@@ -179,13 +179,25 @@ def test_releasing_held_cards_resets_their_resume_counts_and_queues_only_a_flow_
     tmp_path: Path, slot_table: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     records_path = tmp_path / "slot-state" / SLOT_RESUMES_FILE
-    write_resume_records(records_path, {"41": _HELD, "42": replace(_HELD, checkpoint="", fingerprint="")})
+    found = "existing flow: branch refs/heads/I-1-slot-1-c42/_; no checkpoint to resume"
+    write_resume_records(records_path, {"41": _HELD, "42": replace(_HELD, checkpoint="", fingerprint="", found=found)})
     argv = ["watch-slots", "--slot-table", str(slot_table), "--release-card", "41", "--release-card", "42"]
     assert _run_cli(argv) == 0
     assert capsys.readouterr().out.splitlines() == [
         "released card 41 (resume queued on slot slot-1)",
-        "released card 42 (no flow checkpoint; launches fresh)",
+        f"released card 42 (no checkpoint; {found}; the next pass holds it again unless no flow is found)",
     ]
     released = read_resume_records(records_path)
     assert (released["41"].state, released["41"].resumes, released["41"].checkpoint) == (RESUME_QUEUED, 0, "c.json")
     assert (released["42"].state, released["42"].resumes) == (RESUME_IDLE, 0)
+
+
+def test_releasing_a_card_from_a_damaged_records_file_exits_and_leaves_the_file_as_it_was(
+    tmp_path: Path, slot_table: Path
+) -> None:
+    records_path = tmp_path / "slot-state" / SLOT_RESUMES_FILE
+    records_path.parent.mkdir(parents=True, exist_ok=True)
+    records_path.write_bytes(b"{not json")
+    with pytest.raises(SystemExit, match=rf"^watch-slots: resume records file {records_path} cannot be read$"):
+        _run_cli(["watch-slots", "--slot-table", str(slot_table), "--release-card", "42"])
+    assert records_path.read_bytes() == b"{not json"

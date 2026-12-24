@@ -11,7 +11,7 @@ from typing import IO, Any
 
 import pytest
 from sandbox_executor.cli import build_parser
-from sandbox_executor.cli.commands._flow_amend import apply_intent_amendment
+from sandbox_executor.cli.commands._flow_amend import apply_intent_amendment, reject_stray_amend_intent
 from sandbox_executor.flow.checkpoint import load_checkpoint, save_checkpoint
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.stages.intent import IntentStage
@@ -23,6 +23,7 @@ from sandbox_executor.orchestration.flow_exit import (
     record_launching,
     recorded_launch,
 )
+from sandbox_executor.orchestration.slot_card_flows import CardFlowFinder
 from sandbox_executor.orchestration.slot_card_launcher import (
     CardFlowLauncher,
     CardLauncher,
@@ -37,6 +38,7 @@ from sandbox_executor.orchestration.slot_resume_parking import (
     RESUME_QUEUED,
     SLOT_RESUMES_FILE,
     ResumeRecord,
+    launch_copy_with_amended_intent,
     write_resume_records,
 )
 from sandbox_executor.orchestration.slot_table import SlotRow
@@ -44,6 +46,7 @@ from sandbox_executor.orchestration.static_launch_check import MAX_SLUG_LENGTH
 from sandbox_executor.orchestration.work_queue import RESUME_PICK_CLASS, WorkEntry
 from sandbox_executor.ref_names import root_intent_slug
 from tests.orchestration.slot_rigs import SLOT_A
+from tests.process_helpers import checked_git
 
 _ENTRY = WorkEntry(entry_id="42", pick_class="launch_ready")
 _SLOT = replace(SLOT_A, slot_id="slot-1", agent="agent-1", model="model-1")
@@ -472,3 +475,69 @@ def test_a_recorded_checkpoint_resumes_its_launch_copy_after_the_slot_launched_a
     ]
     resumed_state = recorded_launch(tmp_path / "flow-state", "slot-1", LAUNCHING)
     assert resumed_state is not None and resumed_state.state_path == tmp_path / "flows" / "state-slot-1-c42.json"
+
+
+def _launched_with_a_checkpoint(tmp_path: Path) -> tuple[CardFlowLauncher, Path, str]:
+    launcher = _launcher(tmp_path, _Spawn())
+    launcher.launch_card(_SLOT, _ENTRY, {})
+    confirm_launching(tmp_path / "flow-state", "slot-1")
+    launch_copy = tmp_path / "state" / "launch-intents" / "slot-1-c42.json"
+    launched_intent = json.loads(launch_copy.read_text(encoding="utf-8"))
+    flow = FlowContext(intent_data=dict(launched_intent), agent=SLOT_A.agent, model=SLOT_A.model)
+    (tmp_path / "flows").mkdir()
+    (tmp_path / "flows" / "state-slot-1-c42.json").write_text("{}", encoding="utf-8")
+    checkpoint = save_checkpoint(flow, str(tmp_path / "flows" / "checkpoint-slot-1-c42.json"))
+    return launcher, launch_copy, checkpoint
+
+
+def test_a_resume_after_the_drafted_intent_changed_amends_the_launch_copy_and_the_engine_accepts_it(
+    tmp_path: Path,
+) -> None:
+    intent = _write_intent(tmp_path)
+    launcher, launch_copy, checkpoint = _launched_with_a_checkpoint(tmp_path)
+    assert "--amend-intent" not in _resumed_argv(launcher)
+    _write_intent(tmp_path, slug="redrafted-slug", goal="Do the amended work")
+    argv = _resumed_argv(launcher)
+    assert argv[-1] == "--amend-intent"
+    amended = {**intent, "goal": "Do the amended work", "slug": "slot-1-c42", "target_branch": "main"}
+    assert json.loads(launch_copy.read_text(encoding="utf-8")) == amended
+    resume = build_parser().parse_args([*argv[1:], "--dry-run"])
+    assert (resume.intent_file, resume.checkpoint, resume.amend_intent) == (str(launch_copy), checkpoint, True)
+    reject_stray_amend_intent(resume)
+    context = load_checkpoint(checkpoint).context
+    apply_intent_amendment(resume, context, checkpoint)
+    assert context.intent_data["goal"] == "Do the amended work"
+
+
+def test_a_launch_copy_that_cannot_take_the_amended_intent_refuses_the_resume(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    launch_copy = tmp_path / "slot-1-c42.json"
+    launch_copy.write_text(json.dumps({"slug": "slot-1-c42", "goal": "old", "target_branch": "main"}), encoding="utf-8")
+    assert launch_copy_with_amended_intent(launch_copy, {"slug": "drafted", "goal": "old"}) is False
+    assert launch_copy_with_amended_intent(launch_copy, None) is False
+
+    def unwritable(self: Path, *args: object, **kwargs: object) -> int:
+        raise OSError("read-only")
+
+    monkeypatch.setattr(Path, "write_text", unwritable)
+    assert launch_copy_with_amended_intent(launch_copy, {"slug": "drafted", "goal": "new"}) == (
+        f"resume refused: launch copy {launch_copy} cannot be rewritten with the amended intent"
+    )
+
+
+def test_the_launcher_finds_the_flow_branches_of_its_card_in_the_target_worktree(tmp_path: Path) -> None:
+    _write_intent(tmp_path)
+    worktree = tmp_path / "worktree"
+    worktree.mkdir()
+    checked_git(worktree, "init", "-q")
+    checked_git(worktree, "commit", "-q", "--allow-empty", "-m", "base")
+    flow_branches = ("refs/heads/I-7-card-slug/_", "refs/remotes/origin/I-8-slot-1-c42/P-1/_")
+    for branch in (*flow_branches, "refs/heads/I-9-slot-1-c43/_"):
+        checked_git(worktree, "update-ref", branch, "HEAD")
+    launcher = _launcher(tmp_path, _Spawn())
+    assert isinstance(launcher, CardFlowFinder)
+    evidence = launcher.existing_flow(_ENTRY, [], has_record=False)
+    assert (evidence.branches, evidence.checkpoint, evidence.found) == (flow_branches, None, True)
+    fingerprint = launcher.hold_fingerprint(_ENTRY, {"body": "card body"})
+    assert fingerprint != launcher.hold_fingerprint(_ENTRY, {"body": "amended body"})

@@ -151,10 +151,25 @@ def _revision_taken_cause(numbered: dict[str, Any]) -> str:
     )
 
 
+def _same_revision(recorded: dict[str, Any], numbered: dict[str, Any]) -> bool:
+    return _parse_ledger_revision(recorded) == _parse_ledger_revision(numbered)
+
+
+def _branches_holding_amendment(context: Any, branches: Sequence[str], row: Mapping[str, Any]) -> list[str]:
+    try:
+        recorded_by_branch = {branch: _kept_intent_rows(context, branch, row) for branch in branches}
+    except _RECORD_FAILURES:
+        return []
+    return [
+        branch for branch, recorded in recorded_by_branch.items() if recorded and _is_same_amendment(recorded[-1], row)
+    ]
+
+
 def _append_failure(context: Any, branch: str, numbered: dict[str, Any]) -> str | None:
     try:
         recorded = _kept_intent_rows(context, branch, numbered)
-        if recorded and _is_same_amendment(recorded[-1], numbered):
+        # why: a branch holding an earlier attempt's row at another revision still needs the renumbered row
+        if recorded and _is_same_amendment(recorded[-1], numbered) and _same_revision(recorded[-1], numbered):
             logger.info("Branch '%s' already holds the intent amendment row; nothing appended.", branch)
             return None
         if _revision_taken_by_other_row(numbered, {branch: recorded}) is not None:
@@ -243,20 +258,20 @@ def record_amendment_row(context: Any, row: Mapping[str, Any]) -> None:
             f"Error: could not fetch the origin branches under '{intent_prefix}' before recording the intent "
             f"amendment: {fetch_error}. No amendment row was recorded, the checkpoint is unchanged and no stage ran."
         )
-    recorded_on: list[str] = []
     in_place = recorded_in_place_amendment(row)
     # why: the planner reads the intent on the plan branch, so a plan revised in place must find the amendment there
     revised_plan_branch = in_place.plan_branch if in_place is not None else None
     flow_branches = (intent_branch, revised_plan_branch, context.execution_branch)
     branches = list(dict.fromkeys(name for name in flow_branches if name))
-    # why: every branch is checked before the first push, so a refusal here leaves no branch holding the row.
+    # why: every branch is checked before the first push, so a refusal here adds the row to no branch.
     for branch in branches:
         if (unpushable := _unpushable_tip_failure(context, branch)) is not None:
-            raise _record_refusal(branch, unpushable, recorded_on)
+            raise _record_refusal(branch, unpushable, _branches_holding_amendment(context, branches, row))
     # why: the row is numbered from and appended on the origin heads, so deferred ledger commits must reach them first.
     for branch in branches:
         if (push_error := _ledger_tip_push_failure(context, branch)) is not None:
-            raise _record_refusal(branch, push_error, recorded_on)
+            raise _record_refusal(branch, push_error, _branches_holding_amendment(context, branches, row))
+    recorded_on: list[str] = []
     numbered = _numbered_amendment(row, _recorded_intent_rows(context, branches, row))
     for branch in branches:
         if (failure := _append_failure(context, branch, numbered)) is not None:

@@ -248,9 +248,36 @@ def test_reused_revision_taken_by_another_row_is_renumbered_above_every_branch(
     repos.amend(_widened_fields())
 
     rows = repos.origin_rows()
-    assert [row["status"] for row in rows[_INTENT_BRANCH]] == ["created", "amended"]
+    assert [row["status"] for row in rows[_INTENT_BRANCH]] == ["created", "amended", "amended"]
     assert [row["status"] for row in rows[_EXECUTION_BRANCH]] == ["created", "refreshed", "amended"]
+    assert rows[_EXECUTION_BRANCH][-1] == rows[_INTENT_BRANCH][-1]
     assert rows[_EXECUTION_BRANCH][-1]["ledger_revision"] == 3
+
+    repos.amend(_widened_fields())
+
+    assert repos.origin_rows() == rows
+
+
+def test_deferred_push_refusal_on_a_retry_names_the_branch_already_holding_the_row(
+    repos: AmendRepos, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    append_row = amend_record._append_ledger_row
+
+    def refused_on_the_execution_branch(context: Any, branch: str, *rest: Any) -> str | None:
+        return "remote rejected the push" if branch == _EXECUTION_BRANCH else append_row(context, branch, *rest)
+
+    with monkeypatch.context() as half_failing:
+        half_failing.setattr(amend_record, "_append_ledger_row", refused_on_the_execution_branch)
+        with pytest.raises(CliRefusal):
+            repos.amend(_widened_fields())
+    monkeypatch.setattr(amend_record, "_push_ledger_only_tip_error", lambda _context, _branch: "push timed out")
+
+    with pytest.raises(CliRefusal) as refusal:
+        repos.amend(_widened_fields())
+
+    assert "push timed out" in refusal.value.message
+    assert f"'{_INTENT_BRANCH}' already holds the amendment row" in refusal.value.message
+    assert "No amendment row was recorded" not in refusal.value.message
 
 
 def test_deferred_intent_row_on_the_execution_branch_is_pushed_before_numbering(repos: AmendRepos) -> None:

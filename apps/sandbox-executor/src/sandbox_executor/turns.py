@@ -14,6 +14,7 @@ from sandbox_executor.artefacts import ArtefactReport, ArtefactSpec, build_repro
 from sandbox_executor.budgets import BudgetBreach, Clock, Sleeper, StageTimer, TurnBudgets
 from sandbox_executor.flow_observability import record_turn_observability
 from sandbox_executor.ledger import ActionRecord, append_action_record, generate_action_id
+from sandbox_executor.runner_dispatch_tables import WRAPPED_AGENT_PROCESS_NAMES
 from sandbox_executor.turn_telemetry import (
     TokenUsage,
     ToolCallStats,
@@ -48,11 +49,6 @@ class TurnResult:
     @property
     def truncated(self) -> bool:
         return (self.stop_reason or "").lower() in _TRUNCATION_REASONS
-
-
-# why: verified in the holon/agent-codex image: the codex Node wrapper spawns the native codex binary running the model
-# why: loop, so that direct child is the agent and only the CPU of tools it reaped counts as tool progress.
-WRAPPED_AGENT_PROCESS_NAMES = frozenset({"codex"})
 
 
 def process_name(pid: int, proc_root: str = "/proc") -> str | None:

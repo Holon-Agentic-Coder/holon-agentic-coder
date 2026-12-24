@@ -31,7 +31,8 @@ def _failed_gate_row(context: FlowContext, measurement: TestMeasurement, failure
         "action": _ROW_ACTION,
         "category": "code",
         "target": str(context.plan_branch),
-        "outcome": "failure",
+        # why: a gate that passed but whose commit raised keeps the commit failure in error_context only.
+        "outcome": "success" if measurement.exit_code == 0 else "failure",
         "entry_type": "action",
         "test_exit_code": measurement.exit_code,
         **_codemod_test_fields(measurement),

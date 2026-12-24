@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -198,7 +199,11 @@ def test_a_partial_dispatch_failure_records_no_inspected_rerun(tmp_path: Path) -
 
 def test_the_rerun_start_wait_is_credited_to_the_iteration_timer(tmp_path: Path) -> None:
     credited: list[float] = []
-    ctx, ci, timer = _ctx(tmp_path), _Ci(GREEN), SimpleNamespace(credit=credited.append)
+    ctx, ci, timer = (
+        _ctx(tmp_path),
+        _Ci(GREEN),
+        SimpleNamespace(credit=credited.append, marking_running_outside_budget_wait=contextlib.nullcontext),
+    )
     probes = iter([RED, RED])
     inputs = _inputs(ci, iteration_timer=timer)
     first = inspect_ci(inputs, ctx)
@@ -505,7 +510,10 @@ def test_a_run_without_an_id_keeps_every_failure_a_defect(tmp_path: Path) -> Non
 
 def test_rerun_waits_past_stale_all_passed_and_settles_pending_rerun(tmp_path: Path) -> None:
     credited: list[float] = []
-    clock, timer = _Clock(), SimpleNamespace(credit=credited.append)
+    clock, timer = (
+        _Clock(),
+        SimpleNamespace(credit=credited.append, marking_running_outside_budget_wait=contextlib.nullcontext),
+    )
     ctx, ci = _ctx(tmp_path), _Ci(GREEN)
     lint_passed = {"name": "lint", "bucket": "pass", "state": "SUCCESS", "link": LINK}
     test_pending = {"name": "test", "bucket": "pending", "state": "IN_PROGRESS", "link": LINK}

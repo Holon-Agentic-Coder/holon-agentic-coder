@@ -11,7 +11,7 @@ from sandbox_executor.budgets import StageTimer, active_stage_timer
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.github.ci_wait import CiWaitPolicy, settle_pending_ci
 from sandbox_executor.flow.pipeline_base_ci import _exclude_base_ci_wait
-from sandbox_executor.flow.review.ci_wait_exclusion import excluded_iteration_ci_wait
+from sandbox_executor.flow.review.ci_wait_exclusion import _excluded_iteration_ci_wait
 from sandbox_executor.flow.review.iteration_attribution import _AttributedIterationTimer
 from sandbox_executor.flow.stage5_ci_budget import _EXCLUDED_TOTAL_KEY, _outside_stage_budget
 from sandbox_executor.github_rate_limit_wait import rate_limit_wait_bound, stopped_while_waiting
@@ -49,7 +49,7 @@ def _rate_limit_wait_on_another_thread(timeline: _Timeline, timer: StageTimer, s
 
 
 def _review_iteration_ci_wait(timeline: _Timeline, timer: StageTimer, context: FlowContext) -> None:
-    with excluded_iteration_ci_wait(timer, timeline):
+    with _excluded_iteration_ci_wait(timer, timeline):
         timeline.advance_to(CI_WAIT_ENDS)
 
 
@@ -159,7 +159,7 @@ def test_nested_stage_and_iteration_scopes_and_a_timer_registered_twice_are_each
         rate_limit_wait_bound(lambda: iteration_timer.remaining_capped(3600.0), credit_timer=iteration_timer),
     ):
         timeline.advance_to(CI_WAIT_STARTS)
-        with excluded_iteration_ci_wait(iteration_timer, timeline):
+        with _excluded_iteration_ci_wait(iteration_timer, timeline):
             timeline.advance_to(150.0)
             stopped_while_waiting(100.0, timeline.sleep)
             timeline.advance_to(CI_WAIT_ENDS)

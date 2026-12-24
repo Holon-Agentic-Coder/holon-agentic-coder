@@ -7,7 +7,7 @@ from sandbox_executor.budgets import StageTimer
 
 
 @contextlib.contextmanager
-def excluded_iteration_ci_wait(iteration_timer: StageTimer | None, clock: Callable[[], float]) -> Generator[float]:
+def _excluded_iteration_ci_wait(iteration_timer: StageTimer | None, clock: Callable[[], float]) -> Generator[float]:
     start = clock()
     if iteration_timer is None:
         yield start

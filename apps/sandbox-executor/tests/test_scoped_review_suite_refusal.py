@@ -7,7 +7,7 @@ from typing import Any
 import pytest
 from sandbox_executor.redaction import REDACTION_MARKER
 from sandbox_executor.review_ensemble import ReviewerStatus
-from sandbox_executor.review_turn_trace import full_suite_commands, full_suite_refusal
+from sandbox_executor.review_turn_trace import full_suite_refusal
 from sandbox_executor.turns import TurnResult
 
 from tests import seeded_secrets
@@ -83,7 +83,6 @@ def _test_run(command: str) -> dict[str, Any]:
 )
 def test_a_recorded_full_suite_command_is_named_and_refused(command: str) -> None:
     turns = _recorded({"kind": "read", "command": "", "files": ["src/app.py"]}, _test_run(command))
-    assert full_suite_commands(turns) == (command,)
     assert full_suite_refusal(turns) == f"{REFUSAL}: {command}"
 
 
@@ -107,7 +106,6 @@ def test_targeted_test_commands_and_other_calls_are_not_refused() -> None:
         {"kind": "read", "command": "", "files": ["src/app.py"]},
         {"kind": "shell", "command": "git log"},
     )
-    assert full_suite_commands(turns) == ()
     assert full_suite_refusal(turns) is None
 
 
@@ -130,7 +128,7 @@ def test_targeted_test_commands_and_other_calls_are_not_refused() -> None:
     ],
 )
 def test_a_command_that_names_a_runner_without_running_the_whole_suite_is_not_refused(command: str) -> None:
-    assert full_suite_commands(_recorded(_test_run(command))) == ()
+    assert full_suite_refusal(_recorded(_test_run(command))) is None
 
 
 @pytest.mark.parametrize(
@@ -145,12 +143,11 @@ def test_a_command_that_names_a_runner_without_running_the_whole_suite_is_not_re
     ],
 )
 def test_a_malformed_call_never_counts_as_a_full_suite_run(call: Any) -> None:
-    assert full_suite_commands(_recorded(call)) == ()
+    assert full_suite_refusal(_recorded(call)) is None
 
 
 def test_several_full_suite_runs_across_turns_are_counted_in_the_refusal() -> None:
     turns = [*_recorded(_test_run(FULL_SUITE)), *_recorded(_test_run(TARGETED_TEST), _test_run("uv run pytest"))]
-    assert full_suite_commands(turns) == (FULL_SUITE, "uv run pytest")
     assert full_suite_refusal(turns) == f"{REFUSAL}: {FULL_SUITE} (and 1 more)"
 
 
@@ -185,9 +182,8 @@ def test_scoped_reviewer_whose_wrapped_suite_run_is_classified_shell_is_refused(
 
 
 def test_a_shell_call_that_runs_the_full_suite_is_refused() -> None:
-    assert full_suite_commands(_recorded({"kind": "shell", "command": "bash -c 'uv run task test'"})) == (
-        "bash -c 'uv run task test'",
-    )
+    command = "bash -c 'uv run task test'"
+    assert full_suite_refusal(_recorded({"kind": "shell", "command": command})) == f"{REFUSAL}: {command}"
 
 
 def test_scoped_reviewer_whose_trace_ran_only_targeted_tests_completes(tmp_path: Path) -> None:

@@ -68,27 +68,20 @@ def log_scoped_turns(scratch: str, turns: Sequence[TurnResult]) -> None:
             _emit(scratch, f"turn {number} {line}")
 
 
-def full_suite_commands(turns: Sequence[TurnResult]) -> tuple[str, ...]:
-    return tuple(
-        _safe_text(command)
-        for turn in turns
-        for call in turn.tool_calls
-        if (command := _recorded_command(call)) is not None and command_refusal(command) is not None
-    )
-
-
 def full_suite_refusal(turns: Sequence[TurnResult]) -> str | None:
-    refused = [
-        (command, reason)
-        for turn in turns
-        for call in turn.tool_calls
-        if (command := _recorded_command(call)) is not None and (reason := command_refusal(command)) is not None
-    ]
+    refused = list(_refused_commands(turns))
     if not refused:
         return None
     (command, reason), others = refused[0], len(refused) - 1
     more = f" (and {others} more)" if others else ""
     return f"scoped review {reason}: {_safe_text(command)}{more}"
+
+
+def _refused_commands(turns: Sequence[TurnResult]) -> Iterator[tuple[str, str]]:
+    for turn in turns:
+        for call in turn.tool_calls:
+            if (command := _recorded_command(call)) is not None and (reason := command_refusal(command)) is not None:
+                yield command, reason
 
 
 def _recorded_command(call: Any) -> str | None:

@@ -50,6 +50,9 @@ def _test_run(command: str) -> dict[str, Any]:
         "uv run pytest -k'not stress'",
         "uv run pytest --lf",
         "uv run pytest --last-failed",
+        "npx jest",
+        "npx vitest run",
+        "env -u X uv run pytest",
     ],
 )
 def test_a_recorded_full_suite_command_is_named_and_refused(command: str) -> None:
@@ -128,6 +131,22 @@ def test_scoped_reviewer_whose_trace_ran_the_full_suite_is_refused(tmp_path: Pat
     result = _review(tmp_path, ScriptedTurns([turn]))
     assert result.status is ReviewerStatus.FAILED
     assert result.reason == f"{REFUSAL}: {FULL_SUITE}"
+
+
+@pytest.mark.parametrize(
+    "command", ["uv run --frozen task test", "uv run --with x task test", "bash -c 'uv run task test'"]
+)
+def test_scoped_reviewer_whose_wrapped_suite_run_is_classified_shell_is_refused(tmp_path: Path, command: str) -> None:
+    turn = _hosted_turn(tmp_path, _tool_run(1, 40, "Bash", {"command": command}))
+    result = _review(tmp_path, ScriptedTurns([turn]))
+    assert result.status is ReviewerStatus.FAILED
+    assert result.reason == f"{REFUSAL}: {command}"
+
+
+def test_a_shell_call_that_runs_the_full_suite_is_refused() -> None:
+    assert full_suite_commands(_recorded({"kind": "shell", "command": "bash -c 'uv run task test'"})) == (
+        "bash -c 'uv run task test'",
+    )
 
 
 def test_scoped_reviewer_whose_trace_ran_only_targeted_tests_completes(tmp_path: Path) -> None:

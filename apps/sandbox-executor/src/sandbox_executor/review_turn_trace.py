@@ -44,6 +44,9 @@ _UV_VALUE_FLAGS = frozenset(
 )
 _ASSIGNMENT_RE = re.compile(r"^[A-Za-z_]\w*=")
 _SHELLS = frozenset({"sh", "bash", "zsh"})
+_COMMAND_KINDS = frozenset({"test_run", "shell"})
+_ENV_VALUE_FLAGS = frozenset({"-u", "--unset", "-C", "--chdir", "-S", "--split-string"})
+_NPX_VALUE_FLAGS = frozenset({"-p", "--package", "-c", "--call"})
 
 
 def with_event_stream(argv: list[str]) -> list[str]:
@@ -108,7 +111,8 @@ def full_suite_refusal(turns: Sequence[TurnResult]) -> str | None:
 
 
 def _full_suite_command(call: Any) -> str | None:
-    if not isinstance(call, Mapping) or call.get("kind") != "test_run":
+    # why: the tool-kind regex labels a wrapped or flagged suite run (uv run --frozen task test) shell, not test_run.
+    if not isinstance(call, Mapping) or call.get("kind") not in _COMMAND_KINDS:
         return None
     command = call.get("command")
     if not isinstance(command, str) or not command.strip():
@@ -161,8 +165,12 @@ def _program_tokens(tokens: list[str]) -> list[str]:
 
 def _wrapper_length(tokens: list[str]) -> int:
     head = Path(tokens[0]).name
-    if _ASSIGNMENT_RE.match(tokens[0]) or head == "env":
+    if _ASSIGNMENT_RE.match(tokens[0]):
         return 1
+    if head == "env":
+        return _options_end(tokens, 1, _ENV_VALUE_FLAGS)
+    if head == "npx":
+        return _options_end(tokens, 1, _NPX_VALUE_FLAGS)
     if head == "timeout":
         # why: the duration follows timeout's own options, so it is one past their end.
         return min(_options_end(tokens, 1, _TIMEOUT_VALUE_FLAGS) + 1, len(tokens))

@@ -20,6 +20,7 @@ from sandbox_executor.entrypoint.suite_budget import (
     peak_memory_over_budget,
     suite_budget_fields,
 )
+from sandbox_executor.entrypoint.targeted_test_mode import TEST_MODE_TARGETED
 from sandbox_executor.entrypoint.test_failure_classify import (
     BaseSnapshot,
     ShortSummaryRunner,
@@ -45,6 +46,7 @@ from sandbox_executor.entrypoint.test_measurement import (
     run_in_process_group,
     run_test_task,
 )
+from sandbox_executor.entrypoint.test_run_entries import mode_and_seconds, printed_test_runs, run_entry
 from sandbox_executor.env_resolve import env_value
 from sandbox_executor.model_tiers import start_tier, tier_ladder
 
@@ -159,6 +161,7 @@ def run_impacted_precheck(
     touched_paths: Sequence[str],
     session: Callable[[list[str], str, float], subprocess.CompletedProcess[str]] = run_in_process_group,
     timeout: float | None = None,
+    precheck_runs: list[dict[str, Any]] | None = None,
 ) -> TestMeasurement | None:
     # why: the leaf import stays function-level so importing this module never pulls in the executor package
     from sandbox_executor.entrypoint.executor_impacted_tests import resolve_impacted_tests
@@ -175,21 +178,23 @@ def run_impacted_precheck(
             f"Warning: the impacted-test pre-check could not run: {type(exc).__name__}: {exc}; running the full suite.",
             file=sys.stderr,
         )
+        # why: an attempt that timed out or could not start still cost its seconds, so the summary row lists it.
+        if precheck_runs is not None:
+            precheck_runs.append(run_entry("impacted_precheck", TEST_MODE_TARGETED, timed.seconds))
         return None
-    return replace(measure_from_result(result), seconds=timed.seconds)
+    measurement = replace(measure_from_result(result), mode=TEST_MODE_TARGETED, seconds=timed.seconds)
+    print(f"Impacted-test pre-check: {mode_and_seconds(measurement)}; exit code {measurement.exit_code}")
+    return measurement
 
 
 def _report_measurement(measurement: TestMeasurement, started: float) -> None:
-    measured_in = f"{time.monotonic() - started:.1f} s"
+    run = f"{mode_and_seconds(measurement)}; exit code {measurement.exit_code}; {time.monotonic() - started:.1f} s"
     if measurement.rate is None:
-        print(
-            f"Test measurement: not measured ({measurement.run_error}); "
-            f"exit code {measurement.exit_code}; {measured_in}"
-        )
+        print(f"Test measurement: not measured ({measurement.run_error}); {run}")
     else:
         print(
             f"Test measurement: rate {measurement.rate:.3f} ({measurement.passed} passed, {measurement.failed} failed, "
-            f"{measurement.errored} errored); exit code {measurement.exit_code}; {measured_in}"
+            f"{measurement.errored} errored); {run}"
         )
 
 
@@ -283,5 +288,5 @@ def measure_executor_tests(
     if stray:
         logged_paths = "; ".join(stray[:_MAX_LOGGED_STRAY_PATHS])
         print(f"Warning: the test run changed {len(stray)} path(s) in the worktree: {logged_paths}")
-    extra = loop_fields(outcome, marked) if outcome is not None else {}
+    extra = {**loop_fields(outcome, marked), **printed_test_runs(outcome.test_runs)} if outcome is not None else {}
     return {**measurement_fields(measurement), **extra, **budget}

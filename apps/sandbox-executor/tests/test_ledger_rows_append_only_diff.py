@@ -334,6 +334,7 @@ INTENTS = f"{LEDGER}/intents.jsonl"
 FIRST_MOVED = _intent_row("2026-12-17T10:00:00Z")
 SECOND_MOVED = _intent_row("2026-12-17T11:00:00Z")
 DUPLICATE = "duplicate intent row differing only in created_at"
+OTHER_INTENT_FRAGMENT = f"{LEDGER}/pending/intents/I-1795000010-moved.jsonl"
 
 
 @pytest.fixture
@@ -401,6 +402,10 @@ def test_verbatim_move_of_a_base_intent_fragment_passes(
             {INTENT_FRAGMENT: None, INTENTS: BASE_FILES[INTENTS] + (FIRST_MOVED + SECOND_MOVED) * 2},
             [f"{INTENTS}:5: out of created_at order", f"{INTENTS}:5: {DUPLICATE}", f"{INTENTS}:6: {DUPLICATE}"],
         ),
+        (
+            {INTENT_FRAGMENT: None, OTHER_INTENT_FRAGMENT: FIRST_MOVED + SECOND_MOVED},
+            [f"{INTENT_FRAGMENT}: fragment removed", f"{OTHER_INTENT_FRAGMENT}:2: {DUPLICATE}"],
+        ),
     ],
     ids=[
         "new-duplicate-after-move",
@@ -410,6 +415,7 @@ def test_verbatim_move_of_a_base_intent_fragment_passes(
         "fragment-removed-without-rows",
         "only-one-row-moved",
         "rows-moved-twice",
+        "moved-into-another-intent-fragment",
     ],
 )
 def test_a_move_beyond_the_removed_base_intent_fragment_fails(

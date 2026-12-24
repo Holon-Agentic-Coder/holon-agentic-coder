@@ -5,7 +5,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from sandbox_executor.ledger.merged import read_merged_rows
+from sandbox_executor.ledger.merged import read_merged_rows, revised_plan_instant
 from sandbox_executor.ledger.query_filters import FILTER_PREDICATES, FilterPredicate, match_entry_type, parse_labels
 from sandbox_executor.plan_paths import bare_branch, plan_branch_of
 
@@ -127,12 +127,13 @@ def validate_ledger_unique_ids(
 ) -> None:
     if id_key not in _REPEAT_CHECKED_ID_KEYS:
         return
-    seen: dict[tuple[str, str, int], dict[str, Any]] = {}
+    seen: dict[tuple[str, str, int, str | None], dict[str, Any]] = {}
     for record in records:
         id_val, parent_ref = record.get(id_key), _extract_parent_ref(record, parent_key)
         if not isinstance(id_val, str) or not id_val.strip() or not parent_ref:
             continue
-        key = (parent_ref, id_val, _ledger_revision(record))
+        instant = revised_plan_instant(record) if id_key == "plan_id" else None
+        key = (parent_ref, id_val, _ledger_revision(record), instant)
         if key in seen:
             raise ValueError(
                 f"Duplicate {id_key} '{id_val}' recorded twice for the same intent at ledger revision {key[2]}: "

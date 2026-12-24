@@ -6,6 +6,8 @@ from dataclasses import dataclass
 from typing import Any, Literal
 
 from sandbox_executor.intent_payload_rules import scope_path
+from sandbox_executor.ledger.merged import plan_row_rank, plans_row_revision
+from sandbox_executor.plan_metric_fields import with_plan_metrics
 from sandbox_executor.resolver_evidence import OPEN
 from sandbox_executor.review_report_dispositions import (
     OUT_OF_TOUCH_SET_MARKER,
@@ -179,16 +181,15 @@ def decide(
     return WidenDecision("widen", uncovered, "the named paths are proven needed by the change evidence")
 
 
-def _ledger_revision(row: Mapping[str, Any]) -> int:
-    try:
-        return int(row.get("ledger_revision") or 1)
-    except (TypeError, ValueError):
-        return 1
-
-
-def _latest_plan_row(plan_rows: Sequence[Mapping[str, Any]]) -> Mapping[str, Any] | None:
-    ranked = sorted(enumerate(plan_rows), key=lambda indexed: (_ledger_revision(indexed[1]), indexed[0]))
-    return ranked[-1][1] if ranked else None
+def _latest_plan_row(
+    plan_rows: Sequence[Mapping[str, Any]], *, skip_review_widening: bool = False
+) -> Mapping[str, Any] | None:
+    candidates = [
+        (index, row)
+        for index, row in enumerate(plan_rows)
+        if not (skip_review_widening and row.get("correction_recorded_by") == CORRECTION_RECORDED_BY)
+    ]
+    return max(candidates, key=plan_row_rank)[1] if candidates else None
 
 
 def widened_plan_row(
@@ -198,9 +199,10 @@ def widened_plan_row(
     request: OutOfTouchSetRequest,
     created_at: str,
 ) -> dict[str, Any] | None:
-    latest = _latest_plan_row(plan_rows)
-    if latest is None:
+    current = _latest_plan_row(plan_rows)
+    if current is None:
         return None
+    latest = with_plan_metrics(dict(current), _latest_plan_row(plan_rows, skip_review_widening=True))
     base = effective or TouchSet.from_row(latest.get("touch_set")) or TouchSet()
     reasons = dict(request.reasons)
     prior_expansions = latest.get("scope_expansion")
@@ -211,7 +213,7 @@ def widened_plan_row(
     ]
     return {
         **latest,
-        "ledger_revision": max(_ledger_revision(row) for row in plan_rows) + 1,
+        "ledger_revision": max(plans_row_revision(row) for row in plan_rows) + 1,
         "replan_for": latest.get("replan_for") or latest.get("plan_id"),
         "touch_set": [*base.to_row(), *({"path": path} for path in decision.paths_to_add)],
         "scope_expansion": [*(prior_expansions if isinstance(prior_expansions, list) else ()), *widened],

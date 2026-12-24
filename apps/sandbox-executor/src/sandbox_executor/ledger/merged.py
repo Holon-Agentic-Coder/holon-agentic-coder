@@ -2,16 +2,18 @@ from __future__ import annotations
 
 import functools
 import json
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
+from datetime import UTC, datetime
 from typing import Any
 
 from sandbox_executor.git import run_git
 from sandbox_executor.ledger.fragments import LEDGER_DIR_REL, iter_fragment_files, ledger_name_of, pending_rel_dir
-from sandbox_executor.ledger.order import merge_by_instant
+from sandbox_executor.ledger.order import merge_by_instant, parse_created_at, to_utc_z
 
 Row = dict[str, Any]
 BadLineHandler = Callable[[int, Exception], None]
 GitRunner = Callable[..., Any]
+_EARLIEST = datetime.min.replace(tzinfo=UTC)
 
 _IDENTITY_KEYS: dict[str, tuple[str, ...]] = {
     "plans.jsonl": ("intent_branch", "plan_id", "ledger_revision"),
@@ -43,6 +45,27 @@ def parse_jsonl_rows(text: str, on_bad_line: BadLineHandler | None = None) -> li
     return rows
 
 
+def plans_row_revision(row: Mapping[str, Any]) -> int:
+    try:
+        return int(row.get("ledger_revision") or 1)
+    except (TypeError, ValueError):
+        return 1
+
+
+def plan_row_rank(indexed: tuple[int, Mapping[str, Any]]) -> tuple[int, datetime, int]:
+    index, row = indexed
+    return plans_row_revision(row), parse_created_at(row.get("created_at")) or _EARLIEST, index
+
+
+def revised_plan_instant(row: Row) -> str | None:
+    return to_utc_z(row.get("created_at")) if plans_row_revision(row) >= 2 else None
+
+
+def _plans_identity_extras(row: Row) -> dict[str, str]:
+    instant = revised_plan_instant(row)
+    return {} if instant is None else {"created_at": instant}
+
+
 def row_identity(ledger_name: str, row: Row) -> str:
     if ledger_name == "executions.jsonl" and row.get("action_id"):
         return json.dumps(["action", row["action_id"]], default=str)
@@ -50,6 +73,8 @@ def row_identity(ledger_name: str, row: Row) -> str:
         keyed = {key: row.get(key) for key in _IDENTITY_KEYS[ledger_name]}
         if ledger_name == "intents.jsonl":
             keyed["branch"] = row.get("branch") or row.get("intent_id")
+        if ledger_name == "plans.jsonl":
+            keyed.update(_plans_identity_extras(row))
         return json.dumps(["keyed", keyed], sort_keys=True, default=str)
     return json.dumps(["row", row], sort_keys=True, default=str)
 

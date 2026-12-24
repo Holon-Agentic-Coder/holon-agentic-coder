@@ -178,6 +178,20 @@ def test_the_correction_row_is_numbered_above_a_revision_only_on_the_plan_branch
     assert correction["ledger_revision"] == 3 and correction["correction_recorded_by"] == CORRECTION_RECORDED_BY
 
 
+def test_the_correction_row_carries_the_metrics_of_an_amendment_only_on_the_plan_branch(
+    work: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _seed_plan_rows(work, [{**PLAN_ROW, "ev": 10.9425, "created_at": "2026-12-24T00:00:00Z"}])
+    amended = {**PLAN_ROW, "ledger_revision": 2, "ev": 10.59, "created_at": "2026-12-24T03:20:00Z"}
+    _publish_plan_branch_row(work, amended)
+
+    _run_loop(work, monkeypatch, [NEEDS_TEST_FILE, None], {"scope": IN_SCOPE}, max_iterations=1)
+
+    correction = plan_rows_on_origin(work)[-1]
+    assert (correction["ledger_revision"], correction["ev"]) == (3, 10.59)
+    assert correction["touch_set"] == [{"path": "src/app.py"}, {"path": "tests/test_app.py"}]
+
+
 def test_a_request_outside_the_intent_scope_widens_and_re_dispatches_in_the_same_iteration(
     work: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

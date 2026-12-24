@@ -6,8 +6,11 @@ import re
 from typing import Any, NamedTuple
 
 from sandbox_executor.calibration_ev import is_matching_record, parse_summary_records
-from sandbox_executor.calibration_outcome import latest_summary_row, summary_row_order_key
+from sandbox_executor.calibration_outcome import latest_summary_row
 from sandbox_executor.ledger import read_merged_text
+from sandbox_executor.ledger.merged import plan_row_rank, plans_row_revision
+from sandbox_executor.out_of_touch_set_evidence import CORRECTION_RECORDED_BY
+from sandbox_executor.plan_metric_fields import with_plan_metrics
 from sandbox_executor.plan_paths import is_row_of_plan, plan_file_candidates, recorded_plan_file, split_plan_branch
 
 logger = logging.getLogger(__name__)
@@ -39,21 +42,25 @@ class PredictedMismatch(NamedTuple):
     other: float
 
 
-def plans_row_revision(row: dict[str, Any]) -> int:
-    try:
-        return int(row.get("ledger_revision") or 1)
-    except (TypeError, ValueError):
-        return 1
+def _rows_of_plan(rows: list[dict[str, Any]], plan_branch: str) -> list[tuple[int, dict[str, Any]]]:
+    return [(index, row) for index, row in enumerate(rows) if is_row_of_plan(row, plan_branch)]
+
+
+def select_metrics_row(rows: list[dict[str, Any]], plan_branch: str) -> dict[str, Any] | None:
+    authored = [
+        item
+        for item in _rows_of_plan(rows, plan_branch)
+        if item[1].get("correction_recorded_by") != CORRECTION_RECORDED_BY
+    ]
+    return max(authored, key=plan_row_rank)[1] if authored else None
 
 
 def select_plans_row(rows: list[dict[str, Any]], plan_branch: str) -> dict[str, Any] | None:
-    matching = [(index, row) for index, row in enumerate(rows) if is_row_of_plan(row, plan_branch)]
+    matching = _rows_of_plan(rows, plan_branch)
     if not matching:
         return None
-    _, selected = max(
-        matching, key=lambda item: (plans_row_revision(item[1]), summary_row_order_key(item[1])[0], item[0])
-    )
-    return selected
+    _, current = max(matching, key=plan_row_rank)
+    return with_plan_metrics(current, select_metrics_row(rows, plan_branch))
 
 
 def metrics_from_row(source: dict[str, Any], strip_suffix: str = "") -> dict[str, float]:

@@ -198,12 +198,8 @@ def _patch_monotonic(monkeypatch: pytest.MonkeyPatch, module: Any, readings: lis
     return fake
 
 
-def _worktree_context(tmp_path: Path) -> FlowContext:
-    return FlowContext(target_worktree=str(tmp_path), token_reduce=False, agent="runner-agent")
-
-
 def test_two_ci_waits_write_one_row_each_with_that_wait_seconds(tmp_path: Path):
-    context = _worktree_context(tmp_path)
+    context = FlowContext(target_worktree=str(tmp_path), token_reduce=False)
 
     _record_ci_wait_timing(context, SimpleNamespace(waited_seconds=12.0, exhausted=False, pending_checks=()))
     _record_ci_wait_timing(context, SimpleNamespace(waited_seconds=30.0, exhausted=False, pending_checks=()))
@@ -215,7 +211,7 @@ def test_two_ci_waits_write_one_row_each_with_that_wait_seconds(tmp_path: Path):
 
 
 def test_an_unclassified_step_writes_no_overhead_row(tmp_path: Path):
-    record_step_timing(_worktree_context(tmp_path), "repair-turn-2", 1.5)
+    record_step_timing(FlowContext(target_worktree=str(tmp_path), token_reduce=False), "repair-turn-2", 1.5)
 
     assert not (tmp_path / DEFAULT_OVERHEAD_LOG_RELPATH).exists()
 
@@ -232,7 +228,13 @@ def test_a_missing_worktree_writes_nothing_and_raises_nothing(tmp_path: Path):
 
 
 def test_record_overhead_timing_writes_the_row_fields(tmp_path: Path):
-    record_overhead_timing(_worktree_context(tmp_path), "execute", "git_sync_push", 2.5, detail="push branch")
+    record_overhead_timing(
+        FlowContext(target_worktree=str(tmp_path), token_reduce=False),
+        "execute",
+        "git_sync_push",
+        2.5,
+        detail="push branch",
+    )
 
     [row] = _overhead_rows(tmp_path)
     assert (row["stage"], row["bucket"], row["duration_seconds"], row["detail"]) == (
@@ -248,7 +250,7 @@ def test_record_overhead_timing_writes_the_row_fields(tmp_path: Path):
 
 def _quota_engine(tmp_path: Path) -> SimpleNamespace:
     return SimpleNamespace(
-        context=_worktree_context(tmp_path),
+        context=FlowContext(target_worktree=str(tmp_path), token_reduce=False),
         _record_stage=lambda _stage, _result: None,
         _resume_partial_pending=False,
     )
@@ -336,17 +338,10 @@ def test_a_target_merge_writes_its_logged_seconds_after_two_clock_reads(
     assert all(part in row["detail"] for part in ("I-1-x/_", "main", "merged"))
 
 
-class _DecisionSequence:
-    def __init__(self, *admitted: bool) -> None:
-        self.decisions = [SimpleNamespace(admitted=flag) for flag in admitted]
-
-    def __call__(self, *_args: Any, **_kwargs: Any) -> SimpleNamespace:
-        return self.decisions.pop(0)
-
-
 def _stub_admission(monkeypatch: pytest.MonkeyPatch, *admitted: bool) -> None:
     module = _flow_launch_admission
-    monkeypatch.setattr(module, "decide_admission", _DecisionSequence(*admitted))
+    decisions = iter([SimpleNamespace(admitted=flag) for flag in admitted])
+    monkeypatch.setattr(module, "decide_admission", lambda *_args, **_kwargs: next(decisions))
     monkeypatch.setattr(module, "_launch_draft_and_touch_set", lambda _file, _root: (SimpleNamespace(), None))
     monkeypatch.setattr(module, "_launch_admission_context", lambda _args, _root, _draft: None)
     monkeypatch.setattr(module, "format_refusal", lambda _decision: "refused by I-9-holder")

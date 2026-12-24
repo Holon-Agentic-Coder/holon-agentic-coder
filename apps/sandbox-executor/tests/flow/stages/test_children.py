@@ -342,6 +342,12 @@ class TestChildLoopWithStubbedPipelines:
         ),
     }
 
+    @pytest.fixture(autouse=True)
+    def _empty_cwd_repository(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        # why: the stage lists the child branches of the cwd repository, so an empty one stands in for the checkout
+        subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+        monkeypatch.chdir(tmp_path)
+
     @classmethod
     def _run_children(
         cls,

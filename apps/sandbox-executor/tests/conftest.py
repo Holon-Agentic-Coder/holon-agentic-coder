@@ -27,6 +27,8 @@ from tests.hermetic_fixtures import (
     knowledge_index_snapshot,
 )
 from tests.holon_dir_guard import fail_on_holon_dir_changes, guarded_roots, snapshot_roots
+from tests.real_branches_guard import guarded_popen as real_branches_popen
+from tests.real_branches_guard import repository_identity
 from tests.review_fakes import FakeEnsemble, install_fake_reviewers
 from tests.worktree_fixtures import init_feature_worktree
 
@@ -337,6 +339,30 @@ def network_guard_fixture(monkeypatch: pytest.MonkeyPatch, gh_write_guard: list[
     yield blocked
     if blocked:
         pytest.fail("Network access ran in this test: " + "; ".join(blocked), pytrace=False)
+
+
+@pytest.fixture(scope="session")
+def real_branches_identity() -> frozenset[str]:
+    identity = repository_identity(REPO_ROOT)
+    if not identity:
+        pytest.fail(f"The ref listing guard cannot identify the repository holding {REPO_ROOT}.", pytrace=False)
+    return identity
+
+
+@pytest.fixture(autouse=True)
+def real_branches_guard(
+    monkeypatch: pytest.MonkeyPatch, network_guard_fixture: list[str], real_branches_identity: frozenset[str]
+) -> Iterator[list[str]]:
+    blocked: list[str] = []
+    monkeypatch.setattr(subprocess, "Popen", real_branches_popen(blocked, real_branches_identity))
+    yield blocked
+    if blocked:
+        pytest.fail(
+            "A test listed the refs of the real repository: "
+            + "; ".join(blocked)
+            + " -- pass --target-worktree or cwd naming a temporary repository.",
+            pytrace=False,
+        )
 
 
 _FEATURE_WORKTREE_CWD_TESTS = frozenset(

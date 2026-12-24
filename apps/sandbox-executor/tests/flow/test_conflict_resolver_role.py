@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from collections.abc import Callable
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from sandbox_executor.exit_errors import MissingAntigravitySessionError
@@ -10,8 +11,10 @@ from sandbox_executor.flow import conflict_resolver_role, host_remote
 from sandbox_executor.flow.conflict_resolver_attempt import ARTEFACT_DIR
 from sandbox_executor.flow.conflict_resolver_role import _ConflictCodeResolver
 from sandbox_executor.flow.context import FlowContext
+from sandbox_executor.flow.review.test_run_record import _recording_test_runs
+from sandbox_executor.flow.target_probe import TargetProbe
 from sandbox_executor.flow.target_sync import sync_with_target
-from sandbox_executor.flow.target_sync_result import SyncBoundary, SyncRequest
+from sandbox_executor.flow.target_sync_result import CodeResolution, CodeResolver, SyncBoundary, SyncRequest
 from sandbox_executor.git import run_git
 from sandbox_executor.ledger import read_merged_rows
 from sandbox_executor.module_budget_guard import MODULE_BUDGET_CONFIG
@@ -33,8 +36,9 @@ def _resolve(work: Path, *more_edits: tuple[str, str]) -> None:
 
 
 class FakeDispatcher:
-    def __init__(self, script: list[tuple[Edit | None, str]]) -> None:
+    def __init__(self, script: list[tuple[Edit | None, str]], test_run: dict | None = None) -> None:
         self.script = list(script)
+        self.test_run = test_run or {}
         self.calls: list[dict] = []
 
     def __call__(self, role, runner, model, positional_args, **kwargs) -> int:
@@ -47,7 +51,7 @@ class FakeDispatcher:
         if edit is not None:
             edit(work)
         failing = ["tests/test_app.py::test_x"] if verdict == "tests_failed" else []
-        result = {"verdict": verdict, "reason": f"{verdict} reason", "failing_tests": failing}
+        result = {"verdict": verdict, "reason": f"{verdict} reason", "failing_tests": failing, **self.test_run}
         Path(kwargs["result_file"]).write_text(json.dumps(result), encoding="utf-8")
         return 0
 
@@ -86,8 +90,10 @@ def pushes(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     return calls
 
 
-def _sync(work: Path, dispatcher: FakeDispatcher, agent: str = "claude-agent", intent: dict | None = None):
-    context = FlowContext(
+def _context(
+    work: Path, dispatcher: FakeDispatcher, agent: str = "claude-agent", intent: dict | None = None
+) -> FlowContext:
+    return FlowContext(
         target_worktree=str(work),
         agent=agent,
         model="claude-opus-5-5" if agent == "claude-agent" else "codex",
@@ -96,6 +102,15 @@ def _sync(work: Path, dispatcher: FakeDispatcher, agent: str = "claude-agent", i
         dispatcher=dispatcher,
         token_reduce=False,
     )
+
+
+def _sync(
+    work: Path,
+    dispatcher: FakeDispatcher,
+    agent: str = "claude-agent",
+    intent: dict | None = None,
+    code_resolver: CodeResolver | None = None,
+):
     request = SyncRequest(
         str(work),
         FLOW_BRANCH,
@@ -104,7 +119,7 @@ def _sync(work: Path, dispatcher: FakeDispatcher, agent: str = "claude-agent", i
         SyncBoundary.STAGE_START,
         str(work / LEDGER),
         "E-3-z",
-        code_resolver=_ConflictCodeResolver(context),
+        code_resolver=code_resolver or _ConflictCodeResolver(_context(work, dispatcher, agent, intent)),
     )
     return sync_with_target(request)
 
@@ -282,3 +297,95 @@ def test_resolver_test_edits_propagate_to_sync_result(tmp_path, pushes):
     assert result.code_paths == (APP,)
     assert result.resolver_test_edits == ("tests/test_app.py",)
     assert "src/target_only.py" in result.changed_paths
+
+
+class _RecordingResolver:
+    def __init__(self, context: FlowContext) -> None:
+        self.context = context
+        self.resolutions: list[CodeResolution] = []
+
+    def __call__(self, worktree: str, code_paths: list[str], probe: TargetProbe) -> CodeResolution:
+        self.resolutions.append(_ConflictCodeResolver(self.context)(worktree, code_paths, probe))
+        return self.resolutions[-1]
+
+    def test_run_lines(self) -> list[str]:
+        return [line.split("] ", 1)[1] for line in self.context.logs if "[Test Run]" in line]
+
+
+@pytest.mark.parametrize(
+    ("test_run", "measured", "lines"),
+    [
+        (
+            {"test_mode": "targeted", "test_seconds": 3.4567},
+            ("targeted", 3.457),
+            ["[Test Run] source conflict_verification, test_mode=targeted, test_seconds=3.457."],
+        ),
+        ({}, ("", None), []),
+        ({"test_mode": "", "test_seconds": None}, ("", None), []),
+    ],
+)
+def test_a_reported_verification_run_reaches_the_resolution_the_sync_row_and_one_flow_log_line(
+    work_with, pushes, test_run, measured, lines
+):
+    work = work_with()
+    dispatcher = FakeDispatcher([(_resolve, "resolved")], test_run)
+    resolver = _RecordingResolver(_context(work, dispatcher))
+
+    result = _sync(work, dispatcher, code_resolver=resolver)
+
+    assert result.status == "merged"
+    assert [(found.test_mode, found.test_seconds) for found in resolver.resolutions] == [measured]
+    assert (result.test_mode, result.test_seconds) == measured
+    row_run = {key: value for key, value in _rows(work)[-1].items() if key in ("test_mode", "test_seconds")}
+    assert row_run == ({"test_mode": measured[0], "test_seconds": measured[1]} if lines else {})
+    assert resolver.test_run_lines() == lines
+
+
+@pytest.mark.parametrize(("last_verdict", "outcome"), [("resolved", "success"), ("tests_failed", "blocked")])
+def test_every_attempt_that_ran_tests_logs_its_own_run_and_the_sync_row_lists_the_earlier_ones_apart(
+    work_with, pushes, last_verdict, outcome
+):
+    work = work_with()
+    script = [(_resolve, "tests_failed"), (_resolve, "tests_failed"), (_resolve, last_verdict)]
+    dispatcher = FakeDispatcher(script, {"test_mode": "full", "test_seconds": 12})
+    resolver = _RecordingResolver(_context(work, dispatcher))
+
+    _sync(work, dispatcher, code_resolver=resolver)
+
+    assert dispatcher.tiers() == [HAIKU, SONNET, OPUS]
+    assert (
+        resolver.test_run_lines()
+        == ["[Test Run] source conflict_verification, test_mode=full, test_seconds=12.000."] * 3
+    )
+    earlier = {"source": "conflict_verification", "test_mode": "full", "test_seconds": 12.0}
+    assert [(found.test_mode, found.test_seconds) for found in resolver.resolutions] == [("full", 12.0)]
+    assert resolver.resolutions[0].test_runs == (earlier, earlier)
+    row = _rows(work)[-1]
+    assert (row["outcome"], row["attempts"], row["test_mode"], row["test_seconds"]) == (outcome, 3, "full", 12.0)
+    assert row["test_runs"] == [earlier, earlier]
+
+
+def test_a_verification_run_inside_a_review_iteration_is_counted_in_its_own_row_and_not_in_the_sync_row(
+    work_with, pushes, tmp_path
+):
+    work = work_with()
+    dispatcher = FakeDispatcher([(_resolve, "resolved")], {"test_mode": "full", "test_seconds": 30.25})
+    context = _context(work, dispatcher)
+    review_ledger = tmp_path / "review-executions.jsonl"
+    rt = SimpleNamespace(
+        context=context, exec_file=str(review_ledger), review_target="feature", effective_dry_run=False
+    )
+
+    with _recording_test_runs(rt, 4):
+        result = _sync(work, dispatcher, code_resolver=_ConflictCodeResolver(context))
+        assert result.status == "merged" and not review_ledger.exists()
+
+    assert (result.test_mode, result.test_seconds) == ("", None)
+    assert not {"test_mode", "test_seconds"} & set(_rows(work)[-1])
+    rows = read_merged_rows(str(review_ledger))
+    assert [
+        (row["test_run_source"], row["test_mode"], row["test_seconds"], row["review_iteration"]) for row in rows
+    ] == [("conflict_verification", "full", 30.25, 4)]
+    assert [line.split("] ", 1)[1] for line in context.logs if "Test run:" in line] == [
+        "[Review Loop] Test run: iteration 4, source conflict_verification, test_mode=full, test_seconds=30.250."
+    ]

@@ -11,6 +11,7 @@ from typing import TypedDict, Unpack, cast
 import sandbox_executor.launcher.container_env as container_env
 import sandbox_executor.launcher.cpu_limit as cpu_limit
 import sandbox_executor.launcher.env_files as env_files
+import sandbox_executor.launcher.image_presence as image_presence
 import sandbox_executor.launcher.memory_sizing as memory_sizing
 import sandbox_executor.launcher.messages as messages
 import sandbox_executor.launcher.mounts as mount_args
@@ -120,7 +121,8 @@ class ContainerLaunch:
             self.argv()
             self.env_file()
             messages.print_encodable(f"Executing: {redact_command(self.docker_cmd)}")
-            return run_tracking.run_tracked(self.docker_cmd, env=self._child_env())
+            exit_code = run_tracking.run_tracked(self.docker_cmd, env=self._child_env())
+            return image_presence.refused_launch_exit_code(exit_code, self.image_name)
         except _LaunchAborted as aborted:
             return aborted.exit_code
         finally:
@@ -157,6 +159,7 @@ class ContainerLaunch:
         self.docker_cmd = [
             "docker",
             "run",
+            image_presence.NEVER_PULL_OPTION,
             "--rm",
             *tty_flag,
             *run_tracking.container_identity_args(self.role),

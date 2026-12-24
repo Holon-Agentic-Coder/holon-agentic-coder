@@ -228,7 +228,7 @@ def test_retry_after_a_half_failed_attempt_appends_no_duplicate(
     assert checked_git(repos.host, "status", "--porcelain") == ""
 
 
-def test_reused_revision_taken_by_another_row_refuses_before_any_push(
+def test_reused_revision_taken_by_another_row_is_renumbered_above_every_branch(
     repos: AmendRepos, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     append_row = amend_record._append_ledger_row
@@ -243,15 +243,29 @@ def test_reused_revision_taken_by_another_row_refuses_before_any_push(
             repos.amend(_widened_fields())
     refreshed = {**_checkpoint_intent(), "status": "refreshed", "ledger_revision": 2}
     assert append_row(context, _EXECUTION_BRANCH, "intents.jsonl", refreshed, "intent: refresh") is None
-    tips_before = [checked_git(repos.origin, "rev-parse", f"refs/heads/{branch}") for branch in _BRANCHES]
+    checked_git(repos.host, "merge", "-q", "--ff-only", f"origin/{_EXECUTION_BRANCH}")
 
-    with pytest.raises(CliRefusal) as refusal:
-        repos.amend(_widened_fields())
+    repos.amend(_widened_fields())
 
-    assert _EXECUTION_BRANCH in refusal.value.message
-    assert "ledger revision 2" in refusal.value.message
-    assert "No amendment row was recorded" in refusal.value.message
-    assert [checked_git(repos.origin, "rev-parse", f"refs/heads/{branch}") for branch in _BRANCHES] == tips_before
+    rows = repos.origin_rows()
+    assert [row["status"] for row in rows[_INTENT_BRANCH]] == ["created", "amended"]
+    assert [row["status"] for row in rows[_EXECUTION_BRANCH]] == ["created", "refreshed", "amended"]
+    assert rows[_EXECUTION_BRANCH][-1]["ledger_revision"] == 3
+
+
+def test_deferred_intent_row_on_the_execution_branch_is_pushed_before_numbering(repos: AmendRepos) -> None:
+    refreshed = {**_checkpoint_intent(), "status": "refreshed", "ledger_revision": 2}
+    with (repos.host / _LEDGER_REL).open("a", encoding="utf-8") as ledger:
+        ledger.write(json.dumps(refreshed) + "\n")
+    checked_git(repos.host, "commit", "-q", "-am", "intent: refresh")
+
+    repos.amend(_widened_fields())
+
+    rows = repos.origin_rows()
+    assert [row["status"] for row in rows[_EXECUTION_BRANCH]] == ["created", "refreshed", "amended"]
+    assert rows[_EXECUTION_BRANCH][-1] == rows[_INTENT_BRANCH][-1]
+    assert rows[_INTENT_BRANCH][-1]["ledger_revision"] == 3
+    assert checked_git(repos.host, "status", "--porcelain") == ""
 
 
 def _commit_on_the_execution_branch(host: Path, rel_path: str, message: str) -> str:

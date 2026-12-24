@@ -120,7 +120,10 @@ def _numbered_amendment(
     row: Mapping[str, Any], recorded_by_branch: Mapping[str, list[dict[str, Any]]]
 ) -> dict[str, Any]:
     for recorded in recorded_by_branch.values():
-        if recorded and _is_same_amendment(recorded[-1], row):
+        if not recorded or not _is_same_amendment(recorded[-1], row):
+            continue
+        # why: a reused revision held by another row on any branch would collide on every retry, so it is renumbered
+        if _revision_taken_by_other_row(recorded[-1], recorded_by_branch) is None:
             return dict(recorded[-1])
     kept_rows = [kept for recorded in recorded_by_branch.values() for kept in recorded]
     highest = max(map(_parse_ledger_revision, kept_rows), default=DEFAULT_LEDGER_REVISION)
@@ -150,9 +153,6 @@ def _revision_taken_cause(numbered: dict[str, Any]) -> str:
 
 def _append_failure(context: Any, branch: str, numbered: dict[str, Any]) -> str | None:
     try:
-        # why: the row is appended on the origin head, so a local tip holding unpushed ledger commits would diverge.
-        if push_error := _push_ledger_only_tip_error(context, branch):
-            return f"{_AHEAD_OF_ORIGIN}its ledger commits could not be pushed: {push_error}"
         recorded = _kept_intent_rows(context, branch, numbered)
         if recorded and _is_same_amendment(recorded[-1], numbered):
             logger.info("Branch '%s' already holds the intent amendment row; nothing appended.", branch)
@@ -163,6 +163,14 @@ def _append_failure(context: Any, branch: str, numbered: dict[str, Any]) -> str 
         return _append_ledger_row(context, branch, _INTENT_LEDGER, numbered, message)
     except _RECORD_FAILURES as exc:
         return redact_agent_secrets(str(exc)) or type(exc).__name__
+
+
+def _ledger_tip_push_failure(context: Any, branch: str) -> str | None:
+    try:
+        push_error = _push_ledger_only_tip_error(context, branch)
+    except _RECORD_FAILURES as exc:
+        push_error = redact_agent_secrets(str(exc)) or type(exc).__name__
+    return f"{_AHEAD_OF_ORIGIN}its ledger commits could not be pushed: {push_error}" if push_error else None
 
 
 def _record_refusal(branch: str, cause: str, recorded_on: Sequence[str]) -> CliRefusal:
@@ -245,10 +253,11 @@ def record_amendment_row(context: Any, row: Mapping[str, Any]) -> None:
     for branch in branches:
         if (unpushable := _unpushable_tip_failure(context, branch)) is not None:
             raise _record_refusal(branch, unpushable, recorded_on)
-    recorded_by_branch = _recorded_intent_rows(context, branches, row)
-    numbered = _numbered_amendment(row, recorded_by_branch)
-    if (taken_on := _revision_taken_by_other_row(numbered, recorded_by_branch)) is not None:
-        raise _record_refusal(taken_on, _revision_taken_cause(numbered), recorded_on)
+    # why: the row is numbered from and appended on the origin heads, so deferred ledger commits must reach them first.
+    for branch in branches:
+        if (push_error := _ledger_tip_push_failure(context, branch)) is not None:
+            raise _record_refusal(branch, push_error, recorded_on)
+    numbered = _numbered_amendment(row, _recorded_intent_rows(context, branches, row))
     for branch in branches:
         if (failure := _append_failure(context, branch, numbered)) is not None:
             raise _record_refusal(branch, failure, recorded_on)

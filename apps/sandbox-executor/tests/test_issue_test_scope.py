@@ -419,6 +419,19 @@ _TEST_CHANGE_BANS = [
     "tests stay unchanged",
     "do not change tests",
     "without changing tests",
+    "don't change tests",
+    "do not change the tests",
+    "don't change the tests",
+    "never change tests",
+    "no test changes",
+    "no test file changes",
+    "no tests changed",
+    "tests are not changed",
+    "no test file is changed",
+    "no test files are changed",
+    "no tests are changed",
+    "tests do not change",
+    "tests remain unchanged",
 ]
 _SENTENCES_AROUND_A_BAN = ["{ban}", "{ban}.", "The flag is renamed and {ban}", "The flag is renamed ({ban})"]
 
@@ -438,12 +451,18 @@ def test_a_ban_with_any_whitespace_between_its_words_adds_nothing(tmp_path: Path
     assert _scoped(tmp_path, [_COVERED, _LONELY], criteria=criteria) == []
 
 
+@pytest.mark.parametrize("criterion", ["don\u2019t change tests", "Don\u2019t change the tests."])
+def test_a_ban_typed_with_a_curly_apostrophe_adds_nothing(tmp_path: Path, criterion: str) -> None:
+    assert _scoped(tmp_path, [_COVERED, _LONELY], criteria=[criterion]) == []
+
+
 @pytest.mark.parametrize(
     "criteria",
     [
-        pytest.param(["no tests changed"], id="longer-last-word"),
-        pytest.param(["don't change tests"], id="contraction"),
-        pytest.param(["never change tests"], id="another-negation"),
+        pytest.param(["dont change tests"], id="contraction-without-apostrophe"),
+        pytest.param(["tests should not change"], id="wording-outside-the-closed-set"),
+        pytest.param(["don't change tests/test_lonely.py"], id="contraction-running-into-a-test-path"),
+        pytest.param(["No tests changed, but a new test covers the flag"], id="longer-ban-and-ask-in-one-criterion"),
         pytest.param(["the piano tests change"], id="word-ending-in-the-first-word"),
         pytest.param(["do not change tests/test_lonely.py"], id="ban-running-into-a-test-path"),
         pytest.param(["project/tests are unchanged"], id="ban-starting-inside-a-path"),

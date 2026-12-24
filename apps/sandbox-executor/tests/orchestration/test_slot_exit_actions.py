@@ -7,7 +7,12 @@ from typing import Any, cast
 
 import pytest
 from sandbox_executor.orchestration.card_moves import COLUMN_READY
-from sandbox_executor.orchestration.flow_exit import classify_flow_exit
+from sandbox_executor.orchestration.flow_exit import (
+    classify_flow_exit,
+    confirm_launching,
+    record_launching,
+    slot_state_path,
+)
 from sandbox_executor.orchestration.github_budget import GitHubRequestBudget
 from sandbox_executor.orchestration.launch_ledger import (
     FAILED_OUTCOME,
@@ -34,6 +39,7 @@ from sandbox_executor.orchestration.slot_resume import (
     SLOT_RESUMES_FILE,
     ResumeRecord,
     SlotResumes,
+    checkpoint_beside,
     read_resume_records,
     write_resume_records,
 )
@@ -145,6 +151,34 @@ def test_a_halted_card_flow_with_resumes_wired_is_queued_under_its_card_until_it
     assert rig.effects() == _NOTHING_HAPPENED
     assert rig.settle("ready") is None
     assert read_resume_records(tmp_path / SLOT_RESUMES_FILE) == {}
+
+
+@pytest.mark.parametrize(
+    ("status", "verify_outcome", "halt_cause"),
+    [
+        ("parked", OUTCOME_ADVANCED, "parked (exit_code=0)"),
+        ("exploded", OUTCOME_ADVANCED, "unknown (exit_code=0)"),
+        ("ready", OUTCOME_STOPPED, "ready (exit_code=0)"),
+    ],
+    ids=["parked", "unrecognised", "ready_unverified"],
+)
+def test_a_card_flow_ending_without_a_verified_ready_is_held_with_its_checkpoint(
+    tmp_path: Path, status: str, verify_outcome: str, halt_cause: str
+) -> None:
+    rig = _Rig(tmp_path, replace(_VERIFIED, outcome=verify_outcome))
+    card_stages = CardStages(StageLog(tmp_path / STAGE_LOG_FILE), rig.ledger, rig.actions.card_moves)
+    rig.actions = replace(rig.actions, resumes=SlotResumes(tmp_path, card_stages, card_launches_wired=True))
+    flow_state = slot_state_path(tmp_path / "flows", f"{SLOT_A.slot_id}-c{_CARD}")
+    flow_state.parent.mkdir()
+    checkpoint_beside(flow_state).write_text("{}", encoding="utf-8")
+    record_launching(tmp_path, SLOT_A.slot_id, flow_state)
+    confirm_launching(tmp_path, SLOT_A.slot_id)
+    assert rig.settle(status) is None
+    held = ResumeRecord(
+        SLOT_A.slot_id, (), 0, halt_cause, RESUME_PARKED, halt_cause, str(checkpoint_beside(flow_state))
+    )
+    assert read_resume_records(tmp_path / SLOT_RESUMES_FILE) == {_CARD: held}
+    assert rig.effects() == _PARKED_ONCE
 
 
 def test_resume_records_survive_a_round_trip_and_ignore_fields_added_later(tmp_path: Path) -> None:

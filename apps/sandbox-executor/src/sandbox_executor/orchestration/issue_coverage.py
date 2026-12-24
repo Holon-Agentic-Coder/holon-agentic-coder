@@ -7,6 +7,7 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import NamedTuple
 
+from sandbox_executor.github_rate_limit_wait import GitHubRateLimitWait
 from sandbox_executor.redaction import redact_agent_secrets
 
 ACCEPTANCE_SECTIONS = ("acceptance", "check", "gaps to close", "next step", "done when")
@@ -257,7 +258,9 @@ def _gh_issue_view_argv(ref: str) -> list[str]:
 def fetch_issue_markdown(ref: str, *, run: IssueRunner = subprocess.run) -> str:
     argv = _gh_issue_view_argv(ref)
     try:
-        completed = run(argv, capture_output=True, text=True, timeout=GH_TIMEOUT_SECONDS, check=False)
+        completed = GitHubRateLimitWait(run)(
+            argv, capture_output=True, text=True, timeout=GH_TIMEOUT_SECONDS, check=False
+        )
     except FileNotFoundError as exc:
         raise CoverageRecordError(f"gh is not installed; cannot fetch issue {ref}") from exc
     except subprocess.TimeoutExpired as exc:

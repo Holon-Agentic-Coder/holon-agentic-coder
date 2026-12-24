@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from typing import Any
 
@@ -27,6 +28,11 @@ def to_branch_ref(entity_id: str) -> str:
     if not bare:
         raise ValueError("entity_id must be non-empty")
     return f"{bare}{INTENT_SUFFIX}"
+
+
+def recorded_intent_id(intent_data: Mapping[str, Any]) -> str:
+    recorded = intent_data.get("intent_id") or intent_data.get("branch")
+    return from_branch_ref(str(recorded)) if recorded else ""
 
 
 def lineage_root(branch: str) -> str:
@@ -173,9 +179,8 @@ def ensure_chain_fits(intent_bare: str, agent: str, model: str) -> None:
 def resolve_root_intent_branch(intent_data: dict[str, Any], slug: str, seq: int, agent: str, model: str) -> str:
     if str(agent or "").strip():
         ticker_for(agent)
-    recorded = intent_data.get("branch")
-    if recorded:
-        branch = from_branch_ref(str(recorded))
+    branch = recorded_intent_id(intent_data)
+    if branch:
         intent_data["slug"] = slug
     else:
         fitted = _fit_intent_parts([Part("prefix", f"I-{seq}-"), Part("slug", slug, shortenable=True)])
@@ -215,7 +220,7 @@ def truncate_derived_slug(slug: str, limit: int = MAX_SLUG_LENGTH) -> str:
 
 def root_intent_slug(intent_data: dict[str, Any], derive_from: str) -> str:
     supplied = str(intent_data.get("slug") or "").strip()
-    if supplied and not intent_data.get("branch"):
+    if supplied and not recorded_intent_id(intent_data):
         validate_supplied_slug(supplied)
     sanitised = re.sub(r"[^a-zA-Z0-9]+", "-", supplied or derive_from).strip("-").lower()
     return sanitised if supplied else truncate_derived_slug(sanitised)

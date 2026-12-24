@@ -14,7 +14,11 @@ OAUTH_PREFIX = "sk-ant-" + "oat"
 API_PREFIX = "sk-ant-" + "api"
 DISPATCHER = pathlib.Path(__file__).parent.parent / "entrypoint" / "role_dispatcher.sh"
 CREDENTIAL_MODULE = pathlib.Path(__file__).parent.parent / "src" / "sandbox_executor" / "claude_credential.py"
-RUNNER_REGISTRY_MODULES = ("sandbox_executor.runners", "sandbox_executor.agent_capabilities", "sandbox_executor.local_llm")
+RUNNER_REGISTRY_MODULES = (
+    "sandbox_executor.runners",
+    "sandbox_executor.agent_capabilities",
+    "sandbox_executor.local_llm",
+)
 
 
 @pytest.fixture

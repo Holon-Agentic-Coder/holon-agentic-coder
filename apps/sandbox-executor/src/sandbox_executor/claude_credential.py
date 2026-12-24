@@ -14,7 +14,7 @@ CLAUDE_CREDENTIAL_ENV_NAMES: tuple[str, ...] = (OAUTH_TOKEN_ENV, API_KEY_ENV)
 # why: CLAUDE_CODE_OAUTH_TOKEN, so exactly one copy of the credential is forwarded
 HOLON_OAUTH_TOKEN_ENV = "HOLON_AGENT_OAUTH_TOKEN"
 OAUTH_TOKEN_PREFIX = "sk-ant-oat"
-# why: must equal the kind the claude runner spec declares; callers pass the kind in because the runner specs import this.
+# why: must equal the claude runner spec's credential kind; callers pass the kind in as the runner specs import this.
 CLAUDE_CREDENTIAL_KIND = "claude"
 
 _GROUP_OR_OTHER_MODE_MASK = 0o077

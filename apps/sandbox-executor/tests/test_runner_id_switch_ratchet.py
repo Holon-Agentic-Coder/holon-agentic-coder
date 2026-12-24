@@ -44,10 +44,6 @@ def _module_name(label: str) -> str:
     return f"{_PACKAGE}.{dotted}".removesuffix(".__init__")
 
 
-def _is_runner_id_literal(node: ast.AST) -> bool:
-    return isinstance(node, ast.Constant) and isinstance(node.value, str) and node.value in _RUNNER_IDS
-
-
 def _is_credential_kind(node: ast.AST) -> bool:
     target = node.func if isinstance(node, ast.Call) else node
     name = target.id if isinstance(target, ast.Name) else getattr(target, "attr", None)
@@ -68,7 +64,12 @@ def _own_runner_constants(tree: ast.Module) -> set[str]:
     names: set[str] = set()
     for stmt in tree.body:
         targets = stmt.targets if isinstance(stmt, ast.Assign) else [getattr(stmt, "target", None)]
-        if isinstance(stmt, (ast.Assign, ast.AnnAssign)) and stmt.value and _is_runner_id_literal(stmt.value):
+        value = getattr(stmt, "value", None)
+        if (
+            isinstance(stmt, (ast.Assign, ast.AnnAssign))
+            and isinstance(value, ast.Constant)
+            and value.value in _RUNNER_IDS
+        ):
             names.update(target.id for target in targets if isinstance(target, ast.Name))
     return names
 
@@ -160,7 +161,7 @@ def _names_runner_id(node: ast.AST | None, facts: ModuleFacts) -> bool:
         return node.id in facts.runner_constants
     if isinstance(node, ast.Attribute):
         return node.attr in facts.dotted_constants
-    return node is not None and _is_runner_id_literal(node)
+    return isinstance(node, ast.Constant) and node.value in _RUNNER_IDS
 
 
 def _comparison_finding(node: ast.AST, facts: ModuleFacts) -> str | None:
@@ -268,10 +269,6 @@ def _package_sources() -> dict[str, str]:
     }
 
 
-def _snippet_findings(*sources: str) -> list[str]:
-    return _find_dispatch({f"m{index}.py": source for index, source in enumerate(sources)})
-
-
 def test_no_literal_runner_id_switches_outside_runners() -> None:
     violations = _find_dispatch(_package_sources())
     assert violations == [], f"Runner-ID dispatch found outside runners/: {violations}"
@@ -319,7 +316,10 @@ _HELPERS = "def same(agent, wanted):\n    return agent == wanted\ndef echo(agent
     ],
 )
 def test_detector_flags_every_runner_id_dispatch_form(rule: str, sources: tuple[str, ...]) -> None:
-    assert rule in {finding.rsplit(":", 1)[1] for finding in _snippet_findings(*sources)}
+    assert rule in {
+        finding.rsplit(":", 1)[1]
+        for finding in _find_dispatch({f"m{index}.py": source for index, source in enumerate(sources)})
+    }
 
 
 @pytest.mark.parametrize(
@@ -338,7 +338,7 @@ def test_detector_flags_every_runner_id_dispatch_form(rule: str, sources: tuple[
     ],
 )
 def test_detector_allows_every_exempt_form(sources: tuple[str, ...]) -> None:
-    assert _snippet_findings(*sources) == []
+    assert _find_dispatch({f"m{index}.py": source for index, source in enumerate(sources)}) == []
 
 
 def test_variants_module_may_hold_runner_tables_but_not_comparisons() -> None:

@@ -123,6 +123,8 @@ def test_amendment_row_is_committed_and_pushed_on_both_branches(repos: AmendRepo
         assert rows[-1]["scope"] == ["src/app.py", "./src/extra.py (new)"]
         assert rows[-1]["ledger_revision"] == 2
         assert rows[-1]["amended_at"].endswith("Z")
+    intent_row, execution_row = (rows[-1] for rows in repos.origin_rows().values())
+    assert intent_row == execution_row
     assert checked_git(repos.host, "status", "--porcelain") == ""
     assert checked_git(repos.origin, *list_origin_branches) == branches_before
     assert checked_git(repos.host, "rev-parse", "HEAD") == checked_git(
@@ -222,7 +224,34 @@ def test_retry_after_a_half_failed_attempt_appends_no_duplicate(
 
     assert [len(rows) for rows in repos.origin_rows().values()] == [2, 2]
     assert repos.origin_rows()[_EXECUTION_BRANCH][-1]["status"] == "amended"
+    assert repos.origin_rows()[_EXECUTION_BRANCH][-1] == repos.origin_rows()[_INTENT_BRANCH][-1]
     assert checked_git(repos.host, "status", "--porcelain") == ""
+
+
+def test_reused_revision_taken_by_another_row_refuses_before_any_push(
+    repos: AmendRepos, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    append_row = amend_record._append_ledger_row
+    context = FlowContext.from_dict(json.loads(repos.checkpoint.read_text(encoding="utf-8"))["context"])
+
+    def refused_on_the_execution_branch(context: Any, branch: str, *rest: Any) -> str | None:
+        return "remote rejected the push" if branch == _EXECUTION_BRANCH else append_row(context, branch, *rest)
+
+    with monkeypatch.context() as half_failing:
+        half_failing.setattr(amend_record, "_append_ledger_row", refused_on_the_execution_branch)
+        with pytest.raises(CliRefusal):
+            repos.amend(_widened_fields())
+    refreshed = {**_checkpoint_intent(), "status": "refreshed", "ledger_revision": 2}
+    assert append_row(context, _EXECUTION_BRANCH, "intents.jsonl", refreshed, "intent: refresh") is None
+    tips_before = [checked_git(repos.origin, "rev-parse", f"refs/heads/{branch}") for branch in _BRANCHES]
+
+    with pytest.raises(CliRefusal) as refusal:
+        repos.amend(_widened_fields())
+
+    assert _EXECUTION_BRANCH in refusal.value.message
+    assert "ledger revision 2" in refusal.value.message
+    assert "No amendment row was recorded" in refusal.value.message
+    assert [checked_git(repos.origin, "rev-parse", f"refs/heads/{branch}") for branch in _BRANCHES] == tips_before
 
 
 def _commit_on_the_execution_branch(host: Path, rel_path: str, message: str) -> str:

@@ -136,14 +136,17 @@ def _numbered_amendment(
     return {**row, "ledger_revision": highest + 1, "created_at": utc_now_z()}
 
 
+def _holds_other_row_at(recorded: Sequence[Mapping[str, Any]], numbered: Mapping[str, Any]) -> bool:
+    revision = _parse_ledger_revision(numbered)
+    return any(_parse_ledger_revision(kept) == revision and not _is_same_amendment(kept, numbered) for kept in recorded)
+
+
 def _revision_taken_by_other_row(
     numbered: Mapping[str, Any], recorded_by_branch: Mapping[str, Sequence[Mapping[str, Any]]]
 ) -> str | None:
-    revision = _parse_ledger_revision(numbered)
-    for branch, recorded in recorded_by_branch.items():
-        if any(_parse_ledger_revision(kept) == revision and not _is_same_amendment(kept, numbered) for kept in recorded):
-            return branch
-    return None
+    return next(
+        (branch for branch, recorded in recorded_by_branch.items() if _holds_other_row_at(recorded, numbered)), None
+    )
 
 
 def _revision_taken_cause(numbered: Mapping[str, Any]) -> str:

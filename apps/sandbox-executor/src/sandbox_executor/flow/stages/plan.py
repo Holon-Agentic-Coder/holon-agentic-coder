@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import logging
-import time
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -21,7 +20,13 @@ from sandbox_executor.flow.git_refs import (
 from sandbox_executor.flow.host_remote import new_local_child_branches, remote_error
 from sandbox_executor.flow.in_flight import AdmissionUnavailable
 from sandbox_executor.flow.stages import plan_fast_path, plan_scope_guard
-from sandbox_executor.flow.stages.plan_child import _ChildPlanSteps, _expected_plan_branch, _plans_owner_of
+from sandbox_executor.flow.stages.plan_amend import (
+    _AmendedPlanSteps,
+    dry_run_plan_stage,
+    in_place_replan,
+    revise_plan_args,
+)
+from sandbox_executor.flow.stages.plan_child import _ChildPlanSteps, _plans_owner_of
 from sandbox_executor.flow.stages.plan_resume import (
     AMBIGUOUS_PLAN_BRANCHES_HINT,
     _clear_downstream_stage_results,
@@ -31,7 +36,7 @@ from sandbox_executor.flow.stages.plan_resume import (
 )
 from sandbox_executor.flow.stages.plan_scope_exclusion import _excluded_path_refusals, _plan_exclusion_failure_message
 from sandbox_executor.flow.stages.plan_support import (
-    dry_run_plan_result,
+    _next_model_rung,
     plan_metrics,
     plan_stage_payload,
     replan_feedback_env,
@@ -52,9 +57,7 @@ from sandbox_executor.ledger import read_merged_rows_at_ref
 from sandbox_executor.naming import MissingTickerError, model_code, ticker_for
 from sandbox_executor.plan_attempt import settle_failed_plan_attempt, snapshot_plan_attempt
 from sandbox_executor.plan_paths import is_child_plan_branch, is_row_of_plan, recorded_plan_file
-from sandbox_executor.quota_park import RECORD_TIME_FORMAT, ExhaustedRunner, park_plan, read_quota_stop
 from sandbox_executor.quota_step_down import PAYLOAD_KEY as STEP_DOWNS_KEY
-from sandbox_executor.quota_step_down import is_stall_text, step_down_for_quota, step_down_for_stall
 
 logger = logging.getLogger(__name__)
 
@@ -150,7 +153,7 @@ class PlanStage:
 
     def dispatch_with_step_down(self) -> StageResult | None:
         while (failure := self.dispatch_planner()) is not None:
-            if (record := self.next_rung_after(failure)) is None:
+            if (record := _next_model_rung(self.context, failure)) is None:
                 return failure
             self.model_step_downs.append(record)
             # why: the refreshed snapshot holds the failed attempt's salvage branch, so it is never adopted.
@@ -158,24 +161,14 @@ class PlanStage:
                 return retry_failure
         return None
 
-    def next_rung_after(self, failure: StageResult) -> dict[str, Any] | None:
-        exhausted = ExhaustedRunner(self.context.agent, self.context.model)
-        stop = read_quota_stop(failure.error)
-        if stop is None:
-            return step_down_for_stall(self.context, exhausted) if is_stall_text(failure.error) else None
-        record = step_down_for_quota(self.context, exhausted, stop)
-        if record is None:
-            recorded_at = datetime.now(UTC).strftime(RECORD_TIME_FORMAT)
-            park_plan(failure.payload, exhausted, stop, recorded_at, self.context.log)
-        return record
-
     def dispatch_planner(self) -> StageResult | None:
         context = self.context
         intent_branch = cast("str", context.intent_branch)
         replan_feedback = str(context.intent_data.get("replan_feedback") or "").strip()
         with replan_feedback_env(replan_feedback, consume_target_merge_notice(context)):
             attempt_before = snapshot_plan_attempt(self.repo_dir, _plans_owner_of(intent_branch))
-            exit_code = _dispatch_role(context, "planner", [intent_branch, context.agent, context.model])
+            revise = revise_plan_args(context, self.intent_prefix)
+            exit_code = _dispatch_role(context, "planner", [intent_branch, context.agent, context.model, *revise])
         push_failure = self.publish_planned(exit_code)
         if exit_code != 0:
             # why: a failed attempt leaves no untracked plan file, and its own failure detail names the cause.
@@ -310,6 +303,10 @@ class _ChildPlanStage(_ChildPlanSteps, PlanStage):
     pass
 
 
+class _AmendedPlanStage(_AmendedPlanSteps, PlanStage):
+    pass
+
+
 def run_plan_stage(context: FlowContext) -> StageResult:
     start_time = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     context.log("Starting Stage 2: Plan Generation")
@@ -321,14 +318,14 @@ def run_plan_stage(context: FlowContext) -> StageResult:
         return StageResult(stage=FlowStage.PLAN, status=StageStatus.FAILED, start_time=start_time, error=err)
 
     intent_prefix = context.intent_branch.removesuffix("/_").rstrip("/")
-    stage_type = _ChildPlanStage if is_child_plan_branch(intent_prefix) else PlanStage
+    amended_type = PlanStage if in_place_replan(context, intent_prefix) is None else _AmendedPlanStage
+    stage_type = _ChildPlanStage if is_child_plan_branch(intent_prefix) else amended_type
     stage = stage_type(context, start_time, intent_prefix, context.target_worktree)
     if (failure := stage.resolve_suffix()) is not None:
         return failure
     consulted_ids = consult_knowledge(context, context.intent_data, match="any", purpose="plan", log=logger)
     if context.dry_run:
-        plan_branch = _expected_plan_branch(context, intent_prefix, int(time.time()))
-        return dry_run_plan_result(context, start_time, plan_branch, consulted_ids)
+        return dry_run_plan_stage(context, start_time, intent_prefix, consulted_ids)
     failure = stage.produce()
     if failure is not None:
         if stage.model_step_downs:

@@ -137,6 +137,19 @@ def test_a_detached_stale_worktree_is_left_as_it_is(stale: Path) -> None:
     assert _snapshot(stale) == before
 
 
+def test_a_worktree_with_a_revert_in_progress_is_left_as_it_is(flow: Path) -> None:
+    (flow / "app.py").write_text("print('two')\n", encoding="utf-8")
+    checked_git(flow, "commit", "-qam", "second")
+    checked_git(flow, "revert", "-n", "HEAD")
+    before = _snapshot(flow)
+    logs: list[str] = []
+
+    assert not _recover_stale_worktree(str(flow), False, logs.append)
+
+    assert _snapshot(flow) == before
+    assert any("left untouched" in line and "an operation is in progress (REVERT_HEAD)" in line for line in logs)
+
+
 def test_a_dry_run_only_reports(stale: Path) -> None:
     before = _snapshot(stale)
     logs: list[str] = []

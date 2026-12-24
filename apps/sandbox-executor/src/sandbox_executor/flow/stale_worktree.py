@@ -13,7 +13,14 @@ _MAX_DEPTH = 50
 _LISTED_PATHS = 10
 _SHORT_SHA_LENGTH = 12
 _GIT_FAILURES = (GitCommandError, OSError)
-_IN_PROGRESS_MARKERS = ("MERGE_HEAD", "CHERRY_PICK_HEAD", "rebase-merge", "rebase-apply")
+_IN_PROGRESS_MARKERS = (
+    "MERGE_HEAD",
+    "CHERRY_PICK_HEAD",
+    "REVERT_HEAD",
+    "sequencer",
+    "rebase-merge",
+    "rebase-apply",
+)
 
 
 @dataclass(frozen=True)

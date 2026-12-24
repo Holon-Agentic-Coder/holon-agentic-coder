@@ -16,6 +16,7 @@ dev = [
     "hypothesis==6.170.17",
     "ty==1.4.0",
     "hatchling==1.33.0",
+    "editables==0.5",
 ]
 
 [workspace]

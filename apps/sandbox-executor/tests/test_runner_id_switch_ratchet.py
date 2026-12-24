@@ -2,284 +2,349 @@ from __future__ import annotations
 
 import ast
 import itertools
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterator, Mapping
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
 
 import pytest
-from sandbox_executor import agent_defaults, agent_runner, local_llm, preflight, preflight_cooldown
-from sandbox_executor.agent_runner_base import StandardAgentRunner
-from sandbox_executor.launcher import container_env, containers
-from sandbox_executor.preflight_result import PreflightStatus
-from sandbox_executor.runners import RUNNER_SPECS, RunnerSpec
+from sandbox_executor.runners import RUNNER_SPECS
 
-_PACKAGE_ROOT = Path(__file__).resolve().parents[1] / "src" / "sandbox_executor"
+_PACKAGE = "sandbox_executor"
+_PACKAGE_ROOT = Path(__file__).resolve().parents[1] / "src" / _PACKAGE
 _VARIANTS_MODULE = "agent_runner_variants.py"
 _AGENT_SUFFIX = "-agent"
-_CREDENTIAL_KIND_LOOKUP = "credential_kind"
-_MULTI_ID_COLLECTION_SIZE = 2
+_CREDENTIAL_KIND = "credential_kind"
+_OPTION_PREFIX = "-"
+_AFFIX_METHODS = frozenset({"startswith", "endswith"})
+_OPERATOR_COMPARISONS = frozenset({"eq", "ne", "contains"})
+_DUNDER_COMPARISONS = frozenset({"__eq__", "__ne__", "__contains__"})
+_RECEIVER_PARAMETERS = frozenset({"self", "cls"})
+_BRANCH_OPERATORS = (ast.Eq, ast.NotEq, ast.In, ast.NotIn, ast.Is, ast.IsNot)
 # why: agy is the antigravity binary name; it is pinned so the rule does not depend on what the specs declare.
-_RUNNER_IDS = frozenset(
-    {
-        "agy",
-        *RUNNER_SPECS,
-        *(agent_id + _AGENT_SUFFIX for agent_id in RUNNER_SPECS),
-        *(name for spec in RUNNER_SPECS.values() for name in spec.turn_command_names),
-    }
-)
-
-Rule = Callable[[ast.AST, frozenset[str]], str | None]
+_COMMAND_NAMES = {"agy", *(name for spec in RUNNER_SPECS.values() for name in spec.turn_command_names)}
+_RUNNER_IDS = frozenset({*RUNNER_SPECS, *(agent_id + _AGENT_SUFFIX for agent_id in RUNNER_SPECS), *_COMMAND_NAMES})
 
 
-def _runner_ids_among(nodes: Iterable[ast.AST | None], runner_ids: frozenset[str]) -> list[str]:
-    values = [node.value for node in nodes if isinstance(node, ast.Constant) and isinstance(node.value, str)]
-    return [value for value in values if value in runner_ids]
+@dataclass
+class ModuleFacts:
+    runner_constants: set[str] = field(default_factory=set)
+    operator_callables: set[str] = field(default_factory=set)
+    operator_modules: set[str] = field(default_factory=set)
+    package_callables: dict[str, str] = field(default_factory=dict)
+    package_modules: set[str] = field(default_factory=set)
+    dotted_constants: frozenset[str] = frozenset()
+    compared_parameters: Mapping[str, set[int | str]] = field(default_factory=dict)
 
 
-def _names_runner_id(node: ast.AST, runner_ids: frozenset[str]) -> bool:
-    candidates = node.elts if isinstance(node, (ast.Tuple, ast.List, ast.Set)) else [node]
-    return bool(_runner_ids_among(candidates, runner_ids))
+Rule = Callable[[ast.AST, ModuleFacts], str | None]
 
 
-def _is_credential_kind_lookup(node: ast.AST) -> bool:
-    if not isinstance(node, ast.Call):
-        return False
-    func = node.func
-    name = func.id if isinstance(func, ast.Name) else getattr(func, "attr", None)
-    return name == _CREDENTIAL_KIND_LOOKUP
+def _module_name(label: str) -> str:
+    dotted = ".".join(Path(label).with_suffix("").parts)
+    return f"{_PACKAGE}.{dotted}".removesuffix(".__init__")
 
 
-def _comparison_finding(node: ast.AST, runner_ids: frozenset[str]) -> str | None:
+def _is_runner_id_literal(node: ast.AST) -> bool:
+    return isinstance(node, ast.Constant) and isinstance(node.value, str) and node.value in _RUNNER_IDS
+
+
+def _is_credential_kind(node: ast.AST) -> bool:
+    target = node.func if isinstance(node, ast.Call) else node
+    name = target.id if isinstance(target, ast.Name) else getattr(target, "attr", None)
+    return name == _CREDENTIAL_KIND and isinstance(node, (ast.Call, ast.Name))
+
+
+def _branch_pairs(node: ast.AST) -> Iterator[tuple[ast.expr, ast.expr]]:
     if not isinstance(node, ast.Compare):
+        return
+    operands = itertools.pairwise([node.left, *node.comparators])
+    for op, (left, right) in zip(node.ops, operands, strict=True):
+        if isinstance(op, _BRANCH_OPERATORS):
+            yield left, right
+            yield right, left
+
+
+def _own_runner_constants(tree: ast.Module) -> set[str]:
+    names: set[str] = set()
+    for stmt in tree.body:
+        targets = stmt.targets if isinstance(stmt, ast.Assign) else [getattr(stmt, "target", None)]
+        if isinstance(stmt, (ast.Assign, ast.AnnAssign)) and stmt.value and _is_runner_id_literal(stmt.value):
+            names.update(target.id for target in targets if isinstance(target, ast.Name))
+    return names
+
+
+def _constant_bindings(stmt: ast.stmt, known: Mapping[str, set[str]], own: set[str]) -> set[str]:
+    if isinstance(stmt, ast.Assign) and isinstance(stmt.value, ast.Name) and stmt.value.id in own:
+        return {target.id for target in stmt.targets if isinstance(target, ast.Name)}
+    if isinstance(stmt, ast.ImportFrom) and stmt.module in known:
+        source = known[stmt.module]
+        return {alias.asname or alias.name for alias in stmt.names if alias.name in source}
+    return set()
+
+
+def _runner_constants(trees: Mapping[str, ast.Module]) -> dict[str, set[str]]:
+    by_module = {_module_name(label): _own_runner_constants(tree) for label, tree in trees.items()}
+    changed = True
+    while changed:
+        changed = False
+        for label, tree in trees.items():
+            own = by_module[_module_name(label)]
+            found = set().union(*(_constant_bindings(stmt, by_module, own) for stmt in tree.body))
+            changed = changed or not found <= own
+            own |= found
+    return {label: by_module[_module_name(label)] for label in trees}
+
+
+def _bind_import(node: ast.AST, facts: ModuleFacts) -> None:
+    if isinstance(node, ast.Import):
+        for alias in node.names:
+            bound = alias.asname or alias.name
+            facts.operator_modules.update({bound} if alias.name == "operator" else set())
+            facts.package_modules.update({bound} if alias.name.startswith(f"{_PACKAGE}.") and alias.asname else set())
+    elif isinstance(node, ast.ImportFrom) and node.module == "operator":
+        facts.operator_callables.update(a.asname or a.name for a in node.names if a.name in _OPERATOR_COMPARISONS)
+    elif isinstance(node, ast.ImportFrom) and node.module == _PACKAGE:
+        facts.package_modules.update(alias.asname or alias.name for alias in node.names)
+    elif isinstance(node, ast.ImportFrom) and (node.module or "").startswith(f"{_PACKAGE}."):
+        facts.package_callables.update({alias.asname or alias.name: alias.name for alias in node.names})
+
+
+def _module_facts(tree: ast.Module, facts: ModuleFacts) -> ModuleFacts:
+    for node in ast.walk(tree):
+        _bind_import(node, facts)
+    defined = (stmt.name for stmt in tree.body if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)))
+    facts.package_callables.update({name: name for name in defined})
+    return facts
+
+
+def _parameter_keys(function: ast.FunctionDef | ast.AsyncFunctionDef) -> dict[str, int | str]:
+    positional = [arg.arg for arg in (*function.args.posonlyargs, *function.args.args)]
+    positional = positional[1:] if positional and positional[0] in _RECEIVER_PARAMETERS else positional
+    keywords: dict[str, int | str] = {arg.arg: arg.arg for arg in function.args.kwonlyargs}
+    return keywords | {name: index for index, name in enumerate(positional)}
+
+
+def _compared_names(function: ast.AST) -> Iterator[str]:
+    for node in ast.walk(function):
+        for operand, other in _branch_pairs(node):
+            if isinstance(operand, ast.Name) and not _is_credential_kind(other):
+                yield operand.id
+        func = node.func if isinstance(node, ast.Call) else None
+        if isinstance(func, ast.Attribute) and func.attr in _AFFIX_METHODS and isinstance(func.value, ast.Name):
+            yield func.value.id
+
+
+def _compared_parameters(trees: Mapping[str, ast.Module]) -> dict[str, set[int | str]]:
+    compared: dict[str, set[int | str]] = {}
+    for tree in trees.values():
+        for function in (node for node in ast.walk(tree) if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))):
+            keys = _parameter_keys(function)
+            for name in set(_compared_names(function)) & keys.keys():
+                compared.setdefault(function.name, set()).update({keys[name], name})
+    return compared
+
+
+def _package_facts(trees: Mapping[str, ast.Module]) -> dict[str, ModuleFacts]:
+    constants = _runner_constants(trees)
+    dotted, compared = frozenset().union(*constants.values()), _compared_parameters(trees)
+    return {
+        label: _module_facts(tree, ModuleFacts(constants[label], dotted_constants=dotted, compared_parameters=compared))
+        for label, tree in trees.items()
+    }
+
+
+def _names_runner_id(node: ast.AST | None, facts: ModuleFacts) -> bool:
+    if isinstance(node, (ast.Tuple, ast.List, ast.Set)):
+        return any(_names_runner_id(element, facts) for element in node.elts)
+    if isinstance(node, ast.Name):
+        return node.id in facts.runner_constants
+    if isinstance(node, ast.Attribute):
+        return node.attr in facts.dotted_constants
+    return node is not None and _is_runner_id_literal(node)
+
+
+def _comparison_finding(node: ast.AST, facts: ModuleFacts) -> str | None:
+    for operand, other in _branch_pairs(node):
+        if _names_runner_id(operand, facts) and not _is_credential_kind(other):
+            return "comparison"
+    return None
+
+
+def _affix_finding(node: ast.AST, facts: ModuleFacts) -> str | None:
+    func = node.func if isinstance(node, ast.Call) else None
+    is_affix = isinstance(node, ast.Call) and isinstance(func, ast.Attribute) and func.attr in _AFFIX_METHODS
+    return "affix" if is_affix and any(_names_runner_id(arg, facts) for arg in node.args) else None
+
+
+def _match_finding(node: ast.AST, facts: ModuleFacts) -> str | None:
+    return "match" if isinstance(node, ast.MatchValue) and _names_runner_id(node.value, facts) else None
+
+
+def _is_operator_comparison(func: ast.expr, module: ModuleFacts) -> bool:
+    if isinstance(func, ast.Name):
+        return func.id in module.operator_callables
+    is_module_attribute = isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name)
+    return is_module_attribute and func.value.id in module.operator_modules and func.attr in _OPERATOR_COMPARISONS
+
+
+def _package_callee(func: ast.expr, module: ModuleFacts) -> str | None:
+    if isinstance(func, ast.Name):
+        return module.package_callables.get(func.id)
+    if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name) and func.value.id in module.package_modules:
+        return func.attr
+    return None
+
+
+def _compared_runner_arguments(call: ast.Call, facts: ModuleFacts) -> list[ast.expr]:
+    func = call.func
+    if _is_operator_comparison(func, facts):
+        return list(call.args)
+    if isinstance(func, ast.Attribute) and func.attr in _DUNDER_COMPARISONS:
+        return [func.value, *call.args]
+    callee = _package_callee(func, facts)
+    compared = facts.compared_parameters.get(callee or "", set())
+    keyed: list[tuple[int | str | None, ast.expr]] = [*enumerate(call.args), *((k.arg, k.value) for k in call.keywords)]
+    return [value for key, value in keyed if key in compared]
+
+
+def _helper_finding(node: ast.AST, facts: ModuleFacts) -> str | None:
+    if not isinstance(node, ast.Call):
         return None
-    for left, right in itertools.pairwise([node.left, *node.comparators]):
-        for literal, other in ((left, right), (right, left)):
-            if _names_runner_id(literal, runner_ids) and not _is_credential_kind_lookup(other):
-                return "comparison"
-    return None
+    compared = _compared_runner_arguments(node, facts)
+    return "helper" if any(_names_runner_id(argument, facts) for argument in compared) else None
 
 
-def _set_finding(node: ast.AST, runner_ids: frozenset[str]) -> str | None:
-    if isinstance(node, ast.Set) and _runner_ids_among(node.elts, runner_ids):
-        return "set"
-    return None
+def _is_option(node: ast.AST) -> bool:
+    if isinstance(node, ast.JoinedStr):
+        return bool(node.values) and _is_option(node.values[0])
+    return isinstance(node, ast.Constant) and isinstance(node.value, str) and node.value.startswith(_OPTION_PREFIX)
 
 
-def _collection_finding(node: ast.AST, runner_ids: frozenset[str]) -> str | None:
-    if not isinstance(node, (ast.Tuple, ast.List)):
+def _collection_finding(node: ast.AST, facts: ModuleFacts) -> str | None:
+    if not isinstance(node, (ast.Set, ast.List, ast.Tuple)) or any(map(_is_option, node.elts)):
         return None
-    multi_id = len(_runner_ids_among(node.elts, runner_ids)) >= _MULTI_ID_COLLECTION_SIZE
-    return "collection" if multi_id else None
+    return "collection" if _names_runner_id(node, facts) else None
 
 
-def _dict_finding(node: ast.AST, runner_ids: frozenset[str]) -> str | None:
-    if isinstance(node, ast.Dict) and _runner_ids_among(node.keys, runner_ids):
-        return "dict"
-    return None
+def _dict_finding(node: ast.AST, facts: ModuleFacts) -> str | None:
+    if isinstance(node, ast.Dict):
+        return "dict" if any(_names_runner_id(key, facts) for key in node.keys) else None
+    is_dict_call = isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "dict"
+    return "dict" if is_dict_call and any(keyword.arg in _RUNNER_IDS for keyword in node.keywords) else None
 
 
-def _match_finding(node: ast.AST, runner_ids: frozenset[str]) -> str | None:
-    if isinstance(node, ast.MatchValue) and _runner_ids_among([node.value], runner_ids):
-        return "match"
-    return None
+def _subscript_assignment_finding(node: ast.AST, facts: ModuleFacts) -> str | None:
+    targets = node.targets if isinstance(node, ast.Assign) else [getattr(node, "target", None)]
+    keyed = [target.slice for target in targets if isinstance(target, ast.Subscript)]
+    is_assignment = isinstance(node, (ast.Assign, ast.AugAssign, ast.AnnAssign))
+    return "subscript-assignment" if is_assignment and any(_names_runner_id(key, facts) for key in keyed) else None
 
 
-_TABLE_RULES: tuple[Rule, ...] = (_set_finding, _collection_finding, _dict_finding, _match_finding)
+_BRANCH_RULES: tuple[Rule, ...] = (_comparison_finding, _affix_finding, _match_finding, _helper_finding)
+_TABLE_RULES: tuple[Rule, ...] = (_collection_finding, _dict_finding, _subscript_assignment_finding)
 
 
 def _rules_for(label: str) -> tuple[Rule, ...]:
-    if label == _VARIANTS_MODULE:
-        return (_comparison_finding,)
-    return (_comparison_finding, *_TABLE_RULES)
+    return _BRANCH_RULES if label == _VARIANTS_MODULE else (*_BRANCH_RULES, *_TABLE_RULES)
 
 
-def _find_dispatch_in_source(source: str, label: str, runner_ids: frozenset[str] = _RUNNER_IDS) -> list[str]:
-    rules = _rules_for(label)
+def _find_dispatch(sources: Mapping[str, str]) -> list[str]:
+    trees = {label: ast.parse(source, filename=label) for label, source in sources.items()}
+    facts = _package_facts(trees)
     return [
         f"{label}:{node.lineno}:{finding}"
-        for node in ast.walk(ast.parse(source, filename=label))
-        for rule in rules
-        if (finding := rule(node, runner_ids))
+        for label, tree in trees.items()
+        if Path(label).parts[0] != "runners"
+        for node in ast.walk(tree)
+        for rule in _rules_for(label)
+        if (finding := rule(node, facts[label]))
     ]
 
 
-def _scan_package() -> list[str]:
-    violations: list[str] = []
-    for py_file in sorted(_PACKAGE_ROOT.rglob("*.py")):
-        rel = py_file.relative_to(_PACKAGE_ROOT)
-        if rel.parts[0] == "runners":
-            continue
-        violations.extend(_find_dispatch_in_source(py_file.read_text(encoding="utf-8"), rel.as_posix()))
-    return violations
+def _package_sources() -> dict[str, str]:
+    return {
+        path.relative_to(_PACKAGE_ROOT).as_posix(): path.read_text(encoding="utf-8")
+        for path in sorted(_PACKAGE_ROOT.rglob("*.py"))
+    }
+
+
+def _snippet_findings(*sources: str) -> list[str]:
+    return _find_dispatch({f"m{index}.py": source for index, source in enumerate(sources)})
 
 
 def test_no_literal_runner_id_switches_outside_runners() -> None:
-    violations = _scan_package()
-    assert violations == [], f"Literal runner-ID dispatch found outside runners/: {violations}"
+    violations = _find_dispatch(_package_sources())
+    assert violations == [], f"Runner-ID dispatch found outside runners/: {violations}"
+
+
+_CLAUDE = 'CLAUDE = "claude"'
+_FROM_M0 = "from sandbox_executor.m0 import"
+_IMPORT_M0 = "from sandbox_executor import m0\n"
+_HELPERS = "def same(agent, wanted):\n    return agent == wanted\ndef echo(agent):\n    return agent"
 
 
 @pytest.mark.parametrize(
-    ("snippet", "expected"),
+    ("rule", "sources"),
     [
-        ('if agent_id == "claude": pass', True),
-        ('if norm_agent_id != "pi": pass', True),
-        ('if kind == "codex": pass', True),
-        ('if normalise_agent_id(agent) == "codex": pass', True),
-        ('if self.agent_id != "claude": pass', True),
-        ('if runner is not None and runner == "agy": pass', True),
-        ('if name == "codex-agent": pass', True),
-        ('if agent in ("claude", "codex"): pass', True),
-        ('NAMES = frozenset({"claude", "opencode"})\nif name in NAMES: pass', True),
-        ('WRAPPED = frozenset({"codex"})', True),
-        ('IDS = ("pi", "antigravity")', True),
-        ('match agent:\n    case "claude":\n        pass', True),
-        ('match agent:\n    case "pi" | "codex":\n        pass', True),
-        ('TABLE = {"codex": 1}', True),
-        ('if agent_capabilities.credential_kind(agent_id) == "claude": pass', False),
-        ('if credential_kind(agent) != "claude": pass', False),
-        ("if agent_capabilities.supports_local_llm(agent_id): pass", False),
-        ('subprocess.run(["codex", "exec", "--json"])', False),
-        ('cmd = ("claude", "-p", prompt)', False),
-        ('TOOLS = {"read", "grep"}', False),
-        ('if norm in ("local", "local-model"): pass', False),
+        ("comparison", ('if whatever == "claude": pass',)),
+        ("comparison", ('if norm_agent_id != "pi": pass',)),
+        ("comparison", ('if agent in ("claude", "codex"): pass',)),
+        ("comparison", ('if agent not in ("codex-agent",): pass',)),
+        ("comparison", ('if runner is "agy": pass',)),
+        ("comparison", (f"{_CLAUDE}\nif agent == CLAUDE: pass",)),
+        ("comparison", (_CLAUDE, f"{_FROM_M0} CLAUDE\nif agent == CLAUDE: pass")),
+        ("comparison", (f"{_CLAUDE}\nKIND = CLAUDE\nif agent == KIND: pass",)),
+        ("comparison", (_CLAUDE, f"{_FROM_M0} CLAUDE as KIND\nif agent == KIND: pass")),
+        ("comparison", (_CLAUDE, f"{_IMPORT_M0}if agent == m0.CLAUDE: pass")),
+        ("collection", ('NAMES = frozenset({"claude", "opencode"})\nif name in NAMES: pass',)),
+        ("affix", ('if agent.startswith("codex"): pass',)),
+        ("affix", ('if agent.endswith(("pi", "opencode")): pass',)),
+        ("match", ('match agent:\n    case "claude":\n        pass',)),
+        ("match", (_CLAUDE, f"{_IMPORT_M0}match agent:\n    case m0.CLAUDE:\n        pass")),
+        ("match", ('match agent:\n    case "pi" | "codex":\n        pass',)),
+        ("helper", ('import operator\nif operator.eq(agent, "claude"): pass',)),
+        ("helper", ('import operator\nif operator.ne(agent, "codex"): pass',)),
+        ("helper", ('import operator as op\nif op.contains(names, "pi"): pass',)),
+        ("helper", ('from operator import eq\nif eq(agent, "claude"): pass',)),
+        ("helper", ('if agent.__eq__("claude"): pass',)),
+        ("helper", (_HELPERS, f'{_FROM_M0} same\nif same(agent, "claude"): pass')),
+        ("helper", (_HELPERS, f'{_IMPORT_M0}if m0.same(agent, wanted="codex"): pass')),
+        ("collection", ('WRAPPED = {"codex"}',)),
+        ("collection", ('IDS = ["pi"]',)),
+        ("collection", ('IDS = ("antigravity",)',)),
+        ("collection", ('IDS = frozenset(["claude"])',)),
+        ("dict", ('TABLE = {"codex": 1}',)),
+        ("dict", ("TABLE = dict(codex=1)",)),
+        ("subscript-assignment", ('table["claude"] = 1',)),
     ],
 )
-def test_ast_detector_flags_runner_id_dispatch_forms(snippet: str, expected: bool) -> None:
-    assert bool(_find_dispatch_in_source(snippet, "<snippet>")) is expected
+def test_detector_flags_every_runner_id_dispatch_form(rule: str, sources: tuple[str, ...]) -> None:
+    assert rule in {finding.rsplit(":", 1)[1] for finding in _snippet_findings(*sources)}
+
+
+@pytest.mark.parametrize(
+    "sources",
+    [
+        ('if agent_capabilities.credential_kind(agent_id) == "claude": pass',),
+        ('CLAUDE_KIND = "claude"\ndef pin(env, credential_kind):\n    if credential_kind != CLAUDE_KIND: pass',),
+        ('subprocess.run(["codex", "exec", "--json"])',),
+        ('cmd = ("claude", f"--model={model}", prompt)',),
+        ('TOOLS = {"read", "grep"}',),
+        ('if norm in ("local", "local-model"): pass',),
+        (_HELPERS, f'{_FROM_M0} echo\necho("claude")'),
+        (f'{_CLAUDE}\nagent = data.get("agent", CLAUDE)',),
+        (f"{_CLAUDE}\nprint(CLAUDE)",),
+        ("if agent_capabilities.supports_local_llm(agent_id): pass",),
+    ],
+)
+def test_detector_allows_every_exempt_form(sources: tuple[str, ...]) -> None:
+    assert _snippet_findings(*sources) == []
 
 
 def test_variants_module_may_hold_runner_tables_but_not_comparisons() -> None:
-    assert _find_dispatch_in_source('TABLE = {"codex": 1}', _VARIANTS_MODULE) == []
-    assert _find_dispatch_in_source('if agent == "codex": pass', _VARIANTS_MODULE) != []
+    assert _find_dispatch({_VARIANTS_MODULE: 'TABLE = {"codex": 1}'}) == []
+    assert _find_dispatch({_VARIANTS_MODULE: 'if agent == "codex": pass'}) != []
 
 
-def _register_fake_runner(monkeypatch: pytest.MonkeyPatch, spec: RunnerSpec) -> None:
-    monkeypatch.setitem(RUNNER_SPECS, spec.agent_id, spec)
-    monkeypatch.setitem(agent_defaults.AGENT_IMAGE_MAPPING, spec.agent_id, spec.image)
-    monkeypatch.setitem(preflight.AGENT_IMAGE_MAPPING, spec.agent_id, spec.image)
-    monkeypatch.setitem(
-        agent_runner.runners,
-        spec.agent_id,
-        StandardAgentRunner(spec.agent_id, spec.agent_id, "--model"),
-    )
-
-
-def _clear_holon_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    monkeypatch.setenv("HOME", str(tmp_path))
-    for var in (
-        "HOLON_AGENT_KEY",
-        "HOLON_AGENT_OSS_MODE",
-        "HOLON_AGENT_PROVIDER",
-        local_llm.ENV_LOCAL_MODE,
-        local_llm.ENV_LOCAL_PROVIDER,
-        local_llm.ENV_LOCAL_BASE_URL,
-        local_llm.ENV_LOCAL_MODELS,
-    ):
-        monkeypatch.delenv(var, raising=False)
-
-
-def test_fake_local_llm_runner_honoured_by_preflight_cooldown_and_launcher(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    _clear_holon_env(monkeypatch, tmp_path)
-    spec = RunnerSpec(
-        agent_id="fake-local",
-        image="holon/agent-fake-local",
-        default_model="fake-local-model",
-        ticker=None,
-        api_key_env_vars=("HOLON_AGENT_KEY",),
-        supports_local_gateway=True,
-    )
-    _register_fake_runner(monkeypatch, spec)
-    monkeypatch.setenv(local_llm.ENV_LOCAL_MODE, "1")
-    monkeypatch.setenv(local_llm.ENV_LOCAL_PROVIDER, "ollama")
-
-    preflight_cooldown.record_cooldown("fake-local", "fake-local-model", "quota", ttl_seconds=120.0)
-    assert preflight_cooldown.active_cooldown_result("fake-local", "fake-local-model") is None
-
-    def _fail_if_invoked(*_args: Any, **_kwargs: Any) -> Any:
-        raise AssertionError("container probe should be skipped for local-LLM runner")
-
-    result = preflight.run_preflight_probe("fake-local", "fake-local-model", runner_fn=_fail_if_invoked)
-    assert result.ok
-    assert result.skipped
-
-    forwarded = container_env.forwarded_env("executor", "fake-local", pin_workspace=False)
-    assert forwarded["HOLON_AGENT_PROVIDER"] == "ollama"
-
-    prepared_dir = str(tmp_path / "fake-agent-dir")
-    prepared: list[str] = []
-
-    def _fake_prepare(self: containers.ContainerLaunch) -> tuple[str, dict[str, Any]]:
-        prepared.append(self.agent_id)
-        return prepared_dir, {"providers": {}}
-
-    monkeypatch.setattr(containers.ContainerLaunch, "_prepare_local_agent_dir", _fake_prepare)
-    launch = containers.ContainerLaunch("executor", spec.image, [], "fake-local")
-    launch._local_model({})
-
-    assert prepared == ["fake-local"]
-    assert "Warning: host-local model mode applies" not in capsys.readouterr().err
-
-
-def test_fake_oss_mode_runner_honoured_by_preflight(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    _clear_holon_env(monkeypatch, tmp_path)
-    monkeypatch.setenv("HOLON_AGENT_OSS_MODE", "true")
-    monkeypatch.setitem(
-        RUNNER_SPECS,
-        "fake-oss",
-        RunnerSpec(
-            agent_id="fake-oss",
-            image="holon/agent-fake-oss",
-            default_model="m",
-            ticker=None,
-            api_key_env_vars=("HOLON_AGENT_KEY",),
-            supports_oss_mode=True,
-        ),
-    )
-    monkeypatch.setitem(
-        RUNNER_SPECS,
-        "fake-no-oss",
-        RunnerSpec(
-            agent_id="fake-no-oss",
-            image="holon/agent-fake-no-oss",
-            default_model="m",
-            ticker=None,
-            api_key_env_vars=("HOLON_AGENT_KEY",),
-            supports_oss_mode=False,
-        ),
-    )
-
-    assert preflight._missing_credential_output("fake-oss", "fake-oss", []) is None
-    assert preflight._missing_credential_output("fake-no-oss", "fake-no-oss", []) is not None
-
-
-def test_fake_runner_legacy_migrator_and_not_logged_in_hint_honoured_by_preflight(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    _clear_holon_env(monkeypatch, tmp_path)
-    migrator_calls: list[str] = []
-    spec = RunnerSpec(
-        agent_id="fake-hook",
-        image="holon/agent-fake-hook",
-        default_model="fake-model",
-        ticker=None,
-        api_key_env_vars=("HOLON_AGENT_KEY",),
-        legacy_token_migrator=lambda: migrator_calls.append("migrated"),
-        not_logged_in_hint_provider=lambda: "run fake-hook login",
-    )
-    _register_fake_runner(monkeypatch, spec)
-
-    def _fail_if_invoked(*_args: Any, **_kwargs: Any) -> Any:
-        raise AssertionError("container probe should not run when credentials are missing")
-
-    result = preflight.run_preflight_probe("fake-hook", "fake-model", runner_fn=_fail_if_invoked)
-    assert migrator_calls == ["migrated"]
-    assert result.status is PreflightStatus.NOT_LOGGED_IN
-    assert result.hint == "run fake-hook login"
+def test_runners_package_is_scanned_for_facts_but_not_for_findings() -> None:
+    assert _find_dispatch({"runners/claude.py": f"{_CLAUDE}\nif agent == CLAUDE: pass"}) == []

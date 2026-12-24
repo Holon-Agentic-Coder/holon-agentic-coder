@@ -18,6 +18,7 @@ from sandbox_executor.review_request import ReviewRequest, build_scoped_diff, fo
 from sandbox_executor.review_target_pr import ReviewTarget
 from sandbox_executor.review_turn_trace import (
     SCOPED_INPUTS_KEY,
+    full_suite_refusal,
     log_scoped_inputs,
     log_scoped_turns,
     read_scoped_inputs,
@@ -83,15 +84,21 @@ def _command_builder(runner: AgentRunner, model: str, prompt_file: str, intent_f
     return build_cmd
 
 
+def _scoped_request_scratch(outcome: AuthoringOutcome) -> str | None:
+    if outcome.report is None:
+        return None
+    scratch = os.path.dirname(outcome.report.path)
+    return scratch if read_scoped_inputs(os.path.join(scratch, _REQUEST_NAME)) is not None else None
+
+
 def _log_turn_completion(outcome: AuthoringOutcome) -> None:
     if not outcome.turns:
         return
     result = outcome.last
     report = outcome.report
-    if report is not None:
-        scratch = os.path.dirname(report.path)
-        if read_scoped_inputs(os.path.join(scratch, _REQUEST_NAME)) is not None:
-            log_scoped_turns(scratch, outcome.turns)
+    scratch = _scoped_request_scratch(outcome)
+    if scratch is not None:
+        log_scoped_turns(scratch, outcome.turns)
     if report is not None and report.usable:
         if result.returncode != 0 or result.truncated:
             logger.info(
@@ -220,6 +227,11 @@ def _turn_failure(outcome: AuthoringOutcome, *, report_missing: bool = False) ->
     breach = outcome.breach
     if breach is not None:
         return f"review turn cut short: {breach.describe()}"
+    # why: a scoped pass exists so the suite is not run again; a full-suite run voids its verdict, and the FAILED path
+    # why: keeps the consensus fail-closed and is never reused by saved_pass.
+    refusal = full_suite_refusal(outcome.turns) if _scoped_request_scratch(outcome) is not None else None
+    if refusal is not None:
+        return refusal
     if report_missing:
         return _missing_report_reason(outcome)
     return None

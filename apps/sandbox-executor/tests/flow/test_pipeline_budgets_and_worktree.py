@@ -192,6 +192,36 @@ class TestStageBudgets:
         assert seen["review"] == (None, {})
         assert _ACTIVE_STAGE_TIMER.get() is None
 
+    def test_a_github_rate_limit_wait_is_bounded_by_the_running_stage(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        from sandbox_executor import github_rate_limit_wait
+        from sandbox_executor.budgets import _ACTIVE_STAGE_TIMER
+
+        ctx = FlowContext(repo_dir=str(tmp_path), intent_data={"slug": "w", "goal": "W"}, dry_run=True)
+        seen: dict[str, tuple[Any, float]] = {}
+        clock = SteppingClock(step=0.0)
+
+        def fake_stage(name: str):
+            def run(_context: FlowContext) -> StageResult:
+                clock.now += 100.0
+                seen[name] = (_ACTIVE_STAGE_TIMER.get(), github_rate_limit_wait._wait_bound_seconds())
+                return StageResult(stage=FlowStage(name), status=StageStatus.SUCCESS)
+
+            return run
+
+        engine = PipelineEngine(ctx, clock=clock)
+        monkeypatch.setattr("sandbox_executor.flow.pipeline.run_plan_stage", fake_stage("plan"))
+        monkeypatch.setattr("sandbox_executor.flow.pipeline.run_review_stage", fake_stage("review"))
+        engine.timed_execute_stage(FlowStage.PLAN)
+        engine.timed_execute_stage(FlowStage.REVIEW)
+        plan_timer, plan_bound = seen["plan"]
+        assert plan_bound == plan_timer.budget_seconds - 100.0
+        review_timer, review_bound = seen["review"]
+        assert review_timer is None
+        assert review_bound == engine.stage_budget_seconds(FlowStage.REVIEW)
+        assert github_rate_limit_wait._wait_bound_seconds() == github_rate_limit_wait.PRIMARY_QUOTA_WINDOW_SECONDS
+
     def test_review_stage_budget_honours_the_exact_stage_override(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ):

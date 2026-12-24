@@ -1,4 +1,5 @@
 import os
+import subprocess
 import sys
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -6,7 +7,10 @@ from typing import TextIO, cast
 
 from sandbox_executor import local_llm, local_llm_container, local_llm_health
 from sandbox_executor.agent_runner_base import ENV_CLAUDE_CODE_MODE, claude_code_mode_enabled
+from sandbox_executor.github_rate_limit_wait import GRAPHQL_RESOURCE, read_quota
 from sandbox_executor.launcher.messages import redact_cli_error
+
+_GRAPHQL_QUOTA_TIMEOUT_SECONDS = 10.0
 
 
 @dataclass(frozen=True)
@@ -29,6 +33,13 @@ def _claude_code_mode_line(env: Mapping[str, str]) -> str:
     return f"claude_code_mode={state} source={source}"
 
 
+def _github_graphql_quota_line() -> str:
+    quota = read_quota(subprocess.run, GRAPHQL_RESOURCE, timeout=_GRAPHQL_QUOTA_TIMEOUT_SECONDS)
+    if quota is None:
+        return "github_graphql_remaining=unknown"
+    return f"github_graphql_remaining={quota.remaining} reset={quota.reset_iso_utc()}"
+
+
 def report_budgets_and_envelope(fetch: local_llm_health.Fetcher | None = None, out: TextIO | None = None) -> int:
     env = os.environ
     out = out or sys.stdout
@@ -47,6 +58,7 @@ def report_budgets_and_envelope(fetch: local_llm_health.Fetcher | None = None, o
     except Exception as exc:
         print(_doctor_section_failed("github token", exc), file=out)
         code = 1
+    print(_github_graphql_quota_line(), file=out)
 
     if env.get(local_llm.ENV_LOCAL_MODE, "").strip().lower() not in ("1", "true", "yes", "on"):
         print(f"local_llm=disabled (set {local_llm.ENV_LOCAL_MODE}=1 to inspect the model envelope)", file=out)

@@ -111,6 +111,9 @@ def test_intent_creator_docker_execution(tmp_path: Path) -> None:
                 ):
                     found = True
                     assert data.get("status") == "proposed"
+                    assert data.get("intent_id") == intent_branch.removesuffix("/_")
+                    assert data.get("intent_branch") == intent_branch
+                    assert data.get("branch") == data.get("intent_id")
                     break
             except json.JSONDecodeError:
                 continue

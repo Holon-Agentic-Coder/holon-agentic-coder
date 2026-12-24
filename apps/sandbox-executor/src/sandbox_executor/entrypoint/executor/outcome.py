@@ -14,6 +14,7 @@ from sandbox_executor.entrypoint.executor.commands import _entrypoint_git_runner
 from sandbox_executor.entrypoint.executor.failure_cause import execution_failure_cause
 from sandbox_executor.entrypoint.executor.oom_reason import container_oom_cause
 from sandbox_executor.entrypoint.executor.repair import _configure_executor_identity, _probe_git_repo, _repair_git_repo
+from sandbox_executor.entrypoint.executor.self_check import run_self_check
 from sandbox_executor.entrypoint.executor_test_run import FixRunner
 from sandbox_executor.git import GitRepository
 from sandbox_executor.ledger import (
@@ -114,8 +115,9 @@ class WorkChecker:
         run.notes_valid = finalise_execution_notes(run.notes_path, run.notes_report)
         self._require_healthy_repo()
         self._guard_empty_diff()
+        self_check_fields = run_self_check(run) if run.exec_status == "success" else {}
         fixer = FixRunner(run.args.agent_name, run.args.model_name, run._stage_timer)
-        run.test_fields = seams.measure_run_tests(run, fixer)
+        run.test_fields = {**seams.measure_run_tests(run, fixer), **self_check_fields}
         self._converge_markdown()
 
     def _require_healthy_repo(self) -> None:

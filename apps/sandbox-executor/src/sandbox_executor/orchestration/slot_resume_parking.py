@@ -27,6 +27,8 @@ _INTENT_SLUG_KEY = "intent_slug"
 _CONTEXT_KEY = "context"
 _INTENT_DATA_KEY = "intent_data"
 _TARGET_BRANCH_KEY = "target_branch"
+_LAUNCH_SLUG_KEY = "slug"
+_KEPT_LAUNCH_KEYS = frozenset({_LAUNCH_SLUG_KEY, _TARGET_BRANCH_KEY})
 
 
 def checkpoint_beside(state_path: Path) -> Path:
@@ -190,6 +192,24 @@ def launch_copy_with_target_branch(
     except OSError:
         return f"resume refused: launch copy {launch_copy} lacks {_TARGET_BRANCH_KEY} and cannot be written"
     return None
+
+
+def _drafted_fields(intent: Mapping[str, Any]) -> dict[str, Any]:
+    return {key: value for key, value in intent.items() if key not in _KEPT_LAUNCH_KEYS}
+
+
+def launch_copy_with_amended_intent(launch_copy: Path, drafted_intent: Mapping[str, Any] | None) -> bool | str:
+    launched_intent = read_checkpoint_data(launch_copy)
+    if drafted_intent is None or launched_intent is None:
+        return False
+    if _drafted_fields(drafted_intent) == _drafted_fields(launched_intent):
+        return False
+    kept = {key: launched_intent[key] for key in _KEPT_LAUNCH_KEYS if key in launched_intent}
+    try:
+        launch_copy.write_text(json.dumps({**drafted_intent, **kept}, indent=2), encoding="utf-8")
+    except OSError:
+        return f"resume refused: launch copy {launch_copy} cannot be rewritten with the amended intent"
+    return True
 
 
 def hold_card(records_path: Path, card_id: str, record: ResumeRecord) -> None:

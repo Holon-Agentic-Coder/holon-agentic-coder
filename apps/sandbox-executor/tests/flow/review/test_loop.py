@@ -129,6 +129,7 @@ class TestReviewLoopStage:
             monkeypatch,
             (
                 "sandbox_executor.flow.git_refs.run_git",
+                "sandbox_executor.git_ref_helpers.run_git",
                 "sandbox_executor.flow.github.pr.run_git",
                 "sandbox_executor.flow.stage_conflicts.run_git",
                 "sandbox_executor.flow.stages.calibrate.run_git",
@@ -138,7 +139,7 @@ class TestReviewLoopStage:
             fake_git,
         )
         monkeypatch.setattr(
-            "sandbox_executor.flow.git_refs._execution_effective_diff", lambda *_a, **_kw: (True, "1 file changed")
+            "sandbox_executor.git_ref_helpers._execution_effective_diff", lambda *_a, **_kw: (True, "1 file changed")
         )
         with _review_loop_gh_stubs():
             res = run_review_loop(ctx, target="I-100-intent/P-200-plan/E-300-exec/_", max_iterations=5)
@@ -190,7 +191,7 @@ class TestReviewLoopStage:
             lambda *_a, **_kw: SimpleNamespace(returncode=0, stdout=" 1 file changed, 10 insertions(+)\n", stderr=""),
         )
         monkeypatch.setattr(
-            "sandbox_executor.flow.git_refs._execution_effective_diff", lambda *_a, **_kw: (True, "1 file changed")
+            "sandbox_executor.git_ref_helpers._execution_effective_diff", lambda *_a, **_kw: (True, "1 file changed")
         )
         run_review_loop(
             ctx, target="I-100-intent/P-200-plan/E-300-exec/_", max_iterations=2, dry_run=False, github=github

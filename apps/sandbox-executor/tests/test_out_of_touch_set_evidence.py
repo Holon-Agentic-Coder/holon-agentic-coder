@@ -4,12 +4,7 @@ from dataclasses import replace
 from typing import Any
 
 import pytest
-from sandbox_executor.calibration_predicted import (
-    PLAN_METRIC_FIELDS,
-    select_metrics_row,
-    select_plans_row,
-    with_plan_metrics,
-)
+from sandbox_executor.calibration_predicted import select_metrics_row, select_plans_row
 from sandbox_executor.out_of_touch_set_evidence import (
     CORRECTION_RECORDED_BY,
     ExcludedEntry,
@@ -23,6 +18,7 @@ from sandbox_executor.out_of_touch_set_evidence import (
     prior_expansion_paths,
     widened_plan_row,
 )
+from sandbox_executor.plan_metric_fields import PLAN_METRIC_FIELDS, with_plan_metrics
 from sandbox_executor.review_report import FindingDisposition
 from sandbox_executor.review_report_dispositions import deserialize_finding_dispositions
 from sandbox_executor.touch_set import TouchSet
@@ -515,3 +511,41 @@ def test_with_plan_metrics_overlays_only_the_plan_metric_fields() -> None:
     assert overlaid["touch_set"] == rows[3]["touch_set"]
     assert overlaid["ledger_revision"] == 3
     assert with_plan_metrics(rows[3], None) is rows[3]
+
+
+def _amended_metrics_row() -> dict[str, Any]:
+    metrics = dict.fromkeys(PLAN_METRIC_FIELDS, 0.25) | {"model": "claude-opus-5-5"}
+    return _sequence_row("2026-12-24T03:20:00Z", 10.59, ["a.py"], ledger_revision=2) | metrics | {"ev": 10.59}
+
+
+def _rows_with_kept_revision_pair() -> list[dict[str, Any]]:
+    original, widening, *_rest = _amended_widening_sequence()
+    stale = dict.fromkeys(PLAN_METRIC_FIELDS, 1.5)
+    return [original | stale, widening | stale, _amended_metrics_row()]
+
+
+@pytest.mark.parametrize("field", PLAN_METRIC_FIELDS)
+def test_widened_plan_row_carries_each_metric_field_of_the_amended_row(field: str) -> None:
+    rows = _rows_with_kept_revision_pair()
+    decision = WidenDecision("widen", ("tests/test_a.py",), "proven")
+    row = widened_plan_row(rows, None, decision, TEST_FILE_REQUEST, "2026-12-24T04:49:00Z")
+    assert row is not None
+    assert row[field] == _amended_metrics_row()[field]
+    assert row["ledger_revision"] == 3
+
+
+def test_widened_plan_row_after_an_amendment_widens_the_current_touch_set() -> None:
+    rows = _rows_with_kept_revision_pair()
+    decision = WidenDecision("widen", ("tests/test_a.py",), "proven")
+    row = widened_plan_row(rows, None, decision, TEST_FILE_REQUEST, "2026-12-24T04:49:00Z")
+    assert row is not None
+    assert row["touch_set"] == [{"path": "a.py"}, {"path": "tests/test_a.py"}]
+    assert row["correction_recorded_by"] == CORRECTION_RECORDED_BY
+
+
+def test_widened_plan_row_of_only_widening_rows_keeps_their_metrics() -> None:
+    widening = _amended_widening_sequence()[1]
+    decision = WidenDecision("widen", ("tests/test_a.py",), "proven")
+    row = widened_plan_row([widening], None, decision, TEST_FILE_REQUEST, "now")
+    assert row is not None
+    assert row["ev"] == widening["ev"]

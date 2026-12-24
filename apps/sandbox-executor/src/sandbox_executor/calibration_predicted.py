@@ -10,23 +10,12 @@ from sandbox_executor.calibration_ev import is_matching_record, parse_summary_re
 from sandbox_executor.calibration_outcome import latest_summary_row, summary_row_order_key
 from sandbox_executor.ledger import read_merged_text
 from sandbox_executor.out_of_touch_set_evidence import CORRECTION_RECORDED_BY
+from sandbox_executor.plan_metric_fields import with_plan_metrics
 from sandbox_executor.plan_paths import is_row_of_plan, plan_file_candidates, recorded_plan_file, split_plan_branch
 
 logger = logging.getLogger(__name__)
 
 PREDICTED_FIELDS = ("p_success", "entropy", "impact", "cost", "learning_value", "ev")
-PLAN_METRIC_FIELDS = (
-    "model",
-    "p_success",
-    "entropy",
-    "impact",
-    "cost",
-    "learning_value",
-    "ev",
-    "ev_uncorrected",
-    "ev_bias_correction",
-    "ev_bias_rows",
-)
 MISMATCH_TOLERANCE = 0.01
 OVERALL_HEADING = "## Overall Plan Metrics"
 EXECUTIONS_JSONL_REL = os.path.join("holon-knowledge", "ledger", "executions.jsonl")
@@ -82,12 +71,6 @@ def _newest_plan_row(
 
 def select_metrics_row(rows: list[dict[str, Any]], plan_branch: str) -> dict[str, Any] | None:
     return _newest_plan_row(rows, plan_branch, skip_review_widening=True)
-
-
-def with_plan_metrics(current: dict[str, Any], metrics_row: dict[str, Any] | None) -> dict[str, Any]:
-    if metrics_row is None or metrics_row is current:
-        return current
-    return {**current, **{field: metrics_row[field] for field in PLAN_METRIC_FIELDS if field in metrics_row}}
 
 
 def select_plans_row(rows: list[dict[str, Any]], plan_branch: str) -> dict[str, Any] | None:

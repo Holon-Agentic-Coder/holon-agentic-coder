@@ -19,6 +19,7 @@ from sandbox_executor.flow.stages.touch_set_widening import (
     widen_touch_set,
 )
 from sandbox_executor.module_budget_guard import MODULE_BUDGET_CHANGE_REFUSED, MODULE_BUDGET_CONFIG
+from sandbox_executor.out_of_touch_set_evidence import CORRECTION_RECORDED_BY
 from sandbox_executor.touch_set import TouchSet, TouchSetEntry
 
 EXEC_BRANCH = "I-1-keep/P-1-a-b/E-1-a-b/_"
@@ -466,6 +467,46 @@ def test_persist_widened_plan_touch_set_numbers_above_an_execution_branch_revisi
     assert error is None
     assert branches_read == [(PLAN_BRANCH, EXEC_BRANCH)]
     assert [row["ledger_revision"] for row in written] == [3]
+
+
+def _amended_then_widened_rows() -> list[dict[str, Any]]:
+    plan = {"plan_id": "P-1-a-b", "intent_branch": "I-1-keep/_", "touch_set": [{"path": DECLARED_FILE}]}
+    return [
+        {**plan, "ev": 10.9425, "p_success": 0.7, "created_at": "2026-12-24T00:00:00Z"},
+        {**plan, "ev": 10.59, "p_success": 0.75, "ledger_revision": 2, "created_at": "2026-12-24T03:20:00Z"},
+        {
+            **plan,
+            "ev": 10.9425,
+            "p_success": 0.7,
+            "ledger_revision": 3,
+            "created_at": "2026-12-24T04:49:00Z",
+            "correction_recorded_by": CORRECTION_RECORDED_BY,
+            "scope_widening": [{"path": SIBLING_COMPANION, "stage": "review"}],
+        },
+    ]
+
+
+def test_persist_widened_plan_touch_set_after_an_amendment_carries_its_metrics_without_the_review_marker(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    (tmp_path / ".git").mkdir()
+    ctx = _context()
+    ctx.target_worktree = str(tmp_path)
+    written: list[dict[str, Any]] = []
+    monkeypatch.setattr(touch_set_widening, "_has_origin_remote", lambda _repo: True)
+    monkeypatch.setattr(widened_plan_row_write, "_resolve_branch_ref", lambda _repo, branch: f"refs/heads/{branch}")
+    monkeypatch.setattr(widened_plan_row_write, "read_merged_rows_at_ref", lambda *_a: _amended_then_widened_rows())
+    monkeypatch.setattr(widened_plan_row_write, "next_plan_revision", lambda *_a: 4)
+    monkeypatch.setattr(touch_set_widening, "_append_ledger_row", lambda _c, _b, _f, row, _m: written.append(row))
+    widened = TouchSet((TouchSetEntry(DECLARED_FILE), TouchSetEntry(SIBLING_COMPANION)))
+
+    error = touch_set_widening._persist_widened_plan_touch_set(ctx, widened, [])
+
+    assert error is None
+    [row] = written
+    assert (row["ledger_revision"], row["ev"], row["p_success"]) == (4, 10.59, 0.75)
+    assert "correction_recorded_by" not in row
+    assert row["scope_widening"] == [{"path": SIBLING_COMPANION, "stage": "review"}]
 
 
 def test_guard_falls_back_to_replan_when_persisting_widened_plan_fails(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):

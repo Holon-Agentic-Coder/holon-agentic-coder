@@ -7,6 +7,7 @@ from sandbox_executor.flow.git_refs import _parse_ledger_revision, _resolve_bran
 from sandbox_executor.flow.review.loop_runtime import _LoopRuntime
 from sandbox_executor.git import run_git
 from sandbox_executor.ledger import read_merged_rows_at_ref
+from sandbox_executor.ledger.merged import merge_rows
 from sandbox_executor.ledger.plan_revisions import next_plan_revision
 from sandbox_executor.touch_set import TouchSet
 
@@ -25,6 +26,14 @@ def _effective_touch_set_at(rt: _LoopRuntime, head_sha: str) -> TouchSet | None:
     return _resolve_effective_touch_set(rt.context, head_ref=head_sha or None)
 
 
+def _plan_rows_of_both_branches(repo_dir: str, ledger_ref: str, plan_branch: str) -> list[dict[str, Any]]:
+    execution_rows = read_merged_rows_at_ref(repo_dir, ledger_ref, "plans.jsonl")
+    plan_ref = _resolve_branch_ref(repo_dir, plan_branch)
+    if not plan_ref or plan_ref == ledger_ref:
+        return execution_rows
+    return merge_rows("plans.jsonl", execution_rows, [read_merged_rows_at_ref(repo_dir, plan_ref, "plans.jsonl")])
+
+
 def _plan_correction_facts(rt: _LoopRuntime, head_sha: str) -> _PlanCorrectionFacts:
     # why: lazy import keeps entrypoint.review_loop from loading flow.stages at import time.
     from sandbox_executor.flow.stages.touch_set_guard import _effective_plan_branch, _is_replan_row_for_plan
@@ -36,7 +45,7 @@ def _plan_correction_facts(rt: _LoopRuntime, head_sha: str) -> _PlanCorrectionFa
         return _PlanCorrectionFacts([], _effective_touch_set_at(rt, head_sha))
     rows = [
         row
-        for row in read_merged_rows_at_ref(repo_dir, ledger_ref, "plans.jsonl")
+        for row in _plan_rows_of_both_branches(repo_dir, ledger_ref, plan_branch)
         if _is_replan_row_for_plan(row, plan_branch)
     ]
     next_revision = next_plan_revision(repo_dir, plan_branch, exec_branch)

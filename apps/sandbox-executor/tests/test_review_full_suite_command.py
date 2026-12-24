@@ -43,6 +43,7 @@ from sandbox_executor.review_full_suite_command import FULL_SUITE, command_refus
         "bash --norc -c 'uv run task test'",
         "bash -o pipefail -c 'pytest'",
         'bash --login -c "pytest"',
+        "xargs pytest",
     ],
 )
 def test_a_full_suite_command_is_refused(command: str) -> None:
@@ -52,7 +53,6 @@ def test_a_full_suite_command_is_refused(command: str) -> None:
 @pytest.mark.parametrize(
     ("command", "why"),
     [
-        ("xargs pytest", "xargs adds test targets from stdin"),
         ('bash -c "$CMD"', "the -c script expands a variable or a command"),
         ("bash -c", "the -c script is missing"),
         ("pytest $TARGETS", "the test target expands a variable or a command"),

@@ -60,6 +60,7 @@ def _test_run(command: str) -> dict[str, Any]:
         "nohup uv run pytest &",
         "nice -n 10 pytest",
         "sudo -u ci uv run task test",
+        "echo | xargs pytest",
         "stdbuf -o L uv run pytest",
         "uv run pytest -m 'not slow'",
         "uv --directory apps/x run pytest",
@@ -86,7 +87,7 @@ def test_a_recorded_full_suite_command_is_named_and_refused(command: str) -> Non
     assert full_suite_refusal(turns) == f"{REFUSAL}: {command}"
 
 
-@pytest.mark.parametrize("command", ["echo | xargs pytest", 'bash -c "$CMD"', "pytest $TARGETS"])
+@pytest.mark.parametrize("command", ['bash -c "$CMD"', "pytest $TARGETS"])
 def test_a_recorded_command_that_cannot_be_checked_is_named_and_refused(command: str) -> None:
     reason = full_suite_refusal(_recorded(_test_run(command)))
     assert reason is not None and reason.startswith(f"{UNCHECKED} (")

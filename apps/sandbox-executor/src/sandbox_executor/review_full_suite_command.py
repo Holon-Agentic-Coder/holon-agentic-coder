@@ -11,7 +11,7 @@ FULL_SUITE_RULE = (
     "`--deselect`, `--lf` or an exclusion-only `-k` or `-m` expression still counts, and so does any wrapped form of "
     "it (`uv run`, `uvx`, `npx`, `python -m`, `make test`, `task test`, `bash -c`, `env`, `timeout`, `xargs` and the "
     "like). A command whose `-c` script or test target cannot be determined (built from a `$` expansion or a "
-    "backtick, or fed by `xargs`) is refused."
+    "backtick) is refused."
 )
 FULL_SUITE = "ran the full test suite"
 
@@ -109,10 +109,7 @@ def _skippable(token: str, previous: str) -> bool:
 
 def _wrapper_verdict(tokens: list[str]) -> str | None:
     at = _next_program(tokens, 1)
-    verdict = None if at is None else _program_verdict(tokens[at:])
-    if verdict == FULL_SUITE and Path(tokens[0]).name == "xargs":
-        return _unchecked("xargs adds test targets from stdin")
-    return verdict
+    return None if at is None else _program_verdict(tokens[at:])
 
 
 def _launcher_verdict(tokens: list[str]) -> str | None:

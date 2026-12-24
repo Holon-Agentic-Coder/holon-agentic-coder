@@ -44,8 +44,9 @@ _SCOPED_REVIEW_BOUNDS = (
     "SCOPED REVIEW BOUNDS (mandatory): judge only the change diff above and whether each finding under "
     '"Addressed findings" is resolved. Report every defect the diff introduces, at its real severity, also when no '
     "addressed finding mentions it. Read code outside the diff only to confirm or rule out a suspected defect in the "
-    f"diff. Never run the full test suite. {FULL_SUITE_RULE} A scoped review whose recorded commands break this rule "
-    "is refused. Run a single named test only to confirm a suspected defect."
+    "diff. Never run the full test suite (`uv run task test`, or `uv run pytest` without a test path). "
+    f"{FULL_SUITE_RULE} A scoped review whose recorded commands break this rule is refused. Run a single named test "
+    "only to confirm a suspected defect."
 )
 
 

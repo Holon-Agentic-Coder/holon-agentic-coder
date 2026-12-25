@@ -68,7 +68,9 @@ def _directory_holds_prettier_config(directory: Path) -> bool:
 
 
 def has_own_prettier_config(repo_root: str | Path, file_path: str | Path) -> bool:
-    return any(_directory_holds_prettier_config(directory) for directory in _directories_up_to_root(repo_root, file_path))
+    return any(
+        _directory_holds_prettier_config(directory) for directory in _directories_up_to_root(repo_root, file_path)
+    )
 
 
 def has_own_editorconfig(repo_root: str | Path, file_path: str | Path) -> bool:

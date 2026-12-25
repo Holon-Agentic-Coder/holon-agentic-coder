@@ -38,7 +38,7 @@ class GitCommandError(RuntimeError):
 
 class UnreadableObjectGitError(GitCommandError):
     def __init__(self, error: GitCommandError, retried: RetriedOutcome[Any]) -> None:
-        self.object_id = retried.unreadable_object_id or ""
+        self.object_id = retried.unreadable_object_id or retried.missing_object_id or ""
         self.attempts = retried.attempts
         note = retried.note() or lasting_failure_note(self.object_id, self.attempts)
         super().__init__(error.returncode, error.cmd, with_note(error.stderr, note))
@@ -53,9 +53,9 @@ def _settled(cmd: list[str], retried: RetriedOutcome[Any]) -> subprocess.Complet
     if isinstance(outcome, GitCommandError | subprocess.CalledProcessError) and retried.landed:
         return subprocess.CompletedProcess(cmd, 0, as_text(getattr(outcome, "output", "")), as_text(outcome.stderr))
     if isinstance(outcome, GitCommandError):
-        raise outcome if retried.unreadable_object_id is None else UnreadableObjectGitError(outcome, retried)
+        raise outcome if not retried.note() else UnreadableObjectGitError(outcome, retried)
     if isinstance(outcome, subprocess.CalledProcessError):
-        raise outcome if retried.unreadable_object_id is None else annotated_called_process_error(outcome, retried)
+        raise outcome if not retried.note() else annotated_called_process_error(outcome, retried)
     return annotated_result(retried)
 
 
@@ -99,7 +99,7 @@ def _settled_git_error(args: list[str], retried: RetriedOutcome[subprocess.Compl
     error = GitCommandError(
         res.returncode, redact_command(args), redact_agent_secrets(res.stderr.strip() or res.stdout.strip())
     )
-    return error if retried.unreadable_object_id is None else UnreadableObjectGitError(error, retried)
+    return error if not retried.note() else UnreadableObjectGitError(error, retried)
 
 
 class GitRepository:

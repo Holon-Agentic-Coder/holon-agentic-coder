@@ -110,6 +110,21 @@ def _success_rows_restated_by(refusal: dict[str, Any], earlier_rows: list[dict[s
     ]
 
 
+def _is_overturned_success(success_row: dict[str, Any], ordered_rows: list[dict[str, Any]]) -> bool:
+    return any(
+        _counts_as_failure(row)
+        and not _is_sync_conflict(row)
+        and str(row.get("failure_reason") or "") not in _SUPERSEDABLE_REFUSAL_REASONS
+        for row in _rows_after(success_row, ordered_rows)
+        if row.get("execution_id") == success_row.get("execution_id")
+    )
+
+
+def _latest_delivery(delivered_rows: list[dict[str, Any]], ordered_rows: list[dict[str, Any]]) -> dict[str, Any]:
+    standing_rows = [row for row in delivered_rows if not _is_overturned_success(row, ordered_rows)]
+    return (standing_rows or delivered_rows)[-1]
+
+
 def _rows_before_last_approval(
     execution_rows: list[dict[str, Any]], plan_rows: list[dict[str, Any]]
 ) -> list[dict[str, Any]]:
@@ -147,7 +162,7 @@ def without_superseded_refusals(
         for row in (refusal, *restated_rows)
     }
     # why: an approved touch set refusal leaves the code of its attempt in place, so that attempt can be the delivery.
-    superseded_ids.discard(id(delivered_rows[-1]))
+    superseded_ids.discard(id(_latest_delivery(delivered_rows, ordered_rows)))
     return [row for row in execution_rows if id(row) not in superseded_ids]
 
 

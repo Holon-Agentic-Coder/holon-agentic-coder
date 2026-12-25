@@ -9,9 +9,14 @@ from typing import Any
 import pytest
 from sandbox_executor.calibration import PredictedMetrics, parse_actual_metrics
 from sandbox_executor.calibration.actual import ActualMetrics
-from sandbox_executor.calibration_outcome import TOUCH_SET_FAILURE_REASON, without_superseded_refusals
+from sandbox_executor.calibration_outcome import (
+    SYNC_CONFLICT_STATUS,
+    TOUCH_SET_FAILURE_REASON,
+    without_superseded_refusals,
+)
 from sandbox_executor.flow.stages.touch_set_guard import TOUCH_SET_VIOLATION
 from sandbox_executor.git import EMPTY_DIFF_FAILURE_REASON
+from sandbox_executor.module_budget_guard import MODULE_BUDGET_CHANGE_REFUSED
 
 PLAN = "I-t/P-t/_"
 OTHER_PLAN = "I-t/P-other/_"
@@ -114,6 +119,7 @@ both_empty_attempt_shapes = pytest.mark.parametrize(
     "with_success_row", [True, False], ids=["own_success", "no_success"]
 )
 shared_and_separate_ids = pytest.mark.parametrize("empty_id", [FIRST, SECOND], ids=["shared_id", "separate_id"])
+other_failure_reasons = pytest.mark.parametrize("reason", [MODULE_BUDGET_CHANGE_REFUSED, "gates_failed", ""])
 both_refusal_reasons = pytest.mark.parametrize("reason", [EMPTY_DIFF_FAILURE_REASON, TOUCH_SET_FAILURE_REASON])
 
 
@@ -245,6 +251,39 @@ class TestOtherFailuresKeepTheirMeaning:
         assert actual.p_success_clean == 1.0
         assert actual.p_success_with_bugs == 0.0
         assert actual.bug_ev_drag == IMPACT
+
+    @other_failure_reasons
+    def test_later_attempt_that_failed_for_another_reason_never_replaces_the_refused_delivery(
+        self, score, reason: str
+    ) -> None:
+        rows = [
+            *_delivery_refused_for_touch_set(),
+            *_refused_attempt(SECOND, with_success_row=True, reason=reason),
+            _review_row(20),
+        ]
+        actual = score(rows)
+        _assert_figures(actual, LATER_FIGURES)
+        assert actual.exit_code == 1
+        assert actual.p_success_clean == 1.0
+        assert actual.ev_clean > 0.0
+        assert actual.p_success_with_bugs == 0.0
+        assert actual.bug_ev_drag == IMPACT
+
+    @other_failure_reasons
+    def test_later_failure_under_the_id_of_the_refused_delivery_stays_failed(self, score, reason: str) -> None:
+        rows = [
+            *_delivery_refused_for_touch_set(),
+            *_refused_attempt(FIRST, with_success_row=True, reason=reason),
+            _review_row(20),
+        ]
+        _assert_scored_as_failed(score(rows), LATER_FIGURES)
+
+    def test_later_attempt_with_a_resolved_sync_conflict_is_the_delivery(self) -> None:
+        success = _attempt_row(11, SECOND, LATER_FIGURES)
+        conflict = {**success, "status": SYNC_CONFLICT_STATUS, "ledger_revision": 2}
+        execution_rows = [*_delivery_refused_for_touch_set(), success, conflict]
+        kept = without_superseded_refusals(execution_rows, [*execution_rows, _review_row(20)])
+        assert kept == [success, conflict]
 
     def test_red_gates_before_a_superseded_empty_attempt_still_score_as_failed(self, score) -> None:
         rows = [

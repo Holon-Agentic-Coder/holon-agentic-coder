@@ -7,12 +7,13 @@ import os
 from collections.abc import Mapping
 from typing import Any
 
-from sandbox_executor.cli.commands._flow_amend_in_place import decide_in_place_amendment
+from sandbox_executor.cli.commands._flow_amend_in_place import decide_in_place_amendment, decide_split_amendment
 from sandbox_executor.cli.commands._flow_amend_record import SCOPE_ONLY_FIELDS, amendment_row, record_amendment_row
 from sandbox_executor.exit_errors import CliRefusal
 from sandbox_executor.flow.checkpoint import save_checkpoint
 from sandbox_executor.flow.context import FlowStage
 from sandbox_executor.flow.stages.plan_amend import AMENDMENT_IN_PLACE_KEY, InPlaceAmendment
+from sandbox_executor.flow.stages.split_amendment import _SPLIT_AMENDMENT_KEY, _apply_split_amendment, _SplitAmendment
 from sandbox_executor.intent_refresh import (
     ENGINE_RECORDED_STAGE_KEY,
     REFRESHED_INTENT_FIELDS,
@@ -42,6 +43,7 @@ _RUNTIME_METADATA_KEYS = frozenset(
         "repairs_base",
         "root_scope",
         AMENDMENT_IN_PLACE_KEY,
+        _SPLIT_AMENDMENT_KEY,
     }
 )
 # why: the resume refresh path already adopts these fields, so they are never silently ignored
@@ -153,7 +155,16 @@ def _refuse_dropped_fields(intent_file: str, payload: dict[str, Any], checkpoint
         )
 
 
-def _choose_resume_stage(args: argparse.Namespace, intent_file: str, changed_fields: list[str]) -> None:
+def _choose_resume_stage(
+    args: argparse.Namespace, intent_file: str, changed_fields: list[str], split: _SplitAmendment | None
+) -> None:
+    if split is not None:
+        logger.info(
+            "Amended the checkpointed intent from '%s' and kept the resume stage: the plan was split into "
+            "sub-intents, so its children and the combined pull request continue with the amended intent.",
+            intent_file,
+        )
+        return
     if SCOPE_ONLY_FIELDS.issuperset(changed_fields):
         logger.info(
             "Amended the checkpointed intent from '%s'; only scope field(s) changed (%s), so the resume stage is kept.",
@@ -165,16 +176,16 @@ def _choose_resume_stage(args: argparse.Namespace, intent_file: str, changed_fie
     logger.info("Amended the checkpointed intent from '%s' and rewound the resume to planning.", intent_file)
 
 
-def _superseded_execution(context: Any, in_place: InPlaceAmendment | None) -> str | None:
-    if in_place is None:
+def _superseded_execution(context: Any, continued: InPlaceAmendment | _SplitAmendment | None) -> str | None:
+    if continued is None:
         return context.execution_branch
     earlier = context.amendment_superseded_execution
     # why: an amendment applied in place continues its execution branch, so that branch is never superseded
-    return None if earlier == in_place.execution_branch else earlier
+    return None if earlier == continued.execution_branch else earlier
 
 
-def _restart_for_amended_intent(context: Any, in_place: InPlaceAmendment | None) -> None:
-    context.amendment_superseded_execution = _superseded_execution(context, in_place)
+def _restart_for_amended_intent(context: Any, continued: InPlaceAmendment | _SplitAmendment | None) -> None:
+    context.amendment_superseded_execution = _superseded_execution(context, continued)
     restart_review_passes(context)
     context.log(
         f"Amended intent: reset the Stage 4 review iteration budget to {context.max_review_iterations} iteration(s)."
@@ -199,22 +210,39 @@ def apply_intent_amendment(args: argparse.Namespace, context: Any, checkpoint_pa
     _refuse_dropped_fields(intent_file, payload, checkpoint_intent)
     amended_intent = _amended_intent_data(checkpoint_intent, payload)
     # why: decided before the dry-run split, so both modes decide alike and a refusal precedes every write
-    in_place = decide_in_place_amendment(context, amended_intent, changed_fields)
+    split = decide_split_amendment(context, amended_intent, changed_fields)
+    in_place = None if split is not None else decide_in_place_amendment(context, amended_intent, changed_fields)
+    if split is not None:
+        _apply_split_amendment(context, amended_intent, split)
     # why: the current invocation decides the skip; a stale checkpointed dry_run must not drop the amendment row
     if bool(getattr(args, "dry_run", False)):
         context.intent_data = amended_intent
-        _restart_for_amended_intent(context, in_place)
+        _restart_for_amended_intent(context, split or in_place)
         logger.info("Skipped the intent amendment ledger row and checkpoint save for a dry run.")
     else:
-        row_fields = _user_authored_fields(payload)
-        if in_place is not None:
-            row_fields[AMENDMENT_IN_PLACE_KEY] = in_place.as_metadata()
-        row = amendment_row(context.intent_branch, checkpoint_intent, row_fields, utc_now_z())
-        # why: the row is committed and pushed first, so a refusal leaves the checkpoint as it was.
-        record_amendment_row(context, row)
-        context.intent_data = amended_intent
-        _restart_for_amended_intent(context, in_place)
-        # why: a run halted before Stage 2 saves must still resume at planning, never at the stage reached before
-        save_checkpoint(context, checkpoint_path, in_flight_stage=FlowStage.PLAN if in_place is not None else None)
+        _record_and_save(context, checkpoint_path, payload, amended_intent, (split, in_place))
     context.intent_amended = True
-    _choose_resume_stage(args, intent_file, changed_fields)
+    _choose_resume_stage(args, intent_file, changed_fields, split)
+
+
+def _record_and_save(
+    context: Any,
+    checkpoint_path: str,
+    payload: dict[str, Any],
+    amended_intent: dict[str, Any],
+    decision: tuple[_SplitAmendment | None, InPlaceAmendment | None],
+) -> None:
+    split, in_place = decision
+    checkpoint_intent = context.intent_data if isinstance(context.intent_data, dict) else {}
+    row_fields = _user_authored_fields(payload)
+    if in_place is not None:
+        row_fields[AMENDMENT_IN_PLACE_KEY] = in_place.as_metadata()
+    if split is not None:
+        row_fields[_SPLIT_AMENDMENT_KEY] = split.as_metadata()
+    row = amendment_row(context.intent_branch, checkpoint_intent, row_fields, utc_now_z())
+    # why: the row is committed and pushed first, so a refusal leaves the checkpoint as it was.
+    record_amendment_row(context, row)
+    context.intent_data = amended_intent
+    _restart_for_amended_intent(context, split or in_place)
+    # why: a run halted before Stage 2 saves must still resume at planning, never at the stage reached before
+    save_checkpoint(context, checkpoint_path, in_flight_stage=FlowStage.PLAN if in_place is not None else None)

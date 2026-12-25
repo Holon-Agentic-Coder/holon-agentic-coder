@@ -13,6 +13,7 @@ from sandbox_executor.exit_errors import CliRefusal
 from sandbox_executor.flow import FlowContext, FlowStage, StageResult, StageStatus
 from sandbox_executor.flow.checkpoint import load_checkpoint
 from sandbox_executor.flow.stages.plan_amend import AMENDMENT_IN_PLACE_KEY
+from sandbox_executor.flow.stages.split_amendment import _SPLIT_AMENDMENT_KEY
 from sandbox_executor.intent_refresh import SELF_EXPLAINING_MARKER
 from sandbox_executor.ledger.merged import read_merged_rows_at_ref
 
@@ -220,7 +221,7 @@ def test_replanning_amendment_that_narrows_the_scope_is_refused_before_any_write
     assert repos.written_state() == written_before
 
 
-def test_replanning_amendment_of_a_decomposed_plan_is_refused_naming_the_field(repos: InPlaceRepos) -> None:
+def test_replanning_amendment_of_a_decomposed_plan_is_recorded_as_a_split_amendment(repos: InPlaceRepos) -> None:
     context = repos.checkpoint_context()
     progress = [{"index": 1, "slug": "child", "intent_branch": f"{_INTENT_PREFIX}/P-1797596000-CLA-X/_"}]
     context.stage_results[FlowStage.EXECUTE.value] = StageResult(
@@ -229,14 +230,13 @@ def test_replanning_amendment_of_a_decomposed_plan_is_refused_naming_the_field(r
         payload={"decomposed": True, "children_progress": progress, "plan_branch": _PLAN_BRANCH},
     )
     repos.write_checkpoint(context)
-    written_before = repos.written_state()
 
-    with pytest.raises(CliRefusal) as refusal:
-        repos.amend(_amended(acceptance_criteria=_AMENDED_CRITERIA))
+    amended = repos.amend(_amended(acceptance_criteria=_AMENDED_CRITERIA))
 
-    assert "field(s) acceptance_criteria" in refusal.value.message
-    assert "split into sub-intents cannot be amended in place" in refusal.value.message
-    assert repos.written_state() == written_before
+    assert amended.intent_data[_SPLIT_AMENDMENT_KEY]["amended_fields"] == ["acceptance_criteria"]
+    assert AMENDMENT_IN_PLACE_KEY not in amended.intent_data
+    assert _SPLIT_AMENDMENT_KEY in repos.newest_intent_row(_EXECUTION_BRANCH)
+    assert AMENDMENT_IN_PLACE_KEY not in repos.newest_intent_row(_EXECUTION_BRANCH)
 
 
 def test_changed_immutable_lineage_field_is_refused_with_nothing_written(repos: InPlaceRepos) -> None:

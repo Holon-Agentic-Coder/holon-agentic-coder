@@ -236,7 +236,7 @@ def test_case_b_failed_codemod_restores_tip_and_keeps_branch(
     assert _git(executed.host, "status", "--porcelain", "--untracked-files=no") == ""
 
 
-def test_case_c_parent_goal_amendment_refused_names_field(executed: AmendedFlow) -> None:
+def test_case_c_parent_goal_amendment_of_a_split_plan_keeps_the_resume_stage(executed: AmendedFlow) -> None:
     progress = [{"index": 1, "slug": "child", "intent_branch": f"{executed.plan_branch.removesuffix('/_')}/P-9-a-m/_"}]
     payload = {"decomposed": True, "children_progress": progress, "plan_branch": executed.plan_branch}
     executed.context.stage_results[FlowStage.EXECUTE.value] = StageResult(
@@ -244,10 +244,12 @@ def test_case_c_parent_goal_amendment_refused_names_field(executed: AmendedFlow)
     )
     _write_checkpoint(executed)
 
-    message = _refusal_of(executed, goal=AMENDED_GOAL)
+    context = _amend(executed, goal=AMENDED_GOAL)
 
-    assert "field(s) goal" in message
-    assert "split into sub-intents" in message
+    assert context.stage_results[FlowStage.EXECUTE.value].payload["parent_amendment"]["goal"] == AMENDED_GOAL
+    assert AMENDMENT_IN_PLACE_KEY not in context.intent_data
+    saved = load_checkpoint(str(_checkpoint_path(executed))).context
+    assert saved.stage_results[FlowStage.EXECUTE.value].payload["parent_amendment"]["goal"] == AMENDED_GOAL
 
 
 def test_case_c_child_acceptance_amendment_refused_names_field(executed: AmendedFlow) -> None:

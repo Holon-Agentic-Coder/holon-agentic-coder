@@ -11,8 +11,6 @@ from sandbox_executor.cli.commands._flow_amend_record import (
     _unpushable_tip_failure,
 )
 from sandbox_executor.exit_errors import CliRefusal
-from sandbox_executor.flow.child_progress import has_recorded_decomposition
-from sandbox_executor.flow.context import FlowStage
 from sandbox_executor.flow.stages.plan_amend import (
     _PROBE_FAILURES,
     AMENDMENT_IN_PLACE_KEY,
@@ -28,6 +26,12 @@ from sandbox_executor.flow.stages.plan_amend_refusal import (
     _probe_failure_refusal,
     _refuse_child_intent_amendment,
     _refuse_unusable_plan_branch,
+)
+from sandbox_executor.flow.stages.split_amendment import (
+    _SPLIT_AMENDMENT_KEY,
+    _decomposition_payload,
+    _snapshot_split_amendment,
+    _SplitAmendment,
 )
 from sandbox_executor.ref_names import from_branch_ref
 
@@ -58,12 +62,6 @@ def _refuse_unappliable_amendment(context: Any, amended_intent: Mapping[str, Any
             f"({'; '.join(narrowed)}). Such an amendment is applied in place on the existing plan and execution "
             f"branches, which cannot give up paths the earlier run was allowed to change. {_NOTHING_WRITTEN} "
             "Amend without narrowing the scope, or start a fresh flow."
-        )
-    if has_recorded_decomposition(context.stage_results.get(FlowStage.EXECUTE.value), context.plan_branch):
-        raise CliRefusal(
-            f"Error: the amendment changes the field(s) {names}, but the plan of this flow was split into "
-            f"sub-intents, and a plan split into sub-intents cannot be amended in place. {_NOTHING_WRITTEN} "
-            "Start a fresh flow for the amended intent."
         )
 
 
@@ -116,6 +114,27 @@ def _amendment_awaiting_replan(context: Any, amended_intent: Mapping[str, Any]) 
     return recorded
 
 
+def decide_split_amendment(
+    context: Any, amended_intent: dict[str, Any], changed_fields: Sequence[str]
+) -> _SplitAmendment | None:
+    replanning = [name for name in changed_fields if name not in SCOPE_ONLY_FIELDS]
+    if not replanning or _decomposition_payload(context) is None:
+        return None
+    # why: metadata of an earlier amendment no longer describes the pending one
+    amended_intent.pop(AMENDMENT_IN_PLACE_KEY, None)
+    amended_intent.pop(_SPLIT_AMENDMENT_KEY, None)
+    _refuse_child_intent_amendment(context, replanning)
+    if not is_amendable_in_place(context):
+        return None
+    _refuse_unappliable_amendment(context, amended_intent, replanning)
+    _fetch_flow_branches(context)
+    _refuse_unusable_plan_branch(context)
+    snapshot = _snapshot_split_amendment(context, replanning)
+    if snapshot is not None:
+        amended_intent[_SPLIT_AMENDMENT_KEY] = snapshot.as_metadata()
+    return snapshot
+
+
 def decide_in_place_amendment(
     context: Any, amended_intent: dict[str, Any], changed_fields: Sequence[str]
 ) -> InPlaceAmendment | None:
@@ -125,8 +144,9 @@ def decide_in_place_amendment(
         return _amendment_awaiting_replan(context, amended_intent)
     # why: metadata of an earlier amendment no longer describes the pending one
     amended_intent.pop(AMENDMENT_IN_PLACE_KEY, None)
+    amended_intent.pop(_SPLIT_AMENDMENT_KEY, None)
     _refuse_child_intent_amendment(context, replanning)
-    if not is_amendable_in_place(context):
+    if not is_amendable_in_place(context) or _decomposition_payload(context) is not None:
         return None
     _refuse_unappliable_amendment(context, amended_intent, replanning)
     _fetch_flow_branches(context)

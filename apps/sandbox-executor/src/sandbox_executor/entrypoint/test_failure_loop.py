@@ -8,6 +8,8 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any
 
+from sandbox_executor.entrypoint.failed_test_names import measurement_passed as measurement_passed
+from sandbox_executor.entrypoint.failed_test_names import note_test_run
 from sandbox_executor.entrypoint.targeted_test_mode import run_targeted_selection, select_targeted_tests
 from sandbox_executor.entrypoint.test_failure_blocker import blocker_from_text
 from sandbox_executor.entrypoint.test_failure_classify import (
@@ -143,10 +145,6 @@ class _Case:
     diagnosis: Diagnosis | None = None
 
 
-def measurement_passed(measurement: TestMeasurement) -> bool:
-    return measurement.run_error is None and measurement.exit_code == 0 and (measurement.rate or 0.0) >= 1.0
-
-
 TargetedPaths = tuple[Sequence[str], Sequence[str]]
 
 
@@ -161,7 +159,9 @@ def measure_selection(
         changed_paths, named_paths = targeted
         selection = select_targeted_tests(workspace, changed_paths, named_paths)
         measurement = run_targeted_selection(workspace, selection, summary_runner)
-    return measurement, summary_runner.last_output or measurement.output_excerpt
+    output = summary_runner.last_output or measurement.output_excerpt
+    note_test_run(measurement, output)
+    return measurement, output
 
 
 def fix_prompt(request: FixRequest) -> str:

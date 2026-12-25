@@ -1,20 +1,30 @@
 from __future__ import annotations
 
+import subprocess
 from collections.abc import Iterator
+from types import SimpleNamespace
 
 import pytest
+from sandbox_executor.entrypoint import executor_test_run
+from sandbox_executor.entrypoint.executor_test_run import measure_executor_tests
 from sandbox_executor.entrypoint.failed_test_names import (
-    NO_TEST_NAME_FOUND,
-    FailedTests,
     bounded_failed_tests,
     failed_test_names_in,
     failed_tests_of,
-    forget_test_runs,
-    last_failed_tests,
     note_test_run,
 )
 from sandbox_executor.entrypoint.review_failure_detail import MAX_NAMED_FAILURES, NAMES_MAX_CHARS
-from sandbox_executor.entrypoint.test_measurement import TestMeasurement
+from sandbox_executor.entrypoint.test_failure_loop import LoopOutcome
+from sandbox_executor.entrypoint.test_measurement import TestMeasurement, run_test_task
+from sandbox_executor.last_test_run import (
+    NO_TEST_NAME_FOUND,
+    FailedTests,
+    failed_tests_from_record,
+    forget_test_runs,
+    last_failed_tests,
+)
+
+from tests.process_helpers import ProcessResult
 
 SECRET = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
 
@@ -101,3 +111,65 @@ def test_forgetting_test_runs_clears_the_record() -> None:
     forget_test_runs()
 
     assert last_failed_tests() is None
+
+
+def test_a_record_reads_back_as_the_same_failed_tests() -> None:
+    failed = failed_test_names_in(_failing_output(MAX_NAMED_FAILURES + 1))
+
+    assert failed_tests_from_record(failed.record()) == failed
+
+
+class _CleanRepo:
+    def run(self, *_args: object, **_kwargs: object) -> ProcessResult:
+        return ProcessResult(stdout="")
+
+
+def _executor_run(monkeypatch: pytest.MonkeyPatch, stdout: str, returncode: int) -> None:
+    def fake_test_task(workspace: str, runner: object = None, timeout: float | None = None) -> TestMeasurement:
+        def test_process(argv: list[str], cwd: str, limit: float) -> subprocess.CompletedProcess[str]:
+            return subprocess.CompletedProcess(argv, returncode, stdout=stdout, stderr="")
+
+        return run_test_task(workspace, test_process, timeout=1)
+
+    monkeypatch.setattr(executor_test_run, "run_test_task", fake_test_task)
+    monkeypatch.setattr(executor_test_run, "peak_memory_fraction", lambda: None)
+
+
+def _loop_naming(*failing_ids: str) -> SimpleNamespace:
+    return SimpleNamespace(
+        run=lambda measurement, output: LoopOutcome("blocked", measurement, failing_ids=tuple(failing_ids))
+    )
+
+
+def test_the_executor_row_names_the_failed_tests_of_a_run_the_loop_did_not_take(monkeypatch) -> None:
+    _executor_run(monkeypatch, _failing_output(MAX_NAMED_FAILURES + 1), 1)
+
+    row = measure_executor_tests("/w", _CleanRepo(), "success", failure_loop=lambda *_: None)
+
+    assert row["test_failed_names"]["omitted"] == 1
+    assert row["test_failed_names"]["names"][0] == "tests/test_a.py::test_0"
+
+
+def test_the_executor_row_names_the_failing_ids_of_the_failure_loop_redacted(monkeypatch) -> None:
+    _executor_run(monkeypatch, _failing_output(1), 1)
+
+    row = measure_executor_tests(
+        "/w", _CleanRepo(), "success", failure_loop=lambda *_: _loop_naming(f"t.py::x[{SECRET}]")
+    )
+
+    assert len(row["test_failed_names"]["names"]) == 1
+    assert SECRET not in str(row)
+
+
+def test_the_executor_row_of_a_timed_out_run_says_no_test_name_was_found(monkeypatch) -> None:
+    _executor_run(monkeypatch, "Killed", 124)
+
+    row = measure_executor_tests("/w", _CleanRepo(), "success", failure_loop=lambda *_: None)
+
+    assert row["test_failed_names"] == {"names": [], "omitted": 0, "no_test_name_found": True}
+
+
+def test_the_executor_row_of_a_passing_run_names_no_test(monkeypatch) -> None:
+    _executor_run(monkeypatch, "5 passed in 1s", 0)
+
+    assert "test_failed_names" not in measure_executor_tests("/w", _CleanRepo(), "success")

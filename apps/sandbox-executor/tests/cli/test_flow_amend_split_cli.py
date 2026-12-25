@@ -12,32 +12,19 @@ from typing import Any
 
 import pytest
 from sandbox_executor.cli import main
+from sandbox_executor.cli.commands._flow_amend_record import record_amendment_row
+from sandbox_executor.exit_errors import CliRefusal
 from sandbox_executor.flow import FlowContext, FlowStage, StageResult, StageStatus
 from sandbox_executor.flow.checkpoint import load_checkpoint
 from sandbox_executor.flow.checkpoint_discovery import _checkpoint_names, get_default_checkpoint_path
-from sandbox_executor.flow.child_progress import (
-    FAILED,
-    MERGED,
-    PENDING,
-    PROGRESS_KEY,
-    REVIEW_DONE,
-    has_recorded_decomposition,
-)
+from sandbox_executor.flow.child_progress import FAILED, MERGED, PENDING, PROGRESS_KEY, REVIEW_DONE
 from sandbox_executor.flow.github.merge import MergeResult
 from sandbox_executor.flow.pipeline import PipelineEngine
+from sandbox_executor.flow.stages.split_amendment import _decomposition_payload
 from sandbox_executor.ledger.merged import read_merged_rows_at_ref
 
-from tests.cli.test_flow_amend_in_place import (
-    _AMENDED_CRITERIA,
-    _AMENDED_GOAL,
-    _EXECUTION_BRANCH,
-    _INTENT_BRANCH,
-    _PLAN_BRANCH,
-    InPlaceRepos,
-    _amended,
-    _user_fields,
-    repos,
-)
+from tests.cli import test_flow_amend_in_place as in_place
+from tests.cli.test_flow_amend_in_place import InPlaceRepos, repos
 from tests.flow.decomposition_fakes import UNSYNCED_GATE, child_branch, publish_child
 from tests.flow.test_amended_split_resume import AMENDED_CONSTRAINTS, HALTED_CHILD, approved_child_results, split
 from tests.process_helpers import checked_git
@@ -52,8 +39,9 @@ SLUGS = ("merged-child", "halted-child", "pending-child")
 REREVIEWED_GRANDCHILD = "'grandchild' finished its review before the amendment and is reviewed again"
 REREVIEWED = "'halted-child' finished its review before the amendment and is reviewed again with the amended text"
 FINAL_CORRECTION = "already merged are neither run again nor rewritten; what the amendment changes for their work"
-AMENDED_TEXTS = [_AMENDED_GOAL, *AMENDED_CONSTRAINTS, *_AMENDED_CRITERIA]
-AMENDED_FIELDS = {"goal": _AMENDED_GOAL, "constraints": AMENDED_CONSTRAINTS, "acceptance_criteria": _AMENDED_CRITERIA}
+AMENDED_TEXTS = [in_place._AMENDED_GOAL, *AMENDED_CONSTRAINTS, *in_place._AMENDED_CRITERIA]
+AMENDED_FIELDS = {"goal": in_place._AMENDED_GOAL, "constraints": AMENDED_CONSTRAINTS}
+AMENDED_FIELDS["acceptance_criteria"] = in_place._AMENDED_CRITERIA
 
 
 @dataclass
@@ -65,16 +53,14 @@ class RoleAgents:
             intent = engine.context.intent_data
             prompt = json.dumps([intent.get(name) for name in AMENDED_FIELDS])
             self.calls.append((str(intent.get("slug")), stage.value, prompt))
-            if stage == FlowStage.REVIEW:
-                return approved_child_results()["review"]
-            return StageResult(stage, StageStatus.SUCCESS)
+            done = StageResult(stage, StageStatus.SUCCESS)
+            return approved_child_results()["review"] if stage == FlowStage.REVIEW else done
 
         return run
 
     def execute(self, real: Callable[[PipelineEngine], StageResult]) -> Callable[[PipelineEngine], StageResult]:
         def run(engine: PipelineEngine) -> StageResult:
-            previous = engine.context.stage_results.get(FlowStage.EXECUTE.value)
-            if previous is not None and has_recorded_decomposition(previous, engine.context.plan_branch):
+            if _decomposition_payload(engine.context) is not None:
                 self.calls.append((str(engine.context.intent_data.get("slug")), "children", ""))
                 return real(engine)
             return self.stage(FlowStage.EXECUTE)(engine)
@@ -113,10 +99,8 @@ def agents(monkeypatch: pytest.MonkeyPatch) -> RoleAgents:
     monkeypatch.setattr(f"{CHILDREN}.reconcile_with_origin", lambda *_a, **_k: [])
     monkeypatch.setattr(f"{CHILDREN}._sync_and_retest_child", lambda *_a, **_k: UNSYNCED_GATE)
     monkeypatch.setattr(f"{CHILDREN}.merge_child_pr", lambda *_a, **_k: MergeResult(True, "m1"))
-    monkeypatch.setattr(
-        f"{CHILDREN}.integrate_children",
-        lambda _c, _s, payload: StageResult(EXECUTE, StageStatus.SUCCESS, payload=payload),
-    )
+    integrated = lambda _c, _s, payload: StageResult(EXECUTE, StageStatus.SUCCESS, payload=payload)  # noqa: E731
+    monkeypatch.setattr(f"{CHILDREN}.integrate_children", integrated)
     monkeypatch.setattr("sandbox_executor.cli.commands.flow.pr_watch_scope", lambda *_a, **_k: nullcontext())
     monkeypatch.setattr("sandbox_executor.cli.commands.flow.apply_terminal_gate", lambda _c, code, _r: code)
     monkeypatch.setattr("sandbox_executor.cli.preflight_gate", lambda *_a, **_k: None)
@@ -154,7 +138,7 @@ def _child_checkpoint(flow: InPlaceRepos, text: str | None = None, branch: str =
 
 def _write_grandchild_checkpoint(flow: InPlaceRepos) -> None:
     publish_child(flow.host, GRANDCHILD, HALTED_CHILD, "grandchild", "Add the tokens")
-    checked_git(flow.host, "checkout", "-q", _EXECUTION_BRANCH)
+    checked_git(flow.host, "checkout", "-q", in_place._EXECUTION_BRANCH)
     grandchild = FlowContext(target_worktree=str(flow.host), intent_data={"slug": "grandchild", "goal": "Tokens"})
     grandchild.intent_branch = grandchild.plan_branch = GRANDCHILD
     grandchild.stage_results[FlowStage.REVIEW.value] = approved_child_results()["review"]
@@ -183,8 +167,7 @@ def _shape(flow: InPlaceRepos, shape: Shape) -> Path:
     for entry, status in zip(payload[PROGRESS_KEY], shape.statuses, strict=True):
         entry["status"] = status
         entry["pr_number"] = 9 if status in (MERGED, REVIEW_DONE) else None
-    finished = all(status == MERGED for status in shape.statuses)
-    status = StageStatus.SUCCESS if finished else StageStatus.FAILED
+    status = StageStatus.SUCCESS if all(status == MERGED for status in shape.statuses) else StageStatus.FAILED
     context.stage_results[FlowStage.EXECUTE.value] = StageResult(EXECUTE, status, payload=payload)
     if shape.stage in ("review", "completed"):
         context.stage_results[FlowStage.REVIEW.value] = approved_child_results()["review"]
@@ -192,14 +175,14 @@ def _shape(flow: InPlaceRepos, shape: Shape) -> Path:
         _write_child_checkpoint(flow, shape.child)
     checkpoint = flow.checkpoint
     if "execute" in shape.flags:
-        checkpoint = Path(get_default_checkpoint_path(str(flow.host), _checkpoint_names(_user_fields())[1]))
+        checkpoint = Path(get_default_checkpoint_path(str(flow.host), _checkpoint_names(in_place._user_fields())[1]))
     checkpoint.parent.mkdir(parents=True, exist_ok=True)
     checkpoint.write_text(json.dumps({"context": context.to_dict(), "current_stage": shape.stage}), encoding="utf-8")
     return checkpoint
 
 
 def _flow(monkeypatch: pytest.MonkeyPatch, flow: InPlaceRepos, *flags: str, **fields: Any) -> int:
-    flow.intent_file.write_text(json.dumps(_amended(**{**AMENDED_FIELDS, **fields})), encoding="utf-8")
+    flow.intent_file.write_text(json.dumps(in_place._amended(**{**AMENDED_FIELDS, **fields})), encoding="utf-8")
     monkeypatch.setattr(sys, "argv", ["holon", "flow", str(flow.intent_file), "--amend-intent", *flags])
     with pytest.raises(SystemExit) as exited:
         main()
@@ -216,12 +199,6 @@ def _written(flow: InPlaceRepos) -> tuple[Any, ...]:
     return *flow.written_state(), {str(path): hashlib.sha256(path.read_bytes()).hexdigest() for path in files}
 
 
-def _flags(flow: InPlaceRepos, checkpoint: Path, shape: Shape) -> list[str]:
-    if "execute" in shape.flags:
-        return [*shape.flags, "--target-worktree", str(flow.host)]
-    return ["--checkpoint", str(checkpoint), *shape.flags]
-
-
 @pytest.mark.parametrize("name", list(SHAPES))
 def test_an_amended_split_flow_continues_through_the_command_line(
     split: InPlaceRepos, agents: RoleAgents, monkeypatch: pytest.MonkeyPatch, caplog: Any, name: str
@@ -229,9 +206,10 @@ def test_an_amended_split_flow_continues_through_the_command_line(
     shape = SHAPES[name]
     checkpoint = _shape(split, shape)
     branches_before = checked_git(split.origin, "for-each-ref", "--format=%(refname)")
-
-    code = _flow(monkeypatch, split, *_flags(split, checkpoint, shape))
-
+    flags = ["--checkpoint", str(checkpoint), *shape.flags]
+    if "execute" in shape.flags:
+        flags = [*shape.flags, "--target-worktree", str(split.host)]
+    code = _flow(monkeypatch, split, *flags)
     assert code == 0, caplog.text
     unfinished = [slug for slug, status in zip(SLUGS, shape.statuses, strict=True) if status != MERGED]
     assert agents.stages_of(PARENT) == ["children"] * bool(unfinished) + ["review", "calibrate"]
@@ -242,39 +220,56 @@ def test_an_amended_split_flow_continues_through_the_command_line(
     if shape.child == "split":
         assert agents.stages_of("grandchild")[0] == "intent"
     if shape.child == "split-reviewed":
+        assert agents.stages_of("halted-child")[0] == "children"
         assert agents.stages_of("grandchild")[0] == "review"
         assert REREVIEWED_GRANDCHILD in caplog.text
     if shape.child == "completed":
         assert agents.stages_of("halted-child")[0] == "review"
     assert checked_git(split.origin, "for-each-ref", "--format=%(refname)") == branches_before
-    for branch in (_INTENT_BRANCH, _EXECUTION_BRANCH):
+    for branch in (in_place._INTENT_BRANCH, in_place._EXECUTION_BRANCH):
         assert [("amended_split_flow" in row) for row in _amended_rows(split, branch)] == [True]
     assert len(_amended_rows(split, HALTED_CHILD)) == (1 if shape.child else 0)
-    assert _amended_rows(split, _PLAN_BRANCH) == []
+    assert _amended_rows(split, in_place._PLAN_BRANCH) == []
     logs = "\n".join(load_checkpoint(str(checkpoint)).context.logs)
     assert (REVIEW_DONE in shape.statuses, MERGED in shape.statuses) == (REREVIEWED in logs, FINAL_CORRECTION in logs)
 
 
-def test_a_stop_between_the_last_row_and_the_checkpoint_save_records_no_row_twice(
-    split: InPlaceRepos, agents: RoleAgents, monkeypatch: pytest.MonkeyPatch
+def _refuse_the_grandchild_row(context: FlowContext, row: dict[str, Any]) -> None:
+    if context.intent_branch == GRANDCHILD:
+        raise CliRefusal("Error: the push of the grandchild amendment row was refused.")
+    record_amendment_row(context, row)
+
+
+STOPS = {
+    "child-halted-in-stage-3": ("save_checkpoint", _stop_before_the_save),
+    "split-child-with-reviewed-grandchild": ("record_amendment_row", _refuse_the_grandchild_row),
+}
+
+
+@pytest.mark.parametrize("name", list(STOPS))
+def test_a_stop_before_the_checkpoint_save_records_no_row_twice_and_keeps_every_review_done_sub_intent(
+    split: InPlaceRepos, agents: RoleAgents, monkeypatch: pytest.MonkeyPatch, caplog: Any, name: str
 ) -> None:
-    checkpoint = _shape(split, SHAPES["child-halted-in-stage-3"])
+    checkpoint, (seam, stop) = _shape(split, SHAPES[name]), STOPS[name]
     with monkeypatch.context() as stopped:
-        stopped.setattr("sandbox_executor.cli.commands._flow_amend.save_checkpoint", _stop_before_the_save)
+        stopped.setattr(f"sandbox_executor.cli.commands._flow_amend.{seam}", stop)
         assert _flow(monkeypatch, split, "--checkpoint", str(checkpoint)) == 1
     assert agents.calls == []
-
+    caplog.clear()
     assert _flow(monkeypatch, split, "--checkpoint", str(checkpoint)) == 0
-
-    branches = (_INTENT_BRANCH, _EXECUTION_BRANCH, HALTED_CHILD)
+    branches = (in_place._INTENT_BRANCH, in_place._EXECUTION_BRANCH, HALTED_CHILD)
     assert [len(_amended_rows(split, branch)) for branch in branches] == [1, 1, 1]
     assert agents.stages_of(PARENT) == ["children", "review", "calibrate"]
+    if name.startswith("split"):
+        assert agents.stages_of("grandchild")[0] == "review"
+        assert REREVIEWED_GRANDCHILD in caplog.text
 
 
+@pytest.mark.parametrize("name", ["child-halted-in-stage-4", "split-child-with-reviewed-grandchild"])
 def test_a_dry_run_decides_alike_through_the_command_line_and_writes_nothing(
-    split: InPlaceRepos, agents: RoleAgents, monkeypatch: pytest.MonkeyPatch
+    split: InPlaceRepos, agents: RoleAgents, monkeypatch: pytest.MonkeyPatch, caplog: Any, name: str
 ) -> None:
-    checkpoint = _shape(split, SHAPES["child-halted-in-stage-4"])
+    checkpoint, reported = _shape(split, SHAPES[name]), REREVIEWED_GRANDCHILD if "split" in name else REREVIEWED
     decided: list[tuple[str, list[str]]] = []
 
     def pipeline(context: FlowContext, from_stage: str, checkpoint_path: str) -> dict[str, Any]:
@@ -283,14 +278,14 @@ def test_a_dry_run_decides_alike_through_the_command_line_and_writes_nothing(
 
     monkeypatch.setattr("sandbox_executor.cli.run_flow_pipeline", pipeline)
     written_before = _written(split)
-
     _flow(monkeypatch, split, "--checkpoint", str(checkpoint), "--dry-run")
-
     assert _written(split) == written_before
+    assert reported in caplog.text
+    caplog.clear()
     _flow(monkeypatch, split, "--checkpoint", str(checkpoint))
+    assert reported in caplog.text
     assert decided[0] == decided[1]
     assert decided[0][0] == FlowStage.EXECUTE.value
-    assert any(REREVIEWED in line for line in decided[0][1])
 
 
 def test_a_second_amendment_replaces_the_first_in_every_prompt(
@@ -313,7 +308,7 @@ def _sub_intent_flow(_flow: InPlaceRepos, context: FlowContext) -> None:
 
 
 def _unpublished_plan_branch(_flow: InPlaceRepos, context: FlowContext) -> None:
-    missing = _PLAN_BRANCH.replace("P-1797595056", "P-1797595057")
+    missing = in_place._PLAN_BRANCH.replace("P-1797595056", "P-1797595057")
     context.plan_branch = missing
     context.stage_results[FlowStage.EXECUTE.value].payload["plan_branch"] = missing
 
@@ -323,25 +318,17 @@ def _unpushed_child_commit(flow: InPlaceRepos, _context: FlowContext) -> None:
     (flow.host / "src" / "lexer.py").write_text("lex = 1\n", encoding="utf-8")
     checked_git(flow.host, "add", "-A")
     checked_git(flow.host, "commit", "-qm", "child work origin does not have")
-    checked_git(flow.host, "checkout", "-q", _EXECUTION_BRANCH)
+    checked_git(flow.host, "checkout", "-q", in_place._EXECUTION_BRANCH)
 
 
-UNCHANGED_GOAL = {name: _user_fields()[name] for name in ("goal", "acceptance_criteria")}
+UNCHANGED_GOAL = {name: in_place._user_fields()[name] for name in ("goal", "acceptance_criteria")}
 REFUSALS = {
     "narrowing": (lambda *_: None, {"scope": ["src/app.py"]}, "narrows the scope"),
     "sub-intent": (_sub_intent_flow, UNCHANGED_GOAL, "field(s) constraints of the sub-intent flow"),
     "plan-branch": (_unpublished_plan_branch, {}, "exists neither on origin nor locally"),
-    "child-checkpoint": (
-        lambda flow, _context: _child_checkpoint(flow, "not json"),
-        {},
-        "of sub-intent 'halted-child'",
-    ),
+    "child-checkpoint": (lambda flow, _: _child_checkpoint(flow, "not json"), {}, "of sub-intent 'halted-child'"),
     "unpushed-child-work": (_unpushed_child_commit, {}, "holds work origin does not have"),
-    "uncommitted-child-work": (
-        lambda flow, _context: (flow.host / "src" / "app.py").write_text("edit\n"),
-        {},
-        "holds uncommitted work",
-    ),
+    "uncommitted-child-work": (lambda flow, _: (flow.host / "src" / "app.py").write_text("e"), {}, "uncommitted work"),
 }
 
 
@@ -355,9 +342,7 @@ def test_every_refusal_precedes_the_first_write(
     prepare(split, context)
     split.write_checkpoint(context)
     written_before = _written(split)
-
     code = _flow(monkeypatch, split, "--checkpoint", str(split.checkpoint), *dry_run, **changes)
-
     assert (code, agents.calls) == (1, [])
     assert named in capsys.readouterr().err
     assert _written(split) == written_before

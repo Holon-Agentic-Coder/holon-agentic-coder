@@ -129,14 +129,20 @@ def _reset_rereviewed(payload: Mapping[str, Any], rereviewed: Sequence[str]) -> 
             entry["status"] = IN_PROGRESS
 
 
-def _amend_split_child_progress(child: FlowContext) -> tuple[tuple[str, ...], tuple[str, ...]]:
+def _split_child_outcome(child: FlowContext) -> tuple[tuple[str, ...], tuple[str, ...]]:
     payload = _decomposition_payload(child)
     if payload is None:
         return (), ()
     progress = [entry for entry in payload[PROGRESS_KEY] if isinstance(entry, Mapping)]
     checkpointed = tuple(str(entry.get("slug") or "") for entry, _ in _checkpointed_child_entries(child, progress))
-    rereviewed, left_as_reviewed = _review_done_outcome(progress, checkpointed)
-    _reset_rereviewed(payload, rereviewed)
+    return _review_done_outcome(progress, checkpointed)
+
+
+def _amend_split_child_progress(child: FlowContext) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    rereviewed, left_as_reviewed = _split_child_outcome(child)
+    payload = _decomposition_payload(child)
+    if payload is not None:
+        _reset_rereviewed(payload, rereviewed)
     _log_review_done_children(child, rereviewed, left_as_reviewed)
     return rereviewed, left_as_reviewed
 

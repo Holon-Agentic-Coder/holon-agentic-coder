@@ -58,14 +58,8 @@ KEPT_STAGE = "review"
 
 
 def _progress() -> list[dict[str, Any]]:
-    merged = {
-        "index": 1,
-        "slug": "merged-child",
-        "intent_branch": MERGED_CHILD,
-        "status": MERGED,
-        "merge_commit": "m0",
-        "pr_number": 5,
-    }
+    merged = {"index": 1, "slug": "merged-child", "intent_branch": MERGED_CHILD, "status": MERGED, "pr_number": 5}
+    merged["merge_commit"] = "m0"
     halted = {"index": 2, "slug": "halted-child", "intent_branch": HALTED_CHILD, "status": FAILED}
     pending = {"index": 3, "slug": "pending-child", "intent_branch": PENDING_CHILD, "status": PENDING}
     return [merged, halted, pending]

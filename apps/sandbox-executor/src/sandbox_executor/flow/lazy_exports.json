@@ -753,6 +753,26 @@
     "REQUIRED_BRANCH",
     "resume_merge_error"
   ],
+  "sandbox_executor.flow.review.acceptance_check": [
+    "ACCEPTANCE_FAILURE_KEY",
+    "ACCEPTANCE_FINDING_PREFIX",
+    "ACCEPTANCE_STATUSES",
+    "AcceptanceOutcome",
+    "COVERS_HEAD_KEY",
+    "MET",
+    "NOT_APPLICABLE",
+    "UNMET",
+    "acceptance_consensus_fields",
+    "acceptance_halt_reasons",
+    "asked_criteria_for",
+    "check_approved_head",
+    "covering_record",
+    "dispatch_acceptance_check",
+    "evaluate_exit_with_acceptance",
+    "judged_result",
+    "review_consensus",
+    "unmet_findings"
+  ],
   "sandbox_executor.flow.review.acceptance_gate": [
     "AcceptanceGateResult",
     "acceptance_gate_blockers",

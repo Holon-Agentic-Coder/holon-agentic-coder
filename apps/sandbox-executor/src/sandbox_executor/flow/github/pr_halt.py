@@ -4,6 +4,12 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
+from sandbox_executor.acceptance_contract import (
+    ACCEPTANCE_RECORD_KEY,
+    AcceptanceReplyFailure,
+    criteria_verdicts,
+    unmet_criteria,
+)
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageStatus
 from sandbox_executor.flow.github.adapter import (
     GitHubAdapter,
@@ -14,6 +20,12 @@ from sandbox_executor.flow.github.pr_halt_classify import HaltRootCause, classif
 from sandbox_executor.flow.github.pr_hold_clear import clear_held_pr
 from sandbox_executor.flow.github.pr_lifecycle import open_pr_lifecycle
 from sandbox_executor.flow.github.pr_links import superseded_by_sentence
+from sandbox_executor.flow.issue_criteria import resolve_issue_number
+from sandbox_executor.flow.review.acceptance_check import (
+    ACCEPTANCE_FAILURE_KEY,
+    COVERS_HEAD_KEY,
+    review_consensus,
+)
 from sandbox_executor.flow.review.proxy_env import review_proxy_env
 from sandbox_executor.flow.review_restart import approval_stands
 from sandbox_executor.redaction import redact_agent_secrets
@@ -28,6 +40,7 @@ _PIPELINE_STAGE_ORDER = (
 _MAX_COMMENT_CHARS = 4000
 _HALTED_BEFORE_APPROVAL = "halted before approval"
 _ENDED_BEFORE_FINAL_HEAD_CI = "ended before CI passed on the final head"
+_MERGED_STATUS = "merged"
 
 
 @dataclass(frozen=True)
@@ -57,6 +70,30 @@ def _comment_has_marker(comments: Any, marker: str) -> bool:
     return any(isinstance(item, dict) and marker in str(item.get("body") or "") for item in comments)
 
 
+def _unmet_in_record(record: Any, head: Any) -> list[tuple[str, str]] | None:
+    if not isinstance(record, dict) or not head or head not in (record.get("head_sha"), record.get(COVERS_HEAD_KEY)):
+        return None
+    criteria = record.get("criteria")
+    verdicts = criteria_verdicts(record.get("verdicts"), criteria if isinstance(criteria, list) else [])
+    return None if isinstance(verdicts, AcceptanceReplyFailure) else unmet_criteria(verdicts)
+
+
+def _acceptance_hold(context: FlowContext) -> tuple[str, str] | None:
+    consensus = review_consensus(context)
+    if failure := consensus.get(ACCEPTANCE_FAILURE_KEY):
+        return "acceptance-check-failed", f"Acceptance check failed: {failure}"
+    if context.dry_run or consensus.get("status") == _MERGED_STATUS or resolve_issue_number(context) is None:
+        return None
+    head = consensus.get("target_commit")
+    unmet = _unmet_in_record(consensus.get(ACCEPTANCE_RECORD_KEY), head)
+    if unmet is None:
+        return "acceptance-unverified", f"No acceptance record covers head {head}."
+    if not unmet:
+        return None
+    bullets = "".join(f"\n  - {criterion}: {reason}" for criterion, reason in unmet)
+    return "acceptance-unmet", f"{len(unmet)} acceptance criteria unmet:{bullets}"
+
+
 def is_flow_approved(context: FlowContext) -> bool:
     if not context.stage_results:
         return False
@@ -66,7 +103,8 @@ def is_flow_approved(context: FlowContext) -> bool:
     if review is None or not approval_stands(context, review):
         return False
     calibrate = context.stage_results.get(FlowStage.CALIBRATE.value)
-    return calibrate is None or calibrate.status != StageStatus.FAILED
+    calibrated = calibrate is None or calibrate.status != StageStatus.FAILED
+    return calibrated and _acceptance_hold(context) is None
 
 
 def _halt_cause(context: FlowContext) -> tuple[str, str]:
@@ -79,6 +117,8 @@ def _halt_cause(context: FlowContext) -> tuple[str, str]:
     if review is not None and not approval_stands(context, review):
         detail = redact_agent_secrets(str(review.error or f"review status '{review.status.value}'")).strip()
         return f"review-{review.status.value}", f"Stage `review` did not approve ({review.status.value}): {detail}"
+    if (acceptance_hold := _acceptance_hold(context)) is not None:
+        return acceptance_hold
     return "flow-halted", "Flow halted before approval."
 
 

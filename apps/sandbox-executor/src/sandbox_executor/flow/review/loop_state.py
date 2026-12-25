@@ -65,6 +65,9 @@ class _ReviewLoopState:
     unchanged_streak: int = 0
     suppressed_ledger_records: int = 0
     iteration_summaries: list[str] = field(default_factory=list)
+    acceptance_record: dict[str, Any] | None = None
+    acceptance_unmet: tuple[tuple[str, str], ...] = ()
+    acceptance_failure: str | None = None
 
     @classmethod
     def create(

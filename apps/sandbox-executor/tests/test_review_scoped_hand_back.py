@@ -1,0 +1,154 @@
+from __future__ import annotations
+
+import json
+import logging
+from collections.abc import Callable
+from dataclasses import replace
+from pathlib import Path
+from typing import Any
+
+import pytest
+from sandbox_executor import review_scoped_hand_back
+from sandbox_executor.review_ensemble import ReviewerResult, ReviewerStatus, run_ensemble, run_reviewer
+from sandbox_executor.review_full_suite_command import PLAIN_FORM
+from sandbox_executor.review_request import ScopedInputs
+from sandbox_executor.review_scoped_hand_back import HAND_BACK_HEADING
+from sandbox_executor.turns import TurnResult
+
+from tests.test_review_ensemble import make_request, report, seams
+
+SCOPED_INPUTS = ScopedInputs(("src/app.py",), (), (), ("SEC-7",))
+FULL_SUITE = "uv run task test"
+TARGETED_TEST = "uv run pytest tests/test_app.py"
+REFUSED = f"scoped review refused, it ran the full test suite: {FULL_SUITE}"
+Turn = Callable[[Path], TurnResult]
+
+
+def _ran(*commands: str) -> Turn:
+    def turn(report_path: Path) -> TurnResult:
+        report_path.write_text(report("All good."), encoding="utf-8")
+        calls = tuple(
+            {"kind": "shell", "command": command, "duration_seconds": 1.0, "files": []} for command in commands
+        )
+        return TurnResult(0, tool_calls=calls)
+
+    return turn
+
+
+class ScriptedTurns:
+    def __init__(self, *turns: Turn) -> None:
+        self.turns = list(turns)
+        self.prompts: list[str] = []
+
+    def __call__(self, cmd: list[str], **kwargs: Any) -> TurnResult:
+        self.prompts.append(cmd[-1])
+        return self.turns.pop(0)(Path(kwargs["watch_path"]))
+
+
+def _ensemble(repo: Path, turns: ScriptedTurns) -> ReviewerResult:
+    request = replace(make_request(repo), scoped_inputs=SCOPED_INPUTS)
+    (result,) = run_ensemble(request, agent="claude-agent", model="model-x", size=1, concurrency=1, **seams(turns))  # type: ignore[arg-type]
+    return result
+
+
+def _reviewer(repo: Path, turns: ScriptedTurns) -> ReviewerResult:
+    request = replace(make_request(repo), scoped_inputs=SCOPED_INPUTS)
+    return run_reviewer(request, 1, "claude-agent", "model-x", **seams(turns))  # type: ignore[arg-type]
+
+
+@pytest.fixture
+def hand_back_log(caplog: pytest.LogCaptureFixture) -> pytest.LogCaptureFixture:
+    caplog.set_level(logging.WARNING, logger=review_scoped_hand_back.logger.name)
+    return caplog
+
+
+@pytest.mark.parametrize("refused_command", [FULL_SUITE, "command -v pytest"])
+def test_a_refused_scoped_turn_is_handed_back_once_and_the_clean_rerun_completes(
+    tmp_path: Path, hand_back_log: pytest.LogCaptureFixture, refused_command: str
+) -> None:
+    turns = ScriptedTurns(_ran(refused_command), _ran(TARGETED_TEST))
+    result = _ensemble(tmp_path, turns)
+    assert result.status is ReviewerStatus.COMPLETED
+    assert len(turns.prompts) == 2
+    assert HAND_BACK_HEADING not in turns.prompts[0]
+    assert HAND_BACK_HEADING in turns.prompts[1] and f"`{PLAIN_FORM}`" in turns.prompts[1]
+    assert f"it ran the full test suite: {refused_command}" in turns.prompts[1]
+    assert [record.getMessage() for record in hand_back_log.records] == [
+        f"Reviewer 1 scoped review refused, handed back once: scoped review refused, it ran the full test suite: "
+        f"{refused_command}"
+    ]
+
+
+def test_a_second_refusal_rejects_the_reviewer_turn(tmp_path: Path, hand_back_log: pytest.LogCaptureFixture) -> None:
+    turns = ScriptedTurns(_ran(FULL_SUITE), _ran("pytest tests/"))
+    result = _ensemble(tmp_path, turns)
+    assert result.status is ReviewerStatus.FAILED
+    assert result.reason == "scoped review refused twice: it ran the full test suite: pytest tests/"
+    assert len(turns.prompts) == 2 and len(hand_back_log.records) == 2
+
+
+def test_a_failure_that_is_no_scoped_refusal_is_not_handed_back(
+    tmp_path: Path, hand_back_log: pytest.LogCaptureFixture
+) -> None:
+    def no_trailer(report_path: Path) -> TurnResult:
+        report_path.write_text("# Review\n\nNo trailer.\n", encoding="utf-8")
+        return TurnResult(0, tool_calls=({"kind": "read", "command": "", "files": ["src/app.py"]},))
+
+    turns = ScriptedTurns(no_trailer, no_trailer)
+    assert _ensemble(tmp_path, turns).status is ReviewerStatus.FAILED
+    assert not any(HAND_BACK_HEADING in prompt for prompt in turns.prompts)
+    assert hand_back_log.records == []
+
+
+def _deleting_request(report_path: Path) -> TurnResult:
+    (report_path.parent / "request.json").unlink()
+    return _ran(TARGETED_TEST)(report_path)
+
+
+def _rewriting_request(report_path: Path) -> TurnResult:
+    (report_path.parent / "request.json").write_text(json.dumps({"head_sha": "abc1234"}), encoding="utf-8")
+    return _ran(FULL_SUITE)(report_path)
+
+
+@pytest.mark.parametrize("turn", [_deleting_request, _rewriting_request])
+def test_a_missing_or_rewritten_request_is_refused(tmp_path: Path, turn: Turn) -> None:
+    result = _reviewer(tmp_path, ScriptedTurns(turn))
+    assert result.status is ReviewerStatus.FAILED
+    assert result.reason == "scoped review refused, its request.json was missing or rewritten"
+
+
+def _reported_without_tool_events(report_path: Path) -> TurnResult:
+    report_path.write_text(report("All good."), encoding="utf-8")
+    return TurnResult(0)
+
+
+def _empty_command(report_path: Path) -> TurnResult:
+    report_path.write_text(report("All good."), encoding="utf-8")
+    return TurnResult(0, tool_calls=({"kind": "shell", "command": "", "duration_seconds": 1.0, "files": []},))
+
+
+@pytest.mark.parametrize(
+    ("turn", "why"),
+    [
+        (_reported_without_tool_events, "the runner reported no tool events"),
+        (_empty_command, "a command call carried no command"),
+    ],
+)
+def test_a_scoped_turn_whose_commands_were_not_measured_is_refused(tmp_path: Path, turn: Turn, why: str) -> None:
+    result = _reviewer(tmp_path, ScriptedTurns(turn))
+    assert result.status is ReviewerStatus.FAILED
+    assert result.reason == f"scoped review refused, its commands were not measured: {why}"
+
+
+def test_a_scoped_turn_with_tool_events_and_no_command_calls_completes(tmp_path: Path) -> None:
+    def read_only(report_path: Path) -> TurnResult:
+        report_path.write_text(report("All good."), encoding="utf-8")
+        return TurnResult(0, tool_calls=({"kind": "read", "command": "", "files": ["src/app.py"]},))
+
+    assert _reviewer(tmp_path, ScriptedTurns(read_only)).status is ReviewerStatus.COMPLETED
+
+
+def test_a_scoped_turn_that_wrote_no_report_keeps_its_own_failure(tmp_path: Path) -> None:
+    result = _reviewer(tmp_path, ScriptedTurns(lambda _report_path: TurnResult(0)))
+    assert result.status is ReviewerStatus.FAILED
+    assert result.reason is not None and not result.reason.startswith("scoped review refused")

@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import json
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -16,6 +17,7 @@ from sandbox_executor.flow.review.acceptance_verdict import (
     read_acceptance_reply,
     verdict_entry,
 )
+from sandbox_executor.worktree_head import head_guard
 
 ACCEPTANCE_CHECK_ROLE = "Acceptance check"
 REPLY_RELATIVE_PATH = Path(".holon", "review", "acceptance", "reply.json")
@@ -110,8 +112,10 @@ def _check_result(
     return {"status": "ok", "head_sha": request.head_sha, "verdicts": [verdict_entry(v) for v in judged]}
 
 
-def run(args: argparse.Namespace, repo_dir: str, agent_name: str, model_name: str) -> int:
+def run(args: argparse.Namespace, repo_dir: str, agent_name: str, model_name: str, head_branch: str) -> int:
     request = load_acceptance_request(args.acceptance_request_file)
-    result = _check_result(request, repo_dir, (agent_name, model_name))
+    # why: the acceptance turn runs in the shared worktree and may leave HEAD off the branch
+    with head_guard(repo_dir, head_branch, "acceptance check turn", lambda message: print(message, file=sys.stderr)):
+        result = _check_result(request, repo_dir, (agent_name, model_name))
     _prepare._write_json_result_file(args.result_file, result)
     return 0 if result["status"] == "ok" else 1

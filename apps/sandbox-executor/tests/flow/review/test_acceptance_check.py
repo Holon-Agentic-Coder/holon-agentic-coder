@@ -97,6 +97,17 @@ def test_the_request_carries_only_criteria_diff_and_head() -> None:
     assert request["criteria"][0] == {"text": ASKED[0], "key": "Add src/feature.py"}
 
 
+def test_criteria_sharing_a_normalised_key_are_asked_once_and_judged_once() -> None:
+    request = acceptance_request((ASKED[0], ASKED[1], "Add src/feature.py"), "+added line", HEAD)
+    asked = [entry["text"] for entry in request["criteria"]]
+    entries = [_entry(text) for text in asked]
+
+    validated = validate_acceptance_reply(json.dumps(_reply(entries)), HEAD, asked)
+
+    assert asked == list(ASKED)
+    assert [verdict.criterion for verdict in validated] == list(ASKED)
+
+
 def _record(head_sha: str = HEAD, criteria: tuple[str, ...] = ASKED) -> dict[str, Any]:
     verdicts = [CriterionVerdict(text, "met", "the diff adds it") for text in criteria]
     return acceptance_record(head_sha, criteria, verdicts)

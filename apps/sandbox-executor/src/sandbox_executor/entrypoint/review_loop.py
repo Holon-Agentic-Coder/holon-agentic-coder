@@ -301,7 +301,7 @@ def main() -> None:
         _run_resolver_mode(args, repo_dir, head_branch, agent_name, model_name)
         return
     if args.acceptance_check:
-        sys.exit(acceptance_check.run(args, repo_dir, agent_name, model_name))
+        sys.exit(acceptance_check.run(args, repo_dir, agent_name, model_name, head_branch))
 
     context = _build_review_context(args, repo_dir, head_branch, agent_name, model_name)
     # why: a reviewer turn runs in the mounted worktree and may leave HEAD off the branch

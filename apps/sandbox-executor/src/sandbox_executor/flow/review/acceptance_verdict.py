@@ -30,7 +30,11 @@ class AcceptanceReplyFailure:
 
 
 def acceptance_request(criteria: Sequence[str], diff: str, head_sha: str) -> dict[str, Any]:
-    asked = [{"text": text, "key": normalised_criterion(text)} for text in criteria]
+    # why: criteria sharing a normalised key are one criterion to the judge, so it is asked once
+    by_key: dict[str, str] = {}
+    for text in criteria:
+        by_key.setdefault(normalised_criterion(text), text)
+    asked = [{"text": text, "key": key} for key, text in by_key.items()]
     return {"criteria": asked, "diff": diff, "head_sha": head_sha}
 
 

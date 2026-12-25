@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import subprocess
 import sys
 from collections.abc import Callable
 from pathlib import Path
@@ -34,6 +35,7 @@ def _install_turn(
     monkeypatch: pytest.MonkeyPatch, repo_dir: Path, reply: dict[str, Any] | str | None, result: TurnResult
 ) -> list[list[str]]:
     commands: list[list[str]] = []
+    repo_dir.mkdir(parents=True, exist_ok=True)
 
     def fake_run_turn(cmd: list[str], cwd: str | None = None, **_kwargs: object) -> TurnResult:
         commands.append(cmd)
@@ -58,7 +60,7 @@ def test_a_valid_reply_exits_zero_with_the_verdicts(tmp_path: Path, monkeypatch:
     commands = _install_turn(monkeypatch, repo_dir, _valid_reply(), TurnResult(returncode=0))
 
     args = _args(tmp_path)
-    code = acceptance_check.run(args, str(repo_dir), "fake-agent", "fake-model")
+    code = acceptance_check.run(args, str(repo_dir), "fake-agent", "fake-model", "flow-demo")
 
     result = json.loads(Path(args.result_file).read_text(encoding="utf-8"))
     assert code == 0
@@ -92,7 +94,7 @@ def test_a_failed_turn_or_reply_records_a_failed_check(
     _install_turn(monkeypatch, repo_dir, reply, turn)
 
     args = _args(tmp_path)
-    code = acceptance_check.run(args, str(repo_dir), "fake-agent", "fake-model")
+    code = acceptance_check.run(args, str(repo_dir), "fake-agent", "fake-model", "flow-demo")
 
     result = json.loads(Path(args.result_file).read_text(encoding="utf-8"))
     assert code != 0
@@ -111,7 +113,7 @@ def test_an_unreadable_request_fails_without_a_turn(
     else:
         Path(args.acceptance_request_file).write_text(request_text, encoding="utf-8")
 
-    code = acceptance_check.run(args, str(tmp_path / "repo"), "fake-agent", "fake-model")
+    code = acceptance_check.run(args, str(tmp_path / "repo"), "fake-agent", "fake-model", "flow-demo")
 
     assert code != 0
     assert json.loads(Path(args.result_file).read_text(encoding="utf-8"))["status"] == "failed"
@@ -122,10 +124,10 @@ def test_main_dispatches_the_acceptance_check_mode(tmp_path: Path, monkeypatch: 
     args = _args(tmp_path)
     argv = ["review_loop", "flow-demo", "--agent=fake-agent", "--model=fake-model", f"--target-worktree={tmp_path}"]
     argv += ["--acceptance-check", f"--acceptance-request-file={args.acceptance_request_file}"]
-    calls: list[tuple[str, str, str]] = []
+    calls: list[tuple[str, str, str, str]] = []
 
-    def fake_run(parsed: argparse.Namespace, repo_dir: str, agent: str, model: str) -> int:
-        calls.append((parsed.acceptance_request_file, agent, model))
+    def fake_run(parsed: argparse.Namespace, repo_dir: str, agent: str, model: str, branch: str) -> int:
+        calls.append((parsed.acceptance_request_file, agent, model, branch))
         return 0
 
     prepared = ReviewTarget(raw="flow-demo", head_branch="flow-demo", head_sha=HEAD)
@@ -137,7 +139,33 @@ def test_main_dispatches_the_acceptance_check_mode(tmp_path: Path, monkeypatch: 
         review_loop.main()
 
     assert exited.value.code == 0
-    assert calls == [(args.acceptance_request_file, "fake-agent", "fake-model")]
+    assert calls == [(args.acceptance_request_file, "fake-agent", "fake-model", "flow-demo")]
+
+
+def test_a_turn_that_detaches_head_is_reattached_to_the_branch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo_dir = tmp_path / "repo"
+    subprocess.run(["git", "init", "-q", "-b", "flow-demo", str(repo_dir)], capture_output=True, check=True)
+    identity = ["-c", "user.name=t", "-c", "user.email=t@t"]
+    subprocess.run(["git", *identity, "commit", "-q", "--allow-empty", "-m", "first"], cwd=repo_dir, check=True)
+    (repo_dir / acceptance_check.REPLY_RELATIVE_PATH).parent.mkdir(parents=True)
+
+    def detaching_run_turn(cmd: list[str], cwd: str | None = None, **_kwargs: object) -> TurnResult:
+        subprocess.run(["git", "checkout", "-q", "--detach"], cwd=repo_dir, check=True)
+        reply_path = repo_dir / acceptance_check.REPLY_RELATIVE_PATH
+        reply_path.write_text(json.dumps(_valid_reply()), encoding="utf-8")
+        return TurnResult(returncode=0)
+
+    monkeypatch.setattr(review_loop_resolver, "get_runner", lambda *_a, **_kw: _FakeRunner())
+    monkeypatch.setattr(review_loop_resolver, "run_turn", detaching_run_turn)
+
+    code = acceptance_check.run(_args(tmp_path), str(repo_dir), "fake-agent", "fake-model", "flow-demo")
+
+    assert code == 0
+    head = subprocess.run(["git", "symbolic-ref", "--short", "HEAD"], cwd=repo_dir, capture_output=True, text=True)
+    assert head.stdout.strip() == "flow-demo"
+    assert "re-attached 'flow-demo'" in capsys.readouterr().err
 
 
 def _parse(parser: argparse.ArgumentParser) -> Callable[[], argparse.Namespace]:

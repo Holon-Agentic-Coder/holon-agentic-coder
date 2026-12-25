@@ -71,7 +71,7 @@ def decide_limit_wait(record: Mapping[str, Any], now: datetime, max_wait_seconds
     return LimitWaitDecision(WAITING, max(0.0, seconds), record)
 
 
-def check_repeated_reset(decision: LimitWaitDecision, waited_resets: set[str]) -> LimitWaitDecision:
+def _unless_already_waited(decision: LimitWaitDecision, waited_resets: set[str]) -> LimitWaitDecision:
     if decision.kind == WAITING and str(decision.record.get("resume_after")) in waited_resets:
         return LimitWaitDecision(REPEATED_RESET, 0.0, decision.record)
     return decision
@@ -81,7 +81,7 @@ def _runner_label(record: Mapping[str, Any]) -> str:
     return f"{record.get('exhausted_agent')} / {record.get('exhausted_model')}"
 
 
-def format_limit_halt_line(stage: FlowStage, decision: LimitWaitDecision, max_wait_seconds: int) -> str:
+def _halt_line(stage: FlowStage, decision: LimitWaitDecision, max_wait_seconds: int) -> str:
     runner = _runner_label(decision.record)
     resume = f"resume with holon flow --checkpoint <the flow checkpoint> --from-stage {stage.value}"
     if decision.kind == BEYOND_WINDOW:
@@ -108,7 +108,7 @@ def format_limit_halt_line(stage: FlowStage, decision: LimitWaitDecision, max_wa
     )
 
 
-def build_limit_marker(decision: LimitWaitDecision, max_wait_seconds: int) -> dict[str, Any]:
+def _limit_marker(decision: LimitWaitDecision, max_wait_seconds: int) -> dict[str, Any]:
     marker: dict[str, Any] = {"status": decision.kind, "resume_after": decision.record.get("resume_after")}
     if decision.kind == BEYOND_WINDOW:
         marker["max_wait_seconds"] = max_wait_seconds
@@ -118,9 +118,9 @@ def build_limit_marker(decision: LimitWaitDecision, max_wait_seconds: int) -> di
 def _halt_on_limit(
     engine: LimitWaitEngine, stage: FlowStage, result: StageResult, decision: LimitWaitDecision, max_wait: int
 ) -> StageResult:
-    result.payload = {**result.payload, LIMIT_WAIT_KEY: build_limit_marker(decision, max_wait)}
+    result.payload = {**result.payload, LIMIT_WAIT_KEY: _limit_marker(decision, max_wait)}
     engine._record_stage(stage, result)
-    engine.context.log(format_limit_halt_line(stage, decision, max_wait))
+    engine.context.log(_halt_line(stage, decision, max_wait))
     return result
 
 
@@ -165,7 +165,7 @@ def run_stage_waiting_out_limits(engine: LimitWaitEngine, stage: FlowStage, cloc
             engine._record_stage(stage, result)
             return result
         max_wait = active_flow_limits().limit_wait_max_seconds
-        decision = check_repeated_reset(decide_limit_wait(record, clock.now(), max_wait), waited_resets)
+        decision = _unless_already_waited(decide_limit_wait(record, clock.now(), max_wait), waited_resets)
         if decision.kind != WAITING:
             return _halt_on_limit(engine, stage, result, decision, max_wait)
         waited_resets.add(str(record.get("resume_after")))

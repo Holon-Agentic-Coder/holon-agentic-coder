@@ -64,7 +64,7 @@ def test_account_limit_inside_window_waits_and_resumes_without_duplicates(
     # why: 20 minutes exceeds the 900s reviewer ceiling, proving HOLON_LIMIT_WAIT_MAX_SECONDS governs calibration.
     monkeypatch.setenv("HOLON_REVIEW_QUOTA_WAIT_SECONDS", "60")
     sleeps: list[float] = []
-    monkeypatch.setattr(calibrate_limit_wait, "DEFAULT_LIMIT_CLOCK", LimitClock(now=lambda: NOW, sleep=sleeps.append))
+    monkeypatch.setattr(calibrate_limit_wait, "_DEFAULT_LIMIT_CLOCK", LimitClock(now=lambda: NOW, sleep=sleeps.append))
     calls: list[dict[str, Any]] = []
 
     def fake_run_calibrate(**kwargs: Any) -> _FakeReport:
@@ -96,7 +96,7 @@ def test_account_limit_beyond_window_halts_with_exit_code_3_and_can_resume(
 ) -> None:
     ctx = _setup_context(tmp_path)
     sleeps: list[float] = []
-    monkeypatch.setattr(calibrate_limit_wait, "DEFAULT_LIMIT_CLOCK", LimitClock(now=lambda: NOW, sleep=sleeps.append))
+    monkeypatch.setattr(calibrate_limit_wait, "_DEFAULT_LIMIT_CLOCK", LimitClock(now=lambda: NOW, sleep=sleeps.append))
     attempts = 0
 
     def fake_run_calibrate(**_kwargs: Any) -> _FakeReport:
@@ -140,7 +140,7 @@ def test_account_limit_without_readable_reset_halts_and_can_resume(
 ) -> None:
     ctx = _setup_context(tmp_path)
     sleeps: list[float] = []
-    monkeypatch.setattr(calibrate_limit_wait, "DEFAULT_LIMIT_CLOCK", LimitClock(now=lambda: NOW, sleep=sleeps.append))
+    monkeypatch.setattr(calibrate_limit_wait, "_DEFAULT_LIMIT_CLOCK", LimitClock(now=lambda: NOW, sleep=sleeps.append))
     attempts = 0
 
     def fake_run_calibrate(**_kwargs: Any) -> _FakeReport:
@@ -177,7 +177,7 @@ def test_model_limit_in_calibration_still_steps_down_without_waiting(
     monkeypatch.setenv("HOME", str(tmp_path))
     ctx = _setup_context(tmp_path, model="claude-fable-5-2")
     sleeps: list[float] = []
-    monkeypatch.setattr(calibrate_limit_wait, "DEFAULT_LIMIT_CLOCK", LimitClock(now=lambda: NOW, sleep=sleeps.append))
+    monkeypatch.setattr(calibrate_limit_wait, "_DEFAULT_LIMIT_CLOCK", LimitClock(now=lambda: NOW, sleep=sleeps.append))
     seen_models: list[str] = []
 
     def fake_run_calibrate(**kwargs: Any) -> _FakeReport:

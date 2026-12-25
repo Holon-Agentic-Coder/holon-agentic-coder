@@ -329,7 +329,7 @@ def _calibrate_execution_branch(context: FlowContext, merged_head_ci: dict[str, 
         before_retry=make_calibrate_retry_sync(context, on_head_updated=_on_head_updated),
         on_quota_exhausted=partial(_step_down_calibration_model, context),
     )
-    retry = calibrate_limit_wait.wrap_account_limit(context, start_time, retry, retry_tip, _on_head_updated)
+    retry = calibrate_limit_wait._wrap_account_limit(context, start_time, retry, retry_tip, _on_head_updated)
     steps = dataclasses.replace(steps, calibrate=retry)
     try:
         outcome = run_stage5(context, steps, _execution_verdict(context))
@@ -338,8 +338,8 @@ def _calibrate_execution_branch(context: FlowContext, merged_head_ci: dict[str, 
     except _CalibrateRestartRequired as e:
         discard_empty_calibrated_branch(context, calibrated_created)
         result = e.result
-    except calibrate_limit_wait.CalibrateAccountLimitHalt as e:
-        result = calibrate_limit_wait.halt_calibration_on_account_limit(context, start_time, calibrated_created, e)
+    except calibrate_limit_wait._CalibrateAccountLimitHalt as e:
+        result = calibrate_limit_wait._halt_calibration_on_account_limit(context, start_time, calibrated_created, e)
     except (CalibrationFormatError, CalibrationSelfCheckError) as e:
         result = _fail_closed(context, start_time, calibrated_created, e)
     except Exception as e:

@@ -65,7 +65,7 @@ class CalibrationRetriesExhausted(Exception):
         super().__init__(f"{attempts} attempt(s) failed; last: {last}")
 
 
-class CalibrateAccountLimitError(Exception):
+class _CalibrateAccountLimitError(Exception):
     def __init__(self, failure: CalibrateFailure, original: Exception) -> None:
         self.failure = failure
         self.original = original
@@ -159,7 +159,7 @@ class _RetryState:
     def record(self, exc: Exception) -> float:
         failure = classify_calibrate_error(exc, datetime.now(UTC), self.ceiling)
         if failure.account_wide:
-            raise CalibrateAccountLimitError(failure, exc) from exc
+            raise _CalibrateAccountLimitError(failure, exc) from exc
         self.causes.append(failure.cause)
         attempt = len(self.causes)
         replacement = self._step_down(failure)

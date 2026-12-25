@@ -11,10 +11,10 @@ from typing import Any
 import pytest
 from sandbox_executor.flow.calibrate_retry import (
     CALIBRATE_MAX_ATTEMPTS,
-    CalibrateAccountLimitError,
     CalibrateFailure,
     CalibrationRetriesExhausted,
     RetryKind,
+    _CalibrateAccountLimitError,
     call_with_retries,
     classify_calibrate_error,
 )
@@ -294,7 +294,7 @@ def test_a_session_limit_raises_account_limit_error_without_stepping_down(sleeps
     )
     calibrate = _QuotaThenSuccess(failures=1, text=SESSION_LIMIT)
 
-    with pytest.raises(CalibrateAccountLimitError) as exc_info:
+    with pytest.raises(_CalibrateAccountLimitError) as exc_info:
         _run_with_retries(calibrate, partial(_step_down_calibration_model, context))
 
     assert exc_info.value.failure.account_wide is True

@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import pytest
 from sandbox_executor import calibration_format, formatting
 from sandbox_executor.calibration_format import CI_MATCHING_PRETTIER, PRETTIER_PASSES
+from sandbox_executor.flow.stages import plan_fast_path
 from sandbox_executor.formatting import (
     DEFAULT_MAX_PASSES,
     PlanFormatError,
@@ -16,6 +17,7 @@ from sandbox_executor.formatting import (
     is_prettier_available,
 )
 from sandbox_executor.plan_artifact_format import FenceFormatOutcome, FenceFormatStatus
+from sandbox_executor.prettier_config_guard import NO_CONFIG_FLAG, NO_EDITORCONFIG_FLAG
 
 # why: lines 109-120 of the PR #586 plan, verbatim; CI's Prettier reflowed them while the role image's 3.8.4 passed.
 PR_586_NESTED_BACKTICK_PARAGRAPH = (
@@ -454,7 +456,7 @@ class TestFormatPlanMarkdown:
         message = str(excinfo.value)
         assert expected_reason in message
         assert _PLAN_REL in message
-        assert f"reproduce with: npx --yes prettier@latest --check {_PLAN_REL}" in message
+        assert f"reproduce with: npx --yes prettier@latest --no-config --no-editorconfig --check {_PLAN_REL}" in message
         if has_secret:
             assert secret not in message
             assert "*******" in message
@@ -480,7 +482,7 @@ class TestFormatPlanMarkdown:
             format_plan_markdown(_PLAN_REL, str(repo))
 
         message = str(excinfo.value)
-        assert message.endswith(f"reproduce with: {installed} --check {_PLAN_REL}")
+        assert message.endswith(f"reproduce with: {installed} --no-config --no-editorconfig --check {_PLAN_REL}")
         assert "npx" not in message
 
 
@@ -509,3 +511,51 @@ def test_pr_586_paragraph_reaches_a_fixed_point_under_the_resolved_prettier(tmp_
 
     assert check.returncode == 0, check.stdout + check.stderr
     assert plan.read_bytes() == formatted
+
+
+@pytest.fixture
+def plan_below_strict_parent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    parent = tmp_path / "parent"
+    target = parent / "target"
+    (target / _PLAN_REL).parent.mkdir(parents=True)
+    (parent / ".prettierrc.json").write_text(json.dumps({"proseWrap": "always", "printWidth": 20}), encoding="utf-8")
+    (target / _PLAN_REL).write_text(_FORMATTED_PLAN, encoding="utf-8")
+    monkeypatch.setattr(calibration_format, "_resolve_prettier_cmd", lambda _repo_dir: ("prettier-stub",))
+    return target
+
+
+def _record_prettier_argvs(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
+    argvs: list[list[str]] = []
+
+    def record_run(argv: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        argvs.append(argv)
+        return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(calibration_format.subprocess, "run", record_run)
+    return argvs
+
+
+def test_plan_fast_path_format_below_a_strict_parent_ignores_the_parent_config(
+    plan_below_strict_parent: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    argvs = _record_prettier_argvs(monkeypatch)
+
+    plan_fast_path._format_plan_with_repository_prettier(str(plan_below_strict_parent), _PLAN_REL)
+
+    assert argvs == [
+        ["prettier-stub", NO_CONFIG_FLAG, NO_EDITORCONFIG_FLAG, "--write", _PLAN_REL],
+        ["prettier-stub", NO_CONFIG_FLAG, NO_EDITORCONFIG_FLAG, "--check", _PLAN_REL],
+    ]
+
+
+def test_planner_plan_format_below_a_strict_parent_ignores_the_parent_config(
+    plan_below_strict_parent: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    argvs = _record_prettier_argvs(monkeypatch)
+    unchanged = FenceFormatOutcome(_PLAN_REL, FenceFormatStatus.UNCHANGED)
+    monkeypatch.setattr(formatting, "format_plan_artifact", lambda *_args, **_kwargs: unchanged)
+
+    format_plan_markdown(_PLAN_REL, str(plan_below_strict_parent))
+
+    assert [argv[1:3] for argv in argvs] == [[NO_CONFIG_FLAG, NO_EDITORCONFIG_FLAG]] * 2
+    assert (plan_below_strict_parent / _PLAN_REL).read_text(encoding="utf-8") == _FORMATTED_PLAN

@@ -4,7 +4,7 @@ import argparse
 import json
 import logging
 import os
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 from sandbox_executor.cli.commands._flow_amend_in_place import (
@@ -21,6 +21,7 @@ from sandbox_executor.flow.stages.plan_amend import AMENDMENT_IN_PLACE_KEY, InPl
 from sandbox_executor.flow.stages.split_amendment import (
     _SPLIT_AMENDMENT_KEY,
     _apply_split_amendment,
+    _child_checkpoint_path,
     _decomposition_payload,
     _SplitAmendment,
 )
@@ -254,20 +255,25 @@ def _record_and_save(
     record_amendment_row(context, row)
     context.intent_data = amended_intent
     if split is not None:
-        _record_child_amendment_rows(context)
+        _record_child_amendment_rows(context, split.rereviewed_children)
     _restart_for_amended_intent(context, split or in_place)
     # why: a run halted before Stage 2 saves must still resume at planning, never at the stage reached before
     save_checkpoint(context, checkpoint_path, in_flight_stage=FlowStage.PLAN if in_place is not None else None)
 
 
-def _record_child_amendment_rows(context: Any) -> None:
+def _record_child_amendment_rows(context: Any, rereviewed: Sequence[str] = ()) -> None:
     payload = _decomposition_payload(context)
     if payload is None:
         return
     # why: a child resumed from its checkpoint reads the intent row on its own branches, never the parent's
     for entry, child in checkpointed_child_contexts(context):
-        child.target_worktree = context.target_worktree
         saved_intent = child.intent_data if isinstance(child.intent_data, dict) else {}
         child_intent = _build_child_intent(context, payload, dict(entry))
         row = amendment_row(child.intent_branch or str(entry["intent_branch"]), saved_intent, child_intent, utc_now_z())
         record_amendment_row(child, row)
+        if entry.get("slug") in rereviewed:
+            # why: the review that approved the child predates the amendment, so the child resumes at review
+            save_checkpoint(child, _child_checkpoint_path(context, entry), in_flight_stage=FlowStage.REVIEW)
+        # why: a grandchild resumed from its own checkpoint reads the row on its own branches as well
+        child.intent_data = child_intent
+        _record_child_amendment_rows(child)

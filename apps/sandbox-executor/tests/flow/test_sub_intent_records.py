@@ -9,7 +9,18 @@ import pytest
 from sandbox_executor.entrypoint import execution_workspace, intent_creator
 from sandbox_executor.flow import FlowContext, FlowStage, StageResult, StageStatus, run_plan_stage
 from sandbox_executor.flow.checkpoint_discovery import get_default_checkpoint_path
-from sandbox_executor.flow.child_progress import _PARENT_AMENDMENT_KEY, MERGED, PENDING, sub_intent_item
+from sandbox_executor.flow.child_progress import (
+    _PARENT_AMENDMENT_KEY,
+    IN_PROGRESS,
+    MERGED,
+    PENDING,
+    PROGRESS_KEY,
+    REVIEW_DONE,
+    next_child_action,
+    sub_intent_item,
+)
+from sandbox_executor.flow.stages.children_lineage import _build_child_intent
+from sandbox_executor.flow.stages.split_amendment import _apply_split_amendment, _snapshot_split_amendment
 from sandbox_executor.flow.sub_intent_records import (
     _fetch_child_branches,
     _list_sub_intent_records,
@@ -161,6 +172,51 @@ def test_a_goal_that_merely_mentions_an_amendment_is_kept_whole():
     assert sub_intent_item(payload, {"index": 1, "status": PENDING})["goal"].startswith(
         "Amended parent intent handling\n\nAmended parent intent:\nGoal: First amended goal"
     )
+
+
+def test_an_inherited_record_reaches_a_grandchild_and_a_payload_record_wins_over_it():
+    assert sub_intent_item(_payload(), {"index": 3, "status": PENDING}, SECOND)["goal"].endswith("- Second check")
+    assert "Second" not in sub_intent_item(_payload(FIRST), {"index": 3, "status": PENDING}, SECOND)["goal"]
+    split_child = FlowContext(intent_data={"slug": "split-child", _PARENT_AMENDMENT_KEY: FIRST})
+    entry = {"index": 2, "slug": "halted-child", "intent_branch": CHILD, "status": PENDING}
+
+    grandchild = _build_child_intent(split_child, {**_payload(), "plan_branch": PLAN}, entry)
+
+    assert grandchild["goal"].startswith("Add the lexer\n\nAmended parent intent:\nGoal: First amended goal")
+    assert grandchild[_PARENT_AMENDMENT_KEY] == FIRST
+    record = _SubIntentRecord(CHILD, "halted-child", grandchild["goal"])
+    assert _match_records_to_items([{"slug": "halted-child", "goal": "Other"}, ITEMS[1]], [record]) == {2: record}
+
+
+@pytest.mark.parametrize(
+    ("checkpointed", "status", "action", "logged"),
+    [
+        (True, IN_PROGRESS, "resume", "is reviewed again with the amended text before its merge"),
+        (False, REVIEW_DONE, "merge", "the final correction of the combined pull request covers the amendment"),
+    ],
+)
+def test_a_child_that_finished_its_review_is_reviewed_again_or_left_to_the_final_correction(
+    tmp_path: Path, checkpointed: bool, status: str, action: str, logged: str
+) -> None:
+    context = FlowContext(target_worktree=str(tmp_path), intent_data={"slug": "root"})
+    context.plan_branch = PLAN
+    entry = {"index": 2, "slug": "halted-child", "intent_branch": CHILD, "status": REVIEW_DONE, "pr_number": 9}
+    payload = {**_payload(), "decomposed": True, "plan_branch": PLAN, PROGRESS_KEY: [entry]}
+    context.stage_results[FlowStage.EXECUTE.value] = StageResult(FlowStage.EXECUTE, StageStatus.FAILED, payload=payload)
+    if checkpointed:
+        checkpoint = Path(get_default_checkpoint_path(str(tmp_path), CHILD.removesuffix("/_")))
+        checkpoint.parent.mkdir(parents=True)
+        checkpoint.write_text("{}", encoding="utf-8")
+
+    amendment = _snapshot_split_amendment(context, ["goal"])
+    assert amendment is not None
+    _apply_split_amendment(context, FIRST, amendment)
+
+    assert (entry["status"], next_child_action(entry, checkpointed)) == (status, action)
+    assert any("'halted-child' finished its review before the amendment" in line for line in context.logs)
+    assert any(logged in line for line in context.logs)
+    recorded = amendment.as_metadata()
+    assert recorded["rereviewed_children" if checkpointed else "covered_by_final_correction"] == ["halted-child"]
 
 
 def _create_intent(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, host: Path, **fields: Any) -> None:

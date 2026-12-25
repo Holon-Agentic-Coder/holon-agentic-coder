@@ -237,13 +237,16 @@ def _amended_child_item(item: Mapping[str, Any], index: int, amendment: Mapping[
     return {**item, "goal": "\n".join([f"{original_goal}{_AMENDED_PARENT_HEADING}", *lines])}
 
 
-def sub_intent_item(payload: Mapping[str, Any], entry: Mapping[str, Any]) -> dict[str, Any]:
+def sub_intent_item(
+    payload: Mapping[str, Any], entry: Mapping[str, Any], inherited: Mapping[str, Any] | None = None
+) -> dict[str, Any]:
     items = payload.get("sub_intents") or []
     index = int(entry["index"])
     item = items[index - 1] if 0 < index <= len(items) and isinstance(items[index - 1], dict) else {}
-    amendment = payload.get(_PARENT_AMENDMENT_KEY)
+    # why: a split child holds no record of its own, so its children take the one it inherited
+    amendment = payload.get(_PARENT_AMENDMENT_KEY) or inherited
     # why: the recorded items stay as cut, so a later amendment replaces this section instead of stacking on it
-    if isinstance(amendment, dict) and entry.get("status") != MERGED:
+    if isinstance(amendment, Mapping) and entry.get("status") != MERGED:
         return _amended_child_item(item or {"slug": entry.get("slug")}, index, amendment)
     return item
 

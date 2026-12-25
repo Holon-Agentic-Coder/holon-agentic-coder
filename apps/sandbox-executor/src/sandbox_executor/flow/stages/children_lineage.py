@@ -4,7 +4,7 @@ import copy
 from typing import Any
 
 from sandbox_executor.base_ci_gate import REPAIRS_BASE_FIELD, child_repairs_base
-from sandbox_executor.flow.child_progress import _sub_intent_depth, sub_intent_item
+from sandbox_executor.flow.child_progress import _PARENT_AMENDMENT_KEY, MERGED, _sub_intent_depth, sub_intent_item
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.stages.work_item_children import propagate_work_item
 from sandbox_executor.flow.sub_intent_records import _SUB_INTENT_FIELD, _item_sub_intent
@@ -48,8 +48,15 @@ def _inherited_safety_lists(intent_data: dict[str, Any]) -> dict[str, list[Any]]
     }
 
 
+def _effective_amendment(context: FlowContext, payload: dict[str, Any], entry: dict[str, Any]) -> Any:
+    if entry.get("status") == MERGED:
+        return None
+    return payload.get(_PARENT_AMENDMENT_KEY) or context.intent_data.get(_PARENT_AMENDMENT_KEY)
+
+
 def _build_child_intent(context: FlowContext, payload: dict[str, Any], entry: dict[str, Any]) -> dict[str, Any]:
-    item = sub_intent_item(payload, entry)
+    amendment = _effective_amendment(context, payload, entry)
+    item = sub_intent_item(payload, entry, amendment)
     slug = str(entry["slug"])
     plan_branch = str(payload["plan_branch"])
     sub_intent = _item_sub_intent({**item, "slug": slug}, int(entry["index"]))
@@ -72,6 +79,8 @@ def _build_child_intent(context: FlowContext, payload: dict[str, Any], entry: di
     if isinstance(labels, list):
         child_data["labels"] = list(labels)
     child_data.update(_inherited_safety_lists(context.intent_data))
+    if isinstance(amendment, dict):
+        child_data[_PARENT_AMENDMENT_KEY] = copy.deepcopy(amendment)
     if entry.get("original_slug"):
         child_data["original_slug"] = entry["original_slug"]
     for field_name, default_value in default_assumptions_fields().items():

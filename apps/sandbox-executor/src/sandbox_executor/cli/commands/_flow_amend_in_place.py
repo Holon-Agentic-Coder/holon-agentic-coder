@@ -143,13 +143,15 @@ def checkpointed_child_contexts(context: Any) -> list[tuple[Mapping[str, Any], F
     children: list[tuple[Mapping[str, Any], FlowContext]] = []
     for entry, path in _checkpointed_child_entries(context, progress):
         try:
-            children.append((entry, load_checkpoint(path).context))
+            child = load_checkpoint(path).context
         except (OSError, ValueError) as exc:
             raise CliRefusal(
                 f"Error: could not read the checkpoint {path} of sub-intent '{entry.get('slug')}' to record the "
                 f"intent amendment on its branches: {exc}. {_NOTHING_WRITTEN} The checkpoint is unchanged and no "
                 "stage ran."
             ) from exc
+        child.target_worktree = context.target_worktree
+        children.append((entry, child))
     return children
 
 
@@ -177,6 +179,8 @@ def _refuse_unsafe_child_work(context: Any) -> None:
     payload = _decomposition_payload(context) or {}
     unmerged = [entry for entry in payload[PROGRESS_KEY] if isinstance(entry, dict) and entry.get("status") != MERGED]
     checkpointed = {id(entry): child for entry, child in checkpointed_child_contexts(context)}
+    for split_child in (child for child in checkpointed.values() if _decomposition_payload(child) is not None):
+        _refuse_unsafe_child_work(split_child)
     for entry in unmerged:
         for branch in _child_branches(entry, checkpointed.get(id(entry))):
             if (unpushable := _unpushable_tip_failure(context, branch)) is not None:

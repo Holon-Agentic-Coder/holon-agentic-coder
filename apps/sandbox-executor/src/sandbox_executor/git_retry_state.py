@@ -154,6 +154,25 @@ def subprocess_probe(cwd: str | None, env: Mapping[str, str] | None, timeout: fl
     return GitProbe(read, cwd)
 
 
+_GIT_FATAL_EXIT = 128
+
+
+def quiet_probe(cwd: str | None, env: Mapping[str, str] | None, fallback: GitRead) -> GitProbe:
+    direct = subprocess_probe(cwd, env).read
+
+    # why: a runner may echo each command it runs; proofs read beside every write must not add lines to that output
+    def read(command: list[str]) -> subprocess.CompletedProcess[str] | None:
+        result = direct(command)
+        if result is not None and result.returncode < _GIT_FATAL_EXIT:
+            return result
+        try:
+            return fallback(command)
+        except (OSError, subprocess.SubprocessError, RuntimeError):
+            return None
+
+    return GitProbe(read, cwd)
+
+
 def _read(probe: GitProbe, global_options: list[str], arguments: list[str]) -> subprocess.CompletedProcess[str] | None:
     result = probe.read(["git", *global_options, *arguments])
     if result is None or not isinstance(getattr(result, "stdout", None), str):

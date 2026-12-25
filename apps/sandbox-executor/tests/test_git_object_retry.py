@@ -554,3 +554,25 @@ def test_runner_whose_own_type_error_is_not_masked_by_a_second_call() -> None:
     with pytest.raises(TypeError, match="bug inside the runner"):
         GitRepository("/repo", runner=git).run(["status"])
     assert len(git.calls) == 1
+
+
+def test_proofs_of_a_real_repository_are_read_without_the_runner(tmp_path: Path) -> None:
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    (tmp_path / "a.txt").write_text("a\n", encoding="utf-8")
+    runner_commands: list[list[str]] = []
+
+    def echoing_runner(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        runner_commands.append(list(cmd))
+        return subprocess.run(cmd, cwd=kwargs["cwd"], capture_output=True, text=True, check=False)
+
+    GitRepository(tmp_path, runner=echoing_runner).run(["add", "a.txt"])
+    assert runner_commands == [["git", "add", "a.txt"]]
+
+
+@pytest.mark.parametrize("raised", [OSError("runner gone"), TimeoutError("probe timed out")])
+def test_a_proof_read_raising_runner_error_only_prevents_a_rerun(raised: BaseException, waits: list[float]) -> None:
+    git = ScriptedGit(UNREADABLE_READ, probes={HEAD: [raised]})
+    res = GitRepository("/repo", runner=git).run(["fetch", "origin"], check=False)
+    assert len(git.runs) == 1
+    assert waits == []
+    assert res.stderr.startswith(lasting_failure_note(OBJECT_ID, 1))

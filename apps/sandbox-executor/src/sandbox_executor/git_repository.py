@@ -16,7 +16,7 @@ from sandbox_executor.git_object_retry import (
     runner_accepts_timeout,
     with_note,
 )
-from sandbox_executor.git_retry_state import GitProbe, subprocess_probe
+from sandbox_executor.git_retry_state import quiet_probe, subprocess_probe
 from sandbox_executor.redaction import redact_agent_secrets, redact_command
 
 # why: run_git moved out of git.py; keep its original logger name so log filters stay stable
@@ -135,13 +135,8 @@ class GitRepository:
             except (GitCommandError, subprocess.CalledProcessError) as error:
                 return error
 
-        def read(probe_cmd: list[str]) -> subprocess.CompletedProcess[str] | None:
-            try:
-                return runner(probe_cmd, **{**options, "check": False})
-            except (GitCommandError, subprocess.CalledProcessError):
-                return None
-
-        return _settled(cmd, run_with_object_retry(cmd, attempt, GitProbe(read, self.repo_dir)))
+        probe = quiet_probe(self.repo_dir, env, lambda probe_cmd: runner(probe_cmd, **{**options, "check": False}))
+        return _settled(cmd, run_with_object_retry(cmd, attempt, probe))
 
     def rev_parse(
         self,

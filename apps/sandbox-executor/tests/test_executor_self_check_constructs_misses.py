@@ -41,6 +41,14 @@ GOAL_WORDINGS = [
     ("Under no circumstances may tests sleep", constructs.SLEEPING_CALL),
     ("Allow no sleeps", constructs.SLEEPING_CALL),
     ("May not sleep", constructs.SLEEPING_CALL),
+    ("Tests must not sleep in tests that touch the network", constructs.SLEEPING_CALL),
+    ("Do not read environment variables or change them", constructs.ENVIRONMENT_READ),
+    ("Tests must not sleep or mock the clock", constructs.SLEEPING_CALL),
+    ("Never catch Exception or change the error type", constructs.BROAD_HANDLER),
+    ("Do not read environment variables or modify config files", constructs.ENVIRONMENT_READ),
+    ("No sleeps in modified tests", constructs.SLEEPING_CALL),
+    ("Never catch Exception in code that changes state", constructs.BROAD_HANDLER),
+    ("Tests must not sleep or fake the clock", constructs.SLEEPING_CALL),
 ]
 PERMITTING_SENTENCES = [
     "Tests may sleep through the injected clock",
@@ -67,6 +75,7 @@ PERMITTING_SENTENCES = [
     "No existing comments are removed",
     "No existing docstrings or comments are deleted",
     "Do not mock sleep",
+    "Existing comments must not be removed",
 ]
 
 

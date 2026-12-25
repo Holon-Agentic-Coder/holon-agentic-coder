@@ -31,6 +31,8 @@ PERMIT_CUES = frozenset({"may", "allow", "allows", "allowed", "permit", "permits
 SUBJECT_JOINERS = frozenset({"and"})
 SPANNING_NEGATIONS = frozenset({"no", "nor", "neither"})
 SUBJECT_COORDINATORS = frozenset({"or", "nor"})
+PASSIVE_AUXILIARIES = frozenset({"is", "are", "be", "been", "being", "get", "gets"})
+PREDICATE_BREAKS = frozenset({"and", "that", "which", "who", "when", "where"})
 FRONTED_NEGATION_REACH = 1
 INFINITIVE_MARKER = "to"
 TYPOGRAPHIC_APOSTROPHE = chr(0x2019)
@@ -76,12 +78,18 @@ def _is_negated_permit(words: list[str], position: int) -> bool:
 
 def _protects_existing(words: list[str], negation: int) -> bool:
     following = _word_after(words, negation)
+    if following in PROTECTIVE_VERBS:
+        return True
     if following in CREATING_VERBS:
         return False
-    rest = words[negation + 1 :]
-    # why: a protective verb past the subject ("no existing comments are removed") guards, up to a fresh "and" clause.
-    reach = rest[: rest.index("and")] if "and" in rest else rest
-    return following in PROTECTIVE_VERBS or not PROTECTIVE_VERBS.isdisjoint(reach)
+    # why: only a passive participle guards ("no existing comments are deleted"); a later active verb
+    # why: ("must not sleep or mock the clock", "in tests that touch the network") is a separate ban.
+    for index in range(negation + 1, len(words) - 1):
+        if words[index] in PREDICATE_BREAKS:
+            return False
+        if words[index] in PASSIVE_AUXILIARIES and words[index + 1] in PROTECTIVE_VERBS:
+            return True
+    return False
 
 
 def banned_words(words: list[str]) -> list[str]:

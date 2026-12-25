@@ -9,10 +9,9 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any
 
-from sandbox_executor.entrypoint.review_failure_detail import failed_test_ids
 from sandbox_executor.flow.review.head_test_evidence import TestMeasurement
 from sandbox_executor.flow.test_evidence import _TEST_MODES
-from sandbox_executor.last_test_run import bounded_failed_tests, remember_failed_tests
+from sandbox_executor.last_test_run import bounded_failed_tests, failed_test_ids, remember_failed_tests
 from sandbox_executor.redaction import redact_command
 from sandbox_executor.resolver_result import bounded_output_tail
 from sandbox_executor.test_slots import full_suite_slot

@@ -1,12 +1,19 @@
 from __future__ import annotations
 
+import re
 import threading
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
 from sandbox_executor.credential_redactor import CredentialRedactor
-from sandbox_executor.entrypoint.review_failure_detail import MAX_NAMED_FAILURES, NAMES_MAX_CHARS
+
+# why: the pytest id parser and its bounds mirror entrypoint.review_failure_detail because importing
+# why: sandbox_executor.entrypoint here would add entrypoint <-> last_test_run and flow -> entrypoint cycle edges.
+MAX_NAMED_FAILURES = 10
+NAMES_MAX_CHARS = 600
+_ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+_FAILED_LINE = re.compile(r"^(?:\[gw\d+\]\s*)?(?:FAILED|ERROR)\s+(.+?)(?:\s+-\s.*)?$")
 
 NO_TEST_NAME_FOUND = "no test name was found in the failing run's output"
 NAME_SEPARATOR = ", "
@@ -31,6 +38,15 @@ class FailedTests:
 
 
 NO_FAILED_TEST_NAMED = FailedTests(())
+
+
+def failed_test_ids(output: str) -> list[str]:
+    ids: dict[str, None] = {}
+    for line in _ANSI.sub("", output).splitlines():
+        match = _FAILED_LINE.match(line.strip())
+        if match and ("::" in match.group(1) or ".py" in match.group(1)):
+            ids.setdefault(match.group(1).rstrip(":"), None)
+    return list(ids)
 
 
 def bounded_failed_tests(ids: Sequence[str]) -> FailedTests:

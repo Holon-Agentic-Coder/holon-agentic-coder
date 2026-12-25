@@ -13,16 +13,20 @@ import pytest
 from sandbox_executor import git_object_retry
 from sandbox_executor.entrypoint import conflict_resolver_verify, review_loop_prepare
 from sandbox_executor.git import GitCommandError, GitRepository, run_git
+from sandbox_executor.git_missing_object import missing_object_id, missing_object_note
 from sandbox_executor.git_object_retry import (
     UnreadableObjectCalledProcessError,
     WaitBudget,
     git_subcommand,
-    is_retry_safe,
     lasting_failure_note,
     run_with_object_retry,
     unreadable_loose_object,
 )
 from sandbox_executor.git_repository import UnreadableObjectGitError
+from sandbox_executor.git_retry_proof import (
+    READ_IN_ANOTHER_PLACE,
+    REPOSITORY_PLACES_READ,
+)
 from sandbox_executor.git_retry_state import clone_destination, split_global_options
 
 OBJECT_ID = "ce013625030ba8dba906f756967f9e9ca394464a"
@@ -33,18 +37,25 @@ UNREADABLE_READ = subprocess.CompletedProcess(["git"], 128, "", UNREADABLE)
 SUCCEEDED = subprocess.CompletedProcess(["git"], 0, "", "")
 
 HEAD = "rev-parse --verify -q HEAD"
-INDEX = "ls-files --stage"
+INDEX = "ls-files --stage --full-name --"
 REFS = "for-each-ref --format=%(objectname) %(refname)"
-WORK_TREE = "ls-files --modified --deleted --others --exclude-standard"
+WORK_TREE = "ls-files --modified --deleted --others --exclude-standard --full-name -z --"
+PLACES = " ".join(REPOSITORY_PLACES_READ)
 PARENT = "rev-parse --verify -q HEAD^1"
 PARENTS = "rev-list --parents -n 1 HEAD"
 DIFF_INDEX = "diff-index --cached --quiet HEAD"
 OLD_HEAD = "1" * 40
 NEW_HEAD = "2" * 40
-PROOF_READS = frozenset({HEAD, INDEX, REFS, WORK_TREE, PARENT, PARENTS, DIFF_INDEX})
+PROOF_READS = frozenset({HEAD, INDEX, REFS, WORK_TREE, PLACES, PARENT, PARENTS, DIFF_INDEX})
 
 
 read = functools.partial(subprocess.CompletedProcess, ["git"])
+WORK_TREE_ROOT = Path(__file__).parent
+NO_HOOK_PLACES = read(
+    0,
+    "true\nno-hooks\n"
+    + "".join(f"{WORK_TREE_ROOT / place}\n" for place in ("", "no-hooks", "git", "index", "objects")),
+)
 
 
 @pytest.fixture(autouse=True)
@@ -75,9 +86,11 @@ class ScriptedGit:
     def __call__(self, cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
         self.calls.append((list(cmd), kwargs))
         split = split_global_options(cmd)
-        key = " ".join([split.subcommand, *split.arguments]) if split else ""
+        arguments = split.arguments if split else []
+        told_before_paths = arguments[: arguments.index("--") + 1] if "--" in arguments else arguments
+        key = " ".join([split.subcommand, *told_before_paths]) if split else ""
         if key in PROOF_READS:
-            return self._next(self._probes.get(key, [read(0, "")]))
+            return self._next(self._probes.get(key, [NO_HOOK_PLACES if key == PLACES else read(0, "")]))
         self.runs.append(list(cmd))
         return self._next(self._outcomes)
 
@@ -157,8 +170,10 @@ def test_every_other_git_failure_runs_once(
         ["git", "--git-dir", "/repo/.git", "--no-optional-locks", "rev-parse", "HEAD"],
     ],
 )
-def test_retry_safe_commands_are_listed(command: list[str]) -> None:
-    assert is_retry_safe(command)
+def test_retry_safe_commands_are_listed(command: list[str], waits: list[float], tmp_path: Path) -> None:
+    git = ScriptedGit(UNREADABLE_READ, SUCCEEDED)
+    assert GitRepository(str(tmp_path / "missing-repo"), runner=git).run(command).returncode == 0
+    assert git.runs == [command, command]
 
 
 @pytest.mark.parametrize(
@@ -183,7 +198,6 @@ def test_unlisted_git_commands_run_once_and_still_carry_the_note_first(
     command: list[str], waits: list[float], tmp_path: Path
 ) -> None:
     repo = str(tmp_path / "missing-repo")
-    assert not is_retry_safe(command)
     git = ScriptedGit(UNREADABLE_READ)
     res = GitRepository(repo, runner=git).run(command, check=False)
     assert len(git.calls) == 1
@@ -207,7 +221,6 @@ def test_merge_outside_the_retry_list_names_the_reason() -> None:
 def test_global_options_are_skipped_to_find_the_subcommand() -> None:
     assert git_subcommand(["git", "-C", "dir", "-c", "k=v=w", "fetch", "origin"]) == "fetch"
     assert git_subcommand(["fetch"]) is None
-    assert not is_retry_safe(["status"])
 
 
 def test_run_git_retries_a_transient_unreadable_object(
@@ -359,7 +372,7 @@ def test_output_already_annotated_by_an_inner_runner_is_not_retried_again(waits:
         (["fetch", "origin"], {HEAD: [read(0, OLD_HEAD)], REFS: [read(0, f"{OLD_HEAD} refs/heads/main\n")]}),
         (
             ["checkout", "--detach", "abc"],
-            {HEAD: [read(0, OLD_HEAD)], INDEX: [read(0, "100644 abc 0\ta.txt\n")], WORK_TREE: [read(0, "b.txt\n")]},
+            {HEAD: [read(0, OLD_HEAD)], INDEX: [read(0, "100644 abc 0\ta.txt\n")], WORK_TREE: [read(0, "b.txt\0")]},
         ),
         (["commit", "-m", "x"], {HEAD: [read(0, OLD_HEAD)]}),
     ],
@@ -376,34 +389,38 @@ def test_a_writer_whose_proof_is_unchanged_is_run_again(
 @pytest.mark.parametrize(
     ("command", "probes", "reason"),
     [
-        (["add", "a.txt"], {INDEX: [read(0, ""), read(0, "100644 abc 0\ta.txt\n")]}, "git add changed the index"),
+        (
+            ["add", "a.txt"],
+            {INDEX: [read(0, ""), read(0, "100644 abc 0\ta.txt\n")]},
+            "the first run changed the index",
+        ),
         (
             ["fetch", "origin"],
             {
                 HEAD: [read(0, OLD_HEAD)],
                 REFS: [read(0, f"{OLD_HEAD} refs/remotes/origin/main\n"), read(0, f"{NEW_HEAD} x\n")],
             },
-            "git fetch changed HEAD or a ref",
+            "the first run changed a ref",
         ),
         (
             ["checkout", "--detach", "abc"],
             {HEAD: [read(0, OLD_HEAD), read(0, NEW_HEAD)], INDEX: [read(0, "")], WORK_TREE: [read(0, "")]},
-            "git checkout --detach changed HEAD, the index or the work tree",
+            "the first run changed HEAD",
         ),
         (
             ["checkout", "--detach", "abc"],
-            {HEAD: [read(0, OLD_HEAD)], INDEX: [read(0, "")], WORK_TREE: [read(0, ""), read(0, "a.txt\n")]},
-            "git checkout --detach changed HEAD, the index or the work tree",
+            {HEAD: [read(0, OLD_HEAD)], INDEX: [read(0, "")], WORK_TREE: [read(0, ""), read(0, "a.txt\0")]},
+            "the first run changed the work tree",
         ),
         (
             ["commit", "-m", "x"],
             {HEAD: [read(0, OLD_HEAD), read(0, NEW_HEAD)], PARENT: [read(0, "3" * 40)], DIFF_INDEX: [read(0, "")]},
-            "git commit moved HEAD without matching the index",
+            "the first run changed HEAD",
         ),
         (
             ["commit", "-m", "x"],
             {HEAD: [read(0, OLD_HEAD), read(0, NEW_HEAD)], PARENT: [read(0, OLD_HEAD)], DIFF_INDEX: [read(1, "")]},
-            "git commit moved HEAD without matching the index",
+            "the first run changed HEAD",
         ),
         (["add", "a.txt"], {INDEX: [read(128, "")]}, "the proof could not be read"),
         (["commit", "-m", "x"], {HEAD: [read(0, OLD_HEAD), read(128, "")]}, "the proof could not be read"),
@@ -471,6 +488,34 @@ def test_a_writer_without_a_probe_is_never_run_again() -> None:
     retried = run_with_object_retry(["git", "add", "a.txt"], attempt)
     assert attempts == [1]
     assert retried.note().endswith("not run again: the proof could not be read")
+
+
+def test_a_reader_of_standard_input_whose_input_is_not_held_runs_once(waits: list[float]) -> None:
+    attempts: list[int] = []
+
+    def attempt() -> subprocess.CompletedProcess[str]:
+        attempts.append(1)
+        return UNREADABLE_READ
+
+    retried = run_with_object_retry(["git", "cat-file", "--batch-check"], attempt)
+    assert attempts == [1]
+    assert waits == []
+    assert retried.note().endswith(
+        "not run again: the command reads standard input that the caller does not hold for a second run"
+    )
+
+
+def test_a_reader_of_standard_input_gets_the_held_input_on_every_attempt(waits: list[float]) -> None:
+    received: list[str] = []
+
+    def attempt(stdin_text: str) -> subprocess.CompletedProcess[str]:
+        received.append(stdin_text)
+        return UNREADABLE_READ if len(received) == 1 else SUCCEEDED
+
+    retried = run_with_object_retry(["git", "cat-file", "--batch-check"], attempt, stdin_text="HEAD\n")
+    assert received == ["HEAD\n", "HEAD\n"]
+    assert waits == [0.5]
+    assert (retried.outcome, retried.note()) == (SUCCEEDED, "")
 
 
 @pytest.mark.parametrize(
@@ -593,6 +638,26 @@ def test_proofs_of_a_real_repository_are_read_without_the_runner(tmp_path: Path)
     assert runner_commands == [["git", "add", "a.txt"]]
 
 
+def test_each_proof_of_an_environment_without_git_variables_is_read_once_before_the_first_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    for variable in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY"):
+        monkeypatch.delenv(variable, raising=False)
+    monkeypatch.delenv("GIT_ALTERNATE_OBJECT_DIRECTORIES", raising=False)
+    real_run = subprocess.run
+    direct_reads: list[str] = []
+
+    def counting_run(command: list[str], *args: Any, **kwargs: Any) -> Any:
+        direct_reads.append(" ".join(command))
+        return real_run(command, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", counting_run)
+    GitRepository(tmp_path, runner=lambda cmd, **kwargs: SUCCEEDED).run(["add", "a.txt"])
+    assert f"git {PLACES}" in direct_reads
+    assert len(direct_reads) == len(set(direct_reads))
+
+
 @pytest.mark.parametrize("raised", [OSError("runner gone"), TimeoutError("probe timed out")])
 def test_a_proof_read_raising_runner_error_only_prevents_a_rerun(
     raised: BaseException, waits: list[float], tmp_path: Path
@@ -637,3 +702,148 @@ def test_a_landed_commit_is_proved_in_the_runner_repository_when_git_variables_p
         check=True,
     )
     assert count.stdout.strip() == "2"
+
+
+def test_a_runner_that_names_another_repository_by_itself_is_not_run_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, waits: list[float]
+) -> None:
+    opened, named = tmp_path / "opened", tmp_path / "named"
+    for path in (opened, named):
+        subprocess.run(["git", "init", "-q", str(path)], check=True)
+        subprocess.run(["git", "-C", str(path), "commit", "-q", "--allow-empty", "-m", "base"], check=True)
+    monkeypatch.delenv("GIT_DIR", raising=False)
+    commits: list[list[str]] = []
+
+    def redirecting_runner(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        redirected = ["env", f"GIT_DIR={named / '.git'}", *cmd]
+        res = subprocess.run(redirected, cwd=kwargs["cwd"], capture_output=True, text=True, check=False)
+        if "commit" not in cmd:
+            return res
+        commits.append(list(cmd))
+        return subprocess.CompletedProcess(cmd, 128, res.stdout, UNREADABLE)
+
+    res = GitRepository(opened, runner=redirecting_runner).run(
+        ["commit", "-q", "--allow-empty", "-m", "x"], check=False
+    )
+    assert len(commits) == 1
+    assert waits == []
+    assert res.returncode == 128
+    assert res.stderr.splitlines()[0] == f"{lasting_failure_note(OBJECT_ID, 1)}; not run again: {READ_IN_ANOTHER_PLACE}"
+    commit_counts = [
+        subprocess.run(
+            ["git", "-C", str(path), "rev-list", "--count", "HEAD"], capture_output=True, text=True, check=True
+        ).stdout.strip()
+        for path in (opened, named)
+    ]
+    assert commit_counts == ["1", "2"]
+
+
+def test_a_runner_in_a_clean_environment_sees_the_command_first_and_the_proof_after_a_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, waits: list[float]
+) -> None:
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    (tmp_path / "a.txt").write_text("a\n", encoding="utf-8")
+    for variable in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY"):
+        monkeypatch.delenv(variable, raising=False)
+    monkeypatch.delenv("GIT_ALTERNATE_OBJECT_DIRECTORIES", raising=False)
+    add = ["git", "add", "a.txt"]
+    runner_commands: list[list[str]] = []
+
+    def failing_once_runner(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        runner_commands.append(list(cmd))
+        if runner_commands == [add]:
+            return subprocess.CompletedProcess(cmd, 128, "", UNREADABLE)
+        return subprocess.run(cmd, cwd=kwargs["cwd"], capture_output=True, text=True, check=False)
+
+    res = GitRepository(tmp_path, runner=failing_once_runner).run(["add", "a.txt"])
+    assert res.returncode == 0
+    assert waits == [0.5]
+    assert runner_commands[0] == add
+    assert runner_commands[-1] == add
+    proof_reads = runner_commands[1:-1]
+    assert [" ".join(cmd[1:]) for cmd in proof_reads][:2] == [PLACES, HEAD]
+    assert add not in proof_reads
+
+
+MISSING = f"fatal: unable to read {OBJECT_ID}\n"
+MISSING_NOTE = missing_object_note(OBJECT_ID)
+
+
+@pytest.mark.parametrize(
+    "error_text",
+    [
+        MISSING,
+        f"error: unable to read sha1 file of a.txt ({OBJECT_ID})",
+        f"fatal: unable to read tree ({OBJECT_ID})",
+        f"fatal: unable to read tree {OBJECT_ID}",
+        f"error: bad tree object {OBJECT_ID}",
+        f"error: Could not read {OBJECT_ID}",
+        f"fatal: unable to read {SHA256_ID}",
+        f"warning: something unrelated\nremote: error: Could not read {OBJECT_ID}\nfatal: early EOF",
+    ],
+)
+def test_the_lines_git_prints_for_a_missing_object_name_the_object(error_text: str) -> None:
+    assert missing_object_id(error_text) in {OBJECT_ID, SHA256_ID}
+
+
+@pytest.mark.parametrize(
+    "error_text",
+    [
+        "",
+        "error: bad tree object HEAD",
+        "fatal: git cat-file: could not get object info",
+        f"fatal: Not a valid object name {OBJECT_ID}",
+        "fatal: Needed a single revision",
+        f"fatal: bad object {OBJECT_ID}",
+        "fatal: Could not read from remote repository.",
+        f"fatal: unable to read {OBJECT_ID[:-1]}",
+        f"fatal: unable to read {OBJECT_ID}a",
+        f"error: unable to read sha1 file of a.txt\n({OBJECT_ID})",
+        f"{MISSING_NOTE}\n{MISSING}",
+    ],
+)
+def test_expected_probe_answers_and_other_failures_name_no_missing_object(error_text: str) -> None:
+    assert missing_object_id(error_text) is None
+    retried = run_with_object_retry(
+        ["git", "show", "HEAD"], lambda: subprocess.CompletedProcess([], 128, "", error_text)
+    )
+    assert (retried.attempts, retried.note()) == (1, "")
+
+
+@pytest.mark.parametrize(
+    ("command", "returncode", "error_text", "expected_note"),
+    [
+        (["git", "show", "HEAD"], 128, UNREADABLE, NOTE),
+        (["git", "show", "HEAD"], 128, f"{NOTE}\n{MISSING}", ""),
+        (["git", "show", "HEAD"], 0, MISSING, ""),
+        (["uv", "run", "task", "test"], 1, MISSING, ""),
+    ],
+)
+def test_a_missing_object_is_named_only_for_a_failed_git_command_without_the_permission_line(
+    command: list[str], returncode: int, error_text: str, expected_note: str, waits: list[float]
+) -> None:
+    retried = run_with_object_retry(command, lambda: subprocess.CompletedProcess(command, returncode, "", error_text))
+    assert retried.missing_object_id is None
+    assert retried.note() == expected_note
+
+
+def test_a_missing_object_runs_once_and_the_note_comes_first_with_the_exit_code_kept(
+    waits: list[float], tmp_path: Path
+) -> None:
+    git = ScriptedGit(subprocess.CompletedProcess(["git"], 128, "", MISSING), SUCCEEDED)
+    res = GitRepository(str(tmp_path / "missing-repo"), runner=git).run(["fetch", "origin"], check=False)
+    assert git.runs == [["git", "fetch", "origin"]]
+    assert waits == []
+    assert (res.returncode, res.stderr) == (128, f"{MISSING_NOTE}\n{MISSING.strip()}")
+
+
+def test_a_runner_raising_for_a_missing_object_raises_the_error_that_names_it(
+    waits: list[float], tmp_path: Path
+) -> None:
+    git = ScriptedGit(GitCommandError(128, "show HEAD", MISSING.strip()), SUCCEEDED)
+    with pytest.raises(UnreadableObjectGitError) as exc_info:
+        GitRepository(str(tmp_path / "missing-repo"), runner=git).run(["show", "HEAD"])
+    assert len(git.runs) == 1
+    assert (exc_info.value.object_id, exc_info.value.returncode) == (OBJECT_ID, 128)
+    assert str(exc_info.value).splitlines()[0] == MISSING_NOTE
+    assert exc_info.value.stderr.splitlines()[0] == MISSING_NOTE

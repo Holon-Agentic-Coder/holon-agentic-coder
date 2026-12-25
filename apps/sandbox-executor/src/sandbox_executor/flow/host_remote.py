@@ -7,12 +7,15 @@ from collections.abc import Callable
 from typing import Any
 
 from sandbox_executor.git import run_git
+from sandbox_executor.git_ref_helpers import _execution_parent_plan_branch
+from sandbox_executor.plan_ledger_agent_edit import unpublished_plan_ledger_refusal
 from sandbox_executor.redaction import redact_agent_secrets
 from sandbox_executor.ref_names import is_over_limit_rejection, named_push_rejection
 
 logger = logging.getLogger(__name__)
 
 DEFAULT_REMOTE = "origin"
+_EXECUTION_MARKER = "E"
 PUSH_ATTEMPTS = 3
 PUSH_BACKOFF_SECONDS = 1.0
 _STALE_TIP_MARKERS = ("non-fast-forward", "fetch first")
@@ -203,6 +206,25 @@ def publish_new_child_branches(
     repo_dir: str, parent_prefix: str, marker: str, before: set[str], log: Callable[[str], None] | None = None
 ) -> list[str]:
     pushed = new_local_child_branches(repo_dir, parent_prefix, marker, before)
+    if marker == _EXECUTION_MARKER:
+        for branch in pushed:
+            _refuse_agent_plan_ledger_edit(repo_dir, f"refs/heads/{branch}", branch)
     for branch in pushed:
         push_commit(repo_dir, f"refs/heads/{branch}", branch, DEFAULT_REMOTE, log)
     return pushed
+
+
+def _execution_branch_ledger_refusal(repo_dir: str, source: str, branch: str) -> str | None:
+    plan_branch = _execution_parent_plan_branch(branch)
+    plan_ref = f"refs/heads/{plan_branch}" if plan_branch else ""
+    has_plan_ref = (
+        bool(plan_ref)
+        and run_git(["rev-parse", "--verify", "--quiet", plan_ref], cwd=repo_dir, check=False).returncode == 0
+    )
+    return unpublished_plan_ledger_refusal(repo_dir, source, (plan_ref,) if has_plan_ref else ())
+
+
+def _refuse_agent_plan_ledger_edit(repo_dir: str, source: str, branch: str) -> None:
+    refusal = _execution_branch_ledger_refusal(repo_dir, source, branch)
+    if refusal:
+        raise HostRemoteError("push", branch, DEFAULT_REMOTE, f"refusing to push: {refusal}")

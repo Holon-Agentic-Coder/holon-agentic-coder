@@ -36,7 +36,7 @@ def _resolver_historical_plan_refusal(
     return historical_plan_refusal(res.stdout.splitlines(), branch)
 
 
-def resolver_commit_refusal(context: FlowContext, target: ReviewTarget, base_sha: str, head_sha: str) -> str | None:
+def _resolver_commit_refusal(context: FlowContext, target: ReviewTarget, base_sha: str, head_sha: str) -> str | None:
     historical = _resolver_historical_plan_refusal(context, target, base_sha, head_sha)
     if historical is not None or not _is_checkable_range(context, base_sha, head_sha):
         return historical

@@ -19,7 +19,7 @@ _MALFORMED_ROW_FAILURES = (ValueError, TypeError, KeyError, AttributeError, OSEr
 
 
 @dataclass(frozen=True)
-class RankedPlanRow:
+class _RankedPlanRow:
     revision: int
     row: dict[str, Any]
 
@@ -30,7 +30,7 @@ class RankedPlanRow:
 
 
 @dataclass(frozen=True)
-class CorrectionCandidate:
+class _CorrectionCandidate:
     repo_dir: str
     plan_branch: str
     head_sha: str
@@ -38,7 +38,7 @@ class CorrectionCandidate:
     resolved: tuple[TouchSetEntry, ...]
 
 
-def _winning_plan_row(repo_dir: str, ref: str, plan_branch: str) -> RankedPlanRow | None:
+def _winning_plan_row(repo_dir: str, ref: str, plan_branch: str) -> _RankedPlanRow | None:
     # why: lazy import keeps entrypoint.review_loop from loading flow.stages at import time.
     from sandbox_executor.flow.stages.touch_set_guard import _is_replan_row_for_plan
 
@@ -49,10 +49,10 @@ def _winning_plan_row(repo_dir: str, ref: str, plan_branch: str) -> RankedPlanRo
         rank = (_parse_ledger_revision(row), index)
         if best is None or rank > best[0]:
             best = (rank, row)
-    return None if best is None else RankedPlanRow(best[0][0], best[1])
+    return None if best is None else _RankedPlanRow(best[0][0], best[1])
 
 
-def _plan_branch_row(repo_dir: str, plan_branch: str) -> RankedPlanRow | None:
+def _plan_branch_row(repo_dir: str, plan_branch: str) -> _RankedPlanRow | None:
     plan_ref = _resolve_branch_ref(repo_dir, plan_branch)
     return _winning_plan_row(repo_dir, plan_ref, plan_branch) if plan_ref else None
 
@@ -73,7 +73,7 @@ def _is_directory_at(repo_dir: str, head_sha: str, path: str) -> bool:
     return res.returncode == 0 and isinstance(res.stdout, str) and res.stdout.strip() == "tree"
 
 
-def _entry_refusal(candidate: CorrectionCandidate, raw: str, excluded: Sequence[ExcludedEntry]) -> str | None:
+def _entry_refusal(candidate: _CorrectionCandidate, raw: str, excluded: Sequence[ExcludedEntry]) -> str | None:
     path = normalise_touch_path(raw)
     if not path or any(char in _WILDCARD_CHARACTERS for char in path):
         return f"wildcard entry {raw}"
@@ -83,7 +83,7 @@ def _entry_refusal(candidate: CorrectionCandidate, raw: str, excluded: Sequence[
     return None if exclusion is None else f"excluded by intent: {exclusion}"
 
 
-def _touch_set_refusal(context: FlowContext, candidate: CorrectionCandidate, row: dict[str, Any]) -> str | None:
+def _touch_set_refusal(context: FlowContext, candidate: _CorrectionCandidate, row: dict[str, Any]) -> str | None:
     excluded = excluded_intent_entries(context.intent_data)
     for item in row["touch_set"]:
         raw = item if isinstance(item, str) else item["path"]
@@ -92,7 +92,7 @@ def _touch_set_refusal(context: FlowContext, candidate: CorrectionCandidate, row
     return None
 
 
-def _correction_refusal(context: FlowContext, candidate: CorrectionCandidate) -> str | None:
+def _correction_refusal(context: FlowContext, candidate: _CorrectionCandidate) -> str | None:
     winner = _winning_plan_row(candidate.repo_dir, candidate.head_sha, candidate.plan_branch)
     if winner is None:
         return "no plan row at the reviewed head"
@@ -107,14 +107,14 @@ def _correction_refusal(context: FlowContext, candidate: CorrectionCandidate) ->
     return None if winner.entries == candidate.resolved else "entries differ from resolved set"
 
 
-def execution_correction_refusal(context: FlowContext, candidate: CorrectionCandidate) -> str | None:
+def _execution_correction_refusal(context: FlowContext, candidate: _CorrectionCandidate) -> str | None:
     try:
         return _correction_refusal(context, candidate)
     except _MALFORMED_ROW_FAILURES as exc:
         return f"malformed row: {type(exc).__name__}"
 
 
-def vetted_plan_entries(
+def _vetted_plan_entries(
     context: FlowContext, repo_dir: str, plan_branch: str, head_sha: str, resolved: tuple[TouchSetEntry, ...]
 ) -> tuple[TouchSetEntry, ...]:
     try:
@@ -126,8 +126,8 @@ def vetted_plan_entries(
     if resolved == plan_entries:
         return resolved
     plan_revision = plan_row.revision if plan_row is not None else 0
-    candidate = CorrectionCandidate(repo_dir, plan_branch, head_sha, plan_revision, resolved)
-    reason = execution_correction_refusal(context, candidate)
+    candidate = _CorrectionCandidate(repo_dir, plan_branch, head_sha, plan_revision, resolved)
+    reason = _execution_correction_refusal(context, candidate)
     if reason is None:
         return resolved
     context.log(f"Scope gate: ignored execution-branch plan row ({reason})")

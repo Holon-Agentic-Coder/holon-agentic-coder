@@ -21,7 +21,7 @@ from sandbox_executor.flow.review.adjudication import (
 from sandbox_executor.flow.review.container_agent import container_agent
 from sandbox_executor.flow.review.ensemble import _ENGINE_PASSES_PER_DISPATCH
 from sandbox_executor.flow.review.records import _bounded_error_context, record_review_action
-from sandbox_executor.flow.review.resolver_ledger_refusal import resolver_commit_refusal
+from sandbox_executor.flow.review.resolver_ledger_refusal import _resolver_commit_refusal
 from sandbox_executor.flow.review.resolver_normalize import PushHook as PushHook
 from sandbox_executor.flow.review.resolver_normalize import (
     ResolverInput as ResolverInput,
@@ -58,7 +58,7 @@ from sandbox_executor.review_report import (
 from sandbox_executor.review_target import ReviewTarget
 
 # why: refused_head_rollback reads this name, so a plans ledger edit is rolled back like a historical plans edit
-_resolver_historical_plan_refusal = resolver_commit_refusal
+_resolver_historical_plan_refusal = _resolver_commit_refusal
 
 
 def _resolver_touch_set_refusal(context: FlowContext, base_sha: str, head_sha: str) -> str | None:
@@ -86,7 +86,7 @@ def _push_resolver_head(
 ) -> tuple[bool, str | None]:
     if container_error or not head_sha or head_sha == target.head_sha:
         return False, None
-    guard_refusal = _resolver_touch_set_refusal(context, target.head_sha, head_sha) or resolver_commit_refusal(
+    guard_refusal = _resolver_touch_set_refusal(context, target.head_sha, head_sha) or _resolver_commit_refusal(
         context, target, target.head_sha, head_sha
     )
     if guard_refusal:
@@ -285,7 +285,7 @@ def _enforce_resolver_touch_set(
 ) -> ResolverOutcome:
     if outcome.error or not outcome.head_sha or outcome.head_sha == target.head_sha:
         return outcome
-    refusal = _resolver_touch_set_refusal(context, target.head_sha, outcome.head_sha) or resolver_commit_refusal(
+    refusal = _resolver_touch_set_refusal(context, target.head_sha, outcome.head_sha) or _resolver_commit_refusal(
         context, target, target.head_sha, outcome.head_sha
     )
     if not refusal:

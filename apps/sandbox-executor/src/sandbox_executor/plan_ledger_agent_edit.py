@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import operator
 import os
 from collections import Counter
+from functools import reduce
 
 from sandbox_executor.git import run_git
 from sandbox_executor.ledger.fragments import LEDGER_DIR_REL, pending_rel_dir
@@ -47,21 +49,74 @@ def _refusal(edited: list[str]) -> str | None:
     return f"{PLAN_LEDGER_AGENT_EDIT}: agent commit edits plans ledger rows in {', '.join(sorted(edited))}"
 
 
-def plan_ledger_paths_between(repo_dir: str, base: str, head: str) -> list[str] | None:
-    return _git_lines(repo_dir, ["diff", "--name-only", "--no-renames", base, head, "--", *PLAN_LEDGER_LOCATIONS])
+def _rows_at(repo_dir: str, commit: str, paths: list[str]) -> Counter[str]:
+    rows: Counter[str] = Counter()
+    for path in paths:
+        rows.update(_row_counts(_git_text(repo_dir, f"{commit}:{path}")))
+    return rows
+
+
+def _parents(repo_dir: str, commit: str) -> list[str] | None:
+    line = _git_lines(repo_dir, ["rev-list", "--parents", "-n", "1", commit, "--"])
+    return line[0].split()[1:] if line else None
+
+
+def _is_published(repo_dir: str, commit: str) -> bool:
+    found = _git_lines(repo_dir, ["for-each-ref", "--count=1", "--contains", commit, "refs/remotes/"])
+    return bool(found)
+
+
+def _paths_changed_by(repo_dir: str, parent: str | None, commit: str) -> list[str] | None:
+    if parent is None:
+        return _git_lines(repo_dir, ["ls-tree", "-r", "--name-only", commit, "--", *PLAN_LEDGER_LOCATIONS])
+    return _git_lines(repo_dir, ["diff", "--name-only", "--no-renames", parent, commit, "--", *PLAN_LEDGER_LOCATIONS])
+
+
+def _published_side_rows(repo_dir: str, sides: list[str], paths: list[str]) -> tuple[Counter[str], Counter[str]] | None:
+    # why: a merge brings in rows only from a side already on origin; an unpublished side is checked like a commit
+    if not sides or not all(_is_published(repo_dir, side) for side in sides):
+        return None
+    side_rows = [_rows_at(repo_dir, side, paths) for side in sides]
+    return reduce(operator.or_, side_rows), reduce(operator.and_, side_rows)
+
+
+def _commit_row_edits(repo_dir: str, commit: str) -> list[str] | None:
+    parents = _parents(repo_dir, commit)
+    if parents is None:
+        return None
+    first = parents[0] if parents else None
+    paths = _paths_changed_by(repo_dir, first, commit)
+    if not paths:
+        return paths
+    before = _rows_at(repo_dir, first, paths) if first else Counter()
+    after = _rows_at(repo_dir, commit, paths)
+    sides = _published_side_rows(repo_dir, parents[1:], paths)
+    if sides is None:
+        return paths if after != before else []
+    merged_in, kept_by_all = sides
+    return paths if (after - (before | merged_in)) or ((before & kept_by_all) - after) else []
+
+
+def _commits_refusal(repo_dir: str, revisions: list[str]) -> str | None:
+    commits = _git_lines(repo_dir, ["rev-list", "--first-parent", "--reverse", *revisions])
+    if commits is None:
+        # why: an unreadable range could hide a forged row, so it is refused like an edit
+        return f"{PLAN_LEDGER_AGENT_EDIT}: could not list the commits to check"
+    edited: dict[str, None] = {}
+    for commit in commits:
+        paths = _commit_row_edits(repo_dir, commit)
+        if paths is None:
+            return f"{PLAN_LEDGER_AGENT_EDIT}: could not inspect commit {commit[:12]}"
+        edited.update(dict.fromkeys(paths))
+    return _refusal(list(edited))
 
 
 def range_plan_ledger_refusal(repo_dir: str, base: str, head: str) -> str | None:
-    paths = plan_ledger_paths_between(repo_dir, base, head)
-    if paths is None:
-        # why: an unreadable range could hide a forged row, so it is refused like an edit
-        return f"{PLAN_LEDGER_AGENT_EDIT}: could not list plans ledger files changed since {base[:12]}"
-    edited = [
-        path
-        for path in paths
-        if plan_ledger_row_edits(_git_text(repo_dir, f"{base}:{path}"), _git_text(repo_dir, f"{head}:{path}"))
-    ]
-    return _refusal(edited)
+    return _commits_refusal(repo_dir, [f"{base}..{head}", "--"])
+
+
+def unpublished_plan_ledger_refusal(repo_dir: str, source: str, trusted_refs: tuple[str, ...] = ()) -> str | None:
+    return _commits_refusal(repo_dir, [source, "--not", "--remotes", *trusted_refs, "--"])
 
 
 def _staged_edits(repo_dir: str) -> list[str] | None:
@@ -98,3 +153,29 @@ def worktree_plan_ledger_refusal(repo_dir: str) -> str | None:
         # why: an unreadable index could hide a forged row, so it is refused like an edit
         return f"{PLAN_LEDGER_AGENT_EDIT}: could not inspect plans ledger changes in the worktree"
     return _refusal(list(dict.fromkeys([*staged, *canonical])))
+
+
+def _worktree_plan_ledger_files(repo_dir: str) -> list[str]:
+    files = [CANONICAL_PLAN_LEDGER] if os.path.isfile(os.path.join(repo_dir, CANONICAL_PLAN_LEDGER)) else []
+    for root, _dirs, names in os.walk(os.path.join(repo_dir, PENDING_PLAN_LEDGER_DIR)):
+        files.extend(os.path.relpath(os.path.join(root, name), repo_dir).replace(os.sep, "/") for name in names)
+    return sorted(files)
+
+
+def plan_ledger_texts(repo_dir: str) -> dict[str, str]:
+    return {path: _worktree_text(repo_dir, path) for path in _worktree_plan_ledger_files(repo_dir)}
+
+
+def plan_ledger_texts_edited(before: dict[str, str], after: dict[str, str]) -> bool:
+    return any(plan_ledger_row_edits(before.get(path, ""), after.get(path, "")) for path in {*before, *after})
+
+
+def restore_plan_ledger_texts(repo_dir: str, before: dict[str, str]) -> None:
+    for path in _worktree_plan_ledger_files(repo_dir):
+        if path not in before:
+            os.remove(os.path.join(repo_dir, path))
+    for path, text in before.items():
+        target = os.path.join(repo_dir, path)
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        with open(target, "w", encoding="utf-8") as handle:
+            handle.write(text)

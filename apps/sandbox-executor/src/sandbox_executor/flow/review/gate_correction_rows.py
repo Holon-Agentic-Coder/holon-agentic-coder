@@ -120,7 +120,7 @@ def _vetted_plan_entries(
     try:
         plan_row = _plan_branch_row(repo_dir, plan_branch)
     except _MALFORMED_ROW_FAILURES as exc:
-        context.log(f"Scope gate: ignored execution-branch plan row (malformed row: {type(exc).__name__})")
+        context.log(f"Scope gate: could not read plan-branch plan row (malformed row: {type(exc).__name__})")
         return ()
     plan_entries = plan_row.entries if plan_row is not None else ()
     if resolved == plan_entries:

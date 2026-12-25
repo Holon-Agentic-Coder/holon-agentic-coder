@@ -13,6 +13,7 @@ from sandbox_executor.launcher.role_model_env import env_with_role_model
 _STALL_STOP_KEY = "review_stall_stop"
 _STALL_REASON_MARKERS = ("stall budget of", "exceeded")
 _FAILED_STATUS = "FAILED"
+_ISOLATION_FAILURE_PREFIX = "isolation from concurrent reviewers could not be guaranteed"
 
 
 def _every_reviewer_stalled(reviewers: list[Any]) -> bool:
@@ -44,7 +45,36 @@ def _flow_model_stall_seconds(context: FlowContext) -> float:
     return turn_budgets.stall_seconds
 
 
+def _failed_isolation(reviewer: Any) -> bool:
+    status = str(getattr(reviewer, "status", "") or "")
+    reason = str(getattr(reviewer, "failure_reason", "") or "")
+    return status == _FAILED_STATUS and reason.startswith(_ISOLATION_FAILURE_PREFIX)
+
+
+def _isolation_failure_message(unisolated: list[Any], reviewer_count: int) -> str:
+    reason = str(getattr(unisolated[0], "failure_reason", "") or "")
+    return (
+        f"{len(unisolated)} of {reviewer_count} reviewers could not get an isolated copy, so this round is not "
+        f"counted and the flow is resumable: {reason}"
+    )
+
+
+# why: completed reviews are already saved per reviewer, so only the round counters are taken back for the resume
+def _handle_failed_isolation_round(rt: _LoopRuntime, state: _ReviewLoopState) -> bool:
+    unisolated = [reviewer for reviewer in state.reviewers if _failed_isolation(reviewer)]
+    if not unisolated:
+        return False
+    message = _isolation_failure_message(unisolated, len(state.reviewers))
+    state.iteration -= 1
+    rt.counted_passes = max(0, rt.counted_passes - 1)
+    state.infra_error = message
+    rt.context.log(f"[Review Loop] {message}")
+    return True
+
+
 def _handle_all_stall_round(rt: _LoopRuntime, state: _ReviewLoopState) -> bool:
+    if _handle_failed_isolation_round(rt, state):
+        return True
     if _every_reviewer_stalled(state.reviewers):
         stall_seconds = _flow_model_stall_seconds(rt.context)
         message = _stall_failure_message(stall_seconds, len(state.reviewers))

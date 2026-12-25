@@ -176,7 +176,7 @@ def _supervise_reviewer_turn(  # noqa: PLR0913
             modify_code=False,
             context=prompt,
             cwd=request.repo_dir,
-            env=turn_env(),
+            env=turn_env(runner),
             stdin_file=prompt_file if getattr(runner, "uses_stdin", False) else None,
             prompt_file=prompt_file,
         )

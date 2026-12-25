@@ -218,10 +218,20 @@ def test_a_scoped_reviewer_turn_runs_under_the_guard_environment(tmp_path: Path,
     assert result.status is ReviewerStatus.COMPLETED and result.guard_flags == ()
 
 
+class CredentialResolvingRunner(FakeRunner):
+    def resolve_credentials(self) -> None:
+        os.environ["HOLON_AGENT_KEY"] = "resolved-key"
+
+    def build_cmd(self, model_name: str, prompt_file: str, intent_file: str, full_prompt: str) -> list[str]:
+        self.resolve_credentials()
+        return super().build_cmd(model_name, prompt_file, intent_file, full_prompt)
+
+
 class CredentialResolvingFactory(FakeRunnerFactory):
     def __call__(self, agent: str) -> FakeRunner:
-        os.environ["HOLON_AGENT_KEY"] = "resolved-key"
-        return super().__call__(agent)
+        runner = CredentialResolvingRunner()
+        self.runners.append(runner)
+        return runner
 
 
 def test_a_scoped_turn_carries_credentials_the_runner_resolves(

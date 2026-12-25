@@ -100,7 +100,7 @@ def park_execution(
     runner = ExhaustedRunner(
         str(summary_row.get("agent") or fallback.agent), str(summary_row.get("model") or fallback.model)
     )
-    _attach(payload, build_record(EXECUTE_STAGE, runner, stop, recorded_at), log)
+    attach_record(payload, build_record(EXECUTE_STAGE, runner, stop, recorded_at), log)
 
 
 def park_plan(
@@ -110,7 +110,7 @@ def park_plan(
     recorded_at: str,
     log: Callable[[str], None],
 ) -> None:
-    _attach(payload, build_record(PLAN_STAGE, runner, stop, recorded_at), log)
+    attach_record(payload, build_record(PLAN_STAGE, runner, stop, recorded_at), log)
 
 
 def park_calibrate(
@@ -120,7 +120,7 @@ def park_calibrate(
     recorded_at: str,
     log: Callable[[str], None],
 ) -> None:
-    _attach(payload, build_record(CALIBRATE_STAGE, runner, stop, recorded_at), log)
+    attach_record(payload, build_record(CALIBRATE_STAGE, runner, stop, recorded_at), log)
 
 
 def review_quota_stop(reviewers: Sequence[Mapping[str, Any]]) -> tuple[Mapping[str, Any], QuotaStop] | None:
@@ -141,7 +141,7 @@ def park_review(
         return
     reviewer, stop = found
     runner = ExhaustedRunner(str(reviewer.get("agent") or ""), str(reviewer.get("model") or ""))
-    _attach(payload, build_record(REVIEW_STAGE, runner, stop, recorded_at), log)
+    attach_record(payload, build_record(REVIEW_STAGE, runner, stop, recorded_at), log)
 
 
 def _latest_reset(
@@ -153,7 +153,7 @@ def _latest_reset(
     return max(named, key=lambda entry: entry[1].reset_at or datetime.min.replace(tzinfo=UTC))
 
 
-def _attach(payload: MutableMapping[str, Any], record: dict[str, Any], log: Callable[[str], None]) -> None:
+def attach_record(payload: MutableMapping[str, Any], record: dict[str, Any], log: Callable[[str], None]) -> None:
     payload[PAYLOAD_KEY] = record
     if record["resume_after"]:
         resume = f"resume after {record['resume_after']}"

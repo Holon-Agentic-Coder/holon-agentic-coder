@@ -16,8 +16,13 @@ def _step_down_calibration_model(context: FlowContext, failure: CalibrateFailure
     if not context.model:
         return None
     now = datetime.now(UTC)
-    named = named_limit(failure.cause, now)
-    stop = QuotaStop(reset_at=named.reset_at, account_wide=named.account_wide)
+    if failure.reset_at is not None or failure.account_wide or failure.unknown_zone is not None:
+        stop = QuotaStop(
+            reset_at=failure.reset_at, account_wide=failure.account_wide, unknown_zone=failure.unknown_zone
+        )
+    else:
+        named = named_limit(failure.cause, now)
+        stop = QuotaStop(reset_at=named.reset_at, account_wide=named.account_wide, unknown_zone=named.unknown_zone)
     record = step_down_for_quota(context, ExhaustedRunner(context.agent, context.model), stop, now=now)
     if record is None:
         return None

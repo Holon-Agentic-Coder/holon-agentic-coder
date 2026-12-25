@@ -9,6 +9,7 @@ from sandbox_executor.flow.conflict_resolver_role import _ConflictCodeResolver
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult
 from sandbox_executor.flow.dispatch import _stage_failure
 from sandbox_executor.flow.git_refs import _track_local_branch
+from sandbox_executor.flow.parent_branch_refresh import refresh_plan_branch
 from sandbox_executor.flow.target_probe import TargetProbe, TargetProbeError, probe_target
 from sandbox_executor.flow.target_sync import _preflight_sync, sync_with_target
 from sandbox_executor.flow.target_sync_branch import (
@@ -205,13 +206,34 @@ def _checkout_after_salvage(
     return _checkout_active_branch(context, branch, branch_ref)
 
 
+def _refreshes_plan_branch(context: FlowContext, stage: FlowStage, boundary: SyncBoundary, branch: str) -> bool:
+    if branch != context.plan_branch:
+        return False
+    # why: the EXECUTE turn boundary on the plan branch is the sync between sub-intents, after a child merged on origin
+    return boundary in (SyncBoundary.FLOW_START, SyncBoundary.STAGE_START) or (
+        boundary is SyncBoundary.TURN and stage is FlowStage.EXECUTE
+    )
+
+
+def _refreshed_active_branch_ref(
+    context: FlowContext, stage: FlowStage, boundary: SyncBoundary
+) -> tuple[str, str | None, StageResult | None]:
+    branch, branch_ref = _active_branch_ref(context.target_worktree, context, stage, boundary)
+    if branch_ref is None or not _refreshes_plan_branch(context, stage, boundary, branch):
+        return branch, branch_ref, None
+    if (refresh_error := refresh_plan_branch(context, branch)) is not None:
+        blocked = SyncResult("blocked", "", "", "", error=refresh_error)
+        return branch, branch_ref, _blocked_stage_failure(context, stage, boundary, branch, blocked)
+    return branch, _best_branch_ref(context.target_worktree, branch) or branch_ref, None
+
+
 def at_stage_boundary(context: FlowContext, stage: FlowStage, boundary: SyncBoundary) -> StageResult | None:
     worktree, target_branch = context.target_worktree, context.target_branch
     if context.dry_run or not _syncable_target_sha(worktree, target_branch):
         return None
-    branch, branch_ref = _active_branch_ref(worktree, context, stage, boundary)
-    if not branch or branch_ref is None:
-        return None
+    branch, branch_ref, refresh_failure = _refreshed_active_branch_ref(context, stage, boundary)
+    if refresh_failure is not None or not branch or branch_ref is None:
+        return refresh_failure
     last = getattr(context, _PROBE_ATTR, None)
     try:
         probe, early = _preflight_sync(worktree, target_branch, boundary, last, head_ref=branch_ref)

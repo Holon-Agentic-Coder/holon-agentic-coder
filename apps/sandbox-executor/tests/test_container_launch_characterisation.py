@@ -122,7 +122,7 @@ def _executing(command: str) -> str:
 
 
 _PLANNER_CLAUDE_ARGV = (
-    "docker run --env-file <ENV_FILE> --pull=never --rm -i --memory=3584m --cpus=2 --pids-limit=4096 "
+    "docker run --env-file <ENV_FILE> --pull=never --rm -i --init --memory=3584m --cpus=2 --pids-limit=4096 "
     "-e DOCKER_CLI_HINTS=false -e "
     "PYTEST_XDIST_AUTO_NUM_WORKERS=3 -e UV_FROZEN=1 -e UV_PROJECT_ENVIRONMENT=/home/holon/.cache/holon-venv "
     "--add-host host.docker.internal:host-gateway "
@@ -132,7 +132,7 @@ _PLANNER_CLAUDE_ARGV = (
 )
 
 _EXECUTOR_RESULT_FILE_ARGV = (
-    "docker run --env-file <ENV_FILE> --pull=never --rm -i --memory=3584m --cpus=2 --pids-limit=4096 "
+    "docker run --env-file <ENV_FILE> --pull=never --rm -i --init --memory=3584m --cpus=2 --pids-limit=4096 "
     "-e DOCKER_CLI_HINTS=false -e "
     "PYTEST_XDIST_AUTO_NUM_WORKERS=3 -e UV_FROZEN=1 -e UV_PROJECT_ENVIRONMENT=/home/holon/.cache/holon-venv "
     "--add-host host.docker.internal:host-gateway "
@@ -143,7 +143,7 @@ _EXECUTOR_RESULT_FILE_ARGV = (
 )
 
 _INTENT_CREATOR_ARGV = (
-    "docker run --env-file <ENV_FILE> --pull=never --rm -i --memory=3584m --cpus=2 --pids-limit=4096 "
+    "docker run --env-file <ENV_FILE> --pull=never --rm -i --init --memory=3584m --cpus=2 --pids-limit=4096 "
     "-e DOCKER_CLI_HINTS=false -e "
     "PYTEST_XDIST_AUTO_NUM_WORKERS=3 -e UV_FROZEN=1 -e UV_PROJECT_ENVIRONMENT=/home/holon/.cache/holon-venv "
     "--add-host host.docker.internal:host-gateway "
@@ -153,7 +153,7 @@ _INTENT_CREATOR_ARGV = (
 )
 
 _PI_LOCAL_LLM_ARGV = (
-    "docker run --env-file <ENV_FILE> --pull=never --rm -i --memory=3584m --cpus=2 --pids-limit=4096 "
+    "docker run --env-file <ENV_FILE> --pull=never --rm -i --init --memory=3584m --cpus=2 --pids-limit=4096 "
     "-e DOCKER_CLI_HINTS=false -e "
     "PYTEST_XDIST_AUTO_NUM_WORKERS=3 -e UV_FROZEN=1 -e UV_PROJECT_ENVIRONMENT=/home/holon/.cache/holon-venv "
     "--add-host host.docker.internal:host-gateway "
@@ -165,7 +165,7 @@ _PI_LOCAL_LLM_ARGV = (
 )
 
 _TOKEN_REDUCE_ATTACH_ARGV = (
-    "docker run --env-file <ENV_FILE> --pull=never --rm -i --memory=3584m --cpus=2 --pids-limit=4096 "
+    "docker run --env-file <ENV_FILE> --pull=never --rm -i --init --memory=3584m --cpus=2 --pids-limit=4096 "
     "-e DOCKER_CLI_HINTS=false -e "
     "PYTEST_XDIST_AUTO_NUM_WORKERS=3 -e UV_FROZEN=1 -e UV_PROJECT_ENVIRONMENT=/home/holon/.cache/holon-venv "
     "--add-host host.docker.internal:host-gateway "

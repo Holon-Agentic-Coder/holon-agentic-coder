@@ -4,7 +4,7 @@ import pytest
 from sandbox_executor.review_command_words import CANNOT_BE_JUDGED
 from sandbox_executor.review_full_suite_command import FULL_SUITE, TEST_RUNNERS, command_refusal
 
-STDLIB_RUNNER = TEST_RUNNERS[4]
+STDLIB_RUNNER = TEST_RUNNERS[3]
 
 REFUSED = [
     "cd apps/x\nuv run task test",

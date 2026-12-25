@@ -4,17 +4,21 @@ import re
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 
+from sandbox_executor import review_test_selection
 from sandbox_executor.review_command_words import CANNOT_BE_JUDGED, command_word_refusal, written_targets
 from sandbox_executor.review_test_selection import ADDOPTS, addopts_arguments, selects_tests
 
 FULL_SUITE = "ran the full test suite"
+UNCHECKED = CANNOT_BE_JUDGED
+PLAIN_FLAGS = review_test_selection.PLAIN_FLAGS
+PLAIN_VALUE_FLAGS = review_test_selection.PLAIN_VALUE_FLAGS
 PLAIN_FORM = "[uv run [--frozen]] pytest <test files (test_*.py or *_test.py) or their :: node ids> [plain flags]"
 READ_ONLY_PROGRAMS = frozenset(
     {"grep", "rg", "cat", "head", "tail", "wc", "ls", "echo", "printf", "cd", "pwd", "mkdir", "set", "true"}
 )
 READ_ONLY_GIT = frozenset({"log", "show", "diff", "grep", "status", "blame"})
 READ_ONLY_PREFIXES = (("env", "-i"), ("xargs", "-0"), ("env",), ("xargs",))
-TEST_RUNNERS = ("pytest", "py.test", "jest", "vitest", "unit" + "test", "tox", "nox")
+TEST_RUNNERS = ("pytest", "jest", "vitest", "unit" + "test", "tox", "nox", "py.test")
 TEST_MENTION = re.compile(rf"\b(?:{'|'.join(map(re.escape, TEST_RUNNERS))})\b")
 _TOKEN_RE = re.compile(
     r"[ \t\r]+|\\\n|#[^\n]*|(?P<redirect>\d*(?:<<<|<<-?|&>>?|>>|>\||>&|<&|<>|[<>]))"

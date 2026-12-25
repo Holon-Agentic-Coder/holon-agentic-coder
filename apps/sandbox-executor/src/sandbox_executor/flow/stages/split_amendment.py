@@ -59,17 +59,19 @@ def _children_named(progress: Sequence[Mapping[str, Any]], merged: bool) -> tupl
     )
 
 
-def _has_child_checkpoint(context: FlowContext, entry: Mapping[str, Any]) -> bool:
+def _child_checkpoint_path(context: FlowContext, entry: Mapping[str, Any]) -> str:
     intent_branch = str(entry.get("intent_branch") or "").removesuffix("/_")
-    return os.path.exists(get_default_checkpoint_path(context.target_worktree, intent_branch))
+    return get_default_checkpoint_path(context.target_worktree, intent_branch)
 
 
-def _checkpointed_children(context: FlowContext, progress: Sequence[Mapping[str, Any]]) -> tuple[str, ...]:
-    return tuple(
-        str(entry.get("slug") or "")
+def _checkpointed_child_entries(
+    context: FlowContext, progress: Sequence[Mapping[str, Any]]
+) -> list[tuple[Mapping[str, Any], str]]:
+    return [
+        (entry, path)
         for entry in progress
-        if entry.get("status") != MERGED and _has_child_checkpoint(context, entry)
-    )
+        if entry.get("status") != MERGED and os.path.exists(path := _child_checkpoint_path(context, entry))
+    ]
 
 
 def _snapshot_split_amendment(context: FlowContext, changed_fields: Sequence[str]) -> _SplitAmendment | None:
@@ -83,7 +85,9 @@ def _snapshot_split_amendment(context: FlowContext, changed_fields: Sequence[str
         execution_branch=str(payload.get("execution_branch") or context.execution_branch or "") or None,
         merged_children=_children_named(progress, merged=True),
         pending_children=_children_named(progress, merged=False),
-        checkpointed_children=_checkpointed_children(context, progress),
+        checkpointed_children=tuple(
+            str(entry.get("slug") or "") for entry, _ in _checkpointed_child_entries(context, progress)
+        ),
     )
 
 
@@ -100,9 +104,8 @@ def _log_split_amendment(context: FlowContext, amendment: _SplitAmendment) -> No
         checkpointed = ", ".join(f"'{slug}'" for slug in amendment.checkpointed_children)
         context.log(
             f"Amended intent: sub-intent(s) {checkpointed} resume from their saved checkpoint, so a plan they wrote "
-            "before the amendment is kept and not written again, and their executor, review and resolve read the "
-            "intent rows recorded on their branches before the amendment; what the amendment changes for their work "
-            "is left to the review and resolve of the combined pull request."
+            "before the amendment is kept and not written again; their executor, review and resolve read the amended "
+            "intent row recorded on their branches."
         )
     if amendment.merged_children:
         context.log(

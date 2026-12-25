@@ -10,10 +10,18 @@ from typing import Any
 from sandbox_executor.cli.commands._flow_amend_in_place import decide_in_place_amendment, decide_split_amendment
 from sandbox_executor.cli.commands._flow_amend_record import SCOPE_ONLY_FIELDS, amendment_row, record_amendment_row
 from sandbox_executor.exit_errors import CliRefusal
-from sandbox_executor.flow.checkpoint import save_checkpoint
+from sandbox_executor.flow.checkpoint import load_checkpoint, save_checkpoint
+from sandbox_executor.flow.child_progress import PROGRESS_KEY
 from sandbox_executor.flow.context import FlowStage
+from sandbox_executor.flow.stages.children_lineage import _build_child_intent
 from sandbox_executor.flow.stages.plan_amend import AMENDMENT_IN_PLACE_KEY, InPlaceAmendment
-from sandbox_executor.flow.stages.split_amendment import _SPLIT_AMENDMENT_KEY, _apply_split_amendment, _SplitAmendment
+from sandbox_executor.flow.stages.split_amendment import (
+    _SPLIT_AMENDMENT_KEY,
+    _apply_split_amendment,
+    _checkpointed_child_entries,
+    _decomposition_payload,
+    _SplitAmendment,
+)
 from sandbox_executor.intent_refresh import (
     ENGINE_RECORDED_STAGE_KEY,
     REFRESHED_INTENT_FIELDS,
@@ -243,6 +251,29 @@ def _record_and_save(
     # why: the row is committed and pushed first, so a refusal leaves the checkpoint as it was.
     record_amendment_row(context, row)
     context.intent_data = amended_intent
+    if split is not None:
+        _record_child_amendment_rows(context)
     _restart_for_amended_intent(context, split or in_place)
     # why: a run halted before Stage 2 saves must still resume at planning, never at the stage reached before
     save_checkpoint(context, checkpoint_path, in_flight_stage=FlowStage.PLAN if in_place is not None else None)
+
+
+def _record_child_amendment_rows(context: Any) -> None:
+    payload = _decomposition_payload(context)
+    if payload is None:
+        return
+    progress = [entry for entry in payload[PROGRESS_KEY] if isinstance(entry, dict)]
+    # why: a child resumed from its checkpoint reads the intent row on its own branches, never the parent's
+    for entry, path in _checkpointed_child_entries(context, progress):
+        try:
+            child = load_checkpoint(path).context
+        except (OSError, ValueError) as exc:
+            raise CliRefusal(
+                f"Error: could not read the checkpoint {path} of sub-intent '{entry.get('slug')}' to record the "
+                f"intent amendment on its branches: {exc}. The checkpoint is unchanged and no stage ran."
+            ) from exc
+        child.target_worktree = context.target_worktree
+        saved_intent = child.intent_data if isinstance(child.intent_data, dict) else {}
+        child_intent = _build_child_intent(context, payload, dict(entry))
+        row = amendment_row(child.intent_branch or str(entry["intent_branch"]), saved_intent, child_intent, utc_now_z())
+        record_amendment_row(child, row)

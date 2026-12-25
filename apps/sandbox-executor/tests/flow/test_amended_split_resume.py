@@ -176,8 +176,11 @@ def test_the_halted_and_the_pending_child_run_with_the_amended_text_and_the_merg
     )
 
 
-def test_a_halted_child_with_a_post_plan_checkpoint_keeps_its_plan_and_the_log_says_so(split: InPlaceRepos) -> None:
+def test_a_halted_child_with_a_post_plan_checkpoint_keeps_its_plan_and_reads_the_amended_row(
+    split: InPlaceRepos,
+) -> None:
     saved = FlowContext(target_worktree=str(split.host), intent_data={"slug": "halted-child", "goal": "Add the lexer"})
+    saved.intent_branch = HALTED_CHILD
     saved.stage_results[FlowStage.PLAN.value] = StageResult(FlowStage.PLAN, StageStatus.SUCCESS)
     path = Path(get_default_checkpoint_path(str(split.host), HALTED_CHILD.removesuffix("/_")))
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -203,10 +206,14 @@ def test_a_halted_child_with_a_post_plan_checkpoint_keeps_its_plan_and_the_log_s
     assert resumed["pending-child"][0] is None
     assert any(
         "'halted-child' resume from their saved checkpoint, so a plan they wrote before the amendment is kept" in line
-        and "read the intent rows recorded on their branches before the amendment" in line
-        and "run with the amended text" not in line
+        and "read the amended intent row recorded on their branches" in line
         for line in context.logs
     )
+    checked_git(split.host, "checkout", "-q", "-B", HALTED_CHILD, f"origin/{HALTED_CHILD}")
+    row = _intent_row(str(split.host), HALTED_CHILD.removesuffix("/_"))
+    assert row["status"] == "amended"
+    _assert_amended(row["goal"])
+    assert row["sub_intent"]["slug"] == "halted-child"
 
 
 def test_a_second_amendment_replaces_the_first_in_the_child_goal(split: InPlaceRepos) -> None:

@@ -1,0 +1,161 @@
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+import pytest
+from sandbox_executor.budgets import BudgetBreach
+from sandbox_executor.entrypoint import acceptance_check, review_loop, review_loop_prepare, review_loop_resolver
+from sandbox_executor.entrypoint.review_loop_args import build_parser
+from sandbox_executor.flow.review.acceptance_verdict import acceptance_request
+from sandbox_executor.review_target import ReviewTarget
+from sandbox_executor.turns import TurnResult
+
+HEAD = "c" * 40
+CRITERIA = ("Add `src/feature.py`", "Keep the CLI flags unchanged")
+DIFF = "diff --git a/src/feature.py b/src/feature.py\n+def feature():\n"
+
+
+class _FakeRunner:
+    def build_command(self, prompt: str, model: str) -> list[str]:
+        return ["fake-runner", "--model", model, prompt]
+
+
+def _valid_reply(head_sha: str = HEAD) -> dict[str, Any]:
+    entries = [{"criterion": text, "verdict": "met", "reason": "the diff shows it"} for text in CRITERIA]
+    return {"head_sha": head_sha, "criteria": entries}
+
+
+def _install_turn(
+    monkeypatch: pytest.MonkeyPatch, repo_dir: Path, reply: dict[str, Any] | str | None, result: TurnResult
+) -> list[list[str]]:
+    commands: list[list[str]] = []
+
+    def fake_run_turn(cmd: list[str], cwd: str | None = None, **_kwargs: object) -> TurnResult:
+        commands.append(cmd)
+        reply_path = repo_dir / acceptance_check.REPLY_RELATIVE_PATH
+        if reply is not None:
+            reply_path.write_text(reply if isinstance(reply, str) else json.dumps(reply), encoding="utf-8")
+        return result
+
+    monkeypatch.setattr(review_loop_resolver, "get_runner", lambda *_a, **_kw: _FakeRunner())
+    monkeypatch.setattr(review_loop_resolver, "run_turn", fake_run_turn)
+    return commands
+
+
+def _args(tmp_path: Path) -> argparse.Namespace:
+    request_file = tmp_path / "request.json"
+    request_file.write_text(json.dumps(acceptance_request(CRITERIA, DIFF, HEAD)), encoding="utf-8")
+    return argparse.Namespace(acceptance_request_file=str(request_file), result_file=str(tmp_path / "result.json"))
+
+
+def test_a_valid_reply_exits_zero_with_the_verdicts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    repo_dir = tmp_path / "repo"
+    commands = _install_turn(monkeypatch, repo_dir, _valid_reply(), TurnResult(returncode=0))
+
+    args = _args(tmp_path)
+    code = acceptance_check.run(args, str(repo_dir), "fake-agent", "fake-model")
+
+    result = json.loads(Path(args.result_file).read_text(encoding="utf-8"))
+    assert code == 0
+    assert result["status"] == "ok"
+    assert [verdict["criterion"] for verdict in result["verdicts"]] == list(CRITERIA)
+    assert not (repo_dir / acceptance_check.REPLY_RELATIVE_PATH).exists()
+    prompt = commands[0][-1]
+    assert DIFF in prompt
+    assert all(criterion in prompt for criterion in CRITERIA)
+    assert acceptance_check.REPLY_SCHEMA in prompt
+
+
+FAILED_TURNS: dict[str, tuple[dict[str, Any] | str | None, TurnResult, str]] = {
+    "non-zero exit": (_valid_reply(), TurnResult(returncode=3, stderr="crashed"), "exited with code 3"),
+    "breach": (
+        _valid_reply(),
+        TurnResult(returncode=0, breach=BudgetBreach("acceptance", "turn", 1800, 1800.5)),
+        "timed out",
+    ),
+    "empty reply": ("", TurnResult(returncode=0), "not valid JSON"),
+    "missing reply": (None, TurnResult(returncode=0), "could not be read"),
+    "reply for another head": (_valid_reply("d" * 40), TurnResult(returncode=0), "is for head"),
+}
+
+
+@pytest.mark.parametrize(("reply", "turn", "cause"), FAILED_TURNS.values(), ids=FAILED_TURNS.keys())
+def test_a_failed_turn_or_reply_records_a_failed_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reply: dict[str, Any] | str | None, turn: TurnResult, cause: str
+) -> None:
+    repo_dir = tmp_path / "repo"
+    _install_turn(monkeypatch, repo_dir, reply, turn)
+
+    args = _args(tmp_path)
+    code = acceptance_check.run(args, str(repo_dir), "fake-agent", "fake-model")
+
+    result = json.loads(Path(args.result_file).read_text(encoding="utf-8"))
+    assert code != 0
+    assert result["status"] == "failed"
+    assert cause in result["cause"]
+
+
+@pytest.mark.parametrize("request_text", [None, "{not json", json.dumps({"criteria": [{"text": "x"}]})])
+def test_an_unreadable_request_fails_without_a_turn(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request_text: str | None
+) -> None:
+    commands = _install_turn(monkeypatch, tmp_path / "repo", _valid_reply(), TurnResult(returncode=0))
+    args = _args(tmp_path)
+    if request_text is None:
+        args.acceptance_request_file = None
+    else:
+        Path(args.acceptance_request_file).write_text(request_text, encoding="utf-8")
+
+    code = acceptance_check.run(args, str(tmp_path / "repo"), "fake-agent", "fake-model")
+
+    assert code != 0
+    assert json.loads(Path(args.result_file).read_text(encoding="utf-8"))["status"] == "failed"
+    assert commands == []
+
+
+def test_main_dispatches_the_acceptance_check_mode(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    args = _args(tmp_path)
+    argv = ["review_loop", "flow-demo", "--agent=fake-agent", "--model=fake-model", f"--target-worktree={tmp_path}"]
+    argv += ["--acceptance-check", f"--acceptance-request-file={args.acceptance_request_file}"]
+    calls: list[tuple[str, str, str]] = []
+
+    def fake_run(parsed: argparse.Namespace, repo_dir: str, agent: str, model: str) -> int:
+        calls.append((parsed.acceptance_request_file, agent, model))
+        return 0
+
+    prepared = ReviewTarget(raw="flow-demo", head_branch="flow-demo", head_sha=HEAD)
+    monkeypatch.setattr(sys, "argv", argv)
+    monkeypatch.setattr(review_loop_prepare, "_prepare_workspace", lambda *_a, **_k: prepared)
+    monkeypatch.setattr(review_loop, "check_and_resolve_stage_conflicts", lambda *_a, **_k: None)
+    monkeypatch.setattr(acceptance_check, "run", fake_run)
+    with pytest.raises(SystemExit) as exited:
+        review_loop.main()
+
+    assert exited.value.code == 0
+    assert calls == [(args.acceptance_request_file, "fake-agent", "fake-model")]
+
+
+def _parse(parser: argparse.ArgumentParser) -> Callable[[], argparse.Namespace]:
+    return lambda: parser.parse_args(["flow-demo", "--acceptance-check", "--acceptance-request-file=r.json"])
+
+
+def test_the_parser_accepts_the_acceptance_check_flags() -> None:
+    parsed = _parse(build_parser())()
+
+    assert parsed.acceptance_check is True
+    assert parsed.acceptance_request_file == "r.json"
+
+
+def test_an_older_image_without_the_flag_exits_two() -> None:
+    older_parser = argparse.ArgumentParser(prog="review_loop")
+    older_parser.add_argument("target")
+
+    with pytest.raises(SystemExit) as exited:
+        _parse(older_parser)()
+
+    assert exited.value.code == 2

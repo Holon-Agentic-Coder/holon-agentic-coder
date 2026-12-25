@@ -7,23 +7,25 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from sandbox_executor.cli.commands import _flow_terminal_acceptance as acceptance_mod
 from sandbox_executor.cli.commands._flow_terminal import apply_terminal_gate
 from sandbox_executor.cli.commands._flow_terminal_attestation import (
+    UNTICKED_WITHOUT_NEW_EVIDENCE_REASON,
     attestations,
+    earlier_met_rows,
     resolution_marker,
+    resolution_row,
 )
 from sandbox_executor.cli.commands._flow_terminal_evidence import (
     ATTESTATION_UNREAD_REASON,
     ATTESTED_REASON,
-    NO_CHANGED_TEST_FILE_REASON,
-    NO_CHECKABLE_EVIDENCE_REASON,
+    CI_NOT_GREEN_REASON,
     NOT_IN_INTENT_REASON,
-    UNREADABLE_PATCH_REASON,
+    RECORDED_MET_REASON,
     UNVERIFIED_REASONS,
     PullRequestEvidence,
     criterion_verdict,
     is_superseded,
-    needs_full_patch,
     split_slice_annotation,
 )
 from sandbox_executor.cli.commands._flow_terminal_pr_section import (
@@ -33,15 +35,18 @@ from sandbox_executor.cli.commands._flow_terminal_pr_section import (
     place_pull_request_section,
     pull_request_section,
 )
-from sandbox_executor.flow.pr_changed_files import PullRequestPatch
+from sandbox_executor.cli.commands._flow_terminal_record import NO_RECORD_REASON, recorded_verdicts
 
+from tests.cli.acceptance_record_support import JudgedCriteria, judged, recording_judge
 from tests.cli.test_flow_terminal_card_move import CardMoveFakeGh, _make_context, _wire_gate
 
-READ_PATCH = PullRequestPatch("+from entrypoint.review_gate import gate\n+def present_fn():\n+    return gate()\n")
-UNREAD_PATCH = PullRequestPatch("", "'gh pr diff 42' failed: HTTP 404: Not Found")
+pytestmark = pytest.mark.usefixtures("asked_criteria_recorded_met")
+
 EVIDENCE = PullRequestEvidence(
-    changed_paths=("src/feature.py", "tests/test_feature.py"), patch=READ_PATCH, ci_green=True
+    changed_paths=("src/feature.py", "tests/test_feature.py"), ci_green=True, recorded=JudgedCriteria()
 )
+UNRECORDED = replace(EVIDENCE, recorded={})
+JUDGED_UNMET = replace(EVIDENCE, recorded=JudgedCriteria({"Update src/feature.py": "no handler"}))
 WITHOUT_TEST_FILE = replace(EVIDENCE, changed_paths=("src/feature.py", "src/contest/latest.py"))
 CI_NOT_GREEN = replace(EVIDENCE, ci_green=False)
 GENERAL_CRITERION = "General readiness verified"
@@ -69,11 +74,6 @@ INTENT_CRITERIA = (
     "No docstrings or comments are added except `# why:` comments.",
 )
 WITH_INTENT = replace(EVIDENCE, intent_criteria=INTENT_CRITERIA)
-LEDGER_PATH = "holon-knowledge/ledger/pending/intents/I-1-demo.jsonl"
-PLAN_PATH = "plans/I-1-demo/P-1.md"
-LEDGER_ROW = '+{"acceptance_criteria": ["Wire `quoted_fn` handler", "Gate reuses `entrypoint/quoted_gate.py`"]}'
-PLAN_LINE = "+- Wire `quoted_fn` so the gate reuses `entrypoint/quoted_gate.py`"
-CODE_LINE = "+def present_fn():"
 NAMED_ABSENT_BRACKETED = "named file not in the diff: src/[ab].py"
 PR_URL = "https://github.com/org/repo/pull/42"
 
@@ -83,84 +83,40 @@ def _attested_by(evidence: PullRequestEvidence, comment: str, ticked_text: str) 
     return replace(evidence, attested_criteria=attested)
 
 
-def _git_file_diff(path: str, added_line: str) -> str:
-    return (
-        f"diff --git a/{path} b/{path}\nindex 1111111..2222222 100644\n--- a/{path}\n+++ b/{path}\n"
-        f"@@ -1 +1,2 @@\n context\n{added_line}\n"
-    )
-
-
-GIT_PATCH = PullRequestPatch(
-    _git_file_diff(LEDGER_PATH, LEDGER_ROW)
-    + _git_file_diff("src/feature.py", CODE_LINE)
-    + _git_file_diff(PLAN_PATH, PLAN_LINE)
-)
-FILES_LISTING_PATCH = PullRequestPatch(
-    f"{LEDGER_PATH}\n@@ -0,0 +1 @@\n{LEDGER_ROW}\nsrc/feature.py\n@@ -1 +1,2 @@\n context\n{CODE_LINE}\n"
-    f"{PLAN_PATH}\nplans/I-1-demo/P-0.md\n@@ -1 +1,2 @@\n context\n{PLAN_LINE}"
-)
-
-
 @pytest.mark.parametrize(
     ("criterion", "evidence", "verdict"),
     [
-        ("Update `src/feature.py`", EVIDENCE, (True, "changed_path_matched")),
+        ("Update `src/feature.py`", EVIDENCE, (True, RECORDED_MET_REASON)),
+        ("Update `src/feature.py`", JUDGED_UNMET, (False, "no handler")),
+        ("Update `src/feature.py`", UNRECORDED, (False, NO_RECORD_REASON)),
         ("Update `src/feature.py` and `src/absent.py`", EVIDENCE, (False, "named file not in the diff: src/absent.py")),
-        ("Gate reuses `entrypoint/review_gate.py`", EVIDENCE, (True, "changed_path_matched")),
-        ("Add `present_fn` to `src/feature.py`", EVIDENCE, (True, "changed_path_matched")),
-        ("Add `absent_fn` to `src/feature.py`", EVIDENCE, (False, "missing symbol in diff: absent_fn")),
-        ("Wire `present_fn` handler", EVIDENCE, (True, "diff_evidence_matched")),
-        ("Wire `present_fn` and `absent_fn`", EVIDENCE, (False, "missing symbol in diff: absent_fn")),
-        ("Wire `absent_fn` handler", replace(EVIDENCE, patch=UNREAD_PATCH), (False, "pr_diff_unavailable")),
-        ("Tests via uv run pytest pass", EVIDENCE, (True, "diff_evidence_matched")),
-        ("Tests via uv run pytest pass", WITHOUT_TEST_FILE, (False, NO_CHANGED_TEST_FILE_REASON)),
-        ("Tests via uv run pytest pass", CI_NOT_GREEN, (False, "ci_not_green")),
-        ("Run `pytest` until it is green", EVIDENCE, (True, "diff_evidence_matched")),
-        ("Run `pytest` until it is green", WITHOUT_TEST_FILE, (False, NO_CHANGED_TEST_FILE_REASON)),
-        ("CI covers `present_fn`", EVIDENCE, (True, "diff_evidence_matched")),
-        ("CI covers `absent_fn`", EVIDENCE, (False, "missing symbol in diff: absent_fn")),
         (
-            "The lint task passes",
-            replace(EVIDENCE, changed_paths=("pkg/feature_test.py",)),
-            (True, "diff_evidence_matched"),
+            "Gate reuses `entrypoint/review_gate.py`",
+            EVIDENCE,
+            (False, "named file not in the diff: entrypoint/review_gate.py"),
         ),
-        (
-            "The lint task passes",
-            replace(EVIDENCE, changed_paths=("pkg/test_feature.py",)),
-            (True, "diff_evidence_matched"),
-        ),
-        (GENERAL_CRITERION, EVIDENCE, (False, NO_CHECKABLE_EVIDENCE_REASON)),
+        ("Wire `present_fn` handler", EVIDENCE, (True, RECORDED_MET_REASON)),
+        ("Wire `absent_fn` handler", UNRECORDED, (False, NO_RECORD_REASON)),
+        ("Tests via uv run pytest pass", EVIDENCE, (True, RECORDED_MET_REASON)),
+        ("Tests via uv run pytest pass", WITHOUT_TEST_FILE, (True, RECORDED_MET_REASON)),
+        ("Tests via uv run pytest pass", CI_NOT_GREEN, (False, CI_NOT_GREEN_REASON)),
+        ("Run `pytest` until it is green", CI_NOT_GREEN, (False, CI_NOT_GREEN_REASON)),
+        ("The lint task passes", CI_NOT_GREEN, (False, CI_NOT_GREEN_REASON)),
+        (GENERAL_CRITERION, EVIDENCE, (True, RECORDED_MET_REASON)),
+        (GENERAL_CRITERION, CI_NOT_GREEN, (True, RECORDED_MET_REASON)),
+        (GENERAL_CRITERION, UNRECORDED, (False, NO_RECORD_REASON)),
     ],
 )
-def test_an_unticked_criterion_is_met_only_on_diff_evidence(
+def test_an_unticked_criterion_is_met_only_by_a_recorded_met_verdict_that_the_demoting_rules_leave_standing(
     criterion: str, evidence: PullRequestEvidence, verdict: tuple[bool, str]
 ) -> None:
     assert criterion_verdict(criterion, False, evidence) == verdict
 
 
-@pytest.mark.parametrize("patch", [GIT_PATCH, FILES_LISTING_PATCH], ids=["git_patch", "files_listing"])
-def test_a_symbol_or_a_reused_path_quoted_only_in_the_flow_bookkeeping_files_is_no_evidence(
-    patch: PullRequestPatch,
-) -> None:
-    evidence = replace(EVIDENCE, changed_paths=(LEDGER_PATH, "src/feature.py", PLAN_PATH), patch=patch)
-
-    assert criterion_verdict("Wire `quoted_fn` handler", False, evidence) == (
-        False,
-        "missing symbol in diff: quoted_fn",
-    )
-    assert criterion_verdict("Gate reuses `entrypoint/quoted_gate.py`", False, evidence) == (
-        False,
-        "named file not in the diff: entrypoint/quoted_gate.py",
-    )
-    assert criterion_verdict("Wire `demo` handler", False, evidence) == (False, "missing symbol in diff: demo")
-    assert criterion_verdict("Wire `present_fn` handler", False, evidence) == (True, "diff_evidence_matched")
-    assert criterion_verdict("Wire `feature` handler", False, evidence) == (True, "diff_evidence_matched")
-
-
 @pytest.mark.parametrize(
     ("comment", "verdict"),
     [
-        (None, (False, NO_CHECKABLE_EVIDENCE_REASON)),
+        (None, (False, NO_RECORD_REASON)),
         (f"Met: {GENERAL_CRITERION} (PR #41 at head abc1234)", (True, ATTESTED_REASON)),
         (f"Met: {GENERAL_CRITERION} (PR 41 at head abc1234)", (True, ATTESTED_REASON)),
         (f"Met: {GENERAL_CRITERION} (PR https://github.com/o/r/pull/41 at head 1a2b3c4d)", (True, ATTESTED_REASON)),
@@ -169,43 +125,43 @@ def test_a_symbol_or_a_reused_path_quoted_only_in_the_flow_bookkeeping_files_is_
             (True, ATTESTED_REASON),
         ),
         (f"Thanks!\n\nMet: {GENERAL_CRITERION} (PR #41 at head abc1234)\n\nSee above.", (True, ATTESTED_REASON)),
-        (f"{GENERAL_CRITERION} - PR #41 at head `abc1234`", (False, NO_CHECKABLE_EVIDENCE_REASON)),
+        (f"{GENERAL_CRITERION} - PR #41 at head `abc1234`", (False, NO_RECORD_REASON)),
         (
             "> General   readiness `verified`.\n\npull request #41, head 0f9e8d7c6b5a",
-            (False, NO_CHECKABLE_EVIDENCE_REASON),
+            (False, NO_RECORD_REASON),
         ),
         (
             f"{GENERAL_CRITERION}: https://github.com/org/repo/pull/41 at 1a2b3c4d",
-            (False, NO_CHECKABLE_EVIDENCE_REASON),
+            (False, NO_RECORD_REASON),
         ),
         (
             f"Met: {GENERAL_CRITERION} (PR #41 at head abc1234)\nbut it still fails on main",
-            (False, NO_CHECKABLE_EVIDENCE_REASON),
+            (False, NO_RECORD_REASON),
         ),
-        (f"Not met: {GENERAL_CRITERION} (PR #41 at head abc1234)", (False, NO_CHECKABLE_EVIDENCE_REASON)),
-        (f"Met: {GENERAL_CRITERION} (PR #41 at head abc1234) - not really", (False, NO_CHECKABLE_EVIDENCE_REASON)),
-        (f"Met: {GENERAL_CRITERION} (PR #41 at head defaced)", (False, NO_CHECKABLE_EVIDENCE_REASON)),
-        (f"Met: {GENERAL_CRITERION} (PR #41)", (False, NO_CHECKABLE_EVIDENCE_REASON)),
-        (f"Met: {GENERAL_CRITERION} partly (PR #41 at head abc1234)", (False, NO_CHECKABLE_EVIDENCE_REASON)),
+        (f"Not met: {GENERAL_CRITERION} (PR #41 at head abc1234)", (False, NO_RECORD_REASON)),
+        (f"Met: {GENERAL_CRITERION} (PR #41 at head abc1234) - not really", (False, NO_RECORD_REASON)),
+        (f"Met: {GENERAL_CRITERION} (PR #41 at head defaced)", (False, NO_RECORD_REASON)),
+        (f"Met: {GENERAL_CRITERION} (PR #41)", (False, NO_RECORD_REASON)),
+        (f"Met: {GENERAL_CRITERION} partly (PR #41 at head abc1234)", (False, NO_RECORD_REASON)),
         (
             f"- [x] {GENERAL_CRITERION}\nMet: {GENERAL_CRITERION} (PR #41 at head abc1234)",
-            (False, NO_CHECKABLE_EVIDENCE_REASON),
+            (False, NO_RECORD_REASON),
         ),
     ],
 )
-def test_a_ticked_criterion_without_diff_evidence_needs_an_attesting_comment(
+def test_a_ticked_criterion_without_a_recorded_verdict_needs_an_attesting_comment(
     comment: str | None, verdict: tuple[bool, str]
 ) -> None:
-    evidence = _attested_by(EVIDENCE, comment, GENERAL_CRITERION) if comment else EVIDENCE
+    evidence = _attested_by(UNRECORDED, comment, GENERAL_CRITERION) if comment else UNRECORDED
 
     assert criterion_verdict(GENERAL_CRITERION, True, evidence) == verdict
 
 
-def test_attestation_never_meets_an_unticked_criterion_and_a_ticked_one_is_still_met_by_the_diff() -> None:
-    attested = _attested_by(EVIDENCE, f"Met: {GENERAL_CRITERION} (PR #41 at head abc1234)", GENERAL_CRITERION)
+def test_attestation_never_meets_an_unticked_criterion_and_a_ticked_one_is_still_met_by_the_record() -> None:
+    attested = _attested_by(UNRECORDED, f"Met: {GENERAL_CRITERION} (PR #41 at head abc1234)", GENERAL_CRITERION)
 
-    assert criterion_verdict(GENERAL_CRITERION, False, attested) == (False, NO_CHECKABLE_EVIDENCE_REASON)
-    assert criterion_verdict("Update `src/feature.py`", True, EVIDENCE) == (True, "changed_path_matched")
+    assert criterion_verdict(GENERAL_CRITERION, False, attested) == (False, NO_RECORD_REASON)
+    assert criterion_verdict("Update `src/feature.py`", True, EVIDENCE) == (True, RECORDED_MET_REASON)
     assert criterion_verdict("Add `src/absent.py`", True, EVIDENCE) == (
         False,
         "named file not in the diff: src/absent.py",
@@ -234,9 +190,9 @@ def test_intent_membership_excludes_only_when_the_intent_lists_criteria() -> Non
     part_of_an_intent_criterion = "the engine never removes a tick"
     absent_from_the_intent = "Update `src/feature.py`"
 
-    assert criterion_verdict(part_of_an_intent_criterion, False, WITH_INTENT)[1] == NO_CHECKABLE_EVIDENCE_REASON
+    assert criterion_verdict(part_of_an_intent_criterion, False, WITH_INTENT)[1] == RECORDED_MET_REASON
     assert criterion_verdict(absent_from_the_intent, False, WITH_INTENT) == (False, NOT_IN_INTENT_REASON)
-    assert criterion_verdict(absent_from_the_intent, False, EVIDENCE) == (True, "changed_path_matched")
+    assert criterion_verdict(absent_from_the_intent, False, EVIDENCE) == (True, RECORDED_MET_REASON)
 
 
 def test_intent_membership_needs_live_wording_that_matches_whole_words() -> None:
@@ -261,12 +217,12 @@ def test_an_attested_tick_is_met_even_when_the_intent_does_not_list_the_criterio
 def test_a_criterion_struck_in_the_middle_is_matched_on_its_live_wording_by_the_intent_and_by_a_comment(
     listed_or_quoted: str,
 ) -> None:
-    listed = replace(EVIDENCE, intent_criteria=(listed_or_quoted,))
+    listed = replace(UNRECORDED, intent_criteria=(listed_or_quoted,))
     comment = f"Met: {listed_or_quoted} (PR #41 at head abc1234)"
     quoted = _attested_by(listed, comment, STRUCK_IN_THE_MIDDLE)
 
-    assert criterion_verdict(STRUCK_IN_THE_MIDDLE, False, listed) == (False, NO_CHECKABLE_EVIDENCE_REASON)
-    assert criterion_verdict(GENERAL_CRITERION, False, listed) == (False, NO_CHECKABLE_EVIDENCE_REASON)
+    assert criterion_verdict(STRUCK_IN_THE_MIDDLE, False, listed) == (False, NO_RECORD_REASON)
+    assert criterion_verdict(GENERAL_CRITERION, False, listed) == (False, NO_RECORD_REASON)
     assert criterion_verdict(STRUCK_IN_THE_MIDDLE, True, quoted) == (True, ATTESTED_REASON)
     assert criterion_verdict("General draft readiness verified", True, quoted) == (False, NOT_IN_INTENT_REASON)
 
@@ -297,44 +253,22 @@ def test_a_criterion_is_superseded_only_when_a_reference_follows_its_struck_star
 def test_a_reworded_criterion_is_judged_on_the_wording_that_is_not_struck() -> None:
     reworded = "~~Add `src/absent.py` with `absent_fn`~~ Update `src/feature.py`"
 
-    assert criterion_verdict(reworded, False, EVIDENCE) == (True, "changed_path_matched")
+    assert criterion_verdict(reworded, False, EVIDENCE) == (True, RECORDED_MET_REASON)
     assert criterion_verdict("~~Add~~ Rework `src/other.py`", False, EVIDENCE) == (
         False,
         "named file not in the diff: src/other.py",
     )
-    assert criterion_verdict("~~old~~ new wording", False, EVIDENCE) == (False, NO_CHECKABLE_EVIDENCE_REASON)
-    assert needs_full_patch([(reworded, False)], EVIDENCE) is False
+    assert criterion_verdict("~~old~~ new wording", False, UNRECORDED) == (False, NO_RECORD_REASON)
 
 
 def test_slice_annotation_is_split_from_the_criterion() -> None:
     assert split_slice_annotation("Add `src/later.py` (slice: #11)") == ("Add `src/later.py`", "#11")
     assert split_slice_annotation("Add `src/later.py`") == ("Add `src/later.py`", None)
     assert split_slice_annotation("Add `src/later.py` (slice: )") == ("Add `src/later.py`", None)
-
-
-@pytest.mark.parametrize(
-    ("criterion", "ticked", "evidence", "full_patch_needed"),
-    [
-        ("Wire `present_fn` handler", False, EVIDENCE, True),
-        ("Gate reuses `entrypoint/review_gate.py`", False, EVIDENCE, True),
-        ("Add `present_fn` to `src/feature.py`", True, EVIDENCE, True),
-        ("Update `src/feature.py`", False, EVIDENCE, False),
-        ("Tests via uv run `pytest` pass", False, EVIDENCE, False),
-        ("Wire `present_fn` handler", False, WITH_INTENT, False),
-        (
-            "Wire `present_fn` handler",
-            True,
-            _attested_by(
-                EVIDENCE, "Met: Wire `present_fn` handler (PR #41 at head abc1234)", "Wire `present_fn` handler"
-            ),
-            False,
-        ),
-    ],
-)
-def test_the_full_patch_is_read_only_for_a_symbol_or_a_reused_path_that_the_diff_must_decide(
-    criterion: str, ticked: bool, evidence: PullRequestEvidence, full_patch_needed: bool
-) -> None:
-    assert needs_full_patch([(criterion, ticked)], evidence) is full_patch_needed
+    assert criterion_verdict("Update `src/feature.py` (slice: #11)", False, EVIDENCE) == (
+        False,
+        "delivered by its slice card: #11",
+    )
 
 
 SECTION_RUN_ONE = pull_request_section(PR_URL, "abc1234", 7, [{"text": "Add `src/x.py`", "met": False, "reason": "r"}])
@@ -411,46 +345,10 @@ def test_a_section_heading_inside_a_code_fence_is_no_section() -> None:
     assert place_pull_request_section(fenced, SECTION_RUN_ONE) == f"{SECTION_RUN_ONE}\n\n{fenced}"
 
 
-def _patch_with_symbol_on(line_kind: str, listing: bool) -> PullRequestPatch:
-    lines = {
-        "removed": ("@@ -1,2 +1 @@", "-def moved_fn():", " kept"),
-        "context": ("@@ -1,2 +1,3 @@", " def moved_fn():", "+kept"),
-        "hunk_header": ("@@ -1,2 +1,3 @@ def moved_fn():", " kept", "+more"),
-        "added": ("@@ -1 +1,2 @@", " kept", "+def moved_fn():"),
-    }[line_kind]
-    header = "src/feature.py" if listing else _git_file_diff("src/feature.py", "+x").split("@@")[0].rstrip("\n")
-    return PullRequestPatch("\n".join([header, *lines]) + "\n")
-
-
-@pytest.mark.parametrize("listing", [False, True], ids=["git_patch", "files_listing"])
-@pytest.mark.parametrize(
-    ("line_kind", "verdict"),
-    [
-        ("removed", (False, "missing symbol in diff: moved_fn")),
-        ("context", (False, "missing symbol in diff: moved_fn")),
-        ("hunk_header", (False, "missing symbol in diff: moved_fn")),
-        ("added", (True, "diff_evidence_matched")),
-    ],
-)
-def test_a_symbol_is_evidence_only_on_an_added_line(line_kind: str, verdict: tuple[bool, str], listing: bool) -> None:
-    evidence = replace(EVIDENCE, patch=_patch_with_symbol_on(line_kind, listing))
-
-    assert criterion_verdict("Wire `moved_fn` handler", False, evidence) == verdict
-
-
-def test_a_symbol_in_a_file_header_is_no_evidence_but_a_changed_path_is() -> None:
-    patch = PullRequestPatch("--- a/src/moved_fn.py\n+++ b/src/moved_fn.py\n@@ -1 +1 @@\n-x\n+y\n")
-    without_path = replace(EVIDENCE, changed_paths=("tests/test_feature.py",), patch=patch)
-
-    assert criterion_verdict("Wire `moved_fn` handler", False, without_path)[0] is False
-    with_path = replace(without_path, changed_paths=("src/moved_fn.py",))
-    assert criterion_verdict("Wire `moved_fn` handler", False, with_path) == (True, "diff_evidence_matched")
-
-
 @pytest.mark.parametrize(
     ("criterion", "evidence", "verdict"),
     [
-        ("Only test modules (test_*.py) are scoped as tests", EVIDENCE, (True, "changed_path_matched")),
+        ("Only test modules (test_*.py) are scoped as tests", EVIDENCE, (True, RECORDED_MET_REASON)),
         (
             "Only test modules (test_*.py or *_test.py) are scoped as tests",
             WITHOUT_TEST_FILE,
@@ -462,7 +360,7 @@ def test_a_symbol_in_a_file_header_is_no_evidence_but_a_changed_path_is() -> Non
             EVIDENCE,
             (False, "named file not in the diff: config/?.yaml"),
         ),
-        ("Update `src/feature.py` beside `src/*.py`", EVIDENCE, (True, "changed_path_matched")),
+        ("Update `src/feature.py` beside `src/*.py`", EVIDENCE, (True, RECORDED_MET_REASON)),
         ("Update src/feature.py beside *_absent.py and src/[ab].py", EVIDENCE, (False, NAMED_ABSENT_BRACKETED)),
         (
             "Update src/feature.py, not src/*/absent.py or absent.py*",
@@ -515,7 +413,7 @@ def test_markup_footnotes_and_punctuation_around_a_path_never_make_it_a_pattern(
 )
 def test_a_real_wildcard_inside_the_cleaned_token_is_judged_as_a_glob(pattern: str, met: bool) -> None:
     unmet = (False, f"named file not in the diff: {pattern.strip('`')}")
-    verdict = (True, "changed_path_matched") if met else unmet
+    verdict = (True, RECORDED_MET_REASON) if met else unmet
     assert criterion_verdict(f"Files matching {pattern} stay sorted", False, EVIDENCE) == verdict
 
 
@@ -533,8 +431,8 @@ def test_a_long_path_only_line_is_checked_in_bounded_time(separator: str) -> Non
     assert met is False
 
 
-def test_unverified_reasons_hold_the_unread_patch_the_missing_evidence_and_the_unread_merged_state_only() -> None:
-    assert {UNREADABLE_PATCH_REASON, NO_CHECKABLE_EVIDENCE_REASON, ATTESTATION_UNREAD_REASON} == UNVERIFIED_REASONS
+def test_unverified_reasons_hold_the_missing_record_verdict_and_the_unread_merged_state_only() -> None:
+    assert {NO_RECORD_REASON, ATTESTATION_UNREAD_REASON} == UNVERIFIED_REASONS
     assert NOT_IN_INTENT_REASON not in UNVERIFIED_REASONS
 
 
@@ -682,34 +580,37 @@ def test_numbered_items_in_a_comment_are_ticked_when_met_and_named_when_unmet(
     ],
     ids=["listed_by_the_intent", "intent_lists_none", "beside_a_met_item", "beside_a_named_file_not_in_the_diff"],
 )
-def test_a_prose_criterion_without_checkable_evidence_blocks_the_card_move_and_is_named(
+def test_a_prose_criterion_without_a_recorded_verdict_blocks_the_card_move_and_is_named(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
     issue_body: str,
     intent_criteria: list[str] | None,
 ) -> None:
+    monkeypatch.setattr(acceptance_mod, "recorded_verdicts", recorded_verdicts)
     gh = CardMoveFakeGh(issue_body=issue_body)
 
     exit_code, state = _gate_run(tmp_path, monkeypatch, gh, intent_criteria)
 
     assert exit_code == 1
-    assert f"the pull request diff holds no checkable evidence for: {ROLLOUT}" in capsys.readouterr().err
+    assert "the review loop recorded no acceptance check" in capsys.readouterr().err
     assert state["status"] == "not_ready"
-    assert state["acceptance_verification"]["error"] == "acceptance_unverified"
-    assert state["acceptance_verification"]["unverified_boxes"] == [ROLLOUT]
+    assert state["acceptance_verification"]["error"] == "acceptance_check_record_missing"
+    assert ROLLOUT in state["acceptance_verification"]["unverified_boxes"]
     assert gh.mutations == [] and "pr comment" not in gh.subcommands()
     assert "card_move" not in state and "## Pull request" not in gh.issue_body
 
 
 @pytest.mark.parametrize(
     ("merged", "failing_state_read", "moved"),
-    [({"41"}, False, True), (set(), False, False), ({"41"}, True, False)],
+    [({"41"}, False, True), (set(), False, True), ({"41"}, True, False)],
     ids=["earlier_pull_request_merged", "earlier_pull_request_open", "state_unreadable"],
 )
 def test_a_tick_met_by_a_merged_earlier_pull_request_stays_met_on_a_later_one(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, merged: set[str], failing_state_read: bool, moved: bool
 ) -> None:
+    judged_unmet = recording_judge(lambda asked: judged(asked, {ROLLOUT: "the rollout is not in this diff"}))
+    monkeypatch.setattr(acceptance_mod, "recorded_verdicts", judged_unmet)
     gh = CardMoveFakeGh(issue_body=f"- [x] {ROLLOUT}\n- [ ] Update `src/feature.py`\n")
     gh.issue_comments = [{"id": 700, "body": _engine_comment(41, f"- met: {ROLLOUT}")}]
     gh.merged_pull_requests = frozenset(merged)
@@ -720,8 +621,9 @@ def test_a_tick_met_by_a_merged_earlier_pull_request_stays_met_on_a_later_one(
     assert ["gh", "pr", "view", "41", "--json", "state"] in gh.calls
     assert exit_code == (0 if moved else 1)
     assert ("card_move" in state) is moved
+    reason_by_merged_state = {"41": ATTESTED_REASON, "": "the rollout is not in this diff"}
     if moved:
-        assert state["acceptance_verification"]["boxes"][0]["reason"] == "attested_by_comment"
+        assert state["acceptance_verification"]["boxes"][0]["reason"] == reason_by_merged_state["".join(merged)]
 
 
 @pytest.mark.parametrize(
@@ -807,11 +709,7 @@ def test_an_attested_item_is_reported_as_attested_and_not_as_verified_at_the_cur
     assert rerun_exit_code == 0 and gh.issue_body.count(f"- {ROLLOUT}: {note}") == 1
 
 
-OTHER_CHANGES = PullRequestEvidence(
-    changed_paths=("src/other.py", "tests/test_other.py"),
-    patch=PullRequestPatch(_git_file_diff("src/other.py", "+x = 1") + _git_file_diff("tests/test_other.py", "+y = 2")),
-    ci_green=True,
-)
+OTHER_CHANGES = replace(EVIDENCE, changed_paths=("src/other.py", "tests/test_other.py"))
 STRUCK_THEN_LIVE = "~~Add a.py~~ superseded by #9; still add `src/config.yaml`"
 
 
@@ -888,3 +786,19 @@ def test_a_named_file_missing_from_the_diff_still_moves_a_partly_met_card_and_ke
     ) in gh.issue_body
     pr_body_edits = [call[call.index("--body") + 1] for call in gh.calls if call[1:3] == ["pr", "edit"]]
     assert pr_body_edits and all("Refs #1843" in body and "Closes" not in body for body in pr_body_edits)
+
+
+def test_a_held_row_keeps_the_earlier_met_evidence_for_the_next_run_but_attests_nothing() -> None:
+    held = {
+        "text": "Update `src/feature.py`",
+        "met": False,
+        "reason": UNTICKED_WITHOUT_NEW_EVIDENCE_REASON,
+        "evidence": (),
+        "held_evidence": ("src/feature.py", "tests/test_feature.py"),
+    }
+    body = resolution_row(held)
+
+    assert list(earlier_met_rows(body, with_held=True).values()) == [
+        frozenset({"src/feature.py", "tests/test_feature.py"})
+    ]
+    assert earlier_met_rows(body) == {}

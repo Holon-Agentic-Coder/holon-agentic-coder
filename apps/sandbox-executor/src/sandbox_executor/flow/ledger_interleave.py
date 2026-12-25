@@ -13,18 +13,36 @@ from sandbox_executor.ledger.reconcile import (
 LEDGER_DIR_PREFIX = "holon-knowledge/ledger/"
 
 
+def _base_rows_changed(side: str) -> ConflictResolutionError:
+    return ConflictResolutionError(
+        f"ledger conflict is not append-only: {side} removed, rewrote or reordered a row of the merge base"
+    )
+
+
 def _appended_tail(base_lines: list[str], side_lines: list[str], side: str) -> list[str]:
     if side_lines[: len(base_lines)] != base_lines:
-        raise ConflictResolutionError(
-            f"ledger conflict is not append-only: {side} removed, rewrote or reordered a row of the merge base"
-        )
+        raise _base_rows_changed(side)
     return side_lines[len(base_lines) :]
+
+
+def _rows_added_around_base(base_lines: list[str], side_lines: list[str], side: str) -> list[str]:
+    matched_base_rows = 0
+    added_rows: list[str] = []
+    for line in side_lines:
+        if matched_base_rows < len(base_lines) and line == base_lines[matched_base_rows]:
+            matched_base_rows += 1
+        else:
+            added_rows.append(line)
+    if matched_base_rows < len(base_lines):
+        raise _base_rows_changed(side)
+    return added_rows
 
 
 def _chronological_normalisation_resolution(
     base_lines: list[str], ours_lines: list[str], theirs_lines: list[str]
 ) -> list[str] | None:
     # why: a same-multiset reordering keeps its side's order; any row-content change on the other side still refuses
+    # why: the normalisation path keeps the exact-prefix rule; widening it is outside the inserted-rows intent
     if side_reorders_base_chronologically(base_lines, ours_lines):
         try:
             tail = _appended_tail(base_lines, theirs_lines, "theirs")
@@ -45,8 +63,8 @@ def interleave_ledger_rows(base_lines: list[str], ours_lines: list[str], theirs_
     normalisation = _chronological_normalisation_resolution(base_lines, ours_lines, theirs_lines)
     if normalisation is not None:
         return normalisation
-    _appended_tail(base_lines, ours_lines, "ours")
-    return insert_incoming_lines(ours_lines, _appended_tail(base_lines, theirs_lines, "theirs"))
+    _rows_added_around_base(base_lines, ours_lines, "ours")
+    return insert_incoming_lines(ours_lines, _rows_added_around_base(base_lines, theirs_lines, "theirs"))
 
 
 def _staged_lines(repo_dir: str, stage: int, path: str) -> list[str]:

@@ -13,6 +13,7 @@ from sandbox_executor.out_of_touch_set_evidence import (
     collect_requests,
     decide,
     excluded_intent_entries,
+    exclusion_refusal,
     halt_reason,
     named_paths,
     prior_expansion_paths,
@@ -549,3 +550,13 @@ def test_widened_plan_row_of_only_widening_rows_keeps_their_metrics() -> None:
     row = widened_plan_row([widening], None, decision, TEST_FILE_REQUEST, "now")
     assert row is not None
     assert row["ev"] == widening["ev"]
+
+
+@pytest.mark.parametrize("scope_entry", ["lib/", "lib/*.py"])
+def test_exclusion_refusal_passes_a_scope_entry_that_only_contains_a_reserved_file(scope_entry: str) -> None:
+    excluded = excluded_intent_entries({"reserved": ["lib/x.py"]})
+    assert exclusion_refusal(scope_entry, excluded) is None
+    assert (
+        exclusion_refusal("./lib/x.py", excluded)
+        == "./lib/x.py matched the intent's reserved list; excluded by the intent"
+    )

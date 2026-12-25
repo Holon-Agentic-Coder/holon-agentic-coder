@@ -22,8 +22,10 @@ UNREADABLE_LINE = "unable to open loose object"
 
 
 @pytest.fixture(autouse=True)
-def fresh_wait_budget(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(git_object_retry, "retry_wait_budget", WaitBudget())
+def fresh_wait_budget(monkeypatch: pytest.MonkeyPatch) -> WaitBudget:
+    budget = WaitBudget()
+    monkeypatch.setattr(git_object_retry, "retry_wait_budget", budget)
+    return budget
 
 
 @pytest.fixture

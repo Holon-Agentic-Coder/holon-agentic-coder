@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import functools
 import logging
 import subprocess
 import threading
@@ -42,8 +43,7 @@ NEW_HEAD = "2" * 40
 PROOF_READS = frozenset({HEAD, INDEX, REFS, WORK_TREE, PARENT, PARENTS, DIFF_INDEX})
 
 
-def read(stdout: str = "", returncode: int = 0) -> subprocess.CompletedProcess[str]:
-    return subprocess.CompletedProcess(["git"], returncode, stdout, "")
+read = functools.partial(subprocess.CompletedProcess, ["git"])
 
 
 @pytest.fixture(autouse=True)
@@ -76,7 +76,7 @@ class ScriptedGit:
         split = split_global_options(cmd)
         key = " ".join([split.subcommand, *split.arguments]) if split else ""
         if key in PROOF_READS:
-            return self._next(self._probes.get(key, [read()]))
+            return self._next(self._probes.get(key, [read(0, "")]))
         self.runs.append(list(cmd))
         return self._next(self._outcomes)
 
@@ -339,13 +339,13 @@ def test_output_already_annotated_by_an_inner_runner_is_not_retried_again(waits:
 @pytest.mark.parametrize(
     ("command", "probes"),
     [
-        (["add", "a.txt"], {INDEX: [read("100644 abc 0\ta.txt\n")]}),
-        (["fetch", "origin"], {HEAD: [read(OLD_HEAD)], REFS: [read(f"{OLD_HEAD} refs/heads/main\n")]}),
+        (["add", "a.txt"], {INDEX: [read(0, "100644 abc 0\ta.txt\n")]}),
+        (["fetch", "origin"], {HEAD: [read(0, OLD_HEAD)], REFS: [read(0, f"{OLD_HEAD} refs/heads/main\n")]}),
         (
             ["checkout", "--detach", "abc"],
-            {HEAD: [read(OLD_HEAD)], INDEX: [read("100644 abc 0\ta.txt\n")], WORK_TREE: [read("b.txt\n")]},
+            {HEAD: [read(0, OLD_HEAD)], INDEX: [read(0, "100644 abc 0\ta.txt\n")], WORK_TREE: [read(0, "b.txt\n")]},
         ),
-        (["commit", "-m", "x"], {HEAD: [read(OLD_HEAD)]}),
+        (["commit", "-m", "x"], {HEAD: [read(0, OLD_HEAD)]}),
     ],
 )
 def test_a_writer_whose_proof_is_unchanged_is_run_again(
@@ -359,34 +359,37 @@ def test_a_writer_whose_proof_is_unchanged_is_run_again(
 @pytest.mark.parametrize(
     ("command", "probes", "reason"),
     [
-        (["add", "a.txt"], {INDEX: [read(""), read("100644 abc 0\ta.txt\n")]}, "git add changed the index"),
+        (["add", "a.txt"], {INDEX: [read(0, ""), read(0, "100644 abc 0\ta.txt\n")]}, "git add changed the index"),
         (
             ["fetch", "origin"],
-            {HEAD: [read(OLD_HEAD)], REFS: [read(f"{OLD_HEAD} refs/remotes/origin/main\n"), read(f"{NEW_HEAD} x\n")]},
+            {
+                HEAD: [read(0, OLD_HEAD)],
+                REFS: [read(0, f"{OLD_HEAD} refs/remotes/origin/main\n"), read(0, f"{NEW_HEAD} x\n")],
+            },
             "git fetch changed HEAD or a ref",
         ),
         (
             ["checkout", "--detach", "abc"],
-            {HEAD: [read(OLD_HEAD), read(NEW_HEAD)], INDEX: [read("")], WORK_TREE: [read("")]},
+            {HEAD: [read(0, OLD_HEAD), read(0, NEW_HEAD)], INDEX: [read(0, "")], WORK_TREE: [read(0, "")]},
             "git checkout --detach changed HEAD, the index or the work tree",
         ),
         (
             ["checkout", "--detach", "abc"],
-            {HEAD: [read(OLD_HEAD)], INDEX: [read("")], WORK_TREE: [read(""), read("a.txt\n")]},
+            {HEAD: [read(0, OLD_HEAD)], INDEX: [read(0, "")], WORK_TREE: [read(0, ""), read(0, "a.txt\n")]},
             "git checkout --detach changed HEAD, the index or the work tree",
         ),
         (
             ["commit", "-m", "x"],
-            {HEAD: [read(OLD_HEAD), read(NEW_HEAD)], PARENT: [read("3" * 40)], DIFF_INDEX: [read()]},
+            {HEAD: [read(0, OLD_HEAD), read(0, NEW_HEAD)], PARENT: [read(0, "3" * 40)], DIFF_INDEX: [read(0, "")]},
             "git commit moved HEAD without matching the index",
         ),
         (
             ["commit", "-m", "x"],
-            {HEAD: [read(OLD_HEAD), read(NEW_HEAD)], PARENT: [read(OLD_HEAD)], DIFF_INDEX: [read(returncode=1)]},
+            {HEAD: [read(0, OLD_HEAD), read(0, NEW_HEAD)], PARENT: [read(0, OLD_HEAD)], DIFF_INDEX: [read(1, "")]},
             "git commit moved HEAD without matching the index",
         ),
-        (["add", "a.txt"], {INDEX: [read(returncode=128)]}, "the proof could not be read"),
-        (["commit", "-m", "x"], {HEAD: [read(OLD_HEAD), read(returncode=128)]}, "the proof could not be read"),
+        (["add", "a.txt"], {INDEX: [read(128, "")]}, "the proof could not be read"),
+        (["commit", "-m", "x"], {HEAD: [read(0, OLD_HEAD), read(128, "")]}, "the proof could not be read"),
         (
             ["commit", "-m", "x"],
             {HEAD: [GitCommandError(128, "rev-parse", "fatal: dubious ownership")]},
@@ -412,9 +415,9 @@ def test_a_commit_that_landed_returns_success_after_one_commit(
 ) -> None:
     failure: Any = GitCommandError(128, "commit", UNREADABLE.strip()) if raised else UNREADABLE_READ
     probes: dict[str, list[Any]] = {
-        HEAD: [read(OLD_HEAD), read(NEW_HEAD)],
-        PARENT: [read(OLD_HEAD)],
-        DIFF_INDEX: [read()],
+        HEAD: [read(0, OLD_HEAD), read(0, NEW_HEAD)],
+        PARENT: [read(0, OLD_HEAD)],
+        DIFF_INDEX: [read(0, "")],
     }
     git = ScriptedGit(failure, SUCCEEDED, probes=probes)
     with caplog.at_level(logging.WARNING, logger="sandbox_executor.git"):
@@ -428,10 +431,10 @@ def test_a_commit_that_landed_returns_success_after_one_commit(
 
 def test_a_first_commit_that_landed_on_an_unborn_branch_returns_success(waits: list[float]) -> None:
     probes: dict[str, list[Any]] = {
-        HEAD: [read(returncode=1), read(NEW_HEAD)],
-        PARENT: [read(returncode=1)],
-        PARENTS: [read(f"{NEW_HEAD}\n")],
-        DIFF_INDEX: [read()],
+        HEAD: [read(1, ""), read(0, NEW_HEAD)],
+        PARENT: [read(1, "")],
+        PARENTS: [read(0, f"{NEW_HEAD}\n")],
+        DIFF_INDEX: [read(0, "")],
     }
     git = ScriptedGit(UNREADABLE_READ, SUCCEEDED, probes=probes)
     assert GitRepository("/repo", runner=git).run(["commit", "-m", "x"]).returncode == 0

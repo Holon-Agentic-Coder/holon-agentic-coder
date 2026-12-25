@@ -261,10 +261,6 @@ def test_every_replay_names_existing_unmet_criteria_beside_met_ones(replay: Repl
     assert all(path.startswith((APP, "docs/")) for path in replay.changed_paths)
 
 
-def synthetic_diff(changed_paths: Sequence[str]) -> str:
-    return "".join(f"diff --git a/{path} b/{path}\n" for path in changed_paths)
-
-
 @dataclass
 class RunnerBackedCheck:
     monkeypatch: pytest.MonkeyPatch
@@ -287,7 +283,8 @@ class RunnerBackedCheck:
         judge_dir = self.workspace / f"judge-{len(self.calls)}"
         _install_turn(self.monkeypatch, judge_dir, self.judge_reply(target.head_sha, criteria), self.turn)
         request_file = self.workspace / f"request-{len(self.calls)}.json"
-        request = acceptance_request(criteria, synthetic_diff(self.replay.changed_paths), target.head_sha)
+        diff = "".join(f"diff --git a/{path} b/{path}\n" for path in self.replay.changed_paths)
+        request = acceptance_request(criteria, diff, target.head_sha)
         request_file.write_text(json.dumps(request), encoding="utf-8")
         result_file = self.workspace / f"result-{len(self.calls)}.json"
         args = argparse.Namespace(acceptance_request_file=str(request_file), result_file=str(result_file))

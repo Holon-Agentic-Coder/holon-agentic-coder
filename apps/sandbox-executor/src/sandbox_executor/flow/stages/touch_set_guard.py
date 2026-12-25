@@ -14,7 +14,7 @@ from sandbox_executor.flow.git_refs import (
     _resolve_branch_ref,
 )
 from sandbox_executor.flow.in_flight import read_plan_touch_set
-from sandbox_executor.flow.stages.plan_scope_exclusion import _excluded_path_refusals
+from sandbox_executor.flow.stages.excluded_retry_support import _context_excluded_refusals
 from sandbox_executor.flow.stages.touch_set_widening import (
     _EXECUTE_WIDENING_STAGE,
     _record_scope_expansion,
@@ -231,7 +231,7 @@ def _budget_refusal_result(
 def _excluded_widening_result(
     context: FlowContext, start_time: str, summary_row: dict[str, Any], files: list[str], base_payload: dict[str, Any]
 ) -> StageResult | None:
-    refusals = _excluded_path_refusals(context.intent_data, files)
+    refusals = _context_excluded_refusals(context, files)
     if not refusals:
         return None
     summary = "; ".join(refusals.values())
@@ -248,13 +248,14 @@ def touch_set_violation_result(
     refused = _budget_refusal_result(context, start_time, summary_row, changed, base_payload)
     if refused is not None:
         return refused
+    # why: a touch-set directory or glob never admits an excluded file, so every changed file is checked.
+    excluded_result = _excluded_widening_result(context, start_time, summary_row, changed, base_payload)
+    if excluded_result is not None:
+        return excluded_result
     declared = _resolve_effective_touch_set(context)
     files = out_of_set_files(declared, changed) if declared is not None else []
     if not files:
         return None
-    excluded_result = _excluded_widening_result(context, start_time, summary_row, files, base_payload)
-    if excluded_result is not None:
-        return excluded_result
     execution = base_payload["execution_branch"]
     preserved, _widened, decision = try_preserve_passing_widening(
         context, declared, files, summary_row, execution_branch=str(execution or "")

@@ -10,7 +10,7 @@ from sandbox_executor.flow.admission_decision import AdmissionDecision, decide_a
 from sandbox_executor.flow.admission_lock import AdmissionLockError, admission_lock
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.git_refs import _append_ledger_row, _has_origin_remote
-from sandbox_executor.flow.stages.plan_scope_exclusion import _excluded_path_refusals
+from sandbox_executor.flow.stages.excluded_retry_support import _context_excluded_refusals
 from sandbox_executor.flow.stages.root_scope_widening import decide_root_scope_admission
 from sandbox_executor.flow.stages.widened_plan_row_write import (
     _latest_plan_row,
@@ -274,7 +274,7 @@ def try_preserve_passing_widening(
 ) -> tuple[bool, TouchSet | None, AdmissionDecision | None]:
     if declared is None or not files or not is_passing_execution(source):
         return False, None, None
-    if budget_config_changes(list(files)) or _excluded_path_refusals(context.intent_data, files):
+    if budget_config_changes(list(files)) or _context_excluded_refusals(context, files):
         return False, None, None
     if not (are_bounded_companions(declared, files) or explicit_expansion_requested(source, files)):
         return _try_root_scope_preservation(context, declared, files, source, execution_branch)

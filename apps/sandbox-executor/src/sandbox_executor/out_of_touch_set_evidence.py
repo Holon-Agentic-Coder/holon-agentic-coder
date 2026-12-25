@@ -5,6 +5,12 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal
 
+from sandbox_executor.excluded_paths import (
+    ExcludedEntry,
+    excluded_entries,
+    excluded_path_refusal,
+    unnamed_excluded_refusals,
+)
 from sandbox_executor.intent_payload_rules import scope_path
 from sandbox_executor.ledger.merged import plan_row_rank, plans_row_revision
 from sandbox_executor.plan_metric_fields import with_plan_metrics
@@ -17,7 +23,6 @@ from sandbox_executor.review_report_dispositions import (
 from sandbox_executor.touch_set import TouchSet, TouchSetEntry, entry_matches, normalise_touch_path
 
 CORRECTION_RECORDED_BY = "stage4-review-loop"
-EXCLUDED_LIST_NAMES = ("out_of_scope", "reserved")
 REVIEW_WIDENING_STAGE = "review"
 _MARKER_LINE_RE = OUT_OF_TOUCH_SET_MARKER_RE
 _TOKEN_SEPARATOR_RE = re.compile(r"[,;\s]+")
@@ -42,12 +47,6 @@ class WidenDecision:
     action: Literal["widen", "halt"]
     paths_to_add: tuple[str, ...]
     reason: str
-
-
-@dataclass(frozen=True)
-class ExcludedEntry:
-    path: str
-    listed_in: str
 
 
 def _bare_token(token: str) -> str:
@@ -122,21 +121,8 @@ def intent_scope_entries(intent_scope: Any) -> tuple[TouchSetEntry, ...]:
     return tuple(TouchSetEntry(path) for path in scoped if path)
 
 
-def excluded_intent_entries(intent_data: Mapping[str, Any] | None) -> tuple[ExcludedEntry, ...]:
-    entries: list[ExcludedEntry] = []
-    for list_name in EXCLUDED_LIST_NAMES:
-        raw_list = (intent_data or {}).get(list_name)
-        for raw in raw_list if isinstance(raw_list, list) else ():
-            if isinstance(raw, str) and (clean := normalise_touch_path(scope_path(raw))):
-                entries.append(ExcludedEntry(clean, list_name))
-    return tuple(entries)
-
-
-def exclusion_refusal(path: str, excluded: Sequence[ExcludedEntry]) -> str | None:
-    for entry in excluded:
-        if entry_matches(TouchSetEntry(entry.path), path):
-            return f"{path} matched the intent's {entry.listed_in} list; excluded by the intent"
-    return None
+excluded_intent_entries = excluded_entries
+exclusion_refusal = excluded_path_refusal
 
 
 def _refusal(
@@ -148,11 +134,10 @@ def _refusal(
 ) -> str | None:
     if request.rejected_tokens:
         return f"unsafe path(s) {', '.join(request.rejected_tokens)} are not repository-relative files"
-    # why: a path the intent scope names is no widening, so it is not checked for exclusion (as Stage 2 does).
-    outside_scope = (path for path in request.paths if not any(entry_matches(entry, path) for entry in scope))
-    exclusions = (exclusion_refusal(path, excluded) for path in outside_scope)
-    if (exclusion := next(filter(None, exclusions), None)) is not None:
-        return exclusion
+    # why: only naming the exact file in the intent scope allows an excluded file (as Stage 2 and Stage 3 do).
+    exclusions = unnamed_excluded_refusals(request.paths, (entry.path for entry in scope), excluded)
+    if exclusions:
+        return next(iter(exclusions.values()))
     if not scope:
         return "the intent declares no scope to widen the touch set from"
     if not uncovered:

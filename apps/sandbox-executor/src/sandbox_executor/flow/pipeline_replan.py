@@ -5,9 +5,9 @@ from typing import Protocol
 from sandbox_executor.budgets import MAX_REPLAN_ATTEMPTS, MAX_SUB_INTENT_DEPTH
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult, StageStatus
 from sandbox_executor.flow.stages.decomposition import PlanDecomposition
+from sandbox_executor.flow.stages.excluded_retry_support import _carry_excluded_retry_files, _context_excluded_refusals
 from sandbox_executor.flow.stages.plan_amend import _plan_branch_for_replan
 from sandbox_executor.flow.stages.plan_decision import _format_entropy
-from sandbox_executor.flow.stages.plan_scope_exclusion import _excluded_path_refusals
 from sandbox_executor.flow.stages.touch_set_guard import (
     _TOUCH_SET_WIDENING_EXCLUDED,
     TOUCH_SET_VIOLATION,
@@ -156,7 +156,8 @@ def _excluded_change_feedback(context: FlowContext, files: list[str]) -> str:
     )
     # why: an amendment may clear the excluded list after the refusal, and the feedback must still name every file
     named = {path: f"{path} is excluded by the intent" for path in files}
-    refusals = {**named, **_excluded_path_refusals(context.intent_data, files)}
+    refusals = {**named, **_context_excluded_refusals(context, files)}
+    _carry_excluded_retry_files(context, files)
     return _excluded_change_replan_feedback(str(context.plan_branch), refusals, attempt)
 
 

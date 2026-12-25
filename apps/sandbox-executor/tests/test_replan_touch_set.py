@@ -6,8 +6,8 @@ from functools import partial
 import pytest
 from sandbox_executor.budgets import MAX_REPLAN_ATTEMPTS
 from sandbox_executor.entrypoint import planner
+from sandbox_executor.excluded_paths import excluded_file_refusals
 from sandbox_executor.flow import FlowContext
-from sandbox_executor.flow.stages.plan_scope_exclusion import _excluded_path_refusals
 from sandbox_executor.flow.stages.touch_set_guard import (
     _excluded_change_replan_feedback,
     _resolve_effective_touch_set,
@@ -255,7 +255,7 @@ def test_field_adds_the_budget_configuration_when_the_intent_quotes_the_maintain
 
 
 def excluded_change_feedback(path: str) -> str:
-    refusals = _excluded_path_refusals({"reserved": [path]}, [path])
+    refusals = excluded_file_refusals({"reserved": [path]}, [path])
     return _excluded_change_replan_feedback(PLAN_BRANCH, refusals, 1)
 
 

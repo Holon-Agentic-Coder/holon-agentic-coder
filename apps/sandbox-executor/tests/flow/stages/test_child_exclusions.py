@@ -6,11 +6,11 @@ from typing import Any
 import pytest
 from sandbox_executor.entrypoint import intent_creator, planner_helpers
 from sandbox_executor.entrypoint.executor.prompt import ExecutionPromptInputs, build_execution_prompt
+from sandbox_executor.excluded_paths import excluded_file_refusals
 from sandbox_executor.flow import FlowContext, StageStatus
 from sandbox_executor.flow.stages import plan_scope_guard, touch_set_guard
 from sandbox_executor.flow.stages.children import _build_child_intent
 from sandbox_executor.flow.stages.plan import PlanStage
-from sandbox_executor.flow.stages.plan_scope_exclusion import _excluded_path_refusals
 from sandbox_executor.flow.stages.touch_set_guard import (
     _TOUCH_SET_WIDENING_EXCLUDED,
     _excluded_change_replan_feedback,
@@ -131,7 +131,7 @@ def test_the_child_plan_touch_set_never_admits_the_excluded_file(tmp_path: Path)
     refused = stage.widen_or_refuse(out_of_scope)
 
     assert out_of_scope == [EXCLUDED_FILE]
-    assert EXCLUDED_FILE in _excluded_path_refusals(child, out_of_scope)
+    assert EXCLUDED_FILE in excluded_file_refusals(child, out_of_scope)
     assert refused is not None and refused.status == StageStatus.FAILED
     assert child["scope_expansion"] == [ENGINE_EXPANSION]
     assert stage.scope_widening == []
@@ -169,7 +169,7 @@ def test_stage_3_refuses_the_excluded_change_without_widening(monkeypatch: pytes
 
 def test_the_child_planner_never_records_the_excluded_file_after_the_feedback(tmp_path: Path, capsys):
     child = _descendant_of(_root_intent())
-    feedback = _excluded_change_replan_feedback(PLAN_BRANCH, _excluded_path_refusals(child, [EXCLUDED_FILE]), 1)
+    feedback = _excluded_change_replan_feedback(PLAN_BRANCH, excluded_file_refusals(child, [EXCLUDED_FILE]), 1)
     plan = tmp_path / "P-5.md"
     plan.write_text(_plan_listing(SCOPE_FILE), encoding="utf-8")
 
@@ -187,5 +187,5 @@ def test_a_descendant_skips_a_root_scope_path_like_its_root(depth: int):
 
     assert descendant["root_scope"] == [SCOPE_FILE, EXCLUDED_FILE]
     for intent_data in (root, descendant):
-        assert _excluded_path_refusals(intent_data, [EXCLUDED_FILE]) == {}
+        assert excluded_file_refusals(intent_data, [EXCLUDED_FILE]) == {}
         assert plan_scope_guard._out_of_scope_touch_set_paths(intent_data, plan_content) == []

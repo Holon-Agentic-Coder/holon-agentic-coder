@@ -49,11 +49,14 @@ def read_text(worktree: str, path: str) -> str | None:
         return None
 
 
-def is_rule_file(worktree: str, path: str) -> bool:
+def is_rule_file(worktree: str, path: str, plan_tip_text: Callable[[str], str] = lambda path: "") -> bool:
     if path.endswith(NAMED_SOURCE_SUFFIXES):
         return True
-    extensionless = not os.path.splitext(os.path.basename(path))[1]
-    return extensionless and (read_text(worktree, path) or "").startswith(SHEBANG)
+    if os.path.splitext(os.path.basename(path))[1]:
+        return False
+    head_text = read_text(worktree, path)
+    # why: a deleted script has no head text, so its plan tip shebang tells whether tests naming it must run.
+    return (head_text if head_text is not None else plan_tip_text(path)).startswith(SHEBANG)
 
 
 def tests_naming_files(worktree: str, named_sources: Iterable[str], git: GitRunner) -> list[str]:
@@ -131,8 +134,10 @@ def changed_fixtures(head: ast.Module, plan_tip: ast.Module | None) -> set[str] 
     changed = {
         name for name in {*head_fixtures, *plan_tip_fixtures} if head_fixtures.get(name) != plan_tip_fixtures.get(name)
     }
-    autouse_changed = any(head_fixtures.get(name, ("", False))[1] for name in changed)
-    # why: a changed hook, autouse fixture or module statement applies to every test below the conftest.py.
+    autouse_changed = any(
+        definitions.get(name, ("", False))[1] for definitions in (head_fixtures, plan_tip_fixtures) for name in changed
+    )
+    # why: a changed hook, fixture autouse at head or plan tip, or module statement reaches every test below.
     return None if autouse_changed or head_other != plan_tip_other else changed
 
 

@@ -5,7 +5,7 @@ import re
 import subprocess
 import time
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from sandbox_executor.entrypoint.executor.self_check_plan_tip import (
     BASE_TEST_SECONDS_BUDGET,
@@ -116,8 +116,20 @@ def _source_and_plan_tip_tests(
     return source, tuple(path for path in test_named if path in at_plan_tip and path not in source)
 
 
-def _rule_files_and_helpers(worktree: str, change_set: list[str]) -> tuple[tuple[str, ...], tuple[str, ...]]:
-    named_sources = sorted(path for path in change_set if _outside_tests(path) and is_rule_file(worktree, path))
+def _plan_tip_file_text(plan_tip: str, git: GitRunner) -> Callable[[str], str]:
+    def text(path: str) -> str:
+        listed = git([*_PLAN_TIP_LISTING, plan_tip, "--", path]).split("\0")
+        return git(["show", f"{plan_tip}:{path}"]) if path in listed else ""
+
+    return text
+
+
+def _rule_files_and_helpers(
+    worktree: str, change_set: list[str], plan_tip_text: Callable[[str], str]
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    named_sources = sorted(
+        path for path in change_set if _outside_tests(path) and is_rule_file(worktree, path, plan_tip_text)
+    )
     code_in_tests = (path for path in change_set if path.endswith(CODE_FILE_SUFFIX) and not _outside_tests(path))
     return tuple(named_sources), tuple(sorted(path for path in code_in_tests if not _is_test_module(path)))
 
@@ -127,7 +139,7 @@ def changed_source_and_tests(
 ) -> ChangeSelection:
     change_set = list(change_set)
     changed = [path for path in change_set if path.endswith(CODE_FILE_SUFFIX)]
-    named_sources, helpers = _rule_files_and_helpers(worktree, change_set)
+    named_sources, helpers = _rule_files_and_helpers(worktree, change_set, _plan_tip_file_text(plan_tip, git))
     test_named = sorted({path for path in changed if _is_test_module(path)})
     outside_tests = {path for path in changed if _outside_tests(path)}
     # why: with no changed source, a plan tip tree holding the head sources is the plan tip, so helpers alone wait.
@@ -152,16 +164,23 @@ def discovered_tests(
     importers = head_graph.reached_tests(selection.source_paths) if selection.source_paths else ()
     found = dict.fromkeys([*importers, *tests_naming_files(worktree, selection.named_sources, git)])
     unedited = [path for path in found if path not in edited and _is_test_module(path)]
-    reached_by_helpers = head_graph.reached_tests(selection.changed_helpers) if selection.changed_helpers else ()
     unrun = (
         *((path, OVER_DISCOVERY_LIMIT) for path in unedited[DEFAULT_IMPACTED_TEST_CAP:]),
-        *((path, OVER_DISCOVERY_LIMIT) for path in reached_by_helpers[DEFAULT_IMPACTED_TEST_CAP:]),
         *((path, STOPPED_REACH) for path in head_graph.left_out),
         *((path, UNREADABLE_FILE) for path in head_graph.unreadable),
     )
-    return SelectedTests(
-        tuple(unedited[:DEFAULT_IMPACTED_TEST_CAP]), reached_by_helpers[:DEFAULT_IMPACTED_TEST_CAP], unrun
-    )
+    return SelectedTests(tuple(unedited[:DEFAULT_IMPACTED_TEST_CAP]), (), unrun)
+
+
+def with_helper_tests(
+    discovery: SelectedTests, selection: ChangeSelection, head_graph: ImportGraph, plan_tip: str, git: GitRunner
+) -> SelectedTests:
+    reached = head_graph.reached_tests(selection.changed_helpers) if selection.changed_helpers else ()
+    at_plan_tip = set(git([*_PLAN_TIP_LISTING, plan_tip, "--", *reached]).split("\0")) if reached else set()
+    # why: a test added by the change has no plan tip version to run against the plan tip helpers.
+    reached = tuple(path for path in reached if path in at_plan_tip)
+    over_limit = tuple((path, OVER_DISCOVERY_LIMIT) for path in reached[DEFAULT_IMPACTED_TEST_CAP:])
+    return replace(discovery, helper_reached=reached[:DEFAULT_IMPACTED_TEST_CAP], unrun=(*discovery.unrun, *over_limit))
 
 
 def reach_graph(
@@ -293,6 +312,7 @@ def changed_base_verdicts(
     deadline = time.monotonic() + BASE_TEST_SECONDS_BUDGET
     graph = reach_graph(worktree, selection, deadline, _plan_tip_texts(selection.changed_helpers, plan_tip, git))
     discovery = discovered_tests(worktree, selection, set(change_set), git, graph)
+    discovery = with_helper_tests(discovery, selection, graph, plan_tip, git)
     queue = [*((path, True) for path in selection.changed_tests), *((path, False) for path in discovery.importers)]
     if not queue and not discovery.helper_reached:
         return BaseVerdictReport(unrun_test_files=discovery.unrun)

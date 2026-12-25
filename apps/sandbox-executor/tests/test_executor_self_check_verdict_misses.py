@@ -199,6 +199,14 @@ def test_changed_autouse_fixture_or_module_statement_reaches_every_test_below_th
     assert set(reached) == {HELPER_TEST, IMPORTER_FILE, FIXTURE_USER, PLAIN_USER}
 
 
+def test_removed_autouse_reaches_every_test_below_the_conftest(repo: PlanTipRepo) -> None:
+    plan_tip_fixtures = FIXTURES.replace("@pytest.fixture\ndef plain", "@pytest.fixture(autouse=True)\ndef plain")
+
+    graph = test_reach.import_graph(str(repo.root), math.inf, lambda: 0.0, lambda path: plan_tip_fixtures)
+
+    assert set(graph.reached_tests([FIXTURE_FILE])) == {HELPER_TEST, IMPORTER_FILE, FIXTURE_USER, PLAIN_USER}
+
+
 def test_reach_stopped_by_the_budget_lists_every_unread_test_file(repo: PlanTipRepo) -> None:
     readings = iter([0.0, 0.0, 10.0])
     graph = test_reach.import_graph(str(repo.root), 5.0, partial(next, readings), None)
@@ -468,6 +476,30 @@ def test_extensionless_script_and_toml_rule_narrowed_list_the_case_of_the_test_n
 
     assert report.changed_test_cases == (rule_case,)
     assert session.argument_lists[0] == rerun_ids_command((rule_test,))
+
+
+def test_deleted_extensionless_script_is_a_rule_file_from_its_plan_tip_shebang(repo: PlanTipRepo) -> None:
+    repo.write("scripts/check_rule", "#!/bin/sh\n")
+    repo.commit_as_plan_tip()
+    (repo.root / "scripts/check_rule").unlink()
+
+    selection = base_tests.changed_source_and_tests(str(repo.root), ["scripts/check_rule"], repo.plan_tip, repo.git)
+
+    assert selection.named_sources == ("scripts/check_rule",)
+
+
+def test_new_test_importing_a_changed_helper_is_not_compared_with_plan_tip_helpers(repo: PlanTipRepo) -> None:
+    new_test = "tests/test_rules_via_helper_new.py"
+    repo.replace(SOURCE_FILE, BASE_RULE, NARROWED_RULE)
+    repo.replace(HELPER_FILE, "return accepts(rule)", "return True")
+    repo.write(new_test, HELPER_TEST_TEXT)
+    change_set = [SOURCE_FILE, HELPER_FILE, new_test]
+    selection = base_tests.changed_source_and_tests(str(repo.root), change_set, repo.plan_tip, repo.git)
+    graph = test_reach.import_graph(str(repo.root), math.inf, lambda: 0.0, None)
+
+    discovery = base_tests.with_helper_tests(base_tests.SelectedTests(), selection, graph, repo.plan_tip, repo.git)
+
+    assert discovery.helper_reached == (HELPER_TEST,)
 
 
 def test_extensionless_file_without_a_shebang_is_not_a_rule_file(repo: PlanTipRepo) -> None:

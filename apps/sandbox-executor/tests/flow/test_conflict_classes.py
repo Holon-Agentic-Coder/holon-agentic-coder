@@ -67,7 +67,7 @@ def test_a_fragment_promoted_on_the_target_keeps_the_branch_copy(tmp_path: Path)
 
     assert classified == [(FRAGMENT, ConflictClass.LEDGER)]
     assert outcome.resolved == [(FRAGMENT, ConflictClass.LEDGER)] and outcome.code_paths == []
-    assert (work / FRAGMENT).read_text(encoding="utf-8") == flow
+    assert (work / FRAGMENT).read_text(encoding="utf-8") == _row("E-flow", "2026-11-03T00:00:00Z")
     assert _git(work, "diff", "--name-only", "--diff-filter=U") == ""
     rows = read_merged_rows(str(work / LEDGER))
     assert [row["execution_id"] for row in rows] == ["E-base", "E-flow"]

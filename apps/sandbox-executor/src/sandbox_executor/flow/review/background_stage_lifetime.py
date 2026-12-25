@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import functools
 from collections.abc import Callable
+from typing import Any
 
 from sandbox_executor.calibration_outcome import latest_summary_row
 from sandbox_executor.flow.context import FlowContext
@@ -9,6 +10,7 @@ from sandbox_executor.flow.review.background_code_state import git_head, same_co
 from sandbox_executor.flow.review.background_measurement_record import (
     BACKGROUND,
     BACKGROUND_PENDING,
+    background_suite_deferred,
     record_background_result,
     recorded_passing_row,
     worktree_execution_rows,
@@ -23,6 +25,13 @@ STAGE_MEASUREMENT_ATTR = "_background_test_measurement"
 def stage_measurement(context: object) -> BackgroundTestMeasurement | None:
     attached = getattr(context, STAGE_MEASUREMENT_ATTR, None)
     return attached if isinstance(attached, BackgroundTestMeasurement) else None
+
+
+def full_run_required(context: FlowContext, tester: Any, head: str) -> bool:
+    if tester.background is not None and tester.background.measures(head):
+        return True
+    # why: green CI is no local run of the deferred suite, so a targeted review gates on one full run before approval.
+    return context.targeted_review_tests and not tester._cache and background_suite_deferred(context)
 
 
 def deferred_commit(context: FlowContext) -> str:

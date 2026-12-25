@@ -34,7 +34,7 @@ from sandbox_executor.flow.dispatch import _test_evidence
 from sandbox_executor.flow.github.adapter import PR_HEAD_TIMEOUT_SECONDS, GitHubAdapter
 from sandbox_executor.flow.review import background_test_measurement as background_run
 from sandbox_executor.flow.review.background_code_state import git_head
-from sandbox_executor.flow.review.background_stage_lifetime import ensure_stage_measurement
+from sandbox_executor.flow.review.background_stage_lifetime import ensure_stage_measurement, full_run_required
 from sandbox_executor.flow.review.head_test_evidence import (
     TEST_SOURCE_CI_HEAD,
     TEST_SOURCE_RESOLVER_EVIDENCE,
@@ -312,8 +312,7 @@ class _ReviewTestGate:
                 current_head=current_head,
                 pr_head_sha=pr_head,
                 resolver_heads=frozenset(self._resolver_heads),
-                background_current=self._tester.background is not None
-                and self._tester.background.measures(current_head),
+                background_current=full_run_required(self._context, self._tester, current_head),
             )
         )
         _discard_stale_github_pass(ci_status, source)

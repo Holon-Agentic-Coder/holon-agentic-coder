@@ -11,11 +11,12 @@ import pytest
 from sandbox_executor.calibration_outcome import latest_summary_row
 from sandbox_executor.entrypoint.test_measurement import TestMeasurement
 from sandbox_executor.flow import FlowContext, FlowStage, StageResult, StageStatus, run_review_stage
-from sandbox_executor.flow.review import background_stage_lifetime, local_tests
+from sandbox_executor.flow.review import background_stage_lifetime, ledger_commit, local_tests
 from sandbox_executor.flow.review import loop as review_loop
 from sandbox_executor.flow.review.background_measurement_record import is_passing_row, worktree_execution_rows
 from sandbox_executor.flow.review.background_stage_lifetime import stage_measurement
 from sandbox_executor.flow.review.background_suite_process import suite_record_path
+from sandbox_executor.flow.stages import review as review_stage
 from sandbox_executor.review_ensemble import ConsensusVerdict
 from sandbox_executor.test_slots import SlotSettings, full_suite_slot
 
@@ -267,6 +268,21 @@ def test_a_targeted_review_resume_after_a_deferred_stage_3_runs_the_full_suite_o
     assert background_suite_spawns.events == ["foreground"]
 
 
+def test_a_targeted_review_resume_after_a_deferred_stage_3_runs_the_full_suite_over_green_ci(
+    repo, background_suite_spawns, foreground
+):
+    context = _deferred_context(repo, targeted_review_tests=True)
+    # why: a committed ledger row leaves no pre-iteration commit, so the green CI run is of the reviewed head.
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "ledger rows")
+
+    result = _run_stage(context, [_green_ci_pass])
+
+    assert result.status == StageStatus.APPROVED
+    assert foreground == [{}]
+    assert any("Test evidence for" in line and ": review_local (" in line for line in context.logs)
+
+
 def test_a_targeted_review_after_a_measured_stage_3_stays_targeted(repo, background_suite_spawns, foreground):
     _append_jsonl(_ledger(repo), _stage_3_row(_git(repo, "rev-parse", "HEAD"), test_measurement=None))
     context = _resumed_context(repo, targeted_review_tests=True)
@@ -307,12 +323,16 @@ def test_the_run_is_closed_when_reading_its_result_raises(repo, background_suite
     def broken_record(*_args: Any) -> None:
         raise RuntimeError("the result could not be read")
 
+    exits: list[str] = []
     monkeypatch.setattr(background_stage_lifetime, "record_background_result", broken_record)
+    monkeypatch.setattr(review_stage, "restore_branch", lambda _wt, branch, *_a: exits.append(f"restore {branch}"))
+    monkeypatch.setattr(ledger_commit, "_commit_pending_ledger_rows", lambda *a, **_k: exits.append(a[2]))
     context = _deferred_context(repo)
 
     with pytest.raises(RuntimeError, match="could not be read"):
         _run_stage(context, [_real_pass])
 
+    assert exits[-2:] == [f"restore {EXECUTION_BRANCH}", "stage 4 exit"]
     _assert_nothing_left(repo, context, background_suite_spawns)
 
 

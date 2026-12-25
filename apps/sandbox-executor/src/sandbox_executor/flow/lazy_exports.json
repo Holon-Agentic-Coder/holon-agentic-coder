@@ -829,6 +829,7 @@
     "close_stage_measurement",
     "deferred_commit",
     "ensure_stage_measurement",
+    "full_run_required",
     "stage_measurement"
   ],
   "sandbox_executor.flow.review.background_suite_process": [

@@ -41,7 +41,7 @@ def _ps_start_time(pid: int) -> str | None:
         listed = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True, check=False)
     except (OSError, subprocess.SubprocessError):
         return None
-    return listed.stdout.strip() or None if listed.returncode == 0 else None
+    return (listed.stdout.strip() or None) if listed.returncode == 0 else None
 
 
 def process_start_time(pid: int) -> str | None:

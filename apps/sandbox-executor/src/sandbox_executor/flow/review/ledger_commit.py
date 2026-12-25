@@ -319,11 +319,13 @@ def _close_review_stage(
 ) -> None:
     closed = False
     try:
-        close_stage_measurement(context)
-        if on_branch:
-            # why: restoring first re-attaches a HEAD left detached at the tip, so its rows are committed, not skipped.
-            restore(context.target_worktree, on_branch[0], "Stage 4 review loop", context.log, run_git)
-            _commit_pending_ledger_rows(context, context.review_iterations_done, "stage 4 exit", push=False)
+        try:
+            close_stage_measurement(context)
+        finally:
+            if on_branch:
+                # why: restoring first re-attaches a HEAD left detached at the tip, so its rows are committed.
+                restore(context.target_worktree, on_branch[0], "Stage 4 review loop", context.log, run_git)
+                _commit_pending_ledger_rows(context, context.review_iterations_done, "stage 4 exit", push=False)
         closed = True
     finally:
         setattr(context, _SUPPRESS_COMMIT_ATTR, False)

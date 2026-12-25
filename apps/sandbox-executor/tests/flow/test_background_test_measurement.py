@@ -231,6 +231,7 @@ def test_background_suite_runs_child_in_temporary_checkout(repo):
     code = "import os; print(os.getcwd()); print(os.popen('git rev-parse HEAD').read())"
 
     records: list[dict[str, Any]] = []
+    live_start_times: list[str | None] = []
     record_path = suite_record_path(str(repo))
 
     def measure(checkout: str, runner: Any, **_kwargs: Any) -> TestMeasurement:
@@ -241,6 +242,7 @@ def test_background_suite_runs_child_in_temporary_checkout(repo):
         def recorded_spawn(process: Any) -> None:
             on_spawn(process)
             records.append(json.loads(Path(record_path).read_text(encoding="utf-8")))
+            live_start_times.append(process_start_time(process.pid))
 
         return run_in_process_group(*args, on_spawn=recorded_spawn)
 
@@ -253,7 +255,7 @@ def test_background_suite_runs_child_in_temporary_checkout(repo):
     assert seen[1] == _git(repo, "rev-parse", "HEAD")
     [record] = records
     assert (record["commit"], record["checkout"]) == (seen[1], seen[0])
-    assert record["process_start_time"] == process_start_time(record["pid"]) or record["process_start_time"]
+    assert live_start_times == [record["process_start_time"]] and record["process_start_time"]
     assert not Path(record_path).exists()
     assert Path(seen[0]).resolve() != repo.resolve() and not Path(seen[0]).exists()
     assert (

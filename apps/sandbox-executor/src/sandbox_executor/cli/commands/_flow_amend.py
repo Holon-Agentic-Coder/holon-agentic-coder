@@ -12,7 +12,7 @@ from sandbox_executor.cli.commands._flow_amend_record import SCOPE_ONLY_FIELDS, 
 from sandbox_executor.exit_errors import CliRefusal
 from sandbox_executor.flow.checkpoint import save_checkpoint
 from sandbox_executor.flow.context import FlowStage
-from sandbox_executor.flow.stages.plan_amend import AMENDMENT_IN_PLACE_KEY
+from sandbox_executor.flow.stages.plan_amend import AMENDMENT_IN_PLACE_KEY, InPlaceAmendment
 from sandbox_executor.intent_refresh import (
     ENGINE_RECORDED_STAGE_KEY,
     REFRESHED_INTENT_FIELDS,
@@ -165,8 +165,16 @@ def _choose_resume_stage(args: argparse.Namespace, intent_file: str, changed_fie
     logger.info("Amended the checkpointed intent from '%s' and rewound the resume to planning.", intent_file)
 
 
-def _restart_for_amended_intent(context: Any) -> None:
-    context.amendment_superseded_execution = context.execution_branch
+def _superseded_execution(context: Any, in_place: InPlaceAmendment | None) -> str | None:
+    if in_place is None:
+        return context.execution_branch
+    earlier = context.amendment_superseded_execution
+    # why: an amendment applied in place continues its execution branch, so that branch is never superseded
+    return None if earlier == in_place.execution_branch else earlier
+
+
+def _restart_for_amended_intent(context: Any, in_place: InPlaceAmendment | None) -> None:
+    context.amendment_superseded_execution = _superseded_execution(context, in_place)
     restart_review_passes(context)
     context.log(
         f"Amended intent: reset the Stage 4 review iteration budget to {context.max_review_iterations} iteration(s)."
@@ -195,7 +203,7 @@ def apply_intent_amendment(args: argparse.Namespace, context: Any, checkpoint_pa
     # why: the current invocation decides the skip; a stale checkpointed dry_run must not drop the amendment row
     if bool(getattr(args, "dry_run", False)):
         context.intent_data = amended_intent
-        _restart_for_amended_intent(context)
+        _restart_for_amended_intent(context, in_place)
         logger.info("Skipped the intent amendment ledger row and checkpoint save for a dry run.")
     else:
         row_fields = _user_authored_fields(payload)
@@ -205,7 +213,7 @@ def apply_intent_amendment(args: argparse.Namespace, context: Any, checkpoint_pa
         # why: the row is committed and pushed first, so a refusal leaves the checkpoint as it was.
         record_amendment_row(context, row)
         context.intent_data = amended_intent
-        _restart_for_amended_intent(context)
+        _restart_for_amended_intent(context, in_place)
         # why: a run halted before Stage 2 saves must still resume at planning, never at the stage reached before
         save_checkpoint(context, checkpoint_path, in_flight_stage=FlowStage.PLAN if in_place is not None else None)
     context.intent_amended = True

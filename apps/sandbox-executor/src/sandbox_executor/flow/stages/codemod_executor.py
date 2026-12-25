@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import contextlib
 import json
 import os
 import re
@@ -13,6 +12,14 @@ from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.review import local_tests
 from sandbox_executor.flow.review.head_test_evidence import TEST_SOURCE_STAGE_3, TestMeasurement
 from sandbox_executor.flow.stages import codemod_ops_ast
+from sandbox_executor.flow.stages.codemod_continuation import (
+    _CODEMOD_IDENTITY,
+    _check_out_execution_branch,
+    _continued_execution_target,
+    _continued_notes_section,
+    _ExecutionTarget,
+    _restore_execution_tree,
+)
 from sandbox_executor.flow.stages.codemod_ops_ast import (
     _Codemod,
     _touched_paths,
@@ -31,7 +38,7 @@ from sandbox_executor.ledger import atomic_ledger_append, build_execution_id
 from sandbox_executor.ledger.fragments import ledger_commit_paths
 from sandbox_executor.ledger.order import utc_now_z
 from sandbox_executor.plan_ev_calibration import EXECUTIONS_LEDGER_REL
-from sandbox_executor.plan_ev_sync import restore_files, snapshot_files
+from sandbox_executor.plan_ev_sync import snapshot_files
 from sandbox_executor.ref_names import INTENT_SUFFIX
 from sandbox_executor.touch_set import TouchSet, entry_matches
 
@@ -44,12 +51,6 @@ VERIFICATION_GATES: tuple[tuple[str, ...], ...] = (
 RUFF_FORMAT_COMMAND: tuple[str, ...] = ("uv", "run", "ruff", "format")
 UV_LOCK_COMMAND: tuple[str, ...] = ("uv", "lock")
 _EXISTENCE_EXEMPT_OPS = ("delete_file", "uv_lock")
-_CODEMOD_IDENTITY = {
-    "GIT_AUTHOR_NAME": "Holon Flow Codemod Path",
-    "GIT_AUTHOR_EMAIL": "flow-codemod-path@holon-agentic-coder.com",
-    "GIT_COMMITTER_NAME": "Holon Flow Codemod Path",
-    "GIT_COMMITTER_EMAIL": "flow-codemod-path@holon-agentic-coder.com",
-}
 
 
 def run_command(repo_dir: str, argv: tuple[str, ...]) -> int:
@@ -241,14 +242,26 @@ def _summary_row(
     }
 
 
+def _write_execution_notes(
+    context: FlowContext, target: _ExecutionTarget, ops: list[_Codemod], measurement: TestMeasurement
+) -> None:
+    path = os.path.join(context.target_worktree, target.notes_path)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    # why: a continued branch keeps the notes of the earlier run, so this run is added to them instead of replacing them
+    if target.continued and os.path.isfile(path):
+        with open(path, "a", encoding="utf-8") as handle:
+            handle.write(_continued_notes_section(context, target.exec_branch, ops, measurement))
+        return
+    with open(path, "w", encoding="utf-8") as handle:
+        handle.write(_execution_notes_markdown(context, target.exec_id, target.exec_branch, ops, measurement))
+
+
 def _commit_execution(
-    context: FlowContext, exec_id: str, exec_branch: str, ops: list[_Codemod], measurement: TestMeasurement
+    context: FlowContext, target: _ExecutionTarget, ops: list[_Codemod], measurement: TestMeasurement
 ) -> None:
     repo_dir = context.target_worktree
-    notes_rel = f"executions/{exec_id}.md"
-    os.makedirs(os.path.join(repo_dir, "executions"), exist_ok=True)
-    with open(os.path.join(repo_dir, notes_rel), "w", encoding="utf-8") as handle:
-        handle.write(_execution_notes_markdown(context, exec_id, exec_branch, ops, measurement))
+    exec_id, notes_rel = target.exec_id, target.notes_path
+    _write_execution_notes(context, target, ops, measurement)
     ledger_path = os.path.join(repo_dir, EXECUTIONS_LEDGER_REL)
     os.makedirs(os.path.dirname(ledger_path), exist_ok=True)
     with atomic_ledger_append(ledger_path) as handle:
@@ -270,33 +283,17 @@ def _is_present_or_tracked(repo_dir: str, rel: str) -> bool:
     return probe.returncode == 0
 
 
-def _restore_execution_tree(
-    repo_dir: str, exec_id: str, exec_branch: str, original_branch: str, before: dict[str, bytes | None]
-) -> None:
-    # why: mirror the plan fast path rollback so a failed run never strands the shared worktree on an E-* branch
-    restore_files(before, list(before))
-    with contextlib.suppress(FileNotFoundError):
-        os.remove(os.path.join(repo_dir, f"executions/{exec_id}.md"))
-    for args in (["checkout", "-q", original_branch], ["branch", "-D", exec_branch]):
-        with contextlib.suppress(GitCommandError):
-            run_git(args, cwd=repo_dir)
-
-
 def _run_codemods(
     context: FlowContext, ops: list[_Codemod], gate_runner: GateRunner, touch_set: TouchSet | None = None
 ) -> tuple[int, str | None]:
     repo_dir = context.target_worktree
     changed = [path for op in ops for path in _touched_paths(op)]
     named = [entry.path for entry in (touch_set.entries if touch_set else ())]
-    exec_id, exec_branch = _execution_branch_names(context)
+    target = _continued_execution_target(context) or _ExecutionTarget(*_execution_branch_names(context))
     original_branch = run_git(["rev-parse", "--abbrev-ref", "HEAD"], cwd=repo_dir).stdout.strip()
-    before = snapshot_files(
-        [
-            *ledger_commit_paths(repo_dir, "executions.jsonl"),
-            *(os.path.join(repo_dir, path) for path in changed),
-        ]
-    )
-    run_git(["checkout", "-q", "-B", exec_branch], cwd=repo_dir)
+    ledgers = ledger_commit_paths(repo_dir, "executions.jsonl")
+    before = snapshot_files([os.path.join(repo_dir, path) for path in [*ledgers, *changed]])
+    tip = _check_out_execution_branch(repo_dir, target, original_branch)
     failure: str | None = None
     measurement: TestMeasurement | None = None
     try:
@@ -306,12 +303,12 @@ def _run_codemods(
             failure, measurement = _verification_measurement(repo_dir, gate_runner, targeted)
             _log_codemod_test_run(context, measurement)
         if failure is None and measurement is not None:
-            _commit_execution(context, exec_id, exec_branch, ops, measurement)
+            _commit_execution(context, target, ops, measurement)
     # why: a non-UTF-8 target raises UnicodeDecodeError (a ValueError), which must still reach the rollback branch
     except (GitCommandError, OSError, ValueError, subprocess.SubprocessError) as exc:
         failure = f"the codemod fast path could not finish: {exc}"
     if failure is not None:
-        _restore_execution_tree(repo_dir, exec_id, exec_branch, original_branch, before)
+        _restore_execution_tree(repo_dir, target, original_branch, tip, before)
         _record_failed_codemod_test_run(context, measurement, failure)
     return (0, None) if failure is None else (1, failure)
 

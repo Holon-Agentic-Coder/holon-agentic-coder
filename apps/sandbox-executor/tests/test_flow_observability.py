@@ -22,7 +22,7 @@ from sandbox_executor.flow_observability import (
     summarise_flow_observability,
 )
 from sandbox_executor.redaction import REDACTION_MARKER
-from sandbox_executor.review_turn_trace import SCOPED_REFUSAL, full_suite_refusal
+from sandbox_executor.review_turn_trace import SCOPED_REVIEW, full_suite_refusal
 from sandbox_executor.turn_telemetry import TokenUsage
 from sandbox_executor.turns import TurnConfig, TurnResult, run_turn
 
@@ -499,7 +499,7 @@ def test_an_antigravity_run_command_yields_its_command_with_the_newline_and_is_r
     calls = _recorded_calls({"event": "step_update", "step_update": {**step, "tool_info": tool_info}})
     assert [call["command"] for call in calls] == [command]
     reason = full_suite_refusal([TurnResult(0, tool_calls=calls)])
-    assert reason is not None and reason.startswith(SCOPED_REFUSAL)
+    assert reason is not None and reason.startswith(SCOPED_REVIEW)
 
 
 def test_a_claude_bash_command_keeps_its_newline() -> None:

@@ -7,7 +7,7 @@ from dataclasses import replace
 from sandbox_executor.review_ensemble_types import ReviewerResult, ReviewerStatus
 from sandbox_executor.review_full_suite_command import PLAIN_FORM
 from sandbox_executor.review_transient_retry import retry_transient_reviewer
-from sandbox_executor.review_turn_trace import SCOPED_REFUSAL
+from sandbox_executor.review_turn_trace import SCOPED_REFUSAL, SCOPED_REVIEW
 
 logger = logging.getLogger(__name__)
 
@@ -30,7 +30,7 @@ def retry_or_hand_back(
     if not _is_scoped_refusal(second):
         return second
     logger.warning("Reviewer %d scoped review refused again, turn rejected: %s", second.index, second.failure_reason)
-    reason = str(second.failure_reason).removeprefix(f"{SCOPED_REFUSAL}, ")
+    reason = str(second.failure_reason).removeprefix(f"{SCOPED_REFUSAL}, ").removeprefix(f"{SCOPED_REVIEW} ")
     return replace(second, failure_reason=f"{SCOPED_REFUSAL} twice: {reason}")
 
 
@@ -44,4 +44,4 @@ def hand_back_note(reason: str) -> str:
 
 def _is_scoped_refusal(result: ReviewerResult) -> bool:
     reason = result.failure_reason or ""
-    return result.status is ReviewerStatus.FAILED and reason.startswith(SCOPED_REFUSAL)
+    return result.status is ReviewerStatus.FAILED and reason.startswith(SCOPED_REVIEW)

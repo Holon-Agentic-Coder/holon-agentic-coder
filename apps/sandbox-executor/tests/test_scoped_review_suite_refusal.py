@@ -13,8 +13,8 @@ from sandbox_executor.turns import TurnResult
 from tests import seeded_secrets
 from tests.test_review_turn_trace import FULL_SUITE, TARGETED_TEST, ScriptedTurns, _hosted_turn, _review, _tool_run
 
-REFUSAL = "scoped review refused, it ran the full test suite"
-UNCHECKED = "scoped review refused, it could not be checked"
+REFUSAL = "scoped review ran the full test suite"
+UNCHECKED = "scoped review could not be checked"
 
 
 def _recorded(*calls: Any) -> list[TurnResult]:

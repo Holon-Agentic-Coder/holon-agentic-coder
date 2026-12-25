@@ -4,6 +4,8 @@ import re
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 
+from sandbox_executor.review_test_selection import positive_selection
+
 FULL_SUITE = "ran the full test suite"
 UNCHECKED = "could not be checked"
 PLAIN_FORM = "[uv run [--frozen]] pytest <test files (test_*.py or *_test.py) or their :: node ids> [plain flags]"
@@ -28,7 +30,7 @@ _HEREDOC_RE = re.compile(r"(?<!<)<<-?\s*(['\"]?)([A-Za-z_][\w.-]*)\1")
 _EXPANSION_RE = re.compile(r"[$`]")
 _SHELLS = frozenset({"sh", "bash", "zsh"})
 _TEST_FILE_RE = re.compile(r"(?:[\w.-]+/)*(?:test_[\w-]*|[\w-]+_test)\.py(?:::\S+)?")
-_DIRECTORY_FLAG = {"make": "-C", "task": "-d"}
+_DIRECTORY_FLAGS = {"make": ("-C", "--directory"), "task": ("-d", "--dir")}
 _PACKAGE_MANAGERS = frozenset({"npm", "pnpm", "yarn", "bun"})
 
 
@@ -149,8 +151,8 @@ def _mentions_test_run(words: list[str]) -> bool:
 
 
 def _names_a_test_run(program: str, rest: list[str]) -> bool:
-    directories = {at + 1 for at, word in enumerate(rest) if word == _DIRECTORY_FLAG.get(program)}
-    targets = [word for at, word in enumerate(rest) if at not in directories] if program in _DIRECTORY_FLAG else []
+    directories = {at + 1 for at, word in enumerate(rest) if word in _DIRECTORY_FLAGS.get(program, ())}
+    targets = [word for at, word in enumerate(rest) if at not in directories] if program in _DIRECTORY_FLAGS else []
     scripts = [word for word in rest if word not in ("run", "run-script")][:1] if program in _PACKAGE_MANAGERS else []
     return TEST_MENTION.search(program) is not None or any(word.startswith("test") for word in targets + scripts)
 
@@ -162,19 +164,12 @@ def _plain_form(segment: _Segment) -> bool:
         return False
     selects, operands = False, iter(args[1:])
     for arg in operands:
-        flag, inline, value = arg.partition("=")
+        flag, inline, value = arg.partition("=") if arg[:2] not in PLAIN_VALUE_FLAGS else (arg[:2], arg[2:], arg[2:])
         if flag in PLAIN_VALUE_FLAGS:
             value = value if inline else next(operands, "")
-            selects |= flag in ("-k", "-m") and _selects(value)
+            selects |= flag in ("-k", "-m") and positive_selection(value)
         elif arg in PLAIN_FLAGS or _TEST_FILE_RE.fullmatch(arg):
             selects |= arg not in PLAIN_FLAGS or arg in _RUNS_NO_TESTS
         else:
             return False
     return selects
-
-
-# why: an empty, bracketed or exclusion-only expression keeps nearly every test, so only a positive term selects.
-def _selects(expression: str) -> bool:
-    alternatives = re.split(r"\s+or\s+", expression.strip())
-    positive = all(any(term.split()[:1] != ["not"] for term in re.split(r"\s+and\s+", alt)) for alt in alternatives)
-    return bool(expression.strip()) and not {"(", ")"} & set(expression) and positive

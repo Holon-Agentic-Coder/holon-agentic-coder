@@ -20,7 +20,7 @@ from tests.test_review_ensemble import make_request, report, seams
 SCOPED_INPUTS = ScopedInputs(("src/app.py",), (), (), ("SEC-7",))
 FULL_SUITE = "uv run task test"
 TARGETED_TEST = "uv run pytest tests/test_app.py"
-REFUSED = f"scoped review refused, it ran the full test suite: {FULL_SUITE}"
+REFUSED = f"scoped review ran the full test suite: {FULL_SUITE}"
 Turn = Callable[[Path], TurnResult]
 
 
@@ -72,10 +72,9 @@ def test_a_refused_scoped_turn_is_handed_back_once_and_the_clean_rerun_completes
     assert len(turns.prompts) == 2
     assert HAND_BACK_HEADING not in turns.prompts[0]
     assert HAND_BACK_HEADING in turns.prompts[1] and f"`{PLAIN_FORM}`" in turns.prompts[1]
-    assert f"it ran the full test suite: {refused_command}" in turns.prompts[1]
+    assert f"ran the full test suite: {refused_command}" in turns.prompts[1]
     assert [record.getMessage() for record in hand_back_log.records] == [
-        f"Reviewer 1 scoped review refused, handed back once: scoped review refused, it ran the full test suite: "
-        f"{refused_command}"
+        f"Reviewer 1 scoped review refused, handed back once: scoped review ran the full test suite: {refused_command}"
     ]
 
 
@@ -83,7 +82,7 @@ def test_a_second_refusal_rejects_the_reviewer_turn(tmp_path: Path, hand_back_lo
     turns = ScriptedTurns(_ran(FULL_SUITE), _ran("pytest tests/"))
     result = _ensemble(tmp_path, turns)
     assert result.status is ReviewerStatus.FAILED
-    assert result.reason == "scoped review refused twice: it ran the full test suite: pytest tests/"
+    assert result.reason == "scoped review refused twice: ran the full test suite: pytest tests/"
     assert len(turns.prompts) == 2 and len(hand_back_log.records) == 2
 
 

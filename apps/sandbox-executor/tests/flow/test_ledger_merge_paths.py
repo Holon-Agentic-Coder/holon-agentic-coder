@@ -21,7 +21,7 @@ from sandbox_executor.ledger.promoted_fragment import PromotedFragmentRefused
 from tests.flow.helpers import _git
 from tests.ledger_conflict_repos import EXECUTIONS_FRAGMENT, FLOW_BRANCH, LEDGER, build_ledger_stage_repos
 
-LINE_SEPARATOR = " "
+LINE_SEPARATOR = chr(0x2028)
 
 
 def _row(name: str, day: str, note: str = "") -> bytes:

@@ -587,3 +587,18 @@ def test_a_plan_side_reordered_base_row_is_refused_naming_the_ledger_file(repos)
     assert f"({PENDING_LEDGER} refused: ledger conflict is not append-only: theirs" in merged.reason
     assert _git(origin, "rev-parse", f"refs/heads/{CHILD_EXEC}").strip() == before
     assert len(_git(host, "worktree", "list").splitlines()) == 1
+
+
+def test_a_failed_merge_without_a_conflicted_file_reports_the_error_git_gave(tmp_path):
+    repo = tmp_path / "repo"
+    subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True, capture_output=True)
+    (repo / "README.md").write_text("base\n", encoding="utf-8")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "base")
+
+    reason, conflicts = merge_module._merge_in_worktree(str(repo), "refs/heads/no-such-branch", "merge it in")
+
+    assert conflicts == ()
+    assert reason is not None and reason.startswith("merging 'refs/heads/no-such-branch' failed: ")
+    assert "not something we can merge" in reason
+    assert "no unmerged path could be read" not in reason

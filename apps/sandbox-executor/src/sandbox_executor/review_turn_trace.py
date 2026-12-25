@@ -9,14 +9,21 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from sandbox_executor.flow_observability import classify_test_scope
 from sandbox_executor.redaction import TRUNCATION_MARKER, redact_command_args
+from sandbox_executor.review_command_words import is_command_call
+from sandbox_executor.review_full_suite_command import acting_segments, runs_full_suite
 from sandbox_executor.review_request import ScopedInputs
+from sandbox_executor.review_scoped_guard import judge_scoped_turn
 from sandbox_executor.turns import TurnResult
 
 logger = logging.getLogger(__name__)
 
 SCOPED_INPUTS_KEY = "scoped_inputs"
+SCOPED_REVIEW = "scoped review"
+SCOPED_REFUSAL = f"{SCOPED_REVIEW} refused"
+UNMEASURED_REFUSAL = f"{SCOPED_REFUSAL}, its commands were not measured"
+REQUEST_NAME = "request.json"
+REWRITTEN_REQUEST_REFUSAL = f"{SCOPED_REFUSAL}, its {REQUEST_NAME} was missing or rewritten"
 MAX_TEXT_CHARS = 200
 MAX_LOGGED_CALLS = 60
 _OUTPUT_FORMAT_FLAG = "--output-format"
@@ -67,6 +74,31 @@ def log_scoped_turns(scratch: str, turns: Sequence[TurnResult]) -> None:
             _emit(scratch, f"turn {number} {line}")
 
 
+def full_suite_refusal(turns: Sequence[TurnResult], records: Sequence[Mapping[str, Any]] = ()) -> str | None:
+    calls = [call for turn in turns for call in turn.tool_calls]
+    if not calls:
+        return f"{UNMEASURED_REFUSAL}: the runner reported no tool events"
+    commands = [command for call in calls if (command := _recorded_command(call)) is not None]
+    judgement = judge_scoped_turn([command for command in commands if command], records)
+    if judgement.reason is not None:
+        return f"{SCOPED_REVIEW} {judgement.reason}: {_safe_text(judgement.subject)}"
+    if "" in commands:
+        return f"{UNMEASURED_REFUSAL}: a command call carried no command"
+    return None
+
+
+def scoped_commands(turns: Sequence[TurnResult]) -> list[str]:
+    calls = (call for turn in turns for call in turn.tool_calls)
+    return [command for call in calls if (command := _recorded_command(call))]
+
+
+def _recorded_command(call: Any) -> str | None:
+    if not isinstance(call, Mapping) or not is_command_call(call):
+        return None
+    command = call.get("command")
+    return command if isinstance(command, str) and command.strip() else ""
+
+
 def _turn_lines(turn: TurnResult) -> Iterator[str]:
     calls = turn.tool_calls
     ending = f"{turn.elapsed_seconds:.3f}s wall, {_ending(turn)}"
@@ -89,7 +121,8 @@ def _ending(turn: TurnResult) -> str:
 
 def _call_text(call: Mapping[str, Any]) -> str:
     kind, command = str(call.get("kind") or "unknown"), str(call.get("command") or "")
-    scope = f" ({classify_test_scope(command)})" if kind == "test_run" else ""
+    full_suite = any(map(runs_full_suite, acting_segments(command)))
+    scope = f" ({'full_suite' if full_suite else 'targeted'})" if kind == "test_run" else ""
     seconds = _measured_seconds(call)
     time_taken = "not measured" if seconds is None else f"{seconds:.3f}s"
     subject = command or ", ".join(_strings(call.get("files")) or ())

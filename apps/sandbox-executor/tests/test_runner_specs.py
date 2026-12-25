@@ -526,7 +526,7 @@ def test_launcher_mount_modules_reexport_the_runner_objects() -> None:
     assert launcher_pi_mounts.get_pi_mounts is pi_runner.get_pi_mounts
 
 
-CLAUDE_LADDER = ("claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-4-6", "claude-haiku-4-5")
+CLAUDE_LADDER = ("claude-fable-5-2", "claude-opus-5-6", "claude-opus-5-5", "claude-sonnet-4-6", "claude-haiku-4-5")
 ANTIGRAVITY_LADDER = ("gemini-4-neon", "gemini-4-carbon", "gemini-4-hydrogen")
 AGY_1_5_23_MODELS_LISTING = (
     "\r\x1b[2K⠋ Fetching available models...\r\x1b[2K"
@@ -570,10 +570,19 @@ def test_every_claude_ladder_rung_is_a_canonical_capability() -> None:
     assert set(CLAUDE_LADDER) <= canonical
 
 
+def test_claude_declares_opus_5_6_before_opus_5_5_and_only_the_newer_holds_the_aliases() -> None:
+    declared = [(cap.canonical_model, cap.aliases) for cap in RUNNER_SPECS["claude"].model_capabilities]
+    newer_opus = declared.index(("claude-opus-5-6", ["opus", "claude-opus"]))
+    assert declared[newer_opus + 1] == ("claude-opus-5-5", [])
+    assert RUNNER_SPECS["claude"].default_model == "claude-opus-5-5"
+
+
 def test_next_fallback_model_walks_the_ladder(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(antigravity_runner, "_DISCOVERY_CACHE", [()])
-    assert next_fallback_model("claude-agent", "claude-fable-5-2") == "claude-opus-5-5"
-    assert next_fallback_model("claude-agent", "opus") == "claude-sonnet-4-6"
+    assert next_fallback_model("claude-agent", "claude-fable-5-2") == "claude-opus-5-6"
+    assert next_fallback_model("claude-agent", "opus") == "claude-opus-5-5"
+    assert next_fallback_model("claude-agent", "claude-opus-5-6") == "claude-opus-5-5"
+    assert next_fallback_model("claude-agent", "claude-opus-5-5") == "claude-sonnet-4-6"
     assert next_fallback_model("antigravity-agent", "gemini-4-carbon") == "gemini-4-hydrogen"
     assert next_fallback_model("antigravity-agent", "gemini-4-argon") is None
 

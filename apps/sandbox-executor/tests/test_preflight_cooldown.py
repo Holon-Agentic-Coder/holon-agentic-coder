@@ -285,20 +285,20 @@ def test_modules_below_preflight_never_import_preflight(module):
 
 
 def test_model_marker_path_shares_one_file_for_alias_and_canonical_name(isolated_cooldown_home):
-    expected = os.path.join(str(isolated_cooldown_home), ".holon", "preflight-cooldown", "claude--claude-opus-5-5.json")
-    assert model_marker_path("claude-agent", "claude-opus-5-5") == expected
+    expected = os.path.join(str(isolated_cooldown_home), ".holon", "preflight-cooldown", "claude--claude-opus-5-6.json")
+    assert model_marker_path("claude-agent", "claude-opus-5-6") == expected
     assert model_marker_path("claude", "opus") == expected
     assert marker_path("claude-agent") == os.path.join(os.path.dirname(expected), "claude.json")
 
 
 def test_model_cooldown_blocks_only_its_own_model(isolated_cooldown_home):
     marker = record_model_cooldown("claude-agent", "opus", "quota (resets later)", ttl_seconds=300.0)
-    assert marker is not None and marker.model == "claude-opus-5-5"
-    assert read_active_marker(model_marker_path("claude-agent", "claude-opus-5-5")) is not None
+    assert marker is not None and marker.model == "claude-opus-5-6"
+    assert read_active_marker(model_marker_path("claude-agent", "claude-opus-5-6")) is not None
     assert read_active_marker(model_marker_path("claude-agent", "claude-sonnet-4-6")) is None
     assert read_active_marker(marker_path("claude-agent")) is None
     assert not os.path.exists(marker_path("claude-agent"))
-    sync_cooldown_for_result(_ok_probe("claude-agent", "claude-opus-5-5"))
+    sync_cooldown_for_result(_ok_probe("claude-agent", "claude-opus-5-6"))
     assert read_active_marker(model_marker_path("claude-agent", "opus")) is None
 
 
@@ -322,7 +322,7 @@ def test_model_cooldown_expires_and_corrupt_markers_are_unlinked(isolated_cooldo
 
 
 def test_active_cooldown_result_reports_a_model_cooldown(isolated_cooldown_home):
-    record_model_cooldown("claude-agent", "claude-opus-5-5", "quota", ttl_seconds=300.0)
+    record_model_cooldown("claude-agent", "claude-opus-5-6", "quota", ttl_seconds=300.0)
     blocked = active_cooldown_result("claude-agent", "opus")
     assert blocked is not None
     assert blocked.status is PreflightStatus.QUOTA_EXHAUSTED

@@ -97,29 +97,31 @@ def _supersedable_refusals(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     ]
 
 
-# why: the host writes a refusal as a copy of the attempt's success row, so equal figures mark that row.
-def _success_rows_restated_by(refusal: dict[str, Any], earlier_rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    attempt_rows = [row for row in earlier_rows if row.get("execution_id") == refusal.get("execution_id")]
+# why: the host writes a failure as a copy of the attempt's success row, so equal figures mark that row.
+def _success_rows_restated_by(failure: dict[str, Any], earlier_rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    attempt_rows = [row for row in earlier_rows if row.get("execution_id") == failure.get("execution_id")]
     previous_refusals = _supersedable_refusals(attempt_rows)
     if previous_refusals:
         attempt_rows = _rows_after(previous_refusals[-1], attempt_rows)
     return [
         row
         for row in _delivered_rows(attempt_rows)
-        if all(row.get(key) == refusal.get(key) for key in _ATTEMPT_FIGURE_KEYS)
+        if all(row.get(key) == failure.get(key) for key in _ATTEMPT_FIGURE_KEYS)
     ]
 
 
-# why: a refusal ends its attempt, so a later failure under the same execution id belongs to a separate retry.
+# why: a separate retry can reuse the execution id, so only a failure that restates the success row overturns it.
 def _is_overturned_success(success_row: dict[str, Any], ordered_rows: list[dict[str, Any]]) -> bool:
-    for row in _rows_after(success_row, ordered_rows):
-        if row.get("execution_id") != success_row.get("execution_id"):
-            continue
-        if _supersedable_refusals([row]):
-            return False
-        if _counts_as_failure(row) and not _is_sync_conflict(row):
-            return True
-    return False
+    overturning_failures = [
+        row
+        for row in _rows_after(success_row, ordered_rows)
+        if _counts_as_failure(row) and not _is_sync_conflict(row) and not _supersedable_refusals([row])
+    ]
+    return any(
+        row is success_row
+        for failure in overturning_failures
+        for row in _success_rows_restated_by(failure, _rows_before(failure, ordered_rows))
+    )
 
 
 def _latest_delivery(delivered_rows: list[dict[str, Any]], ordered_rows: list[dict[str, Any]]) -> dict[str, Any]:
@@ -164,7 +166,7 @@ def without_superseded_refusals(
         for row in (refusal, *restated_rows)
     }
     # why: an approved touch set refusal leaves the code of its attempt in place, so that attempt can be the delivery.
-    superseded_ids.discard(id(_latest_delivery(delivered_rows, ordered_rows)))
+    superseded_ids.discard(id(_latest_delivery(delivered_rows, approved_rows)))
     return [row for row in execution_rows if id(row) not in superseded_ids]
 
 

@@ -297,6 +297,28 @@ class TestOtherFailuresKeepTheirMeaning:
         assert actual.p_success_clean == actual.p_success_with_bugs == 0.0
         assert actual.bug_ev_drag == 0.0
 
+    @other_failure_reasons
+    @pytest.mark.parametrize("approval_minute", [12, 20], ids=["approved_before_retry", "approved_after_retry"])
+    def test_failed_retry_under_the_id_of_an_unrefused_delivery_never_revives_an_older_refused_attempt(
+        self, score, reason: str, approval_minute: int
+    ) -> None:
+        delivered = _attempt_row(11, SECOND, LATER_FIGURES)
+        failed_retry = _attempt_row(13, SECOND, UNMEASURED_FIGURES, reason)
+        execution_rows = [*_delivery_refused_for_touch_set(), delivered, failed_retry]
+        rows = [*execution_rows, _review_row(approval_minute)]
+        assert without_superseded_refusals(execution_rows, rows) == [delivered, failed_retry]
+        actual = score(rows)
+        assert actual.exit_code == 1
+        assert actual.p_success_clean == actual.p_success_with_bugs == 0.0
+        assert actual.bug_ev_drag == 0.0
+
+    def test_failure_after_the_approval_never_overturns_an_approved_delivery_with_equal_figures(self) -> None:
+        delivered = _attempt_row(11, SECOND, UNMEASURED_FIGURES)
+        failed_retry = _attempt_row(13, SECOND, UNMEASURED_FIGURES, "gates_failed")
+        execution_rows = [*_delivery_refused_for_touch_set(), delivered, failed_retry]
+        kept = without_superseded_refusals(execution_rows, [*execution_rows, _review_row(12)])
+        assert kept == [delivered, failed_retry]
+
     def test_later_attempt_with_a_resolved_sync_conflict_is_the_delivery(self) -> None:
         success = _attempt_row(11, SECOND, LATER_FIGURES)
         conflict = {**success, "status": SYNC_CONFLICT_STATUS, "ledger_revision": 2}

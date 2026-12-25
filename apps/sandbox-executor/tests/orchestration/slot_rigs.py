@@ -13,9 +13,17 @@ from sandbox_executor.cli.commands import watch_slots
 from sandbox_executor.orchestration.card_moves import CardMoveError
 from sandbox_executor.orchestration.host_limits import HostReading
 from sandbox_executor.orchestration.launch_ledger import LaunchLedger
-from sandbox_executor.orchestration.slot_card_launcher import CardFlowLauncher, FlowTarget
+from sandbox_executor.orchestration.slot_card_flows import card_flow_slug
+from sandbox_executor.orchestration.slot_card_launcher import LAUNCH_INTENTS_DIR, CardFlowLauncher, FlowTarget
 from sandbox_executor.orchestration.slot_launcher import FlowLauncher
 from sandbox_executor.orchestration.slot_orchestrator import OrchestratorSeams
+from sandbox_executor.orchestration.slot_resume_parking import checkpoint_beside
+from sandbox_executor.orchestration.slot_resume_records import (
+    RESUME_QUEUED,
+    SLOT_RESUMES_FILE,
+    ResumeRecord,
+    write_resume_records,
+)
 from sandbox_executor.orchestration.slot_stage_budgets import METRICS_FILE
 from sandbox_executor.orchestration.slot_stage_runner import STAGE_LOG_FILE, StageLog
 from sandbox_executor.orchestration.slot_table import SlotRow
@@ -137,6 +145,16 @@ class TableModeLoop(SlotRig):
         target = FlowTarget(self.state_dir / "worktree", self.state_dir, self._flow_state_of)
         spawn = RefusedChild(stderr_text)
         self.launcher = CardFlowLauncher(target, self._intent_files, "owner/repo", self.state_dir, spawn)
+
+    def queue_resume(self, slot_id: str, card_id: str) -> None:
+        slug = card_flow_slug(slot_id, card_id)
+        launch_copy = self.state_dir / LAUNCH_INTENTS_DIR / f"{slug}.json"
+        launch_copy.parent.mkdir(parents=True)
+        launch_copy.write_text(json.dumps({"slug": slug, "target_branch": "main"}), encoding="utf-8")
+        checkpoint = checkpoint_beside(self._flow_state_of({"slug": slug}))
+        checkpoint.write_text(json.dumps({"current_stage": "execute", "intent_slug": slug}), encoding="utf-8")
+        queued = ResumeRecord(slot_id, (), 1, "tests failed", RESUME_QUEUED, checkpoint=str(checkpoint))
+        write_resume_records(self.state_dir / SLOT_RESUMES_FILE, {card_id: queued})
 
     def _intent_files(self, entry: WorkEntry) -> tuple[str, str]:
         return str(self._intent), "coverage.json"

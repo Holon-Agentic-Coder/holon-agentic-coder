@@ -40,6 +40,13 @@ from sandbox_executor.orchestration.slot_idle_time import (
 from sandbox_executor.orchestration.slot_keeper import SlotQueueItem, claim_card_lease
 from sandbox_executor.orchestration.slot_launch_refusal import LAUNCH_REFUSALS_DIR
 from sandbox_executor.orchestration.slot_readiness_check import HolonLaunchCheck
+from sandbox_executor.orchestration.slot_resume_records import (
+    RESUME_PARKED,
+    RESUME_QUEUED,
+    SLOT_RESUMES_FILE,
+    ResumeRecord,
+    write_resume_records,
+)
 from sandbox_executor.orchestration.slot_stage_budgets import METRICS_FILE
 from sandbox_executor.orchestration.stage_metrics import StageMetricsLog
 from sandbox_executor.orchestration.work_queue import WorkEntry
@@ -166,6 +173,27 @@ def test_a_parked_slot_takes_the_cause_of_a_refusal_only_while_its_record_holds_
         ("slot-a", 100.0, 130.0, "all_cards_parked"),
         ("slot-a", 130.0, 160.0, QUOTA_REFUSED),
         ("slot-a", 160.0, 190.0, "all_cards_parked"),
+    ]
+
+
+def test_a_parked_slot_takes_the_cause_of_a_resume_reason_only_from_the_parked_record_of_a_card_of_the_pass(
+    tmp_path: Path,
+) -> None:
+    resumes_path = tmp_path / SLOT_RESUMES_FILE
+    parked = ResumeRecord("slot-a", (), 1, "tests failed", RESUME_PARKED, QUOTA_TEXT)
+    write_resume_records(resumes_path, {"7": parked})
+    observed_pass(tmp_path, 100.0, idle=PARKED, held_cards=("8",))
+    observed_pass(tmp_path, 130.0, idle=PARKED, held_cards=("8", "7"))
+    write_resume_records(resumes_path, {"7": replace(parked, state=RESUME_QUEUED)})
+    observed_pass(tmp_path, 160.0, idle=PARKED, held_cards=("8", "7"))
+    resumes_path.write_text('{"7": "damaged"}', encoding="utf-8")
+    observed_pass(tmp_path, 190.0, idle=PARKED, held_cards=("8", "7"))
+    observed_pass(tmp_path, 220.0, idle=QUEUE_EMPTY)
+    assert idle_intervals(tmp_path) == [
+        ("slot-a", 100.0, 130.0, "all_cards_parked"),
+        ("slot-a", 130.0, 160.0, QUOTA_REFUSED),
+        ("slot-a", 160.0, 190.0, "all_cards_parked"),
+        ("slot-a", 190.0, 220.0, "all_cards_parked"),
     ]
 
 
@@ -419,6 +447,38 @@ def test_a_card_held_after_a_refusal_idles_the_slot_under_the_cause_of_the_refus
     assert parked_passes == [
         LOOP_START + passes * LOOP_POLL_SECONDS for passes in range(interval_count + 1) if passes not in ATTEMPT_PASSES
     ]
+
+
+@pytest.mark.parametrize(
+    ("refusal_text", "refused_cause", "held_cause"),
+    [
+        pytest.param(FLOW_CAP_TEXT, FLOW_CAP, FLOW_CAP, id="flow_cap"),
+        pytest.param(QUOTA_TEXT, QUOTA_REFUSED, QUOTA_REFUSED, id="quota_refused"),
+        pytest.param(BASE_CI_REFUSING_TEXT, BASE_CI_WAIT, BASE_CI_WAIT, id="base_ci_wait"),
+        pytest.param(
+            "flow: checkpoint belongs to another intent", LAUNCH_REFUSED, "all_cards_parked", id="launch_refused"
+        ),
+    ],
+)
+def test_a_card_held_after_a_refused_resume_idles_the_slot_under_the_cause_of_the_refusal_on_every_later_pass(
+    loop: TableModeLoop, refusal_text: str, refused_cause: str, held_cause: str
+) -> None:
+    refused_launch(refusal_text)(loop)
+    loop.queue_resume("slot-1", "42")
+    held_intervals = 3
+    loop.run(held_intervals + 2)
+    assert idle_intervals(loop.state_dir) == [
+        (
+            "slot-1",
+            LOOP_START + passes * LOOP_POLL_SECONDS,
+            LOOP_START + (passes + 1) * LOOP_POLL_SECONDS,
+            held_cause if passes else refused_cause,
+        )
+        for passes in range(held_intervals + 1)
+    ]
+    assert [(row["timestamp"], row["detail"]) for row in loop.stage_rows("park")] == [(LOOP_START, refusal_text)]
+    parked_passes = [row["timestamp"] for row in loop.ledger_rows("idle") if row["cause"] == "all_cards_parked"]
+    assert parked_passes == [LOOP_START + passes * LOOP_POLL_SECONDS for passes in range(1, held_intervals + 2)]
 
 
 def readiness_refusing_each_card(errors: dict[str, str]) -> HolonLaunchCheck:

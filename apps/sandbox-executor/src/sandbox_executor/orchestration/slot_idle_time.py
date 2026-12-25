@@ -24,6 +24,12 @@ from sandbox_executor.orchestration.slot_idle_causes import (
 )
 from sandbox_executor.orchestration.slot_launch_refusal import LAUNCH_REFUSALS_DIR
 from sandbox_executor.orchestration.slot_lifecycle import OUTCOME_STOPPED, STAGE_LAUNCH, STAGE_READINESS
+from sandbox_executor.orchestration.slot_resume_records import (
+    RESUME_PARKED,
+    SLOT_RESUMES_FILE,
+    ResumeRecordsUnreadable,
+    read_resume_records,
+)
 from sandbox_executor.orchestration.slot_stage_budgets import METRICS_FILE
 from sandbox_executor.orchestration.slot_stage_runner import STAGE_LOG_FILE, StageLog
 from sandbox_executor.orchestration.slot_status_view import closed_slot_ids
@@ -85,6 +91,15 @@ def _stopped_details(stage_rows: Iterable[Mapping[str, Any]], stage: str, key: s
 
 def _holds_its_card(record: CardParkingState, now: float) -> bool:
     return record.attempts >= DEFAULT_CARD_MAX_ATTEMPTS or now < record.backoff_until
+
+
+def _parked_resume_reasons(records_path: Path, held_cards: Iterable[str]) -> list[str]:
+    try:
+        resumes = read_resume_records(records_path)
+    except ResumeRecordsUnreadable:
+        return []
+    records = [resumes.get(card_id) for card_id in held_cards]
+    return [record.reason for record in records if record is not None and record.state == RESUME_PARKED]
 
 
 def _slots_with_refused_launch(ledger_rows: Iterable[Mapping[str, Any]], now: float) -> set[str]:
@@ -196,7 +211,9 @@ class SlotIdleTime:
             return ()
         stored = [store.load() for store in self._parking_stores]
         held = [records.get(card_id) for card_id in slot_pass.held_cards for records in stored]
-        return tuple(record.detail for record in held if record is not None and _holds_its_card(record, now))
+        details = [record.detail for record in held if record is not None and _holds_its_card(record, now)]
+        # why: a refused resume parks its card at once in the resume records, where the refusal text is the reason
+        return (*details, *_parked_resume_reasons(self._state_dir / SLOT_RESUMES_FILE, slot_pass.held_cards))
 
     def _previous_observation(self) -> SlotObservation | None:
         try:

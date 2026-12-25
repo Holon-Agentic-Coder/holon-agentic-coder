@@ -58,10 +58,6 @@ def _serial_seams() -> dict[str, Any]:
     }
 
 
-def _serial_request(repo_dir: Path, iteration: int = 1) -> ReviewRequest:
-    return ReviewRequest(str(repo_dir), "head-sha", "main", "Title", "Body", "diff --git a/x b/x\n", iteration)
-
-
 def _forbid(*_args: Any, **_kwargs: Any) -> Any:
     raise AssertionError("the forbidden seam was reached")
 
@@ -93,8 +89,9 @@ def _drive_serial_isolation_failure(repo_dir: Path, mode: str, monkeypatch: pyte
         real_remove(root, rel)
 
     monkeypatch.setattr(review_ensemble, "_remove_scratch", fake_remove)
+    request = ReviewRequest(str(repo_dir), "head-sha", "main", "Title", "Body", "diff --git a/x b/x\n", 1)
     return run_ensemble(
-        _serial_request(repo_dir),
+        request,
         agent="fake-agent",
         model="fake-model",
         size=2,

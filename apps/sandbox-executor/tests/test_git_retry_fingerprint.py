@@ -216,16 +216,20 @@ def test_bytes_stdin_missing_object_detection_handles_binary_input(
     repo.mkdir()
     _git(repo, "init", "-q", "-b", "main")
     missing_stderr = f"fatal: bad object {OBJECT_ID}\n".encode()
+    seen_inputs: list[bytes] = []
 
-    def attempt(_data: bytes) -> subprocess.CompletedProcess[bytes]:
+    def attempt(data: bytes) -> subprocess.CompletedProcess[bytes]:
+        seen_inputs.append(data)
         return subprocess.CompletedProcess(["git", "cat-file", "--batch-check"], 128, b"", missing_stderr)
 
+    payload = f"{OBJECT_ID}\n".encode()
     res = run_completed_with_object_retry(
         ["git", "cat-file", "--batch-check"],
         attempt,
         subprocess_probe(str(repo), None),
-        stdin_text=f"{OBJECT_ID}\n".encode(),
+        stdin_text=payload,
     )
+    assert seen_inputs == [payload]
     assert waits == []
     assert res.returncode == 128
     assert isinstance(res.stderr, bytes)

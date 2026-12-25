@@ -6,13 +6,17 @@ from enum import Enum
 
 from sandbox_executor.flow.conflict_classes import ConflictClass, classify_path
 from sandbox_executor.flow.conflict_classes_resolve import resolve_path
-from sandbox_executor.flow.ledger_reconcile import _CONFLICT_MARKERS, ConflictResolutionError
-from sandbox_executor.ledger.index_merge import is_ledger_path, resolve_ledger_conflicts, unmerged_paths
+from sandbox_executor.flow.ledger_reconcile import ConflictResolutionError
+from sandbox_executor.ledger.index_merge import (
+    holds_conflict_markers,
+    is_ledger_path,
+    resolve_ledger_conflicts,
+    unmerged_paths,
+)
 
 _MARKERS_WITHOUT_SIDES = (
     "{path} refused: the file holds conflict markers but has no unmerged index entry, so it has no two sides to merge"
 )
-_CONFLICT_MARKER_BYTES = tuple(marker.encode() for marker in _CONFLICT_MARKERS)
 
 
 @dataclass(frozen=True)
@@ -50,21 +54,12 @@ def classify_conflicts(detection: ConflictDetection, repo_dir: str = "") -> list
     return [_classify_conflict(path, detection, repo_dir) for path in detection.conflicting_files]
 
 
-def _holds_conflict_markers(repo_dir: str, path: str) -> bool:
-    try:
-        with open(os.path.join(repo_dir, path), "rb") as ledger_file:
-            rows = ledger_file.read().split(b"\n")
-    except OSError:
-        return False
-    return any(row.startswith(_CONFLICT_MARKER_BYTES) for row in rows)
-
-
 def _settled_ledgers(repo_dir: str, ledgers: list[str]) -> list[str]:
     if not ledgers:
         return []
     unmerged = set(unmerged_paths(repo_dir))
     for path in ledgers:
-        if path not in unmerged and _holds_conflict_markers(repo_dir, path):
+        if path not in unmerged and holds_conflict_markers(repo_dir, path):
             raise ConflictResolutionError(_MARKERS_WITHOUT_SIDES.format(path=path))
     resolve_ledger_conflicts(repo_dir, [path for path in ledgers if path in unmerged])
     # why: a ledger only the upstream probe reported is merged at merge time, so its checked-out copy stays as it is

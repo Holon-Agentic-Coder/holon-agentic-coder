@@ -14,7 +14,12 @@ from sandbox_executor.ledger.promoted_fragment import (
     kept_fragment_rows,
     settle_promoted_fragment,
 )
-from sandbox_executor.ledger.reconcile import ConflictResolutionError, _line_instant, insert_incoming_lines
+from sandbox_executor.ledger.reconcile import (
+    _CONFLICT_MARKERS,
+    ConflictResolutionError,
+    _line_instant,
+    insert_incoming_lines,
+)
 from sandbox_executor.ledger.row_clash import refuse_clashing_rows
 
 LEDGER_DIR_PREFIX = f"{LEDGER_DIR_REL}/"
@@ -22,6 +27,7 @@ _PENDING_DIR_PREFIX = f"{PENDING_DIR_REL}/"
 _BASE_ROWS_CHANGED = "ledger conflict is not append-only: {side} removed, rewrote or reordered a row of the merge base"
 _STAGE_NAMES = {1: "the merge base", 2: "ours", 3: "theirs"}
 _GIT_TIMEOUT_SECONDS = 60
+_CONFLICT_MARKER_BYTES = tuple(marker.encode() for marker in _CONFLICT_MARKERS)
 
 
 @dataclass(frozen=True)
@@ -200,6 +206,15 @@ def _resolve_ledger_file(repo_dir: str, path: str) -> None:
 def unmerged_paths(repo_dir: str, git: LedgerGit = INHERITED_GIT) -> list[str]:
     listed = git.output(repo_dir, "diff", "--name-only", "--diff-filter=U") or b""
     return [path for path in listed.decode("utf-8", errors="surrogateescape").splitlines() if path.strip()]
+
+
+def holds_conflict_markers(repo_dir: str, path: str) -> bool:
+    try:
+        with open(os.path.join(repo_dir, path), "rb") as checked_out:
+            rows = checked_out.read().split(b"\n")
+    except OSError:
+        return False
+    return any(row.startswith(_CONFLICT_MARKER_BYTES) for row in rows)
 
 
 def resolve_ledger_only_conflicts(repo_dir: str) -> bool:

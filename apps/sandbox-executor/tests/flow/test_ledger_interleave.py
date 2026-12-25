@@ -46,26 +46,28 @@ def test_ours_is_kept_in_place_and_theirs_rows_are_inserted_on_created_at():
     assert _ids(merged) == ["b1", "b2", "o1", "t1", "o2", "t2"]
 
 
-def test_an_incoming_row_older_than_the_base_tail_is_inserted_not_appended():
+def test_an_incoming_row_older_than_the_base_tail_stays_behind_the_base_and_is_not_appended():
     ours = [*BASE, _row("o1", "2026-11-03T00:00:00Z")]
     theirs = [*BASE, _row("t-old", "2026-11-01T12:00:00Z")]
 
     merged = interleave_ledger_rows(BASE, ours, theirs)
 
-    assert _ids(merged) == ["b1", "t-old", "b2", "o1"]
+    assert _ids(merged) == ["b1", "b2", "t-old", "o1"]
+    assert _is_ordered_subsequence(theirs, merged)
     assert [line for line in merged if line in ours] == ours
     assert _only_additions(ours, merged)
 
 
 def test_sorted_sides_merge_sorted_and_as_additions_only():
     ours = [*BASE, _row("o1", "2026-11-03T00:00:00Z"), _row("o2", "2026-11-05T00:00:00.000000+00:00")]
-    theirs = [*BASE, _row("t0", "2026-11-01T06:00:00Z"), _row("t1", "2026-11-04T00:00:00Z"), _row("t3", "2026-11-07")]
+    t0, t1, t3 = _row("t0", "2026-11-01T06:00:00Z"), _row("t1", "2026-11-04T00:00:00Z"), _row("t3", "2026-11-07")
+    theirs = [BASE[0], t0, BASE[1], t1, t3]
 
     merged = interleave_ledger_rows(BASE, ours, theirs)
 
     assert _ids(merged) == ["b1", "t0", "b2", "o1", "t1", "o2", "t3"]
     assert _is_ordered_subsequence(ours, merged)
-    assert _is_ordered_subsequence(theirs[len(BASE) :], merged)
+    assert _is_ordered_subsequence(theirs, merged)
     assert _only_additions(ours, merged)
 
 
@@ -171,24 +173,18 @@ CHRONO_BASE = [_row("b2", "2026-11-02T00:00:00Z"), _row("b1", "2026-11-01T00:00:
 CHRONO_NORMALISED = [_row("b1", "2026-11-01T00:00:00Z"), _row("b2", "2026-11-02T00:00:00Z")]
 
 
-def test_ours_chronological_normalisation_is_kept_and_their_new_rows_are_interleaved():
+def test_ours_moving_the_base_rows_into_chronological_order_is_refused():
     theirs = [*CHRONO_BASE, _row("t1", "2026-11-03T00:00:00Z")]
 
-    merged = interleave_ledger_rows(CHRONO_BASE, CHRONO_NORMALISED, theirs)
+    with pytest.raises(ConflictResolutionError, match="not append-only: ours"):
+        interleave_ledger_rows(CHRONO_BASE, CHRONO_NORMALISED, theirs)
 
-    assert merged == [*CHRONO_NORMALISED, _row("t1", "2026-11-03T00:00:00Z")]
 
-
-def test_theirs_chronological_normalisation_is_kept_and_our_new_rows_are_interleaved():
+def test_theirs_moving_the_base_rows_into_chronological_order_is_refused():
     ours = [*CHRONO_BASE, _row("o1", "2026-11-01T12:00:00Z")]
 
-    merged = interleave_ledger_rows(CHRONO_BASE, ours, CHRONO_NORMALISED)
-
-    assert merged == [
-        _row("b1", "2026-11-01T00:00:00Z"),
-        _row("o1", "2026-11-01T12:00:00Z"),
-        _row("b2", "2026-11-02T00:00:00Z"),
-    ]
+    with pytest.raises(ConflictResolutionError, match="not append-only: theirs"):
+        interleave_ledger_rows(CHRONO_BASE, ours, CHRONO_NORMALISED)
 
 
 @pytest.mark.parametrize(
@@ -222,16 +218,15 @@ def _chronology_conflicting_repo(tmp_path: Path, theirs_rows: list[str]) -> Path
     return repo
 
 
-def test_a_normalisation_conflict_is_resolved_to_chronological_order_and_staged(tmp_path):
+def test_a_normalisation_conflict_is_refused_names_the_side_and_stays_unmerged(tmp_path):
     repo = _chronology_conflicting_repo(tmp_path, [*CHRONO_BASE, _row("t1", "2026-11-03T00:00:00Z")])
+    before = (repo / "holon-knowledge" / "ledger" / "executions.jsonl").read_bytes()
 
-    assert resolve_ledger_only_conflicts(str(repo)) is True
+    with pytest.raises(ConflictResolutionError, match=r"executions\.jsonl refused: .*not append-only: ours"):
+        resolve_ledger_only_conflicts(str(repo))
 
-    content = (repo / "holon-knowledge" / "ledger" / "executions.jsonl").read_text(encoding="utf-8")
-    assert content.splitlines() == [*CHRONO_NORMALISED, _row("t1", "2026-11-03T00:00:00Z")]
-    for base_row in CHRONO_BASE:
-        assert base_row in content
-    assert _git(repo, "diff", "--name-only", "--diff-filter=U") == ""
+    assert (repo / "holon-knowledge" / "ledger" / "executions.jsonl").read_bytes() == before
+    assert "executions.jsonl" in _git(repo, "diff", "--name-only", "--diff-filter=U")
 
 
 def test_a_rewritten_theirs_row_leaves_the_normalisation_conflict_unresolved(tmp_path):
@@ -283,7 +278,7 @@ INSERTED_ROW_CASES = {
     "theirs-after": (
         ("b1", "b2", "b3", "b4", "o1"),
         ("b1", "b2", "b3", "b4", "mid", "t1"),
-        ["b1", "b2", "mid", "b3", "b4", "o1", "t1"],
+        ["b1", "b2", "b3", "b4", "mid", "o1", "t1"],
     ),
     "ours-above": (
         ("older", "b1", "b2", "b3", "b4", "o1"),
@@ -313,6 +308,7 @@ def test_rows_inserted_around_kept_base_rows_are_united(ours_names, theirs_names
 
     assert _ids(merged) == expected_ids
     assert _is_ordered_subsequence(ours, merged)
+    assert _is_ordered_subsequence(theirs, merged)
     assert _only_additions(ours, merged)
     assert [line for line in merged if line in FOUR_BASE] == FOUR_BASE
     assert set(merged) == set(ours) | set(theirs)
@@ -450,18 +446,20 @@ PENDING_EXECUTIONS = "holon-knowledge/ledger/pending/executions/I-1.jsonl"
 OURS_ROW = (_row("o1", "2026-11-03T00:00:00Z") + "\n").encode()
 
 
-@pytest.mark.parametrize(
-    "theirs_tail",
-    [
-        (_row("t1", "2026-11-04T00:00:00Z") + "\r\n").encode(),
-        json.dumps(
-            {"id": "t1", "created_at": "2026-11-04T00:00:00Z", "note": "a" + chr(0x2028) + "b"}, ensure_ascii=False
-        ).encode()
-        + b"\n",
-    ],
-    ids=["crlf-row", "raw-u2028"],
-)
-def test_a_crlf_row_or_a_raw_u2028_keeps_its_bytes_and_the_row_count(tmp_path, theirs_tail):
+def test_an_added_row_ending_in_a_carriage_return_is_refused_and_left_unchanged(tmp_path):
+    theirs_tail = (_row("t1", "2026-11-04T00:00:00Z") + "\r\n").encode()
+    repo = _byte_conflict_repo(tmp_path, CANONICAL_EXECUTIONS, OURS_ROW, theirs_tail)
+    before = (repo / CANONICAL_EXECUTIONS).read_bytes()
+
+    with pytest.raises(ConflictResolutionError, match=r"refused: line 3 of theirs ends in a carriage return"):
+        resolve_ledger_only_conflicts(str(repo))
+
+    assert (repo / CANONICAL_EXECUTIONS).read_bytes() == before
+
+
+def test_a_raw_u2028_keeps_its_bytes_and_the_row_count(tmp_path):
+    separated = {"id": "t1", "created_at": "2026-11-04T00:00:00Z", "note": "a" + chr(0x2028) + "b"}
+    theirs_tail = json.dumps(separated, ensure_ascii=False).encode() + b"\n"
     repo = _byte_conflict_repo(tmp_path, CANONICAL_EXECUTIONS, OURS_ROW, theirs_tail)
 
     assert resolve_ledger_only_conflicts(str(repo)) is True

@@ -127,3 +127,12 @@ def build_ledger_stage_repos(tmp_path: Path, path: str, base: bytes, ours: bytes
     work = build_promoted_fragment_repos(tmp_path, {path: base}, {path: ours}, {path: theirs})
     _git(work, "config", "core.autocrlf", "false")
     return work
+
+
+def ledger_tip_state(work: Path, path: str) -> dict[str, object]:
+    refs = ("HEAD", FLOW_BRANCH, "origin/main")
+    return {
+        "checked_out": _git(work, "rev-parse", "--abbrev-ref", "HEAD"),
+        "commits": {ref: _git(work, "rev-parse", ref) for ref in refs},
+        "ledger_bytes": {ref: blob_bytes(work, f"{ref}:{path}") for ref in refs},
+    }

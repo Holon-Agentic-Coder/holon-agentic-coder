@@ -6,6 +6,8 @@ from pathlib import Path, PurePosixPath
 
 from sandbox_executor.entrypoint.conflict_resolver_verify import run_cmd
 from sandbox_executor.entrypoint.uv_lock import FROZEN_ENV_NAME, LOCK_FILE, frozen_env
+from sandbox_executor.ledger.index_merge import LedgerGit, is_ledger_path, merged_ledger_bytes
+from sandbox_executor.ledger.reconcile import ConflictResolutionError
 
 MechanicalResolver = Callable[[str, str, str], bool]
 ConflictSides = tuple[list[str], list[str], list[str] | None]
@@ -13,7 +15,6 @@ ConflictSides = tuple[list[str], list[str], list[str] | None]
 GIT_MARKERS = ("<<<<<<<", "=======", ">>>>>>>")
 DIFF3_MARKER = "|||||||"
 SECTION_TRANSITIONS = {"<<<<<<<": "ours", "=======": "theirs", ">>>>>>>": "both"}
-LEDGER_DIR_PARTS = ("holon-knowledge", "ledger")
 MARKDOWN_DIRS = ("plans", "executions")
 
 
@@ -72,26 +73,6 @@ def _write_settled(repo_dir: str, rel_path: str, lines: list[str]) -> bool:
     except OSError:
         return False
     return True
-
-
-def _resolve_ledger(repo_dir: str, rel_path: str, merge_base: str) -> bool:
-    sides = _conflict_sides(repo_dir, rel_path, merge_base)
-    if sides is None:
-        return False
-    ours, theirs, base = sides
-    if base is None or not _is_pure_append(ours, base) or not _is_pure_append(theirs, base):
-        return False
-    return _write_settled(repo_dir, rel_path, _append_only_union(base, ours, theirs))
-
-
-def _append_only_union(base: list[str], ours: list[str], theirs: list[str]) -> list[str]:
-    merged = list(base)
-    seen = set(base)
-    for line in ours[len(base) :] + theirs[len(base) :]:
-        if line not in seen:
-            merged.append(line)
-            seen.add(line)
-    return merged
 
 
 def _markdown_settled_lines(ours: list[str], theirs: list[str], base: list[str] | None) -> list[str] | None:
@@ -158,29 +139,42 @@ def _resolve_lockfile(repo_dir: str, _conflicted_lockfile: str, _merge_base: str
     return settled
 
 
-def _is_ledger_path(posix_path: str) -> bool:
-    parts = posix_path.split("/")
-    if parts[:2] != list(LEDGER_DIR_PARTS) or len(parts) < 3 or not posix_path.endswith(".jsonl"):
-        return False
-    return len(parts) == 3 or parts[2] == "pending"
-
-
 def _mechanical_resolver(posix_path: str) -> MechanicalResolver | None:
     if posix_path == LOCK_FILE:
         return _resolve_lockfile
-    if _is_ledger_path(posix_path):
-        return _resolve_ledger
     if posix_path.split("/")[0] in MARKDOWN_DIRS and posix_path.endswith(".md"):
         return _resolve_markdown
     return None
 
 
+def _merged_ledgers(repo_dir: str, paths: Sequence[str]) -> dict[str, bytes]:
+    # why: -c safe.directory trusts the mounted worktree without writing any git config
+    git = LedgerGit(options=("-c", f"safe.directory={repo_dir}"))
+    posix_paths = {path: PurePosixPath(path).as_posix() for path in paths}
+    return {
+        path: merged_ledger_bytes(repo_dir, posix_path, git)
+        for path, posix_path in posix_paths.items()
+        if is_ledger_path(posix_path)
+    }
+
+
+def _write_merged_ledger(repo_dir: str, path: str, merged: bytes) -> None:
+    try:
+        (Path(repo_dir) / path).write_bytes(merged)
+    except OSError as exc:
+        raise ConflictResolutionError(f"{path} refused: the merged ledger could not be written ({exc})") from exc
+
+
 def resolve_mechanical_paths(repo_dir: str, paths: Sequence[str], merge_base: str) -> tuple[list[str], list[str]]:
+    # why: every ledger is merged before any file of the request is written, and a refused one rises past the agent
+    merged_ledgers = _merged_ledgers(repo_dir, paths)
+    for path, merged in merged_ledgers.items():
+        _write_merged_ledger(repo_dir, path, merged)
     settled: list[str] = []
     remaining: list[str] = []
     for path in paths:
         resolver = _mechanical_resolver(PurePosixPath(path).as_posix())
-        if resolver is not None and resolver(repo_dir, path, merge_base):
+        if path in merged_ledgers or (resolver is not None and resolver(repo_dir, path, merge_base)):
             settled.append(path)
         else:
             remaining.append(path)

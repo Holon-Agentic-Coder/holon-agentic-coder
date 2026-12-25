@@ -266,8 +266,10 @@ def test_a_ledger_conflict_with_the_plan_tip_is_reconciled(host: Path) -> None:
 
     assert resume(host) == git(host, "rev-parse", FAILED)
     git(host, "merge-base", "--is-ancestor", plan_tip, NEW_EXEC)
-    merged = git(host, "show", f"{NEW_EXEC}:{LEDGER}")
-    assert merged.startswith(plan_ledger) and f'"partial_head": "{head}"' in merged
+    merged_rows = git(host, "show", f"{NEW_EXEC}:{LEDGER}").splitlines()
+    plan_rows = plan_ledger.splitlines()
+    assert [row for row in merged_rows if row in plan_rows] == plan_rows
+    assert sum(f'"partial_head": "{head}"' in row for row in merged_rows) == 1
 
 
 def test_a_failed_plan_tip_merge_falls_back_to_the_plan_tip(host: Path, capsys) -> None:

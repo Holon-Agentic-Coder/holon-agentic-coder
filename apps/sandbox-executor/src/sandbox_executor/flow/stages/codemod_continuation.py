@@ -11,7 +11,8 @@ from sandbox_executor.flow.stages.codemod_ops_ast import _Codemod
 from sandbox_executor.flow.stages.execute_amend import in_place_execution
 from sandbox_executor.flow.stages.targeted_codemod import _codemod_test_note
 from sandbox_executor.git import GitCommandError, run_git
-from sandbox_executor.ledger.reconcile import reconcile_ledger_file
+from sandbox_executor.ledger.index_merge import is_ledger_path, resolve_ledger_conflicts, unmerged_paths
+from sandbox_executor.ledger.reconcile import ConflictResolutionError
 from sandbox_executor.plan_ev_sync import restore_files
 from sandbox_executor.ref_names import execution_id_of
 
@@ -21,8 +22,6 @@ _CODEMOD_IDENTITY = {
     "GIT_COMMITTER_NAME": "Holon Flow Codemod Path",
     "GIT_COMMITTER_EMAIL": "flow-codemod-path@holon-agentic-coder.com",
 }
-_LEDGER_DIR = "holon-knowledge/ledger/"
-_LEDGER_SUFFIX = ".jsonl"
 
 
 @dataclass(frozen=True)
@@ -63,15 +62,14 @@ def _check_out_continued_branch(repo_dir: str, branch: str, original_branch: str
 
 
 def _reconcile_ledger_conflicts(repo_dir: str, env: dict[str, str]) -> str | None:
-    unmerged = run_git(["diff", "--name-only", "--diff-filter=U"], cwd=repo_dir).stdout.split()
-    others = [path for path in unmerged if not (path.startswith(_LEDGER_DIR) and path.endswith(_LEDGER_SUFFIX))]
+    unmerged = unmerged_paths(repo_dir)
+    others = [path for path in unmerged if not is_ledger_path(path)]
     if not unmerged or others:
         return f"conflicting path(s): {', '.join(others or unmerged) or 'unknown'}"
-    for path in unmerged:
-        # why: the same prefix side as the agent executor's ledger reconciliation keeps both paths in step
-        if not reconcile_ledger_file(os.path.join(repo_dir, path), prefix_side="theirs"):
-            return f"the ledger file {path} could not be reconciled"
-        run_git(["add", "--", path], cwd=repo_dir)
+    try:
+        resolve_ledger_conflicts(repo_dir, unmerged)
+    except ConflictResolutionError as exc:
+        return str(exc)
     run_git(["commit", "-q", "--no-edit"], cwd=repo_dir, env=env)
     return None
 

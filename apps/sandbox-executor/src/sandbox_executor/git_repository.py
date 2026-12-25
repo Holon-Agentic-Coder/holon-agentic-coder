@@ -10,7 +10,7 @@ from sandbox_executor.git_object_retry import (
     RetriedOutcome,
     annotated_called_process_error,
     annotated_result,
-    landed_result,
+    as_text,
     lasting_failure_note,
     run_with_object_retry,
     runner_accepts_timeout,
@@ -51,7 +51,7 @@ GitRunOutcome = subprocess.CompletedProcess[str] | GitCommandError | subprocess.
 def _settled(cmd: list[str], retried: RetriedOutcome[Any]) -> subprocess.CompletedProcess[str]:
     outcome = retried.outcome
     if isinstance(outcome, GitCommandError | subprocess.CalledProcessError) and retried.landed:
-        return landed_result(cmd, getattr(outcome, "output", ""), outcome.stderr)
+        return subprocess.CompletedProcess(cmd, 0, as_text(getattr(outcome, "output", "")), as_text(outcome.stderr))
     if isinstance(outcome, GitCommandError):
         raise outcome if retried.unreadable_object_id is None else UnreadableObjectGitError(outcome, retried)
     if isinstance(outcome, subprocess.CalledProcessError):

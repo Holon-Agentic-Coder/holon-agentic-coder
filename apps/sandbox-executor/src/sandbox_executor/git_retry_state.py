@@ -86,7 +86,16 @@ _CLONE_FLAGS = frozenset(
 )
 
 _UNREADABLE_PROOF = "the proof could not be read"
-_WORK_TREE_LISTING = ["ls-files", "--modified", "--deleted", "--others", "--exclude-standard"]
+_HEAD_READ = ("rev-parse", "--verify", "-q", "HEAD")
+_INDEX_LISTING = ("ls-files", "--stage")
+_REF_LISTING = ("for-each-ref", "--format=%(objectname) %(refname)")
+_WORK_TREE_LISTING = ("ls-files", "--modified", "--deleted", "--others", "--exclude-standard")
+_PROOF_READS = {
+    "commit": (_HEAD_READ,),
+    "add": (_INDEX_LISTING,),
+    "fetch": (_HEAD_READ, _REF_LISTING),
+    "checkout": (_HEAD_READ, _INDEX_LISTING, _WORK_TREE_LISTING),
+}
 _CHANGED_REASONS = {
     "commit": "git commit moved HEAD without matching the index",
     "add": "git add changed the index",
@@ -158,7 +167,7 @@ def _listing(probe: GitProbe, global_options: list[str], arguments: list[str]) -
 
 
 def read_head(probe: GitProbe, global_options: list[str]) -> str | None:
-    result = _read(probe, global_options, ["rev-parse", "--verify", "-q", "HEAD"])
+    result = _read(probe, global_options, list(_HEAD_READ))
     if result is None:
         return None
     if result.returncode == 0:
@@ -166,34 +175,13 @@ def read_head(probe: GitProbe, global_options: list[str]) -> str | None:
     return "" if result.returncode == 1 and not result.stdout.strip() else None
 
 
-def _proof_of(*values: str | None) -> RetryProof | None:
-    if any(value is None for value in values):
-        return None
-    return RetryProof(tuple(value or "" for value in values))
+def _proof_value(probe: GitProbe, global_options: list[str], read_arguments: tuple[str, ...]) -> str | None:
+    if read_arguments == _HEAD_READ:
+        return read_head(probe, global_options)
+    return _listing(probe, global_options, list(read_arguments))
 
 
-def _commit_proof(split: SplitCommand, probe: GitProbe) -> RetryProof | None:
-    return _proof_of(read_head(probe, split.global_options))
-
-
-def _add_proof(split: SplitCommand, probe: GitProbe) -> RetryProof | None:
-    return _proof_of(_listing(probe, split.global_options, ["ls-files", "--stage"]))
-
-
-def _fetch_proof(split: SplitCommand, probe: GitProbe) -> RetryProof | None:
-    refs = _listing(probe, split.global_options, ["for-each-ref", "--format=%(objectname) %(refname)"])
-    return _proof_of(read_head(probe, split.global_options), refs)
-
-
-def _checkout_proof(split: SplitCommand, probe: GitProbe) -> RetryProof | None:
-    return _proof_of(
-        read_head(probe, split.global_options),
-        _listing(probe, split.global_options, ["ls-files", "--stage"]),
-        _listing(probe, split.global_options, _WORK_TREE_LISTING),
-    )
-
-
-def _clone_proof(split: SplitCommand, probe: GitProbe) -> RetryProof | None:
+def _clone_proof(split: SplitCommand, probe: GitProbe) -> RetryProof:
     destination = clone_destination(split.arguments, probe.cwd, split.global_options)
     if destination is None:
         return RetryProof((), CLONE_DESTINATION_UNKNOWN)
@@ -202,13 +190,16 @@ def _clone_proof(split: SplitCommand, probe: GitProbe) -> RetryProof | None:
     return RetryProof(("absent",))
 
 
-_PROOF_READERS: dict[str, Callable[[SplitCommand, GitProbe], RetryProof | None]] = {
-    "commit": _commit_proof,
-    "add": _add_proof,
-    "fetch": _fetch_proof,
-    "checkout": _checkout_proof,
-    "clone": _clone_proof,
-}
+def _recorded_proof(split: SplitCommand, probe: GitProbe) -> RetryProof | None:
+    if split.subcommand == "clone":
+        return _clone_proof(split, probe)
+    reads = _PROOF_READS.get(split.subcommand)
+    if reads is None:
+        return None
+    values = [_proof_value(probe, split.global_options, read_arguments) for read_arguments in reads]
+    if any(value is None for value in values):
+        return None
+    return RetryProof(tuple(value or "" for value in values))
 
 
 def _clone_positionals(arguments: list[str]) -> list[str] | None:
@@ -245,10 +236,9 @@ def record_before(command: Sequence[str], probe: GitProbe | None) -> RetryProof 
         return None
     if split.subcommand in READ_ONLY_SUBCOMMANDS:
         return RetryProof(())
-    reader = _PROOF_READERS.get(split.subcommand)
-    if reader is None or probe is None:
+    if probe is None:
         return None
-    return reader(split, probe)
+    return _recorded_proof(split, probe)
 
 
 def retry_refusal(command: Sequence[str], before: RetryProof | None, probe: GitProbe | None) -> str | None:

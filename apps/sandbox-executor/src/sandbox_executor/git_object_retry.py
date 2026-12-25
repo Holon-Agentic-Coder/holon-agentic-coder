@@ -165,10 +165,6 @@ def run_with_object_retry[OutcomeT](
     return RetriedOutcome(outcome, None, attempts)
 
 
-def landed_result(args: Any, stdout: object, stderr: object) -> subprocess.CompletedProcess[str]:
-    return subprocess.CompletedProcess(args, 0, as_text(stdout), as_text(stderr))
-
-
 def runner_accepts_timeout(runner: Callable[..., object]) -> bool:
     # why: decided before any call so no runner runs twice; a **kwargs forwarder may wrap a runner without timeout
     try:
@@ -181,7 +177,7 @@ def runner_accepts_timeout(runner: Callable[..., object]) -> bool:
 def annotated_result(retried: RetriedOutcome[subprocess.CompletedProcess[str]]) -> subprocess.CompletedProcess[str]:
     result = retried.outcome
     if retried.landed:
-        return landed_result(result.args, result.stdout, result.stderr)
+        return subprocess.CompletedProcess(result.args, 0, result.stdout, result.stderr)
     if retried.unreadable_object_id is None:
         return result
     return subprocess.CompletedProcess(

@@ -247,6 +247,7 @@ def _build_flow_context(
             allow_overlap=bool(getattr(args, "allow_overlap", False)),
             targeted_execute_tests=bool(getattr(args, "targeted_execute_tests", False)),
             targeted_review_tests=bool(getattr(args, "targeted_review_tests", False)),
+            background_test_measurement=bool(getattr(args, "background_test_measurement", False)),
             superseded_pull_requests=sorted(set(getattr(args, "supersedes", None) or [])),
             closing_issue=_closing_issue(args, target_worktree),
             **kw,

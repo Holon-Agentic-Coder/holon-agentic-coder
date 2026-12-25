@@ -2,6 +2,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -15,7 +16,11 @@ from sandbox_executor import flow as flow_module
 from sandbox_executor.budgets import resolve_entropy_budget
 from sandbox_executor.decomposition_rule import DecompositionDecision, should_decompose
 from sandbox_executor.entrypoint.executor import OVER_BUDGET_EXIT_CODE
+from sandbox_executor.entrypoint.test_failure_classify import NOT_RUN, RerunResult
+from sandbox_executor.entrypoint.test_failure_record import recorded_failures
+from sandbox_executor.entrypoint.test_measurement import TestMeasurement
 from sandbox_executor.flow import FlowContext, FlowStage, StageResult, StageStatus
+from sandbox_executor.flow.review.background_test_measurement import BackgroundSuite
 from sandbox_executor.intent_assumption_rules import default_assumptions_fields
 from sandbox_executor.ledger import read_merged_rows, read_merged_rows_at_ref
 from sandbox_executor.naming import model_code, ticker_for
@@ -617,3 +622,121 @@ def _dead_pid() -> int:
     proc = subprocess.Popen([sys.executable, "-c", "pass"])
     proc.wait()
     return proc.pid
+
+
+class StubIdReruns:
+    def __init__(self) -> None:
+        self.passes: list[bool] = []
+        self.calls: list[tuple[str, ...]] = []
+        self.base_calls: list[tuple[str, ...]] = []
+
+    def rerun(self, failing_ids: tuple[str, ...], _env: Any, cwd: str) -> RerunResult:
+        self.calls.append(tuple(failing_ids))
+        passed = self.passes.pop(0) if self.passes else False
+        output = "1 passed" if passed else "\n".join(f"FAILED {test_id}" for test_id in failing_ids)
+        return RerunResult(passed, () if passed else tuple(failing_ids), True, output, 0 if passed else 1, 0.5)
+
+    def base_snapshot(self, workspace: str, target_ref: str) -> Callable[[tuple[str, ...]], RerunResult]:
+        def base_rerun(failing_ids: tuple[str, ...]) -> RerunResult:
+            self.base_calls.append(tuple(failing_ids))
+            return NOT_RUN
+
+        return base_rerun
+
+
+def linked_temp_dir(tmp_path: Path) -> Path:
+    real = tmp_path / "real-temp"
+    real.mkdir()
+    linked = tmp_path / "linked-temp"
+    linked.symlink_to(real, target_is_directory=True)
+    return linked
+
+
+SUITE_PASSED = TestMeasurement(1.0, 10, 0, 0, 0, None, "10 passed", seconds=300.0)
+_STUB_SUITE_FIRST_PID = 4242
+_STUB_SUITE_TIMEOUT_SECONDS = 30.0
+
+
+class StubSuiteProcess:
+    def __init__(self, pid: int) -> None:
+        self.pid = pid
+        self.returncode: int | None = None
+        self.ended = threading.Event()
+
+    def poll(self) -> int | None:
+        return self.returncode
+
+    def end(self, returncode: int) -> None:
+        if self.returncode is None:
+            self.returncode = returncode
+        self.ended.set()
+
+
+class StubSuiteSpawns:
+    def __init__(self, outcome: TestMeasurement = SUITE_PASSED, *, finished: bool = True) -> None:
+        self.outcome = outcome
+        self.finished = finished
+        self.exit_code = 0
+        self.checkouts: list[str] = []
+        self.events: list[str] = []
+        self.processes: list[StubSuiteProcess] = []
+        self.start_times: dict[int, str] = {}
+        self.wait_seconds = 60.0
+        self.clock: Callable[[], float] = time.monotonic
+        self.measure: Callable[..., TestMeasurement] = self.run_suite
+
+    def suite(self) -> BackgroundSuite:
+        self.events.append("suite")
+        return BackgroundSuite(
+            self.measure,
+            runner_type=lambda session: session,
+            measurement_type=TestMeasurement,
+            wait_seconds=self.wait_seconds,
+            session=self.session,
+            recorded_failures=recorded_failures,
+            kill_group=self.kill_group,
+            clock=self.clock,
+            read_start_time=self.start_times.get,
+        )
+
+    def run_suite(self, checkout: str, *, runner: Any, cancelled: threading.Event) -> TestMeasurement:
+        try:
+            result = runner(["uv", "run", "task", "test"], checkout, _STUB_SUITE_TIMEOUT_SECONDS, None)
+        except OSError as exc:
+            return TestMeasurement(None, None, None, None, 1, str(exc), "")
+        if result.returncode != 0:
+            return TestMeasurement(None, None, None, None, result.returncode, "the suite was killed", "")
+        return self.outcome
+
+    def session(
+        self, argv: list[str], cwd: str, timeout: float, env: Any = None, *, on_spawn: Any = None
+    ) -> subprocess.CompletedProcess[str]:
+        process = StubSuiteProcess(_STUB_SUITE_FIRST_PID + len(self.processes))
+        self.start_times[process.pid] = f"start-{process.pid}"
+        self.processes.append(process)
+        self.checkouts.append(cwd)
+        self.events.append(f"spawn {process.pid}")
+        if on_spawn is not None:
+            on_spawn(process)
+        if self.finished:
+            process.end(self.exit_code)
+        if not process.ended.wait(timeout):
+            raise subprocess.TimeoutExpired(argv, timeout)
+        return subprocess.CompletedProcess(argv, process.returncode or 0, "10 passed", "")
+
+    def kill_group(self, pid: int, _signal: int) -> None:
+        self.events.append(f"kill {pid}")
+        for process in self.processes:
+            if process.pid == pid:
+                process.end(-9)
+
+    def finish(self) -> None:
+        self.finished = True
+        for process in self.processes:
+            process.end(self.exit_code)
+
+    def spawned(self) -> list[str]:
+        return [event for event in self.events if event.startswith("spawn ")]
+
+    def live(self) -> list[StubSuiteProcess]:
+        return [process for process in self.processes if process.returncode is None]

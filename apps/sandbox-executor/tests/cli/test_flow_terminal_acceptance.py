@@ -7,12 +7,16 @@ from typing import Any
 
 import pytest
 from sandbox_executor.cli.commands import _flow_terminal as terminal_mod
+from sandbox_executor.cli.commands import _flow_terminal_acceptance as acceptance_mod
 from sandbox_executor.cli.commands._flow_terminal import apply_terminal_gate
 from sandbox_executor.cli.commands._flow_terminal_acceptance import verify_and_sync_acceptance
 from sandbox_executor.cli.commands._flow_terminal_gate import TerminalVerdict
+from sandbox_executor.cli.commands._flow_terminal_record import recorded_verdicts
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.github.adapter import GitHubAdapter
 from sandbox_executor.flow.github.pr_body_limit import FILES_IN_SCOPE_HEADING, GITHUB_PR_BODY_LIMIT
+
+pytestmark = pytest.mark.usefixtures("asked_criteria_recorded_met")
 
 EXECUTION_BRANCH = "I-1797779931-hac-terminal-acceptance-tick/P-1/E-1/_"
 CALIBRATION_PATH = "plans/I-1797779931-hac-terminal-acceptance-tick/P-1/P-1_calibration.md"
@@ -41,9 +45,6 @@ class RecordingGh:
         self.diff_paths = list(diff_paths) if diff_paths is not None else [CALIBRATION_PATH, "src/feature.py"]
         self.names_only_answers: list[SimpleNamespace] = []
         self.files_listing: SimpleNamespace | None = None
-        self.full_diff_answer: SimpleNamespace | None = None
-        self.diff_text = ""
-        self.diff_fail = False
         self.issue_body = issue_body
         self.issue_comments = list(issue_comments or [])
         self.issue_view_fail = False
@@ -79,11 +80,7 @@ class RecordingGh:
             if self.names_only_answers:
                 return self.names_only_answers.pop(0)
             return SimpleNamespace(returncode=0, stdout="\n".join(self.diff_paths) + "\n", stderr="")
-        if self.full_diff_answer is not None:
-            return self.full_diff_answer
-        if self.diff_fail:
-            return SimpleNamespace(returncode=1, stdout="", stderr="diff error")
-        return SimpleNamespace(returncode=0, stdout=self.diff_text, stderr="")
+        raise AssertionError(f"the gate reads no patch: {args}")
 
     def _handle_pr_comment(self, args: list[str]) -> SimpleNamespace:
         self.pr_comments.append(args[args.index("--body") + 1])
@@ -184,7 +181,6 @@ def test_all_met_boxes_tick_issue_post_resolution_comment_and_mark_ready(
     )
     diff_paths = [CALIBRATION_PATH, "src/feature.py", "tests/test_feature.py"]
     gh = RecordingGh(head_sha="abc1234", diff_paths=diff_paths, issue_body=issue_body)
-    gh.diff_text = "+def feature_handler():\n+    return True\n"
     notices = _wire_gate(monkeypatch, gh)
     result: dict[str, Any] = {}
 
@@ -366,34 +362,6 @@ def test_urls_and_slash_prose_are_not_misclassified_as_missing_paths(
     assert gh.issue_body.count("- [x]") == 2
 
 
-def test_symbol_box_verification_present_missing_and_diff_unavailable(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    verdict = TerminalVerdict(
-        ready=True, pr_number="42", head_sha="7777aaaa", ci={"failed": 0, "pending": 0, "total": 1}
-    )
-    ctx = _make_context(tmp_path, work_item=None, closing_issue="org/repo#1502")
-    body = "- [ ] Wire `present_fn` handler\n- [ ] Wire `missing_fn` handler\n"
-
-    gh = RecordingGh(issue_body=body)
-    gh.diff_text = "+def present_fn():\n+    pass\n"
-    res = verify_and_sync_acceptance(GitHubAdapter(repo_dir="/repo", run=gh), ctx, verdict)
-    assert res["issue_number"] == 1502 and res["all_met"] is False
-    assert [b["met"] for b in res["boxes"]] == [True, False]
-    assert res["boxes"][1]["reason"] == "missing symbol in diff: missing_fn"
-
-    gh_fail = RecordingGh(issue_body="- [ ] Wire `present_fn` handler\n")
-    gh_fail.diff_fail = True
-    _wire_gate(monkeypatch, gh_fail)
-    result: dict[str, Any] = {}
-    assert apply_terminal_gate(ctx, 0, result) == 1
-    state = json.loads(Path(result["state_file"]).read_text(encoding="utf-8"))
-    assert state["acceptance_verification"]["boxes"][0]["reason"] == "pr_diff_unavailable"
-    assert gh_fail.pr_comments == []
-    assert state["acceptance_verification"]["unmet_boxes"] == []
-    assert gh_fail.pr_body == "Summary\n\nRefs #1502 <!-- holon-closes:1502 -->\n"
-
-
 def test_issue_view_failure_fails_closed_without_mutations(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     gh = RecordingGh(head_sha="8888bbbb")
     gh.issue_view_fail = True
@@ -495,7 +463,7 @@ def test_trailing_slash_directory_tokens_match_or_fail_cleanly(tmp_path: Path) -
     assert res_fail["boxes"][0]["reason"] == "named file not in the diff: cli/commands/"
 
 
-def test_reused_and_imported_paths_check_pr_diff_without_relaxing_exact_paths(tmp_path: Path) -> None:
+def test_a_reused_or_imported_path_keeps_a_met_verdict_only_when_the_diff_changes_it(tmp_path: Path) -> None:
     verdict = TerminalVerdict(
         ready=True, pr_number="42", head_sha="9999bbbb", ci={"failed": 0, "pending": 0, "total": 1}
     )
@@ -505,226 +473,22 @@ def test_reused_and_imported_paths_check_pr_diff_without_relaxing_exact_paths(tm
         "- [ ] Flow imports `entrypoint/review_markdown_gate.py`\n"
     )
 
-    gh_pass = RecordingGh(diff_paths=["src/feature.py"], issue_body=reuse_body)
-    gh_pass.diff_text = "+from entrypoint.review_markdown_gate import validate_markdown\n"
-    res_pass = verify_and_sync_acceptance(GitHubAdapter(repo_dir="/repo", run=gh_pass), ctx, verdict)
-    assert res_pass["all_met"] is True
-    assert [b["met"] for b in res_pass["boxes"]] == [True, True]
-    assert ["gh", "pr", "diff", "42"] in gh_pass.calls
-
     gh_missing = RecordingGh(diff_paths=["src/feature.py"], issue_body=reuse_body)
-    gh_missing.diff_text = "+def unrelated_helper():\n+    return True\n"
     res_missing = verify_and_sync_acceptance(GitHubAdapter(repo_dir="/repo", run=gh_missing), ctx, verdict)
     assert res_missing["all_met"] is False
     assert [b["reason"] for b in res_missing["boxes"]] == [
         "named file not in the diff: entrypoint/review_markdown_gate.py",
         "named file not in the diff: entrypoint/review_markdown_gate.py",
     ]
+    assert ["gh", "pr", "diff", "42"] not in gh_missing.calls
 
-    gh_unavailable = RecordingGh(diff_paths=["src/feature.py"], issue_body=reuse_body)
-    gh_unavailable.diff_fail = True
-    res_unavailable = verify_and_sync_acceptance(GitHubAdapter(repo_dir="/repo", run=gh_unavailable), ctx, verdict)
-    assert res_unavailable["all_met"] is False
-    assert [b["reason"] for b in res_unavailable["boxes"]] == ["pr_diff_unavailable", "pr_diff_unavailable"]
-    assert res_unavailable["unmet_boxes"] == []
-    assert gh_unavailable.pr_body == "Summary\n\nCloses #1502\n"
-
-    gh_strict = RecordingGh(
-        diff_paths=["src/feature.py"],
-        issue_body="- [ ] Update `entrypoint/review_markdown_gate.py`\n",
-    )
-    gh_strict.diff_text = "+from entrypoint.review_markdown_gate import validate_markdown\n"
-    res_strict = verify_and_sync_acceptance(GitHubAdapter(repo_dir="/repo", run=gh_strict), ctx, verdict)
-    assert res_strict["all_met"] is False
-    assert res_strict["boxes"][0]["reason"] == "named file not in the diff: entrypoint/review_markdown_gate.py"
+    gh_changed = RecordingGh(diff_paths=["entrypoint/review_markdown_gate.py"], issue_body=reuse_body)
+    res_changed = verify_and_sync_acceptance(GitHubAdapter(repo_dir="/repo", run=gh_changed), ctx, verdict)
+    assert [b["met"] for b in res_changed["boxes"]] == [True, True]
 
 
 CLOSING_PR_BODY = "Summary\n\nCloses #1502\n"
 HELD_PR_BODY = "Summary\n\nRefs #1502 <!-- holon-closes:1502 -->\n"
-PATCHED_CALIBRATION = {"filename": CALIBRATION_PATH, "patch": "@@ -0,0 +1 @@\n+report"}
-FEATURE_WITHOUT_PATCH = {"filename": "src/feature.py", "status": "modified", "changes": 4000}
-DIFF_NOT_FOUND = SimpleNamespace(returncode=1, stdout="", stderr="HTTP 404: Not Found")
-LISTING_REFUSED = SimpleNamespace(returncode=1, stdout="", stderr="HTTP 403: Forbidden")
-LISTING_WITH_A_MISSING_PATCH = SimpleNamespace(
-    returncode=0, stdout=json.dumps([[PATCHED_CALIBRATION], [FEATURE_WITHOUT_PATCH]]), stderr=""
-)
-LISTING_AT_THE_LIMIT = SimpleNamespace(returncode=0, stdout=json.dumps([[PATCHED_CALIBRATION] * 3000]), stderr="")
-UNPROVEN_SYMBOL = "Wire `absent_fn` handler"
-UNPROVEN_REUSED_PATH = "Gate reuses `entrypoint/absent_gate.py`"
-
-
-def _gate_too_large_pull_request(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, second_page_patch: str
-) -> tuple[int, RecordingGh, dict[str, Any]]:
-    gh = RecordingGh(
-        pr_body=CLOSING_PR_BODY,
-        issue_body="- [ ] Wire `paged_fn` handler\n- [ ] Gate reuses `entrypoint/paged_gate.py`\n",
-    )
-    gh.names_only_answers = [DIFF_TOO_LARGE, DIFF_TOO_LARGE]
-    gh.full_diff_answer = DIFF_TOO_LARGE
-    pages = [[PATCHED_CALIBRATION], [{"filename": "src/on_second_page.py", "patch": second_page_patch}]]
-    gh.files_listing = SimpleNamespace(returncode=0, stdout=json.dumps(pages), stderr="")
-    _wire_gate(monkeypatch, gh)
-    result: dict[str, Any] = {}
-    exit_code = apply_terminal_gate(_make_context(tmp_path), 0, result)
-    return exit_code, gh, json.loads(Path(result["state_file"]).read_text(encoding="utf-8"))
-
-
-def test_symbol_and_reused_path_on_a_later_page_of_a_too_large_pull_request_are_ticked(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    exit_code, gh, state = _gate_too_large_pull_request(
-        tmp_path, monkeypatch, "@@ -0,0 +1,2 @@\n+from entrypoint.paged_gate import gate\n+def paged_fn():"
-    )
-
-    assert exit_code == 0
-    assert gh.issue_body.count("- [x]") == 2
-    assert gh.pr_body == CLOSING_PR_BODY
-    assert state["status"] == "ready"
-    assert "error" not in state["acceptance_verification"]
-
-
-def test_symbol_and_reused_path_absent_from_a_too_large_pull_request_are_unmet(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    exit_code, gh, state = _gate_too_large_pull_request(tmp_path, monkeypatch, "@@ -0,0 +1 @@\n+unrelated = 1")
-
-    assert exit_code == 0
-    assert gh.issue_body.count("- [ ]") == 2
-    assert "Refs #1502" in gh.pr_body and "Closes" not in gh.pr_body
-    acceptance = state["acceptance_verification"]
-    assert [box["reason"] for box in acceptance["boxes"]] == [
-        "missing symbol in diff: paged_fn",
-        "named file not in the diff: entrypoint/paged_gate.py",
-    ]
-    assert len(acceptance["unmet_boxes"]) == 2
-    assert {"error", "cause", "unreadable_boxes"}.isdisjoint(acceptance)
-
-
-@pytest.mark.parametrize(
-    ("diff_and_listing_answers", "failure_text"),
-    [
-        ((DIFF_NOT_FOUND, None), "HTTP 404: Not Found"),
-        ((DIFF_TOO_LARGE, LISTING_REFUSED), "HTTP 403: Forbidden"),
-        ((DIFF_TOO_LARGE, LISTING_WITH_A_MISSING_PATCH), "first: src/feature.py"),
-        ((DIFF_TOO_LARGE, LISTING_AT_THE_LIMIT), "limit of 3000 files"),
-    ],
-    ids=["failed_diff", "refused_listing", "entry_without_patch", "listing_limit"],
-)
-def test_an_unreadable_patch_leaves_unproven_criteria_unchecked_without_a_rewrite(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-    diff_and_listing_answers: tuple[SimpleNamespace, SimpleNamespace | None],
-    failure_text: str,
-) -> None:
-    issue_body = f"- [ ] {UNPROVEN_SYMBOL}\n- [ ] {UNPROVEN_REUSED_PATH}\n"
-    gh = RecordingGh(pr_body=CLOSING_PR_BODY, issue_body=issue_body)
-    gh.full_diff_answer, gh.files_listing = diff_and_listing_answers
-    notices = _wire_gate(monkeypatch, gh)
-    result: dict[str, Any] = {}
-
-    assert apply_terminal_gate(_make_context(tmp_path), 0, result) == 1
-
-    assert notices == [] and gh.pr_comments == []
-    assert "issue edit" not in gh.subcommands()
-    assert (gh.issue_body, gh.pr_body) == (issue_body, HELD_PR_BODY)
-    state = json.loads(Path(result["state_file"]).read_text(encoding="utf-8"))
-    acceptance = state["acceptance_verification"]
-    assert acceptance["all_met"] is False
-    assert acceptance["unmet_boxes"] == []
-    assert acceptance["unreadable_boxes"] == [UNPROVEN_SYMBOL, UNPROVEN_REUSED_PATH]
-    assert acceptance["error"] == "pr_patch_unreadable"
-    assert "could not be read completely" in acceptance["cause"] and failure_text in acceptance["cause"]
-    comment_body = gh.issue_comments[0]["body"]
-    assert comment_body.count("- not checked: ") == 2
-    assert "- unmet: " not in comment_body
-    assert "Acceptance criteria partially met" in comment_body
-    assert state["status"] == "not_ready"
-    assert state["cause"] == acceptance["cause"]
-    assert state["next_action"] == f"clear the cause and rerun holon flow: {state['cause']}"
-    stderr = capsys.readouterr().err
-    assert f"Acceptance criteria not checked: {state['cause']}" in stderr
-    assert "Unmet acceptance criteria" not in stderr
-
-
-def test_a_partly_read_patch_ticks_only_the_symbol_it_proves(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    gh = RecordingGh(pr_body=CLOSING_PR_BODY, issue_body=f"- [ ] Wire `read_fn` handler\n- [ ] {UNPROVEN_SYMBOL}\n")
-    gh.full_diff_answer = DIFF_TOO_LARGE
-    pages = [[{"filename": "src/read.py", "patch": "@@ -0,0 +1 @@\n+def read_fn():"}, FEATURE_WITHOUT_PATCH]]
-    gh.files_listing = SimpleNamespace(returncode=0, stdout=json.dumps(pages), stderr="")
-    _wire_gate(monkeypatch, gh)
-
-    assert apply_terminal_gate(_make_context(tmp_path), 0, {}) == 1
-    assert gh.issue_body == f"- [x] Wire `read_fn` handler\n- [ ] {UNPROVEN_SYMBOL}\n"
-    assert gh.pr_body == HELD_PR_BODY
-
-
-@pytest.mark.parametrize(
-    ("full_diff_answer", "issue_body"),
-    [
-        (DIFF_TOO_LARGE, "- [ ] Wire `read_fn` handler\n- [ ] Gate reuses `entrypoint/read_gate.py`\n"),
-        (DIFF_NOT_FOUND, "- [ ] Wire `feature` handler\n"),
-    ],
-    ids=["proven_by_the_part_that_was_read", "proven_by_a_changed_path"],
-)
-def test_an_unreadable_patch_does_not_block_criteria_that_are_already_proven(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, full_diff_answer: SimpleNamespace, issue_body: str
-) -> None:
-    gh = RecordingGh(issue_body=issue_body)
-    gh.full_diff_answer = full_diff_answer
-    read_patch = "@@ -0,0 +1,2 @@\n+from entrypoint.read_gate import gate\n+def read_fn():"
-    pages = [[{"filename": "src/read.py", "patch": read_patch}, FEATURE_WITHOUT_PATCH]]
-    gh.files_listing = SimpleNamespace(returncode=0, stdout=json.dumps(pages), stderr="")
-    _wire_gate(monkeypatch, gh)
-    result: dict[str, Any] = {}
-
-    assert apply_terminal_gate(_make_context(tmp_path), 0, result) == 0
-    assert "- [ ]" not in gh.issue_body
-    state = json.loads(Path(result["state_file"]).read_text(encoding="utf-8"))
-    assert state["status"] == "ready"
-    assert "error" not in state["acceptance_verification"]
-
-
-def test_a_missing_path_beside_an_unreadable_symbol_still_rewrites_the_closing_keyword(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    gh = RecordingGh(pr_body=CLOSING_PR_BODY, issue_body=f"- [ ] Add `src/absent.py`\n- [ ] {UNPROVEN_SYMBOL}\n")
-    gh.full_diff_answer = DIFF_NOT_FOUND
-    _wire_gate(monkeypatch, gh)
-    result: dict[str, Any] = {}
-
-    assert apply_terminal_gate(_make_context(tmp_path), 0, result) == 1
-
-    assert "Refs #1502" in gh.pr_body and "Closes" not in gh.pr_body
-    state = json.loads(Path(result["state_file"]).read_text(encoding="utf-8"))
-    assert state["acceptance_verification"]["unmet_boxes"] == ["Add `src/absent.py`"]
-    assert state["acceptance_verification"]["unreadable_boxes"] == [UNPROVEN_SYMBOL]
-    assert "HTTP 404: Not Found" in state["cause"]
-    assert state["cause"] in state["next_action"] and "follow-up slice" in state["next_action"]
-    stderr = capsys.readouterr().err
-    assert f"Acceptance criteria not checked: {state['cause']}" in stderr
-    unmet_list = stderr.partition("Unmet acceptance criteria (follow-up slice required):\n")[2]
-    assert unmet_list.splitlines() == ["  - Add `src/absent.py`"]
-
-
-def test_a_missing_plain_path_decides_a_criterion_that_also_names_an_unreadable_reused_path(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    gh = RecordingGh(issue_body=f"- [ ] {UNPROVEN_REUSED_PATH} and updates `src/absent.py`\n")
-    gh.full_diff_answer = DIFF_NOT_FOUND
-    _wire_gate(monkeypatch, gh)
-    result: dict[str, Any] = {}
-
-    assert apply_terminal_gate(_make_context(tmp_path), 0, result) == 0
-
-    state = json.loads(Path(result["state_file"]).read_text(encoding="utf-8"))
-    acceptance = state["acceptance_verification"]
-    assert acceptance["boxes"][0]["reason"] == "named file not in the diff: src/absent.py"
-    assert len(acceptance["unmet_boxes"]) == 1
-    assert "error" not in acceptance
-
-
 STORED_PLAN_METADATA_TAIL = (
     "\n## Plan & Validation Metadata\n"
     "- **Plan ID:** `P-1798034161-CLA-CF5.2`\n"
@@ -811,7 +575,7 @@ def test_superseding_the_last_unmet_criterion_replaces_the_section_and_comment_o
     superseded = "- [ ] ~~Add `src/dropped.py`~~ _superseded by #9_\n"
     gh.issue_body = gh.issue_body.replace("- [ ] Add `src/dropped.py`\n", superseded)
     gh.head_sha = "2222bbbb"
-    assert apply_terminal_gate(ctx, 0, rerun_result) == 0
+    assert apply_terminal_gate(ctx, 0, rerun_result) == 1
 
     section, _, criteria = gh.issue_body.partition("<!-- holon-pull-request-section:end -->\n\n")
     assert criteria == superseded
@@ -821,23 +585,24 @@ def test_superseding_the_last_unmet_criterion_replaces_the_section_and_comment_o
         "\n\n\n<!-- holon-acceptance-sync:pr-42 -->"
     ]
     acceptance = json.loads(Path(rerun_result["state_file"]).read_text(encoding="utf-8"))["acceptance_verification"]
-    assert acceptance["verified"] is True and acceptance["boxes"] == []
-    assert acceptance["summary"] == "No acceptance criteria counted"
+    assert "verified" not in acceptance and acceptance["boxes"] == []
+    assert acceptance["error"] == "acceptance_criteria_not_parsed"
 
 
-def test_an_issue_without_a_counted_criterion_or_an_earlier_section_is_verified_without_a_write(
+def test_an_issue_without_a_counted_criterion_or_an_earlier_section_is_refused_without_a_write(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     gh = RecordingGh(issue_body="Notes only\n\n- [ ] ~~Add `src/dropped.py`~~ superseded by #9\n")
     _wire_gate(monkeypatch, gh)
     result: dict[str, Any] = {}
 
-    assert apply_terminal_gate(_make_context(tmp_path), 0, result) == 0
+    assert apply_terminal_gate(_make_context(tmp_path), 0, result) == 1
 
-    assert not {"issue edit", "issue comment"} & set(gh.subcommands()) and gh.pr_body == CLOSING_PR_BODY
+    assert not {"issue edit", "issue comment", "pr comment"} & set(gh.subcommands())
     assert gh.issue_body.startswith("Notes only\n") and gh.issue_comments == []
     acceptance = json.loads(Path(result["state_file"]).read_text(encoding="utf-8"))["acceptance_verification"]
-    assert acceptance["verified"] is True and acceptance["boxes"] == [] and "summary" not in acceptance
+    assert "verified" not in acceptance and acceptance["boxes"] == [] and "summary" not in acceptance
+    assert acceptance["error"] == "acceptance_criteria_not_parsed"
 
 
 def test_a_criterion_absent_from_the_intent_criteria_is_unmet_and_never_ticked(
@@ -852,18 +617,19 @@ def test_a_criterion_absent_from_the_intent_criteria_is_unmet_and_never_ticked(
 
     assert apply_terminal_gate(ctx, 0, result) == 0
 
-    assert "- [x] Update `src/feature.py` (slice: #11)\n" in gh.issue_body
+    assert "- [ ] Update `src/feature.py` (slice: #11)\n" in gh.issue_body
     assert "- [ ] Refresh `plans/` for another intent\n" in gh.issue_body
     state = json.loads(Path(result["state_file"]).read_text(encoding="utf-8"))
     assert [(box["met"], box["reason"]) for box in state["acceptance_verification"]["boxes"]] == [
-        (True, "changed_path_matched"),
+        (False, "delivered by its slice card: #11"),
         (False, "not among the acceptance criteria of this intent"),
     ]
 
 
-def test_a_ticked_criterion_without_evidence_or_attestation_is_unverified_and_keeps_its_tick(
+def test_a_ticked_criterion_without_a_recorded_acceptance_check_keeps_its_tick_and_blocks_the_card_move(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setattr(acceptance_mod, "recorded_verdicts", recorded_verdicts)
     issue_body = "- [x] General readiness verified\n- [x] Rollout agreed with the maintainer\n"
     attesting_comment = {"id": 778, "body": "Met: Rollout agreed with the maintainer (PR #40 at head 0a1b2c3d)"}
     gh = RecordingGh(pr_body=CLOSING_PR_BODY, issue_body=issue_body, issue_comments=[attesting_comment])
@@ -875,8 +641,6 @@ def test_a_ticked_criterion_without_evidence_or_attestation_is_unverified_and_ke
     assert gh.issue_body == issue_body
     assert gh.pr_body == HELD_PR_BODY and "pr comment" not in gh.subcommands()
     state = json.loads(Path(result["state_file"]).read_text(encoding="utf-8"))
-    assert "General readiness verified" in state["cause"]
-    assert [(box["met"], box["reason"]) for box in state["acceptance_verification"]["boxes"]] == [
-        (False, "the diff holds no checkable evidence"),
-        (True, "attested_by_comment"),
-    ]
+    assert state["status"] == "not_ready"
+    assert state["acceptance_verification"]["error"] == "acceptance_check_record_missing"
+    assert "the review loop recorded no acceptance check" in state["cause"]

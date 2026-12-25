@@ -260,13 +260,16 @@ def _record_verified(
     return {**result, "verified": True, "summary": acceptance_summary(evaluated)}
 
 
-def _refuse_without_criteria(
-    adapter: GitHubAdapter, issue_number: int, issue_data: dict[str, Any], verdict: TerminalVerdict
-) -> dict[str, Any]:
+def _clear_earlier_section(
+    adapter: GitHubAdapter,
+    issue_number: int,
+    issue_data: dict[str, Any],
+    verdict: TerminalVerdict,
+    evaluated: list[dict[str, Any]],
+) -> None:
     if holds_pull_request_section(str(issue_data.get("body") or "")):
-        # why: a section left by an earlier run would keep naming criteria that are no longer counted
-        _record_unverified(adapter, issue_number, issue_data, verdict, [])
-    return criteria_not_parsed_result(issue_number, verdict.head_sha)
+        # why: a section left by an earlier run would keep naming criteria as met that this head does not prove
+        _record_unverified(adapter, issue_number, issue_data, verdict, evaluated)
 
 
 def _record_evaluated(
@@ -293,13 +296,12 @@ def verify_and_sync_acceptance(
         return issue_not_fetched_result(issue_number, verdict.head_sha)
     raw_boxes = [box for box in collect_issue_boxes(issue_data) if not is_superseded(str(box["text"]))]
     if not raw_boxes:
-        return _refuse_without_criteria(adapter, issue_number, issue_data, verdict)
+        _clear_earlier_section(adapter, issue_number, issue_data, verdict, [])
+        return criteria_not_parsed_result(issue_number, verdict.head_sha)
     changed_paths = read_head_changed_paths(adapter.gh, verdict.pr_number, adapter.repo_dir)
     if isinstance(changed_paths, str):
         return changed_paths_not_read_result(issue_number, verdict.head_sha, changed_paths)
     recorded = recorded_verdicts(context, adapter.repo_dir, verdict.head_sha, asked_texts(context, issue_data))
-    if recorded.missing_cause is not None:
-        return record_missing_result(issue_number, verdict.head_sha, recorded.missing_cause)
     attested, unconfirmed = _issue_attestations(adapter, issue_data, verdict, raw_boxes)
     evidence = PullRequestEvidence(
         changed_paths=tuple(changed_paths),
@@ -312,4 +314,8 @@ def verify_and_sync_acceptance(
     )
     earlier_met = earlier_met_rows(_earlier_resolution_body(issue_data, verdict.pr_number))
     evaluated = _evaluate_all_boxes(raw_boxes, evidence, earlier_met)
+    if recorded.missing_cause is not None:
+        _clear_earlier_section(adapter, issue_number, issue_data, verdict, evaluated)
+        unjudged = [box["text"] for box in evaluated if box["reason"] in UNVERIFIED_REASONS]
+        return record_missing_result(issue_number, verdict.head_sha, recorded.missing_cause, unjudged)
     return _record_evaluated(adapter, issue_number, issue_data, verdict, evaluated)

@@ -7,12 +7,14 @@ from dataclasses import replace
 import pytest
 from sandbox_executor.cli.commands._flow_terminal_evidence import (
     NAMED_FILE_NOT_IN_DIFF_REASON,
+    RECORDED_MET_REASON,
     PullRequestEvidence,
     _extract_path_tokens,
     _target_branch_file_paths,
     criterion_verdict,
 )
-from sandbox_executor.flow.pr_changed_files import PullRequestPatch
+
+from tests.cli.acceptance_record_support import EveryCriterionJudgedMet
 
 TARGET_BRANCH_URL_RE = re.compile(r"https?://[^\s)\]>\"'`]+")
 TARGET_BRANCH_BACKTICK_TOKEN_RE = re.compile(r"`([^`\n]+)`")
@@ -21,15 +23,7 @@ TARGET_BRANCH_BACKTICK_PATH_RE = re.compile(
 )
 TARGET_BRANCH_FILE_PATH_RE = re.compile(r"(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+\.(?:py|md|json|toml|yaml|yml|sh)\b")
 CHANGED_PATHS = ("src/other.py", "tests/test_other.py")
-EVIDENCE = PullRequestEvidence(
-    changed_paths=CHANGED_PATHS,
-    patch=PullRequestPatch(
-        "diff --git a/src/other.py b/src/other.py\n+++ b/src/other.py\n@@ -1 +1,2 @@\n+value = 1\n"
-        "diff --git a/tests/test_other.py b/tests/test_other.py\n+++ b/tests/test_other.py\n@@ -1 +1,2 @@\n"
-        "+def test_value():\n"
-    ),
-    ci_green=True,
-)
+EVIDENCE = PullRequestEvidence(changed_paths=CHANGED_PATHS, ci_green=True, recorded=EveryCriterionJudgedMet())
 LOWER_BOUND_CASES = [
     "src/missing.py:12",
     "src/missing.py-based",
@@ -97,7 +91,7 @@ def test_a_bracketed_segment_is_part_of_the_path_name() -> None:
     assert "src/[id]/page.py" in _extract_path_tokens(criterion).paths
     assert criterion_verdict(criterion, False, replace(EVIDENCE, changed_paths=("src/[id]/page.py",))) == (
         True,
-        "changed_path_matched",
+        RECORDED_MET_REASON,
     )
     assert criterion_verdict(criterion, False, replace(EVIDENCE, changed_paths=("src/id/page.py",)))[0] is False
 
@@ -126,7 +120,7 @@ def test_brackets_inside_a_glob_match_only_a_literal_segment() -> None:
     assert criterion_verdict(criterion, False, replace(EVIDENCE, changed_paths=("src/a.py",)))[0] is False
     assert criterion_verdict(criterion, False, replace(EVIDENCE, changed_paths=("src/[ab]x.py",))) == (
         True,
-        "changed_path_matched",
+        RECORDED_MET_REASON,
     )
 
 

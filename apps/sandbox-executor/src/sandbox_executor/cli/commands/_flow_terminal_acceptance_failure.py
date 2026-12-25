@@ -70,10 +70,13 @@ def criteria_not_parsed_result(issue_number: int, head_sha: str) -> dict[str, An
     }
 
 
-def record_missing_result(issue_number: int, head_sha: str, missing_cause: str) -> dict[str, Any]:
+def record_missing_result(
+    issue_number: int, head_sha: str, missing_cause: str, unverified_boxes: list[str]
+) -> dict[str, Any]:
     return {
         **_unverified_result(issue_number, head_sha),
         "unmet_boxes": [],
+        "unverified_boxes": unverified_boxes,
         "error": ACCEPTANCE_CHECK_RECORD_MISSING,
         "cause": f"{ACCEPTANCE_CHECK_RECORD_MISSING}: {missing_cause}",
     }

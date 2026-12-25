@@ -11,6 +11,7 @@ from sandbox_executor.cli.commands._flow_amend_record import amendment_row, reco
 from sandbox_executor.flow import FlowContext, run_review_loop
 from sandbox_executor.flow.review import loop_resolver_step
 from sandbox_executor.flow.review.out_of_touch_set_rounds import _MAX_WIDENINGS_PER_ITERATION
+from sandbox_executor.flow.review.scope_gate import scope_gate_blockers
 from sandbox_executor.flow.stages.touch_set_guard import _resolve_effective_touch_set
 from sandbox_executor.out_of_touch_set_evidence import CORRECTION_RECORDED_BY
 from sandbox_executor.review_target import ReviewTarget
@@ -479,3 +480,43 @@ def test_an_excluded_path_halt_is_decided_again_after_the_amendment_row_moves_th
     assert resolver.calls[1]["local_head"] == resolver.calls[1]["origin_head"]
     assert [item["path"] for item in plan_rows_on_origin(work)[-1]["scope_expansion"]] == ["tests/test_app.py"]
     assert not resumed.get("blocked_on") and "blocked_on" not in ctx.review_state
+
+
+def _gate_at(ctx: FlowContext, work: Path, head: str) -> tuple[str, ...]:
+    return scope_gate_blockers(ctx, str(work), head, base_branch="main")
+
+
+def _push_widened_file_change(work: Path) -> str:
+    (work / "tests" / "test_app.py").write_text("def test_app():\n    assert True\n", encoding="utf-8")
+    _git(work, "commit", "-q", "-am", "later round change")
+    _git(work, "push", "-q", "origin", f"HEAD:refs/heads/{EXEC_TARGET}")
+    return _origin_head(work)
+
+
+def test_a_widened_file_passes_the_scope_gate_in_the_same_and_every_later_round(
+    work: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    intent = {"scope": ["src/app.py"]}
+    res, ctx, _resolver = _run_loop(work, monkeypatch, [NEEDS_TEST_FILE, None], intent, max_iterations=1)
+    assert not res.get("blocked_on")
+    assert _git(work, "ls-remote", "origin", f"refs/heads/{PLAN_BRANCH}") == ""
+
+    widened_head = _origin_head(work)
+    assert "tests/test_app.py" in _git(work, "diff", "--name-only", f"origin/main...{widened_head}")
+    assert _gate_at(ctx, work, widened_head) == ()
+    assert _gate_at(ctx, work, _push_widened_file_change(work)) == ()
+
+
+def test_a_resume_after_a_widening_reads_the_same_touch_set_as_the_run_that_made_it(
+    work: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    intent = {"scope": ["src/app.py"]}
+    _res, ctx, _resolver = _run_loop(work, monkeypatch, [NEEDS_TEST_FILE, None], intent, max_iterations=1)
+    head = _push_widened_file_change(work)
+
+    resumed_ctx = _ensemble_ctx(work, intent_data=intent)
+    resumed_touch_set = _resolve_effective_touch_set(resumed_ctx, head_ref=head)
+
+    assert resumed_touch_set is not None
+    assert [entry.path for entry in resumed_touch_set.entries] == ["src/app.py", "tests/test_app.py"]
+    assert _gate_at(resumed_ctx, work, head) == _gate_at(ctx, work, head) == ()

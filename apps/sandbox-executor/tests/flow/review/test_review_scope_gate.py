@@ -8,11 +8,17 @@ from sandbox_executor.flow import FlowContext
 from sandbox_executor.flow.review.approval_gates import IterationGates, diff_gate_of, record_iteration_gates
 from sandbox_executor.flow.review.scope_gate import scope_gate_blockers
 from sandbox_executor.git import run_git
+from sandbox_executor.ledger import read_merged_rows_at_ref
 from sandbox_executor.review_ensemble import ConsensusVerdict
 
 from tests.review_fakes import clean_reviewer
 
 PLAN_BRANCH = "I-1-demo/P-1-plan/_"
+EXECUTION_BRANCH = "I-1-demo/P-1-plan/E-1-exec/_"
+PLANS = "holon-knowledge/ledger/plans.jsonl"
+PLAN_ROW = {"intent_branch": "I-1-demo/_", "plan_id": "P-1-plan", "ledger_revision": 1}
+WIDENED_TOUCH_SET = [{"path": "src/in_scope.py"}, {"path": "src/widened.py"}]
+WIDENED_CHANGE = {"src/in_scope.py": "x = 1\n", "src/widened.py": "w = 1\n"}
 
 
 def _init_repo(tmp_path: Path) -> Path:
@@ -37,9 +43,18 @@ def _commit_files(repo: Path, files: dict[str, str], message: str) -> str:
 
 def _add_plan_branch(repo: Path, plan_branch: str, touch_set: list[dict[str, Any]]) -> None:
     run_git(["checkout", "-b", plan_branch, "main"], cwd=str(repo))
-    row = {"intent_branch": "I-1-demo/_", "plan_id": "P-1-plan", "touch_set": touch_set}
-    _commit_files(repo, {"holon-knowledge/ledger/plans.jsonl": json.dumps(row) + "\n"}, "add plan ledger")
+    row = {**PLAN_ROW, "touch_set": touch_set}
+    _commit_files(repo, {PLANS: json.dumps(row) + "\n"}, "add plan ledger")
     run_git(["checkout", "main"], cwd=str(repo))
+
+
+def _add_widened_execution_branch(repo: Path, code_files: dict[str, str]) -> str:
+    run_git(["checkout", "-b", EXECUTION_BRANCH, PLAN_BRANCH], cwd=str(repo))
+    plans = repo / PLANS
+    correction = {**PLAN_ROW, "ledger_revision": 2, "replan_for": "P-1-plan", "touch_set": WIDENED_TOUCH_SET}
+    ledger = plans.read_text(encoding="utf-8") + json.dumps(correction) + "\n"
+    _commit_files(repo, {PLANS: ledger}, "record correction row")
+    return _commit_files(repo, code_files, "widened change")
 
 
 def _feature_commit(repo: Path, files: dict[str, str], branch: str = "feature") -> str:
@@ -149,3 +164,28 @@ def test_fail_open_on_missing_scope_non_git_or_unresolvable_refs(tmp_path: Path)
     assert scope_gate_blockers(scoped_ctx, str(repo), None, base_branch="main") == ()
     assert scope_gate_blockers(scoped_ctx, str(repo), "0" * 40, base_branch="main") == ()
     assert scope_gate_blockers(scoped_ctx, str(repo), head, base_branch="nonexistent-base") == ()
+
+
+def _plan_branch_paths(repo: Path) -> list[str]:
+    rows = read_merged_rows_at_ref(str(repo), PLAN_BRANCH, "plans.jsonl")
+    return [entry["path"] for row in rows for entry in row["touch_set"]]
+
+
+def test_a_correction_row_only_on_the_execution_branch_allows_the_widened_file(tmp_path: Path) -> None:
+    repo = _init_repo(tmp_path)
+    _add_plan_branch(repo, PLAN_BRANCH, [{"path": "src/in_scope.py"}])
+    head = _add_widened_execution_branch(repo, WIDENED_CHANGE)
+    ctx = _ctx(repo, {"scope": ["src/in_scope.py"], "target_branch": "main"}, plan_branch=PLAN_BRANCH)
+
+    assert scope_gate_blockers(ctx, str(repo), head, base_branch="main") == ()
+    assert "src/widened.py" not in _plan_branch_paths(repo)
+
+
+def test_a_changed_file_in_no_plan_row_or_correction_is_still_refused(tmp_path: Path) -> None:
+    repo = _init_repo(tmp_path)
+    _add_plan_branch(repo, PLAN_BRANCH, [{"path": "src/in_scope.py"}])
+    head = _add_widened_execution_branch(repo, {**WIDENED_CHANGE, "src/stray.py": "s = 1\n"})
+    ctx = _ctx(repo, {"scope": ["src/in_scope.py"], "target_branch": "main"}, plan_branch=PLAN_BRANCH)
+
+    expected = "changed file outside intent scope and plan touch set: src/stray.py"
+    assert scope_gate_blockers(ctx, str(repo), head, base_branch="main") == (expected,)

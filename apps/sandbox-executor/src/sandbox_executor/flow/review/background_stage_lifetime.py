@@ -15,9 +15,10 @@ from sandbox_executor.flow.review.background_measurement_record import (
     reusable_row,
     worktree_execution_rows,
 )
+from sandbox_executor.flow.review.background_rerun_checkout import _rerun_record_path
 from sandbox_executor.flow.review.background_suite_process import stop_left_behind, suite_record_path
 from sandbox_executor.flow.review.background_test_measurement import BackgroundSuite, BackgroundTestMeasurement
-from sandbox_executor.flow.test_evidence import recorded_test_pass_rate
+from sandbox_executor.flow.review.background_verdict import _has_rate
 
 STAGE_MEASUREMENT_ATTR = "_background_test_measurement"
 FLAKY_TEST_IDS = "flaky_test_ids"
@@ -43,7 +44,7 @@ def deferred_commit(context: FlowContext) -> str:
     stage_3 = context.stage_results.get("execute")
     payload = (stage_3.payload if stage_3 else None) or {}
     commit = str(payload.get("head_sha") or "").strip()
-    if not commit or recorded_test_pass_rate(payload.get("test_pass_rate")) is not None:
+    if not commit or _has_rate(payload.get("test_pass_rate")):
         return ""
     latest_row = latest_summary_row(worktree_execution_rows(context)) or {}
     marker = latest_row.get("test_measurement")
@@ -67,11 +68,12 @@ def _started(context: FlowContext, commit: str, repo_dir: str, suite: Background
         commit, suite, repo_dir, functools.partial(record_background_result, context)
     )
     setattr(context, STAGE_MEASUREMENT_ATTR, measurement)
-    if stop_left_behind(repo_dir, suite_record_path(repo_dir), suite.read_start_time, suite.kill_group):
-        context.log("[Review Loop] Cleared a background test suite left behind by an earlier flow process.")
+    for record_path in (suite_record_path(repo_dir), _rerun_record_path(repo_dir)):
+        if stop_left_behind(repo_dir, record_path, suite.read_start_time, suite.kill_group):
+            context.log("[Review Loop] Cleared a background test suite left behind by an earlier flow process.")
     if (recorded := reusable_row(context, commit)) is not None:
         context.log(f"[Review Loop] Reusing the recorded background test measurement of {commit[:7]}.")
-        measurement.adopt(suite.recorded(recorded.row), recorded.flaky_ids)
+        measurement.adopt(suite.recorded(recorded.row), recorded.flaky_ids, recorded.rerun_failed_ids)
     else:
         context.log(f"[Review Loop] Starting the background test measurement of {commit[:7]}.")
         measurement.start()

@@ -36,6 +36,14 @@ def _failed(measurement: TestMeasurement) -> bool:
     return measurement.exit_code != 0 or (measurement.rate is not None and measurement.rate < 1.0)
 
 
+def _measured_failed(settled: Any, measurement: TestMeasurement, pre_existing: dict[str, Any], head: str) -> bool:
+    if settled is None:
+        return False if head in pre_existing else _failed(measurement)
+    # why: a background result is judged by its verdict alone, so a pre-existing class neither exempts nor labels it.
+    pre_existing.pop(head, None)
+    return not settled.passed
+
+
 @dataclass(frozen=True)
 class HeadEvidenceDecisionInput:
     ci_status: dict[str, Any]

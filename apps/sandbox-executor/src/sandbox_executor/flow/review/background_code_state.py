@@ -17,7 +17,7 @@ def same_code_state(repo_dir: str, measured: str, head: str) -> bool:
         return False
     if measured == head:
         return True
-    changed = run_git(["diff", "--name-only", "-z", measured, head], cwd=repo_dir, check=False)
+    changed = run_git(["diff", "--name-only", "--no-renames", "-z", measured, head], cwd=repo_dir, check=False)
     if changed.returncode != 0:
         return False
     return all(path.startswith(LEDGER_PLAN_EXECUTION_PREFIXES) for path in changed.stdout.split("\0") if path)

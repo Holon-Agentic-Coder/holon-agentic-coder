@@ -1,18 +1,126 @@
 from __future__ import annotations
 
 import dataclasses
-from collections.abc import Callable
+import os
+import shlex
+import shutil
+import tempfile
+from collections.abc import Callable, Mapping
 from typing import Any
+from xml.etree import ElementTree
 
 from sandbox_executor.flow.review.background_measurement_record import BackgroundResult, measurement_output
+from sandbox_executor.flow.review.background_rerun_checkout import _checkout_environment, _clean_checkout
+from sandbox_executor.flow.review.background_verdict import _ids_not_passed, _may_rerun, _passed, _result_facts
 
 FLAKY_PASSED = "flaky_passed"
-_FLAKY_RERUN_SOURCE = "flaky_rerun"
+_RUNNER_OPTIONS_VARIABLE = "PYTEST_ADDOPTS"
+_RECORD_OPTION = "--junitxml="
+_RECORD_DIR_PREFIX = "holon-background-rerun-record-"
+_RECORD_NAME = "result.xml"
+_NO_CHECKOUT_NAME = "no-checkout"
+_RUNNER_PASS_STATUS = 0
+_TOTALS_OF_CHILD_TAGS = {"failures": "failure", "errors": "error", "skipped": "skipped"}
+_CHILD_TAGS_OF_A_PASS = frozenset({"properties", "system-out", "system-err"})
+_CaseKey = tuple[str, str]
 
 
 def judged_flaky_pass(measurement: Any) -> Any:
     every_test = sum(count or 0 for count in (measurement.passed, measurement.failed, measurement.errored))
     return dataclasses.replace(measurement, rate=1.0, passed=every_test, failed=0, errored=0, exit_code=0)
+
+
+def _total(suite: ElementTree.Element, name: str) -> int | None:
+    value = suite.get(name) or ""
+    return int(value) if value.isdecimal() else None
+
+
+def _cases_of_the_one_suite(root: ElementTree.Element) -> list[ElementTree.Element] | None:
+    suites, cases = list(root.iter("testsuite")), list(root.iter("testcase"))
+    if len(suites) != 1 or _total(suites[0], "tests") != len(cases) or cases != suites[0].findall("testcase"):
+        return None
+    for total, tag in _TOTALS_OF_CHILD_TAGS.items():
+        if _total(suites[0], total) != sum(1 for case in cases if case.find(tag) is not None):
+            return None
+    # why: the record is read only after the runner ended without a failure, so a recorded one contradicts it.
+    if _total(suites[0], "failures") or _total(suites[0], "errors"):
+        return None
+    return cases
+
+
+def _recorded_cases(record_path: str) -> dict[_CaseKey, bool] | None:
+    try:
+        cases = _cases_of_the_one_suite(ElementTree.parse(record_path).getroot())
+    except (OSError, ElementTree.ParseError):
+        return None
+    if cases is None:
+        return None
+    keys = [(case.get("classname") or "", case.get("name") or "") for case in cases]
+    passed = [all(child.tag in _CHILD_TAGS_OF_A_PASS for child in case) for case in cases]
+    return dict(zip(keys, passed, strict=True)) if len(set(keys)) == len(keys) else None
+
+
+def _case_key(test_id: str, skipped_directories: int) -> _CaseKey | None:
+    address, bracket, parameters = test_id.partition("[")
+    path, *names = address.split("::")
+    parts = path.split("/")
+    if not names or skipped_directories >= len(parts):
+        return None
+    module = ".".join(parts[skipped_directories:]).removesuffix(".py")
+    return ".".join([module, *names[:-1]]), names[-1] + bracket + parameters
+
+
+def _case_keys(failing_ids: tuple[str, ...], recorded: set[_CaseKey]) -> dict[str, _CaseKey] | None:
+    directories = [test_id.partition("[")[0].split("::")[0].split("/")[:-1] for test_id in failing_ids]
+    matches = []
+    # why: the runner names a test case from its own root directory, which may lie below the repository root.
+    for skipped in range(min(map(len, directories), default=-1) + 1):
+        keys = {test_id: key for test_id in failing_ids if (key := _case_key(test_id, skipped)) is not None}
+        one_prefix = len({tuple(parts[:skipped]) for parts in directories}) == 1
+        all_keyed = len(keys) == len(set(failing_ids))
+        if one_prefix and all_keyed and len(set(keys.values())) == len(keys) and set(keys.values()) == recorded:
+            matches.append(keys)
+    return matches[0] if len(matches) == 1 else None
+
+
+def _rerun_outcomes(failing_ids: tuple[str, ...], runner_status: Any, record_path: str) -> dict[str, bool]:
+    none_passed = dict.fromkeys(failing_ids, False)
+    if type(runner_status) is not int or runner_status != _RUNNER_PASS_STATUS:
+        return none_passed
+    cases = _recorded_cases(record_path)
+    keys = _case_keys(failing_ids, set(cases)) if cases else None
+    return {test_id: cases[key] for test_id, key in keys.items()} if cases and keys else none_passed
+
+
+def _with_record_option(env: Mapping[str, str], record_path: str) -> dict[str, str]:
+    options = [env.get(_RUNNER_OPTIONS_VARIABLE, "").strip(), shlex.quote(f"{_RECORD_OPTION}{record_path}")]
+    return {**env, _RUNNER_OPTIONS_VARIABLE: " ".join(option for option in options if option)}
+
+
+class _CleanCheckoutReruns:
+    def __init__(self, rerun_ids: Callable[..., Any], background: Any, evidence: list[dict[str, bool]]) -> None:
+        self._rerun_ids = rerun_ids
+        self._repo_dir = background.repo_dir
+        self._commit = background.commit
+        self._evidence = evidence
+
+    def __call__(self, failing_ids: tuple[str, ...], env: Mapping[str, str]) -> Any:
+        # why: a fresh directory per re-run, so the record of an earlier re-run is never read.
+        record_dir = tempfile.mkdtemp(prefix=_RECORD_DIR_PREFIX)
+        record_path = os.path.join(record_dir, _RECORD_NAME)
+        try:
+            with _clean_checkout(self._repo_dir, self._commit) as checkout:
+                # why: without a checkout nothing may run in the flow worktree; a missing directory starts no process.
+                directory = checkout or os.path.join(record_dir, _NO_CHECKOUT_NAME)
+                environment = _with_record_option(_checkout_environment(env, self._repo_dir, directory), record_path)
+                result = self._rerun_ids(failing_ids, environment, cwd=directory)
+                outcomes = _rerun_outcomes(failing_ids, result.exit_code, record_path)
+        finally:
+            shutil.rmtree(record_dir, ignore_errors=True)
+        ran = bool(checkout) and bool(result.ran)
+        if ran:
+            self._evidence.append(outcomes)
+        return dataclasses.replace(result, ran=ran, passed=ran and bool(outcomes) and all(outcomes.values()))
 
 
 class BackgroundSelection:
@@ -21,32 +129,49 @@ class BackgroundSelection:
         self._required_reruns = required_reruns
         self.loop: Any = None
         self.calls = 0
+        self.reruns: list[dict[str, bool]] = []
+
+    @property
+    def facts(self) -> Any:
+        return _result_facts(self._result, self.reruns, self._required_reruns)
+
+    @property
+    def passed(self) -> bool:
+        return _passed(self.facts)
 
     def __call__(self) -> tuple[Any, str]:
         self.calls += 1
-        runs = getattr(self.loop, "test_runs", ())
-        flaky_reruns = sum(1 for entry in runs if entry.get("source") == _FLAKY_RERUN_SOURCE)
         # why: the loop logs every selection it asks for as a run; this one started no suite, so it spent no time.
         failed = dataclasses.replace(self._result.measurement, seconds=0.0)
-        # why: the loop asks for the full selection only after its id re-runs passed; the suite already ran once.
-        if not self._result.failing_ids or flaky_reruns < self._required_reruns:
+        if not self.passed:
             return failed, measurement_output(failed)
         return judged_flaky_pass(failed), ""
 
 
 def background_failure_loop(
-    loop_factory: Callable[[BackgroundSelection], Any], required_reruns: int, result: BackgroundResult
+    loop_factory: Callable[[BackgroundSelection], Any], required_reruns: int, background: Any
 ) -> Any:
-    if not result.complete_failure:
+    result = background.finished_result()
+    if result is None or not _may_rerun(_result_facts(result)):
         return None
-    selection = BackgroundSelection(result, required_reruns)
-    selection.loop = loop_factory(selection)
-    return selection.loop
+    # why: the loop re-runs the ids once to diagnose them before its flaky re-runs, and every one of them must pass.
+    selection = background.flaky_selection = BackgroundSelection(result, required_reruns + 1)
+    loop = selection.loop = loop_factory(selection)
+    if getattr(loop, "ports", None) is not None:
+        reruns = _CleanCheckoutReruns(loop.ports.rerun_ids, background, selection.reruns)
+        loop.ports = dataclasses.replace(loop.ports, rerun_ids=reruns)
+    return loop
 
 
 def judge_flaky(measurement: Any, outcome: Any) -> None:
-    if measurement is not None and outcome is not None and outcome.status == FLAKY_PASSED and outcome.failing_ids:
-        measurement.judged_flaky(outcome.measurement, tuple(outcome.failing_ids))
+    selection = getattr(measurement, "flaky_selection", None)
+    if selection is None:
+        return
+    # why: a re-run that failed is final whatever the loop reported afterwards, also when the loop raised.
+    if not_passed := _ids_not_passed(selection.facts):
+        measurement.rerun_failed(not_passed)
+    elif outcome is not None and outcome.status == FLAKY_PASSED and selection.passed:
+        measurement.judged_flaky(outcome.measurement)
 
 
 def judged_flaky_ids(tester: Any, head: str) -> tuple[str, ...]:

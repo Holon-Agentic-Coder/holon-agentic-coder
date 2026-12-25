@@ -22,8 +22,8 @@ from sandbox_executor.flow.in_flight import AdmissionUnavailable
 from sandbox_executor.flow.stages import plan_fast_path, plan_scope_guard
 from sandbox_executor.flow.stages.plan_amend import (
     _AmendedPlanSteps,
+    _applying_in_place_amendment,
     dry_run_plan_stage,
-    in_place_replan,
     revise_plan_args,
 )
 from sandbox_executor.flow.stages.plan_child import _ChildPlanSteps, _plans_owner_of
@@ -318,7 +318,7 @@ def run_plan_stage(context: FlowContext) -> StageResult:
         return StageResult(stage=FlowStage.PLAN, status=StageStatus.FAILED, start_time=start_time, error=err)
 
     intent_prefix = context.intent_branch.removesuffix("/_").rstrip("/")
-    amended_type = PlanStage if in_place_replan(context, intent_prefix) is None else _AmendedPlanStage
+    amended_type = PlanStage if _applying_in_place_amendment(context) is None else _AmendedPlanStage
     stage_type = _ChildPlanStage if is_child_plan_branch(intent_prefix) else amended_type
     stage = stage_type(context, start_time, intent_prefix, context.target_worktree)
     if (failure := stage.resolve_suffix()) is not None:

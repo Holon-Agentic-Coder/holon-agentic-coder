@@ -165,7 +165,7 @@ def discovered_tests(
     unedited = [path for path in found if path not in edited and _is_test_module(path)]
     unrun = (
         *listed_unrun(unedited[DEFAULT_IMPACTED_TEST_CAP:], OVER_DISCOVERY_LIMIT),
-        *listed_unrun((path for path in past_limit if path not in found), PAST_HOP_LIMIT),
+        *listed_unrun((path for path in past_limit if path not in found and path not in edited), PAST_HOP_LIMIT),
         *listed_unrun(head_graph.left_out, STOPPED_REACH),
         *listed_unrun((path for path in head_graph.stopped_importers if path not in found), STOPPED_IMPORT_REACH),
         # why: reach starts from a changed source, so its own parse never hides a test reaching it.

@@ -21,6 +21,8 @@ PROTECTIVE_VERBS = frozenset(
 PERMIT_CUES = frozenset({"may", "allow", "allows", "allowed", "permit", "permits", "permitted"})
 SUBJECT_JOINERS = frozenset({"and"})
 SPANNING_NEGATIONS = frozenset({"no", "nor", "neither"})
+SUBJECT_COORDINATORS = frozenset({"or", "nor"})
+FRONTED_NEGATION_REACH = 1
 INFINITIVE_MARKER = "to"
 TYPOGRAPHIC_APOSTROPHE = chr(0x2019)
 CONTEXT_WINDOW = 3
@@ -51,9 +53,15 @@ def _is_negated_permit(words: list[str], position: int) -> bool:
     joiners = [index for index in range(position) if words[index] in SUBJECT_JOINERS]
     subject_start = joiners[-1] + 1 if joiners else 0
     # why: "or" stays inside a negated subject ("no unit or integration test may"), while "and" starts a fresh one.
-    if not SPANNING_NEGATIONS.isdisjoint(words[subject_start:position]):
+    # why: a qualifier's "no" ("tests with no real clock may") leaves the permit standing; a fronted one does not.
+    if any(
+        words[index] in SPANNING_NEGATIONS
+        and (index - subject_start <= FRONTED_NEGATION_REACH or words[index - 1] in SUBJECT_COORDINATORS)
+        for index in range(subject_start, position)
+    ):
         return True
-    governing = words[subject_start : subject_start + 1] + words[max(position - 1, 0) : position + 2 : 2]
+    before = words[position - 1 : position] if position > subject_start else []
+    governing = words[subject_start : subject_start + 1] + before + words[position + 1 : position + 2]
     return any(word in NEGATION_WORDS for word in governing)
 
 

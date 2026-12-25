@@ -39,6 +39,8 @@ GOAL_WORDINGS = [
     ("No test or fixture may sleep", constructs.SLEEPING_CALL),
     ("Neither tests nor fixtures may sleep", constructs.SLEEPING_CALL),
     ("Under no circumstances may tests sleep", constructs.SLEEPING_CALL),
+    ("Allow no sleeps", constructs.SLEEPING_CALL),
+    ("May not sleep", constructs.SLEEPING_CALL),
 ]
 PERMITTING_SENTENCES = [
     "Tests may sleep through the injected clock",
@@ -58,6 +60,8 @@ PERMITTING_SENTENCES = [
     "Do not read files from the test environment",
     "Tests without a real clock may sleep",
     "No Docker and tests may sleep",
+    "Tests with no real clock may sleep",
+    "Tests with no network may sleep",
 ]
 
 

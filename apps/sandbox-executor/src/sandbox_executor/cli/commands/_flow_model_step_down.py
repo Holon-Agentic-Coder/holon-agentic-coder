@@ -13,7 +13,7 @@ from sandbox_executor import preflight_cooldown
 from sandbox_executor.cli.preflight import quota_replacement_scope
 from sandbox_executor.model_tiers import next_fallback_model
 from sandbox_executor.preflight import PreflightResult
-from sandbox_executor.preflight_quota_scope import is_account_wide_quota
+from sandbox_executor.provider_limits import LimitScope, limit_scope
 from sandbox_executor.quota_park import ExhaustedRunner, QuotaStop
 from sandbox_executor.quota_step_down import continue_on_next_rung, step_down_for_quota
 
@@ -60,7 +60,8 @@ class LaunchModelStepDown:
     def _step_down_from_probe_answer(
         self, exhausted: ExhaustedRunner, result: PreflightResult, named_reset: datetime | None
     ) -> dict[str, Any] | None:
-        stop = QuotaStop(named_reset, account_wide=is_account_wide_quota(result.output_excerpt))
+        covers_the_account = limit_scope(result.output_excerpt) is LimitScope.ACCOUNT
+        stop = QuotaStop(named_reset, account_wide=covers_the_account)
         record = step_down_for_quota(self, exhausted, stop)
         if record is not None:
             _forget_provider_cooldown_the_probe_recorded(exhausted)

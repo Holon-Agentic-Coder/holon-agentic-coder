@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import time
 from pathlib import Path
 from typing import Any
@@ -14,6 +15,7 @@ from sandbox_executor.cli.commands import flow as flow_command
 from sandbox_executor.cli.commands._flow_resume import resolve_resumed_runner
 from sandbox_executor.exit_errors import CliRefusal
 from sandbox_executor.flow.context import FlowContext
+from sandbox_executor.flow_limits import LIMIT_WAIT_MAX_SECONDS_ENV
 from sandbox_executor.intent_refresh import SELF_EXPLAINING_SENTENCE
 from sandbox_executor.model_tiers import fallback_ladder, next_fallback_model
 from sandbox_executor.preflight import PreflightResult, PreflightStatus
@@ -24,6 +26,8 @@ from sandbox_executor.preflight_cooldown import (
     record_cooldown,
     record_model_cooldown,
 )
+
+from tests.test_provider_limits import FABLE_LIMIT, SESSION_LIMIT
 
 FABLE = "claude-fable-5-2"
 OPUS_5_6 = "claude-opus-5-6"
@@ -148,6 +152,40 @@ def test_a_per_model_quota_answer_from_the_probe_steps_the_launch_down(flow: _St
     assert fable_marker is not None
     assert fable_marker.model == FABLE
     assert read_active_marker(marker_path("claude")) is None
+
+
+def test_a_fable_limit_answer_from_the_probe_continues_on_opus_5_6_and_logs_the_step_down(
+    flow: _StubbedFlow, capsys: pytest.CaptureFixture[str]
+) -> None:
+    flow.answer_quota(claude_fable_5_2=FABLE_LIMIT)
+    flow.run("claude", FABLE)
+    [context] = flow.pipeline_contexts
+    assert (context.agent, context.model) == ("claude", OPUS_5_6)
+    assert flow.probe.probed_models == [FABLE, OPUS_5_6]
+    [line] = flow.step_down_lines()
+    assert line.endswith(
+        f"{STEP_DOWN_PREFIX} claude / {FABLE} is out of quota (no reset time was named); continuing on {OPUS_5_6}."
+    )
+    assert read_active_marker(model_marker_path("claude", FABLE)) is not None
+    assert read_active_marker(marker_path("claude")) is None
+    assert REFUSAL_LINE not in capsys.readouterr().err
+
+
+def test_a_session_limit_answer_refuses_without_probing_another_rung_and_prints_the_reset(
+    flow: _StubbedFlow, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv(LIMIT_WAIT_MAX_SECONDS_ENV, "0")
+    flow.answer_quota(claude_fable_5_2=SESSION_LIMIT)
+    exited = flow.run("claude", FABLE)
+    stderr = capsys.readouterr().err
+    assert isinstance(exited, CliRefusal)
+    assert flow.pipeline_contexts == []
+    assert flow.probe.probed_models == [FABLE]
+    assert STEP_DOWN_PREFIX not in stderr
+    assert REFUSAL_LINE in stderr
+    assert re.search(rf"Quota exhausted: agent claude model {FABLE} resets at \S+Z; resume after \S+Z\.", stderr)
+    assert read_active_marker(marker_path("claude")) is not None
+    assert read_active_marker(model_marker_path("claude", FABLE)) is None
 
 
 def test_a_quota_answer_without_per_model_wording_steps_down_and_leaves_no_provider_cooldown(

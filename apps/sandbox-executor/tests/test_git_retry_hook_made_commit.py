@@ -78,7 +78,7 @@ def test_hook_making_empty_commit_with_same_message_and_parent_keeps_first_error
         [
             'hook_idx="$(git rev-parse --git-dir)/hook-index"',
             'GIT_INDEX_FILE="$hook_idx" git read-tree HEAD',
-            'GIT_INDEX_FILE="$hook_idx" git commit -q --no-verify --allow-empty -m \'caller msg\'',
+            "GIT_INDEX_FILE=\"$hook_idx\" git commit -q --no-verify --allow-empty -m 'caller msg'",
             'rm -f "$hook_idx"',
             *denials,
             "git show HEAD:a.txt >/dev/null",

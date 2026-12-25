@@ -93,9 +93,7 @@ def _skips_verification(commit_options: Sequence[str]) -> bool:
     for token in commit_options:
         option, assigned, _ = token.partition("=")
         canonical = resolve_long_option("commit", option)
-        if not assigned and (
-            canonical == "--no-verify" or _NO_VERIFICATION_SHORT_OPTION.fullmatch(token) is not None
-        ):
+        if not assigned and (canonical == "--no-verify" or _NO_VERIFICATION_SHORT_OPTION.fullmatch(token) is not None):
             skipped = True
         elif not assigned and canonical in _REENABLE_VERIFICATION_OPTIONS:
             skipped = False
@@ -109,9 +107,7 @@ def hooks_in_reach(split: SplitCommand) -> frozenset[str]:
     commit_options = [option for option, _ in options_with_next_argument("commit", split.arguments)]
     if _skips_verification(commit_options):
         reach -= _COMMIT_HOOKS_SKIPPED_WITHOUT_VERIFICATION
-    if not any(
-        "=" not in token and resolve_long_option("commit", token) == _AMEND_OPTION for token in commit_options
-    ):
+    if not any("=" not in token and resolve_long_option("commit", token) == _AMEND_OPTION for token in commit_options):
         reach -= _COMMIT_HOOKS_OF_AN_AMEND
     return reach
 
@@ -167,9 +163,7 @@ def configured_programs(read: GitRead, global_options: list[str]) -> ConfiguredP
     monitors = [entry for entry, key in zip(configured, keys, strict=True) if key == _FILE_SYSTEM_MONITOR_KEY]
     hook_keys = [key for key in keys if key.startswith(_HOOK_KEY_PREFIX)]
     filter_names = frozenset(
-        key.removeprefix(_FILTER_KEY_PREFIX).rsplit(".", 1)[0]
-        for key in keys
-        if key.startswith(_FILTER_KEY_PREFIX)
+        key.removeprefix(_FILTER_KEY_PREFIX).rsplit(".", 1)[0] for key in keys if key.startswith(_FILTER_KEY_PREFIX)
     )
     # why: git lists the values in the order it reads them and uses the last one
     starts_a_monitor = bool(monitors) and _starts_a_file_system_monitor(monitors[-1])

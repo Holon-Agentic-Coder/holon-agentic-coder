@@ -34,7 +34,7 @@ _ENTRY_OF_A_COMMIT = re.compile(rf"(?P<action>{'|'.join(map(re.escape, _COMMIT_A
 # why: git logs the first line of the message with each run of these as one space
 _BLANKS_IN_A_REFLOG_ENTRY = re.compile(r"[ \t\r]+")
 _OTHER_MESSAGE_LONG_OPTIONS = frozenset(
-    "--reuse-message --reedit-message --fixup --squash --template --trailer --signoff --edit".split()
+    {"--reuse-message", "--reedit-message", "--fixup", "--squash", "--template", "--trailer", "--signoff", "--edit"}
 )
 _FLAG_UPDATES: dict[str, tuple[str, bool]] = {
     "--amend": ("amends", True),
@@ -176,12 +176,10 @@ def _is_on_the_same_branch_or_stays_detached(before: RepositorySnapshot, after: 
 
 def _normalize_message(text: str) -> str:
     lines = [line.rstrip() for line in text.replace("\r\n", "\n").split("\n")]
-    while lines and not lines[0]:
-        lines.pop(0)
-    while lines and not lines[-1]:
-        lines.pop()
+    start = next((i for i, line in enumerate(lines) if line), len(lines))
+    end = len(lines) - next((i for i, line in enumerate(reversed(lines)) if line), len(lines))
     collapsed: list[str] = []
-    for line in lines:
+    for line in lines[start:end]:
         if line or (collapsed and collapsed[-1]):
             collapsed.append(line)
     return "\n".join(collapsed)
@@ -198,9 +196,7 @@ def _read_message_file(global_options: Sequence[str], cwd: str | None, file_argu
         return None
 
 
-def _message_matches(
-    options: _CommitOptions, global_options: Sequence[str], cwd: str | None, message: str
-) -> bool:
+def _message_matches(options: _CommitOptions, global_options: Sequence[str], cwd: str | None, message: str) -> bool:
     if not options.allow_empty_message and not message.strip():
         return False
     if options.uses_other_message_source:
@@ -272,22 +268,16 @@ def _named_only_commit_matches(
     read: GitRead, split: SplitCommand, options: _CommitOptions, heads: tuple[str, str], trees: _TreeContext
 ) -> bool:
     before_head, after_head = heads
-    in_index = read_listing(
-        read, split.global_options, ("ls-files", "--cached", "--full-name", "-z", "--", *options.pathspecs)
-    )
-    in_after = read_listing(
-        read, split.global_options, ("ls-tree", "-r", "--name-only", "-z", after_head, "--", *options.pathspecs)
-    )
-    in_before = (
-        read_listing(
-            read, split.global_options, ("ls-tree", "-r", "--name-only", "-z", before_head, "--", *options.pathspecs)
-        )
-        if before_head
-        else ""
-    )
-    if in_index is None or in_after is None or in_before is None:
+    queries: list[Sequence[str]] = [
+        ("ls-files", "--cached", "--full-name", "-z", "--", *options.pathspecs),
+        ("ls-tree", "-r", "--name-only", "-z", after_head, "--", *options.pathspecs),
+    ]
+    if before_head:
+        queries.append(("ls-tree", "-r", "--name-only", "-z", before_head, "--", *options.pathspecs))
+    listings = [read_listing(read, split.global_options, query) for query in queries]
+    if any(listing is None for listing in listings):
         return False
-    matched = set(filter(None, (*in_index.split("\0"), *in_after.split("\0"), *in_before.split("\0"))))
+    matched = {path for listing in listings if listing for path in listing.split("\0") if path}
     if any(trees.after_index.get(path) != trees.after_tree.get(path) for path in matched):
         return False
     if not _work_tree_matches_index(read, split.global_options, options.pathspecs):
@@ -296,6 +286,22 @@ def _named_only_commit_matches(
     if any(trees.after_tree.get(path) != trees.before_tree.get(path) for path in unmatched):
         return False
     return options.allow_empty or options.amends or trees.after_tree != trees.before_tree
+
+
+def _staged_paths_match_commit(read: GitRead, global_options: list[str], trees: _TreeContext, way_up: str) -> bool:
+    staged_before = {
+        path
+        for path in set(trees.before_index) | set(trees.before_tree)
+        if trees.before_index.get(path) != trees.before_tree.get(path)
+    }
+    for path in staged_before:
+        if trees.after_tree.get(path) == trees.before_index.get(path):
+            continue
+        if trees.after_tree.get(path) == trees.before_tree.get(path):
+            return False
+        if not _work_tree_matches_index(read, global_options, (os.path.join(way_up, path),)):
+            return False
+    return True
 
 
 def _tree_and_index_match(
@@ -309,21 +315,16 @@ def _tree_and_index_match(
     trees = _TreeContext(before_tree, after_tree, before_index, after_index)
     if options.pathspecs and not options.include_paths:
         return _named_only_commit_matches(read, split, options, (before.head, after.head), trees)
-    if after_index != after_tree:
+    if after_index != after_tree or not _staged_paths_match_commit(
+        read, split.global_options, trees, after.places.way_up_to_the_work_tree or ""
+    ):
         return False
-    way_up = after.places.way_up_to_the_work_tree or ""
-    staged_before = {p for p in set(before_index) | set(before_tree) if before_index.get(p) != before_tree.get(p)}
-    for path in staged_before:
-        if after_tree.get(path) == before_index.get(path):
-            continue
-        if after_tree.get(path) == before_tree.get(path):
-            return False
-        if not _work_tree_matches_index(read, split.global_options, (os.path.join(way_up, path),)):
-            return False
     if options.all_tracked and not _work_tree_matches_index(read, split.global_options):
         return False
-    if options.include_paths and options.pathspecs and not _work_tree_matches_index(
-        read, split.global_options, options.pathspecs
+    if (
+        options.include_paths
+        and options.pathspecs
+        and not _work_tree_matches_index(read, split.global_options, options.pathspecs)
     ):
         return False
     return options.allow_empty or options.amends or after_tree != before_tree

@@ -68,8 +68,7 @@ def staged_entries(index: bytes, object_id_bytes: int) -> tuple[bytes, ...] | No
         return None
     # why: the times, device, inode, owner and size around the mode change whenever git refreshes the entry
     return tuple(
-        index[start:path_end][_MODE] + index[start:path_end][_OBJECT_ID_OFFSET:]
-        for start, _, _, path_end in spans
+        index[start:path_end][_MODE] + index[start:path_end][_OBJECT_ID_OFFSET:] for start, _, _, path_end in spans
     )
 
 

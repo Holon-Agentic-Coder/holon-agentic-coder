@@ -7,6 +7,8 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+from sandbox_executor.git_retry_options import KNOWN_LONG_OPTIONS, VALUE_LONG_OPTIONS
+
 GitRead = Callable[[list[str]], "subprocess.CompletedProcess[str] | None"]
 
 _GLOBAL_OPTIONS_WITH_VALUE = frozenset({"-C", "-c", "--git-dir", "--work-tree"})
@@ -31,15 +33,60 @@ READ_ONLY_SUBCOMMANDS = frozenset(
 )
 
 _CLONE_VALUE_OPTIONS = frozenset(
-    "-b --branch -o --origin --depth --reference --reference-if-able -c --config --template "
-    "--separate-git-dir --filter -j --jobs -u --upload-pack --shallow-since --shallow-exclude "
-    "--server-option".split()
+    {
+        "-b",
+        "--branch",
+        "-o",
+        "--origin",
+        "--depth",
+        "--reference",
+        "--reference-if-able",
+        "-c",
+        "--config",
+        "--template",
+        "--separate-git-dir",
+        "--filter",
+        "-j",
+        "--jobs",
+        "-u",
+        "--upload-pack",
+        "--shallow-since",
+        "--shallow-exclude",
+        "--server-option",
+    }
 )
 _CLONE_FLAGS = frozenset(
-    "-q --quiet -v --verbose --progress -n --no-checkout --bare --mirror -l --local --no-local "
-    "--no-hardlinks -s --shared --dissociate --single-branch --no-single-branch --no-tags --tags "
-    "--recurse-submodules --shallow-submodules --no-shallow-submodules --remote-submodules "
-    "--no-remote-submodules --sparse --also-filter-submodules --reject-shallow --no-reject-shallow".split()
+    {
+        "-q",
+        "--quiet",
+        "-v",
+        "--verbose",
+        "--progress",
+        "-n",
+        "--no-checkout",
+        "--bare",
+        "--mirror",
+        "-l",
+        "--local",
+        "--no-local",
+        "--no-hardlinks",
+        "-s",
+        "--shared",
+        "--dissociate",
+        "--single-branch",
+        "--no-single-branch",
+        "--no-tags",
+        "--tags",
+        "--recurse-submodules",
+        "--shallow-submodules",
+        "--no-shallow-submodules",
+        "--remote-submodules",
+        "--no-remote-submodules",
+        "--sparse",
+        "--also-filter-submodules",
+        "--reject-shallow",
+        "--no-reject-shallow",
+    }
 )
 
 _STANDARD_INPUT_OPTIONS = frozenset({"--stdin", "--batch", "--batch-check", "--batch-command"})
@@ -55,37 +102,6 @@ _INTERACTIVE_OPTIONS = {
     "commit": re.compile(rf"--patch|--interactive|-{_COMMIT_FLAG_LETTERS}p.*"),
 }
 _COMMIT_SHORT_OPTION_TAKING_NEXT = re.compile(rf"-{_COMMIT_FLAG_LETTERS}[mFCct]")
-_VALUE_LONG_OPTIONS: dict[str, frozenset[str]] = {
-    "commit": frozenset(
-        "--message --file --reuse-message --reedit-message --template --author --date "
-        "--cleanup --fixup --squash --trailer --pathspec-from-file".split()
-    ),
-    "add": frozenset("--pathspec-from-file --chmod".split()),
-}
-_KNOWN_LONG_OPTIONS: dict[str, frozenset[str]] = {
-    "commit": _VALUE_LONG_OPTIONS["commit"]
-    | frozenset(
-        "--quiet --no-quiet --verbose --no-verbose --no-file --no-author --no-date --no-message "
-        "--no-reedit-message --no-reuse-message --no-fixup --no-squash --reset-author --no-reset-author "
-        "--signoff --no-signoff --no-template --edit --no-edit --no-cleanup --status --no-status "
-        "--gpg-sign --no-gpg-sign --all --no-all --include --no-include --interactive --no-interactive "
-        "--patch --no-patch --only --no-only --no-verify --verify --no-no-verify --dry-run --no-dry-run "
-        "--short --no-short --branch --no-branch --ahead-behind --no-ahead-behind --porcelain --no-porcelain "
-        "--long --no-long --null --no-null --amend --no-amend --no-post-rewrite --post-rewrite "
-        "--no-no-post-rewrite --untracked-files --no-untracked-files --no-pathspec-from-file "
-        "--pathspec-file-nul --no-pathspec-file-nul --allow-empty --no-allow-empty "
-        "--allow-empty-message --no-allow-empty-message".split()
-    ),
-    "add": _VALUE_LONG_OPTIONS["add"]
-    | frozenset(
-        "--dry-run --no-dry-run --verbose --no-verbose --interactive --no-interactive --patch --no-patch "
-        "--edit --no-edit --force --no-force --update --no-update --renormalize --no-renormalize "
-        "--intent-to-add --no-intent-to-add --all --no-all --ignore-removal --no-ignore-removal "
-        "--refresh --no-refresh --ignore-errors --no-ignore-errors --ignore-missing --no-ignore-missing "
-        "--sparse --no-sparse --no-chmod --no-pathspec-from-file --pathspec-file-nul "
-        "--no-pathspec-file-nul --warn-embedded-repo --no-warn-embedded-repo".split()
-    ),
-}
 _END_OF_OPTIONS = "--"
 
 _REWRITTEN_OUTPUT_OPTIONS = {
@@ -142,7 +158,7 @@ def _options_before_paths(arguments: Sequence[str]) -> list[str]:
 
 
 def resolve_long_option(subcommand: str, option: str) -> str:
-    known = _KNOWN_LONG_OPTIONS.get(subcommand)
+    known = KNOWN_LONG_OPTIONS.get(subcommand)
     if known is None or not option.startswith("--") or len(option) <= 2:
         return option
     if option in known:
@@ -153,7 +169,7 @@ def resolve_long_option(subcommand: str, option: str) -> str:
 
 def _takes_next_argument(subcommand: str, token: str) -> bool:
     if token.startswith("--"):
-        return "=" not in token and resolve_long_option(subcommand, token) in _VALUE_LONG_OPTIONS.get(subcommand, ())
+        return "=" not in token and resolve_long_option(subcommand, token) in VALUE_LONG_OPTIONS.get(subcommand, ())
     return subcommand == "commit" and _COMMIT_SHORT_OPTION_TAKING_NEXT.fullmatch(token) is not None
 
 

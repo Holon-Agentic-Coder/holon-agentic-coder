@@ -68,9 +68,7 @@ def test_unused_filter_lfs_stops_none_of_add_commit_and_fetch(work: Path, argume
 
 
 @pytest.mark.parametrize("source", ["gitattributes", "info_attributes", "core_attributes_file"])
-def test_assigned_filter_stops_add_on_matching_path_and_commit_all(
-    work: Path, tmp_path: Path, source: str
-) -> None:
+def test_assigned_filter_stops_add_on_matching_path_and_commit_all(work: Path, tmp_path: Path, source: str) -> None:
     _configure_lfs_filter(work)
     if source == "gitattributes":
         (work / ".gitattributes").write_text("*.bin filter=lfs\n", encoding="utf-8")

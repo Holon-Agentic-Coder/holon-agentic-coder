@@ -52,9 +52,7 @@ def _split_nul_paths(listing: str | None) -> set[str] | None:
     return set(filter(None, listing.split("\0")))
 
 
-def _touched_paths_for_add(
-    split: SplitCommand, way_up: str, read_after_failure: GitRead
-) -> set[str] | None:
+def _touched_paths_for_add(split: SplitCommand, way_up: str, read_after_failure: GitRead) -> set[str] | None:
     pathspecs = positional_arguments("add", split.arguments)
     is_broad, is_forced = _add_flags(split.arguments)
     if not pathspecs or is_broad:
@@ -71,9 +69,7 @@ def _touched_paths_for_add(
     return _split_nul_paths(read_listing(read_after_failure, split.global_options, args_list))
 
 
-def _touched_paths(
-    split: SplitCommand, way_up: str, read_after_failure: GitRead
-) -> set[str] | None:
+def _touched_paths(split: SplitCommand, way_up: str, read_after_failure: GitRead) -> set[str] | None:
     if _has_pathspec_from_file(split.subcommand, split.arguments):
         return None
     modified = _split_nul_paths(read_listing(read_after_failure, split.global_options, _DIFF_FILES_READ))

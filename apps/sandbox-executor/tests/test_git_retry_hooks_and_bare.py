@@ -165,9 +165,7 @@ def test_a_configured_fsmonitor_keeps_the_first_error_of_a_command_without_a_wor
 
 @pytest.mark.parametrize("command", ("add", "commit"))
 @pytest.mark.parametrize("program", ("clean filter", "process filter"))
-def test_an_assigned_filter_keeps_the_first_error_of_add_and_commit(
-    work: Path, program: str, command: str
-) -> None:
+def test_an_assigned_filter_keeps_the_first_error_of_add_and_commit(work: Path, program: str, command: str) -> None:
     _configure(work, program)
     (work / ".gitattributes").write_text("a.txt filter=kept\n", encoding="utf-8")
     _run_once_keeping_the_first_error(RetriedGit(work, _COMMANDS[command], first_read_is_denied=True), PROGRAM_STOP)
@@ -188,9 +186,7 @@ def test_a_switched_off_fsmonitor_is_no_configured_program(work: Path, command: 
 
 
 NO_PROGRAM = ConfiguredPrograms(holds_a_hook=False, starts_a_file_system_monitor=False, configured_filters=frozenset())
-MONITOR_ONLY = ConfiguredPrograms(
-    holds_a_hook=False, starts_a_file_system_monitor=True, configured_filters=frozenset()
-)
+MONITOR_ONLY = ConfiguredPrograms(holds_a_hook=False, starts_a_file_system_monitor=True, configured_filters=frozenset())
 FILTER_ONLY = ConfiguredPrograms(
     holds_a_hook=False, starts_a_file_system_monitor=False, configured_filters=frozenset({"kept"})
 )

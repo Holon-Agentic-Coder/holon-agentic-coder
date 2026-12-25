@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import pytest
+from sandbox_executor.entrypoint import review_loop_resolver
 from sandbox_executor.entrypoint.review_loop_prompt import _build_resolver_prompt
 from sandbox_executor.flow import FlowContext
 from sandbox_executor.flow.review.adjudication_turn import _begin_pass
@@ -25,7 +27,10 @@ from sandbox_executor.review_target import ReviewTarget
 
 from tests.flow.helpers import _git
 from tests.flow.review.test_adjudication_turn import _turn_fixture
+from tests.test_resolver_prompt_delivery import recorder, stubbed_credentials
 from tests.test_review_ensemble import TEMPLATE_PATH
+
+__all__ = ["recorder", "stubbed_credentials"]
 
 INTENT = "I-1700000001-amend-flow"
 HEAD_BRANCH = f"{INTENT}/P-1700000002-CLA-CO5.5/E-1700000003-CLA-CO5.5/_"
@@ -252,6 +257,20 @@ def test_the_resolver_prompt_after_a_second_amendment_holds_the_second_text_only
     _commit(repo, {LEDGER: _ledger_text(*rows)}, "intent: amended twice")
 
     _holds_only(_resolver_prompt(repo), SECOND_TEXTS, (*FIRST_TEXTS, *SECOND_DROPPED))
+
+
+def test_the_resolver_agent_executable_receives_the_amended_intent_once(repo: Path, recorder: Any) -> None:
+    rows = [_row(INTENT, FIRST), _row(INTENT, AMENDED, status="amended"), _row(INTENT, SECOND, status="amended")]
+    _commit(repo, {LEDGER: _ledger_text(*rows)}, "intent: amended twice")
+    # why: the recording executable reads the prompt from its file or stdin, the route of a prompt over the argv limit
+    finding = replace(FINDING, recommendation="Fix line 1. " * 12_000)
+    dispositions_path = str(recorder.directory / "dispositions.json")
+    prompt = _build_resolver_prompt(str(repo), HEAD_BRANCH, 1, [finding], dispositions_path)
+
+    review_loop_resolver._run_resolver_agent(str(repo), "claude", "model", prompt, dispositions_path)
+
+    (received,) = recorder.received_prompts()
+    _holds_only(received, (*SECOND_TEXTS, finding.recommendation), (*FIRST_TEXTS, *SECOND_DROPPED))
 
 
 def test_the_resolver_of_a_sub_intent_reads_the_row_of_the_sub_intent(repo: Path) -> None:

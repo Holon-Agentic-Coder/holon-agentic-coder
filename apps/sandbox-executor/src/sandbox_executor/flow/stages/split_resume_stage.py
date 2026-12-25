@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from typing import Any
 
 from sandbox_executor.flow.child_progress import _PARENT_AMENDMENT_KEY, MERGED, PROGRESS_KEY
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageStatus
@@ -14,7 +15,9 @@ _REVIEW = FlowStage.REVIEW.value
 _CALIBRATE = FlowStage.CALIBRATE.value
 
 
-def _is_amended_split_parent(context: FlowContext) -> bool:
+def _is_amended_split_parent(context: Any) -> bool:
+    if not isinstance(getattr(context, "stage_results", None), Mapping):
+        return False
     payload = _decomposition_payload(context)
     if payload is None:
         return False

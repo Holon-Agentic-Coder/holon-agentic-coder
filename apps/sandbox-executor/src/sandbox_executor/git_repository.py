@@ -1,10 +1,19 @@
 from __future__ import annotations
 
+import inspect
 import logging
 import subprocess
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
+from sandbox_executor.git_object_retry import (
+    RetriedOutcome,
+    annotated_called_process_error,
+    annotated_result,
+    run_with_object_retry,
+    with_note,
+)
 from sandbox_executor.redaction import redact_agent_secrets, redact_command
 
 # why: run_git moved out of git.py; keep its original logger name so log filters stay stable
@@ -24,6 +33,36 @@ class GitCommandError(RuntimeError):
         super().__init__(f"Git command failed with exit code {returncode}: git {cmd}\n{stderr}")
 
 
+class UnreadableObjectGitError(GitCommandError):
+    def __init__(self, error: GitCommandError, object_id: str, attempts: int) -> None:
+        self.object_id = object_id
+        self.attempts = attempts
+        retried = RetriedOutcome(error, object_id, attempts)
+        super().__init__(error.returncode, error.cmd, with_note(error.stderr, retried.note()))
+
+
+GitRunOutcome = subprocess.CompletedProcess[str] | GitCommandError | subprocess.CalledProcessError
+
+
+def _settled(retried: RetriedOutcome[Any]) -> subprocess.CompletedProcess[str]:
+    outcome = retried.outcome
+    object_id = retried.unreadable_object_id
+    if isinstance(outcome, GitCommandError):
+        raise outcome if object_id is None else UnreadableObjectGitError(outcome, object_id, retried.attempts)
+    if isinstance(outcome, subprocess.CalledProcessError):
+        raise outcome if object_id is None else annotated_called_process_error(outcome, retried)
+    return annotated_result(retried)
+
+
+def _runner_accepts_timeout(runner: GitRunnerCallable) -> bool:
+    # why: decided before any call, so a runner without a timeout parameter is never run twice to find out
+    try:
+        parameters = inspect.signature(runner).parameters.values()
+    except (TypeError, ValueError):
+        return False
+    return any(parameter.name == "timeout" or parameter.kind is parameter.VAR_KEYWORD for parameter in parameters)
+
+
 def run_git(
     args: list[str],
     cwd: str | None = None,
@@ -35,27 +74,37 @@ def run_git(
     applied_timeout = (
         max(timeout, INDEX_REFRESH_TIMEOUT_SECONDS) if timeout is not None and args[:1] == ["status"] else timeout
     )
-    try:
-        res = subprocess.run(
-            ["git", *args],
-            cwd=working_dir,
-            env=env,
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=applied_timeout,
-        )
-    except subprocess.TimeoutExpired as exc:
-        cmd_str = redact_command(args)
-        logger.error(f"Git command timed out after {applied_timeout}s: git {cmd_str}")
-        raise TimeoutError(f"Git command timed out after {applied_timeout}s: git {cmd_str}") from exc
+    command = ["git", *args]
 
-    if check and res.returncode != 0:
-        err = redact_agent_secrets(res.stderr.strip() or res.stdout.strip())
-        cmd_str = redact_command(args)
-        raise GitCommandError(res.returncode, cmd_str, err)
+    def attempt() -> subprocess.CompletedProcess[str]:
+        try:
+            return subprocess.run(
+                command,
+                cwd=working_dir,
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=applied_timeout,
+            )
+        except subprocess.TimeoutExpired as exc:
+            cmd_str = redact_command(args)
+            logger.error(f"Git command timed out after {applied_timeout}s: git {cmd_str}")
+            raise TimeoutError(f"Git command timed out after {applied_timeout}s: git {cmd_str}") from exc
 
-    return res
+    retried = run_with_object_retry(command, attempt)
+    if check and retried.outcome.returncode != 0:
+        raise _settled_git_error(args, retried)
+    return annotated_result(retried)
+
+
+def _settled_git_error(args: list[str], retried: RetriedOutcome[subprocess.CompletedProcess[str]]) -> GitCommandError:
+    res = retried.outcome
+    error = GitCommandError(
+        res.returncode, redact_command(args), redact_agent_secrets(res.stderr.strip() or res.stdout.strip())
+    )
+    object_id = retried.unreadable_object_id
+    return error if object_id is None else UnreadableObjectGitError(error, object_id, retried.attempts)
 
 
 class GitRepository:
@@ -66,6 +115,7 @@ class GitRepository:
     ) -> None:
         self.repo_dir = str(repo_dir)
         self._runner = runner
+        self._runner_takes_timeout = runner is not None and _runner_accepts_timeout(runner)
 
     def run(
         self,
@@ -78,11 +128,19 @@ class GitRepository:
             clean_args = args[1:] if args and args[0] == "git" else args
             return run_git(clean_args, cwd=self.repo_dir, check=check, timeout=timeout, env=env)
 
+        runner = self._runner
         cmd = ["git", *args] if not (args and args[0] == "git") else list(args)
-        try:
-            return self._runner(cmd, cwd=self.repo_dir, check=check, timeout=timeout, env=env)
-        except TypeError:
-            return self._runner(cmd, cwd=self.repo_dir, check=check, env=env)
+        options: dict[str, Any] = {"cwd": self.repo_dir, "check": check, "env": env}
+        if self._runner_takes_timeout:
+            options["timeout"] = timeout
+
+        def attempt() -> GitRunOutcome:
+            try:
+                return runner(cmd, **options)
+            except (GitCommandError, subprocess.CalledProcessError) as error:
+                return error
+
+        return _settled(run_with_object_retry(cmd, attempt))
 
     def rev_parse(
         self,

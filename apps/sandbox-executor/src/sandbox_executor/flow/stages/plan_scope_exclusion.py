@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from sandbox_executor.intent_scope_bound import intent_scope_bound
 from sandbox_executor.out_of_touch_set_evidence import (
     ExcludedEntry,
     excluded_intent_entries,
@@ -14,8 +15,8 @@ from sandbox_executor.touch_set import TouchSetEntry, entry_matches
 
 def _excluded_path_refusals(intent_data: Mapping[str, Any] | None, paths: Sequence[str]) -> dict[str, str]:
     excluded = excluded_intent_entries(intent_data)
-    scope = intent_scope_entries((intent_data or {}).get("scope"))
-    # why: a path the intent scope names is no widening, so it is not checked for exclusion (as in _scope_violations).
+    # why: a child has no scope, only root_scope; a path the scope bound names is no widening, so it is not checked.
+    scope = intent_scope_entries(intent_scope_bound(intent_data))
     outside_scope = [path for path in paths if not any(entry_matches(entry, path) for entry in scope)]
     refusals = ((path, exclusion_refusal(path, excluded)) for path in outside_scope)
     return {path: refusal for path, refusal in refusals if refusal is not None}

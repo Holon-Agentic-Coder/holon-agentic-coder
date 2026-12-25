@@ -179,10 +179,13 @@ def test_the_child_planner_never_records_the_excluded_file_after_the_feedback(tm
     assert EXCLUDED_FILE not in capsys.readouterr().err
 
 
-def test_a_child_checks_a_root_scope_path_against_the_inherited_lists():
+@pytest.mark.parametrize("depth", [1, 2], ids=["child", "grandchild"])
+def test_a_descendant_skips_a_root_scope_path_like_its_root(depth: int):
     root = _root_intent(scope=[SCOPE_FILE, EXCLUDED_FILE])
-    child = _descendant_of(root)
+    descendant = _descendant_of(root, depth)
+    plan_content = _plan_listing(SCOPE_FILE, EXCLUDED_FILE)
 
-    assert child["root_scope"] == [SCOPE_FILE, EXCLUDED_FILE]
-    assert _excluded_path_refusals(root, [EXCLUDED_FILE]) == {}
-    assert list(_excluded_path_refusals(child, [EXCLUDED_FILE])) == [EXCLUDED_FILE]
+    assert descendant["root_scope"] == [SCOPE_FILE, EXCLUDED_FILE]
+    for intent_data in (root, descendant):
+        assert _excluded_path_refusals(intent_data, [EXCLUDED_FILE]) == {}
+        assert plan_scope_guard._out_of_scope_touch_set_paths(intent_data, plan_content) == []

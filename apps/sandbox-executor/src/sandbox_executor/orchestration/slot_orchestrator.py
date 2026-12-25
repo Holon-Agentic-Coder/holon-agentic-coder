@@ -11,13 +11,7 @@ from sandbox_executor.orchestration.card_moves import EVENT_LAUNCH, CardMover
 from sandbox_executor.orchestration.flow_exit import classify_flow_exit, read_flow_state
 from sandbox_executor.orchestration.github_budget import GitHubRequestBudget
 from sandbox_executor.orchestration.host_limits import HostReading, admissible_runner_classes, stdlib_host_reading
-from sandbox_executor.orchestration.launch_ledger import (
-    FAILED_OUTCOME,
-    LAUNCH_ROW,
-    LAUNCHED_OUTCOME,
-    IdleRecord,
-    LaunchLedger,
-)
+from sandbox_executor.orchestration.launch_ledger import FAILED_OUTCOME, LAUNCH_ROW, LAUNCHED_OUTCOME, LaunchLedger
 from sandbox_executor.orchestration.slot_card_flows import CardFlowFinder
 from sandbox_executor.orchestration.slot_card_launcher import (
     CardLauncher,
@@ -35,8 +29,9 @@ from sandbox_executor.orchestration.slot_card_parking import (
 )
 from sandbox_executor.orchestration.slot_drafting import DRAFTING_PICK_CLASS, DraftDispatcher
 from sandbox_executor.orchestration.slot_exit_actions import FinishedFlow, SlotExitActions
-from sandbox_executor.orchestration.slot_exit_settlement import record_busy_slots, resolve_exit_state
+from sandbox_executor.orchestration.slot_exit_settlement import resolve_exit_state
 from sandbox_executor.orchestration.slot_gate import open_rows
+from sandbox_executor.orchestration.slot_idle_time import SlotIdleTime, SlotPass, record_slot_pass
 from sandbox_executor.orchestration.slot_keeper import (
     SlotQueueItem,
     active_leases,
@@ -97,6 +92,7 @@ class OrchestratorSeams:
     post_merge: PostMergeRunner | None = None
     # why: a ruff PLR0913 cap of 5 constructor parameters puts the flow state directory beside the other seams
     flow_state_dir: Path | None = None
+    idle_time: SlotIdleTime | None = None
 
 
 @dataclass
@@ -182,9 +178,8 @@ class SlotOrchestrator:
         state = _PassState(remaining=unheld.launchable, cards_by_id=cards_by_id, parked_any=parked_any)
         self._fill_free_slots(rows, free_rows, state, now)
         self._retain_pending(state)
-        for slot_id, cause in state.idle.items():
-            self._ledger.append_row(IdleRecord(slot_id, cause, now).to_row())
-        record_busy_slots(self._ledger, self._running, now)
+        slot_pass = SlotPass(rows, self._running, state.idle, state.skipped, state.launched)
+        record_slot_pass(self._ledger, self._seams.idle_time, slot_pass, now)
         return build_status_payload(
             slots=status_slots(rows, self._running, self._draining, self._state_dir),
             queue=(*status_queue(state.remaining, state.skipped), *self._resumes.waiting_rows()),

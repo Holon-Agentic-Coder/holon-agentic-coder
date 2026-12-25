@@ -1,12 +1,13 @@
 from __future__ import annotations
 
+from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import pytest
 from sandbox_executor.orchestration.launch_ledger import LaunchLedger
-from sandbox_executor.orchestration.slot_idle_causes import AWAITING_NEXT_PASS, UNKNOWN_CAUSE
+from sandbox_executor.orchestration.slot_idle_causes import AWAITING_NEXT_PASS, IDLE_CAUSES, UNKNOWN_CAUSE
 from sandbox_executor.orchestration.slot_idle_time import (
     ALLOWED_GAP_POLL_INTERVALS,
     OBSERVATION_FILE,
@@ -17,7 +18,16 @@ from sandbox_executor.orchestration.slot_idle_time import (
 from sandbox_executor.orchestration.slot_stage_budgets import METRICS_FILE
 from sandbox_executor.orchestration.stage_metrics import StageMetricsLog
 from sandbox_executor.orchestration.work_queue import WorkEntry
-from tests.orchestration.slot_rigs import LEDGER_FILE, SLOT_A, idle_intervals, orchestrator_gaps
+from tests.orchestration.slot_rigs import (
+    LEDGER_FILE,
+    LOOP_POLL_SECONDS,
+    LOOP_START,
+    SLOT_A,
+    TableModeLoop,
+    idle_intervals,
+    orchestrator_gaps,
+)
+from tests.orchestration.test_slot_orchestrator_card_moves import StubLauncher
 
 POLL_SECONDS = 30.0
 ALLOWED_GAP_SECONDS = ALLOWED_GAP_POLL_INTERVALS * POLL_SECONDS
@@ -26,6 +36,8 @@ CARD = WorkEntry(entry_id="7", pick_class="ready")
 OTHER_CARD = WorkEntry(entry_id="8", pick_class="ready")
 QUEUE_EMPTY = {"slot-a": "queue_empty"}
 RUNNING_CARD = {"slot-a": CARD}
+SECOND_PASS = LOOP_START + LOOP_POLL_SECONDS
+LAUNCH_READY_CARD: dict[str, object] = {"entry_id": "42", "files": ["pkg/a.py"], "launch_ready": True}
 
 
 def observed_pass(state_dir: Path, now: float, **pass_fields: Any) -> None:
@@ -149,3 +161,59 @@ def test_the_ledger_rows_of_a_pass_are_the_same_with_and_without_the_recorder(tm
         {"kind": "busy", "slot_id": "slot-b", "entry_id": "7", "timestamp": 100.0},
     ]
     assert not (tmp_path / "unmeasured" / OBSERVATION_FILE).exists()
+
+
+@pytest.fixture
+def loop(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[TableModeLoop]:
+    table_loop = TableModeLoop(tmp_path, monkeypatch, StubLauncher())
+    yield table_loop
+    assert {cause for *_interval, cause in idle_intervals(table_loop.state_dir)} <= set(IDLE_CAUSES)
+
+
+def test_two_passes_over_an_empty_queue_write_one_idle_row_per_enabled_slot(loop: TableModeLoop) -> None:
+    loop.use_slots({"slot_id": "slot-1"}, {"slot_id": "slot-2"}, {"slot_id": "slot-3", "enabled": False})
+    loop.run(2)
+    assert idle_intervals(loop.state_dir) == [
+        ("slot-1", LOOP_START, SECOND_PASS, "queue_empty"),
+        ("slot-2", LOOP_START, SECOND_PASS, "queue_empty"),
+    ]
+    assert orchestrator_gaps(loop.state_dir) == []
+
+
+def test_idle_seconds_plus_flow_running_seconds_equal_the_window_within_one_poll_interval(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    launcher = StubLauncher()
+    loop = TableModeLoop(tmp_path, monkeypatch, launcher)
+    launched_at, settled_at = SECOND_PASS, LOOP_START + 3 * LOOP_POLL_SECONDS
+    # why: the fake flow keeps no clock, so the test names the moment it ended, 20 seconds before the settling pass
+    flow_ended_at = settled_at - 20.0
+
+    def flow_ends() -> None:
+        loop.cards.clear()
+        launcher.exit_codes["slot-1"] = 0
+
+    loop.between_passes = [lambda: loop.cards.append(LAUNCH_READY_CARD), lambda: None, flow_ends]
+    loop.run(6)
+    intervals = idle_intervals(loop.state_dir)
+    assert intervals == [
+        ("slot-1", LOOP_START, launched_at, "queue_empty"),
+        ("slot-1", settled_at - LOOP_POLL_SECONDS, settled_at, AWAITING_NEXT_PASS),
+        ("slot-1", settled_at, settled_at + LOOP_POLL_SECONDS, "queue_empty"),
+        ("slot-1", settled_at + LOOP_POLL_SECONDS, loop.now, "queue_empty"),
+    ]
+    idle_seconds = sum(ended_at - started_at for _slot_id, started_at, ended_at, _cause in intervals)
+    accounted_seconds = idle_seconds + (flow_ended_at - launched_at)
+    assert 0.0 <= accounted_seconds - (loop.now - LOOP_START) <= LOOP_POLL_SECONDS
+
+
+def test_a_status_run_writes_no_observation_and_no_row(loop: TableModeLoop) -> None:
+    observation = loop.state_dir / OBSERVATION_FILE
+    loop.run(1, "--status")
+    assert not observation.exists()
+    loop.run(1, "--once")
+    stored = observation.read_text(encoding="utf-8")
+    loop.now += LOOP_POLL_SECONDS
+    loop.run(1, "--status")
+    assert observation.read_text(encoding="utf-8") == stored
+    assert idle_intervals(loop.state_dir) == []

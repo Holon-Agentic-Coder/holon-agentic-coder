@@ -14,6 +14,7 @@ from sandbox_executor.redaction import redact_command_args
 from sandbox_executor.review_ensemble_serialization import deserialize_reviewer_result, serialize_reviewer_result
 from sandbox_executor.review_ensemble_types import ConsensusVerdict, ReviewerResult, ReviewerStatus, ReviewerVerdict
 from sandbox_executor.review_failure import log_failed_turn, missing_report_reason
+from sandbox_executor.review_intent_section import intent_section_of, place_intent_section
 from sandbox_executor.review_request import ReviewRequest, build_scoped_diff, format_scoped_body
 from sandbox_executor.review_scoped_guard import (
     fresh_guard_record,
@@ -62,7 +63,9 @@ def build_review_request(  # noqa: PLR0913
     if not target.head_sha:
         raise RuntimeError(f"'{target.head_branch}' has no resolved head commit to review")
     diff_text, scoped = build_scoped_diff(repo_dir, base_ref, target.head_sha, review_paths=review_paths)
-    body = format_scoped_body(target.body or pr_body, scoped)
+    # why: the body of an existing pull request wins over the given one, which alone carries the effective intent
+    described = place_intent_section(target.body or pr_body, intent_section_of(pr_body))
+    body = format_scoped_body(described, scoped)
     return ReviewRequest(repo_dir, target.head_sha, base_ref, target.title or pr_title, body, diff_text, iteration)
 
 

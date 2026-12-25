@@ -6,10 +6,12 @@ from typing import TYPE_CHECKING, Any, TypeGuard
 
 from sandbox_executor.flow.review import adjudication as review_adjudication
 from sandbox_executor.flow.review import delta_review, records
-from sandbox_executor.flow.review.approval_fingerprint import approval_fingerprint_of, fingerprints_match
+from sandbox_executor.flow.review.approval_fingerprint import _INTENT_REVISION_KEY, approval_fingerprint_of
 from sandbox_executor.flow.review.approval_gates import _is_clean_approved_reviewer
+from sandbox_executor.flow.review.approval_revision import _approval_counts, _seen_intent_revision
 from sandbox_executor.flow.review.carried_findings import FindingDisposition, FindingRow, finding_signature
 from sandbox_executor.flow.review.verdict import ConsensusVerdict, ReviewerResult, role_objections
+from sandbox_executor.review_intent_section import place_intent_section, render_intent_section
 
 if TYPE_CHECKING:
     from sandbox_executor.flow.context import FlowContext
@@ -149,6 +151,7 @@ def _record_turn(rt: _LoopRuntime, state: _ReviewLoopState, challenged: list[int
         "head": head,
         "fingerprint": approval_fingerprint_of(rt.repo_dir, head, state.effective_base_branch),
         "dispatched": False,
+        **_seen_intent_revision(rt.context, rt.repo_dir, head),
     }
 
 
@@ -191,10 +194,13 @@ def _pending_turn(context: FlowContext) -> dict[str, Any] | None:
 
 
 def _reviewed_diff_unchanged(rt: _LoopRuntime, state: _ReviewLoopState, turn: Mapping[str, Any], head: str) -> bool:
-    if turn.get("head") == head:
-        return True
-    current = approval_fingerprint_of(rt.repo_dir, head, state.effective_base_branch)
-    return fingerprints_match(turn.get("fingerprint"), current)
+    reviewed = {
+        "reviewed_head": turn.get("head"),
+        "fingerprint": turn.get("fingerprint"),
+        "base_branch": state.effective_base_branch,
+        _INTENT_REVISION_KEY: turn.get(_INTENT_REVISION_KEY),
+    }
+    return _approval_counts(rt.context, rt.repo_dir, head, reviewed, approval_fingerprint_of).counts
 
 
 def _dispatch_turn(rt: _LoopRuntime, turn: dict[str, Any], head: str) -> int:
@@ -209,6 +215,8 @@ def _begin_pass(rt: _LoopRuntime, state: _ReviewLoopState) -> tuple[int, tuple[s
     rejected_nits = tuple(state.rejected_history.values())
     pr_text = review_adjudication._augment_pr_text_with_rejected(rt.pr_text, rejected_nits)
     pr_text = _augment_with_prior_dispositions(pr_text, state.all_dispositions, rejected_nits)
+    # why: the frozen loop hands this text to every reviewer of the pass, so the effective intent rides in its body
+    pr_text = (pr_text[0], place_intent_section(pr_text[1], render_intent_section(rt.context.intent_data)))
     head = state.reviewed_head_sha or ""
     size = rt.ensemble_size
     turn = _pending_turn(rt.context)

@@ -2,23 +2,53 @@ from __future__ import annotations
 
 import argparse
 import json
+import subprocess
+from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from sandbox_executor.budgets import MAX_REPLAN_ATTEMPTS
 from sandbox_executor.cli.commands._flow_amend import apply_intent_amendment
-from sandbox_executor.flow import FlowContext, FlowStage, PipelineEngine, StageResult, StageStatus, pipeline
+from sandbox_executor.exit_errors import CliRefusal
+from sandbox_executor.flow import (
+    FlowContext,
+    FlowStage,
+    PipelineEngine,
+    StageResult,
+    StageStatus,
+    pipeline,
+    run_execute_stage,
+    run_plan_stage,
+)
 from sandbox_executor.flow.admission_decision import AdmissionDecision
-from sandbox_executor.flow.checkpoint import save_checkpoint
+from sandbox_executor.flow.checkpoint import load_checkpoint, save_checkpoint
 from sandbox_executor.flow.checkpoint_discovery import get_default_checkpoint_path
 from sandbox_executor.flow.github.merge import MergeResult
-from sandbox_executor.flow.stages import touch_set_widening
+from sandbox_executor.flow.stages import plan_amend_refusal, touch_set_widening
 from sandbox_executor.flow.stages.children import resume_children
+from sandbox_executor.flow.stages.plan_amend import AMENDMENT_IN_PLACE_KEY
 from sandbox_executor.flow.stages.plan_scope_guard import _out_of_scope_touch_set_paths
 from sandbox_executor.flow.stages.touch_set_guard import TOUCH_SET_VIOLATION
 
 from tests.flow.decomposition_fakes import UNSYNCED_GATE
+from tests.flow.stages.test_plan_amend import LATER_SECOND, AmendedFlow
+from tests.flow.test_amended_resume_cases import (
+    AMENDED_CRITERIA,
+    AMENDED_GOAL,
+    _amend,
+    _checkpoint_path,
+    _declare_codemod,
+    _refusal_of,
+    _unpublish_plan_branch,
+    _write_checkpoint,
+    _written_since,
+    executed,
+)
+
+__all__ = ["executed"]
 
 CHILD_SLUG = "child"
 PARENT_SLUG = "parent"
@@ -182,3 +212,130 @@ def test_an_amended_resume_recovers_a_sub_intent_halted_on_out_of_touch_set_test
     summaries = root.stage_results["execute"].payload["children"]
     assert summaries[0]["merged"] is True
     assert summaries[0]["slug"] == CHILD_SLUG
+
+
+def test_case_c_parent_goal_amendment_of_a_split_plan_keeps_the_resume_stage(executed: AmendedFlow) -> None:
+    progress = [{"index": 1, "slug": "child", "intent_branch": f"{executed.plan_branch.removesuffix('/_')}/P-9-a-m/_"}]
+    payload = {"decomposed": True, "children_progress": progress, "plan_branch": executed.plan_branch}
+    executed.context.stage_results[FlowStage.EXECUTE.value] = StageResult(
+        FlowStage.EXECUTE, StageStatus.FAILED, payload=payload
+    )
+    _write_checkpoint(executed)
+
+    context = _amend(executed, goal=AMENDED_GOAL)
+
+    assert context.stage_results[FlowStage.EXECUTE.value].payload["parent_amendment"]["goal"] == AMENDED_GOAL
+    assert AMENDMENT_IN_PLACE_KEY not in context.intent_data
+    saved = load_checkpoint(str(_checkpoint_path(executed))).context
+    assert saved.stage_results[FlowStage.EXECUTE.value].payload["parent_amendment"]["goal"] == AMENDED_GOAL
+
+
+def test_case_c_child_acceptance_amendment_refused_names_field(executed: AmendedFlow) -> None:
+    executed.context.intent_data["parent_intent_id"] = "I-1-parent"
+    _write_checkpoint(executed)
+
+    message = _refusal_of(executed, acceptance_criteria=AMENDED_CRITERIA)
+
+    assert "field(s) acceptance_criteria of the sub-intent flow" in message
+
+
+def test_case_d_failed_probe_refused_names_probe(executed: AmendedFlow, monkeypatch: pytest.MonkeyPatch) -> None:
+    _write_checkpoint(executed)
+    probed_ref = f"refs/remotes/origin/{executed.plan_branch}^{{commit}}"
+    real_run_git = plan_amend_refusal.run_git
+
+    def failing_probe(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        if argv[:2] == ["rev-parse", "--verify"] and argv[-1] == probed_ref:
+            return subprocess.CompletedProcess(["git", *argv], 128, "", "fatal: bad object")
+        return real_run_git(argv, **kwargs)
+
+    monkeypatch.setattr(plan_amend_refusal, "run_git", failing_probe)
+
+    message = _refusal_of(executed, goal=AMENDED_GOAL)
+
+    assert f"git rev-parse --verify --quiet {probed_ref}" in message
+    assert "exit code 128" in message
+
+
+@dataclass(frozen=True)
+class _DryRunCase:
+    prepare: Callable[[AmendedFlow, pytest.MonkeyPatch], None]
+    changes: dict[str, Any]
+    expected: tuple[str, ...]
+    replan_feedback: str = ""
+    codemod_gate: str = ""
+
+
+def _become_sub_intent(flow: AmendedFlow, _monkeypatch: pytest.MonkeyPatch) -> None:
+    flow.context.intent_data["parent_intent_id"] = "I-1-parent"
+
+
+def _record_missing_plan_branch(flow: AmendedFlow, _monkeypatch: pytest.MonkeyPatch) -> None:
+    flow.context.plan_branch = f"{flow.intent_prefix}/P-1797000000-CLA-CO5.5/_"
+
+
+def _forget_plan_branch(flow: AmendedFlow, _monkeypatch: pytest.MonkeyPatch) -> None:
+    flow.context.plan_branch = None
+
+
+def _leave_flow_as_is(_flow: AmendedFlow, _monkeypatch: pytest.MonkeyPatch) -> None:
+    return None
+
+
+_CONTINUED = ("plan:existing", "execution:existing")
+_DRY_RUN_CASES = {
+    "A": _DryRunCase(_leave_flow_as_is, {"goal": AMENDED_GOAL}, _CONTINUED, replan_feedback="Write a smaller plan."),
+    "B": _DryRunCase(_leave_flow_as_is, {"goal": AMENDED_GOAL}, _CONTINUED, codemod_gate="true"),
+    "C": _DryRunCase(_become_sub_intent, {"acceptance_criteria": AMENDED_CRITERIA}, ("refused", "sub-intent flow")),
+    "D": _DryRunCase(_unpublish_plan_branch, {"goal": AMENDED_GOAL}, ("refused", "exists only locally")),
+    "F": _DryRunCase(_record_missing_plan_branch, {"goal": AMENDED_GOAL}, ("refused", "neither on origin nor locally")),
+    "no_record_goal": _DryRunCase(_forget_plan_branch, {"goal": AMENDED_GOAL}, ("plan:new", "execution:new")),
+    "no_record_scope": _DryRunCase(
+        _leave_flow_as_is, {"scope": ["src/app.py", "src/extra.py"]}, ("plan:existing", "execution:new")
+    ),
+}
+
+
+def _decision(kind: str, branch: Any, existing: set[str]) -> str:
+    return f"{kind}:existing" if branch in existing else f"{kind}:new"
+
+
+def _resume_outcome(flow: AmendedFlow, case: _DryRunCase, dry_run: bool) -> tuple[str, ...]:
+    plans, executions = flow.plan_branches(flow.origin), flow.execution_branches(flow.origin)
+    try:
+        context = _amend(flow, dry_run=dry_run, **case.changes)
+    except CliRefusal as refusal:
+        return ("refused", refusal.message)
+    context.dry_run = dry_run
+    if case.replan_feedback:
+        context.intent_data["replan_feedback"] = case.replan_feedback
+    plan = run_plan_stage(context)
+    context.intent_data.pop("replan_feedback", None)
+    assert plan.status == StageStatus.SUCCESS, plan.error
+    execute = run_execute_stage(context)
+    assert execute.status == StageStatus.SUCCESS, execute.error
+    return (
+        _decision("plan", plan.payload.get("plan_branch"), plans),
+        _decision("execution", execute.payload.get("execution_branch"), executions),
+    )
+
+
+@pytest.mark.parametrize("name", list(_DRY_RUN_CASES))
+def test_dry_run_writes_nothing(executed: AmendedFlow, monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+    case = _DRY_RUN_CASES[name]
+    case.prepare(executed, monkeypatch)
+    if case.codemod_gate:
+        _declare_codemod(executed, monkeypatch, case.codemod_gate)
+    # why: branches are named after the second, so a fresh name must never collide with the fixture's branches
+    executed.agents.clock_offset = 60
+    for module in ("plan_amend", "execute_amend"):
+        monkeypatch.setattr(f"sandbox_executor.flow.stages.{module}.time", SimpleNamespace(time=lambda: LATER_SECOND))
+    written_before = _write_checkpoint(executed)
+
+    dry = _resume_outcome(executed, case, dry_run=True)
+
+    assert _written_since(written_before, executed) == []
+    real = _resume_outcome(executed, case, dry_run=False)
+    assert dry == real
+    assert dry[0] == case.expected[0]
+    assert case.expected[1] in dry[1]

@@ -14,11 +14,13 @@ from sandbox_executor.cli.commands._flow_pr_state import pr_merge_or_queued_stat
 from sandbox_executor.flow import FlowStage
 from sandbox_executor.flow.github.ci_reverify import approved_head_of
 from sandbox_executor.flow.process_reaper import reap_flow_run
-from sandbox_executor.flow.review.approval_coverage import (
-    BOOKKEEPING,
-    SAME_FINGERPRINT,
-    SAME_HEAD,
-    approval_covers,
+from sandbox_executor.flow.review.approval_coverage import BOOKKEEPING, SAME_FINGERPRINT, SAME_HEAD, approval_covers
+from sandbox_executor.flow.review.approval_revision import _AMENDED
+from sandbox_executor.flow.review_restart import _AMENDED_AFTER_APPROVAL, _withdraw_uncounted_approval
+from sandbox_executor.flow.stages.split_resume_stage import (
+    _is_amended_split_parent,
+    _refuse_unresumable_reviewed_children,
+    _review_uncounted_children_again,
 )
 from sandbox_executor.github_rate_limit_wait import watcher_wait_scope
 
@@ -107,6 +109,14 @@ def seed_last_reviewed_head(context: Any) -> str | None:
     return head
 
 
+def judge_review_done_children(args: Any, context: Any) -> None:
+    # why: a dry run starts no sub-intent and writes nothing, so it neither merges nor resets one
+    if bool(getattr(args, "dry_run", False)) or not isinstance(getattr(context, "stage_results", None), Mapping):
+        return
+    _refuse_unresumable_reviewed_children(context)
+    _review_uncounted_children_again(context)
+
+
 def _git_rev_parse(repo_dir: str, ref: str) -> str | None:
     try:
         proc = subprocess.run(
@@ -157,6 +167,9 @@ def choose_resume_stage(
     dry_run = bool(getattr(args, "dry_run", False) or getattr(context, "dry_run", False))
     if not checkpoint or dry_run or current_stage != FlowStage.REVIEW.value or not exec_branch:
         return current_stage, None
+    # why: the stage of an amended split parent is decided once, by _amended_split_resume_stage
+    if _is_amended_split_parent(context):
+        return current_stage, None
     repo_dir = str(getattr(context, "target_worktree", None) or ".")
     head = _resolve_execution_head(repo_dir, exec_branch, head_reader)
     if not head:
@@ -167,6 +180,8 @@ def choose_resume_stage(
         logger.debug("Resume approval coverage check failed for %s (%s): %s", head[:12], type(exc).__name__, exc)
         return current_stage, None
     how = getattr(coverage, "how", None)
+    if how == _AMENDED:
+        _withdraw_uncounted_approval(context, _AMENDED_AFTER_APPROVAL)
     if getattr(coverage, "covers", False) is not True or how not in _COVERED_METHODS:
         return current_stage, None
     args.from_stage = FlowStage.CALIBRATE.value

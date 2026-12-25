@@ -44,17 +44,6 @@ def _stage_3_result(monkeypatch: pytest.MonkeyPatch, intent_data: dict[str, Any]
     return touch_set_violation_result(context, "2026-12-25T00:00:00Z", {"execution_id": "E-6"}, changed, base_payload)
 
 
-def _plan_stage(intent_data: dict[str, Any], plan_content: str, tmp_path: Path) -> PlanStage:
-    return PlanStage(
-        context=FlowContext(token_reduce=False, intent_data=intent_data),
-        start_time="2026-12-25T00:00:00Z",
-        intent_prefix=CHILD,
-        repo_dir=str(tmp_path),
-        plan_branch=PLAN_BRANCH,
-        plan_content=plan_content,
-    )
-
-
 @pytest.mark.parametrize("spelling", SPELLINGS)
 def test_every_spelling_resolves_to_the_real_path(spelling: str):
     assert normalise_excluded_path(spelling) == EXCLUDED
@@ -121,7 +110,14 @@ def test_stage_2_refuses_an_overlapping_touch_set_entry(depth: int, entry: str, 
     intent_data = {**_intent_at(depth), "scope_expansion": [dict(ENGINE_EXPANSION)]}
     plan_content = _plan_listing(SCOPE_FILE, entry)
     out_of_scope = plan_scope_guard._out_of_scope_touch_set_paths(intent_data, plan_content)
-    stage = _plan_stage(intent_data, plan_content, tmp_path)
+    stage = PlanStage(
+        context=FlowContext(token_reduce=False, intent_data=intent_data),
+        start_time="2026-12-25T00:00:00Z",
+        intent_prefix=CHILD,
+        repo_dir=str(tmp_path),
+        plan_branch=PLAN_BRANCH,
+        plan_content=plan_content,
+    )
 
     refused = stage.widen_or_refuse(out_of_scope)
 

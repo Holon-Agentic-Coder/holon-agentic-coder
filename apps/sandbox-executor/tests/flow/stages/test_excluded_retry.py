@@ -36,6 +36,7 @@ from tests.executor_fixtures import (
     _agent_turns_use_run_cmd,  # noqa: F401  (autouse fixture)
     _workspace_is_mounted,  # noqa: F401  (autouse fixture)
 )
+from tests.process_helpers import checked_git
 from tests.test_executor_run import _NotesTurn, _run_incremental_notes
 
 EXCLUDED = "lib/x.py"
@@ -53,17 +54,14 @@ def _intent() -> dict[str, Any]:
     return {"slug": "parent", "scope": [SCOPE_FILE], "reserved": [EXCLUDED]}
 
 
-def _excluded_change(**summary: Any) -> StageResult:
+def _execute_result(*, excluded: bool, **summary: Any) -> StageResult:
+    refusal = {"touch_set_widening_excluded": [EXCLUDED], "failure_reason": "touch_set_widening_excluded"}
     return StageResult(
         stage=FlowStage.EXECUTE,
-        status=StageStatus.FAILED,
-        error=f"Execute stage failed: {EXCLUDED} matched the intent's reserved list; excluded by the intent",
-        payload={"touch_set_widening_excluded": [EXCLUDED], "failure_reason": "touch_set_widening_excluded", **summary},
+        status=StageStatus.FAILED if excluded else StageStatus.SUCCESS,
+        error=f"Execute stage failed: {EXCLUDED} is excluded by the intent" if excluded else None,
+        payload={**refusal, **summary} if excluded else {},
     )
-
-
-def _ok() -> StageResult:
-    return StageResult(stage=FlowStage.EXECUTE, status=StageStatus.SUCCESS)
 
 
 def _run_flow(
@@ -97,27 +95,25 @@ def _run_flow(
     return PipelineEngine(context).run(), planner_feedback, executor_feedback
 
 
-def _git(repo: Path, *args: str) -> None:
-    subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True)
-
-
 def _amended_execution_repo(repo: Path) -> None:
     repo.mkdir()
-    _git(repo, "init", "-q", "-b", "main")
+    checked_git(repo, "init", "-q", "-b", "main")
     for path, text in ((EXCLUDED, "base\n"), (SCOPE_FILE, "base\n")):
         (repo / path).parent.mkdir(parents=True, exist_ok=True)
         (repo / path).write_text(text, encoding="utf-8")
-    _git(repo, "add", "-A")
-    _git(repo, "commit", "-q", "-m", "base")
-    _git(repo, "branch", PLAN_BRANCH)
-    _git(repo, "checkout", "-q", "-b", EXEC_BRANCH)
+    checked_git(repo, "add", "-A")
+    checked_git(repo, "commit", "-q", "-m", "base")
+    checked_git(repo, "branch", PLAN_BRANCH)
+    checked_git(repo, "checkout", "-q", "-b", EXEC_BRANCH)
     for path in (EXCLUDED, SCOPE_FILE):
         (repo / path).write_text("changed by the earlier run\n", encoding="utf-8")
-    _git(repo, "commit", "-q", "-am", "earlier run")
+    checked_git(repo, "commit", "-q", "-am", "earlier run")
 
 
 def test_the_retry_executor_receives_the_do_the_work_without_instruction(monkeypatch: pytest.MonkeyPatch):
-    results, _planner, executor_feedback = _run_flow(monkeypatch, [_excluded_change(), _ok()])
+    results, _planner, executor_feedback = _run_flow(
+        monkeypatch, [_execute_result(excluded=True), _execute_result(excluded=False)]
+    )
 
     assert results["execute"].status == StageStatus.SUCCESS
     assert len(executor_feedback) == 2
@@ -129,7 +125,7 @@ def test_the_retry_executor_receives_the_do_the_work_without_instruction(monkeyp
 
 
 def test_every_later_retry_still_carries_the_instruction(monkeypatch: pytest.MonkeyPatch):
-    excluded = [_excluded_change() for _ in range(MAX_REPLAN_ATTEMPTS + 1)]
+    excluded = [_execute_result(excluded=True) for _ in range(MAX_REPLAN_ATTEMPTS + 1)]
 
     results, _planner, executor_feedback = _run_flow(monkeypatch, excluded)
 
@@ -143,7 +139,9 @@ def test_every_later_retry_still_carries_the_instruction(monkeypatch: pytest.Mon
 
 
 def test_the_planner_feedback_names_the_file_as_excluded(monkeypatch: pytest.MonkeyPatch):
-    _results, planner_feedback, _executor = _run_flow(monkeypatch, [_excluded_change(), _ok()])
+    _results, planner_feedback, _executor = _run_flow(
+        monkeypatch, [_execute_result(excluded=True), _execute_result(excluded=False)]
+    )
 
     feedback = planner_feedback[1]
     assert EXCLUDED in feedback and "excluded by the intent" in feedback
@@ -158,7 +156,9 @@ def test_a_passing_excluded_execution_is_never_preserved(monkeypatch: pytest.Mon
         lambda *_args, **_kwargs: pytest.fail("an excluded change must never be preserved"),
     )
 
-    results, _planner, executor_feedback = _run_flow(monkeypatch, [_excluded_change(test_pass_rate=1.0), _ok()])
+    results, _planner, executor_feedback = _run_flow(
+        monkeypatch, [_execute_result(excluded=True, test_pass_rate=1.0), _execute_result(excluded=False)]
+    )
 
     assert "execution_branch_preserved" not in results["execute"].payload
     assert WITHOUT_EXCLUDED in executor_feedback[1]
@@ -208,16 +208,11 @@ def test_an_unreadable_continued_branch_falls_back_to_the_carried_files(tmp_path
     assert _excluded_retry_instruction(context, stage.state) == ""
 
 
-@pytest.fixture
-def _notes_already_formatted(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(execution_notes_format, "_prettier_failure", lambda *_args: None)
-
-
-@pytest.mark.usefixtures("_notes_already_formatted")
 def test_the_executor_prompt_carries_the_excluded_files_instruction(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ):
     instruction = f"{EXCLUDED_CHANGE_HEADING}\n\n- {WITHOUT_EXCLUDED}, and {REVERT} with a new commit."
+    monkeypatch.setattr(execution_notes_format, "_prettier_failure", lambda *_args: None)
 
     run = _run_incremental_notes(
         monkeypatch, capsys, tmp_path, [_NotesTurn(VALID_NOTES)], env={ENV_REPLAN_FEEDBACK: instruction}
@@ -226,11 +221,11 @@ def test_the_executor_prompt_carries_the_excluded_files_instruction(
     assert instruction in run["prompts"][0]
 
 
-@pytest.mark.usefixtures("_notes_already_formatted")
 def test_the_executor_prompt_still_drops_feedback_without_a_known_heading(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ):
     feedback = "## Planner notes\n\nRe-plan the work."
+    monkeypatch.setattr(execution_notes_format, "_prettier_failure", lambda *_args: None)
 
     run = _run_incremental_notes(
         monkeypatch, capsys, tmp_path, [_NotesTurn(VALID_NOTES)], env={ENV_REPLAN_FEEDBACK: feedback}

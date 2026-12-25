@@ -71,13 +71,9 @@ def excluded_entries(intent_data: Mapping[str, Any] | None) -> tuple[ExcludedEnt
     return tuple(entries)
 
 
-def _is_pattern(path: str) -> bool:
-    return path.endswith("/") or any(char in path for char in _GLOB_CHARACTERS)
-
-
-def _static_prefix(pattern: str) -> str:
-    cut = min((pattern.find(char) for char in _GLOB_CHARACTERS if char in pattern), default=len(pattern))
-    return pattern[:cut]
+def _pattern_prefix(path: str) -> str | None:
+    cut = min((path.find(char) for char in _GLOB_CHARACTERS if char in path), default=len(path))
+    return path[:cut] if cut < len(path) or path.endswith("/") else None
 
 
 def entry_overlaps_excluded(entry_path: str, excluded_path: str, *, fold_case: bool = False) -> bool:
@@ -87,10 +83,11 @@ def entry_overlaps_excluded(entry_path: str, excluded_path: str, *, fold_case: b
         return False
     if entry_matches(TouchSetEntry(excluded), entry) or entry_matches(TouchSetEntry(entry), excluded):
         return True
-    if not (_is_pattern(entry) and _is_pattern(excluded)):
+    entry_prefix, excluded_prefix = _pattern_prefix(entry), _pattern_prefix(excluded)
+    if entry_prefix is None or excluded_prefix is None:
         return False
     # why: two patterns can share a file neither names; nested static prefixes count as overlap, erring towards refusal.
-    shorter, longer = sorted((_static_prefix(entry), _static_prefix(excluded)), key=len)
+    shorter, longer = sorted((entry_prefix, excluded_prefix), key=len)
     return longer.startswith(shorter)
 
 

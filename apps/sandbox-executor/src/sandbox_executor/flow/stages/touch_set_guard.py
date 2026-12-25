@@ -237,7 +237,7 @@ def _excluded_widening_result(
     summary = "; ".join(refusals.values())
     payload = _record_refusal(context, summary_row, base_payload, _TOUCH_SET_WIDENING_EXCLUDED, summary)
     payload[_TOUCH_SET_WIDENING_EXCLUDED] = list(refusals)
-    error = f"Execute stage failed: {summary}; the flow halts because the intent excludes the changed file(s)."
+    error = f"Execute stage failed: {summary}; the plan returns to Stage 2 to do the work without the excluded file(s)."
     return _stage_failure(context, FlowStage.EXECUTE, start_time, error, **payload)
 
 
@@ -300,4 +300,20 @@ def touch_set_replan_exhausted(files: list[str], attempts: int) -> str:
     return (
         f"Execute stage failed: the execution changed files outside the plan's touch set ({', '.join(files)}) after "
         f"{attempts} re-plan attempts."
+    )
+
+
+def excluded_change_replan_feedback(plan_branch: str, refusals: dict[str, str], attempt: int) -> str:
+    return (
+        f"The execution of the previous plan '{plan_branch}' changed file(s) the intent excludes: "
+        f"{'; '.join(refusals.values())}. Re-plan attempt {attempt} of {MAX_REPLAN_ATTEMPTS}: these files stay "
+        f"excluded ({', '.join(refusals)}). Do not list them in the '## Touch Set' section of the new plan, and write "
+        "steps that have the executor do the work without changing them."
+    )
+
+
+def excluded_change_replan_exhausted(files: list[str], attempts: int) -> str:
+    return (
+        f"Execute stage failed: the execution changed file(s) the intent excludes ({', '.join(files)}) after "
+        f"{attempts} re-plan attempts; the flow halts because the intent excludes the changed file(s)."
     )

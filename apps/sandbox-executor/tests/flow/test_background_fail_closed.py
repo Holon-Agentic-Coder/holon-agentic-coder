@@ -1,11 +1,14 @@
 from __future__ import annotations
 
 import ast
+import dataclasses
+import json
 import os
 import shlex
 import subprocess
 import sys
 import tempfile
+import threading
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from functools import partial
@@ -17,27 +20,49 @@ import pytest
 from sandbox_executor.entrypoint.test_failure_classify import RERUN_COMMAND, run_failing_ids
 from sandbox_executor.entrypoint.test_failure_record import MAX_RECORDED_IDS, recorded_failures
 from sandbox_executor.entrypoint.test_measurement import TIMEOUT_EXIT_CODE, TestMeasurement, run_in_process_group
-from sandbox_executor.flow.review import background_verdict
+from sandbox_executor.flow.review import background_test_measurement, background_verdict
 from sandbox_executor.flow.review.background_code_state import same_code_state
-from sandbox_executor.flow.review.background_flaky_rerun import _CleanCheckoutReruns
+from sandbox_executor.flow.review.background_flaky_rerun import _CleanCheckoutReruns, judged_flaky_pass
 from sandbox_executor.flow.review.background_measurement_record import (
     BackgroundResult,
     is_complete_failed_row,
+    is_linked_flaky_row,
     is_passing_row,
+    record_background_result,
+    recorded_background_rows,
+    reusable_row,
 )
-from sandbox_executor.flow.review.background_rerun_checkout import _checkout_environment
+from sandbox_executor.flow.review.background_rerun_checkout import (
+    _checkout_environment,
+    _clean_checkout,
+    _rerun_record_path,
+)
+from sandbox_executor.flow.review.background_stage_lifetime import _started
+from sandbox_executor.flow.review.background_suite_process import SUITE_RECORD_FILE, suite_record_path
+from sandbox_executor.flow.review.background_test_measurement import BackgroundTestMeasurement
 from sandbox_executor.flow.review.background_verdict import (
     _ROW_FAILED,
     _ROW_PASSED,
     _ROW_UNFINISHED,
+    _failed_rerun_ids,
     _may_rerun,
     _passed,
     _result_facts,
     _row_class,
+    _row_facts,
 )
 from sandbox_executor.flow.review.head_test_evidence import _measured_failed
+from sandbox_executor.git import run_git
 
-from tests.flow.helpers import RECORDED_FAILURE, _git, runner_case, runner_record_path, write_runner_record
+from tests.flow.helpers import (
+    RECORDED_FAILURE,
+    StubSuiteSpawns,
+    _git,
+    deferred_review_context,
+    runner_case,
+    runner_record_path,
+    write_runner_record,
+)
 
 COMMIT = "a" * 40
 FAILING_ID = "tests/test_a.py::test_one"
@@ -380,12 +405,23 @@ def measured_repo(tmp_path, monkeypatch) -> Path:
     return repo
 
 
+def _record(path: str) -> dict[str, Any]:
+    return json.loads(Path(path).read_text(encoding="utf-8"))
+
+
 @dataclass
 class SessionCall:
     directory: str
     env: dict[str, str]
     record_written: bool = False
     tests_in_directory: bool = False
+    checkout_record: dict[str, Any] = dataclasses.field(default_factory=dict)
+
+
+def _nothing_left(repo: Path) -> bool:
+    one_worktree = _git(repo, "worktree", "list", "--porcelain").count("worktree ") == 1
+    records = [suite_record_path(str(repo)), _rerun_record_path(str(repo))]
+    return one_worktree and os.listdir(tempfile.gettempdir()) == [] and not any(map(os.path.lexists, records))
 
 
 class Reruns:
@@ -400,14 +436,14 @@ class Reruns:
 
     def _recorded(self, argv: list[str], cwd: str, timeout: float, env: Mapping[str, str]) -> Any:
         call = SessionCall(cwd, dict(env), tests_in_directory=Path(cwd, THREE_TESTS_FILE).is_file())
+        call.checkout_record = _record(_rerun_record_path(str(self.repo)))
         self.calls.append(call)
         completed = self._session(argv, cwd, timeout, env)
         call.record_written = Path(runner_record_path(env) or "").is_file()
         return completed
 
     def nothing_left(self) -> bool:
-        one_worktree = _git(self.repo, "worktree", "list", "--porcelain").count("worktree ") == 1
-        return one_worktree and os.listdir(tempfile.gettempdir()) == []
+        return _nothing_left(self.repo)
 
 
 def _running_interpreter(argv: list[str], cwd: str, timeout: float, env: Mapping[str, str]) -> Any:
@@ -433,6 +469,9 @@ def test_an_id_rerun_child_runs_in_the_clean_checkout_and_writes_the_runner_reco
     assert len(set(directories)) == 2 and str(measured_repo) not in directories
     assert all(directory == os.path.realpath(directory) for directory in directories)
     assert all(Path(directory).is_relative_to(tempfile.gettempdir()) for directory in directories)
+    measured = _git(measured_repo, "rev-parse", "HEAD~1")
+    recorded = [call.checkout_record for call in reruns.calls]
+    assert recorded == [{"commit": measured, "checkout": directory} for directory in directories]
     assert env == {"PATH": os.environ.get("PATH", ""), "PYTEST_ADDOPTS": "--color=no"}
     assert reruns.nothing_left()
 
@@ -568,3 +607,244 @@ def test_a_rerun_without_a_checkout_is_not_run_and_never_touches_the_flow_worktr
     assert reruns.evidence == []
     assert all(not Path(call.directory).exists() for call in reruns.calls)
     assert reruns.nothing_left()
+
+
+def test_a_rerun_without_a_writable_checkout_record_is_not_run(measured_repo):
+    Path(_rerun_record_path(str(measured_repo))).mkdir()
+    reruns = Reruns(measured_repo, _session_writing(BOTH_PASSED))
+
+    result = reruns.port(TWO_IDS, {})
+
+    assert (result.ran, result.passed) == (False, False)
+    assert reruns.evidence == [] and all(not Path(call.directory).exists() for call in reruns.calls)
+    assert _git(measured_repo, "worktree", "list", "--porcelain").count("worktree ") == 1
+    assert os.listdir(tempfile.gettempdir()) == []
+
+
+def _linked_row(run: Run, **link: Any) -> dict[str, Any]:
+    kept = {key: value for key, value in run.row().items() if key not in ("test_measurement_id", "test_failing_ids")}
+    return {**kept, **link}
+
+
+FLAKY_ROW = _linked_row(
+    CLEAN_PASS, test_outcome="passed_with_flaky", flaky_test_ids=[FAILING_ID], flaky_of="m-1", tests_passed=10
+)
+FAILED_RERUN_ROW = _linked_row(
+    Run(), test_outcome="failed_rerun", failed_rerun_test_ids=[FAILING_ID], failed_rerun_of="m-1"
+)
+NO_IDS_ROW = {**FAILED_RERUN_ROW, "failed_rerun_test_ids": None}
+OTHER_IDS_ROW = {**FAILED_RERUN_ROW, "failed_rerun_test_ids": [OTHER_ID]}
+OTHER_MEASUREMENT_ROW = {**FAILED_RERUN_ROW, "failed_rerun_of": "m-2"}
+LINKED_ROWS = {
+    "failed-row-alone": ([], False, True, ()),
+    "flaky-row": ([FLAKY_ROW], True, False, ()),
+    "failed-rerun-row": ([FAILED_RERUN_ROW], False, False, (FAILING_ID,)),
+    "failed-rerun-row-then-flaky-row": ([FAILED_RERUN_ROW, FLAKY_ROW], False, False, (FAILING_ID,)),
+    "flaky-row-then-failed-rerun-row": ([FLAKY_ROW, FAILED_RERUN_ROW], False, False, (FAILING_ID,)),
+    "failed-rerun-row-without-ids": ([NO_IDS_ROW, FLAKY_ROW], False, False, (FAILING_ID,)),
+    "failed-rerun-row-of-other-ids": ([OTHER_IDS_ROW, FLAKY_ROW], False, False, (OTHER_ID,)),
+    "failed-rerun-row-of-another-measurement": ([OTHER_MEASUREMENT_ROW, FLAKY_ROW], True, False, ()),
+    "failed-rerun-row-of-another-measurement-alone": ([OTHER_MEASUREMENT_ROW], False, True, ()),
+}
+
+
+@pytest.mark.parametrize(
+    ("linked", "passed", "may_rerun", "failed_rerun_ids"), list(LINKED_ROWS.values()), ids=list(LINKED_ROWS)
+)
+def test_a_recorded_failed_rerun_blocks_its_failed_row_also_next_to_a_flaky_row(
+    linked, passed, may_rerun, failed_rerun_ids
+):
+    failed_row = Run().row()
+    rows = [failed_row, *linked]
+    facts = _row_facts(failed_row, rows)
+
+    assert (_passed(facts), _may_rerun(facts)) == (passed, may_rerun)
+    assert _failed_rerun_ids(failed_row, rows) == failed_rerun_ids
+    assert all(is_linked_flaky_row(rows, row) is passed for row in linked if "flaky_of" in row)
+    for row in linked:
+        assert _row_class(row) == _ROW_UNFINISHED and not is_passing_row(row) and not is_complete_failed_row(row)
+
+
+def test_a_failed_row_from_before_the_links_is_judged_as_before():
+    old_row = {**OLD_FAILED_COUNTS, "test_exit_code": 1, "head_sha": COMMIT, "test_measurement": "background"}
+    rows = [old_row, FAILED_RERUN_ROW, FLAKY_ROW]
+    facts = _row_facts(old_row, rows)
+
+    assert _failed_rerun_ids(old_row, rows) == ()
+    assert (_passed(facts), _may_rerun(facts), _row_class(old_row)) == (False, False, _ROW_FAILED)
+
+
+def _ledger_text(repo: Path) -> str:
+    ledger_files = sorted((repo / "holon-knowledge" / "ledger").rglob("*.jsonl"))
+    return "".join(path.read_text(encoding="utf-8") for path in ledger_files)
+
+
+@pytest.mark.parametrize(
+    ("flaky_first", "linked_rows"), [(False, 1), (True, 2)], ids=["failed-rerun-only", "after-a-flaky-row"]
+)
+def test_a_failed_rerun_is_appended_once_as_a_linked_row_and_the_failed_row_is_never_edited(
+    measured_repo, flaky_first, linked_rows
+):
+    context = deferred_review_context(measured_repo)
+    head = _git(measured_repo, "rev-parse", "HEAD")
+    failed = dataclasses.replace(Run().result(), commit=head)
+    judged_flaky = dataclasses.replace(
+        failed, measurement=judged_flaky_pass(failed.measurement), flaky_ids=failed.failing_ids
+    )
+    rerun_failed = dataclasses.replace(failed, rerun_failed_ids=(FAILING_ID,))
+    record_background_result(context, failed)
+    text_of_the_failed_run = _ledger_text(measured_repo)
+
+    for result in ([judged_flaky] if flaky_first else []) + [rerun_failed, rerun_failed, judged_flaky]:
+        record_background_result(context, result)
+
+    appended = _ledger_text(measured_repo).removeprefix(text_of_the_failed_run)
+    assert _ledger_text(measured_repo).startswith(text_of_the_failed_run) and appended.count("\n") == linked_rows
+    failed_row, *linked = recorded_background_rows(context, head)
+    failed_rerun_row = linked[-1]
+    assert (failed_rerun_row["failed_rerun_of"], failed_rerun_row["failed_rerun_test_ids"]) == (
+        failed_row["test_measurement_id"],
+        [FAILING_ID],
+    )
+    assert (failed_rerun_row["test_outcome"], failed_rerun_row["test_exit_code"]) == ("failed_rerun", 1)
+    assert not {"test_measurement_id", "test_failing_ids", "flaky_of", "flaky_test_ids"} & set(failed_rerun_row)
+    reusable = reusable_row(context, head)
+    assert reusable is not None
+    assert (reusable.row, reusable.flaky_ids, reusable.rerun_failed_ids) == (failed_row, (), (FAILING_ID,))
+    assert rerun_failed.outcome() == f"failed again on the re-run of {FAILING_ID}" and not rerun_failed.passed
+
+
+WAIT_BOUND_SECONDS = 30.0
+
+
+class SlotWait:
+    def __init__(self, repo: Path, released: threading.Event | None = None) -> None:
+        self.spawns = StubSuiteSpawns()
+        self.spawns.measure = self._wait
+        self.reached = threading.Event()
+        self.released = released
+        self.record_path = suite_record_path(str(repo))
+        self.records_at_spawn: list[dict[str, Any]] = []
+        self.commit = _git(repo, "rev-parse", "HEAD")
+        suite = dataclasses.replace(self.spawns.suite(), session=self._session)
+        self.measurement = BackgroundTestMeasurement(self.commit, suite, str(repo))
+
+    def _wait(self, checkout: str, *, runner: Any, cancelled: threading.Event) -> TestMeasurement:
+        self.reached.set()
+        # why: without a release event the stub waits as the slot wait does, until the measurement is stopped.
+        (self.released or cancelled).wait(WAIT_BOUND_SECONDS)
+        return self.spawns.run_suite(checkout, runner=runner, cancelled=cancelled)
+
+    def _session(self, *args: Any, on_spawn: Any) -> Any:
+        def recorded_spawn(process: Any) -> None:
+            on_spawn(process)
+            self.records_at_spawn.append(_record(self.record_path))
+
+        return self.spawns.session(*args, on_spawn=recorded_spawn)
+
+    def start(self) -> dict[str, Any]:
+        self.measurement.start()
+        assert self.reached.wait(WAIT_BOUND_SECONDS)
+        return _record(self.record_path)
+
+
+def test_the_suite_record_names_the_checkout_before_the_slot_wait(measured_repo, monkeypatch):
+    released = threading.Event()
+    wait = SlotWait(measured_repo, released)
+    before_the_checkout: list[tuple[dict[str, Any], bool]] = []
+
+    def git_after_the_record(args: list[str], **options: Any) -> Any:
+        if args[:2] == ["worktree", "add"]:
+            record = _record(wait.record_path)
+            before_the_checkout.append((record, os.path.exists(record["checkout"])))
+        return run_git(args, **options)
+
+    monkeypatch.setattr(background_test_measurement, "run_git", git_after_the_record)
+
+    at_the_wait = wait.start()
+    checkout = Path(at_the_wait["checkout"])
+    checkout_head_at_the_wait = _git(checkout, "rev-parse", "HEAD")
+    spawns_at_the_wait = list(wait.spawns.spawned())
+    released.set()
+    result = wait.measurement.result_for(wait.commit)
+    after_the_process_ended = _record(wait.record_path)
+    wait.measurement.close()
+
+    assert before_the_checkout == [(at_the_wait, False)]
+    assert at_the_wait == {"commit": wait.commit, "checkout": str(checkout)}
+    assert checkout == checkout.resolve() and checkout.parent.parent == Path(tempfile.gettempdir())
+    assert (checkout_head_at_the_wait, spawns_at_the_wait) == (wait.commit, [])
+    assert wait.records_at_spawn == [{**at_the_wait, "pid": 4242, "process_start_time": "start-4242"}]
+    assert after_the_process_ended == at_the_wait
+    assert result is not None and result.passed and wait.spawns.checkouts == [str(checkout)]
+    assert _nothing_left(measured_repo)
+
+
+def _next_start(repo: Path, left_checkout: str) -> tuple[list[str], list[bool], Any]:
+    context = deferred_review_context(repo)
+    spawns = StubSuiteSpawns()
+    left_at_the_run: list[bool] = []
+
+    def measure(checkout: str, **run: Any) -> TestMeasurement:
+        left_at_the_run.append(os.path.exists(os.path.dirname(left_checkout)))
+        return spawns.run_suite(checkout, **run)
+
+    spawns.measure = measure
+    head = _git(repo, "rev-parse", "HEAD")
+    started = _started(context, head, str(repo), spawns.suite())
+    result = started.result_for(head)
+    started.close()
+    cleared = [line for line in context.logs if "left behind" in line]
+    return cleared, left_at_the_run, result
+
+
+def test_a_flow_abandoned_at_the_slot_wait_leaves_a_record_and_a_checkout_that_the_next_start_removes(measured_repo):
+    abandoned = SlotWait(measured_repo)
+    left = abandoned.start()
+    left_names = sorted(os.listdir(tempfile.gettempdir()))
+
+    cleared, left_at_the_run, result = _next_start(measured_repo, left["checkout"])
+    abandoned.measurement.stop()
+
+    assert left == {"commit": abandoned.commit, "checkout": left["checkout"]}
+    assert left_names == [os.path.basename(os.path.dirname(left["checkout"]))]
+    assert (len(cleared), left_at_the_run) == (1, [False])
+    assert result is not None and result.passed and abandoned.spawns.spawned() == []
+    assert _nothing_left(measured_repo)
+
+
+def test_an_abandoned_rerun_checkout_is_removed_by_the_next_start(measured_repo):
+    head = _git(measured_repo, "rev-parse", "HEAD")
+    abandoned = _clean_checkout(str(measured_repo), head)
+    checkout = abandoned.__enter__()
+    left = _record(_rerun_record_path(str(measured_repo)))
+    tests_in_the_checkout = Path(checkout, THREE_TESTS_FILE).is_file()
+
+    cleared, left_at_the_run, result = _next_start(measured_repo, checkout)
+    nothing_left = _nothing_left(measured_repo)
+    abandoned.__exit__(None, None, None)
+
+    assert left == {"commit": head, "checkout": checkout} and tests_in_the_checkout
+    assert (len(cleared), left_at_the_run) == (1, [False])
+    assert result is not None and result.passed
+    assert nothing_left and _nothing_left(measured_repo)
+
+
+@pytest.mark.parametrize("blocked_name", [SUITE_RECORD_FILE, f"{SUITE_RECORD_FILE}.unfinished"])
+def test_an_unwritable_suite_record_starts_no_suite_and_blocks(measured_repo, blocked_name):
+    record_path = Path(suite_record_path(str(measured_repo)))
+    (record_path.parent / blocked_name).mkdir()
+    spawns = StubSuiteSpawns()
+    head = _git(measured_repo, "rev-parse", "HEAD")
+    measurement = BackgroundTestMeasurement(head, spawns.suite(), str(measured_repo))
+
+    measurement.start()
+    result = measurement.result_for(head)
+    measurement.close()
+
+    assert result is not None and result.blocks and not result.passed
+    assert "the background suite record could not be written" in result.outcome()
+    assert spawns.spawned() == [] and spawns.checkouts == []
+    assert _git(measured_repo, "worktree", "list", "--porcelain").count("worktree ") == 1
+    assert os.listdir(tempfile.gettempdir()) == []
+    assert sorted(path.name for path in record_path.parent.glob(f"{SUITE_RECORD_FILE}*")) == [blocked_name]

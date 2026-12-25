@@ -165,7 +165,7 @@ class _ReviewLocalTests:
             if (loop := self._loop_for(background, measurement)) is not None:
                 measurement = self._diagnosed(head, loop, measurement)
                 judge_flaky(self.background if background else None, self.loop_outcomes.get(head))
-            settled = self.background.finished_result() if background else None
+            settled = self.background.finished_result() if self.background and background else None
             failed = _measured_failed(settled, measurement, self.pre_existing_failures, head)
             self._cache[head] = _LocalTestOutcome(measurement.rate, failed, measurement)
         return self._cache[head]

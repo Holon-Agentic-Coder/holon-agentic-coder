@@ -11,7 +11,7 @@ from xml.etree import ElementTree
 
 from sandbox_executor.flow.review.background_measurement_record import BackgroundResult, measurement_output
 from sandbox_executor.flow.review.background_rerun_checkout import _checkout_environment, _clean_checkout
-from sandbox_executor.flow.review.background_verdict import _may_rerun, _passed, _result_facts
+from sandbox_executor.flow.review.background_verdict import _ids_not_passed, _may_rerun, _passed, _result_facts
 
 FLAKY_PASSED = "flaky_passed"
 _RUNNER_OPTIONS_VARIABLE = "PYTEST_ADDOPTS"
@@ -69,9 +69,10 @@ def _case_keys(failing_ids: tuple[str, ...], recorded: set[_CaseKey]) -> dict[st
     matches = []
     # why: the runner names a test case from its own root directory, which may lie below the repository root.
     for skipped in range(min(map(len, directories), default=-1) + 1):
-        keys = {test_id: _case_key(test_id, skipped) for test_id in failing_ids}
+        keys = {test_id: key for test_id in failing_ids if (key := _case_key(test_id, skipped)) is not None}
         one_prefix = len({tuple(parts[:skipped]) for parts in directories}) == 1
-        if one_prefix and len(set(keys.values())) == len(keys) and set(keys.values()) == recorded:
+        all_keyed = len(keys) == len(set(failing_ids))
+        if one_prefix and all_keyed and len(set(keys.values())) == len(keys) and set(keys.values()) == recorded:
             matches.append(keys)
     return matches[0] if len(matches) == 1 else None
 
@@ -125,8 +126,12 @@ class BackgroundSelection:
         self.reruns: list[dict[str, bool]] = []
 
     @property
+    def facts(self) -> Any:
+        return _result_facts(self._result, self.reruns, self._required_reruns)
+
+    @property
     def passed(self) -> bool:
-        return _passed(_result_facts(self._result, self.reruns, self._required_reruns))
+        return _passed(self.facts)
 
     def __call__(self) -> tuple[Any, str]:
         self.calls += 1
@@ -154,9 +159,12 @@ def background_failure_loop(
 
 def judge_flaky(measurement: Any, outcome: Any) -> None:
     selection = getattr(measurement, "flaky_selection", None)
-    if selection is None or outcome is None or outcome.status != FLAKY_PASSED:
+    if selection is None:
         return
-    if selection.passed:
+    # why: a re-run that failed is final whatever the loop reported afterwards, also when the loop raised.
+    if not_passed := _ids_not_passed(selection.facts):
+        measurement.rerun_failed(not_passed)
+    elif outcome is not None and outcome.status == FLAKY_PASSED and selection.passed:
         measurement.judged_flaky(outcome.measurement)
 
 

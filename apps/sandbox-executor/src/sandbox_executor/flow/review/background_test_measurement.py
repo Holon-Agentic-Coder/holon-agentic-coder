@@ -31,6 +31,7 @@ logger = logging.getLogger(__name__)
 _KILL_GRACE_SECONDS = 10.0
 _UNMEASURED_EXIT_CODE = 1
 _NO_MEASUREMENT_REASON = "the background suite run ended without a measurement"
+_NO_RECORD_REASON = "the background suite record could not be written"
 
 
 def suite_wait_bound(timeout_seconds: float) -> float:
@@ -94,6 +95,9 @@ class BackgroundTestMeasurement:
             # why: git and the child process report resolved paths, so a symlinked temporary root must not differ.
             temp_dir = os.path.realpath(tempfile.mkdtemp(prefix=CHECKOUT_DIR_PREFIX, dir=temp_root))
             self._checkout = os.path.join(temp_dir, CHECKOUT_NAME)
+            # why: the record names the checkout before it exists, so a flow killed at any later point leaves a trace.
+            if not self._process.track(suite_record_path(self.repo_dir), self.commit, self._checkout):
+                raise OSError(_NO_RECORD_REASON)
             # why: the checkout lives outside the flow worktree because the resolver edits that worktree meanwhile.
             added = run_git(
                 ["worktree", "add", "--detach", self._checkout, self.commit], cwd=self.repo_dir, check=False
@@ -105,12 +109,12 @@ class BackgroundTestMeasurement:
             detail = (added.stderr or added.stdout or "").strip()
             self._settle(self._suite.unmeasured(f"the background test checkout could not be created: {detail}"), 0.0)
             return
-        self._process.track(suite_record_path(self.repo_dir), self.commit, self._checkout)
         self._thread = threading.Thread(target=self._run, name=f"background-tests-{self.commit[:7]}", daemon=True)
         self._thread.start()
 
-    def adopt(self, measurement: Any, flaky_ids: tuple[str, ...] = ()) -> None:
-        self._result = self._result_of(measurement, float(measurement.seconds or 0.0), 0.0, flaky_ids)
+    def adopt(self, measurement: Any, flaky_ids: tuple[str, ...] = (), rerun_failed_ids: tuple[str, ...] = ()) -> None:
+        adopted = self._result_of(measurement, float(measurement.seconds or 0.0), 0.0, flaky_ids)
+        self._result = dataclasses.replace(adopted, rerun_failed_ids=rerun_failed_ids)
 
     def _result_of(
         self, measurement: Any, suite_seconds: float, waited_seconds: float, flaky_ids: tuple[str, ...] = ()
@@ -122,11 +126,17 @@ class BackgroundTestMeasurement:
         )
 
     def judged_flaky(self, judged: Any) -> None:
-        if self._result is None:
-            return
-        self._result = dataclasses.replace(self._result, measurement=judged, flaky_ids=self._result.failing_ids)
+        if self._result is not None:
+            self._rejudged(dataclasses.replace(self._result, measurement=judged, flaky_ids=self._result.failing_ids))
+
+    def rerun_failed(self, not_passed_ids: tuple[str, ...]) -> None:
+        if self._result is not None:
+            self._rejudged(dataclasses.replace(self._result, rerun_failed_ids=not_passed_ids))
+
+    def _rejudged(self, result: BackgroundResult) -> None:
+        self._result = result
         if self._on_result is not None:
-            self._on_result(self._result)
+            self._on_result(result)
 
     def flaky_ids_for(self, head: str) -> tuple[str, ...]:
         return self._result.flaky_ids if self._result is not None and self.measures(head) else ()
@@ -183,3 +193,5 @@ class BackgroundTestMeasurement:
         self.stop()
         remove_checkout(self.repo_dir, self._checkout)
         self._checkout = ""
+        # why: the record goes last, so a flow killed during the removal still names the checkout.
+        self._process.untrack()

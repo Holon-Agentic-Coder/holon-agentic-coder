@@ -13,7 +13,11 @@ _PASSED_WITH_FLAKY = "passed_with_flaky"
 _ROW_PASSED = "passed"
 _ROW_FAILED = "completed_failed_run"
 _ROW_UNFINISHED = "never_completed"
-_LINK_ROW_KEYS = ("flaky_of",)
+_FAILED_RERUN = "failed_rerun"
+_FAILED_RERUN_OF = "failed_rerun_of"
+_FAILED_RERUN_IDS = "failed_rerun_test_ids"
+_LINK_ROW_KEYS = ("flaky_of", _FAILED_RERUN_OF)
+_UNNAMED_ID = "unnamed"
 
 
 @dataclass(frozen=True)
@@ -63,10 +67,14 @@ def _every_failure_named(facts: _Facts) -> bool:
     return len(ids) == _failures(facts) > 0 and facts.rate < _FULL_RATE
 
 
-def _every_rerun_passed(facts: _Facts) -> bool:
+def _ids_not_passed(facts: _Facts) -> tuple[str, ...]:
     ids = facts.failing_ids or ()
+    return tuple(test_id for test_id in ids if any(rerun.get(test_id) is not True for rerun in facts.reruns))
+
+
+def _every_rerun_passed(facts: _Facts) -> bool:
     enough = 0 < facts.required_reruns <= len(facts.reruns)
-    return enough and all(rerun.get(test_id) is True for rerun in facts.reruns for test_id in ids)
+    return enough and not _ids_not_passed(facts)
 
 
 def _passed(facts: _Facts) -> bool:
@@ -114,9 +122,21 @@ def _flaky_link(failed_row: Mapping[str, Any], flaky_row: Mapping[str, Any]) -> 
     return same_run and _ids_of(failed_row.get("test_failing_ids")) == flaky_ids and _passed(_own_facts(flaky_row))
 
 
+def _failed_rerun_ids(failed_row: Mapping[str, Any], rows: Iterable[Mapping[str, Any]]) -> tuple[str, ...]:
+    measurement_id = _measurement_id(failed_row)
+    linked = [row for row in rows if measurement_id and row.get(_FAILED_RERUN_OF) == measurement_id]
+    if not linked:
+        return ()
+    recorded = [test_id for row in linked for test_id in _ids_of(row.get(_FAILED_RERUN_IDS)) or ()]
+    # why: a link without readable ids still records a failed re-run, so the failed run's own ids stand in.
+    return tuple(dict.fromkeys(recorded)) or _ids_of(failed_row.get("test_failing_ids")) or (_UNNAMED_ID,)
+
+
 def _row_facts(row: Mapping[str, Any], linked: Iterable[Mapping[str, Any]] = ()) -> _Facts:
-    flaky_linked = any(_flaky_link(row, other) for other in linked)
-    return dataclasses.replace(_own_facts(row), flaky_linked=flaky_linked)
+    others = tuple(linked)
+    flaky_linked = any(_flaky_link(row, other) for other in others)
+    rerun_failed = bool(_failed_rerun_ids(row, others))
+    return dataclasses.replace(_own_facts(row), flaky_linked=flaky_linked, rerun_failed=rerun_failed)
 
 
 def _row_class(row: Mapping[str, Any]) -> str:
@@ -140,6 +160,7 @@ def _result_facts(result: Any, reruns: Iterable[Mapping[str, bool]] = (), requir
         tuple(result.failing_ids),
         tuple(reruns),
         required_reruns,
+        bool(result.rerun_failed_ids),
     )
 
 

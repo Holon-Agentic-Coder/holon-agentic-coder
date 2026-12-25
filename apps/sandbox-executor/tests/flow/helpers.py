@@ -677,6 +677,40 @@ class StubIdReruns:
         return base_rerun
 
 
+DEFERRED_EXECUTION_BRANCH = "I-1-x/P-2-a-b/E-3-a-b/_"
+_EXECUTIONS_LEDGER = ("holon-knowledge", "ledger", "executions.jsonl")
+
+
+def deferred_stage_3_row(head: str, **fields: Any) -> dict[str, Any]:
+    return {
+        "execution_id": "E-3-a-b",
+        "status": "success",
+        "summary": "stage 3",
+        "created_at": "2020-01-01T00:00:00Z",
+        "ledger_revision": 1,
+        "head_sha": head,
+        "test_pass_rate": None,
+        "test_source": "stage_3",
+        "test_measurement": "background_pending",
+        **fields,
+    }
+
+
+def background_review_context(repo: Path, **fields: Any) -> FlowContext:
+    head = _git(repo, "rev-parse", "HEAD")
+    fields = {"background_test_measurement": True, "agent": "claude-agent", "model": "claude-opus-5-5", **fields}
+    locations = {"repo_dir": str(repo), "target_worktree": str(repo), "execution_branch": DEFERRED_EXECUTION_BRANCH}
+    context = FlowContext(token_reduce=False, **locations, **fields)
+    payload = {"head_sha": head, "exit_code": 0, "test_pass_rate": None, "test_run_error": "deferred"}
+    context.stage_results["execute"] = StageResult(FlowStage.EXECUTE, StageStatus.SUCCESS, payload=payload)
+    return context
+
+
+def deferred_review_context(repo: Path, **fields: Any) -> FlowContext:
+    _append_jsonl(repo.joinpath(*_EXECUTIONS_LEDGER), deferred_stage_3_row(_git(repo, "rev-parse", "HEAD")))
+    return background_review_context(repo, **fields)
+
+
 def linked_temp_dir(tmp_path: Path) -> Path:
     real = tmp_path / "real-temp"
     real.mkdir()

@@ -9,7 +9,7 @@ import pytest
 from sandbox_executor.calibration_outcome import latest_summary_row
 from sandbox_executor.entrypoint.test_failure_loop import MAX_FLAKY_RERUNS
 from sandbox_executor.entrypoint.test_measurement import TestMeasurement
-from sandbox_executor.flow import FlowContext, FlowStage, StageResult, StageStatus, run_review_stage
+from sandbox_executor.flow import FlowContext, StageResult, StageStatus, run_review_stage
 from sandbox_executor.flow.github import review_post
 from sandbox_executor.flow.review import local_tests
 from sandbox_executor.flow.review import loop as review_loop
@@ -18,13 +18,14 @@ from sandbox_executor.flow.review.background_measurement_record import (
     is_passing_row,
     worktree_execution_rows,
 )
+from sandbox_executor.flow.review.background_rerun_checkout import _rerun_record_path
 from sandbox_executor.flow.review.background_stage_lifetime import stage_measurement
 from sandbox_executor.flow.review.background_suite_process import suite_record_path
 
 from tests.flow.github.fake_github import FakeGitHub, checks_for, merge_view
-from tests.flow.helpers import StubSuiteSpawns, _append_jsonl, _git, _verified_diff
+from tests.flow.helpers import DEFERRED_EXECUTION_BRANCH as EXECUTION_BRANCH
+from tests.flow.helpers import StubSuiteSpawns, _append_jsonl, _git, _verified_diff, deferred_review_context
 
-EXECUTION_BRANCH = "I-1-x/P-2-a-b/E-3-a-b/_"
 GIT_OK = SimpleNamespace(returncode=0, stdout="", stderr="")
 REAL_REVIEW_LOOP = review_loop.run_review_loop
 FLAKY_ID = "tests/test_a.py::test_flaky"
@@ -80,27 +81,8 @@ def _ledger_lines(repo: Path) -> list[str]:
     return [line for path in ledger_files for line in path.read_text(encoding="utf-8").splitlines()]
 
 
-def _deferred_context(repo: Path) -> FlowContext:
-    head = _git(repo, "rev-parse", "HEAD")
-    stage_3_row = {
-        "execution_id": "E-3-a-b",
-        "status": "success",
-        "summary": "stage 3",
-        "created_at": "2020-01-01T00:00:00Z",
-        "ledger_revision": 1,
-        "head_sha": head,
-        "test_pass_rate": None,
-        "test_source": "stage_3",
-        "test_measurement": "background_pending",
-    }
-    _append_jsonl(_ledger(repo), stage_3_row)
-    fields = {"background_test_measurement": True, "agent": "claude-agent", "model": "claude-opus-5-5"}
-    context = FlowContext(
-        token_reduce=False, repo_dir=str(repo), target_worktree=str(repo), execution_branch=EXECUTION_BRANCH, **fields
-    )
-    payload = {"head_sha": head, "exit_code": 0, "test_pass_rate": None, "test_run_error": "deferred"}
-    context.stage_results["execute"] = StageResult(FlowStage.EXECUTE, StageStatus.SUCCESS, payload=payload)
-    return context
+def _background_lines(repo: Path) -> list[str]:
+    return [line for line in _ledger_lines(repo) if '"test_measurement": "background"' in line]
 
 
 def _resumed(first: FlowContext) -> FlowContext:
@@ -157,7 +139,12 @@ def _background_rows(context: FlowContext) -> list[dict[str, Any]]:
 
 def _failed_and_flaky_rows(context: FlowContext) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     rows = _background_rows(context)
-    return [row for row in rows if "flaky_of" not in row], [row for row in rows if "flaky_of" in row]
+    failed_rows = [row for row in rows if "flaky_of" not in row and "failed_rerun_of" not in row]
+    return failed_rows, [row for row in rows if "flaky_of" in row]
+
+
+def _failed_rerun_rows(context: FlowContext) -> list[dict[str, Any]]:
+    return [row for row in _background_rows(context) if "failed_rerun_of" in row]
 
 
 def _assert_nothing_left(repo: Path, context: FlowContext, spawns: StubSuiteSpawns) -> None:
@@ -165,7 +152,7 @@ def _assert_nothing_left(repo: Path, context: FlowContext, spawns: StubSuiteSpaw
     assert spawns.live() == []
     assert _git(repo, "worktree", "list", "--porcelain").count("worktree ") == 1
     assert all(not Path(checkout).parent.exists() for checkout in spawns.checkouts)
-    assert not Path(suite_record_path(str(repo))).exists()
+    assert not Path(suite_record_path(str(repo))).exists() and not Path(_rerun_record_path(str(repo))).exists()
 
 
 def test_flaky_ids_that_pass_every_time_let_the_flow_go_on_with_one_full_suite(
@@ -173,7 +160,7 @@ def test_flaky_ids_that_pass_every_time_let_the_flow_go_on_with_one_full_suite(
 ):
     background_suite_spawns.outcome = FAILED_SUITE
     failing_id_reruns.passes = [True] * ID_RERUNS_OF_A_FLAKY_PASS
-    context = _deferred_context(repo)
+    context = deferred_review_context(repo)
 
     result = _run_stage(context, [_green_ci_pass])
 
@@ -202,7 +189,7 @@ def test_the_failed_row_stays_byte_identical_after_the_flaky_row_is_written(
 ):
     background_suite_spawns.outcome = FAILED_SUITE
     failing_id_reruns.passes = [True] * ID_RERUNS_OF_A_FLAKY_PASS
-    context = _deferred_context(repo)
+    context = deferred_review_context(repo)
     seen_lines: list[list[str]] = []
 
     def review_then_keep_ledger(ctx: FlowContext) -> dict[str, Any]:
@@ -222,7 +209,7 @@ def test_a_flaky_pass_still_waits_for_green_ci_of_the_head(
 ):
     background_suite_spawns.outcome = FAILED_SUITE
     failing_id_reruns.passes = [True] * ID_RERUNS_OF_A_FLAKY_PASS
-    context = _deferred_context(repo)
+    context = deferred_review_context(repo)
 
     result = _run_stage(context, [_real_pass])
 
@@ -237,7 +224,7 @@ def test_an_id_that_fails_again_blocks_and_reaches_the_resolver(
 ):
     background_suite_spawns.outcome = FAILED_SUITE
     failing_id_reruns.passes = [True, False]
-    context = _deferred_context(repo)
+    context = deferred_review_context(repo)
 
     result = _run_stage(context, [_green_ci_pass])
 
@@ -246,15 +233,74 @@ def test_an_id_that_fails_again_blocks_and_reaches_the_resolver(
     assert failing_id_reruns.calls == [(FLAKY_ID,)] * 2
     evidence = context.review_state["test_loop_result"]["ci_checks"]["test_failure"]
     assert (evidence["status"], evidence["failing_ids"]) == ("blocked", [FLAKY_ID])
-    assert [len(rows) for rows in _failed_and_flaky_rows(context)] == [1, 0]
+    [failed], flaky_rows = _failed_and_flaky_rows(context)
+    [failed_rerun] = _failed_rerun_rows(context)
+    assert flaky_rows == [] and "test_measurement_id" not in failed_rerun and "test_failing_ids" not in failed_rerun
+    assert (failed_rerun["failed_rerun_of"], failed_rerun["failed_rerun_test_ids"], failed_rerun["test_outcome"]) == (
+        failed["test_measurement_id"],
+        [FLAKY_ID],
+        "failed_rerun",
+    )
+    assert (failed_rerun["head_sha"], failed_rerun["test_exit_code"], failed_rerun["tests_failed"]) == (
+        failed["head_sha"],
+        1,
+        1,
+    )
+    assert latest_summary_row(worktree_execution_rows(context)) == failed_rerun
+    assert not is_passing_row(failed_rerun) and not is_linked_flaky_row(_background_rows(context), failed_rerun)
+    assert any(f"failed again on the re-run of {FLAKY_ID}" in line for line in context.logs)
     _assert_nothing_left(repo, context, background_suite_spawns)
+
+
+def _linked_flaky_row_of(failed: dict[str, Any]) -> dict[str, Any]:
+    counts = {"test_pass_rate": 1.0, "tests_passed": 10, "tests_failed": 0, "tests_errored": 0, "test_exit_code": 0}
+    kept = {key: value for key, value in failed.items() if key not in ("test_measurement_id", "test_failing_ids")}
+    link = {
+        "test_outcome": "passed_with_flaky",
+        "flaky_test_ids": [FLAKY_ID],
+        "flaky_of": failed["test_measurement_id"],
+    }
+    return {**kept, **counts, **link, "ledger_revision": failed["ledger_revision"] + 2}
+
+
+@pytest.mark.parametrize("flaky_row_recorded_too", [False, True], ids=["failed-rerun-row", "and-a-linked-flaky-row"])
+def test_a_resume_after_a_failed_rerun_stays_blocked_without_a_suite_or_a_rerun(
+    repo, background_suite_spawns, failing_id_reruns, no_foreground_suite, flaky_row_recorded_too
+):
+    background_suite_spawns.outcome = FAILED_SUITE
+    first = deferred_review_context(repo)
+    _run_stage(first, [_settled_unjudged_pass])
+    lines_of_the_failed_run = _background_lines(repo)
+    failing_id_reruns.passes = [True, False]
+    _run_stage(_resumed(first), [_real_pass])
+    lines_of_the_failed_rerun = _background_lines(repo)
+    [failed], _flaky_rows = _failed_and_flaky_rows(first)
+    if flaky_row_recorded_too:
+        _append_jsonl(_ledger(repo), _linked_flaky_row_of(failed))
+    rows_before = _background_rows(first)
+
+    failing_id_reruns.passes = [True] * ID_RERUNS_OF_A_FLAKY_PASS
+    resumed = _resumed(first)
+    result = _run_stage(resumed, [_green_ci_pass])
+
+    assert result.status != StageStatus.APPROVED
+    assert len(background_suite_spawns.spawned()) == 1 and no_foreground_suite == []
+    assert failing_id_reruns.calls == [(FLAKY_ID,)] * 2
+    assert len(lines_of_the_failed_run) == 1 and lines_of_the_failed_rerun[:-1] == lines_of_the_failed_run
+    assert '"failed_rerun_of"' in lines_of_the_failed_rerun[-1] and len(lines_of_the_failed_rerun) == 2
+    assert _background_rows(resumed) == rows_before and len(_failed_rerun_rows(resumed)) == 1
+    ci_checks = resumed.review_state["test_loop_result"]["ci_checks"]
+    assert ci_checks["all_passed"] is False and FLAKY_ID in ci_checks["local_test_excerpt"]
+    assert "flaky_test_ids" not in result.payload
+    assert any("Reusing the recorded background test measurement" in line for line in resumed.logs)
+    _assert_nothing_left(repo, resumed, background_suite_spawns)
 
 
 def test_a_run_without_parsed_ids_blocks_without_any_id_rerun(
     repo, background_suite_spawns, failing_id_reruns, no_foreground_suite
 ):
     background_suite_spawns.outcome = UNPARSED_SUITE
-    context = _deferred_context(repo)
+    context = deferred_review_context(repo)
 
     result = _run_stage(context, [_green_ci_pass])
 
@@ -270,7 +316,7 @@ def test_a_resume_with_the_linked_row_reruns_nothing(
 ):
     background_suite_spawns.outcome = FAILED_SUITE
     failing_id_reruns.passes = [True] * ID_RERUNS_OF_A_FLAKY_PASS
-    first = _deferred_context(repo)
+    first = deferred_review_context(repo)
     _run_stage(first, [_real_pass])
     rows_before = _background_rows(first)
 
@@ -290,7 +336,7 @@ def test_a_resume_without_the_linked_row_reruns_only_the_ids(
     repo, background_suite_spawns, failing_id_reruns, no_foreground_suite
 ):
     background_suite_spawns.outcome = FAILED_SUITE
-    first = _deferred_context(repo)
+    first = deferred_review_context(repo)
     _run_stage(first, [_settled_unjudged_pass])
     assert [len(rows) for rows in _failed_and_flaky_rows(first)] == [1, 0]
     assert failing_id_reruns.calls == []
@@ -319,6 +365,12 @@ def _flaky_row(**fields: Any) -> dict[str, Any]:
     return {**row, "flaky_of": "m-1", **fields}
 
 
+def _failed_rerun_row(**fields: Any) -> dict[str, Any]:
+    counts = {"test_pass_rate": 0.9, "tests_passed": 9, "tests_failed": 1, "tests_errored": 0, "test_exit_code": 1}
+    row = {**counts, "head_sha": "a" * 40, "test_outcome": "failed_rerun", "failed_rerun_test_ids": [FLAKY_ID]}
+    return {**row, "failed_rerun_of": "m-1", **fields}
+
+
 @pytest.mark.parametrize(
     ("rows", "linked"),
     [
@@ -334,6 +386,9 @@ def _flaky_row(**fields: Any) -> dict[str, Any]:
         ([_failed_row(tests_failed=2), _flaky_row()], False),
         ([_failed_row(tests_failed=True), _flaky_row()], False),
         ([_failed_row(tests_failed=0, tests_errored=1), _flaky_row()], True),
+        ([_failed_row(), _failed_rerun_row(), _flaky_row()], False),
+        ([_failed_row(), _failed_rerun_row(failed_rerun_test_ids=None), _flaky_row()], False),
+        ([_failed_row(), _failed_rerun_row(failed_rerun_of="m-2"), _flaky_row()], True),
     ],
     ids=[
         "linked",
@@ -348,6 +403,9 @@ def _flaky_row(**fields: Any) -> dict[str, Any]:
         "more-failures-than-ids",
         "boolean-count",
         "one-error-one-id",
+        "failed-rerun-recorded",
+        "failed-rerun-without-ids",
+        "failed-rerun-of-another-measurement",
     ],
 )
 def test_a_flaky_row_passes_only_with_its_failed_row_of_the_same_head(rows, linked):

@@ -10,10 +10,14 @@ from sandbox_executor.calibration_rows import is_execution_row
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.review.background_code_state import git_head, same_code_state
 from sandbox_executor.flow.review.background_verdict import (
+    _FAILED_RERUN,
+    _FAILED_RERUN_IDS,
+    _FAILED_RERUN_OF,
     _PASSED_WITH_FLAKY,
     _ROW_PASSED,
     _ROW_UNFINISHED,
     _completed_failure,
+    _failed_rerun_ids,
     _flaky_link,
     _ids_of,
     _may_rerun,
@@ -40,7 +44,15 @@ _EXECUTIONS_LEDGER_REL = ("holon-knowledge", "ledger", "executions.jsonl")
 _STAGE_3_SOURCE = "stage_3"
 _FULL_MODE = "full"
 _SECONDS_DECIMALS = 3
-_LINK_KEYS = ("test_measurement_id", "test_failing_ids", "test_outcome", "flaky_test_ids", "flaky_of")
+_LINK_KEYS = (
+    "test_measurement_id",
+    "test_failing_ids",
+    "test_outcome",
+    "flaky_test_ids",
+    "flaky_of",
+    _FAILED_RERUN_IDS,
+    _FAILED_RERUN_OF,
+)
 
 
 @dataclass(frozen=True)
@@ -52,6 +64,7 @@ class BackgroundResult:
     consulted: bool = False
     failing_ids: tuple[str, ...] = ()
     flaky_ids: tuple[str, ...] = ()
+    rerun_failed_ids: tuple[str, ...] = ()
 
     @property
     def saved_seconds(self) -> float:
@@ -72,6 +85,8 @@ class BackgroundResult:
     def outcome(self) -> str:
         if self.blocks:
             return f"not completed: {self.measurement.run_error or 'no pass rate'}"
+        if self.rerun_failed_ids:
+            return f"failed again on the re-run of {', '.join(self.rerun_failed_ids)}"
         if self.flaky_ids:
             return f"passed with flaky tests {', '.join(self.flaky_ids)}"
         return "passed" if self.passed else "failed"
@@ -122,6 +137,7 @@ def is_linked_flaky_row(rows: list[dict[str, Any]], row: dict[str, Any]) -> bool
 class ReusableRow:
     row: dict[str, Any]
     flaky_ids: tuple[str, ...] = ()
+    rerun_failed_ids: tuple[str, ...] = ()
 
 
 def reusable_row(context: FlowContext, commit: str) -> ReusableRow | None:
@@ -130,7 +146,9 @@ def reusable_row(context: FlowContext, commit: str) -> ReusableRow | None:
         return ReusableRow(flaky, _ids_of(flaky["flaky_test_ids"]) or ())
     # why: a completed failed run is adopted as it stands, so a resume never measures a failed code state again.
     complete = [row for row in rows if _row_class(row) != _ROW_UNFINISHED]
-    return ReusableRow(latest) if (latest := latest_summary_row(complete)) is not None else None
+    if (latest := latest_summary_row(complete)) is None:
+        return None
+    return ReusableRow(latest, rerun_failed_ids=_failed_rerun_ids(latest, rows))
 
 
 def background_suite_deferred(context: FlowContext) -> bool:
@@ -184,17 +202,21 @@ def background_summary_row(prior_row: dict[str, Any], result: BackgroundResult, 
     }
 
 
-def flaky_summary_row(failed_row: dict[str, Any], result: BackgroundResult, now: str) -> dict[str, Any]:
+def _linked_row(failed_row: dict[str, Any], result: BackgroundResult, now: str, link: dict[str, Any]) -> dict[str, Any]:
     kept = {key: value for key, value in failed_row.items() if key not in (*TEST_MEASUREMENT_KEYS, *_LINK_KEYS)}
-    return {
-        **kept,
-        "created_at": now,
-        "ledger_revision": _ledger_revision(failed_row) + 1,
-        **_measured_test_fields(result.measurement),
-        "test_outcome": PASSED_WITH_FLAKY,
-        "flaky_test_ids": list(result.flaky_ids),
-        "flaky_of": failed_row["test_measurement_id"],
-    }
+    revision = _ledger_revision(failed_row) + 1
+    return {**kept, "created_at": now, "ledger_revision": revision, **_measured_test_fields(result.measurement), **link}
+
+
+def flaky_summary_row(failed_row: dict[str, Any], result: BackgroundResult, now: str) -> dict[str, Any]:
+    link = {"flaky_test_ids": list(result.flaky_ids), "flaky_of": failed_row["test_measurement_id"]}
+    return _linked_row(failed_row, result, now, {"test_outcome": PASSED_WITH_FLAKY, **link})
+
+
+def _failed_rerun_row(failed_row: dict[str, Any], result: BackgroundResult, now: str) -> dict[str, Any]:
+    # why: the row keeps the failed counts and no ids of its own, so a reader that ignores the link sees a failure.
+    link = {_FAILED_RERUN_IDS: list(result.rerun_failed_ids), _FAILED_RERUN_OF: failed_row["test_measurement_id"]}
+    return _linked_row(failed_row, result, now, {"test_outcome": _FAILED_RERUN, **link})
 
 
 def _already_recorded(context: FlowContext, result: BackgroundResult) -> bool:
@@ -230,20 +252,23 @@ def _append_execution_row(context: FlowContext, row: dict[str, Any]) -> None:
     )
 
 
-def _record_flaky_pass(context: FlowContext, result: BackgroundResult) -> None:
+def _record_rerun_outcome(context: FlowContext, result: BackgroundResult) -> None:
     context.log(f"[Review Loop] Background test measurement of {result.commit[:7]}: {result.outcome()}.")
     rows = recorded_background_rows(context, result.commit)
     failed_row = latest_summary_row([row for row in rows if is_complete_failed_row(row)])
     if failed_row is None or _superseded(context, result):
         return
-    if any(row.get("flaky_of") == failed_row["test_measurement_id"] and is_linked_flaky_row(rows, row) for row in rows):
+    # why: one linked row per outcome; a recorded failed re-run is final and is written even next to a flaky pass.
+    flaky_pass_recorded = not result.rerun_failed_ids and _passed(_row_facts(failed_row, rows))
+    if _failed_rerun_ids(failed_row, rows) or flaky_pass_recorded:
         return
-    _append_execution_row(context, flaky_summary_row(failed_row, result, utc_now_z()))
+    linked_row = _failed_rerun_row if result.rerun_failed_ids else flaky_summary_row
+    _append_execution_row(context, linked_row(failed_row, result, utc_now_z()))
 
 
 def record_background_result(context: FlowContext, result: BackgroundResult) -> None:
-    if result.flaky_ids:
-        _record_flaky_pass(context, result)
+    if result.flaky_ids or result.rerun_failed_ids:
+        _record_rerun_outcome(context, result)
         return
     _report_timings(context, result)
     # why: an unfinished run measured nothing, so the Stage 3 row stays the honest "not yet measured" record.

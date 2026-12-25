@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from typing import TypedDict, Unpack, cast
 
 import sandbox_executor.launcher.container_env as container_env
+import sandbox_executor.launcher.container_init as container_init
 import sandbox_executor.launcher.cpu_limit as cpu_limit
 import sandbox_executor.launcher.env_files as env_files
 import sandbox_executor.launcher.event_hub_relay as event_hub_relay
@@ -165,6 +166,7 @@ class ContainerLaunch:
             "--rm",
             *tty_flag,
             *run_tracking.container_identity_args(self.role),
+            container_init.ENGINE_INIT_FLAG,
             *self._resource_limit_args(),
         ]
         self.docker_cmd.extend(["-e", "DOCKER_CLI_HINTS=false"])

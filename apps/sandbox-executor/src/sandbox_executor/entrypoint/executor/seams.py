@@ -1,7 +1,8 @@
+import functools
 import os
 import subprocess
 import sys
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import Any
 
 from sandbox_executor.agent_runner import get_runner as get_runner
@@ -21,6 +22,9 @@ from sandbox_executor.entrypoint.executor_test_run import (
     FixRunner as FixRunner,
 )
 from sandbox_executor.entrypoint.executor_test_run import (
+    TEST_SOURCE_STAGE_3,
+)
+from sandbox_executor.entrypoint.executor_test_run import (
     measure_executor_tests as measure_executor_tests,
 )
 from sandbox_executor.entrypoint.executor_test_run import (
@@ -30,6 +34,7 @@ from sandbox_executor.entrypoint.executor_test_run import (
     run_impacted_precheck as run_impacted_precheck,
 )
 from sandbox_executor.entrypoint.test_failure_loop import measurement_passed as measurement_passed
+from sandbox_executor.entrypoint.test_measurement import FULL_TEST_MODE
 from sandbox_executor.entrypoint.test_run_entries import run_entry, run_entry_line
 from sandbox_executor.execution_notes_format import format_execution_notes as format_execution_notes
 from sandbox_executor.formatting import converge_prettier as converge_prettier
@@ -45,13 +50,12 @@ from sandbox_executor.turns import supervise_authoring_turn as supervise_authori
 OVER_BUDGET_EXIT_CODE = 3
 
 
-def measure_executor_tests_with_precheck(
-    repo_dir: str,
-    repo: Any,
-    exec_status: str,
-    *,
-    fixer: FixRunner | None = None,
-    touched_paths: Sequence[str] | None = None,
+BACKGROUND_PENDING = "background_pending"
+DEFERRED_TO_BACKGROUND_ERROR = "full suite deferred to the background test measurement of the review stage"
+
+
+def _suite_after_precheck(
+    repo_dir: str, exec_status: str, touched_paths: Sequence[str] | None, suite: Callable[[], dict[str, Any]]
 ) -> dict[str, Any]:
     # why: a failed agent run must keep the empty measurement fields, so no targeted pytest runs before that gate
     if exec_status != "success":
@@ -61,7 +65,7 @@ def measure_executor_tests_with_precheck(
     if precheck is not None and not measurement_passed(precheck):
         print("The impacted-test pre-check failed; the full suite is skipped.")
         return measurement_fields(precheck)
-    fields = measure_executor_tests(repo_dir, repo, exec_status, fixer=fixer)
+    fields = suite()
     # why: a pre-check that ran already printed its mode and seconds on its status line, so only a run that
     # why: never finished prints an entry line.
     for entry in precheck_runs:
@@ -74,11 +78,37 @@ def measure_executor_tests_with_precheck(
     return fields
 
 
+def measure_executor_tests_with_precheck(
+    repo_dir: str,
+    repo: Any,
+    exec_status: str,
+    *,
+    fixer: FixRunner | None = None,
+    touched_paths: Sequence[str] | None = None,
+) -> dict[str, Any]:
+    suite = functools.partial(measure_executor_tests, repo_dir, repo, exec_status, fixer=fixer)
+    return _suite_after_precheck(repo_dir, exec_status, touched_paths, suite)
+
+
+def _deferred_suite_fields() -> dict[str, Any]:
+    print("Full suite deferred to the background test measurement of the review stage.")
+    return {
+        "test_pass_rate": None,
+        "test_source": TEST_SOURCE_STAGE_3,
+        "test_mode": FULL_TEST_MODE,
+        "test_run_error": DEFERRED_TO_BACKGROUND_ERROR,
+        "test_measurement": BACKGROUND_PENDING,
+    }
+
+
 def measure_run_tests(run: Any, fixer: FixRunner) -> dict[str, Any]:
     if execute_tests_are_targeted(run.args):
         # why: the changed paths are read against the base the pre-push sync merges, which the intent can name.
         inputs = TargetedSelectionInputs(run.plan_content, run.pre_push.target_base())
         return measure_targeted_executor_tests(run.repo_dir, run.repo, run.exec_status, fixer=fixer, inputs=inputs)
+    if getattr(run.args, "background_test_measurement", False) is True:
+        touched = touch_set_from_plan(run.plan_content)
+        return _suite_after_precheck(run.repo_dir, run.exec_status, touched, _deferred_suite_fields)
     return measure_executor_tests_with_precheck(
         run.repo_dir, run.repo, run.exec_status, fixer=fixer, touched_paths=touch_set_from_plan(run.plan_content)
     )

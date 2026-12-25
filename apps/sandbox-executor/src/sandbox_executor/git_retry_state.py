@@ -111,6 +111,10 @@ CLONE_DESTINATION_UNKNOWN = "the clone destination cannot be told from the argum
 class GitProbe:
     read: GitRead
     cwd: str | None
+    read_after_failure: GitRead | None = None
+
+    def after_failure_reader(self) -> GitRead:
+        return self.read_after_failure or self.read
 
 
 @dataclass(frozen=True)
@@ -202,25 +206,25 @@ _REDIRECTING_GIT_ENV_VARS = (
 def quiet_probe(
     cwd: str | None, env: Mapping[str, str] | None, fallback: GitRead, timeout: float | None = None
 ) -> GitProbe:
-    # why: the stage runners drop these before running git; a proof read with them would see another repo or index
-    clean_env = {
-        name: value
-        for name, value in (os.environ if env is None else env).items()
-        if name not in _REDIRECTING_GIT_ENV_VARS
-    }
-    direct = subprocess_probe(cwd, clean_env, timeout).read
+    def read_through_runner(command: list[str]) -> subprocess.CompletedProcess[str] | None:
+        try:
+            return fallback(command)
+        except (OSError, subprocess.SubprocessError, RuntimeError, UnicodeDecodeError):
+            return None
+
+    # why: a runner may drop, keep or set these; only a read through the runner sees the repository its command saw
+    if any(name in _REDIRECTING_GIT_ENV_VARS for name in (os.environ if env is None else env)):
+        return GitProbe(read_through_runner, cwd)
+    direct = subprocess_probe(cwd, env, timeout).read
 
     # why: a runner may echo each command it runs; proofs read beside every write must not add lines to that output
     def read(command: list[str]) -> subprocess.CompletedProcess[str] | None:
         result = direct(command)
         if result is not None and result.returncode < _GIT_FATAL_EXIT:
             return result
-        try:
-            return fallback(command)
-        except (OSError, subprocess.SubprocessError, RuntimeError, UnicodeDecodeError):
-            return None
+        return read_through_runner(command)
 
-    return GitProbe(read, cwd)
+    return GitProbe(read, cwd, read_through_runner)
 
 
 def read_answer(

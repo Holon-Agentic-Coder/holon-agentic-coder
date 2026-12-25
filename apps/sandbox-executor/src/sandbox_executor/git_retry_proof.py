@@ -27,8 +27,21 @@ STANDARD_INPUT_NOT_HELD = "the command reads standard input that the caller does
 OUTPUT_NOT_REWRITTEN = "git {subcommand} writes output that a second run is not known to rewrite"
 HOOK_COULD_HAVE_RUN = "a hook could have run and changed something outside the repository"
 FIRST_RUN_CHANGED = "the first run changed {parts}"
+READ_IN_ANOTHER_PLACE = "the proof after the first run was read in another repository, index or object directory"
 
-WORK_TREE_ROOT_AND_HOOKS_READ = ("rev-parse", "--path-format=absolute", "--show-toplevel", "--git-path", "hooks")
+# why: git answers the redirecting variables here, so a proof read under another environment names another place
+REPOSITORY_PLACES_READ = (
+    "rev-parse",
+    "--path-format=absolute",
+    "--show-toplevel",
+    "--git-path",
+    "hooks",
+    "--absolute-git-dir",
+    "--git-path",
+    "index",
+    "--git-path",
+    "objects",
+)
 REF_LISTING = ("for-each-ref", "--format=%(objectname) %(refname)")
 # why: without a pathspec only the working directory is listed, and :/ lists nothing under literal pathspecs
 INDEX_LISTING_UNDER = ("ls-files", "--stage", "--full-name", "--")
@@ -48,6 +61,7 @@ _ELIGIBLE_WRITERS = frozenset({"fetch", "commit", "add"})
 # why: a plain checkout may move a branch or overwrite files; only a detached checkout restarts cleanly
 _ELIGIBLE_CHECKOUT_OPTION = "--detach"
 
+_PLACES_ANSWERED = 5
 _HOOK_NAME = re.compile(r"[a-z0-9-]+")
 _HOOKS_SKIPPED_WITHOUT_VERIFICATION = frozenset({"pre-commit", "commit-msg"})
 _NO_VERIFICATION_OPTIONS = frozenset({"--no-verify", "-n"})
@@ -84,6 +98,7 @@ class WorkTreeEntry:
 
 @dataclass(frozen=True)
 class RepositorySnapshot:
+    places: tuple[str, ...]
     head: str
     index: str
     refs: str
@@ -158,18 +173,18 @@ def _hook_could_run(split: SplitCommand, hooks_directory: str) -> bool | None:
     return bool(hooks)
 
 
-def _work_tree_root_and_hooks_directory(read: GitRead, global_options: list[str]) -> list[str] | None:
-    answer = read_listing(read, global_options, WORK_TREE_ROOT_AND_HOOKS_READ)
-    lines = answer.splitlines() if answer is not None else []
-    return lines if len(lines) == 2 and all(lines) else None
+def _repository_places(read: GitRead, global_options: list[str]) -> tuple[str, ...] | None:
+    answer = read_listing(read, global_options, REPOSITORY_PLACES_READ)
+    places = tuple(answer.splitlines()) if answer is not None else ()
+    return places if len(places) == _PLACES_ANSWERED and all(places) else None
 
 
 def read_snapshot(read: GitRead, split: SplitCommand) -> RepositorySnapshot | None:
     options = split.global_options
-    places = _work_tree_root_and_hooks_directory(read, options)
+    places = _repository_places(read, options)
     if places is None:
         return None
-    work_tree_root, hooks_directory = places
+    work_tree_root, hooks_directory = places[:2]
     head = read_head(read, options)
     index, refs, work_tree_listing = (
         read_listing(read, options, listing)
@@ -181,7 +196,7 @@ def read_snapshot(read: GitRead, split: SplitCommand) -> RepositorySnapshot | No
     hook_could_run = _hook_could_run(split, hooks_directory)
     if work_tree is None or hook_could_run is None:
         return None
-    return RepositorySnapshot(head, index, refs, work_tree, hook_could_run)
+    return RepositorySnapshot(places, head, index, refs, work_tree, hook_could_run)
 
 
 def _has_expected_parent(read: GitRead, global_options: list[str], old_head: str) -> bool:
@@ -256,14 +271,17 @@ def _changed_parts(before: RepositorySnapshot, after: RepositorySnapshot) -> lis
 def _writer_verdict(split: SplitCommand, before: RepositorySnapshot | None, probe: GitProbe | None) -> RetryVerdict:
     if before is None or probe is None:
         return RetryVerdict(False, UNREADABLE_PROOF)
-    after = read_snapshot(probe.read, split)
+    read_after_failure = probe.after_failure_reader()
+    after = read_snapshot(read_after_failure, split)
     if after is None:
         return RetryVerdict(False, UNREADABLE_PROOF)
+    if after.places != before.places:
+        return RetryVerdict(False, READ_IN_ANOTHER_PLACE)
     changed = _changed_parts(before, after)
     if not changed:
         hook_could_run = before.hook_could_run or after.hook_could_run
         return RetryVerdict(not hook_could_run, HOOK_COULD_HAVE_RUN if hook_could_run else "")
-    if split.subcommand == "commit" and commit_landed(probe.read, split.global_options, before.head):
+    if split.subcommand == "commit" and commit_landed(read_after_failure, split.global_options, before.head):
         return RetryVerdict(False, commit_landed=True)
     return RetryVerdict(False, FIRST_RUN_CHANGED.format(parts=", ".join(changed)))
 

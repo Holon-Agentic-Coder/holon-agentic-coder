@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 from sandbox_executor import git_object_retry
-from sandbox_executor.git import run_git
+from sandbox_executor.git import GitRepository, run_git
 from sandbox_executor.git_object_retry import WaitBudget, run_completed_with_object_retry
 from sandbox_executor.git_repository import UnreadableObjectGitError
 from sandbox_executor.git_retry_state import subprocess_probe
@@ -311,3 +311,35 @@ def test_real_batch_check_gets_the_held_input_on_both_attempts(source_repo: Path
     assert no_real_wait == [0.5]
     assert res.returncode == 0
     assert res.stdout.startswith(f"{head} commit ")
+
+
+def test_real_allow_empty_commit_that_landed_under_git_dir_is_made_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, no_real_wait: list[float]
+) -> None:
+    named, opened = tmp_path / "named", tmp_path / "opened"
+    for repo in (named, opened):
+        repo.mkdir()
+        _git(repo, "init", "-q", "-b", "main")
+        _git(repo, "commit", "-q", "--allow-empty", "-m", "base")
+    denied_object = _git(named, "rev-parse", "HEAD")
+    monkeypatch.setenv("GIT_DIR", str(named / ".git"))
+    monkeypatch.setenv("GIT_WORK_TREE", str(named))
+    commits_when_reported: list[int] = []
+
+    def runner_keeping_the_environment(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        res = subprocess.run(cmd, cwd=kwargs["cwd"], capture_output=True, text=True, check=False)
+        if "commit" not in cmd or commits_when_reported:
+            return res
+        commits_when_reported.append(int(_git(named, "rev-list", "--count", "HEAD")))
+        denied = f"error: {UNREADABLE_LINE} {denied_object}: Permission denied\nfatal: unable to read {denied_object}\n"
+        return subprocess.CompletedProcess(cmd, 128, res.stdout, denied)
+
+    res = GitRepository(opened, runner=runner_keeping_the_environment).run(
+        ["commit", "-q", "--allow-empty", "-m", "x"], check=False
+    )
+    monkeypatch.delenv("GIT_DIR")
+    monkeypatch.delenv("GIT_WORK_TREE")
+    assert commits_when_reported == [2]
+    assert int(_git(opened, "rev-list", "--count", "HEAD")) == 1
+    assert res.returncode == 0
+    assert int(_git(named, "rev-list", "--count", "HEAD")) == 2

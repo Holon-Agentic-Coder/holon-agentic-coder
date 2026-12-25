@@ -22,7 +22,12 @@ from sandbox_executor.git_object_retry import (
     unreadable_loose_object,
 )
 from sandbox_executor.git_repository import UnreadableObjectGitError
-from sandbox_executor.git_retry_proof import decide_retry, record_before_first_run
+from sandbox_executor.git_retry_proof import (
+    READ_IN_ANOTHER_PLACE,
+    REPOSITORY_PLACES_READ,
+    decide_retry,
+    record_before_first_run,
+)
 from sandbox_executor.git_retry_state import clone_destination, split_global_options
 
 OBJECT_ID = "ce013625030ba8dba906f756967f9e9ca394464a"
@@ -36,7 +41,7 @@ HEAD = "rev-parse --verify -q HEAD"
 INDEX = "ls-files --stage --full-name --"
 REFS = "for-each-ref --format=%(objectname) %(refname)"
 WORK_TREE = "ls-files --modified --deleted --others --exclude-standard --full-name -z --"
-PLACES = "rev-parse --path-format=absolute --show-toplevel --git-path hooks"
+PLACES = " ".join(REPOSITORY_PLACES_READ)
 PARENT = "rev-parse --verify -q HEAD^1"
 PARENTS = "rev-list --parents -n 1 HEAD"
 DIFF_INDEX = "diff-index --cached --quiet HEAD"
@@ -47,7 +52,9 @@ PROOF_READS = frozenset({HEAD, INDEX, REFS, WORK_TREE, PLACES, PARENT, PARENTS, 
 
 read = functools.partial(subprocess.CompletedProcess, ["git"])
 WORK_TREE_ROOT = Path(__file__).parent
-NO_HOOK_PLACES = read(0, f"{WORK_TREE_ROOT}\n{WORK_TREE_ROOT / 'hooks-directory-that-does-not-exist'}\n")
+NO_HOOK_PLACES = read(
+    0, "".join(f"{WORK_TREE_ROOT / place}\n" for place in ("", "no-hooks", "git", "index", "objects"))
+)
 
 
 @pytest.fixture(autouse=True)
@@ -675,3 +682,64 @@ def test_a_landed_commit_is_proved_in_the_runner_repository_when_git_variables_p
         check=True,
     )
     assert count.stdout.strip() == "2"
+
+
+def test_a_runner_that_names_another_repository_by_itself_is_not_run_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, waits: list[float]
+) -> None:
+    opened, named = tmp_path / "opened", tmp_path / "named"
+    for path in (opened, named):
+        subprocess.run(["git", "init", "-q", str(path)], check=True)
+        subprocess.run(["git", "-C", str(path), "commit", "-q", "--allow-empty", "-m", "base"], check=True)
+    monkeypatch.delenv("GIT_DIR", raising=False)
+    commits: list[list[str]] = []
+
+    def redirecting_runner(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        env = {**os.environ, "GIT_DIR": str(named / ".git")}
+        res = subprocess.run(cmd, cwd=kwargs["cwd"], env=env, capture_output=True, text=True, check=False)
+        if "commit" not in cmd:
+            return res
+        commits.append(list(cmd))
+        return subprocess.CompletedProcess(cmd, 128, res.stdout, UNREADABLE)
+
+    res = GitRepository(opened, runner=redirecting_runner).run(
+        ["commit", "-q", "--allow-empty", "-m", "x"], check=False
+    )
+    assert len(commits) == 1
+    assert waits == []
+    assert res.returncode == 128
+    assert res.stderr.splitlines()[0] == f"{lasting_failure_note(OBJECT_ID, 1)}; not run again: {READ_IN_ANOTHER_PLACE}"
+    commit_counts = [
+        subprocess.run(
+            ["git", "-C", str(path), "rev-list", "--count", "HEAD"], capture_output=True, text=True, check=True
+        ).stdout.strip()
+        for path in (opened, named)
+    ]
+    assert commit_counts == ["1", "2"]
+
+
+def test_a_runner_in_a_clean_environment_sees_the_command_first_and_the_proof_after_a_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, waits: list[float]
+) -> None:
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    (tmp_path / "a.txt").write_text("a\n", encoding="utf-8")
+    for variable in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY"):
+        monkeypatch.delenv(variable, raising=False)
+    monkeypatch.delenv("GIT_ALTERNATE_OBJECT_DIRECTORIES", raising=False)
+    add = ["git", "add", "a.txt"]
+    runner_commands: list[list[str]] = []
+
+    def failing_once_runner(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        runner_commands.append(list(cmd))
+        if runner_commands == [add]:
+            return subprocess.CompletedProcess(cmd, 128, "", UNREADABLE)
+        return subprocess.run(cmd, cwd=kwargs["cwd"], capture_output=True, text=True, check=False)
+
+    res = GitRepository(tmp_path, runner=failing_once_runner).run(["add", "a.txt"])
+    assert res.returncode == 0
+    assert waits == [0.5]
+    assert runner_commands[0] == add
+    assert runner_commands[-1] == add
+    proof_reads = runner_commands[1:-1]
+    assert [" ".join(cmd[1:]) for cmd in proof_reads][:2] == [PLACES, HEAD]
+    assert add not in proof_reads

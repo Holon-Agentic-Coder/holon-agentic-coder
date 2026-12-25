@@ -12,11 +12,12 @@ from sandbox_executor.git_retry_proof import (
     INDEX_LISTING_UNDER,
     NOT_ON_THE_RETRY_LIST,
     OUTPUT_NOT_REWRITTEN,
+    READ_IN_ANOTHER_PLACE,
     REF_LISTING,
+    REPOSITORY_PLACES_READ,
     STANDARD_INPUT_NOT_HELD,
     UNREADABLE_PROOF,
     WORK_TREE_LISTING_UNDER,
-    WORK_TREE_ROOT_AND_HOOKS_READ,
     RetryVerdict,
     decide_retry,
     record_before_first_run,
@@ -280,7 +281,7 @@ def test_a_writer_outside_the_eligible_set_is_not_run_again(command: list[str], 
         INDEX_LISTING_UNDER,
         REF_LISTING,
         WORK_TREE_LISTING_UNDER,
-        WORK_TREE_ROOT_AND_HOOKS_READ,
+        REPOSITORY_PLACES_READ,
     ],
 )
 @pytest.mark.parametrize("readable_reads_before_the_failure", [0, 1])
@@ -300,6 +301,25 @@ def test_an_unreadable_part_prevents_a_rerun(
 
     assert _verdict(ADD, repo, probe=GitProbe(read, str(repo))) == RetryVerdict(False, UNREADABLE_PROOF)
     assert len(reads_of_the_part) == readable_reads_before_the_failure + 1
+
+
+@pytest.mark.parametrize(
+    ("variable", "place"),
+    [
+        ("GIT_DIR", ".git"),
+        ("GIT_WORK_TREE", ""),
+        ("GIT_INDEX_FILE", ".git/index"),
+        ("GIT_OBJECT_DIRECTORY", ".git/objects"),
+    ],
+)
+def test_a_proof_read_under_a_redirecting_variable_only_after_the_failure_prevents_a_rerun(
+    variable: str, place: str, repo: Path, tmp_path: Path
+) -> None:
+    other = tmp_path / "other"
+    subprocess.run(["git", "clone", "-q", str(repo), str(other)], check=True)
+    redirected = subprocess_probe(str(repo), {**os.environ, variable: str(other / place)})
+    probe = GitProbe(subprocess_probe(str(repo), None).read, str(repo), redirected.read)
+    assert _verdict(ADD, repo, probe=probe) == RetryVerdict(False, READ_IN_ANOTHER_PLACE)
 
 
 def test_a_writer_without_a_probe_or_in_a_bare_repository_is_not_run_again(tmp_path: Path) -> None:

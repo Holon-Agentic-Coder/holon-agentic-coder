@@ -17,6 +17,7 @@ from sandbox_executor.flow.github import ci_head_checks
 from sandbox_executor.flow.github.merge import GhRunner, _merged_result, gh_runner
 from sandbox_executor.flow.github.merge_message import merged_message_error
 from sandbox_executor.flow.sub_intent_records import (
+    _AMENDED_PARENT_HEADING,
     _fetch_child_branches,
     _item_sub_intent,
     _list_sub_intent_records,
@@ -41,6 +42,12 @@ REVIEW_DONE = "review_done"
 MERGED = "merged"
 FAILED = "failed"
 HELD = "held"
+_PARENT_AMENDMENT_KEY = "parent_amendment"
+_AMENDED_PARENT_SECTIONS = (
+    ("goal", "Goal"),
+    ("constraints", "Constraints"),
+    ("acceptance_criteria", "Acceptance criteria"),
+)
 
 
 def _sub_intent_depth(intent_data: dict[str, Any]) -> int:
@@ -213,10 +220,32 @@ def reconcile_with_origin(
     return notes
 
 
+def _amended_parent_lines(label: str, value: Any) -> list[str]:
+    if isinstance(value, list):
+        return [f"{label}:", *(f"- {entry}" for entry in value)]
+    return [f"{label}: {value}"]
+
+
+def _amended_child_item(item: Mapping[str, Any], index: int, amendment: Mapping[str, Any]) -> dict[str, Any]:
+    original_goal = _item_sub_intent(dict(item), index)["acceptance"]
+    lines = [
+        line
+        for field, label in _AMENDED_PARENT_SECTIONS
+        if amendment.get(field) not in (None, "", [])
+        for line in _amended_parent_lines(label, amendment[field])
+    ]
+    return {**item, "goal": "\n".join([f"{original_goal}{_AMENDED_PARENT_HEADING}", *lines])}
+
+
 def sub_intent_item(payload: Mapping[str, Any], entry: Mapping[str, Any]) -> dict[str, Any]:
     items = payload.get("sub_intents") or []
     index = int(entry["index"])
-    return items[index - 1] if 0 < index <= len(items) and isinstance(items[index - 1], dict) else {}
+    item = items[index - 1] if 0 < index <= len(items) and isinstance(items[index - 1], dict) else {}
+    amendment = payload.get(_PARENT_AMENDMENT_KEY)
+    # why: the recorded items stay as cut, so a later amendment replaces this section instead of stacking on it
+    if isinstance(amendment, dict) and entry.get("status") != MERGED:
+        return _amended_child_item(item, index, amendment)
+    return item
 
 
 def check_child_plan_base_ci(

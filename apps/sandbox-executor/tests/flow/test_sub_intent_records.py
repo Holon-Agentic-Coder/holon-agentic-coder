@@ -93,6 +93,16 @@ def test_an_item_whose_goal_was_reworded_still_matches_its_branch_by_slug():
     }
 
 
+def test_a_record_carrying_the_amended_parent_section_matches_its_own_item_ahead_of_a_same_slug_sibling():
+    amended = "two\n\nAmended parent intent:\nGoal: Amended goal"
+    records = [_SubIntentRecord("a/_", "same", "Amended one"), _SubIntentRecord("b/_", "same", amended)]
+    items = [{"slug": "same", "goal": "Amended one"}, {"slug": "same", "goal": "two"}]
+
+    matched = _match_records_to_items(items, records)
+
+    assert {index: record.branch for index, record in matched.items()} == {1: "a/_", 2: "b/_"}
+
+
 def _create_intent(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, host: Path, **fields: Any) -> None:
     intent_file = tmp_path / "intent.json"
     intent_file.write_text(json.dumps({**default_assumptions_fields(), **fields}), encoding="utf-8")

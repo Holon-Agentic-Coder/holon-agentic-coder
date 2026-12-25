@@ -218,6 +218,8 @@ def test_a_relative_hooks_path_is_searched_only_under_the_work_tree_top_from_a_s
         ("pre-commit", ["-m", "x", "--", "-n"], RetryVerdict(False, HOOK_COULD_HAVE_RUN)),
         ("pre-commit", ["-m", "x", "--", "--no-verify"], RetryVerdict(False, HOOK_COULD_HAVE_RUN)),
         ("pre-commit", ["-am", "-n"], RetryVerdict(False, HOOK_COULD_HAVE_RUN)),
+        ("pre-commit", ["-n", "-m", "--", "--verify"], RetryVerdict(False, HOOK_COULD_HAVE_RUN)),
+        ("pre-commit", ["-n", "-am", "x"], RUN_AGAIN),
         ("pre-commit", ["--no-verify", "--verify", "-m", "x"], RetryVerdict(False, HOOK_COULD_HAVE_RUN)),
         ("post-commit", ["--no-verify", "-m", "x"], RetryVerdict(False, HOOK_COULD_HAVE_RUN)),
     ],
@@ -256,6 +258,7 @@ def test_a_commit_only_skips_the_hooks_that_no_verify_skips(
         ["commit", "--patch"],
         ["commit", "--interactive"],
         ["commit", "-ap", "-m", "x"],
+        ["commit", "-m", "--", "-p"],
     ],
 )
 def test_arguments_that_read_standard_input_are_not_run_again_without_held_input(arguments: list[str]) -> None:
@@ -278,6 +281,10 @@ def test_arguments_that_read_standard_input_are_not_run_again_without_held_input
         ["log", "-p", "-1"],
         ["commit", "-i", "a.txt", "-m", "x"],
         ["commit", "-mp"],
+        ["commit", "-m", "- fix parser"],
+        ["commit", "-m", "-p"],
+        ["commit", "--author", "-p"],
+        ["commit", "-am", "- fix parser"],
         ["add", "--", "-p"],
     ],
 )

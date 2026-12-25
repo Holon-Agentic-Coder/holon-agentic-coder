@@ -3,7 +3,7 @@ from __future__ import annotations
 import os
 import re
 import subprocess
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -92,12 +92,18 @@ _LONG_OPTIONS_NAMING_A_FILE = frozenset({"--file", "--pathspec-from-file"})
 _STANDARD_INPUT_AS_FILE = "-"
 # why: -F may end a cluster of short options and take the dash attached, as in -aF-, or as the next argument
 _SHORT_OPTION_NAMING_A_FILE = re.compile(r"-[A-Za-z]*F(?P<attached_file>-?)")
-# why: an interactive mode asks on standard input; add -i is --interactive while commit -i is --include, and the
-# why: letters after a commit option that takes a value are that value
+# why: the letters after a commit option that takes a value are that value; -u and -S take theirs only attached
+_COMMIT_FLAG_LETTERS = "[^-mFCctSu]*"
+# why: an interactive mode asks on standard input; add -i is --interactive while commit -i is --include
 _INTERACTIVE_OPTIONS = {
     "add": re.compile(r"--patch|--interactive|-[A-Za-z]*[pi][A-Za-z]*"),
-    "commit": re.compile(r"--patch|--interactive|-[^-mFCctSu]*p.*"),
+    "commit": re.compile(rf"--patch|--interactive|-{_COMMIT_FLAG_LETTERS}p.*"),
 }
+# why: the argument after one of these is its value whatever it looks like, as in -m -p, -am -n or -m --
+_COMMIT_OPTION_TAKING_THE_NEXT_ARGUMENT = re.compile(
+    rf"-{_COMMIT_FLAG_LETTERS}[mFCct]|--(?:message|file|reuse-message|reedit-message|template|author|date|cleanup"
+    r"|fixup|squash|trailer|pathspec-from-file)"
+)
 _END_OF_OPTIONS = "--"
 
 _REWRITTEN_OUTPUT_OPTIONS = {
@@ -149,9 +155,18 @@ def split_global_options(command: Sequence[str]) -> SplitCommand | None:
     return None
 
 
-def options_before_paths(arguments: Sequence[str]) -> list[str]:
+def _options_before_paths(arguments: Sequence[str]) -> list[str]:
     options = list(arguments)
     return options[: options.index(_END_OF_OPTIONS)] if _END_OF_OPTIONS in options else options
+
+
+def options_with_next_argument(subcommand: str, arguments: Sequence[str]) -> Iterator[tuple[str, str]]:
+    position = 0
+    while position < len(arguments) and arguments[position] != _END_OF_OPTIONS:
+        option = arguments[position]
+        yield option, "".join(arguments[position + 1 : position + 2])
+        takes_the_next = subcommand == "commit" and _COMMIT_OPTION_TAKING_THE_NEXT_ARGUMENT.fullmatch(option)
+        position += 2 if takes_the_next else 1
 
 
 def _names_standard_input_as_file(token: str, next_token: str) -> bool:
@@ -163,14 +178,13 @@ def _names_standard_input_as_file(token: str, next_token: str) -> bool:
 
 
 def reads_standard_input(subcommand: str, arguments: Sequence[str]) -> bool:
-    options = options_before_paths(arguments)
     interactive_option = _INTERACTIVE_OPTIONS.get(subcommand)
-    for position, token in enumerate(options):
+    for token, next_token in options_with_next_argument(subcommand, arguments):
         if token.partition("=")[0] in _STANDARD_INPUT_OPTIONS:
             return True
         if interactive_option is not None and interactive_option.fullmatch(token):
             return True
-        if _names_standard_input_as_file(token, "".join(options[position + 1 : position + 2])):
+        if _names_standard_input_as_file(token, next_token):
             return True
     return False
 
@@ -178,7 +192,7 @@ def reads_standard_input(subcommand: str, arguments: Sequence[str]) -> bool:
 def _told_output_files(subcommand: str, arguments: Sequence[str]) -> list[str] | None:
     rewritten_options = _REWRITTEN_OUTPUT_OPTIONS.get(subcommand, ())
     told_files: list[str] = []
-    tokens = iter(options_before_paths(arguments))
+    tokens = iter(_options_before_paths(arguments))
     for token in tokens:
         option, assigned, value = token.partition("=")
         if token in rewritten_options:

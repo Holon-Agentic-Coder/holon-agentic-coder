@@ -13,7 +13,7 @@ from sandbox_executor.git_retry_state import (
     GitRead,
     SplitCommand,
     clone_destination,
-    options_before_paths,
+    options_with_next_argument,
     read_answer,
     read_head,
     read_listing,
@@ -71,28 +71,6 @@ _HOOK_NAME = re.compile(r"[a-z0-9-]+")
 _HOOKS_SKIPPED_WITHOUT_VERIFICATION = frozenset({"pre-commit", "commit-msg"})
 _NO_VERIFICATION_OPTIONS = frozenset({"--no-verify", "-n"})
 _VERIFICATION_OPTION = "--verify"
-_SHORT_OPTION_CLUSTER = re.compile(r"-[^-].+")
-_COMMIT_OPTIONS_WITH_VALUE = frozenset(
-    {
-        "-m",
-        "--message",
-        "-F",
-        "--file",
-        "-C",
-        "--reuse-message",
-        "-c",
-        "--reedit-message",
-        "-t",
-        "--template",
-        "--author",
-        "--date",
-        "--cleanup",
-        "--fixup",
-        "--squash",
-        "--trailer",
-        "--pathspec-from-file",
-    }
-)
 
 
 @dataclass(frozen=True)
@@ -145,14 +123,7 @@ def _work_tree_entries(root: str, zero_terminated_listing: str) -> tuple[WorkTre
 
 def _skips_verification(commit_arguments: Sequence[str]) -> bool:
     skipped = False
-    tokens = iter(options_before_paths(commit_arguments))
-    for token in tokens:
-        if token in _COMMIT_OPTIONS_WITH_VALUE:
-            next(tokens, None)
-            continue
-        # why: the last letter of a cluster may take the next argument as its value, as in -am -n
-        if _SHORT_OPTION_CLUSTER.fullmatch(token):
-            return False
+    for token, _ in options_with_next_argument("commit", commit_arguments):
         if token in _NO_VERIFICATION_OPTIONS or token == _VERIFICATION_OPTION:
             skipped = token != _VERIFICATION_OPTION
     return skipped

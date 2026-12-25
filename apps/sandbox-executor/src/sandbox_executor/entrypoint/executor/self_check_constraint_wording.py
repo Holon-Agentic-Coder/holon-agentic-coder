@@ -220,9 +220,11 @@ def _context_holds(
     if required_context is None:
         return True
     starts = _phrase_starts(words, subject)
-    # why: a bare ban closing its clause ("no shell") names the subject itself, with no context word to bind.
+    # why: a bare ban closing its predicate ("no shell", "no shell in tests") names the subject itself.
     if subject in bare_subjects and any(
-        start > 0 and words[start - 1] in DIRECT_BAN_NEGATIONS and start + len(subject.split()) == len(words)
+        start > 0
+        and words[start - 1] in DIRECT_BAN_NEGATIONS
+        and _ends_predicate(words, start + len(subject.split()) - 1)
         for start in starts
     ):
         return True

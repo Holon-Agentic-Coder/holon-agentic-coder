@@ -77,6 +77,7 @@ GOAL_WORDINGS = [
     ("Do not shell out", constructs.SHELL_EXECUTION),
     ("Never call the shell", constructs.SHELL_EXECUTION),
     ("No shell", constructs.SHELL_EXECUTION),
+    ("No shell in tests", constructs.SHELL_EXECUTION),
     ("Never shell", constructs.SHELL_EXECUTION),
 ]
 PERMITTING_SENTENCES = [

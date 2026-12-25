@@ -56,7 +56,7 @@ _OBJECT_ID_BYTES = {"sha1": 20, "sha256": 32}
 _FIXED_LINES = 10
 _UNBORN_HEAD_EXIT = 1
 _OBJECT_ID = re.compile(r"[0-9a-f]+")
-_SYMBOLIC_REF = "ref: "
+SYMBOLIC_REF_PREFIX = "ref: "
 _REF_NAMESPACE = "refs/"
 _PACKED_REFS = "packed-refs"
 _REF_STORAGE = (_PACKED_REFS, "refs", _REFTABLE)
@@ -189,9 +189,9 @@ def _head_file_agrees(places: RepositoryPlaces, head_file: str, head: str) -> bo
     if places.ref_format == _REFTABLE:
         return os.path.isfile(os.path.join(places.common_dir, _REFTABLE_LIST))
     pointed_at = head_file.strip()
-    if not pointed_at.startswith(_SYMBOLIC_REF):
+    if not pointed_at.startswith(SYMBOLIC_REF_PREFIX):
         return bool(head) and pointed_at == head
-    return _ref_as_stored(places, pointed_at.removeprefix(_SYMBOLIC_REF).strip()) == head
+    return _ref_as_stored(places, pointed_at.removeprefix(SYMBOLIC_REF_PREFIX).strip()) == head
 
 
 def _file_states(path: str, name: str) -> Iterator[tuple[str, str]]:

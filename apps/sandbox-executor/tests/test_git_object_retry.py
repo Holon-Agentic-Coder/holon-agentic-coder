@@ -25,7 +25,7 @@ from sandbox_executor.git_object_retry import (
     unreadable_loose_object,
 )
 from sandbox_executor.git_repository import UnreadableObjectGitError
-from sandbox_executor.git_retry_proof import READ_IN_ANOTHER_PLACE
+from sandbox_executor.git_retry_proof import NEWEST_HEAD_REFLOG_ENTRY_READ, READ_IN_ANOTHER_PLACE
 from sandbox_executor.git_retry_record import REPOSITORY_PLACES_READ, WORK_TREE_LISTING_UNDER, WORK_TREE_ROOT_READ
 from sandbox_executor.git_retry_state import clone_destination, split_global_options
 
@@ -36,20 +36,21 @@ NOTE = lasting_failure_note(OBJECT_ID, 4)
 UNREADABLE_READ = subprocess.CompletedProcess(["git"], 128, "", UNREADABLE)
 SUCCEEDED = subprocess.CompletedProcess(["git"], 0, "", "")
 
-HEAD = "rev-parse --verify -q HEAD"
 PLACES = " ".join(REPOSITORY_PLACES_READ)
 WORK_TREE_ROOT = " ".join(WORK_TREE_ROOT_READ)
 WORK_TREE = " ".join(WORK_TREE_LISTING_UNDER)
 CONFIGURED_PROGRAMS = " ".join(CONFIGURED_PROGRAMS_READ)
-PARENT = "rev-parse --verify -q HEAD^1"
-PARENTS = "rev-list --parents -n 1 HEAD"
-DIFF_INDEX = "diff-index --cached --quiet HEAD"
 OLD_HEAD = "1" * 40
 NEW_HEAD = "2" * 40
-PROOF_READS = frozenset({HEAD, PLACES, WORK_TREE_ROOT, WORK_TREE, CONFIGURED_PROGRAMS, PARENT, PARENTS, DIFF_INDEX})
+REFLOG = " ".join(NEWEST_HEAD_REFLOG_ENTRY_READ)
+PARENTS_OF_OLD_HEAD = f"rev-list --parents -n 1 {OLD_HEAD}"
+PROOF_READS = frozenset({PLACES, WORK_TREE_ROOT, WORK_TREE, CONFIGURED_PROGRAMS, REFLOG, PARENTS_OF_OLD_HEAD})
 
 
 read = functools.partial(subprocess.CompletedProcess, ["git"])
+
+
+MAIN = "refs/heads/main"
 
 
 @dataclass(frozen=True)
@@ -108,8 +109,9 @@ class ScriptedGit:
         return self._places_of(outcome) if isinstance(outcome, Stored) else outcome
 
     def _places_of(self, stored: Stored) -> subprocess.CompletedProcess[str]:
+        is_on_main = not stored.head or f"{stored.head} {MAIN}\n" in stored.packed_refs
         files = {
-            "HEAD": stored.head or "ref: refs/heads/main",
+            "HEAD": f"ref: {MAIN}" if is_on_main else stored.head,
             "index": stored.index,
             "packed-refs": stored.packed_refs,
         }
@@ -388,8 +390,13 @@ def test_output_already_annotated_by_an_inner_runner_is_not_retried_again(waits:
     assert res.stderr.count(NOTE) == 1
 
 
-def moved_head() -> dict[str, list[Any]]:
-    return {PLACES: [Stored(OLD_HEAD), Stored(NEW_HEAD)], HEAD: [read(0, NEW_HEAD)]}
+def newest_reflog_entry(parents: str, subject: str, commit: str = NEW_HEAD) -> list[Any]:
+    return [read(0, f"{commit}\0{parents}\0{subject}\n")]
+
+
+def moved_head(*reflog_entry: str) -> dict[str, list[Any]]:
+    reflog = newest_reflog_entry(*reflog_entry) if reflog_entry else [read(0, "")]
+    return {PLACES: [Stored(OLD_HEAD), Stored(NEW_HEAD)], REFLOG: reflog}
 
 
 @pytest.mark.parametrize(
@@ -437,16 +444,12 @@ def test_a_writer_whose_proof_is_unchanged_is_run_again(
             {PLACES: [Stored(OLD_HEAD)], WORK_TREE: [read(0, ""), read(0, "a.txt\0")]},
             "the first run changed the work tree",
         ),
-        (
-            ["commit", "-m", "x"],
-            {**moved_head(), PARENT: [read(0, "3" * 40)], DIFF_INDEX: [read(0, "")]},
-            "the first run changed HEAD",
-        ),
-        (
-            ["commit", "-m", "x"],
-            {**moved_head(), PARENT: [read(0, OLD_HEAD)], DIFF_INDEX: [read(1, "")]},
-            "the first run changed HEAD",
-        ),
+        (["commit", "-m", "x"], moved_head("3" * 40, "commit: x"), "the first run changed HEAD"),
+        (["commit", "-m", "x"], moved_head(OLD_HEAD, "reset: moving to x"), "the first run changed HEAD"),
+        (["commit", "-m", "x"], moved_head(OLD_HEAD, "commit: x", "3" * 40), "the first run changed HEAD"),
+        (["commit", "-m", "x"], moved_head(), "the first run changed HEAD"),
+        (["commit", "-m", "x"], moved_head("", "commit (initial): x"), "the first run changed HEAD"),
+        (["commit", "--amend", "-m", "x"], moved_head("3" * 40, "commit (amend): x"), "the first run changed HEAD"),
         (["add", "a.txt"], {PLACES: [read(128, "")]}, "the proof could not be read"),
         (["commit", "-m", "x"], {PLACES: [Stored(OLD_HEAD), read(128, "")]}, "the proof could not be read"),
         (
@@ -468,14 +471,23 @@ def test_a_writer_that_changed_something_runs_once_and_keeps_the_first_error(
     assert res.stderr == f"{lasting_failure_note(OBJECT_ID, 1)}; not run again: {reason}\n{UNREADABLE.strip()}"
 
 
-@pytest.mark.parametrize("extra", [[], ["--allow-empty"]])
+@pytest.mark.parametrize(
+    "landed_as",
+    [
+        (OLD_HEAD, "commit: x"),
+        (OLD_HEAD, "commit: x", "--allow-empty"),
+        ("3" * 40, "commit (amend): x", "--amend"),
+        (f"{OLD_HEAD} {'3' * 40}", "commit (merge): x"),
+    ],
+)
 @pytest.mark.parametrize("raised", [False, True])
 def test_a_commit_that_landed_returns_success_after_one_commit(
-    extra: list[str], raised: bool, waits: list[float], caplog: pytest.LogCaptureFixture, tmp_path: Path
+    landed_as: tuple[str, ...], raised: bool, waits: list[float], caplog: pytest.LogCaptureFixture, tmp_path: Path
 ) -> None:
     repo = str(tmp_path / "missing-repo")
+    parents, subject, *extra = landed_as
     failure: Any = GitCommandError(128, "commit", UNREADABLE.strip()) if raised else UNREADABLE_READ
-    probes = {**moved_head(), PARENT: [read(0, OLD_HEAD)], DIFF_INDEX: [read(0, "")]}
+    probes = {**moved_head(parents, subject), PARENTS_OF_OLD_HEAD: [read(0, f"{OLD_HEAD} {'3' * 40}\n")]}
     git = ScriptedGit(failure, SUCCEEDED, probes=probes)
     with caplog.at_level(logging.WARNING, logger="sandbox_executor.git"):
         res = GitRepository(repo, runner=git).run(["commit", "-m", "x", *extra])
@@ -489,11 +501,8 @@ def test_a_commit_that_landed_returns_success_after_one_commit(
 def test_a_first_commit_that_landed_on_an_unborn_branch_returns_success(waits: list[float], tmp_path: Path) -> None:
     repo = str(tmp_path / "missing-repo")
     probes: dict[str, list[Any]] = {
-        PLACES: [Stored(), Stored(NEW_HEAD)],
-        HEAD: [read(0, NEW_HEAD)],
-        PARENT: [read(1, "")],
-        PARENTS: [read(0, f"{NEW_HEAD}\n")],
-        DIFF_INDEX: [read(0, "")],
+        PLACES: [Stored(), Stored(NEW_HEAD, packed_refs=f"{NEW_HEAD} {MAIN}\n")],
+        REFLOG: newest_reflog_entry("", "commit (initial): x"),
     }
     git = ScriptedGit(UNREADABLE_READ, SUCCEEDED, probes=probes)
     assert GitRepository(repo, runner=git).run(["commit", "-m", "x"]).returncode == 0

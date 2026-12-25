@@ -154,11 +154,24 @@ def test_a_moved_ref_and_a_moved_head_are_seen(repo: Path) -> None:
     )
 
 
-def test_a_commit_that_landed_is_done_and_an_amended_one_keeps_the_first_error(repo: Path) -> None:
+def test_a_commit_that_landed_is_done_and_so_is_an_amended_one(repo: Path) -> None:
     landed = _verdict(COMMIT, repo, lambda: _git(repo, "commit", "-q", "--allow-empty", "-m", "two"))
     assert landed == RetryVerdict(False, commit_landed=True)
     amended = _verdict(COMMIT, repo, lambda: _git(repo, "commit", "-q", "--allow-empty", "--amend", "-m", "three"))
-    assert amended == RetryVerdict(False, "the first run changed HEAD, a ref")
+    assert amended == RetryVerdict(False, commit_landed=True)
+    moved_back = _verdict(COMMIT, repo, lambda: _git(repo, "reset", "-q", "--soft", "HEAD~1"))
+    assert moved_back == RetryVerdict(False, "the first run changed HEAD, a ref")
+
+
+def test_a_commit_whose_input_is_not_held_is_done_when_it_landed_and_keeps_its_refusal_when_it_did_not(
+    repo: Path,
+) -> None:
+    from_input = ["git", "commit", "-F", "-"]
+    assert _verdict(from_input, repo) == RetryVerdict(False, STANDARD_INPUT_NOT_HELD)
+    landed = _verdict(from_input, repo, lambda: _git(repo, "commit", "-q", "--allow-empty", "-m", "two"))
+    assert landed == RetryVerdict(False, commit_landed=True)
+    switched = _verdict(from_input, repo, lambda: _git(repo, "checkout", "-q", "-b", "other"))
+    assert switched == RetryVerdict(False, STANDARD_INPUT_NOT_HELD)
 
 
 @pytest.fixture

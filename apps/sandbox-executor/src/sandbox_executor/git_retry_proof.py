@@ -1,10 +1,15 @@
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
 from sandbox_executor.git_hook_reach import configured_program_could_run, hook_could_run
-from sandbox_executor.git_retry_record import RepositorySnapshot, index_is_unchanged, read_record
+from sandbox_executor.git_retry_record import (
+    SYMBOLIC_REF_PREFIX,
+    RepositorySnapshot,
+    index_is_unchanged,
+    read_record,
+)
 from sandbox_executor.git_retry_state import (
     CLONE_DESTINATION_EXISTS,
     CLONE_DESTINATION_UNKNOWN,
@@ -13,8 +18,6 @@ from sandbox_executor.git_retry_state import (
     GitRead,
     SplitCommand,
     clone_destination,
-    read_answer,
-    read_head,
     read_listing,
     reader_rewrites_at_most_one_told_file,
     reads_standard_input,
@@ -35,6 +38,15 @@ _ELIGIBLE_WRITERS = frozenset({"fetch", "commit", "add"})
 # why: a plain checkout may move a branch or overwrite files; only a detached checkout restarts cleanly
 _ELIGIBLE_CHECKOUT_OPTION = "--detach"
 
+# why: the reflog names what moved HEAD; a reset or a checkout by a hook writes another subject than a commit does
+NEWEST_HEAD_REFLOG_ENTRY_READ = ("log", "-g", "-1", "--no-show-signature", "--format=%H%x00%P%x00%gs", "HEAD")
+_REFLOG_ENTRY_FIELDS = 3
+_COMMIT_WITH_PARENTS_READ = ("rev-list", "--parents", "-n", "1")
+_COMMIT_SUBJECT = "commit: "
+_FIRST_COMMIT_SUBJECT = "commit (initial): "
+_AMENDED_COMMIT_SUBJECT = "commit (amend): "
+_MERGE_COMMIT_SUBJECT = "commit (merge): "
+
 
 @dataclass(frozen=True)
 class FirstRunRecord:
@@ -49,25 +61,45 @@ class RetryVerdict:
     commit_landed: bool = False
 
 
-def _has_expected_parent(read: GitRead, global_options: list[str], old_head: str) -> bool:
-    parent = read_answer(read, global_options, ["rev-parse", "--verify", "-q", "HEAD^1"])
-    if parent is None:
-        return False
-    if old_head:
-        return parent.returncode == 0 and parent.stdout.strip() == old_head
-    parents = read_listing(read, global_options, ["rev-list", "--parents", "-n", "1", "HEAD"])
-    return parent.returncode == 1 and parents is not None and len(parents.split()) == 1
+def _parents_of(read: GitRead, global_options: list[str], commit: str) -> list[str] | None:
+    listing = read_listing(read, global_options, [*_COMMIT_WITH_PARENTS_READ, commit])
+    listed = listing.split() if listing is not None else []
+    return listed[1:] if listed[:1] == [commit] else None
 
 
-def commit_landed(read: GitRead, global_options: list[str], old_head: str) -> bool:
-    new_head = read_head(read, global_options)
-    if not new_head or new_head == old_head:
+def _parents_fit_the_reflog_subject(
+    subject: str, parents: list[str], old_head: str, parents_of_old_head: Callable[[], list[str] | None]
+) -> bool:
+    if subject.startswith(_FIRST_COMMIT_SUBJECT):
+        return not old_head and not parents
+    if not old_head:
         return False
-    if not _has_expected_parent(read, global_options, old_head):
+    if subject.startswith(_COMMIT_SUBJECT):
+        return parents == [old_head]
+    if subject.startswith(_MERGE_COMMIT_SUBJECT):
+        return len(parents) > 1 and parents[0] == old_head
+    return subject.startswith(_AMENDED_COMMIT_SUBJECT) and parents == parents_of_old_head()
+
+
+def _is_on_the_same_branch_or_stays_detached(before: RepositorySnapshot, after: RepositorySnapshot) -> bool:
+    head_files = (before.head_file.strip(), after.head_file.strip())
+    if any(head_file.startswith(SYMBOLIC_REF_PREFIX) for head_file in head_files):
+        return head_files[0] == head_files[1]
+    return True
+
+
+def _commit_landed(
+    read: GitRead, global_options: list[str], before: RepositorySnapshot, after: RepositorySnapshot
+) -> bool:
+    if not after.head or after.head == before.head or not _is_on_the_same_branch_or_stays_detached(before, after):
         return False
-    # why: the goal names diff-index --cached against the new HEAD as the proof that its tree is the index tree
-    index_matches = read_answer(read, global_options, ["diff-index", "--cached", "--quiet", "HEAD"])
-    return index_matches is not None and index_matches.returncode == 0
+    newest_entry = read_listing(read, global_options, NEWEST_HEAD_REFLOG_ENTRY_READ) or ""
+    told = newest_entry.removesuffix("\n").split("\0")
+    if len(told) != _REFLOG_ENTRY_FIELDS or told[0] != after.head:
+        return False
+    return _parents_fit_the_reflog_subject(
+        told[2], told[1].split(), before.head, lambda: _parents_of(read, global_options, before.head)
+    )
 
 
 # why: only a checkout rewrites files of the work tree; listing it for the other writers costs a walk over every file
@@ -114,9 +146,11 @@ def record_before_first_run(command: Sequence[str], probe: GitProbe | None, inpu
     if split is None:
         return FirstRunRecord(NOT_ON_THE_RETRY_LIST.format(subcommand="command"))
     refusal = _refusal_known_before_the_first_run(split, probe, input_is_held)
-    if refusal or probe is None or not _is_eligible_writer(split):
+    # why: a commit that lands before its object read fails is done also when its second run is refused
+    is_recorded = split.subcommand == "commit" or (not refusal and _is_eligible_writer(split))
+    if probe is None or not is_recorded:
         return FirstRunRecord(refusal)
-    return FirstRunRecord(snapshot=read_record(probe.read, split.global_options, _lists_the_work_tree(split)))
+    return FirstRunRecord(refusal, read_record(probe.read, split.global_options, _lists_the_work_tree(split)))
 
 
 def _changed_parts(before: RepositorySnapshot, after: RepositorySnapshot) -> list[str]:
@@ -142,31 +176,41 @@ def _program_that_could_have_run(
     return CONFIGURED_PROGRAM_COULD_HAVE_RUN
 
 
-def _writer_verdict(split: SplitCommand, before: RepositorySnapshot | None, probe: GitProbe | None) -> RetryVerdict:
-    if before is None or probe is None:
-        return RetryVerdict(False, UNREADABLE_PROOF)
+def _reason_not_to_run_again(
+    split: SplitCommand, before: RepositorySnapshot, after: RepositorySnapshot, read_after_failure: GitRead
+) -> str:
+    changed = _changed_parts(before, after)
+    if changed:
+        return FIRST_RUN_CHANGED.format(parts=", ".join(changed))
+    return _program_that_could_have_run(split, before, after, read_after_failure)
+
+
+def _writer_verdict(split: SplitCommand, before: FirstRunRecord, probe: GitProbe | None) -> RetryVerdict:
+    recorded = before.snapshot
+    if recorded is None or probe is None:
+        return RetryVerdict(False, before.refusal or UNREADABLE_PROOF)
     read_after_failure = probe.after_failure_reader()
     after = read_record(read_after_failure, split.global_options, _lists_the_work_tree(split))
-    if after is None:
-        return RetryVerdict(False, UNREADABLE_PROOF)
-    if after.places != before.places:
-        return RetryVerdict(False, READ_IN_ANOTHER_PLACE)
-    changed = _changed_parts(before, after)
-    if not changed:
-        program_reason = _program_that_could_have_run(split, before, after, read_after_failure)
-        return RetryVerdict(not program_reason, program_reason)
-    if split.subcommand == "commit" and commit_landed(read_after_failure, split.global_options, before.head):
+    if after is None or after.places != recorded.places:
+        return RetryVerdict(False, before.refusal or (UNREADABLE_PROOF if after is None else READ_IN_ANOTHER_PLACE))
+    if split.subcommand == "commit" and _commit_landed(read_after_failure, split.global_options, recorded, after):
         return RetryVerdict(False, commit_landed=True)
-    return RetryVerdict(False, FIRST_RUN_CHANGED.format(parts=", ".join(changed)))
+    reason = before.refusal or _reason_not_to_run_again(split, recorded, after, read_after_failure)
+    return RetryVerdict(not reason, reason)
 
 
 def decide_retry(command: Sequence[str], before: FirstRunRecord, probe: GitProbe | None) -> RetryVerdict:
     split = split_global_options(command)
-    if before.refusal or split is None:
+    if split is None:
+        return RetryVerdict(False, before.refusal)
+    # why: a commit that landed is done, whatever refuses its second run
+    if split.subcommand == "commit":
+        return _writer_verdict(split, before, probe)
+    if before.refusal:
         return RetryVerdict(False, before.refusal)
     if split.subcommand in READ_ONLY_SUBCOMMANDS:
         return RetryVerdict(True)
     if split.subcommand == "clone":
         clone_refusal = _clone_refusal(split, probe)
         return RetryVerdict(not clone_refusal, clone_refusal)
-    return _writer_verdict(split, before.snapshot, probe)
+    return _writer_verdict(split, before, probe)

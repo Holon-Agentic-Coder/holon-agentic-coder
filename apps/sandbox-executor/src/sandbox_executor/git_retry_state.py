@@ -116,7 +116,6 @@ _REWRITTEN_OUTPUT_OPTIONS = {
 _ATTACHED_ARCHIVE_OUTPUT = "-o"
 _OUTPUT_OPTION_PREFIX = "--output"
 
-_HEAD_READ = ("rev-parse", "--verify", "-q", "HEAD")
 CLONE_DESTINATION_EXISTS = "the clone destination exists"
 CLONE_DESTINATION_UNKNOWN = "the clone destination cannot be told from the arguments"
 
@@ -276,15 +275,6 @@ def read_answer(
 def read_listing(read: GitRead, global_options: list[str], arguments: Sequence[str]) -> str | None:
     result = read_answer(read, global_options, arguments)
     return result.stdout if result is not None and result.returncode == 0 else None
-
-
-def read_head(read: GitRead, global_options: list[str]) -> str | None:
-    result = read_answer(read, global_options, _HEAD_READ)
-    if result is None:
-        return None
-    if result.returncode == 0:
-        return result.stdout.strip()
-    return "" if result.returncode == 1 and not result.stdout.strip() else None
 
 
 def _clone_positionals(arguments: list[str]) -> list[str] | None:

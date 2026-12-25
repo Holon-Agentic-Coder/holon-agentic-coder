@@ -42,6 +42,7 @@ from tests.flow.test_ledger_merge_paths import (
     _row,
     _start_merge,
 )
+from tests.git_global_isolation import isolate_git_global_config
 from tests.ledger_conflict_repos import (
     EXECUTIONS_FRAGMENT,
     FLOW_BRANCH,
@@ -338,6 +339,34 @@ def test_a_pre_push_sync_keeps_both_sides_in_order_and_passes_the_append_only_ch
     assert _is_ordered_subsequence(case.ours.splitlines(), merged_rows)
     assert check_append_only(run.work, "origin/main", "HEAD")[0] == []
     assert check_append_only(run.work, f"origin/{FLOW_BRANCH}", "HEAD")[0] == []
+
+
+def test_a_pre_push_sync_merges_in_its_own_repository_when_git_dir_names_another(tmp_path, monkeypatch):
+    work = build_ledger_stage_repos(tmp_path, LEDGER, BASE, BASE + A1, BASE + A2)
+    elsewhere = tmp_path / "elsewhere.git"
+    _git(tmp_path, "init", "-q", "--bare", str(elsewhere))
+    monkeypatch.setenv("GIT_DIR", str(elsewhere))
+
+    synced, message = sync_and_reconcile_pre_push(str(work), "main")
+
+    monkeypatch.delenv("GIT_DIR")
+    assert synced, message
+    assert blob_bytes(work, f"HEAD:{LEDGER}") == BASE + A1 + A2
+    assert _git(elsewhere, "count-objects").startswith("0 objects")
+
+
+def test_a_pre_push_sync_of_a_trusted_work_tree_writes_no_git_config(tmp_path, monkeypatch):
+    work = build_ledger_stage_repos(tmp_path, LEDGER, BASE, BASE + A1, BASE + A2)
+    configs = [work / ".git" / "config", isolate_git_global_config(monkeypatch, tmp_path / "git-global")]
+    executor._configure_executor_identity(str(work))
+    monkeypatch.setattr(seams, "_FALLBACK_SAFE_DIRECTORIES", {str(work.resolve())})
+    before = [config.read_bytes() for config in configs]
+
+    synced, message = sync_and_reconcile_pre_push(str(work), "main")
+
+    assert synced, message
+    assert blob_bytes(work, f"HEAD:{LEDGER}") == BASE + A1 + A2
+    assert [config.read_bytes() for config in configs] == before
 
 
 EXECUTOR_ROUTES = ("pre-push", "plan-tip")

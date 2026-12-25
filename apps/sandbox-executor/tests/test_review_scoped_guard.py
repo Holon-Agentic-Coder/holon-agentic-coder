@@ -200,6 +200,13 @@ def installed_plugin(monkeypatch: pytest.MonkeyPatch) -> str:
     return str(PLUGIN_SOURCE)
 
 
+@pytest.fixture
+def absent_plugin(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> str:
+    absent = str(tmp_path / "absent-guard-plugin")
+    monkeypatch.setattr(review_scoped_guard, "GUARD_PLUGIN_DIR", absent)
+    return absent
+
+
 def _run(repo: Path, turns: RecordingTurns, *, scoped: bool = True) -> ReviewerResult:
     request = replace(make_request(repo), scoped_inputs=SCOPED_INPUTS if scoped else None)
     return run_reviewer(request, 1, "claude-agent", "model-x", **seams(turns))  # type: ignore[arg-type]
@@ -251,14 +258,14 @@ def test_a_full_review_turn_runs_without_the_guard(tmp_path: Path, installed_plu
     assert turns.envs == [None]
 
 
-def test_a_scoped_turn_without_the_installed_plugin_runs_without_the_guard(tmp_path: Path) -> None:
+def test_a_scoped_turn_without_the_installed_plugin_runs_without_the_guard(tmp_path: Path, absent_plugin: str) -> None:
     turns = RecordingTurns(TARGETED)
     _run(tmp_path, turns)
     assert turns.envs == [None]
 
 
 def test_a_targeted_turn_without_a_record_is_flagged_and_logged(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
+    tmp_path: Path, absent_plugin: str, caplog: pytest.LogCaptureFixture
 ) -> None:
     caplog.set_level(logging.WARNING)
     result = _run(tmp_path, RecordingTurns(TARGETED))
@@ -268,7 +275,7 @@ def test_a_targeted_turn_without_a_record_is_flagged_and_logged(
 
 
 def test_a_full_suite_turn_without_a_record_is_refused_flagged_and_logged(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
+    tmp_path: Path, absent_plugin: str, caplog: pytest.LogCaptureFixture
 ) -> None:
     caplog.set_level(logging.WARNING)
     result = _run(tmp_path, RecordingTurns("uv run pytest"))
@@ -278,13 +285,13 @@ def test_a_full_suite_turn_without_a_record_is_refused_flagged_and_logged(
     assert "guard not active for claude-agent" in caplog.messages
 
 
-def test_a_refused_wide_start_in_the_record_is_flagged_on_a_kept_review(tmp_path: Path) -> None:
+def test_a_refused_wide_start_in_the_record_is_flagged_on_a_kept_review(tmp_path: Path, installed_plugin: str) -> None:
     result = _run(tmp_path, RecordingTurns("uv run pytest -n 2", TARGETED, records=(STARTED, REFUSED_START)))
     assert result.status is ReviewerStatus.COMPLETED
     assert result.guard_flags == (REFUSED_WIDE_RUN, PLAIN_FULL_SUITE_SEEN)
 
 
-def test_a_wide_run_in_the_record_refuses_the_reviewer(tmp_path: Path) -> None:
+def test_a_wide_run_in_the_record_refuses_the_reviewer(tmp_path: Path, installed_plugin: str) -> None:
     result = _run(tmp_path, RecordingTurns(TARGETED, records=(STARTED, WIDE_RUN)))
     assert result.status is ReviewerStatus.FAILED
     assert result.reason is not None and result.reason.startswith(f"scoped review {BEYOND_LIMIT}")

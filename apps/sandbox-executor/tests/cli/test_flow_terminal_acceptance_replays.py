@@ -13,7 +13,7 @@ from sandbox_executor.entrypoint import acceptance_check
 from sandbox_executor.turns import TurnResult
 
 from tests.cli.acceptance_record_support import JUDGED_MET, with_review_record
-from tests.cli.test_flow_terminal_card_move import _make_context
+from tests.cli.test_flow_terminal_card_move import CALIBRATION_PATH, _make_context
 from tests.cli.test_flow_terminal_record import HeadFakeGh, _gate
 from tests.flow.review.test_acceptance_check_loop import LoopSetup, RecordingResolver, run_loop
 from tests.test_acceptance_check_entrypoint import _install_turn
@@ -53,7 +53,8 @@ REPLAYS: dict[str, Replay] = {
             "passes `--amend-intent`; a test proves it",
             "A card reopened for unmet acceptance that has old `I-` branches can be released without deleting "
             "branches; a test proves it",
-            "A scheduling pass and a concurrent `--release-card` do not overwrite each other's record; a test proves it",
+            "A scheduling pass and a concurrent `--release-card` do not overwrite each other's record; "
+            "a test proves it",
             "An edit to the card body that changes no launch input does not reset the resume count; a test proves it",
         ),
         unmet={1: "slug normalisation before matching branches, state files and worktrees is not in the diff"},
@@ -258,3 +259,117 @@ def test_every_replay_names_existing_unmet_criteria_beside_met_ones(replay: Repl
     assert 0 < len(replay.unmet) < len(replay.criteria)
     assert all(reason.strip() for reason in replay.unmet.values())
     assert all(path.startswith((APP, "docs/")) for path in replay.changed_paths)
+
+
+def synthetic_diff(changed_paths: Sequence[str]) -> str:
+    return "".join(f"diff --git a/{path} b/{path}\n" for path in changed_paths)
+
+
+@dataclass
+class RunnerBackedCheck:
+    monkeypatch: pytest.MonkeyPatch
+    workspace: Path
+    replay: Replay
+    turn: TurnResult
+    calls: list[dict[str, Any]] = field(default_factory=list)
+
+    def judge_reply(self, head_sha: str, criteria: Sequence[str]) -> dict[str, Any]:
+        entries = [
+            {"criterion": text, "verdict": UNMET, "reason": self.replay.unmet[number]}
+            if number in self.replay.unmet
+            else {"criterion": text, "verdict": MET, "reason": JUDGED_MET}
+            for number, text in enumerate(criteria, start=1)
+        ]
+        return {"head_sha": head_sha, "criteria": entries}
+
+    def __call__(self, context: Any, target: Any, criteria: list[str], target_branch: str) -> dict[str, Any]:
+        self.calls.append({"head_sha": target.head_sha, "criteria": list(criteria)})
+        judge_dir = self.workspace / f"judge-{len(self.calls)}"
+        _install_turn(self.monkeypatch, judge_dir, self.judge_reply(target.head_sha, criteria), self.turn)
+        request_file = self.workspace / f"request-{len(self.calls)}.json"
+        request = acceptance_request(criteria, synthetic_diff(self.replay.changed_paths), target.head_sha)
+        request_file.write_text(json.dumps(request), encoding="utf-8")
+        result_file = self.workspace / f"result-{len(self.calls)}.json"
+        args = argparse.Namespace(acceptance_request_file=str(request_file), result_file=str(result_file))
+        exit_code = acceptance_check.run(args, str(judge_dir), "fake-agent", "fake-model", target_branch)
+        result = json.loads(result_file.read_text(encoding="utf-8"))
+        if exit_code != 0:
+            return {"status": "failed", "cause": result.get("cause") or f"the container exited with code {exit_code}"}
+        return result
+
+
+@dataclass(frozen=True)
+class LoopReplay:
+    consensus: dict[str, Any]
+    resolver: RecordingResolver
+    check: RunnerBackedCheck
+
+
+def replay_loop(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, replay: Replay, turn: TurnResult) -> LoopReplay:
+    workspace = tmp_path / "loop"
+    workspace.mkdir()
+    check = RunnerBackedCheck(monkeypatch, tmp_path, replay, turn)
+    resolver = RecordingResolver()
+    result, _ctx = run_loop(workspace, check, LoopSetup(body=replay.issue_body(), resolver=resolver, max_iterations=2))
+    return LoopReplay(result["consensus"], resolver, check)
+
+
+def replay_gate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, replay: Replay, record: dict[str, Any] | None
+) -> tuple[int, dict[str, Any], HeadFakeGh]:
+    workspace = tmp_path / "terminal"
+    workspace.mkdir()
+    gh = HeadFakeGh("abc1234" if record is None else record["head_sha"], issue_body=replay.issue_body())
+    gh.changed_paths = [CALIBRATION_PATH, *replay.changed_paths]
+    exit_code, state = _gate(monkeypatch, workspace, gh, with_review_record(_make_context(workspace), record))
+    return exit_code, state, gh
+
+
+@pytest.mark.parametrize("replay", REPLAYS.values(), ids=REPLAYS.keys())
+def test_every_unmet_criterion_is_reported_unmet_by_the_loop_and_the_terminal_gate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, replay: Replay
+) -> None:
+    loop = replay_loop(tmp_path, monkeypatch, replay, RUNNER_ANSWERS)
+
+    assert [call["criteria"] for call in loop.check.calls] == [list(replay.criteria)]
+    acceptance_rows = [row for row in loop.resolver.findings[0] if row.id.startswith("ACC-")]
+    assert [row.summary for row in acceptance_rows] == [UNMET_SUMMARY + text for text in replay.unmet_texts()]
+    assert {row.severity for row in acceptance_rows} == {"important"}
+    assert loop.consensus["approved"] is False
+    record = loop.consensus[ACCEPTANCE_RECORD_KEY]
+    assert record["head_sha"] == loop.check.calls[0]["head_sha"]
+    unmet_reasons = {
+        number: verdict["reason"]
+        for number, verdict in enumerate(record["verdicts"], start=1)
+        if verdict["verdict"] == UNMET
+    }
+    assert unmet_reasons == dict(replay.unmet)
+
+    exit_code, state, gh = replay_gate(tmp_path, monkeypatch, replay, record)
+
+    assert exit_code == 0 and state["card_move"]["moved"] is True
+    boxes = state["acceptance_verification"]["boxes"]
+    for number, reason in replay.unmet.items():
+        assert (boxes[number - 1]["met"], boxes[number - 1]["reason"]) == (False, reason)
+    section = gh.issue_body.split("## Pull request", 1)[1]
+    for text in replay.unmet_texts():
+        assert f"- [ ] {text}" in gh.issue_body and f"- [x] {text}" not in gh.issue_body
+        assert text in section
+
+
+@pytest.mark.parametrize("replay", REPLAYS.values(), ids=REPLAYS.keys())
+def test_a_failed_runner_leaves_nothing_met(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, replay: Replay) -> None:
+    loop = replay_loop(tmp_path, monkeypatch, replay, RUNNER_CRASH)
+
+    assert loop.consensus["approved"] is False
+    assert ACCEPTANCE_RECORD_KEY not in loop.consensus
+    assert "exited with code 3" in loop.consensus["acceptance_failure"]
+    assert loop.resolver.findings == []
+
+    exit_code, state, gh = replay_gate(tmp_path, monkeypatch, replay, loop.consensus.get(ACCEPTANCE_RECORD_KEY))
+
+    assert exit_code == 1 and state["status"] == "not_ready" and "card_move" not in state
+    assert gh.issue_body == replay.issue_body() and "- [x]" not in gh.issue_body
+    assert gh.mutations == [] and gh.issue_comments == []
+    assert state["cause"].startswith("acceptance_check_record_missing")
+    assert state["acceptance_verification"]["unverified_boxes"] == list(replay.criteria)

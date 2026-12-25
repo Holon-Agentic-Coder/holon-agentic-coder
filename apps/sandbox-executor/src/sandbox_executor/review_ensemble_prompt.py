@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Iterable
 
 from sandbox_executor.artefacts import ArtefactSection, ArtefactSpec
 from sandbox_executor.review_ensemble_parallel import reviewer_prompt_suffix, shared_prompt_prefix
@@ -14,16 +15,36 @@ from sandbox_executor.review_ensemble_types import (
     ReviewerVerdict,
     ReviewFinding,
 )
+from sandbox_executor.review_full_suite_command import (
+    PLAIN_FLAGS,
+    PLAIN_FORM,
+    PLAIN_VALUE_FLAGS,
+    READ_ONLY_GIT,
+    READ_ONLY_PREFIXES,
+    READ_ONLY_PROGRAMS,
+)
 from sandbox_executor.review_request import ReviewRequest
 from sandbox_executor.scaffold import REVIEW_LOOP_TEMPLATE
 
+
+def _listed(items: Iterable[str]) -> str:
+    return ", ".join(f"`{item}`" for item in sorted(items))
+
+
 FULL_SUITE_RULE = (
-    "A test run counts as the full test suite unless it names a test file or a `::` node id, or selects tests with a "
-    "`-k` or `-m` expression that is not only exclusions (`not ...`). A run with no test path, a directory path, "
-    "`--deselect`, `--lf` or an exclusion-only `-k` or `-m` expression still counts, and so does any wrapped form of "
-    "it (`uv run`, `uvx`, `npx`, `python -m`, `make test`, `task test`, `bash -c`, `env`, `timeout`, `xargs` and the "
-    "like). A command whose `-c` script or test target cannot be determined (built from a `$` expansion or a "
-    "backtick), or a shell or `python` reading its script from a pipe, is refused; a heredoc script is checked."
+    "One allow rule decides every command you run. A read-only command passes: "
+    f"{_listed(READ_ONLY_PROGRAMS)} (`rg` without `--pre`) or `git` with {_listed(READ_ONLY_GIT)}, also written "
+    f"directly after {_listed(' '.join(prefix) for prefix in READ_ONLY_PREFIXES)}, unless it holds a command "
+    "substitution or is piped into a command that is not read-only. A command that mentions no test runner or test "
+    "task passes. Any other command that mentions a test runner or test task (`pytest`, `jest`, `vitest`, `unittest`, "
+    "`tox`, `nox`, a `make` or `task` target starting with `test`, `npm`, `pnpm`, `yarn` or `bun test`) passes only in "
+    f"the plain form `{PLAIN_FORM}`, with flags only from {_listed(PLAIN_FLAGS | PLAIN_VALUE_FLAGS)} (a redirection is not an "
+    "argument); it must name a "
+    "test file or node id, or a `-k` or `-m` selection that is not only exclusions (`not ...`), or be a help, version "
+    "or collect-only call. Directories, globs and every other flag are not allowed. Everything else that mentions a "
+    "test runner or task is refused, whatever the wrapper. A shell, `eval` or `-c` script built from an expansion or "
+    "read from a pipe is refused. A refused command is handed back to you once with the reason; a second refusal "
+    "rejects your turn."
 )
 
 TEMPLATE_REL = "holon-config/prompts/review_loop.template.md"
@@ -52,9 +73,9 @@ _SCOPED_REVIEW_BOUNDS = (
     "SCOPED REVIEW BOUNDS (mandatory): judge only the change diff above and whether each finding under "
     '"Addressed findings" is resolved. Report every defect the diff introduces, at its real severity, also when no '
     "addressed finding mentions it. Read code outside the diff only to confirm or rule out a suspected defect in the "
-    "diff. Never run the full test suite (`uv run task test`, or `uv run pytest` without a test path). "
-    f"{FULL_SUITE_RULE} A scoped review whose recorded commands break this rule is refused. Run a single named test "
-    "only to confirm a suspected defect."
+    "diff. Never run the full test suite. "
+    f"{FULL_SUITE_RULE} A scoped review whose recorded commands break this rule, or whose commands were not "
+    "measured, is refused. Run a single named test only to confirm a suspected defect."
 )
 
 

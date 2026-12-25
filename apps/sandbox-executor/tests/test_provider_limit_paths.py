@@ -26,7 +26,16 @@ from sandbox_executor.review_failure import FailureCause, classify_failure, desc
 from sandbox_executor.turns import TurnResult
 
 from tests.cli.conftest import stub_flow_command_host_access
-from tests.cli.test_flow_model_step_down import FABLE, OPUS_5_6, REFUSAL_LINE, STEP_DOWN_PREFIX, _StubbedFlow
+from tests.cli.test_flow_model_step_down import (
+    ACCOUNT_WAIT_LINE,
+    FABLE,
+    OPUS_5_6,
+    REFUSAL_LINE,
+    STEP_DOWN_MODULE,
+    STEP_DOWN_PREFIX,
+    _StubbedFlow,
+)
+from tests.flow.sleep_patch import scoped_sleep_patch
 from tests.test_provider_limits import (
     DAILY_LIMIT,
     ESTABLISHED_REPLY_LINE,
@@ -57,6 +66,9 @@ SIX_MESSAGES_AT_LAUNCH = [
     pytest.param(MONTHLY_SPEND_LIMIT, STEPS_DOWN, id="monthly-switch"),
     pytest.param(ORG_SPEND_LIMIT, (UTC, "%m-%d %H:%M", "12-07 19:00"), id="org"),
 ]
+ACCOUNT_MESSAGES_AT_LAUNCH = [row for row in SIX_MESSAGES_AT_LAUNCH if row.values[1] is not STEPS_DOWN]
+# why: the gate reads the real clock, and a dated reset such as "Dec 7" may lie up to a year ahead of it.
+A_WINDOW_HOLDING_EVERY_NAMED_RESET = 400 * 86400
 MODEL_LIMITS = [row for row in SIX_MESSAGES if row.values[1] is LimitScope.MODEL]
 ACCOUNT_LIMITS = [row for row in SIX_MESSAGES if row.values[1] is LimitScope.ACCOUNT]
 RENDERED_CAUSES = {
@@ -142,6 +154,72 @@ def test_a_resume_answered_with_a_limit_message_steps_down_or_refuses_naming_the
     exited = launch.run("claude", FABLE, resumed=checkpointed)
 
     _assert_launch_outcome(exited, launch, capsys.readouterr().err, named_reset)
+
+
+def _assert_waited_for_the_reset_and_launched_on_fable(
+    launch: _StubbedFlow, stderr: str, sleeps: list[float], named_reset: NamedReset
+) -> None:
+    [context] = launch.pipeline_contexts
+    assert (context.agent, context.model) == ("claude", FABLE)
+    assert launch.probe.probed_models == [FABLE, FABLE]
+    assert launch.step_down_lines() == []
+    assert REFUSAL_LINE not in stderr
+    [(waited_model, logged_seconds, resume_stamp, logged_window)] = ACCOUNT_WAIT_LINE.findall(stderr)
+    assert (waited_model, int(logged_window)) == (FABLE, A_WINDOW_HOLDING_EVERY_NAMED_RESET)
+    [slept_seconds] = sleeps
+    assert slept_seconds > 0
+    assert int(logged_seconds) == round(slept_seconds)
+    zone, wall_clock_format, wall_clock = named_reset
+    reset_at = datetime.strptime(resume_stamp, RECORD_TIME_FORMAT).replace(tzinfo=UTC) - RESUME_MARGIN
+    assert reset_at.astimezone(zone).strftime(wall_clock_format) == wall_clock
+    assert read_active_marker(marker_path("claude")) is None
+
+
+def _run_while_the_limit_resets_during_the_wait(
+    launch: _StubbedFlow, monkeypatch: pytest.MonkeyPatch, resumed: FlowContext | None = None
+) -> list[float]:
+    monkeypatch.setenv(LIMIT_WAIT_MAX_SECONDS_ENV, str(A_WINDOW_HOLDING_EVERY_NAMED_RESET))
+    sleeps: list[float] = []
+
+    def the_limit_resets_during_the_wait(seconds: float) -> None:
+        sleeps.append(seconds)
+        launch.answer_quota()
+
+    with scoped_sleep_patch(STEP_DOWN_MODULE, sleep=the_limit_resets_during_the_wait):
+        launch.run("claude", FABLE, resumed=resumed)
+    return sleeps
+
+
+@pytest.mark.parametrize(("message", "named_reset"), ACCOUNT_MESSAGES_AT_LAUNCH)
+def test_a_launch_answered_with_an_account_limit_waits_for_a_reset_inside_the_window(
+    launch: _StubbedFlow,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    message: str,
+    named_reset: NamedReset,
+) -> None:
+    launch.answer_quota(claude_fable_5_2=message)
+
+    sleeps = _run_while_the_limit_resets_during_the_wait(launch, monkeypatch)
+
+    _assert_waited_for_the_reset_and_launched_on_fable(launch, capsys.readouterr().err, sleeps, named_reset)
+
+
+@pytest.mark.parametrize(("message", "named_reset"), ACCOUNT_MESSAGES_AT_LAUNCH)
+def test_a_resume_answered_with_an_account_limit_waits_for_a_reset_inside_the_window(
+    launch: _StubbedFlow,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    message: str,
+    named_reset: NamedReset,
+) -> None:
+    launch.answer_quota(claude_fable_5_2=message)
+    checkpointed = FlowContext(intent_data={"slug": "step-down-flow"}, agent="claude", model=FABLE)
+
+    sleeps = _run_while_the_limit_resets_during_the_wait(launch, monkeypatch, resumed=checkpointed)
+
+    _assert_waited_for_the_reset_and_launched_on_fable(launch, capsys.readouterr().err, sleeps, named_reset)
+    assert launch.pipeline_contexts == [checkpointed]
 
 
 def _claude_turn_stopped_by(message: str) -> TurnResult:

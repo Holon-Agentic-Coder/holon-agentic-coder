@@ -4,6 +4,7 @@ import argparse
 import json
 import re
 import time
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -27,6 +28,7 @@ from sandbox_executor.preflight_cooldown import (
     record_model_cooldown,
 )
 
+from tests.flow.sleep_patch import scoped_sleep_patch
 from tests.test_provider_limits import FABLE_LIMIT, SESSION_LIMIT
 
 FABLE = "claude-fable-5-2"
@@ -40,6 +42,13 @@ ACCOUNT_WIDE_QUOTA = "Your credit balance is too low to access the API."
 STEP_DOWN_PREFIX = "Quota step-down:"
 COOLDOWN_SECONDS = 1800
 REFUSAL_LINE = "Aborting before any branch, checkpoint or ledger write."
+STEP_DOWN_MODULE = "sandbox_executor.cli.commands._flow_model_step_down"
+TWO_DAYS_IN_SECONDS = 2 * 86400
+A_DAY_AND_THE_RESUME_MARGIN = 86400 + 60
+ACCOUNT_WAIT_LINE = re.compile(
+    rf"Account limit: claude / (\S+) is stopped by a limit that covers the whole account; waiting (\d+)s until "
+    rf"(\S+Z) \({LIMIT_WAIT_MAX_SECONDS_ENV}=(\d+)\), then probing the same model again\."
+)
 
 
 class _FakeProbe:
@@ -105,6 +114,13 @@ class _StubbedFlow:
 def flow(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, isolated_cooldown_and_discovery: Path) -> _StubbedFlow:
     monkeypatch.delenv("HOLON_SKIP_PREFLIGHT")
     return _StubbedFlow(monkeypatch, tmp_path)
+
+
+@pytest.fixture
+def launch_sleeps() -> Iterator[list[float]]:
+    sleeps: list[float] = []
+    with scoped_sleep_patch(STEP_DOWN_MODULE, sleep=sleeps.append):
+        yield sleeps
 
 
 def _assert_refused_without_a_step_down(
@@ -186,6 +202,117 @@ def test_a_session_limit_answer_refuses_without_probing_another_rung_and_prints_
     assert re.search(rf"Quota exhausted: agent claude model {FABLE} resets at \S+Z; resume after \S+Z\.", stderr)
     assert read_active_marker(marker_path("claude")) is not None
     assert read_active_marker(model_marker_path("claude", FABLE)) is None
+
+
+def test_a_session_limit_resetting_inside_the_window_waits_once_and_launches_on_the_same_model(
+    flow: _StubbedFlow, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv(LIMIT_WAIT_MAX_SECONDS_ENV, str(TWO_DAYS_IN_SECONDS))
+    flow.answer_quota(claude_fable_5_2=SESSION_LIMIT)
+    sleeps: list[float] = []
+
+    def the_limit_resets_during_the_wait(seconds: float) -> None:
+        sleeps.append(seconds)
+        flow.answer_quota()
+
+    with scoped_sleep_patch(STEP_DOWN_MODULE, sleep=the_limit_resets_during_the_wait):
+        flow.run("claude", FABLE)
+
+    [context] = flow.pipeline_contexts
+    assert (context.agent, context.model) == ("claude", FABLE)
+    assert flow.probe.probed_models == [FABLE, FABLE]
+    assert flow.step_down_lines() == []
+    [slept_seconds] = sleeps
+    assert 0 < slept_seconds <= A_DAY_AND_THE_RESUME_MARGIN
+    stderr = capsys.readouterr().err
+    [(waited_model, logged_seconds, _resume_after, logged_window)] = ACCOUNT_WAIT_LINE.findall(stderr)
+    assert (waited_model, int(logged_window)) == (FABLE, TWO_DAYS_IN_SECONDS)
+    assert int(logged_seconds) == round(slept_seconds)
+    assert len([line for line in context.logs if ACCOUNT_WAIT_LINE.search(line)]) == 1
+    assert REFUSAL_LINE not in stderr
+    assert read_active_marker(marker_path("claude")) is None
+    assert read_active_marker(model_marker_path("claude", FABLE)) is None
+
+
+def test_the_same_session_limit_after_the_wait_refuses_without_a_second_wait(
+    flow: _StubbedFlow,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    launch_sleeps: list[float],
+) -> None:
+    monkeypatch.setenv(LIMIT_WAIT_MAX_SECONDS_ENV, str(TWO_DAYS_IN_SECONDS))
+    flow.answer_quota(claude_fable_5_2=SESSION_LIMIT)
+    exited = flow.run("claude", FABLE)
+    stderr = capsys.readouterr().err
+    assert isinstance(exited, CliRefusal)
+    assert flow.pipeline_contexts == []
+    assert flow.probe.probed_models == [FABLE, FABLE]
+    assert len(launch_sleeps) == 1
+    assert len(ACCOUNT_WAIT_LINE.findall(stderr)) == 1
+    assert STEP_DOWN_PREFIX not in stderr
+    assert REFUSAL_LINE in stderr
+    assert re.search(rf"Quota exhausted: agent claude model {FABLE} resets at \S+Z; resume after \S+Z\.", stderr)
+    assert read_active_marker(marker_path("claude")) is not None
+
+
+def test_a_recorded_account_cooldown_naming_a_reset_inside_the_window_waits_and_probes_the_same_model(
+    flow: _StubbedFlow, monkeypatch: pytest.MonkeyPatch, launch_sleeps: list[float]
+) -> None:
+    monkeypatch.setenv(LIMIT_WAIT_MAX_SECONDS_ENV, str(TWO_DAYS_IN_SECONDS))
+    record_cooldown("claude", FABLE, SESSION_LIMIT, ttl_seconds=COOLDOWN_SECONDS)
+    flow.run("claude", FABLE)
+    [context] = flow.pipeline_contexts
+    assert context.model == FABLE
+    assert flow.probe.probed_models == [FABLE]
+    assert flow.step_down_lines() == []
+    assert len(launch_sleeps) == 1
+    assert read_active_marker(marker_path("claude")) is None
+
+
+def test_a_session_limit_resetting_beyond_the_window_refuses_without_sleeping(
+    flow: _StubbedFlow,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    launch_sleeps: list[float],
+) -> None:
+    monkeypatch.setenv(LIMIT_WAIT_MAX_SECONDS_ENV, "0")
+    flow.answer_quota(claude_fable_5_2=SESSION_LIMIT)
+    exited = flow.run("claude", FABLE)
+    _assert_refused_without_a_step_down(exited, flow, capsys)
+    assert flow.probe.probed_models == [FABLE]
+    assert launch_sleeps == []
+
+
+def test_an_account_limit_naming_no_reset_refuses_without_sleeping(
+    flow: _StubbedFlow,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    launch_sleeps: list[float],
+) -> None:
+    monkeypatch.setenv(LIMIT_WAIT_MAX_SECONDS_ENV, str(TWO_DAYS_IN_SECONDS))
+    flow.answer_quota(claude_fable_5_2=ACCOUNT_WIDE_QUOTA)
+    exited = flow.run("claude", FABLE)
+    stderr = capsys.readouterr().err
+    assert isinstance(exited, CliRefusal)
+    assert flow.pipeline_contexts == []
+    assert flow.probe.probed_models == [FABLE]
+    assert launch_sleeps == []
+    assert f"Quota exhausted: agent claude model {FABLE}; no reset time was named." in stderr
+    assert REFUSAL_LINE in stderr
+
+
+def test_no_fallback_never_waits_for_an_account_reset(
+    flow: _StubbedFlow,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    launch_sleeps: list[float],
+) -> None:
+    monkeypatch.setenv(LIMIT_WAIT_MAX_SECONDS_ENV, str(TWO_DAYS_IN_SECONDS))
+    flow.answer_quota(claude_fable_5_2=SESSION_LIMIT)
+    exited = flow.run("claude", FABLE, "--no-fallback")
+    _assert_refused_without_a_step_down(exited, flow, capsys)
+    assert flow.probe.probed_models == [FABLE]
+    assert launch_sleeps == []
 
 
 def test_a_quota_answer_without_per_model_wording_steps_down_and_leaves_no_provider_cooldown(

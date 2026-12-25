@@ -29,7 +29,7 @@ def build_flow_worktree(tmp_path: Path, branch: str = EXEC_TARGET) -> tuple[Path
     (work / ".gitignore").write_text("holon-knowledge/.index/\n.holon/\n", encoding="utf-8")
     (work / LEDGER).parent.mkdir(parents=True, exist_ok=True)
     (work / LEDGER).write_text(json.dumps({"execution_id": "E-base"}) + "\n", encoding="utf-8")
-    _git(work, "add", "-A")
+    _git(work, "add", ".gitignore", LEDGER)
     _git(work, "commit", "-q", "-m", "base")
     _git(work, "push", "-q", "origin", "HEAD:refs/heads/main")
     _git(work, "checkout", "-q", "-b", branch)

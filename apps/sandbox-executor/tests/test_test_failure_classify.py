@@ -1,9 +1,12 @@
 import dataclasses
+import logging
 import subprocess
 from collections.abc import Mapping
 from pathlib import Path
+from typing import Any
 
 import pytest
+from sandbox_executor import git_object_retry
 from sandbox_executor.entrypoint import test_failure_classify
 from sandbox_executor.entrypoint.test_failure_classify import (
     NOT_RUN,
@@ -363,3 +366,63 @@ def test_a_base_snapshot_without_a_merge_base_attempts_no_process(tmp_path: Path
     checked_git(tmp_path, "init", "-q")
 
     assert BaseSnapshot(str(tmp_path), "no-such-branch")(IDS).seconds is None
+
+
+UNREADABLE_OBJECT = "ce013625030ba8dba906f756967f9e9ca394464a"
+
+
+@pytest.fixture
+def base_commit(tmp_path: Path) -> tuple[Path, str]:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    checked_git(repo, "init", "-q")
+    (repo / "base.txt").write_text("base\n", encoding="utf-8")
+    checked_git(repo, "add", "base.txt")
+    checked_git(repo, "commit", "-q", "-m", "base")
+    return repo, checked_git(repo, "rev-parse", "HEAD")
+
+
+def _archive_fails(monkeypatch: pytest.MonkeyPatch, failures: int) -> list[list[str]]:
+    real_run = subprocess.run
+    failed: list[list[str]] = []
+    stderr = f"error: unable to open loose object {UNREADABLE_OBJECT}: Permission denied\n"
+
+    def run(command: list[str], *args: Any, **kwargs: Any) -> Any:
+        if "archive" in command and len(failed) < failures:
+            failed.append(list(command))
+            return subprocess.CompletedProcess(command, 128, "", stderr)
+        return real_run(command, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(git_object_retry, "wait_before_retry", lambda _seconds: None)
+    monkeypatch.setattr(git_object_retry, "retry_wait_budget", git_object_retry.WaitBudget())
+    return failed
+
+
+def test_base_snapshot_archive_retries_a_transient_unreadable_object(
+    base_commit: tuple[Path, str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, commit = base_commit
+    root = tmp_path / "snapshot"
+    root.mkdir()
+    failed = _archive_fails(monkeypatch, 1)
+    assert test_failure_classify._extract_snapshot(str(repo), commit, str(root))
+    assert len(failed) == 1
+    assert (root / "base.txt").read_text(encoding="utf-8") == "base\n"
+
+
+def test_base_snapshot_lasting_unreadable_object_is_not_run_and_logs_the_note(
+    base_commit: tuple[Path, str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    repo, commit = base_commit
+    root = tmp_path / "snapshot"
+    root.mkdir()
+    failed = _archive_fails(monkeypatch, 99)
+    with caplog.at_level(logging.WARNING):
+        assert not test_failure_classify._extract_snapshot(str(repo), commit, str(root))
+    assert len(failed) == 4
+    assert list(root.iterdir()) == []
+    assert any(
+        f"git could not read object {UNREADABLE_OBJECT} after 4 attempts" in record.getMessage()
+        for record in caplog.records
+    )

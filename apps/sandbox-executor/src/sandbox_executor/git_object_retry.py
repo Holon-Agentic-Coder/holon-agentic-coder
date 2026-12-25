@@ -11,6 +11,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from sandbox_executor.git_missing_object import missing_object_id, missing_object_note
 from sandbox_executor.git_retry_proof import decide_retry, record_before_first_run
 from sandbox_executor.git_retry_state import GitProbe, split_global_options
 
@@ -55,8 +56,11 @@ class RetriedOutcome[OutcomeT]:
     attempts: int
     stop_reason: str = ""
     landed: bool = False
+    missing_object_id: str | None = None
 
     def note(self) -> str:
+        if self.missing_object_id is not None:
+            return missing_object_note(self.missing_object_id)
         if self.unreadable_object_id is None:
             return ""
         note = lasting_failure_note(self.unreadable_object_id, self.attempts)
@@ -101,6 +105,14 @@ def _object_id_of(command: Sequence[str], outcome: object) -> str | None:
     return unreadable_loose_object(getattr(outcome, "returncode", 0), getattr(outcome, "stderr", ""))
 
 
+def _missing_object_id_of(command: Sequence[str], outcome: object) -> str | None:
+    error_text = as_text(getattr(outcome, "stderr", ""))
+    # why: the loop ended without a permission line or on output an inner runner already retried and annotated
+    if list(command[:1]) != ["git"] or getattr(outcome, "returncode", 0) == 0 or _RESUMABLE_HINT in error_text:
+        return None
+    return missing_object_id(error_text)
+
+
 def git_subcommand(command: Sequence[str]) -> str | None:
     split = split_global_options(command)
     return split.subcommand if split else None
@@ -138,7 +150,7 @@ def run_with_object_retry[OutcomeT](
         (wait or wait_before_retry)(delay)
         outcome = run_once()
         attempts += 1
-    return RetriedOutcome(outcome, None, attempts)
+    return RetriedOutcome(outcome, None, attempts, missing_object_id=_missing_object_id_of(command, outcome))
 
 
 def runner_accepts_timeout(runner: Callable[..., object]) -> bool:
@@ -154,10 +166,11 @@ def annotated_result(retried: RetriedOutcome[subprocess.CompletedProcess[str]]) 
     result = retried.outcome
     if retried.landed:
         return subprocess.CompletedProcess(result.args, 0, result.stdout, result.stderr)
-    if retried.unreadable_object_id is None:
+    note = retried.note()
+    if not note:
         return result
     return subprocess.CompletedProcess(
-        result.args, result.returncode, result.stdout, with_note(as_text(result.stderr), retried.note())
+        result.args, result.returncode, result.stdout, with_note(as_text(result.stderr), note)
     )
 
 

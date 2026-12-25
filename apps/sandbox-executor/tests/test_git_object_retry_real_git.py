@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 from sandbox_executor import git_object_retry
 from sandbox_executor.git import GitRepository, run_git
+from sandbox_executor.git_missing_object import missing_object_note
 from sandbox_executor.git_object_retry import WaitBudget, run_completed_with_object_retry
 from sandbox_executor.git_repository import UnreadableObjectGitError
 from sandbox_executor.git_retry_state import subprocess_probe
@@ -343,3 +344,55 @@ def test_real_allow_empty_commit_that_landed_under_git_dir_is_made_once(
     assert int(_git(opened, "rev-list", "--count", "HEAD")) == 1
     assert res.returncode == 0
     assert int(_git(named, "rev-list", "--count", "HEAD")) == 2
+
+
+@pytest.fixture
+def missing_blob(source_repo: Path) -> str:
+    blob = _git(source_repo, "rev-parse", "HEAD:a.txt")
+    (source_repo / "a.txt").write_text("changed\n", encoding="utf-8")
+    _loose_object(source_repo, blob).unlink()
+    return blob
+
+
+def test_real_missing_object_halts_once_and_says_how_to_resume(
+    source_repo: Path, missing_blob: str, git_runs: list[list[str]]
+) -> None:
+    told_by_git = subprocess.run(["git", "diff", "HEAD"], cwd=source_repo, capture_output=True, text=True, check=False)
+    git_runs.clear()
+    res = run_git(["diff", "HEAD"], cwd=str(source_repo), check=False)
+    assert told_by_git.returncode != 0
+    assert any(missing_blob in line for line in told_by_git.stderr.splitlines())
+    assert "Permission denied" not in told_by_git.stderr
+    assert res.returncode == told_by_git.returncode
+    assert [command for command in git_runs if "diff" in command] == [["git", "diff", "HEAD"]]
+    note = res.stderr.splitlines()[0]
+    assert missing_blob in note
+    assert "restore it, for example by fetching from the remote, then resume the flow" in note
+    assert res.stderr.splitlines()[1:] == told_by_git.stderr.splitlines()
+
+
+def test_real_missing_object_raises_with_the_resume_note_first(source_repo: Path, missing_blob: str) -> None:
+    with pytest.raises(UnreadableObjectGitError) as exc_info:
+        run_git(["diff", "HEAD"], cwd=str(source_repo), check=True)
+    error = exc_info.value
+    assert (error.object_id, error.returncode) == (missing_blob, 128)
+    assert str(error).splitlines()[0] == missing_object_note(missing_blob)
+    assert error.stderr.splitlines()[0] == missing_object_note(missing_blob)
+
+
+def test_real_missing_object_through_a_raising_runner_keeps_the_error_type_with_the_note_first(
+    source_repo: Path, missing_blob: str
+) -> None:
+    runs: list[list[str]] = []
+
+    def raising_runner(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        runs.append(list(cmd))
+        return subprocess.run(cmd, cwd=kwargs["cwd"], capture_output=True, text=True, check=kwargs["check"])
+
+    with pytest.raises(subprocess.CalledProcessError) as exc_info:
+        GitRepository(source_repo, runner=raising_runner).run(["checkout", "-f", "--detach", "HEAD"])
+    assert [command for command in runs if "checkout" in command] == [["git", "checkout", "-f", "--detach", "HEAD"]]
+    assert exc_info.value.returncode != 0
+    assert str(exc_info.value).splitlines()[0] == missing_object_note(missing_blob)
+    assert exc_info.value.stderr.splitlines()[0] == missing_object_note(missing_blob)
+    assert f"unable to read sha1 file of a.txt ({missing_blob})" in exc_info.value.stderr

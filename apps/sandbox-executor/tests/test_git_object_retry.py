@@ -13,6 +13,7 @@ import pytest
 from sandbox_executor import git_object_retry
 from sandbox_executor.entrypoint import conflict_resolver_verify, review_loop_prepare
 from sandbox_executor.git import GitCommandError, GitRepository, run_git
+from sandbox_executor.git_missing_object import missing_object_id, missing_object_note
 from sandbox_executor.git_object_retry import (
     UnreadableObjectCalledProcessError,
     WaitBudget,
@@ -743,3 +744,87 @@ def test_a_runner_in_a_clean_environment_sees_the_command_first_and_the_proof_af
     proof_reads = runner_commands[1:-1]
     assert [" ".join(cmd[1:]) for cmd in proof_reads][:2] == [PLACES, HEAD]
     assert add not in proof_reads
+
+
+MISSING = f"fatal: unable to read {OBJECT_ID}\n"
+MISSING_NOTE = missing_object_note(OBJECT_ID)
+
+
+@pytest.mark.parametrize(
+    "error_text",
+    [
+        MISSING,
+        f"error: unable to read sha1 file of a.txt ({OBJECT_ID})",
+        f"fatal: unable to read tree ({OBJECT_ID})",
+        f"fatal: unable to read tree {OBJECT_ID}",
+        f"error: bad tree object {OBJECT_ID}",
+        f"error: Could not read {OBJECT_ID}",
+        f"fatal: unable to read {SHA256_ID}",
+        f"warning: something unrelated\nremote: error: Could not read {OBJECT_ID}\nfatal: early EOF",
+    ],
+)
+def test_the_lines_git_prints_for_a_missing_object_name_the_object(error_text: str) -> None:
+    assert missing_object_id(error_text) in {OBJECT_ID, SHA256_ID}
+
+
+@pytest.mark.parametrize(
+    "error_text",
+    [
+        "",
+        "error: bad tree object HEAD",
+        "fatal: git cat-file: could not get object info",
+        f"fatal: Not a valid object name {OBJECT_ID}",
+        "fatal: Needed a single revision",
+        f"fatal: bad object {OBJECT_ID}",
+        "fatal: Could not read from remote repository.",
+        f"fatal: unable to read {OBJECT_ID[:-1]}",
+        f"fatal: unable to read {OBJECT_ID}a",
+        f"error: unable to read sha1 file of a.txt\n({OBJECT_ID})",
+        f"{MISSING_NOTE}\n{MISSING}",
+    ],
+)
+def test_expected_probe_answers_and_other_failures_name_no_missing_object(error_text: str) -> None:
+    assert missing_object_id(error_text) is None
+    retried = run_with_object_retry(
+        ["git", "show", "HEAD"], lambda: subprocess.CompletedProcess([], 128, "", error_text)
+    )
+    assert (retried.attempts, retried.note()) == (1, "")
+
+
+@pytest.mark.parametrize(
+    ("command", "returncode", "error_text", "expected_note"),
+    [
+        (["git", "show", "HEAD"], 128, UNREADABLE, NOTE),
+        (["git", "show", "HEAD"], 128, f"{NOTE}\n{MISSING}", ""),
+        (["git", "show", "HEAD"], 0, MISSING, ""),
+        (["uv", "run", "task", "test"], 1, MISSING, ""),
+    ],
+)
+def test_a_missing_object_is_named_only_for_a_failed_git_command_without_the_permission_line(
+    command: list[str], returncode: int, error_text: str, expected_note: str, waits: list[float]
+) -> None:
+    retried = run_with_object_retry(command, lambda: subprocess.CompletedProcess(command, returncode, "", error_text))
+    assert retried.missing_object_id is None
+    assert retried.note() == expected_note
+
+
+def test_a_missing_object_runs_once_and_the_note_comes_first_with_the_exit_code_kept(
+    waits: list[float], tmp_path: Path
+) -> None:
+    git = ScriptedGit(subprocess.CompletedProcess(["git"], 128, "", MISSING), SUCCEEDED)
+    res = GitRepository(str(tmp_path / "missing-repo"), runner=git).run(["fetch", "origin"], check=False)
+    assert git.runs == [["git", "fetch", "origin"]]
+    assert waits == []
+    assert (res.returncode, res.stderr) == (128, f"{MISSING_NOTE}\n{MISSING.strip()}")
+
+
+def test_a_runner_raising_for_a_missing_object_raises_the_error_that_names_it(
+    waits: list[float], tmp_path: Path
+) -> None:
+    git = ScriptedGit(GitCommandError(128, "show HEAD", MISSING.strip()), SUCCEEDED)
+    with pytest.raises(UnreadableObjectGitError) as exc_info:
+        GitRepository(str(tmp_path / "missing-repo"), runner=git).run(["show", "HEAD"])
+    assert len(git.runs) == 1
+    assert (exc_info.value.object_id, exc_info.value.returncode) == (OBJECT_ID, 128)
+    assert str(exc_info.value).splitlines()[0] == MISSING_NOTE
+    assert exc_info.value.stderr.splitlines()[0] == MISSING_NOTE

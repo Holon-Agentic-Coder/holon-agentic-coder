@@ -5,6 +5,7 @@ import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
+from sandbox_executor.git_filter_reach import filter_could_run
 from sandbox_executor.git_hook_reach import configured_programs, hook_could_run
 from sandbox_executor.git_retry_record import (
     SYMBOLIC_REF_PREFIX,
@@ -205,9 +206,13 @@ def _program_that_could_have_run(
         return HOOK_COULD_HAVE_RUN
     # why: a filter or a file system monitor writes where the record does not look, unless the work tree was listed
     work_tree_is_known_unchanged = after.places.is_bare or _lists_the_work_tree(split)
-    if work_tree_is_known_unchanged or not configured.holds_a_work_tree_program:
+    if work_tree_is_known_unchanged:
         return ""
-    return CONFIGURED_PROGRAM_COULD_HAVE_RUN
+    if configured.starts_a_file_system_monitor:
+        return CONFIGURED_PROGRAM_COULD_HAVE_RUN
+    if filter_could_run(split, after.places, configured.configured_filters, read_after_failure):
+        return CONFIGURED_PROGRAM_COULD_HAVE_RUN
+    return ""
 
 
 def _reason_not_to_run_again(

@@ -156,11 +156,20 @@ def _configure(work: Path, program: str) -> None:
 
 
 @pytest.mark.parametrize("command", _WRITERS_WITHOUT_A_WORK_TREE_LISTING)
-@pytest.mark.parametrize("program", _PROGRAMS)
-def test_a_configured_program_keeps_the_first_error_of_a_command_without_a_work_tree_listing(
+def test_a_configured_fsmonitor_keeps_the_first_error_of_a_command_without_a_work_tree_listing(
+    work: Path, command: str
+) -> None:
+    _configure(work, "fsmonitor script")
+    _run_once_keeping_the_first_error(RetriedGit(work, _COMMANDS[command], first_read_is_denied=True), PROGRAM_STOP)
+
+
+@pytest.mark.parametrize("command", ("add", "commit"))
+@pytest.mark.parametrize("program", ("clean filter", "process filter"))
+def test_an_assigned_filter_keeps_the_first_error_of_add_and_commit(
     work: Path, program: str, command: str
 ) -> None:
     _configure(work, program)
+    (work / ".gitattributes").write_text("a.txt filter=kept\n", encoding="utf-8")
     _run_once_keeping_the_first_error(RetriedGit(work, _COMMANDS[command], first_read_is_denied=True), PROGRAM_STOP)
 
 
@@ -178,10 +187,18 @@ def test_a_switched_off_fsmonitor_is_no_configured_program(work: Path, command: 
     _run_twice_with_success(RetriedGit(work, _COMMANDS[command], first_read_is_denied=True))
 
 
-NO_PROGRAM = ConfiguredPrograms(holds_a_hook=False, holds_a_work_tree_program=False)
-WORK_TREE_PROGRAM = ConfiguredPrograms(holds_a_hook=False, holds_a_work_tree_program=True)
-HOOK_ONLY = ConfiguredPrograms(holds_a_hook=True, holds_a_work_tree_program=False)
-EITHER_KIND = ConfiguredPrograms(holds_a_hook=True, holds_a_work_tree_program=True)
+NO_PROGRAM = ConfiguredPrograms(holds_a_hook=False, starts_a_file_system_monitor=False, configured_filters=frozenset())
+MONITOR_ONLY = ConfiguredPrograms(
+    holds_a_hook=False, starts_a_file_system_monitor=True, configured_filters=frozenset()
+)
+FILTER_ONLY = ConfiguredPrograms(
+    holds_a_hook=False, starts_a_file_system_monitor=False, configured_filters=frozenset({"kept"})
+)
+HOOK_ONLY = ConfiguredPrograms(holds_a_hook=True, starts_a_file_system_monitor=False, configured_filters=frozenset())
+HOOK_AND_FILTER = ConfiguredPrograms(
+    holds_a_hook=True, starts_a_file_system_monitor=False, configured_filters=frozenset({"kept"})
+)
+UNREADABLE_CONFIG = ConfiguredPrograms(holds_a_hook=True, starts_a_file_system_monitor=True, configured_filters=None)
 
 
 @pytest.mark.parametrize(
@@ -192,18 +209,18 @@ EITHER_KIND = ConfiguredPrograms(holds_a_hook=True, holds_a_work_tree_program=Tr
         (0, "core.fsmonitor\nOff\0", NO_PROGRAM),
         (0, "core.fsmonitor\n\0", NO_PROGRAM),
         (0, "core.fsmonitor\n/a/script\0core.fsmonitor\n0\0", NO_PROGRAM),
-        (0, "core.fsmonitor\0", WORK_TREE_PROGRAM),
-        (0, "core.fsmonitor\ntrue\0", WORK_TREE_PROGRAM),
-        (0, "core.fsmonitor\n false\0", WORK_TREE_PROGRAM),
-        (0, "core.fsmonitor\nfalse\0core.fsmonitor\n/a/script\0", WORK_TREE_PROGRAM),
-        (0, "core.fsmonitor\nfalse\0filter.kept.smudge\n\0", WORK_TREE_PROGRAM),
+        (0, "core.fsmonitor\0", MONITOR_ONLY),
+        (0, "core.fsmonitor\ntrue\0", MONITOR_ONLY),
+        (0, "core.fsmonitor\n false\0", MONITOR_ONLY),
+        (0, "core.fsmonitor\nfalse\0core.fsmonitor\n/a/script\0", MONITOR_ONLY),
+        (0, "core.fsmonitor\nfalse\0filter.kept.smudge\n\0", FILTER_ONLY),
         (0, "hook.named.command\nrun\0", HOOK_ONLY),
         (0, "hook.named.event\npre-push\0core.fsmonitor\nfalse\0", HOOK_ONLY),
-        (0, "hook.named.command\nrun\0filter.kept.clean\ncat\0", EITHER_KIND),
-        (0, "", EITHER_KIND),
-        (1, "filter.kept.clean\ncat\0", EITHER_KIND),
-        (128, "", EITHER_KIND),
-        (None, "", EITHER_KIND),
+        (0, "hook.named.command\nrun\0filter.kept.clean\ncat\0", HOOK_AND_FILTER),
+        (0, "", UNREADABLE_CONFIG),
+        (1, "filter.kept.clean\ncat\0", UNREADABLE_CONFIG),
+        (128, "", UNREADABLE_CONFIG),
+        (None, "", UNREADABLE_CONFIG),
     ],
 )
 def test_a_configuration_answer_names_each_kind_of_program_and_an_unreadable_one_names_both(

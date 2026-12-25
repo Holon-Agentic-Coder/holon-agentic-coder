@@ -7,7 +7,7 @@ from typing import Any
 import pytest
 from sandbox_executor.redaction import REDACTION_MARKER
 from sandbox_executor.review_ensemble import ReviewerStatus
-from sandbox_executor.review_turn_trace import full_suite_refusal
+from sandbox_executor.review_turn_trace import UNMEASURED_REFUSAL, full_suite_refusal
 from sandbox_executor.turns import TurnResult
 
 from tests import seeded_secrets
@@ -129,19 +129,31 @@ def test_a_command_that_names_a_runner_without_running_the_whole_suite_is_not_re
     assert full_suite_refusal(_recorded(_test_run(command))) is None
 
 
+@pytest.mark.parametrize("call", [{"command": FULL_SUITE}, "uv run task test", None])
+def test_a_malformed_call_never_counts_as_a_full_suite_run(call: Any) -> None:
+    assert full_suite_refusal(_recorded(_test_run(TARGETED_TEST), call)) is None
+
+
 @pytest.mark.parametrize(
     "call",
     [
-        {"command": FULL_SUITE},
         {"kind": "test_run", "command": None},
-        {"kind": "test_run", "command": "   "},
+        {"kind": "shell", "command": "   "},
         {"kind": "test_run", "command": ["uv", "run", "task", "test"]},
-        "uv run task test",
-        None,
     ],
 )
-def test_a_malformed_call_never_counts_as_a_full_suite_run(call: Any) -> None:
-    assert full_suite_refusal(_recorded(call)) is None
+def test_a_command_call_that_carried_no_command_is_refused_as_not_measured(call: Any) -> None:
+    reason = full_suite_refusal(_recorded(_test_run(TARGETED_TEST), call))
+    assert reason == f"{UNMEASURED_REFUSAL}: a command call carried no command"
+
+
+def test_a_turn_without_tool_events_is_refused_as_not_measured() -> None:
+    reason = full_suite_refusal([TurnResult(0), TurnResult(0)])
+    assert reason == f"{UNMEASURED_REFUSAL}: the runner reported no tool events"
+
+
+def test_a_turn_with_tool_events_and_no_command_calls_is_not_refused() -> None:
+    assert full_suite_refusal(_recorded({"kind": "read", "command": "", "files": ["src/app.py"]})) is None
 
 
 def test_several_full_suite_runs_across_turns_are_counted_in_the_refusal() -> None:

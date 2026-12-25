@@ -18,6 +18,7 @@ logger = logging.getLogger(__name__)
 
 SCOPED_INPUTS_KEY = "scoped_inputs"
 SCOPED_REFUSAL = "scoped review refused"
+UNMEASURED_REFUSAL = f"{SCOPED_REFUSAL}, its commands were not measured"
 MAX_TEXT_CHARS = 200
 MAX_LOGGED_CALLS = 60
 _OUTPUT_FORMAT_FLAG = "--output-format"
@@ -70,7 +71,12 @@ def log_scoped_turns(scratch: str, turns: Sequence[TurnResult]) -> None:
 
 
 def full_suite_refusal(turns: Sequence[TurnResult]) -> str | None:
-    refused = list(_refused_commands(turns))
+    calls = [call for turn in turns for call in turn.tool_calls]
+    refused = list(_refused_commands(calls))
+    if not refused and not calls:
+        return f"{UNMEASURED_REFUSAL}: the runner reported no tool events"
+    if not refused and any(_recorded_command(call) == "" for call in calls):
+        return f"{UNMEASURED_REFUSAL}: a command call carried no command"
     if not refused:
         return None
     (command, reason), others = refused[0], len(refused) - 1
@@ -78,11 +84,10 @@ def full_suite_refusal(turns: Sequence[TurnResult]) -> str | None:
     return f"{SCOPED_REFUSAL}, it {reason}: {_safe_text(command)}{more}"
 
 
-def _refused_commands(turns: Sequence[TurnResult]) -> Iterator[tuple[str, str]]:
-    for turn in turns:
-        for call in turn.tool_calls:
-            if (command := _recorded_command(call)) is not None and (reason := command_refusal(command)) is not None:
-                yield command, reason
+def _refused_commands(calls: Sequence[Any]) -> Iterator[tuple[str, str]]:
+    for call in calls:
+        if (command := _recorded_command(call)) and (reason := command_refusal(command)) is not None:
+            yield command, reason
 
 
 def _recorded_command(call: Any) -> str | None:
@@ -90,7 +95,7 @@ def _recorded_command(call: Any) -> str | None:
     if not isinstance(call, Mapping) or call.get("kind") not in _COMMAND_KINDS:
         return None
     command = call.get("command")
-    return command if isinstance(command, str) and command.strip() else None
+    return command if isinstance(command, str) and command.strip() else ""
 
 
 def _turn_lines(turn: TurnResult) -> Iterator[str]:

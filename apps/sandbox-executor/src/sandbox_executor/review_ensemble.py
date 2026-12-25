@@ -136,7 +136,7 @@ def run_reviewer(  # noqa: PLR0913
         )
         # why: an unexpected error turning or judging one reviewer fails only that reviewer, never the ensemble.
         # why: judging errors are caught by run_reviewer's guard, so the failure records the turn's elapsed time.
-        result = _result_from_outcome(outcome, request.repo_dir, report_rel, index, agent, model)
+        result = _result_from_outcome(outcome, request, report_rel, index, agent, model)
     except (Exception, SystemExit) as error:
         elapsed = round(time.monotonic() - started, 3)
         reason = f"reviewer turn or judging raised {type(error).__name__}: {error}"
@@ -179,7 +179,7 @@ def _supervise_reviewer_turn(  # noqa: PLR0913
             stdin_file=prompt_file if getattr(runner, "uses_stdin", False) else None,
             prompt_file=prompt_file,
         )
-        _log_turn_completion(outcome)
+        _log_turn_completion(outcome, request, report_rel)
         return outcome
     finally:
         if runner is not None and hasattr(runner, "cleanup_ephemeral_credentials"):
@@ -187,14 +187,14 @@ def _supervise_reviewer_turn(  # noqa: PLR0913
 
 
 def _result_from_outcome(  # noqa: PLR0913
-    outcome: AuthoringOutcome, repo_dir: str, report_rel: str, index: int, agent: str, model: str
+    outcome: AuthoringOutcome, request: ReviewRequest, report_rel: str, index: int, agent: str, model: str
 ) -> ReviewerResult:
-    failure = _turn_failure(outcome)
+    failure = _turn_failure(outcome, request, report_rel)
     if failure is not None:
         return ReviewerResult.failed(index, agent, model, report_rel, failure)
-    text = _read_report(os.path.join(repo_dir, report_rel))
+    text = _read_report(os.path.join(request.repo_dir, report_rel))
     if text is None:
-        reason = _turn_failure(outcome, report_missing=True) or "the reviewer wrote no report"
+        reason = _turn_failure(outcome, request, report_rel, report_missing=True) or "the reviewer wrote no report"
         wait = retry_wait(outcome.last, os.environ) if outcome.breach is None and outcome.turns else None
         return replace(ReviewerResult.failed(index, agent, model, report_rel, reason), retry_after_seconds=wait)
     try:

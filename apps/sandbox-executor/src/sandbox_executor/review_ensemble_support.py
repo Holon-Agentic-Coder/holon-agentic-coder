@@ -18,6 +18,8 @@ from sandbox_executor.review_request import ReviewRequest, build_scoped_diff, fo
 from sandbox_executor.review_target_pr import ReviewTarget
 from sandbox_executor.review_turn_trace import (
     SCOPED_INPUTS_KEY,
+    SCOPED_REFUSAL,
+    UNMEASURED_REFUSAL,
     full_suite_refusal,
     log_scoped_inputs,
     log_scoped_turns,
@@ -84,21 +86,17 @@ def _command_builder(runner: AgentRunner, model: str, prompt_file: str, intent_f
     return build_cmd
 
 
-def _scoped_request_scratch(outcome: AuthoringOutcome) -> str | None:
-    if outcome.report is None:
-        return None
-    scratch = os.path.dirname(outcome.report.path)
-    return scratch if read_scoped_inputs(os.path.join(scratch, _REQUEST_NAME)) is not None else None
+def _reviewer_scratch(request: ReviewRequest, report_rel: str) -> str:
+    return os.path.join(request.repo_dir, os.path.dirname(report_rel))
 
 
-def _log_turn_completion(outcome: AuthoringOutcome) -> None:
+def _log_turn_completion(outcome: AuthoringOutcome, request: ReviewRequest, report_rel: str) -> None:
     if not outcome.turns:
         return
     result = outcome.last
     report = outcome.report
-    scratch = _scoped_request_scratch(outcome)
-    if scratch is not None:
-        log_scoped_turns(scratch, outcome.turns)
+    if request.scoped_inputs is not None:
+        log_scoped_turns(_reviewer_scratch(request, report_rel), outcome.turns)
     if report is not None and report.usable:
         if result.returncode != 0 or result.truncated:
             logger.info(
@@ -222,19 +220,34 @@ def _missing_report_reason(outcome: AuthoringOutcome) -> str:
     return missing_report_reason(outcome.last) if outcome.turns else "the reviewer wrote no report"
 
 
-def _turn_failure(outcome: AuthoringOutcome, *, report_missing: bool = False) -> str | None:
+def _turn_failure(
+    outcome: AuthoringOutcome, request: ReviewRequest, report_rel: str, *, report_missing: bool = False
+) -> str | None:
     # why: a breach on any turn fails the reviewer even with a parseable report: a cut-short turn is no finished review.
     breach = outcome.breach
     if breach is not None:
         return f"review turn cut short: {breach.describe()}"
     # why: a scoped pass exists so the suite is not run again; a full-suite run voids its verdict, and the FAILED path
     # why: keeps the consensus fail-closed and is never reused by saved_pass.
-    refusal = full_suite_refusal(outcome.turns) if _scoped_request_scratch(outcome) is not None else None
+    refusal = _scoped_refusal(outcome, request, report_rel)
     if refusal is not None:
         return refusal
     if report_missing:
         return _missing_report_reason(outcome)
     return None
+
+
+# why: scoped-ness comes from the engine's request, so a reviewer that deletes or rewrites request.json is refused.
+def _scoped_refusal(outcome: AuthoringOutcome, request: ReviewRequest, report_rel: str) -> str | None:
+    if request.scoped_inputs is None:
+        return None
+    scratch = _reviewer_scratch(request, report_rel)
+    if read_scoped_inputs(os.path.join(scratch, _REQUEST_NAME)) != request.scoped_inputs:
+        return f"{SCOPED_REFUSAL}, its {_REQUEST_NAME} was missing or rewritten"
+    refusal = full_suite_refusal(outcome.turns)
+    # why: a turn that wrote no report keeps its own failure, so its quota wait and transient retry still apply.
+    unmeasured = refusal is not None and refusal.startswith(UNMEASURED_REFUSAL)
+    return None if unmeasured and not os.path.isfile(os.path.join(scratch, REPORT_NAME)) else refusal
 
 
 def _record(request: ReviewRequest, results: list[ReviewerResult], result: ReviewerResult) -> None:

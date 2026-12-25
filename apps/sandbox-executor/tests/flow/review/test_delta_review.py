@@ -424,7 +424,7 @@ class DiffReadingReviewer:
         findings = tuple(self._bare_excepts())
         parsed = ParsedTrailer(ReviewerVerdict.CHANGES_REQUESTED, ReviewCounts(important=len(findings)), findings)
         Path(kwargs["watch_path"]).write_text(report("Read the diff.", parsed if findings else CLEAN), encoding="utf-8")
-        return TurnResult(0)
+        return TurnResult(0, tool_calls=({"kind": "read", "command": "", "files": [APP]},))
 
     def _bare_excepts(self):
         path, line = "", 0

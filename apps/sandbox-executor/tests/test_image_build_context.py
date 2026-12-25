@@ -23,6 +23,7 @@ HEAD_COMMIT = "a" * 40
 STAMPED_COMMIT = "b" * 40
 INSTALLER_COMMIT = "c" * 40
 DISPATCHER = CONTEXT_APP_DIR / "entrypoint/role_dispatcher.sh"
+GUARD_PLUGIN_FILE = "entrypoint/pytest_guard/holon_scoped_guard.py"
 FORBIDDEN_DIRNAMES = {"__pycache__", "tests", ".pytest_cache", "image_build_inputs"}
 FORBIDDEN_SUFFIXES = {".pyc", ".pyo", ".pem", ".key", ".env", ".netrc", ".txt", ".egg-info"}
 PACKAGE_FILES = {
@@ -44,6 +45,7 @@ EXPECTED_CONTEXT_FILES = {
     f"{CONTEXT_APP_DIR}/Dockerfile",
     f"{CONTEXT_APP_DIR}/docker-bake.hcl",
     f"{DISPATCHER}",
+    f"{CONTEXT_APP_DIR}/{GUARD_PLUGIN_FILE}",
     *(
         f"{CONTEXT_APP_DIR}/src/sandbox_executor/{name}"
         for name in (
@@ -113,6 +115,7 @@ def write_fake_package(root: Path, *, reverse: bool = False) -> Path:
         "Dockerfile": (REAL_APP_DIR / "Dockerfile").read_text(encoding="utf-8"),
         "docker-bake.hcl": (REAL_APP_DIR / "docker-bake.hcl").read_text(encoding="utf-8"),
         "entrypoint/role_dispatcher.sh": '#!/bin/sh\nexec "$@"\n',
+        GUARD_PLUGIN_FILE: (REAL_APP_DIR / GUARD_PLUGIN_FILE).read_text(encoding="utf-8"),
         "src/holon.egg-info/PKG-INFO": "Name: holon\n",
         **{f"src/sandbox_executor/{name}": text for name, text in PACKAGE_FILES.items()},
     }
@@ -164,6 +167,7 @@ def test_digest_ignores_location_timestamps_and_creation_order(tmp_path: Path) -
         "../../Dockerfile",
         "../../docker-bake.hcl",
         "../../entrypoint/role_dispatcher.sh",
+        f"../../{GUARD_PLUGIN_FILE}",
         "test_slots.py",
         "flow/lazy_exports.json",
         "new_module.py",
@@ -182,7 +186,7 @@ def test_installed_layout_gives_the_checkout_digest(package_dir: Path, tmp_path:
     installed_package = tmp_path / "site/sandbox_executor"
     shutil.copytree(package_dir, installed_package)
     packaged_inputs = installed_package / "image_build_inputs"
-    for name in ("Dockerfile", "docker-bake.hcl", "entrypoint/role_dispatcher.sh"):
+    for name in ("Dockerfile", "docker-bake.hcl", "entrypoint/role_dispatcher.sh", GUARD_PLUGIN_FILE):
         (packaged_inputs / name).parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(package_dir.parents[1] / name, packaged_inputs / name)
     installed = assemble_image_build_context(tmp_path / "installed-context", installed_package, UNTRACKED)

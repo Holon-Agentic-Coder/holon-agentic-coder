@@ -5,15 +5,22 @@ from typing import Protocol
 from sandbox_executor.budgets import MAX_REPLAN_ATTEMPTS, MAX_SUB_INTENT_DEPTH
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult, StageStatus
 from sandbox_executor.flow.stages.decomposition import PlanDecomposition
+from sandbox_executor.flow.stages.excluded_retry_support import _carry_excluded_retry_files, _context_excluded_refusals
+from sandbox_executor.flow.stages.plan_amend import _plan_branch_for_replan
 from sandbox_executor.flow.stages.plan_decision import _format_entropy
 from sandbox_executor.flow.stages.touch_set_guard import (
+    _TOUCH_SET_WIDENING_EXCLUDED,
     TOUCH_SET_VIOLATION,
+    _excluded_change_replan_exhausted,
+    _excluded_change_replan_feedback,
     _resolve_effective_touch_set,
     touch_set_replan_exhausted,
     touch_set_replan_feedback,
 )
 from sandbox_executor.flow.stages.touch_set_widening import try_preserve_passing_widening
 from sandbox_executor.flow.target_sync_hooks import at_turn_boundary
+
+_REPLAN_TRIGGER_KEYS = ("over_budget", TOUCH_SET_VIOLATION, _TOUCH_SET_WIDENING_EXCLUDED)
 
 
 class _ReplanHost(Protocol):
@@ -29,6 +36,8 @@ class _ReplanHost(Protocol):
 
 class _ReplanMixin:
     def _replan_feedback(self: _ReplanHost, result: StageResult) -> str:
+        if excluded := result.payload.get(_TOUCH_SET_WIDENING_EXCLUDED):
+            return _excluded_change_feedback(self.context, list(excluded))
         attempt, files = self.context.replan_attempts, result.payload.get(TOUCH_SET_VIOLATION)
         entropy = _format_entropy(result.payload.get("entropy"))
         budget = _format_entropy(result.payload.get("entropy_budget"))
@@ -55,6 +64,8 @@ class _ReplanMixin:
         if not _replan_requested(result):
             return None
         attempts = self.context.replan_attempts
+        if excluded := result.payload.get(_TOUCH_SET_WIDENING_EXCLUDED):
+            return _excluded_change_replan_exhausted(list(excluded), attempts)
         if result.payload.get(TOUCH_SET_VIOLATION):
             return touch_set_replan_exhausted(list(result.payload[TOUCH_SET_VIOLATION]), attempts)
         return (
@@ -113,7 +124,7 @@ class _ReplanMixin:
                 break
             self.context.replan_attempts += 1
             feedback = self._replan_feedback(result)
-            self.context.plan_branch = None
+            self.context.plan_branch = _plan_branch_for_replan(self.context)
             if (turn_err := at_turn_boundary(self.context, FlowStage.PLAN, self.context.replan_attempts)) is not None:
                 return turn_err
             # why: re-plan feedback is transient, never checkpointed or written to a ledger.
@@ -137,6 +148,19 @@ class _ReplanMixin:
         return result
 
 
+def _excluded_change_feedback(context: FlowContext, files: list[str]) -> str:
+    attempt = context.replan_attempts
+    context.log(
+        "Stage 3: the execution changed file(s) the intent excludes; returning to Stage 2 "
+        f"(re-plan attempt {attempt} of {MAX_REPLAN_ATTEMPTS})."
+    )
+    # why: an amendment may clear the excluded list after the refusal, and the feedback must still name every file
+    named = {path: f"{path} is excluded by the intent" for path in files}
+    refusals = {**named, **_context_excluded_refusals(context, files)}
+    _carry_excluded_retry_files(context, files)
+    return _excluded_change_replan_feedback(str(context.plan_branch), refusals, attempt)
+
+
 def _replan_requested(result: StageResult) -> bool:
-    refused = result.payload.get("over_budget") or result.payload.get(TOUCH_SET_VIOLATION)
-    return result.stage == FlowStage.EXECUTE and result.status == StageStatus.FAILED and bool(refused)
+    refused = any(result.payload.get(key) for key in _REPLAN_TRIGGER_KEYS)
+    return result.stage == FlowStage.EXECUTE and result.status == StageStatus.FAILED and refused

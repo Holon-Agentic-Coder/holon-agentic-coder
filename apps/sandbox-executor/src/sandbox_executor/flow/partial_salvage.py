@@ -16,6 +16,7 @@ from sandbox_executor.entrypoint.execution_workspace import (
     format_skipped_scratch_message,
     split_sidecar_scratch_paths,
 )
+from sandbox_executor.failure_mode_leftovers import is_untracked_failure_mode_leftover
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.execution_publish import publish_with_first_row
 from sandbox_executor.flow.git_refs import (
@@ -79,7 +80,8 @@ def _status_paths(
     )
     if res.returncode != 0 or not isinstance(res.stdout, str):
         raise SalvageError(f"could not read the worktree status: {redact_agent_secrets((res.stderr or '').strip())}")
-    return split_sidecar_scratch_paths([entry[3:] for entry in res.stdout.split("\0") if entry])
+    entries = [entry for entry in res.stdout.split("\0") if entry and not is_untracked_failure_mode_leftover(entry)]
+    return split_sidecar_scratch_paths([entry[3:] for entry in entries])
 
 
 def _current_branch(repo_dir: str) -> str | None:

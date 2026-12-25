@@ -14,7 +14,7 @@ from sandbox_executor.flow.git_refs import (
     _resolve_branch_ref,
 )
 from sandbox_executor.flow.in_flight import read_plan_touch_set
-from sandbox_executor.flow.stages.plan_scope_exclusion import _excluded_path_refusals
+from sandbox_executor.flow.stages.excluded_retry_support import _context_excluded_refusals
 from sandbox_executor.flow.stages.touch_set_widening import (
     _EXECUTE_WIDENING_STAGE,
     _record_scope_expansion,
@@ -231,13 +231,13 @@ def _budget_refusal_result(
 def _excluded_widening_result(
     context: FlowContext, start_time: str, summary_row: dict[str, Any], files: list[str], base_payload: dict[str, Any]
 ) -> StageResult | None:
-    refusals = _excluded_path_refusals(context.intent_data, files)
+    refusals = _context_excluded_refusals(context, files)
     if not refusals:
         return None
     summary = "; ".join(refusals.values())
     payload = _record_refusal(context, summary_row, base_payload, _TOUCH_SET_WIDENING_EXCLUDED, summary)
     payload[_TOUCH_SET_WIDENING_EXCLUDED] = list(refusals)
-    error = f"Execute stage failed: {summary}; the flow halts because the intent excludes the changed file(s)."
+    error = f"Execute stage failed: {summary}; the plan returns to Stage 2 to do the work without the excluded file(s)."
     return _stage_failure(context, FlowStage.EXECUTE, start_time, error, **payload)
 
 
@@ -248,13 +248,14 @@ def touch_set_violation_result(
     refused = _budget_refusal_result(context, start_time, summary_row, changed, base_payload)
     if refused is not None:
         return refused
+    # why: a touch-set directory or glob never admits an excluded file, so every changed file is checked.
+    excluded_result = _excluded_widening_result(context, start_time, summary_row, changed, base_payload)
+    if excluded_result is not None:
+        return excluded_result
     declared = _resolve_effective_touch_set(context)
     files = out_of_set_files(declared, changed) if declared is not None else []
     if not files:
         return None
-    excluded_result = _excluded_widening_result(context, start_time, summary_row, files, base_payload)
-    if excluded_result is not None:
-        return excluded_result
     execution = base_payload["execution_branch"]
     preserved, _widened, decision = try_preserve_passing_widening(
         context, declared, files, summary_row, execution_branch=str(execution or "")
@@ -300,4 +301,20 @@ def touch_set_replan_exhausted(files: list[str], attempts: int) -> str:
     return (
         f"Execute stage failed: the execution changed files outside the plan's touch set ({', '.join(files)}) after "
         f"{attempts} re-plan attempts."
+    )
+
+
+def _excluded_change_replan_feedback(plan_branch: str, refusals: dict[str, str], attempt: int) -> str:
+    return (
+        f"The execution of the previous plan '{plan_branch}' changed file(s) the intent excludes: "
+        f"{'; '.join(refusals.values())}. Re-plan attempt {attempt} of {MAX_REPLAN_ATTEMPTS}: these files stay "
+        f"excluded ({', '.join(refusals)}). Do not list them in the '## Touch Set' section of the new plan, and write "
+        "steps that have the executor do the work without changing them."
+    )
+
+
+def _excluded_change_replan_exhausted(files: list[str], attempts: int) -> str:
+    return (
+        f"Execute stage failed: the execution changed file(s) the intent excludes ({', '.join(files)}) after "
+        f"{attempts} re-plan attempts; the flow halts because the intent excludes the changed file(s)."
     )

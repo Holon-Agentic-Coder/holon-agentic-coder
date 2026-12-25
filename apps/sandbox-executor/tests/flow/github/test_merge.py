@@ -438,6 +438,7 @@ def test_a_non_ledger_conflict_with_the_plan_branch_is_refused(repos, tmp_path):
 
     assert result.merged is False
     assert "conflicts in src/parser.py (outside holon-knowledge/ledger" in (result.reason or "")
+    assert "(outside holon-knowledge/ledger/*.jsonl: src/parser.py)" in (result.reason or "")
     assert gh.merge_calls() == []
     assert gh.tips()[CHILD_EXEC] == head_before
 
@@ -546,3 +547,58 @@ def test_an_injected_adapter_reaches_the_same_refusals_and_lookups(repos, tmp_pa
     assert lookup_default_branch(str(host), github=github) is None
     other = FakeGitHub(origin, tmp_path, default_branch="trunk")
     assert lookup_default_branch(str(host), runner=other, github=github) == "trunk"
+
+
+PENDING_LEDGER = "holon-knowledge/ledger/pending/executions/E-4.jsonl"
+LEDGER_LINES = {
+    name: f'{{"id": "{name}", "created_at": "2026-10-0{day}T00:00:00Z"}}\n'
+    for day, name in enumerate(("older", "b1", "b2", "b3", "o1", "t1"), start=1)
+}
+
+
+def _pending_ledger_conflict(work: Path, plan_names: tuple[str, ...]) -> None:
+    _commit(work, PLAN, f"origin/{PLAN}", PENDING_LEDGER, "".join(LEDGER_LINES[n] for n in ("b1", "b2", "b3")))
+    _git(work, "checkout", "-q", "-B", CHILD_EXEC, f"origin/{CHILD_EXEC}")
+    _git(work, "merge", "-q", "--no-edit", PLAN)
+    for branch, names in ((CHILD_EXEC, ("b1", "b2", "b3", "o1")), (PLAN, plan_names)):
+        _commit(work, branch, branch, PENDING_LEDGER, "".join(LEDGER_LINES[n] for n in names))
+
+
+def test_a_plan_side_older_row_above_the_base_is_united_into_the_execution_ledger(repos):
+    origin, host, work = repos
+    _pending_ledger_conflict(work, ("older", "b1", "b2", "b3", "t1"))
+
+    merged = merge_module.merge_branch_detailed(str(host), PLAN, CHILD_EXEC, "merge plan in")
+
+    assert merged.target_sha is not None and merged.reason == ""
+    assert merged.target_sha == _git(origin, "rev-parse", f"refs/heads/{CHILD_EXEC}").strip()
+    pushed = _git(origin, "show", f"{merged.target_sha}:{PENDING_LEDGER}")
+    assert pushed.splitlines() == [LEDGER_LINES[n].strip() for n in ("older", "b1", "b2", "b3", "o1", "t1")]
+
+
+def test_a_plan_side_reordered_base_row_is_refused_naming_the_ledger_file(repos):
+    origin, host, work = repos
+    _pending_ledger_conflict(work, ("b1", "b3", "b2", "t1"))
+    before = _git(origin, "rev-parse", f"refs/heads/{CHILD_EXEC}").strip()
+
+    merged = merge_module.merge_branch_detailed(str(host), PLAN, CHILD_EXEC, "merge plan in")
+
+    assert merged.target_sha is None and merged.conflicts == (PENDING_LEDGER,)
+    assert f"({PENDING_LEDGER} refused: ledger conflict is not append-only: theirs" in merged.reason
+    assert _git(origin, "rev-parse", f"refs/heads/{CHILD_EXEC}").strip() == before
+    assert len(_git(host, "worktree", "list").splitlines()) == 1
+
+
+def test_a_failed_merge_without_a_conflicted_file_reports_the_error_git_gave(tmp_path):
+    repo = tmp_path / "repo"
+    subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True, capture_output=True)
+    (repo / "README.md").write_text("base\n", encoding="utf-8")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "base")
+
+    reason, conflicts = merge_module._merge_in_worktree(str(repo), "refs/heads/no-such-branch", "merge it in")
+
+    assert conflicts == ()
+    assert reason is not None and reason.startswith("merging 'refs/heads/no-such-branch' failed: ")
+    assert "not something we can merge" in reason
+    assert "no unmerged path could be read" not in reason

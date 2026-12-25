@@ -77,7 +77,7 @@ class BackgroundTestMeasurement:
     ) -> None:
         self.commit = commit
         self._suite = suite
-        self._repo_dir = repo_dir
+        self.repo_dir = repo_dir
         self._on_result = on_result
         self._process = SuiteProcess(suite.session, suite.read_start_time, suite.kill_group)
         self._started_at = suite.clock()
@@ -96,7 +96,7 @@ class BackgroundTestMeasurement:
             self._checkout = os.path.join(temp_dir, CHECKOUT_NAME)
             # why: the checkout lives outside the flow worktree because the resolver edits that worktree meanwhile.
             added = run_git(
-                ["worktree", "add", "--detach", self._checkout, self.commit], cwd=self._repo_dir, check=False
+                ["worktree", "add", "--detach", self._checkout, self.commit], cwd=self.repo_dir, check=False
             )
         except OSError as exc:
             self._settle(self._suite.unmeasured(f"the background test checkout could not be created: {exc}"), 0.0)
@@ -105,7 +105,7 @@ class BackgroundTestMeasurement:
             detail = (added.stderr or added.stdout or "").strip()
             self._settle(self._suite.unmeasured(f"the background test checkout could not be created: {detail}"), 0.0)
             return
-        self._process.track(suite_record_path(self._repo_dir), self.commit, self._checkout)
+        self._process.track(suite_record_path(self.repo_dir), self.commit, self._checkout)
         self._thread = threading.Thread(target=self._run, name=f"background-tests-{self.commit[:7]}", daemon=True)
         self._thread.start()
 
@@ -137,7 +137,7 @@ class BackgroundTestMeasurement:
 
     def measures(self, head: str) -> bool:
         if head not in self._code_states:
-            self._code_states[head] = same_code_state(self._repo_dir, self.commit, head)
+            self._code_states[head] = same_code_state(self.repo_dir, self.commit, head)
         return self._code_states[head]
 
     def result_for(self, head: str) -> BackgroundResult | None:
@@ -181,5 +181,5 @@ class BackgroundTestMeasurement:
 
     def close(self) -> None:
         self.stop()
-        remove_checkout(self._repo_dir, self._checkout)
+        remove_checkout(self.repo_dir, self._checkout)
         self._checkout = ""

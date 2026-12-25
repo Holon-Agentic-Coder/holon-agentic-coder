@@ -1,21 +1,31 @@
 from __future__ import annotations
 
 import ast
+import os
+import shlex
+import subprocess
 import sys
+import tempfile
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from sandbox_executor.entrypoint.test_failure_classify import RERUN_COMMAND, run_failing_ids
 from sandbox_executor.entrypoint.test_failure_record import MAX_RECORDED_IDS, recorded_failures
-from sandbox_executor.entrypoint.test_measurement import TIMEOUT_EXIT_CODE, TestMeasurement
+from sandbox_executor.entrypoint.test_measurement import TIMEOUT_EXIT_CODE, TestMeasurement, run_in_process_group
 from sandbox_executor.flow.review import background_verdict
 from sandbox_executor.flow.review.background_code_state import same_code_state
+from sandbox_executor.flow.review.background_flaky_rerun import _CleanCheckoutReruns
 from sandbox_executor.flow.review.background_measurement_record import (
     BackgroundResult,
     is_complete_failed_row,
     is_passing_row,
 )
+from sandbox_executor.flow.review.background_rerun_checkout import _checkout_environment
 from sandbox_executor.flow.review.background_verdict import (
     _ROW_FAILED,
     _ROW_PASSED,
@@ -27,7 +37,7 @@ from sandbox_executor.flow.review.background_verdict import (
 )
 from sandbox_executor.flow.review.head_test_evidence import _measured_failed
 
-from tests.flow.helpers import _git
+from tests.flow.helpers import RECORDED_FAILURE, _git, runner_case, runner_record_path, write_runner_record
 
 COMMIT = "a" * 40
 FAILING_ID = "tests/test_a.py::test_one"
@@ -332,3 +342,229 @@ def test_the_verdict_module_is_a_private_leaf():
 
     assert {str(name).split(".")[0] for name in imported} <= sys.stdlib_module_names
     assert defined and all(name.startswith("_") for name in defined)
+
+
+UV_PYTHON = RERUN_COMMAND[: RERUN_COMMAND.index("python") + 1]
+THREE_TESTS_FILE = "pkg/tests/test_three.py"
+PASSING_TEST, SKIPPED_TEST, BROKEN_TEST = (
+    f"{THREE_TESTS_FILE}::{name}" for name in ("test_ok", "test_skip", "test_bad")
+)
+THREE_TESTS = """import pytest
+def test_ok(): pass
+def test_skip(): pytest.skip("never run")
+def test_bad(): raise AssertionError
+"""
+CLASS_ID = "tests/test_a.py::TestGroup::test_case[a-b]"
+SKIPPED = '<skipped message="skipped"/>'
+EXPECTED_FAILURE = '<skipped type="pytest.xfail" message="known"/>'
+RECORDED_ERROR = '<error message="setup failed"/>'
+OTHER_SOURCE_ROOTS = ("apps/one/src", "apps/two/src")
+
+
+@pytest.fixture
+def measured_repo(tmp_path, monkeypatch) -> Path:
+    temp_root = tmp_path.resolve() / "temp root"
+    temp_root.mkdir()
+    # why: a temporary root with a space proves the quoting of the record option and keeps every checkout in the test.
+    monkeypatch.setattr(tempfile, "tempdir", str(temp_root))
+    repo = tmp_path.resolve() / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "main")
+    for source_root in OTHER_SOURCE_ROOTS:
+        (repo / source_root).mkdir(parents=True)
+        (repo / source_root / "module.py").write_text("VALUE = 1\n", encoding="utf-8")
+    (repo / THREE_TESTS_FILE).parent.mkdir(parents=True)
+    (repo / THREE_TESTS_FILE).write_text(THREE_TESTS, encoding="utf-8")
+    (repo / "pkg" / "pyproject.toml").write_text('[tool.pytest.ini_options]\nminversion = "7.0"\n', encoding="utf-8")
+    _commit_all(repo, "measured commit")
+    return repo
+
+
+@dataclass
+class SessionCall:
+    directory: str
+    env: dict[str, str]
+    record_written: bool = False
+    tests_in_directory: bool = False
+
+
+class Reruns:
+    def __init__(self, repo: Path, session: Callable[..., Any] | None, commit: str = "") -> None:
+        self.repo = repo
+        self.calls: list[SessionCall] = []
+        self.evidence: list[dict[str, bool]] = []
+        self._session = session
+        background = SimpleNamespace(repo_dir=str(repo), commit=commit or _git(repo, "rev-parse", "HEAD"))
+        bound = partial(run_failing_ids, session=self._recorded) if session else run_failing_ids
+        self.port = _CleanCheckoutReruns(partial(bound, cwd=str(repo)), background, self.evidence)
+
+    def _recorded(self, argv: list[str], cwd: str, timeout: float, env: Mapping[str, str]) -> Any:
+        call = SessionCall(cwd, dict(env), tests_in_directory=Path(cwd, THREE_TESTS_FILE).is_file())
+        self.calls.append(call)
+        completed = self._session(argv, cwd, timeout, env)
+        call.record_written = Path(runner_record_path(env) or "").is_file()
+        return completed
+
+    def nothing_left(self) -> bool:
+        one_worktree = _git(self.repo, "worktree", "list", "--porcelain").count("worktree ") == 1
+        return one_worktree and os.listdir(tempfile.gettempdir()) == []
+
+
+def _running_interpreter(argv: list[str], cwd: str, timeout: float, env: Mapping[str, str]) -> Any:
+    assert tuple(argv[: len(UV_PYTHON)]) == UV_PYTHON
+    return run_in_process_group([sys.executable, *argv[len(UV_PYTHON) :]], cwd, timeout, env)
+
+
+def test_an_id_rerun_child_runs_in_the_clean_checkout_and_writes_the_runner_record(measured_repo):
+    (measured_repo / THREE_TESTS_FILE).unlink()
+    _commit_all(measured_repo, "the flow worktree no longer has the tests")
+    reruns = Reruns(measured_repo, _running_interpreter, commit=_git(measured_repo, "rev-parse", "HEAD~1"))
+    env = {"PATH": os.environ.get("PATH", ""), "PYTEST_ADDOPTS": "--color=no"}
+
+    passed_and_skipped = reruns.port((PASSING_TEST, SKIPPED_TEST), env)
+    broken = reruns.port((BROKEN_TEST,), env)
+
+    assert reruns.evidence == [{PASSING_TEST: True, SKIPPED_TEST: False}, {BROKEN_TEST: False}]
+    assert (passed_and_skipped.ran, passed_and_skipped.passed, passed_and_skipped.exit_code) == (True, False, 0)
+    assert (broken.ran, broken.passed, broken.exit_code) == (True, False, 1)
+    assert not (measured_repo / THREE_TESTS_FILE).exists()
+    assert [(call.tests_in_directory, call.record_written) for call in reruns.calls] == [(True, True)] * 2
+    directories = [call.directory for call in reruns.calls]
+    assert len(set(directories)) == 2 and str(measured_repo) not in directories
+    assert all(directory == os.path.realpath(directory) for directory in directories)
+    assert all(Path(directory).is_relative_to(tempfile.gettempdir()) for directory in directories)
+    assert env == {"PATH": os.environ.get("PATH", ""), "PYTEST_ADDOPTS": "--color=no"}
+    assert reruns.nothing_left()
+
+
+def _session_writing(
+    cases: list[str] | str | None, returncode: int = 0, printed: str = "", **totals: int
+) -> Callable[..., Any]:
+    def session(argv: list[str], _cwd: str, _timeout: float, env: Mapping[str, str]) -> Any:
+        record_path = runner_record_path(env) or ""
+        if isinstance(cases, str):
+            Path(record_path).write_text(cases, encoding="utf-8")
+        elif cases is not None:
+            write_runner_record(record_path, cases, **totals)
+        return subprocess.CompletedProcess(argv, returncode, printed, "")
+
+    return session
+
+
+TWO_IDS = (FAILING_ID, OTHER_ID)
+BOTH_PASSED = [runner_case(FAILING_ID), runner_case(OTHER_ID)]
+NONE_PASSED = dict.fromkeys(TWO_IDS, False)
+ONLY_THE_FIRST = {FAILING_ID: True, OTHER_ID: False}
+BELOW_THE_RUNNER_ROOT = [case.replace('classname="tests.', 'classname="') for case in BOTH_PASSED]
+
+
+def _first_passed_and_the_other(child: str) -> list[str]:
+    return [runner_case(FAILING_ID), runner_case(OTHER_ID, child)]
+
+
+RECORDS = {
+    "both-passed": (_session_writing(BOTH_PASSED), dict.fromkeys(TWO_IDS, True)),
+    "runner-root-below-the-repository": (_session_writing(BELOW_THE_RUNNER_ROOT), dict.fromkeys(TWO_IDS, True)),
+    "skipped": (_session_writing(_first_passed_and_the_other(SKIPPED)), ONLY_THE_FIRST),
+    "expected-failure": (_session_writing(_first_passed_and_the_other(EXPECTED_FAILURE)), ONLY_THE_FIRST),
+    "unknown-child": (_session_writing(_first_passed_and_the_other("<rerun/>")), ONLY_THE_FIRST),
+    "deselected": (_session_writing([runner_case(FAILING_ID)]), NONE_PASSED),
+    "missing-id": (_session_writing([runner_case(FAILING_ID), runner_case(CLASS_ID)]), NONE_PASSED),
+    "extra-test-case": (_session_writing([*BOTH_PASSED, runner_case(CLASS_ID)]), NONE_PASSED),
+    "same-test-case-twice": (_session_writing([*BOTH_PASSED, runner_case(OTHER_ID)]), NONE_PASSED),
+    "failure-with-exit-code-0": (_session_writing(_first_passed_and_the_other(RECORDED_FAILURE)), NONE_PASSED),
+    "error-with-exit-code-0": (_session_writing(_first_passed_and_the_other(RECORDED_ERROR)), NONE_PASSED),
+    "all-passed-with-exit-code-1": (_session_writing(BOTH_PASSED, returncode=1), NONE_PASSED),
+    "all-passed-with-exit-code-5": (_session_writing(BOTH_PASSED, returncode=5), NONE_PASSED),
+    "all-passed-killed": (_session_writing(BOTH_PASSED, returncode=KILLED_BY_SIGNAL), NONE_PASSED),
+    "no-record": (_session_writing(None), NONE_PASSED),
+    "no-record-and-printed-passed": (_session_writing(None, printed="2 passed in 0.01s"), NONE_PASSED),
+    "empty-record": (_session_writing(""), NONE_PASSED),
+    "unparseable-record": (_session_writing("<testsuites><testsuite"), NONE_PASSED),
+    "no-test-suite": (_session_writing("<testsuites/>"), NONE_PASSED),
+    "more-tests-than-test-cases": (_session_writing(BOTH_PASSED, tests=3), NONE_PASSED),
+    "more-skipped-than-test-cases": (_session_writing(BOTH_PASSED, skipped=1), NONE_PASSED),
+    "more-failures-than-test-cases": (_session_writing(BOTH_PASSED, failures=1), NONE_PASSED),
+    "fewer-skipped-than-test-cases": (
+        _session_writing(_first_passed_and_the_other(SKIPPED), skipped=0),
+        NONE_PASSED,
+    ),
+}
+
+
+@pytest.mark.parametrize(("session", "outcomes"), list(RECORDS.values()), ids=list(RECORDS))
+def test_an_id_passes_a_rerun_only_by_the_exit_code_and_the_record_of_the_runner(measured_repo, session, outcomes):
+    reruns = Reruns(measured_repo, session)
+
+    result = reruns.port(TWO_IDS, {})
+
+    assert reruns.evidence == [outcomes]
+    assert result.passed is all(outcomes.values())
+    assert reruns.nothing_left()
+
+
+def test_a_class_and_parameters_are_part_of_the_name_of_a_test_case(measured_repo):
+    named = Reruns(measured_repo, _session_writing([runner_case(CLASS_ID)]))
+    other_parameters = Reruns(measured_repo, _session_writing([runner_case(CLASS_ID.replace("a-b", "a-c"))]))
+    other_class = Reruns(measured_repo, _session_writing([runner_case(CLASS_ID.replace("TestGroup", "TestOther"))]))
+
+    assert named.port((CLASS_ID,), {}).passed is True
+    assert other_parameters.port((CLASS_ID,), {}).passed is False
+    assert other_class.port((CLASS_ID,), {}).passed is False
+    assert (named.evidence, other_parameters.evidence) == ([{CLASS_ID: True}], [{CLASS_ID: False}])
+
+
+def test_ids_below_different_directories_never_match_a_record_without_the_directories(measured_repo):
+    ids = ("one/tests/test_a.py::test_one", "two/tests/test_b.py::test_two")
+    stripped = [runner_case(ids[0].removeprefix("one/")), runner_case(ids[1].removeprefix("two/"))]
+
+    assert Reruns(measured_repo, _session_writing(stripped)).port(ids, {}).passed is False
+    assert Reruns(measured_repo, _session_writing([runner_case(ids[0]), runner_case(ids[1])])).port(ids, {}).passed
+
+
+def test_the_rerun_environment_keeps_the_given_options_and_points_at_the_checkout(measured_repo):
+    reruns = Reruns(measured_repo, _session_writing(BOTH_PASSED))
+    given = {"PYTEST_ADDOPTS": "-p no:randomly", "PYTHONPATH": str(measured_repo / "apps" / "one" / "src")}
+
+    reruns.port(TWO_IDS, given)
+
+    (call,) = reruns.calls
+    kept, record_option = shlex.split(call.env["PYTEST_ADDOPTS"])[:2], shlex.split(call.env["PYTEST_ADDOPTS"])[2:]
+    assert kept == ["-p", "no:randomly"] and len(record_option) == 1
+    assert Path(runner_record_path(call.env) or "").parent.parent == Path(tempfile.gettempdir())
+    assert not Path(runner_record_path(call.env) or "").is_relative_to(call.directory)
+    source_roots = [os.path.join(call.directory, source_root) for source_root in OTHER_SOURCE_ROOTS]
+    assert call.env["PYTHONPATH"] == os.pathsep.join(source_roots)
+    assert call.env["UV_PROJECT_ENVIRONMENT"] == str(measured_repo / ".venv")
+    assert given == {"PYTEST_ADDOPTS": "-p no:randomly", "PYTHONPATH": str(measured_repo / "apps" / "one" / "src")}
+
+
+def test_a_given_project_environment_is_kept(tmp_path):
+    env = _checkout_environment({"UV_PROJECT_ENVIRONMENT": "/given"}, str(tmp_path / "repo"), str(tmp_path / "other"))
+
+    assert env == {"UV_PROJECT_ENVIRONMENT": "/given", "PYTHONPATH": ""}
+
+
+def test_the_checkout_and_the_record_are_removed_when_the_rerun_raises(measured_repo):
+    def raising(*_args: Any) -> Any:
+        raise RuntimeError("the runner could not be reached")
+
+    reruns = Reruns(measured_repo, raising)
+
+    with pytest.raises(RuntimeError):
+        reruns.port(TWO_IDS, {})
+
+    assert reruns.evidence == [] and len(reruns.calls) == 1
+    assert reruns.nothing_left()
+
+
+@pytest.mark.parametrize("session", [None, _session_writing(BOTH_PASSED)], ids=["real-session", "stub-session"])
+def test_a_rerun_without_a_checkout_is_not_run_and_never_touches_the_flow_worktree(measured_repo, session):
+    reruns = Reruns(measured_repo, session, commit="f" * 40)
+
+    result = reruns.port(TWO_IDS, {"PATH": os.environ.get("PATH", "")})
+
+    assert (result.ran, result.passed) == (False, False)
+    assert reruns.evidence == []
+    assert all(not Path(call.directory).exists() for call in reruns.calls)
+    assert reruns.nothing_left()

@@ -1,15 +1,17 @@
 import json
 import os
+import shlex
 import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
 from typing import Any
+from xml.sax.saxutils import escape
 
 import pytest
 from sandbox_executor import flow as flow_module
@@ -624,15 +626,46 @@ def _dead_pid() -> int:
     return proc.pid
 
 
+_RECORD_OPTION = "--junitxml="
+_RECORD_TOTALS = {"failures": "<failure", "errors": "<error", "skipped": "<skipped"}
+RECORDED_FAILURE = '<failure message="failed"/>'
+
+
+def runner_record_path(env: Mapping[str, str]) -> str | None:
+    options = shlex.split(env.get("PYTEST_ADDOPTS", ""))
+    paths = [option.removeprefix(_RECORD_OPTION) for option in options if option.startswith(_RECORD_OPTION)]
+    return paths[-1] if paths else None
+
+
+def runner_case(test_id: str, child: str = "") -> str:
+    address, bracket, parameters = test_id.partition("[")
+    path, *names = address.split("::")
+    classname = ".".join([path.removesuffix(".py").replace("/", "."), *names[:-1]])
+    return f'<testcase classname="{classname}" name="{escape(names[-1] + bracket + parameters)}">{child}</testcase>'
+
+
+def write_runner_record(path: str, cases: Sequence[str], **totals: int) -> None:
+    counted = {name: sum(tag in case for case in cases) for name, tag in _RECORD_TOTALS.items()}
+    attributes = " ".join(f'{name}="{count}"' for name, count in ({"tests": len(cases)} | counted | totals).items())
+    suite = f'<testsuite name="pytest" {attributes}>{"".join(cases)}</testsuite>'
+    Path(path).write_text(f"<testsuites>{suite}</testsuites>", encoding="utf-8")
+
+
 class StubIdReruns:
     def __init__(self) -> None:
         self.passes: list[bool] = []
         self.calls: list[tuple[str, ...]] = []
+        self.directories: list[str] = []
         self.base_calls: list[tuple[str, ...]] = []
 
-    def rerun(self, failing_ids: tuple[str, ...], _env: Any, cwd: str) -> RerunResult:
+    def rerun(self, failing_ids: tuple[str, ...], env: Mapping[str, str], cwd: str) -> RerunResult:
         self.calls.append(tuple(failing_ids))
+        self.directories.append(cwd)
         passed = self.passes.pop(0) if self.passes else False
+        # why: the stub plays the runner, so it writes the record the caller asked for through the environment.
+        if (record_path := runner_record_path(env)) is not None:
+            child = "" if passed else RECORDED_FAILURE
+            write_runner_record(record_path, [runner_case(test_id, child) for test_id in failing_ids])
         output = "1 passed" if passed else "\n".join(f"FAILED {test_id}" for test_id in failing_ids)
         return RerunResult(passed, () if passed else tuple(failing_ids), True, output, 0 if passed else 1, 0.5)
 

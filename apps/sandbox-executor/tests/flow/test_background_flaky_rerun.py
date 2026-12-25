@@ -180,6 +180,9 @@ def test_flaky_ids_that_pass_every_time_let_the_flow_go_on_with_one_full_suite(
     assert result.status == StageStatus.APPROVED
     assert len(background_suite_spawns.spawned()) == 1 and no_foreground_suite == []
     assert failing_id_reruns.calls == [(FLAKY_ID,)] * ID_RERUNS_OF_A_FLAKY_PASS
+    directories = failing_id_reruns.directories
+    assert len(set(directories)) == ID_RERUNS_OF_A_FLAKY_PASS and str(repo) not in directories
+    assert all(not Path(directory).parent.exists() for directory in directories)
     [failed], [flaky] = _failed_and_flaky_rows(context)
     assert (failed["test_exit_code"], failed["tests_failed"], failed["test_failing_ids"]) == (1, 1, [FLAKY_ID])
     assert flaky["flaky_of"] == failed["test_measurement_id"] and flaky["flaky_test_ids"] == [FLAKY_ID]

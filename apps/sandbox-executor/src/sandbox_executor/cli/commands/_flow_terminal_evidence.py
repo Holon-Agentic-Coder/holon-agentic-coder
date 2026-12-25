@@ -134,13 +134,15 @@ def _glob_matches_changed(glob: str, changed_paths: list[str]) -> bool:
     return any(whole_or_suffix.fullmatch(path) for path in changed_paths)
 
 
-def _is_lifted_by_run_only_path(path: str, verdict: CriterionVerdict, evidence: PullRequestEvidence) -> bool:
+def _is_lifted_by_run_only_path(path: str, verdict: CriterionVerdict | None, evidence: PullRequestEvidence) -> bool:
+    if verdict is None:
+        return False
     run_only_paths = {listed.removeprefix("./") for listed in verdict.run_only_paths}
     plain_path = path.removeprefix("./")
     return plain_path in run_only_paths and evidence.path_exists_at_head(plain_path)
 
 
-def _unproven_path(text: str, verdict: CriterionVerdict, evidence: PullRequestEvidence) -> str | None:
+def _unproven_path(text: str, verdict: CriterionVerdict | None, evidence: PullRequestEvidence) -> str | None:
     named = _extract_path_tokens(text)
     changed_paths = list(evidence.changed_paths)
     unproven_paths = (
@@ -171,14 +173,14 @@ def _recorded_verdict(text: str, evidence: PullRequestEvidence) -> tuple[bool, s
     if slice_target is not None:
         return False, f"{SLICED_REASON}: {slice_target}"
     verdict = evidence.recorded.get(normalised_criterion(text))
-    if verdict is None:
-        return False, NO_RECORD_REASON
-    if verdict.verdict != MET:
+    if verdict is not None and verdict.verdict != MET:
         return False, verdict.reason
     if _has_test_or_ci_wording(text) and not evidence.ci_green:
         return False, CI_NOT_GREEN_REASON
     if (unproven := _unproven_path(text, verdict, evidence)) is not None:
         return False, f"{NAMED_FILE_NOT_IN_DIFF_REASON}: {unproven}"
+    if verdict is None:
+        return False, NO_RECORD_REASON
     return True, RECORDED_MET_REASON
 
 

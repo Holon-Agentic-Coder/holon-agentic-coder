@@ -302,6 +302,7 @@ class _ReviewTestGate:
         current_head = self._tester._head()
         need_pr = _needs_pr_head(ci_status, current_head, self._resolver_heads)
         pr_head = self._get_pr_head(current_head) if need_pr else ""
+        measured = bool(self._tester._cache)
         source = choose_evidence(
             HeadEvidenceDecisionInput(
                 ci_status=ci_status,
@@ -310,7 +311,7 @@ class _ReviewTestGate:
                 current_head=current_head,
                 pr_head_sha=pr_head,
                 resolver_heads=frozenset(self._resolver_heads),
-                background_current=full_run_required(self._context, self._tester, current_head),
+                background_current=full_run_required(self._context, self._tester.background, current_head, measured),
             )
         )
         if judged_flaky_ids(self._tester, current_head):

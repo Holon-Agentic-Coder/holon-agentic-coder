@@ -28,11 +28,13 @@ def stage_measurement(context: object) -> BackgroundTestMeasurement | None:
     return attached if isinstance(attached, BackgroundTestMeasurement) else None
 
 
-def full_run_required(context: FlowContext, tester: Any, head: str) -> bool:
-    if tester.background is not None and tester.background.measures(head):
+def full_run_required(
+    context: FlowContext, background: BackgroundTestMeasurement | None, head: str, measured: bool
+) -> bool:
+    if background is not None and background.measures(head):
         return True
     # why: green CI is no local run of the deferred suite, so a targeted review gates on one full run before approval.
-    return context.targeted_review_tests and not tester._cache and background_suite_deferred(context)
+    return context.targeted_review_tests and not measured and background_suite_deferred(context)
 
 
 def deferred_commit(context: FlowContext) -> str:

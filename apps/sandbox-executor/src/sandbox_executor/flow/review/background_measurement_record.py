@@ -210,7 +210,9 @@ def flaky_summary_row(failed_row: dict[str, Any], result: BackgroundResult, now:
 def _already_recorded(context: FlowContext, result: BackgroundResult) -> bool:
     rate = result.measurement.rate
     recorded = recorded_background_rows(context, result.commit)
-    return any(recorded_test_pass_rate(row.get("test_pass_rate")) == rate for row in recorded)
+    # why: a row whose fields disagree is no measurement, so a coherent re-measurement must still be written.
+    coherent = [row for row in recorded if is_passing_row(row) or is_complete_failed_row(row)]
+    return any(recorded_test_pass_rate(row.get("test_pass_rate")) == rate for row in coherent)
 
 
 def _report_timings(context: FlowContext, result: BackgroundResult) -> None:

@@ -316,6 +316,8 @@ def test_a_recorded_row_whose_fields_disagree_is_measured_again(
     _run_stage(context, [_real_pass])
 
     assert len(background_suite_spawns.spawned()) == spawns
+    assert sum(map(is_passing_row, _background_rows(context))) == 1
+    assert is_passing_row(latest_summary_row(worktree_execution_rows(context)))
     _assert_nothing_left(repo, context, background_suite_spawns)
 
 

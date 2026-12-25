@@ -296,11 +296,15 @@ code state is appended as a later execution summary row of the measured commit (
 and the `background_test_measurement` step timing record the suite, waited and saved seconds. The run writes a record
 with its process id and process start time to the worktree's git directory; the next start stops a suite left behind by
 a killed flow only when both match exactly. When Stage 4 returns, on any path, no suite process and no temporary
-checkout remain, and a waiting full-suite slot request is cancelled. A resume keeps the switch, reuses a recorded row
-only when it shows exit code 0, pass rate 1.0 and no failed or errored test, and otherwise measures again. The switch is
-ignored with a targeted test switch, in a dry run and in a decomposed child flow, except that a targeted review of a
-flow whose Stage 3 deferred its suite still runs the full suite once; with the switch off, dispatched arguments and
-ledger rows are unchanged.
+checkout remain, and a waiting full-suite slot request is cancelled. A failed run's failing test ids are re-run by id
+before the result blocks; when every re-run passes, the result is recorded as `test_outcome: "passed_with_flaky"` with
+`flaky_test_ids`, in a later row linked to the failed row by `flaky_of`, and the review approves with those tests named
+as flaky. A resume keeps the switch and reuses a recorded row when it shows exit code 0, pass rate 1.0 and no failed or
+errored test, when it is a flaky-pass row linked to its failed row, or when it is a complete failed row with a
+measurement id and failing test ids, whose ids are then re-run instead of the suite; otherwise it measures again. The
+switch is ignored with a targeted test switch, in a dry run and in a decomposed child flow, except that a targeted
+review of a flow whose Stage 3 deferred its suite still runs the full suite once; with the switch off, dispatched
+arguments and ledger rows are unchanged.
 
 ```bash
 # Run complete lifecycle

@@ -46,26 +46,46 @@ def test_ours_is_kept_in_place_and_theirs_rows_are_inserted_on_created_at():
     assert _ids(merged) == ["b1", "b2", "o1", "t1", "o2", "t2"]
 
 
-def test_an_incoming_row_older_than_the_base_tail_is_inserted_not_appended():
+def test_an_incoming_row_older_than_the_base_tail_stays_behind_the_base_and_is_not_appended():
     ours = [*BASE, _row("o1", "2026-11-03T00:00:00Z")]
     theirs = [*BASE, _row("t-old", "2026-11-01T12:00:00Z")]
 
     merged = interleave_ledger_rows(BASE, ours, theirs)
 
-    assert _ids(merged) == ["b1", "t-old", "b2", "o1"]
+    assert _ids(merged) == ["b1", "b2", "t-old", "o1"]
+    assert _is_ordered_subsequence(theirs, merged)
     assert [line for line in merged if line in ours] == ours
     assert _only_additions(ours, merged)
 
 
+def test_incoming_rows_out_of_created_at_order_keep_the_order_of_their_side():
+    ours = [*BASE, _row("o1", "2026-11-04T00:00:00Z"), _row("o2", "2026-11-06T00:00:00Z")]
+    theirs = [*BASE, _row("t-late", "2026-11-05T00:00:00Z"), _row("t-early", "2026-11-03T00:00:00Z")]
+
+    merged = interleave_ledger_rows(BASE, ours, theirs)
+
+    assert _ids(merged) == ["b1", "b2", "o1", "t-late", "t-early", "o2"]
+    assert _is_ordered_subsequence(theirs, merged)
+    assert _is_ordered_subsequence(ours, merged)
+
+
+def test_rows_both_sides_added_in_a_different_order_are_refused():
+    first, second = _row("x1", "2026-11-03T00:00:00Z"), _row("x2", "2026-11-04T00:00:00Z")
+
+    with pytest.raises(ConflictResolutionError, match="not append-only: the rows of theirs cannot keep their order"):
+        interleave_ledger_rows(BASE, [*BASE, first, second], [*BASE, second, first])
+
+
 def test_sorted_sides_merge_sorted_and_as_additions_only():
     ours = [*BASE, _row("o1", "2026-11-03T00:00:00Z"), _row("o2", "2026-11-05T00:00:00.000000+00:00")]
-    theirs = [*BASE, _row("t0", "2026-11-01T06:00:00Z"), _row("t1", "2026-11-04T00:00:00Z"), _row("t3", "2026-11-07")]
+    t0, t1, t3 = _row("t0", "2026-11-01T06:00:00Z"), _row("t1", "2026-11-04T00:00:00Z"), _row("t3", "2026-11-07")
+    theirs = [BASE[0], t0, BASE[1], t1, t3]
 
     merged = interleave_ledger_rows(BASE, ours, theirs)
 
     assert _ids(merged) == ["b1", "t0", "b2", "o1", "t1", "o2", "t3"]
     assert _is_ordered_subsequence(ours, merged)
-    assert _is_ordered_subsequence(theirs[len(BASE) :], merged)
+    assert _is_ordered_subsequence(theirs, merged)
     assert _only_additions(ours, merged)
 
 
@@ -276,7 +296,7 @@ INSERTED_ROW_CASES = {
     "theirs-after": (
         ("b1", "b2", "b3", "b4", "o1"),
         ("b1", "b2", "b3", "b4", "mid", "t1"),
-        ["b1", "b2", "mid", "b3", "b4", "o1", "t1"],
+        ["b1", "b2", "b3", "b4", "mid", "o1", "t1"],
     ),
     "ours-above": (
         ("older", "b1", "b2", "b3", "b4", "o1"),
@@ -306,6 +326,7 @@ def test_rows_inserted_around_kept_base_rows_are_united(ours_names, theirs_names
 
     assert _ids(merged) == expected_ids
     assert _is_ordered_subsequence(ours, merged)
+    assert _is_ordered_subsequence(theirs, merged)
     assert _only_additions(ours, merged)
     assert [line for line in merged if line in FOUR_BASE] == FOUR_BASE
     assert set(merged) == set(ours) | set(theirs)
@@ -452,6 +473,13 @@ def test_an_added_row_ending_in_a_carriage_return_is_refused_and_left_unchanged(
         resolve_ledger_only_conflicts(str(repo))
 
     assert (repo / CANONICAL_EXECUTIONS).read_bytes() == before
+
+
+def test_a_merge_base_row_ending_in_a_carriage_return_is_kept_and_blames_no_side():
+    base = [BASE[0] + "\r", BASE[1]]
+    ours, theirs = [*base, _row("o1", "2026-11-03T00:00:00Z")], [*base, _row("t1", "2026-11-04T00:00:00Z")]
+
+    assert interleave_ledger_rows(base, ours, theirs) == [*ours, theirs[-1]]
 
 
 def test_a_raw_u2028_keeps_its_bytes_and_the_row_count(tmp_path):

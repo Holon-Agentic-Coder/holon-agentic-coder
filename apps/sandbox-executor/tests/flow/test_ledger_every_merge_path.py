@@ -52,6 +52,7 @@ from tests.ledger_conflict_repos import (
     build_flow_repos,
     build_ledger_stage_repos,
     build_promoted_fragment_repos,
+    commit_on,
     ledger_tip_state,
 )
 from tests.test_conflict_resolver_entrypoint import Harness
@@ -181,11 +182,17 @@ def assert_refused_and_nothing_changed(run: RouteRun, route_name: str, case: Cas
     assert ledger_tip_state(run.work, case.path) == run.tips_before
 
 
+T_LATE, T_EARLY, T_OLD = _row("t-late", "08"), _row("t-early", "04"), _row("t-old", "01")
 KEPT: dict[str, tuple[Case, bytes]] = {
     "rows-added-on-both-sides": (Case(BASE, BASE + A1 + A3, BASE + A2), BASE + A1 + A2 + A3),
     "line-separator-inside-a-row": (Case(BASE, BASE + SEPARATED, BASE + A2), BASE + SEPARATED + A2),
     "complete-last-row-without-final-newline": (Case(BASE, BASE + A1, BASE + A2[:-1]), BASE + A1 + A2),
     "same-row-added-by-both-sides": (Case(BASE, BASE + A1 + A2, BASE + A1 + A3), BASE + A1 + A2 + A3),
+    "theirs-rows-out-of-created-at-order": (
+        Case(BASE, BASE + A2, BASE + T_LATE + T_EARLY),
+        BASE + A2 + T_LATE + T_EARLY,
+    ),
+    "theirs-row-older-than-the-base-tail": (Case(BASE, BASE + A2, BASE + T_OLD), BASE + T_OLD + A2),
 }
 
 
@@ -224,6 +231,7 @@ REFUSED: dict[str, Case] = {
     "base-rows-moved": Case(BASE, B2 + B1 + A1, BASE + A2),
     "base-rows-sorted-ours": Case(UNSORTED_BASE, BASE + A1, UNSORTED_BASE + A2),
     "base-rows-sorted-theirs": Case(UNSORTED_BASE, UNSORTED_BASE + A1, BASE + A2),
+    "shared-rows-added-in-a-different-order": Case(BASE, BASE + A1 + A2, BASE + A2 + A1),
 }
 
 
@@ -321,16 +329,23 @@ def test_an_undecodable_source_file_is_still_a_code_conflict(tmp_path):
     assert classify_merge_conflicts(str(work), [source]) == [(source, ConflictClass.CODE)]
 
 
-def test_a_ledger_with_conflict_markers_and_no_index_stages_stops_the_stage_check(tmp_path):
-    work = build_flow_repos(tmp_path, {LEDGER: BASE})[1]
-    marked = BASE + b"<<<<<<< HEAD\n" + A1 + b"=======\n" + A2 + b">>>>>>> origin/main\n"
-    (work / LEDGER).write_bytes(marked)
+MARKED_TAILS = {"utf-8": A2, "not-utf-8": UNDECODABLE}
+
+
+@pytest.mark.parametrize("path", PATHS.values(), ids=PATHS)
+@pytest.mark.parametrize("theirs_tail", MARKED_TAILS.values(), ids=MARKED_TAILS)
+def test_a_ledger_with_conflict_markers_and_no_index_stages_stops_the_stage_check(tmp_path, theirs_tail, path):
+    work = build_flow_repos(tmp_path, {path: BASE})[1]
+    marked = BASE + b"<<<<<<< HEAD\n" + A1 + b"=======\n" + theirs_tail + b">>>>>>> origin/main\n"
+    (work / path).write_bytes(marked)
+    index_before = _git(work, "ls-files", "-s")
     probe_log: list[str] = []
 
-    with pytest.raises(ConflictResolutionError, match=re.escape(LEDGER)):
+    with pytest.raises(ConflictResolutionError, match=re.escape(f"{path} refused")):
         check_and_resolve_stage_conflicts(str(work), "main", "execute", None, log=probe_log.append)
 
-    assert (work / LEDGER).read_bytes() == marked
+    assert (work / path).read_bytes() == marked
+    assert _git(work, "ls-files", "-s") == index_before
     assert "status=unresolved" in probe_log[-1]
 
 
@@ -370,6 +385,41 @@ def test_a_pre_push_sync_keeps_both_sides_in_order_and_passes_the_append_only_ch
     assert _is_ordered_subsequence(case.ours.splitlines(), merged_rows)
     assert check_append_only(run.work, "origin/main", "HEAD")[0] == []
     assert check_append_only(run.work, f"origin/{FLOW_BRANCH}", "HEAD")[0] == []
+
+
+def _rows_moved_or_changed_since(work: Path, base: str) -> list[str]:
+    # why: a canonical ledger whose target rows are out of created_at order stays so, since no merge may move them
+    return [problem for problem in check_append_only(work, base, "HEAD")[0] if "created_at order" not in problem]
+
+
+UNSORTED_TARGET_ROWS = {"out-of-created-at-order": T_LATE + T_EARLY, "older-than-the-base-tail": T_OLD}
+COMMITTING_ROUTES = ("pre-push", "plan-tip", "codemod")
+
+
+@pytest.mark.parametrize("path", PATHS.values(), ids=PATHS)
+@pytest.mark.parametrize("route_name", COMMITTING_ROUTES)
+@pytest.mark.parametrize("target_rows", UNSORTED_TARGET_ROWS.values(), ids=UNSORTED_TARGET_ROWS)
+def test_a_merge_never_moves_unsorted_target_rows_and_the_next_merge_is_not_refused(
+    tmp_path, target_rows, route_name, path
+):
+    case = Case(BASE, BASE + A1 + A3, BASE + target_rows, path)
+    run = run_route(tmp_path, route_name, case)
+    assert run.merged.data is not None, run.merged.refusal
+    target_then = case.theirs + A2
+    commit_on(run.work, "main", {path: target_then}, "target appends a row")
+    _git(run.work, "fetch", "-q", "origin")
+    route = ROUTES[route_name]
+    if route.prepare is not None:
+        route.prepare(run.work)
+
+    merged_again = route.enter(run.work, path)
+
+    assert merged_again.data is not None, merged_again.refusal
+    for merged, target in ((run.merged.data, case.theirs), (merged_again.data, target_then)):
+        assert _is_ordered_subsequence(target.splitlines(), merged.splitlines())
+        assert _is_ordered_subsequence(case.ours.splitlines(), merged.splitlines())
+    assert _rows_moved_or_changed_since(run.work, "origin/main") == []
+    assert _rows_moved_or_changed_since(run.work, f"origin/{FLOW_BRANCH}") == []
 
 
 def test_a_pre_push_sync_merges_in_its_own_repository_when_git_dir_names_another(tmp_path, monkeypatch):

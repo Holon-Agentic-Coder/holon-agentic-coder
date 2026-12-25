@@ -7,7 +7,7 @@ from typing import Any
 
 from sandbox_executor.flow.git_refs import _resolve_branch_ref
 from sandbox_executor.flow.github.pr import check_pr_mergeability
-from sandbox_executor.flow.ledger_reconcile import ConflictResolutionError, _ledgers_with_conflict_markers
+from sandbox_executor.flow.ledger_reconcile import LEDGER_REL_PATHS, ConflictResolutionError
 from sandbox_executor.flow.stage_conflict_resolution import (
     ConflictDetection,
     ConflictKind,
@@ -16,6 +16,7 @@ from sandbox_executor.flow.stage_conflict_resolution import (
 )
 from sandbox_executor.flow.target_probe import merge_tree_conflicts
 from sandbox_executor.git import run_git
+from sandbox_executor.ledger.index_merge import LEDGER_DIR_PREFIX, holds_conflict_markers, is_ledger_path
 
 logger = logging.getLogger(__name__)
 
@@ -98,6 +99,13 @@ def _probe_upstream_conflicts(
         return []
 
 
+def _ledgers_holding_conflict_markers(repo_dir: str) -> list[str]:
+    tracked = _stdout_text(run_git(["ls-files", "-z", "--", LEDGER_DIR_PREFIX], cwd=repo_dir, check=False))
+    # why: a canonical ledger is read by its path even when git lists nothing, a pending fragment only when tracked
+    ledgers = dict.fromkeys([*LEDGER_REL_PATHS, *(path for path in tracked.split("\0") if is_ledger_path(path))])
+    return [path for path in ledgers if holds_conflict_markers(repo_dir, path)]
+
+
 def detect_stage_conflicts(
     repo_dir: str,
     target_branch: str,
@@ -114,7 +122,7 @@ def detect_stage_conflicts(
     if not conflicting_files and probe_branch:
         probed_files = _probe_upstream_conflicts(repo_dir, probe_branch, target_branch, log=log)
         _append_new(conflicting_files, probed_files)
-    _append_new(conflicting_files, _ledgers_with_conflict_markers(repo_dir))
+    _append_new(conflicting_files, _ledgers_holding_conflict_markers(repo_dir))
     return ConflictDetection(conflicting_files, frozenset(probed_files), probe_branch)
 
 

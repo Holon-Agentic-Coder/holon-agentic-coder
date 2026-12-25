@@ -123,7 +123,7 @@ class TestDetectStageConflicts:
         ledger.parent.mkdir(parents=True)
         ledger.write_text('<<<<<<< HEAD\n{"a": 1}\n=======\n{"b": 2}\n>>>>>>> main\n', encoding="utf-8")
         merge_tree = f"0123abcd\0src/a.py\0{LEDGER}\0\0" + "1\0src/a.py\0CONFLICT (content): Merge in keep.md\0"
-        git_results = iter([SimpleNamespace(stdout="", returncode=0), SimpleNamespace(stdout="", returncode=0)])
+        git_results = iter([SimpleNamespace(stdout="", returncode=0)] * 3)
         merge_tree_calls: list[list[str]] = []
 
         def fake_merge_tree_git(args, **_kwargs):
@@ -153,7 +153,7 @@ class TestDetectStageConflicts:
         assert detection.probed_files == frozenset({"src/a.py", LEDGER})
 
     def test_a_failed_merge_tree_probe_reports_no_paths(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-        git_results = iter([SimpleNamespace(stdout="", returncode=0), SimpleNamespace(stdout="", returncode=0)])
+        git_results = iter([SimpleNamespace(stdout="", returncode=0)] * 3)
         monkeypatch.setattr(conflicts_mod, "run_git", lambda *_args, **_kwargs: next(git_results))
         monkeypatch.setattr(probe_mod, "run_git", lambda *_args, **_kwargs: SimpleNamespace(stdout="", returncode=128))
         monkeypatch.setattr(

@@ -4,8 +4,10 @@ import os
 import subprocess
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 
 from sandbox_executor.ledger.fragments import FRAGMENT_SUFFIX, LEDGER_DIR_REL, PENDING_DIR_REL
+from sandbox_executor.ledger.order import interleave_by_instant
 from sandbox_executor.ledger.promoted_fragment import (
     PREVIEW_LIMIT,
     PromotedFragmentRefused,
@@ -18,13 +20,13 @@ from sandbox_executor.ledger.reconcile import (
     _CONFLICT_MARKERS,
     ConflictResolutionError,
     _line_instant,
-    insert_incoming_lines,
 )
 from sandbox_executor.ledger.row_clash import refuse_clashing_rows
 
 LEDGER_DIR_PREFIX = f"{LEDGER_DIR_REL}/"
 _PENDING_DIR_PREFIX = f"{PENDING_DIR_REL}/"
 _BASE_ROWS_CHANGED = "ledger conflict is not append-only: {side} removed, rewrote or reordered a row of the merge base"
+_ROW_ORDERS_DISAGREE = "ledger conflict is not append-only: the rows of theirs cannot keep their order next to ours"
 _STAGE_NAMES = {1: "the merge base", 2: "ours", 3: "theirs"}
 _GIT_TIMEOUT_SECONDS = 60
 _CONFLICT_MARKER_BYTES = tuple(marker.encode() for marker in _CONFLICT_MARKERS)
@@ -83,10 +85,10 @@ def _refuse_blank_added_rows(side_lines: list[str], added: list[int], side: str)
             raise ConflictResolutionError(f"line {position + 1} of {side} is blank and cannot be placed")
 
 
-def _refuse_rows_ending_in_carriage_return(side_lines: list[str], side: str) -> None:
-    for number, line in enumerate(side_lines, start=1):
-        if line.endswith("\r"):
-            raise ConflictResolutionError(f"line {number} of {side} ends in a carriage return")
+def _refuse_added_rows_ending_in_carriage_return(side_lines: list[str], added: list[int], side: str) -> None:
+    for position in added:
+        if side_lines[position].endswith("\r"):
+            raise ConflictResolutionError(f"line {position + 1} of {side} ends in a carriage return")
 
 
 def _refuse_leading_untimed_row(side_lines: list[str], added: list[int]) -> None:
@@ -113,8 +115,45 @@ def _rows_added_around_base(base_lines: list[str], side_lines: list[str], side: 
     if any(position < last_base_position and side_lines[position] in base_rows for position in added):
         raise ConflictResolutionError(_BASE_ROWS_CHANGED.format(side=side))
     _refuse_blank_added_rows(side_lines, added, side)
-    _refuse_rows_ending_in_carriage_return(side_lines, side)
+    _refuse_added_rows_ending_in_carriage_return(side_lines, added, side)
     return added
+
+
+def _placed_incoming_rows(
+    ours_lines: list[str], theirs_lines: list[str], incoming: list[int]
+) -> tuple[list[tuple[datetime, str]], list[str]]:
+    seen = set(ours_lines)
+    incoming_positions = set(incoming)
+    timed: list[tuple[datetime, str]] = []
+    untimed: list[str] = []
+    latest: datetime | None = None
+    follows_timed_incoming = False
+    for position, line in enumerate(theirs_lines):
+        instant = _line_instant(line)
+        if instant is not None:
+            # why: a row is placed at the latest instant theirs reached, so no row of theirs overtakes an earlier one
+            latest = instant if latest is None else max(latest, instant)
+        if position not in incoming_positions:
+            continue
+        follows_timed_incoming = follows_timed_incoming or instant is not None
+        if line in seen:
+            continue
+        seen.add(line)
+        if follows_timed_incoming and latest is not None:
+            timed.append((latest, line))
+        else:
+            untimed.append(line)
+    return timed, untimed
+
+
+def _insert_in_their_order(ours_lines: list[str], theirs_lines: list[str], incoming: list[int]) -> list[str]:
+    timed, untimed = _placed_incoming_rows(ours_lines, theirs_lines, incoming)
+    merged = interleave_by_instant(ours_lines, [_line_instant(line) for line in ours_lines], timed) + untimed
+    remaining = iter(merged)
+    # why: a merge that moved a row of theirs fails the append-only check against theirs and the next merge with it
+    if not all(line in remaining for line in dict.fromkeys(theirs_lines)):
+        raise ConflictResolutionError(_ROW_ORDERS_DISAGREE)
+    return merged
 
 
 def interleave_ledger_rows(
@@ -128,7 +167,7 @@ def interleave_ledger_rows(
     incoming_rows = [theirs_lines[position] for position in incoming]
     if ledger_name is not None:
         refuse_clashing_rows(ledger_name, [ours_lines[position] for position in kept], incoming_rows)
-    return insert_incoming_lines(ours_lines, incoming_rows)
+    return _insert_in_their_order(ours_lines, theirs_lines, incoming)
 
 
 def _staged_rows(git: LedgerGit, repo_dir: str, stage: int, path: str) -> list[str] | None:

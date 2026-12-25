@@ -171,7 +171,9 @@ class SlotOrchestrator:
         free_rows = tuple(row for row in open_rows(rows, self._state_dir) if row.slot_id not in self._running)
         self._seams.slot_free(bool(free_rows))
         raw_cards = tuple(self._seams.read_intent_cards())
-        queue, budget_parked = self._queued_entries(raw_cards)
+        queue, budget_parked = self._stage_budgets.split_parked(
+            [*build_work_entries(raw_cards, self._seams.read_finished_flows()), *self._pending]
+        )
         unparked, cards_by_id, parked_any = self._card_parking.prepare_pass(
             queue, raw_cards, self._seams.readiness, now
         )
@@ -190,9 +192,9 @@ class SlotOrchestrator:
             launch_refusals=self._launch_refusals.split_held(unparked, cards_by_id, now)[1],
         )
 
-    def _queued_entries(self, raw_cards: Iterable[dict[str, object]]) -> tuple[list[WorkEntry], list[WorkEntry]]:
+    def _queued_entries(self, raw_cards: Iterable[dict[str, object]]) -> list[WorkEntry]:
         entries = build_work_entries(raw_cards, self._seams.read_finished_flows())
-        return self._stage_budgets.split_parked([*entries, *self._pending])
+        return self._stage_budgets.unparked([*entries, *self._pending])
 
     def _running_slots(self) -> dict[str, WorkEntry]:
         running = dict(self._running)

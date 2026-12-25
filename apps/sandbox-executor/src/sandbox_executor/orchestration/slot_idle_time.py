@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 import json
+import logging
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -13,13 +14,10 @@ from sandbox_executor.orchestration.slot_card_parking import (
     SlotCardParking,
 )
 from sandbox_executor.orchestration.slot_exit_settlement import record_busy_slots
-from sandbox_executor.orchestration.slot_gate import replace_state_file
 from sandbox_executor.orchestration.slot_idle_causes import (
     ALL_CARDS_PARKED,
-    AWAITING_NEXT_PASS,
     READINESS_REFUSED,
     FreeSlotEvidence,
-    documented_cause,
     free_slot_cause,
 )
 from sandbox_executor.orchestration.slot_launch_refusal import LAUNCH_REFUSALS_DIR
@@ -30,14 +28,22 @@ from sandbox_executor.orchestration.slot_resume_records import (
     ResumeRecordsUnreadable,
     read_resume_records,
 )
+from sandbox_executor.orchestration.slot_running_time import (
+    ClockSource,
+    SlotObservation,
+    align_observation,
+    closed_slot_intervals,
+    parsed_observation,
+    record_intervals_safely,
+    replace_observation_safely,
+)
 from sandbox_executor.orchestration.slot_stage_budgets import METRICS_FILE
 from sandbox_executor.orchestration.slot_stage_runner import STAGE_LOG_FILE, StageLog
 from sandbox_executor.orchestration.slot_status_view import closed_slot_ids
 from sandbox_executor.orchestration.slot_table import SlotRow
 from sandbox_executor.orchestration.stage_metrics import (
     STAGE_ATTEMPT_ROW,
-    OrchestratorGap,
-    SlotIdleInterval,
+    SlotMissingInterval,
     StageMetricsLog,
 )
 from sandbox_executor.orchestration.work_queue import WorkEntry
@@ -45,6 +51,7 @@ from sandbox_executor.orchestration.work_queue import WorkEntry
 OBSERVATION_FILE = "slot-idle-observations.json"
 # why: the wake listener can wait two poll intervals when its hub reader ends, and the work of a pass comes on top
 ALLOWED_GAP_POLL_INTERVALS = 3.0
+_LOGGER = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -56,33 +63,6 @@ class SlotPass:
     launched: Mapping[str, str]
     readiness_refused_cards: Mapping[str, str] = field(default_factory=dict)
     held_cards: Sequence[str] = ()
-
-
-@dataclass(frozen=True)
-class SlotObservation:
-    pass_time: float
-    pass_ended_at: float
-    idle: dict[str, str]
-    running: dict[str, str]
-
-
-def _text_map(raw: object) -> dict[str, str] | None:
-    if not isinstance(raw, dict):
-        return None
-    return {str(key): str(value) for key, value in raw.items()}
-
-
-def _parsed_observation(raw: object) -> SlotObservation | None:
-    if not isinstance(raw, dict):
-        return None
-    pass_time, pass_ended_at = raw.get("pass_time"), raw.get("pass_ended_at")
-    idle, running = _text_map(raw.get("idle")), _text_map(raw.get("running"))
-    if not isinstance(pass_time, int | float) or not isinstance(pass_ended_at, int | float):
-        return None
-    if idle is None or running is None:
-        return None
-    documented = {slot_id: documented_cause(cause) for slot_id, cause in idle.items()}
-    return SlotObservation(float(pass_time), float(pass_ended_at), documented, running)
 
 
 def _stopped_details(stage_rows: Iterable[Mapping[str, Any]], stage: str, key: str) -> dict[str, str]:
@@ -120,7 +100,13 @@ def _exited_slots(previous: SlotObservation, current: SlotObservation, launched:
     return [slot_id for slot_id in previous.running if slot_id in current.idle or slot_id in launched]
 
 
-def _waiting_starts(metric_rows: Iterable[Mapping[str, Any]], exited: Iterable[str], since: float) -> dict[str, float]:
+def _waiting_starts(
+    metric_rows: Iterable[Mapping[str, Any]],
+    exited: Iterable[str],
+    since: float,
+    pass_wall: float,
+    pass_effective: float,
+) -> dict[str, float]:
     starts = dict.fromkeys(exited, since)
     for row in metric_rows:
         slot_id, started_at, ended_at = str(row.get("slot_id")), row.get("started_at"), row.get("ended_at")
@@ -131,35 +117,24 @@ def _waiting_starts(metric_rows: Iterable[Mapping[str, Any]], exited: Iterable[s
         # why: the attempt row of an exited flow counts the time up to the pass that settled it, so the slot waits
         # why: only after that; a row with no length counts nothing, as when a restart lost the launch time
         if ended_at > started_at:
-            starts[slot_id] = max(starts[slot_id], float(ended_at))
+            settled_at = pass_effective if float(ended_at) == pass_wall else float(ended_at)
+            starts[slot_id] = max(starts[slot_id], settled_at)
     return starts
 
 
-def closed_intervals(
-    previous: SlotObservation, current: SlotObservation, waiting_starts: Mapping[str, float], allowed_gap_seconds: float
-) -> list[SlotIdleInterval | OrchestratorGap]:
-    after_gap = current.pass_time - previous.pass_ended_at > allowed_gap_seconds
-    idle_end = previous.pass_ended_at if after_gap else current.pass_time
-    intervals: list[SlotIdleInterval | OrchestratorGap] = []
-    for slot_id in sorted({*current.idle, *current.running}):
-        if slot_id in previous.idle:
-            idle_start, cause = previous.pass_time, previous.idle[slot_id]
-        elif slot_id in waiting_starts and not after_gap:
-            idle_start, cause = waiting_starts[slot_id], AWAITING_NEXT_PASS
-        else:
-            continue
-        if idle_end > idle_start:
-            intervals.append(SlotIdleInterval(slot_id, idle_start, idle_end, cause))
-    if after_gap:
-        intervals.append(OrchestratorGap(previous.pass_ended_at, current.pass_time))
-    return intervals
-
-
 class SlotIdleTime:
-    def __init__(self, state_dir: str | Path, poll_seconds: float, clock: Callable[[], float]) -> None:
+    def __init__(
+        self,
+        state_dir: str | Path,
+        poll_seconds: float,
+        clock: Callable[[], float],
+        *,
+        clocks: ClockSource | None = None,
+    ) -> None:
         self._state_dir = Path(state_dir)
         self._allowed_gap_seconds = ALLOWED_GAP_POLL_INTERVALS * poll_seconds
         self._clock = clock
+        self._clocks = clocks
         self._metrics = StageMetricsLog(self._state_dir / METRICS_FILE)
         self._stage_log = StageLog(self._state_dir / STAGE_LOG_FILE)
         self._observation_path = self._state_dir / OBSERVATION_FILE
@@ -167,18 +142,48 @@ class SlotIdleTime:
             SlotCardParking(self._state_dir),
             SlotCardParking(self._state_dir / LAUNCH_REFUSALS_DIR),
         )
+        self._observation_failed_at: float | None = None
 
     def observe(self, slot_pass: SlotPass, ledger: LaunchLedger, now: float) -> None:
         current = self._observation(slot_pass, ledger, now)
         previous = self._previous_observation()
+        if self._observation_failed_at is not None:
+            aligned = align_observation(previous, current).observation if previous is not None else current
+            current_time = aligned.effective_time if aligned.effective_time is not None else aligned.pass_time
+            missing = [
+                SlotMissingInterval(slot_id, self._observation_failed_at, current_time, "observation_write_failed")
+                for slot_id in sorted({*aligned.idle, *aligned.running})
+                if current_time > self._observation_failed_at
+            ]
+            recorded = record_intervals_safely(self._metrics, missing)
+            if replace_observation_safely(self._observation_path, aligned):
+                self._observation_failed_at = None
+            elif recorded:
+                self._observation_failed_at = current_time
+            return
+        aligned_current = current
         if previous is not None:
+            aligned_pass = align_observation(previous, current)
             exited = _exited_slots(previous, current, slot_pass.launched)
             # why: an exit is rare, so the metrics log is read only in a pass that found one
-            waiting_starts = _waiting_starts(self._metrics.rows() if exited else (), exited, previous.pass_time)
-            for interval in closed_intervals(previous, current, waiting_starts, self._allowed_gap_seconds):
-                self._metrics.record(interval)
+            waiting_starts = _waiting_starts(
+                self._metrics.rows() if exited else (),
+                exited,
+                aligned_pass.previous_start,
+                current.pass_time,
+                aligned_pass.current_start,
+            )
+            aligned_current, intervals = closed_slot_intervals(
+                previous, current, waiting_starts, self._allowed_gap_seconds
+            )
+            record_intervals_safely(self._metrics, intervals)
         # why: the rows go first, so a crash before this write can only repeat rows, which the summary counts once
-        replace_state_file(self._observation_path, json.dumps(asdict(current), sort_keys=True))
+        if not replace_observation_safely(self._observation_path, aligned_current):
+            self._observation_failed_at = (
+                aligned_current.effective_time
+                if aligned_current.effective_time is not None
+                else aligned_current.pass_time
+            )
 
     def _observation(self, slot_pass: SlotPass, ledger: LaunchLedger, now: float) -> SlotObservation:
         enabled_rows = tuple(row for row in slot_pass.rows if row.enabled)
@@ -201,7 +206,19 @@ class SlotIdleTime:
             for row in enabled_rows
             if row.slot_id in slot_pass.running
         }
-        return SlotObservation(now, self._clock(), idle, running)
+        ended_at = self._clock()
+        mono_ended = self._clocks.monotonic() if self._clocks is not None and self._clocks.monotonic is not None else None
+        pass_work = max(0.0, ended_at - now)
+        mono_start = None if mono_ended is None else mono_ended - pass_work
+        boot = self._clocks.boot_id() if self._clocks is not None else None
+        return replace(
+            SlotObservation(now, ended_at, idle, running),
+            monotonic_time=mono_start,
+            monotonic_ended_at=mono_ended,
+            effective_time=now,
+            effective_ended_at=max(now, ended_at),
+            boot_id=boot,
+        )
 
     def _refusal_texts(
         self, open_free: Sequence[str], slot_pass: SlotPass, ledger: LaunchLedger, now: float
@@ -241,12 +258,15 @@ class SlotIdleTime:
             raw = json.loads(self._observation_path.read_text(encoding="utf-8"))
         except (OSError, UnicodeDecodeError, json.JSONDecodeError):
             return None
-        return _parsed_observation(raw)
+        return parsed_observation(raw)
 
 
 def record_slot_pass(ledger: LaunchLedger, idle_time: SlotIdleTime | None, slot_pass: SlotPass, now: float) -> None:
-    for slot_id, cause in slot_pass.idle.items():
-        ledger.append_row(IdleRecord(slot_id, cause, now).to_row())
-    record_busy_slots(ledger, slot_pass.running, now)
+    try:
+        for slot_id, cause in slot_pass.idle.items():
+            ledger.append_row(IdleRecord(slot_id, cause, now).to_row())
+        record_busy_slots(ledger, slot_pass.running, now)
+    except OSError as exc:
+        _LOGGER.warning("failed to record slot pass ledger rows: %s", exc)
     if idle_time is not None:
         idle_time.observe(slot_pass, ledger, now)

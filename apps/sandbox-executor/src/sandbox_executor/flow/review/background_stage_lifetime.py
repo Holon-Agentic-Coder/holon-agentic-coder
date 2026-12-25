@@ -20,6 +20,7 @@ from sandbox_executor.flow.review.background_test_measurement import BackgroundS
 from sandbox_executor.flow.test_evidence import recorded_test_pass_rate
 
 STAGE_MEASUREMENT_ATTR = "_background_test_measurement"
+FLAKY_TEST_IDS = "flaky_test_ids"
 
 
 def stage_measurement(context: object) -> BackgroundTestMeasurement | None:
@@ -93,6 +94,10 @@ def ensure_stage_measurement(
 def flaky_test_ids(context: object, head: str) -> tuple[str, ...]:
     measurement = stage_measurement(context)
     return measurement.flaky_ids_for(head) if measurement is not None and head else ()
+
+
+def flaky_record(consensus_data: dict[str, Any]) -> dict[str, Any]:
+    return {FLAKY_TEST_IDS: consensus_data[FLAKY_TEST_IDS]} if consensus_data.get(FLAKY_TEST_IDS) else {}
 
 
 def close_stage_measurement(context: object) -> None:

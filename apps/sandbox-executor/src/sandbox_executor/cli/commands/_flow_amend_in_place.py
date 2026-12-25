@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import os
 from collections.abc import Mapping, Sequence
 from typing import Any
 
@@ -12,8 +13,10 @@ from sandbox_executor.cli.commands._flow_amend_record import (
 )
 from sandbox_executor.exit_errors import CliRefusal
 from sandbox_executor.flow.checkpoint import load_checkpoint
-from sandbox_executor.flow.child_progress import PROGRESS_KEY
+from sandbox_executor.flow.checkpoint_discovery import get_default_checkpoint_path
+from sandbox_executor.flow.child_progress import MERGED, PROGRESS_KEY
 from sandbox_executor.flow.context import FlowContext
+from sandbox_executor.flow.review.resolver_partial_edits import _PartialEditsError, _uncommitted_resolver_paths
 from sandbox_executor.flow.stages.plan_amend import (
     _PROBE_FAILURES,
     AMENDMENT_IN_PLACE_KEY,
@@ -26,11 +29,13 @@ from sandbox_executor.flow.stages.plan_amend import (
 )
 from sandbox_executor.flow.stages.plan_amend_refusal import (
     _NOTHING_WRITTEN,
+    _is_sub_intent_flow,
     _probe_failure_refusal,
     _refuse_child_intent_amendment,
     _refuse_unusable_plan_branch,
 )
 from sandbox_executor.flow.stages.split_amendment import (
+    _AMENDED_PARENT_FIELDS,
     _SPLIT_AMENDMENT_KEY,
     _checkpointed_child_entries,
     _decomposition_payload,
@@ -56,6 +61,18 @@ def _narrowed_scope(checkpoint_intent: Mapping[str, Any], amended_intent: Mappin
         if added := [path for path in _listed_paths(amended_intent, field) if path not in before]:
             narrowed.append(f"{field} adds {', '.join(added)}")
     return narrowed
+
+
+def _refuse_sub_intent_flow_amendment(context: Any, replanning: Sequence[str]) -> None:
+    changed = [name for name in _AMENDED_PARENT_FIELDS if name in replanning]
+    if not changed or not _is_sub_intent_flow(context):
+        return
+    raise CliRefusal(
+        f"Error: the amendment changes the field(s) {', '.join(changed)} of the sub-intent flow on "
+        f"'{context.intent_branch}'. A sub-intent takes its goal, constraints and acceptance criteria from its "
+        f"parent, so they are amended on the parent intent only. {_NOTHING_WRITTEN} Amend the parent intent, or "
+        "start a fresh flow for the amended sub-intent."
+    )
 
 
 def _refuse_unappliable_amendment(context: Any, amended_intent: Mapping[str, Any], replanning: Sequence[str]) -> None:
@@ -136,11 +153,52 @@ def checkpointed_child_contexts(context: Any) -> list[tuple[Mapping[str, Any], F
     return children
 
 
+def _child_branches(entry: Mapping[str, Any], child: FlowContext | None) -> list[str]:
+    recorded = [entry.get("intent_branch"), entry.get("execution_branch")]
+    if child is not None:
+        recorded += [child.intent_branch, child.plan_branch, child.execution_branch]
+    return list(dict.fromkeys(str(branch) for branch in recorded if branch))
+
+
+def _uncommitted_source_paths(repo_dir: str) -> list[str]:
+    checkpoint_dir = os.path.dirname(get_default_checkpoint_path("", "flow"))
+    try:
+        paths = _uncommitted_resolver_paths(repo_dir)
+    except (_PartialEditsError, OSError) as exc:
+        raise CliRefusal(
+            f"Error: could not read the uncommitted changes in the flow worktree '{repo_dir}' before amending the "
+            f"flow split into sub-intents: {exc}. {_NOTHING_WRITTEN}"
+        ) from exc
+    return [path for path in paths if not path.startswith(f"{checkpoint_dir}/")]
+
+
+# why: a sub-intent continues from its branches and the shared worktree, so work they hold must never be lost
+def _refuse_unsafe_child_work(context: Any) -> None:
+    payload = _decomposition_payload(context) or {}
+    unmerged = [entry for entry in payload[PROGRESS_KEY] if isinstance(entry, dict) and entry.get("status") != MERGED]
+    checkpointed = {id(entry): child for entry, child in checkpointed_child_contexts(context)}
+    for entry in unmerged:
+        for branch in _child_branches(entry, checkpointed.get(id(entry))):
+            if (unpushable := _unpushable_tip_failure(context, branch)) is not None:
+                raise CliRefusal(
+                    f"Error: branch '{branch}' of sub-intent '{entry.get('slug')}' holds work origin does not have "
+                    f"({unpushable}). {_NOTHING_WRITTEN} Push or discard that work, then run the same command again."
+                )
+    if unmerged and (uncommitted := _uncommitted_source_paths(context.target_worktree or ".")):
+        raise CliRefusal(
+            f"Error: the flow worktree holds uncommitted work ({', '.join(uncommitted)}) that a sub-intent may own. "
+            f"{_NOTHING_WRITTEN} Commit or discard that work, then run the same command again."
+        )
+
+
 def decide_split_amendment(
     context: Any, amended_intent: dict[str, Any], changed_fields: Sequence[str]
 ) -> _SplitAmendment | None:
     replanning = [name for name in changed_fields if name not in SCOPE_ONLY_FIELDS]
-    if not replanning or _decomposition_payload(context) is None:
+    if not replanning:
+        return None
+    _refuse_sub_intent_flow_amendment(context, replanning)
+    if _decomposition_payload(context) is None:
         return None
     # why: metadata of an earlier amendment no longer describes the pending one
     amended_intent.pop(AMENDMENT_IN_PLACE_KEY, None)
@@ -152,7 +210,7 @@ def decide_split_amendment(
     _fetch_flow_branches(context)
     _refuse_unusable_plan_branch(context)
     # why: the real run records a row on each checkpointed child, so an unreadable one refuses before any write
-    checkpointed_child_contexts(context)
+    _refuse_unsafe_child_work(context)
     snapshot = _snapshot_split_amendment(context, replanning)
     if snapshot is not None:
         amended_intent[_SPLIT_AMENDMENT_KEY] = snapshot.as_metadata()
@@ -169,6 +227,7 @@ def decide_in_place_amendment(
     # why: metadata of an earlier amendment no longer describes the pending one
     amended_intent.pop(AMENDMENT_IN_PLACE_KEY, None)
     amended_intent.pop(_SPLIT_AMENDMENT_KEY, None)
+    _refuse_sub_intent_flow_amendment(context, replanning)
     _refuse_child_intent_amendment(context, replanning)
     if not is_amendable_in_place(context) or _decomposition_payload(context) is not None:
         return None

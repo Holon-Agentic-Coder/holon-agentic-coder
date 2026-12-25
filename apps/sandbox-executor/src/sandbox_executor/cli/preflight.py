@@ -1,7 +1,7 @@
 import logging
 import sys
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -35,7 +35,7 @@ _quota_replacement_chooser: ContextVar[QuotaReplacementChooser | None] = Context
 
 
 @contextmanager
-def quota_replacement_scope(chooser: QuotaReplacementChooser) -> Iterator[None]:
+def quota_replacement_scope(chooser: QuotaReplacementChooser) -> Generator[None]:
     installed = _quota_replacement_chooser.set(chooser)
     try:
         yield

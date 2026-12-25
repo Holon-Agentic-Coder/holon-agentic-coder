@@ -22,6 +22,7 @@ from sandbox_executor.runners.spec import build_declarative_session_mounts
 
 APP_ROOT = Path(__file__).resolve().parent.parent
 DOCS = APP_ROOT.parents[1] / "docs"
+BACKTICKED = re.compile(r"`([^`]+)`")
 
 GENERIC_TAIL = (
     "Please set 'HOLON_AGENT_KEY', mount session credentials, or select a host-local model with "
@@ -578,10 +579,6 @@ def test_claude_declares_opus_5_6_before_opus_5_5_and_only_the_newer_holds_the_a
     assert RUNNER_SPECS["claude"].default_model == "claude-opus-5-5"
 
 
-def _backticked(text: str) -> list[str]:
-    return re.findall(r"`([^`]+)`", text)
-
-
 def _documented_quota_ladders() -> dict[str, tuple[str, ...]]:
     lines = (DOCS / "budgets.md").read_text(encoding="utf-8").splitlines()
     header = next(index for index, line in enumerate(lines) if "ladder, highest first" in line)
@@ -590,8 +587,8 @@ def _documented_quota_ladders() -> dict[str, tuple[str, ...]]:
         if not line.startswith("|"):
             break
         runner_cell, ladder_cell = line.strip("|").split("|")
-        [runner] = _backticked(runner_cell)
-        ladders[runner] = tuple(_backticked(ladder_cell))
+        [runner] = BACKTICKED.findall(runner_cell)
+        ladders[runner] = tuple(BACKTICKED.findall(ladder_cell))
     return ladders
 
 
@@ -607,7 +604,7 @@ def test_the_agents_doc_names_every_declared_claude_model_and_the_opus_alias_tar
     text = " ".join((DOCS / "agents.md").read_text(encoding="utf-8").split())
     capabilities = RUNNER_SPECS["claude"].model_capabilities
     declared_table_sentence = text.split("it falls back to its declared table:")[1].split(". ")[0]
-    assert _backticked(declared_table_sentence) == [cap.canonical_model for cap in capabilities]
+    assert BACKTICKED.findall(declared_table_sentence) == [cap.canonical_model for cap in capabilities]
     [opus_target] = [cap.canonical_model for cap in capabilities if "opus" in cap.aliases]
     assert opus_target == "claude-opus-5-6"
     assert f"`opus` or `claude-opus` -> `{opus_target}`" in text

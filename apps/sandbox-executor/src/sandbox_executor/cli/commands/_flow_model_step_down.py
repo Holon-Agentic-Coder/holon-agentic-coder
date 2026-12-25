@@ -4,7 +4,7 @@ import argparse
 import contextlib
 import os
 import sys
-from collections.abc import Iterator
+from collections.abc import Generator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, Protocol
@@ -78,7 +78,7 @@ def _forget_provider_cooldown_the_probe_recorded(exhausted: ExhaustedRunner) -> 
 
 
 @contextlib.contextmanager
-def launch_model_step_down(args: argparse.Namespace, agent: str, model: str) -> Iterator[LaunchModelStepDown]:
+def launch_model_step_down(args: argparse.Namespace, agent: str, model: str) -> Generator[LaunchModelStepDown]:
     step_down = LaunchModelStepDown(agent, model)
     # why: the flow limits scope is entered only around the pipeline, so --no-fallback is read from the arguments here.
     if getattr(args, "no_fallback", False):

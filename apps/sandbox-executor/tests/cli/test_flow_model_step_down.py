@@ -17,6 +17,13 @@ from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.intent_refresh import SELF_EXPLAINING_SENTENCE
 from sandbox_executor.model_tiers import fallback_ladder, next_fallback_model
 from sandbox_executor.preflight import PreflightResult, PreflightStatus
+from sandbox_executor.preflight_cooldown import (
+    marker_path,
+    model_marker_path,
+    read_active_marker,
+    record_cooldown,
+    record_model_cooldown,
+)
 
 FABLE = "claude-fable-5-2"
 OPUS_5_6 = "claude-opus-5-6"
@@ -27,6 +34,7 @@ PER_MODEL_QUOTA = "You have reached the usage limit for this model. Switch to an
 UNSCOPED_QUOTA = "You've hit your usage limit."
 ACCOUNT_WIDE_QUOTA = "Your credit balance is too low to access the API."
 STEP_DOWN_PREFIX = "Quota step-down:"
+COOLDOWN_SECONDS = 1800
 REFUSAL_LINE = "Aborting before any branch, checkpoint or ledger write."
 
 
@@ -95,18 +103,6 @@ def flow(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, isolated_cooldown_and_
     return _StubbedFlow(monkeypatch, tmp_path)
 
 
-def _cool_model(agent: str, model: str) -> None:
-    preflight_cooldown.record_model_cooldown(agent, model, "quota", ttl_seconds=1800)
-
-
-def _model_marker(agent: str, model: str) -> preflight_cooldown.CooldownMarker | None:
-    return preflight_cooldown.read_active_marker(preflight_cooldown.model_marker_path(agent, model))
-
-
-def _provider_marker(agent: str) -> preflight_cooldown.CooldownMarker | None:
-    return preflight_cooldown.read_active_marker(preflight_cooldown.marker_path(agent))
-
-
 def _assert_refused_without_a_step_down(
     exited: SystemExit, flow: _StubbedFlow, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -122,8 +118,8 @@ def _assert_refused_without_a_step_down(
 def test_a_launch_on_fable_in_cooldown_runs_every_later_stage_on_opus_5_6(
     flow: _StubbedFlow, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    _cool_model("claude", FABLE)
-    fable_marker_file = Path(preflight_cooldown.model_marker_path("claude", FABLE))
+    record_model_cooldown("claude", FABLE, "quota", ttl_seconds=COOLDOWN_SECONDS)
+    fable_marker_file = Path(model_marker_path("claude", FABLE))
     recorded_cooldown = fable_marker_file.read_bytes()
     flow.run("claude", FABLE)
     [context] = flow.pipeline_contexts
@@ -148,10 +144,10 @@ def test_a_per_model_quota_answer_from_the_probe_steps_the_launch_down(flow: _St
     [line] = flow.step_down_lines()
     assert FABLE in line
     assert line.endswith(f"continuing on {OPUS_5_6}.")
-    fable_marker = _model_marker("claude", FABLE)
+    fable_marker = read_active_marker(model_marker_path("claude", FABLE))
     assert fable_marker is not None
     assert fable_marker.model == FABLE
-    assert _provider_marker("claude") is None
+    assert read_active_marker(marker_path("claude")) is None
 
 
 def test_a_quota_answer_without_per_model_wording_steps_down_and_leaves_no_provider_cooldown(
@@ -163,8 +159,8 @@ def test_a_quota_answer_without_per_model_wording_steps_down_and_leaves_no_provi
     assert context.model == OPUS_5_6
     assert flow.probe.probed_models == [FABLE, OPUS_5_6]
     assert len(flow.step_down_lines()) == 1
-    assert _model_marker("claude", FABLE) is not None
-    assert _provider_marker("claude") is None
+    assert read_active_marker(model_marker_path("claude", FABLE)) is not None
+    assert read_active_marker(marker_path("claude")) is None
 
 
 def test_a_quota_answer_without_per_model_wording_on_every_rung_refuses_with_a_provider_cooldown(
@@ -181,13 +177,13 @@ def test_a_quota_answer_without_per_model_wording_on_every_rung_refuses_with_a_p
     assert isinstance(exited, CliRefusal)
     assert flow.pipeline_contexts == []
     assert flow.probe.probed_models == [FABLE, OPUS_5_6, OPUS_5_5, SONNET, HAIKU]
-    provider_marker = _provider_marker("claude")
+    provider_marker = read_active_marker(marker_path("claude"))
     assert provider_marker is not None
     assert provider_marker.model == HAIKU
 
 
 def test_a_resume_on_fable_in_cooldown_continues_on_opus_5_6(flow: _StubbedFlow) -> None:
-    _cool_model("claude", FABLE)
+    record_model_cooldown("claude", FABLE, "quota", ttl_seconds=COOLDOWN_SECONDS)
     checkpointed = FlowContext(intent_data={"slug": "step-down-flow"}, agent="claude", model=FABLE)
     flow.run("claude", FABLE, resumed=checkpointed)
     [context] = flow.pipeline_contexts
@@ -211,7 +207,7 @@ def test_a_launch_on_opus_5_6_out_of_quota_continues_on_opus_5_5(flow: _StubbedF
 
 
 def test_two_exhausted_rungs_step_the_launch_down_twice_in_ladder_order(flow: _StubbedFlow) -> None:
-    _cool_model("claude", FABLE)
+    record_model_cooldown("claude", FABLE, "quota", ttl_seconds=COOLDOWN_SECONDS)
     flow.answer_quota(claude_opus_5_6=PER_MODEL_QUOTA)
     flow.run("claude", FABLE)
     [context] = flow.pipeline_contexts
@@ -225,8 +221,8 @@ def test_two_exhausted_rungs_step_the_launch_down_twice_in_ladder_order(flow: _S
 
 
 def test_a_rung_in_cooldown_is_skipped_without_a_probe(flow: _StubbedFlow) -> None:
-    _cool_model("claude", FABLE)
-    _cool_model("claude", OPUS_5_6)
+    record_model_cooldown("claude", FABLE, "quota", ttl_seconds=COOLDOWN_SECONDS)
+    record_model_cooldown("claude", OPUS_5_6, "quota", ttl_seconds=COOLDOWN_SECONDS)
     flow.run("claude", FABLE)
     [context] = flow.pipeline_contexts
     assert context.model == OPUS_5_5
@@ -236,11 +232,11 @@ def test_a_rung_in_cooldown_is_skipped_without_a_probe(flow: _StubbedFlow) -> No
 
 
 def test_an_active_provider_wide_cooldown_still_refuses(flow: _StubbedFlow, capsys: pytest.CaptureFixture[str]) -> None:
-    preflight_cooldown.record_cooldown("claude", FABLE, UNSCOPED_QUOTA, ttl_seconds=1800)
+    record_cooldown("claude", FABLE, UNSCOPED_QUOTA, ttl_seconds=COOLDOWN_SECONDS)
     exited = flow.run("claude", FABLE)
     _assert_refused_without_a_step_down(exited, flow, capsys)
     assert flow.probe.probed_models == []
-    assert _provider_marker("claude") is not None
+    assert read_active_marker(marker_path("claude")) is not None
 
 
 def test_an_account_wide_quota_answer_still_refuses(flow: _StubbedFlow, capsys: pytest.CaptureFixture[str]) -> None:
@@ -248,12 +244,12 @@ def test_an_account_wide_quota_answer_still_refuses(flow: _StubbedFlow, capsys: 
     exited = flow.run("claude", FABLE)
     _assert_refused_without_a_step_down(exited, flow, capsys)
     assert flow.probe.probed_models == [FABLE]
-    assert _provider_marker("claude") is not None
-    assert _model_marker("claude", FABLE) is None
+    assert read_active_marker(marker_path("claude")) is not None
+    assert read_active_marker(model_marker_path("claude", FABLE)) is None
 
 
 def test_no_fallback_still_refuses_a_model_in_cooldown(flow: _StubbedFlow, capsys: pytest.CaptureFixture[str]) -> None:
-    _cool_model("claude", FABLE)
+    record_model_cooldown("claude", FABLE, "quota", ttl_seconds=COOLDOWN_SECONDS)
     exited = flow.run("claude", FABLE, "--no-fallback")
     _assert_refused_without_a_step_down(exited, flow, capsys)
     assert flow.probe.probed_models == []
@@ -271,7 +267,7 @@ def test_no_fallback_still_refuses_a_quota_answer_from_the_probe(
 def test_a_runner_without_a_ladder_still_refuses(flow: _StubbedFlow, capsys: pytest.CaptureFixture[str]) -> None:
     codex_model = "gpt-5-codex"
     assert fallback_ladder("codex") == ()
-    _cool_model("codex", codex_model)
+    record_model_cooldown("codex", codex_model, "quota", ttl_seconds=COOLDOWN_SECONDS)
     exited = flow.run("codex", codex_model)
     _assert_refused_without_a_step_down(exited, flow, capsys)
     assert flow.probe.probed_models == []
@@ -281,7 +277,7 @@ def test_a_model_outside_the_ladder_still_refuses(flow: _StubbedFlow, capsys: py
     off_ladder_model = "gemini-3.8-flash-medium"
     assert fallback_ladder("antigravity") != ()
     assert next_fallback_model("antigravity", off_ladder_model) is None
-    _cool_model("antigravity", off_ladder_model)
+    record_model_cooldown("antigravity", off_ladder_model, "quota", ttl_seconds=COOLDOWN_SECONDS)
     exited = flow.run("antigravity", off_ladder_model)
     _assert_refused_without_a_step_down(exited, flow, capsys)
     assert flow.probe.probed_models == []
@@ -289,7 +285,7 @@ def test_a_model_outside_the_ladder_still_refuses(flow: _StubbedFlow, capsys: py
 
 def test_every_lower_rung_in_cooldown_still_refuses(flow: _StubbedFlow, capsys: pytest.CaptureFixture[str]) -> None:
     for rung in fallback_ladder("claude"):
-        _cool_model("claude", rung)
+        record_model_cooldown("claude", rung, "quota", ttl_seconds=COOLDOWN_SECONDS)
     exited = flow.run("claude", FABLE)
     _assert_refused_without_a_step_down(exited, flow, capsys)
     assert flow.probe.probed_models == []
@@ -317,7 +313,7 @@ def test_the_gate_without_a_launch_refuses_after_one_probe(
 
 
 def test_the_chooser_is_scoped_to_the_launch_that_installed_it(flow: _StubbedFlow) -> None:
-    _cool_model("claude", FABLE)
+    record_model_cooldown("claude", FABLE, "quota", ttl_seconds=COOLDOWN_SECONDS)
     flow.run("claude", FABLE)
     assert len(flow.pipeline_contexts) == 1
     assert cli_preflight._quota_replacement_chooser.get() is None
@@ -330,7 +326,7 @@ def test_a_launch_naming_fable_after_its_cooldown_expired_probes_and_runs_on_fab
     flow: _StubbedFlow, capsys: pytest.CaptureFixture[str]
 ) -> None:
     two_hours_ago = time.time() - 7200
-    preflight_cooldown.record_model_cooldown("claude", FABLE, "quota", now=two_hours_ago, ttl_seconds=60)
+    record_model_cooldown("claude", FABLE, "quota", now=two_hours_ago, ttl_seconds=60)
     flow.run("claude", FABLE)
     [context] = flow.pipeline_contexts
     assert context.model == FABLE

@@ -113,7 +113,9 @@ def align_observation(previous: SlotObservation, current: SlotObservation) -> Al
     prev_end = previous.effective_ended_at if previous.effective_ended_at is not None else previous.pass_ended_at
     if _monotonic_comparable(previous, current):
         assert previous.monotonic_time is not None and current.monotonic_time is not None
-        prev_mono_end = previous.monotonic_ended_at if previous.monotonic_ended_at is not None else previous.monotonic_time
+        prev_mono_end = (
+            previous.monotonic_ended_at if previous.monotonic_ended_at is not None else previous.monotonic_time
+        )
         cur_mono_end = current.monotonic_ended_at if current.monotonic_ended_at is not None else current.monotonic_time
         elapsed = current.monotonic_time - previous.monotonic_time
         gap_elapsed = max(0.0, current.monotonic_time - prev_mono_end)
@@ -134,7 +136,9 @@ def align_observation(previous: SlotObservation, current: SlotObservation) -> Al
     return AlignedPass(aligned, prev_start, prev_end, eff_start, current.pass_time - prev_end, True)
 
 
-def _incomparable_intervals(aligned: AlignedPass, previous: SlotObservation, enabled_slots: Sequence[str]) -> list[SlotInterval]:
+def _incomparable_intervals(
+    aligned: AlignedPass, previous: SlotObservation, enabled_slots: Sequence[str]
+) -> list[SlotInterval]:
     end = max(aligned.previous_start, aligned.current_start)
     return [
         SlotMissingInterval(slot_id, aligned.previous_start, end, "clock_incomparable")
@@ -179,11 +183,15 @@ def closed_slot_intervals(
     for slot_id in enabled_slots:
         if slot_id in previous.idle:
             if interval_end > aligned.previous_start:
-                intervals.append(SlotIdleInterval(slot_id, aligned.previous_start, interval_end, previous.idle[slot_id]))
+                intervals.append(
+                    SlotIdleInterval(slot_id, aligned.previous_start, interval_end, previous.idle[slot_id])
+                )
         elif slot_id in previous.running:
             wait_start = None if after_gap else waiting_starts.get(slot_id)
             intervals.extend(
-                _running_slot_intervals(slot_id, previous.running[slot_id], aligned.previous_start, interval_end, wait_start)
+                _running_slot_intervals(
+                    slot_id, previous.running[slot_id], aligned.previous_start, interval_end, wait_start
+                )
             )
     if after_gap and aligned.current_start > aligned.previous_end:
         intervals.append(OrchestratorGap(aligned.previous_end, aligned.current_start))

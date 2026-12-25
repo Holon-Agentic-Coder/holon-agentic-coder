@@ -281,7 +281,7 @@ def test_the_idle_rows_leave_the_per_slot_per_agent_and_per_card_totals_unchange
     assert [with_idle_rows[key] for key in EXISTING_TOTAL_KEYS] == [
         without_idle_rows[key] for key in EXISTING_TOTAL_KEYS
     ]
-    assert set(with_idle_rows) == {*EXISTING_TOTAL_KEYS, "slot_idle"}
+    assert set(with_idle_rows) == {*EXISTING_TOTAL_KEYS, "slot_idle", "slot_time"}
 
 
 def test_a_cause_name_outside_the_documented_tuple_is_summed_under_the_unknown_cause() -> None:

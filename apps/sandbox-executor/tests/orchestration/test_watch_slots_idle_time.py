@@ -689,5 +689,6 @@ def test_slot_metrics_reports_the_idle_seconds_per_cause_and_the_time_with_no_or
     assert capsys.readouterr().out.splitlines() == [
         "idle slot slot-1: seconds 45.0, by cause: flow_cap 45.0",
         "no orchestrator running: seconds 2400.0",
+        "slot time slot-1: running 0.0, idle 45.0, no_orchestrator 2400.0, missing 0.0",
         "orchestrator tokens: 0",
     ]

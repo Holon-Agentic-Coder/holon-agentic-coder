@@ -207,7 +207,9 @@ class SlotIdleTime:
             if row.slot_id in slot_pass.running
         }
         ended_at = self._clock()
-        mono_ended = self._clocks.monotonic() if self._clocks is not None and self._clocks.monotonic is not None else None
+        mono_ended = (
+            self._clocks.monotonic() if self._clocks is not None and self._clocks.monotonic is not None else None
+        )
         pass_work = max(0.0, ended_at - now)
         mono_start = None if mono_ended is None else mono_ended - pass_work
         boot = self._clocks.boot_id() if self._clocks is not None else None

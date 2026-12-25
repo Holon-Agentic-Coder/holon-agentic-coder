@@ -31,8 +31,18 @@ PERMIT_CUES = frozenset({"may", "allow", "allows", "allowed", "permit", "permits
 SUBJECT_JOINERS = frozenset({"and"})
 SPANNING_NEGATIONS = frozenset({"no", "nor", "neither"})
 SUBJECT_COORDINATORS = frozenset({"or", "nor"})
-PASSIVE_AUXILIARIES = frozenset({"is", "are", "be", "been", "being", "get", "gets"})
-PREDICATE_BREAKS = frozenset({"and", "that", "which", "who", "when", "where"})
+PASSIVE_AUXILIARIES = frozenset({"is", "are", "was", "were", "be", "been", "get", "gets", "got"})
+PROTECTIVE_PARTICIPLES = frozenset(verb for verb in PROTECTIVE_VERBS if verb.endswith(("ed", "en")))
+PREDICATE_BREAKS = frozenset(
+    {
+        *("and", "when", "where", "if", "because", "since", "once", "until", "before", "after", "being"),
+        *("in", "on", "at", "for", "of", "to", "from", "with", "by", "through", "into", "during", "within"),
+    }
+)
+NEGATED_ADVERBS = frozenset({"ever", "even", "just", "also"})
+ADVERB_SUFFIX = "ly"
+VERBS_ENDING_LIKE_ADVERBS = frozenset({"apply", "reply", "supply", "rely", "imply", "comply", "multiply", "fly"})
+SUBJECT_INTRODUCERS = frozenset({"let"})
 FRONTED_NEGATION_REACH = 1
 INFINITIVE_MARKER = "to"
 TYPOGRAPHIC_APOSTROPHE = chr(0x2019)
@@ -76,19 +86,46 @@ def _is_negated_permit(words: list[str], position: int) -> bool:
     return any(word in NEGATION_WORDS for word in governing)
 
 
+def _head_after(words: list[str], position: int) -> int:
+    index = position + 1
+    while index < len(words):
+        word = words[index]
+        adverb = word in NEGATED_ADVERBS or (word.endswith(ADVERB_SUFFIX) and word not in VERBS_ENDING_LIKE_ADVERBS)
+        if word != INFINITIVE_MARKER and not adverb:
+            break
+        index += 1
+    return index
+
+
+def _subject_is_passive(words: list[str], start: int) -> bool:
+    for index in range(start, len(words)):
+        if words[index] in PREDICATE_BREAKS:
+            return False
+        # why: a participle after the subject guards with or without its auxiliary ("no existing comments removed").
+        if index > start and words[index] in PROTECTIVE_PARTICIPLES:
+            return True
+        if words[index] in PASSIVE_AUXILIARIES:
+            following = _head_after(words, index)
+            return following < len(words) and words[following] in PROTECTIVE_VERBS
+    return False
+
+
 def _protects_existing(words: list[str], negation: int) -> bool:
-    following = _word_after(words, negation)
+    head = _head_after(words, negation)
+    following = words[head] if head < len(words) else ""
     if following in PROTECTIVE_VERBS:
         return True
     if following in CREATING_VERBS:
         return False
-    # why: only a passive participle guards ("no existing comments are deleted"); a later active verb
-    # why: ("must not sleep or mock the clock", "in tests that touch the network") is a separate ban.
-    for index in range(negation + 1, len(words) - 1):
-        if words[index] in PREDICATE_BREAKS:
-            return False
-        if words[index] in PASSIVE_AUXILIARIES and words[index + 1] in PROTECTIVE_VERBS:
-            return True
+    if following in PASSIVE_AUXILIARIES:
+        participle = _head_after(words, head)
+        return participle < len(words) and words[participle] in PROTECTIVE_VERBS
+    # why: only a negated subject ("no existing comments are deleted") can carry a passive guard; a negated
+    # why: active verb ("must not sleep if the clock is mocked") is itself the ban.
+    if words[negation] in SPANNING_NEGATIONS:
+        return _subject_is_passive(words, head)
+    if following in SUBJECT_INTRODUCERS:
+        return _subject_is_passive(words, head + 1)
     return False
 
 

@@ -376,6 +376,7 @@ def _scripted_subprocess_run(monkeypatch: pytest.MonkeyPatch, *returncodes: int)
 
     monkeypatch.setattr(subprocess, "run", run)
     monkeypatch.setattr(git_object_retry, "wait_before_retry", lambda _seconds: None)
+    monkeypatch.setattr(git_object_retry, "retry_wait_budget", git_object_retry.WaitBudget())
     return calls
 
 
@@ -394,7 +395,8 @@ def test_planner_run_cmd_lasting_failure_prints_the_note_and_exits(
 ) -> None:
     calls = _scripted_subprocess_run(monkeypatch, 128)
     with pytest.raises(SystemExit) as exc_info:
-        planner_helpers.run_cmd(["git", "commit", "-m", "plan"])
+        planner_helpers.run_cmd(["git", "log", "-1"])
     assert exc_info.value.code == 128
     assert len(calls) == 4
-    assert f"git could not read object {_UNREADABLE_OBJECT} after 4 attempts" in capsys.readouterr().out
+    stderr_block = capsys.readouterr().out.split("Stderr:\n", 1)[1]
+    assert stderr_block.startswith(f"git could not read object {_UNREADABLE_OBJECT} after 4 attempts")

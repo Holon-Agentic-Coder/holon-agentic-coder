@@ -11,6 +11,7 @@ from typing import Any
 from sandbox_executor.entrypoint.review_loop_commit import RunCmd, _bounded_error_context
 from sandbox_executor.entrypoint.review_verification import missing_tool_result
 from sandbox_executor.git_object_retry import run_completed_with_object_retry
+from sandbox_executor.git_retry_state import subprocess_probe
 from sandbox_executor.ledger import generate_action_id, try_append_action_record
 from sandbox_executor.ledger.order import utc_now_z
 from sandbox_executor.redaction import redact_agent_secrets, redact_command
@@ -32,7 +33,7 @@ def run_cmd(
     check: bool = True,
 ) -> subprocess.CompletedProcess[str]:
     print(f"Running: {redact_command(args)}", file=sys.stderr)
-    result = run_completed_with_object_retry(args, lambda: _run_once(args, cwd, env))
+    result = run_completed_with_object_retry(args, lambda: _run_once(args, cwd, env), subprocess_probe(cwd, env))
     if result.returncode != 0 and check:
         print(f"Command failed with code {result.returncode}", file=sys.stderr)
         if result.stdout:

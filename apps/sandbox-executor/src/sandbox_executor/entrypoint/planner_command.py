@@ -4,6 +4,7 @@ import subprocess
 import sys
 
 from sandbox_executor.git_object_retry import run_completed_with_object_retry
+from sandbox_executor.git_retry_state import subprocess_probe
 from sandbox_executor.redaction import redact_agent_secrets, redact_command
 
 
@@ -13,7 +14,7 @@ def run_cmd(
 ) -> subprocess.CompletedProcess[str]:
     print(f"Running: {redact_command(args)}")
     result = run_completed_with_object_retry(
-        args, lambda: subprocess.run(args, cwd=cwd, env=env, capture_output=True, text=True)
+        args, lambda: subprocess.run(args, cwd=cwd, env=env, capture_output=True, text=True), subprocess_probe(cwd, env)
     )
     if result.returncode != 0 and check:
         print(f"Command failed with code {result.returncode}")

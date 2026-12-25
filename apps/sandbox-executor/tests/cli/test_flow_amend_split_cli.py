@@ -9,7 +9,6 @@ from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
 from typing import Any
-from unittest.mock import Mock, patch
 
 import pytest
 from sandbox_executor.cli import main
@@ -37,9 +36,8 @@ from tests.test_resolver_prompt_delivery import RECORDER_SOURCE, stubbed_credent
 __all__ = ["repos", "split", "stubbed_credentials"]
 
 PARENT, EXECUTE, REVIEWERS = "amend-in-place", FlowStage.EXECUTE, DEFAULT_ENSEMBLE_SIZE
-GRANDCHILD = child_branch(HALTED_CHILD, 1797598001)
 FAKED_STAGES = (FlowStage.INTENT, FlowStage.PLAN, EXECUTE, FlowStage.CALIBRATE)
-REAL_EXECUTE = PipelineEngine.STAGE_HANDLERS[EXECUTE]
+GRANDCHILD, REAL_EXECUTE = child_branch(HALTED_CHILD, 1797598001), PipelineEngine.STAGE_HANDLERS[EXECUTE]
 AGENT_SOURCE = """#!{python}
 import fcntl, re, sys
 sys.argv[1:1] = [{records!r}, "0", "[]"]
@@ -112,6 +110,7 @@ class RoleAgents:
             log.write(MERGE)
         return MergeResult(True, "m1")
 
+    @property
     def log(self) -> str:
         return (self.records / "calls").read_text(encoding="utf-8")
 
@@ -152,10 +151,14 @@ def _refuse_the_grandchild_row(context: FlowContext, row: dict[str, Any]) -> Non
     record_amendment_row(context, row)
 
 
+def _stop_before_the_save(*_args: Any, **_kwargs: Any) -> None:
+    raise OSError("the run stopped before the checkpoint save")
+
+
 Shape = namedtuple("Shape", "statuses stage child flags first stop", defaults=(None, (), (), ()))
 FIRST_CHILD, FIRST = ("halted-child", "calibrate", HALTED_CHILD), ("grandchild", "calibrate", GRANDCHILD)
 HALTED, ROW_REFUSED = (MERGED, FAILED, PENDING), ("record_amendment_row", _refuse_the_grandchild_row)
-SAVE_STOPPED = ("save_checkpoint", Mock(side_effect=OSError("the run stopped before the checkpoint save")))
+SAVE_STOPPED = ("save_checkpoint", _stop_before_the_save)
 SHAPES = {
     "completed-parent-all-merged": Shape((MERGED, MERGED, MERGED), "completed"),
     "parent-in-review": Shape((MERGED, MERGED, MERGED), "review"),
@@ -240,8 +243,7 @@ def _amended_rows(flow: InPlaceRepos, branch: str) -> list[dict[str, Any]]:
 
 def _reviewed_in_full(review: str) -> bool:
     before, _, after = review.rpartition(RUN)
-    posted_early = "--approve" in before or "gh pr ready" in before
-    return review.count(RUN) == REVIEWERS and "--approve" in after and not posted_early
+    return review.count(RUN) == REVIEWERS and "--approve" in after and not {"--approve", "ready"} & set(before.split())
 
 
 def _holds_the_amended_section_once(prompt: str, goal: str = in_place._AMENDED_GOAL) -> bool:
@@ -249,16 +251,14 @@ def _holds_the_amended_section_once(prompt: str, goal: str = in_place._AMENDED_G
     return prompt.count(INTENT_SECTION_HEADING) == 1 and all(text in intent_section_of(prompt) for text in texts)
 
 
-def test_an_amended_completed_split_parent_is_reviewed_in_full(
-    split: InPlaceRepos, agents: RoleAgents, caplog: Any
-) -> None:
+def test_an_amended_completed_parent_is_reviewed_in_full(split: InPlaceRepos, agents: RoleAgents, caplog: Any) -> None:
     resume = ("--checkpoint", str(_shape(split, SHAPES["completed-parent-all-merged"])))
     assert _flow(split, *resume, "--from-stage", "review", amend=False) == 0, caplog.text
     assert _flow(split, *resume, goal=EARLIER_GOAL) == 0, caplog.text
     assert "the resume starts at stage 'review'" in caplog.text
     assert _flow(split, *resume, amend=False) == 0, caplog.text
     assert _flow(split, *resume) == 0, caplog.text
-    reviews, prompts = agents.log().split("gh pr edit")[1:], agents.prompts()
+    reviews, prompts = agents.log.split("gh pr edit")[1:], agents.prompts()
     assert [review.count(RUN) for review in reviews] == [REVIEWERS, REVIEWERS, 0, REVIEWERS]
     assert all(_reviewed_in_full(review) for review in (reviews[0], reviews[1], reviews[3]))
     assert "gh pr ready" in reviews[0] and "--approve" in reviews[2]
@@ -289,12 +289,13 @@ def test_an_amended_split_flow_continues_through_the_command_line(
     assert "field(s) goal, acceptance_criteria, constraints would be amended" in report
     assert (REREVIEWED_GRANDCHILD in report) == (shape.child == "split-reviewed")
     if shape.stop:
-        with patch(f"sandbox_executor.cli.commands._flow_amend.{shape.stop[0]}", shape.stop[1]):
+        with pytest.MonkeyPatch.context() as stopped:
+            stopped.setattr(f"sandbox_executor.cli.commands._flow_amend.{shape.stop[0]}", shape.stop[1])
             assert _flow(split, *flags) == 1
-    assert (agents.calls, agents.log()) == ([], "")
+    assert (agents.calls, agents.log) == ([], "")
     caplog.clear()
     assert _flow(split, *flags) == 0, caplog.text
-    reviews, prompts = agents.log().split(MERGE), agents.prompts()
+    reviews, prompts = agents.log.split(MERGE), agents.prompts()
     assert len(reviews) == 1 + len(unfinished) + str(shape.child).startswith("split")
     assert all(_reviewed_in_full(review) for review in reviews) and in_place._EXECUTION_BRANCH in reviews[-1]
     assert len(prompts) == REVIEWERS * len(reviews)
@@ -343,7 +344,7 @@ def test_every_refusal_precedes_the_first_write(
     split.write_checkpoint(context)
     files_before = in_place.every_file(split.host, split.origin, split.checkpoint)
     code = _flow(split, "--checkpoint", str(split.checkpoint), *dry_run, **changes)
-    assert (code, agents.calls, agents.log()) == (1, [], "")
+    assert (code, agents.calls, agents.log) == (1, [], "")
     assert named in capsys.readouterr().err
     changed = in_place.every_file(split.host, split.origin, split.checkpoint).items() ^ files_before.items()
     assert {Path(path).name for path, _ in changed} <= (set() if dry_run else {"FETCH_HEAD"})

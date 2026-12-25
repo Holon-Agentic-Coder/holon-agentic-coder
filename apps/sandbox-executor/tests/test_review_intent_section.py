@@ -67,6 +67,7 @@ SECOND_TEXTS = (
 SECOND_DROPPED = ("Ship the amended goal.", "The amended excluded area.")
 FIRST_TEXTS = ("Ship the first goal.", "The first criterion holds.", "first constraint", "first excluded area")
 FINDING = FindingRow("R1-F1", "important", APP, 1, (1,), "Line 1 is wrong.", "Fix line 1.")
+RESOLVER_TURN = (1, [FINDING], "/tmp/dispositions.json")
 
 
 def _holds_only(text: str, shown: tuple[str, ...], dropped: tuple[str, ...]) -> None:
@@ -93,7 +94,9 @@ def test_the_section_lists_the_four_fields_under_one_heading() -> None:
     ],
 )
 def test_an_empty_field_is_left_out(intent: dict[str, Any], shown: tuple[str, ...], left_out: tuple[str, ...]) -> None:
-    _holds_only(render_intent_section(intent), shown, left_out)
+    section = render_intent_section(intent)
+
+    _holds_only(section, shown, left_out)
 
 
 @pytest.mark.parametrize("intent", [None, {}, {"description": "No listed field."}, {"goal": "", "constraints": []}])
@@ -140,10 +143,6 @@ def _commit(repo: Path, files: dict[str, str], message: str = "change") -> str:
     return _git(repo, "rev-parse", "HEAD")
 
 
-def _ledger_text(*rows: dict[str, Any]) -> str:
-    return "".join(json.dumps(row) + "\n" for row in rows)
-
-
 def _row(branch: str, fields: dict[str, Any], **more: Any) -> dict[str, Any]:
     return {"branch": branch, "created_at": "2026-12-23T00:00:00Z", **fields, **more}
 
@@ -157,27 +156,25 @@ def repo(tmp_path: Path, hermetic_git_config: str) -> Path:
     return work
 
 
-def _old_body() -> str:
-    return place_intent_section("The body of the open pull request.", render_intent_section(FIRST))
+def _commit_ledger(repo: Path, *rows: dict[str, Any]) -> str:
+    ledger = "".join(json.dumps(row) + "\n" for row in rows)
+    return _commit(repo, {LEDGER: ledger}, "intent rows")
 
 
-def _given_body() -> str:
-    return place_intent_section("The body the pass was given.", render_intent_section(AMENDED))
-
-
-def _reviewer_prompt(request: Any) -> str:
-    return build_reviewer_prompt(TEMPLATE_PATH.read_text(encoding="utf-8"), request, "R/report.md")
+OLD_BODY = place_intent_section("The body of the open pull request.", render_intent_section(FIRST))
+GIVEN_BODY = place_intent_section("The body the pass was given.", render_intent_section(AMENDED))
+TEMPLATE = TEMPLATE_PATH.read_text(encoding="utf-8")
 
 
 def test_the_full_request_holds_one_section_when_the_pull_request_body_holds_the_old_text(repo: Path) -> None:
     base = _git(repo, "rev-parse", "HEAD")
     head = _commit(repo, {APP: "changed\n"})
-    target = ReviewTarget(raw="main", head_branch="main", head_sha=head, body=_old_body())
+    target = ReviewTarget(raw="main", head_branch="main", head_sha=head, body=OLD_BODY)
 
-    request = build_review_request(target, base, 1, "Title", _given_body(), str(repo))
+    request = build_review_request(target, base, 1, "Title", GIVEN_BODY, str(repo))
 
     _holds_only(request.pr_body, (*AMENDED_TEXTS, "The body of the open pull request."), FIRST_TEXTS)
-    _holds_only(_reviewer_prompt(request), AMENDED_TEXTS, FIRST_TEXTS)
+    _holds_only(build_reviewer_prompt(TEMPLATE, request, "R/report.md"), AMENDED_TEXTS, FIRST_TEXTS)
 
 
 def test_the_delta_request_holds_one_section_when_the_pull_request_body_holds_the_old_text(repo: Path) -> None:
@@ -190,12 +187,12 @@ def test_the_delta_request_holds_one_section_when_the_pull_request_body_holds_th
     decision = decide_review_mode(context, str(repo), head, env={})
     assert decision.scoped, decision
     set_current(context, decision)
-    target = ReviewTarget(raw="main", head_branch="main", head_sha=head, body=_old_body())
+    target = ReviewTarget(raw="main", head_branch="main", head_sha=head, body=OLD_BODY)
 
-    request = build_delta_request(context, target, current_decision(context), 2, ("Title", _given_body()))
+    request = build_delta_request(context, target, current_decision(context), 2, ("Title", GIVEN_BODY))
 
     _holds_only(request.pr_body, (*AMENDED_TEXTS, "The body of the open pull request."), FIRST_TEXTS)
-    _holds_only(_reviewer_prompt(request), (*AMENDED_TEXTS, "+line 3 fixed"), FIRST_TEXTS)
+    _holds_only(build_reviewer_prompt(TEMPLATE, request, "R/report.md"), (*AMENDED_TEXTS, "+line 3 fixed"), FIRST_TEXTS)
 
 
 def test_a_request_for_an_intent_with_no_listed_field_keeps_the_body_as_it_was(repo: Path) -> None:
@@ -203,7 +200,7 @@ def test_a_request_for_an_intent_with_no_listed_field_keeps_the_body_as_it_was(r
     head = _commit(repo, {APP: "changed\n"})
     target = ReviewTarget(raw="main", head_branch="main", head_sha=head)
 
-    stale_target = ReviewTarget(raw="main", head_branch="main", head_sha=head, body=_old_body())
+    stale_target = ReviewTarget(raw="main", head_branch="main", head_sha=head, body=OLD_BODY)
 
     plain = build_review_request(target, base, 1, "Title", "PR body", str(repo))
     stale = build_review_request(stale_target, base, 1, "Title", "PR body", str(repo))
@@ -214,7 +211,7 @@ def test_a_request_for_an_intent_with_no_listed_field_keeps_the_body_as_it_was(r
 
 def test_every_pass_begins_with_the_effective_intent_once_in_its_body(tmp_path: Path) -> None:
     _work, rt, state = _turn_fixture(tmp_path)
-    rt.pr_text = ("Title", _old_body())
+    rt.pr_text = ("Title", OLD_BODY)
     rt.context.intent_data.update(AMENDED)
 
     _size, first_pass = _begin_pass(rt, state)
@@ -235,17 +232,13 @@ def test_a_pass_of_an_intent_with_no_listed_field_adds_no_section(tmp_path: Path
     assert INTENT_SECTION_HEADING not in pr_text[1]
 
 
-def _resolver_prompt(repo: Path, head_branch: str = HEAD_BRANCH) -> str:
-    return _build_resolver_prompt(str(repo), head_branch, 1, [FINDING], "/tmp/dispositions.json")
-
-
 def test_the_resolver_prompt_of_a_real_repository_holds_the_amended_intent_once(repo: Path) -> None:
     other = _row("I-1700000009-other-flow", {"goal": "The goal of another flow.", "out_of_scope": ["Other area."]})
     created = _row(INTENT, FIRST)
     amended = _row(INTENT, AMENDED, status="amended", amended_at="2026-12-24T00:00:00Z")
-    _commit(repo, {LEDGER: _ledger_text(created, amended, other)}, "intent: amended")
+    _commit_ledger(repo, created, amended, other)
 
-    prompt = _resolver_prompt(repo)
+    prompt = _build_resolver_prompt(str(repo), HEAD_BRANCH, *RESOLVER_TURN)
 
     _holds_only(prompt, (*AMENDED_TEXTS, '"id": "R1-F1"'), (*FIRST_TEXTS, "another flow", "Other area."))
     assert INTENT_UNAVAILABLE not in prompt
@@ -254,14 +247,16 @@ def test_the_resolver_prompt_of_a_real_repository_holds_the_amended_intent_once(
 
 def test_the_resolver_prompt_after_a_second_amendment_holds_the_second_text_only(repo: Path) -> None:
     rows = [_row(INTENT, FIRST), _row(INTENT, AMENDED, status="amended"), _row(INTENT, SECOND, status="amended")]
-    _commit(repo, {LEDGER: _ledger_text(*rows)}, "intent: amended twice")
+    _commit_ledger(repo, *rows)
 
-    _holds_only(_resolver_prompt(repo), SECOND_TEXTS, (*FIRST_TEXTS, *SECOND_DROPPED))
+    prompt = _build_resolver_prompt(str(repo), HEAD_BRANCH, *RESOLVER_TURN)
+
+    _holds_only(prompt, SECOND_TEXTS, (*FIRST_TEXTS, *SECOND_DROPPED))
 
 
 def test_the_resolver_agent_executable_receives_the_amended_intent_once(repo: Path, recorder: Any) -> None:
     rows = [_row(INTENT, FIRST), _row(INTENT, AMENDED, status="amended"), _row(INTENT, SECOND, status="amended")]
-    _commit(repo, {LEDGER: _ledger_text(*rows)}, "intent: amended twice")
+    _commit_ledger(repo, *rows)
     # why: the recording executable reads the prompt from its file or stdin, the route of a prompt over the argv limit
     finding = replace(FINDING, recommendation="Fix line 1. " * 12_000)
     dispositions_path = str(recorder.directory / "dispositions.json")
@@ -276,10 +271,10 @@ def test_the_resolver_agent_executable_receives_the_amended_intent_once(repo: Pa
 def test_the_resolver_of_a_sub_intent_reads_the_row_of_the_sub_intent(repo: Path) -> None:
     child = _row(CHILD, {"goal": "Ship the part of the child.", "constraints": ["Keep the amended constraint."]})
     parent = _row(INTENT, AMENDED, status="amended")
-    _commit(repo, {LEDGER: _ledger_text(_row(INTENT, FIRST), child, parent)}, "intent: parent amended")
+    _commit_ledger(repo, _row(INTENT, FIRST), child, parent)
 
-    of_child = _resolver_prompt(repo, CHILD_HEAD)
-    of_parent = _resolver_prompt(repo)
+    of_child = _build_resolver_prompt(str(repo), CHILD_HEAD, *RESOLVER_TURN)
+    of_parent = _build_resolver_prompt(str(repo), HEAD_BRANCH, *RESOLVER_TURN)
 
     _holds_only(of_child, ("Ship the part of the child.", "- Keep the amended constraint."), SECOND_DROPPED)
     _holds_only(of_parent, AMENDED_TEXTS, ("Ship the part of the child.",))
@@ -287,22 +282,27 @@ def test_the_resolver_of_a_sub_intent_reads_the_row_of_the_sub_intent(repo: Path
 
 @pytest.mark.parametrize(
     "ledger",
-    [None, "", "{not json\n", _ledger_text(_row("I-1700000009-other-flow", {"goal": "The goal of another flow."}))],
+    [
+        None,
+        "",
+        "{not json\n",
+        json.dumps(_row("I-1700000009-other-flow", {"goal": "The goal of another flow."})) + "\n",
+    ],
 )
 def test_the_resolver_prompt_says_so_when_the_own_intent_row_cannot_be_read(repo: Path, ledger: str | None) -> None:
     if ledger is not None:
         _commit(repo, {LEDGER: ledger}, "ledger")
 
-    prompt = _resolver_prompt(repo)
+    prompt = _build_resolver_prompt(str(repo), HEAD_BRANCH, *RESOLVER_TURN)
 
     assert prompt.count(INTENT_SECTION_HEADING) == 1 and prompt.count(INTENT_UNAVAILABLE) == 1
     assert "another flow" not in prompt and '"id": "R1-F1"' in prompt
 
 
 def test_a_row_with_none_of_the_four_fields_and_a_missing_directory_add_no_section(repo: Path) -> None:
-    _commit(repo, {LEDGER: _ledger_text(_row(INTENT, {"description": "No listed field."}))}, "intent")
+    _commit_ledger(repo, _row(INTENT, {"description": "No listed field."}))
 
     assert intent_section_at_head(str(repo), HEAD_BRANCH) == ""
     assert intent_section_at_head(str(repo / "missing"), HEAD_BRANCH) == ""
-    assert INTENT_SECTION_HEADING not in _resolver_prompt(repo)
-    assert INTENT_SECTION_HEADING not in _build_resolver_prompt("/workspace", HEAD_BRANCH, 1, [FINDING], "/tmp/d.json")
+    assert INTENT_SECTION_HEADING not in _build_resolver_prompt(str(repo), HEAD_BRANCH, *RESOLVER_TURN)
+    assert INTENT_SECTION_HEADING not in _build_resolver_prompt("/workspace", HEAD_BRANCH, *RESOLVER_TURN)

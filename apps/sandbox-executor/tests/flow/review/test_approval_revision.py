@@ -62,20 +62,21 @@ class ApprovedFlow:
     def host(self) -> str:
         return str(self.repo)
 
+    @property
     def head(self) -> str:
         return _git(self.repo, "rev-parse", "HEAD")
 
     def code(self, text: str) -> str:
         (self.repo / "src" / "app.py").write_text(text, encoding="utf-8")
         _git(self.repo, "commit", "-q", "-am", f"code {text.strip()}")
-        return self.head()
+        return self.head
 
     def row(self, **fields: Any) -> str:
         with (self.repo / LEDGER).open("a", encoding="utf-8") as ledger:
             ledger.write(json.dumps({"branch": INTENT_BRANCH, **fields}) + "\n")
         _git(self.repo, "add", LEDGER)
         _git(self.repo, "commit", "-q", "-m", "intent: record a row")
-        return self.head()
+        return self.head
 
     def amend(self, revision: str) -> str:
         amended_at, _, number = revision.partition("@")
@@ -86,7 +87,7 @@ class ApprovedFlow:
         return {"reviewed_head": head, "fingerprint": fingerprint, "base_branch": "main", **stored}
 
     def counts(self, record: dict[str, Any], head: str | None = None) -> tuple[bool, str]:
-        standing = _approval_counts(self.context, self.host, head or self.head(), record)
+        standing = _approval_counts(self.context, self.host, head or self.head, record)
         return standing.counts, standing.how
 
 
@@ -119,9 +120,9 @@ def flow(request: pytest.FixtureRequest, tmp_path: Path) -> ApprovedFlow:
 
 
 def test_an_approval_of_the_original_intent_counts_while_no_amendment_row_is_added(flow: ApprovedFlow) -> None:
-    approved = flow.record(flow.head())
+    approved = flow.record(flow.head)
 
-    assert _newest_amendment_revision(flow.context, flow.host, flow.head()) is None
+    assert _newest_amendment_revision(flow.context, flow.host, flow.head) is None
     assert flow.counts(approved) == (True, "same_head")
     flow.row(status="review")
     assert flow.counts(approved) == (True, "bookkeeping_only")
@@ -130,7 +131,7 @@ def test_an_approval_of_the_original_intent_counts_while_no_amendment_row_is_add
 
 
 def test_an_amendment_row_added_after_the_approval_withdraws_it_on_an_equal_fingerprint(flow: ApprovedFlow) -> None:
-    approved = flow.record(flow.head())
+    approved = flow.record(flow.head)
 
     amended_head = flow.amend(FIRST)
 
@@ -176,7 +177,7 @@ def test_an_unreadable_ledger_never_lets_an_approval_count(flow: ApprovedFlow, s
 def test_an_approval_naming_an_unfetched_commit_counts_only_when_the_head_holds_no_amendment_row(
     flow: ApprovedFlow,
 ) -> None:
-    approved = {**flow.record(flow.head()), "reviewed_head": "1" * 40}
+    approved = {**flow.record(flow.head), "reviewed_head": "1" * 40}
 
     assert flow.counts(approved) == (True, "same_fingerprint")
     flow.amend(FIRST)
@@ -200,9 +201,9 @@ def test_the_stored_revision_survives_the_gate_record_and_reaches_the_gates_summ
 def test_an_approving_pass_stores_the_revision_only_when_an_amendment_row_was_seen(flow: ApprovedFlow) -> None:
     reviewers = [clean_reviewer(1), clean_reviewer(2)]
 
-    record_iteration_gates(flow.context, IterationGates(flow.head(), 1, reviewers, 2, True, (), True), None)
+    record_iteration_gates(flow.context, IterationGates(flow.head, 1, reviewers, 2, True, (), True), None)
     assert "intent_revision" not in flow.context.review_state["gates"]["diff"]
-    assert _seen_intent_revision(flow.context, flow.host, flow.head()) == {}
+    assert _seen_intent_revision(flow.context, flow.host, flow.head) == {}
 
     amended_head = flow.amend(FIRST)
     record_iteration_gates(flow.context, IterationGates(amended_head, 2, reviewers, 2, True, (), True), None)
@@ -211,7 +212,7 @@ def test_an_approving_pass_stores_the_revision_only_when_an_amendment_row_was_se
 
 
 def _approved_everywhere(flow: ApprovedFlow) -> str:
-    head, context = flow.head(), flow.context
+    head, context = flow.head, flow.context
     fingerprint = approval_fingerprint_of(flow.host, head, "main")
     consensus = {"approved": True, "target_commit": head, "approval_fingerprint": fingerprint, "base_branch": "main"}
     context.execution_branch = "work"
@@ -226,32 +227,28 @@ def _approved_everywhere(flow: ApprovedFlow) -> str:
     return head
 
 
-def _diff_gate(flow: ApprovedFlow, _approved: str) -> bool:
-    return diff_gate_holds(flow.context, flow.host, flow.head())
-
-
 def _reviewer_reuse(flow: ApprovedFlow, _approved: str) -> bool:
-    return reusable_approved_reviewers(flow.context, flow.host, flow.head(), 2) is not None
+    return reusable_approved_reviewers(flow.context, flow.host, flow.head, 2) is not None
 
 
 def _adjudication_turn(flow: ApprovedFlow, approved: str) -> bool:
     runtime = SimpleNamespace(context=flow.context, repo_dir=flow.host)
     turn = {"head": approved, "fingerprint": approval_fingerprint_of(flow.host, approved, "main")}
-    return _reviewed_diff_unchanged(runtime, SimpleNamespace(effective_base_branch="main"), turn, flow.head())
+    return _reviewed_diff_unchanged(runtime, SimpleNamespace(effective_base_branch="main"), turn, flow.head)
 
 
 def _carry_over(flow: ApprovedFlow, _approved: str) -> bool:
     consensus = flow.context.stage_results["review"].payload["consensus"]
-    return decide_carry_over(flow.context, consensus, flow.head(), "main") is not None
+    return decide_carry_over(flow.context, consensus, flow.head, "main") is not None
 
 
 def _merged_head_coverage(flow: ApprovedFlow, approved: str) -> bool:
-    return merged_head_coverage(flow.context, approved, flow.head())[0] in ("same_head", "bookkeeping_only")
+    return merged_head_coverage(flow.context, approved, flow.head)[0] in ("same_head", "bookkeeping_only")
 
 
 def _resume_coverage(flow: ApprovedFlow, _approved: str) -> bool:
     asked = SimpleNamespace(from_stage="review", checkpoint="saved.json", dry_run=False)
-    return choose_resume_stage(asked, flow.context, head_reader=lambda *_: flow.head())[0] == "calibrate"
+    return choose_resume_stage(asked, flow.context, head_reader=lambda *_: flow.head)[0] == "calibrate"
 
 
 def _amended_split_resume(flow: ApprovedFlow, _approved: str) -> bool:
@@ -260,16 +257,16 @@ def _amended_split_resume(flow: ApprovedFlow, _approved: str) -> bool:
 
 
 def _stall_retry(flow: ApprovedFlow, _approved: str) -> bool:
-    state = SimpleNamespace(reviewed_head_sha=flow.head(), first_label=1, last_label=3, review_target="work")
+    state = SimpleNamespace(reviewed_head_sha=flow.head, first_label=1, last_label=3, review_target="work")
     return _stall_retry_refusal(flow.context, flow.host, state) is not None
 
 
 def _calibration_head_move(flow: ApprovedFlow, approved: str) -> bool:
-    return not head_move_since_calibration(flow.host, approved, flow.head(), "main").moved
+    return not head_move_since_calibration(flow.host, approved, flow.head, "main").moved
 
 
 def _terminal_gate(flow: ApprovedFlow, approved: str) -> bool:
-    gh = FakeGh(view=(0, _view_payload(headRefOid=flow.head())), diff=(0, f"{CALIBRATION_PATH}\nsrc/app.py\n"))
+    gh = FakeGh(view=(0, _view_payload(headRefOid=flow.head)), diff=(0, f"{CALIBRATION_PATH}\nsrc/app.py\n"))
     adapter = GitHubAdapter(repo_dir=flow.host, run=gh)
     seams = GateSeams(adapter, read_carried_report=lambda *_: f"- **Evaluated Commit SHA:** {approved}\n")
     verdict = evaluate_terminal_gate(seams, EXECUTION_BRANCH, None)
@@ -277,8 +274,8 @@ def _terminal_gate(flow: ApprovedFlow, approved: str) -> bool:
     return verdict.ready
 
 
-CONSUMERS: list[Callable[[ApprovedFlow, str], bool]] = [
-    _diff_gate,
+CONSUMERS: list[Any] = [
+    pytest.param(lambda flow, _approved: diff_gate_holds(flow.context, flow.host, flow.head), id="diff_gate"),
     _reviewer_reuse,
     _adjudication_turn,
     _carry_over,
@@ -329,7 +326,7 @@ def test_a_resume_sent_back_to_review_by_an_amendment_leaves_no_approval_for_the
     assert is_flow_approved(flow.context) is not amended
     assert (["pr", "ready", "7"] in gh_calls) is not amended
     assert (flow.context.review_state.get("delta", {}).get("last_reviewed_head") == "") is amended
-    assert reusable_approved_reviewers(flow.context, flow.host, flow.head(), 2) is None or not amended
+    assert reusable_approved_reviewers(flow.context, flow.host, flow.head, 2) is None or not amended
 
 
 ROWS = [({"status": "amended"}, False), ({"status": "review"}, True), ({"status": "amended", "branch": "I-9-x"}, True)]

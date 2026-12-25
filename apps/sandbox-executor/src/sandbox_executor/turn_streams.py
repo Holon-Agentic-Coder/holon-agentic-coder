@@ -33,6 +33,9 @@ _PING_KINDS = {"ping", "keep_alive", "keepalive", "heartbeat", "init", "message_
 }
 _WHOLE_MESSAGE_TYPES = {"assistant", "user"}
 _SSE_KEEPALIVE_EVENTS = {"event: ping", "event: keep-alive", "event: keepalive", "event: heartbeat"}
+_EVENT_TYPES = frozenset({"tool", "tool_call", "tool_use", "function_call", "mcp_tool_use", "server_tool_use"})
+_AGY_TARGET_FILE = "TargetFile"
+TOOL_CALL_ROW = {"tool": "str", "duration_seconds": "float|not_measured", "command": "str", "files": ["str"]}
 _LINE_CONTINUATION = re.compile(r"\\\r?\n")
 _COMMAND_FLAG = re.compile(r"(?<![\w-])--?[\w-]+")
 _QUOTED = r"""(?:'[^']*'|"(?:\\.|[^"\\])*"|\\"(?:(?!\\").)*\\")"""
@@ -85,7 +88,31 @@ def recorded_command(command: str) -> str:
         # why: a stray backslash with a space after it is not the value, and neither is the next flag.
         gap = r"(?:=|\s+(?:\\\s+)*(?!--?[\w-]+(?:\s|$)))"
         text = re.sub(rf"(?s)(?<![\w-])({names})({gap}){_FLAG_VALUE}", rf"\1\2{REDACTION_MARKER}", text)
-    return redact_command(redact_command_args([text])[0].split())
+    swept = redact_command_args([text])[0]
+    # why: the full-suite check splits a script at its newlines, so each line is joined on its own and kept apart.
+    return "\n".join(redact_command(line.split()) for line in swept.split("\n"))
+
+
+def tool_fields(raw: Mapping[str, Any], extra: Mapping[str, Any] | None = None) -> dict[str, Any]:
+    tool_info = _mapping(raw.get("tool_info"))
+    parameters = _mapping(tool_info.get("parameters"))
+    target = {"target_file": parameters[_AGY_TARGET_FILE]} if _AGY_TARGET_FILE in parameters else {}
+    # why: an antigravity run_command step carries its command only in tool_info.parameters.cmd.
+    return {**_mapping(raw.get("input")), **target, **parameters, **tool_info, **raw, **(extra or {})}
+
+
+# why: a nameless event is kept nameless, so the scoped check treats it as a command tool and never as harmless;
+# why: the name is read from the event itself, never from its arguments, which a caller controls.
+def tool_call_fields(raw: Mapping[str, Any], command: str) -> dict[str, Any]:
+    tool_info = _mapping(raw.get("tool_info"))
+    named = raw.get("tool_name") or raw.get("name") or tool_info.get("tool_name") or tool_info.get("name")
+    event_type = raw.get("type")
+    tool = named or ("" if event_type in _EVENT_TYPES else event_type) or ""
+    return {"tool": str(tool), "command": recorded_command(command)}
+
+
+def _mapping(value: Any) -> Mapping[str, Any]:
+    return value if isinstance(value, Mapping) else {}
 
 
 def parse_stop_reason(*texts: str) -> str | None:

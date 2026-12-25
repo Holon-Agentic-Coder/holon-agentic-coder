@@ -39,13 +39,11 @@ def _root_intent(**extra: Any) -> dict[str, Any]:
     return {"slug": "parent", "scope": [SCOPE_FILE], **SAFETY_LISTS, **extra}
 
 
-def _child_of(intent_data: dict[str, Any]) -> dict[str, Any]:
-    return _build_child_intent(FlowContext(token_reduce=False, intent_data=intent_data), CHILD_PAYLOAD, CHILD_ENTRY)
-
-
-def _grandchild_of(intent_data: dict[str, Any]) -> dict[str, Any]:
-    child_context = FlowContext(token_reduce=False, intent_data=_child_of(intent_data))
-    return _build_child_intent(child_context, GRANDCHILD_PAYLOAD, GRANDCHILD_ENTRY)
+def _descendant_of(intent_data: dict[str, Any], depth: int = 1) -> dict[str, Any]:
+    lineage = [(CHILD_PAYLOAD, CHILD_ENTRY), (GRANDCHILD_PAYLOAD, GRANDCHILD_ENTRY)]
+    for payload, entry in lineage[:depth]:
+        intent_data = _build_child_intent(FlowContext(token_reduce=False, intent_data=intent_data), payload, entry)
+    return intent_data
 
 
 def _plan_listing(*paths: str) -> str:
@@ -53,17 +51,17 @@ def _plan_listing(*paths: str) -> str:
     return f"# Plan\n\n## Touch Set\n\n{bullets}\n## Step 1: x\n"
 
 
-@pytest.mark.parametrize("descendant_of", [_child_of, _grandchild_of], ids=["child", "grandchild"])
-def test_a_descendant_intent_holds_the_parent_safety_lists(descendant_of):
-    descendant = descendant_of(_root_intent())
+@pytest.mark.parametrize("depth", [1, 2], ids=["child", "grandchild"])
+def test_a_descendant_intent_holds_the_parent_safety_lists(depth: int):
+    descendant = _descendant_of(_root_intent(), depth)
 
     assert {name: descendant[name] for name in SAFETY_LISTS} == SAFETY_LISTS
 
 
-@pytest.mark.parametrize("descendant_of", [_child_of, _grandchild_of], ids=["child", "grandchild"])
-def test_the_inherited_lists_are_copies_not_aliases(descendant_of):
+@pytest.mark.parametrize("depth", [1, 2], ids=["child", "grandchild"])
+def test_the_inherited_lists_are_copies_not_aliases(depth: int):
     parent = _root_intent(**{name: list(values) for name, values in SAFETY_LISTS.items()})
-    descendant = descendant_of(parent)
+    descendant = _descendant_of(parent, depth)
 
     for name in SAFETY_LISTS:
         descendant[name].append("docs/extra.md")
@@ -77,13 +75,13 @@ def test_a_missing_or_non_list_parent_value_is_not_inherited(value: Any):
     if value is not None:
         parent.update(dict.fromkeys(SAFETY_LISTS, value))
 
-    child = _child_of(parent)
+    child = _descendant_of(parent)
 
     assert not set(SAFETY_LISTS) & child.keys()
 
 
 def test_the_planner_prompt_of_a_grandchild_shows_the_lists(tmp_path: Path):
-    grandchild = _grandchild_of(_root_intent())
+    grandchild = _descendant_of(_root_intent(), 2)
     plan_md_rel = "plans/grandchild/P-1-test.md"
     plan_context = planner_helpers.PlanContext(
         repo_dir=str(tmp_path),
@@ -107,7 +105,7 @@ def test_the_planner_prompt_of_a_grandchild_shows_the_lists(tmp_path: Path):
 
 
 def test_the_executor_prompt_of_a_grandchild_shows_the_lists(tmp_path: Path):
-    executed_intent = intent_creator._ledger_row(_grandchild_of(_root_intent()))
+    executed_intent = intent_creator._ledger_row(_descendant_of(_root_intent(), 2))
     inputs = ExecutionPromptInputs({}, _plan_listing(SCOPE_FILE), executed_intent, targeted_tests=True)
 
     prompt = build_execution_prompt(str(tmp_path), PLAN_BRANCH, inputs, "E-6-a-m")
@@ -118,7 +116,7 @@ def test_the_executor_prompt_of_a_grandchild_shows_the_lists(tmp_path: Path):
 
 
 def test_the_child_plan_touch_set_never_admits_the_excluded_file(tmp_path: Path):
-    child = {**_child_of(_root_intent()), "scope_expansion": [dict(ENGINE_EXPANSION)]}
+    child = {**_descendant_of(_root_intent()), "scope_expansion": [dict(ENGINE_EXPANSION)]}
     plan_content = _plan_listing(SCOPE_FILE, EXCLUDED_FILE)
     out_of_scope = plan_scope_guard._out_of_scope_touch_set_paths(child, plan_content)
     stage = PlanStage(
@@ -139,7 +137,7 @@ def test_the_child_plan_touch_set_never_admits_the_excluded_file(tmp_path: Path)
     assert stage.scope_widening == []
 
 
-@pytest.mark.parametrize("flow_intent", [_root_intent, lambda: _child_of(_root_intent())], ids=["root", "child"])
+@pytest.mark.parametrize("flow_intent", [_root_intent, lambda: _descendant_of(_root_intent())], ids=["root", "child"])
 def test_stage_3_refuses_the_excluded_change_without_widening(monkeypatch: pytest.MonkeyPatch, flow_intent):
     intent_data = flow_intent()
     context = FlowContext(
@@ -170,7 +168,7 @@ def test_stage_3_refuses_the_excluded_change_without_widening(monkeypatch: pytes
 
 
 def test_the_child_planner_never_records_the_excluded_file_after_the_feedback(tmp_path: Path, capsys):
-    child = _child_of(_root_intent())
+    child = _descendant_of(_root_intent())
     feedback = _excluded_change_replan_feedback(PLAN_BRANCH, _excluded_path_refusals(child, [EXCLUDED_FILE]), 1)
     plan = tmp_path / "P-5.md"
     plan.write_text(_plan_listing(SCOPE_FILE), encoding="utf-8")

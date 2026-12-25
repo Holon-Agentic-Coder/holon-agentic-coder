@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 from sandbox_executor.cli import main
+from sandbox_executor.cli.commands._flow_measurement_options import add_background_measurement_option
 from sandbox_executor.cli.commands._flow_targeted_options import add_targeted_test_options
 from sandbox_executor.flow import SKIP_PUSH_DISPATCH_ERROR, FlowContext, FlowStage, StageResult, StageStatus
 from sandbox_executor.review_convergence import DEFAULT_MAX_REVIEW_ITERATIONS
@@ -180,6 +181,44 @@ def test_resume_applies_the_given_targeted_switch_and_drops_the_stored_one(
         "Resume dropped the stored targeted_review_tests" in line and "--targeted-review-tests" in line
         for line in context.logs
     )
+
+
+@pytest.mark.parametrize(("flags", "expected"), [([], False), (["--background-test-measurement"], True)])
+def test_flow_background_test_measurement_flag_defaults_off(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, flags: list[str], expected: bool
+) -> None:
+    intent_file = _write_json(tmp_path / "intent.json", {"slug": "test-background"})
+
+    context = _captured_flow_context(monkeypatch, [intent_file, *flags])
+
+    assert context.background_test_measurement is expected
+    assert FlowContext.from_dict(context.to_dict()).background_test_measurement is expected
+
+
+def test_resume_keeps_the_stored_background_test_measurement_switch(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    subprocess.run(["git", "init", "-q", "-b", "feature-x", str(tmp_path)], check=True, capture_output=True)
+    stored = FlowContext(target_worktree=str(tmp_path), intent_data={"slug": "test-resume"})
+    stored.background_test_measurement = True
+    checkpoint_file = _write_json(
+        tmp_path / "checkpoint.json", {"context": stored.to_dict(), "current_stage": "execute"}
+    )
+
+    context = _captured_flow_context(monkeypatch, ["--checkpoint", checkpoint_file])
+
+    assert context.background_test_measurement is True
+
+
+def test_readme_flow_section_documents_the_registered_background_switch() -> None:
+    parser = argparse.ArgumentParser()
+    add_background_measurement_option(parser, "")
+    registered = {option for action in parser._actions for option in action.option_strings if "background" in option}
+    readme = (Path(__file__).resolve().parents[2] / "README.md").read_text(encoding="utf-8")
+    flow_section = readme.split("### `holon flow`\n", 1)[1].split("\n### ", 1)[0]
+
+    assert registered == {"--background-test-measurement"}
+    assert set(re.findall(r"--background-[a-z-]+", flow_section)) == registered
 
 
 def test_readme_flow_section_documents_exactly_the_registered_targeted_switches() -> None:

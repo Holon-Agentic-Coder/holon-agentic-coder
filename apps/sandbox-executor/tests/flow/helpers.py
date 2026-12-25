@@ -665,7 +665,7 @@ class StubSuiteSpawns:
             session=self.session,
             kill_group=self.kill_group,
             clock=self.clock,
-            read_start_time=self.start_time,
+            read_start_time=self.start_times.get,
         )
 
     def run_suite(self, checkout: str, *, runner: Any, cancelled: threading.Event) -> TestMeasurement:
@@ -698,9 +698,6 @@ class StubSuiteSpawns:
         for process in self.processes:
             if process.pid == pid:
                 process.end(-9)
-
-    def start_time(self, pid: int) -> str | None:
-        return self.start_times.get(pid)
 
     def finish(self) -> None:
         self.finished = True

@@ -146,10 +146,6 @@ def _amend(flow: InPlaceRepos, dry_run: bool = False, **changes: Any) -> tuple[F
     return context, args
 
 
-def _intent_rows(flow: InPlaceRepos, branch: str) -> list[dict[str, Any]]:
-    return read_merged_rows_at_ref(str(flow.origin), f"refs/heads/{branch}", "intents.jsonl")
-
-
 def _written(flow: InPlaceRepos) -> tuple[Any, ...]:
     ledger = flow.host / "holon-knowledge"
     files = {str(path): hashlib.sha256(path.read_bytes()).hexdigest() for path in ledger.rglob("*") if path.is_file()}
@@ -172,16 +168,16 @@ def _assert_amended(text: str) -> None:
 
 def test_an_amended_split_flow_continues_on_its_existing_branches_with_no_fresh_flow(split: InPlaceRepos) -> None:
     branches_before = checked_git(split.origin, "for-each-ref", "--format=%(refname)")
-    plan_rows_before = _intent_rows(split, _PLAN_BRANCH)
+    plan_rows_before = read_merged_rows_at_ref(str(split.origin), _PLAN_BRANCH, "intents.jsonl")
 
     context, args = _amend(split)
 
     assert checked_git(split.origin, "for-each-ref", "--format=%(refname)") == branches_before
     for branch in (_INTENT_BRANCH, _EXECUTION_BRANCH):
-        newest = _intent_rows(split, branch)[-1]
+        newest = read_merged_rows_at_ref(str(split.origin), branch, "intents.jsonl")[-1]
         assert (newest["status"], newest["goal"]) == ("amended", _AMENDED_GOAL)
         assert newest[_SPLIT_AMENDMENT_KEY]["execution_branch"] == _EXECUTION_BRANCH
-    assert _intent_rows(split, _PLAN_BRANCH) == plan_rows_before
+    assert read_merged_rows_at_ref(str(split.origin), _PLAN_BRANCH, "intents.jsonl") == plan_rows_before
     assert args.from_stage == KEPT_STAGE
     saved = load_checkpoint(str(split.checkpoint)).context
     assert AMENDMENT_IN_PLACE_KEY not in saved.intent_data

@@ -347,7 +347,8 @@ def test_stopped_importer_is_an_unrun_file(repo: PlanTipRepo) -> None:
 
 def test_importers_beyond_the_discovery_limit_are_unrun_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     found = [f"tests/test_rules_{number:03d}.py" for number in range(base_tests.DEFAULT_IMPACTED_TEST_CAP + 2)]
-    monkeypatch.setattr(base_tests, "impacted_test_files", lambda worktree, paths, cap: found)
+    graph = SimpleNamespace(reached_tests=lambda changed: tuple(found), left_out=(), unreadable=())
+    monkeypatch.setattr(base_tests, "import_graph", lambda worktree, deadline, clock, plan_tip_text: graph)
 
     report = base_tests.changed_base_verdicts(
         str(tmp_path),

@@ -19,6 +19,8 @@ from sandbox_executor.entrypoint.test_failure_classify import (
     rerun_ids_command,
 )
 
+BASE_TEST_SECONDS_BUDGET = 600.0
+STOPPED_BY_BUDGET = f"stopped by the {BASE_TEST_SECONDS_BUDGET:.0f} seconds budget"
 UNCHANGED_EXIT_CODES = (0, PYTEST_NO_TESTS_COLLECTED)
 CASE_FAILURE_EXIT_CODE = 1
 COLLECTION_ERROR_EXIT_CODE = 2
@@ -54,6 +56,16 @@ def named_by(case: str, reported_ids: Iterable[str]) -> bool:
 def on_run_path(failed_id: str, run_path: str) -> str:
     _file_part, separator, node = failed_id.partition(NODE_SEPARATOR)
     return f"{run_path}{separator}{node}"
+
+
+def failing_run_ids(result: subprocess.CompletedProcess[str], run_path: str) -> tuple[str, ...]:
+    output = "\n".join(part for part in (result.stdout, result.stderr) if part)
+    run_name = os.path.basename(run_path)
+    return tuple(
+        on_run_path(failed_id, run_path)
+        for failed_id in failed_test_ids(output)
+        if os.path.basename(failed_id.partition(NODE_SEPARATOR)[0]) == run_name
+    )
 
 
 def rebased_onto(reported_ids: Iterable[str], cases: Iterable[str]) -> tuple[str, ...]:
@@ -154,7 +166,7 @@ class PlanTipComparison:
     def changed_against_plan_tip(self, original_ids: tuple[str, ...]) -> PlanTipVerdicts:
         if not original_ids:
             return PlanTipVerdicts()
-        plan_tip_run = BaseSnapshot(self.worktree, self.plan_tip, self.budgeted_session)
+        plan_tip_run = self.plan_tip_run()
         result = plan_tip_run(original_ids)
         if not result.ran:
             return PlanTipVerdicts(original_ids)
@@ -168,6 +180,9 @@ class PlanTipComparison:
         # why: pytest reports ids relative to its rootdir, which can differ from the worktree-relative case ids.
         failing_at_plan_tip = rebased_onto(result.failing_ids, original_ids)
         return PlanTipVerdicts(tuple(case for case in original_ids if not named_by(case, failing_at_plan_tip)))
+
+    def plan_tip_run(self, session: SessionRun | None = None) -> BaseRerun:
+        return BaseSnapshot(self.worktree, self.plan_tip, session or self.budgeted_session)
 
     def out_of_time(self) -> bool:
         return self.deadline - self.clock() <= 0

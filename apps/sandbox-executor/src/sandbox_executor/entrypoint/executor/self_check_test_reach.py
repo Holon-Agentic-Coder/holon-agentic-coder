@@ -1,0 +1,233 @@
+from __future__ import annotations
+
+import ast
+import os
+import re
+from collections import defaultdict
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass, field
+from pathlib import PurePosixPath
+
+from sandbox_executor.entrypoint.executor_impacted_tests import (
+    _candidate_test_files,
+    _imported_dotted_names,
+    _imports_any_module,
+    _is_test_module,
+    _module_dotted_suffixes,
+)
+from sandbox_executor.git import GitRunner
+
+CONFTEST_NAME = "conftest.py"
+TESTS_PATH_SEGMENT = "tests"
+FIXTURE_DECORATOR = "fixture"
+AUTOUSE_KEYWORD = "autouse"
+STOPPED_REACH = "not run, test reach discovery was stopped by the seconds budget before this file was read"
+UNREADABLE_FILE = "not read, test reach discovery could not parse this file, so the tests it reaches were not run"
+NAMED_SOURCE_SUFFIXES = (".sh", ".json", ".yaml", ".yml", ".toml")
+SHEBANG = "#!"
+_TRACKED_LISTING = ["ls-files", "--cached", "-z"]
+
+FixtureDefinitions = dict[str, tuple[str, bool]]
+
+
+def holds_tests_or_fixtures(path: str) -> bool:
+    return _is_test_module(path) or os.path.basename(path) == CONFTEST_NAME
+
+
+def under_tests_directory(path: str) -> bool:
+    return TESTS_PATH_SEGMENT in PurePosixPath(path).parts[:-1]
+
+
+def _is_below(path: str, directory: str) -> bool:
+    return not directory or path.startswith(f"{directory}/")
+
+
+def parsed_text(text: str, path: str) -> ast.Module | None:
+    try:
+        return ast.parse(text, filename=path)
+    except (SyntaxError, ValueError):
+        return None
+
+
+def read_text(worktree: str, path: str) -> str | None:
+    try:
+        with open(os.path.join(worktree, path), encoding="utf-8", errors="replace") as handle:
+            return handle.read()
+    except OSError:
+        return None
+
+
+def is_rule_file(worktree: str, path: str) -> bool:
+    if path.endswith(NAMED_SOURCE_SUFFIXES):
+        return True
+    extensionless = not os.path.splitext(os.path.basename(path))[1]
+    return extensionless and (read_text(worktree, path) or "").startswith(SHEBANG)
+
+
+def tests_naming_files(worktree: str, named_sources: Iterable[str], git: GitRunner) -> list[str]:
+    file_names = sorted({os.path.basename(path) for path in named_sources})
+    if not file_names:
+        return []
+    whole_name = re.compile(r"(?<![\w.])(?:" + "|".join(re.escape(name) for name in file_names) + r")(?!\w)")
+    test_modules = (path for path in git(list(_TRACKED_LISTING)).split("\0") if path and _is_test_module(path))
+    return [path for path in test_modules if whole_name.search(read_text(worktree, path) or "")]
+
+
+def names_bound_from(tree: ast.Module, suffixes: set[str]) -> set[str]:
+    bound: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module:
+            module = node.module
+            bound.update(
+                alias.asname or alias.name
+                for alias in node.names
+                if _imports_any_module({module, f"{module}.{alias.name}"}, suffixes)
+            )
+        elif isinstance(node, ast.Import):
+            bound.update(
+                alias.asname or alias.name.partition(".")[0]
+                for alias in node.names
+                if _imports_any_module({alias.name}, suffixes)
+            )
+    return bound
+
+
+def _fixture_decorators(node: ast.stmt) -> list[ast.expr]:
+    if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        return []
+    return [
+        decorator
+        for decorator in node.decorator_list
+        if _called_name(decorator.func if isinstance(decorator, ast.Call) else decorator) == FIXTURE_DECORATOR
+    ]
+
+
+def _called_name(target: ast.expr) -> str:
+    return target.attr if isinstance(target, ast.Attribute) else getattr(target, "id", "")
+
+
+def _is_autouse(decorator: ast.expr) -> bool:
+    keywords = decorator.keywords if isinstance(decorator, ast.Call) else []
+    return any(keyword.arg == AUTOUSE_KEYWORD and getattr(keyword.value, "value", None) is True for keyword in keywords)
+
+
+def fixtures_using(tree: ast.Module, bound: set[str]) -> set[str]:
+    return {
+        node.name
+        for node in tree.body
+        if _fixture_decorators(node)
+        and isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        and bound & {child.id for child in ast.walk(node) if isinstance(child, ast.Name)}
+    }
+
+
+def fixture_definitions(tree: ast.Module) -> tuple[FixtureDefinitions, str]:
+    fixtures: FixtureDefinitions = {}
+    other: list[str] = []
+    for node in tree.body:
+        decorators = _fixture_decorators(node)
+        if decorators and isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            fixtures[node.name] = (ast.dump(node), any(map(_is_autouse, decorators)))
+        else:
+            other.append(ast.dump(node))
+    return fixtures, "\n".join(other)
+
+
+def changed_fixtures(head: ast.Module, plan_tip: ast.Module | None) -> set[str] | None:
+    head_fixtures, head_other = fixture_definitions(head)
+    plan_tip_fixtures, plan_tip_other = fixture_definitions(plan_tip) if plan_tip else ({}, head_other)
+    changed = {
+        name for name in {*head_fixtures, *plan_tip_fixtures} if head_fixtures.get(name) != plan_tip_fixtures.get(name)
+    }
+    autouse_changed = any(head_fixtures.get(name, ("", False))[1] for name in changed)
+    # why: a changed hook, autouse fixture or module statement applies to every test below the conftest.py.
+    return None if autouse_changed or head_other != plan_tip_other else changed
+
+
+@dataclass(frozen=True)
+class ImportGraph:
+    worktree: str = ""
+    imports: Mapping[str, frozenset[str]] = field(default_factory=dict)
+    left_out: tuple[str, ...] = ()
+    unreadable: tuple[str, ...] = ()
+    plan_tip_text: Callable[[str], str] | None = None
+
+    def importers_by_last_name(self) -> dict[str, set[str]]:
+        importers: dict[str, set[str]] = defaultdict(set)
+        for path, names in self.imports.items():
+            for name in names:
+                importers[name.rpartition(".")[2]].add(path)
+        return importers
+
+    def importers_of(self, module: str, importers: Mapping[str, set[str]]) -> set[str]:
+        suffixes = _module_dotted_suffixes(module)
+        candidates = importers.get(PurePosixPath(module).stem, set())
+        return {path for path in candidates if _imports_any_module(self.imports[path], suffixes)}
+
+    def under_fixture_file(self, fixture_file: str) -> set[str]:
+        directory = os.path.dirname(fixture_file)
+        return {path for path in self.imports if _is_test_module(path) and _is_below(path, directory)}
+
+    def naming_fixtures(self, fixture_file: str, fixtures: set[str]) -> set[str]:
+        if not fixtures:
+            return set()
+        naming = re.compile(r"\b(?:" + "|".join(sorted(map(re.escape, fixtures))) + r")\b")
+        below = self.under_fixture_file(fixture_file)
+        return {path for path in below if naming.search(read_text(self.worktree, path) or "")}
+
+    def fixture_users(self, fixture_file: str, reached: Iterable[str]) -> set[str]:
+        tree = parsed_text(read_text(self.worktree, fixture_file) or "", fixture_file)
+        suffixes = set().union(*(_module_dotted_suffixes(path) for path in reached if path != fixture_file))
+        # why: autouse fixtures of a tests-root conftest.py wrap the whole suite, so only tests naming a fixture count.
+        fixtures = fixtures_using(tree, names_bound_from(tree, suffixes)) if tree else set()
+        return self.naming_fixtures(fixture_file, fixtures)
+
+    def changed_fixture_users(self, fixture_file: str) -> set[str]:
+        head = parsed_text(read_text(self.worktree, fixture_file) or "", fixture_file)
+        plan_tip = parsed_text(self.plan_tip_text(fixture_file), fixture_file) if self.plan_tip_text else None
+        fixtures = changed_fixtures(head, plan_tip) if head and self.plan_tip_text else None
+        if fixtures is None:
+            return self.under_fixture_file(fixture_file)
+        return self.naming_fixtures(fixture_file, fixtures)
+
+    def next_layer(self, layer: Iterable[str], importers: Mapping[str, set[str]], reached: set[str]) -> set[str]:
+        found: set[str] = set()
+        for path in layer:
+            found |= self.importers_of(path, importers)
+            if os.path.basename(path) == CONFTEST_NAME:
+                found |= self.fixture_users(path, reached)
+        return found
+
+    def reached_tests(self, changed: Iterable[str]) -> tuple[str, ...]:
+        importers = self.importers_by_last_name()
+        start = set(changed)
+        changed_fixture_files = {path for path in start if os.path.basename(path) == CONFTEST_NAME}
+        layer = start.union(*map(self.changed_fixture_users, changed_fixture_files))
+        reached = set(layer)
+        ordered = sorted(path for path in layer - start if _is_test_module(path))
+        while layer:
+            # why: hops go through test helpers and fixtures only; following source imports reached most of the suite.
+            hops = {path for path in layer - changed_fixture_files if path in start or under_tests_directory(path)}
+            layer = self.next_layer(hops, importers, reached) - reached
+            reached |= layer
+            ordered.extend(sorted(path for path in layer if _is_test_module(path)))
+        return tuple(ordered)
+
+
+def import_graph(
+    worktree: str, deadline: float, clock: Callable[[], float], plan_tip_text: Callable[[str], str] | None = None
+) -> ImportGraph:
+    candidates = _candidate_test_files(worktree)
+    imports: dict[str, frozenset[str]] = {}
+    unreadable: list[str] = []
+    for position, path in enumerate(candidates):
+        if deadline - clock() <= 0:
+            left_out = tuple(candidate for candidate in candidates[position:] if _is_test_module(candidate))
+            return ImportGraph(worktree, imports, left_out, tuple(unreadable), plan_tip_text)
+        text = read_text(worktree, path)
+        tree = parsed_text(text, path) if text is not None else None
+        if tree is not None:
+            imports[path] = frozenset(_imported_dotted_names(tree))
+        elif holds_tests_or_fixtures(path):
+            unreadable.append(path)
+    return ImportGraph(worktree, imports, (), tuple(unreadable), plan_tip_text)

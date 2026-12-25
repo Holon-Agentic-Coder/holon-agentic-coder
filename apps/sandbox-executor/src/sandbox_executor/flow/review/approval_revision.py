@@ -50,10 +50,16 @@ class _ApprovalStanding:
 
 def _is_inside_a_checkout(repo_dir: str) -> bool:
     folder = Path(repo_dir).resolve()
-    return any((parent / ".git").exists() for parent in (folder, *folder.parents))
+    for parent in (folder, *folder.parents):
+        if (parent / ".git").exists() or ((parent / "HEAD").is_file() and (parent / "objects").is_dir()):
+            return True
+    return False
 
 
 def _newest_amendment_revision(context: FlowContext, repo_dir: str, head: str) -> str | _Ledger | None:
+    # why: a directory outside every checkout holds no ledger and no diff either, so only an equal head counts there
+    if not _is_inside_a_checkout(repo_dir):
+        return None
     unread: list[list[str]] = []
 
     def recording_git(args: list[str], **options: Any) -> Any:
@@ -69,8 +75,7 @@ def _newest_amendment_revision(context: FlowContext, repo_dir: str, head: str) -
     except OSError:
         unread.append(listed)
     if unread:
-        # why: a directory outside every checkout holds no ledger and no diff either, so only an equal head counts there
-        return _Ledger.UNREADABLE if _is_inside_a_checkout(repo_dir) else None
+        return _Ledger.UNREADABLE
     rows = read_merged_rows_at_ref(repo_dir, head, _INTENT_LEDGER, git=recording_git)
     canonical = _INTENT_LEDGER_PATHS[0]
     # why: a head whose tree holds only pending fragments has no canonical ledger to show, which is not a failed read

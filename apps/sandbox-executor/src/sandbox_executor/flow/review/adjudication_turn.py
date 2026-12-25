@@ -11,6 +11,7 @@ from sandbox_executor.flow.review.approval_gates import _is_clean_approved_revie
 from sandbox_executor.flow.review.approval_revision import _approval_counts, _seen_intent_revision
 from sandbox_executor.flow.review.carried_findings import FindingDisposition, FindingRow, finding_signature
 from sandbox_executor.flow.review.verdict import ConsensusVerdict, ReviewerResult, role_objections
+from sandbox_executor.review_intent_section import place_intent_section, render_intent_section
 
 if TYPE_CHECKING:
     from sandbox_executor.flow.context import FlowContext
@@ -214,6 +215,8 @@ def _begin_pass(rt: _LoopRuntime, state: _ReviewLoopState) -> tuple[int, tuple[s
     rejected_nits = tuple(state.rejected_history.values())
     pr_text = review_adjudication._augment_pr_text_with_rejected(rt.pr_text, rejected_nits)
     pr_text = _augment_with_prior_dispositions(pr_text, state.all_dispositions, rejected_nits)
+    # why: the frozen loop hands this text to every reviewer of the pass, so the effective intent rides in its body
+    pr_text = (pr_text[0], place_intent_section(pr_text[1], render_intent_section(rt.context.intent_data)))
     head = state.reviewed_head_sha or ""
     size = rt.ensemble_size
     turn = _pending_turn(rt.context)

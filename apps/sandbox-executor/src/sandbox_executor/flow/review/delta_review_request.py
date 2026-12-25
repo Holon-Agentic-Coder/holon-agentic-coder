@@ -7,6 +7,7 @@ from sandbox_executor.flow.review.delta_review import addressed_findings, curren
 from sandbox_executor.flow.review.delta_review_git import DeltaRepo, _pathspecs
 from sandbox_executor.flow.review.delta_review_mode import FULL, ReviewMode
 from sandbox_executor.redaction import redact_agent_secrets
+from sandbox_executor.review_intent_section import intent_section_of, place_intent_section
 from sandbox_executor.review_request import (
     ReviewRequest,
     ScopedDelta,
@@ -63,7 +64,9 @@ def build_delta_request(
         raise RuntimeError("the scoped delta diff is empty")
     files, truncated, omitted = _context_files(git, head, decision.paths, decision.context_bytes)
     addressed = tuple(addressed_findings(context))
-    body = format_delta_body(target.body or pr_text[1], ScopedDelta(decision.base, head, files, addressed, omitted))
+    # why: the body of an existing pull request wins over the given one, which alone carries the effective intent
+    described = place_intent_section(target.body or pr_text[1], intent_section_of(pr_text[1]))
+    body = format_delta_body(described, ScopedDelta(decision.base, head, files, addressed, omitted))
     shown = tuple(path for path, _ in files)
     inputs = ScopedInputs(
         files_in_full=tuple(path for path in shown if path not in truncated),

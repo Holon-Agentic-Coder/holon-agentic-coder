@@ -232,9 +232,9 @@ def test_scoped_reviewer_logs_its_inputs_and_each_command_with_its_time_before_r
 
 
 def test_a_test_run_that_could_not_be_checked_is_labelled_unchecked(trace: pytest.LogCaptureFixture) -> None:
-    call = {"kind": "test_run", "command": "pytest $TARGETS", "duration_seconds": 1.0}
+    call = {"kind": "test_run", "command": 'bash -c "$TARGETS"', "duration_seconds": 1.0}
     log_scoped_turns("iter-1/reviewer-1", [TurnResult(0, tool_calls=(call,))])
-    assert _trace_lines(trace)[1] == "Reviewer 1 turn 1 call 1/1: test_run (unchecked) 1.000s: pytest $TARGETS"
+    assert _trace_lines(trace)[1] == 'Reviewer 1 turn 1 call 1/1: test_run (unchecked) 1.000s: bash -c "$TARGETS"'
 
 
 def test_full_reviewer_keeps_its_argv_and_logs_no_trace(tmp_path: Path, trace: pytest.LogCaptureFixture) -> None:

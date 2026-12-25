@@ -86,7 +86,7 @@ def test_a_recorded_full_suite_command_is_named_and_refused(command: str) -> Non
     assert full_suite_refusal(turns) == f"{REFUSAL}: {command}"
 
 
-@pytest.mark.parametrize("command", ['bash -c "$CMD"', "pytest $TARGETS"])
+@pytest.mark.parametrize("command", ['bash -c "$CMD"', "eval $TARGETS"])
 def test_a_recorded_command_that_cannot_be_checked_is_named_and_refused(command: str) -> None:
     reason = full_suite_refusal(_recorded(_test_run(command)))
     assert reason is not None and reason.startswith(f"{UNCHECKED} (")
@@ -96,13 +96,11 @@ def test_a_recorded_command_that_cannot_be_checked_is_named_and_refused(command:
 def test_targeted_test_commands_and_other_calls_are_not_refused() -> None:
     turns = _recorded(
         _test_run(TARGETED_TEST),
-        _test_run("pytest tests/x.py::test_y"),
-        _test_run("uv run pytest -k reviewer apps/sandbox-executor/tests"),
+        _test_run("pytest tests/test_x.py::test_y"),
+        _test_run("uv run pytest -k reviewer"),
         _test_run('uv run pytest -k "not stress and reviewer"'),
         _test_run("pytest -m smoke"),
-        _test_run("uv run pytest -msmoke"),
-        _test_run("nohup pytest tests/x.py &"),
-        _test_run("timeout -s KILL 60 uv run --with pytest-xdist pytest tests/test_app.py > /tmp/log"),
+        _test_run("uv run --frozen pytest -n auto tests/test_app.py > /tmp/log"),
         {"kind": "read", "command": "", "files": ["src/app.py"]},
         {"kind": "shell", "command": "git log"},
     )

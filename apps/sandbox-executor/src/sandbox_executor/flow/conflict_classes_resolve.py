@@ -9,7 +9,7 @@ from pathlib import Path
 from sandbox_executor.flow.conflict_classes import ConflictClass, ConflictSides, read_sides, unmerged_stages
 from sandbox_executor.flow.conflict_classes_lists import appended_list_union
 from sandbox_executor.git import run_git
-from sandbox_executor.ledger.fragments import PENDING_DIR_REL
+from sandbox_executor.ledger.promoted_fragment import PromotedFragmentRefused, settle_promoted_fragment
 from sandbox_executor.ledger.reconcile import _CONFLICT_MARKERS, _insertion_union, _keeps_lines_in_order
 
 logger = logging.getLogger(__name__)
@@ -40,17 +40,9 @@ def _ledger_union_holds(merged: str, sides: ConflictSides) -> bool:
     )
 
 
-def _keep_branch_fragment(worktree: str, sides: ConflictSides) -> bool:
-    # why: rows the target already promoted are dropped by identity on read and next promotion, so none is lost.
-    _write(worktree, sides.path, sides.ours or "")
-    return _git_ok(worktree, "add", "--", sides.path)
-
-
 def _resolve_ledger(worktree: str, sides: ConflictSides) -> bool:
-    if sides.ours is not None and sides.theirs is None and sides.path.startswith(f"{PENDING_DIR_REL}/"):
-        return _keep_branch_fragment(worktree, sides)
     if sides.ours is None or sides.theirs is None:
-        return False
+        return (sides.ours is None) != (sides.theirs is None) and settle_promoted_fragment(worktree, sides.path)
     merged = _insertion_union(sides.theirs.splitlines(keepends=True), sides.ours.splitlines(keepends=True))
     if not _ledger_union_holds(merged, sides):
         return False
@@ -106,20 +98,35 @@ def _restore_stages(worktree: str, path: str, entries: str) -> None:
         run_git(["checkout-index", "-f", "--stage=2", "--", path], cwd=worktree, check=False)
 
 
+def _restore_conflict(worktree: str, path: str, entries: str) -> None:
+    _restore_stages(worktree, path, entries)
+    run_git(["checkout", "-m", "--", path], cwd=worktree, check=False)
+
+
+def _resolved_or_restored(
+    worktree: str, path: str, entries: str, resolver: Callable[[str, ConflictSides], bool]
+) -> bool:
+    try:
+        return resolver(worktree, read_sides(worktree, path))
+    except PromotedFragmentRefused:
+        # why: a refused fragment aborts the whole merge, so its conflict stages are put back before the refusal rises
+        _restore_conflict(worktree, path, entries)
+        raise
+
+
 def resolve_path(worktree: str, path: str, conflict_class: ConflictClass) -> bool:
     resolver = _RESOLVERS.get(conflict_class)
     if resolver is None:
         return False
     entries = _unmerged_entries(worktree, path)
     try:
-        resolved = resolver(worktree, read_sides(worktree, path))
+        resolved = _resolved_or_restored(worktree, path, entries, resolver)
     except (OSError, UnicodeError, RuntimeError) as exc:
         logger.warning("Mechanical %s resolution of %s failed: %s", conflict_class.value, path, exc)
         resolved = False
     if not resolved:
         # why: a doubtful resolution must never silently drop a ledger row, knowledge change or list entry.
-        _restore_stages(worktree, path, entries)
-        run_git(["checkout", "-m", "--", path], cwd=worktree, check=False)
+        _restore_conflict(worktree, path, entries)
     return resolved
 
 

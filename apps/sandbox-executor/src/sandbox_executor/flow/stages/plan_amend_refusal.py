@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import enum
+import itertools
 from collections.abc import Mapping, Sequence
 from datetime import datetime
 from typing import Any
@@ -126,7 +127,7 @@ def _latest_goal_amendment(context: FlowContext) -> tuple[int, list[str]] | None
         context.log(f"Stage 2: could not read the intent amendments on '{context.intent_branch}' ({exc}).")
         return None
     latest: tuple[int, list[str]] | None = None
-    for earlier, row in zip(rows, rows[1:], strict=False):
+    for earlier, row in itertools.pairwise(rows):
         changed = _changed_goal_fields(earlier, row) if row.get("status") == "amended" else []
         epoch = _epoch_of(row.get("amended_at") or row.get("created_at"))
         if changed and epoch is not None:
@@ -150,6 +151,7 @@ def _predating_plan_branches(context: FlowContext, candidates: Sequence[tuple[st
     for branch, ref in candidates:
         # why: a plan written in the same second as the amendment may predate it, so the tie is not adopted
         if _plan_written_epoch(context.target_worktree, branch, ref) <= amended_at:
-            context.log(f"Stage 2: plan branch '{branch}' predates the amendment of {', '.join(fields)} and is not adopted.")
+            amended = ", ".join(fields)
+            context.log(f"Stage 2: plan branch '{branch}' predates the amendment of {amended} and is not adopted.")
             predating.add(branch)
     return predating

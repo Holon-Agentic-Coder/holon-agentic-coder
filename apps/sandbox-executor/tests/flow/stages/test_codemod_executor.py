@@ -13,6 +13,7 @@ from sandbox_executor.flow import FlowContext
 from sandbox_executor.flow.review import local_tests
 from sandbox_executor.flow.stages import codemod_executor
 from sandbox_executor.flow.stages.execute import ExecuteStage
+from sandbox_executor.flow.stages.plan_amend import AMENDMENT_IN_PLACE_KEY, InPlaceAmendment
 
 from tests.process_helpers import checked_git
 
@@ -410,3 +411,54 @@ class TestExecuteStageDelegation:
         stage = ExecuteStage(context_for(repo_dir))
         assert stage.dispatch_executor() is None
         assert dispatched == ["executor"]
+
+
+CONTINUED = f"{PLAN_PREFIX}/E-3-claude-agent-claude-opus-5-5/_"
+REWRITE = [{"op": "replace_text", "path": "src/a.py", "old": "oldpkg", "new": "newpkg"}]
+
+
+@pytest.fixture
+def continued_context(repo_dir: str, tmp_path_factory: pytest.TempPathFactory) -> FlowContext:
+    origin = str(tmp_path_factory.mktemp("origin") / "origin.git")
+    checked_git(repo_dir, "init", "-q", "--bare", origin)
+    checked_git(repo_dir, "checkout", "-q", "-b", CONTINUED)
+    _write(repo_dir, "src/b.py", "earlier = 'run'\n")
+    checked_git(repo_dir, "add", "--", ".")
+    checked_git(repo_dir, "commit", "-q", "-m", "earlier run")
+    checked_git(repo_dir, "checkout", "-q", PLAN)
+    checked_git(repo_dir, "remote", "add", "origin", origin)
+    checked_git(repo_dir, "push", "-q", "origin", PLAN, CONTINUED)
+    context = context_for(repo_dir, REWRITE)
+    context.intent_branch = "I-1-x/_"
+    context.intent_data[AMENDMENT_IN_PLACE_KEY] = InPlaceAmendment(("goal",), PLAN, 1, CONTINUED, 0).as_metadata()
+    return context
+
+
+def execution_heads(repo_dir: str) -> list[str]:
+    heads = checked_git(repo_dir, "for-each-ref", "--format=%(refname:short)", f"refs/heads/{PLAN_PREFIX}/")
+    return [head for head in heads.split() if "/E-" in head]
+
+
+class TestContinuedExecutionBranch:
+    def test_codemod_continues_recorded_execution_branch(self, continued_context):
+        repo_dir = continued_context.target_worktree
+        earlier_tip = checked_git(repo_dir, "rev-parse", CONTINUED)
+
+        assert codemod_executor.run_codemod_execution(continued_context, REWRITE, ok_gate) == 0
+
+        assert checked_git(repo_dir, "rev-parse", "--abbrev-ref", "HEAD") == CONTINUED
+        assert checked_git(repo_dir, "rev-parse", f"{CONTINUED}~1") == earlier_tip
+        assert checked_git(repo_dir, "show", f"{CONTINUED}:src/a.py").startswith("import newpkg")
+        assert execution_heads(repo_dir) == [CONTINUED]
+        assert Path(repo_dir, "executions/E-3-claude-agent-claude-opus-5-5.md").is_file()
+
+    def test_failed_codemod_resets_continued_branch_without_deleting(self, continued_context):
+        repo_dir = continued_context.target_worktree
+        earlier_tip = checked_git(repo_dir, "rev-parse", CONTINUED)
+
+        assert codemod_executor.run_codemod_execution(continued_context, REWRITE, failing_gate) == 1
+
+        assert execution_heads(repo_dir) == [CONTINUED]
+        assert checked_git(repo_dir, "rev-parse", CONTINUED) == earlier_tip
+        assert checked_git(repo_dir, "rev-parse", "--abbrev-ref", "HEAD") == PLAN
+        assert checked_git(repo_dir, "status", "--porcelain") == ""

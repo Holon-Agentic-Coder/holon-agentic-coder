@@ -20,7 +20,7 @@ from sandbox_executor.flow.checkpoint_discovery import get_default_checkpoint_pa
 from sandbox_executor.flow.pipeline_replan import _ReplanMixin
 from sandbox_executor.flow.review import local_tests
 from sandbox_executor.flow.stages import codemod_executor, plan_amend_refusal
-from sandbox_executor.flow.stages.plan_amend import AMENDMENT_IN_PLACE_KEY, REVISE_PLAN_TOKEN
+from sandbox_executor.flow.stages.plan_amend import AMENDMENT_IN_PLACE_KEY
 from sandbox_executor.flow.stages.touch_set_guard import TOUCH_SET_VIOLATION
 from sandbox_executor.ledger import read_merged_rows_at_ref
 from sandbox_executor.naming import parse_stage_id
@@ -39,7 +39,7 @@ NOTHING_WRITTEN = "Nothing was written"
 PIPELINE_REPLAN = "sandbox_executor.flow.pipeline_replan"
 PASSING_TESTS = TestMeasurement(1.0, 2, 0, 0, 0, None, "")
 CALIBRATION_REPORT = "_calibration.md"
-CODEMOD = {"op": "replace_text", "path": "src/app.py", "old": "print(", "new": "print( "}
+CODEMOD = {"op": "replace_text", "path": "src/app.py", "old": "implemented", "new": "rewritten by the codemod"}
 
 
 def _checkpoint_path(flow: AmendedFlow) -> Path:
@@ -143,7 +143,8 @@ def _push_goal_amendment_row(flow: AmendedFlow, amended_at: int) -> None:
 
 def _over_budget() -> StageResult:
     payload = {"over_budget": True, "entropy": 12.6, "entropy_budget": 5.0}
-    return StageResult(FlowStage.EXECUTE, StageStatus.FAILED, error="Execute stage failed: over budget", payload=payload)
+    error = "Execute stage failed: over budget"
+    return StageResult(FlowStage.EXECUTE, StageStatus.FAILED, error=error, payload=payload)
 
 
 @pytest.fixture
@@ -212,7 +213,7 @@ def test_case_b_codemod_continues_existing_execution_branch(
     new_tip = _git(executed.origin, "rev-parse", branch)
     assert new_tip != earlier_tip
     assert _git(executed.origin, "rev-list", "--count", f"{earlier_tip}..{new_tip}") == "1"
-    assert "print( " in _git(executed.origin, "show", f"{new_tip}:src/app.py")
+    assert "rewritten by the codemod" in _git(executed.origin, "show", f"{new_tip}:src/app.py")
     assert result.payload["execution_branch"] == executed.context.execution_branch == branch
 
 

@@ -178,7 +178,8 @@ def test_in_place_amended_replan_keeps_the_recorded_plan_branch(monkeypatch: pyt
         return filepath or "checkpoint.json"
 
     halted = StageResult(FlowStage.REVIEW, StageStatus.HALTED_FOR_HUMAN, payload={"halted_for_human": True})
-    monkeypatch.setattr(pipeline_module, "run_intent_stage", lambda _c: StageResult(FlowStage.INTENT, StageStatus.SUCCESS))
+    intent = StageResult(FlowStage.INTENT, StageStatus.SUCCESS)
+    monkeypatch.setattr(pipeline_module, "run_intent_stage", lambda _c: intent)
     monkeypatch.setattr(pipeline_module, "run_plan_stage", plan)
     monkeypatch.setattr(pipeline_module, "run_execute_stage", lambda _c: next(executes))
     monkeypatch.setattr(pipeline_module, "save_checkpoint", snapshot)

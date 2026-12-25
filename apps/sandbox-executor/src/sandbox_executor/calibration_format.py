@@ -10,6 +10,7 @@ import subprocess
 from pathlib import Path
 
 from sandbox_executor.plan_artifact_format import format_plan_artifact
+from sandbox_executor.prettier_config_guard import config_isolation_flags
 from sandbox_executor.redaction import redact_agent_secrets
 
 logger = logging.getLogger(__name__)
@@ -241,7 +242,7 @@ def _run_prettier(mode: str, report_rel: str, target_worktree: str) -> subproces
         detect_pinned_prettier_version(target_worktree)
     )
     return subprocess.run(
-        [*cmd, mode, report_rel],
+        [*cmd, *config_isolation_flags(target_worktree, report_rel), mode, report_rel],
         cwd=target_worktree,
         capture_output=True,
         text=True,

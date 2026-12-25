@@ -12,6 +12,7 @@ from sandbox_executor.plan_artifact_format import (
     format_plan_artifact,
     is_markdown_file_inside,
 )
+from sandbox_executor.prettier_config_guard import config_isolation_flags
 from sandbox_executor.redaction import redact_then_truncate
 from sandbox_executor.ref_names import INTENT_SUFFIX
 
@@ -50,7 +51,7 @@ def _repository_prettier(mode: str, notes_rel: str, repo_dir: str) -> subprocess
     if cmd is None:
         raise FileNotFoundError(_NO_PRETTIER_COMMAND)
     return subprocess.run(
-        [*cmd, mode, notes_rel],
+        [*cmd, *config_isolation_flags(repo_dir, notes_rel), mode, notes_rel],
         cwd=repo_dir,
         capture_output=True,
         text=True,

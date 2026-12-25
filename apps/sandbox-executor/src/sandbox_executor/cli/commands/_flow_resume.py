@@ -26,6 +26,8 @@ RUN_SWITCHES = (
     "targeted_execute_tests",
     "targeted_review_tests",
 )
+# why: the intent asks a resumed flow to keep this switch, so the checkpointed value stays on without the flag.
+KEPT_RUN_SWITCHES = ("background_test_measurement",)
 _PROXY_SWITCHES = ("token_reduce", "mitm_web")
 
 
@@ -73,6 +75,8 @@ def apply_run_switches(context: Any, args: argparse.Namespace) -> None:
             logger.warning(message)
             context.log(message)
         setattr(context, name, given)
+    for name in KEPT_RUN_SWITCHES:
+        setattr(context, name, getattr(context, name) is True or bool(getattr(args, name, False)))
     context.auto_calibrate = not context.skip_calibrate
     seed_last_reviewed_head(context)
     choose_resume_stage(args, context)

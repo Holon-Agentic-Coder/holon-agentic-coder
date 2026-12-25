@@ -246,11 +246,20 @@ def pre_existing_untouched(
 
 
 def _extract_snapshot(workspace: str, commit: str, root: str) -> bool:
-    with subprocess.Popen(["git", "archive", "--format=tar", commit], cwd=workspace, stdout=subprocess.PIPE) as proc:
-        assert proc.stdout is not None
-        with tarfile.open(fileobj=proc.stdout, mode="r|") as archive:
+    archive_dir = tempfile.mkdtemp(prefix="holon-test-base-archive-")
+    tar_path = os.path.join(archive_dir, "base.tar")
+    try:
+        # why: a streamed archive cannot be retried after a failed object read; a file archive is rewritten by a retry
+        archive_command = ["archive", "--format=tar", "-o", tar_path, commit]
+        archived = run_git(archive_command, cwd=workspace, check=False, timeout=None)
+        if archived.returncode != 0:
+            logger.warning("Baseline snapshot of %s could not be archived: %s", commit, archived.stderr.strip())
+            return False
+        with tarfile.open(tar_path) as archive:
             archive.extractall(root, filter="data")
-        return proc.wait() == 0
+        return True
+    finally:
+        shutil.rmtree(archive_dir, ignore_errors=True)
 
 
 class BaseSnapshot:

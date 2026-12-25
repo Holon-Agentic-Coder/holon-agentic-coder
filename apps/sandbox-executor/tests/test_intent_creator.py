@@ -9,6 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from sandbox_executor import git_object_retry
 from sandbox_executor.entrypoint import intent_creator
 from sandbox_executor.intent_assumption_rules import default_assumptions_fields
 
@@ -405,3 +406,47 @@ def test_a_sub_intent_row_carries_its_lineage_names_unchanged_next_to_its_own_na
         "branch": child_id,
     }
     assert start_calls[0][2:] == (lineage["target_branch"], f"{child_id}/_")
+
+
+_UNREADABLE_OBJECT = "ce013625030ba8dba906f756967f9e9ca394464a"
+
+
+def _scripted_git(monkeypatch: pytest.MonkeyPatch, *returncodes: int) -> list[list[str]]:
+    calls: list[list[str]] = []
+    remaining = list(returncodes)
+    stderr = f"error: unable to open loose object {_UNREADABLE_OBJECT}: Permission denied\n"
+
+    def run(args: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        calls.append(list(args))
+        returncode = remaining.pop(0) if len(remaining) > 1 else remaining[0]
+        return subprocess.CompletedProcess(args, returncode, "", stderr if returncode else "")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(git_object_retry, "wait_before_retry", lambda _seconds: None)
+    monkeypatch.setattr(git_object_retry, "retry_wait_budget", git_object_retry.WaitBudget())
+    return calls
+
+
+def test_run_cmd_retries_a_transient_unreadable_object(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = _scripted_git(monkeypatch, 128, 128, 0)
+    assert intent_creator.run_cmd(["git", "show", "HEAD:intent.json"]).returncode == 0
+    assert len(calls) == 3
+
+
+def test_run_cmd_lasting_failure_prints_the_note_and_exits(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    calls = _scripted_git(monkeypatch, 128)
+    with pytest.raises(SystemExit) as exc_info:
+        intent_creator.run_cmd(["git", "show", "HEAD:intent.json"])
+    assert exc_info.value.code == 128
+    assert len(calls) == 4
+    stderr_block = capsys.readouterr().out.split("Stderr:\n", 1)[1]
+    assert stderr_block.startswith(f"git could not read object {_UNREADABLE_OBJECT} after 4 attempts")
+    assert "resumable" in stderr_block.splitlines()[0]
+
+
+def test_run_cmd_does_not_retry_a_non_git_command(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = _scripted_git(monkeypatch, 128)
+    assert intent_creator.run_cmd(["gh", "issue", "view"], check=False).returncode == 128
+    assert len(calls) == 1

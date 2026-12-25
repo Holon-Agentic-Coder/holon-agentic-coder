@@ -3,6 +3,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from sandbox_executor import git_object_retry
 from sandbox_executor.entrypoint import local_hygiene_gate, review_markdown_gate
 from sandbox_executor.entrypoint.local_hygiene_gate import (
     check_prettier_version_parity,
@@ -279,3 +280,43 @@ def test_binary_files_do_not_crash_default_runner_or_growth_check(tmp_path: Path
 
     assert outcome.ok is True
     assert outcome.errors == ()
+
+
+UNREADABLE_OBJECT = "ce013625030ba8dba906f756967f9e9ca394464a"
+UNREADABLE_STDERR = f"error: unable to open loose object {UNREADABLE_OBJECT}: Permission denied\n"
+
+
+@pytest.fixture
+def scripted_run(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
+    calls: list[list[str]] = []
+    monkeypatch.setattr(git_object_retry, "wait_before_retry", lambda _seconds: None)
+    monkeypatch.setattr(git_object_retry, "retry_wait_budget", git_object_retry.WaitBudget())
+
+    def run(command: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        calls.append(list(command))
+        returncode = 0 if len(calls) > 1 and command[-1] == "HEAD:transient.py" else 128
+        return subprocess.CompletedProcess(command, returncode, "base\n", "" if returncode == 0 else UNREADABLE_STDERR)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    return calls
+
+
+def test_default_runner_retries_a_transient_unreadable_object(tmp_path: Path, scripted_run: list[list[str]]) -> None:
+    result = local_hygiene_gate._default_run(str(tmp_path))(["git", "show", "HEAD:transient.py"])
+    assert result.returncode == 0
+    assert len(scripted_run) == 2
+
+
+def test_default_runner_lasting_unreadable_object_puts_the_note_first(
+    tmp_path: Path, scripted_run: list[list[str]]
+) -> None:
+    result = local_hygiene_gate._default_run(str(tmp_path))(["git", "show", "HEAD:lasting.py"])
+    assert result.returncode == 128
+    assert len(scripted_run) == 4
+    assert result.stderr.startswith(f"git could not read object {UNREADABLE_OBJECT} after 4 attempts")
+
+
+def test_default_runner_runs_a_tool_that_is_not_git_once(tmp_path: Path, scripted_run: list[list[str]]) -> None:
+    result = local_hygiene_gate._default_run(str(tmp_path))(["ruff", "check", "lasting.py"])
+    assert result.stderr == UNREADABLE_STDERR
+    assert len(scripted_run) == 1

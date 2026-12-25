@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-import functools
+import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath
@@ -15,14 +15,16 @@ from sandbox_executor.acceptance_contract import (
     normalised_criterion,
 )
 from sandbox_executor.flow.context import FlowContext
+from sandbox_executor.flow.github.adapter import GitHubAdapter, parse_gh_json
 from sandbox_executor.flow.issue_criteria import asked_criteria, collect_issue_boxes, intent_criteria
-from sandbox_executor.flow.review.approval_fingerprint import is_bookkeeping_only_move
+from sandbox_executor.flow.review.acceptance_check import record_head_covers
 from sandbox_executor.git_repository import GitCommandError, GitRepository
 
 NO_RECORD_REASON = "no acceptance check verdict covers this head"
 ACCEPTANCE_CHECK_RECORD_MISSING = "acceptance_check_record_missing"
 ACCEPTANCE_CRITERIA_NOT_PARSED = "acceptance_criteria_not_parsed"
 _NO_RECORD_CAUSE = "the review loop recorded no acceptance check"
+_SLICE_CARD_RE = re.compile(r"#(\d+)")
 
 
 @dataclass(frozen=True)
@@ -57,7 +59,7 @@ def recorded_verdicts(context: FlowContext, repo_dir: str, head_sha: str, asked:
     record = review_acceptance_record(context)
     if not isinstance(record, dict):
         return RecordedVerdicts(missing_cause=_NO_RECORD_CAUSE)
-    covers = functools.partial(is_bookkeeping_only_move, repo_dir)
+    covers = record_head_covers(context, repo_dir)
     if not acceptance_record_reusable(record, asked, head_sha, covers):
         return RecordedVerdicts(missing_cause=_not_covering_cause(head_sha))
     verdicts = criteria_verdicts(record["verdicts"], asked)
@@ -80,3 +82,16 @@ def exists_at_head(repo_dir: str, head_sha: str, path: str) -> bool:
     except (OSError, GitCommandError):
         return False
     return listed.returncode == 0
+
+
+def slice_card_delivers(adapter: GitHubAdapter, slice_target: str, criterion: str) -> bool:
+    card = _SLICE_CARD_RE.fullmatch(slice_target.strip())
+    if card is None:
+        return False
+    proc = adapter.gh(["issue", "view", card.group(1), "--json", "state,body,comments"])
+    data = parse_gh_json(proc.stdout) if proc.returncode == 0 else None
+    if not isinstance(data, dict) or str(data.get("state") or "").upper() != "CLOSED":
+        return False
+    wanted = normalised_criterion(criterion)
+    boxes = collect_issue_boxes(data)
+    return any(box["checked"] and normalised_criterion(str(box["text"])) == wanted for box in boxes)

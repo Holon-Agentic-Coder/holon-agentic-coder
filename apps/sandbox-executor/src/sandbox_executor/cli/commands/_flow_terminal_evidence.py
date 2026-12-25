@@ -63,6 +63,7 @@ class PullRequestEvidence:
     unconfirmed_attestations: frozenset[str] = frozenset()
     recorded: Mapping[str, CriterionVerdict] = field(default_factory=dict)
     path_exists_at_head: Callable[[str], bool] = lambda _path: False
+    slice_card_delivers: Callable[[str, str], bool] = lambda _card, _criterion: False
 
 
 def _cleaned_path_token(token: str) -> str:
@@ -181,9 +182,9 @@ def _verdict_without_diff(text: str, ticked: bool, evidence: PullRequestEvidence
 
 
 def _recorded_verdict(text: str, evidence: PullRequestEvidence) -> tuple[bool, str]:
-    _criterion, slice_target = split_slice_annotation(text)
+    criterion, slice_target = split_slice_annotation(text)
     if slice_target is not None:
-        return False, f"{SLICED_REASON}: {slice_target}"
+        return evidence.slice_card_delivers(slice_target, criterion), f"{SLICED_REASON}: {slice_target}"
     verdict = evidence.recorded.get(normalised_criterion(text))
     if verdict is not None and verdict.verdict != MET:
         return False, verdict.reason

@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult, StageStatus
 from sandbox_executor.flow.github.adapter import GitHubAdapter
-from sandbox_executor.flow.github.pr_halt import hold_halted_pr, on_hold_marker
+from sandbox_executor.flow.github.pr_halt import hold_halted_pr, is_flow_approved, on_hold_marker
 
 PR_NUMBER = 51
 UNVERIFIED_REPORT = "CI on final head abc1234 is not verified (pending). Not merge-ready."
@@ -147,3 +147,105 @@ def test_halted_flow_on_hold_comment_is_unchanged(tmp_path: Path) -> None:
         "- **Cause:** Stage `calibrate` failed: end-of-flow sync blocked\n\n"
         "<!-- holon-pr-on-hold:calibrate-failed -->"
     ]
+
+
+ACCEPTANCE_HEAD = "a" * 40
+ACCEPTANCE_CRITERIA = ["The loop records the verdict", "A failed check halts the flow"]
+
+
+def _acceptance_record(head_sha: str = ACCEPTANCE_HEAD, *unmet: str) -> dict[str, Any]:
+    verdicts = [
+        {"criterion": text, "verdict": "unmet" if text in unmet else "met", "reason": f"diff judged {text[:10]}"}
+        for text in ACCEPTANCE_CRITERIA
+    ]
+    return {"head_sha": head_sha, "criteria": list(ACCEPTANCE_CRITERIA), "verdicts": verdicts}
+
+
+def _approved_with_issue(
+    tmp_path: Path, consensus_extra: dict[str, Any], closing_issue: str | None = "#42"
+) -> FlowContext:
+    consensus = {"approved": True, "target_commit": ACCEPTANCE_HEAD, **consensus_extra}
+    context = FlowContext(
+        target_worktree=str(tmp_path),
+        execution_branch="feat/acceptance",
+        token_reduce=False,
+        stage_results={
+            "review": StageResult(
+                stage=FlowStage.REVIEW,
+                status=StageStatus.APPROVED,
+                payload={"pr": {"pr_number": PR_NUMBER}, "consensus": consensus},
+            ),
+            "calibrate": StageResult(stage=FlowStage.CALIBRATE, status=StageStatus.SUCCESS),
+        },
+    )
+    context.closing_issue = closing_issue
+    return context
+
+
+@pytest.mark.parametrize(
+    "record",
+    [
+        _acceptance_record(),
+        {**_acceptance_record("b" * 40), "covers_head_sha": ACCEPTANCE_HEAD},
+        {"head_sha": ACCEPTANCE_HEAD, "criteria": [], "verdicts": []},
+    ],
+)
+def test_an_approved_flow_with_a_covering_acceptance_record_leaves_draft(
+    tmp_path: Path, record: dict[str, Any]
+) -> None:
+    context = _approved_with_issue(tmp_path, {"acceptance_record": record})
+
+    assert is_flow_approved(context) is True
+    run, outcome = _hold_pr(context, is_draft=False)
+    assert outcome["reason"] == "not_held"
+    assert run.comment_bodies() == []
+    assert ["gh", "pr", "ready", "--undo", str(PR_NUMBER)] not in run.argvs
+
+
+@pytest.mark.parametrize(
+    "consensus_extra",
+    [{}, {"acceptance_record": _acceptance_record("c" * 40)}, {"acceptance_record": {"head_sha": ACCEPTANCE_HEAD}}],
+)
+def test_an_approved_flow_without_a_covering_record_stays_draft(
+    tmp_path: Path, consensus_extra: dict[str, Any]
+) -> None:
+    context = _approved_with_issue(tmp_path, consensus_extra)
+
+    assert is_flow_approved(context) is False
+    run, outcome = _hold_pr(context, is_draft=False)
+    assert outcome["ok"] is True
+    assert ["gh", "pr", "ready", "--undo", str(PR_NUMBER)] in run.argvs
+    [comment] = run.comment_bodies()
+    assert f"No acceptance record covers head {ACCEPTANCE_HEAD}." in comment
+    assert on_hold_marker("acceptance-unverified") in comment
+
+
+def test_unmet_acceptance_criteria_keep_the_pr_draft_and_name_every_criterion(tmp_path: Path) -> None:
+    record = _acceptance_record(ACCEPTANCE_HEAD, *ACCEPTANCE_CRITERIA)
+    context = _approved_with_issue(tmp_path, {"acceptance_record": record})
+
+    assert is_flow_approved(context) is False
+    run, _outcome = _hold_pr(context, is_draft=False)
+    [comment] = run.comment_bodies()
+    assert "2 acceptance criteria unmet" in comment
+    assert all(f"{text}: diff judged {text[:10]}" in comment for text in ACCEPTANCE_CRITERIA)
+    assert on_hold_marker("acceptance-unmet") in comment
+
+
+def test_a_failed_acceptance_check_keeps_the_pr_draft_and_names_the_cause(tmp_path: Path) -> None:
+    context = _approved_with_issue(tmp_path, {"acceptance_failure": "the judge wrote no reply"})
+
+    assert is_flow_approved(context) is False
+    run, _outcome = _hold_pr(context, is_draft=False)
+    [comment] = run.comment_bodies()
+    assert "Acceptance check failed: the judge wrote no reply" in comment
+    assert on_hold_marker("acceptance-check-failed") in comment
+
+
+@pytest.mark.parametrize("consensus_extra", [{}, {"status": "merged"}])
+def test_a_flow_without_a_linked_issue_or_with_a_merged_pr_keeps_todays_ready_rule(
+    tmp_path: Path, consensus_extra: dict[str, Any]
+) -> None:
+    closing_issue = None if not consensus_extra else "#42"
+
+    assert is_flow_approved(_approved_with_issue(tmp_path, consensus_extra, closing_issue)) is True

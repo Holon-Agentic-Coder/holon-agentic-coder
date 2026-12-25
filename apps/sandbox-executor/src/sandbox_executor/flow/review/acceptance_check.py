@@ -4,7 +4,7 @@ import contextlib
 import functools
 import json
 import os
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -32,7 +32,11 @@ from sandbox_executor.flow.issue_criteria import (
     resolve_issue_number,
 )
 from sandbox_executor.flow.review import loop_state
-from sandbox_executor.flow.review.approval_fingerprint import is_bookkeeping_only_move
+from sandbox_executor.flow.review.approval_fingerprint import (
+    approval_fingerprint_of,
+    fingerprints_match,
+    is_bookkeeping_only_move,
+)
 from sandbox_executor.flow.review.ci_unchanged_guard import _evaluate_iteration_exit
 from sandbox_executor.flow.review.container_agent import container_agent
 from sandbox_executor.flow.review.ensemble import _review_base_ref
@@ -106,10 +110,23 @@ def review_consensus(context: FlowContext) -> dict[str, Any]:
     return consensus if isinstance(consensus, dict) else {}
 
 
+def _head_covers(repo_dir: str, base_branch: str, recorded_head: str, head_sha: str) -> bool:
+    if is_bookkeeping_only_move(repo_dir, recorded_head, head_sha):
+        return True
+    # why: a mechanical target merge keeps the change fingerprint, which approval coverage also accepts
+    recorded = approval_fingerprint_of(repo_dir, recorded_head, base_branch)
+    return fingerprints_match(recorded, approval_fingerprint_of(repo_dir, head_sha, base_branch))
+
+
+def record_head_covers(context: FlowContext, repo_dir: str) -> Callable[[str, str], bool]:
+    base_branch = str(review_consensus(context).get("base_branch") or context.target_branch)
+    return functools.partial(_head_covers, repo_dir, base_branch)
+
+
 def covering_record(
     rt: _LoopRuntime, state: loop_state._ReviewLoopState, criteria: Sequence[str], head_sha: str
 ) -> dict[str, Any] | None:
-    covers = functools.partial(is_bookkeeping_only_move, rt.repo_dir)
+    covers = record_head_covers(rt.context, rt.repo_dir)
     for record in (state.acceptance_record, review_consensus(rt.context).get(ACCEPTANCE_RECORD_KEY)):
         if isinstance(record, dict) and acceptance_record_reusable(record, criteria, head_sha, covers):
             return dict(record)

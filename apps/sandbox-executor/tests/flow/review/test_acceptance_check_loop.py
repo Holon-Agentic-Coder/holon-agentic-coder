@@ -256,6 +256,25 @@ def test_a_ledger_only_commit_reuses_the_record_and_a_code_commit_checks_again(t
     assert rechecked["consensus"][ACCEPTANCE_RECORD_KEY]["head_sha"] == code_change
 
 
+def test_a_mechanical_target_merge_keeps_the_fingerprint_and_reuses_the_record(tmp_path, monkeypatch):
+    _real_git(tmp_path, "init", "-q", "-b", "main")
+    _commit(tmp_path, "README.txt", "base\n")
+    _real_git(tmp_path, "checkout", "-q", "-b", "feature-x")
+    checked = _commit(tmp_path, "src/app.py", "print('meets the criteria')\n")
+    _real_git(tmp_path, "checkout", "-q", "main")
+    target_moved = _commit(tmp_path, "src/other.py", "print('landed on main')\n")
+    _real_git(tmp_path, "update-ref", "refs/remotes/origin/main", target_moved)
+    _real_git(tmp_path, "checkout", "-q", "feature-x")
+    _real_git(tmp_path, "-c", "user.name=t", "-c", "user.email=t@example.com", "merge", "-q", "--no-edit", "main")
+    merged = _real_git(tmp_path, "rev-parse", "HEAD")
+    check = ScriptedCheck(verdicts_reply())
+
+    reused, _ctx = run_loop_at_head(tmp_path, monkeypatch, check, merged, {ACCEPTANCE_RECORD_KEY: _record_at(checked)})
+
+    assert check.calls == []
+    assert reused["consensus"][ACCEPTANCE_RECORD_KEY]["covers_head_sha"] == merged
+
+
 def _attesting_issue_cli(merged_state: str | None) -> Any:
     body = _issue_body(CRITERIA).replace(f"- [ ] {CRITERIA[0]}", f"- [x] {CRITERIA[0]}")
     comments = [{"body": f"- met: {CRITERIA[0]}\n\n<!-- holon-acceptance-sync:pr-40 -->"}]

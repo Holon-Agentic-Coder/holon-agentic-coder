@@ -32,7 +32,12 @@ from sandbox_executor.cli.commands._flow_terminal_pr_section import (
     place_pull_request_section,
     pull_request_section,
 )
-from sandbox_executor.cli.commands._flow_terminal_record import asked_texts, exists_at_head, recorded_verdicts
+from sandbox_executor.cli.commands._flow_terminal_record import (
+    asked_texts,
+    exists_at_head,
+    recorded_verdicts,
+    slice_card_delivers,
+)
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.github.adapter import GitHubAdapter, parse_gh_json
 from sandbox_executor.flow.issue_criteria import (
@@ -304,6 +309,7 @@ def verify_and_sync_acceptance(
         unconfirmed_attestations=unconfirmed,
         recorded=recorded.by_criterion,
         path_exists_at_head=partial(exists_at_head, adapter.repo_dir, verdict.head_sha),
+        slice_card_delivers=partial(slice_card_delivers, adapter),
     )
     earlier_met = earlier_met_rows(_earlier_resolution_body(issue_data, verdict.pr_number), with_held=True)
     evaluated = _evaluate_all_boxes(raw_boxes, evidence, earlier_met)

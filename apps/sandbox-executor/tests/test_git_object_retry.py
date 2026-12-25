@@ -17,12 +17,12 @@ from sandbox_executor.git_object_retry import (
     UnreadableObjectCalledProcessError,
     WaitBudget,
     git_subcommand,
-    is_retry_safe,
     lasting_failure_note,
     run_with_object_retry,
     unreadable_loose_object,
 )
 from sandbox_executor.git_repository import UnreadableObjectGitError
+from sandbox_executor.git_retry_proof import decide_retry, record_before_first_run
 from sandbox_executor.git_retry_state import clone_destination, split_global_options
 
 OBJECT_ID = "ce013625030ba8dba906f756967f9e9ca394464a"
@@ -33,18 +33,21 @@ UNREADABLE_READ = subprocess.CompletedProcess(["git"], 128, "", UNREADABLE)
 SUCCEEDED = subprocess.CompletedProcess(["git"], 0, "", "")
 
 HEAD = "rev-parse --verify -q HEAD"
-INDEX = "ls-files --stage"
+INDEX = "ls-files --stage --full-name --"
 REFS = "for-each-ref --format=%(objectname) %(refname)"
-WORK_TREE = "ls-files --modified --deleted --others --exclude-standard"
+WORK_TREE = "ls-files --modified --deleted --others --exclude-standard --full-name -z --"
+PLACES = "rev-parse --path-format=absolute --show-toplevel --git-path hooks"
 PARENT = "rev-parse --verify -q HEAD^1"
 PARENTS = "rev-list --parents -n 1 HEAD"
 DIFF_INDEX = "diff-index --cached --quiet HEAD"
 OLD_HEAD = "1" * 40
 NEW_HEAD = "2" * 40
-PROOF_READS = frozenset({HEAD, INDEX, REFS, WORK_TREE, PARENT, PARENTS, DIFF_INDEX})
+PROOF_READS = frozenset({HEAD, INDEX, REFS, WORK_TREE, PLACES, PARENT, PARENTS, DIFF_INDEX})
 
 
 read = functools.partial(subprocess.CompletedProcess, ["git"])
+WORK_TREE_ROOT = Path(__file__).parent
+NO_HOOK_PLACES = read(0, f"{WORK_TREE_ROOT}\n{WORK_TREE_ROOT / 'hooks-directory-that-does-not-exist'}\n")
 
 
 @pytest.fixture(autouse=True)
@@ -75,9 +78,11 @@ class ScriptedGit:
     def __call__(self, cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
         self.calls.append((list(cmd), kwargs))
         split = split_global_options(cmd)
-        key = " ".join([split.subcommand, *split.arguments]) if split else ""
+        arguments = split.arguments if split else []
+        told_before_paths = arguments[: arguments.index("--") + 1] if "--" in arguments else arguments
+        key = " ".join([split.subcommand, *told_before_paths]) if split else ""
         if key in PROOF_READS:
-            return self._next(self._probes.get(key, [read(0, "")]))
+            return self._next(self._probes.get(key, [NO_HOOK_PLACES if key == PLACES else read(0, "")]))
         self.runs.append(list(cmd))
         return self._next(self._outcomes)
 
@@ -157,8 +162,10 @@ def test_every_other_git_failure_runs_once(
         ["git", "--git-dir", "/repo/.git", "--no-optional-locks", "rev-parse", "HEAD"],
     ],
 )
-def test_retry_safe_commands_are_listed(command: list[str]) -> None:
-    assert is_retry_safe(command)
+def test_retry_safe_commands_are_listed(command: list[str], waits: list[float], tmp_path: Path) -> None:
+    git = ScriptedGit(UNREADABLE_READ, SUCCEEDED)
+    assert GitRepository(str(tmp_path / "missing-repo"), runner=git).run(command).returncode == 0
+    assert git.runs == [command, command]
 
 
 @pytest.mark.parametrize(
@@ -183,7 +190,6 @@ def test_unlisted_git_commands_run_once_and_still_carry_the_note_first(
     command: list[str], waits: list[float], tmp_path: Path
 ) -> None:
     repo = str(tmp_path / "missing-repo")
-    assert not is_retry_safe(command)
     git = ScriptedGit(UNREADABLE_READ)
     res = GitRepository(repo, runner=git).run(command, check=False)
     assert len(git.calls) == 1
@@ -207,7 +213,7 @@ def test_merge_outside_the_retry_list_names_the_reason() -> None:
 def test_global_options_are_skipped_to_find_the_subcommand() -> None:
     assert git_subcommand(["git", "-C", "dir", "-c", "k=v=w", "fetch", "origin"]) == "fetch"
     assert git_subcommand(["fetch"]) is None
-    assert not is_retry_safe(["status"])
+    assert not decide_retry(["status"], record_before_first_run(["status"], None, False), None).run_again
 
 
 def test_run_git_retries_a_transient_unreadable_object(
@@ -359,7 +365,7 @@ def test_output_already_annotated_by_an_inner_runner_is_not_retried_again(waits:
         (["fetch", "origin"], {HEAD: [read(0, OLD_HEAD)], REFS: [read(0, f"{OLD_HEAD} refs/heads/main\n")]}),
         (
             ["checkout", "--detach", "abc"],
-            {HEAD: [read(0, OLD_HEAD)], INDEX: [read(0, "100644 abc 0\ta.txt\n")], WORK_TREE: [read(0, "b.txt\n")]},
+            {HEAD: [read(0, OLD_HEAD)], INDEX: [read(0, "100644 abc 0\ta.txt\n")], WORK_TREE: [read(0, "b.txt\0")]},
         ),
         (["commit", "-m", "x"], {HEAD: [read(0, OLD_HEAD)]}),
     ],
@@ -376,34 +382,38 @@ def test_a_writer_whose_proof_is_unchanged_is_run_again(
 @pytest.mark.parametrize(
     ("command", "probes", "reason"),
     [
-        (["add", "a.txt"], {INDEX: [read(0, ""), read(0, "100644 abc 0\ta.txt\n")]}, "git add changed the index"),
+        (
+            ["add", "a.txt"],
+            {INDEX: [read(0, ""), read(0, "100644 abc 0\ta.txt\n")]},
+            "the first run changed the index",
+        ),
         (
             ["fetch", "origin"],
             {
                 HEAD: [read(0, OLD_HEAD)],
                 REFS: [read(0, f"{OLD_HEAD} refs/remotes/origin/main\n"), read(0, f"{NEW_HEAD} x\n")],
             },
-            "git fetch changed HEAD or a ref",
+            "the first run changed a ref",
         ),
         (
             ["checkout", "--detach", "abc"],
             {HEAD: [read(0, OLD_HEAD), read(0, NEW_HEAD)], INDEX: [read(0, "")], WORK_TREE: [read(0, "")]},
-            "git checkout --detach changed HEAD, the index or the work tree",
+            "the first run changed HEAD",
         ),
         (
             ["checkout", "--detach", "abc"],
-            {HEAD: [read(0, OLD_HEAD)], INDEX: [read(0, "")], WORK_TREE: [read(0, ""), read(0, "a.txt\n")]},
-            "git checkout --detach changed HEAD, the index or the work tree",
+            {HEAD: [read(0, OLD_HEAD)], INDEX: [read(0, "")], WORK_TREE: [read(0, ""), read(0, "a.txt\0")]},
+            "the first run changed the work tree",
         ),
         (
             ["commit", "-m", "x"],
             {HEAD: [read(0, OLD_HEAD), read(0, NEW_HEAD)], PARENT: [read(0, "3" * 40)], DIFF_INDEX: [read(0, "")]},
-            "git commit moved HEAD without matching the index",
+            "the first run changed HEAD",
         ),
         (
             ["commit", "-m", "x"],
             {HEAD: [read(0, OLD_HEAD), read(0, NEW_HEAD)], PARENT: [read(0, OLD_HEAD)], DIFF_INDEX: [read(1, "")]},
-            "git commit moved HEAD without matching the index",
+            "the first run changed HEAD",
         ),
         (["add", "a.txt"], {INDEX: [read(128, "")]}, "the proof could not be read"),
         (["commit", "-m", "x"], {HEAD: [read(0, OLD_HEAD), read(128, "")]}, "the proof could not be read"),
@@ -471,6 +481,34 @@ def test_a_writer_without_a_probe_is_never_run_again() -> None:
     retried = run_with_object_retry(["git", "add", "a.txt"], attempt)
     assert attempts == [1]
     assert retried.note().endswith("not run again: the proof could not be read")
+
+
+def test_a_reader_of_standard_input_whose_input_is_not_held_runs_once(waits: list[float]) -> None:
+    attempts: list[int] = []
+
+    def attempt() -> subprocess.CompletedProcess[str]:
+        attempts.append(1)
+        return UNREADABLE_READ
+
+    retried = run_with_object_retry(["git", "cat-file", "--batch-check"], attempt)
+    assert attempts == [1]
+    assert waits == []
+    assert retried.note().endswith(
+        "not run again: the command reads standard input that the caller does not hold for a second run"
+    )
+
+
+def test_a_reader_of_standard_input_gets_the_held_input_on_every_attempt(waits: list[float]) -> None:
+    received: list[str] = []
+
+    def attempt(stdin_text: str) -> subprocess.CompletedProcess[str]:
+        received.append(stdin_text)
+        return UNREADABLE_READ if len(received) == 1 else SUCCEEDED
+
+    retried = run_with_object_retry(["git", "cat-file", "--batch-check"], attempt, stdin_text="HEAD\n")
+    assert received == ["HEAD\n", "HEAD\n"]
+    assert waits == [0.5]
+    assert (retried.outcome, retried.note()) == (SUCCEEDED, "")
 
 
 @pytest.mark.parametrize(

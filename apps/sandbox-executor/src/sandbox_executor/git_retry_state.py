@@ -102,23 +102,7 @@ _REWRITTEN_OUTPUT_OPTIONS = {
 _ATTACHED_ARCHIVE_OUTPUT = "-o"
 _OUTPUT_OPTION_PREFIX = "--output"
 
-_UNREADABLE_PROOF = "the proof could not be read"
 _HEAD_READ = ("rev-parse", "--verify", "-q", "HEAD")
-_INDEX_LISTING = ("ls-files", "--stage")
-_REF_LISTING = ("for-each-ref", "--format=%(objectname) %(refname)")
-_WORK_TREE_LISTING = ("ls-files", "--modified", "--deleted", "--others", "--exclude-standard")
-_PROOF_READS = {
-    "commit": (_HEAD_READ,),
-    "add": (_INDEX_LISTING,),
-    "fetch": (_HEAD_READ, _REF_LISTING),
-    "checkout": (_HEAD_READ, _INDEX_LISTING, _WORK_TREE_LISTING),
-}
-_CHANGED_REASONS = {
-    "commit": "git commit moved HEAD without matching the index",
-    "add": "git add changed the index",
-    "fetch": "git fetch changed HEAD or a ref",
-    "checkout": "git checkout --detach changed HEAD, the index or the work tree",
-}
 CLONE_DESTINATION_EXISTS = "the clone destination exists"
 CLONE_DESTINATION_UNKNOWN = "the clone destination cannot be told from the arguments"
 
@@ -127,12 +111,6 @@ CLONE_DESTINATION_UNKNOWN = "the clone destination cannot be told from the argum
 class GitProbe:
     read: GitRead
     cwd: str | None
-
-
-@dataclass(frozen=True)
-class RetryProof:
-    values: tuple[str, ...]
-    refusal: str | None = None
 
 
 @dataclass(frozen=True)
@@ -268,33 +246,6 @@ def read_head(read: GitRead, global_options: list[str]) -> str | None:
     return "" if result.returncode == 1 and not result.stdout.strip() else None
 
 
-def _proof_value(probe: GitProbe, global_options: list[str], read_arguments: tuple[str, ...]) -> str | None:
-    if read_arguments == _HEAD_READ:
-        return read_head(probe.read, global_options)
-    return read_listing(probe.read, global_options, read_arguments)
-
-
-def _clone_proof(split: SplitCommand, probe: GitProbe) -> RetryProof:
-    destination = clone_destination(split.arguments, probe.cwd, split.global_options)
-    if destination is None:
-        return RetryProof((), CLONE_DESTINATION_UNKNOWN)
-    if destination.exists():
-        return RetryProof((), CLONE_DESTINATION_EXISTS)
-    return RetryProof(("absent",))
-
-
-def _recorded_proof(split: SplitCommand, probe: GitProbe) -> RetryProof | None:
-    if split.subcommand == "clone":
-        return _clone_proof(split, probe)
-    reads = _PROOF_READS.get(split.subcommand)
-    if reads is None:
-        return None
-    values = [_proof_value(probe, split.global_options, read_arguments) for read_arguments in reads]
-    if any(value is None for value in values):
-        return None
-    return RetryProof(tuple(value or "" for value in values))
-
-
 def _clone_positionals(arguments: list[str]) -> list[str] | None:
     positionals: list[str] = []
     tokens = iter(arguments)
@@ -321,30 +272,3 @@ def clone_destination(arguments: list[str], cwd: str | None, global_options: lis
         if option == "-C":
             base = base / global_options[index + 1]
     return base / positionals[1]
-
-
-def record_before(command: Sequence[str], probe: GitProbe | None) -> RetryProof | None:
-    split = split_global_options(command)
-    if split is None:
-        return None
-    if split.subcommand in READ_ONLY_SUBCOMMANDS:
-        return RetryProof(())
-    if probe is None:
-        return None
-    return _recorded_proof(split, probe)
-
-
-def retry_refusal(command: Sequence[str], before: RetryProof | None, probe: GitProbe | None) -> str | None:
-    if before is None:
-        return _UNREADABLE_PROOF
-    if before.refusal is not None:
-        return before.refusal
-    after = record_before(command, probe)
-    if after is None:
-        return _UNREADABLE_PROOF
-    if after.refusal is not None:
-        return after.refusal
-    if after.values == before.values:
-        return None
-    split = split_global_options(command)
-    return _CHANGED_REASONS.get(split.subcommand if split else "", _UNREADABLE_PROOF)

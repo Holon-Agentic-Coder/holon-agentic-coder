@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import functools
 import inspect
 import logging
 import re
@@ -10,15 +11,8 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from sandbox_executor.git_retry_proof import commit_landed
-from sandbox_executor.git_retry_state import (
-    READ_ONLY_SUBCOMMANDS,
-    GitProbe,
-    RetryProof,
-    record_before,
-    retry_refusal,
-    split_global_options,
-)
+from sandbox_executor.git_retry_proof import decide_retry, record_before_first_run
+from sandbox_executor.git_retry_state import GitProbe, split_global_options
 
 # why: retries are logged beside run_git's own lines; one logger name keeps the existing log filters stable
 logger = logging.getLogger("sandbox_executor.git")
@@ -32,7 +26,6 @@ _UNREADABLE_LOOSE_OBJECT = re.compile(
 )
 _RESUMABLE_HINT = "the flow is resumable once the object is readable"
 
-_RETRY_SAFE_WRITERS = frozenset({"clone", "fetch", "commit", "add"})
 RETRY_WAIT_LIMIT_SECONDS = 30.0
 _WAIT_LIMIT_REACHED = f"the retry wait limit of {RETRY_WAIT_LIMIT_SECONDS:g} seconds for this process is used up"
 
@@ -113,49 +106,25 @@ def git_subcommand(command: Sequence[str]) -> str | None:
     return split.subcommand if split else None
 
 
-def is_retry_safe(command: Sequence[str]) -> bool:
-    split = split_global_options(command)
-    if split is None:
-        return False
-    # why: a plain checkout may move a branch or overwrite files; only a detached checkout restarts cleanly
-    if split.subcommand == "checkout":
-        return "--detach" in split.arguments
-    return split.subcommand in _RETRY_SAFE_WRITERS or split.subcommand in READ_ONLY_SUBCOMMANDS
-
-
-def _commit_landed(command: Sequence[str], before: RetryProof | None, probe: GitProbe | None) -> bool:
-    split = split_global_options(command)
-    if split is None or split.subcommand != "commit" or before is None or probe is None or len(before.values) != 1:
-        return False
-    return commit_landed(probe.read, split.global_options, before.values[0])
-
-
-def _refusal(command: Sequence[str], before: RetryProof | None, probe: GitProbe | None) -> tuple[str, bool]:
-    if not is_retry_safe(command):
-        return f"not run again: git {git_subcommand(command) or 'command'} is not on the retry list", False
-    refusal = retry_refusal(command, before, probe)
-    if refusal is None:
-        return "", False
-    if _commit_landed(command, before, probe):
-        return "", True
-    return f"not run again: {refusal}", False
-
-
 def run_with_object_retry[OutcomeT](
     command: Sequence[str],
-    attempt: Callable[[], OutcomeT],
+    attempt: Callable[..., OutcomeT],
     probe: GitProbe | None = None,
     wait: Callable[[float], None] | None = None,
+    *,
+    stdin_text: str | None = None,
 ) -> RetriedOutcome[OutcomeT]:
-    before = record_before(command, probe) if is_retry_safe(command) else None
-    outcome = attempt()
+    run_once = attempt if stdin_text is None else functools.partial(attempt, stdin_text)
+    before = record_before_first_run(command, probe, stdin_text is not None)
+    outcome = run_once()
     attempts = 1
     while (object_id := _object_id_of(command, outcome)) is not None:
-        stop_reason, landed = _refusal(command, before, probe)
-        if landed:
+        verdict = decide_retry(command, before, probe)
+        stop_reason = f"not run again: {verdict.reason}" if verdict.reason else ""
+        if verdict.commit_landed:
             logger.warning("git commit landed; only its summary failed on unreadable object %s", object_id)
-        if stop_reason or landed or attempts == MAX_ATTEMPTS:
-            return RetriedOutcome(outcome, object_id, attempts, stop_reason, landed)
+        if not verdict.run_again or attempts == MAX_ATTEMPTS:
+            return RetriedOutcome(outcome, object_id, attempts, stop_reason, verdict.commit_landed)
         delay = RETRY_WAITS_SECONDS[attempts - 1]
         if not retry_wait_budget.reserve(delay):
             return RetriedOutcome(outcome, object_id, attempts, _WAIT_LIMIT_REACHED)
@@ -167,7 +136,7 @@ def run_with_object_retry[OutcomeT](
             MAX_ATTEMPTS,
         )
         (wait or wait_before_retry)(delay)
-        outcome = attempt()
+        outcome = run_once()
         attempts += 1
     return RetriedOutcome(outcome, None, attempts)
 
@@ -194,10 +163,12 @@ def annotated_result(retried: RetriedOutcome[subprocess.CompletedProcess[str]]) 
 
 def run_completed_with_object_retry(
     command: Sequence[str],
-    attempt: Callable[[], subprocess.CompletedProcess[str]],
+    attempt: Callable[..., subprocess.CompletedProcess[str]],
     probe: GitProbe | None = None,
+    *,
+    stdin_text: str | None = None,
 ) -> subprocess.CompletedProcess[str]:
-    return annotated_result(run_with_object_retry(command, attempt, probe))
+    return annotated_result(run_with_object_retry(command, attempt, probe, stdin_text=stdin_text))
 
 
 def annotated_called_process_error(

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import os
+import stat
 import subprocess
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -10,8 +11,9 @@ from typing import Any
 import pytest
 from sandbox_executor import git_object_retry
 from sandbox_executor.git import run_git
-from sandbox_executor.git_object_retry import WaitBudget
+from sandbox_executor.git_object_retry import WaitBudget, run_completed_with_object_retry
 from sandbox_executor.git_repository import UnreadableObjectGitError
+from sandbox_executor.git_retry_state import subprocess_probe
 
 from tests.flow.helpers import _git
 
@@ -190,3 +192,122 @@ def test_real_clone_whose_checkout_fails_is_not_run_again(
         ["git", "clone", "--quiet", str(source_repo), str(destination)]
     ]
     assert destination.is_dir()
+
+
+@pytest.fixture
+def no_real_wait(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    recorded: list[float] = []
+    monkeypatch.setattr(git_object_retry, "wait_before_retry", recorded.append)
+    return recorded
+
+
+@pytest.fixture
+def mode_restored() -> Iterator[Callable[[Path], None]]:
+    original_modes: dict[Path, int] = {}
+
+    def remember(path: Path) -> None:
+        original_modes[path] = stat.S_IMODE(path.stat().st_mode)
+
+    try:
+        yield remember
+    finally:
+        for path, mode in original_modes.items():
+            path.chmod(mode)
+
+
+@pytest.fixture
+def hooks_dir(source_repo: Path, tmp_path: Path) -> Path:
+    hooks = tmp_path / "hooks"
+    hooks.mkdir()
+    # why: the hermetic global configuration points core.hooksPath at an empty directory, so the repository sets its own
+    _git(source_repo, "config", "core.hooksPath", str(hooks))
+    return hooks
+
+
+def _install_hook(hooks: Path, name: str, lines: list[str]) -> None:
+    hook = hooks / name
+    hook.write_text("\n".join(["#!/bin/sh", *lines, ""]), encoding="utf-8")
+    hook.chmod(0o755)
+
+
+def test_real_commit_whose_hook_staged_a_file_before_the_denied_read_runs_once(
+    source_repo: Path,
+    tmp_path: Path,
+    hooks_dir: Path,
+    mode_restored: Callable[[Path], None],
+    no_real_wait: list[float],
+) -> None:
+    hook_runs = tmp_path / "hook-runs.txt"
+    head = _git(source_repo, "rev-parse", "HEAD")
+    root_tree = _git(source_repo, "rev-parse", "HEAD^{tree}")
+    root_tree_object = _loose_object(source_repo, root_tree)
+    mode_restored(root_tree_object)
+    _install_hook(
+        hooks_dir,
+        "pre-commit",
+        [
+            f"echo run >> '{hook_runs}'",
+            "echo hooked > hooked.txt",
+            "git add hooked.txt",
+            f"chmod 000 '{root_tree_object}'",
+        ],
+    )
+    index_before = _git(source_repo, "ls-files", "--stage")
+    res = run_git(["commit", "-m", "x"], cwd=str(source_repo), check=False)
+    if UNREADABLE_LINE not in res.stderr:
+        pytest.skip("the root tree of HEAD stayed readable for this user, so the denied read was not reproduced")
+    assert res.returncode != 0
+    assert f"{UNREADABLE_LINE} {root_tree}: Permission denied" in res.stderr
+    assert _git(source_repo, "rev-parse", "HEAD") == head
+    assert _git(source_repo, "ls-files", "--stage") != index_before
+    assert hook_runs.read_text(encoding="utf-8").splitlines() == ["run"]
+    assert no_real_wait == []
+    assert res.stderr.splitlines()[0].endswith("not run again: the first run changed the index")
+
+
+def test_real_commit_whose_hook_changed_nothing_in_the_repository_runs_once(
+    source_repo: Path,
+    tmp_path: Path,
+    hooks_dir: Path,
+    mode_restored: Callable[[Path], None],
+    no_real_wait: list[float],
+) -> None:
+    hook_runs = tmp_path / "hook-runs.txt"
+    root_tree = _git(source_repo, "rev-parse", "HEAD^{tree}")
+    root_tree_object = _loose_object(source_repo, root_tree)
+    mode_restored(root_tree_object)
+    _install_hook(hooks_dir, "pre-commit", [f"echo run >> '{hook_runs}'", f"chmod 000 '{root_tree_object}'"])
+    (source_repo / "a.txt").write_text("changed\n", encoding="utf-8")
+    _git(source_repo, "add", "a.txt")
+    state_before = [_git(source_repo, *read) for read in (["rev-parse", "HEAD"], ["ls-files", "--stage"])]
+    res = run_git(["commit", "-m", "x"], cwd=str(source_repo), check=False)
+    if UNREADABLE_LINE not in res.stderr:
+        pytest.skip("the root tree of HEAD stayed readable for this user, so the denied read was not reproduced")
+    assert res.returncode != 0
+    assert [_git(source_repo, *read) for read in (["rev-parse", "HEAD"], ["ls-files", "--stage"])] == state_before
+    assert hook_runs.read_text(encoding="utf-8").splitlines() == ["run"]
+    assert no_real_wait == []
+    assert res.stderr.splitlines()[0].endswith(
+        "not run again: a hook could have run and changed something outside the repository"
+    )
+
+
+def test_real_batch_check_gets_the_held_input_on_both_attempts(source_repo: Path, no_real_wait: list[float]) -> None:
+    head = _git(source_repo, "rev-parse", "HEAD")
+    command = ["git", "cat-file", "--batch-check"]
+    inputs: list[str] = []
+
+    def attempt(stdin_text: str) -> subprocess.CompletedProcess[str]:
+        inputs.append(stdin_text)
+        res = subprocess.run(command, cwd=source_repo, input=stdin_text, capture_output=True, text=True, check=False)
+        if len(inputs) > 1:
+            return res
+        return subprocess.CompletedProcess(command, 128, "", f"error: {UNREADABLE_LINE} {head}: Permission denied\n")
+
+    res = run_completed_with_object_retry(
+        command, attempt, subprocess_probe(str(source_repo), None), stdin_text="HEAD\n"
+    )
+    assert inputs == ["HEAD\n", "HEAD\n"]
+    assert no_real_wait == [0.5]
+    assert res.returncode == 0
+    assert res.stdout.startswith(f"{head} commit ")

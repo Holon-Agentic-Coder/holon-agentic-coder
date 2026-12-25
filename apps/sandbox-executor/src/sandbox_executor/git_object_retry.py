@@ -13,6 +13,7 @@ logger = logging.getLogger("sandbox_executor.git")
 
 RETRY_WAITS_SECONDS = (0.5, 1.0, 2.0)
 MAX_ATTEMPTS = len(RETRY_WAITS_SECONDS) + 1
+wait_before_retry: Callable[[float], None] = time.sleep
 
 _UNREADABLE_LOOSE_OBJECT = re.compile(
     r"unable to open loose object (?P<object_id>[0-9a-f]{64}|[0-9a-f]{40}): Permission denied"
@@ -141,7 +142,7 @@ def run_with_object_retry[OutcomeT: GitOutcome](
             attempt_number,
             MAX_ATTEMPTS,
         )
-        (wait or time.sleep)(delay)
+        (wait or wait_before_retry)(delay)
         outcome = attempt()
     return RetriedOutcome(outcome, unreadable_loose_object(outcome.returncode, outcome.stderr), MAX_ATTEMPTS)
 

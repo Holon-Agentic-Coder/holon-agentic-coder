@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import dataclasses
 import shutil
 import subprocess
 from functools import partial
@@ -243,6 +244,34 @@ def test_the_resolver_commits_a_tracked_failure_mode_edit(repo: Path) -> None:
 
     assert sorted(changed or []) == [_SEED, f"{_FAILURE_MODES}/KB-failure-x.json.bak"]
     assert sorted(_resolver_commit(repo).splitlines()) == [_SEED, f"{_FAILURE_MODES}/KB-failure-x.json.bak"]
+    _assert_kept_untracked(repo, _LEFTOVER)
+
+
+def test_the_resolver_commit_stages_nothing_when_its_git_status_fails(repo: Path) -> None:
+    _write(repo, _LEFTOVER)
+    _write(repo, "src/app.py", "fixed\n")
+    head = checked_git(repo, "rev-parse", "HEAD")
+    recorded: list[list[str]] = []
+    run_real = partial(subprocess.run, text=True, capture_output=True)
+
+    def run_with_failing_status(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        recorded.append(cmd)
+        if cmd[:2] == ["git", "status"]:
+            return subprocess.CompletedProcess(cmd, 128, "", "fatal: boom")
+        return run_real(cmd, **kwargs)
+
+    callbacks = dataclasses.replace(_resolver_callbacks(), run_cmd=run_with_failing_status)
+    applied = FindingDisposition(
+        id="F1", severity="important", path="src/app.py", line=1, summary="fix", disposition="applied"
+    )
+
+    _, new_head, error = _stage_and_commit_resolution(str(repo), _EXEC_BRANCH, 1, (applied,), callbacks=callbacks)
+
+    assert new_head is None
+    assert error is not None and "status failed" in error and "fatal: boom" in error
+    assert not [cmd for cmd in recorded if cmd[:2] in (["git", "add"], ["git", "commit"])]
+    assert checked_git(repo, "rev-parse", "HEAD") == head
+    assert checked_git(repo, "diff", "--cached", "--name-only") == ""
     _assert_kept_untracked(repo, _LEFTOVER)
 
 

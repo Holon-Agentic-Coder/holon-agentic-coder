@@ -237,7 +237,11 @@ def _stage_and_commit_resolution(
     stage_pathspec = _stage_pathspec(repo_dir, head_branch, bool(applied_items))
     # why: only untracked failure mode leftovers stay out; tracked failure mode edits are committed like any fix
     status_cmd = ["git", "status", "--porcelain", "--untracked-files=all", *stage_pathspec]
-    leftover_excludes = untracked_leftover_excludes(cb.run_cmd(status_cmd, cwd=repo_dir, check=False).stdout)
+    status_res = cb.run_cmd(status_cmd, cwd=repo_dir, check=False)
+    if status_res.returncode != 0:
+        raw_err = (status_res.stderr or status_res.stdout or "").strip() or "git status failed"
+        return dispositions, None, f"Resolver status failed: {_bounded_error_context(raw_err)}"
+    leftover_excludes = untracked_leftover_excludes(status_res.stdout)
     cb.run_cmd(["git", "add", "-A", *stage_pathspec, *leftover_excludes], cwd=repo_dir, check=True)
     commit_cmd = ["git", "commit", "-m", _resolver_commit_message(iteration, applied_items)]
     _assert_safe_git_args(commit_cmd)

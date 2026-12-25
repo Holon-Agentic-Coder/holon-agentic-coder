@@ -3,38 +3,46 @@ from __future__ import annotations
 import os
 import re
 import subprocess
-import sys
 import time
-from collections.abc import Iterable
-from dataclasses import dataclass
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass, field, replace
 
 from sandbox_executor.entrypoint.executor.self_check_plan_tip import (
+    BASE_TEST_SECONDS_BUDGET,
     NODE_SEPARATOR,
+    STOPPED_BY_BUDGET,
     UNBOUNDED_TIMEOUT,
     UNCHANGED_EXIT_CODES,
     PlanTipComparison,
-    on_run_path,
+    failing_run_ids,
 )
-from sandbox_executor.entrypoint.executor_impacted_tests import (
-    DEFAULT_IMPACTED_TEST_CAP,
-    _is_test_module,
-    impacted_test_files,
+from sandbox_executor.entrypoint.executor.self_check_skipped_cases import (
+    ComparedCases,
+    failing_with_plan_tip_helpers,
+    now_skipping,
+    reports_skips,
 )
-from sandbox_executor.entrypoint.review_failure_detail import failed_test_ids
+from sandbox_executor.entrypoint.executor.self_check_test_reach import (
+    CONFTEST_NAME,
+    STOPPED_REACH,
+    UNREADABLE_FILE,
+    ImportGraph,
+    import_graph,
+    is_rule_file,
+    tests_naming_files,
+)
+from sandbox_executor.entrypoint.executor_impacted_tests import DEFAULT_IMPACTED_TEST_CAP, _is_test_module
 from sandbox_executor.entrypoint.test_failure_classify import SessionRun, rerun_ids_command
 from sandbox_executor.entrypoint.test_measurement import run_in_process_group
 from sandbox_executor.entrypoint.uv_lock import frozen_env
 from sandbox_executor.git import GitRunner
 
-BASE_TEST_SECONDS_BUDGET = 600.0
 BASE_COPY_PREFIX = "base_copy_"
 BASE_COPY_SUFFIX = "_verdicts.py"
 CODE_FILE_SUFFIX = ".py"
-NAMED_SOURCE_SUFFIXES = (".sh", ".json", ".yaml", ".yml")
 TESTS_PATH_SEGMENT = "tests"
 NO_BYTECODE_OVERLAY = {"PYTHONDONTWRITEBYTECODE": "1"}
 BUDGET_USED = f"not run, the {BASE_TEST_SECONDS_BUDGET:.0f} seconds budget was used"
-STOPPED_BY_BUDGET = f"stopped by the {BASE_TEST_SECONDS_BUDGET:.0f} seconds budget"
 NO_FREE_PLACE = "not run, its temporary copy has no free place"
 OVER_DISCOVERY_LIMIT = (
     f"not run, impacted test discovery found more importing files than its limit of {DEFAULT_IMPACTED_TEST_CAP}"
@@ -45,7 +53,6 @@ ID_NOT_RESOLVED = "fails against the change but its full test id could not be re
 TEST_FUNCTION_DEFINITION = re.compile(r"^[ \t]*(?:async[ \t]+)?def[ \t]+(test_\w+)", re.MULTILINE)
 
 _PLAN_TIP_LISTING = ["ls-tree", "-r", "-z", "--name-only"]
-_TRACKED_LISTING = ["ls-files", "--cached", "-z"]
 
 
 @dataclass(frozen=True)
@@ -53,6 +60,7 @@ class BaseVerdictReport:
     changed_test_cases: tuple[str, ...] = ()
     unrun_test_files: tuple[tuple[str, str], ...] = ()
     uncomparable_test_cases: tuple[tuple[str, str], ...] = ()
+    changed_with_detail: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -60,6 +68,14 @@ class ChangeSelection:
     source_paths: tuple[str, ...] = ()
     changed_tests: tuple[str, ...] = ()
     named_sources: tuple[str, ...] = ()
+    changed_helpers: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class SelectedTests:
+    importers: tuple[str, ...] = ()
+    helper_reached: tuple[str, ...] = ()
+    unrun: tuple[tuple[str, str], ...] = ()
 
 
 def base_copy_name(test_file: str) -> str:
@@ -100,39 +116,79 @@ def _source_and_plan_tip_tests(
     return source, tuple(path for path in test_named if path in at_plan_tip and path not in source)
 
 
+def _plan_tip_file_text(plan_tip: str, git: GitRunner) -> Callable[[str], str]:
+    def text(path: str) -> str:
+        listed = git([*_PLAN_TIP_LISTING, plan_tip, "--", path]).split("\0")
+        return git(["show", f"{plan_tip}:{path}"]) if path in listed else ""
+
+    return text
+
+
+def _rule_files_and_helpers(
+    worktree: str, change_set: list[str], plan_tip_text: Callable[[str], str]
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    named_sources = sorted(
+        path for path in change_set if _outside_tests(path) and is_rule_file(worktree, path, plan_tip_text)
+    )
+    code_in_tests = (path for path in change_set if path.endswith(CODE_FILE_SUFFIX) and not _outside_tests(path))
+    return tuple(named_sources), tuple(sorted(path for path in code_in_tests if not _is_test_module(path)))
+
+
 def changed_source_and_tests(
     worktree: str, change_set: Iterable[str], plan_tip: str, git: GitRunner
 ) -> ChangeSelection:
     change_set = list(change_set)
     changed = [path for path in change_set if path.endswith(CODE_FILE_SUFFIX)]
-    named_sources = tuple(sorted(p for p in change_set if p.endswith(NAMED_SOURCE_SUFFIXES) and _outside_tests(p)))
+    named_sources, helpers = _rule_files_and_helpers(worktree, change_set, _plan_tip_file_text(plan_tip, git))
     test_named = sorted({path for path in changed if _is_test_module(path)})
     outside_tests = {path for path in changed if _outside_tests(path)}
+    # why: with no changed source, a plan tip tree holding the head sources is the plan tip, so helpers alone wait.
     if not outside_tests and not named_sources:
         return ChangeSelection()
     source, changed_tests = _source_and_plan_tip_tests(outside_tests, test_named, worktree, plan_tip, git)
     if not source and not named_sources:
         return ChangeSelection()
-    return ChangeSelection(tuple(sorted(source)), changed_tests, named_sources)
+    return ChangeSelection(tuple(sorted(source)), changed_tests, named_sources, helpers)
 
 
-def tests_naming_files(worktree: str, named_sources: Iterable[str], git: GitRunner) -> list[str]:
-    file_names = sorted({os.path.basename(path) for path in named_sources})
-    if not file_names:
-        return []
-    whole_name = re.compile(r"(?<![\w.])(?:" + "|".join(re.escape(name) for name in file_names) + r")(?!\w)")
-    test_modules = (path for path in git(list(_TRACKED_LISTING)).split("\0") if path and _is_test_module(path))
-    return [path for path in test_modules if whole_name.search(readable_text(worktree, path))]
+def _plan_tip_texts(paths: Iterable[str], plan_tip: str, git: GitRunner) -> Callable[[str], str]:
+    fixture_files = sorted(path for path in paths if os.path.basename(path) == CONFTEST_NAME)
+    at_plan_tip = set(git([*_PLAN_TIP_LISTING, plan_tip, "--", *fixture_files]).split("\0")) if fixture_files else set()
+    texts = {path: git(["show", f"{plan_tip}:{path}"]) for path in fixture_files if path in at_plan_tip}
+    return lambda path: texts.get(path, "")
 
 
-def unedited_importing_tests(
-    worktree: str, selection: ChangeSelection, change_set: Iterable[str], git: GitRunner
-) -> tuple[list[str], list[str]]:
-    edited = set(change_set)
-    importers = impacted_test_files(worktree, selection.source_paths, cap=sys.maxsize) if selection.source_paths else []
+def discovered_tests(
+    worktree: str, selection: ChangeSelection, edited: set[str], git: GitRunner, head_graph: ImportGraph
+) -> SelectedTests:
+    importers = head_graph.reached_tests(selection.source_paths) if selection.source_paths else ()
     found = dict.fromkeys([*importers, *tests_naming_files(worktree, selection.named_sources, git)])
     unedited = [path for path in found if path not in edited and _is_test_module(path)]
-    return unedited[:DEFAULT_IMPACTED_TEST_CAP], unedited[DEFAULT_IMPACTED_TEST_CAP:]
+    unrun = (
+        *((path, OVER_DISCOVERY_LIMIT) for path in unedited[DEFAULT_IMPACTED_TEST_CAP:]),
+        *((path, STOPPED_REACH) for path in head_graph.left_out),
+        *((path, UNREADABLE_FILE) for path in head_graph.unreadable),
+    )
+    return SelectedTests(tuple(unedited[:DEFAULT_IMPACTED_TEST_CAP]), (), unrun)
+
+
+def with_helper_tests(
+    discovery: SelectedTests, selection: ChangeSelection, head_graph: ImportGraph, plan_tip: str, git: GitRunner
+) -> SelectedTests:
+    reached = head_graph.reached_tests(selection.changed_helpers) if selection.changed_helpers else ()
+    at_plan_tip = set(git([*_PLAN_TIP_LISTING, plan_tip, "--", *reached]).split("\0")) if reached else set()
+    # why: a test added by the change has no plan tip version to run against the plan tip helpers.
+    reached = tuple(path for path in reached if path in at_plan_tip)
+    over_limit = tuple((path, OVER_DISCOVERY_LIMIT) for path in reached[DEFAULT_IMPACTED_TEST_CAP:])
+    return replace(discovery, helper_reached=reached[:DEFAULT_IMPACTED_TEST_CAP], unrun=(*discovery.unrun, *over_limit))
+
+
+def reach_graph(
+    worktree: str, selection: ChangeSelection, deadline: float, plan_tip_text: Callable[[str], str]
+) -> ImportGraph:
+    if not selection.source_paths and not selection.changed_helpers:
+        return ImportGraph()
+    return import_graph(worktree, deadline, time.monotonic, plan_tip_text)
 
 
 def _copy_can_be_placed(worktree: str, copy_path: str) -> bool:
@@ -140,16 +196,6 @@ def _copy_can_be_placed(worktree: str, copy_path: str) -> bool:
     directory = os.path.realpath(os.path.dirname(copy_path))
     inside_the_worktree = os.path.commonpath([root, directory]) == root
     return inside_the_worktree and os.path.isdir(directory) and not os.path.lexists(copy_path)
-
-
-def failing_run_ids(result: subprocess.CompletedProcess[str], run_path: str) -> tuple[str, ...]:
-    output = "\n".join(part for part in (result.stdout, result.stderr) if part)
-    run_name = os.path.basename(run_path)
-    return tuple(
-        on_run_path(failed_id, run_path)
-        for failed_id in failed_test_ids(output)
-        if os.path.basename(failed_id.partition(NODE_SEPARATOR)[0]) == run_name
-    )
 
 
 def _original_id(run_id: str, test_file: str) -> str:
@@ -163,6 +209,7 @@ class _HeadFailures:
     still_failing: tuple[str, ...] = ()
     unparsed_exit_code: int | None = None
     unresolved: tuple[str, ...] = ()
+    skips: ComparedCases = field(default_factory=ComparedCases)
 
     def listed(self, comparison: PlanTipComparison) -> BaseVerdictReport:
         still_failing = tuple(dict.fromkeys(_original_id(case, self.test_file) for case in self.still_failing))
@@ -171,12 +218,13 @@ class _HeadFailures:
             *((_original_id(case, self.test_file), ID_NOT_RESOLVED) for case in self.unresolved),
             *((case, ABSENT_AT_PLAN_TIP) for case in verdicts.uncomparable),
             *((case, STOPPED_BY_BUDGET) for case in verdicts.stopped),
+            *self.skips.not_compared,
         )
         changed = verdicts.changed
         if self.unparsed_exit_code is not None:
             # why: pytest named no case, so the file is listed with the exit code that shows why it failed.
             changed = tuple(f"{self.test_file} (pytest exit code {self.unparsed_exit_code})" for _ in changed)
-        return BaseVerdictReport(changed_test_cases=changed, uncomparable_test_cases=uncomparable)
+        return BaseVerdictReport(changed, (), uncomparable, self.skips.changed)
 
 
 @dataclass(frozen=True)
@@ -190,17 +238,24 @@ class _BaseTestRun:
         environment = {**frozen_env(cwd=self.worktree), **NO_BYTECODE_OVERLAY}
         argv = rerun_ids_command((run_path,))
         result = self.comparison.budgeted_session(argv, self.worktree, UNBOUNDED_TIMEOUT, environment)
+        skips = self.compared_skips(run_path, test_file, environment) if reports_skips(result) else ComparedCases()
         if result.returncode in UNCHANGED_EXIT_CODES:
-            return _HeadFailures(test_file)
+            return _HeadFailures(test_file, skips=skips)
         parsed = failing_run_ids(result, run_path)
         if not parsed:
             still_failing = self.comparison.still_failing_on_head((run_path,), environment)
-            return _HeadFailures(test_file, still_failing, result.returncode)
+            return _HeadFailures(test_file, still_failing, result.returncode, skips=skips)
         head_ids = self.comparison.resolved_head_ids(parsed, run_path, environment)
         still_failing = (
             self.comparison.still_failing_on_head(head_ids.resolved, environment) if head_ids.resolved else ()
         )
-        return _HeadFailures(test_file, still_failing, unresolved=head_ids.unresolved)
+        return _HeadFailures(test_file, still_failing, unresolved=head_ids.unresolved, skips=skips)
+
+    def compared_skips(self, run_path: str, test_file: str, environment: Mapping[str, str]) -> ComparedCases:
+        try:
+            return now_skipping(self.comparison, run_path, test_file, environment)
+        except subprocess.TimeoutExpired:
+            return ComparedCases(not_compared=((test_file, STOPPED_BY_BUDGET),))
 
     def copied_file_failures(self, test_file: str, copy_relative: str) -> _HeadFailures:
         copy_path = os.path.join(self.worktree, copy_relative)
@@ -212,6 +267,15 @@ class _BaseTestRun:
         finally:
             if os.path.lexists(copy_path):
                 os.remove(copy_path)
+
+    def reports_within_budget(self, queue: list[tuple[str, bool]]) -> list[BaseVerdictReport]:
+        reports: list[BaseVerdictReport] = []
+        for position, (test_file, changed) in enumerate(queue):
+            if self.comparison.out_of_time():
+                left = tuple((path, BUDGET_USED) for path, _changed in queue[position:])
+                return [*reports, BaseVerdictReport(unrun_test_files=left)]
+            reports.append(self.report_for(test_file, changed))
+        return reports
 
     def report_for(self, test_file: str, changed: bool) -> BaseVerdictReport:
         copy_relative = os.path.join(os.path.dirname(test_file), base_copy_name(test_file))
@@ -227,27 +291,42 @@ class _BaseTestRun:
         return failures.listed(self.comparison)
 
 
+def _helper_report(
+    comparison: PlanTipComparison, change_set: list[str], discovery: SelectedTests, already_changed: list[str]
+) -> BaseVerdictReport:
+    if not discovery.helper_reached:
+        return BaseVerdictReport()
+    if comparison.out_of_time():
+        return BaseVerdictReport(unrun_test_files=tuple((path, BUDGET_USED) for path in discovery.helper_reached))
+    source_changes = [path for path in change_set if _outside_tests(path)]
+    compared = failing_with_plan_tip_helpers(comparison, source_changes, discovery.helper_reached)
+    changed = tuple(entry for entry in compared.changed if entry[0] not in already_changed)
+    return BaseVerdictReport(uncomparable_test_cases=compared.not_compared, changed_with_detail=changed)
+
+
 def changed_base_verdicts(
     worktree: str, plan_tip: str, change_set: Iterable[str], git: GitRunner, session: SessionRun | None = None
 ) -> BaseVerdictReport:
     change_set = list(change_set)
     selection = changed_source_and_tests(worktree, change_set, plan_tip, git)
-    importers, over_limit = unedited_importing_tests(worktree, selection, change_set, git)
-    queue = [*((path, True) for path in selection.changed_tests), *((path, False) for path in importers)]
-    unrun = [(path, OVER_DISCOVERY_LIMIT) for path in over_limit]
-    if not queue:
-        return BaseVerdictReport(unrun_test_files=tuple(unrun))
     deadline = time.monotonic() + BASE_TEST_SECONDS_BUDGET
+    graph = reach_graph(worktree, selection, deadline, _plan_tip_texts(selection.changed_helpers, plan_tip, git))
+    discovery = discovered_tests(worktree, selection, set(change_set), git, graph)
+    discovery = with_helper_tests(discovery, selection, graph, plan_tip, git)
+    queue = [*((path, True) for path in selection.changed_tests), *((path, False) for path in discovery.importers)]
+    if not queue and not discovery.helper_reached:
+        return BaseVerdictReport(unrun_test_files=discovery.unrun)
     comparison = PlanTipComparison(worktree, plan_tip, session or run_in_process_group, deadline, time.monotonic)
-    base_test_run = _BaseTestRun(worktree, plan_tip, git, comparison)
-    changed_test_cases: list[str] = []
-    uncomparable: list[tuple[str, str]] = []
-    for position, (test_file, changed) in enumerate(queue):
-        if deadline - time.monotonic() <= 0:
-            unrun.extend((path, BUDGET_USED) for path, _changed in queue[position:])
-            break
-        report = base_test_run.report_for(test_file, changed)
-        changed_test_cases.extend(report.changed_test_cases)
-        unrun.extend(report.unrun_test_files)
-        uncomparable.extend(report.uncomparable_test_cases)
-    return BaseVerdictReport(tuple(changed_test_cases), tuple(unrun), tuple(uncomparable))
+    reports = _BaseTestRun(worktree, plan_tip, git, comparison).reports_within_budget(queue)
+    changed_test_cases = [case for report in reports for case in report.changed_test_cases]
+    reports.append(_helper_report(comparison, change_set, discovery, changed_test_cases))
+    return merged_report(BaseVerdictReport(unrun_test_files=discovery.unrun), *reports)
+
+
+def merged_report(*reports: BaseVerdictReport) -> BaseVerdictReport:
+    return BaseVerdictReport(
+        tuple(case for report in reports for case in report.changed_test_cases),
+        tuple(entry for report in reports for entry in report.unrun_test_files),
+        tuple(entry for report in reports for entry in report.uncomparable_test_cases),
+        tuple(entry for report in reports for entry in report.changed_with_detail),
+    )

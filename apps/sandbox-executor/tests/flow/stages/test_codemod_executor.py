@@ -13,6 +13,7 @@ from sandbox_executor.flow import FlowContext
 from sandbox_executor.flow.review import local_tests
 from sandbox_executor.flow.stages import codemod_executor
 from sandbox_executor.flow.stages.execute import ExecuteStage
+from sandbox_executor.flow.stages.plan_amend import AMENDMENT_IN_PLACE_KEY, InPlaceAmendment
 
 from tests.process_helpers import checked_git
 
@@ -410,3 +411,124 @@ class TestExecuteStageDelegation:
         stage = ExecuteStage(context_for(repo_dir))
         assert stage.dispatch_executor() is None
         assert dispatched == ["executor"]
+
+
+CONTINUED = f"{PLAN_PREFIX}/E-3-claude-agent-claude-opus-5-5/_"
+REWRITE = [{"op": "replace_text", "path": "src/a.py", "old": "oldpkg", "new": "newpkg"}]
+
+
+@pytest.fixture
+def continued_context(repo_dir: str, tmp_path_factory: pytest.TempPathFactory) -> FlowContext:
+    origin = str(tmp_path_factory.mktemp("origin") / "origin.git")
+    checked_git(repo_dir, "init", "-q", "--bare", origin)
+    checked_git(repo_dir, "checkout", "-q", "-b", CONTINUED)
+    _write(repo_dir, "src/b.py", "earlier = 'run'\n")
+    checked_git(repo_dir, "add", "--", ".")
+    checked_git(repo_dir, "commit", "-q", "-m", "earlier run")
+    checked_git(repo_dir, "checkout", "-q", PLAN)
+    checked_git(repo_dir, "remote", "add", "origin", origin)
+    checked_git(repo_dir, "push", "-q", "origin", PLAN, CONTINUED)
+    context = context_for(repo_dir, REWRITE)
+    context.intent_branch = "I-1-x/_"
+    context.intent_data[AMENDMENT_IN_PLACE_KEY] = InPlaceAmendment(("goal",), PLAN, 1, CONTINUED, 0).as_metadata()
+    return context
+
+
+def execution_heads(repo_dir: str) -> list[str]:
+    heads = checked_git(repo_dir, "for-each-ref", "--format=%(refname:short)", f"refs/heads/{PLAN_PREFIX}/")
+    return [head for head in heads.split() if "/E-" in head]
+
+
+class TestContinuedExecutionBranch:
+    def test_codemod_continues_recorded_execution_branch(self, continued_context):
+        repo_dir = continued_context.target_worktree
+        earlier_tip = checked_git(repo_dir, "rev-parse", CONTINUED)
+
+        assert codemod_executor.run_codemod_execution(continued_context, REWRITE, ok_gate) == 0
+
+        assert checked_git(repo_dir, "rev-parse", "--abbrev-ref", "HEAD") == CONTINUED
+        assert checked_git(repo_dir, "rev-parse", f"{CONTINUED}~1") == earlier_tip
+        assert checked_git(repo_dir, "show", f"{CONTINUED}:src/a.py").startswith("import newpkg")
+        assert execution_heads(repo_dir) == [CONTINUED]
+        assert Path(repo_dir, "executions/E-3-claude-agent-claude-opus-5-5.md").is_file()
+
+    def test_failed_codemod_resets_continued_branch_without_deleting(self, continued_context):
+        repo_dir = continued_context.target_worktree
+        earlier_tip = checked_git(repo_dir, "rev-parse", CONTINUED)
+
+        assert codemod_executor.run_codemod_execution(continued_context, REWRITE, failing_gate) == 1
+
+        assert execution_heads(repo_dir) == [CONTINUED]
+        assert checked_git(repo_dir, "rev-parse", CONTINUED) == earlier_tip
+        assert checked_git(repo_dir, "rev-parse", "--abbrev-ref", "HEAD") == PLAN
+        assert checked_git(repo_dir, "status", "--porcelain") == ""
+
+    def test_codemod_merges_the_revised_plan_into_the_continued_branch(self, continued_context):
+        repo_dir = continued_context.target_worktree
+        _write(repo_dir, "plans/revised.md", "revised plan\n")
+        checked_git(repo_dir, "add", "--", ".")
+        checked_git(repo_dir, "commit", "-q", "-m", "revised plan")
+        revised_plan = checked_git(repo_dir, "rev-parse", PLAN)
+
+        assert codemod_executor.run_codemod_execution(continued_context, REWRITE, ok_gate) == 0
+
+        merged = ["merge-base", "--is-ancestor", revised_plan, CONTINUED]
+        assert checked_git(repo_dir, *merged) == ""
+        assert checked_git(repo_dir, "show", f"{CONTINUED}:plans/revised.md") == "revised plan"
+
+    def test_a_conflicting_revised_plan_is_refused_and_leaves_the_branch(self, continued_context):
+        repo_dir = continued_context.target_worktree
+        _write(repo_dir, "src/b.py", "revised = 'plan'\n")
+        checked_git(repo_dir, "add", "--", ".")
+        checked_git(repo_dir, "commit", "-q", "-m", "conflicting plan")
+        earlier_tip = checked_git(repo_dir, "rev-parse", CONTINUED)
+
+        assert codemod_executor.run_codemod_execution(continued_context, REWRITE, ok_gate) == 1
+
+        assert checked_git(repo_dir, "rev-parse", CONTINUED) == earlier_tip
+        assert checked_git(repo_dir, "rev-parse", "--abbrev-ref", "HEAD") == PLAN
+        assert checked_git(repo_dir, "status", "--porcelain") == ""
+        assert any("does not merge into the existing execution branch" in line for line in continued_context.logs)
+
+    def test_a_ledger_only_conflict_is_reconciled_and_the_codemod_continues(self, continued_context):
+        repo_dir = continued_context.target_worktree
+        ledger_rel = "holon-knowledge/ledger/reviews.jsonl"
+        earlier_row = '{"id": "earlier", "created_at": "2026-01-01T00:00:00Z"}\n'
+        plan_row = '{"id": "plan", "created_at": "2026-01-02T00:00:00Z"}\n'
+        checked_git(repo_dir, "checkout", "-q", CONTINUED)
+        _write(repo_dir, ledger_rel, earlier_row)
+        checked_git(repo_dir, "add", "--", ".")
+        checked_git(repo_dir, "commit", "-q", "-m", "earlier ledger row")
+        checked_git(repo_dir, "push", "-q", "origin", CONTINUED)
+        checked_git(repo_dir, "checkout", "-q", PLAN)
+        _write(repo_dir, ledger_rel, plan_row)
+        checked_git(repo_dir, "add", "--", ".")
+        checked_git(repo_dir, "commit", "-q", "-m", "plan ledger row")
+        revised_plan = checked_git(repo_dir, "rev-parse", PLAN)
+
+        assert codemod_executor.run_codemod_execution(continued_context, REWRITE, ok_gate) == 0
+
+        assert checked_git(repo_dir, "merge-base", "--is-ancestor", revised_plan, CONTINUED) == ""
+        merged_rows = {
+            row["id"]
+            for row in map(json.loads, checked_git(repo_dir, "show", f"{CONTINUED}:{ledger_rel}").splitlines())
+        }
+        assert merged_rows == {"earlier", "plan"}
+        assert checked_git(repo_dir, "show", f"{CONTINUED}:src/a.py").startswith("import newpkg")
+
+    def test_codemod_appends_its_run_to_the_earlier_notes(self, continued_context):
+        repo_dir = continued_context.target_worktree
+        notes_rel = "executions/E-3-claude-agent-claude-opus-5-5.md"
+        checked_git(repo_dir, "checkout", "-q", CONTINUED)
+        _write(repo_dir, notes_rel, "# Execution Record: E-3-claude-agent-claude-opus-5-5\n\nearlier run\n")
+        checked_git(repo_dir, "add", "--", ".")
+        checked_git(repo_dir, "commit", "-q", "-m", "earlier notes")
+        checked_git(repo_dir, "push", "-q", "origin", CONTINUED)
+        checked_git(repo_dir, "checkout", "-q", PLAN)
+
+        assert codemod_executor.run_codemod_execution(continued_context, REWRITE, ok_gate) == 0
+
+        notes = checked_git(repo_dir, "show", f"{CONTINUED}:{notes_rel}")
+        assert notes.startswith("# Execution Record: E-3-claude-agent-claude-opus-5-5\n\nearlier run\n")
+        assert "## Amended Run: Codemod Fast Path" in notes
+        assert "`replace_text` on `src/a.py`" in notes

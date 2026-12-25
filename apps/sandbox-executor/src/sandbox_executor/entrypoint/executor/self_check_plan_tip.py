@@ -19,6 +19,8 @@ from sandbox_executor.entrypoint.test_failure_classify import (
     rerun_ids_command,
 )
 
+BASE_TEST_SECONDS_BUDGET = 600.0
+STOPPED_BY_BUDGET = f"stopped by the {BASE_TEST_SECONDS_BUDGET:.0f} seconds budget"
 UNCHANGED_EXIT_CODES = (0, PYTEST_NO_TESTS_COLLECTED)
 CASE_FAILURE_EXIT_CODE = 1
 COLLECTION_ERROR_EXIT_CODE = 2
@@ -54,6 +56,16 @@ def named_by(case: str, reported_ids: Iterable[str]) -> bool:
 def on_run_path(failed_id: str, run_path: str) -> str:
     _file_part, separator, node = failed_id.partition(NODE_SEPARATOR)
     return f"{run_path}{separator}{node}"
+
+
+def failing_run_ids(result: subprocess.CompletedProcess[str], run_path: str) -> tuple[str, ...]:
+    output = "\n".join(part for part in (result.stdout, result.stderr) if part)
+    run_name = os.path.basename(run_path)
+    return tuple(
+        on_run_path(failed_id, run_path)
+        for failed_id in failed_test_ids(output)
+        if os.path.basename(failed_id.partition(NODE_SEPARATOR)[0]) == run_name
+    )
 
 
 def rebased_onto(reported_ids: Iterable[str], cases: Iterable[str]) -> tuple[str, ...]:

@@ -90,15 +90,19 @@ def test_unknown_slug_exits_with_two(tmp_path: Any, capsys: pytest.CaptureFixtur
 
 
 def test_empty_directory_reports_no_runs_and_exits_zero(tmp_path: Any, capsys: pytest.CaptureFixture[str]) -> None:
+    empty_repo = tmp_path / "repo"
+    subprocess.run(["git", "init", "-q", str(empty_repo)], check=True)
     with pytest.raises(SystemExit) as exit_info:
-        main(["--flow-log-dir", str(tmp_path), "flow-status"])
+        main(["--flow-log-dir", str(tmp_path), "flow-status", "--target-worktree", str(empty_repo)])
     assert exit_info.value.code == 0
     assert "no flow runs recorded" in capsys.readouterr().out
 
 
 def test_missing_directory_reports_no_runs_and_exits_zero(tmp_path: Any, capsys: pytest.CaptureFixture[str]) -> None:
     missing = tmp_path / "does-not-exist"
+    empty_repo = tmp_path / "repo"
+    subprocess.run(["git", "init", "-q", str(empty_repo)], check=True)
     with pytest.raises(SystemExit) as exit_info:
-        main(["--flow-log-dir", str(missing), "flow-status"])
+        main(["--flow-log-dir", str(missing), "flow-status", "--target-worktree", str(empty_repo)])
     assert exit_info.value.code == 0
     assert "no flow runs recorded" in capsys.readouterr().out

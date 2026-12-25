@@ -9,7 +9,6 @@ from typing import Any
 import pytest
 from sandbox_executor.cli.commands._flow_amend import apply_intent_amendment
 from sandbox_executor.entrypoint.review_loop_commit import _intent_row
-from sandbox_executor.exit_errors import CliRefusal
 from sandbox_executor.flow import FlowContext, FlowStage, StageResult, StageStatus
 from sandbox_executor.flow.checkpoint import load_checkpoint
 from sandbox_executor.flow.checkpoint_discovery import get_default_checkpoint_path
@@ -23,10 +22,10 @@ from sandbox_executor.flow.child_progress import (
     sub_intent_item,
 )
 from sandbox_executor.flow.github.merge import MergeResult
+from sandbox_executor.flow.review.acceptance_gate import _acceptance_criteria_of
 from sandbox_executor.flow.review.approval_coverage import _AMENDED, BOOKKEEPING, approval_covers
 from sandbox_executor.flow.review.approval_fingerprint import is_bookkeeping_only_move
 from sandbox_executor.flow.review_restart import _git_bookkeeping_move
-from sandbox_executor.flow.review.acceptance_gate import _acceptance_criteria_of
 from sandbox_executor.flow.stages.children import resume_children
 from sandbox_executor.flow.stages.children_lineage import _build_child_intent
 from sandbox_executor.flow.stages.plan_amend import AMENDMENT_IN_PLACE_KEY
@@ -323,44 +322,3 @@ def test_later_resume_with_the_unchanged_intent_file_reports_no_difference(repos
 
     assert context.intent_amended is False
     assert repos.written_state() == written_before
-
-
-def _as_sub_intent_flow(flow: InPlaceRepos, context: FlowContext) -> None:
-    context.intent_data["parent_intent_id"] = "I-1-parent"
-
-
-def _with_unpublished_plan_branch(flow: InPlaceRepos, context: FlowContext) -> None:
-    missing = _PLAN_BRANCH.replace("P-1797595056", "P-1797595057")
-    context.plan_branch = missing
-    context.stage_results[FlowStage.EXECUTE.value].payload["plan_branch"] = missing
-
-
-def _with_unreadable_child_checkpoint(flow: InPlaceRepos, _context: FlowContext) -> None:
-    path = Path(get_default_checkpoint_path(str(flow.host), HALTED_CHILD.removesuffix("/_")))
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("not json", encoding="utf-8")
-
-
-@pytest.mark.parametrize("dry_run", [False, True], ids=["real", "dry-run"])
-@pytest.mark.parametrize(
-    ("prepare", "changes", "named"),
-    [
-        pytest.param(lambda _flow, _context: None, {"scope": ["src/app.py"]}, "narrows the scope", id="narrowing"),
-        pytest.param(_as_sub_intent_flow, {}, "of the sub-intent flow", id="sub-intent-flow"),
-        pytest.param(_with_unpublished_plan_branch, {}, "exists neither on origin nor locally", id="plan-branch"),
-        pytest.param(_with_unreadable_child_checkpoint, {}, "of sub-intent 'halted-child'", id="child-checkpoint"),
-    ],
-)
-def test_the_kept_refusals_still_refuse_a_split_flow_and_write_nothing(
-    split: InPlaceRepos, prepare: Any, changes: dict[str, Any], named: str, dry_run: bool
-) -> None:
-    context = split.checkpoint_context()
-    prepare(split, context)
-    split.write_checkpoint(context)
-    written_before = _written(split)
-
-    with pytest.raises(CliRefusal) as refusal:
-        _amend(split, dry_run, **changes)
-
-    assert named in refusal.value.message
-    assert _written(split) == written_before

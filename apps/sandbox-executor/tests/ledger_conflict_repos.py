@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -42,6 +43,12 @@ def build_conflicting_repos(tmp_path: Path) -> tuple[Path, Path]:
     _git(work, "push", "-q", "origin", "HEAD:refs/heads/main")
     _git(work, "fetch", "-q", "origin")
     return origin, work
+
+
+def blob_bytes(work: Path, spec: str) -> bytes:
+    shown = subprocess.run(["git", "cat-file", "blob", spec], cwd=work, capture_output=True, check=True)
+    assert shown.returncode == 0, shown.stderr
+    return shown.stdout
 
 
 def refuse_test_runs(monkeypatch: pytest.MonkeyPatch) -> None:

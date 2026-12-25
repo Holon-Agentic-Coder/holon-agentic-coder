@@ -19,7 +19,13 @@ from sandbox_executor.flow.target_sync_result import CodeResolution, SyncBoundar
 from sandbox_executor.ledger.promoted_fragment import PromotedFragmentRefused
 
 from tests.flow.helpers import _git
-from tests.ledger_conflict_repos import EXECUTIONS_FRAGMENT, FLOW_BRANCH, LEDGER, build_ledger_stage_repos
+from tests.ledger_conflict_repos import (
+    EXECUTIONS_FRAGMENT,
+    FLOW_BRANCH,
+    LEDGER,
+    blob_bytes,
+    build_ledger_stage_repos,
+)
 
 LINE_SEPARATOR = chr(0x2028)
 
@@ -33,6 +39,7 @@ B1, B2 = _row("b1", "01"), _row("b2", "02")
 A1, A2, A3 = _row("a1", "05"), _row("a2", "06"), _row("a3", "07")
 SEPARATED = _row("sep", "05", f"before{LINE_SEPARATOR}after")
 BASE = B1 + B2
+CRLF_BASE = BASE.replace(b"\n", b"\r\n")
 
 
 @dataclass(frozen=True)
@@ -53,10 +60,6 @@ def _in_progress(work: Path) -> bool:
     return subprocess.run(["git", "rev-parse", "-q", "--verify", "MERGE_HEAD"], cwd=work).returncode == 0
 
 
-def _blob(work: Path, spec: str) -> bytes:
-    return subprocess.run(["git", "cat-file", "blob", spec], cwd=work, capture_output=True, check=True).stdout
-
-
 def _start_merge(work: Path) -> None:
     merge = subprocess.run(["git", "merge", "--no-ff", "--no-commit", "origin/main"], cwd=work, capture_output=True)
     assert merge.returncode == 1, merge.stdout
@@ -72,7 +75,7 @@ def _through_integration(work: Path, path: str) -> Merged:
         assert resolve_ledger_only_conflicts(str(work)) is True
     except ConflictResolutionError as exc:
         return Merged(refusal=str(exc))
-    return Merged(data=_blob(work, f":0:{path}"))
+    return Merged(data=blob_bytes(work, f":0:{path}"))
 
 
 def _through_mechanical(work: Path, path: str) -> Merged:
@@ -85,7 +88,7 @@ def _through_mechanical(work: Path, path: str) -> Merged:
         return Merged(refusal=str(exc))
     if outcome.code_paths:
         return Merged(refusal=f"handed to the code resolver: {outcome.code_paths}")
-    return Merged(data=_blob(work, f":0:{path}"))
+    return Merged(data=blob_bytes(work, f":0:{path}"))
 
 
 def _through_gate(work: Path, path: str) -> Merged:
@@ -93,7 +96,7 @@ def _through_gate(work: Path, path: str) -> Merged:
     if not outcome.merged:
         assert not _in_progress(work)
         return Merged(refusal=outcome.error)
-    return Merged(data=_blob(work, f"HEAD:{path}"))
+    return Merged(data=blob_bytes(work, f"HEAD:{path}"))
 
 
 DRIVERS: dict[str, Callable[[Path, str], Merged]] = {
@@ -109,13 +112,9 @@ def _merged(tmp_path: Path, driver: str, case: Case) -> tuple[Path, Merged]:
     return work, DRIVERS[driver](work, case.path)
 
 
-def _crlf(data: bytes) -> bytes:
-    return data.replace(b"\n", b"\r\n")
-
-
 REFUSED_CASES = {
-    "crlf-ours": Case(BASE, _crlf(BASE) + A1, BASE + A2),
-    "crlf-theirs": Case(BASE, BASE + A1, _crlf(BASE) + A2),
+    "crlf-ours": Case(BASE, CRLF_BASE + A1, BASE + A2),
+    "crlf-theirs": Case(BASE, BASE + A1, CRLF_BASE + A2),
     "blank-ours": Case(BASE, BASE + b"\n" + A1, BASE + A2),
     "blank-theirs": Case(BASE, BASE + A1, BASE + b"  \n" + A2),
     "broken-json-base": Case(B1 + b"not json\n", B1 + b"not json\n" + A1, B1 + b"not json\n" + A2),
@@ -123,7 +122,7 @@ REFUSED_CASES = {
     "broken-json-theirs": Case(BASE, BASE + A1, BASE + b"[1, 2]\n"),
     "ours-removed-base-rows": Case(BASE, A1, BASE + A2),
     "theirs-removed-base-rows": Case(BASE, BASE + A1, A2),
-    "crlf-canonical": Case(BASE, _crlf(BASE) + A1, BASE + A2, LEDGER),
+    "crlf-canonical": Case(BASE, CRLF_BASE + A1, BASE + A2, LEDGER),
     "removed-canonical": Case(BASE, A1, BASE + A2, LEDGER),
 }
 
@@ -135,7 +134,7 @@ def test_every_path_refuses_naming_the_file_and_keeps_the_branch_bytes(tmp_path,
 
     assert merged.data is None
     assert merged.refusal.startswith(f"{case.path} refused"), merged.refusal
-    assert _blob(work, f"HEAD:{case.path}") == case.ours
+    assert blob_bytes(work, f"HEAD:{case.path}") == case.ours
 
 
 @pytest.mark.parametrize("driver", DRIVERS)
@@ -144,7 +143,7 @@ def test_a_removed_base_row_is_never_put_back(tmp_path, driver):
     work, merged = _merged(tmp_path, driver, case)
 
     assert merged.data is None
-    assert B1 not in _blob(work, f"HEAD:{case.path}")
+    assert B1 not in blob_bytes(work, f"HEAD:{case.path}")
 
 
 @pytest.mark.parametrize("driver", DRIVERS)

@@ -57,7 +57,7 @@ def test_an_older_branch_ledger_row_is_inserted_before_the_newer_target_tail(tmp
     assert _git(work, "diff", "--name-only", "--diff-filter=U") == ""
 
 
-def test_a_fragment_promoted_on_the_target_keeps_the_branch_copy(tmp_path: Path):
+def test_a_fragment_promoted_on_the_target_keeps_only_the_rows_that_are_not_canonical(tmp_path: Path):
     promoted = _row("E-base", "2026-11-01T00:00:00Z")
     flow = promoted + _row("E-flow", "2026-11-03T00:00:00Z")
     target = {LEDGER: promoted, FRAGMENT: None}
@@ -67,7 +67,7 @@ def test_a_fragment_promoted_on_the_target_keeps_the_branch_copy(tmp_path: Path)
 
     assert classified == [(FRAGMENT, ConflictClass.LEDGER)]
     assert outcome.resolved == [(FRAGMENT, ConflictClass.LEDGER)] and outcome.code_paths == []
-    assert (work / FRAGMENT).read_text(encoding="utf-8") == flow
+    assert (work / FRAGMENT).read_text(encoding="utf-8") == _row("E-flow", "2026-11-03T00:00:00Z")
     assert _git(work, "diff", "--name-only", "--diff-filter=U") == ""
     rows = read_merged_rows(str(work / LEDGER))
     assert [row["execution_id"] for row in rows] == ["E-base", "E-flow"]

@@ -19,6 +19,7 @@ from sandbox_executor.flow.stages.codemod_continuation import _check_out_executi
 from sandbox_executor.flow.target_sync import sync_with_target
 from sandbox_executor.flow.target_sync_result import SyncBoundary, SyncRequest
 from sandbox_executor.git import GitRepository
+from sandbox_executor.ledger.index_merge import is_ledger_path, ledger_name_of_path
 
 from scripts.check_ledger_rows_append_only import check_append_only
 from tests.executor_fixtures import _workspace_is_mounted  # noqa: F401
@@ -274,6 +275,36 @@ def test_an_undecodable_ledger_blocks_the_target_sync_before_the_code_resolver(t
     assert f"{path} refused" in (result.error or "")
     assert resolver.calls == []
     assert not _in_progress(work)
+
+
+LEDGER_NAMES_BY_PATH = {
+    "holon-knowledge/ledger/executions.jsonl": "executions.jsonl",
+    "holon-knowledge/ledger/pending/plans/I-1-x.jsonl": "plans.jsonl",
+    "holon-knowledge/ledger/pending/intents/2026/I-1-x.jsonl": "intents.jsonl",
+    "holon-knowledge/ledger/pending/unsorted.jsonl": "unsorted.jsonl",
+}
+NOT_LEDGER_PATHS = [
+    "holon-knowledge/ledger/executions.json",
+    "holon-knowledge/ledger/archive/executions.jsonl",
+    "holon-knowledge/ledger/pending/plans/../../../../src/rows.jsonl",
+    "holon-knowledge/ledger/../kb/rows.jsonl",
+    "holon-knowledge/ledger-notes/executions.jsonl",
+    "holon-knowledge/kb/executions.jsonl",
+    "fixtures/holon-knowledge/ledger/executions.jsonl",
+    "/holon-knowledge/ledger/executions.jsonl",
+    "src/table.py",
+]
+
+
+@pytest.mark.parametrize("path", LEDGER_NAMES_BY_PATH)
+def test_a_ledger_is_a_ledger_by_its_path_and_takes_the_name_of_its_ledger(path):
+    assert is_ledger_path(path)
+    assert ledger_name_of_path(path) == LEDGER_NAMES_BY_PATH[path]
+
+
+@pytest.mark.parametrize("path", NOT_LEDGER_PATHS)
+def test_a_path_outside_the_ledger_allow_list_is_not_a_ledger(path):
+    assert not is_ledger_path(path)
 
 
 def test_an_undecodable_source_file_is_still_a_code_conflict(tmp_path):

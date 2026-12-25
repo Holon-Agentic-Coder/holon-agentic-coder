@@ -14,6 +14,7 @@ from sandbox_executor.cli.commands._flow_resume import (
     discover_resume_checkpoint,
     resolve_resumed_runner,
 )
+from sandbox_executor.cli.commands._flow_resume_guard import judge_review_done_children
 from sandbox_executor.exit_errors import CliRefusal
 from sandbox_executor.flow import FlowContext, FlowStage
 from sandbox_executor.flow.checkpoint_discovery import _checkpoint_names
@@ -71,6 +72,7 @@ def _resolve_checkpoint_and_intent(
         context = checkpoint.context
         _restore_checkpoint_slug(checkpoint, context)
         apply_intent_amendment(args, context, args.checkpoint)
+        judge_review_done_children(args, context)
         if _is_amended_split_parent(context):
             args.from_stage = _amended_split_resume_stage(context, checkpoint.current_stage.value, args.from_stage)
         elif not args.from_stage and checkpoint.current_stage != FlowStage.COMPLETED:

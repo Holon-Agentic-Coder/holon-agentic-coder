@@ -5,6 +5,8 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from sandbox_executor.exit_errors import CliRefusal
+from sandbox_executor.flow.checkpoint import load_checkpoint
 from sandbox_executor.flow.checkpoint_discovery import get_default_checkpoint_path
 from sandbox_executor.flow.child_progress import (
     _PARENT_AMENDMENT_KEY,
@@ -15,6 +17,7 @@ from sandbox_executor.flow.child_progress import (
     has_recorded_decomposition,
 )
 from sandbox_executor.flow.context import FlowContext, FlowStage
+from sandbox_executor.flow.stages.plan_amend_refusal import _NOTHING_WRITTEN
 
 _SPLIT_AMENDMENT_KEY = "amended_split_flow"
 _AMENDED_PARENT_FIELDS = ("goal", "constraints", "acceptance_criteria")
@@ -80,13 +83,30 @@ def _checkpointed_child_entries(
     ]
 
 
-def _review_done_outcome(
-    progress: Sequence[Mapping[str, Any]], checkpointed: tuple[str, ...]
-) -> tuple[tuple[str, ...], tuple[str, ...]]:
-    review_done = [str(entry.get("slug") or "") for entry in progress if entry.get("status") == REVIEW_DONE]
-    rereviewed = tuple(slug for slug in review_done if slug in checkpointed)
-    left_as_reviewed = tuple(slug for slug in review_done if slug not in checkpointed)
-    return rereviewed, left_as_reviewed
+def _checkpointed_child_context(context: FlowContext, path: str) -> FlowContext:
+    child = load_checkpoint(path).context
+    child.target_worktree = context.target_worktree
+    return child
+
+
+# why: the review that approved such a sub-intent predates the amendment, so merging it as reviewed would let an
+# why: approval of the earlier intent count; without a checkpoint it cannot be reviewed again, so it is refused
+def _rereviewed_children(context: FlowContext) -> tuple[str, ...]:
+    payload = _decomposition_payload(context)
+    if payload is None:
+        return ()
+    progress = [entry for entry in payload[PROGRESS_KEY] if isinstance(entry, Mapping)]
+    checkpointed = [str(entry.get("slug") or "") for entry, _ in _checkpointed_child_entries(context, progress)]
+    review_done = [entry for entry in progress if entry.get("status") == REVIEW_DONE]
+    for entry in review_done:
+        if str(entry.get("slug") or "") not in checkpointed:
+            raise CliRefusal(
+                f"Error: sub-intent '{entry.get('slug')}' finished its review before the amendment and has no "
+                f"checkpoint at {_child_checkpoint_path(context, entry)} to resume, so it cannot be reviewed again "
+                f"with the amended text and its approval no longer counts. {_NOTHING_WRITTEN} Restore that "
+                "checkpoint, or start a fresh flow for the amended intent."
+            )
+    return tuple(str(entry.get("slug") or "") for entry in review_done)
 
 
 def _snapshot_split_amendment(context: FlowContext, changed_fields: Sequence[str]) -> _SplitAmendment | None:
@@ -95,7 +115,6 @@ def _snapshot_split_amendment(context: FlowContext, changed_fields: Sequence[str
         return None
     progress = [entry for entry in payload[PROGRESS_KEY] if isinstance(entry, Mapping)]
     checkpointed = tuple(str(entry.get("slug") or "") for entry, _ in _checkpointed_child_entries(context, progress))
-    rereviewed, left_as_reviewed = _review_done_outcome(progress, checkpointed)
     merged = _children_named(progress, merged=True)
     return _SplitAmendment(
         amended_fields=tuple(changed_fields),
@@ -104,22 +123,16 @@ def _snapshot_split_amendment(context: FlowContext, changed_fields: Sequence[str
         merged_children=merged,
         pending_children=_children_named(progress, merged=False),
         checkpointed_children=checkpointed,
-        rereviewed_children=rereviewed,
-        covered_by_final_correction=(*(slug for _, slug in merged), *left_as_reviewed),
+        rereviewed_children=_rereviewed_children(context),
+        covered_by_final_correction=tuple(slug for _, slug in merged),
     )
 
 
-def _log_review_done_children(context: FlowContext, rereviewed: Sequence[str], left_as_reviewed: Sequence[str]) -> None:
+def _log_review_done_children(context: FlowContext, rereviewed: Sequence[str]) -> None:
     for slug in rereviewed:
         context.log(
             f"Amended intent: sub-intent '{slug}' finished its review before the amendment and is reviewed again "
             "with the amended text before its merge."
-        )
-    for slug in left_as_reviewed:
-        context.log(
-            f"Amended intent: sub-intent '{slug}' finished its review before the amendment and has no checkpoint to "
-            "resume; it is merged as reviewed and the final correction of the combined pull request covers the "
-            "amendment for it."
         )
 
 
@@ -129,22 +142,13 @@ def _reset_rereviewed(payload: Mapping[str, Any], rereviewed: Sequence[str]) -> 
             entry["status"] = IN_PROGRESS
 
 
-def _split_child_outcome(child: FlowContext) -> tuple[tuple[str, ...], tuple[str, ...]]:
-    payload = _decomposition_payload(child)
-    if payload is None:
-        return (), ()
-    progress = [entry for entry in payload[PROGRESS_KEY] if isinstance(entry, Mapping)]
-    checkpointed = tuple(str(entry.get("slug") or "") for entry, _ in _checkpointed_child_entries(child, progress))
-    return _review_done_outcome(progress, checkpointed)
-
-
-def _amend_split_child_progress(child: FlowContext) -> tuple[tuple[str, ...], tuple[str, ...]]:
-    rereviewed, left_as_reviewed = _split_child_outcome(child)
+def _amend_split_child_progress(child: FlowContext) -> tuple[str, ...]:
+    rereviewed = _rereviewed_children(child)
     payload = _decomposition_payload(child)
     if payload is not None:
         _reset_rereviewed(payload, rereviewed)
-    _log_review_done_children(child, rereviewed, left_as_reviewed)
-    return rereviewed, left_as_reviewed
+    _log_review_done_children(child, rereviewed)
+    return rereviewed
 
 
 def _log_split_amendment(context: FlowContext, amendment: _SplitAmendment) -> None:
@@ -169,9 +173,7 @@ def _log_split_amendment(context: FlowContext, amendment: _SplitAmendment) -> No
             "again nor rewritten; what the amendment changes for their work is left to the final correction: the "
             "review and resolve of the combined pull request."
         )
-    merged = {slug for _, slug in amendment.merged_children}
-    left_as_reviewed = [slug for slug in amendment.covered_by_final_correction if slug not in merged]
-    _log_review_done_children(context, amendment.rereviewed_children, left_as_reviewed)
+    _log_review_done_children(context, amendment.rereviewed_children)
 
 
 def _apply_split_amendment(context: FlowContext, amended_intent: Mapping[str, Any], amendment: _SplitAmendment) -> None:

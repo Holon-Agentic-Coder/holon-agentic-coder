@@ -15,11 +15,14 @@ from sandbox_executor.flow.github.ci_reverify import _consensus_of, _same_commit
 from sandbox_executor.flow.review.approval_carry_over import merged_head_coverage
 from sandbox_executor.flow.review.approval_coverage import _AMENDED, CHANGED, SAME_FINGERPRINT
 from sandbox_executor.flow.review.approval_fingerprint import _adds_amendment_row, _own_amendment_branches
+from sandbox_executor.flow.review.approval_gates import diff_gate_of, record_diff_gate
 from sandbox_executor.flow.review.consensus_withdrawal import (
     WithdrawalSeams,
+    _reset_review,
     withdraw_consensus,
     withdrawn_consensus_of,
 )
+from sandbox_executor.flow.review.delta_review import delta_state_of
 from sandbox_executor.flow.review.merged_head_gate import (
     MergedHeadSeams,
     format_merged_head_ci,
@@ -46,6 +49,7 @@ _NOT_PUSHED = "no calibration commit was pushed to the execution branch"
 _NO_COMMIT_ON_HEAD = "No calibration commit was pushed for this head."
 _COMMITS_ON_HEAD = "This head carries the pushed calibration commits."
 _NONE_RECORDED = "none recorded"
+_AMENDED_AFTER_APPROVAL = "the intent was amended after the approval"
 
 
 def _execution_head(context: FlowContext, seams: MergedHeadSeams) -> str | None:
@@ -246,6 +250,18 @@ def _settle_deferred_head(
     return stopped, settled
 
 
+# why: an approval that no longer counts and stays approved in a loaded context would take a halted flow out of draft,
+# why: and its reviewed head would let the next pass review only the lines changed since it
+def _withdraw_uncounted_approval(context: FlowContext, reason: str) -> None:
+    approved, gate = approved_head_of(context), diff_gate_of(context)
+    if approved:
+        withdrawn = {"merged_head": "", "approved_head": approved, "action_id": None, "review_restarted": True}
+        _reset_review(context, {**withdrawn, "reason": reason}, halted=True)
+    if gate is not None and gate.approved:
+        record_diff_gate(context, replace(gate, approved=False))
+    delta_state_of(context)["last_reviewed_head"] = ""
+
+
 def approval_stands(context: FlowContext, result: StageResult) -> bool:
     latest = context.stage_results.get(FlowStage.REVIEW.value) or result
     approved = result.status == StageStatus.APPROVED and latest.status == StageStatus.APPROVED
@@ -285,7 +301,8 @@ def _restart_note(result: StageResult) -> str:
             f"CI defect ({cls}) on merged head {gate.get('head_sha')}: restarting Stage 4 with the resolver on the CI "
             "finding; the diff approval stands"
         )
-    why = gate.get("withdrawal_reason") or f"CI failed on merged head {gate.get('head_sha')}"
+    recorded = (result.payload.get("consensus_withdrawal") or {}).get("reason")
+    why = gate.get("withdrawal_reason") or recorded or f"CI failed on merged head {gate.get('head_sha')}"
     return f"Consensus withdrawn: {why}; restarting Stage 4 at iteration 1"
 
 

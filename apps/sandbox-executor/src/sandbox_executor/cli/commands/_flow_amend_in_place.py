@@ -12,7 +12,6 @@ from sandbox_executor.cli.commands._flow_amend_record import (
     _unpushable_tip_failure,
 )
 from sandbox_executor.exit_errors import CliRefusal
-from sandbox_executor.flow.checkpoint import load_checkpoint
 from sandbox_executor.flow.checkpoint_discovery import get_default_checkpoint_path
 from sandbox_executor.flow.child_progress import MERGED, PROGRESS_KEY
 from sandbox_executor.flow.context import FlowContext
@@ -37,8 +36,10 @@ from sandbox_executor.flow.stages.plan_amend_refusal import (
 from sandbox_executor.flow.stages.split_amendment import (
     _AMENDED_PARENT_FIELDS,
     _SPLIT_AMENDMENT_KEY,
+    _checkpointed_child_context,
     _checkpointed_child_entries,
     _decomposition_payload,
+    _rereviewed_children,
     _snapshot_split_amendment,
     _SplitAmendment,
 )
@@ -143,14 +144,13 @@ def checkpointed_child_contexts(context: Any) -> list[tuple[Mapping[str, Any], F
     children: list[tuple[Mapping[str, Any], FlowContext]] = []
     for entry, path in _checkpointed_child_entries(context, progress):
         try:
-            child = load_checkpoint(path).context
+            child = _checkpointed_child_context(context, path)
         except (OSError, ValueError) as exc:
             raise CliRefusal(
                 f"Error: could not read the checkpoint {path} of sub-intent '{entry.get('slug')}' to record the "
                 f"intent amendment on its branches: {exc}. {_NOTHING_WRITTEN} The checkpoint is unchanged and no "
                 "stage ran."
             ) from exc
-        child.target_worktree = context.target_worktree
         children.append((entry, child))
     return children
 
@@ -180,6 +180,8 @@ def _refuse_unsafe_child_work(context: Any) -> None:
     unmerged = [entry for entry in payload[PROGRESS_KEY] if isinstance(entry, dict) and entry.get("status") != MERGED]
     checkpointed = {id(entry): child for entry, child in checkpointed_child_contexts(context)}
     for split_child in (child for child in checkpointed.values() if _decomposition_payload(child) is not None):
+        # why: a review-done sub-intent that cannot be reviewed again is refused at every depth before any write
+        _rereviewed_children(split_child)
         _refuse_unsafe_child_work(split_child)
     for entry in unmerged:
         for branch in _child_branches(entry, checkpointed.get(id(entry))):

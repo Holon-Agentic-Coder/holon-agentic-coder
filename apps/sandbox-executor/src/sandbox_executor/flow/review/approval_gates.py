@@ -9,12 +9,8 @@ from sandbox_executor.flow.github.ci_failure_detail import parse_run_id
 from sandbox_executor.flow.review import records
 from sandbox_executor.flow.review.acceptance_gate import acceptance_gate_blockers
 from sandbox_executor.flow.review.approval_coverage import approval_covers
-from sandbox_executor.flow.review.approval_fingerprint import (
-    _INTENT_REVISION_KEY,
-    approval_fingerprint_of,
-    fingerprints_match,
-)
-from sandbox_executor.flow.review.approval_revision import _seen_intent_revision
+from sandbox_executor.flow.review.approval_fingerprint import _INTENT_REVISION_KEY, approval_fingerprint_of
+from sandbox_executor.flow.review.approval_revision import _approval_counts, _seen_intent_revision
 from sandbox_executor.flow.review.scope_gate import scope_gate_blockers
 from sandbox_executor.flow.review.verdict import decide_returned_consensus
 from sandbox_executor.review_ensemble import ConsensusVerdict, ReviewerResult, ReviewerStatus, ReviewerVerdict
@@ -141,10 +137,9 @@ def diff_gate_holds(context: FlowContext, repo_dir: str, head: str | None) -> bo
     gate = diff_gate_of(context)
     if gate is None or not gate.approved or not head:
         return False
-    if gate.reviewed_head == head or approval_covers(context, repo_dir, head).covers:
+    if _approval_counts(context, repo_dir, head, gate.to_dict(), approval_fingerprint_of).counts:
         return True
-    current = approval_fingerprint_of(repo_dir, head, gate.base_branch) if gate.fingerprint else None
-    return fingerprints_match(gate.fingerprint, current)
+    return approval_covers(context, repo_dir, head).covers
 
 
 def pipeline_gate_holds(context: FlowContext, head: str | None) -> bool:

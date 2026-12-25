@@ -7,6 +7,7 @@ from typing import Any
 
 import pytest
 from sandbox_executor.entrypoint import execution_workspace, intent_creator
+from sandbox_executor.exit_errors import CliRefusal
 from sandbox_executor.flow import FlowContext, FlowStage, StageResult, StageStatus, run_plan_stage
 from sandbox_executor.flow.checkpoint_discovery import get_default_checkpoint_path
 from sandbox_executor.flow.child_progress import (
@@ -188,35 +189,39 @@ def test_an_inherited_record_reaches_a_grandchild_and_a_payload_record_wins_over
     assert _match_records_to_items([{"slug": "halted-child", "goal": "Other"}, ITEMS[1]], [record]) == {2: record}
 
 
-@pytest.mark.parametrize(
-    ("checkpointed", "status", "action", "logged"),
-    [
-        (True, IN_PROGRESS, "resume", "is reviewed again with the amended text before its merge"),
-        (False, REVIEW_DONE, "merge", "the final correction of the combined pull request covers the amendment"),
-    ],
-)
-def test_a_child_that_finished_its_review_is_reviewed_again_or_left_to_the_final_correction(
-    tmp_path: Path, checkpointed: bool, status: str, action: str, logged: str
-) -> None:
+def _review_done_child(tmp_path: Path) -> tuple[FlowContext, dict[str, Any]]:
     context = FlowContext(target_worktree=str(tmp_path), intent_data={"slug": "root"})
     context.plan_branch = PLAN
     entry = {"index": 2, "slug": "halted-child", "intent_branch": CHILD, "status": REVIEW_DONE, "pr_number": 9}
     payload = {**_payload(), "decomposed": True, "plan_branch": PLAN, PROGRESS_KEY: [entry]}
     context.stage_results[FlowStage.EXECUTE.value] = StageResult(FlowStage.EXECUTE, StageStatus.FAILED, payload=payload)
-    if checkpointed:
-        checkpoint = Path(get_default_checkpoint_path(str(tmp_path), CHILD.removesuffix("/_")))
-        checkpoint.parent.mkdir(parents=True)
-        checkpoint.write_text("{}", encoding="utf-8")
+    return context, entry
+
+
+def test_a_child_that_finished_its_review_before_the_amendment_is_reviewed_again(tmp_path: Path) -> None:
+    context, entry = _review_done_child(tmp_path)
+    checkpoint = Path(get_default_checkpoint_path(str(tmp_path), CHILD.removesuffix("/_")))
+    checkpoint.parent.mkdir(parents=True)
+    checkpoint.write_text("{}", encoding="utf-8")
 
     amendment = _snapshot_split_amendment(context, ["goal"])
     assert amendment is not None
     _apply_split_amendment(context, FIRST, amendment)
 
-    assert (entry["status"], next_child_action(entry, checkpointed)) == (status, action)
-    assert any("'halted-child' finished its review before the amendment" in line for line in context.logs)
-    assert any(logged in line for line in context.logs)
+    assert (entry["status"], next_child_action(entry, True)) == (IN_PROGRESS, "resume")
+    assert any("is reviewed again with the amended text before its merge" in line for line in context.logs)
     recorded = amendment.as_metadata()
-    assert recorded["rereviewed_children" if checkpointed else "covered_by_final_correction"] == ["halted-child"]
+    assert (recorded["rereviewed_children"], recorded["covered_by_final_correction"]) == (["halted-child"], [])
+
+
+def test_a_reviewed_child_with_no_checkpoint_is_refused_and_never_merged_as_reviewed(tmp_path: Path) -> None:
+    context, entry = _review_done_child(tmp_path)
+
+    with pytest.raises(CliRefusal, match="sub-intent 'halted-child' finished its review before the amendment") as no:
+        _snapshot_split_amendment(context, ["goal"])
+
+    assert "its approval no longer counts. Nothing was written" in str(no.value)
+    assert (entry["status"], context.logs, list(tmp_path.iterdir())) == (REVIEW_DONE, [], [])
 
 
 def _create_intent(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, host: Path, **fields: Any) -> None:

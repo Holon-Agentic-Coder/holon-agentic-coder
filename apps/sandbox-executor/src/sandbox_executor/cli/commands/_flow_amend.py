@@ -16,6 +16,7 @@ from sandbox_executor.cli.commands._flow_amend_record import SCOPE_ONLY_FIELDS, 
 from sandbox_executor.exit_errors import CliRefusal
 from sandbox_executor.flow.checkpoint import load_checkpoint, save_checkpoint
 from sandbox_executor.flow.context import FlowStage
+from sandbox_executor.flow.review_restart import _AMENDED_AFTER_APPROVAL, _withdraw_uncounted_approval
 from sandbox_executor.flow.stages.children_lineage import _build_child_intent
 from sandbox_executor.flow.stages.plan_amend import AMENDMENT_IN_PLACE_KEY, InPlaceAmendment
 from sandbox_executor.flow.stages.split_amendment import (
@@ -25,7 +26,7 @@ from sandbox_executor.flow.stages.split_amendment import (
     _child_checkpoint_path,
     _decomposition_payload,
     _log_review_done_children,
-    _split_child_outcome,
+    _rereviewed_children,
     _SplitAmendment,
 )
 from sandbox_executor.intent_refresh import (
@@ -200,6 +201,7 @@ def _superseded_execution(context: Any, continued: InPlaceAmendment | _SplitAmen
 
 def _restart_for_amended_intent(context: Any, continued: InPlaceAmendment | _SplitAmendment | None) -> None:
     context.amendment_superseded_execution = _superseded_execution(context, continued)
+    _withdraw_uncounted_approval(context, _AMENDED_AFTER_APPROVAL)
     restart_review_passes(context)
     context.log(
         f"Amended intent: reset the Stage 4 review iteration budget to {context.max_review_iterations} iteration(s)."
@@ -269,7 +271,7 @@ def _record_and_save(
 def _log_child_review_outcomes(context: Any) -> None:
     # why: a dry run reads the checkpoints only, yet reports the review-done sub-intents at every depth alike
     for _entry, child in checkpointed_child_contexts(context):
-        _log_review_done_children(child, *_split_child_outcome(child))
+        _log_review_done_children(child, _rereviewed_children(child))
         _log_child_review_outcomes(child)
 
 
@@ -284,7 +286,7 @@ def _record_child_amendment_rows(context: Any, rereviewed: Sequence[str] = ()) -
         row = amendment_row(child.intent_branch or str(entry["intent_branch"]), saved_intent, child_intent, utc_now_z())
         record_amendment_row(child, row)
         # why: a split child holds its own review-done sub-intents, which the amendment reaches at every depth
-        grandchildren_rereviewed, grandchildren_left = _amend_split_child_progress(child)
+        grandchildren_rereviewed = _amend_split_child_progress(child)
         # why: a grandchild resumed from its own checkpoint reads the row on its own branches as well
         child.intent_data = child_intent
         # why: grandchild rows and review checkpoints land first, so a refusal leaves them review-done for a retry
@@ -293,7 +295,8 @@ def _record_child_amendment_rows(context: Any, rereviewed: Sequence[str] = ()) -
         path = _child_checkpoint_path(context, entry)
         if entry.get("slug") in rereviewed:
             # why: the review that approved the child predates the amendment, so the child resumes at review
+            _withdraw_uncounted_approval(child, _AMENDED_AFTER_APPROVAL)
             save_checkpoint(child, path, in_flight_stage=FlowStage.REVIEW)
-        elif grandchildren_rereviewed or grandchildren_left:
+        elif grandchildren_rereviewed:
             stage = load_checkpoint(path).current_stage
             save_checkpoint(child, path, in_flight_stage=None if stage == FlowStage.COMPLETED else stage)

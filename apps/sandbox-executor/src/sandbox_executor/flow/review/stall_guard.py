@@ -5,7 +5,7 @@ from typing import Any
 
 from sandbox_executor.budgets import load_budgets
 from sandbox_executor.flow.context import FlowContext
-from sandbox_executor.flow.review.approval_fingerprint import is_bookkeeping_only_move
+from sandbox_executor.flow.review.approval_revision import _approval_counts
 from sandbox_executor.flow.review.loop_runtime import _LoopRuntime
 from sandbox_executor.flow.review.loop_state import _ReviewLoopState
 from sandbox_executor.launcher.role_model_env import env_with_role_model
@@ -92,12 +92,6 @@ def _handle_all_stall_round(rt: _LoopRuntime, state: _ReviewLoopState) -> bool:
     return False
 
 
-def _retry_head_unchanged(repo_dir: str, recorded_head: str, current_head: str) -> bool:
-    if current_head == recorded_head:
-        return True
-    return is_bookkeeping_only_move(repo_dir, recorded_head, current_head)
-
-
 def _refused_stall_result(state: _ReviewLoopState, message: str) -> dict[str, Any]:
     completed = state.first_label - 1
     return {
@@ -135,7 +129,9 @@ def _stall_retry_refusal(context: FlowContext, repo_dir: str, state: _ReviewLoop
         return None
     if _flow_model_stall_seconds(context) != float(recorded_budget):
         return None
-    if not _retry_head_unchanged(repo_dir, recorded_head, state.reviewed_head_sha or ""):
+    # why: a head moved by an amendment row is a changed head, so the stopped retry is no longer the same retry
+    stopped_on = {"reviewed_head": recorded_head}
+    if not _approval_counts(context, repo_dir, state.reviewed_head_sha or "", stopped_on).counts:
         return None
     message = str(stop.get("message") or "") or _stall_failure_message(float(recorded_budget), len(state.reviewers))
     return _refused_stall_result(state, message)

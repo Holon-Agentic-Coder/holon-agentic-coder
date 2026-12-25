@@ -27,6 +27,7 @@ APPROVED = "a" * 40
 MERGED = "b" * 40
 FINGERPRINT = "pf2:" + "c" * 40
 CARRY = CarryOver(APPROVED, MERGED, FINGERPRINT)
+FAKE_HOST = FlowContext(target_worktree="/repo")
 
 
 def _consensus(**overrides) -> dict:
@@ -54,7 +55,7 @@ def merged_fingerprint(monkeypatch: pytest.MonkeyPatch) -> list[tuple]:
 
 
 def test_the_same_fingerprint_carries_the_approval(merged_fingerprint) -> None:
-    assert decide_carry_over("/repo", _consensus(), MERGED, "main") == CARRY
+    assert decide_carry_over(FAKE_HOST, _consensus(), MERGED, "main") == CARRY
     assert merged_fingerprint == [("/repo", MERGED, "main")]
 
 
@@ -67,17 +68,17 @@ def test_the_same_fingerprint_carries_the_approval(merged_fingerprint) -> None:
     ],
 )
 def test_no_carry_over_without_a_matching_recorded_fingerprint(merged_fingerprint, overrides) -> None:
-    assert decide_carry_over("/repo", _consensus(**overrides), MERGED, "main") is None
+    assert decide_carry_over(FAKE_HOST, _consensus(**overrides), MERGED, "main") is None
 
 
 def test_no_carry_over_without_a_merged_head(merged_fingerprint) -> None:
-    assert decide_carry_over("/repo", _consensus(), "", "main") is None
+    assert decide_carry_over(FAKE_HOST, _consensus(), "", "main") is None
     assert merged_fingerprint == []
 
 
 def test_an_unreadable_merged_fingerprint_never_carries(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(approval_carry_over, "approval_fingerprint_of", lambda *_: None)
-    assert decide_carry_over("/repo", _consensus(), MERGED, "main") is None
+    assert decide_carry_over(FAKE_HOST, _consensus(), MERGED, "main") is None
 
 
 def test_none_never_matches_none() -> None:
@@ -218,7 +219,8 @@ def test_a_target_merge_of_only_knowledge_and_execution_records_carries_over(app
     consensus = _consensus(target_commit=approved, approval_fingerprint=recorded)
 
     assert recorded is not None and recorded.startswith("pf2:")
-    assert decide_carry_over(str(repo), consensus, merged, "main") == CarryOver(approved, merged, recorded)
+    host = FlowContext(target_worktree=str(repo))
+    assert decide_carry_over(host, consensus, merged, "main") == CarryOver(approved, merged, recorded)
 
 
 def test_a_carry_over_counts_once_across_stage4_and_stage5(merged_fingerprint, monkeypatch, tmp_path: Path) -> None:

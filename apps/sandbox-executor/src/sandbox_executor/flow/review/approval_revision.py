@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 import enum
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from sandbox_executor.flow.context import FlowContext
@@ -32,6 +33,7 @@ _AMENDED = "amended"
 _REVIEWED_HEAD_KEY = "reviewed_head"
 _FINGERPRINT_KEY = "fingerprint"
 _BASE_BRANCH_KEY = "base_branch"
+_FingerprintReader = Callable[[str, str | None, str | None], str | None]
 
 
 class _Ledger(enum.Enum):
@@ -44,6 +46,11 @@ class _ApprovalStanding:
     how: str
     recorded: str | None = None
     current: str | None = None
+
+
+def _is_inside_a_checkout(repo_dir: str) -> bool:
+    folder = Path(repo_dir).resolve()
+    return any((parent / ".git").exists() for parent in (folder, *folder.parents))
 
 
 def _newest_amendment_revision(context: FlowContext, repo_dir: str, head: str) -> str | _Ledger | None:
@@ -60,9 +67,10 @@ def _newest_amendment_revision(context: FlowContext, repo_dir: str, head: str) -
     try:
         listing = recording_git(listed, cwd=repo_dir, check=False)
     except OSError:
-        return _Ledger.UNREADABLE
+        unread.append(listed)
     if unread:
-        return _Ledger.UNREADABLE
+        # why: a directory outside every checkout holds no ledger and no diff either, so only an equal head counts there
+        return _Ledger.UNREADABLE if _is_inside_a_checkout(repo_dir) else None
     rows = read_merged_rows_at_ref(repo_dir, head, _INTENT_LEDGER, git=recording_git)
     canonical = _INTENT_LEDGER_PATHS[0]
     # why: a head whose tree holds only pending fragments has no canonical ledger to show, which is not a failed read
@@ -103,7 +111,9 @@ def _revision_withdrawal(context: FlowContext, repo_dir: str, head: str, record:
     return _AMENDED if added else None
 
 
-def _diff_standing(context: FlowContext, repo_dir: str, head: str, record: Mapping[str, Any]) -> _ApprovalStanding:
+def _diff_standing(
+    context: FlowContext, repo_dir: str, head: str, record: Mapping[str, Any], fingerprint_of: _FingerprintReader
+) -> _ApprovalStanding:
     reviewed = str(record.get(_REVIEWED_HEAD_KEY) or "")
     if _same_commit(reviewed, head):
         return _ApprovalStanding(True, _SAME_HEAD)
@@ -111,11 +121,7 @@ def _diff_standing(context: FlowContext, repo_dir: str, head: str, record: Mappi
         return _ApprovalStanding(True, _BOOKKEEPING)
     recorded = str(record.get(_FINGERPRINT_KEY) or "").strip() or None
     base = str(record.get(_BASE_BRANCH_KEY) or context.intent_data.get("target_branch") or "main")
-    current = (
-        approval_fingerprint_of(repo_dir, head, base)
-        if (recorded or "").startswith(f"{FINGERPRINT_VERSION}:")
-        else None
-    )
+    current = fingerprint_of(repo_dir, head, base) if (recorded or "").startswith(f"{FINGERPRINT_VERSION}:") else None
     if not current:
         return _ApprovalStanding(False, _UNKNOWN_CHANGE, recorded)
     how = _SAME_FINGERPRINT if fingerprints_match(recorded, current) else _CHANGED
@@ -124,11 +130,15 @@ def _diff_standing(context: FlowContext, repo_dir: str, head: str, record: Mappi
 
 # why: the intent revision is judged first, so an equal diff never keeps an approval given under an earlier intent
 def _approval_counts(
-    context: FlowContext, repo_dir: str, head: str | None, record: Mapping[str, Any]
+    context: FlowContext,
+    repo_dir: str,
+    head: str | None,
+    record: Mapping[str, Any],
+    fingerprint_of: _FingerprintReader = approval_fingerprint_of,
 ) -> _ApprovalStanding:
     if not head:
         return _ApprovalStanding(False, _UNKNOWN_CHANGE, str(record.get(_FINGERPRINT_KEY) or "").strip() or None)
     withdrawn = _revision_withdrawal(context, repo_dir, head, record)
     if withdrawn is not None:
         return _ApprovalStanding(False, withdrawn)
-    return _diff_standing(context, repo_dir, head, record)
+    return _diff_standing(context, repo_dir, head, record, fingerprint_of)

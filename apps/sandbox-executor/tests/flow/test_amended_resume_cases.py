@@ -14,6 +14,7 @@ from sandbox_executor.entrypoint.test_measurement import TestMeasurement
 from sandbox_executor.exit_errors import CliRefusal
 from sandbox_executor.flow import FlowContext, FlowStage, StageResult, StageStatus, run_execute_stage, run_plan_stage
 from sandbox_executor.flow.checkpoint import load_checkpoint, save_checkpoint
+from sandbox_executor.flow.github.pr_halt import is_flow_approved
 from sandbox_executor.flow.pipeline_replan import _ReplanMixin
 from sandbox_executor.flow.review import local_tests
 from sandbox_executor.flow.stages import codemod_executor
@@ -302,6 +303,19 @@ def test_scope_only_amendment_unchanged(executed: AmendedFlow) -> None:
     plan_branch = executed.plan_branch
     assert executed.heads(executed.origin)[plan_branch] == origin_heads[plan_branch]
     assert set(executed.heads(executed.origin)) == set(origin_heads)
+
+
+def test_an_approval_of_the_earlier_intent_is_withdrawn_by_the_amendment(executed: AmendedFlow) -> None:
+    approved = {"consensus": {"approved": True, "target_commit": "a" * 40}}
+    executed.context.stage_results["review"] = StageResult(FlowStage.REVIEW, StageStatus.APPROVED, payload=approved)
+    executed.context.review_state = {"delta": {"last_reviewed_head": "a" * 40}}
+    _write_checkpoint(executed)
+    assert is_flow_approved(executed.context)
+
+    amended = _amend(executed, goal=AMENDED_GOAL)
+
+    assert not is_flow_approved(amended) and amended.review_state["delta"]["last_reviewed_head"] == ""
+    assert not is_flow_approved(load_checkpoint(str(_checkpoint_path(executed))).context)
 
 
 def test_resume_without_amendment_unchanged(executed: AmendedFlow) -> None:

@@ -1,20 +1,37 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from sandbox_executor.cli.commands._flow_resume_guard import choose_resume_stage
+from sandbox_executor.cli.commands._flow_terminal_gate import GateSeams, evaluate_terminal_gate
 from sandbox_executor.flow import FlowContext, FlowStage, StageResult, StageStatus
+from sandbox_executor.flow.calibrate_staleness import head_move_since_calibration
 from sandbox_executor.flow.child_progress import MERGED, PROGRESS_KEY
-from sandbox_executor.flow.review.approval_fingerprint import approval_fingerprint_of, approval_record
+from sandbox_executor.flow.github.adapter import GitHubAdapter
+from sandbox_executor.flow.github.pr_halt import hold_halted_pr, is_flow_approved
+from sandbox_executor.flow.review.adjudication_turn import _reviewed_diff_unchanged
+from sandbox_executor.flow.review.approval_carry_over import decide_carry_over, merged_head_coverage
+from sandbox_executor.flow.review.approval_coverage import _AMENDED, BOOKKEEPING, approval_covers
+from sandbox_executor.flow.review.approval_fingerprint import (
+    _own_amendment_branches,
+    approval_fingerprint_of,
+    approval_record,
+    is_bookkeeping_only_move,
+)
 from sandbox_executor.flow.review.approval_gates import (
     DiffGate,
     IterationGates,
+    diff_gate_holds,
     gates_summary,
     record_diff_gate,
     record_iteration_gates,
+    reusable_approved_reviewers,
 )
 from sandbox_executor.flow.review.approval_revision import (
     _approval_counts,
@@ -22,7 +39,11 @@ from sandbox_executor.flow.review.approval_revision import (
     _newest_amendment_revision,
     _seen_intent_revision,
 )
+from sandbox_executor.flow.review.stall_guard import _flow_model_stall_seconds, _stall_retry_refusal
+from sandbox_executor.flow.review_restart import _git_bookkeeping_move
+from sandbox_executor.flow.stages.split_resume_stage import _amendment_newer_than_approval
 
+from tests.cli.test_flow_terminal_gate import CALIBRATION_PATH, EXECUTION_BRANCH, FakeGh, _view_payload
 from tests.flow.helpers import _git
 from tests.review_fakes import clean_reviewer
 
@@ -187,3 +208,140 @@ def test_an_approving_pass_stores_the_revision_only_when_an_amendment_row_was_se
     record_iteration_gates(flow.context, IterationGates(amended_head, 2, reviewers, 2, True, (), True), None)
     assert flow.context.review_state["gates"]["diff"]["intent_revision"] == FIRST
     assert _seen_intent_revision(flow.context, flow.host, amended_head) == {"intent_revision": FIRST}
+
+
+def _approved_everywhere(flow: ApprovedFlow) -> str:
+    head, context = flow.head(), flow.context
+    fingerprint = approval_fingerprint_of(flow.host, head, "main")
+    consensus = {"approved": True, "target_commit": head, "approval_fingerprint": fingerprint, "base_branch": "main"}
+    context.execution_branch = "work"
+    context.stage_results["review"] = StageResult(
+        FlowStage.REVIEW, StageStatus.APPROVED, payload={"consensus": consensus, "pr": {"pr_number": 7}}
+    )
+    reviewers = [clean_reviewer(1), clean_reviewer(2)]
+    facts = IterationGates(head, 1, reviewers, 2, True, (), True, base_branch="main")
+    record_iteration_gates(context, facts, None)
+    stalled = {"head_sha": head, "stall_budget_seconds": _flow_model_stall_seconds(context), "message": "stalled"}
+    context.review_state["review_stall_stop"] = stalled
+    return head
+
+
+def _diff_gate(flow: ApprovedFlow, _approved: str) -> bool:
+    return diff_gate_holds(flow.context, flow.host, flow.head())
+
+
+def _reviewer_reuse(flow: ApprovedFlow, _approved: str) -> bool:
+    return reusable_approved_reviewers(flow.context, flow.host, flow.head(), 2) is not None
+
+
+def _adjudication_turn(flow: ApprovedFlow, approved: str) -> bool:
+    runtime = SimpleNamespace(context=flow.context, repo_dir=flow.host)
+    turn = {"head": approved, "fingerprint": approval_fingerprint_of(flow.host, approved, "main")}
+    return _reviewed_diff_unchanged(runtime, SimpleNamespace(effective_base_branch="main"), turn, flow.head())
+
+
+def _carry_over(flow: ApprovedFlow, _approved: str) -> bool:
+    consensus = flow.context.stage_results["review"].payload["consensus"]
+    return decide_carry_over(flow.context, consensus, flow.head(), "main") is not None
+
+
+def _merged_head_coverage(flow: ApprovedFlow, approved: str) -> bool:
+    return merged_head_coverage(flow.context, approved, flow.head())[0] in ("same_head", "bookkeeping_only")
+
+
+def _resume_coverage(flow: ApprovedFlow, _approved: str) -> bool:
+    asked = SimpleNamespace(from_stage="review", checkpoint="saved.json", dry_run=False)
+    return choose_resume_stage(asked, flow.context, head_reader=lambda *_: flow.head())[0] == "calibrate"
+
+
+def _amended_split_resume(flow: ApprovedFlow, _approved: str) -> bool:
+    _git(flow.repo, "update-ref", "refs/remotes/origin/work", "HEAD")
+    return not _amendment_newer_than_approval(flow.context)
+
+
+def _stall_retry(flow: ApprovedFlow, _approved: str) -> bool:
+    state = SimpleNamespace(reviewed_head_sha=flow.head(), first_label=1, last_label=3, review_target="work")
+    return _stall_retry_refusal(flow.context, flow.host, state) is not None
+
+
+def _calibration_head_move(flow: ApprovedFlow, approved: str) -> bool:
+    return not head_move_since_calibration(flow.host, approved, flow.head(), "main").moved
+
+
+def _terminal_gate(flow: ApprovedFlow, approved: str) -> bool:
+    gh = FakeGh(view=(0, _view_payload(headRefOid=flow.head())), diff=(0, f"{CALIBRATION_PATH}\nsrc/app.py\n"))
+    adapter = GitHubAdapter(repo_dir=flow.host, run=gh)
+    seams = GateSeams(adapter, read_carried_report=lambda *_: f"- **Evaluated Commit SHA:** {approved}\n")
+    verdict = evaluate_terminal_gate(seams, EXECUTION_BRANCH, None)
+    assert verdict.ready or "the intent was amended after the approval" in verdict.cause
+    return verdict.ready
+
+
+CONSUMERS: list[Callable[[ApprovedFlow, str], bool]] = [
+    _diff_gate,
+    _reviewer_reuse,
+    _adjudication_turn,
+    _carry_over,
+    _merged_head_coverage,
+    _resume_coverage,
+    _amended_split_resume,
+    _stall_retry,
+    _calibration_head_move,
+    _terminal_gate,
+]
+
+
+@pytest.mark.parametrize("amended", [True, False], ids=["amendment-row-newer", "no-amendment-row"])
+@pytest.mark.parametrize("consumer", CONSUMERS, ids=lambda consumer: consumer.__name__.strip("_"))
+def test_every_consumer_of_an_approval_reads_the_one_answer(
+    flow: ApprovedFlow, consumer: Callable[[ApprovedFlow, str], bool], amended: bool
+) -> None:
+    approved = _approved_everywhere(flow)
+    assert consumer(flow, approved)
+
+    if amended:
+        flow.amend(FIRST)
+    else:
+        flow.row(status="review")
+
+    assert consumer(flow, approved) is not amended
+
+
+@pytest.mark.parametrize("amended", [True, False], ids=["amendment-row-newer", "no-amendment-row"])
+def test_a_resume_sent_back_to_review_by_an_amendment_leaves_no_approval_for_the_hold_logic(
+    flow: ApprovedFlow, amended: bool
+) -> None:
+    _approved_everywhere(flow)
+    view = json.dumps({"number": 7, "state": "OPEN", "isDraft": True, "comments": []})
+    gh_calls: list[list[str]] = []
+
+    def gh(command: list[str], **_options: Any) -> SimpleNamespace:
+        gh_calls.append(command[1:])
+        return SimpleNamespace(returncode=0, stdout=view, stderr="")
+
+    if amended:
+        flow.amend(FIRST)
+    else:
+        flow.row(status="review")
+    _resume_coverage(flow, "")
+    hold_halted_pr(flow.context, github=GitHubAdapter(flow.host, run=gh, which=lambda _name: "/usr/bin/gh"))
+
+    assert is_flow_approved(flow.context) is not amended
+    assert (["pr", "ready", "7"] in gh_calls) is not amended
+    assert (flow.context.review_state.get("delta", {}).get("last_reviewed_head") == "") is amended
+    assert reusable_approved_reviewers(flow.context, flow.host, flow.head(), 2) is None or not amended
+
+
+ROWS = [({"status": "amended"}, False), ({"status": "review"}, True), ({"status": "amended", "branch": "I-9-x"}, True)]
+
+
+@pytest.mark.parametrize(("row", "covered"), ROWS, ids=["own-amended", "review", "foreign-amended"])
+def test_an_amendment_row_is_never_a_bookkeeping_only_move(
+    flow: ApprovedFlow, row: dict[str, Any], covered: bool
+) -> None:
+    approved = _approved_everywhere(flow)
+    head, branches = flow.row(**row), _own_amendment_branches(flow.context)
+
+    assert is_bookkeeping_only_move(flow.host, approved, head, branches) is covered
+    assert _git_bookkeeping_move(flow.host, branches)(approved, head) is covered
+    assert approval_covers(flow.context, flow.host, head)[:2] == (covered, BOOKKEEPING if covered else _AMENDED)

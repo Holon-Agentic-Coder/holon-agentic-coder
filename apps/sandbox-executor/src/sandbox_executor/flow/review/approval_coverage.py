@@ -1,17 +1,12 @@
 from __future__ import annotations
 
-from typing import NamedTuple
+from collections.abc import Mapping
+from typing import Any, NamedTuple
 
 from sandbox_executor.flow.context import FlowContext
-from sandbox_executor.flow.github.ci_reverify import _consensus_of, _same_commit, approved_head_of
-from sandbox_executor.flow.review.approval_fingerprint import (
-    FINGERPRINT_VERSION,
-    _adds_amendment_row,
-    _own_amendment_branches,
-    approval_fingerprint_of,
-    fingerprints_match,
-    is_bookkeeping_only_move,
-)
+from sandbox_executor.flow.github.ci_reverify import _consensus_of, approved_head_of
+from sandbox_executor.flow.review.approval_fingerprint import _INTENT_REVISION_KEY, approval_fingerprint_of
+from sandbox_executor.flow.review.approval_revision import _approval_counts
 from sandbox_executor.review_accounting import count_accounting
 
 SAME_HEAD = "same_head"
@@ -35,25 +30,22 @@ def approved_fingerprint_of(context: FlowContext) -> str | None:
     return fingerprint if consensus.get("approved") and fingerprint else None
 
 
+def _approval_of(consensus: Mapping[str, Any]) -> dict[str, Any]:
+    gates = consensus.get("gates")
+    diff_gate = gates.get("diff") if isinstance(gates, Mapping) else None
+    gate_revision = diff_gate.get(_INTENT_REVISION_KEY) if isinstance(diff_gate, Mapping) else None
+    return {
+        "reviewed_head": str(consensus.get("target_commit") or "").strip(),
+        "fingerprint": str(consensus.get("approval_fingerprint") or "").strip(),
+        "base_branch": consensus.get("base_branch"),
+        _INTENT_REVISION_KEY: consensus.get(_INTENT_REVISION_KEY) or gate_revision,
+    }
+
+
 def approval_covers(context: FlowContext, repo_dir: str, head: str | None) -> ApprovalCoverage:
-    approved = approved_head_of(context)
-    if _same_commit(approved, head):
-        return ApprovalCoverage(True, SAME_HEAD)
-    branches = _own_amendment_branches(context)
-    if approved and head and _adds_amendment_row(repo_dir, approved, head, branches):
-        return ApprovalCoverage(False, _AMENDED)
-    if approved and head and is_bookkeeping_only_move(repo_dir, approved, head, branches):
+    approval = _approval_of(_consensus_of(context))
+    approval.update(reviewed_head=approved_head_of(context), fingerprint=approved_fingerprint_of(context))
+    standing = _approval_counts(context, repo_dir, head, approval, approval_fingerprint_of)
+    if standing.how == BOOKKEEPING:
         count_accounting(context, "non_defect_churn", "bookkeeping", event=f"bookkeeping:{head}")
-        return ApprovalCoverage(True, BOOKKEEPING)
-    recorded = approved_fingerprint_of(context)
-    consensus = _consensus_of(context)
-    base = str(consensus.get("base_branch") or context.intent_data.get("target_branch") or "main")
-    current = (
-        approval_fingerprint_of(repo_dir, head, base)
-        if (recorded or "").startswith(f"{FINGERPRINT_VERSION}:")
-        else None
-    )
-    if not current:
-        return ApprovalCoverage(False, UNKNOWN_CHANGE, recorded)
-    how = SAME_FINGERPRINT if fingerprints_match(recorded, current) else CHANGED
-    return ApprovalCoverage(how == SAME_FINGERPRINT, how, recorded, current)
+    return ApprovalCoverage(standing.counts, standing.how, standing.recorded, standing.current)

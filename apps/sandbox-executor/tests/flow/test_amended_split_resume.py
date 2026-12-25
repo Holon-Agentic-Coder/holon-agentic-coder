@@ -8,9 +8,11 @@ from typing import Any
 
 import pytest
 from sandbox_executor.cli.commands._flow_amend import apply_intent_amendment
+from sandbox_executor.cli.commands._flow_resume_guard import judge_review_done_children
 from sandbox_executor.entrypoint.review_loop_commit import _intent_row
+from sandbox_executor.exit_errors import CliRefusal
 from sandbox_executor.flow import FlowContext, FlowStage, StageResult, StageStatus
-from sandbox_executor.flow.checkpoint import load_checkpoint
+from sandbox_executor.flow.checkpoint import load_checkpoint, save_checkpoint
 from sandbox_executor.flow.checkpoint_discovery import get_default_checkpoint_path
 from sandbox_executor.flow.child_progress import (
     _PARENT_AMENDMENT_KEY,
@@ -18,14 +20,14 @@ from sandbox_executor.flow.child_progress import (
     MERGED,
     PENDING,
     PROGRESS_KEY,
+    REVIEW_DONE,
     initial_progress,
+    next_child_action,
     sub_intent_item,
 )
+from sandbox_executor.flow.github.ci_reverify import approved_head_of
 from sandbox_executor.flow.github.merge import MergeResult
 from sandbox_executor.flow.review.acceptance_gate import _acceptance_criteria_of
-from sandbox_executor.flow.review.approval_coverage import _AMENDED, BOOKKEEPING, approval_covers
-from sandbox_executor.flow.review.approval_fingerprint import _own_amendment_branches, is_bookkeeping_only_move
-from sandbox_executor.flow.review_restart import _git_bookkeeping_move
 from sandbox_executor.flow.stages.children import resume_children
 from sandbox_executor.flow.stages.children_lineage import _build_child_intent
 from sandbox_executor.flow.stages.plan_amend import AMENDMENT_IN_PLACE_KEY
@@ -171,10 +173,8 @@ def test_the_halted_and_the_pending_child_run_with_the_amended_text_and_the_merg
     assert sorted(ran_with) == ["halted-child", "pending-child"]
     for goal in ran_with.values():
         _assert_amended(goal)
-    assert (
-        _AMENDED_GOAL
-        not in _build_child_intent(context, {"sub_intents": ITEMS, "plan_branch": _PLAN_BRANCH}, _progress()[0])["goal"]
-    )
+    merged = _build_child_intent(context, {"sub_intents": ITEMS, "plan_branch": _PLAN_BRANCH}, _progress()[0])
+    assert _AMENDED_GOAL not in merged["goal"]
 
 
 def test_a_halted_child_with_a_post_plan_checkpoint_keeps_its_plan_and_reads_the_amended_row(
@@ -241,11 +241,8 @@ def test_the_combined_pull_request_review_reads_the_amended_intent(split: InPlac
 
     row = _intent_row(str(split.host), _EXECUTION_BRANCH.removesuffix("/_"))
 
-    assert (row["goal"], row["constraints"], row["acceptance_criteria"]) == (
-        _AMENDED_GOAL,
-        AMENDED_CONSTRAINTS,
-        _AMENDED_CRITERIA,
-    )
+    amended = (_AMENDED_GOAL, AMENDED_CONSTRAINTS, _AMENDED_CRITERIA)
+    assert (row["goal"], row["constraints"], row["acceptance_criteria"]) == amended
     assert _acceptance_criteria_of(context) == _AMENDED_CRITERIA
     assert context.review_iterations_done == 0
 
@@ -255,11 +252,10 @@ def test_merged_children_are_left_to_the_final_review_and_the_log_says_so(split:
 
     assert context.stage_results[FlowStage.EXECUTE.value].payload[PROGRESS_KEY][0] == _progress()[0]
     assert _child_goal(context, 1) == ITEMS[0]["goal"]
-    assert any(
-        "'merged-child' already merged are neither run again nor rewritten" in line
-        and "review and resolve of the combined pull request" in line
-        for line in context.logs
-    )
+    left = [
+        line for line in context.logs if "'merged-child' already merged are neither run again nor rewritten" in line
+    ]
+    assert left and "review and resolve of the combined pull request" in left[0]
 
 
 def test_a_dry_run_decides_and_reports_alike_and_writes_nothing(split: InPlaceRepos) -> None:
@@ -278,11 +274,8 @@ def test_a_dry_run_decides_and_reports_alike_and_writes_nothing(split: InPlaceRe
 def test_replanning_amendment_of_a_decomposed_plan_is_recorded_as_a_split_amendment(repos: InPlaceRepos) -> None:
     context = repos.checkpoint_context()
     progress = [{"index": 1, "slug": "child", "intent_branch": child_branch(_PLAN_BRANCH, 1797596000)}]
-    context.stage_results[FlowStage.EXECUTE.value] = StageResult(
-        FlowStage.EXECUTE,
-        StageStatus.FAILED,
-        payload={"decomposed": True, "children_progress": progress, "plan_branch": _PLAN_BRANCH},
-    )
+    payload = {"decomposed": True, "children_progress": progress, "plan_branch": _PLAN_BRANCH}
+    context.stage_results[FlowStage.EXECUTE.value] = StageResult(FlowStage.EXECUTE, StageStatus.FAILED, payload=payload)
     repos.write_checkpoint(context)
 
     amended = repos.amend(_amended(acceptance_criteria=_AMENDED_CRITERIA))
@@ -305,23 +298,30 @@ def _approved_then(flow: InPlaceRepos, row: dict[str, Any]) -> tuple[FlowContext
 
 
 @pytest.mark.parametrize(
-    ("row", "covered"),
-    [
-        ({"status": "amended"}, False),
-        ({"status": "review"}, True),
-        ({"status": "amended", "branch": "I-1-other"}, True),
-    ],
-    ids=["own-amended", "review", "foreign-amended"],
+    ("row", "saved", "action"),
+    [("review", True, "merge"), ("amended", True, "resume"), ("review", False, "merge"), ("amended", False, None)],
 )
-def test_an_amendment_row_is_never_a_bookkeeping_only_move(
-    split: InPlaceRepos, row: dict[str, Any], covered: bool
+def test_a_review_done_child_of_a_loaded_split_merges_only_on_an_approval_that_still_counts(
+    split: InPlaceRepos, row: str, saved: bool, action: str | None
 ) -> None:
-    context, approved, head = _approved_then(split, row)
-    host, branches = str(split.host), _own_amendment_branches(context)
-
-    assert is_bookkeeping_only_move(host, approved, head, branches) is covered
-    assert _git_bookkeeping_move(host, branches)(approved, head) is covered
-    assert approval_covers(context, host, head)[:2] == (covered, BOOKKEEPING if covered else _AMENDED)
+    child, _approved, head = _approved_then(split, {"status": row})
+    child.intent_branch = child.execution_branch = HALTED_CHILD
+    checked_git(split.host, "update-ref", f"refs/remotes/origin/{HALTED_CHILD}", head)
+    path = Path(get_default_checkpoint_path(str(split.host), HALTED_CHILD.removesuffix("/_")))
+    if saved:
+        save_checkpoint(child, str(path))
+    context = split.checkpoint_context()
+    entry = context.stage_results[FlowStage.EXECUTE.value].payload[PROGRESS_KEY][1]
+    entry.update(status=REVIEW_DONE, pr_number=9, execution_branch=HALTED_CHILD)
+    written_before = _written(split)
+    if action is None:
+        with pytest.raises(CliRefusal, match="'halted-child' finished its review, but its intent was amended"):
+            judge_review_done_children(argparse.Namespace(dry_run=False), context)
+        assert (_written(split), path.exists(), entry["status"]) == (written_before, False, REVIEW_DONE)
+        return
+    judge_review_done_children(argparse.Namespace(dry_run=False), context)
+    assert next_child_action(entry, checkpoint_exists=saved) == action
+    assert not saved or bool(approved_head_of(load_checkpoint(str(path)).context)) is (action == "merge")
 
 
 @pytest.mark.parametrize(("row", "stage"), [({"status": "review"}, "calibrate"), ({"status": "amended"}, "review")])

@@ -13,8 +13,10 @@ from sandbox_executor.flow.review import local_tests
 from sandbox_executor.flow.review.head_test_evidence import TEST_SOURCE_STAGE_3, TestMeasurement
 from sandbox_executor.flow.stages import codemod_ops_ast
 from sandbox_executor.flow.stages.codemod_continuation import (
+    _CODEMOD_IDENTITY,
     _check_out_execution_branch,
     _continued_execution_target,
+    _continued_notes_section,
     _ExecutionTarget,
     _restore_execution_tree,
 )
@@ -49,12 +51,6 @@ VERIFICATION_GATES: tuple[tuple[str, ...], ...] = (
 RUFF_FORMAT_COMMAND: tuple[str, ...] = ("uv", "run", "ruff", "format")
 UV_LOCK_COMMAND: tuple[str, ...] = ("uv", "lock")
 _EXISTENCE_EXEMPT_OPS = ("delete_file", "uv_lock")
-_CODEMOD_IDENTITY = {
-    "GIT_AUTHOR_NAME": "Holon Flow Codemod Path",
-    "GIT_AUTHOR_EMAIL": "flow-codemod-path@holon-agentic-coder.com",
-    "GIT_COMMITTER_NAME": "Holon Flow Codemod Path",
-    "GIT_COMMITTER_EMAIL": "flow-codemod-path@holon-agentic-coder.com",
-}
 
 
 def run_command(repo_dir: str, argv: tuple[str, ...]) -> int:
@@ -246,14 +242,26 @@ def _summary_row(
     }
 
 
+def _write_execution_notes(
+    context: FlowContext, target: _ExecutionTarget, ops: list[_Codemod], measurement: TestMeasurement
+) -> None:
+    path = os.path.join(context.target_worktree, target.notes_path)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    # why: a continued branch keeps the notes of the earlier run, so this run is added to them instead of replacing them
+    if target.continued and os.path.isfile(path):
+        with open(path, "a", encoding="utf-8") as handle:
+            handle.write(_continued_notes_section(context, target.exec_branch, ops, measurement))
+        return
+    with open(path, "w", encoding="utf-8") as handle:
+        handle.write(_execution_notes_markdown(context, target.exec_id, target.exec_branch, ops, measurement))
+
+
 def _commit_execution(
-    context: FlowContext, exec_id: str, exec_branch: str, ops: list[_Codemod], measurement: TestMeasurement
+    context: FlowContext, target: _ExecutionTarget, ops: list[_Codemod], measurement: TestMeasurement
 ) -> None:
     repo_dir = context.target_worktree
-    notes_rel = f"executions/{exec_id}.md"
-    os.makedirs(os.path.join(repo_dir, "executions"), exist_ok=True)
-    with open(os.path.join(repo_dir, notes_rel), "w", encoding="utf-8") as handle:
-        handle.write(_execution_notes_markdown(context, exec_id, exec_branch, ops, measurement))
+    exec_id, notes_rel = target.exec_id, target.notes_path
+    _write_execution_notes(context, target, ops, measurement)
     ledger_path = os.path.join(repo_dir, EXECUTIONS_LEDGER_REL)
     os.makedirs(os.path.dirname(ledger_path), exist_ok=True)
     with atomic_ledger_append(ledger_path) as handle:
@@ -295,7 +303,7 @@ def _run_codemods(
             failure, measurement = _verification_measurement(repo_dir, gate_runner, targeted)
             _log_codemod_test_run(context, measurement)
         if failure is None and measurement is not None:
-            _commit_execution(context, target.exec_id, target.exec_branch, ops, measurement)
+            _commit_execution(context, target, ops, measurement)
     # why: a non-UTF-8 target raises UnicodeDecodeError (a ValueError), which must still reach the rollback branch
     except (GitCommandError, OSError, ValueError, subprocess.SubprocessError) as exc:
         failure = f"the codemod fast path could not finish: {exc}"

@@ -201,6 +201,7 @@ def test_case_b_codemod_continues_existing_execution_branch(
 ) -> None:
     branch = _amended_and_replanned(executed, "goal")
     earlier_tip = _git(executed.origin, "rev-parse", branch)
+    revised_plan = _git(executed.origin, "rev-parse", executed.plan_branch)
     _declare_codemod(executed, monkeypatch, "true")
 
     result = run_execute_stage(executed.context)
@@ -209,8 +210,8 @@ def test_case_b_codemod_continues_existing_execution_branch(
     assert executed.executor_dispatches() == []
     assert executed.execution_branches(executed.origin) == executed.execution_branches(executed.host) == {branch}
     new_tip = _git(executed.origin, "rev-parse", branch)
-    assert new_tip != earlier_tip
-    assert _git(executed.origin, "rev-list", "--count", f"{earlier_tip}..{new_tip}") == "1"
+    assert _git(executed.origin, "rev-parse", f"{new_tip}~2") == earlier_tip
+    assert _git(executed.origin, "rev-parse", f"{new_tip}~1^2") == revised_plan
     assert "rewritten by the codemod" in _git(executed.origin, "show", f"{new_tip}:src/app.py")
     assert result.payload["execution_branch"] == executed.context.execution_branch == branch
 

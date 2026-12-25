@@ -6,10 +6,20 @@ from dataclasses import dataclass
 
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.git_refs import LOCAL_HEAD_REF_PREFIX, ORIGIN_REF_PREFIX, _checked_out_branch
+from sandbox_executor.flow.review.head_test_evidence import TestMeasurement
+from sandbox_executor.flow.stages.codemod_ops_ast import _Codemod
 from sandbox_executor.flow.stages.execute_amend import in_place_execution
+from sandbox_executor.flow.stages.targeted_codemod import _codemod_test_note
 from sandbox_executor.git import GitCommandError, run_git
 from sandbox_executor.plan_ev_sync import restore_files
 from sandbox_executor.ref_names import execution_id_of
+
+_CODEMOD_IDENTITY = {
+    "GIT_AUTHOR_NAME": "Holon Flow Codemod Path",
+    "GIT_AUTHOR_EMAIL": "flow-codemod-path@holon-agentic-coder.com",
+    "GIT_COMMITTER_NAME": "Holon Flow Codemod Path",
+    "GIT_COMMITTER_EMAIL": "flow-codemod-path@holon-agentic-coder.com",
+}
 
 
 @dataclass(frozen=True)
@@ -49,12 +59,28 @@ def _check_out_continued_branch(repo_dir: str, branch: str, original_branch: str
         raise
 
 
+def _merge_plan_tip(repo_dir: str, branch: str, plan_tip: str, original_branch: str) -> None:
+    merge = ["merge", "-q", "--no-edit", "-m", f"Merge the revised plan into '{branch}'", plan_tip]
+    try:
+        run_git(merge, cwd=repo_dir, env={**os.environ, **_CODEMOD_IDENTITY})
+    except GitCommandError as exc:
+        _run_rollback(repo_dir, [["merge", "--abort"], ["checkout", "-q", original_branch]])
+        raise ValueError(
+            f"the revised plan does not merge into the existing execution branch '{branch}': {exc.stderr.strip()} "
+            "The merge was aborted and the branch is unchanged."
+        ) from exc
+
+
 def _check_out_execution_branch(repo_dir: str, target: _ExecutionTarget, original_branch: str) -> str:
-    if target.continued:
-        _check_out_continued_branch(repo_dir, target.exec_branch, original_branch)
-    else:
+    if not target.continued:
         run_git(["checkout", "-q", "-B", target.exec_branch], cwd=repo_dir)
-    return run_git(["rev-parse", "HEAD"], cwd=repo_dir).stdout.strip()
+        return run_git(["rev-parse", "HEAD"], cwd=repo_dir).stdout.strip()
+    plan_tip = run_git(["rev-parse", "HEAD"], cwd=repo_dir).stdout.strip()
+    _check_out_continued_branch(repo_dir, target.exec_branch, original_branch)
+    tip = run_git(["rev-parse", "HEAD"], cwd=repo_dir).stdout.strip()
+    # why: like the agent executor, the continued branch carries the revised plan so its pull request and gates see it
+    _merge_plan_tip(repo_dir, target.exec_branch, plan_tip, original_branch)
+    return tip
 
 
 def _run_rollback(repo_dir: str, commands: list[list[str]]) -> None:
@@ -87,3 +113,24 @@ def _restore_execution_tree(
     restore_files(before, list(before))
     _remove_notes(repo_dir, target)
     _run_rollback(repo_dir, [["checkout", "-q", original_branch], ["branch", "-D", target.exec_branch]])
+
+
+def _continued_notes_section(
+    context: FlowContext, exec_branch: str, ops: list[_Codemod], measurement: TestMeasurement
+) -> str:
+    steps = "\n".join(f"- `{op.op}` on `{op.path}`" for op in ops)
+    return f"""
+## Amended Run: Codemod Fast Path
+
+After an intent amendment, the deterministic Stage 3 codemod fast path continued execution branch `{exec_branch}` for
+plan `{context.plan_branch}` and applied {len(ops)} mechanical codemod operation(s) with 0 LLM calls.
+
+### Steps Executed
+
+{steps}
+
+### Tests Run
+
+- `uv run task lint`: passed (verification gate run by the codemod fast path)
+{_codemod_test_note(measurement)}
+"""

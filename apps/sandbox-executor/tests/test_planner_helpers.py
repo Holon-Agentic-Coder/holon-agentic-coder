@@ -5,9 +5,10 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from sandbox_executor import git_object_retry
 from sandbox_executor.artefacts import PLAN_SPEC, ArtefactReport, validate_artefact
 from sandbox_executor.budgets import BudgetBreach, StageTimer
-from sandbox_executor.entrypoint import planner, planner_run
+from sandbox_executor.entrypoint import planner, planner_command, planner_helpers, planner_run
 from sandbox_executor.entrypoint.planner_helpers import (
     PLANNER_GIT_IDENTITY,
     PlanContext,
@@ -358,3 +359,44 @@ def test_planner_facade_exposes_all_backward_compatible_attributes() -> None:
     )
     for name in required:
         assert hasattr(planner, name), f"Missing attribute on sandbox_executor.entrypoint.planner: {name}"
+
+
+_UNREADABLE_OBJECT = "ce013625030ba8dba906f756967f9e9ca394464a"
+_UNREADABLE_STDERR = f"error: unable to open loose object {_UNREADABLE_OBJECT}: Permission denied\n"
+
+
+def _scripted_subprocess_run(monkeypatch: pytest.MonkeyPatch, *returncodes: int) -> list[list[str]]:
+    calls: list[list[str]] = []
+    remaining = list(returncodes)
+
+    def run(args: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        calls.append(list(args))
+        returncode = remaining.pop(0) if len(remaining) > 1 else remaining[0]
+        return subprocess.CompletedProcess(args, returncode, "", _UNREADABLE_STDERR if returncode else "")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(git_object_retry, "wait_before_retry", lambda _seconds: None)
+    monkeypatch.setattr(git_object_retry, "retry_wait_budget", git_object_retry.WaitBudget())
+    return calls
+
+
+def test_planner_run_cmd_is_the_planner_command_runner() -> None:
+    assert planner_helpers.run_cmd is planner_command.run_cmd
+
+
+def test_planner_run_cmd_retries_a_transient_unreadable_object(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = _scripted_subprocess_run(monkeypatch, 128, 0)
+    assert planner_helpers.run_cmd(["git", "rev-parse", "HEAD"]).returncode == 0
+    assert len(calls) == 2
+
+
+def test_planner_run_cmd_lasting_failure_prints_the_note_and_exits(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    calls = _scripted_subprocess_run(monkeypatch, 128)
+    with pytest.raises(SystemExit) as exc_info:
+        planner_helpers.run_cmd(["git", "log", "-1"])
+    assert exc_info.value.code == 128
+    assert len(calls) == 4
+    stderr_block = capsys.readouterr().out.split("Stderr:\n", 1)[1]
+    assert stderr_block.startswith(f"git could not read object {_UNREADABLE_OBJECT} after 4 attempts")

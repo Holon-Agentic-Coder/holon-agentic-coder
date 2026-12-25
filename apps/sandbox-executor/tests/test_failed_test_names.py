@@ -8,9 +8,9 @@ import pytest
 from sandbox_executor.entrypoint import executor_test_run
 from sandbox_executor.entrypoint.executor_test_run import measure_executor_tests
 from sandbox_executor.entrypoint.failed_test_names import failed_tests_of
+from sandbox_executor.entrypoint.targeted_test_mode import NOT_MEASURED, PYTEST_NO_TESTS_COLLECTED_EXIT
 from sandbox_executor.entrypoint.test_failure_classify import ShortSummaryRunner
 from sandbox_executor.entrypoint.test_failure_loop import LoopOutcome, measure_selection
-from sandbox_executor.entrypoint.targeted_test_mode import NOT_MEASURED, PYTEST_NO_TESTS_COLLECTED_EXIT
 from sandbox_executor.entrypoint.test_measurement import TestMeasurement
 from sandbox_executor.last_test_run import (
     MAX_NAMED_FAILURES,
@@ -129,7 +129,8 @@ def test_a_passing_run_names_nothing() -> None:
 
 
 def test_a_targeted_selection_that_selected_no_test_is_not_a_failing_run() -> None:
-    collected_nothing = TestMeasurement(None, None, None, None, PYTEST_NO_TESTS_COLLECTED_EXIT, None, "", mode="targeted")
+    no_exit = PYTEST_NO_TESTS_COLLECTED_EXIT
+    collected_nothing = TestMeasurement(None, None, None, None, no_exit, None, "", mode="targeted")
 
     assert failed_tests_of(NOT_MEASURED, "") is None
     assert failed_tests_of(collected_nothing, "no tests ran") is None

@@ -42,7 +42,7 @@ from sandbox_executor.git import run_git
 from sandbox_executor.ledger.merged import read_merged_rows
 
 from scripts.check_stage3_unmeasured_streak import trailing_unmeasured_streak
-from tests.flow.helpers import _append_jsonl, _git
+from tests.flow.helpers import _append_jsonl, _git, linked_temp_dir
 
 EXECUTION_BRANCH = "I-1-x/P-2-a-b/E-3-a-b/_"
 FAILING_ID = "tests/test_a.py::test_x"
@@ -256,7 +256,7 @@ def test_background_suite_runs_child_in_temporary_checkout(repo):
     assert result is not None and result.passed
     assert seen[1] == _git(repo, "rev-parse", "HEAD")
     [record] = records
-    assert (record["commit"], record["checkout"]) == (seen[1], seen[0])
+    assert (record["commit"], Path(record["checkout"]).resolve()) == (seen[1], Path(seen[0]).resolve())
     assert live_start_times == [record["process_start_time"]] and record["process_start_time"]
     assert not Path(record_path).exists()
     assert Path(seen[0]).resolve() != repo.resolve() and not Path(seen[0]).exists()
@@ -507,6 +507,36 @@ def test_an_unknown_commit_is_never_the_same_code_state(repo):
 
     assert same_code_state(str(repo), "0" * 40, head) is False
     assert same_code_state(str(repo), head, "") is False
+
+
+def test_a_background_run_under_a_symlinked_temporary_directory_resolves_its_paths(tmp_path):
+    linked = linked_temp_dir(tmp_path)
+    repo = linked / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "main")
+    (repo / "a.txt").write_text("a\n", encoding="utf-8")
+    _git(repo, "add", "a.txt")
+    _git(repo, "commit", "-q", "-m", "base")
+    head = _git(repo, "rev-parse", "HEAD")
+    seen: list[str] = []
+    code = "import os; print(os.getcwd())"
+
+    def measure(checkout: str, runner: Any, **_kwargs: Any) -> TestMeasurement:
+        seen.append(checkout)
+        seen.extend(runner([sys.executable, "-c", code], checkout, 30.0, None).stdout.split())
+        return PASSED
+
+    measurement = BackgroundTestMeasurement(head, SUITE(measure), str(repo))
+    measurement.start(temp_root=str(linked))
+    result = measurement.result_for(head)
+    measurement.close()
+
+    checkout, child_cwd = (Path(path) for path in seen)
+    assert result is not None and result.passed
+    assert checkout == checkout.resolve() == child_cwd.resolve()
+    assert checkout.parent.parent == (tmp_path / "real-temp").resolve()
+    assert not checkout.parent.exists() and not Path(suite_record_path(str(repo))).exists()
+    assert _git(repo, "worktree", "list", "--porcelain").count("worktree ") == 1
 
 
 def _left_behind(repo: Path, tmp_path: Path, start_time: str | None) -> tuple[str, Path]:

@@ -90,7 +90,9 @@ class BackgroundTestMeasurement:
 
     def start(self, temp_root: str | None = None) -> None:
         try:
-            self._checkout = os.path.join(tempfile.mkdtemp(prefix=CHECKOUT_DIR_PREFIX, dir=temp_root), CHECKOUT_NAME)
+            # why: git and the child process report resolved paths, so a symlinked temporary root must not differ.
+            temp_dir = os.path.realpath(tempfile.mkdtemp(prefix=CHECKOUT_DIR_PREFIX, dir=temp_root))
+            self._checkout = os.path.join(temp_dir, CHECKOUT_NAME)
             # why: the checkout lives outside the flow worktree because the resolver edits that worktree meanwhile.
             added = run_git(
                 ["worktree", "add", "--detach", self._checkout, self.commit], cwd=self._repo_dir, check=False

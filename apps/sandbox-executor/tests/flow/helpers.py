@@ -623,6 +623,14 @@ def _dead_pid() -> int:
     return proc.pid
 
 
+def linked_temp_dir(tmp_path: Path) -> Path:
+    real = tmp_path / "real-temp"
+    real.mkdir()
+    linked = tmp_path / "linked-temp"
+    linked.symlink_to(real, target_is_directory=True)
+    return linked
+
+
 SUITE_PASSED = TestMeasurement(1.0, 10, 0, 0, 0, None, "10 passed", seconds=300.0)
 _STUB_SUITE_FIRST_PID = 4242
 _STUB_SUITE_TIMEOUT_SECONDS = 30.0

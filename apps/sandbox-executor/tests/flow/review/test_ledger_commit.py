@@ -6,6 +6,7 @@ import pytest
 from sandbox_executor.agent_runner import SANDBOX_WORKSPACE_MOUNT
 from sandbox_executor.flow.review import ledger_authorship, ledger_commit
 from sandbox_executor.flow.stages import recorded_touch_sets
+from sandbox_executor.flow.trusted_widenings import _read_plan_record
 from sandbox_executor.out_of_touch_set_evidence import CORRECTION_RECORDED_BY
 from sandbox_executor.review_target import ReviewTarget
 from sandbox_executor.worktree_head import restore_branch
@@ -287,3 +288,21 @@ def test_approved_unpushed_head_flushes_at_boundary_even_without_pending_ledger_
     assert ledger_commit._commit_pending_ledger_rows(context, 1) is None
     assert _git(origin, "rev-parse", EXEC_REF) == fix_sha
     assert ledger_commit._approved_unpushed_heads(context) == frozenset()
+
+
+def test_a_path_an_execution_branch_row_already_lists_still_reaches_the_host_record(tmp_path, tmp_path_factory):
+    _origin, work = flow_worktree_copy(tmp_path_factory, tmp_path)
+    row = {
+        "plan_id": "P-200-plan",
+        "touch_set": [{"path": "src/w.py"}],
+        "correction_recorded_by": CORRECTION_RECORDED_BY,
+    }
+    append_row(work, {**row, "plan_branch": "I-100-intent/P-200-plan", "ledger_revision": 2}, PLANS)
+    _git(work, "add", PLANS)
+    _git(work, "commit", "-q", "-m", "older engine correction row")
+    _git(work, "push", "-q", "origin", f"HEAD:{EXEC_REF}")
+
+    assert ledger_authorship._record_engine_plan_row(execution_context(repo_dir=str(work)), row) is None
+
+    record = _read_plan_record(str(work), "P-200-plan")
+    assert record is not None and "src/w.py" in record.widened

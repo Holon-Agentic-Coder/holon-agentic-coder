@@ -11,6 +11,9 @@ from sandbox_executor.cli.commands._flow_amend_record import (
     _unpushable_tip_failure,
 )
 from sandbox_executor.exit_errors import CliRefusal
+from sandbox_executor.flow.checkpoint import load_checkpoint
+from sandbox_executor.flow.child_progress import PROGRESS_KEY
+from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.stages.plan_amend import (
     _PROBE_FAILURES,
     AMENDMENT_IN_PLACE_KEY,
@@ -29,6 +32,7 @@ from sandbox_executor.flow.stages.plan_amend_refusal import (
 )
 from sandbox_executor.flow.stages.split_amendment import (
     _SPLIT_AMENDMENT_KEY,
+    _checkpointed_child_entries,
     _decomposition_payload,
     _snapshot_split_amendment,
     _SplitAmendment,
@@ -114,6 +118,24 @@ def _amendment_awaiting_replan(context: Any, amended_intent: Mapping[str, Any]) 
     return recorded
 
 
+def checkpointed_child_contexts(context: Any) -> list[tuple[Mapping[str, Any], FlowContext]]:
+    payload = _decomposition_payload(context)
+    if payload is None:
+        return []
+    progress = [entry for entry in payload[PROGRESS_KEY] if isinstance(entry, dict)]
+    children: list[tuple[Mapping[str, Any], FlowContext]] = []
+    for entry, path in _checkpointed_child_entries(context, progress):
+        try:
+            children.append((entry, load_checkpoint(path).context))
+        except (OSError, ValueError) as exc:
+            raise CliRefusal(
+                f"Error: could not read the checkpoint {path} of sub-intent '{entry.get('slug')}' to record the "
+                f"intent amendment on its branches: {exc}. {_NOTHING_WRITTEN} The checkpoint is unchanged and no "
+                "stage ran."
+            ) from exc
+    return children
+
+
 def decide_split_amendment(
     context: Any, amended_intent: dict[str, Any], changed_fields: Sequence[str]
 ) -> _SplitAmendment | None:
@@ -129,6 +151,8 @@ def decide_split_amendment(
     _refuse_unappliable_amendment(context, amended_intent, replanning)
     _fetch_flow_branches(context)
     _refuse_unusable_plan_branch(context)
+    # why: the real run records a row on each checkpointed child, so an unreadable one refuses before any write
+    checkpointed_child_contexts(context)
     snapshot = _snapshot_split_amendment(context, replanning)
     if snapshot is not None:
         amended_intent[_SPLIT_AMENDMENT_KEY] = snapshot.as_metadata()

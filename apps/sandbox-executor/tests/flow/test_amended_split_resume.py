@@ -296,23 +296,6 @@ def test_replanning_amendment_of_a_decomposed_plan_is_recorded_as_a_split_amendm
     assert AMENDMENT_IN_PLACE_KEY not in repos.newest_intent_row(_EXECUTION_BRANCH)
 
 
-def test_sub_intent_goal_amendment_is_refused_before_any_write(repos: InPlaceRepos) -> None:
-    context = repos.checkpoint_context()
-    context.intent_data["parent_intent_id"] = "I-1797595000-parent"
-    repos.write_checkpoint(context)
-
-    message = repos.refusal(_amended(goal=_AMENDED_GOAL, scope=["src/app.py"]))
-
-    assert "field(s) goal of the sub-intent flow" in message
-    assert "Nothing was written" in message
-
-
-def test_changed_immutable_lineage_field_is_refused_with_nothing_written(repos: InPlaceRepos) -> None:
-    message = repos.refusal(_amended(goal=_AMENDED_GOAL, target_branch="release"))
-
-    assert "immutable lineage field(s): target_branch" in message
-
-
 def test_later_resume_with_the_unchanged_intent_file_reports_no_difference(repos: InPlaceRepos) -> None:
     repos.amend(_amended(goal=_AMENDED_GOAL))
     written_before = repos.written_state()
@@ -333,16 +316,24 @@ def _with_unpublished_plan_branch(flow: InPlaceRepos, context: FlowContext) -> N
     context.stage_results[FlowStage.EXECUTE.value].payload["plan_branch"] = missing
 
 
+def _with_unreadable_child_checkpoint(flow: InPlaceRepos, _context: FlowContext) -> None:
+    path = Path(get_default_checkpoint_path(str(flow.host), HALTED_CHILD.removesuffix("/_")))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("not json", encoding="utf-8")
+
+
+@pytest.mark.parametrize("dry_run", [False, True], ids=["real", "dry-run"])
 @pytest.mark.parametrize(
     ("prepare", "changes", "named"),
     [
         pytest.param(lambda _flow, _context: None, {"scope": ["src/app.py"]}, "narrows the scope", id="narrowing"),
         pytest.param(_as_sub_intent_flow, {}, "of the sub-intent flow", id="sub-intent-flow"),
         pytest.param(_with_unpublished_plan_branch, {}, "exists neither on origin nor locally", id="plan-branch"),
+        pytest.param(_with_unreadable_child_checkpoint, {}, "of sub-intent 'halted-child'", id="child-checkpoint"),
     ],
 )
 def test_the_kept_refusals_still_refuse_a_split_flow_and_write_nothing(
-    split: InPlaceRepos, prepare: Any, changes: dict[str, Any], named: str
+    split: InPlaceRepos, prepare: Any, changes: dict[str, Any], named: str, dry_run: bool
 ) -> None:
     context = split.checkpoint_context()
     prepare(split, context)
@@ -350,7 +341,7 @@ def test_the_kept_refusals_still_refuse_a_split_flow_and_write_nothing(
     written_before = _written(split)
 
     with pytest.raises(CliRefusal) as refusal:
-        _amend(split, **changes)
+        _amend(split, dry_run, **changes)
 
     assert named in refusal.value.message
     assert _written(split) == written_before

@@ -20,12 +20,15 @@ from sandbox_executor.flow.sub_intent_records import (
 from sandbox_executor.intent_assumption_rules import default_assumptions_fields
 from sandbox_executor.ledger import read_merged_rows_at_ref
 
+from tests.cli.test_flow_amend_in_place import _AMENDED_GOAL, InPlaceRepos, _amended, repos
 from tests.flow.decomposition_fakes import child_branch, publish_child, publish_intent_row
 from tests.flow.helpers import _dispatch_context, _git
 from tests.flow.stages.test_plan_child import CHILD as PLANNED_CHILD
 from tests.flow.stages.test_plan_child import PARENT, SCOPED_INTENT, _ChildPlanner
 from tests.flow.test_amended_resume_cases import AMENDED_GOAL
 from tests.git_global_isolation import isolate_git_global_config
+
+__all__ = ["repos"]
 
 PLAN = "I-1-root/P-2-CLA-CO5.5/_"
 CHILD = child_branch(PLAN, 3)
@@ -245,3 +248,29 @@ def test_case_c_child_flow_never_adopts_pre_amendment_plan(child_flow: _ChildFlo
     assert any(
         f"plan branch '{PLANNED_CHILD}' predates the amendment of goal" in line for line in child_flow.context.logs
     )
+
+
+def test_an_amended_child_missing_from_the_recorded_items_is_named_after_its_progress_slug() -> None:
+    payload = {"sub_intents": [], "parent_amendment": {"goal": "Amended parent goal"}}
+
+    item = sub_intent_item(payload, {"index": 2, "slug": "lexer", "status": PENDING})
+
+    assert item["goal"].startswith("lexer")
+    assert "sub-intent-2" not in item["goal"]
+
+
+def test_sub_intent_goal_amendment_is_refused_before_any_write(repos: InPlaceRepos) -> None:
+    context = repos.checkpoint_context()
+    context.intent_data["parent_intent_id"] = "I-1797595000-parent"
+    repos.write_checkpoint(context)
+
+    message = repos.refusal(_amended(goal=_AMENDED_GOAL, scope=["src/app.py"]))
+
+    assert "field(s) goal of the sub-intent flow" in message
+    assert "Nothing was written" in message
+
+
+def test_changed_immutable_lineage_field_is_refused_with_nothing_written(repos: InPlaceRepos) -> None:
+    message = repos.refusal(_amended(goal=_AMENDED_GOAL, target_branch="release"))
+
+    assert "immutable lineage field(s): target_branch" in message

@@ -198,12 +198,13 @@ A flow whose intent scope misses a file the change proves it needs continues on 
 execution branch and pull request. The engine widens to the file and records it; it never asks for a new intent. Three
 guards apply one rule, and each of them checks the excluded lists before it widens.
 
-### Excluded paths halt
+### Excluded paths are refused
 
 An intent excludes a path by listing it under `out_of_scope` or `reserved`. An entry is a file, a directory ending in
-`/` or a pattern, matched like a touch-set entry. No stage widens to an excluded path. Each guard halts with the same
+`/` or a pattern, matched like a touch-set entry. No stage widens to an excluded path. Each guard refuses with the same
 reason wording: `<path> matched the intent's <out_of_scope or reserved> list; excluded by the intent`. An intent without
-either list widens as if both lists were empty.
+either list widens as if both lists were empty. A decomposed child intent carries copies of its parent's `constraints`,
+`out_of_scope` and `reserved` lists at every depth, so every guard checks a child the same way as its root.
 
 - Stage 2: a `## Touch Set` path outside the intent scope that an excluded entry matches fails the plan stage with
   `plan_touch_set_out_of_scope`, also when the plan or the intent records a scope expansion for it. A path the intent
@@ -211,7 +212,11 @@ either list widens as if both lists were empty.
   checked for excluded paths only.
 - Stage 3: a changed file outside the touch set and outside the intent scope that an excluded entry matches fails the
   stage with `failure_reason: "touch_set_widening_excluded"` on the superseding summary row. The payload lists the files
-  under `touch_set_widening_excluded` and carries no `replan_requested`, so no re-plan follows.
+  under `touch_set_widening_excluded` and records no scope widening, so the execution is never preserved and the
+  intent's scope expansion never gains the file. The flow returns to Stage 2 within the re-plan limit; the feedback
+  names each file and its list, says it stays excluded, and asks for a plan that does the work without changing it. At
+  the limit the flow halts with a message naming the files. A module budget change is still refused at once, with no
+  re-plan.
 - Stage 4: a resolver request for an excluded path outside the intent scope halts the review loop with
   `resolver needs out-of-touch-set edit(s) <paths> for finding(s) <ids>: <reason>`.
 

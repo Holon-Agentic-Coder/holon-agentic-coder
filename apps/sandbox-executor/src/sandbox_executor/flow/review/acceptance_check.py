@@ -102,7 +102,7 @@ def covering_record(
 ) -> dict[str, Any] | None:
     covers = functools.partial(is_bookkeeping_only_move, rt.repo_dir)
     for record in (state.acceptance_record, checkpoint_record(rt.context)):
-        if acceptance_record_reusable(record, criteria, head_sha, covers):
+        if isinstance(record, dict) and acceptance_record_reusable(record, criteria, head_sha, covers):
             return dict(record)
     return None
 
@@ -157,13 +157,13 @@ def judged_result(
 
 
 def _judge_head(
-    rt: _LoopRuntime, state: loop_state._ReviewLoopState, criteria: Sequence[str], head_sha: str
+    rt: _LoopRuntime, target: ReviewTarget, criteria: Sequence[str], head_sha: str
 ) -> tuple[CriterionVerdict, ...] | AcceptanceReplyFailure:
     if not criteria:
         return ()
     run_check = rt.run_acceptance_check_fn or dispatch_acceptance_check
     try:
-        result = run_check(rt.context, state.resolved_target, list(criteria), rt.target_branch)
+        result = run_check(rt.context, target, list(criteria), rt.target_branch)
     except (OSError, GitCommandError, RuntimeError) as exc:
         return AcceptanceReplyFailure(f"{type(exc).__name__}: {redact_agent_secrets(str(exc))}")
     return judged_result(result, criteria, head_sha)
@@ -185,12 +185,12 @@ def check_approved_head(rt: _LoopRuntime, state: loop_state._ReviewLoopState) ->
     criteria = asked_criteria_for(rt.context, rt.github)
     if isinstance(criteria, AcceptanceOutcome):
         return criteria
-    head_sha = state.reviewed_head_sha
-    if not head_sha or state.resolved_target is None:
+    target, head_sha = state.resolved_target, state.reviewed_head_sha
+    if target is None or not head_sha:
         return AcceptanceOutcome(FAILED, failure="the approved head is not resolved")
     record = covering_record(rt, state, criteria, head_sha)
     if record is None:
-        judged = _judge_head(rt, state, criteria, head_sha)
+        judged = _judge_head(rt, target, criteria, head_sha)
         if isinstance(judged, AcceptanceReplyFailure):
             return AcceptanceOutcome(FAILED, failure=judged.cause)
         record = acceptance_record(head_sha, criteria, judged)

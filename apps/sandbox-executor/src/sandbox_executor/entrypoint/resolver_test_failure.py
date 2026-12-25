@@ -14,6 +14,7 @@ from sandbox_executor.entrypoint.test_failure_classify import (
     BaseSnapshot,
     FailureClass,
     RerunResult,
+    pre_existing_refusal_reason,
     pre_existing_untouched,
     run_failing_ids,
 )
@@ -133,6 +134,15 @@ def _failed_again_note(rerun: RerunResult | None, rerun_ids: tuple[str, ...]) ->
     return f"Serial rerun failed again: {', '.join((rerun.failing_ids or rerun_ids)[:MAX_NAMED_FAILURES])}."
 
 
+def _pre_existing_refusal_note(repo_dir: str, target_ref: str, outcome: LoopOutcome) -> str:
+    if outcome.classification != FailureClass.PRE_EXISTING:
+        return ""
+    reason = pre_existing_refusal_reason(
+        repo_dir, target_ref, outcome.classification, outcome.failing_ids, outcome.diagnosis
+    )
+    return f"Pre-existing clearing refused: {reason}." if reason else ""
+
+
 def _loop_verdict(
     repo_dir: str,
     outcome: LoopOutcome,
@@ -160,7 +170,8 @@ def _loop_verdict(
             return ResolverTestVerdict(
                 True, f"{note} Serial rerun passed: {', '.join(rerun_ids[:MAX_NAMED_FAILURES])}.", runs
             )
-    failed_note = " ".join(part for part in (note, _failed_again_note(rerun, rerun_ids)) if part)
+    refusal_note = _pre_existing_refusal_note(repo_dir, target_ref, outcome)
+    failed_note = " ".join(part for part in (note, refusal_note, _failed_again_note(rerun, rerun_ids)) if part)
     return ResolverTestVerdict(False, failed_note, runs)
 
 

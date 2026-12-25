@@ -241,6 +241,33 @@ def signatures_match_base(
     return failure_signature(failing_ids, same_excerpts) == failure_signature(failing_ids, base_excerpts)
 
 
+def pre_existing_refusal_reason(
+    workspace: str,
+    target_ref: str,
+    classification: str | None,
+    failing_ids: tuple[str, ...],
+    diagnosis: Diagnosis | None,
+) -> str | None:
+    if classification != FailureClass.PRE_EXISTING:
+        return "failure was not classified as pre-existing"
+    if (
+        not failing_ids
+        or diagnosis is None
+        or not diagnosis.base.ran
+        or diagnosis.base.passed
+        or not set(failing_ids) <= set(diagnosis.base.failing_ids)
+    ):
+        return "tests did not all fail on the base"
+    if not signatures_match_base(failing_ids, diagnosis, workspace=workspace):
+        return "failure signatures differ from the base"
+    changed_paths = changed_paths_since_merge_base(workspace, target_ref)
+    if changed_paths is None:
+        return "changed files could not be read"
+    if not failing_files_untouched(failing_ids, changed_paths):
+        return "a failing test file was changed"
+    return None
+
+
 def pre_existing_untouched(
     workspace: str,
     target_ref: str,
@@ -248,16 +275,7 @@ def pre_existing_untouched(
     failing_ids: tuple[str, ...],
     diagnosis: Diagnosis | None,
 ) -> bool:
-    if (
-        classification != FailureClass.PRE_EXISTING
-        or not failing_ids
-        or diagnosis is None
-        or not set(failing_ids) <= set(diagnosis.base.failing_ids)
-    ):
-        return False
-    if not signatures_match_base(failing_ids, diagnosis, workspace=workspace):
-        return False
-    return failing_files_untouched(failing_ids, changed_paths_since_merge_base(workspace, target_ref))
+    return pre_existing_refusal_reason(workspace, target_ref, classification, failing_ids, diagnosis) is None
 
 
 def _extract_snapshot(workspace: str, commit: str, root: str) -> bool:

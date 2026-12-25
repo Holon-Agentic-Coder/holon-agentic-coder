@@ -1,3 +1,4 @@
+import logging
 import subprocess
 from collections.abc import Callable
 from pathlib import Path
@@ -105,7 +106,8 @@ def _install_loop(
     return recorded
 
 
-def test_pre_existing_only_failure_clears_the_gate(tmp_path: Path, monkeypatch) -> None:
+def test_pre_existing_only_failure_clears_the_gate(tmp_path: Path, monkeypatch, caplog) -> None:
+    caplog.set_level(logging.INFO, logger=review_loop.logger.name)
     repo = _init_repo(tmp_path)
     same_out = _pytest_output([(PRE_EXISTING_ID, "AssertionError: boom at 0x1111 in /tmp/run1/f.py line 10")])
     base_out = _pytest_output([(PRE_EXISTING_ID, "AssertionError: boom at 0x2222 in /tmp/run2/f.py line 42")])
@@ -125,6 +127,8 @@ def test_pre_existing_only_failure_clears_the_gate(tmp_path: Path, monkeypatch) 
     assert recorded[-1].classification == FailureClass.PRE_EXISTING.value
 
     assert review_loop._verify_before_push(str(repo)) == (True, True, None)
+    assert "Resolver pre-push test failure cleared:" in caplog.text
+    assert PRE_EXISTING_ID in caplog.text
     assert serial_calls == []
     assert recorded[-1].classification == FailureClass.PRE_EXISTING.value
 
@@ -201,10 +205,12 @@ def test_touched_failing_test_file_blocks_the_gate(tmp_path: Path, monkeypatch, 
 
     verdict = resolver_test_failure.resolver_test_verdict(str(repo), failed_suite_run(out))
     assert verdict.cleared is False
+    assert "a failing test file was changed" in verdict.note
     assert serial_calls == []
 
     lint_ok, tests_ok, message = review_loop._verify_before_push(str(repo))
     assert lint_ok is True and tests_ok is False and message is not None
+    assert "a failing test file was changed" in message
 
 
 def test_signature_mismatch_with_base_fails_closed(tmp_path: Path, monkeypatch) -> None:
@@ -218,6 +224,7 @@ def test_signature_mismatch_with_base_fails_closed(tmp_path: Path, monkeypatch) 
 
     verdict = resolver_test_failure.resolver_test_verdict(str(repo), failed_suite_run(same_out))
     assert verdict.cleared is False
+    assert "failure signatures differ from the base" in verdict.note
 
 
 def test_missing_diagnosis_or_empty_rerun_output_fails_closed(tmp_path: Path, monkeypatch) -> None:
@@ -227,7 +234,9 @@ def test_missing_diagnosis_or_empty_rerun_output_fails_closed(tmp_path: Path, mo
     _install_loop(monkeypatch, same_env=empty, base=empty)
     _install_serial_rerun_spy(monkeypatch)
 
-    assert resolver_test_failure.resolver_test_verdict(str(repo), failed_suite_run(out)).cleared is False
+    empty_verdict = resolver_test_failure.resolver_test_verdict(str(repo), failed_suite_run(out))
+    assert empty_verdict.cleared is False
+    assert "failure signatures differ from the base" in empty_verdict.note
 
     outcome_without_diagnosis = LoopOutcome(
         status="blocked",
@@ -238,6 +247,7 @@ def test_missing_diagnosis_or_empty_rerun_output_fails_closed(tmp_path: Path, mo
     )
     verdict = resolver_test_failure._loop_verdict(str(repo), outcome_without_diagnosis, None, (PRE_EXISTING_ID,))
     assert verdict.cleared is False
+    assert "tests did not all fail on the base" in verdict.note
 
 
 def test_unverifiable_changed_paths_fail_closed(tmp_path: Path, monkeypatch) -> None:
@@ -246,11 +256,15 @@ def test_unverifiable_changed_paths_fail_closed(tmp_path: Path, monkeypatch) -> 
     _install_serial_rerun_spy(monkeypatch)
 
     _install_loop(monkeypatch, same_env=rerun, base=rerun)
-    assert resolver_test_failure.resolver_test_verdict(str(tmp_path), failed_suite_run(out)).cleared is False
+    non_repo = resolver_test_failure.resolver_test_verdict(str(tmp_path), failed_suite_run(out))
+    assert non_repo.cleared is False
+    assert "changed files could not be read" in non_repo.note
 
     repo = _init_repo(tmp_path)
     _install_loop(monkeypatch, same_env=rerun, base=rerun, target_ref="nonexistent-branch")
-    assert resolver_test_failure.resolver_test_verdict(str(repo), failed_suite_run(out)).cleared is False
+    bad_ref = resolver_test_failure.resolver_test_verdict(str(repo), failed_suite_run(out))
+    assert bad_ref.cleared is False
+    assert "changed files could not be read" in bad_ref.note
 
 
 def test_custom_target_ref_is_used_for_merge_base(tmp_path: Path, monkeypatch) -> None:
@@ -318,3 +332,4 @@ def test_differing_relative_paths_under_tree_roots_still_block(tmp_path: Path, m
     verdict = resolver_test_failure.resolver_test_verdict(str(repo), failed_suite_run(same_out))
 
     assert verdict.cleared is False
+    assert "failure signatures differ from the base" in verdict.note

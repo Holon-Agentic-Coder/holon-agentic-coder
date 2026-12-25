@@ -53,6 +53,13 @@ GOAL_WORDINGS = [
     ("No sleeps in files being modified", constructs.SLEEPING_CALL),
     ("Never catch Exception because the error type is changed", constructs.BROAD_HANDLER),
     ("Tests must not sleep once the clock is faked", constructs.SLEEPING_CALL),
+    ("No sleeps or patched clocks", constructs.SLEEPING_CALL),
+    ("Neither sleeps nor mocked clocks", constructs.SLEEPING_CALL),
+    ("No sleeps against a patched clock", constructs.SLEEPING_CALL),
+    ("No sleeps or mocked clocks", constructs.SLEEPING_CALL),
+    ("No retries or stubbed sleeps", constructs.SLEEPING_CALL),
+    ("No sleeps or patched timers", constructs.SLEEPING_CALL),
+    ("No sleeps without the clock mocked", constructs.SLEEPING_CALL),
 ]
 PERMITTING_SENTENCES = [
     "Tests may sleep through the injected clock",
@@ -90,6 +97,9 @@ PERMITTING_SENTENCES = [
     "No existing sleep calls modified",
     "No sleeps were changed",
     "Existing comments must never be silently removed",
+    "No existing comments are to be removed",
+    "No existing comments are being removed",
+    "No sleeps are to be changed",
 ]
 
 

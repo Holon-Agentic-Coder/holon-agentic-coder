@@ -31,7 +31,7 @@ PERMIT_CUES = frozenset({"may", "allow", "allows", "allowed", "permit", "permits
 SUBJECT_JOINERS = frozenset({"and"})
 SPANNING_NEGATIONS = frozenset({"no", "nor", "neither"})
 SUBJECT_COORDINATORS = frozenset({"or", "nor"})
-PASSIVE_AUXILIARIES = frozenset({"is", "are", "was", "were", "be", "been", "get", "gets", "got"})
+PASSIVE_AUXILIARIES = frozenset({"is", "are", "was", "were", "be", "been", "being", "get", "gets", "got"})
 PROTECTIVE_PARTICIPLES = frozenset(verb for verb in PROTECTIVE_VERBS if verb.endswith(("ed", "en")))
 PREDICATE_BREAKS = frozenset(
     {
@@ -43,6 +43,7 @@ NEGATED_ADVERBS = frozenset({"ever", "even", "just", "also"})
 ADVERB_SUFFIX = "ly"
 VERBS_ENDING_LIKE_ADVERBS = frozenset({"apply", "reply", "supply", "rely", "imply", "comply", "multiply", "fly"})
 SUBJECT_INTRODUCERS = frozenset({"let"})
+SUBJECT_QUALIFIER_BREAKS = frozenset({"without"})
 FRONTED_NEGATION_REACH = 1
 INFINITIVE_MARKER = "to"
 TYPOGRAPHIC_APOSTROPHE = chr(0x2019)
@@ -97,16 +98,28 @@ def _head_after(words: list[str], position: int) -> int:
     return index
 
 
+def _is_passive_participle(words: list[str], auxiliary: int) -> bool:
+    head = _head_after(words, auxiliary)
+    # why: chained auxiliaries ("are to be removed", "are being removed") still lead to the participle.
+    while head < len(words) and words[head] in PASSIVE_AUXILIARIES:
+        head = _head_after(words, head)
+    return head < len(words) and words[head] in PROTECTIVE_VERBS
+
+
+def _ends_predicate(words: list[str], index: int) -> bool:
+    return index + 1 == len(words) or words[index + 1] in PREDICATE_BREAKS
+
+
 def _subject_is_passive(words: list[str], start: int) -> bool:
     for index in range(start, len(words)):
-        if words[index] in PREDICATE_BREAKS:
+        if words[index] in PREDICATE_BREAKS or words[index] in SUBJECT_QUALIFIER_BREAKS:
             return False
-        # why: a participle after the subject guards with or without its auxiliary ("no existing comments removed").
-        if index > start and words[index] in PROTECTIVE_PARTICIPLES:
-            return True
         if words[index] in PASSIVE_AUXILIARIES:
-            following = _head_after(words, index)
-            return following < len(words) and words[following] in PROTECTIVE_VERBS
+            return _is_passive_participle(words, index)
+        # why: a participle ending the predicate guards without its auxiliary ("no existing comments removed"),
+        # why: while one before a noun ("no sleeps or mocked clocks") only describes the object.
+        if index > start and words[index] in PROTECTIVE_PARTICIPLES and _ends_predicate(words, index):
+            return True
     return False
 
 
@@ -118,8 +131,7 @@ def _protects_existing(words: list[str], negation: int) -> bool:
     if following in CREATING_VERBS:
         return False
     if following in PASSIVE_AUXILIARIES:
-        participle = _head_after(words, head)
-        return participle < len(words) and words[participle] in PROTECTIVE_VERBS
+        return _is_passive_participle(words, head)
     # why: only a negated subject ("no existing comments are deleted") can carry a passive guard; a negated
     # why: active verb ("must not sleep if the clock is mocked") is itself the ban.
     if words[negation] in SPANNING_NEGATIONS:

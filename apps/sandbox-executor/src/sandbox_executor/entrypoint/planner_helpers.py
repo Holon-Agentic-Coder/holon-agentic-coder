@@ -3,7 +3,6 @@ from __future__ import annotations
 import json
 import os
 import re
-import subprocess
 import sys
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -11,6 +10,7 @@ from datetime import UTC, datetime
 from typing import NoReturn
 
 from sandbox_executor.decomposition_rule import should_decompose
+from sandbox_executor.entrypoint.planner_command import run_cmd as run_cmd
 from sandbox_executor.entrypoint.planner_touch_set_guard import reject_broad_entries_for_file_scope
 from sandbox_executor.ledger.order import utc_now_z
 from sandbox_executor.module_budget_guard import module_budget_change_authorised, refusal_message, without_budget_config
@@ -19,7 +19,7 @@ from sandbox_executor.plan_ev_calibration import EvBiasCorrection, ev_bias_corre
 from sandbox_executor.plan_ev_sync import PlanMetrics, rounded_plan_ev
 from sandbox_executor.proportional_metric import proportional_plan_impact
 from sandbox_executor.quota_park import rendered_quota_cause
-from sandbox_executor.redaction import redact_agent_secrets, redact_command, redact_command_args
+from sandbox_executor.redaction import redact_agent_secrets, redact_command_args
 from sandbox_executor.replan_touch_set import scope_files_to_keep
 from sandbox_executor.touch_set import TouchSet, TouchSetEntry, entry_matches, parse_touch_set_section
 from sandbox_executor.touch_set_overlap import broad_entries
@@ -77,19 +77,6 @@ def render_placeholders(template: str, values: Mapping[str, str]) -> str:
 
 
 # why: git's own error messages can carry the GitHub token when a remote URL embeds it
-def run_cmd(
-    args: list[str], cwd: str | None = None, env: dict[str, str] | None = None, check: bool = True
-) -> subprocess.CompletedProcess[str]:
-    print(f"Running: {redact_command(args)}")
-    result = subprocess.run(args, cwd=cwd, env=env, capture_output=True, text=True)
-    if result.returncode != 0 and check:
-        print(f"Command failed with code {result.returncode}")
-        print(f"Stdout:\n{redact_agent_secrets(result.stdout)}")
-        print(f"Stderr:\n{redact_agent_secrets(result.stderr)}")
-        sys.exit(result.returncode)
-    return result
-
-
 def get_file_structure(root_dir: str, max_depth: int = 3) -> str:
     lines = []
     root_dir = os.path.abspath(root_dir)

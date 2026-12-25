@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 from sandbox_executor.entrypoint import executor_test_run
 from sandbox_executor.entrypoint.failed_test_names import failed_tests_of
+from sandbox_executor.entrypoint.review_failure_detail import failed_test_ids
 from sandbox_executor.entrypoint.test_failure_classify import ShortSummaryRunner
 from sandbox_executor.entrypoint.test_measurement import TestMeasurement
 from sandbox_executor.flow import FlowContext, FlowStage, PipelineEngine, StageResult, StageStatus
@@ -18,7 +19,12 @@ from sandbox_executor.flow.review import consolidated_verification, local_tests,
 from sandbox_executor.flow.stages import child_parent_sync, codemod_executor
 from sandbox_executor.flow.stages.child_parent_sync import _sync_and_retest_child
 from sandbox_executor.flow.test_evidence import _recorded_test_fields, _test_results_package
-from sandbox_executor.last_test_run import NO_TEST_NAME_FOUND, failed_tests_in, forget_test_runs, last_failed_tests
+from sandbox_executor.last_test_run import (
+    NO_TEST_NAME_FOUND,
+    bounded_failed_tests,
+    forget_test_runs,
+    last_failed_tests,
+)
 
 from tests.flow.stages import test_child_parent_sync as child_sync_tests
 from tests.process_helpers import checked_git
@@ -169,7 +175,7 @@ def test_a_full_suite_verification_replaces_the_names_of_an_earlier_run(tmp_path
 def test_the_full_suite_naming_matches_the_entrypoint_naming(output):
     measurement = TestMeasurement(0.5, 1, 1, 0, 1, None, "")
 
-    assert failed_tests_in(output) == failed_tests_of(measurement, output)
+    assert bounded_failed_tests(failed_test_ids(output)) == failed_tests_of(measurement, output)
 
 
 def test_the_stage_4_local_tests_name_the_failed_tests(tmp_path, app_repo, test_process, monkeypatch):

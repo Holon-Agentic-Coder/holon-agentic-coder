@@ -1,7 +1,8 @@
 from __future__ import annotations
 
+from sandbox_executor.entrypoint.review_failure_detail import failed_test_ids
 from sandbox_executor.entrypoint.test_measurement import TestMeasurement
-from sandbox_executor.last_test_run import FailedTests, failed_tests_in
+from sandbox_executor.last_test_run import FailedTests, bounded_failed_tests
 
 
 def measurement_passed(measurement: TestMeasurement) -> bool:
@@ -11,4 +12,4 @@ def measurement_passed(measurement: TestMeasurement) -> bool:
 def failed_tests_of(measurement: TestMeasurement, output: str) -> FailedTests | None:
     if measurement_passed(measurement):
         return None
-    return failed_tests_in(output)
+    return bounded_failed_tests(failed_test_ids(output))

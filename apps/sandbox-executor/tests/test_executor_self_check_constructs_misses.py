@@ -62,6 +62,11 @@ PERMITTING_SENTENCES = [
     "No Docker and tests may sleep",
     "Tests with no real clock may sleep",
     "Tests with no network may sleep",
+    "Do not set environment variables",
+    "Never write environment variables",
+    "No existing comments are removed",
+    "No existing docstrings or comments are deleted",
+    "Do not mock sleep",
 ]
 
 

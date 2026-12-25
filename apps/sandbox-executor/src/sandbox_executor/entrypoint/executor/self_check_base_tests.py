@@ -169,7 +169,7 @@ def discovered_tests(
         *listed_unrun(head_graph.left_out, STOPPED_REACH),
         *listed_unrun((path for path in head_graph.stopped_importers if path not in found), STOPPED_IMPORT_REACH),
         # why: reach starts from a changed source, so its own parse never hides a test reaching it.
-        *((path, UNREADABLE_FILE) for path in head_graph.unreadable if path not in selection.source_paths),
+        *listed_unrun((path for path in head_graph.unreadable if path not in selection.source_paths), UNREADABLE_FILE),
     )
     return SelectedTests(tuple(unedited[:DEFAULT_IMPACTED_TEST_CAP]), (), unrun)
 

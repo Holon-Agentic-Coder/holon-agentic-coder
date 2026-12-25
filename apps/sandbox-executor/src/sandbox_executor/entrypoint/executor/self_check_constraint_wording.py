@@ -16,6 +16,15 @@ PROTECTIVE_VERBS = frozenset(
         *("rewrite", "rewrites", "rewriting", "touch", "touches", "touching", "break", "breaks", "breaking"),
         *("modify", "modifies", "modifying", "modification", "modifications", "alter", "alters", "altering"),
         *("move", "moves", "moving", "rename", "renames", "renaming", "reformat", "reformats", "reformatting"),
+        *("removed", "deleted", "dropped", "edited", "changed", "rewritten", "touched", "broken", "modified"),
+        *("altered", "moved", "renamed", "reformatted", "mock", "mocks", "mocking", "mocked", "patch", "patches"),
+        *("patching", "patched", "stub", "stubs", "stubbing", "stubbed", "fake", "fakes", "faking", "faked"),
+    }
+)
+CREATING_VERBS = frozenset(
+    {
+        *("add", "adds", "adding", "introduce", "introduces", "introducing", "use", "uses", "using"),
+        *("write", "writes", "writing", "insert", "inserts", "inserting", "include", "includes", "including"),
     }
 )
 PERMIT_CUES = frozenset({"may", "allow", "allows", "allowed", "permit", "permits", "permitted"})
@@ -65,9 +74,19 @@ def _is_negated_permit(words: list[str], position: int) -> bool:
     return any(word in NEGATION_WORDS for word in governing)
 
 
+def _protects_existing(words: list[str], negation: int) -> bool:
+    following = _word_after(words, negation)
+    if following in CREATING_VERBS:
+        return False
+    rest = words[negation + 1 :]
+    # why: a protective verb past the subject ("no existing comments are removed") guards, up to a fresh "and" clause.
+    reach = rest[: rest.index("and")] if "and" in rest else rest
+    return following in PROTECTIVE_VERBS or not PROTECTIVE_VERBS.isdisjoint(reach)
+
+
 def banned_words(words: list[str]) -> list[str]:
     negations = [position for position, word in enumerate(words) if word in NEGATION_WORDS]
-    if not negations or _word_after(words, negations[0]) in PROTECTIVE_VERBS:
+    if not negations or _protects_existing(words, negations[0]):
         return []
     permits = [position for position, word in enumerate(words) if word in PERMIT_CUES]
     if any(not _is_negated_permit(words, position) for position in permits):

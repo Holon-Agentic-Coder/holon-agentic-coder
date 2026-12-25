@@ -82,7 +82,7 @@ SUBJECT_WORD_CLASSES: dict[str, str] = {
     **dict.fromkeys(("suppression", "suppressions"), SUPPRESSION_MARKER),
 }
 HANDLING_WORDS = frozenset({"catch", "catches", "catching", "caught", "handler", "handlers", "handle", "handles"})
-READING_WORDS = frozenset({"read", "reads", "reading", "variable", "variables"})
+READING_WORDS = frozenset({"read", "reads", "reading", "access", "accesses", "accessing", "query", "queries"})
 SUBJECT_CONTEXTS: dict[str, frozenset[str]] = {
     **dict.fromkeys(("exception", "exceptions"), HANDLING_WORDS),
     **dict.fromkeys(("environment", "env"), READING_WORDS),

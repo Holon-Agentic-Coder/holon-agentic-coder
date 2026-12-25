@@ -15,8 +15,11 @@ PLAN_LEDGER_LOCATIONS = (CANONICAL_PLAN_LEDGER, PENDING_PLAN_LEDGER_DIR)
 PLAN_LEDGER_AGENT_EDIT = "plan_ledger_agent_edit"
 
 
-def _row_counts(text: str) -> Counter[str]:
-    return Counter(line.strip() for line in text.splitlines() if line.strip())
+def _row_counts(*texts: str) -> Counter[str]:
+    rows: Counter[str] = Counter()
+    for text in texts:
+        rows.update(line.strip() for line in text.splitlines() if line.strip())
+    return rows
 
 
 def plan_ledger_row_edits(before_text: str, after_text: str) -> bool:
@@ -50,10 +53,8 @@ def _refusal(edited: list[str]) -> str | None:
 
 
 def _rows_at(repo_dir: str, commit: str, paths: list[str]) -> Counter[str]:
-    rows: Counter[str] = Counter()
-    for path in paths:
-        rows.update(_row_counts(_git_text(repo_dir, f"{commit}:{path}")))
-    return rows
+    texts = [_git_text(repo_dir, f"{commit}:{path}") for path in paths]
+    return _row_counts(*texts)
 
 
 def _parents(repo_dir: str, commit: str) -> list[str] | None:
@@ -97,8 +98,7 @@ def _commit_row_edits(repo_dir: str, commit: str) -> list[str] | None:
     return paths if (after - (before | merged_in)) or ((before & kept_by_all) - after) else []
 
 
-def _commits_refusal(repo_dir: str, revisions: list[str]) -> str | None:
-    commits = _git_lines(repo_dir, ["rev-list", "--first-parent", "--reverse", *revisions])
+def _commits_refusal(repo_dir: str, commits: list[str] | None) -> str | None:
     if commits is None:
         # why: an unreadable range could hide a forged row, so it is refused like an edit
         return f"{PLAN_LEDGER_AGENT_EDIT}: could not list the commits to check"
@@ -112,11 +112,14 @@ def _commits_refusal(repo_dir: str, revisions: list[str]) -> str | None:
 
 
 def range_plan_ledger_refusal(repo_dir: str, base: str, head: str) -> str | None:
-    return _commits_refusal(repo_dir, [f"{base}..{head}", "--"])
+    commits = _git_lines(repo_dir, ["rev-list", "--first-parent", "--reverse", f"{base}..{head}", "--"])
+    return _commits_refusal(repo_dir, commits)
 
 
 def unpublished_plan_ledger_refusal(repo_dir: str, source: str, trusted_refs: tuple[str, ...] = ()) -> str | None:
-    return _commits_refusal(repo_dir, [source, "--not", "--remotes", *trusted_refs, "--"])
+    revisions = [source, "--not", "--remotes", *trusted_refs, "--"]
+    commits = _git_lines(repo_dir, ["rev-list", "--first-parent", "--reverse", *revisions])
+    return _commits_refusal(repo_dir, commits)
 
 
 def _staged_edits(repo_dir: str) -> list[str] | None:
@@ -167,7 +170,8 @@ def plan_ledger_texts(repo_dir: str) -> dict[str, str]:
 
 
 def plan_ledger_texts_edited(before: dict[str, str], after: dict[str, str]) -> bool:
-    return any(plan_ledger_row_edits(before.get(path, ""), after.get(path, "")) for path in {*before, *after})
+    paths = {*before, *after}
+    return any(plan_ledger_row_edits(before.get(path, ""), after.get(path, "")) for path in paths)
 
 
 def restore_plan_ledger_texts(repo_dir: str, before: dict[str, str]) -> None:

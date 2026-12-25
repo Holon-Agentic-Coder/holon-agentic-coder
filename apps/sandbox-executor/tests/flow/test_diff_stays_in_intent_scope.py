@@ -174,17 +174,17 @@ def test_resolver_pass_injected_seam_refuses_out_of_scope_commit(tmp_path: Path)
 
 
 def test_recorded_replan_widening_touch_set_allows_resolver_and_stage5(tmp_path: Path, pushes: list):
-    repo, base_sha = _init_flow_repo(tmp_path, ("src/allowed.py",))
+    repo, _execution_sha = _init_flow_repo(tmp_path, ("src/allowed.py",))
     ctx = FlowContext(repo_dir=str(repo), plan_branch=PLAN_BRANCH, execution_branch=EXEC_BRANCH)
 
-    _commit_files(repo, {"src/widened.py": "w = 1\n"}, "resolver edits new file")
     replan_row = {
         "plan_id": PLAN_ID,
         "intent_branch": INTENT_BRANCH,
         "touch_set": [{"path": "src/allowed.py"}, {"path": "src/widened.py"}],
         "ledger_revision": 2,
     }
-    head_sha = _append_plan_row(repo, replan_row, "append widening re-plan to plans ledger")
+    base_sha = _append_plan_row(repo, replan_row, "append widening re-plan to plans ledger")
+    head_sha = _commit_files(repo, {"src/widened.py": "w = 1\n"}, "resolver edits new file")
     target = ReviewTarget(raw=EXEC_BRANCH, head_branch=EXEC_BRANCH, head_sha=base_sha)
 
     assert resolver._push_resolver_head(ctx, target, head_sha, None) == (True, None)

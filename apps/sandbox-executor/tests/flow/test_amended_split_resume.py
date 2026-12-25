@@ -12,7 +12,7 @@ from sandbox_executor.cli.commands._flow_resume_guard import judge_review_done_c
 from sandbox_executor.entrypoint.review_loop_commit import _intent_row
 from sandbox_executor.exit_errors import CliRefusal
 from sandbox_executor.flow import FlowContext, FlowStage, StageResult, StageStatus
-from sandbox_executor.flow.checkpoint import load_checkpoint, save_checkpoint
+from sandbox_executor.flow.checkpoint import load_checkpoint
 from sandbox_executor.flow.checkpoint_discovery import get_default_checkpoint_path
 from sandbox_executor.flow.child_progress import (
     _PARENT_AMENDMENT_KEY,
@@ -292,22 +292,31 @@ def _approved_then(flow: InPlaceRepos, row: dict[str, Any]) -> tuple[FlowContext
     return context, approved, checked_git(flow.host, "rev-parse", "HEAD")
 
 
-@pytest.mark.parametrize(
-    ("row", "saved", "action"),
-    [("review", True, "merge"), ("amended", True, "resume"), ("review", False, "merge"), ("amended", False, None)],
-)
-def test_a_review_done_child_of_a_loaded_split_merges_only_on_an_approval_that_still_counts(
-    split: InPlaceRepos, row: str, saved: bool, action: str | None
+APPROVED_CHILDREN = [
+    ("review", True, REVIEW_DONE, "merge"),
+    ("amended", True, REVIEW_DONE, "resume"),
+    ("review", False, REVIEW_DONE, "merge"),
+    ("amended", False, REVIEW_DONE, None),
+    ("review", True, FAILED, "resume"),
+    ("amended", True, FAILED, "resume"),
+]
+
+
+@pytest.mark.parametrize(("row", "saved", "status", "action"), APPROVED_CHILDREN)
+def test_an_approved_child_of_a_loaded_split_merges_only_on_an_approval_that_still_counts(
+    split: InPlaceRepos, row: str, saved: bool, status: str, action: str | None
 ) -> None:
     child, _approved, head = _approved_then(split, {"status": row})
     child.intent_branch = child.execution_branch = HALTED_CHILD
+    del child.stage_results[FlowStage.EXECUTE.value]
     checked_git(split.host, "update-ref", f"refs/remotes/origin/{HALTED_CHILD}", head)
     path = Path(get_default_checkpoint_path(str(split.host), HALTED_CHILD.removesuffix("/_")))
     if saved:
-        save_checkpoint(child, str(path))
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"context": child.to_dict(), "current_stage": "completed"}), encoding="utf-8")
     context = split.checkpoint_context()
     entry = context.stage_results[FlowStage.EXECUTE.value].payload[PROGRESS_KEY][1]
-    entry.update(status=REVIEW_DONE, pr_number=9, execution_branch=HALTED_CHILD)
+    entry.update(status=status, pr_number=9, execution_branch=HALTED_CHILD)
     written_before = _written(split)
     if action is None:
         with pytest.raises(CliRefusal, match="'halted-child' finished its review, but its intent was amended"):
@@ -316,7 +325,12 @@ def test_a_review_done_child_of_a_loaded_split_merges_only_on_an_approval_that_s
         return
     judge_review_done_children(argparse.Namespace(dry_run=False), context)
     assert next_child_action(entry, checkpoint_exists=saved) == action
-    assert not saved or bool(approved_head_of(load_checkpoint(str(path)).context)) is (action == "merge")
+    if saved:
+        resumed, counts = load_checkpoint(str(path)), row == "review"
+        assert bool(approved_head_of(resumed.context)) is counts
+        assert resumed.current_stage == (FlowStage.COMPLETED if counts else FlowStage.REVIEW)
+        judge_review_done_children(argparse.Namespace(dry_run=False), context)
+        assert load_checkpoint(str(path)).context.logs == resumed.context.logs
 
 
 @pytest.mark.parametrize(("row", "stage"), [({"status": "review"}, "calibrate"), ({"status": "amended"}, "review")])

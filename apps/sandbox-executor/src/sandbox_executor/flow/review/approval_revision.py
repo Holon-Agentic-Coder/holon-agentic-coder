@@ -30,6 +30,7 @@ _BOOKKEEPING = "bookkeeping_only"
 _CHANGED = "changed"
 _UNKNOWN_CHANGE = "unknown"
 _AMENDED = "amended"
+_UNKNOWN_REVISION = "unknown_intent_revision"
 _REVIEWED_HEAD_KEY = "reviewed_head"
 _FINGERPRINT_KEY = "fingerprint"
 _BASE_BRANCH_KEY = "base_branch"
@@ -106,13 +107,13 @@ def _revision_withdrawal(context: FlowContext, repo_dir: str, head: str, record:
         newest = _newest_amendment_revision(context, repo_dir, head)
         if newest == stored:
             return None
-        return _AMENDED if isinstance(newest, str) else _UNKNOWN_CHANGE
+        return _AMENDED if isinstance(newest, str) else _UNKNOWN_REVISION
     if _same_commit(reviewed, head):
         return None
     added = _adds_amendment_row(repo_dir, reviewed, head, _own_amendment_branches(context)) if reviewed else None
     if added is None:
         # why: rows since an unreadable reviewed head cannot be listed, but a head with no amendment row has none
-        return None if _newest_amendment_revision(context, repo_dir, head) is None else _UNKNOWN_CHANGE
+        return None if _newest_amendment_revision(context, repo_dir, head) is None else _UNKNOWN_REVISION
     return _AMENDED if added else None
 
 

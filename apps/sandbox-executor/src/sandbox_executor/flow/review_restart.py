@@ -13,9 +13,10 @@ from sandbox_executor.flow.github.ci_final_head import _bookkeeping_only, _git_c
 from sandbox_executor.flow.github.ci_head_checks import FAILED, PASSED
 from sandbox_executor.flow.github.ci_reverify import _consensus_of, _same_commit, approved_head_of
 from sandbox_executor.flow.review.approval_carry_over import merged_head_coverage
-from sandbox_executor.flow.review.approval_coverage import _AMENDED, CHANGED, SAME_FINGERPRINT
+from sandbox_executor.flow.review.approval_coverage import CHANGED, SAME_FINGERPRINT
 from sandbox_executor.flow.review.approval_fingerprint import _adds_amendment_row, _own_amendment_branches
 from sandbox_executor.flow.review.approval_gates import diff_gate_of, record_diff_gate
+from sandbox_executor.flow.review.approval_revision import _AMENDED, _UNKNOWN_REVISION
 from sandbox_executor.flow.review.consensus_withdrawal import (
     WithdrawalSeams,
     _reset_review,
@@ -50,6 +51,10 @@ _NO_COMMIT_ON_HEAD = "No calibration commit was pushed for this head."
 _COMMITS_ON_HEAD = "This head carries the pushed calibration commits."
 _NONE_RECORDED = "none recorded"
 _AMENDED_AFTER_APPROVAL = "the intent was amended after the approval"
+_REVISION_WITHDRAWALS = {
+    _AMENDED: "an intent amendment row was recorded after the approval",
+    _UNKNOWN_REVISION: "the intent ledger could not show that the approval saw the newest intent amendment row",
+}
 
 
 def _execution_head(context: FlowContext, seams: MergedHeadSeams) -> str | None:
@@ -171,11 +176,11 @@ def _gate_head(
     coverage, annotation = merged_head_coverage(context, approved, head)
     if coverage == SAME_FINGERPRINT:
         _log_covering_approval(context, head, approved)
-    if coverage == _AMENDED:
-        reason = "an intent amendment row was recorded after the approval"
+    if (reason := _REVISION_WITHDRAWALS.get(coverage)) is not None:
         annotation = {**gate_record(FAILED, head, [], [], reason), "withdrawal_reason": reason}
-    # why: a PR-own change that differs from the approved one sends Stage 4 to review it again.
-    if coverage in (CHANGED, _AMENDED):
+    # why: a PR-own change that differs from the approved one, or an intent the approval may not have seen, sends
+    # why: Stage 4 to review it again.
+    if coverage == CHANGED or reason is not None:
         return _decide(context, start, annotation, seams)
     if defer_ci_wait:
         return None, _defer_head_ci(context, approved, head, annotation)

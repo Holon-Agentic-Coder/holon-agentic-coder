@@ -15,6 +15,7 @@ from sandbox_executor.flow.review_restart import _AMENDED_AFTER_APPROVAL, _withd
 from sandbox_executor.flow.stages.plan_amend_refusal import _NOTHING_WRITTEN
 from sandbox_executor.flow.stages.split_amendment import (
     _SPLIT_AMENDMENT_KEY,
+    _approved_checkpoint_stage,
     _checkpointed_child_context,
     _child_checkpoint_path,
     _decomposition_payload,
@@ -136,7 +137,14 @@ def _refuse_unresumable_reviewed_children(context: FlowContext) -> None:
             )
 
 
-# why: a loaded split merges a review-done sub-intent without a review of this run, so its approval is judged here
+# why: a withdrawn approval saved at its review is already being reviewed again, so only one that still stands is judged
+def _merges_on_its_saved_approval(path: str, child: FlowContext) -> bool:
+    stage = _approved_checkpoint_stage(path)
+    return stage == FlowStage.COMPLETED or (stage is not None and approved_head_of(child) is not None)
+
+
+# why: a loaded split merges a review-done sub-intent, and one whose own checkpoint holds an approval, without a review
+# why: of this run, so its approval is judged here
 def _review_uncounted_children_again(context: FlowContext) -> bool:
     payload = _decomposition_payload(context)
     reset: list[str] = []
@@ -144,7 +152,7 @@ def _review_uncounted_children_again(context: FlowContext) -> bool:
         if child is None:
             continue
         path = _child_checkpoint_path(context, entry)
-        if entry.get("status") != REVIEW_DONE:
+        if entry.get("status") != REVIEW_DONE and not _merges_on_its_saved_approval(path, child):
             if _review_uncounted_children_again(child):
                 stage = load_checkpoint(path).current_stage
                 save_checkpoint(child, path, in_flight_stage=None if stage == FlowStage.COMPLETED else stage)

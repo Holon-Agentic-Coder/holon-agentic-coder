@@ -16,11 +16,12 @@ from sandbox_executor.flow.child_progress import (
     REVIEW_DONE,
     has_recorded_decomposition,
 )
-from sandbox_executor.flow.context import FlowContext, FlowStage
+from sandbox_executor.flow.context import FlowContext, FlowStage, StageStatus
 from sandbox_executor.flow.stages.plan_amend_refusal import _NOTHING_WRITTEN
 
 _SPLIT_AMENDMENT_KEY = "amended_split_flow"
 _AMENDED_PARENT_FIELDS = ("goal", "constraints", "acceptance_criteria")
+_STAGES_FROM_THE_REVIEW = (FlowStage.REVIEW, FlowStage.CALIBRATE, FlowStage.COMPLETED)
 
 
 @dataclass(frozen=True)
@@ -89,6 +90,19 @@ def _checkpointed_child_context(context: FlowContext, path: str) -> FlowContext:
     return child
 
 
+# why: a sub-intent saved at or after its approved review is calibrated and merged on that approval, whatever status its
+# why: parent recorded; the review status outlives a withdrawal, so a retried amendment names the same sub-intents, and
+# why: an unreadable checkpoint is refused on its resume
+def _approved_checkpoint_stage(path: str) -> FlowStage | None:
+    try:
+        checkpoint = load_checkpoint(path)
+    except (OSError, ValueError):
+        return None
+    review = checkpoint.context.stage_results.get(FlowStage.REVIEW.value)
+    approved = review is not None and review.status == StageStatus.APPROVED
+    return checkpoint.current_stage if approved and checkpoint.current_stage in _STAGES_FROM_THE_REVIEW else None
+
+
 # why: the review that approved such a sub-intent predates the amendment, so merging it as reviewed would let an
 # why: approval of the earlier intent count; without a checkpoint it cannot be reviewed again, so it is refused
 def _rereviewed_children(context: FlowContext) -> tuple[str, ...]:
@@ -96,17 +110,21 @@ def _rereviewed_children(context: FlowContext) -> tuple[str, ...]:
     if payload is None:
         return ()
     progress = [entry for entry in payload[PROGRESS_KEY] if isinstance(entry, Mapping)]
-    checkpointed = [str(entry.get("slug") or "") for entry, _ in _checkpointed_child_entries(context, progress)]
-    review_done = [entry for entry in progress if entry.get("status") == REVIEW_DONE]
-    for entry in review_done:
-        if str(entry.get("slug") or "") not in checkpointed:
+    checkpointed = _checkpointed_child_entries(context, progress)
+    resumable = [str(entry.get("slug") or "") for entry, _ in checkpointed]
+    for entry in progress:
+        if entry.get("status") == REVIEW_DONE and str(entry.get("slug") or "") not in resumable:
             raise CliRefusal(
                 f"Error: sub-intent '{entry.get('slug')}' finished its review before the amendment and has no "
                 f"checkpoint at {_child_checkpoint_path(context, entry)} to resume, so it cannot be reviewed again "
                 f"with the amended text and its approval no longer counts. {_NOTHING_WRITTEN} Restore that "
                 "checkpoint, or start a fresh flow for the amended intent."
             )
-    return tuple(str(entry.get("slug") or "") for entry in review_done)
+    return tuple(
+        str(entry.get("slug") or "")
+        for entry, path in checkpointed
+        if entry.get("status") == REVIEW_DONE or _approved_checkpoint_stage(path) is not None
+    )
 
 
 def _snapshot_split_amendment(context: FlowContext, changed_fields: Sequence[str]) -> _SplitAmendment | None:
@@ -136,9 +154,10 @@ def _log_review_done_children(context: FlowContext, rereviewed: Sequence[str]) -
         )
 
 
+# why: a sub-intent reviewed again from its own checkpoint keeps the status its parent recorded unless it says reviewed
 def _reset_rereviewed(payload: Mapping[str, Any], rereviewed: Sequence[str]) -> None:
     for entry in payload[PROGRESS_KEY]:
-        if isinstance(entry, dict) and entry.get("slug") in rereviewed:
+        if isinstance(entry, dict) and entry.get("slug") in rereviewed and entry.get("status") == REVIEW_DONE:
             entry["status"] = IN_PROGRESS
 
 

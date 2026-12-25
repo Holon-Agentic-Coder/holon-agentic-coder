@@ -16,7 +16,7 @@ from sandbox_executor.cli.commands._flow_amend_record import record_amendment_ro
 from sandbox_executor.ensemble_size import DEFAULT_ENSEMBLE_SIZE
 from sandbox_executor.exit_errors import CliRefusal
 from sandbox_executor.flow import FlowContext, FlowStage, StageResult, StageStatus
-from sandbox_executor.flow.checkpoint import load_checkpoint
+from sandbox_executor.flow.checkpoint import load_checkpoint, save_checkpoint
 from sandbox_executor.flow.checkpoint_discovery import get_default_checkpoint_path
 from sandbox_executor.flow.child_progress import FAILED, MERGED, PENDING, PROGRESS_KEY, REVIEW_DONE
 from sandbox_executor.flow.github.merge import MergeResult
@@ -155,20 +155,29 @@ def _stop_before_the_save(*_args: Any, **_kwargs: Any) -> None:
     raise OSError("the run stopped before the checkpoint save")
 
 
+def _stop_before_the_parent_save(context: FlowContext, *args: Any, **kwargs: Any) -> str:
+    if context.intent_branch == in_place._INTENT_BRANCH:
+        raise OSError("the run stopped before the parent checkpoint save")
+    return save_checkpoint(context, *args, **kwargs)
+
+
 Shape = namedtuple("Shape", "statuses stage child flags first stop", defaults=(None, (), (), ()))
 FIRST_CHILD, FIRST = ("halted-child", "calibrate", HALTED_CHILD), ("grandchild", "calibrate", GRANDCHILD)
 HALTED, ROW_REFUSED = (MERGED, FAILED, PENDING), ("record_amendment_row", _refuse_the_grandchild_row)
-SAVE_STOPPED = ("save_checkpoint", _stop_before_the_save)
+SAVE_STOPPED, COMPLETED_CHILD = ("save_checkpoint", _stop_before_the_save), (HALTED, "execute", "completed", ())
+PARENT_SAVE_STOPPED = ("save_checkpoint", _stop_before_the_parent_save)
 SHAPES = {
     "completed-parent-all-merged": Shape((MERGED, MERGED, MERGED), "completed"),
     "parent-in-review": Shape((MERGED, MERGED, MERGED), "review"),
     "child-halted-in-stage-3": Shape(HALTED, "execute", "execute", ("--from-stage", "plan")),
     "child-halted-in-stage-4": Shape((MERGED, REVIEW_DONE, PENDING), "execute", "completed", (), FIRST_CHILD),
+    "child-completed-under-a-failed-entry": Shape(*COMPLETED_CHILD, FIRST_CHILD),
     "no-child-run-yet": Shape((PENDING, PENDING, PENDING), "execute", None, ("--from-stage", "execute")),
     "split-child": Shape(HALTED, "execute", "split", (), ("grandchild", "intent", GRANDCHILD)),
     "split-child-with-reviewed-grandchild": Shape(HALTED, "execute", "split-reviewed", (), FIRST),
     "stop-before-the-checkpoint-save": Shape(HALTED, "execute", "execute", (), (), SAVE_STOPPED),
     "stop-at-the-grandchild-row": Shape(HALTED, "execute", "split-reviewed", (), FIRST, ROW_REFUSED),
+    "stop-after-the-completed-child-is-saved-at-review": Shape(*COMPLETED_CHILD, FIRST_CHILD, PARENT_SAVE_STOPPED),
 }
 
 
@@ -283,7 +292,8 @@ def test_an_amended_split_flow_continues_through_the_command_line(
         assert _flow(split, *flags, "--dry-run") == 0
     report = capsys.readouterr().err
     assert in_place.every_file(split.host, split.origin, checkpoint) == files_before, report
-    reviewed_again = "sub-intent(s) halted-child" if REVIEW_DONE in shape.statuses else "no sub-intent"
+    approved_before = REVIEW_DONE in shape.statuses or shape.child == "completed"
+    reviewed_again = "sub-intent(s) halted-child" if approved_before else "no sub-intent"
     assert f"{reviewed_again} would be reviewed again" in report
     assert f"would start at stage '{'execute' if unfinished else 'review'}'" in report
     assert "field(s) goal, acceptance_criteria, constraints would be amended" in report
@@ -314,7 +324,7 @@ def test_an_amended_split_flow_continues_through_the_command_line(
     assert len(_amended_rows(split, HALTED_CHILD)) == (1 if shape.child else 0)
     assert _amended_rows(split, in_place._PLAN_BRANCH) == []
     logs = "\n".join(load_checkpoint(str(checkpoint)).context.logs)
-    assert (REVIEW_DONE in shape.statuses, MERGED in shape.statuses) == (REREVIEWED in logs, FINAL_CORRECTION in logs)
+    assert (approved_before, MERGED in shape.statuses) == (REREVIEWED in logs, FINAL_CORRECTION in logs)
 
 
 def _unpublished_plan_branch(_flow: InPlaceRepos, context: FlowContext) -> None:
@@ -322,6 +332,13 @@ def _unpublished_plan_branch(_flow: InPlaceRepos, context: FlowContext) -> None:
     context.plan_branch = context.stage_results[EXECUTE.value].payload["plan_branch"] = missing
 
 
+def _unpushed_execution_work(flow: InPlaceRepos, _context: FlowContext) -> None:
+    (flow.host / "src" / "app.py").write_text("unpushed = 1\n", encoding="utf-8")
+    in_place._commit_all(flow.host, "work origin does not have")
+
+
+INTENT_TIP_MOVED = ("branch", "-f", in_place._INTENT_BRANCH, "HEAD")
+UNPUSHED_PARENT_WORK = "of the flow split into sub-intents holds work origin"
 UNCHANGED_GOAL = {name: in_place._user_fields()[name] for name in ("goal", "acceptance_criteria")}
 REFUSALS = {
     "narrowing": (lambda *_: None, {"scope": ["src/app.py"]}, "narrows the scope"),
@@ -329,6 +346,8 @@ REFUSALS = {
     "plan-branch": (_unpublished_plan_branch, {}, "exists neither on origin nor locally"),
     "child-checkpoint": (lambda flow, _: _default_checkpoint(flow, "not json"), {}, "of sub-intent 'halted-child'"),
     "unpushed-work": (lambda f, _: checked_git(f.host, "branch", "-f", HALTED_CHILD, "HEAD"), {}, "holds work origin"),
+    "unpushed-intent-work": (lambda f, _: checked_git(f.host, *INTENT_TIP_MOVED), {}, UNPUSHED_PARENT_WORK),
+    "unpushed-execution-work": (_unpushed_execution_work, {}, f"branch '{in_place._EXECUTION_BRANCH}' of the flow"),
     "uncommitted-child-work": (lambda flow, _: (flow.host / "src" / "app.py").write_text("e"), {}, "uncommitted work"),
 }
 

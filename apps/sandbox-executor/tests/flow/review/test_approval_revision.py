@@ -17,7 +17,7 @@ from sandbox_executor.flow.github.adapter import GitHubAdapter
 from sandbox_executor.flow.github.pr_halt import hold_halted_pr, is_flow_approved
 from sandbox_executor.flow.review.adjudication_turn import _reviewed_diff_unchanged
 from sandbox_executor.flow.review.approval_carry_over import decide_carry_over, merged_head_coverage
-from sandbox_executor.flow.review.approval_coverage import _AMENDED, BOOKKEEPING, approval_covers
+from sandbox_executor.flow.review.approval_coverage import BOOKKEEPING, approval_covers
 from sandbox_executor.flow.review.approval_fingerprint import (
     _own_amendment_branches,
     approval_fingerprint_of,
@@ -34,13 +34,17 @@ from sandbox_executor.flow.review.approval_gates import (
     reusable_approved_reviewers,
 )
 from sandbox_executor.flow.review.approval_revision import (
+    _AMENDED,
+    _UNKNOWN_REVISION,
     _approval_counts,
     _Ledger,
     _newest_amendment_revision,
     _seen_intent_revision,
 )
+from sandbox_executor.flow.review.consensus_withdrawal import WithdrawalSeams
+from sandbox_executor.flow.review.merged_head_gate import MergedHeadSeams
 from sandbox_executor.flow.review.stall_guard import _flow_model_stall_seconds, _stall_retry_refusal
-from sandbox_executor.flow.review_restart import _git_bookkeeping_move
+from sandbox_executor.flow.review_restart import _REVISION_WITHDRAWALS, _git_bookkeeping_move, stage5_merged_head_gate
 from sandbox_executor.flow.stages.split_resume_stage import _amendment_newer_than_approval
 
 from tests.cli.test_flow_terminal_gate import CALIBRATION_PATH, EXECUTION_BRANCH, FakeGh, _view_payload
@@ -51,6 +55,7 @@ LEDGER = "holon-knowledge/ledger/intents.jsonl"
 INTENT_BRANCH = "I-1-greet"
 PLAN_BRANCH = f"{INTENT_BRANCH}/P-2-AAA-BBB/_"
 FIRST, SECOND = "2026-01-01T00:00:00Z@2", "2026-01-02T00:00:00Z@3"
+UNFETCHED = "1" * 40
 
 
 @dataclass
@@ -166,22 +171,21 @@ def test_an_approval_without_a_stored_revision_counts_when_the_only_amendment_ro
 @pytest.mark.parametrize("stored", [{}, {"intent_revision": FIRST}], ids=["no-stored-revision", "stored-revision"])
 def test_an_unreadable_ledger_never_lets_an_approval_count(flow: ApprovedFlow, stored: dict[str, str]) -> None:
     approved = flow.record(flow.amend(FIRST), **stored)
-    unfetched = "1" * 40
 
-    assert _newest_amendment_revision(flow.context, flow.host, unfetched) is _Ledger.UNREADABLE
-    assert flow.counts(approved, unfetched) == (False, "unknown")
-    unfetched_approval = {**approved, "reviewed_head": unfetched}
-    assert flow.counts(unfetched_approval) == ((True, "same_fingerprint") if stored else (False, "unknown"))
+    assert _newest_amendment_revision(flow.context, flow.host, UNFETCHED) is _Ledger.UNREADABLE
+    assert flow.counts(approved, UNFETCHED) == (False, _UNKNOWN_REVISION)
+    unfetched_approval = {**approved, "reviewed_head": UNFETCHED}
+    assert flow.counts(unfetched_approval) == ((True, "same_fingerprint") if stored else (False, _UNKNOWN_REVISION))
 
 
 def test_an_approval_naming_an_unfetched_commit_counts_only_when_the_head_holds_no_amendment_row(
     flow: ApprovedFlow,
 ) -> None:
-    approved = {**flow.record(flow.head), "reviewed_head": "1" * 40}
+    approved = {**flow.record(flow.head), "reviewed_head": UNFETCHED}
 
     assert flow.counts(approved) == (True, "same_fingerprint")
     flow.amend(FIRST)
-    assert flow.counts(approved) == (False, "unknown")
+    assert flow.counts(approved) == (False, _UNKNOWN_REVISION)
 
 
 def test_the_stored_revision_survives_the_gate_record_and_reaches_the_gates_summary(flow: ApprovedFlow) -> None:
@@ -327,6 +331,41 @@ def test_a_resume_sent_back_to_review_by_an_amendment_leaves_no_approval_for_the
     assert (["pr", "ready", "7"] in gh_calls) is not amended
     assert (flow.context.review_state.get("delta", {}).get("last_reviewed_head") == "") is amended
     assert reusable_approved_reviewers(flow.context, flow.host, flow.head, 2) is None or not amended
+
+
+def _approval_of_an_unfetched_head(flow: ApprovedFlow) -> str:
+    flow.context.stage_results["review"].payload["consensus"]["target_commit"] = UNFETCHED
+    return flow.amend(FIRST)
+
+
+STAGE_5_STOPS: dict[str, tuple[Callable[[ApprovedFlow], str], str]] = {
+    "amendment-row-newer": (lambda flow: flow.amend(FIRST), _AMENDED),
+    "unreadable-ledger": (lambda _flow: UNFETCHED, _UNKNOWN_REVISION),
+    "unreadable-reviewed-head": (_approval_of_an_unfetched_head, _UNKNOWN_REVISION),
+}
+
+
+@pytest.mark.parametrize("named", list(STAGE_5_STOPS))
+def test_stage_5_sends_an_approval_whose_intent_revision_does_not_count_back_to_stage_4(
+    flow: ApprovedFlow, named: str
+) -> None:
+    _approved_everywhere(flow)
+    head_of, standing = STAGE_5_STOPS[named]
+    head = head_of(flow)
+    ci_probes: list[str] = []
+    seams = MergedHeadSeams(
+        head_reader=lambda: head,
+        probe=ci_probes.append,
+        withdrawal=WithdrawalSeams(lister=lambda _pr: [], poster=lambda *_: True),
+    )
+
+    assert approval_covers(flow.context, flow.host, head)[:2] == (False, standing)
+    stopped, record = stage5_merged_head_gate(flow.context, seams, defer_ci_wait=True)
+
+    assert stopped is not None and stopped.payload["review_restart"] is True
+    assert (record["withdrawal_reason"], ci_probes) == (_REVISION_WITHDRAWALS[standing], [])
+    assert not is_flow_approved(flow.context)
+    assert "deferred_merged_head" not in flow.context.review_state
 
 
 ROWS = [({"status": "amended"}, False), ({"status": "review"}, True), ({"status": "amended", "branch": "I-9-x"}, True)]

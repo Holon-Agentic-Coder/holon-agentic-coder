@@ -224,6 +224,19 @@ def _refuse_unsafe_child_work(context: Any) -> None:
         )
 
 
+# why: the real run records the row on the parent's own branches and refuses there, so a dry run must refuse alike
+def _refuse_unpushed_parent_work(context: Any) -> None:
+    payload = _decomposition_payload(context) or {}
+    recorded_on = (context.intent_branch, context.execution_branch or payload.get("execution_branch"))
+    for branch in dict.fromkeys(str(name) for name in recorded_on if name):
+        if (unpushable := _unpushable_tip_failure(context, branch)) is not None:
+            raise CliRefusal(
+                f"Error: branch '{branch}' of the flow split into sub-intents holds work origin does not have "
+                f"({unpushable}), and the amendment records its row on that branch. {_NOTHING_WRITTEN} Push or "
+                "discard that work, then run the same command again."
+            )
+
+
 def decide_split_amendment(
     context: Any, amended_intent: dict[str, Any], changed_fields: Sequence[str], dry_run: bool = False
 ) -> _SplitAmendment | None:
@@ -242,6 +255,7 @@ def decide_split_amendment(
     _refuse_unappliable_amendment(context, amended_intent, replanning)
     _fetch_flow_branches(context, dry_run)
     _refuse_unusable_plan_branch(context)
+    _refuse_unpushed_parent_work(context)
     # why: the real run records a row on each checkpointed child, so an unreadable one refuses before any write
     _refuse_unsafe_child_work(context)
     snapshot = _snapshot_split_amendment(context, replanning)

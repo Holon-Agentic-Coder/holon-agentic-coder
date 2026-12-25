@@ -14,13 +14,8 @@ from sandbox_executor.cli.commands._flow_pr_state import pr_merge_or_queued_stat
 from sandbox_executor.flow import FlowStage
 from sandbox_executor.flow.github.ci_reverify import approved_head_of
 from sandbox_executor.flow.process_reaper import reap_flow_run
-from sandbox_executor.flow.review.approval_coverage import (
-    _AMENDED,
-    BOOKKEEPING,
-    SAME_FINGERPRINT,
-    SAME_HEAD,
-    approval_covers,
-)
+from sandbox_executor.flow.review.approval_coverage import BOOKKEEPING, SAME_FINGERPRINT, SAME_HEAD, approval_covers
+from sandbox_executor.flow.review.approval_revision import _AMENDED
 from sandbox_executor.flow.review_restart import _AMENDED_AFTER_APPROVAL, _withdraw_uncounted_approval
 from sandbox_executor.flow.stages.split_resume_stage import (
     _is_amended_split_parent,

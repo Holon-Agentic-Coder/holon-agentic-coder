@@ -6,15 +6,21 @@ from typing import Any, NamedTuple
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.github.ci_reverify import _consensus_of, approved_head_of
 from sandbox_executor.flow.review.approval_fingerprint import _INTENT_REVISION_KEY, approval_fingerprint_of
-from sandbox_executor.flow.review.approval_revision import _approval_counts
+from sandbox_executor.flow.review.approval_revision import (
+    _BOOKKEEPING,
+    _CHANGED,
+    _SAME_FINGERPRINT,
+    _SAME_HEAD,
+    _UNKNOWN_CHANGE,
+    _approval_counts,
+)
 from sandbox_executor.review_accounting import count_accounting
 
-SAME_HEAD = "same_head"
-SAME_FINGERPRINT = "same_fingerprint"
-BOOKKEEPING = "bookkeeping_only"
-CHANGED = "changed"
-UNKNOWN_CHANGE = "unknown"
-_AMENDED = "amended"
+SAME_HEAD = _SAME_HEAD
+SAME_FINGERPRINT = _SAME_FINGERPRINT
+BOOKKEEPING = _BOOKKEEPING
+CHANGED = _CHANGED
+UNKNOWN_CHANGE = _UNKNOWN_CHANGE
 
 
 class ApprovalCoverage(NamedTuple):

@@ -1,0 +1,47 @@
+from __future__ import annotations
+
+import logging
+from collections.abc import Callable
+from dataclasses import replace
+
+from sandbox_executor.review_ensemble_types import ReviewerResult, ReviewerStatus
+from sandbox_executor.review_full_suite_command import PLAIN_FORM
+from sandbox_executor.review_transient_retry import retry_transient_reviewer
+from sandbox_executor.review_turn_trace import SCOPED_REFUSAL
+
+logger = logging.getLogger(__name__)
+
+HAND_BACK_HEADING = "SCOPED REVIEW HANDED BACK (mandatory)"
+
+
+# why: a refused turn's report and outputs are discarded before the one rerun, so no refused result becomes evidence.
+def retry_or_hand_back(
+    run: Callable[..., ReviewerResult],
+    first: ReviewerResult,
+    discard_scratch: Callable[[], None],
+    template_text: str,
+) -> ReviewerResult:
+    result = retry_transient_reviewer(run, first, discard_scratch)
+    if not _is_scoped_refusal(result):
+        return result
+    logger.warning("Reviewer %d scoped review refused, handed back once: %s", result.index, result.failure_reason)
+    discard_scratch()
+    second = run(template_text=f"{template_text}\n\n{hand_back_note(str(result.failure_reason))}")
+    if not _is_scoped_refusal(second):
+        return second
+    logger.warning("Reviewer %d scoped review refused again, turn rejected: %s", second.index, second.failure_reason)
+    reason = str(second.failure_reason).removeprefix(f"{SCOPED_REFUSAL}, ")
+    return replace(second, failure_reason=f"{SCOPED_REFUSAL} twice: {reason}")
+
+
+def hand_back_note(reason: str) -> str:
+    return (
+        f"{HAND_BACK_HEADING}: your previous scoped review turn was refused and discarded ({reason}). Review again "
+        f"and run a test only in the plain form `{PLAIN_FORM}` or as a read-only command; a second refusal rejects "
+        "your turn."
+    )
+
+
+def _is_scoped_refusal(result: ReviewerResult) -> bool:
+    reason = result.failure_reason or ""
+    return result.status is ReviewerStatus.FAILED and reason.startswith(SCOPED_REFUSAL)

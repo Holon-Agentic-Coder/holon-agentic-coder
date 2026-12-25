@@ -61,7 +61,7 @@ from sandbox_executor.review_ensemble_types import ReviewFinding as ReviewFindin
 from sandbox_executor.review_ensemble_types import TrailerError as TrailerError
 from sandbox_executor.review_failure import OnceSleeper, retry_wait
 from sandbox_executor.review_request import ReviewRequest
-from sandbox_executor.review_transient_retry import retry_transient_reviewer
+from sandbox_executor.review_scoped_hand_back import retry_or_hand_back
 from sandbox_executor.turns import AuthoringOutcome, TurnRunner, run_turn, supervise_authoring_turn
 
 __all__ = [
@@ -259,7 +259,7 @@ def _dispatch_with_retry(slots: _ReviewerSlots, index: int) -> ReviewerResult:
             _remove_scratch(slots.request.repo_dir, os.path.dirname(result.report_path))
             result = run()
     discard_scratch = functools.partial(_remove_scratch, slots.request.repo_dir, os.path.dirname(result.report_path))
-    return retry_transient_reviewer(run, result, discard_scratch)
+    return retry_or_hand_back(run, result, discard_scratch, slots.seams["template_text"])
 
 
 # why: each result is saved as its reviewer finishes, so a container that dies mid-pass keeps the finished reviews.

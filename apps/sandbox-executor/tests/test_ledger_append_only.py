@@ -424,13 +424,13 @@ class TestPrePushMerge:
         host, origin, _ = seeded_repos
         ledger = self._branch_with_intent_row(host)
         main_row = '{"slug":"main-row","created_at":"2026-10-30"}\n'
-        main_intents = self._advance_main(host, origin, tmp_path, "holon-knowledge/ledger/intents.jsonl", main_row)
+        self._advance_main(host, origin, tmp_path, "holon-knowledge/ledger/intents.jsonl", main_row)
 
         ok, msg = sync_and_reconcile_pre_push(str(host), target_branch="main")
 
         assert ok, msg
-        # why: the older branch row is the only addition and lands before every main row
-        assert ledger.read_bytes() == b'{"slug":"branch-row","created_at":"2026-09-01"}\n' + main_intents
+        # why: merge base rows stay in place on both sides, so the newer main row lands after the branch row
+        assert ledger.read_bytes() == _origin_ledger(host, "HEAD^1", "intents") + main_row.encode()
         assert _git(host, "status", "--porcelain", "--untracked-files=no") == ""
 
     def test_clean_merge_leaves_ledgers_as_git_merged_them(self, seeded_repos, tmp_path: Path) -> None:
@@ -454,7 +454,7 @@ class TestPrePushMerge:
         self._branch_with_intent_row(host)
         self._advance_main(host, origin, tmp_path, "holon-knowledge/ledger/intents.jsonl", '{"slug":"main-row"}\n')
         head = _git(host, "rev-parse", "HEAD")
-        monkeypatch.setattr(reconcile_module, "assert_resolution_keeps_rows", _report_resolution_rewrite)
+        monkeypatch.setattr(executor_module.pre_push_ledger, "resolve_ledger_conflicts", _report_resolution_rewrite)
 
         with pytest.raises(LedgerRewriteError):
             sync_and_reconcile_pre_push(str(host), target_branch="main")

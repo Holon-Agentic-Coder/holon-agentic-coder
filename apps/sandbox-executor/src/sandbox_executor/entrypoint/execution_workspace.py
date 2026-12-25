@@ -10,6 +10,11 @@ from sandbox_executor.entrypoint.partial_resume import (
     plan_lineage_refusal,
     resume_from_branch_tip,
 )
+from sandbox_executor.failure_mode_leftovers import (
+    FAILURE_MODES_DIR,
+    is_failure_mode_leftover,
+    is_untracked_failure_mode_leftover,
+)
 from sandbox_executor.git import GitRepository
 from sandbox_executor.ledger.fragments import PENDING_DIR_REL
 from sandbox_executor.ref_names import from_branch_ref
@@ -88,11 +93,28 @@ def find_worktree_sidecar_scratch(repo_dir: str) -> list[str]:
     return sorted(found)
 
 
+def _unstage_new_failure_mode_leftovers(repo: GitRepository) -> None:
+    failure_modes_dir = os.path.join(repo.repo_dir, FAILURE_MODES_DIR)
+    names = sorted(os.listdir(failure_modes_dir)) if os.path.isdir(failure_modes_dir) else []
+    if not any(is_failure_mode_leftover(f"{FAILURE_MODES_DIR}/{name}") for name in names):
+        return
+    # why: the executor stages with "git add -A" and flow branches never commit calibration's failure mode files
+    # why: rename detection would report a leftover beside a deleted similar failure mode file as R, not A
+    staged = repo.run(
+        ["diff", "--cached", "--name-only", "--no-renames", "--diff-filter=A", "-z", "--", FAILURE_MODES_DIR],
+        check=False,
+    )
+    listing = staged.stdout if staged.returncode == 0 and isinstance(staged.stdout, str) else ""
+    leftovers = [path for path in listing.split("\0") if path and is_failure_mode_leftover(path)]
+    if leftovers:
+        repo.reset(None, "--", *leftovers)
+
+
 def unstage_sidecar_scratch(repo: GitRepository) -> list[str]:
+    _unstage_new_failure_mode_leftovers(repo)
     candidates = find_worktree_sidecar_scratch(repo.repo_dir)
-    if not candidates:
-        return []
-    repo.reset(None, "--", *candidates)
+    if candidates:
+        repo.reset(None, "--", *candidates)
     return candidates
 
 
@@ -106,15 +128,33 @@ def _is_untracked_engine_plan_entry(line: str) -> bool:
 
 
 def _foreign_status_lines(stdout: str) -> list[str]:
-    return [line for line in stdout.splitlines() if line and not _is_untracked_engine_plan_entry(line)]
+    return [
+        line
+        for line in stdout.splitlines()
+        if line and not _is_untracked_engine_plan_entry(line) and not is_untracked_failure_mode_leftover(line)
+    ]
+
+
+def _foreign_status_entries(repo: GitRepository) -> list[str] | None:
+    status = repo.run(["status", "--porcelain", "--", ".", *_ENGINE_OWNED_EXCLUDES], check=False)
+    if status.returncode != 0:
+        return None
+    foreign = _foreign_status_lines(status.stdout or "")
+    if not any(line.startswith("?? ") and line.rstrip('"').endswith("/") for line in foreign):
+        return foreign
+    # why: git collapses fully untracked directories, so calibration's failure mode leftovers are judged per file
+    expanded = repo.run(
+        ["status", "--porcelain", "--untracked-files=all", "--", ".", *_ENGINE_OWNED_EXCLUDES], check=False
+    )
+    return _foreign_status_lines(expanded.stdout or "") if expanded.returncode == 0 else None
 
 
 def validate_mounted_workspace(repo: GitRepository, repo_dir: str, plan_branch: str) -> str:
     repo.run(["config", "--global", "--add", "safe.directory", repo_dir], check=False)
     if repo.rev_parse("HEAD^{commit}", verify=True).returncode != 0:
         raise RuntimeError(f"mounted workspace at '{repo_dir}' has no readable HEAD commit")
-    status = repo.run(["status", "--porcelain", "--", ".", *_ENGINE_OWNED_EXCLUDES], check=False)
-    if status.returncode != 0 or _foreign_status_lines(status.stdout or ""):
+    foreign = _foreign_status_entries(repo)
+    if foreign is None or foreign:
         raise RuntimeError(
             f"mounted workspace at '{repo_dir}' has uncommitted changes, which are kept on the host; commit, stash or "
             "discard them in the host worktree before executing"

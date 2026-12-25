@@ -34,7 +34,12 @@ from sandbox_executor.orchestration.slot_stage_budgets import METRICS_FILE
 from sandbox_executor.orchestration.slot_stage_runner import STAGE_LOG_FILE, StageLog
 from sandbox_executor.orchestration.slot_status_view import closed_slot_ids
 from sandbox_executor.orchestration.slot_table import SlotRow
-from sandbox_executor.orchestration.stage_metrics import OrchestratorGap, SlotIdleInterval, StageMetricsLog
+from sandbox_executor.orchestration.stage_metrics import (
+    STAGE_ATTEMPT_ROW,
+    OrchestratorGap,
+    SlotIdleInterval,
+    StageMetricsLog,
+)
 from sandbox_executor.orchestration.work_queue import WorkEntry
 
 OBSERVATION_FILE = "slot-idle-observations.json"
@@ -111,27 +116,40 @@ def _slots_with_refused_launch(ledger_rows: Iterable[Mapping[str, Any]], now: fl
     return {slot_id for slot_id, outcome in last_launch_outcome.items() if outcome == FAILED_OUTCOME}
 
 
-def _interval_cause(
-    slot_id: str, previous: SlotObservation, current: SlotObservation, launched: Collection[str]
-) -> str | None:
-    if slot_id in previous.idle:
-        return previous.idle[slot_id]
-    # why: the exit moment of a flow is unknown on this clock, so the interval it ended in counts as waiting whole
-    if slot_id in previous.running and (slot_id in current.idle or slot_id in launched):
-        return AWAITING_NEXT_PASS
-    return None
+def _exited_slots(previous: SlotObservation, current: SlotObservation, launched: Collection[str]) -> list[str]:
+    return [slot_id for slot_id in previous.running if slot_id in current.idle or slot_id in launched]
+
+
+def _waiting_starts(metric_rows: Iterable[Mapping[str, Any]], exited: Iterable[str], since: float) -> dict[str, float]:
+    starts = dict.fromkeys(exited, since)
+    for row in metric_rows:
+        slot_id, started_at, ended_at = str(row.get("slot_id")), row.get("started_at"), row.get("ended_at")
+        if row.get("kind") != STAGE_ATTEMPT_ROW or slot_id not in starts:
+            continue
+        if not isinstance(started_at, int | float) or not isinstance(ended_at, int | float):
+            continue
+        # why: the attempt row of an exited flow counts the time up to the pass that settled it, so the slot waits
+        # why: only after that; a row with no length counts nothing, as when a restart lost the launch time
+        if ended_at > started_at:
+            starts[slot_id] = max(starts[slot_id], float(ended_at))
+    return starts
 
 
 def closed_intervals(
-    previous: SlotObservation, current: SlotObservation, launched: Collection[str], allowed_gap_seconds: float
+    previous: SlotObservation, current: SlotObservation, waiting_starts: Mapping[str, float], allowed_gap_seconds: float
 ) -> list[SlotIdleInterval | OrchestratorGap]:
     after_gap = current.pass_time - previous.pass_ended_at > allowed_gap_seconds
     idle_end = previous.pass_ended_at if after_gap else current.pass_time
     intervals: list[SlotIdleInterval | OrchestratorGap] = []
     for slot_id in sorted({*current.idle, *current.running}):
-        cause = previous.idle.get(slot_id) if after_gap else _interval_cause(slot_id, previous, current, launched)
-        if cause is not None and idle_end > previous.pass_time:
-            intervals.append(SlotIdleInterval(slot_id, previous.pass_time, idle_end, cause))
+        if slot_id in previous.idle:
+            idle_start, cause = previous.pass_time, previous.idle[slot_id]
+        elif slot_id in waiting_starts and not after_gap:
+            idle_start, cause = waiting_starts[slot_id], AWAITING_NEXT_PASS
+        else:
+            continue
+        if idle_end > idle_start:
+            intervals.append(SlotIdleInterval(slot_id, idle_start, idle_end, cause))
     if after_gap:
         intervals.append(OrchestratorGap(previous.pass_ended_at, current.pass_time))
     return intervals
@@ -154,7 +172,10 @@ class SlotIdleTime:
         current = self._observation(slot_pass, ledger, now)
         previous = self._previous_observation()
         if previous is not None:
-            for interval in closed_intervals(previous, current, slot_pass.launched, self._allowed_gap_seconds):
+            exited = _exited_slots(previous, current, slot_pass.launched)
+            # why: an exit is rare, so the metrics log is read only in a pass that found one
+            waiting_starts = _waiting_starts(self._metrics.rows() if exited else (), exited, previous.pass_time)
+            for interval in closed_intervals(previous, current, waiting_starts, self._allowed_gap_seconds):
                 self._metrics.record(interval)
         # why: the rows go first, so a crash before this write can only repeat rows, which the summary counts once
         replace_state_file(self._observation_path, json.dumps(asdict(current), sort_keys=True))

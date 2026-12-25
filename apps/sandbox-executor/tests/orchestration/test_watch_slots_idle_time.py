@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 from sandbox_executor import cli
+from sandbox_executor.orchestration.flow_exit import slot_state_path
 from sandbox_executor.orchestration.github_budget import BACKOFF_CAUSE, QUOTA_EXHAUSTED_CAUSE
 from sandbox_executor.orchestration.host_limits import HostReading
 from sandbox_executor.orchestration.launch_ledger import LaunchLedger
@@ -39,6 +40,7 @@ from sandbox_executor.orchestration.slot_idle_time import (
 )
 from sandbox_executor.orchestration.slot_keeper import SlotQueueItem, claim_card_lease
 from sandbox_executor.orchestration.slot_launch_refusal import LAUNCH_REFUSALS_DIR
+from sandbox_executor.orchestration.slot_launcher import LaunchedChild
 from sandbox_executor.orchestration.slot_readiness_check import HolonLaunchCheck
 from sandbox_executor.orchestration.slot_resume_records import (
     RESUME_PARKED,
@@ -48,7 +50,8 @@ from sandbox_executor.orchestration.slot_resume_records import (
     write_resume_records,
 )
 from sandbox_executor.orchestration.slot_stage_budgets import METRICS_FILE
-from sandbox_executor.orchestration.stage_metrics import StageMetricsLog
+from sandbox_executor.orchestration.slot_table import SlotRow
+from sandbox_executor.orchestration.stage_metrics import StageAttempt, StageMetricsLog
 from sandbox_executor.orchestration.work_queue import WorkEntry
 from tests.orchestration.slot_rigs import (
     LEDGER_FILE,
@@ -56,6 +59,7 @@ from tests.orchestration.slot_rigs import (
     LOOP_START,
     SLOT_A,
     TableModeLoop,
+    attempt_intervals,
     idle_intervals,
     orchestrator_gaps,
 )
@@ -85,6 +89,7 @@ PARKED = {"slot-a": "all_cards_parked"}
 BACKOFF_PASSES = int(DEFAULT_CARD_BACKOFF_SECONDS / LOOP_POLL_SECONDS)
 ATTEMPT_PASSES = (0, BACKOFF_PASSES, 2 * BACKOFF_PASSES)
 Arrangement = Callable[[TableModeLoop], None]
+FLOW_ATTEMPT = StageAttempt("slot-a", "7", "flow", "", "", started_at=70.0, ended_at=130.0, exit_class="ready")
 
 
 def observed_pass(state_dir: Path, now: float, **pass_fields: Any) -> None:
@@ -127,12 +132,37 @@ def test_a_launch_closes_the_idle_interval_and_a_running_slot_writes_no_row(tmp_
     [{"idle": QUEUE_EMPTY}, {}, {"running": {"slot-a": OTHER_CARD}, "launched": {"slot-a": "8"}}],
     ids=["found idle", "found free without a cause", "refilled in the same pass"],
 )
-def test_the_interval_in_which_a_flow_exits_counts_as_awaiting_the_next_pass(
+def test_the_interval_of_a_flow_exit_that_no_attempt_row_counts_is_awaiting_the_next_pass(
     tmp_path: Path, settling_pass: dict[str, Any]
 ) -> None:
     observed_pass(tmp_path, 100.0, running=RUNNING_CARD)
     observed_pass(tmp_path, 130.0, **settling_pass)
     assert idle_intervals(tmp_path) == [("slot-a", 100.0, 130.0, AWAITING_NEXT_PASS)]
+
+
+@pytest.mark.parametrize(
+    ("attempt", "waiting_from"),
+    [
+        pytest.param(FLOW_ATTEMPT, None, id="counted up to the settling pass"),
+        pytest.param(replace(FLOW_ATTEMPT, ended_at=115.0), 115.0, id="settled by a pass that crashed before its end"),
+        pytest.param(replace(FLOW_ATTEMPT, started_at=130.0), 100.0, id="launch time lost over a restart"),
+        pytest.param(replace(FLOW_ATTEMPT, started_at=40.0, ended_at=70.0), 100.0, id="earlier flow of the slot"),
+        pytest.param(replace(FLOW_ATTEMPT, slot_id="slot-b"), 100.0, id="flow of another slot"),
+    ],
+)
+@pytest.mark.parametrize(
+    "settling_pass",
+    [{"idle": QUEUE_EMPTY}, {"running": {"slot-a": OTHER_CARD}, "launched": {"slot-a": "8"}}],
+    ids=["found idle", "refilled in the same pass"],
+)
+def test_the_interval_of_a_flow_exit_is_awaiting_the_next_pass_only_after_the_seconds_its_attempt_row_counts(
+    tmp_path: Path, attempt: StageAttempt, waiting_from: float | None, settling_pass: dict[str, Any]
+) -> None:
+    observed_pass(tmp_path, 100.0, running=RUNNING_CARD)
+    StageMetricsLog(tmp_path / METRICS_FILE).record(attempt)
+    observed_pass(tmp_path, 130.0, **settling_pass)
+    waiting = [] if waiting_from is None else [("slot-a", waiting_from, 130.0, AWAITING_NEXT_PASS)]
+    assert idle_intervals(tmp_path) == waiting
 
 
 def test_a_pause_of_exactly_the_allowed_gap_still_counts_as_slot_idle(tmp_path: Path) -> None:
@@ -267,31 +297,57 @@ def test_two_passes_over_an_empty_queue_write_one_idle_row_per_enabled_slot(loop
     assert orchestrator_gaps(loop.state_dir) == []
 
 
-def test_idle_seconds_plus_flow_running_seconds_equal_the_window_within_one_poll_interval(
+class FreshStateLauncher(StubLauncher):
+    def __init__(self, flow_state_dir: Path) -> None:
+        super().__init__()
+        self._flow_state_dir = flow_state_dir
+
+    def launch(self, row: SlotRow, child_env: dict[str, str]) -> LaunchedChild:
+        # why: a real flow replaces the state of the flow before it, and the stub would be settled by that old state
+        slot_state_path(self._flow_state_dir, row.slot_id).unlink(missing_ok=True)
+        return super().launch(row, child_env)
+
+
+def test_idle_seconds_plus_attempt_seconds_of_three_flows_equal_the_window(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    launcher = StubLauncher()
+    launcher = FreshStateLauncher(tmp_path / "state")
     loop = TableModeLoop(tmp_path, monkeypatch, launcher)
-    launched_at, settled_at = SECOND_PASS, LOOP_START + 3 * LOOP_POLL_SECONDS
-    # why: the fake flow keeps no clock, so the test names the moment it ended, 20 seconds before the settling pass
-    flow_ended_at = settled_at - 20.0
 
-    def flow_ends() -> None:
-        loop.cards.clear()
-        launcher.exit_codes["slot-1"] = 0
+    def flow_ends_and_the_queue_holds(*cards: dict[str, object]) -> Callable[[], None]:
+        def flow_ends() -> None:
+            loop.cards[:] = cards
+            launcher.exit_codes["slot-1"] = 0
 
-    loop.between_passes = [lambda: loop.cards.append(LAUNCH_READY_CARD), lambda: None, flow_ends]
-    loop.run(6)
-    intervals = idle_intervals(loop.state_dir)
-    assert intervals == [
-        ("slot-1", LOOP_START, launched_at, "queue_empty"),
-        ("slot-1", settled_at - LOOP_POLL_SECONDS, settled_at, AWAITING_NEXT_PASS),
-        ("slot-1", settled_at, settled_at + LOOP_POLL_SECONDS, "queue_empty"),
-        ("slot-1", settled_at + LOOP_POLL_SECONDS, loop.now, "queue_empty"),
+        return flow_ends
+
+    def nothing_changes() -> None:
+        return None
+
+    loop.between_passes = [
+        lambda: loop.cards.append(LAUNCH_READY_CARD),
+        nothing_changes,
+        flow_ends_and_the_queue_holds({**LAUNCH_READY_CARD, "entry_id": "43"}),
+        flow_ends_and_the_queue_holds(),
+        lambda: loop.cards.append({**LAUNCH_READY_CARD, "entry_id": "44"}),
+        nothing_changes,
+        nothing_changes,
+        flow_ends_and_the_queue_holds(),
     ]
+    loop.run(11)
+    passes = [LOOP_START + count * LOOP_POLL_SECONDS for count in range(11)]
+    attempts = attempt_intervals(loop.state_dir)
+    intervals = idle_intervals(loop.state_dir)
+    assert attempts == [("42", passes[1], passes[3]), ("43", passes[3], passes[4]), ("44", passes[5], passes[8])]
+    assert intervals == [
+        ("slot-1", passes[0], passes[1], "queue_empty"),
+        ("slot-1", passes[4], passes[5], "queue_empty"),
+        ("slot-1", passes[8], passes[9], "queue_empty"),
+        ("slot-1", passes[9], passes[10], "queue_empty"),
+    ]
+    attempt_seconds = sum(ended_at - started_at for _card_id, started_at, ended_at in attempts)
     idle_seconds = sum(ended_at - started_at for _slot_id, started_at, ended_at, _cause in intervals)
-    accounted_seconds = idle_seconds + (flow_ended_at - launched_at)
-    assert 0.0 <= accounted_seconds - (loop.now - LOOP_START) <= LOOP_POLL_SECONDS
+    assert attempt_seconds + idle_seconds == loop.now - LOOP_START == 10 * LOOP_POLL_SECONDS
 
 
 def test_a_status_run_writes_no_observation_and_no_row(loop: TableModeLoop) -> None:
@@ -551,19 +607,18 @@ def test_a_slot_whose_only_card_is_parked_idles_as_all_cards_parked(loop: TableM
     ]
 
 
-def test_a_flow_that_exits_between_two_passes_leaves_the_slot_awaiting_the_next_pass(
+def test_a_flow_that_exits_after_a_restart_lost_its_launch_time_leaves_the_slot_awaiting_the_next_pass(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     launcher = StubLauncher()
     loop = TableModeLoop(tmp_path, monkeypatch, launcher)
     loop.cards.append(LAUNCH_READY_CARD)
-
-    def flow_ends() -> None:
-        loop.cards.clear()
-        launcher.exit_codes["slot-1"] = 0
-
-    loop.between_passes = [flow_ends]
-    loop.run(3)
+    loop.run(1)
+    loop.cards.clear()
+    launcher.exit_codes["slot-1"] = 0
+    loop.now += LOOP_POLL_SECONDS
+    loop.run(2)
+    assert attempt_intervals(loop.state_dir) == [("42", SECOND_PASS, SECOND_PASS)]
     assert idle_intervals(loop.state_dir) == [
         ("slot-1", LOOP_START, SECOND_PASS, AWAITING_NEXT_PASS),
         ("slot-1", SECOND_PASS, SECOND_PASS + LOOP_POLL_SECONDS, "queue_empty"),

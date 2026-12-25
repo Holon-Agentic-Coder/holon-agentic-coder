@@ -27,7 +27,12 @@ from sandbox_executor.orchestration.slot_resume_records import (
 from sandbox_executor.orchestration.slot_stage_budgets import METRICS_FILE
 from sandbox_executor.orchestration.slot_stage_runner import STAGE_LOG_FILE, StageLog
 from sandbox_executor.orchestration.slot_table import SlotRow
-from sandbox_executor.orchestration.stage_metrics import ORCHESTRATOR_GAP_ROW, SLOT_IDLE_ROW, StageMetricsLog
+from sandbox_executor.orchestration.stage_metrics import (
+    ORCHESTRATOR_GAP_ROW,
+    SLOT_IDLE_ROW,
+    STAGE_ATTEMPT_ROW,
+    StageMetricsLog,
+)
 from sandbox_executor.orchestration.work_queue import WorkEntry
 
 LEDGER_FILE = "launch-ledger.jsonl"
@@ -77,6 +82,14 @@ def idle_intervals(state_dir: Path) -> list[tuple[str, float, float, str]]:
         (row["slot_id"], row["started_at"], row["ended_at"], row["idle_cause"])
         for row in StageMetricsLog(state_dir / METRICS_FILE).rows()
         if row["kind"] == SLOT_IDLE_ROW
+    ]
+
+
+def attempt_intervals(state_dir: Path) -> list[tuple[str, float, float]]:
+    return [
+        (row["card_id"], row["started_at"], row["ended_at"])
+        for row in StageMetricsLog(state_dir / METRICS_FILE).rows()
+        if row["kind"] == STAGE_ATTEMPT_ROW
     ]
 
 

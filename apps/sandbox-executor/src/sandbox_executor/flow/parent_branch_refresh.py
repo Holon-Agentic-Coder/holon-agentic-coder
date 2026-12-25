@@ -3,7 +3,7 @@ from __future__ import annotations
 from sandbox_executor.flow.conflict_classes import classify_merge_conflicts
 from sandbox_executor.flow.conflict_classes_resolve import resolve_mechanical
 from sandbox_executor.flow.context import FlowContext
-from sandbox_executor.flow.git_refs import _has_origin_remote, fast_forward_local_branch
+from sandbox_executor.flow.git_refs import _has_origin_remote, _is_ancestor_commit, fast_forward_local_branch
 from sandbox_executor.flow.host_remote import HostRemoteError, fetch_base
 from sandbox_executor.flow.merge_git import git_out
 from sandbox_executor.flow.target_sync_branch import _checkout_active_branch, _restore_checked_out_branch, _rev_sha
@@ -27,10 +27,6 @@ def _fetched_remote_sha(worktree: str, branch: str) -> tuple[str, str | None]:
             return "", None
         return "", f"could not fetch plan branch '{branch}' from origin before the target sync: {exc.detail}"
     return _rev_sha(worktree, f"refs/remotes/origin/{branch}"), None
-
-
-def _is_ancestor(worktree: str, ancestor: str, descendant: str) -> bool:
-    return run_git(["merge-base", "--is-ancestor", ancestor, descendant], cwd=worktree, check=False).returncode == 0
 
 
 def _fast_forward_error(context: FlowContext, branch: str, remote_sha: str) -> str | None:
@@ -64,9 +60,10 @@ def _commit_error(worktree: str, branch: str, message: str) -> str | None:
 def _merge_remote_tip(worktree: str, branch: str, remote_sha: str) -> str | None:
     message = f"sync: take in origin/{branch} at {remote_sha[:_SHORT_SHA]}"
     # why: a merge commit keeps unpushed local commits such as ledger rows, which a rebase or reset would drop
-    run_git(["merge", "--no-ff", "--no-commit", "-m", message, remote_sha], cwd=worktree, check=False)
+    merge = run_git(["merge", "--no-ff", "--no-commit", "-m", message, remote_sha], cwd=worktree, check=False)
     if not merge_in_progress(worktree):
-        return f"merge of origin/{branch} into plan branch '{branch}' did not start"
+        detail = (merge.stderr or "").strip() if isinstance(merge.stderr, str) else ""
+        return f"merge of origin/{branch} into plan branch '{branch}' did not start: {detail}"
     try:
         return _unsettled_conflict_error(worktree, branch) or _commit_error(worktree, branch, message)
     finally:
@@ -102,8 +99,8 @@ def take_in_remote_plan_branch(context: FlowContext, branch: str) -> str | None:
     if fetch_error is not None:
         return fetch_error
     local_sha = _rev_sha(worktree, f"refs/heads/{branch}")
-    if not remote_sha or not local_sha or _is_ancestor(worktree, remote_sha, local_sha):
+    if not remote_sha or not local_sha or _is_ancestor_commit(worktree, remote_sha, local_sha):
         return None
-    if _is_ancestor(worktree, local_sha, remote_sha):
+    if _is_ancestor_commit(worktree, local_sha, remote_sha):
         return _fast_forward_error(context, branch, remote_sha)
     return _merge_diverged_remote(context, branch, remote_sha)

@@ -14,6 +14,8 @@ from sandbox_executor.plan_paths import is_child_plan_branch, split_plan_branch
 from sandbox_executor.ref_names import execution_id_of, from_branch_ref, to_branch_ref
 
 _EXECUTION_KIND = "E"
+# why: a child must obey the parent's constraints the same way it obeys the parent's exclusions
+_INHERITED_SAFETY_LISTS = ("constraints", "out_of_scope", "reserved")
 
 
 def _deciding_lineage(deciding_branch: str) -> dict[str, str]:
@@ -36,6 +38,14 @@ def _deciding_lineage(deciding_branch: str) -> dict[str, str]:
     if decided_by_execution:
         lineage["parent_execution_id"] = leaf
     return lineage
+
+
+def _inherited_safety_lists(intent_data: dict[str, Any]) -> dict[str, list[Any]]:
+    return {
+        field_name: copy.deepcopy(intent_data[field_name])
+        for field_name in _INHERITED_SAFETY_LISTS
+        if isinstance(intent_data.get(field_name), list)
+    }
 
 
 def _build_child_intent(context: FlowContext, payload: dict[str, Any], entry: dict[str, Any]) -> dict[str, Any]:
@@ -61,6 +71,7 @@ def _build_child_intent(context: FlowContext, payload: dict[str, Any], entry: di
     labels = context.intent_data.get("labels")
     if isinstance(labels, list):
         child_data["labels"] = list(labels)
+    child_data.update(_inherited_safety_lists(context.intent_data))
     if entry.get("original_slug"):
         child_data["original_slug"] = entry["original_slug"]
     for field_name, default_value in default_assumptions_fields().items():

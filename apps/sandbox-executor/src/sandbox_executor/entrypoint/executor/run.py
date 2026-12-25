@@ -34,6 +34,7 @@ from sandbox_executor.entrypoint.executor.sub_intents import SubIntentRecorder
 from sandbox_executor.entrypoint.executor_targeted_run import execute_tests_are_targeted
 from sandbox_executor.entrypoint.git_locks import clear_abandoned_locks
 from sandbox_executor.entrypoint.partial_resume import merge_plan_tip, start_execution_branch
+from sandbox_executor.excluded_paths import EXCLUDED_CHANGE_HEADING
 from sandbox_executor.git import GitRepository
 from sandbox_executor.ledger import LedgerRewriteError
 from sandbox_executor.ledger.fragments import ledger_commit_paths
@@ -222,7 +223,7 @@ class ExecutionRun:
         base_prompt = with_amendment_note(base_prompt, self.args, self.intent_data, self.notes_rel)
         # why: consume=True strips feedback vars before spawning the executor agent subprocess.
         merged_notice = read_replan_feedback(os.environ, consume=True)
-        if merged_notice and "## Target branch merged" in merged_notice:
+        if merged_notice and ("## Target branch merged" in merged_notice or EXCLUDED_CHANGE_HEADING in merged_notice):
             base_prompt = f"{base_prompt}\n\n{merged_notice}"
         full_prompt = f"{base_prompt}\n\n{execution_write_protocol(self.notes_rel)}"
 

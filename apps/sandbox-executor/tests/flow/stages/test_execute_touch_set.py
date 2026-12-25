@@ -136,7 +136,7 @@ def test_persistent_violation_fails_clearly_after_the_replans(flow_repos, tmp_pa
 
 
 @pytest.mark.parametrize("list_name", ["out_of_scope", "reserved"])
-def test_a_changed_file_the_intent_excludes_halts_stage_3_without_a_replan(list_name, flow_repos, tmp_path, fake_gh):
+def test_a_changed_file_the_intent_excludes_replans_then_halts_naming_it(list_name, flow_repos, tmp_path, fake_gh):
     host, origin = flow_repos
     agents = TouchSetRoleAgents(tmp_path, origin, [["src/app.py"]], ("lib/extra.py",))
     intent = {
@@ -153,13 +153,15 @@ def test_a_changed_file_the_intent_excludes_halts_stage_3_without_a_replan(list_
     execute = results["execute"]
     assert execute.status == StageStatus.FAILED
     assert execute.error == (
-        f"Execute stage failed: lib/extra.py matched the intent's {list_name} list; excluded by the intent; "
-        "the flow halts because the intent excludes the changed file(s)."
+        "Execute stage failed: the execution changed file(s) the intent excludes (lib/extra.py) after "
+        f"{MAX_REPLAN_ATTEMPTS} re-plan attempts; the flow halts because the intent excludes the changed file(s)."
     )
     assert execute.payload["failure_reason"] == _TOUCH_SET_WIDENING_EXCLUDED
     assert execute.payload[_TOUCH_SET_WIDENING_EXCLUDED] == ["lib/extra.py"]
     assert not {"replan_requested", "touch_set_violation", "scope_widening"} & execute.payload.keys()
-    assert ctx.replan_attempts == 0 and agents.roles() == ["intent-creator", "planner", "executor"]
+    assert ctx.replan_attempts == MAX_REPLAN_ATTEMPTS
+    assert agents.roles() == ["intent-creator", *["planner", "executor"] * (1 + MAX_REPLAN_ATTEMPTS)]
+    assert f"lib/extra.py matched the intent's {list_name} list" in str(agents.replan_feedback_seen[1])
     assert "scope_expansion" not in ctx.intent_data
     rows = read_merged_rows_at_ref(str(host), f"origin/{ctx.execution_branch}", "executions.jsonl")
     assert rows[-1]["failure_reason"] == _TOUCH_SET_WIDENING_EXCLUDED and rows[-1]["status"] == "failed"

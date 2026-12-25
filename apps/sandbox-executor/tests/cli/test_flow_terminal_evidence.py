@@ -22,7 +22,9 @@ from sandbox_executor.cli.commands._flow_terminal_evidence import (
     UNVERIFIED_REASONS,
     PullRequestEvidence,
     criterion_verdict,
+    is_superseded,
     needs_full_patch,
+    split_slice_annotation,
 )
 from sandbox_executor.cli.commands._flow_terminal_pr_section import (
     CHECKBOX_RE,
@@ -31,7 +33,6 @@ from sandbox_executor.cli.commands._flow_terminal_pr_section import (
     place_pull_request_section,
     pull_request_section,
 )
-from sandbox_executor.flow.issue_criteria import is_superseded, split_slice_annotation
 from sandbox_executor.flow.pr_changed_files import PullRequestPatch
 
 from tests.cli.test_flow_terminal_card_move import CardMoveFakeGh, _make_context, _wire_gate

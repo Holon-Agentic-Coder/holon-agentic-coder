@@ -12,6 +12,12 @@ from sandbox_executor.flow.issue_criteria import (
     normalised_criterion,
     without_paired_markup,
 )
+from sandbox_executor.flow.issue_criteria import (
+    is_superseded as is_superseded,
+)
+from sandbox_executor.flow.issue_criteria import (
+    split_slice_annotation as split_slice_annotation,
+)
 from sandbox_executor.flow.pr_changed_files import PullRequestPatch
 from sandbox_executor.git_paths import is_metadata_path
 from sandbox_executor.pr_patch_paths import patch_paths

@@ -97,10 +97,8 @@ def _supersedable_refusals(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     ]
 
 
-# why: the host writes an empty diff refusal as a copy of the attempt's success row, so equal figures mark that row.
+# why: the host writes a refusal as a copy of the attempt's success row, so equal figures mark that row.
 def _success_rows_restated_by(refusal: dict[str, Any], earlier_rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    if refusal.get("failure_reason") != EMPTY_DIFF_FAILURE_REASON:
-        return []
     attempt_rows = [row for row in earlier_rows if row.get("execution_id") == refusal.get("execution_id")]
     previous_refusals = _supersedable_refusals(attempt_rows)
     if previous_refusals:
@@ -112,24 +110,44 @@ def _success_rows_restated_by(refusal: dict[str, Any], earlier_rows: list[dict[s
     ]
 
 
+def _rows_before_last_approval(
+    execution_rows: list[dict[str, Any]], plan_rows: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    ordered_plan_rows = sorted(plan_rows, key=summary_row_order_key)
+    approvals = [row for row in _delivered_rows(ordered_plan_rows) if row_stage(row) == ROW_STAGE_REVIEW]
+    if not approvals:
+        return []
+    execution_row_ids = {id(row) for row in execution_rows}
+    return [row for row in _rows_before(approvals[-1], ordered_plan_rows) if id(row) in execution_row_ids]
+
+
 def without_superseded_refusals(
     execution_rows: list[dict[str, Any]], plan_rows: list[dict[str, Any]]
 ) -> list[dict[str, Any]]:
     ordered_rows = sorted(execution_rows, key=summary_row_order_key)
-    ordered_plan_rows = sorted(plan_rows, key=summary_row_order_key)
     refusals_with_restated_rows = [
         (refusal, _success_rows_restated_by(refusal, _rows_before(refusal, ordered_rows)))
         for refusal in _supersedable_refusals(ordered_rows)
     ]
-    empty_attempt_ids = {id(row) for _refusal, restated_rows in refusals_with_restated_rows for row in restated_rows}
-    superseded_ids: set[int] = set()
-    for refusal, restated_rows in refusals_with_restated_rows:
-        earlier_success_rows = _delivered_rows(_rows_before(refusal, ordered_rows))
-        later_success_rows = _delivered_rows(_rows_after(refusal, ordered_plan_rows))
-        delivered_before = any(id(row) not in empty_attempt_ids for row in earlier_success_rows)
-        approved_after = any(row_stage(row) == ROW_STAGE_REVIEW for row in later_success_rows)
-        if delivered_before and approved_after:
-            superseded_ids.update(id(row) for row in (refusal, *restated_rows))
+    empty_attempt_ids = {
+        id(row)
+        for refusal, restated_rows in refusals_with_restated_rows
+        if refusal.get("failure_reason") == EMPTY_DIFF_FAILURE_REASON
+        for row in restated_rows
+    }
+    approved_rows = _rows_before_last_approval(execution_rows, plan_rows)
+    delivered_rows = [row for row in _delivered_rows(approved_rows) if id(row) not in empty_attempt_ids]
+    if not delivered_rows:
+        return execution_rows
+    approved_ids = {id(row) for row in approved_rows}
+    superseded_ids = {
+        id(row)
+        for refusal, restated_rows in refusals_with_restated_rows
+        if id(refusal) in approved_ids
+        for row in (refusal, *restated_rows)
+    }
+    # why: an approved touch set refusal leaves the code of its attempt in place, so that attempt can be the delivery.
+    superseded_ids.discard(id(delivered_rows[-1]))
     return [row for row in execution_rows if id(row) not in superseded_ids]
 
 

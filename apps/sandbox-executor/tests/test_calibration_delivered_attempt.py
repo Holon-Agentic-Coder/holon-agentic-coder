@@ -57,9 +57,15 @@ def _delivery_refused_for_touch_set() -> list[Row]:
     ]
 
 
-def _empty_attempt(execution_id: str, *, with_success_row: bool, figures: Row = LATER_FIGURES) -> list[Row]:
+def _refused_attempt(
+    execution_id: str,
+    *,
+    with_success_row: bool,
+    figures: Row = LATER_FIGURES,
+    reason: str = EMPTY_DIFF_FAILURE_REASON,
+) -> list[Row]:
     own_success = [_attempt_row(11, execution_id, figures)] if with_success_row else []
-    return [*own_success, _attempt_row(12, execution_id, figures, EMPTY_DIFF_FAILURE_REASON)]
+    return [*own_success, _attempt_row(12, execution_id, figures, reason)]
 
 
 @pytest.fixture
@@ -86,8 +92,8 @@ def _assert_figures(actual: ActualMetrics, figures: Row) -> None:
     assert actual.duration_seconds == figures["elapsed_seconds"]
 
 
-def _assert_scored_as_delivered(actual: ActualMetrics) -> None:
-    _assert_figures(actual, DELIVERED_FIGURES)
+def _assert_scored_as_delivered(actual: ActualMetrics, figures: Row = DELIVERED_FIGURES) -> None:
+    _assert_figures(actual, figures)
     assert actual.exit_code == 0
     assert actual.p_success == actual.p_success_clean == actual.p_success_with_bugs == 1.0
     assert actual.impact == actual.impact_with_bugs == IMPACT
@@ -108,6 +114,7 @@ both_empty_attempt_shapes = pytest.mark.parametrize(
     "with_success_row", [True, False], ids=["own_success", "no_success"]
 )
 shared_and_separate_ids = pytest.mark.parametrize("empty_id", [FIRST, SECOND], ids=["shared_id", "separate_id"])
+both_refusal_reasons = pytest.mark.parametrize("reason", [EMPTY_DIFF_FAILURE_REASON, TOUCH_SET_FAILURE_REASON])
 
 
 class TestSupersededRefusal:
@@ -119,7 +126,7 @@ class TestSupersededRefusal:
     ) -> None:
         rows = [
             *_delivery_refused_for_touch_set(),
-            *_empty_attempt(empty_id, with_success_row=with_success_row),
+            *_refused_attempt(empty_id, with_success_row=with_success_row),
             _review_row(20, status=approved_status),
         ]
         _assert_scored_as_delivered(score(rows))
@@ -131,7 +138,7 @@ class TestSupersededRefusal:
     ) -> None:
         rows = [
             _attempt_row(1, FIRST, DELIVERED_FIGURES),
-            *_empty_attempt(empty_id, with_success_row=with_success_row),
+            *_refused_attempt(empty_id, with_success_row=with_success_row),
             _review_row(20),
         ]
         _assert_scored_as_delivered(score(rows))
@@ -150,13 +157,37 @@ class TestSupersededRefusal:
         ]
         _assert_scored_as_delivered(score(rows))
 
+    @both_empty_attempt_shapes
+    @shared_and_separate_ids
+    @both_refusal_reasons
+    @pytest.mark.parametrize("figures", [DELIVERED_FIGURES, UNMEASURED_FIGURES], ids=["measured", "unmeasured"])
+    def test_delivery_after_a_refused_attempt_never_takes_the_refused_figures(
+        self, score, with_success_row: bool, empty_id: str, reason: str, figures: Row
+    ) -> None:
+        rows = [
+            *_refused_attempt(empty_id, with_success_row=with_success_row, reason=reason),
+            _attempt_row(15, FIRST, figures),
+            _review_row(20),
+        ]
+        _assert_scored_as_delivered(score(rows), figures)
+
+    @both_refusal_reasons
+    def test_delivery_after_a_refused_attempt_never_takes_its_tool_call_failures(self, reason: str) -> None:
+        refused_rows = [
+            {**row, "tool_call_failure_count": 7}
+            for row in _refused_attempt(FIRST, with_success_row=True, reason=reason)
+        ]
+        delivered = _attempt_row(15, FIRST, UNMEASURED_FIGURES)
+        execution_rows = [*refused_rows, delivered]
+        assert without_superseded_refusals(execution_rows, [*execution_rows, _review_row(20)]) == [delivered]
+
 
 class TestRefusalThatStands:
     @both_empty_attempt_shapes
     @shared_and_separate_ids
     def test_refusals_without_an_approval_score_as_failed(self, score, with_success_row: bool, empty_id: str) -> None:
         actual = score(
-            [*_delivery_refused_for_touch_set(), *_empty_attempt(empty_id, with_success_row=with_success_row)]
+            [*_delivery_refused_for_touch_set(), *_refused_attempt(empty_id, with_success_row=with_success_row)]
         )
         _assert_figures(actual, LATER_FIGURES)
         assert actual.exit_code == 1
@@ -167,13 +198,13 @@ class TestRefusalThatStands:
     def test_empty_diff_without_a_delivered_attempt_stays_failed_after_an_approval(
         self, score, with_success_row: bool
     ) -> None:
-        rows = [*_empty_attempt(FIRST, with_success_row=with_success_row), _review_row(20)]
+        rows = [*_refused_attempt(FIRST, with_success_row=with_success_row), _review_row(20)]
         _assert_scored_as_failed(score(rows), LATER_FIGURES)
 
     def test_unmeasured_attempts_that_cannot_be_told_apart_stay_failed(self, score) -> None:
         rows = [
             _attempt_row(1, FIRST, UNMEASURED_FIGURES),
-            *_empty_attempt(FIRST, with_success_row=True, figures=UNMEASURED_FIGURES),
+            *_refused_attempt(FIRST, with_success_row=True, figures=UNMEASURED_FIGURES),
             _review_row(20),
         ]
         _assert_scored_as_failed(score(rows), UNMEASURED_FIGURES)
@@ -182,6 +213,14 @@ class TestRefusalThatStands:
         delivered, refusal = _delivery_refused_for_touch_set()
         rows = [delivered, _review_row(1), refusal]
         _assert_scored_as_failed(score(rows), DELIVERED_FIGURES)
+
+    def test_delivery_followed_by_its_own_empty_diff_refusal_supersedes_no_earlier_refusal(self, score) -> None:
+        rows = [
+            _attempt_row(1, FIRST, DELIVERED_FIGURES, TOUCH_SET_FAILURE_REASON),
+            *_refused_attempt(SECOND, with_success_row=True),
+            _review_row(20),
+        ]
+        _assert_scored_as_failed(score(rows), LATER_FIGURES)
 
     def test_approval_of_another_plan_supersedes_nothing(self, score) -> None:
         rows = [*_delivery_refused_for_touch_set(), _review_row(20, plan_branch=OTHER_PLAN)]
@@ -211,7 +250,7 @@ class TestOtherFailuresKeepTheirMeaning:
         rows = [
             _attempt_row(1, FIRST, DELIVERED_FIGURES),
             _attempt_row(2, FIRST, DELIVERED_FIGURES, "gates_failed"),
-            *_empty_attempt(SECOND, with_success_row=True),
+            *_refused_attempt(SECOND, with_success_row=True),
             _review_row(20),
         ]
         _assert_scored_as_failed(score(rows), DELIVERED_FIGURES)
@@ -224,13 +263,19 @@ class TestOtherFailuresKeepTheirMeaning:
 class TestRuleOnRows:
     def test_only_superseded_rows_are_left_out_and_no_row_is_changed(self) -> None:
         delivered, touch_set_refusal = _delivery_refused_for_touch_set()
-        execution_rows = [delivered, touch_set_refusal, *_empty_attempt(FIRST, with_success_row=True)]
+        execution_rows = [delivered, touch_set_refusal, *_refused_attempt(FIRST, with_success_row=True)]
         plan_rows = [*execution_rows, _review_row(20)]
         recorded = copy.deepcopy(plan_rows)
         kept = without_superseded_refusals(execution_rows, plan_rows)
         assert len(kept) == 1
         assert kept[0] is delivered
         assert plan_rows == recorded
+
+    @both_refusal_reasons
+    def test_delivery_after_the_approval_supersedes_no_earlier_refusal(self, reason: str) -> None:
+        refused_rows = _refused_attempt(SECOND, with_success_row=False, reason=reason)
+        execution_rows = [*refused_rows, _attempt_row(15, FIRST, DELIVERED_FIGURES)]
+        assert without_superseded_refusals(execution_rows, [*execution_rows, _review_row(13)]) == execution_rows
 
     def test_rows_keep_their_input_order_when_nothing_is_superseded(self) -> None:
         rows = [*reversed(_delivery_refused_for_touch_set()), _attempt_row(0, SECOND, LATER_FIGURES)]

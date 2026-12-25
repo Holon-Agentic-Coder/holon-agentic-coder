@@ -526,3 +526,12 @@ def test_untimed_rows_over_an_untimed_base_keep_their_side_order():
     theirs = [_row("t-untimed-1"), _row("t-untimed-2")]
 
     assert _ids(interleave_ledger_rows([], ours, theirs)) == ["o-untimed", "t-untimed-1", "t-untimed-2"]
+
+
+def test_an_untimed_row_after_timed_base_rows_that_a_later_timed_row_would_overtake_is_refused():
+    theirs = [*BASE, _row("t-untimed"), _row("t1", "2026-11-03T00:00:00Z")]
+
+    with pytest.raises(
+        ConflictResolutionError, match=r"row without created_at has no predecessor on theirs: .*t-untimed"
+    ):
+        interleave_ledger_rows(BASE, [*BASE, _row("o1", "2026-11-05T00:00:00Z")], theirs)

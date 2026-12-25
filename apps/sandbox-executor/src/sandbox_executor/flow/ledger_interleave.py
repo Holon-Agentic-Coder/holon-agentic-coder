@@ -1,13 +1,17 @@
 from __future__ import annotations
 
-import json
 import os
 import subprocess
 
 from sandbox_executor.flow.ledger_reconcile import ConflictResolutionError
 from sandbox_executor.git import run_git
 from sandbox_executor.ledger.fragments import PENDING_DIR_REL
-from sandbox_executor.ledger.promoted_fragment import PromotedFragmentRefused, settle_promoted_fragment
+from sandbox_executor.ledger.promoted_fragment import (
+    PREVIEW_LIMIT,
+    PromotedFragmentRefused,
+    is_json_object,
+    settle_promoted_fragment,
+)
 from sandbox_executor.ledger.reconcile import (
     _line_instant,
     insert_incoming_lines,
@@ -17,7 +21,6 @@ from sandbox_executor.ledger.reconcile import (
 
 LEDGER_DIR_PREFIX = "holon-knowledge/ledger/"
 _BASE_ROWS_CHANGED = "ledger conflict is not append-only: {side} removed, rewrote or reordered a row of the merge base"
-_PREVIEW_LIMIT = 160
 
 
 def _appended_tail(base_lines: list[str], side_lines: list[str], side: str) -> list[str]:
@@ -50,11 +53,12 @@ def _refuse_leading_untimed_row(side_lines: list[str], added: list[int]) -> None
     for position, line in enumerate(side_lines):
         timed = _line_instant(line) is not None
         if timed and leading_untimed is not None and position in added_positions:
-            preview = leading_untimed[:_PREVIEW_LIMIT]
+            preview = leading_untimed[:PREVIEW_LIMIT]
             raise ConflictResolutionError(f"row without created_at has no predecessor on theirs: {preview}")
         if not timed and not has_timed_predecessor and leading_untimed is None and position in added_positions:
             leading_untimed = line
-        has_timed_predecessor = has_timed_predecessor or timed
+        # why: insertion only sees added rows, so a base row is no timed predecessor for an added untimed row
+        has_timed_predecessor = has_timed_predecessor or (timed and position in added_positions)
 
 
 def _rows_added_around_base(base_lines: list[str], side_lines: list[str], side: str) -> list[int]:
@@ -118,16 +122,9 @@ def _staged_rows(repo_dir: str, stage: int, path: str) -> list[str] | None:
         raise ConflictResolutionError(f"{path} refused: stage {stage} is not UTF-8 text") from exc
 
 
-def _is_json_object(line: str) -> bool:
-    try:
-        return isinstance(json.loads(line), dict)
-    except ValueError:
-        return False
-
-
 def _refuse_broken_pending_rows(path: str, base_lines: list[str], side_lines: list[str], side: str) -> None:
     for position in _added_row_positions(base_lines, side_lines)[0]:
-        if not _is_json_object(side_lines[position]):
+        if not is_json_object(side_lines[position]):
             raise ConflictResolutionError(f"{path} refused: line {position + 1} of {side} is not a JSON object")
 
 

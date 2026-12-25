@@ -17,7 +17,7 @@ _SIDE_LABELS: dict[DeletedSide, str] = {
     "ours": "the side merged into (ours)",
     "theirs": "the side merged in (theirs)",
 }
-_PREVIEW_LIMIT = 160
+PREVIEW_LIMIT = 160
 _GIT_TIMEOUT_SECONDS = 60
 
 
@@ -48,7 +48,7 @@ class FragmentConflict:
 
     def refusal(self, reason: str, row: bytes | None = None) -> PromotedFragmentRefused:
         label = _SIDE_LABELS[self.deleted_side]
-        quoted = "" if row is None else f": {row.decode('utf-8', errors='replace')[:_PREVIEW_LIMIT]!r}"
+        quoted = "" if row is None else f": {row.decode('utf-8', errors='replace')[:PREVIEW_LIMIT]!r}"
         return PromotedFragmentRefused(f"{self.path} refused: the fragment was deleted on {label}; {reason}{quoted}")
 
 
@@ -58,16 +58,16 @@ def _split_rows(data: bytes) -> list[bytes]:
     return rows[:-1] if rows[-1] == b"" else rows
 
 
-def _is_json_object(row: bytes) -> bool:
+def is_json_object(row: bytes | str) -> bool:
     try:
-        return isinstance(json.loads(row.decode("utf-8")), dict)
+        return isinstance(json.loads(row.decode("utf-8") if isinstance(row, bytes) else row), dict)
     except ValueError:
         return False
 
 
 def _require_parseable_rows(conflict: FragmentConflict, rows: list[bytes], side_name: str) -> None:
     for number, row in enumerate(rows, start=1):
-        if not _is_json_object(row):
+        if not is_json_object(row):
             raise conflict.refusal(f"line {number} of {side_name} cannot be parsed", row)
 
 
@@ -75,7 +75,7 @@ def _require_base_prefix(conflict: FragmentConflict, base_rows: list[bytes], cha
     for index, row in enumerate(base_rows):
         if index >= len(changed_rows) or changed_rows[index] != row:
             reason = f"merge base row {index + 1} was changed, removed or reordered on the changed side"
-            raise conflict.refusal(f"{reason}", row)
+            raise conflict.refusal(reason, row)
 
 
 def _require_base_canonical_once(conflict: FragmentConflict, base_rows: list[bytes], canonical: Counter[bytes]) -> None:
@@ -84,7 +84,7 @@ def _require_base_canonical_once(conflict: FragmentConflict, base_rows: list[byt
             raise conflict.refusal(f"merge base row is not canonical in {conflict.canonical_path}", row)
         if canonical[row] > 1:
             reason = f"merge base row is canonical more than once in {conflict.canonical_path}"
-            raise conflict.refusal(f"{reason}", row)
+            raise conflict.refusal(reason, row)
 
 
 def _kept_added_rows(conflict: FragmentConflict, added_rows: list[bytes], canonical_rows: list[bytes]) -> list[bytes]:
@@ -94,12 +94,12 @@ def _kept_added_rows(conflict: FragmentConflict, added_rows: list[bytes], canoni
     for row in added_rows:
         if canonical[row] > 1:
             reason = f"added row is canonical more than once in {conflict.canonical_path}"
-            raise conflict.refusal(f"{reason}", row)
+            raise conflict.refusal(reason, row)
         if canonical[row] == 1:
             continue
         if _row_identity(row.decode("utf-8", errors="replace")) in canonical_identities:
             reason = f"added row equals a row of {conflict.canonical_path} only after normalisation"
-            raise conflict.refusal(f"{reason}", row)
+            raise conflict.refusal(reason, row)
         kept.append(row)
     return kept
 

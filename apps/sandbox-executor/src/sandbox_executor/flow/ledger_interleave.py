@@ -122,10 +122,11 @@ def _staged_rows(repo_dir: str, stage: int, path: str) -> list[str] | None:
         raise ConflictResolutionError(f"{path} refused: stage {stage} is not UTF-8 text") from exc
 
 
-def _refuse_broken_pending_rows(path: str, base_lines: list[str], side_lines: list[str], side: str) -> None:
-    for position in _added_row_positions(base_lines, side_lines)[0]:
-        if not is_json_object(side_lines[position]):
-            raise ConflictResolutionError(f"{path} refused: line {position + 1} of {side} is not a JSON object")
+def _refuse_broken_pending_rows(path: str, stage_lines: list[str], stage_name: str) -> None:
+    for number, line in enumerate(stage_lines, start=1):
+        # why: blank rows are left to the blank-row and merge-base rules, which name the side that added them
+        if line.strip() and not is_json_object(line):
+            raise ConflictResolutionError(f"{path} refused: line {number} of {stage_name} is not a JSON object")
 
 
 def _settled_as_promoted_fragment(repo_dir: str, path: str) -> bool:
@@ -141,8 +142,8 @@ def _interleaved_stages(repo_dir: str, path: str) -> list[str]:
         raise ConflictResolutionError(f"{path} refused: modify/delete conflict")
     base = base or []
     if path.startswith(f"{PENDING_DIR_REL}/"):
-        _refuse_broken_pending_rows(path, base, ours, "ours")
-        _refuse_broken_pending_rows(path, base, theirs, "theirs")
+        for stage_lines, stage_name in ((base, "the merge base"), (ours, "ours"), (theirs, "theirs")):
+            _refuse_broken_pending_rows(path, stage_lines, stage_name)
     try:
         return interleave_ledger_rows(base, ours, theirs)
     except ConflictResolutionError as exc:

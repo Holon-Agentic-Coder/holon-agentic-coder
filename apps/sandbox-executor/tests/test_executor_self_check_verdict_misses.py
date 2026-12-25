@@ -151,15 +151,11 @@ def calling_snapshot(monkeypatch: pytest.MonkeyPatch) -> SessionCallingSnapshot:
     return snapshot
 
 
-def _verdicts(repo: PlanTipRepo, change_set: list[str], session: Any) -> base_tests.BaseVerdictReport:
-    return base_tests.changed_base_verdicts(str(repo.root), repo.plan_tip, change_set, repo.git, session)
-
-
 def test_test_reaching_the_source_through_a_helper_is_run_and_its_case_listed(repo: PlanTipRepo) -> None:
     repo.replace(SOURCE_FILE, BASE_RULE, NARROWED_RULE)
     session = FailingFileSession({HELPER_TEST: f"FAILED {HELPER_CASE} - assert False\n"})
 
-    report = _verdicts(repo, [SOURCE_FILE], session)
+    report = base_tests.changed_base_verdicts(str(repo.root), repo.plan_tip, [SOURCE_FILE], repo.git, session)
 
     assert report.changed_test_cases == (HELPER_CASE,)
     assert rerun_ids_command((HELPER_TEST,)) in session.argument_lists
@@ -172,20 +168,18 @@ def test_test_using_a_conftest_fixture_built_on_the_source_is_run_and_a_plain_fi
     repo.replace(SOURCE_FILE, BASE_RULE, NARROWED_RULE)
     session = FailingFileSession({FIXTURE_USER: f"FAILED {FIXTURE_CASE} - assert False\n"})
 
-    report = _verdicts(repo, [SOURCE_FILE], session)
+    report = base_tests.changed_base_verdicts(str(repo.root), repo.plan_tip, [SOURCE_FILE], repo.git, session)
 
     assert report.changed_test_cases == (FIXTURE_CASE,)
     assert [argv[-1] for argv in session.argument_lists].count(PLAIN_USER) == 0
 
 
-def _graph(repo: PlanTipRepo, plan_tip_text: Callable[[str], str] | None = None) -> test_reach.ImportGraph:
-    return test_reach.import_graph(str(repo.root), math.inf, lambda: 0.0, plan_tip_text)
-
-
 def test_changed_conftest_reaches_only_tests_naming_its_changed_fixture(repo: PlanTipRepo) -> None:
     repo.replace(FIXTURE_FILE, "return accepts('named')", "return True")
 
-    reached = _graph(repo, lambda path: FIXTURES).reached_tests([FIXTURE_FILE])
+    reached = test_reach.import_graph(str(repo.root), math.inf, lambda: 0.0, lambda path: FIXTURES).reached_tests(
+        [FIXTURE_FILE]
+    )
 
     assert reached == (FIXTURE_USER,)
 
@@ -198,7 +192,9 @@ def test_changed_autouse_fixture_or_module_statement_reaches_every_test_below_th
 ) -> None:
     repo.replace(FIXTURE_FILE, *edit)
 
-    reached = _graph(repo, lambda path: FIXTURES).reached_tests([FIXTURE_FILE])
+    reached = test_reach.import_graph(str(repo.root), math.inf, lambda: 0.0, lambda path: FIXTURES).reached_tests(
+        [FIXTURE_FILE]
+    )
 
     assert set(reached) == {HELPER_TEST, IMPORTER_FILE, FIXTURE_USER, PLAIN_USER}
 
@@ -219,7 +215,7 @@ def test_stopped_reach_and_an_unreadable_test_file_are_unrun_files(
     readings = iter([0.0, *([0.0] * 4), *([700.0] * 20)])
     monkeypatch.setattr(base_tests, "time", type("Clock", (), {"monotonic": staticmethod(partial(next, readings))}))
 
-    report = _verdicts(repo, [SOURCE_FILE], SessionFake())
+    report = base_tests.changed_base_verdicts(str(repo.root), repo.plan_tip, [SOURCE_FILE], repo.git, SessionFake())
 
     assert (("tests/test_broken.py", test_reach.UNREADABLE_FILE)) in report.unrun_test_files
     stopped = [path for path, reason in report.unrun_test_files if reason == test_reach.STOPPED_REACH]
@@ -237,7 +233,7 @@ def test_case_that_passed_at_the_plan_tip_and_now_skips_is_a_changed_verdict(
     plan_tip = _junit((IMPORTER_CLASSNAME, "test_accepts_a_named_rule", False))
     session = JunitSession([(0, "1 passed, 1 skipped in 0.01s\n", None), (0, "", head), (0, "", plan_tip)])
 
-    report = _verdicts(repo, [SOURCE_FILE], session)
+    report = base_tests.changed_base_verdicts(str(repo.root), repo.plan_tip, [SOURCE_FILE], repo.git, session)
 
     assert ((ACCEPTS_CASE, skipped_cases.CASE_NOW_SKIPS)) in report.changed_with_detail
     assert calling_snapshot.received_ids[0] == (ACCEPTS_CASE,)
@@ -255,7 +251,7 @@ def test_module_that_passed_at_the_plan_tip_and_now_skips_as_a_whole_is_a_change
     plan_tip = _junit((IMPORTER_CLASSNAME, "test_accepts_a_named_rule", False))
     session = JunitSession([(5, "1 skipped in 0.01s\n", None), (5, "", head), (0, "", plan_tip)])
 
-    report = _verdicts(repo, [SOURCE_FILE], session)
+    report = base_tests.changed_base_verdicts(str(repo.root), repo.plan_tip, [SOURCE_FILE], repo.git, session)
 
     assert ((IMPORTER_FILE, skipped_cases.MODULE_NOW_SKIPS)) in report.changed_with_detail
     assert calling_snapshot.received_ids[0] == (IMPORTER_FILE,)
@@ -265,7 +261,7 @@ def test_case_skipped_on_both_trees_is_not_listed(repo: PlanTipRepo, calling_sna
     skipping = _junit((IMPORTER_CLASSNAME, "test_accepts_a_named_rule", True))
     session = JunitSession([(0, "1 skipped in 0.01s\n", None), (0, "", skipping), (0, "", skipping)])
 
-    report = _verdicts(repo, [SOURCE_FILE], session)
+    report = base_tests.changed_base_verdicts(str(repo.root), repo.plan_tip, [SOURCE_FILE], repo.git, session)
 
     assert report.changed_with_detail == ()
     assert report.uncomparable_test_cases == ()
@@ -276,7 +272,7 @@ def test_skip_with_no_head_report_is_an_uncompared_file(
 ) -> None:
     session = JunitSession([(0, "1 skipped in 0.01s\n", None)])
 
-    report = _verdicts(repo, [SOURCE_FILE], session)
+    report = base_tests.changed_base_verdicts(str(repo.root), repo.plan_tip, [SOURCE_FILE], repo.git, session)
 
     assert ((IMPORTER_FILE, skipped_cases.SKIP_COMPARISON_NOT_POSSIBLE)) in report.uncomparable_test_cases
     assert calling_snapshot.received_ids == []
@@ -288,7 +284,7 @@ def test_skip_with_no_plan_tip_report_lists_each_skipped_case_as_uncompared(
     head = _junit((IMPORTER_CLASSNAME, "test_accepts_a_named_rule", True))
     session = JunitSession([(0, "1 skipped in 0.01s\n", None), (0, "", head), (0, "", None)])
 
-    report = _verdicts(repo, [SOURCE_FILE], session)
+    report = base_tests.changed_base_verdicts(str(repo.root), repo.plan_tip, [SOURCE_FILE], repo.git, session)
 
     assert ((ACCEPTS_CASE, skipped_cases.SKIP_COMPARISON_NOT_POSSIBLE)) in report.uncomparable_test_cases
 
@@ -300,7 +296,9 @@ def test_skip_comparison_stopped_by_the_budget_is_an_uncompared_file(repo: PlanT
                 raise subprocess.TimeoutExpired(argv, timeout)
             return super().__call__(argv, cwd, timeout, env)
 
-    report = _verdicts(repo, [SOURCE_FILE], SkipThenTimeout([(0, "1 skipped in 0.01s\n", None)]))
+    report = base_tests.changed_base_verdicts(
+        str(repo.root), repo.plan_tip, [SOURCE_FILE], repo.git, SkipThenTimeout([(0, "1 skipped in 0.01s\n", None)])
+    )
 
     assert ((IMPORTER_FILE, base_tests.STOPPED_BY_BUDGET)) in report.uncomparable_test_cases
 
@@ -386,7 +384,9 @@ CHECKED_CASE = "tests/test_rules_checked.py::test_named_rule_is_accepted"
 def test_weakened_helper_runs_base_cases_with_plan_tip_helpers(tmp_path: Path) -> None:
     repo = weakened_helper_repo(tmp_path)
 
-    report = _verdicts(repo, WEAKENED_CHANGE_SET, interpreter_session)
+    report = base_tests.changed_base_verdicts(
+        str(repo.root), repo.plan_tip, WEAKENED_CHANGE_SET, repo.git, interpreter_session
+    )
 
     assert report.changed_test_cases == ()
     assert report.changed_with_detail == ((CHECKED_CASE, skipped_cases.FAILS_WITH_PLAN_TIP_HELPERS),)
@@ -413,7 +413,7 @@ def test_worktree_status_is_unchanged_after_a_helper_comparison(
     before = _status_and_hashes(repo)
     session = timing_out_outside(str(repo.root)) if stopped_by_the_budget else interpreter_session
 
-    report = _verdicts(repo, WEAKENED_CHANGE_SET, session)
+    report = base_tests.changed_base_verdicts(str(repo.root), repo.plan_tip, WEAKENED_CHANGE_SET, repo.git, session)
 
     assert _status_and_hashes(repo) == before
     assert list(temporary.iterdir()) == []
@@ -428,7 +428,9 @@ def test_helper_comparison_without_a_plan_tip_tree_is_an_uncompared_file(
     repo.replace(SOURCE_FILE, BASE_RULE, NARROWED_RULE)
     repo.replace(HELPER_FILE, "return accepts(rule)", "return True")
 
-    report = _verdicts(repo, [SOURCE_FILE, HELPER_FILE], SessionFake())
+    report = base_tests.changed_base_verdicts(
+        str(repo.root), repo.plan_tip, [SOURCE_FILE, HELPER_FILE], repo.git, SessionFake()
+    )
 
     assert report.uncomparable_test_cases == ((HELPER_TEST, skipped_cases.HELPER_COMPARISON_NOT_POSSIBLE),)
 
@@ -462,7 +464,7 @@ def test_extensionless_script_and_toml_rule_narrowed_list_the_case_of_the_test_n
     repo.write(rule_file, narrowed)
     session = SessionFake(1, f"FAILED {rule_case} - AssertionError\n")
 
-    report = _verdicts(repo, [rule_file], session)
+    report = base_tests.changed_base_verdicts(str(repo.root), repo.plan_tip, [rule_file], repo.git, session)
 
     assert report.changed_test_cases == (rule_case,)
     assert session.argument_lists[0] == rerun_ids_command((rule_test,))

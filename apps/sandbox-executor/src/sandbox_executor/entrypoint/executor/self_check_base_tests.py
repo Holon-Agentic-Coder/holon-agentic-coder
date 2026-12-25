@@ -116,13 +116,18 @@ def _source_and_plan_tip_tests(
     return source, tuple(path for path in test_named if path in at_plan_tip and path not in source)
 
 
+def _rule_files_and_helpers(worktree: str, change_set: list[str]) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    named_sources = sorted(path for path in change_set if _outside_tests(path) and is_rule_file(worktree, path))
+    code_in_tests = (path for path in change_set if path.endswith(CODE_FILE_SUFFIX) and not _outside_tests(path))
+    return tuple(named_sources), tuple(sorted(path for path in code_in_tests if not _is_test_module(path)))
+
+
 def changed_source_and_tests(
     worktree: str, change_set: Iterable[str], plan_tip: str, git: GitRunner
 ) -> ChangeSelection:
     change_set = list(change_set)
     changed = [path for path in change_set if path.endswith(CODE_FILE_SUFFIX)]
-    named_sources = tuple(sorted(p for p in change_set if _outside_tests(p) and is_rule_file(worktree, p)))
-    helpers = tuple(sorted(p for p in changed if not _outside_tests(p) and not _is_test_module(p)))
+    named_sources, helpers = _rule_files_and_helpers(worktree, change_set)
     test_named = sorted({path for path in changed if _is_test_module(path)})
     outside_tests = {path for path in changed if _outside_tests(path)}
     # why: with no changed source, a plan tip tree holding the head sources is the plan tip, so helpers alone wait.
@@ -255,6 +260,15 @@ class _BaseTestRun:
             if os.path.lexists(copy_path):
                 os.remove(copy_path)
 
+    def reports_within_budget(self, queue: list[tuple[str, bool]]) -> list[BaseVerdictReport]:
+        reports: list[BaseVerdictReport] = []
+        for position, (test_file, changed) in enumerate(queue):
+            if self.comparison.out_of_time():
+                left = tuple((path, BUDGET_USED) for path, _changed in queue[position:])
+                return [*reports, BaseVerdictReport(unrun_test_files=left)]
+            reports.append(self.report_for(test_file, changed))
+        return reports
+
     def report_for(self, test_file: str, changed: bool) -> BaseVerdictReport:
         copy_relative = os.path.join(os.path.dirname(test_file), base_copy_name(test_file))
         if changed and not _copy_can_be_placed(self.worktree, os.path.join(self.worktree, copy_relative)):
@@ -294,20 +308,16 @@ def changed_base_verdicts(
     if not queue and not discovery.helper_reached:
         return BaseVerdictReport(unrun_test_files=discovery.unrun)
     comparison = PlanTipComparison(worktree, plan_tip, session or run_in_process_group, deadline, time.monotonic)
-    base_test_run = _BaseTestRun(worktree, plan_tip, git, comparison)
-    reports: list[BaseVerdictReport] = []
-    for position, (test_file, changed) in enumerate(queue):
-        if deadline - time.monotonic() <= 0:
-            reports.append(
-                BaseVerdictReport(unrun_test_files=tuple((path, BUDGET_USED) for path, _ in queue[position:]))
-            )
-            break
-        reports.append(base_test_run.report_for(test_file, changed))
+    reports = _BaseTestRun(worktree, plan_tip, git, comparison).reports_within_budget(queue)
     changed_test_cases = [case for report in reports for case in report.changed_test_cases]
     reports.append(_helper_report(comparison, change_set, discovery, changed_test_cases))
+    return merged_report(BaseVerdictReport(unrun_test_files=discovery.unrun), *reports)
+
+
+def merged_report(*reports: BaseVerdictReport) -> BaseVerdictReport:
     return BaseVerdictReport(
-        tuple(changed_test_cases),
-        (*discovery.unrun, *(entry for report in reports for entry in report.unrun_test_files)),
+        tuple(case for report in reports for case in report.changed_test_cases),
+        tuple(entry for report in reports for entry in report.unrun_test_files),
         tuple(entry for report in reports for entry in report.uncomparable_test_cases),
         tuple(entry for report in reports for entry in report.changed_with_detail),
     )

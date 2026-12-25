@@ -1,0 +1,332 @@
+from __future__ import annotations
+
+import json
+import re
+from collections.abc import Callable
+from dataclasses import dataclass, replace
+from functools import partial
+from pathlib import Path
+
+import pytest
+from sandbox_executor.entrypoint import conflict_resolver, conflict_resolver_verify, executor
+from sandbox_executor.entrypoint.executor import seams, sync_and_reconcile_pre_push
+from sandbox_executor.entrypoint.partial_resume import merge_plan_tip
+from sandbox_executor.flow.conflict_classes import ConflictClass, classify_merge_conflicts
+from sandbox_executor.flow.github.merge import _merge_in_worktree
+from sandbox_executor.flow.ledger_reconcile import ConflictResolutionError
+from sandbox_executor.flow.stage_conflicts import check_and_resolve_stage_conflicts
+from sandbox_executor.flow.stages.codemod_continuation import _check_out_execution_branch, _ExecutionTarget
+from sandbox_executor.flow.target_sync import sync_with_target
+from sandbox_executor.flow.target_sync_result import SyncBoundary, SyncRequest
+from sandbox_executor.git import GitRepository
+
+from scripts.check_ledger_rows_append_only import check_append_only
+from tests.executor_fixtures import _workspace_is_mounted  # noqa: F401
+from tests.flow.helpers import _git
+from tests.flow.test_ledger_merge_paths import (
+    A1,
+    A2,
+    A3,
+    B1,
+    B2,
+    BASE,
+    CRLF_BASE,
+    DRIVERS,
+    SEPARATED,
+    Case,
+    Merged,
+    _CodeResolverMustNotRun,
+    _in_progress,
+    _is_ordered_subsequence,
+    _row,
+    _start_merge,
+)
+from tests.ledger_conflict_repos import (
+    EXECUTIONS_FRAGMENT,
+    FLOW_BRANCH,
+    LEDGER,
+    blob_bytes,
+    build_flow_repos,
+    build_ledger_stage_repos,
+    build_promoted_fragment_repos,
+    ledger_tip_state,
+)
+from tests.test_conflict_resolver_entrypoint import Harness
+
+ROLE_MODEL = "claude-haiku-4-5"
+EXECUTION_ID = "E-3-z"
+
+
+def _through_pre_push(work: Path, path: str) -> Merged:
+    synced, message = sync_and_reconcile_pre_push(str(work), "main")
+    return Merged(data=blob_bytes(work, f"HEAD:{path}")) if synced else Merged(refusal=message)
+
+
+def _through_plan_tip(work: Path, path: str) -> Merged:
+    repo = GitRepository(str(work), runner=seams.run_cmd)
+    refusal = merge_plan_tip(
+        repo,
+        _git(work, "rev-parse", "origin/main"),
+        configure_identity=partial(executor._configure_executor_identity, str(work)),
+        reconcile=partial(executor._reconcile_conflicted_merge, repo, str(work)),
+    )
+    return Merged(data=blob_bytes(work, f"HEAD:{path}")) if refusal is None else Merged(refusal=refusal)
+
+
+def _through_codemod(work: Path, path: str) -> Merged:
+    target = _ExecutionTarget(EXECUTION_ID, FLOW_BRANCH, continued=True)
+    try:
+        _check_out_execution_branch(str(work), target, "main")
+    except ValueError as exc:
+        return Merged(refusal=str(exc))
+    return Merged(data=blob_bytes(work, f"HEAD:{path}"))
+
+
+def _through_stage_check(work: Path, path: str) -> Merged:
+    try:
+        outcome = check_and_resolve_stage_conflicts(str(work), "main", "execute", None)
+    except ConflictResolutionError as exc:
+        return Merged(refusal=str(exc))
+    assert outcome["status"] == "resolved", outcome
+    return Merged(data=(work / path).read_bytes())
+
+
+def role_verdict(work: Path, paths: list[str]) -> tuple[dict[str, object], Harness]:
+    result_file = work.parent / "role-result.json"
+    request = {"paths": paths, "merge_base": _git(work, "merge-base", "HEAD", "MERGE_HEAD"), "tier": ROLE_MODEL}
+    result_file.write_text(json.dumps(request), encoding="utf-8")
+    agent = Harness(work)
+    argv = [str(result_file), "claude-agent", ROLE_MODEL, "--result-file", str(result_file), "--workspace", str(work)]
+    with pytest.MonkeyPatch.context() as patched:
+        patched.setattr(conflict_resolver_verify, "run_cmd", agent.run_cmd)
+        patched.setattr(conflict_resolver, "run_cmd", agent.run_cmd)
+        patched.setattr(conflict_resolver, "get_runner", lambda _name: agent)
+        patched.setattr(conflict_resolver, "run_turn", agent.run_turn)
+        assert conflict_resolver.main(argv) == 0
+    return json.loads(result_file.read_text(encoding="utf-8")), agent
+
+
+def _through_role(work: Path, path: str) -> Merged:
+    index_before = _git(work, "ls-files", "-s")
+    verdict, agent = role_verdict(work, [path])
+    assert agent.prompts == [], "the ledger reached the agent turn"
+    assert _git(work, "ls-files", "-s") == index_before
+    if verdict["verdict"] != "resolved":
+        return Merged(refusal=str(verdict["reason"]))
+    return Merged(data=(work / path).read_bytes())
+
+
+@dataclass(frozen=True)
+class Route:
+    enter: Callable[[Path, str], Merged]
+    prepare: Callable[[Path], object] | None = None
+    leaves_merge_to_caller: bool = False
+
+
+ROUTES: dict[str, Route] = {
+    "integration": Route(DRIVERS["integration"], leaves_merge_to_caller=True),
+    "mechanical": Route(DRIVERS["mechanical"], leaves_merge_to_caller=True),
+    "gate": Route(DRIVERS["gate"]),
+    "pre-push": Route(_through_pre_push),
+    "plan-tip": Route(_through_plan_tip),
+    "codemod": Route(_through_codemod, prepare=lambda work: _git(work, "checkout", "-q", "main")),
+    "stage-check": Route(_through_stage_check, prepare=_start_merge, leaves_merge_to_caller=True),
+    "role": Route(_through_role, prepare=_start_merge, leaves_merge_to_caller=True),
+}
+PATHS = {"canonical": LEDGER, "fragment": EXECUTIONS_FRAGMENT}
+
+
+@dataclass(frozen=True)
+class RouteRun:
+    work: Path
+    tips_before: dict[str, object]
+    index_and_file_before: tuple[str, bytes]
+    merged: Merged
+
+
+def index_and_file(work: Path, path: str) -> tuple[str, bytes]:
+    return _git(work, "ls-files", "-s"), (work / path).read_bytes()
+
+
+def run_route(tmp_path: Path, route_name: str, case: Case) -> RouteRun:
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    work = build_ledger_stage_repos(tmp_path, case.path, case.base, case.ours, case.theirs)
+    route = ROUTES[route_name]
+    if route.prepare is not None:
+        route.prepare(work)
+    tips_before = ledger_tip_state(work, case.path)
+    before = index_and_file(work, case.path)
+    return RouteRun(work, tips_before, before, route.enter(work, case.path))
+
+
+def assert_refused_and_nothing_changed(run: RouteRun, route_name: str, case: Case) -> None:
+    route = ROUTES[route_name]
+    assert run.merged.data is None
+    assert f"{case.path} refused" in run.merged.refusal, run.merged.refusal
+    if route.leaves_merge_to_caller:
+        stages = [blob_bytes(run.work, f":{stage}:{case.path}") for stage in (1, 2, 3)]
+        assert stages == [case.base, case.ours, case.theirs]
+        if route.prepare is _start_merge:
+            assert index_and_file(run.work, case.path) == run.index_and_file_before
+        _git(run.work, "merge", "--abort")
+    assert not _in_progress(run.work)
+    assert _git(run.work, "status", "--porcelain") == ""
+    assert ledger_tip_state(run.work, case.path) == run.tips_before
+
+
+KEPT: dict[str, tuple[Case, bytes]] = {
+    "rows-added-on-both-sides": (Case(BASE, BASE + A1 + A3, BASE + A2), BASE + A1 + A2 + A3),
+    "line-separator-inside-a-row": (Case(BASE, BASE + SEPARATED, BASE + A2), BASE + SEPARATED + A2),
+    "complete-last-row-without-final-newline": (Case(BASE, BASE + A1, BASE + A2[:-1]), BASE + A1 + A2),
+    "same-row-added-by-both-sides": (Case(BASE, BASE + A1 + A2, BASE + A1 + A3), BASE + A1 + A2 + A3),
+}
+
+
+@pytest.mark.parametrize("path", PATHS.values(), ids=PATHS)
+@pytest.mark.parametrize("route", ROUTES)
+@pytest.mark.parametrize("name", KEPT)
+def test_every_route_keeps_each_row_once_and_in_order(tmp_path, name, route, path):
+    case, expected = KEPT[name]
+
+    run = run_route(tmp_path, route, replace(case, path=path))
+
+    assert run.merged.data == expected, run.merged.refusal
+
+
+UNDECODABLE = b'{"execution_id":"E-raw","created_at":"2026-11-05T00:00:00Z","note":"\xff\xfe"}\n'
+CR_ENDED = A1[:-1] + b"\r\n"
+BROKEN = b"not json\n"
+UNSORTED_BASE = B2 + B1
+REFUSED: dict[str, Case] = {
+    "crlf-ours": Case(BASE, CRLF_BASE + A1, BASE + A2),
+    "crlf-theirs": Case(BASE, BASE + A1, CRLF_BASE + A2),
+    "added-row-ends-in-cr-ours": Case(BASE, BASE + CR_ENDED, BASE + A2),
+    "added-row-ends-in-cr-theirs": Case(BASE, BASE + A2, BASE + CR_ENDED),
+    "blank-ours": Case(BASE, BASE + b"\n" + A1, BASE + A2),
+    "blank-theirs": Case(BASE, BASE + A1, BASE + b"  \n" + A2),
+    "broken-row-in-base": Case(B1 + BROKEN, B1 + BROKEN + A1, B1 + BROKEN + A2),
+    "broken-row-ours": Case(BASE, BASE + b"{broken\n", BASE + A2),
+    "broken-row-theirs": Case(BASE, BASE + A1, BASE + b"[1, 2]\n"),
+    "half-written-last-row-ours": Case(BASE, BASE + A1[: len(A1) // 2], BASE + A2),
+    "half-written-last-row-theirs": Case(BASE, BASE + A1, BASE + A2[: len(A2) // 2]),
+    "undecodable-ours": Case(BASE, BASE + UNDECODABLE, BASE + A2),
+    "undecodable-theirs": Case(BASE, BASE + A1, BASE + UNDECODABLE),
+    "base-row-changed": Case(BASE, B1 + _row("b2", "02", "changed") + A1, BASE + A2),
+    "base-row-removed-ours": Case(BASE, B1 + A1, BASE + A2),
+    "base-row-removed-theirs": Case(BASE, BASE + A1, B1 + A2),
+    "base-rows-moved": Case(BASE, B2 + B1 + A1, BASE + A2),
+    "base-rows-sorted-ours": Case(UNSORTED_BASE, BASE + A1, UNSORTED_BASE + A2),
+    "base-rows-sorted-theirs": Case(UNSORTED_BASE, UNSORTED_BASE + A1, BASE + A2),
+}
+
+
+@pytest.mark.parametrize("path", PATHS.values(), ids=PATHS)
+@pytest.mark.parametrize("route", ROUTES)
+@pytest.mark.parametrize("name", REFUSED)
+def test_every_route_refuses_naming_the_file_and_changes_nothing(tmp_path, name, route, path):
+    case = replace(REFUSED[name], path=path)
+
+    run = run_route(tmp_path, route, case)
+
+    assert_refused_and_nothing_changed(run, route, case)
+
+
+@pytest.mark.parametrize("route", ROUTES)
+def test_a_rewritten_row_is_never_kept_twice(tmp_path, route):
+    case = replace(REFUSED["base-row-changed"], path=LEDGER)
+
+    run = run_route(tmp_path, route, case)
+
+    assert run.merged.data is None
+    if ROUTES[route].leaves_merge_to_caller:
+        _git(run.work, "merge", "--abort")
+    for kept in ((run.work / LEDGER).read_bytes(), blob_bytes(run.work, f"HEAD:{LEDGER}")):
+        execution_ids = [json.loads(row)["execution_id"] for row in kept.split(b"\n") if row]
+        assert len(execution_ids) == len(set(execution_ids))
+
+
+def test_the_integration_merge_aborts_on_a_refused_canonical_ledger(tmp_path):
+    case = replace(REFUSED["half-written-last-row-theirs"], path=LEDGER)
+    work = build_ledger_stage_repos(tmp_path, case.path, case.base, case.ours, case.theirs)
+    head = _git(work, "rev-parse", "HEAD")
+
+    reason, conflicts = _merge_in_worktree(str(work), "origin/main", "integration merge")
+
+    assert conflicts == (LEDGER,)
+    assert f"{LEDGER} refused" in (reason or "")
+    assert not _in_progress(work)
+    assert _git(work, "rev-parse", "HEAD") == head
+
+
+@pytest.mark.parametrize("path", PATHS.values(), ids=PATHS)
+@pytest.mark.parametrize("name", ["undecodable-ours", "undecodable-theirs"])
+def test_an_undecodable_ledger_blocks_the_target_sync_before_the_code_resolver(tmp_path, name, path):
+    case = replace(REFUSED[name], path=path)
+    work = build_ledger_stage_repos(tmp_path, case.path, case.base, case.ours, case.theirs)
+    resolver = _CodeResolverMustNotRun()
+    request = SyncRequest(
+        str(work), FLOW_BRANCH, "main", "execute", SyncBoundary.STAGE_START, str(work / LEDGER), EXECUTION_ID
+    )
+
+    result = sync_with_target(replace(request, code_resolver=resolver))
+
+    assert result.status == "blocked"
+    assert f"{path} refused" in (result.error or "")
+    assert resolver.calls == []
+    assert not _in_progress(work)
+
+
+def test_an_undecodable_source_file_is_still_a_code_conflict(tmp_path):
+    source = "src/table.py"
+    work = build_ledger_stage_repos(tmp_path, source, b"x = 1\n", b"x = '\xff'\n", b"x = 3\n")
+    _start_merge(work)
+
+    assert classify_merge_conflicts(str(work), [source]) == [(source, ConflictClass.CODE)]
+
+
+def test_a_ledger_with_conflict_markers_and_no_index_stages_stops_the_stage_check(tmp_path):
+    work = build_flow_repos(tmp_path, {LEDGER: BASE})[1]
+    marked = BASE + b"<<<<<<< HEAD\n" + A1 + b"=======\n" + A2 + b">>>>>>> origin/main\n"
+    (work / LEDGER).write_bytes(marked)
+
+    with pytest.raises(ConflictResolutionError, match=re.escape(LEDGER)):
+        check_and_resolve_stage_conflicts(str(work), "main", "execute", None)
+
+    assert (work / LEDGER).read_bytes() == marked
+
+
+@pytest.mark.parametrize("path", PATHS.values(), ids=PATHS)
+def test_a_pre_push_sync_keeps_both_sides_in_order_and_passes_the_append_only_check(tmp_path, path):
+    case = Case(BASE, BASE + A1 + A3, BASE + A2, path)
+
+    run = run_route(tmp_path, "pre-push", case)
+
+    assert run.merged.data is not None, run.merged.refusal
+    merged_rows = run.merged.data.splitlines()
+    assert _is_ordered_subsequence(case.theirs.splitlines(), merged_rows)
+    assert _is_ordered_subsequence(case.ours.splitlines(), merged_rows)
+    assert check_append_only(run.work, "origin/main", "HEAD")[0] == []
+    assert check_append_only(run.work, f"origin/{FLOW_BRANCH}", "HEAD")[0] == []
+
+
+EXECUTOR_ROUTES = ("pre-push", "plan-tip")
+
+
+@pytest.mark.parametrize("route", EXECUTOR_ROUTES)
+def test_a_fragment_deleted_on_the_target_is_refused_on_the_executor_routes(tmp_path, route):
+    promoted = B1 + B2 + A2
+    work = build_promoted_fragment_repos(
+        tmp_path,
+        {EXECUTIONS_FRAGMENT: BASE, LEDGER: B1},
+        {EXECUTIONS_FRAGMENT: BASE + A1},
+        {EXECUTIONS_FRAGMENT: None, LEDGER: promoted},
+    )
+    tips = {ref: _git(work, "rev-parse", ref) for ref in ("HEAD", FLOW_BRANCH, "origin/main")}
+
+    merged = ROUTES[route].enter(work, EXECUTIONS_FRAGMENT)
+
+    assert merged.data is None
+    assert f"{EXECUTIONS_FRAGMENT} refused" in merged.refusal, merged.refusal
+    assert not _in_progress(work)
+    assert {ref: _git(work, "rev-parse", ref) for ref in tips} == tips
+    assert blob_bytes(work, f"HEAD:{EXECUTIONS_FRAGMENT}") == BASE + A1

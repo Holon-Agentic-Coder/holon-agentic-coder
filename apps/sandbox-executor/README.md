@@ -285,9 +285,10 @@ command line, not the ones stored in the checkpoint.
 (`test_measurement: "background_pending"`), never as passed. Before the first reviewers are dispatched, Stage 4 starts
 one full suite run of the tested commit on a temporary detached checkout outside the flow worktree. When the loop reads
 test evidence for that commit, or for an engine ledger commit on top of it, it waits for that run and uses its result,
-even when the CI checks of that head are green. A run that failed, timed out or could not start blocks approval, and its
-failing tests reach the resolver as a local test failure does. A measured result is appended as a later execution
-summary row of the measured commit (`test_measurement: "background"`, with `test_waited_seconds` and
+even when the CI checks of that head are green. A head with code changes beyond that commit is judged by today's rules;
+the older result neither approves nor refuses it. A run that failed, timed out, could not start or left no pass rate
+blocks approval, and its failing tests reach the resolver as a local test failure does. A measured result is appended as
+a later execution summary row of the measured commit (`test_measurement: "background"`, with `test_waited_seconds` and
 `test_saved_seconds`). The flow log and the `background_test_measurement` step timing record the suite, waited and saved
 seconds. When Stage 4 returns, on any path, no suite process and no temporary checkout remain. A resume keeps the
 switch, reuses a recorded passing result of the commit and otherwise measures it again. The switch is ignored with a

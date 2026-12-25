@@ -30,16 +30,8 @@ _TRACKED_LISTING = ["ls-files", "--cached", "-z"]
 FixtureDefinitions = dict[str, tuple[str, bool]]
 
 
-def holds_tests_or_fixtures(path: str) -> bool:
-    return _is_test_module(path) or os.path.basename(path) == CONFTEST_NAME
-
-
 def under_tests_directory(path: str) -> bool:
     return TESTS_PATH_SEGMENT in PurePosixPath(path).parts[:-1]
-
-
-def _is_below(path: str, directory: str) -> bool:
-    return not directory or path.startswith(f"{directory}/")
 
 
 def parsed_text(text: str, path: str) -> ast.Module | None:
@@ -166,7 +158,8 @@ class ImportGraph:
 
     def under_fixture_file(self, fixture_file: str) -> set[str]:
         directory = os.path.dirname(fixture_file)
-        return {path for path in self.imports if _is_test_module(path) and _is_below(path, directory)}
+        below = (path for path in self.imports if not directory or path.startswith(f"{directory}/"))
+        return {path for path in below if _is_test_module(path)}
 
     def naming_fixtures(self, fixture_file: str, fixtures: set[str]) -> set[str]:
         if not fixtures:
@@ -228,6 +221,6 @@ def import_graph(
         tree = parsed_text(text, path) if text is not None else None
         if tree is not None:
             imports[path] = frozenset(_imported_dotted_names(tree))
-        elif holds_tests_or_fixtures(path):
+        elif _is_test_module(path) or os.path.basename(path) == CONFTEST_NAME:
             unreadable.append(path)
     return ImportGraph(worktree, imports, (), tuple(unreadable), plan_tip_text)

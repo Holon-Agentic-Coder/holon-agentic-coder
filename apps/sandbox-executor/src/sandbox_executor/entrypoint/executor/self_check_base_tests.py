@@ -72,7 +72,7 @@ class ChangeSelection:
 
 
 @dataclass(frozen=True)
-class TestDiscovery:
+class SelectedTests:
     importers: tuple[str, ...] = ()
     helper_reached: tuple[str, ...] = ()
     unrun: tuple[tuple[str, str], ...] = ()
@@ -125,12 +125,12 @@ def changed_source_and_tests(
     helpers = tuple(sorted(p for p in changed if not _outside_tests(p) and not _is_test_module(p)))
     test_named = sorted({path for path in changed if _is_test_module(path)})
     outside_tests = {path for path in changed if _outside_tests(path)}
+    # why: with no changed source, a plan tip tree holding the head sources is the plan tip, so helpers alone wait.
     if not outside_tests and not named_sources:
         return ChangeSelection()
     source, changed_tests = _source_and_plan_tip_tests(outside_tests, test_named, worktree, plan_tip, git)
     if not source and not named_sources:
         return ChangeSelection()
-    # why: with no changed source, a plan tip tree holding the head sources is the plan tip itself.
     return ChangeSelection(tuple(sorted(source)), changed_tests, named_sources, helpers)
 
 
@@ -143,7 +143,7 @@ def _plan_tip_texts(paths: Iterable[str], plan_tip: str, git: GitRunner) -> Call
 
 def discovered_tests(
     worktree: str, selection: ChangeSelection, edited: set[str], git: GitRunner, plan_tip_graph: ImportGraph
-) -> TestDiscovery:
+) -> SelectedTests:
     importers = plan_tip_graph.reached_tests(selection.source_paths) if selection.source_paths else ()
     found = dict.fromkeys([*importers, *tests_naming_files(worktree, selection.named_sources, git)])
     unedited = [path for path in found if path not in edited and _is_test_module(path)]
@@ -154,7 +154,7 @@ def discovered_tests(
         *((path, STOPPED_REACH) for path in plan_tip_graph.left_out),
         *((path, UNREADABLE_FILE) for path in plan_tip_graph.unreadable),
     )
-    return TestDiscovery(
+    return SelectedTests(
         tuple(unedited[:DEFAULT_IMPACTED_TEST_CAP]), reached_by_helpers[:DEFAULT_IMPACTED_TEST_CAP], unrun
     )
 
@@ -270,7 +270,7 @@ class _BaseTestRun:
 
 
 def _helper_report(
-    comparison: PlanTipComparison, change_set: list[str], discovery: TestDiscovery, already_changed: list[str]
+    comparison: PlanTipComparison, change_set: list[str], discovery: SelectedTests, already_changed: list[str]
 ) -> BaseVerdictReport:
     if not discovery.helper_reached:
         return BaseVerdictReport()
@@ -291,22 +291,23 @@ def changed_base_verdicts(
     graph = reach_graph(worktree, selection, deadline, _plan_tip_texts(selection.changed_helpers, plan_tip, git))
     discovery = discovered_tests(worktree, selection, set(change_set), git, graph)
     queue = [*((path, True) for path in selection.changed_tests), *((path, False) for path in discovery.importers)]
-    unrun = list(discovery.unrun)
     if not queue and not discovery.helper_reached:
-        return BaseVerdictReport(unrun_test_files=tuple(unrun))
+        return BaseVerdictReport(unrun_test_files=discovery.unrun)
     comparison = PlanTipComparison(worktree, plan_tip, session or run_in_process_group, deadline, time.monotonic)
     base_test_run = _BaseTestRun(worktree, plan_tip, git, comparison)
     reports: list[BaseVerdictReport] = []
     for position, (test_file, changed) in enumerate(queue):
         if deadline - time.monotonic() <= 0:
-            unrun.extend((path, BUDGET_USED) for path, _changed in queue[position:])
+            reports.append(
+                BaseVerdictReport(unrun_test_files=tuple((path, BUDGET_USED) for path, _ in queue[position:]))
+            )
             break
         reports.append(base_test_run.report_for(test_file, changed))
     changed_test_cases = [case for report in reports for case in report.changed_test_cases]
     reports.append(_helper_report(comparison, change_set, discovery, changed_test_cases))
     return BaseVerdictReport(
         tuple(changed_test_cases),
-        (*unrun, *(entry for report in reports for entry in report.unrun_test_files)),
+        (*discovery.unrun, *(entry for report in reports for entry in report.unrun_test_files)),
         tuple(entry for report in reports for entry in report.uncomparable_test_cases),
         tuple(entry for report in reports for entry in report.changed_with_detail),
     )

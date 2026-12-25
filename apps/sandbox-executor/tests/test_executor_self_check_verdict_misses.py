@@ -147,7 +147,7 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, plan_tip_run: PlanTipR
 @pytest.fixture
 def calling_snapshot(monkeypatch: pytest.MonkeyPatch) -> SessionCallingSnapshot:
     snapshot = SessionCallingSnapshot()
-    monkeypatch.setattr(plan_tip_check, "BaseSnapshot", snapshot.snapshot)
+    monkeypatch.setattr(skipped_cases, "BaseSnapshot", snapshot.snapshot)
     return snapshot
 
 
@@ -340,11 +340,12 @@ def test_real_pytest_child_reports_a_runtime_skip_and_a_module_skip_through_the_
     )
 
     with tempfile.TemporaryDirectory() as directory:
-        recording = skipped_cases.OutcomeRecordingSession(interpreter_session, directory)
+        report_path = os.path.join(directory, skipped_cases.JUNIT_REPORT_NAME)
+        recording = skipped_cases.OutcomeRecordingSession(interpreter_session, report_path)
         for run_path in ("tests/test_runtime.py", "tests/test_module.py"):
             result = recording(rerun_ids_command((run_path,)), str(project), math.inf, dict(os.environ))
             assert skipped_cases.reports_skips(result)
-            outcomes = recording.outcomes(run_path)
+            outcomes = skipped_cases.recorded_outcomes(report_path, run_path)
             assert outcomes == (
                 {"tests/test_runtime.py::test_ok": "passed", "tests/test_runtime.py::test_skip": "skipped"}
                 if run_path.endswith("runtime.py")

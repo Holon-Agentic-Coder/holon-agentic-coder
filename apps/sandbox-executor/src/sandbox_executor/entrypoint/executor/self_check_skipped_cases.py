@@ -101,24 +101,17 @@ def recorded_outcomes(report_path: str, run_path: str) -> dict[str, str]:
 @dataclass(frozen=True)
 class OutcomeRecordingSession:
     session: SessionRun
-    directory: str
-
-    def report_path(self) -> str:
-        return os.path.join(self.directory, JUNIT_REPORT_NAME)
+    report_path: str
 
     def __call__(
         self, argv: list[str], cwd: str, timeout: float, env: Mapping[str, str]
     ) -> subprocess.CompletedProcess[str]:
-        report = self.report_path()
-        if os.path.lexists(report):
-            os.remove(report)
+        if os.path.lexists(self.report_path):
+            os.remove(self.report_path)
         # why: the flags go before the run ids, which stay last, and the report stays outside the worktree.
         options_end = len(RERUN_COMMAND)
-        recording = [*argv[:options_end], f"--junitxml={report}", SHOWN_SKIPS_FLAG, *argv[options_end:]]
-        return self.session(recording, cwd, timeout, env)
-
-    def outcomes(self, run_path: str) -> dict[str, str]:
-        return recorded_outcomes(self.report_path(), run_path)
+        flags = [f"--junitxml={self.report_path}", SHOWN_SKIPS_FLAG]
+        return self.session([*argv[:options_end], *flags, *argv[options_end:]], cwd, timeout, env)
 
 
 def compared_skips(skipped: tuple[str, ...], plan_tip: Mapping[str, str], test_file: str) -> ComparedCases:
@@ -135,23 +128,19 @@ def compared_skips(skipped: tuple[str, ...], plan_tip: Mapping[str, str], test_f
 
 def now_skipping(comparison: PlanTipComparison, run_path: str, test_file: str, env: Mapping[str, str]) -> ComparedCases:
     with tempfile.TemporaryDirectory(prefix=OUTCOME_DIRECTORY_PREFIX) as directory:
-        recording = OutcomeRecordingSession(comparison.budgeted_session, directory)
+        recording = OutcomeRecordingSession(comparison.budgeted_session, os.path.join(directory, JUNIT_REPORT_NAME))
         recording(rerun_ids_command((run_path,)), comparison.worktree, UNBOUNDED_TIMEOUT, env)
-        head = recording.outcomes(run_path)
+        head = recorded_outcomes(recording.report_path, run_path)
         skipped = tuple(on_run_path(case, test_file) for case, outcome in head.items() if outcome == SKIPPED)
         if not skipped:
             return ComparedCases(not_compared=((test_file, SKIP_COMPARISON_NOT_POSSIBLE),))
-        comparison.plan_tip_run(recording)(skipped)
-        return compared_skips(skipped, recording.outcomes(test_file), test_file)
-
-
-def _inside(root: str, target: str) -> bool:
-    return os.path.normpath(target).startswith(os.path.join(os.path.normpath(root), ""))
+        BaseSnapshot(comparison.worktree, comparison.plan_tip, recording)(skipped)
+        return compared_skips(skipped, recorded_outcomes(recording.report_path, test_file), test_file)
 
 
 def copy_head_file(worktree: str, root: str, path: str) -> None:
     target = os.path.join(root, path)
-    if not _inside(root, target):
+    if not os.path.normpath(target).startswith(os.path.join(os.path.normpath(root), "")):
         return
     if os.path.lexists(target):
         os.remove(target)

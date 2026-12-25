@@ -166,7 +166,7 @@ class PlanTipComparison:
     def changed_against_plan_tip(self, original_ids: tuple[str, ...]) -> PlanTipVerdicts:
         if not original_ids:
             return PlanTipVerdicts()
-        plan_tip_run = self.plan_tip_run()
+        plan_tip_run = BaseSnapshot(self.worktree, self.plan_tip, self.budgeted_session)
         result = plan_tip_run(original_ids)
         if not result.ran:
             return PlanTipVerdicts(original_ids)
@@ -180,9 +180,6 @@ class PlanTipComparison:
         # why: pytest reports ids relative to its rootdir, which can differ from the worktree-relative case ids.
         failing_at_plan_tip = rebased_onto(result.failing_ids, original_ids)
         return PlanTipVerdicts(tuple(case for case in original_ids if not named_by(case, failing_at_plan_tip)))
-
-    def plan_tip_run(self, session: SessionRun | None = None) -> BaseRerun:
-        return BaseSnapshot(self.worktree, self.plan_tip, session or self.budgeted_session)
 
     def out_of_time(self) -> bool:
         return self.deadline - self.clock() <= 0

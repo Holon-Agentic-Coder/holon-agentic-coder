@@ -149,6 +149,8 @@ def merged_ledger_bytes(repo_dir: str, path: str, git: LedgerGit = INHERITED_GIT
     if ledger_name is None:
         raise ConflictResolutionError(f"{path} refused: not a ledger path")
     base, ours, theirs = (_staged_rows(git, repo_dir, stage, path) for stage in _STAGE_NAMES)
+    if ours is None and theirs is None:
+        raise ConflictResolutionError(f"{path} refused: no unmerged index entry, so it has no two sides to merge")
     if ours is None or theirs is None:
         raise ConflictResolutionError(f"{path} refused: modify/delete conflict")
     try:

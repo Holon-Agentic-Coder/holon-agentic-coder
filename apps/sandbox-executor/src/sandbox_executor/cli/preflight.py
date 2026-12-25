@@ -1,7 +1,10 @@
 import logging
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Generator
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from sandbox_executor import preflight_cooldown, preflight_outage
@@ -22,6 +25,22 @@ from sandbox_executor.quota_park import RECORD_TIME_FORMAT, RESUME_MARGIN
 from sandbox_executor.review_failure import parse_reset_time
 
 logger = logging.getLogger(__name__)
+
+QuotaReplacementChooser = Callable[[str, PreflightResult, datetime | None], str | None]
+# why: a flow launch reaches the gate through a caller that passes only the agent and the model, and the gate runs
+# why: synchronously in the calling thread, so a context variable carries the launch's chooser to it.
+_quota_replacement_chooser: ContextVar[QuotaReplacementChooser | None] = ContextVar(
+    "quota_replacement_chooser", default=None
+)
+
+
+@contextmanager
+def quota_replacement_scope(chooser: QuotaReplacementChooser) -> Generator[None]:
+    installed = _quota_replacement_chooser.set(chooser)
+    try:
+        yield
+    finally:
+        _quota_replacement_chooser.reset(installed)
 
 
 def resolve_runner_and_model(agent: str | None, model: str | None) -> tuple[Resolution, Resolution]:
@@ -80,6 +99,45 @@ def _print_preflight_failure(
     )
 
 
+@dataclass(frozen=True)
+class _ModelJudgement:
+    result: PreflightResult
+    quota_reset: datetime | None = None
+    probed: bool = False
+    gave_up: bool = False
+    outage_seconds: float = 0.0
+
+
+def _judge_model(agent: str, model: str, sleep: Callable[[float], None], clock: Callable[[], float]) -> _ModelJudgement:
+    if cooldown := preflight_cooldown.active_cooldown_result(agent, model):
+        return _ModelJudgement(cooldown, _named_reset_from_cooldown(agent, model))
+    started_at = clock()
+    timeout = resolve_timeout()
+    outcome = preflight_outage.wait_out_outage(
+        lambda: run_preflight_probe(agent, model, timeout=timeout),
+        run_preflight_probe(agent, model, timeout=timeout),
+        started_at,
+        sleep=sleep,
+        clock=clock,
+    )
+    result = outcome.result
+    quota_reset = (
+        parse_reset_time(result.output_excerpt, datetime.now(UTC))
+        if result.status is PreflightStatus.QUOTA_EXHAUSTED
+        else None
+    )
+    return _ModelJudgement(
+        result, quota_reset, probed=True, gave_up=outcome.gave_up, outage_seconds=outcome.outage_seconds
+    )
+
+
+def _quota_replacement(model: str, judgement: _ModelJudgement) -> str | None:
+    chooser = _quota_replacement_chooser.get()
+    if chooser is None or judgement.result.status is not PreflightStatus.QUOTA_EXHAUSTED:
+        return None
+    return chooser(model, judgement.result, judgement.quota_reset)
+
+
 def preflight_gate(
     agent: str,
     model: str,
@@ -92,27 +150,19 @@ def preflight_gate(
     if skip or preflight_skipped_by_env():
         logger.info("Pre-flight probe skipped (--skip-preflight or HOLON_SKIP_PREFLIGHT).")
         return None
-    if cooldown := preflight_cooldown.active_cooldown_result(agent, model):
-        _print_preflight_failure(cooldown, quota_reset=_named_reset_from_cooldown(agent, model))
-        return cooldown
-    started_at = clock()
-    timeout = resolve_timeout()
-    outcome = preflight_outage.wait_out_outage(
-        lambda: run_preflight_probe(agent, model, timeout=timeout),
-        run_preflight_probe(agent, model, timeout=timeout),
-        started_at,
-        sleep=sleep,
-        clock=clock,
-    )
-    result = outcome.result
-    preflight_cooldown.sync_cooldown_for_result(result)
+    judged_model = model
+    judgement = _judge_model(agent, judged_model, sleep, clock)
+    while (replacement := _quota_replacement(judged_model, judgement)) is not None:
+        judged_model = replacement
+        judgement = _judge_model(agent, judged_model, sleep, clock)
+    result = judgement.result
+    if judgement.probed:
+        preflight_cooldown.sync_cooldown_for_result(result)
     if not result.ok:
-        quota_reset = (
-            parse_reset_time(result.output_excerpt, datetime.now(UTC))
-            if result.status is PreflightStatus.QUOTA_EXHAUSTED
-            else None
-        )
         _print_preflight_failure(
-            result, gave_up=outcome.gave_up, outage_seconds=outcome.outage_seconds, quota_reset=quota_reset
+            result,
+            gave_up=judgement.gave_up,
+            outage_seconds=judgement.outage_seconds,
+            quota_reset=judgement.quota_reset,
         )
     return result

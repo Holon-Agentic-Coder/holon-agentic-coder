@@ -9,7 +9,7 @@ def test_claude_ladder_is_haiku_then_sonnet_then_opus():
 
 
 def test_configured_model_does_not_cap_the_ladder():
-    assert tier_ladder("claude", "haiku") == tier_ladder("claude-agent", "claude-opus-5-5")
+    assert tier_ladder("claude", "haiku") == tier_ladder("claude-agent", "opus")
 
 
 def test_unranked_runner_gets_a_one_tier_ladder_of_its_configured_model():
@@ -39,7 +39,7 @@ def test_ladder_is_deterministic_and_has_no_duplicates():
 def test_start_tier_normalises_an_alias_onto_the_ladder():
     from sandbox_executor.model_tiers import start_tier
 
-    ladder = tier_ladder("claude-agent", "claude-opus-5-5")
+    ladder = tier_ladder("claude-agent", "opus")
     assert start_tier("claude", "opus", ladder) == ladder[-1]
     assert start_tier("claude", "no-such-model", ladder) == ladder[0]
     assert start_tier("claude", "opus", ()) is None

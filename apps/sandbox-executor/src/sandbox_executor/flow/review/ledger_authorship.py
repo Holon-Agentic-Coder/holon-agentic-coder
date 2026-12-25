@@ -20,9 +20,20 @@ from sandbox_executor.touch_set import TouchSet, entry_matches
 _ENGINE_PLAN_ROW_DIGESTS: set[str] = set()
 
 
-def _row_digest(line: str) -> str:
-    digest = hashlib.sha256(line.strip().encode("utf-8"))
-    return digest.hexdigest()
+def _row_digest(row: Any) -> str | None:
+    if not isinstance(row, dict):
+        return None
+    # why: the ledger router stamps created_at on a row that lacks one, so the digest leaves it out.
+    canonical = json.dumps({key: value for key, value in row.items() if key != "created_at"}, sort_keys=True)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _is_engine_line(line: str) -> bool:
+    try:
+        digest = _row_digest(json.loads(line))
+    except ValueError:
+        return False
+    return digest is not None and digest in _ENGINE_PLAN_ROW_DIGESTS
 
 
 def _foreign_plan_ledger_paths(repo_dir: str, pending: Sequence[str]) -> list[str]:
@@ -33,7 +44,7 @@ def _foreign_plan_ledger_paths(repo_dir: str, pending: Sequence[str]) -> list[st
         committed = plan_ledger_rows(_git_text(repo_dir, f"HEAD:{path}"))
         current = plan_ledger_rows(_worktree_text(repo_dir, path))
         added, removed = current - committed, committed - current
-        if removed or any(_row_digest(line) not in _ENGINE_PLAN_ROW_DIGESTS for line in added):
+        if removed or not all(_is_engine_line(line) for line in added):
             foreign.append(path)
     return foreign
 
@@ -63,7 +74,7 @@ def _record_review_widening(context: FlowContext, row: dict[str, Any], pushed_sh
 
 
 def _record_engine_plan_row(context: FlowContext, row: dict[str, Any], pushed_sha: str) -> None:
-    _ENGINE_PLAN_ROW_DIGESTS.add(_row_digest(json.dumps(row)))
+    _ENGINE_PLAN_ROW_DIGESTS.add(str(_row_digest(row)))
     error = _record_review_widening(context, row, pushed_sha)
     if error is not None:
         context.log(f"Warning: {error}; the scope gate will not see this widening.")

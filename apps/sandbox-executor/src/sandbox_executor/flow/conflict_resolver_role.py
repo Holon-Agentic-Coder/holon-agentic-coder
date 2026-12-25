@@ -35,6 +35,7 @@ from sandbox_executor.flow.target_sync_result import CodeResolution
 from sandbox_executor.module_budget_guard import MODULE_BUDGET_CONFIG, module_budget_change_authorised
 from sandbox_executor.plan_ledger_agent_edit import (
     PLAN_LEDGER_AGENT_EDIT,
+    RolePlanLedgerEditError,
     plan_ledger_texts,
     plan_ledger_texts_edited,
     restore_plan_ledger_texts,
@@ -145,6 +146,8 @@ class _ConflictCodeResolver:
                 tier_context, CONFLICT_RESOLVER_ROLE, args, result_file=path, target_worktree=attempt.worktree
             )
             return _read_verdict(path, code)
+        except RolePlanLedgerEditError as exc:
+            return {"verdict": "agent_failed", "reason": str(exc), "tampered": PLAN_LEDGER_AGENT_EDIT}
         except HolonExitError as exc:
             # why: a launcher abort is an environment failure, never the end of the flow.
             return {
@@ -165,7 +168,10 @@ class _ConflictCodeResolver:
         if run is not None:
             attempt.runs.append(run)
         check = check_attempt(attempt.worktree, attempt.paths, attempt.before)
-        if plan_ledger_texts_edited(attempt.plan_ledger_before, plan_ledger_texts(attempt.worktree)):
+        restored_by_host = verdict.get("tampered") == PLAN_LEDGER_AGENT_EDIT
+        if restored_by_host or plan_ledger_texts_edited(
+            attempt.plan_ledger_before, plan_ledger_texts(attempt.worktree)
+        ):
             check = AttemptCheck(tampered=True, reason=PLAN_LEDGER_AGENT_EDIT)
         if check.tampered:
             restore_error = discard_tampered(attempt.worktree, attempt.before)

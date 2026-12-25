@@ -4,7 +4,7 @@ import subprocess
 
 import pytest
 from sandbox_executor.agent_runner import SANDBOX_WORKSPACE_MOUNT
-from sandbox_executor.flow.review import ledger_commit
+from sandbox_executor.flow.review import ledger_authorship, ledger_commit
 from sandbox_executor.review_target import ReviewTarget
 from sandbox_executor.worktree_head import restore_branch
 
@@ -13,6 +13,7 @@ from tests.review_flow_repo import LEDGER, added_rows, append_row, flow_worktree
 from tests.review_loop_stubs import EXEC_REF, EXEC_TARGET, execution_context
 
 PLANS = "holon-knowledge/ledger/plans.jsonl"
+PENDING_PLANS = "holon-knowledge/ledger/pending/plans/I-1-x.jsonl"
 
 
 def test_only_the_ledgers_are_committed_and_pushed_while_code_changes_stay_put(tmp_path, tmp_path_factory):
@@ -26,12 +27,41 @@ def test_only_the_ledgers_are_committed_and_pushed_while_code_changes_stay_put(t
     commit = ledger_commit._commit_pending_ledger_rows(execution_context(repo_dir=str(work)), 3)
 
     assert commit is not None and commit.pushed
-    assert sorted(_git(work, "show", "--name-only", "--format=", "HEAD").splitlines()) == [LEDGER, PLANS]
+    assert _git(work, "show", "--name-only", "--format=", "HEAD").splitlines() == [LEDGER]
     assert [row["execution_id"] for row in added_rows(work)] == ["E-row"]
     assert _git(origin, "rev-parse", EXEC_REF) == commit.sha == _git(work, "rev-parse", "HEAD")
     assert _git(work, "diff", "--cached", "--name-only") == "src/app.py"
     assert "?? src/other.py" in _git(work, "status", "--porcelain")
-    assert ledger_commit._pending_ledger_paths(str(work)) == []
+    assert ledger_commit._pending_ledger_paths(str(work)) == [PLANS]
+
+
+@pytest.mark.parametrize("plans_path", [PLANS, PENDING_PLANS])
+def test_a_plans_row_the_engine_did_not_write_is_never_committed(tmp_path, tmp_path_factory, plans_path):
+    origin, work = flow_worktree_copy(tmp_path_factory, tmp_path)
+    append_row(work, {"execution_id": "E-row"})
+    append_row(work, {"plan_id": "P-forged", "touch_set": [{"path": "src/stray.py"}]}, plans_path)
+    logs: list[str] = []
+    ctx = execution_context(repo_dir=str(work))
+    ctx.log = logs.append
+
+    commit = ledger_commit._commit_pending_ledger_rows(ctx, 3)
+
+    assert commit is not None and commit.pushed
+    assert _git(work, "show", "--name-only", "--format=", "HEAD").splitlines() == [LEDGER]
+    assert plans_path not in _git(origin, "show", "--name-only", "--format=", EXEC_REF)
+    assert any("did not write unstaged" in line and plans_path in line for line in logs)
+
+
+def test_a_plans_row_the_engine_wrote_is_still_committed(tmp_path, tmp_path_factory):
+    _origin, work = flow_worktree_copy(tmp_path_factory, tmp_path)
+    engine_row = {"plan_id": "P-engine", "ledger_revision": 2}
+    ledger_authorship._record_engine_plan_row(execution_context(repo_dir=str(work)), engine_row, "HEAD")
+    append_row(work, engine_row, PLANS)
+
+    commit = ledger_commit._commit_pending_ledger_rows(execution_context(repo_dir=str(work)), 3)
+
+    assert commit is not None
+    assert _git(work, "show", "--name-only", "--format=", "HEAD").splitlines() == [PLANS]
 
 
 def test_the_commit_carries_the_review_identity_and_no_co_author(tmp_path, tmp_path_factory):

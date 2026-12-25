@@ -16,6 +16,7 @@ from sandbox_executor.flow.stage5 import (
     run_stage5,
 )
 from sandbox_executor.flow.stages.touch_set_guard import TOUCH_SET_VIOLATION
+from sandbox_executor.flow.trusted_widenings import _record_widening
 from sandbox_executor.review_report import FindingRow
 from sandbox_executor.review_target import ReviewTarget
 
@@ -184,6 +185,7 @@ def test_recorded_replan_widening_touch_set_allows_resolver_and_stage5(tmp_path:
         "ledger_revision": 2,
     }
     base_sha = _append_plan_row(repo, replan_row, "append widening re-plan to plans ledger")
+    _record_widening(str(repo), PLAN_ID, ["src/widened.py"], "re-plan widening", "run-1")
     head_sha = _commit_files(repo, {"src/widened.py": "w = 1\n"}, "resolver edits new file")
     target = ReviewTarget(raw=EXEC_BRANCH, head_branch=EXEC_BRANCH, head_sha=base_sha)
 

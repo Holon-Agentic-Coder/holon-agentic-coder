@@ -7,6 +7,7 @@ from sandbox_executor.git_object_retry import run_completed_with_object_retry
 from sandbox_executor.redaction import redact_agent_secrets, redact_command
 
 
+# why: git's own error messages can carry the GitHub token when a remote URL embeds it
 def run_cmd(
     args: list[str], cwd: str | None = None, env: dict[str, str] | None = None, check: bool = True
 ) -> subprocess.CompletedProcess[str]:

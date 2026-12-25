@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 from sandbox_executor import git_object_retry
+from sandbox_executor.entrypoint import conflict_resolver_verify, review_loop_prepare
 from sandbox_executor.git import GitCommandError, GitRepository, run_git
 from sandbox_executor.git_object_retry import (
     UnreadableObjectCalledProcessError,
@@ -229,6 +230,17 @@ def test_runner_raising_another_error_is_raised_unchanged(waits: list[float]) ->
         GitRepository("/repo", runner=git).run(["fetch", "origin"])
     assert exc_info.value is raised
     assert len(git.calls) == 1
+
+
+@pytest.mark.parametrize("run_cmd", [review_loop_prepare.run_cmd, conflict_resolver_verify.run_cmd])
+def test_stage_command_runners_retry_a_transient_unreadable_object(
+    run_cmd: Callable[..., subprocess.CompletedProcess[str]], waits: list[float], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    git = ScriptedGit(UNREADABLE_READ, SUCCEEDED)
+    monkeypatch.setattr(subprocess, "run", git)
+    assert run_cmd(["git", "rev-parse", "HEAD"], cwd="/repo").returncode == 0
+    assert len(git.calls) == 2
+    assert waits == [0.5]
 
 
 def test_repository_runner_lasting_failure_without_check_returns_the_note(waits: list[float]) -> None:

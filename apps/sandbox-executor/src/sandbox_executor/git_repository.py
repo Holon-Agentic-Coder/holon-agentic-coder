@@ -11,6 +11,7 @@ from sandbox_executor.git_object_retry import (
     RetriedOutcome,
     annotated_called_process_error,
     annotated_result,
+    lasting_failure_note,
     run_with_object_retry,
     with_note,
 )
@@ -37,8 +38,8 @@ class UnreadableObjectGitError(GitCommandError):
     def __init__(self, error: GitCommandError, object_id: str, attempts: int) -> None:
         self.object_id = object_id
         self.attempts = attempts
-        retried = RetriedOutcome(error, object_id, attempts)
-        super().__init__(error.returncode, error.cmd, with_note(error.stderr, retried.note()))
+        note = lasting_failure_note(object_id, attempts)
+        super().__init__(error.returncode, error.cmd, with_note(error.stderr, note))
 
 
 GitRunOutcome = subprocess.CompletedProcess[str] | GitCommandError | subprocess.CalledProcessError

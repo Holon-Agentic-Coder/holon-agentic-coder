@@ -76,7 +76,6 @@ def render_placeholders(template: str, values: Mapping[str, str]) -> str:
     return pattern.sub(lambda match: values[match.group(1)], template)
 
 
-# why: git's own error messages can carry the GitHub token when a remote URL embeds it
 def get_file_structure(root_dir: str, max_depth: int = 3) -> str:
     lines = []
     root_dir = os.path.abspath(root_dir)

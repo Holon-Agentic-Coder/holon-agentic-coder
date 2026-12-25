@@ -85,7 +85,19 @@ def recorded_command(command: str) -> str:
         # why: a stray backslash with a space after it is not the value, and neither is the next flag.
         gap = r"(?:=|\s+(?:\\\s+)*(?!--?[\w-]+(?:\s|$)))"
         text = re.sub(rf"(?s)(?<![\w-])({names})({gap}){_FLAG_VALUE}", rf"\1\2{REDACTION_MARKER}", text)
-    return redact_command(redact_command_args([text])[0].split())
+    swept = redact_command_args([text])[0]
+    # why: the full-suite check splits a script at its newlines, so each line is joined on its own and kept apart.
+    return "\n".join(redact_command(line.split()) for line in swept.split("\n"))
+
+
+def tool_fields(raw: Mapping[str, Any], extra: Mapping[str, Any] | None = None) -> dict[str, Any]:
+    tool_info = _mapping(raw.get("tool_info"))
+    # why: an antigravity run_command step carries its command only in tool_info.parameters.cmd.
+    return {**_mapping(raw.get("input")), **_mapping(tool_info.get("parameters")), **tool_info, **raw, **(extra or {})}
+
+
+def _mapping(value: Any) -> Mapping[str, Any]:
+    return value if isinstance(value, Mapping) else {}
 
 
 def parse_stop_reason(*texts: str) -> str | None:

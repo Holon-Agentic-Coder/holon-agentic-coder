@@ -17,6 +17,7 @@ from sandbox_executor.turns import TurnResult
 logger = logging.getLogger(__name__)
 
 SCOPED_INPUTS_KEY = "scoped_inputs"
+SCOPED_REFUSAL = "scoped review refused"
 MAX_TEXT_CHARS = 200
 MAX_LOGGED_CALLS = 60
 _OUTPUT_FORMAT_FLAG = "--output-format"
@@ -74,7 +75,7 @@ def full_suite_refusal(turns: Sequence[TurnResult]) -> str | None:
         return None
     (command, reason), others = refused[0], len(refused) - 1
     more = f" (and {others} more)" if others else ""
-    return f"scoped review {reason}: {_safe_text(command)}{more}"
+    return f"{SCOPED_REFUSAL}, it {reason}: {_safe_text(command)}{more}"
 
 
 def _refused_commands(turns: Sequence[TurnResult]) -> Iterator[tuple[str, str]]:

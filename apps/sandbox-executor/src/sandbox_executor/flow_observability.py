@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from sandbox_executor.runner_dispatch_tables import RECOGNISED_RUNNER_COMMANDS
-from sandbox_executor.turn_streams import recorded_command
+from sandbox_executor.turn_streams import recorded_command, tool_fields
 
 NOT_MEASURED, DEFAULT_LOG_RELPATH = "not_measured", Path(".holon") / "observability" / "turns.jsonl"
 TOOL_KINDS, TEST_SCOPES = ("read", "search", "edit", "shell", "test_run"), ("targeted", "full_suite")
@@ -176,7 +176,7 @@ def _model_wait(events: Sequence[Mapping[str, Any]]) -> float | str:
 
 
 def _normalize_tool(raw: Mapping[str, Any], extra: Mapping[str, Any] | None = None) -> dict[str, Any]:
-    comb = {**_map(raw.get("input")), **_map(raw.get("tool_info")), **raw, **(extra or {})}
+    comb = tool_fields(raw, extra)
     name = str(comb.get("tool_name") or comb.get("name") or comb.get("type") or "shell")
     cmd, dur = str(comb.get("command") or comb.get("cmd") or ""), _duration(comb)
     return {

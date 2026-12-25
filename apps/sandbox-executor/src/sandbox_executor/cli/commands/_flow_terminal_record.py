@@ -48,10 +48,7 @@ def review_acceptance_record(context: FlowContext) -> Any:
 
 
 def _not_covering_cause(head_sha: str) -> str:
-    return (
-        f"the acceptance check record does not cover head `{head_sha}`"
-        " or the issue criteria changed after the check"
-    )
+    return f"the acceptance check record does not cover head `{head_sha}` or the issue criteria changed after the check"
 
 
 def recorded_verdicts(context: FlowContext, repo_dir: str, head_sha: str, asked: Sequence[str]) -> RecordedVerdicts:

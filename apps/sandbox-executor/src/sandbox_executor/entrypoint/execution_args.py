@@ -109,9 +109,7 @@ class ExecutionArgs:
             token.removeprefix(CONTINUE_EXECUTION_TOKEN) for token in argv if token.startswith(CONTINUE_EXECUTION_TOKEN)
         ]
         argv = [
-            token
-            for token in argv
-            if token not in _SWITCH_FLAGS and not token.startswith(CONTINUE_EXECUTION_TOKEN)
+            token for token in argv if token not in _SWITCH_FLAGS and not token.startswith(CONTINUE_EXECUTION_TOKEN)
         ]
         agent_name = argv[2] if len(argv) > 2 else ""
         model_name = argv[3] if len(argv) > 3 else ""

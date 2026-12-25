@@ -19,10 +19,10 @@ from sandbox_executor.entrypoint.executor_targeted_run import (
     measure_targeted_executor_tests,
 )
 from sandbox_executor.entrypoint.executor_test_run import (
-    FixRunner as FixRunner,
+    TEST_SOURCE_STAGE_3,
 )
 from sandbox_executor.entrypoint.executor_test_run import (
-    TEST_SOURCE_STAGE_3,
+    FixRunner as FixRunner,
 )
 from sandbox_executor.entrypoint.executor_test_run import (
     measure_executor_tests as measure_executor_tests,

@@ -15,7 +15,8 @@ BASELINE_CYCLE_EDGE_COUNTS: dict[tuple[str, str], int] = {
     ("calibration_self_check", "calibration"): 1,
     ("claude_credential", "local_llm"): 1,
     ("config_env", "preflight"): 1,
-    ("entrypoint", "flow"): 12,
+    # why: the --acceptance-check entrypoint validates the reply with the flow acceptance contract, one import site.
+    ("entrypoint", "flow"): 13,
     ("entrypoint", "review_ensemble"): 1,
     ("entrypoint", "review_report"): 1,
     ("entrypoint", "review_target"): 1,

@@ -37,6 +37,7 @@ from sandbox_executor.plan_artifact_format import (
     is_own_plan_or_legacy_artifact,
     own_plan_artifacts_for_branch,
 )
+from sandbox_executor.plan_ledger_agent_edit import worktree_plan_ledger_refusal
 from sandbox_executor.redaction import redact_agent_secrets
 from sandbox_executor.touch_set import entry_matches, normalise_touch_path, out_of_set_files
 
@@ -275,6 +276,9 @@ def _commit_resolution(
     if opts.dry_run:
         return dispositions, initial_head, False, False, None
 
+    if ledger_refusal := worktree_plan_ledger_refusal(repo_dir):
+        cb.log_stderr(f"Resolver: {ledger_refusal}")
+        return dispositions, initial_head, False, False, ledger_refusal
     budget_refusal = cb.restore_budget_config(repo_dir, opts.intent_data)
     # why: the flow wrote its execution notes itself, so a hygiene failure on them is repaired here instead of looping
     own_notes_formatted = format_own_execution_notes(repo_dir, head_branch)

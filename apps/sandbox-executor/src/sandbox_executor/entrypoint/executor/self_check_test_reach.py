@@ -27,6 +27,9 @@ STOPPED_IMPORT_REACH = (
 )
 UNREADABLE_FILE = "not read, test reach discovery could not parse this file, so the tests it reaches were not run"
 PYTHON_SUFFIX = ".py"
+TESTS_PATH_SEGMENT = "tests"
+SOURCE_HOP_LIMIT = 1
+LISTED_UNRUN_LIMIT = 10
 NAMED_SOURCE_SUFFIXES = (".sh", ".json", ".yaml", ".yml", ".toml")
 SHEBANG = "#!"
 _TRACKED_LISTING = ["ls-files", "--cached", "-z"]
@@ -202,13 +205,32 @@ class ImportGraph:
         start = set(changed)
         changed_fixture_files = {path for path in start if os.path.basename(path) == CONFTEST_NAME}
         layer = start.union(*map(self.changed_fixture_users, changed_fixture_files))
-        reached = set(layer)
+        source_hops = dict.fromkeys(layer, 0)
         ordered = sorted(path for path in layer - start if _is_test_module(path))
         while layer:
-            layer = self.next_layer(layer - changed_fixture_files, importers, reached) - reached
-            reached |= layer
+            next_hops: dict[str, int] = {}
+            reached = set(source_hops)
+            for path in sorted(layer - changed_fixture_files):
+                for found in self.next_layer([path], importers, reached) - reached:
+                    hops = source_hops[path] + (_outside_tests(found) and _outside_tests(path))
+                    next_hops[found] = min(hops, next_hops.get(found, hops))
+            # why: following every source import reaches most of the suite, so reach crosses a bounded few source hops.
+            layer = {path for path, hops in next_hops.items() if hops <= SOURCE_HOP_LIMIT}
+            source_hops.update((path, next_hops[path]) for path in layer)
             ordered.extend(sorted(path for path in layer if _is_test_module(path)))
         return tuple(ordered)
+
+
+def _outside_tests(path: str) -> bool:
+    return TESTS_PATH_SEGMENT not in path.split("/")
+
+
+def listed_unrun(paths: Iterable[str], reason: str) -> tuple[tuple[str, str], ...]:
+    paths = list(paths)
+    listed = tuple((path, reason) for path in paths[:LISTED_UNRUN_LIMIT])
+    rest = len(paths) - LISTED_UNRUN_LIMIT
+    # why: hundreds of per-file hits would flood the repair prompt, so files past the listing limit share one entry.
+    return (*listed, (f"{rest} more test files", reason)) if rest > 0 else listed
 
 
 def source_files(worktree: str, tests_side: Iterable[str]) -> list[str]:

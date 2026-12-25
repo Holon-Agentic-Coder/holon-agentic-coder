@@ -30,6 +30,7 @@ from sandbox_executor.entrypoint.executor.self_check_test_reach import (
     ImportGraph,
     import_graph,
     is_rule_file,
+    listed_unrun,
     tests_naming_files,
 )
 from sandbox_executor.entrypoint.executor_impacted_tests import DEFAULT_IMPACTED_TEST_CAP, _is_test_module
@@ -166,9 +167,9 @@ def discovered_tests(
     found = dict.fromkeys([*importers, *tests_naming_files(worktree, selection.named_sources, git)])
     unedited = [path for path in found if path not in edited and _is_test_module(path)]
     unrun = (
-        *((path, OVER_DISCOVERY_LIMIT) for path in unedited[DEFAULT_IMPACTED_TEST_CAP:]),
-        *((path, STOPPED_REACH) for path in head_graph.left_out),
-        *((path, STOPPED_IMPORT_REACH) for path in head_graph.stopped_importers if path not in found),
+        *listed_unrun(unedited[DEFAULT_IMPACTED_TEST_CAP:], OVER_DISCOVERY_LIMIT),
+        *listed_unrun(head_graph.left_out, STOPPED_REACH),
+        *listed_unrun((path for path in head_graph.stopped_importers if path not in found), STOPPED_IMPORT_REACH),
         # why: reach starts from a changed source, so its own parse never hides a test reaching it.
         *((path, UNREADABLE_FILE) for path in head_graph.unreadable if path not in selection.source_paths),
     )
@@ -182,7 +183,7 @@ def with_helper_tests(
     at_plan_tip = set(git([*_PLAN_TIP_LISTING, plan_tip, "--", *reached]).split("\0")) if reached else set()
     # why: a test added by the change has no plan tip version to run against the plan tip helpers.
     reached = tuple(path for path in reached if path in at_plan_tip)
-    over_limit = tuple((path, OVER_DISCOVERY_LIMIT) for path in reached[DEFAULT_IMPACTED_TEST_CAP:])
+    over_limit = listed_unrun(reached[DEFAULT_IMPACTED_TEST_CAP:], OVER_DISCOVERY_LIMIT)
     return replace(discovery, helper_reached=reached[:DEFAULT_IMPACTED_TEST_CAP], unrun=(*discovery.unrun, *over_limit))
 
 
@@ -275,7 +276,7 @@ class _BaseTestRun:
         reports: list[BaseVerdictReport] = []
         for position, (test_file, changed) in enumerate(queue):
             if self.comparison.out_of_time():
-                left = tuple((path, BUDGET_USED) for path, _changed in queue[position:])
+                left = listed_unrun((path for path, _changed in queue[position:]), BUDGET_USED)
                 return [*reports, BaseVerdictReport(unrun_test_files=left)]
             reports.append(self.report_for(test_file, changed))
         return reports
@@ -300,7 +301,7 @@ def _helper_report(
     if not discovery.helper_reached:
         return BaseVerdictReport()
     if comparison.out_of_time():
-        return BaseVerdictReport(unrun_test_files=tuple((path, BUDGET_USED) for path in discovery.helper_reached))
+        return BaseVerdictReport(unrun_test_files=listed_unrun(discovery.helper_reached, BUDGET_USED))
     source_changes = [path for path in change_set if _outside_tests(path)]
     compared = failing_with_plan_tip_helpers(comparison, source_changes, discovery.helper_reached)
     changed = tuple(entry for entry in compared.changed if entry[0] not in already_changed)

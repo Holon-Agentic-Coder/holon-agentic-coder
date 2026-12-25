@@ -180,6 +180,22 @@ def test_test_reaching_the_source_through_another_source_module_is_run(repo: Pla
     assert report.changed_test_cases == (policy_case,)
 
 
+def test_reach_stops_after_the_source_hop_limit(repo: PlanTipRepo) -> None:
+    repo.write("src/policy.py", "from src.rules import accepts\n\n\ndef allowed(rule):\n    return accepts(rule)\n")
+    repo.write("src/gate.py", "from src.policy import allowed\n\n\ndef opened(rule):\n    return allowed(rule)\n")
+    repo.write(
+        "tests/test_policy.py", "from src.policy import allowed\n\n\ndef test_allows():\n    assert allowed('x')\n"
+    )
+    repo.write("tests/test_gate.py", "from src.gate import opened\n\n\ndef test_opens():\n    assert opened('x')\n")
+
+    reached = test_reach.import_graph(str(repo.root), math.inf, lambda: 0.0, None).reached_tests([SOURCE_FILE])
+
+    assert test_reach.SOURCE_HOP_LIMIT == 1
+    assert "tests/test_policy.py" in reached
+    assert "tests/test_gate.py" not in reached
+    assert reached.index(IMPORTER_FILE) < reached.index("tests/test_policy.py")
+
+
 def test_unparseable_helper_under_tests_is_an_unreadable_file(repo: PlanTipRepo) -> None:
     repo.write("tests/broken_helper.py", "def broken(:\n")
 

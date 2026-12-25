@@ -19,6 +19,7 @@ PROTECTIVE_VERBS = frozenset(
     }
 )
 PERMIT_CUES = frozenset({"may", "allow", "allows", "allowed", "permit", "permits", "permitted"})
+SUBJECT_JOINERS = frozenset({"and", "or"})
 INFINITIVE_MARKER = "to"
 TYPOGRAPHIC_APOSTROPHE = chr(0x2019)
 CONTEXT_WINDOW = 3
@@ -46,9 +47,15 @@ def _word_after(words: list[str], position: int) -> str:
 
 
 def _is_negated_permit(words: list[str], position: int) -> bool:
-    # why: a negation earlier in the clause, as in "no test may sleep", negates the permit as well.
-    preceding_or_next = words[:position] + words[position + 1 : position + 2]
-    return any(word in NEGATION_WORDS for word in preceding_or_next)
+    joiners = [index for index in range(position) if words[index] in SUBJECT_JOINERS]
+    subject_start = joiners[-1] + 1 if joiners else 0
+    # why: only a negation opening the permit's own subject ("no test may sleep") or next to the cue negates it.
+    governing = (
+        words[subject_start : subject_start + 1]
+        + words[max(position - 1, 0) : position]
+        + words[position + 1 : position + 2]
+    )
+    return any(word in NEGATION_WORDS for word in governing)
 
 
 def banned_words(words: list[str]) -> list[str]:

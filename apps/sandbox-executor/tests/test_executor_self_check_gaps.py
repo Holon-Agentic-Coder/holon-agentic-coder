@@ -12,6 +12,7 @@ from sandbox_executor.entrypoint.executor import self_check
 from sandbox_executor.entrypoint.executor import self_check_base_tests as base_tests
 from sandbox_executor.entrypoint.executor import self_check_constructs as constructs
 from sandbox_executor.entrypoint.executor import self_check_plan_tip as plan_tip_check
+from sandbox_executor.entrypoint.executor import self_check_test_reach as test_reach
 from sandbox_executor.entrypoint.test_failure_classify import NOT_RUN, BaseSnapshot, RerunResult, rerun_ids_command
 
 from tests.executor_fixtures import PlanTipRepo, PlanTipRunFake, RepairTurnFake, SessionFake, _git_without_command_trace
@@ -362,6 +363,31 @@ def test_importers_beyond_the_discovery_limit_are_unrun_files(tmp_path: Path, mo
 
     assert report == base_tests.BaseVerdictReport(
         unrun_test_files=tuple((path, base_tests.OVER_DISCOVERY_LIMIT) for path in found[-2:])
+    )
+
+
+def test_importers_far_beyond_the_discovery_limit_share_one_unrun_entry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    extra = test_reach.LISTED_UNRUN_LIMIT + 500
+    found = [f"tests/test_rules_{number:04d}.py" for number in range(base_tests.DEFAULT_IMPACTED_TEST_CAP + extra)]
+    graph = SimpleNamespace(
+        reached_tests=lambda changed: tuple(found), left_out=(), unreadable=(), stopped_importers=()
+    )
+    monkeypatch.setattr(base_tests, "import_graph", lambda worktree, deadline, clock, plan_tip_text: graph)
+
+    report = base_tests.changed_base_verdicts(
+        str(tmp_path),
+        "a" * 40,
+        [SOURCE_FILE],
+        _git_that_must_not_run,
+        lambda argv, cwd, timeout, env: subprocess.CompletedProcess(argv, 0, "", ""),
+    )
+
+    listed = found[base_tests.DEFAULT_IMPACTED_TEST_CAP :][: test_reach.LISTED_UNRUN_LIMIT]
+    assert report.unrun_test_files == (
+        *((path, base_tests.OVER_DISCOVERY_LIMIT) for path in listed),
+        ("500 more test files", base_tests.OVER_DISCOVERY_LIMIT),
     )
 
 

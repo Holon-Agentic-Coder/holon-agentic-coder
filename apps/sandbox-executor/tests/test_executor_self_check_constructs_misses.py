@@ -52,6 +52,8 @@ PERMITTING_SENTENCES = [
     "Do not alter the environment handling",
     "Never move, rename or reformat the sleep helper",
     "Do not read files from the test environment",
+    "Tests without a real clock may sleep",
+    "No Docker and tests may sleep",
 ]
 
 

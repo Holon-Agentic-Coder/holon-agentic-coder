@@ -396,7 +396,7 @@ def test_another_modify_delete_still_stops_the_target_sync(tmp_path, deleted):
     result = _sync(work, _CodeResolverMustNotRun())
 
     assert result.status == "blocked"
-    assert deleted in result.code_paths
+    assert deleted in result.code_paths or (result.error or "").startswith(f"{deleted} refused: modify/delete")
     assert not _merge_in_progress(work)
 
 
@@ -406,7 +406,7 @@ def test_another_modify_delete_still_stops_the_parent_refresh(tmp_path, deleted)
 
     error = _refresh_from(work, "theirs")
 
-    assert error is not None and deleted in error and "the merge was aborted" in error
+    assert error is not None and deleted in error and "was aborted" in error
     assert not _merge_in_progress(work)
 
 

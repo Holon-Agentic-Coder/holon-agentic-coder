@@ -37,6 +37,12 @@ def step_down_for_quota(
         return None
     moment = now or datetime.now(UTC)
     _record_exhausted_model(exhausted, stop, moment)
+    return continue_on_next_rung(context, exhausted, stop, moment)
+
+
+def continue_on_next_rung(
+    context: StepDownTarget, exhausted: ExhaustedRunner, stop: QuotaStop, moment: datetime
+) -> dict[str, Any] | None:
     if active_flow_limits().no_fallback:
         context.log(
             f"Quota step-down disabled by --no-fallback: {exhausted.agent} / {exhausted.model} is out of quota; "

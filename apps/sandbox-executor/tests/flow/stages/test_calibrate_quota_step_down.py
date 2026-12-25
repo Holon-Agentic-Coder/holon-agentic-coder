@@ -196,6 +196,19 @@ def test_the_adapter_steps_down_the_ladder_and_records_it(home):
     assert marker.exists()
 
 
+def test_calibration_on_fable_steps_down_to_opus_5_6_and_logs_it(home):
+    context, replacement = _step_down_after_quota(model="claude-fable-5-2")
+
+    assert replacement == "claude-opus-5-6"
+    assert context.model == "claude-opus-5-6"
+    [record] = vars(context)[_STEP_DOWNS_KEY]
+    assert (record["exhausted_model"], record["replacement_model"]) == ("claude-fable-5-2", "claude-opus-5-6")
+    step_down_lines = [line for line in context.logs if "Quota step-down:" in line]
+    assert len(step_down_lines) == 1
+    assert "claude-fable-5-2" in step_down_lines[0]
+    assert "continuing on claude-opus-5-6" in step_down_lines[0]
+
+
 def test_the_adapter_stops_at_the_last_rung(home):
     last_rung = fallback_ladder("claude-agent")[-1]
     context, replacement = _step_down_after_quota(model=last_rung)

@@ -166,6 +166,48 @@ def test_an_executable_hook_in_a_hooks_path_given_on_the_command_prevents_a_reru
     assert _verdict(COMMIT, repo) == RUN_AGAIN
 
 
+def test_a_hooks_path_that_is_not_a_directory_holds_no_hook(repo: Path) -> None:
+    assert _verdict(["git", "-c", "core.hooksPath=/dev/null", "commit", "-m", "x"], repo) == RUN_AGAIN
+
+
+@pytest.fixture
+def probe_outside_the_work_tree(repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> GitProbe:
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    _git(repo, "config", "core.hooksPath", "relative-hooks")
+    monkeypatch.setenv("GIT_DIR", str(repo / ".git"))
+    monkeypatch.setenv("GIT_WORK_TREE", str(repo))
+    return subprocess_probe(str(outside), None)
+
+
+@pytest.mark.parametrize(
+    ("command", "hooks_under", "hook"),
+    [
+        (COMMIT, "repo", "pre-commit"),
+        (ADD, "repo", "reference-transaction"),
+        (["git", "fetch", "origin"], "outside", "reference-transaction"),
+    ],
+)
+def test_a_relative_hooks_path_is_searched_where_git_runs_the_command_from_outside_the_work_tree(
+    command: list[str], hooks_under: str, hook: str, tmp_path: Path, probe_outside_the_work_tree: GitProbe
+) -> None:
+    repo = tmp_path / "repo"
+    assert _verdict(command, repo, probe=probe_outside_the_work_tree) == RUN_AGAIN
+    _install_executable(tmp_path / hooks_under / "relative-hooks", hook)
+    assert _verdict(command, repo, probe=probe_outside_the_work_tree) == RetryVerdict(False, HOOK_COULD_HAVE_RUN)
+
+
+def test_a_relative_hooks_path_is_searched_only_under_the_work_tree_top_from_a_subdirectory(repo: Path) -> None:
+    subdirectory = repo / "sub"
+    subdirectory.mkdir()
+    _git(repo, "config", "core.hooksPath", "../relative-hooks")
+    probe = subprocess_probe(str(subdirectory), None)
+    _install_executable(repo / "relative-hooks", "pre-commit")
+    assert _verdict(COMMIT, repo, probe=probe) == RUN_AGAIN
+    _install_executable(repo.parent / "relative-hooks", "pre-commit")
+    assert _verdict(COMMIT, repo, probe=probe) == RetryVerdict(False, HOOK_COULD_HAVE_RUN)
+
+
 @pytest.mark.parametrize(
     ("hook", "arguments", "expected"),
     [
@@ -173,6 +215,9 @@ def test_an_executable_hook_in_a_hooks_path_given_on_the_command_prevents_a_reru
         ("commit-msg", ["-n", "-m", "x"], RUN_AGAIN),
         ("pre-commit", ["-m", "x"], RetryVerdict(False, HOOK_COULD_HAVE_RUN)),
         ("pre-commit", ["-m", "-n"], RetryVerdict(False, HOOK_COULD_HAVE_RUN)),
+        ("pre-commit", ["-m", "x", "--", "-n"], RetryVerdict(False, HOOK_COULD_HAVE_RUN)),
+        ("pre-commit", ["-m", "x", "--", "--no-verify"], RetryVerdict(False, HOOK_COULD_HAVE_RUN)),
+        ("pre-commit", ["-am", "-n"], RetryVerdict(False, HOOK_COULD_HAVE_RUN)),
         ("pre-commit", ["--no-verify", "--verify", "-m", "x"], RetryVerdict(False, HOOK_COULD_HAVE_RUN)),
         ("post-commit", ["--no-verify", "-m", "x"], RetryVerdict(False, HOOK_COULD_HAVE_RUN)),
     ],
@@ -199,21 +244,45 @@ def test_a_commit_only_skips_the_hooks_that_no_verify_skips(
         ["commit", "--file", "-"],
         ["add", "--pathspec-from-file=-"],
         ["add", "--pathspec-from-file", "-"],
+        ["commit", "-aF", "-"],
+        ["commit", "-aF-"],
+        ["commit", "-qF-"],
+        ["add", "-p"],
+        ["add", "--patch"],
+        ["add", "-i"],
+        ["add", "--interactive"],
+        ["add", "-vp", "a.txt"],
+        ["commit", "-p"],
+        ["commit", "--patch"],
+        ["commit", "--interactive"],
+        ["commit", "-ap", "-m", "x"],
     ],
 )
 def test_arguments_that_read_standard_input_are_not_run_again_without_held_input(arguments: list[str]) -> None:
     command = ["git", *arguments]
-    assert reads_standard_input(arguments[1:])
+    assert reads_standard_input(arguments[0], arguments[1:])
     not_held = record_before_first_run(command, None, input_is_held=False)
     assert decide_retry(command, not_held, None) == RetryVerdict(False, STANDARD_INPUT_NOT_HELD)
     assert record_before_first_run(command, None, input_is_held=True).refusal != STANDARD_INPUT_NOT_HELD
 
 
 @pytest.mark.parametrize(
-    "arguments", [["checkout", "-"], ["commit", "-F", "message.txt"], ["diff", "--", "--stdin"], ["log", "-1"]]
+    "arguments",
+    [
+        ["checkout", "-"],
+        ["commit", "-F", "message.txt"],
+        ["commit", "-aF", "message.txt"],
+        ["diff", "--", "--stdin"],
+        ["log", "-1"],
+        ["diff-tree", "-p", "HEAD"],
+        ["log", "-p", "-1"],
+        ["commit", "-i", "a.txt", "-m", "x"],
+        ["commit", "-mp"],
+        ["add", "--", "-p"],
+    ],
 )
 def test_arguments_that_do_not_read_standard_input(arguments: list[str]) -> None:
-    assert not reads_standard_input(arguments[1:])
+    assert not reads_standard_input(arguments[0], arguments[1:])
 
 
 def test_a_reader_with_held_standard_input_is_run_again() -> None:

@@ -18,7 +18,6 @@ from sandbox_executor.git_object_retry import (
     UnreadableObjectCalledProcessError,
     WaitBudget,
     git_subcommand,
-    is_retry_safe,
     lasting_failure_note,
     run_with_object_retry,
     unreadable_loose_object,
@@ -53,7 +52,9 @@ PROOF_READS = frozenset({HEAD, INDEX, REFS, WORK_TREE, PLACES, PARENT, PARENTS, 
 read = functools.partial(subprocess.CompletedProcess, ["git"])
 WORK_TREE_ROOT = Path(__file__).parent
 NO_HOOK_PLACES = read(
-    0, "".join(f"{WORK_TREE_ROOT / place}\n" for place in ("", "no-hooks", "git", "index", "objects"))
+    0,
+    "true\nno-hooks\n"
+    + "".join(f"{WORK_TREE_ROOT / place}\n" for place in ("", "no-hooks", "git", "index", "objects")),
 )
 
 
@@ -170,7 +171,6 @@ def test_every_other_git_failure_runs_once(
     ],
 )
 def test_retry_safe_commands_are_listed(command: list[str], waits: list[float], tmp_path: Path) -> None:
-    assert is_retry_safe(command)
     git = ScriptedGit(UNREADABLE_READ, SUCCEEDED)
     assert GitRepository(str(tmp_path / "missing-repo"), runner=git).run(command).returncode == 0
     assert git.runs == [command, command]
@@ -198,7 +198,6 @@ def test_unlisted_git_commands_run_once_and_still_carry_the_note_first(
     command: list[str], waits: list[float], tmp_path: Path
 ) -> None:
     repo = str(tmp_path / "missing-repo")
-    assert not is_retry_safe(command)
     git = ScriptedGit(UNREADABLE_READ)
     res = GitRepository(repo, runner=git).run(command, check=False)
     assert len(git.calls) == 1
@@ -222,7 +221,6 @@ def test_merge_outside_the_retry_list_names_the_reason() -> None:
 def test_global_options_are_skipped_to_find_the_subcommand() -> None:
     assert git_subcommand(["git", "-C", "dir", "-c", "k=v=w", "fetch", "origin"]) == "fetch"
     assert git_subcommand(["fetch"]) is None
-    assert not is_retry_safe(["status"])
 
 
 def test_run_git_retries_a_transient_unreadable_object(
@@ -638,6 +636,26 @@ def test_proofs_of_a_real_repository_are_read_without_the_runner(tmp_path: Path)
 
     GitRepository(tmp_path, runner=echoing_runner).run(["add", "a.txt"])
     assert runner_commands == [["git", "add", "a.txt"]]
+
+
+def test_each_proof_of_an_environment_without_git_variables_is_read_once_before_the_first_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    for variable in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY"):
+        monkeypatch.delenv(variable, raising=False)
+    monkeypatch.delenv("GIT_ALTERNATE_OBJECT_DIRECTORIES", raising=False)
+    real_run = subprocess.run
+    direct_reads: list[str] = []
+
+    def counting_run(command: list[str], *args: Any, **kwargs: Any) -> Any:
+        direct_reads.append(" ".join(command))
+        return real_run(command, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", counting_run)
+    GitRepository(tmp_path, runner=lambda cmd, **kwargs: SUCCEEDED).run(["add", "a.txt"])
+    assert f"git {PLACES}" in direct_reads
+    assert len(direct_reads) == len(set(direct_reads))
 
 
 @pytest.mark.parametrize("raised", [OSError("runner gone"), TimeoutError("probe timed out")])

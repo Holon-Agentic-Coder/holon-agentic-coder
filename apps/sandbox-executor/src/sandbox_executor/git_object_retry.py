@@ -13,7 +13,6 @@ from typing import Any
 
 from sandbox_executor.git_missing_object import missing_object_id, missing_object_note
 from sandbox_executor.git_retry_proof import decide_retry, record_before_first_run
-from sandbox_executor.git_retry_proof import is_retry_safe as is_retry_safe
 from sandbox_executor.git_retry_state import GitProbe, split_global_options
 
 # why: retries are logged beside run_git's own lines; one logger name keeps the existing log filters stable

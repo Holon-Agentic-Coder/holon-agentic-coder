@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import os
 import re
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 
 from sandbox_executor.git_retry_state import (
@@ -13,6 +13,7 @@ from sandbox_executor.git_retry_state import (
     GitRead,
     SplitCommand,
     clone_destination,
+    options_before_paths,
     read_answer,
     read_head,
     read_listing,
@@ -32,6 +33,9 @@ READ_IN_ANOTHER_PLACE = "the proof after the first run was read in another repos
 # why: git answers the redirecting variables here, so a proof read under another environment names another place
 REPOSITORY_PLACES_READ = (
     "rev-parse",
+    "--is-inside-work-tree",
+    "--git-path",
+    "hooks",
     "--path-format=absolute",
     "--show-toplevel",
     "--git-path",
@@ -61,11 +65,13 @@ _ELIGIBLE_WRITERS = frozenset({"fetch", "commit", "add"})
 # why: a plain checkout may move a branch or overwrite files; only a detached checkout restarts cleanly
 _ELIGIBLE_CHECKOUT_OPTION = "--detach"
 
-_PLACES_ANSWERED = 5
+_PLACES_ANSWERED = 7
+_INSIDE_WORK_TREE = "true"
 _HOOK_NAME = re.compile(r"[a-z0-9-]+")
 _HOOKS_SKIPPED_WITHOUT_VERIFICATION = frozenset({"pre-commit", "commit-msg"})
 _NO_VERIFICATION_OPTIONS = frozenset({"--no-verify", "-n"})
 _VERIFICATION_OPTION = "--verify"
+_SHORT_OPTION_CLUSTER = re.compile(r"-[^-].+")
 _COMMIT_OPTIONS_WITH_VALUE = frozenset(
     {
         "-m",
@@ -139,14 +145,16 @@ def _work_tree_entries(root: str, zero_terminated_listing: str) -> tuple[WorkTre
 
 def _skips_verification(commit_arguments: Sequence[str]) -> bool:
     skipped = False
-    tokens = iter(commit_arguments)
+    tokens = iter(options_before_paths(commit_arguments))
     for token in tokens:
         if token in _COMMIT_OPTIONS_WITH_VALUE:
             next(tokens, None)
-        elif token in _NO_VERIFICATION_OPTIONS:
-            skipped = True
-        elif token == _VERIFICATION_OPTION:
-            skipped = False
+            continue
+        # why: the last letter of a cluster may take the next argument as its value, as in -am -n
+        if _SHORT_OPTION_CLUSTER.fullmatch(token):
+            return False
+        if token in _NO_VERIFICATION_OPTIONS or token == _VERIFICATION_OPTION:
+            skipped = token != _VERIFICATION_OPTION
     return skipped
 
 
@@ -158,16 +166,19 @@ def _runnable_hooks(hooks_directory: str) -> frozenset[str] | None:
                 for entry in entries
                 if _HOOK_NAME.fullmatch(entry.name) and entry.is_file() and os.access(entry.path, os.X_OK)
             )
-    except FileNotFoundError:
+    except (FileNotFoundError, NotADirectoryError):
         return frozenset()
     except OSError:
         return None
 
 
-def _hook_could_run(split: SplitCommand, hooks_directory: str) -> bool | None:
-    hooks = _runnable_hooks(hooks_directory)
-    if hooks is None:
-        return None
+def _hook_could_run(split: SplitCommand, hooks_directories: Iterable[str]) -> bool | None:
+    hooks: frozenset[str] = frozenset()
+    for hooks_directory in hooks_directories:
+        runnable = _runnable_hooks(hooks_directory)
+        if runnable is None:
+            return None
+        hooks |= runnable
     if split.subcommand == "commit" and _skips_verification(split.arguments):
         hooks -= _HOOKS_SKIPPED_WITHOUT_VERIFICATION
     return bool(hooks)
@@ -184,7 +195,12 @@ def read_snapshot(read: GitRead, split: SplitCommand) -> RepositorySnapshot | No
     places = _repository_places(read, options)
     if places is None:
         return None
-    work_tree_root, hooks_directory = places[:2]
+    inside_work_tree, told_hooks_path, work_tree_root, hooks_directory = places[:4]
+    hooks_directories = [hooks_directory]
+    # why: outside the work tree a command that needs it moves to its top before a relative core.hooksPath is
+    # why: looked up, while rev-parse and fetch stay where they were started, so both places can hold the hook
+    if inside_work_tree != _INSIDE_WORK_TREE:
+        hooks_directories.append(os.path.join(work_tree_root, told_hooks_path))
     head = read_head(read, options)
     index, refs, work_tree_listing = (
         read_listing(read, options, listing)
@@ -193,7 +209,7 @@ def read_snapshot(read: GitRead, split: SplitCommand) -> RepositorySnapshot | No
     if head is None or index is None or refs is None or work_tree_listing is None:
         return None
     work_tree = _work_tree_entries(work_tree_root, work_tree_listing)
-    hook_could_run = _hook_could_run(split, hooks_directory)
+    hook_could_run = _hook_could_run(split, hooks_directories)
     if work_tree is None or hook_could_run is None:
         return None
     return RepositorySnapshot(places, head, index, refs, work_tree, hook_could_run)
@@ -241,13 +257,8 @@ def _is_on_the_retry_list(split: SplitCommand) -> bool:
     return _is_eligible_writer(split)
 
 
-def is_retry_safe(command: Sequence[str]) -> bool:
-    split = split_global_options(command)
-    return split is not None and _is_on_the_retry_list(split)
-
-
 def _refusal_known_before_the_first_run(split: SplitCommand, probe: GitProbe | None, input_is_held: bool) -> str:
-    if reads_standard_input(split.arguments) and not input_is_held:
+    if reads_standard_input(split.subcommand, split.arguments) and not input_is_held:
         return STANDARD_INPUT_NOT_HELD
     if not _is_on_the_retry_list(split):
         return NOT_ON_THE_RETRY_LIST.format(subcommand=split.subcommand)

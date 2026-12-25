@@ -22,7 +22,9 @@ from sandbox_executor.entrypoint.test_failure_classify import NOT_RUN, RerunResu
 from sandbox_executor.entrypoint.test_failure_record import recorded_failures
 from sandbox_executor.entrypoint.test_measurement import TestMeasurement
 from sandbox_executor.flow import FlowContext, FlowStage, StageResult, StageStatus
+from sandbox_executor.flow.review import local_tests
 from sandbox_executor.flow.review.background_test_measurement import BackgroundSuite
+from sandbox_executor.git import run_git
 from sandbox_executor.intent_assumption_rules import default_assumptions_fields
 from sandbox_executor.ledger import read_merged_rows, read_merged_rows_at_ref
 from sandbox_executor.naming import model_code, ticker_for
@@ -38,6 +40,7 @@ from sandbox_executor.review_report import ROLES_CLOSE, ROLES_OPEN
 from sandbox_executor.review_target import DiffVerdict
 
 from tests.flow.github.fake_github import FakeGitHub, merge_view
+from tests.gh_probe_stub import stubbed_mergeability_read
 
 unreduced_agent_context = partial(FlowContext, agent="a", model="m", token_reduce=False)
 
@@ -651,6 +654,13 @@ def write_runner_record(path: str, cases: Sequence[str], **totals: int) -> None:
     Path(path).write_text(f"<testsuites>{suite}</testsuites>", encoding="utf-8")
 
 
+def bind_id_reruns(
+    monkeypatch: pytest.MonkeyPatch, rerun: Callable[..., Any], base_snapshot: Callable[..., Any]
+) -> None:
+    monkeypatch.setattr(local_tests, "run_failing_ids", rerun)
+    monkeypatch.setattr(local_tests, "BaseSnapshot", base_snapshot)
+
+
 class StubIdReruns:
     def __init__(self) -> None:
         self.passes: list[bool] = []
@@ -807,3 +817,83 @@ class StubSuiteSpawns:
 
     def live(self) -> list[StubSuiteProcess]:
         return [process for process in self.processes if process.returncode is None]
+
+
+def bind_suite_stub(monkeypatch: pytest.MonkeyPatch, spawns: StubSuiteSpawns) -> StubSuiteSpawns:
+    monkeypatch.setattr(local_tests, "background_suite", spawns.suite)
+    monkeypatch.setattr(local_tests, "run_git", run_git)
+    return spawns
+
+
+def guard_flow_processes(
+    monkeypatch: pytest.MonkeyPatch, answer: Callable[[Any], Any] = stubbed_mergeability_read
+) -> None:
+    monkeypatch.setattr(
+        "sandbox_executor.calibration_format.repository_prettier_failure", lambda report_rel, repo_dir: None
+    )
+    real_run = subprocess.run
+
+    def guarded_run(cmd, *args, **kwargs):
+        if isinstance(cmd, (list, tuple)) and cmd and cmd[0] == "npx":
+            raise AssertionError(f"real npx invoked: {cmd}")
+        stubbed = answer(cmd)
+        return stubbed if stubbed is not None else real_run(cmd, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", guarded_run)
+
+
+def build_flow_repos(root: Path) -> None:
+    origin = root / "origin.git"
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(origin)], check=True, capture_output=True)
+    seed = root / "seed"
+    subprocess.run(["git", "init", "-q", "-b", "main", str(seed)], check=True, capture_output=True)
+    for name in ("intents.jsonl", "plans.jsonl", "executions.jsonl"):
+        (seed / "holon-knowledge" / "ledger").mkdir(parents=True, exist_ok=True)
+        (seed / "holon-knowledge" / "ledger" / name).write_text("", encoding="utf-8")
+    (seed / ".gitignore").write_text(".holon/\nholon-knowledge/.index/\n", encoding="utf-8")
+    (seed / "src").mkdir()
+    (seed / "src" / "app.py").write_text("print('hi')\n", encoding="utf-8")
+    _git(seed, "add", "-A")
+    _git(seed, "commit", "-q", "-m", "seed")
+    _git(seed, "remote", "add", "origin", str(origin))
+    _git(seed, "push", "-q", "origin", "main")
+    subprocess.run(["git", "clone", "-q", str(origin), str(root / "host")], check=True, capture_output=True)
+
+
+REVIEW_RESUME_INTENT_BRANCH, REVIEW_RESUME_PLAN_BRANCH = "I-1-x/_", "I-1-x/P-2-a-b/_"
+
+
+@dataclass(frozen=True)
+class ReviewResume:
+    host: Path
+    origin: Path
+    measured: str
+    checkpoint: Path
+
+
+def _ledger_branch(host: Path, branch: str, ledger: str, row: dict[str, Any]) -> None:
+    _git(host, "checkout", "-q", "-b", branch)
+    _append_jsonl(host / "holon-knowledge" / "ledger" / ledger, row)
+    _git(host, "commit", "-q", "-am", f"record {ledger}")
+
+
+def build_review_resume(root: Path) -> ReviewResume:
+    build_flow_repos(root)
+    host = root / "host"
+    intent = {"slug": "x", "title": "X", "goal": "g", "target_branch": "main", "status": "created", "branch": "I-1-x"}
+    plan = {"plan_id": "P-2-a-b", "intent_branch": REVIEW_RESUME_INTENT_BRANCH, "status": "proposed"}
+    _ledger_branch(host, REVIEW_RESUME_INTENT_BRANCH, "intents.jsonl", intent)
+    _ledger_branch(host, REVIEW_RESUME_PLAN_BRANCH, "plans.jsonl", plan)
+    _git(host, "checkout", "-q", "-b", DEFERRED_EXECUTION_BRANCH)
+    (host / "src" / "app.py").write_text("print('executed')\n", encoding="utf-8")
+    _git(host, "commit", "-q", "-am", "execute")
+    measured = _git(host, "rev-parse", "HEAD")
+    _append_jsonl(host.joinpath(*_EXECUTIONS_LEDGER), deferred_stage_3_row(measured))
+    _git(host, "commit", "-q", "-am", "record the deferred stage 3")
+    _git(host, "push", "-q", "origin", "--all")
+    context = background_review_context(host, background_test_measurement=False, intent_data=intent)
+    context.intent_branch, context.plan_branch = REVIEW_RESUME_INTENT_BRANCH, REVIEW_RESUME_PLAN_BRANCH
+    context.stage_results["execute"].payload["head_sha"] = measured
+    checkpoint = root / "checkpoint.json"
+    checkpoint.write_text(json.dumps({"context": context.to_dict(), "current_stage": "review"}), encoding="utf-8")
+    return ReviewResume(host, root / "origin.git", measured, checkpoint)

@@ -482,10 +482,6 @@ def test_an_excluded_path_halt_is_decided_again_after_the_amendment_row_moves_th
     assert not resumed.get("blocked_on") and "blocked_on" not in ctx.review_state
 
 
-def _gate_at(ctx: FlowContext, work: Path, head: str) -> tuple[str, ...]:
-    return scope_gate_blockers(ctx, str(work), head, base_branch="main")
-
-
 def _push_widened_file_change(work: Path) -> str:
     (work / "tests" / "test_app.py").write_text("def test_app():\n    assert True\n", encoding="utf-8")
     _git(work, "commit", "-q", "-am", "later round change")
@@ -503,8 +499,8 @@ def test_a_widened_file_passes_the_scope_gate_in_the_same_and_every_later_round(
 
     widened_head = _origin_head(work)
     assert "tests/test_app.py" in _git(work, "diff", "--name-only", f"origin/main...{widened_head}")
-    assert _gate_at(ctx, work, widened_head) == ()
-    assert _gate_at(ctx, work, _push_widened_file_change(work)) == ()
+    assert scope_gate_blockers(ctx, str(work), widened_head, base_branch="main") == ()
+    assert scope_gate_blockers(ctx, str(work), _push_widened_file_change(work), base_branch="main") == ()
 
 
 def test_a_resume_after_a_widening_reads_the_same_touch_set_as_the_run_that_made_it(
@@ -519,4 +515,5 @@ def test_a_resume_after_a_widening_reads_the_same_touch_set_as_the_run_that_made
 
     assert resumed_touch_set is not None
     assert [entry.path for entry in resumed_touch_set.entries] == ["src/app.py", "tests/test_app.py"]
-    assert _gate_at(resumed_ctx, work, head) == _gate_at(ctx, work, head) == ()
+    resumed_blockers = scope_gate_blockers(resumed_ctx, str(work), head, base_branch="main")
+    assert resumed_blockers == scope_gate_blockers(ctx, str(work), head, base_branch="main") == ()

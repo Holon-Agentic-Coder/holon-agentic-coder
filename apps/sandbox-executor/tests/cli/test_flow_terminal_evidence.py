@@ -798,9 +798,7 @@ def test_a_held_row_keeps_the_earlier_met_evidence_for_the_next_run_but_attests_
     }
     body = resolution_row(held)
 
-    assert list(earlier_met_rows(body, with_held=True).values()) == [
-        frozenset({"src/feature.py", "tests/test_feature.py"})
-    ]
+    assert list(earlier_met_rows(body, with_held=True).values()) == [["src/feature.py", "tests/test_feature.py"]]
     assert earlier_met_rows(body) == {}
 
 

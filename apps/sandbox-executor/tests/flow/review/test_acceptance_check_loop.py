@@ -298,3 +298,23 @@ def test_a_ticked_box_an_earlier_merged_pull_request_attests_is_not_asked(tmp_pa
     assert check.calls[0]["criteria"] == list(asked)
     assert res["consensus"]["approved"] is True
     assert res["consensus"][ACCEPTANCE_RECORD_KEY]["criteria"] == list(asked)
+
+
+def test_stale_unmet_acceptance_findings_are_dropped_when_a_new_head_is_pushed(tmp_path):
+    passes = {"count": 0}
+
+    def objects_on_second_head(_size: int):
+        passes["count"] += 1
+        return with_clean_peers([objecting_reviewer(2)] if passes["count"] == 2 else [])
+
+    ensemble = FakeEnsemble(objects_on_second_head)
+    check = ScriptedCheck(verdicts_reply(CRITERIA[0]), verdicts_reply(), ensemble=ensemble)
+    resolver = RecordingResolver(pushed_heads=["fixed-head-1", "fixed-head-2"])
+
+    res, _ctx = run_loop(tmp_path, check, LoopSetup(ensemble=ensemble, resolver=resolver, max_iterations=4))
+
+    assert len(resolver.findings) == 2
+    assert any(row.id.startswith("ACC-") for row in resolver.findings[0])
+    assert not any(row.id.startswith("ACC-") for row in resolver.findings[1])
+    assert [call["head_sha"] for call in check.calls][1] == "fixed-head-2"
+    assert res["consensus"]["approved"] is True

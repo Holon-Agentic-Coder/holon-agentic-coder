@@ -223,6 +223,19 @@ def check_approved_head(rt: _LoopRuntime, state: loop_state._ReviewLoopState) ->
     return _outcome_of(record, criteria, head_sha)
 
 
+def clear_unmet_on_new_head(state: loop_state._ReviewLoopState) -> None:
+    state.acceptance_unmet = ()
+    prefix = f"{ACCEPTANCE_FINDING_PREFIX}-"
+    state.carried_rows = [row for row in state.carried_rows if not row.id.startswith(prefix)]
+
+
+def drop_stale_unmet(state: loop_state._ReviewLoopState) -> None:
+    record, head = state.acceptance_record, state.reviewed_head_sha
+    if record is None or not head or head in (record.get("head_sha"), record.get(COVERS_HEAD_KEY)):
+        return
+    clear_unmet_on_new_head(state)
+
+
 def unmet_findings(iteration: int, unmet: Sequence[tuple[str, str]]) -> list[FindingRow]:
     return [
         FindingRow(

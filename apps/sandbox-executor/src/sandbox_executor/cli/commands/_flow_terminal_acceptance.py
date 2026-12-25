@@ -15,6 +15,7 @@ from sandbox_executor.cli.commands._flow_terminal_attestation import (
     UNTICKED_WITHOUT_NEW_EVIDENCE_REASON,
     earlier_met_rows,
     repeats_earlier_met_report,
+    resolution_evidence_marker,
     resolution_header,
     resolution_marker,
     resolution_row,
@@ -147,7 +148,11 @@ def _sync_resolution_comment(
 ) -> bool:
     marker = resolution_marker(verdict.pr_number)
     header = resolution_header(verdict.pr_number, verdict.head_sha, evaluated)
-    body = "\n".join([header, "", *map(resolution_row, evaluated), "", marker])
+    evidence_marker = resolution_evidence_marker(evaluated)
+    lines = [header, "", *map(resolution_row, evaluated), "", marker]
+    if evidence_marker is not None:
+        lines.append(evidence_marker)
+    body = "\n".join(lines)
     for comment in issue_data.get("comments") or []:
         if not isinstance(comment, dict) or marker not in str(comment.get("body") or ""):
             continue
@@ -189,17 +194,27 @@ def _earlier_resolution_body(issue_data: dict[str, Any], pr_number: str) -> str:
 
 
 def _evaluate_all_boxes(
-    raw_boxes: list[dict[str, Any]], evidence: PullRequestEvidence, earlier_met: dict[str, frozenset[str]]
+    raw_boxes: list[dict[str, Any]], evidence: PullRequestEvidence, earlier_met: dict[str, list[str]]
 ) -> list[dict[str, Any]]:
+    changed_set = {path.removeprefix("./") for path in evidence.changed_paths}
     results: list[dict[str, Any]] = []
     for box in raw_boxes:
         text = str(box["text"])
         met, reason = criterion_verdict(text, box["checked"], evidence)
         cited = cited_evidence(text, evidence) if met else ()
         held: dict[str, Any] = {}
-        if met and not box["checked"] and repeats_earlier_met_report(text, cited, earlier_met):
+        if (
+            met
+            and not box["checked"]
+            and repeats_earlier_met_report(
+                text,
+                cited,
+                earlier_met,
+                path_exists_at_head=lambda path: path in changed_set or evidence.path_exists_at_head(path),
+            )
+        ):
             met, reason = False, UNTICKED_WITHOUT_NEW_EVIDENCE_REASON
-            held = {"held_evidence": tuple(sorted(earlier_met[normalised_criterion(text)]))}
+            held = {"held_evidence": tuple(earlier_met[normalised_criterion(text)])}
         results.append({**box, "was_checked": box["checked"], "met": met, "reason": reason, "evidence": cited, **held})
     return results
 

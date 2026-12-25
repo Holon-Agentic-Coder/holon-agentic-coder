@@ -1,21 +1,28 @@
 from __future__ import annotations
 
+from contextlib import contextmanager
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from sandbox_executor import review_ensemble
 from sandbox_executor.budgets_timer import BudgetBreach
 from sandbox_executor.flow import FlowContext, load_checkpoint, run_review_loop, save_checkpoint
 from sandbox_executor.flow.review import local_tests, loop_iteration
 from sandbox_executor.flow.review.loop_state import _ReviewLoopState
 from sandbox_executor.flow.review.stall_guard import (
+    _ISOLATION_FAILURE_PREFIX,
     _ensemble_failure_summary,
     _every_reviewer_stalled,
+    _handle_all_stall_round,
     _stall_failure_message,
     _stall_retry_refusal,
 )
 from sandbox_executor.flow.stages.review import _halted_review_message
 from sandbox_executor.ledger import read_merged_rows
+from sandbox_executor.review_failure import OnceSleeper
+from sandbox_executor.review_request import ReviewRequest
 from sandbox_executor.review_target import ReviewTarget
 
 from tests.flow.helpers import _git
@@ -283,3 +290,103 @@ def test_halted_review_message_falls_back_to_the_recorded_stall_message(tmp_path
     del ctx.review_state["review_stall_stop"]
     plain_message = _halted_review_message(ctx, loop_res, None, {}, summaries)
     assert plain_message == f"Autonomous review failed: the reviewer ensemble did not complete ({summaries})."
+
+
+ISOLATION_REASON = (
+    f"{_ISOLATION_FAILURE_PREFIX}: Git command failed with exit code 128: git clone\n"
+    "error: unable to open loose object 1234567890abcdef1234567890abcdef12345678: Permission denied\n"
+    "git could not read object 1234567890abcdef1234567890abcdef12345678 after 4 attempts; "
+    "the flow is resumable once the object is readable"
+)
+
+
+def _review_iterations(repo_dir: Path) -> set[Any]:
+    rows = read_merged_rows(str(repo_dir / LEDGER))
+    return {row["review_iteration"] for row in rows if row.get("review_iteration")}
+
+
+def _isolation_round_reviewers() -> list[Any]:
+    return [clean_reviewer(1), *failed_reviewers(2, reason=ISOLATION_REASON), clean_reviewer(3)]
+
+
+def _stub_round(reviewers: list[Any], counted_passes: int = 1) -> tuple[Any, _ReviewLoopState]:
+    logged: list[str] = []
+    rt = SimpleNamespace(
+        counted_passes=counted_passes, context=SimpleNamespace(review_state={}, log=logged.append, logged=logged)
+    )
+    state = _ReviewLoopState.create(1, 2, False, review_target=EXEC_TARGET)
+    state.iteration = 3
+    state.reviewers = reviewers
+    return rt, state
+
+
+def test_failed_isolation_round_takes_back_the_iteration_and_the_counted_pass():
+    rt, state = _stub_round(_isolation_round_reviewers())
+    assert _handle_all_stall_round(rt, state) is True
+    assert state.iteration == 2
+    assert rt.counted_passes == 0
+    assert state.infra_error is not None
+    assert "1 of 3 reviewers could not get an isolated copy" in state.infra_error
+    assert "resumable" in state.infra_error
+    assert "1234567890abcdef1234567890abcdef12345678" in state.infra_error
+    assert "review_stall_stop" not in rt.context.review_state
+    assert rt.context.logged == [f"[Review Loop] {state.infra_error}"]
+
+
+def test_round_without_isolation_failure_keeps_its_counters():
+    rt, state = _stub_round([clean_reviewer(1), *failed_reviewers(2)])
+    assert _handle_all_stall_round(rt, state) is False
+    assert state.iteration == 3
+    assert rt.counted_passes == 1
+    assert state.infra_error is None
+
+
+def test_reused_approved_reviewers_never_count_as_failed_isolation():
+    rt, state = _stub_round([clean_reviewer(1), clean_reviewer(2)], counted_passes=0)
+    assert _handle_all_stall_round(rt, state) is False
+    assert rt.counted_passes == 0
+
+
+def test_isolation_prefix_matches_the_reason_the_ensemble_records(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    @contextmanager
+    def unisolatable(*_args: Any, **_kwargs: Any) -> Any:
+        raise OSError("clone failed")
+        yield
+
+    monkeypatch.setattr(review_ensemble, "isolated_reviewer", unisolatable)
+    monkeypatch.setattr(review_ensemble, "_record", lambda _request, results, result: results.append(result))
+    request = ReviewRequest(str(tmp_path), "head", "main", "title", "body", "diff", 1)
+    slots = review_ensemble._ReviewerSlots(request, "fake-agent", "fake-model", {}, OnceSleeper(lambda _s: None))
+    results: list[Any] = []
+    review_ensemble._record_isolated_reviewer(slots, str(tmp_path), results, 1)
+    assert results[0].failure_reason.startswith(f"{_ISOLATION_FAILURE_PREFIX}: ")
+
+
+def test_failed_isolation_round_is_not_counted_across_a_resume(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    _fixed_reviewed_head(monkeypatch, "isolation-head")
+    ctx = _ensemble_ctx(tmp_path)
+    failed_round = FakeEnsemble(_isolation_round_reviewers())
+    resumed_round = FakeEnsemble()
+    with _LoopStubs():
+        with monkeypatch.context() as isolation_round:
+            isolation_round.setattr(local_tests, "run_measurement", _forbid)
+            isolation_round.setattr(loop_iteration, "inspect_ci", _forbid)
+            res = run_review_loop(
+                ctx, target=EXEC_TARGET, max_iterations=2, ensemble_size=3, run_ensemble_fn=failed_round
+            )
+        recorded_before_resume = _review_iterations(tmp_path)
+        restored = load_checkpoint(save_checkpoint(ctx, str(tmp_path / "checkpoint.json"))).context
+        resumed = run_review_loop(
+            restored, target=EXEC_TARGET, max_iterations=2, ensemble_size=3, run_ensemble_fn=resumed_round
+        )
+    assert len(failed_round.calls) == 1
+    assert res["total_iterations"] == 0
+    assert res["consensus"]["passes"] == 0
+    assert res["consensus"]["status"] == "failed"
+    assert "could not get an isolated copy" in res["error"]
+    assert "resumable" in res["error"]
+    assert "review_stall_stop" not in ctx.review_state
+    assert [call["request"].iteration for call in resumed_round.calls] == [1]
+    assert resumed["total_iterations"] == 1
+    assert recorded_before_resume == set()
+    assert _review_iterations(tmp_path) == {1}

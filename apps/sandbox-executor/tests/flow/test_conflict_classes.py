@@ -11,6 +11,7 @@ from sandbox_executor.flow.conflict_classes import ConflictClass, classify_merge
 from sandbox_executor.flow.conflict_classes_lists import appended_list_union
 from sandbox_executor.flow.conflict_classes_resolve import resolve_mechanical
 from sandbox_executor.ledger import read_merged_rows
+from sandbox_executor.ledger.promoted_fragment import PromotedFragmentRefusal
 
 from tests.flow.helpers import _git
 from tests.flow_repo_templates import FlowCommit, build_flow_history
@@ -71,6 +72,44 @@ def test_a_fragment_promoted_on_the_target_keeps_the_branch_copy(tmp_path: Path)
     assert _git(work, "diff", "--name-only", "--diff-filter=U") == ""
     rows = read_merged_rows(str(work / LEDGER))
     assert [row["execution_id"] for row in rows] == ["E-base", "E-flow"]
+
+
+def test_a_fragment_promoted_on_the_flow_branch_keeps_only_the_target_rows_not_yet_canonical(tmp_path: Path):
+    promoted = _row("E-base", "2026-11-01T00:00:00Z")
+    flow = {LEDGER: promoted, FRAGMENT: None}
+    target = {FRAGMENT: promoted + _row("E-main", "2026-11-03T00:00:00Z")}
+    work, paths = _worktree_mid_conflicting_merge(tmp_path, {LEDGER: "", FRAGMENT: promoted}, flow, target)
+
+    _, outcome = _classify_and_resolve(work, paths)
+
+    assert outcome.resolved == [(FRAGMENT, ConflictClass.LEDGER)] and outcome.code_paths == []
+    assert (work / FRAGMENT).read_text(encoding="utf-8") == _row("E-main", "2026-11-03T00:00:00Z")
+    assert (work / LEDGER).read_text(encoding="utf-8") == promoted
+    assert _git(work, "diff", "--name-only", "--diff-filter=U") == ""
+
+
+def test_a_refused_promoted_fragment_stops_the_mechanical_resolution(tmp_path: Path):
+    promoted = _row("E-base", "2026-11-01T00:00:00Z")
+    flow = {FRAGMENT: _row("E-base", "2026-11-01T00:00:01Z") + _row("E-flow", "2026-11-03T00:00:00Z")}
+    target = {LEDGER: promoted, FRAGMENT: None}
+    work, paths = _worktree_mid_conflicting_merge(tmp_path, {LEDGER: "", FRAGMENT: promoted}, flow, target)
+
+    with pytest.raises(PromotedFragmentRefusal, match=f"{FRAGMENT} refused \\(deleted on the side merged in\\)"):
+        _classify_and_resolve(work, paths)
+
+    assert _git(work, "diff", "--name-only", "--diff-filter=U") == FRAGMENT
+
+
+def test_a_modify_delete_of_the_canonical_ledger_is_still_left_to_the_code_resolver(tmp_path: Path):
+    base = _row("E-base", "2026-11-01T00:00:00Z")
+    flow = {LEDGER: base + _row("E-flow", "2026-11-03T00:00:00Z")}
+    work, paths = _worktree_mid_conflicting_merge(tmp_path, {LEDGER: base}, flow, {LEDGER: None})
+
+    classified, outcome = _classify_and_resolve(work, paths)
+
+    assert classified == [(LEDGER, ConflictClass.LEDGER)]
+    assert outcome.resolved == [] and outcome.code_paths == [LEDGER]
+    assert _git(work, "diff", "--name-only", "--diff-filter=U") == LEDGER
 
 
 def _conflicting_kb_entries(tmp_path: Path, *titles: str):

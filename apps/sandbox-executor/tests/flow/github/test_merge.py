@@ -587,3 +587,64 @@ def test_a_plan_side_reordered_base_row_is_refused_naming_the_ledger_file(repos)
     assert f"({PENDING_LEDGER} refused: ledger conflict is not append-only: theirs" in merged.reason
     assert _git(origin, "rev-parse", f"refs/heads/{CHILD_EXEC}").strip() == before
     assert len(_git(host, "worktree", "list").splitlines()) == 1
+
+
+PLANS_LEDGER = "holon-knowledge/ledger/plans.jsonl"
+PROMOTED = "holon-knowledge/ledger/pending/plans/I-1.jsonl"
+
+
+def _promote_on_plan(work: Path) -> None:
+    _git(work, "checkout", "-q", "-B", PLAN, f"origin/{PLAN}")
+    (work / PLANS_LEDGER).write_text(LEDGER_LINES["older"] + LEDGER_LINES["b1"], encoding="utf-8")
+    _git(work, "rm", "-q", PROMOTED)
+    _git(work, "add", "-A")
+    _git(work, "commit", "-q", "-m", "promote pending fragments")
+    _git(work, "push", "-q", "origin", f"HEAD:refs/heads/{PLAN}")
+
+
+def test_parent_integration_keeps_only_the_promoted_fragment_rows_not_yet_canonical(repos):
+    origin, host, work = repos
+    _commit(work, PLAN, f"origin/{PLAN}", PLANS_LEDGER, LEDGER_LINES["older"])
+    _commit(work, PLAN, PLAN, PROMOTED, LEDGER_LINES["b1"])
+    _git(work, "checkout", "-q", "-B", CHILD_EXEC, f"origin/{CHILD_EXEC}")
+    _git(work, "merge", "-q", "--no-edit", PLAN)
+    _commit(work, CHILD_EXEC, CHILD_EXEC, PROMOTED, LEDGER_LINES["b1"] + LEDGER_LINES["o1"])
+    _promote_on_plan(work)
+
+    merged = merge_module.merge_branch_detailed(str(host), PLAN, CHILD_EXEC, "merge plan in")
+
+    assert merged.target_sha is not None and merged.reason == ""
+    assert _git(origin, "show", f"{merged.target_sha}:{PROMOTED}") == LEDGER_LINES["o1"].strip()
+    plan_ledger = _git(origin, "show", f"refs/heads/{PLAN}:{PLANS_LEDGER}")
+    assert _git(origin, "show", f"{merged.target_sha}:{PLANS_LEDGER}") == plan_ledger
+
+
+def test_parent_integration_still_stops_on_a_code_file_modify_delete(repos):
+    origin, host, work = repos
+    _commit(work, CHILD_EXEC, f"origin/{CHILD_EXEC}", "README.md", "child\n")
+    _git(work, "checkout", "-q", "-B", PLAN, f"origin/{PLAN}")
+    _git(work, "rm", "-q", "README.md")
+    _git(work, "commit", "-q", "-m", "drop the readme")
+    _git(work, "push", "-q", "origin", f"HEAD:refs/heads/{PLAN}")
+    before = _git(origin, "rev-parse", f"refs/heads/{CHILD_EXEC}").strip()
+
+    merged = merge_module.merge_branch_detailed(str(host), PLAN, CHILD_EXEC, "merge plan in")
+
+    assert merged.target_sha is None and merged.conflicts == ("README.md",)
+    assert "(outside holon-knowledge/ledger/*.jsonl: README.md)" in merged.reason
+    assert _git(origin, "rev-parse", f"refs/heads/{CHILD_EXEC}").strip() == before
+
+
+def test_a_failed_merge_with_no_conflicted_file_reports_the_git_error(repos):
+    _, _, work = repos
+    _git(work, "fetch", "-q", "origin")
+    _git(work, "checkout", "-q", "-B", PLAN, f"origin/{PLAN}")
+    (work / "src").mkdir(exist_ok=True)
+    (work / "src" / "parser.py").write_text("UNTRACKED = 1\n", encoding="utf-8")
+
+    reason, conflicts = merge_module._merge_in_worktree(str(work), f"origin/{CHILD_EXEC}", "merge child in")
+
+    assert conflicts == ()
+    assert reason is not None and reason.startswith(f"merging 'origin/{CHILD_EXEC}' conflicts (")
+    assert "untracked working tree files would be overwritten by merge" in reason
+    assert "no unmerged path could be read" not in reason

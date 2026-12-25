@@ -256,3 +256,54 @@ def test_a_rejected_push_after_a_resolved_conflict_names_no_conflicted_file(tmp_
     sync_rows = [row for row in read_merged_rows(str(work / LEDGER)) if row.get("action") == "target_sync"]
     assert [row["conflicted_paths"] for row in sync_rows] == [[TEST_FILE]]
     assert BASE_ROW.strip() in (work / LEDGER).read_text(encoding="utf-8")
+
+
+PLANS_LEDGER = "holon-knowledge/ledger/plans.jsonl"
+PROMOTED = "holon-knowledge/ledger/pending/plans/I-1.jsonl"
+PLAN_SEED = json.dumps({"plan_id": "P-seed", "created_at": "2026-10-01T00:00:00Z"}) + "\n"
+PLAN_BASE = json.dumps({"plan_id": "P-base", "created_at": "2026-11-01T00:00:00Z"}) + "\n"
+PLAN_LOCAL = json.dumps({"plan_id": "P-local", "created_at": "2026-11-03T00:00:00Z"}) + "\n"
+
+
+def _push_promotion(tmp_path: Path, origin: Path) -> str:
+    other = tmp_path / "promoting"
+    _git(tmp_path, "clone", "-q", "-b", PLAN, str(origin), str(other))
+    _write(other, PLANS_LEDGER, PLAN_SEED + PLAN_BASE)
+    _git(other, "rm", "-q", PROMOTED)
+    _git(other, "add", "-A")
+    _git(other, "commit", "-q", "-m", "promote pending fragments")
+    _git(other, "push", "-q", "origin", f"HEAD:refs/heads/{PLAN}")
+    return _git(other, "rev-parse", "HEAD")
+
+
+def _promoted_refresh_repos(tmp_path_factory, tmp_path, local_fragment: str) -> tuple[Path, Path, str, str]:
+    base = {**BASE, PLANS_LEDGER: PLAN_SEED, PROMOTED: PLAN_BASE}
+    repos = flow_history_copy(tmp_path_factory, tmp_path, base, ())
+    local_tip = _commit_locally(repos.work, {PROMOTED: local_fragment}, "local plan row")
+    return repos.origin, repos.work, local_tip, _push_promotion(tmp_path, repos.origin)
+
+
+def test_a_refresh_over_a_promoted_fragment_keeps_only_the_local_rows_not_yet_canonical(tmp_path_factory, tmp_path):
+    _, work, local_tip, remote_tip = _promoted_refresh_repos(tmp_path_factory, tmp_path, PLAN_BASE + PLAN_LOCAL)
+
+    assert take_in_remote_plan_branch(_context(work), PLAN) is None
+
+    new_tip = _git(work, "rev-parse", f"refs/heads/{PLAN}")
+    assert _contains(work, local_tip, new_tip) and _contains(work, remote_tip, new_tip)
+    assert _git(work, "show", f"{new_tip}:{PROMOTED}") == PLAN_LOCAL.strip()
+    assert _git(work, "show", f"{new_tip}:{PLANS_LEDGER}") == (PLAN_SEED + PLAN_BASE).strip()
+
+
+def test_a_refused_promoted_fragment_aborts_the_refresh_and_leaves_both_branches_unchanged(tmp_path_factory, tmp_path):
+    changed = PLAN_BASE.replace("P-base", "P-changed")
+    origin, work, local_tip, remote_tip = _promoted_refresh_repos(tmp_path_factory, tmp_path, changed + PLAN_LOCAL)
+
+    message = take_in_remote_plan_branch(_context(work), PLAN)
+
+    aborted = f"merge of origin/{PLAN} into plan branch '{PLAN}' was aborted: {PROMOTED} refused (deleted on"
+    assert message is not None and message.startswith(aborted)
+    assert "the side merged in" in message and "conflicts with" not in message
+    assert not _merge_in_progress(work)
+    assert _git(work, "rev-parse", f"refs/heads/{PLAN}") == local_tip
+    assert _git(origin, "rev-parse", f"refs/heads/{PLAN}") == remote_tip
+    assert _git(work, "status", "--porcelain", "--untracked-files=no") == ""

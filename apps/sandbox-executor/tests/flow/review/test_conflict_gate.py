@@ -7,7 +7,7 @@ from typing import Any
 import pytest
 from sandbox_executor.agent_runner import CONFLICT_RESOLVER_ROLE
 from sandbox_executor.flow import FlowContext, StageResult, StageStatus, run_review_loop
-from sandbox_executor.flow.review import conflict_gate, sync_points
+from sandbox_executor.flow.review import conflict_gate, conflict_merge, sync_points
 from sandbox_executor.flow.review.posting import PostRequest, post_review_consensus
 from sandbox_executor.flow.stages import calibrate
 from sandbox_executor.flow.target_sync_result import SyncBoundary, SyncResult
@@ -17,7 +17,18 @@ from sandbox_executor.review_report import _mergeability_word
 from tests.calibrate_scenarios import approved_at_execution_head
 from tests.flow.github.fake_github import view_for
 from tests.flow.helpers import _git
-from tests.ledger_conflict_repos import BRANCH, LEDGER, build_conflicting_repos, refuse_test_runs
+from tests.ledger_conflict_repos import (
+    BRANCH,
+    FLOW_BRANCH,
+    LEDGER,
+    PromotedFragment,
+    _row,
+    build_conflicting_repos,
+    build_flow_repos,
+    build_promoted_fragment_repos,
+    commit_on,
+    refuse_test_runs,
+)
 from tests.repo_templates import copy_template, shared_template
 from tests.review_fakes import FakeEnsemble
 from tests.review_loop_stubs import _CLEAN_MERGE, EXEC_TARGET, _ensemble_ctx, _LoopStubs, _rows, execution_context
@@ -720,3 +731,51 @@ def test_a_code_resolution_never_carries_and_unions_the_resolved_paths_into_the_
     assert gated is not None and gated[1]["conflict_gate"]["mechanical_only"] is False
     assert rows == ["GATE"] and "carried_to" not in consensus
     assert ctx.review_scope_paths == ["src/app.py", "src/earlier.py", "tests/test_app.py"]
+
+
+PROMOTED = "holon-knowledge/ledger/pending/executions/I-1.jsonl"
+PROMOTED_BASE = tuple(_row(f"E-b{n}", "2026-11-01T00:00:00Z").encode() for n in (1, 2))
+PROMOTED_FLOW_ROW = _row("E-flow", "2026-11-03T00:00:00Z").encode()
+
+
+def _gate_merge(work: Path):
+    head = _git(work, "rev-parse", "HEAD")
+    return head, conflict_merge._merge_target_ledger_only(str(work), "origin/main", "Merge main (conflict gate)")
+
+
+def test_the_gate_keeps_only_the_promoted_fragment_rows_not_yet_canonical(tmp_path):
+    fragment = PromotedFragment.appended(PROMOTED, PROMOTED_BASE, (PROMOTED_FLOW_ROW,))
+    work = build_promoted_fragment_repos(tmp_path, [fragment]).work
+
+    _, outcome = _gate_merge(work)
+
+    assert outcome.merged and outcome.ledger_only and outcome.conflicting_paths == (PROMOTED,)
+    assert _git(work, "show", f"HEAD:{PROMOTED}") == PROMOTED_FLOW_ROW.decode().strip()
+    assert _git(work, "status", "--porcelain", "--untracked-files=no") == ""
+
+
+def test_a_refused_promoted_fragment_stops_the_gate_with_the_row(tmp_path):
+    fragment = PromotedFragment(PROMOTED, PROMOTED_BASE, (*PROMOTED_BASE, PROMOTED_FLOW_ROW), PROMOTED_BASE[:1])
+    work = build_promoted_fragment_repos(tmp_path, [fragment]).work
+
+    head, outcome = _gate_merge(work)
+
+    assert not outcome.merged and outcome.conflicting_paths == (PROMOTED,)
+    assert outcome.error.startswith(f"{PROMOTED} refused (deleted on the side merged in): ")
+    assert f"not in the canonical ledger: row 2: {PROMOTED_BASE[1].decode().strip()}" in outcome.error
+    assert _git(work, "rev-parse", "HEAD") == head
+    assert _git(work, "status", "--porcelain", "--untracked-files=no") == ""
+
+
+def test_a_canonical_ledger_modify_delete_stops_the_gate(tmp_path):
+    base = _row("E-base", "2026-11-01T00:00:00Z")
+    _origin, work = build_flow_repos(tmp_path, {LEDGER: base})
+    commit_on(work, FLOW_BRANCH, {LEDGER: base + _row("E-flow", "2026-11-03T00:00:00Z")}, "flow row")
+    commit_on(work, "main", {LEDGER: None}, "drop the ledger")
+    _git(work, "fetch", "-q", "origin")
+
+    head, outcome = _gate_merge(work)
+
+    assert not outcome.merged and outcome.conflicting_paths == (LEDGER,)
+    assert "only a promoted pending fragment resolves a modify/delete conflict" in outcome.error
+    assert _git(work, "rev-parse", "HEAD") == head

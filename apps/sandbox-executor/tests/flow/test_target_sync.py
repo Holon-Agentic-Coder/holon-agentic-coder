@@ -170,6 +170,47 @@ def test_a_ledger_only_conflict_merges_with_one_row_and_no_agent(repos_with):
     assert _git(work, "status", "--porcelain") == ""
 
 
+PLANS_LEDGER = "holon-knowledge/ledger/plans.jsonl"
+PROMOTED = "holon-knowledge/ledger/pending/plans/I-7.jsonl"
+PLAN_SEED = json.dumps({"plan_id": "P-seed", "created_at": "2026-10-01T00:00:00Z"}) + "\n"
+PLAN_BASE = json.dumps({"plan_id": "P-base", "created_at": "2026-11-01T00:00:00Z"}) + "\n"
+PLAN_FLOW = json.dumps({"plan_id": "P-flow", "created_at": "2026-11-03T00:00:00Z"}) + "\n"
+PROMOTED_BASE = {**BASE_FILES, PLANS_LEDGER: PLAN_SEED, PROMOTED: PLAN_BASE}
+PROMOTION = FlowCommit("main", {PLANS_LEDGER: PLAN_SEED + PLAN_BASE, PROMOTED: None}, "promote")
+
+
+def test_a_promoted_fragment_keeps_only_the_flow_rows_not_yet_canonical(repos_with):
+    work = repos_with(
+        PROMOTION, FlowCommit(FLOW_BRANCH, {PROMOTED: PLAN_BASE + PLAN_FLOW}, "flow"), base=PROMOTED_BASE
+    ).work
+    resolver = RecordingResolver()
+
+    result = sync_with_target(_request(work, resolver=resolver))
+
+    assert result.status == "merged", result.error
+    assert resolver.calls == []
+    assert (PROMOTED, "ledger", "mechanical") in result.resolutions
+    assert (work / PROMOTED).read_text(encoding="utf-8") == PLAN_FLOW
+    assert (work / PLANS_LEDGER).read_text(encoding="utf-8") == PLAN_SEED + PLAN_BASE
+
+
+def test_a_refused_promoted_fragment_blocks_without_the_code_resolver(repos_with):
+    changed_base = PLAN_BASE.replace("P-base", "P-changed")
+    flow = FlowCommit(FLOW_BRANCH, {PROMOTED: changed_base + PLAN_FLOW}, "flow")
+    work = repos_with(PROMOTION, flow, base=PROMOTED_BASE).work
+    resolver = RecordingResolver()
+
+    result = sync_with_target(_request(work, resolver=resolver))
+
+    assert result.status == "blocked"
+    assert result.error.startswith(f"{PROMOTED} refused (deleted on the side merged in): ")
+    assert "merge base row 1" in result.error
+    assert resolver.calls == []
+    assert run_git(["rev-parse", "-q", "--verify", "MERGE_HEAD"], cwd=str(work), check=False).returncode != 0
+    assert (work / PROMOTED).read_text(encoding="utf-8") == changed_base + PLAN_FLOW
+    assert [row["outcome"] for row in _sync_rows(work)] == ["blocked"]
+
+
 def test_a_code_conflict_with_the_default_resolver_blocks_cleanly(repos_with):
     work = repos_with(*CODE_CONFLICT).work
     heads_before = _local_and_origin_flow_shas(work)

@@ -1,0 +1,196 @@
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import pytest
+from sandbox_executor.flow import FlowContext, StageStatus, run_calibrate_stage
+from sandbox_executor.flow.limit_wait import (
+    BEYOND_WINDOW,
+    LIMIT_WAIT_KEY,
+    NO_RESET_TIME,
+    LimitClock,
+    limit_parked_exit_code,
+)
+from sandbox_executor.flow.stages import calibrate_limit_wait
+from sandbox_executor.flow_limits import FlowLimits, flow_limits_scope
+from sandbox_executor.ledger import read_merged_text
+from sandbox_executor.quota_park import CALIBRATE_STAGE, PARKED_QUOTA
+from sandbox_executor.quota_park import PAYLOAD_KEY as QUOTA_PARK_KEY
+
+from tests.calibrate_scenarios import patch_stage5_calibration
+from tests.flow.stages.test_calibrate import TestStage5PromotedArtifactsCommit as _Stage5RepoSetup
+from tests.flow.stages.test_calibrate import _FakeReport
+from tests.process_helpers import checked_git
+
+EXECUTION_BRANCH = "I-100-intent/P-200-plan/E-300-exec/_"
+CALIBRATED_BRANCH = "I-100-intent/P-200-plan/E-300-exec/calibrated"
+PLAN_BRANCH = "I-100-intent/P-200-plan/_"
+NOW = datetime(2026, 12, 1, 6, 0, tzinfo=UTC)
+
+
+def _setup_context(tmp_path: Path, model: str = "claude-fable-5-2") -> FlowContext:
+    _Stage5RepoSetup._setup_repo(tmp_path, EXECUTION_BRANCH)
+    return FlowContext(
+        repo_dir=str(tmp_path),
+        agent="claude-agent",
+        model=model,
+        execution_branch=EXECUTION_BRANCH,
+        plan_branch=PLAN_BRANCH,
+        dry_run=False,
+        skip_push=True,
+    )
+
+
+def _write_calibration_report(tmp_path: Path) -> _FakeReport:
+    checked_git(tmp_path, "checkout", "-q", "-B", CALIBRATED_BRANCH)
+    (tmp_path / "plans").mkdir(exist_ok=True)
+    (tmp_path / "plans" / "P-200-plan_calibration.md").write_text("# Calibration\n", encoding="utf-8")
+    checked_git(tmp_path, "add", "plans")
+    checked_git(tmp_path, "commit", "-q", "-m", "calibration report")
+    return _FakeReport(CALIBRATED_BRANCH)
+
+
+def _ledger_rows(tmp_path: Path) -> list[str]:
+    ledger = tmp_path / "holon-knowledge" / "ledger" / "executions.jsonl"
+    return [line for line in (read_merged_text(str(ledger)) or "").splitlines() if line.strip()]
+
+
+def test_account_limit_inside_window_waits_and_resumes_without_duplicates(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ctx = _setup_context(tmp_path)
+    # why: 20 minutes exceeds the 900s reviewer ceiling, proving HOLON_LIMIT_WAIT_MAX_SECONDS governs calibration.
+    monkeypatch.setenv("HOLON_REVIEW_QUOTA_WAIT_SECONDS", "60")
+    sleeps: list[float] = []
+    monkeypatch.setattr(calibrate_limit_wait, "DEFAULT_LIMIT_CLOCK", LimitClock(now=lambda: NOW, sleep=sleeps.append))
+    calls: list[dict[str, Any]] = []
+
+    def fake_run_calibrate(**kwargs: Any) -> _FakeReport:
+        calls.append(dict(kwargs))
+        if len(calls) == 1:
+            raise RuntimeError("You've hit your session limit - resets in 20 minutes")
+        return _write_calibration_report(tmp_path)
+
+    patch_stage5_calibration(monkeypatch, fake_run_calibrate, lambda *a, **k: [])
+    with flow_limits_scope(FlowLimits(limit_wait_max_seconds=3600)):
+        result = run_calibrate_stage(ctx)
+
+    assert result.status == StageStatus.SUCCESS
+    assert len(calls) == 2
+    assert len(sleeps) == 1
+    assert sleeps[0] == pytest.approx(1260.0)
+    assert any("Stage calibrate parked_quota:" in line for line in ctx.logs)
+    assert any("Usage limit:" in line and "HOLON_LIMIT_WAIT_MAX_SECONDS=3600" in line for line in ctx.logs)
+    assert any("Usage limit reset passed; resuming stage calibrate" in line for line in ctx.logs)
+    commits = checked_git(tmp_path, "log", "--format=%s", CALIBRATED_BRANCH).splitlines()
+    assert commits.count("calibration report") == 1
+    rows = _ledger_rows(tmp_path)
+    assert len(rows) == 1
+    assert "ACT-RECON-1" in rows[0]
+
+
+def test_account_limit_beyond_window_halts_with_exit_code_3_and_can_resume(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ctx = _setup_context(tmp_path)
+    sleeps: list[float] = []
+    monkeypatch.setattr(calibrate_limit_wait, "DEFAULT_LIMIT_CLOCK", LimitClock(now=lambda: NOW, sleep=sleeps.append))
+    attempts = 0
+
+    def fake_run_calibrate(**_kwargs: Any) -> _FakeReport:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise RuntimeError("You've hit your session limit - resets in 2 hours")
+        return _write_calibration_report(tmp_path)
+
+    patch_stage5_calibration(monkeypatch, fake_run_calibrate, lambda *a, **k: [])
+    with flow_limits_scope(FlowLimits(limit_wait_max_seconds=1800)):
+        halted = run_calibrate_stage(ctx)
+
+    assert halted.status == StageStatus.FAILED
+    assert sleeps == []
+    assert halted.payload[QUOTA_PARK_KEY]["status"] == PARKED_QUOTA
+    assert halted.payload[QUOTA_PARK_KEY]["stage"] == CALIBRATE_STAGE
+    assert halted.payload[LIMIT_WAIT_KEY]["status"] == BEYOND_WINDOW
+    assert limit_parked_exit_code([halted]) == 3
+    assert "2026-12-01T08:01:00Z" in (halted.error or "")
+    assert "--from-stage calibrate" in (halted.error or "")
+    assert _ledger_rows(tmp_path) == []
+
+    resumed_ctx = FlowContext.from_dict(ctx.to_dict())
+    with flow_limits_scope(FlowLimits(limit_wait_max_seconds=1800)):
+        resumed = run_calibrate_stage(resumed_ctx)
+
+    assert resumed.status == StageStatus.SUCCESS
+    assert attempts == 2
+
+
+@pytest.mark.parametrize(
+    ("error_message", "expected_fragment"),
+    [
+        ("You've hit your weekly limit", "named no reset time"),
+        ("You've hit your session limit - resets 5:40pm (IST)", "unknown timezone 'IST'"),
+    ],
+)
+def test_account_limit_without_readable_reset_halts_and_can_resume(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error_message: str, expected_fragment: str
+) -> None:
+    ctx = _setup_context(tmp_path)
+    sleeps: list[float] = []
+    monkeypatch.setattr(calibrate_limit_wait, "DEFAULT_LIMIT_CLOCK", LimitClock(now=lambda: NOW, sleep=sleeps.append))
+    attempts = 0
+
+    def fake_run_calibrate(**_kwargs: Any) -> _FakeReport:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise RuntimeError(error_message)
+        return _write_calibration_report(tmp_path)
+
+    patch_stage5_calibration(monkeypatch, fake_run_calibrate, lambda *a, **k: [])
+    with flow_limits_scope(FlowLimits(limit_wait_max_seconds=3600)):
+        halted = run_calibrate_stage(ctx)
+
+    assert halted.status == StageStatus.FAILED
+    assert sleeps == []
+    assert halted.payload[QUOTA_PARK_KEY]["status"] == PARKED_QUOTA
+    assert halted.payload[LIMIT_WAIT_KEY]["status"] == NO_RESET_TIME
+    assert limit_parked_exit_code([halted]) is None
+    assert expected_fragment in (halted.error or "")
+    assert "--from-stage calibrate" in (halted.error or "")
+    assert _ledger_rows(tmp_path) == []
+
+    resumed_ctx = FlowContext.from_dict(ctx.to_dict())
+    with flow_limits_scope(FlowLimits(limit_wait_max_seconds=3600)):
+        resumed = run_calibrate_stage(resumed_ctx)
+
+    assert resumed.status == StageStatus.SUCCESS
+    assert attempts == 2
+
+
+def test_model_limit_in_calibration_still_steps_down_without_waiting(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    ctx = _setup_context(tmp_path, model="claude-fable-5-2")
+    sleeps: list[float] = []
+    monkeypatch.setattr(calibrate_limit_wait, "DEFAULT_LIMIT_CLOCK", LimitClock(now=lambda: NOW, sleep=sleeps.append))
+    seen_models: list[str] = []
+
+    def fake_run_calibrate(**kwargs: Any) -> _FakeReport:
+        seen_models.append(str(kwargs.get("evaluating_model")))
+        if len(seen_models) == 1:
+            raise RuntimeError("You've reached your Fable 5 limit. Run /usage-credits to continue")
+        return _write_calibration_report(tmp_path)
+
+    patch_stage5_calibration(monkeypatch, fake_run_calibrate, lambda *a, **k: [])
+    with flow_limits_scope(FlowLimits(limit_wait_max_seconds=3600)):
+        result = run_calibrate_stage(ctx)
+
+    assert result.status == StageStatus.SUCCESS
+    assert sleeps == []
+    assert seen_models == ["claude-fable-5-2", "claude-opus-5-6"]
+    assert ctx.model == "claude-opus-5-6"

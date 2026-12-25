@@ -312,11 +312,10 @@ def _calibrate_execution_branch(context: FlowContext, merged_head_ci: dict[str, 
     if not context.execution_branch:
         err = "Cannot run Calibrate stage without an active execution_branch in FlowContext."
         context.log(err)
-        return StageResult(stage=FlowStage.CALIBRATE, status=StageStatus.FAILED, start_time=start_time, error=err)
+        return StageResult(FlowStage.CALIBRATE, StageStatus.FAILED, start_time=start_time, error=err)
     failure, start_sha, calibrated_created = _prepare_execution_branch(context, start_time)
     if failure is not None:
         return failure
-    verdict = _execution_verdict(context)
     steps, retry_tip = stage5_steps(), [""]
 
     def _on_head_updated(new_sha: str) -> None:
@@ -333,7 +332,7 @@ def _calibrate_execution_branch(context: FlowContext, merged_head_ci: dict[str, 
     retry = calibrate_limit_wait.wrap_account_limit(context, start_time, retry, retry_tip, _on_head_updated)
     steps = dataclasses.replace(steps, calibrate=retry)
     try:
-        outcome = run_stage5(context, steps, verdict)
+        outcome = run_stage5(context, steps, _execution_verdict(context))
     except LedgerRewriteError:
         raise
     except _CalibrateRestartRequired as e:

@@ -98,22 +98,18 @@ def limit_scope_in_text(text: str, *, established_only: bool = False) -> LimitSc
     return limit_scope(judged)
 
 
-def _verdict_of_text(text: str, now: datetime, *, established_only: bool = False) -> LimitVerdict | None:
-    scope = limit_scope_in_text(text, established_only=established_only)
-    if scope is None:
-        return None
-    reset = parse_reset_time_detail(text or "", now)
-    return LimitVerdict(scope, reset.reset_at, reset.unknown_zone)
-
-
 def named_limit(text: str, now: datetime) -> LimitVerdict:
     scope = limit_scope(text)
     reset = parse_reset_time_detail(text or "", now)
     return LimitVerdict(scope, reset.reset_at, reset.unknown_zone)
 
 
-def limit_stop_in_error_text(text: str, now: datetime) -> LimitVerdict | None:
-    return _verdict_of_text(text, now)
+def limit_stop_in_error_text(text: str, now: datetime, *, established_only: bool = False) -> LimitVerdict | None:
+    scope = limit_scope_in_text(text, established_only=established_only)
+    if scope is None:
+        return None
+    reset = parse_reset_time_detail(text or "", now)
+    return LimitVerdict(scope, reset.reset_at, reset.unknown_zone)
 
 
 def limit_stop_of_turn(
@@ -127,12 +123,12 @@ def limit_stop_of_turn(
     if exit_code == 0:
         return None
     if runner_error and runner_error.strip():
-        return _verdict_of_text(runner_error, now)
+        return limit_stop_in_error_text(runner_error, now)
     final_error = _final_error_block(error_text)
     if final_error:
-        return _verdict_of_text(final_error, now)
+        return limit_stop_in_error_text(final_error, now)
     # why: when error_text is empty, only long-established wording on the final reply line counts as a limit stop.
-    return _verdict_of_text(_last_non_empty_line(reply_text), now, established_only=True)
+    return limit_stop_in_error_text(_last_non_empty_line(reply_text), now, established_only=True)
 
 
 def limit_scope_of_probe(

@@ -83,9 +83,7 @@ def _kind_by_type(exc: Exception) -> RetryKind | None:
     return RetryKind.TRANSIENT if isinstance(exc, _TRANSIENT_TYPES) else None
 
 
-def _classify_limit_stop(
-    limit_stop: Any, cause: str, now: datetime, ceiling: float
-) -> CalibrateFailure:
+def _classify_limit_stop(limit_stop: Any, cause: str, now: datetime, ceiling: float) -> CalibrateFailure:
     reset_at = limit_stop.reset_at
     if limit_stop.account_wide:
         # why: account limits in calibration use HOLON_LIMIT_WAIT_MAX_SECONDS, never the shorter reviewer ceiling.

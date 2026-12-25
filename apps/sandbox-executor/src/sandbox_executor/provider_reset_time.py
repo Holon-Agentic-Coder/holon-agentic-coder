@@ -31,9 +31,7 @@ _MONTH_NAMES_PATTERN = (
     r"jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|"
     r"jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?"
 )
-_WEEKDAY_NUMBERS = {
-    name: number for number, name in enumerate(("mon", "tue", "wed", "thu", "fri", "sat", "sun"))
-}
+_WEEKDAY_NUMBERS = {name: number for number, name in enumerate(("mon", "tue", "wed", "thu", "fri", "sat", "sun"))}
 _WEEKDAY_NAMES_PATTERN = (
     r"mon(?:day)?|tue(?:s(?:day)?)?|wed(?:nesday)?|thu(?:r(?:s(?:day)?)?)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?"
 )
@@ -105,7 +103,10 @@ def parse_reset_time_detail(text: str, now: datetime) -> ResetTime:
 
 
 def parse_reset_time(text: str, now: datetime) -> datetime | None:
-    return parse_reset_time_detail(text, now).reset_at
+    detail = parse_reset_time_detail(text, now)
+    if detail.reset_at is None or detail.reset_at < now:
+        return None
+    return detail.reset_at
 
 
 def _relative_reset(text: str, now: datetime) -> datetime | None:

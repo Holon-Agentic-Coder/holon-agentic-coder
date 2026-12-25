@@ -26,6 +26,7 @@ from sandbox_executor.flow.limit_wait import (
 )
 from sandbox_executor.flow.telemetry import record_overhead_timing
 from sandbox_executor.flow_limits import LIMIT_WAIT_MAX_SECONDS_ENV, active_flow_limits
+from sandbox_executor.provider_limits import limit_stop_in_error_text
 from sandbox_executor.quota_park import (
     CALIBRATE_STAGE,
     RECORD_TIME_FORMAT,
@@ -61,11 +62,16 @@ class CalibrateLimitWaitController:
     clock: LimitClock = field(default_factory=lambda: DEFAULT_LIMIT_CLOCK)
     waited_resets: set[str] = field(default_factory=set)
 
-    def handle_account_limit(self, failure: CalibrateFailure, retry_safe: Callable[[], bool]) -> bool:
+    def handle_account_limit(
+        self, failure: CalibrateFailure, retry_safe: Callable[[], bool], *, raw_error: str | None = None
+    ) -> bool:
         now = self.clock.now()
         recorded_at = now.strftime(RECORD_TIME_FORMAT)
         runner = ExhaustedRunner(self.context.agent, self.context.model)
-        stop = QuotaStop(reset_at=failure.reset_at, account_wide=True, unknown_zone=failure.unknown_zone)
+        parsed = limit_stop_in_error_text(raw_error, now) if raw_error else None
+        reset_at = parsed.reset_at if parsed is not None else failure.reset_at
+        unknown_zone = parsed.unknown_zone if parsed is not None else failure.unknown_zone
+        stop = QuotaStop(reset_at=reset_at, account_wide=True, unknown_zone=unknown_zone)
         record = build_record(CALIBRATE_STAGE, runner, stop, recorded_at)
         max_wait = active_flow_limits().limit_wait_max_seconds
         decision = check_repeated_reset(decide_limit_wait(record, now, max_wait), self.waited_resets)
@@ -135,7 +141,7 @@ def wrap_account_limit(
             try:
                 return calibrate(**kwargs)
             except CalibrateAccountLimitError as exc:
-                controller.handle_account_limit(exc.failure, retry_safe)
+                controller.handle_account_limit(exc.failure, retry_safe, raw_error=str(exc.original))
                 before_retry(len(controller.waited_resets))
 
     return run

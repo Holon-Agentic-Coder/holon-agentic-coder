@@ -4,7 +4,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import pytest
-from sandbox_executor import model_tiers, provider_limits
+from sandbox_executor import model_tiers, provider_limits, provider_reset_time
 from sandbox_executor.calibration_rows import is_infrastructure_failure
 from sandbox_executor.provider_limits import (
     CLAUDE_MODEL_FAMILIES,
@@ -85,10 +85,14 @@ def test_a_reset_is_converted_through_its_named_zone():
     assert reset_at.utcoffset() == timedelta(0)
 
 
-def test_an_unreadable_zone_is_read_as_utc():
-    reset_at = parse_reset_time("You've hit your session limit - resets 5:40pm (Mars/Olympus_Mons)", NOW)
+def test_an_unreadable_zone_reports_unknown_and_no_reset_time():
+    detail = provider_limits.parse_reset_time_detail(
+        "You've hit your session limit - resets 5:40pm (Mars/Olympus_Mons)", NOW
+    )
 
-    assert reset_at == datetime(2026, 12, 1, 17, 40, tzinfo=UTC)
+    assert detail.reset_at is None
+    assert detail.unknown_zone == "Mars/Olympus_Mons"
+    assert parse_reset_time("You've hit your session limit - resets 5:40pm (Mars/Olympus_Mons)", NOW) is None
 
 
 def test_a_dated_reset_already_past_this_year_is_next_year():
@@ -180,11 +184,9 @@ def test_early_probe_lines_that_mention_a_limit_are_not_a_limit_answer(ordinary_
 
 
 @pytest.mark.parametrize("exit_code", [1, None, 0])
-def test_established_wording_above_the_last_probe_lines_is_a_limit_answer(exit_code):
-    assert (
-        limit_scope_of_probe(exit_code, f"HTTP 429 Too Many Requests\n{UNRELATED_PROBE_ERROR}\n") is LimitScope.UNNAMED
-    )
-    assert limit_scope_of_probe(exit_code, f"{ORG_SPEND_LIMIT}\n{UNRELATED_PROBE_ERROR}\n") is LimitScope.ACCOUNT
+def test_established_wording_above_the_last_probe_lines_is_not_a_limit_answer(exit_code):
+    assert limit_scope_of_probe(exit_code, f"HTTP 429 Too Many Requests\n{UNRELATED_PROBE_ERROR}\n") is None
+    assert limit_scope_of_probe(exit_code, f"{ORG_SPEND_LIMIT}\n{UNRELATED_PROBE_ERROR}\n") is None
 
 
 @pytest.mark.parametrize("message", ADDED_WORDING_MESSAGES)
@@ -247,22 +249,16 @@ def test_stored_failure_text_is_read_without_a_wording_gate():
 
 
 @pytest.mark.parametrize(
-    "limit_text",
+    "record",
     [
-        FABLE_LIMIT,
-        SESSION_LIMIT,
-        DAILY_LIMIT,
-        WEEKLY_LIMIT,
-        MONTHLY_SPEND_LIMIT,
-        ORG_SPEND_LIMIT,
-        'Resolver agent exited with code 3; output tail: {"error":"RESOURCE_EXHAUSTED","error_code":429}',
-        f"Resolver agent exited with code 1; output tail: {ORG_SPEND_LIMIT}",
-        "PR create failed for 'a-branch': GraphQL: API rate limit already exceeded for user ID 1.",
+        {"summary": "Plan execution failed with exit code 1 (quota (resets 2026-12-01T06:40Z): account-wide)"},
+        {"failure_reason": "the reviewer exited with code 1 (quota)"},
+        {"status": "parked_quota"},
+        {"quota_park": {"status": "parked_quota", "stage": "execute"}},
     ],
 )
-@pytest.mark.parametrize("field", ["summary", "error", "failure_reason"])
-def test_a_stored_failure_field_that_names_a_limit_is_an_infrastructure_failure(field, limit_text):
-    assert is_infrastructure_failure({field: limit_text})
+def test_a_recorded_limit_stop_is_an_infrastructure_failure(record):
+    assert is_infrastructure_failure(record)
 
 
 @pytest.mark.parametrize(
@@ -272,17 +268,11 @@ def test_a_stored_failure_field_that_names_a_limit_is_an_infrastructure_failure(
         "Lint failed: the module is over its line limit of 350",
         "The executor stopped at the turn limit before the plan was finished",
         "the fable of the tortoise has no limit",
+        "2 tests failed: test_rate_limit_backoff, test_retry",
     ],
 )
-def test_a_stored_summary_without_limit_wording_is_the_delivery_own_failure(summary):
+def test_a_stored_summary_without_recorded_limit_stop_is_the_delivery_own_failure(summary):
     assert not is_infrastructure_failure({"summary": summary})
-
-
-def test_a_stored_summary_that_only_mentions_a_limit_is_read_as_a_limit_too():
-    # why: the summary of a halted stage is the one stored field that carries the provider's sentence, and nothing in
-    # why: the row tells that sentence from a delivery failure whose summary uses the same words, so both are excused.
-    assert is_infrastructure_failure({"summary": "2 tests failed: test_rate_limit_backoff, test_retry"})
-    assert not is_infrastructure_failure({"summary": "3 tests failed", "branch": "fix-the-session-limit-reader"})
 
 
 def test_every_family_on_the_claude_ladder_is_a_known_model_family():
@@ -298,12 +288,18 @@ def test_every_family_on_the_claude_ladder_is_a_known_model_family():
 
 
 def test_the_classifier_imports_only_the_standard_library():
-    tree = ast.parse(Path(provider_limits.__file__).read_text(encoding="utf-8"))
-    imported = {
-        node.module if isinstance(node, ast.ImportFrom) else alias.name
-        for node in ast.walk(tree)
-        if isinstance(node, (ast.Import, ast.ImportFrom))
-        for alias in node.names
-    }
-
-    assert imported == {"__future__", "enum", "re", "dataclasses", "datetime", "zoneinfo"}
+    for module, allowed in (
+        (
+            provider_limits,
+            {"__future__", "enum", "re", "dataclasses", "datetime", "sandbox_executor.provider_reset_time"},
+        ),
+        (provider_reset_time, {"__future__", "re", "dataclasses", "datetime", "zoneinfo"}),
+    ):
+        tree = ast.parse(Path(module.__file__).read_text(encoding="utf-8"))
+        imported = {
+            node.module if isinstance(node, ast.ImportFrom) else alias.name
+            for node in ast.walk(tree)
+            if isinstance(node, (ast.Import, ast.ImportFrom))
+            for alias in node.names
+        }
+        assert imported == allowed

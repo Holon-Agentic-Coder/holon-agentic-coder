@@ -212,24 +212,27 @@ answers whether the output is a limit stop, whether the limit covers one model o
   (`You've hit your session limit - resets 5:40pm (Australia/Melbourne)`,
   `You've hit your daily limit - resets 9:05am (Australia/Melbourne)`, and the weekly limit worded the same way), an
   organisation or account spend limit (`You've hit your org's monthly spend limit. Resets Dec 7, 7pm (UTC)`), a credit
-  balance that is too low, and antigravity's individual quota. When no reset is named, or the reset lies beyond
-  `HOLON_LIMIT_WAIT_MAX_SECONDS` (default `3600`), the flow halts with a message instead of waiting.
+  balance that is too low, and antigravity's individual quota. This applies to every stage, calibration included: the
+  shorter reviewer wait ceiling (`HOLON_REVIEW_QUOTA_WAIT_SECONDS`) does not govern calibration account limits. When no
+  reset is named, the timezone is unknown or ambiguous, or the reset lies beyond `HOLON_LIMIT_WAIT_MAX_SECONDS` (default
+  `3600`), the flow halts with a message instead of waiting.
 
-A reset is read with its time zone, dated forms such as `Resets Dec 7, 7pm (UTC)` included; a reset that names no zone,
-or a zone that cannot be read, is taken as UTC. A relative reset may carry a decimal amount (`try again in 20.5s`) and
-may be written `Retry-After: 30`, `retry after 30` or `retryAfter: 30`; a retry-after of `0` names a reset that is
-already due. A duration is a reset only after reset wording such as `retry in`, `resets in`, `try again in` or
-`try again after`, so an elapsed time such as `failed after 30s` names none.
+A model limit may also carry a version in the name (for example `You've reached your Fable 5 limit` or
+`Opus 4.6 limit`). A reset is read with its time zone, including dated forms (`Resets Dec 7, 7pm (UTC)`), weekday forms
+(`resets Monday 9am`, resolved to the next such weekday) and unambiguous zone abbreviations (`AEDT`, `AEST`, `UTC`). A
+reset that names no zone is taken as UTC; a zone that cannot be read, or an ambiguous abbreviation such as `IST` or
+`CST`, gives no reset time and reports the zone as unknown rather than reading it as UTC. A relative reset may carry a
+decimal amount (`try again in 20.5s`) and may be written `Retry-After: 30`, `retry after 30` or `retryAfter: 30`; a
+retry-after of `0` names a reset that is already due. A duration is a reset only after reset wording such as `retry in`,
+`resets in`, `try again in` or `try again after`, so an elapsed time such as `failed after 30s` names none.
 
-Only structured positions are read: the exit state, the last `8` lines of the error text, and the last non-empty line of
-the reply of a failed turn. A turn that exited `0` is never a quota stop, so a test name, source code, review text or a
-log line that merely quotes a limit message stops nothing. The session, daily, weekly and named model wording is trusted
-only in the error text of a failed turn, in the last `8` lines of the output of a failed probe and in stored failure
-fields, never in reply text. The launch and resume probe reads the wording it has always recognised (a `429` status, a
-rate limit, an exceeded quota, a spend limit) anywhere in its output, so a limit line printed above a stack trace is
-still a quota answer. A ledger row whose summary, error or failure reason carries limit wording counts as an
-infrastructure failure, not as a failure of the delivery; the summary of a halted stage is where the provider's sentence
-is stored, so a summary that only mentions a limit is excused as well.
+Whether a failed turn or probe stopped on a limit is decided strictly by the runner's own structured error field (for
+example Claude JSON `is_error`) or its final error line (plus the immediately preceding `AGY_ERROR:` / individual quota
+lines when the final line is a standalone reset continuation). A turn that exited `0` is never a quota stop, and a limit
+sentence quoted earlier in test output, a diff, a log or review text decides nothing even when it appears among the last
+lines of error output before another error. Whether a stored ledger failure row counts as an infrastructure failure in
+calibration is decided only by engine-recorded limit-stop markers (`quota_park`, `limit_wait`, `parked_quota`) or the
+engine's own rendered quota/infrastructure causes, never by limit wording found in free-text failure summaries.
 
 A sign-in failure in the error text outranks a limit named beside it, for a stage turn, a reviewer and the calibration
 retry alike: the failure is an authentication failure, and nothing waits or steps down. A reply that only mentions a
@@ -249,13 +252,18 @@ The record is written when:
 - Stage 4 fails and at least one final reviewer verdict failed on a quota. The reviewer with the latest named reset is
   recorded; when no quota-failed reviewer names a reset, the first one is recorded.
 
+- Stage 5 fails or waits on an account limit: with a named reset inside `HOLON_LIMIT_WAIT_MAX_SECONDS` it records
+  `quota_park`, waits once and resumes calibration without adding a duplicate ledger row or commit; beyond that window,
+  or with no readable reset, it halts with `quota_park` and `limit_wait` markers (exiting with code `3` when beyond the
+  window) so `--checkpoint ... --from-stage calibrate` can resume it.
+
 The record is stored under the key `quota_park` in the payload of the failed stage result, which is saved in the flow
 checkpoint. The stage also logs one line containing `parked_quota`, the exhausted runner and model and the resume time.
 
 | field             | value                                                                  |
 | ----------------- | ---------------------------------------------------------------------- |
 | `status`          | always `parked_quota`                                                  |
-| `stage`           | the stopped stage, `plan`, `execute` or `review`                       |
+| `stage`           | the stopped stage, `plan`, `execute`, `review` or `calibrate`          |
 | `exhausted_agent` | the agent runner that ran out of quota                                 |
 | `exhausted_model` | the model of that runner                                               |
 | `reset_at`        | the named reset time, known to the minute; null when no reset is named |

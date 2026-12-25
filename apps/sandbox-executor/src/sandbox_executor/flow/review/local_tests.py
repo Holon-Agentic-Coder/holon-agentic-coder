@@ -5,7 +5,6 @@ import logging
 import os
 import threading
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
 from typing import Any
 
 from sandbox_executor.entrypoint.test_failure_classify import (
@@ -16,12 +15,20 @@ from sandbox_executor.entrypoint.test_failure_classify import (
     pre_existing_untouched,
     run_failing_ids,
 )
-from sandbox_executor.entrypoint.test_failure_loop import LoopOutcome, LoopPorts, TestFailureLoop, measure_selection
+from sandbox_executor.entrypoint.test_failure_loop import (
+    MAX_FLAKY_RERUNS,
+    LoopOutcome,
+    LoopPorts,
+    SelectionRun,
+    TestFailureLoop,
+    measure_selection,
+)
 from sandbox_executor.entrypoint.test_failure_record import (
     BLOCKED_CLASSIFICATIONS,
     LEDGER_RELPATH,
     STAGE_4,
     record_test_failure,
+    recorded_failures,
 )
 from sandbox_executor.entrypoint.test_measurement import (
     TestMeasurement,
@@ -34,23 +41,28 @@ from sandbox_executor.flow.dispatch import _test_evidence
 from sandbox_executor.flow.github.adapter import PR_HEAD_TIMEOUT_SECONDS, GitHubAdapter
 from sandbox_executor.flow.review import background_test_measurement as background_run
 from sandbox_executor.flow.review.background_code_state import git_head
+from sandbox_executor.flow.review.background_flaky_rerun import background_failure_loop, judge_flaky, judged_flaky_ids
+from sandbox_executor.flow.review.background_measurement_record import BackgroundResult, measurement_output
 from sandbox_executor.flow.review.background_stage_lifetime import ensure_stage_measurement, full_run_required
 from sandbox_executor.flow.review.head_test_evidence import (
     TEST_SOURCE_CI_HEAD,
     TEST_SOURCE_RESOLVER_EVIDENCE,
     TEST_SOURCE_STAGE_3,
     HeadEvidenceDecisionInput,
+    PrHeadLookup,
     _attach_local_counts,
-    _attach_stage_3_counts,
     _attribute_test_source,
     _discard_stale_github_pass,
     _failed,
     _has_passing_ci_rejection,
     _is_stage_3_measured,
     _LocalTestOutcome,
+    _MeasurementWithOutput,
     _needs_pr_head,
+    attach_stage_3_evidence,
     choose_evidence,
     head_pre_existing_ids,
+    require_green_head_ci,
     stage_3_pre_existing_ids,
 )
 from sandbox_executor.flow.review.head_test_evidence import has_pass_marker as has_pass_marker
@@ -71,11 +83,6 @@ from sandbox_executor.git import run_git
 logger = logging.getLogger(__name__)
 
 
-@dataclass(frozen=True)
-class _MeasurementWithOutput(TestMeasurement):
-    full_output: str = ""
-
-
 def _measure_with_short_summary(repo_dir: str, **targeted: Any) -> TestMeasurement:
     measurement, output = measure_selection(repo_dir, **targeted)
     return _MeasurementWithOutput(**vars(measurement), full_output=output)
@@ -93,23 +100,25 @@ def _measure_background_suite(checkout: str, runner: ShortSummaryRunner, cancell
 def background_suite() -> background_run.BackgroundSuite:
     wait = background_run.suite_wait_bound(configured_timeout())
     return background_run.BackgroundSuite(
-        _measure_background_suite, ShortSummaryRunner, TestMeasurement, wait, run_in_process_group
+        _measure_background_suite, ShortSummaryRunner, TestMeasurement, wait, run_in_process_group, recorded_failures
     )
 
 
-FailureLoopFactory = Callable[[], "TestFailureLoop | None"]
+FailureLoopFactory = Callable[..., "TestFailureLoop | None"]
 _targeted_request = functools.partial(_review_test_request, changed_paths_since=changed_paths_since_merge_base)
 
 
 def _measured_with_output(repo_dir: str, **targeted: Any) -> tuple[TestMeasurement, str]:
     measurement = run_measurement(repo_dir, **targeted)
-    return measurement, getattr(measurement, "full_output", "") or measurement.output_excerpt
+    return measurement, measurement_output(measurement)
 
 
-def _default_review_failure_loop(repo_dir: str, context: FlowContext) -> TestFailureLoop:
+def _default_review_failure_loop(
+    repo_dir: str, context: FlowContext, run: SelectionRun | None = None
+) -> TestFailureLoop:
     branch = context.execution_branch or context.intent_branch or ""
     ports = LoopPorts(
-        run_selection=functools.partial(_measured_with_output, repo_dir, **_targeted_request(context, repo_dir)),
+        run_selection=run or functools.partial(_measured_with_output, repo_dir, **_targeted_request(context, repo_dir)),
         rerun_ids=functools.partial(run_failing_ids, cwd=repo_dir),
         base_rerun=BaseSnapshot(repo_dir, str(context.intent_data.get("target_branch") or "main")),
         record=functools.partial(
@@ -128,7 +137,7 @@ def _default_review_failure_loop(repo_dir: str, context: FlowContext) -> TestFai
 
 
 # why: a seam tests replace, so a scripted failing head starts no diagnosis re-run.
-_review_failure_loop: Callable[[str, FlowContext], TestFailureLoop | None] = _default_review_failure_loop
+_review_failure_loop: Callable[..., TestFailureLoop | None] = _default_review_failure_loop
 
 
 class _ReviewLocalTests:
@@ -152,18 +161,24 @@ class _ReviewLocalTests:
         if head not in self._cache:
             background = self.background.result_for(head) if self.background is not None else None
             measurement = background.measurement if background else run_measurement(self._repo_dir, **self.targeted())
-            if self._failure_loop is not None and _failed(measurement) and (loop := self._failure_loop()) is not None:
+            if (loop := self._loop_for(background, measurement)) is not None:
                 measurement = self._diagnosed(head, loop, measurement)
+                judge_flaky(self.background if background else None, self.loop_outcomes.get(head))
             blocks = background is not None and background.blocks
             failed = False if head in self.pre_existing_failures else _failed(measurement) or blocks
             self._cache[head] = _LocalTestOutcome(measurement.rate, failed, measurement)
         return self._cache[head]
 
+    def _loop_for(self, background: BackgroundResult | None, measurement: TestMeasurement) -> TestFailureLoop | None:
+        if self._failure_loop is None:
+            return None
+        if background is not None:
+            return background_failure_loop(self._failure_loop, MAX_FLAKY_RERUNS, background)
+        return self._failure_loop() if _failed(measurement) else None
+
     def _diagnosed(self, head: str, loop: TestFailureLoop, measurement: TestMeasurement) -> TestMeasurement:
         try:
-            outcome = self.loop_outcomes[head] = loop.run(
-                measurement, getattr(measurement, "full_output", "") or measurement.output_excerpt
-            )
+            outcome = self.loop_outcomes[head] = loop.run(measurement, measurement_output(measurement))
             if pre_existing := head_pre_existing_ids(self._repo_dir, loop, outcome, pre_existing_untouched):
                 self.pre_existing_failures[head] = pre_existing
         except Exception:
@@ -207,9 +222,9 @@ class _ReviewTestGate:
         exec_result = context.stage_results.get("execute")
         self._context = context
         self._repo_dir = repo_dir
-        self.pr_head = pr_head
-        self._target = target or context.execution_branch or context.intent_branch or ""
-        self._proxy_env = dict(proxy_env or {})
+        env = dict(proxy_env or {})
+        reader = pr_head or (lambda t: GitHubAdapter(repo_dir, env).pr_head_sha(t, PR_HEAD_TIMEOUT_SECONDS))
+        self._get_pr_head = PrHeadLookup(reader, target or context.execution_branch or context.intent_branch or "")
         self._stage_3 = (exec_result.payload if exec_result else None) or {}
         rate, exit_code = _test_evidence(exec_result)
         self._stage_3_pre_existing = stage_3_pre_existing_ids(self._stage_3, FailureClass.PRE_EXISTING.value)
@@ -217,24 +232,15 @@ class _ReviewTestGate:
         self.stage_3_evidence = (rate, stage_3_failed)
         self.stage_3_head = _stage_3_head(context, self._stage_3)
 
-        self._tester = _ReviewLocalTests(repo_dir, failure_loop=lambda: _review_failure_loop(repo_dir, context))
+        self._tester = _ReviewLocalTests(
+            repo_dir, failure_loop=lambda *run: _review_failure_loop(repo_dir, context, *run)
+        )
         self._tester.targeted = functools.partial(_targeted_request, context, repo_dir)
         self._tester.background = ensure_stage_measurement(context, repo_dir, background_suite)
         self._resolver_heads: set[str] = set()
         self._resolver_passed_heads: set[str] = set()
         self._resolver_measured_heads: set[str] = set()
         self._logged_evidence: set[tuple[str, str]] = set()
-        self._pr_heads: dict[str, str | None] = {}
-
-    def _get_pr_head(self, local_head: str) -> str | None:
-        if local_head and self._pr_heads.get(local_head) == local_head:
-            return local_head
-        repo, env = self._repo_dir, self._proxy_env
-        reader = self.pr_head or (lambda t: GitHubAdapter(repo, env).pr_head_sha(t, PR_HEAD_TIMEOUT_SECONDS))
-        # why: only a lookup matched to the local head is cached, so stale or failed lookups retry.
-        if (sha := reader(self._target)) == local_head and local_head:
-            self._pr_heads[local_head] = sha
-        return sha
 
     def accept_resolver_evidence(self, head_sha: str, dispositions: Sequence[Any]) -> None:
         if not head_sha or not _has_passing_ci_rejection(dispositions):
@@ -274,14 +280,6 @@ class _ReviewTestGate:
     def started_runs(self) -> tuple[tuple[_LocalTestOutcome, ...], tuple[LoopOutcome, ...]]:
         return tuple(self._tester._cache.values()), tuple(self._tester.loop_outcomes.values())
 
-    def _attach_stage_3_evidence(self, ci_status: dict[str, Any]) -> str:
-        rate, failed = self.stage_3_evidence
-        _attach_stage_3_counts(ci_status, self._stage_3)
-        if not self._stage_3_pre_existing:
-            return f"rate {rate}, failed={failed}"
-        ci_status["pre_existing_test_failures"] = list(self._stage_3_pre_existing)
-        return _pre_existing_detail(rate, self._stage_3_pre_existing)
-
     def _attach_review_local_evidence(self, ci_status: dict[str, Any], head: str, outcome: _LocalTestOutcome) -> str:
         _attach_local_counts(ci_status, outcome)
         if pre_existing := self._tester.pre_existing_failures.get(head):
@@ -315,7 +313,10 @@ class _ReviewTestGate:
                 background_current=full_run_required(self._context, self._tester, current_head),
             )
         )
-        _discard_stale_github_pass(ci_status, source)
+        if judged_flaky_ids(self._tester, current_head):
+            require_green_head_ci(ci_status, current_head, pr_head)
+        else:
+            _discard_stale_github_pass(ci_status, source)
 
         rate: float | None
         if source == TEST_SOURCE_RESOLVER_EVIDENCE:
@@ -329,7 +330,7 @@ class _ReviewTestGate:
             rate, failed, detail = 1.0, False, "all_passed=True"
         elif source == TEST_SOURCE_STAGE_3:
             rate, failed = self.stage_3_evidence
-            detail = self._attach_stage_3_evidence(ci_status)
+            detail = attach_stage_3_evidence(ci_status, self._stage_3, (rate, failed), self._stage_3_pre_existing)
         else:
             outcome = self._tester.measure()
             rate, failed = outcome.rate, outcome.failed

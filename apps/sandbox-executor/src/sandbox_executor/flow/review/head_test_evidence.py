@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from sandbox_executor.entrypoint.test_measurement import TestMeasurement
+from sandbox_executor.flow.review.local_test_excerpt import _pre_existing_detail
 from sandbox_executor.resolver_evidence import names_checked_code
 
 TEST_SOURCE_STAGE_3 = "stage_3"
@@ -14,6 +15,11 @@ TEST_SOURCE_REVIEW_LOCAL = "review_local"
 TEST_SOURCE_RESOLVER_EVIDENCE = "resolver_evidence"
 TEST_SOURCE_CI = "ci"
 _CI_WAIT_EXHAUSTED_KEY = "ci_wait_exhausted"
+
+
+@dataclass(frozen=True)
+class _MeasurementWithOutput(TestMeasurement):
+    full_output: str = ""
 
 
 @dataclass(frozen=True)
@@ -91,6 +97,38 @@ def _attach_stage_3_counts(ci_status: dict[str, Any], stage_3: dict[str, Any] | 
             "failed": stage_3.get("tests_failed"),
             "errored": stage_3.get("tests_errored"),
         }
+
+
+def attach_stage_3_evidence(
+    ci_status: dict[str, Any], stage_3: dict[str, Any], evidence: tuple[float | None, bool], pre_existing: list[str]
+) -> str:
+    rate, failed = evidence
+    _attach_stage_3_counts(ci_status, stage_3)
+    if not pre_existing:
+        return f"rate {rate}, failed={failed}"
+    ci_status["pre_existing_test_failures"] = list(pre_existing)
+    return _pre_existing_detail(rate, pre_existing)
+
+
+class PrHeadLookup:
+    def __init__(self, read: Callable[[str], str | None], target: str) -> None:
+        self._read = read
+        self._target = target
+        self._matched: dict[str, str | None] = {}
+
+    def __call__(self, local_head: str) -> str | None:
+        if local_head and self._matched.get(local_head) == local_head:
+            return local_head
+        # why: only a lookup matched to the local head is cached, so stale or failed lookups retry.
+        if (sha := self._read(self._target)) == local_head and local_head:
+            self._matched[local_head] = sha
+        return sha
+
+
+def require_green_head_ci(ci_status: dict[str, Any], current_head: str, pr_head_sha: str | None) -> None:
+    # why: a pass judged from re-runs of the failing ids never stands in for green CI checks of this head.
+    if ci_status.get("all_passed") and not _is_ci_head_passing(ci_status, current_head, pr_head_sha):
+        ci_status["measured"] = False
 
 
 def choose_evidence(inp: HeadEvidenceDecisionInput) -> str:

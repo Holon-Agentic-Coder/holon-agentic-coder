@@ -16,6 +16,7 @@ from sandbox_executor.calibration_rows import is_execution_row
 from sandbox_executor.entrypoint.execution_args import ExecutionArgs
 from sandbox_executor.entrypoint.executor import seams as executor_seams
 from sandbox_executor.entrypoint.test_failure_loop import LoopOutcome
+from sandbox_executor.entrypoint.test_failure_record import recorded_failures
 from sandbox_executor.entrypoint.test_measurement import TestMeasurement, run_in_process_group
 from sandbox_executor.flow import dispatch as flow_dispatch
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult, StageStatus
@@ -52,6 +53,7 @@ SUITE = functools.partial(
     measurement_type=TestMeasurement,
     wait_seconds=60.0,
     session=run_in_process_group,
+    recorded_failures=recorded_failures,
 )
 GREEN_CI = {"source": "github_cli", "total": 1, "passed": 1, "failed": 0, "pending": 0, "all_passed": True}
 

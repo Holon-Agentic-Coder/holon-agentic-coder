@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from sandbox_executor.flow.review.background_code_state import same_code_state
-from sandbox_executor.flow.review.background_measurement_record import BackgroundResult
+from sandbox_executor.flow.review.background_measurement_record import BackgroundResult, measurement_output
 from sandbox_executor.flow.review.background_suite_process import (
     CHECKOUT_DIR_PREFIX,
     CHECKOUT_NAME,
@@ -45,6 +45,7 @@ class BackgroundSuite:
     measurement_type: Callable[..., Any]
     wait_seconds: float
     session: Session
+    recorded_failures: Callable[[str], tuple[tuple[str, ...], Any]]
     kill_group: GroupKiller = os.killpg
     clock: Callable[[], float] = time.monotonic
     read_start_time: StartTimeReader = process_start_time
@@ -61,7 +62,7 @@ class BackgroundSuite:
             row.get("tests_errored"),
             row.get("test_exit_code", 0),
             None,
-            "",
+            "\n".join(f"FAILED {test_id}" for test_id in row.get("test_failing_ids") or ()),
             seconds=row.get("test_seconds"),
         )
 
@@ -105,8 +106,23 @@ class BackgroundTestMeasurement:
         self._thread = threading.Thread(target=self._run, name=f"background-tests-{self.commit[:7]}", daemon=True)
         self._thread.start()
 
-    def adopt(self, measurement: Any) -> None:
-        self._result = BackgroundResult(self.commit, measurement, float(measurement.seconds or 0.0), 0.0)
+    def adopt(self, measurement: Any, flaky_ids: tuple[str, ...] = ()) -> None:
+        seconds = float(measurement.seconds or 0.0)
+        failing_ids = self._failing_ids(measurement)
+        self._result = BackgroundResult(self.commit, measurement, seconds, 0.0, False, failing_ids, flaky_ids)
+
+    def _failing_ids(self, measurement: Any) -> tuple[str, ...]:
+        return tuple(self._suite.recorded_failures(measurement_output(measurement))[0])
+
+    def judged_flaky(self, judged: Any, flaky_ids: tuple[str, ...]) -> None:
+        if self._result is None:
+            return
+        self._result = dataclasses.replace(self._result, measurement=judged, flaky_ids=flaky_ids)
+        if self._on_result is not None:
+            self._on_result(self._result)
+
+    def flaky_ids_for(self, head: str) -> tuple[str, ...]:
+        return self._result.flaky_ids if self._result is not None and self.measures(head) else ()
 
     def _run(self) -> None:
         runner = self._suite.runner_type(self._process)
@@ -146,7 +162,8 @@ class BackgroundTestMeasurement:
         seconds = getattr(measured, "seconds", None)
         suite_seconds = float(seconds) if seconds is not None else self._suite.clock() - self._started_at
         waited = max(0.0, waited_seconds)
-        self._result = BackgroundResult(self.commit, measured, suite_seconds, waited, self._consulted)
+        failing_ids = self._failing_ids(measured)
+        self._result = BackgroundResult(self.commit, measured, suite_seconds, waited, self._consulted, failing_ids)
         if self._on_result is not None:
             self._on_result(self._result)
         return self._result

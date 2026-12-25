@@ -12,7 +12,7 @@ from sandbox_executor.flow.review.background_measurement_record import (
     BACKGROUND_PENDING,
     background_suite_deferred,
     record_background_result,
-    recorded_passing_row,
+    reusable_row,
     worktree_execution_rows,
 )
 from sandbox_executor.flow.review.background_suite_process import stop_left_behind, suite_record_path
@@ -66,9 +66,9 @@ def _started(context: FlowContext, commit: str, repo_dir: str, suite: Background
     setattr(context, STAGE_MEASUREMENT_ATTR, measurement)
     if stop_left_behind(repo_dir, suite_record_path(repo_dir), suite.read_start_time, suite.kill_group):
         context.log("[Review Loop] Cleared a background test suite left behind by an earlier flow process.")
-    if (recorded := recorded_passing_row(context, commit)) is not None:
+    if (recorded := reusable_row(context, commit)) is not None:
         context.log(f"[Review Loop] Reusing the recorded background test measurement of {commit[:7]}.")
-        measurement.adopt(suite.recorded(recorded))
+        measurement.adopt(suite.recorded(recorded.row), recorded.flaky_ids)
     else:
         context.log(f"[Review Loop] Starting the background test measurement of {commit[:7]}.")
         measurement.start()
@@ -88,6 +88,11 @@ def ensure_stage_measurement(
         context.log(f"[Review Loop] Not measuring {commit[:7]} in the background: the head has a new code state.")
         return None
     return _started(context, commit, repo_dir, suite_factory())
+
+
+def flaky_test_ids(context: object, head: str) -> tuple[str, ...]:
+    measurement = stage_measurement(context)
+    return measurement.flaky_ids_for(head) if measurement is not None and head else ()
 
 
 def close_stage_measurement(context: object) -> None:

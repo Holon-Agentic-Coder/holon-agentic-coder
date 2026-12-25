@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import uuid
 from dataclasses import dataclass
 from typing import Any
 
@@ -17,11 +18,13 @@ from sandbox_executor.ref_names import execution_id_of
 
 BACKGROUND = "background"
 BACKGROUND_PENDING = "background_pending"
+PASSED_WITH_FLAKY = "passed_with_flaky"
 STEP_NAME = "background_test_measurement"
 _EXECUTIONS_LEDGER_REL = ("holon-knowledge", "ledger", "executions.jsonl")
 _STAGE_3_SOURCE = "stage_3"
 _FULL_MODE = "full"
 _SECONDS_DECIMALS = 3
+_LINK_KEYS = ("test_measurement_id", "test_failing_ids", "test_outcome", "flaky_test_ids", "flaky_of")
 
 
 @dataclass(frozen=True)
@@ -31,6 +34,8 @@ class BackgroundResult:
     suite_seconds: float
     waited_seconds: float
     consulted: bool = False
+    failing_ids: tuple[str, ...] = ()
+    flaky_ids: tuple[str, ...] = ()
 
     @property
     def saved_seconds(self) -> float:
@@ -46,10 +51,20 @@ class BackgroundResult:
         no_failures = not measured.failed and not measured.errored
         return not self.blocks and measured.rate == 1.0 and measured.exit_code == 0 and no_failures
 
+    @property
+    def complete_failure(self) -> bool:
+        return not self.blocks and not self.passed and not self.flaky_ids
+
     def outcome(self) -> str:
         if self.blocks:
             return f"not completed: {self.measurement.run_error or 'no pass rate'}"
+        if self.flaky_ids:
+            return f"passed with flaky tests {', '.join(self.flaky_ids)}"
         return "passed" if self.passed else "failed"
+
+
+def measurement_output(measurement: Any) -> str:
+    return getattr(measurement, "full_output", "") or measurement.output_excerpt or ""
 
 
 def worktree_execution_rows(context: FlowContext) -> list[dict[str, Any]]:
@@ -73,21 +88,69 @@ def recorded_background_rows(context: FlowContext, commit: str) -> list[dict[str
     ]
 
 
-def is_passing_row(row: dict[str, Any]) -> bool:
+def _has_passing_fields(row: dict[str, Any]) -> bool:
     counts = (row.get("test_exit_code"), row.get("tests_failed"), row.get("tests_errored"))
     no_failures = all(type(count) is int and count == 0 for count in counts)
     return recorded_test_pass_rate(row.get("test_pass_rate")) == 1.0 and no_failures
 
 
-def recorded_passing_row(context: FlowContext, commit: str) -> dict[str, Any] | None:
-    passing = [row for row in recorded_background_rows(context, commit) if is_passing_row(row)]
-    return latest_summary_row(passing)
+def is_passing_row(row: dict[str, Any]) -> bool:
+    # why: a flaky row passes only together with the failed row it links to, never on its own fields.
+    return "flaky_of" not in row and _has_passing_fields(row)
+
+
+def _test_ids(value: Any) -> tuple[str, ...] | None:
+    if not isinstance(value, list) or not all(isinstance(test_id, str) and test_id for test_id in value):
+        return None
+    return tuple(value)
+
+
+def is_complete_failed_row(row: dict[str, Any]) -> bool:
+    rate = recorded_test_pass_rate(row.get("test_pass_rate"))
+    counts = (row.get("test_exit_code"), row.get("tests_failed"), row.get("tests_errored"))
+    if rate is None or rate >= 1.0 or not all(type(count) is int for count in counts):
+        return False
+    exit_code, failed, errored = counts
+    has_id = isinstance(row.get("test_measurement_id"), str) and bool(row.get("test_measurement_id"))
+    return has_id and exit_code != 0 and failed + errored > 0 and _test_ids(row.get("test_failing_ids")) is not None
+
+
+def _failed_row_of(rows: list[dict[str, Any]], flaky_row: dict[str, Any]) -> dict[str, Any] | None:
+    flaky_ids = _test_ids(flaky_row.get("flaky_test_ids"))
+    for row in rows:
+        same_head = row.get("head_sha") == flaky_row.get("head_sha")
+        linked = same_head and row.get("test_measurement_id") == flaky_row.get("flaky_of")
+        if linked and is_complete_failed_row(row) and _test_ids(row["test_failing_ids"]) == flaky_ids:
+            return row
+    return None
+
+
+def is_linked_flaky_row(rows: list[dict[str, Any]], row: dict[str, Any]) -> bool:
+    if row.get("test_outcome") != PASSED_WITH_FLAKY or not _test_ids(row.get("flaky_test_ids")):
+        return False
+    return _has_passing_fields(row) and _failed_row_of(rows, row) is not None
+
+
+@dataclass(frozen=True)
+class ReusableRow:
+    row: dict[str, Any]
+    flaky_ids: tuple[str, ...] = ()
+
+
+def reusable_row(context: FlowContext, commit: str) -> ReusableRow | None:
+    rows = recorded_background_rows(context, commit)
+    if (flaky := latest_summary_row([row for row in rows if is_linked_flaky_row(rows, row)])) is not None:
+        return ReusableRow(flaky, _test_ids(flaky["flaky_test_ids"]) or ())
+    complete = [row for row in rows if is_passing_row(row) or is_complete_failed_row(row)]
+    return ReusableRow(latest) if (latest := latest_summary_row(complete)) is not None else None
 
 
 def background_suite_deferred(context: FlowContext) -> bool:
-    latest_row = latest_summary_row(worktree_execution_rows(context)) or {}
+    rows = worktree_execution_rows(context)
+    latest_row = latest_summary_row(rows) or {}
     marker = latest_row.get("test_measurement")
-    return marker == BACKGROUND_PENDING or (marker == BACKGROUND and not is_passing_row(latest_row))
+    passed = is_passing_row(latest_row) or is_linked_flaky_row(rows, latest_row)
+    return marker == BACKGROUND_PENDING or (marker == BACKGROUND and not passed)
 
 
 def _measured_test_fields(measurement: Any) -> dict[str, Any]:
@@ -112,8 +175,14 @@ def _ledger_revision(row: dict[str, Any]) -> int:
         return 1
 
 
+def _failure_fields(result: BackgroundResult) -> dict[str, Any]:
+    if not result.complete_failure:
+        return {}
+    return {"test_measurement_id": uuid.uuid4().hex, "test_failing_ids": list(result.failing_ids)}
+
+
 def background_summary_row(prior_row: dict[str, Any], result: BackgroundResult, now: str) -> dict[str, Any]:
-    kept = {key: value for key, value in prior_row.items() if key not in TEST_MEASUREMENT_KEYS}
+    kept = {key: value for key, value in prior_row.items() if key not in (*TEST_MEASUREMENT_KEYS, *_LINK_KEYS)}
     return {
         **kept,
         "created_at": now,
@@ -123,6 +192,20 @@ def background_summary_row(prior_row: dict[str, Any], result: BackgroundResult, 
         "test_measurement": BACKGROUND,
         "test_waited_seconds": round(result.waited_seconds, _SECONDS_DECIMALS),
         "test_saved_seconds": round(result.saved_seconds, _SECONDS_DECIMALS),
+        **_failure_fields(result),
+    }
+
+
+def flaky_summary_row(failed_row: dict[str, Any], result: BackgroundResult, now: str) -> dict[str, Any]:
+    kept = {key: value for key, value in failed_row.items() if key not in (*TEST_MEASUREMENT_KEYS, *_LINK_KEYS)}
+    return {
+        **kept,
+        "created_at": now,
+        "ledger_revision": _ledger_revision(failed_row) + 1,
+        **_measured_test_fields(result.measurement),
+        "test_outcome": PASSED_WITH_FLAKY,
+        "flaky_test_ids": list(result.flaky_ids),
+        "flaky_of": failed_row["test_measurement_id"],
     }
 
 
@@ -150,7 +233,30 @@ def _superseded(context: FlowContext, result: BackgroundResult) -> bool:
     return not same_code_state(context.target_worktree, result.commit, git_head(context.target_worktree))
 
 
+def _append_execution_row(context: FlowContext, row: dict[str, Any]) -> None:
+    try_append_ledger_line(
+        os.path.join(context.target_worktree, *_EXECUTIONS_LEDGER_REL),
+        row,
+        label="Stage 4 background test measurement",
+        log_fn=context.log,
+    )
+
+
+def _record_flaky_pass(context: FlowContext, result: BackgroundResult) -> None:
+    context.log(f"[Review Loop] Background test measurement of {result.commit[:7]}: {result.outcome()}.")
+    rows = recorded_background_rows(context, result.commit)
+    failed_row = latest_summary_row([row for row in rows if is_complete_failed_row(row)])
+    if failed_row is None or _superseded(context, result):
+        return
+    if any(row.get("flaky_of") == failed_row["test_measurement_id"] and is_linked_flaky_row(rows, row) for row in rows):
+        return
+    _append_execution_row(context, flaky_summary_row(failed_row, result, utc_now_z()))
+
+
 def record_background_result(context: FlowContext, result: BackgroundResult) -> None:
+    if result.flaky_ids:
+        _record_flaky_pass(context, result)
+        return
     _report_timings(context, result)
     # why: an unfinished run measured nothing, so the Stage 3 row stays the honest "not yet measured" record.
     if result.blocks or _already_recorded(context, result):
@@ -162,9 +268,4 @@ def record_background_result(context: FlowContext, result: BackgroundResult) -> 
     if prior_row is None:
         context.log(f"Warning: no execution summary row to record the background test result of {result.commit[:7]}.")
         return
-    try_append_ledger_line(
-        os.path.join(context.target_worktree, *_EXECUTIONS_LEDGER_REL),
-        background_summary_row(prior_row, result, utc_now_z()),
-        label="Stage 4 background test measurement",
-        log_fn=context.log,
-    )
+    _append_execution_row(context, background_summary_row(prior_row, result, utc_now_z()))

@@ -16,6 +16,7 @@ from sandbox_executor import flow as flow_module
 from sandbox_executor.budgets import resolve_entropy_budget
 from sandbox_executor.decomposition_rule import DecompositionDecision, should_decompose
 from sandbox_executor.entrypoint.executor import OVER_BUDGET_EXIT_CODE
+from sandbox_executor.entrypoint.test_failure_record import recorded_failures
 from sandbox_executor.entrypoint.test_measurement import TestMeasurement
 from sandbox_executor.flow import FlowContext, FlowStage, StageResult, StageStatus
 from sandbox_executor.flow.review.background_test_measurement import BackgroundSuite
@@ -663,6 +664,7 @@ class StubSuiteSpawns:
             measurement_type=TestMeasurement,
             wait_seconds=self.wait_seconds,
             session=self.session,
+            recorded_failures=recorded_failures,
             kill_group=self.kill_group,
             clock=self.clock,
             read_start_time=self.start_times.get,

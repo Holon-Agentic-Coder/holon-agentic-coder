@@ -80,13 +80,22 @@ def _checkpointed_child_entries(
     ]
 
 
+def _review_done_outcome(
+    progress: Sequence[Mapping[str, Any]], checkpointed: tuple[str, ...]
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    review_done = [str(entry.get("slug") or "") for entry in progress if entry.get("status") == REVIEW_DONE]
+    rereviewed = tuple(slug for slug in review_done if slug in checkpointed)
+    left_as_reviewed = tuple(slug for slug in review_done if slug not in checkpointed)
+    return rereviewed, left_as_reviewed
+
+
 def _snapshot_split_amendment(context: FlowContext, changed_fields: Sequence[str]) -> _SplitAmendment | None:
     payload = _decomposition_payload(context)
     if payload is None:
         return None
     progress = [entry for entry in payload[PROGRESS_KEY] if isinstance(entry, Mapping)]
     checkpointed = tuple(str(entry.get("slug") or "") for entry, _ in _checkpointed_child_entries(context, progress))
-    review_done = [str(entry.get("slug") or "") for entry in progress if entry.get("status") == REVIEW_DONE]
+    rereviewed, left_as_reviewed = _review_done_outcome(progress, checkpointed)
     merged = _children_named(progress, merged=True)
     return _SplitAmendment(
         amended_fields=tuple(changed_fields),
@@ -95,11 +104,8 @@ def _snapshot_split_amendment(context: FlowContext, changed_fields: Sequence[str
         merged_children=merged,
         pending_children=_children_named(progress, merged=False),
         checkpointed_children=checkpointed,
-        rereviewed_children=tuple(slug for slug in review_done if slug in checkpointed),
-        covered_by_final_correction=(
-            *(slug for _, slug in merged),
-            *(slug for slug in review_done if slug not in checkpointed),
-        ),
+        rereviewed_children=rereviewed,
+        covered_by_final_correction=(*(slug for _, slug in merged), *left_as_reviewed),
     )
 
 

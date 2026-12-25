@@ -278,6 +278,25 @@ class TestOtherFailuresKeepTheirMeaning:
         ]
         _assert_scored_as_failed(score(rows), LATER_FIGURES)
 
+    @other_failure_reasons
+    def test_failed_retry_under_the_id_of_the_refused_delivery_never_revives_an_older_refused_attempt(
+        self, score, reason: str
+    ) -> None:
+        delivered = _attempt_row(11, SECOND, LATER_FIGURES)
+        failed_retry = _attempt_row(13, SECOND, UNMEASURED_FIGURES, reason)
+        execution_rows = [
+            *_delivery_refused_for_touch_set(),
+            delivered,
+            _attempt_row(12, SECOND, LATER_FIGURES, TOUCH_SET_FAILURE_REASON),
+            failed_retry,
+        ]
+        rows = [*execution_rows, _review_row(20)]
+        assert without_superseded_refusals(execution_rows, rows) == [delivered, failed_retry]
+        actual = score(rows)
+        assert actual.exit_code == 1
+        assert actual.p_success_clean == actual.p_success_with_bugs == 0.0
+        assert actual.bug_ev_drag == 0.0
+
     def test_later_attempt_with_a_resolved_sync_conflict_is_the_delivery(self) -> None:
         success = _attempt_row(11, SECOND, LATER_FIGURES)
         conflict = {**success, "status": SYNC_CONFLICT_STATUS, "ledger_revision": 2}

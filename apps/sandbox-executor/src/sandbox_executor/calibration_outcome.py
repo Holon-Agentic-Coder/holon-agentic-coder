@@ -110,14 +110,16 @@ def _success_rows_restated_by(refusal: dict[str, Any], earlier_rows: list[dict[s
     ]
 
 
+# why: a refusal ends its attempt, so a later failure under the same execution id belongs to a separate retry.
 def _is_overturned_success(success_row: dict[str, Any], ordered_rows: list[dict[str, Any]]) -> bool:
-    return any(
-        _counts_as_failure(row)
-        and not _is_sync_conflict(row)
-        and str(row.get("failure_reason") or "") not in _SUPERSEDABLE_REFUSAL_REASONS
-        for row in _rows_after(success_row, ordered_rows)
-        if row.get("execution_id") == success_row.get("execution_id")
-    )
+    for row in _rows_after(success_row, ordered_rows):
+        if row.get("execution_id") != success_row.get("execution_id"):
+            continue
+        if _supersedable_refusals([row]):
+            return False
+        if _counts_as_failure(row) and not _is_sync_conflict(row):
+            return True
+    return False
 
 
 def _latest_delivery(delivered_rows: list[dict[str, Any]], ordered_rows: list[dict[str, Any]]) -> dict[str, Any]:

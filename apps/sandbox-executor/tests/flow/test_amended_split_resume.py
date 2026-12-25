@@ -203,6 +203,8 @@ def test_a_halted_child_with_a_post_plan_checkpoint_keeps_its_plan_and_the_log_s
     assert resumed["pending-child"][0] is None
     assert any(
         "'halted-child' resume from their saved checkpoint, so a plan they wrote before the amendment is kept" in line
+        and "read the intent rows recorded on their branches before the amendment" in line
+        and "run with the amended text" not in line
         for line in context.logs
     )
 

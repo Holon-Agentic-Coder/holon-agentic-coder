@@ -100,7 +100,9 @@ def _log_split_amendment(context: FlowContext, amendment: _SplitAmendment) -> No
         checkpointed = ", ".join(f"'{slug}'" for slug in amendment.checkpointed_children)
         context.log(
             f"Amended intent: sub-intent(s) {checkpointed} resume from their saved checkpoint, so a plan they wrote "
-            "before the amendment is kept and not written again; only their later stages run with the amended text."
+            "before the amendment is kept and not written again, and their executor, review and resolve read the "
+            "intent rows recorded on their branches before the amendment; what the amendment changes for their work "
+            "is left to the review and resolve of the combined pull request."
         )
     if amendment.merged_children:
         context.log(

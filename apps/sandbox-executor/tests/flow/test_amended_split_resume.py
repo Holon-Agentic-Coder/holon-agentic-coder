@@ -8,9 +8,7 @@ from typing import Any
 
 import pytest
 from sandbox_executor.cli.commands._flow_amend import apply_intent_amendment
-from sandbox_executor.cli.commands._flow_resume_guard import judge_review_done_children
 from sandbox_executor.entrypoint.review_loop_commit import _intent_row
-from sandbox_executor.exit_errors import CliRefusal
 from sandbox_executor.flow import FlowContext, FlowStage, StageResult, StageStatus
 from sandbox_executor.flow.checkpoint import load_checkpoint
 from sandbox_executor.flow.checkpoint_discovery import get_default_checkpoint_path
@@ -22,10 +20,8 @@ from sandbox_executor.flow.child_progress import (
     PROGRESS_KEY,
     REVIEW_DONE,
     initial_progress,
-    next_child_action,
     sub_intent_item,
 )
-from sandbox_executor.flow.github.ci_reverify import approved_head_of
 from sandbox_executor.flow.github.merge import MergeResult
 from sandbox_executor.flow.review.acceptance_gate import _acceptance_criteria_of
 from sandbox_executor.flow.stages.children import resume_children
@@ -45,7 +41,7 @@ from tests.cli.test_flow_amend_in_place import (
     _amended,
     repos,
 )
-from tests.flow.decomposition_fakes import AGENT, MODEL, UNSYNCED_GATE, child_branch, publish_child
+from tests.flow.decomposition_fakes import AGENT, MODEL, UNSYNCED_GATE, child_branch, publish_child, push_commit
 from tests.flow.test_sub_intent_records import ITEMS
 from tests.process_helpers import checked_git
 
@@ -55,6 +51,7 @@ AMENDED_CONSTRAINTS = ["Keep the greeting in one module"]
 MERGED_CHILD = child_branch(_PLAN_BRANCH, 1797597001)
 HALTED_CHILD = child_branch(_PLAN_BRANCH, 1797597002)
 PENDING_CHILD = child_branch(_PLAN_BRANCH, 1797597003)
+GRANDCHILD, WORK = child_branch(HALTED_CHILD, 1797598001), "/E-1797599000-CLA-X/_"
 CHILDREN = "sandbox_executor.flow.stages.children"
 KEPT_STAGE = "review"
 
@@ -86,12 +83,59 @@ def split(repos: InPlaceRepos) -> InPlaceRepos:
     return repos
 
 
+def _default_checkpoint(flow: InPlaceRepos, text: str | None = None, name: str = HALTED_CHILD) -> Path:
+    path = Path(get_default_checkpoint_path(str(flow.host), name.removesuffix("/_")))
+    if text is not None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    return path
+
+
+def _publish_execution(context: FlowContext) -> None:
+    intent, host = context.intent_data, Path(context.target_worktree)
+    if not context.execution_branch:
+        plan, origin = f"{intent['branch']}/_", host.parent / "origin.git"
+        context.execution_branch = branch = intent["branch"] + WORK
+        if not checked_git(origin, "branch", "--list", plan):
+            push_commit(origin, plan, {"src/app.py": "planned = 1\n"}, intent["target_branch"])
+        push_commit(origin, branch, {"src/handler.py": f"{intent['slug'].replace('-', '_')} = 1\n"}, plan)
+        checked_git(host, "fetch", "-q", "origin", f"{branch}:{branch}")
+
+
 def approved_child_results() -> dict[str, StageResult]:
     review = {"consensus": {"approved": True}, "pr": {"attempted": True, "success": True, "pr_number": 7}}
     return {
         "review": StageResult(stage=FlowStage.REVIEW, status=StageStatus.APPROVED, payload=review),
         "calibrate": StageResult(stage=FlowStage.CALIBRATE, status=StageStatus.SKIPPED),
     }
+
+
+def _child(flow: InPlaceRepos, slug: str, branch: str, target: str, reviewed: bool) -> FlowContext:
+    intent = {"slug": slug, "goal": f"Add the {slug}", "branch": branch[:-2], "target_branch": target}
+    child = FlowContext(target_worktree=str(flow.host), intent_data=intent)
+    child.intent_branch = child.plan_branch = branch
+    if reviewed:
+        _publish_execution(child)
+        child.stage_results[FlowStage.REVIEW.value] = approved_child_results()["review"]
+    return child
+
+
+def _write_default_checkpoint(flow: InPlaceRepos, kind: str) -> None:
+    child = _child(flow, "halted-child", HALTED_CHILD, _PLAN_BRANCH, kind == "completed")
+    child.stage_results[FlowStage.PLAN.value] = StageResult(FlowStage.PLAN, StageStatus.SUCCESS)
+    if kind.startswith("split"):
+        status = REVIEW_DONE if kind == "split-reviewed" else PENDING
+        grandchild = {"index": 1, "slug": "grandchild", "intent_branch": GRANDCHILD, "status": status}
+        payload = {"decomposed": True, "plan_branch": HALTED_CHILD, PROGRESS_KEY: [grandchild]}
+        payload["sub_intents"] = [{"slug": "grandchild", "goal": "Add the tokens"}]
+        child.stage_results["execute"] = StageResult(FlowStage.EXECUTE, StageStatus.FAILED, payload=payload)
+    if kind == "split-reviewed":
+        publish_child(flow.host, GRANDCHILD, HALTED_CHILD, "grandchild", "Add the tokens")
+        checked_git(flow.host, "checkout", "-q", _EXECUTION_BRANCH)
+        reviewed = _child(flow, "grandchild", GRANDCHILD, HALTED_CHILD, True)
+        _default_checkpoint(flow, json.dumps({"context": reviewed.to_dict(), "current_stage": "completed"}), GRANDCHILD)
+    stage = FlowStage.EXECUTE.value if kind.startswith("split") else kind
+    _default_checkpoint(flow, json.dumps({"context": child.to_dict(), "current_stage": stage}))
 
 
 def _amend(flow: InPlaceRepos, dry_run: bool = False, **changes: Any) -> tuple[FlowContext, argparse.Namespace]:
@@ -176,13 +220,7 @@ def test_the_halted_and_the_pending_child_run_with_the_amended_text_and_the_merg
 def test_a_halted_child_with_a_post_plan_checkpoint_keeps_its_plan_and_reads_the_amended_row(
     split: InPlaceRepos,
 ) -> None:
-    saved = FlowContext(target_worktree=str(split.host), intent_data={"slug": "halted-child", "goal": "Add the lexer"})
-    saved.intent_branch = HALTED_CHILD
-    saved.stage_results[FlowStage.PLAN.value] = StageResult(FlowStage.PLAN, StageStatus.SUCCESS)
-    path = Path(get_default_checkpoint_path(str(split.host), HALTED_CHILD.removesuffix("/_")))
-    path.parent.mkdir(parents=True, exist_ok=True)
-    checkpoint = {"context": saved.to_dict(), "current_stage": FlowStage.EXECUTE.value}
-    path.write_text(json.dumps(checkpoint), encoding="utf-8")
+    _write_default_checkpoint(split, FlowStage.EXECUTE.value)
     context, _args = _amend(split)
     resumed: dict[str, tuple[FlowStage | None, list[str], str]] = {}
 
@@ -279,74 +317,6 @@ def test_replanning_amendment_of_a_decomposed_plan_is_recorded_as_a_split_amendm
     assert AMENDMENT_IN_PLACE_KEY not in amended.intent_data
     assert _SPLIT_AMENDMENT_KEY in repos.newest_intent_row(_EXECUTION_BRANCH)
     assert AMENDMENT_IN_PLACE_KEY not in repos.newest_intent_row(_EXECUTION_BRANCH)
-
-
-def _approved_then(flow: InPlaceRepos, row: dict[str, Any]) -> tuple[FlowContext, str, str]:
-    approved = checked_git(flow.host, "rev-parse", "HEAD")
-    context = flow.checkpoint_context()
-    consensus = {"consensus": {"approved": True, "target_commit": approved}}
-    context.stage_results["review"] = StageResult(FlowStage.REVIEW, StageStatus.APPROVED, payload=consensus)
-    ledger = flow.host / "holon-knowledge" / "ledger" / "intents.jsonl"
-    ledger.write_text(ledger.read_text(encoding="utf-8") + json.dumps(row) + "\n", encoding="utf-8")
-    checked_git(flow.host, "commit", "-qam", f"record a {row['status']} row")
-    return context, approved, checked_git(flow.host, "rev-parse", "HEAD")
-
-
-APPROVED_CHILDREN = [
-    ("review", True, REVIEW_DONE, "merge"),
-    ("amended", True, REVIEW_DONE, "resume"),
-    ("review", False, REVIEW_DONE, "merge"),
-    ("amended", False, REVIEW_DONE, None),
-    ("review", True, FAILED, "resume"),
-    ("amended", True, FAILED, "resume"),
-]
-
-
-@pytest.mark.parametrize(("row", "saved", "status", "action"), APPROVED_CHILDREN)
-def test_an_approved_child_of_a_loaded_split_merges_only_on_an_approval_that_still_counts(
-    split: InPlaceRepos, row: str, saved: bool, status: str, action: str | None
-) -> None:
-    child, _approved, head = _approved_then(split, {"status": row})
-    child.intent_branch = child.execution_branch = HALTED_CHILD
-    del child.stage_results[FlowStage.EXECUTE.value]
-    checked_git(split.host, "update-ref", f"refs/remotes/origin/{HALTED_CHILD}", head)
-    path = Path(get_default_checkpoint_path(str(split.host), HALTED_CHILD.removesuffix("/_")))
-    if saved:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps({"context": child.to_dict(), "current_stage": "completed"}), encoding="utf-8")
-    context = split.checkpoint_context()
-    entry = context.stage_results[FlowStage.EXECUTE.value].payload[PROGRESS_KEY][1]
-    entry.update(status=status, pr_number=9, execution_branch=HALTED_CHILD)
-    written_before = _written(split)
-    if action is None:
-        with pytest.raises(CliRefusal, match="'halted-child' finished its review, but its intent was amended"):
-            judge_review_done_children(argparse.Namespace(dry_run=False), context)
-        assert (_written(split), path.exists(), entry["status"]) == (written_before, False, REVIEW_DONE)
-        return
-    judge_review_done_children(argparse.Namespace(dry_run=False), context)
-    assert next_child_action(entry, checkpoint_exists=saved) == action
-    if saved:
-        resumed, counts = load_checkpoint(str(path)), row == "review"
-        assert bool(approved_head_of(resumed.context)) is counts
-        assert resumed.current_stage == (FlowStage.COMPLETED if counts else FlowStage.REVIEW)
-        judge_review_done_children(argparse.Namespace(dry_run=False), context)
-        assert load_checkpoint(str(path)).context.logs == resumed.context.logs
-
-
-@pytest.mark.parametrize(("row", "stage"), [({"status": "review"}, "calibrate"), ({"status": "amended"}, "review")])
-def test_a_completed_amended_split_parent_reviews_again_only_for_an_unreviewed_amendment(
-    split: InPlaceRepos, row: dict[str, Any], stage: str
-) -> None:
-    _amend(split)
-    context, _approved, head = _approved_then(split, row)
-    payload = context.stage_results[FlowStage.EXECUTE.value].payload
-    for entry in payload[PROGRESS_KEY]:
-        entry["status"] = MERGED
-    integrated = StageResult(FlowStage.EXECUTE, StageStatus.SUCCESS, payload=payload)
-    context.stage_results[FlowStage.EXECUTE.value] = integrated
-    checked_git(split.host, "update-ref", f"refs/remotes/origin/{_EXECUTION_BRANCH}", head)
-
-    assert _amended_split_resume_stage(context, FlowStage.COMPLETED.value, None) == stage
 
 
 def test_later_resume_with_the_unchanged_intent_file_reports_no_difference(repos: InPlaceRepos) -> None:

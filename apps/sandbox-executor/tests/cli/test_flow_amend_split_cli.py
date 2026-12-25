@@ -17,7 +17,6 @@ from sandbox_executor.ensemble_size import DEFAULT_ENSEMBLE_SIZE
 from sandbox_executor.exit_errors import CliRefusal
 from sandbox_executor.flow import FlowContext, FlowStage, StageResult, StageStatus
 from sandbox_executor.flow.checkpoint import load_checkpoint, save_checkpoint
-from sandbox_executor.flow.checkpoint_discovery import get_default_checkpoint_path
 from sandbox_executor.flow.child_progress import FAILED, MERGED, PENDING, PROGRESS_KEY, REVIEW_DONE
 from sandbox_executor.flow.github.merge import MergeResult
 from sandbox_executor.flow.pipeline import PipelineEngine
@@ -28,8 +27,17 @@ from sandbox_executor.review_intent_section import INTENT_SECTION_HEADING, inten
 
 from tests.cli import test_flow_amend_in_place as in_place
 from tests.cli.test_flow_amend_in_place import InPlaceRepos, repos
-from tests.flow.decomposition_fakes import AGENT, MODEL, child_branch, publish_child, push_commit
-from tests.flow.test_amended_split_resume import AMENDED_CONSTRAINTS, HALTED_CHILD, approved_child_results, split
+from tests.flow.decomposition_fakes import AGENT, MODEL
+from tests.flow.test_amended_split_resume import (
+    AMENDED_CONSTRAINTS,
+    GRANDCHILD,
+    HALTED_CHILD,
+    _default_checkpoint,
+    _publish_execution,
+    _write_default_checkpoint,
+    approved_child_results,
+    split,
+)
 from tests.process_helpers import checked_git
 from tests.test_resolver_prompt_delivery import RECORDER_SOURCE, stubbed_credentials
 
@@ -37,7 +45,7 @@ __all__ = ["repos", "split", "stubbed_credentials"]
 
 PARENT, EXECUTE, REVIEWERS = "amend-in-place", FlowStage.EXECUTE, DEFAULT_ENSEMBLE_SIZE
 FAKED_STAGES = (FlowStage.INTENT, FlowStage.PLAN, EXECUTE, FlowStage.CALIBRATE)
-GRANDCHILD, REAL_EXECUTE = child_branch(HALTED_CHILD, 1797598001), PipelineEngine.STAGE_HANDLERS[EXECUTE]
+REAL_EXECUTE = PipelineEngine.STAGE_HANDLERS[EXECUTE]
 AGENT_SOURCE = """#!{python}
 import fcntl, re, sys
 sys.argv[1:1] = [{records!r}, "0", "[]"]
@@ -63,26 +71,15 @@ view["isDraft"] = f"gh pr ready {{number}}" not in calls.read_text()
 check = dict(bucket="pass", name="test", state="SUCCESS", link="https://github.com/o/r/actions/runs/1/job/1")
 print(json.dumps([check] if args[1] == "checks" else view) if "--json" in args else "https://github.com/o/r/pull/7")
 """
-MERGE, RUN, WORK = "merged a sub-intent\n", "agent tmp/review/", "/E-1797599000-CLA-X/_"
+MERGE, RUN = "merged a sub-intent\n", "agent tmp/review/"
 REFS = ("for-each-ref", "--format=%(refname)")
 REREVIEWED_GRANDCHILD = "'grandchild' finished its review before the amendment and is reviewed again"
 REREVIEWED = "'halted-child' finished its review before the amendment and is reviewed again with the amended text"
-FINAL_CORRECTION = "already merged are neither run again nor rewritten; what the amendment changes for their work"
 EARLIER_GOAL = "An earlier amended goal; code is self-explaining."
+FINAL_CORRECTION = "already merged are neither run again nor rewritten; what the amendment changes for their work"
 AMENDED_TEXTS = [in_place._AMENDED_GOAL, *AMENDED_CONSTRAINTS, *in_place._AMENDED_CRITERIA]
 AMENDED_FIELDS = {"goal": in_place._AMENDED_GOAL, "constraints": AMENDED_CONSTRAINTS}
 AMENDED_FIELDS["acceptance_criteria"] = in_place._AMENDED_CRITERIA
-
-
-def _publish_execution(context: FlowContext) -> None:
-    intent, host = context.intent_data, Path(context.target_worktree)
-    if not context.execution_branch:
-        plan, origin = f"{intent['branch']}/_", host.parent / "origin.git"
-        context.execution_branch = branch = intent["branch"] + WORK
-        if not checked_git(origin, "branch", "--list", plan):
-            push_commit(origin, plan, {"src/app.py": "planned = 1\n"}, intent["target_branch"])
-        push_commit(origin, branch, {"src/handler.py": f"{intent['slug'].replace('-', '_')} = 1\n"}, plan)
-        checked_git(host, "fetch", "-q", "origin", f"{branch}:{branch}")
 
 
 @dataclass
@@ -179,42 +176,6 @@ SHAPES = {
     "stop-at-the-grandchild-row": Shape(HALTED, "execute", "split-reviewed", (), FIRST, ROW_REFUSED),
     "stop-after-the-completed-child-is-saved-at-review": Shape(*COMPLETED_CHILD, FIRST_CHILD, PARENT_SAVE_STOPPED),
 }
-
-
-def _default_checkpoint(flow: InPlaceRepos, text: str | None = None, name: str = HALTED_CHILD) -> Path:
-    path = Path(get_default_checkpoint_path(str(flow.host), name.removesuffix("/_")))
-    if text is not None:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding="utf-8")
-    return path
-
-
-def _child(flow: InPlaceRepos, slug: str, branch: str, target: str, reviewed: bool) -> FlowContext:
-    intent = {"slug": slug, "goal": f"Add the {slug}", "branch": branch[:-2], "target_branch": target}
-    child = FlowContext(target_worktree=str(flow.host), intent_data=intent)
-    child.intent_branch = child.plan_branch = branch
-    if reviewed:
-        _publish_execution(child)
-        child.stage_results[FlowStage.REVIEW.value] = approved_child_results()["review"]
-    return child
-
-
-def _write_default_checkpoint(flow: InPlaceRepos, kind: str) -> None:
-    child = _child(flow, "halted-child", HALTED_CHILD, in_place._PLAN_BRANCH, kind == "completed")
-    child.stage_results[FlowStage.PLAN.value] = StageResult(FlowStage.PLAN, StageStatus.SUCCESS)
-    if kind.startswith("split"):
-        status = REVIEW_DONE if kind == "split-reviewed" else PENDING
-        grandchild = {"index": 1, "slug": "grandchild", "intent_branch": GRANDCHILD, "status": status}
-        payload = {"decomposed": True, "plan_branch": HALTED_CHILD, PROGRESS_KEY: [grandchild]}
-        payload["sub_intents"] = [{"slug": "grandchild", "goal": "Add the tokens"}]
-        child.stage_results[EXECUTE.value] = StageResult(EXECUTE, StageStatus.FAILED, payload=payload)
-    if kind == "split-reviewed":
-        publish_child(flow.host, GRANDCHILD, HALTED_CHILD, "grandchild", "Add the tokens")
-        checked_git(flow.host, "checkout", "-q", in_place._EXECUTION_BRANCH)
-        reviewed = _child(flow, "grandchild", GRANDCHILD, HALTED_CHILD, True)
-        _default_checkpoint(flow, json.dumps({"context": reviewed.to_dict(), "current_stage": "completed"}), GRANDCHILD)
-    stage = EXECUTE.value if kind.startswith("split") else kind
-    _default_checkpoint(flow, json.dumps({"context": child.to_dict(), "current_stage": stage}))
 
 
 def _shape(flow: InPlaceRepos, shape: Shape) -> Path:

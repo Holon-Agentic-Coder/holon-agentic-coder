@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult, StageStatus
+from sandbox_executor.flow.github.pr_halt import is_flow_approved
 from sandbox_executor.flow.review import approval_carry_over
 from sandbox_executor.flow.review.approval_carry_over import (
     CarryOver,
@@ -16,12 +18,19 @@ from sandbox_executor.flow.review.approval_carry_over import (
 )
 from sandbox_executor.flow.review.approval_coverage import BOOKKEEPING, UNKNOWN_CHANGE, approval_covers
 from sandbox_executor.flow.review.approval_fingerprint import fingerprints_match, is_bookkeeping_only_move
+from sandbox_executor.flow.review.approval_revision import _AMENDED, _UNKNOWN_REVISION
+from sandbox_executor.flow.review.consensus_withdrawal import WithdrawalSeams
+from sandbox_executor.flow.review.merged_head_gate import MergedHeadSeams
+from sandbox_executor.flow.review_restart import _REVISION_WITHDRAWALS, stage5_merged_head_gate
 from sandbox_executor.ledger import ActionRecord
 from sandbox_executor.review_accounting import accounting_of
 from sandbox_executor.review_report import _mergeability_word
 
 from tests.flow.helpers import _git
+from tests.flow.review.test_approval_revision import FIRST, UNFETCHED, ApprovedFlow, _approved_everywhere, flow
 from tests.leak_assertions import assert_no_leak, make_gh_probe
+
+__all__ = ["flow"]
 
 APPROVED = "a" * 40
 MERGED = "b" * 40
@@ -233,3 +242,38 @@ def test_a_carry_over_counts_once_across_stage4_and_stage5(merged_fingerprint, m
     accounting = accounting_of(context)
     assert accounting is not None
     assert (accounting["approval_carry_overs"], accounting["non_defect_churn"]["target_merge"]) == (1, 1)
+
+
+def _approval_of_an_unfetched_head(flow: ApprovedFlow) -> str:
+    flow.context.stage_results["review"].payload["consensus"]["target_commit"] = UNFETCHED
+    return flow.amend(FIRST)
+
+
+STAGE_5_STOPS: dict[str, tuple[Callable[[ApprovedFlow], str], str]] = {
+    "amendment-row-newer": (lambda flow: flow.amend(FIRST), _AMENDED),
+    "unreadable-ledger": (lambda _flow: UNFETCHED, _UNKNOWN_REVISION),
+    "unreadable-reviewed-head": (_approval_of_an_unfetched_head, _UNKNOWN_REVISION),
+}
+
+
+@pytest.mark.parametrize("named", list(STAGE_5_STOPS))
+def test_stage_5_sends_an_approval_whose_intent_revision_does_not_count_back_to_stage_4(
+    flow: ApprovedFlow, named: str
+) -> None:
+    _approved_everywhere(flow)
+    head_of, standing = STAGE_5_STOPS[named]
+    head = head_of(flow)
+    ci_probes: list[str] = []
+    seams = MergedHeadSeams(
+        head_reader=lambda: head,
+        probe=ci_probes.append,
+        withdrawal=WithdrawalSeams(lister=lambda _pr: [], poster=lambda *_: True),
+    )
+
+    assert approval_covers(flow.context, flow.host, head)[:2] == (False, standing)
+    stopped, record = stage5_merged_head_gate(flow.context, seams, defer_ci_wait=True)
+
+    assert stopped is not None and stopped.payload["review_restart"] is True
+    assert (record["withdrawal_reason"], ci_probes) == (_REVISION_WITHDRAWALS[standing], [])
+    assert not is_flow_approved(flow.context)
+    assert "deferred_merged_head" not in flow.context.review_state

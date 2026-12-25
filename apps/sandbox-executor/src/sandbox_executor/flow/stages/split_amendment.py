@@ -16,7 +16,7 @@ from sandbox_executor.flow.child_progress import (
     REVIEW_DONE,
     has_recorded_decomposition,
 )
-from sandbox_executor.flow.context import FlowContext, FlowStage, StageStatus
+from sandbox_executor.flow.context import REVIEW_BOUNDARY_STATUSES, FlowContext, FlowStage
 from sandbox_executor.flow.stages.plan_amend_refusal import _NOTHING_WRITTEN
 
 _SPLIT_AMENDMENT_KEY = "amended_split_flow"
@@ -99,7 +99,7 @@ def _approved_checkpoint_stage(path: str) -> FlowStage | None:
     except (OSError, ValueError):
         return None
     review = checkpoint.context.stage_results.get(FlowStage.REVIEW.value)
-    approved = review is not None and review.status == StageStatus.APPROVED
+    approved = review is not None and review.status in REVIEW_BOUNDARY_STATUSES
     return checkpoint.current_stage if approved and checkpoint.current_stage in _STAGES_FROM_THE_REVIEW else None
 
 

@@ -41,10 +41,8 @@ from sandbox_executor.flow.review.approval_revision import (
     _newest_amendment_revision,
     _seen_intent_revision,
 )
-from sandbox_executor.flow.review.consensus_withdrawal import WithdrawalSeams
-from sandbox_executor.flow.review.merged_head_gate import MergedHeadSeams
 from sandbox_executor.flow.review.stall_guard import _flow_model_stall_seconds, _stall_retry_refusal
-from sandbox_executor.flow.review_restart import _REVISION_WITHDRAWALS, _git_bookkeeping_move, stage5_merged_head_gate
+from sandbox_executor.flow.review_restart import _git_bookkeeping_move
 from sandbox_executor.flow.stages.split_resume_stage import _amendment_newer_than_approval
 
 from tests.cli.test_flow_terminal_gate import CALIBRATION_PATH, EXECUTION_BRANCH, FakeGh, _view_payload
@@ -331,41 +329,6 @@ def test_a_resume_sent_back_to_review_by_an_amendment_leaves_no_approval_for_the
     assert (["pr", "ready", "7"] in gh_calls) is not amended
     assert (flow.context.review_state.get("delta", {}).get("last_reviewed_head") == "") is amended
     assert reusable_approved_reviewers(flow.context, flow.host, flow.head, 2) is None or not amended
-
-
-def _approval_of_an_unfetched_head(flow: ApprovedFlow) -> str:
-    flow.context.stage_results["review"].payload["consensus"]["target_commit"] = UNFETCHED
-    return flow.amend(FIRST)
-
-
-STAGE_5_STOPS: dict[str, tuple[Callable[[ApprovedFlow], str], str]] = {
-    "amendment-row-newer": (lambda flow: flow.amend(FIRST), _AMENDED),
-    "unreadable-ledger": (lambda _flow: UNFETCHED, _UNKNOWN_REVISION),
-    "unreadable-reviewed-head": (_approval_of_an_unfetched_head, _UNKNOWN_REVISION),
-}
-
-
-@pytest.mark.parametrize("named", list(STAGE_5_STOPS))
-def test_stage_5_sends_an_approval_whose_intent_revision_does_not_count_back_to_stage_4(
-    flow: ApprovedFlow, named: str
-) -> None:
-    _approved_everywhere(flow)
-    head_of, standing = STAGE_5_STOPS[named]
-    head = head_of(flow)
-    ci_probes: list[str] = []
-    seams = MergedHeadSeams(
-        head_reader=lambda: head,
-        probe=ci_probes.append,
-        withdrawal=WithdrawalSeams(lister=lambda _pr: [], poster=lambda *_: True),
-    )
-
-    assert approval_covers(flow.context, flow.host, head)[:2] == (False, standing)
-    stopped, record = stage5_merged_head_gate(flow.context, seams, defer_ci_wait=True)
-
-    assert stopped is not None and stopped.payload["review_restart"] is True
-    assert (record["withdrawal_reason"], ci_probes) == (_REVISION_WITHDRAWALS[standing], [])
-    assert not is_flow_approved(flow.context)
-    assert "deferred_merged_head" not in flow.context.review_state
 
 
 ROWS = [({"status": "amended"}, False), ({"status": "review"}, True), ({"status": "amended", "branch": "I-9-x"}, True)]

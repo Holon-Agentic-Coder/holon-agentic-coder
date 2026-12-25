@@ -33,7 +33,7 @@ NOT_A_TREE = "fatal: not a tree object: {id}"
 SHA1_FILE_OF = "error: unable to read sha1 file of {path} ({id})"
 RESUME_MARK = "resume the flow"
 ANY_OBJECT = "0123456789abcdef0123456789abcdef01234567"
-ABSENT_OBJECT = "1234567890" * 4
+ABSENT_OBJECT = "12345678ab" * 4
 
 DIFF = ("diff", "HEAD~1", "HEAD")
 LOG_WITH_PATCHES = ("log", "-p")

@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 
 import pytest
-from sandbox_executor.flow import FlowContext
+from sandbox_executor.flow import FlowContext, host_remote
 from sandbox_executor.flow.execution_publish import publish_with_first_row
 from sandbox_executor.flow.execution_recovery import RECOVERY_BRANCH_PREFIX, _pin, _push_reusable_execution
 from sandbox_executor.flow.host_remote import HostRemoteError, publish_new_child_branches
@@ -22,6 +22,7 @@ from sandbox_executor.review_report import FindingDisposition, FindingRow
 from sandbox_executor.review_target import ReviewTarget
 
 from tests.flow.helpers import _configure_identity, _git
+from tests.flow.sleep_patch import time_with_sleep
 from tests.test_review_loop import _real_git, _seed_local_remote
 
 PLANS = "holon-knowledge/ledger/plans.jsonl"
@@ -333,3 +334,53 @@ def test_a_partial_salvage_of_a_published_branch_refuses_a_forged_plan_row(execu
 
     assert PLAN_LEDGER_AGENT_EDIT in str(refused.value)
     assert _remote_head(origin, EXECUTION_BRANCH) == published
+
+
+def test_a_local_plan_ref_moved_onto_a_forged_row_does_not_publish_it(executor_repos: tuple[Path, Path]) -> None:
+    host, origin = executor_repos
+    forged = _commit(host, _append_row(host, PENDING_PLANS, FORGED_ROW), "agent row")
+    _git(host, "update-ref", f"refs/heads/{PLAN_BRANCH}", forged)
+
+    with pytest.raises(HostRemoteError) as refused:
+        publish_new_child_branches(str(host), PLAN_PREFIX, "E", set())
+
+    assert PLAN_LEDGER_AGENT_EDIT in refused.value.detail
+    assert _remote_head(origin, EXECUTION_BRANCH) == ""
+
+
+def test_a_transient_origin_listing_failure_is_retried_not_refused(
+    executor_repos: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    host, origin = executor_repos
+    listings: list[str] = []
+
+    def flaky_listing(args: list[str], **kwargs: object) -> object:
+        if args[0] == "ls-remote":
+            listings.append(args[0])
+            if len(listings) == 1:
+                raise TimeoutError("git ls-remote timed out")
+        return run_git(args, **kwargs)
+
+    monkeypatch.setattr(host_remote, "run_git", flaky_listing)
+    monkeypatch.setattr(host_remote, "time", time_with_sleep(lambda _seconds: None))
+
+    assert publish_new_child_branches(str(host), PLAN_PREFIX, "E", set()) == [EXECUTION_BRANCH]
+    assert len(listings) == 2 and _remote_head(origin, EXECUTION_BRANCH) == _git(host, "rev-parse", EXECUTION_BRANCH)
+
+
+def test_an_origin_listing_that_keeps_failing_is_a_remote_error_not_a_refusal(
+    executor_repos: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    host, origin = executor_repos
+
+    def failing_listing(args: list[str], **kwargs: object) -> object:
+        listed = ["ls-remote", "--heads", "--", "nowhere"] if args[0] == "ls-remote" else args
+        return run_git(listed, **kwargs)
+
+    monkeypatch.setattr(host_remote, "run_git", failing_listing)
+
+    with pytest.raises(HostRemoteError) as failed:
+        publish_new_child_branches(str(host), PLAN_PREFIX, "E", set())
+
+    assert failed.value.operation == "ls-remote" and "refusing to push" not in failed.value.detail
+    assert _remote_head(origin, EXECUTION_BRANCH) == ""

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import operator
 import os
+import subprocess
 from collections import Counter
 from functools import reduce
 
@@ -14,6 +15,7 @@ PENDING_PLAN_LEDGER_DIR = pending_rel_dir(PLAN_LEDGER_NAME)
 PLAN_LEDGER_LOCATIONS = (CANONICAL_PLAN_LEDGER, PENDING_PLAN_LEDGER_DIR)
 PLAN_LEDGER_AGENT_EDIT = "plan_ledger_agent_edit"
 PUBLISHED_REMOTE = "origin"
+PUBLISHED_TIPS_ARGS = ["ls-remote", "--heads", "--", PUBLISHED_REMOTE]
 
 
 def _row_counts(*texts: str) -> Counter[str]:
@@ -63,12 +65,19 @@ def _parents(repo_dir: str, commit: str) -> list[str] | None:
     return line[0].split()[1:] if line else None
 
 
-def _published_tips(repo_dir: str) -> list[str] | None:
-    # why: an agent can write any local refs/remotes ref, so only the branch tips origin itself reports are trusted
-    lines = _git_lines(repo_dir, ["ls-remote", "--heads", "--", PUBLISHED_REMOTE])
-    if lines is None:
+def published_tips_of(listing: subprocess.CompletedProcess[str]) -> list[str] | None:
+    if listing.returncode != 0 or not isinstance(listing.stdout, str):
         return None
-    return sorted({fields[0] for line in lines if (fields := line.split())})
+    return sorted({fields[0] for line in listing.stdout.splitlines() if (fields := line.split())})
+
+
+def _published_tips(repo_dir: str) -> list[str] | None:
+    # why: an agent can write any local refs/heads or refs/remotes ref, so only tips origin itself reports are trusted
+    try:
+        res = run_git(PUBLISHED_TIPS_ARGS, cwd=repo_dir, check=False)
+    except TimeoutError:
+        return None
+    return published_tips_of(res)
 
 
 class _Published:
@@ -82,7 +91,7 @@ class _Published:
             self._tips, self._listed = _published_tips(self._repo_dir), True
         if not self._tips:
             return False
-        # why: --ignore-missing skips origin tips this clone has not fetched, which cannot contain a local commit anyway
+        # why: --ignore-missing skips unfetched origin tips, so a commit only they hold is conservatively refused
         found = _git_lines(self._repo_dir, ["rev-list", "--ignore-missing", "-n", "1", commit, "--not", *self._tips])
         return found == []
 
@@ -138,11 +147,8 @@ def range_plan_ledger_refusal(repo_dir: str, base: str, head: str) -> str | None
     return _commits_refusal(repo_dir, commits, _Published(repo_dir))
 
 
-def unpublished_plan_ledger_refusal(repo_dir: str, source: str, trusted_refs: tuple[str, ...] = ()) -> str | None:
-    tips = _published_tips(repo_dir)
-    if tips is None:
-        return f"{PLAN_LEDGER_AGENT_EDIT}: could not list the branches published on {PUBLISHED_REMOTE}"
-    revisions = [source, "--not", *trusted_refs, *tips, "--"]
+def unpublished_plan_ledger_refusal(repo_dir: str, source: str, tips: list[str]) -> str | None:
+    revisions = [source, "--not", *tips, "--"]
     commits = _git_lines(repo_dir, ["rev-list", "--ignore-missing", "--first-parent", "--reverse", *revisions])
     return _commits_refusal(repo_dir, commits, _Published(repo_dir, tips))
 

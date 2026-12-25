@@ -2,13 +2,17 @@ from __future__ import annotations
 
 import logging
 import re
+import subprocess
 import time
 from collections.abc import Callable
 from typing import Any
 
 from sandbox_executor.git import run_git
-from sandbox_executor.git_ref_helpers import _execution_parent_plan_branch
-from sandbox_executor.plan_ledger_agent_edit import unpublished_plan_ledger_refusal
+from sandbox_executor.plan_ledger_agent_edit import (
+    PUBLISHED_TIPS_ARGS,
+    published_tips_of,
+    unpublished_plan_ledger_refusal,
+)
 from sandbox_executor.redaction import redact_agent_secrets
 from sandbox_executor.ref_names import is_over_limit_rejection, named_push_rejection
 
@@ -214,17 +218,29 @@ def publish_new_child_branches(
     return pushed
 
 
-def _execution_branch_ledger_refusal(repo_dir: str, source: str, branch: str) -> str | None:
-    plan_branch = _execution_parent_plan_branch(branch)
-    plan_ref = f"refs/heads/{plan_branch}" if plan_branch else ""
-    has_plan_ref = (
-        bool(plan_ref)
-        and run_git(["rev-parse", "--verify", "--quiet", plan_ref], cwd=repo_dir, check=False).returncode == 0
+def _run_git_timeout_as_failure(args: list[str], cwd: str, check: bool = False) -> Any:
+    try:
+        return run_git(args, cwd=cwd, check=check)
+    except TimeoutError as exc:
+        return subprocess.CompletedProcess(["git", *args], 124, "", f"operation timed out: {exc}")
+
+
+def _origin_published_tips(repo_dir: str, branch: str, log: Callable[[str], None]) -> list[str]:
+    res = _retry_transient_push(_run_git_timeout_as_failure, PUBLISHED_TIPS_ARGS, repo_dir, log)
+    tips = published_tips_of(res)
+    if tips is not None:
+        return tips
+    detail = res.stderr.strip() if isinstance(res.stderr, str) else ""
+    # why: a failed listing is a remote failure, not a ledger refusal, so it is not worded as 'refusing to push'
+    raise HostRemoteError(
+        "ls-remote", branch, DEFAULT_REMOTE, detail or f"git ls-remote exited with code {res.returncode}"
     )
-    return unpublished_plan_ledger_refusal(repo_dir, source, (plan_ref,) if has_plan_ref else ())
 
 
-def _refuse_agent_plan_ledger_edit(repo_dir: str, source: str, branch: str) -> None:
-    refusal = _execution_branch_ledger_refusal(repo_dir, source, branch)
+def _refuse_agent_plan_ledger_edit(
+    repo_dir: str, source: str, branch: str, log: Callable[[str], None] | None = None
+) -> None:
+    tips = _origin_published_tips(repo_dir, branch, log or logger.warning)
+    refusal = unpublished_plan_ledger_refusal(repo_dir, source, tips)
     if refusal:
         raise HostRemoteError("push", branch, DEFAULT_REMOTE, f"refusing to push: {refusal}")

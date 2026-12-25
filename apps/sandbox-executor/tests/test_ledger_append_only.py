@@ -384,16 +384,16 @@ class TestAppendOnlyResolution:
         expected = [BASE_ROW, OURS_ROW, *THEIRS_ROWS, '{"execution_id":"E-next"}']
         assert ledger.read_text(encoding="utf-8") == "\n".join(expected) + "\n"
 
-    def test_stage_precheck_resolves_marker_conflict_without_staging(self, tmp_path: Path, fake_git: FakeGit) -> None:
+    def test_stage_precheck_stops_on_markers_without_index_stages(self, tmp_path: Path, fake_git: FakeGit) -> None:
         ledger = tmp_path / "holon-knowledge" / "ledger" / "executions.jsonl"
         ledger.parent.mkdir(parents=True)
         ledger.write_text(_conflicted(), encoding="utf-8")
         fake_git.porcelain = "UU holon-knowledge/ledger/executions.jsonl\n"
 
-        result = flow.check_and_resolve_stage_conflicts(str(tmp_path), stage_name="execute")
+        with pytest.raises(flow.ConflictResolutionError, match=r"holon-knowledge/ledger/executions\.jsonl refused"):
+            flow.check_and_resolve_stage_conflicts(str(tmp_path), stage_name="execute")
 
-        assert result["resolved_ledgers"] == ["holon-knowledge/ledger/executions.jsonl"]
-        assert ledger.read_text(encoding="utf-8").startswith(f"{BASE_ROW}\n{OURS_ROW}\n")
+        assert ledger.read_text(encoding="utf-8") == _conflicted()
         assert fake_git.ledger_adds() == []
 
 

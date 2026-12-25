@@ -14,6 +14,7 @@ from sandbox_executor.entrypoint.partial_resume import merge_plan_tip
 from sandbox_executor.flow.conflict_classes import ConflictClass, classify_merge_conflicts
 from sandbox_executor.flow.github.merge import _merge_in_worktree
 from sandbox_executor.flow.ledger_reconcile import ConflictResolutionError
+from sandbox_executor.flow.stage_conflict_resolution import ConflictKind, resolve_classified_conflicts
 from sandbox_executor.flow.stage_conflicts import check_and_resolve_stage_conflicts
 from sandbox_executor.flow.stages.codemod_continuation import _check_out_execution_branch, _ExecutionTarget
 from sandbox_executor.flow.target_sync import sync_with_target
@@ -320,11 +321,37 @@ def test_a_ledger_with_conflict_markers_and_no_index_stages_stops_the_stage_chec
     work = build_flow_repos(tmp_path, {LEDGER: BASE})[1]
     marked = BASE + b"<<<<<<< HEAD\n" + A1 + b"=======\n" + A2 + b">>>>>>> origin/main\n"
     (work / LEDGER).write_bytes(marked)
+    probe_log: list[str] = []
 
     with pytest.raises(ConflictResolutionError, match=re.escape(LEDGER)):
-        check_and_resolve_stage_conflicts(str(work), "main", "execute", None)
+        check_and_resolve_stage_conflicts(str(work), "main", "execute", None, log=probe_log.append)
 
     assert (work / LEDGER).read_bytes() == marked
+    assert "status=unresolved" in probe_log[-1]
+
+
+@pytest.mark.parametrize("path", PATHS.values(), ids=PATHS)
+def test_a_marked_ledger_only_the_upstream_probe_reported_stops_the_stage_check(tmp_path, path):
+    work = build_flow_repos(tmp_path, {path: BASE})[1]
+    marked = BASE + b"<<<<<<< HEAD\n" + A1 + b"=======\n" + UNDECODABLE + b">>>>>>> origin/main\n"
+    (work / path).write_bytes(marked)
+    index_before = _git(work, "ls-files", "-s")
+
+    with pytest.raises(ConflictResolutionError, match=re.escape(f"{path} refused")):
+        resolve_classified_conflicts(str(work), [(path, ConflictKind.LEDGER)])
+
+    assert (work / path).read_bytes() == marked
+    assert _git(work, "ls-files", "-s") == index_before
+
+
+def test_an_unmarked_ledger_only_the_upstream_probe_reported_keeps_its_bytes(tmp_path):
+    work = build_flow_repos(tmp_path, {EXECUTIONS_FRAGMENT: BASE})[1]
+
+    resolved, unresolved = resolve_classified_conflicts(str(work), [(EXECUTIONS_FRAGMENT, ConflictKind.LEDGER)])
+
+    assert (resolved, unresolved) == ([EXECUTIONS_FRAGMENT], [])
+    assert (work / EXECUTIONS_FRAGMENT).read_bytes() == BASE
+    assert _git(work, "status", "--porcelain") == ""
 
 
 @pytest.mark.parametrize("path", PATHS.values(), ids=PATHS)

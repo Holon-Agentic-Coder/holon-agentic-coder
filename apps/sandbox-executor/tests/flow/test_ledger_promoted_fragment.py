@@ -384,14 +384,24 @@ def test_another_modify_delete_still_stops_the_integration(tmp_path, deleted):
     assert deleted in _git(work, *UNMERGED)
 
 
-@pytest.mark.parametrize("deleted", MODIFY_DELETES)
-def test_another_modify_delete_still_stops_the_target_sync(tmp_path, deleted):
-    work = build_promoted_fragment_repos(tmp_path, *_other_modify_delete(deleted))
+def test_a_canonical_ledger_modify_delete_is_refused_by_the_target_sync(tmp_path):
+    canonical = CANONICAL_OF_FRAGMENT[EXECUTIONS_FRAGMENT]
+    work = build_promoted_fragment_repos(tmp_path, *_other_modify_delete(canonical))
 
     result = _sync(work, _CodeResolverMustNotRun())
 
     assert result.status == "blocked"
-    assert deleted in result.code_paths or (result.error or "").startswith(f"{deleted} refused: modify/delete")
+    assert (result.error or "").startswith(f"{canonical} refused: modify/delete")
+    assert not _merge_in_progress(work)
+
+
+def test_a_code_modify_delete_is_handed_to_the_code_resolver_by_the_target_sync(tmp_path):
+    work = build_promoted_fragment_repos(tmp_path, *_other_modify_delete(FEATURE))
+
+    result = _sync(work, _CodeResolverMustNotRun())
+
+    assert result.status == "blocked"
+    assert FEATURE in result.code_paths
     assert not _merge_in_progress(work)
 
 

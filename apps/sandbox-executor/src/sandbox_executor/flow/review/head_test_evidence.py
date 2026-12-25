@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -38,6 +38,7 @@ class HeadEvidenceDecisionInput:
     current_head: str
     pr_head_sha: str | None = None
     resolver_heads: frozenset[str] = frozenset()
+    background_heads: frozenset[str] = frozenset()
 
 
 def _is_ci_head_passing(ci_status: dict[str, Any], current_head: str, pr_head_sha: str | None) -> bool:
@@ -94,6 +95,10 @@ def _attach_stage_3_counts(ci_status: dict[str, Any], stage_3: dict[str, Any] | 
 
 def choose_evidence(inp: HeadEvidenceDecisionInput) -> str:
     current_head = inp.current_head
+    # why: the background suite run of this head gates it even over green CI, so a pending run is waited for.
+    if current_head and current_head in inp.background_heads:
+        return TEST_SOURCE_REVIEW_LOCAL
+
     if current_head and current_head in inp.resolver_heads:
         return TEST_SOURCE_RESOLVER_EVIDENCE
 
@@ -111,6 +116,22 @@ def choose_evidence(inp: HeadEvidenceDecisionInput) -> str:
         return TEST_SOURCE_STAGE_3
 
     return TEST_SOURCE_REVIEW_LOCAL
+
+
+def stage_3_pre_existing_ids(stage_3: Mapping[str, Any], pre_existing_classification: str) -> list[str]:
+    ids = stage_3.get("test_pre_existing_failures")
+    failed, errored = stage_3.get("tests_failed"), stage_3.get("tests_errored")
+    if stage_3.get("test_failure_classification") != pre_existing_classification:
+        return []
+    if not isinstance(ids, list) or not ids or not all(isinstance(test_id, str) and test_id for test_id in ids):
+        return []
+    if not isinstance(failed, int) or isinstance(failed, bool):
+        return []
+    if not isinstance(errored, int) or isinstance(errored, bool):
+        return []
+    if failed + errored != len(ids):
+        return []
+    return list(ids)
 
 
 def _discard_stale_github_pass(ci_status: dict[str, Any], source: str | None = None) -> None:

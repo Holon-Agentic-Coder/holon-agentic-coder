@@ -140,6 +140,10 @@ class BackgroundTestMeasurement:
     def _run(self) -> None:
         self._measurement = self._suite.measure(self._checkout, runner=self._suite.runner_type(self._process))
 
+    @property
+    def heads(self) -> frozenset[str]:
+        return frozenset(self._heads)
+
     def covers(self, head: str) -> bool:
         return bool(head) and head in self._heads
 

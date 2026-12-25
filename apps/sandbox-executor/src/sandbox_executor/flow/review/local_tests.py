@@ -10,6 +10,7 @@ from typing import Any
 from sandbox_executor.entrypoint.test_failure_classify import (
     BaseSnapshot,
     FailureClass,
+    ShortSummaryRunner,
     changed_paths_since_merge_base,
     pre_existing_untouched,
     run_failing_ids,
@@ -21,10 +22,11 @@ from sandbox_executor.entrypoint.test_failure_record import (
     STAGE_4,
     record_test_failure,
 )
-from sandbox_executor.entrypoint.test_measurement import TestMeasurement
+from sandbox_executor.entrypoint.test_measurement import TestMeasurement, configured_timeout
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.dispatch import _test_evidence
 from sandbox_executor.flow.github.adapter import PR_HEAD_TIMEOUT_SECONDS, GitHubAdapter
+from sandbox_executor.flow.review import background_test_measurement as background_run
 from sandbox_executor.flow.review.head_test_evidence import (
     TEST_SOURCE_CI_HEAD,
     TEST_SOURCE_RESOLVER_EVIDENCE,
@@ -40,6 +42,7 @@ from sandbox_executor.flow.review.head_test_evidence import (
     _LocalTestOutcome,
     _needs_pr_head,
     choose_evidence,
+    stage_3_pre_existing_ids,
 )
 from sandbox_executor.flow.review.head_test_evidence import has_pass_marker as has_pass_marker
 from sandbox_executor.flow.review.local_test_excerpt import (
@@ -71,6 +74,12 @@ def _measure_with_short_summary(repo_dir: str, **targeted: Any) -> TestMeasureme
 
 # why: a seam tests replace, so no real ``uv run task test`` starts.
 run_measurement: Callable[..., TestMeasurement] = _measure_with_short_summary
+
+
+def background_suite() -> background_run.BackgroundSuite:
+    wait = background_run.suite_wait_bound(configured_timeout())
+    return background_run.BackgroundSuite(_measure_with_short_summary, ShortSummaryRunner, TestMeasurement, wait)
+
 
 FailureLoopFactory = Callable[[], "TestFailureLoop | None"]
 _targeted_request = functools.partial(_review_test_request, changed_paths_since=changed_paths_since_merge_base)
@@ -111,22 +120,6 @@ def _default_review_failure_loop(repo_dir: str, context: FlowContext) -> TestFai
 _review_failure_loop: Callable[[str, FlowContext], TestFailureLoop | None] = _default_review_failure_loop
 
 
-def _stage_3_pre_existing_ids(stage_3: Mapping[str, Any]) -> list[str]:
-    ids = stage_3.get("test_pre_existing_failures")
-    failed, errored = stage_3.get("tests_failed"), stage_3.get("tests_errored")
-    if stage_3.get("test_failure_classification") != FailureClass.PRE_EXISTING.value:
-        return []
-    if not isinstance(ids, list) or not ids or not all(isinstance(test_id, str) and test_id for test_id in ids):
-        return []
-    if not isinstance(failed, int) or isinstance(failed, bool):
-        return []
-    if not isinstance(errored, int) or isinstance(errored, bool):
-        return []
-    if failed + errored != len(ids):
-        return []
-    return list(ids)
-
-
 def _head_pre_existing_ids(repo_dir: str, loop: TestFailureLoop, outcome: LoopOutcome) -> tuple[str, ...]:
     base_rerun = getattr(getattr(loop, "ports", None), "base_rerun", None)
     target_ref = getattr(base_rerun, "target_ref", None) or "main"
@@ -149,6 +142,7 @@ class _ReviewLocalTests:
         self._failure_loop = failure_loop
         self.loop_outcomes: dict[str, LoopOutcome] = {}
         self.pre_existing_failures: dict[str, tuple[str, ...]] = {}
+        self.background: background_run.BackgroundTestMeasurement | None = None
 
     def _head(self) -> str:
         res = run_git(["rev-parse", "HEAD"], cwd=self._repo_dir, check=False)
@@ -157,10 +151,12 @@ class _ReviewLocalTests:
     def measure(self) -> _LocalTestOutcome:
         head = self._head() or "unknown"
         if head not in self._cache:
-            measurement = run_measurement(self._repo_dir, **self.targeted())
+            background = self.background.result_for(head) if self.background is not None else None
+            measurement = background.measurement if background else run_measurement(self._repo_dir, **self.targeted())
             if self._failure_loop is not None and _failed(measurement) and (loop := self._failure_loop()) is not None:
                 measurement = self._diagnosed(head, loop, measurement)
-            failed = False if head in self.pre_existing_failures else _failed(measurement)
+            blocks = background is not None and background.blocks
+            failed = False if head in self.pre_existing_failures else _failed(measurement) or blocks
             self._cache[head] = _LocalTestOutcome(measurement.rate, failed, measurement)
         return self._cache[head]
 
@@ -217,13 +213,14 @@ class _ReviewTestGate:
         self._proxy_env = dict(proxy_env or {})
         self._stage_3 = (exec_result.payload if exec_result else None) or {}
         rate, exit_code = _test_evidence(exec_result)
-        self._stage_3_pre_existing = _stage_3_pre_existing_ids(self._stage_3)
+        self._stage_3_pre_existing = stage_3_pre_existing_ids(self._stage_3, FailureClass.PRE_EXISTING.value)
         stage_3_failed = not self._stage_3_pre_existing and (exit_code != 0 or (rate is not None and rate < 1.0))
         self.stage_3_evidence = (rate, stage_3_failed)
         self.stage_3_head = _stage_3_head(context, self._stage_3)
 
         self._tester = _ReviewLocalTests(repo_dir, failure_loop=lambda: _review_failure_loop(repo_dir, context))
         self._tester.targeted = functools.partial(_targeted_request, context, repo_dir)
+        self._tester.background = background_run.attached_measurement(context)
         self._resolver_heads: set[str] = set()
         self._resolver_passed_heads: set[str] = set()
         self._resolver_measured_heads: set[str] = set()
@@ -272,6 +269,8 @@ class _ReviewTestGate:
             self._tester._cache[new_head] = self._tester._cache[old_head]
         if old_head in self._tester.pre_existing_failures:
             self._tester.pre_existing_failures[new_head] = self._tester.pre_existing_failures[old_head]
+        if self._tester.background is not None:
+            self._tester.background.advance(old_head, new_head)
         if self.stage_3_head == old_head:
             self.stage_3_head = new_head
 
@@ -316,6 +315,7 @@ class _ReviewTestGate:
                 current_head=current_head,
                 pr_head_sha=pr_head,
                 resolver_heads=frozenset(self._resolver_heads),
+                background_heads=self._tester.background.heads if self._tester.background else frozenset(),
             )
         )
         _discard_stale_github_pass(ci_status, source)

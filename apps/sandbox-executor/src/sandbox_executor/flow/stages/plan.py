@@ -20,10 +20,11 @@ from sandbox_executor.flow.git_refs import (
 from sandbox_executor.flow.host_remote import new_local_child_branches, remote_error
 from sandbox_executor.flow.in_flight import AdmissionUnavailable
 from sandbox_executor.flow.stages import plan_fast_path, plan_scope_guard
+from sandbox_executor.flow.stages.excluded_retry_support import _context_excluded_refusals
 from sandbox_executor.flow.stages.plan_amend import (
     _AmendedPlanSteps,
+    _applying_in_place_amendment,
     dry_run_plan_stage,
-    in_place_replan,
     revise_plan_args,
 )
 from sandbox_executor.flow.stages.plan_child import _ChildPlanSteps, _plans_owner_of
@@ -34,7 +35,7 @@ from sandbox_executor.flow.stages.plan_resume import (
     adopt_existing_plan,
     publish_planned_branches,
 )
-from sandbox_executor.flow.stages.plan_scope_exclusion import _excluded_path_refusals, _plan_exclusion_failure_message
+from sandbox_executor.flow.stages.plan_scope_exclusion import _plan_exclusion_failure_message
 from sandbox_executor.flow.stages.plan_support import (
     _next_model_rung,
     plan_metrics,
@@ -254,7 +255,7 @@ class PlanStage:
 
     def widen_or_refuse(self, out_of_scope: list[str]) -> StageResult | None:
         intent_data = self.context.intent_data
-        if refusals := _excluded_path_refusals(intent_data, out_of_scope):
+        if refusals := _context_excluded_refusals(self.context, out_of_scope):
             message = _plan_exclusion_failure_message(self.plan_branch, refusals)
         elif not any(
             isinstance(item, Mapping) and item.get(ENGINE_RECORDED_STAGE_KEY) == _EXECUTE_WIDENING_STAGE
@@ -318,7 +319,7 @@ def run_plan_stage(context: FlowContext) -> StageResult:
         return StageResult(stage=FlowStage.PLAN, status=StageStatus.FAILED, start_time=start_time, error=err)
 
     intent_prefix = context.intent_branch.removesuffix("/_").rstrip("/")
-    amended_type = PlanStage if in_place_replan(context, intent_prefix) is None else _AmendedPlanStage
+    amended_type = PlanStage if _applying_in_place_amendment(context) is None else _AmendedPlanStage
     stage_type = _ChildPlanStage if is_child_plan_branch(intent_prefix) else amended_type
     stage = stage_type(context, start_time, intent_prefix, context.target_worktree)
     if (failure := stage.resolve_suffix()) is not None:

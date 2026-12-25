@@ -4,16 +4,19 @@ import re
 from collections.abc import Callable, Iterable
 from typing import Any
 
-from sandbox_executor.cli.commands._flow_terminal_evidence import (
-    ATTESTED_REASON,
-    UNVERIFIED_REASONS,
-    normalised_criterion,
-)
+from sandbox_executor.cli.commands._flow_terminal_evidence import ATTESTED_REASON, UNVERIFIED_REASONS
 from sandbox_executor.cli.commands._flow_terminal_pr_section import ATTESTED_ROW_NOTE, acceptance_summary
+from sandbox_executor.flow.issue_criteria import RESOLUTION_MARKER_PREFIX, is_engine_comment, normalised_criterion
 
-RESOLUTION_MARKER_PREFIX = "<!-- holon-acceptance-sync:"
 _RESOLUTION_MARKER_RE = re.compile(rf"{re.escape(RESOLUTION_MARKER_PREFIX)}pr-([1-9]\d*) -->")
-_MET_ROW_RE = re.compile(r"^- met: (.+)$", re.MULTILINE)
+_MET_ROW_RE = re.compile(r"^- met: (?P<criterion>.+?)(?: \(evidence: (?P<evidence>.+)\))?$", re.MULTILINE)
+_EVIDENCE_SEPARATOR = ", "
+UNTICKED_WITHOUT_NEW_EVIDENCE_REASON = "unticked after an earlier met report and no new evidence was cited"
+_HELD_ROW_RE = re.compile(
+    rf"^- unmet: (?P<criterion>.+?) \({re.escape(UNTICKED_WITHOUT_NEW_EVIDENCE_REASON)}"
+    r"(?:; evidence: (?P<evidence>.+))?\)$",
+    re.MULTILINE,
+)
 _PARAGRAPH_BREAK_RE = re.compile(r"\n[ \t]*\n")
 _CLOSED_MET_LINE_RE = re.compile(
     r"\s*Met: (?P<criterion>.+?) \(PR (?:#?[1-9]\d*|https://\S+/pull/[1-9]\d*) at head (?=[a-f]*\d)[0-9a-f]{7,40}\)\s*"
@@ -24,17 +27,33 @@ def resolution_marker(pr_number: str) -> str:
     return f"{RESOLUTION_MARKER_PREFIX}pr-{pr_number} -->"
 
 
-def is_engine_comment(body: str) -> bool:
-    return RESOLUTION_MARKER_PREFIX in body
-
-
 def resolution_row(box: dict[str, Any]) -> str:
+    if box["reason"] == UNTICKED_WITHOUT_NEW_EVIDENCE_REASON and box.get("held_evidence"):
+        held_evidence = _EVIDENCE_SEPARATOR.join(box["held_evidence"])
+        return f"- unmet: {box['text']} ({box['reason']}; evidence: {held_evidence})"
     if box["reason"] == ATTESTED_REASON:
         return f"- attested: {box['text']} ({ATTESTED_ROW_NOTE})"
+    if box["met"] and box.get("evidence"):
+        return f"- met: {box['text']} (evidence: {_EVIDENCE_SEPARATOR.join(box['evidence'])})"
     if box["met"]:
         return f"- met: {box['text']}"
     status = "not checked" if box["reason"] in UNVERIFIED_REASONS else "unmet"
     return f"- {status}: {box['text']} ({box['reason']})"
+
+
+def earlier_met_rows(body: str, *, with_held: bool = False) -> dict[str, frozenset[str]]:
+    rows: dict[str, frozenset[str]] = {}
+    # why: a held row keeps the earlier met evidence, so a rerun still holds the unticked criterion
+    for row_re in (_MET_ROW_RE, _HELD_ROW_RE) if with_held else (_MET_ROW_RE,):
+        for row in row_re.finditer(body):
+            cited = row.group("evidence").split(_EVIDENCE_SEPARATOR) if row.group("evidence") else ()
+            rows[normalised_criterion(row.group("criterion"))] = frozenset(cited)
+    return rows
+
+
+def repeats_earlier_met_report(text: str, cited: Iterable[str], earlier_met: dict[str, frozenset[str]]) -> bool:
+    earlier_evidence = earlier_met.get(normalised_criterion(text))
+    return earlier_evidence is not None and set(cited) <= earlier_evidence
 
 
 def resolution_heading(evaluated: list[dict[str, Any]]) -> str:
@@ -77,7 +96,7 @@ def _met_rows_of_merged_pull_requests(
         marker = _RESOLUTION_MARKER_RE.search(body)
         if marker is None or marker.group(1) == str(current_pr_number):
             continue
-        met_rows = {normalised_criterion(row) for row in _MET_ROW_RE.findall(body)} & ticked_criteria
+        met_rows = set(earlier_met_rows(body)) & ticked_criteria
         number = marker.group(1)
         if met_rows and number not in merged_by_number:
             merged_by_number[number] = pull_request_is_merged(number)

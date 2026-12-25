@@ -12,6 +12,7 @@ from sandbox_executor.flow.github.pr import check_pr_mergeability, create_or_upd
 from sandbox_executor.flow.review import adjudication as review_adjudication
 from sandbox_executor.flow.review import carried_findings, delta_review, ensemble, ledger_commit, loop_state, records
 from sandbox_executor.flow.review import verdict as review_verdict
+from sandbox_executor.flow.review.acceptance_check import evaluate_exit_with_acceptance
 from sandbox_executor.flow.review.adjudication_turn import _begin_pass, _begin_turn, _settle_and_adjudicate
 from sandbox_executor.flow.review.approval_fingerprint import approval_fingerprint_of
 from sandbox_executor.flow.review.approval_gates import (
@@ -23,7 +24,6 @@ from sandbox_executor.flow.review.budget_window import _can_continue_review_loop
 from sandbox_executor.flow.review.ci_failure_routing import apply_last_classification, baseline_block_of
 from sandbox_executor.flow.review.ci_inspection import inspect_ci
 from sandbox_executor.flow.review.ci_noise_rerun import rerun_noise_once
-from sandbox_executor.flow.review.ci_unchanged_guard import _evaluate_iteration_exit
 from sandbox_executor.flow.review.ensemble import _dispatch_review_ensemble, _resolve_reviewed_target
 from sandbox_executor.flow.review.iteration_attribution import _attributed_iteration, _reviewer_ensemble_phase
 from sandbox_executor.flow.review.iteration_ids import build_iteration_execution_id
@@ -335,7 +335,7 @@ def _run_iteration_loop(rt: _LoopRuntime, state: loop_state._ReviewLoopState) ->
             ci_finding = _inspect_ci_and_record_gates(rt, state, iteration_timer, reviewer_objected)
             _record_reused_pass_count(rt, state, prior_counted)
             iteration_breached = _record_iteration_ledger(rt, state, ci_finding, iteration_timer)
-            exit_decision = _evaluate_iteration_exit(rt, state, iteration_breached, iteration_timer)
+            exit_decision = evaluate_exit_with_acceptance(rt, state, iteration_breached, iteration_timer)
             if exit_decision.should_break:
                 rt.context.review_scope_paths = [] if exit_decision.clear_scope_paths else rt.context.review_scope_paths
                 rt.context.log(exit_decision.log_message)

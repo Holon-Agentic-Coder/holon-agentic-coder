@@ -4,6 +4,7 @@ import os
 import re
 import signal
 import subprocess
+import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import AbstractContextManager, nullcontext
@@ -87,7 +88,11 @@ def configured_timeout() -> float:
 
 
 def run_in_process_group(
-    argv: list[str], cwd: str, timeout: float, env: Mapping[str, str] | None = None
+    argv: list[str],
+    cwd: str,
+    timeout: float,
+    env: Mapping[str, str] | None = None,
+    on_spawn: Callable[[subprocess.Popen[str]], None] | None = None,
 ) -> subprocess.CompletedProcess[str]:
     with subprocess.Popen(
         argv,
@@ -99,6 +104,8 @@ def run_in_process_group(
         errors="replace",
         start_new_session=True,
     ) as proc:
+        if on_spawn is not None:
+            on_spawn(proc)
         try:
             stdout, stderr = proc.communicate(timeout=timeout)
         except subprocess.TimeoutExpired:
@@ -143,7 +150,12 @@ def measure_command(
     return replace(measurement, seconds=timed.seconds)
 
 
-def run_test_task(workspace: str, runner: Runner | None = None, timeout: float | None = None) -> TestMeasurement:
+def run_test_task(
+    workspace: str,
+    runner: Runner | None = None,
+    timeout: float | None = None,
+    cancelled: threading.Event | None = None,
+) -> TestMeasurement:
     limit = timeout if timeout is not None else configured_timeout()
-    slot = full_suite_slot(workspace, limit)
+    slot = full_suite_slot(workspace, limit, cancelled=cancelled)
     return measure_command(TEST_COMMAND, workspace, limit, runner or run_in_process_group, slot)

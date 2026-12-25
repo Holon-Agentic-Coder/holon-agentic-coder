@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
 from sandbox_executor.entrypoint.test_measurement import TestMeasurement
+from sandbox_executor.flow.review.local_test_excerpt import _pre_existing_detail
 from sandbox_executor.resolver_evidence import names_checked_code
 
 TEST_SOURCE_STAGE_3 = "stage_3"
@@ -14,6 +15,11 @@ TEST_SOURCE_REVIEW_LOCAL = "review_local"
 TEST_SOURCE_RESOLVER_EVIDENCE = "resolver_evidence"
 TEST_SOURCE_CI = "ci"
 _CI_WAIT_EXHAUSTED_KEY = "ci_wait_exhausted"
+
+
+@dataclass(frozen=True)
+class _MeasurementWithOutput(TestMeasurement):
+    full_output: str = ""
 
 
 @dataclass(frozen=True)
@@ -38,6 +44,7 @@ class HeadEvidenceDecisionInput:
     current_head: str
     pr_head_sha: str | None = None
     resolver_heads: frozenset[str] = frozenset()
+    background_current: bool = False
 
 
 def _is_ci_head_passing(ci_status: dict[str, Any], current_head: str, pr_head_sha: str | None) -> bool:
@@ -92,8 +99,44 @@ def _attach_stage_3_counts(ci_status: dict[str, Any], stage_3: dict[str, Any] | 
         }
 
 
+def attach_stage_3_evidence(
+    ci_status: dict[str, Any], stage_3: dict[str, Any], evidence: tuple[float | None, bool], pre_existing: list[str]
+) -> str:
+    rate, failed = evidence
+    _attach_stage_3_counts(ci_status, stage_3)
+    if not pre_existing:
+        return f"rate {rate}, failed={failed}"
+    ci_status["pre_existing_test_failures"] = list(pre_existing)
+    return _pre_existing_detail(rate, pre_existing)
+
+
+class PrHeadLookup:
+    def __init__(self, read: Callable[[str], str | None], target: str) -> None:
+        self._read = read
+        self._target = target
+        self._matched: dict[str, str | None] = {}
+
+    def __call__(self, local_head: str) -> str | None:
+        if local_head and self._matched.get(local_head) == local_head:
+            return local_head
+        # why: only a lookup matched to the local head is cached, so stale or failed lookups retry.
+        if (sha := self._read(self._target)) == local_head and local_head:
+            self._matched[local_head] = sha
+        return sha
+
+
+def require_green_head_ci(ci_status: dict[str, Any], current_head: str, pr_head_sha: str | None) -> None:
+    # why: a pass judged from re-runs of the failing ids never stands in for green CI checks of this head.
+    if ci_status.get("all_passed") and not _is_ci_head_passing(ci_status, current_head, pr_head_sha):
+        ci_status["measured"] = False
+
+
 def choose_evidence(inp: HeadEvidenceDecisionInput) -> str:
     current_head = inp.current_head
+    # why: the background suite run of this code state gates it even over green CI, so a pending run is waited for.
+    if current_head and inp.background_current:
+        return TEST_SOURCE_REVIEW_LOCAL
+
     if current_head and current_head in inp.resolver_heads:
         return TEST_SOURCE_RESOLVER_EVIDENCE
 
@@ -111,6 +154,36 @@ def choose_evidence(inp: HeadEvidenceDecisionInput) -> str:
         return TEST_SOURCE_STAGE_3
 
     return TEST_SOURCE_REVIEW_LOCAL
+
+
+def stage_3_pre_existing_ids(stage_3: Mapping[str, Any], pre_existing_classification: str) -> list[str]:
+    ids = stage_3.get("test_pre_existing_failures")
+    failed, errored = stage_3.get("tests_failed"), stage_3.get("tests_errored")
+    if stage_3.get("test_failure_classification") != pre_existing_classification:
+        return []
+    if not isinstance(ids, list) or not ids or not all(isinstance(test_id, str) and test_id for test_id in ids):
+        return []
+    if not isinstance(failed, int) or isinstance(failed, bool):
+        return []
+    if not isinstance(errored, int) or isinstance(errored, bool):
+        return []
+    if failed + errored != len(ids):
+        return []
+    return list(ids)
+
+
+def head_pre_existing_ids(
+    repo_dir: str, loop: Any, outcome: Any, untouched: Callable[[str, str, str, tuple[str, ...], Any], bool]
+) -> tuple[str, ...]:
+    base_rerun = getattr(getattr(loop, "ports", None), "base_rerun", None)
+    target_ref = getattr(base_rerun, "target_ref", None) or "main"
+    failing_ids = outcome.failing_ids
+    if not untouched(repo_dir, target_ref, outcome.classification, failing_ids, outcome.diagnosis):
+        return ()
+    failed, errored = outcome.measurement.failed, outcome.measurement.errored
+    if failed is None or errored is None or failed + errored != len(failing_ids):
+        return ()
+    return failing_ids
 
 
 def _discard_stale_github_pass(ci_status: dict[str, Any], source: str | None = None) -> None:

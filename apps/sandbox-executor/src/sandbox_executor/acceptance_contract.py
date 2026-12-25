@@ -1,0 +1,169 @@
+from __future__ import annotations
+
+import json
+import re
+from collections.abc import Callable, Iterable, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+ACCEPTANCE_RECORD_KEY = "acceptance_record"
+MET = "met"
+UNMET = "unmet"
+ACCEPTANCE_VERDICTS = (MET, UNMET)
+_LISTED_STRING_FIELDS = ("evidence", "run_only_paths")
+STRUCK_RE = re.compile(r"~~.*?~~")
+_SLICE_SUFFIX = re.compile(r"\(slice: [^)]*\)$")
+
+
+@dataclass(frozen=True)
+class CriterionVerdict:
+    criterion: str
+    verdict: str
+    reason: str
+    evidence: tuple[str, ...] = ()
+    run_only_paths: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class AcceptanceReplyFailure:
+    cause: str
+
+
+def split_slice_annotation(text: str) -> tuple[str, str | None]:
+    stripped = text.strip()
+    annotation = _SLICE_SUFFIX.search(stripped)
+    if annotation is None:
+        return stripped, None
+    target = annotation.group(0).removeprefix("(slice:").removesuffix(")").strip()
+    return stripped[: annotation.start()].rstrip(), target or None
+
+
+def normalised_criterion(text: str) -> str:
+    live_wording = STRUCK_RE.sub("", text).replace("`", "")
+    single_spaced = " ".join(live_wording.split()).removesuffix(".")
+    without_annotation, _slice_target = split_slice_annotation(single_spaced)
+    return without_annotation.removesuffix(".")
+
+
+def acceptance_request(criteria: Sequence[str], diff: str, head_sha: str) -> dict[str, Any]:
+    # why: criteria sharing a normalised key are one criterion to the judge, so it is asked once
+    by_key: dict[str, str] = {}
+    for text in criteria:
+        by_key.setdefault(normalised_criterion(text), text)
+    asked = [{"text": text, "key": key} for key, text in by_key.items()]
+    return {"criteria": asked, "diff": diff, "head_sha": head_sha}
+
+
+def _entry_failure(entry: Any) -> str | None:
+    if not isinstance(entry, dict):
+        return "a criteria entry is not an object"
+    if not isinstance(entry.get("criterion"), str):
+        return "a criteria entry has no criterion text"
+    verdict = entry.get("verdict")
+    if not isinstance(verdict, str) or verdict not in ACCEPTANCE_VERDICTS:
+        return f"the verdict for {entry['criterion']!r} is not one of {list(ACCEPTANCE_VERDICTS)}"
+    reason = entry.get("reason")
+    if not isinstance(reason, str) or not reason.strip():
+        return f"the reason for {entry['criterion']!r} is empty"
+    unlisted_fields = (field for field in _LISTED_STRING_FIELDS if _normalised_texts(entry.get(field, [])) is None)
+    if (field := next(unlisted_fields, None)) is not None:
+        return f"the {field} for {entry['criterion']!r} is not a list of strings"
+    return None
+
+
+def _entry_verdict(entry: dict[str, Any], criterion: str) -> CriterionVerdict:
+    return CriterionVerdict(
+        criterion=criterion,
+        verdict=entry["verdict"],
+        reason=entry["reason"].strip(),
+        evidence=tuple(entry.get("evidence", [])),
+        run_only_paths=tuple(entry.get("run_only_paths", [])),
+    )
+
+
+def criteria_verdicts(entries: Any, asked: Sequence[str]) -> tuple[CriterionVerdict, ...] | AcceptanceReplyFailure:
+    if not isinstance(entries, list):
+        return AcceptanceReplyFailure("the criteria field is not a list")
+    asked_by_key = {normalised_criterion(text): text for text in asked}
+    judged: dict[str, CriterionVerdict] = {}
+    for entry in entries:
+        if (failure := _entry_failure(entry)) is not None:
+            return AcceptanceReplyFailure(failure)
+        key = normalised_criterion(entry["criterion"])
+        if key not in asked_by_key:
+            return AcceptanceReplyFailure(f"the reply judges an unknown criterion: {entry['criterion']!r}")
+        if key in judged:
+            return AcceptanceReplyFailure(f"the reply judges a criterion twice: {entry['criterion']!r}")
+        judged[key] = _entry_verdict(entry, asked_by_key[key])
+    missing = [text for key, text in asked_by_key.items() if key not in judged]
+    if missing:
+        return AcceptanceReplyFailure(f"the reply leaves out a criterion: {missing[0]!r}")
+    return tuple(judged[key] for key in asked_by_key)
+
+
+def validate_acceptance_reply(
+    reply_text: str, head_sha: str, asked: Sequence[str]
+) -> tuple[CriterionVerdict, ...] | AcceptanceReplyFailure:
+    try:
+        reply = json.loads(reply_text)
+    except json.JSONDecodeError as exc:
+        return AcceptanceReplyFailure(f"the reply is not valid JSON: {exc.msg}")
+    if not isinstance(reply, dict):
+        return AcceptanceReplyFailure("the reply is not a JSON object")
+    if reply.get("head_sha") != head_sha:
+        return AcceptanceReplyFailure(f"the reply is for head {reply.get('head_sha')!r}, not {head_sha!r}")
+    return criteria_verdicts(reply.get("criteria"), asked)
+
+
+def read_acceptance_reply(
+    reply_path: Path, head_sha: str, asked: Sequence[str]
+) -> tuple[CriterionVerdict, ...] | AcceptanceReplyFailure:
+    try:
+        reply_text = reply_path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        return AcceptanceReplyFailure(f"the reply could not be read: {type(exc).__name__}")
+    return validate_acceptance_reply(reply_text, head_sha, asked)
+
+
+def verdict_entry(verdict: CriterionVerdict) -> dict[str, Any]:
+    return {
+        "criterion": verdict.criterion,
+        "verdict": verdict.verdict,
+        "reason": verdict.reason,
+        "evidence": list(verdict.evidence),
+        "run_only_paths": list(verdict.run_only_paths),
+    }
+
+
+def acceptance_record(head_sha: str, criteria: Sequence[str], verdicts: Iterable[CriterionVerdict]) -> dict[str, Any]:
+    return {"head_sha": head_sha, "criteria": list(criteria), "verdicts": [verdict_entry(v) for v in verdicts]}
+
+
+def _normalised_texts(texts: Any) -> list[str] | None:
+    if not isinstance(texts, list) or not all(isinstance(text, str) for text in texts):
+        return None
+    return [normalised_criterion(text) for text in texts]
+
+
+def _record_head_covers(record_head: Any, head_sha: str, covers: Callable[[str, str], bool]) -> bool:
+    if not isinstance(record_head, str) or not record_head:
+        return False
+    return record_head == head_sha or covers(record_head, head_sha)
+
+
+def acceptance_record_reusable(
+    record: Any, criteria: Sequence[str], head_sha: str, covers: Callable[[str, str], bool]
+) -> bool:
+    if not isinstance(record, dict):
+        return False
+    recorded_criteria = _normalised_texts(record.get("criteria"))
+    if recorded_criteria is None or recorded_criteria != _normalised_texts(list(criteria)):
+        return False
+    if isinstance(criteria_verdicts(record.get("verdicts"), criteria), AcceptanceReplyFailure):
+        return False
+    return _record_head_covers(record.get("head_sha"), head_sha, covers)
+
+
+def unmet_criteria(verdicts: Iterable[CriterionVerdict]) -> list[tuple[str, str]]:
+    return [(verdict.criterion, verdict.reason) for verdict in verdicts if verdict.verdict == UNMET]

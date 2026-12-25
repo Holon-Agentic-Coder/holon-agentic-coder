@@ -1,0 +1,334 @@
+from __future__ import annotations
+
+import json
+import subprocess
+from dataclasses import replace
+from functools import partial
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from sandbox_executor.acceptance_contract import MET, UNMET, CriterionVerdict, acceptance_record, normalised_criterion
+from sandbox_executor.cli.commands import _flow_terminal as terminal_mod
+from sandbox_executor.cli.commands._flow_terminal import apply_terminal_gate
+from sandbox_executor.cli.commands._flow_terminal_acceptance import verify_and_sync_acceptance
+from sandbox_executor.cli.commands._flow_terminal_attestation import resolution_marker
+from sandbox_executor.cli.commands._flow_terminal_evidence import (
+    CI_NOT_GREEN_REASON,
+    RECORDED_MET_REASON,
+    PullRequestEvidence,
+    criterion_verdict,
+)
+from sandbox_executor.cli.commands._flow_terminal_gate import TerminalVerdict
+from sandbox_executor.cli.commands._flow_terminal_record import NO_RECORD_REASON, exists_at_head
+from sandbox_executor.flow.github.adapter import GitHubAdapter
+
+from tests.cli.acceptance_record_support import JudgedCriteria, judged, with_review_record
+from tests.cli.test_flow_terminal_card_move import CALIBRATION_PATH, CardMoveFakeGh, _make_context
+from tests.repo_templates import shared_template
+
+FEATURE = "Update `src/feature.py`"
+CHECK_SCRIPT = "scripts/check.sh"
+RUN_THE_CHECK = f"Run `{CHECK_SCRIPT}` before the release"
+EVERY_CRITERION_MET = JudgedCriteria()
+GREEN_CI = {"failed": 0, "pending": 0, "total": 1}
+SECTION_OF_AN_EARLIER_RUN = (
+    "## Pull request\n\nhttps://github.com/holon-org/holon-repo/pull/42 at head `0ld0000`\n\n"
+    "All 1 acceptance criteria met\n\n<!-- holon-pull-request-section:end -->\n\n"
+)
+
+
+def _git(repo: Path, *args: str) -> str:
+    identity = ["-c", "user.name=Holon Test", "-c", "user.email=holon@example.invalid", "-c", "commit.gpgsign=false"]
+    completed = subprocess.run(["git", *identity, *args], cwd=repo, check=True, capture_output=True, text=True)
+    return completed.stdout.strip()
+
+
+def _commit(repo: Path, files: dict[str, str], message: str) -> str:
+    for name, content in files.items():
+        (repo / name).parent.mkdir(parents=True, exist_ok=True)
+        (repo / name).write_text(content, encoding="utf-8")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", message)
+    return _git(repo, "rev-parse", "HEAD")
+
+
+def _build_repository(repo: Path) -> dict[str, str]:
+    _git(repo, "init", "-q", "-b", "main")
+    base = _commit(repo, {"src/feature.py": "x = 1\n", CHECK_SCRIPT: "exit 0\n"}, "base")
+    ledger = _commit(repo, {"holon-knowledge/ledger/row.jsonl": "{}\n"}, "ledger")
+    _git(repo, "checkout", "-q", base)
+    code = _commit(repo, {"src/later.py": "y = 2\n"}, "code")
+    return {"base": base, "ledger": ledger, "code": code}
+
+
+@pytest.fixture
+def repository(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, dict[str, str]]:
+    root, commits = shared_template(tmp_path_factory, "terminal-record-repository", _build_repository)
+    return root, commits
+
+
+class HeadFakeGh(CardMoveFakeGh):
+    def __init__(self, head_sha: str, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self.head_sha = head_sha
+        self.changed_paths = [CALIBRATION_PATH, "src/feature.py"]
+
+    def __call__(self, cmd: list[str], **kwargs: Any) -> SimpleNamespace:
+        if cmd[1:3] == ["pr", "diff"]:
+            self.calls.append(list(cmd))
+            return SimpleNamespace(returncode=0, stdout="\n".join(self.changed_paths) + "\n", stderr="")
+        answer = super().__call__(cmd, **kwargs)
+        if cmd[1:3] == ["pr", "view"]:
+            answer.stdout = answer.stdout.replace('"abc1234"', f'"{self.head_sha}"')
+        return answer
+
+
+def _gate(monkeypatch: pytest.MonkeyPatch, repo: Path, gh: HeadFakeGh, context: Any) -> tuple[int, dict[str, Any]]:
+    adapter = GitHubAdapter(repo_dir=str(repo), run=gh, which=lambda _: "/usr/bin/gh")
+    monkeypatch.setattr(terminal_mod, "GitHubAdapter", lambda _repo, _proxy: adapter)
+    monkeypatch.setattr(terminal_mod, "send_completion_notice", lambda _slug, _pr: None)
+    result: dict[str, Any] = {}
+    exit_code = apply_terminal_gate(context, 0, result)
+    return exit_code, json.loads(Path(result["state_file"]).read_text(encoding="utf-8"))
+
+
+def _recorded_context(tmp_path: Path, head_sha: str, verdicts: list[CriterionVerdict]) -> Any:
+    record = acceptance_record(head_sha, [verdict.criterion for verdict in verdicts], verdicts)
+    return with_review_record(_make_context(tmp_path), record)
+
+
+def _evidence(repo: Path, head_sha: str, verdict: CriterionVerdict, ci_green: bool = True) -> PullRequestEvidence:
+    return PullRequestEvidence(
+        changed_paths=(CALIBRATION_PATH, "src/feature.py"),
+        ci_green=ci_green,
+        recorded={normalised_criterion(verdict.criterion): verdict},
+        path_exists_at_head=partial(exists_at_head, str(repo), head_sha),
+    )
+
+
+@pytest.mark.parametrize(
+    ("verdict", "met", "reason"),
+    [
+        (CriterionVerdict(RUN_THE_CHECK, MET, "ran it"), False, f"named file not in the diff: {CHECK_SCRIPT}"),
+        (
+            CriterionVerdict(RUN_THE_CHECK, MET, "ran it", run_only_paths=("scripts/absent.sh",)),
+            False,
+            f"named file not in the diff: {CHECK_SCRIPT}",
+        ),
+        (CriterionVerdict(RUN_THE_CHECK, MET, "ran it", run_only_paths=(CHECK_SCRIPT,)), True, RECORDED_MET_REASON),
+        (
+            CriterionVerdict(RUN_THE_CHECK, MET, "ran it", run_only_paths=(f"./{CHECK_SCRIPT}",)),
+            True,
+            RECORDED_MET_REASON,
+        ),
+        (CriterionVerdict(RUN_THE_CHECK, UNMET, "never ran", run_only_paths=(CHECK_SCRIPT,)), False, "never ran"),
+    ],
+    ids=["not_listed", "listed_another_path", "listed_and_at_the_head", "listed_with_a_dot_prefix", "unmet_verdict"],
+)
+def test_a_named_path_outside_the_diff_is_lifted_only_by_a_met_verdict_listing_it_as_run_only(
+    repository: tuple[Path, dict[str, str]], verdict: CriterionVerdict, met: bool, reason: str
+) -> None:
+    repo, commits = repository
+
+    assert criterion_verdict(RUN_THE_CHECK, False, _evidence(repo, commits["base"], verdict)) == (met, reason)
+
+
+def test_a_run_only_path_absent_at_the_head_is_never_lifted(repository: tuple[Path, dict[str, str]]) -> None:
+    repo, commits = repository
+    criterion = "Run `src/later.py` once"
+    verdict = CriterionVerdict(criterion, MET, "ran it", run_only_paths=("src/later.py",))
+
+    assert criterion_verdict(criterion, False, _evidence(repo, commits["code"], verdict)) == (True, RECORDED_MET_REASON)
+    assert criterion_verdict(criterion, False, _evidence(repo, commits["base"], verdict)) == (
+        False,
+        "named file not in the diff: src/later.py",
+    )
+
+
+@pytest.mark.parametrize("path", ["-src/feature.py", "../src/feature.py", "src/../src/feature.py", "/src/feature.py"])
+def test_a_path_that_is_not_a_plain_repository_path_is_never_found_at_the_head(
+    repository: tuple[Path, dict[str, str]], path: str
+) -> None:
+    repo, commits = repository
+
+    assert exists_at_head(str(repo), commits["base"], "src/feature.py") is True
+    assert exists_at_head(str(repo), commits["base"], path) is False
+    assert exists_at_head(str(repo), f"-{commits['base']}", "src/feature.py") is False
+
+
+def test_a_run_only_path_with_a_parent_segment_is_never_lifted(repository: tuple[Path, dict[str, str]]) -> None:
+    repo, commits = repository
+    criterion = "Run `scripts/../scripts/check.sh` before the release"
+    verdict = CriterionVerdict(criterion, MET, "ran it", run_only_paths=("scripts/../scripts/check.sh",))
+
+    met, reason = criterion_verdict(criterion, False, _evidence(repo, commits["base"], verdict))
+
+    assert met is False and reason.startswith("named file not in the diff: ")
+
+
+def test_a_changed_test_file_with_green_ci_and_no_recorded_verdict_is_not_met() -> None:
+    evidence = PullRequestEvidence(changed_paths=("tests/test_feature.py",), ci_green=True)
+
+    assert criterion_verdict("Tests via uv run pytest pass", False, evidence) == (False, NO_RECORD_REASON)
+
+
+@pytest.mark.parametrize(
+    ("criterion", "named_file"),
+    [
+        ("Document it in docs/guide.md", "docs/guide.md"),
+        ("Document it in `docs/guide.md`", "docs/guide.md"),
+        ("Write config/settings.json", "config/settings.json"),
+        ("Write `config/settings.json`", "config/settings.json"),
+    ],
+)
+def test_a_missing_markdown_or_json_path_demotes_a_met_verdict_with_or_without_backticks(
+    criterion: str, named_file: str
+) -> None:
+    evidence = PullRequestEvidence(changed_paths=("src/feature.py",), ci_green=True, recorded=EVERY_CRITERION_MET)
+
+    assert criterion_verdict(criterion, False, evidence) == (False, f"named file not in the diff: {named_file}")
+
+
+def test_test_wording_demotes_a_met_verdict_while_ci_is_not_green() -> None:
+    evidence = PullRequestEvidence(changed_paths=("src/feature.py",), ci_green=False, recorded=JudgedCriteria())
+
+    assert criterion_verdict("The pytest suite passes", False, evidence) == (False, CI_NOT_GREEN_REASON)
+    assert criterion_verdict(FEATURE, False, evidence) == (True, RECORDED_MET_REASON)
+
+
+def _earlier_resolution(*rows: str) -> dict[str, Any]:
+    body = "\n".join(["**All acceptance criteria met** — PR #42.", "", *rows, "", resolution_marker("42")])
+    return {"id": 700, "body": body}
+
+
+@pytest.mark.parametrize(
+    ("evidence", "ticked"),
+    [(("src/feature.py",), False), (("src/feature.py", "tests/test_feature.py::test_handler"), True)],
+    ids=["same_evidence", "new_evidence"],
+)
+def test_an_unticked_criterion_reported_met_earlier_is_ticked_again_only_on_new_evidence(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    repository: tuple[Path, dict[str, str]],
+    evidence: tuple[str, ...],
+    ticked: bool,
+) -> None:
+    repo, commits = repository
+    gh = HeadFakeGh(commits["base"], issue_body=f"- [ ] {FEATURE}\n")
+    gh.issue_comments = [_earlier_resolution(f"- met: {FEATURE} (evidence: src/feature.py)")]
+    context = _recorded_context(tmp_path, commits["base"], [CriterionVerdict(FEATURE, MET, "done", evidence)])
+
+    exit_code, state = _gate(monkeypatch, repo, gh, context)
+
+    assert exit_code == 0
+    assert (f"- [x] {FEATURE}" in gh.issue_body) is ticked
+    box = state["acceptance_verification"]["boxes"][0]
+    resolution = gh.issue_comments[0]["body"]
+    if ticked:
+        assert box["reason"] == RECORDED_MET_REASON
+        assert f"- met: {FEATURE} (evidence: src/feature.py, tests/test_feature.py::test_handler)" in resolution
+    else:
+        assert box["reason"] == "unticked after an earlier met report and no new evidence was cited"
+        assert f"- unmet: {FEATURE} (unticked after an earlier met report" in resolution
+
+
+@pytest.mark.parametrize("issue_body", ["Notes only\n", f"{SECTION_OF_AN_EARLIER_RUN}Notes only\n"])
+def test_a_card_without_parsed_criteria_is_not_moved(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, repository: tuple[Path, dict[str, str]], issue_body: str
+) -> None:
+    repo, commits = repository
+    gh = HeadFakeGh(commits["base"], issue_body=issue_body)
+
+    exit_code, state = _gate(monkeypatch, repo, gh, _make_context(tmp_path))
+
+    assert exit_code == 1
+    assert state["status"] == "not_ready" and "card_move" not in state
+    assert "acceptance_criteria_not_parsed" in state["cause"]
+    assert gh.mutations == [] and "api graphql" not in gh.subcommands()
+    assert "All 1 acceptance criteria met" not in gh.issue_body
+
+
+def test_no_recorded_acceptance_check_means_no_move(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, repository: tuple[Path, dict[str, str]]
+) -> None:
+    repo, commits = repository
+    gh = HeadFakeGh(commits["base"], issue_body=f"- [ ] {FEATURE}\n")
+
+    exit_code, state = _gate(monkeypatch, repo, gh, _make_context(tmp_path))
+
+    assert exit_code == 1 and state["status"] == "not_ready" and gh.mutations == []
+    assert state["cause"] == "acceptance_check_record_missing: the review loop recorded no acceptance check"
+    assert state["acceptance_verification"]["unverified_boxes"] == [FEATURE]
+    assert gh.issue_body == f"- [ ] {FEATURE}\n" and gh.issue_comments == []
+
+
+@pytest.mark.parametrize(
+    ("record_head", "moved"), [("ledger", True), ("code", False)], ids=["ledger_only_commit", "code_commit"]
+)
+def test_a_record_of_an_older_head_covers_only_a_bookkeeping_only_move(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    repository: tuple[Path, dict[str, str]],
+    record_head: str,
+    moved: bool,
+) -> None:
+    repo, commits = repository
+    gh = HeadFakeGh(commits[record_head], issue_body=f"- [ ] {FEATURE}\n")
+    context = _recorded_context(tmp_path, commits["base"], judged([FEATURE]))
+
+    exit_code, state = _gate(monkeypatch, repo, gh, context)
+
+    assert exit_code == (0 if moved else 1)
+    assert ("card_move" in state) is moved
+    assert (f"- [x] {FEATURE}" in gh.issue_body) is moved
+    if not moved:
+        assert f"does not cover head `{commits['code']}`" in state["cause"]
+
+
+def test_a_criterion_edited_after_the_check_holds_the_card(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, repository: tuple[Path, dict[str, str]]
+) -> None:
+    repo, commits = repository
+    gh = HeadFakeGh(commits["base"], issue_body="- [ ] Update `src/feature.py` and `src/later.py`\n")
+    context = _recorded_context(tmp_path, commits["base"], judged([FEATURE]))
+
+    exit_code, state = _gate(monkeypatch, repo, gh, context)
+
+    assert exit_code == 1 and gh.mutations == [] and "card_move" not in state
+    assert state["acceptance_verification"]["error"] == "acceptance_check_record_missing"
+    assert "the issue criteria changed after the check" in state["cause"]
+
+
+def test_a_sliced_criterion_is_unmet_with_its_slice_card_named_and_does_not_block(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, repository: tuple[Path, dict[str, str]]
+) -> None:
+    repo, commits = repository
+    gh = HeadFakeGh(commits["base"], issue_body=f"- [ ] {FEATURE}\n- [ ] Add `src/later.py` (slice: #11)\n")
+    context = _recorded_context(tmp_path, commits["base"], judged([FEATURE]))
+
+    exit_code, state = _gate(monkeypatch, repo, gh, context)
+
+    assert exit_code == 0 and state["card_move"]["moved"] is True
+    assert [box["reason"] for box in state["acceptance_verification"]["boxes"]] == [
+        RECORDED_MET_REASON,
+        "delivered by its slice card: #11",
+    ]
+    assert "Partial: 1 of 2 acceptance criteria met" in gh.issue_body
+    assert "- Add `src/later.py`: this pull request cannot meet it (delivered by its slice card: #11)" in gh.issue_body
+
+
+@pytest.mark.parametrize("flow", ["without_a_linked_issue", "dry_run"])
+def test_a_flow_without_a_linked_issue_and_a_dry_run_are_not_checked(tmp_path: Path, flow: str) -> None:
+    gh = HeadFakeGh("abc1234")
+    context = _make_context(tmp_path, work_item=None if flow == "without_a_linked_issue" else 1843)
+    context = replace(context, dry_run=flow == "dry_run")
+    verdict = TerminalVerdict(
+        ready=True, pr_number="42", head_sha="abc1234", ci={"failed": 0, "pending": 0, "total": 1}
+    )
+
+    result = verify_and_sync_acceptance(GitHubAdapter(repo_dir="/repo", run=gh), context, verdict)
+
+    assert result == {"checked": False, "all_met": True, "boxes": []}
+    assert gh.calls == []

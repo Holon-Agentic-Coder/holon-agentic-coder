@@ -18,6 +18,7 @@ from sandbox_executor.flow.github.mergeability_policy import PROTECTED_BRANCHES 
 from sandbox_executor.flow.github.mergeability_policy import _bare_branch as _bare_branch
 from sandbox_executor.flow.github.mergeability_policy import merge_refusal_reason as merge_refusal_reason
 from sandbox_executor.flow.ledger_interleave import resolve_ledger_only_conflicts
+from sandbox_executor.flow.ledger_reconcile import ConflictResolutionError
 from sandbox_executor.git import run_git
 from sandbox_executor.redaction import redact_agent_secrets
 
@@ -107,20 +108,33 @@ def _commit_env() -> dict[str, str]:
     return env
 
 
+def _ledger_resolution_failure(worktree: str) -> str | None:
+    try:
+        resolved = resolve_ledger_only_conflicts(worktree)
+    except ConflictResolutionError as exc:
+        return str(exc)
+    if not resolved:
+        return "no unmerged path could be read"
+    if run_git(["commit", "--no-edit"], cwd=worktree, check=False, env=_commit_env()).returncode != 0:
+        return "the resolved ledger rows could not be committed"
+    return None
+
+
 def _merge_in_worktree(worktree: str, source_ref: str, message: str) -> tuple[str | None, tuple[str, ...]]:
     merge = run_git(["merge", "--no-ff", "-m", message, source_ref], cwd=worktree, check=False, env=_commit_env())
     if merge.returncode == 0:
         return None, ()
     unmerged = run_git(["diff", "--name-only", "--diff-filter=U"], cwd=worktree, check=False).stdout or ""
     conflicts = tuple(sorted(path for path in unmerged.splitlines() if path))
-    if resolve_ledger_only_conflicts(worktree):
-        commit = run_git(["commit", "--no-edit"], cwd=worktree, check=False, env=_commit_env())
-        if commit.returncode == 0:
-            return None, ()
+    if not conflicts:
+        run_git(["merge", "--abort"], cwd=worktree, check=False)
+        detail = redact_agent_secrets((merge.stderr or merge.stdout or "").strip())
+        return f"merging '{source_ref}' failed: {detail}", ()
+    reason = _ledger_resolution_failure(worktree)
+    if reason is None:
+        return None, ()
     run_git(["merge", "--abort"], cwd=worktree, check=False)
-    files = f" in {', '.join(conflicts)}" if conflicts else ""
-    scope = "outside holon-knowledge/ledger/*.jsonl or not a pure ledger append"
-    return f"merging '{source_ref}' conflicts{files} ({scope})", conflicts
+    return f"merging '{source_ref}' conflicts in {', '.join(conflicts)} ({reason})", conflicts
 
 
 @dataclass(frozen=True)

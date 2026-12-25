@@ -1,59 +1,53 @@
 from __future__ import annotations
 
-import re
-from dataclasses import replace
 from functools import partial
 from typing import Any
 
 from sandbox_executor.cli.commands._flow_terminal_acceptance_failure import (
     acceptance_record_failed_result,
     changed_paths_not_read_result,
+    criteria_not_parsed_result,
     issue_not_fetched_result,
+    record_missing_result,
     unverified_evidence_fields,
 )
 from sandbox_executor.cli.commands._flow_terminal_attestation import (
+    UNTICKED_WITHOUT_NEW_EVIDENCE_REASON,
     attestations,
-    is_engine_comment,
+    earlier_met_rows,
+    repeats_earlier_met_report,
     resolution_header,
     resolution_marker,
     resolution_row,
 )
-from sandbox_executor.cli.commands._flow_terminal_closing import comment_numeric_id
 from sandbox_executor.cli.commands._flow_terminal_evidence import (
     UNVERIFIED_REASONS,
     PullRequestEvidence,
+    cited_evidence,
     criterion_verdict,
-    is_superseded,
-    needs_full_patch,
 )
 from sandbox_executor.cli.commands._flow_terminal_gate import TerminalVerdict
 from sandbox_executor.cli.commands._flow_terminal_pr_section import (
-    CHECKBOX_RE,
-    FENCE_RE,
     acceptance_summary,
     holds_pull_request_section,
     place_pull_request_section,
     pull_request_section,
 )
+from sandbox_executor.cli.commands._flow_terminal_record import asked_texts, exists_at_head, recorded_verdicts
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.github.adapter import GitHubAdapter, parse_gh_json
-from sandbox_executor.flow.pr_changed_files import (
-    PullRequestPatch,
-    read_head_changed_paths,
-    read_pull_request_patch,
+from sandbox_executor.flow.issue_criteria import (
+    collect_issue_boxes,
+    comment_numeric_id,
+    intent_criteria,
+    is_superseded,
+    normalised_criterion,
+    parse_checkboxes,
+    resolve_issue_number,
 )
+from sandbox_executor.flow.pr_changed_files import read_head_changed_paths
 
-_CLOSING_ISSUE_NUM_RE = re.compile(r"#?(\d+)\s*$")
 _COMMENTS_ENDPOINT = "repos/{owner}/{repo}/issues/comments"
-
-
-def resolve_issue_number(context: FlowContext) -> int | None:
-    for raw in (context.closing_issue, context.intent_data.get("work_item")):
-        if isinstance(raw, int) and not isinstance(raw, bool) and raw > 0:
-            return raw
-        if isinstance(raw, str) and (m := _CLOSING_ISSUE_NUM_RE.search(raw.strip())) and (val := int(m.group(1))) > 0:
-            return val
-    return None
 
 
 # why: _flow_terminal_card_move still imports the old private name.
@@ -65,33 +59,6 @@ def _is_ci_green(verdict: TerminalVerdict) -> bool:
         return ci_green
     ci = verdict.ci
     return isinstance(ci, dict) and ci.get("failed") == 0 and ci.get("pending") == 0 and int(ci.get("total") or 0) > 0
-
-
-def _parse_checkboxes(markdown: str, source: str, comment_id: str | None) -> list[dict[str, Any]]:
-    boxes: list[dict[str, Any]] = []
-    in_fence = False
-    for idx, line in enumerate(markdown.splitlines()):
-        if FENCE_RE.match(line):
-            in_fence = not in_fence
-        elif not in_fence and (m := CHECKBOX_RE.match(line)):
-            row = {"source": source, "comment_id": comment_id, "line_index": idx}
-            boxes.append({**row, "checked": m.group(2).lower() == "x", "text": m.group(4).strip()})
-    return boxes
-
-
-def _collect_issue_boxes(issue_data: dict[str, Any]) -> list[dict[str, Any]]:
-    boxes = _parse_checkboxes(str(issue_data.get("body") or ""), "body", None)
-    for comment in issue_data.get("comments") or []:
-        if isinstance(comment, dict) and not is_engine_comment(body := str(comment.get("body") or "")):
-            boxes.extend(_parse_checkboxes(body, "comment", comment_numeric_id(comment)))
-    return boxes
-
-
-def _intent_criteria(context: FlowContext) -> tuple[str, ...]:
-    listed = context.intent_data.get("acceptance_criteria")
-    if not isinstance(listed, list) or not all(isinstance(criterion, str) for criterion in listed):
-        return ()
-    return tuple(listed)
 
 
 def _pull_request_is_merged(adapter: GitHubAdapter, pr_number: str) -> bool | None:
@@ -126,7 +93,7 @@ def _ticked_by_criterion_line(
         for b in evaluated
         if b["source"] == source and b["comment_id"] == comment_id and not b["was_checked"] and b["met"]
     ]
-    unticked = [box for box in _parse_checkboxes(fresh_body, source, comment_id) if not box["checked"]]
+    unticked = [box for box in parse_checkboxes(fresh_body, source, comment_id) if not box["checked"]]
     ticked_lines: set[int] = set()
     for text in newly_met:
         matching = (box["line_index"] for box in unticked if box["text"] == text)
@@ -202,15 +169,13 @@ def _sync_resolution_comment(
     return adapter.gh(["issue", "comment", str(issue_number), "--body", body]).returncode == 0
 
 
-def _acceptance_result(
-    issue_number: int, head_sha: str, evaluated: list[dict[str, Any]], unread_reason: str | None
-) -> dict[str, Any]:
+def _acceptance_result(issue_number: int, head_sha: str, evaluated: list[dict[str, Any]]) -> dict[str, Any]:
     boxes = [{"text": b["text"], "source": b["source"], "met": b["met"], "reason": b["reason"]} for b in evaluated]
     all_met = all(b["met"] for b in evaluated)
     meta = {"checked": True, "all_met": all_met, "issue_number": issue_number, "head_sha": head_sha}
     result = {**meta, "boxes": boxes, "unmet_boxes": _definitely_unmet_texts(evaluated)}
     unverified = [b for b in evaluated if b["reason"] in UNVERIFIED_REASONS]
-    return {**result, **unverified_evidence_fields(unverified, unread_reason)}
+    return {**result, **unverified_evidence_fields(unverified)}
 
 
 def _fetch_issue_data(adapter: GitHubAdapter, issue_number: int) -> dict[str, Any] | None:
@@ -226,11 +191,25 @@ def _read_pull_request_url(adapter: GitHubAdapter, pr_number: str) -> str | None
     return url.strip() if isinstance(url, str) and url.strip() else None
 
 
-def _evaluate_all_boxes(raw_boxes: list[dict[str, Any]], evidence: PullRequestEvidence) -> list[dict[str, Any]]:
+def _earlier_resolution_body(issue_data: dict[str, Any], pr_number: str) -> str:
+    marker = resolution_marker(pr_number)
+    bodies = (str(c.get("body") or "") for c in issue_data.get("comments") or [] if isinstance(c, dict))
+    return next((body for body in bodies if marker in body), "")
+
+
+def _evaluate_all_boxes(
+    raw_boxes: list[dict[str, Any]], evidence: PullRequestEvidence, earlier_met: dict[str, frozenset[str]]
+) -> list[dict[str, Any]]:
     results: list[dict[str, Any]] = []
     for box in raw_boxes:
-        met, reason = criterion_verdict(str(box["text"]), box["checked"], evidence)
-        results.append({**box, "was_checked": box["checked"], "met": met, "reason": reason})
+        text = str(box["text"])
+        met, reason = criterion_verdict(text, box["checked"], evidence)
+        cited = cited_evidence(text, evidence) if met else ()
+        held: dict[str, Any] = {}
+        if met and not box["checked"] and repeats_earlier_met_report(text, cited, earlier_met):
+            met, reason = False, UNTICKED_WITHOUT_NEW_EVIDENCE_REASON
+            held = {"held_evidence": tuple(sorted(earlier_met[normalised_criterion(text)]))}
+        results.append({**box, "was_checked": box["checked"], "met": met, "reason": reason, "evidence": cited, **held})
     return results
 
 
@@ -245,9 +224,11 @@ def _record_unverified(
     if holds_pull_request_section(str(issue_data.get("body") or "")):
         pr_url = _read_pull_request_url(adapter, verdict.pr_number)
         section = None if pr_url is None else pull_request_section(pr_url, verdict.head_sha, issue_number, evaluated)
-    _write_engine_changes(adapter, issue_number, evaluated, section)
-    _tick_comment_boxes(adapter, evaluated)
-    _sync_resolution_comment(adapter, issue_number, issue_data, verdict, evaluated)
+    if _write_engine_changes(adapter, issue_number, evaluated, section) is not None:
+        return
+    # why: a met row for a box whose tick failed would hold that box on the next run
+    if _tick_comment_boxes(adapter, evaluated):
+        _sync_resolution_comment(adapter, issue_number, issue_data, verdict, evaluated)
 
 
 def _record_until_first_failure(
@@ -277,20 +258,36 @@ def _record_verified(
     verdict: TerminalVerdict,
     evaluated: list[dict[str, Any]],
 ) -> dict[str, Any]:
-    result = _acceptance_result(issue_number, verdict.head_sha, evaluated, None)
+    result = _acceptance_result(issue_number, verdict.head_sha, evaluated)
     failed_record = _record_until_first_failure(adapter, issue_number, issue_data, verdict, evaluated)
     if failed_record is not None:
         return acceptance_record_failed_result(result, failed_record)
     return {**result, "verified": True, "summary": acceptance_summary(evaluated)}
 
 
-def _record_without_criteria(
-    adapter: GitHubAdapter, issue_number: int, issue_data: dict[str, Any], verdict: TerminalVerdict
-) -> dict[str, Any]:
+def _clear_earlier_section(
+    adapter: GitHubAdapter,
+    issue_number: int,
+    issue_data: dict[str, Any],
+    verdict: TerminalVerdict,
+    evaluated: list[dict[str, Any]],
+) -> None:
     if holds_pull_request_section(str(issue_data.get("body") or "")):
-        # why: a section left by an earlier run would keep naming criteria that are no longer counted
-        return _record_verified(adapter, issue_number, issue_data, verdict, [])
-    return {**_acceptance_result(issue_number, verdict.head_sha, [], None), "verified": True}
+        # why: a section left by an earlier run would keep naming criteria as met that this head does not prove
+        _record_unverified(adapter, issue_number, issue_data, verdict, evaluated)
+
+
+def _record_evaluated(
+    adapter: GitHubAdapter,
+    issue_number: int,
+    issue_data: dict[str, Any],
+    verdict: TerminalVerdict,
+    evaluated: list[dict[str, Any]],
+) -> dict[str, Any]:
+    if any(box["reason"] in UNVERIFIED_REASONS for box in evaluated):
+        _record_unverified(adapter, issue_number, issue_data, verdict, evaluated)
+        return _acceptance_result(issue_number, verdict.head_sha, evaluated)
+    return _record_verified(adapter, issue_number, issue_data, verdict, evaluated)
 
 
 def verify_and_sync_acceptance(
@@ -302,25 +299,28 @@ def verify_and_sync_acceptance(
     issue_data = _fetch_issue_data(adapter, issue_number)
     if issue_data is None:
         return issue_not_fetched_result(issue_number, verdict.head_sha)
-    raw_boxes = [box for box in _collect_issue_boxes(issue_data) if not is_superseded(str(box["text"]))]
+    raw_boxes = [box for box in collect_issue_boxes(issue_data) if not is_superseded(str(box["text"]))]
     if not raw_boxes:
-        return _record_without_criteria(adapter, issue_number, issue_data, verdict)
+        _clear_earlier_section(adapter, issue_number, issue_data, verdict, [])
+        return criteria_not_parsed_result(issue_number, verdict.head_sha)
     changed_paths = read_head_changed_paths(adapter.gh, verdict.pr_number, adapter.repo_dir)
     if isinstance(changed_paths, str):
         return changed_paths_not_read_result(issue_number, verdict.head_sha, changed_paths)
+    recorded = recorded_verdicts(context, adapter.repo_dir, verdict.head_sha, asked_texts(context, issue_data))
     attested, unconfirmed = _issue_attestations(adapter, issue_data, verdict, raw_boxes)
     evidence = PullRequestEvidence(
         changed_paths=tuple(changed_paths),
-        patch=PullRequestPatch(""),
         ci_green=_is_ci_green(verdict),
-        intent_criteria=_intent_criteria(context),
+        intent_criteria=intent_criteria(context),
         attested_criteria=attested,
         unconfirmed_attestations=unconfirmed,
+        recorded=recorded.by_criterion,
+        path_exists_at_head=partial(exists_at_head, adapter.repo_dir, verdict.head_sha),
     )
-    if needs_full_patch(((str(box["text"]), box["checked"]) for box in raw_boxes), evidence):
-        evidence = replace(evidence, patch=read_pull_request_patch(adapter.gh, verdict.pr_number, adapter.repo_dir))
-    evaluated = _evaluate_all_boxes(raw_boxes, evidence)
-    if any(box["reason"] in UNVERIFIED_REASONS for box in evaluated):
-        _record_unverified(adapter, issue_number, issue_data, verdict, evaluated)
-        return _acceptance_result(issue_number, verdict.head_sha, evaluated, evidence.patch.unread_reason)
-    return _record_verified(adapter, issue_number, issue_data, verdict, evaluated)
+    earlier_met = earlier_met_rows(_earlier_resolution_body(issue_data, verdict.pr_number), with_held=True)
+    evaluated = _evaluate_all_boxes(raw_boxes, evidence, earlier_met)
+    if recorded.missing_cause is not None:
+        _clear_earlier_section(adapter, issue_number, issue_data, verdict, evaluated)
+        unjudged = [box["text"] for box in evaluated if box["reason"] in UNVERIFIED_REASONS]
+        return record_missing_result(issue_number, verdict.head_sha, recorded.missing_cause, unjudged)
+    return _record_evaluated(adapter, issue_number, issue_data, verdict, evaluated)

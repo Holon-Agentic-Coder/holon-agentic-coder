@@ -1,0 +1,337 @@
+from __future__ import annotations
+
+import dataclasses
+import shutil
+import subprocess
+from functools import partial
+from pathlib import Path
+from typing import Any
+
+import pytest
+from sandbox_executor.entrypoint import execution_workspace
+from sandbox_executor.entrypoint.execution_workspace import (
+    start_branch_from_host_fetch,
+    unstage_sidecar_scratch,
+    validate_mounted_workspace,
+)
+from sandbox_executor.entrypoint.review_loop_commit import (
+    CommitCallbacks,
+    _stage_and_commit_resolution,
+    _worktree_changed_paths,
+)
+from sandbox_executor.flow import FlowContext
+from sandbox_executor.flow.partial_salvage import SalvageResult, _commit_leftovers, _status_paths, salvage_leftovers
+from sandbox_executor.git import GitRepository
+from sandbox_executor.review_report_dispositions import FindingDisposition
+
+from tests.process_helpers import checked_git
+
+_PLAN_PREFIX = "I-1-x/P-2-claude-agent-claude-opus-5-5"
+_PLAN = f"{_PLAN_PREFIX}/_"
+_EXEC_ID = "E-100-claude-agent-claude-opus-5-5"
+_EXEC_BRANCH = f"{_PLAN_PREFIX}/{_EXEC_ID}/_"
+_PLAN_REF = f"refs/heads/{_PLAN}"
+_FAILURE_MODES = "holon-knowledge/kb/failure_modes"
+_SEED = f"{_FAILURE_MODES}/KB-failure-seed.json"
+_LEFTOVER = f"{_FAILURE_MODES}/KB-failure-0a1b2c3d.json"
+_SECOND_LEFTOVER = f"{_FAILURE_MODES}/KB-failure-env-registry-runtime-drift.json"
+_LEFTOVER_BYTES = '{"id": "KB-failure-0a1b2c3d"}\n'
+_LEDGERS = (
+    "holon-knowledge/ledger/intents.jsonl",
+    "holon-knowledge/ledger/plans.jsonl",
+    "holon-knowledge/ledger/executions.jsonl",
+)
+
+
+def _isolate_git_identity(monkeypatch: pytest.MonkeyPatch, config_dir: Path) -> None:
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(config_dir / "gitconfig"))
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    for role in ("AUTHOR", "COMMITTER"):
+        monkeypatch.setenv(f"GIT_{role}_NAME", "Holon Test")
+        monkeypatch.setenv(f"GIT_{role}_EMAIL", "test@holon.com")
+
+
+def _write(repo: Path, rel_path: str, text: str = _LEFTOVER_BYTES) -> None:
+    path = repo / rel_path
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+
+
+def _build_template(root: Path, tracked: tuple[str, ...]) -> Path:
+    with pytest.MonkeyPatch.context() as mp:
+        _isolate_git_identity(mp, root)
+        root.mkdir()
+        repo = root / "repo"
+        for rel_path in ("README.md", "src/app.py", *tracked):
+            _write(repo, rel_path, "seed\n")
+        checked_git(root, "init", "-q", "-b", "main", str(repo))
+        checked_git(repo, "add", "-A")
+        checked_git(repo, "commit", "-q", "-m", "seed")
+        checked_git(repo, "branch", _PLAN)
+        checked_git(repo, "checkout", "-q", "-b", _EXEC_BRANCH)
+    return repo
+
+
+@pytest.fixture(scope="module")
+def templates(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Path]:
+    root = tmp_path_factory.mktemp("failure-mode-templates")
+    return {
+        "knowledge": _build_template(root / "knowledge", (_SEED, *_LEDGERS)),
+        "bare": _build_template(root / "bare", ()),
+    }
+
+
+@pytest.fixture
+def repo(
+    templates: dict[str, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
+) -> Path:
+    _isolate_git_identity(monkeypatch, tmp_path)
+    copy = tmp_path / "repo"
+    shutil.copytree(templates[getattr(request, "param", "knowledge")], copy, symlinks=True)
+    return copy.resolve()
+
+
+_without_tracked_knowledge = pytest.mark.parametrize("repo", ["bare"], indirect=True)
+
+
+def _assert_kept_untracked(repo: Path, *rel_paths: str) -> None:
+    committed = checked_git(repo, "log", "--all", "--name-only", "--format=").splitlines()
+    status = checked_git(repo, "status", "--porcelain", "--untracked-files=all").splitlines()
+    for rel_path in rel_paths:
+        assert (repo / rel_path).read_text(encoding="utf-8") == _LEFTOVER_BYTES
+        assert rel_path not in committed
+        assert f"?? {rel_path}" in status
+
+
+def test_two_untracked_failure_mode_files_are_accepted_and_kept(repo: Path) -> None:
+    _write(repo, _LEFTOVER)
+    _write(repo, _SECOND_LEFTOVER)
+
+    assert validate_mounted_workspace(GitRepository(repo), str(repo), _PLAN) == checked_git(
+        repo, "rev-parse", _PLAN_REF
+    )
+    _assert_kept_untracked(repo, _LEFTOVER, _SECOND_LEFTOVER)
+
+
+def test_leftovers_beside_a_plan_directory_and_dirty_engine_ledgers_are_accepted(repo: Path) -> None:
+    _write(repo, _LEFTOVER)
+    _write(repo, "plans/I-1-x/P-1.md", "aborted plan\n")
+    _write(repo, _LEDGERS[0], "seed\nrow\n")
+    _write(repo, "holon-knowledge/ledger/pending/intents/I-1-x.jsonl", "row\n")
+
+    assert validate_mounted_workspace(GitRepository(repo), str(repo), _PLAN) == checked_git(
+        repo, "rev-parse", _PLAN_REF
+    )
+    _assert_kept_untracked(repo, _LEFTOVER)
+
+
+@_without_tracked_knowledge
+def test_a_collapsed_untracked_knowledge_directory_of_leftovers_is_accepted(repo: Path) -> None:
+    _write(repo, _LEFTOVER)
+    _write(repo, _SECOND_LEFTOVER)
+
+    assert checked_git(repo, "status", "--porcelain") == "?? holon-knowledge/"
+    assert validate_mounted_workspace(GitRepository(repo), str(repo), _PLAN) == checked_git(
+        repo, "rev-parse", _PLAN_REF
+    )
+    _assert_kept_untracked(repo, _LEFTOVER, _SECOND_LEFTOVER)
+
+
+def test_the_next_child_branch_keeps_the_leftovers(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _write(repo, _LEFTOVER)
+    monkeypatch.setattr(execution_workspace, "SANDBOX_WORKSPACE_MOUNT", str(repo))
+    monkeypatch.setenv("HOLON_TARGET_WORKTREE", str(repo))
+
+    start_branch_from_host_fetch(GitRepository(repo), str(repo), _PLAN, f"{_PLAN_PREFIX}/P-3-next/_")
+
+    assert checked_git(repo, "symbolic-ref", "--short", "HEAD") == f"{_PLAN_PREFIX}/P-3-next/_"
+    _assert_kept_untracked(repo, _LEFTOVER)
+
+
+def test_the_executor_bulk_add_leaves_leftovers_out_of_the_commit(repo: Path) -> None:
+    _write(repo, _LEFTOVER)
+    _write(repo, "src/new_module.py", "value = 1\n")
+    _write(repo, _SEED, "edited seed\n")
+    git_repo = GitRepository(repo)
+
+    git_repo.add(all_files=True)
+    assert unstage_sidecar_scratch(git_repo) == []
+    checked_git(repo, "commit", "-q", "-m", "execute: work")
+
+    committed = checked_git(repo, "show", "--name-only", "--format=", "HEAD").splitlines()
+    assert sorted(committed) == sorted(["src/new_module.py", _SEED])
+    _assert_kept_untracked(repo, _LEFTOVER)
+
+
+def test_a_leftover_beside_a_deleted_identical_failure_mode_file_is_not_staged_as_a_rename(repo: Path) -> None:
+    _write(repo, _SEED)
+    checked_git(repo, "commit", "-q", "-am", "seed leftover bytes")
+    renamed = f"{_FAILURE_MODES}/KB-failure-renamed.json"
+    (repo / _SEED).unlink()
+    _write(repo, renamed)
+    git_repo = GitRepository(repo)
+
+    git_repo.add(all_files=True)
+    unstage_sidecar_scratch(git_repo)
+
+    assert checked_git(repo, "diff", "--cached", "--name-status", "--no-renames").splitlines() == [f"D\t{_SEED}"]
+    checked_git(repo, "commit", "-q", "-m", "execute: work")
+    _assert_kept_untracked(repo, renamed)
+
+
+def test_a_salvage_of_only_leftovers_commits_nothing_and_does_not_refuse(repo: Path) -> None:
+    checked_git(repo, "checkout", "-q", _PLAN)
+    _write(repo, _LEFTOVER)
+    head = checked_git(repo, "rev-parse", "HEAD")
+    context = FlowContext(
+        repo_dir=str(repo), plan_branch=_PLAN, intent_data={"slug": "x"}, agent="claude-agent", model="claude-opus-5-5"
+    )
+
+    assert _status_paths(str(repo)) == ([], [])
+    assert salvage_leftovers(context, _PLAN_PREFIX) == SalvageResult()
+    assert checked_git(repo, "rev-parse", "HEAD") == head
+    _assert_kept_untracked(repo, _LEFTOVER)
+
+
+def test_a_mixed_salvage_commits_the_real_work_only(repo: Path) -> None:
+    _write(repo, _LEFTOVER)
+    _write(repo, "src/new_module.py", "value = 1\n")
+
+    paths = _status_paths(str(repo), _EXEC_ID)
+    assert paths == (["src/new_module.py"], [])
+    sha = _commit_leftovers(str(repo), _PLAN, _EXEC_ID, paths)
+
+    assert checked_git(repo, "show", "--name-only", "--format=", sha).splitlines() == ["src/new_module.py"]
+    _assert_kept_untracked(repo, _LEFTOVER)
+
+
+def _resolver_callbacks() -> CommitCallbacks:
+    return CommitCallbacks(
+        run_cmd=partial(subprocess.run, text=True, capture_output=True),
+        verify_before_push=lambda _r, _i: (True, True, None),
+        checked=lambda cmd, cwd, _stage: subprocess.run(cmd, cwd=cwd, check=True, text=True, capture_output=True),
+        restore_budget_config=lambda _r, _i: None,
+        log_stderr=lambda _m: None,
+    )
+
+
+def _resolver_commit(repo: Path) -> str:
+    applied = FindingDisposition(
+        id="F1", severity="important", path="src/app.py", line=1, summary="fix", disposition="applied"
+    )
+    _, new_head, error = _stage_and_commit_resolution(
+        str(repo), _EXEC_BRANCH, 1, (applied,), callbacks=_resolver_callbacks()
+    )
+    assert error is None
+    return checked_git(repo, "show", "--name-only", "--format=", new_head or "HEAD")
+
+
+def test_the_resolver_commit_leaves_leftovers_out(repo: Path) -> None:
+    _write(repo, _LEFTOVER)
+    _write(repo, "src/app.py", "fixed\n")
+
+    assert _resolver_commit(repo).splitlines() == ["src/app.py"]
+    _assert_kept_untracked(repo, _LEFTOVER)
+    assert _worktree_changed_paths(str(repo), callbacks=_resolver_callbacks()) == []
+
+
+def test_the_resolver_commits_a_tracked_failure_mode_edit(repo: Path) -> None:
+    _write(repo, _LEFTOVER)
+    _write(repo, _SEED, "edited\n")
+    _write(repo, f"{_FAILURE_MODES}/KB-failure-x.json.bak")
+
+    changed = _worktree_changed_paths(str(repo), callbacks=_resolver_callbacks())
+
+    assert sorted(changed or []) == [_SEED, f"{_FAILURE_MODES}/KB-failure-x.json.bak"]
+    assert sorted(_resolver_commit(repo).splitlines()) == [_SEED, f"{_FAILURE_MODES}/KB-failure-x.json.bak"]
+    _assert_kept_untracked(repo, _LEFTOVER)
+
+
+def test_the_resolver_commit_stages_nothing_when_its_git_status_fails(repo: Path) -> None:
+    _write(repo, _LEFTOVER)
+    _write(repo, "src/app.py", "fixed\n")
+    head = checked_git(repo, "rev-parse", "HEAD")
+    recorded: list[list[str]] = []
+    run_real = partial(subprocess.run, text=True, capture_output=True)
+
+    def run_with_failing_status(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        recorded.append(cmd)
+        if cmd[:2] == ["git", "status"]:
+            return subprocess.CompletedProcess(cmd, 128, "", "fatal: boom")
+        return run_real(cmd, **kwargs)
+
+    callbacks = dataclasses.replace(_resolver_callbacks(), run_cmd=run_with_failing_status)
+    applied = FindingDisposition(
+        id="F1", severity="important", path="src/app.py", line=1, summary="fix", disposition="applied"
+    )
+
+    _, new_head, error = _stage_and_commit_resolution(str(repo), _EXEC_BRANCH, 1, (applied,), callbacks=callbacks)
+
+    assert new_head is None
+    assert error is not None and "status failed" in error and "fatal: boom" in error
+    assert not [cmd for cmd in recorded if cmd[:2] in (["git", "add"], ["git", "commit"])]
+    assert checked_git(repo, "rev-parse", "HEAD") == head
+    assert checked_git(repo, "diff", "--cached", "--name-only") == ""
+    _assert_kept_untracked(repo, _LEFTOVER)
+
+
+def _stage_tracked(repo: Path) -> None:
+    _write(repo, _SEED, "edited\n")
+    checked_git(repo, "add", _SEED)
+
+
+def _untracked(rel_path: str) -> Any:
+    return lambda repo: _write(repo, rel_path)
+
+
+def _leftover_beside(rel_path: str) -> Any:
+    def write_both(repo: Path) -> None:
+        _write(repo, _LEFTOVER)
+        _write(repo, rel_path)
+
+    return write_both
+
+
+@pytest.mark.parametrize(
+    "make_dirty",
+    [
+        lambda repo: _write(repo, _SEED, "edited\n"),
+        _stage_tracked,
+        lambda repo: (repo / _SEED).unlink(),
+        lambda repo: checked_git(repo, "mv", _SEED, f"{_FAILURE_MODES}/KB-failure-renamed.json"),
+        _untracked("KB-failure-x.json"),
+        _untracked("holon-knowledge/kb/patterns/KB-failure-x.json"),
+        _untracked(f"{_FAILURE_MODES}/notes.txt"),
+        _untracked(f"{_FAILURE_MODES}/sub/KB-failure-x.json"),
+        _untracked(f"{_FAILURE_MODES}/KB-failure-x.json.bak"),
+        _untracked("src.py"),
+        _leftover_beside("src.py"),
+    ],
+    ids=[
+        "tracked-modified",
+        "tracked-staged",
+        "tracked-deleted",
+        "tracked-renamed",
+        "same-name-at-root",
+        "same-name-in-patterns",
+        "other-name-in-failure-modes",
+        "subdirectory-in-failure-modes",
+        "backup-suffix",
+        "untracked-source",
+        "foreign-file-beside-leftover",
+    ],
+)
+def test_every_other_uncommitted_change_is_refused(repo: Path, make_dirty: Any) -> None:
+    make_dirty(repo)
+
+    with pytest.raises(RuntimeError, match="uncommitted changes"):
+        validate_mounted_workspace(GitRepository(repo), str(repo), _PLAN)
+
+
+@_without_tracked_knowledge
+def test_a_foreign_file_inside_a_collapsed_knowledge_directory_is_refused(repo: Path) -> None:
+    _write(repo, _LEFTOVER)
+    _write(repo, "holon-knowledge/other.txt")
+
+    with pytest.raises(RuntimeError, match="uncommitted changes"):
+        validate_mounted_workspace(GitRepository(repo), str(repo), _PLAN)

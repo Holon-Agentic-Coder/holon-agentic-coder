@@ -194,7 +194,7 @@ def test_only_the_executor_receives_the_flag_and_only_while_it_is_active(switche
     assert flow_dispatch._role_arguments(context, "planner", ["b"]) == ["b"]
 
 
-def test_background_child_runs_in_temporary_checkout(repo):
+def test_background_suite_runs_child_in_temporary_checkout(repo):
     before = (
         _git(repo, "worktree", "list", "--porcelain"),
         _git(repo, "rev-parse", "HEAD"),
@@ -290,19 +290,57 @@ def test_a_run_that_cannot_start_withholds_approval(repo):
     assert "could not be created" in result.outcome()
 
 
-def test_a_superseded_head_is_judged_by_todays_rules_and_gets_no_row(repo, monkeypatch):
+@pytest.mark.parametrize(
+    ("stale", "current", "verdict"),
+    [
+        (TestMeasurement(0.5, 5, 5, 0, 1, None, "", seconds=5.0), PASSED, (1.0, False)),
+        (PASSED, TestMeasurement(0.5, 5, 5, 0, 1, None, "", seconds=5.0), (0.5, True)),
+    ],
+)
+def test_a_superseded_head_is_judged_by_todays_rules_and_gets_no_row(repo, monkeypatch, stale, current, verdict):
     context = _context(repo)
-    _started(context, SUITE(_measured(PASSED)))
+    _started(context, SUITE(_measured(stale)))
     (repo / "b.txt").write_text("b\n", encoding="utf-8")
     _git(repo, "add", "b.txt")
     _git(repo, "commit", "-q", "-m", "resolver")
     foreground = []
-    monkeypatch.setattr(local_tests, "run_measurement", lambda *_a, **_k: foreground.append(1) or PASSED)
+    monkeypatch.setattr(local_tests, "run_measurement", lambda *_a, **_k: foreground.append(1) or current)
 
     rate, failed = _gate_evidence(context, {"source": "local_tests"})
     attached_measurement(context).close()
 
-    assert (rate, failed, foreground) == (1.0, False, [1])
+    assert ((rate, failed), foreground) == (verdict, [1])
+    assert _background_rows(repo) == []
+
+
+def test_reviewers_start_before_the_background_run_finishes_and_one_suite_serves_the_gate(repo):
+    context = _context(repo)
+    reviewers_dispatched = threading.Event()
+    suite_runs: list[str] = []
+
+    def measure(checkout: str, **_kwargs: Any) -> TestMeasurement:
+        suite_runs.append(checkout)
+        assert reviewers_dispatched.wait(30)
+        return PASSED
+
+    def review() -> tuple[float | None, bool]:
+        reviewers_dispatched.set()
+        first = _gate_evidence(context, dict(GREEN_CI))
+        return first if first == _gate_evidence(context, dict(GREEN_CI)) else (None, True)
+
+    assert run_with_background_measurement(context, review, lambda: SUITE(measure)) == (1.0, False)
+    assert len(suite_runs) == 1
+
+
+def test_a_run_without_a_pass_rate_withholds_approval_over_green_ci(repo):
+    context = _context(repo)
+    _started(context, SUITE(_measured(TestMeasurement(None, None, None, None, 0, None, "", seconds=1.0))))
+    probe = dict(GREEN_CI)
+
+    rate, failed = _gate_evidence(context, probe)
+    attached_measurement(context).close()
+
+    assert (rate, failed, probe["all_passed"]) == (None, True, False)
     assert _background_rows(repo) == []
 
 

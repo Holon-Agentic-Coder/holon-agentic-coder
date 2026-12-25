@@ -10,6 +10,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
+from sandbox_executor.entrypoint.test_failure_record import recorded_failures
 from sandbox_executor.flow.review.background_code_state import same_code_state
 from sandbox_executor.flow.review.background_measurement_record import BackgroundResult, measurement_output
 from sandbox_executor.flow.review.background_suite_process import (
@@ -45,7 +46,7 @@ class BackgroundSuite:
     measurement_type: Callable[..., Any]
     wait_seconds: float
     session: Session
-    recorded_failures: Callable[[str], tuple[tuple[str, ...], Any]]
+    recorded_failures: Callable[[str], tuple[tuple[str, ...], Any]] = recorded_failures
     kill_group: GroupKiller = os.killpg
     clock: Callable[[], float] = time.monotonic
     read_start_time: StartTimeReader = process_start_time

@@ -1,21 +1,30 @@
 import json
 import os
+import shlex
 import subprocess
 import sys
+import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
 from typing import Any
+from xml.sax.saxutils import escape
 
 import pytest
 from sandbox_executor import flow as flow_module
 from sandbox_executor.budgets import resolve_entropy_budget
 from sandbox_executor.decomposition_rule import DecompositionDecision, should_decompose
 from sandbox_executor.entrypoint.executor import OVER_BUDGET_EXIT_CODE
+from sandbox_executor.entrypoint.test_failure_classify import NOT_RUN, RerunResult
+from sandbox_executor.entrypoint.test_failure_record import recorded_failures
+from sandbox_executor.entrypoint.test_measurement import TestMeasurement
 from sandbox_executor.flow import FlowContext, FlowStage, StageResult, StageStatus
+from sandbox_executor.flow.review import local_tests
+from sandbox_executor.flow.review.background_test_measurement import BackgroundSuite
+from sandbox_executor.git import run_git
 from sandbox_executor.intent_assumption_rules import default_assumptions_fields
 from sandbox_executor.ledger import read_merged_rows, read_merged_rows_at_ref
 from sandbox_executor.naming import model_code, ticker_for
@@ -31,6 +40,7 @@ from sandbox_executor.review_report import ROLES_CLOSE, ROLES_OPEN
 from sandbox_executor.review_target import DiffVerdict
 
 from tests.flow.github.fake_github import FakeGitHub, merge_view
+from tests.gh_probe_stub import stubbed_mergeability_read
 
 unreduced_agent_context = partial(FlowContext, agent="a", model="m", token_reduce=False)
 
@@ -617,3 +627,268 @@ def _dead_pid() -> int:
     proc = subprocess.Popen([sys.executable, "-c", "pass"])
     proc.wait()
     return proc.pid
+
+
+_RECORD_OPTION = "--junitxml="
+_RECORD_TOTALS = {"failures": "<failure", "errors": "<error", "skipped": "<skipped"}
+RECORDED_FAILURE = '<failure message="failed"/>'
+
+
+def runner_record_path(env: Mapping[str, str]) -> str | None:
+    options = shlex.split(env.get("PYTEST_ADDOPTS", ""))
+    paths = [option.removeprefix(_RECORD_OPTION) for option in options if option.startswith(_RECORD_OPTION)]
+    return paths[-1] if paths else None
+
+
+def runner_case(test_id: str, child: str = "") -> str:
+    address, bracket, parameters = test_id.partition("[")
+    path, *names = address.split("::")
+    classname = ".".join([path.removesuffix(".py").replace("/", "."), *names[:-1]])
+    return f'<testcase classname="{classname}" name="{escape(names[-1] + bracket + parameters)}">{child}</testcase>'
+
+
+def write_runner_record(path: str, cases: Sequence[str], **totals: int) -> None:
+    counted = {name: sum(tag in case for case in cases) for name, tag in _RECORD_TOTALS.items()}
+    attributes = " ".join(f'{name}="{count}"' for name, count in ({"tests": len(cases)} | counted | totals).items())
+    suite = f'<testsuite name="pytest" {attributes}>{"".join(cases)}</testsuite>'
+    Path(path).write_text(f"<testsuites>{suite}</testsuites>", encoding="utf-8")
+
+
+def bind_id_reruns(
+    monkeypatch: pytest.MonkeyPatch, rerun: Callable[..., Any], base_snapshot: Callable[..., Any]
+) -> None:
+    monkeypatch.setattr(local_tests, "run_failing_ids", rerun)
+    monkeypatch.setattr(local_tests, "BaseSnapshot", base_snapshot)
+
+
+class StubIdReruns:
+    def __init__(self) -> None:
+        self.passes: list[bool] = []
+        self.calls: list[tuple[str, ...]] = []
+        self.directories: list[str] = []
+        self.base_calls: list[tuple[str, ...]] = []
+
+    def rerun(self, failing_ids: tuple[str, ...], env: Mapping[str, str], cwd: str) -> RerunResult:
+        self.calls.append(tuple(failing_ids))
+        self.directories.append(cwd)
+        passed = self.passes.pop(0) if self.passes else False
+        # why: the stub plays the runner, so it writes the record the caller asked for through the environment.
+        if (record_path := runner_record_path(env)) is not None:
+            child = "" if passed else RECORDED_FAILURE
+            write_runner_record(record_path, [runner_case(test_id, child) for test_id in failing_ids])
+        output = "1 passed" if passed else "\n".join(f"FAILED {test_id}" for test_id in failing_ids)
+        return RerunResult(passed, () if passed else tuple(failing_ids), True, output, 0 if passed else 1, 0.5)
+
+    def base_snapshot(self, workspace: str, target_ref: str) -> Callable[[tuple[str, ...]], RerunResult]:
+        def base_rerun(failing_ids: tuple[str, ...]) -> RerunResult:
+            self.base_calls.append(tuple(failing_ids))
+            return NOT_RUN
+
+        return base_rerun
+
+
+DEFERRED_EXECUTION_BRANCH = "I-1-x/P-2-a-b/E-3-a-b/_"
+_EXECUTIONS_LEDGER = ("holon-knowledge", "ledger", "executions.jsonl")
+
+
+def deferred_stage_3_row(head: str, **fields: Any) -> dict[str, Any]:
+    return {
+        "execution_id": "E-3-a-b",
+        "status": "success",
+        "summary": "stage 3",
+        "created_at": "2020-01-01T00:00:00Z",
+        "ledger_revision": 1,
+        "head_sha": head,
+        "test_pass_rate": None,
+        "test_source": "stage_3",
+        "test_measurement": "background_pending",
+        **fields,
+    }
+
+
+def background_review_context(repo: Path, **fields: Any) -> FlowContext:
+    head = _git(repo, "rev-parse", "HEAD")
+    fields = {"background_test_measurement": True, "agent": "claude-agent", "model": "claude-opus-5-5", **fields}
+    locations = {"repo_dir": str(repo), "target_worktree": str(repo), "execution_branch": DEFERRED_EXECUTION_BRANCH}
+    context = FlowContext(token_reduce=False, **locations, **fields)
+    payload = {"head_sha": head, "exit_code": 0, "test_pass_rate": None, "test_run_error": "deferred"}
+    context.stage_results["execute"] = StageResult(FlowStage.EXECUTE, StageStatus.SUCCESS, payload=payload)
+    return context
+
+
+def deferred_review_context(repo: Path, **fields: Any) -> FlowContext:
+    _append_jsonl(repo.joinpath(*_EXECUTIONS_LEDGER), deferred_stage_3_row(_git(repo, "rev-parse", "HEAD")))
+    return background_review_context(repo, **fields)
+
+
+def linked_temp_dir(tmp_path: Path) -> Path:
+    real = tmp_path / "real-temp"
+    real.mkdir()
+    linked = tmp_path / "linked-temp"
+    linked.symlink_to(real, target_is_directory=True)
+    return linked
+
+
+SUITE_PASSED = TestMeasurement(1.0, 10, 0, 0, 0, None, "10 passed", seconds=300.0)
+_STUB_SUITE_FIRST_PID = 4242
+_STUB_SUITE_TIMEOUT_SECONDS = 30.0
+
+
+class StubSuiteProcess:
+    def __init__(self, pid: int) -> None:
+        self.pid = pid
+        self.returncode: int | None = None
+        self.ended = threading.Event()
+
+    def poll(self) -> int | None:
+        return self.returncode
+
+    def end(self, returncode: int) -> None:
+        if self.returncode is None:
+            self.returncode = returncode
+        self.ended.set()
+
+
+class StubSuiteSpawns:
+    def __init__(self, outcome: TestMeasurement = SUITE_PASSED, *, finished: bool = True) -> None:
+        self.outcome = outcome
+        self.finished = finished
+        self.exit_code = 0
+        self.checkouts: list[str] = []
+        self.events: list[str] = []
+        self.processes: list[StubSuiteProcess] = []
+        self.start_times: dict[int, str] = {}
+        self.wait_seconds = 60.0
+        self.clock: Callable[[], float] = time.monotonic
+        self.measure: Callable[..., TestMeasurement] = self.run_suite
+
+    def suite(self) -> BackgroundSuite:
+        self.events.append("suite")
+        return BackgroundSuite(
+            self.measure,
+            runner_type=lambda session: session,
+            measurement_type=TestMeasurement,
+            wait_seconds=self.wait_seconds,
+            session=self.session,
+            recorded_failures=recorded_failures,
+            kill_group=self.kill_group,
+            clock=self.clock,
+            read_start_time=self.start_times.get,
+        )
+
+    def run_suite(self, checkout: str, *, runner: Any, cancelled: threading.Event) -> TestMeasurement:
+        try:
+            result = runner(["uv", "run", "task", "test"], checkout, _STUB_SUITE_TIMEOUT_SECONDS, None)
+        except OSError as exc:
+            return TestMeasurement(None, None, None, None, 1, str(exc), "")
+        if result.returncode != 0:
+            return TestMeasurement(None, None, None, None, result.returncode, "the suite was killed", "")
+        return self.outcome
+
+    def session(
+        self, argv: list[str], cwd: str, timeout: float, env: Any = None, *, on_spawn: Any = None
+    ) -> subprocess.CompletedProcess[str]:
+        process = StubSuiteProcess(_STUB_SUITE_FIRST_PID + len(self.processes))
+        self.start_times[process.pid] = f"start-{process.pid}"
+        self.processes.append(process)
+        self.checkouts.append(cwd)
+        self.events.append(f"spawn {process.pid}")
+        if on_spawn is not None:
+            on_spawn(process)
+        if self.finished:
+            process.end(self.exit_code)
+        if not process.ended.wait(timeout):
+            raise subprocess.TimeoutExpired(argv, timeout)
+        return subprocess.CompletedProcess(argv, process.returncode or 0, "10 passed", "")
+
+    def kill_group(self, pid: int, _signal: int) -> None:
+        self.events.append(f"kill {pid}")
+        for process in self.processes:
+            if process.pid == pid:
+                process.end(-9)
+
+    def finish(self) -> None:
+        self.finished = True
+        for process in self.processes:
+            process.end(self.exit_code)
+
+    def spawned(self) -> list[str]:
+        return [event for event in self.events if event.startswith("spawn ")]
+
+    def live(self) -> list[StubSuiteProcess]:
+        return [process for process in self.processes if process.returncode is None]
+
+
+def bind_suite_stub(monkeypatch: pytest.MonkeyPatch, spawns: StubSuiteSpawns) -> StubSuiteSpawns:
+    monkeypatch.setattr(local_tests, "background_suite", spawns.suite)
+    monkeypatch.setattr(local_tests, "run_git", run_git)
+    return spawns
+
+
+def guarded_flow_run(answer: Callable[[Any], Any] = stubbed_mergeability_read) -> Callable[..., Any]:
+    real_run = subprocess.run
+
+    def guarded_run(cmd, *args, **kwargs):
+        if isinstance(cmd, (list, tuple)) and cmd and cmd[0] == "npx":
+            raise AssertionError(f"real npx invoked: {cmd}")
+        stubbed = answer(cmd)
+        return stubbed if stubbed is not None else real_run(cmd, *args, **kwargs)
+
+    return guarded_run
+
+
+def build_flow_repos(root: Path) -> None:
+    origin = root / "origin.git"
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(origin)], check=True, capture_output=True)
+    seed = root / "seed"
+    subprocess.run(["git", "init", "-q", "-b", "main", str(seed)], check=True, capture_output=True)
+    for name in ("intents.jsonl", "plans.jsonl", "executions.jsonl"):
+        (seed / "holon-knowledge" / "ledger").mkdir(parents=True, exist_ok=True)
+        (seed / "holon-knowledge" / "ledger" / name).write_text("", encoding="utf-8")
+    (seed / ".gitignore").write_text(".holon/\nholon-knowledge/.index/\n", encoding="utf-8")
+    (seed / "src").mkdir()
+    (seed / "src" / "app.py").write_text("print('hi')\n", encoding="utf-8")
+    _git(seed, "add", "-A")
+    _git(seed, "commit", "-q", "-m", "seed")
+    _git(seed, "remote", "add", "origin", str(origin))
+    _git(seed, "push", "-q", "origin", "main")
+    subprocess.run(["git", "clone", "-q", str(origin), str(root / "host")], check=True, capture_output=True)
+
+
+REVIEW_RESUME_INTENT_BRANCH, REVIEW_RESUME_PLAN_BRANCH = "I-1-x/_", "I-1-x/P-2-a-b/_"
+
+
+@dataclass(frozen=True)
+class ReviewResume:
+    host: Path
+    origin: Path
+    measured: str
+    checkpoint: Path
+
+
+def _ledger_branch(host: Path, branch: str, ledger: str, row: dict[str, Any]) -> None:
+    _git(host, "checkout", "-q", "-b", branch)
+    _append_jsonl(host / "holon-knowledge" / "ledger" / ledger, row)
+    _git(host, "commit", "-q", "-am", f"record {ledger}")
+
+
+def build_review_resume(root: Path) -> ReviewResume:
+    build_flow_repos(root)
+    host = root / "host"
+    intent = {"slug": "x", "title": "X", "goal": "g", "target_branch": "main", "status": "created", "branch": "I-1-x"}
+    plan = {"plan_id": "P-2-a-b", "intent_branch": REVIEW_RESUME_INTENT_BRANCH, "status": "proposed"}
+    _ledger_branch(host, REVIEW_RESUME_INTENT_BRANCH, "intents.jsonl", intent)
+    _ledger_branch(host, REVIEW_RESUME_PLAN_BRANCH, "plans.jsonl", plan)
+    _git(host, "checkout", "-q", "-b", DEFERRED_EXECUTION_BRANCH)
+    (host / "src" / "app.py").write_text("print('executed')\n", encoding="utf-8")
+    _git(host, "commit", "-q", "-am", "execute")
+    measured = _git(host, "rev-parse", "HEAD")
+    _append_jsonl(host.joinpath(*_EXECUTIONS_LEDGER), deferred_stage_3_row(measured))
+    _git(host, "commit", "-q", "-am", "record the deferred stage 3")
+    _git(host, "push", "-q", "origin", "--all")
+    context = background_review_context(host, background_test_measurement=False, intent_data=intent)
+    context.intent_branch, context.plan_branch = REVIEW_RESUME_INTENT_BRANCH, REVIEW_RESUME_PLAN_BRANCH
+    context.stage_results["execute"].payload["head_sha"] = measured
+    checkpoint = root / "checkpoint.json"
+    checkpoint.write_text(json.dumps({"context": context.to_dict(), "current_stage": "review"}), encoding="utf-8")
+    return ReviewResume(host, root / "origin.git", measured, checkpoint)

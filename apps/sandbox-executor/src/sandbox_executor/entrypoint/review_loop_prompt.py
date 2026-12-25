@@ -12,6 +12,7 @@ from sandbox_executor.entrypoint.targeted_test_mode import select_targeted_tests
 from sandbox_executor.execution_notes_format import own_execution_notes_for_branch
 from sandbox_executor.module_budget_guard import MODULE_BUDGET_CONFIG
 from sandbox_executor.plan_artifact_format import own_plan_artifacts_for_branch
+from sandbox_executor.review_intent_section import intent_section_at_head, place_intent_section
 from sandbox_executor.review_report import (
     VALID_REJECTION_REASONS,
     FindingDisposition,
@@ -218,7 +219,7 @@ def _build_resolver_prompt(
         if targeted
         else _impacted_test_prompt_line(repo_dir, _resolver_impacted_paths(findings, touch_set))
     )
-    return (
+    prompt = (
         f"# Holon Stage 4 Resolver Pass (Iteration {iteration})\n\n"
         f"You are operating in `{repo_dir}` on branch `{head_branch}`.\n"
         "Adjudicate EVERY finding below (critical, important, and nit) to exactly one disposition:\n"
@@ -250,3 +251,5 @@ def _build_resolver_prompt(
         f"{touch_section}\n"
         f"```json\n{json.dumps(serialized, indent=2)}\n```\n"
     )
+    section = intent_section_at_head(repo_dir, head_branch)
+    return f"{place_intent_section(prompt, section)}\n" if section else prompt

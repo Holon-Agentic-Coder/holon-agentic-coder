@@ -15,6 +15,7 @@ from sandbox_executor.flow.ledger_warning import _warn_ledger_failure
 from sandbox_executor.flow.review import carried_findings, ledger_commit, loop_state, records
 from sandbox_executor.flow.review.approval_fingerprint import approval_fingerprint_of, approval_record
 from sandbox_executor.flow.review.approval_gates import gates_summary
+from sandbox_executor.flow.review.background_stage_lifetime import FLAKY_TEST_IDS, flaky_record, flaky_test_ids
 from sandbox_executor.flow.review.budget_window import (
     _counted_iterations_of,
     _counted_passes_of,
@@ -91,6 +92,7 @@ def _build_loop_result(state: _ReviewLoopState, inputs: _LoopResultInputs) -> di
         "status": inputs.consensus_status,
         **approval_record(inputs.consensus_data),
         "gates": inputs.gates,
+        **flaky_record(inputs.consensus_data),
     }
     loop_result: dict[str, Any] = {
         "target": inputs.review_target,
@@ -304,6 +306,8 @@ def _finalize_loop(rt: _LoopRuntime, state: _ReviewLoopState) -> dict[str, Any]:
             consensus_status,
         ),
     )
+    if flaky_ids := flaky_test_ids(rt.context, rt.repo_dir):
+        consensus_data[FLAKY_TEST_IDS] = list(flaky_ids)
     consensus_data["iteration_history"] = collect_iteration_history(
         getattr(rt, "exec_file", ""), rt.review_target, state.iteration, getattr(state, "all_dispositions", ())
     )

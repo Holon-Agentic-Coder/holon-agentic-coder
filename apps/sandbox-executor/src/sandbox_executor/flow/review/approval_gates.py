@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from typing import Any
 
 from sandbox_executor.flow.context import FlowContext
@@ -9,7 +9,8 @@ from sandbox_executor.flow.github.ci_failure_detail import parse_run_id
 from sandbox_executor.flow.review import records
 from sandbox_executor.flow.review.acceptance_gate import acceptance_gate_blockers
 from sandbox_executor.flow.review.approval_coverage import approval_covers
-from sandbox_executor.flow.review.approval_fingerprint import approval_fingerprint_of, fingerprints_match
+from sandbox_executor.flow.review.approval_fingerprint import _INTENT_REVISION_KEY, approval_fingerprint_of
+from sandbox_executor.flow.review.approval_revision import _approval_counts, _seen_intent_revision
 from sandbox_executor.flow.review.scope_gate import scope_gate_blockers
 from sandbox_executor.flow.review.verdict import decide_returned_consensus
 from sandbox_executor.review_ensemble import ConsensusVerdict, ReviewerResult, ReviewerStatus, ReviewerVerdict
@@ -29,9 +30,14 @@ class DiffGate:
     iteration: int = 0
     mode: str = "full"
     verdicts: tuple[str, ...] = ()
+    intent_revision: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return {**asdict(self), "verdicts": list(self.verdicts)}
+        record = {**asdict(self), "verdicts": list(self.verdicts)}
+        # why: a gate that saw no amendment row keeps the record shape it had before revisions were stored
+        if self.intent_revision is None:
+            del record[_INTENT_REVISION_KEY]
+        return record
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> DiffGate:
@@ -43,6 +49,7 @@ class DiffGate:
             iteration=int(data.get("iteration") or 0),
             mode=str(data.get("mode") or "full"),
             verdicts=tuple(str(v) for v in data.get("verdicts") or ()),
+            intent_revision=data.get(_INTENT_REVISION_KEY) or None,
         )
 
 
@@ -130,10 +137,9 @@ def diff_gate_holds(context: FlowContext, repo_dir: str, head: str | None) -> bo
     gate = diff_gate_of(context)
     if gate is None or not gate.approved or not head:
         return False
-    if gate.reviewed_head == head or approval_covers(context, repo_dir, head).covers:
+    if _approval_counts(context, repo_dir, head, gate.to_dict(), approval_fingerprint_of).counts:
         return True
-    current = approval_fingerprint_of(repo_dir, head, gate.base_branch) if gate.fingerprint else None
-    return fingerprints_match(gate.fingerprint, current)
+    return approval_covers(context, repo_dir, head).covers
 
 
 def pipeline_gate_holds(context: FlowContext, head: str | None) -> bool:
@@ -206,6 +212,8 @@ def record_iteration_gates(context: FlowContext, facts: IterationGates, verdict:
     fingerprint = facts.fingerprint_of(facts.head) if diff_ok and facts.fingerprint_of else None
     verdicts = tuple(str(r.verdict) for r in facts.reviewers)
     gate = DiffGate(diff_ok, facts.head, fingerprint, facts.base_branch, facts.iteration, facts.mode, verdicts)
+    if diff_ok:
+        gate = replace(gate, **_seen_intent_revision(context, context.target_worktree, facts.head))
     record_diff_gate(context, gate)
     if diff_ok:
         context.review_state[APPROVED_REVIEWERS] = [records._reviewer_summary(r) for r in facts.reviewers]

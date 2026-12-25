@@ -1,16 +1,20 @@
 from __future__ import annotations
 
 import json
+import logging
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
+from sandbox_executor import git_object_retry
 from sandbox_executor.entrypoint import review_loop
 from sandbox_executor.entrypoint.pytest_summary import counts_line, summary_excerpt
 from sandbox_executor.entrypoint.rejected_attempt import (
     capture_rejected_attempt,
     previous_failure_section,
+    uncommitted_diff,
 )
 from sandbox_executor.flow.review import rejected_attempt_record
 from sandbox_executor.flow.review.rejected_attempt_record import _record_rejected_attempt
@@ -46,7 +50,7 @@ def repo(tmp_path: Path) -> Path:
     _git(tmp_path, "init", "-q", "-b", "feature-x")
     (tmp_path / "tracked.py").write_text("x = 1\n")
     (tmp_path / ".gitignore").write_text(".holon/\n")
-    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "add", "tracked.py", ".gitignore")
     _git(tmp_path, "commit", "-q", "-m", "base")
     (tmp_path / "tracked.py").write_text(f"x = 2\nTOKEN = '{SECRET}'\n")
     (tmp_path / "new_file.py").write_text("y = 1\n")
@@ -161,3 +165,44 @@ def test_ledger_row_goes_through_the_real_writer(tmp_path: Path) -> None:
     assert rows[0]["rejected_patch"] == ".holon/review/rejected/iter-1.patch"
     assert rows[0]["failed_tests"] == ["tests/x.py::test_a"]
     assert "test_a" in rows[0]["error_context"] and SECRET not in ledger.read_text()
+
+
+UNREADABLE_OBJECT = "ce013625030ba8dba906f756967f9e9ca394464a"
+
+
+def _unreadable_git(monkeypatch: pytest.MonkeyPatch, subcommand: str, failures: int) -> list[list[str]]:
+    real_run = subprocess.run
+    failed: list[list[str]] = []
+    stderr = f"error: unable to open loose object {UNREADABLE_OBJECT}: Permission denied\n"
+
+    def run(command: list[str], *args: Any, **kwargs: Any) -> Any:
+        if subcommand in command and len(failed) < failures:
+            failed.append(list(command))
+            return subprocess.CompletedProcess(command, 128, "", stderr)
+        return real_run(command, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(git_object_retry, "wait_before_retry", lambda _seconds: None)
+    monkeypatch.setattr(git_object_retry, "retry_wait_budget", git_object_retry.WaitBudget())
+    return failed
+
+
+def test_capture_retries_a_transient_unreadable_object_against_the_scratch_index(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    failed = _unreadable_git(monkeypatch, "add", 1)
+    diff = uncommitted_diff(str(repo))
+    assert len(failed) == 1
+    assert diff is not None and "new_file.py" in diff and "x = 2" in diff
+
+
+def test_capture_lasting_unreadable_object_logs_the_note_and_captures_nothing(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    failed = _unreadable_git(monkeypatch, "diff", 99)
+    with caplog.at_level(logging.WARNING, logger="sandbox_executor.entrypoint.rejected_attempt"):
+        assert uncommitted_diff(str(repo)) is None
+    assert len(failed) == 4
+    message = caplog.records[-1].getMessage()
+    assert f"git could not read object {UNREADABLE_OBJECT} after 4 attempts" in message
+    assert "resumable" in message

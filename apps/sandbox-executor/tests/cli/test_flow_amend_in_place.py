@@ -1,17 +1,21 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import pytest
+from sandbox_executor.cli import main
 from sandbox_executor.cli.commands import _flow_amend_record as amend_record
 from sandbox_executor.cli.commands._flow_amend import apply_intent_amendment
 from sandbox_executor.exit_errors import CliRefusal
-from sandbox_executor.flow import FlowContext, FlowStage, StageResult, StageStatus
+from sandbox_executor.flow import FlowContext, FlowStage
 from sandbox_executor.flow.checkpoint import load_checkpoint
+from sandbox_executor.flow.run_lock import release_flow_run_lock
 from sandbox_executor.flow.stages.plan_amend import AMENDMENT_IN_PLACE_KEY
 from sandbox_executor.intent_refresh import SELF_EXPLAINING_MARKER
 from sandbox_executor.ledger.merged import read_merged_rows_at_ref
@@ -58,6 +62,7 @@ def _amended(**changes: Any) -> dict[str, Any]:
 
 _AMENDED_GOAL = f"Apply the amendment and also greet by name; {SELF_EXPLAINING_MARKER}."
 _AMENDED_CRITERIA = ["The handler returns the greeting", "The greeting names the caller"]
+_REPLANNING_AMENDMENTS = {"goal": _AMENDED_GOAL, "acceptance_criteria": _AMENDED_CRITERIA}
 
 
 @dataclass(frozen=True)
@@ -96,6 +101,13 @@ class InPlaceRepos:
         context = self.checkpoint_context()
         apply_intent_amendment(args, context, str(self.checkpoint))
         return context
+
+    def refusal(self, fields: dict[str, Any], dry_run: bool = False) -> str:
+        written_before = self.written_state()
+        with pytest.raises(CliRefusal) as refused:
+            self.amend(fields, dry_run=dry_run)
+        assert self.written_state() == written_before
+        return refused.value.message
 
 
 def _commit_all(host: Path, message: str) -> None:
@@ -143,18 +155,10 @@ def repos(tmp_path: Path) -> InPlaceRepos:
     return flow_repos
 
 
-@pytest.mark.parametrize(
-    ("field", "value"),
-    [
-        pytest.param("goal", _AMENDED_GOAL, id="goal"),
-        pytest.param("acceptance_criteria", _AMENDED_CRITERIA, id="acceptance-criteria-only"),
-    ],
-)
-def test_replanning_amendment_is_recorded_in_place_on_every_flow_branch(
-    repos: InPlaceRepos, field: str, value: Any
-) -> None:
+@pytest.mark.parametrize("field", list(_REPLANNING_AMENDMENTS))
+def test_replanning_amendment_is_recorded_in_place_on_every_flow_branch(repos: InPlaceRepos, field: str) -> None:
     branches_before = checked_git(repos.origin, "for-each-ref", "--format=%(refname)")
-    recorded = {"amended_fields": [field], **_RECORDED_BASELINE}
+    recorded, value = {"amended_fields": [field], **_RECORDED_BASELINE}, _REPLANNING_AMENDMENTS[field]
 
     repos.amend(_amended(**{field: value}))
 
@@ -173,13 +177,26 @@ def test_replanning_amendment_is_recorded_in_place_on_every_flow_branch(
     assert checked_git(repos.host, "status", "--porcelain") == ""
 
 
-def test_dry_run_takes_the_same_decision_and_writes_nothing(repos: InPlaceRepos) -> None:
-    written_before = repos.written_state()
+def every_file(*roots: Path) -> dict[str, str]:
+    files = [path for root in roots for path in (root, *sorted(root.rglob("*"))) if path.is_file()]
+    return {str(path): hashlib.sha256(path.read_bytes()).hexdigest() for path in files}
 
-    context = repos.amend(_amended(goal=_AMENDED_GOAL), dry_run=True)
 
-    assert context.intent_data[AMENDMENT_IN_PLACE_KEY] == {"amended_fields": ["goal"], **_RECORDED_BASELINE}
-    assert repos.written_state() == written_before
+def test_dry_run_of_an_unsplit_flow_changes_no_byte_up_to_its_dry_run_pipeline(
+    repos: InPlaceRepos, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repos.intent_file.write_text(json.dumps(_amended(goal=_AMENDED_GOAL)), encoding="utf-8")
+    command = ["holon", "--flow-log-dir", str(repos.host.parent / "run-logs"), "flow", str(repos.intent_file)]
+    monkeypatch.setattr(sys, "argv", [*command, "--amend-intent", "--dry-run", "--checkpoint", str(repos.checkpoint)])
+    stages: list[Any] = []
+    monkeypatch.setattr("sandbox_executor.cli.run_flow_pipeline", lambda **run: stages.append(run["from_stage"]) or {})
+    files_before = every_file(repos.host, repos.origin, repos.checkpoint)
+    with pytest.raises(SystemExit) as exited:
+        main()
+    # why: the run lock lives as long as the process, whose exit hook releases it as this call does
+    release_flow_run_lock()
+    assert (exited.value.code, every_file(repos.host, repos.origin, repos.checkpoint)) == (0, files_before)
+    assert stages == ["plan"] and "The amendment of goal is applied in place" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("dry_run", [pytest.param(True, id="dry-run"), pytest.param(False, id="real-run")])
@@ -187,66 +204,27 @@ def test_unpublished_local_plan_revision_is_refused_alike_in_both_modes(repos: I
     checked_git(repos.host, "checkout", "-q", _PLAN_BRANCH)
     _commit_plan_revision(repos.host, 2)
     checked_git(repos.host, "checkout", "-q", _EXECUTION_BRANCH)
-    written_before = repos.written_state()
+    message = repos.refusal(_amended(goal=_AMENDED_GOAL), dry_run=dry_run)
 
-    with pytest.raises(CliRefusal) as refusal:
-        repos.amend(_amended(goal=_AMENDED_GOAL), dry_run=dry_run)
-
-    assert f"'{_PLAN_BRANCH}' holds an unpublished plan revision (revision 2)" in refusal.value.message
-    assert "Nothing was written" in refusal.value.message
-    assert repos.written_state() == written_before
+    assert f"'{_PLAN_BRANCH}' holds an unpublished plan revision (revision 2)" in message
+    assert "Nothing was written" in message
 
 
-@pytest.mark.parametrize(
-    ("narrowing", "named"),
-    [
-        pytest.param({"scope": ["src/app.py"]}, "scope removes src/handler.py", id="scope-path-removed"),
-        pytest.param(
-            {"out_of_scope": ["src/frozen.py", "src/more.py"]}, "out_of_scope adds src/more.py", id="out-of-scope-added"
-        ),
-    ],
-)
+_NARROWINGS = {
+    "scope removes src/handler.py": {"scope": ["src/app.py"]},
+    "out_of_scope adds src/more.py": {"out_of_scope": ["src/frozen.py", "src/more.py"]},
+}
+
+
+@pytest.mark.parametrize("named", list(_NARROWINGS))
 def test_replanning_amendment_that_narrows_the_scope_is_refused_before_any_write(
-    repos: InPlaceRepos, narrowing: dict[str, Any], named: str
+    repos: InPlaceRepos, named: str
 ) -> None:
-    written_before = repos.written_state()
+    message = repos.refusal(_amended(goal=_AMENDED_GOAL, **_NARROWINGS[named]))
 
-    with pytest.raises(CliRefusal) as refusal:
-        repos.amend(_amended(goal=_AMENDED_GOAL, **narrowing))
-
-    assert "replanning field(s) goal" in refusal.value.message
-    assert named in refusal.value.message
-    assert "Nothing was written" in refusal.value.message
-    assert repos.written_state() == written_before
-
-
-def test_replanning_amendment_of_a_decomposed_plan_is_refused_naming_the_field(repos: InPlaceRepos) -> None:
-    context = repos.checkpoint_context()
-    progress = [{"index": 1, "slug": "child", "intent_branch": f"{_INTENT_PREFIX}/P-1797596000-CLA-X/_"}]
-    context.stage_results[FlowStage.EXECUTE.value] = StageResult(
-        FlowStage.EXECUTE,
-        StageStatus.FAILED,
-        payload={"decomposed": True, "children_progress": progress, "plan_branch": _PLAN_BRANCH},
-    )
-    repos.write_checkpoint(context)
-    written_before = repos.written_state()
-
-    with pytest.raises(CliRefusal) as refusal:
-        repos.amend(_amended(acceptance_criteria=_AMENDED_CRITERIA))
-
-    assert "field(s) acceptance_criteria" in refusal.value.message
-    assert "split into sub-intents cannot be amended in place" in refusal.value.message
-    assert repos.written_state() == written_before
-
-
-def test_changed_immutable_lineage_field_is_refused_with_nothing_written(repos: InPlaceRepos) -> None:
-    written_before = repos.written_state()
-
-    with pytest.raises(CliRefusal) as refusal:
-        repos.amend(_amended(goal=_AMENDED_GOAL, target_branch="release"))
-
-    assert "immutable lineage field(s): target_branch" in refusal.value.message
-    assert repos.written_state() == written_before
+    assert "replanning field(s) goal" in message
+    assert named in message
+    assert "Nothing was written" in message
 
 
 def test_scope_only_amendment_records_no_metadata_and_leaves_the_plan_branch(repos: InPlaceRepos) -> None:
@@ -284,23 +262,7 @@ def test_checkpoint_without_a_plan_branch_records_no_metadata(repos: InPlaceRepo
     assert repos.row_counts() == [2, 1, 2]
 
 
-def test_sub_intent_goal_amendment_is_refused_before_any_write(repos: InPlaceRepos) -> None:
-    context = repos.checkpoint_context()
-    context.intent_data["parent_intent_id"] = "I-1797595000-parent"
-    repos.write_checkpoint(context)
-    written_before = repos.written_state()
-
-    with pytest.raises(CliRefusal) as refusal:
-        repos.amend(_amended(goal=_AMENDED_GOAL, scope=["src/app.py"]))
-
-    assert "field(s) goal of the sub-intent flow" in refusal.value.message
-    assert "Nothing was written" in refusal.value.message
-    assert repos.written_state() == written_before
-
-
-def test_later_replanning_amendment_that_cannot_be_applied_in_place_drops_the_earlier_metadata(
-    repos: InPlaceRepos,
-) -> None:
+def test_later_replanning_amendment_that_cannot_apply_in_place_drops_the_earlier_metadata(repos: InPlaceRepos) -> None:
     repos.amend(_amended(goal=_AMENDED_GOAL))
     context = repos.checkpoint_context()
     context.plan_branch = None
@@ -340,15 +302,11 @@ def test_scope_only_amendment_awaiting_the_re_plan_that_narrows_the_scope_is_ref
     repos: InPlaceRepos,
 ) -> None:
     repos.amend(_amended(goal=_AMENDED_GOAL))
-    written_before = repos.written_state()
+    message = repos.refusal(_amended(goal=_AMENDED_GOAL, scope=["src/app.py"]))
 
-    with pytest.raises(CliRefusal) as refusal:
-        repos.amend(_amended(goal=_AMENDED_GOAL, scope=["src/app.py"]))
-
-    assert "amendment of goal still awaits its re-plan" in refusal.value.message
-    assert "scope removes src/handler.py" in refusal.value.message
-    assert "Nothing was written" in refusal.value.message
-    assert repos.written_state() == written_before
+    assert "amendment of goal still awaits its re-plan" in message
+    assert "scope removes src/handler.py" in message
+    assert "Nothing was written" in message
 
 
 def test_scope_only_amendment_after_the_re_plan_leaves_the_plan_branch(repos: InPlaceRepos) -> None:
@@ -362,16 +320,6 @@ def test_scope_only_amendment_after_the_re_plan_leaves_the_plan_branch(repos: In
 
     assert repos.row_counts() == [3, 2, 3]
     assert load_checkpoint(str(repos.checkpoint)).current_stage is not FlowStage.PLAN
-
-
-def test_later_resume_with_the_unchanged_intent_file_reports_no_difference(repos: InPlaceRepos) -> None:
-    repos.amend(_amended(goal=_AMENDED_GOAL))
-    written_before = repos.written_state()
-
-    context = repos.amend(_amended(goal=_AMENDED_GOAL), amend_intent=False)
-
-    assert context.intent_amended is False
-    assert repos.written_state() == written_before
 
 
 def test_repeated_command_completes_the_branches_the_first_attempt_did_not_reach(

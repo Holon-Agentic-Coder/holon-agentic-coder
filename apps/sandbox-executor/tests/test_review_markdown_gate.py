@@ -18,6 +18,7 @@ from sandbox_executor.entrypoint.review_markdown_gate import (
 )
 from sandbox_executor.entrypoint.review_verification import MISSING_TOOL_MARKER
 from sandbox_executor.plan_paths import HISTORICAL_PLANS_VIOLATION
+from sandbox_executor.prettier_config_guard import NO_CONFIG_FLAG, NO_EDITORCONFIG_FLAG
 
 from tests.process_helpers import checked_git
 
@@ -445,3 +446,112 @@ def test_untouched_historical_plans_are_never_passed_to_prettier(repo: Path) -> 
     assert outcome.formatted == ("notes.md",)
     assert historical.read_text(encoding="utf-8") == "# Historical   \n"
     assert all("plans/I-other/P-old.md" not in call for call in prettier_calls)
+
+
+ISOLATED_PRETTIER = ["prettier-stub", NO_CONFIG_FLAG, NO_EDITORCONFIG_FLAG]
+DOCS_PRETTIER = ["prettier-stub", NO_EDITORCONFIG_FLAG]
+INSTALLED_PRETTIER = shutil.which("prettier")
+
+
+class GroupedGateRun:
+    def __init__(self, changed: list[str], failing: set[str], failing_writes: set[str] = frozenset()) -> None:
+        self.changed = changed
+        self.failing = set(failing)
+        self.failing_writes = failing_writes
+        self.prettier_calls: list[list[str]] = []
+
+    def __call__(self, argv: list[str]) -> subprocess.CompletedProcess[str]:
+        if argv[0] == "git":
+            status = "".join(f"?? {path}\0" for path in self.changed)
+            return subprocess.CompletedProcess(argv, 0, stdout=status, stderr="")
+        self.prettier_calls.append(argv)
+        files = argv[argv.index("--") + 1 :]
+        if "--write" in argv:
+            refused = sorted(self.failing_writes.intersection(files))
+            self.failing.difference_update(files)
+            return subprocess.CompletedProcess(argv, 2 if refused else 0, stdout="", stderr="")
+        warnings = "".join(f"[warn] {path}\n" for path in files if path in self.failing)
+        return subprocess.CompletedProcess(argv, 1 if warnings else 0, stdout="", stderr=warnings)
+
+
+@pytest.fixture
+def mixed_config_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    parent = tmp_path / "parent"
+    root = parent / "target"
+    (root / "docs").mkdir(parents=True)
+    (parent / ".prettierrc.json").write_text('{"proseWrap": "always", "printWidth": 20}\n', encoding="utf-8")
+    (root / "docs" / ".prettierrc").write_text("proseWrap: preserve\n", encoding="utf-8")
+    for relative in ("README.md", "docs/a.md", "CHANGES.md"):
+        (root / relative).write_text("# Title\n", encoding="utf-8")
+    monkeypatch.setattr(review_markdown_gate, "_prettier_command", lambda _repo_dir: ["prettier-stub"])
+    return root
+
+
+def test_gate_checks_each_config_group_with_its_own_isolation_flags(mixed_config_repo: Path) -> None:
+    run = GroupedGateRun(["README.md", "docs/a.md", "CHANGES.md"], failing=set())
+
+    outcome = run_markdown_gate(str(mixed_config_repo), run, PATHSPEC, branch="feature-x")
+
+    assert outcome == MarkdownGateOutcome(checked=("README.md", "docs/a.md", "CHANGES.md"))
+    assert run.prettier_calls == [
+        [*ISOLATED_PRETTIER, "--check", "--", "README.md", "CHANGES.md"],
+        [*DOCS_PRETTIER, "--check", "--", "docs/a.md"],
+    ]
+
+
+def test_gate_writes_only_the_failing_group(mixed_config_repo: Path) -> None:
+    run = GroupedGateRun(["README.md", "docs/a.md", "CHANGES.md"], failing={"docs/a.md"})
+
+    outcome = run_markdown_gate(str(mixed_config_repo), run, PATHSPEC, branch="feature-x")
+
+    assert outcome == MarkdownGateOutcome(checked=("README.md", "docs/a.md", "CHANGES.md"), formatted=("docs/a.md",))
+    assert run.prettier_calls == [
+        [*ISOLATED_PRETTIER, "--check", "--", "README.md", "CHANGES.md"],
+        [*DOCS_PRETTIER, "--check", "--", "docs/a.md"],
+        [*DOCS_PRETTIER, "--write", "--", "docs/a.md"],
+        [*DOCS_PRETTIER, "--check", "--", "docs/a.md"],
+    ]
+
+
+def test_gate_surfaces_a_write_failure_in_the_second_group(mixed_config_repo: Path) -> None:
+    run = GroupedGateRun(
+        ["README.md", "docs/a.md"], failing={"README.md", "docs/a.md"}, failing_writes=frozenset({"docs/a.md"})
+    )
+
+    outcome = run_markdown_gate(str(mixed_config_repo), run, PATHSPEC, branch="feature-x")
+
+    assert outcome.checked == ("README.md", "docs/a.md")
+    assert outcome.formatted == ("README.md",)
+    assert outcome.error == "Prettier write failed (exit code 2) for: docs/a.md"
+
+
+def test_gate_with_the_fake_prettier_passes_the_isolation_flags(repo: Path) -> None:
+    (repo / "notes.md").write_text("changed   \n", encoding="utf-8")
+
+    outcome, prettier_calls = _run(repo)
+
+    assert outcome.formatted == ("notes.md",)
+    assert prettier_calls == [
+        "prettier --no-config --no-editorconfig --check -- notes.md",
+        "prettier --no-config --no-editorconfig --write -- notes.md",
+        "prettier --no-config --no-editorconfig --check -- notes.md",
+    ]
+
+
+@pytest.mark.skipif(INSTALLED_PRETTIER is None, reason="no prettier binary is installed")
+def test_gate_with_real_prettier_repairs_an_unformatted_file_below_a_strict_parent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    parent = tmp_path / "parent"
+    root = parent / "target"
+    root.mkdir(parents=True)
+    (parent / ".prettierrc.json").write_text('{"proseWrap": "always", "printWidth": 20}\n', encoding="utf-8")
+    checked_git(root, "init", "-q", "-b", "feature-x")
+    long_line = "This line is far longer than the twenty columns of the strict parent configuration.\n"
+    (root / "notes.md").write_text(f"*   item\n\n{long_line}", encoding="utf-8")
+    monkeypatch.setattr(review_markdown_gate, "resolve_installed_prettier", lambda _repo_dir: Path(INSTALLED_PRETTIER))
+
+    outcome = run_markdown_gate(str(root), lambda a: review_loop.run_cmd(a, cwd=str(root), check=False), PATHSPEC)
+
+    assert outcome == MarkdownGateOutcome(checked=("notes.md",), formatted=("notes.md",))
+    assert (root / "notes.md").read_text(encoding="utf-8") == f"- item\n\n{long_line}"

@@ -5,7 +5,7 @@ from typing import Any
 
 from sandbox_executor.budgets import load_budgets
 from sandbox_executor.flow.context import FlowContext
-from sandbox_executor.flow.review.approval_fingerprint import is_bookkeeping_only_move
+from sandbox_executor.flow.review.approval_revision import _approval_counts
 from sandbox_executor.flow.review.loop_runtime import _LoopRuntime
 from sandbox_executor.flow.review.loop_state import _ReviewLoopState
 from sandbox_executor.launcher.role_model_env import env_with_role_model
@@ -13,6 +13,7 @@ from sandbox_executor.launcher.role_model_env import env_with_role_model
 _STALL_STOP_KEY = "review_stall_stop"
 _STALL_REASON_MARKERS = ("stall budget of", "exceeded")
 _FAILED_STATUS = "FAILED"
+_ISOLATION_FAILURE_PREFIX = "isolation from concurrent reviewers could not be guaranteed"
 
 
 def _every_reviewer_stalled(reviewers: list[Any]) -> bool:
@@ -44,7 +45,36 @@ def _flow_model_stall_seconds(context: FlowContext) -> float:
     return turn_budgets.stall_seconds
 
 
+def _failed_isolation(reviewer: Any) -> bool:
+    status = str(getattr(reviewer, "status", "") or "")
+    reason = str(getattr(reviewer, "failure_reason", "") or "")
+    return status == _FAILED_STATUS and reason.startswith(_ISOLATION_FAILURE_PREFIX)
+
+
+def _isolation_failure_message(unisolated: list[Any], reviewer_count: int) -> str:
+    reason = str(getattr(unisolated[0], "failure_reason", "") or "")
+    return (
+        f"{len(unisolated)} of {reviewer_count} reviewers could not get an isolated copy, so this round is not "
+        f"counted and the flow is resumable: {reason}"
+    )
+
+
+# why: completed reviews are already saved per reviewer, so only the round counters are taken back for the resume
+def _handle_failed_isolation_round(rt: _LoopRuntime, state: _ReviewLoopState) -> bool:
+    unisolated = [reviewer for reviewer in state.reviewers if _failed_isolation(reviewer)]
+    if not unisolated:
+        return False
+    message = _isolation_failure_message(unisolated, len(state.reviewers))
+    state.iteration -= 1
+    rt.counted_passes = max(0, rt.counted_passes - 1)
+    state.infra_error = message
+    rt.context.log(f"[Review Loop] {message}")
+    return True
+
+
 def _handle_all_stall_round(rt: _LoopRuntime, state: _ReviewLoopState) -> bool:
+    if _handle_failed_isolation_round(rt, state):
+        return True
     if _every_reviewer_stalled(state.reviewers):
         stall_seconds = _flow_model_stall_seconds(rt.context)
         message = _stall_failure_message(stall_seconds, len(state.reviewers))
@@ -60,12 +90,6 @@ def _handle_all_stall_round(rt: _LoopRuntime, state: _ReviewLoopState) -> bool:
     if state.reviewers:
         rt.context.review_state.pop(_STALL_STOP_KEY, None)
     return False
-
-
-def _retry_head_unchanged(repo_dir: str, recorded_head: str, current_head: str) -> bool:
-    if current_head == recorded_head:
-        return True
-    return is_bookkeeping_only_move(repo_dir, recorded_head, current_head)
 
 
 def _refused_stall_result(state: _ReviewLoopState, message: str) -> dict[str, Any]:
@@ -105,7 +129,9 @@ def _stall_retry_refusal(context: FlowContext, repo_dir: str, state: _ReviewLoop
         return None
     if _flow_model_stall_seconds(context) != float(recorded_budget):
         return None
-    if not _retry_head_unchanged(repo_dir, recorded_head, state.reviewed_head_sha or ""):
+    # why: a head moved by an amendment row is a changed head, so the stopped retry is no longer the same retry
+    stopped_on = {"reviewed_head": recorded_head}
+    if not _approval_counts(context, repo_dir, state.reviewed_head_sha or "", stopped_on).counts:
         return None
     message = str(stop.get("message") or "") or _stall_failure_message(float(recorded_budget), len(state.reviewers))
     return _refused_stall_result(state, message)

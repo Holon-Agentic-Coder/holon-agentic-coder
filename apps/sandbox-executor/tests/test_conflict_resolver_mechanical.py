@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import shutil
 import subprocess
 from functools import partial
@@ -11,6 +12,7 @@ from sandbox_executor.entrypoint import conflict_resolver, conflict_resolver_mec
 from sandbox_executor.entrypoint.conflict_resolver import DECISION_PATH, ResolverInput
 from sandbox_executor.entrypoint.conflict_resolver_mechanical import resolve_mechanical_paths
 from sandbox_executor.entrypoint.conflict_resolver_verify import RESOLVED, Verdict
+from sandbox_executor.ledger.reconcile import ConflictResolutionError
 
 from tests.hermetic_fixtures import UV
 from tests.process_helpers import checked_git
@@ -90,20 +92,28 @@ def test_ledger_append_only_conflict_settles_by_deduplicated_union(tmp_path: Pat
     assert (repo / rel).read_text(encoding="utf-8") == expected
 
 
-def test_ledger_edit_of_a_base_row_escalates(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("conflict", "reason"),
+    [(_merged_ledger_conflict, "not append-only"), (_synthetic_conflict, "no unmerged index entry")],
+    ids=["real-merge", "markers-without-index-stages"],
+)
+def test_ledger_edit_of_a_base_row_is_refused_and_names_the_file(tmp_path: Path, conflict, reason: str) -> None:
     rel = "holon-knowledge/ledger/intents.jsonl"
-    edited = _row("A-edited") + _row("B")
-    repo, merge_base = _synthetic_conflict(tmp_path, rel, BASE_ROWS + _row("B"), BASE_ROWS + _row("C"), edited)
-    settled, remaining = resolve_mechanical_paths(str(repo), (rel,), merge_base)
-    assert settled == [] and remaining == [rel]
-    assert "<<<<<<<" in (repo / rel).read_text(encoding="utf-8")
+    edited = BASE_ROWS + _row("B-edited")
+    repo, merge_base = conflict(tmp_path, rel, BASE_ROWS + _row("B"), BASE_ROWS + _row("B") + _row("C"), edited)
+    marked = (repo / rel).read_bytes()
+    with pytest.raises(ConflictResolutionError, match=rf"{re.escape(rel)} refused: .*{reason}"):
+        resolve_mechanical_paths(str(repo), (rel,), merge_base)
+    assert b"<<<<<<<" in marked and (repo / rel).read_bytes() == marked
 
 
-def test_unknown_merge_base_escalates_every_path(tmp_path: Path) -> None:
+def test_unknown_merge_base_escalates_markdown_while_a_ledger_reads_its_base_from_the_index(tmp_path: Path) -> None:
     rel = "holon-knowledge/ledger/intents.jsonl"
-    repo, _ = _synthetic_conflict(tmp_path, rel, BASE_ROWS, HEAD_ROWS, MAIN_ROWS)
-    settled, remaining = resolve_mechanical_paths(str(repo), (rel,), "")
-    assert settled == [] and remaining == [rel]
+    notes = "plans/notes.md"
+    repo, _ = _merged_ledger_conflict(tmp_path, rel, BASE_ROWS, HEAD_ROWS, MAIN_ROWS)
+    _write(repo, notes, _marked("base\nours\n", "base\ntheirs\n"))
+    settled, remaining = resolve_mechanical_paths(str(repo), (rel, notes), "")
+    assert settled == [rel] and remaining == [notes]
 
 
 def test_non_mechanical_paths_stay_remaining(tmp_path: Path) -> None:

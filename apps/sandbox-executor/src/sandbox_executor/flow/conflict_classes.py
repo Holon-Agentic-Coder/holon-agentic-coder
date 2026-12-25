@@ -9,6 +9,7 @@ from typing import Any
 from sandbox_executor.flow.conflict_classes_lists import appended_list_union
 from sandbox_executor.flow.conflict_classes_tokens import python_lines
 from sandbox_executor.git import run_git
+from sandbox_executor.ledger.index_merge import is_ledger_path
 
 TIMESTAMP_KEYS = frozenset({"created_at", "updated_at", "created_ts", "updated_ts", "last_seen", "timestamp"})
 KNOWLEDGE_JSON_ROOTS = ("holon-knowledge/kb/", "holon-knowledge/wisdom/")
@@ -107,8 +108,7 @@ def _is_appended_list(sides: ConflictSides) -> bool:
 
 
 def classify_sides(sides: ConflictSides) -> ConflictClass:
-    path = sides.path.replace("\\", "/")
-    if "holon-knowledge/ledger" in path and path.endswith(".jsonl"):
+    if is_ledger_path(sides.path):
         return ConflictClass.LEDGER
     if _is_timestamp_only(sides):
         return ConflictClass.KB_TIMESTAMP_ONLY
@@ -121,6 +121,9 @@ def classify_sides(sides: ConflictSides) -> ConflictClass:
 
 
 def classify_path(worktree: str, path: str) -> ConflictClass:
+    # why: a ledger is a ledger by its path, so its bytes are never decoded to decide who may merge it
+    if is_ledger_path(path):
+        return ConflictClass.LEDGER
     try:
         return classify_sides(read_sides(worktree, path))
     except UnicodeDecodeError:

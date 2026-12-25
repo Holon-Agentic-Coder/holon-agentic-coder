@@ -7,6 +7,8 @@ from typing import Any
 
 NOT_MEASURED = "not_measured"
 STAGE_ATTEMPT_ROW = "stage_attempt"
+SLOT_IDLE_ROW = "slot_idle"
+ORCHESTRATOR_GAP_ROW = "orchestrator_gap"
 # why: a per-stage token delta row carries spend for a settled attempt, so it must never count as an attempt itself
 TOKEN_DELTA_FIELD = "token_delta"
 # why: the attempt exit-class vocabulary spans the runner's 'ok' and the flow exit classifier's 'ready', both clean
@@ -39,6 +41,20 @@ STAGE_ATTEMPT_SCHEMA: dict[str, str] = {
     "idle_seconds": "float seconds or not_measured",
     "idle_cause": "string or not_measured",
     TOKEN_DELTA_FIELD: "optional bool, present and true only on a per-stage token delta row",
+}
+SLOT_IDLE_SCHEMA: dict[str, str] = {
+    "kind": "string, always slot_idle",
+    "slot_id": "string",
+    "started_at": "epoch seconds (float)",
+    "ended_at": "epoch seconds (float)",
+    "idle_seconds": "float seconds, ended_at minus started_at",
+    "idle_cause": "string, one of the documented idle causes",
+}
+ORCHESTRATOR_GAP_SCHEMA: dict[str, str] = {
+    "kind": "string, always orchestrator_gap",
+    "started_at": "epoch seconds (float)",
+    "ended_at": "epoch seconds (float)",
+    "gap_seconds": "float seconds, ended_at minus started_at",
 }
 
 
@@ -91,14 +107,46 @@ class StageAttempt:
         return row
 
 
+@dataclass(frozen=True)
+class SlotIdleInterval:
+    slot_id: str
+    started_at: float
+    ended_at: float
+    idle_cause: str
+
+    def to_row(self) -> dict[str, object]:
+        return {
+            "kind": SLOT_IDLE_ROW,
+            "slot_id": self.slot_id,
+            "started_at": self.started_at,
+            "ended_at": self.ended_at,
+            "idle_seconds": self.ended_at - self.started_at,
+            "idle_cause": self.idle_cause,
+        }
+
+
+@dataclass(frozen=True)
+class OrchestratorGap:
+    started_at: float
+    ended_at: float
+
+    def to_row(self) -> dict[str, object]:
+        return {
+            "kind": ORCHESTRATOR_GAP_ROW,
+            "started_at": self.started_at,
+            "ended_at": self.ended_at,
+            "gap_seconds": self.ended_at - self.started_at,
+        }
+
+
 class StageMetricsLog:
     def __init__(self, path: str | Path) -> None:
         self._path = Path(path)
 
-    def record(self, attempt: StageAttempt) -> None:
+    def record(self, measurement: StageAttempt | SlotIdleInterval | OrchestratorGap) -> None:
         self._path.parent.mkdir(parents=True, exist_ok=True)
         with self._path.open("a", encoding="utf-8") as handle:
-            handle.write(json.dumps(attempt.to_row(), sort_keys=True) + "\n")
+            handle.write(json.dumps(measurement.to_row(), sort_keys=True) + "\n")
 
     def rows(self) -> list[dict[str, Any]]:
         try:

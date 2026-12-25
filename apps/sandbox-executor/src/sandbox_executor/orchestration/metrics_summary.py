@@ -1,11 +1,15 @@
 from __future__ import annotations
 
+import math
 from collections.abc import Callable
 from typing import Any
 
+from sandbox_executor.orchestration.slot_idle_causes import IDLE_CAUSES, documented_cause
 from sandbox_executor.orchestration.stage_metrics import (
     CLEAN_EXIT_CLASSES,
     NOT_MEASURED,
+    ORCHESTRATOR_GAP_ROW,
+    SLOT_IDLE_ROW,
     STAGE_ATTEMPT_ROW,
     TOKEN_DELTA_FIELD,
     int_counter_totals,
@@ -86,6 +90,54 @@ def _groups_by(
     return {name: _group_totals(grouped[name]) for name in sorted(grouped)}
 
 
+def _timed_rows(rows: list[dict[str, Any]], kind: str) -> list[dict[str, Any]]:
+    timed = [
+        row
+        for row in rows
+        if row.get("kind") == kind
+        and _usable_number(row, "started_at") is not None
+        and _usable_number(row, "ended_at") is not None
+    ]
+    return sorted(timed, key=lambda row: (row["started_at"], row["ended_at"]))
+
+
+def _seconds_counted_once(
+    timed_rows: list[dict[str, Any]], since: float | None, until: float | None
+) -> list[tuple[dict[str, Any], float]]:
+    window_start = -math.inf if since is None else since
+    window_end = math.inf if until is None else until
+    counted_until = -math.inf
+    counted: list[tuple[dict[str, Any], float]] = []
+    for row in timed_rows:
+        start = max(float(row["started_at"]), counted_until, window_start)
+        end = min(float(row["ended_at"]), window_end)
+        counted_until = max(counted_until, float(row["ended_at"]))
+        if end > start:
+            counted.append((row, end - start))
+    return counted
+
+
+def _slot_idle_totals(counted: list[tuple[dict[str, Any], float]]) -> dict[str, object]:
+    seconds_by_cause = {
+        cause: math.fsum(seconds for row, seconds in counted if documented_cause(str(row.get("idle_cause"))) == cause)
+        for cause in IDLE_CAUSES
+    }
+    by_cause = {cause: seconds for cause, seconds in seconds_by_cause.items() if seconds > 0}
+    return {"idle_seconds": math.fsum(by_cause.values()), "by_cause": by_cause}
+
+
+def _idle_per_slot(
+    rows: list[dict[str, Any]], since: float | None, until: float | None
+) -> dict[str, dict[str, object]]:
+    rows_by_slot: dict[str, list[dict[str, Any]]] = {}
+    for row in _timed_rows(rows, SLOT_IDLE_ROW):
+        rows_by_slot.setdefault(str(row.get("slot_id", "")), []).append(row)
+    counted_by_slot = {
+        slot_id: _seconds_counted_once(rows_by_slot[slot_id], since, until) for slot_id in sorted(rows_by_slot)
+    }
+    return {slot_id: _slot_idle_totals(counted) for slot_id, counted in counted_by_slot.items() if counted}
+
+
 def summarise(
     rows: list[dict[str, Any]], *, since: float | None = None, until: float | None = None
 ) -> dict[str, object]:
@@ -95,10 +147,15 @@ def summarise(
         if _meets_bound(row.get("started_at"), since, at_least=True)
         and _meets_bound(row.get("ended_at"), until, at_least=False)
     ]
+    gaps = _seconds_counted_once(_timed_rows(rows, ORCHESTRATOR_GAP_ROW), since, until)
     return {
         "window": {"since": since, "until": until},
         "orchestrator_tokens": 0,
         "per_slot": _groups_by(attempt_rows, lambda row: str(row.get("slot_id", ""))),
         "per_agent_model": _groups_by(attempt_rows, _agent_model_key),
         "per_card": _groups_by(attempt_rows, lambda row: str(row.get("card_id", ""))),
+        "slot_idle": {
+            "per_slot": _idle_per_slot(rows, since, until),
+            "no_orchestrator_seconds": math.fsum(seconds for _gap, seconds in gaps),
+        },
     }

@@ -20,6 +20,15 @@ from sandbox_executor.preflight_secret_args import reference_secret_args
 
 from tests.flow.sleep_patch import time_with_sleep
 from tests.leak_assertions import CREDENTIAL_FREE_URLS, assert_no_leak, make_probe, make_url_probe, url_userinfo_cases
+from tests.test_provider_limits import (
+    DAILY_LIMIT,
+    FABLE_LIMIT,
+    MONTHLY_SPEND_LIMIT,
+    ORG_SPEND_LIMIT,
+    SESSION_LIMIT,
+    UNRELATED_PROBE_ERROR,
+    WEEKLY_LIMIT,
+)
 
 _CLI_PROBE = "sandbox_executor.cli.preflight.run_preflight_probe"
 
@@ -98,6 +107,25 @@ def _result(status: PreflightStatus, agent: str = "antigravity-agent") -> Prefli
         (1, "HTTP 401", PreflightStatus.EXPIRED_KEY),
         (1, "status code: 429", PreflightStatus.QUOTA_EXHAUSTED),
         (1, "OK", PreflightStatus.UNKNOWN),
+        (1, FABLE_LIMIT, PreflightStatus.QUOTA_EXHAUSTED),
+        (1, SESSION_LIMIT, PreflightStatus.QUOTA_EXHAUSTED),
+        (1, DAILY_LIMIT, PreflightStatus.QUOTA_EXHAUSTED),
+        (1, WEEKLY_LIMIT, PreflightStatus.QUOTA_EXHAUSTED),
+        (1, MONTHLY_SPEND_LIMIT, PreflightStatus.QUOTA_EXHAUSTED),
+        (1, ORG_SPEND_LIMIT, PreflightStatus.QUOTA_EXHAUSTED),
+        (None, f"starting the runner\n{SESSION_LIMIT}\n", PreflightStatus.QUOTA_EXHAUSTED),
+        # why: a probe that answered is never a quota answer, whatever limit sentence its output quotes
+        (0, f"OK\n{SESSION_LIMIT}", PreflightStatus.OK),
+        (0, f"OK\nthe log said: {FABLE_LIMIT}", PreflightStatus.OK),
+        (0, f"I would quote it as: {SESSION_LIMIT}", PreflightStatus.OK),
+        # why: the added wording is judged in the last lines of a failed probe only, so quoted above an unrelated error
+        # why: it is not a limit; wording the probe always recognised is a quota answer wherever the output carries it
+        (1, f"{SESSION_LIMIT}\n{UNRELATED_PROBE_ERROR}", PreflightStatus.UNKNOWN),
+        (1, f"the log said: {FABLE_LIMIT}\n{UNRELATED_PROBE_ERROR}\n", PreflightStatus.UNKNOWN),
+        (1, f"status code: 429\n{UNRELATED_PROBE_ERROR}", PreflightStatus.QUOTA_EXHAUSTED),
+        (1, f"Error: 429 Too Many Requests\n{UNRELATED_PROBE_ERROR}\n", PreflightStatus.QUOTA_EXHAUSTED),
+        (None, f"{ORG_SPEND_LIMIT}\n{UNRELATED_PROBE_ERROR}", PreflightStatus.QUOTA_EXHAUSTED),
+        (0, f"rate limit exceeded\n{UNRELATED_PROBE_ERROR}", PreflightStatus.QUOTA_EXHAUSTED),
     ],
 )
 def test_classifier_truth_table(exit_code, output, expected):

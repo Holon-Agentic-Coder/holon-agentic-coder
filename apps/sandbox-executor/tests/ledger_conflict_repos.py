@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -42,6 +43,12 @@ def build_conflicting_repos(tmp_path: Path) -> tuple[Path, Path]:
     _git(work, "push", "-q", "origin", "HEAD:refs/heads/main")
     _git(work, "fetch", "-q", "origin")
     return origin, work
+
+
+def blob_bytes(work: Path, spec: str) -> bytes:
+    shown = subprocess.run(["git", "cat-file", "blob", spec], cwd=work, capture_output=True, check=True)
+    assert shown.returncode == 0, shown.stderr
+    return shown.stdout
 
 
 def refuse_test_runs(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -114,3 +121,18 @@ def build_promoted_fragment_repos(
     commit_on(work, "main", target, "target promotes the fragments")
     _git(work, "fetch", "-q", "origin")
     return work
+
+
+def build_ledger_stage_repos(tmp_path: Path, path: str, base: bytes, ours: bytes, theirs: bytes) -> Path:
+    work = build_promoted_fragment_repos(tmp_path, {path: base}, {path: ours}, {path: theirs})
+    _git(work, "config", "core.autocrlf", "false")
+    return work
+
+
+def ledger_tip_state(work: Path, path: str) -> dict[str, object]:
+    refs = ("HEAD", FLOW_BRANCH, "origin/main")
+    return {
+        "checked_out": _git(work, "rev-parse", "--abbrev-ref", "HEAD"),
+        "commits": {ref: _git(work, "rev-parse", ref) for ref in refs},
+        "ledger_bytes": {ref: blob_bytes(work, f"{ref}:{path}") for ref in refs},
+    }

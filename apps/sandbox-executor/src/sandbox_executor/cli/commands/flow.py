@@ -16,6 +16,8 @@ from sandbox_executor.cli.commands._flow_context import _update_flow_context as 
 from sandbox_executor.cli.commands._flow_issue_coverage import refuse_uncovered_issue
 from sandbox_executor.cli.commands._flow_launch_admission import refuse_overlapping_launch
 from sandbox_executor.cli.commands._flow_launch_options import add_launch_gate_options
+from sandbox_executor.cli.commands._flow_measurement_options import add_background_measurement_option
+from sandbox_executor.cli.commands._flow_model_step_down import launch_model_step_down
 from sandbox_executor.cli.commands._flow_registry_launch import leased_flow_record
 from sandbox_executor.cli.commands._flow_report import _calibrated_head_line as _calibrated_head_line
 from sandbox_executor.cli.commands._flow_report import _report_flow_summary
@@ -158,6 +160,7 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
     )
     add_launch_gate_options(parser)
     add_targeted_test_options(parser, _RUN_ONLY)
+    add_background_measurement_option(parser, _RUN_ONLY)
     parser.add_argument(
         "--issue",
         type=_issue_reference,
@@ -323,10 +326,12 @@ def run(args: argparse.Namespace) -> int | None:
         ensure_flow_worktree(args, context, intent_data)
         refuse_overlapping_launch(args, context)
         refresh_stale_runner_image(args, context, flow_agent)
-        _check_dry_run_and_preflight(args, context, flow_agent, flow_model)
+        with launch_model_step_down(args, flow_agent, flow_model) as step_down:
+            _check_dry_run_and_preflight(args, context, flow_agent, flow_model)
         redirect_default_branch_target(args, context, intent_data)
 
-        context = _build_flow_context(args, context, intent_data, flow_agent, flow_model)
+        context = _build_flow_context(args, context, intent_data, flow_agent, step_down.model)
+        step_down.write_lines_to(context)
         slug = _extract_flow_slug(args, context, intent_data)
         cap = getattr(args, "max_concurrent_flows", None)
         dry_run = bool(getattr(args, "dry_run", False))

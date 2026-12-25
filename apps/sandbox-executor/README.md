@@ -280,6 +280,56 @@ Stage 3 result as its test evidence: it takes merge-request CI or runs the full 
 prompts, dispatched arguments and payloads are unchanged. A `--from-stage` resume applies the switches given on its own
 command line, not the ones stored in the checkpoint.
 
+`--background-test-measurement` (off by default) moves the execute stage's full test suite off the critical path. Stage
+3 still runs its impacted-test pre-check, self-check and codemod path, but records its result as not yet measured
+(`test_measurement: "background_pending"`), never as passed. Before the first reviewers are dispatched, Stage 4 compares
+the current head with the tested commit and, for the same code state, starts one full suite run of that commit on a
+temporary detached checkout outside the flow worktree. Two commits are the same code state when
+`git diff --name-only --no-renames` between them lists only ledger, plan, calibration or execution-notes paths. Renames
+are not followed, so a source file moved into such a path counts as a removed source file and makes a new code state.
+One run serves every review pass of the stage, step-down passes included, and the review stage close ends it. When the
+loop reads test evidence for a head of that code state, it waits for the run and uses its result, even when the CI
+checks of that head are green. A head with a new code state stops the run with its whole process group before any other
+suite starts and is judged by today's rules; the older result neither approves nor refuses it. A measured result of the
+current code state is appended as a later execution summary row of the measured commit
+(`test_measurement: "background"`, with `test_waited_seconds` and `test_saved_seconds`); saved seconds count only a
+result the review consulted. The flow log and the `background_test_measurement` step timing record the suite, waited and
+saved seconds.
+
+A background result approves in two cases only. Either the run ended with exit code 0, pass rate 1.0 and no failed or
+errored test. Or the run ended with exit code 1, its output names exactly as many failing test ids as it counts failed
+plus errored tests, and every one of these ids passed every re-run. Everything else blocks approval: any other exit code
+(interrupted run, internal error, usage error, no test collected, timeout or signal) even when a partial summary names
+failures, a run that could not start or left no pass rate, more failures than named ids, and a re-run that did not pass.
+A failure that also fails on the base branch blocks as any other failure does; the pre-existing exemption applies to a
+foreground run only. The failing tests of a blocked run reach the resolver as a local test failure does.
+
+The ids of a complete failed run are re-run by id before the result blocks. Each re-run uses its own fresh detached
+checkout of the measured commit, never the flow worktree, and removes it afterwards. The outcome of a re-run is read
+from the test runner's own result record together with its exit code, never from printed text: an id that the record
+shows as skipped, expected to fail or unknown, an id the record does not hold, and a record that is missing, unreadable
+or contradicts the exit code all count as failed. When every id passes every re-run, the result is recorded as
+`test_outcome: "passed_with_flaky"` with `flaky_test_ids`, in a later row linked to the failed row by `flaky_of`, and
+the review approves with those tests named as flaky. When a re-run does not pass, a later row linked to the failed row
+by `failed_rerun_of` records `test_outcome: "failed_rerun"` with the ids that did not pass, and the result stays
+blocked.
+
+A resume keeps the switch and reuses a recorded row of the same code state. A row with exit code 0, pass rate 1.0 and no
+failed or errored test approves, and so does a failed row with its linked flaky-pass row. A failed row with a linked
+failed re-run row blocks without a new suite and without a new re-run, whatever a re-run would show now. A complete
+failed row without a linked row has its ids re-run instead of the suite, and a failed row that names fewer ids than it
+counts failures blocks without a re-run. A row with any other exit code, a pending row and a run that never completed
+are measured again.
+
+The run writes a record with the measured commit and the checkout path to the worktree's git directory before it creates
+the checkout and before it waits for a full-suite slot; the record gains the process id and the process start time when
+the suite starts, and it is removed only after the checkout is removed. The next start removes a checkout left behind by
+a killed flow and stops a left-behind suite only when process id and start time both match exactly. When Stage 4
+returns, on any path, no suite process and no temporary checkout remain, and a waiting full-suite slot request is
+cancelled. The switch is ignored with a targeted test switch, in a dry run and in a decomposed child flow, except that a
+targeted review of a flow whose Stage 3 deferred its suite still runs the full suite once; with the switch off,
+dispatched arguments and ledger rows are unchanged.
+
 ```bash
 # Run complete lifecycle
 ./holon flow intents/my-task.json
@@ -295,6 +345,9 @@ command line, not the ones stored in the checkpoint.
 
 # Run only the targeted tests in the execute and review stages
 ./holon flow intents/my-task.json --targeted-execute-tests --targeted-review-tests
+
+# Run the execute stage's full suite in the background while the reviewers work
+./holon flow intents/my-task.json --background-test-measurement
 ```
 
 ### `holon flow-watchdog`

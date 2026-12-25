@@ -14,12 +14,14 @@ from sandbox_executor.cli.commands._flow_resume import (
     discover_resume_checkpoint,
     resolve_resumed_runner,
 )
-from sandbox_executor.exit_errors import CliRefusal
+from sandbox_executor.cli.commands._flow_resume_guard import judge_review_done_children
+from sandbox_executor.exit_errors import CliRefusal, HolonExitError
 from sandbox_executor.flow import FlowContext, FlowStage
 from sandbox_executor.flow.checkpoint_discovery import _checkpoint_names
 from sandbox_executor.flow.github.issues import GitHubIssues, load_open_issue
 from sandbox_executor.flow.github.pr_links import IssueReference, qualify_issue_reference
 from sandbox_executor.flow.github.watch_merges import MergeWatchError, repo_from_remote
+from sandbox_executor.flow.stages.split_resume_stage import _amended_split_resume_stage, _is_amended_split_parent
 from sandbox_executor.issue_assumptions import issue_assumption_fields
 from sandbox_executor.issue_blockers import blockers_refusal, load_open_blockers
 from sandbox_executor.issue_intent import IssueIntentError, intent_from_issue
@@ -69,8 +71,13 @@ def _resolve_checkpoint_and_intent(
         checkpoint = _load_resume_checkpoint(args.checkpoint)
         context = checkpoint.context
         _restore_checkpoint_slug(checkpoint, context)
-        apply_intent_amendment(args, context, args.checkpoint)
-        if not args.from_stage and checkpoint.current_stage != FlowStage.COMPLETED:
+        # why: a dry run of an amended split flow ends here, so it writes no file and runs no stage
+        if (decision := apply_intent_amendment(args, context, args.checkpoint)) is not None:
+            raise HolonExitError(decision, exit_code=0)
+        judge_review_done_children(args, context)
+        if _is_amended_split_parent(context):
+            args.from_stage = _amended_split_resume_stage(context, checkpoint.current_stage.value, args.from_stage)
+        elif not args.from_stage and checkpoint.current_stage != FlowStage.COMPLETED:
             args.from_stage = checkpoint.current_stage.value
 
     if context is None:
@@ -247,6 +254,7 @@ def _build_flow_context(
             allow_overlap=bool(getattr(args, "allow_overlap", False)),
             targeted_execute_tests=bool(getattr(args, "targeted_execute_tests", False)),
             targeted_review_tests=bool(getattr(args, "targeted_review_tests", False)),
+            background_test_measurement=bool(getattr(args, "background_test_measurement", False)),
             superseded_pull_requests=sorted(set(getattr(args, "supersedes", None) or [])),
             closing_issue=_closing_issue(args, target_worktree),
             **kw,

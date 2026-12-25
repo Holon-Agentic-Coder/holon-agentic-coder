@@ -412,3 +412,29 @@ def test_a_checkpoint_without_switches_or_attribution_still_loads_and_resumes(wo
         ("review", LEGACY_DEFAULT_AGENT, LEGACY_DEFAULT_MODEL),
         ("calibrate", LEGACY_DEFAULT_AGENT, LEGACY_DEFAULT_MODEL),
     ]
+
+
+def test_a_checkpoint_without_the_background_switch_loads_with_it_off(worktree):
+    stored = _completed_context(worktree).to_dict()
+    stored.pop("background_test_measurement")
+
+    assert FlowContext.from_dict(stored).background_test_measurement is False
+    assert FlowContext.from_dict({**stored, "background_test_measurement": "yes"}).background_test_measurement is False
+
+
+@pytest.mark.parametrize(
+    ("switches", "intent_extra", "active"),
+    [
+        ({"background_test_measurement": True}, {}, True),
+        ({}, {}, False),
+        ({"background_test_measurement": True, "targeted_execute_tests": True}, {}, False),
+        ({"background_test_measurement": True, "targeted_review_tests": True}, {}, False),
+        ({"background_test_measurement": True, "dry_run": True}, {}, False),
+        ({"background_test_measurement": True}, {"parent_intent_id": "I-1-parent/_"}, False),
+        ({"background_test_measurement": True}, {"parent_intent_id": "NONE"}, True),
+    ],
+)
+def test_background_measurement_is_active_only_without_targeted_dry_run_or_parent(switches, intent_extra, active):
+    context = FlowContext(token_reduce=False, intent_data=_intent_data(**intent_extra), **switches)
+
+    assert context.background_measurement_active() is active

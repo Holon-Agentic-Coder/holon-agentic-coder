@@ -104,20 +104,17 @@ def snapshot_in_place_amendment(context: FlowContext, changed_fields: Sequence[s
         return None
     repo_dir, plan_branch = context.target_worktree, str(context.plan_branch)
     execution_branch = context.execution_branch or ""
-    try:
-        if not _origin_has_branch(repo_dir, plan_branch):
-            return None
-        # why: an unpublished local revision also predates the amendment, so the higher of the two is the baseline
-        plan_revision = max(
-            _highest_plan_revision(repo_dir, plan_branch, f"{prefix}{plan_branch}")
-            for prefix in (ORIGIN_REF_PREFIX, LOCAL_HEAD_REF_PREFIX)
-        )
-        is_continuable = is_direct_stage_branch(from_branch_ref(plan_branch), execution_branch, "E")
-        if not (is_continuable and _origin_has_branch(repo_dir, execution_branch)):
-            return InPlaceAmendment(tuple(changed_fields), plan_branch, plan_revision)
-        summaries = len(execution_summary_rows(repo_dir, execution_branch))
-    except _PROBE_FAILURES:
+    if not _origin_has_branch(repo_dir, plan_branch):
         return None
+    # why: an unpublished local revision also predates the amendment, so the higher of the two is the baseline
+    plan_revision = max(
+        _highest_plan_revision(repo_dir, plan_branch, f"{prefix}{plan_branch}")
+        for prefix in (ORIGIN_REF_PREFIX, LOCAL_HEAD_REF_PREFIX)
+    )
+    is_continuable = is_direct_stage_branch(from_branch_ref(plan_branch), execution_branch, "E")
+    if not (is_continuable and _origin_has_branch(repo_dir, execution_branch)):
+        return InPlaceAmendment(tuple(changed_fields), plan_branch, plan_revision)
+    summaries = len(execution_summary_rows(repo_dir, execution_branch))
     return InPlaceAmendment(tuple(changed_fields), plan_branch, plan_revision, execution_branch, summaries)
 
 

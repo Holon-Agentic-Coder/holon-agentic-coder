@@ -23,13 +23,18 @@ from sandbox_executor.flow.stages.plan_amend import (
     recorded_in_place_amendment,
     snapshot_in_place_amendment,
 )
+from sandbox_executor.flow.stages.plan_amend_refusal import (
+    _NOTHING_WRITTEN,
+    _probe_failure_refusal,
+    _refuse_child_intent_amendment,
+    _refuse_unusable_plan_branch,
+)
 from sandbox_executor.ref_names import from_branch_ref
 
 logger = logging.getLogger(__name__)
 
 _ALLOWING_LISTS = ("scope", "scope_expansion")
 _EXCLUDING_LISTS = ("out_of_scope", "reserved")
-_NOTHING_WRITTEN = "Nothing was written: no ledger row, no branch and no pull request."
 
 
 def _narrowed_scope(checkpoint_intent: Mapping[str, Any], amended_intent: Mapping[str, Any]) -> list[str]:
@@ -91,8 +96,8 @@ def _amendment_awaiting_replan(context: Any, amended_intent: Mapping[str, Any]) 
         return None
     try:
         replan = in_place_replan(context, _fetch_flow_branches(context))
-    except _PROBE_FAILURES:
-        return None
+    except _PROBE_FAILURES as exc:
+        raise _probe_failure_refusal(exc, recorded.plan_branch) from exc
     if replan is None or replan.action != REVISE_IN_PLACE:
         return None
     if narrowed := _narrowed_scope(context.intent_data, amended_intent):
@@ -120,11 +125,16 @@ def decide_in_place_amendment(
         return _amendment_awaiting_replan(context, amended_intent)
     # why: metadata of an earlier amendment no longer describes the pending one
     amended_intent.pop(AMENDMENT_IN_PLACE_KEY, None)
+    _refuse_child_intent_amendment(context, replanning)
     if not is_amendable_in_place(context):
         return None
     _refuse_unappliable_amendment(context, amended_intent, replanning)
     _fetch_flow_branches(context)
-    snapshot = snapshot_in_place_amendment(context, list(changed_fields))
+    _refuse_unusable_plan_branch(context)
+    try:
+        snapshot = snapshot_in_place_amendment(context, list(changed_fields))
+    except _PROBE_FAILURES as exc:
+        raise _probe_failure_refusal(exc, str(context.plan_branch)) from exc
     if snapshot is None:
         logger.info("The amendment is not applied in place: origin holds no plan branch '%s'.", context.plan_branch)
         return None

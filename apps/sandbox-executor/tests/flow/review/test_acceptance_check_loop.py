@@ -11,6 +11,7 @@ from sandbox_executor.acceptance_contract import ACCEPTANCE_RECORD_KEY
 
 from tests.review_fakes import FakeEnsemble, objecting_reviewer, with_clean_peers
 from tests.review_loop_stubs import EXEC_TARGET, _ensemble_ctx, _LoopStubs
+from tests.test_review_loop import _real_git
 
 pytestmark = pytest.mark.usefixtures("sandboxed_clean_reviewers")
 
@@ -147,10 +148,6 @@ def run_loop(
     return res, ctx
 
 
-def logged(ctx: Any) -> str:
-    return "\n".join(str(line) for line in ctx.logs)
-
-
 def test_all_met_on_the_first_check_records_consensus_and_the_record(tmp_path):
     check = ScriptedCheck(verdicts_reply())
 
@@ -174,7 +171,7 @@ def test_unmet_criteria_reach_the_resolver_and_a_later_met_check_clears_them(tmp
     assert [row.severity for row in acceptance_rows] == ["important", "important"]
     assert [row.summary for row in acceptance_rows] == [f"Acceptance criterion unmet: {c}" for c in CRITERIA[1:]]
     assert all("diff shows" in row.recommendation and row.path == "" for row in acceptance_rows)
-    assert "Acceptance check: 2 acceptance criteria unmet" in logged(ctx)
+    assert "Acceptance check: 2 acceptance criteria unmet" in "\n".join(ctx.logs)
     assert [call["head_sha"] for call in check.calls][1] == "fixed-head-1"
     assert res["consensus"]["approved"] is True
     assert res["consensus"][ACCEPTANCE_RECORD_KEY]["head_sha"] == "fixed-head-1"
@@ -219,27 +216,24 @@ def test_a_failed_check_halts_without_consensus_or_resolver(tmp_path, reply, cau
     assert res["consensus"]["approved"] is False
     assert resolver.findings == []
     assert res["consensus"]["acceptance_failure"] == cause
-    assert f"Halting review loop without consensus: acceptance check failed: {cause}" in logged(ctx)
+    assert f"Halting review loop without consensus: acceptance check failed: {cause}" in "\n".join(ctx.logs)
     assert cause in res["error"]
 
 
 def test_a_check_reply_for_another_head_fails_closed(tmp_path):
-    def stale_head(head_sha: str, criteria: Sequence[str]) -> dict[str, Any]:
-        return verdicts_reply()("some-other-head", criteria)
+    check = ScriptedCheck(lambda _head, criteria: verdicts_reply()("some-other-head", criteria))
 
-    res, _ctx = run_loop(tmp_path, ScriptedCheck(stale_head))
+    res, _ctx = run_loop(tmp_path, check)
 
     assert res["consensus"]["approved"] is False
     assert "some-other-head" in res["consensus"]["acceptance_failure"]
 
 
 def test_an_unreadable_issue_fails_closed(tmp_path):
-    def broken_cli(args: list[str], _cwd: str) -> subprocess.CompletedProcess[str]:
-        return subprocess.CompletedProcess(args, 1, "", "HTTP 502")
-
     check = ScriptedCheck(verdicts_reply())
+    setup = LoopSetup(cli=lambda args, _cwd: subprocess.CompletedProcess(args, 1, "", "HTTP 502"))
 
-    res, _ctx = run_loop(tmp_path, check, LoopSetup(cli=broken_cli))
+    res, _ctx = run_loop(tmp_path, check, setup)
 
     assert check.calls == []
     assert res["consensus"]["approved"] is False
@@ -322,17 +316,13 @@ def test_left_out_and_slice_annotated_criteria_are_not_asked(tmp_path):
     assert summaries == [f"Acceptance criterion unmet: {CRITERIA[0]}"]
 
 
-def _git(repo: Any, *args: str) -> str:
-    return subprocess.run(["git", *args], cwd=repo, capture_output=True, text=True, check=True).stdout.strip()
-
-
 def _commit(repo: Any, path: str, text: str) -> str:
     target = repo / path
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(text, encoding="utf-8")
-    _git(repo, "add", path)
-    _git(repo, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", path)
-    return _git(repo, "rev-parse", "HEAD")
+    _real_git(repo, "add", path)
+    _real_git(repo, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", path)
+    return _real_git(repo, "rev-parse", "HEAD")
 
 
 def _checkpointed_review(ctx: Any, consensus: dict[str, Any]) -> None:
@@ -379,7 +369,7 @@ def test_a_checkpoint_without_the_record_runs_the_check(tmp_path, monkeypatch):
 
 
 def test_a_ledger_only_commit_reuses_the_record_and_a_code_commit_checks_again(tmp_path, monkeypatch):
-    _git(tmp_path, "init", "-q", "-b", "feature-x")
+    _real_git(tmp_path, "init", "-q", "-b", "feature-x")
     checked = _commit(tmp_path, "src/app.py", "print('meets the criteria')\n")
     ledger_only = _commit(tmp_path, "executions/E-1.md", "# Execution\n")
     code_change = _commit(tmp_path, "src/app.py", "print('changed after the check')\n")

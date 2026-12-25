@@ -215,15 +215,18 @@ def unmet_findings(iteration: int, unmet: Sequence[tuple[str, str]]) -> list[Fin
 def acceptance_halt_reasons(state: loop_state._ReviewLoopState) -> list[str]:
     if state.consensus_reached:
         return []
-    return [f"Acceptance criterion unmet: {criterion}: {reason}" for criterion, reason in state.acceptance_unmet]
+    unmet = getattr(state, "acceptance_unmet", ())
+    return [f"Acceptance criterion unmet: {criterion}: {reason}" for criterion, reason in unmet]
 
 
 def acceptance_consensus_fields(state: loop_state._ReviewLoopState) -> dict[str, Any]:
+    # why: finalize also runs on partial loop states that predate the acceptance fields
+    record, failure = getattr(state, "acceptance_record", None), getattr(state, "acceptance_failure", None)
     fields: dict[str, Any] = {}
-    if state.acceptance_record is not None:
-        fields[ACCEPTANCE_RECORD_KEY] = state.acceptance_record
-    if state.acceptance_failure:
-        fields[ACCEPTANCE_FAILURE_KEY] = state.acceptance_failure
+    if record is not None:
+        fields[ACCEPTANCE_RECORD_KEY] = record
+    if failure:
+        fields[ACCEPTANCE_FAILURE_KEY] = failure
     return fields
 
 

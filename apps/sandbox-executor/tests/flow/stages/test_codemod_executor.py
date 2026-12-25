@@ -490,6 +490,32 @@ class TestContinuedExecutionBranch:
         assert checked_git(repo_dir, "status", "--porcelain") == ""
         assert any("does not merge into the existing execution branch" in line for line in continued_context.logs)
 
+    def test_a_ledger_only_conflict_is_reconciled_and_the_codemod_continues(self, continued_context):
+        repo_dir = continued_context.target_worktree
+        ledger_rel = "holon-knowledge/ledger/reviews.jsonl"
+        earlier_row = '{"id": "earlier", "created_at": "2026-01-01T00:00:00Z"}\n'
+        plan_row = '{"id": "plan", "created_at": "2026-01-02T00:00:00Z"}\n'
+        checked_git(repo_dir, "checkout", "-q", CONTINUED)
+        _write(repo_dir, ledger_rel, earlier_row)
+        checked_git(repo_dir, "add", "--", ".")
+        checked_git(repo_dir, "commit", "-q", "-m", "earlier ledger row")
+        checked_git(repo_dir, "push", "-q", "origin", CONTINUED)
+        checked_git(repo_dir, "checkout", "-q", PLAN)
+        _write(repo_dir, ledger_rel, plan_row)
+        checked_git(repo_dir, "add", "--", ".")
+        checked_git(repo_dir, "commit", "-q", "-m", "plan ledger row")
+        revised_plan = checked_git(repo_dir, "rev-parse", PLAN)
+
+        assert codemod_executor.run_codemod_execution(continued_context, REWRITE, ok_gate) == 0
+
+        assert checked_git(repo_dir, "merge-base", "--is-ancestor", revised_plan, CONTINUED) == ""
+        merged_rows = {
+            row["id"]
+            for row in map(json.loads, checked_git(repo_dir, "show", f"{CONTINUED}:{ledger_rel}").splitlines())
+        }
+        assert merged_rows == {"earlier", "plan"}
+        assert checked_git(repo_dir, "show", f"{CONTINUED}:src/a.py").startswith("import newpkg")
+
     def test_codemod_appends_its_run_to_the_earlier_notes(self, continued_context):
         repo_dir = continued_context.target_worktree
         notes_rel = "executions/E-3-claude-agent-claude-opus-5-5.md"

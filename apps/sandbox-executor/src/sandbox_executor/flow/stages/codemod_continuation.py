@@ -11,6 +11,7 @@ from sandbox_executor.flow.stages.codemod_ops_ast import _Codemod
 from sandbox_executor.flow.stages.execute_amend import in_place_execution
 from sandbox_executor.flow.stages.targeted_codemod import _codemod_test_note
 from sandbox_executor.git import GitCommandError, run_git
+from sandbox_executor.ledger.reconcile import reconcile_ledger_file
 from sandbox_executor.plan_ev_sync import restore_files
 from sandbox_executor.ref_names import execution_id_of
 
@@ -20,6 +21,8 @@ _CODEMOD_IDENTITY = {
     "GIT_COMMITTER_NAME": "Holon Flow Codemod Path",
     "GIT_COMMITTER_EMAIL": "flow-codemod-path@holon-agentic-coder.com",
 }
+_LEDGER_DIR = "holon-knowledge/ledger/"
+_LEDGER_SUFFIX = ".jsonl"
 
 
 @dataclass(frozen=True)
@@ -59,16 +62,40 @@ def _check_out_continued_branch(repo_dir: str, branch: str, original_branch: str
         raise
 
 
+def _reconcile_ledger_conflicts(repo_dir: str, env: dict[str, str]) -> str | None:
+    unmerged = run_git(["diff", "--name-only", "--diff-filter=U"], cwd=repo_dir).stdout.split()
+    others = [path for path in unmerged if not (path.startswith(_LEDGER_DIR) and path.endswith(_LEDGER_SUFFIX))]
+    if not unmerged or others:
+        return f"conflicting path(s): {', '.join(others or unmerged) or 'unknown'}"
+    for path in unmerged:
+        # why: the same prefix side as the agent executor's ledger reconciliation keeps both paths in step
+        if not reconcile_ledger_file(os.path.join(repo_dir, path), prefix_side="theirs"):
+            return f"the ledger file {path} could not be reconciled"
+        run_git(["add", "--", path], cwd=repo_dir)
+    run_git(["commit", "-q", "--no-edit"], cwd=repo_dir, env=env)
+    return None
+
+
 def _merge_plan_tip(repo_dir: str, branch: str, plan_tip: str, original_branch: str) -> None:
     merge = ["merge", "-q", "--no-edit", "-m", f"Merge the revised plan into '{branch}'", plan_tip]
+    env = {**os.environ, **_CODEMOD_IDENTITY}
     try:
-        run_git(merge, cwd=repo_dir, env={**os.environ, **_CODEMOD_IDENTITY})
+        run_git(merge, cwd=repo_dir, env=env)
+        return
     except GitCommandError as exc:
-        _run_rollback(repo_dir, [["merge", "--abort"], ["checkout", "-q", original_branch]])
-        raise ValueError(
-            f"the revised plan does not merge into the existing execution branch '{branch}': {exc.stderr.strip()} "
-            "The merge was aborted and the branch is unchanged."
-        ) from exc
+        merge_error = exc.stderr.strip()
+    try:
+        # why: like the agent executor, ledger-only conflicts are reconciled and only other paths stop the run
+        refusal = _reconcile_ledger_conflicts(repo_dir, env)
+    except GitCommandError as exc:
+        refusal = exc.stderr.strip()
+    if refusal is None:
+        return
+    _run_rollback(repo_dir, [["merge", "--abort"], ["checkout", "-q", original_branch]])
+    raise ValueError(
+        f"the revised plan does not merge into the existing execution branch '{branch}': {refusal or merge_error} "
+        "The merge was aborted and the branch is unchanged."
+    )
 
 
 def _check_out_execution_branch(repo_dir: str, target: _ExecutionTarget, original_branch: str) -> str:

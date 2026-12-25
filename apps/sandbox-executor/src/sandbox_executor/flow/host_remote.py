@@ -225,6 +225,11 @@ def _run_git_timeout_as_failure(args: list[str], cwd: str, check: bool = False) 
         return subprocess.CompletedProcess(["git", *args], 124, "", f"operation timed out: {exc}")
 
 
+def _retried_published_tips(repo_dir: str) -> list[str] | None:
+    res = _retry_transient_push(_run_git_timeout_as_failure, PUBLISHED_TIPS_ARGS, repo_dir, logger.warning)
+    return published_tips_of(res)
+
+
 def _origin_published_tips(repo_dir: str, branch: str, log: Callable[[str], None]) -> list[str]:
     res = _retry_transient_push(_run_git_timeout_as_failure, PUBLISHED_TIPS_ARGS, repo_dir, log)
     tips = published_tips_of(res)

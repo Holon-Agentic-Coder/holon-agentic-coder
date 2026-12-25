@@ -12,7 +12,7 @@ from typing import Any
 
 from sandbox_executor.flow import host_remote
 from sandbox_executor.flow.context import FlowContext
-from sandbox_executor.flow.dispatch import _dispatch_role
+from sandbox_executor.flow.dispatch import _dispatch_role, _RolePlanLedgerEditError
 from sandbox_executor.flow.host_remote import push_commit, remote_error
 from sandbox_executor.flow.review import ledger_commit
 from sandbox_executor.flow.review.adjudication import (
@@ -139,6 +139,17 @@ def _read_json_result_file(result_file: str) -> dict[str, Any]:
     return {}
 
 
+def _halt_on_plan_ledger_edit(
+    context: FlowContext, target: ReviewTarget, findings: Sequence[Any], exc: _RolePlanLedgerEditError
+) -> ResolverOutcome:
+    # why: a blocked_on record keeps a relaunch on this head from re-dispatching the resolver after the edit.
+    finding_ids = [row.id for row in findings]
+    context.review_state["blocked_on"] = {"head_sha": target.head_sha, "finding_ids": finding_ids, "reason": str(exc)}
+    return ResolverOutcome(
+        head_sha=target.head_sha, pushed=False, lint_passed=False, tests_passed=False, error=f"Halted: {exc}"
+    )
+
+
 def _dispatch_review_resolver(
     context: FlowContext,
     target: ReviewTarget,
@@ -201,6 +212,8 @@ def _dispatch_review_resolver(
             failed_tests=parsed.failed_tests,
             test_summary=_resolver_test_summary(context, iteration, parsed.test_run, parsed.test_summary),
         )
+    except _RolePlanLedgerEditError as exc:
+        return _halt_on_plan_ledger_edit(context, target, findings, exc)
     except Exception as exc:
         return _logged_resolver_dispatch_failure(target.head_sha, exc)
     finally:

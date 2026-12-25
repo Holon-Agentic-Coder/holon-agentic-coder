@@ -199,7 +199,8 @@ def _append_ledger_row(
         # why: deferred because flow.review imports this module.
         from sandbox_executor.flow.review.ledger_authorship import _record_engine_plan_row
 
-        _record_engine_plan_row(context, row, pushed_sha)
+        # why: a correction row the scope gate cannot see would cycle the loop, so its state failure is returned.
+        return _record_engine_plan_row(context, row, pushed_sha)
     return None
 
 

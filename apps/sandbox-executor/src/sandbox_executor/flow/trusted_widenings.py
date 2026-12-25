@@ -102,16 +102,16 @@ def _loaded_state(path: str) -> dict[str, Any] | None:
     if not os.path.exists(path):
         return None
     if any(os.stat(checked).st_mode & _LOOSE_MODE_BITS for checked in (os.path.dirname(path), path)):
-        _logger.warning("Ignoring trusted widening state in %s: group or other bits are set", _TRUSTED_STATE_DIR)
+        _logger.warning("Ignoring the trusted widening state: group or other bits are set")
         return None
     try:
         with open(path, encoding="utf-8") as handle:
             data = json.load(handle)
-    except (OSError, ValueError) as exc:
-        _logger.warning("Ignoring unreadable trusted widening state in %s: %s", _TRUSTED_STATE_DIR, type(exc).__name__)
+    except (OSError, ValueError):
+        _logger.warning("Ignoring the unreadable trusted widening state")
         return None
     if not isinstance(data, dict) or data.get("version") != _STATE_VERSION or not isinstance(data.get("plans"), dict):
-        _logger.warning("Ignoring malformed trusted widening state in %s", _TRUSTED_STATE_DIR)
+        _logger.warning("Ignoring the malformed trusted widening state")
         return None
     return data
 

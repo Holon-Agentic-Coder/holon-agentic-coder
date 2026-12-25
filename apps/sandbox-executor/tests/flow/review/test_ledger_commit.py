@@ -5,6 +5,8 @@ import subprocess
 import pytest
 from sandbox_executor.agent_runner import SANDBOX_WORKSPACE_MOUNT
 from sandbox_executor.flow.review import ledger_authorship, ledger_commit
+from sandbox_executor.flow.stages import recorded_touch_sets
+from sandbox_executor.out_of_touch_set_evidence import CORRECTION_RECORDED_BY
 from sandbox_executor.review_target import ReviewTarget
 from sandbox_executor.worktree_head import restore_branch
 
@@ -62,6 +64,20 @@ def test_a_plans_row_the_engine_wrote_is_still_committed(tmp_path, tmp_path_fact
 
     assert commit is not None
     assert _git(work, "show", "--name-only", "--format=", "HEAD").splitlines() == [PLANS]
+
+
+def test_a_correction_row_the_trusted_state_cannot_record_returns_the_error(tmp_path, tmp_path_factory, monkeypatch):
+    _origin, work = flow_worktree_copy(tmp_path_factory, tmp_path)
+
+    def _unwritable(*_args):
+        raise OSError("state dir is read-only")
+
+    monkeypatch.setattr(recorded_touch_sets, "_record_widening", _unwritable)
+    row = {"plan_id": "P-1", "touch_set": [{"path": "src/w.py"}], "correction_recorded_by": CORRECTION_RECORDED_BY}
+
+    error = ledger_authorship._record_engine_plan_row(execution_context(repo_dir=str(work)), row, "HEAD")
+
+    assert error is not None and "state dir is read-only" in error and "scope gate will not see" in error
 
 
 def test_the_commit_carries_the_review_identity_and_no_co_author(tmp_path, tmp_path_factory):

@@ -370,3 +370,30 @@ def test_row_order_and_equal_revision_duplicates_do_not_change_the_result(tmp_pa
         results.append(_gate(repo, head)[0])
 
     assert results == [(_no_state_blocker("src/stray.py"),)] * 3
+
+
+@pytest.mark.parametrize("published", [True, False])
+def test_only_a_plan_branch_row_origin_holds_widens_the_gate(tmp_path: Path, published: bool) -> None:
+    repo = _init_repo(tmp_path)
+    _add_plan_branch(repo, PLAN_BRANCH, [{"path": "src/planned.py"}], published=published)
+    head = _feature_commit(repo, {"src/planned.py": "p = 1\n"})
+
+    blockers, ctx = _gate(repo, head)
+
+    assert blockers == (() if published else (_no_state_blocker("src/planned.py"),))
+    assert ("blocked_on" in ctx.review_state) is not published
+
+
+def test_an_unlistable_origin_is_reported_without_a_replan_halt(tmp_path: Path) -> None:
+    repo = _init_repo(tmp_path)
+    _add_plan_branch(repo, PLAN_BRANCH, [{"path": "src/planned.py"}])
+    head = _feature_commit(repo, {"src/planned.py": "p = 1\n"})
+    run_git(["remote", "set-url", "origin", str(tmp_path / "missing.git")], cwd=str(repo))
+
+    blockers, ctx = _gate(repo, head)
+
+    assert blockers == (
+        "changed file outside intent scope and plan touch set: src/planned.py (origin could not be listed to "
+        "verify the plan branch of P-1-plan; retry once origin is reachable)",
+    )
+    assert "blocked_on" not in ctx.review_state

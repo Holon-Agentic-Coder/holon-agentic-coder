@@ -72,11 +72,10 @@ def _record_review_widening(context: FlowContext, row: dict[str, Any], pushed_sh
     return _record_host_widening(context, plan_branch, paths, f"review widening of {row.get('plan_id') or plan_branch}")
 
 
-def _record_engine_plan_row(context: FlowContext, row: dict[str, Any], pushed_sha: str) -> None:
+def _record_engine_plan_row(context: FlowContext, row: dict[str, Any], pushed_sha: str) -> str | None:
     _ENGINE_PLAN_ROW_DIGESTS.add(str(_row_digest(row)))
     error = _record_review_widening(context, row, pushed_sha)
-    if error is not None:
-        context.log(f"Warning: {error}; the scope gate will not see this widening.")
+    return None if error is None else f"{error}; the scope gate will not see this widening"
 
 
 def _engine_authored_ledger_paths(

@@ -4,6 +4,7 @@ import operator
 import os
 import subprocess
 from collections import Counter
+from collections.abc import Callable
 from functools import reduce
 
 from sandbox_executor.git import run_git
@@ -81,14 +82,21 @@ def _published_tips(repo_dir: str) -> list[str] | None:
 
 
 class _Published:
-    def __init__(self, repo_dir: str, tips: list[str] | None = None) -> None:
+    def __init__(
+        self, repo_dir: str, tips: list[str] | None = None, list_tips: Callable[[str], list[str] | None] | None = None
+    ) -> None:
         self._repo_dir = repo_dir
         self._tips = tips
         self._listed = tips is not None
+        self._list_tips = list_tips or _published_tips
+
+    @property
+    def unreachable(self) -> bool:
+        return self._listed and self._tips is None
 
     def __call__(self, commit: str) -> bool:
         if not self._listed:
-            self._tips, self._listed = _published_tips(self._repo_dir), True
+            self._tips, self._listed = self._list_tips(self._repo_dir), True
         if not self._tips:
             return False
         # why: --ignore-missing skips unfetched origin tips, so a commit only they hold is conservatively refused

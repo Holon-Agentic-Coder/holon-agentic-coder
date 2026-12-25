@@ -19,7 +19,7 @@ def _is_checkable_range(context: FlowContext, base_sha: str, head_sha: str) -> b
     return bool(repo_dir) and os.path.exists(os.path.join(repo_dir, ".git"))
 
 
-def _resolver_historical_plan_refusal(
+def _historical_plans_path_refusal(
     context: FlowContext, target: ReviewTarget, base_sha: str, head_sha: str
 ) -> str | None:
     if not _is_checkable_range(context, base_sha, head_sha):
@@ -37,7 +37,7 @@ def _resolver_historical_plan_refusal(
 
 
 def _resolver_commit_refusal(context: FlowContext, target: ReviewTarget, base_sha: str, head_sha: str) -> str | None:
-    historical = _resolver_historical_plan_refusal(context, target, base_sha, head_sha)
+    historical = _historical_plans_path_refusal(context, target, base_sha, head_sha)
     if historical is not None or not _is_checkable_range(context, base_sha, head_sha):
         return historical
     return range_plan_ledger_refusal(context.target_worktree, base_sha, head_sha)

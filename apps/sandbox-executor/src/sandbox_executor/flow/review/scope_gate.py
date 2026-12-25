@@ -16,8 +16,9 @@ if TYPE_CHECKING:
     from sandbox_executor.flow.stages.recorded_touch_sets import _RecordedTouchSet
 
 _OUTSIDE_SCOPE_BLOCKER = "changed file outside intent scope and plan touch set"
-# why: equal to recorded_touch_sets._NO_STATE, which a runtime import would load flow.stages for entrypoint.review_loop.
+# why: equal to recorded_touch_sets statuses; a runtime import would load flow.stages for entrypoint.review_loop.
 _NO_STATE = "no_state"
+_ORIGIN_UNREACHABLE = "origin_unreachable"
 # why: carried_findings owns this halt record, but importing it would close an import cycle through the resolver.
 _BLOCKED_ON_KEY = "blocked_on"
 
@@ -117,15 +118,20 @@ def _allowed_touch_set(
     return _GateTouchSet(TouchSet(tuple(merged)), recorded)
 
 
-def _violation_blockers(
-    context: FlowContext, head_sha: str, violations: list[str], recorded: _RecordedTouchSet | None
-) -> tuple[str, ...]:
-    if recorded is None or recorded.status != _NO_STATE:
+def _violation_blockers(violations: list[str], recorded: _RecordedTouchSet | None) -> tuple[str, ...]:
+    if recorded is None or recorded.status not in (_NO_STATE, _ORIGIN_UNREACHABLE):
         return tuple(f"{_OUTSIDE_SCOPE_BLOCKER}: {path}" for path in violations)
-    way_on = f"({recorded.refused_reason}; the way on is a re-plan that records it in the touch set)"
-    blockers = tuple(f"{_OUTSIDE_SCOPE_BLOCKER}: {path} {way_on}" for path in violations)
+    way_on = (
+        "retry once origin is reachable"
+        if recorded.status == _ORIGIN_UNREACHABLE
+        else "the way on is a re-plan that records it in the touch set"
+    )
+    detail = f"({recorded.refused_reason}; {way_on})"
+    return tuple(f"{_OUTSIDE_SCOPE_BLOCKER}: {path} {detail}" for path in violations)
+
+
+def _halt_for_replan(context: FlowContext, head_sha: str, blockers: tuple[str, ...]) -> None:
     context.review_state[_BLOCKED_ON_KEY] = {"head_sha": head_sha, "finding_ids": [], "reason": "; ".join(blockers)}
-    return blockers
 
 
 def scope_gate_blockers(
@@ -151,4 +157,9 @@ def scope_gate_blockers(
         return ()
     gate_set = _allowed_touch_set(context, repo_dir, head_sha, scope_entries)
     violations = out_of_set_files(gate_set.allowed, changed)
-    return _violation_blockers(context, head_sha, violations, gate_set.recorded) if violations else ()
+    if not violations:
+        return ()
+    blockers = _violation_blockers(violations, gate_set.recorded)
+    if gate_set.recorded is not None and gate_set.recorded.status == _NO_STATE:
+        _halt_for_replan(context, head_sha, blockers)
+    return blockers

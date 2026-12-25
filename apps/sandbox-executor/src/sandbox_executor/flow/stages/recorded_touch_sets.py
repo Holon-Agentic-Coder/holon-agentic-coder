@@ -6,6 +6,7 @@ from typing import Any
 
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.git_refs_ledger import _parse_ledger_revision
+from sandbox_executor.flow.host_remote import _retried_published_tips
 from sandbox_executor.flow.trusted_widenings import (
     _read_plan_record,
     _record_accepted,
@@ -22,6 +23,7 @@ from sandbox_executor.touch_set import TouchSet, TouchSetEntry
 
 _RECORDED = "recorded"
 _NO_STATE = "no_state"
+_ORIGIN_UNREACHABLE = "origin_unreachable"
 _UNKNOWN_RUN = "unknown-run"
 _STATE_WRITE_FAILURES = (OSError, ValueError, _TrustedStateLocationError)
 
@@ -96,9 +98,11 @@ def _top_revision_touch_set(repo_dir: str, commit: str, plan_branch: str) -> Tou
     return _union_of_entries([parsed for revision, parsed in ranked if revision == top_revision])
 
 
-def _plan_branch_touch_set(repo_dir: str, plan_branch: str, target_branch: str) -> TouchSet | None:
+def _plan_branch_touch_set(
+    repo_dir: str, plan_branch: str, target_branch: str, published: _Published | None = None
+) -> TouchSet | None:
     # why: a plan branch forks from the target branch, so without its ref the target's merged rows stand in for it.
-    published = _Published(repo_dir)
+    published = published or _Published(repo_dir, list_tips=_retried_published_tips)
     for branch in (plan_branch, target_branch):
         commit = _branch_commit(repo_dir, branch)
         if not commit:
@@ -119,10 +123,13 @@ def _recorded_touch_set(context: FlowContext, repo_dir: str, plan_branch: str) -
     plan_id = _plan_key(plan_branch)
     record = _read_plan_record(repo_dir, plan_id)
     if record is None:
+        published = _Published(repo_dir, list_tips=_retried_published_tips)
+        accepted = _plan_branch_touch_set(repo_dir, plan_branch, context.target_branch, published)
+        if published.unreachable:
+            reason = f"origin could not be listed to verify the plan branch of {plan_id}"
+            return _RecordedTouchSet(plan_id, accepted, (), _ORIGIN_UNREACHABLE, reason)
         reason = f"no host record of a widening for {plan_id}"
-        return _RecordedTouchSet(
-            plan_id, _plan_branch_touch_set(repo_dir, plan_branch, context.target_branch), (), _NO_STATE, reason
-        )
+        return _RecordedTouchSet(plan_id, accepted, (), _NO_STATE, reason)
     accepted = TouchSet.from_row(list(record.accepted)) if record.accepted is not None else None
     if accepted is None:
         if record.accepted is not None:

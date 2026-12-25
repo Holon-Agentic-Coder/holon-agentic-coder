@@ -193,4 +193,5 @@ class SlotStageBudgets:
         return kept, budget_parked
 
     def unparked(self, entries: Iterable[WorkEntry]) -> list[WorkEntry]:
-        return self.split_parked(entries)[0]
+        kept, _parked = self.split_parked(entries)
+        return kept

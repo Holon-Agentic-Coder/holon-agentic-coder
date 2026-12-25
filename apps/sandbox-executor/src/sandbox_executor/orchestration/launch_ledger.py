@@ -130,6 +130,7 @@ class JsonlRowFile:
         return rows
 
     def append_row(self, row: dict[str, Any]) -> None:
+        self._path.parent.mkdir(parents=True, exist_ok=True)
         append_jsonl_row(self._path, row)
 
 

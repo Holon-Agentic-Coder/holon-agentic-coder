@@ -210,6 +210,7 @@ class StageMetricsLog:
         self._path = Path(path)
 
     def record(self, measurement: MetricsRow) -> None:
+        self._path.parent.mkdir(parents=True, exist_ok=True)
         append_jsonl_row(self._path, measurement.to_row())
 
     def read_log(self) -> MetricsLogRead:
@@ -238,7 +239,8 @@ class StageMetricsLog:
         return MetricsLogRead(rows, malformed_lines, False)
 
     def rows(self) -> list[dict[str, Any]]:
-        return self.read_log().rows
+        log_read = self.read_log()
+        return log_read.rows
 
 
 def _selected_attempt_rows(rows: list[dict[str, Any]], card_id: str) -> list[dict[str, Any]]:

@@ -163,7 +163,8 @@ def _merge_spans(spans: list[Span]) -> list[Span]:
 
 
 def _clip_spans(spans: list[Span], window_start: float, window_end: float) -> list[Span]:
-    return _merge_spans([(max(start, window_start), min(end, window_end)) for start, end in spans])
+    clipped = [(max(start, window_start), min(end, window_end)) for start, end in spans]
+    return _merge_spans(clipped)
 
 
 def _subtract_spans(base: list[Span], cut: list[Span]) -> list[Span]:
@@ -188,7 +189,8 @@ def _subtract_spans(base: list[Span], cut: list[Span]) -> list[Span]:
 
 
 def _span_seconds(spans: list[Span]) -> float:
-    return math.fsum(end - start for start, end in spans)
+    durations = [end - start for start, end in spans]
+    return math.fsum(durations)
 
 
 def _row_span(row: dict[str, Any]) -> Span | None:

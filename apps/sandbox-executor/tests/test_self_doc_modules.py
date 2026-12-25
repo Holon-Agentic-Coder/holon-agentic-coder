@@ -175,6 +175,7 @@ GOVERNED_MODULES_BY_PACKAGE: dict[str, tuple[str, ...]] = {
         "promote.py",
         "promote_insert.py",
         "promote_threshold.py",
+        "promoted_fragment.py",
         "query.py",
         "query_filters.py",
         "reconcile.py",

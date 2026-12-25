@@ -34,6 +34,7 @@ GOAL_WORDINGS = [
     ("Tests never sleep for real", constructs.SLEEPING_CALL),
     ("The pid wait uses no sleep and no retry", constructs.SLEEPING_CALL),
     ("The rule never reads the environment", constructs.ENVIRONMENT_READ),
+    ("No test may sleep", constructs.SLEEPING_CALL),
 ]
 PERMITTING_SENTENCES = [
     "Tests may sleep through the injected clock",
@@ -111,6 +112,26 @@ def test_imported_environment_mapping_is_reported_at_its_subscript(repo: PlanTip
     hits = _construct_hits(repo, "Do not read environment variables")
 
     assert hits == [(f"{SOURCE_FILE}:{line_number}", ENVIRONMENT_DETAIL)]
+
+
+def test_quoted_literal_alone_keeps_the_tree_check_to_that_name(repo: PlanTipRepo) -> None:
+    async_sleep = ".".join(("asyncio", "sleep"))
+    line_number = repo.append(
+        SOURCE_FILE,
+        f"import asyncio\nimport time\n\n\ndef wait():\n    {'.'.join(('time', 'sleep'))}(1)\n\n\n"
+        "async def pause():\n"
+        f"    await {async_sleep}(1)\n",
+    )
+
+    hits = _construct_hits(repo, f"Use the injected clock instead of {async_sleep}")
+
+    assert hits == [(f"{SOURCE_FILE}:{line_number}", f"{constructs.SLEEPING_CALL} `{async_sleep}`")]
+
+
+def test_environment_write_is_not_reported_by_a_read_ban(repo: PlanTipRepo) -> None:
+    repo.append(SOURCE_FILE, "import os\n\n\ndef export():\n    os.putenv('HOME', '/tmp')\n")
+
+    assert _construct_hits(repo, "Do not read environment variables") == []
 
 
 def test_tuple_handler_holding_the_broad_class_is_reported_at_its_handler(repo: PlanTipRepo) -> None:

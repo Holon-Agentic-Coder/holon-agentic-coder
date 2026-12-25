@@ -24,6 +24,7 @@ from sandbox_executor.entrypoint.executor.self_check_skipped_cases import (
 )
 from sandbox_executor.entrypoint.executor.self_check_test_reach import (
     CONFTEST_NAME,
+    STOPPED_IMPORT_REACH,
     STOPPED_REACH,
     UNREADABLE_FILE,
     ImportGraph,
@@ -167,7 +168,9 @@ def discovered_tests(
     unrun = (
         *((path, OVER_DISCOVERY_LIMIT) for path in unedited[DEFAULT_IMPACTED_TEST_CAP:]),
         *((path, STOPPED_REACH) for path in head_graph.left_out),
-        *((path, UNREADABLE_FILE) for path in head_graph.unreadable),
+        *((path, STOPPED_IMPORT_REACH) for path in head_graph.stopped_importers if path not in found),
+        # why: reach starts from a changed source, so its own parse never hides a test reaching it.
+        *((path, UNREADABLE_FILE) for path in head_graph.unreadable if path not in selection.source_paths),
     )
     return SelectedTests(tuple(unedited[:DEFAULT_IMPACTED_TEST_CAP]), (), unrun)
 

@@ -134,7 +134,8 @@ def now_skipping(comparison: PlanTipComparison, run_path: str, test_file: str, e
         skipped = tuple(on_run_path(case, test_file) for case, outcome in head.items() if outcome == SKIPPED)
         if not skipped:
             return ComparedCases(not_compared=((test_file, SKIP_COMPARISON_NOT_POSSIBLE),))
-        BaseSnapshot(comparison.worktree, comparison.plan_tip, recording)(skipped)
+        if not BaseSnapshot(comparison.worktree, comparison.plan_tip, recording)(skipped).ran:
+            return ComparedCases(not_compared=tuple((case, SKIP_COMPARISON_NOT_POSSIBLE) for case in skipped))
         return compared_skips(skipped, recorded_outcomes(recording.report_path, test_file), test_file)
 
 

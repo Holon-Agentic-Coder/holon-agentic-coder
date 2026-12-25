@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from pathlib import PurePosixPath
 
 from sandbox_executor.entrypoint.executor_impacted_tests import (
+    _PRUNED_DIRECTORIES,
     _candidate_test_files,
     _imported_dotted_names,
     _imports_any_module,
@@ -18,20 +19,19 @@ from sandbox_executor.entrypoint.executor_impacted_tests import (
 from sandbox_executor.git import GitRunner
 
 CONFTEST_NAME = "conftest.py"
-TESTS_PATH_SEGMENT = "tests"
 FIXTURE_DECORATOR = "fixture"
 AUTOUSE_KEYWORD = "autouse"
 STOPPED_REACH = "not run, test reach discovery was stopped by the seconds budget before this file was read"
+STOPPED_IMPORT_REACH = (
+    "not run, test reach discovery was stopped by the seconds budget before a file this test imports was read"
+)
 UNREADABLE_FILE = "not read, test reach discovery could not parse this file, so the tests it reaches were not run"
+PYTHON_SUFFIX = ".py"
 NAMED_SOURCE_SUFFIXES = (".sh", ".json", ".yaml", ".yml", ".toml")
 SHEBANG = "#!"
 _TRACKED_LISTING = ["ls-files", "--cached", "-z"]
 
 FixtureDefinitions = dict[str, tuple[str, bool]]
-
-
-def under_tests_directory(path: str) -> bool:
-    return TESTS_PATH_SEGMENT in PurePosixPath(path).parts[:-1]
 
 
 def parsed_text(text: str, path: str) -> ast.Module | None:
@@ -148,6 +148,7 @@ class ImportGraph:
     left_out: tuple[str, ...] = ()
     unreadable: tuple[str, ...] = ()
     plan_tip_text: Callable[[str], str] | None = None
+    stopped_importers: tuple[str, ...] = ()
 
     def importers_by_last_name(self) -> dict[str, set[str]]:
         importers: dict[str, set[str]] = defaultdict(set)
@@ -204,28 +205,54 @@ class ImportGraph:
         reached = set(layer)
         ordered = sorted(path for path in layer - start if _is_test_module(path))
         while layer:
-            # why: hops go through test helpers and fixtures only; following source imports reached most of the suite.
-            hops = {path for path in layer - changed_fixture_files if path in start or under_tests_directory(path)}
-            layer = self.next_layer(hops, importers, reached) - reached
+            layer = self.next_layer(layer - changed_fixture_files, importers, reached) - reached
             reached |= layer
             ordered.extend(sorted(path for path in layer if _is_test_module(path)))
         return tuple(ordered)
 
 
+def source_files(worktree: str, tests_side: Iterable[str]) -> list[str]:
+    known = set(tests_side)
+    found: list[str] = []
+    for directory, dirnames, filenames in os.walk(worktree):
+        dirnames[:] = sorted(name for name in dirnames if name not in _PRUNED_DIRECTORIES)
+        relative_directory = os.path.relpath(directory, worktree).replace(os.sep, "/")
+        paths = (os.path.normpath(f"{relative_directory}/{name}") for name in sorted(filenames))
+        found.extend(path for path in paths if path.endswith(PYTHON_SUFFIX) and path not in known)
+    return found
+
+
+def importers_of_unread(imports: Mapping[str, frozenset[str]], unread: Iterable[str]) -> tuple[str, ...]:
+    graph = ImportGraph(imports=imports)
+    importers = graph.importers_by_last_name()
+    layer = set(unread)
+    reached = set(layer)
+    while layer:
+        layer = set().union(*(graph.importers_of(path, importers) for path in layer)) - reached
+        reached |= layer
+    fixture_files = [path for path in unread if os.path.basename(path) == CONFTEST_NAME]
+    reached |= set().union(*map(graph.under_fixture_file, fixture_files))
+    return tuple(sorted(path for path in reached if path in imports and _is_test_module(path)))
+
+
 def import_graph(
     worktree: str, deadline: float, clock: Callable[[], float], plan_tip_text: Callable[[str], str] | None = None
 ) -> ImportGraph:
-    candidates = _candidate_test_files(worktree)
+    tests_side = _candidate_test_files(worktree)
+    # why: source modules join the graph so a test reaching the change through other source modules is run.
+    candidates = [*tests_side, *source_files(worktree, tests_side)]
     imports: dict[str, frozenset[str]] = {}
     unreadable: list[str] = []
     for position, path in enumerate(candidates):
         if deadline - clock() <= 0:
-            left_out = tuple(candidate for candidate in candidates[position:] if _is_test_module(candidate))
-            return ImportGraph(worktree, imports, left_out, tuple(unreadable), plan_tip_text)
+            unread = candidates[position:]
+            left_out = tuple(candidate for candidate in unread if _is_test_module(candidate))
+            stopped = importers_of_unread(imports, unread)
+            return ImportGraph(worktree, imports, left_out, tuple(unreadable), plan_tip_text, stopped)
         text = read_text(worktree, path)
         tree = parsed_text(text, path) if text is not None else None
         if tree is not None:
             imports[path] = frozenset(_imported_dotted_names(tree))
-        elif _is_test_module(path) or os.path.basename(path) == CONFTEST_NAME:
+        else:
             unreadable.append(path)
     return ImportGraph(worktree, imports, (), tuple(unreadable), plan_tip_text)

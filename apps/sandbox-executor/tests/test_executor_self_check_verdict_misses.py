@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from sandbox_executor.entrypoint import test_failure_classify as failure_classify
 from sandbox_executor.entrypoint.executor import self_check
 from sandbox_executor.entrypoint.executor import self_check_base_tests as base_tests
 from sandbox_executor.entrypoint.executor import self_check_plan_tip as plan_tip_check
@@ -162,6 +163,44 @@ def test_test_reaching_the_source_through_a_helper_is_run_and_its_case_listed(re
     assert [argv[-1] for argv in session.argument_lists[:3]] == [IMPORTER_FILE, FIXTURE_USER, HELPER_TEST]
 
 
+def test_test_reaching_the_source_through_another_source_module_is_run(repo: PlanTipRepo) -> None:
+    policy_test = "tests/test_policy.py"
+    repo.write("src/policy.py", "from src.rules import accepts\n\n\ndef allowed(rule):\n    return accepts(rule)\n")
+    repo.write(
+        policy_test,
+        "from src.policy import allowed\n\n\ndef test_allows_a_named_rule():\n    assert allowed('named')\n",
+    )
+    repo.commit_as_plan_tip()
+    repo.replace(SOURCE_FILE, BASE_RULE, NARROWED_RULE)
+    policy_case = f"{policy_test}::test_allows_a_named_rule"
+    session = FailingFileSession({policy_test: f"FAILED {policy_case} - assert False\n"})
+
+    report = base_tests.changed_base_verdicts(str(repo.root), repo.plan_tip, [SOURCE_FILE], repo.git, session)
+
+    assert report.changed_test_cases == (policy_case,)
+
+
+def test_unparseable_helper_under_tests_is_an_unreadable_file(repo: PlanTipRepo) -> None:
+    repo.write("tests/broken_helper.py", "def broken(:\n")
+
+    graph = test_reach.import_graph(str(repo.root), math.inf, lambda: 0.0, None)
+
+    assert "tests/broken_helper.py" in graph.unreadable
+
+
+def test_stopped_reach_lists_a_read_test_importing_an_unread_helper(repo: PlanTipRepo) -> None:
+    late_test = "tests/test_aa_late.py"
+    repo.write(late_test, "from tests.zz_late_helper import accepted\n\n\ndef test_late():\n    assert accepted('x')\n")
+    repo.write("tests/zz_late_helper.py", HELPER)
+    readings = iter([*([0.0] * 7), 10.0])
+
+    graph = test_reach.import_graph(str(repo.root), 5.0, partial(next, readings), None)
+
+    assert graph.left_out == ()
+    assert late_test in graph.stopped_importers
+    assert PLAIN_USER not in graph.stopped_importers
+
+
 def test_test_using_a_conftest_fixture_built_on_the_source_is_run_and_a_plain_fixture_user_is_not(
     repo: PlanTipRepo,
 ) -> None:
@@ -295,6 +334,19 @@ def test_skip_with_no_plan_tip_report_lists_each_skipped_case_as_uncompared(
     report = base_tests.changed_base_verdicts(str(repo.root), repo.plan_tip, [SOURCE_FILE], repo.git, session)
 
     assert ((ACCEPTS_CASE, skipped_cases.SKIP_COMPARISON_NOT_POSSIBLE)) in report.uncomparable_test_cases
+
+
+def test_skip_with_a_plan_tip_snapshot_that_did_not_run_lists_each_skipped_case_as_uncompared(
+    repo: PlanTipRepo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(failure_classify, "_extract_snapshot", lambda worktree, commit, root: False)
+    head = _junit((IMPORTER_CLASSNAME, "test_accepts_a_named_rule", True))
+    session = JunitSession([(0, "1 skipped in 0.01s\n", None), (0, "", head)])
+
+    report = base_tests.changed_base_verdicts(str(repo.root), repo.plan_tip, [SOURCE_FILE], repo.git, session)
+
+    assert ((ACCEPTS_CASE, skipped_cases.SKIP_COMPARISON_NOT_POSSIBLE)) in report.uncomparable_test_cases
+    assert report.changed_with_detail == ()
 
 
 def test_skip_comparison_stopped_by_the_budget_is_an_uncompared_file(repo: PlanTipRepo) -> None:

@@ -46,8 +46,9 @@ def _word_after(words: list[str], position: int) -> str:
 
 
 def _is_negated_permit(words: list[str], position: int) -> bool:
-    neighbours = words[max(position - 1, 0) : position] + words[position + 1 : position + 2]
-    return any(word in NEGATION_WORDS for word in neighbours)
+    # why: a negation earlier in the clause, as in "no test may sleep", negates the permit as well.
+    preceding_or_next = words[:position] + words[position + 1 : position + 2]
+    return any(word in NEGATION_WORDS for word in preceding_or_next)
 
 
 def banned_words(words: list[str]) -> list[str]:

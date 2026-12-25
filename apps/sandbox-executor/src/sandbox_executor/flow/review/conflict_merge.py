@@ -12,6 +12,7 @@ from sandbox_executor.flow.ledger_reconcile import reconcile_ledger_file
 from sandbox_executor.flow.review.git_identity import REVIEW_GIT_ENV
 from sandbox_executor.git import run_git
 from sandbox_executor.ledger import LedgerRewriteError
+from sandbox_executor.ledger.promoted_fragment import PromotedFragmentRefusal, resolve_promoted_fragment
 from sandbox_executor.redaction import redact_agent_secrets
 
 
@@ -22,6 +23,18 @@ class _MergeOutcome:
     conflicting_paths: tuple[str, ...] = ()
     error: str = ""
     head_sha: str = ""
+
+
+def _ledger_path_resolution_error(worktree: str, path: str) -> str:
+    try:
+        if resolve_promoted_fragment(worktree, path):
+            return ""
+    except PromotedFragmentRefusal as exc:
+        return redact_agent_secrets(str(exc))
+    if not reconcile_ledger_file(os.path.join(worktree, path), prefix_side="theirs"):
+        return f"could not reconcile {path}"
+    run_git(["add", path], cwd=worktree)
+    return ""
 
 
 def _merge_target_ledger_only(worktree: str, target_ref: str, message: str) -> _MergeOutcome:
@@ -37,10 +50,10 @@ def _merge_target_ledger_only(worktree: str, target_ref: str, message: str) -> _
         return _MergeOutcome(merged=False, conflicting_paths=paths, error=error)
     # why: ledger rows reconcile mechanically by created_at, so a ledger-only merge runs no tests.
     for path in paths:
-        if not reconcile_ledger_file(os.path.join(worktree, path), prefix_side="theirs"):
+        error = _ledger_path_resolution_error(worktree, path)
+        if error:
             run_git(["merge", "--abort"], cwd=worktree, check=False)
-            return _MergeOutcome(merged=False, conflicting_paths=paths, error=f"could not reconcile {path}")
-        run_git(["add", path], cwd=worktree)
+            return _MergeOutcome(merged=False, conflicting_paths=paths, error=error)
     run_git(["commit", "-m", message], cwd=worktree, env=env)
     return _MergeOutcome(merged=True, ledger_only=True, conflicting_paths=paths)
 

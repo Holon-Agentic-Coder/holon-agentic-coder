@@ -126,7 +126,8 @@ def _merge_in_worktree(worktree: str, source_ref: str, message: str) -> tuple[st
         return None, ()
     unmerged = run_git(["diff", "--name-only", "--diff-filter=U"], cwd=worktree, check=False).stdout or ""
     conflicts = tuple(sorted(path for path in unmerged.splitlines() if path))
-    reason = _ledger_resolution_failure(worktree)
+    git_error = redact_agent_secrets((merge.stderr or merge.stdout or "").strip())
+    reason = _ledger_resolution_failure(worktree) if conflicts else git_error or "no unmerged path could be read"
     if reason is None:
         return None, ()
     run_git(["merge", "--abort"], cwd=worktree, check=False)

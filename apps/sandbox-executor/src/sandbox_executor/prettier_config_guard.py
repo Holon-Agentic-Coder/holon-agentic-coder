@@ -67,23 +67,12 @@ def _directory_holds_prettier_config(directory: Path) -> bool:
     return _package_json_declares_prettier(directory) or _package_yaml_declares_prettier(directory)
 
 
-def has_own_prettier_config(repo_root: str | Path, file_path: str | Path) -> bool:
-    return any(
-        _directory_holds_prettier_config(directory) for directory in _directories_up_to_root(repo_root, file_path)
-    )
-
-
-def has_own_editorconfig(repo_root: str | Path, file_path: str | Path) -> bool:
-    return any(
-        (directory / EDITORCONFIG_FILE_NAME).is_file() for directory in _directories_up_to_root(repo_root, file_path)
-    )
-
-
 def config_isolation_flags(repo_root: str | Path, file_path: str | Path) -> tuple[str, ...]:
+    directories = _directories_up_to_root(repo_root, file_path)
     flags: list[str] = []
-    if not has_own_prettier_config(repo_root, file_path):
+    if not any(_directory_holds_prettier_config(directory) for directory in directories):
         flags.append(NO_CONFIG_FLAG)
-    if not has_own_editorconfig(repo_root, file_path):
+    if not any((directory / EDITORCONFIG_FILE_NAME).is_file() for directory in directories):
         flags.append(NO_EDITORCONFIG_FLAG)
     return tuple(flags)
 

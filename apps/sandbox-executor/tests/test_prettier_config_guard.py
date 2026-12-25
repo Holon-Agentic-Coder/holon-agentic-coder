@@ -11,8 +11,6 @@ from sandbox_executor.prettier_config_guard import (
     NO_EDITORCONFIG_FLAG,
     config_isolation_flags,
     group_files_by_isolation_flags,
-    has_own_editorconfig,
-    has_own_prettier_config,
 )
 
 from tests.process_helpers import checked_git
@@ -69,7 +67,6 @@ def test_target_below_a_strict_parent_config_without_own_config_is_fully_isolate
 def test_own_root_config_is_honoured(git_target, file_name, content):
     _write(git_target / file_name, content)
 
-    assert has_own_prettier_config(git_target, "README.md")
     assert config_isolation_flags(git_target, "README.md") == (NO_EDITORCONFIG_FLAG,)
 
 
@@ -100,7 +97,6 @@ def test_subdirectory_config_applies_only_below_it(git_target):
 def test_own_editorconfig_clears_only_the_editorconfig_flag(git_target):
     _write(git_target / ".editorconfig", "root = true\n")
 
-    assert has_own_editorconfig(git_target, "README.md")
     assert config_isolation_flags(git_target, "README.md") == (NO_CONFIG_FLAG,)
 
 

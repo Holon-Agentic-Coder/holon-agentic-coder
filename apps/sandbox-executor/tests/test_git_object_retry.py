@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import functools
 import logging
+import os
 import subprocess
 import threading
 from collections.abc import Callable
@@ -178,10 +179,13 @@ def test_retry_safe_commands_are_listed(command: list[str]) -> None:
         ["git", "--unknown-option", "status"],
     ],
 )
-def test_unlisted_git_commands_run_once_and_still_carry_the_note_first(command: list[str], waits: list[float]) -> None:
+def test_unlisted_git_commands_run_once_and_still_carry_the_note_first(
+    command: list[str], waits: list[float], tmp_path: Path
+) -> None:
+    repo = str(tmp_path / "missing-repo")
     assert not is_retry_safe(command)
     git = ScriptedGit(UNREADABLE_READ)
-    res = GitRepository("/repo", runner=git).run(command, check=False)
+    res = GitRepository(repo, runner=git).run(command, check=False)
     assert len(git.calls) == 1
     assert waits == []
     note = res.stderr.splitlines()[0]
@@ -223,21 +227,23 @@ def test_run_git_retries_a_transient_unreadable_object(
     ]
 
 
-def test_repository_runner_retries_a_transient_unreadable_object(waits: list[float]) -> None:
+def test_repository_runner_retries_a_transient_unreadable_object(waits: list[float], tmp_path: Path) -> None:
+    repo = str(tmp_path / "missing-repo")
     git = ScriptedGit(UNREADABLE_READ, UNREADABLE_READ, SUCCEEDED)
-    res = GitRepository("/repo", runner=git).run(["checkout", "--detach", "abc"])
+    res = GitRepository(repo, runner=git).run(["checkout", "--detach", "abc"])
     assert res.returncode == 0
     assert len(git.runs) == 3
     assert waits == [0.5, 1.0]
 
 
-def test_repository_runner_reads_the_proof_through_its_runner_without_check(waits: list[float]) -> None:
+def test_repository_runner_reads_the_proof_through_its_runner_without_check(waits: list[float], tmp_path: Path) -> None:
+    repo = str(tmp_path / "missing-repo")
     git = ScriptedGit(UNREADABLE_READ, SUCCEEDED)
-    GitRepository("/repo", runner=git).run(["-c", "safe.directory=/repo", "add", "a.txt"])
+    GitRepository(repo, runner=git).run(["-c", f"safe.directory={repo}", "add", "a.txt"])
     probes = [(cmd, kwargs) for cmd, kwargs in git.calls if cmd not in git.runs]
     assert probes
-    assert all(cmd[:3] == ["git", "-c", "safe.directory=/repo"] for cmd, _kwargs in probes)
-    assert all(kwargs["check"] is False and kwargs["cwd"] == "/repo" for _cmd, kwargs in probes)
+    assert all(cmd[:3] == ["git", "-c", f"safe.directory={repo}"] for cmd, _kwargs in probes)
+    assert all(kwargs["check"] is False and kwargs["cwd"] == repo for _cmd, kwargs in probes)
 
 
 def test_run_git_lasting_failure_puts_the_note_first(
@@ -265,11 +271,14 @@ def test_run_git_lasting_failure_without_check_returns_the_note_first(
     assert res.stderr == f"{NOTE}\n{UNREADABLE.strip()}"
 
 
-def test_runner_raising_called_process_error_keeps_its_type_and_shows_the_note_first(waits: list[float]) -> None:
+def test_runner_raising_called_process_error_keeps_its_type_and_shows_the_note_first(
+    waits: list[float], tmp_path: Path
+) -> None:
+    repo = str(tmp_path / "missing-repo")
     raised = subprocess.CalledProcessError(128, ["git", "fetch"], output="", stderr=UNREADABLE)
     git = ScriptedGit(raised)
     with pytest.raises(UnreadableObjectCalledProcessError) as exc_info:
-        GitRepository("/repo", runner=git).run(["fetch", "origin"])
+        GitRepository(repo, runner=git).run(["fetch", "origin"])
     assert len(git.runs) == 4
     assert isinstance(exc_info.value, subprocess.CalledProcessError)
     assert exc_info.value.returncode == 128
@@ -277,10 +286,11 @@ def test_runner_raising_called_process_error_keeps_its_type_and_shows_the_note_f
     assert exc_info.value.stderr.startswith(NOTE)
 
 
-def test_runner_raising_git_command_error_becomes_the_unreadable_subclass(waits: list[float]) -> None:
+def test_runner_raising_git_command_error_becomes_the_unreadable_subclass(waits: list[float], tmp_path: Path) -> None:
+    repo = str(tmp_path / "missing-repo")
     git = ScriptedGit(GitCommandError(128, "show HEAD", UNREADABLE.strip()))
     with pytest.raises(UnreadableObjectGitError) as exc_info:
-        GitRepository("/repo", runner=git).run(["show", "HEAD"])
+        GitRepository(repo, runner=git).run(["show", "HEAD"])
     assert len(git.runs) == 4
     assert exc_info.value.stderr.startswith(NOTE)
     assert str(exc_info.value).startswith(f"{NOTE}\nGit command failed")
@@ -288,8 +298,9 @@ def test_runner_raising_git_command_error_becomes_the_unreadable_subclass(waits:
 
 @pytest.mark.parametrize("error_type", ["git", "called_process"])
 def test_the_first_500_characters_of_a_long_error_name_the_object_and_resumable(
-    error_type: str, waits: list[float]
+    error_type: str, waits: list[float], tmp_path: Path
 ) -> None:
+    repo = str(tmp_path / "missing-repo")
     long_output = "warning: something unrelated\n" * 100 + UNREADABLE
     raised: BaseException = (
         GitCommandError(128, "fetch origin", long_output)
@@ -297,17 +308,18 @@ def test_the_first_500_characters_of_a_long_error_name_the_object_and_resumable(
         else subprocess.CalledProcessError(128, ["git", "fetch", "origin"], stderr=long_output)
     )
     with pytest.raises((UnreadableObjectGitError, UnreadableObjectCalledProcessError)) as exc_info:
-        GitRepository("/repo", runner=ScriptedGit(raised)).run(["fetch", "origin"])
+        GitRepository(repo, runner=ScriptedGit(raised)).run(["fetch", "origin"])
     head = str(exc_info.value)[:500]
     assert OBJECT_ID in head
     assert "resumable" in head
 
 
-def test_runner_raising_another_error_is_raised_unchanged(waits: list[float]) -> None:
+def test_runner_raising_another_error_is_raised_unchanged(waits: list[float], tmp_path: Path) -> None:
+    repo = str(tmp_path / "missing-repo")
     raised = subprocess.CalledProcessError(1, ["git", "merge"], stderr="CONFLICT")
     git = ScriptedGit(raised)
     with pytest.raises(subprocess.CalledProcessError) as exc_info:
-        GitRepository("/repo", runner=git).run(["fetch", "origin"])
+        GitRepository(repo, runner=git).run(["fetch", "origin"])
     assert exc_info.value is raised
     assert len(git.runs) == 1
 
@@ -323,14 +335,18 @@ def test_stage_command_runners_retry_a_transient_unreadable_object(
     assert waits == [0.5]
 
 
-def test_repository_runner_lasting_failure_without_check_returns_the_note_first(waits: list[float]) -> None:
-    res = GitRepository("/repo", runner=ScriptedGit(UNREADABLE_READ)).run(["status"], check=False)
+def test_repository_runner_lasting_failure_without_check_returns_the_note_first(
+    waits: list[float], tmp_path: Path
+) -> None:
+    repo = str(tmp_path / "missing-repo")
+    res = GitRepository(repo, runner=ScriptedGit(UNREADABLE_READ)).run(["status"], check=False)
     assert res.stderr.startswith(f"{NOTE}\n")
 
 
-def test_output_already_annotated_by_an_inner_runner_is_not_retried_again(waits: list[float]) -> None:
+def test_output_already_annotated_by_an_inner_runner_is_not_retried_again(waits: list[float], tmp_path: Path) -> None:
+    repo = str(tmp_path / "missing-repo")
     git = ScriptedGit(subprocess.CompletedProcess(["git"], 128, "", f"{NOTE}\n{UNREADABLE}"))
-    res = GitRepository("/repo", runner=git).run(["fetch", "origin"], check=False)
+    res = GitRepository(repo, runner=git).run(["fetch", "origin"], check=False)
     assert len(git.runs) == 1
     assert waits == []
     assert res.stderr.count(NOTE) == 1
@@ -349,10 +365,11 @@ def test_output_already_annotated_by_an_inner_runner_is_not_retried_again(waits:
     ],
 )
 def test_a_writer_whose_proof_is_unchanged_is_run_again(
-    command: list[str], probes: dict[str, list[Any]], waits: list[float]
+    command: list[str], probes: dict[str, list[Any]], waits: list[float], tmp_path: Path
 ) -> None:
+    repo = str(tmp_path / "missing-repo")
     git = ScriptedGit(UNREADABLE_READ, SUCCEEDED, probes=probes)
-    assert GitRepository("/repo", runner=git).run(command).returncode == 0
+    assert GitRepository(repo, runner=git).run(command).returncode == 0
     assert len(git.runs) == 2
 
 
@@ -398,10 +415,11 @@ def test_a_writer_whose_proof_is_unchanged_is_run_again(
     ],
 )
 def test_a_writer_that_changed_something_runs_once_and_keeps_the_first_error(
-    command: list[str], probes: dict[str, list[Any]], reason: str, waits: list[float]
+    command: list[str], probes: dict[str, list[Any]], reason: str, waits: list[float], tmp_path: Path
 ) -> None:
+    repo = str(tmp_path / "missing-repo")
     git = ScriptedGit(UNREADABLE_READ, SUCCEEDED, probes=probes)
-    res = GitRepository("/repo", runner=git).run(command, check=False)
+    res = GitRepository(repo, runner=git).run(command, check=False)
     assert len(git.runs) == 1
     assert waits == []
     assert res.returncode == 128
@@ -411,8 +429,9 @@ def test_a_writer_that_changed_something_runs_once_and_keeps_the_first_error(
 @pytest.mark.parametrize("extra", [[], ["--allow-empty"]])
 @pytest.mark.parametrize("raised", [False, True])
 def test_a_commit_that_landed_returns_success_after_one_commit(
-    extra: list[str], raised: bool, waits: list[float], caplog: pytest.LogCaptureFixture
+    extra: list[str], raised: bool, waits: list[float], caplog: pytest.LogCaptureFixture, tmp_path: Path
 ) -> None:
+    repo = str(tmp_path / "missing-repo")
     failure: Any = GitCommandError(128, "commit", UNREADABLE.strip()) if raised else UNREADABLE_READ
     probes: dict[str, list[Any]] = {
         HEAD: [read(0, OLD_HEAD), read(0, NEW_HEAD)],
@@ -421,7 +440,7 @@ def test_a_commit_that_landed_returns_success_after_one_commit(
     }
     git = ScriptedGit(failure, SUCCEEDED, probes=probes)
     with caplog.at_level(logging.WARNING, logger="sandbox_executor.git"):
-        res = GitRepository("/repo", runner=git).run(["commit", "-m", "x", *extra])
+        res = GitRepository(repo, runner=git).run(["commit", "-m", "x", *extra])
     assert res.returncode == 0
     assert git.runs == [["git", "commit", "-m", "x", *extra]]
     assert waits == []
@@ -429,7 +448,8 @@ def test_a_commit_that_landed_returns_success_after_one_commit(
     assert any(OBJECT_ID in record.getMessage() and "landed" in record.getMessage() for record in caplog.records)
 
 
-def test_a_first_commit_that_landed_on_an_unborn_branch_returns_success(waits: list[float]) -> None:
+def test_a_first_commit_that_landed_on_an_unborn_branch_returns_success(waits: list[float], tmp_path: Path) -> None:
+    repo = str(tmp_path / "missing-repo")
     probes: dict[str, list[Any]] = {
         HEAD: [read(1, ""), read(0, NEW_HEAD)],
         PARENT: [read(1, "")],
@@ -437,7 +457,7 @@ def test_a_first_commit_that_landed_on_an_unborn_branch_returns_success(waits: l
         DIFF_INDEX: [read(0, "")],
     }
     git = ScriptedGit(UNREADABLE_READ, SUCCEEDED, probes=probes)
-    assert GitRepository("/repo", runner=git).run(["commit", "-m", "x"]).returncode == 0
+    assert GitRepository(repo, runner=git).run(["commit", "-m", "x"]).returncode == 0
     assert len(git.runs) == 1
 
 
@@ -516,43 +536,47 @@ def test_threads_draw_from_one_wait_budget(fresh_wait_budget: WaitBudget, waits:
     assert sum(waits) == fresh_wait_budget.spent_seconds
 
 
-def test_runner_without_timeout_is_called_once_without_it() -> None:
+def test_runner_without_timeout_is_called_once_without_it(tmp_path: Path) -> None:
+    repo = str(tmp_path / "missing-repo")
     calls: list[tuple[list[str], str | None, bool, Any]] = []
 
     def runner(cmd: list[str], cwd: str | None = None, check: bool = True, env: Any = None) -> Any:
         calls.append((cmd, cwd, check, env))
         return SUCCEEDED
 
-    GitRepository("/repo", runner=runner).run(["status"], timeout=30)
-    assert calls == [(["git", "status"], "/repo", True, None)]
+    GitRepository(repo, runner=runner).run(["status"], timeout=30)
+    assert calls == [(["git", "status"], repo, True, None)]
 
 
-def test_runner_with_a_timeout_parameter_receives_it() -> None:
+def test_runner_with_a_timeout_parameter_receives_it(tmp_path: Path) -> None:
+    repo = str(tmp_path / "missing-repo")
     received: list[Any] = []
 
     def with_timeout(cmd: list[str], cwd: str, check: bool, env: Any, timeout: int | None) -> Any:
         received.append(timeout)
         return SUCCEEDED
 
-    GitRepository("/repo", runner=with_timeout).run(["status"], timeout=30)
+    GitRepository(repo, runner=with_timeout).run(["status"], timeout=30)
     assert received == [30]
 
 
-def test_keyword_forwarding_runner_is_called_once_without_timeout() -> None:
+def test_keyword_forwarding_runner_is_called_once_without_timeout(tmp_path: Path) -> None:
+    repo = str(tmp_path / "missing-repo")
     forwarded: list[dict[str, Any]] = []
 
     def forwarding(cmd: list[str], **kwargs: Any) -> Any:
         forwarded.append(kwargs)
         return SUCCEEDED
 
-    GitRepository("/repo", runner=forwarding).run(["status"], timeout=45)
-    assert forwarded == [{"cwd": "/repo", "check": True, "env": None}]
+    GitRepository(repo, runner=forwarding).run(["status"], timeout=45)
+    assert forwarded == [{"cwd": repo, "check": True, "env": None}]
 
 
-def test_runner_whose_own_type_error_is_not_masked_by_a_second_call() -> None:
+def test_runner_whose_own_type_error_is_not_masked_by_a_second_call(tmp_path: Path) -> None:
+    repo = str(tmp_path / "missing-repo")
     git = ScriptedGit(TypeError("bug inside the runner"))
     with pytest.raises(TypeError, match="bug inside the runner"):
-        GitRepository("/repo", runner=git).run(["status"])
+        GitRepository(repo, runner=git).run(["status"])
     assert len(git.calls) == 1
 
 
@@ -570,9 +594,46 @@ def test_proofs_of_a_real_repository_are_read_without_the_runner(tmp_path: Path)
 
 
 @pytest.mark.parametrize("raised", [OSError("runner gone"), TimeoutError("probe timed out")])
-def test_a_proof_read_raising_runner_error_only_prevents_a_rerun(raised: BaseException, waits: list[float]) -> None:
+def test_a_proof_read_raising_runner_error_only_prevents_a_rerun(
+    raised: BaseException, waits: list[float], tmp_path: Path
+) -> None:
+    repo = str(tmp_path / "missing-repo")
     git = ScriptedGit(UNREADABLE_READ, probes={HEAD: [raised]})
-    res = GitRepository("/repo", runner=git).run(["fetch", "origin"], check=False)
+    res = GitRepository(repo, runner=git).run(["fetch", "origin"], check=False)
     assert len(git.runs) == 1
     assert waits == []
     assert res.stderr.startswith(lasting_failure_note(OBJECT_ID, 1))
+
+
+@pytest.mark.parametrize("variable", ["GIT_DIR", "GIT_INDEX_FILE"])
+def test_a_landed_commit_is_proved_in_the_runner_repository_when_git_variables_point_elsewhere(
+    variable: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, waits: list[float]
+) -> None:
+    work, other = tmp_path / "work", tmp_path / "other"
+    for path in (work, other):
+        subprocess.run(["git", "init", "-q", str(path)], check=True)
+        subprocess.run(["git", "-C", str(path), "commit", "-q", "--allow-empty", "-m", "base"], check=True)
+    (other / "staged.txt").write_text("staged\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(other), "add", "staged.txt"], check=True)
+    monkeypatch.setenv(variable, str(other / ".git" if variable == "GIT_DIR" else other / ".git" / "index"))
+    commits: list[list[str]] = []
+
+    def stripping_runner(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        env = {k: v for k, v in os.environ.items() if k not in ("GIT_DIR", "GIT_INDEX_FILE")}
+        res = subprocess.run(cmd, cwd=kwargs["cwd"], env=env, capture_output=True, text=True, check=False)
+        if "commit" not in cmd:
+            return res
+        commits.append(list(cmd))
+        return subprocess.CompletedProcess(cmd, 128, res.stdout, UNREADABLE)
+
+    res = GitRepository(work, runner=stripping_runner).run(["commit", "-q", "--allow-empty", "-m", "x"])
+    assert res.returncode == 0
+    assert len(commits) == 1
+    count = subprocess.run(
+        ["git", "-C", str(work), "rev-list", "--count", "HEAD"],
+        env={k: v for k, v in os.environ.items() if k != variable},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert count.stdout.strip() == "2"

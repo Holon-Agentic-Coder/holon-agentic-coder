@@ -135,7 +135,9 @@ class GitRepository:
             except (GitCommandError, subprocess.CalledProcessError) as error:
                 return error
 
-        probe = quiet_probe(self.repo_dir, env, lambda probe_cmd: runner(probe_cmd, **{**options, "check": False}))
+        probe = quiet_probe(
+            self.repo_dir, env, lambda probe_cmd: runner(probe_cmd, **{**options, "check": False}), timeout
+        )
         return _settled(cmd, run_with_object_retry(cmd, attempt, probe))
 
     def rev_parse(

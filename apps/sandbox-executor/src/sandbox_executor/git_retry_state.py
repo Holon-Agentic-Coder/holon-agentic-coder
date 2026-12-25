@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import subprocess
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -155,10 +156,25 @@ def subprocess_probe(cwd: str | None, env: Mapping[str, str] | None, timeout: fl
 
 
 _GIT_FATAL_EXIT = 128
+_REDIRECTING_GIT_ENV_VARS = (
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+)
 
 
-def quiet_probe(cwd: str | None, env: Mapping[str, str] | None, fallback: GitRead) -> GitProbe:
-    direct = subprocess_probe(cwd, env).read
+def quiet_probe(
+    cwd: str | None, env: Mapping[str, str] | None, fallback: GitRead, timeout: float | None = None
+) -> GitProbe:
+    # why: the stage runners drop these before running git; a proof read with them would see another repo or index
+    clean_env = {
+        name: value
+        for name, value in (os.environ if env is None else env).items()
+        if name not in _REDIRECTING_GIT_ENV_VARS
+    }
+    direct = subprocess_probe(cwd, clean_env, timeout).read
 
     # why: a runner may echo each command it runs; proofs read beside every write must not add lines to that output
     def read(command: list[str]) -> subprocess.CompletedProcess[str] | None:

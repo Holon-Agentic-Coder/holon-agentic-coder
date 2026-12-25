@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import subprocess
 from collections.abc import Callable, Mapping
 from functools import partial
@@ -12,6 +13,7 @@ from sandbox_executor.entrypoint.executor import outcome as executor_outcome
 from sandbox_executor.entrypoint.executor import self_check
 from sandbox_executor.entrypoint.executor import self_check_base_tests as base_tests
 from sandbox_executor.entrypoint.executor import self_check_plan_tip as plan_tip_check
+from sandbox_executor.entrypoint.executor import self_check_skipped_cases as skipped_cases
 from sandbox_executor.entrypoint.executor.self_check_test_runs import (
     SELF_CHECK_BASE_TEST_SOURCE,
     TimedBaseTestSession,
@@ -22,6 +24,12 @@ from sandbox_executor.entrypoint.test_run_entries import run_entry
 from sandbox_executor.resolver_result import TEST_RUN_ENTRY_SOURCES, TEST_RUNS_KEY
 
 from tests.executor_fixtures import PlanTipRepo, RepairTurnFake, SessionFake, _git_without_command_trace
+from tests.test_executor_self_check_verdict_misses import (
+    WEAKENED_CHANGE_SET,
+    interpreter_session,
+    timing_out_outside,
+    weakened_helper_repo,
+)
 
 SOURCE_FILE = "src/rules.py"
 IMPORTER_FILE = "tests/test_rules_importer.py"
@@ -285,3 +293,41 @@ def test_full_and_targeted_executions_leave_a_row_with_base_test_mode_and_second
     assert row[TEST_RUNS_KEY][0] == measured_entry
     _assert_targeted_base_test_entries(row[TEST_RUNS_KEY], 1)
     assert [entry["source"] for entry in row[TEST_RUNS_KEY]] == [measured_entry["source"], SELF_CHECK_BASE_TEST_SOURCE]
+
+
+SKIPPING_FILES = {
+    "pytest.ini": "",
+    SOURCE_FILE: f"{BASE_SOURCE}\n\nSTRICT = False\n",
+    "tests/test_rules_gate.py": (
+        "import pytest\nfrom src import rules\n\n\ndef test_named_rule_is_accepted():\n"
+        "    if rules.STRICT:\n        pytest.skip('strict rules')\n    assert rules.accepts('named')\n"
+    ),
+}
+
+
+def test_skip_comparison_records_one_entry_per_process_and_lists_the_case_that_now_skips(tmp_path: Path) -> None:
+    repo = PlanTipRepo(Path(os.path.realpath(tmp_path)), SKIPPING_FILES, FLOW_BRANCH)
+    repo.replace(SOURCE_FILE, "STRICT = False", "STRICT = True")
+    runs: list[dict[str, Any]] = []
+    timed = TimedBaseTestSession(interpreter_session, _SteppingClock(*range(8)).monotonic, runs)
+
+    report = base_tests.changed_base_verdicts(str(repo.root), repo.plan_tip, [SOURCE_FILE], repo.git, timed)
+
+    case = "tests/test_rules_gate.py::test_named_rule_is_accepted"
+    assert report.changed_with_detail == ((case, skipped_cases.CASE_NOW_SKIPS),)
+    assert runs == [run_entry(SELF_CHECK_BASE_TEST_SOURCE, "targeted", 1.0)] * 3
+
+
+@pytest.mark.parametrize("stopped_by_the_budget", [False, True])
+def test_plan_tip_helper_runs_record_one_entry_each_including_a_timed_out_run(
+    tmp_path: Path, stopped_by_the_budget: bool
+) -> None:
+    repo = weakened_helper_repo(tmp_path)
+    inner = timing_out_outside(str(repo.root)) if stopped_by_the_budget else interpreter_session
+    runs: list[dict[str, Any]] = []
+    timed = TimedBaseTestSession(inner, _SteppingClock(*range(8)).monotonic, runs)
+
+    base_tests.changed_base_verdicts(str(repo.root), repo.plan_tip, WEAKENED_CHANGE_SET, repo.git, timed)
+
+    process_count = 2 if stopped_by_the_budget else 3
+    assert runs == [run_entry(SELF_CHECK_BASE_TEST_SOURCE, "targeted", 1.0)] * process_count

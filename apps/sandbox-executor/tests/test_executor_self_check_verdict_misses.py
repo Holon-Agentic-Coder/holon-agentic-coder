@@ -1,0 +1,499 @@
+from __future__ import annotations
+
+import hashlib
+import math
+import os
+import subprocess
+import sys
+import tempfile
+from collections.abc import Callable, Mapping, Sequence
+from functools import partial
+from pathlib import Path
+from typing import Any
+
+import pytest
+from sandbox_executor.entrypoint.executor import self_check
+from sandbox_executor.entrypoint.executor import self_check_base_tests as base_tests
+from sandbox_executor.entrypoint.executor import self_check_plan_tip as plan_tip_check
+from sandbox_executor.entrypoint.executor import self_check_skipped_cases as skipped_cases
+from sandbox_executor.entrypoint.executor import self_check_test_reach as test_reach
+from sandbox_executor.entrypoint.test_failure_classify import RerunResult, rerun_ids_command
+
+from tests.executor_fixtures import PlanTipRepo, PlanTipRunFake, RepairTurnFake, SessionFake, _git_without_command_trace
+
+FLOW_BRANCH = "flow-branch"
+SOURCE_FILE = "src/rules.py"
+BASE_SOURCE = "def accepts(rule):\n    return bool(rule)\n"
+BASE_RULE = "return bool(rule)"
+NARROWED_RULE = "return rule == 'strict'"
+HELPER_FILE = "tests/helpers.py"
+HELPER = "from src.rules import accepts\n\n\ndef accepted(rule):\n    return accepts(rule)\n"
+HELPER_TEST = "tests/test_rules_via_helper.py"
+HELPER_TEST_TEXT = (
+    "from tests.helpers import accepted\n\n\ndef test_accepts_a_named_rule():\n    assert accepted('named')\n"
+)
+HELPER_CASE = f"{HELPER_TEST}::test_accepts_a_named_rule"
+IMPORTER_FILE = "tests/test_rules_importer.py"
+IMPORTER_TEST = (
+    "import pytest\nfrom src.rules import accepts\n\n\n"
+    "def test_accepts_a_named_rule():\n    assert accepts('named')\n\n\n"
+    "def test_refuses_an_empty_rule():\n    assert not accepts('')\n"
+)
+ACCEPTS_CASE = f"{IMPORTER_FILE}::test_accepts_a_named_rule"
+REFUSES_CASE = f"{IMPORTER_FILE}::test_refuses_an_empty_rule"
+FIXTURE_FILE = "tests/conftest.py"
+FIXTURES = (
+    "import pytest\nfrom src.rules import accepts\n\n\n"
+    "@pytest.fixture\ndef accepted_rule():\n    return accepts('named')\n\n\n"
+    "@pytest.fixture\ndef plain_rule():\n    return 'plain'\n"
+)
+FIXTURE_USER = "tests/test_fixture_user.py"
+FIXTURE_USER_TEXT = "def test_named_rule_is_accepted(accepted_rule):\n    assert accepted_rule\n"
+FIXTURE_CASE = f"{FIXTURE_USER}::test_named_rule_is_accepted"
+PLAIN_USER = "tests/test_plain_user.py"
+PLAIN_USER_TEXT = "def test_plain_rule(plain_rule):\n    assert plain_rule\n"
+PLAN_TIP_FILES = {
+    SOURCE_FILE: BASE_SOURCE,
+    HELPER_FILE: HELPER,
+    HELPER_TEST: HELPER_TEST_TEXT,
+    IMPORTER_FILE: IMPORTER_TEST,
+    FIXTURE_FILE: FIXTURES,
+    FIXTURE_USER: FIXTURE_USER_TEXT,
+    PLAIN_USER: PLAIN_USER_TEXT,
+}
+PASSING_AT_PLAN_TIP = RerunResult(passed=True)
+JUNIT_HEADER = '<?xml version="1.0" encoding="utf-8"?><testsuites><testsuite name="pytest">'
+JUNIT_FOOTER = "</testsuite></testsuites>"
+SKIPPED_ELEMENT = '<skipped message="skipped" />'
+IMPORTER_CLASSNAME = "tests.test_rules_importer"
+EMPTY_PYTEST_CONFIG = {"pytest.ini": ""}
+WORKTREE_STATUS = ["status", "--porcelain", "--untracked-files=all"]
+
+
+def _junit(*cases: tuple[str, str, bool]) -> str:
+    body = "".join(
+        f'<testcase classname="{classname}" name="{name}">{SKIPPED_ELEMENT if skipped else ""}</testcase>'
+        for classname, name, skipped in cases
+    )
+    return f"{JUNIT_HEADER}{body}{JUNIT_FOOTER}"
+
+
+class JunitSession:
+    def __init__(self, results: Sequence[tuple[int, str, str | None]]) -> None:
+        self.results = list(results)
+        self.argument_lists: list[list[str]] = []
+        self.working_directories: list[str] = []
+
+    def __call__(
+        self, argv: list[str], cwd: str, timeout: float, env: Mapping[str, str]
+    ) -> subprocess.CompletedProcess[str]:
+        self.argument_lists.append(argv)
+        self.working_directories.append(cwd)
+        returncode, stdout, report = self.results[min(len(self.argument_lists), len(self.results)) - 1]
+        report_paths = [arg.removeprefix("--junitxml=") for arg in argv if arg.startswith("--junitxml=")]
+        if report is not None and report_paths:
+            Path(report_paths[0]).write_text(report, encoding="utf-8")
+        return subprocess.CompletedProcess(argv, returncode, stdout, "")
+
+
+class SessionCallingSnapshot:
+    def __init__(self) -> None:
+        self.received_ids: list[tuple[str, ...]] = []
+
+    def snapshot(self, worktree: str, plan_tip: str, session: Callable[..., Any]) -> Callable[..., RerunResult]:
+        def run(failing_ids: tuple[str, ...]) -> RerunResult:
+            self.received_ids.append(failing_ids)
+            result = session(rerun_ids_command(failing_ids), worktree, math.inf, {})
+            return RerunResult(passed=result.returncode == 0, exit_code=result.returncode)
+
+        return run
+
+
+class FailingFileSession(SessionFake):
+    def __init__(self, failing: Mapping[str, str]) -> None:
+        super().__init__()
+        self.failing = dict(failing)
+
+    def __call__(
+        self, argv: list[str], cwd: str, timeout: float, env: Mapping[str, str]
+    ) -> subprocess.CompletedProcess[str]:
+        result = super().__call__(argv, cwd, timeout, env)
+        output = self.failing.get(argv[-1].split("::")[0])
+        return result if output is None else subprocess.CompletedProcess(argv, 1, output, "")
+
+
+def interpreter_session(
+    argv: list[str], cwd: str, timeout: float, env: Mapping[str, str]
+) -> subprocess.CompletedProcess[str]:
+    # why: a temporary project has no uv project, so the rerun command runs on this interpreter instead.
+    command = [sys.executable, *argv[argv.index("-m") :]]
+    return subprocess.run(command, cwd=cwd, env=dict(env), capture_output=True, text=True, check=False)
+
+
+@pytest.fixture
+def plan_tip_run(monkeypatch: pytest.MonkeyPatch) -> PlanTipRunFake:
+    fake = PlanTipRunFake(PASSING_AT_PLAN_TIP)
+    monkeypatch.setattr(plan_tip_check, "BaseSnapshot", fake.snapshot)
+    return fake
+
+
+@pytest.fixture
+def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, plan_tip_run: PlanTipRunFake) -> PlanTipRepo:
+    monkeypatch.setattr(self_check, "_entrypoint_git_runner", _git_without_command_trace)
+    monkeypatch.setattr(base_tests, "run_in_process_group", SessionFake())
+    return PlanTipRepo(tmp_path, PLAN_TIP_FILES, FLOW_BRANCH)
+
+
+@pytest.fixture
+def calling_snapshot(monkeypatch: pytest.MonkeyPatch) -> SessionCallingSnapshot:
+    snapshot = SessionCallingSnapshot()
+    monkeypatch.setattr(plan_tip_check, "BaseSnapshot", snapshot.snapshot)
+    return snapshot
+
+
+def _verdicts(repo: PlanTipRepo, change_set: list[str], session: Any) -> base_tests.BaseVerdictReport:
+    return base_tests.changed_base_verdicts(str(repo.root), repo.plan_tip, change_set, repo.git, session)
+
+
+def test_test_reaching_the_source_through_a_helper_is_run_and_its_case_listed(repo: PlanTipRepo) -> None:
+    repo.replace(SOURCE_FILE, BASE_RULE, NARROWED_RULE)
+    session = FailingFileSession({HELPER_TEST: f"FAILED {HELPER_CASE} - assert False\n"})
+
+    report = _verdicts(repo, [SOURCE_FILE], session)
+
+    assert report.changed_test_cases == (HELPER_CASE,)
+    assert rerun_ids_command((HELPER_TEST,)) in session.argument_lists
+    assert [argv[-1] for argv in session.argument_lists[:3]] == [IMPORTER_FILE, FIXTURE_USER, HELPER_TEST]
+
+
+def test_test_using_a_conftest_fixture_built_on_the_source_is_run_and_a_plain_fixture_user_is_not(
+    repo: PlanTipRepo,
+) -> None:
+    repo.replace(SOURCE_FILE, BASE_RULE, NARROWED_RULE)
+    session = FailingFileSession({FIXTURE_USER: f"FAILED {FIXTURE_CASE} - assert False\n"})
+
+    report = _verdicts(repo, [SOURCE_FILE], session)
+
+    assert report.changed_test_cases == (FIXTURE_CASE,)
+    assert [argv[-1] for argv in session.argument_lists].count(PLAIN_USER) == 0
+
+
+def _graph(repo: PlanTipRepo, plan_tip_text: Callable[[str], str] | None = None) -> test_reach.ImportGraph:
+    return test_reach.import_graph(str(repo.root), math.inf, lambda: 0.0, plan_tip_text)
+
+
+def test_changed_conftest_reaches_only_tests_naming_its_changed_fixture(repo: PlanTipRepo) -> None:
+    repo.replace(FIXTURE_FILE, "return accepts('named')", "return True")
+
+    reached = _graph(repo, lambda path: FIXTURES).reached_tests([FIXTURE_FILE])
+
+    assert reached == (FIXTURE_USER,)
+
+
+@pytest.mark.parametrize(
+    "edit", [("@pytest.fixture\ndef plain", "@pytest.fixture(autouse=True)\ndef plain"), ("import pytest\n", "")]
+)
+def test_changed_autouse_fixture_or_module_statement_reaches_every_test_below_the_conftest(
+    repo: PlanTipRepo, edit: tuple[str, str]
+) -> None:
+    repo.replace(FIXTURE_FILE, *edit)
+
+    reached = _graph(repo, lambda path: FIXTURES).reached_tests([FIXTURE_FILE])
+
+    assert set(reached) == {HELPER_TEST, IMPORTER_FILE, FIXTURE_USER, PLAIN_USER}
+
+
+def test_reach_stopped_by_the_budget_lists_every_unread_test_file(repo: PlanTipRepo) -> None:
+    readings = iter([0.0, 0.0, 10.0])
+    graph = test_reach.import_graph(str(repo.root), 5.0, partial(next, readings), None)
+
+    assert graph.left_out == (FIXTURE_USER, PLAIN_USER, IMPORTER_FILE, HELPER_TEST)
+    assert sorted(graph.imports) == [FIXTURE_FILE, HELPER_FILE]
+
+
+def test_stopped_reach_and_an_unreadable_test_file_are_unrun_files(
+    repo: PlanTipRepo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo.write("tests/test_broken.py", "def test_broken(:\n")
+    repo.replace(SOURCE_FILE, BASE_RULE, NARROWED_RULE)
+    readings = iter([0.0, *([0.0] * 4), *([700.0] * 20)])
+    monkeypatch.setattr(base_tests, "time", type("Clock", (), {"monotonic": staticmethod(partial(next, readings))}))
+
+    report = _verdicts(repo, [SOURCE_FILE], SessionFake())
+
+    assert (("tests/test_broken.py", test_reach.UNREADABLE_FILE)) in report.unrun_test_files
+    stopped = [path for path, reason in report.unrun_test_files if reason == test_reach.STOPPED_REACH]
+    assert stopped == [PLAIN_USER, IMPORTER_FILE, HELPER_TEST]
+    assert (FIXTURE_USER, base_tests.BUDGET_USED) in report.unrun_test_files
+
+
+def test_case_that_passed_at_the_plan_tip_and_now_skips_is_a_changed_verdict(
+    repo: PlanTipRepo, calling_snapshot: SessionCallingSnapshot
+) -> None:
+    head = _junit(
+        (IMPORTER_CLASSNAME, "test_accepts_a_named_rule", True),
+        (IMPORTER_CLASSNAME, "test_refuses_an_empty_rule", False),
+    )
+    plan_tip = _junit((IMPORTER_CLASSNAME, "test_accepts_a_named_rule", False))
+    session = JunitSession([(0, "1 passed, 1 skipped in 0.01s\n", None), (0, "", head), (0, "", plan_tip)])
+
+    report = _verdicts(repo, [SOURCE_FILE], session)
+
+    assert ((ACCEPTS_CASE, skipped_cases.CASE_NOW_SKIPS)) in report.changed_with_detail
+    assert calling_snapshot.received_ids[0] == (ACCEPTS_CASE,)
+    recording = session.argument_lists[1]
+    assert recording[-1] == IMPORTER_FILE
+    assert skipped_cases.SHOWN_SKIPS_FLAG in recording
+    report_path = next(arg for arg in recording if arg.startswith("--junitxml=")).removeprefix("--junitxml=")
+    assert not Path(report_path).exists()
+
+
+def test_module_that_passed_at_the_plan_tip_and_now_skips_as_a_whole_is_a_changed_verdict(
+    repo: PlanTipRepo, calling_snapshot: SessionCallingSnapshot
+) -> None:
+    head = _junit(("", IMPORTER_CLASSNAME, True))
+    plan_tip = _junit((IMPORTER_CLASSNAME, "test_accepts_a_named_rule", False))
+    session = JunitSession([(5, "1 skipped in 0.01s\n", None), (5, "", head), (0, "", plan_tip)])
+
+    report = _verdicts(repo, [SOURCE_FILE], session)
+
+    assert ((IMPORTER_FILE, skipped_cases.MODULE_NOW_SKIPS)) in report.changed_with_detail
+    assert calling_snapshot.received_ids[0] == (IMPORTER_FILE,)
+
+
+def test_case_skipped_on_both_trees_is_not_listed(repo: PlanTipRepo, calling_snapshot: SessionCallingSnapshot) -> None:
+    skipping = _junit((IMPORTER_CLASSNAME, "test_accepts_a_named_rule", True))
+    session = JunitSession([(0, "1 skipped in 0.01s\n", None), (0, "", skipping), (0, "", skipping)])
+
+    report = _verdicts(repo, [SOURCE_FILE], session)
+
+    assert report.changed_with_detail == ()
+    assert report.uncomparable_test_cases == ()
+
+
+def test_skip_with_no_head_report_is_an_uncompared_file(
+    repo: PlanTipRepo, calling_snapshot: SessionCallingSnapshot
+) -> None:
+    session = JunitSession([(0, "1 skipped in 0.01s\n", None)])
+
+    report = _verdicts(repo, [SOURCE_FILE], session)
+
+    assert ((IMPORTER_FILE, skipped_cases.SKIP_COMPARISON_NOT_POSSIBLE)) in report.uncomparable_test_cases
+    assert calling_snapshot.received_ids == []
+
+
+def test_skip_with_no_plan_tip_report_lists_each_skipped_case_as_uncompared(
+    repo: PlanTipRepo, calling_snapshot: SessionCallingSnapshot
+) -> None:
+    head = _junit((IMPORTER_CLASSNAME, "test_accepts_a_named_rule", True))
+    session = JunitSession([(0, "1 skipped in 0.01s\n", None), (0, "", head), (0, "", None)])
+
+    report = _verdicts(repo, [SOURCE_FILE], session)
+
+    assert ((ACCEPTS_CASE, skipped_cases.SKIP_COMPARISON_NOT_POSSIBLE)) in report.uncomparable_test_cases
+
+
+def test_skip_comparison_stopped_by_the_budget_is_an_uncompared_file(repo: PlanTipRepo) -> None:
+    class SkipThenTimeout(JunitSession):
+        def __call__(self, argv: list[str], cwd: str, timeout: float, env: Mapping[str, str]) -> Any:
+            if any(arg.startswith("--junitxml=") for arg in argv):
+                raise subprocess.TimeoutExpired(argv, timeout)
+            return super().__call__(argv, cwd, timeout, env)
+
+    report = _verdicts(repo, [SOURCE_FILE], SkipThenTimeout([(0, "1 skipped in 0.01s\n", None)]))
+
+    assert ((IMPORTER_FILE, base_tests.STOPPED_BY_BUDGET)) in report.uncomparable_test_cases
+
+
+def test_outcome_report_maps_class_cases_and_module_skips_back_to_run_path_ids(tmp_path: Path) -> None:
+    report = tmp_path / "outcomes.xml"
+    cases = [
+        ("tests.test_rules", "test_ok", False),
+        ("tests.test_rules.TestRules", "test_long[a-b]", True),
+        ("", "tests.test_rules", True),
+        ("other.test_x", "test_y", False),
+    ]
+    report.write_text(_junit(*cases), encoding="utf-8")
+
+    outcomes = skipped_cases.recorded_outcomes(str(report), "apps/app/tests/test_rules.py")
+
+    assert outcomes == {
+        "apps/app/tests/test_rules.py::test_ok": skipped_cases.PASSED,
+        "apps/app/tests/test_rules.py::TestRules::test_long[a-b]": skipped_cases.SKIPPED,
+        "apps/app/tests/test_rules.py": skipped_cases.SKIPPED,
+    }
+    assert skipped_cases.recorded_outcomes(str(tmp_path / "absent.xml"), "tests/test_rules.py") == {}
+
+
+def test_real_pytest_child_reports_a_runtime_skip_and_a_module_skip_through_the_outcome_session(
+    tmp_path: Path,
+) -> None:
+    project = Path(os.path.realpath(tmp_path))
+    (project / "pytest.ini").write_text("", encoding="utf-8")
+    (project / "tests").mkdir()
+    (project / "tests/test_runtime.py").write_text(
+        "import pytest\n\n\ndef test_ok():\n    pass\n\n\ndef test_skip():\n    pytest.skip('now')\n", encoding="utf-8"
+    )
+    (project / "tests/test_module.py").write_text(
+        "import pytest\n\nmissing = pytest.importorskip('no_such_module_here')\n\n\ndef test_x():\n    pass\n",
+        encoding="utf-8",
+    )
+
+    with tempfile.TemporaryDirectory() as directory:
+        recording = skipped_cases.OutcomeRecordingSession(interpreter_session, directory)
+        for run_path in ("tests/test_runtime.py", "tests/test_module.py"):
+            result = recording(rerun_ids_command((run_path,)), str(project), math.inf, dict(os.environ))
+            assert skipped_cases.reports_skips(result)
+            outcomes = recording.outcomes(run_path)
+            assert outcomes == (
+                {"tests/test_runtime.py::test_ok": "passed", "tests/test_runtime.py::test_skip": "skipped"}
+                if run_path.endswith("runtime.py")
+                else {"tests/test_module.py": "skipped"}
+            )
+
+
+def _status_and_hashes(repo: PlanTipRepo) -> tuple[str, dict[str, str]]:
+    files = (
+        path for path in repo.root.rglob("*") if path.is_file() and ".git" not in path.relative_to(repo.root).parts
+    )
+    hashes = {str(path.relative_to(repo.root)): hashlib.sha256(path.read_bytes()).hexdigest() for path in files}
+    return repo.git(WORKTREE_STATUS), hashes
+
+
+def weakened_helper_repo(tmp_path: Path) -> PlanTipRepo:
+    files = {
+        **EMPTY_PYTEST_CONFIG,
+        SOURCE_FILE: BASE_SOURCE,
+        "tests/checks.py": "def check_accepted(value):\n    assert value\n",
+        "tests/test_rules_checked.py": (
+            "from src.rules import accepts\nfrom tests.checks import check_accepted\n\n\n"
+            "def test_named_rule_is_accepted():\n    check_accepted(accepts('named'))\n"
+        ),
+    }
+    root = Path(os.path.realpath(tmp_path))
+    root.mkdir(exist_ok=True)
+    repo = PlanTipRepo(root, files, FLOW_BRANCH)
+    repo.replace(SOURCE_FILE, BASE_RULE, NARROWED_RULE)
+    repo.replace("tests/checks.py", "assert value", "return value")
+    return repo
+
+
+WEAKENED_CHANGE_SET = [SOURCE_FILE, "tests/checks.py"]
+CHECKED_CASE = "tests/test_rules_checked.py::test_named_rule_is_accepted"
+
+
+def test_weakened_helper_runs_base_cases_with_plan_tip_helpers(tmp_path: Path) -> None:
+    repo = weakened_helper_repo(tmp_path)
+
+    report = _verdicts(repo, WEAKENED_CHANGE_SET, interpreter_session)
+
+    assert report.changed_test_cases == ()
+    assert report.changed_with_detail == ((CHECKED_CASE, skipped_cases.FAILS_WITH_PLAN_TIP_HELPERS),)
+    assert report.unrun_test_files == report.uncomparable_test_cases == ()
+
+
+def timing_out_outside(worktree: str) -> Callable[..., subprocess.CompletedProcess[str]]:
+    def session(argv: list[str], cwd: str, timeout: float, env: Mapping[str, str]) -> subprocess.CompletedProcess[str]:
+        if cwd != worktree:
+            raise subprocess.TimeoutExpired(argv, timeout)
+        return interpreter_session(argv, cwd, timeout, env)
+
+    return session
+
+
+@pytest.mark.parametrize("stopped_by_the_budget", [False, True])
+def test_worktree_status_is_unchanged_after_a_helper_comparison(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stopped_by_the_budget: bool
+) -> None:
+    repo = weakened_helper_repo(tmp_path / "repo")
+    temporary = tmp_path / "temporary"
+    temporary.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(temporary))
+    before = _status_and_hashes(repo)
+    session = timing_out_outside(str(repo.root)) if stopped_by_the_budget else interpreter_session
+
+    report = _verdicts(repo, WEAKENED_CHANGE_SET, session)
+
+    assert _status_and_hashes(repo) == before
+    assert list(temporary.iterdir()) == []
+    stopped = ("tests/test_rules_checked.py", base_tests.STOPPED_BY_BUDGET) in report.uncomparable_test_cases
+    assert stopped == stopped_by_the_budget
+
+
+def test_helper_comparison_without_a_plan_tip_tree_is_an_uncompared_file(
+    repo: PlanTipRepo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(skipped_cases, "_extract_snapshot", lambda worktree, commit, root: False)
+    repo.replace(SOURCE_FILE, BASE_RULE, NARROWED_RULE)
+    repo.replace(HELPER_FILE, "return accepts(rule)", "return True")
+
+    report = _verdicts(repo, [SOURCE_FILE, HELPER_FILE], SessionFake())
+
+    assert report.uncomparable_test_cases == ((HELPER_TEST, skipped_cases.HELPER_COMPARISON_NOT_POSSIBLE),)
+
+
+def test_helper_change_with_no_source_change_runs_nothing(repo: PlanTipRepo) -> None:
+    repo.replace(HELPER_FILE, "return accepts(rule)", "return True")
+
+    assert base_tests.changed_source_and_tests(str(repo.root), [HELPER_FILE], repo.plan_tip, repo.git) == (
+        base_tests.ChangeSelection()
+    )
+
+
+@pytest.mark.parametrize(
+    ("rule_file", "content", "narrowed"),
+    [
+        ("scripts/check_rule", '#!/bin/sh\ntest -n "$1"\n', '#!/bin/sh\ntest "$1" = strict\n'),
+        ("config/rules.toml", "strict = false\n", "strict = true\n"),
+    ],
+)
+def test_extensionless_script_and_toml_rule_narrowed_list_the_case_of_the_test_naming_them(
+    repo: PlanTipRepo, rule_file: str, content: str, narrowed: str
+) -> None:
+    rule_test = "tests/test_rule_file.py"
+    rule_case = f"{rule_test}::test_rule_file_is_strict_enough"
+    repo.write(rule_file, content)
+    repo.write(
+        rule_test,
+        f"RULE = '{os.path.basename(rule_file)}'\n\n\ndef test_rule_file_is_strict_enough():\n    assert RULE\n",
+    )
+    repo.commit_as_plan_tip()
+    repo.write(rule_file, narrowed)
+    session = SessionFake(1, f"FAILED {rule_case} - AssertionError\n")
+
+    report = _verdicts(repo, [rule_file], session)
+
+    assert report.changed_test_cases == (rule_case,)
+    assert session.argument_lists[0] == rerun_ids_command((rule_test,))
+
+
+def test_extensionless_file_without_a_shebang_is_not_a_rule_file(repo: PlanTipRepo) -> None:
+    repo.write("docs/NOTICE", "plain text\n")
+    repo.write("scripts/run_checks", "#!/usr/bin/env python3\n")
+
+    assert not test_reach.is_rule_file(str(repo.root), "docs/NOTICE")
+    assert test_reach.is_rule_file(str(repo.root), "scripts/run_checks")
+
+
+def test_now_skipping_case_is_a_changed_verdict_hit_and_the_result_keys_are_unchanged(
+    repo: PlanTipRepo, monkeypatch: pytest.MonkeyPatch, calling_snapshot: SessionCallingSnapshot
+) -> None:
+    head = _junit((IMPORTER_CLASSNAME, "test_accepts_a_named_rule", True))
+    plan_tip = _junit((IMPORTER_CLASSNAME, "test_accepts_a_named_rule", False))
+    results = [(0, "1 skipped in 0.01s\n", None), (0, "", head), (0, "", plan_tip)]
+    monkeypatch.setattr(base_tests, "run_in_process_group", JunitSession(results * 2))
+    monkeypatch.setattr(self_check, "run_agent_turn", RepairTurnFake())
+    repo.replace(SOURCE_FILE, BASE_RULE, NARROWED_RULE)
+    hits = self_check.collect_findings(repo.execution()).hits
+
+    fields = self_check.run_self_check(repo.execution())
+
+    expected_hit = (self_check.CHANGED_VERDICT_CHECK, ACCEPTS_CASE, skipped_cases.CASE_NOW_SKIPS)
+    assert expected_hit in [(hit.check, hit.location, hit.detail) for hit in hits]
+    assert list(fields) == [
+        self_check.HITS_FOUND_FIELD,
+        self_check.HITS_REMAINING_FIELD,
+        self_check.SECONDS_FIELD,
+        self_check.ERRORS_FIELD,
+    ]
+    assert "now skips" in self_check.REPAIR_PROMPT

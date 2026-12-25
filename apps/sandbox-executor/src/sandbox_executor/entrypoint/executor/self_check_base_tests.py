@@ -159,17 +159,12 @@ def discovered_tests(
     )
 
 
-def selected_test_discovery(
-    worktree: str, plan_tip: str, selection: ChangeSelection, change_set: list[str], git: GitRunner
-) -> TestDiscovery:
-    reach_from = (*selection.source_paths, *selection.changed_helpers)
-    deadline = time.monotonic() + BASE_TEST_SECONDS_BUDGET
-    graph = (
-        import_graph(worktree, deadline, time.monotonic, _plan_tip_texts(selection.changed_helpers, plan_tip, git))
-        if reach_from
-        else ImportGraph()
-    )
-    return discovered_tests(worktree, selection, set(change_set), git, graph)
+def reach_graph(
+    worktree: str, selection: ChangeSelection, deadline: float, plan_tip_text: Callable[[str], str]
+) -> ImportGraph:
+    if not selection.source_paths and not selection.changed_helpers:
+        return ImportGraph()
+    return import_graph(worktree, deadline, time.monotonic, plan_tip_text)
 
 
 def unedited_importing_tests(
@@ -293,7 +288,8 @@ def changed_base_verdicts(
     change_set = list(change_set)
     selection = changed_source_and_tests(worktree, change_set, plan_tip, git)
     deadline = time.monotonic() + BASE_TEST_SECONDS_BUDGET
-    discovery = selected_test_discovery(worktree, plan_tip, selection, change_set, git)
+    graph = reach_graph(worktree, selection, deadline, _plan_tip_texts(selection.changed_helpers, plan_tip, git))
+    discovery = discovered_tests(worktree, selection, set(change_set), git, graph)
     queue = [*((path, True) for path in selection.changed_tests), *((path, False) for path in discovery.importers)]
     unrun = list(discovery.unrun)
     if not queue and not discovery.helper_reached:

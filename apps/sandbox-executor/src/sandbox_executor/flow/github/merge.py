@@ -126,12 +126,15 @@ def _merge_in_worktree(worktree: str, source_ref: str, message: str) -> tuple[st
         return None, ()
     unmerged = run_git(["diff", "--name-only", "--diff-filter=U"], cwd=worktree, check=False).stdout or ""
     conflicts = tuple(sorted(path for path in unmerged.splitlines() if path))
+    if not conflicts:
+        run_git(["merge", "--abort"], cwd=worktree, check=False)
+        detail = redact_agent_secrets((merge.stderr or merge.stdout or "").strip())
+        return f"merging '{source_ref}' failed: {detail}", ()
     reason = _ledger_resolution_failure(worktree)
     if reason is None:
         return None, ()
     run_git(["merge", "--abort"], cwd=worktree, check=False)
-    files = f" in {', '.join(conflicts)}" if conflicts else ""
-    return f"merging '{source_ref}' conflicts{files} ({reason})", conflicts
+    return f"merging '{source_ref}' conflicts in {', '.join(conflicts)} ({reason})", conflicts
 
 
 @dataclass(frozen=True)

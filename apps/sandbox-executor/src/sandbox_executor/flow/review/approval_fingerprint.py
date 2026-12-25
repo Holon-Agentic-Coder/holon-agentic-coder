@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import posixpath
 import subprocess
@@ -9,6 +10,7 @@ from typing import Any
 
 from sandbox_executor.flow.github.ci_final_head import BOOKKEEPING_PATH_PREFIXES
 from sandbox_executor.git import run_git
+from sandbox_executor.ledger.fragments import LEDGER_DIR_REL, pending_rel_dir
 
 logger = logging.getLogger(__name__)
 
@@ -26,6 +28,9 @@ FINGERPRINT_EXCLUDED_PATHSPECS = tuple(
 APPROVAL_RECORD_KEYS = ("target_commit", "approval_fingerprint", "base_branch", "carried_from", "carried_to")
 _GIT_TIMEOUT_SECONDS = 60
 _RAW_DIFF_FIELD_COUNT = 5
+_INTENT_LEDGER = "intents.jsonl"
+_INTENT_LEDGER_PATHS = (f"{LEDGER_DIR_REL}/{_INTENT_LEDGER}", pending_rel_dir(_INTENT_LEDGER))
+_AMENDED_STATUS = "amended"
 
 
 def reviewable_pathspecs() -> tuple[str, ...]:
@@ -92,7 +97,34 @@ def approval_fingerprint_of(repo_dir: str, head: str | None, base_branch: str | 
         return None
 
 
+def _added_rows(diff: bytes) -> list[Any]:
+    rows = []
+    for line in diff.decode("utf-8", "replace").splitlines():
+        if not line.startswith("+") or line.startswith("+++"):
+            continue
+        try:
+            rows.append(json.loads(line[1:]))
+        except json.JSONDecodeError:
+            continue
+    return rows
+
+
+# why: an amendment row changes what the reviewers must hold the work to, so it never rides on an earlier approval
+def _adds_amendment_row(repo_dir: str, approved: str, head: str) -> bool:
+    try:
+        span = [approved, head, "--", *_INTENT_LEDGER_PATHS]
+        diff = _git_bytes(repo_dir, ["diff", "--unified=0", "--no-renames", *span])
+    except (OSError, subprocess.SubprocessError) as exc:
+        logger.debug("Could not diff the intent ledger %s..%s: %s", approved, head, exc)
+        return False
+    # why: failing closed here would re-review every flow whose approval names a commit this clone has not fetched
+    rows = _added_rows(diff) if diff is not None else []
+    return any(isinstance(row, dict) and row.get("status") == _AMENDED_STATUS for row in rows)
+
+
 def is_bookkeeping_only_move(repo_dir: str, approved: str, head: str) -> bool:
+    if _adds_amendment_row(repo_dir, approved, head):
+        return False
     try:
         names = run_git(["diff", "--name-only", "--no-renames", approved, head], cwd=repo_dir, check=False)
     except (OSError, TimeoutError) as exc:

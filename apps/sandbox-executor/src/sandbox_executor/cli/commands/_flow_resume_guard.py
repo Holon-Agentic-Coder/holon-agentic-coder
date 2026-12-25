@@ -20,6 +20,7 @@ from sandbox_executor.flow.review.approval_coverage import (
     SAME_HEAD,
     approval_covers,
 )
+from sandbox_executor.flow.stages.split_resume_stage import _is_amended_split_parent
 from sandbox_executor.github_rate_limit_wait import watcher_wait_scope
 
 logger = logging.getLogger(__name__)
@@ -156,6 +157,9 @@ def choose_resume_stage(
     exec_branch = _non_empty_str(getattr(context, "execution_branch", None))
     dry_run = bool(getattr(args, "dry_run", False) or getattr(context, "dry_run", False))
     if not checkpoint or dry_run or current_stage != FlowStage.REVIEW.value or not exec_branch:
+        return current_stage, None
+    # why: the stage of an amended split parent is decided once, by _amended_split_resume_stage
+    if _is_amended_split_parent(context):
         return current_stage, None
     repo_dir = str(getattr(context, "target_worktree", None) or ".")
     head = _resolve_execution_head(repo_dir, exec_branch, head_reader)

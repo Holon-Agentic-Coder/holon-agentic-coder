@@ -6,6 +6,7 @@ from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.github.ci_reverify import _consensus_of, _same_commit, approved_head_of
 from sandbox_executor.flow.review.approval_fingerprint import (
     FINGERPRINT_VERSION,
+    _adds_amendment_row,
     approval_fingerprint_of,
     fingerprints_match,
     is_bookkeeping_only_move,
@@ -17,6 +18,7 @@ SAME_FINGERPRINT = "same_fingerprint"
 BOOKKEEPING = "bookkeeping_only"
 CHANGED = "changed"
 UNKNOWN_CHANGE = "unknown"
+_AMENDED = "amended"
 
 
 class ApprovalCoverage(NamedTuple):
@@ -36,6 +38,8 @@ def approval_covers(context: FlowContext, repo_dir: str, head: str | None) -> Ap
     approved = approved_head_of(context)
     if _same_commit(approved, head):
         return ApprovalCoverage(True, SAME_HEAD)
+    if approved and head and _adds_amendment_row(repo_dir, approved, head):
+        return ApprovalCoverage(False, _AMENDED)
     if approved and head and is_bookkeeping_only_move(repo_dir, approved, head):
         count_accounting(context, "non_defect_churn", "bookkeeping", event=f"bookkeeping:{head}")
         return ApprovalCoverage(True, BOOKKEEPING)

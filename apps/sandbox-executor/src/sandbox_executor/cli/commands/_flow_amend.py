@@ -170,8 +170,8 @@ def _choose_resume_stage(
 ) -> None:
     if split is not None:
         logger.info(
-            "Amended the checkpointed intent from '%s' and kept the resume stage: the plan was split into "
-            "sub-intents, so its children and the combined pull request continue with the amended intent.",
+            "Amended the checkpointed intent from '%s' of a flow split into sub-intents; its children and the "
+            "combined pull request continue with the amended intent.",
             intent_file,
         )
         return

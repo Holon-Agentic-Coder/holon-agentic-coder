@@ -13,7 +13,8 @@ from sandbox_executor.flow.github.ci_final_head import _bookkeeping_only, _git_c
 from sandbox_executor.flow.github.ci_head_checks import FAILED, PASSED
 from sandbox_executor.flow.github.ci_reverify import _consensus_of, _same_commit, approved_head_of
 from sandbox_executor.flow.review.approval_carry_over import merged_head_coverage
-from sandbox_executor.flow.review.approval_coverage import CHANGED, SAME_FINGERPRINT
+from sandbox_executor.flow.review.approval_coverage import _AMENDED, CHANGED, SAME_FINGERPRINT
+from sandbox_executor.flow.review.approval_fingerprint import _adds_amendment_row
 from sandbox_executor.flow.review.consensus_withdrawal import (
     WithdrawalSeams,
     withdraw_consensus,
@@ -60,7 +61,7 @@ def _git_bookkeeping_move(repo_dir: str) -> Callable[[str, str], bool]:
 
     def moved(approved: str, head: str) -> bool:
         merges = run_git(["rev-list", "--merges", f"{approved}..{head}"], cwd=repo_dir, check=False)
-        if merges.returncode != 0 or str(merges.stdout or "").strip():
+        if merges.returncode != 0 or str(merges.stdout or "").strip() or _adds_amendment_row(repo_dir, approved, head):
             return False
         return _bookkeeping_only(_git_changed_paths(repo_dir, {})(approved, head))
 
@@ -162,8 +163,11 @@ def _gate_head(
     coverage, annotation = merged_head_coverage(context, approved, head)
     if coverage == SAME_FINGERPRINT:
         _log_covering_approval(context, head, approved)
+    if coverage == _AMENDED:
+        reason = "an intent amendment row was recorded after the approval"
+        annotation = {**gate_record(FAILED, head, [], [], reason), "withdrawal_reason": reason}
     # why: a PR-own change that differs from the approved one sends Stage 4 to review it again.
-    if coverage == CHANGED:
+    if coverage in (CHANGED, _AMENDED):
         return _decide(context, start, annotation, seams)
     if defer_ci_wait:
         return None, _defer_head_ci(context, approved, head, annotation)

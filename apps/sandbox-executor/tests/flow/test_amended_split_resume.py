@@ -23,6 +23,9 @@ from sandbox_executor.flow.child_progress import (
     sub_intent_item,
 )
 from sandbox_executor.flow.github.merge import MergeResult
+from sandbox_executor.flow.review.approval_coverage import _AMENDED, BOOKKEEPING, approval_covers
+from sandbox_executor.flow.review.approval_fingerprint import is_bookkeeping_only_move
+from sandbox_executor.flow.review_restart import _git_bookkeeping_move
 from sandbox_executor.flow.review.acceptance_gate import _acceptance_criteria_of
 from sandbox_executor.flow.stages.children import resume_children
 from sandbox_executor.flow.stages.children_lineage import _build_child_intent
@@ -85,6 +88,14 @@ def split(repos: InPlaceRepos) -> InPlaceRepos:
     context.review_iterations_done = 3
     repos.write_checkpoint(context)
     return repos
+
+
+def approved_child_results() -> dict[str, StageResult]:
+    review = {"consensus": {"approved": True}, "pr": {"attempted": True, "success": True, "pr_number": 7}}
+    return {
+        "review": StageResult(stage=FlowStage.REVIEW, status=StageStatus.APPROVED, payload=review),
+        "calibrate": StageResult(stage=FlowStage.CALIBRATE, status=StageStatus.SKIPPED),
+    }
 
 
 def _amend(flow: InPlaceRepos, dry_run: bool = False, **changes: Any) -> tuple[FlowContext, argparse.Namespace]:
@@ -154,14 +165,10 @@ def test_the_halted_and_the_pending_child_run_with_the_amended_text_and_the_merg
 ) -> None:
     context, _args = _amend(split)
     ran_with: dict[str, str] = {}
-    review = {"consensus": {"approved": True}, "pr": {"attempted": True, "success": True, "pr_number": 7}}
 
     def run_child(child: FlowContext, _from_stage: FlowStage | None) -> dict[str, StageResult]:
         ran_with[child.intent_data["slug"]] = child.intent_data["goal"]
-        return {
-            "review": StageResult(stage=FlowStage.REVIEW, status=StageStatus.APPROVED, payload=review),
-            "calibrate": StageResult(stage=FlowStage.CALIBRATE, status=StageStatus.SKIPPED),
-        }
+        return approved_child_results()
 
     with pytest.MonkeyPatch.context() as mp:
         _stub_child_run(mp)
@@ -188,14 +195,10 @@ def test_a_halted_child_with_a_post_plan_checkpoint_keeps_its_plan_and_reads_the
     path.write_text(json.dumps(checkpoint), encoding="utf-8")
     context, _args = _amend(split)
     resumed: dict[str, tuple[FlowStage | None, list[str], str]] = {}
-    review = {"consensus": {"approved": True}, "pr": {"attempted": True, "success": True, "pr_number": 7}}
 
     def run_child(child: FlowContext, from_stage: FlowStage | None) -> dict[str, StageResult]:
         resumed[child.intent_data["slug"]] = (from_stage, list(child.stage_results), child.intent_data["goal"])
-        return {
-            "review": StageResult(stage=FlowStage.REVIEW, status=StageStatus.APPROVED, payload=review),
-            "calibrate": StageResult(stage=FlowStage.CALIBRATE, status=StageStatus.SKIPPED),
-        }
+        return approved_child_results()
 
     with pytest.MonkeyPatch.context() as mp:
         _stub_child_run(mp)
@@ -294,6 +297,22 @@ def test_replanning_amendment_of_a_decomposed_plan_is_recorded_as_a_split_amendm
     assert AMENDMENT_IN_PLACE_KEY not in amended.intent_data
     assert _SPLIT_AMENDMENT_KEY in repos.newest_intent_row(_EXECUTION_BRANCH)
     assert AMENDMENT_IN_PLACE_KEY not in repos.newest_intent_row(_EXECUTION_BRANCH)
+
+
+@pytest.mark.parametrize(("status", "covered"), [("amended", False), ("review", True)])
+def test_an_amendment_row_is_never_a_bookkeeping_only_move(split: InPlaceRepos, status: str, covered: bool) -> None:
+    host, approved = str(split.host), checked_git(split.host, "rev-parse", "HEAD")
+    context = split.checkpoint_context()
+    consensus = {"consensus": {"approved": True, "target_commit": approved}}
+    context.stage_results["review"] = StageResult(FlowStage.REVIEW, StageStatus.APPROVED, payload=consensus)
+    ledger = split.host / "holon-knowledge" / "ledger" / "intents.jsonl"
+    ledger.write_text(ledger.read_text(encoding="utf-8") + json.dumps({"status": status}) + "\n", encoding="utf-8")
+    checked_git(split.host, "commit", "-qam", f"record a {status} row")
+    head = checked_git(split.host, "rev-parse", "HEAD")
+
+    assert is_bookkeeping_only_move(host, approved, head) is covered
+    assert _git_bookkeeping_move(host)(approved, head) is covered
+    assert approval_covers(context, host, head)[:2] == (covered, BOOKKEEPING if covered else _AMENDED)
 
 
 def test_later_resume_with_the_unchanged_intent_file_reports_no_difference(repos: InPlaceRepos) -> None:

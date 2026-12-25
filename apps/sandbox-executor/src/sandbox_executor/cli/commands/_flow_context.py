@@ -20,6 +20,7 @@ from sandbox_executor.flow.checkpoint_discovery import _checkpoint_names
 from sandbox_executor.flow.github.issues import GitHubIssues, load_open_issue
 from sandbox_executor.flow.github.pr_links import IssueReference, qualify_issue_reference
 from sandbox_executor.flow.github.watch_merges import MergeWatchError, repo_from_remote
+from sandbox_executor.flow.stages.split_resume_stage import _amended_split_resume_stage, _is_amended_split_parent
 from sandbox_executor.issue_assumptions import issue_assumption_fields
 from sandbox_executor.issue_blockers import blockers_refusal, load_open_blockers
 from sandbox_executor.issue_intent import IssueIntentError, intent_from_issue
@@ -70,7 +71,9 @@ def _resolve_checkpoint_and_intent(
         context = checkpoint.context
         _restore_checkpoint_slug(checkpoint, context)
         apply_intent_amendment(args, context, args.checkpoint)
-        if not args.from_stage and checkpoint.current_stage != FlowStage.COMPLETED:
+        if _is_amended_split_parent(context):
+            args.from_stage = _amended_split_resume_stage(context, checkpoint.current_stage.value, args.from_stage)
+        elif not args.from_stage and checkpoint.current_stage != FlowStage.COMPLETED:
             args.from_stage = checkpoint.current_stage.value
 
     if context is None:

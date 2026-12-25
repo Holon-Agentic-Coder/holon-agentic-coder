@@ -688,3 +688,99 @@ def test_superseded_comment_gh_failures_are_fail_soft() -> None:
     failures = hold_superseded_prs(raising, pr_res, github=_adapter(RecordingRun(OSError("gh crashed"))))
     assert failures[0]["ok"] is False
     assert any("WARNING" in line for line in raising.logs)
+
+
+ACCEPTANCE_HEAD = "a" * 40
+ACCEPTANCE_CRITERIA = ["The loop records the verdict", "A failed check halts the flow"]
+
+
+def _acceptance_record(head_sha: str = ACCEPTANCE_HEAD, *unmet: str) -> dict[str, Any]:
+    verdicts = [
+        {"criterion": text, "verdict": "unmet" if text in unmet else "met", "reason": f"diff judged {text[:10]}"}
+        for text in ACCEPTANCE_CRITERIA
+    ]
+    return {"head_sha": head_sha, "criteria": list(ACCEPTANCE_CRITERIA), "verdicts": verdicts}
+
+
+def _approved_with_issue(consensus_extra: dict[str, Any], closing_issue: str | None = "#42") -> FlowContext:
+    consensus = {"approved": True, "target_commit": ACCEPTANCE_HEAD, **consensus_extra}
+    ctx = _context(
+        stage_results={
+            "review": StageResult(
+                stage=FlowStage.REVIEW,
+                status=StageStatus.APPROVED,
+                payload={"pr": {"pr_number": 9}, "consensus": consensus},
+            ),
+            "calibrate": StageResult(stage=FlowStage.CALIBRATE, status=StageStatus.SUCCESS),
+        }
+    )
+    ctx.closing_issue = closing_issue
+    return ctx
+
+
+def _held_comment(ctx: FlowContext) -> tuple[dict[str, Any], str, list[list[str]]]:
+    run = RecordingRun((0, _pr_view_json(9, is_draft=False, comments=[]), ""), (0, "", ""), (0, "", ""))
+    outcome = hold_halted_pr(ctx, github=_adapter(run))
+    comments = [argv[5] for argv, _ in run.calls if argv[:3] == ["gh", "pr", "comment"]]
+    return outcome, comments[0] if comments else "", [argv for argv, _ in run.calls]
+
+
+@pytest.mark.parametrize(
+    "record",
+    [
+        _acceptance_record(),
+        {**_acceptance_record("b" * 40), "covers_head_sha": ACCEPTANCE_HEAD},
+        {"head_sha": ACCEPTANCE_HEAD, "criteria": [], "verdicts": []},
+    ],
+)
+def test_an_approved_flow_with_a_covering_acceptance_record_leaves_draft(record: dict[str, Any]) -> None:
+    ctx = _approved_with_issue({"acceptance_record": record})
+
+    assert is_flow_approved(ctx) is True
+    outcome, comment, calls = _held_comment(ctx)
+    assert outcome["reason"] == "not_held"
+    assert comment == ""
+    assert ["gh", "pr", "ready", "--undo", "9"] not in calls
+
+
+@pytest.mark.parametrize(
+    "consensus_extra",
+    [{}, {"acceptance_record": _acceptance_record("c" * 40)}, {"acceptance_record": {"head_sha": ACCEPTANCE_HEAD}}],
+)
+def test_an_approved_flow_without_a_covering_record_stays_draft(consensus_extra: dict[str, Any]) -> None:
+    ctx = _approved_with_issue(consensus_extra)
+
+    assert is_flow_approved(ctx) is False
+    outcome, comment, calls = _held_comment(ctx)
+    assert outcome["ok"] is True
+    assert ["gh", "pr", "ready", "--undo", "9"] in calls
+    assert f"No acceptance record covers head {ACCEPTANCE_HEAD}." in comment
+    assert on_hold_marker("acceptance-unverified") in comment
+
+
+def test_unmet_acceptance_criteria_keep_the_pr_draft_and_name_every_criterion() -> None:
+    ctx = _approved_with_issue({"acceptance_record": _acceptance_record(ACCEPTANCE_HEAD, *ACCEPTANCE_CRITERIA)})
+
+    assert is_flow_approved(ctx) is False
+    _outcome, comment, _calls = _held_comment(ctx)
+    assert "2 acceptance criteria unmet" in comment
+    assert all(f"{text}: diff judged {text[:10]}" in comment for text in ACCEPTANCE_CRITERIA)
+    assert on_hold_marker("acceptance-unmet") in comment
+
+
+def test_a_failed_acceptance_check_keeps_the_pr_draft_and_names_the_cause() -> None:
+    ctx = _approved_with_issue({"acceptance_failure": "the judge wrote no reply"})
+
+    assert is_flow_approved(ctx) is False
+    _outcome, comment, _calls = _held_comment(ctx)
+    assert "Acceptance check failed: the judge wrote no reply" in comment
+    assert on_hold_marker("acceptance-check-failed") in comment
+
+
+@pytest.mark.parametrize("consensus_extra", [{}, {"status": "merged"}])
+def test_a_flow_without_a_linked_issue_or_with_a_merged_pr_keeps_todays_ready_rule(
+    consensus_extra: dict[str, Any],
+) -> None:
+    closing_issue = None if not consensus_extra else "#42"
+
+    assert is_flow_approved(_approved_with_issue(consensus_extra, closing_issue)) is True

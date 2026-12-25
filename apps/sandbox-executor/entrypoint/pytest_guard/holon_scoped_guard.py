@@ -22,7 +22,8 @@ def _guard_settings() -> tuple[int, Path, Path] | None:
         limit, record, tree = settings["limit"], settings["record"], settings["tree"]
     except (ValueError, TypeError, KeyError):
         return None
-    if not isinstance(limit, int) or isinstance(limit, bool) or not isinstance(record, str) or not isinstance(tree, str):
+    paths_given = isinstance(record, str) and isinstance(tree, str)
+    if isinstance(limit, bool) or not isinstance(limit, int) or not paths_given:
         return None
     return limit, Path(record), Path(tree).resolve()
 

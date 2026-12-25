@@ -264,6 +264,22 @@ WORKFLOW_ENVIRONMENT_VARIABLES: tuple[EnvironmentVariable, ...] = (
         since="`docs/review_consensus.md` (scoped delta review)",
     ),
     EnvironmentVariable(
+        name="HOLON_SCOPED_TEST_GUARD",
+        area=Area.REVIEW_LOOP,
+        purpose=(
+            "Settings of the scoped review pytest guard (test-file limit, record file, reviewed tree), set by the "
+            "engine for scoped reviewer turns only and read by the guard plugin."
+        ),
+        value_type="JSON object with `limit`, `record` and `tree`",
+        default="unset",
+        when_unset="the guard plugin does nothing",
+        when_invalid="malformed JSON or a missing key leaves the guard plugin inert",
+        read_side="container",
+        since="`review_scoped_guard.py`",
+        forwarding="not forwarded",
+        internal=True,
+    ),
+    EnvironmentVariable(
         name="HOLON_AGENT_LOG_BYTES",
         area=Area.LOGGING,
         purpose="Bytes of agent output kept, after redaction, in execution logs.",

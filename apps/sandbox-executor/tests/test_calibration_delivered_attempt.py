@@ -24,39 +24,42 @@ UNMEASURED_FIGURES = {"tokens": None, "elapsed_seconds": None}
 Row = dict[str, Any]
 
 
-def _row(status: str, minute: int, execution_id: str, **extra: Any) -> Row:
+def _attempt_row(minute: int, execution_id: str, figures: Row, failure_reason: str | None = None) -> Row:
+    outcome = (
+        {"status": "success", "ledger_revision": 1}
+        if failure_reason is None
+        else {"status": "failed", "ledger_revision": 2, "failure_reason": failure_reason}
+    )
     return {
         "entry_type": "summary",
         "execution_id": execution_id,
         "plan_branch": PLAN,
-        "status": status,
         "created_at": f"2026-12-20T10:{minute:02d}:00Z",
-        **extra,
+        **outcome,
+        **figures,
     }
 
 
-def _success(minute: int, execution_id: str, figures: Row) -> Row:
-    return _row("success", minute, execution_id, ledger_revision=1, **figures)
-
-
-def _failure(minute: int, execution_id: str, figures: Row, reason: str) -> Row:
-    return _row("failed", minute, execution_id, ledger_revision=2, failure_reason=reason, **figures)
-
-
-def _approval(minute: int, *, status: str = "approved", plan_branch: str = PLAN) -> Row:
-    return {**_row(status, minute, "REV-1798000000-abc-claude-agent"), "plan_branch": plan_branch}
+def _review_row(minute: int, *, status: str = "approved", plan_branch: str = PLAN) -> Row:
+    return {
+        "entry_type": "summary",
+        "execution_id": "REV-1798000000-abc-claude-agent",
+        "plan_branch": plan_branch,
+        "status": status,
+        "created_at": f"2026-12-20T10:{minute:02d}:00Z",
+    }
 
 
 def _delivery_refused_for_touch_set() -> list[Row]:
     return [
-        _success(1, FIRST, DELIVERED_FIGURES),
-        _failure(2, FIRST, DELIVERED_FIGURES, TOUCH_SET_FAILURE_REASON),
+        _attempt_row(1, FIRST, DELIVERED_FIGURES),
+        _attempt_row(2, FIRST, DELIVERED_FIGURES, TOUCH_SET_FAILURE_REASON),
     ]
 
 
 def _empty_attempt(execution_id: str, *, with_success_row: bool, figures: Row = LATER_FIGURES) -> list[Row]:
-    own_success = [_success(11, execution_id, figures)] if with_success_row else []
-    return [*own_success, _failure(12, execution_id, figures, EMPTY_DIFF_FAILURE_REASON)]
+    own_success = [_attempt_row(11, execution_id, figures)] if with_success_row else []
+    return [*own_success, _attempt_row(12, execution_id, figures, EMPTY_DIFF_FAILURE_REASON)]
 
 
 @pytest.fixture
@@ -117,7 +120,7 @@ class TestSupersededRefusal:
         rows = [
             *_delivery_refused_for_touch_set(),
             *_empty_attempt(empty_id, with_success_row=with_success_row),
-            _approval(20, status=approved_status),
+            _review_row(20, status=approved_status),
         ]
         _assert_scored_as_delivered(score(rows))
 
@@ -127,22 +130,23 @@ class TestSupersededRefusal:
         self, score, with_success_row: bool, empty_id: str
     ) -> None:
         rows = [
-            _success(1, FIRST, DELIVERED_FIGURES),
+            _attempt_row(1, FIRST, DELIVERED_FIGURES),
             *_empty_attempt(empty_id, with_success_row=with_success_row),
-            _approval(20),
+            _review_row(20),
         ]
         _assert_scored_as_delivered(score(rows))
 
     def test_touch_set_refusal_directly_followed_by_an_approval_uses_the_refused_attempt(self, score) -> None:
-        _assert_scored_as_delivered(score([*_delivery_refused_for_touch_set(), _approval(20)]))
+        rows = [*_delivery_refused_for_touch_set(), _review_row(20)]
+        _assert_scored_as_delivered(score(rows))
 
     def test_latest_delivered_attempt_wins_over_an_earlier_refused_one(self, score) -> None:
         rows = [
-            _success(1, FIRST, LATER_FIGURES),
-            _failure(2, FIRST, LATER_FIGURES, TOUCH_SET_FAILURE_REASON),
-            _success(3, FIRST, DELIVERED_FIGURES),
-            _failure(4, FIRST, DELIVERED_FIGURES, TOUCH_SET_FAILURE_REASON),
-            _approval(20),
+            _attempt_row(1, FIRST, LATER_FIGURES),
+            _attempt_row(2, FIRST, LATER_FIGURES, TOUCH_SET_FAILURE_REASON),
+            _attempt_row(3, FIRST, DELIVERED_FIGURES),
+            _attempt_row(4, FIRST, DELIVERED_FIGURES, TOUCH_SET_FAILURE_REASON),
+            _review_row(20),
         ]
         _assert_scored_as_delivered(score(rows))
 
@@ -163,28 +167,28 @@ class TestRefusalThatStands:
     def test_empty_diff_without_a_delivered_attempt_stays_failed_after_an_approval(
         self, score, with_success_row: bool
     ) -> None:
-        rows = [*_empty_attempt(FIRST, with_success_row=with_success_row), _approval(20)]
+        rows = [*_empty_attempt(FIRST, with_success_row=with_success_row), _review_row(20)]
         _assert_scored_as_failed(score(rows), LATER_FIGURES)
 
     def test_unmeasured_attempts_that_cannot_be_told_apart_stay_failed(self, score) -> None:
         rows = [
-            _success(1, FIRST, UNMEASURED_FIGURES),
+            _attempt_row(1, FIRST, UNMEASURED_FIGURES),
             *_empty_attempt(FIRST, with_success_row=True, figures=UNMEASURED_FIGURES),
-            _approval(20),
+            _review_row(20),
         ]
         _assert_scored_as_failed(score(rows), UNMEASURED_FIGURES)
 
     def test_approval_before_the_refusal_supersedes_nothing(self, score) -> None:
         delivered, refusal = _delivery_refused_for_touch_set()
-        rows = [delivered, _approval(1), refusal]
+        rows = [delivered, _review_row(1), refusal]
         _assert_scored_as_failed(score(rows), DELIVERED_FIGURES)
 
     def test_approval_of_another_plan_supersedes_nothing(self, score) -> None:
-        rows = [*_delivery_refused_for_touch_set(), _approval(20, plan_branch=OTHER_PLAN)]
+        rows = [*_delivery_refused_for_touch_set(), _review_row(20, plan_branch=OTHER_PLAN)]
         _assert_scored_as_failed(score(rows), DELIVERED_FIGURES)
 
     def test_failed_review_supersedes_nothing(self, score) -> None:
-        rows = [*_delivery_refused_for_touch_set(), _approval(20, status="failed")]
+        rows = [*_delivery_refused_for_touch_set(), _review_row(20, status="failed")]
         _assert_scored_as_failed(score(rows), DELIVERED_FIGURES)
 
 
@@ -192,9 +196,9 @@ class TestOtherFailuresKeepTheirMeaning:
     @pytest.mark.parametrize("reason", ["gates_failed", "diff_unverified", ""])
     def test_failure_for_another_reason_after_a_delivery_is_a_bug_despite_an_approval(self, score, reason: str) -> None:
         rows = [
-            _success(1, FIRST, DELIVERED_FIGURES),
-            _failure(11, SECOND, LATER_FIGURES, reason),
-            _approval(20),
+            _attempt_row(1, FIRST, DELIVERED_FIGURES),
+            _attempt_row(11, SECOND, LATER_FIGURES, reason),
+            _review_row(20),
         ]
         actual = score(rows)
         _assert_figures(actual, LATER_FIGURES)
@@ -205,22 +209,23 @@ class TestOtherFailuresKeepTheirMeaning:
 
     def test_red_gates_before_a_superseded_empty_attempt_still_score_as_failed(self, score) -> None:
         rows = [
-            _success(1, FIRST, DELIVERED_FIGURES),
-            _failure(2, FIRST, DELIVERED_FIGURES, "gates_failed"),
+            _attempt_row(1, FIRST, DELIVERED_FIGURES),
+            _attempt_row(2, FIRST, DELIVERED_FIGURES, "gates_failed"),
             *_empty_attempt(SECOND, with_success_row=True),
-            _approval(20),
+            _review_row(20),
         ]
         _assert_scored_as_failed(score(rows), DELIVERED_FIGURES)
 
     def test_single_successful_attempt_scores_as_before(self, score) -> None:
-        _assert_scored_as_delivered(score([_success(1, FIRST, DELIVERED_FIGURES), _approval(20)]))
+        rows = [_attempt_row(1, FIRST, DELIVERED_FIGURES), _review_row(20)]
+        _assert_scored_as_delivered(score(rows))
 
 
 class TestRuleOnRows:
     def test_only_superseded_rows_are_left_out_and_no_row_is_changed(self) -> None:
         delivered, touch_set_refusal = _delivery_refused_for_touch_set()
         execution_rows = [delivered, touch_set_refusal, *_empty_attempt(FIRST, with_success_row=True)]
-        plan_rows = [*execution_rows, _approval(20)]
+        plan_rows = [*execution_rows, _review_row(20)]
         recorded = copy.deepcopy(plan_rows)
         kept = without_superseded_refusals(execution_rows, plan_rows)
         assert len(kept) == 1
@@ -228,7 +233,7 @@ class TestRuleOnRows:
         assert plan_rows == recorded
 
     def test_rows_keep_their_input_order_when_nothing_is_superseded(self) -> None:
-        rows = [*reversed(_delivery_refused_for_touch_set()), _success(0, SECOND, LATER_FIGURES)]
+        rows = [*reversed(_delivery_refused_for_touch_set()), _attempt_row(0, SECOND, LATER_FIGURES)]
         assert without_superseded_refusals(rows, rows) == rows
 
     def test_touch_set_reason_matches_the_flow_engine(self) -> None:

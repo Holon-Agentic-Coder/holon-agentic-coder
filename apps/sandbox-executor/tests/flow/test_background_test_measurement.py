@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import functools
 import os
 import sys
 import threading
@@ -35,6 +36,10 @@ from tests.flow.helpers import _append_jsonl, _git
 
 EXECUTION_BRANCH = "I-1-x/P-2-a-b/E-3-a-b/_"
 FAILING_ID = "tests/test_a.py::test_x"
+PASSED = TestMeasurement(1.0, 10, 0, 0, 0, None, "10 passed", seconds=300.0)
+SUITE = functools.partial(
+    BackgroundSuite, runner_type=lambda session: session, measurement_type=TestMeasurement, wait_seconds=60.0
+)
 GREEN_CI = {"source": "github_cli", "total": 1, "passed": 1, "failed": 0, "pending": 0, "all_passed": True}
 
 
@@ -59,16 +64,12 @@ def repo(tmp_path: Path) -> Path:
     return repo
 
 
-def _head(repo: Path) -> str:
-    return _git(repo, "rev-parse", "HEAD")
-
-
 def _ledger(repo: Path) -> Path:
     return repo / "holon-knowledge" / "ledger" / "executions.jsonl"
 
 
 def _context(repo: Path, *, marker: str = "background_pending", **switches: Any) -> FlowContext:
-    head = _head(repo)
+    head = _git(repo, "rev-parse", "HEAD")
     _append_jsonl(
         _ledger(repo),
         {
@@ -90,18 +91,8 @@ def _context(repo: Path, *, marker: str = "background_pending", **switches: Any)
     return context
 
 
-def _passed(seconds: float = 300.0) -> TestMeasurement:
-    return TestMeasurement(1.0, 10, 0, 0, 0, None, "10 passed", seconds=seconds)
-
-
-def _suite(measure: Any, wait_seconds: float = 60.0, **seams: Any) -> BackgroundSuite:
-    return BackgroundSuite(
-        lambda checkout, runner: measure(checkout, runner), lambda s: s, TestMeasurement, wait_seconds, **seams
-    )
-
-
 def _measured(measurement: TestMeasurement) -> Any:
-    return lambda _checkout, _runner: measurement
+    return lambda _checkout, **_kwargs: measurement
 
 
 def _started(context: FlowContext, suite: BackgroundSuite) -> BackgroundTestMeasurement:
@@ -113,7 +104,7 @@ def _started(context: FlowContext, suite: BackgroundSuite) -> BackgroundTestMeas
 
 
 def _gate_evidence(context: FlowContext, probe: dict[str, Any]) -> tuple[float | None, bool]:
-    head = _head(Path(context.target_worktree))
+    head = _git(Path(context.target_worktree), "rev-parse", "HEAD")
     gate = local_tests._ReviewTestGate(context, context.target_worktree, pr_head=lambda _t: head)
     rate, failed = gate.evidence(probe)
     apply_local_test_evidence(probe, failed, rate, False, False)
@@ -122,10 +113,6 @@ def _gate_evidence(context: FlowContext, probe: dict[str, Any]) -> tuple[float |
 
 def _background_rows(repo: Path) -> list[dict[str, Any]]:
     return [row for row in read_merged_rows(str(_ledger(repo))) if row.get("test_measurement") == "background"]
-
-
-def _worktrees(repo: Path) -> str:
-    return _git(repo, "worktree", "list", "--porcelain")
 
 
 class _HangingProcess:
@@ -153,7 +140,7 @@ def _hanging_suite(process: _HangingProcess, kills: list[tuple[int, int]], wait_
         kills.append((pid, signal_number))
         process.killed.set()
 
-    return _suite(measure, wait_seconds, spawn=lambda *_a, **_k: process, kill_group=kill_group)
+    return SUITE(measure, wait_seconds=wait_seconds, spawn=lambda *_a, **_k: process, kill_group=kill_group)
 
 
 def test_stage_3_with_the_flag_defers_the_full_suite_and_records_not_yet_measured(monkeypatch):
@@ -208,29 +195,37 @@ def test_only_the_executor_receives_the_flag_and_only_while_it_is_active(switche
 
 
 def test_background_child_runs_in_temporary_checkout(repo):
-    before = (_worktrees(repo), _head(repo), _git(repo, "status", "--porcelain"))
+    before = (
+        _git(repo, "worktree", "list", "--porcelain"),
+        _git(repo, "rev-parse", "HEAD"),
+        _git(repo, "status", "--porcelain"),
+    )
     seen: list[str] = []
     code = "import os; print(os.getcwd()); print(os.popen('git rev-parse HEAD').read())"
 
     def measure(checkout: str, runner: Any) -> TestMeasurement:
         seen.extend(runner([sys.executable, "-c", code], checkout, 30.0, None).stdout.split())
-        return _passed()
+        return PASSED
 
-    measurement = BackgroundTestMeasurement(_head(repo), _suite(measure))
+    measurement = BackgroundTestMeasurement(_git(repo, "rev-parse", "HEAD"), SUITE(measure))
     measurement.start(str(repo))
-    result = measurement.result_for(_head(repo))
+    result = measurement.result_for(_git(repo, "rev-parse", "HEAD"))
     measurement.close()
 
     assert result is not None and result.passed
-    assert seen[1] == _head(repo)
+    assert seen[1] == _git(repo, "rev-parse", "HEAD")
     assert Path(seen[0]).resolve() != repo.resolve() and not Path(seen[0]).exists()
-    assert (_worktrees(repo), _head(repo), _git(repo, "status", "--porcelain")) == before
+    assert (
+        _git(repo, "worktree", "list", "--porcelain"),
+        _git(repo, "rev-parse", "HEAD"),
+        _git(repo, "status", "--porcelain"),
+    ) == before
 
 
 def test_a_passing_run_approves_over_green_ci_and_records_a_later_summary_row(repo):
     context = _context(repo)
     clock = iter([0.0, 100.0, 130.0]).__next__
-    _started(context, _suite(_measured(_passed()), clock=clock))
+    _started(context, SUITE(_measured(PASSED), clock=clock))
 
     rate, failed = _gate_evidence(context, dict(GREEN_CI))
 
@@ -240,7 +235,7 @@ def test_a_passing_run_approves_over_green_ci_and_records_a_later_summary_row(re
     assert (latest["test_pass_rate"], latest["test_measurement"], latest["head_sha"]) == (
         1.0,
         "background",
-        _head(repo),
+        _git(repo, "rev-parse", "HEAD"),
     )
     assert (latest["summary"], latest["ledger_revision"], latest["test_source"]) == ("stage 3", 2, "stage_3")
     assert (latest["test_waited_seconds"], latest["test_saved_seconds"]) == (30.0, 270.0)
@@ -258,7 +253,7 @@ def test_a_failing_run_blocks_green_ci_and_hands_the_failing_names_to_the_resolv
     loop = SimpleNamespace(run=lambda *_a: outcome, ports=None)
     monkeypatch.setattr(local_tests, "_review_failure_loop", lambda *_: loop)
     context = _context(repo)
-    _started(context, _suite(_measured(failing)))
+    _started(context, SUITE(_measured(failing)))
     probe = dict(GREEN_CI)
 
     assert _gate_evidence(context, probe) == (0.9, True)
@@ -279,13 +274,13 @@ def test_a_timed_out_run_withholds_approval_over_green_ci_and_leaves_nothing_beh
     assert (rate, failed, probe["all_passed"]) == (None, True, False)
     assert "did not finish within 0 seconds" in probe["test_run_error"]
     assert kills == [(4242, 9)]
-    assert _background_rows(repo) == [] and _worktrees(repo).count("worktree ") == 1
+    assert _background_rows(repo) == [] and _git(repo, "worktree", "list", "--porcelain").count("worktree ") == 1
 
 
 def test_a_run_that_cannot_start_withholds_approval(repo):
     context = _context(repo)
     context.stage_results["execute"].payload["head_sha"] = "0" * 40
-    measurement = BackgroundTestMeasurement("0" * 40, _suite(_measured(_passed())))
+    measurement = BackgroundTestMeasurement("0" * 40, SUITE(_measured(PASSED)))
     measurement.start(str(repo))
 
     result = measurement.result_for("0" * 40)
@@ -297,12 +292,12 @@ def test_a_run_that_cannot_start_withholds_approval(repo):
 
 def test_a_superseded_head_is_judged_by_todays_rules_and_gets_no_row(repo, monkeypatch):
     context = _context(repo)
-    _started(context, _suite(_measured(_passed())))
+    _started(context, SUITE(_measured(PASSED)))
     (repo / "b.txt").write_text("b\n", encoding="utf-8")
     _git(repo, "add", "b.txt")
     _git(repo, "commit", "-q", "-m", "resolver")
     foreground = []
-    monkeypatch.setattr(local_tests, "run_measurement", lambda *_a, **_k: foreground.append(1) or _passed())
+    monkeypatch.setattr(local_tests, "run_measurement", lambda *_a, **_k: foreground.append(1) or PASSED)
 
     rate, failed = _gate_evidence(context, {"source": "local_tests"})
     attached_measurement(context).close()
@@ -313,11 +308,11 @@ def test_a_superseded_head_is_judged_by_todays_rules_and_gets_no_row(repo, monke
 
 def test_a_ledger_only_successor_keeps_the_result(repo):
     context = _context(repo)
-    measurement = _started(context, _suite(_measured(_passed())))
-    tested = _head(repo)
+    measurement = _started(context, SUITE(_measured(PASSED)))
+    tested = _git(repo, "rev-parse", "HEAD")
     _git(repo, "commit", "-q", "--allow-empty", "-m", "ledger")
     gate = local_tests._ReviewTestGate(context, str(repo))
-    gate.advance_ledger_head(tested, _head(repo))
+    gate.advance_ledger_head(tested, _git(repo, "rev-parse", "HEAD"))
 
     assert gate.evidence({"source": "local_tests"}) == (1.0, False)
     measurement.close()
@@ -342,20 +337,20 @@ def test_stage_4_leaves_no_suite_process_and_no_checkout_on_any_path(repo, endin
 
     assert attached_measurement(context) is None
     assert process.returncode == -9 and kills == [(4242, 9)]
-    assert _worktrees(repo).count("worktree ") == 1
+    assert _git(repo, "worktree", "list", "--porcelain").count("worktree ") == 1
     assert not any(name.startswith("holon-background-tests-") for name in os.listdir(os.path.dirname(repo)))
 
 
 def test_a_resume_reuses_a_recorded_passing_row_and_otherwise_measures_again(repo):
     context = _context(repo)
-    result = BackgroundResult(_head(repo), _passed(), 300.0, 0.0)
+    result = BackgroundResult(_git(repo, "rev-parse", "HEAD"), PASSED, 300.0, 0.0)
     record_background_result(context, result)
     record_background_result(context, result)
 
     reused = run_with_background_measurement(
         context,
-        lambda: attached_measurement(context).result_for(_head(repo)),
-        lambda: _suite(lambda *_: pytest.fail("spawned")),
+        lambda: attached_measurement(context).result_for(_git(repo, "rev-parse", "HEAD")),
+        lambda: SUITE(lambda *_a, **_k: pytest.fail("spawned")),
     )
     spawned: list[str] = []
     fresh = _context(repo, marker="background_pending")
@@ -366,8 +361,8 @@ def test_a_resume_reuses_a_recorded_passing_row_and_otherwise_measures_again(rep
     )
     run_with_background_measurement(
         fresh,
-        lambda: attached_measurement(fresh).result_for(_head(repo)),
-        lambda: _suite(lambda c, _r: spawned.append(c) or _passed()),
+        lambda: attached_measurement(fresh).result_for(_git(repo, "rev-parse", "HEAD")),
+        lambda: SUITE(lambda c, **_k: spawned.append(c) or PASSED),
     )
 
     assert len(_background_rows(repo)) == 2

@@ -19,9 +19,9 @@ from sandbox_executor.flow.review.background_measurement_record import (
     BACKGROUND,
     BACKGROUND_PENDING,
     BackgroundResult,
-    execution_summary_rows,
     record_background_result,
     recorded_passing_row,
+    worktree_execution_rows,
 )
 from sandbox_executor.flow.test_evidence import recorded_test_pass_rate
 from sandbox_executor.git import run_git
@@ -218,7 +218,7 @@ def _pending_commit(context: FlowContext) -> str:
     commit = str(payload.get("head_sha") or "").strip()
     if not commit or recorded_test_pass_rate(payload.get("test_pass_rate")) is not None:
         return ""
-    latest_row = latest_summary_row(execution_summary_rows(context)) or {}
+    latest_row = latest_summary_row(worktree_execution_rows(context)) or {}
     marker = latest_row.get("test_measurement")
     # why: once a result is recorded its row is the latest one, and a resume must still reuse it, not re-measure.
     awaiting = marker == BACKGROUND_PENDING or (marker == BACKGROUND and latest_row.get("head_sha") == commit)

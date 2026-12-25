@@ -48,7 +48,7 @@ class BackgroundResult:
         return "passed" if self.passed else "failed"
 
 
-def execution_summary_rows(context: FlowContext) -> list[dict[str, Any]]:
+def worktree_execution_rows(context: FlowContext) -> list[dict[str, Any]]:
     execution_id = execution_id_of(context.execution_branch or "")
     if not execution_id:
         return []
@@ -64,7 +64,7 @@ def execution_summary_rows(context: FlowContext) -> list[dict[str, Any]]:
 def recorded_background_rows(context: FlowContext, commit: str) -> list[dict[str, Any]]:
     return [
         row
-        for row in execution_summary_rows(context)
+        for row in worktree_execution_rows(context)
         if row.get("test_measurement") == BACKGROUND and row.get("head_sha") == commit
     ]
 
@@ -135,7 +135,7 @@ def record_background_result(context: FlowContext, result: BackgroundResult) -> 
     # why: an unfinished run measured nothing, so the Stage 3 row stays the honest "not yet measured" record.
     if result.blocks or _already_recorded(context, result):
         return
-    prior_row = latest_summary_row(execution_summary_rows(context))
+    prior_row = latest_summary_row(worktree_execution_rows(context))
     if prior_row is None:
         context.log(f"Warning: no execution summary row to record the background test result of {result.commit[:7]}.")
         return

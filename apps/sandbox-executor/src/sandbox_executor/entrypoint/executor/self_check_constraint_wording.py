@@ -5,7 +5,7 @@ from collections.abc import Iterable, Iterator, Mapping
 
 NEGATION_WORDS = frozenset(
     {
-        *("no", "not", "never", "without", "nor", "don't", "doesn't", "mustn't", "cannot", "can't"),
+        *("no", "not", "never", "without", "nor", "neither", "don't", "doesn't", "mustn't", "cannot", "can't"),
         *("forbid", "forbids", "forbidden", "ban", "bans", "banned", "avoid"),
     }
 )
@@ -19,7 +19,8 @@ PROTECTIVE_VERBS = frozenset(
     }
 )
 PERMIT_CUES = frozenset({"may", "allow", "allows", "allowed", "permit", "permits", "permitted"})
-SUBJECT_JOINERS = frozenset({"and", "or"})
+SUBJECT_JOINERS = frozenset({"and"})
+SPANNING_NEGATIONS = frozenset({"no", "nor", "neither"})
 INFINITIVE_MARKER = "to"
 TYPOGRAPHIC_APOSTROPHE = chr(0x2019)
 CONTEXT_WINDOW = 3
@@ -49,12 +50,10 @@ def _word_after(words: list[str], position: int) -> str:
 def _is_negated_permit(words: list[str], position: int) -> bool:
     joiners = [index for index in range(position) if words[index] in SUBJECT_JOINERS]
     subject_start = joiners[-1] + 1 if joiners else 0
-    # why: only a negation opening the permit's own subject ("no test may sleep") or next to the cue negates it.
-    governing = (
-        words[subject_start : subject_start + 1]
-        + words[max(position - 1, 0) : position]
-        + words[position + 1 : position + 2]
-    )
+    # why: "or" stays inside a negated subject ("no unit or integration test may"), while "and" starts a fresh one.
+    if not SPANNING_NEGATIONS.isdisjoint(words[subject_start:position]):
+        return True
+    governing = words[subject_start : subject_start + 1] + words[max(position - 1, 0) : position + 2 : 2]
     return any(word in NEGATION_WORDS for word in governing)
 
 

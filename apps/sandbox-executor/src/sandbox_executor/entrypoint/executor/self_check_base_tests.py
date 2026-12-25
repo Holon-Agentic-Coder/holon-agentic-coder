@@ -24,11 +24,13 @@ from sandbox_executor.entrypoint.executor.self_check_skipped_cases import (
 )
 from sandbox_executor.entrypoint.executor.self_check_test_reach import (
     CONFTEST_NAME,
+    PAST_HOP_LIMIT,
     STOPPED_IMPORT_REACH,
     STOPPED_REACH,
     UNREADABLE_FILE,
     ImportGraph,
     import_graph,
+    is_outside_tests,
     is_rule_file,
     listed_unrun,
     tests_naming_files,
@@ -42,7 +44,6 @@ from sandbox_executor.git import GitRunner
 BASE_COPY_PREFIX = "base_copy_"
 BASE_COPY_SUFFIX = "_verdicts.py"
 CODE_FILE_SUFFIX = ".py"
-TESTS_PATH_SEGMENT = "tests"
 NO_BYTECODE_OVERLAY = {"PYTHONDONTWRITEBYTECODE": "1"}
 BUDGET_USED = f"not run, the {BASE_TEST_SECONDS_BUDGET:.0f} seconds budget was used"
 NO_FREE_PLACE = "not run, its temporary copy has no free place"
@@ -104,10 +105,6 @@ def _defining_a_test_function(
     return {path for path, text in texts.items() if TEST_FUNCTION_DEFINITION.search(text)}
 
 
-def _outside_tests(path: str) -> bool:
-    return TESTS_PATH_SEGMENT not in path.split("/")
-
-
 def _source_and_plan_tip_tests(
     outside_tests: set[str], test_named: list[str], worktree: str, plan_tip: str, git: GitRunner
 ) -> tuple[set[str], tuple[str, ...]]:
@@ -130,9 +127,9 @@ def _rule_files_and_helpers(
     worktree: str, change_set: list[str], plan_tip_text: Callable[[str], str]
 ) -> tuple[tuple[str, ...], tuple[str, ...]]:
     named_sources = sorted(
-        path for path in change_set if _outside_tests(path) and is_rule_file(worktree, path, plan_tip_text)
+        path for path in change_set if is_outside_tests(path) and is_rule_file(worktree, path, plan_tip_text)
     )
-    code_in_tests = (path for path in change_set if path.endswith(CODE_FILE_SUFFIX) and not _outside_tests(path))
+    code_in_tests = (path for path in change_set if path.endswith(CODE_FILE_SUFFIX) and not is_outside_tests(path))
     return tuple(named_sources), tuple(sorted(path for path in code_in_tests if not _is_test_module(path)))
 
 
@@ -143,7 +140,7 @@ def changed_source_and_tests(
     changed = [path for path in change_set if path.endswith(CODE_FILE_SUFFIX)]
     named_sources, helpers = _rule_files_and_helpers(worktree, change_set, _plan_tip_file_text(plan_tip, git))
     test_named = sorted({path for path in changed if _is_test_module(path)})
-    outside_tests = {path for path in changed if _outside_tests(path)}
+    outside_tests = {path for path in changed if is_outside_tests(path)}
     # why: with no changed source, a plan tip tree holding the head sources is the plan tip, so helpers alone wait.
     if not outside_tests and not named_sources:
         return ChangeSelection()
@@ -163,11 +160,12 @@ def _plan_tip_texts(paths: Iterable[str], plan_tip: str, git: GitRunner) -> Call
 def discovered_tests(
     worktree: str, selection: ChangeSelection, edited: set[str], git: GitRunner, head_graph: ImportGraph
 ) -> SelectedTests:
-    importers = head_graph.reached_tests(selection.source_paths) if selection.source_paths else ()
+    importers, past_limit = head_graph.reach(selection.source_paths) if selection.source_paths else ((), ())
     found = dict.fromkeys([*importers, *tests_naming_files(worktree, selection.named_sources, git)])
     unedited = [path for path in found if path not in edited and _is_test_module(path)]
     unrun = (
         *listed_unrun(unedited[DEFAULT_IMPACTED_TEST_CAP:], OVER_DISCOVERY_LIMIT),
+        *listed_unrun((path for path in past_limit if path not in found), PAST_HOP_LIMIT),
         *listed_unrun(head_graph.left_out, STOPPED_REACH),
         *listed_unrun((path for path in head_graph.stopped_importers if path not in found), STOPPED_IMPORT_REACH),
         # why: reach starts from a changed source, so its own parse never hides a test reaching it.
@@ -179,7 +177,7 @@ def discovered_tests(
 def with_helper_tests(
     discovery: SelectedTests, selection: ChangeSelection, head_graph: ImportGraph, plan_tip: str, git: GitRunner
 ) -> SelectedTests:
-    reached = head_graph.reached_tests(selection.changed_helpers) if selection.changed_helpers else ()
+    reached = head_graph.reach(selection.changed_helpers)[0] if selection.changed_helpers else ()
     at_plan_tip = set(git([*_PLAN_TIP_LISTING, plan_tip, "--", *reached]).split("\0")) if reached else set()
     # why: a test added by the change has no plan tip version to run against the plan tip helpers.
     reached = tuple(path for path in reached if path in at_plan_tip)
@@ -302,7 +300,7 @@ def _helper_report(
         return BaseVerdictReport()
     if comparison.out_of_time():
         return BaseVerdictReport(unrun_test_files=listed_unrun(discovery.helper_reached, BUDGET_USED))
-    source_changes = [path for path in change_set if _outside_tests(path)]
+    source_changes = [path for path in change_set if is_outside_tests(path)]
     compared = failing_with_plan_tip_helpers(comparison, source_changes, discovery.helper_reached)
     changed = tuple(entry for entry in compared.changed if entry[0] not in already_changed)
     return BaseVerdictReport(uncomparable_test_cases=compared.not_compared, changed_with_detail=changed)

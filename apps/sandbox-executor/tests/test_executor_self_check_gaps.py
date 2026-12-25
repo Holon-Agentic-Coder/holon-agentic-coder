@@ -348,9 +348,7 @@ def test_stopped_importer_is_an_unrun_file(repo: PlanTipRepo) -> None:
 
 def test_importers_beyond_the_discovery_limit_are_unrun_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     found = [f"tests/test_rules_{number:03d}.py" for number in range(base_tests.DEFAULT_IMPACTED_TEST_CAP + 2)]
-    graph = SimpleNamespace(
-        reached_tests=lambda changed: tuple(found), left_out=(), unreadable=(), stopped_importers=()
-    )
+    graph = SimpleNamespace(reach=lambda changed: (tuple(found), ()), left_out=(), unreadable=(), stopped_importers=())
     monkeypatch.setattr(base_tests, "import_graph", lambda worktree, deadline, clock, plan_tip_text: graph)
 
     report = base_tests.changed_base_verdicts(
@@ -366,14 +364,29 @@ def test_importers_beyond_the_discovery_limit_are_unrun_files(tmp_path: Path, mo
     )
 
 
+def test_tests_past_the_source_hop_limit_are_unrun_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    graph = SimpleNamespace(
+        reach=lambda changed: ((), ("tests/test_gate.py",)), left_out=(), unreadable=(), stopped_importers=()
+    )
+    monkeypatch.setattr(base_tests, "import_graph", lambda worktree, deadline, clock, plan_tip_text: graph)
+
+    report = base_tests.changed_base_verdicts(
+        str(tmp_path),
+        "a" * 40,
+        [SOURCE_FILE],
+        _git_that_must_not_run,
+        lambda argv, cwd, timeout, env: subprocess.CompletedProcess(argv, 0, "", ""),
+    )
+
+    assert report == base_tests.BaseVerdictReport(unrun_test_files=(("tests/test_gate.py", test_reach.PAST_HOP_LIMIT),))
+
+
 def test_importers_far_beyond_the_discovery_limit_share_one_unrun_entry(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     extra = test_reach.LISTED_UNRUN_LIMIT + 500
     found = [f"tests/test_rules_{number:04d}.py" for number in range(base_tests.DEFAULT_IMPACTED_TEST_CAP + extra)]
-    graph = SimpleNamespace(
-        reached_tests=lambda changed: tuple(found), left_out=(), unreadable=(), stopped_importers=()
-    )
+    graph = SimpleNamespace(reach=lambda changed: (tuple(found), ()), left_out=(), unreadable=(), stopped_importers=())
     monkeypatch.setattr(base_tests, "import_graph", lambda worktree, deadline, clock, plan_tip_text: graph)
 
     report = base_tests.changed_base_verdicts(

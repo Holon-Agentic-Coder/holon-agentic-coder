@@ -188,11 +188,12 @@ def test_reach_stops_after_the_source_hop_limit(repo: PlanTipRepo) -> None:
     )
     repo.write("tests/test_gate.py", "from src.gate import opened\n\n\ndef test_opens():\n    assert opened('x')\n")
 
-    reached = test_reach.import_graph(str(repo.root), math.inf, lambda: 0.0, None).reached_tests([SOURCE_FILE])
+    reached, past_limit = test_reach.import_graph(str(repo.root), math.inf, lambda: 0.0, None).reach([SOURCE_FILE])
 
     assert test_reach.SOURCE_HOP_LIMIT == 1
     assert "tests/test_policy.py" in reached
     assert "tests/test_gate.py" not in reached
+    assert past_limit == ("tests/test_gate.py",)
     assert reached.index(IMPORTER_FILE) < reached.index("tests/test_policy.py")
 
 
@@ -232,9 +233,9 @@ def test_test_using_a_conftest_fixture_built_on_the_source_is_run_and_a_plain_fi
 def test_changed_conftest_reaches_only_tests_naming_its_changed_fixture(repo: PlanTipRepo) -> None:
     repo.replace(FIXTURE_FILE, "return accepts('named')", "return True")
 
-    reached = test_reach.import_graph(str(repo.root), math.inf, lambda: 0.0, lambda path: FIXTURES).reached_tests(
+    reached = test_reach.import_graph(str(repo.root), math.inf, lambda: 0.0, lambda path: FIXTURES).reach(
         [FIXTURE_FILE]
-    )
+    )[0]
 
     assert reached == (FIXTURE_USER,)
 
@@ -247,9 +248,9 @@ def test_changed_autouse_fixture_or_module_statement_reaches_every_test_below_th
 ) -> None:
     repo.replace(FIXTURE_FILE, *edit)
 
-    reached = test_reach.import_graph(str(repo.root), math.inf, lambda: 0.0, lambda path: FIXTURES).reached_tests(
+    reached = test_reach.import_graph(str(repo.root), math.inf, lambda: 0.0, lambda path: FIXTURES).reach(
         [FIXTURE_FILE]
-    )
+    )[0]
 
     assert set(reached) == {HELPER_TEST, IMPORTER_FILE, FIXTURE_USER, PLAIN_USER}
 
@@ -259,7 +260,7 @@ def test_removed_autouse_reaches_every_test_below_the_conftest(repo: PlanTipRepo
 
     graph = test_reach.import_graph(str(repo.root), math.inf, lambda: 0.0, lambda path: plan_tip_fixtures)
 
-    assert set(graph.reached_tests([FIXTURE_FILE])) == {HELPER_TEST, IMPORTER_FILE, FIXTURE_USER, PLAIN_USER}
+    assert set(graph.reach([FIXTURE_FILE])[0]) == {HELPER_TEST, IMPORTER_FILE, FIXTURE_USER, PLAIN_USER}
 
 
 def test_reach_stopped_by_the_budget_lists_every_unread_test_file(repo: PlanTipRepo) -> None:

@@ -35,6 +35,10 @@ GOAL_WORDINGS = [
     ("The pid wait uses no sleep and no retry", constructs.SLEEPING_CALL),
     ("The rule never reads the environment", constructs.ENVIRONMENT_READ),
     ("No test may sleep", constructs.SLEEPING_CALL),
+    ("No unit or integration test may sleep", constructs.SLEEPING_CALL),
+    ("No test or fixture may sleep", constructs.SLEEPING_CALL),
+    ("Neither tests nor fixtures may sleep", constructs.SLEEPING_CALL),
+    ("Under no circumstances may tests sleep", constructs.SLEEPING_CALL),
 ]
 PERMITTING_SENTENCES = [
     "Tests may sleep through the injected clock",

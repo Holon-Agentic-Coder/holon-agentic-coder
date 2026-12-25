@@ -26,9 +26,12 @@ STOPPED_IMPORT_REACH = (
     "not run, test reach discovery was stopped by the seconds budget before a file this test imports was read"
 )
 UNREADABLE_FILE = "not read, test reach discovery could not parse this file, so the tests it reaches were not run"
+SOURCE_HOP_LIMIT = 1
+PAST_HOP_LIMIT = (
+    f"not run, it reaches the change through more source modules than the test reach limit of {SOURCE_HOP_LIMIT}"
+)
 PYTHON_SUFFIX = ".py"
 TESTS_PATH_SEGMENT = "tests"
-SOURCE_HOP_LIMIT = 1
 LISTED_UNRUN_LIMIT = 10
 NAMED_SOURCE_SUFFIXES = (".sh", ".json", ".yaml", ".yml", ".toml")
 SHEBANG = "#!"
@@ -200,28 +203,39 @@ class ImportGraph:
                 found |= self.fixture_users(path, reached)
         return found
 
-    def reached_tests(self, changed: Iterable[str]) -> tuple[str, ...]:
+    def reach(self, changed: Iterable[str]) -> tuple[tuple[str, ...], tuple[str, ...]]:
         importers = self.importers_by_last_name()
         start = set(changed)
         changed_fixture_files = {path for path in start if os.path.basename(path) == CONFTEST_NAME}
         layer = start.union(*map(self.changed_fixture_users, changed_fixture_files))
         source_hops = dict.fromkeys(layer, 0)
         ordered = sorted(path for path in layer - start if _is_test_module(path))
+        cut: set[str] = set()
         while layer:
             next_hops: dict[str, int] = {}
             reached = set(source_hops)
             for path in sorted(layer - changed_fixture_files):
                 for found in self.next_layer([path], importers, reached) - reached:
-                    hops = source_hops[path] + (_outside_tests(found) and _outside_tests(path))
+                    hops = source_hops[path] + (is_outside_tests(found) and is_outside_tests(path))
                     next_hops[found] = min(hops, next_hops.get(found, hops))
             # why: following every source import reaches most of the suite, so reach crosses a bounded few source hops.
             layer = {path for path, hops in next_hops.items() if hops <= SOURCE_HOP_LIMIT}
+            cut |= next_hops.keys() - layer
             source_hops.update((path, next_hops[path]) for path in layer)
             ordered.extend(sorted(path for path in layer if _is_test_module(path)))
-        return tuple(ordered)
+        return tuple(ordered), self.past_hop_limit(cut - source_hops.keys(), importers, set(source_hops))
+
+    def past_hop_limit(self, cut: set[str], importers: Mapping[str, set[str]], reached: set[str]) -> tuple[str, ...]:
+        layer = set(cut)
+        beyond = set(cut)
+        # why: a test cut by the hop limit is listed as unrun, so the limit never skips a comparison silently.
+        while layer:
+            layer = self.next_layer(layer, importers, reached | beyond) - reached - beyond
+            beyond |= layer
+        return tuple(sorted(path for path in beyond if _is_test_module(path)))
 
 
-def _outside_tests(path: str) -> bool:
+def is_outside_tests(path: str) -> bool:
     return TESTS_PATH_SEGMENT not in path.split("/")
 
 

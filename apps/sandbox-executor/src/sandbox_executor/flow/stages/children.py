@@ -33,6 +33,7 @@ from sandbox_executor.flow.stages.integration import integrate_children
 from sandbox_executor.flow.stages.plan_child import _carry_superseded_execution
 from sandbox_executor.flow.target_sync_hooks import _hand_down_target_merge_notice, at_turn_boundary
 from sandbox_executor.flow.test_evidence import _recorded_failed_names
+from sandbox_executor.last_test_run import forget_test_runs
 from sandbox_executor.redaction import redact_agent_secrets
 
 logger = logging.getLogger(__name__)
@@ -208,6 +209,8 @@ def _run_one_child(
         )
     finally:
         context.logs.extend(f"[sub-intent {entry['slug']}] {line}" for line in child.logs)
+        # why: the child shares this process's test record, so its runs must not name a later parent halt's tests.
+        forget_test_runs()
     _record_child_results(payload, entry, child, results)
     return _child_run_error(results, entry, plan_branch)
 

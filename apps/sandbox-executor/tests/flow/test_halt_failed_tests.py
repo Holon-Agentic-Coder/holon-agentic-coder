@@ -20,12 +20,15 @@ from sandbox_executor.flow.checkpoint_discovery import get_default_checkpoint_pa
 from sandbox_executor.flow.review import consolidated_verification, local_tests, streaming_dispatch
 from sandbox_executor.flow.stages import child_parent_sync, codemod_executor
 from sandbox_executor.flow.stages.child_parent_sync import _sync_and_retest_child
+from sandbox_executor.flow.stages.children import _run_one_child
 from sandbox_executor.flow.test_evidence import _recorded_test_fields, _test_results_package
 from sandbox_executor.last_test_run import (
     NO_TEST_NAME_FOUND,
+    FailedTests,
     bounded_failed_tests,
     forget_test_runs,
     last_failed_tests,
+    remember_failed_tests,
 )
 
 from tests.flow.decomposition_fakes import decomposed_flow
@@ -461,3 +464,26 @@ def test_a_child_flow_halted_by_failing_tests_gives_their_names_to_the_parent_ch
     assert execute.payload["failed_tests"] == expected
     assert any(f"Stage 'execute' halted: failed tests: {FIRST_HALT_ID}" in line for line in restored.logs)
     assert test_process.commands == [["uv", "run", "task", "test"]]
+
+
+def test_a_parent_halt_after_a_child_run_claims_no_names_of_the_child_tests(tmp_path, monkeypatch):
+    stages = "sandbox_executor.flow.stages.children"
+    child = FlowContext(intent_data={"slug": "child"}, token_reduce=False)
+    monkeypatch.setattr(f"{stages}._build_child_intent", lambda *_args: {"slug": "child"})
+    monkeypatch.setattr(f"{stages}._child_context", lambda *_args: child)
+    monkeypatch.setattr(f"{stages}._fetch_refspecs_error", lambda *_args: None)
+
+    def run_child_with_failing_tests(_child: FlowContext, _from_stage: FlowStage | None) -> dict[str, StageResult]:
+        remember_failed_tests(FailedTests((FAILED_ID,), 0), tree=str(tmp_path / "child"))
+        return {}
+
+    entry = {"index": 1, "slug": "child", "intent_branch": "I-1-parent--child/_"}
+    payload = {"plan_branch": "P/_", "children_progress": [entry]}
+    parent = FlowContext(intent_data={"slug": "parent"}, token_reduce=False)
+    _run_one_child(parent, payload, entry, resume=False, run_child=run_child_with_failing_tests)
+    merge_refusal = StageResult(stage=FlowStage.EXECUTE, status=StageStatus.FAILED, payload=payload, error="refused")
+
+    recorded = record_halt(tmp_path / "parent", merge_refusal)
+
+    assert "failed_tests" not in saved_payload(recorded, FlowStage.EXECUTE)
+    assert not any("failed tests" in line for line in recorded["logs"])

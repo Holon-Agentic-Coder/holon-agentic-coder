@@ -67,6 +67,9 @@ def bounded_failed_tests(ids: Sequence[str]) -> FailedTests:
     return FailedTests(tuple(shown), len(ids) - len(shown))
 
 
+FAILED_TESTS_KEY = "failed_tests"
+
+
 # why: the host seam that runs the suite has no flow context, so the halt reads the latest run of this process.
 _last_run_lock = threading.Lock()
 _failed_tests_by_tree: dict[str, FailedTests | None] = {}

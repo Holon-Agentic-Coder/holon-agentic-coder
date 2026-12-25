@@ -23,11 +23,11 @@ from sandbox_executor.flow.stages.stage_test_record import (
     _RetestAttempt,
 )
 from sandbox_executor.git import run_git
+from sandbox_executor.last_test_run import FAILED_TESTS_KEY as _FAILED_TESTS_KEY
 from sandbox_executor.last_test_run import NO_FAILED_TEST_NAMED, FailedTests, forget_test_runs, last_failed_tests
 from sandbox_executor.redaction import redact_agent_secrets
 
 _PARENT_SYNC_KEY = "parent_sync"
-_FAILED_TESTS_KEY = "failed_tests"
 _FULL, _TARGETED = "full", "targeted"
 _SOURCE_FULL, _SOURCE_TARGETED = "parent_sync_full", "parent_sync_targeted"
 _MATCH_HEAD_FLAG = "--match-head-commit"

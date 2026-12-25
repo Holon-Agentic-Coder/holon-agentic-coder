@@ -7,10 +7,10 @@ from sandbox_executor.flow.child_progress import PROGRESS_KEY
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult, StageStatus
 from sandbox_executor.flow.stage_status import _PIPELINE_STOP_STATUSES
 from sandbox_executor.flow.test_evidence import _recorded_failed_names
+from sandbox_executor.last_test_run import FAILED_TESTS_KEY as _FAILED_TESTS_KEY
 from sandbox_executor.last_test_run import FailedTests, forget_test_runs, last_failed_tests, ran_tests
 
 _HALTED_STATUSES = frozenset({*_PIPELINE_STOP_STATUSES, StageStatus.HALTED_FOR_HUMAN})
-_FAILED_TESTS_KEY = "failed_tests"
 
 
 def _recorded_tests_failed(payload: Mapping[str, Any]) -> bool:

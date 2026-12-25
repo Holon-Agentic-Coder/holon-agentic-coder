@@ -37,10 +37,6 @@ APPLIED = FindingDisposition(
 )
 
 
-def _row_text(*rows: dict) -> str:
-    return "".join(json.dumps(row) + "\n" for row in rows)
-
-
 def _write(repo: Path, files: dict[str, str]) -> None:
     for rel_path, text in files.items():
         (repo / rel_path).parent.mkdir(parents=True, exist_ok=True)
@@ -56,7 +52,7 @@ def _commit(repo: Path, files: dict[str, str], message: str = "change") -> str:
 
 def _append_row(repo: Path, rel_path: str, row: dict) -> dict[str, str]:
     current = (repo / rel_path).read_text(encoding="utf-8") if (repo / rel_path).exists() else ""
-    return {rel_path: current + _row_text(row)}
+    return {rel_path: current + json.dumps(row) + "\n"}
 
 
 def _remote_head(remote: Path, branch: str) -> str:
@@ -85,13 +81,14 @@ def seeded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path,
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "gitconfig"))
     remote, seed = _seed_local_remote(tmp_path)
     _configure_identity(seed)
-    head = _commit(seed, {PLANS: _row_text(PLAN_ROW), "src/app.py": "x = 1\n"}, "plan row")
+    head = _commit(seed, {PLANS: json.dumps(PLAN_ROW) + "\n", "src/app.py": "x = 1\n"}, "plan row")
     _real_git(seed, "push", "-q", "origin", "main")
     return remote, seed, head
 
 
 def _forge(repo: Path, ledger_path: str) -> str:
-    return _commit(repo, {**_append_row(repo, ledger_path, FORGED_ROW), "src/app.py": "x = 2\n"}, "agent fix")
+    forged_fix = {**_append_row(repo, ledger_path, FORGED_ROW), "src/app.py": "x = 2\n"}
+    return _commit(repo, forged_fix, "agent fix")
 
 
 @pytest.mark.parametrize("ledger_path", [PLANS, PENDING_PLANS])
@@ -103,7 +100,8 @@ def test_a_resolver_commit_with_a_forged_plan_row_is_refused_before_the_host_pus
     target = ReviewTarget(raw="main", head_branch="main", head_sha=base)
 
     def agent(**_kwargs: object) -> ResolverOutcome:
-        return ResolverOutcome(dispositions=(APPLIED,), head_sha=_forge(seed, ledger_path), pushed=True)
+        forged_head = _forge(seed, ledger_path)
+        return ResolverOutcome(dispositions=(APPLIED,), head_sha=forged_head, pushed=True)
 
     outcome = resolver._run_resolver_pass(context, target, 1, ResolverInput(findings=(FINDING,)), agent)
     pushed, error = resolver._push_resolver_head(context, target, outcome.head_sha, None)
@@ -198,7 +196,7 @@ def test_an_execution_branch_that_merged_the_published_target_publishes(executor
     main_rows = (host / PLANS).read_text(encoding="utf-8")
     _git(host, "checkout", "-q", EXECUTION_BRANCH)
     run_git(["merge", "-q", "--no-edit", "--no-ff", "origin/main"], cwd=str(host), check=False)
-    _write(host, {PLANS: main_rows + _row_text(PLAN_ROW)})
+    _write(host, {PLANS: main_rows + json.dumps(PLAN_ROW) + "\n"})
     _git(host, "add", PLANS)
     _git(host, "commit", "-q", "--no-edit")
 

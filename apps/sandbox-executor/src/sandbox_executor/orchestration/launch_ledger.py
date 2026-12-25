@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -94,6 +95,20 @@ class ParkNotificationRecord:
         return {"kind": NOTIFY_ROW, "slot_id": self.slot_id, "entry_id": self.entry_id, "timestamp": self.timestamp}
 
 
+def append_jsonl_row(path: Path, row: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = (json.dumps(row, sort_keys=True) + "\n").encode("utf-8")
+    with path.open("a+b") as handle:
+        handle.seek(0, os.SEEK_END)
+        needs_newline = False
+        if handle.tell() > 0:
+            handle.seek(-1, os.SEEK_END)
+            needs_newline = handle.read(1) != b"\n"
+        if needs_newline:
+            handle.write(b"\n")
+        handle.write(payload)
+
+
 class JsonlRowFile:
     def __init__(self, path: str | Path) -> None:
         self._path = Path(path)
@@ -115,9 +130,7 @@ class JsonlRowFile:
         return rows
 
     def append_row(self, row: dict[str, Any]) -> None:
-        self._path.parent.mkdir(parents=True, exist_ok=True)
-        with self._path.open("a", encoding="utf-8") as handle:
-            handle.write(json.dumps(row, sort_keys=True) + "\n")
+        append_jsonl_row(self._path, row)
 
 
 class LaunchLedger(JsonlRowFile):

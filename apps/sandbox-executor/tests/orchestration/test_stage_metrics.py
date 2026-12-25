@@ -6,9 +6,15 @@ from typing import Any
 from sandbox_executor.orchestration.stage_metrics import (
     CLEAN_EXIT_CLASSES,
     NOT_MEASURED,
+    SLOT_MISSING_ROW,
+    SLOT_MISSING_SCHEMA,
+    SLOT_RUNNING_ROW,
+    SLOT_RUNNING_SCHEMA,
     STAGE_ATTEMPT_ROW,
     STAGE_ATTEMPT_SCHEMA,
     TOKEN_DELTA_FIELD,
+    SlotMissingInterval,
+    SlotRunningInterval,
     StageAttempt,
     StageMetricsLog,
     card_totals,
@@ -253,3 +259,26 @@ def test_an_empty_log_gives_zero_totals() -> None:
         "tool_failures": 0,
         "unmeasured_attempts": 0,
     }
+
+
+def test_running_and_missing_intervals_match_their_schemas() -> None:
+    running = SlotRunningInterval("slot-1", 10.0, 25.0, "entry-1").to_row()
+    missing = SlotMissingInterval("slot-1", 25.0, 40.0, "write_failed").to_row()
+    assert list(running.keys()) == list(SLOT_RUNNING_SCHEMA.keys())
+    assert list(missing.keys()) == list(SLOT_MISSING_SCHEMA.keys())
+    assert running["kind"] == SLOT_RUNNING_ROW
+    assert running["running_seconds"] == 15.0
+    assert missing["kind"] == SLOT_MISSING_ROW
+    assert missing["missing_seconds"] == 15.0
+
+
+def test_read_log_counts_malformed_lines_and_keeps_appends_after_truncated_line(tmp_path: Path) -> None:
+    path = tmp_path / "stages.jsonl"
+    path.write_text('{"kind": "slot_running", "slot_id": "slot-1"', encoding="utf-8")
+    log = StageMetricsLog(path)
+    log.record(SlotRunningInterval("slot-1", 10.0, 20.0, "entry-1"))
+    log.record(SlotMissingInterval("slot-1", 20.0, 30.0, "write_failed"))
+    log_read = log.read_log()
+    assert log_read.malformed_lines == 1
+    assert not log_read.unreadable
+    assert [row["kind"] for row in log_read.rows] == [SLOT_RUNNING_ROW, SLOT_MISSING_ROW]

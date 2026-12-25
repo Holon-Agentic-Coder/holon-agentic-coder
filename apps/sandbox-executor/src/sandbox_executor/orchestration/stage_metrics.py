@@ -5,9 +5,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from sandbox_executor.orchestration.launch_ledger import append_jsonl_row
+
 NOT_MEASURED = "not_measured"
 STAGE_ATTEMPT_ROW = "stage_attempt"
 SLOT_IDLE_ROW = "slot_idle"
+SLOT_RUNNING_ROW = "slot_running"
+SLOT_MISSING_ROW = "slot_missing"
 ORCHESTRATOR_GAP_ROW = "orchestrator_gap"
 # why: a per-stage token delta row carries spend for a settled attempt, so it must never count as an attempt itself
 TOKEN_DELTA_FIELD = "token_delta"
@@ -49,6 +53,22 @@ SLOT_IDLE_SCHEMA: dict[str, str] = {
     "ended_at": "epoch seconds (float)",
     "idle_seconds": "float seconds, ended_at minus started_at",
     "idle_cause": "string, one of the documented idle causes",
+}
+SLOT_RUNNING_SCHEMA: dict[str, str] = {
+    "kind": "string, always slot_running",
+    "slot_id": "string",
+    "started_at": "epoch seconds (float)",
+    "ended_at": "epoch seconds (float)",
+    "running_seconds": "float seconds, ended_at minus started_at",
+    "entry_id": "string",
+}
+SLOT_MISSING_SCHEMA: dict[str, str] = {
+    "kind": "string, always slot_missing",
+    "slot_id": "string",
+    "started_at": "epoch seconds (float)",
+    "ended_at": "epoch seconds (float)",
+    "missing_seconds": "float seconds, ended_at minus started_at",
+    "reason": "string",
 }
 ORCHESTRATOR_GAP_SCHEMA: dict[str, str] = {
     "kind": "string, always orchestrator_gap",
@@ -126,6 +146,42 @@ class SlotIdleInterval:
 
 
 @dataclass(frozen=True)
+class SlotRunningInterval:
+    slot_id: str
+    started_at: float
+    ended_at: float
+    entry_id: str
+
+    def to_row(self) -> dict[str, object]:
+        return {
+            "kind": SLOT_RUNNING_ROW,
+            "slot_id": self.slot_id,
+            "started_at": self.started_at,
+            "ended_at": self.ended_at,
+            "running_seconds": self.ended_at - self.started_at,
+            "entry_id": self.entry_id,
+        }
+
+
+@dataclass(frozen=True)
+class SlotMissingInterval:
+    slot_id: str
+    started_at: float
+    ended_at: float
+    reason: str
+
+    def to_row(self) -> dict[str, object]:
+        return {
+            "kind": SLOT_MISSING_ROW,
+            "slot_id": self.slot_id,
+            "started_at": self.started_at,
+            "ended_at": self.ended_at,
+            "missing_seconds": self.ended_at - self.started_at,
+            "reason": self.reason,
+        }
+
+
+@dataclass(frozen=True)
 class OrchestratorGap:
     started_at: float
     ended_at: float
@@ -139,33 +195,50 @@ class OrchestratorGap:
         }
 
 
+@dataclass(frozen=True)
+class MetricsLogRead:
+    rows: list[dict[str, Any]]
+    malformed_lines: int
+    unreadable: bool = False
+
+
+MetricsRow = StageAttempt | SlotIdleInterval | SlotRunningInterval | SlotMissingInterval | OrchestratorGap
+
+
 class StageMetricsLog:
     def __init__(self, path: str | Path) -> None:
         self._path = Path(path)
 
-    def record(self, measurement: StageAttempt | SlotIdleInterval | OrchestratorGap) -> None:
-        self._path.parent.mkdir(parents=True, exist_ok=True)
-        with self._path.open("a", encoding="utf-8") as handle:
-            handle.write(json.dumps(measurement.to_row(), sort_keys=True) + "\n")
+    def record(self, measurement: MetricsRow) -> None:
+        append_jsonl_row(self._path, measurement.to_row())
 
-    def rows(self) -> list[dict[str, Any]]:
+    def read_log(self) -> MetricsLogRead:
         try:
             data = self._path.read_bytes()
+        except FileNotFoundError:
+            return MetricsLogRead([], 0, False)
         except OSError:
-            return []
+            return MetricsLogRead([], 0, True)
         # why: invalid UTF-8 must not abort the read, so decode tolerantly and let the malformed-line skip drop it
         lines = data.decode("utf-8", errors="replace").splitlines()
-        rows = []
+        rows: list[dict[str, Any]] = []
+        malformed_lines = 0
         for line in lines:
             if not line.strip():
                 continue
             try:
                 row = json.loads(line)
             except json.JSONDecodeError:
+                malformed_lines += 1
                 continue
             if isinstance(row, dict):
                 rows.append(row)
-        return rows
+            else:
+                malformed_lines += 1
+        return MetricsLogRead(rows, malformed_lines, False)
+
+    def rows(self) -> list[dict[str, Any]]:
+        return self.read_log().rows
 
 
 def _selected_attempt_rows(rows: list[dict[str, Any]], card_id: str) -> list[dict[str, Any]]:

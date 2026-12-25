@@ -12,6 +12,7 @@ from sandbox_executor.flow.ledger_reconcile import reconcile_ledger_file
 from sandbox_executor.flow.review.git_identity import REVIEW_GIT_ENV
 from sandbox_executor.git import run_git
 from sandbox_executor.ledger import LedgerRewriteError
+from sandbox_executor.ledger.promoted_fragment import PromotedFragmentRefused, settle_promoted_fragment
 from sandbox_executor.redaction import redact_agent_secrets
 
 
@@ -36,13 +37,25 @@ def _merge_target_ledger_only(worktree: str, target_ref: str, message: str) -> _
         error = "" if paths else redact_agent_secrets((merge.stderr or merge.stdout or "").strip())
         return _MergeOutcome(merged=False, conflicting_paths=paths, error=error)
     # why: ledger rows reconcile mechanically by created_at, so a ledger-only merge runs no tests.
-    for path in paths:
-        if not reconcile_ledger_file(os.path.join(worktree, path), prefix_side="theirs"):
-            run_git(["merge", "--abort"], cwd=worktree, check=False)
-            return _MergeOutcome(merged=False, conflicting_paths=paths, error=f"could not reconcile {path}")
-        run_git(["add", path], cwd=worktree)
+    error = _ledger_reconciliation_error(worktree, paths)
+    if error:
+        run_git(["merge", "--abort"], cwd=worktree, check=False)
+        return _MergeOutcome(merged=False, conflicting_paths=paths, error=error)
     run_git(["commit", "-m", message], cwd=worktree, env=env)
     return _MergeOutcome(merged=True, ledger_only=True, conflicting_paths=paths)
+
+
+def _ledger_reconciliation_error(worktree: str, paths: tuple[str, ...]) -> str:
+    for path in paths:
+        try:
+            if settle_promoted_fragment(worktree, path):
+                continue
+        except PromotedFragmentRefused as exc:
+            return str(exc)
+        if not reconcile_ledger_file(os.path.join(worktree, path), prefix_side="theirs"):
+            return f"could not reconcile {path}"
+        run_git(["add", path], cwd=worktree)
+    return ""
 
 
 def _follow_merged_head(repo_dir: str, branch: str, merged_sha: str) -> None:

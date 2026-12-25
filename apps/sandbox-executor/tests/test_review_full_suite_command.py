@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 import pytest
-from sandbox_executor.review_full_suite_command import FULL_SUITE, TEST_RUNNERS, UNCHECKED, command_refusal
+from sandbox_executor.review_command_words import CANNOT_BE_JUDGED
+from sandbox_executor.review_full_suite_command import FULL_SUITE, TEST_RUNNERS, command_refusal
 
-STDLIB_RUNNER = TEST_RUNNERS[3]
+STDLIB_RUNNER = TEST_RUNNERS[4]
 
 REFUSED = [
     "cd apps/x\nuv run task test",
@@ -160,6 +161,26 @@ HARMLESS = [
 ]
 
 
+PYTEST_SPELLINGS = [
+    "py.test",
+    "uv run py.test",
+    "python -m pytest",
+    "python3 -m py.test",
+    "uv run python -m pytest",
+    "uvx py.test",
+    "uv tool run py.test",
+    ".venv/bin/pytest",
+    "/usr/local/bin/py.test",
+    ".venv/bin/python -m pytest",
+]
+
+
+@pytest.mark.parametrize("selection", ["", " tests/test_a.py", " -k a"])
+@pytest.mark.parametrize("spelling", PYTEST_SPELLINGS)
+def test_every_pytest_spelling_but_the_plain_form_is_a_refused_full_suite_run(spelling: str, selection: str) -> None:
+    assert command_refusal(f"{spelling}{selection}") == FULL_SUITE
+
+
 @pytest.mark.parametrize("command", REFUSED)
 def test_a_command_outside_the_allow_rule_is_refused(command: str) -> None:
     assert command_refusal(command) is not None
@@ -176,9 +197,9 @@ def test_a_full_suite_run_is_named_as_such(command: str) -> None:
 
 
 @pytest.mark.parametrize("command", ['bash -c "$CMD"', "eval $CMD", "cat run.sh | bash", "echo 'unbalanced"])
-def test_a_script_that_cannot_be_determined_is_refused_as_unchecked(command: str) -> None:
+def test_a_script_that_cannot_be_determined_is_refused_as_cannot_be_judged(command: str) -> None:
     reason = command_refusal(command)
-    assert reason is not None and reason.startswith(UNCHECKED)
+    assert reason is not None and reason.startswith(CANNOT_BE_JUDGED)
 
 
 @pytest.mark.parametrize("command", HARMLESS)

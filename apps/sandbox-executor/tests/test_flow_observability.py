@@ -358,7 +358,9 @@ def test_run_turn_records_observability_jsonl_without_changing_turn_result(tmp_p
     assert row["runner"] == "claude"
     assert row["model"] == "claude-sonnet-4-6"
     assert row["wall_seconds"] == 2.5
-    assert row["tool_calls"] == [{"kind": "read", "duration_seconds": 0.2, "command": "", "files": ["x.py"]}]
+    assert row["tool_calls"] == [
+        {"kind": "read", "tool": "read_file", "duration_seconds": 0.2, "command": "", "files": ["x.py"]}
+    ]
 
 
 def test_extract_files_and_claude_content_guard_scalars_strings_and_mappings() -> None:

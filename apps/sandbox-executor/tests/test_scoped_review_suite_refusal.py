@@ -14,7 +14,7 @@ from tests import seeded_secrets
 from tests.test_review_turn_trace import FULL_SUITE, TARGETED_TEST, ScriptedTurns, _hosted_turn, _review, _tool_run
 
 REFUSAL = "scoped review ran the full test suite"
-UNCHECKED = "scoped review could not be checked"
+UNCHECKED = "scoped review cannot be judged"
 
 
 def _recorded(*calls: Any) -> list[TurnResult]:
@@ -129,7 +129,7 @@ def test_a_command_that_names_a_runner_without_running_the_whole_suite_is_not_re
     assert full_suite_refusal(_recorded(_test_run(command))) is None
 
 
-@pytest.mark.parametrize("call", [{"command": FULL_SUITE}, "uv run task test", None])
+@pytest.mark.parametrize("call", [{"command": 7}, "uv run task test", None])
 def test_a_malformed_call_never_counts_as_a_full_suite_run(call: Any) -> None:
     assert full_suite_refusal(_recorded(_test_run(TARGETED_TEST), call)) is None
 

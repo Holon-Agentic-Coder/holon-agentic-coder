@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from sandbox_executor.runner_dispatch_tables import RECOGNISED_RUNNER_COMMANDS
-from sandbox_executor.turn_streams import recorded_command, tool_fields
+from sandbox_executor.turn_streams import TOOL_CALL_ROW, tool_call_fields, tool_fields
 
 NOT_MEASURED, DEFAULT_LOG_RELPATH = "not_measured", Path(".holon") / "observability" / "turns.jsonl"
 TOOL_KINDS, TEST_SCOPES = ("read", "search", "edit", "shell", "test_run"), ("targeted", "full_suite")
@@ -20,7 +20,7 @@ _BUCKETS = ("model_wait", "read", "search", "edit", "shell", "test_run", "idle")
 _READ_TOOLS = frozenset({"read", "read_file", "view_file", "cat", "head", "tail", "open_file"})
 _SEARCH_TOOLS = frozenset({"grep", "glob", "find", "search", "ripgrep", "rg", "list_dir", "grep_search"})
 _EDIT_TOOLS = frozenset({"edit", "write", "edit_file", "write_file", "apply_patch", "patch", "file_change"})
-_EDIT_EXTRA = frozenset({"str_replace_editor", "replace_file_content", "multi_replace_file_content"})
+_EDIT_EXTRA = frozenset({"str_replace_editor", "replace_file_content", "multi_replace_file_content", "write_to_file"})
 _CLAUDE_RES = {"tool_result", "mcp_tool_result"}
 _CODEX_TOOLS = frozenset({"command_execution", "mcp_tool_call", "function_call", "tool_call", "file_change"})
 _AGY_TOOLS = frozenset({"tool", "tool_call", "tool_use", "function_call", "mcp_tool_use", "command_execution"})
@@ -31,7 +31,7 @@ _TEST_CMD_RE = re.compile(
 )
 _TARGETED_RE = re.compile(r"(?:\btest_[\w./-]+\.py\b|::|\btests/[\w./-]+\.py\b|\s-k\s|\s--filter(?:=|\s)|\s-m\s)")
 _WAIT_KEYS = ("model_wait_seconds", "model_duration_seconds", "duration_api_ms", "api_duration_ms", "model_wait_ms")
-_TOOL_ROW = {"kind": list(TOOL_KINDS), "duration_seconds": "float|not_measured", "command": "str", "files": ["str"]}
+_TOOL_ROW = {"kind": list(TOOL_KINDS), **TOOL_CALL_ROW}
 _TEST_ROW = {"command": "str", "duration_seconds": "float|not_measured", "passed": "bool|not_measured"}
 TURN_OBSERVABILITY_SCHEMA: dict[str, Any] = {
     "version": 1,
@@ -182,7 +182,7 @@ def _normalize_tool(raw: Mapping[str, Any], extra: Mapping[str, Any] | None = No
     return {
         "kind": classify_tool_kind(name, cmd),
         "duration_seconds": dur if dur is not None else NOT_MEASURED,
-        "command": recorded_command(cmd),
+        **tool_call_fields(comb, cmd),
         "files": _extract_files(comb),
         "_lines": _lines_changed(comb),
         "_passed": _passed(comb),
@@ -233,7 +233,7 @@ def _collect_stream_tools(events: Sequence[Mapping[str, Any]]) -> list[dict[str,
 def _split_tool_items(items: Sequence[Mapping[str, Any]]) -> tuple[list[dict[str, Any]], ...]:
     tool_calls, edits, test_runs = [], [], []
     for it in items:
-        tool_calls.append({k: it[k] for k in ("kind", "duration_seconds", "command", "files")})
+        tool_calls.append({k: it[k] for k in _TOOL_ROW})
         if it["kind"] == "edit":
             edits.extend({"path": p, "lines_changed": it["_lines"]} for p in (it["files"] or [NOT_MEASURED]))
         elif it["kind"] == "test_run":

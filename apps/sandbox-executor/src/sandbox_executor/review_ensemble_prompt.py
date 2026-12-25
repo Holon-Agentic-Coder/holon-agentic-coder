@@ -16,15 +16,14 @@ from sandbox_executor.review_ensemble_types import (
     ReviewFinding,
 )
 from sandbox_executor.review_full_suite_command import (
-    PLAIN_FLAGS,
     PLAIN_FORM,
-    PLAIN_VALUE_FLAGS,
     READ_ONLY_GIT,
     READ_ONLY_PREFIXES,
     READ_ONLY_PROGRAMS,
     TEST_RUNNERS,
 )
 from sandbox_executor.review_request import ReviewRequest
+from sandbox_executor.review_test_selection import PLAIN_FLAGS, PLAIN_VALUE_FLAGS
 from sandbox_executor.scaffold import REVIEW_LOOP_TEMPLATE
 
 

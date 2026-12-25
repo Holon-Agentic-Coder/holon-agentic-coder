@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from sandbox_executor.redaction import TRUNCATION_MARKER, redact_command_args
+from sandbox_executor.review_command_words import is_command_call
 from sandbox_executor.review_full_suite_command import FULL_SUITE, command_refusal
 from sandbox_executor.review_request import ScopedInputs
 from sandbox_executor.turns import TurnResult
@@ -24,7 +25,6 @@ MAX_TEXT_CHARS = 200
 MAX_LOGGED_CALLS = 60
 _OUTPUT_FORMAT_FLAG = "--output-format"
 _VERBOSE_FLAG = "--verbose"
-_COMMAND_KINDS = frozenset({"test_run", "shell"})
 
 
 def with_event_stream(argv: list[str]) -> list[str]:
@@ -85,15 +85,18 @@ def full_suite_refusal(turns: Sequence[TurnResult]) -> str | None:
     return f"{SCOPED_REVIEW} {reason}: {_safe_text(command)}{more}"
 
 
+# why: calls are judged in trace order, so a script that an earlier edit or command wrote is known when it is run.
 def _refused_commands(calls: Sequence[Any]) -> Iterator[tuple[str, str]]:
+    written: set[str] = set()
     for call in calls:
-        if (command := _recorded_command(call)) and (reason := command_refusal(command)) is not None:
+        if (command := _recorded_command(call)) and (reason := command_refusal(command, written)) is not None:
             yield command, reason
+        if isinstance(call, Mapping) and call.get("kind") == "edit":
+            written.update(_strings(call.get("files")) or ())
 
 
 def _recorded_command(call: Any) -> str | None:
-    # why: the tool-kind regex labels a wrapped or flagged suite run (uv run --frozen task test) shell, not test_run.
-    if not isinstance(call, Mapping) or call.get("kind") not in _COMMAND_KINDS:
+    if not isinstance(call, Mapping) or not is_command_call(call):
         return None
     command = call.get("command")
     return command if isinstance(command, str) and command.strip() else ""

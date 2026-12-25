@@ -40,15 +40,14 @@ from sandbox_executor.review_ensemble_prompt import FULL_SUITE_RULE, build_revie
 from sandbox_executor.review_ensemble_support import build_review_request
 from sandbox_executor.review_ensemble_types import ParsedTrailer, ReviewCounts, ReviewFinding
 from sandbox_executor.review_full_suite_command import (
-    PLAIN_FLAGS,
     PLAIN_FORM,
-    PLAIN_VALUE_FLAGS,
     READ_ONLY_GIT,
     READ_ONLY_PROGRAMS,
 )
 from sandbox_executor.review_report import FindingRow
 from sandbox_executor.review_request import ScopedDelta, ScopedInputs, format_delta_body
 from sandbox_executor.review_target import ReviewTarget
+from sandbox_executor.review_test_selection import PLAIN_FLAGS, PLAIN_VALUE_FLAGS
 from sandbox_executor.turns import TurnResult
 
 from tests import seeded_secrets

@@ -4,21 +4,18 @@ import re
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 
-from sandbox_executor.review_test_selection import positive_selection
+from sandbox_executor.review_command_words import CANNOT_BE_JUDGED, command_word_refusal, written_targets
+from sandbox_executor.review_test_selection import ADDOPTS, addopts_arguments, selects_tests
 
 FULL_SUITE = "ran the full test suite"
-UNCHECKED = "could not be checked"
 PLAIN_FORM = "[uv run [--frozen]] pytest <test files (test_*.py or *_test.py) or their :: node ids> [plain flags]"
 READ_ONLY_PROGRAMS = frozenset(
     {"grep", "rg", "cat", "head", "tail", "wc", "ls", "echo", "printf", "cd", "pwd", "mkdir", "set", "true"}
 )
 READ_ONLY_GIT = frozenset({"log", "show", "diff", "grep", "status", "blame"})
 READ_ONLY_PREFIXES = (("env", "-i"), ("xargs", "-0"), ("env",), ("xargs",))
-PLAIN_FLAGS = frozenset({"-q", "-v", "-vv", "-x", "-s", "--collect-only", "--co", "--help", "-h", "--version"})
-PLAIN_VALUE_FLAGS = frozenset({"-k", "-m", "-n", "--dist", "--maxfail", "--tb"})
-TEST_RUNNERS = ("pytest", "jest", "vitest", "unit" + "test", "tox", "nox")
-TEST_MENTION = re.compile(rf"\b(?:{'|'.join(TEST_RUNNERS)})\b")
-_RUNS_NO_TESTS = frozenset({"--collect-only", "--co", "--help", "-h", "--version"})
+TEST_RUNNERS = ("pytest", "py.test", "jest", "vitest", "unit" + "test", "tox", "nox")
+TEST_MENTION = re.compile(rf"\b(?:{'|'.join(map(re.escape, TEST_RUNNERS))})\b")
 _TOKEN_RE = re.compile(
     r"[ \t\r]+|\\\n|#[^\n]*|(?P<redirect>\d*(?:<<<|<<-?|&>>?|>>|>\||>&|<&|<>|[<>]))"
     r"|(?P<operator>&&|\|\||;;|[;&|()\n])"
@@ -28,8 +25,9 @@ _QUOTED_RE = re.compile(r"""'([^']*)'|"((?:\\.|[^"\\])*)"|\\(.)""", re.S)
 _QUOTED_CONTENT = r"\1\2\3"
 _HEREDOC_RE = re.compile(r"(?<!<)<<-?\s*(['\"]?)([A-Za-z_][\w.-]*)\1")
 _EXPANSION_RE = re.compile(r"[$`]")
+_SUBSTITUTION_RE = re.compile(r"\$\((?!\()([^)]*)\)|`([^`]*)`")
+_SINGLE_QUOTED_RE = re.compile(r"'[^']*'")
 _SHELLS = frozenset({"sh", "bash", "zsh"})
-_TEST_FILE_RE = re.compile(r"(?:[\w.-]+/)*(?:test_[\w-]*|[\w-]+_test)\.py(?:::[^\n]+)?")
 _DIRECTORY_FLAGS = {"make": ("-C", "--directory"), "task": ("-d", "--dir")}
 _PACKAGE_MANAGERS = frozenset({"npm", "pnpm", "yarn", "bun"})
 
@@ -42,19 +40,30 @@ class _Segment:
     piped_out: bool = False
     writes: bool = False
     bodies: list[str] = field(default_factory=list)
+    substitutions: list[str] = field(default_factory=list)
+    targets: list[str] = field(default_factory=list)
 
 
-def command_refusal(command: str) -> str | None:
+# why: the files a command writes are added to written, so a later segment or call that runs one is refused.
+def command_refusal(command: str, written: set[str] | None = None) -> str | None:
+    written = set() if written is None else written
     segments = _segments(*_split_heredoc_bodies(command))
     if segments is None:
-        return f"{UNCHECKED} (the command could not be split into segments)"
+        return f"{CANNOT_BE_JUDGED} (the command could not be split into segments)"
     read_only = _read_only_flags(segments)
-    passes = [flag or not each.raw or _plain_form(each) for flag, each in zip(read_only, segments, strict=True)]
+    plain = [_plain_form(each, setting) for each, setting in zip(segments, _exported_addopts(segments), strict=True)]
+    passes = [flag or not each.raw or form for flag, each, form in zip(read_only, segments, plain, strict=True)]
     for at, segment in enumerate(segments):
         writer = segment.words[:1] == ["tee"] or (segment.words == ["cat"] and segment.writes)
-        bodies = [] if writer and not segment.piped_out and all(passes[:at] + passes[at + 1 :]) else segment.bodies
-        if reason := _segment_refusal(segment, read_only[at]) or next(filter(None, map(command_refusal, bodies)), None):
+        dropped = writer and not segment.piped_out and all(passes[:at] + passes[at + 1 :])
+        scripts = [*([] if dropped else segment.bodies), *segment.substitutions]
+        if reason := _segment_refusal(segment, read_only[at], plain[at], written) or _addopts_refusal(
+            segment, plain[at + 1 :]
+        ):
             return reason
+        if reason := next(filter(None, (command_refusal(script, written) for script in scripts)), None):
+            return reason
+        written.update(segment.targets, written_targets(segment.words))
     return None
 
 
@@ -87,6 +96,7 @@ def _segments(script: str, bodies: list[str], swallowed: bool) -> list[_Segment]
         elif kind == "word":
             segment.raw.append(text)
             segment.words.append(_QUOTED_RE.sub(_QUOTED_CONTENT, text))
+            segment.substitutions.extend(a or b for a, b in _SUBSTITUTION_RE.findall(_SINGLE_QUOTED_RE.sub("", text)))
         elif not _redirect(segment, text.lstrip("0123456789"), next(tokens, ("", "")), pending):
             return None
     return None if swallowed and next(pending, None) is not None else segments
@@ -96,7 +106,9 @@ def _redirect(segment: _Segment, operator: str, target: tuple[str, str], pending
     heredoc = operator in ("<<", "<<-")
     body = next(pending, None) if heredoc else _QUOTED_RE.sub(_QUOTED_CONTENT, target[1]) if operator == "<<<" else None
     segment.bodies.extend([] if body is None else [body])
-    segment.writes |= ">" in operator and not operator.endswith("&")
+    writes = ">" in operator and not operator.endswith("&")
+    segment.writes |= writes
+    segment.targets.extend([_QUOTED_RE.sub(_QUOTED_CONTENT, target[1])] if writes else [])
     return target[0] == "word" and not (heredoc and body is None)
 
 
@@ -114,10 +126,20 @@ def _read_only(segment: _Segment) -> bool:
         return False
     if words[0] == "rg":
         return not any(word == "--pre" or word.startswith("--pre=") for word in words)
+    if words[0] == "set":
+        return not _sets_positional_parameters(words[1:])
     return words[0] in READ_ONLY_PROGRAMS or (words[0] == "git" and words[1:2] != [] and words[1] in READ_ONLY_GIT)
 
 
-def _segment_refusal(segment: _Segment, read_only: bool) -> str | None:
+def _sets_positional_parameters(arguments: list[str]) -> bool:
+    previous = ["", *arguments]
+    return any(
+        word == "--" or (not word.startswith(("-", "+")) and before not in ("-o", "+o"))
+        for before, word in zip(previous, arguments, strict=False)
+    )
+
+
+def _segment_refusal(segment: _Segment, read_only: bool, plain: bool, written: set[str]) -> str | None:
     words = segment.words
     if read_only or not words:
         return None
@@ -125,12 +147,14 @@ def _segment_refusal(segment: _Segment, read_only: bool) -> str | None:
     script = " ".join(segment.raw[1:]) if program == "eval" else _inline_script(segment, program)
     script_text = "" if script is None else _QUOTED_RE.sub(_QUOTED_CONTENT, script)
     if script is not None and (not script_text.strip() or _EXPANSION_RE.search(script)):
-        return f"{UNCHECKED} (a -c or eval script is missing or built from an expansion)"
+        return f"{CANNOT_BE_JUDGED} (a -c or eval script is missing or built from an expansion)"
     if script is not None and (program == "eval" or program in _SHELLS):
-        return command_refusal(script_text)
+        return command_refusal(script_text, written)
     if _reads_script_from_pipe(segment, program):
-        return f"{UNCHECKED} (a shell or python reads its script from a pipe)"
-    return FULL_SUITE if _mentions_test_run(words) and not _plain_form(segment) else None
+        return f"{CANNOT_BE_JUDGED} (a shell or python reads its script from a pipe)"
+    if _mentions_test_run(words) and not plain:
+        return FULL_SUITE
+    return command_word_refusal(segment.raw, words, written)
 
 
 def _reads_script_from_pipe(segment: _Segment, program: str) -> bool:
@@ -157,19 +181,40 @@ def _names_a_test_run(program: str, rest: list[str]) -> bool:
     return TEST_MENTION.search(program) is not None or any(word.startswith("test") for word in targets + scripts)
 
 
-def _plain_form(segment: _Segment) -> bool:
-    words = segment.words
+def _exported_addopts(segments: list[_Segment]) -> list[str | None]:
+    settings, current = [], None
+    for segment in segments:
+        settings.append(current)
+        current = _addopts_setting(segment) or current
+    return settings
+
+
+def _addopts_setting(segment: _Segment) -> str | None:
+    start = int(segment.words[:1] == ["export"])
+    pairs = list(zip(segment.raw[start:], segment.words[start:], strict=True))
+    if not pairs or not all(word.partition("=")[0].isidentifier() and "=" in word for _, word in pairs):
+        return None
+    return next((raw for raw, word in reversed(pairs) if word.startswith(f"{ADDOPTS}=")), None)
+
+
+def _addopts_refusal(segment: _Segment, later_plain: list[bool]) -> str | None:
+    if _addopts_setting(segment) is None or any(later_plain):
+        return None
+    return f"{CANNOT_BE_JUDGED} ({ADDOPTS} is set for a command outside this one)"
+
+
+def _plain_form(segment: _Segment, exported: str | None) -> bool:
+    settings, words = _addopts_prefix(segment, [exported] if exported else [])
     args = words[2 + (words[2:3] == ["--frozen"]) :] if words[:2] == ["uv", "run"] else words
-    if args[:1] != ["pytest"] or any(map(_EXPANSION_RE.search, segment.raw)):
+    if args[:1] != ["pytest"] or any(map(_EXPANSION_RE.search, [*segment.raw, *settings])):
         return False
-    selects, operands = False, iter(args[1:])
-    for arg in operands:
-        flag, inline, value = arg.partition("=") if arg[:2] not in PLAIN_VALUE_FLAGS else (arg[:2], arg[2:], arg[2:])
-        if flag in PLAIN_VALUE_FLAGS:
-            value = value if inline else next(operands, "")
-            selects |= flag in ("-k", "-m") and positive_selection(value)
-        elif arg in PLAIN_FLAGS or _TEST_FILE_RE.fullmatch(arg):
-            selects |= arg not in PLAIN_FLAGS or arg in _RUNS_NO_TESTS
-        else:
-            return False
-    return selects
+    addopts = addopts_arguments(_QUOTED_RE.sub(_QUOTED_CONTENT, settings[-1])) if settings else []
+    return addopts is not None and selects_tests([*addopts, *args[1:]])
+
+
+def _addopts_prefix(segment: _Segment, settings: list[str]) -> tuple[list[str], list[str]]:
+    words = segment.words
+    start = int(words[:1] == ["env"] and words[1:2] != [] and words[1].startswith(f"{ADDOPTS}="))
+    while start < len(words) and words[start].startswith(f"{ADDOPTS}="):
+        settings, start = [*settings, segment.raw[start]], start + 1
+    return settings, words[start:]

@@ -8,7 +8,6 @@ from typing import Any
 import pytest
 from sandbox_executor import flow_run_rows
 from sandbox_executor.cli import main
-from sandbox_executor.cli.commands import flow_status
 
 
 def _append_row(log_dir: Any, slug: str, attempt: int, started_at: str, exit_code: int) -> None:
@@ -27,10 +26,8 @@ def _append_row(log_dir: Any, slug: str, attempt: int, started_at: str, exit_cod
 
 
 def test_list_mode_shows_latest_attempt_per_slug_newest_first(
-    tmp_path: Any, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+    tmp_path: Any, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    # why: the list mode also prints the sub-intent branches of the ambient repository, which vary by checkout
-    monkeypatch.setattr(flow_status, "_list_known_sub_intents", lambda _worktree: [])
     _append_row(tmp_path, "older", 1, "2026-01-01T00:00:00Z", 0)
     _append_row(tmp_path, "newer", 1, "2026-02-01T00:00:00Z", 3)
     _append_row(tmp_path, "newer", 2, "2026-02-02T00:00:00Z", 1)

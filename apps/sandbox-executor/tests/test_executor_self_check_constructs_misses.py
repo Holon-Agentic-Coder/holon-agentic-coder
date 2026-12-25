@@ -76,6 +76,8 @@ GOAL_WORDINGS = [
     ("Do not use the shell", constructs.SHELL_EXECUTION),
     ("Do not shell out", constructs.SHELL_EXECUTION),
     ("Never call the shell", constructs.SHELL_EXECUTION),
+    ("No shell", constructs.SHELL_EXECUTION),
+    ("Never shell", constructs.SHELL_EXECUTION),
 ]
 PERMITTING_SENTENCES = [
     "Tests may sleep through the injected clock",
@@ -126,6 +128,8 @@ PERMITTING_SENTENCES = [
     "Changes to the sleep helper are forbidden",
     "No new shell scripts",
     "No new shell scripts that run tests",
+    "No new shell scripts to use in CI",
+    "Do not write shell scripts we call from CI",
 ]
 
 

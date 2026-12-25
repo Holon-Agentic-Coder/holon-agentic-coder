@@ -53,6 +53,8 @@ INFINITIVE_MARKER = "to"
 TYPOGRAPHIC_APOSTROPHE = chr(0x2019)
 CONTEXT_WINDOW = 3
 RELATIVE_MARKERS = frozenset({"that", "which", "who", "whose"})
+SUBJECT_MENTION_NOUNS = frozenset({"script", "scripts"})
+DIRECT_BAN_NEGATIONS = SPANNING_NEGATIONS | {"never"}
 
 _SENTENCE_BREAK = re.compile(r"[.;:!?\n]+")
 _CLAUSE_BREAK = re.compile(r",|\b(?:but|unless|except|while|although|whereas)\b")
@@ -212,12 +214,24 @@ def _phrase_starts(words: list[str], phrase: str) -> list[int]:
     return [start for start in range(len(words) - len(parts) + 1) if words[start : start + len(parts)] == parts]
 
 
-def _context_holds(words: list[str], subject: str, required_context: frozenset[str] | None) -> bool:
+def _context_holds(
+    words: list[str], subject: str, required_context: frozenset[str] | None, bare_subjects: frozenset[str]
+) -> bool:
     if required_context is None:
         return True
-    # why: a context word bound to the subject keeps "read files from the test environment" from naming env reads.
+    starts = _phrase_starts(words, subject)
+    # why: a bare ban closing its clause ("no shell") names the subject itself, with no context word to bind.
+    if subject in bare_subjects and any(
+        start > 0 and words[start - 1] in DIRECT_BAN_NEGATIONS and start + len(subject.split()) == len(words)
+        for start in starts
+    ):
+        return True
+    # why: a context word bound to the subject keeps "read files from the test environment" from naming env reads,
+    # why: and a mention noun ("no new shell scripts to use in ci") makes the subject describe another noun.
     return any(
-        not required_context.isdisjoint(_subject_window(words, start)) for start in _phrase_starts(words, subject)
+        not required_context.isdisjoint(_subject_window(words, start))
+        for start in starts
+        if _word_after(words, start + len(subject.split()) - 1) not in SUBJECT_MENTION_NOUNS
     )
 
 
@@ -233,7 +247,10 @@ def _subject_window(words: list[str], start: int) -> list[str]:
 
 
 def negated_subject_classes(
-    constraints: Iterable[str], subject_classes: Mapping[str, str], subject_contexts: Mapping[str, frozenset[str]]
+    constraints: Iterable[str],
+    subject_classes: Mapping[str, str],
+    subject_contexts: Mapping[str, frozenset[str]],
+    bare_subjects: frozenset[str] = frozenset(),
 ) -> set[str]:
     classes: set[str] = set()
     for words in constraint_clauses(constraints):
@@ -241,6 +258,7 @@ def negated_subject_classes(
         classes.update(
             subject_class
             for subject, subject_class in subject_classes.items()
-            if _phrase_starts(banned, subject) and _context_holds(words, subject, subject_contexts.get(subject))
+            if _phrase_starts(banned, subject)
+            and _context_holds(words, subject, subject_contexts.get(subject), bare_subjects)
         )
     return classes

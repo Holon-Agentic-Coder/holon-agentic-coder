@@ -93,6 +93,7 @@ SUBJECT_CONTEXTS: dict[str, frozenset[str]] = {
     **dict.fromkeys(("environment", "env"), READING_WORDS),
     "shell": EXECUTING_WORDS,
 }
+BARE_BAN_SUBJECTS = frozenset({"shell"})
 
 _DOCSTRING_OWNERS = (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)
 
@@ -165,7 +166,7 @@ def phrase_selected_classes(constraints: Iterable[str]) -> set[str]:
     }
     if any(phrase in text for phrase in COMMENT_PHRASES for text in folded):
         classes.add(COMMENT)
-    return classes | negated_subject_classes(folded, SUBJECT_WORD_CLASSES, SUBJECT_CONTEXTS)
+    return classes | negated_subject_classes(folded, SUBJECT_WORD_CLASSES, SUBJECT_CONTEXTS, BARE_BAN_SUBJECTS)
 
 
 def selected_constructs(constraints: Iterable[str]) -> SelectedConstructs:

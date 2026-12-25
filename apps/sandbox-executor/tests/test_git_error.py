@@ -2,7 +2,9 @@ import subprocess
 
 import pytest
 from sandbox_executor import git as git_module
+from sandbox_executor import git_object_retry
 from sandbox_executor.git import GitCommandError, run_git
+from sandbox_executor.git_repository import UnreadableObjectGitError
 
 from tests.leak_assertions import assert_no_fragment, make_gh_probe, make_probe
 
@@ -91,3 +93,19 @@ def test_run_git_check_false_returns_completed_process_without_raising(monkeypat
 
     assert res is completed
     assert res.returncode == 128
+
+
+def test_unreadable_object_error_message_puts_the_note_before_the_output(monkeypatch: pytest.MonkeyPatch) -> None:
+    object_id = "ce013625030ba8dba906f756967f9e9ca394464a"
+    stderr = f"error: unable to open loose object {object_id}: Permission denied\n"
+    completed = subprocess.CompletedProcess(args=["git", "fetch"], returncode=128, stdout="", stderr=stderr)
+    monkeypatch.setattr(git_module.subprocess, "run", lambda *_args, **_kwargs: completed)
+    monkeypatch.setattr(git_object_retry, "wait_before_retry", lambda _seconds: None)
+    monkeypatch.setattr(git_object_retry, "retry_wait_budget", git_object_retry.WaitBudget())
+    with pytest.raises(UnreadableObjectGitError) as exc_info:
+        run_git(["log", "-1"], check=True)
+    assert str(exc_info.value) == (
+        f"git could not read object {object_id} after 4 attempts; the flow is resumable once the object is readable\n"
+        "Git command failed with exit code 128: git log -1\n"
+        f"error: unable to open loose object {object_id}: Permission denied"
+    )

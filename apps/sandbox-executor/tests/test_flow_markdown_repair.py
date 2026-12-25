@@ -1,12 +1,17 @@
 from __future__ import annotations
 
+import json
 import logging
+import os
+import shutil
+import subprocess
 from functools import partial
 from pathlib import Path
 
 import pytest
-from sandbox_executor import flow_markdown_repair
+from sandbox_executor import calibration_format, flow_markdown_repair
 from sandbox_executor.flow_markdown_repair import REPAIR_COMMIT_MESSAGE, repair_flow_markdown
+from sandbox_executor.prettier_config_guard import NO_CONFIG_FLAG, NO_EDITORCONFIG_FLAG
 
 from tests.process_helpers import checked_git
 
@@ -184,3 +189,64 @@ def test_push_failure_rolls_the_repair_commit_back(
 
     assert "remote rejected" in caplog.text
     assert checked_git(repo, "rev-parse", "HEAD") == head
+
+
+LONG_LINE_PLAN = "This plan line is far longer than the twenty columns a strict parent configuration allows.\n"
+INSTALLED_PRETTIER = shutil.which("prettier")
+
+
+@pytest.fixture
+def repo_below_strict_parent(tmp_path: Path) -> Path:
+    parent = tmp_path / "parent"
+    root = parent / "target"
+    root.mkdir(parents=True)
+    (parent / ".prettierrc.json").write_text(json.dumps({"proseWrap": "always", "printWidth": 20}), encoding="utf-8")
+    checked_git(root, "init", "-q", "-b", "main")
+    checked_git(root, "checkout", "-q", "-b", EXEC_BRANCH)
+    write(root, OWN_PLAN, LONG_LINE_PLAN)
+    checked_git(root, "add", "-A")
+    checked_git(root, "commit", "-q", "-m", "flow files", env={**os.environ, **REPAIR_IDENTITY})
+    return root
+
+
+def test_repair_below_a_strict_parent_passes_isolation_flags_and_changes_nothing(
+    repo_below_strict_parent: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    prettier_argvs: list[list[str]] = []
+    real_run = subprocess.run
+
+    def record_prettier(argv: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        if argv[0] != "prettier-stub":
+            return real_run(argv, **kwargs)
+        prettier_argvs.append(argv)
+        return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(calibration_format, "_resolve_prettier_cmd", lambda _target_worktree: ("prettier-stub",))
+    monkeypatch.setattr(calibration_format.subprocess, "run", record_prettier)
+    head = checked_git(repo_below_strict_parent, "rev-parse", "HEAD")
+    push = RecordingPush()
+
+    assert repair(str(repo_below_strict_parent), push=push) == []
+
+    assert prettier_argvs == [
+        ["prettier-stub", NO_CONFIG_FLAG, NO_EDITORCONFIG_FLAG, "--write", OWN_PLAN],
+        ["prettier-stub", NO_CONFIG_FLAG, NO_EDITORCONFIG_FLAG, "--check", OWN_PLAN],
+    ]
+    assert push.calls == 0
+    assert checked_git(repo_below_strict_parent, "rev-parse", "HEAD") == head
+    assert (repo_below_strict_parent / OWN_PLAN).read_text(encoding="utf-8") == LONG_LINE_PLAN
+
+
+@pytest.mark.skipif(INSTALLED_PRETTIER is None, reason="no prettier binary is installed")
+def test_repair_with_real_prettier_leaves_a_passing_plan_below_a_strict_parent_unchanged(
+    repo_below_strict_parent: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(calibration_format, "_resolve_prettier_cmd", lambda _target_worktree: (INSTALLED_PRETTIER,))
+    head = checked_git(repo_below_strict_parent, "rev-parse", "HEAD")
+    push = RecordingPush()
+
+    assert repair(str(repo_below_strict_parent), push=push) == []
+
+    assert push.calls == 0
+    assert checked_git(repo_below_strict_parent, "rev-parse", "HEAD") == head
+    assert (repo_below_strict_parent / OWN_PLAN).read_text(encoding="utf-8") == LONG_LINE_PLAN

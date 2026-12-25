@@ -10,6 +10,8 @@ from typing import Any
 
 from sandbox_executor.entrypoint.review_loop_commit import RunCmd, _bounded_error_context
 from sandbox_executor.entrypoint.review_verification import missing_tool_result
+from sandbox_executor.git_object_retry import run_completed_with_object_retry
+from sandbox_executor.git_retry_state import subprocess_probe
 from sandbox_executor.ledger import generate_action_id, try_append_action_record
 from sandbox_executor.ledger.order import utc_now_z
 from sandbox_executor.redaction import redact_agent_secrets, redact_command
@@ -31,10 +33,7 @@ def run_cmd(
     check: bool = True,
 ) -> subprocess.CompletedProcess[str]:
     print(f"Running: {redact_command(args)}", file=sys.stderr)
-    try:
-        result = subprocess.run(args, cwd=cwd, env=env, capture_output=True, text=True, check=False)
-    except OSError as exc:
-        result = missing_tool_result(args, exc)
+    result = run_completed_with_object_retry(args, lambda: _run_once(args, cwd, env), subprocess_probe(cwd, env))
     if result.returncode != 0 and check:
         print(f"Command failed with code {result.returncode}", file=sys.stderr)
         if result.stdout:
@@ -43,6 +42,13 @@ def run_cmd(
             print(f"Stderr:\n{redact_agent_secrets(result.stderr)}", file=sys.stderr)
         sys.exit(result.returncode)
     return result
+
+
+def _run_once(args: list[str], cwd: str | None, env: dict[str, str] | None) -> subprocess.CompletedProcess[str]:
+    try:
+        return subprocess.run(args, cwd=cwd, env=env, capture_output=True, text=True, check=False)
+    except OSError as exc:
+        return missing_tool_result(args, exc)
 
 
 class ReviewPreparationError(RuntimeError):

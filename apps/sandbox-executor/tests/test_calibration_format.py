@@ -20,10 +20,12 @@ from sandbox_executor.calibration_format import (
     repository_prettier_failure,
     resolve_installed_prettier,
 )
+from sandbox_executor.prettier_config_guard import NO_CONFIG_FLAG, NO_EDITORCONFIG_FLAG
 
 _REPORT_REL = "calibration/report.md"
 _PATH_PRETTIER = "/usr/local/bin/prettier"
 _NPX = "/usr/bin/npx"
+_FULLY_ISOLATED = (NO_CONFIG_FLAG, NO_EDITORCONFIG_FLAG)
 
 
 def _write_stub(path: Path, *, executable: bool = True, mtime: int | None = None) -> Path:
@@ -210,7 +212,7 @@ def test_run_prettier_executes_resolved_cached_binary(home, worktree, monkeypatc
 
     _run_prettier("--write", _REPORT_REL, str(worktree))
 
-    assert calls[0][0] == [str(cached), "--write", _REPORT_REL]
+    assert calls[0][0] == [str(cached), *_FULLY_ISOLATED, "--write", _REPORT_REL]
     assert calls[0][1]["cwd"] == str(worktree)
 
 
@@ -221,7 +223,7 @@ def test_run_prettier_executes_repo_local_binary(home, worktree, monkeypatch):
 
     _run_prettier("--write", _REPORT_REL, str(worktree))
 
-    assert calls[0][0] == [str(local_bin), "--write", _REPORT_REL]
+    assert calls[0][0] == [str(local_bin), *_FULLY_ISOLATED, "--write", _REPORT_REL]
     assert calls[0][1]["cwd"] == str(worktree)
 
 
@@ -231,7 +233,7 @@ def test_run_prettier_falls_back_to_ci_matching_argv_when_nothing_resolves(home,
 
     _run_prettier("--write", _REPORT_REL, str(worktree))
 
-    assert calls[0][0] == [*CI_MATCHING_PRETTIER, "--write", _REPORT_REL]
+    assert calls[0][0] == [*CI_MATCHING_PRETTIER, *_FULLY_ISOLATED, "--write", _REPORT_REL]
     assert calls[0][1]["cwd"] == str(worktree)
 
 
@@ -290,7 +292,7 @@ def test_run_prettier_executes_workflow_pinned_version(home, worktree, monkeypat
 
     _run_prettier("--write", _REPORT_REL, str(worktree))
 
-    assert calls[0][0] == ["npx", "--yes", "prettier@3.8.4", "--write", _REPORT_REL]
+    assert calls[0][0] == ["npx", "--yes", "prettier@3.8.4", *_FULLY_ISOLATED, "--write", _REPORT_REL]
     assert calls[0][1]["cwd"] == str(worktree)
 
 
@@ -465,10 +467,11 @@ def test_reproduce_command_is_the_installed_binary_matching_the_pin(home, worktr
     monkeypatch.setattr(calibration_format.shutil, "which", {"prettier": str(global_prettier), "npx": _NPX}.get)
 
     assert prettier_reproduce_command(str(worktree), _REPORT_REL) == (
-        shlex.quote(str(global_prettier)) + " --check " + _REPORT_REL
+        shlex.quote(str(global_prettier)) + " --no-config --no-editorconfig --check " + _REPORT_REL
     )
     assert shlex.split(prettier_reproduce_command(str(worktree), _REPORT_REL)) == [
         str(global_prettier),
+        *_FULLY_ISOLATED,
         "--check",
         _REPORT_REL,
     ]
@@ -492,7 +495,7 @@ def test_reproduce_command_falls_back_to_the_npx_command_of_the_detected_pin(
     monkeypatch.setattr(calibration_format.shutil, "which", binaries.get)
 
     assert prettier_reproduce_command(str(worktree), _REPORT_REL) == (
-        shlex.join(prettier_npx_command(pin)) + " --check " + _REPORT_REL
+        shlex.join(prettier_npx_command(pin)) + " --no-config --no-editorconfig --check " + _REPORT_REL
     )
 
 
@@ -515,7 +518,7 @@ def test_calibration_format_error_reproduce_hint_names_the_installed_binary(home
         format_calibration_report(_REPORT_REL, str(worktree))
 
     message = str(raised.value)
-    assert message.endswith(f"reproduce with: {global_prettier} --check {_REPORT_REL}")
+    assert message.endswith(f"reproduce with: {global_prettier} --no-config --no-editorconfig --check {_REPORT_REL}")
     assert "npx" not in message
 
 
@@ -527,4 +530,62 @@ def test_calibration_format_error_reproduce_hint_keeps_the_pinned_spec_without_a
     with pytest.raises(CalibrationFormatError) as raised:
         format_calibration_report(_REPORT_REL, str(worktree))
 
-    assert str(raised.value).endswith(f"reproduce with: npx --yes prettier@3.10.2 --check {_REPORT_REL}")
+    assert str(raised.value).endswith(
+        f"reproduce with: npx --yes prettier@3.10.2 --no-config --no-editorconfig --check {_REPORT_REL}"
+    )
+
+
+@pytest.fixture
+def target_below_strict_parent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    parent = tmp_path / "parent"
+    target = parent / "target"
+    (target / "calibration").mkdir(parents=True)
+    (parent / ".prettierrc.json").write_text(json.dumps({"proseWrap": "always", "printWidth": 20}), encoding="utf-8")
+    (target / _REPORT_REL).write_text("# Report\n", encoding="utf-8")
+    monkeypatch.setattr(calibration_format, "_resolve_prettier_cmd", lambda _target_worktree: ("prettier-stub",))
+    monkeypatch.setattr(calibration_format, "format_plan_artifact", lambda _report_rel, _target_worktree: None)
+    return target
+
+
+def test_calibration_report_below_a_strict_parent_ignores_the_parent_config(target_below_strict_parent, monkeypatch):
+    calls = _record_subprocess_runs(monkeypatch)
+
+    format_calibration_report(_REPORT_REL, str(target_below_strict_parent))
+
+    assert [argv for argv, _ in calls] == [
+        ["prettier-stub", *_FULLY_ISOLATED, "--write", _REPORT_REL],
+        ["prettier-stub", *_FULLY_ISOLATED, "--check", _REPORT_REL],
+    ]
+    assert all(kwargs["cwd"] == str(target_below_strict_parent) for _, kwargs in calls)
+
+
+def test_calibration_report_is_judged_by_the_target_root_config(target_below_strict_parent, monkeypatch):
+    (target_below_strict_parent / ".prettierrc").write_text("proseWrap: preserve\n", encoding="utf-8")
+    calls = _record_subprocess_runs(monkeypatch)
+
+    format_calibration_report(_REPORT_REL, str(target_below_strict_parent))
+
+    assert [argv[:-2] for argv, _ in calls] == [["prettier-stub", NO_EDITORCONFIG_FLAG]] * 2
+    assert prettier_reproduce_command(str(target_below_strict_parent), _REPORT_REL) == (
+        f"prettier-stub {NO_EDITORCONFIG_FLAG} --check {_REPORT_REL}"
+    )
+
+
+def test_reproduce_command_below_a_strict_parent_carries_the_isolation_flags(target_below_strict_parent):
+    assert shlex.split(prettier_reproduce_command(str(target_below_strict_parent), _REPORT_REL)) == [
+        "prettier-stub",
+        *_FULLY_ISOLATED,
+        "--check",
+        _REPORT_REL,
+    ]
+
+
+def test_really_unformatted_report_below_a_strict_parent_is_still_refused(target_below_strict_parent, monkeypatch):
+    _fail_every_prettier_check(monkeypatch)
+
+    with pytest.raises(CalibrationFormatError) as raised:
+        format_calibration_report(_REPORT_REL, str(target_below_strict_parent))
+
+    assert str(raised.value).endswith(
+        f"reproduce with: prettier-stub --no-config --no-editorconfig --check {_REPORT_REL}"
+    )

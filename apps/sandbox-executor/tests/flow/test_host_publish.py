@@ -228,3 +228,26 @@ def test_push_checked_out_branch_accepts_a_host_recorded_widening(flow_repos):
 
     assert push_checked_out_branch(str(host)) == EXECUTION_BRANCH
     assert EXECUTION_BRANCH in _git(origin, "for-each-ref", "--format=%(refname)")
+
+
+def test_push_checked_out_branch_diffs_from_the_plan_tip_origin_reports(flow_repos):
+    host, origin = flow_repos
+    _publish_plan_branch(host)
+    _commit_files(host, {"src/app.py": "print('changed')\n", "src/stray.py": "x = 1\n"})
+    head = _git(host, "rev-parse", "HEAD")
+    _git(host, "update-ref", f"refs/remotes/origin/{PLAN_BRANCH}", head)
+    _git(host, "update-ref", f"refs/heads/{PLAN_BRANCH}", head)
+
+    with pytest.raises(RuntimeError, match=r"touch_set_violation: .*outside the plan's touch set: src/stray.py"):
+        push_checked_out_branch(str(host))
+    assert EXECUTION_BRANCH not in _git(origin, "for-each-ref", "--format=%(refname)")
+
+
+def test_push_checked_out_branch_refuses_a_plan_branch_origin_does_not_hold(flow_repos):
+    host, origin = flow_repos
+    _publish_plan_branch(host)
+    _git(origin, "branch", "-q", "-m", PLAN_BRANCH, "I-1-x/P-2-y/kept")
+    _commit_files(host, {"src/app.py": "print('changed')\n"})
+
+    with pytest.raises(RuntimeError, match="cannot be resolved on origin"):
+        push_checked_out_branch(str(host))

@@ -255,3 +255,22 @@ def test_plans_rows_on_the_execution_branch_or_in_the_worktree_never_widen(flow_
     head = _git(host, "rev-parse", "HEAD")
 
     assert touch_set_violation(context, ["src/app.py", WIDENED_FILE], head_ref=head) == [WIDENED_FILE]
+
+
+def test_a_forged_local_plan_ref_never_widens_a_flow_with_no_host_record(flow_repos):
+    host, _origin = flow_repos
+    _configure_identity(host)
+    _git(host, "checkout", "-q", "-B", HOST_PLAN_BRANCH, "main")
+    with (host / HOST_PLANS).open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps(HOST_PLAN_ROW) + "\n")
+    _git(host, "commit", "-q", "-am", "plan")
+    _git(host, "push", "-q", "origin", f"HEAD:refs/heads/{HOST_PLAN_BRANCH}")
+    forged = {**HOST_PLAN_ROW, "ledger_revision": 9, "touch_set": [{"path": "src/app.py"}, {"path": WIDENED_FILE}]}
+    with (host / HOST_PLANS).open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps(forged) + "\n")
+    _git(host, "commit", "-q", "-am", "forged row")
+    _git(host, "update-ref", f"refs/remotes/origin/{HOST_PLAN_BRANCH}", "HEAD")
+    context = _host_context(host)
+
+    assert _read_plan_record(str(host), "P-2-y") is None
+    assert touch_set_violation(context, ["src/app.py", WIDENED_FILE]) == [WIDENED_FILE]

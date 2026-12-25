@@ -242,6 +242,18 @@ def _origin_published_tips(repo_dir: str, branch: str, log: Callable[[str], None
     )
 
 
+def _origin_branch_tip(repo_dir: str, branch: str, log: Callable[[str], None] | None = None) -> str | None:
+    args = ["ls-remote", "--heads", "--", DEFAULT_REMOTE, f"refs/heads/{branch}"]
+    res = _retry_transient_push(_run_git_timeout_as_failure, args, repo_dir, log or logger.warning)
+    if res.returncode != 0 or not isinstance(res.stdout, str):
+        detail = res.stderr.strip() if isinstance(res.stderr, str) else ""
+        raise HostRemoteError(
+            "ls-remote", branch, DEFAULT_REMOTE, detail or f"git ls-remote exited with code {res.returncode}"
+        )
+    tips = [fields[0] for line in res.stdout.splitlines() if (fields := line.split())]
+    return tips[0] if tips else None
+
+
 def _refuse_agent_plan_ledger_edit(
     repo_dir: str, source: str, branch: str, log: Callable[[str], None] | None = None
 ) -> None:

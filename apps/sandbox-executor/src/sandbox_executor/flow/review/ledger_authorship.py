@@ -14,7 +14,7 @@ from sandbox_executor.plan_ledger_agent_edit import (
     _worktree_text,
     plan_ledger_rows,
 )
-from sandbox_executor.touch_set import TouchSet, entry_matches
+from sandbox_executor.touch_set import TouchSet, TouchSetEntry, entry_matches
 
 # why: process-wide so the record never enters the checkpointed review state; a digest names only an engine row.
 _ENGINE_PLAN_ROW_DIGESTS: set[str] = set()
@@ -49,17 +49,19 @@ def _foreign_plan_ledger_paths(repo_dir: str, pending: Sequence[str]) -> list[st
     return foreign
 
 
-def _decided_against_entries(context: FlowContext, plan_branch: str, prior_tip: str) -> tuple[Any, ...]:
+def _trusted_known_entries(context: FlowContext, plan_branch: str) -> tuple[Any, ...]:
     # why: deferred so entrypoint.review_loop never loads flow.stages at import time.
-    from sandbox_executor.flow.stages.recorded_touch_sets import _ranked_touch_set_at_ref, _resolve_branch_ref
+    from sandbox_executor.flow.stages.recorded_touch_sets import _recorded_touch_set
 
-    repo_dir = context.target_worktree
-    refs = dict.fromkeys(ref for ref in (prior_tip, _resolve_branch_ref(repo_dir, plan_branch)) if ref)
-    ranked = [found for ref in refs if (found := _ranked_touch_set_at_ref(repo_dir, ref, plan_branch)) is not None]
-    return max(ranked, key=lambda found: found[0])[1].entries if ranked else ()
+    # why: execution-branch rows and local plan refs are agent-writable, so only the host record and origin count.
+    recorded = _recorded_touch_set(context, context.target_worktree, plan_branch)
+    scope = (context.intent_data or {}).get("root_scope") or (context.intent_data or {}).get("scope")
+    accepted = recorded.accepted or (TouchSet.from_row(scope) if isinstance(scope, list) and scope else None)
+    listed = accepted.entries if accepted is not None else ()
+    return (*listed, *(TouchSetEntry(path) for path in recorded.widened))
 
 
-def _record_review_widening(context: FlowContext, row: dict[str, Any], pushed_sha: str) -> str | None:
+def _record_review_widening(context: FlowContext, row: dict[str, Any]) -> str | None:
     # why: deferred so entrypoint.review_loop never loads flow.stages at import time.
     from sandbox_executor.flow.stages.recorded_touch_sets import _effective_plan_branch, _record_host_widening
 
@@ -67,14 +69,14 @@ def _record_review_widening(context: FlowContext, row: dict[str, Any], pushed_sh
     widened = TouchSet.from_row(row.get("touch_set"))
     if not plan_branch or widened is None or row.get("correction_recorded_by") != CORRECTION_RECORDED_BY:
         return None
-    known = _decided_against_entries(context, plan_branch, f"{pushed_sha}^")
+    known = _trusted_known_entries(context, plan_branch)
     paths = [entry.path for entry in widened.entries if not any(entry_matches(item, entry.path) for item in known)]
     return _record_host_widening(context, plan_branch, paths, f"review widening of {row.get('plan_id') or plan_branch}")
 
 
-def _record_engine_plan_row(context: FlowContext, row: dict[str, Any], pushed_sha: str) -> str | None:
+def _record_engine_plan_row(context: FlowContext, row: dict[str, Any]) -> str | None:
     _ENGINE_PLAN_ROW_DIGESTS.add(str(_row_digest(row)))
-    error = _record_review_widening(context, row, pushed_sha)
+    error = _record_review_widening(context, row)
     return None if error is None else f"{error}; the scope gate will not see this widening"
 
 

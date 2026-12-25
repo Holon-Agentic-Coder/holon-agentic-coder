@@ -57,7 +57,7 @@ def test_a_plans_row_the_engine_did_not_write_is_never_committed(tmp_path, tmp_p
 def test_a_plans_row_the_engine_wrote_is_still_committed(tmp_path, tmp_path_factory):
     _origin, work = flow_worktree_copy(tmp_path_factory, tmp_path)
     engine_row = {"plan_id": "P-engine", "ledger_revision": 2}
-    ledger_authorship._record_engine_plan_row(execution_context(repo_dir=str(work)), engine_row, "HEAD")
+    ledger_authorship._record_engine_plan_row(execution_context(repo_dir=str(work)), engine_row)
     append_row(work, engine_row, PLANS)
 
     commit = ledger_commit._commit_pending_ledger_rows(execution_context(repo_dir=str(work)), 3)
@@ -75,7 +75,7 @@ def test_a_correction_row_the_trusted_state_cannot_record_returns_the_error(tmp_
     monkeypatch.setattr(recorded_touch_sets, "_record_widening", _unwritable)
     row = {"plan_id": "P-1", "touch_set": [{"path": "src/w.py"}], "correction_recorded_by": CORRECTION_RECORDED_BY}
 
-    error = ledger_authorship._record_engine_plan_row(execution_context(repo_dir=str(work)), row, "HEAD")
+    error = ledger_authorship._record_engine_plan_row(execution_context(repo_dir=str(work)), row)
 
     assert error is not None and "state dir is read-only" in error and "scope gate will not see" in error
 

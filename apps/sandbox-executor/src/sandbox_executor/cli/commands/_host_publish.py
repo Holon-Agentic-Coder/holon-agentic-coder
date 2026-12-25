@@ -5,8 +5,14 @@ import re
 
 from sandbox_executor import git_flow, git_flow_worktrees
 from sandbox_executor.flow.context import FlowContext
-from sandbox_executor.flow.git_refs import _execution_parent_plan_branch, _resolve_branch_ref
-from sandbox_executor.flow.host_remote import HostRemoteError, _refuse_agent_plan_ledger_edit, fetch_base, push_commit
+from sandbox_executor.flow.git_refs import _execution_parent_plan_branch
+from sandbox_executor.flow.host_remote import (
+    HostRemoteError,
+    _origin_branch_tip,
+    _refuse_agent_plan_ledger_edit,
+    fetch_base,
+    push_commit,
+)
 from sandbox_executor.flow.stages.touch_set_guard import TOUCH_SET_VIOLATION, touch_set_violation
 from sandbox_executor.git import changed_paths, run_git
 
@@ -34,11 +40,12 @@ def _refuse_unrecorded_execution_changes(worktree: str, branch: str) -> None:
         return
     try:
         _refuse_agent_plan_ledger_edit(worktree, f"refs/heads/{branch}", branch)
+        # why: local plan refs are agent-writable, so the diff base is the plan tip origin itself reports.
+        plan_ref = _origin_branch_tip(worktree, plan_branch)
     except HostRemoteError as exc:
         raise RuntimeError(str(exc)) from exc
-    plan_ref = _resolve_branch_ref(worktree, plan_branch)
-    if not plan_ref:
-        raise RuntimeError(f"refusing to push '{branch}': its plan branch '{plan_branch}' cannot be resolved")
+    if not plan_ref or not _has_commit(worktree, plan_ref):
+        raise RuntimeError(f"refusing to push '{branch}': its plan branch '{plan_branch}' cannot be resolved on origin")
     context = FlowContext(
         target_worktree=worktree, plan_branch=plan_branch, execution_branch=branch, token_reduce=False
     )
@@ -48,6 +55,11 @@ def _refuse_unrecorded_execution_changes(worktree: str, branch: str) -> None:
             f"refusing to push '{branch}': {TOUCH_SET_VIOLATION}: the execution changed {len(outside)} file(s) "
             f"outside the plan's touch set: {', '.join(outside)}"
         )
+
+
+def _has_commit(worktree: str, sha: str) -> bool:
+    res = run_git(["cat-file", "-e", f"{sha}^{{commit}}"], cwd=worktree, check=False)
+    return res.returncode == 0
 
 
 def push_checked_out_branch(worktree: str) -> str:

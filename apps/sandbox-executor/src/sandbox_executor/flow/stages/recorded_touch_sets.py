@@ -6,7 +6,7 @@ from typing import Any
 
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.git_refs_ledger import _parse_ledger_revision
-from sandbox_executor.flow.host_remote import _retried_published_tips
+from sandbox_executor.flow.host_remote import HostRemoteError, _origin_branch_tip, _retried_published_tips
 from sandbox_executor.flow.trusted_widenings import (
     _read_plan_record,
     _record_accepted,
@@ -86,6 +86,16 @@ def _branch_commit(repo_dir: str, branch: str) -> str | None:
     return sha or None
 
 
+def _origin_tip_commit(repo_dir: str, branch: str) -> str | None:
+    # why: a forged local or remote-tracking plan ref must not hide the plan row origin really holds.
+    try:
+        tip = _origin_branch_tip(repo_dir, branch)
+    except HostRemoteError:
+        return None
+    res = run_git(["cat-file", "-e", f"{tip}^{{commit}}"], cwd=repo_dir, check=False) if tip else None
+    return tip if res is not None and res.returncode == 0 else None
+
+
 def _top_revision_touch_set(repo_dir: str, commit: str, plan_branch: str) -> TouchSet | None:
     ranked: list[tuple[int, TouchSet]] = []
     for row in read_merged_rows_at_ref(repo_dir, commit, "plans.jsonl"):
@@ -101,17 +111,21 @@ def _top_revision_touch_set(repo_dir: str, commit: str, plan_branch: str) -> Tou
 def _plan_branch_touch_set(
     repo_dir: str, plan_branch: str, target_branch: str, published: _Published | None = None
 ) -> TouchSet | None:
-    # why: a plan branch forks from the target branch, so without its ref the target's merged rows stand in for it.
     published = published or _Published(repo_dir, list_tips=_retried_published_tips)
-    for branch in (plan_branch, target_branch):
-        commit = _branch_commit(repo_dir, branch)
-        if not commit:
-            continue
-        touch_set = _top_revision_touch_set(repo_dir, commit, plan_branch)
+    plan_commit = _branch_commit(repo_dir, plan_branch)
+    if plan_commit:
+        touch_set = _top_revision_touch_set(repo_dir, plan_commit, plan_branch)
         # why: an agent can write any local refs/heads or refs/remotes ref, so only a commit origin holds is trusted.
-        if touch_set is None or published(commit):
+        if touch_set is None or published(plan_commit):
             return touch_set
-    return None
+        if not published.unreachable and (origin_tip := _origin_tip_commit(repo_dir, plan_branch)):
+            return _top_revision_touch_set(repo_dir, origin_tip, plan_branch)
+    # why: a plan branch forks from the target branch, so without its ref the target's merged rows stand in for it.
+    target_commit = _branch_commit(repo_dir, target_branch)
+    if not target_commit:
+        return None
+    touch_set = _top_revision_touch_set(repo_dir, target_commit, plan_branch)
+    return touch_set if touch_set is None or published(target_commit) else None
 
 
 def _plan_key(plan_branch: str) -> str:

@@ -1,0 +1,189 @@
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import pytest
+from sandbox_executor.flow import FlowContext, FlowStage, StageResult, StageStatus
+from sandbox_executor.flow.child_progress import MERGED, PROGRESS_KEY
+from sandbox_executor.flow.review.approval_fingerprint import approval_fingerprint_of, approval_record
+from sandbox_executor.flow.review.approval_gates import (
+    DiffGate,
+    IterationGates,
+    gates_summary,
+    record_diff_gate,
+    record_iteration_gates,
+)
+from sandbox_executor.flow.review.approval_revision import (
+    _approval_counts,
+    _Ledger,
+    _newest_amendment_revision,
+    _seen_intent_revision,
+)
+
+from tests.flow.helpers import _git
+from tests.review_fakes import clean_reviewer
+
+LEDGER = "holon-knowledge/ledger/intents.jsonl"
+INTENT_BRANCH = "I-1-greet"
+PLAN_BRANCH = f"{INTENT_BRANCH}/P-2-AAA-BBB/_"
+FIRST, SECOND = "2026-01-01T00:00:00Z@2", "2026-01-02T00:00:00Z@3"
+
+
+@dataclass
+class ApprovedFlow:
+    repo: Path
+    context: FlowContext
+
+    @property
+    def host(self) -> str:
+        return str(self.repo)
+
+    def head(self) -> str:
+        return _git(self.repo, "rev-parse", "HEAD")
+
+    def code(self, text: str) -> str:
+        (self.repo / "src" / "app.py").write_text(text, encoding="utf-8")
+        _git(self.repo, "commit", "-q", "-am", f"code {text.strip()}")
+        return self.head()
+
+    def row(self, **fields: Any) -> str:
+        with (self.repo / LEDGER).open("a", encoding="utf-8") as ledger:
+            ledger.write(json.dumps({"branch": INTENT_BRANCH, **fields}) + "\n")
+        _git(self.repo, "add", LEDGER)
+        _git(self.repo, "commit", "-q", "-m", "intent: record a row")
+        return self.head()
+
+    def amend(self, revision: str) -> str:
+        amended_at, _, number = revision.partition("@")
+        return self.row(status="amended", amended_at=amended_at, ledger_revision=int(number), goal=f"goal {number}")
+
+    def record(self, head: str, **stored: Any) -> dict[str, Any]:
+        fingerprint = approval_fingerprint_of(self.host, head, "main")
+        return {"reviewed_head": head, "fingerprint": fingerprint, "base_branch": "main", **stored}
+
+    def counts(self, record: dict[str, Any], head: str | None = None) -> tuple[bool, str]:
+        standing = _approval_counts(self.context, self.host, head or self.head(), record)
+        return standing.counts, standing.how
+
+
+def _split_execute_result() -> StageResult:
+    progress = [{"index": 1, "slug": "lexer", "intent_branch": f"{PLAN_BRANCH[:-2]}--1-lexer/_", "status": MERGED}]
+    payload = {"decomposed": True, "plan_branch": PLAN_BRANCH, PROGRESS_KEY: progress}
+    return StageResult(FlowStage.EXECUTE, StageStatus.SUCCESS, payload=payload)
+
+
+@pytest.fixture(params=["unsplit", "split"])
+def flow(request: pytest.FixtureRequest, tmp_path: Path) -> ApprovedFlow:
+    _git(tmp_path, "init", "-q", "-b", "main")
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "base.py").write_text("base = 1\n", encoding="utf-8")
+    _git(tmp_path, "add", "src")
+    _git(tmp_path, "commit", "-q", "-m", "base")
+    _git(tmp_path, "update-ref", "refs/remotes/origin/main", "HEAD")
+    _git(tmp_path, "checkout", "-q", "-b", "work")
+    (tmp_path / "src" / "app.py").write_text("x = 1\n", encoding="utf-8")
+    (tmp_path / LEDGER).parent.mkdir(parents=True)
+    (tmp_path / LEDGER).write_text(json.dumps({"branch": INTENT_BRANCH, "status": "created"}) + "\n", encoding="utf-8")
+    _git(tmp_path, "add", "src", LEDGER)
+    _git(tmp_path, "commit", "-q", "-m", "work")
+    intent = {"branch": INTENT_BRANCH, "target_branch": "main", "goal": "Greet"}
+    context = FlowContext(intent_data=intent, target_worktree=str(tmp_path), intent_branch=INTENT_BRANCH)
+    if request.param == "split":
+        context.plan_branch = PLAN_BRANCH
+        context.stage_results[FlowStage.EXECUTE.value] = _split_execute_result()
+    return ApprovedFlow(tmp_path, context)
+
+
+def test_an_approval_of_the_original_intent_counts_while_no_amendment_row_is_added(flow: ApprovedFlow) -> None:
+    approved = flow.record(flow.head())
+
+    assert _newest_amendment_revision(flow.context, flow.host, flow.head()) is None
+    assert flow.counts(approved) == (True, "same_head")
+    flow.row(status="review")
+    assert flow.counts(approved) == (True, "bookkeeping_only")
+    flow.row(status="amended", branch="I-9-other", amended_at="2026-01-05T00:00:00Z", ledger_revision=2)
+    assert flow.counts(approved) == (True, "bookkeeping_only")
+
+
+def test_an_amendment_row_added_after_the_approval_withdraws_it_on_an_equal_fingerprint(flow: ApprovedFlow) -> None:
+    approved = flow.record(flow.head())
+
+    amended_head = flow.amend(FIRST)
+
+    assert approved["fingerprint"] == approval_fingerprint_of(flow.host, amended_head, "main")
+    assert flow.counts(approved) == (False, "amended")
+    assert _newest_amendment_revision(flow.context, flow.host, amended_head) == FIRST
+
+
+def test_a_stored_revision_counts_only_while_it_is_the_newest_amendment_row(flow: ApprovedFlow) -> None:
+    reviewed = flow.amend(FIRST)
+    approved = flow.record(reviewed, intent_revision=FIRST)
+
+    assert flow.counts(approved) == (True, "same_head")
+    flow.row(status="review")
+    assert flow.counts(approved) == (True, "bookkeeping_only")
+    changed_head = flow.code("x = 2\n")
+    assert flow.counts(approved) == (False, "changed")
+    assert flow.counts(flow.record(changed_head, intent_revision=FIRST)) == (True, "same_head")
+    flow.amend(SECOND)
+    assert flow.counts(approved) == (False, "amended")
+    assert flow.counts(flow.record(changed_head, intent_revision=FIRST)) == (False, "amended")
+
+
+def test_an_approval_without_a_stored_revision_counts_when_the_only_amendment_row_is_older(flow: ApprovedFlow) -> None:
+    approved = flow.record(flow.amend(FIRST))
+
+    flow.row(status="review")
+
+    assert flow.counts(approved) == (True, "bookkeeping_only")
+
+
+@pytest.mark.parametrize("stored", [{}, {"intent_revision": FIRST}], ids=["no-stored-revision", "stored-revision"])
+def test_an_unreadable_ledger_never_lets_an_approval_count(flow: ApprovedFlow, stored: dict[str, str]) -> None:
+    approved = flow.record(flow.amend(FIRST), **stored)
+    unfetched = "1" * 40
+
+    assert _newest_amendment_revision(flow.context, flow.host, unfetched) is _Ledger.UNREADABLE
+    assert flow.counts(approved, unfetched) == (False, "unknown")
+    unfetched_approval = {**approved, "reviewed_head": unfetched}
+    assert flow.counts(unfetched_approval) == ((True, "same_fingerprint") if stored else (False, "unknown"))
+
+
+def test_an_approval_naming_an_unfetched_commit_counts_only_when_the_head_holds_no_amendment_row(
+    flow: ApprovedFlow,
+) -> None:
+    approved = {**flow.record(flow.head()), "reviewed_head": "1" * 40}
+
+    assert flow.counts(approved) == (True, "same_fingerprint")
+    flow.amend(FIRST)
+    assert flow.counts(approved) == (False, "unknown")
+
+
+def test_the_stored_revision_survives_the_gate_record_and_reaches_the_gates_summary(flow: ApprovedFlow) -> None:
+    head = flow.amend(FIRST)
+    gate = DiffGate(True, head, approval_fingerprint_of(flow.host, head, "main"), "main", intent_revision=FIRST)
+
+    record_diff_gate(flow.context, gate)
+
+    assert DiffGate.from_dict(gate.to_dict()) == gate
+    assert gates_summary(flow.context)["diff"]["intent_revision"] == FIRST
+    assert "intent_revision" not in DiffGate(True, head).to_dict()
+    assert flow.counts(gates_summary(flow.context)["diff"]) == (True, "same_head")
+    assert approval_record({"target_commit": head, "intent_revision": FIRST})["intent_revision"] == FIRST
+    assert "intent_revision" not in approval_record({"target_commit": head})
+
+
+def test_an_approving_pass_stores_the_revision_only_when_an_amendment_row_was_seen(flow: ApprovedFlow) -> None:
+    reviewers = [clean_reviewer(1), clean_reviewer(2)]
+
+    record_iteration_gates(flow.context, IterationGates(flow.head(), 1, reviewers, 2, True, (), True), None)
+    assert "intent_revision" not in flow.context.review_state["gates"]["diff"]
+    assert _seen_intent_revision(flow.context, flow.host, flow.head()) == {}
+
+    amended_head = flow.amend(FIRST)
+    record_iteration_gates(flow.context, IterationGates(amended_head, 2, reviewers, 2, True, (), True), None)
+    assert flow.context.review_state["gates"]["diff"]["intent_revision"] == FIRST
+    assert _seen_intent_revision(flow.context, flow.host, amended_head) == {"intent_revision": FIRST}

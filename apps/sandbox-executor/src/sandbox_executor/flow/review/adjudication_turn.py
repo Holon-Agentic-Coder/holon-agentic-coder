@@ -8,6 +8,7 @@ from sandbox_executor.flow.review import adjudication as review_adjudication
 from sandbox_executor.flow.review import delta_review, records
 from sandbox_executor.flow.review.approval_fingerprint import approval_fingerprint_of, fingerprints_match
 from sandbox_executor.flow.review.approval_gates import _is_clean_approved_reviewer
+from sandbox_executor.flow.review.approval_revision import _seen_intent_revision
 from sandbox_executor.flow.review.carried_findings import FindingDisposition, FindingRow, finding_signature
 from sandbox_executor.flow.review.verdict import ConsensusVerdict, ReviewerResult, role_objections
 
@@ -149,6 +150,7 @@ def _record_turn(rt: _LoopRuntime, state: _ReviewLoopState, challenged: list[int
         "head": head,
         "fingerprint": approval_fingerprint_of(rt.repo_dir, head, state.effective_base_branch),
         "dispatched": False,
+        **_seen_intent_revision(rt.context, rt.repo_dir, head),
     }
 
 

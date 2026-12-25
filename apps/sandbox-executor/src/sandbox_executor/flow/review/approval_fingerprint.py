@@ -27,6 +27,7 @@ FINGERPRINT_EXCLUDED_PATHSPECS = tuple(
     for suffix in BOOKKEEPING_PATH_SUFFIXES
 )
 APPROVAL_RECORD_KEYS = ("target_commit", "approval_fingerprint", "base_branch", "carried_from", "carried_to")
+_INTENT_REVISION_KEY = "intent_revision"
 _GIT_TIMEOUT_SECONDS = 60
 _RAW_DIFF_FIELD_COUNT = 5
 _INTENT_LEDGER = "intents.jsonl"
@@ -124,23 +125,27 @@ def _is_own_row(row: Mapping[str, Any], branches: Collection[str] | None) -> boo
 
 
 # why: an amendment row changes what the reviewers must hold the work to, so it never rides on an earlier approval
-def _adds_amendment_row(repo_dir: str, approved: str, head: str, branches: Collection[str] | None = None) -> bool:
+def _adds_amendment_row(
+    repo_dir: str, approved: str, head: str, branches: Collection[str] | None = None
+) -> bool | None:
     try:
         span = [approved, head, "--", *_INTENT_LEDGER_PATHS]
         diff = _git_bytes(repo_dir, ["diff", "--unified=0", "--no-renames", *span])
     except (OSError, subprocess.SubprocessError) as exc:
         logger.debug("Could not diff the intent ledger %s..%s: %s", approved, head, exc)
-        return False
-    # why: failing closed here would re-review every flow whose approval names a commit this clone has not fetched
-    rows = _added_rows(diff) if diff is not None else []
+        return None
+    # why: None is "could not read", which is neither answer: an approval may name a commit this clone has not fetched
+    if diff is None:
+        return None
     # why: a base merge brings other flows' amended rows, which change nothing this approval was held to
     return any(
-        isinstance(row, dict) and row.get("status") == _AMENDED_STATUS and _is_own_row(row, branches) for row in rows
+        isinstance(row, dict) and row.get("status") == _AMENDED_STATUS and _is_own_row(row, branches)
+        for row in _added_rows(diff)
     )
 
 
 def is_bookkeeping_only_move(repo_dir: str, approved: str, head: str, branches: Collection[str] | None = None) -> bool:
-    if _adds_amendment_row(repo_dir, approved, head, branches):
+    if _adds_amendment_row(repo_dir, approved, head, branches) is not False:
         return False
     try:
         names = run_git(["diff", "--name-only", "--no-renames", approved, head], cwd=repo_dir, check=False)
@@ -152,7 +157,10 @@ def is_bookkeeping_only_move(repo_dir: str, approved: str, head: str, branches: 
 
 
 def approval_record(consensus_data: Mapping[str, Any]) -> dict[str, Any]:
-    return {key: consensus_data.get(key) for key in APPROVAL_RECORD_KEYS}
+    record = {key: consensus_data.get(key) for key in APPROVAL_RECORD_KEYS}
+    if consensus_data.get(_INTENT_REVISION_KEY):
+        record[_INTENT_REVISION_KEY] = consensus_data[_INTENT_REVISION_KEY]
+    return record
 
 
 def fingerprints_match(first: str | None, second: str | None) -> bool:

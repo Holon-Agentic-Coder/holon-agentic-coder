@@ -24,6 +24,7 @@ from sandbox_executor.flow.github.pr_halt import hold_halted_pr
 from sandbox_executor.flow.limit_wait import LimitClock, run_stage_waiting_out_limits
 from sandbox_executor.flow.pipeline_base_ci import _exclude_base_ci_wait, _record_base_ci_wait, _refuse_execution
 from sandbox_executor.flow.pipeline_budget import _StageBudgetMixin
+from sandbox_executor.flow.pipeline_failed_tests import _attach_failed_tests, _start_test_run_record
 from sandbox_executor.flow.pipeline_replan import _ReplanMixin
 from sandbox_executor.flow.pipeline_stage_scope import _stage_scope
 from sandbox_executor.flow.resume_guard import _resume_context_error
@@ -174,6 +175,7 @@ class PipelineEngine(_ReplanMixin, _StageBudgetMixin):
             result.budget_seconds = self.stage_budget_seconds(stage, result)
         if result.elapsed_seconds is None and result.status == StageStatus.SKIPPED:
             result.elapsed_seconds = 0.0
+        _attach_failed_tests(self.context, stage, result)
         self.context.stage_results[stage.value] = result
         self.context.log(f"<-- [Flow Engine] Exited stage: {stage.value.upper()} (status={result.status.value})")
         self.context.log(result.summary_line())
@@ -209,6 +211,7 @@ class PipelineEngine(_ReplanMixin, _StageBudgetMixin):
             raise ValueError(f"Invalid resumption stage '{self.from_stage}'. Must be one of: {valid}") from None
 
     def _run_stages(self) -> dict[str, StageResult]:
+        _start_test_run_record()
         start_idx = self._start_index()
         # why: cli.py sets from_stage from the checkpoint, so a --checkpoint resume at Stage 3 counts too.
         self._resume_partial_pending = self.from_stage == FlowStage.EXECUTE

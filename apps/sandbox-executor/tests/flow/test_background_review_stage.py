@@ -135,6 +135,15 @@ def _unapproved_pass(context: FlowContext) -> dict[str, Any]:
     return {"consensus": {"approved": False, "status": "failed"}, "mergeability": {"is_dirty": False}}
 
 
+def _context_with_recorded_row(repo: Path, **fields: Any) -> FlowContext:
+    head = _git(repo, "rev-parse", "HEAD")
+    _append_jsonl(_ledger(repo), _stage_3_row(head))
+    recorded = {"test_pass_rate": 1.0, "tests_passed": 10, "tests_failed": 0, "tests_errored": 0, "test_exit_code": 0}
+    passing_row = {**recorded, "test_measurement": "background", "created_at": "2020-01-02T00:00:00Z"}
+    _append_jsonl(_ledger(repo), _stage_3_row(head, ledger_revision=2, **{**passing_row, **fields}))
+    return _resumed_context(repo)
+
+
 def _commit(repo: Path, name: str, content: str = "x\n") -> str:
     path = repo / name
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -295,29 +304,36 @@ def test_a_targeted_review_after_a_measured_stage_3_stays_targeted(repo, backgro
 @pytest.mark.parametrize(
     ("fields", "spawns"),
     [
-        ({"test_exit_code": 1}, 1),
+        ({"test_exit_code": 2}, 1),
+        ({"test_exit_code": 124}, 1),
         ({"tests_failed": 1}, 1),
         ({"tests_errored": 1}, 1),
         ({"tests_failed": False}, 1),
         ({}, 0),
     ],
-    ids=["exit-code", "failed", "errored", "boolean-count", "coherent"],
+    ids=["usage-exit-code", "timeout-exit-code", "failed", "errored", "boolean-count", "coherent"],
 )
 def test_a_recorded_row_whose_fields_disagree_is_measured_again(
     repo, background_suite_spawns, foreground, fields, spawns
 ):
-    head = _git(repo, "rev-parse", "HEAD")
-    _append_jsonl(_ledger(repo), _stage_3_row(head))
-    recorded = {"test_pass_rate": 1.0, "tests_passed": 10, "tests_failed": 0, "tests_errored": 0, "test_exit_code": 0}
-    passing_row = {**recorded, "test_measurement": "background", "created_at": "2020-01-02T00:00:00Z"}
-    _append_jsonl(_ledger(repo), _stage_3_row(head, ledger_revision=2, **{**passing_row, **fields}))
-    context = _resumed_context(repo)
+    context = _context_with_recorded_row(repo, **fields)
 
     _run_stage(context, [_real_pass])
 
     assert len(background_suite_spawns.spawned()) == spawns
     assert sum(map(is_passing_row, _background_rows(context))) == 1
     assert is_passing_row(latest_summary_row(worktree_execution_rows(context)))
+    _assert_nothing_left(repo, context, background_suite_spawns)
+
+
+def test_a_recorded_failing_run_without_names_is_adopted_as_blocked(repo, background_suite_spawns, foreground):
+    context = _context_with_recorded_row(repo, test_exit_code=1)
+
+    result = _run_stage(context, [_green_ci_pass])
+
+    assert result.status != StageStatus.APPROVED
+    assert background_suite_spawns.spawned() == [] and foreground == []
+    assert not any(map(is_passing_row, _background_rows(context)))
     _assert_nothing_left(repo, context, background_suite_spawns)
 
 

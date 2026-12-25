@@ -17,7 +17,7 @@ from sandbox_executor.flow.review.background_measurement_record import (
 )
 from sandbox_executor.flow.review.background_suite_process import stop_left_behind, suite_record_path
 from sandbox_executor.flow.review.background_test_measurement import BackgroundSuite, BackgroundTestMeasurement
-from sandbox_executor.flow.test_evidence import recorded_test_pass_rate
+from sandbox_executor.flow.review.background_verdict import _has_rate
 
 STAGE_MEASUREMENT_ATTR = "_background_test_measurement"
 FLAKY_TEST_IDS = "flaky_test_ids"
@@ -43,7 +43,7 @@ def deferred_commit(context: FlowContext) -> str:
     stage_3 = context.stage_results.get("execute")
     payload = (stage_3.payload if stage_3 else None) or {}
     commit = str(payload.get("head_sha") or "").strip()
-    if not commit or recorded_test_pass_rate(payload.get("test_pass_rate")) is not None:
+    if not commit or _has_rate(payload.get("test_pass_rate")):
         return ""
     latest_row = latest_summary_row(worktree_execution_rows(context)) or {}
     marker = latest_row.get("test_measurement")

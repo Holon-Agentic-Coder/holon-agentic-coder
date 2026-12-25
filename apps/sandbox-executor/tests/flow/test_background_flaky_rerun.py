@@ -326,6 +326,11 @@ def _flaky_row(**fields: Any) -> dict[str, Any]:
         ([_failed_row(), _flaky_row(flaky_test_ids=["tests/test_b.py::test_other"])], False),
         ([_failed_row(tests_failed=0), _flaky_row()], False),
         ([_failed_row(), _flaky_row(tests_failed=1)], False),
+        ([_failed_row(test_exit_code=2), _flaky_row()], False),
+        ([_failed_row(test_exit_code=124), _flaky_row()], False),
+        ([_failed_row(tests_failed=2), _flaky_row()], False),
+        ([_failed_row(tests_failed=True), _flaky_row()], False),
+        ([_failed_row(tests_failed=0, tests_errored=1), _flaky_row()], True),
     ],
     ids=[
         "linked",
@@ -335,6 +340,11 @@ def _flaky_row(**fields: Any) -> dict[str, Any]:
         "other-ids",
         "incoherent-failed",
         "failed-flaky",
+        "usage-exit-code",
+        "timeout-exit-code",
+        "more-failures-than-ids",
+        "boolean-count",
+        "one-error-one-id",
     ],
 )
 def test_a_flaky_row_passes_only_with_its_failed_row_of_the_same_head(rows, linked):

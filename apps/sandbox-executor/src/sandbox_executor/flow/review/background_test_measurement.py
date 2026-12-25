@@ -87,6 +87,7 @@ class BackgroundTestMeasurement:
         self._thread: threading.Thread | None = None
         self._measurement: Any = None
         self._result: BackgroundResult | None = None
+        self.flaky_selection: Any = None
 
     def start(self, temp_root: str | None = None) -> None:
         try:
@@ -120,10 +121,10 @@ class BackgroundTestMeasurement:
             self.commit, measurement, suite_seconds, waited_seconds, consulted, tuple(failing_ids), flaky_ids
         )
 
-    def judged_flaky(self, judged: Any, flaky_ids: tuple[str, ...]) -> None:
+    def judged_flaky(self, judged: Any) -> None:
         if self._result is None:
             return
-        self._result = dataclasses.replace(self._result, measurement=judged, flaky_ids=flaky_ids)
+        self._result = dataclasses.replace(self._result, measurement=judged, flaky_ids=self._result.failing_ids)
         if self._on_result is not None:
             self._on_result(self._result)
 

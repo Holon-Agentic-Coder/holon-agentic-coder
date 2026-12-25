@@ -9,8 +9,24 @@ from sandbox_executor.calibration_outcome import latest_summary_row
 from sandbox_executor.calibration_rows import is_execution_row
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.review.background_code_state import git_head, same_code_state
+from sandbox_executor.flow.review.background_verdict import (
+    _PASSED_WITH_FLAKY,
+    _ROW_PASSED,
+    _ROW_UNFINISHED,
+    _completed_failure,
+    _flaky_link,
+    _ids_of,
+    _may_rerun,
+    _measured,
+    _measurement_id,
+    _passed,
+    _result_facts,
+    _row_class,
+    _row_facts,
+    _same_run,
+)
 from sandbox_executor.flow.telemetry import record_step_timing
-from sandbox_executor.flow.test_evidence import TEST_MEASUREMENT_KEYS, recorded_test_pass_rate
+from sandbox_executor.flow.test_evidence import TEST_MEASUREMENT_KEYS
 from sandbox_executor.ledger import read_merged_rows
 from sandbox_executor.ledger.order import utc_now_z
 from sandbox_executor.ledger.rows import try_append_ledger_line
@@ -18,7 +34,7 @@ from sandbox_executor.ref_names import execution_id_of
 
 BACKGROUND = "background"
 BACKGROUND_PENDING = "background_pending"
-PASSED_WITH_FLAKY = "passed_with_flaky"
+PASSED_WITH_FLAKY = _PASSED_WITH_FLAKY
 STEP_NAME = "background_test_measurement"
 _EXECUTIONS_LEDGER_REL = ("holon-knowledge", "ledger", "executions.jsonl")
 _STAGE_3_SOURCE = "stage_3"
@@ -43,17 +59,15 @@ class BackgroundResult:
 
     @property
     def blocks(self) -> bool:
-        return bool(self.measurement.run_error) or self.measurement.rate is None
+        return not _measured(_result_facts(self))
 
     @property
     def passed(self) -> bool:
-        measured = self.measurement
-        no_failures = not measured.failed and not measured.errored
-        return not self.blocks and measured.rate == 1.0 and measured.exit_code == 0 and no_failures
+        return _passed(_result_facts(self))
 
     @property
     def complete_failure(self) -> bool:
-        return not self.blocks and not self.passed and not self.flaky_ids
+        return _completed_failure(_result_facts(self))
 
     def outcome(self) -> str:
         if self.blocks:
@@ -89,44 +103,19 @@ def recorded_background_rows(context: FlowContext, commit: str) -> list[dict[str
     ]
 
 
-def is_passing_row(row: dict[str, Any], *, flaky_link_checked: bool = False) -> bool:
-    counts = (row.get("test_exit_code"), row.get("tests_failed"), row.get("tests_errored"))
-    no_failures = all(type(count) is int and count == 0 for count in counts)
-    # why: a flaky row passes only together with the failed row it links to, never on its own fields.
-    link_ruled = flaky_link_checked or "flaky_of" not in row
-    return link_ruled and recorded_test_pass_rate(row.get("test_pass_rate")) == 1.0 and no_failures
-
-
-def _test_ids(value: Any) -> tuple[str, ...] | None:
-    if not isinstance(value, list) or not all(isinstance(test_id, str) and test_id for test_id in value):
-        return None
-    return tuple(value)
+def is_passing_row(row: dict[str, Any]) -> bool:
+    row_class = _row_class(row)
+    return row_class == _ROW_PASSED
 
 
 def is_complete_failed_row(row: dict[str, Any]) -> bool:
-    rate = recorded_test_pass_rate(row.get("test_pass_rate"))
-    counts = [row.get(key) for key in ("test_exit_code", "tests_failed", "tests_errored")]
-    if rate is None or rate >= 1.0 or not all(type(count) is int for count in counts):
-        return False
-    exit_code, failed, errored = (int(count or 0) for count in counts)
-    has_id = isinstance(row.get("test_measurement_id"), str) and bool(row.get("test_measurement_id"))
-    return has_id and exit_code != 0 and failed + errored > 0 and _test_ids(row.get("test_failing_ids")) is not None
-
-
-def _failed_row_of(rows: list[dict[str, Any]], flaky_row: dict[str, Any]) -> dict[str, Any] | None:
-    flaky_ids = _test_ids(flaky_row.get("flaky_test_ids"))
-    for row in rows:
-        same_head = row.get("head_sha") == flaky_row.get("head_sha")
-        linked = same_head and row.get("test_measurement_id") == flaky_row.get("flaky_of")
-        if linked and is_complete_failed_row(row) and _test_ids(row["test_failing_ids"]) == flaky_ids:
-            return row
-    return None
+    facts = _row_facts(row)
+    return bool(_measurement_id(row)) and _may_rerun(facts)
 
 
 def is_linked_flaky_row(rows: list[dict[str, Any]], row: dict[str, Any]) -> bool:
-    if row.get("test_outcome") != PASSED_WITH_FLAKY or not _test_ids(row.get("flaky_test_ids")):
-        return False
-    return is_passing_row(row, flaky_link_checked=True) and _failed_row_of(rows, row) is not None
+    failed_rows = [candidate for candidate in rows if _flaky_link(candidate, row)]
+    return any(_passed(_row_facts(failed_row, (*rows, row))) for failed_row in failed_rows)
 
 
 @dataclass(frozen=True)
@@ -138,8 +127,9 @@ class ReusableRow:
 def reusable_row(context: FlowContext, commit: str) -> ReusableRow | None:
     rows = recorded_background_rows(context, commit)
     if (flaky := latest_summary_row([row for row in rows if is_linked_flaky_row(rows, row)])) is not None:
-        return ReusableRow(flaky, _test_ids(flaky["flaky_test_ids"]) or ())
-    complete = [row for row in rows if is_passing_row(row) or is_complete_failed_row(row)]
+        return ReusableRow(flaky, _ids_of(flaky["flaky_test_ids"]) or ())
+    # why: a completed failed run is adopted as it stands, so a resume never measures a failed code state again.
+    complete = [row for row in rows if _row_class(row) != _ROW_UNFINISHED]
     return ReusableRow(latest) if (latest := latest_summary_row(complete)) is not None else None
 
 
@@ -208,11 +198,9 @@ def flaky_summary_row(failed_row: dict[str, Any], result: BackgroundResult, now:
 
 
 def _already_recorded(context: FlowContext, result: BackgroundResult) -> bool:
-    rate = result.measurement.rate
-    recorded = recorded_background_rows(context, result.commit)
+    facts = _result_facts(result)
     # why: a row whose fields disagree is no measurement, so a coherent re-measurement must still be written.
-    coherent = [row for row in recorded if is_passing_row(row) or is_complete_failed_row(row)]
-    return any(recorded_test_pass_rate(row.get("test_pass_rate")) == rate for row in coherent)
+    return any(_same_run(row, facts) for row in recorded_background_rows(context, result.commit))
 
 
 def _report_timings(context: FlowContext, result: BackgroundResult) -> None:

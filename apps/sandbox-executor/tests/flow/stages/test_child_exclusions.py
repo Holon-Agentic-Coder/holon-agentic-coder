@@ -177,3 +177,12 @@ def test_the_child_planner_never_records_the_excluded_file_after_the_feedback(tm
 
     assert row == {"touch_set": [{"path": SCOPE_FILE}]}
     assert EXCLUDED_FILE not in capsys.readouterr().err
+
+
+def test_a_child_checks_a_root_scope_path_against_the_inherited_lists():
+    root = _root_intent(scope=[SCOPE_FILE, EXCLUDED_FILE])
+    child = _descendant_of(root)
+
+    assert child["root_scope"] == [SCOPE_FILE, EXCLUDED_FILE]
+    assert _excluded_path_refusals(root, [EXCLUDED_FILE]) == {}
+    assert list(_excluded_path_refusals(child, [EXCLUDED_FILE])) == [EXCLUDED_FILE]

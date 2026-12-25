@@ -204,7 +204,9 @@ An intent excludes a path by listing it under `out_of_scope` or `reserved`. An e
 `/` or a pattern, matched like a touch-set entry. No stage widens to an excluded path. Each guard refuses with the same
 reason wording: `<path> matched the intent's <out_of_scope or reserved> list; excluded by the intent`. An intent without
 either list widens as if both lists were empty. A decomposed child intent carries copies of its parent's `constraints`,
-`out_of_scope` and `reserved` lists at every depth, so every guard checks a child the same way as its root.
+`out_of_scope` and `reserved` lists at every depth, so every guard checks a child against the same excluded lists as its
+root. A child has no `scope` of its own, only `root_scope`, so the guards check each of its paths against the excluded
+lists, also a path the root scope names; the root skips that check for a path its scope names.
 
 - Stage 2: a `## Touch Set` path outside the intent scope that an excluded entry matches fails the plan stage with
   `plan_touch_set_out_of_scope`, also when the plan or the intent records a scope expansion for it. A path the intent

@@ -8,8 +8,10 @@ from sandbox_executor.flow import FlowContext
 from sandbox_executor.flow.execution_publish import publish_with_first_row
 from sandbox_executor.flow.execution_recovery import RECOVERY_BRANCH_PREFIX, _pin, _push_reusable_execution
 from sandbox_executor.flow.host_remote import HostRemoteError, publish_new_child_branches
+from sandbox_executor.flow.partial_salvage import SalvageError, _publish_partial
 from sandbox_executor.flow.review import resolver
 from sandbox_executor.flow.review.resolver import ResolverInput, ResolverOutcome
+from sandbox_executor.flow.stages.execute_amend import _push_continued_branch
 from sandbox_executor.git import run_git
 from sandbox_executor.plan_ledger_agent_edit import (
     PLAN_LEDGER_AGENT_EDIT,
@@ -23,12 +25,14 @@ from tests.flow.helpers import _configure_identity, _git
 from tests.test_review_loop import _real_git, _seed_local_remote
 
 PLANS = "holon-knowledge/ledger/plans.jsonl"
+EXECUTIONS = "holon-knowledge/ledger/executions.jsonl"
 PENDING_PLANS = "holon-knowledge/ledger/pending/plans/I-1-x.jsonl"
 PLAN_PREFIX = "I-1-x/P-1-plan"
 PLAN_BRANCH = f"{PLAN_PREFIX}/_"
 EXECUTION_BRANCH = f"{PLAN_PREFIX}/E-1-exec/_"
 PLAN_ROW = {"intent_branch": "I-1-x/_", "plan_id": "P-1-plan", "ledger_revision": 1, "touch_set": ["src/app.py"]}
 FORGED_ROW = {**PLAN_ROW, "ledger_revision": 9, "touch_set": ["src/app.py", "src/anything.py"]}
+AMENDED_SUMMARY = {"entry_type": "summary", "execution_id": "E-1-exec", "plan_branch": PLAN_BRANCH, "status": "success"}
 FINDING = FindingRow(
     id="F1", severity="important", path="src/app.py", line=1, reviewers=(1,), summary="fix", recommendation="fix"
 )
@@ -253,3 +257,53 @@ def test_a_partial_salvage_first_push_refuses_a_forged_plan_row(executor_repos: 
 
     assert error is not None and PLAN_LEDGER_AGENT_EDIT in error
     assert _remote_head(origin, EXECUTION_BRANCH) == ""
+
+
+def _continued_branch_on_origin(host: Path, engine_rows: dict[str, str]) -> str:
+    if engine_rows:
+        _commit(host, engine_rows, "engine row")
+    _git(host, "push", "-q", "origin", f"{EXECUTION_BRANCH}:{EXECUTION_BRANCH}")
+    _git(host, "fetch", "-q", "origin", f"+refs/heads/{EXECUTION_BRANCH}:refs/remotes/origin/{EXECUTION_BRANCH}")
+    return _git(host, "rev-parse", EXECUTION_BRANCH)
+
+
+def test_a_continued_branch_push_refuses_a_forged_plan_row(executor_repos: tuple[Path, Path]) -> None:
+    host, origin = executor_repos
+    published = _continued_branch_on_origin(host, {})
+    _commit(
+        host,
+        {**_append_row(host, PLANS, FORGED_ROW), **_append_row(host, EXECUTIONS, AMENDED_SUMMARY)},
+        "amended run with an agent row",
+    )
+
+    error = _push_continued_branch(FlowContext(target_worktree=str(host)), str(host), EXECUTION_BRANCH)
+
+    assert error is not None and f"refusing to push: {PLAN_LEDGER_AGENT_EDIT}" in error
+    assert _remote_head(origin, EXECUTION_BRANCH) == published
+
+
+def test_a_continued_branch_push_over_an_engine_row_on_origin_publishes(executor_repos: tuple[Path, Path]) -> None:
+    host, origin = executor_repos
+    engine_row = {**PLAN_ROW, "ledger_revision": 2, "touch_set": ["src/app.py", "tests/test_app.py"]}
+    _continued_branch_on_origin(host, _append_row(host, PLANS, engine_row))
+    amended = _commit(
+        host,
+        {"tests/test_app.py": "def test_x():\n    pass\n", **_append_row(host, EXECUTIONS, AMENDED_SUMMARY)},
+        "amended run",
+    )
+
+    assert _push_continued_branch(FlowContext(target_worktree=str(host)), str(host), EXECUTION_BRANCH) is None
+    assert _remote_head(origin, EXECUTION_BRANCH) == amended
+
+
+def test_a_partial_salvage_of_a_published_branch_refuses_a_forged_plan_row(executor_repos: tuple[Path, Path]) -> None:
+    host, origin = executor_repos
+    published = _continued_branch_on_origin(host, {})
+    salvaged = _commit(host, _append_row(host, PENDING_PLANS, FORGED_ROW), "execute: E-1-exec partial work")
+    context = FlowContext(target_worktree=str(host))
+
+    with pytest.raises(SalvageError) as refused:
+        _publish_partial(context, (EXECUTION_BRANCH, "E-1-exec"), salvaged, PLAN_PREFIX, lambda: AMENDED_SUMMARY)
+
+    assert PLAN_LEDGER_AGENT_EDIT in str(refused.value)
+    assert _remote_head(origin, EXECUTION_BRANCH) == published

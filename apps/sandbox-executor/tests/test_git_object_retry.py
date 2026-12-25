@@ -18,6 +18,7 @@ from sandbox_executor.git_object_retry import (
     UnreadableObjectCalledProcessError,
     WaitBudget,
     git_subcommand,
+    is_retry_safe,
     lasting_failure_note,
     run_with_object_retry,
     unreadable_loose_object,
@@ -26,8 +27,6 @@ from sandbox_executor.git_repository import UnreadableObjectGitError
 from sandbox_executor.git_retry_proof import (
     READ_IN_ANOTHER_PLACE,
     REPOSITORY_PLACES_READ,
-    decide_retry,
-    record_before_first_run,
 )
 from sandbox_executor.git_retry_state import clone_destination, split_global_options
 
@@ -171,6 +170,7 @@ def test_every_other_git_failure_runs_once(
     ],
 )
 def test_retry_safe_commands_are_listed(command: list[str], waits: list[float], tmp_path: Path) -> None:
+    assert is_retry_safe(command)
     git = ScriptedGit(UNREADABLE_READ, SUCCEEDED)
     assert GitRepository(str(tmp_path / "missing-repo"), runner=git).run(command).returncode == 0
     assert git.runs == [command, command]
@@ -198,6 +198,7 @@ def test_unlisted_git_commands_run_once_and_still_carry_the_note_first(
     command: list[str], waits: list[float], tmp_path: Path
 ) -> None:
     repo = str(tmp_path / "missing-repo")
+    assert not is_retry_safe(command)
     git = ScriptedGit(UNREADABLE_READ)
     res = GitRepository(repo, runner=git).run(command, check=False)
     assert len(git.calls) == 1
@@ -221,7 +222,7 @@ def test_merge_outside_the_retry_list_names_the_reason() -> None:
 def test_global_options_are_skipped_to_find_the_subcommand() -> None:
     assert git_subcommand(["git", "-C", "dir", "-c", "k=v=w", "fetch", "origin"]) == "fetch"
     assert git_subcommand(["fetch"]) is None
-    assert not decide_retry(["status"], record_before_first_run(["status"], None, False), None).run_again
+    assert not is_retry_safe(["status"])
 
 
 def test_run_git_retries_a_transient_unreadable_object(
@@ -696,8 +697,8 @@ def test_a_runner_that_names_another_repository_by_itself_is_not_run_again(
     commits: list[list[str]] = []
 
     def redirecting_runner(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
-        env = {**os.environ, "GIT_DIR": str(named / ".git")}
-        res = subprocess.run(cmd, cwd=kwargs["cwd"], env=env, capture_output=True, text=True, check=False)
+        redirected = ["env", f"GIT_DIR={named / '.git'}", *cmd]
+        res = subprocess.run(redirected, cwd=kwargs["cwd"], capture_output=True, text=True, check=False)
         if "commit" not in cmd:
             return res
         commits.append(list(cmd))

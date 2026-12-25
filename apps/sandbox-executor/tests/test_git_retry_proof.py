@@ -314,8 +314,8 @@ def test_a_proof_read_under_a_redirecting_variable_only_after_the_failure_preven
 ) -> None:
     other = tmp_path / "other"
     subprocess.run(["git", "clone", "-q", str(repo), str(other)], check=True)
-    redirected = subprocess_probe(str(repo), {**os.environ, variable: str(other / place)})
-    probe = GitProbe(subprocess_probe(str(repo), None).read, str(repo), redirected.read)
+    read = subprocess_probe(str(repo), None).read
+    probe = GitProbe(read, str(repo), lambda command: read(["env", f"{variable}={other / place}", *command]))
     assert _verdict(ADD, repo, probe=probe) == RetryVerdict(False, READ_IN_ANOTHER_PLACE)
 
 

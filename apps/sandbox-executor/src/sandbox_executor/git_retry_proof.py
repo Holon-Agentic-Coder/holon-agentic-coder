@@ -235,16 +235,27 @@ def _clone_refusal(split: SplitCommand, probe: GitProbe | None) -> str:
     return CLONE_DESTINATION_EXISTS if destination.exists() else ""
 
 
+def _is_on_the_retry_list(split: SplitCommand) -> bool:
+    if split.subcommand in READ_ONLY_SUBCOMMANDS or split.subcommand == "clone":
+        return True
+    return _is_eligible_writer(split)
+
+
+def is_retry_safe(command: Sequence[str]) -> bool:
+    split = split_global_options(command)
+    return split is not None and _is_on_the_retry_list(split)
+
+
 def _refusal_known_before_the_first_run(split: SplitCommand, probe: GitProbe | None, input_is_held: bool) -> str:
     if reads_standard_input(split.arguments) and not input_is_held:
         return STANDARD_INPUT_NOT_HELD
+    if not _is_on_the_retry_list(split):
+        return NOT_ON_THE_RETRY_LIST.format(subcommand=split.subcommand)
     if split.subcommand in READ_ONLY_SUBCOMMANDS:
         only_reads = reader_rewrites_at_most_one_told_file(split.subcommand, split.arguments)
         return "" if only_reads else OUTPUT_NOT_REWRITTEN.format(subcommand=split.subcommand)
     if split.subcommand == "clone":
         return _clone_refusal(split, probe)
-    if not _is_eligible_writer(split):
-        return NOT_ON_THE_RETRY_LIST.format(subcommand=split.subcommand)
     return "" if probe is not None else UNREADABLE_PROOF
 
 

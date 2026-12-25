@@ -13,11 +13,13 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from sandbox_executor.calibration_outcome import latest_summary_row
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.review.background_measurement_record import (
+    BACKGROUND,
     BACKGROUND_PENDING,
     BackgroundResult,
-    latest_execution_row,
+    execution_summary_rows,
     record_background_result,
     recorded_passing_row,
 )
@@ -52,6 +54,7 @@ class BackgroundSuite:
     clock: Callable[[], float] = time.monotonic
 
     def unmeasured(self, reason: str) -> Any:
+        logger.warning("The background test measurement did not complete: %s", reason)
         return self.measurement_type(None, None, None, None, _UNMEASURED_EXIT_CODE, reason, "")
 
 
@@ -144,15 +147,12 @@ class BackgroundTestMeasurement:
     def heads(self) -> frozenset[str]:
         return frozenset(self._heads)
 
-    def covers(self, head: str) -> bool:
-        return bool(head) and head in self._heads
-
     def advance(self, old_head: str, new_head: str) -> None:
         if old_head and new_head and old_head in self._heads:
             self._heads.add(new_head)
 
     def result_for(self, head: str) -> BackgroundResult | None:
-        if not self.covers(head):
+        if not head or head not in self._heads:
             return None
         if self._result is not None or self._thread is None:
             return self._result
@@ -218,8 +218,11 @@ def _pending_commit(context: FlowContext) -> str:
     commit = str(payload.get("head_sha") or "").strip()
     if not commit or recorded_test_pass_rate(payload.get("test_pass_rate")) is not None:
         return ""
-    stage_3_row = latest_execution_row(context)
-    return commit if stage_3_row is not None and stage_3_row.get("test_measurement") == BACKGROUND_PENDING else ""
+    latest_row = latest_summary_row(execution_summary_rows(context)) or {}
+    marker = latest_row.get("test_measurement")
+    # why: once a result is recorded its row is the latest one, and a resume must still reuse it, not re-measure.
+    awaiting = marker == BACKGROUND_PENDING or (marker == BACKGROUND and latest_row.get("head_sha") == commit)
+    return commit if awaiting else ""
 
 
 def _recorded_measurement(suite: BackgroundSuite, row: Mapping[str, Any]) -> Any:

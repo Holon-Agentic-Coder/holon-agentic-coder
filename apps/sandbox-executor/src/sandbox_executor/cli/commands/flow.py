@@ -16,13 +16,13 @@ from sandbox_executor.cli.commands._flow_context import _update_flow_context as 
 from sandbox_executor.cli.commands._flow_issue_coverage import refuse_uncovered_issue
 from sandbox_executor.cli.commands._flow_launch_admission import refuse_overlapping_launch
 from sandbox_executor.cli.commands._flow_launch_options import add_launch_gate_options
+from sandbox_executor.cli.commands._flow_measurement_options import add_background_measurement_option
 from sandbox_executor.cli.commands._flow_registry_launch import leased_flow_record
 from sandbox_executor.cli.commands._flow_report import _calibrated_head_line as _calibrated_head_line
 from sandbox_executor.cli.commands._flow_report import _report_flow_summary
 from sandbox_executor.cli.commands._flow_report import _report_review_outcome as _report_review_outcome
 from sandbox_executor.cli.commands._flow_resume_guard import PrMergeStopped, pr_watch_scope
 from sandbox_executor.cli.commands._flow_runner_image import refresh_stale_runner_image
-from sandbox_executor.cli.commands._flow_measurement_options import add_background_measurement_option
 from sandbox_executor.cli.commands._flow_targeted_options import add_targeted_test_options
 from sandbox_executor.cli.commands._flow_terminal import apply_terminal_gate
 from sandbox_executor.cli.commands._flow_worktree import (

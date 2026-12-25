@@ -48,31 +48,23 @@ class BackgroundResult:
         return "passed" if self.passed else "failed"
 
 
-def _ledger_path(context: FlowContext) -> str:
-    return os.path.join(context.target_worktree, *_EXECUTIONS_LEDGER_REL)
-
-
-def _execution_summary_rows(context: FlowContext) -> list[dict[str, Any]]:
+def execution_summary_rows(context: FlowContext) -> list[dict[str, Any]]:
     execution_id = execution_id_of(context.execution_branch or "")
     if not execution_id:
         return []
     return [
         row
-        for row in read_merged_rows(_ledger_path(context))
+        for row in read_merged_rows(os.path.join(context.target_worktree, *_EXECUTIONS_LEDGER_REL))
         if row.get("entry_type", "summary") == "summary"
         and str(row.get("execution_id") or "") == execution_id
         and is_execution_row(row, execution_id)
     ]
 
 
-def latest_execution_row(context: FlowContext) -> dict[str, Any] | None:
-    return latest_summary_row(_execution_summary_rows(context))
-
-
 def recorded_background_rows(context: FlowContext, commit: str) -> list[dict[str, Any]]:
     return [
         row
-        for row in _execution_summary_rows(context)
+        for row in execution_summary_rows(context)
         if row.get("test_measurement") == BACKGROUND and row.get("head_sha") == commit
     ]
 
@@ -143,12 +135,12 @@ def record_background_result(context: FlowContext, result: BackgroundResult) -> 
     # why: an unfinished run measured nothing, so the Stage 3 row stays the honest "not yet measured" record.
     if result.blocks or _already_recorded(context, result):
         return
-    prior_row = latest_execution_row(context)
+    prior_row = latest_summary_row(execution_summary_rows(context))
     if prior_row is None:
         context.log(f"Warning: no execution summary row to record the background test result of {result.commit[:7]}.")
         return
     try_append_ledger_line(
-        _ledger_path(context),
+        os.path.join(context.target_worktree, *_EXECUTIONS_LEDGER_REL),
         background_summary_row(prior_row, result, utc_now_z()),
         label="Stage 4 background test measurement",
         log_fn=context.log,

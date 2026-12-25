@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 from sandbox_executor.cli import main
+from sandbox_executor.cli.commands._flow_measurement_options import add_background_measurement_option
 from sandbox_executor.cli.commands._flow_targeted_options import add_targeted_test_options
 from sandbox_executor.flow import SKIP_PUSH_DISPATCH_ERROR, FlowContext, FlowStage, StageResult, StageStatus
 from sandbox_executor.review_convergence import DEFAULT_MAX_REVIEW_ITERATIONS
@@ -207,6 +208,17 @@ def test_resume_keeps_the_stored_background_test_measurement_switch(
     context = _captured_flow_context(monkeypatch, ["--checkpoint", checkpoint_file])
 
     assert context.background_test_measurement is True
+
+
+def test_readme_flow_section_documents_the_registered_background_switch() -> None:
+    parser = argparse.ArgumentParser()
+    add_background_measurement_option(parser, "")
+    registered = {option for action in parser._actions for option in action.option_strings if "background" in option}
+    readme = (Path(__file__).resolve().parents[2] / "README.md").read_text(encoding="utf-8")
+    flow_section = readme.split("### `holon flow`\n", 1)[1].split("\n### ", 1)[0]
+
+    assert registered == {"--background-test-measurement"}
+    assert set(re.findall(r"--background-[a-z-]+", flow_section)) == registered
 
 
 def test_readme_flow_section_documents_exactly_the_registered_targeted_switches() -> None:

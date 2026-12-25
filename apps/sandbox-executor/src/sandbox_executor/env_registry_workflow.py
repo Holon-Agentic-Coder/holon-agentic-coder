@@ -268,7 +268,9 @@ WORKFLOW_ENVIRONMENT_VARIABLES: tuple[EnvironmentVariable, ...] = (
         area=Area.REVIEW_LOOP,
         purpose=(
             "Settings of the scoped review pytest guard (test-file limit, record file, reviewed tree), set by the "
-            "engine for scoped reviewer turns only and read by the guard plugin."
+            "engine for scoped reviewer turns only and read by the guard plugin. With the `PYTHONPATH` prepend and "
+            "`PYTEST_PLUGINS` entry it reaches the reviewer agent CLI and every child it starts: its shell commands, "
+            "git, uv, every Python child and every pytest run, nested ones included."
         ),
         value_type="JSON object with `limit`, `record` and `tree`",
         default="unset",

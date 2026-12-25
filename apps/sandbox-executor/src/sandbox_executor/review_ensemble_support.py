@@ -194,7 +194,11 @@ def _clear_iteration(repo_dir: str, iteration_rel: str, remove: Callable[[str, s
 
 
 # why: only a scoped turn runs under the pytest guard; a full review, Stage 3 and the engine keep their environment.
-def _write_turn_inputs(scratch: str, prompt: str, request: ReviewRequest) -> tuple[str, str, dict[str, str] | None]:
+# why: the overlay reaches the reviewer agent CLI and every child it starts (shells, git, uv, python, pytest and their
+# why: subprocesses); it is built when the turn starts, after the runner resolves credentials into os.environ.
+def _write_turn_inputs(
+    scratch: str, prompt: str, request: ReviewRequest
+) -> tuple[str, str, Callable[[], dict[str, str] | None]]:
     prompt_file = os.path.join(scratch, "prompt.md")
     intent_file = os.path.join(scratch, REQUEST_NAME)
     with open(prompt_file, "w", encoding="utf-8") as handle:
@@ -210,8 +214,9 @@ def _write_turn_inputs(scratch: str, prompt: str, request: ReviewRequest) -> tup
     with open(intent_file, "w", encoding="utf-8") as handle:
         json.dump(payload, handle)
     if request.scoped_inputs is None:
-        return prompt_file, intent_file, None
-    return prompt_file, intent_file, scoped_turn_env(request.repo_dir, fresh_guard_record(scratch), base=os.environ)
+        return prompt_file, intent_file, lambda: None
+    record = fresh_guard_record(scratch)
+    return prompt_file, intent_file, lambda: scoped_turn_env(request.repo_dir, record, base=os.environ)
 
 
 def _read_report(path: str) -> str | None:

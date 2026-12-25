@@ -158,7 +158,7 @@ def _supervise_reviewer_turn(  # noqa: PLR0913
 ) -> AuthoringOutcome:
     scratch = _prepare_scratch(request.repo_dir, os.path.dirname(report_rel))
     prompt = build_reviewer_prompt(template, request, report_rel)
-    prompt_file, intent_file, env = _write_turn_inputs(scratch, prompt, request)
+    prompt_file, intent_file, turn_env = _write_turn_inputs(scratch, prompt, request)
     runner: AgentRunner | None = None
     try:
         runner = runner_factory(agent)
@@ -176,7 +176,7 @@ def _supervise_reviewer_turn(  # noqa: PLR0913
             modify_code=False,
             context=prompt,
             cwd=request.repo_dir,
-            env=env,
+            env=turn_env(),
             stdin_file=prompt_file if getattr(runner, "uses_stdin", False) else None,
             prompt_file=prompt_file,
         )

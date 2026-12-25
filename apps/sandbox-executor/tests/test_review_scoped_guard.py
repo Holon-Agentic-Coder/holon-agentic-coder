@@ -32,7 +32,7 @@ from sandbox_executor.review_scoped_guard import (
 from sandbox_executor.review_turn_trace import full_suite_refusal
 from sandbox_executor.turns import TurnResult
 
-from tests.test_review_ensemble import make_request, report, seams
+from tests.test_review_ensemble import FakeRunner, FakeRunnerFactory, make_request, report, seams
 from tests.test_review_scoped_hand_back import SCOPED_INPUTS
 
 PLUGIN_SOURCE = Path(__file__).resolve().parents[1] / "entrypoint" / "pytest_guard"
@@ -216,6 +216,23 @@ def test_a_scoped_reviewer_turn_runs_under_the_guard_environment(tmp_path: Path,
     assert env["PYTHONPATH"].split(os.pathsep)[0] == installed_plugin
     assert dict(os.environ) == engine and GUARD_VARIABLE not in os.environ
     assert result.status is ReviewerStatus.COMPLETED and result.guard_flags == ()
+
+
+class CredentialResolvingFactory(FakeRunnerFactory):
+    def __call__(self, agent: str) -> FakeRunner:
+        os.environ["HOLON_AGENT_KEY"] = "resolved-key"
+        return super().__call__(agent)
+
+
+def test_a_scoped_turn_carries_credentials_the_runner_resolves(
+    tmp_path: Path, installed_plugin: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("HOLON_AGENT_KEY", raising=False)
+    turns = RecordingTurns(TARGETED, records=(STARTED, NARROW_RUN))
+    request = replace(make_request(tmp_path), scoped_inputs=SCOPED_INPUTS)
+    run_reviewer(request, 1, "claude-agent", "model-x", **seams(turns, CredentialResolvingFactory()))  # type: ignore[arg-type]
+    (env,) = turns.envs
+    assert env["HOLON_AGENT_KEY"] == "resolved-key" and GUARD_VARIABLE in env
 
 
 def test_a_full_review_turn_runs_without_the_guard(tmp_path: Path, installed_plugin: str) -> None:

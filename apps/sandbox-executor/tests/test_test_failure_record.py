@@ -14,6 +14,7 @@ from sandbox_executor.entrypoint.test_failure_record import (
     environment_summary,
     excerpts_by_test,
     failure_signature,
+    normalise_tree_root,
     record_test_failure,
 )
 
@@ -183,3 +184,17 @@ def test_append_failure_returns_none() -> None:
         raise OSError("disk full")
 
     assert record_test_failure("unused", _evidence(), branch=BRANCH, execution_id="E-2", append=broken_append) is None
+
+
+def test_normalise_tree_root_replaces_normal_and_symlinked_roots_and_ignores_unsafe_roots(tmp_path) -> None:
+    real_dir = tmp_path / "real-repo"
+    real_dir.mkdir()
+    link_dir = tmp_path / "link-repo"
+    link_dir.symlink_to(real_dir)
+
+    assert normalise_tree_root(f"err {real_dir}/a/b.py", f"{real_dir}/") == "err <repo>/a/b.py"
+    assert normalise_tree_root(f"err {real_dir}/a.py and {link_dir}/b.py", str(link_dir)) == (
+        "err <repo>/a.py and <repo>/b.py"
+    )
+    assert normalise_tree_root("err /a/b.py", "") == "err /a/b.py"
+    assert normalise_tree_root("err /a/b.py", "/") == "err /a/b.py"

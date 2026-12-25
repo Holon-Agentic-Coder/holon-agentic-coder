@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 from sandbox_executor.entrypoint import resolver_test_failure, review_loop
 from sandbox_executor.entrypoint.review_failure_detail import MAX_NAMED_FAILURES
-from sandbox_executor.entrypoint.test_failure_classify import FailureClass, RerunResult
+from sandbox_executor.entrypoint.test_failure_classify import FailureClass, RerunResult, run_failing_ids
 from sandbox_executor.entrypoint.test_failure_loop import LoopOutcome, LoopPorts, TestFailureLoop
 from sandbox_executor.entrypoint.test_failure_record import STAGE_4, TestFailureEvidence
 from sandbox_executor.entrypoint.test_measurement import measure_from_result
@@ -279,3 +279,42 @@ def test_cleared_note_caps_named_failures_at_max(tmp_path: Path, monkeypatch) ->
         assert test_id in verdict.note
     for test_id in ids[MAX_NAMED_FAILURES:]:
         assert test_id not in verdict.note
+
+
+def _rerun_at(cwd: str, output: str) -> RerunResult:
+    def session(argv, _cwd, _timeout, _env):
+        return subprocess.CompletedProcess(argv, 1, stdout=output, stderr="")
+
+    return run_failing_ids((PRE_EXISTING_ID,), {}, cwd, session)
+
+
+def test_tree_root_paths_in_error_text_compare_as_same_failure(tmp_path: Path, monkeypatch) -> None:
+    repo = _init_repo(tmp_path)
+    workspace_root = "/home/holon/workspace"
+    snapshot_root = "/tmp/holon-test-base-abc123"
+    same_out = _pytest_output([(PRE_EXISTING_ID, f"AssertionError: bad file {workspace_root}/docs/a.md")])
+    base_out = _pytest_output([(PRE_EXISTING_ID, f"AssertionError: bad file {snapshot_root}/docs/a.md")])
+    same = _rerun_at(workspace_root, same_out)
+    base = _rerun_at(snapshot_root, base_out)
+    _install_loop(monkeypatch, same_env=same, base=base)
+    _install_serial_rerun_spy(monkeypatch)
+
+    verdict = resolver_test_failure.resolver_test_verdict(str(repo), failed_suite_run(same_out))
+
+    assert verdict.cleared is True
+    assert PRE_EXISTING_ID in verdict.note
+
+
+def test_differing_relative_paths_under_tree_roots_still_block(tmp_path: Path, monkeypatch) -> None:
+    repo = _init_repo(tmp_path)
+    snapshot_root = "/tmp/holon-test-base-abc123"
+    same_out = _pytest_output([(PRE_EXISTING_ID, f"AssertionError: bad file {repo}/docs/new.md")])
+    base_out = _pytest_output([(PRE_EXISTING_ID, f"AssertionError: bad file {snapshot_root}/docs/old.md")])
+    same = _rerun_at(str(repo), same_out)
+    base = _rerun_at(snapshot_root, base_out)
+    _install_loop(monkeypatch, same_env=same, base=base)
+    _install_serial_rerun_spy(monkeypatch)
+
+    verdict = resolver_test_failure.resolver_test_verdict(str(repo), failed_suite_run(same_out))
+
+    assert verdict.cleared is False

@@ -19,6 +19,7 @@ from sandbox_executor.entrypoint.test_failure_record import (
     IDENTITY_PREFIXES,
     excerpts_by_test,
     failure_signature,
+    normalise_tree_root,
     recorded_failures,
 )
 from sandbox_executor.entrypoint.test_measurement import configured_timeout, run_in_process_group
@@ -31,6 +32,7 @@ PYTEST_NO_TESTS_COLLECTED = 5
 PYTEST_USAGE_ERROR = 4
 # why: a selected id missing on the merged base means the test is new there, not failing, whatever the exit code.
 _PYTEST_NOT_FOUND = re.compile(r"^ERROR: not found: ", re.MULTILINE)
+_BASE_SNAPSHOT_PREFIX = re.compile(r"(?:/private)?/(?:tmp|var/folders)/[^/\s]*holon-test-base-[^/\s]*")
 # why: xdist start-up dominates for a handful of ids, and a serial run keeps each excerpt readable.
 RERUN_COMMAND = (
     "uv",
@@ -62,6 +64,7 @@ class RerunResult:
     output: str = ""
     exit_code: int = 0
     seconds: float | None = field(default=None, compare=False)
+    cwd: str = field(default="", compare=False)
 
 
 NOT_RUN = RerunResult(passed=False, ran=False)
@@ -168,7 +171,7 @@ def run_failing_ids(
     seconds = time.monotonic() - started
     output = "\n".join(part for part in (result.stdout, result.stderr) if part)
     ids, _excerpts = recorded_failures(output)
-    return RerunResult(result.returncode == 0, ids, True, output, result.returncode, seconds)
+    return RerunResult(result.returncode == 0, ids, True, output, result.returncode, seconds, cwd)
 
 
 def _merge_base(workspace: str, target_ref: str) -> str | None:
@@ -213,14 +216,26 @@ def failing_files_untouched(failing_ids: tuple[str, ...], changed_paths: frozens
     return True
 
 
-def signatures_match_base(failing_ids: tuple[str, ...], diagnosis: Diagnosis | None) -> bool:
+def _normalised_output(result: RerunResult, root: str, *, fallback_snapshot: bool = False) -> str:
+    if root:
+        return normalise_tree_root(result.output, root)
+    if fallback_snapshot:
+        return _BASE_SNAPSHOT_PREFIX.sub("<repo>", result.output)
+    return result.output
+
+
+def signatures_match_base(
+    failing_ids: tuple[str, ...], diagnosis: Diagnosis | None, *, workspace: str = ""
+) -> bool:
     if not failing_ids or diagnosis is None:
         return False
     same_env, base = diagnosis.same_env, diagnosis.base
     if not same_env.ran or same_env.passed or not base.ran or base.passed:
         return False
-    same_excerpts = excerpts_by_test(same_env.output, failing_ids)
-    base_excerpts = excerpts_by_test(base.output, failing_ids)
+    same_output = _normalised_output(same_env, same_env.cwd or workspace)
+    base_output = _normalised_output(base, base.cwd, fallback_snapshot=True)
+    same_excerpts = excerpts_by_test(same_output, failing_ids)
+    base_excerpts = excerpts_by_test(base_output, failing_ids)
     if any(not same_excerpts.get(test_id) or not base_excerpts.get(test_id) for test_id in failing_ids):
         return False
     return failure_signature(failing_ids, same_excerpts) == failure_signature(failing_ids, base_excerpts)
@@ -240,7 +255,7 @@ def pre_existing_untouched(
         or not set(failing_ids) <= set(diagnosis.base.failing_ids)
     ):
         return False
-    if not signatures_match_base(failing_ids, diagnosis):
+    if not signatures_match_base(failing_ids, diagnosis, workspace=workspace):
         return False
     return failing_files_untouched(failing_ids, changed_paths_since_merge_base(workspace, target_ref))
 

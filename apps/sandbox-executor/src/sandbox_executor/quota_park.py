@@ -14,17 +14,21 @@ PARKED_QUOTA = "parked_quota"
 PLAN_STAGE = "plan"
 EXECUTE_STAGE = "execute"
 REVIEW_STAGE = "review"
+CALIBRATE_STAGE = "calibrate"
 # why: the rendered reset drops the seconds, so the margin keeps the resume time after the real reset
 RESUME_MARGIN = timedelta(seconds=60)
 RECORD_TIME_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 RENDERED_RESET_FORMAT = "%Y-%m-%dT%H:%MZ"
-_RENDERED_QUOTA_CAUSE = re.compile(r"code -?\d+ \(quota(?: \(resets (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}Z)\))?[):]")
+_RENDERED_QUOTA_CAUSE = re.compile(
+    r"code -?\d+ \(quota(?: \((?:resets (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}Z)|unknown timezone: ([^)]+))\))?[):]"
+)
 
 
 @dataclass(frozen=True)
 class QuotaStop:
     reset_at: datetime | None = None
     account_wide: bool = False
+    unknown_zone: str | None = None
 
 
 @dataclass(frozen=True)
@@ -45,7 +49,11 @@ def read_quota_stop(engine_text: object) -> QuotaStop | None:
     if match is None:
         return None
     cause_tail = engine_text[match.end() - 1 :]
-    return QuotaStop(_parsed_reset(match.group(1)), cause_tail.startswith(f": {ACCOUNT_WIDE_MARKER}"))
+    return QuotaStop(
+        _parsed_reset(match.group(1)),
+        cause_tail.startswith(f": {ACCOUNT_WIDE_MARKER}"),
+        match.group(2),
+    )
 
 
 def _parsed_reset(stamp: str | None) -> datetime | None:
@@ -63,7 +71,7 @@ def _record_time(moment: datetime | None) -> str | None:
 
 def build_record(stage: str, runner: ExhaustedRunner, stop: QuotaStop, recorded_at: str) -> dict[str, Any]:
     resume_after = stop.reset_at + RESUME_MARGIN if stop.reset_at is not None else None
-    return {
+    record: dict[str, Any] = {
         "status": PARKED_QUOTA,
         "stage": stage,
         "exhausted_agent": runner.agent,
@@ -72,6 +80,9 @@ def build_record(stage: str, runner: ExhaustedRunner, stop: QuotaStop, recorded_
         "resume_after": _record_time(resume_after),
         "recorded_at": recorded_at,
     }
+    if stop.unknown_zone is not None:
+        record["unknown_zone"] = stop.unknown_zone
+    return record
 
 
 def park_execution(
@@ -100,6 +111,16 @@ def park_plan(
     log: Callable[[str], None],
 ) -> None:
     _attach(payload, build_record(PLAN_STAGE, runner, stop, recorded_at), log)
+
+
+def park_calibrate(
+    payload: MutableMapping[str, Any],
+    runner: ExhaustedRunner,
+    stop: QuotaStop,
+    recorded_at: str,
+    log: Callable[[str], None],
+) -> None:
+    _attach(payload, build_record(CALIBRATE_STAGE, runner, stop, recorded_at), log)
 
 
 def review_quota_stop(reviewers: Sequence[Mapping[str, Any]]) -> tuple[Mapping[str, Any], QuotaStop] | None:
@@ -134,7 +155,12 @@ def _latest_reset(
 
 def _attach(payload: MutableMapping[str, Any], record: dict[str, Any], log: Callable[[str], None]) -> None:
     payload[PAYLOAD_KEY] = record
-    resume = f"resume after {record['resume_after']}" if record["resume_after"] else "no reset time was named"
+    if record["resume_after"]:
+        resume = f"resume after {record['resume_after']}"
+    elif record.get("unknown_zone"):
+        resume = f"unknown timezone '{record['unknown_zone']}' (no reset time could be read)"
+    else:
+        resume = "no reset time was named"
     log(
         f"Stage {record['stage']} {PARKED_QUOTA}: {record['exhausted_agent']} / {record['exhausted_model']} "
         f"is out of quota; {resume}."

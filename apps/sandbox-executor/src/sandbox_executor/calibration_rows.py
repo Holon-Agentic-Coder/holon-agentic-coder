@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from typing import Any
 
-from sandbox_executor.provider_limits import limit_scope_in_text
+from sandbox_executor.quota_park import PARKED_QUOTA, PAYLOAD_KEY, read_quota_stop
 
 ROW_STAGE_EXECUTION = "execution"
 ROW_STAGE_REVIEW = "review"
@@ -23,7 +24,14 @@ INFRASTRUCTURE_FAILURE_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"\b(?:harness|turn) time(?:d)?[ -]?out", re.IGNORECASE),
     re.compile(r"\bbudget of [\d.]+ ?s exceeded", re.IGNORECASE),
 )
+_ENGINE_LIMIT_CAUSE_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"\bStage\s+\S+\s+parked_quota:", re.IGNORECASE),
+    re.compile(r"\bUsage limit:[^\n]{0,120}\bis\s+(?:still\s+)?out of quota on stage\b", re.IGNORECASE),
+)
 _FAILURE_TEXT_FIELDS: tuple[str, ...] = ("summary", "error", "failure_reason")
+_LIMIT_WAIT_KEY = "limit_wait"
+_LIMIT_WAIT_STATUSES = frozenset({"waiting", "beyond_window", "no_reset_time", "repeated_reset"})
+_QUOTA_FAILURE_REASONS = frozenset({PARKED_QUOTA, "quota_exhausted"})
 
 
 def row_stage(record: dict[str, Any], execution_id: str = "") -> str:
@@ -40,9 +48,31 @@ def is_execution_row(record: dict[str, Any], execution_id: str = "") -> bool:
     return row_stage(record, execution_id) == ROW_STAGE_EXECUTION
 
 
+def _has_limit_marker(mapping: Mapping[str, Any]) -> bool:
+    quota_park = mapping.get(PAYLOAD_KEY)
+    if isinstance(quota_park, Mapping) and quota_park.get("status") == PARKED_QUOTA:
+        return True
+    limit_wait = mapping.get(_LIMIT_WAIT_KEY)
+    return isinstance(limit_wait, Mapping) and limit_wait.get("status") in _LIMIT_WAIT_STATUSES
+
+
+def _has_structured_limit_stop(record: Mapping[str, Any]) -> bool:
+    if str(record.get("status") or "").strip().lower() == PARKED_QUOTA:
+        return True
+    if str(record.get("failure_reason") or "").strip().lower() in _QUOTA_FAILURE_REASONS:
+        return True
+    if _has_limit_marker(record):
+        return True
+    payload = record.get("payload")
+    return isinstance(payload, Mapping) and _has_limit_marker(payload)
+
+
 def is_infrastructure_failure(record: dict[str, Any]) -> bool:
+    if _has_structured_limit_stop(record):
+        return True
+    if any(read_quota_stop(record.get(field)) is not None for field in _FAILURE_TEXT_FIELDS):
+        return True
     text = " ".join(str(record.get(field) or "") for field in _FAILURE_TEXT_FIELDS)
-    # why: the harness writes a provider's limit sentence into the summary of a halted stage, so every field is read.
-    if limit_scope_in_text(text) is not None:
+    if any(pattern.search(text) for pattern in _ENGINE_LIMIT_CAUSE_PATTERNS):
         return True
     return any(pattern.search(text) for pattern in INFRASTRUCTURE_FAILURE_PATTERNS)

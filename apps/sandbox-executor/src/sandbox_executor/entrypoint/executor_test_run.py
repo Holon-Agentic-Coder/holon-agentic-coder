@@ -12,7 +12,7 @@ from typing import Any
 
 from sandbox_executor.budgets import StageTimer, load_budgets
 from sandbox_executor.entrypoint.conflict_resolver import run_agent_turn
-from sandbox_executor.entrypoint.failed_test_names import failed_test_names_in, redacted_failed_tests
+from sandbox_executor.entrypoint.failed_test_names import bounded_failed_tests, failed_tests_of
 from sandbox_executor.entrypoint.suite_budget import (
     PEAK_MEMORY_BUDGET_FRACTION,
     SUITE_DURATION_BUDGET_FRACTION,
@@ -263,11 +263,10 @@ def _run_failure_loop(
 
 
 def failed_names_fields(measurement: TestMeasurement, first_output: str, outcome: LoopOutcome | None) -> dict[str, Any]:
-    if measurement_passed(measurement):
+    if (failed := failed_tests_of(measurement, first_output)) is None:
         return {}
     loop_ids = outcome.failing_ids if outcome is not None else ()
-    failed = redacted_failed_tests(loop_ids) if loop_ids else failed_test_names_in(first_output)
-    return {"test_failed_names": failed.record()}
+    return {"test_failed_names": (bounded_failed_tests(loop_ids) if loop_ids else failed).record()}
 
 
 def measure_executor_tests(

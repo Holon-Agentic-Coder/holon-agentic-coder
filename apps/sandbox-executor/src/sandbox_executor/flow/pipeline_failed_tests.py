@@ -7,7 +7,7 @@ from sandbox_executor.flow.child_progress import PROGRESS_KEY
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult, StageStatus
 from sandbox_executor.flow.stage_status import _PIPELINE_STOP_STATUSES
 from sandbox_executor.flow.test_evidence import _recorded_failed_names
-from sandbox_executor.last_test_run import failed_tests_from_record, forget_test_runs, last_failed_tests
+from sandbox_executor.last_test_run import FailedTests, forget_test_runs, last_failed_tests
 
 _HALTED_STATUSES = frozenset({*_PIPELINE_STOP_STATUSES, StageStatus.HALTED_FOR_HUMAN})
 _FAILED_TESTS_KEY = "failed_tests"
@@ -54,8 +54,8 @@ def _attach_failed_tests(context: FlowContext, stage: FlowStage, result: StageRe
     if (record := _halt_failed_tests(result)) is None:
         return
     result.payload = {**result.payload, _FAILED_TESTS_KEY: record}
-    context.log(f"Stage '{stage.value}' halted: {failed_tests_from_record(record).log_text()}")
+    failed = FailedTests(tuple(record["names"]), record["omitted"])
+    context.log(f"Stage '{stage.value}' halted: {failed.log_text()}")
 
 
-def _start_test_run_record() -> None:
-    forget_test_runs()
+_start_test_run_record = forget_test_runs

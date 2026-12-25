@@ -29,10 +29,6 @@ class FailedTests:
 NO_FAILED_TEST_NAMED = FailedTests(())
 
 
-def failed_tests_from_record(record: dict[str, Any]) -> FailedTests:
-    return FailedTests(tuple(record["names"]), record["omitted"])
-
-
 # why: the host seam that runs the suite has no flow context, so the halt reads the latest run of this process.
 _last_run_lock = threading.Lock()
 _last_failed_tests: list[FailedTests | None] = [None]
@@ -49,4 +45,5 @@ def last_failed_tests() -> FailedTests | None:
 
 
 def forget_test_runs() -> None:
-    remember_failed_tests(None)
+    with _last_run_lock:
+        _last_failed_tests[0] = None

@@ -7,19 +7,14 @@ from types import SimpleNamespace
 import pytest
 from sandbox_executor.entrypoint import executor_test_run
 from sandbox_executor.entrypoint.executor_test_run import measure_executor_tests
-from sandbox_executor.entrypoint.failed_test_names import (
-    bounded_failed_tests,
-    failed_test_names_in,
-    failed_tests_of,
-    note_test_run,
-)
+from sandbox_executor.entrypoint.failed_test_names import bounded_failed_tests, failed_tests_of
 from sandbox_executor.entrypoint.review_failure_detail import MAX_NAMED_FAILURES, NAMES_MAX_CHARS
-from sandbox_executor.entrypoint.test_failure_loop import LoopOutcome
+from sandbox_executor.entrypoint.test_failure_classify import ShortSummaryRunner
+from sandbox_executor.entrypoint.test_failure_loop import LoopOutcome, measure_selection
 from sandbox_executor.entrypoint.test_measurement import TestMeasurement, run_test_task
 from sandbox_executor.last_test_run import (
     NO_TEST_NAME_FOUND,
     FailedTests,
-    failed_tests_from_record,
     forget_test_runs,
     last_failed_tests,
 )
@@ -38,6 +33,19 @@ def no_earlier_test_run() -> Iterator[None]:
 
 def _measurement(exit_code: int, rate: float | None, run_error: str | None = None) -> TestMeasurement:
     return TestMeasurement(rate, None, None, None, exit_code, run_error, "")
+
+
+def failed_test_names_in(output: str) -> FailedTests:
+    failed = failed_tests_of(_measurement(1, 0.5), output)
+    assert failed is not None
+    return failed
+
+
+def _measured_by_the_seam(workspace: str, returncode: int, stdout: str) -> None:
+    def test_process(argv, cwd, timeout, env=None) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(argv, returncode, stdout=stdout, stderr="")
+
+    measure_selection(workspace, ShortSummaryRunner(test_process))
 
 
 def _failing_output(count: int) -> str:
@@ -95,28 +103,25 @@ def test_a_failing_run_naming_no_test_says_so() -> None:
     assert failed.record() == {"names": [], "omitted": 0, "no_test_name_found": True}
 
 
-def test_a_passing_run_names_nothing_and_clears_an_earlier_failure() -> None:
-    note_test_run(_measurement(1, 0.5), _failing_output(1))
+def test_a_passing_run_names_nothing() -> None:
+    assert failed_tests_of(_measurement(0, 1.0), _failing_output(1)) is None
+
+
+def test_the_measurement_seam_records_a_failing_run_and_a_later_passing_run_clears_it(tmp_path) -> None:
+    _measured_by_the_seam(str(tmp_path), 1, _failing_output(1))
     assert last_failed_tests() == FailedTests(("tests/test_a.py::test_0",), 0)
 
-    note_test_run(_measurement(0, 1.0), "4 passed in 0.1s")
+    _measured_by_the_seam(str(tmp_path), 0, "4 passed in 0.1s")
 
-    assert failed_tests_of(_measurement(0, 1.0), _failing_output(1)) is None
     assert last_failed_tests() is None
 
 
-def test_forgetting_test_runs_clears_the_record() -> None:
-    note_test_run(_measurement(1, 0.5), _failing_output(3))
+def test_forgetting_test_runs_clears_the_record(tmp_path) -> None:
+    _measured_by_the_seam(str(tmp_path), 1, _failing_output(3))
 
     forget_test_runs()
 
     assert last_failed_tests() is None
-
-
-def test_a_record_reads_back_as_the_same_failed_tests() -> None:
-    failed = failed_test_names_in(_failing_output(MAX_NAMED_FAILURES + 1))
-
-    assert failed_tests_from_record(failed.record()) == failed
 
 
 class _CleanRepo:

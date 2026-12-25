@@ -15,9 +15,19 @@ from sandbox_executor.review_ensemble_serialization import deserialize_reviewer_
 from sandbox_executor.review_ensemble_types import ConsensusVerdict, ReviewerResult, ReviewerStatus, ReviewerVerdict
 from sandbox_executor.review_failure import log_failed_turn, missing_report_reason
 from sandbox_executor.review_request import ReviewRequest, build_scoped_diff, format_scoped_body
+from sandbox_executor.review_scoped_guard import (
+    fresh_guard_record,
+    guard_record_path,
+    read_guard_record,
+    scoped_turn_env,
+)
 from sandbox_executor.review_target_pr import ReviewTarget
 from sandbox_executor.review_turn_trace import (
+    REQUEST_NAME,
+    REWRITTEN_REQUEST_REFUSAL,
     SCOPED_INPUTS_KEY,
+    UNMEASURED_REFUSAL,
+    full_suite_refusal,
     log_scoped_inputs,
     log_scoped_turns,
     read_scoped_inputs,
@@ -34,7 +44,6 @@ ENSEMBLE_SIZE_HELP = (
 )
 REVIEW_ROOT_REL = "tmp/review"
 REPORT_NAME = "report.md"
-_REQUEST_NAME = "request.json"
 # why: one ensemble is one review iteration, so all of its reviewers share a single stage timer.
 REVIEW_STAGE = "review"
 _AGENT_ARG_DISPLAY_LEN = 100
@@ -83,15 +92,13 @@ def _command_builder(runner: AgentRunner, model: str, prompt_file: str, intent_f
     return build_cmd
 
 
-def _log_turn_completion(outcome: AuthoringOutcome) -> None:
+def _logged_outcome(outcome: AuthoringOutcome, request: ReviewRequest, report_rel: str) -> AuthoringOutcome:
     if not outcome.turns:
-        return
+        return outcome
     result = outcome.last
     report = outcome.report
-    if report is not None:
-        scratch = os.path.dirname(report.path)
-        if read_scoped_inputs(os.path.join(scratch, _REQUEST_NAME)) is not None:
-            log_scoped_turns(scratch, outcome.turns)
+    if request.scoped_inputs is not None:
+        log_scoped_turns(os.path.join(request.repo_dir, os.path.dirname(report_rel)), outcome.turns)
     if report is not None and report.usable:
         if result.returncode != 0 or result.truncated:
             logger.info(
@@ -102,6 +109,7 @@ def _log_turn_completion(outcome: AuthoringOutcome) -> None:
             )
     elif result.returncode != 0:
         log_failed_turn(logger, result)
+    return outcome
 
 
 # why: a full pass on the unchanged head was not cut short, so it is reviewed again as before; only COMPLETED
@@ -185,9 +193,15 @@ def _clear_iteration(repo_dir: str, iteration_rel: str, remove: Callable[[str, s
     return None
 
 
-def _write_turn_inputs(scratch: str, prompt: str, request: ReviewRequest) -> tuple[str, str]:
+# why: only a scoped turn runs under the pytest guard; a full review, Stage 3 and the engine keep their environment.
+# why: the overlay reaches the reviewer agent CLI and every child it starts (shells, git, uv, python, pytest and their
+# why: subprocesses); the runner resolves credentials into os.environ first, since build_cmd does so only after the
+# why: turn's environment is read.
+def _write_turn_inputs(
+    scratch: str, prompt: str, request: ReviewRequest
+) -> tuple[str, str, Callable[[AgentRunner], dict[str, str] | None]]:
     prompt_file = os.path.join(scratch, "prompt.md")
-    intent_file = os.path.join(scratch, _REQUEST_NAME)
+    intent_file = os.path.join(scratch, REQUEST_NAME)
     with open(prompt_file, "w", encoding="utf-8") as handle:
         handle.write(prompt)
     payload: dict[str, Any] = {
@@ -200,7 +214,17 @@ def _write_turn_inputs(scratch: str, prompt: str, request: ReviewRequest) -> tup
         log_scoped_inputs(scratch, request.scoped_inputs)
     with open(intent_file, "w", encoding="utf-8") as handle:
         json.dump(payload, handle)
-    return prompt_file, intent_file
+    if request.scoped_inputs is None:
+        return prompt_file, intent_file, lambda _runner: None
+    record = fresh_guard_record(scratch)
+
+    def turn_env(runner: AgentRunner) -> dict[str, str] | None:
+        resolve = getattr(runner, "resolve_credentials", None)
+        if callable(resolve):
+            resolve()
+        return scoped_turn_env(request.repo_dir, record, base=os.environ)
+
+    return prompt_file, intent_file, turn_env
 
 
 def _read_report(path: str) -> str | None:
@@ -215,14 +239,34 @@ def _missing_report_reason(outcome: AuthoringOutcome) -> str:
     return missing_report_reason(outcome.last) if outcome.turns else "the reviewer wrote no report"
 
 
-def _turn_failure(outcome: AuthoringOutcome, *, report_missing: bool = False) -> str | None:
+def _turn_failure(
+    outcome: AuthoringOutcome, request: ReviewRequest, report_rel: str, *, report_missing: bool = False
+) -> str | None:
     # why: a breach on any turn fails the reviewer even with a parseable report: a cut-short turn is no finished review.
     breach = outcome.breach
     if breach is not None:
         return f"review turn cut short: {breach.describe()}"
+    # why: a scoped pass exists so the suite is not run again; a full-suite run voids its verdict, and the FAILED path
+    # why: keeps the consensus fail-closed and is never reused by saved_pass.
+    refusal = _scoped_refusal(outcome, request, report_rel)
+    if refusal is not None:
+        return refusal
     if report_missing:
         return _missing_report_reason(outcome)
     return None
+
+
+# why: scoped-ness comes from the engine's request, so a reviewer that deletes or rewrites request.json is refused.
+def _scoped_refusal(outcome: AuthoringOutcome, request: ReviewRequest, report_rel: str) -> str | None:
+    if request.scoped_inputs is None:
+        return None
+    scratch = os.path.join(request.repo_dir, os.path.dirname(report_rel))
+    if read_scoped_inputs(os.path.join(scratch, REQUEST_NAME)) != request.scoped_inputs:
+        return REWRITTEN_REQUEST_REFUSAL
+    refusal = full_suite_refusal(outcome.turns, read_guard_record(guard_record_path(scratch)))
+    # why: a turn that wrote no report keeps its own failure, so its quota wait and transient retry still apply.
+    unmeasured = refusal is not None and refusal.startswith(UNMEASURED_REFUSAL)
+    return None if unmeasured and not os.path.isfile(os.path.join(scratch, REPORT_NAME)) else refusal
 
 
 def _record(request: ReviewRequest, results: list[ReviewerResult], result: ReviewerResult) -> None:

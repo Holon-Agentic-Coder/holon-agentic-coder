@@ -8,15 +8,15 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from sandbox_executor.entrypoint import review_loop_prepare as _prepare
-from sandbox_executor.entrypoint.review_loop_resolver import ResolverTurnError, run_budgeted_turn
-from sandbox_executor.flow.review.acceptance_verdict import (
+from sandbox_executor.acceptance_contract import (
     ACCEPTANCE_VERDICTS,
     AcceptanceReplyFailure,
     CriterionVerdict,
     read_acceptance_reply,
     verdict_entry,
 )
+from sandbox_executor.entrypoint import review_loop_prepare as _prepare
+from sandbox_executor.entrypoint.review_loop_resolver import ResolverTurnError, run_budgeted_turn
 from sandbox_executor.worktree_head import head_guard
 
 ACCEPTANCE_CHECK_ROLE = "Acceptance check"

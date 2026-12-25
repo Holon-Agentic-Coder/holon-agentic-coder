@@ -9,10 +9,10 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from sandbox_executor.acceptance_contract import acceptance_request
 from sandbox_executor.budgets import BudgetBreach
 from sandbox_executor.entrypoint import acceptance_check, review_loop, review_loop_prepare, review_loop_resolver
 from sandbox_executor.entrypoint.review_loop_args import build_parser
-from sandbox_executor.flow.review.acceptance_verdict import acceptance_request
 from sandbox_executor.review_target import ReviewTarget
 from sandbox_executor.turns import TurnResult
 

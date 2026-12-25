@@ -4,13 +4,12 @@ import re
 from collections.abc import Iterable
 from typing import Any
 
+from sandbox_executor.acceptance_contract import STRUCK_RE, normalised_criterion, split_slice_annotation
 from sandbox_executor.flow.context import FlowContext
 
 FENCE_RE = re.compile(r"^\s*(?:```|~~~)")
 CHECKBOX_RE = re.compile(r"^(\s*(?:[-*+]|\d+[.)])\s+\[)([ xX])(\]\s+)(.+)$")
 RESOLUTION_MARKER_PREFIX = "<!-- holon-acceptance-sync:"
-STRUCK_RE = re.compile(r"~~.*?~~")
-_SLICE_SUFFIX = re.compile(r"\(slice: [^)]*\)$")
 _PAIRED_MARKUP = ("**", "__", "*", "_")
 _MIN_PARTIAL_MATCH_WORDS = 3
 _SUPERSEDED_BY_REFERENCE_RE = re.compile(
@@ -83,22 +82,6 @@ def without_paired_markup(token: str) -> str:
         elif token.startswith("[") and token.endswith("]"):
             token = token[1:-1]
     return token
-
-
-def split_slice_annotation(text: str) -> tuple[str, str | None]:
-    stripped = text.strip()
-    annotation = _SLICE_SUFFIX.search(stripped)
-    if annotation is None:
-        return stripped, None
-    target = annotation.group(0).removeprefix("(slice:").removesuffix(")").strip()
-    return stripped[: annotation.start()].rstrip(), target or None
-
-
-def normalised_criterion(text: str) -> str:
-    live_wording = STRUCK_RE.sub("", text).replace("`", "")
-    single_spaced = " ".join(live_wording.split()).removesuffix(".")
-    without_annotation, _slice_target = split_slice_annotation(single_spaced)
-    return without_annotation.removesuffix(".")
 
 
 def is_superseded(text: str) -> bool:

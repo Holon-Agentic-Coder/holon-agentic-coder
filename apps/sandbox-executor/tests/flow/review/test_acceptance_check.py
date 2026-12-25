@@ -6,8 +6,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from sandbox_executor.flow.issue_criteria import asked_criteria
-from sandbox_executor.flow.review.acceptance_verdict import (
+from sandbox_executor.acceptance_contract import (
     AcceptanceReplyFailure,
     CriterionVerdict,
     acceptance_record,
@@ -17,6 +16,7 @@ from sandbox_executor.flow.review.acceptance_verdict import (
     unmet_criteria,
     validate_acceptance_reply,
 )
+from sandbox_executor.flow.issue_criteria import asked_criteria
 
 HEAD = "a" * 40
 OTHER_HEAD = "b" * 40

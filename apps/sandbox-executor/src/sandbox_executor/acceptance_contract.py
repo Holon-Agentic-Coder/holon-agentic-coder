@@ -1,18 +1,19 @@
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
-
-from sandbox_executor.flow.issue_criteria import normalised_criterion
 
 ACCEPTANCE_RECORD_KEY = "acceptance_record"
 MET = "met"
 UNMET = "unmet"
 ACCEPTANCE_VERDICTS = (MET, UNMET)
 _LISTED_STRING_FIELDS = ("evidence", "run_only_paths")
+STRUCK_RE = re.compile(r"~~.*?~~")
+_SLICE_SUFFIX = re.compile(r"\(slice: [^)]*\)$")
 
 
 @dataclass(frozen=True)
@@ -27,6 +28,22 @@ class CriterionVerdict:
 @dataclass(frozen=True)
 class AcceptanceReplyFailure:
     cause: str
+
+
+def split_slice_annotation(text: str) -> tuple[str, str | None]:
+    stripped = text.strip()
+    annotation = _SLICE_SUFFIX.search(stripped)
+    if annotation is None:
+        return stripped, None
+    target = annotation.group(0).removeprefix("(slice:").removesuffix(")").strip()
+    return stripped[: annotation.start()].rstrip(), target or None
+
+
+def normalised_criterion(text: str) -> str:
+    live_wording = STRUCK_RE.sub("", text).replace("`", "")
+    single_spaced = " ".join(live_wording.split()).removesuffix(".")
+    without_annotation, _slice_target = split_slice_annotation(single_spaced)
+    return without_annotation.removesuffix(".")
 
 
 def acceptance_request(criteria: Sequence[str], diff: str, head_sha: str) -> dict[str, Any]:

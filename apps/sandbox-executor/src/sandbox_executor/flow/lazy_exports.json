@@ -634,7 +634,6 @@
     "CHECKBOX_RE",
     "FENCE_RE",
     "RESOLUTION_MARKER_PREFIX",
-    "STRUCK_RE",
     "asked_criteria",
     "collect_issue_boxes",
     "comment_numeric_id",
@@ -642,10 +641,8 @@
     "is_among_intent_criteria",
     "is_engine_comment",
     "is_superseded",
-    "normalised_criterion",
     "parse_checkboxes",
     "resolve_issue_number",
-    "split_slice_annotation",
     "without_paired_markup"
   ],
   "sandbox_executor.flow.ledger_in_flight_rows": [
@@ -758,22 +755,6 @@
     "acceptance_gate_blockers",
     "evaluate_acceptance_notes",
     "resolve_execution_notes_path"
-  ],
-  "sandbox_executor.flow.review.acceptance_verdict": [
-    "ACCEPTANCE_RECORD_KEY",
-    "ACCEPTANCE_VERDICTS",
-    "AcceptanceReplyFailure",
-    "CriterionVerdict",
-    "MET",
-    "UNMET",
-    "acceptance_record",
-    "acceptance_record_reusable",
-    "acceptance_request",
-    "criteria_verdicts",
-    "read_acceptance_reply",
-    "unmet_criteria",
-    "validate_acceptance_reply",
-    "verdict_entry"
   ],
   "sandbox_executor.flow.review.adjudication": [
     "Adjudication",

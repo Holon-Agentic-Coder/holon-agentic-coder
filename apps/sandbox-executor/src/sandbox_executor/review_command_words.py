@@ -36,17 +36,23 @@ def is_command_call(call: Mapping[str, Any]) -> bool:
 def program_index(words: Sequence[str]) -> int | None:
     at, launched = 0, False
     while at < len(words):
-        word = words[at]
-        if _ASSIGNMENT_RE.fullmatch(word) or (launched and _DURATION_RE.fullmatch(word)):
-            at += 1
-        elif launched and word.startswith("-"):
-            at += 1 + (word in _VALUE_OPTIONS)
-        elif word in _LAUNCHER_PROGRAMS or tuple(words[at : at + 2]) == ("uv", "run"):
-            at, launched = at + 1 + (word == "uv"), True
-        elif posixpath.basename(word) in _PYTHONS and words[at + 1 : at + 2] == ["-m"]:
-            at, launched = at + 2, False
-        else:
+        step = _launcher_step(words, at, launched)
+        if step is None:
             return at
+        at, launched = step
+    return None
+
+
+def _launcher_step(words: Sequence[str], at: int, launched: bool) -> tuple[int, bool] | None:
+    word = words[at]
+    if _ASSIGNMENT_RE.fullmatch(word) or (launched and _DURATION_RE.fullmatch(word)):
+        return at + 1, launched
+    if launched and word.startswith("-"):
+        return at + 1 + (word in _VALUE_OPTIONS), launched
+    if word in _LAUNCHER_PROGRAMS or tuple(words[at : at + 2]) == ("uv", "run"):
+        return at + 1 + (word == "uv"), True
+    if posixpath.basename(word) in _PYTHONS and words[at + 1 : at + 2] == ["-m"]:
+        return at + 2, False
     return None
 
 

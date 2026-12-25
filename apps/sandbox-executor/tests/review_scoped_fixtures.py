@@ -31,4 +31,5 @@ def recorded_calls(*events: dict[str, Any]) -> tuple[dict[str, Any], ...]:
 
 
 def scoped_refusal(*events: dict[str, Any]) -> str | None:
-    return full_suite_refusal([TurnResult(0, tool_calls=recorded_calls(*events))])
+    turn = TurnResult(0, tool_calls=recorded_calls(*events))
+    return full_suite_refusal([turn])

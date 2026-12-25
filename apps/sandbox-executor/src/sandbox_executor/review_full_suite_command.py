@@ -54,17 +54,22 @@ def command_refusal(command: str, written: set[str] | None = None) -> str | None
     plain = [_plain_form(each, setting) for each, setting in zip(segments, _exported_addopts(segments), strict=True)]
     passes = [flag or not each.raw or form for flag, each, form in zip(read_only, segments, plain, strict=True)]
     for at, segment in enumerate(segments):
-        writer = segment.words[:1] == ["tee"] or (segment.words == ["cat"] and segment.writes)
-        dropped = writer and not segment.piped_out and all(passes[:at] + passes[at + 1 :])
-        scripts = [*([] if dropped else segment.bodies), *segment.substitutions]
-        if reason := _segment_refusal(segment, read_only[at], plain[at], written) or _addopts_refusal(
-            segment, plain[at + 1 :]
+        others_pass = all(passes[:at] + passes[at + 1 :])
+        if reason := (
+            _segment_refusal(segment, read_only[at], plain[at], written)
+            or _addopts_refusal(segment, plain[at + 1 :])
+            or _script_refusal(segment, others_pass, written)
         ):
-            return reason
-        if reason := next(filter(None, (command_refusal(script, written) for script in scripts)), None):
             return reason
         written.update(segment.targets, written_targets(segment.words))
     return None
+
+
+def _script_refusal(segment: _Segment, others_pass: bool, written: set[str]) -> str | None:
+    writer = segment.words[:1] == ["tee"] or (segment.words == ["cat"] and segment.writes)
+    dropped = writer and not segment.piped_out and others_pass
+    scripts = [*([] if dropped else segment.bodies), *segment.substitutions]
+    return next(filter(None, (command_refusal(script, written) for script in scripts)), None)
 
 
 # why: a heredoc body is data unless something reads it as a script, so it is kept apart from the command.

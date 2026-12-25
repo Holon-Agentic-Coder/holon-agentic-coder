@@ -13,7 +13,6 @@ from sandbox_executor.cli.commands._flow_terminal_acceptance_failure import (
 )
 from sandbox_executor.cli.commands._flow_terminal_attestation import (
     UNTICKED_WITHOUT_NEW_EVIDENCE_REASON,
-    attestations,
     earlier_met_rows,
     repeats_earlier_met_report,
     resolution_header,
@@ -41,8 +40,10 @@ from sandbox_executor.flow.issue_criteria import (
     comment_numeric_id,
     intent_criteria,
     is_superseded,
+    issue_attestations,
     normalised_criterion,
     parse_checkboxes,
+    pull_request_is_merged,
     resolve_issue_number,
 )
 from sandbox_executor.flow.pr_changed_files import read_head_changed_paths
@@ -59,21 +60,6 @@ def _is_ci_green(verdict: TerminalVerdict) -> bool:
         return ci_green
     ci = verdict.ci
     return isinstance(ci, dict) and ci.get("failed") == 0 and ci.get("pending") == 0 and int(ci.get("total") or 0) > 0
-
-
-def _pull_request_is_merged(adapter: GitHubAdapter, pr_number: str) -> bool | None:
-    proc = adapter.gh(["pr", "view", str(pr_number), "--json", "state"])
-    data = parse_gh_json(proc.stdout) if proc.returncode == 0 else None
-    state = data.get("state") if isinstance(data, dict) else None
-    return state == "MERGED" if isinstance(state, str) and state else None
-
-
-def _issue_attestations(
-    adapter: GitHubAdapter, issue_data: dict[str, Any], verdict: TerminalVerdict, raw_boxes: list[dict[str, Any]]
-) -> tuple[frozenset[str], frozenset[str]]:
-    ticked_texts = [str(box["text"]) for box in raw_boxes if box["checked"]]
-    bodies = [str(c.get("body") or "") for c in issue_data.get("comments") or [] if isinstance(c, dict)]
-    return attestations(ticked_texts, bodies, verdict.pr_number, partial(_pull_request_is_merged, adapter))
 
 
 def _tick_markdown_lines(markdown: str, line_indices: set[int]) -> str:
@@ -306,8 +292,10 @@ def verify_and_sync_acceptance(
     changed_paths = read_head_changed_paths(adapter.gh, verdict.pr_number, adapter.repo_dir)
     if isinstance(changed_paths, str):
         return changed_paths_not_read_result(issue_number, verdict.head_sha, changed_paths)
-    recorded = recorded_verdicts(context, adapter.repo_dir, verdict.head_sha, asked_texts(context, issue_data))
-    attested, unconfirmed = _issue_attestations(adapter, issue_data, verdict, raw_boxes)
+    is_merged = partial(pull_request_is_merged, adapter)
+    attested, unconfirmed = issue_attestations(issue_data, verdict.pr_number, is_merged)
+    asked = asked_texts(context, issue_data, attested)
+    recorded = recorded_verdicts(context, adapter.repo_dir, verdict.head_sha, asked)
     evidence = PullRequestEvidence(
         changed_paths=tuple(changed_paths),
         ci_green=_is_ci_green(verdict),

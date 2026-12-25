@@ -27,6 +27,8 @@ from sandbox_executor.flow.issue_criteria import (
     asked_criteria,
     collect_issue_boxes,
     intent_criteria,
+    issue_attestations,
+    pull_request_is_merged,
     resolve_issue_number,
 )
 from sandbox_executor.flow.review import loop_state
@@ -78,16 +80,23 @@ def _issue_data(github: GitForge, number: int) -> dict[str, Any] | str:
     return data if isinstance(data, dict) else f"{unreadable} (gh exit code {proc.returncode})"
 
 
-def asked_criteria_for(context: FlowContext, github: GitForge) -> list[str] | AcceptanceOutcome:
+def asked_criteria_for(context: FlowContext, github: GitForge, pr_number: str = "") -> list[str] | AcceptanceOutcome:
     number = resolve_issue_number(context)
     if number is None:
         return AcceptanceOutcome(NOT_APPLICABLE)
     issue = _issue_data(github, number)
     if isinstance(issue, str):
         return AcceptanceOutcome(FAILED, failure=issue)
-    # why: attestations need the merged state of other pull requests; judging an attested box again only fails closed
-    boxes = asked_criteria(collect_issue_boxes(issue), intent_criteria(context), ())
+    # why: a ticked box an earlier merged pull request attests is not judged against this diff, as at the gate
+    attested, _unconfirmed = issue_attestations(issue, pr_number, functools.partial(pull_request_is_merged, github))
+    boxes = asked_criteria(collect_issue_boxes(issue), intent_criteria(context), attested)
     return [str(box["text"]) for box in boxes]
+
+
+def _pr_number_of(state: loop_state._ReviewLoopState) -> str:
+    target = state.resolved_target
+    number = target.pr_number if target is not None and target.pr_number else state.pr_res.get("pr_number")
+    return str(number or "")
 
 
 def review_consensus(context: FlowContext) -> dict[str, Any]:
@@ -182,7 +191,7 @@ def _outcome_of(record: dict[str, Any], criteria: Sequence[str], head_sha: str) 
 def check_approved_head(rt: _LoopRuntime, state: loop_state._ReviewLoopState) -> AcceptanceOutcome:
     if rt.effective_dry_run:
         return AcceptanceOutcome(NOT_APPLICABLE)
-    criteria = asked_criteria_for(rt.context, rt.github)
+    criteria = asked_criteria_for(rt.context, rt.github, _pr_number_of(state))
     if isinstance(criteria, AcceptanceOutcome):
         return criteria
     target, head_sha = state.resolved_target, state.reviewed_head_sha

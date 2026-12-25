@@ -4,17 +4,20 @@ import argparse
 import json
 import subprocess
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 import pytest
-from sandbox_executor.acceptance_contract import acceptance_request
+from sandbox_executor.acceptance_contract import MET, UNMET, acceptance_request
 from sandbox_executor.budgets import BudgetBreach
 from sandbox_executor.entrypoint import acceptance_check, review_loop, review_loop_prepare, review_loop_resolver
 from sandbox_executor.entrypoint.review_loop_args import build_parser
 from sandbox_executor.review_target import ReviewTarget
 from sandbox_executor.turns import TurnResult
+
+from tests.cli.acceptance_record_support import JUDGED_MET
 
 HEAD = "c" * 40
 CRITERIA = ("Add `src/feature.py`", "Keep the CLI flags unchanged")
@@ -187,3 +190,38 @@ def test_an_older_image_without_the_flag_exits_two() -> None:
         _parse(older_parser)()
 
     assert exited.value.code == 2
+
+
+@dataclass
+class RunnerBackedCheck:
+    monkeypatch: pytest.MonkeyPatch
+    workspace: Path
+    unmet: Mapping[int, str]
+    changed_paths: tuple[str, ...]
+    turn: TurnResult
+    calls: list[dict[str, Any]] = field(default_factory=list)
+
+    def judge_reply(self, head_sha: str, criteria: Sequence[str]) -> dict[str, Any]:
+        entries = [
+            {"criterion": text, "verdict": UNMET, "reason": self.unmet[number]}
+            if number in self.unmet
+            else {"criterion": text, "verdict": MET, "reason": JUDGED_MET}
+            for number, text in enumerate(criteria, start=1)
+        ]
+        return {"head_sha": head_sha, "criteria": entries}
+
+    def __call__(self, context: Any, target: Any, criteria: list[str], target_branch: str) -> dict[str, Any]:
+        self.calls.append({"head_sha": target.head_sha, "criteria": list(criteria)})
+        judge_dir = self.workspace / f"judge-{len(self.calls)}"
+        _install_turn(self.monkeypatch, judge_dir, self.judge_reply(target.head_sha, criteria), self.turn)
+        request_file = self.workspace / f"request-{len(self.calls)}.json"
+        diff = "".join(f"diff --git a/{path} b/{path}\n" for path in self.changed_paths)
+        request = acceptance_request(criteria, diff, target.head_sha)
+        request_file.write_text(json.dumps(request), encoding="utf-8")
+        result_file = self.workspace / f"result-{len(self.calls)}.json"
+        args = argparse.Namespace(acceptance_request_file=str(request_file), result_file=str(result_file))
+        exit_code = acceptance_check.run(args, str(judge_dir), "fake-agent", "fake-model", target_branch)
+        result = json.loads(result_file.read_text(encoding="utf-8"))
+        if exit_code != 0:
+            return {"status": "failed", "cause": result.get("cause") or f"the container exited with code {exit_code}"}
+        return result

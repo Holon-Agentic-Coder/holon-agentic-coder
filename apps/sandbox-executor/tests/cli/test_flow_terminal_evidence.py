@@ -802,3 +802,26 @@ def test_a_held_row_keeps_the_earlier_met_evidence_for_the_next_run_but_attests_
         frozenset({"src/feature.py", "tests/test_feature.py"})
     ]
     assert earlier_met_rows(body) == {}
+
+
+@pytest.mark.parametrize("token", ["docs/notes.txt", "`docs/notes.txt`", "./config/app.ini"])
+def test_a_slashed_path_with_an_unlisted_extension_missing_from_the_diff_is_unmet(token: str) -> None:
+    named = token.strip("`")
+    assert criterion_verdict(f"Update {token} too", False, EVIDENCE) == (False, f"named file not in the diff: {named}")
+
+
+@pytest.mark.parametrize("token", ["`Dockerfile.dev`", "Dockerfile.dev", "'Dockerfile.dev'"])
+def test_a_file_at_head_with_an_unlisted_extension_missing_from_the_diff_is_unmet(token: str) -> None:
+    at_head = replace(EVIDENCE, path_exists_at_head=lambda path: path == "Dockerfile.dev")
+
+    assert criterion_verdict(f"Pin {token} to the base", False, at_head) == (
+        False,
+        "named file not in the diff: Dockerfile.dev",
+    )
+    in_diff = replace(at_head, changed_paths=(*EVIDENCE.changed_paths, "Dockerfile.dev"))
+    assert criterion_verdict(f"Pin {token} to the base", False, in_diff) == (True, RECORDED_MET_REASON)
+
+
+@pytest.mark.parametrize("criterion", ["The loop sets `state.consensus`", "Wrap it, e.g. in a guard"])
+def test_a_dotted_name_that_is_no_file_at_head_is_not_a_named_path(criterion: str) -> None:
+    assert criterion_verdict(criterion, False, EVIDENCE) == (True, RECORDED_MET_REASON)

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import itertools
 import re
 from bisect import bisect_left, bisect_right
 from collections.abc import Callable, Iterable, Mapping
@@ -26,6 +27,9 @@ _BACKTICK_PATH_RE = re.compile(rf"(?:[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+|[A-Za-z0-9
 _PATH_CHAR = r"[A-Za-z0-9_.\[\]-]"
 _NAMED_BACKTICK_PATH_RE = re.compile(rf"(?:{_PATH_CHAR}+/(?:{_PATH_CHAR}|/)+|{_PATH_CHAR}+{_KNOWN_EXTENSION})")
 _FILE_PATH_RE = re.compile(rf"/?(?:{_PATH_CHAR}+/)*{_PATH_CHAR}+{_KNOWN_EXTENSION}")
+_ANY_EXTENSION = r"\.[A-Za-z][A-Za-z0-9_-]*"
+_SLASHED_FILE_PATH_RE = re.compile(rf"/?(?:{_PATH_CHAR}+/)+{_PATH_CHAR}*{_ANY_EXTENSION}")
+_DOTTED_NAME_RE = re.compile(rf"{_PATH_CHAR}*[A-Za-z0-9_-]{_ANY_EXTENSION}")
 _GLOB_TOKEN_RE = re.compile(r"[A-Za-z0-9_.\[\]*?/-]+")
 _GLOB_TAIL_RE = re.compile(rf"(?:{_KNOWN_EXTENSION}|\.\*)$")
 _GLOB_WILDCARD_RE = re.compile(r"(\*\*/?|\*|\?)")
@@ -73,6 +77,7 @@ def _cleaned_path_token(token: str) -> str:
 class NamedPaths:
     paths: tuple[str, ...]
     globs: tuple[str, ...]
+    dotted_names: tuple[str, ...] = ()
 
 
 def _is_glob(token: str) -> bool:
@@ -82,7 +87,8 @@ def _is_glob(token: str) -> bool:
 
 def _named_tokens(raw_tokens: Iterable[str], path_re: re.Pattern[str]) -> list[str]:
     cleaned_tokens = (_cleaned_path_token(raw) for raw in raw_tokens)
-    return [tok for tok in cleaned_tokens if tok and (_is_glob(tok) or path_re.fullmatch(tok))]
+    path_res = (path_re, _SLASHED_FILE_PATH_RE)
+    return [tok for tok in cleaned_tokens if tok and (_is_glob(tok) or any(r.fullmatch(tok) for r in path_res))]
 
 
 def _target_branch_file_paths(text: str) -> list[str]:
@@ -109,12 +115,16 @@ def _extract_path_tokens(text: str) -> NamedPaths:
     cleaned = _URL_RE.sub(" ", text)
     backticked = _BACKTICK_TOKEN_RE.findall(cleaned)
     unquoted_text = _BACKTICK_TOKEN_RE.sub(" ", cleaned)
+    unquoted_words = [part for word in unquoted_text.split() for part in word.split(",")]
     named = _named_tokens(backticked, _NAMED_BACKTICK_PATH_RE)
-    named.extend(_named_tokens((part for word in unquoted_text.split() for part in word.split(",")), _FILE_PATH_RE))
+    named.extend(_named_tokens(unquoted_words, _FILE_PATH_RE))
     named.extend(tok for raw in backticked if (tok := raw.strip().rstrip(".")) and _BACKTICK_PATH_RE.fullmatch(tok))
     named.extend(_target_branch_file_paths(unquoted_text))
     globs = tuple(tok for tok in dict.fromkeys(named) if _is_glob(tok))
-    return NamedPaths(paths=tuple(tok for tok in dict.fromkeys(named) if tok not in globs), globs=globs)
+    paths = tuple(tok for tok in dict.fromkeys(named) if tok not in globs)
+    cleaned_words = (_cleaned_path_token(raw) for raw in (*backticked, *unquoted_words))
+    dotted = (tok for tok in cleaned_words if _DOTTED_NAME_RE.fullmatch(tok) and tok not in paths)
+    return NamedPaths(paths=paths, globs=globs, dotted_names=tuple(dict.fromkeys(dotted)))
 
 
 def _path_matches_changed(tok: str, changed_paths: list[str]) -> bool:
@@ -145,9 +155,11 @@ def _is_lifted_by_run_only_path(path: str, verdict: CriterionVerdict | None, evi
 def _unproven_path(text: str, verdict: CriterionVerdict | None, evidence: PullRequestEvidence) -> str | None:
     named = _extract_path_tokens(text)
     changed_paths = list(evidence.changed_paths)
+    # why: a dotted name with an unlisted extension may be an attribute, so only a file at head counts as a named path
+    files_at_head = (tok for tok in named.dotted_names if evidence.path_exists_at_head(tok.removeprefix("./")))
     unproven_paths = (
         tok
-        for tok in named.paths
+        for tok in itertools.chain(named.paths, files_at_head)
         if not _path_matches_changed(tok, changed_paths) and not _is_lifted_by_run_only_path(tok, verdict, evidence)
     )
     unproven_globs = (glob for glob in named.globs if not _glob_matches_changed(glob, changed_paths))

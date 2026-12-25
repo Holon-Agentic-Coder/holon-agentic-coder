@@ -1,25 +1,20 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Iterable
+from collections.abc import Iterable
 from typing import Any
 
 from sandbox_executor.cli.commands._flow_terminal_evidence import ATTESTED_REASON, UNVERIFIED_REASONS
 from sandbox_executor.cli.commands._flow_terminal_pr_section import ATTESTED_ROW_NOTE, acceptance_summary
-from sandbox_executor.flow.issue_criteria import RESOLUTION_MARKER_PREFIX, is_engine_comment, normalised_criterion
+from sandbox_executor.flow.issue_criteria import MET_ROW_RE, RESOLUTION_MARKER_PREFIX, normalised_criterion
+from sandbox_executor.flow.issue_criteria import attestations as attestations
 
-_RESOLUTION_MARKER_RE = re.compile(rf"{re.escape(RESOLUTION_MARKER_PREFIX)}pr-([1-9]\d*) -->")
-_MET_ROW_RE = re.compile(r"^- met: (?P<criterion>.+?)(?: \(evidence: (?P<evidence>.+)\))?$", re.MULTILINE)
 _EVIDENCE_SEPARATOR = ", "
 UNTICKED_WITHOUT_NEW_EVIDENCE_REASON = "unticked after an earlier met report and no new evidence was cited"
 _HELD_ROW_RE = re.compile(
     rf"^- unmet: (?P<criterion>.+?) \({re.escape(UNTICKED_WITHOUT_NEW_EVIDENCE_REASON)}"
     r"(?:; evidence: (?P<evidence>.+))?\)$",
     re.MULTILINE,
-)
-_PARAGRAPH_BREAK_RE = re.compile(r"\n[ \t]*\n")
-_CLOSED_MET_LINE_RE = re.compile(
-    r"\s*Met: (?P<criterion>.+?) \(PR (?:#?[1-9]\d*|https://\S+/pull/[1-9]\d*) at head (?=[a-f]*\d)[0-9a-f]{7,40}\)\s*"
 )
 
 
@@ -44,7 +39,7 @@ def resolution_row(box: dict[str, Any]) -> str:
 def earlier_met_rows(body: str, *, with_held: bool = False) -> dict[str, frozenset[str]]:
     rows: dict[str, frozenset[str]] = {}
     # why: a held row keeps the earlier met evidence, so a rerun still holds the unticked criterion
-    for row_re in (_MET_ROW_RE, _HELD_ROW_RE) if with_held else (_MET_ROW_RE,):
+    for row_re in (MET_ROW_RE, _HELD_ROW_RE) if with_held else (MET_ROW_RE,):
         for row in row_re.finditer(body):
             cited = row.group("evidence").split(_EVIDENCE_SEPARATOR) if row.group("evidence") else ()
             rows[normalised_criterion(row.group("criterion"))] = frozenset(cited)
@@ -72,57 +67,3 @@ def resolution_header(pr_number: str, head_sha: str, evaluated: list[dict[str, A
         f"**{resolution_heading(evaluated)}** — {diff_verified_count} {verified_at_head};"
         f" {attested_count} {ATTESTED_ROW_NOTE}."
     )
-
-
-def _closed_form_attestations(comment: str) -> set[str]:
-    attested: set[str] = set()
-    for paragraph in _PARAGRAPH_BREAK_RE.split(comment):
-        matches = [_CLOSED_MET_LINE_RE.fullmatch(line) for line in paragraph.split("\n") if line.strip()]
-        if matches and all(matches):
-            attested |= {normalised_criterion(match.group("criterion")) for match in matches if match}
-    return attested
-
-
-def _met_rows_of_merged_pull_requests(
-    engine_comments: Iterable[str],
-    current_pr_number: str,
-    ticked_criteria: set[str],
-    pull_request_is_merged: Callable[[str], bool | None],
-) -> tuple[set[str], set[str]]:
-    merged_by_number: dict[str, bool | None] = {}
-    attested: set[str] = set()
-    unconfirmed: set[str] = set()
-    for body in engine_comments:
-        marker = _RESOLUTION_MARKER_RE.search(body)
-        if marker is None or marker.group(1) == str(current_pr_number):
-            continue
-        met_rows = set(earlier_met_rows(body)) & ticked_criteria
-        number = marker.group(1)
-        if met_rows and number not in merged_by_number:
-            merged_by_number[number] = pull_request_is_merged(number)
-        if met_rows and merged_by_number[number]:
-            attested |= met_rows
-        elif met_rows and merged_by_number[number] is None:
-            unconfirmed |= met_rows
-    return attested, unconfirmed - attested
-
-
-def attestations(
-    ticked_texts: Iterable[str],
-    comment_bodies: Iterable[str],
-    current_pr_number: str,
-    pull_request_is_merged: Callable[[str], bool | None],
-) -> tuple[frozenset[str], frozenset[str]]:
-    ticked_criteria = {criterion for text in ticked_texts if (criterion := normalised_criterion(text))}
-    bodies = list(comment_bodies)
-    engine_comments = [body for body in bodies if is_engine_comment(body)]
-    attested = {
-        criterion for body in bodies if not is_engine_comment(body) for criterion in _closed_form_attestations(body)
-    } & ticked_criteria
-    pending = ticked_criteria - attested
-    if not (pending and engine_comments):
-        return frozenset(attested), frozenset()
-    merged_rows, unconfirmed = _met_rows_of_merged_pull_requests(
-        engine_comments, current_pr_number, pending, pull_request_is_merged
-    )
-    return frozenset(attested | merged_rows), frozenset(unconfirmed)

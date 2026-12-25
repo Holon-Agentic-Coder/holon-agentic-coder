@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from typing import Any
 
 from sandbox_executor.acceptance_contract import STRUCK_RE, normalised_criterion, split_slice_annotation
 from sandbox_executor.flow.context import FlowContext
+from sandbox_executor.flow.github.adapter import parse_gh_json
+from sandbox_executor.flow.github.forge import GitForge
 
 FENCE_RE = re.compile(r"^\s*(?:```|~~~)")
 CHECKBOX_RE = re.compile(r"^(\s*(?:[-*+]|\d+[.)])\s+\[)([ xX])(\]\s+)(.+)$")
@@ -18,6 +20,12 @@ _SUPERSEDED_BY_REFERENCE_RE = re.compile(
 )
 _ISSUE_COMMENT_URL_RE = re.compile(r"issuecomment-(\d+)")
 _CLOSING_ISSUE_NUM_RE = re.compile(r"#?(\d+)\s*$")
+_RESOLUTION_MARKER_RE = re.compile(rf"{re.escape(RESOLUTION_MARKER_PREFIX)}pr-([1-9]\d*) -->")
+MET_ROW_RE = re.compile(r"^- met: (?P<criterion>.+?)(?: \(evidence: (?P<evidence>.+)\))?$", re.MULTILINE)
+_PARAGRAPH_BREAK_RE = re.compile(r"\n[ \t]*\n")
+_CLOSED_MET_LINE_RE = re.compile(
+    r"\s*Met: (?P<criterion>.+?) \(PR (?:#?[1-9]\d*|https://\S+/pull/[1-9]\d*) at head (?=[a-f]*\d)[0-9a-f]{7,40}\)\s*"
+)
 
 
 def is_engine_comment(body: str) -> bool:
@@ -124,3 +132,74 @@ def asked_criteria(
 ) -> list[dict[str, Any]]:
     attested = frozenset(attested_texts)
     return [box for box in boxes if not _is_judged_by_another_record(box, intent_criteria, attested)]
+
+
+def _closed_form_attestations(comment: str) -> set[str]:
+    attested: set[str] = set()
+    for paragraph in _PARAGRAPH_BREAK_RE.split(comment):
+        matches = [_CLOSED_MET_LINE_RE.fullmatch(line) for line in paragraph.split("\n") if line.strip()]
+        if matches and all(matches):
+            attested |= {normalised_criterion(match.group("criterion")) for match in matches if match}
+    return attested
+
+
+def _met_rows_of_merged_pull_requests(
+    engine_comments: Iterable[str],
+    current_pr_number: str,
+    ticked_criteria: set[str],
+    pull_request_is_merged: Callable[[str], bool | None],
+) -> tuple[set[str], set[str]]:
+    merged_by_number: dict[str, bool | None] = {}
+    attested: set[str] = set()
+    unconfirmed: set[str] = set()
+    for body in engine_comments:
+        marker = _RESOLUTION_MARKER_RE.search(body)
+        if marker is None or marker.group(1) == str(current_pr_number):
+            continue
+        met_rows = {normalised_criterion(row.group("criterion")) for row in MET_ROW_RE.finditer(body)}
+        met_rows &= ticked_criteria
+        number = marker.group(1)
+        if met_rows and number not in merged_by_number:
+            merged_by_number[number] = pull_request_is_merged(number)
+        if met_rows and merged_by_number[number]:
+            attested |= met_rows
+        elif met_rows and merged_by_number[number] is None:
+            unconfirmed |= met_rows
+    return attested, unconfirmed - attested
+
+
+def attestations(
+    ticked_texts: Iterable[str],
+    comment_bodies: Iterable[str],
+    current_pr_number: str,
+    pull_request_is_merged: Callable[[str], bool | None],
+) -> tuple[frozenset[str], frozenset[str]]:
+    ticked_criteria = {criterion for text in ticked_texts if (criterion := normalised_criterion(text))}
+    bodies = list(comment_bodies)
+    engine_comments = [body for body in bodies if is_engine_comment(body)]
+    attested = {
+        criterion for body in bodies if not is_engine_comment(body) for criterion in _closed_form_attestations(body)
+    } & ticked_criteria
+    pending = ticked_criteria - attested
+    if not (pending and engine_comments):
+        return frozenset(attested), frozenset()
+    merged_rows, unconfirmed = _met_rows_of_merged_pull_requests(
+        engine_comments, current_pr_number, pending, pull_request_is_merged
+    )
+    return frozenset(attested | merged_rows), frozenset(unconfirmed)
+
+
+def pull_request_is_merged(github: GitForge, pr_number: str) -> bool | None:
+    proc = github.gh(["pr", "view", str(pr_number), "--json", "state"])
+    data = parse_gh_json(proc.stdout) if proc.returncode == 0 else None
+    state = data.get("state") if isinstance(data, dict) else None
+    return state == "MERGED" if isinstance(state, str) and state else None
+
+
+def issue_attestations(
+    issue_data: dict[str, Any], current_pr_number: str, is_merged: Callable[[str], bool | None]
+) -> tuple[frozenset[str], frozenset[str]]:
+    boxes = (box for box in collect_issue_boxes(issue_data) if not is_superseded(str(box["text"])))
+    ticked_texts = [str(box["text"]) for box in boxes if box["checked"]]
+    bodies = [str(c.get("body") or "") for c in issue_data.get("comments") or [] if isinstance(c, dict)]
+    return attestations(ticked_texts, bodies, current_pr_number, is_merged)

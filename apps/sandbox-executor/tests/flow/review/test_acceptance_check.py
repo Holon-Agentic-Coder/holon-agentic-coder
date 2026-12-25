@@ -2,6 +2,9 @@ from __future__ import annotations
 
 import inspect
 import json
+import subprocess
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -17,6 +20,9 @@ from sandbox_executor.acceptance_contract import (
     validate_acceptance_reply,
 )
 from sandbox_executor.flow.issue_criteria import asked_criteria
+
+from tests.review_fakes import FakeEnsemble, with_clean_peers
+from tests.review_loop_stubs import EXEC_TARGET, _ensemble_ctx, _LoopStubs
 
 HEAD = "a" * 40
 OTHER_HEAD = "b" * 40
@@ -162,3 +168,144 @@ def test_asked_criteria_leaves_out_boxes_outside_the_intent_criteria() -> None:
     boxes = [_box("Add `src/feature.py`"), _box("Rewrite the scheduler")]
 
     assert asked_criteria(boxes, ("Add src/feature.py",), ()) == boxes[:1]
+
+
+CRITERIA = (
+    "The loop records the acceptance verdict",
+    "Unmet criteria reach the resolver as findings",
+    "A failed check halts the flow",
+)
+ISSUE_NUMBER = "#42"
+
+Reply = Callable[[str, Sequence[str]], dict[str, Any]]
+
+
+def _issue_body(lines: Sequence[str] = CRITERIA) -> str:
+    return "## Acceptance\n\n" + "\n".join(f"- [ ] {line}" for line in lines)
+
+
+def _issue_cli(body: str) -> Callable[[list[str], str], subprocess.CompletedProcess[str]]:
+    def run(args: list[str], _cwd: str) -> subprocess.CompletedProcess[str]:
+        assert args[:2] == ["issue", "view"]
+        return subprocess.CompletedProcess(args, 0, json.dumps({"body": body, "comments": []}), "")
+
+    return run
+
+
+def verdicts_reply(*unmet: str) -> Reply:
+    def reply(head_sha: str, criteria: Sequence[str]) -> dict[str, Any]:
+        verdicts = [
+            {"criterion": text, "verdict": "unmet" if text in unmet else "met", "reason": f"diff shows {text[:12]}"}
+            for text in criteria
+        ]
+        return {"status": "ok", "head_sha": head_sha, "verdicts": verdicts}
+
+    return reply
+
+
+def raising_reply(head_sha: str, criteria: Sequence[str]) -> dict[str, Any]:
+    raise OSError("the transport file vanished")
+
+
+def failed_reply(head_sha: str, criteria: Sequence[str]) -> dict[str, Any]:
+    return {"status": "failed", "cause": "the judge wrote no reply"}
+
+
+class ScriptedCheck:
+    def __init__(self, *replies: Reply, ensemble: FakeEnsemble | None = None) -> None:
+        self.replies = list(replies)
+        self.ensemble = ensemble
+        self.calls: list[dict[str, Any]] = []
+
+    def __call__(self, context: Any, target: Any, criteria: list[str], target_branch: str) -> dict[str, Any]:
+        passes = len(self.ensemble.calls) if self.ensemble is not None else None
+        self.calls.append({"head_sha": target.head_sha, "criteria": list(criteria), "ensemble_passes": passes})
+        reply = self.replies.pop(0) if len(self.replies) > 1 else self.replies[0]
+        return reply(target.head_sha, criteria)
+
+
+class RecordingResolver:
+    def __init__(self, disposition: str = "applied", pushed_heads: Sequence[str] = ()) -> None:
+        self.disposition = disposition
+        self.pushed_heads = list(pushed_heads)
+        self.findings: list[list[Any]] = []
+
+    def __call__(self, target, iteration, findings, action_ids, rejected_findings) -> dict[str, Any]:
+        self.findings.append(list(findings))
+        dispositions = [
+            {
+                "id": f.id,
+                "severity": f.severity,
+                "path": f.path,
+                "line": f.line,
+                "summary": f.summary,
+                "disposition": self.disposition,
+                "rejection_reason": "the diff already meets it" if self.disposition == "rejected" else None,
+                "evidence": "tests/test_app.py::test_ok passed",
+            }
+            for f in findings
+        ]
+        if self.pushed_heads:
+            return {"dispositions": dispositions, "head_sha": self.pushed_heads.pop(0), "pushed": True}
+        return {"dispositions": dispositions, "pushed": False}
+
+
+class AdvancingClock:
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def clock(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.now += seconds
+
+
+@dataclass
+class LoopSetup:
+    ensemble: FakeEnsemble | None = None
+    resolver: RecordingResolver | None = None
+    body: str | None = None
+    cli: Callable[[list[str], str], subprocess.CompletedProcess[str]] | None = None
+    max_iterations: int = 3
+    stubs: _LoopStubs | None = None
+    checkpoint: dict[str, Any] | None = None
+
+
+def run_loop(
+    tmp_path, check: ScriptedCheck | None, setup: LoopSetup | None = None, **ctx_kwargs: Any
+) -> tuple[dict[str, Any], Any]:
+    from sandbox_executor.flow import run_review_loop
+
+    setup = setup or LoopSetup()
+    ctx_kwargs.setdefault("closing_issue", ISSUE_NUMBER)
+    ctx = _ensemble_ctx(tmp_path, **ctx_kwargs)
+    if setup.checkpoint is not None:
+        _checkpointed_review(ctx, setup.checkpoint)
+    stubs = setup.stubs or _LoopStubs()
+    stubs.github.available = True
+    stubs.github.cli = setup.cli or _issue_cli(_issue_body() if setup.body is None else setup.body)
+    timing = AdvancingClock()
+    with stubs:
+        res = run_review_loop(
+            ctx,
+            target=EXEC_TARGET,
+            max_iterations=setup.max_iterations,
+            ensemble_size=3,
+            auto_pr=False,
+            run_ensemble_fn=setup.ensemble or FakeEnsemble(lambda _size: with_clean_peers([])),
+            run_resolver_fn=setup.resolver or RecordingResolver(),
+            run_acceptance_check_fn=check,
+            clock=timing.clock,
+            sleep=timing.sleep,
+            ci_wait_budget=30.0,
+        )
+    return res, ctx
+
+
+def _checkpointed_review(ctx: Any, consensus: dict[str, Any]) -> None:
+    from sandbox_executor.flow import FlowStage, StageResult, StageStatus
+
+    ctx.stage_results["review"] = StageResult(
+        stage=FlowStage.REVIEW, status=StageStatus.FAILED, payload={"consensus": consensus}
+    )

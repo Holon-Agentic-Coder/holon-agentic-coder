@@ -2,150 +2,27 @@ from __future__ import annotations
 
 import json
 import subprocess
-from collections.abc import Callable, Sequence
-from dataclasses import dataclass
 from typing import Any
 
 import pytest
 from sandbox_executor.acceptance_contract import ACCEPTANCE_RECORD_KEY
 
+from tests.flow.review.test_acceptance_check import (
+    CRITERIA,
+    LoopSetup,
+    RecordingResolver,
+    ScriptedCheck,
+    _issue_body,
+    failed_reply,
+    raising_reply,
+    run_loop,
+    verdicts_reply,
+)
 from tests.review_fakes import FakeEnsemble, objecting_reviewer, with_clean_peers
-from tests.review_loop_stubs import EXEC_TARGET, _ensemble_ctx, _LoopStubs
+from tests.review_loop_stubs import EXEC_TARGET, _LoopStubs
 from tests.test_review_loop import _real_git
 
 pytestmark = pytest.mark.usefixtures("sandboxed_clean_reviewers")
-
-CRITERIA = (
-    "The loop records the acceptance verdict",
-    "Unmet criteria reach the resolver as findings",
-    "A failed check halts the flow",
-)
-ISSUE_NUMBER = "#42"
-
-Reply = Callable[[str, Sequence[str]], dict[str, Any]]
-
-
-def _issue_body(lines: Sequence[str] = CRITERIA) -> str:
-    return "## Acceptance\n\n" + "\n".join(f"- [ ] {line}" for line in lines)
-
-
-def _issue_cli(body: str) -> Callable[[list[str], str], subprocess.CompletedProcess[str]]:
-    def run(args: list[str], _cwd: str) -> subprocess.CompletedProcess[str]:
-        assert args[:2] == ["issue", "view"]
-        return subprocess.CompletedProcess(args, 0, json.dumps({"body": body, "comments": []}), "")
-
-    return run
-
-
-def verdicts_reply(*unmet: str) -> Reply:
-    def reply(head_sha: str, criteria: Sequence[str]) -> dict[str, Any]:
-        verdicts = [
-            {"criterion": text, "verdict": "unmet" if text in unmet else "met", "reason": f"diff shows {text[:12]}"}
-            for text in criteria
-        ]
-        return {"status": "ok", "head_sha": head_sha, "verdicts": verdicts}
-
-    return reply
-
-
-def raising_reply(head_sha: str, criteria: Sequence[str]) -> dict[str, Any]:
-    raise OSError("the transport file vanished")
-
-
-def failed_reply(head_sha: str, criteria: Sequence[str]) -> dict[str, Any]:
-    return {"status": "failed", "cause": "the judge wrote no reply"}
-
-
-class ScriptedCheck:
-    def __init__(self, *replies: Reply, ensemble: FakeEnsemble | None = None) -> None:
-        self.replies = list(replies)
-        self.ensemble = ensemble
-        self.calls: list[dict[str, Any]] = []
-
-    def __call__(self, context: Any, target: Any, criteria: list[str], target_branch: str) -> dict[str, Any]:
-        passes = len(self.ensemble.calls) if self.ensemble is not None else None
-        self.calls.append({"head_sha": target.head_sha, "criteria": list(criteria), "ensemble_passes": passes})
-        reply = self.replies.pop(0) if len(self.replies) > 1 else self.replies[0]
-        return reply(target.head_sha, criteria)
-
-
-class RecordingResolver:
-    def __init__(self, disposition: str = "applied", pushed_heads: Sequence[str] = ()) -> None:
-        self.disposition = disposition
-        self.pushed_heads = list(pushed_heads)
-        self.findings: list[list[Any]] = []
-
-    def __call__(self, target, iteration, findings, action_ids, rejected_findings) -> dict[str, Any]:
-        self.findings.append(list(findings))
-        dispositions = [
-            {
-                "id": f.id,
-                "severity": f.severity,
-                "path": f.path,
-                "line": f.line,
-                "summary": f.summary,
-                "disposition": self.disposition,
-                "rejection_reason": "the diff already meets it" if self.disposition == "rejected" else None,
-                "evidence": "tests/test_app.py::test_ok passed",
-            }
-            for f in findings
-        ]
-        if self.pushed_heads:
-            return {"dispositions": dispositions, "head_sha": self.pushed_heads.pop(0), "pushed": True}
-        return {"dispositions": dispositions, "pushed": False}
-
-
-class AdvancingClock:
-    def __init__(self) -> None:
-        self.now = 0.0
-
-    def clock(self) -> float:
-        return self.now
-
-    def sleep(self, seconds: float) -> None:
-        self.now += seconds
-
-
-@dataclass
-class LoopSetup:
-    ensemble: FakeEnsemble | None = None
-    resolver: RecordingResolver | None = None
-    body: str | None = None
-    cli: Callable[[list[str], str], subprocess.CompletedProcess[str]] | None = None
-    max_iterations: int = 3
-    stubs: _LoopStubs | None = None
-    checkpoint: dict[str, Any] | None = None
-
-
-def run_loop(
-    tmp_path, check: ScriptedCheck | None, setup: LoopSetup | None = None, **ctx_kwargs: Any
-) -> tuple[dict[str, Any], Any]:
-    from sandbox_executor.flow import run_review_loop
-
-    setup = setup or LoopSetup()
-    ctx_kwargs.setdefault("closing_issue", ISSUE_NUMBER)
-    ctx = _ensemble_ctx(tmp_path, **ctx_kwargs)
-    if setup.checkpoint is not None:
-        _checkpointed_review(ctx, setup.checkpoint)
-    stubs = setup.stubs or _LoopStubs()
-    stubs.github.available = True
-    stubs.github.cli = setup.cli or _issue_cli(_issue_body() if setup.body is None else setup.body)
-    timing = AdvancingClock()
-    with stubs:
-        res = run_review_loop(
-            ctx,
-            target=EXEC_TARGET,
-            max_iterations=setup.max_iterations,
-            ensemble_size=3,
-            auto_pr=False,
-            run_ensemble_fn=setup.ensemble or FakeEnsemble(lambda _size: with_clean_peers([])),
-            run_resolver_fn=setup.resolver or RecordingResolver(),
-            run_acceptance_check_fn=check,
-            clock=timing.clock,
-            sleep=timing.sleep,
-            ci_wait_budget=30.0,
-        )
-    return res, ctx
 
 
 def test_all_met_on_the_first_check_records_consensus_and_the_record(tmp_path):
@@ -325,14 +202,6 @@ def _commit(repo: Any, path: str, text: str) -> str:
     return _real_git(repo, "rev-parse", "HEAD")
 
 
-def _checkpointed_review(ctx: Any, consensus: dict[str, Any]) -> None:
-    from sandbox_executor.flow import FlowStage, StageResult, StageStatus
-
-    ctx.stage_results["review"] = StageResult(
-        stage=FlowStage.REVIEW, status=StageStatus.FAILED, payload={"consensus": consensus}
-    )
-
-
 def _record_at(head_sha: str, *unmet: str) -> dict[str, Any]:
     reply = verdicts_reply(*unmet)(head_sha, CRITERIA)
     return {"head_sha": head_sha, "criteria": list(CRITERIA), "verdicts": reply["verdicts"]}
@@ -385,3 +254,28 @@ def test_a_ledger_only_commit_reuses_the_record_and_a_code_commit_checks_again(t
     assert reused["consensus"][ACCEPTANCE_RECORD_KEY]["covers_head_sha"] == ledger_only
     assert [call["head_sha"] for call in fresh_check.calls] == [code_change]
     assert rechecked["consensus"][ACCEPTANCE_RECORD_KEY]["head_sha"] == code_change
+
+
+def _attesting_issue_cli(merged_state: str | None) -> Any:
+    body = _issue_body(CRITERIA).replace(f"- [ ] {CRITERIA[0]}", f"- [x] {CRITERIA[0]}")
+    comments = [{"body": f"- met: {CRITERIA[0]}\n\n<!-- holon-acceptance-sync:pr-40 -->"}]
+
+    def run(args: list[str], _cwd: str) -> subprocess.CompletedProcess[str]:
+        if args[:3] == ["pr", "view", "40"]:
+            state = {"state": merged_state} if merged_state else {}
+            return subprocess.CompletedProcess(args, 0 if merged_state else 1, json.dumps(state), "")
+        assert args[:2] == ["issue", "view"]
+        return subprocess.CompletedProcess(args, 0, json.dumps({"body": body, "comments": comments}), "")
+
+    return run
+
+
+@pytest.mark.parametrize(("merged_state", "asked"), [("MERGED", CRITERIA[1:]), ("OPEN", CRITERIA), (None, CRITERIA)])
+def test_a_ticked_box_an_earlier_merged_pull_request_attests_is_not_asked(tmp_path, merged_state, asked):
+    check = ScriptedCheck(verdicts_reply())
+
+    res, _ctx = run_loop(tmp_path, check, LoopSetup(cli=_attesting_issue_cli(merged_state)))
+
+    assert check.calls[0]["criteria"] == list(asked)
+    assert res["consensus"]["approved"] is True
+    assert res["consensus"][ACCEPTANCE_RECORD_KEY]["criteria"] == list(asked)

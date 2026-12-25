@@ -1,22 +1,19 @@
 from __future__ import annotations
 
-import argparse
-import json
-from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import pytest
-from sandbox_executor.acceptance_contract import ACCEPTANCE_RECORD_KEY, MET, UNMET, acceptance_request
-from sandbox_executor.entrypoint import acceptance_check
+from sandbox_executor.acceptance_contract import ACCEPTANCE_RECORD_KEY, UNMET
 from sandbox_executor.turns import TurnResult
 
-from tests.cli.acceptance_record_support import JUDGED_MET, with_review_record
+from tests.cli.acceptance_record_support import with_review_record
 from tests.cli.test_flow_terminal_card_move import CALIBRATION_PATH, _make_context
 from tests.cli.test_flow_terminal_record import HeadFakeGh, _gate
-from tests.flow.review.test_acceptance_check_loop import LoopSetup, RecordingResolver, run_loop
-from tests.test_acceptance_check_entrypoint import _install_turn
+from tests.flow.review.test_acceptance_check import LoopSetup, RecordingResolver, run_loop
+from tests.test_acceptance_check_entrypoint import RunnerBackedCheck
 
 pytestmark = pytest.mark.usefixtures("sandboxed_clean_reviewers")
 
@@ -261,40 +258,6 @@ def test_every_replay_names_existing_unmet_criteria_beside_met_ones(replay: Repl
     assert all(path.startswith((APP, "docs/")) for path in replay.changed_paths)
 
 
-@dataclass
-class RunnerBackedCheck:
-    monkeypatch: pytest.MonkeyPatch
-    workspace: Path
-    replay: Replay
-    turn: TurnResult
-    calls: list[dict[str, Any]] = field(default_factory=list)
-
-    def judge_reply(self, head_sha: str, criteria: Sequence[str]) -> dict[str, Any]:
-        entries = [
-            {"criterion": text, "verdict": UNMET, "reason": self.replay.unmet[number]}
-            if number in self.replay.unmet
-            else {"criterion": text, "verdict": MET, "reason": JUDGED_MET}
-            for number, text in enumerate(criteria, start=1)
-        ]
-        return {"head_sha": head_sha, "criteria": entries}
-
-    def __call__(self, context: Any, target: Any, criteria: list[str], target_branch: str) -> dict[str, Any]:
-        self.calls.append({"head_sha": target.head_sha, "criteria": list(criteria)})
-        judge_dir = self.workspace / f"judge-{len(self.calls)}"
-        _install_turn(self.monkeypatch, judge_dir, self.judge_reply(target.head_sha, criteria), self.turn)
-        request_file = self.workspace / f"request-{len(self.calls)}.json"
-        diff = "".join(f"diff --git a/{path} b/{path}\n" for path in self.replay.changed_paths)
-        request = acceptance_request(criteria, diff, target.head_sha)
-        request_file.write_text(json.dumps(request), encoding="utf-8")
-        result_file = self.workspace / f"result-{len(self.calls)}.json"
-        args = argparse.Namespace(acceptance_request_file=str(request_file), result_file=str(result_file))
-        exit_code = acceptance_check.run(args, str(judge_dir), "fake-agent", "fake-model", target_branch)
-        result = json.loads(result_file.read_text(encoding="utf-8"))
-        if exit_code != 0:
-            return {"status": "failed", "cause": result.get("cause") or f"the container exited with code {exit_code}"}
-        return result
-
-
 @dataclass(frozen=True)
 class LoopReplay:
     consensus: dict[str, Any]
@@ -305,7 +268,7 @@ class LoopReplay:
 def replay_loop(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, replay: Replay, turn: TurnResult) -> LoopReplay:
     workspace = tmp_path / "loop"
     workspace.mkdir()
-    check = RunnerBackedCheck(monkeypatch, tmp_path, replay, turn)
+    check = RunnerBackedCheck(monkeypatch, tmp_path, replay.unmet, replay.changed_paths, turn)
     resolver = RecordingResolver()
     result, _ctx = run_loop(workspace, check, LoopSetup(body=replay.issue_body(), resolver=resolver, max_iterations=2))
     return LoopReplay(result["consensus"], resolver, check)

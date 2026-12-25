@@ -665,7 +665,7 @@ def test_a_criterion_unticked_after_its_met_report_stays_unticked_on_every_rerun
 def test_an_unverified_run_whose_comment_tick_fails_writes_no_met_row(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(acceptance_mod, "_pull_request_is_merged", lambda _adapter, _number: None)
+    monkeypatch.setattr(acceptance_mod, "pull_request_is_merged", lambda _adapter, _number: None)
     earlier = {"id": 779, "body": "- met: Rollout agreed\n\n<!-- holon-acceptance-sync:pr-40 -->"}
     follow_up = {"id": 780, "body": "Follow-up:\n- [ ] Verify `src/extra.py`"}
     gh = RecordingGh(
@@ -681,3 +681,30 @@ def test_an_unverified_run_whose_comment_tick_fails_writes_no_met_row(
     assert "- [ ] Verify `src/extra.py`" in gh.issue_comments[1]["body"]
     assert "issue comment" not in gh.subcommands()
     assert not any("pr-42" in comment["body"] for comment in gh.issue_comments)
+
+
+def test_a_ticked_box_an_earlier_merged_pull_request_attests_is_not_asked_of_the_record(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked_of_record: list[list[str]] = []
+    judge = acceptance_mod.recorded_verdicts
+
+    def recording(context: FlowContext, repo_dir: str, head_sha: str, asked: Any) -> Any:
+        asked_of_record.append(list(asked))
+        return judge(context, repo_dir, head_sha, asked)
+
+    monkeypatch.setattr(acceptance_mod, "recorded_verdicts", recording)
+    monkeypatch.setattr(acceptance_mod, "pull_request_is_merged", lambda _adapter, number: number == "40")
+    earlier = {"id": 779, "body": "- met: Rollout agreed\n\n<!-- holon-acceptance-sync:pr-40 -->"}
+    gh = RecordingGh(
+        diff_paths=[CALIBRATION_PATH, "src/feature.py"],
+        issue_body="- [x] Rollout agreed\n- [ ] Update `src/feature.py`\n",
+        issue_comments=[earlier],
+    )
+    _wire_gate(monkeypatch, gh)
+
+    assert apply_terminal_gate(_make_context(tmp_path), 0, {}) == 0
+
+    assert asked_of_record == [["Update `src/feature.py`"]]
+    assert "- [x] Update `src/feature.py`" in gh.issue_body
+    assert "- attested: Rollout agreed" in gh.issue_comments[-1]["body"]

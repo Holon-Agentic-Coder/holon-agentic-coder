@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import functools
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath
 from typing import Any
@@ -31,9 +31,9 @@ class RecordedVerdicts:
     missing_cause: str | None = None
 
 
-def asked_texts(context: FlowContext, issue_data: dict[str, Any]) -> list[str]:
+def asked_texts(context: FlowContext, issue_data: dict[str, Any], attested: Iterable[str]) -> list[str]:
     # why: the review loop reads the asked criteria the same way, so the record matches the issue at gate time
-    boxes = asked_criteria(collect_issue_boxes(issue_data), intent_criteria(context), ())
+    boxes = asked_criteria(collect_issue_boxes(issue_data), intent_criteria(context), attested)
     return [str(box["text"]) for box in boxes]
 
 

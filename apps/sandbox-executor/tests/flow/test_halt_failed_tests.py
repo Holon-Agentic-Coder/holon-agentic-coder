@@ -1,0 +1,235 @@
+from __future__ import annotations
+
+import json
+import subprocess
+from collections.abc import Iterator, Mapping
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from sandbox_executor.entrypoint import executor_test_run
+from sandbox_executor.entrypoint.test_failure_classify import ShortSummaryRunner
+from sandbox_executor.flow import FlowContext, FlowStage, PipelineEngine, StageResult, StageStatus
+from sandbox_executor.flow.checkpoint import load_checkpoint
+from sandbox_executor.flow.review import consolidated_verification, local_tests, streaming_dispatch
+from sandbox_executor.flow.stages import child_parent_sync, codemod_executor
+from sandbox_executor.flow.stages.child_parent_sync import _sync_and_retest_child
+from sandbox_executor.flow.test_evidence import _recorded_test_fields, _test_results_package
+from sandbox_executor.last_test_run import NO_TEST_NAME_FOUND, forget_test_runs, last_failed_tests
+
+from tests.flow.stages import test_child_parent_sync as child_sync_tests
+from tests.process_helpers import checked_git
+
+ready = child_sync_tests.ready
+
+FAILED_ID = "tests/test_app.py::test_adds"
+ERRORED_ID = "tests/test_app.py::test_divides"
+HALT_LINE = f"halted: failed tests: {FAILED_ID}, {ERRORED_ID}"
+PASSING_OUTPUT = "tests/test_app.py ...\n3 passed in 0.4s\n"
+
+
+def pytest_output(*failed_ids: str, errored_ids: tuple[str, ...] = ()) -> str:
+    summary = [f"FAILED {test_id} - AssertionError: assert 1 == 2" for test_id in failed_ids]
+    summary += [f"[gw1] ERROR {test_id} - ZeroDivisionError" for test_id in errored_ids]
+    counts = f"{len(failed_ids)} failed, {len(errored_ids)} error, 3 passed in 0.5s"
+    return "\n".join(["tests/test_app.py F.E..", "=== short test summary info ===", *summary, f"=== {counts} ==="])
+
+
+FAILING_OUTPUT = pytest_output(FAILED_ID, errored_ids=(ERRORED_ID,))
+
+
+class FakeTestProcess:
+    def __init__(self) -> None:
+        self.outputs: list[tuple[int, str]] = []
+        self.commands: list[list[str]] = []
+
+    def __call__(
+        self, argv: list[str], cwd: str, timeout: float, env: Mapping[str, str] | None = None
+    ) -> subprocess.CompletedProcess[str]:
+        self.commands.append(list(argv))
+        returncode, stdout = self.outputs.pop(0) if self.outputs else (1, FAILING_OUTPUT)
+        return subprocess.CompletedProcess(argv, returncode, stdout=stdout, stderr="")
+
+
+@pytest.fixture(autouse=True)
+def no_earlier_test_run() -> Iterator[None]:
+    forget_test_runs()
+    yield
+    forget_test_runs()
+
+
+@pytest.fixture
+def test_process(monkeypatch: pytest.MonkeyPatch) -> FakeTestProcess:
+    process = FakeTestProcess()
+    monkeypatch.setattr(local_tests, "run_measurement", local_tests._measure_with_short_summary)
+    monkeypatch.setattr(ShortSummaryRunner.__init__, "__defaults__", (process,))
+    return process
+
+
+@pytest.fixture
+def app_repo(tmp_path: Path) -> Path:
+    repo = tmp_path / "app"
+    (repo / "tests").mkdir(parents=True)
+    (repo / "app.py").write_text("VALUE = 1\n")
+    (repo / "tests" / "test_app.py").write_text("def test_adds():\n    assert True\n")
+    checked_git(repo, "init", "-q", "-b", "main")
+    checked_git(repo, "add", "-A")
+    checked_git(repo, "commit", "-q", "-m", "init")
+    return repo
+
+
+def record_halt(checkpoint_dir: Path, result: StageResult) -> dict[str, Any]:
+    checkpoint_dir.mkdir(exist_ok=True)
+    context = FlowContext(intent_data={"slug": "halt"}, token_reduce=False)
+    engine = PipelineEngine(context, checkpoint_path=str(checkpoint_dir / "checkpoint.json"))
+    engine._record_stage(result.stage, result)
+    return {"logs": context.logs, "checkpoint": json.loads((checkpoint_dir / "checkpoint.json").read_text())}
+
+
+def saved_payload(recorded: dict[str, Any], stage: FlowStage) -> dict[str, Any]:
+    return recorded["checkpoint"]["context"]["stage_results"][stage.value]["payload"]
+
+
+def assert_names_logged_and_saved(recorded: dict[str, Any], stage: FlowStage) -> None:
+    assert any(f"Stage '{stage.value}' {HALT_LINE}" in line for line in recorded["logs"])
+    assert saved_payload(recorded, stage)["failed_tests"] == {"names": [FAILED_ID, ERRORED_ID], "omitted": 0}
+
+
+def test_a_codemod_run_with_failing_tests_names_them_in_the_halt_log_and_checkpoint(tmp_path, app_repo, test_process):
+    failure, measurement = codemod_executor._verification_measurement(str(app_repo), lambda *_: 0)
+
+    assert failure is not None and measurement is not None
+    recorded = record_halt(tmp_path, StageResult(stage=FlowStage.EXECUTE, status=StageStatus.FAILED, error=failure))
+    assert_names_logged_and_saved(recorded, FlowStage.EXECUTE)
+    assert test_process.commands == [["uv", "run", "task", "test"]]
+
+
+def test_a_targeted_consolidated_tree_verification_names_the_failed_tests(
+    tmp_path, app_repo, test_process, monkeypatch
+):
+    lint = subprocess.CompletedProcess(["uv", "run", "task", "lint"], 0, stdout="", stderr="")
+    monkeypatch.setattr(consolidated_verification, "_runner", lambda *_args, **_kwargs: lint)
+    context = FlowContext(repo_dir=str(app_repo), targeted_review_tests=True)
+    verify = streaming_dispatch._consolidated_tree_verifier(context, [SimpleNamespace(path="tests/test_app.py")])
+
+    verdict = verify(str(app_repo))
+
+    assert verdict.tests_passed is False
+    assert "tests/test_app.py" in test_process.commands[0]
+    halt = StageResult(stage=FlowStage.REVIEW, status=StageStatus.HALTED_FOR_HUMAN, error="fixes not consolidated")
+    assert_names_logged_and_saved(record_halt(tmp_path, halt), FlowStage.REVIEW)
+
+
+def test_the_stage_4_local_tests_name_the_failed_tests(tmp_path, app_repo, test_process, monkeypatch):
+    monkeypatch.setattr(local_tests, "_review_failure_loop", lambda *_: None)
+    context = FlowContext(repo_dir=str(app_repo), execution_branch="I-1-x/P-2-a-b/E-3-a-b/_")
+    stage_3 = {"test_pass_rate": 0.5, "tests_failed": 1, "head_sha": "stage3sha"}
+    context.stage_results["execute"] = StageResult(stage=FlowStage.EXECUTE, status=StageStatus.SUCCESS, payload=stage_3)
+
+    rate, failed = local_tests._ReviewTestGate(context, str(app_repo)).evidence({"source": "local_tests"})
+
+    assert (failed, rate) == (True, 0.6)
+    halt = StageResult(stage=FlowStage.REVIEW, status=StageStatus.HALTED_FOR_HUMAN, error="local tests failed")
+    assert_names_logged_and_saved(record_halt(tmp_path, halt), FlowStage.REVIEW)
+
+
+def test_the_child_re_test_after_the_parent_sync_names_the_failed_tests(tmp_path, ready, test_process):
+    with pytest.MonkeyPatch.context() as real_seam:
+        real_seam.setattr(child_parent_sync, "run_synced_head_tests", None)
+        gate = _sync_and_retest_child(ready.context, child_sync_tests.PAYLOAD, ready.entry)
+
+    assert gate.error is not None and gate.error.endswith(f"; failed tests: {FAILED_ID}, {ERRORED_ID}")
+    assert ready.entry["failed_tests"] == {"names": [FAILED_ID, ERRORED_ID], "omitted": 0}
+    payload = {"decomposed": True, "children_progress": [dict(ready.entry)]}
+    halt = StageResult(stage=FlowStage.EXECUTE, status=StageStatus.FAILED, error=gate.error, payload=payload)
+    forget_test_runs()
+    assert_names_logged_and_saved(record_halt(tmp_path / "parent", halt), FlowStage.EXECUTE)
+
+
+def test_a_passing_child_re_test_drops_the_names_of_an_earlier_failing_one(ready, test_process):
+    ready.entry["failed_tests"] = {"names": [FAILED_ID], "omitted": 0}
+    test_process.outputs.append((0, PASSING_OUTPUT))
+    with pytest.MonkeyPatch.context() as real_seam:
+        real_seam.setattr(child_parent_sync, "run_synced_head_tests", None)
+        gate = _sync_and_retest_child(ready.context, child_sync_tests.PAYLOAD, ready.entry)
+
+    assert gate.error is None
+    assert "failed_tests" not in ready.entry
+
+
+def test_the_stage_3_executor_row_carries_the_names_into_the_execute_payload_and_checkpoint(tmp_path, test_process):
+    repo = SimpleNamespace(run=lambda *_args, **_kwargs: SimpleNamespace(returncode=0, stdout=""))
+    summary_row = executor_test_run.measure_executor_tests(str(tmp_path), repo, "success", failure_loop=lambda *_: None)
+    payload = {"exit_code": 0, **_recorded_test_fields(summary_row)}
+    halt = StageResult(stage=FlowStage.EXECUTE, status=StageStatus.FAILED, error="tests failed", payload=payload)
+
+    recorded = record_halt(tmp_path, halt)
+
+    assert saved_payload(recorded, FlowStage.EXECUTE)["test_failed_names"] == {
+        "names": [FAILED_ID, ERRORED_ID],
+        "omitted": 0,
+    }
+    assert_names_logged_and_saved(recorded, FlowStage.EXECUTE)
+
+
+def test_a_failing_run_whose_output_names_no_test_says_so(tmp_path, app_repo, test_process):
+    test_process.outputs.append((124, "Timeout: the test run was killed\n"))
+    codemod_executor._verification_measurement(str(app_repo), lambda *_: 0)
+
+    recorded = record_halt(tmp_path, StageResult(stage=FlowStage.EXECUTE, status=StageStatus.FAILED, error="x"))
+
+    assert any(f"Stage 'execute' halted: {NO_TEST_NAME_FOUND}" in line for line in recorded["logs"])
+    assert saved_payload(recorded, FlowStage.EXECUTE)["failed_tests"]["no_test_name_found"] is True
+
+
+def test_a_halt_after_green_tests_claims_no_names(tmp_path, app_repo, test_process):
+    test_process.outputs += [(1, FAILING_OUTPUT), (0, PASSING_OUTPUT)]
+    codemod_executor._verification_measurement(str(app_repo), lambda *_: 0)
+    codemod_executor._verification_measurement(str(app_repo), lambda *_: 0)
+
+    recorded = record_halt(tmp_path, StageResult(stage=FlowStage.PLAN, status=StageStatus.FAILED, error="no plan"))
+
+    assert "failed_tests" not in saved_payload(recorded, FlowStage.PLAN)
+    assert not any("failed tests" in line for line in recorded["logs"])
+
+
+def test_naming_the_failed_tests_changes_no_status_error_or_halt(tmp_path, app_repo, test_process):
+    unnamed = record_halt(tmp_path / "unnamed", _halted_review())
+    codemod_executor._verification_measurement(str(app_repo), lambda *_: 0)
+    named = record_halt(tmp_path / "named", _halted_review())
+
+    def verdict(recorded: dict[str, Any]) -> tuple[Any, ...]:
+        saved = recorded["checkpoint"]["context"]["stage_results"]["review"]
+        return saved["status"], saved["error"], saved["payload"].get("verdict")
+
+    assert verdict(named) == verdict(unnamed) == ("halted_for_human", "consensus not reached", "REJECTED")
+    assert "failed_tests" in saved_payload(named, FlowStage.REVIEW)
+
+
+def _halted_review() -> StageResult:
+    payload = {"verdict": "REJECTED"}
+    return StageResult(FlowStage.REVIEW, StageStatus.HALTED_FOR_HUMAN, error="consensus not reached", payload=payload)
+
+
+def test_a_pipeline_run_starts_with_no_test_run_of_an_earlier_run(tmp_path, test_process, app_repo, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    codemod_executor._verification_measurement(str(app_repo), lambda *_: 0)
+    assert last_failed_tests() is not None
+    context = FlowContext(repo_dir=str(tmp_path), target_worktree=str(tmp_path), intent_branch=None, token_reduce=False)
+
+    PipelineEngine(context, checkpoint_path=str(tmp_path / "checkpoint.json")).run()
+
+    assert last_failed_tests() is None
+
+
+def test_a_checkpoint_written_before_the_names_existed_loads_as_it_did(tmp_path):
+    row = {"test_pass_rate": 0.5, "tests_failed": 1, "tests_passed": 1, "test_exit_code": 1}
+    result = StageResult(stage=FlowStage.EXECUTE, status=StageStatus.FAILED, payload=_recorded_test_fields(row))
+    recorded = record_halt(tmp_path, result)
+
+    restored = load_checkpoint(tmp_path / "checkpoint.json").context.stage_results["execute"]
+
+    assert "failed_tests" not in restored.payload and "test_failed_names" not in restored.payload
+    assert restored.payload == saved_payload(recorded, FlowStage.EXECUTE)
+    assert "failed_names" not in _test_results_package(restored.payload, 0.5, 1)

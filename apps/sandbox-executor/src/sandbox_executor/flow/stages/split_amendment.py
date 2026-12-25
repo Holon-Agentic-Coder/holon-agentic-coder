@@ -70,20 +70,18 @@ def _snapshot_split_amendment(context: FlowContext, changed_fields: Sequence[str
     )
 
 
-def _slugs_of(children: Sequence[tuple[int, str]]) -> str:
-    return ", ".join(f"'{slug}'" for _, slug in children)
-
-
 def _log_split_amendment(context: FlowContext, amendment: _SplitAmendment) -> None:
+    pending = ", ".join(f"'{slug}'" for _, slug in amendment.pending_children)
+    merged = ", ".join(f"'{slug}'" for _, slug in amendment.merged_children)
     context.log(amendment.describe())
     if amendment.pending_children:
         context.log(
-            f"Amended intent: sub-intent(s) {_slugs_of(amendment.pending_children)} not yet merged receive the "
+            f"Amended intent: sub-intent(s) {pending} not yet merged receive the "
             "amended parent goal, constraints and acceptance criteria."
         )
     if amendment.merged_children:
         context.log(
-            f"Amended intent: sub-intent(s) {_slugs_of(amendment.merged_children)} already merged are neither run "
+            f"Amended intent: sub-intent(s) {merged} already merged are neither run "
             "again nor rewritten; what the amendment changes for their work is left to the review and resolve of the "
             "combined pull request."
         )

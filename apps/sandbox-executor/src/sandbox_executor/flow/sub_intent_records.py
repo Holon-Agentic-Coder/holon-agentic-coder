@@ -87,10 +87,6 @@ def _item_sub_intent(item: dict[str, Any], index: int) -> dict[str, str]:
     return {"slug": slug, "acceptance": acceptance}
 
 
-def _original_acceptance(recorded_acceptance: str) -> str:
-    return recorded_acceptance.partition(_AMENDED_PARENT_HEADING)[0]
-
-
 def _match_records_to_items(
     items: list[dict[str, Any]], records: list[_SubIntentRecord]
 ) -> dict[int, _SubIntentRecord]:
@@ -105,7 +101,9 @@ def _match_records_to_items(
             candidates = [record for record in unused if record.slug == wanted["slug"]]
             if exact:
                 candidates = [
-                    record for record in candidates if _original_acceptance(record.acceptance) == wanted["acceptance"]
+                    record
+                    for record in candidates
+                    if record.acceptance.partition(_AMENDED_PARENT_HEADING)[0] == wanted["acceptance"]
                 ]
             record = next(iter(candidates), None)
             if record is not None:

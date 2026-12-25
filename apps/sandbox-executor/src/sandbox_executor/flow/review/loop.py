@@ -217,6 +217,7 @@ def run_review_loop(  # noqa: PLR0913
     *,
     run_ensemble_fn: Callable[..., list[ReviewerResult]] | None = None,
     run_resolver_fn: Callable[..., Any] | None = None,
+    run_acceptance_check_fn: Callable[..., dict[str, Any]] | None = None,
     skip_post: bool = False,
     defer_ci_settle: bool = False,
     first_iteration: int = 1,
@@ -280,6 +281,7 @@ def run_review_loop(  # noqa: PLR0913
         skip_post,
         auto_pr,
         reviewer_concurrency,
+        run_acceptance_check_fn=run_acceptance_check_fn,
     )
     refused = _prepare_target_and_pr(rt, state)
     if (merged_res := _merged_pr_after_prepare(rt, state, refused)) is not None:

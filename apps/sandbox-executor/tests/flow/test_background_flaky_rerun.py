@@ -20,7 +20,6 @@ from sandbox_executor.flow.review.background_measurement_record import (
 )
 from sandbox_executor.flow.review.background_stage_lifetime import stage_measurement
 from sandbox_executor.flow.review.background_suite_process import suite_record_path
-from sandbox_executor.review_ensemble import ConsensusVerdict
 
 from tests.flow.github.fake_github import FakeGitHub, checks_for, merge_view
 from tests.flow.helpers import StubSuiteSpawns, _append_jsonl, _git, _verified_diff
@@ -129,16 +128,13 @@ def _green_ci_pass(context: FlowContext) -> dict[str, Any]:
         return _real_pass(context, FakeGitHub(standing_view=merge_view(), checks=checks, head_sha=head))
 
 
-def _unconsulted_pass(context: FlowContext) -> dict[str, Any]:
+def _settled_unjudged_pass(context: FlowContext) -> dict[str, Any]:
     local_tests._ReviewTestGate(context, context.target_worktree)
-    quota = "the reviewer exited with code 3 (quota (resets 2026-11-27T10:30Z): error: quota reached"
-    reviewer = {"index": 0, "status": "FAILED", "verdict": None, "failure_reason": quota}
-    return {
-        "consensus": {"approved": False, "status": "failed"},
-        "mergeability": {"is_dirty": False},
-        "reviewers": [reviewer],
-        "ensemble_verdict": str(ConsensusVerdict.FAILED),
-    }
+    measurement = stage_measurement(context)
+    assert measurement is not None
+    # why: reading the result waits for the run, so close never races an unfinished suite thread.
+    assert measurement.result_for(_git(Path(context.target_worktree), "rev-parse", "HEAD")) is not None
+    return {"consensus": {"approved": False, "status": "failed"}, "mergeability": {"is_dirty": False}}
 
 
 def _run_stage(context: FlowContext, passes: list[Callable[..., dict[str, Any]]]) -> StageResult:
@@ -170,10 +166,6 @@ def _assert_nothing_left(repo: Path, context: FlowContext, spawns: StubSuiteSpaw
     assert _git(repo, "worktree", "list", "--porcelain").count("worktree ") == 1
     assert all(not Path(checkout).parent.exists() for checkout in spawns.checkouts)
     assert not Path(suite_record_path(str(repo))).exists()
-
-
-def _test_failure_evidence(context: FlowContext) -> dict[str, Any]:
-    return context.review_state["test_loop_result"]["ci_checks"].get("test_failure") or {}
 
 
 def test_flaky_ids_that_pass_every_time_let_the_flow_go_on_with_one_full_suite(
@@ -249,7 +241,7 @@ def test_an_id_that_fails_again_blocks_and_reaches_the_resolver(
     assert result.status != StageStatus.APPROVED
     assert len(background_suite_spawns.spawned()) == 1 and no_foreground_suite == []
     assert failing_id_reruns.calls == [(FLAKY_ID,)] * 2
-    evidence = _test_failure_evidence(context)
+    evidence = context.review_state["test_loop_result"]["ci_checks"]["test_failure"]
     assert (evidence["status"], evidence["failing_ids"]) == ("blocked", [FLAKY_ID])
     assert [len(rows) for rows in _failed_and_flaky_rows(context)] == [1, 0]
     _assert_nothing_left(repo, context, background_suite_spawns)
@@ -296,7 +288,7 @@ def test_a_resume_without_the_linked_row_reruns_only_the_ids(
 ):
     background_suite_spawns.outcome = FAILED_SUITE
     first = _deferred_context(repo)
-    _run_stage(first, [_unconsulted_pass, _unconsulted_pass])
+    _run_stage(first, [_settled_unjudged_pass])
     assert [len(rows) for rows in _failed_and_flaky_rows(first)] == [1, 0]
     assert failing_id_reruns.calls == []
 

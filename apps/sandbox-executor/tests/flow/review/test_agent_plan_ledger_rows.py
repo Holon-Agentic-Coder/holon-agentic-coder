@@ -139,28 +139,35 @@ def _commit_in_container(seed: Path, head: str, monkeypatch: pytest.MonkeyPatch)
 
 
 @pytest.mark.parametrize("ledger_path", [PLANS, PENDING_PLANS])
-def test_an_in_container_resolver_commit_of_a_forged_plan_row_is_refused(
-    seeded: tuple[Path, Path, str], monkeypatch: pytest.MonkeyPatch, ledger_path: str
+def test_an_in_container_forged_plan_row_only_warns_and_the_host_refuses_the_push(
+    seeded: tuple[Path, Path, str],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    ledger_path: str,
 ) -> None:
     _remote, seed, head = seeded
     _forge(seed, ledger_path)
 
     new_head, error = _commit_in_container(seed, head, monkeypatch)
 
-    assert new_head == head
-    assert error is not None and error.startswith(PLAN_LEDGER_AGENT_EDIT) and ledger_path in error
-    assert _git(seed, "rev-parse", "HEAD") == head
+    assert error is None and new_head != head
+    assert f"warning: {PLAN_LEDGER_AGENT_EDIT}" in capsys.readouterr().err
+    refusal = range_plan_ledger_refusal(str(seed), head, new_head)
+    assert refusal is not None and refusal.startswith(PLAN_LEDGER_AGENT_EDIT) and ledger_path in refusal
 
 
-def test_an_uncommitted_plan_row_edit_in_the_container_is_refused(
-    seeded: tuple[Path, Path, str], monkeypatch: pytest.MonkeyPatch
+def test_an_uncommitted_plan_row_edit_in_the_container_only_warns_and_the_host_refuses_the_push(
+    seeded: tuple[Path, Path, str], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     _remote, seed, head = seeded
     _write(seed, {**_append_row(seed, PLANS, FORGED_ROW), "src/app.py": "x = 2\n"})
 
     new_head, error = _commit_in_container(seed, head, monkeypatch)
 
-    assert new_head == head and error is not None and error.startswith(PLAN_LEDGER_AGENT_EDIT)
+    assert error is None and new_head != head
+    assert f"warning: {PLAN_LEDGER_AGENT_EDIT}" in capsys.readouterr().err
+    refusal = range_plan_ledger_refusal(str(seed), head, new_head)
+    assert refusal is not None and refusal.startswith(PLAN_LEDGER_AGENT_EDIT)
 
 
 @pytest.fixture

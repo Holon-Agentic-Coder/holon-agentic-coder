@@ -276,9 +276,9 @@ def _commit_resolution(
     if opts.dry_run:
         return dispositions, initial_head, False, False, None
 
-    if ledger_refusal := worktree_plan_ledger_refusal(repo_dir):
-        cb.log_stderr(f"Resolver: {ledger_refusal}")
-        return dispositions, initial_head, False, False, ledger_refusal
+    # why: an early warning only; the host snapshot restores plans rows after the role and refuses the push
+    if ledger_warning := worktree_plan_ledger_refusal(repo_dir):
+        cb.log_stderr(f"Resolver: warning: {ledger_warning}")
     budget_refusal = cb.restore_budget_config(repo_dir, opts.intent_data)
     # why: the flow wrote its execution notes itself, so a hygiene failure on them is repaired here instead of looping
     own_notes_formatted = format_own_execution_notes(repo_dir, head_branch)

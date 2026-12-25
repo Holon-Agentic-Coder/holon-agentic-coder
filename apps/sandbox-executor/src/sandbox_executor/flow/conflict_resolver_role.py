@@ -22,8 +22,7 @@ from sandbox_executor.flow.conflict_resolver_attempt import (
 )
 from sandbox_executor.flow.conflict_resolver_tiers import next_tier, tier_ladder
 from sandbox_executor.flow.context import FlowContext
-from sandbox_executor.flow.dispatch import _dispatch_role
-from sandbox_executor.flow.review.ledger_authorship import _RolePlanLedgerEditError
+from sandbox_executor.flow.dispatch import _dispatch_role, _RolePlanLedgerEditError
 from sandbox_executor.flow.review.test_run_record import (
     _SOURCE_CONFLICT_VERIFICATION,
     _note_test_run,

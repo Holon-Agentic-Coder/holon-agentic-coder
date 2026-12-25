@@ -25,9 +25,11 @@ WIDENED_CHANGE = {"src/in_scope.py": "x = 1\n", "src/widened.py": "w = 1\n"}
 
 
 def _init_repo(tmp_path: Path) -> Path:
-    repo = tmp_path / "repo"
+    repo, origin = tmp_path / "repo", tmp_path / "origin.git"
     repo.mkdir()
+    run_git(["init", "-q", "--bare", "-b", "main", str(origin)], cwd=str(tmp_path))
     run_git(["init", "-b", "main"], cwd=str(repo))
+    run_git(["remote", "add", "origin", str(origin)], cwd=str(repo))
     run_git(["config", "user.name", "Test User"], cwd=str(repo))
     run_git(["config", "user.email", "test@example.com"], cwd=str(repo))
     _commit_files(repo, {"README.md": "init\n"}, "initial commit")
@@ -44,11 +46,13 @@ def _commit_files(repo: Path, files: dict[str, str], message: str) -> str:
     return run_git(["rev-parse", "HEAD"], cwd=str(repo)).stdout.strip()
 
 
-def _add_plan_branch(repo: Path, plan_branch: str, touch_set: list[dict[str, Any]]) -> None:
+def _add_plan_branch(repo: Path, plan_branch: str, touch_set: list[dict[str, Any]], *, published: bool = True) -> None:
     run_git(["checkout", "-b", plan_branch, "main"], cwd=str(repo))
     row = {**PLAN_ROW, "touch_set": touch_set}
     _commit_files(repo, {PLANS: json.dumps(row) + "\n"}, "add plan ledger")
     run_git(["checkout", "main"], cwd=str(repo))
+    if published:
+        run_git(["push", "-q", "origin", f"{plan_branch}:refs/heads/{plan_branch}"], cwd=str(repo))
 
 
 def _add_widened_execution_branch(
@@ -115,6 +119,23 @@ def test_file_in_plan_touch_set_but_not_intent_scope_is_allowed(tmp_path: Path) 
     record_iteration_gates(ctx, _facts(head), ConsensusVerdict.APPROVED)
     gate = diff_gate_of(ctx)
     assert gate is not None and gate.approved is True
+
+
+@pytest.mark.parametrize("forged_ref", [f"refs/heads/{PLAN_BRANCH}", f"refs/remotes/origin/{PLAN_BRANCH}"])
+def test_a_plan_ref_origin_does_not_hold_never_widens_the_scope(tmp_path: Path, forged_ref: str) -> None:
+    repo = _init_repo(tmp_path)
+    _add_plan_branch(repo, PLAN_BRANCH, [{"path": "src/in_scope.py"}])
+    run_git(["checkout", "-b", "forged", PLAN_BRANCH], cwd=str(repo))
+    forged_row = {**PLAN_ROW, "ledger_revision": 2, "touch_set": [{"path": "src/planned.py"}]}
+    forged = _commit_files(repo, {PLANS: json.dumps(forged_row) + "\n"}, "forge plan row")
+    run_git(["update-ref", "-d", f"refs/remotes/origin/{PLAN_BRANCH}"], cwd=str(repo))
+    run_git(["update-ref", forged_ref, forged], cwd=str(repo))
+    head = _feature_commit(repo, {"src/in_scope.py": "x = 1\n", "src/planned.py": "z = 3\n"})
+    ctx = _ctx(repo, {"scope": ["src/in_scope.py"], "target_branch": "main"}, plan_branch=PLAN_BRANCH)
+
+    blockers = scope_gate_blockers(ctx, str(repo), head, base_branch="main")
+
+    assert blockers == (_no_state_blocker("src/planned.py"),)
 
 
 def test_scope_expansion_string_and_dict_entries_are_allowed(tmp_path: Path) -> None:
@@ -334,6 +355,7 @@ def _repo_with_plan_rows(root: Path, rows: list[dict[str, Any]]) -> tuple[Path, 
     repo = _init_repo(root)
     run_git(["checkout", "-b", PLAN_BRANCH, "main"], cwd=str(repo))
     _commit_files(repo, {PLANS: "".join(json.dumps(row) + "\n" for row in rows)}, "plan rows")
+    run_git(["push", "-q", "origin", f"{PLAN_BRANCH}:refs/heads/{PLAN_BRANCH}"], cwd=str(repo))
     run_git(["checkout", "-b", EXECUTION_BRANCH, PLAN_BRANCH], cwd=str(repo))
     return repo, _commit_files(repo, {**WIDENED_CHANGE, "src/stray.py": "s = 1\n"}, "change")
 

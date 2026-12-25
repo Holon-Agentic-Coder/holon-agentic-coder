@@ -7,8 +7,7 @@ from typing import Any
 
 import pytest
 from sandbox_executor.flow import FlowContext
-from sandbox_executor.flow.dispatch import _dispatch_role
-from sandbox_executor.flow.review.ledger_authorship import _RolePlanLedgerEditError
+from sandbox_executor.flow.dispatch import _dispatch_role, _RolePlanLedgerEditError
 
 from tests.flow.helpers import _configure_identity, _git
 

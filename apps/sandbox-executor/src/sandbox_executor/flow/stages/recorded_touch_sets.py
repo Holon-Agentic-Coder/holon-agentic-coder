@@ -12,8 +12,10 @@ from sandbox_executor.flow.trusted_widenings import (
     _record_widening,
     _TrustedStateLocationError,
 )
+from sandbox_executor.git import run_git
 from sandbox_executor.git_ref_helpers import _execution_parent_plan_branch, _resolve_branch_ref
 from sandbox_executor.ledger import read_merged_rows_at_ref
+from sandbox_executor.plan_ledger_agent_edit import _Published
 from sandbox_executor.plan_paths import bare_branch, is_row_of_plan, split_plan_branch
 from sandbox_executor.ref_names import execution_id_of
 from sandbox_executor.touch_set import TouchSet, TouchSetEntry
@@ -73,13 +75,18 @@ def _union_of_entries(touch_sets: Sequence[TouchSet]) -> TouchSet:
     return TouchSet(tuple(by_path[path] for path in sorted(by_path)))
 
 
-def _plan_branch_touch_set(repo_dir: str, plan_branch: str, target_branch: str) -> TouchSet | None:
-    # why: a plan branch forks from the target branch, so without its ref the target's merged rows stand in for it.
-    plan_ref = _resolve_branch_ref(repo_dir, plan_branch) or _resolve_branch_ref(repo_dir, target_branch)
-    if not plan_ref:
+def _branch_commit(repo_dir: str, branch: str) -> str | None:
+    ref = _resolve_branch_ref(repo_dir, branch)
+    if not ref:
         return None
+    res = run_git(["rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"], cwd=repo_dir, check=False)
+    sha = res.stdout.strip() if res.returncode == 0 and isinstance(res.stdout, str) else ""
+    return sha or None
+
+
+def _top_revision_touch_set(repo_dir: str, commit: str, plan_branch: str) -> TouchSet | None:
     ranked: list[tuple[int, TouchSet]] = []
-    for row in read_merged_rows_at_ref(repo_dir, plan_ref, "plans.jsonl"):
+    for row in read_merged_rows_at_ref(repo_dir, commit, "plans.jsonl"):
         parsed = TouchSet.from_row(row.get("touch_set")) if _is_replan_row_for_plan(row, plan_branch) else None
         if parsed is not None:
             ranked.append((_parse_ledger_revision(row), parsed))
@@ -87,6 +94,20 @@ def _plan_branch_touch_set(repo_dir: str, plan_branch: str, target_branch: str) 
         return None
     top_revision = max(revision for revision, _parsed in ranked)
     return _union_of_entries([parsed for revision, parsed in ranked if revision == top_revision])
+
+
+def _plan_branch_touch_set(repo_dir: str, plan_branch: str, target_branch: str) -> TouchSet | None:
+    # why: a plan branch forks from the target branch, so without its ref the target's merged rows stand in for it.
+    published = _Published(repo_dir)
+    for branch in (plan_branch, target_branch):
+        commit = _branch_commit(repo_dir, branch)
+        if not commit:
+            continue
+        touch_set = _top_revision_touch_set(repo_dir, commit, plan_branch)
+        # why: an agent can write any local refs/heads or refs/remotes ref, so only a commit origin holds is trusted.
+        if touch_set is None or published(commit):
+            return touch_set
+    return None
 
 
 def _plan_key(plan_branch: str) -> str:

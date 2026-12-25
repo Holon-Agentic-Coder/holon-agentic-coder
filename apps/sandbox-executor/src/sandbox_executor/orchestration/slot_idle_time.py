@@ -2,20 +2,27 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
 from sandbox_executor.orchestration.launch_ledger import FAILED_OUTCOME, LAUNCH_ROW, IdleRecord, LaunchLedger
+from sandbox_executor.orchestration.slot_card_parking import (
+    DEFAULT_CARD_MAX_ATTEMPTS,
+    CardParkingState,
+    SlotCardParking,
+)
 from sandbox_executor.orchestration.slot_exit_settlement import record_busy_slots
 from sandbox_executor.orchestration.slot_gate import replace_state_file
 from sandbox_executor.orchestration.slot_idle_causes import (
+    ALL_CARDS_PARKED,
     AWAITING_NEXT_PASS,
     READINESS_REFUSED,
     FreeSlotEvidence,
     documented_cause,
     free_slot_cause,
 )
+from sandbox_executor.orchestration.slot_launch_refusal import LAUNCH_REFUSALS_DIR
 from sandbox_executor.orchestration.slot_lifecycle import OUTCOME_STOPPED, STAGE_LAUNCH, STAGE_READINESS
 from sandbox_executor.orchestration.slot_stage_budgets import METRICS_FILE
 from sandbox_executor.orchestration.slot_stage_runner import STAGE_LOG_FILE, StageLog
@@ -25,7 +32,8 @@ from sandbox_executor.orchestration.stage_metrics import OrchestratorGap, SlotId
 from sandbox_executor.orchestration.work_queue import WorkEntry
 
 OBSERVATION_FILE = "slot-idle-observations.json"
-ALLOWED_GAP_POLL_INTERVALS = 2.0
+# why: the wake listener can wait two poll intervals when its hub reader ends, and the work of a pass comes on top
+ALLOWED_GAP_POLL_INTERVALS = 3.0
 
 
 @dataclass(frozen=True)
@@ -35,6 +43,8 @@ class SlotPass:
     idle: Mapping[str, str]
     skipped: Sequence[tuple[str, str]]
     launched: Mapping[str, str]
+    readiness_refused_cards: Mapping[str, str] = field(default_factory=dict)
+    held_cards: Sequence[str] = ()
 
 
 @dataclass(frozen=True)
@@ -64,12 +74,17 @@ def _parsed_observation(raw: object) -> SlotObservation | None:
     return SlotObservation(float(pass_time), float(pass_ended_at), documented, running)
 
 
-def _stopped_details(stage_rows: Iterable[Mapping[str, Any]], stage: str) -> dict[str, str]:
+def _stopped_details(stage_rows: Iterable[Mapping[str, Any]], stage: str, key: str) -> dict[str, str]:
+    last_rows = {str(row.get(key)): row for row in stage_rows if row.get("stage") == stage}
     return {
-        str(row.get("slot_id")): str(row.get("detail") or "")
-        for row in stage_rows
-        if row.get("stage") == stage and row.get("outcome") == OUTCOME_STOPPED
+        key_value: str(row.get("detail") or "")
+        for key_value, row in last_rows.items()
+        if row.get("outcome") == OUTCOME_STOPPED
     }
+
+
+def _holds_its_card(record: CardParkingState, now: float) -> bool:
+    return record.attempts >= DEFAULT_CARD_MAX_ATTEMPTS or now < record.backoff_until
 
 
 def _slots_with_refused_launch(ledger_rows: Iterable[Mapping[str, Any]], now: float) -> set[str]:
@@ -115,6 +130,10 @@ class SlotIdleTime:
         self._metrics = StageMetricsLog(self._state_dir / METRICS_FILE)
         self._stage_log = StageLog(self._state_dir / STAGE_LOG_FILE)
         self._observation_path = self._state_dir / OBSERVATION_FILE
+        self._parking_stores = (
+            SlotCardParking(self._state_dir),
+            SlotCardParking(self._state_dir / LAUNCH_REFUSALS_DIR),
+        )
 
     def observe(self, slot_pass: SlotPass, ledger: LaunchLedger, now: float) -> None:
         current = self._observation(slot_pass, ledger, now)
@@ -129,11 +148,15 @@ class SlotIdleTime:
         enabled_rows = tuple(row for row in slot_pass.rows if row.enabled)
         closed = closed_slot_ids(enabled_rows, self._state_dir)
         free = [row.slot_id for row in enabled_rows if row.slot_id not in slot_pass.running]
-        refusals = self._refusal_texts([slot_id for slot_id in free if slot_id not in closed], slot_pass, ledger, now)
+        open_free = [slot_id for slot_id in free if slot_id not in closed]
+        refusals = self._refusal_texts(open_free, slot_pass, ledger, now)
+        parked_details = self._parked_details(open_free, slot_pass, now)
         skip_reasons = tuple(reason for _entry_id, reason in slot_pass.skipped)
         idle = {
             slot_id: free_slot_cause(
-                FreeSlotEvidence(slot_id in closed, slot_pass.idle.get(slot_id), skip_reasons, refusals.get(slot_id))
+                FreeSlotEvidence(
+                    slot_id in closed, slot_pass.idle.get(slot_id), skip_reasons, refusals.get(slot_id), parked_details
+                )
             )
             for slot_id in free
         }
@@ -152,15 +175,28 @@ class SlotIdleTime:
         if not readiness_refused and not without_cause:
             return {}
         stage_rows = self._stage_log.rows()
-        # why: a refusal repeated from an earlier check writes no new row, so the readiness text has no time filter
-        readiness_details = _stopped_details(stage_rows, STAGE_READINESS)
-        launch_details = _stopped_details([row for row in stage_rows if row.get("timestamp") == now], STAGE_LAUNCH)
+        # why: a refusal repeated from an earlier check writes no new row, and that check can have run on another
+        # why: slot, so the readiness text is the last one of the refused card, with no time filter
+        readiness_details = _stopped_details(stage_rows, STAGE_READINESS, "card_id")
+        rows_of_this_pass = [row for row in stage_rows if row.get("timestamp") == now]
+        launch_details = _stopped_details(rows_of_this_pass, STAGE_LAUNCH, "slot_id")
         refused_launch = _slots_with_refused_launch(ledger.rows(), now) if without_cause else set()
-        texts = {slot_id: readiness_details[slot_id] for slot_id in readiness_refused if slot_id in readiness_details}
+        texts = {
+            slot_id: readiness_details[card_id]
+            for slot_id, card_id in slot_pass.readiness_refused_cards.items()
+            if slot_id in readiness_refused and card_id in readiness_details
+        }
         texts.update(
             {slot_id: launch_details.get(slot_id, "") for slot_id in without_cause if slot_id in refused_launch}
         )
         return texts
+
+    def _parked_details(self, open_free: Sequence[str], slot_pass: SlotPass, now: float) -> tuple[str, ...]:
+        if all(slot_pass.idle.get(slot_id) != ALL_CARDS_PARKED for slot_id in open_free):
+            return ()
+        stored = [store.load() for store in self._parking_stores]
+        held = [records.get(card_id) for card_id in slot_pass.held_cards for records in stored]
+        return tuple(record.detail for record in held if record is not None and _holds_its_card(record, now))
 
     def _previous_observation(self) -> SlotObservation | None:
         try:

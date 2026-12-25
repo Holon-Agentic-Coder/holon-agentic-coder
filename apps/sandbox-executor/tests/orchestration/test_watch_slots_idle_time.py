@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 import subprocess
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -13,7 +13,8 @@ from sandbox_executor import cli
 from sandbox_executor.orchestration.github_budget import BACKOFF_CAUSE, QUOTA_EXHAUSTED_CAUSE
 from sandbox_executor.orchestration.host_limits import HostReading
 from sandbox_executor.orchestration.launch_ledger import LaunchLedger
-from sandbox_executor.orchestration.slot_gate import close_slots
+from sandbox_executor.orchestration.slot_card_parking import DEFAULT_CARD_BACKOFF_SECONDS, CardFailure, SlotCardParking
+from sandbox_executor.orchestration.slot_gate import close_slots, reopen_slots
 from sandbox_executor.orchestration.slot_idle_causes import (
     AWAITING_NEXT_PASS,
     BASE_CI_WAIT,
@@ -37,6 +38,7 @@ from sandbox_executor.orchestration.slot_idle_time import (
     record_slot_pass,
 )
 from sandbox_executor.orchestration.slot_keeper import SlotQueueItem, claim_card_lease
+from sandbox_executor.orchestration.slot_launch_refusal import LAUNCH_REFUSALS_DIR
 from sandbox_executor.orchestration.slot_readiness_check import HolonLaunchCheck
 from sandbox_executor.orchestration.slot_stage_budgets import METRICS_FILE
 from sandbox_executor.orchestration.stage_metrics import StageMetricsLog
@@ -51,10 +53,12 @@ from tests.orchestration.slot_rigs import (
     orchestrator_gaps,
 )
 from tests.orchestration.test_slot_idle_summary import (
+    BASE_CI_BLOCKED_ERROR,
     BASE_CI_REFUSING_TEXT,
     BLOCKED_BASE_CI_REPORT,
     FLOW_CAP_TEXT,
     OVERLAP_TEXT,
+    QUOTA_TEXT,
 )
 from tests.orchestration.test_slot_orchestrator_card_moves import StubLauncher
 
@@ -68,8 +72,11 @@ RUNNING_CARD = {"slot-a": CARD}
 SECOND_PASS = LOOP_START + LOOP_POLL_SECONDS
 LAUNCH_READY_CARD: dict[str, object] = {"entry_id": "42", "files": ["pkg/a.py"], "launch_ready": True}
 DRAFT_CARD: dict[str, object] = {"entry_id": "42", "files": [], "needs_draft": True}
-QUOTA_TEXT = "Quota exhausted: agent codex model gpt-5; no reset time was named."
-UNMET_READINESS_REPORT = {"ok": False, "errors": ["the intent names no acceptance check"], "gates": []}
+UNMET_READINESS_ERROR = "the intent names no acceptance check"
+UNMET_READINESS_REPORT = {"ok": False, "errors": [UNMET_READINESS_ERROR], "gates": []}
+PARKED = {"slot-a": "all_cards_parked"}
+BACKOFF_PASSES = int(DEFAULT_CARD_BACKOFF_SECONDS / LOOP_POLL_SECONDS)
+ATTEMPT_PASSES = (0, BACKOFF_PASSES, 2 * BACKOFF_PASSES)
 Arrangement = Callable[[TableModeLoop], None]
 
 
@@ -140,6 +147,25 @@ def test_a_longer_pause_is_one_gap_row_and_the_idle_row_ends_where_the_last_pass
         ("slot-a", 100.0, 105.0, "queue_empty"),
         ("slot-a", resumed_at, resumed_at + POLL_SECONDS, "queue_empty"),
         ("slot-b", resumed_at, resumed_at + POLL_SECONDS, "queue_empty"),
+    ]
+
+
+def test_a_parked_slot_takes_the_cause_of_a_refusal_only_while_its_record_holds_a_card_of_the_pass(
+    tmp_path: Path,
+) -> None:
+    failure = CardFailure("launch_refused", QUOTA_TEXT, "fingerprint")
+    held_until = 145.0
+    SlotCardParking(tmp_path / LAUNCH_REFUSALS_DIR).record_failure(
+        "7", failure, held_until - DEFAULT_CARD_BACKOFF_SECONDS
+    )
+    observed_pass(tmp_path, 100.0, idle=PARKED, held_cards=("8",))
+    observed_pass(tmp_path, 130.0, idle=PARKED, held_cards=("8", "7"))
+    observed_pass(tmp_path, 160.0, idle=PARKED, held_cards=("8", "7"))
+    observed_pass(tmp_path, 190.0, idle=QUEUE_EMPTY)
+    assert idle_intervals(tmp_path) == [
+        ("slot-a", 100.0, 130.0, "all_cards_parked"),
+        ("slot-a", 130.0, 160.0, QUOTA_REFUSED),
+        ("slot-a", 160.0, 190.0, "all_cards_parked"),
     ]
 
 
@@ -350,6 +376,112 @@ def test_a_card_that_shares_a_file_with_a_running_flow_idles_the_other_slot_as_a
     assert [(row["slot_id"], row["cause"]) for row in loop.ledger_rows("idle")] == [("slot-2", ENTRY_SKIPPED)] * 2
 
 
+@pytest.mark.parametrize(
+    ("arrange", "refused_cause", "held_cause"),
+    [
+        pytest.param(refused_launch(FLOW_CAP_TEXT), FLOW_CAP, FLOW_CAP, id="flow_cap"),
+        pytest.param(refused_launch(QUOTA_TEXT), QUOTA_REFUSED, QUOTA_REFUSED, id="quota_refused"),
+        pytest.param(
+            refused_launch(BASE_CI_REFUSING_TEXT), BASE_CI_WAIT, BASE_CI_WAIT, id="base_ci_wait from the launch"
+        ),
+        pytest.param(
+            refused_readiness(BLOCKED_BASE_CI_REPORT), BASE_CI_WAIT, BASE_CI_WAIT, id="base_ci_wait from readiness"
+        ),
+        pytest.param(
+            refused_launch("the worktree has uncommitted changes"),
+            LAUNCH_REFUSED,
+            "all_cards_parked",
+            id="launch_refused",
+        ),
+        pytest.param(
+            refused_readiness(UNMET_READINESS_REPORT), READINESS_REFUSED, "all_cards_parked", id="readiness_refused"
+        ),
+    ],
+)
+def test_a_card_held_after_a_refusal_idles_the_slot_under_the_cause_of_the_refusal_past_the_backoff_and_the_cap(
+    loop: TableModeLoop, arrange: Arrangement, refused_cause: str, held_cause: str
+) -> None:
+    arrange(loop)
+    intervals_after_the_cap = 3
+    interval_count = ATTEMPT_PASSES[-1] + intervals_after_the_cap
+    loop.run(interval_count + 1)
+    assert idle_intervals(loop.state_dir) == [
+        (
+            "slot-1",
+            LOOP_START + passes * LOOP_POLL_SECONDS,
+            LOOP_START + (passes + 1) * LOOP_POLL_SECONDS,
+            refused_cause if passes in ATTEMPT_PASSES else held_cause,
+        )
+        for passes in range(interval_count)
+    ]
+    assert ["cap reached" in row["detail"] for row in loop.stage_rows("park")] == [True]
+    parked_passes = [row["timestamp"] for row in loop.ledger_rows("idle") if row["cause"] == "all_cards_parked"]
+    assert parked_passes == [
+        LOOP_START + passes * LOOP_POLL_SECONDS for passes in range(interval_count + 1) if passes not in ATTEMPT_PASSES
+    ]
+
+
+def readiness_refusing_each_card(errors: dict[str, str]) -> HolonLaunchCheck:
+    def launch_check(argv: Sequence[str]) -> subprocess.CompletedProcess[str]:
+        card_id = argv[argv.index("--issue") + 1].rpartition("#")[2]
+        report = {"ok": False, "errors": [errors[card_id]], "gates": []}
+        return subprocess.CompletedProcess(argv, 1, stdout=json.dumps(report), stderr="")
+
+    return HolonLaunchCheck(launch_check, "/work", lambda entry: ("intent.json", "coverage.md"), repo="owner/repo")
+
+
+@pytest.mark.parametrize(
+    ("refusal_of_the_other_card", "repeated_refusal", "cause_of_the_other_card", "repeated_cause"),
+    [
+        pytest.param(BASE_CI_BLOCKED_ERROR, UNMET_READINESS_ERROR, BASE_CI_WAIT, READINESS_REFUSED, id="plain refusal"),
+        pytest.param(
+            UNMET_READINESS_ERROR, BASE_CI_BLOCKED_ERROR, READINESS_REFUSED, BASE_CI_WAIT, id="base CI refusal"
+        ),
+    ],
+)
+def test_a_readiness_refusal_repeated_on_a_second_slot_is_booked_under_the_cause_of_its_own_card(
+    loop: TableModeLoop,
+    refusal_of_the_other_card: str,
+    repeated_refusal: str,
+    cause_of_the_other_card: str,
+    repeated_cause: str,
+) -> None:
+    loop.use_slots({"slot_id": "slot-1"}, {"slot_id": "slot-2"})
+    loop.seams["readiness"] = readiness_refusing_each_card({"41": refusal_of_the_other_card, "42": repeated_refusal})
+    loop.cards.append({**LAUNCH_READY_CARD, "entry_id": "41"})
+    close_slots(loop.state_dir, ["slot-1"])
+
+    def only_the_first_slot_takes_the_card(card: dict[str, object]) -> None:
+        loop.cards[:] = [card]
+        reopen_slots(loop.state_dir, ["slot-1"])
+        close_slots(loop.state_dir, ["slot-2"])
+
+    def only_the_second_slot_takes_the_edited_card() -> None:
+        loop.cards[:] = [{**LAUNCH_READY_CARD, "body": "edited on the board"}]
+        reopen_slots(loop.state_dir, ["slot-2"])
+        close_slots(loop.state_dir, ["slot-1"])
+
+    loop.between_passes = [
+        lambda: only_the_first_slot_takes_the_card(LAUNCH_READY_CARD),
+        only_the_second_slot_takes_the_edited_card,
+    ]
+    loop.run(4)
+    third_pass = SECOND_PASS + LOOP_POLL_SECONDS
+    readiness_checks = [(row["slot_id"], row["card_id"], row["timestamp"]) for row in loop.stage_rows("readiness")]
+    assert readiness_checks == [("slot-2", "41", LOOP_START), ("slot-1", "42", SECOND_PASS)]
+    assert idle_intervals(loop.state_dir) == [
+        ("slot-1", LOOP_START, SECOND_PASS, SLOT_CLOSED),
+        ("slot-2", LOOP_START, SECOND_PASS, cause_of_the_other_card),
+        ("slot-1", SECOND_PASS, third_pass, repeated_cause),
+        ("slot-2", SECOND_PASS, third_pass, SLOT_CLOSED),
+        ("slot-1", third_pass, third_pass + LOOP_POLL_SECONDS, SLOT_CLOSED),
+        ("slot-2", third_pass, third_pass + LOOP_POLL_SECONDS, repeated_cause),
+    ]
+    assert [(row["slot_id"], row["cause"]) for row in loop.ledger_rows("idle") if row["timestamp"] == third_pass] == [
+        ("slot-2", READINESS_REFUSED)
+    ]
+
+
 def test_a_slot_whose_only_card_is_parked_idles_as_all_cards_parked(loop: TableModeLoop) -> None:
     FAILING_DRAFT(loop)
     loop.run(3)
@@ -412,6 +544,21 @@ def test_time_with_no_orchestrator_running_is_one_gap_row_and_no_slot_idle(loop:
         ("slot-1", LOOP_START, SECOND_PASS, "queue_empty"),
         ("slot-1", resumed_at, resumed_at + LOOP_POLL_SECONDS, "queue_empty"),
     ]
+
+
+def test_the_longest_wait_of_the_wake_listener_and_the_work_before_the_next_pass_are_no_orchestrator_gap(
+    loop: TableModeLoop,
+) -> None:
+    work_before_the_pass = LOOP_POLL_SECONDS / 2
+    next_pass = SECOND_PASS + LOOP_POLL_SECONDS + work_before_the_pass
+
+    def hub_reader_ended_mid_wait() -> None:
+        loop.now = next_pass
+
+    loop.between_passes = [hub_reader_ended_mid_wait]
+    loop.run(2)
+    assert orchestrator_gaps(loop.state_dir) == []
+    assert idle_intervals(loop.state_dir) == [("slot-1", LOOP_START, next_pass, "queue_empty")]
 
 
 def test_slot_metrics_reports_the_idle_seconds_per_cause_and_the_time_with_no_orchestrator_of_a_loop_run(

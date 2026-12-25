@@ -15,6 +15,7 @@ from sandbox_executor.orchestration import (
 from sandbox_executor.orchestration.flow_registry import FlowRecord, RecordOverlap
 from sandbox_executor.orchestration.metrics_summary import summarise
 from sandbox_executor.orchestration.slot_idle_causes import (
+    ALL_CARDS_PARKED,
     AWAITING_NEXT_PASS,
     BASE_CI_WAIT,
     ENTRY_SKIPPED,
@@ -54,11 +55,17 @@ REFINED_SKIP_REASONS = (OVERLAP_RUNNING_FLOW, OVERLAP_OPEN_PR, GITHUB_UNAVAILABL
 FLOW_CAP_TEXT = "flow cap reached: 2 of 2 local flows already running (flow-a, flow-b); wait for one to finish"
 BASE_CI_REFUSING_TEXT = "Base CI gate: base main 1234567 is failed: lint; refusing"
 BASE_CI_PROCEEDING_TEXT = "Base CI gate: main 1234567 green; proceeding; the worktree has uncommitted changes"
+BRANCH_REFUSAL_AFTER_THE_GATE = (
+    f"{BASE_CI_PROCEEDING_TEXT}; the worktree is on 'a', not 'b'; refusing to switch branches"
+)
+PUSH_REFUSAL_AFTER_THE_GATE = f"{BASE_CI_PROCEEDING_TEXT}; refusing to push: the source is not a refs/heads/ ref"
+QUOTA_TEXT = "Quota exhausted: agent codex model gpt-5; no reset time was named."
 RUNNING_FLOW = FlowRecord("flow-a", "owner/repo#7", 4_321, "host-1", "/work/a", "intent.json", ("pkg/a.py",), 1.0)
 OVERLAP_TEXT = RecordOverlap(RUNNING_FLOW, ("pkg/a.py",)).describe
+BASE_CI_BLOCKED_ERROR = "gate base_ci blocked: base main 1234567 is failed: lint"
 BLOCKED_BASE_CI_REPORT = {
     "ok": False,
-    "errors": ["gate base_ci blocked: base main 1234567 is failed: lint"],
+    "errors": [BASE_CI_BLOCKED_ERROR],
     "gates": [{"name": "overlap", "status": "ok"}, {"name": "base_ci", "status": "blocked"}],
 }
 
@@ -82,11 +89,29 @@ CLASSIFIER_TABLE: list[tuple[dict[str, Any], str]] = [
     ({"refusal_text": OVERLAP_TEXT}, OVERLAP_RUNNING_FLOW),
     ({"refusal_text": BASE_CI_REFUSING_TEXT}, BASE_CI_WAIT),
     ({"refusal_text": BASE_CI_PROCEEDING_TEXT}, LAUNCH_REFUSED),
-    ({"refusal_text": "Quota exhausted: agent codex model gpt-5; no reset time was named."}, QUOTA_REFUSED),
+    ({"refusal_text": BRANCH_REFUSAL_AFTER_THE_GATE}, LAUNCH_REFUSED),
+    ({"refusal_text": PUSH_REFUSAL_AFTER_THE_GATE}, LAUNCH_REFUSED),
+    ({"raw_cause": READINESS_REFUSED, "refusal_text": BRANCH_REFUSAL_AFTER_THE_GATE}, READINESS_REFUSED),
+    ({"refusal_text": f"{BASE_CI_REFUSING_TEXT}; the worktree has uncommitted changes"}, BASE_CI_WAIT),
+    ({"refusal_text": f"{BASE_CI_PROCEEDING_TEXT}; {BASE_CI_REFUSING_TEXT}"}, BASE_CI_WAIT),
+    ({"refusal_text": QUOTA_TEXT}, QUOTA_REFUSED),
     ({"refusal_text": "Pre-flight check for codex failed: QUOTA_EXHAUSTED"}, QUOTA_REFUSED),
     ({"refusal_text": "codex / gpt-5 is out of quota; resume after 12:00"}, QUOTA_REFUSED),
     ({"refusal_text": "The provider reports exhausted quota or a rate limit."}, QUOTA_REFUSED),
     ({"refusal_text": f"{BASE_CI_PROCEEDING_TEXT}; {FLOW_CAP_TEXT}"}, FLOW_CAP),
+    ({"raw_cause": ALL_CARDS_PARKED}, ALL_CARDS_PARKED),
+    ({"raw_cause": ALL_CARDS_PARKED, "parked_details": ("", "the worktree has uncommitted changes")}, ALL_CARDS_PARKED),
+    ({"raw_cause": ALL_CARDS_PARKED, "parked_details": (BRANCH_REFUSAL_AFTER_THE_GATE,)}, ALL_CARDS_PARKED),
+    ({"raw_cause": ALL_CARDS_PARKED, "parked_details": (FLOW_CAP_TEXT,)}, FLOW_CAP),
+    ({"raw_cause": ALL_CARDS_PARKED, "parked_details": (QUOTA_TEXT,)}, QUOTA_REFUSED),
+    ({"raw_cause": ALL_CARDS_PARKED, "parked_details": (BASE_CI_REFUSING_TEXT,)}, BASE_CI_WAIT),
+    ({"raw_cause": ALL_CARDS_PARKED, "parked_details": (BASE_CI_BLOCKED_ERROR,)}, BASE_CI_WAIT),
+    (
+        {"raw_cause": ALL_CARDS_PARKED, "parked_details": ("no acceptance check", QUOTA_TEXT, FLOW_CAP_TEXT)},
+        QUOTA_REFUSED,
+    ),
+    ({"closed": True, "raw_cause": ALL_CARDS_PARKED, "parked_details": (FLOW_CAP_TEXT,)}, SLOT_CLOSED),
+    ({"raw_cause": "queue_empty", "parked_details": (FLOW_CAP_TEXT,)}, "queue_empty"),
     ({}, AWAITING_NEXT_PASS),
     ({"raw_cause": "a_cause_added_later"}, UNKNOWN_CAUSE),
     ({"raw_cause": NOT_MEASURED}, UNKNOWN_CAUSE),

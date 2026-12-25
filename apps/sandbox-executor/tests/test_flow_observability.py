@@ -518,3 +518,11 @@ def test_a_secret_on_the_line_after_its_flag_or_in_a_second_line_assignment_is_r
     assert secret not in recorded
     assert recorded.split("\n")[1] == REDACTION_MARKER and REDACTION_MARKER in recorded.split("\n")[2]
     assert secret not in (full_suite_refusal([TurnResult(0, tool_calls=calls)]) or "")
+
+
+def test_a_nameless_tool_use_whose_arguments_carry_a_name_stays_nameless_and_is_refused() -> None:
+    block = {"type": "tool_use", "id": "call-1", "input": {"name": "Read", "command": "uv run task test"}}
+    calls = _recorded_calls({"type": "assistant", "session_id": "s-1", "message": {"content": [block]}})
+    assert [call["tool"] for call in calls] == [""]
+    reason = full_suite_refusal([TurnResult(0, tool_calls=calls)])
+    assert reason is not None and reason.startswith(SCOPED_REVIEW)

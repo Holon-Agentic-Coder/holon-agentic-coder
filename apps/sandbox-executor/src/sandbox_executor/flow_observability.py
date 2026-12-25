@@ -182,7 +182,7 @@ def _normalize_tool(raw: Mapping[str, Any], extra: Mapping[str, Any] | None = No
     return {
         "kind": classify_tool_kind(name, cmd),
         "duration_seconds": dur if dur is not None else NOT_MEASURED,
-        **tool_call_fields(comb, cmd),
+        **tool_call_fields(raw, cmd),
         "files": _extract_files(comb),
         "_lines": _lines_changed(comb),
         "_passed": _passed(comb),

@@ -101,10 +101,12 @@ def tool_fields(raw: Mapping[str, Any], extra: Mapping[str, Any] | None = None) 
     return {**_mapping(raw.get("input")), **target, **parameters, **tool_info, **raw, **(extra or {})}
 
 
-# why: a nameless event is kept nameless, so the scoped check treats it as a command tool and never as harmless.
-def tool_call_fields(fields: Mapping[str, Any], command: str) -> dict[str, Any]:
-    named = fields.get("tool_name") or fields.get("name")
-    event_type = fields.get("type")
+# why: a nameless event is kept nameless, so the scoped check treats it as a command tool and never as harmless;
+# why: the name is read from the event itself, never from its arguments, which a caller controls.
+def tool_call_fields(raw: Mapping[str, Any], command: str) -> dict[str, Any]:
+    tool_info = _mapping(raw.get("tool_info"))
+    named = raw.get("tool_name") or raw.get("name") or tool_info.get("tool_name") or tool_info.get("name")
+    event_type = raw.get("type")
     tool = named or ("" if event_type in _EVENT_TYPES else event_type) or ""
     return {"tool": str(tool), "command": recorded_command(command)}
 

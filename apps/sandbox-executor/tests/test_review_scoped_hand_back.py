@@ -12,7 +12,7 @@ from sandbox_executor import review_scoped_hand_back
 from sandbox_executor.review_ensemble import ReviewerResult, ReviewerStatus, run_ensemble, run_reviewer
 from sandbox_executor.review_full_suite_command import PLAIN_FORM
 from sandbox_executor.review_request import ScopedInputs
-from sandbox_executor.review_scoped_hand_back import HAND_BACK_HEADING
+from sandbox_executor.review_scoped_hand_back import FULL_SUITE_REMEDY, HAND_BACK_HEADING, REMEDIES
 from sandbox_executor.turns import TurnResult
 
 from tests.test_review_ensemble import make_request, report, seams
@@ -151,3 +151,25 @@ def test_a_scoped_turn_that_wrote_no_report_keeps_its_own_failure(tmp_path: Path
     result = _reviewer(tmp_path, ScriptedTurns(lambda _report_path: TurnResult(0)))
     assert result.status is ReviewerStatus.FAILED
     assert result.reason is not None and not result.reason.startswith("scoped review refused")
+
+
+@pytest.mark.parametrize(
+    ("refused_turn", "reason", "remedy"),
+    [
+        (_ran(FULL_SUITE), "scoped review ran the full test suite", FULL_SUITE_REMEDY),
+        (_ran('"$RUNNER" tests'), "scoped review cannot be judged", REMEDIES[1][1]),
+        (_reported_without_tool_events, "scoped review refused, its commands were not measured", REMEDIES[2][1]),
+        (_deleting_request, "scoped review refused, its request.json was missing or rewritten", REMEDIES[3][1]),
+    ],
+)
+def test_the_hand_back_names_the_reason_and_what_to_do_about_it(
+    tmp_path: Path, refused_turn: Turn, reason: str, remedy: str
+) -> None:
+    turns = ScriptedTurns(refused_turn, _ran(TARGETED_TEST))
+    assert _ensemble(tmp_path, turns).status is ReviewerStatus.COMPLETED
+    assert f"({reason}" in turns.prompts[1] and f"Review again and {remedy};" in turns.prompts[1]
+
+
+def test_each_refusal_reason_has_its_own_remedy() -> None:
+    assert len({remedy for _, remedy in REMEDIES}) == len(REMEDIES)
+    assert review_scoped_hand_back.hand_back_note("scoped review refused, unknown").count(FULL_SUITE_REMEDY) == 1

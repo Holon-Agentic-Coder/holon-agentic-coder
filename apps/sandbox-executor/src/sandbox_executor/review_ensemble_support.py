@@ -17,8 +17,9 @@ from sandbox_executor.review_failure import log_failed_turn, missing_report_reas
 from sandbox_executor.review_request import ReviewRequest, build_scoped_diff, format_scoped_body
 from sandbox_executor.review_target_pr import ReviewTarget
 from sandbox_executor.review_turn_trace import (
+    REQUEST_NAME,
+    REWRITTEN_REQUEST_REFUSAL,
     SCOPED_INPUTS_KEY,
-    SCOPED_REFUSAL,
     UNMEASURED_REFUSAL,
     full_suite_refusal,
     log_scoped_inputs,
@@ -37,7 +38,6 @@ ENSEMBLE_SIZE_HELP = (
 )
 REVIEW_ROOT_REL = "tmp/review"
 REPORT_NAME = "report.md"
-_REQUEST_NAME = "request.json"
 # why: one ensemble is one review iteration, so all of its reviewers share a single stage timer.
 REVIEW_STAGE = "review"
 _AGENT_ARG_DISPLAY_LEN = 100
@@ -188,7 +188,7 @@ def _clear_iteration(repo_dir: str, iteration_rel: str, remove: Callable[[str, s
 
 def _write_turn_inputs(scratch: str, prompt: str, request: ReviewRequest) -> tuple[str, str]:
     prompt_file = os.path.join(scratch, "prompt.md")
-    intent_file = os.path.join(scratch, _REQUEST_NAME)
+    intent_file = os.path.join(scratch, REQUEST_NAME)
     with open(prompt_file, "w", encoding="utf-8") as handle:
         handle.write(prompt)
     payload: dict[str, Any] = {
@@ -238,8 +238,8 @@ def _scoped_refusal(outcome: AuthoringOutcome, request: ReviewRequest, report_re
     if request.scoped_inputs is None:
         return None
     scratch = os.path.join(request.repo_dir, os.path.dirname(report_rel))
-    if read_scoped_inputs(os.path.join(scratch, _REQUEST_NAME)) != request.scoped_inputs:
-        return f"{SCOPED_REFUSAL}, its {_REQUEST_NAME} was missing or rewritten"
+    if read_scoped_inputs(os.path.join(scratch, REQUEST_NAME)) != request.scoped_inputs:
+        return REWRITTEN_REQUEST_REFUSAL
     refusal = full_suite_refusal(outcome.turns)
     # why: a turn that wrote no report keeps its own failure, so its quota wait and transient retry still apply.
     unmeasured = refusal is not None and refusal.startswith(UNMEASURED_REFUSAL)

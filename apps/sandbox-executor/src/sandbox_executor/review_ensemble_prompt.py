@@ -4,6 +4,7 @@ import os
 from collections.abc import Iterable
 
 from sandbox_executor.artefacts import ArtefactSection, ArtefactSpec
+from sandbox_executor.review_command_words import LAUNCHERS, SCRIPT_RUNNERS
 from sandbox_executor.review_ensemble_parallel import reviewer_prompt_suffix, shared_prompt_prefix
 from sandbox_executor.review_ensemble_support import REVIEW_ROOT_REL
 from sandbox_executor.review_ensemble_trailer import render_review_trailer
@@ -23,7 +24,7 @@ from sandbox_executor.review_full_suite_command import (
     TEST_RUNNERS,
 )
 from sandbox_executor.review_request import ReviewRequest
-from sandbox_executor.review_test_selection import PLAIN_FLAGS, PLAIN_VALUE_FLAGS
+from sandbox_executor.review_test_selection import ADDOPTS, PLAIN_FLAGS, PLAIN_VALUE_FLAGS
 from sandbox_executor.scaffold import REVIEW_LOOP_TEMPLATE
 
 
@@ -42,9 +43,16 @@ FULL_SUITE_RULE = (
     f"the plain form `{PLAIN_FORM}`, with flags only from {_listed(PLAIN_FLAGS | PLAIN_VALUE_FLAGS)} (a redirection "
     "is not an argument); it must name a test file or node id, or a `-k` or `-m` selection that is not only "
     "exclusions (`not ...`), or be a help, version or collect-only call. Directories, globs and every other flag are "
-    "not allowed. Everything else that mentions a test runner or task is refused, whatever the wrapper. A shell, "
-    "`eval` or `-c` script built from an expansion or read from a pipe is refused. A refused command is handed back "
-    "to you once with the reason; a second refusal rejects your turn."
+    "not allowed. Everything else that mentions a test runner or task is refused, whatever the wrapper, and so is "
+    "every other spelling of pytest (`py.test`, `python -m pytest`, a path to it, its `uvx` or `uv tool run` form) "
+    "even with a selection. Of repeated `-k` or `-m` options only the last counts, and an empty one selects nothing. "
+    f"A literal `{ADDOPTS}` given before the plain form, through `env` or by `export` earlier in the same command is "
+    "read first, with the same flags; one that no later plain form in that command reads is refused. A shell, "
+    "`eval` or `-c` script built from an expansion or read from a pipe is refused. A command whose program word, "
+    f"also the word after {_listed(LAUNCHERS)}, is not written literally (a variable, a substitution or a glob) "
+    f"cannot be judged and is refused, and so is running a script this turn wrote or edited, by "
+    f"{_listed(SCRIPT_RUNNERS)} or by its own path. A refused command is handed back to you once with the reason "
+    "and what to do about it; a second refusal rejects your turn."
 )
 
 TEMPLATE_REL = "holon-config/prompts/review_loop.template.md"

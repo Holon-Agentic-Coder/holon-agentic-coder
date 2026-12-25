@@ -86,7 +86,9 @@ def unreadable_loose_object(returncode: object, stderr: object) -> str | None:
     return None
 
 
-def _unreadable_object_of(outcome: object) -> str | None:
+def _retryable_object_id(outcome: object, retry_safe: bool) -> str | None:
+    if not retry_safe:
+        return None
     return unreadable_loose_object(getattr(outcome, "returncode", 0), getattr(outcome, "stderr", ""))
 
 
@@ -131,7 +133,7 @@ def run_with_object_retry[OutcomeT](
     retry_safe = is_retry_safe(command)
     outcome = attempt()
     for attempt_number, delay in enumerate(RETRY_WAITS_SECONDS, start=1):
-        object_id = _unreadable_object_of(outcome) if retry_safe else None
+        object_id = _retryable_object_id(outcome, retry_safe)
         if object_id is None:
             return RetriedOutcome(outcome, None, attempt_number)
         logger.warning(
@@ -143,7 +145,7 @@ def run_with_object_retry[OutcomeT](
         )
         (wait or wait_before_retry)(delay)
         outcome = attempt()
-    return RetriedOutcome(outcome, _unreadable_object_of(outcome), MAX_ATTEMPTS)
+    return RetriedOutcome(outcome, _retryable_object_id(outcome, retry_safe), MAX_ATTEMPTS)
 
 
 def annotated_result(retried: RetriedOutcome[subprocess.CompletedProcess[str]]) -> subprocess.CompletedProcess[str]:

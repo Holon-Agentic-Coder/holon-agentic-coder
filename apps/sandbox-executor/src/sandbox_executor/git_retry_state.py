@@ -116,7 +116,6 @@ _REWRITTEN_OUTPUT_OPTIONS = {
 _ATTACHED_ARCHIVE_OUTPUT = "-o"
 _OUTPUT_OPTION_PREFIX = "--output"
 
-_HEAD_READ = ("rev-parse", "--verify", "-q", "HEAD")
 CLONE_DESTINATION_EXISTS = "the clone destination exists"
 CLONE_DESTINATION_UNKNOWN = "the clone destination cannot be told from the arguments"
 
@@ -236,13 +235,6 @@ _REDIRECTING_GIT_ENV_VARS = (
 )
 
 
-def _agrees_as_handed(answer: subprocess.CompletedProcess[str], as_handed: GitRead | None, command: list[str]) -> bool:
-    if as_handed is None:
-        return True
-    other = as_handed(command)
-    return other is not None and (answer.returncode, answer.stdout) == (other.returncode, other.stdout)
-
-
 def quiet_probe(
     cwd: str | None, env: Mapping[str, str] | None, fallback: GitRead, timeout: float | None = None
 ) -> GitProbe:
@@ -252,21 +244,19 @@ def quiet_probe(
         except (OSError, subprocess.SubprocessError, RuntimeError, UnicodeDecodeError):
             return None
 
-    # why: the stage runners drop these before running git; a proof read with them would see another repo or index
+    # why: a runner may drop, keep or set these; only a read through the runner sees the repository its command saw
     handed_env = os.environ if env is None else env
-    clean_env = {name: value for name, value in handed_env.items() if name not in _REDIRECTING_GIT_ENV_VARS}
-    direct = subprocess_probe(cwd, clean_env, timeout).read
-    # why: without a redirecting variable the handed environment answers as the clean one, so it is not read twice
-    as_handed = subprocess_probe(cwd, env, timeout).read if len(clean_env) < len(handed_env) else None
+    if any(name in handed_env for name in _REDIRECTING_GIT_ENV_VARS):
+        return GitProbe(read_through_runner, cwd, read_through_runner)
+    direct = subprocess_probe(cwd, env, timeout).read
     left_to_the_runner: list[list[str]] = []
 
     # why: a runner may echo each command it runs; proofs read beside every write must not add lines to that output
     def read(command: list[str]) -> subprocess.CompletedProcess[str] | None:
         result = None if left_to_the_runner else direct(command)
-        if result is not None and result.returncode < _GIT_FATAL_EXIT and _agrees_as_handed(result, as_handed, command):
+        if result is not None and result.returncode < _GIT_FATAL_EXIT:
             return result
-        # why: a runner may drop, keep or set these; the places are read first, and once the variables change an
-        # why: answer only a read through the runner sees the repository its command saw
+        # why: a direct read that died may have been started where the runner would not start git
         left_to_the_runner.append(command)
         return read_through_runner(command)
 
@@ -285,15 +275,6 @@ def read_answer(
 def read_listing(read: GitRead, global_options: list[str], arguments: Sequence[str]) -> str | None:
     result = read_answer(read, global_options, arguments)
     return result.stdout if result is not None and result.returncode == 0 else None
-
-
-def read_head(read: GitRead, global_options: list[str]) -> str | None:
-    result = read_answer(read, global_options, _HEAD_READ)
-    if result is None:
-        return None
-    if result.returncode == 0:
-        return result.stdout.strip()
-    return "" if result.returncode == 1 and not result.stdout.strip() else None
 
 
 def _clone_positionals(arguments: list[str]) -> list[str] | None:

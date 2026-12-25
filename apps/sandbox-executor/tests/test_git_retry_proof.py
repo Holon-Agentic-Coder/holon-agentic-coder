@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 from collections.abc import Callable
 from pathlib import Path
@@ -8,25 +9,24 @@ from pathlib import Path
 import pytest
 from sandbox_executor.git_retry_proof import (
     HOOK_COULD_HAVE_RUN,
-    INDEX_LISTING_UNDER,
     NOT_ON_THE_RETRY_LIST,
     OUTPUT_NOT_REWRITTEN,
     READ_IN_ANOTHER_PLACE,
-    REF_LISTING,
-    REPOSITORY_PLACES_READ,
     STANDARD_INPUT_NOT_HELD,
     UNREADABLE_PROOF,
-    WORK_TREE_LISTING_UNDER,
     RetryVerdict,
     decide_retry,
     record_before_first_run,
 )
+from sandbox_executor.git_retry_record import REPOSITORY_PLACES_READ
 from sandbox_executor.git_retry_state import GitProbe, reads_standard_input, subprocess_probe
 
 from tests.flow.helpers import _git
+from tests.git_retry_repos import skip_for_root
 
 ADD = ["git", "add", "a.txt"]
 COMMIT = ["git", "commit", "-m", "x"]
+DETACH = ["git", "checkout", "--detach", "HEAD"]
 LATER_NANOSECONDS = 1_900_000_000_000_000_000
 RUN_AGAIN = RetryVerdict(True)
 
@@ -57,7 +57,7 @@ def _install_executable(directory: Path, name: str) -> None:
     (directory / name).chmod(0o755)
 
 
-@pytest.mark.parametrize("command", [ADD, COMMIT, ["git", "fetch", "origin"], ["git", "checkout", "--detach", "HEAD"]])
+@pytest.mark.parametrize("command", [ADD, COMMIT, ["git", "fetch", "origin"], DETACH])
 def test_an_eligible_writer_that_changed_nothing_is_run_again(command: list[str], repo: Path) -> None:
     assert _verdict(command, repo) == RUN_AGAIN
 
@@ -75,19 +75,19 @@ def test_a_second_write_to_an_already_modified_file_is_seen(second_content: str,
         )
         os.utime(modified, ns=(modified_nanoseconds, modified_nanoseconds))
 
-    assert _verdict(ADD, repo, write_again) == RetryVerdict(False, "the first run changed the work tree")
+    assert _verdict(DETACH, repo, write_again) == RetryVerdict(False, "the first run changed the work tree")
 
 
 def test_a_deleted_file_and_a_new_untracked_file_are_seen(repo: Path) -> None:
-    assert _verdict(ADD, repo, (repo / "a.txt").unlink) == RetryVerdict(False, "the first run changed the work tree")
-    assert _verdict(ADD, repo, lambda: (repo / "new.txt").write_text("new\n", encoding="utf-8")) == RetryVerdict(
+    assert _verdict(DETACH, repo, (repo / "a.txt").unlink) == RetryVerdict(False, "the first run changed the work tree")
+    assert _verdict(DETACH, repo, lambda: (repo / "new.txt").write_text("new\n", encoding="utf-8")) == RetryVerdict(
         False, "the first run changed the work tree"
     )
 
 
 def test_an_ignored_file_is_not_part_of_the_work_tree_proof(repo: Path) -> None:
     (repo / ".git" / "info" / "exclude").write_text("ignored.txt\n", encoding="utf-8")
-    assert _verdict(ADD, repo, lambda: (repo / "ignored.txt").write_text("x\n", encoding="utf-8")) == RUN_AGAIN
+    assert _verdict(DETACH, repo, lambda: (repo / "ignored.txt").write_text("x\n", encoding="utf-8")) == RUN_AGAIN
 
 
 def test_a_staged_path_is_seen_from_a_subdirectory(repo: Path) -> None:
@@ -95,9 +95,11 @@ def test_a_staged_path_is_seen_from_a_subdirectory(repo: Path) -> None:
     subdirectory.mkdir()
     (subdirectory / "untracked.txt").write_text("staged later\n", encoding="utf-8")
     probe = subprocess_probe(str(subdirectory), None)
-    staged = _verdict(ADD, repo, lambda: _git(repo, "add", "sub/untracked.txt"), probe)
+    staged = _verdict(DETACH, repo, lambda: _git(repo, "add", "sub/untracked.txt"), probe)
     assert staged == RetryVerdict(False, "the first run changed the index, the work tree")
-    removed_outside_the_subdirectory = _verdict(ADD, repo, lambda: _git(repo, "rm", "-q", "--cached", "a.txt"), probe)
+    removed_outside_the_subdirectory = _verdict(
+        DETACH, repo, lambda: _git(repo, "rm", "-q", "--cached", "a.txt"), probe
+    )
     assert removed_outside_the_subdirectory == RetryVerdict(False, "the first run changed the index, the work tree")
 
 
@@ -108,12 +110,39 @@ def test_the_whole_tree_is_proven_from_a_subdirectory_also_with_literal_pathspec
     subdirectory = repo / "sub"
     subdirectory.mkdir()
     probe = subprocess_probe(str(subdirectory), None)
-    command = ["git", *literal_pathspecs, "add", "a.txt"]
+    command = ["git", *literal_pathspecs, *DETACH[1:]]
     untracked = _verdict(command, repo, lambda: (repo / "new.txt").write_text("new\n", encoding="utf-8"), probe)
     assert untracked == RetryVerdict(False, "the first run changed the work tree")
     assert _verdict(command, repo, lambda: _git(repo, "add", "new.txt"), probe) == RetryVerdict(
         False, "the first run changed the index, the work tree"
     )
+
+
+INDEX_CHANGED = RetryVerdict(False, "the first run changed the index")
+
+
+@pytest.mark.parametrize(
+    ("rewrites_the_index", "expected"),
+    [
+        (["update-index", "--refresh"], RUN_AGAIN),
+        (["update-index", "--chmod=+x", "a.txt"], INDEX_CHANGED),
+        (["update-index", "--skip-worktree", "a.txt"], INDEX_CHANGED),
+        (["update-index", "--index-version", "4"], INDEX_CHANGED),
+        (["update-index", "--split-index"], INDEX_CHANGED),
+    ],
+)
+def test_an_index_file_rewritten_with_the_same_entries_is_unchanged_and_any_other_rewrite_is_seen(
+    rewrites_the_index: list[str], expected: RetryVerdict, repo: Path
+) -> None:
+    index = repo / ".git" / "index"
+
+    def first_run() -> None:
+        os.utime(repo / "a.txt", ns=(LATER_NANOSECONDS, LATER_NANOSECONDS))
+        index_before = index.read_bytes()
+        _git(repo, *rewrites_the_index)
+        assert index.read_bytes() != index_before
+
+    assert _verdict(ADD, repo, first_run) == expected
 
 
 def test_a_moved_ref_and_a_moved_head_are_seen(repo: Path) -> None:
@@ -125,11 +154,79 @@ def test_a_moved_ref_and_a_moved_head_are_seen(repo: Path) -> None:
     )
 
 
-def test_a_commit_that_landed_is_done_and_an_amended_one_keeps_the_first_error(repo: Path) -> None:
+def _packed_ref_moved(repo: Path) -> None:
+    _git(repo, "update-ref", "refs/heads/other", "HEAD")
+    _git(repo, "pack-refs", "--all")
+
+
+@pytest.mark.parametrize(
+    ("linked", "first_run", "changed"),
+    [
+        ("refs", ["update-ref", "refs/heads/other", "HEAD"], "a ref"),
+        ("packed-refs", _packed_ref_moved, "a ref"),
+        ("config", ["config", "user.name", "another"], "the configuration"),
+    ],
+    ids=["refs directory", "packed refs", "configuration"],
+)
+def test_a_change_behind_a_link_in_the_git_directory_is_seen(
+    linked: str, first_run: list[str] | Callable[[Path], object], changed: str, repo: Path, tmp_path: Path
+) -> None:
+    _git(repo, "pack-refs", "--all")
+    behind_the_link = tmp_path / f"linked-{linked}"
+    (repo / ".git" / linked).rename(behind_the_link)
+    (repo / ".git" / linked).symlink_to(behind_the_link)
+    changing = (lambda: _git(repo, *first_run)) if isinstance(first_run, list) else (lambda: first_run(repo))
+    assert _verdict(ADD, repo) == RUN_AGAIN
+    assert _verdict(ADD, repo, changing) == RetryVerdict(False, f"the first run changed {changed}")
+    assert (repo / ".git" / linked).is_symlink()
+
+
+def test_a_link_in_the_ref_storage_that_leads_back_to_itself_still_gives_a_record(repo: Path) -> None:
+    (repo / ".git" / "refs" / "back").symlink_to(repo / ".git" / "refs")
+    (repo / ".git" / "refs" / "nowhere").symlink_to(repo / ".git" / "refs" / "nowhere")
+    assert _verdict(ADD, repo) == RUN_AGAIN
+    assert _verdict(ADD, repo, lambda: _git(repo, "update-ref", "refs/heads/other", "HEAD")) == RetryVerdict(
+        False, "the first run changed a ref"
+    )
+
+
+def test_a_git_that_echoes_the_ref_format_option_it_does_not_know_gives_a_readable_record(repo: Path) -> None:
+    real_read = subprocess_probe(str(repo), None).read
+    ref_format_line = REPOSITORY_PLACES_READ.index("--show-ref-format") - 1
+
+    def read_by_a_git_before_2_44(command: list[str]) -> subprocess.CompletedProcess[str] | None:
+        answer = real_read(command)
+        if answer is None or tuple(command[1:]) != REPOSITORY_PLACES_READ:
+            return answer
+        lines = answer.stdout.split("\n")
+        lines[ref_format_line] = "--show-ref-format"
+        return subprocess.CompletedProcess(command, answer.returncode, "\n".join(lines), answer.stderr)
+
+    probe = GitProbe(read_by_a_git_before_2_44, str(repo))
+    assert _verdict(ADD, repo, probe=probe) == RUN_AGAIN
+    assert _verdict(ADD, repo, lambda: _git(repo, "update-ref", "refs/heads/other", "HEAD"), probe) == RetryVerdict(
+        False, "the first run changed a ref"
+    )
+
+
+def test_a_commit_that_landed_is_done_and_so_is_an_amended_one(repo: Path) -> None:
     landed = _verdict(COMMIT, repo, lambda: _git(repo, "commit", "-q", "--allow-empty", "-m", "two"))
     assert landed == RetryVerdict(False, commit_landed=True)
     amended = _verdict(COMMIT, repo, lambda: _git(repo, "commit", "-q", "--allow-empty", "--amend", "-m", "three"))
-    assert amended == RetryVerdict(False, "the first run changed HEAD, a ref")
+    assert amended == RetryVerdict(False, commit_landed=True)
+    moved_back = _verdict(COMMIT, repo, lambda: _git(repo, "reset", "-q", "--soft", "HEAD~1"))
+    assert moved_back == RetryVerdict(False, "the first run changed HEAD, a ref")
+
+
+def test_a_commit_whose_input_is_not_held_is_done_when_it_landed_and_keeps_its_refusal_when_it_did_not(
+    repo: Path,
+) -> None:
+    from_input = ["git", "commit", "-F", "-"]
+    assert _verdict(from_input, repo) == RetryVerdict(False, STANDARD_INPUT_NOT_HELD)
+    landed = _verdict(from_input, repo, lambda: _git(repo, "commit", "-q", "--allow-empty", "-m", "two"))
+    assert landed == RetryVerdict(False, commit_landed=True)
+    switched = _verdict(from_input, repo, lambda: _git(repo, "checkout", "-q", "-b", "other"))
+    assert switched == RetryVerdict(False, STANDARD_INPUT_NOT_HELD)
 
 
 @pytest.fixture
@@ -145,15 +242,15 @@ def test_an_executable_hook_in_the_default_hooks_directory_prevents_a_rerun(
     repo: Path, default_hooks_directory: Path
 ) -> None:
     _install_executable(default_hooks_directory, "pre-commit.sample")
-    (default_hooks_directory / "post-checkout").write_text("#!/bin/sh\n", encoding="utf-8")
-    (default_hooks_directory / "post-checkout").chmod(0o644)
+    (default_hooks_directory / "post-index-change").write_text("#!/bin/sh\n", encoding="utf-8")
+    (default_hooks_directory / "post-index-change").chmod(0o644)
     assert _verdict(ADD, repo) == RUN_AGAIN
-    _install_executable(default_hooks_directory, "post-checkout")
+    _install_executable(default_hooks_directory, "post-index-change")
     assert _verdict(ADD, repo) == RetryVerdict(False, HOOK_COULD_HAVE_RUN)
 
 
 def test_an_executable_hook_in_the_configured_hooks_path_prevents_a_rerun(repo: Path, tmp_path: Path) -> None:
-    _install_executable(tmp_path / "configured-hooks", "reference-transaction")
+    _install_executable(tmp_path / "configured-hooks", "post-index-change")
     assert _verdict(ADD, repo) == RUN_AGAIN
     _git(repo, "config", "core.hooksPath", str(tmp_path / "configured-hooks"))
     assert _verdict(ADD, repo) == RetryVerdict(False, HOOK_COULD_HAVE_RUN)
@@ -184,7 +281,7 @@ def probe_outside_the_work_tree(repo: Path, tmp_path: Path, monkeypatch: pytest.
     ("command", "hooks_under", "hook"),
     [
         (COMMIT, "repo", "pre-commit"),
-        (ADD, "repo", "reference-transaction"),
+        (ADD, "repo", "post-index-change"),
         (["git", "fetch", "origin"], "outside", "reference-transaction"),
     ],
 )
@@ -221,7 +318,16 @@ def test_a_relative_hooks_path_is_searched_only_under_the_work_tree_top_from_a_s
         ("pre-commit", ["-n", "-m", "--", "--verify"], RetryVerdict(False, HOOK_COULD_HAVE_RUN)),
         ("pre-commit", ["-n", "-am", "x"], RUN_AGAIN),
         ("pre-commit", ["--no-verify", "--verify", "-m", "x"], RetryVerdict(False, HOOK_COULD_HAVE_RUN)),
+        ("pre-commit", ["--no-verify", "--veri", "-m", "x"], RetryVerdict(False, HOOK_COULD_HAVE_RUN)),
+        ("pre-commit", ["--no-verify", "--no-no-verify", "-m", "x"], RetryVerdict(False, HOOK_COULD_HAVE_RUN)),
+        ("pre-commit", ["-n", "--no-no-ver", "-m", "x"], RetryVerdict(False, HOOK_COULD_HAVE_RUN)),
+        ("pre-commit", ["--no-no-verify", "-n", "-m", "x"], RUN_AGAIN),
         ("post-commit", ["--no-verify", "-m", "x"], RetryVerdict(False, HOOK_COULD_HAVE_RUN)),
+        ("post-rewrite", ["-m", "x"], RUN_AGAIN),
+        ("post-rewrite", ["-m", "--amend"], RUN_AGAIN),
+        ("post-rewrite", ["--amend", "-m", "x"], RetryVerdict(False, HOOK_COULD_HAVE_RUN)),
+        ("post-rewrite", ["--am", "-m", "x"], RetryVerdict(False, HOOK_COULD_HAVE_RUN)),
+        ("pre-push", ["-m", "x"], RUN_AGAIN),
     ],
 )
 def test_a_commit_only_skips_the_hooks_that_no_verify_skips(
@@ -347,33 +453,49 @@ def test_a_writer_outside_the_eligible_set_is_not_run_again(command: list[str], 
     assert _verdict(command, repo) == RetryVerdict(False, NOT_ON_THE_RETRY_LIST.format(subcommand=subcommand))
 
 
-@pytest.mark.parametrize(
-    "unreadable_read",
-    [
-        ("rev-parse", "--verify", "-q", "HEAD"),
-        INDEX_LISTING_UNDER,
-        REF_LISTING,
-        WORK_TREE_LISTING_UNDER,
-        REPOSITORY_PLACES_READ,
-    ],
-)
+@skip_for_root
+@pytest.mark.parametrize("unreadable_file", [None, "refs/heads/other", "index"], ids=["the one read", "ref", "index"])
 @pytest.mark.parametrize("readable_reads_before_the_failure", [0, 1])
 def test_an_unreadable_part_prevents_a_rerun(
-    unreadable_read: tuple[str, ...], readable_reads_before_the_failure: int, repo: Path
+    unreadable_file: str | None, readable_reads_before_the_failure: int, repo: Path
 ) -> None:
+    _git(repo, "update-ref", "refs/heads/other", "HEAD")
     real_read = subprocess_probe(str(repo), None).read
-    reads_of_the_part: list[list[str]] = []
+    record_reads: list[list[str]] = []
 
     def read(command: list[str]) -> subprocess.CompletedProcess[str] | None:
-        if tuple(command[1 : len(unreadable_read) + 1]) != unreadable_read:
+        record_reads.append(command)
+        if len(record_reads) <= readable_reads_before_the_failure:
             return real_read(command)
-        reads_of_the_part.append(command)
-        if len(reads_of_the_part) <= readable_reads_before_the_failure:
-            return real_read(command)
-        return subprocess.CompletedProcess(command, 128, "", "fatal: unreadable")
+        if unreadable_file is None:
+            return subprocess.CompletedProcess(command, 128, "", "fatal: unreadable")
+        (repo / ".git" / unreadable_file).chmod(0o000)
+        return real_read(command)
+
+    try:
+        verdict = _verdict(ADD, repo, probe=GitProbe(read, str(repo)))
+    finally:
+        for name in filter(None, [unreadable_file]):
+            (repo / ".git" / name).chmod(0o644)
+    assert verdict == RetryVerdict(False, UNREADABLE_PROOF)
+    assert [tuple(command[1:]) for command in record_reads] == [REPOSITORY_PLACES_READ] * (
+        readable_reads_before_the_failure + 1
+    )
+
+
+def test_a_record_whose_head_file_disagrees_with_the_answer_of_git_is_unreadable(repo: Path, tmp_path: Path) -> None:
+    on_another_filesystem = tmp_path / "another-filesystem"
+    shutil.copytree(repo, on_another_filesystem)
+    _git(on_another_filesystem, "commit", "-q", "--allow-empty", "-m", "two")
+    real_read = subprocess_probe(str(repo), None).read
+
+    def read(command: list[str]) -> subprocess.CompletedProcess[str] | None:
+        answer = real_read(command)
+        assert answer is not None
+        places_elsewhere = answer.stdout.replace(str(repo), str(on_another_filesystem))
+        return subprocess.CompletedProcess(command, answer.returncode, places_elsewhere, "")
 
     assert _verdict(ADD, repo, probe=GitProbe(read, str(repo))) == RetryVerdict(False, UNREADABLE_PROOF)
-    assert len(reads_of_the_part) == readable_reads_before_the_failure + 1
 
 
 @pytest.mark.parametrize(
@@ -395,9 +517,9 @@ def test_a_proof_read_under_a_redirecting_variable_only_after_the_failure_preven
     assert _verdict(ADD, repo, probe=probe) == RetryVerdict(False, READ_IN_ANOTHER_PLACE)
 
 
-def test_a_writer_without_a_probe_or_in_a_bare_repository_is_not_run_again(tmp_path: Path) -> None:
+def test_a_writer_without_a_probe_is_not_run_again_and_one_in_a_bare_repository_is(tmp_path: Path) -> None:
     bare = tmp_path / "bare.git"
     _git(tmp_path, "init", "-q", "--bare", str(bare))
-    assert _verdict(["git", "fetch", "origin"], bare) == RetryVerdict(False, UNREADABLE_PROOF)
+    assert _verdict(["git", "fetch", "origin"], bare) == RUN_AGAIN
     without_probe = record_before_first_run(ADD, None, input_is_held=False)
     assert decide_retry(ADD, without_probe, None) == RetryVerdict(False, UNREADABLE_PROOF)

@@ -16,7 +16,7 @@ from tests.flow.helpers import (
     bind_id_reruns,
     bind_suite_stub,
     build_flow_repos,
-    guard_flow_processes,
+    guarded_flow_run,
 )
 from tests.flow.stage_templates import DEFAULT_SPEC, AgentsSpec, StageStart, StageTemplates, _point_consult_at
 from tests.process_helpers import checked_git
@@ -25,7 +25,10 @@ from tests.repo_templates import copy_template, shared_template
 
 @pytest.fixture(autouse=True)
 def _isolated_flow_reviews(sandboxed_clean_reviewers, monkeypatch):
-    guard_flow_processes(monkeypatch)
+    monkeypatch.setattr(
+        "sandbox_executor.calibration_format.repository_prettier_failure", lambda report_rel, repo_dir: None
+    )
+    monkeypatch.setattr(subprocess, "run", guarded_flow_run())
 
 
 @pytest.fixture(autouse=True)

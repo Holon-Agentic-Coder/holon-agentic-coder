@@ -36,7 +36,7 @@ from tests.flow.helpers import (
     bind_id_reruns,
     bind_suite_stub,
     build_review_resume,
-    guard_flow_processes,
+    guarded_flow_run,
     runner_case,
     runner_record_path,
     write_runner_record,
@@ -109,7 +109,7 @@ class StubHosting:
         self.unanswered: list[list[str]] = []
         self.stale_head = ""
 
-    def _view(self, fields: str) -> dict[str, Any]:
+    def _viewed(self, args: list[str]) -> str:
         branch = _git(self._repo.host, "rev-parse", "--abbrev-ref", "HEAD")
         known = {
             "number": self.number,
@@ -124,10 +124,7 @@ class StubHosting:
             "statusCheckRollup": [],
             "mergeQueueEntry": None,
         }
-        return {name: known[name] for name in fields.split(",")}
-
-    def _viewed(self, args: list[str]) -> str:
-        return json.dumps(self._view(args[args.index("--json") + 1]))
+        return json.dumps({name: known[name] for name in args[args.index("--json") + 1].split(",")})
 
     def _made_ready(self, args: list[str]) -> str:
         self.ready_calls.append(args)
@@ -312,6 +309,7 @@ class ReviewResumeRun:
         self.monkeypatch = monkeypatch
         self.repo = build_review_resume(root)
         self.host = self.repo.host
+        self.ledger = str(self.host.joinpath(*_EXECUTIONS_LEDGER))
         self.hosting = StubHosting(self.repo)
         self.spawns = bind_suite_stub(monkeypatch, StubSuiteSpawns())
         self.session = StubRerunSession(self.host)
@@ -324,7 +322,7 @@ class ReviewResumeRun:
         self._stub_session = self.spawns.session
         self.spawns.measure = self._measure
         self.spawns.session = self._session
-        guard_flow_processes(monkeypatch, self.hosting.answer)
+        monkeypatch.setattr(subprocess, "run", guarded_flow_run(self.hosting.answer))
         bind_id_reruns(
             monkeypatch, partial(run_failing_ids, session=self.session), partial(BaseSnapshot, session=self.session)
         )
@@ -380,7 +378,7 @@ class ReviewResumeRun:
         ready, suites, reruns, foreground = (
             now - earlier for now, earlier in zip(self._counted(), before, strict=True)
         )
-        status = self.checkpoint()["context"]["stage_results"]["review"]["status"]
+        status = json.loads(self.repo.checkpoint.read_bytes())["context"]["stage_results"]["review"]["status"]
         findings = self.agents.findings(resolver_passes)
         return Seen(int(stopped.value.code or 0), ready, status, suites, reruns, foreground, findings, self.rows())
 
@@ -388,14 +386,8 @@ class ReviewResumeRun:
         self.arrange(start.suite, start.rerun)
         return self.run(*options, switch=switch)
 
-    def checkpoint(self) -> dict[str, Any]:
-        return json.loads(self.repo.checkpoint.read_text(encoding="utf-8"))
-
-    def ledger_rows(self) -> list[dict[str, Any]]:
-        return read_merged_rows(str(self.host.joinpath(*_EXECUTIONS_LEDGER)))
-
     def background_rows(self) -> list[dict[str, Any]]:
-        rows = [row for row in self.ledger_rows() if row.get("test_measurement") == "background"]
+        rows = [row for row in read_merged_rows(self.ledger) if row.get("test_measurement") == "background"]
         assert {row["head_sha"] for row in rows} <= {self.repo.measured}
         return rows
 
@@ -511,7 +503,7 @@ def test_a_failed_run_is_blocked_unless_the_runner_record_shows_every_id_passing
 
 
 def one_of_them_missing(ids: list[str]) -> list[str]:
-    return every_id_passed(ids[1:])
+    return [runner_case(test_id) for test_id in ids[1:]]
 
 
 @pytest.mark.parametrize(
@@ -749,42 +741,40 @@ def test_a_second_review_iteration_gets_the_same_answer_without_a_second_suite(f
     assert flow.agents.reviews == 2
 
 
-def keys(names: str) -> frozenset[str]:
-    return frozenset(names.split())
-
-
 ACTION_KEYS = "action action_id category created_at entry_type execution_id outcome target"
 REVIEW_ACTION_KEYS = f"{ACTION_KEYS} action_origin labels review_iteration"
 FINDING_KEYS = f"{REVIEW_ACTION_KEYS} error_context review_finding_ids review_severity"
 SWITCH_OFF_ROW_KEYS = {
-    keys(
+    frozenset(names.split())
+    for names in (
         f"{ACTION_KEYS} action_origin base_check branch classification environment error_context event_type"
-        " failing_test_ids failure_signature head_sha iteration model_tier run_id stage test_excerpts"
-    ),
-    keys(f"{FINDING_KEYS} review_convergence test_mode test_seconds"),
-    keys(f"{FINDING_KEYS} review_agent review_counts review_model review_reviewer_index review_status review_verdict"),
-    keys(FINDING_KEYS),
-    keys(f"{REVIEW_ACTION_KEYS} test_mode test_run_source test_seconds"),
-    keys(
+        " failing_test_ids failure_signature head_sha iteration model_tier run_id stage test_excerpts",
+        f"{FINDING_KEYS} review_convergence test_mode test_seconds",
+        f"{FINDING_KEYS} review_agent review_counts review_model review_reviewer_index review_status review_verdict",
+        FINDING_KEYS,
+        f"{REVIEW_ACTION_KEYS} test_mode test_run_source test_seconds",
         "agent agent_version ci_checks_summary created_at entry_type execution_branch execution_id max_iterations"
-        " model plan_branch review_post_withheld status summary total_iterations trailers"
-    ),
-    keys(f"{ACTION_KEYS} context_fingerprint error_context labels verdict"),
+        " model plan_branch review_post_withheld status summary total_iterations trailers",
+        f"{ACTION_KEYS} context_fingerprint error_context labels verdict",
+    )
 }
-SWITCH_OFF_CHECKPOINT_KEYS = keys("completed_stages context current_stage intent_slug schema_version timestamp")
-SWITCH_OFF_CONTEXT_KEYS = keys(
-    "agent allow_overlap amendment_superseded_execution auto_calibrate background_test_measurement calibrated_branch"
-    " carried_review_findings closing_issue dry_run execution_branch intent_branch intent_data logs"
-    " max_review_iterations mitm_web model plan_branch proxy_attach replan_attempts review_ensemble_size"
-    " review_iterations_done review_scope_paths review_state schema_version skip_calibrate skip_push stage_results"
-    " step_timings superseded_pull_requests target_worktree targeted_execute_tests targeted_review_tests token_reduce"
-    " token_usage"
+SWITCH_OFF_CHECKPOINT_KEYS, SWITCH_OFF_CONTEXT_KEYS = (
+    set(names.split())
+    for names in (
+        "completed_stages context current_stage intent_slug schema_version timestamp",
+        "agent allow_overlap amendment_superseded_execution auto_calibrate background_test_measurement"
+        " calibrated_branch carried_review_findings closing_issue dry_run execution_branch intent_branch intent_data"
+        " logs max_review_iterations mitm_web model plan_branch proxy_attach replan_attempts review_ensemble_size"
+        " review_iterations_done review_scope_paths review_state schema_version skip_calibrate skip_push stage_results"
+        " step_timings superseded_pull_requests target_worktree targeted_execute_tests targeted_review_tests"
+        " token_reduce token_usage",
+    )
 )
 
 
 def test_without_the_switch_the_review_measures_in_the_flow_worktree_and_writes_the_rows_of_before(flow):
     flow.hosting.stale_head = flow.repo.measured
-    recorded_before = flow.ledger_rows()
+    recorded_before = read_merged_rows(flow.ledger)
 
     assert flow.judged(FIRST_RUNS["one-failure-fails-the-re-run"], switch=False) == BLOCKED_BY_IDS(
         foreground_suites=1, reruns=2
@@ -793,9 +783,11 @@ def test_without_the_switch_the_review_measures_in_the_flow_worktree_and_writes_
     assert (flow.spawns.events, flow.slot_waits, flow.session.checkout_records) == ([], [], [])
     assert [(call.directory, call.record) for call in reruns] == [(str(flow.host), None)] * 2
     assert [name for call in reruns for name in call.temp_names if name.startswith("holon-background")] == []
-    assert {frozenset(row) for row in flow.ledger_rows() if row not in recorded_before} == SWITCH_OFF_ROW_KEYS
-    checkpoint = flow.checkpoint()
-    assert (keys(" ".join(checkpoint)), keys(" ".join(checkpoint["context"]))) == (
+    assert {
+        frozenset(row) for row in read_merged_rows(flow.ledger) if row not in recorded_before
+    } == SWITCH_OFF_ROW_KEYS
+    checkpoint = json.loads(flow.repo.checkpoint.read_bytes())
+    assert (set(checkpoint), set(checkpoint["context"])) == (
         SWITCH_OFF_CHECKPOINT_KEYS,
         SWITCH_OFF_CONTEXT_KEYS,
     )

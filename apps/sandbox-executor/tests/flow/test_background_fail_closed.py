@@ -405,10 +405,6 @@ def measured_repo(tmp_path, monkeypatch) -> Path:
     return repo
 
 
-def _record(path: str) -> dict[str, Any]:
-    return json.loads(Path(path).read_text(encoding="utf-8"))
-
-
 @dataclass
 class SessionCall:
     directory: str
@@ -436,14 +432,11 @@ class Reruns:
 
     def _recorded(self, argv: list[str], cwd: str, timeout: float, env: Mapping[str, str]) -> Any:
         call = SessionCall(cwd, dict(env), tests_in_directory=Path(cwd, THREE_TESTS_FILE).is_file())
-        call.checkout_record = _record(_rerun_record_path(str(self.repo)))
+        call.checkout_record = json.loads(Path(_rerun_record_path(str(self.repo))).read_bytes())
         self.calls.append(call)
         completed = self._session(argv, cwd, timeout, env)
         call.record_written = Path(runner_record_path(env) or "").is_file()
         return completed
-
-    def nothing_left(self) -> bool:
-        return _nothing_left(self.repo)
 
 
 def _running_interpreter(argv: list[str], cwd: str, timeout: float, env: Mapping[str, str]) -> Any:
@@ -473,7 +466,7 @@ def test_an_id_rerun_child_runs_in_the_clean_checkout_and_writes_the_runner_reco
     recorded = [call.checkout_record for call in reruns.calls]
     assert recorded == [{"commit": measured, "checkout": directory} for directory in directories]
     assert env == {"PATH": os.environ.get("PATH", ""), "PYTEST_ADDOPTS": "--color=no"}
-    assert reruns.nothing_left()
+    assert _nothing_left(reruns.repo)
 
 
 def _session_writing(
@@ -539,7 +532,7 @@ def test_an_id_passes_a_rerun_only_by_the_exit_code_and_the_record_of_the_runner
 
     assert reruns.evidence == [outcomes]
     assert result.passed is all(outcomes.values())
-    assert reruns.nothing_left()
+    assert _nothing_left(reruns.repo)
 
 
 def test_a_class_and_parameters_are_part_of_the_name_of_a_test_case(measured_repo):
@@ -594,7 +587,7 @@ def test_the_checkout_and_the_record_are_removed_when_the_rerun_raises(measured_
         reruns.port(TWO_IDS, {})
 
     assert reruns.evidence == [] and len(reruns.calls) == 1
-    assert reruns.nothing_left()
+    assert _nothing_left(reruns.repo)
 
 
 @pytest.mark.parametrize("session", [None, _session_writing(BOTH_PASSED)], ids=["real-session", "stub-session"])
@@ -606,7 +599,7 @@ def test_a_rerun_without_a_checkout_is_not_run_and_never_touches_the_flow_worktr
     assert (result.ran, result.passed) == (False, False)
     assert reruns.evidence == []
     assert all(not Path(call.directory).exists() for call in reruns.calls)
-    assert reruns.nothing_left()
+    assert _nothing_left(reruns.repo)
 
 
 def test_a_rerun_without_a_writable_checkout_record_is_not_run(measured_repo):
@@ -738,14 +731,14 @@ class SlotWait:
     def _session(self, *args: Any, on_spawn: Any) -> Any:
         def recorded_spawn(process: Any) -> None:
             on_spawn(process)
-            self.records_at_spawn.append(_record(self.record_path))
+            self.records_at_spawn.append(json.loads(Path(self.record_path).read_bytes()))
 
         return self.spawns.session(*args, on_spawn=recorded_spawn)
 
     def start(self) -> dict[str, Any]:
         self.measurement.start()
         assert self.reached.wait(WAIT_BOUND_SECONDS)
-        return _record(self.record_path)
+        return json.loads(Path(self.record_path).read_bytes())
 
 
 def test_the_suite_record_names_the_checkout_before_the_slot_wait(measured_repo, monkeypatch):
@@ -755,7 +748,7 @@ def test_the_suite_record_names_the_checkout_before_the_slot_wait(measured_repo,
 
     def git_after_the_record(args: list[str], **options: Any) -> Any:
         if args[:2] == ["worktree", "add"]:
-            record = _record(wait.record_path)
+            record = json.loads(Path(wait.record_path).read_bytes())
             before_the_checkout.append((record, os.path.exists(record["checkout"])))
         return run_git(args, **options)
 
@@ -767,7 +760,7 @@ def test_the_suite_record_names_the_checkout_before_the_slot_wait(measured_repo,
     spawns_at_the_wait = list(wait.spawns.spawned())
     released.set()
     result = wait.measurement.result_for(wait.commit)
-    after_the_process_ended = _record(wait.record_path)
+    after_the_process_ended = json.loads(Path(wait.record_path).read_bytes())
     wait.measurement.close()
 
     assert before_the_checkout == [(at_the_wait, False)]
@@ -817,7 +810,7 @@ def test_an_abandoned_rerun_checkout_is_removed_by_the_next_start(measured_repo)
     head = _git(measured_repo, "rev-parse", "HEAD")
     abandoned = _clean_checkout(str(measured_repo), head)
     checkout = abandoned.__enter__()
-    left = _record(_rerun_record_path(str(measured_repo)))
+    left = json.loads(Path(_rerun_record_path(str(measured_repo))).read_bytes())
     tests_in_the_checkout = Path(checkout, THREE_TESTS_FILE).is_file()
 
     cleared, left_at_the_run, result = _next_start(measured_repo, checkout)

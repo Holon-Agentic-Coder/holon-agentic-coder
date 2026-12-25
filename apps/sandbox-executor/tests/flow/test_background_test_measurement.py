@@ -236,18 +236,15 @@ def test_background_suite_runs_child_in_temporary_checkout(repo):
     live_start_times: list[str | None] = []
     record_path = suite_record_path(str(repo))
 
-    def read_record() -> dict[str, Any]:
-        return json.loads(Path(record_path).read_text(encoding="utf-8"))
-
     def measure(checkout: str, runner: Any, **_kwargs: Any) -> TestMeasurement:
-        records.append(read_record())
+        records.append(json.loads(Path(record_path).read_bytes()))
         seen.extend(runner([sys.executable, "-c", code], checkout, 30.0, None).stdout.split())
         return PASSED
 
     def session(*args: Any, on_spawn: Any) -> subprocess.CompletedProcess[str]:
         def recorded_spawn(process: Any) -> None:
             on_spawn(process)
-            records.append(read_record())
+            records.append(json.loads(Path(record_path).read_bytes()))
             live_start_times.append(process_start_time(process.pid))
 
         return run_in_process_group(*args, on_spawn=recorded_spawn)
@@ -255,7 +252,7 @@ def test_background_suite_runs_child_in_temporary_checkout(repo):
     measurement = BackgroundTestMeasurement(_git(repo, "rev-parse", "HEAD"), SUITE(measure, session=session), str(repo))
     measurement.start()
     result = measurement.result_for(_git(repo, "rev-parse", "HEAD"))
-    records.append(read_record())
+    records.append(json.loads(Path(record_path).read_bytes()))
     measurement.close()
 
     assert result is not None and result.passed

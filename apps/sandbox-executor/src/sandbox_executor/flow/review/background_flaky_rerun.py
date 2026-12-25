@@ -35,11 +35,7 @@ def _total(suite: ElementTree.Element, name: str) -> int | None:
     return int(value) if value.isdecimal() else None
 
 
-def _recorded_cases(record_path: str) -> dict[_CaseKey, bool] | None:
-    try:
-        root = ElementTree.parse(record_path).getroot()
-    except (OSError, ElementTree.ParseError):
-        return None
+def _cases_of_the_one_suite(root: ElementTree.Element) -> list[ElementTree.Element] | None:
     suites, cases = list(root.iter("testsuite")), list(root.iter("testcase"))
     if len(suites) != 1 or _total(suites[0], "tests") != len(cases) or cases != suites[0].findall("testcase"):
         return None
@@ -48,6 +44,16 @@ def _recorded_cases(record_path: str) -> dict[_CaseKey, bool] | None:
             return None
     # why: the record is read only after the runner ended without a failure, so a recorded one contradicts it.
     if _total(suites[0], "failures") or _total(suites[0], "errors"):
+        return None
+    return cases
+
+
+def _recorded_cases(record_path: str) -> dict[_CaseKey, bool] | None:
+    try:
+        cases = _cases_of_the_one_suite(ElementTree.parse(record_path).getroot())
+    except (OSError, ElementTree.ParseError):
+        return None
+    if cases is None:
         return None
     keys = [(case.get("classname") or "", case.get("name") or "") for case in cases]
     passed = [all(child.tag in _CHILD_TAGS_OF_A_PASS for child in case) for case in cases]

@@ -825,12 +825,7 @@ def bind_suite_stub(monkeypatch: pytest.MonkeyPatch, spawns: StubSuiteSpawns) ->
     return spawns
 
 
-def guard_flow_processes(
-    monkeypatch: pytest.MonkeyPatch, answer: Callable[[Any], Any] = stubbed_mergeability_read
-) -> None:
-    monkeypatch.setattr(
-        "sandbox_executor.calibration_format.repository_prettier_failure", lambda report_rel, repo_dir: None
-    )
+def guarded_flow_run(answer: Callable[[Any], Any] = stubbed_mergeability_read) -> Callable[..., Any]:
     real_run = subprocess.run
 
     def guarded_run(cmd, *args, **kwargs):
@@ -839,7 +834,7 @@ def guard_flow_processes(
         stubbed = answer(cmd)
         return stubbed if stubbed is not None else real_run(cmd, *args, **kwargs)
 
-    monkeypatch.setattr(subprocess, "run", guarded_run)
+    return guarded_run
 
 
 def build_flow_repos(root: Path) -> None:

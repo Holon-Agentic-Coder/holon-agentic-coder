@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import math
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
@@ -9,12 +10,20 @@ from pathlib import Path
 from typing import Any
 
 from sandbox_executor.orchestration.card_moves import EVENT_PARK
-from sandbox_executor.orchestration.launch_ledger import LaunchLedger, ParkNotificationRecord
+from sandbox_executor.orchestration.launch_ledger import (
+    LAUNCH_ROW,
+    LAUNCHED_OUTCOME,
+    LaunchLedger,
+    ParkNotificationRecord,
+)
 from sandbox_executor.orchestration.slot_card_moves import SlotCardMoves, card_id_for_entry
+from sandbox_executor.orchestration.slot_drafting import DRAFTING_PICK_CLASS
 from sandbox_executor.orchestration.slot_stage_deltas import stage_token_deltas
 from sandbox_executor.orchestration.stage_budgets import BudgetParkLog, StageBudget, park_if_exceeded
 from sandbox_executor.orchestration.stage_metrics import StageAttempt, StageMetricsLog
 from sandbox_executor.orchestration.work_queue import WorkEntry
+
+_LOGGER = logging.getLogger(__name__)
 
 BUDGETS_FILE = "stage-budgets.json"
 METRICS_FILE = "stage-metrics.jsonl"
@@ -95,6 +104,12 @@ class SlotStageBudgets:
         parsed = (_budget_from_entry(entry) for entry in _read_budget_entries(self._state_dir / BUDGETS_FILE))
         return tuple(budget for budget in parsed if budget is not None)
 
+    def _record_metric(self, attempt: StageAttempt) -> None:
+        try:
+            self._metrics.record(attempt)
+        except OSError as exc:
+            _LOGGER.warning("failed to record stage attempt for %s: %s", attempt.slot_id, exc)
+
     def record_attempt(
         self, slot_id: str, card_id: str, flow_state: Mapping[str, Any], started_at: float, ended_at: float
     ) -> None:
@@ -110,9 +125,9 @@ class SlotStageBudgets:
             tokens_in=_int_or_none(flow_state, "tokens_in"),
             tokens_out=_int_or_none(flow_state, "tokens_out"),
         )
-        self._metrics.record(flow_attempt)
+        self._record_metric(flow_attempt)
         for stage, tokens in stage_token_deltas(flow_state, self._metrics.rows(), card_id).items():
-            self._metrics.record(_stage_token_attempt(flow_attempt, stage, tokens))
+            self._record_metric(_stage_token_attempt(flow_attempt, stage, tokens))
 
     def settle(
         self, slot_id: str, card_id: str, flow_state: Mapping[str, Any], window: AttemptWindow, now: float
@@ -133,6 +148,21 @@ class SlotStageBudgets:
     def launched(self, slot_id: str, now: float) -> None:
         self._launch_times[slot_id] = now
 
+    def _persisted_launch_time(self, slot_id: str) -> float | None:
+        started_at: float | None = None
+        for row in self._ledger.rows():
+            if row.get("entry_class") == DRAFTING_PICK_CLASS:
+                continue
+            if (
+                row.get("kind") == LAUNCH_ROW
+                and row.get("outcome") == LAUNCHED_OUTCOME
+                and row.get("slot_id") == slot_id
+            ):
+                value = row.get("timestamp")
+                if isinstance(value, int | float) and not isinstance(value, bool):
+                    started_at = float(value)
+        return started_at
+
     def settle_exit(self, slot_id: str, entry: WorkEntry | None, flow_state: Mapping[str, Any], now: float) -> bool:
         if entry is None:
             return False
@@ -141,16 +171,26 @@ class SlotStageBudgets:
             return False
         # why: the orchestrator requeues a halted flow as resume:<slot> or acceptance:<slot>, which names no card
         self._entry_cards.update({prefix + slot_id: card_id for prefix in _SLOT_ENTRY_PREFIXES})
-        started_at = self._launch_times.pop(slot_id, now)
+        started_at = self._launch_times.pop(slot_id, None)
+        if started_at is None:
+            started_at = self._persisted_launch_time(slot_id)
+        if started_at is None:
+            started_at = now
         return self.settle(slot_id, card_id, flow_state, AttemptWindow(started_at, now), now)
 
-    def unparked(self, entries: Iterable[WorkEntry]) -> list[WorkEntry]:
+    def split_parked(self, entries: Iterable[WorkEntry]) -> tuple[list[WorkEntry], list[WorkEntry]]:
         parked: dict[str, bool] = {}
-        kept = []
+        kept: list[WorkEntry] = []
+        budget_parked: list[WorkEntry] = []
         for entry in entries:
             card_id = card_id_for_entry(entry.entry_id) or self._entry_cards.get(entry.entry_id)
             if card_id is not None and card_id not in parked:
                 parked[card_id] = self.park_log.is_parked(card_id)
-            if card_id is None or not parked[card_id]:
+            if card_id is not None and parked[card_id]:
+                budget_parked.append(entry)
+            else:
                 kept.append(entry)
-        return kept
+        return kept, budget_parked
+
+    def unparked(self, entries: Iterable[WorkEntry]) -> list[WorkEntry]:
+        return self.split_parked(entries)[0]

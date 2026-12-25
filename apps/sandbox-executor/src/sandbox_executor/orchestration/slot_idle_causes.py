@@ -43,6 +43,7 @@ IDLE_CAUSE_DESCRIPTIONS: dict[str, str] = {
 IDLE_CAUSES: tuple[str, ...] = tuple(IDLE_CAUSE_DESCRIPTIONS)
 
 _REFINED_SKIP_REASONS = frozenset({OVERLAP_RUNNING_FLOW, OVERLAP_OPEN_PR, GITHUB_UNAVAILABLE})
+SKIP_CAUSE_ORDER: tuple[str, ...] = (OVERLAP_RUNNING_FLOW, OVERLAP_OPEN_PR, GITHUB_UNAVAILABLE, ENTRY_SKIPPED)
 # why: a gate line that ends in proceeding is no refusal, and the lines joined after it can refuse for another
 # why: reason, so the base CI gate line itself has to end in the refusing word
 _REFUSAL_MARKERS: tuple[tuple[str, str], ...] = (
@@ -67,8 +68,8 @@ class FreeSlotEvidence:
 
 
 def skip_cause(skip_reasons: Sequence[str]) -> str:
-    first_reason = skip_reasons[0] if skip_reasons else ENTRY_SKIPPED
-    return first_reason if first_reason in _REFINED_SKIP_REASONS else ENTRY_SKIPPED
+    mapped = {reason if reason in _REFINED_SKIP_REASONS else ENTRY_SKIPPED for reason in skip_reasons}
+    return next((cause for cause in SKIP_CAUSE_ORDER if cause in mapped), ENTRY_SKIPPED)
 
 
 def refusal_cause(refusal_text: str, coarse_cause: str) -> str:
@@ -78,8 +79,8 @@ def refusal_cause(refusal_text: str, coarse_cause: str) -> str:
 
 
 def parked_cause(parked_details: Sequence[str]) -> str:
-    causes = (refusal_cause(detail, ALL_CARDS_PARKED) for detail in parked_details)
-    return next((cause for cause in causes if cause != ALL_CARDS_PARKED), ALL_CARDS_PARKED)
+    mapped = {refusal_cause(detail, ALL_CARDS_PARKED) for detail in parked_details}
+    return next((cause for cause in IDLE_CAUSES if cause != ALL_CARDS_PARKED and cause in mapped), ALL_CARDS_PARKED)
 
 
 def documented_cause(cause: str) -> str:

@@ -244,3 +244,22 @@ def test_one_settle_with_stage_totals_summarises_as_one_attempt(tmp_path: Path) 
     assert totals["attempts"] == 1
     assert totals["review_iterations"] == 0
     assert totals["clean_finish_rate"] == 1.0
+
+
+def test_settle_exit_recovers_launch_time_from_ledger_after_restart(tmp_path: Path) -> None:
+    rig = BudgetRig(tmp_path)
+    rig.ledger.append_row(
+        {
+            "kind": "launch",
+            "slot_id": "slot-1",
+            "entry_id": "card-1",
+            "entry_class": "ready",
+            "outcome": "launched",
+            "timestamp": _NOW - 75.0,
+        }
+    )
+    restarted = BudgetRig(tmp_path)
+    card_entry = WorkEntry(entry_id="card-1", pick_class="ready")
+    assert restarted.budgets.settle_exit("slot-1", card_entry, {"status": "halted"}, _NOW) is False
+    row = restarted.metrics.rows()[0]
+    assert row["ended_at"] - row["started_at"] == pytest.approx(75.0)

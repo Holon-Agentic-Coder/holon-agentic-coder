@@ -11,13 +11,7 @@ from sandbox_executor.orchestration.card_moves import EVENT_LAUNCH, CardMover
 from sandbox_executor.orchestration.flow_exit import classify_flow_exit, read_flow_state
 from sandbox_executor.orchestration.github_budget import GitHubRequestBudget
 from sandbox_executor.orchestration.host_limits import HostReading, admissible_runner_classes, stdlib_host_reading
-from sandbox_executor.orchestration.launch_ledger import (
-    FAILED_OUTCOME,
-    LAUNCH_ROW,
-    LAUNCHED_OUTCOME,
-    IdleRecord,
-    LaunchLedger,
-)
+from sandbox_executor.orchestration.launch_ledger import FAILED_OUTCOME, LAUNCH_ROW, LAUNCHED_OUTCOME, LaunchLedger
 from sandbox_executor.orchestration.slot_card_flows import CardFlowFinder
 from sandbox_executor.orchestration.slot_card_launcher import (
     CardLauncher,
@@ -35,8 +29,9 @@ from sandbox_executor.orchestration.slot_card_parking import (
 )
 from sandbox_executor.orchestration.slot_drafting import DRAFTING_PICK_CLASS, DraftDispatcher
 from sandbox_executor.orchestration.slot_exit_actions import FinishedFlow, SlotExitActions
-from sandbox_executor.orchestration.slot_exit_settlement import record_busy_slots, resolve_exit_state
+from sandbox_executor.orchestration.slot_exit_settlement import resolve_exit_state
 from sandbox_executor.orchestration.slot_gate import open_rows
+from sandbox_executor.orchestration.slot_idle_time import SlotIdleTime, SlotPass, record_slot_pass
 from sandbox_executor.orchestration.slot_keeper import (
     SlotQueueItem,
     active_leases,
@@ -97,6 +92,7 @@ class OrchestratorSeams:
     post_merge: PostMergeRunner | None = None
     # why: a ruff PLR0913 cap of 5 constructor parameters puts the flow state directory beside the other seams
     flow_state_dir: Path | None = None
+    idle_time: SlotIdleTime | None = None
 
 
 @dataclass
@@ -107,6 +103,7 @@ class _PassState:
     remaining: list[WorkEntry] = field(default_factory=list)
     cards_by_id: dict[str, Mapping[str, object]] = field(default_factory=dict)
     parked_any: bool = False
+    refused: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -173,18 +170,19 @@ class SlotOrchestrator:
         free_rows = tuple(row for row in open_rows(rows, self._state_dir) if row.slot_id not in self._running)
         self._seams.slot_free(bool(free_rows))
         raw_cards = tuple(self._seams.read_intent_cards())
+        queue = self._queued_entries(raw_cards)
         unparked, cards_by_id, parked_any = self._card_parking.prepare_pass(
-            self._queued_entries(raw_cards), raw_cards, self._seams.readiness, now
+            queue, raw_cards, self._seams.readiness, now
         )
         launchable, held = self._launch_refusals.split_held(unparked, cards_by_id, now)
         unheld = self._resumes.split_held(launchable, cards_by_id, self._running, persist=True)
         parked_any = parked_any or bool(held) or bool(unheld.held)
+        held_cards = tuple(entry.entry_id for entry in queue if entry not in unheld.launchable)
         state = _PassState(remaining=unheld.launchable, cards_by_id=cards_by_id, parked_any=parked_any)
         self._fill_free_slots(rows, free_rows, state, now)
         self._retain_pending(state)
-        for slot_id, cause in state.idle.items():
-            self._ledger.append_row(IdleRecord(slot_id, cause, now).to_row())
-        record_busy_slots(self._ledger, self._running, now)
+        slot_pass = SlotPass(rows, self._running, state.idle, state.skipped, state.launched, state.refused, held_cards)
+        record_slot_pass(self._ledger, self._seams.idle_time, slot_pass, now)
         return build_status_payload(
             slots=status_slots(rows, self._running, self._draining, self._state_dir),
             queue=(*status_queue(state.remaining, state.skipped), *self._resumes.waiting_rows()),
@@ -296,6 +294,7 @@ class SlotOrchestrator:
         attempt = CardAttempt(row, entry, state.cards_by_id.get(entry.entry_id), now)
         if idle_cause := self._card_parking.check_readiness(attempt, self._card_stages, self._seams.readiness):
             state.idle[row.slot_id] = idle_cause
+            state.refused[row.slot_id] = entry.entry_id
             return None
         lease = claim_card_lease(self._lease_dir, SlotQueueItem(row.slot_id, entry.files), _LAUNCH_OWNER, now=now)
         if lease is None:

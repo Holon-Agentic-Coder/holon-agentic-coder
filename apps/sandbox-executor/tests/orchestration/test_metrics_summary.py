@@ -36,6 +36,7 @@ def test_the_empty_rows_give_empty_groups_and_zero_orchestrator_tokens() -> None
         "per_slot": {},
         "per_agent_model": {},
         "per_card": {},
+        "slot_idle": {"per_slot": {}, "no_orchestrator_seconds": 0.0},
     }
 
 

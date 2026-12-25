@@ -8,9 +8,10 @@ from pathlib import Path
 
 from sandbox_executor.flow.conflict_classes import ConflictClass, ConflictSides, read_sides, unmerged_stages
 from sandbox_executor.flow.conflict_classes_lists import appended_list_union
+from sandbox_executor.flow.ledger_interleave import _resolve_ledger_file
+from sandbox_executor.flow.ledger_reconcile import ConflictResolutionError
 from sandbox_executor.git import run_git
-from sandbox_executor.ledger.promoted_fragment import PromotedFragmentRefused, settle_promoted_fragment
-from sandbox_executor.ledger.reconcile import _CONFLICT_MARKERS, _insertion_union, _keeps_lines_in_order
+from sandbox_executor.ledger.promoted_fragment import PromotedFragmentRefused
 
 logger = logging.getLogger(__name__)
 
@@ -30,24 +31,13 @@ def _write(worktree: str, path: str, text: str) -> None:
         handle.write(text)
 
 
-def _ledger_union_holds(merged: str, sides: ConflictSides) -> bool:
-    theirs, ours = sides.theirs or "", sides.ours or ""
-    kept = {line.rstrip("\r\n") for line in merged.splitlines()}
-    return (
-        _keeps_lines_in_order(theirs.splitlines(), merged.splitlines())
-        and not any(line.startswith(_CONFLICT_MARKERS) for line in kept)
-        and all(line.rstrip("\r\n") in kept for line in ours.splitlines() if line.strip())
-    )
-
-
 def _resolve_ledger(worktree: str, sides: ConflictSides) -> bool:
-    if sides.ours is None or sides.theirs is None:
-        return (sides.ours is None) != (sides.theirs is None) and settle_promoted_fragment(worktree, sides.path)
-    merged = _insertion_union(sides.theirs.splitlines(keepends=True), sides.ours.splitlines(keepends=True))
-    if not _ledger_union_holds(merged, sides):
-        return False
-    _write(worktree, sides.path, merged)
-    return _git_ok(worktree, "add", "--", sides.path)
+    try:
+        _resolve_ledger_file(worktree, sides.path)
+    except ConflictResolutionError as exc:
+        # why: ConflictResolutionError is a RuntimeError, which resolve_path would downgrade to a code conflict
+        raise PromotedFragmentRefused(str(exc)) from exc
+    return True
 
 
 def _resolve_timestamp_only(worktree: str, sides: ConflictSides) -> bool:

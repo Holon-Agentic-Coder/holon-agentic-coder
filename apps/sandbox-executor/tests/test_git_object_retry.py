@@ -25,8 +25,12 @@ from sandbox_executor.git_object_retry import (
     unreadable_loose_object,
 )
 from sandbox_executor.git_repository import UnreadableObjectGitError
-from sandbox_executor.git_retry_proof import NEWEST_HEAD_REFLOG_ENTRY_READ, READ_IN_ANOTHER_PLACE
-from sandbox_executor.git_retry_record import REPOSITORY_PLACES_READ, WORK_TREE_LISTING_UNDER, WORK_TREE_ROOT_READ
+from sandbox_executor.git_retry_proof import (
+    NEWEST_HEAD_REFLOG_ENTRY_READ,
+    READ_IN_ANOTHER_PLACE,
+    REPOSITORY_PLACES_READ,
+)
+from sandbox_executor.git_retry_record import WORK_TREE_LISTING_UNDER, WORK_TREE_ROOT_READ
 from sandbox_executor.git_retry_state import clone_destination, split_global_options
 
 OBJECT_ID = "ce013625030ba8dba906f756967f9e9ca394464a"

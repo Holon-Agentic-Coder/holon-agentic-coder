@@ -12,13 +12,13 @@ from sandbox_executor.git_retry_proof import (
     NOT_ON_THE_RETRY_LIST,
     OUTPUT_NOT_REWRITTEN,
     READ_IN_ANOTHER_PLACE,
+    REPOSITORY_PLACES_READ,
     STANDARD_INPUT_NOT_HELD,
     UNREADABLE_PROOF,
     RetryVerdict,
     decide_retry,
     record_before_first_run,
 )
-from sandbox_executor.git_retry_record import REPOSITORY_PLACES_READ
 from sandbox_executor.git_retry_state import GitProbe, reads_standard_input, subprocess_probe
 
 from tests.flow.helpers import _git

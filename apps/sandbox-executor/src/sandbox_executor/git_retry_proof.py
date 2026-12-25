@@ -5,6 +5,9 @@ from dataclasses import dataclass
 
 from sandbox_executor.git_hook_reach import configured_program_could_run, hook_could_run
 from sandbox_executor.git_retry_record import (
+    REPOSITORY_PLACES_READ as REPOSITORY_PLACES_READ,
+)
+from sandbox_executor.git_retry_record import (
     SYMBOLIC_REF_PREFIX,
     RepositorySnapshot,
     index_is_unchanged,

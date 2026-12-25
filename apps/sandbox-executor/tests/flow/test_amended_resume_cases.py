@@ -360,6 +360,24 @@ def test_case_f_stage2_never_adopts_older_plan_branch(planned: AmendedFlow) -> N
     assert resumed.payload["plan_branch"] == context.plan_branch
 
 
+def test_case_f_in_place_flow_without_its_plan_branch_never_adopts(
+    planned: AmendedFlow, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    planned.amend("goal")
+    _unpublish_plan_branch(planned, monkeypatch)
+
+    def refused_adoption(*_args: Any) -> tuple[str, str | None]:
+        raise AssertionError("Stage 2 must not adopt a plan for an amendment applied in place")
+
+    monkeypatch.setattr("sandbox_executor.flow.stages.plan.adopt_existing_plan", refused_adoption)
+
+    result = run_plan_stage(planned.context)
+
+    assert result.status == StageStatus.FAILED
+    assert f"origin no longer holds the plan branch '{planned.plan_branch}'" in str(result.error)
+    assert planned.planner_dispatches() == []
+
+
 def test_scope_only_amendment_unchanged(executed: AmendedFlow) -> None:
     _write_checkpoint(executed)
     origin_heads = executed.heads(executed.origin)

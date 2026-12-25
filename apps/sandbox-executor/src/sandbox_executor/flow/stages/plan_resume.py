@@ -18,6 +18,7 @@ from sandbox_executor.flow.host_remote import (
     push_commit,
     remote_error,
 )
+from sandbox_executor.flow.stages.plan_amend_refusal import _predating_plan_branches
 from sandbox_executor.flow.stages.plan_scope_guard import _PLAN_SCOPE_MISMATCH, _scope_drift
 from sandbox_executor.ledger import read_merged_rows_at_ref
 from sandbox_executor.plan_paths import is_row_of_plan, recorded_plan_file, split_plan_branch
@@ -93,11 +94,10 @@ def _log_adopted_choice(context: FlowContext, chosen: PlanCandidate) -> None:
     )
 
 
-def adopt_existing_plan(context: FlowContext, intent_prefix: str) -> tuple[str, str | None]:
+def _choose_existing_plan(context: FlowContext, intent_prefix: str) -> PlanCandidate | None:
     if str(context.intent_data.get("replan_feedback") or "").strip():
-        return "", None
-    repo_dir = context.target_worktree
-    candidates = plan_candidates(repo_dir, intent_prefix)
+        return None
+    candidates = plan_candidates(context.target_worktree, intent_prefix)
     if candidates:
         names = ", ".join(c.branch for c in candidates)
         context.log(f"Stage 2: existing plan branch candidates under '{intent_prefix}': {names}")
@@ -105,10 +105,19 @@ def adopt_existing_plan(context: FlowContext, intent_prefix: str) -> tuple[str, 
         if not candidate.complete:
             context.log(f"Stage 2: incomplete plan branch '{candidate.branch}' ignored ({candidate.missing}).")
     complete = [c for c in candidates if c.complete]
-    if not complete:
+    predating = _predating_plan_branches(context, [(c.branch, c.ref) for c in complete])
+    adoptable = [c for c in complete if c.branch not in predating]
+    if not adoptable:
         context.log(f"Stage 2: no complete existing plan branch under '{intent_prefix}'; planning as usual.")
+        return None
+    return adoptable[-1]
+
+
+def adopt_existing_plan(context: FlowContext, intent_prefix: str) -> tuple[str, str | None]:
+    repo_dir = context.target_worktree
+    chosen = _choose_existing_plan(context, intent_prefix)
+    if chosen is None:
         return "", None
-    chosen = complete[-1]
     if not chosen.published:
         push_err = remote_error(push_commit, repo_dir, f"refs/heads/{chosen.branch}", chosen.branch)
         if push_err is not None:

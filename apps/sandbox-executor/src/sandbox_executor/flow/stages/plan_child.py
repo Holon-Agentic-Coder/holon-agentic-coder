@@ -20,6 +20,7 @@ from sandbox_executor.flow.git_refs import (
 )
 from sandbox_executor.flow.host_remote import push_commit, remote_error
 from sandbox_executor.flow.partial_head import _execution_seq
+from sandbox_executor.flow.stages.plan_amend_refusal import _predating_plan_branches
 from sandbox_executor.flow.stages.plan_resume import _missing_reason, record_plan_branch
 from sandbox_executor.git import run_git
 from sandbox_executor.ledger import build_plan_id, read_merged_rows_at_ref
@@ -138,7 +139,11 @@ class _ChildPlanSteps:
         context, branch = self.context, self.child_branch
         if str(context.intent_data.get("replan_feedback") or "").strip():
             return None
-        if _holds_unpublished_plan(self.repo_dir, branch):
+        unpublished = _holds_unpublished_plan(self.repo_dir, branch)
+        adopted_ref = f"{LOCAL_HEAD_REF_PREFIX if unpublished else ORIGIN_REF_PREFIX}{branch}"
+        if _predating_plan_branches(context, [(branch, adopted_ref)]):
+            return None
+        if unpublished:
             if (error := _publish_child_plan(context, branch, self.continued_execution)) is not None:
                 return _stage_failure(context, FlowStage.PLAN, self.start_time, f"Plan stage failed: {error}")
             context.log(f"Stage 2: published and adopted the unpublished plan on '{branch}'.")

@@ -296,10 +296,12 @@ def test_cleared_note_caps_named_failures_at_max(tmp_path: Path, monkeypatch) ->
 
 
 def _rerun_at(cwd: str, output: str) -> RerunResult:
-    def session(argv, _cwd, _timeout, _env):
-        return subprocess.CompletedProcess(argv, 1, stdout=output, stderr="")
-
-    return run_failing_ids((PRE_EXISTING_ID,), {}, cwd, session)
+    return run_failing_ids(
+        (PRE_EXISTING_ID,),
+        {},
+        cwd,
+        lambda argv, _cwd, _timeout, _env: subprocess.CompletedProcess(argv, 1, stdout=output, stderr=""),
+    )
 
 
 def test_tree_root_paths_in_error_text_compare_as_same_failure(tmp_path: Path, monkeypatch) -> None:

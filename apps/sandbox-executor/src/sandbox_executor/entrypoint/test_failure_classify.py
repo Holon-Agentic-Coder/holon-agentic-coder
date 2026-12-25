@@ -224,9 +224,7 @@ def _normalised_output(result: RerunResult, root: str, *, fallback_snapshot: boo
     return result.output
 
 
-def signatures_match_base(
-    failing_ids: tuple[str, ...], diagnosis: Diagnosis | None, *, workspace: str = ""
-) -> bool:
+def signatures_match_base(failing_ids: tuple[str, ...], diagnosis: Diagnosis | None, *, workspace: str = "") -> bool:
     if not failing_ids or diagnosis is None:
         return False
     same_env, base = diagnosis.same_env, diagnosis.base

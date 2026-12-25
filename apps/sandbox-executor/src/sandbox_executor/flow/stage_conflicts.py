@@ -134,7 +134,11 @@ def check_and_resolve_stage_conflicts(
     try:
         detection = detect_stage_conflicts(repo_dir, target_branch, branch, log=log)
         classified = classify_conflicts(detection, repo_dir)
-        resolved, unresolved = resolve_classified_conflicts(repo_dir, classified)
+        try:
+            resolved, unresolved = resolve_classified_conflicts(repo_dir, classified)
+        except ConflictResolutionError:
+            status = "unresolved"
+            raise
         if unresolved:
             status = "unresolved"
             raise ConflictResolutionError(_unresolved_message(classified, unresolved, stage_name))

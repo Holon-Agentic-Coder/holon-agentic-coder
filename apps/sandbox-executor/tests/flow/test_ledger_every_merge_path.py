@@ -289,11 +289,13 @@ def test_a_ledger_with_conflict_markers_and_no_index_stages_stops_the_stage_chec
     work = build_flow_repos(tmp_path, {LEDGER: BASE})[1]
     marked = BASE + b"<<<<<<< HEAD\n" + A1 + b"=======\n" + A2 + b">>>>>>> origin/main\n"
     (work / LEDGER).write_bytes(marked)
+    probe_log: list[str] = []
 
     with pytest.raises(ConflictResolutionError, match=re.escape(LEDGER)):
-        check_and_resolve_stage_conflicts(str(work), "main", "execute", None)
+        check_and_resolve_stage_conflicts(str(work), "main", "execute", None, log=probe_log.append)
 
     assert (work / LEDGER).read_bytes() == marked
+    assert "status=unresolved" in probe_log[-1]
 
 
 @pytest.mark.parametrize("path", PATHS.values(), ids=PATHS)

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import enum
 import itertools
+import time
 from collections.abc import Mapping, Sequence
 from datetime import datetime
 from typing import Any
@@ -132,7 +133,15 @@ def _latest_goal_amendment(context: FlowContext) -> tuple[int, list[str]] | None
         epoch = _epoch_of(row.get("amended_at") or row.get("created_at"))
         if changed and epoch is not None:
             latest = (epoch, changed)
-    return latest
+    return _pending_dry_run_amendment(context, rows) or latest
+
+
+def _pending_dry_run_amendment(context: FlowContext, rows: Sequence[Mapping[str, Any]]) -> tuple[int, list[str]] | None:
+    if not (context.dry_run and context.intent_amended and rows):
+        return None
+    # why: a dry run records no amendment row, so the amended intent it carries stands in for the row a real run writes
+    changed = _changed_goal_fields(rows[-1], context.intent_data)
+    return (int(time.time()), changed) if changed else None
 
 
 def _plan_written_epoch(repo_dir: str, branch: str, ref: str) -> int:

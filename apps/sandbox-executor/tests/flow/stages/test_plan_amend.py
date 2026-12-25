@@ -420,11 +420,21 @@ def test_dry_run_reports_the_decision_the_real_run_then_takes(planned: AmendedFl
     assert planned.revisions() == [1, 2]
 
 
-def test_dry_run_without_recorded_amendment_names_a_new_plan_branch(
+def test_dry_run_without_recorded_amendment_reports_the_adoption_the_real_run_takes(planned: AmendedFlow) -> None:
+    result = planned.dry_run(run_plan_stage)
+
+    assert result.status == StageStatus.SUCCESS, result.error
+    assert (result.payload["plan_branch"], result.payload["plan_adoption"]) == (planned.plan_branch, ADOPT_REVISION)
+    assert run_plan_stage(planned.context).payload["plan_branch"] == planned.plan_branch
+    assert planned.planner_dispatches() == []
+
+
+def test_dry_run_with_replan_feedback_names_a_new_plan_branch(
     planned: AmendedFlow, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # why: the expected branch is named after the clock, which can still show the second the fixture planned in
     monkeypatch.setattr(f"{PLAN_AMEND}.time", SimpleNamespace(time=lambda: LATER_SECOND))
+    planned.context.intent_data["replan_feedback"] = "Split the first step"
 
     result = planned.dry_run(run_plan_stage)
 

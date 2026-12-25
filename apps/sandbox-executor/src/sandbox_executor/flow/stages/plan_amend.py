@@ -21,7 +21,7 @@ from sandbox_executor.flow.stages.plan_child import (
     _highest_plan_revision,
     _publish_child_plan,
 )
-from sandbox_executor.flow.stages.plan_resume import _missing_reason
+from sandbox_executor.flow.stages.plan_resume import _choose_existing_plan, _missing_reason
 from sandbox_executor.flow.stages.plan_support import dry_run_plan_result
 from sandbox_executor.flow.stages.stage_support import stage_success
 from sandbox_executor.ledger import read_merged_rows_at_ref
@@ -218,8 +218,7 @@ class _AmendedPlanSteps(_ChildPlanSteps):
         context, branch = self.context, self.child_branch
         replan = in_place_replan(context, self.intent_prefix)
         if replan is None:
-            error = f"Plan stage failed: origin no longer holds the plan branch '{branch}' of the in-place amendment."
-            return _stage_failure(context, FlowStage.PLAN, self.start_time, error)
+            return _lost_plan_branch_failure(context, self.start_time, branch)
         continued = self.continued_execution
         if replan.action == PUBLISH_REVISION and (error := _publish_child_plan(context, branch, continued)) is not None:
             return _stage_failure(context, FlowStage.PLAN, self.start_time, f"Plan stage failed: {error}")
@@ -227,6 +226,41 @@ class _AmendedPlanSteps(_ChildPlanSteps):
         if replan.action != REVISE_IN_PLACE:
             self.plan_branch = branch
         return None
+
+
+def _lost_plan_branch_failure(context: FlowContext, start_time: str, branch: str) -> StageResult:
+    error = f"Plan stage failed: origin no longer holds the plan branch '{branch}' of the in-place amendment."
+    return _stage_failure(context, FlowStage.PLAN, start_time, error)
+
+
+def _dry_run_adoption(
+    context: FlowContext, start_time: str, plan_branch: str, adoption: str, consulted_ids: list[str]
+) -> StageResult:
+    context.plan_branch = plan_branch
+    payload = {
+        "plan_id": from_branch_ref(plan_branch).rsplit("/", 1)[-1],
+        "plan_branch": plan_branch,
+        "plan_file": plan_file_for_branch(plan_branch),
+        "metrics": {},
+        "consulted_knowledge_ids": consulted_ids,
+        "dry_run": True,
+        "plan_adoption": adoption,
+    }
+    return stage_success(context, FlowStage.PLAN, "plan", start_time, payload)
+
+
+def _dry_run_existing_plan(
+    context: FlowContext, start_time: str, intent_prefix: str, consulted_ids: list[str]
+) -> StageResult:
+    chosen = None if is_child_plan_branch(intent_prefix) else _choose_existing_plan(context, intent_prefix)
+    if chosen is None:
+        plan_branch = _expected_plan_branch(context, intent_prefix, int(time.time()))
+        return dry_run_plan_result(context, start_time, plan_branch, consulted_ids)
+    adoption = ADOPT_REVISION if chosen.published else PUBLISH_REVISION
+    context.log(
+        f"Stage 2 (dry run): planner dispatch skipped; existing plan branch '{chosen.branch}' would be adopted."
+    )
+    return _dry_run_adoption(context, start_time, chosen.branch, adoption, consulted_ids)
 
 
 def dry_run_plan_stage(
@@ -239,21 +273,12 @@ def dry_run_plan_stage(
                 f"Stage 2 (dry run): could not fetch '{intent_prefix}' ({fetch_error}); using the refs present."
             )
     replan = in_place_replan(context, intent_prefix)
+    if replan is None and _applying_in_place_amendment(context) is not None:
+        return _lost_plan_branch_failure(context, start_time, str(context.plan_branch))
     if replan is None:
-        plan_branch = _expected_plan_branch(context, intent_prefix, int(time.time()))
-        return dry_run_plan_result(context, start_time, plan_branch, consulted_ids)
-    context.plan_branch = replan.plan_branch
+        return _dry_run_existing_plan(context, start_time, intent_prefix, consulted_ids)
     context.log(
         f"Stage 2 (dry run, amendment in place): planner dispatch skipped; {replan.describe()}; "
         "no plan branch would be created."
     )
-    payload = {
-        "plan_id": from_branch_ref(replan.plan_branch).rsplit("/", 1)[-1],
-        "plan_branch": replan.plan_branch,
-        "plan_file": plan_file_for_branch(replan.plan_branch),
-        "metrics": {},
-        "consulted_knowledge_ids": consulted_ids,
-        "dry_run": True,
-        "plan_adoption": replan.action,
-    }
-    return stage_success(context, FlowStage.PLAN, "plan", start_time, payload)
+    return _dry_run_adoption(context, start_time, replan.plan_branch, replan.action, consulted_ids)

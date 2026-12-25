@@ -86,17 +86,13 @@ def _command_builder(runner: AgentRunner, model: str, prompt_file: str, intent_f
     return build_cmd
 
 
-def _reviewer_scratch(request: ReviewRequest, report_rel: str) -> str:
-    return os.path.join(request.repo_dir, os.path.dirname(report_rel))
-
-
 def _log_turn_completion(outcome: AuthoringOutcome, request: ReviewRequest, report_rel: str) -> None:
     if not outcome.turns:
         return
     result = outcome.last
     report = outcome.report
     if request.scoped_inputs is not None:
-        log_scoped_turns(_reviewer_scratch(request, report_rel), outcome.turns)
+        log_scoped_turns(os.path.join(request.repo_dir, os.path.dirname(report_rel)), outcome.turns)
     if report is not None and report.usable:
         if result.returncode != 0 or result.truncated:
             logger.info(
@@ -241,7 +237,7 @@ def _turn_failure(
 def _scoped_refusal(outcome: AuthoringOutcome, request: ReviewRequest, report_rel: str) -> str | None:
     if request.scoped_inputs is None:
         return None
-    scratch = _reviewer_scratch(request, report_rel)
+    scratch = os.path.join(request.repo_dir, os.path.dirname(report_rel))
     if read_scoped_inputs(os.path.join(scratch, _REQUEST_NAME)) != request.scoped_inputs:
         return f"{SCOPED_REFUSAL}, its {_REQUEST_NAME} was missing or rewritten"
     refusal = full_suite_refusal(outcome.turns)

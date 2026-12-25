@@ -28,7 +28,8 @@ from sandbox_executor.scaffold import REVIEW_LOOP_TEMPLATE
 
 
 def _listed(items: Iterable[str]) -> str:
-    return ", ".join(f"`{item}`" for item in sorted(items))
+    names = sorted(items)
+    return ", ".join(f"`{name}`" for name in names)
 
 
 FULL_SUITE_RULE = (

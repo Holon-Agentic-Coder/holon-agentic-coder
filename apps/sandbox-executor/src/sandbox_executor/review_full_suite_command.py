@@ -23,6 +23,7 @@ _TOKEN_RE = re.compile(
     r"""|(?P<word>(?:[^\s;&|()<>'"\\`$]|\\.|'[^']*'|"(?:\\.|[^"\\])*"|`[^`]*`|\$\([^)]*\)|\$)+)"""
 )
 _QUOTED_RE = re.compile(r"""'([^']*)'|"((?:\\.|[^"\\])*)"|\\(.)""", re.S)
+_QUOTED_CONTENT = r"\1\2\3"
 _HEREDOC_RE = re.compile(r"(?<!<)<<-?\s*(['\"]?)([A-Za-z_][\w.-]*)\1")
 _EXPANSION_RE = re.compile(r"[$`]")
 _SHELLS = frozenset({"sh", "bash", "zsh"})
@@ -56,10 +57,6 @@ def command_refusal(command: str) -> str | None:
     return None
 
 
-def _unquoted(word: str) -> str:
-    return _QUOTED_RE.sub(lambda match: next((part for part in match.groups() if part is not None), ""), word)
-
-
 # why: a heredoc body is data unless something reads it as a script, so it is kept apart from the command.
 def _split_heredoc_bodies(command: str) -> tuple[str, list[str], bool]:
     kept, bodies, delimiters = [], [], []
@@ -89,7 +86,7 @@ def _segments(script: str, bodies: list[str], swallowed: bool) -> list[_Segment]
             segments.append(_Segment(piped_in=segment.piped_out))
         elif kind == "word":
             segment.raw.append(text)
-            segment.words.append(_unquoted(text))
+            segment.words.append(_QUOTED_RE.sub(_QUOTED_CONTENT, text))
         elif not _redirect(segment, text.lstrip("0123456789"), next(tokens, ("", "")), pending):
             return None
     return None if swallowed and next(pending, None) is not None else segments
@@ -98,7 +95,8 @@ def _segments(script: str, bodies: list[str], swallowed: bool) -> list[_Segment]
 # why: a here-string is checked like a heredoc body, and a heredoc with no body left means the split went wrong.
 def _redirect(segment: _Segment, operator: str, target: tuple[str, str], pending: Iterator[str]) -> bool:
     heredoc = operator in ("<<", "<<-")
-    body = next(pending, None) if heredoc else _unquoted(target[1]) if operator == "<<<" else None
+    here_string = _QUOTED_RE.sub(_QUOTED_CONTENT, target[1]) if operator == "<<<" else None
+    body = next(pending, None) if heredoc else here_string
     segment.bodies.extend([] if body is None else [body])
     segment.writes |= ">" in operator and not operator.endswith("&")
     return target[0] == "word" and not (heredoc and body is None)
@@ -128,10 +126,11 @@ def _segment_refusal(segment: _Segment, read_only: bool) -> str | None:
         return None
     program = words[0].rsplit("/", 1)[-1]
     script = " ".join(segment.raw[1:]) if program == "eval" else _inline_script(segment, program)
-    if script is not None and (not _unquoted(script).strip() or _EXPANSION_RE.search(script)):
+    script_text = "" if script is None else _QUOTED_RE.sub(_QUOTED_CONTENT, script)
+    if script is not None and (not script_text.strip() or _EXPANSION_RE.search(script)):
         return f"{UNCHECKED} (a -c or eval script is missing or built from an expansion)"
     if script is not None and (program == "eval" or program in _SHELLS):
-        return command_refusal(_unquoted(script))
+        return command_refusal(script_text)
     operand = next((word for word in words[1:] if word == "-" or not word.startswith("-")), "-")
     if segment.piped_in and (program in _SHELLS or program.startswith("python")) and operand == "-":
         return f"{UNCHECKED} (a shell or python reads its script from a pipe)"

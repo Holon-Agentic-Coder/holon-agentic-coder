@@ -33,6 +33,9 @@ SPANNING_NEGATIONS = frozenset({"no", "nor", "neither"})
 SUBJECT_COORDINATORS = frozenset({"or", "nor"})
 PASSIVE_AUXILIARIES = frozenset({"is", "are", "was", "were", "be", "been", "being", "get", "gets", "got"})
 PROTECTIVE_PARTICIPLES = frozenset(verb for verb in PROTECTIVE_VERBS if verb.endswith(("ed", "en")))
+CREATED_PARTICIPLES = frozenset({"added", "introduced", "used", "written", "inserted", "included"})
+SCOPE_COORDINATORS = frozenset({"and", "or"})
+SCOPE_VERBS = (PROTECTIVE_VERBS - PROTECTIVE_PARTICIPLES) | CREATING_VERBS
 PREDICATE_BREAKS = frozenset(
     {
         *("and", "when", "where", "if", "because", "since", "once", "until", "before", "after", "being"),
@@ -141,14 +144,52 @@ def _protects_existing(words: list[str], negation: int) -> bool:
     return False
 
 
+def _negation_scopes(words: list[str], negations: list[int]) -> Iterator[list[str]]:
+    for negation, end in zip(negations, [*negations[1:], len(words)], strict=True):
+        # why: a coordinated verb ("do not remove comments or add sleeps") opens its own scope under the same
+        # why: negation, while a noun negation ("no retries or stubbed sleeps") spans the whole phrase.
+        cuts = []
+        if words[negation] not in SPANNING_NEGATIONS:
+            cuts = [
+                index
+                for index in range(negation + 1, end - 1)
+                if words[index] in SCOPE_COORDINATORS and words[_head_after(words, index)] in SCOPE_VERBS
+            ]
+        for start, stop in zip([negation, *cuts], [*cuts, end], strict=True):
+            yield [words[negation], *words[start + 1 : stop]]
+
+
+def _bans_prior_subject(words: list[str], negation: int) -> bool:
+    head = _head_after(words, negation)
+    while head < len(words) and words[head] in PASSIVE_AUXILIARIES:
+        head = _head_after(words, head)
+    return head == len(words) or words[head] in CREATED_PARTICIPLES or words[head] in PREDICATE_BREAKS
+
+
+def _prior_subject(words: list[str], negations: list[int], negation: int) -> list[str]:
+    earlier = [index for index in negations if index < negation]
+    joiners = [index for index in range(negation) if words[index] in SUBJECT_JOINERS]
+    start = max([*earlier, *joiners], default=-1) + 1
+    return words[start:negation]
+
+
 def banned_words(words: list[str]) -> list[str]:
     negations = [position for position, word in enumerate(words) if word in NEGATION_WORDS]
-    if not negations or _protects_existing(words, negations[0]):
+    if not negations:
         return []
     permits = [position for position, word in enumerate(words) if word in PERMIT_CUES]
-    if any(not _is_negated_permit(words, position) for position in permits):
-        return []
-    return words if permits else words[negations[0] + 1 :]
+    if permits:
+        if _protects_existing(words, negations[0]) or any(not _is_negated_permit(words, p) for p in permits):
+            return []
+        return words
+    banned = [
+        word for scope in _negation_scopes(words, negations) if not _protects_existing(scope, 0) for word in scope[1:]
+    ]
+    # why: a negation closing its predicate ("sleeping is forbidden", "comments must not be added") bans its subject.
+    for negation in negations:
+        if _bans_prior_subject(words, negation):
+            banned.extend(_prior_subject(words, negations, negation))
+    return banned
 
 
 def _phrase_starts(words: list[str], phrase: str) -> list[int]:

@@ -60,6 +60,13 @@ GOAL_WORDINGS = [
     ("No retries or stubbed sleeps", constructs.SLEEPING_CALL),
     ("No sleeps or patched timers", constructs.SLEEPING_CALL),
     ("No sleeps without the clock mocked", constructs.SLEEPING_CALL),
+    ("Do not modify the environment and do not sleep", constructs.SLEEPING_CALL),
+    ("Do not remove comments or add sleeps", constructs.SLEEPING_CALL),
+    ("Sleeping is forbidden", constructs.SLEEPING_CALL),
+    ("Comments must not be added", constructs.COMMENT),
+    ("Do not add sleeps or remove comments", constructs.SLEEPING_CALL),
+    ("Never sleep and never remove comments", constructs.SLEEPING_CALL),
+    ("Sleeps are banned in tests", constructs.SLEEPING_CALL),
 ]
 PERMITTING_SENTENCES = [
     "Tests may sleep through the injected clock",

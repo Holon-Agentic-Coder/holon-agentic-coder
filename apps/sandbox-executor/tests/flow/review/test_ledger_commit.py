@@ -294,6 +294,7 @@ def test_a_path_an_execution_branch_row_already_lists_still_reaches_the_host_rec
     _origin, work = flow_worktree_copy(tmp_path_factory, tmp_path)
     row = {
         "plan_id": "P-200-plan",
+        "intent_branch": "I-100-intent/_",
         "touch_set": [{"path": "src/w.py"}],
         "correction_recorded_by": CORRECTION_RECORDED_BY,
     }

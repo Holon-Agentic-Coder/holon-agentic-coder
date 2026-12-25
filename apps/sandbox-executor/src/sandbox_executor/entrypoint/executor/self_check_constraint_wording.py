@@ -33,6 +33,7 @@ SPANNING_NEGATIONS = frozenset({"no", "nor", "neither"})
 SUBJECT_COORDINATORS = frozenset({"or", "nor"})
 PASSIVE_AUXILIARIES = frozenset({"is", "are", "was", "were", "be", "been", "being", "get", "gets", "got"})
 PROTECTIVE_PARTICIPLES = frozenset(verb for verb in PROTECTIVE_VERBS if verb.endswith(("ed", "en")))
+BAN_PARTICIPLES = frozenset({"forbidden", "banned"})
 CREATED_PARTICIPLES = frozenset({"added", "introduced", "used", "written", "inserted", "included"})
 SCOPE_COORDINATORS = frozenset({"and", "or"})
 SCOPE_VERBS = (PROTECTIVE_VERBS - PROTECTIVE_PARTICIPLES) | CREATING_VERBS
@@ -155,22 +156,35 @@ def _negation_scopes(words: list[str], negations: list[int]) -> Iterator[list[st
                 for index in range(negation + 1, end - 1)
                 if words[index] in SCOPE_COORDINATORS and words[_head_after(words, index)] in SCOPE_VERBS
             ]
-        for start, stop in zip([negation, *cuts], [*cuts, end], strict=True):
-            yield [words[negation], *words[start + 1 : stop]]
+        bounds = zip([negation, *cuts], [*cuts, end], strict=True)
+        scopes = [[words[negation], *words[start + 1 : stop]] for start, stop in bounds]
+        heads = [_head_after(scope, 0) for scope in scopes]
+        objects = [scope[head + 1 :] for scope, head in zip(scopes, heads, strict=True)]
+        for index, (scope, head) in enumerate(zip(scopes, heads, strict=True)):
+            # why: a bare creating verb ("never add or change sleeps") shares the object of the verb after it.
+            if not objects[index] and head < len(scope) and scope[head] in CREATING_VERBS:
+                scope = [*scope, *next((shared for shared in objects[index + 1 :] if shared), [])]
+            yield scope
 
 
 def _bans_prior_subject(words: list[str], negation: int) -> bool:
     head = _head_after(words, negation)
     while head < len(words) and words[head] in PASSIVE_AUXILIARIES:
         head = _head_after(words, head)
-    return head == len(words) or words[head] in CREATED_PARTICIPLES or words[head] in PREDICATE_BREAKS
+    if head == len(words) or words[head] in CREATED_PARTICIPLES:
+        return True
+    # why: only a ban participle ("sleeps are banned in tests") closes before a preposition; a bare "not" there
+    # why: negates the qualifier ("comments are not in the touch set", "sleep only when not in ci").
+    return words[negation] in BAN_PARTICIPLES and words[head] in PREDICATE_BREAKS
 
 
 def _prior_subject(words: list[str], negations: list[int], negation: int) -> list[str]:
     earlier = [index for index in negations if index < negation]
     joiners = [index for index in range(negation) if words[index] in SUBJECT_JOINERS]
     start = max([*earlier, *joiners], default=-1) + 1
-    return words[start:negation]
+    subject = words[start:negation]
+    # why: a protective subject ("removing existing comments is forbidden") guards the construct it names.
+    return [] if not PROTECTIVE_VERBS.isdisjoint(subject) else subject
 
 
 def banned_words(words: list[str]) -> list[str]:

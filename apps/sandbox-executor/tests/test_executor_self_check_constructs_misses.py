@@ -67,6 +67,10 @@ GOAL_WORDINGS = [
     ("Do not add sleeps or remove comments", constructs.SLEEPING_CALL),
     ("Never sleep and never remove comments", constructs.SLEEPING_CALL),
     ("Sleeps are banned in tests", constructs.SLEEPING_CALL),
+    ("Never add or change sleeps", constructs.SLEEPING_CALL),
+    ("Do not add or remove comments", constructs.COMMENT),
+    ("Do not use or mock sleep", constructs.SLEEPING_CALL),
+    ("Do not introduce or modify environment reads", constructs.ENVIRONMENT_READ),
 ]
 PERMITTING_SENTENCES = [
     "Tests may sleep through the injected clock",
@@ -107,6 +111,14 @@ PERMITTING_SENTENCES = [
     "No existing comments are to be removed",
     "No existing comments are being removed",
     "No sleeps are to be changed",
+    "Comments are not in the touch set",
+    "Sleep is not for this change",
+    "Tests sleep only when not in CI",
+    "The sleep is skipped if not in CI",
+    "Read the environment for tests not for production",
+    "Removing existing comments is forbidden",
+    "Mocking sleep is forbidden",
+    "Changes to the sleep helper are forbidden",
 ]
 
 

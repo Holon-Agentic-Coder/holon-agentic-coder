@@ -11,17 +11,12 @@ from sandbox_executor.ledger.reconcile import (
 )
 
 LEDGER_DIR_PREFIX = "holon-knowledge/ledger/"
-
-
-def _base_rows_changed(side: str) -> ConflictResolutionError:
-    return ConflictResolutionError(
-        f"ledger conflict is not append-only: {side} removed, rewrote or reordered a row of the merge base"
-    )
+_BASE_ROWS_CHANGED = "ledger conflict is not append-only: {side} removed, rewrote or reordered a row of the merge base"
 
 
 def _appended_tail(base_lines: list[str], side_lines: list[str], side: str) -> list[str]:
     if side_lines[: len(base_lines)] != base_lines:
-        raise _base_rows_changed(side)
+        raise ConflictResolutionError(_BASE_ROWS_CHANGED.format(side=side))
     return side_lines[len(base_lines) :]
 
 
@@ -34,7 +29,7 @@ def _rows_added_around_base(base_lines: list[str], side_lines: list[str], side: 
         else:
             added_rows.append(line)
     if matched_base_rows < len(base_lines):
-        raise _base_rows_changed(side)
+        raise ConflictResolutionError(_BASE_ROWS_CHANGED.format(side=side))
     return added_rows
 
 

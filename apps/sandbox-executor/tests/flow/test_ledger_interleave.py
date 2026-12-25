@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import difflib
 import json
+import re
 import subprocess
 from pathlib import Path
 
@@ -155,7 +156,7 @@ def test_a_real_conflicting_executions_ledger_is_resolved_and_staged(tmp_path):
 def test_a_non_ledger_conflict_is_left_for_the_caller_to_abort(tmp_path):
     repo = _conflicting_repo(tmp_path, extra_conflict=True)
 
-    with pytest.raises(ConflictResolutionError, match="outside holon-knowledge/ledger/.*src.txt"):
+    with pytest.raises(ConflictResolutionError, match=r"outside holon-knowledge/ledger/.*src\.txt"):
         resolve_ledger_only_conflicts(str(repo))
     assert "executions.jsonl" in _git(repo, "diff", "--name-only", "--diff-filter=U")
 
@@ -239,7 +240,7 @@ def test_a_rewritten_theirs_row_leaves_the_normalisation_conflict_unresolved(tmp
     )
     before = (repo / "holon-knowledge" / "ledger" / "executions.jsonl").read_bytes()
 
-    with pytest.raises(ConflictResolutionError, match="executions.jsonl refused: .*not append-only"):
+    with pytest.raises(ConflictResolutionError, match=r"executions\.jsonl refused: .*not append-only"):
         resolve_ledger_only_conflicts(str(repo))
 
     assert (repo / "holon-knowledge" / "ledger" / "executions.jsonl").read_bytes() == before
@@ -398,7 +399,7 @@ def test_a_damaged_base_row_in_one_pending_ledger_refuses_and_names_the_file(tmp
     refused, intact = PENDING_LEDGERS
     repo = _pending_ledgers_repo(tmp_path, {refused: (*damage, "t1"), intact: REAL_SHAPE_PLAN_NAMES})
 
-    with pytest.raises(ConflictResolutionError, match=f"{refused} refused: .*not append-only"):
+    with pytest.raises(ConflictResolutionError, match=f"{re.escape(refused)} refused: .*not append-only"):
         resolve_ledger_only_conflicts(str(repo))
 
     assert refused in _git(repo, "diff", "--name-only", "--diff-filter=U")

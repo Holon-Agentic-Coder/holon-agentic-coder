@@ -550,22 +550,18 @@ def test_an_injected_adapter_reaches_the_same_refusals_and_lookups(repos, tmp_pa
 
 
 PENDING_LEDGER = "holon-knowledge/ledger/pending/executions/E-4.jsonl"
-LEDGER_ROWS = {
-    name: f'{{"id": "{name}", "created_at": "2026-10-0{day}T00:00:00Z"}}'
+LEDGER_LINES = {
+    name: f'{{"id": "{name}", "created_at": "2026-10-0{day}T00:00:00Z"}}\n'
     for day, name in enumerate(("older", "b1", "b2", "b3", "o1", "t1"), start=1)
 }
 
 
-def _ledger_text(*names: str) -> str:
-    return "".join(f"{LEDGER_ROWS[name]}\n" for name in names)
-
-
 def _pending_ledger_conflict(work: Path, plan_names: tuple[str, ...]) -> None:
-    _commit(work, PLAN, f"origin/{PLAN}", PENDING_LEDGER, _ledger_text("b1", "b2", "b3"))
+    _commit(work, PLAN, f"origin/{PLAN}", PENDING_LEDGER, "".join(LEDGER_LINES[n] for n in ("b1", "b2", "b3")))
     _git(work, "checkout", "-q", "-B", CHILD_EXEC, f"origin/{CHILD_EXEC}")
     _git(work, "merge", "-q", "--no-edit", PLAN)
-    _commit(work, CHILD_EXEC, CHILD_EXEC, PENDING_LEDGER, _ledger_text("b1", "b2", "b3", "o1"))
-    _commit(work, PLAN, PLAN, PENDING_LEDGER, _ledger_text(*plan_names))
+    for branch, names in ((CHILD_EXEC, ("b1", "b2", "b3", "o1")), (PLAN, plan_names)):
+        _commit(work, branch, branch, PENDING_LEDGER, "".join(LEDGER_LINES[n] for n in names))
 
 
 def test_a_plan_side_older_row_above_the_base_is_united_into_the_execution_ledger(repos):
@@ -577,7 +573,7 @@ def test_a_plan_side_older_row_above_the_base_is_united_into_the_execution_ledge
     assert merged.target_sha is not None and merged.reason == ""
     assert merged.target_sha == _git(origin, "rev-parse", f"refs/heads/{CHILD_EXEC}").strip()
     pushed = _git(origin, "show", f"{merged.target_sha}:{PENDING_LEDGER}")
-    assert pushed.splitlines() == _ledger_text("older", "b1", "b2", "b3", "o1", "t1").splitlines()
+    assert pushed.splitlines() == [LEDGER_LINES[n].strip() for n in ("older", "b1", "b2", "b3", "o1", "t1")]
 
 
 def test_a_plan_side_reordered_base_row_is_refused_naming_the_ledger_file(repos):

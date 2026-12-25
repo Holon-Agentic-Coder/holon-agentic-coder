@@ -14,6 +14,7 @@ import pytest
 from sandbox_executor import git_object_retry
 from sandbox_executor.entrypoint import conflict_resolver_verify, review_loop_prepare
 from sandbox_executor.git import GitCommandError, GitRepository, run_git
+from sandbox_executor.git_hook_reach import CONFIGURED_PROGRAMS_READ
 from sandbox_executor.git_missing_object import missing_object_id, missing_object_note
 from sandbox_executor.git_object_retry import (
     UnreadableObjectCalledProcessError,
@@ -39,12 +40,13 @@ HEAD = "rev-parse --verify -q HEAD"
 PLACES = " ".join(REPOSITORY_PLACES_READ)
 WORK_TREE_ROOT = " ".join(WORK_TREE_ROOT_READ)
 WORK_TREE = " ".join(WORK_TREE_LISTING_UNDER)
+CONFIGURED_PROGRAMS = " ".join(CONFIGURED_PROGRAMS_READ)
 PARENT = "rev-parse --verify -q HEAD^1"
 PARENTS = "rev-list --parents -n 1 HEAD"
 DIFF_INDEX = "diff-index --cached --quiet HEAD"
 OLD_HEAD = "1" * 40
 NEW_HEAD = "2" * 40
-PROOF_READS = frozenset({HEAD, PLACES, WORK_TREE_ROOT, WORK_TREE, PARENT, PARENTS, DIFF_INDEX})
+PROOF_READS = frozenset({HEAD, PLACES, WORK_TREE_ROOT, WORK_TREE, CONFIGURED_PROGRAMS, PARENT, PARENTS, DIFF_INDEX})
 
 
 read = functools.partial(subprocess.CompletedProcess, ["git"])
@@ -90,7 +92,11 @@ class ScriptedGit:
         told_before_paths = arguments[: arguments.index("--") + 1] if "--" in arguments else arguments
         key = " ".join([split.subcommand, *told_before_paths]) if split else ""
         if key in PROOF_READS:
-            defaults = {PLACES: Stored(), WORK_TREE_ROOT: read(0, f"{self.git_dir}\n")}
+            defaults = {
+                PLACES: Stored(),
+                WORK_TREE_ROOT: read(0, f"{self.git_dir}\n"),
+                CONFIGURED_PROGRAMS: read(1, ""),
+            }
             return self._next(self._probes.get(key, [defaults.get(key, read(0, ""))]))
         self.runs.append(list(cmd))
         return self._next(self._outcomes)
@@ -776,7 +782,7 @@ def test_a_runner_in_a_clean_environment_sees_the_command_first_and_the_proof_af
     assert runner_commands[0] == add
     assert runner_commands[-1] == add
     proof_reads = runner_commands[1:-1]
-    assert [" ".join(cmd[1:]) for cmd in proof_reads] == [PLACES]
+    assert [" ".join(cmd[1:]) for cmd in proof_reads] == [PLACES, CONFIGURED_PROGRAMS]
     assert add not in proof_reads
 
 

@@ -174,15 +174,15 @@ def test_an_executable_hook_in_the_default_hooks_directory_prevents_a_rerun(
     repo: Path, default_hooks_directory: Path
 ) -> None:
     _install_executable(default_hooks_directory, "pre-commit.sample")
-    (default_hooks_directory / "post-checkout").write_text("#!/bin/sh\n", encoding="utf-8")
-    (default_hooks_directory / "post-checkout").chmod(0o644)
+    (default_hooks_directory / "post-index-change").write_text("#!/bin/sh\n", encoding="utf-8")
+    (default_hooks_directory / "post-index-change").chmod(0o644)
     assert _verdict(ADD, repo) == RUN_AGAIN
-    _install_executable(default_hooks_directory, "post-checkout")
+    _install_executable(default_hooks_directory, "post-index-change")
     assert _verdict(ADD, repo) == RetryVerdict(False, HOOK_COULD_HAVE_RUN)
 
 
 def test_an_executable_hook_in_the_configured_hooks_path_prevents_a_rerun(repo: Path, tmp_path: Path) -> None:
-    _install_executable(tmp_path / "configured-hooks", "reference-transaction")
+    _install_executable(tmp_path / "configured-hooks", "post-index-change")
     assert _verdict(ADD, repo) == RUN_AGAIN
     _git(repo, "config", "core.hooksPath", str(tmp_path / "configured-hooks"))
     assert _verdict(ADD, repo) == RetryVerdict(False, HOOK_COULD_HAVE_RUN)
@@ -213,7 +213,7 @@ def probe_outside_the_work_tree(repo: Path, tmp_path: Path, monkeypatch: pytest.
     ("command", "hooks_under", "hook"),
     [
         (COMMIT, "repo", "pre-commit"),
-        (ADD, "repo", "reference-transaction"),
+        (ADD, "repo", "post-index-change"),
         (["git", "fetch", "origin"], "outside", "reference-transaction"),
     ],
 )
@@ -250,7 +250,13 @@ def test_a_relative_hooks_path_is_searched_only_under_the_work_tree_top_from_a_s
         ("pre-commit", ["-n", "-m", "--", "--verify"], RetryVerdict(False, HOOK_COULD_HAVE_RUN)),
         ("pre-commit", ["-n", "-am", "x"], RUN_AGAIN),
         ("pre-commit", ["--no-verify", "--verify", "-m", "x"], RetryVerdict(False, HOOK_COULD_HAVE_RUN)),
+        ("pre-commit", ["--no-verify", "--veri", "-m", "x"], RetryVerdict(False, HOOK_COULD_HAVE_RUN)),
         ("post-commit", ["--no-verify", "-m", "x"], RetryVerdict(False, HOOK_COULD_HAVE_RUN)),
+        ("post-rewrite", ["-m", "x"], RUN_AGAIN),
+        ("post-rewrite", ["-m", "--amend"], RUN_AGAIN),
+        ("post-rewrite", ["--amend", "-m", "x"], RetryVerdict(False, HOOK_COULD_HAVE_RUN)),
+        ("post-rewrite", ["--am", "-m", "x"], RetryVerdict(False, HOOK_COULD_HAVE_RUN)),
+        ("pre-push", ["-m", "x"], RUN_AGAIN),
     ],
 )
 def test_a_commit_only_skips_the_hooks_that_no_verify_skips(

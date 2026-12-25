@@ -1,8 +1,16 @@
 from __future__ import annotations
 
+import subprocess
 from pathlib import Path
 
 import pytest
+from sandbox_executor.git_hook_reach import (
+    CONFIGURED_PROGRAMS_READ,
+    DOCUMENTED_HOOKS,
+    configured_program_could_run,
+    hooks_in_reach,
+)
+from sandbox_executor.git_retry_state import split_global_options
 
 from tests.git_retry_repos import (
     RetriedGit,
@@ -14,6 +22,7 @@ from tests.git_retry_repos import (
     object_id,
     plain_repository,
     recorded_waits,
+    skip_for_root,
     use_the_hooks_of_each_repository,
 )
 from tests.process_helpers import checked_git
@@ -31,46 +40,6 @@ _COMMANDS = {
     "checkout --detach": ("checkout", "-q", "--detach"),
 }
 _WRITERS_WITHOUT_A_WORK_TREE_LISTING = ("add", "commit", "fetch")
-
-_DOCUMENTED_HOOKS = [
-    "applypatch-msg",
-    "pre-applypatch",
-    "post-applypatch",
-    "pre-commit",
-    "pre-merge-commit",
-    "prepare-commit-msg",
-    "commit-msg",
-    "post-commit",
-    "pre-rebase",
-    "post-checkout",
-    "post-merge",
-    "pre-push",
-    "pre-receive",
-    "update",
-    "proc-receive",
-    "post-receive",
-    "post-update",
-    "reference-transaction",
-    "push-to-checkout",
-    "pre-auto-gc",
-    "post-rewrite",
-    "sendemail-validate",
-    "fsmonitor-watchman",
-    "p4-changelist",
-    "p4-prepare-changelist",
-    "p4-post-changelist",
-    "p4-pre-submit",
-    "post-index-change",
-]
-_COMMIT_REACH = {"prepare-commit-msg", "post-commit", "reference-transaction", "post-index-change", "pre-auto-gc"}
-_REACH = {
-    "add": {"post-index-change"},
-    "commit": {*_COMMIT_REACH, "pre-commit", "commit-msg"},
-    "commit --amend": {*_COMMIT_REACH, "pre-commit", "commit-msg", "post-rewrite"},
-    "commit --no-verify": _COMMIT_REACH,
-    "fetch": {"reference-transaction", "pre-auto-gc"},
-    "checkout --detach": {"post-checkout", "reference-transaction", "post-index-change"},
-}
 
 _HOOKS_OUT_OF_REACH = [
     ("pre-push", "add"),
@@ -167,10 +136,23 @@ def test_the_installed_git_runs_no_documented_hook_outside_the_reach_of_its_comm
     work: Path, tmp_path: Path, command: str
 ) -> None:
     hooks_run = tmp_path / "hooks-run.txt"
-    for name in _DOCUMENTED_HOOKS:
+    for name in sorted(DOCUMENTED_HOOKS):
         install_hook(hooks_directory(work), name, [f"echo {name} >> '{hooks_run}'"])
     checked_git(work, *_COMMANDS[command])
-    assert set(hooks_run.read_text(encoding="utf-8").split()) <= _REACH[command]
+    split = split_global_options(["git", *_COMMANDS[command]])
+    assert split is not None
+    hooks_that_ran = set(hooks_run.read_text(encoding="utf-8").split()) if hooks_run.exists() else set()
+    assert hooks_that_ran <= hooks_in_reach(split)
+
+
+@skip_for_root
+def test_a_hooks_directory_that_cannot_be_listed_keeps_the_first_error(work: Path) -> None:
+    hooks = hooks_directory(work)
+    hooks.chmod(0o300)
+    try:
+        _run_once_keeping_the_first_error(_unchanged_first_run(work, "add"), HOOK_STOP)
+    finally:
+        hooks.chmod(0o755)
 
 
 def _configure(work: Path, program: str) -> None:
@@ -200,6 +182,45 @@ def test_a_detached_checkout_whose_work_tree_listing_is_unchanged_is_run_again_b
 def test_a_switched_off_fsmonitor_is_no_configured_program(work: Path, command: str) -> None:
     checked_git(work, "config", "core.fsmonitor", "false")
     _run_twice_with_success(_unchanged_first_run(work, command))
+
+
+@pytest.mark.parametrize(
+    ("exit_code", "answer", "expected"),
+    [
+        (1, "", False),
+        (0, "core.fsmonitor\nfalse\0", False),
+        (0, "core.fsmonitor\nOff\0", False),
+        (0, "core.fsmonitor\n\0", False),
+        (0, "core.fsmonitor\n/a/script\0core.fsmonitor\n0\0", False),
+        (0, "core.fsmonitor\0", True),
+        (0, "core.fsmonitor\ntrue\0", True),
+        (0, "core.fsmonitor\n false\0", True),
+        (0, "core.fsmonitor\nfalse\0core.fsmonitor\n/a/script\0", True),
+        (0, "core.fsmonitor\nfalse\0filter.kept.smudge\n\0", True),
+        (0, "hook.named.command\nrun\0", True),
+        (0, "", True),
+        (1, "filter.kept.clean\ncat\0", True),
+        (128, "", True),
+        (None, "", True),
+    ],
+)
+def test_a_configuration_answer_names_a_program_unless_it_is_empty_or_switches_the_monitor_off(
+    exit_code: int | None, answer: str, expected: bool
+) -> None:
+    def read(command: list[str]) -> subprocess.CompletedProcess[str] | None:
+        assert command == ["git", "-c", "a=b", *CONFIGURED_PROGRAMS_READ]
+        return None if exit_code is None else subprocess.CompletedProcess(command, exit_code, answer, "")
+
+    assert configured_program_could_run(read, ["-c", "a=b"]) is expected
+
+
+def test_a_configured_program_does_not_stop_a_fetch_in_a_bare_repository(
+    bare_behind_its_origin: tuple[Path, str],
+) -> None:
+    bare, newer_commit = bare_behind_its_origin
+    checked_git(bare, "config", "filter.kept.process", "cat")
+    _run_twice_with_success(RetriedGit(bare, FETCH_INTO_A_BRANCH, denied_object=object_id(bare)))
+    assert object_id(bare, "refs/heads/fetched") == newer_commit
 
 
 @pytest.fixture

@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+from sandbox_executor.git_hook_reach import configured_program_could_run, hook_could_run
 from sandbox_executor.git_retry_record import RepositorySnapshot, index_is_unchanged, read_record
 from sandbox_executor.git_retry_state import (
     CLONE_DESTINATION_EXISTS,
@@ -12,7 +13,6 @@ from sandbox_executor.git_retry_state import (
     GitRead,
     SplitCommand,
     clone_destination,
-    options_with_next_argument,
     read_answer,
     read_head,
     read_listing,
@@ -26,6 +26,7 @@ NOT_ON_THE_RETRY_LIST = "git {subcommand} is not on the retry list"
 STANDARD_INPUT_NOT_HELD = "the command reads standard input that the caller does not hold for a second run"
 OUTPUT_NOT_REWRITTEN = "git {subcommand} writes output that a second run is not known to rewrite"
 HOOK_COULD_HAVE_RUN = "a hook could have run and changed something outside the repository"
+CONFIGURED_PROGRAM_COULD_HAVE_RUN = "a configured program could have run"
 FIRST_RUN_CHANGED = "the first run changed {parts}"
 READ_IN_ANOTHER_PLACE = "the proof after the first run was read in another repository, index or object directory"
 
@@ -33,10 +34,6 @@ READ_IN_ANOTHER_PLACE = "the proof after the first run was read in another repos
 _ELIGIBLE_WRITERS = frozenset({"fetch", "commit", "add"})
 # why: a plain checkout may move a branch or overwrite files; only a detached checkout restarts cleanly
 _ELIGIBLE_CHECKOUT_OPTION = "--detach"
-
-_HOOKS_SKIPPED_WITHOUT_VERIFICATION = frozenset({"pre-commit", "commit-msg"})
-_NO_VERIFICATION_OPTIONS = frozenset({"--no-verify", "-n"})
-_VERIFICATION_OPTION = "--verify"
 
 
 @dataclass(frozen=True)
@@ -50,20 +47,6 @@ class RetryVerdict:
     run_again: bool
     reason: str = ""
     commit_landed: bool = False
-
-
-def _skips_verification(commit_arguments: Sequence[str]) -> bool:
-    skipped = False
-    for token, _ in options_with_next_argument("commit", commit_arguments):
-        if token in _NO_VERIFICATION_OPTIONS or token == _VERIFICATION_OPTION:
-            skipped = token != _VERIFICATION_OPTION
-    return skipped
-
-
-def _hook_could_run(split: SplitCommand, executable_hooks: frozenset[str]) -> bool:
-    if split.subcommand == "commit" and _skips_verification(split.arguments):
-        executable_hooks -= _HOOKS_SKIPPED_WITHOUT_VERIFICATION
-    return bool(executable_hooks)
 
 
 def _has_expected_parent(read: GitRead, global_options: list[str], old_head: str) -> bool:
@@ -147,6 +130,18 @@ def _changed_parts(before: RepositorySnapshot, after: RepositorySnapshot) -> lis
     return [name for name, is_unchanged in parts if not is_unchanged]
 
 
+def _program_that_could_have_run(
+    split: SplitCommand, before: RepositorySnapshot, after: RepositorySnapshot, read_after_failure: GitRead
+) -> str:
+    if hook_could_run(split, before.executable_hooks | after.executable_hooks):
+        return HOOK_COULD_HAVE_RUN
+    # why: a filter or a file system monitor writes where the record does not look, unless the work tree was listed
+    work_tree_is_known_unchanged = after.places.is_bare or _lists_the_work_tree(split)
+    if work_tree_is_known_unchanged or not configured_program_could_run(read_after_failure, split.global_options):
+        return ""
+    return CONFIGURED_PROGRAM_COULD_HAVE_RUN
+
+
 def _writer_verdict(split: SplitCommand, before: RepositorySnapshot | None, probe: GitProbe | None) -> RetryVerdict:
     if before is None or probe is None:
         return RetryVerdict(False, UNREADABLE_PROOF)
@@ -158,8 +153,8 @@ def _writer_verdict(split: SplitCommand, before: RepositorySnapshot | None, prob
         return RetryVerdict(False, READ_IN_ANOTHER_PLACE)
     changed = _changed_parts(before, after)
     if not changed:
-        hook_could_run = _hook_could_run(split, before.executable_hooks | after.executable_hooks)
-        return RetryVerdict(not hook_could_run, HOOK_COULD_HAVE_RUN if hook_could_run else "")
+        program_reason = _program_that_could_have_run(split, before, after, read_after_failure)
+        return RetryVerdict(not program_reason, program_reason)
     if split.subcommand == "commit" and commit_landed(read_after_failure, split.global_options, before.head):
         return RetryVerdict(False, commit_landed=True)
     return RetryVerdict(False, FIRST_RUN_CHANGED.format(parts=", ".join(changed)))

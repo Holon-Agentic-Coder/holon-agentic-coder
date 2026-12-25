@@ -8,6 +8,7 @@ import subprocess
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 
+from sandbox_executor.git_hook_reach import executable_hooks
 from sandbox_executor.git_index_entries import staged_entries
 from sandbox_executor.git_retry_state import GitRead, read_answer, read_listing
 
@@ -55,7 +56,6 @@ _OBJECT_ID_BYTES = {"sha1": 20, "sha256": 32}
 _FIXED_LINES = 10
 _UNBORN_HEAD_EXIT = 1
 _OBJECT_ID = re.compile(r"[0-9a-f]+")
-_HOOK_NAME = re.compile(r"[a-z0-9-]+")
 _SYMBOLIC_REF = "ref: "
 _REF_NAMESPACE = "refs/"
 _PACKED_REFS = "packed-refs"
@@ -252,21 +252,6 @@ def index_is_unchanged(before: IndexState | None, after: IndexState | None) -> b
     return entries_before is not None and entries_before == _entries(after)
 
 
-def _executable_hooks(hooks_directories: Sequence[str]) -> frozenset[str]:
-    hooks: set[str] = set()
-    for hooks_directory in hooks_directories:
-        try:
-            with os.scandir(hooks_directory) as entries:
-                hooks.update(
-                    entry.name
-                    for entry in entries
-                    if _HOOK_NAME.fullmatch(entry.name) and entry.is_file() and os.access(entry.path, os.X_OK)
-                )
-        except (FileNotFoundError, NotADirectoryError):
-            continue
-    return frozenset(hooks)
-
-
 def _work_tree_entry(root: str, path: str) -> WorkTreeEntry:
     try:
         status = os.lstat(os.path.join(root, path))
@@ -302,7 +287,7 @@ def _with_file_reads(answered: _PlacesAnswer, work_tree: tuple[WorkTreeEntry, ..
         configuration=_digest(storage, _CONFIGURATION_FILES),
         index=None if places.is_bare else _index_state(places),
         work_tree=work_tree,
-        executable_hooks=_executable_hooks(answered.hooks_directories),
+        executable_hooks=executable_hooks(answered.hooks_directories),
     )
 
 

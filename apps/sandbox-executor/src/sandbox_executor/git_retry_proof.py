@@ -1,10 +1,9 @@
 from __future__ import annotations
 
-import os
-import re
-from collections.abc import Iterable, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 
+from sandbox_executor.git_retry_record import RepositorySnapshot, index_is_unchanged, read_record
 from sandbox_executor.git_retry_state import (
     CLONE_DESTINATION_EXISTS,
     CLONE_DESTINATION_UNKNOWN,
@@ -30,64 +29,14 @@ HOOK_COULD_HAVE_RUN = "a hook could have run and changed something outside the r
 FIRST_RUN_CHANGED = "the first run changed {parts}"
 READ_IN_ANOTHER_PLACE = "the proof after the first run was read in another repository, index or object directory"
 
-# why: git answers the redirecting variables here, so a proof read under another environment names another place
-REPOSITORY_PLACES_READ = (
-    "rev-parse",
-    "--is-inside-work-tree",
-    "--git-path",
-    "hooks",
-    "--path-format=absolute",
-    "--show-toplevel",
-    "--git-path",
-    "hooks",
-    "--absolute-git-dir",
-    "--git-path",
-    "index",
-    "--git-path",
-    "objects",
-)
-REF_LISTING = ("for-each-ref", "--format=%(objectname) %(refname)")
-# why: without a pathspec only the working directory is listed, and :/ lists nothing under literal pathspecs
-INDEX_LISTING_UNDER = ("ls-files", "--stage", "--full-name", "--")
-WORK_TREE_LISTING_UNDER = (
-    "ls-files",
-    "--modified",
-    "--deleted",
-    "--others",
-    "--exclude-standard",
-    "--full-name",
-    "-z",
-    "--",
-)
-
-# why: the four proof parts cover everything these commands write; config, sequencer state and a remote are not proven
+# why: the proof parts cover everything these commands write; sequencer state and a remote are not proven
 _ELIGIBLE_WRITERS = frozenset({"fetch", "commit", "add"})
 # why: a plain checkout may move a branch or overwrite files; only a detached checkout restarts cleanly
 _ELIGIBLE_CHECKOUT_OPTION = "--detach"
 
-_PLACES_ANSWERED = 7
-_INSIDE_WORK_TREE = "true"
-_HOOK_NAME = re.compile(r"[a-z0-9-]+")
 _HOOKS_SKIPPED_WITHOUT_VERIFICATION = frozenset({"pre-commit", "commit-msg"})
 _NO_VERIFICATION_OPTIONS = frozenset({"--no-verify", "-n"})
 _VERIFICATION_OPTION = "--verify"
-
-
-@dataclass(frozen=True)
-class WorkTreeEntry:
-    path: str
-    size: int | None
-    modified_nanoseconds: int | None
-
-
-@dataclass(frozen=True)
-class RepositorySnapshot:
-    places: tuple[str, ...]
-    head: str
-    index: str
-    refs: str
-    work_tree: tuple[WorkTreeEntry, ...]
-    hook_could_run: bool
 
 
 @dataclass(frozen=True)
@@ -103,24 +52,6 @@ class RetryVerdict:
     commit_landed: bool = False
 
 
-def _work_tree_entry(root: str, path: str) -> WorkTreeEntry:
-    try:
-        status = os.lstat(os.path.join(root, path))
-    except (FileNotFoundError, NotADirectoryError):
-        return WorkTreeEntry(path, None, None)
-    return WorkTreeEntry(path, status.st_size, status.st_mtime_ns)
-
-
-def _work_tree_entries(root: str, zero_terminated_listing: str) -> tuple[WorkTreeEntry, ...] | None:
-    if not os.path.isdir(root):
-        return None
-    listed_paths = sorted(set(filter(None, zero_terminated_listing.split("\0"))))
-    try:
-        return tuple(_work_tree_entry(root, path) for path in listed_paths)
-    except OSError:
-        return None
-
-
 def _skips_verification(commit_arguments: Sequence[str]) -> bool:
     skipped = False
     for token, _ in options_with_next_argument("commit", commit_arguments):
@@ -129,61 +60,10 @@ def _skips_verification(commit_arguments: Sequence[str]) -> bool:
     return skipped
 
 
-def _runnable_hooks(hooks_directory: str) -> frozenset[str] | None:
-    try:
-        with os.scandir(hooks_directory) as entries:
-            return frozenset(
-                entry.name
-                for entry in entries
-                if _HOOK_NAME.fullmatch(entry.name) and entry.is_file() and os.access(entry.path, os.X_OK)
-            )
-    except (FileNotFoundError, NotADirectoryError):
-        return frozenset()
-    except OSError:
-        return None
-
-
-def _hook_could_run(split: SplitCommand, hooks_directories: Iterable[str]) -> bool | None:
-    hooks: frozenset[str] = frozenset()
-    for hooks_directory in hooks_directories:
-        runnable = _runnable_hooks(hooks_directory)
-        if runnable is None:
-            return None
-        hooks |= runnable
+def _hook_could_run(split: SplitCommand, executable_hooks: frozenset[str]) -> bool:
     if split.subcommand == "commit" and _skips_verification(split.arguments):
-        hooks -= _HOOKS_SKIPPED_WITHOUT_VERIFICATION
-    return bool(hooks)
-
-
-def _repository_places(read: GitRead, global_options: list[str]) -> tuple[str, ...] | None:
-    answer = read_listing(read, global_options, REPOSITORY_PLACES_READ)
-    places = tuple(answer.splitlines()) if answer is not None else ()
-    return places if len(places) == _PLACES_ANSWERED and all(places) else None
-
-
-def read_snapshot(read: GitRead, split: SplitCommand) -> RepositorySnapshot | None:
-    options = split.global_options
-    places = _repository_places(read, options)
-    if places is None:
-        return None
-    inside_work_tree, told_hooks_path, work_tree_root, hooks_directory = places[:4]
-    hooks_directories = [hooks_directory]
-    # why: outside the work tree a command that needs it moves to its top before a relative core.hooksPath is
-    # why: looked up, while rev-parse and fetch stay where they were started, so both places can hold the hook
-    if inside_work_tree != _INSIDE_WORK_TREE:
-        hooks_directories.append(os.path.join(work_tree_root, told_hooks_path))
-    head = read_head(read, options)
-    index, refs, work_tree_listing = (
-        read_listing(read, options, listing)
-        for listing in ((*INDEX_LISTING_UNDER, work_tree_root), REF_LISTING, (*WORK_TREE_LISTING_UNDER, work_tree_root))
-    )
-    if head is None or index is None or refs is None or work_tree_listing is None:
-        return None
-    work_tree = _work_tree_entries(work_tree_root, work_tree_listing)
-    hook_could_run = _hook_could_run(split, hooks_directories)
-    if work_tree is None or hook_could_run is None:
-        return None
-    return RepositorySnapshot(places, head, index, refs, work_tree, hook_could_run)
+        executable_hooks -= _HOOKS_SKIPPED_WITHOUT_VERIFICATION
+    return bool(executable_hooks)
 
 
 def _has_expected_parent(read: GitRead, global_options: list[str], old_head: str) -> bool:
@@ -205,6 +85,11 @@ def commit_landed(read: GitRead, global_options: list[str], old_head: str) -> bo
     # why: the goal names diff-index --cached against the new HEAD as the proof that its tree is the index tree
     index_matches = read_answer(read, global_options, ["diff-index", "--cached", "--quiet", "HEAD"])
     return index_matches is not None and index_matches.returncode == 0
+
+
+# why: only a checkout rewrites files of the work tree; listing it for the other writers costs a walk over every file
+def _lists_the_work_tree(split: SplitCommand) -> bool:
+    return split.subcommand == "checkout"
 
 
 def _is_eligible_writer(split: SplitCommand) -> bool:
@@ -248,31 +133,32 @@ def record_before_first_run(command: Sequence[str], probe: GitProbe | None, inpu
     refusal = _refusal_known_before_the_first_run(split, probe, input_is_held)
     if refusal or probe is None or not _is_eligible_writer(split):
         return FirstRunRecord(refusal)
-    return FirstRunRecord(snapshot=read_snapshot(probe.read, split))
+    return FirstRunRecord(snapshot=read_record(probe.read, split.global_options, _lists_the_work_tree(split)))
 
 
 def _changed_parts(before: RepositorySnapshot, after: RepositorySnapshot) -> list[str]:
     parts = (
-        ("HEAD", before.head, after.head),
-        ("the index", before.index, after.index),
-        ("the work tree", before.work_tree, after.work_tree),
-        ("a ref", before.refs, after.refs),
+        ("HEAD", (before.head, before.head_file) == (after.head, after.head_file)),
+        ("the index", index_is_unchanged(before.index, after.index)),
+        ("the work tree", before.work_tree == after.work_tree),
+        ("a ref", before.refs == after.refs),
+        ("the configuration", before.configuration == after.configuration),
     )
-    return [name for name, state_before, state_after in parts if state_before != state_after]
+    return [name for name, is_unchanged in parts if not is_unchanged]
 
 
 def _writer_verdict(split: SplitCommand, before: RepositorySnapshot | None, probe: GitProbe | None) -> RetryVerdict:
     if before is None or probe is None:
         return RetryVerdict(False, UNREADABLE_PROOF)
     read_after_failure = probe.after_failure_reader()
-    after = read_snapshot(read_after_failure, split)
+    after = read_record(read_after_failure, split.global_options, _lists_the_work_tree(split))
     if after is None:
         return RetryVerdict(False, UNREADABLE_PROOF)
     if after.places != before.places:
         return RetryVerdict(False, READ_IN_ANOTHER_PLACE)
     changed = _changed_parts(before, after)
     if not changed:
-        hook_could_run = before.hook_could_run or after.hook_could_run
+        hook_could_run = _hook_could_run(split, before.executable_hooks | after.executable_hooks)
         return RetryVerdict(not hook_could_run, HOOK_COULD_HAVE_RUN if hook_could_run else "")
     if split.subcommand == "commit" and commit_landed(read_after_failure, split.global_options, before.head):
         return RetryVerdict(False, commit_landed=True)

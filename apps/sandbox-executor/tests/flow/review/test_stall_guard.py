@@ -20,7 +20,10 @@ from sandbox_executor.flow.review.stall_guard import (
     _stall_retry_refusal,
 )
 from sandbox_executor.flow.stages.review import _halted_review_message
+from sandbox_executor.git_object_retry import RetriedOutcome
+from sandbox_executor.git_repository import GitCommandError, UnreadableObjectGitError
 from sandbox_executor.ledger import read_merged_rows
+from sandbox_executor.review_ensemble_types import MAX_REASON_CHARS
 from sandbox_executor.review_failure import OnceSleeper
 from sandbox_executor.review_request import ReviewRequest
 from sandbox_executor.review_target import ReviewTarget
@@ -109,7 +112,7 @@ def test_stall_retry_refusal_accepts_bookkeeping_only_move(tmp_path: Path, monke
     _git(tmp_path, "init", "-q", "-b", "main")
     (tmp_path / "src").mkdir()
     (tmp_path / "src" / "app.py").write_text("x = 1\n", encoding="utf-8")
-    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "add", "src/app.py")
     _git(tmp_path, "commit", "-q", "-m", "code")
     code_head = _git(tmp_path, "rev-parse", "HEAD").strip()
     append_row(tmp_path, {"execution_id": "E-stall-stop"})
@@ -293,10 +296,11 @@ def test_halted_review_message_falls_back_to_the_recorded_stall_message(tmp_path
 
 
 ISOLATION_REASON = (
-    f"{_ISOLATION_FAILURE_PREFIX}: Git command failed with exit code 128: git clone\n"
-    "error: unable to open loose object 1234567890abcdef1234567890abcdef12345678: Permission denied\n"
+    f"{_ISOLATION_FAILURE_PREFIX}: "
     "git could not read object 1234567890abcdef1234567890abcdef12345678 after 4 attempts; "
-    "the flow is resumable once the object is readable"
+    "the flow is resumable once the object is readable\n"
+    "Git command failed with exit code 128: git clone\n"
+    "error: unable to open loose object 1234567890abcdef1234567890abcdef12345678: Permission denied"
 )
 
 
@@ -360,6 +364,31 @@ def test_isolation_prefix_matches_the_reason_the_ensemble_records(tmp_path: Path
     results: list[Any] = []
     review_ensemble._record_isolated_reviewer(slots, str(tmp_path), results, 1)
     assert results[0].failure_reason.startswith(f"{_ISOLATION_FAILURE_PREFIX}: ")
+
+
+def test_a_long_isolation_failure_keeps_the_object_and_resumable_within_the_reason_cut(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    object_id = "1234567890abcdef1234567890abcdef12345678"
+    long_output = "warning: unrelated clone progress line\n" * 40
+    error = GitCommandError(
+        128, "clone --shared src dst", f"{long_output}error: unable to open loose object {object_id}: Permission denied"
+    )
+
+    @contextmanager
+    def unisolatable(*_args: Any, **_kwargs: Any) -> Any:
+        raise UnreadableObjectGitError(error, RetriedOutcome(None, object_id, 4))
+        yield
+
+    monkeypatch.setattr(review_ensemble, "isolated_reviewer", unisolatable)
+    monkeypatch.setattr(review_ensemble, "_record", lambda _request, results, result: results.append(result))
+    request = ReviewRequest(str(tmp_path), "head", "main", "title", "body", "diff", 1)
+    slots = review_ensemble._ReviewerSlots(request, "fake-agent", "fake-model", {}, OnceSleeper(lambda _s: None))
+    results: list[Any] = []
+    review_ensemble._record_isolated_reviewer(slots, str(tmp_path), results, 1)
+    cut_reason = results[0].failure_reason[:MAX_REASON_CHARS]
+    assert object_id in cut_reason
+    assert "resumable" in cut_reason
 
 
 def test_failed_isolation_round_is_not_counted_across_a_resume(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):

@@ -1,0 +1,190 @@
+from __future__ import annotations
+
+import logging
+import os
+import subprocess
+from collections.abc import Callable, Iterator
+from pathlib import Path
+from typing import Any
+
+import pytest
+from sandbox_executor import git_object_retry
+from sandbox_executor.git import run_git
+from sandbox_executor.git_object_retry import WaitBudget
+from sandbox_executor.git_repository import UnreadableObjectGitError
+
+from tests.flow.helpers import _git
+
+# why: root reads a mode-000 file, so the Permission denied error cannot be produced
+pytestmark = pytest.mark.skipif(os.geteuid() == 0, reason="root can read a mode-000 loose object")
+
+UNREADABLE_LINE = "unable to open loose object"
+
+
+@pytest.fixture(autouse=True)
+def fresh_wait_budget(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(git_object_retry, "retry_wait_budget", WaitBudget())
+
+
+@pytest.fixture
+def source_repo(tmp_path: Path) -> Path:
+    source = tmp_path / "source"
+    source.mkdir()
+    _git(source, "init", "-q", "-b", "main")
+    (source / "a.txt").write_text("hello\n", encoding="utf-8")
+    _git(source, "add", "a.txt")
+    _git(source, "commit", "-q", "-m", "one")
+    return source
+
+
+def _loose_object(repo: Path, object_id: str) -> Path:
+    return repo / ".git" / "objects" / object_id[:2] / object_id[2:]
+
+
+@pytest.fixture
+def unreadable() -> Iterator[Callable[[Path], None]]:
+    blocked: list[Path] = []
+
+    def block(path: Path) -> None:
+        path.chmod(0o000)
+        blocked.append(path)
+
+    try:
+        yield block
+    finally:
+        for path in blocked:
+            path.chmod(0o444)
+
+
+@pytest.fixture
+def readable_after_first_wait(
+    monkeypatch: pytest.MonkeyPatch, unreadable: Callable[[Path], None]
+) -> Callable[[Path], list[float]]:
+    blocked: list[Path] = []
+    recorded: list[float] = []
+
+    def restore_after_wait(seconds: float) -> None:
+        recorded.append(seconds)
+        for path in blocked:
+            path.chmod(0o444)
+
+    def block(path: Path) -> list[float]:
+        unreadable(path)
+        blocked.append(path)
+        return recorded
+
+    monkeypatch.setattr(git_object_retry, "wait_before_retry", restore_after_wait)
+    return block
+
+
+@pytest.fixture
+def git_runs(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
+    recorded: list[list[str]] = []
+    real_run = subprocess.run
+
+    def spy(command: list[str], *args: Any, **kwargs: Any) -> Any:
+        recorded.append(list(command))
+        return real_run(command, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", spy)
+    return recorded
+
+
+@pytest.mark.parametrize("object_kind", ["HEAD", "HEAD^{tree}"])
+def test_real_repository_detached_checkout_completes_once_the_object_is_readable(
+    source_repo: Path, tmp_path: Path, object_kind: str, readable_after_first_wait: Callable[[Path], list[float]]
+) -> None:
+    tree = tmp_path / "copy"
+    run_git(["clone", "--quiet", "--shared", "--no-checkout", str(source_repo), str(tree)])
+    head = _git(source_repo, "rev-parse", "HEAD").strip()
+    recorded = readable_after_first_wait(
+        _loose_object(source_repo, _git(source_repo, "rev-parse", object_kind).strip())
+    )
+    run_git(["checkout", "--quiet", "--detach", head], cwd=str(tree))
+    assert recorded == [0.5]
+    assert _git(tree, "rev-parse", "HEAD").strip() == head
+    assert _git(tree, "status", "--porcelain").strip() == ""
+    assert (tree / "a.txt").read_text(encoding="utf-8") == "hello\n"
+
+
+def test_real_repository_clone_leaves_nothing_behind_and_completes(
+    source_repo: Path, tmp_path: Path, readable_after_first_wait: Callable[[Path], list[float]]
+) -> None:
+    tree = tmp_path / "copy"
+    head = _git(source_repo, "rev-parse", "HEAD").strip()
+    recorded = readable_after_first_wait(_loose_object(source_repo, head))
+    run_git(["clone", "--quiet", "--shared", "--no-checkout", str(source_repo), str(tree)])
+    assert recorded == [0.5]
+    assert _git(tree, "rev-parse", "HEAD").strip() == head
+    assert _git(tree, "fsck", "--connectivity-only").strip() == ""
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        ["-C", "{target}", "fetch", "--quiet", "--no-tags", "{source}", "+refs/heads/main:refs/heads/fetched"],
+        ["-C", "{source}", "cat-file", "-p", "{head}"],
+        ["-C", "{source}", "log", "-1", "{head}"],
+    ],
+)
+def test_real_repository_reads_complete_once_the_object_is_readable(
+    source_repo: Path,
+    tmp_path: Path,
+    command: list[str],
+    readable_after_first_wait: Callable[[Path], list[float]],
+) -> None:
+    head = _git(source_repo, "rev-parse", "HEAD").strip()
+    target = tmp_path / "target"
+    target.mkdir()
+    _git(target, "init", "-q")
+    recorded = readable_after_first_wait(_loose_object(source_repo, head))
+    res = run_git([part.format(source=source_repo, target=target, head=head) for part in command])
+    assert res.returncode == 0
+    assert recorded == [0.5]
+
+
+@pytest.mark.parametrize("extra", [[], ["--allow-empty"]])
+def test_real_commit_whose_summary_fails_lands_exactly_once(
+    source_repo: Path,
+    extra: list[str],
+    unreadable: Callable[[Path], None],
+    git_runs: list[list[str]],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    old_blob = _git(source_repo, "rev-parse", "HEAD:a.txt").strip()
+    commits_before = int(_git(source_repo, "rev-list", "--count", "HEAD"))
+    (source_repo / "a.txt").write_text("changed\n", encoding="utf-8")
+    _git(source_repo, "add", "a.txt")
+    unreadable(_loose_object(source_repo, old_blob))
+    with caplog.at_level(logging.WARNING, logger="sandbox_executor.git"):
+        res = run_git(["commit", "-m", "x", *extra], cwd=str(source_repo), check=True)
+    if UNREADABLE_LINE not in res.stderr:
+        pytest.skip("git did not read the old blob for the commit summary, so the failure line was not reproduced")
+    assert res.returncode == 0
+    assert int(_git(source_repo, "rev-list", "--count", "HEAD")) == commits_before + 1
+    assert [command for command in git_runs if "commit" in command] == [["git", "commit", "-m", "x", *extra]]
+    assert any(old_blob in record.getMessage() and "landed" in record.getMessage() for record in caplog.records)
+
+
+@pytest.mark.parametrize("destination_existed", [False, True])
+def test_real_clone_whose_checkout_fails_is_not_run_again(
+    source_repo: Path,
+    tmp_path: Path,
+    destination_existed: bool,
+    unreadable: Callable[[Path], None],
+    git_runs: list[list[str]],
+) -> None:
+    destination = tmp_path / "copy"
+    if destination_existed:
+        destination.mkdir()
+    unreadable(_loose_object(source_repo, _git(source_repo, "rev-parse", "HEAD:a.txt").strip()))
+    with pytest.raises(UnreadableObjectGitError) as exc_info:
+        run_git(["clone", "--quiet", str(source_repo), str(destination)], check=True)
+    note = str(exc_info.value).splitlines()[0]
+    assert note.startswith("git could not read object")
+    assert "resumable" in note
+    assert note.endswith("not run again: the clone destination exists")
+    assert [command for command in git_runs if "clone" in command] == [
+        ["git", "clone", "--quiet", str(source_repo), str(destination)]
+    ]
+    assert destination.is_dir()

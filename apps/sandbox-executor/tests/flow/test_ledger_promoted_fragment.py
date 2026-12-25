@@ -37,10 +37,12 @@ PREFIXES = {EXECUTIONS_FRAGMENT: "E-", PLANS_FRAGMENT: "P-"}
 SIDE_WORDS = {"ours": "deleted on the side merged into (ours)", "theirs": "deleted on the side merged in (theirs)"}
 BASE_NAMES = ("b1", "b2", "b3")
 FEATURE = "src/feature.py"
+UNMERGED = ("diff", "--name-only", "--diff-filter=U")
 
 
 def _rows(prefix: str, *names: str) -> str:
-    return "".join(_row(f"{prefix}{name}", f"2026-11-{DAYS[name]}T00:00:00Z") for name in names)
+    stamps = [f"2026-11-{DAYS[name]}T00:00:00Z" for name in names]
+    return "".join(_row(f"{prefix}{name}", stamp) for name, stamp in zip(names, stamps, strict=True))
 
 
 def _shape(appended: tuple[str, ...], canonical_names: tuple[str, ...] = ("old", *BASE_NAMES)) -> tuple[dict, ...]:
@@ -55,10 +57,6 @@ def _shape(appended: tuple[str, ...], canonical_names: tuple[str, ...] = ("old",
     return base, flow, target
 
 
-def _repos(tmp_path: Path, shape: tuple[dict, ...]) -> Path:
-    return build_promoted_fragment_repos(tmp_path, *shape)[1]
-
-
 def _start_merge(work: Path, deleted_on: str) -> None:
     source = "origin/main"
     if deleted_on == "ours":
@@ -68,16 +66,14 @@ def _start_merge(work: Path, deleted_on: str) -> None:
     assert merge.returncode == 1
 
 
-def _unmerged(work: Path) -> list[str]:
-    return _git(work, "diff", "--name-only", "--diff-filter=U").splitlines()
-
-
 def _merge_in_progress(work: Path) -> bool:
     return subprocess.run(["git", "rev-parse", "-q", "--verify", "MERGE_HEAD"], cwd=work).returncode == 0
 
 
 def _blob(work: Path, spec: str) -> bytes:
-    return subprocess.run(["git", "cat-file", "blob", spec], cwd=work, capture_output=True, check=True).stdout
+    shown = subprocess.run(["git", "cat-file", "blob", spec], cwd=work, capture_output=True, check=True)
+    assert shown.returncode == 0, shown.stderr
+    return shown.stdout
 
 
 def _resolve_through_integration(work: Path) -> None:
@@ -85,7 +81,7 @@ def _resolve_through_integration(work: Path) -> None:
 
 
 def _resolve_through_mechanical(work: Path) -> None:
-    outcome = resolve_mechanical(str(work), classify_merge_conflicts(str(work), _unmerged(work)))
+    outcome = resolve_mechanical(str(work), classify_merge_conflicts(str(work), _git(work, *UNMERGED).splitlines()))
     assert outcome.code_paths == [] and len(outcome.resolved) == len(CANONICAL_OF_FRAGMENT)
 
 
@@ -97,12 +93,12 @@ RESOLVERS = {"integration": _resolve_through_integration, "mechanical": _resolve
 @pytest.mark.parametrize("path_name", RESOLVERS)
 def test_a_promoted_fragment_keeps_only_the_appended_rows_on_both_files(tmp_path, path_name, appended, deleted_on):
     shape = _shape(appended)
-    work = _repos(tmp_path, shape)
+    work = build_promoted_fragment_repos(tmp_path, *shape)
     _start_merge(work, deleted_on)
 
     RESOLVERS[path_name](work)
 
-    assert _unmerged(work) == []
+    assert _git(work, *UNMERGED) == ""
     for fragment, canonical in CANONICAL_OF_FRAGMENT.items():
         expected = _rows(PREFIXES[fragment], *appended).encode()
         assert (work / fragment).read_bytes() == expected
@@ -113,12 +109,12 @@ def test_a_promoted_fragment_keeps_only_the_appended_rows_on_both_files(tmp_path
 @pytest.mark.parametrize("deleted_on", ["ours", "theirs"])
 @pytest.mark.parametrize("path_name", RESOLVERS)
 def test_a_fragment_whose_rows_are_all_canonical_is_removed_and_staged_as_deleted(tmp_path, path_name, deleted_on):
-    work = _repos(tmp_path, _shape(("a1",), ("old", *BASE_NAMES, "a1")))
+    work = build_promoted_fragment_repos(tmp_path, *_shape(("a1",), ("old", *BASE_NAMES, "a1")))
     _start_merge(work, deleted_on)
 
     RESOLVERS[path_name](work)
 
-    assert _unmerged(work) == []
+    assert _git(work, *UNMERGED) == ""
     for fragment in CANONICAL_OF_FRAGMENT:
         assert not (work / fragment).exists()
         assert _git(work, "ls-files", "--", fragment) == ""
@@ -126,7 +122,7 @@ def test_a_fragment_whose_rows_are_all_canonical_is_removed_and_staged_as_delete
 
 @pytest.mark.parametrize("deleted_on", ["ours", "theirs"])
 def test_the_refusal_names_the_file_the_row_and_the_side_that_deleted_the_fragment(tmp_path, deleted_on):
-    work = _repos(tmp_path, _shape(("a1",), ("old", "b1", "b3")))
+    work = build_promoted_fragment_repos(tmp_path, *_shape(("a1",), ("old", "b1", "b3")))
     _start_merge(work, deleted_on)
 
     with pytest.raises(ConflictResolutionError) as refused:
@@ -135,14 +131,14 @@ def test_the_refusal_names_the_file_the_row_and_the_side_that_deleted_the_fragme
     message = str(refused.value)
     assert message.startswith(f"{EXECUTIONS_FRAGMENT} refused: the fragment was {SIDE_WORDS[deleted_on]}; ")
     assert "not canonical" in message and '"execution_id":"E-b2"' in message
-    assert EXECUTIONS_FRAGMENT in _unmerged(work)
+    assert EXECUTIONS_FRAGMENT in _git(work, *UNMERGED)
 
 
 @pytest.mark.parametrize("deleted_on", ["ours", "theirs"])
 def test_a_canonical_ledger_the_deleting_side_also_removed_cannot_be_read_and_refuses(tmp_path, deleted_on):
     base, flow, target = _shape(("a1",))
     target[CANONICAL_OF_FRAGMENT[EXECUTIONS_FRAGMENT]] = None
-    work = _repos(tmp_path, (base, flow, target))
+    work = build_promoted_fragment_repos(tmp_path, base, flow, target)
     _start_merge(work, deleted_on)
 
     with pytest.raises(ConflictResolutionError, match="cannot be read") as refused:
@@ -153,28 +149,35 @@ def test_a_canonical_ledger_the_deleting_side_also_removed_cannot_be_read_and_re
 
 
 def _row_bytes(name: str, created_at: str | None = None) -> bytes:
-    return _row(f"E-{name}", created_at or f"2026-11-{DAYS.get(name, '09')}T00:00:00Z").encode()
+    stamp = created_at or f"2026-11-{DAYS.get(name, '09')}T00:00:00Z"
+    return _row(f"E-{name}", stamp).encode()
 
 
 BASE_ROWS = b"".join(_row_bytes(name) for name in BASE_NAMES)
 CANONICAL = _row_bytes("old") + BASE_ROWS
 
 
-def _conflict(changed: bytes, canonical: bytes | None = CANONICAL, base: bytes = BASE_ROWS) -> FragmentConflict:
-    return FragmentConflict(EXECUTIONS_FRAGMENT, base, changed, canonical, "theirs")
-
-
 def test_rows_that_share_an_execution_id_but_differ_in_content_are_both_kept():
     first = b'{"execution_id": "E-a1", "created_at": "2026-11-05T00:00:00Z", "status": "running"}\n'
     second = b'{"execution_id": "E-a1", "created_at": "2026-11-05T00:00:00Z", "status": "success"}\n'
 
-    kept = kept_fragment_rows(_conflict(BASE_ROWS + first + second))
+    kept = kept_fragment_rows(
+        FragmentConflict(EXECUTIONS_FRAGMENT, BASE_ROWS, BASE_ROWS + first + second, CANONICAL, "theirs")
+    )
 
     assert kept == [first.rstrip(b"\n"), second.rstrip(b"\n")]
 
 
 def test_an_added_row_canonical_once_is_dropped_and_a_new_row_is_kept():
-    kept = kept_fragment_rows(_conflict(BASE_ROWS + _row_bytes("a1") + _row_bytes("a2"), CANONICAL + _row_bytes("a1")))
+    kept = kept_fragment_rows(
+        FragmentConflict(
+            EXECUTIONS_FRAGMENT,
+            BASE_ROWS,
+            BASE_ROWS + _row_bytes("a1") + _row_bytes("a2"),
+            CANONICAL + _row_bytes("a1"),
+            "theirs",
+        )
+    )
 
     assert kept == [_row_bytes("a2").rstrip(b"\n")]
 
@@ -237,7 +240,7 @@ REFUSALS = {
 @pytest.mark.parametrize(("changed", "canonical", "reason", "row"), REFUSALS.values(), ids=REFUSALS.keys())
 def test_every_doubtful_row_refuses_and_names_the_file_the_row_and_the_deleting_side(changed, canonical, reason, row):
     with pytest.raises(PromotedFragmentRefused) as refused:
-        kept_fragment_rows(_conflict(changed, canonical))
+        kept_fragment_rows(FragmentConflict(EXECUTIONS_FRAGMENT, BASE_ROWS, changed, canonical, "theirs"))
 
     message = str(refused.value)
     assert message.startswith(f"{EXECUTIONS_FRAGMENT} refused: the fragment was {SIDE_WORDS['theirs']}; ")
@@ -273,13 +276,9 @@ def _sync(work: Path, resolver: _CodeResolverMustNotRun):
     return sync_with_target(replace(request, code_resolver=resolver))
 
 
-def _target_sync_rows_only(text: bytes) -> bool:
-    return all(b'"target_sync"' in row for row in text.splitlines())
-
-
 def test_target_sync_keeps_only_the_rows_that_are_not_canonical(tmp_path):
     shape = _shape(("a1", "a2"))
-    work = _repos(tmp_path, shape)
+    work = build_promoted_fragment_repos(tmp_path, *shape)
     resolver = _CodeResolverMustNotRun()
 
     result = _sync(work, resolver)
@@ -289,13 +288,15 @@ def test_target_sync_keeps_only_the_rows_that_are_not_canonical(tmp_path):
     assert _blob(work, f"HEAD:{PLANS_FRAGMENT}") == _rows("P-", "a1", "a2").encode()
     executions = _blob(work, f"HEAD:{EXECUTIONS_FRAGMENT}")
     appended = _rows("E-", "a1", "a2").encode()
-    assert executions.startswith(appended) and _target_sync_rows_only(executions[len(appended) :])
+    assert executions.startswith(appended) and all(
+        b'"target_sync"' in row for row in executions[len(appended) :].splitlines()
+    )
     for canonical in CANONICAL_OF_FRAGMENT.values():
         assert _blob(work, f"HEAD:{canonical}") == shape[2][canonical].encode()
 
 
 def test_a_target_sync_refusal_aborts_the_merge_and_never_reaches_the_code_resolver(tmp_path):
-    work = _repos(tmp_path, _shape(("a1",), ("old", "b1", "b3")))
+    work = build_promoted_fragment_repos(tmp_path, *_shape(("a1",), ("old", "b1", "b3")))
     resolver = _CodeResolverMustNotRun()
 
     result = _sync(work, resolver)
@@ -318,7 +319,7 @@ def _refresh_from(work: Path, deleted_on: str) -> str | None:
 
 @pytest.mark.parametrize("deleted_on", ["ours", "theirs"])
 def test_parent_refresh_keeps_only_the_rows_that_are_not_canonical(tmp_path, deleted_on):
-    work = _repos(tmp_path, _shape(("a1", "a2")))
+    work = build_promoted_fragment_repos(tmp_path, *_shape(("a1", "a2")))
 
     assert _refresh_from(work, deleted_on) is None
 
@@ -328,7 +329,7 @@ def test_parent_refresh_keeps_only_the_rows_that_are_not_canonical(tmp_path, del
 
 
 def test_a_parent_refresh_refusal_aborts_the_merge_with_its_message(tmp_path):
-    work = _repos(tmp_path, _shape(("a1",), ("old", "b1", "b3")))
+    work = build_promoted_fragment_repos(tmp_path, *_shape(("a1",), ("old", "b1", "b3")))
     head = _git(work, "rev-parse", "HEAD")
 
     error = _refresh_from(work, "theirs")
@@ -348,7 +349,7 @@ def _gate_merge(work: Path, deleted_on: str):
 
 @pytest.mark.parametrize("deleted_on", ["ours", "theirs"])
 def test_the_conflict_gate_keeps_only_the_rows_that_are_not_canonical(tmp_path, deleted_on):
-    work = _repos(tmp_path, _shape(("a1", "a2")))
+    work = build_promoted_fragment_repos(tmp_path, *_shape(("a1", "a2")))
 
     outcome = _gate_merge(work, deleted_on)
 
@@ -358,7 +359,7 @@ def test_the_conflict_gate_keeps_only_the_rows_that_are_not_canonical(tmp_path, 
 
 
 def test_a_conflict_gate_refusal_aborts_the_merge_with_its_message(tmp_path):
-    work = _repos(tmp_path, _shape(("a1",), ("old", "b1", "b3")))
+    work = build_promoted_fragment_repos(tmp_path, *_shape(("a1",), ("old", "b1", "b3")))
 
     outcome = _gate_merge(work, "theirs")
 
@@ -379,18 +380,18 @@ MODIFY_DELETES = [CANONICAL_OF_FRAGMENT[EXECUTIONS_FRAGMENT], FEATURE]
 
 @pytest.mark.parametrize("deleted", MODIFY_DELETES)
 def test_another_modify_delete_still_stops_the_integration(tmp_path, deleted):
-    work = _repos(tmp_path, _other_modify_delete(deleted))
+    work = build_promoted_fragment_repos(tmp_path, *_other_modify_delete(deleted))
     _start_merge(work, "theirs")
 
     with pytest.raises(ConflictResolutionError, match=r"modify/delete conflict|outside holon-knowledge"):
         resolve_ledger_only_conflicts(str(work))
 
-    assert deleted in _unmerged(work)
+    assert deleted in _git(work, *UNMERGED)
 
 
 @pytest.mark.parametrize("deleted", MODIFY_DELETES)
 def test_another_modify_delete_still_stops_the_target_sync(tmp_path, deleted):
-    work = _repos(tmp_path, _other_modify_delete(deleted))
+    work = build_promoted_fragment_repos(tmp_path, *_other_modify_delete(deleted))
 
     result = _sync(work, _CodeResolverMustNotRun())
 
@@ -401,7 +402,7 @@ def test_another_modify_delete_still_stops_the_target_sync(tmp_path, deleted):
 
 @pytest.mark.parametrize("deleted", MODIFY_DELETES)
 def test_another_modify_delete_still_stops_the_parent_refresh(tmp_path, deleted):
-    work = _repos(tmp_path, _other_modify_delete(deleted))
+    work = build_promoted_fragment_repos(tmp_path, *_other_modify_delete(deleted))
 
     error = _refresh_from(work, "theirs")
 
@@ -411,7 +412,7 @@ def test_another_modify_delete_still_stops_the_parent_refresh(tmp_path, deleted)
 
 @pytest.mark.parametrize("deleted", MODIFY_DELETES)
 def test_another_modify_delete_still_stops_the_conflict_gate(tmp_path, deleted):
-    work = _repos(tmp_path, _other_modify_delete(deleted))
+    work = build_promoted_fragment_repos(tmp_path, *_other_modify_delete(deleted))
 
     outcome = _gate_merge(work, "theirs")
 

@@ -108,9 +108,9 @@ def build_promoted_fragment_repos(
     base: Mapping[str, str | bytes],
     flow: Mapping[str, str | bytes | None],
     target: Mapping[str, str | bytes | None],
-) -> tuple[Path, Path]:
-    origin, work = build_flow_repos(tmp_path, base)
+) -> Path:
+    work = build_flow_repos(tmp_path, base)[1]
     commit_on(work, FLOW_BRANCH, flow, "flow appends rows")
     commit_on(work, "main", target, "target promotes the fragments")
     _git(work, "fetch", "-q", "origin")
-    return origin, work
+    return work

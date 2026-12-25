@@ -55,6 +55,8 @@ REPAIR_PROMPT = (
     "the reported line with one the intent constraints allow. For a named test, add the test the intent names; "
     "leave the name alone when the intent does not mean it as a test. For a changed verdict, a test case of the plan "
     "tip no longer passes against your change: restore the behaviour, but keep a verdict change the intent asks for. "
+    "A case that now skips, or fails with the plan tip test helpers, is a changed verdict too: restore the plan tip "
+    "skip condition or helper strength. "
     "For an unrun test file, the self-check could not run it: run that test file yourself against your change and "
     "fix what fails. Do not commit, push, switch branches or edit the ledger."
 )
@@ -212,7 +214,10 @@ class _Inspection:
         session = TimedBaseTestSession(base_tests.run_in_process_group, time.monotonic, self.base_test_runs)
         report = changed_base_verdicts(self.repo_dir, self.plan_tip, self.change_set, self.git, session)
         detail = "this test case of the plan tip no longer passes against the change"
-        changed = (SelfCheckHit(CHANGED_VERDICT_CHECK, case, detail) for case in report.changed_test_cases)
+        changed = (
+            *(SelfCheckHit(CHANGED_VERDICT_CHECK, case, detail) for case in report.changed_test_cases),
+            *(SelfCheckHit(CHANGED_VERDICT_CHECK, case, reason) for case, reason in report.changed_with_detail),
+        )
         unrun = (SelfCheckHit(UNRUN_TEST_FILE_CHECK, path, reason) for path, reason in report.unrun_test_files)
         uncomparable = (
             SelfCheckHit(UNRUN_TEST_FILE_CHECK, case, reason) for case, reason in report.uncomparable_test_cases

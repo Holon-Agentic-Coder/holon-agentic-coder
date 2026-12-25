@@ -138,7 +138,7 @@ def limit_scope_of_probe(exit_code: int | None, output: str) -> LimitScope | Non
 
 
 def last_lines(text: str) -> str:
-    tail = (text or "").splitlines()[-JUDGED_TAIL_LINES:]
+    tail = (text or "").strip().splitlines()[-JUDGED_TAIL_LINES:]
     return "\n".join(tail)
 
 

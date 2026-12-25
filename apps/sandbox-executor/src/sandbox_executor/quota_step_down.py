@@ -33,7 +33,15 @@ class StepDownTarget(Protocol):
 def step_down_for_quota(
     context: StepDownTarget, exhausted: ExhaustedRunner, stop: QuotaStop, *, now: datetime | None = None
 ) -> dict[str, Any] | None:
-    if stop.account_wide or not is_same_runner(exhausted.agent, context.agent):
+    if not is_same_runner(exhausted.agent, context.agent):
+        return None
+    if stop.account_wide:
+        resume_after = _resume_after(stop)
+        resume = f"resume after {resume_after}" if resume_after else "no reset time was named"
+        context.log(
+            f"Account limit: {exhausted.agent} / {exhausted.model} is stopped by a limit that covers the whole "
+            f"account ({resume}); no other model is tried."
+        )
         return None
     moment = now or datetime.now(UTC)
     _record_exhausted_model(exhausted, stop, moment)
@@ -142,15 +150,20 @@ def _record_exhausted_model(exhausted: ExhaustedRunner, stop: QuotaStop, moment:
     )
 
 
+def _resume_after(stop: QuotaStop) -> str | None:
+    if stop.reset_at is None:
+        return None
+    return (stop.reset_at + RESUME_MARGIN).strftime(RECORD_TIME_FORMAT)
+
+
 def _step_down_record(
     exhausted: ExhaustedRunner, stop: QuotaStop, replacement: str, moment: datetime
 ) -> dict[str, Any]:
-    resume_after = stop.reset_at + RESUME_MARGIN if stop.reset_at is not None else None
     return {
         "exhausted_agent": exhausted.agent,
         "exhausted_model": exhausted.model,
         "reset_at": stop.reset_at.strftime(RECORD_TIME_FORMAT) if stop.reset_at is not None else None,
-        "resume_after": resume_after.strftime(RECORD_TIME_FORMAT) if resume_after is not None else None,
+        "resume_after": _resume_after(stop),
         "replacement_model": replacement,
         "recorded_at": moment.strftime(RECORD_TIME_FORMAT),
     }

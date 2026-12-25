@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 from collections.abc import Iterable, Mapping, Sequence
@@ -27,6 +28,8 @@ from sandbox_executor.local_llm import (
     LocalLLMConfigError,
 )
 from sandbox_executor.local_llm_container import ModelEnvelope
+
+logger = logging.getLogger(__name__)
 
 _SKIP_REVIEW_CLI_FLAG = "--skip-review"
 _SKIP_REVIEW_OPTION_KEY = "skip_review"
@@ -111,14 +114,16 @@ def _close_stray_pr(
     pr_number: int,
     validated_prefix: str,
 ) -> tuple[bool, str]:
-    close_args = [
-        "pr",
-        "close",
-        str(pr_number),
-        "--comment",
-        f"Closed stray E2E pull request for disposable intent {validated_prefix}.",
-    ]
-    close_proc = runner(close_args, cwd=repo_dir)
+    comment = f"Closed stray E2E pull request for disposable intent {validated_prefix}."
+    # why: a refused close retried after a rate-limit reset must not post its comment a second time
+    comment_proc = runner(["pr", "comment", str(pr_number), "--body", comment], cwd=repo_dir)
+    if comment_proc.returncode != 0:
+        logger.warning(
+            "Zero-PR guard could not comment on stray pull request #%d (exit %s); closing it anyway.",
+            pr_number,
+            comment_proc.returncode,
+        )
+    close_proc = runner(["pr", "close", str(pr_number)], cwd=repo_dir)
     if close_proc.returncode == 0:
         return True, ""
     detail = (close_proc.stderr or close_proc.stdout or "").strip() or f"exit {close_proc.returncode}"

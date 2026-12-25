@@ -4,6 +4,7 @@ from dataclasses import replace
 from typing import Any
 
 import pytest
+from sandbox_executor.calibration_predicted import select_metrics_row, select_plans_row
 from sandbox_executor.out_of_touch_set_evidence import (
     CORRECTION_RECORDED_BY,
     ExcludedEntry,
@@ -17,6 +18,7 @@ from sandbox_executor.out_of_touch_set_evidence import (
     prior_expansion_paths,
     widened_plan_row,
 )
+from sandbox_executor.plan_metric_fields import PLAN_METRIC_FIELDS, with_plan_metrics
 from sandbox_executor.review_report import FindingDisposition
 from sandbox_executor.review_report_dispositions import deserialize_finding_dispositions
 from sandbox_executor.touch_set import TouchSet
@@ -442,3 +444,108 @@ def test_settled_out_of_scope_rejection_preserves_long_evidence_marker() -> None
     assert request.paths == ("tests/test_shallow_wrapper_ratchet.py",)
     assert request.finding_ids == ("R1-F6",)
     assert request.rejected_tokens == ()
+
+
+PLAN_BRANCH = "I-1-a/P-1"
+
+
+def _sequence_row(created_at: str, ev: float, touch: list[str], **extra: Any) -> dict[str, Any]:
+    return {
+        "intent_branch": "I-1-a/_",
+        "plan_id": "P-1",
+        "created_at": created_at,
+        "model": "claude-opus-5-5",
+        "p_success": 0.75,
+        "ev": ev,
+        "touch_set": [{"path": path} for path in touch],
+        **extra,
+    }
+
+
+def _amended_widening_sequence() -> list[dict[str, Any]]:
+    review = {"correction_recorded_by": CORRECTION_RECORDED_BY}
+    return [
+        _sequence_row("2026-12-24T00:00:00Z", 10.9425, ["a.py"]),
+        _sequence_row("2026-12-24T00:20:00Z", 10.9425, ["a.py", "b.py"], ledger_revision=2, **review),
+        _sequence_row("2026-12-24T03:20:00Z", 10.59, ["a.py"], ledger_revision=2, ev_uncorrected=10.6),
+        _sequence_row("2026-12-24T04:49:00Z", 10.9425, ["a.py", "b.py", "c.py"], ledger_revision=3, **review),
+        _sequence_row("2026-12-24T05:30:00Z", 10.59, ["a.py", "b.py", "c.py"], ledger_revision=4, p_success=0.8),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("row_count", "ev", "p_success", "touch"),
+    [
+        (4, 10.59, 0.75, ["a.py", "b.py", "c.py"]),
+        (5, 10.59, 0.8, ["a.py", "b.py", "c.py"]),
+        (2, 10.9425, 0.75, ["a.py", "b.py"]),
+    ],
+)
+def test_select_plans_row_reads_metrics_from_the_newest_row_not_written_by_the_review_widening(
+    row_count: int, ev: float, p_success: float, touch: list[str]
+) -> None:
+    selected = select_plans_row(_amended_widening_sequence()[:row_count], PLAN_BRANCH)
+    assert selected is not None
+    assert (selected["ev"], selected["p_success"]) == (ev, p_success)
+    assert selected["touch_set"] == [{"path": path} for path in touch]
+
+
+def test_select_plans_row_without_widening_rows_returns_the_current_row_itself() -> None:
+    rows = [row for row in _amended_widening_sequence() if "correction_recorded_by" not in row]
+    assert select_plans_row(rows, PLAN_BRANCH) is rows[-1]
+
+
+def test_select_metrics_row_skips_review_widening_rows_and_other_plans() -> None:
+    rows = _amended_widening_sequence()[:4]
+    other_plan = {**rows[2], "plan_id": "P-2", "created_at": "2026-12-24T06:00:00Z"}
+    assert select_metrics_row([*rows, other_plan], PLAN_BRANCH) is rows[2]
+    assert select_metrics_row([rows[1], rows[3]], PLAN_BRANCH) is None
+
+
+def test_with_plan_metrics_overlays_only_the_plan_metric_fields() -> None:
+    rows = _amended_widening_sequence()
+    overlaid = with_plan_metrics(rows[3], rows[2])
+    assert {field: overlaid.get(field) for field in PLAN_METRIC_FIELDS} == {
+        field: rows[2].get(field, rows[3].get(field)) for field in PLAN_METRIC_FIELDS
+    }
+    assert overlaid["touch_set"] == rows[3]["touch_set"]
+    assert overlaid["ledger_revision"] == 3
+    assert with_plan_metrics(rows[3], None) is rows[3]
+
+
+def _amended_metrics_row() -> dict[str, Any]:
+    metrics = dict.fromkeys(PLAN_METRIC_FIELDS, 0.25) | {"model": "claude-opus-5-5"}
+    return _sequence_row("2026-12-24T03:20:00Z", 10.59, ["a.py"], ledger_revision=2) | metrics | {"ev": 10.59}
+
+
+def _rows_with_kept_revision_pair() -> list[dict[str, Any]]:
+    original, widening, *_rest = _amended_widening_sequence()
+    stale = dict.fromkeys(PLAN_METRIC_FIELDS, 1.5)
+    return [original | stale, widening | stale, _amended_metrics_row()]
+
+
+@pytest.mark.parametrize("field", PLAN_METRIC_FIELDS)
+def test_widened_plan_row_carries_each_metric_field_of_the_amended_row(field: str) -> None:
+    rows = _rows_with_kept_revision_pair()
+    decision = WidenDecision("widen", ("tests/test_a.py",), "proven")
+    row = widened_plan_row(rows, None, decision, TEST_FILE_REQUEST, "2026-12-24T04:49:00Z")
+    assert row is not None
+    assert row[field] == _amended_metrics_row()[field]
+    assert row["ledger_revision"] == 3
+
+
+def test_widened_plan_row_after_an_amendment_widens_the_current_touch_set() -> None:
+    rows = _rows_with_kept_revision_pair()
+    decision = WidenDecision("widen", ("tests/test_a.py",), "proven")
+    row = widened_plan_row(rows, None, decision, TEST_FILE_REQUEST, "2026-12-24T04:49:00Z")
+    assert row is not None
+    assert row["touch_set"] == [{"path": "a.py"}, {"path": "tests/test_a.py"}]
+    assert row["correction_recorded_by"] == CORRECTION_RECORDED_BY
+
+
+def test_widened_plan_row_of_only_widening_rows_keeps_their_metrics() -> None:
+    widening = _amended_widening_sequence()[1]
+    decision = WidenDecision("widen", ("tests/test_a.py",), "proven")
+    row = widened_plan_row([widening], None, decision, TEST_FILE_REQUEST, "now")
+    assert row is not None
+    assert row["ev"] == widening["ev"]

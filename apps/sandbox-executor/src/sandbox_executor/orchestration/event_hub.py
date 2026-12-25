@@ -15,11 +15,8 @@ from sandbox_executor.flow.github.pr_events import (
     PrSubscriptionManager,
 )
 from sandbox_executor.flow.github.rest_client import RestClient, RestClientError
-from sandbox_executor.orchestration.event_hub_client import (
-    DEFAULT_CTL_SOCKET,
-    DEFAULT_READ_SOCKET,
-    UnixHubServer,
-)
+from sandbox_executor.orchestration.event_hub_client import UnixHubServer
+from sandbox_executor.orchestration.event_hub_sockets import DEFAULT_CTL_SOCKET, DEFAULT_READ_SOCKET
 from sandbox_executor.orchestration.event_hub_store import EventHubStore, EventInput, PrSnapshot
 from sandbox_executor.orchestration.event_hub_webhook import WebhookEvent, WebhookForwarder, WebhookForwarderConfig
 

@@ -38,6 +38,7 @@ from sandbox_executor.flow.review.stall_guard import _handle_all_stall_round
 from sandbox_executor.flow.review.streaming_dispatch import _run_streaming_pass
 from sandbox_executor.flow.review.swallowed_review_failure import _logged_pr_creation_failure
 from sandbox_executor.flow.review.sync_points import sync_after_resolver_turn, sync_iteration_mergeability
+from sandbox_executor.flow.review.targeted_local_tests import _record_iteration_row, _recording_gate_runs
 from sandbox_executor.flow.review.verdict import decide_returned_consensus
 from sandbox_executor.ledger import generate_action_id, parse_commit_trailers
 from sandbox_executor.review_ensemble import run_ensemble
@@ -125,9 +126,10 @@ def _run_carried_pre_pass(rt: _LoopRuntime, state: loop_state._ReviewLoopState) 
         sync_target=lambda tgt: _sync_carried_target(rt, tgt, carried_pass.iteration),
         record_rejected=lambda it, out: _record_rejected_attempt(rt.context, rt.exec_file, rt.review_target, it, out),
     )
-    pre = carried_findings._run_pre_iteration_carried_pass(
-        state.carried_rows, state.finding_action_ids, carried_pass, deps
-    )
+    with _recording_gate_runs(rt, carried_pass.iteration):
+        pre = carried_findings._run_pre_iteration_carried_pass(
+            state.carried_rows, state.finding_action_ids, carried_pass, deps
+        )
     state.carried_rows, state.pending_dispositions = pre.carried_rows, pre.pending_dispositions
     state.blocked_on = pre.blocked_on
     state.carried_head_changed, state.carried_failed = pre.head_changed, bool(pre.resolver_error)
@@ -263,7 +265,7 @@ def _record_iteration_ledger(
     if rt.effective_dry_run:
         state.suppressed_ledger_records += 1 + len(collected.infra_ids)
     else:
-        records.record_review_action(rt.context, rt.exec_file, action_record)
+        _record_iteration_row(rt, action_record)
         records._record_reviewer_rows(
             rt.context,
             rt.review_target,
@@ -323,7 +325,7 @@ def _run_iteration_loop(rt: _LoopRuntime, state: loop_state._ReviewLoopState) ->
             f"[Review Loop] Starting review iteration {state.iteration}/{state.last_label} "
             f"for target '{rt.review_target}'."
         )
-        with _attributed_iteration(rt, state.iteration) as iteration_timer:
+        with _attributed_iteration(rt, state.iteration) as iteration_timer, _recording_gate_runs(rt, state.iteration):
             prior_counted = rt.counted_passes
             adjudication, reviewer_objected, merged_info = _sync_and_review_iteration(rt, state, initial_m)
             if merged_info[0]:

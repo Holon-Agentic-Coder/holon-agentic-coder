@@ -1,3 +1,4 @@
+import ast
 import os
 import pathlib
 import stat
@@ -12,6 +13,12 @@ from tests.leak_assertions import assert_no_leak, make_probe
 OAUTH_PREFIX = "sk-ant-" + "oat"
 API_PREFIX = "sk-ant-" + "api"
 DISPATCHER = pathlib.Path(__file__).parent.parent / "entrypoint" / "role_dispatcher.sh"
+CREDENTIAL_MODULE = pathlib.Path(__file__).parent.parent / "src" / "sandbox_executor" / "claude_credential.py"
+RUNNER_REGISTRY_MODULES = (
+    "sandbox_executor.runners",
+    "sandbox_executor.agent_capabilities",
+    "sandbox_executor.local_llm",
+)
 
 
 @pytest.fixture
@@ -207,3 +214,20 @@ def test_token_file_is_trimmed_and_a_missing_or_empty_one_reads_as_none(tmp_path
     path.write_text("  \n", encoding="utf-8")
     assert claude_credential.read_token_file(str(path)) == (None, None)
     assert claude_credential.read_token_file(str(tmp_path / "absent")) == (None, None)
+
+
+def _imported_module_names(tree: ast.Module) -> set[str]:
+    names: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            names.update(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            names.add(node.module)
+            names.update(f"{node.module}.{alias.name}" for alias in node.names)
+    return names
+
+
+def test_credential_module_imports_nothing_from_the_runner_registry():
+    imported = _imported_module_names(ast.parse(CREDENTIAL_MODULE.read_text(encoding="utf-8")))
+    reaching = {name for name in imported if name.startswith(RUNNER_REGISTRY_MODULES)}
+    assert reaching == set()

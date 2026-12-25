@@ -9,6 +9,8 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
+from sandbox_executor.orchestration.flow_scope_match import scope_holds
+
 DEFAULT_LEASE_TTL_SECONDS = 3600.0
 _LAUNCH_OWNER = "slot-keeper"
 # why: a slot_id becomes a lease filename, so only a plain token may reach the path; anything else is rejected
@@ -44,6 +46,8 @@ class SlotCapacity:
     # why: ruff PLR0913 caps functions at 5 parameters, so the concurrency window travels as one value
     cap: int
     active_count: int = 0
+    # why: files running flows hold narrow the window as the cap does; a new parameter would exceed ruff PLR0913
+    held_files: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -200,7 +204,7 @@ class _ScheduleState:
             return SlotLaunchOutcome(item.slot_id, "skipped_leased")
         if self.active >= self.capacity.cap:
             return SlotLaunchOutcome(item.slot_id, "skipped_cap")
-        if self.claimed_files.intersection(item.files):
+        if scope_holds(self.claimed_files, item.files):
             return SlotLaunchOutcome(item.slot_id, "skipped_overlap")
         lease = claim_card_lease(self.lease_dir, item, _LAUNCH_OWNER, now=self.now)
         if lease is None:
@@ -228,6 +232,7 @@ def schedule_ready_slots(
     # why: the lease payload carries them when the local queue has no entry for the slot
     claimed_files = {file for lease in leases for file in lease.files}
     claimed_files.update(file for entry in ordered for file in entry.files if entry.slot_id in claimed)
+    claimed_files.update(capacity.held_files)
     state = _ScheduleState(
         capacity=capacity,
         lease_dir=directory,

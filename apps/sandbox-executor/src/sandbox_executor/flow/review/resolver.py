@@ -41,6 +41,7 @@ from sandbox_executor.flow.review.swallowed_review_failure import (
 )
 from sandbox_executor.flow.review.sync_points import finalize_resolver_turn
 from sandbox_executor.flow.review.targeted_local_tests import _resolver_test_summary
+from sandbox_executor.flow.review.test_run_record import _SOURCE_RESOLVER_PRE_PUSH, _note_reported_test_runs
 from sandbox_executor.flow_limits import no_fallback_payload_entry
 from sandbox_executor.git import run_git
 from sandbox_executor.ledger import generate_action_id
@@ -203,6 +204,7 @@ def _dispatch_review_resolver(
 
         # why: fail closed: a non-zero exit, or a file still holding the input payload, is a failed pass.
         parsed = read_container_resolver_result(data, exit_code, target.head_sha)
+        _note_reported_test_runs(context, _SOURCE_RESOLVER_PRE_PUSH, parsed.test_run, iteration)
         pushed, push_error = _push_resolver_head(context, target, parsed.head_sha, parsed.error, hook)
         _log_resolver_pass_timing(context, iteration, started, dispatched)
         err = parsed.error or push_error

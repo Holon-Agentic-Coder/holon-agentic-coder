@@ -16,8 +16,11 @@ def _review_iteration_seconds(timer: StageTimer) -> float:
 def _stage_scope(stage: FlowStage, timer: StageTimer) -> Generator[StageTimer]:
     # why: role containers read HOLON_STAGE_BUDGET_SECONDS from the active stage timer; review times each pass.
     if stage == FlowStage.REVIEW:
-        with rate_limit_wait_bound(lambda: _review_iteration_seconds(timer)):
+        with rate_limit_wait_bound(lambda: _review_iteration_seconds(timer), credit_timer=timer):
             yield timer
         return
-    with active_stage_timer(timer), rate_limit_wait_bound(lambda: timer.remaining_capped(PRIMARY_QUOTA_WINDOW_SECONDS)):
+    stage_bound = rate_limit_wait_bound(
+        lambda: timer.remaining_capped(PRIMARY_QUOTA_WINDOW_SECONDS), credit_timer=timer
+    )
+    with active_stage_timer(timer), stage_bound:
         yield timer

@@ -57,6 +57,7 @@ from sandbox_executor.flow.review.head_test_evidence import (
     _has_passing_ci_rejection,
     _is_stage_3_measured,
     _LocalTestOutcome,
+    _measured_failed,
     _MeasurementWithOutput,
     _needs_pr_head,
     attach_stage_3_evidence,
@@ -164,8 +165,8 @@ class _ReviewLocalTests:
             if (loop := self._loop_for(background, measurement)) is not None:
                 measurement = self._diagnosed(head, loop, measurement)
                 judge_flaky(self.background if background else None, self.loop_outcomes.get(head))
-            blocks = background is not None and background.blocks
-            failed = False if head in self.pre_existing_failures else _failed(measurement) or blocks
+            settled = self.background.finished_result() if self.background and background else None
+            failed = _measured_failed(settled, measurement, self.pre_existing_failures, head)
             self._cache[head] = _LocalTestOutcome(measurement.rate, failed, measurement)
         return self._cache[head]
 
@@ -173,7 +174,7 @@ class _ReviewLocalTests:
         if self._failure_loop is None:
             return None
         if background is not None:
-            return background_failure_loop(self._failure_loop, MAX_FLAKY_RERUNS, background)
+            return background_failure_loop(self._failure_loop, MAX_FLAKY_RERUNS, self.background)
         return self._failure_loop() if _failed(measurement) else None
 
     def _diagnosed(self, head: str, loop: TestFailureLoop, measurement: TestMeasurement) -> TestMeasurement:

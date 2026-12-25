@@ -74,6 +74,20 @@ def _remove_record(record_path: str) -> None:
         os.remove(record_path)
 
 
+def _write_record(record_path: str, record: Mapping[str, Any]) -> bool:
+    unfinished = f"{record_path}.unfinished"
+    try:
+        with open(unfinished, "w", encoding="utf-8") as record_file:
+            json.dump(dict(record), record_file)
+        # why: a reader never sees a half-written record, which would hide the checkout it names.
+        os.replace(unfinished, record_path)
+    except OSError as exc:
+        logger.warning("Could not write the background suite record %s: %s", record_path, exc)
+        _remove_record(unfinished)
+        return False
+    return True
+
+
 def remove_checkout(repo_dir: str, checkout: str) -> None:
     if not checkout:
         return
@@ -125,9 +139,18 @@ class SuiteProcess:
         self._record: dict[str, Any] = {}
         self.cancelled = threading.Event()
 
-    def track(self, record_path: str, commit: str, checkout: str) -> None:
-        self._record_path = record_path
+    def track(self, record_path: str, commit: str, checkout: str) -> bool:
         self._record = {"commit": commit, "checkout": checkout}
+        if not record_path or not _write_record(record_path, self._record):
+            return False
+        self._record_path = record_path
+        return True
+
+    def untrack(self) -> None:
+        with self._lock:
+            record_path, self._record_path = self._record_path, ""
+        if record_path:
+            _remove_record(record_path)
 
     def __call__(
         self, argv: list[str], cwd: str, timeout: float, env: Mapping[str, str] | None = None
@@ -138,26 +161,21 @@ class SuiteProcess:
         try:
             return self._session(argv, cwd, timeout, env, on_spawn=self._spawned)
         finally:
-            if self._record_path:
-                _remove_record(self._record_path)
+            # why: the process ended and its pid may be reused, so the record keeps only the checkout until the close.
+            self._rewrite_record({})
 
     def _spawned(self, process: Any) -> None:
         with self._lock:
             self._process = process
             closed = self._closed
-        self._write_record(process.pid)
+        self._rewrite_record({"pid": process.pid, "process_start_time": self._read_start_time(process.pid)})
         if closed:
             self._kill_group_of(process)
 
-    def _write_record(self, pid: int) -> None:
-        if not self._record_path:
-            return
-        record = {"pid": pid, "process_start_time": self._read_start_time(pid), **self._record}
-        try:
-            with open(self._record_path, "w", encoding="utf-8") as record_file:
-                json.dump(record, record_file)
-        except OSError as exc:
-            logger.warning("Could not write the background suite record %s: %s", self._record_path, exc)
+    def _rewrite_record(self, process_fields: Mapping[str, Any]) -> None:
+        with self._lock:
+            if self._record_path:
+                _write_record(self._record_path, {**process_fields, **self._record})
 
     def kill(self) -> None:
         with self._lock:

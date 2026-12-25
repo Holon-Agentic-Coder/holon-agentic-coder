@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import functools
 import inspect
 import logging
 import re
@@ -10,15 +11,14 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from sandbox_executor.git_retry_state import (
-    READ_ONLY_SUBCOMMANDS,
-    GitProbe,
-    RetryProof,
-    commit_landed,
-    record_before,
-    retry_refusal,
-    split_global_options,
+from sandbox_executor.git_missing_object import (
+    is_missing_on_the_remote_side,
+    missing_object_id,
+    missing_object_note,
+    remote_missing_object_note,
 )
+from sandbox_executor.git_retry_proof import decide_retry, record_before_first_run
+from sandbox_executor.git_retry_state import GitProbe, read_answer, reads_standard_input, split_global_options
 
 # why: retries are logged beside run_git's own lines; one logger name keeps the existing log filters stable
 logger = logging.getLogger("sandbox_executor.git")
@@ -32,7 +32,6 @@ _UNREADABLE_LOOSE_OBJECT = re.compile(
 )
 _RESUMABLE_HINT = "the flow is resumable once the object is readable"
 
-_RETRY_SAFE_WRITERS = frozenset({"clone", "fetch", "commit", "add"})
 RETRY_WAIT_LIMIT_SECONDS = 30.0
 _WAIT_LIMIT_REACHED = f"the retry wait limit of {RETRY_WAIT_LIMIT_SECONDS:g} seconds for this process is used up"
 
@@ -62,8 +61,13 @@ class RetriedOutcome[OutcomeT]:
     attempts: int
     stop_reason: str = ""
     landed: bool = False
+    missing_object_id: str | None = None
+    missing_on_the_remote_side: bool = False
 
     def note(self) -> str:
+        if self.missing_object_id is not None:
+            note_for = remote_missing_object_note if self.missing_on_the_remote_side else missing_object_note
+            return note_for(self.missing_object_id)
         if self.unreadable_object_id is None:
             return ""
         note = lasting_failure_note(self.unreadable_object_id, self.attempts)
@@ -113,42 +117,53 @@ def git_subcommand(command: Sequence[str]) -> str | None:
     return split.subcommand if split else None
 
 
-def is_retry_safe(command: Sequence[str]) -> bool:
+def _typed_by_the_caller(command: Sequence[str], stdin_text: str | None) -> list[str] | None:
     split = split_global_options(command)
-    if split is None:
-        return False
-    # why: a plain checkout may move a branch or overwrite files; only a detached checkout restarts cleanly
-    if split.subcommand == "checkout":
-        return "--detach" in split.arguments
-    return split.subcommand in _RETRY_SAFE_WRITERS or split.subcommand in READ_ONLY_SUBCOMMANDS
+    # why: an id on standard input that the caller does not hold may be the one git echoes
+    if split is None or (stdin_text is None and reads_standard_input(split.subcommand, split.arguments)):
+        return None
+    return [*command, stdin_text or ""]
 
 
-def _refusal(command: Sequence[str], before: RetryProof | None, probe: GitProbe | None) -> tuple[str, bool]:
-    if not is_retry_safe(command):
-        return f"not run again: git {git_subcommand(command) or 'command'} is not on the retry list", False
-    refusal = retry_refusal(command, before, probe)
-    if refusal is None:
-        return "", False
-    if commit_landed(command, before, probe):
-        return "", True
-    return f"not run again: {refusal}", False
+def _settled_without_an_unreadable_object[OutcomeT](
+    command: Sequence[str], outcome: OutcomeT, attempts: int, probe: GitProbe | None, stdin_text: str | None
+) -> RetriedOutcome[OutcomeT]:
+    error_text = as_text(getattr(outcome, "stderr", ""))
+    # why: the loop ended without a permission line or on output an inner runner already retried and annotated
+    if list(command[:1]) != ["git"] or getattr(outcome, "returncode", 0) == 0 or _RESUMABLE_HINT in error_text:
+        return RetriedOutcome(outcome, None, attempts)
+    split = split_global_options(command)
+    read = None
+    if probe is not None and split is not None:
+        read = functools.partial(read_answer, probe.after_failure_reader(), split.global_options)
+    missing = missing_object_id(error_text, _typed_by_the_caller(command, stdin_text), read)
+    on_the_remote_side = missing is not None and is_missing_on_the_remote_side(
+        split.subcommand if split else None, error_text, missing
+    )
+    return RetriedOutcome(
+        outcome, None, attempts, missing_object_id=missing, missing_on_the_remote_side=on_the_remote_side
+    )
 
 
 def run_with_object_retry[OutcomeT](
     command: Sequence[str],
-    attempt: Callable[[], OutcomeT],
+    attempt: Callable[..., OutcomeT],
     probe: GitProbe | None = None,
     wait: Callable[[float], None] | None = None,
+    *,
+    stdin_text: str | None = None,
 ) -> RetriedOutcome[OutcomeT]:
-    before = record_before(command, probe) if is_retry_safe(command) else None
-    outcome = attempt()
+    run_once = attempt if stdin_text is None else functools.partial(attempt, stdin_text)
+    before = record_before_first_run(command, probe, stdin_text is not None)
+    outcome = run_once()
     attempts = 1
     while (object_id := _object_id_of(command, outcome)) is not None:
-        stop_reason, landed = _refusal(command, before, probe)
-        if landed:
+        verdict = decide_retry(command, before, probe)
+        stop_reason = f"not run again: {verdict.reason}" if verdict.reason else ""
+        if verdict.commit_landed:
             logger.warning("git commit landed; only its summary failed on unreadable object %s", object_id)
-        if stop_reason or landed or attempts == MAX_ATTEMPTS:
-            return RetriedOutcome(outcome, object_id, attempts, stop_reason, landed)
+        if not verdict.run_again or attempts == MAX_ATTEMPTS:
+            return RetriedOutcome(outcome, object_id, attempts, stop_reason, verdict.commit_landed)
         delay = RETRY_WAITS_SECONDS[attempts - 1]
         if not retry_wait_budget.reserve(delay):
             return RetriedOutcome(outcome, object_id, attempts, _WAIT_LIMIT_REACHED)
@@ -160,9 +175,9 @@ def run_with_object_retry[OutcomeT](
             MAX_ATTEMPTS,
         )
         (wait or wait_before_retry)(delay)
-        outcome = attempt()
+        outcome = run_once()
         attempts += 1
-    return RetriedOutcome(outcome, None, attempts)
+    return _settled_without_an_unreadable_object(command, outcome, attempts, probe, stdin_text)
 
 
 def runner_accepts_timeout(runner: Callable[..., object]) -> bool:
@@ -178,19 +193,22 @@ def annotated_result(retried: RetriedOutcome[subprocess.CompletedProcess[str]]) 
     result = retried.outcome
     if retried.landed:
         return subprocess.CompletedProcess(result.args, 0, result.stdout, result.stderr)
-    if retried.unreadable_object_id is None:
+    note = retried.note()
+    if not note:
         return result
     return subprocess.CompletedProcess(
-        result.args, result.returncode, result.stdout, with_note(as_text(result.stderr), retried.note())
+        result.args, result.returncode, result.stdout, with_note(as_text(result.stderr), note)
     )
 
 
 def run_completed_with_object_retry(
     command: Sequence[str],
-    attempt: Callable[[], subprocess.CompletedProcess[str]],
+    attempt: Callable[..., subprocess.CompletedProcess[str]],
     probe: GitProbe | None = None,
+    *,
+    stdin_text: str | None = None,
 ) -> subprocess.CompletedProcess[str]:
-    return annotated_result(run_with_object_retry(command, attempt, probe))
+    return annotated_result(run_with_object_retry(command, attempt, probe, stdin_text=stdin_text))
 
 
 def annotated_called_process_error(

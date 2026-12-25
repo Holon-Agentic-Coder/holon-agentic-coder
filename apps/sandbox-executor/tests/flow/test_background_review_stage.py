@@ -10,10 +10,11 @@ from typing import Any
 import pytest
 from sandbox_executor.calibration_outcome import latest_summary_row
 from sandbox_executor.entrypoint.test_measurement import TestMeasurement
-from sandbox_executor.flow import FlowContext, FlowStage, StageResult, StageStatus, run_review_stage
+from sandbox_executor.flow import FlowContext, StageResult, StageStatus, run_review_stage
 from sandbox_executor.flow.review import background_stage_lifetime, ledger_commit, local_tests
 from sandbox_executor.flow.review import loop as review_loop
 from sandbox_executor.flow.review.background_measurement_record import is_passing_row, worktree_execution_rows
+from sandbox_executor.flow.review.background_rerun_checkout import _rerun_record_path
 from sandbox_executor.flow.review.background_stage_lifetime import stage_measurement
 from sandbox_executor.flow.review.background_suite_process import suite_record_path
 from sandbox_executor.flow.stages import review as review_stage
@@ -21,9 +22,18 @@ from sandbox_executor.review_ensemble import ConsensusVerdict
 from sandbox_executor.test_slots import SlotSettings, full_suite_slot
 
 from tests.flow.github.fake_github import FakeGitHub, checks_for, merge_view
-from tests.flow.helpers import SUITE_PASSED, StubSuiteSpawns, _append_jsonl, _git, _verified_diff
+from tests.flow.helpers import DEFERRED_EXECUTION_BRANCH as EXECUTION_BRANCH
+from tests.flow.helpers import (
+    SUITE_PASSED,
+    StubSuiteSpawns,
+    _append_jsonl,
+    _git,
+    _verified_diff,
+    background_review_context,
+    deferred_review_context,
+    deferred_stage_3_row,
+)
 
-EXECUTION_BRANCH = "I-1-x/P-2-a-b/E-3-a-b/_"
 GIT_OK = SimpleNamespace(returncode=0, stdout="", stderr="")
 REAL_REVIEW_LOOP = review_loop.run_review_loop
 
@@ -56,37 +66,6 @@ def foreground(monkeypatch: pytest.MonkeyPatch, background_suite_spawns: StubSui
 
 def _ledger(repo: Path) -> Path:
     return repo / "holon-knowledge" / "ledger" / "executions.jsonl"
-
-
-def _stage_3_row(head: str, **fields: Any) -> dict[str, Any]:
-    return {
-        "execution_id": "E-3-a-b",
-        "status": "success",
-        "summary": "stage 3",
-        "created_at": "2020-01-01T00:00:00Z",
-        "ledger_revision": 1,
-        "head_sha": head,
-        "test_pass_rate": None,
-        "test_source": "stage_3",
-        "test_measurement": "background_pending",
-        **fields,
-    }
-
-
-def _deferred_context(repo: Path, **fields: Any) -> FlowContext:
-    _append_jsonl(_ledger(repo), _stage_3_row(_git(repo, "rev-parse", "HEAD")))
-    return _resumed_context(repo, **fields)
-
-
-def _resumed_context(repo: Path, **fields: Any) -> FlowContext:
-    head = _git(repo, "rev-parse", "HEAD")
-    fields = {"background_test_measurement": True, "agent": "claude-agent", "model": "claude-opus-5-5", **fields}
-    context = FlowContext(
-        token_reduce=False, repo_dir=str(repo), target_worktree=str(repo), execution_branch=EXECUTION_BRANCH, **fields
-    )
-    payload = {"head_sha": head, "exit_code": 0, "test_pass_rate": None, "test_run_error": "deferred"}
-    context.stage_results["execute"] = StageResult(FlowStage.EXECUTE, StageStatus.SUCCESS, payload=payload)
-    return context
 
 
 def _real_pass(context: FlowContext, github: FakeGitHub | None = None) -> dict[str, Any]:
@@ -135,6 +114,15 @@ def _unapproved_pass(context: FlowContext) -> dict[str, Any]:
     return {"consensus": {"approved": False, "status": "failed"}, "mergeability": {"is_dirty": False}}
 
 
+def _context_with_recorded_row(repo: Path, **fields: Any) -> FlowContext:
+    head = _git(repo, "rev-parse", "HEAD")
+    _append_jsonl(_ledger(repo), deferred_stage_3_row(head))
+    recorded = {"test_pass_rate": 1.0, "tests_passed": 10, "tests_failed": 0, "tests_errored": 0, "test_exit_code": 0}
+    passing_row = {**recorded, "test_measurement": "background", "created_at": "2020-01-02T00:00:00Z"}
+    _append_jsonl(_ledger(repo), deferred_stage_3_row(head, ledger_revision=2, **{**passing_row, **fields}))
+    return background_review_context(repo)
+
+
 def _commit(repo: Path, name: str, content: str = "x\n") -> str:
     path = repo / name
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -153,7 +141,7 @@ def _assert_nothing_left(repo: Path, context: FlowContext, spawns: StubSuiteSpaw
     assert spawns.live() == []
     assert _git(repo, "worktree", "list", "--porcelain").count("worktree ") == 1
     assert all(not Path(checkout).parent.exists() for checkout in spawns.checkouts)
-    assert not Path(suite_record_path(str(repo))).exists()
+    assert not Path(suite_record_path(str(repo))).exists() and not Path(_rerun_record_path(str(repo))).exists()
 
 
 def _run_stage(context: FlowContext, passes: list[Callable[..., dict[str, Any]]]) -> StageResult:
@@ -171,7 +159,7 @@ def _run_stage(context: FlowContext, passes: list[Callable[..., dict[str, Any]]]
 
 
 def test_a_step_down_pass_and_a_ledger_only_commit_reuse_the_first_result(repo, background_suite_spawns, foreground):
-    context = _deferred_context(repo)
+    context = deferred_review_context(repo)
 
     def ledger_commit_then_review(ctx: FlowContext) -> dict[str, Any]:
         _commit(repo, "holon-knowledge/ledger/reviews.jsonl", '{"review": 1}\n')
@@ -186,7 +174,7 @@ def test_a_step_down_pass_and_a_ledger_only_commit_reuse_the_first_result(repo, 
 
 
 def test_a_resume_reuses_the_recorded_result_of_the_same_code_state(repo, background_suite_spawns, foreground):
-    first = _deferred_context(repo)
+    first = deferred_review_context(repo)
     assert _run_stage(first, [_real_pass]).status == StageStatus.APPROVED
     _commit(repo, "executions/E-3-a-b.md", "notes\n")
 
@@ -220,7 +208,7 @@ def test_a_bad_measurement_of_the_current_code_state_withholds_approval_over_gre
     background_suite_spawns.outcome, background_suite_spawns.exit_code = run.outcome, run.exit_code
     background_suite_spawns.finished = run.finished
     background_suite_spawns.wait_seconds = 60.0 if run.finished else 0.0
-    context = _deferred_context(repo)
+    context = deferred_review_context(repo)
 
     result = _run_stage(context, [_green_ci_pass])
 
@@ -232,7 +220,7 @@ def test_a_bad_measurement_of_the_current_code_state_withholds_approval_over_gre
 
 def test_a_new_code_state_stops_the_old_group_before_any_new_run(repo, background_suite_spawns, foreground):
     background_suite_spawns.finished = False
-    context = _deferred_context(repo)
+    context = deferred_review_context(repo)
 
     def resolver_commit_then_review(ctx: FlowContext) -> dict[str, Any]:
         _commit(repo, "src/fixed.py")
@@ -246,7 +234,7 @@ def test_a_new_code_state_stops_the_old_group_before_any_new_run(repo, backgroun
 
 
 def test_no_run_starts_before_the_head_is_compared_with_the_measured_commit(repo, background_suite_spawns, foreground):
-    context = _deferred_context(repo)
+    context = deferred_review_context(repo)
     _commit(repo, "src/fixed.py")
 
     result = _run_stage(context, [_real_pass])
@@ -259,7 +247,7 @@ def test_no_run_starts_before_the_head_is_compared_with_the_measured_commit(repo
 def test_a_targeted_review_resume_after_a_deferred_stage_3_runs_the_full_suite_once(
     repo, background_suite_spawns, foreground
 ):
-    context = _deferred_context(repo, targeted_review_tests=True)
+    context = deferred_review_context(repo, targeted_review_tests=True)
 
     result = _run_stage(context, [_real_pass])
 
@@ -271,7 +259,7 @@ def test_a_targeted_review_resume_after_a_deferred_stage_3_runs_the_full_suite_o
 def test_a_targeted_review_resume_after_a_deferred_stage_3_runs_the_full_suite_over_green_ci(
     repo, background_suite_spawns, foreground
 ):
-    context = _deferred_context(repo, targeted_review_tests=True)
+    context = deferred_review_context(repo, targeted_review_tests=True)
     # why: a committed ledger row leaves no pre-iteration commit, so the green CI run is of the reviewed head.
     _git(repo, "add", "-A")
     _git(repo, "commit", "-q", "-m", "ledger rows")
@@ -284,8 +272,8 @@ def test_a_targeted_review_resume_after_a_deferred_stage_3_runs_the_full_suite_o
 
 
 def test_a_targeted_review_after_a_measured_stage_3_stays_targeted(repo, background_suite_spawns, foreground):
-    _append_jsonl(_ledger(repo), _stage_3_row(_git(repo, "rev-parse", "HEAD"), test_measurement=None))
-    context = _resumed_context(repo, targeted_review_tests=True)
+    _append_jsonl(_ledger(repo), deferred_stage_3_row(_git(repo, "rev-parse", "HEAD"), test_measurement=None))
+    context = background_review_context(repo, targeted_review_tests=True)
 
     _run_stage(context, [_real_pass])
 
@@ -295,29 +283,36 @@ def test_a_targeted_review_after_a_measured_stage_3_stays_targeted(repo, backgro
 @pytest.mark.parametrize(
     ("fields", "spawns"),
     [
-        ({"test_exit_code": 1}, 1),
+        ({"test_exit_code": 2}, 1),
+        ({"test_exit_code": 124}, 1),
         ({"tests_failed": 1}, 1),
         ({"tests_errored": 1}, 1),
         ({"tests_failed": False}, 1),
         ({}, 0),
     ],
-    ids=["exit-code", "failed", "errored", "boolean-count", "coherent"],
+    ids=["usage-exit-code", "timeout-exit-code", "failed", "errored", "boolean-count", "coherent"],
 )
 def test_a_recorded_row_whose_fields_disagree_is_measured_again(
     repo, background_suite_spawns, foreground, fields, spawns
 ):
-    head = _git(repo, "rev-parse", "HEAD")
-    _append_jsonl(_ledger(repo), _stage_3_row(head))
-    recorded = {"test_pass_rate": 1.0, "tests_passed": 10, "tests_failed": 0, "tests_errored": 0, "test_exit_code": 0}
-    passing_row = {**recorded, "test_measurement": "background", "created_at": "2020-01-02T00:00:00Z"}
-    _append_jsonl(_ledger(repo), _stage_3_row(head, ledger_revision=2, **{**passing_row, **fields}))
-    context = _resumed_context(repo)
+    context = _context_with_recorded_row(repo, **fields)
 
     _run_stage(context, [_real_pass])
 
     assert len(background_suite_spawns.spawned()) == spawns
     assert sum(map(is_passing_row, _background_rows(context))) == 1
     assert is_passing_row(latest_summary_row(worktree_execution_rows(context)))
+    _assert_nothing_left(repo, context, background_suite_spawns)
+
+
+def test_a_recorded_failing_run_without_names_is_adopted_as_blocked(repo, background_suite_spawns, foreground):
+    context = _context_with_recorded_row(repo, test_exit_code=1)
+
+    result = _run_stage(context, [_green_ci_pass])
+
+    assert result.status != StageStatus.APPROVED
+    assert background_suite_spawns.spawned() == [] and foreground == []
+    assert not any(map(is_passing_row, _background_rows(context)))
     _assert_nothing_left(repo, context, background_suite_spawns)
 
 
@@ -329,7 +324,7 @@ def test_the_run_is_closed_when_reading_its_result_raises(repo, background_suite
     monkeypatch.setattr(background_stage_lifetime, "record_background_result", broken_record)
     monkeypatch.setattr(review_stage, "restore_branch", lambda _wt, branch, *_a: exits.append(f"restore {branch}"))
     monkeypatch.setattr(ledger_commit, "_commit_pending_ledger_rows", lambda *a, **_k: exits.append(a[2]))
-    context = _deferred_context(repo)
+    context = deferred_review_context(repo)
 
     with pytest.raises(RuntimeError, match="could not be read"):
         _run_stage(context, [_real_pass])
@@ -341,6 +336,8 @@ def test_the_run_is_closed_when_reading_its_result_raises(repo, background_suite
 def test_a_waiting_slot_request_is_cancelled_when_the_stage_closes(repo, background_suite_spawns, foreground):
     waiting = threading.Event()
     outcomes: list[str | None] = []
+    records: list[dict[str, Any]] = []
+    checkouts_at_the_wait: list[bool] = []
 
     def wait_for_slot(checkout: str, *, runner: Any, cancelled: threading.Event) -> TestMeasurement:
         def blocked(_seconds: float) -> None:
@@ -355,15 +352,21 @@ def test_a_waiting_slot_request_is_cancelled_when_the_stage_closes(repo, backgro
     def dispatch_while_waiting(ctx: FlowContext) -> dict[str, Any]:
         result = _unapproved_pass(ctx)
         assert waiting.wait(30)
+        records.append(json.loads(Path(suite_record_path(str(repo))).read_text(encoding="utf-8")))
+        checkouts_at_the_wait.append(Path(records[-1]["checkout"]).is_dir())
         return result
 
     background_suite_spawns.measure = wait_for_slot
-    context = _deferred_context(repo)
+    context = deferred_review_context(repo)
+    measured_commit = _git(repo, "rev-parse", "HEAD")
     with full_suite_slot(str(repo), 30.0, settings=SlotSettings(count=1)) as held:
         _run_stage(context, [dispatch_while_waiting])
 
     assert held is not None and outcomes == [None]
     assert background_suite_spawns.spawned() == []
+    [record_at_the_wait] = records
+    assert sorted(record_at_the_wait) == ["checkout", "commit"] and checkouts_at_the_wait == [True]
+    assert record_at_the_wait["commit"] == measured_commit
     assert sorted(path.name for path in (repo / ".git" / "holon-test-slots").iterdir()) == []
     _assert_nothing_left(repo, context, background_suite_spawns)
 
@@ -382,7 +385,7 @@ def test_the_next_start_stops_a_left_behind_suite_only_on_an_exact_match(
     Path(suite_record_path(str(repo))).write_text(json.dumps(record), encoding="utf-8")
     if live_start is not None:
         background_suite_spawns.start_times[777] = live_start
-    context = _deferred_context(repo)
+    context = deferred_review_context(repo)
 
     _run_stage(context, [_real_pass])
 
@@ -395,7 +398,7 @@ def test_the_next_start_stops_a_left_behind_suite_only_on_an_exact_match(
 
 
 def test_saved_seconds_count_only_a_consulted_result(repo, background_suite_spawns, foreground):
-    consulted = _deferred_context(repo)
+    consulted = deferred_review_context(repo)
     _run_stage(consulted, [_real_pass])
 
     assert [row["test_saved_seconds"] for row in _background_rows(consulted)] == [300.0]
@@ -403,7 +406,7 @@ def test_saved_seconds_count_only_a_consulted_result(repo, background_suite_spaw
 
 
 def test_an_unconsulted_result_saves_nothing(repo, background_suite_spawns, foreground):
-    context = _deferred_context(repo)
+    context = deferred_review_context(repo)
 
     _run_stage(context, [_dispatch_only_quota_pass, _unapproved_pass])
 
@@ -414,7 +417,7 @@ def test_an_unconsulted_result_saves_nothing(repo, background_suite_spawns, fore
 
 
 def test_a_superseded_code_state_never_becomes_the_latest_summary(repo, background_suite_spawns, foreground):
-    context = _deferred_context(repo)
+    context = deferred_review_context(repo)
 
     def resolver_commit_then_review(ctx: FlowContext) -> dict[str, Any]:
         _commit(repo, "src/fixed.py")

@@ -7,7 +7,16 @@ import pytest
 from sandbox_executor import cli
 from sandbox_executor.cli.commands import discover, slot_metrics
 from sandbox_executor.orchestration.metrics_summary import summarise
-from sandbox_executor.orchestration.stage_metrics import STAGE_ATTEMPT_SCHEMA, StageAttempt, StageMetricsLog
+from sandbox_executor.orchestration.slot_idle_causes import IDLE_CAUSE_DESCRIPTIONS, IDLE_CAUSES
+from sandbox_executor.orchestration.stage_metrics import (
+    ORCHESTRATOR_GAP_SCHEMA,
+    SLOT_IDLE_SCHEMA,
+    STAGE_ATTEMPT_SCHEMA,
+    OrchestratorGap,
+    SlotIdleInterval,
+    StageAttempt,
+    StageMetricsLog,
+)
 
 _LOG_LINE_ONE = StageAttempt(
     slot_id="slot-1",
@@ -47,6 +56,17 @@ def _log_path(tmp_path: Path) -> str:
     return str(path)
 
 
+def _log_path_with_idle_time(tmp_path: Path) -> str:
+    log_path = _log_path(tmp_path)
+    log = StageMetricsLog(log_path)
+    log.record(SlotIdleInterval("slot-1", 100.0, 160.0, "slot_closed"))
+    log.record(SlotIdleInterval("slot-1", 160.0, 220.0, "flow_cap"))
+    log.record(SlotIdleInterval("slot-1", 220.0, 250.5, "queue_empty"))
+    log.record(SlotIdleInterval("slot-2", 100.0, 160.0, "base_ci_wait"))
+    log.record(OrchestratorGap(250.5, 600.0))
+    return log_path
+
+
 def _output(capsys: pytest.CaptureFixture[str], *argv: str) -> str:
     assert slot_metrics.run(cli.build_parser().parse_args(["slot-metrics", *argv])) == 0
     return capsys.readouterr().out
@@ -77,8 +97,52 @@ def test_the_json_output_parses_and_equals_the_summary(tmp_path: Path, capsys: p
     assert payload == summarise(StageMetricsLog(log_path).rows())
 
 
+def test_the_text_output_prints_the_idle_seconds_per_cause_of_every_slot_and_the_time_with_no_orchestrator(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    lines = _output(capsys, "--log", _log_path_with_idle_time(tmp_path)).splitlines()
+    assert (
+        lines[0] == "slot slot-1: attempts 2, seconds 2.0, tokens in 30 out 20, clean-finish 1.0, review iterations 1"
+    )
+    assert lines[-4:] == [
+        "idle slot slot-1: seconds 150.5, by cause: queue_empty 30.5, flow_cap 60.0, slot_closed 60.0",
+        "idle slot slot-2: seconds 60.0, by cause: base_ci_wait 60.0",
+        "no orchestrator running: seconds 349.5",
+        "orchestrator tokens: 0",
+    ]
+
+
+def test_a_log_without_idle_rows_prints_zero_seconds_with_no_orchestrator_and_no_idle_slot_line(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    lines = _output(capsys, "--log", _log_path(tmp_path)).splitlines()
+    assert lines[-2:] == ["no orchestrator running: seconds 0.0", "orchestrator tokens: 0"]
+    assert not [line for line in lines if line.startswith("idle slot")]
+
+
+def test_the_json_output_clips_the_idle_intervals_to_the_window(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    log_path = _log_path_with_idle_time(tmp_path)
+    payload = json.loads(_output(capsys, "--log", log_path, "--since", "130.0", "--until", "300.0", "--json"))
+    assert payload["slot_idle"] == {
+        "per_slot": {
+            "slot-1": {"idle_seconds": 120.5, "by_cause": {"flow_cap": 60.0, "queue_empty": 30.5, "slot_closed": 30.0}},
+            "slot-2": {"idle_seconds": 30.0, "by_cause": {"base_ci_wait": 30.0}},
+        },
+        "no_orchestrator_seconds": 49.5,
+    }
+    assert payload == summarise(StageMetricsLog(log_path).rows(), since=130.0, until=300.0)
+
+
 def test_the_schema_output_equals_the_row_schema_and_needs_no_log(capsys: pytest.CaptureFixture[str]) -> None:
-    assert json.loads(_output(capsys, "--schema")) == STAGE_ATTEMPT_SCHEMA
+    schema = json.loads(_output(capsys, "--schema"))
+    assert {field: schema[field] for field in STAGE_ATTEMPT_SCHEMA} == STAGE_ATTEMPT_SCHEMA
+    assert schema["slot_idle_row"] == SLOT_IDLE_SCHEMA
+    assert schema["orchestrator_gap_row"] == ORCHESTRATOR_GAP_SCHEMA
+    assert tuple(schema["idle_causes"]) == IDLE_CAUSES
+    assert schema["idle_causes"] == IDLE_CAUSE_DESCRIPTIONS
+    assert set(schema) == {*STAGE_ATTEMPT_SCHEMA, "slot_idle_row", "orchestrator_gap_row", "idle_causes"}
 
 
 def test_without_log_or_schema_the_command_exits_with_the_required_message(

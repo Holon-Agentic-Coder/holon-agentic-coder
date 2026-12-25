@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 import os
+import re
 import subprocess
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -86,23 +87,35 @@ _CLONE_FLAGS = frozenset(
     }
 )
 
-_UNREADABLE_PROOF = "the proof could not be read"
-_HEAD_READ = ("rev-parse", "--verify", "-q", "HEAD")
-_INDEX_LISTING = ("ls-files", "--stage")
-_REF_LISTING = ("for-each-ref", "--format=%(objectname) %(refname)")
-_WORK_TREE_LISTING = ("ls-files", "--modified", "--deleted", "--others", "--exclude-standard")
-_PROOF_READS = {
-    "commit": (_HEAD_READ,),
-    "add": (_INDEX_LISTING,),
-    "fetch": (_HEAD_READ, _REF_LISTING),
-    "checkout": (_HEAD_READ, _INDEX_LISTING, _WORK_TREE_LISTING),
+_STANDARD_INPUT_OPTIONS = frozenset({"--stdin", "--batch", "--batch-check", "--batch-command"})
+_LONG_OPTIONS_NAMING_A_FILE = frozenset({"--file", "--pathspec-from-file"})
+_STANDARD_INPUT_AS_FILE = "-"
+# why: -F may end a cluster of short options and take the dash attached, as in -aF-, or as the next argument
+_SHORT_OPTION_NAMING_A_FILE = re.compile(r"-[A-Za-z]*F(?P<attached_file>-?)")
+# why: the letters after a commit option that takes a value are that value; -u and -S take theirs only attached
+_COMMIT_FLAG_LETTERS = "[^-mFCctSu]*"
+# why: an interactive mode asks on standard input; add -i is --interactive while commit -i is --include
+_INTERACTIVE_OPTIONS = {
+    "add": re.compile(r"--patch|--interactive|-[A-Za-z]*[pi][A-Za-z]*"),
+    "commit": re.compile(rf"--patch|--interactive|-{_COMMIT_FLAG_LETTERS}p.*"),
 }
-_CHANGED_REASONS = {
-    "commit": "git commit moved HEAD without matching the index",
-    "add": "git add changed the index",
-    "fetch": "git fetch changed HEAD or a ref",
-    "checkout": "git checkout --detach changed HEAD, the index or the work tree",
+# why: the argument after one of these is its value whatever it looks like, as in -m -p, -am -n or -m --
+_COMMIT_OPTION_TAKING_THE_NEXT_ARGUMENT = re.compile(
+    rf"-{_COMMIT_FLAG_LETTERS}[mFCct]|--(?:message|file|reuse-message|reedit-message|template|author|date|cleanup"
+    r"|fixup|squash|trailer|pathspec-from-file)"
+)
+_END_OF_OPTIONS = "--"
+
+_REWRITTEN_OUTPUT_OPTIONS = {
+    "archive": ("-o", "--output"),
+    "diff": ("--output",),
+    "diff-tree": ("--output",),
+    "log": ("--output",),
+    "show": ("--output",),
 }
+_ATTACHED_ARCHIVE_OUTPUT = "-o"
+_OUTPUT_OPTION_PREFIX = "--output"
+
 CLONE_DESTINATION_EXISTS = "the clone destination exists"
 CLONE_DESTINATION_UNKNOWN = "the clone destination cannot be told from the arguments"
 
@@ -111,12 +124,10 @@ CLONE_DESTINATION_UNKNOWN = "the clone destination cannot be told from the argum
 class GitProbe:
     read: GitRead
     cwd: str | None
+    read_after_failure: GitRead | None = None
 
-
-@dataclass(frozen=True)
-class RetryProof:
-    values: tuple[str, ...]
-    refusal: str | None = None
+    def after_failure_reader(self) -> GitRead:
+        return self.read_after_failure or self.read
 
 
 @dataclass(frozen=True)
@@ -143,13 +154,72 @@ def split_global_options(command: Sequence[str]) -> SplitCommand | None:
     return None
 
 
+def _options_before_paths(arguments: Sequence[str]) -> list[str]:
+    options = list(arguments)
+    return options[: options.index(_END_OF_OPTIONS)] if _END_OF_OPTIONS in options else options
+
+
+def options_with_next_argument(subcommand: str, arguments: Sequence[str]) -> Iterator[tuple[str, str]]:
+    position = 0
+    while position < len(arguments) and arguments[position] != _END_OF_OPTIONS:
+        option = arguments[position]
+        yield option, "".join(arguments[position + 1 : position + 2])
+        takes_the_next = subcommand == "commit" and _COMMIT_OPTION_TAKING_THE_NEXT_ARGUMENT.fullmatch(option)
+        position += 2 if takes_the_next else 1
+
+
+def _names_standard_input_as_file(token: str, next_token: str) -> bool:
+    option, assigned, value = token.partition("=")
+    if option in _LONG_OPTIONS_NAMING_A_FILE:
+        return (value if assigned else next_token) == _STANDARD_INPUT_AS_FILE
+    short_option = _SHORT_OPTION_NAMING_A_FILE.fullmatch(token)
+    return short_option is not None and (short_option["attached_file"] or next_token) == _STANDARD_INPUT_AS_FILE
+
+
+def reads_standard_input(subcommand: str, arguments: Sequence[str]) -> bool:
+    interactive_option = _INTERACTIVE_OPTIONS.get(subcommand)
+    for token, next_token in options_with_next_argument(subcommand, arguments):
+        if token.partition("=")[0] in _STANDARD_INPUT_OPTIONS:
+            return True
+        if interactive_option is not None and interactive_option.fullmatch(token):
+            return True
+        if _names_standard_input_as_file(token, next_token):
+            return True
+    return False
+
+
+def _told_output_files(subcommand: str, arguments: Sequence[str]) -> list[str] | None:
+    rewritten_options = _REWRITTEN_OUTPUT_OPTIONS.get(subcommand, ())
+    told_files: list[str] = []
+    tokens = iter(_options_before_paths(arguments))
+    for token in tokens:
+        option, assigned, value = token.partition("=")
+        if token in rewritten_options:
+            told_files.append(next(tokens, ""))
+            continue
+        if assigned and option in rewritten_options:
+            told_files.append(value)
+            continue
+        if token.startswith(_OUTPUT_OPTION_PREFIX):
+            return None
+        if _ATTACHED_ARCHIVE_OUTPUT in rewritten_options and token.startswith(_ATTACHED_ARCHIVE_OUTPUT):
+            told_files.append(token.removeprefix(_ATTACHED_ARCHIVE_OUTPUT))
+    return told_files
+
+
+def reader_rewrites_at_most_one_told_file(subcommand: str, arguments: Sequence[str]) -> bool:
+    told_files = _told_output_files(subcommand, arguments)
+    return told_files is not None and len(told_files) <= 1
+
+
 def subprocess_probe(cwd: str | None, env: Mapping[str, str] | None, timeout: float | None = None) -> GitProbe:
     def read(command: list[str]) -> subprocess.CompletedProcess[str] | None:
         try:
             return subprocess.run(
                 command, cwd=cwd, env=env, capture_output=True, text=True, check=False, timeout=timeout
             )
-        except (OSError, subprocess.SubprocessError):
+        # why: a zero-terminated listing holds raw path bytes; a path that is not text makes the read unusable
+        except (OSError, subprocess.SubprocessError, UnicodeDecodeError):
             return None
 
     return GitProbe(read, cwd)
@@ -168,73 +238,43 @@ _REDIRECTING_GIT_ENV_VARS = (
 def quiet_probe(
     cwd: str | None, env: Mapping[str, str] | None, fallback: GitRead, timeout: float | None = None
 ) -> GitProbe:
-    # why: the stage runners drop these before running git; a proof read with them would see another repo or index
-    clean_env = {
-        name: value
-        for name, value in (os.environ if env is None else env).items()
-        if name not in _REDIRECTING_GIT_ENV_VARS
-    }
-    direct = subprocess_probe(cwd, clean_env, timeout).read
+    def read_through_runner(command: list[str]) -> subprocess.CompletedProcess[str] | None:
+        try:
+            return fallback(command)
+        except (OSError, subprocess.SubprocessError, RuntimeError, UnicodeDecodeError):
+            return None
+
+    # why: a runner may drop, keep or set these; only a read through the runner sees the repository its command saw
+    handed_env = os.environ if env is None else env
+    if any(name in handed_env for name in _REDIRECTING_GIT_ENV_VARS):
+        return GitProbe(read_through_runner, cwd, read_through_runner)
+    direct = subprocess_probe(cwd, env, timeout).read
+    left_to_the_runner: list[list[str]] = []
 
     # why: a runner may echo each command it runs; proofs read beside every write must not add lines to that output
     def read(command: list[str]) -> subprocess.CompletedProcess[str] | None:
-        result = direct(command)
+        result = None if left_to_the_runner else direct(command)
         if result is not None and result.returncode < _GIT_FATAL_EXIT:
             return result
-        try:
-            return fallback(command)
-        except (OSError, subprocess.SubprocessError, RuntimeError):
-            return None
+        # why: a direct read that died may have been started where the runner would not start git
+        left_to_the_runner.append(command)
+        return read_through_runner(command)
 
-    return GitProbe(read, cwd)
+    return GitProbe(read, cwd, read_through_runner)
 
 
-def _read(probe: GitProbe, global_options: list[str], arguments: list[str]) -> subprocess.CompletedProcess[str] | None:
-    result = probe.read(["git", *global_options, *arguments])
+def read_answer(
+    read: GitRead, global_options: list[str], arguments: Sequence[str]
+) -> subprocess.CompletedProcess[str] | None:
+    result = read(["git", *global_options, *arguments])
     if result is None or not isinstance(getattr(result, "stdout", None), str):
         return None
     return result
 
 
-def _listing(probe: GitProbe, global_options: list[str], arguments: list[str]) -> str | None:
-    result = _read(probe, global_options, arguments)
+def read_listing(read: GitRead, global_options: list[str], arguments: Sequence[str]) -> str | None:
+    result = read_answer(read, global_options, arguments)
     return result.stdout if result is not None and result.returncode == 0 else None
-
-
-def read_head(probe: GitProbe, global_options: list[str]) -> str | None:
-    result = _read(probe, global_options, list(_HEAD_READ))
-    if result is None:
-        return None
-    if result.returncode == 0:
-        return result.stdout.strip()
-    return "" if result.returncode == 1 and not result.stdout.strip() else None
-
-
-def _proof_value(probe: GitProbe, global_options: list[str], read_arguments: tuple[str, ...]) -> str | None:
-    if read_arguments == _HEAD_READ:
-        return read_head(probe, global_options)
-    return _listing(probe, global_options, list(read_arguments))
-
-
-def _clone_proof(split: SplitCommand, probe: GitProbe) -> RetryProof:
-    destination = clone_destination(split.arguments, probe.cwd, split.global_options)
-    if destination is None:
-        return RetryProof((), CLONE_DESTINATION_UNKNOWN)
-    if destination.exists():
-        return RetryProof((), CLONE_DESTINATION_EXISTS)
-    return RetryProof(("absent",))
-
-
-def _recorded_proof(split: SplitCommand, probe: GitProbe) -> RetryProof | None:
-    if split.subcommand == "clone":
-        return _clone_proof(split, probe)
-    reads = _PROOF_READS.get(split.subcommand)
-    if reads is None:
-        return None
-    values = [_proof_value(probe, split.global_options, read_arguments) for read_arguments in reads]
-    if any(value is None for value in values):
-        return None
-    return RetryProof(tuple(value or "" for value in values))
 
 
 def _clone_positionals(arguments: list[str]) -> list[str] | None:
@@ -263,55 +303,3 @@ def clone_destination(arguments: list[str], cwd: str | None, global_options: lis
         if option == "-C":
             base = base / global_options[index + 1]
     return base / positionals[1]
-
-
-def record_before(command: Sequence[str], probe: GitProbe | None) -> RetryProof | None:
-    split = split_global_options(command)
-    if split is None:
-        return None
-    if split.subcommand in READ_ONLY_SUBCOMMANDS:
-        return RetryProof(())
-    if probe is None:
-        return None
-    return _recorded_proof(split, probe)
-
-
-def retry_refusal(command: Sequence[str], before: RetryProof | None, probe: GitProbe | None) -> str | None:
-    if before is None:
-        return _UNREADABLE_PROOF
-    if before.refusal is not None:
-        return before.refusal
-    after = record_before(command, probe)
-    if after is None:
-        return _UNREADABLE_PROOF
-    if after.refusal is not None:
-        return after.refusal
-    if after.values == before.values:
-        return None
-    split = split_global_options(command)
-    return _CHANGED_REASONS.get(split.subcommand if split else "", _UNREADABLE_PROOF)
-
-
-def _has_expected_parent(probe: GitProbe, global_options: list[str], old_head: str) -> bool:
-    parent = _read(probe, global_options, ["rev-parse", "--verify", "-q", "HEAD^1"])
-    if parent is None:
-        return False
-    if old_head:
-        return parent.returncode == 0 and parent.stdout.strip() == old_head
-    parents = _listing(probe, global_options, ["rev-list", "--parents", "-n", "1", "HEAD"])
-    return parent.returncode == 1 and parents is not None and len(parents.split()) == 1
-
-
-def commit_landed(command: Sequence[str], before: RetryProof | None, probe: GitProbe | None) -> bool:
-    split = split_global_options(command)
-    if split is None or split.subcommand != "commit" or before is None or probe is None or len(before.values) != 1:
-        return False
-    old_head = before.values[0]
-    new_head = read_head(probe, split.global_options)
-    if not new_head or new_head == old_head:
-        return False
-    if not _has_expected_parent(probe, split.global_options, old_head):
-        return False
-    # why: the goal names diff-index --cached against the new HEAD as the proof that its tree is the index tree
-    index_matches = _read(probe, split.global_options, ["diff-index", "--cached", "--quiet", "HEAD"])
-    return index_matches is not None and index_matches.returncode == 0

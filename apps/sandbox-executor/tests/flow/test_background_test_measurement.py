@@ -237,13 +237,14 @@ def test_background_suite_runs_child_in_temporary_checkout(repo):
     record_path = suite_record_path(str(repo))
 
     def measure(checkout: str, runner: Any, **_kwargs: Any) -> TestMeasurement:
+        records.append(json.loads(Path(record_path).read_bytes()))
         seen.extend(runner([sys.executable, "-c", code], checkout, 30.0, None).stdout.split())
         return PASSED
 
     def session(*args: Any, on_spawn: Any) -> subprocess.CompletedProcess[str]:
         def recorded_spawn(process: Any) -> None:
             on_spawn(process)
-            records.append(json.loads(Path(record_path).read_text(encoding="utf-8")))
+            records.append(json.loads(Path(record_path).read_bytes()))
             live_start_times.append(process_start_time(process.pid))
 
         return run_in_process_group(*args, on_spawn=recorded_spawn)
@@ -251,13 +252,16 @@ def test_background_suite_runs_child_in_temporary_checkout(repo):
     measurement = BackgroundTestMeasurement(_git(repo, "rev-parse", "HEAD"), SUITE(measure, session=session), str(repo))
     measurement.start()
     result = measurement.result_for(_git(repo, "rev-parse", "HEAD"))
+    records.append(json.loads(Path(record_path).read_bytes()))
     measurement.close()
 
     assert result is not None and result.passed
     assert seen[1] == _git(repo, "rev-parse", "HEAD")
-    [record] = records
+    before_the_spawn, record, after_the_process_ended = records
     assert (record["commit"], Path(record["checkout"]).resolve()) == (seen[1], Path(seen[0]).resolve())
     assert live_start_times == [record["process_start_time"]] and record["process_start_time"]
+    assert isinstance(record["pid"], int)
+    assert before_the_spawn == after_the_process_ended == {"commit": record["commit"], "checkout": record["checkout"]}
     assert not Path(record_path).exists()
     assert Path(seen[0]).resolve() != repo.resolve() and not Path(seen[0]).exists()
     assert (
@@ -288,6 +292,9 @@ def test_a_passing_run_approves_over_green_ci_and_records_a_later_summary_row(re
     timing = context.step_timings["background_test_measurement"]
     assert (timing["wall_seconds"], timing["metadata"]["saved_seconds"]) == (300.0, 270.0)
     assert any("passed in 300.0s; review waited 30.0s; saved 270.0s." in line for line in context.logs)
+    assert Path(suite_record_path(str(repo))).exists()
+    close_stage_measurement(context)
+    assert not Path(suite_record_path(str(repo))).exists()
 
 
 def test_a_failing_run_blocks_green_ci_and_hands_the_failing_names_to_the_resolver(repo, monkeypatch):
@@ -305,6 +312,7 @@ def test_a_failing_run_blocks_green_ci_and_hands_the_failing_names_to_the_resolv
     assert probe["all_passed"] is False
     assert probe["test_failure"]["failing_ids"] == [FAILING_ID]
     assert probe["local_test_excerpt"].startswith(f"failing: {FAILING_ID}")
+    close_stage_measurement(context)
 
 
 def test_a_timed_out_run_withholds_approval_over_green_ci_and_leaves_nothing_behind(repo):

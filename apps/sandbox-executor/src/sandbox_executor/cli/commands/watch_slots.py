@@ -13,6 +13,7 @@ from typing import cast
 from sandbox_executor.cli.commands._flow_registry_launch import seams_reading_flow_registry, watch_slots_registry_dir
 from sandbox_executor.cli.commands.watch_slots_card_mover import GhProjectCardMover
 from sandbox_executor.cli.commands.watch_slots_cards import add_card_options, card_seams
+from sandbox_executor.cli.commands.watch_slots_idle import seams_measuring_idle_time
 from sandbox_executor.cli.commands.watch_slots_queue import load_queue
 from sandbox_executor.cli.commands.watch_slots_release import add_release_option, run_release_mode
 from sandbox_executor.cli.commands.watch_slots_stages import add_stage_options, require_intent_dir, stage_seams
@@ -295,7 +296,7 @@ def _run_table_mode(args: argparse.Namespace) -> int:
         state_dir=state_dir,
         lease_dir=lease_dir,
         grace_seconds=args.grace_seconds,
-        seams=seams,
+        seams=seams_measuring_idle_time(seams, state_dir, args.poll_seconds),
     )
     settlement = _superseded_settlement(args, state_dir)
     board_changed = (seams or OrchestratorSeams()).board_changed

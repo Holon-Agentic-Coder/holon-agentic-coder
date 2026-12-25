@@ -1,0 +1,309 @@
+import ast
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+import pytest
+from sandbox_executor import model_tiers, provider_limits
+from sandbox_executor.calibration_rows import is_infrastructure_failure
+from sandbox_executor.provider_limits import (
+    CLAUDE_MODEL_FAMILIES,
+    JUDGED_TAIL_LINES,
+    LimitScope,
+    LimitVerdict,
+    limit_scope,
+    limit_scope_in_text,
+    limit_scope_of_probe,
+    limit_stop_in_error_text,
+    limit_stop_of_turn,
+    named_limit,
+    parse_reset_time,
+)
+
+NOW = datetime(2026, 12, 1, 3, 0, tzinfo=UTC)
+MELBOURNE = ZoneInfo("Australia/Melbourne")
+
+FABLE_LIMIT = "You've reached your Fable limit. Run /usage-credits to continue"
+SESSION_LIMIT = "You've hit your session limit - resets 5:40pm (Australia/Melbourne)"
+DAILY_LIMIT = "You've hit your daily limit - resets 9:05am (Australia/Melbourne)"
+WEEKLY_LIMIT = "You've hit your weekly limit - resets 9:05am (Australia/Melbourne)"
+MONTHLY_SPEND_LIMIT = "You've hit your monthly spend limit. Switch to another model to continue."
+ORG_SPEND_LIMIT = "You've hit your org's monthly spend limit. Resets Dec 7, 7pm (UTC)"
+
+SIX_MESSAGES = [
+    pytest.param(FABLE_LIMIT, LimitScope.MODEL, None, id="fable"),
+    pytest.param(SESSION_LIMIT, LimitScope.ACCOUNT, datetime(2026, 12, 1, 17, 40, tzinfo=MELBOURNE), id="session"),
+    pytest.param(DAILY_LIMIT, LimitScope.ACCOUNT, datetime(2026, 12, 2, 9, 5, tzinfo=MELBOURNE), id="daily"),
+    pytest.param(WEEKLY_LIMIT, LimitScope.ACCOUNT, datetime(2026, 12, 2, 9, 5, tzinfo=MELBOURNE), id="weekly"),
+    pytest.param(MONTHLY_SPEND_LIMIT, LimitScope.MODEL, None, id="monthly-switch"),
+    pytest.param(ORG_SPEND_LIMIT, LimitScope.ACCOUNT, datetime(2026, 12, 7, 19, 0, tzinfo=UTC), id="org"),
+]
+ADDED_WORDING_MESSAGES = [FABLE_LIMIT, SESSION_LIMIT, DAILY_LIMIT, WEEKLY_LIMIT]
+ESTABLISHED_REPLY_LINE = "API Error: 429 rate limit reached; quota resets 2099-01-01T10:30:45Z"
+UNRELATED_ERROR = "Error: the agent process exited unexpectedly"
+UNRELATED_PROBE_ERROR = "\n".join(f"  at frame {index} of an unrelated trace" for index in range(JUDGED_TAIL_LINES))
+
+ORDINARY_OUTPUT = [
+    pytest.param(
+        "FAILED tests/test_quota_park.py::test_session_limit_parks_the_stage - AssertionError",
+        id="pytest-summary-line",
+    ),
+    pytest.param(
+        '_WINDOW_LIMIT_RE = re.compile(r"\\b(?:session|daily|weekly)[\\s-]limit", re.IGNORECASE)',
+        id="source-line-with-a-limit-regex",
+    ),
+    pytest.param(
+        "The change treats the sentence You've hit your session limit as an account limit, which is right.",
+        id="review-paragraph",
+    ),
+    pytest.param(
+        f"2026-12-01 03:00:00 WARNING the provider answered: {FABLE_LIMIT}",
+        id="log-line-quoting-the-fable-message",
+    ),
+]
+
+
+@pytest.mark.parametrize(("message", "scope", "reset_at"), SIX_MESSAGES)
+def test_each_real_message_in_the_error_text_of_a_failed_turn_is_a_limit_stop(message, scope, reset_at):
+    verdict = limit_stop_of_turn(1, message, "", NOW)
+
+    assert verdict == LimitVerdict(scope, reset_at)
+    assert verdict.account_wide is (scope is LimitScope.ACCOUNT)
+
+
+@pytest.mark.parametrize(("message", "scope", "reset_at"), SIX_MESSAGES)
+def test_each_real_message_on_a_failed_probe_names_its_scope(message, scope, reset_at):
+    assert limit_scope_of_probe(1, message) is scope
+    assert limit_scope_of_probe(None, f"starting the runner\n{message}\n") is scope
+    assert parse_reset_time(message, NOW) == reset_at
+
+
+def test_a_reset_is_converted_through_its_named_zone():
+    reset_at = parse_reset_time(SESSION_LIMIT, NOW)
+
+    assert reset_at == datetime(2026, 12, 1, 6, 40, tzinfo=UTC)
+    assert reset_at.utcoffset() == timedelta(0)
+
+
+def test_an_unreadable_zone_is_read_as_utc():
+    reset_at = parse_reset_time("You've hit your session limit - resets 5:40pm (Mars/Olympus_Mons)", NOW)
+
+    assert reset_at == datetime(2026, 12, 1, 17, 40, tzinfo=UTC)
+
+
+def test_a_dated_reset_already_past_this_year_is_next_year():
+    reset_at = parse_reset_time("You've hit your org's monthly spend limit. Resets Nov 7, 7pm (UTC)", NOW)
+
+    assert reset_at == datetime(2027, 11, 7, 19, 0, tzinfo=UTC)
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("retry-after=45s", NOW + timedelta(seconds=45)),
+        ("Retry-After: 120", NOW + timedelta(seconds=120)),
+        ("retry-after: 2m", NOW + timedelta(minutes=2)),
+        ("Resets in 1h45m23s.", NOW + timedelta(hours=1, minutes=45, seconds=23)),
+        ("retry after 30", NOW + timedelta(seconds=30)),
+        ("retryAfter: 30", NOW + timedelta(seconds=30)),
+        ("Retry-After: 0", NOW),
+        ("retry after 30 minutes: slow down", NOW + timedelta(minutes=30)),
+        ("Retry-After: 2 hours: slow down", NOW + timedelta(hours=2)),
+        ("Retry-After: 30s: slow down", NOW + timedelta(seconds=30)),
+        ("Retry-After: 30: slow down", NOW + timedelta(seconds=30)),
+        ("retry after 3:10", None),
+        ("try again in 20.5s", NOW + timedelta(seconds=20.5)),
+        ("resets in 2.5 minutes", NOW + timedelta(seconds=150)),
+        ("available in 0.5 hours", NOW + timedelta(minutes=30)),
+        ("try again after 2h 5m", NOW + timedelta(hours=2, minutes=5)),
+        ("quota resets after 2h", NOW + timedelta(hours=2)),
+        ("available again after 15 minutes", NOW + timedelta(minutes=15)),
+        ("request failed after 30s: 429 rate limit", None),
+        ("completed in 12s; rate limit reached", None),
+        ("Spend limit resets at 2026-12-01T03:10:00Z", NOW + timedelta(minutes=10)),
+        ("Spend limit resets at 2026-12-01T02:55:00Z", None),
+        ("resets 2026-12-01T13:10:00.250+10:00", NOW + timedelta(minutes=10, milliseconds=250)),
+        ("retry after 2026-12-01T03:10:00Z", NOW + timedelta(minutes=10)),
+        ("resets Feb 30, 7pm (UTC)", None),
+        (FABLE_LIMIT, None),
+        ("", None),
+    ],
+)
+def test_reset_reader_forms(text, expected):
+    assert parse_reset_time(text, NOW) == expected
+
+
+@pytest.mark.parametrize(("message", "scope", "reset_at"), SIX_MESSAGES)
+def test_a_turn_that_exited_zero_is_never_a_limit_stop(message, scope, reset_at):
+    assert limit_stop_of_turn(0, message, message, NOW) is None
+    assert limit_stop_of_turn(0, ESTABLISHED_REPLY_LINE, ESTABLISHED_REPLY_LINE, NOW) is None
+
+
+@pytest.mark.parametrize("message", ADDED_WORDING_MESSAGES)
+def test_added_wording_on_the_reply_of_a_failed_turn_is_not_a_limit_stop(message):
+    assert limit_stop_of_turn(1, "", message, NOW) is None
+    assert limit_stop_of_turn(1, UNRELATED_ERROR, f"working\n{message}\n\n", NOW) is None
+
+
+def test_established_wording_on_the_last_reply_line_of_a_failed_turn_is_a_limit_stop():
+    verdict = limit_stop_of_turn(1, "", f"working on it\n{ESTABLISHED_REPLY_LINE}\n\n", NOW)
+
+    assert verdict == LimitVerdict(LimitScope.UNNAMED, datetime(2099, 1, 1, 10, 30, 45, tzinfo=UTC))
+
+
+def test_established_wording_above_the_last_reply_line_is_not_a_limit_stop():
+    assert limit_stop_of_turn(1, UNRELATED_ERROR, f"{ESTABLISHED_REPLY_LINE}\nthen the work went on", NOW) is None
+
+
+@pytest.mark.parametrize("message", ADDED_WORDING_MESSAGES)
+def test_added_wording_in_the_last_lines_of_the_error_text_is_a_limit_stop(message):
+    error_text = f"warning: a retry was scheduled\nwarning: the retry failed\n{message}\n"
+
+    assert limit_stop_of_turn(1, error_text, "partial reply", NOW) is not None
+    assert limit_stop_of_turn(-15, error_text, "", NOW) is not None
+
+
+@pytest.mark.parametrize("message", ADDED_WORDING_MESSAGES)
+def test_wording_above_the_judged_lines_of_the_error_text_is_not_a_limit_stop(message):
+    assert limit_stop_of_turn(1, f"{message}\n{UNRELATED_PROBE_ERROR}", "", NOW) is None
+
+
+@pytest.mark.parametrize("ordinary_line", ORDINARY_OUTPUT)
+def test_ordinary_reply_text_that_mentions_a_limit_is_not_a_limit_stop(ordinary_line):
+    assert limit_stop_of_turn(1, UNRELATED_ERROR, ordinary_line, NOW) is None
+    assert limit_stop_of_turn(1, UNRELATED_ERROR, f"first line\n{ordinary_line}\n", NOW) is None
+
+
+@pytest.mark.parametrize("ordinary_line", ORDINARY_OUTPUT)
+def test_early_probe_lines_that_mention_a_limit_are_not_a_limit_answer(ordinary_line):
+    assert limit_scope_of_probe(1, f"{ordinary_line}\n{UNRELATED_PROBE_ERROR}\n") is None
+
+
+@pytest.mark.parametrize("exit_code", [1, None, 0])
+def test_established_wording_above_the_last_probe_lines_is_a_limit_answer(exit_code):
+    assert (
+        limit_scope_of_probe(exit_code, f"HTTP 429 Too Many Requests\n{UNRELATED_PROBE_ERROR}\n") is LimitScope.UNNAMED
+    )
+    assert limit_scope_of_probe(exit_code, f"{ORG_SPEND_LIMIT}\n{UNRELATED_PROBE_ERROR}\n") is LimitScope.ACCOUNT
+
+
+@pytest.mark.parametrize("message", ADDED_WORDING_MESSAGES)
+def test_added_wording_above_the_last_lines_of_a_failed_probe_is_not_a_limit_answer(message):
+    assert limit_scope_of_probe(1, f"{message}\n{UNRELATED_PROBE_ERROR}\n") is None
+
+
+@pytest.mark.parametrize("message", ADDED_WORDING_MESSAGES)
+def test_a_probe_that_exited_zero_trusts_established_wording_only(message):
+    assert limit_scope_of_probe(0, message) is None
+    assert limit_scope_of_probe(0, "rate limit reached") is LimitScope.UNNAMED
+
+
+@pytest.mark.parametrize(
+    ("text", "any_wording", "established_wording"),
+    [
+        ("API Error: 429 rate limit reached", LimitScope.UNNAMED, LimitScope.UNNAMED),
+        ("Your credit balance is too low to access the Anthropic API", LimitScope.ACCOUNT, LimitScope.ACCOUNT),
+        (MONTHLY_SPEND_LIMIT, LimitScope.MODEL, LimitScope.MODEL),
+        (ORG_SPEND_LIMIT, LimitScope.ACCOUNT, LimitScope.ACCOUNT),
+        ("session limit", LimitScope.ACCOUNT, None),
+        ("session-limit", LimitScope.ACCOUNT, None),
+        ("usage-limit", LimitScope.UNNAMED, None),
+        (FABLE_LIMIT, LimitScope.MODEL, None),
+        ("the fable of the tortoise has no limit", None, None),
+        ("request id req-429-abc failed", None, None),
+        ("", None, None),
+    ],
+)
+def test_text_level_answer_separates_established_from_added_wording(text, any_wording, established_wording):
+    assert limit_scope_in_text(text) is any_wording
+    assert limit_scope_in_text(text, established_only=True) is established_wording
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("Rate limit for this model exceeded", LimitScope.MODEL),
+        ("Your account has reached the spend limit for this model", LimitScope.MODEL),
+        ("org's monthly spend limit. Switch to another model to continue.", LimitScope.ACCOUNT),
+        ("Organization spending limit reached", LimitScope.ACCOUNT),
+        ("workspace usage limit reached", LimitScope.ACCOUNT),
+        ("billing hard limit reached", LimitScope.ACCOUNT),
+        ("error: Individual quota reached", LimitScope.ACCOUNT),
+        ("You've hit your weekly limit. Switch to another model to continue.", LimitScope.ACCOUNT),
+        ("HTTP 429 Too Many Requests", LimitScope.UNNAMED),
+        ("", LimitScope.UNNAMED),
+    ],
+)
+def test_scope_rule(text, expected):
+    assert limit_scope(text) is expected
+
+
+def test_stored_failure_text_is_read_without_a_wording_gate():
+    stored = "error: Individual quota reached\nResets in 30m"
+
+    assert limit_stop_in_error_text(stored, NOW) is None
+    assert named_limit(stored, NOW) == LimitVerdict(LimitScope.ACCOUNT, NOW + timedelta(minutes=30))
+    assert limit_stop_in_error_text(SESSION_LIMIT, NOW) == named_limit(SESSION_LIMIT, NOW)
+
+
+@pytest.mark.parametrize(
+    "limit_text",
+    [
+        FABLE_LIMIT,
+        SESSION_LIMIT,
+        DAILY_LIMIT,
+        WEEKLY_LIMIT,
+        MONTHLY_SPEND_LIMIT,
+        ORG_SPEND_LIMIT,
+        'Resolver agent exited with code 3; output tail: {"error":"RESOURCE_EXHAUSTED","error_code":429}',
+        f"Resolver agent exited with code 1; output tail: {ORG_SPEND_LIMIT}",
+        "PR create failed for 'a-branch': GraphQL: API rate limit already exceeded for user ID 1.",
+    ],
+)
+@pytest.mark.parametrize("field", ["summary", "error", "failure_reason"])
+def test_a_stored_failure_field_that_names_a_limit_is_an_infrastructure_failure(field, limit_text):
+    assert is_infrastructure_failure({field: limit_text})
+
+
+@pytest.mark.parametrize(
+    "summary",
+    [
+        "Plan execution failed with exit code 1: 3 tests failed",
+        "Lint failed: the module is over its line limit of 350",
+        "The executor stopped at the turn limit before the plan was finished",
+        "the fable of the tortoise has no limit",
+    ],
+)
+def test_a_stored_summary_without_limit_wording_is_the_delivery_own_failure(summary):
+    assert not is_infrastructure_failure({"summary": summary})
+
+
+def test_a_stored_summary_that_only_mentions_a_limit_is_read_as_a_limit_too():
+    # why: the summary of a halted stage is the one stored field that carries the provider's sentence, and nothing in
+    # why: the row tells that sentence from a delivery failure whose summary uses the same words, so both are excused.
+    assert is_infrastructure_failure({"summary": "2 tests failed: test_rate_limit_backoff, test_retry"})
+    assert not is_infrastructure_failure({"summary": "3 tests failed", "branch": "fix-the-session-limit-reader"})
+
+
+def test_every_family_on_the_claude_ladder_is_a_known_model_family():
+    ladder = model_tiers.fallback_ladder("claude-agent")
+
+    assert ladder
+    for model in ladder:
+        family = model.split("-")[1]
+        assert family in CLAUDE_MODEL_FAMILIES
+        assert limit_stop_in_error_text(f"You've hit your {family.capitalize()} limit", NOW) == LimitVerdict(
+            LimitScope.MODEL
+        )
+
+
+def test_the_classifier_imports_only_the_standard_library():
+    tree = ast.parse(Path(provider_limits.__file__).read_text(encoding="utf-8"))
+    imported = {
+        node.module if isinstance(node, ast.ImportFrom) else alias.name
+        for node in ast.walk(tree)
+        if isinstance(node, (ast.Import, ast.ImportFrom))
+        for alias in node.names
+    }
+
+    assert imported == {"__future__", "enum", "re", "dataclasses", "datetime", "zoneinfo"}

@@ -14,11 +14,16 @@ from sandbox_executor.flow.github.ci_head_checks import FAILED, PASSED
 from sandbox_executor.flow.github.ci_reverify import _consensus_of, _same_commit, approved_head_of
 from sandbox_executor.flow.review.approval_carry_over import merged_head_coverage
 from sandbox_executor.flow.review.approval_coverage import CHANGED, SAME_FINGERPRINT
+from sandbox_executor.flow.review.approval_fingerprint import _adds_amendment_row, _own_amendment_branches
+from sandbox_executor.flow.review.approval_gates import diff_gate_of, record_diff_gate
+from sandbox_executor.flow.review.approval_revision import _AMENDED, _UNKNOWN_REVISION
 from sandbox_executor.flow.review.consensus_withdrawal import (
     WithdrawalSeams,
+    _reset_review,
     withdraw_consensus,
     withdrawn_consensus_of,
 )
+from sandbox_executor.flow.review.delta_review import delta_state_of
 from sandbox_executor.flow.review.merged_head_gate import (
     MergedHeadSeams,
     format_merged_head_ci,
@@ -45,6 +50,11 @@ _NOT_PUSHED = "no calibration commit was pushed to the execution branch"
 _NO_COMMIT_ON_HEAD = "No calibration commit was pushed for this head."
 _COMMITS_ON_HEAD = "This head carries the pushed calibration commits."
 _NONE_RECORDED = "none recorded"
+_AMENDED_AFTER_APPROVAL = "the intent was amended after the approval"
+_REVISION_WITHDRAWALS = {
+    _AMENDED: "an intent amendment row was recorded after the approval",
+    _UNKNOWN_REVISION: "the intent ledger could not show that the approval saw the newest intent amendment row",
+}
 
 
 def _execution_head(context: FlowContext, seams: MergedHeadSeams) -> str | None:
@@ -56,11 +66,15 @@ def _execution_head(context: FlowContext, seams: MergedHeadSeams) -> str | None:
     return sha or GitHubAdapter(repo_dir, dict(seams.proxy_env or {})).pr_head_sha(branch, PR_HEAD_TIMEOUT_SECONDS)
 
 
-def _git_bookkeeping_move(repo_dir: str) -> Callable[[str, str], bool]:
+def _git_bookkeeping_move(repo_dir: str, branches: frozenset[str] = frozenset()) -> Callable[[str, str], bool]:
 
     def moved(approved: str, head: str) -> bool:
         merges = run_git(["rev-list", "--merges", f"{approved}..{head}"], cwd=repo_dir, check=False)
-        if merges.returncode != 0 or str(merges.stdout or "").strip():
+        if (
+            merges.returncode != 0
+            or str(merges.stdout or "").strip()
+            or _adds_amendment_row(repo_dir, approved, head, branches)
+        ):
             return False
         return _bookkeeping_only(_git_changed_paths(repo_dir, {})(approved, head))
 
@@ -151,7 +165,7 @@ def _gate_head(
     if not head:
         record = gate_record("unknown", "", [], [], "the execution head could not be read")
         return _decide(context, start, record, seams)
-    moved = seams.bookkeeping_move or _git_bookkeeping_move(context.target_worktree)
+    moved = seams.bookkeeping_move or _git_bookkeeping_move(context.target_worktree, _own_amendment_branches(context))
     if _same_commit(approved, head) or moved(approved, head):
         record = stage4_ci_record(context, head)
         context.log(
@@ -162,8 +176,11 @@ def _gate_head(
     coverage, annotation = merged_head_coverage(context, approved, head)
     if coverage == SAME_FINGERPRINT:
         _log_covering_approval(context, head, approved)
-    # why: a PR-own change that differs from the approved one sends Stage 4 to review it again.
-    if coverage == CHANGED:
+    if (reason := _REVISION_WITHDRAWALS.get(coverage)) is not None:
+        annotation = {**gate_record(FAILED, head, [], [], reason), "withdrawal_reason": reason}
+    # why: a PR-own change that differs from the approved one, or an intent the approval may not have seen, sends
+    # why: Stage 4 to review it again.
+    if coverage == CHANGED or reason is not None:
         return _decide(context, start, annotation, seams)
     if defer_ci_wait:
         return None, _defer_head_ci(context, approved, head, annotation)
@@ -238,6 +255,18 @@ def _settle_deferred_head(
     return stopped, settled
 
 
+# why: an approval that no longer counts and stays approved in a loaded context would take a halted flow out of draft,
+# why: and its reviewed head would let the next pass review only the lines changed since it
+def _withdraw_uncounted_approval(context: FlowContext, reason: str) -> None:
+    approved, gate = approved_head_of(context), diff_gate_of(context)
+    if approved:
+        withdrawn = {"merged_head": "", "approved_head": approved, "action_id": None, "review_restarted": True}
+        _reset_review(context, {**withdrawn, "reason": reason}, halted=True)
+    if gate is not None and gate.approved:
+        record_diff_gate(context, replace(gate, approved=False))
+    delta_state_of(context)["last_reviewed_head"] = ""
+
+
 def approval_stands(context: FlowContext, result: StageResult) -> bool:
     latest = context.stage_results.get(FlowStage.REVIEW.value) or result
     approved = result.status == StageStatus.APPROVED and latest.status == StageStatus.APPROVED
@@ -277,7 +306,8 @@ def _restart_note(result: StageResult) -> str:
             f"CI defect ({cls}) on merged head {gate.get('head_sha')}: restarting Stage 4 with the resolver on the CI "
             "finding; the diff approval stands"
         )
-    why = gate.get("withdrawal_reason") or f"CI failed on merged head {gate.get('head_sha')}"
+    recorded = (result.payload.get("consensus_withdrawal") or {}).get("reason")
+    why = gate.get("withdrawal_reason") or recorded or f"CI failed on merged head {gate.get('head_sha')}"
     return f"Consensus withdrawn: {why}; restarting Stage 4 at iteration 1"
 
 

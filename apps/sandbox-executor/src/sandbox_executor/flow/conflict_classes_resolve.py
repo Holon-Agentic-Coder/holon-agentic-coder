@@ -31,15 +31,6 @@ def _write(worktree: str, path: str, text: str) -> None:
         handle.write(text)
 
 
-def _resolve_ledger(worktree: str, sides: ConflictSides) -> bool:
-    try:
-        _resolve_ledger_file(worktree, sides.path)
-    except ConflictResolutionError as exc:
-        # why: ConflictResolutionError is a RuntimeError, which resolve_path would downgrade to a code conflict
-        raise PromotedFragmentRefused(str(exc)) from exc
-    return True
-
-
 def _resolve_timestamp_only(worktree: str, sides: ConflictSides) -> bool:
     if sides.theirs is None or not _git_ok(worktree, "checkout", "--theirs", "--", sides.path):
         return False
@@ -66,7 +57,6 @@ def _resolve_appended_list(worktree: str, sides: ConflictSides) -> bool:
 
 
 _RESOLVERS: dict[ConflictClass, Callable[[str, ConflictSides], bool]] = {
-    ConflictClass.LEDGER: _resolve_ledger,
     ConflictClass.KB_TIMESTAMP_ONLY: _resolve_timestamp_only,
     ConflictClass.DELETE_VS_TOUCH: _resolve_delete,
     ConflictClass.APPENDED_LIST: _resolve_appended_list,
@@ -93,24 +83,28 @@ def _restore_conflict(worktree: str, path: str, entries: str) -> None:
     run_git(["checkout", "-m", "--", path], cwd=worktree, check=False)
 
 
-def _resolved_or_restored(
-    worktree: str, path: str, entries: str, resolver: Callable[[str, ConflictSides], bool]
-) -> bool:
+def _ledger_resolved_or_refused(worktree: str, path: str) -> bool:
+    entries = _unmerged_entries(worktree, path)
     try:
-        return resolver(worktree, read_sides(worktree, path))
-    except PromotedFragmentRefused:
-        # why: a refused fragment aborts the whole merge, so its conflict stages are put back before the refusal rises
+        # why: the merge function reads the index bytes itself, so no stage of a ledger is decoded here
+        _resolve_ledger_file(worktree, path)
+    except (RuntimeError, OSError) as exc:
+        # why: a ledger never falls back to the code resolver, so its stages are put back and the refusal rises
         _restore_conflict(worktree, path, entries)
-        raise
+        refusal = str(exc) if isinstance(exc, ConflictResolutionError) else f"{path} refused: {exc}"
+        raise PromotedFragmentRefused(refusal) from exc
+    return True
 
 
 def resolve_path(worktree: str, path: str, conflict_class: ConflictClass) -> bool:
+    if conflict_class is ConflictClass.LEDGER:
+        return _ledger_resolved_or_refused(worktree, path)
     resolver = _RESOLVERS.get(conflict_class)
     if resolver is None:
         return False
     entries = _unmerged_entries(worktree, path)
     try:
-        resolved = _resolved_or_restored(worktree, path, entries, resolver)
+        resolved = resolver(worktree, read_sides(worktree, path))
     except (OSError, UnicodeError, RuntimeError) as exc:
         logger.warning("Mechanical %s resolution of %s failed: %s", conflict_class.value, path, exc)
         resolved = False

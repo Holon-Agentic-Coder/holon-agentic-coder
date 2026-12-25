@@ -14,7 +14,11 @@ from sandbox_executor.calibration.refs import read_git_file
 from sandbox_executor.calibration_diff import execution_patch_numstat
 from sandbox_executor.calibration_ev import is_matching_record, parse_summary_records
 from sandbox_executor.calibration_evaluated_sha import LEDGER_EXECUTIONS_REL
-from sandbox_executor.calibration_outcome import latest_summary_row, summary_row_order_key
+from sandbox_executor.calibration_outcome import (
+    latest_summary_row,
+    summary_row_order_key,
+    without_superseded_refusals,
+)
 from sandbox_executor.calibration_rows import is_execution_row
 from sandbox_executor.ledger import read_merged_text, with_ref_fragments
 
@@ -128,7 +132,7 @@ def gather_execution_evidence(
     target_ref = execution_branch if execution_branch else "HEAD"
     records, matching = _summary_records(execution_id, plan_branch, target_ref, target_worktree)
     # why: Stage 4 and Stage 5 rows describe later stages, so only the Stage 3 row sets exit_code and p_success
-    execution_rows = [r for r in matching if is_execution_row(r, execution_id)]
+    execution_rows = without_superseded_refusals([r for r in matching if is_execution_row(r, execution_id)], matching)
     best_record = latest_summary_row(execution_rows)
     numstat_stdout, patch_meta = _patch_numstat(plan_branch, execution_branch, target_ref, target_worktree)
     return ExecutionEvidence(

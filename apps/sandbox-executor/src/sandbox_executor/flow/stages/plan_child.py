@@ -58,16 +58,18 @@ def _holds_unpublished_plan(repo_dir: str, branch: str) -> bool:
     )
 
 
-def _supersede_earlier_executions(context: FlowContext, plan_prefix: str) -> None:
+def _supersede_earlier_executions(context: FlowContext, plan_prefix: str, continued: str = "") -> None:
     on_origin = _list_child_branches(context.target_worktree, plan_prefix, "E")
     executions = _candidate_execution_branches(context, plan_prefix, on_origin)
     if context.amendment_superseded_execution:
         executions.add(context.amendment_superseded_execution)
+    # why: an amendment applied in place continues its recorded execution branch, which nothing supersedes
+    executions.discard(continued)
     if executions:
         context.amendment_superseded_execution = max(executions, key=_execution_seq)
 
 
-def _publish_child_plan(context: FlowContext, branch: str) -> str | None:
+def _publish_child_plan(context: FlowContext, branch: str, continued: str = "") -> str | None:
     repo_dir, local_ref = context.target_worktree, f"{LOCAL_HEAD_REF_PREFIX}{branch}"
     if not _is_ancestor_commit(repo_dir, f"{ORIGIN_REF_PREFIX}{branch}", local_ref):
         return (
@@ -75,7 +77,7 @@ def _publish_child_plan(context: FlowContext, branch: str) -> str | None:
             "to publish it. Delete the local branch to continue from origin"
         )
     # why: a re-plan keeps the branch, so an execution of the earlier revision would look like one of this plan
-    _supersede_earlier_executions(context, bare_branch(branch))
+    _supersede_earlier_executions(context, bare_branch(branch), continued)
     record_error = record_plan_branch(context, branch)
     if record_error is not None:
         return record_error
@@ -107,6 +109,8 @@ class _ChildPlanHost(Protocol):
     def no_plan_error(self) -> str: ...
     @property
     def child_branch(self) -> str: ...
+    @property
+    def continued_execution(self) -> str: ...
 
 
 class _ChildPlanSteps:
@@ -115,6 +119,10 @@ class _ChildPlanSteps:
     @property
     def child_branch(self: _ChildPlanHost) -> str:
         return to_branch_ref(self.intent_prefix)
+
+    @property
+    def continued_execution(self) -> str:
+        return ""
 
     def snapshot_existing_plans(self: _ChildPlanHost) -> StageResult | None:
         fetch_error = _fetch_refspecs_error(self.repo_dir, [_branch_prefix_refspec(self.intent_prefix)])
@@ -131,7 +139,7 @@ class _ChildPlanSteps:
         if str(context.intent_data.get("replan_feedback") or "").strip():
             return None
         if _holds_unpublished_plan(self.repo_dir, branch):
-            if (error := _publish_child_plan(context, branch)) is not None:
+            if (error := _publish_child_plan(context, branch, self.continued_execution)) is not None:
                 return _stage_failure(context, FlowStage.PLAN, self.start_time, f"Plan stage failed: {error}")
             context.log(f"Stage 2: published and adopted the unpublished plan on '{branch}'.")
             self.plan_branch = branch
@@ -152,7 +160,7 @@ class _ChildPlanSteps:
             return None
         if not _holds_unpublished_plan(repo_dir, branch):
             return None
-        if (error := _publish_child_plan(self.context, branch)) is None:
+        if (error := _publish_child_plan(self.context, branch, self.continued_execution)) is None:
             return None
         return _stage_failure(self.context, FlowStage.PLAN, self.start_time, f"Plan stage failed: {error}")
 

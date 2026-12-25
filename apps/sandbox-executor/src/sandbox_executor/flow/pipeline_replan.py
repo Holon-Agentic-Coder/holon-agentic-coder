@@ -5,6 +5,7 @@ from typing import Protocol
 from sandbox_executor.budgets import MAX_REPLAN_ATTEMPTS, MAX_SUB_INTENT_DEPTH
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult, StageStatus
 from sandbox_executor.flow.stages.decomposition import PlanDecomposition
+from sandbox_executor.flow.stages.plan_amend import _plan_branch_for_replan
 from sandbox_executor.flow.stages.plan_decision import _format_entropy
 from sandbox_executor.flow.stages.touch_set_guard import (
     TOUCH_SET_VIOLATION,
@@ -113,7 +114,7 @@ class _ReplanMixin:
                 break
             self.context.replan_attempts += 1
             feedback = self._replan_feedback(result)
-            self.context.plan_branch = None
+            self.context.plan_branch = _plan_branch_for_replan(self.context)
             if (turn_err := at_turn_boundary(self.context, FlowStage.PLAN, self.context.replan_attempts)) is not None:
                 return turn_err
             # why: re-plan feedback is transient, never checkpointed or written to a ledger.

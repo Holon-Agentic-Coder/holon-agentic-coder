@@ -301,8 +301,9 @@ def test_without_recorded_amendment_the_existing_plan_is_adopted_as_before(plann
     assert "amendment in place" not in planned.stage_2_log
 
 
-def test_pending_replan_feedback_plans_on_a_new_branch_as_before(planned: AmendedFlow) -> None:
+def test_pending_replan_feedback_revises_the_recorded_plan_branch_in_place(planned: AmendedFlow) -> None:
     planned.amend("goal")
+    assert run_plan_stage(planned.context).status == StageStatus.SUCCESS
     planned.context.intent_data["replan_feedback"] = "Split the first step"
     planned.agents.clock_offset = 60
 
@@ -310,14 +311,17 @@ def test_pending_replan_feedback_plans_on_a_new_branch_as_before(planned: Amende
 
     assert result.status == StageStatus.SUCCESS, result.error
     context = planned.context
-    assert planned.planner_dispatches() == [[context.intent_branch, context.agent, context.model]]
-    assert len(planned.plan_branches(planned.origin)) == 2
-    assert context.plan_branch != planned.plan_branch
-    assert planned.revisions() == [1]
+    token = f"{REVISE_PLAN_TOKEN}{planned.plan_branch}"
+    assert planned.planner_dispatches() == [[context.intent_branch, context.agent, context.model, token]] * 2
+    assert planned.plan_branches(planned.origin) == {planned.plan_branch}
+    assert context.plan_branch == planned.plan_branch
+    assert planned.revisions() == [1, 2, 3]
+    replan = in_place_replan(context, planned.intent_prefix)
+    assert replan is not None and replan.action == REVISE_IN_PLACE
 
     context.intent_data.pop("replan_feedback")
-    assert in_place_replan(context, planned.intent_prefix) is None
-    assert revise_plan_args(context, planned.intent_prefix) == []
+    replan = in_place_replan(context, planned.intent_prefix)
+    assert replan is not None and replan.action == ADOPT_REVISION
 
 
 def _forget_plan_branch(flow: AmendedFlow) -> None:

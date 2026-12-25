@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult
@@ -151,14 +151,35 @@ def _replan_action(repo_dir: str, branch: str, baseline: int, origin: int, local
     return REVISE_IN_PLACE
 
 
-def in_place_replan(context: FlowContext, intent_prefix: str) -> InPlaceReplan | None:
+def _applying_in_place_amendment(context: FlowContext) -> InPlaceAmendment | None:
     recorded = recorded_in_place_amendment(context.intent_data)
-    if recorded is None or str(context.intent_data.get("replan_feedback") or "").strip():
+    # why: a later re-plan moved the flow to another plan branch, which the recorded amendment no longer describes
+    if recorded is None or context.plan_branch != recorded.plan_branch or not is_amendable_in_place(context):
+        return None
+    return recorded
+
+
+def _plan_branch_for_replan(context: FlowContext) -> str | None:
+    recorded = _applying_in_place_amendment(context)
+    if recorded is None:
+        return None
+    repo_dir, branch, execution_branch = context.target_worktree, recorded.plan_branch, recorded.execution_branch
+    revision = max(
+        _highest_plan_revision(repo_dir, branch, f"{prefix}{branch}")
+        for prefix in (ORIGIN_REF_PREFIX, LOCAL_HEAD_REF_PREFIX)
+    )
+    summaries = len(execution_summary_rows(repo_dir, execution_branch)) if execution_branch else 0
+    # why: the plan and the run Stage 3 refused were written after the amendment, and no resume may adopt them
+    rebaselined = replace(recorded, plan_revision=revision, execution_summaries=summaries)
+    context.intent_data[AMENDMENT_IN_PLACE_KEY] = rebaselined.as_metadata()
+    return branch
+
+
+def in_place_replan(context: FlowContext, intent_prefix: str) -> InPlaceReplan | None:
+    recorded = _applying_in_place_amendment(context)
+    if recorded is None:
         return None
     branch, repo_dir = recorded.plan_branch, context.target_worktree
-    # why: a later re-plan moved the flow to another plan branch, which the recorded amendment no longer describes
-    if context.plan_branch != branch or not is_amendable_in_place(context):
-        return None
     if from_branch_ref(context.intent_branch or "") != intent_prefix or not _origin_has_branch(repo_dir, branch):
         return None
     origin, local = (
@@ -166,6 +187,9 @@ def in_place_replan(context: FlowContext, intent_prefix: str) -> InPlaceReplan |
         for prefix in (ORIGIN_REF_PREFIX, LOCAL_HEAD_REF_PREFIX)
     )
     action = _replan_action(repo_dir, branch, recorded.plan_revision, origin, local)
+    if str(context.intent_data.get("replan_feedback") or "").strip():
+        # why: the revision written after the amendment is the plan Stage 3 just refused, so adopting it would loop
+        action = REVISE_IN_PLACE
     return InPlaceReplan(branch, recorded.plan_revision, origin, local, action)
 
 
@@ -181,6 +205,11 @@ class _AmendedPlanSteps(_ChildPlanSteps):
         recorded = recorded_in_place_amendment(self.context.intent_data)
         return recorded.plan_branch if recorded is not None else to_branch_ref(self.intent_prefix)
 
+    @property
+    def continued_execution(self: _ChildPlanHost) -> str:
+        recorded = recorded_in_place_amendment(self.context.intent_data)
+        return recorded.execution_branch if recorded is not None else ""
+
     def try_fast_path(self) -> bool:
         # why: the fast path publishes a new plan branch, and an amendment applied in place never creates one
         return False
@@ -191,7 +220,8 @@ class _AmendedPlanSteps(_ChildPlanSteps):
         if replan is None:
             error = f"Plan stage failed: origin no longer holds the plan branch '{branch}' of the in-place amendment."
             return _stage_failure(context, FlowStage.PLAN, self.start_time, error)
-        if replan.action == PUBLISH_REVISION and (error := _publish_child_plan(context, branch)) is not None:
+        continued = self.continued_execution
+        if replan.action == PUBLISH_REVISION and (error := _publish_child_plan(context, branch, continued)) is not None:
             return _stage_failure(context, FlowStage.PLAN, self.start_time, f"Plan stage failed: {error}")
         context.log(f"Stage 2 (amendment in place): {replan.describe()}; no plan branch is created.")
         if replan.action != REVISE_IN_PLACE:

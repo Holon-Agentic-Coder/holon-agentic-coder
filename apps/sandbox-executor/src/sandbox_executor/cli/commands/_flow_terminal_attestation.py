@@ -4,14 +4,10 @@ import re
 from collections.abc import Callable, Iterable
 from typing import Any
 
-from sandbox_executor.cli.commands._flow_terminal_evidence import (
-    ATTESTED_REASON,
-    UNVERIFIED_REASONS,
-    normalised_criterion,
-)
+from sandbox_executor.cli.commands._flow_terminal_evidence import ATTESTED_REASON, UNVERIFIED_REASONS
 from sandbox_executor.cli.commands._flow_terminal_pr_section import ATTESTED_ROW_NOTE, acceptance_summary
+from sandbox_executor.flow.issue_criteria import RESOLUTION_MARKER_PREFIX, is_engine_comment, normalised_criterion
 
-RESOLUTION_MARKER_PREFIX = "<!-- holon-acceptance-sync:"
 _RESOLUTION_MARKER_RE = re.compile(rf"{re.escape(RESOLUTION_MARKER_PREFIX)}pr-([1-9]\d*) -->")
 _MET_ROW_RE = re.compile(r"^- met: (.+)$", re.MULTILINE)
 _PARAGRAPH_BREAK_RE = re.compile(r"\n[ \t]*\n")
@@ -22,10 +18,6 @@ _CLOSED_MET_LINE_RE = re.compile(
 
 def resolution_marker(pr_number: str) -> str:
     return f"{RESOLUTION_MARKER_PREFIX}pr-{pr_number} -->"
-
-
-def is_engine_comment(body: str) -> bool:
-    return RESOLUTION_MARKER_PREFIX in body
 
 
 def resolution_row(box: dict[str, Any]) -> str:

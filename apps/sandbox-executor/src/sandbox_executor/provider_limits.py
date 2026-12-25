@@ -47,7 +47,7 @@ _UNIT_SECONDS = {"h": 3600, "m": 60, "s": 1}
 _AMOUNT = r"\d{1,6}(?:\.\d+)?"
 # why: a number that runs on into a date or a clock time is a stamp for the other readers, not a count of seconds.
 _RETRY_AFTER_RE = re.compile(
-    rf"retry[-_\s]?after\W+({_AMOUNT})\s*(?P<unit>{_HOURS}|{_MINUTES}|{_SECONDS})?\b(?![-:])", re.IGNORECASE
+    rf"retry[-_\s]?after\W+({_AMOUNT})(?![-:.]?\d)\s*(?P<unit>{_HOURS}|{_MINUTES}|{_SECONDS})?\b", re.IGNORECASE
 )
 # why: a duration counts only after reset wording, so an elapsed time such as "failed after 30s" is never a reset.
 _RELATIVE_RE = re.compile(

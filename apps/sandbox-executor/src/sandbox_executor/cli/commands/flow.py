@@ -16,6 +16,7 @@ from sandbox_executor.cli.commands._flow_context import _update_flow_context as 
 from sandbox_executor.cli.commands._flow_issue_coverage import refuse_uncovered_issue
 from sandbox_executor.cli.commands._flow_launch_admission import refuse_overlapping_launch
 from sandbox_executor.cli.commands._flow_launch_options import add_launch_gate_options
+from sandbox_executor.cli.commands._flow_measurement_options import add_background_measurement_option
 from sandbox_executor.cli.commands._flow_registry_launch import leased_flow_record
 from sandbox_executor.cli.commands._flow_report import _calibrated_head_line as _calibrated_head_line
 from sandbox_executor.cli.commands._flow_report import _report_flow_summary
@@ -158,6 +159,7 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
     )
     add_launch_gate_options(parser)
     add_targeted_test_options(parser, _RUN_ONLY)
+    add_background_measurement_option(parser, _RUN_ONLY)
     parser.add_argument(
         "--issue",
         type=_issue_reference,

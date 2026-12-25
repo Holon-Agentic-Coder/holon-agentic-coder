@@ -1,0 +1,396 @@
+from __future__ import annotations
+
+import functools
+import os
+import sys
+import threading
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from sandbox_executor.calibration_outcome import latest_summary_row
+from sandbox_executor.calibration_rows import is_execution_row
+from sandbox_executor.entrypoint.execution_args import ExecutionArgs
+from sandbox_executor.entrypoint.executor import seams as executor_seams
+from sandbox_executor.entrypoint.test_failure_loop import LoopOutcome
+from sandbox_executor.entrypoint.test_measurement import TestMeasurement
+from sandbox_executor.flow import dispatch as flow_dispatch
+from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult, StageStatus
+from sandbox_executor.flow.review import local_tests
+from sandbox_executor.flow.review.background_measurement_record import BackgroundResult, record_background_result
+from sandbox_executor.flow.review.background_test_measurement import (
+    _ATTACHED_ATTR,
+    BackgroundSuite,
+    BackgroundTestMeasurement,
+    attached_measurement,
+    run_with_background_measurement,
+)
+from sandbox_executor.flow.review.ci_evidence import apply_local_test_evidence
+from sandbox_executor.flow.test_evidence import _effective_exit_code
+from sandbox_executor.git import run_git
+from sandbox_executor.ledger.merged import read_merged_rows
+
+from scripts.check_stage3_unmeasured_streak import trailing_unmeasured_streak
+from tests.flow.helpers import _append_jsonl, _git
+
+EXECUTION_BRANCH = "I-1-x/P-2-a-b/E-3-a-b/_"
+FAILING_ID = "tests/test_a.py::test_x"
+PASSED = TestMeasurement(1.0, 10, 0, 0, 0, None, "10 passed", seconds=300.0)
+SUITE = functools.partial(
+    BackgroundSuite, runner_type=lambda session: session, measurement_type=TestMeasurement, wait_seconds=60.0
+)
+GREEN_CI = {"source": "github_cli", "total": 1, "passed": 1, "failed": 0, "pending": 0, "all_passed": True}
+
+
+@pytest.fixture(autouse=True)
+def no_foreground_suite(monkeypatch: pytest.MonkeyPatch) -> None:
+    def refuse(*_args: Any, **_kwargs: Any) -> TestMeasurement:
+        raise AssertionError("a second suite run started")
+
+    monkeypatch.setattr(local_tests, "run_measurement", refuse)
+    monkeypatch.setattr(local_tests, "_review_failure_loop", lambda *_: None)
+    monkeypatch.setattr(local_tests, "run_git", run_git)
+
+
+@pytest.fixture
+def repo(tmp_path: Path) -> Path:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "main")
+    (repo / "a.txt").write_text("a\n", encoding="utf-8")
+    _git(repo, "add", "a.txt")
+    _git(repo, "commit", "-q", "-m", "base")
+    return repo
+
+
+def _ledger(repo: Path) -> Path:
+    return repo / "holon-knowledge" / "ledger" / "executions.jsonl"
+
+
+def _context(repo: Path, *, marker: str = "background_pending", **switches: Any) -> FlowContext:
+    head = _git(repo, "rev-parse", "HEAD")
+    _append_jsonl(
+        _ledger(repo),
+        {
+            "execution_id": "E-3-a-b",
+            "status": "success",
+            "summary": "stage 3",
+            "created_at": "2020-01-01T00:00:00Z",
+            "ledger_revision": 1,
+            "head_sha": head,
+            "test_pass_rate": None,
+            "test_source": "stage_3",
+            "test_measurement": marker,
+        },
+    )
+    switches.setdefault("background_test_measurement", True)
+    context = FlowContext(token_reduce=False, target_worktree=str(repo), execution_branch=EXECUTION_BRANCH, **switches)
+    payload = {"head_sha": head, "exit_code": 0, "test_pass_rate": None, "test_run_error": "deferred"}
+    context.stage_results["execute"] = StageResult(FlowStage.EXECUTE, StageStatus.SUCCESS, payload=payload)
+    return context
+
+
+def _measured(measurement: TestMeasurement) -> Any:
+    return lambda _checkout, **_kwargs: measurement
+
+
+def _started(context: FlowContext, suite: BackgroundSuite) -> BackgroundTestMeasurement:
+    head = context.stage_results["execute"].payload["head_sha"]
+    measurement = BackgroundTestMeasurement(head, suite, lambda result: record_background_result(context, result))
+    measurement.start(context.target_worktree)
+    setattr(context, _ATTACHED_ATTR, measurement)
+    return measurement
+
+
+def _gate_evidence(context: FlowContext, probe: dict[str, Any]) -> tuple[float | None, bool]:
+    head = _git(Path(context.target_worktree), "rev-parse", "HEAD")
+    gate = local_tests._ReviewTestGate(context, context.target_worktree, pr_head=lambda _t: head)
+    rate, failed = gate.evidence(probe)
+    apply_local_test_evidence(probe, failed, rate, False, False)
+    return rate, failed
+
+
+def _background_rows(repo: Path) -> list[dict[str, Any]]:
+    return [row for row in read_merged_rows(str(_ledger(repo))) if row.get("test_measurement") == "background"]
+
+
+class _HangingProcess:
+    pid = 4242
+
+    def __init__(self) -> None:
+        self.killed = threading.Event()
+        self.returncode: int | None = None
+
+    def communicate(self, timeout: float | None = None) -> tuple[str, str]:
+        self.killed.wait(30)
+        self.returncode = -9
+        return "", ""
+
+    def poll(self) -> int | None:
+        return self.returncode
+
+
+def _hanging_suite(process: _HangingProcess, kills: list[tuple[int, int]], wait_seconds: float) -> BackgroundSuite:
+    def measure(checkout: str, runner: Any) -> TestMeasurement:
+        result = runner(["pytest"], checkout, 30.0, None)
+        return TestMeasurement(None, None, None, None, result.returncode, "no pytest summary line", "")
+
+    def kill_group(pid: int, signal_number: int) -> None:
+        kills.append((pid, signal_number))
+        process.killed.set()
+
+    return SUITE(measure, wait_seconds=wait_seconds, spawn=lambda *_a, **_k: process, kill_group=kill_group)
+
+
+def test_stage_3_with_the_flag_defers_the_full_suite_and_records_not_yet_measured(monkeypatch):
+    precheck = TestMeasurement(1.0, 2, 0, 0, 0, None, "", mode="targeted", seconds=2.0)
+    monkeypatch.setattr(executor_seams, "run_impacted_precheck", lambda *_a, **_k: precheck)
+    monkeypatch.setattr(executor_seams, "measure_executor_tests", lambda *_a, **_k: pytest.fail("full suite ran"))
+    monkeypatch.setattr(executor_seams, "touch_set_from_plan", lambda _plan: ["src/a.py"])
+    args = ExecutionArgs.from_argv(["executor", "plan/_", "codex", "m", "--background-test-measurement"])
+    run = SimpleNamespace(args=args, repo_dir="/w", repo=None, exec_status="success", plan_content="plan")
+
+    fields = executor_seams.measure_run_tests(run, None)
+
+    assert (args.background_test_measurement, args.plan_branch) == (True, "plan/_")
+    assert fields["test_pass_rate"] is None
+    assert (fields["test_measurement"], fields["test_source"], fields["test_mode"]) == (
+        "background_pending",
+        "stage_3",
+        "full",
+    )
+    assert fields["test_runs"] == [{"source": "impacted_precheck", "test_mode": "targeted", "test_seconds": 2.0}]
+    assert _effective_exit_code({"exit_code": 0, **fields}) == 0
+
+
+def test_stage_3_with_the_flag_still_records_a_failed_precheck(monkeypatch):
+    precheck = TestMeasurement(0.5, 1, 1, 0, 1, None, "", mode="targeted", seconds=2.0)
+    monkeypatch.setattr(executor_seams, "run_impacted_precheck", lambda *_a, **_k: precheck)
+    monkeypatch.setattr(executor_seams, "touch_set_from_plan", lambda _plan: ["src/a.py"])
+    args = ExecutionArgs.from_argv(["executor", "plan/_", "codex", "m", "--background-test-measurement"])
+    run = SimpleNamespace(args=args, repo_dir="/w", repo=None, exec_status="success", plan_content="plan")
+
+    fields = executor_seams.measure_run_tests(run, None)
+
+    assert (fields["test_pass_rate"], fields["test_exit_code"]) == (0.5, 1)
+    assert "test_measurement" not in fields
+
+
+@pytest.mark.parametrize(
+    ("switches", "executor_args"),
+    [
+        ({}, ["b"]),
+        ({"background_test_measurement": True}, ["b", "--background-test-measurement"]),
+        ({"background_test_measurement": True, "targeted_review_tests": True}, ["b"]),
+        ({"background_test_measurement": True, "dry_run": True}, ["b"]),
+    ],
+)
+def test_only_the_executor_receives_the_flag_and_only_while_it_is_active(switches, executor_args):
+    context = FlowContext(token_reduce=False, **switches)
+
+    assert flow_dispatch._role_arguments(context, "executor", ["b"]) == executor_args
+    assert "--background-test-measurement" not in flow_dispatch._role_arguments(context, "review-loop", ["b"])
+    assert flow_dispatch._role_arguments(context, "planner", ["b"]) == ["b"]
+
+
+def test_background_child_runs_in_temporary_checkout(repo):
+    before = (
+        _git(repo, "worktree", "list", "--porcelain"),
+        _git(repo, "rev-parse", "HEAD"),
+        _git(repo, "status", "--porcelain"),
+    )
+    seen: list[str] = []
+    code = "import os; print(os.getcwd()); print(os.popen('git rev-parse HEAD').read())"
+
+    def measure(checkout: str, runner: Any) -> TestMeasurement:
+        seen.extend(runner([sys.executable, "-c", code], checkout, 30.0, None).stdout.split())
+        return PASSED
+
+    measurement = BackgroundTestMeasurement(_git(repo, "rev-parse", "HEAD"), SUITE(measure))
+    measurement.start(str(repo))
+    result = measurement.result_for(_git(repo, "rev-parse", "HEAD"))
+    measurement.close()
+
+    assert result is not None and result.passed
+    assert seen[1] == _git(repo, "rev-parse", "HEAD")
+    assert Path(seen[0]).resolve() != repo.resolve() and not Path(seen[0]).exists()
+    assert (
+        _git(repo, "worktree", "list", "--porcelain"),
+        _git(repo, "rev-parse", "HEAD"),
+        _git(repo, "status", "--porcelain"),
+    ) == before
+
+
+def test_a_passing_run_approves_over_green_ci_and_records_a_later_summary_row(repo):
+    context = _context(repo)
+    clock = iter([0.0, 100.0, 130.0]).__next__
+    _started(context, SUITE(_measured(PASSED), clock=clock))
+
+    rate, failed = _gate_evidence(context, dict(GREEN_CI))
+
+    assert (rate, failed) == (1.0, False)
+    rows = read_merged_rows(str(_ledger(repo)))
+    latest = latest_summary_row([row for row in rows if is_execution_row(row, "E-3-a-b")])
+    assert (latest["test_pass_rate"], latest["test_measurement"], latest["head_sha"]) == (
+        1.0,
+        "background",
+        _git(repo, "rev-parse", "HEAD"),
+    )
+    assert (latest["summary"], latest["ledger_revision"], latest["test_source"]) == ("stage 3", 2, "stage_3")
+    assert (latest["test_waited_seconds"], latest["test_saved_seconds"]) == (30.0, 270.0)
+    assert trailing_unmeasured_streak(rows) == 0
+    timing = context.step_timings["background_test_measurement"]
+    assert (timing["wall_seconds"], timing["metadata"]["saved_seconds"]) == (300.0, 270.0)
+    assert any("passed in 300.0s; review waited 30.0s; saved 270.0s." in line for line in context.logs)
+
+
+def test_a_failing_run_blocks_green_ci_and_hands_the_failing_names_to_the_resolver(repo, monkeypatch):
+    failing = local_tests._MeasurementWithOutput(
+        **vars(TestMeasurement(0.9, 9, 1, 0, 1, None, "", seconds=5.0)), full_output=f"FAILED {FAILING_ID}"
+    )
+    outcome = LoopOutcome("unresolved", failing, "introduced", failing_ids=(FAILING_ID,), signature="sig")
+    loop = SimpleNamespace(run=lambda *_a: outcome, ports=None)
+    monkeypatch.setattr(local_tests, "_review_failure_loop", lambda *_: loop)
+    context = _context(repo)
+    _started(context, SUITE(_measured(failing)))
+    probe = dict(GREEN_CI)
+
+    assert _gate_evidence(context, probe) == (0.9, True)
+    assert probe["all_passed"] is False
+    assert probe["test_failure"]["failing_ids"] == [FAILING_ID]
+    assert probe["local_test_excerpt"].startswith(f"failing: {FAILING_ID}")
+
+
+def test_a_timed_out_run_withholds_approval_over_green_ci_and_leaves_nothing_behind(repo):
+    context = _context(repo)
+    process, kills = _HangingProcess(), []
+    _started(context, _hanging_suite(process, kills, wait_seconds=0.0))
+    probe = dict(GREEN_CI)
+
+    rate, failed = _gate_evidence(context, probe)
+    attached_measurement(context).close()
+
+    assert (rate, failed, probe["all_passed"]) == (None, True, False)
+    assert "did not finish within 0 seconds" in probe["test_run_error"]
+    assert kills == [(4242, 9)]
+    assert _background_rows(repo) == [] and _git(repo, "worktree", "list", "--porcelain").count("worktree ") == 1
+
+
+def test_a_run_that_cannot_start_withholds_approval(repo):
+    context = _context(repo)
+    context.stage_results["execute"].payload["head_sha"] = "0" * 40
+    measurement = BackgroundTestMeasurement("0" * 40, SUITE(_measured(PASSED)))
+    measurement.start(str(repo))
+
+    result = measurement.result_for("0" * 40)
+    measurement.close()
+
+    assert result is not None and result.blocks
+    assert "could not be created" in result.outcome()
+
+
+def test_a_superseded_head_is_judged_by_todays_rules_and_gets_no_row(repo, monkeypatch):
+    context = _context(repo)
+    _started(context, SUITE(_measured(PASSED)))
+    (repo / "b.txt").write_text("b\n", encoding="utf-8")
+    _git(repo, "add", "b.txt")
+    _git(repo, "commit", "-q", "-m", "resolver")
+    foreground = []
+    monkeypatch.setattr(local_tests, "run_measurement", lambda *_a, **_k: foreground.append(1) or PASSED)
+
+    rate, failed = _gate_evidence(context, {"source": "local_tests"})
+    attached_measurement(context).close()
+
+    assert (rate, failed, foreground) == (1.0, False, [1])
+    assert _background_rows(repo) == []
+
+
+def test_a_ledger_only_successor_keeps_the_result(repo):
+    context = _context(repo)
+    measurement = _started(context, SUITE(_measured(PASSED)))
+    tested = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "commit", "-q", "--allow-empty", "-m", "ledger")
+    gate = local_tests._ReviewTestGate(context, str(repo))
+    gate.advance_ledger_head(tested, _git(repo, "rev-parse", "HEAD"))
+
+    assert gate.evidence({"source": "local_tests"}) == (1.0, False)
+    measurement.close()
+
+
+@pytest.mark.parametrize("ending", ["success", "halt", "error"])
+def test_stage_4_leaves_no_suite_process_and_no_checkout_on_any_path(repo, ending):
+    context = _context(repo)
+    process, kills = _HangingProcess(), []
+
+    def review() -> str:
+        assert attached_measurement(context) is not None
+        if ending == "error":
+            raise RuntimeError("review crashed")
+        return ending
+
+    if ending == "error":
+        with pytest.raises(RuntimeError):
+            run_with_background_measurement(context, review, lambda: _hanging_suite(process, kills, 60.0))
+    else:
+        assert run_with_background_measurement(context, review, lambda: _hanging_suite(process, kills, 60.0)) == ending
+
+    assert attached_measurement(context) is None
+    assert process.returncode == -9 and kills == [(4242, 9)]
+    assert _git(repo, "worktree", "list", "--porcelain").count("worktree ") == 1
+    assert not any(name.startswith("holon-background-tests-") for name in os.listdir(os.path.dirname(repo)))
+
+
+def test_a_resume_reuses_a_recorded_passing_row_and_otherwise_measures_again(repo):
+    context = _context(repo)
+    result = BackgroundResult(_git(repo, "rev-parse", "HEAD"), PASSED, 300.0, 0.0)
+    record_background_result(context, result)
+    record_background_result(context, result)
+
+    reused = run_with_background_measurement(
+        context,
+        lambda: attached_measurement(context).result_for(_git(repo, "rev-parse", "HEAD")),
+        lambda: SUITE(lambda *_a, **_k: pytest.fail("spawned")),
+    )
+    spawned: list[str] = []
+    fresh = _context(repo, marker="background_pending")
+    fresh.execution_branch = "I-1-x/P-2-a-b/E-4-a-b/_"
+    _append_jsonl(
+        _ledger(repo),
+        {"execution_id": "E-4-a-b", "created_at": "2020-01-01T00:00:00Z", "test_measurement": "background_pending"},
+    )
+    run_with_background_measurement(
+        fresh,
+        lambda: attached_measurement(fresh).result_for(_git(repo, "rev-parse", "HEAD")),
+        lambda: SUITE(lambda c, **_k: spawned.append(c) or PASSED),
+    )
+
+    assert len(_background_rows(repo)) == 2
+    assert reused.passed and reused.waited_seconds == 0.0
+    assert len(spawned) == 1
+
+
+@pytest.mark.parametrize(
+    "switches",
+    [
+        {"background_test_measurement": False},
+        {"targeted_execute_tests": True},
+        {"targeted_review_tests": True},
+        {"dry_run": True},
+        {"intent_data": {"parent_intent_id": "I-1-parent/_"}},
+    ],
+)
+def test_an_inactive_switch_runs_the_review_directly(repo, switches):
+    context = _context(repo, **switches)
+
+    assert (
+        run_with_background_measurement(context, lambda: "reviewed", lambda: pytest.fail("suite built")) == "reviewed"
+    )
+
+
+def test_a_stage_3_result_that_was_measured_starts_no_background_run(repo):
+    context = _context(repo, marker="")
+
+    assert (
+        run_with_background_measurement(context, lambda: "reviewed", lambda: pytest.fail("suite built")) == "reviewed"
+    )

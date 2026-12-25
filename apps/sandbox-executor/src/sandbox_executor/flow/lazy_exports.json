@@ -803,6 +803,24 @@
     "record_pipeline_gate",
     "reusable_approved_reviewers"
   ],
+  "sandbox_executor.flow.review.background_measurement_record": [
+    "BACKGROUND",
+    "BACKGROUND_PENDING",
+    "BackgroundResult",
+    "STEP_NAME",
+    "background_summary_row",
+    "record_background_result",
+    "recorded_background_rows",
+    "recorded_passing_row",
+    "worktree_execution_rows"
+  ],
+  "sandbox_executor.flow.review.background_test_measurement": [
+    "BackgroundSuite",
+    "BackgroundTestMeasurement",
+    "attached_measurement",
+    "run_with_background_measurement",
+    "suite_wait_bound"
+  ],
   "sandbox_executor.flow.review.carried_findings": [
     "CarriedPass",
     "carried_blocker",
@@ -972,7 +990,8 @@
     "TEST_SOURCE_REVIEW_LOCAL",
     "TEST_SOURCE_STAGE_3",
     "choose_evidence",
-    "has_pass_marker"
+    "has_pass_marker",
+    "stage_3_pre_existing_ids"
   ],
   "sandbox_executor.flow.review.ids": [
     "build_review_id"
@@ -999,6 +1018,9 @@
     "UNATTRIBUTED_BLOCKER",
     "local_test_failure_finding",
     "parked_record_from_ci_status"
+  ],
+  "sandbox_executor.flow.review.local_tests": [
+    "background_suite"
   ],
   "sandbox_executor.flow.review.loop": [
     "_loop_status",

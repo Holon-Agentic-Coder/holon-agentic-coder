@@ -155,7 +155,8 @@ def test_a_real_conflicting_executions_ledger_is_resolved_and_staged(tmp_path):
 def test_a_non_ledger_conflict_is_left_for_the_caller_to_abort(tmp_path):
     repo = _conflicting_repo(tmp_path, extra_conflict=True)
 
-    assert resolve_ledger_only_conflicts(str(repo)) is False
+    with pytest.raises(ConflictResolutionError, match="outside holon-knowledge/ledger/.*src.txt"):
+        resolve_ledger_only_conflicts(str(repo))
     assert "executions.jsonl" in _git(repo, "diff", "--name-only", "--diff-filter=U")
 
 
@@ -238,6 +239,7 @@ def test_a_rewritten_theirs_row_leaves_the_normalisation_conflict_unresolved(tmp
     )
     before = (repo / "holon-knowledge" / "ledger" / "executions.jsonl").read_bytes()
 
-    assert resolve_ledger_only_conflicts(str(repo)) is False
+    with pytest.raises(ConflictResolutionError, match="executions.jsonl refused: .*not append-only"):
+        resolve_ledger_only_conflicts(str(repo))
 
     assert (repo / "holon-knowledge" / "ledger" / "executions.jsonl").read_bytes() == before

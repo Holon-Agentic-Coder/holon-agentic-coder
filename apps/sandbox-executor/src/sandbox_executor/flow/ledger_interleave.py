@@ -74,18 +74,25 @@ def _staged_lines(repo_dir: str, stage: int, path: str) -> list[str]:
     return [line for line in res.stdout.splitlines() if line.strip()]
 
 
+def _resolve_ledger_file(repo_dir: str, path: str) -> None:
+    try:
+        lines = interleave_ledger_rows(*(_staged_lines(repo_dir, stage, path) for stage in (1, 2, 3)))
+    except ConflictResolutionError as exc:
+        raise ConflictResolutionError(f"{path} refused: {exc}") from exc
+    with open(os.path.join(repo_dir, path), "w", encoding="utf-8") as f:
+        f.write("".join(f"{line}\n" for line in lines))
+    if run_git(["add", path], cwd=repo_dir, check=False).returncode != 0:
+        raise ConflictResolutionError(f"{path} could not be staged after resolution")
+
+
 def resolve_ledger_only_conflicts(repo_dir: str) -> bool:
     res = run_git(["diff", "--name-only", "--diff-filter=U"], cwd=repo_dir, check=False)
     paths = [p.strip() for p in (res.stdout or "").splitlines() if p.strip()] if res.returncode == 0 else []
-    if not paths or any(not (p.startswith(LEDGER_DIR_PREFIX) and p.endswith(".jsonl")) for p in paths):
+    if not paths:
         return False
+    outside_ledger = sorted(p for p in paths if not (p.startswith(LEDGER_DIR_PREFIX) and p.endswith(".jsonl")))
+    if outside_ledger:
+        raise ConflictResolutionError(f"outside holon-knowledge/ledger/*.jsonl: {', '.join(outside_ledger)}")
     for path in paths:
-        try:
-            lines = interleave_ledger_rows(*(_staged_lines(repo_dir, stage, path) for stage in (1, 2, 3)))
-        except ConflictResolutionError:
-            return False
-        with open(os.path.join(repo_dir, path), "w", encoding="utf-8") as f:
-            f.write("".join(f"{line}\n" for line in lines))
-        if run_git(["add", path], cwd=repo_dir, check=False).returncode != 0:
-            return False
+        _resolve_ledger_file(repo_dir, path)
     return True

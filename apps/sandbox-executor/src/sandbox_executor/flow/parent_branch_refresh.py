@@ -94,7 +94,7 @@ def _merge_diverged_remote(context: FlowContext, branch: str, remote_sha: str) -
     return error
 
 
-def refresh_plan_branch(context: FlowContext, branch: str) -> str | None:
+def take_in_remote_plan_branch(context: FlowContext, branch: str) -> str | None:
     worktree = context.target_worktree
     if not _has_origin_remote(worktree):
         return None

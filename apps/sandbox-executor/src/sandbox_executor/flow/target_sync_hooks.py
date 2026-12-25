@@ -9,7 +9,7 @@ from sandbox_executor.flow.conflict_resolver_role import _ConflictCodeResolver
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult
 from sandbox_executor.flow.dispatch import _stage_failure
 from sandbox_executor.flow.git_refs import _track_local_branch
-from sandbox_executor.flow.parent_branch_refresh import refresh_plan_branch
+from sandbox_executor.flow.parent_branch_refresh import take_in_remote_plan_branch
 from sandbox_executor.flow.target_probe import TargetProbe, TargetProbeError, probe_target
 from sandbox_executor.flow.target_sync import _preflight_sync, sync_with_target
 from sandbox_executor.flow.target_sync_branch import (
@@ -221,7 +221,7 @@ def _refreshed_active_branch_ref(
     branch, branch_ref = _active_branch_ref(context.target_worktree, context, stage, boundary)
     if branch_ref is None or not _refreshes_plan_branch(context, stage, boundary, branch):
         return branch, branch_ref, None
-    if (refresh_error := refresh_plan_branch(context, branch)) is not None:
+    if (refresh_error := take_in_remote_plan_branch(context, branch)) is not None:
         blocked = SyncResult("blocked", "", "", "", error=refresh_error)
         return branch, branch_ref, _blocked_stage_failure(context, stage, boundary, branch, blocked)
     return branch, _best_branch_ref(context.target_worktree, branch) or branch_ref, None

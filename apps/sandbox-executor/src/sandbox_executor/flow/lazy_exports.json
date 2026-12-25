@@ -683,6 +683,9 @@
     "git_out",
     "has_conflict_markers"
   ],
+  "sandbox_executor.flow.parent_branch_refresh": [
+    "take_in_remote_plan_branch"
+  ],
   "sandbox_executor.flow.partial_head": [
     "FAILED_EXECUTION_STATUSES",
     "failed_partial_head"

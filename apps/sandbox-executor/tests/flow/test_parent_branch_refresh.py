@@ -14,7 +14,7 @@ from sandbox_executor.flow import (
     target_sync_merge,
 )
 from sandbox_executor.flow.context import FlowContext, FlowStage
-from sandbox_executor.flow.parent_branch_refresh import refresh_plan_branch
+from sandbox_executor.flow.parent_branch_refresh import take_in_remote_plan_branch
 from sandbox_executor.flow.stages.children import _sync_sub_intent_plan_branch
 from sandbox_executor.flow.target_sync_hooks import at_stage_boundary
 from sandbox_executor.flow.target_sync_result import CodeResolution, SyncBoundary
@@ -171,7 +171,7 @@ def test_a_true_conflict_stops_the_flow_and_leaves_both_branches_unchanged(tmp_p
     _git(work, "checkout", "-q", "-b", "elsewhere")
     remote_tip = _push_child_merge(tmp_path, origin, {APP: "x = 9\n"})
 
-    message = refresh_plan_branch(_context(work), PLAN)
+    message = take_in_remote_plan_branch(_context(work), PLAN)
     failure = at_stage_boundary(_context(work), FlowStage.EXECUTE, SyncBoundary.STAGE_START)
 
     assert message is not None and f"plan branch '{PLAN}' conflicts with origin/{PLAN} in {APP}" in message
@@ -208,7 +208,7 @@ def test_a_failed_fetch_stops_with_its_own_message(tmp_path_factory, tmp_path):
     _, work = _repos(tmp_path_factory, tmp_path, CLEAN_TARGET_MOVE)
     _git(work, "remote", "set-url", "origin", str(tmp_path / "missing.git"))
 
-    message = refresh_plan_branch(_context(work), PLAN)
+    message = take_in_remote_plan_branch(_context(work), PLAN)
     failure = at_stage_boundary(_context(work), FlowStage.EXECUTE, SyncBoundary.STAGE_START)
 
     assert message is not None and message.startswith(f"could not fetch plan branch '{PLAN}' from origin")
@@ -221,7 +221,7 @@ def test_a_plan_branch_absent_from_origin_is_left_as_it_is(tmp_path_factory, tmp
     local_tip = _commit_locally(work, {CHILD_FILE: "local = 1\n"}, "local only")
     _git(work, "push", "-q", "origin", "--delete", PLAN)
 
-    assert refresh_plan_branch(_context(work), PLAN) is None
+    assert take_in_remote_plan_branch(_context(work), PLAN) is None
     assert _git(work, "rev-parse", f"refs/heads/{PLAN}") == local_tip
 
 

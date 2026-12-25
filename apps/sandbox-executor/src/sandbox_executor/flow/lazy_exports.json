@@ -766,11 +766,11 @@
     "acceptance_halt_reasons",
     "asked_criteria_for",
     "check_approved_head",
-    "checkpoint_record",
     "covering_record",
     "dispatch_acceptance_check",
     "evaluate_exit_with_acceptance",
     "judged_result",
+    "review_consensus",
     "unmet_findings"
   ],
   "sandbox_executor.flow.review.acceptance_gate": [

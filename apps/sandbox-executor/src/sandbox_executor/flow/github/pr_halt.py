@@ -21,7 +21,11 @@ from sandbox_executor.flow.github.pr_hold_clear import clear_held_pr
 from sandbox_executor.flow.github.pr_lifecycle import open_pr_lifecycle
 from sandbox_executor.flow.github.pr_links import superseded_by_sentence
 from sandbox_executor.flow.issue_criteria import resolve_issue_number
-from sandbox_executor.flow.review.acceptance_check import ACCEPTANCE_FAILURE_KEY, COVERS_HEAD_KEY
+from sandbox_executor.flow.review.acceptance_check import (
+    ACCEPTANCE_FAILURE_KEY,
+    COVERS_HEAD_KEY,
+    review_consensus,
+)
 from sandbox_executor.flow.review.proxy_env import review_proxy_env
 from sandbox_executor.flow.review_restart import approval_stands
 from sandbox_executor.redaction import redact_agent_secrets
@@ -66,13 +70,6 @@ def _comment_has_marker(comments: Any, marker: str) -> bool:
     return any(isinstance(item, dict) and marker in str(item.get("body") or "") for item in comments)
 
 
-def _review_consensus(context: FlowContext) -> dict[str, Any]:
-    review = context.stage_results.get(FlowStage.REVIEW.value)
-    payload = review.payload if review is not None and isinstance(review.payload, dict) else {}
-    consensus = payload.get("consensus")
-    return consensus if isinstance(consensus, dict) else {}
-
-
 def _unmet_in_record(record: Any, head: Any) -> list[tuple[str, str]] | None:
     if not isinstance(record, dict) or not head or head not in (record.get("head_sha"), record.get(COVERS_HEAD_KEY)):
         return None
@@ -82,7 +79,7 @@ def _unmet_in_record(record: Any, head: Any) -> list[tuple[str, str]] | None:
 
 
 def _acceptance_hold(context: FlowContext) -> tuple[str, str] | None:
-    consensus = _review_consensus(context)
+    consensus = review_consensus(context)
     if failure := consensus.get(ACCEPTANCE_FAILURE_KEY):
         return "acceptance-check-failed", f"Acceptance check failed: {failure}"
     if context.dry_run or consensus.get("status") == _MERGED_STATUS or resolve_issue_number(context) is None:

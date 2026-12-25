@@ -90,18 +90,18 @@ def asked_criteria_for(context: FlowContext, github: GitForge) -> list[str] | Ac
     return [str(box["text"]) for box in boxes]
 
 
-def checkpoint_record(context: FlowContext) -> Any:
+def review_consensus(context: FlowContext) -> dict[str, Any]:
     review = context.stage_results.get(FlowStage.REVIEW.value)
     payload = review.payload if review is not None and isinstance(review.payload, dict) else {}
     consensus = payload.get("consensus")
-    return consensus.get(ACCEPTANCE_RECORD_KEY) if isinstance(consensus, dict) else None
+    return consensus if isinstance(consensus, dict) else {}
 
 
 def covering_record(
     rt: _LoopRuntime, state: loop_state._ReviewLoopState, criteria: Sequence[str], head_sha: str
 ) -> dict[str, Any] | None:
     covers = functools.partial(is_bookkeeping_only_move, rt.repo_dir)
-    for record in (state.acceptance_record, checkpoint_record(rt.context)):
+    for record in (state.acceptance_record, review_consensus(rt.context).get(ACCEPTANCE_RECORD_KEY)):
         if isinstance(record, dict) and acceptance_record_reusable(record, criteria, head_sha, covers):
             return dict(record)
     return None

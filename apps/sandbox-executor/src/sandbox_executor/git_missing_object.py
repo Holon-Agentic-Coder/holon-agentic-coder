@@ -23,10 +23,13 @@ _WORDS_BEFORE_THE_OBJECT_ID = (
     r"cannot read '",
     r"could not parse commit ",
     r"unable to parse commit ",
-    r"(?:git upload-pack|remote error: upload-pack): not our ref ",
 )
 # why: git says these also of an id it was handed, so they tell of a missing object only when the caller typed none
-_WORDS_ALSO_ECHOING_A_TYPED_ID = (r"bad object ", r".*trying to write ref '.+' with nonexistent object ")
+_WORDS_ALSO_ECHOING_A_TYPED_ID = (
+    r"bad object ",
+    r".*trying to write ref '.+' with nonexistent object ",
+    r"(?:git upload-pack|remote error: upload-pack): not our ref ",
+)
 # why: git says these also of an existing blob named where it needs a tree, as archive HEAD:a.txt does; one local
 # why: read tells the two apart, and none does for a remote, whose line with the second wording gets no note
 _LOCAL_WORDS_ALSO_SAID_OF_A_BLOB = (r"unable to read tree \(?", r"not a tree object: ")

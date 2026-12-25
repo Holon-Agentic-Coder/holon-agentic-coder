@@ -244,6 +244,9 @@ def test_a_local_clone_of_a_repository_missing_its_tip_commit_names_the_commit_i
         ["show", ABSENT_OBJECT.upper()],
         ["update-ref", "refs/heads/other", ABSENT_OBJECT],
         ["push", "-q", ".", f"{ABSENT_OBJECT}:refs/heads/other"],
+        ["fetch", "-q", ".", ABSENT_OBJECT],
+        ["fetch", "-q", ".", f"{ABSENT_OBJECT.upper()}:refs/heads/other"],
+        ["pull", "-q", ".", ABSENT_OBJECT],
     ],
 )
 def test_an_expected_probe_for_an_object_that_does_not_exist_is_unchanged(tmp_path: Path, arguments: list[str]) -> None:
@@ -263,7 +266,6 @@ def test_an_expected_probe_for_an_object_that_does_not_exist_is_unchanged(tmp_pa
     [
         "error: could not parse commit {id}",
         "error: cannot read '{id}'",
-        "fatal: remote error: upload-pack: not our ref {id}",
         "remote: error: invalid object 100644 {id} for 'a.txt'",
         "remote: fatal: unable to read tree ({id})",
         "fatal: not a tree object: {id}",
@@ -283,6 +285,8 @@ def test_a_wording_real_git_prints_after_another_listed_line_or_for_a_remote_nam
         "unable to read {id}",
         "fatal: bad object {id}",
         "fatal: trying to write ref 'refs/heads/main' with nonexistent object {id}",
+        "fatal: git upload-pack: not our ref {id}",
+        "fatal: remote error: upload-pack: not our ref {id}",
         "remote: fatal: not a tree object: {id}",
         "fatal: Not a valid object name {id}",
         "fatal: Could not parse object '{id}'.",
@@ -300,6 +304,8 @@ _ID_ECHOING_LINES = [
     "fatal: trying to write ref 'refs/remotes/origin/main' with nonexistent object {id}",
     "fatal: update_ref failed for ref 'HEAD': cannot update ref 'refs/heads/main': "
     "trying to write ref 'refs/heads/main' with nonexistent object {id}",
+    "fatal: git upload-pack: not our ref {id}",
+    "fatal: remote error: upload-pack: not our ref {id}",
 ]
 
 
@@ -311,6 +317,7 @@ _ID_ECHOING_LINES = [
         (["git", "show", ANY_OBJECT], False),
         (["git", "show", ANY_OBJECT.upper()], False),
         (["git", "push", "origin", f"{ANY_OBJECT}:refs/heads/main"], False),
+        (["git", "fetch", "origin", ANY_OBJECT], False),
         (["git", "update-ref", "--stdin", f"update refs/heads/main {ANY_OBJECT}\n"], False),
         (None, False),
     ],

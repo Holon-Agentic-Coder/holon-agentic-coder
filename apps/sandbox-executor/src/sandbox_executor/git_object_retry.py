@@ -10,11 +10,11 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from sandbox_executor.git_retry_proof import commit_landed
 from sandbox_executor.git_retry_state import (
     READ_ONLY_SUBCOMMANDS,
     GitProbe,
     RetryProof,
-    commit_landed,
     record_before,
     retry_refusal,
     split_global_options,
@@ -123,13 +123,20 @@ def is_retry_safe(command: Sequence[str]) -> bool:
     return split.subcommand in _RETRY_SAFE_WRITERS or split.subcommand in READ_ONLY_SUBCOMMANDS
 
 
+def _commit_landed(command: Sequence[str], before: RetryProof | None, probe: GitProbe | None) -> bool:
+    split = split_global_options(command)
+    if split is None or split.subcommand != "commit" or before is None or probe is None or len(before.values) != 1:
+        return False
+    return commit_landed(probe.read, split.global_options, before.values[0])
+
+
 def _refusal(command: Sequence[str], before: RetryProof | None, probe: GitProbe | None) -> tuple[str, bool]:
     if not is_retry_safe(command):
         return f"not run again: git {git_subcommand(command) or 'command'} is not on the retry list", False
     refusal = retry_refusal(command, before, probe)
     if refusal is None:
         return "", False
-    if commit_landed(command, before, probe):
+    if _commit_landed(command, before, probe):
         return "", True
     return f"not run again: {refusal}", False
 

@@ -86,6 +86,22 @@ _CLONE_FLAGS = frozenset(
     }
 )
 
+_STANDARD_INPUT_OPTIONS = frozenset({"--stdin", "--batch", "--batch-check", "--batch-command"})
+_OPTIONS_NAMING_A_FILE = frozenset({"-F", "--file", "--pathspec-from-file"})
+_STANDARD_INPUT_AS_FILE = "-"
+_ATTACHED_STANDARD_INPUT_FILE = "-F-"
+_END_OF_OPTIONS = "--"
+
+_REWRITTEN_OUTPUT_OPTIONS = {
+    "archive": ("-o", "--output"),
+    "diff": ("--output",),
+    "diff-tree": ("--output",),
+    "log": ("--output",),
+    "show": ("--output",),
+}
+_ATTACHED_ARCHIVE_OUTPUT = "-o"
+_OUTPUT_OPTION_PREFIX = "--output"
+
 _UNREADABLE_PROOF = "the proof could not be read"
 _HEAD_READ = ("rev-parse", "--verify", "-q", "HEAD")
 _INDEX_LISTING = ("ls-files", "--stage")
@@ -143,13 +159,53 @@ def split_global_options(command: Sequence[str]) -> SplitCommand | None:
     return None
 
 
+def _options_before_paths(arguments: Sequence[str]) -> list[str]:
+    options = list(arguments)
+    return options[: options.index(_END_OF_OPTIONS)] if _END_OF_OPTIONS in options else options
+
+
+def reads_standard_input(arguments: Sequence[str]) -> bool:
+    options = _options_before_paths(arguments)
+    for position, token in enumerate(options):
+        option, assigned, value = token.partition("=")
+        if option in _STANDARD_INPUT_OPTIONS or token == _ATTACHED_STANDARD_INPUT_FILE:
+            return True
+        named_file = value if assigned else "".join(options[position + 1 : position + 2])
+        if option in _OPTIONS_NAMING_A_FILE and named_file == _STANDARD_INPUT_AS_FILE:
+            return True
+    return False
+
+
+def _told_output_files(subcommand: str, arguments: Sequence[str]) -> list[str] | None:
+    rewritten_options = _REWRITTEN_OUTPUT_OPTIONS.get(subcommand, ())
+    told_files: list[str] = []
+    tokens = iter(_options_before_paths(arguments))
+    for token in tokens:
+        option, assigned, value = token.partition("=")
+        if token in rewritten_options:
+            told_files.append(next(tokens, ""))
+        elif assigned and option in rewritten_options:
+            told_files.append(value)
+        elif token.startswith(_OUTPUT_OPTION_PREFIX):
+            return None
+        elif _ATTACHED_ARCHIVE_OUTPUT in rewritten_options and token.startswith(_ATTACHED_ARCHIVE_OUTPUT):
+            told_files.append(token.removeprefix(_ATTACHED_ARCHIVE_OUTPUT))
+    return told_files
+
+
+def reader_rewrites_at_most_one_told_file(subcommand: str, arguments: Sequence[str]) -> bool:
+    told_files = _told_output_files(subcommand, arguments)
+    return told_files is not None and len(told_files) <= 1
+
+
 def subprocess_probe(cwd: str | None, env: Mapping[str, str] | None, timeout: float | None = None) -> GitProbe:
     def read(command: list[str]) -> subprocess.CompletedProcess[str] | None:
         try:
             return subprocess.run(
                 command, cwd=cwd, env=env, capture_output=True, text=True, check=False, timeout=timeout
             )
-        except (OSError, subprocess.SubprocessError):
+        # why: a zero-terminated listing holds raw path bytes; a path that is not text makes the read unusable
+        except (OSError, subprocess.SubprocessError, UnicodeDecodeError):
             return None
 
     return GitProbe(read, cwd)
@@ -183,26 +239,28 @@ def quiet_probe(
             return result
         try:
             return fallback(command)
-        except (OSError, subprocess.SubprocessError, RuntimeError):
+        except (OSError, subprocess.SubprocessError, RuntimeError, UnicodeDecodeError):
             return None
 
     return GitProbe(read, cwd)
 
 
-def _read(probe: GitProbe, global_options: list[str], arguments: list[str]) -> subprocess.CompletedProcess[str] | None:
-    result = probe.read(["git", *global_options, *arguments])
+def read_answer(
+    read: GitRead, global_options: list[str], arguments: Sequence[str]
+) -> subprocess.CompletedProcess[str] | None:
+    result = read(["git", *global_options, *arguments])
     if result is None or not isinstance(getattr(result, "stdout", None), str):
         return None
     return result
 
 
-def _listing(probe: GitProbe, global_options: list[str], arguments: list[str]) -> str | None:
-    result = _read(probe, global_options, arguments)
+def read_listing(read: GitRead, global_options: list[str], arguments: Sequence[str]) -> str | None:
+    result = read_answer(read, global_options, arguments)
     return result.stdout if result is not None and result.returncode == 0 else None
 
 
-def read_head(probe: GitProbe, global_options: list[str]) -> str | None:
-    result = _read(probe, global_options, list(_HEAD_READ))
+def read_head(read: GitRead, global_options: list[str]) -> str | None:
+    result = read_answer(read, global_options, _HEAD_READ)
     if result is None:
         return None
     if result.returncode == 0:
@@ -212,8 +270,8 @@ def read_head(probe: GitProbe, global_options: list[str]) -> str | None:
 
 def _proof_value(probe: GitProbe, global_options: list[str], read_arguments: tuple[str, ...]) -> str | None:
     if read_arguments == _HEAD_READ:
-        return read_head(probe, global_options)
-    return _listing(probe, global_options, list(read_arguments))
+        return read_head(probe.read, global_options)
+    return read_listing(probe.read, global_options, read_arguments)
 
 
 def _clone_proof(split: SplitCommand, probe: GitProbe) -> RetryProof:
@@ -290,28 +348,3 @@ def retry_refusal(command: Sequence[str], before: RetryProof | None, probe: GitP
         return None
     split = split_global_options(command)
     return _CHANGED_REASONS.get(split.subcommand if split else "", _UNREADABLE_PROOF)
-
-
-def _has_expected_parent(probe: GitProbe, global_options: list[str], old_head: str) -> bool:
-    parent = _read(probe, global_options, ["rev-parse", "--verify", "-q", "HEAD^1"])
-    if parent is None:
-        return False
-    if old_head:
-        return parent.returncode == 0 and parent.stdout.strip() == old_head
-    parents = _listing(probe, global_options, ["rev-list", "--parents", "-n", "1", "HEAD"])
-    return parent.returncode == 1 and parents is not None and len(parents.split()) == 1
-
-
-def commit_landed(command: Sequence[str], before: RetryProof | None, probe: GitProbe | None) -> bool:
-    split = split_global_options(command)
-    if split is None or split.subcommand != "commit" or before is None or probe is None or len(before.values) != 1:
-        return False
-    old_head = before.values[0]
-    new_head = read_head(probe, split.global_options)
-    if not new_head or new_head == old_head:
-        return False
-    if not _has_expected_parent(probe, split.global_options, old_head):
-        return False
-    # why: the goal names diff-index --cached against the new HEAD as the proof that its tree is the index tree
-    index_matches = _read(probe, split.global_options, ["diff-index", "--cached", "--quiet", "HEAD"])
-    return index_matches is not None and index_matches.returncode == 0

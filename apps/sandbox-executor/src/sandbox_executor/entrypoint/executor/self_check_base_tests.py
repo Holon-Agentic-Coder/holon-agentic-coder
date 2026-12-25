@@ -147,17 +147,17 @@ def _plan_tip_texts(paths: Iterable[str], plan_tip: str, git: GitRunner) -> Call
 
 
 def discovered_tests(
-    worktree: str, selection: ChangeSelection, edited: set[str], git: GitRunner, plan_tip_graph: ImportGraph
+    worktree: str, selection: ChangeSelection, edited: set[str], git: GitRunner, head_graph: ImportGraph
 ) -> SelectedTests:
-    importers = plan_tip_graph.reached_tests(selection.source_paths) if selection.source_paths else ()
+    importers = head_graph.reached_tests(selection.source_paths) if selection.source_paths else ()
     found = dict.fromkeys([*importers, *tests_naming_files(worktree, selection.named_sources, git)])
     unedited = [path for path in found if path not in edited and _is_test_module(path)]
-    reached_by_helpers = plan_tip_graph.reached_tests(selection.changed_helpers) if selection.changed_helpers else ()
+    reached_by_helpers = head_graph.reached_tests(selection.changed_helpers) if selection.changed_helpers else ()
     unrun = (
         *((path, OVER_DISCOVERY_LIMIT) for path in unedited[DEFAULT_IMPACTED_TEST_CAP:]),
         *((path, OVER_DISCOVERY_LIMIT) for path in reached_by_helpers[DEFAULT_IMPACTED_TEST_CAP:]),
-        *((path, STOPPED_REACH) for path in plan_tip_graph.left_out),
-        *((path, UNREADABLE_FILE) for path in plan_tip_graph.unreadable),
+        *((path, STOPPED_REACH) for path in head_graph.left_out),
+        *((path, UNREADABLE_FILE) for path in head_graph.unreadable),
     )
     return SelectedTests(
         tuple(unedited[:DEFAULT_IMPACTED_TEST_CAP]), reached_by_helpers[:DEFAULT_IMPACTED_TEST_CAP], unrun
@@ -170,17 +170,6 @@ def reach_graph(
     if not selection.source_paths and not selection.changed_helpers:
         return ImportGraph()
     return import_graph(worktree, deadline, time.monotonic, plan_tip_text)
-
-
-def unedited_importing_tests(
-    worktree: str, selection: ChangeSelection, change_set: Iterable[str], git: GitRunner
-) -> tuple[list[str], list[str]]:
-    graph = import_graph(worktree, float("inf"), time.monotonic) if selection.source_paths else ImportGraph()
-    discovery = discovered_tests(
-        worktree, ChangeSelection(selection.source_paths, (), selection.named_sources), set(change_set), git, graph
-    )
-    over_limit = [path for path, reason in discovery.unrun if reason == OVER_DISCOVERY_LIMIT]
-    return list(discovery.importers), over_limit
 
 
 def _copy_can_be_placed(worktree: str, copy_path: str) -> bool:

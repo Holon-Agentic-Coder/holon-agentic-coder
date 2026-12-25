@@ -169,6 +169,7 @@ def failing_in_tree(
     not_compared: list[tuple[str, str]] = []
     for test_file in test_files:
         if not os.path.isfile(os.path.join(root, test_file)):
+            not_compared.append((test_file, HELPER_COMPARISON_NOT_POSSIBLE))
             continue
         try:
             result = comparison.budgeted_session(rerun_ids_command((test_file,)), root, UNBOUNDED_TIMEOUT, environment)

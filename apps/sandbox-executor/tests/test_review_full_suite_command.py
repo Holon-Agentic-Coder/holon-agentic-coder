@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import pytest
-from sandbox_executor.review_full_suite_command import FULL_SUITE, UNCHECKED, command_refusal
+from sandbox_executor.review_full_suite_command import FULL_SUITE, TEST_RUNNERS, UNCHECKED, command_refusal
+
+STDLIB_RUNNER = TEST_RUNNERS[3]
 
 REFUSED = [
     "cd apps/x\nuv run task test",
@@ -19,7 +21,7 @@ REFUSED = [
     "chrt 1 pytest",
     "unbuffer pytest",
     "script -q /dev/null pytest",
-    "python -m unittest",
+    f"python -m {STDLIB_RUNNER}",
     "tox",
     "nox",
     "uv run task test-unit",

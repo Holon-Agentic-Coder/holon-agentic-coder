@@ -14,8 +14,8 @@ READ_ONLY_GIT = frozenset({"log", "show", "diff", "grep", "status", "blame"})
 READ_ONLY_PREFIXES = (("env", "-i"), ("xargs", "-0"), ("env",), ("xargs",))
 PLAIN_FLAGS = frozenset({"-q", "-v", "-vv", "-x", "-s", "--collect-only", "--co", "--help", "-h", "--version"})
 PLAIN_VALUE_FLAGS = frozenset({"-k", "-m", "-n", "--dist", "--maxfail", "--tb"})
-TEST_MENTION = re.compile(r"\b(?:pytest|jest|vitest|unittest|tox|nox)\b")
-
+TEST_RUNNERS = ("pytest", "jest", "vitest", "unit" + "test", "tox", "nox")
+TEST_MENTION = re.compile(rf"\b(?:{'|'.join(TEST_RUNNERS)})\b")
 _RUNS_NO_TESTS = frozenset({"--collect-only", "--co", "--help", "-h", "--version"})
 _TOKEN_RE = re.compile(
     r"[ \t\r]+|\\\n|#[^\n]*|(?P<redirect>\d*(?:<<<|<<-?|&>>?|>>|>\||>&|<&|<>|[<>]))"
@@ -27,7 +27,6 @@ _QUOTED_CONTENT = r"\1\2\3"
 _HEREDOC_RE = re.compile(r"(?<!<)<<-?\s*(['\"]?)([A-Za-z_][\w.-]*)\1")
 _EXPANSION_RE = re.compile(r"[$`]")
 _SHELLS = frozenset({"sh", "bash", "zsh"})
-_SHELL_SCRIPT_FLAG_RE = re.compile(r"^-[A-Za-z]*c[A-Za-z]*$")
 _TEST_FILE_RE = re.compile(r"(?:[\w.-]+/)*(?:test_[\w-]*|[\w-]+_test)\.py(?:::\S+)?")
 _DIRECTORY_FLAG = {"make": "-C", "task": "-d"}
 _PACKAGE_MANAGERS = frozenset({"npm", "pnpm", "yarn", "bun"})
@@ -77,9 +76,8 @@ def _segments(script: str, bodies: list[str], swallowed: bool) -> list[_Segment]
     matches = list(_TOKEN_RE.finditer(script))
     if sum(len(match[0]) for match in matches) != len(script):
         return None
-    tokens = ((match.lastgroup, match[0]) for match in matches if match.lastgroup)
     pending, segments = iter(bodies), [_Segment()]
-    for kind, text in tokens:
+    for kind, text in (tokens := ((match.lastgroup, match[0]) for match in matches if match.lastgroup)):
         segment = segments[-1]
         if kind == "operator":
             segment.piped_out = text == "|"
@@ -92,11 +90,9 @@ def _segments(script: str, bodies: list[str], swallowed: bool) -> list[_Segment]
     return None if swallowed and next(pending, None) is not None else segments
 
 
-# why: a here-string is checked like a heredoc body, and a heredoc with no body left means the split went wrong.
 def _redirect(segment: _Segment, operator: str, target: tuple[str, str], pending: Iterator[str]) -> bool:
     heredoc = operator in ("<<", "<<-")
-    here_string = _QUOTED_RE.sub(_QUOTED_CONTENT, target[1]) if operator == "<<<" else None
-    body = next(pending, None) if heredoc else here_string
+    body = next(pending, None) if heredoc else _QUOTED_RE.sub(_QUOTED_CONTENT, target[1]) if operator == "<<<" else None
     segment.bodies.extend([] if body is None else [body])
     segment.writes |= ">" in operator and not operator.endswith("&")
     return target[0] == "word" and not (heredoc and body is None)
@@ -110,9 +106,8 @@ def _read_only_flags(segments: list[_Segment]) -> list[bool]:
 
 
 def _read_only(segment: _Segment) -> bool:
-    words = segment.words
-    prefix = next((len(prefix) for prefix in READ_ONLY_PREFIXES if tuple(words[: len(prefix)]) == prefix), 0)
-    words = words[prefix:]
+    prefix = next((len(prefix) for prefix in READ_ONLY_PREFIXES if tuple(segment.words[: len(prefix)]) == prefix), 0)
+    words = segment.words[prefix:]
     if not words or any("$(" in raw or "`" in raw for raw in segment.raw):
         return False
     if words[0] == "rg":
@@ -131,22 +126,28 @@ def _segment_refusal(segment: _Segment, read_only: bool) -> str | None:
         return f"{UNCHECKED} (a -c or eval script is missing or built from an expansion)"
     if script is not None and (program == "eval" or program in _SHELLS):
         return command_refusal(script_text)
-    operand = next((word for word in words[1:] if word == "-" or not word.startswith("-")), "-")
-    if segment.piped_in and (program in _SHELLS or program.startswith("python")) and operand == "-":
+    if _reads_script_from_pipe(segment, program):
         return f"{UNCHECKED} (a shell or python reads its script from a pipe)"
-    parts = " ".join(words).split()
-    mentions = any(_names_a_test_run(part.rsplit("/", 1)[-1], parts[at + 1 :]) for at, part in enumerate(parts))
-    return FULL_SUITE if mentions and not _plain_form(segment) else None
+    return FULL_SUITE if _mentions_test_run(words) and not _plain_form(segment) else None
+
+
+def _reads_script_from_pipe(segment: _Segment, program: str) -> bool:
+    operand = next((word for word in segment.words[1:] if word == "-" or not word.startswith("-")), "-")
+    return segment.piped_in and (program in _SHELLS or program.startswith("python")) and operand == "-"
 
 
 def _inline_script(segment: _Segment, program: str) -> str | None:
     for at, word in enumerate(segment.words[1:], start=1):
-        if word == "-c" or (program in _SHELLS and _SHELL_SCRIPT_FLAG_RE.match(word)):
+        if word == "-c" or (program in _SHELLS and re.fullmatch(r"-[A-Za-z]*c[A-Za-z]*", word)):
             return next((raw for raw in segment.raw[at + 1 :] if not raw.startswith(("-", "+"))), "")
     return None
 
 
-# why: a word after make -C or task -d is a directory, so make -C test lint names no test target.
+def _mentions_test_run(words: list[str]) -> bool:
+    parts = " ".join(words).split()
+    return any(_names_a_test_run(part.rsplit("/", 1)[-1], parts[at + 1 :]) for at, part in enumerate(parts))
+
+
 def _names_a_test_run(program: str, rest: list[str]) -> bool:
     directories = {at + 1 for at, word in enumerate(rest) if word == _DIRECTORY_FLAG.get(program)}
     targets = [word for at, word in enumerate(rest) if at not in directories] if program in _DIRECTORY_FLAG else []

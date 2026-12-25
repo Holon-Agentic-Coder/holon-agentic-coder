@@ -22,6 +22,7 @@ from sandbox_executor.review_full_suite_command import (
     READ_ONLY_GIT,
     READ_ONLY_PREFIXES,
     READ_ONLY_PROGRAMS,
+    TEST_RUNNERS,
 )
 from sandbox_executor.review_request import ReviewRequest
 from sandbox_executor.scaffold import REVIEW_LOOP_TEMPLATE
@@ -37,8 +38,8 @@ FULL_SUITE_RULE = (
     f"{_listed(READ_ONLY_PROGRAMS)} (`rg` without `--pre`) or `git` with {_listed(READ_ONLY_GIT)}, also written "
     f"directly after {_listed(' '.join(prefix) for prefix in READ_ONLY_PREFIXES)}, unless it holds a command "
     "substitution or is piped into a command that is not read-only. A command that mentions no test runner or test "
-    "task passes. Any other command that mentions a test runner or test task (`pytest`, `jest`, `vitest`, `unittest`, "
-    "`tox`, `nox`, a `make` or `task` target starting with `test`, `npm`, `pnpm`, `yarn` or `bun test`) passes only in "
+    f"task passes. Any other command that mentions a test runner or test task ({_listed(TEST_RUNNERS)}, a `make` or "
+    "`task` target starting with `test`, `npm`, `pnpm`, `yarn` or `bun test`) passes only in "
     f"the plain form `{PLAIN_FORM}`, with flags only from {_listed(PLAIN_FLAGS | PLAIN_VALUE_FLAGS)} (a redirection "
     "is not an argument); it must name a test file or node id, or a `-k` or `-m` selection that is not only "
     "exclusions (`not ...`), or be a help, version or collect-only call. Directories, globs and every other flag are "

@@ -210,8 +210,7 @@ def attached_measurement(context: Any) -> BackgroundTestMeasurement | None:
 
 
 def _pending_commit(context: FlowContext) -> str:
-    switched_on = getattr(context, "background_test_measurement", False) is True
-    if not switched_on or not context.background_measurement_active():
+    if not context.background_measurement_active():
         return ""
     stage_3 = context.stage_results.get("execute")
     payload = (stage_3.payload if stage_3 else None) or {}

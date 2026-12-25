@@ -43,8 +43,7 @@ def _role_arguments(context: FlowContext, role: str, positional_args: list[str])
     if switch and getattr(context, switch, False) is True:
         return [*positional_args, flag]
     background_flag = _BACKGROUND_MEASUREMENT_FLAGS.get(role)
-    switched_on = getattr(context, "background_test_measurement", False) is True
-    if background_flag and switched_on and context.background_measurement_active():
+    if background_flag and context.background_measurement_active():
         return [*positional_args, background_flag]
     return positional_args
 

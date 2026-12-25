@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import contextlib
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 COMMAND_KEYS = ("command", "cmd", "CommandLine", "command_line")
@@ -125,7 +125,17 @@ def extract_argument_keys(raw: Mapping[str, Any]) -> list[str]:
     return sorted(keys)
 
 
-def merge_step_tool_call(previous: Mapping[str, Any] | None, current: dict[str, Any]) -> dict[str, Any]:
+def agy_step_key(step: Mapping[str, Any], fallback: int) -> str:
+    if not isinstance(idx := step.get("step_index"), bool) and isinstance(idx, int):
+        return str(idx)
+    return str(next((v for k in ("step_id", "call_id") if (v := step.get(k)) is not None and v != ""), fallback))
+
+
+def merge_step_tool_call(
+    previous: Mapping[str, Any] | None,
+    current: dict[str, Any],
+    classify_kind: Callable[[str, str], str] | None = None,
+) -> dict[str, Any]:
     if previous is None:
         return current
     merged = dict(current)
@@ -139,6 +149,8 @@ def merge_step_tool_call(previous: Mapping[str, Any] | None, current: dict[str, 
         merged["_lines"] = previous.get("_lines", current.get("_lines"))
     if not isinstance(current.get("_passed"), bool):
         merged["_passed"] = previous.get("_passed", current.get("_passed"))
-    if (not current.get("command") and previous.get("command")) or (not current.get("tool") and previous.get("tool")):
+    if classify_kind is not None and (merged["command"] or merged["tool"]):
+        merged["kind"] = classify_kind(merged["tool"] or "shell", merged["command"])
+    elif (not current.get("command") and previous.get("command")) or (not current.get("tool") and previous.get("tool")):
         merged["kind"] = previous.get("kind", current.get("kind"))
     return merged

@@ -83,9 +83,14 @@ SUBJECT_WORD_CLASSES: dict[str, str] = {
 }
 HANDLING_WORDS = frozenset({"catch", "catches", "catching", "caught", "handler", "handlers", "handle", "handles"})
 READING_WORDS = frozenset({"read", "reads", "reading", "access", "accesses", "accessing", "query", "queries"})
+EXECUTING_WORDS = frozenset(
+    {"run", "runs", "running", "execute", "executes", "executing", "execution", "subprocess", "subprocesses"}
+    | {"command", "commands", "through", "via", "invoke", "invokes", "invoking", "spawn", "spawns", "spawning"}
+)
 SUBJECT_CONTEXTS: dict[str, frozenset[str]] = {
     **dict.fromkeys(("exception", "exceptions"), HANDLING_WORDS),
     **dict.fromkeys(("environment", "env"), READING_WORDS),
+    "shell": EXECUTING_WORDS,
 }
 
 _DOCSTRING_OWNERS = (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)

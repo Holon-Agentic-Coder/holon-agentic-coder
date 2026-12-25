@@ -71,6 +71,7 @@ GOAL_WORDINGS = [
     ("Do not add or remove comments", constructs.COMMENT),
     ("Do not use or mock sleep", constructs.SLEEPING_CALL),
     ("Do not introduce or modify environment reads", constructs.ENVIRONMENT_READ),
+    ("Never run commands in a shell", constructs.SHELL_EXECUTION),
 ]
 PERMITTING_SENTENCES = [
     "Tests may sleep through the injected clock",
@@ -119,6 +120,7 @@ PERMITTING_SENTENCES = [
     "Removing existing comments is forbidden",
     "Mocking sleep is forbidden",
     "Changes to the sleep helper are forbidden",
+    "No new shell scripts",
 ]
 
 

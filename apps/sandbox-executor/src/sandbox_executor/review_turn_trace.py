@@ -11,7 +11,7 @@ from typing import Any
 
 from sandbox_executor.redaction import TRUNCATION_MARKER, redact_command_args
 from sandbox_executor.review_command_words import is_command_call
-from sandbox_executor.review_full_suite_command import plain_full_suite
+from sandbox_executor.review_full_suite_command import acting_segments, runs_full_suite
 from sandbox_executor.review_request import ScopedInputs
 from sandbox_executor.review_scoped_guard import judge_scoped_turn
 from sandbox_executor.turns import TurnResult
@@ -121,7 +121,8 @@ def _ending(turn: TurnResult) -> str:
 
 def _call_text(call: Mapping[str, Any]) -> str:
     kind, command = str(call.get("kind") or "unknown"), str(call.get("command") or "")
-    scope = f" ({'full_suite' if plain_full_suite(command) else 'targeted'})" if kind == "test_run" else ""
+    full_suite = any(map(runs_full_suite, acting_segments(command)))
+    scope = f" ({'full_suite' if full_suite else 'targeted'})" if kind == "test_run" else ""
     seconds = _measured_seconds(call)
     time_taken = "not measured" if seconds is None else f"{seconds:.3f}s"
     subject = command or ", ".join(_strings(call.get("files")) or ())

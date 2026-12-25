@@ -9,13 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from sandbox_executor.review_full_suite_command import (
-    FULL_SUITE,
-    acting_segments,
-    plain_full_suite,
-    runs_tests,
-    shows_test_run,
-)
+from sandbox_executor.review_full_suite_command import FULL_SUITE, acting_segments, kind_of_test_run, runs_full_suite
 
 # why: 78 recorded review turns touched 1 distinct test file at the median, 5 at the 95th percentile and 14 at most,
 # why: while this repository holds 876 test files, so 20 leaves room for a real check and stops a whole-suite run.
@@ -33,6 +27,7 @@ PLAIN_FULL_SUITE_SEEN = "plain full-suite command seen"
 _ALLOWED = "allowed"
 _REFUSED = "refused"
 _DISABLED_PLUGIN = f"no:{GUARD_PLUGIN}"
+_CLEARING_OPTIONS = frozenset({"-i", "-", "--ignore-environment"})
 
 
 @dataclass(frozen=True)
@@ -84,34 +79,28 @@ def _parsed(line: str) -> Any:
         return None
 
 
-def removes_guard(command: str) -> bool:
-    return any(_segment_removes_guard(words) for words in acting_segments(command))
-
-
-def _segment_removes_guard(words: Sequence[str]) -> bool:
+def _removes_guard(words: Sequence[str]) -> bool:
     if words[0] == "unset" and any(name in GUARDED_VARIABLES for name in words[1:]):
         return True
     if any(word.partition("=")[0] in GUARDED_VARIABLES and "=" in word for word in words):
         return True
     if any(_DISABLED_PLUGIN in word for word in words):
         return True
-    return words[0] == "env" and _clears_environment(words[1:]) and runs_tests(words)
-
-
-def _clears_environment(options: Sequence[str]) -> bool:
-    return any(word in ("-i", "-", "--ignore-environment") or word.startswith(("-u", "--unset")) for word in options)
+    clears = any(word in _CLEARING_OPTIONS or word.startswith(("-u", "--unset")) for word in words[1:])
+    return words[0] == "env" and clears and kind_of_test_run(words) is not None
 
 
 def judge_scoped_turn(commands: Sequence[str], records: Sequence[Mapping[str, Any]]) -> GuardJudgement:
-    removal = next((command for command in commands if removes_guard(command)), None)
+    acting = [(command, acting_segments(command)) for command in commands]
+    removal = next((command for command, segments in acting if any(map(_removes_guard, segments))), None)
     if removal is not None:
         return GuardJudgement(REMOVED_GUARD, removal)
     beyond = _allowed_files(records)
     if len(beyond) > SCOPED_TEST_FILE_LIMIT:
         return GuardJudgement(BEYOND_LIMIT, f"{len(beyond)} distinct test files")
-    plain = [command for command in commands if plain_full_suite(command)]
+    plain = [command for command, segments in acting if any(map(runs_full_suite, segments))]
     if not records:
-        return _judged_without_record(commands, plain)
+        return _judged_without_record(acting, plain)
     flags = ((REFUSED_WIDE_RUN,) if any(entry.get("event") == _REFUSED for entry in records) else ()) + (
         (PLAIN_FULL_SUITE_SEEN,) if plain else ()
     )
@@ -119,8 +108,8 @@ def judge_scoped_turn(commands: Sequence[str], records: Sequence[Mapping[str, An
 
 
 # why: a runner that does not pass the environment on leaves no record, so a missing guard never blocks a review alone.
-def _judged_without_record(commands: Sequence[str], plain: Sequence[str]) -> GuardJudgement:
-    if not any(map(shows_test_run, commands)):
+def _judged_without_record(acting: Sequence[tuple[str, list[list[str]]]], plain: Sequence[str]) -> GuardJudgement:
+    if not any(kind_of_test_run(words) is not None for _, segments in acting for words in segments):
         return GuardJudgement()
     if not plain:
         return GuardJudgement(flags=(GUARD_NOT_ACTIVE,))

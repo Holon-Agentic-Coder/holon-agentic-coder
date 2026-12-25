@@ -1,7 +1,13 @@
 from __future__ import annotations
 
 import pytest
-from sandbox_executor.review_full_suite_command import acting_segments, plain_full_suite, shows_test_run
+from sandbox_executor.review_full_suite_command import (
+    PYTEST_RUN,
+    TEST_TASK_RUN,
+    acting_segments,
+    kind_of_test_run,
+    runs_full_suite,
+)
 
 SPELLINGS = [
     "pytest",
@@ -83,7 +89,7 @@ NOT_PLAIN_FULL_SUITE = [
 
 @pytest.mark.parametrize("spelling", SPELLINGS)
 def test_every_pytest_spelling_without_a_selection_is_a_plain_full_suite_command(spelling: str) -> None:
-    assert plain_full_suite(spelling)
+    assert any(map(runs_full_suite, acting_segments(spelling)))
 
 
 @pytest.mark.parametrize("selection", [" tests/test_a.py", " tests/test_a.py::test_x", " -k a", " -m smoke"])
@@ -91,23 +97,28 @@ def test_every_pytest_spelling_without_a_selection_is_a_plain_full_suite_command
 def test_every_pytest_spelling_with_a_selection_is_not_a_plain_full_suite_command(
     spelling: str, selection: str
 ) -> None:
-    assert not plain_full_suite(f"{spelling}{selection}")
-    assert shows_test_run(f"{spelling}{selection}")
+    (words,) = acting_segments(f"{spelling}{selection}")
+    assert not runs_full_suite(words) and kind_of_test_run(words) == PYTEST_RUN
 
 
 @pytest.mark.parametrize("command", PLAIN_FULL_SUITE)
 def test_a_plain_full_suite_command_or_test_task_is_recognised(command: str) -> None:
-    assert plain_full_suite(command)
+    assert any(map(runs_full_suite, acting_segments(command)))
 
 
 @pytest.mark.parametrize("command", NOT_PLAIN_FULL_SUITE)
 def test_a_mention_or_a_narrowed_run_is_not_a_plain_full_suite_command(command: str) -> None:
-    assert not plain_full_suite(command)
+    assert not any(map(runs_full_suite, acting_segments(command)))
 
 
 @pytest.mark.parametrize("command", ["grep -rn pytest", "which pytest", "echo uv run task test", "npm install"])
 def test_a_command_that_only_mentions_a_test_runner_shows_no_test_run(command: str) -> None:
-    assert not shows_test_run(command)
+    assert all(kind_of_test_run(words) is None for words in acting_segments(command))
+
+
+@pytest.mark.parametrize("command", ["uv run task test", "make -C apps/x test-unit", "npm run test", "bun test"])
+def test_a_test_task_is_a_test_run(command: str) -> None:
+    assert [kind_of_test_run(words) for words in acting_segments(command)] == [TEST_TASK_RUN]
 
 
 def test_read_only_segments_and_heredoc_bodies_do_not_act() -> None:

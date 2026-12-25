@@ -10,6 +10,8 @@ from sandbox_executor.review_test_selection import ADDOPTS, addopts_arguments, n
 
 FULL_SUITE = "ran the full test suite"
 PYTEST_SPELLINGS = frozenset({"pytest", "py.test"})
+PYTEST_RUN = "pytest"
+TEST_TASK_RUN = "test task"
 TEST_TASKS = ("task test", "make test", "npm test", "pnpm test", "yarn test", "bun test")
 READ_ONLY_PROGRAMS = frozenset(
     {"grep", "rg", "cat", "head", "tail", "wc", "ls", "echo", "printf", "cd", "pwd", "mkdir", "set", "true"}
@@ -39,16 +41,10 @@ class _Segment:
     piped_out: bool = False
 
 
-def plain_full_suite(command: str) -> bool:
-    return any(_runs_full_suite(words) for words in acting_segments(command))
-
-
-def shows_test_run(command: str) -> bool:
-    return any(map(runs_tests, acting_segments(command)))
-
-
-def runs_tests(words: Sequence[str]) -> bool:
-    return pytest_arguments(words) is not None or _is_test_task(words)
+def kind_of_test_run(words: Sequence[str]) -> str | None:
+    if pytest_arguments(words) is not None:
+        return PYTEST_RUN
+    return TEST_TASK_RUN if _is_test_task(words) else None
 
 
 # why: a read-only command only mentions what it names, so only the other segments act; -c and eval scripts act too.
@@ -79,7 +75,7 @@ def pytest_arguments(words: Sequence[str]) -> list[str] | None:
     return [*(addopts_arguments(settings[-1]) if settings else []), *rest]
 
 
-def _runs_full_suite(words: Sequence[str]) -> bool:
+def runs_full_suite(words: Sequence[str]) -> bool:
     arguments = pytest_arguments(words)
     return _is_test_task(words) if arguments is None else not narrows_tests(arguments)
 

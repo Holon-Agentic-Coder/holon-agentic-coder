@@ -140,8 +140,8 @@ class TestDockerfileUvInstallation:
 
     def test_holon_base_ships_the_pytest_guard_root_owned_before_the_holon_user(self):
         stage = _holon_base_stage(DOCKERFILE_PATH.read_text(encoding="utf-8"))
-        target = f"{GUARD_PLUGIN_DIR}/{GUARD_PLUGIN}.py"
-        copy = re.search(rf"^COPY (?P<flags>(?:--\S+ )*)entrypoint/pytest_guard/{GUARD_PLUGIN}\.py {target}$", stage, re.M)
+        source, target = f"entrypoint/pytest_guard/{GUARD_PLUGIN}.py", f"{GUARD_PLUGIN_DIR}/{GUARD_PLUGIN}.py"
+        copy = re.search(rf"^COPY (?P<flags>(?:--\S+ )*){re.escape(source)} {re.escape(target)}$", stage, re.M)
         assert copy, "holon-base must copy the pytest guard plugin into its own directory"
         assert "--chown=root:root" in copy["flags"] and "--chmod=0644" in copy["flags"]
         assert "holon" not in copy["flags"]

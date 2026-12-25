@@ -9,17 +9,17 @@ from collections.abc import Callable
 from typing import Any, NotRequired, Required, TypedDict, Unpack
 
 from sandbox_executor.calibration_format import repository_prettier_failure
-from sandbox_executor.entrypoint.failure_mode_leftovers import (
-    has_changes_besides_leftovers,
-    is_failure_mode_leftover,
-    untracked_leftover_excludes,
-)
 from sandbox_executor.entrypoint.review_loop_prompt import FindingDisposition, _parse_touch_set
 from sandbox_executor.execution_notes_format import (
     format_own_execution_notes,
     is_own_execution_notes,
     own_execution_notes_for_branch,
     resolver_stage_pathspec,
+)
+from sandbox_executor.failure_mode_leftovers import (
+    has_changes_besides_leftovers,
+    is_failure_mode_leftover,
+    untracked_leftover_excludes,
 )
 from sandbox_executor.flow.review.git_identity import _review_git_env
 from sandbox_executor.flow.review.records import _bounded_error_context

@@ -4,16 +4,16 @@ import os
 import re
 
 from sandbox_executor.agent_runner import SANDBOX_WORKSPACE_MOUNT
-from sandbox_executor.entrypoint.failure_mode_leftovers import (
-    FAILURE_MODES_DIR,
-    is_failure_mode_leftover,
-    is_untracked_failure_mode_leftover,
-)
 from sandbox_executor.entrypoint.partial_resume import (
     ResumeStart,
     intent_branch_tip,
     plan_lineage_refusal,
     resume_from_branch_tip,
+)
+from sandbox_executor.failure_mode_leftovers import (
+    FAILURE_MODES_DIR,
+    is_failure_mode_leftover,
+    is_untracked_failure_mode_leftover,
 )
 from sandbox_executor.git import GitRepository
 from sandbox_executor.ledger.fragments import PENDING_DIR_REL

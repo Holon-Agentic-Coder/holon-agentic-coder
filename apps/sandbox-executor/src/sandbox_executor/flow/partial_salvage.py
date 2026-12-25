@@ -16,7 +16,7 @@ from sandbox_executor.entrypoint.execution_workspace import (
     format_skipped_scratch_message,
     split_sidecar_scratch_paths,
 )
-from sandbox_executor.entrypoint.failure_mode_leftovers import is_untracked_failure_mode_leftover
+from sandbox_executor.failure_mode_leftovers import is_untracked_failure_mode_leftover
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.execution_publish import publish_with_first_row
 from sandbox_executor.flow.git_refs import (

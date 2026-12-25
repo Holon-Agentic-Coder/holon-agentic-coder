@@ -37,6 +37,8 @@ def serialize_reviewer_result(result: ReviewerResult) -> dict[str, Any]:
     }
     if result.elapsed_seconds is not None:
         payload["elapsed_seconds"] = result.elapsed_seconds
+    if result.guard_flags:
+        payload["guard_flags"] = list(result.guard_flags)
     return payload
 
 
@@ -77,6 +79,14 @@ def _deserialize_elapsed_seconds(value: Any) -> float | None:
     return elapsed
 
 
+def _deserialize_guard_flags(value: Any) -> tuple[str, ...]:
+    if value is None:
+        return ()
+    if not isinstance(value, list) or not all(isinstance(flag, str) for flag in value):
+        raise ValueError(f"Invalid guard_flags: {value!r}")
+    return tuple(value)
+
+
 def deserialize_reviewer_result(data: Mapping[str, Any]) -> ReviewerResult:
     raw_status = str(data.get("status", "")).upper()
     try:
@@ -101,6 +111,7 @@ def deserialize_reviewer_result(data: Mapping[str, Any]) -> ReviewerResult:
     report_path = str(data.get("report_path") or "")
     failure_reason = str(data.get("failure_reason") or "") or None
     elapsed_seconds = _deserialize_elapsed_seconds(data.get("elapsed_seconds"))
+    guard_flags = _deserialize_guard_flags(data.get("guard_flags"))
 
     if status is ReviewerStatus.COMPLETED:
         if verdict is None:
@@ -109,11 +120,13 @@ def deserialize_reviewer_result(data: Mapping[str, Any]) -> ReviewerResult:
         return replace(
             ReviewerResult.completed(index, agent, model, report_path, "", parsed),
             elapsed_seconds=elapsed_seconds,
+            guard_flags=guard_flags,
         )
 
     return replace(
         ReviewerResult.failed(index, agent, model, report_path, failure_reason or "unknown failure"),
         elapsed_seconds=elapsed_seconds,
+        guard_flags=guard_flags,
     )
 
 

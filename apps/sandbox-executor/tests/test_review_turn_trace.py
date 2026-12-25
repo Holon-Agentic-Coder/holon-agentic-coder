@@ -122,13 +122,13 @@ def test_secret_arguments_are_masked_on_the_result_and_in_the_written_row(tmp_pa
     [
         ("deploy --auth-token  {0} --dry-run", "deploy --auth-token {1} --dry-run"),
         ("deploy --auth-token \\\n  {0} --dry-run", "deploy --auth-token {1} --dry-run"),
-        ("deploy --auth-token \\ \n{0} --dry-run", "deploy --auth-token {1} {1} --dry-run"),
-        ("deploy --auth-token\t{0}\nls", "deploy --auth-token {1} ls"),
+        ("deploy --auth-token \\ \n{0} --dry-run", "deploy --auth-token {1}\n{1} --dry-run"),
+        ("deploy --auth-token\t{0}\nls", "deploy --auth-token {1}\nls"),
         ('deploy --auth-token "one {0} two" --dry-run', "deploy --auth-token {1} --dry-run"),
         ("deploy --deploy-key='one {0}' --dry-run", "deploy --deploy-key={1} --dry-run"),
         ("deploy --password 'it'\\''s {0}' -v", "deploy --password {1} -v"),
         ("deploy --password one\\ {0} -v", "deploy --password {1} -v"),
-        ("# don't\ndeploy --auth-token 'one {0}' -v", "# don't deploy --auth-token {1} -v"),
+        ("# don't\ndeploy --auth-token 'one {0}' -v", "# don't\ndeploy --auth-token {1} -v"),
         ("bash -c \"deploy --auth-token 'one {0}' -v\"", 'bash -c "deploy --auth-token {1} -v"'),
         ('bash -c "deploy --auth-token \\"one {0}\\" -v"', 'bash -c "deploy --auth-token {1} -v"'),
         ('bash -c "deploy --auth-token {0}" && echo "done"', 'bash -c "deploy --auth-token {1} && echo "done"'),
@@ -209,7 +209,7 @@ def _trace_lines(caplog: pytest.LogCaptureFixture) -> list[str]:
     return [record.getMessage() for record in caplog.records if record.name == review_turn_trace.logger.name]
 
 
-def test_scoped_reviewer_logs_its_inputs_and_each_command_with_its_time(
+def test_scoped_reviewer_logs_its_inputs_and_each_command_with_its_time_before_refusal(
     tmp_path: Path, trace: pytest.LogCaptureFixture
 ) -> None:
     turn = _hosted_turn(
@@ -219,7 +219,7 @@ def test_scoped_reviewer_logs_its_inputs_and_each_command_with_its_time(
         _tool_run(15, None, "Bash", {"command": FULL_SUITE}),
     )
     turns = ScriptedTurns([turn])
-    assert _review(tmp_path, turns).status is ReviewerStatus.COMPLETED
+    assert _review(tmp_path, turns).status is ReviewerStatus.FAILED
     assert _trace_lines(trace) == [
         "Reviewer 2 scoped inputs: files in full: src/app.py; files truncated: src/big.py; "
         "files in the diff only: src/gone.py; addressed findings: SEC-7",
@@ -229,6 +229,12 @@ def test_scoped_reviewer_logs_its_inputs_and_each_command_with_its_time(
         f"Reviewer 2 turn 1 call 3/3: test_run (full_suite) not measured: {FULL_SUITE}",
     ]
     assert turns.commands == [STREAMED_ARGV]
+
+
+def test_a_test_run_the_text_cannot_read_is_labelled_targeted(trace: pytest.LogCaptureFixture) -> None:
+    call = {"kind": "test_run", "command": 'bash -c "$TARGETS"', "duration_seconds": 1.0}
+    log_scoped_turns("iter-1/reviewer-1", [TurnResult(0, tool_calls=(call,))])
+    assert _trace_lines(trace)[1] == 'Reviewer 1 turn 1 call 1/1: test_run (targeted) 1.000s: bash -c "$TARGETS"'
 
 
 def test_full_reviewer_keeps_its_argv_and_logs_no_trace(tmp_path: Path, trace: pytest.LogCaptureFixture) -> None:

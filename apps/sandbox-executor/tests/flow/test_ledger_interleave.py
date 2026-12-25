@@ -403,3 +403,135 @@ def test_a_damaged_base_row_in_one_pending_ledger_refuses_and_names_the_file(tmp
         resolve_ledger_only_conflicts(str(repo))
 
     assert refused in _git(repo, "diff", "--name-only", "--diff-filter=U")
+
+
+@pytest.mark.parametrize(
+    "copied",
+    [[BASE[0], BASE[0], BASE[1]], [BASE[1], BASE[0], BASE[1]]],
+    ids=["inner-copy", "copied-elsewhere-and-left-in-place"],
+)
+def test_a_copy_of_a_base_row_among_the_base_rows_is_refused(copied):
+    with pytest.raises(ConflictResolutionError, match="not append-only: theirs"):
+        interleave_ledger_rows(BASE, [*BASE, _row("o1", "2026-11-03T00:00:00Z")], copied)
+
+
+def test_a_copy_of_a_base_row_appended_after_the_last_base_row_behaves_as_before():
+    ours = [*BASE, _row("o1", "2026-11-03T00:00:00Z")]
+
+    merged = interleave_ledger_rows(BASE, ours, [*BASE, BASE[0]])
+
+    assert merged == ours
+
+
+def _byte_conflict_repo(
+    tmp_path: Path, path: str, ours_tail: bytes, theirs_tail: bytes, theirs_whole: bytes | None = None
+) -> Path:
+    repo = tmp_path / "repo"
+    subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True, capture_output=True)
+    target = repo / path
+    target.parent.mkdir(parents=True)
+    base = "".join(f"{line}\n" for line in BASE).encode()
+    target.write_bytes(base)
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "base")
+    _git(repo, "checkout", "-q", "-b", "theirs")
+    target.write_bytes(base + theirs_tail if theirs_whole is None else theirs_whole)
+    _git(repo, "commit", "-qam", "theirs")
+    _git(repo, "checkout", "-q", "main")
+    target.write_bytes(base + ours_tail)
+    _git(repo, "commit", "-qam", "ours")
+    merge = subprocess.run(["git", "merge", "--no-ff", "--no-edit", "theirs"], cwd=repo, capture_output=True)
+    assert merge.returncode != 0
+    return repo
+
+
+CANONICAL_EXECUTIONS = "holon-knowledge/ledger/executions.jsonl"
+PENDING_EXECUTIONS = "holon-knowledge/ledger/pending/executions/I-1.jsonl"
+OURS_ROW = (_row("o1", "2026-11-03T00:00:00Z") + "\n").encode()
+
+
+@pytest.mark.parametrize(
+    "theirs_tail",
+    [
+        (_row("t1", "2026-11-04T00:00:00Z") + "\r\n").encode(),
+        json.dumps(
+            {"id": "t1", "created_at": "2026-11-04T00:00:00Z", "note": "a" + chr(0x2028) + "b"}, ensure_ascii=False
+        ).encode()
+        + b"\n",
+    ],
+    ids=["crlf-row", "raw-u2028"],
+)
+def test_a_crlf_row_or_a_raw_u2028_keeps_its_bytes_and_the_row_count(tmp_path, theirs_tail):
+    repo = _byte_conflict_repo(tmp_path, CANONICAL_EXECUTIONS, OURS_ROW, theirs_tail)
+
+    assert resolve_ledger_only_conflicts(str(repo)) is True
+
+    merged = (repo / CANONICAL_EXECUTIONS).read_bytes()
+    assert merged == "".join(f"{line}\n" for line in BASE).encode() + OURS_ROW + theirs_tail
+    assert merged.count(b"\n") == len(BASE) + 2
+
+
+def test_a_side_that_turned_its_rows_into_crlf_is_refused_and_left_unchanged(tmp_path):
+    crlf = "".join(f"{line}\r\n" for line in [*BASE, _row("t1", "2026-11-04T00:00:00Z")]).encode()
+    repo = _byte_conflict_repo(tmp_path, CANONICAL_EXECUTIONS, OURS_ROW, b"", theirs_whole=crlf)
+    before = (repo / CANONICAL_EXECUTIONS).read_bytes()
+
+    with pytest.raises(ConflictResolutionError, match="not append-only: theirs"):
+        resolve_ledger_only_conflicts(str(repo))
+
+    assert (repo / CANONICAL_EXECUTIONS).read_bytes() == before
+
+
+def test_a_blank_line_is_refused_and_never_moved(tmp_path):
+    theirs_tail = (_row("t1", "2026-11-04T00:00:00Z") + "\n\n").encode()
+    repo = _byte_conflict_repo(tmp_path, CANONICAL_EXECUTIONS, OURS_ROW, theirs_tail)
+    before = (repo / CANONICAL_EXECUTIONS).read_bytes()
+
+    with pytest.raises(ConflictResolutionError, match=r"executions\.jsonl refused: line 4 of theirs is blank"):
+        resolve_ledger_only_conflicts(str(repo))
+
+    assert (repo / CANONICAL_EXECUTIONS).read_bytes() == before
+
+
+def test_a_broken_json_line_in_a_pending_fragment_stops_the_merge_and_names_the_file(tmp_path):
+    repo = _byte_conflict_repo(tmp_path, PENDING_EXECUTIONS, OURS_ROW, b'{"id": "t1", "created_at": \n')
+
+    with pytest.raises(ConflictResolutionError, match=rf"{re.escape(PENDING_EXECUTIONS)} refused: line 3 of theirs"):
+        resolve_ledger_only_conflicts(str(repo))
+
+    assert PENDING_EXECUTIONS in _git(repo, "diff", "--name-only", "--diff-filter=U")
+
+
+def test_an_untimed_row_stays_behind_its_timed_predecessor_of_its_own_side():
+    ours = [*BASE, _row("o1", "2026-11-05T00:00:00Z")]
+    theirs = [*BASE, _row("t1", "2026-11-03T00:00:00Z"), _row("t-untimed")]
+
+    merged = interleave_ledger_rows(BASE, ours, theirs)
+
+    assert _ids(merged) == ["b1", "b2", "t1", "t-untimed", "o1"]
+
+
+def test_a_leading_untimed_row_that_a_later_timed_row_would_overtake_is_refused():
+    untimed_base = [_row("u-base")]
+    theirs = [*untimed_base, _row("t-untimed"), _row("t1", "2026-11-03T00:00:00Z")]
+
+    with pytest.raises(
+        ConflictResolutionError, match=r"row without created_at has no predecessor on theirs: .*t-untimed"
+    ):
+        interleave_ledger_rows(untimed_base, [*untimed_base, _row("o1", "2026-11-05T00:00:00Z")], theirs)
+
+
+def test_untimed_rows_over_an_untimed_base_keep_their_side_order():
+    ours = [_row("o-untimed")]
+    theirs = [_row("t-untimed-1"), _row("t-untimed-2")]
+
+    assert _ids(interleave_ledger_rows([], ours, theirs)) == ["o-untimed", "t-untimed-1", "t-untimed-2"]
+
+
+def test_an_untimed_row_after_timed_base_rows_that_a_later_timed_row_would_overtake_is_refused():
+    theirs = [*BASE, _row("t-untimed"), _row("t1", "2026-11-03T00:00:00Z")]
+
+    with pytest.raises(
+        ConflictResolutionError, match=r"row without created_at has no predecessor on theirs: .*t-untimed"
+    ):
+        interleave_ledger_rows(BASE, [*BASE, _row("o1", "2026-11-05T00:00:00Z")], theirs)

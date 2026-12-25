@@ -14,6 +14,7 @@ from sandbox_executor.flow.target_sync_merge import (
     unmerged_paths,
 )
 from sandbox_executor.git import run_git
+from sandbox_executor.ledger.promoted_fragment import PromotedFragmentRefused
 
 _ABSENT_REMOTE_REF = "couldn't find remote ref"
 _SHORT_SHA = 12
@@ -38,7 +39,10 @@ def _fast_forward_error(context: FlowContext, branch: str, remote_sha: str) -> s
 
 def _unsettled_conflict_error(worktree: str, branch: str) -> str | None:
     conflicted = unmerged_paths(worktree)
-    outcome = resolve_mechanical(worktree, classify_merge_conflicts(worktree, conflicted))
+    try:
+        outcome = resolve_mechanical(worktree, classify_merge_conflicts(worktree, conflicted))
+    except PromotedFragmentRefused as exc:
+        return f"merge of origin/{branch} into plan branch '{branch}' was aborted: {exc}"
     if outcome.code_paths:
         return (
             f"plan branch '{branch}' conflicts with origin/{branch} in {', '.join(outcome.code_paths)}; "

@@ -36,11 +36,13 @@ from sandbox_executor.flow.review.delta_review_request import build_delta_reques
 from sandbox_executor.review_accounting import accounting_of, restart_review_passes
 from sandbox_executor.review_ensemble import ReviewerVerdict, run_reviewer
 from sandbox_executor.review_ensemble_parallel import reviewer_prompt_suffix, shared_prompt_prefix
-from sandbox_executor.review_ensemble_prompt import build_reviewer_prompt, reviewer_contract
+from sandbox_executor.review_ensemble_prompt import FULL_SUITE_RULE, build_reviewer_prompt, reviewer_contract
 from sandbox_executor.review_ensemble_support import build_review_request
 from sandbox_executor.review_ensemble_types import ParsedTrailer, ReviewCounts, ReviewFinding
+from sandbox_executor.review_full_suite_command import PYTEST_SPELLINGS, TEST_TASKS
 from sandbox_executor.review_report import FindingRow
 from sandbox_executor.review_request import ScopedDelta, ScopedInputs, format_delta_body
+from sandbox_executor.review_scoped_guard import GUARD_PLUGIN, GUARDED_VARIABLES, SCOPED_TEST_FILE_LIMIT
 from sandbox_executor.review_target import ReviewTarget
 from sandbox_executor.turns import TurnResult
 
@@ -388,7 +390,10 @@ def test_scoped_prompt_is_bounded_to_the_fix_and_its_addressed_findings(repo):
     request = _fix_of_sec_7(repo, "line 3 fixed\n")
     prompt = build_reviewer_prompt(TEMPLATE_PATH.read_text(encoding="utf-8"), request, "R/report.md")
     assert f"{BOUNDS_HEADING}: judge only the change diff above" in prompt
-    assert "Never run the full test suite (`uv run task test`, or `uv run pytest` without a test path)" in prompt
+    assert FULL_SUITE_RULE in prompt and f"At most {SCOPED_TEST_FILE_LIMIT} distinct test files" in prompt
+    assert "before any test runs" in prompt and "name the test files, or select with `-k` or `-m`" in prompt
+    assert all(f"`{word}`" in prompt for word in (*PYTEST_SPELLINGS, *TEST_TASKS, *GUARDED_VARIABLES))
+    assert f"`-p no:{GUARD_PLUGIN}`" in prompt
     assert prompt.index(REPORT_NEW_DEFECTS) < prompt.index("Read code outside the diff only to confirm")
     assert prompt.index(BOUNDS_HEADING) < prompt.index("REVIEWER TURN CONTRACT")
     assert "+line 3 fixed" in prompt and "- `SEC-7` (critical, `src/app.py:3`): Line 3 leaks." in prompt
@@ -404,7 +409,8 @@ def test_full_prompt_carries_no_scoped_bounds(repo):
     prefix = shared_prompt_prefix(template, request, reviewer_contract())
     prompt = build_reviewer_prompt(template, request, "R/report.md")
     assert prompt == f"{prefix}\n\n{reviewer_prompt_suffix('R/report.md')}"
-    assert BOUNDS_HEADING not in prompt
+    assert BOUNDS_HEADING not in prompt and FULL_SUITE_RULE not in prompt
+    assert f"At most {SCOPED_TEST_FILE_LIMIT} distinct test files" not in prompt
 
 
 class DiffReadingReviewer:
@@ -416,7 +422,7 @@ class DiffReadingReviewer:
         findings = tuple(self._bare_excepts())
         parsed = ParsedTrailer(ReviewerVerdict.CHANGES_REQUESTED, ReviewCounts(important=len(findings)), findings)
         Path(kwargs["watch_path"]).write_text(report("Read the diff.", parsed if findings else CLEAN), encoding="utf-8")
-        return TurnResult(0)
+        return TurnResult(0, tool_calls=({"kind": "read", "command": "", "files": [APP]},))
 
     def _bare_excepts(self):
         path, line = "", 0

@@ -28,9 +28,16 @@ PACKAGED_INPUTS = (
     "sandbox_executor/image_build_inputs/Dockerfile",
     "sandbox_executor/image_build_inputs/docker-bake.hcl",
     "sandbox_executor/image_build_inputs/entrypoint/role_dispatcher.sh",
+    "sandbox_executor/image_build_inputs/entrypoint/pytest_guard/holon_scoped_guard.py",
 )
 WHEEL_STAMP = f"sandbox_executor/{IMAGE_BUILD_COMMIT_STAMP}"
-SDIST_MEMBERS = ("Dockerfile", "docker-bake.hcl", "entrypoint/role_dispatcher.sh", "hatch_build.py")
+SDIST_MEMBERS = (
+    "Dockerfile",
+    "docker-bake.hcl",
+    "entrypoint/role_dispatcher.sh",
+    "entrypoint/pytest_guard/holon_scoped_guard.py",
+    "hatch_build.py",
+)
 BUILD_PROGRAM = """
 import os, sys
 import hatchling.build as backend

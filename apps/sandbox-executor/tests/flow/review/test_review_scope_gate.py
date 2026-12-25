@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+import pytest
 from sandbox_executor.flow import FlowContext
 from sandbox_executor.flow.review.approval_gates import IterationGates, diff_gate_of, record_iteration_gates
 from sandbox_executor.flow.review.scope_gate import scope_gate_blockers
@@ -48,10 +49,18 @@ def _add_plan_branch(repo: Path, plan_branch: str, touch_set: list[dict[str, Any
     run_git(["checkout", "main"], cwd=str(repo))
 
 
-def _add_widened_execution_branch(repo: Path, code_files: dict[str, str]) -> str:
+def _add_widened_execution_branch(
+    repo: Path, code_files: dict[str, str], correction_fields: dict[str, Any] | None = None
+) -> str:
     run_git(["checkout", "-b", EXECUTION_BRANCH, PLAN_BRANCH], cwd=str(repo))
     plans = repo / PLANS
-    correction = {**PLAN_ROW, "ledger_revision": 2, "replan_for": "P-1-plan", "touch_set": WIDENED_TOUCH_SET}
+    correction = {
+        **PLAN_ROW,
+        "ledger_revision": 2,
+        "replan_for": "P-1-plan",
+        "touch_set": WIDENED_TOUCH_SET,
+        **(correction_fields or {}),
+    }
     ledger = plans.read_text(encoding="utf-8") + json.dumps(correction) + "\n"
     _commit_files(repo, {PLANS: ledger}, "record correction row")
     return _commit_files(repo, code_files, "widened change")
@@ -189,3 +198,79 @@ def test_a_changed_file_in_no_plan_row_or_correction_is_still_refused(tmp_path: 
 
     expected = "changed file outside intent scope and plan touch set: src/stray.py"
     assert scope_gate_blockers(ctx, str(repo), head, base_branch="main") == (expected,)
+
+
+IGNORED_ROW_CASES = [
+    pytest.param(
+        {"plan_id": "P-2-other", "replan_for": "", "supersedes_plan_id": "P-1-plan"},
+        {},
+        "not a row of this plan",
+        id="names-this-plan-only-as-superseded",
+    ),
+    pytest.param({"plan_id": "P-2-other"}, {}, "not a row of this plan", id="names-this-plan-only-as-replan-for"),
+    pytest.param(
+        {"plan_id": "", "replan_for": "", "plan_branch": PLAN_BRANCH}, {}, "no own plan branch", id="no-own-plan-branch"
+    ),
+    pytest.param(
+        {"plan_branch": "I-1-demo/P-2-other/_"},
+        {},
+        "own plan branch names another plan",
+        id="own-plan-branch-names-another-plan",
+    ),
+    pytest.param({"ledger_revision": 1}, {}, "revision not above plan branch", id="revision-equal-to-plan-branch"),
+    pytest.param(
+        {"touch_set": [*WIDENED_TOUCH_SET, {"path": "src/*.py"}]}, {}, "wildcard entry src/*.py", id="wildcard-entry"
+    ),
+    pytest.param(
+        {"touch_set": [*WIDENED_TOUCH_SET, {"path": "docs/"}]}, {}, "directory entry docs/", id="trailing-slash-entry"
+    ),
+    pytest.param(
+        {"touch_set": [*WIDENED_TOUCH_SET, {"path": "src/pkg"}]},
+        {"src/pkg/mod.py": "m = 1\n"},
+        "directory entry src/pkg",
+        id="entry-is-a-directory-at-the-head",
+    ),
+]
+
+
+@pytest.mark.parametrize(("correction_fields", "extra_files", "reason"), IGNORED_ROW_CASES)
+def test_an_execution_branch_row_that_is_no_correction_of_this_plan_is_ignored_and_logged(
+    tmp_path: Path, correction_fields: dict[str, Any], extra_files: dict[str, str], reason: str
+) -> None:
+    repo = _init_repo(tmp_path)
+    _add_plan_branch(repo, PLAN_BRANCH, [{"path": "src/in_scope.py"}])
+    head = _add_widened_execution_branch(repo, {**WIDENED_CHANGE, **extra_files}, correction_fields)
+    ctx = _ctx(repo, {"scope": ["src/in_scope.py"], "target_branch": "main"}, plan_branch=PLAN_BRANCH)
+
+    blockers = scope_gate_blockers(ctx, str(repo), head, base_branch="main")
+
+    assert "changed file outside intent scope and plan touch set: src/widened.py" in blockers
+    assert any(f"Scope gate: ignored execution-branch plan row ({reason}" in line for line in ctx.logs)
+
+
+@pytest.mark.parametrize("excluding_list", ["out_of_scope", "reserved"])
+def test_an_execution_branch_row_naming_a_file_the_intent_excludes_is_ignored_and_logged(
+    tmp_path: Path, excluding_list: str
+) -> None:
+    repo = _init_repo(tmp_path)
+    _add_plan_branch(repo, PLAN_BRANCH, [{"path": "src/in_scope.py"}])
+    head = _add_widened_execution_branch(repo, WIDENED_CHANGE)
+    intent = {"scope": ["src/in_scope.py"], "target_branch": "main", excluding_list: ["src/widened.py"]}
+    ctx = _ctx(repo, intent, plan_branch=PLAN_BRANCH)
+
+    blockers = scope_gate_blockers(ctx, str(repo), head, base_branch="main")
+
+    assert blockers == ("changed file outside intent scope and plan touch set: src/widened.py",)
+    expected = f"excluded by intent: src/widened.py matched the intent's {excluding_list} list"
+    assert any(expected in line for line in ctx.logs)
+
+
+def test_an_execution_branch_row_with_a_malformed_touch_set_never_crashes_or_passes(tmp_path: Path) -> None:
+    repo = _init_repo(tmp_path)
+    _add_plan_branch(repo, PLAN_BRANCH, [{"path": "src/in_scope.py"}])
+    head = _add_widened_execution_branch(repo, WIDENED_CHANGE, {"touch_set": "src/widened.py"})
+    ctx = _ctx(repo, {"scope": ["src/in_scope.py"], "target_branch": "main"}, plan_branch=PLAN_BRANCH)
+
+    blockers = scope_gate_blockers(ctx, str(repo), head, base_branch="main")
+
+    assert blockers == ("changed file outside intent scope and plan touch set: src/widened.py",)

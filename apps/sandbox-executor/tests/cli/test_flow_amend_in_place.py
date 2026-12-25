@@ -284,15 +284,18 @@ def test_checkpoint_without_a_plan_branch_records_no_metadata(repos: InPlaceRepo
     assert repos.row_counts() == [2, 1, 2]
 
 
-def test_sub_intent_flow_keeps_the_earlier_behaviour(repos: InPlaceRepos) -> None:
+def test_sub_intent_goal_amendment_is_refused_before_any_write(repos: InPlaceRepos) -> None:
     context = repos.checkpoint_context()
     context.intent_data["parent_intent_id"] = "I-1797595000-parent"
     repos.write_checkpoint(context)
+    written_before = repos.written_state()
 
-    repos.amend(_amended(goal=_AMENDED_GOAL, scope=["src/app.py"]))
+    with pytest.raises(CliRefusal) as refusal:
+        repos.amend(_amended(goal=_AMENDED_GOAL, scope=["src/app.py"]))
 
-    assert AMENDMENT_IN_PLACE_KEY not in load_checkpoint(str(repos.checkpoint)).context.intent_data
-    assert repos.row_counts() == [2, 1, 2]
+    assert "field(s) goal of the sub-intent flow" in refusal.value.message
+    assert "Nothing was written" in refusal.value.message
+    assert repos.written_state() == written_before
 
 
 def test_later_replanning_amendment_that_cannot_be_applied_in_place_drops_the_earlier_metadata(

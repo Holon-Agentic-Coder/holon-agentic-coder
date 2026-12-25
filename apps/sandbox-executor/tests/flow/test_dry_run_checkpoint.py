@@ -13,6 +13,7 @@ from sandbox_executor.flow.stages.plan_amend import recorded_in_place_amendment
 from sandbox_executor.intent_assumption_rules import default_assumptions_fields
 
 from tests.flow.stage_templates import StageStart
+from tests.process_helpers import checked_git
 
 _SLUG = "dry-run-keeps-checkpoint"
 _INTENT_BRANCH = "I-1-dry-run-keeps-checkpoint/_"
@@ -100,6 +101,16 @@ def test_a_real_run_still_overwrites_the_checkpoint(tmp_path, monkeypatch):
     assert Path(checkpoint_path).read_bytes() != before
 
 
+def _publish_plan_branch(worktree: Path) -> None:
+    origin = worktree.parent / f"{worktree.name}-origin.git"
+    checked_git(worktree.parent, "init", "-q", "--bare", str(origin))
+    checked_git(worktree, "init", "-q")
+    checked_git(worktree, "commit", "-q", "--allow-empty", "-m", "plan")
+    checked_git(worktree, "branch", _PLAN_BRANCH)
+    checked_git(worktree, "remote", "add", "origin", str(origin))
+    checked_git(worktree, "push", "-q", "origin", _PLAN_BRANCH)
+
+
 def test_a_dry_run_followed_by_an_amended_resume_still_records_the_amendment(tmp_path, monkeypatch):
     checkpoint_path = str(tmp_path / "checkpoint.json")
     save_checkpoint(_checkpoint_context(tmp_path), checkpoint_path)
@@ -107,6 +118,7 @@ def test_a_dry_run_followed_by_an_amended_resume_still_records_the_amendment(tmp
     _run_engine_from_execute(tmp_path, monkeypatch, dry_run=True, checkpoint_path=checkpoint_path)
 
     loaded = load_checkpoint(checkpoint_path)
+    _publish_plan_branch(tmp_path)
     intent_file = tmp_path / "intent.json"
     intent_file.write_text(json.dumps({**_checkpoint_intent_fields(), "goal": _AMENDED_GOAL}), encoding="utf-8")
     args = argparse.Namespace(

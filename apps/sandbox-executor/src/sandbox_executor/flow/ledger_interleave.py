@@ -11,20 +11,33 @@ from sandbox_executor.ledger.reconcile import (
 )
 
 LEDGER_DIR_PREFIX = "holon-knowledge/ledger/"
+_BASE_ROWS_CHANGED = "ledger conflict is not append-only: {side} removed, rewrote or reordered a row of the merge base"
 
 
 def _appended_tail(base_lines: list[str], side_lines: list[str], side: str) -> list[str]:
     if side_lines[: len(base_lines)] != base_lines:
-        raise ConflictResolutionError(
-            f"ledger conflict is not append-only: {side} removed, rewrote or reordered a row of the merge base"
-        )
+        raise ConflictResolutionError(_BASE_ROWS_CHANGED.format(side=side))
     return side_lines[len(base_lines) :]
+
+
+def _rows_added_around_base(base_lines: list[str], side_lines: list[str], side: str) -> list[str]:
+    matched_base_rows = 0
+    added_rows: list[str] = []
+    for line in side_lines:
+        if matched_base_rows < len(base_lines) and line == base_lines[matched_base_rows]:
+            matched_base_rows += 1
+        else:
+            added_rows.append(line)
+    if matched_base_rows < len(base_lines):
+        raise ConflictResolutionError(_BASE_ROWS_CHANGED.format(side=side))
+    return added_rows
 
 
 def _chronological_normalisation_resolution(
     base_lines: list[str], ours_lines: list[str], theirs_lines: list[str]
 ) -> list[str] | None:
     # why: a same-multiset reordering keeps its side's order; any row-content change on the other side still refuses
+    # why: the normalisation path keeps the exact-prefix rule; widening it is outside the inserted-rows intent
     if side_reorders_base_chronologically(base_lines, ours_lines):
         try:
             tail = _appended_tail(base_lines, theirs_lines, "theirs")
@@ -45,8 +58,8 @@ def interleave_ledger_rows(base_lines: list[str], ours_lines: list[str], theirs_
     normalisation = _chronological_normalisation_resolution(base_lines, ours_lines, theirs_lines)
     if normalisation is not None:
         return normalisation
-    _appended_tail(base_lines, ours_lines, "ours")
-    return insert_incoming_lines(ours_lines, _appended_tail(base_lines, theirs_lines, "theirs"))
+    _rows_added_around_base(base_lines, ours_lines, "ours")
+    return insert_incoming_lines(ours_lines, _rows_added_around_base(base_lines, theirs_lines, "theirs"))
 
 
 def _staged_lines(repo_dir: str, stage: int, path: str) -> list[str]:
@@ -56,18 +69,25 @@ def _staged_lines(repo_dir: str, stage: int, path: str) -> list[str]:
     return [line for line in res.stdout.splitlines() if line.strip()]
 
 
+def _resolve_ledger_file(repo_dir: str, path: str) -> None:
+    try:
+        lines = interleave_ledger_rows(*(_staged_lines(repo_dir, stage, path) for stage in (1, 2, 3)))
+    except ConflictResolutionError as exc:
+        raise ConflictResolutionError(f"{path} refused: {exc}") from exc
+    with open(os.path.join(repo_dir, path), "w", encoding="utf-8") as f:
+        f.write("".join(f"{line}\n" for line in lines))
+    if run_git(["add", path], cwd=repo_dir, check=False).returncode != 0:
+        raise ConflictResolutionError(f"{path} could not be staged after resolution")
+
+
 def resolve_ledger_only_conflicts(repo_dir: str) -> bool:
     res = run_git(["diff", "--name-only", "--diff-filter=U"], cwd=repo_dir, check=False)
     paths = [p.strip() for p in (res.stdout or "").splitlines() if p.strip()] if res.returncode == 0 else []
-    if not paths or any(not (p.startswith(LEDGER_DIR_PREFIX) and p.endswith(".jsonl")) for p in paths):
+    if not paths:
         return False
+    outside_ledger = sorted(p for p in paths if not (p.startswith(LEDGER_DIR_PREFIX) and p.endswith(".jsonl")))
+    if outside_ledger:
+        raise ConflictResolutionError(f"outside holon-knowledge/ledger/*.jsonl: {', '.join(outside_ledger)}")
     for path in paths:
-        try:
-            lines = interleave_ledger_rows(*(_staged_lines(repo_dir, stage, path) for stage in (1, 2, 3)))
-        except ConflictResolutionError:
-            return False
-        with open(os.path.join(repo_dir, path), "w", encoding="utf-8") as f:
-            f.write("".join(f"{line}\n" for line in lines))
-        if run_git(["add", path], cwd=repo_dir, check=False).returncode != 0:
-            return False
+        _resolve_ledger_file(repo_dir, path)
     return True

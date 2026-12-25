@@ -34,10 +34,6 @@ def acceptance_request(criteria: Sequence[str], diff: str, head_sha: str) -> dic
     return {"criteria": asked, "diff": diff, "head_sha": head_sha}
 
 
-def _is_string_list(value: Any) -> bool:
-    return isinstance(value, list) and all(isinstance(item, str) for item in value)
-
-
 def _entry_failure(entry: Any) -> str | None:
     if not isinstance(entry, dict):
         return "a criteria entry is not an object"
@@ -49,8 +45,8 @@ def _entry_failure(entry: Any) -> str | None:
     reason = entry.get("reason")
     if not isinstance(reason, str) or not reason.strip():
         return f"the reason for {entry['criterion']!r} is empty"
-    listed_fields = (field for field in _LISTED_STRING_FIELDS if not _is_string_list(entry.get(field, [])))
-    if (field := next(listed_fields, None)) is not None:
+    unlisted_fields = (field for field in _LISTED_STRING_FIELDS if _normalised_texts(entry.get(field, [])) is None)
+    if (field := next(unlisted_fields, None)) is not None:
         return f"the {field} for {entry['criterion']!r} is not a list of strings"
     return None
 
@@ -123,10 +119,10 @@ def acceptance_record(head_sha: str, criteria: Sequence[str], verdicts: Iterable
     return {"head_sha": head_sha, "criteria": list(criteria), "verdicts": [verdict_entry(v) for v in verdicts]}
 
 
-def _normalised_criteria(criteria: Any) -> list[str] | None:
-    if not _is_string_list(criteria):
+def _normalised_texts(texts: Any) -> list[str] | None:
+    if not isinstance(texts, list) or not all(isinstance(text, str) for text in texts):
         return None
-    return [normalised_criterion(text) for text in criteria]
+    return [normalised_criterion(text) for text in texts]
 
 
 def _record_head_covers(record_head: Any, head_sha: str, covers: Callable[[str, str], bool]) -> bool:
@@ -140,8 +136,8 @@ def acceptance_record_reusable(
 ) -> bool:
     if not isinstance(record, dict):
         return False
-    recorded_criteria = _normalised_criteria(record.get("criteria"))
-    if recorded_criteria is None or recorded_criteria != _normalised_criteria(list(criteria)):
+    recorded_criteria = _normalised_texts(record.get("criteria"))
+    if recorded_criteria is None or recorded_criteria != _normalised_texts(list(criteria)):
         return False
     if isinstance(criteria_verdicts(record.get("verdicts"), criteria), AcceptanceReplyFailure):
         return False

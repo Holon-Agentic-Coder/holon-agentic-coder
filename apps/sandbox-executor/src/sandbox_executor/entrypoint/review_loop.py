@@ -10,6 +10,7 @@ from collections.abc import Callable
 from typing import Any
 
 from sandbox_executor.agent_runner import get_workspace_dir
+from sandbox_executor.entrypoint import acceptance_check
 from sandbox_executor.entrypoint import review_loop_commit as _commit
 from sandbox_executor.entrypoint import review_loop_prepare as _prepare
 from sandbox_executor.entrypoint import review_loop_prompt as _prompt
@@ -299,6 +300,8 @@ def main() -> None:
     if args.resolve:
         _run_resolver_mode(args, repo_dir, head_branch, agent_name, model_name)
         return
+    if args.acceptance_check:
+        sys.exit(acceptance_check.run(args, repo_dir, agent_name, model_name))
 
     context = _build_review_context(args, repo_dir, head_branch, agent_name, model_name)
     # why: a reviewer turn runs in the mounted worktree and may leave HEAD off the branch

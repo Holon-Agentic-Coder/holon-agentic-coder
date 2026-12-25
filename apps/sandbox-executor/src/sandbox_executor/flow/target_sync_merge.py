@@ -93,7 +93,10 @@ def _commit_and_push(request: SyncRequest, probe: TargetProbe, result: SyncResul
             push_commit(request.worktree, head_after, request.branch)
     except Exception as exc:
         logger.warning("Target sync of %s merged locally but was not pushed: %s", request.branch, exc)
-        return replace(result, status="blocked", error=str(exc) or f"push failed: {type(exc).__name__}")
+        detail = str(exc) or f"push failed: {type(exc).__name__}"
+        error = f"push of the target sync merge commit of '{request.branch}' to origin failed: {detail}"
+        # why: the row written before the push keeps the resolved paths; the blocked result describes only the push
+        return replace(result, status="blocked", error=error, conflicted_paths=(), code_paths=())
     return result
 
 

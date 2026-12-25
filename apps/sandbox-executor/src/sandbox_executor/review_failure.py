@@ -7,6 +7,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
+from sandbox_executor.claude_json_output import decode_claude_json_output
 from sandbox_executor.preflight import PreflightStatus
 from sandbox_executor.preflight_output import matching_statuses
 from sandbox_executor.provider_limits import last_lines, limit_stop_of_turn
@@ -43,6 +44,7 @@ class ReviewerFailure:
     reset_at: datetime | None = None
     wait_seconds: float | None = None
     account_wide: bool = False
+    unknown_zone: str | None = None
 
 
 def redacted_excerpt(stderr: str, stdout: str, limit: int = EXCERPT_CHARS) -> str:
@@ -63,11 +65,20 @@ def classify_failure(result: TurnResult, now: datetime) -> ReviewerFailure:
     # why: that only mentions a sign-in must not hide a limit stop, so the whole excerpt is asked after the limit.
     if matching_statuses(last_lines(result.stderr)) & _AUTH_STATUSES:
         return ReviewerFailure(FailureCause.AUTHENTICATION, excerpt)
-    limit_stop = limit_stop_of_turn(result.returncode, result.stderr, result.stdout, now)
+    decoded = decode_claude_json_output(result.stdout)
+    runner_error = decoded.error if decoded is not None else None
+    limit_stop = limit_stop_of_turn(result.returncode, result.stderr, result.stdout, now, runner_error=runner_error)
     if limit_stop is not None:
         reset_at = limit_stop.reset_at
         wait_seconds = (reset_at - now).total_seconds() if reset_at else None
-        return ReviewerFailure(FailureCause.QUOTA, excerpt, reset_at, wait_seconds, limit_stop.account_wide)
+        return ReviewerFailure(
+            FailureCause.QUOTA,
+            excerpt,
+            reset_at,
+            wait_seconds,
+            limit_stop.account_wide,
+            limit_stop.unknown_zone,
+        )
     if matching_statuses(excerpt) & _AUTH_STATUSES:
         return ReviewerFailure(FailureCause.AUTHENTICATION, excerpt)
     return ReviewerFailure(FailureCause.OTHER, excerpt)
@@ -80,6 +91,8 @@ def describe(failure: ReviewerFailure) -> str:
     if failure.reset_at is not None:
         reset_timestamp = failure.reset_at.astimezone(UTC).strftime(_UTC_RESET_TIMESTAMP_FORMAT)
         quota = f"{quota} (resets {reset_timestamp})"
+    elif failure.unknown_zone is not None:
+        quota = f"{quota} (unknown timezone: {failure.unknown_zone})"
     return f"{quota}: {ACCOUNT_WIDE_MARKER}" if failure.account_wide else quota
 
 

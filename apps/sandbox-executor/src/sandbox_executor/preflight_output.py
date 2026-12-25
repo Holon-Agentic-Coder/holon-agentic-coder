@@ -3,6 +3,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from sandbox_executor.claude_json_output import decode_claude_json_output
 from sandbox_executor.preflight_filesystem_denied import filesystem_denied_hint
 from sandbox_executor.preflight_model_error import is_model_error
 from sandbox_executor.preflight_result import PreflightResult, PreflightStatus
@@ -66,7 +67,13 @@ _CREDENTIAL_PATTERNS: tuple[tuple[PreflightStatus, re.Pattern[str]], ...] = (
 )
 
 
-def classify_probe_output(exit_code: int | None, output: str) -> PreflightStatus:
+def _probe_runner_error(output: str, stdout: Any) -> str | None:
+    candidate = _decode(stdout) if stdout is not None else output
+    decoded = decode_claude_json_output(candidate)
+    return decoded.error if decoded is not None else None
+
+
+def classify_probe_output(exit_code: int | None, output: str, *, stdout: Any = None) -> PreflightStatus:
     from sandbox_executor.launcher import image_presence
 
     text = output or ""
@@ -74,7 +81,7 @@ def classify_probe_output(exit_code: int | None, output: str) -> PreflightStatus
         return PreflightStatus.IMAGE_MISSING
     if exit_code == 0 and _EXPECTED_REPLY_RE.search(text):
         return PreflightStatus.OK
-    if limit_scope_of_probe(exit_code, text) is not None:
+    if limit_scope_of_probe(exit_code, text, runner_error=_probe_runner_error(text, stdout)) is not None:
         return PreflightStatus.QUOTA_EXHAUSTED
     for status, pattern in _CREDENTIAL_PATTERNS:
         if pattern.search(text):

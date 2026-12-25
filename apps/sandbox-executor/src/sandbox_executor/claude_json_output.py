@@ -103,6 +103,9 @@ def _error_text(payload: Mapping[str, Any], text: str) -> str | None:
         return None
     if text.strip():
         return text.strip()
+    error = payload.get("error")
+    if isinstance(error, str) and error.strip():
+        return error.strip()
     subtype = payload.get("subtype")
     return subtype if isinstance(subtype, str) and subtype else None
 

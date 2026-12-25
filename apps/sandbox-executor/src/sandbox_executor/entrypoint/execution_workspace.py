@@ -99,8 +99,10 @@ def _unstage_new_failure_mode_leftovers(repo: GitRepository) -> None:
     if not any(is_failure_mode_leftover(f"{FAILURE_MODES_DIR}/{name}") for name in names):
         return
     # why: the executor stages with "git add -A" and flow branches never commit calibration's failure mode files
+    # why: rename detection would report a leftover beside a deleted similar failure mode file as R, not A
     staged = repo.run(
-        ["diff", "--cached", "--name-only", "--diff-filter=A", "-z", "--", FAILURE_MODES_DIR], check=False
+        ["diff", "--cached", "--name-only", "--no-renames", "--diff-filter=A", "-z", "--", FAILURE_MODES_DIR],
+        check=False,
     )
     listing = staged.stdout if staged.returncode == 0 and isinstance(staged.stdout, str) else ""
     leftovers = [path for path in listing.split("\0") if path and is_failure_mode_leftover(path)]

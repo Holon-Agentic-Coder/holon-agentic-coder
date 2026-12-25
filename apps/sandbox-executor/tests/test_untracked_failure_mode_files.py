@@ -162,6 +162,22 @@ def test_the_executor_bulk_add_leaves_leftovers_out_of_the_commit(repo: Path) ->
     _assert_kept_untracked(repo, _LEFTOVER)
 
 
+def test_a_leftover_beside_a_deleted_identical_failure_mode_file_is_not_staged_as_a_rename(repo: Path) -> None:
+    _write(repo, _SEED)
+    checked_git(repo, "commit", "-q", "-am", "seed leftover bytes")
+    renamed = f"{_FAILURE_MODES}/KB-failure-renamed.json"
+    (repo / _SEED).unlink()
+    _write(repo, renamed)
+    git_repo = GitRepository(repo)
+
+    git_repo.add(all_files=True)
+    unstage_sidecar_scratch(git_repo)
+
+    assert checked_git(repo, "diff", "--cached", "--name-status", "--no-renames").splitlines() == [f"D\t{_SEED}"]
+    checked_git(repo, "commit", "-q", "-m", "execute: work")
+    _assert_kept_untracked(repo, renamed)
+
+
 def test_a_salvage_of_only_leftovers_commits_nothing_and_does_not_refuse(repo: Path) -> None:
     checked_git(repo, "checkout", "-q", _PLAN)
     _write(repo, _LEFTOVER)

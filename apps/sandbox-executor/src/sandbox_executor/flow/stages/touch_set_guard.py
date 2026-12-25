@@ -303,7 +303,7 @@ def touch_set_replan_exhausted(files: list[str], attempts: int) -> str:
     )
 
 
-def excluded_change_replan_feedback(plan_branch: str, refusals: dict[str, str], attempt: int) -> str:
+def _excluded_change_replan_feedback(plan_branch: str, refusals: dict[str, str], attempt: int) -> str:
     return (
         f"The execution of the previous plan '{plan_branch}' changed file(s) the intent excludes: "
         f"{'; '.join(refusals.values())}. Re-plan attempt {attempt} of {MAX_REPLAN_ATTEMPTS}: these files stay "
@@ -312,7 +312,7 @@ def excluded_change_replan_feedback(plan_branch: str, refusals: dict[str, str], 
     )
 
 
-def excluded_change_replan_exhausted(files: list[str], attempts: int) -> str:
+def _excluded_change_replan_exhausted(files: list[str], attempts: int) -> str:
     return (
         f"Execute stage failed: the execution changed file(s) the intent excludes ({', '.join(files)}) after "
         f"{attempts} re-plan attempts; the flow halts because the intent excludes the changed file(s)."

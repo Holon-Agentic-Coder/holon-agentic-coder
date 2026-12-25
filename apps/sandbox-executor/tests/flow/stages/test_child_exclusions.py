@@ -13,7 +13,7 @@ from sandbox_executor.flow.stages.plan import PlanStage
 from sandbox_executor.flow.stages.plan_scope_exclusion import _excluded_path_refusals
 from sandbox_executor.flow.stages.touch_set_guard import (
     _TOUCH_SET_WIDENING_EXCLUDED,
-    excluded_change_replan_feedback,
+    _excluded_change_replan_feedback,
     touch_set_violation_result,
 )
 from sandbox_executor.touch_set import TouchSet
@@ -171,7 +171,7 @@ def test_stage_3_refuses_the_excluded_change_without_widening(monkeypatch: pytes
 
 def test_the_child_planner_never_records_the_excluded_file_after_the_feedback(tmp_path: Path, capsys):
     child = _child_of(_root_intent())
-    feedback = excluded_change_replan_feedback(PLAN_BRANCH, _excluded_path_refusals(child, [EXCLUDED_FILE]), 1)
+    feedback = _excluded_change_replan_feedback(PLAN_BRANCH, _excluded_path_refusals(child, [EXCLUDED_FILE]), 1)
     plan = tmp_path / "P-5.md"
     plan.write_text(_plan_listing(SCOPE_FILE), encoding="utf-8")
 

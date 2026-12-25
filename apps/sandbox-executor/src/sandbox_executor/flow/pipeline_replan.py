@@ -11,9 +11,9 @@ from sandbox_executor.flow.stages.plan_scope_exclusion import _excluded_path_ref
 from sandbox_executor.flow.stages.touch_set_guard import (
     _TOUCH_SET_WIDENING_EXCLUDED,
     TOUCH_SET_VIOLATION,
+    _excluded_change_replan_exhausted,
+    _excluded_change_replan_feedback,
     _resolve_effective_touch_set,
-    excluded_change_replan_exhausted,
-    excluded_change_replan_feedback,
     touch_set_replan_exhausted,
     touch_set_replan_feedback,
 )
@@ -65,7 +65,7 @@ class _ReplanMixin:
             return None
         attempts = self.context.replan_attempts
         if excluded := result.payload.get(_TOUCH_SET_WIDENING_EXCLUDED):
-            return excluded_change_replan_exhausted(list(excluded), attempts)
+            return _excluded_change_replan_exhausted(list(excluded), attempts)
         if result.payload.get(TOUCH_SET_VIOLATION):
             return touch_set_replan_exhausted(list(result.payload[TOUCH_SET_VIOLATION]), attempts)
         return (
@@ -157,7 +157,7 @@ def _excluded_change_feedback(context: FlowContext, files: list[str]) -> str:
     # why: an amendment may clear the excluded list after the refusal, and the feedback must still name every file
     named = {path: f"{path} is excluded by the intent" for path in files}
     refusals = {**named, **_excluded_path_refusals(context.intent_data, files)}
-    return excluded_change_replan_feedback(str(context.plan_branch), refusals, attempt)
+    return _excluded_change_replan_feedback(str(context.plan_branch), refusals, attempt)
 
 
 def _replan_requested(result: StageResult) -> bool:

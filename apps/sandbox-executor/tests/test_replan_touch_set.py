@@ -9,8 +9,8 @@ from sandbox_executor.entrypoint import planner
 from sandbox_executor.flow import FlowContext
 from sandbox_executor.flow.stages.plan_scope_exclusion import _excluded_path_refusals
 from sandbox_executor.flow.stages.touch_set_guard import (
+    _excluded_change_replan_feedback,
     _resolve_effective_touch_set,
-    excluded_change_replan_feedback,
     touch_set_replan_feedback,
 )
 from sandbox_executor.intent_payload_rules import scope_path
@@ -256,7 +256,7 @@ def test_field_adds_the_budget_configuration_when_the_intent_quotes_the_maintain
 
 def excluded_change_feedback(path: str) -> str:
     refusals = _excluded_path_refusals({"reserved": [path]}, [path])
-    return excluded_change_replan_feedback(PLAN_BRANCH, refusals, 1)
+    return _excluded_change_replan_feedback(PLAN_BRANCH, refusals, 1)
 
 
 def test_parser_reads_no_file_from_the_excluded_change_feedback():

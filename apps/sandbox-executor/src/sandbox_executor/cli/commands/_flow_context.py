@@ -15,7 +15,7 @@ from sandbox_executor.cli.commands._flow_resume import (
     resolve_resumed_runner,
 )
 from sandbox_executor.cli.commands._flow_resume_guard import judge_review_done_children
-from sandbox_executor.exit_errors import CliRefusal
+from sandbox_executor.exit_errors import CliRefusal, HolonExitError
 from sandbox_executor.flow import FlowContext, FlowStage
 from sandbox_executor.flow.checkpoint_discovery import _checkpoint_names
 from sandbox_executor.flow.github.issues import GitHubIssues, load_open_issue
@@ -71,7 +71,9 @@ def _resolve_checkpoint_and_intent(
         checkpoint = _load_resume_checkpoint(args.checkpoint)
         context = checkpoint.context
         _restore_checkpoint_slug(checkpoint, context)
-        apply_intent_amendment(args, context, args.checkpoint)
+        # why: a dry run of an amended split flow ends here, so it writes no file and runs no stage
+        if (decision := apply_intent_amendment(args, context, args.checkpoint)) is not None:
+            raise HolonExitError(decision, exit_code=0)
         judge_review_done_children(args, context)
         if _is_amended_split_parent(context):
             args.from_stage = _amended_split_resume_stage(context, checkpoint.current_stage.value, args.from_stage)

@@ -7,8 +7,10 @@ from typing import Any
 from sandbox_executor.exit_errors import CliRefusal
 from sandbox_executor.flow.git_refs import (
     DEFAULT_LEDGER_REVISION,
+    GIT_REMOTE_TIMEOUT_SECONDS,
     LOCAL_HEAD_REF_PREFIX,
     ORIGIN_REF_PREFIX,
+    ORIGIN_REMOTE,
     _append_ledger_row,
     _branch_prefix_refspec,
     _fetch_refspecs_error,
@@ -223,6 +225,15 @@ def _fetch_failure(repo_dir: str, intent_prefix: str) -> str | None:
         return _fetch_refspecs_error(repo_dir, [_branch_prefix_refspec(intent_prefix)])
     except _RECORD_FAILURES as exc:
         return redact_agent_secrets(str(exc)) or type(exc).__name__
+
+
+# why: a fetch writes under .git, so a dry run lists origin instead and names the branches a fetch would move
+def _unfetched_branches(repo_dir: str, intent_prefix: str) -> list[str]:
+    pattern = f"{LOCAL_HEAD_REF_PREFIX}{intent_prefix}/*"
+    listed = run_git(["ls-remote", ORIGIN_REMOTE, pattern], cwd=repo_dir, timeout=GIT_REMOTE_TIMEOUT_SECONDS)
+    heads = [line.split() for line in listed.stdout.splitlines() if LOCAL_HEAD_REF_PREFIX in line]
+    branches = [(ref.removeprefix(LOCAL_HEAD_REF_PREFIX), tip) for tip, ref in heads]
+    return [branch for branch, tip in branches if _verified_rev(repo_dir, f"{ORIGIN_REF_PREFIX}{branch}") != tip]
 
 
 def _uncommitted_ledger_paths(repo_dir: str) -> list[str]:

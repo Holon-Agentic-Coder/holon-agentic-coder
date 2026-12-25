@@ -183,7 +183,8 @@ def _shape(flow: InPlaceRepos, shape: Shape) -> Path:
 
 def _flow(monkeypatch: pytest.MonkeyPatch, flow: InPlaceRepos, *flags: str, **fields: Any) -> int:
     flow.intent_file.write_text(json.dumps(in_place._amended(**{**AMENDED_FIELDS, **fields})), encoding="utf-8")
-    monkeypatch.setattr(sys, "argv", ["holon", "flow", str(flow.intent_file), "--amend-intent", *flags])
+    run_logs = ["--flow-log-dir", str(flow.host.parent / "run-logs")]
+    monkeypatch.setattr(sys, "argv", ["holon", *run_logs, "flow", str(flow.intent_file), "--amend-intent", *flags])
     with pytest.raises(SystemExit) as exited:
         main()
     return int(exited.value.code)
@@ -265,27 +266,29 @@ def test_a_stop_before_the_checkpoint_save_records_no_row_twice_and_keeps_every_
         assert REREVIEWED_GRANDCHILD in caplog.text
 
 
-@pytest.mark.parametrize("name", ["child-halted-in-stage-4", "split-child-with-reviewed-grandchild"])
-def test_a_dry_run_decides_alike_through_the_command_line_and_writes_nothing(
-    split: InPlaceRepos, agents: RoleAgents, monkeypatch: pytest.MonkeyPatch, caplog: Any, name: str
+DRY_RUNS = {
+    "completed-parent-all-merged": ("no sub-intent would be reviewed again", "review"),
+    "child-halted-in-stage-4": ("sub-intent(s) halted-child would be reviewed again", "execute"),
+    "split-child-with-reviewed-grandchild": ("no sub-intent would be reviewed again", "execute"),
+}
+
+
+@pytest.mark.parametrize("name", list(DRY_RUNS))
+def test_a_dry_run_reports_the_decision_and_leaves_every_file_byte_for_byte(
+    split: InPlaceRepos, agents: RoleAgents, monkeypatch: pytest.MonkeyPatch, capsys: Any, name: str
 ) -> None:
-    checkpoint, reported = _shape(split, SHAPES[name]), REREVIEWED_GRANDCHILD if "split" in name else REREVIEWED
-    decided: list[tuple[str, list[str]]] = []
-
-    def pipeline(context: FlowContext, from_stage: str, checkpoint_path: str) -> dict[str, Any]:
-        decided.append((from_stage, [line.partition("] ")[2] for line in context.logs if "Amended" in line]))
-        return {}
-
-    monkeypatch.setattr("sandbox_executor.cli.run_flow_pipeline", pipeline)
-    written_before = _written(split)
-    _flow(monkeypatch, split, "--checkpoint", str(checkpoint), "--dry-run")
-    assert _written(split) == written_before
-    assert reported in caplog.text
-    caplog.clear()
-    _flow(monkeypatch, split, "--checkpoint", str(checkpoint))
-    assert reported in caplog.text
-    assert decided[0] == decided[1]
-    assert decided[0][0] == FlowStage.EXECUTE.value
+    checkpoint, (reviewed_again, stage) = _shape(split, SHAPES[name]), DRY_RUNS[name]
+    monkeypatch.chdir(split.host)
+    files_before = in_place.every_file(split.host, split.origin, checkpoint)
+    code = _flow(monkeypatch, split, "--checkpoint", str(checkpoint), "--dry-run")
+    files_after = in_place.every_file(split.host, split.origin, checkpoint)
+    assert files_after == files_before
+    report = capsys.readouterr().err
+    assert (code, agents.calls) == (0, []), report
+    assert "field(s) goal, acceptance_criteria, constraints would be amended" in report
+    assert reviewed_again in report and f"would start at stage '{stage}'" in report
+    if "grandchild" in name:
+        assert REREVIEWED_GRANDCHILD in report
 
 
 def test_a_second_amendment_replaces_the_first_in_every_prompt(

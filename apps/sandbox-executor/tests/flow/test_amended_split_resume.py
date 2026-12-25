@@ -100,7 +100,7 @@ def _amend(flow: InPlaceRepos, dry_run: bool = False, **changes: Any) -> tuple[F
     args = argparse.Namespace(intent_file=str(flow.intent_file), amend_intent=True, dry_run=dry_run)
     args.from_stage = KEPT_STAGE
     context = flow.checkpoint_context()
-    apply_intent_amendment(args, context, str(flow.checkpoint))
+    args.decision = apply_intent_amendment(args, context, str(flow.checkpoint))
     return context, args
 
 
@@ -108,10 +108,6 @@ def _written(flow: InPlaceRepos) -> tuple[Any, ...]:
     ledger = flow.host / "holon-knowledge"
     files = {str(path): hashlib.sha256(path.read_bytes()).hexdigest() for path in ledger.rglob("*") if path.is_file()}
     return *flow.written_state(), files
-
-
-def _messages(context: FlowContext) -> list[str]:
-    return [line.partition("] ")[2] for line in context.logs if "Checkpoint saved" not in line]
 
 
 def _child_goal(context: FlowContext, index: int) -> str:
@@ -263,12 +259,11 @@ def test_a_dry_run_decides_and_reports_alike_and_writes_nothing(split: InPlaceRe
 
     dry, dry_args = _amend(split, dry_run=True)
 
-    assert _written(split) == written_before
+    assert (_written(split), dry.to_dict()) == (written_before, split.checkpoint_context().to_dict())
     real, real_args = _amend(split)
-    assert dry.intent_data[_SPLIT_AMENDMENT_KEY] == real.intent_data[_SPLIT_AMENDMENT_KEY]
-    assert dry_args.from_stage == real_args.from_stage == KEPT_STAGE
-    assert _messages(dry) == _messages(real)
-    assert _child_goal(dry, 2) == _child_goal(real, 2)
+    stage = _amended_split_resume_stage(real, KEPT_STAGE, real_args.from_stage)
+    assert real_args.decision is None and f"would start at stage '{stage}'" in dry_args.decision
+    assert all(name in dry_args.decision for name in real.intent_data[_SPLIT_AMENDMENT_KEY]["amended_fields"])
 
 
 def test_replanning_amendment_of_a_decomposed_plan_is_recorded_as_a_split_amendment(repos: InPlaceRepos) -> None:

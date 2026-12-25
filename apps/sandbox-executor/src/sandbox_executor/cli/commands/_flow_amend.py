@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import copy
 import json
 import logging
 import os
@@ -28,6 +29,10 @@ from sandbox_executor.flow.stages.split_amendment import (
     _log_review_done_children,
     _rereviewed_children,
     _SplitAmendment,
+)
+from sandbox_executor.flow.stages.split_resume_stage import (
+    _amended_split_resume_stage,
+    _refuse_unresumable_reviewed_children,
 )
 from sandbox_executor.intent_refresh import (
     ENGINE_RECORDED_STAGE_KEY,
@@ -208,39 +213,77 @@ def _restart_for_amended_intent(context: Any, continued: InPlaceAmendment | _Spl
     )
 
 
-def apply_intent_amendment(args: argparse.Namespace, context: Any, checkpoint_path: str) -> None:
+def apply_intent_amendment(args: argparse.Namespace, context: Any, checkpoint_path: str) -> str | None:
     intent_file = getattr(args, "intent_file", None)
     if not intent_file:
-        return
+        return None
     payload = _load_intent_payload(intent_file)
     checkpoint_intent = context.intent_data if isinstance(context.intent_data, dict) else {}
     _refuse_unamendable_file(intent_file, payload, checkpoint_intent)
     changed_fields = _changed_user_fields(payload, checkpoint_intent)
     if not changed_fields:
-        return
+        return None
     if not getattr(args, "amend_intent", False):
         silently_ignored = [key for key in changed_fields if key not in _REFRESH_HANDLED_KEYS]
         if silently_ignored:
             raise _amendment_refusal(intent_file, silently_ignored)
-        return
+        return None
     _refuse_dropped_fields(intent_file, payload, checkpoint_intent)
     amended_intent = _amended_intent_data(checkpoint_intent, payload)
-    # why: decided before the dry-run split, so both modes decide alike and a refusal precedes every write
-    split = decide_split_amendment(context, amended_intent, changed_fields)
-    in_place = None if split is not None else decide_in_place_amendment(context, amended_intent, changed_fields)
+    # why: the current invocation decides the skip; a stale checkpointed dry_run must not drop the amendment row
+    dry_run = bool(getattr(args, "dry_run", False))
+    # why: decided before the dry-run branch, so both modes decide alike and a refusal precedes every write
+    split = decide_split_amendment(context, amended_intent, changed_fields, dry_run)
+    in_place = None
+    if split is None:
+        in_place = decide_in_place_amendment(context, amended_intent, changed_fields, dry_run)
+    if dry_run:
+        return _dry_run_report(args, context, checkpoint_path, amended_intent, (changed_fields, split, in_place))
     if split is not None:
         _apply_split_amendment(context, amended_intent, split)
-    # why: the current invocation decides the skip; a stale checkpointed dry_run must not drop the amendment row
-    if bool(getattr(args, "dry_run", False)):
-        context.intent_data = amended_intent
-        if split is not None:
-            _log_child_review_outcomes(context)
-        _restart_for_amended_intent(context, split or in_place)
-        logger.info("Skipped the intent amendment ledger row and checkpoint save for a dry run.")
-    else:
-        _record_and_save(context, checkpoint_path, payload, amended_intent, (split, in_place))
+    _record_and_save(context, checkpoint_path, payload, amended_intent, (split, in_place))
     context.intent_amended = True
     _choose_resume_stage(args, intent_file, changed_fields, split)
+    return None
+
+
+def _decision_report(changed_fields: Sequence[str], reviewed_again: Sequence[str], stage: str) -> str:
+    children = f"sub-intent(s) {', '.join(reviewed_again)} would be" if reviewed_again else "no sub-intent would be"
+    return (
+        f"Dry run of the intent amendment: field(s) {', '.join(changed_fields)} would be amended on the existing "
+        f"branches; {children} reviewed again; no sub-intent is refused; the resume would start at stage "
+        f"'{stage}'. No ledger row, checkpoint or other file was written and no stage ran."
+    )
+
+
+# why: the caller ends the dry run of an amended split flow on this report, before the worktree, the lease and any stage
+def _dry_run_report(
+    args: argparse.Namespace,
+    context: Any,
+    checkpoint_path: str,
+    amended_intent: dict[str, Any],
+    decision: tuple[list[str], _SplitAmendment | None, InPlaceAmendment | None],
+) -> str | None:
+    changed_fields, split, in_place = decision
+    if split is None:
+        # why: a flow that was never split keeps its dry-run pipeline, which previews the plan and execute decisions
+        context.intent_data = amended_intent
+        _restart_for_amended_intent(context, in_place)
+        logger.info("Skipped the intent amendment ledger row and checkpoint save for a dry run.")
+        context.intent_amended = True
+        _choose_resume_stage(args, args.intent_file, changed_fields, None)
+        return None
+    # why: the split is amended on a copy, so the loaded context holds nothing a later save could write
+    preview = copy.deepcopy(context)
+    preview.intent_data = amended_intent
+    preview.intent_amended = True
+    _apply_split_amendment(preview, amended_intent, split)
+    _log_child_review_outcomes(preview)
+    _restart_for_amended_intent(preview, split)
+    _refuse_unresumable_reviewed_children(preview)
+    checkpoint_stage = load_checkpoint(checkpoint_path).current_stage.value
+    stage = _amended_split_resume_stage(preview, checkpoint_stage, args.from_stage)
+    return _decision_report(changed_fields, split.rereviewed_children, stage)
 
 
 def _record_and_save(

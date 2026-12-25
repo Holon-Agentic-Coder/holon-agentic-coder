@@ -109,19 +109,36 @@ def _snapshot_split_amendment(context: FlowContext, changed_fields: Sequence[str
     )
 
 
-def _log_review_done_children(context: FlowContext, amendment: _SplitAmendment) -> None:
-    for slug in amendment.rereviewed_children:
+def _log_review_done_children(context: FlowContext, rereviewed: Sequence[str], left_as_reviewed: Sequence[str]) -> None:
+    for slug in rereviewed:
         context.log(
             f"Amended intent: sub-intent '{slug}' finished its review before the amendment and is reviewed again "
             "with the amended text before its merge."
         )
-    merged = {slug for _, slug in amendment.merged_children}
-    for slug in (slug for slug in amendment.covered_by_final_correction if slug not in merged):
+    for slug in left_as_reviewed:
         context.log(
             f"Amended intent: sub-intent '{slug}' finished its review before the amendment and has no checkpoint to "
             "resume; it is merged as reviewed and the final correction of the combined pull request covers the "
             "amendment for it."
         )
+
+
+def _reset_rereviewed(payload: Mapping[str, Any], rereviewed: Sequence[str]) -> None:
+    for entry in payload[PROGRESS_KEY]:
+        if isinstance(entry, dict) and entry.get("slug") in rereviewed:
+            entry["status"] = IN_PROGRESS
+
+
+def _amend_split_child_progress(child: FlowContext) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    payload = _decomposition_payload(child)
+    if payload is None:
+        return (), ()
+    progress = [entry for entry in payload[PROGRESS_KEY] if isinstance(entry, Mapping)]
+    checkpointed = tuple(str(entry.get("slug") or "") for entry, _ in _checkpointed_child_entries(child, progress))
+    rereviewed, left_as_reviewed = _review_done_outcome(progress, checkpointed)
+    _reset_rereviewed(payload, rereviewed)
+    _log_review_done_children(child, rereviewed, left_as_reviewed)
+    return rereviewed, left_as_reviewed
 
 
 def _log_split_amendment(context: FlowContext, amendment: _SplitAmendment) -> None:
@@ -146,7 +163,9 @@ def _log_split_amendment(context: FlowContext, amendment: _SplitAmendment) -> No
             "again nor rewritten; what the amendment changes for their work is left to the final correction: the "
             "review and resolve of the combined pull request."
         )
-    _log_review_done_children(context, amendment)
+    merged = {slug for _, slug in amendment.merged_children}
+    left_as_reviewed = [slug for slug in amendment.covered_by_final_correction if slug not in merged]
+    _log_review_done_children(context, amendment.rereviewed_children, left_as_reviewed)
 
 
 def _apply_split_amendment(context: FlowContext, amended_intent: Mapping[str, Any], amendment: _SplitAmendment) -> None:
@@ -158,9 +177,7 @@ def _apply_split_amendment(context: FlowContext, amended_intent: Mapping[str, An
     record["merged_children"] = [slug for _, slug in amendment.merged_children]
     # why: one record replaces the earlier one, so a second amendment never stacks on the first
     payload[_PARENT_AMENDMENT_KEY] = record
-    for entry in payload[PROGRESS_KEY]:
-        if isinstance(entry, dict) and entry.get("slug") in amendment.rereviewed_children:
-            entry["status"] = IN_PROGRESS
+    _reset_rereviewed(payload, amendment.rereviewed_children)
     if not context.execution_branch and amendment.execution_branch:
         context.execution_branch = amendment.execution_branch
     _log_split_amendment(context, amendment)

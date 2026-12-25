@@ -6,13 +6,14 @@ from typing import Any
 from sandbox_executor.flow.child_progress import _PARENT_AMENDMENT_KEY, MERGED, PROGRESS_KEY
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageStatus
 from sandbox_executor.flow.github.ci_reverify import approved_head_of
-from sandbox_executor.flow.review.approval_fingerprint import _adds_amendment_row
+from sandbox_executor.flow.review.approval_fingerprint import _adds_amendment_row, _own_amendment_branches
 from sandbox_executor.flow.stages.split_amendment import _SPLIT_AMENDMENT_KEY, _decomposition_payload
 from sandbox_executor.git import run_git
 
 _EXECUTE = FlowStage.EXECUTE.value
 _REVIEW = FlowStage.REVIEW.value
 _CALIBRATE = FlowStage.CALIBRATE.value
+_COMPLETED = FlowStage.COMPLETED.value
 
 
 def _is_amended_split_parent(context: Any) -> bool:
@@ -49,7 +50,10 @@ def _amendment_newer_than_approval(context: FlowContext) -> bool:
         return True
     head = _execution_head(context)
     # why: a head that cannot be read cannot show that the approval saw the amendment row, so it is reviewed again
-    return head is None or (head != approved and _adds_amendment_row(context.target_worktree or ".", approved, head))
+    return head is None or (
+        head != approved
+        and _adds_amendment_row(context.target_worktree or ".", approved, head, _own_amendment_branches(context))
+    )
 
 
 def _decided_stage(context: FlowContext, asked: str | None) -> tuple[str, str]:
@@ -57,7 +61,8 @@ def _decided_stage(context: FlowContext, asked: str | None) -> tuple[str, str]:
         return _EXECUTE, f"sub-intent(s) {', '.join(unfinished)} are not merged yet and continue with the amended text"
     if not _integration_finished(context):
         return _EXECUTE, "every sub-intent is merged but the combined pull request is not yet integrated"
-    if asked == _CALIBRATE and not _amendment_newer_than_approval(context):
+    # why: a completed parent whose approval saw the amendment row only re-checks calibration, never a full review
+    if asked in (_CALIBRATE, _COMPLETED) and not _amendment_newer_than_approval(context):
         return _CALIBRATE, "the last approval already covers the newest amendment row"
     return _REVIEW, "every sub-intent is merged, so the combined pull request is corrected and reviewed in full"
 

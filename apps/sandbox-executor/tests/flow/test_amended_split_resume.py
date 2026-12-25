@@ -24,12 +24,13 @@ from sandbox_executor.flow.child_progress import (
 from sandbox_executor.flow.github.merge import MergeResult
 from sandbox_executor.flow.review.acceptance_gate import _acceptance_criteria_of
 from sandbox_executor.flow.review.approval_coverage import _AMENDED, BOOKKEEPING, approval_covers
-from sandbox_executor.flow.review.approval_fingerprint import is_bookkeeping_only_move
+from sandbox_executor.flow.review.approval_fingerprint import _own_amendment_branches, is_bookkeeping_only_move
 from sandbox_executor.flow.review_restart import _git_bookkeeping_move
 from sandbox_executor.flow.stages.children import resume_children
 from sandbox_executor.flow.stages.children_lineage import _build_child_intent
 from sandbox_executor.flow.stages.plan_amend import AMENDMENT_IN_PLACE_KEY
 from sandbox_executor.flow.stages.split_amendment import _SPLIT_AMENDMENT_KEY
+from sandbox_executor.flow.stages.split_resume_stage import _amended_split_resume_stage
 from sandbox_executor.ledger.merged import read_merged_rows_at_ref
 
 from tests.cli.test_flow_amend_in_place import (
@@ -298,20 +299,51 @@ def test_replanning_amendment_of_a_decomposed_plan_is_recorded_as_a_split_amendm
     assert AMENDMENT_IN_PLACE_KEY not in repos.newest_intent_row(_EXECUTION_BRANCH)
 
 
-@pytest.mark.parametrize(("status", "covered"), [("amended", False), ("review", True)])
-def test_an_amendment_row_is_never_a_bookkeeping_only_move(split: InPlaceRepos, status: str, covered: bool) -> None:
-    host, approved = str(split.host), checked_git(split.host, "rev-parse", "HEAD")
-    context = split.checkpoint_context()
+def _approved_then(flow: InPlaceRepos, row: dict[str, Any]) -> tuple[FlowContext, str, str]:
+    approved = checked_git(flow.host, "rev-parse", "HEAD")
+    context = flow.checkpoint_context()
     consensus = {"consensus": {"approved": True, "target_commit": approved}}
     context.stage_results["review"] = StageResult(FlowStage.REVIEW, StageStatus.APPROVED, payload=consensus)
-    ledger = split.host / "holon-knowledge" / "ledger" / "intents.jsonl"
-    ledger.write_text(ledger.read_text(encoding="utf-8") + json.dumps({"status": status}) + "\n", encoding="utf-8")
-    checked_git(split.host, "commit", "-qam", f"record a {status} row")
-    head = checked_git(split.host, "rev-parse", "HEAD")
+    ledger = flow.host / "holon-knowledge" / "ledger" / "intents.jsonl"
+    ledger.write_text(ledger.read_text(encoding="utf-8") + json.dumps(row) + "\n", encoding="utf-8")
+    checked_git(flow.host, "commit", "-qam", f"record a {row['status']} row")
+    return context, approved, checked_git(flow.host, "rev-parse", "HEAD")
 
-    assert is_bookkeeping_only_move(host, approved, head) is covered
-    assert _git_bookkeeping_move(host)(approved, head) is covered
+
+@pytest.mark.parametrize(
+    ("row", "covered"),
+    [
+        ({"status": "amended"}, False),
+        ({"status": "review"}, True),
+        ({"status": "amended", "branch": "I-1-other"}, True),
+    ],
+    ids=["own-amended", "review", "foreign-amended"],
+)
+def test_an_amendment_row_is_never_a_bookkeeping_only_move(
+    split: InPlaceRepos, row: dict[str, Any], covered: bool
+) -> None:
+    context, approved, head = _approved_then(split, row)
+    host, branches = str(split.host), _own_amendment_branches(context)
+
+    assert is_bookkeeping_only_move(host, approved, head, branches) is covered
+    assert _git_bookkeeping_move(host, branches)(approved, head) is covered
     assert approval_covers(context, host, head)[:2] == (covered, BOOKKEEPING if covered else _AMENDED)
+
+
+@pytest.mark.parametrize(("row", "stage"), [({"status": "review"}, "calibrate"), ({"status": "amended"}, "review")])
+def test_a_completed_amended_split_parent_reviews_again_only_for_an_unreviewed_amendment(
+    split: InPlaceRepos, row: dict[str, Any], stage: str
+) -> None:
+    _amend(split)
+    context, _approved, head = _approved_then(split, row)
+    payload = context.stage_results[FlowStage.EXECUTE.value].payload
+    for entry in payload[PROGRESS_KEY]:
+        entry["status"] = MERGED
+    integrated = StageResult(FlowStage.EXECUTE, StageStatus.SUCCESS, payload=payload)
+    context.stage_results[FlowStage.EXECUTE.value] = integrated
+    checked_git(split.host, "update-ref", f"refs/remotes/origin/{_EXECUTION_BRANCH}", head)
+
+    assert _amended_split_resume_stage(context, FlowStage.COMPLETED.value, None) == stage
 
 
 def test_later_resume_with_the_unchanged_intent_file_reports_no_difference(repos: InPlaceRepos) -> None:

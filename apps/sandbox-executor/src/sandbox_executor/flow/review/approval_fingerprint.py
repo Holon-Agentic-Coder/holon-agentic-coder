@@ -5,12 +5,13 @@ import json
 import logging
 import posixpath
 import subprocess
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from typing import Any
 
 from sandbox_executor.flow.github.ci_final_head import BOOKKEEPING_PATH_PREFIXES
 from sandbox_executor.git import run_git
 from sandbox_executor.ledger.fragments import LEDGER_DIR_REL, pending_rel_dir
+from sandbox_executor.ref_names import from_branch_ref
 
 logger = logging.getLogger(__name__)
 
@@ -109,8 +110,21 @@ def _added_rows(diff: bytes) -> list[Any]:
     return rows
 
 
+def _own_amendment_branches(context: Any) -> frozenset[str]:
+    intent_data = getattr(context, "intent_data", None)
+    recorded = intent_data.get("branch") if isinstance(intent_data, Mapping) else None
+    names = (recorded, getattr(context, "intent_branch", None))
+    return frozenset(from_branch_ref(name) for name in names if isinstance(name, str) and from_branch_ref(name))
+
+
+def _is_own_row(row: Mapping[str, Any], branches: Collection[str] | None) -> bool:
+    branch = row.get("branch")
+    # why: a row without a branch cannot be shown to belong to another flow, so it withdraws the approval
+    return not branches or not isinstance(branch, str) or from_branch_ref(branch) in branches
+
+
 # why: an amendment row changes what the reviewers must hold the work to, so it never rides on an earlier approval
-def _adds_amendment_row(repo_dir: str, approved: str, head: str) -> bool:
+def _adds_amendment_row(repo_dir: str, approved: str, head: str, branches: Collection[str] | None = None) -> bool:
     try:
         span = [approved, head, "--", *_INTENT_LEDGER_PATHS]
         diff = _git_bytes(repo_dir, ["diff", "--unified=0", "--no-renames", *span])
@@ -119,11 +133,14 @@ def _adds_amendment_row(repo_dir: str, approved: str, head: str) -> bool:
         return False
     # why: failing closed here would re-review every flow whose approval names a commit this clone has not fetched
     rows = _added_rows(diff) if diff is not None else []
-    return any(isinstance(row, dict) and row.get("status") == _AMENDED_STATUS for row in rows)
+    # why: a base merge brings other flows' amended rows, which change nothing this approval was held to
+    return any(
+        isinstance(row, dict) and row.get("status") == _AMENDED_STATUS and _is_own_row(row, branches) for row in rows
+    )
 
 
-def is_bookkeeping_only_move(repo_dir: str, approved: str, head: str) -> bool:
-    if _adds_amendment_row(repo_dir, approved, head):
+def is_bookkeeping_only_move(repo_dir: str, approved: str, head: str, branches: Collection[str] | None = None) -> bool:
+    if _adds_amendment_row(repo_dir, approved, head, branches):
         return False
     try:
         names = run_git(["diff", "--name-only", "--no-renames", approved, head], cwd=repo_dir, check=False)

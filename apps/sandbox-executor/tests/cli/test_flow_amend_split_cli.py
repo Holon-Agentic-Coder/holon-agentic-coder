@@ -38,7 +38,7 @@ from tests.cli.test_flow_amend_in_place import (
     _user_fields,
     repos,
 )
-from tests.flow.decomposition_fakes import UNSYNCED_GATE, child_branch
+from tests.flow.decomposition_fakes import UNSYNCED_GATE, child_branch, publish_child
 from tests.flow.test_amended_split_resume import AMENDED_CONSTRAINTS, HALTED_CHILD, approved_child_results, split
 from tests.process_helpers import checked_git
 
@@ -49,6 +49,7 @@ PARENT, EXECUTE = "amend-in-place", FlowStage.EXECUTE
 GRANDCHILD = child_branch(HALTED_CHILD, 1797598001)
 FAKED_STAGES = (FlowStage.INTENT, FlowStage.PLAN, FlowStage.REVIEW, FlowStage.CALIBRATE)
 SLUGS = ("merged-child", "halted-child", "pending-child")
+REREVIEWED_GRANDCHILD = "'grandchild' finished its review before the amendment and is reviewed again"
 REREVIEWED = "'halted-child' finished its review before the amendment and is reviewed again with the amended text"
 FINAL_CORRECTION = "already merged are neither run again nor rewritten; what the amendment changes for their work"
 AMENDED_TEXTS = [_AMENDED_GOAL, *AMENDED_CONSTRAINTS, *_AMENDED_CRITERIA]
@@ -139,27 +140,40 @@ SHAPES = {
     "child-halted-in-stage-4": Shape((MERGED, REVIEW_DONE, PENDING), "execute", "completed"),
     "no-child-run-yet": Shape((PENDING, PENDING, PENDING), "execute", None, ("--from-stage", "execute")),
     "split-child": Shape((MERGED, FAILED, PENDING), "execute", "split"),
+    "split-child-with-reviewed-grandchild": Shape((MERGED, FAILED, PENDING), "execute", "split-reviewed"),
 }
 
 
-def _child_checkpoint(flow: InPlaceRepos, text: str | None = None) -> Path:
-    path = Path(get_default_checkpoint_path(str(flow.host), HALTED_CHILD.removesuffix("/_")))
+def _child_checkpoint(flow: InPlaceRepos, text: str | None = None, branch: str = HALTED_CHILD) -> Path:
+    path = Path(get_default_checkpoint_path(str(flow.host), branch.removesuffix("/_")))
     if text is not None:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
     return path
 
 
+def _write_grandchild_checkpoint(flow: InPlaceRepos) -> None:
+    publish_child(flow.host, GRANDCHILD, HALTED_CHILD, "grandchild", "Add the tokens")
+    checked_git(flow.host, "checkout", "-q", _EXECUTION_BRANCH)
+    grandchild = FlowContext(target_worktree=str(flow.host), intent_data={"slug": "grandchild", "goal": "Tokens"})
+    grandchild.intent_branch = grandchild.plan_branch = GRANDCHILD
+    grandchild.stage_results[FlowStage.REVIEW.value] = approved_child_results()["review"]
+    _child_checkpoint(flow, json.dumps({"context": grandchild.to_dict(), "current_stage": "completed"}), GRANDCHILD)
+
+
 def _write_child_checkpoint(flow: InPlaceRepos, kind: str) -> None:
     child = FlowContext(target_worktree=str(flow.host), intent_data={"slug": "halted-child", "goal": "Add the lexer"})
     child.intent_branch = child.plan_branch = HALTED_CHILD
     child.stage_results[FlowStage.PLAN.value] = StageResult(FlowStage.PLAN, StageStatus.SUCCESS)
-    if kind == "split":
-        grandchild = {"index": 1, "slug": "grandchild", "intent_branch": GRANDCHILD, "status": PENDING}
+    if kind.startswith("split"):
+        status = REVIEW_DONE if kind == "split-reviewed" else PENDING
+        grandchild = {"index": 1, "slug": "grandchild", "intent_branch": GRANDCHILD, "status": status}
         payload = {"decomposed": True, "plan_branch": HALTED_CHILD, PROGRESS_KEY: [grandchild]}
         payload["sub_intents"] = [{"slug": "grandchild", "goal": "Add the tokens"}]
         child.stage_results[FlowStage.EXECUTE.value] = StageResult(EXECUTE, StageStatus.FAILED, payload=payload)
-    stage = FlowStage.EXECUTE.value if kind == "split" else kind
+    if kind == "split-reviewed":
+        _write_grandchild_checkpoint(flow)
+    stage = FlowStage.EXECUTE.value if kind.startswith("split") else kind
     _child_checkpoint(flow, json.dumps({"context": child.to_dict(), "current_stage": stage}))
 
 
@@ -210,7 +224,7 @@ def _flags(flow: InPlaceRepos, checkpoint: Path, shape: Shape) -> list[str]:
 
 @pytest.mark.parametrize("name", list(SHAPES))
 def test_an_amended_split_flow_continues_through_the_command_line(
-    split: InPlaceRepos, agents: RoleAgents, monkeypatch: pytest.MonkeyPatch, capsys: Any, name: str
+    split: InPlaceRepos, agents: RoleAgents, monkeypatch: pytest.MonkeyPatch, caplog: Any, name: str
 ) -> None:
     shape = SHAPES[name]
     checkpoint = _shape(split, shape)
@@ -218,7 +232,7 @@ def test_an_amended_split_flow_continues_through_the_command_line(
 
     code = _flow(monkeypatch, split, *_flags(split, checkpoint, shape))
 
-    assert code == 0, capsys.readouterr().err
+    assert code == 0, caplog.text
     unfinished = [slug for slug, status in zip(SLUGS, shape.statuses, strict=True) if status != MERGED]
     assert agents.stages_of(PARENT) == ["children"] * bool(unfinished) + ["review", "calibrate"]
     parent_review = agents.calls.index(next(call for call in agents.calls if call[:2] == (PARENT, "review")))
@@ -227,6 +241,9 @@ def test_an_amended_split_flow_continues_through_the_command_line(
     assert all(text in prompt for _, stage, prompt in agents.calls if stage != "children" for text in AMENDED_TEXTS)
     if shape.child == "split":
         assert agents.stages_of("grandchild")[0] == "intent"
+    if shape.child == "split-reviewed":
+        assert agents.stages_of("grandchild")[0] == "review"
+        assert REREVIEWED_GRANDCHILD in caplog.text
     if shape.child == "completed":
         assert agents.stages_of("halted-child")[0] == "review"
     assert checked_git(split.origin, "for-each-ref", "--format=%(refname)") == branches_before

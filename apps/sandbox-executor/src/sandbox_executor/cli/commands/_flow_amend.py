@@ -20,6 +20,7 @@ from sandbox_executor.flow.stages.children_lineage import _build_child_intent
 from sandbox_executor.flow.stages.plan_amend import AMENDMENT_IN_PLACE_KEY, InPlaceAmendment
 from sandbox_executor.flow.stages.split_amendment import (
     _SPLIT_AMENDMENT_KEY,
+    _amend_split_child_progress,
     _apply_split_amendment,
     _child_checkpoint_path,
     _decomposition_payload,
@@ -271,9 +272,13 @@ def _record_child_amendment_rows(context: Any, rereviewed: Sequence[str] = ()) -
         child_intent = _build_child_intent(context, payload, dict(entry))
         row = amendment_row(child.intent_branch or str(entry["intent_branch"]), saved_intent, child_intent, utc_now_z())
         record_amendment_row(child, row)
+        # why: a split child holds its own review-done sub-intents, which the amendment reaches at every depth
+        grandchildren_rereviewed, grandchildren_left = _amend_split_child_progress(child)
         if entry.get("slug") in rereviewed:
             # why: the review that approved the child predates the amendment, so the child resumes at review
             save_checkpoint(child, _child_checkpoint_path(context, entry), in_flight_stage=FlowStage.REVIEW)
+        elif grandchildren_rereviewed or grandchildren_left:
+            save_checkpoint(child, _child_checkpoint_path(context, entry))
         # why: a grandchild resumed from its own checkpoint reads the row on its own branches as well
         child.intent_data = child_intent
-        _record_child_amendment_rows(child)
+        _record_child_amendment_rows(child, grandchildren_rereviewed)

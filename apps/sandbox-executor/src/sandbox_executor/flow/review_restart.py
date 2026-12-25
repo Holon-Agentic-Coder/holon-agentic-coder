@@ -14,7 +14,7 @@ from sandbox_executor.flow.github.ci_head_checks import FAILED, PASSED
 from sandbox_executor.flow.github.ci_reverify import _consensus_of, _same_commit, approved_head_of
 from sandbox_executor.flow.review.approval_carry_over import merged_head_coverage
 from sandbox_executor.flow.review.approval_coverage import _AMENDED, CHANGED, SAME_FINGERPRINT
-from sandbox_executor.flow.review.approval_fingerprint import _adds_amendment_row
+from sandbox_executor.flow.review.approval_fingerprint import _adds_amendment_row, _own_amendment_branches
 from sandbox_executor.flow.review.consensus_withdrawal import (
     WithdrawalSeams,
     withdraw_consensus,
@@ -57,11 +57,15 @@ def _execution_head(context: FlowContext, seams: MergedHeadSeams) -> str | None:
     return sha or GitHubAdapter(repo_dir, dict(seams.proxy_env or {})).pr_head_sha(branch, PR_HEAD_TIMEOUT_SECONDS)
 
 
-def _git_bookkeeping_move(repo_dir: str) -> Callable[[str, str], bool]:
+def _git_bookkeeping_move(repo_dir: str, branches: frozenset[str] = frozenset()) -> Callable[[str, str], bool]:
 
     def moved(approved: str, head: str) -> bool:
         merges = run_git(["rev-list", "--merges", f"{approved}..{head}"], cwd=repo_dir, check=False)
-        if merges.returncode != 0 or str(merges.stdout or "").strip() or _adds_amendment_row(repo_dir, approved, head):
+        if (
+            merges.returncode != 0
+            or str(merges.stdout or "").strip()
+            or _adds_amendment_row(repo_dir, approved, head, branches)
+        ):
             return False
         return _bookkeeping_only(_git_changed_paths(repo_dir, {})(approved, head))
 
@@ -152,7 +156,7 @@ def _gate_head(
     if not head:
         record = gate_record("unknown", "", [], [], "the execution head could not be read")
         return _decide(context, start, record, seams)
-    moved = seams.bookkeeping_move or _git_bookkeeping_move(context.target_worktree)
+    moved = seams.bookkeeping_move or _git_bookkeeping_move(context.target_worktree, _own_amendment_branches(context))
     if _same_commit(approved, head) or moved(approved, head):
         record = stage4_ci_record(context, head)
         context.log(

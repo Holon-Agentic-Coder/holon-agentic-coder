@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import re
 from dataclasses import replace
 from functools import partial
 from typing import Any
@@ -13,23 +12,18 @@ from sandbox_executor.cli.commands._flow_terminal_acceptance_failure import (
 )
 from sandbox_executor.cli.commands._flow_terminal_attestation import (
     attestations,
-    is_engine_comment,
     resolution_header,
     resolution_marker,
     resolution_row,
 )
-from sandbox_executor.cli.commands._flow_terminal_closing import comment_numeric_id
 from sandbox_executor.cli.commands._flow_terminal_evidence import (
     UNVERIFIED_REASONS,
     PullRequestEvidence,
     criterion_verdict,
-    is_superseded,
     needs_full_patch,
 )
 from sandbox_executor.cli.commands._flow_terminal_gate import TerminalVerdict
 from sandbox_executor.cli.commands._flow_terminal_pr_section import (
-    CHECKBOX_RE,
-    FENCE_RE,
     acceptance_summary,
     holds_pull_request_section,
     place_pull_request_section,
@@ -37,23 +31,21 @@ from sandbox_executor.cli.commands._flow_terminal_pr_section import (
 )
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.github.adapter import GitHubAdapter, parse_gh_json
+from sandbox_executor.flow.issue_criteria import (
+    collect_issue_boxes,
+    comment_numeric_id,
+    intent_criteria,
+    is_superseded,
+    parse_checkboxes,
+    resolve_issue_number,
+)
 from sandbox_executor.flow.pr_changed_files import (
     PullRequestPatch,
     read_head_changed_paths,
     read_pull_request_patch,
 )
 
-_CLOSING_ISSUE_NUM_RE = re.compile(r"#?(\d+)\s*$")
 _COMMENTS_ENDPOINT = "repos/{owner}/{repo}/issues/comments"
-
-
-def resolve_issue_number(context: FlowContext) -> int | None:
-    for raw in (context.closing_issue, context.intent_data.get("work_item")):
-        if isinstance(raw, int) and not isinstance(raw, bool) and raw > 0:
-            return raw
-        if isinstance(raw, str) and (m := _CLOSING_ISSUE_NUM_RE.search(raw.strip())) and (val := int(m.group(1))) > 0:
-            return val
-    return None
 
 
 # why: _flow_terminal_card_move still imports the old private name.
@@ -65,33 +57,6 @@ def _is_ci_green(verdict: TerminalVerdict) -> bool:
         return ci_green
     ci = verdict.ci
     return isinstance(ci, dict) and ci.get("failed") == 0 and ci.get("pending") == 0 and int(ci.get("total") or 0) > 0
-
-
-def _parse_checkboxes(markdown: str, source: str, comment_id: str | None) -> list[dict[str, Any]]:
-    boxes: list[dict[str, Any]] = []
-    in_fence = False
-    for idx, line in enumerate(markdown.splitlines()):
-        if FENCE_RE.match(line):
-            in_fence = not in_fence
-        elif not in_fence and (m := CHECKBOX_RE.match(line)):
-            row = {"source": source, "comment_id": comment_id, "line_index": idx}
-            boxes.append({**row, "checked": m.group(2).lower() == "x", "text": m.group(4).strip()})
-    return boxes
-
-
-def _collect_issue_boxes(issue_data: dict[str, Any]) -> list[dict[str, Any]]:
-    boxes = _parse_checkboxes(str(issue_data.get("body") or ""), "body", None)
-    for comment in issue_data.get("comments") or []:
-        if isinstance(comment, dict) and not is_engine_comment(body := str(comment.get("body") or "")):
-            boxes.extend(_parse_checkboxes(body, "comment", comment_numeric_id(comment)))
-    return boxes
-
-
-def _intent_criteria(context: FlowContext) -> tuple[str, ...]:
-    listed = context.intent_data.get("acceptance_criteria")
-    if not isinstance(listed, list) or not all(isinstance(criterion, str) for criterion in listed):
-        return ()
-    return tuple(listed)
 
 
 def _pull_request_is_merged(adapter: GitHubAdapter, pr_number: str) -> bool | None:
@@ -126,7 +91,7 @@ def _ticked_by_criterion_line(
         for b in evaluated
         if b["source"] == source and b["comment_id"] == comment_id and not b["was_checked"] and b["met"]
     ]
-    unticked = [box for box in _parse_checkboxes(fresh_body, source, comment_id) if not box["checked"]]
+    unticked = [box for box in parse_checkboxes(fresh_body, source, comment_id) if not box["checked"]]
     ticked_lines: set[int] = set()
     for text in newly_met:
         matching = (box["line_index"] for box in unticked if box["text"] == text)
@@ -302,7 +267,7 @@ def verify_and_sync_acceptance(
     issue_data = _fetch_issue_data(adapter, issue_number)
     if issue_data is None:
         return issue_not_fetched_result(issue_number, verdict.head_sha)
-    raw_boxes = [box for box in _collect_issue_boxes(issue_data) if not is_superseded(str(box["text"]))]
+    raw_boxes = [box for box in collect_issue_boxes(issue_data) if not is_superseded(str(box["text"]))]
     if not raw_boxes:
         return _record_without_criteria(adapter, issue_number, issue_data, verdict)
     changed_paths = read_head_changed_paths(adapter.gh, verdict.pr_number, adapter.repo_dir)
@@ -313,7 +278,7 @@ def verify_and_sync_acceptance(
         changed_paths=tuple(changed_paths),
         patch=PullRequestPatch(""),
         ci_green=_is_ci_green(verdict),
-        intent_criteria=_intent_criteria(context),
+        intent_criteria=intent_criteria(context),
         attested_criteria=attested,
         unconfirmed_attestations=unconfirmed,
     )

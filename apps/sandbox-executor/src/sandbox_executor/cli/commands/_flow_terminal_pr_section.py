@@ -3,18 +3,13 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from sandbox_executor.cli.commands._flow_terminal_evidence import (
-    ATTESTED_REASON,
-    UNVERIFIED_REASONS,
-    split_slice_annotation,
-)
+from sandbox_executor.cli.commands._flow_terminal_evidence import ATTESTED_REASON, UNVERIFIED_REASONS
+from sandbox_executor.flow.issue_criteria import CHECKBOX_RE, FENCE_RE, split_slice_annotation
 
 PULL_REQUEST_HEADING = "## Pull request"
 # why: a section followed by text without a heading has no other end, and a rerun must not take that text with it
 _SECTION_END_MARKER = "<!-- holon-pull-request-section:end -->"
 _ATX_HEADING_RE = re.compile(r"^ {0,3}#{1,6}(?:\s|$)")
-FENCE_RE = re.compile(r"^\s*(?:```|~~~)")
-CHECKBOX_RE = re.compile(r"^(\s*(?:[-*+]|\d+[.)])\s+\[)([ xX])(\]\s+)(.+)$")
 _ENGINE_HEAD_LINE_RE = re.compile(r"https?://\S+/pull/\d+ at head `[0-9a-f]+`")
 _MET_COUNT_RE = re.compile(
     r"All \d+ acceptance criteria met|Partial: \d+ of \d+ acceptance criteria met|No acceptance criteria counted"

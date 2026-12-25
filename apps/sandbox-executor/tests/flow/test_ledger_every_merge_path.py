@@ -183,6 +183,9 @@ def assert_refused_and_nothing_changed(run: RouteRun, route_name: str, case: Cas
 
 
 T_LATE, T_EARLY, T_OLD = _row("t-late", "08"), _row("t-early", "04"), _row("t-old", "01")
+F_OLD, S_OLD = _row("f-old", "01"), _row("s-old", "01")
+B_LATE, T_LATEST = _row("b-late", "09"), _row("t-latest", "10")
+CR_BASE = B1[:-1] + b"\r\n" + B2
 KEPT: dict[str, tuple[Case, bytes]] = {
     "rows-added-on-both-sides": (Case(BASE, BASE + A1 + A3, BASE + A2), BASE + A1 + A2 + A3),
     "line-separator-inside-a-row": (Case(BASE, BASE + SEPARATED, BASE + A2), BASE + SEPARATED + A2),
@@ -193,6 +196,15 @@ KEPT: dict[str, tuple[Case, bytes]] = {
         BASE + A2 + T_LATE + T_EARLY,
     ),
     "theirs-row-older-than-the-base-tail": (Case(BASE, BASE + A2, BASE + T_OLD), BASE + T_OLD + A2),
+    "theirs-row-ahead-of-a-base-row-as-old-as-the-tail": (
+        Case(BASE + T_OLD, BASE + T_OLD + S_OLD, BASE + F_OLD + T_OLD + T_LATEST),
+        BASE + F_OLD + T_OLD + S_OLD + T_LATEST,
+    ),
+    "theirs-row-ahead-of-a-base-row-older-than-the-row-above-it": (
+        Case(B_LATE + A2, B_LATE + A2 + A3, B_LATE + A1 + A2 + T_LATEST),
+        B_LATE + A1 + A2 + A3 + T_LATEST,
+    ),
+    "merge-base-row-ending-in-cr": (Case(CR_BASE, CR_BASE + A1, CR_BASE + A2), CR_BASE + A1 + A2),
 }
 
 
@@ -420,6 +432,34 @@ def test_a_merge_never_moves_unsorted_target_rows_and_the_next_merge_is_not_refu
         assert _is_ordered_subsequence(case.ours.splitlines(), merged.splitlines())
     assert _rows_moved_or_changed_since(run.work, "origin/main") == []
     assert _rows_moved_or_changed_since(run.work, f"origin/{FLOW_BRANCH}") == []
+
+
+SECOND_FLOW = "I-1-x/P-2-y/E-4-w/_"
+ROWS_OF_TWO_FLOWS = {
+    "older-than-the-shared-tail": (BASE, F_OLD, T_OLD, S_OLD),
+    "under-a-base-row-newer-than-all-of-them": (B_LATE, A1, A2, A3),
+}
+
+
+@pytest.mark.parametrize("path", PATHS.values(), ids=PATHS)
+@pytest.mark.parametrize("rows", ROWS_OF_TWO_FLOWS.values(), ids=ROWS_OF_TWO_FLOWS)
+def test_a_ledger_one_flow_merged_and_landed_is_merged_by_the_pre_push_sync_of_the_next_flow(tmp_path, rows, path):
+    base, first_flow_row, target_row, second_flow_row = rows
+    first = run_route(tmp_path, "pre-push", Case(base, base + first_flow_row, base + target_row, path))
+    landed = base + first_flow_row + target_row
+    assert first.merged.data == landed, first.merged.refusal
+    work = first.work
+    _git(work, "checkout", "-q", "-b", SECOND_FLOW, "origin/main")
+    commit_on(work, SECOND_FLOW, {path: base + target_row + second_flow_row}, "the second flow appends a row")
+    _git(work, "push", "-q", "origin", f"{FLOW_BRANCH}:refs/heads/main")
+    commit_on(work, "main", {path: landed + T_LATEST}, "the target appends a row")
+    _git(work, "fetch", "-q", "origin")
+
+    second = _through_pre_push(work, path)
+
+    assert second.data == landed + second_flow_row + T_LATEST, second.refusal
+    assert _rows_moved_or_changed_since(work, "origin/main") == []
+    assert _rows_moved_or_changed_since(work, f"origin/{SECOND_FLOW}") == []
 
 
 def test_a_pre_push_sync_merges_in_its_own_repository_when_git_dir_names_another(tmp_path, monkeypatch):

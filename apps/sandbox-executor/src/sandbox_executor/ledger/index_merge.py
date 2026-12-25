@@ -4,7 +4,7 @@ import os
 import subprocess
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 
 from sandbox_executor.ledger.fragments import FRAGMENT_SUFFIX, LEDGER_DIR_REL, PENDING_DIR_REL
 from sandbox_executor.ledger.order import interleave_by_instant
@@ -30,6 +30,7 @@ _ROW_ORDERS_DISAGREE = "ledger conflict is not append-only: the rows of theirs c
 _STAGE_NAMES = {1: "the merge base", 2: "ours", 3: "theirs"}
 _GIT_TIMEOUT_SECONDS = 60
 _CONFLICT_MARKER_BYTES = tuple(marker.encode() for marker in _CONFLICT_MARKERS)
+_PLACED_LAST = datetime.max.replace(tzinfo=UTC)
 
 
 @dataclass(frozen=True)
@@ -119,36 +120,46 @@ def _rows_added_around_base(base_lines: list[str], side_lines: list[str], side: 
     return added
 
 
-def _placed_incoming_rows(
-    ours_lines: list[str], theirs_lines: list[str], incoming: list[int]
-) -> tuple[list[tuple[datetime, str]], list[str]]:
-    seen = set(ours_lines)
-    incoming_positions = set(incoming)
-    timed: list[tuple[datetime, str]] = []
-    untimed: list[str] = []
+def _latest_instants(lines: list[str]) -> list[datetime | None]:
     latest: datetime | None = None
-    follows_timed_incoming = False
-    for position, line in enumerate(theirs_lines):
+    reached: list[datetime | None] = []
+    for line in lines:
         instant = _line_instant(line)
-        if instant is not None:
-            # why: a row is placed at the latest instant theirs reached, so no row of theirs overtakes an earlier one
-            latest = instant if latest is None else max(latest, instant)
-        if position not in incoming_positions:
-            continue
-        follows_timed_incoming = follows_timed_incoming or instant is not None
-        if line in seen:
-            continue
-        seen.add(line)
-        if follows_timed_incoming and latest is not None:
-            timed.append((latest, line))
-        else:
-            untimed.append(line)
-    return timed, untimed
+        if instant is not None and (latest is None or instant > latest):
+            latest = instant
+        reached.append(latest)
+    return reached
 
 
 def _insert_in_their_order(ours_lines: list[str], theirs_lines: list[str], incoming: list[int]) -> list[str]:
-    timed, untimed = _placed_incoming_rows(ours_lines, theirs_lines, incoming)
-    merged = interleave_by_instant(ours_lines, [_line_instant(line) for line in ours_lines], timed) + untimed
+    held = set(ours_lines)
+    ours_latest, theirs_latest = _latest_instants(ours_lines), _latest_instants(theirs_lines)
+    first_timed_incoming = next(
+        (position for position in incoming if _line_instant(theirs_lines[position]) is not None), len(theirs_lines)
+    )
+    merged: list[str] = []
+    settled: set[str] = set()
+    gap_start = 0
+    gap_rows: list[tuple[datetime, str]] = []
+    for position, line in enumerate(theirs_lines):
+        if line in settled:
+            continue
+        settled.add(line)
+        if line not in held:
+            # why: a row is placed at the latest instant theirs reached, so no row of theirs overtakes an earlier one
+            latest = theirs_latest[position] if position >= first_timed_incoming else None
+            gap_rows.append((latest or _PLACED_LAST, line))
+            continue
+        try:
+            shared_at = ours_lines.index(line, gap_start)
+        except ValueError:
+            # why: ours holds this row only above a row theirs holds before it, which the order check below refuses
+            continue
+        # why: created_at places a row only between the rows both sides hold around it, so it crosses neither of them
+        merged += interleave_by_instant(ours_lines[gap_start:shared_at], ours_latest[gap_start:shared_at], gap_rows)
+        merged.append(line)
+        gap_start, gap_rows = shared_at + 1, []
+    merged += interleave_by_instant(ours_lines[gap_start:], ours_latest[gap_start:], gap_rows)
     remaining = iter(merged)
     # why: a merge that moved a row of theirs fails the append-only check against theirs and the next merge with it
     if not all(line in remaining for line in dict.fromkeys(theirs_lines)):

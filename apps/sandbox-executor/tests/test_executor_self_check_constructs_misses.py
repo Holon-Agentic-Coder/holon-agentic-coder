@@ -72,6 +72,10 @@ GOAL_WORDINGS = [
     ("Do not use or mock sleep", constructs.SLEEPING_CALL),
     ("Do not introduce or modify environment reads", constructs.ENVIRONMENT_READ),
     ("Never run commands in a shell", constructs.SHELL_EXECUTION),
+    ("Never use a shell", constructs.SHELL_EXECUTION),
+    ("Do not use the shell", constructs.SHELL_EXECUTION),
+    ("Do not shell out", constructs.SHELL_EXECUTION),
+    ("Never call the shell", constructs.SHELL_EXECUTION),
 ]
 PERMITTING_SENTENCES = [
     "Tests may sleep through the injected clock",
@@ -121,6 +125,7 @@ PERMITTING_SENTENCES = [
     "Mocking sleep is forbidden",
     "Changes to the sleep helper are forbidden",
     "No new shell scripts",
+    "No new shell scripts that run tests",
 ]
 
 

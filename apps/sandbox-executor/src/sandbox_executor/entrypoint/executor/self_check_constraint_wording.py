@@ -52,6 +52,7 @@ FRONTED_NEGATION_REACH = 1
 INFINITIVE_MARKER = "to"
 TYPOGRAPHIC_APOSTROPHE = chr(0x2019)
 CONTEXT_WINDOW = 3
+RELATIVE_MARKERS = frozenset({"that", "which", "who", "whose"})
 
 _SENTENCE_BREAK = re.compile(r"[.;:!?\n]+")
 _CLAUSE_BREAK = re.compile(r",|\b(?:but|unless|except|while|although|whereas)\b")
@@ -216,9 +217,19 @@ def _context_holds(words: list[str], subject: str, required_context: frozenset[s
         return True
     # why: a context word bound to the subject keeps "read files from the test environment" from naming env reads.
     return any(
-        not required_context.isdisjoint(words[max(start - CONTEXT_WINDOW, 0) : start + CONTEXT_WINDOW + 1])
-        for start in _phrase_starts(words, subject)
+        not required_context.isdisjoint(_subject_window(words, start)) for start in _phrase_starts(words, subject)
     )
+
+
+def _subject_window(words: list[str], start: int) -> list[str]:
+    low = max(start - CONTEXT_WINDOW, 0)
+    high = min(start + CONTEXT_WINDOW + 1, len(words))
+    # why: a relative clause ("no new shell scripts that run tests") describes another noun, not the subject.
+    markers_before = [index for index in range(low, start) if words[index] in RELATIVE_MARKERS]
+    markers_after = [index for index in range(start + 1, high) if words[index] in RELATIVE_MARKERS]
+    low = markers_before[-1] + 1 if markers_before else low
+    high = markers_after[0] if markers_after else high
+    return words[low:high]
 
 
 def negated_subject_classes(

@@ -86,6 +86,7 @@ READING_WORDS = frozenset({"read", "reads", "reading", "access", "accesses", "ac
 EXECUTING_WORDS = frozenset(
     {"run", "runs", "running", "execute", "executes", "executing", "execution", "subprocess", "subprocesses"}
     | {"command", "commands", "through", "via", "invoke", "invokes", "invoking", "spawn", "spawns", "spawning"}
+    | {"use", "uses", "using", "call", "calls", "calling", "out"}
 )
 SUBJECT_CONTEXTS: dict[str, frozenset[str]] = {
     **dict.fromkeys(("exception", "exceptions"), HANDLING_WORDS),

@@ -182,6 +182,33 @@ def test_resume_applies_the_given_targeted_switch_and_drops_the_stored_one(
     )
 
 
+@pytest.mark.parametrize(("flags", "expected"), [([], False), (["--background-test-measurement"], True)])
+def test_flow_background_test_measurement_flag_defaults_off(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, flags: list[str], expected: bool
+) -> None:
+    intent_file = _write_json(tmp_path / "intent.json", {"slug": "test-background"})
+
+    context = _captured_flow_context(monkeypatch, [intent_file, *flags])
+
+    assert context.background_test_measurement is expected
+    assert FlowContext.from_dict(context.to_dict()).background_test_measurement is expected
+
+
+def test_resume_keeps_the_stored_background_test_measurement_switch(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    subprocess.run(["git", "init", "-q", "-b", "feature-x", str(tmp_path)], check=True, capture_output=True)
+    stored = FlowContext(target_worktree=str(tmp_path), intent_data={"slug": "test-resume"})
+    stored.background_test_measurement = True
+    checkpoint_file = _write_json(
+        tmp_path / "checkpoint.json", {"context": stored.to_dict(), "current_stage": "execute"}
+    )
+
+    context = _captured_flow_context(monkeypatch, ["--checkpoint", checkpoint_file])
+
+    assert context.background_test_measurement is True
+
+
 def test_readme_flow_section_documents_exactly_the_registered_targeted_switches() -> None:
     parser = argparse.ArgumentParser()
     add_targeted_test_options(parser, "")

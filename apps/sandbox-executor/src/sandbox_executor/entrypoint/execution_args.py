@@ -14,6 +14,8 @@ _PLANS_LEDGER_RELPATH = "holon-knowledge/ledger/plans.jsonl"
 _INTENTS_LEDGER_RELPATH = "holon-knowledge/ledger/intents.jsonl"
 _FINDING_ID_SPLIT_RE = re.compile(r"[,;\s]+")
 TARGETED_EXECUTE_TESTS_FLAG = "--targeted-execute-tests"
+BACKGROUND_TEST_MEASUREMENT_FLAG = "--background-test-measurement"
+_SWITCH_FLAGS = (TARGETED_EXECUTE_TESTS_FLAG, BACKGROUND_TEST_MEASUREMENT_FLAG)
 CONTINUE_EXECUTION_TOKEN = "--continue-execution="
 _AMENDMENT_IN_PLACE_KEY = "amendment_in_place"
 _ROW_RECORD_KEYS = frozenset(
@@ -97,17 +99,19 @@ class ExecutionArgs:
     partial_branch: str | None
     targeted_execute_tests: bool = False
     continued_branch: str | None = None
+    background_test_measurement: bool = False
 
     @classmethod
     def from_argv(cls, argv: list[str]) -> Self:
         targeted = TARGETED_EXECUTE_TESTS_FLAG in argv
+        background = BACKGROUND_TEST_MEASUREMENT_FLAG in argv
         continued = [
             token.removeprefix(CONTINUE_EXECUTION_TOKEN) for token in argv if token.startswith(CONTINUE_EXECUTION_TOKEN)
         ]
         argv = [
             token
             for token in argv
-            if token != TARGETED_EXECUTE_TESTS_FLAG and not token.startswith(CONTINUE_EXECUTION_TOKEN)
+            if token not in _SWITCH_FLAGS and not token.startswith(CONTINUE_EXECUTION_TOKEN)
         ]
         agent_name = argv[2] if len(argv) > 2 else ""
         model_name = argv[3] if len(argv) > 3 else ""
@@ -122,4 +126,5 @@ class ExecutionArgs:
             partial_branch=argv[4] if len(argv) > 4 and argv[4] else None,
             targeted_execute_tests=targeted,
             continued_branch=continued[-1] if continued else None,
+            background_test_measurement=background,
         )

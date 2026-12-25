@@ -35,10 +35,17 @@ _TARGETED_TEST_FLAGS = {
 }
 
 
+_BACKGROUND_MEASUREMENT_FLAGS = {"executor": "--background-test-measurement"}
+
+
 def _role_arguments(context: FlowContext, role: str, positional_args: list[str]) -> list[str]:
     flag, switch = _TARGETED_TEST_FLAGS.get(role, ("", ""))
     if switch and getattr(context, switch, False) is True:
         return [*positional_args, flag]
+    background_flag = _BACKGROUND_MEASUREMENT_FLAGS.get(role)
+    switched_on = getattr(context, "background_test_measurement", False) is True
+    if background_flag and switched_on and context.background_measurement_active():
+        return [*positional_args, background_flag]
     return positional_args
 
 

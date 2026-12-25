@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from pathlib import Path
 
 import pytest
@@ -55,14 +56,18 @@ def refuse_test_runs(monkeypatch: pytest.MonkeyPatch) -> None:
 FLOW_BRANCH = "I-1-x/P-2-y/E-3-z/_"
 
 
-def build_flow_repos(tmp_path: Path, base_files: dict[str, str] | None = None) -> tuple[Path, Path]:
+def _write_file(work: Path, rel: str, content: str | bytes) -> None:
+    path = work / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(content if isinstance(content, bytes) else content.encode("utf-8"))
+
+
+def build_flow_repos(tmp_path: Path, base_files: Mapping[str, str | bytes] | None = None) -> tuple[Path, Path]:
     origin, work = tmp_path / "origin.git", tmp_path / "work"
     _git(tmp_path, "init", "-q", "--bare", "-b", "main", str(origin))
     _git(tmp_path, "clone", "-q", str(origin), str(work))
     for rel, text in (base_files or {"README.md": "base\n"}).items():
-        path = work / rel
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding="utf-8")
+        _write_file(work, rel, text)
     _git(work, "add", "-A")
     _git(work, "commit", "-q", "-m", "base")
     _git(work, "push", "-q", "origin", "HEAD:refs/heads/main")
@@ -72,7 +77,7 @@ def build_flow_repos(tmp_path: Path, base_files: dict[str, str] | None = None) -
     return origin, work
 
 
-def commit_on(work: Path, branch: str, files: dict[str, str | None], message: str) -> str:
+def commit_on(work: Path, branch: str, files: Mapping[str, str | bytes | None], message: str) -> str:
     current = _git(work, "rev-parse", "--abbrev-ref", "HEAD")
     if branch != current:
         _git(work, "checkout", "-q", "-B", branch, f"origin/{branch}")
@@ -80,9 +85,7 @@ def commit_on(work: Path, branch: str, files: dict[str, str | None], message: st
         if text is None:
             _git(work, "rm", "-q", rel)
             continue
-        path = work / rel
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding="utf-8")
+        _write_file(work, rel, text)
         _git(work, "add", rel)
     _git(work, "commit", "-q", "-m", message)
     sha = _git(work, "rev-parse", "HEAD")
@@ -90,3 +93,24 @@ def commit_on(work: Path, branch: str, files: dict[str, str | None], message: st
     if branch != current:
         _git(work, "checkout", "-q", current)
     return sha
+
+
+EXECUTIONS_FRAGMENT = "holon-knowledge/ledger/pending/executions/I-1-x.jsonl"
+PLANS_FRAGMENT = "holon-knowledge/ledger/pending/plans/I-1-x.jsonl"
+CANONICAL_OF_FRAGMENT = {
+    EXECUTIONS_FRAGMENT: "holon-knowledge/ledger/executions.jsonl",
+    PLANS_FRAGMENT: "holon-knowledge/ledger/plans.jsonl",
+}
+
+
+def build_promoted_fragment_repos(
+    tmp_path: Path,
+    base: Mapping[str, str | bytes],
+    flow: Mapping[str, str | bytes | None],
+    target: Mapping[str, str | bytes | None],
+) -> Path:
+    work = build_flow_repos(tmp_path, base)[1]
+    commit_on(work, FLOW_BRANCH, flow, "flow appends rows")
+    commit_on(work, "main", target, "target promotes the fragments")
+    _git(work, "fetch", "-q", "origin")
+    return work

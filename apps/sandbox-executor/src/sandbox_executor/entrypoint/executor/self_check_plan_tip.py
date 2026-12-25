@@ -37,6 +37,7 @@ class PlanTipVerdicts:
     changed: tuple[str, ...] = ()
     uncomparable: tuple[str, ...] = ()
     stopped: tuple[str, ...] = ()
+    collection_errors: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -173,7 +174,7 @@ class PlanTipComparison:
         if absent_at_plan_tip(result):
             return compared_one_by_one(original_ids, plan_tip_run, self.out_of_time)
         if errored_for_the_whole_file(result):
-            return PlanTipVerdicts()
+            return PlanTipVerdicts(collection_errors=original_ids)
         if failed_without_a_verdict(result):
             # why: an internal error or an unparsed failure proves nothing, so every case stays listed.
             return PlanTipVerdicts(original_ids)

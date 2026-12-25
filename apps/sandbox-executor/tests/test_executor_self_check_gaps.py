@@ -223,14 +223,16 @@ def test_case_whose_plan_tip_run_cannot_run_stays_listed(repo: PlanTipRepo, plan
     assert report.changed_test_cases == (ACCEPTS_CASE,)
 
 
-def test_whole_file_error_at_the_plan_tip_drops_the_file_level_entry(
+def test_whole_file_error_at_the_plan_tip_lists_an_uncomparable_entry(
     repo: PlanTipRepo, plan_tip_run: PlanTipRunFake
 ) -> None:
     plan_tip_run.result = RerunResult(passed=False, exit_code=2)
 
     report = _source_only_verdicts(repo, SessionFake(2, f"ERROR {IMPORTER_FILE} - ImportError: no accepts\n"))
 
-    assert report == base_tests.BaseVerdictReport()
+    assert report == base_tests.BaseVerdictReport(
+        uncomparable_test_cases=((IMPORTER_FILE, base_tests.COLLECTION_ERROR_ON_BOTH_TREES),)
+    )
     assert plan_tip_run.received_ids == [(IMPORTER_FILE,)]
 
 
@@ -404,8 +406,8 @@ def test_importers_far_beyond_the_discovery_limit_share_one_unrun_entry(
     )
 
 
-def test_unrun_file_hit_starts_one_repair_turn_that_asks_to_run_the_file(
-    repo: PlanTipRepo, monkeypatch: pytest.MonkeyPatch, repair_turn: RepairTurnFake
+def test_unrun_file_is_printed_and_starts_no_repair_turn(
+    repo: PlanTipRepo, monkeypatch: pytest.MonkeyPatch, repair_turn: RepairTurnFake, capsys: pytest.CaptureFixture[str]
 ) -> None:
     repo.replace(SOURCE_FILE, "return bool(rule)", "return rule == 'strict'")
     repo.replace(IMPORTER_FILE, "accepts('named')", "accepts('strict')")
@@ -413,10 +415,9 @@ def test_unrun_file_hit_starts_one_repair_turn_that_asks_to_run_the_file(
 
     fields = self_check.run_self_check(repo.execution())
 
-    assert (fields[self_check.HITS_FOUND_FIELD], fields[self_check.ERRORS_FIELD]) == (1, 0)
-    assert len(repair_turn.prompts) == 1
-    assert f"- unrun test file: {IMPORTER_FILE}: {base_tests.NO_FREE_PLACE}" in repair_turn.prompts[0]
-    assert "run that test file yourself against your change and fix what fails" in repair_turn.prompts[0]
+    assert (fields[self_check.HITS_FOUND_FIELD], fields[self_check.ERRORS_FIELD]) == (0, 0)
+    assert repair_turn.prompts == []
+    assert f"- unrun test file: {IMPORTER_FILE}: {base_tests.NO_FREE_PLACE}" in capsys.readouterr().out
 
 
 def test_test_name_found_nowhere_is_reported(repo: PlanTipRepo) -> None:
@@ -469,16 +470,18 @@ def test_raising_step_is_counted_and_the_status_is_unchanged(
 
 
 def test_raising_step_in_the_check_and_the_recheck_counts_twice(
-    repo: PlanTipRepo, monkeypatch: pytest.MonkeyPatch, repair_turn: RepairTurnFake
+    repo: PlanTipRepo, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(self_check, "changed_base_verdicts", _raising)
     repo.append(SOURCE_FILE, "LIMIT = 3\n")
+    turn = RepairTurnFake(lambda: repo.append(SOURCE_FILE, "OTHER = 4\n"))
+    monkeypatch.setattr(self_check, "run_agent_turn", turn)
     run = repo.execution(goal="Add `test_refuses_a_blank_rule`.")
 
     fields = self_check.run_self_check(run)
 
     assert (fields[self_check.HITS_FOUND_FIELD], fields[self_check.ERRORS_FIELD]) == (1, 2)
-    assert len(repair_turn.prompts) == 1
+    assert len(turn.prompts) == 1
     assert run.exec_status == "success"
 
 
@@ -645,11 +648,18 @@ def test_cut_id_matching_no_single_collected_id_is_an_uncomparable_case(
     assert plan_tip_run.received_ids == []
 
 
-def test_uncomparable_case_is_an_unrun_test_file_hit(repo: PlanTipRepo, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_uncomparable_case_is_a_reported_unrun_test_file_entry(
+    repo: PlanTipRepo, monkeypatch: pytest.MonkeyPatch
+) -> None:
     report = base_tests.BaseVerdictReport(uncomparable_test_cases=((NEW_CASE, base_tests.ABSENT_AT_PLAN_TIP),))
     monkeypatch.setattr(self_check, "changed_base_verdicts", lambda *args: report)
 
-    assert _hits(repo) == [(self_check.UNRUN_TEST_FILE_CHECK, NEW_CASE, base_tests.ABSENT_AT_PLAN_TIP)]
+    findings = self_check.collect_findings(repo.execution())
+
+    assert findings.hits == ()
+    assert [(hit.check, hit.location, hit.detail) for hit in findings.reported] == [
+        (self_check.UNRUN_TEST_FILE_CHECK, NEW_CASE, base_tests.ABSENT_AT_PLAN_TIP)
+    ]
 
 
 def test_deleted_test_file_runs_its_plan_tip_copy_and_lists_its_failing_case(repo: PlanTipRepo) -> None:

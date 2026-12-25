@@ -27,13 +27,17 @@ from sandbox_executor.entrypoint.executor.self_check_test_reach import (
     PAST_HOP_LIMIT,
     STOPPED_IMPORT_REACH,
     STOPPED_REACH,
+    UNREACHED_RULE_FILE,
     UNREADABLE_FILE,
     ImportGraph,
     import_graph,
     is_outside_tests,
     is_rule_file,
     listed_unrun,
-    tests_naming_files,
+    tests_naming_each_file,
+)
+from sandbox_executor.entrypoint.executor.self_check_test_reach import (
+    tests_naming_files as tests_naming_files,
 )
 from sandbox_executor.entrypoint.executor_impacted_tests import DEFAULT_IMPACTED_TEST_CAP, _is_test_module
 from sandbox_executor.entrypoint.test_failure_classify import SessionRun, rerun_ids_command
@@ -51,6 +55,7 @@ OVER_DISCOVERY_LIMIT = (
     f"not run, impacted test discovery found more importing files than its limit of {DEFAULT_IMPACTED_TEST_CAP}"
 )
 ABSENT_AT_PLAN_TIP = "fails against the change and is not found at the plan tip, so its verdict could not be compared"
+COLLECTION_ERROR_ON_BOTH_TREES = "failed collection on both head and plan tip, so its verdicts could not be compared"
 ID_NOT_RESOLVED = "fails against the change but its full test id could not be read from the pytest output"
 
 TEST_FUNCTION_DEFINITION = re.compile(r"^[ \t]*(?:async[ \t]+)?def[ \t]+(test_\w+)", re.MULTILINE)
@@ -161,7 +166,8 @@ def discovered_tests(
     worktree: str, selection: ChangeSelection, edited: set[str], git: GitRunner, head_graph: ImportGraph
 ) -> SelectedTests:
     importers, past_limit = head_graph.reach(selection.source_paths) if selection.source_paths else ((), ())
-    found = dict.fromkeys([*importers, *tests_naming_files(worktree, selection.named_sources, git)])
+    named_tests, unreached_rules = tests_naming_each_file(worktree, selection.named_sources, git)
+    found = dict.fromkeys([*importers, *named_tests])
     unedited = [path for path in found if path not in edited and _is_test_module(path)]
     unrun = (
         *listed_unrun(unedited[DEFAULT_IMPACTED_TEST_CAP:], OVER_DISCOVERY_LIMIT),
@@ -170,6 +176,7 @@ def discovered_tests(
         *listed_unrun((path for path in head_graph.stopped_importers if path not in found), STOPPED_IMPORT_REACH),
         # why: reach starts from a changed source, so its own parse never hides a test reaching it.
         *listed_unrun((path for path in head_graph.unreadable if path not in selection.source_paths), UNREADABLE_FILE),
+        *listed_unrun(unreached_rules, UNREACHED_RULE_FILE),
     )
     return SelectedTests(tuple(unedited[:DEFAULT_IMPACTED_TEST_CAP]), (), unrun)
 
@@ -219,6 +226,7 @@ class _HeadFailures:
         uncomparable = (
             *((_original_id(case, self.test_file), ID_NOT_RESOLVED) for case in self.unresolved),
             *((case, ABSENT_AT_PLAN_TIP) for case in verdicts.uncomparable),
+            *((case, COLLECTION_ERROR_ON_BOTH_TREES) for case in verdicts.collection_errors),
             *((case, STOPPED_BY_BUDGET) for case in verdicts.stopped),
             *self.skips.not_compared,
         )

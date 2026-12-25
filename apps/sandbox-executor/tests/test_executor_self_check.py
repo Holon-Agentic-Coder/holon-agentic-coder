@@ -17,6 +17,9 @@ from sandbox_executor.entrypoint.executor import self_check_constraint_wording a
 from sandbox_executor.entrypoint.executor import self_check_constructs as constructs
 from sandbox_executor.entrypoint.executor import self_check_plan_tip as plan_tip_check
 from sandbox_executor.entrypoint.executor import self_check_python_constructs as python_constructs
+from sandbox_executor.entrypoint.executor import self_check_skipped_cases as skipped_cases
+from sandbox_executor.entrypoint.executor import self_check_test_reach as test_reach
+from sandbox_executor.entrypoint.executor import self_check_test_runs as test_runs_module
 from sandbox_executor.entrypoint.test_failure_classify import RerunResult, rerun_ids_command
 from sandbox_executor.entrypoint.test_measurement import run_in_process_group
 from sandbox_executor.entrypoint.uv_lock import FROZEN_ENV_NAME, LOCK_FILE
@@ -53,6 +56,8 @@ CHANGED_BASE_CASE = f"{TEST_FILE}::test_accepts_a_named_rule"
 WORKTREE_STATUS = ["status", "--porcelain", "--untracked-files=all"]
 GAPS_TEST_FILE = str(Path(__file__).with_name("test_executor_self_check_gaps.py"))
 CONSTRUCT_MISSES_TEST_FILE = str(Path(__file__).with_name("test_executor_self_check_constructs_misses.py"))
+VERDICT_MISSES_TEST_FILE = str(Path(__file__).with_name("test_executor_self_check_verdict_misses.py"))
+TEST_RUNS_TEST_FILE = str(Path(__file__).with_name("test_executor_self_check_test_runs.py"))
 SELF_CHECK_FIELDS = ["self_check_hits_found", "self_check_hits_remaining", "self_check_seconds", "self_check_errors"]
 SELF_CHECK_FIELDS_WITH_BASE_TEST_RUNS = [*SELF_CHECK_FIELDS, TEST_RUNS_KEY]
 BASE_TEST_RUN_LINE_PREFIX = "Test run: source self_check_base_test, test_mode=targeted, test_seconds="
@@ -189,7 +194,8 @@ def test_every_token_sample_holds_its_literal_and_no_literal_twice() -> None:
     [
         *(self_check.__file__, base_tests.__file__, constructs.__file__, plan_tip_check.__file__),
         *(constraint_wording.__file__, python_constructs.__file__),
-        *(__file__, GAPS_TEST_FILE, CONSTRUCT_MISSES_TEST_FILE),
+        *(skipped_cases.__file__, test_reach.__file__, test_runs_module.__file__),
+        *(__file__, GAPS_TEST_FILE, CONSTRUCT_MISSES_TEST_FILE, VERDICT_MISSES_TEST_FILE, TEST_RUNS_TEST_FILE),
     ],
 )
 def test_no_line_of_the_self_check_or_its_test_holds_a_listed_token(module_file: str) -> None:
@@ -717,7 +723,7 @@ def test_changed_verdict_is_a_hit_that_starts_the_repair_turn(
     assert capsys.readouterr().out.splitlines() == ["Self-check: 1 hit(s) found, 1 remaining", hit_line]
 
 
-def test_stopped_file_is_an_unrun_file_hit_that_starts_the_repair_turn(
+def test_stopped_file_is_printed_without_counting_or_starting_the_repair_turn(
     repo: PlanTipRepo, monkeypatch: pytest.MonkeyPatch, repair_turn: RepairTurnFake, capsys: pytest.CaptureFixture[str]
 ) -> None:
     _change_the_rule_and_its_test(repo)
@@ -726,10 +732,9 @@ def test_stopped_file_is_an_unrun_file_hit_that_starts_the_repair_turn(
     fields = self_check.run_self_check(repo.execution())
 
     hit_line = f"- unrun test file: {TEST_FILE}: {base_tests.STOPPED_BY_BUDGET}"
-    assert _hit_counts(fields) == (1, 1)
-    assert len(repair_turn.prompts) == 1
-    assert hit_line in repair_turn.prompts[0]
-    assert capsys.readouterr().out.splitlines() == ["Self-check: 1 hit(s) found, 1 remaining", hit_line]
+    assert _hit_counts(fields) == (0, 0)
+    assert repair_turn.prompts == []
+    assert capsys.readouterr().out.splitlines() == ["Self-check: 0 hit(s) found, 0 remaining", hit_line]
 
 
 class ChildPytestUnderTheRunningInterpreter:

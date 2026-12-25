@@ -26,6 +26,7 @@ STOPPED_IMPORT_REACH = (
     "not run, test reach discovery was stopped by the seconds budget before a file this test imports was read"
 )
 UNREADABLE_FILE = "not read, test reach discovery could not parse this file, so the tests it reaches were not run"
+UNREACHED_RULE_FILE = "not compared, no test module names this changed rule file"
 SOURCE_HOP_LIMIT = 1
 PAST_HOP_LIMIT = (
     f"not run, it reaches the change through more source modules than the test reach limit of {SOURCE_HOP_LIMIT}"
@@ -72,6 +73,28 @@ def tests_naming_files(worktree: str, named_sources: Iterable[str], git: GitRunn
     whole_name = re.compile(r"(?<![\w.])(?:" + "|".join(re.escape(name) for name in file_names) + r")(?!\w)")
     test_modules = (path for path in git(list(_TRACKED_LISTING)).split("\0") if path and _is_test_module(path))
     return [path for path in test_modules if whole_name.search(read_text(worktree, path) or "")]
+
+
+def tests_naming_each_file(
+    worktree: str, named_sources: Iterable[str], git: GitRunner
+) -> tuple[list[str], tuple[str, ...]]:
+    sources = tuple(named_sources)
+    if not sources:
+        return [], ()
+    by_name = {
+        os.path.basename(path): re.compile(rf"(?<![\w.]){re.escape(os.path.basename(path))}(?!\w)") for path in sources
+    }
+    test_modules = [path for path in git(list(_TRACKED_LISTING)).split("\0") if path and _is_test_module(path)]
+    matched_tests: list[str] = []
+    matched_names: set[str] = set()
+    for test_path in test_modules:
+        text = read_text(worktree, test_path) or ""
+        hits = {name for name, pattern in by_name.items() if pattern.search(text)}
+        if hits:
+            matched_tests.append(test_path)
+            matched_names.update(hits)
+    unreached = tuple(path for path in sources if os.path.basename(path) not in matched_names)
+    return matched_tests, unreached
 
 
 def names_bound_from(tree: ast.Module, suffixes: set[str]) -> set[str]:

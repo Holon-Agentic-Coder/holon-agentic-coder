@@ -28,8 +28,9 @@ HASH_COMMENT_SUFFIXES = (*SHELL_SCRIPT_SUFFIXES, ".yaml", ".yml")
 CONSTRUCT_FILE_SUFFIXES = (".py", *HASH_COMMENT_SUFFIXES)
 WHY_COMMENT_PREFIX = "# why:"
 INTERPRETER_PREFIX = "#!"
+SHEBANG_READ_LIMIT = 256
+SHELL_INTERPRETERS = frozenset({"sh", "bash", "dash", "zsh", "ksh"})
 SHELL_SLEEP_SPELLING = "sleep"
-SHELL_INTERPRETER = re.compile(r"#!\s*(?:\S*/)?(?:env\s+)?(?:\S*/)?(?:sh|bash|dash|zsh|ksh)(?:\s|$)")
 SHELL_SLEEP_COMMAND = re.compile(r"(?:^|[;&|({]|\b(?:then|do|else)\b)\s*sleep\s+[^\s;&|]")
 
 PHRASE_TOKEN_CLASSES: dict[str, str] = {
@@ -81,19 +82,6 @@ SUBJECT_WORD_CLASSES: dict[str, str] = {
     "shell": SHELL_EXECUTION,
     **dict.fromkeys(("suppression", "suppressions"), SUPPRESSION_MARKER),
 }
-HANDLING_WORDS = frozenset({"catch", "catches", "catching", "caught", "handler", "handlers", "handle", "handles"})
-READING_WORDS = frozenset({"read", "reads", "reading", "access", "accesses", "accessing", "query", "queries"})
-EXECUTING_WORDS = frozenset(
-    {"run", "runs", "running", "execute", "executes", "executing", "execution", "subprocess", "subprocesses"}
-    | {"command", "commands", "through", "via", "invoke", "invokes", "invoking", "spawn", "spawns", "spawning"}
-    | {"use", "uses", "using", "call", "calls", "calling", "out"}
-)
-SUBJECT_CONTEXTS: dict[str, frozenset[str]] = {
-    **dict.fromkeys(("exception", "exceptions"), HANDLING_WORDS),
-    **dict.fromkeys(("environment", "env"), READING_WORDS),
-    "shell": EXECUTING_WORDS,
-}
-BARE_BAN_SUBJECTS = frozenset({"shell"})
 
 _DOCSTRING_OWNERS = (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)
 
@@ -166,12 +154,39 @@ def phrase_selected_classes(constraints: Iterable[str]) -> set[str]:
     }
     if any(phrase in text for phrase in COMMENT_PHRASES for text in folded):
         classes.add(COMMENT)
-    return classes | negated_subject_classes(folded, SUBJECT_WORD_CLASSES, SUBJECT_CONTEXTS, BARE_BAN_SUBJECTS)
+    return classes
+
+
+def word_selected_classes(constraints: Iterable[str]) -> set[str]:
+    constraint_texts = list(constraints)
+    return negated_subject_classes(constraint_texts, SUBJECT_WORD_CLASSES) - phrase_selected_classes(constraint_texts)
+
+
+def phrase_selected_constructs(constraints: Iterable[str]) -> SelectedConstructs:
+    constraint_texts = list(constraints)
+    classes = phrase_selected_classes(constraint_texts)
+    tokens = tuple(
+        token
+        for token in FORBIDDEN_TOKENS
+        if token.token_class in classes or any(token.literal in text for text in constraint_texts)
+    )
+    return SelectedConstructs(tokens, DOCSTRING in classes, COMMENT in classes)
+
+
+def report_only_constructs(constraints: Iterable[str]) -> SelectedConstructs:
+    constraint_texts = list(constraints)
+    repair = phrase_selected_constructs(constraint_texts)
+    repair_tokens = set(repair.tokens)
+    classes = word_selected_classes(constraint_texts)
+    tokens = tuple(token for token in FORBIDDEN_TOKENS if token.token_class in classes and token not in repair_tokens)
+    return SelectedConstructs(
+        tokens, DOCSTRING in classes and not repair.docstrings, COMMENT in classes and not repair.comments
+    )
 
 
 def selected_constructs(constraints: Iterable[str]) -> SelectedConstructs:
     constraint_texts = list(constraints)
-    classes = phrase_selected_classes(constraint_texts)
+    classes = phrase_selected_classes(constraint_texts) | word_selected_classes(constraint_texts)
     tokens = tuple(
         token
         for token in FORBIDDEN_TOKENS
@@ -190,11 +205,34 @@ def forbidden_construct_hits(tokens: Iterable[ForbiddenToken], added_lines: Iter
     ]
 
 
+def _first_line_prefix(repo_dir: str, path: str) -> str:
+    try:
+        with open(os.path.join(repo_dir, path), encoding="utf-8") as handle:
+            return handle.read(SHEBANG_READ_LIMIT).split("\n", 1)[0]
+    except (OSError, UnicodeDecodeError):
+        return ""
+
+
+def has_shell_interpreter(first_line: str) -> bool:
+    if not first_line.startswith(INTERPRETER_PREFIX):
+        return False
+    tokens = first_line[len(INTERPRETER_PREFIX) :].split(None, 2)
+    if not tokens:
+        return False
+    command = os.path.basename(tokens[0])
+    if command == "env":
+        if len(tokens) < 2:
+            return False
+        command = os.path.basename(tokens[1])
+    return command in SHELL_INTERPRETERS
+
+
 def is_shell_script(repo_dir: str, path: str) -> bool:
     if path.endswith(SHELL_SCRIPT_SUFFIXES):
         return True
-    first_line = readable_text(repo_dir, path).split("\n", 1)[0] if not os.path.splitext(path)[1] else ""
-    return SHELL_INTERPRETER.match(first_line) is not None
+    if os.path.splitext(path)[1]:
+        return False
+    return has_shell_interpreter(_first_line_prefix(repo_dir, path))
 
 
 def shell_sleep_hits(shell_lines: Iterable[AddedLine]) -> list[SelfCheckHit]:

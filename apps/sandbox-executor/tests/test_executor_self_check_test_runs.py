@@ -157,7 +157,7 @@ def test_both_self_check_passes_keep_one_list_and_print_each_entry_once(
     repo: PlanTipRepo, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     repo.replace(SOURCE_FILE, BASE_RULE, CHANGED_RULE)
-    turn = RepairTurnFake()
+    turn = RepairTurnFake(lambda: repo.append(SOURCE_FILE, "LIMIT = 3\n"))
     monkeypatch.setattr(self_check, "run_agent_turn", turn)
 
     fields = self_check.run_self_check(repo.execution(goal=ABSENT_TEST_GOAL), record_base_test_runs=True)

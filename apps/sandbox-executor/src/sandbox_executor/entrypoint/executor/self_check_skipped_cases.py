@@ -30,7 +30,7 @@ from sandbox_executor.entrypoint.test_failure_classify import (
 OUTCOME_DIRECTORY_PREFIX = "holon-self-check-outcomes-"
 HYBRID_TREE_PREFIX = "holon-self-check-helpers-"
 JUNIT_REPORT_NAME = "outcomes.xml"
-SHOWN_SKIPS_FLAG = "-rs"
+SHOWN_SKIPS_FLAG = "-rsx"
 PYTHON_SUFFIX = ".py"
 PASSED = "passed"
 FAILED = "failed"
@@ -47,7 +47,7 @@ SKIP_COMPARISON_NOT_POSSIBLE = (
 HELPER_COMPARISON_NOT_POSSIBLE = (
     "reached from a changed test helper, but its run with the plan tip helpers could not be compared"
 )
-_REPORTED_SKIPS = re.compile(r"\b\d+ skipped\b")
+_REPORTED_SKIPS = re.compile(r"\b\d+ (?:skipped|xfailed)\b")
 
 
 @dataclass(frozen=True)
@@ -195,6 +195,8 @@ def failing_with_plan_tip_helpers(
     finally:
         shutil.rmtree(root, ignore_errors=True)
     verdicts = comparison.changed_against_plan_tip(failing)
-    not_compared.extend((case, HELPER_COMPARISON_NOT_POSSIBLE) for case in verdicts.uncomparable)
+    not_compared.extend(
+        (case, HELPER_COMPARISON_NOT_POSSIBLE) for case in (*verdicts.uncomparable, *verdicts.collection_errors)
+    )
     not_compared.extend((case, STOPPED_BY_BUDGET) for case in verdicts.stopped)
     return ComparedCases(tuple((case, FAILS_WITH_PLAN_TIP_HELPERS) for case in verdicts.changed), tuple(not_compared))

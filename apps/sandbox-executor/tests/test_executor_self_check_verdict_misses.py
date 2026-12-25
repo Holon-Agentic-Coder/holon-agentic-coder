@@ -9,6 +9,7 @@ import tempfile
 from collections.abc import Callable, Mapping, Sequence
 from functools import partial
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -19,6 +20,7 @@ from sandbox_executor.entrypoint.executor import self_check_plan_tip as plan_tip
 from sandbox_executor.entrypoint.executor import self_check_skipped_cases as skipped_cases
 from sandbox_executor.entrypoint.executor import self_check_test_reach as test_reach
 from sandbox_executor.entrypoint.test_failure_classify import RerunResult, rerun_ids_command
+from sandbox_executor.entrypoint.uv_lock import frozen_env
 
 from tests.executor_fixtures import PlanTipRepo, PlanTipRunFake, RepairTurnFake, SessionFake, _git_without_command_trace
 
@@ -418,7 +420,7 @@ def test_real_pytest_child_reports_a_runtime_skip_and_a_module_skip_through_the_
         report_path = os.path.join(directory, skipped_cases.JUNIT_REPORT_NAME)
         recording = skipped_cases.OutcomeRecordingSession(interpreter_session, report_path)
         for run_path in ("tests/test_runtime.py", "tests/test_module.py"):
-            result = recording(rerun_ids_command((run_path,)), str(project), math.inf, dict(os.environ))
+            result = recording(rerun_ids_command((run_path,)), str(project), math.inf, frozen_env(cwd=str(project)))
             assert skipped_cases.reports_skips(result)
             outcomes = skipped_cases.recorded_outcomes(report_path, run_path)
             assert outcomes == (
@@ -601,3 +603,97 @@ def test_now_skipping_case_is_a_changed_verdict_hit_and_the_result_keys_are_unch
         self_check.ERRORS_FIELD,
     ]
     assert "now skips" in self_check.REPAIR_PROMPT
+
+
+def test_passing_case_that_now_ends_in_runtime_xfail_is_listed(tmp_path: Path) -> None:
+    files = {
+        **EMPTY_PYTEST_CONFIG,
+        SOURCE_FILE: f"{BASE_SOURCE}\n\nSTRICT = False\n",
+        "tests/test_runtime_xfail.py": (
+            "import pytest\nfrom src import rules\n\n\n"
+            "def test_accepts_named():\n"
+            "    if rules.STRICT:\n"
+            "        pytest.xfail('strict mode')\n"
+            "    assert rules.accepts('named')\n"
+        ),
+    }
+    repo = PlanTipRepo(Path(os.path.realpath(tmp_path)), files, FLOW_BRANCH)
+    repo.replace(SOURCE_FILE, "STRICT = False", "STRICT = True")
+
+    report = base_tests.changed_base_verdicts(
+        str(repo.root), repo.plan_tip, [SOURCE_FILE], repo.git, interpreter_session
+    )
+
+    case = "tests/test_runtime_xfail.py::test_accepts_named"
+    assert report.changed_with_detail == ((case, skipped_cases.CASE_NOW_SKIPS),)
+
+
+def test_collection_failure_on_both_trees_is_reported_as_uncomparable(
+    repo: PlanTipRepo, plan_tip_run: PlanTipRunFake
+) -> None:
+    plan_tip_run.result = RerunResult(passed=False, exit_code=2)
+    repo.replace(SOURCE_FILE, BASE_RULE, NARROWED_RULE)
+    session = FailingFileSession({IMPORTER_FILE: f"ERROR {IMPORTER_FILE} - ImportError: broken\n"})
+
+    report = base_tests.changed_base_verdicts(str(repo.root), repo.plan_tip, [SOURCE_FILE], repo.git, session)
+
+    assert (IMPORTER_FILE, base_tests.COLLECTION_ERROR_ON_BOTH_TREES) in report.uncomparable_test_cases
+
+
+def test_unreached_changed_rule_file_is_reported(repo: PlanTipRepo) -> None:
+    rule_file = "config/orphan.toml"
+    repo.write(rule_file, "strict = false\n")
+    repo.commit_as_plan_tip()
+    repo.write(rule_file, "strict = true\n")
+
+    report = base_tests.changed_base_verdicts(str(repo.root), repo.plan_tip, [rule_file], repo.git, SessionFake())
+
+    assert (rule_file, test_reach.UNREACHED_RULE_FILE) in report.unrun_test_files
+
+
+def test_no_op_repair_turn_skips_the_second_pass(repo: PlanTipRepo, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = 0
+    real_collect = self_check.collect_findings
+
+    def counting_collect(*args: Any, **kwargs: Any) -> self_check.SelfCheckFindings:
+        nonlocal calls
+        calls += 1
+        return real_collect(*args, **kwargs)
+
+    turn = RepairTurnFake()
+    monkeypatch.setattr(self_check, "run_agent_turn", turn)
+    monkeypatch.setattr(self_check, "collect_findings", counting_collect)
+    repo.append(SOURCE_FILE, "LIMIT = 3\n")
+
+    fields = self_check.run_self_check(repo.execution(goal="Add `test_refuses_a_blank_rule`."))
+
+    assert len(turn.prompts) == 1
+    assert calls == 1
+    assert (fields[self_check.HITS_FOUND_FIELD], fields[self_check.HITS_REMAINING_FIELD]) == (1, 1)
+
+
+def test_adding_one_constant_to_a_widely_imported_module_starts_zero_repair_turns(
+    repo: PlanTipRepo, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    importers = tuple(
+        f"tests/test_importer_{number:03d}.py" for number in range(base_tests.DEFAULT_IMPACTED_TEST_CAP + 3)
+    )
+    graph = SimpleNamespace(reach=lambda changed: (importers, ()), left_out=(), unreadable=(), stopped_importers=())
+    turn = RepairTurnFake()
+    monkeypatch.setattr(self_check, "run_agent_turn", turn)
+    monkeypatch.setattr(base_tests, "import_graph", lambda worktree, deadline, clock, plan_tip_text: graph)
+    monkeypatch.setattr(
+        base_tests,
+        "run_in_process_group",
+        lambda argv, cwd, timeout, env: subprocess.CompletedProcess(argv, 0, "", ""),
+    )
+    repo.append(SOURCE_FILE, "NEW_CONSTANT = 1\n")
+
+    fields = self_check.run_self_check(repo.execution())
+
+    assert turn.prompts == []
+    assert (fields[self_check.HITS_FOUND_FIELD], fields[self_check.HITS_REMAINING_FIELD]) == (0, 0)
+    assert fields[self_check.ERRORS_FIELD] == 0
+    out = capsys.readouterr().out
+    assert "Self-check: 0 hit(s) found, 0 remaining" in out
+    assert base_tests.OVER_DISCOVERY_LIMIT in out

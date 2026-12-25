@@ -7,8 +7,10 @@ from typing import Any
 
 from sandbox_executor.orchestration.card_moves import CardMoveError
 from sandbox_executor.orchestration.launch_ledger import LaunchLedger
+from sandbox_executor.orchestration.slot_stage_budgets import METRICS_FILE
 from sandbox_executor.orchestration.slot_stage_runner import STAGE_LOG_FILE, StageLog
 from sandbox_executor.orchestration.slot_table import SlotRow
+from sandbox_executor.orchestration.stage_metrics import ORCHESTRATOR_GAP_ROW, SLOT_IDLE_ROW, StageMetricsLog
 
 LEDGER_FILE = "launch-ledger.jsonl"
 SLOT_A = SlotRow("slot-a", "claude", "opus", "local", (), True)
@@ -48,3 +50,19 @@ class SlotRig:
 
 def card_moves_to(state_dir: Path, column: str) -> list[dict[str, Any]]:
     return [row for row in LaunchLedger(state_dir / LEDGER_FILE).card_move_rows() if row["column"] == column]
+
+
+def idle_intervals(state_dir: Path) -> list[tuple[str, float, float, str]]:
+    return [
+        (row["slot_id"], row["started_at"], row["ended_at"], row["idle_cause"])
+        for row in StageMetricsLog(state_dir / METRICS_FILE).rows()
+        if row["kind"] == SLOT_IDLE_ROW
+    ]
+
+
+def orchestrator_gaps(state_dir: Path) -> list[tuple[float, float]]:
+    return [
+        (row["started_at"], row["ended_at"])
+        for row in StageMetricsLog(state_dir / METRICS_FILE).rows()
+        if row["kind"] == ORCHESTRATOR_GAP_ROW
+    ]

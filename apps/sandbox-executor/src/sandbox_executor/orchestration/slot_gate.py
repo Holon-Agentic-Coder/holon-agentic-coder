@@ -57,22 +57,25 @@ def read_gate(state_dir: str | Path) -> SlotGate:
     return _parse_gate(path, raw)
 
 
-def write_gate(state_dir: str | Path, gate: SlotGate) -> None:
-    directory = Path(state_dir)
-    directory.mkdir(parents=True, exist_ok=True)
-    content = json.dumps({"closed": sorted(gate.closed), "all": gate.all_closed})
-    # why: a temp file in the same directory replaced in one step means a crash never exposes a half-written gate
+def replace_state_file(path: Path, content: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    # why: a temp file in the same directory replaced in one step means a crash never exposes a half-written file
     with tempfile.NamedTemporaryFile(
-        "w", encoding="utf-8", dir=directory, delete=False, prefix="_slot_gates.", suffix=".tmp"
+        "w", encoding="utf-8", dir=path.parent, delete=False, prefix=f"{path.stem}.", suffix=".tmp"
     ) as handle:
         temp_path = Path(handle.name)
         try:
             handle.write(content)
             handle.flush()
             os.fsync(handle.fileno())
-            os.replace(temp_path, _gate_path(directory))
+            os.replace(temp_path, path)
         finally:
             temp_path.unlink(missing_ok=True)
+
+
+def write_gate(state_dir: str | Path, gate: SlotGate) -> None:
+    content = json.dumps({"closed": sorted(gate.closed), "all": gate.all_closed})
+    replace_state_file(_gate_path(state_dir), content)
 
 
 def close_slots(state_dir: str | Path, slot_ids: Iterable[str]) -> None:

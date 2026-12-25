@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import os
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from sandbox_executor.flow.checkpoint_discovery import get_default_checkpoint_path
 from sandbox_executor.flow.child_progress import (
     _PARENT_AMENDMENT_KEY,
     MERGED,
@@ -23,6 +25,7 @@ class _SplitAmendment:
     execution_branch: str | None
     merged_children: tuple[tuple[int, str], ...]
     pending_children: tuple[tuple[int, str], ...]
+    checkpointed_children: tuple[str, ...] = ()
 
     def as_metadata(self) -> dict[str, Any]:
         return {
@@ -56,6 +59,19 @@ def _children_named(progress: Sequence[Mapping[str, Any]], merged: bool) -> tupl
     )
 
 
+def _has_child_checkpoint(context: FlowContext, entry: Mapping[str, Any]) -> bool:
+    intent_branch = str(entry.get("intent_branch") or "").removesuffix("/_")
+    return os.path.exists(get_default_checkpoint_path(context.target_worktree, intent_branch))
+
+
+def _checkpointed_children(context: FlowContext, progress: Sequence[Mapping[str, Any]]) -> tuple[str, ...]:
+    return tuple(
+        str(entry.get("slug") or "")
+        for entry in progress
+        if entry.get("status") != MERGED and _has_child_checkpoint(context, entry)
+    )
+
+
 def _snapshot_split_amendment(context: FlowContext, changed_fields: Sequence[str]) -> _SplitAmendment | None:
     payload = _decomposition_payload(context)
     if payload is None:
@@ -67,6 +83,7 @@ def _snapshot_split_amendment(context: FlowContext, changed_fields: Sequence[str
         execution_branch=str(payload.get("execution_branch") or context.execution_branch or "") or None,
         merged_children=_children_named(progress, merged=True),
         pending_children=_children_named(progress, merged=False),
+        checkpointed_children=_checkpointed_children(context, progress),
     )
 
 
@@ -78,6 +95,12 @@ def _log_split_amendment(context: FlowContext, amendment: _SplitAmendment) -> No
         context.log(
             f"Amended intent: sub-intent(s) {pending} not yet merged receive the "
             "amended parent goal, constraints and acceptance criteria."
+        )
+    if amendment.checkpointed_children:
+        checkpointed = ", ".join(f"'{slug}'" for slug in amendment.checkpointed_children)
+        context.log(
+            f"Amended intent: sub-intent(s) {checkpointed} resume from their saved checkpoint, so a plan they wrote "
+            "before the amendment is kept and not written again; only their later stages run with the amended text."
         )
     if amendment.merged_children:
         context.log(

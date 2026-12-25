@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -11,6 +12,7 @@ from sandbox_executor.entrypoint.review_loop_commit import _intent_row
 from sandbox_executor.exit_errors import CliRefusal
 from sandbox_executor.flow import FlowContext, FlowStage, StageResult, StageStatus
 from sandbox_executor.flow.checkpoint import load_checkpoint
+from sandbox_executor.flow.checkpoint_discovery import get_default_checkpoint_path
 from sandbox_executor.flow.child_progress import (
     _PARENT_AMENDMENT_KEY,
     FAILED,
@@ -115,6 +117,17 @@ def _assert_amended(text: str) -> None:
     assert all(entry in text for entry in [*AMENDED_CONSTRAINTS, *_AMENDED_CRITERIA])
 
 
+def _stub_child_run(mp: pytest.MonkeyPatch) -> None:
+    for name in ("at_turn_boundary", "check_child_plan_base_ci", "save_checkpoint", "_fetch_refspecs_error"):
+        mp.setattr(f"{CHILDREN}.{name}", lambda *_args, **_kwargs: None)
+    mp.setattr(f"{CHILDREN}.reconcile_with_origin", lambda *_args, **_kwargs: [])
+    mp.setattr(f"{CHILDREN}._sync_and_retest_child", lambda *_args, **_kwargs: UNSYNCED_GATE)
+    mp.setattr(f"{CHILDREN}.merge_child_pr", lambda *_args, **_kwargs: MergeResult(True, "m1"))
+    mp.setattr(
+        f"{CHILDREN}.integrate_children", lambda _c, _s, payload: StageResult(FlowStage.EXECUTE, payload=payload)
+    )
+
+
 def test_an_amended_split_flow_continues_on_its_existing_branches_with_no_fresh_flow(split: InPlaceRepos) -> None:
     branches_before = checked_git(split.origin, "for-each-ref", "--format=%(refname)")
     plan_rows_before = read_merged_rows_at_ref(str(split.origin), _PLAN_BRANCH, "intents.jsonl")
@@ -151,14 +164,7 @@ def test_the_halted_and_the_pending_child_run_with_the_amended_text_and_the_merg
         }
 
     with pytest.MonkeyPatch.context() as mp:
-        for name in ("at_turn_boundary", "check_child_plan_base_ci", "save_checkpoint", "_fetch_refspecs_error"):
-            mp.setattr(f"{CHILDREN}.{name}", lambda *_args, **_kwargs: None)
-        mp.setattr(f"{CHILDREN}.reconcile_with_origin", lambda *_args, **_kwargs: [])
-        mp.setattr(f"{CHILDREN}._sync_and_retest_child", lambda *_args, **_kwargs: UNSYNCED_GATE)
-        mp.setattr(f"{CHILDREN}.merge_child_pr", lambda *_args, **_kwargs: MergeResult(True, "m1"))
-        mp.setattr(
-            f"{CHILDREN}.integrate_children", lambda _c, _s, payload: StageResult(FlowStage.EXECUTE, payload=payload)
-        )
+        _stub_child_run(mp)
         resume_children(context, context.stage_results[FlowStage.EXECUTE.value], run_child=run_child)
 
     assert sorted(ran_with) == ["halted-child", "pending-child"]
@@ -167,6 +173,37 @@ def test_the_halted_and_the_pending_child_run_with_the_amended_text_and_the_merg
     assert (
         _AMENDED_GOAL
         not in _build_child_intent(context, {"sub_intents": ITEMS, "plan_branch": _PLAN_BRANCH}, _progress()[0])["goal"]
+    )
+
+
+def test_a_halted_child_with_a_post_plan_checkpoint_keeps_its_plan_and_the_log_says_so(split: InPlaceRepos) -> None:
+    saved = FlowContext(target_worktree=str(split.host), intent_data={"slug": "halted-child", "goal": "Add the lexer"})
+    saved.stage_results[FlowStage.PLAN.value] = StageResult(FlowStage.PLAN, StageStatus.SUCCESS)
+    path = Path(get_default_checkpoint_path(str(split.host), HALTED_CHILD.removesuffix("/_")))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    checkpoint = {"context": saved.to_dict(), "current_stage": FlowStage.EXECUTE.value}
+    path.write_text(json.dumps(checkpoint), encoding="utf-8")
+    context, _args = _amend(split)
+    resumed: dict[str, tuple[FlowStage | None, list[str], str]] = {}
+    review = {"consensus": {"approved": True}, "pr": {"attempted": True, "success": True, "pr_number": 7}}
+
+    def run_child(child: FlowContext, from_stage: FlowStage | None) -> dict[str, StageResult]:
+        resumed[child.intent_data["slug"]] = (from_stage, list(child.stage_results), child.intent_data["goal"])
+        return {
+            "review": StageResult(stage=FlowStage.REVIEW, status=StageStatus.APPROVED, payload=review),
+            "calibrate": StageResult(stage=FlowStage.CALIBRATE, status=StageStatus.SKIPPED),
+        }
+
+    with pytest.MonkeyPatch.context() as mp:
+        _stub_child_run(mp)
+        resume_children(context, context.stage_results[FlowStage.EXECUTE.value], run_child=run_child)
+
+    assert resumed["halted-child"][:2] == (FlowStage.EXECUTE, [FlowStage.PLAN.value])
+    _assert_amended(resumed["halted-child"][2])
+    assert resumed["pending-child"][0] is None
+    assert any(
+        "'halted-child' resume from their saved checkpoint, so a plan they wrote before the amendment is kept" in line
+        for line in context.logs
     )
 
 

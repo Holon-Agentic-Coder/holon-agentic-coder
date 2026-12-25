@@ -20,6 +20,7 @@ from sandbox_executor.flow.child_progress import (
     initial_progress,
     next_child_action,
     reconcile_with_origin,
+    sub_intent_item,
 )
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult, StageStatus
 from sandbox_executor.flow.sub_intent_records import _SubIntentLookupError
@@ -349,3 +350,12 @@ def test_an_old_form_child_keeps_the_original_of_its_shortened_slug(flow_repos) 
 
     assert (shortened["intent_branch"], shortened["original_slug"]) == (old_child, slug)
     assert untouched["original_slug"] is None
+
+
+def test_an_amended_child_missing_from_the_recorded_items_is_named_after_its_progress_slug() -> None:
+    payload = {"sub_intents": [], "parent_amendment": {"goal": "Amended parent goal"}}
+
+    item = sub_intent_item(payload, {"index": 2, "slug": "lexer", "status": PENDING})
+
+    assert item["goal"].startswith("lexer")
+    assert "sub-intent-2" not in item["goal"]

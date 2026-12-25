@@ -244,7 +244,7 @@ def sub_intent_item(payload: Mapping[str, Any], entry: Mapping[str, Any]) -> dic
     amendment = payload.get(_PARENT_AMENDMENT_KEY)
     # why: the recorded items stay as cut, so a later amendment replaces this section instead of stacking on it
     if isinstance(amendment, dict) and entry.get("status") != MERGED:
-        return _amended_child_item(item, index, amendment)
+        return _amended_child_item(item or {"slug": entry.get("slug")}, index, amendment)
     return item
 
 

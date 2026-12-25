@@ -222,6 +222,32 @@ def test_a_merge_that_adds_a_row_of_an_unpublished_side_is_refused(executor_repo
     assert refusal is not None and refusal.startswith(PLAN_LEDGER_AGENT_EDIT) and PLANS in refusal
 
 
+def test_a_forged_remote_tracking_ref_does_not_publish_an_agent_plan_row(executor_repos: tuple[Path, Path]) -> None:
+    host, origin = executor_repos
+    forged = _commit(host, _append_row(host, PENDING_PLANS, FORGED_ROW), "agent row")
+    _git(host, "update-ref", "refs/remotes/origin/agent-forged", forged)
+
+    with pytest.raises(HostRemoteError) as refused:
+        publish_new_child_branches(str(host), PLAN_PREFIX, "E", set())
+
+    assert PLAN_LEDGER_AGENT_EDIT in refused.value.detail
+    assert _remote_head(origin, EXECUTION_BRANCH) == ""
+
+
+def test_a_merge_of_a_side_behind_a_forged_remote_tracking_ref_is_refused(executor_repos: tuple[Path, Path]) -> None:
+    host, _origin = executor_repos
+    base = _git(host, "rev-parse", EXECUTION_BRANCH)
+    _git(host, "checkout", "-q", "-b", "agent-side", EXECUTION_BRANCH)
+    side = _commit(host, _append_row(host, PLANS, FORGED_ROW), "agent row on a side branch")
+    _git(host, "update-ref", "refs/remotes/origin/agent-side", side)
+    _git(host, "checkout", "-q", EXECUTION_BRANCH)
+    _git(host, "merge", "-q", "--no-edit", "--no-ff", "agent-side")
+
+    refusal = range_plan_ledger_refusal(str(host), base, _git(host, "rev-parse", "HEAD"))
+
+    assert refusal is not None and refusal.startswith(PLAN_LEDGER_AGENT_EDIT) and PLANS in refusal
+
+
 def test_a_continued_branch_whose_engine_row_is_on_origin_publishes(executor_repos: tuple[Path, Path]) -> None:
     host, origin = executor_repos
     engine_row = {**PLAN_ROW, "ledger_revision": 2, "touch_set": ["src/app.py", "tests/test_app.py"]}

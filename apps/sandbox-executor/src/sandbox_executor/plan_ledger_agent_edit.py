@@ -13,6 +13,7 @@ CANONICAL_PLAN_LEDGER = f"{LEDGER_DIR_REL}/{PLAN_LEDGER_NAME}"
 PENDING_PLAN_LEDGER_DIR = pending_rel_dir(PLAN_LEDGER_NAME)
 PLAN_LEDGER_LOCATIONS = (CANONICAL_PLAN_LEDGER, PENDING_PLAN_LEDGER_DIR)
 PLAN_LEDGER_AGENT_EDIT = "plan_ledger_agent_edit"
+PUBLISHED_REMOTE = "origin"
 
 
 def _row_counts(*texts: str) -> Counter[str]:
@@ -62,9 +63,28 @@ def _parents(repo_dir: str, commit: str) -> list[str] | None:
     return line[0].split()[1:] if line else None
 
 
-def _is_published(repo_dir: str, commit: str) -> bool:
-    found = _git_lines(repo_dir, ["for-each-ref", "--count=1", "--contains", commit, "refs/remotes/"])
-    return bool(found)
+def _published_tips(repo_dir: str) -> list[str] | None:
+    # why: an agent can write any local refs/remotes ref, so only the branch tips origin itself reports are trusted
+    lines = _git_lines(repo_dir, ["ls-remote", "--heads", "--", PUBLISHED_REMOTE])
+    if lines is None:
+        return None
+    return sorted({fields[0] for line in lines if (fields := line.split())})
+
+
+class _Published:
+    def __init__(self, repo_dir: str, tips: list[str] | None = None) -> None:
+        self._repo_dir = repo_dir
+        self._tips = tips
+        self._listed = tips is not None
+
+    def __call__(self, commit: str) -> bool:
+        if not self._listed:
+            self._tips, self._listed = _published_tips(self._repo_dir), True
+        if not self._tips:
+            return False
+        # why: --ignore-missing skips origin tips this clone has not fetched, which cannot contain a local commit anyway
+        found = _git_lines(self._repo_dir, ["rev-list", "--ignore-missing", "-n", "1", commit, "--not", *self._tips])
+        return found == []
 
 
 def _paths_changed_by(repo_dir: str, parent: str | None, commit: str) -> list[str] | None:
@@ -73,15 +93,17 @@ def _paths_changed_by(repo_dir: str, parent: str | None, commit: str) -> list[st
     return _git_lines(repo_dir, ["diff", "--name-only", "--no-renames", parent, commit, "--", *PLAN_LEDGER_LOCATIONS])
 
 
-def _published_side_rows(repo_dir: str, sides: list[str], paths: list[str]) -> tuple[Counter[str], Counter[str]] | None:
+def _published_side_rows(
+    repo_dir: str, sides: list[str], paths: list[str], published: _Published
+) -> tuple[Counter[str], Counter[str]] | None:
     # why: a merge brings in rows only from a side already on origin; an unpublished side is checked like a commit
-    if not sides or not all(_is_published(repo_dir, side) for side in sides):
+    if not sides or not all(published(side) for side in sides):
         return None
     side_rows = [_rows_at(repo_dir, side, paths) for side in sides]
     return reduce(operator.or_, side_rows), reduce(operator.and_, side_rows)
 
 
-def _commit_row_edits(repo_dir: str, commit: str) -> list[str] | None:
+def _commit_row_edits(repo_dir: str, commit: str, published: _Published) -> list[str] | None:
     parents = _parents(repo_dir, commit)
     if parents is None:
         return None
@@ -91,20 +113,20 @@ def _commit_row_edits(repo_dir: str, commit: str) -> list[str] | None:
         return paths
     before = _rows_at(repo_dir, first, paths) if first else Counter()
     after = _rows_at(repo_dir, commit, paths)
-    sides = _published_side_rows(repo_dir, parents[1:], paths)
+    sides = _published_side_rows(repo_dir, parents[1:], paths, published)
     if sides is None:
         return paths if after != before else []
     merged_in, kept_by_all = sides
     return paths if (after - (before | merged_in)) or ((before & kept_by_all) - after) else []
 
 
-def _commits_refusal(repo_dir: str, commits: list[str] | None) -> str | None:
+def _commits_refusal(repo_dir: str, commits: list[str] | None, published: _Published) -> str | None:
     if commits is None:
         # why: an unreadable range could hide a forged row, so it is refused like an edit
         return f"{PLAN_LEDGER_AGENT_EDIT}: could not list the commits to check"
     edited: dict[str, None] = {}
     for commit in commits:
-        paths = _commit_row_edits(repo_dir, commit)
+        paths = _commit_row_edits(repo_dir, commit, published)
         if paths is None:
             return f"{PLAN_LEDGER_AGENT_EDIT}: could not inspect commit {commit[:12]}"
         edited.update(dict.fromkeys(paths))
@@ -113,13 +135,16 @@ def _commits_refusal(repo_dir: str, commits: list[str] | None) -> str | None:
 
 def range_plan_ledger_refusal(repo_dir: str, base: str, head: str) -> str | None:
     commits = _git_lines(repo_dir, ["rev-list", "--first-parent", "--reverse", f"{base}..{head}", "--"])
-    return _commits_refusal(repo_dir, commits)
+    return _commits_refusal(repo_dir, commits, _Published(repo_dir))
 
 
 def unpublished_plan_ledger_refusal(repo_dir: str, source: str, trusted_refs: tuple[str, ...] = ()) -> str | None:
-    revisions = [source, "--not", "--remotes", *trusted_refs, "--"]
-    commits = _git_lines(repo_dir, ["rev-list", "--first-parent", "--reverse", *revisions])
-    return _commits_refusal(repo_dir, commits)
+    tips = _published_tips(repo_dir)
+    if tips is None:
+        return f"{PLAN_LEDGER_AGENT_EDIT}: could not list the branches published on {PUBLISHED_REMOTE}"
+    revisions = [source, "--not", *trusted_refs, *tips, "--"]
+    commits = _git_lines(repo_dir, ["rev-list", "--ignore-missing", "--first-parent", "--reverse", *revisions])
+    return _commits_refusal(repo_dir, commits, _Published(repo_dir, tips))
 
 
 def _staged_edits(repo_dir: str) -> list[str] | None:

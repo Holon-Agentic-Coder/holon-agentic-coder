@@ -232,10 +232,10 @@ A runner may declare an ordered quota fallback ladder. When a stage's own runner
 cooldown for the exhausted model, moves the flow to the next ladder model that has no active model cooldown and runs
 again in the same stage:
 
-| runner        | ladder, highest first                                                          |
-| ------------- | ------------------------------------------------------------------------------ |
-| `claude`      | `claude-fable-5-2`, `claude-opus-5-5`, `claude-sonnet-4-6`, `claude-haiku-4-5` |
-| `antigravity` | `gemini-4-neon`, `gemini-4-carbon`, `gemini-4-hydrogen`                        |
+| runner        | ladder, highest first                                                                             |
+| ------------- | ------------------------------------------------------------------------------------------------- |
+| `claude`      | `claude-fable-5-2`, `claude-opus-5-6`, `claude-opus-5-5`, `claude-sonnet-4-6`, `claude-haiku-4-5` |
+| `antigravity` | `gemini-4-neon`, `gemini-4-carbon`, `gemini-4-hydrogen`                                           |
 
 Other runners declare no ladder, and a model that is not on its runner's ladder (an alias resolves to its canonical name
 first) never steps down; both park at once.
@@ -272,8 +272,41 @@ flow checkpoint keeps on success and on failure:
 Model cooldowns live beside the provider cooldowns in `~/.holon/preflight-cooldown/<provider>--<model>.json`, with the
 model alias normalised so an alias and its canonical name share one file. The cooldown lasts until the named reset
 (`reset_at - now`), capped at 3600 seconds, or 300 seconds when no reset is named; a capped rung may be tried once more
-before its real reset and simply steps down again. A model cooldown blocks only that model's pre-flight probe, a passing
-pre-flight clears it, and provider-wide cooldowns are unchanged.
+before its real reset and simply steps down again. A model cooldown stops only that model's pre-flight probe: a flow
+launch or resume then continues on the next rung (see below), any other command refuses that model alone. A passing
+pre-flight clears the model cooldown, and provider-wide cooldowns are unchanged.
+
+### At launch and resume
+
+`holon flow` applies the same ladder before the first stage runs. When the model a launch or a resume resolves is on its
+runner's ladder and is out of quota, by an active model cooldown or by the pre-flight probe's answer, the flow continues
+on the next rung that has no active model cooldown and the pre-flight probes that rung. The flow log gets the same
+`Quota step-down:` line, standard error shows it at once, and every later stage runs on the replacement model. A probe
+answer records the model cooldown; an active cooldown is left as recorded, so the launch never extends it. No
+`model_step_downs` record is written, because no stage payload exists yet.
+
+A quota answer that names no scope is treated as a model quota: the provider-wide cooldown the probe filed for it is
+replaced by the model's own cooldown, and each remaining rung is probed once. When every rung gives that answer, the
+launch refuses on the last rung and the provider-wide cooldown stays.
+
+These cases refuse as before, without a step-down:
+
+- an account-wide quota answer (for example "credit balance is too low", or an organisation or account limit);
+- an active provider-wide cooldown;
+- `--no-fallback`;
+- a runner without a ladder;
+- a model that is not on its runner's ladder;
+- the last rung, or every lower rung in cooldown.
+
+`--skip-preflight`, `HOLON_SKIP_PREFLIGHT=1` and dry runs do not consult the pre-flight, so the launch keeps its model
+and the first stage that hits the quota steps down instead.
+
+### Return to the higher model
+
+A flow that stepped down keeps its model until it ends, including across resumes that do not name a model. A launch or a
+resume that names `claude-fable-5-2` (or `fable`) after its recorded cooldown has expired probes it and runs on it; the
+expired cooldown file is removed when it is read. A flow never climbs back by itself. The default model of a launch that
+names none is unchanged (`claude-opus-5-5` for the claude runner).
 
 ## Salvage, resume and the ACT-BUDGET record
 

@@ -7,10 +7,12 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
+from sandbox_executor.flow.review import local_tests
+from sandbox_executor.git import run_git
 from sandbox_executor.knowledge import index as knowledge_index
 from sandbox_executor.knowledge import ledger_sync
 
-from tests.flow.helpers import _git
+from tests.flow.helpers import StubSuiteSpawns, _git
 from tests.flow.stage_templates import DEFAULT_SPEC, AgentsSpec, StageStart, StageTemplates, _point_consult_at
 from tests.gh_probe_stub import stubbed_mergeability_read
 from tests.process_helpers import checked_git
@@ -156,3 +158,12 @@ def lock_holder() -> Iterator[Callable[..., subprocess.Popen[str]]]:
         if proc.poll() is None:
             proc.kill()
         proc.wait(timeout=10)
+
+
+@pytest.fixture
+def background_suite_spawns(monkeypatch: pytest.MonkeyPatch) -> Iterator[StubSuiteSpawns]:
+    spawns = StubSuiteSpawns()
+    monkeypatch.setattr(local_tests, "background_suite", spawns.suite)
+    monkeypatch.setattr(local_tests, "run_git", run_git)
+    yield spawns
+    spawns.finish()

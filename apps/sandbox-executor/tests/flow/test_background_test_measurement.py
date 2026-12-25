@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import functools
+import json
 import os
+import subprocess
 import sys
 import threading
 from pathlib import Path
@@ -14,18 +16,25 @@ from sandbox_executor.calibration_rows import is_execution_row
 from sandbox_executor.entrypoint.execution_args import ExecutionArgs
 from sandbox_executor.entrypoint.executor import seams as executor_seams
 from sandbox_executor.entrypoint.test_failure_loop import LoopOutcome
-from sandbox_executor.entrypoint.test_measurement import TestMeasurement
+from sandbox_executor.entrypoint.test_measurement import TestMeasurement, run_in_process_group
 from sandbox_executor.flow import dispatch as flow_dispatch
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult, StageStatus
 from sandbox_executor.flow.review import local_tests
+from sandbox_executor.flow.review.background_code_state import same_code_state
 from sandbox_executor.flow.review.background_measurement_record import BackgroundResult, record_background_result
-from sandbox_executor.flow.review.background_test_measurement import (
-    _ATTACHED_ATTR,
-    BackgroundSuite,
-    BackgroundTestMeasurement,
-    attached_measurement,
-    run_with_background_measurement,
+from sandbox_executor.flow.review.background_stage_lifetime import (
+    STAGE_MEASUREMENT_ATTR,
+    close_stage_measurement,
+    ensure_stage_measurement,
+    stage_measurement,
 )
+from sandbox_executor.flow.review.background_suite_process import (
+    SuiteProcess,
+    process_start_time,
+    stop_left_behind,
+    suite_record_path,
+)
+from sandbox_executor.flow.review.background_test_measurement import BackgroundSuite, BackgroundTestMeasurement
 from sandbox_executor.flow.review.ci_evidence import apply_local_test_evidence
 from sandbox_executor.flow.test_evidence import _effective_exit_code
 from sandbox_executor.git import run_git
@@ -38,7 +47,11 @@ EXECUTION_BRANCH = "I-1-x/P-2-a-b/E-3-a-b/_"
 FAILING_ID = "tests/test_a.py::test_x"
 PASSED = TestMeasurement(1.0, 10, 0, 0, 0, None, "10 passed", seconds=300.0)
 SUITE = functools.partial(
-    BackgroundSuite, runner_type=lambda session: session, measurement_type=TestMeasurement, wait_seconds=60.0
+    BackgroundSuite,
+    runner_type=lambda session: session,
+    measurement_type=TestMeasurement,
+    wait_seconds=60.0,
+    session=run_in_process_group,
 )
 GREEN_CI = {"source": "github_cli", "total": 1, "passed": 1, "failed": 0, "pending": 0, "all_passed": True}
 
@@ -97,10 +110,19 @@ def _measured(measurement: TestMeasurement) -> Any:
 
 def _started(context: FlowContext, suite: BackgroundSuite) -> BackgroundTestMeasurement:
     head = context.stage_results["execute"].payload["head_sha"]
-    measurement = BackgroundTestMeasurement(head, suite, lambda result: record_background_result(context, result))
-    measurement.start(context.target_worktree)
-    setattr(context, _ATTACHED_ATTR, measurement)
+    on_result = functools.partial(record_background_result, context)
+    measurement = BackgroundTestMeasurement(head, suite, context.target_worktree, on_result)
+    measurement.start()
+    setattr(context, STAGE_MEASUREMENT_ATTR, measurement)
     return measurement
+
+
+def _in_stage(context: FlowContext, review: Any, suite: Any) -> Any:
+    try:
+        ensure_stage_measurement(context, context.target_worktree, suite)
+        return review()
+    finally:
+        close_stage_measurement(context)
 
 
 def _gate_evidence(context: FlowContext, probe: dict[str, Any]) -> tuple[float | None, bool]:
@@ -132,15 +154,20 @@ class _HangingProcess:
 
 
 def _hanging_suite(process: _HangingProcess, kills: list[tuple[int, int]], wait_seconds: float) -> BackgroundSuite:
-    def measure(checkout: str, runner: Any) -> TestMeasurement:
+    def measure(checkout: str, runner: Any, **_kwargs: Any) -> TestMeasurement:
         result = runner(["pytest"], checkout, 30.0, None)
         return TestMeasurement(None, None, None, None, result.returncode, "no pytest summary line", "")
+
+    def session(argv: list[str], *_args: Any, on_spawn: Any) -> subprocess.CompletedProcess[str]:
+        on_spawn(process)
+        process.communicate()
+        return subprocess.CompletedProcess(argv, process.returncode or 0, "", "")
 
     def kill_group(pid: int, signal_number: int) -> None:
         kills.append((pid, signal_number))
         process.killed.set()
 
-    return SUITE(measure, wait_seconds=wait_seconds, spawn=lambda *_a, **_k: process, kill_group=kill_group)
+    return SUITE(measure, wait_seconds=wait_seconds, session=session, kill_group=kill_group)
 
 
 def test_stage_3_with_the_flag_defers_the_full_suite_and_records_not_yet_measured(monkeypatch):
@@ -203,17 +230,31 @@ def test_background_suite_runs_child_in_temporary_checkout(repo):
     seen: list[str] = []
     code = "import os; print(os.getcwd()); print(os.popen('git rev-parse HEAD').read())"
 
-    def measure(checkout: str, runner: Any) -> TestMeasurement:
+    records: list[dict[str, Any]] = []
+    record_path = suite_record_path(str(repo))
+
+    def measure(checkout: str, runner: Any, **_kwargs: Any) -> TestMeasurement:
         seen.extend(runner([sys.executable, "-c", code], checkout, 30.0, None).stdout.split())
         return PASSED
 
-    measurement = BackgroundTestMeasurement(_git(repo, "rev-parse", "HEAD"), SUITE(measure))
-    measurement.start(str(repo))
+    def session(*args: Any, on_spawn: Any) -> subprocess.CompletedProcess[str]:
+        def recorded_spawn(process: Any) -> None:
+            on_spawn(process)
+            records.append(json.loads(Path(record_path).read_text(encoding="utf-8")))
+
+        return run_in_process_group(*args, on_spawn=recorded_spawn)
+
+    measurement = BackgroundTestMeasurement(_git(repo, "rev-parse", "HEAD"), SUITE(measure, session=session), str(repo))
+    measurement.start()
     result = measurement.result_for(_git(repo, "rev-parse", "HEAD"))
     measurement.close()
 
     assert result is not None and result.passed
     assert seen[1] == _git(repo, "rev-parse", "HEAD")
+    [record] = records
+    assert (record["commit"], record["checkout"]) == (seen[1], seen[0])
+    assert record["process_start_time"] == process_start_time(record["pid"]) or record["process_start_time"]
+    assert not Path(record_path).exists()
     assert Path(seen[0]).resolve() != repo.resolve() and not Path(seen[0]).exists()
     assert (
         _git(repo, "worktree", "list", "--porcelain"),
@@ -269,7 +310,7 @@ def test_a_timed_out_run_withholds_approval_over_green_ci_and_leaves_nothing_beh
     probe = dict(GREEN_CI)
 
     rate, failed = _gate_evidence(context, probe)
-    attached_measurement(context).close()
+    close_stage_measurement(context)
 
     assert (rate, failed, probe["all_passed"]) == (None, True, False)
     assert "did not finish within 0 seconds" in probe["test_run_error"]
@@ -280,8 +321,8 @@ def test_a_timed_out_run_withholds_approval_over_green_ci_and_leaves_nothing_beh
 def test_a_run_that_cannot_start_withholds_approval(repo):
     context = _context(repo)
     context.stage_results["execute"].payload["head_sha"] = "0" * 40
-    measurement = BackgroundTestMeasurement("0" * 40, SUITE(_measured(PASSED)))
-    measurement.start(str(repo))
+    measurement = BackgroundTestMeasurement("0" * 40, SUITE(_measured(PASSED)), str(repo))
+    measurement.start()
 
     result = measurement.result_for("0" * 40)
     measurement.close()
@@ -307,7 +348,7 @@ def test_a_superseded_head_is_judged_by_todays_rules_and_gets_no_row(repo, monke
     monkeypatch.setattr(local_tests, "run_measurement", lambda *_a, **_k: foreground.append(1) or current)
 
     rate, failed = _gate_evidence(context, {"source": "local_tests"})
-    attached_measurement(context).close()
+    close_stage_measurement(context)
 
     assert ((rate, failed), foreground) == (verdict, [1])
     assert _background_rows(repo) == []
@@ -328,7 +369,7 @@ def test_reviewers_start_before_the_background_run_finishes_and_one_suite_serves
         first = _gate_evidence(context, dict(GREEN_CI))
         return first if first == _gate_evidence(context, dict(GREEN_CI)) else (None, True)
 
-    assert run_with_background_measurement(context, review, lambda: SUITE(measure)) == (1.0, False)
+    assert _in_stage(context, review, lambda: SUITE(measure)) == (1.0, False)
     assert len(suite_runs) == 1
 
 
@@ -338,13 +379,13 @@ def test_a_run_without_a_pass_rate_withholds_approval_over_green_ci(repo):
     probe = dict(GREEN_CI)
 
     rate, failed = _gate_evidence(context, probe)
-    attached_measurement(context).close()
+    close_stage_measurement(context)
 
     assert (rate, failed, probe["all_passed"]) == (None, True, False)
     assert _background_rows(repo) == []
 
 
-def test_a_ledger_only_successor_keeps_the_result(repo):
+def test_a_ledger_only_commit_keeps_the_result(repo):
     context = _context(repo)
     measurement = _started(context, SUITE(_measured(PASSED)))
     tested = _git(repo, "rev-parse", "HEAD")
@@ -362,18 +403,18 @@ def test_stage_4_leaves_no_suite_process_and_no_checkout_on_any_path(repo, endin
     process, kills = _HangingProcess(), []
 
     def review() -> str:
-        assert attached_measurement(context) is not None
+        assert stage_measurement(context) is not None
         if ending == "error":
             raise RuntimeError("review crashed")
         return ending
 
     if ending == "error":
         with pytest.raises(RuntimeError):
-            run_with_background_measurement(context, review, lambda: _hanging_suite(process, kills, 60.0))
+            _in_stage(context, review, lambda: _hanging_suite(process, kills, 60.0))
     else:
-        assert run_with_background_measurement(context, review, lambda: _hanging_suite(process, kills, 60.0)) == ending
+        assert _in_stage(context, review, lambda: _hanging_suite(process, kills, 60.0)) == ending
 
-    assert attached_measurement(context) is None
+    assert stage_measurement(context) is None
     assert process.returncode == -9 and kills == [(4242, 9)]
     assert _git(repo, "worktree", "list", "--porcelain").count("worktree ") == 1
     assert not any(name.startswith("holon-background-tests-") for name in os.listdir(os.path.dirname(repo)))
@@ -385,9 +426,9 @@ def test_a_resume_reuses_a_recorded_passing_row_and_otherwise_measures_again(rep
     record_background_result(context, result)
     record_background_result(context, result)
 
-    reused = run_with_background_measurement(
+    reused = _in_stage(
         context,
-        lambda: attached_measurement(context).result_for(_git(repo, "rev-parse", "HEAD")),
+        lambda: stage_measurement(context).result_for(_git(repo, "rev-parse", "HEAD")),
         lambda: SUITE(lambda *_a, **_k: pytest.fail("spawned")),
     )
     spawned: list[str] = []
@@ -397,9 +438,9 @@ def test_a_resume_reuses_a_recorded_passing_row_and_otherwise_measures_again(rep
         _ledger(repo),
         {"execution_id": "E-4-a-b", "created_at": "2020-01-01T00:00:00Z", "test_measurement": "background_pending"},
     )
-    run_with_background_measurement(
+    _in_stage(
         fresh,
-        lambda: attached_measurement(fresh).result_for(_git(repo, "rev-parse", "HEAD")),
+        lambda: stage_measurement(fresh).result_for(_git(repo, "rev-parse", "HEAD")),
         lambda: SUITE(lambda c, **_k: spawned.append(c) or PASSED),
     )
 
@@ -421,14 +462,93 @@ def test_a_resume_reuses_a_recorded_passing_row_and_otherwise_measures_again(rep
 def test_an_inactive_switch_runs_the_review_directly(repo, switches):
     context = _context(repo, **switches)
 
-    assert (
-        run_with_background_measurement(context, lambda: "reviewed", lambda: pytest.fail("suite built")) == "reviewed"
-    )
+    assert _in_stage(context, lambda: "reviewed", lambda: pytest.fail("suite built")) == "reviewed"
 
 
 def test_a_stage_3_result_that_was_measured_starts_no_background_run(repo):
     context = _context(repo, marker="")
 
-    assert (
-        run_with_background_measurement(context, lambda: "reviewed", lambda: pytest.fail("suite built")) == "reviewed"
-    )
+    assert _in_stage(context, lambda: "reviewed", lambda: pytest.fail("suite built")) == "reviewed"
+
+
+def _commit(repo: Path, name: str) -> str:
+    (repo / name).parent.mkdir(parents=True, exist_ok=True)
+    (repo / name).write_text(f"{name}\n", encoding="utf-8")
+    _git(repo, "add", name)
+    _git(repo, "commit", "-q", "-m", name)
+    return _git(repo, "rev-parse", "HEAD")
+
+
+@pytest.mark.parametrize(
+    ("paths", "same"),
+    [
+        (["holon-knowledge/ledger/executions.jsonl"], True),
+        (["holon-knowledge/ledger/pending/executions/I-1-x.jsonl", "plans/I-1-x/P-2_calibration.md"], True),
+        (["executions/E-3-a-b.md"], True),
+        (["src/a.py"], False),
+        (["executions/E-3-a-b.md", "tests/test_a.py"], False),
+        (["holon-knowledge/kb/failure_modes/KB-1.json"], False),
+    ],
+)
+def test_two_commits_are_one_code_state_only_when_they_differ_in_bookkeeping_paths(repo, paths, same):
+    measured = _git(repo, "rev-parse", "HEAD")
+    head = [_commit(repo, path) for path in paths][-1]
+
+    assert same_code_state(str(repo), measured, head) is same
+    assert same_code_state(str(repo), head, head) is True
+
+
+def test_an_unknown_commit_is_never_the_same_code_state(repo):
+    head = _git(repo, "rev-parse", "HEAD")
+
+    assert same_code_state(str(repo), "0" * 40, head) is False
+    assert same_code_state(str(repo), head, "") is False
+
+
+def _left_behind(repo: Path, tmp_path: Path, start_time: str | None) -> tuple[str, Path]:
+    checkout = tmp_path / "holon-background-tests-left" / "checkout"
+    _git(repo, "worktree", "add", "-q", "--detach", str(checkout), "HEAD")
+    record_path = suite_record_path(str(repo))
+    record = {"pid": 4242, "process_start_time": start_time, "commit": "c", "checkout": str(checkout)}
+    Path(record_path).write_text(json.dumps(record), encoding="utf-8")
+    return record_path, checkout
+
+
+@pytest.mark.parametrize(
+    ("recorded", "live", "kills"),
+    [
+        ("12345", "12345", [(4242, 9)]),
+        ("12345", "99999", []),
+        ("12345", None, []),
+        (None, None, []),
+    ],
+    ids=["exact-match", "reused-pid", "unreadable", "unrecorded"],
+)
+def test_a_left_behind_suite_is_killed_only_on_an_exact_pid_and_start_time_match(repo, tmp_path, recorded, live, kills):
+    record_path, checkout = _left_behind(repo, tmp_path, recorded)
+    killed: list[tuple[int, int]] = []
+
+    assert stop_left_behind(str(repo), record_path, {4242: live}.get, lambda *call: killed.append(call)) is True
+
+    assert killed == kills
+    assert not Path(record_path).exists() and not checkout.parent.exists()
+    assert _git(repo, "worktree", "list", "--porcelain").count("worktree ") == 1
+
+
+def test_no_record_means_nothing_to_stop(repo):
+    assert stop_left_behind(str(repo), suite_record_path(str(repo)), lambda _pid: pytest.fail("read"), None) is False
+
+
+def test_the_start_time_of_a_live_process_is_read_on_this_host():
+    assert process_start_time(os.getpid()) not in (None, "")
+    assert process_start_time(os.getpid()) == process_start_time(os.getpid())
+
+
+def test_a_closed_suite_process_refuses_to_spawn_and_cancels_a_slot_wait():
+    process = SuiteProcess(lambda *_a, **_k: pytest.fail("spawned"), lambda _pid: None, lambda *_a: None)
+
+    process.kill()
+
+    assert process.cancelled.is_set()
+    with pytest.raises(OSError, match="closed before the suite started"):
+        process(["pytest"], "/w", 1.0)

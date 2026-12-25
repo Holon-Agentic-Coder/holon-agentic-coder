@@ -68,17 +68,13 @@ def _rows_added_around_base(base_lines: list[str], side_lines: list[str], side: 
     return added
 
 
-def _rows_are_bare(*sides: list[str]) -> bool:
-    return all(line and line == line.strip() for lines in sides for line in lines)
-
-
 def _chronological_normalisation_resolution(
     base_lines: list[str], ours_lines: list[str], theirs_lines: list[str]
 ) -> list[str] | None:
     # why: a same-multiset reordering keeps its side's order; any row-content change on the other side still refuses
     # why: the normalisation path keeps the exact-prefix rule; widening it is outside the inserted-rows intent
     # why: normalisation rewrites rows stripped, so a side with CR bytes or blank rows must take the byte-exact path
-    if not _rows_are_bare(base_lines, ours_lines, theirs_lines):
+    if not all(line and line == line.strip() for lines in (base_lines, ours_lines, theirs_lines) for line in lines):
         return None
     if side_reorders_base_chronologically(base_lines, ours_lines):
         try:

@@ -46,23 +46,16 @@ class FragmentConflict:
     def canonical_path(self) -> str:
         return canonical_ledger_of(self.path) or f"the canonical ledger of {self.path}"
 
-    def refusal(self, reason: str) -> PromotedFragmentRefused:
+    def refusal(self, reason: str, row: bytes | None = None) -> PromotedFragmentRefused:
         label = _SIDE_LABELS[self.deleted_side]
-        return PromotedFragmentRefused(f"{self.path} refused: the fragment was deleted on {label}; {reason}")
+        quoted = "" if row is None else f": {row.decode('utf-8', errors='replace')[:_PREVIEW_LIMIT]!r}"
+        return PromotedFragmentRefused(f"{self.path} refused: the fragment was deleted on {label}; {reason}{quoted}")
 
 
 def _split_rows(data: bytes) -> list[bytes]:
     # why: rows are compared byte for byte, so only the newline byte splits; CR, blank rows and U+2028 stay in a row
     rows = data.split(b"\n")
     return rows[:-1] if rows[-1] == b"" else rows
-
-
-def _row_text(row: bytes) -> str:
-    return row.decode("utf-8", errors="replace")
-
-
-def _preview(row: bytes) -> str:
-    return _row_text(row)[:_PREVIEW_LIMIT]
 
 
 def _is_json_object(row: bytes) -> bool:
@@ -75,38 +68,38 @@ def _is_json_object(row: bytes) -> bool:
 def _require_parseable_rows(conflict: FragmentConflict, rows: list[bytes], side_name: str) -> None:
     for number, row in enumerate(rows, start=1):
         if not _is_json_object(row):
-            raise conflict.refusal(f"line {number} of {side_name} cannot be parsed: {_preview(row)!r}")
+            raise conflict.refusal(f"line {number} of {side_name} cannot be parsed", row)
 
 
 def _require_base_prefix(conflict: FragmentConflict, base_rows: list[bytes], changed_rows: list[bytes]) -> None:
     for index, row in enumerate(base_rows):
         if index >= len(changed_rows) or changed_rows[index] != row:
             reason = f"merge base row {index + 1} was changed, removed or reordered on the changed side"
-            raise conflict.refusal(f"{reason}: {_preview(row)!r}")
+            raise conflict.refusal(f"{reason}", row)
 
 
 def _require_base_canonical_once(conflict: FragmentConflict, base_rows: list[bytes], canonical: Counter[bytes]) -> None:
     for row in base_rows:
         if canonical[row] == 0:
-            raise conflict.refusal(f"merge base row is not canonical in {conflict.canonical_path}: {_preview(row)!r}")
+            raise conflict.refusal(f"merge base row is not canonical in {conflict.canonical_path}", row)
         if canonical[row] > 1:
             reason = f"merge base row is canonical more than once in {conflict.canonical_path}"
-            raise conflict.refusal(f"{reason}: {_preview(row)!r}")
+            raise conflict.refusal(f"{reason}", row)
 
 
 def _kept_added_rows(conflict: FragmentConflict, added_rows: list[bytes], canonical_rows: list[bytes]) -> list[bytes]:
     canonical = Counter(canonical_rows)
-    canonical_identities = {_row_identity(_row_text(row)) for row in canonical_rows}
+    canonical_identities = {_row_identity(row.decode("utf-8", errors="replace")) for row in canonical_rows}
     kept: list[bytes] = []
     for row in added_rows:
         if canonical[row] > 1:
             reason = f"added row is canonical more than once in {conflict.canonical_path}"
-            raise conflict.refusal(f"{reason}: {_preview(row)!r}")
+            raise conflict.refusal(f"{reason}", row)
         if canonical[row] == 1:
             continue
-        if _row_identity(_row_text(row)) in canonical_identities:
+        if _row_identity(row.decode("utf-8", errors="replace")) in canonical_identities:
             reason = f"added row equals a row of {conflict.canonical_path} only after normalisation"
-            raise conflict.refusal(f"{reason}: {_preview(row)!r}")
+            raise conflict.refusal(f"{reason}", row)
         kept.append(row)
     return kept
 
@@ -123,12 +116,8 @@ def kept_fragment_rows(conflict: FragmentConflict) -> list[bytes]:
     return _kept_added_rows(conflict, changed_rows[len(base_rows) :], canonical_rows)
 
 
-def _git(worktree: str, *args: str) -> subprocess.CompletedProcess[bytes]:
-    return subprocess.run(["git", *args], cwd=worktree, capture_output=True, check=False, timeout=_GIT_TIMEOUT_SECONDS)
-
-
-def _git_blob(worktree: str, spec: str) -> bytes | None:
-    res = _git(worktree, "cat-file", "blob", spec)
+def _git_output(worktree: str, *args: str) -> bytes | None:
+    res = subprocess.run(["git", *args], cwd=worktree, capture_output=True, check=False, timeout=_GIT_TIMEOUT_SECONDS)
     return res.stdout if res.returncode == 0 else None
 
 
@@ -136,13 +125,13 @@ def _fragment_conflict(worktree: str, path: str) -> FragmentConflict | None:
     canonical_path = canonical_ledger_of(path)
     if canonical_path is None:
         return None
-    base, ours, theirs = (_git_blob(worktree, f":{stage}:{path}") for stage in (1, 2, 3))
+    base, ours, theirs = (_git_output(worktree, "cat-file", "blob", f":{stage}:{path}") for stage in (1, 2, 3))
     if base is None or (ours is None) == (theirs is None):
         return None
     deleted_side: DeletedSide = "ours" if ours is None else "theirs"
     # why: the deleting side carries the target's promotion; the changed side's canonical ledger predates it
     canonical_ref = "HEAD" if deleted_side == "ours" else "MERGE_HEAD"
-    canonical = _git_blob(worktree, f"{canonical_ref}:{canonical_path}")
+    canonical = _git_output(worktree, "cat-file", "blob", f"{canonical_ref}:{canonical_path}")
     return FragmentConflict(path, base, ours or theirs or b"", canonical, deleted_side)
 
 
@@ -151,12 +140,12 @@ def _stage_kept_rows(worktree: str, conflict: FragmentConflict, kept: list[bytes
     if kept:
         with open(target, "wb") as handle:
             handle.write(b"".join(row + b"\n" for row in kept))
-        staged = _git(worktree, "add", "--", conflict.path)
+        staged = _git_output(worktree, "add", "--", conflict.path)
     else:
-        staged = _git(worktree, "rm", "-q", "--cached", "--ignore-unmatch", "--", conflict.path)
+        staged = _git_output(worktree, "rm", "-q", "--cached", "--ignore-unmatch", "--", conflict.path)
         with contextlib.suppress(FileNotFoundError):
             os.remove(target)
-    if staged.returncode != 0 or _git(worktree, "ls-files", "-u", "--", conflict.path).stdout:
+    if staged is None or _git_output(worktree, "ls-files", "-u", "--", conflict.path) != b"":
         raise conflict.refusal("the kept rows could not be staged")
 
 

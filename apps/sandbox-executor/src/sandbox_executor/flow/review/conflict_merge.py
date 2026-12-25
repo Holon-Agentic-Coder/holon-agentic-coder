@@ -5,6 +5,7 @@ import shutil
 import tempfile
 from dataclasses import dataclass, replace
 
+from sandbox_executor.flow.conflict_classes import unmerged_stages
 from sandbox_executor.flow.git_refs import LEDGER_DIR_PREFIX, _fetch_refspecs_error
 from sandbox_executor.flow.github.merge import PROTECTED_BRANCHES, _bare_branch
 from sandbox_executor.flow.host_remote import push_commit
@@ -52,6 +53,8 @@ def _ledger_reconciliation_error(worktree: str, paths: tuple[str, ...]) -> str:
                 continue
         except PromotedFragmentRefused as exc:
             return str(exc)
+        if {2, 3} - unmerged_stages(worktree, path):
+            return f"{path} refused: modify/delete conflict"
         if not reconcile_ledger_file(os.path.join(worktree, path), prefix_side="theirs"):
             return f"could not reconcile {path}"
         run_git(["add", path], cwd=worktree)

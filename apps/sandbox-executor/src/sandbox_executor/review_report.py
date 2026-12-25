@@ -193,6 +193,20 @@ def _approval_stamp(repo_dir: str, consensus_data: Mapping[str, Any]) -> str:
     )
 
 
+def _flaky_tests_lines(consensus_data: Mapping[str, Any]) -> list[str]:
+    flaky_ids = [test_id for test_id in consensus_data.get("flaky_test_ids") or () if isinstance(test_id, str)]
+    if not flaky_ids:
+        return []
+    named = ", ".join(f"`{_inline(test_id, MAX_PATH_CHARS)}`" for test_id in flaky_ids[:MAX_BLOCK_ENTRIES])
+    omitted = len(flaky_ids) - MAX_BLOCK_ENTRIES
+    more = f" (+{omitted} more)" if omitted > 0 else ""
+    return [
+        "",
+        f"**Flaky tests:** {named}{more} failed in the full suite and passed on every re-run of the failing ids; "
+        "green CI checks of the head are still required.",
+    ]
+
+
 def build_review_consensus_report(
     repo_dir: str,
     target: str,
@@ -217,6 +231,7 @@ def build_review_consensus_report(
         *body,
         "",
         _checks_line(consensus_data),
+        *_flaky_tests_lines(consensus_data),
         *(["", _approval_stamp(repo_dir, consensus_data)] if approved else []),
         *(["", *history] if history else []),
         "",

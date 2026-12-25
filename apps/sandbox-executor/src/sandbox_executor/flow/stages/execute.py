@@ -28,6 +28,7 @@ from sandbox_executor.flow.partial_salvage import salvage_for_resume
 from sandbox_executor.flow.plan_refresh import plan_refresh_stage_failure
 from sandbox_executor.flow.stages import codemod_executor
 from sandbox_executor.flow.stages.decomposition import PlanDecomposition
+from sandbox_executor.flow.stages.excluded_retry_support import _excluded_retry_instruction
 from sandbox_executor.flow.stages.execute_amend import (
     _AmendedExecutionMixin,
     continued_push_recovery,
@@ -233,7 +234,7 @@ class ExecuteStage(_AmendedExecutionMixin, _ExecuteOutcomeMixin):
         run_tracking.take_oom_kills()
         run_tracking.set_admission_check(memory_admission_refusal)
         try:
-            with replan_feedback_env("", consume_target_merge_notice(context)):
+            with replan_feedback_env(_excluded_retry_instruction(context, state), consume_target_merge_notice(context)):
                 exit_code = _dispatch_role(context, "executor", state.executor_args)
         finally:
             run_tracking.set_admission_check(None)

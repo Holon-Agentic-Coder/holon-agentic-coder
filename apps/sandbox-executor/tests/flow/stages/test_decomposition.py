@@ -529,6 +529,7 @@ class TestEntropyBudgetHandoffInFlow:
             "merged_head_restart_allowed": True,  # why: a child intent's Stage 5 has its own restart budget.
             "intent_amended": False,
             "closing_issue": None,  # why: only the parent pull request closes the issue.
+            "background_test_measurement": False,  # why: a decomposed child keeps today's foreground measurement.
         }
         defaults = FlowContext(token_reduce=False)
         for name, value in parent_values.items():

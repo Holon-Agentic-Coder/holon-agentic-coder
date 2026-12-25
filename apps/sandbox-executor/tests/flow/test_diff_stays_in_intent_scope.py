@@ -92,6 +92,10 @@ def _init_flow_repo(tmp_path: Path, touch_paths: tuple[str, ...]) -> tuple[Path,
         "ledger_revision": 1,
     }
     _append_plan_row(tmp_path, plan_row, "record initial plan touch set")
+    origin = tmp_path.with_name(f"{tmp_path.name}-origin.git")
+    _git(tmp_path, "init", "-q", "--bare", "-b", "main", str(origin))
+    _git(tmp_path, "remote", "add", "origin", str(origin))
+    _git(tmp_path, "push", "-q", "origin", "main", PLAN_BRANCH)
     _git(tmp_path, "checkout", "-q", "-b", EXEC_BRANCH)
     base_sha = _commit_files(tmp_path, {touch_paths[0]: "x = 1\n"}, "in-scope execution commit")
     return tmp_path, base_sha
@@ -295,6 +299,7 @@ def test_widening_replan_on_plan_branch_beats_inherited_rev1_on_execution_branch
         "ledger_revision": 2,
     }
     _append_plan_row(repo, replan_row, "append widening re-plan on plan branch")
+    _git(repo, "push", "-q", "origin", PLAN_BRANCH)
     _git(repo, "checkout", "-q", EXEC_BRANCH)
     head_sha = _commit_files(repo, {"src/widened_on_plan.py": "w = 1\n"}, "edit widened file on exec branch")
 

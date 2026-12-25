@@ -9,6 +9,7 @@ import pytest
 from sandbox_executor.flow import FlowContext
 from sandbox_executor.flow.review.approval_gates import IterationGates, diff_gate_of, record_iteration_gates
 from sandbox_executor.flow.review.scope_gate import scope_gate_blockers
+from sandbox_executor.flow.stages.touch_set_guard import touch_set_violation
 from sandbox_executor.flow.trusted_widenings import _record_accepted, _record_widening
 from sandbox_executor.git import run_git
 from sandbox_executor.ledger import read_merged_rows_at_ref
@@ -136,6 +137,7 @@ def test_a_plan_ref_origin_does_not_hold_never_widens_the_scope(tmp_path: Path, 
     blockers = scope_gate_blockers(ctx, str(repo), head, base_branch="main")
 
     assert blockers == (_no_state_blocker("src/planned.py"),)
+    assert touch_set_violation(ctx, ["src/in_scope.py", "src/planned.py"]) == ["src/planned.py"]
 
 
 def test_scope_expansion_string_and_dict_entries_are_allowed(tmp_path: Path) -> None:

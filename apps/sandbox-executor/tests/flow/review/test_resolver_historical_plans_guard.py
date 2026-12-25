@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 from sandbox_executor.flow import FlowContext
 from sandbox_executor.flow.dispatch import _RolePlanLedgerEditError
-from sandbox_executor.flow.review import resolver
+from sandbox_executor.flow.review import ensemble, resolver
 from sandbox_executor.flow.review.resolver import ResolverInput, ResolverOutcome
 from sandbox_executor.plan_paths import HISTORICAL_PLANS_VIOLATION
 from sandbox_executor.review_report import FindingDisposition, FindingRow
@@ -178,3 +178,24 @@ def test_resolver_plans_ledger_edit_halts_on_blocked_on_naming_the_row(
     assert outcome.pushed is False
     assert outcome.error is not None and message in outcome.error
     assert context.review_state["blocked_on"] == {"head_sha": base, "finding_ids": ["F1"], "reason": message}
+
+
+def test_reviewer_ensemble_plans_ledger_edit_halts_on_blocked_on_naming_the_row(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    message = "role review-loop changed the plans ledger: P-1 revision 2 (added); restored"
+
+    def _refused(*_args: object, **_kwargs: object) -> int:
+        raise _RolePlanLedgerEditError(message)
+
+    monkeypatch.setattr(ensemble, "_dispatch_role", _refused)
+    base = _git(repo, "rev-parse", "HEAD")
+    context = FlowContext(target_worktree=str(repo))
+    target = ReviewTarget(raw=ACTIVE_BRANCH, head_branch=ACTIVE_BRANCH, head_sha=base)
+
+    reviewers, verdict, error = ensemble._dispatch_review_ensemble(context, target, 1, 3)
+
+    assert (reviewers, verdict) == ([], None)
+    assert error == f"Halted: {message}"
+    assert context.review_state["blocked_on"] == {"head_sha": base, "finding_ids": [], "reason": message}

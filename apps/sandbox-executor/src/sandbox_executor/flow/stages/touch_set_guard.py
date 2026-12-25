@@ -69,8 +69,8 @@ def _resolve_plan_touch_set(
     # why: head_ref stays for callers, but an execution head is never the authority for a widening.
     recorded = _recorded_touch_set(context, repo_dir, plan_branch)
     if recorded.accepted is None:
-        accepted = read_plan_touch_set(repo_dir, plan_branch) or _intent_declared_touch_set(context.intent_data)
-        recorded = dataclasses.replace(recorded, accepted=accepted)
+        # why: the local plan ref is agent-writable, so only the published-checked read or the intent scope stands in.
+        recorded = dataclasses.replace(recorded, accepted=_intent_declared_touch_set(context.intent_data))
     return _effective_touch_set(recorded)
 
 

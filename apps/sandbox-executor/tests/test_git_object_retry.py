@@ -25,12 +25,8 @@ from sandbox_executor.git_object_retry import (
     unreadable_loose_object,
 )
 from sandbox_executor.git_repository import UnreadableObjectGitError
-from sandbox_executor.git_retry_proof import (
-    NEWEST_HEAD_REFLOG_ENTRY_READ,
-    READ_IN_ANOTHER_PLACE,
-    REPOSITORY_PLACES_READ,
-)
-from sandbox_executor.git_retry_record import WORK_TREE_LISTING_UNDER, WORK_TREE_ROOT_READ
+from sandbox_executor.git_retry_proof import COMMIT_MESSAGE_READ, NEWEST_HEAD_REFLOG_ENTRY_READ, READ_IN_ANOTHER_PLACE
+from sandbox_executor.git_retry_record import REPOSITORY_PLACES_READ, WORK_TREE_LISTING_UNDER, WORK_TREE_ROOT_READ
 from sandbox_executor.git_retry_state import clone_destination, split_global_options
 
 OBJECT_ID = "ce013625030ba8dba906f756967f9e9ca394464a"
@@ -48,7 +44,10 @@ OLD_HEAD = "1" * 40
 NEW_HEAD = "2" * 40
 REFLOG = " ".join(NEWEST_HEAD_REFLOG_ENTRY_READ)
 PARENTS_OF_OLD_HEAD = f"rev-list --parents -n 1 {OLD_HEAD}"
-PROOF_READS = frozenset({PLACES, WORK_TREE_ROOT, WORK_TREE, CONFIGURED_PROGRAMS, REFLOG, PARENTS_OF_OLD_HEAD})
+MESSAGE_OF_NEW_HEAD = " ".join([*COMMIT_MESSAGE_READ, NEW_HEAD])
+PROOF_READS = frozenset(
+    {PLACES, WORK_TREE_ROOT, WORK_TREE, CONFIGURED_PROGRAMS, REFLOG, PARENTS_OF_OLD_HEAD, MESSAGE_OF_NEW_HEAD}
+)
 
 
 read = functools.partial(subprocess.CompletedProcess, ["git"])
@@ -831,7 +830,7 @@ def test_the_lines_git_prints_for_a_missing_object_name_the_object(error_text: s
         "fatal: git cat-file: could not get object info",
         f"fatal: Not a valid object name {OBJECT_ID}",
         "fatal: Needed a single revision",
-        f"fatal: bad object {OBJECT_ID}",
+        "fatal: bad object HEAD",
         "fatal: Could not read from remote repository.",
         f"fatal: unable to read {OBJECT_ID[:-1]}",
         f"fatal: unable to read {OBJECT_ID}a",

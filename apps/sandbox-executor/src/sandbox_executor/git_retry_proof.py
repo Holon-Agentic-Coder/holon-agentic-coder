@@ -1,12 +1,11 @@
 from __future__ import annotations
 
+import functools
+import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
-from sandbox_executor.git_hook_reach import configured_program_could_run, hook_could_run
-from sandbox_executor.git_retry_record import (
-    REPOSITORY_PLACES_READ as REPOSITORY_PLACES_READ,
-)
+from sandbox_executor.git_hook_reach import configured_programs, hook_could_run
 from sandbox_executor.git_retry_record import (
     SYMBOLIC_REF_PREFIX,
     RepositorySnapshot,
@@ -45,10 +44,17 @@ _ELIGIBLE_CHECKOUT_OPTION = "--detach"
 NEWEST_HEAD_REFLOG_ENTRY_READ = ("log", "-g", "-1", "--no-show-signature", "--format=%H%x00%P%x00%gs", "HEAD")
 _REFLOG_ENTRY_FIELDS = 3
 _COMMIT_WITH_PARENTS_READ = ("rev-list", "--parents", "-n", "1")
-_COMMIT_SUBJECT = "commit: "
-_FIRST_COMMIT_SUBJECT = "commit (initial): "
-_AMENDED_COMMIT_SUBJECT = "commit (amend): "
-_MERGE_COMMIT_SUBJECT = "commit (merge): "
+COMMIT_MESSAGE_READ = ("log", "-1", "--no-show-signature", "--format=%B")
+# why: a commit that concludes a stopped cherry-pick or rebase is a child of the old HEAD like any other commit
+_PLAIN_COMMIT_ACTIONS = ("commit", "commit (cherry-pick)", "commit (rebase)")
+_FIRST_COMMIT_ACTION = "commit (initial)"
+_AMENDED_COMMIT_ACTION = "commit (amend)"
+_MERGE_COMMIT_ACTION = "commit (merge)"
+_COMMIT_ACTIONS = (*_PLAIN_COMMIT_ACTIONS, _FIRST_COMMIT_ACTION, _AMENDED_COMMIT_ACTION, _MERGE_COMMIT_ACTION)
+# why: git trims the entry, so a commit with an empty message leaves only the action and its colon
+_ENTRY_OF_A_COMMIT = re.compile(rf"(?P<action>{'|'.join(map(re.escape, _COMMIT_ACTIONS))}):(?: .*)?")
+# why: git logs the first line of the message with each run of these as one space
+_BLANKS_IN_A_REFLOG_ENTRY = re.compile(r"[ \t\r]+")
 
 
 @dataclass(frozen=True)
@@ -70,18 +76,32 @@ def _parents_of(read: GitRead, global_options: list[str], commit: str) -> list[s
     return listed[1:] if listed[:1] == [commit] else None
 
 
-def _parents_fit_the_reflog_subject(
-    subject: str, parents: list[str], old_head: str, parents_of_old_head: Callable[[], list[str] | None]
+def _parents_fit_the_action(
+    action: str, parents: list[str], old_head: str, parents_of_old_head: Callable[[], list[str] | None]
 ) -> bool:
-    if subject.startswith(_FIRST_COMMIT_SUBJECT):
+    if action == _FIRST_COMMIT_ACTION:
         return not old_head and not parents
     if not old_head:
         return False
-    if subject.startswith(_COMMIT_SUBJECT):
+    if action in _PLAIN_COMMIT_ACTIONS:
         return parents == [old_head]
-    if subject.startswith(_MERGE_COMMIT_SUBJECT):
+    if action == _MERGE_COMMIT_ACTION:
         return len(parents) > 1 and parents[0] == old_head
-    return subject.startswith(_AMENDED_COMMIT_SUBJECT) and parents == parents_of_old_head()
+    return action == _AMENDED_COMMIT_ACTION and parents == parents_of_old_head()
+
+
+def _parents_fit_some_commit(
+    parents: list[str], old_head: str, parents_of_old_head: Callable[[], list[str] | None]
+) -> bool:
+    if not old_head:
+        return not parents
+    return parents[:1] == [old_head] or parents == parents_of_old_head()
+
+
+def _is_logged_with_its_own_message(read: GitRead, global_options: list[str], subject: str, commit: str) -> bool:
+    message = read_listing(read, global_options, [*COMMIT_MESSAGE_READ, commit]) or ""
+    first_line = _BLANKS_IN_A_REFLOG_ENTRY.sub(" ", message.split("\n", 1)[0]).strip(" ")
+    return bool(first_line) and subject.endswith(f": {first_line}")
 
 
 def _is_on_the_same_branch_or_stays_detached(before: RepositorySnapshot, after: RepositorySnapshot) -> bool:
@@ -98,11 +118,18 @@ def _commit_landed(
         return False
     newest_entry = read_listing(read, global_options, NEWEST_HEAD_REFLOG_ENTRY_READ) or ""
     told = newest_entry.removesuffix("\n").split("\0")
+    # why: without an entry for the new HEAD nothing tells a commit from a reset to a commit that existed before
     if len(told) != _REFLOG_ENTRY_FIELDS or told[0] != after.head:
         return False
-    return _parents_fit_the_reflog_subject(
-        told[2], told[1].split(), before.head, lambda: _parents_of(read, global_options, before.head)
-    )
+    subject, parents = told[2], told[1].split()
+    parents_of_old_head = functools.partial(_parents_of, read, global_options, before.head)
+    by_a_commit = _ENTRY_OF_A_COMMIT.fullmatch(subject)
+    if by_a_commit:
+        return _parents_fit_the_action(by_a_commit["action"], parents, before.head, parents_of_old_head)
+    # why: under GIT_REFLOG_ACTION every command logs the caller's words; only a commit ends them with its own message
+    if not _is_logged_with_its_own_message(read, global_options, subject, after.head):
+        return False
+    return _parents_fit_some_commit(parents, before.head, parents_of_old_head)
 
 
 # why: only a checkout rewrites files of the work tree; listing it for the other writers costs a walk over every file
@@ -172,9 +199,13 @@ def _program_that_could_have_run(
 ) -> str:
     if hook_could_run(split, before.executable_hooks | after.executable_hooks):
         return HOOK_COULD_HAVE_RUN
+    configured = configured_programs(read_after_failure, split.global_options)
+    # why: a hook named in the configuration runs like one in the hooks directory, in a bare repository as well
+    if configured.holds_a_hook:
+        return HOOK_COULD_HAVE_RUN
     # why: a filter or a file system monitor writes where the record does not look, unless the work tree was listed
     work_tree_is_known_unchanged = after.places.is_bare or _lists_the_work_tree(split)
-    if work_tree_is_known_unchanged or not configured_program_could_run(read_after_failure, split.global_options):
+    if work_tree_is_known_unchanged or not configured.holds_a_work_tree_program:
         return ""
     return CONFIGURED_PROGRAM_COULD_HAVE_RUN
 

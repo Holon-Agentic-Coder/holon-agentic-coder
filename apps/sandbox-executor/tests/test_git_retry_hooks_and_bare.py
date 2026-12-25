@@ -7,7 +7,8 @@ import pytest
 from sandbox_executor.git_hook_reach import (
     CONFIGURED_PROGRAMS_READ,
     DOCUMENTED_HOOKS,
-    configured_program_could_run,
+    ConfiguredPrograms,
+    configured_programs,
     hooks_in_reach,
 )
 from sandbox_executor.git_retry_state import split_global_options
@@ -34,6 +35,8 @@ _COMMANDS = {
     "commit": ("commit", "-q", "-m", "x"),
     "commit --amend": ("commit", "-q", "--amend", "-m", "x"),
     "commit --no-verify": ("commit", "-q", "--no-verify", "-m", "x"),
+    "commit --no-verify --no-no-verify": ("commit", "-q", "--no-verify", "--no-no-verify", "-m", "x"),
+    "commit -n --no-no-ver": ("commit", "-q", "-n", "--no-no-ver", "-m", "x"),
     "fetch": ("fetch", "-q", "origin"),
     "checkout --detach": ("checkout", "-q", "--detach"),
 }
@@ -53,6 +56,8 @@ _HOOKS_OUT_OF_REACH = [
 ]
 _HOOKS_IN_REACH = [
     ("pre-commit", "commit"),
+    ("pre-commit", "commit --no-verify --no-no-verify"),
+    ("pre-commit", "commit -n --no-no-ver"),
     ("post-index-change", "add"),
     ("reference-transaction", "fetch"),
     ("reference-transaction", "commit"),
@@ -173,34 +178,56 @@ def test_a_switched_off_fsmonitor_is_no_configured_program(work: Path, command: 
     _run_twice_with_success(RetriedGit(work, _COMMANDS[command], first_read_is_denied=True))
 
 
+NO_PROGRAM = ConfiguredPrograms(holds_a_hook=False, holds_a_work_tree_program=False)
+WORK_TREE_PROGRAM = ConfiguredPrograms(holds_a_hook=False, holds_a_work_tree_program=True)
+HOOK_ONLY = ConfiguredPrograms(holds_a_hook=True, holds_a_work_tree_program=False)
+EITHER_KIND = ConfiguredPrograms(holds_a_hook=True, holds_a_work_tree_program=True)
+
+
 @pytest.mark.parametrize(
     ("exit_code", "answer", "expected"),
     [
-        (1, "", False),
-        (0, "core.fsmonitor\nfalse\0", False),
-        (0, "core.fsmonitor\nOff\0", False),
-        (0, "core.fsmonitor\n\0", False),
-        (0, "core.fsmonitor\n/a/script\0core.fsmonitor\n0\0", False),
-        (0, "core.fsmonitor\0", True),
-        (0, "core.fsmonitor\ntrue\0", True),
-        (0, "core.fsmonitor\n false\0", True),
-        (0, "core.fsmonitor\nfalse\0core.fsmonitor\n/a/script\0", True),
-        (0, "core.fsmonitor\nfalse\0filter.kept.smudge\n\0", True),
-        (0, "hook.named.command\nrun\0", True),
-        (0, "", True),
-        (1, "filter.kept.clean\ncat\0", True),
-        (128, "", True),
-        (None, "", True),
+        (1, "", NO_PROGRAM),
+        (0, "core.fsmonitor\nfalse\0", NO_PROGRAM),
+        (0, "core.fsmonitor\nOff\0", NO_PROGRAM),
+        (0, "core.fsmonitor\n\0", NO_PROGRAM),
+        (0, "core.fsmonitor\n/a/script\0core.fsmonitor\n0\0", NO_PROGRAM),
+        (0, "core.fsmonitor\0", WORK_TREE_PROGRAM),
+        (0, "core.fsmonitor\ntrue\0", WORK_TREE_PROGRAM),
+        (0, "core.fsmonitor\n false\0", WORK_TREE_PROGRAM),
+        (0, "core.fsmonitor\nfalse\0core.fsmonitor\n/a/script\0", WORK_TREE_PROGRAM),
+        (0, "core.fsmonitor\nfalse\0filter.kept.smudge\n\0", WORK_TREE_PROGRAM),
+        (0, "hook.named.command\nrun\0", HOOK_ONLY),
+        (0, "hook.named.event\npre-push\0core.fsmonitor\nfalse\0", HOOK_ONLY),
+        (0, "hook.named.command\nrun\0filter.kept.clean\ncat\0", EITHER_KIND),
+        (0, "", EITHER_KIND),
+        (1, "filter.kept.clean\ncat\0", EITHER_KIND),
+        (128, "", EITHER_KIND),
+        (None, "", EITHER_KIND),
     ],
 )
-def test_a_configuration_answer_names_a_program_unless_it_is_empty_or_switches_the_monitor_off(
-    exit_code: int | None, answer: str, expected: bool
+def test_a_configuration_answer_names_each_kind_of_program_and_an_unreadable_one_names_both(
+    exit_code: int | None, answer: str, expected: ConfiguredPrograms
 ) -> None:
     def read(command: list[str]) -> subprocess.CompletedProcess[str] | None:
         assert command == ["git", "-c", "a=b", *CONFIGURED_PROGRAMS_READ]
         return None if exit_code is None else subprocess.CompletedProcess(command, exit_code, answer, "")
 
-    assert configured_program_could_run(read, ["-c", "a=b"]) is expected
+    assert configured_programs(read, ["-c", "a=b"]) == expected
+
+
+@pytest.mark.parametrize("command", _COMMANDS)
+def test_a_hook_named_in_the_configuration_keeps_the_first_error_of_every_command(work: Path, command: str) -> None:
+    checked_git(work, "config", "hook.named.command", "true")
+    _run_once_keeping_the_first_error(RetriedGit(work, _COMMANDS[command], first_read_is_denied=True), HOOK_STOP)
+
+
+def test_a_hook_named_in_the_configuration_keeps_the_first_error_of_a_fetch_in_a_bare_repository(
+    bare_behind_its_origin: tuple[Path, str],
+) -> None:
+    bare, _ = bare_behind_its_origin
+    checked_git(bare, "config", "hook.named.command", "true")
+    _run_once_keeping_the_first_error(RetriedGit(bare, FETCH_INTO_A_BRANCH, first_read_is_denied=True), HOOK_STOP)
 
 
 def test_a_configured_program_does_not_stop_a_fetch_in_a_bare_repository(

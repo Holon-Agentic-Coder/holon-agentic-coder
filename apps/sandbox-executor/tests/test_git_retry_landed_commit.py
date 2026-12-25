@@ -1,11 +1,14 @@
 from __future__ import annotations
 
-from collections.abc import Iterator
+import os
+import shutil
+import subprocess
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
-from sandbox_executor.git_retry_proof import decide_retry, record_before_first_run
+from sandbox_executor.git_retry_proof import RetryVerdict, decide_retry, record_before_first_run
 from sandbox_executor.git_retry_state import subprocess_probe
 
 from tests.git_retry_repos import (
@@ -27,6 +30,8 @@ from tests.process_helpers import checked_git
 pytestmark = skip_for_root
 
 _COMMIT_COUNT = ("rev-list", "--count", "--all")
+_NEWEST_REFLOG_SUBJECT = ("log", "-g", "-1", "--format=%gs", "HEAD")
+_ACTION_NAMED_BY_THE_CALLER = "pull: by the caller"
 
 
 @pytest.fixture
@@ -132,3 +137,96 @@ def test_a_newest_commit_whose_parent_is_not_the_recorded_head_is_not_reported_a
     verdict = decide_retry(command, before, probe)
     assert (verdict.run_again, verdict.commit_landed) == (False, False)
     assert verdict.reason.startswith("the first run changed HEAD")
+
+
+def _stopped(repo: Path, *stopping: str) -> None:
+    stopped = subprocess.run(["git", *stopping], cwd=repo, capture_output=True, text=True, check=False)
+    assert stopped.returncode != 0, stopped.stdout
+
+
+def _commit_concluding_a_cherry_pick(repo: Path) -> list[str]:
+    checked_git(repo, "checkout", "-q", "-b", "side", "HEAD~1")
+    commit_file(repo, "a.txt", "side\n", "picked")
+    checked_git(repo, "checkout", "-q", "main")
+    _stopped(repo, "cherry-pick", "side")
+    (repo / "a.txt").write_text("resolved\n", encoding="utf-8")
+    checked_git(repo, "add", "--", "a.txt")
+    return ["commit", "--no-edit"]
+
+
+def _commit_keeping_an_empty_pick_of_a_rebase(repo: Path) -> list[str]:
+    checked_git(repo, "checkout", "-q", "-b", "side", "HEAD~1")
+    commit_file(repo, "a.txt", "two\n", "same change")
+    _stopped(repo, "rebase", "--empty=stop", "--reapply-cherry-picks", "main")
+    return ["commit", "--allow-empty", "-m", "kept empty"]
+
+
+_COMMITS_INSIDE_ANOTHER_COMMAND: dict[str, Callable[[Path], list[str]]] = {
+    "commit (cherry-pick): picked": _commit_concluding_a_cherry_pick,
+    "commit (rebase): kept empty": _commit_keeping_an_empty_pick_of_a_rebase,
+}
+
+
+@pytest.mark.parametrize("logged", _COMMITS_INSIDE_ANOTHER_COMMAND)
+def test_a_commit_that_landed_inside_a_stopped_cherry_pick_or_rebase_is_done_after_one_run(
+    tmp_path: Path, logged: str
+) -> None:
+    repo = plain_repository(tmp_path / "repo", ("one\n", "two\n"))
+    arguments = _COMMITS_INSIDE_ANOTHER_COMMAND[logged](repo)
+    old_head = checked_git(repo, "rev-parse", "HEAD")
+    commit = RetriedGit(repo, arguments, first_read_is_denied=True, first_run_is_made=True)
+    result = commit.run()
+    assert checked_git(repo, *_NEWEST_REFLOG_SUBJECT) == logged
+    assert checked_git(repo, "rev-parse", "HEAD^@").split() == [old_head]
+    assert (result.returncode, len(commit.outcomes)) == (0, 1)
+
+
+@pytest.mark.parametrize(
+    ("arguments", "logged"),
+    [
+        (["commit", "--allow-empty", "-m", "a\tb  c \n\nbody"], f"{_ACTION_NAMED_BY_THE_CALLER}: a b c"),
+        (["commit", "--amend", "-m", "amended"], f"{_ACTION_NAMED_BY_THE_CALLER}: amended"),
+    ],
+    ids=["commit", "amend"],
+)
+def test_a_commit_that_landed_under_a_reflog_action_named_by_the_caller_is_done_after_one_run(
+    tmp_path: Path, arguments: list[str], logged: str
+) -> None:
+    repo = plain_repository(tmp_path / "repo", ("one\n", "two\n"))
+    old_head = checked_git(repo, "rev-parse", "HEAD")
+    named_by_the_caller = {**os.environ, "GIT_REFLOG_ACTION": _ACTION_NAMED_BY_THE_CALLER}
+    commit = RetriedGit(repo, arguments, first_read_is_denied=True, first_run_is_made=True, env=named_by_the_caller)
+    result = commit.run()
+    assert checked_git(repo, *_NEWEST_REFLOG_SUBJECT) == logged
+    assert checked_git(repo, "rev-parse", "HEAD") != old_head
+    assert (result.returncode, len(commit.outcomes)) == (0, 1)
+
+
+def _verdict_after(repo: Path, environment: dict[str, str], *moving_head: str) -> RetryVerdict:
+    command = ["git", "commit", "-m", "x"]
+    probe = subprocess_probe(str(repo), environment)
+    before = record_before_first_run(command, probe, False)
+    checked_git(repo, *moving_head, env=environment)
+    return decide_retry(command, before, probe)
+
+
+def test_a_reset_to_a_child_under_a_reflog_action_named_by_the_caller_is_not_reported_as_done(tmp_path: Path) -> None:
+    repo = plain_repository(tmp_path / "repo", ("one\n", "two\n"))
+    child = checked_git(repo, "rev-parse", "HEAD")
+    checked_git(repo, "reset", "-q", "--hard", "HEAD~1")
+    named_by_the_caller = {**os.environ, "GIT_REFLOG_ACTION": _ACTION_NAMED_BY_THE_CALLER}
+    verdict = _verdict_after(repo, named_by_the_caller, "reset", "-q", "--soft", child)
+    assert checked_git(repo, *_NEWEST_REFLOG_SUBJECT).startswith(f"{_ACTION_NAMED_BY_THE_CALLER}: ")
+    assert verdict == RetryVerdict(False, "the first run changed HEAD, a ref")
+
+
+def test_a_commit_that_landed_in_a_repository_without_a_head_reflog_keeps_the_first_error(tmp_path: Path) -> None:
+    repo = plain_repository(tmp_path / "repo")
+    checked_git(repo, "config", "core.logAllRefUpdates", "false")
+    # why: git keeps appending to a reflog file that exists, whatever the configuration says
+    shutil.rmtree(repo / ".git" / "logs")
+    old_head = checked_git(repo, "rev-parse", "HEAD")
+    verdict = _verdict_after(repo, dict(os.environ), "commit", "-q", "--allow-empty", "-m", "x")
+    assert checked_git(repo, "rev-parse", "HEAD^@").split() == [old_head]
+    assert checked_git(repo, *_NEWEST_REFLOG_SUBJECT) == ""
+    assert verdict == RetryVerdict(False, "the first run changed HEAD, a ref")

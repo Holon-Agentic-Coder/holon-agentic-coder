@@ -51,7 +51,9 @@ WORK_TREE_LISTING_UNDER = (
 
 _FLAGS = {"true": True, "false": False}
 _REFTABLE = "reftable"
-_REF_FORMATS = frozenset({"files", _REFTABLE})
+_FILES = "files"
+# why: a git older than 2.44 stores refs only as files and echoes the option, which it does not know
+_REF_FORMAT_ANSWERS = {_FILES: _FILES, _REFTABLE: _REFTABLE, "--show-ref-format": _FILES}
 _OBJECT_ID_BYTES = {"sha1": 20, "sha256": 32}
 _FIXED_LINES = 10
 _UNBORN_HEAD_EXIT = 1
@@ -124,9 +126,9 @@ def _lines_and_head(answer: subprocess.CompletedProcess[str] | None) -> tuple[li
 
 def _places(lines: list[str]) -> RepositoryPlaces | None:
     is_bare = _FLAGS.get(lines[0])
-    ref_format, object_format = lines[2:4]
+    ref_format, object_format = _REF_FORMAT_ANSWERS.get(lines[2]), lines[3]
     git_dir, common_dir, index_path, object_directory = lines[6:_FIXED_LINES]
-    if is_bare is None or ref_format not in _REF_FORMATS or object_format not in _OBJECT_ID_BYTES:
+    if is_bare is None or ref_format is None or object_format not in _OBJECT_ID_BYTES:
         return None
     if not all(os.path.isabs(place) for place in (git_dir, common_dir, index_path, object_directory)):
         return None
@@ -194,16 +196,21 @@ def _head_file_agrees(places: RepositoryPlaces, head_file: str, head: str) -> bo
     return _ref_as_stored(places, pointed_at.removeprefix(SYMBOLIC_REF_PREFIX).strip()) == head
 
 
-def _file_states(path: str, name: str) -> Iterator[tuple[str, str]]:
+def _file_states(path: str, name: str, followed: frozenset[str] = frozenset()) -> Iterator[tuple[str, str]]:
     try:
         status = os.lstat(path)
     except (FileNotFoundError, NotADirectoryError):
         return
     if stat.S_ISLNK(status.st_mode):
         yield name, f"link to {os.readlink(path)}"
+        # why: git reads and writes through the link, so what moved behind it shows only in what it points at;
+        # why: a link back to a place already followed would never end
+        pointed_at = os.path.realpath(path)
+        if pointed_at not in followed:
+            yield from _file_states(pointed_at, name, followed | {pointed_at})
     elif stat.S_ISDIR(status.st_mode):
         for child in sorted(os.listdir(path)):
-            yield from _file_states(os.path.join(path, child), f"{name}/{child}")
+            yield from _file_states(os.path.join(path, child), f"{name}/{child}", followed)
     elif stat.S_ISREG(status.st_mode):
         with open(path, "rb") as file:
             yield name, hashlib.sha256(file.read()).hexdigest()

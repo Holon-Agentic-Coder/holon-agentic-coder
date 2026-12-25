@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import re
 from collections.abc import Sequence
+from dataclasses import dataclass
 
 from sandbox_executor.git_retry_state import GitRead, SplitCommand, options_with_next_argument, read_answer
 
@@ -60,8 +61,9 @@ _REACH = {
 _COMMIT_HOOKS_SKIPPED_WITHOUT_VERIFICATION = frozenset({"pre-commit", "commit-msg"})
 _COMMIT_HOOKS_OF_AN_AMEND = frozenset({"post-rewrite"})
 _NO_VERIFICATION_OPTIONS = frozenset({"--no-verify", "-n"})
-# why: git accepts every unambiguous prefix of a long option; a longer match than git's only keeps a hook in reach
-_VERIFICATION_OPTION_PREFIX = "--v"
+# why: git accepts every unambiguous prefix of a long option, and --no-no-verify undoes --no-verify as --verify does;
+# why: a longer match than git's only keeps a hook in reach
+_VERIFICATION_OPTION_PREFIXES = ("--v", "--no-no-")
 _AMEND_OPTION_PREFIX = "--am"
 
 _HOOK_NAME = re.compile(r"[a-z0-9-]+")
@@ -77,6 +79,7 @@ CONFIGURED_PROGRAMS_READ = (
 _NO_KEY_MATCHED_EXIT = 1
 _KEY_END = "\n"
 _FILE_SYSTEM_MONITOR_KEY = "core.fsmonitor"
+_HOOK_KEY_PREFIX = "hook."
 _SWITCHED_OFF = frozenset({"", "false", "no", "off", "0"})
 
 
@@ -85,7 +88,7 @@ def _skips_verification(commit_options: Sequence[str]) -> bool:
     for option in commit_options:
         if option in _NO_VERIFICATION_OPTIONS:
             skipped = True
-        elif option.startswith(_VERIFICATION_OPTION_PREFIX):
+        elif option.startswith(_VERIFICATION_OPTION_PREFIXES):
             skipped = False
     return skipped
 
@@ -129,15 +132,27 @@ def _starts_a_file_system_monitor(configured: str) -> bool:
     return not key_end or value.lower() not in _SWITCHED_OFF
 
 
-def configured_program_could_run(read: GitRead, global_options: list[str]) -> bool:
+@dataclass(frozen=True)
+class ConfiguredPrograms:
+    holds_a_hook: bool
+    holds_a_work_tree_program: bool
+
+
+# why: an answer that cannot be read may hide a key of either kind
+_UNREADABLE_CONFIGURATION = ConfiguredPrograms(holds_a_hook=True, holds_a_work_tree_program=True)
+
+
+def configured_programs(read: GitRead, global_options: list[str]) -> ConfiguredPrograms:
     answer = read_answer(read, global_options, CONFIGURED_PROGRAMS_READ)
     if answer is None or answer.returncode not in (0, _NO_KEY_MATCHED_EXIT):
-        return True
+        return _UNREADABLE_CONFIGURATION
     configured = [entry for entry in answer.stdout.split("\0") if entry]
     if (answer.returncode == 0) != bool(configured):
-        return True
-    monitors = [entry for entry in configured if entry.partition(_KEY_END)[0] == _FILE_SYSTEM_MONITOR_KEY]
-    if len(monitors) < len(configured):
-        return True
+        return _UNREADABLE_CONFIGURATION
+    keys = [entry.partition(_KEY_END)[0] for entry in configured]
+    monitors = [entry for entry, key in zip(configured, keys, strict=True) if key == _FILE_SYSTEM_MONITOR_KEY]
+    hook_keys = [key for key in keys if key.startswith(_HOOK_KEY_PREFIX)]
+    holds_a_filter = len(configured) > len(monitors) + len(hook_keys)
     # why: git lists the values in the order it reads them and uses the last one
-    return bool(monitors) and _starts_a_file_system_monitor(monitors[-1])
+    starts_a_monitor = bool(monitors) and _starts_a_file_system_monitor(monitors[-1])
+    return ConfiguredPrograms(bool(hook_keys), holds_a_filter or starts_a_monitor)

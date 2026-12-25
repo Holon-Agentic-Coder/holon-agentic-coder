@@ -12,13 +12,13 @@ from sandbox_executor.git_retry_proof import (
     NOT_ON_THE_RETRY_LIST,
     OUTPUT_NOT_REWRITTEN,
     READ_IN_ANOTHER_PLACE,
-    REPOSITORY_PLACES_READ,
     STANDARD_INPUT_NOT_HELD,
     UNREADABLE_PROOF,
     RetryVerdict,
     decide_retry,
     record_before_first_run,
 )
+from sandbox_executor.git_retry_record import REPOSITORY_PLACES_READ
 from sandbox_executor.git_retry_state import GitProbe, reads_standard_input, subprocess_probe
 
 from tests.flow.helpers import _git
@@ -154,6 +154,61 @@ def test_a_moved_ref_and_a_moved_head_are_seen(repo: Path) -> None:
     )
 
 
+def _packed_ref_moved(repo: Path) -> None:
+    _git(repo, "update-ref", "refs/heads/other", "HEAD")
+    _git(repo, "pack-refs", "--all")
+
+
+@pytest.mark.parametrize(
+    ("linked", "first_run", "changed"),
+    [
+        ("refs", ["update-ref", "refs/heads/other", "HEAD"], "a ref"),
+        ("packed-refs", _packed_ref_moved, "a ref"),
+        ("config", ["config", "user.name", "another"], "the configuration"),
+    ],
+    ids=["refs directory", "packed refs", "configuration"],
+)
+def test_a_change_behind_a_link_in_the_git_directory_is_seen(
+    linked: str, first_run: list[str] | Callable[[Path], object], changed: str, repo: Path, tmp_path: Path
+) -> None:
+    _git(repo, "pack-refs", "--all")
+    behind_the_link = tmp_path / f"linked-{linked}"
+    (repo / ".git" / linked).rename(behind_the_link)
+    (repo / ".git" / linked).symlink_to(behind_the_link)
+    changing = (lambda: _git(repo, *first_run)) if isinstance(first_run, list) else (lambda: first_run(repo))
+    assert _verdict(ADD, repo) == RUN_AGAIN
+    assert _verdict(ADD, repo, changing) == RetryVerdict(False, f"the first run changed {changed}")
+    assert (repo / ".git" / linked).is_symlink()
+
+
+def test_a_link_in_the_ref_storage_that_leads_back_to_itself_still_gives_a_record(repo: Path) -> None:
+    (repo / ".git" / "refs" / "back").symlink_to(repo / ".git" / "refs")
+    (repo / ".git" / "refs" / "nowhere").symlink_to(repo / ".git" / "refs" / "nowhere")
+    assert _verdict(ADD, repo) == RUN_AGAIN
+    assert _verdict(ADD, repo, lambda: _git(repo, "update-ref", "refs/heads/other", "HEAD")) == RetryVerdict(
+        False, "the first run changed a ref"
+    )
+
+
+def test_a_git_that_echoes_the_ref_format_option_it_does_not_know_gives_a_readable_record(repo: Path) -> None:
+    real_read = subprocess_probe(str(repo), None).read
+    ref_format_line = REPOSITORY_PLACES_READ.index("--show-ref-format") - 1
+
+    def read_by_a_git_before_2_44(command: list[str]) -> subprocess.CompletedProcess[str] | None:
+        answer = real_read(command)
+        if answer is None or tuple(command[1:]) != REPOSITORY_PLACES_READ:
+            return answer
+        lines = answer.stdout.split("\n")
+        lines[ref_format_line] = "--show-ref-format"
+        return subprocess.CompletedProcess(command, answer.returncode, "\n".join(lines), answer.stderr)
+
+    probe = GitProbe(read_by_a_git_before_2_44, str(repo))
+    assert _verdict(ADD, repo, probe=probe) == RUN_AGAIN
+    assert _verdict(ADD, repo, lambda: _git(repo, "update-ref", "refs/heads/other", "HEAD"), probe) == RetryVerdict(
+        False, "the first run changed a ref"
+    )
+
+
 def test_a_commit_that_landed_is_done_and_so_is_an_amended_one(repo: Path) -> None:
     landed = _verdict(COMMIT, repo, lambda: _git(repo, "commit", "-q", "--allow-empty", "-m", "two"))
     assert landed == RetryVerdict(False, commit_landed=True)
@@ -264,6 +319,9 @@ def test_a_relative_hooks_path_is_searched_only_under_the_work_tree_top_from_a_s
         ("pre-commit", ["-n", "-am", "x"], RUN_AGAIN),
         ("pre-commit", ["--no-verify", "--verify", "-m", "x"], RetryVerdict(False, HOOK_COULD_HAVE_RUN)),
         ("pre-commit", ["--no-verify", "--veri", "-m", "x"], RetryVerdict(False, HOOK_COULD_HAVE_RUN)),
+        ("pre-commit", ["--no-verify", "--no-no-verify", "-m", "x"], RetryVerdict(False, HOOK_COULD_HAVE_RUN)),
+        ("pre-commit", ["-n", "--no-no-ver", "-m", "x"], RetryVerdict(False, HOOK_COULD_HAVE_RUN)),
+        ("pre-commit", ["--no-no-verify", "-n", "-m", "x"], RUN_AGAIN),
         ("post-commit", ["--no-verify", "-m", "x"], RetryVerdict(False, HOOK_COULD_HAVE_RUN)),
         ("post-rewrite", ["-m", "x"], RUN_AGAIN),
         ("post-rewrite", ["-m", "--amend"], RUN_AGAIN),

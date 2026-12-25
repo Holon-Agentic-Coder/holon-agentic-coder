@@ -1,13 +1,14 @@
 from __future__ import annotations
 
 import subprocess
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
 from sandbox_executor.git import run_git
 from sandbox_executor.git_missing_object import (
+    BLOB_READ,
     is_missing_on_the_remote_side,
     missing_object_id,
     missing_object_note,
@@ -20,9 +21,12 @@ from tests.process_helpers import checked_git
 OLD_BLOB, OLD_TREE, OLD_COMMIT = "HEAD~1:a.txt", "HEAD~1^{tree}", "HEAD~1"
 TIP_BLOB, TIP_TREE, TIP_COMMIT = "HEAD:a.txt", "HEAD^{tree}", "HEAD"
 SIDE_BLOB, SIDE_TREE, SIDE_COMMIT = "side:b.txt", "side^{tree}", "side"
+BLOB_CHANGED_ON_THE_SIDE = "side:a.txt"
 
 UNABLE_TO_READ = "fatal: unable to read {id}"
 UNABLE_TO_READ_TREE = "fatal: unable to read tree ({id})"
+UNABLE_TO_READ_BLOB = "fatal: unable to read blob object {id}"
+BAD_OBJECT = "fatal: bad object {id}"
 COULD_NOT_READ = "error: Could not read {id}"
 INVALID_OBJECT = "error: invalid object 100644 {id} for 'a.txt'"
 NOT_A_TREE = "fatal: not a tree object: {id}"
@@ -36,6 +40,7 @@ LOG_WITH_PATCHES = ("log", "-p")
 SHOW = ("show", "HEAD~1")
 ARCHIVE = ("archive", "HEAD~1")
 DETACH_TO_OLDER = ("checkout", "-q", "--detach", "HEAD~1")
+DETACH_TO_OLDER_MERGING_A_LOCAL_CHANGE = ("checkout", "-q", "-m", "--detach", "HEAD~1")
 RESET = ("reset", "-q", "--hard", "HEAD~1")
 MERGE = ("merge", "-q", "-m", "merged", "side")
 COMMIT = ("commit", "-q", "-m", "x")
@@ -61,6 +66,9 @@ _CELLS_NAMING_AN_OBJECT = [
     Cell(OLD_BLOB, ARCHIVE, INVALID_OBJECT, 255),
     Cell(OLD_BLOB, RESET, SHA1_FILE_OF.format(path="a.txt", id="{id}"), 128),
     Cell(OLD_BLOB, PUSH, UNABLE_TO_READ, 1),
+    Cell(OLD_BLOB, MERGE, UNABLE_TO_READ_BLOB, 128),
+    Cell(TIP_BLOB, MERGE, UNABLE_TO_READ_BLOB, 128),
+    Cell(BLOB_CHANGED_ON_THE_SIDE, MERGE, UNABLE_TO_READ_BLOB, 128),
     Cell(SIDE_BLOB, MERGE, SHA1_FILE_OF.format(path="b.txt", id="{id}"), 2),
     Cell(TIP_BLOB, COMMIT, INVALID_OBJECT, 1),
     Cell(OLD_TREE, DIFF, UNABLE_TO_READ_TREE, 128),
@@ -78,6 +86,7 @@ _CELLS_NAMING_AN_OBJECT = [
     Cell(OLD_COMMIT, DETACH_TO_OLDER, UNABLE_TO_READ_TREE, 128),
     Cell(OLD_COMMIT, PUSH, COULD_NOT_READ, 1),
     Cell(TIP_COMMIT, ("checkout", "-q", "-f", "--detach", "HEAD"), UNABLE_TO_READ_TREE, 128),
+    Cell(TIP_COMMIT, PUSH, BAD_OBJECT, 1),
 ]
 
 _CELLS_LEFT_AS_GIT_PRINTED_THEM = [
@@ -86,15 +95,17 @@ _CELLS_LEFT_AS_GIT_PRINTED_THEM = [
     Cell(TIP_COMMIT, COMMIT, "fatal: could not parse HEAD", 128),
     Cell(OLD_COMMIT, DIFF, "fatal: bad object HEAD~1", 128),
     Cell(OLD_COMMIT, SHOW, "fatal: bad object HEAD~1", 128),
-    Cell(OLD_COMMIT, RESET, "fatal: Could not parse object 'HEAD~1'.", 128),
     Cell(SIDE_COMMIT, MERGE, "merge: side - not something we can merge", 1),
 ]
 
 
 def _repository_with_a_side_branch(path: Path) -> Path:
-    repo = plain_repository(path, ("one\n", "two\n"))
+    # why: a file changed on both sides makes a merge read its three versions and merge their contents
+    repo = plain_repository(path, ("top\nmiddle\nbottom\n", "changed top\nmiddle\nbottom\n"))
     checked_git(repo, "branch", "side", "HEAD~1")
     checked_git(repo, "checkout", "-q", "side")
+    (repo / "a.txt").write_text("top\nmiddle\nchanged bottom\n", encoding="utf-8")
+    checked_git(repo, "add", "--", "a.txt")
     commit_file(repo, "b.txt", "side\n", "side")
     checked_git(repo, "checkout", "-q", "main")
     return repo
@@ -108,6 +119,8 @@ def _run_in_a_repository_missing_an_object(tmp_path: Path, cell: Cell) -> tuple[
     if cell.arguments == COMMIT:
         (repo / "c.txt").write_text("beside\n", encoding="utf-8")
         checked_git(repo, "add", "--", "c.txt")
+    if cell.arguments == DETACH_TO_OLDER_MERGING_A_LOCAL_CHANGE:
+        (repo / "a.txt").write_text("changed top\nlocal middle\nbottom\n", encoding="utf-8")
     delete_loose_object(repo, cell.deleted)
     arguments = [argument.format(remote=remote) for argument in cell.arguments]
     return run_git(arguments, cwd=str(repo), check=False), named
@@ -130,7 +143,44 @@ def test_a_result_that_names_no_object_id_or_exits_zero_is_left_as_git_printed_i
     assert RESUME_MARK not in result.stderr
 
 
-@pytest.mark.parametrize("deleted", [OLD_BLOB, OLD_TREE, OLD_COMMIT])
+def test_a_reset_to_a_deleted_commit_gets_the_note_only_from_a_git_that_names_the_object(tmp_path: Path) -> None:
+    cell = Cell(OLD_COMMIT, RESET, "fatal: Could not parse object 'HEAD~1'.", 128)
+    result, named = _run_in_a_repository_missing_an_object(tmp_path, cell)
+    lines = result.stderr.splitlines()
+    # why: a newer git prints the line with the object id before the line that echoes the typed revision
+    git_names_the_object = COULD_NOT_READ.format(id=named) in lines
+    assert cell.wording in lines
+    assert result.returncode == cell.exit_code
+    assert (lines[0] == missing_object_note(named)) is git_names_the_object
+    assert result.stderr.count(RESUME_MARK) == int(git_names_the_object)
+
+
+def test_a_detached_checkout_that_merges_a_local_change_names_the_blob_it_cannot_read(tmp_path: Path) -> None:
+    cell = Cell(TIP_BLOB, DETACH_TO_OLDER_MERGING_A_LOCAL_CHANGE, "", 128)
+    result, named = _run_in_a_repository_missing_an_object(tmp_path, cell)
+    # why: an older git merges the file contents here, a newer git first resets to the commit; both read the blob
+    wordings = {UNABLE_TO_READ_BLOB.format(id=named), SHA1_FILE_OF.format(path="a.txt", id=named)}
+    assert wordings & set(result.stderr.splitlines())
+    assert result.returncode == cell.exit_code
+    assert result.stderr.splitlines()[0] == missing_object_note(named)
+    assert result.stderr.count(RESUME_MARK) == 1
+
+
+@pytest.mark.parametrize(
+    ("arguments", "wording"),
+    [(("archive", TIP_BLOB), NOT_A_TREE), (("diff-tree", TIP_BLOB, "HEAD"), UNABLE_TO_READ_TREE)],
+)
+def test_an_existing_blob_named_where_git_needs_a_tree_is_not_called_missing(
+    tmp_path: Path, arguments: tuple[str, ...], wording: str
+) -> None:
+    repo = plain_repository(tmp_path / "repo")
+    blob = checked_git(repo, "rev-parse", TIP_BLOB)
+    result = run_git(list(arguments), cwd=str(repo), check=False)
+    assert result.stderr.splitlines() == [wording.format(id=blob)]
+    assert result.returncode == 128
+
+
+@pytest.mark.parametrize("deleted", [OLD_BLOB, OLD_TREE, OLD_COMMIT, TIP_COMMIT])
 def test_a_push_whose_object_is_missing_locally_gets_the_local_note_beside_the_remote_lines(
     tmp_path: Path, deleted: str
 ) -> None:
@@ -173,12 +223,27 @@ def test_an_object_missing_in_the_remote_repository_is_not_answered_with_fetch_a
     assert result.stderr.count(RESUME_MARK) == 1
 
 
+def test_a_local_clone_of_a_repository_missing_its_tip_commit_names_the_commit_in_the_remote_repository(
+    tmp_path: Path,
+) -> None:
+    remote = plain_repository(tmp_path / "remote")
+    missing = delete_loose_object(remote, TIP_COMMIT)
+    result = run_git(["clone", "-q", str(remote), str(tmp_path / "copy")], cwd=str(tmp_path), check=False)
+    assert f"with nonexistent object {missing}" in result.stderr
+    assert result.returncode == 128
+    assert result.stderr.splitlines()[0] == remote_missing_object_note(missing)
+    assert result.stderr.count(RESUME_MARK) == 1
+
+
 @pytest.mark.parametrize(
     "arguments",
     [
         ["rev-parse", "--verify", "-q", f"{ABSENT_OBJECT}^{{commit}}"],
         ["cat-file", "-e", ABSENT_OBJECT],
         ["show", ABSENT_OBJECT],
+        ["show", ABSENT_OBJECT.upper()],
+        ["update-ref", "refs/heads/other", ABSENT_OBJECT],
+        ["push", "-q", ".", f"{ABSENT_OBJECT}:refs/heads/other"],
     ],
 )
 def test_an_expected_probe_for_an_object_that_does_not_exist_is_unchanged(tmp_path: Path, arguments: list[str]) -> None:
@@ -200,7 +265,8 @@ def test_an_expected_probe_for_an_object_that_does_not_exist_is_unchanged(tmp_pa
         "error: cannot read '{id}'",
         "fatal: remote error: upload-pack: not our ref {id}",
         "remote: error: invalid object 100644 {id} for 'a.txt'",
-        "remote: fatal: not a tree object: {id}",
+        "remote: fatal: unable to read tree ({id})",
+        "fatal: not a tree object: {id}",
     ],
 )
 def test_a_wording_real_git_prints_after_another_listed_line_or_for_a_remote_names_the_object_by_itself(
@@ -216,6 +282,8 @@ def test_a_wording_real_git_prints_after_another_listed_line_or_for_a_remote_nam
         "hint: could not read {id}",
         "unable to read {id}",
         "fatal: bad object {id}",
+        "fatal: trying to write ref 'refs/heads/main' with nonexistent object {id}",
+        "remote: fatal: not a tree object: {id}",
         "fatal: Not a valid object name {id}",
         "fatal: Could not parse object '{id}'.",
         "merge: {id} - not something we can merge",
@@ -224,6 +292,54 @@ def test_a_wording_real_git_prints_after_another_listed_line_or_for_a_remote_nam
 )
 def test_a_line_that_is_no_error_or_only_echoes_the_typed_revision_names_no_missing_object(line: str) -> None:
     assert missing_object_id(f"{line.format(id=ANY_OBJECT)}\n") is None
+
+
+_ID_ECHOING_LINES = [
+    "fatal: bad object {id}",
+    "remote: fatal: bad object {id}",
+    "fatal: trying to write ref 'refs/remotes/origin/main' with nonexistent object {id}",
+    "fatal: update_ref failed for ref 'HEAD': cannot update ref 'refs/heads/main': "
+    "trying to write ref 'refs/heads/main' with nonexistent object {id}",
+]
+
+
+@pytest.mark.parametrize("line", _ID_ECHOING_LINES)
+@pytest.mark.parametrize(
+    ("typed", "names_the_object"),
+    [
+        (["git", "push", "-q", "origin", "main"], True),
+        (["git", "show", ANY_OBJECT], False),
+        (["git", "show", ANY_OBJECT.upper()], False),
+        (["git", "push", "origin", f"{ANY_OBJECT}:refs/heads/main"], False),
+        (["git", "update-ref", "--stdin", f"update refs/heads/main {ANY_OBJECT}\n"], False),
+        (None, False),
+    ],
+)
+def test_a_line_that_may_echo_a_typed_id_names_a_missing_object_only_when_the_caller_typed_no_such_id(
+    line: str, typed: list[str] | None, names_the_object: bool
+) -> None:
+    named = missing_object_id(line.format(id=ANY_OBJECT), typed)
+    assert named == (ANY_OBJECT if names_the_object else None)
+
+
+@pytest.mark.parametrize("line", ["fatal: not a tree object: {id}", "fatal: unable to read tree ({id})"])
+@pytest.mark.parametrize(
+    ("exit_code_of_the_blob_read", "names_the_object"), [(0, False), (1, True), (128, True), (None, True)]
+)
+def test_a_line_git_also_prints_for_an_existing_blob_names_a_missing_object_unless_one_read_finds_the_blob(
+    line: str, exit_code_of_the_blob_read: int | None, names_the_object: bool
+) -> None:
+    reads: list[list[str]] = []
+
+    def read(arguments: Sequence[str]) -> subprocess.CompletedProcess[str] | None:
+        reads.append(list(arguments))
+        if exit_code_of_the_blob_read is None:
+            return None
+        return subprocess.CompletedProcess(list(arguments), exit_code_of_the_blob_read, "", "")
+
+    named = missing_object_id(line.format(id=ANY_OBJECT), read=read)
+    assert named == (ANY_OBJECT if names_the_object else None)
+    assert reads == [[*BLOB_READ, f"{ANY_OBJECT}^{{blob}}"]]
 
 
 @pytest.mark.parametrize("note_of", [missing_object_note, remote_missing_object_note])

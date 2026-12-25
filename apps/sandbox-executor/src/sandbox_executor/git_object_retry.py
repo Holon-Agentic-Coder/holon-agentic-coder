@@ -18,7 +18,7 @@ from sandbox_executor.git_missing_object import (
     remote_missing_object_note,
 )
 from sandbox_executor.git_retry_proof import decide_retry, record_before_first_run
-from sandbox_executor.git_retry_state import GitProbe, split_global_options
+from sandbox_executor.git_retry_state import GitProbe, read_answer, reads_standard_input, split_global_options
 
 # why: retries are logged beside run_git's own lines; one logger name keeps the existing log filters stable
 logger = logging.getLogger("sandbox_executor.git")
@@ -117,16 +117,28 @@ def git_subcommand(command: Sequence[str]) -> str | None:
     return split.subcommand if split else None
 
 
+def _typed_by_the_caller(command: Sequence[str], stdin_text: str | None) -> list[str] | None:
+    split = split_global_options(command)
+    # why: an id on standard input that the caller does not hold may be the one git echoes
+    if split is None or (stdin_text is None and reads_standard_input(split.subcommand, split.arguments)):
+        return None
+    return [*command, stdin_text or ""]
+
+
 def _settled_without_an_unreadable_object[OutcomeT](
-    command: Sequence[str], outcome: OutcomeT, attempts: int
+    command: Sequence[str], outcome: OutcomeT, attempts: int, probe: GitProbe | None, stdin_text: str | None
 ) -> RetriedOutcome[OutcomeT]:
     error_text = as_text(getattr(outcome, "stderr", ""))
     # why: the loop ended without a permission line or on output an inner runner already retried and annotated
     if list(command[:1]) != ["git"] or getattr(outcome, "returncode", 0) == 0 or _RESUMABLE_HINT in error_text:
         return RetriedOutcome(outcome, None, attempts)
-    missing = missing_object_id(error_text)
+    split = split_global_options(command)
+    read = None
+    if probe is not None and split is not None:
+        read = functools.partial(read_answer, probe.after_failure_reader(), split.global_options)
+    missing = missing_object_id(error_text, _typed_by_the_caller(command, stdin_text), read)
     on_the_remote_side = missing is not None and is_missing_on_the_remote_side(
-        git_subcommand(command), error_text, missing
+        split.subcommand if split else None, error_text, missing
     )
     return RetriedOutcome(
         outcome, None, attempts, missing_object_id=missing, missing_on_the_remote_side=on_the_remote_side
@@ -165,7 +177,7 @@ def run_with_object_retry[OutcomeT](
         (wait or wait_before_retry)(delay)
         outcome = run_once()
         attempts += 1
-    return _settled_without_an_unreadable_object(command, outcome, attempts)
+    return _settled_without_an_unreadable_object(command, outcome, attempts, probe, stdin_text)
 
 
 def runner_accepts_timeout(runner: Callable[..., object]) -> bool:

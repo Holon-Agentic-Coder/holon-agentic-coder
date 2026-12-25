@@ -3,10 +3,17 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Any
 
-from sandbox_executor.calibration_rows import is_infrastructure_failure
+from sandbox_executor.calibration_rows import ROW_STAGE_REVIEW, is_infrastructure_failure, row_stage
+from sandbox_executor.git import EMPTY_DIFF_FAILURE_REASON
 
 # why: mirrors Stage 3's pre-push sync conflict status; kept literal to avoid an entrypoint import.
 SYNC_CONFLICT_STATUS = "sync_conflict"
+
+# why: mirrors the flow engine's touch set guard; kept literal to avoid a flow engine import.
+TOUCH_SET_FAILURE_REASON = "touch_set_violation"
+
+_SUPERSEDABLE_REFUSAL_REASONS: frozenset[str] = frozenset({EMPTY_DIFF_FAILURE_REASON, TOUCH_SET_FAILURE_REASON})
+_ATTEMPT_FIGURE_KEYS = ("elapsed_seconds", "tokens")
 
 _EARLIEST = datetime.min.replace(tzinfo=UTC)
 
@@ -75,6 +82,55 @@ def _rows_after(record: dict[str, Any], ordered_rows: list[dict[str, Any]]) -> l
         return ordered_rows[index + 1 :]
     key = summary_row_order_key(record)
     return [row for row in ordered_rows if summary_row_order_key(row) > key]
+
+
+def _rows_before(record: dict[str, Any], ordered_rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    index = next(i for i, row in enumerate(ordered_rows) if row is record)
+    return ordered_rows[:index]
+
+
+def _supersedable_refusals(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [
+        row
+        for row in rows
+        if _counts_as_failure(row) and str(row.get("failure_reason") or "") in _SUPERSEDABLE_REFUSAL_REASONS
+    ]
+
+
+# why: the host writes an empty diff refusal as a copy of the attempt's success row, so equal figures mark that row.
+def _success_rows_restated_by(refusal: dict[str, Any], earlier_rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    if refusal.get("failure_reason") != EMPTY_DIFF_FAILURE_REASON:
+        return []
+    attempt_rows = [row for row in earlier_rows if row.get("execution_id") == refusal.get("execution_id")]
+    previous_refusals = _supersedable_refusals(attempt_rows)
+    if previous_refusals:
+        attempt_rows = _rows_after(previous_refusals[-1], attempt_rows)
+    return [
+        row
+        for row in _delivered_rows(attempt_rows)
+        if all(row.get(key) == refusal.get(key) for key in _ATTEMPT_FIGURE_KEYS)
+    ]
+
+
+def without_superseded_refusals(
+    execution_rows: list[dict[str, Any]], plan_rows: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    ordered_rows = sorted(execution_rows, key=summary_row_order_key)
+    ordered_plan_rows = sorted(plan_rows, key=summary_row_order_key)
+    refusals_with_restated_rows = [
+        (refusal, _success_rows_restated_by(refusal, _rows_before(refusal, ordered_rows)))
+        for refusal in _supersedable_refusals(ordered_rows)
+    ]
+    empty_attempt_ids = {id(row) for _refusal, restated_rows in refusals_with_restated_rows for row in restated_rows}
+    superseded_ids: set[int] = set()
+    for refusal, restated_rows in refusals_with_restated_rows:
+        earlier_success_rows = _delivered_rows(_rows_before(refusal, ordered_rows))
+        later_success_rows = _delivered_rows(_rows_after(refusal, ordered_plan_rows))
+        delivered_before = any(id(row) not in empty_attempt_ids for row in earlier_success_rows)
+        approved_after = any(row_stage(row) == ROW_STAGE_REVIEW for row in later_success_rows)
+        if delivered_before and approved_after:
+            superseded_ids.update(id(row) for row in (refusal, *restated_rows))
+    return [row for row in execution_rows if id(row) not in superseded_ids]
 
 
 def latest_row_per_execution(ordered_records: list[dict[str, Any]]) -> list[dict[str, Any]]:

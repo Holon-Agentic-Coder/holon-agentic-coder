@@ -1,8 +1,7 @@
 from __future__ import annotations
 
-from sandbox_executor.entrypoint.review_failure_detail import failed_test_ids
 from sandbox_executor.entrypoint.test_measurement import TestMeasurement
-from sandbox_executor.last_test_run import FailedTests, bounded_failed_tests
+from sandbox_executor.last_test_run import FailedTests, bounded_failed_tests, failed_test_ids
 
 
 def measurement_passed(measurement: TestMeasurement) -> bool:

@@ -165,6 +165,19 @@ def test_the_executor_row_of_a_timed_out_run_says_no_test_name_was_found(tmp_pat
     assert row["test_failed_names"] == {"names": [], "omitted": 0, "no_test_name_found": True}
 
 
+def test_the_executor_row_of_a_fix_rerun_that_timed_out_names_no_stale_test(tmp_path, monkeypatch) -> None:
+    _executor_run(monkeypatch, _failing_output(1), 1)
+
+    row = measure_executor_tests(
+        str(tmp_path),
+        CLEAN_REPO,
+        "success",
+        failure_loop=lambda *_: SimpleNamespace(run=lambda *_: LoopOutcome("blocked", TIMED_OUT)),
+    )
+
+    assert row["test_failed_names"] == {"names": [], "omitted": 0, "no_test_name_found": True}
+
+
 def test_the_executor_row_of_a_passing_run_names_no_test(tmp_path, monkeypatch) -> None:
     _executor_run(monkeypatch, "5 passed in 1s", 0)
 

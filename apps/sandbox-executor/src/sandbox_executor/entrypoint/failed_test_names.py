@@ -1,23 +1,7 @@
 from __future__ import annotations
 
-from collections.abc import Sequence
-
-from sandbox_executor.entrypoint.review_failure_detail import MAX_NAMED_FAILURES, NAMES_MAX_CHARS, failed_test_ids
 from sandbox_executor.entrypoint.test_measurement import TestMeasurement
-from sandbox_executor.knowledge import CredentialRedactor
-from sandbox_executor.last_test_run import NAME_SEPARATOR, FailedTests
-
-
-def bounded_failed_tests(ids: Sequence[str]) -> FailedTests:
-    shown: list[str] = []
-    used = 0
-    for test_id in ids[:MAX_NAMED_FAILURES]:
-        redacted_id = CredentialRedactor.redact_text(test_id)
-        used += len(redacted_id) + len(NAME_SEPARATOR)
-        if shown and used > NAMES_MAX_CHARS:
-            break
-        shown.append(redacted_id)
-    return FailedTests(tuple(shown), len(ids) - len(shown))
+from sandbox_executor.last_test_run import FailedTests, failed_tests_in
 
 
 def measurement_passed(measurement: TestMeasurement) -> bool:
@@ -27,4 +11,4 @@ def measurement_passed(measurement: TestMeasurement) -> bool:
 def failed_tests_of(measurement: TestMeasurement, output: str) -> FailedTests | None:
     if measurement_passed(measurement):
         return None
-    return bounded_failed_tests(failed_test_ids(CredentialRedactor.redact_text(output)))
+    return failed_tests_in(output)

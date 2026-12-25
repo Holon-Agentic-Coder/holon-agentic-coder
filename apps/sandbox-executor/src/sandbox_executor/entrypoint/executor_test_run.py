@@ -12,7 +12,7 @@ from typing import Any
 
 from sandbox_executor.budgets import StageTimer, load_budgets
 from sandbox_executor.entrypoint.conflict_resolver import run_agent_turn
-from sandbox_executor.entrypoint.failed_test_names import bounded_failed_tests, failed_tests_of
+from sandbox_executor.entrypoint.failed_test_names import failed_tests_of
 from sandbox_executor.entrypoint.suite_budget import (
     PEAK_MEMORY_BUDGET_FRACTION,
     SUITE_DURATION_BUDGET_FRACTION,
@@ -49,6 +49,7 @@ from sandbox_executor.entrypoint.test_measurement import (
 )
 from sandbox_executor.entrypoint.test_run_entries import mode_and_seconds, printed_test_runs, run_entry
 from sandbox_executor.env_resolve import env_value
+from sandbox_executor.last_test_run import bounded_failed_tests
 from sandbox_executor.model_tiers import start_tier, tier_ladder
 
 TEST_SOURCE_STAGE_3 = "stage_3"

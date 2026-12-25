@@ -7,14 +7,16 @@ from types import SimpleNamespace
 import pytest
 from sandbox_executor.entrypoint import executor_test_run
 from sandbox_executor.entrypoint.executor_test_run import measure_executor_tests
-from sandbox_executor.entrypoint.failed_test_names import bounded_failed_tests, failed_tests_of
-from sandbox_executor.entrypoint.review_failure_detail import MAX_NAMED_FAILURES, NAMES_MAX_CHARS
+from sandbox_executor.entrypoint.failed_test_names import failed_tests_of
 from sandbox_executor.entrypoint.test_failure_classify import ShortSummaryRunner
 from sandbox_executor.entrypoint.test_failure_loop import LoopOutcome, measure_selection
 from sandbox_executor.entrypoint.test_measurement import TestMeasurement
 from sandbox_executor.last_test_run import (
+    MAX_NAMED_FAILURES,
+    NAMES_MAX_CHARS,
     NO_TEST_NAME_FOUND,
     FailedTests,
+    bounded_failed_tests,
     forget_test_runs,
     last_failed_tests,
 )

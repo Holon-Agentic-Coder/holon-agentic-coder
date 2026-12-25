@@ -11,8 +11,7 @@ from typing import Any
 
 from sandbox_executor.flow.review.head_test_evidence import TestMeasurement
 from sandbox_executor.flow.test_evidence import _TEST_MODES
-from sandbox_executor.knowledge import CredentialRedactor
-from sandbox_executor.last_test_run import NAME_SEPARATOR, FailedTests, remember_failed_tests
+from sandbox_executor.last_test_run import failed_tests_in, remember_failed_tests
 from sandbox_executor.redaction import redact_command
 from sandbox_executor.resolver_result import bounded_output_tail
 from sandbox_executor.test_slots import full_suite_slot
@@ -31,14 +30,9 @@ _FAILURE_REPORTING_ADDOPTS = "-rfE"
 _MISSING_TOOL_EXIT_CODE = 127
 _MISSING_TOOL_MARKER = "was not found on PATH"
 _MISSING_UV_HINT = "; it ships in the holon-base image (UV_VERSION): rebuild the agent image or install uv"
-_MAX_NAMED_FAILURES = 10
-_NAMES_MAX_CHARS = 600
-_ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
-_FAILED_LINE = re.compile(r"^(?:\[gw\d+\]\s*)?(?:FAILED|ERROR)\s+(.+?)(?:\s+-\s.*)?$")
 
 # why: the entrypoint helpers frozen_env and with_short_summary are reproduced here because importing
-# why: sandbox_executor.entrypoint would grow the flow -> entrypoint import-cycle edge past its frozen baseline;
-# why: the failed test naming of failed_test_names.failed_tests_of is reproduced here for the same reason.
+# why: sandbox_executor.entrypoint would grow the flow -> entrypoint import-cycle edge past its frozen baseline.
 _TreeRunner = Callable[..., "subprocess.CompletedProcess[str]"]
 
 
@@ -111,22 +105,6 @@ def _failed_verdict_of(command: Sequence[str], result: subprocess.CompletedProce
     return _ConsolidatedTreeVerdict(False, False, " ".join(command), bounded_output_tail(output))
 
 
-def _failed_tests_in(output: str) -> FailedTests:
-    ids: dict[str, None] = {}
-    for line in _ANSI.sub("", CredentialRedactor.redact_text(output)).splitlines():
-        match = _FAILED_LINE.match(line.strip())
-        if match and ("::" in match.group(1) or ".py" in match.group(1)):
-            ids.setdefault(match.group(1).rstrip(":"), None)
-    shown: list[str] = []
-    used = 0
-    for test_id in list(ids)[:_MAX_NAMED_FAILURES]:
-        used += len(test_id) + len(NAME_SEPARATOR)
-        if shown and used > _NAMES_MAX_CHARS:
-            break
-        shown.append(test_id)
-    return FailedTests(tuple(shown), len(ids) - len(shown))
-
-
 _runner: _TreeRunner = _run_in_tree
 
 
@@ -157,7 +135,7 @@ def _verify_consolidated_tree(worktree: str) -> _ConsolidatedTreeVerdict:
         tests = _runner(_TEST_COMMAND, cwd=worktree, env=test_env)
         seconds = time.monotonic() - started
     output = "\n".join(part for part in (tests.stderr, tests.stdout) if part)
-    remember_failed_tests(_failed_tests_in(output) if tests.returncode != 0 else None)
+    remember_failed_tests(failed_tests_in(output) if tests.returncode != 0 else None)
     verdict = (
         _failed_verdict_of(_TEST_COMMAND, tests) if tests.returncode != 0 else _ConsolidatedTreeVerdict(True, True)
     )

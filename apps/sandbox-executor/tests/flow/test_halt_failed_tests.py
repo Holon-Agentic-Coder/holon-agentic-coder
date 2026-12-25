@@ -18,7 +18,7 @@ from sandbox_executor.flow.review import consolidated_verification, local_tests,
 from sandbox_executor.flow.stages import child_parent_sync, codemod_executor
 from sandbox_executor.flow.stages.child_parent_sync import _sync_and_retest_child
 from sandbox_executor.flow.test_evidence import _recorded_test_fields, _test_results_package
-from sandbox_executor.last_test_run import NO_TEST_NAME_FOUND, forget_test_runs, last_failed_tests
+from sandbox_executor.last_test_run import NO_TEST_NAME_FOUND, failed_tests_in, forget_test_runs, last_failed_tests
 
 from tests.flow.stages import test_child_parent_sync as child_sync_tests
 from tests.process_helpers import checked_git
@@ -169,7 +169,7 @@ def test_a_full_suite_verification_replaces_the_names_of_an_earlier_run(tmp_path
 def test_the_full_suite_naming_matches_the_entrypoint_naming(output):
     measurement = TestMeasurement(0.5, 1, 1, 0, 1, None, "")
 
-    assert consolidated_verification._failed_tests_in(output) == failed_tests_of(measurement, output)
+    assert failed_tests_in(output) == failed_tests_of(measurement, output)
 
 
 def test_the_stage_4_local_tests_name_the_failed_tests(tmp_path, app_repo, test_process, monkeypatch):

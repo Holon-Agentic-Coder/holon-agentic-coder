@@ -282,18 +282,25 @@ command line, not the ones stored in the checkpoint.
 
 `--background-test-measurement` (off by default) moves the execute stage's full test suite off the critical path. Stage
 3 still runs its impacted-test pre-check, self-check and codemod path, but records its result as not yet measured
-(`test_measurement: "background_pending"`), never as passed. Before the first reviewers are dispatched, Stage 4 starts
-one full suite run of the tested commit on a temporary detached checkout outside the flow worktree. When the loop reads
-test evidence for that commit, or for an engine ledger commit on top of it, it waits for that run and uses its result,
-even when the CI checks of that head are green. A head with code changes beyond that commit is judged by today's rules;
+(`test_measurement: "background_pending"`), never as passed. Before the first reviewers are dispatched, Stage 4 compares
+the current head with the tested commit and, for the same code state, starts one full suite run of that commit on a
+temporary detached checkout outside the flow worktree. Two commits are the same code state when `git diff --name-only`
+between them lists only ledger, plan, calibration or execution-notes paths. One run serves every review pass of the
+stage, step-down passes included, and the review stage close ends it. When the loop reads test evidence for a head of
+that code state, it waits for the run and uses its result, even when the CI checks of that head are green. A head with a
+new code state stops the run with its whole process group before any other suite starts and is judged by today's rules;
 the older result neither approves nor refuses it. A run that failed, timed out, could not start or left no pass rate
-blocks approval, and its failing tests reach the resolver as a local test failure does. A measured result is appended as
-a later execution summary row of the measured commit (`test_measurement: "background"`, with `test_waited_seconds` and
-`test_saved_seconds`). The flow log and the `background_test_measurement` step timing record the suite, waited and saved
-seconds. When Stage 4 returns, on any path, no suite process and no temporary checkout remain. A resume keeps the
-switch, reuses a recorded passing result of the commit and otherwise measures it again. The switch is ignored with a
-targeted test switch, in a dry run and in a decomposed child flow; with it off, dispatched arguments and ledger rows are
-unchanged.
+blocks approval, and its failing tests reach the resolver as a local test failure does. A measured result of the current
+code state is appended as a later execution summary row of the measured commit (`test_measurement: "background"`, with
+`test_waited_seconds` and `test_saved_seconds`); saved seconds count only a result the review consulted. The flow log
+and the `background_test_measurement` step timing record the suite, waited and saved seconds. The run writes a record
+with its process id and process start time to the worktree's git directory; the next start stops a suite left behind by
+a killed flow only when both match exactly. When Stage 4 returns, on any path, no suite process and no temporary
+checkout remain, and a waiting full-suite slot request is cancelled. A resume keeps the switch, reuses a recorded row
+only when it shows exit code 0, pass rate 1.0 and no failed or errored test, and otherwise measures again. The switch is
+ignored with a targeted test switch, in a dry run and in a decomposed child flow, except that a targeted review of a
+flow whose Stage 3 deferred its suite still runs the full suite once; with the switch off, dispatched arguments and
+ledger rows are unchanged.
 
 ```bash
 # Run complete lifecycle

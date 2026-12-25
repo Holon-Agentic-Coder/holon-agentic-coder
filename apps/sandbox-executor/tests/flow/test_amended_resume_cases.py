@@ -8,6 +8,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -30,7 +31,7 @@ from tests.flow.decomposition_fakes import publish_intent_row
 from tests.flow.helpers import _dispatch_context, _git
 from tests.flow.stage_templates import StageStart
 from tests.flow.stages.test_execute_amend import _amended_and_replanned, _continue_token, _push_foreign_commit
-from tests.flow.stages.test_plan_amend import LEDGER_DIR, AmendedFlow, amended_flow_from
+from tests.flow.stages.test_plan_amend import LATER_SECOND, LEDGER_DIR, AmendedFlow, amended_flow_from
 from tests.flow.stages.test_plan_child import CHILD, PARENT, SCOPED_INTENT, _ChildPlanner
 
 AMENDED_GOAL = "Change the application and greet the caller by name"
@@ -46,8 +47,9 @@ def _checkpoint_path(flow: AmendedFlow) -> Path:
     return flow.host.parent / "amended-checkpoint.json"
 
 
-def _write_checkpoint(flow: AmendedFlow) -> None:
+def _write_checkpoint(flow: AmendedFlow) -> dict[str, Any]:
     save_checkpoint(flow.context, str(_checkpoint_path(flow)))
+    return _written_state(flow)
 
 
 def _amend(flow: AmendedFlow, dry_run: bool = False, **changes: Any) -> FlowContext:
@@ -60,14 +62,11 @@ def _amend(flow: AmendedFlow, dry_run: bool = False, **changes: Any) -> FlowCont
     return context
 
 
-def _is_ignored_record(path: str) -> bool:
-    return path.startswith(LEDGER_DIR) or path.endswith(CALIBRATION_REPORT)
-
-
 def _worktree_digest(root: Path) -> dict[str, str]:
     listed = _git(root, "ls-files", "-co", "--exclude-standard").splitlines()
     ignored = _git(root, "ls-files", "-oi", "--exclude-standard").splitlines()
-    paths = {*listed, *filter(_is_ignored_record, ignored)}
+    records = (path for path in ignored if path.startswith(LEDGER_DIR) or path.endswith(CALIBRATION_REPORT))
+    paths = {*listed, *records}
     return {path: hashlib.sha256((root / path).read_bytes()).hexdigest() for path in paths if (root / path).is_file()}
 
 
@@ -122,10 +121,6 @@ def _declare_codemod(flow: AmendedFlow, monkeypatch: pytest.MonkeyPatch, gate: s
     monkeypatch.setattr(local_tests, "run_measurement", lambda *_args, **_kw: PASSING_TESTS)
 
 
-def _iso(epoch: int) -> str:
-    return datetime.fromtimestamp(epoch, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-
 def _epoch_of_plan(branch: str) -> int:
     parsed = parse_stage_id(split_plan_branch(branch)[1])
     assert parsed is not None
@@ -135,7 +130,8 @@ def _epoch_of_plan(branch: str) -> int:
 def _push_goal_amendment_row(flow: AmendedFlow, amended_at: int) -> None:
     intent_branch = str(flow.context.intent_branch)
     rows = read_merged_rows_at_ref(str(flow.origin), f"refs/heads/{intent_branch}", "intents.jsonl")
-    amended = {**rows[-1], "goal": AMENDED_GOAL, "status": "amended", "amended_at": _iso(amended_at)}
+    stamp = datetime.fromtimestamp(amended_at, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    amended = {**rows[-1], "goal": AMENDED_GOAL, "status": "amended", "amended_at": stamp}
     _push_foreign_commit(flow, intent_branch, "intents.jsonl", amended)
     _git(flow.host, "fetch", "-q", "origin")
     flow.context.intent_data["goal"] = AMENDED_GOAL
@@ -149,7 +145,9 @@ def _over_budget() -> StageResult:
 
 @pytest.fixture
 def planned(stage_start: Callable[..., StageStart], tmp_path: Path) -> AmendedFlow:
-    return amended_flow_from(stage_start("plan"), tmp_path)
+    flow = amended_flow_from(stage_start("plan"), tmp_path)
+    assert flow.revisions() == [1]
+    return flow
 
 
 @pytest.fixture
@@ -393,8 +391,7 @@ def test_scope_only_amendment_unchanged(executed: AmendedFlow) -> None:
 
 
 def test_resume_without_amendment_unchanged(executed: AmendedFlow) -> None:
-    _write_checkpoint(executed)
-    written_before = _written_state(executed)
+    written_before = _write_checkpoint(executed)
 
     context = _amend(executed)
 
@@ -426,14 +423,7 @@ class _DryRunCase:
     changes: dict[str, Any]
     expected: tuple[str, ...]
     replan_feedback: str = ""
-
-
-def _record_in_place(flow: AmendedFlow, _monkeypatch: pytest.MonkeyPatch) -> None:
-    flow.amend("goal")
-
-
-def _record_in_place_with_codemod(flow: AmendedFlow, monkeypatch: pytest.MonkeyPatch) -> None:
-    _declare_codemod(flow, monkeypatch, "true")
+    codemod_gate: str = ""
 
 
 def _become_sub_intent(flow: AmendedFlow, _monkeypatch: pytest.MonkeyPatch) -> None:
@@ -459,8 +449,8 @@ def _leave_flow_as_is(_flow: AmendedFlow, _monkeypatch: pytest.MonkeyPatch) -> N
 
 _CONTINUED = ("plan:existing", "execution:existing")
 _DRY_RUN_CASES = {
-    "A": _DryRunCase(_record_in_place, {"goal": AMENDED_GOAL}, _CONTINUED, "Write a smaller plan."),
-    "B": _DryRunCase(_record_in_place_with_codemod, {"goal": AMENDED_GOAL}, _CONTINUED),
+    "A": _DryRunCase(_leave_flow_as_is, {"goal": AMENDED_GOAL}, _CONTINUED, replan_feedback="Write a smaller plan."),
+    "B": _DryRunCase(_leave_flow_as_is, {"goal": AMENDED_GOAL}, _CONTINUED, codemod_gate="true"),
     "C": _DryRunCase(_become_sub_intent, {"acceptance_criteria": AMENDED_CRITERIA}, ("refused", "sub-intent flow")),
     "D": _DryRunCase(_unpublish_plan_branch, {"goal": AMENDED_GOAL}, ("refused", "exists only locally")),
     "F": _DryRunCase(_record_missing_plan_branch, {"goal": AMENDED_GOAL}, ("refused", "neither on origin nor locally")),
@@ -499,8 +489,13 @@ def _resume_outcome(flow: AmendedFlow, case: _DryRunCase, dry_run: bool) -> tupl
 def test_dry_run_writes_nothing(executed: AmendedFlow, monkeypatch: pytest.MonkeyPatch, name: str) -> None:
     case = _DRY_RUN_CASES[name]
     case.prepare(executed, monkeypatch)
-    _write_checkpoint(executed)
-    written_before = _written_state(executed)
+    if case.codemod_gate:
+        _declare_codemod(executed, monkeypatch, case.codemod_gate)
+    # why: branches are named after the second, so a fresh name must never collide with the fixture's branches
+    executed.agents.clock_offset = 60
+    for module in ("plan_amend", "execute_amend"):
+        monkeypatch.setattr(f"sandbox_executor.flow.stages.{module}.time", SimpleNamespace(time=lambda: LATER_SECOND))
+    written_before = _write_checkpoint(executed)
 
     dry = _resume_outcome(executed, case, dry_run=True)
 

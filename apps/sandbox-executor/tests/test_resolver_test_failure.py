@@ -1,4 +1,5 @@
 import argparse
+import logging
 import subprocess
 from collections.abc import Iterator
 from functools import partial
@@ -6,6 +7,7 @@ from pathlib import Path
 
 import pytest
 from sandbox_executor.entrypoint import (
+    resolver_doc_only,
     resolver_test_failure,
     review_loop,
     review_loop_resolver,
@@ -18,6 +20,8 @@ from sandbox_executor.entrypoint.test_failure_loop import LoopPorts, TestFailure
 from sandbox_executor.entrypoint.test_failure_record import STAGE_4, TestFailureEvidence
 from sandbox_executor.entrypoint.test_run_entries import RESOLVER_PRE_PUSH_RUNS, drained
 from sandbox_executor.resolver_result import TEST_RUNS_KEY
+
+from tests.process_helpers import checked_git
 
 
 @pytest.fixture(autouse=True)
@@ -196,3 +200,101 @@ def test_the_primary_pre_push_seconds_leave_the_reruns_out(tmp_path: Path, monke
 
     assert tests.seconds is not None and tests.seconds < 40.0
     assert [entry["test_seconds"] for entry in drained(RESOLVER_PRE_PUSH_RUNS)] == [40.0]
+
+
+SCAN_FILE = resolver_doc_only._REPO_WIDE_SCAN_TESTS[0]
+SCAN_TEST_ID = f"{SCAN_FILE}::test_scan_rule"
+
+
+def _doc_only_repo(tmp_path: Path) -> Path:
+    repo = tmp_path / "repo"
+    scan_path = repo / SCAN_FILE
+    scan_path.parent.mkdir(parents=True)
+    scan_path.write_text("def test_scan_rule(): assert False\n")
+    (repo / "notes.md").write_text("base\n")
+    checked_git(repo, "init", "-q", "-b", "main")
+    checked_git(repo, "config", "user.name", "Resolver Test")
+    checked_git(repo, "config", "user.email", "resolver@example.com")
+    checked_git(repo, "add", ".")
+    checked_git(repo, "commit", "-q", "-m", "base")
+    checked_git(repo, "checkout", "-q", "-b", "feature")
+    (repo / "notes.md").write_text("updated\n")
+    return repo
+
+
+def _scan_output(error_line: str) -> str:
+    return f"___ test_scan_rule ___\nE   {error_line}\nFAILED {SCAN_TEST_ID} - {error_line}\n1 failed in 0.1s"
+
+
+def _doc_only_callbacks(repo: Path, output: str) -> review_loop_verify.VerifyCallbacks:
+    real = review_loop.run_cmd
+
+    def run_cmd(args, cwd=None, env=None, check=True):
+        if args[:4] == ["uv", "run", "pytest", "-q"]:
+            return subprocess.CompletedProcess(args, 1, stdout=output, stderr="")
+        return real(args, cwd=cwd, env=env, check=check)
+
+    return review_loop_verify.VerifyCallbacks(run_cmd, lambda *_a, **_k: None, lambda *_a, **_k: None)
+
+
+def _install_doc_scan_loop(monkeypatch, same_env: RerunResult, base: RerunResult) -> None:
+    def loop(_repo_dir: str, **_selection) -> TestFailureLoop:
+        reruns = iter((same_env, same_env))
+        return TestFailureLoop(
+            LoopPorts(
+                run_selection=lambda: (_ for _ in ()).throw(AssertionError("no selection re-run expected")),
+                rerun_ids=lambda _ids, _env: next(reruns, same_env),
+                base_rerun=lambda _ids: base,
+                record=lambda _evidence: {"action_id": "ACT-SCAN"},
+                stage=STAGE_4,
+            )
+        )
+
+    monkeypatch.setattr(resolver_test_failure, "resolver_failure_loop", loop)
+
+
+def test_doc_only_scan_pre_existing_base_failure_clears_and_logs(tmp_path: Path, monkeypatch, caplog) -> None:
+    caplog.set_level(logging.INFO, logger=review_loop_verify.logger.name)
+    repo = _doc_only_repo(tmp_path)
+    same_out = _scan_output(f"AssertionError: bad {repo}/notes.md")
+    base_out = _scan_output("AssertionError: bad /tmp/holon-test-base-xyz/notes.md")
+    same = RerunResult(passed=False, failing_ids=(SCAN_TEST_ID,), exit_code=1, output=same_out, cwd=str(repo))
+    base = RerunResult(
+        passed=False, failing_ids=(SCAN_TEST_ID,), exit_code=1, output=base_out, cwd="/tmp/holon-test-base-xyz"
+    )
+    _install_doc_scan_loop(monkeypatch, same, base)
+
+    result = review_loop_verify._verify_tests(str(repo), 1, callbacks=_doc_only_callbacks(repo, same_out))
+
+    assert result == (True, True, None)
+    assert "Resolver pre-push test failure cleared:" in caplog.text
+    assert SCAN_TEST_ID in caplog.text
+
+
+def test_doc_only_scan_introduced_or_differing_failure_blocks(tmp_path: Path, monkeypatch) -> None:
+    intro_repo = _doc_only_repo(tmp_path / "introduced")
+    intro_out = _scan_output(f"AssertionError: bad {intro_repo}/notes.md")
+    intro_same = RerunResult(
+        passed=False, failing_ids=(SCAN_TEST_ID,), exit_code=1, output=intro_out, cwd=str(intro_repo)
+    )
+    _install_doc_scan_loop(monkeypatch, intro_same, RerunResult(passed=True))
+    lint_ok, tests_ok, message = review_loop_verify._verify_tests(
+        str(intro_repo), 1, callbacks=_doc_only_callbacks(intro_repo, intro_out)
+    )
+    assert lint_ok is True and tests_ok is False and message is not None
+    assert "Test failure classification: introduced" in message
+
+    diff_repo = _doc_only_repo(tmp_path / "differing")
+    diff_out = _scan_output(f"AssertionError: bad {diff_repo}/notes.md")
+    diff_same = RerunResult(passed=False, failing_ids=(SCAN_TEST_ID,), exit_code=1, output=diff_out, cwd=str(diff_repo))
+    other_base_out = _scan_output("AssertionError: bad /tmp/holon-test-base-xyz/other.md")
+    other_base = RerunResult(
+        passed=False, failing_ids=(SCAN_TEST_ID,), exit_code=1, output=other_base_out, cwd="/tmp/holon-test-base-xyz"
+    )
+    _install_doc_scan_loop(monkeypatch, diff_same, other_base)
+    lint_ok, tests_ok, diff_message = review_loop_verify._verify_tests(
+        str(diff_repo), 1, callbacks=_doc_only_callbacks(diff_repo, diff_out)
+    )
+    assert lint_ok is True and tests_ok is False and diff_message is not None
+    assert "Test failure classification: pre-existing" in diff_message
+    assert "failure signatures differ from the base" in diff_message

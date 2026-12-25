@@ -181,12 +181,13 @@ def _verify_tests(
         if register_error:
             detail = _bounded_error_context(register_error)
             return True, False, f"Resolver pre-push could not register new files: {detail}"
-        started = time.monotonic()
-        scan_res = run_cmd(["uv", "run", "pytest", "-q", *scans], cwd=repo_dir, env=test_env, check=False)
-        # why: the scan runs a chosen set of test files, never the whole suite.
-        tests.record(TEST_MODE_TARGETED, time.monotonic() - started)
-        if scan_res.returncode != 0:
-            return True, False, verification_error("test", scan_res, _bounded_error_context)
-        return True, True, None
+        planned = _PrePushTests(
+            ("uv", "run", "pytest", "-q", *scans),
+            test_env,
+            TEST_MODE_TARGETED,
+            # why: the scan runs a chosen set of test files, never the whole suite.
+            {"run_selection": functools.partial(measure_selection, repo_dir, targeted=([], scans))},
+        )
+        return _run_pre_push_tests(repo_dir, iteration, run_cmd, planned, tests)
     planned = _PrePushTests(_pre_push_test_command(repo_dir, run_cmd, remote_ci_enabled), test_env)
     return _run_pre_push_tests(repo_dir, iteration, run_cmd, planned, tests)

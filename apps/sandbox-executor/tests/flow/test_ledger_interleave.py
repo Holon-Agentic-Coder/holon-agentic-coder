@@ -426,16 +426,12 @@ def test_an_untimed_row_stays_behind_its_own_side_predecessor_and_a_leading_one_
     assert _ids(leading) == ["b1", "b2", "t1", "o1", "t-untimed"]
 
 
-def _byte_rows(*lines: str) -> bytes:
-    return "".join(f"{line}\n" for line in lines).encode()
-
-
 def _byte_conflict_repo(tmp_path: Path, path: str, ours: bytes | None, theirs: bytes) -> Path:
     repo = tmp_path / "repo"
     subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True, capture_output=True)
     target = repo / path
     target.parent.mkdir(parents=True)
-    target.write_bytes(_byte_rows(*BASE))
+    target.write_bytes(BASE_BYTES)
     _git(repo, "add", "-A")
     _git(repo, "commit", "-q", "-m", "base")
     _git(repo, "checkout", "-q", "-b", "theirs")
@@ -454,15 +450,18 @@ def _byte_conflict_repo(tmp_path: Path, path: str, ours: bytes | None, theirs: b
 
 CANONICAL = "holon-knowledge/ledger/executions.jsonl"
 PENDING = "holon-knowledge/ledger/pending/executions/E-1.jsonl"
-OURS_BYTES = _byte_rows(*BASE, _row("o1", "2026-11-03T00:00:00Z"))
 T1 = _row("t1", "2026-11-04T00:00:00Z")
+BASE_BYTES, O1_BYTES, T1_BYTES = (
+    "".join(f"{line}\n" for line in lines).encode() for lines in (BASE, [_row("o1", "2026-11-03T00:00:00Z")], [T1])
+)
+OURS_BYTES = BASE_BYTES + O1_BYTES
 
 
 @pytest.mark.parametrize(
     ("theirs", "reason"),
     [
         ("".join(f"{line}\r\n" for line in [*BASE, T1]).encode(), "not append-only: theirs"),
-        (_byte_rows(*BASE, "", T1), "line 3 cannot be parsed"),
+        (BASE_BYTES + b"\n" + T1_BYTES, "line 3 cannot be parsed"),
     ],
     ids=["crlf-base-rows", "blank-line"],
 )
@@ -480,7 +479,7 @@ def test_a_side_with_crlf_base_rows_or_a_blank_line_refuses_and_keeps_the_bytes(
 def test_an_added_crlf_row_and_a_raw_line_separator_row_keep_their_bytes_and_the_row_count(tmp_path):
     separated = b'{"id": "t-\xe2\x80\xa8-sep", "created_at": "2026-11-05T00:00:00Z"}\n'
     crlf = T1.encode() + b"\r\n"
-    repo = _byte_conflict_repo(tmp_path, CANONICAL, OURS_BYTES, _byte_rows(*BASE) + crlf + separated)
+    repo = _byte_conflict_repo(tmp_path, CANONICAL, OURS_BYTES, BASE_BYTES + crlf + separated)
 
     assert resolve_ledger_only_conflicts(str(repo)) is True
 
@@ -490,7 +489,7 @@ def test_an_added_crlf_row_and_a_raw_line_separator_row_keep_their_bytes_and_the
 
 
 def test_a_broken_json_line_in_a_pending_fragment_refuses_naming_the_file(tmp_path):
-    repo = _byte_conflict_repo(tmp_path, PENDING, OURS_BYTES, _byte_rows(*BASE, '{"id": "t-broken"'))
+    repo = _byte_conflict_repo(tmp_path, PENDING, OURS_BYTES, BASE_BYTES + b'{"id": "t-broken"\n')
 
     with pytest.raises(ConflictResolutionError, match=f"{re.escape(PENDING)} refused: line 3 cannot be parsed"):
         resolve_ledger_only_conflicts(str(repo))
@@ -499,7 +498,7 @@ def test_a_broken_json_line_in_a_pending_fragment_refuses_naming_the_file(tmp_pa
 
 
 def test_a_modify_delete_of_a_canonical_ledger_refuses_naming_the_deleting_side(tmp_path):
-    repo = _byte_conflict_repo(tmp_path, CANONICAL, None, _byte_rows(*BASE, T1))
+    repo = _byte_conflict_repo(tmp_path, CANONICAL, None, BASE_BYTES + T1_BYTES)
 
     expected = f"{CANONICAL} refused (deleted on the side merged into): only a promoted pending fragment"
     with pytest.raises(ConflictResolutionError, match=re.escape(expected)):

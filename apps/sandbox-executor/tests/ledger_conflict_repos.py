@@ -102,16 +102,16 @@ class PromotedFragment:
     pending_path: str
     base_rows: tuple[bytes, ...]
     flow_rows: tuple[bytes, ...]
-    promoted_rows: tuple[bytes, ...]
-
-    @classmethod
-    def appended(cls, pending_path: str, base_rows: tuple[bytes, ...], appended_rows: tuple[bytes, ...]):
-        return cls(pending_path, base_rows, base_rows + appended_rows, base_rows)
+    promoted_rows: tuple[bytes, ...] | None = None
 
     @property
     def canonical_path(self) -> str:
         kind = self.pending_path.split("/")[-2]
         return f"holon-knowledge/ledger/{kind}.jsonl"
+
+    @property
+    def rows_promoted_on_main(self) -> tuple[bytes, ...]:
+        return self.base_rows if self.promoted_rows is None else self.promoted_rows
 
 
 @dataclass(frozen=True)
@@ -130,7 +130,7 @@ def build_promoted_fragment_repos(tmp_path: Path, fragments: list[PromotedFragme
     flow = {fragment.pending_path: b"".join(fragment.flow_rows) for fragment in fragments}
     flow_sha = commit_on(work, FLOW_BRANCH, flow, "flow rows")
     for fragment in fragments:
-        canonical[fragment.canonical_path] += b"".join(fragment.promoted_rows)
+        canonical[fragment.canonical_path] += b"".join(fragment.rows_promoted_on_main)
     promotion: dict[str, str | bytes | None] = {**canonical, **dict.fromkeys(base)}
     main_sha = commit_on(work, "main", promotion, "promote pending fragments")
     _git(work, "fetch", "-q", "origin")

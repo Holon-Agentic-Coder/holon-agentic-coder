@@ -744,7 +744,7 @@ def _gate_merge(work: Path):
 
 
 def test_the_gate_keeps_only_the_promoted_fragment_rows_not_yet_canonical(tmp_path):
-    fragment = PromotedFragment.appended(PROMOTED, PROMOTED_BASE, (PROMOTED_FLOW_ROW,))
+    fragment = PromotedFragment(PROMOTED, PROMOTED_BASE, (*PROMOTED_BASE, PROMOTED_FLOW_ROW))
     work = build_promoted_fragment_repos(tmp_path, [fragment]).work
 
     _, outcome = _gate_merge(work)

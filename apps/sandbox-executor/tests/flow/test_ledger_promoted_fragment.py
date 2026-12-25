@@ -29,17 +29,18 @@ MERGED_IN = "the side merged in"
 MERGED_INTO = "the side merged into"
 
 
-def _rows(*execution_ids: str, created_at: str = "2026-11-01T00:00:00Z") -> tuple[bytes, ...]:
-    return tuple(_row(execution_id, created_at).encode() for execution_id in execution_ids)
+UNMERGED = ("diff", "--name-only", "--diff-filter=U")
+BASE_INSTANT, APPENDED_INSTANT = "2026-11-01T00:00:00Z", "2026-11-05T00:00:00Z"
+B1, B2, B3, PLAN_B1, PLAN_B2, PLAN_B3 = (
+    _row(execution_id, BASE_INSTANT).encode() for execution_id in ("E-b1", "E-b2", "E-b3", "P-b1", "P-b2", "P-b3")
+)
+N1, N2, PLAN_N1, PLAN_N2 = (
+    _row(execution_id, APPENDED_INSTANT).encode() for execution_id in ("E-n1", "E-n2", "P-n1", "P-n2")
+)
+BASE = (B1, B2, B3)
 
 
-BASE = _rows("E-b1", "E-b2", "E-b3")
-B1, B2, B3 = BASE
-(N1,) = _rows("E-n1", created_at="2026-11-05T00:00:00Z")
-(N2,) = _rows("E-n2", created_at="2026-11-06T00:00:00Z")
-
-
-def _merge(repos: PromotedFragmentRepos, deleted_on: str) -> Path:
+def _merge(repos: PromotedFragmentRepos, deleted_on: str = MERGED_IN) -> Path:
     work = repos.work
     if deleted_on == MERGED_INTO:
         _git(work, "checkout", "-q", "main")
@@ -49,21 +50,12 @@ def _merge(repos: PromotedFragmentRepos, deleted_on: str) -> Path:
     return work
 
 
-def _promoted(tmp_path: Path, fragments: list[PromotedFragment], deleted_on: str = MERGED_IN) -> Path:
-    return _merge(build_promoted_fragment_repos(tmp_path, fragments), deleted_on)
-
-
-def _unmerged(work: Path) -> str:
-    return _git(work, "diff", "--name-only", "--diff-filter=U")
-
-
 @pytest.mark.parametrize("deleted_on", [MERGED_IN, MERGED_INTO])
 def test_two_promoted_fragments_keep_only_the_two_appended_rows(tmp_path, deleted_on):
-    plan_rows = _rows("P-b1", "P-b2", "P-b3")
-    appended_plan_rows = _rows("P-n1", "P-n2", created_at="2026-11-07T00:00:00Z")
+    plan_rows, appended_plan_rows = (PLAN_B1, PLAN_B2, PLAN_B3), (PLAN_N1, PLAN_N2)
     fragments = [
-        PromotedFragment.appended(EXECUTIONS, BASE, (N1, N2)),
-        PromotedFragment.appended(PLANS, plan_rows, appended_plan_rows),
+        PromotedFragment(EXECUTIONS, BASE, (*BASE, N1, N2)),
+        PromotedFragment(PLANS, plan_rows, (*plan_rows, *appended_plan_rows)),
     ]
     repos = build_promoted_fragment_repos(tmp_path, fragments)
     work = _merge(repos, deleted_on)
@@ -77,31 +69,33 @@ def test_two_promoted_fragments_keep_only_the_two_appended_rows(tmp_path, delete
         promoted = git_blob_bytes(str(work), f"{repos.main_sha}:{fragment.canonical_path}")
         assert (work / fragment.canonical_path).read_bytes() == promoted
         assert git_blob_bytes(str(work), f":0:{fragment.canonical_path}") == promoted
-    assert _unmerged(work) == ""
+    assert _git(work, *UNMERGED) == ""
 
 
 def test_one_appended_row_is_the_only_row_the_fragment_keeps(tmp_path):
-    work = _promoted(tmp_path, [PromotedFragment.appended(EXECUTIONS, BASE, (N1,))])
+    work = _merge(build_promoted_fragment_repos(tmp_path, [PromotedFragment(EXECUTIONS, BASE, (*BASE, N1))]))
 
     assert resolve_promoted_fragment(str(work), EXECUTIONS) is True
 
     assert (work / EXECUTIONS).read_bytes() == N1
-    assert _unmerged(work) == ""
+    assert _git(work, *UNMERGED) == ""
 
 
 def test_a_fragment_whose_rows_are_all_canonical_is_removed(tmp_path):
-    work = _promoted(tmp_path, [PromotedFragment(EXECUTIONS, BASE, (*BASE, N1), (*BASE, N1))])
+    work = _merge(
+        build_promoted_fragment_repos(tmp_path, [PromotedFragment(EXECUTIONS, BASE, (*BASE, N1), (*BASE, N1))])
+    )
 
     assert resolve_promoted_fragment(str(work), EXECUTIONS) is True
 
     assert not (work / EXECUTIONS).exists()
     assert _git(work, "ls-files", "--", EXECUTIONS) == ""
-    assert _unmerged(work) == ""
+    assert _git(work, *UNMERGED) == ""
 
 
 def test_a_row_sharing_an_execution_id_with_different_content_is_kept(tmp_path):
-    (same_id,) = _rows("E-b1", created_at="2026-11-09T00:00:00Z")
-    work = _promoted(tmp_path, [PromotedFragment.appended(EXECUTIONS, BASE, (same_id,))])
+    same_id = _row("E-b1", "2026-11-09T00:00:00Z").encode()
+    work = _merge(build_promoted_fragment_repos(tmp_path, [PromotedFragment(EXECUTIONS, BASE, (*BASE, same_id))]))
 
     assert resolve_promoted_fragment(str(work), EXECUTIONS) is True
 
@@ -111,7 +105,9 @@ def test_a_row_sharing_an_execution_id_with_different_content_is_kept(tmp_path):
 def test_a_crlf_row_and_a_raw_line_separator_row_are_kept_byte_for_byte(tmp_path):
     crlf = b'{"execution_id":"E-crlf"}\r\n'
     separated = b'{"execution_id":"E-\xe2\x80\xa8-sep"}\n'
-    work = _promoted(tmp_path, [PromotedFragment.appended(EXECUTIONS, BASE, (crlf, separated))])
+    work = _merge(
+        build_promoted_fragment_repos(tmp_path, [PromotedFragment(EXECUTIONS, BASE, (*BASE, crlf, separated))])
+    )
 
     assert resolve_promoted_fragment(str(work), EXECUTIONS) is True
 
@@ -120,8 +116,8 @@ def test_a_crlf_row_and_a_raw_line_separator_row_are_kept_byte_for_byte(tmp_path
     assert kept.count(b"\n") == 2
 
 
-(N1_OFFSET,) = _rows("E-n1", created_at="2026-11-05T00:00:00+00:00")
-(B2_CHANGED,) = _rows("E-b2", created_at="2026-11-02T00:00:00Z")
+N1_OFFSET = _row("E-n1", "2026-11-05T00:00:00+00:00").encode()
+B2_CHANGED = _row("E-b2", "2026-11-02T00:00:00Z").encode()
 REFUSALS = {
     "base-row-changed": (
         (B1, B2_CHANGED, B3, N1),
@@ -147,29 +143,33 @@ REFUSALS = {
 def test_a_doubtful_promoted_fragment_refuses_naming_the_file_the_row_and_the_side(
     tmp_path, flow_rows, promoted_rows, reason
 ):
-    work = _promoted(tmp_path, [PromotedFragment(EXECUTIONS, BASE, flow_rows, promoted_rows)])
+    work = _merge(
+        build_promoted_fragment_repos(tmp_path, [PromotedFragment(EXECUTIONS, BASE, flow_rows, promoted_rows)])
+    )
 
     with pytest.raises(PromotedFragmentRefusal) as refusal:
         resolve_ledger_only_conflicts(str(work))
 
     assert str(refusal.value).startswith(f"{EXECUTIONS} refused (deleted on {MERGED_IN}): ")
     assert reason in str(refusal.value)
-    assert _unmerged(work) == EXECUTIONS
+    assert _git(work, *UNMERGED) == EXECUTIONS
     assert _git(work, "rev-parse", "-q", "--verify", "MERGE_HEAD")
 
 
 def test_a_refusal_names_the_side_merged_into_when_that_side_deleted_the_fragment(tmp_path):
     flow_rows = (B1, B3, N1)
-    work = _promoted(tmp_path, [PromotedFragment(EXECUTIONS, BASE, flow_rows, BASE)], MERGED_INTO)
+    work = _merge(
+        build_promoted_fragment_repos(tmp_path, [PromotedFragment(EXECUTIONS, BASE, flow_rows, BASE)]), MERGED_INTO
+    )
 
     with pytest.raises(PromotedFragmentRefusal, match=re.escape(f"{EXECUTIONS} refused (deleted on {MERGED_INTO})")):
         resolve_promoted_fragment(str(work), EXECUTIONS)
 
-    assert _unmerged(work) == EXECUTIONS
+    assert _git(work, *UNMERGED) == EXECUTIONS
 
 
 def test_an_unreadable_canonical_ledger_on_the_deleting_side_refuses(tmp_path):
-    fragment = PromotedFragment.appended(EXECUTIONS, BASE, (N1,))
+    fragment = PromotedFragment(EXECUTIONS, BASE, (*BASE, N1))
     repos = build_promoted_fragment_repos(tmp_path, [fragment])
     commit_on(repos.work, "main", {fragment.canonical_path: None}, "drop the canonical ledger")
     work = _merge(repos, MERGED_IN)
@@ -178,7 +178,7 @@ def test_an_unreadable_canonical_ledger_on_the_deleting_side_refuses(tmp_path):
         resolve_promoted_fragment(str(work), EXECUTIONS)
 
     assert f"the canonical ledger {fragment.canonical_path} at MERGE_HEAD cannot be read" in str(refusal.value)
-    assert _unmerged(work) == EXECUTIONS
+    assert _git(work, *UNMERGED) == EXECUTIONS
 
 
 def test_a_conflict_with_both_sides_present_is_not_a_promoted_fragment(tmp_path):
@@ -190,4 +190,4 @@ def test_a_conflict_with_both_sides_present_is_not_a_promoted_fragment(tmp_path)
     assert merge.returncode == 1
 
     assert resolve_promoted_fragment(str(work), EXECUTIONS) is False
-    assert _unmerged(work) == EXECUTIONS
+    assert _git(work, *UNMERGED) == EXECUTIONS

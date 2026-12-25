@@ -6,6 +6,7 @@ import re
 import subprocess
 from collections import Counter
 from collections.abc import Sequence
+from typing import NoReturn
 
 from sandbox_executor.git import run_git
 from sandbox_executor.ledger.fragments import FRAGMENT_SUFFIX, LEDGER_DIR_REL, LEDGER_NAMES, PENDING_DIR_REL
@@ -103,16 +104,16 @@ def _canonical_rows(worktree: str, deleting_rev: str, canonical_path: str) -> li
     return ledger_rows(data)
 
 
-def _row_refusal(reason: str, changed: list[bytes], row: bytes) -> ConflictResolutionError:
-    return ConflictResolutionError(f"{reason}: {_row_failure(changed.index(row) + 1, row)}")
+def _refuse_row(reason: str, changed: list[bytes], row: bytes) -> NoReturn:
+    raise ConflictResolutionError(f"{reason}: {_row_failure(changed.index(row) + 1, row)}")
 
 
 def _base_rows_canonical_once(base: list[bytes], changed: list[bytes], canonical_counts: Counter[bytes]) -> None:
     for row in base:
         if canonical_counts[row] == 0:
-            raise _row_refusal(_NOT_CANONICAL, changed, row)
+            _refuse_row(_NOT_CANONICAL, changed, row)
         if canonical_counts[row] > 1:
-            raise _row_refusal(_CANONICAL_MORE_THAN_ONCE, changed, row)
+            _refuse_row(_CANONICAL_MORE_THAN_ONCE, changed, row)
 
 
 def _kept_added_rows(added: list[bytes], changed: list[bytes], canonical: list[bytes]) -> list[bytes]:
@@ -121,11 +122,11 @@ def _kept_added_rows(added: list[bytes], changed: list[bytes], canonical: list[b
     kept: list[bytes] = []
     for row in added:
         if canonical_counts[row] > 1:
-            raise _row_refusal(_CANONICAL_MORE_THAN_ONCE, changed, row)
+            _refuse_row(_CANONICAL_MORE_THAN_ONCE, changed, row)
         if canonical_counts[row] == 1:
             continue
         if _row_identity(row.decode("utf-8")) in canonical_identities:
-            raise _row_refusal(_CANONICAL_ONLY_AFTER_NORMALISATION, changed, row)
+            _refuse_row(_CANONICAL_ONLY_AFTER_NORMALISATION, changed, row)
         kept.append(row)
     return kept
 

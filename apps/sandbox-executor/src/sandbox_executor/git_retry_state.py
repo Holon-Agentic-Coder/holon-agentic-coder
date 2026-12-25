@@ -1,0 +1,292 @@
+from __future__ import annotations
+
+import subprocess
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+
+GitRead = Callable[[list[str]], "subprocess.CompletedProcess[str] | None"]
+
+_GLOBAL_OPTIONS_WITH_VALUE = frozenset({"-C", "-c", "--git-dir", "--work-tree"})
+_GLOBAL_FLAGS = frozenset({"--no-pager", "--literal-pathspecs", "--no-optional-locks", "--bare"})
+_GLOBAL_OPTION_ASSIGNMENTS = ("--git-dir=", "--work-tree=")
+
+READ_ONLY_SUBCOMMANDS = frozenset(
+    {
+        "diff",
+        "diff-tree",
+        "log",
+        "show",
+        "status",
+        "rev-parse",
+        "rev-list",
+        "cat-file",
+        "ls-tree",
+        "ls-files",
+        "merge-base",
+        "archive",
+    }
+)
+
+_CLONE_VALUE_OPTIONS = frozenset(
+    {
+        "-b",
+        "--branch",
+        "-o",
+        "--origin",
+        "--depth",
+        "--reference",
+        "--reference-if-able",
+        "-c",
+        "--config",
+        "--template",
+        "--separate-git-dir",
+        "--filter",
+        "-j",
+        "--jobs",
+        "-u",
+        "--upload-pack",
+        "--shallow-since",
+        "--shallow-exclude",
+        "--server-option",
+    }
+)
+_CLONE_FLAGS = frozenset(
+    {
+        "-q",
+        "--quiet",
+        "-v",
+        "--verbose",
+        "--progress",
+        "-n",
+        "--no-checkout",
+        "--bare",
+        "--mirror",
+        "-l",
+        "--local",
+        "--no-local",
+        "--no-hardlinks",
+        "-s",
+        "--shared",
+        "--dissociate",
+        "--single-branch",
+        "--no-single-branch",
+        "--no-tags",
+        "--tags",
+        "--recurse-submodules",
+        "--shallow-submodules",
+        "--no-shallow-submodules",
+        "--remote-submodules",
+        "--no-remote-submodules",
+        "--sparse",
+        "--also-filter-submodules",
+        "--reject-shallow",
+        "--no-reject-shallow",
+    }
+)
+
+_UNREADABLE_PROOF = "the proof could not be read"
+_WORK_TREE_LISTING = ["ls-files", "--modified", "--deleted", "--others", "--exclude-standard"]
+_CHANGED_REASONS = {
+    "commit": "git commit moved HEAD without matching the index",
+    "add": "git add changed the index",
+    "fetch": "git fetch changed HEAD or a ref",
+    "checkout": "git checkout --detach changed HEAD, the index or the work tree",
+}
+CLONE_DESTINATION_EXISTS = "the clone destination exists"
+CLONE_DESTINATION_UNKNOWN = "the clone destination cannot be told from the arguments"
+
+
+@dataclass(frozen=True)
+class GitProbe:
+    read: GitRead
+    cwd: str | None
+
+
+@dataclass(frozen=True)
+class RetryProof:
+    values: tuple[str, ...]
+    refusal: str | None = None
+
+
+@dataclass(frozen=True)
+class SplitCommand:
+    global_options: list[str]
+    subcommand: str
+    arguments: list[str]
+
+
+def split_global_options(command: Sequence[str]) -> SplitCommand | None:
+    if list(command[:1]) != ["git"]:
+        return None
+    index = 1
+    while index < len(command):
+        token = command[index]
+        if token in _GLOBAL_OPTIONS_WITH_VALUE:
+            index += 2
+        elif token in _GLOBAL_FLAGS or token.startswith(_GLOBAL_OPTION_ASSIGNMENTS):
+            index += 1
+        elif token.startswith("-"):
+            return None
+        else:
+            return SplitCommand(list(command[1:index]), token, list(command[index + 1 :]))
+    return None
+
+
+def subprocess_probe(cwd: str | None, env: Mapping[str, str] | None, timeout: float | None = None) -> GitProbe:
+    def read(command: list[str]) -> subprocess.CompletedProcess[str] | None:
+        try:
+            return subprocess.run(
+                command, cwd=cwd, env=env, capture_output=True, text=True, check=False, timeout=timeout
+            )
+        except (OSError, subprocess.SubprocessError):
+            return None
+
+    return GitProbe(read, cwd)
+
+
+def _read(probe: GitProbe, global_options: list[str], arguments: list[str]) -> subprocess.CompletedProcess[str] | None:
+    result = probe.read(["git", *global_options, *arguments])
+    if result is None or not isinstance(getattr(result, "stdout", None), str):
+        return None
+    return result
+
+
+def _listing(probe: GitProbe, global_options: list[str], arguments: list[str]) -> str | None:
+    result = _read(probe, global_options, arguments)
+    return result.stdout if result is not None and result.returncode == 0 else None
+
+
+def read_head(probe: GitProbe, global_options: list[str]) -> str | None:
+    result = _read(probe, global_options, ["rev-parse", "--verify", "-q", "HEAD"])
+    if result is None:
+        return None
+    if result.returncode == 0:
+        return result.stdout.strip()
+    return "" if result.returncode == 1 and not result.stdout.strip() else None
+
+
+def _proof_of(*values: str | None) -> RetryProof | None:
+    if any(value is None for value in values):
+        return None
+    return RetryProof(tuple(value or "" for value in values))
+
+
+def _commit_proof(split: SplitCommand, probe: GitProbe) -> RetryProof | None:
+    return _proof_of(read_head(probe, split.global_options))
+
+
+def _add_proof(split: SplitCommand, probe: GitProbe) -> RetryProof | None:
+    return _proof_of(_listing(probe, split.global_options, ["ls-files", "--stage"]))
+
+
+def _fetch_proof(split: SplitCommand, probe: GitProbe) -> RetryProof | None:
+    refs = _listing(probe, split.global_options, ["for-each-ref", "--format=%(objectname) %(refname)"])
+    return _proof_of(read_head(probe, split.global_options), refs)
+
+
+def _checkout_proof(split: SplitCommand, probe: GitProbe) -> RetryProof | None:
+    return _proof_of(
+        read_head(probe, split.global_options),
+        _listing(probe, split.global_options, ["ls-files", "--stage"]),
+        _listing(probe, split.global_options, _WORK_TREE_LISTING),
+    )
+
+
+def _clone_proof(split: SplitCommand, probe: GitProbe) -> RetryProof | None:
+    destination = clone_destination(split.arguments, probe.cwd, split.global_options)
+    if destination is None:
+        return RetryProof((), CLONE_DESTINATION_UNKNOWN)
+    if destination.exists():
+        return RetryProof((), CLONE_DESTINATION_EXISTS)
+    return RetryProof(("absent",))
+
+
+_PROOF_READERS: dict[str, Callable[[SplitCommand, GitProbe], RetryProof | None]] = {
+    "commit": _commit_proof,
+    "add": _add_proof,
+    "fetch": _fetch_proof,
+    "checkout": _checkout_proof,
+    "clone": _clone_proof,
+}
+
+
+def _clone_positionals(arguments: list[str]) -> list[str] | None:
+    positionals: list[str] = []
+    tokens = iter(arguments)
+    for token in tokens:
+        option = token.split("=", 1)[0]
+        if token in _CLONE_VALUE_OPTIONS:
+            next(tokens, None)
+        elif option in _CLONE_VALUE_OPTIONS or option in _CLONE_FLAGS:
+            continue
+        elif token.startswith("-"):
+            return None
+        else:
+            positionals.append(token)
+    return positionals
+
+
+def clone_destination(arguments: list[str], cwd: str | None, global_options: list[str]) -> Path | None:
+    positionals = _clone_positionals(arguments)
+    # why: with one positional git derives the directory name from the URL; guessing it could rerun into a left copy
+    if positionals is None or len(positionals) != 2:
+        return None
+    base = Path(cwd or ".")
+    for index, option in enumerate(global_options[:-1]):
+        if option == "-C":
+            base = base / global_options[index + 1]
+    return base / positionals[1]
+
+
+def record_before(command: Sequence[str], probe: GitProbe | None) -> RetryProof | None:
+    split = split_global_options(command)
+    if split is None:
+        return None
+    if split.subcommand in READ_ONLY_SUBCOMMANDS:
+        return RetryProof(())
+    reader = _PROOF_READERS.get(split.subcommand)
+    if reader is None or probe is None:
+        return None
+    return reader(split, probe)
+
+
+def retry_refusal(command: Sequence[str], before: RetryProof | None, probe: GitProbe | None) -> str | None:
+    if before is None:
+        return _UNREADABLE_PROOF
+    if before.refusal is not None:
+        return before.refusal
+    after = record_before(command, probe)
+    if after is None:
+        return _UNREADABLE_PROOF
+    if after.refusal is not None:
+        return after.refusal
+    if after.values == before.values:
+        return None
+    split = split_global_options(command)
+    return _CHANGED_REASONS.get(split.subcommand if split else "", _UNREADABLE_PROOF)
+
+
+def _has_expected_parent(probe: GitProbe, global_options: list[str], old_head: str) -> bool:
+    parent = _read(probe, global_options, ["rev-parse", "--verify", "-q", "HEAD^1"])
+    if parent is None:
+        return False
+    if old_head:
+        return parent.returncode == 0 and parent.stdout.strip() == old_head
+    parents = _listing(probe, global_options, ["rev-list", "--parents", "-n", "1", "HEAD"])
+    return parent.returncode == 1 and parents is not None and len(parents.split()) == 1
+
+
+def commit_landed(command: Sequence[str], before: RetryProof | None, probe: GitProbe | None) -> bool:
+    split = split_global_options(command)
+    if split is None or split.subcommand != "commit" or before is None or probe is None or len(before.values) != 1:
+        return False
+    old_head = before.values[0]
+    new_head = read_head(probe, split.global_options)
+    if not new_head or new_head == old_head:
+        return False
+    if not _has_expected_parent(probe, split.global_options, old_head):
+        return False
+    # why: the goal names diff-index --cached against the new HEAD as the proof that its tree is the index tree
+    index_matches = _read(probe, split.global_options, ["diff-index", "--cached", "--quiet", "HEAD"])
+    return index_matches is not None and index_matches.returncode == 0

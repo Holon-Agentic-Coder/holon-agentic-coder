@@ -9,7 +9,9 @@ from typing import Any
 
 import pytest
 from sandbox_executor.entrypoint import executor_test_run
+from sandbox_executor.entrypoint.failed_test_names import failed_tests_of
 from sandbox_executor.entrypoint.test_failure_classify import ShortSummaryRunner
+from sandbox_executor.entrypoint.test_measurement import TestMeasurement
 from sandbox_executor.flow import FlowContext, FlowStage, PipelineEngine, StageResult, StageStatus
 from sandbox_executor.flow.checkpoint import load_checkpoint
 from sandbox_executor.flow.review import consolidated_verification, local_tests, streaming_dispatch
@@ -119,6 +121,55 @@ def test_a_targeted_consolidated_tree_verification_names_the_failed_tests(
     assert "tests/test_app.py" in test_process.commands[0]
     halt = StageResult(stage=FlowStage.REVIEW, status=StageStatus.HALTED_FOR_HUMAN, error="fixes not consolidated")
     assert_names_logged_and_saved(record_halt(tmp_path, halt), FlowStage.REVIEW)
+
+
+def full_suite_runner(test_output: str, returncode: int = 1) -> Any:
+    def runner(args: Any, cwd: str, env: Any) -> subprocess.CompletedProcess[str]:
+        failing = list(args) == ["uv", "run", "task", "test"]
+        stdout = test_output if failing else ""
+        return subprocess.CompletedProcess(list(args), returncode if failing else 0, stdout=stdout, stderr="")
+
+    return runner
+
+
+def test_a_full_suite_consolidated_tree_verification_names_the_failed_tests(tmp_path, app_repo, monkeypatch):
+    monkeypatch.setattr(consolidated_verification, "_runner", full_suite_runner(FAILING_OUTPUT))
+    context = FlowContext(repo_dir=str(app_repo), targeted_review_tests=False)
+    verify = streaming_dispatch._consolidated_tree_verifier(context, [SimpleNamespace(path="tests/test_app.py")])
+
+    verdict = verify(str(app_repo))
+
+    assert verdict.tests_passed is False and verdict.test_mode == "full"
+    halt = StageResult(stage=FlowStage.REVIEW, status=StageStatus.HALTED_FOR_HUMAN, error="fixes not consolidated")
+    assert_names_logged_and_saved(record_halt(tmp_path, halt), FlowStage.REVIEW)
+
+
+def test_a_full_suite_verification_replaces_the_names_of_an_earlier_run(tmp_path, app_repo, test_process, monkeypatch):
+    test_process.outputs.append((1, pytest_output(STAGE_3_ID)))
+    codemod_executor._verification_measurement(str(app_repo), lambda *_: 0)
+    monkeypatch.setattr(consolidated_verification, "_runner", full_suite_runner(PASSING_OUTPUT, returncode=0))
+
+    assert consolidated_verification._verify_consolidated_tree(str(app_repo)).tests_passed is True
+    halt = StageResult(stage=FlowStage.REVIEW, status=StageStatus.HALTED_FOR_HUMAN, error="fixes not consolidated")
+    assert "failed_tests" not in saved_payload(record_halt(tmp_path, halt), FlowStage.REVIEW)
+
+    monkeypatch.setattr(consolidated_verification, "_runner", full_suite_runner(FAILING_OUTPUT))
+    consolidated_verification._verify_consolidated_tree(str(app_repo))
+    assert_names_logged_and_saved(record_halt(tmp_path / "failing", halt), FlowStage.REVIEW)
+
+
+@pytest.mark.parametrize(
+    "output",
+    [
+        FAILING_OUTPUT,
+        "Timeout: the test run was killed\n",
+        pytest_output(*(f"tests/test_app.py::test_{'x' * 80}_{index}" for index in range(12))),
+    ],
+)
+def test_the_full_suite_naming_matches_the_entrypoint_naming(output):
+    measurement = TestMeasurement(0.5, 1, 1, 0, 1, None, "")
+
+    assert consolidated_verification._failed_tests_in(output) == failed_tests_of(measurement, output)
 
 
 def test_the_stage_4_local_tests_name_the_failed_tests(tmp_path, app_repo, test_process, monkeypatch):

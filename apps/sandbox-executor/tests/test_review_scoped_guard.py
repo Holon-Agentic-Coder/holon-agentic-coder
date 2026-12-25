@@ -264,6 +264,20 @@ def test_a_scoped_turn_without_the_installed_plugin_runs_without_the_guard(tmp_p
     assert turns.envs == [None]
 
 
+@pytest.mark.parametrize(("plugin_fixture", "guarded"), [("installed_plugin", True), ("absent_plugin", False)])
+def test_the_scoped_turn_is_guarded_exactly_when_the_set_plugin_directory_holds_the_plugin(
+    tmp_path: Path, request: pytest.FixtureRequest, plugin_fixture: str, guarded: bool
+) -> None:
+    directory = request.getfixturevalue(plugin_fixture)
+    assert (Path(directory) / f"{GUARD_PLUGIN}.py").exists() == guarded
+    turns = RecordingTurns(TARGETED)
+    _run(tmp_path, turns)
+    (env,) = turns.envs
+    assert (env is not None) == guarded
+    if guarded:
+        assert env["PYTHONPATH"].split(os.pathsep)[0] == directory
+
+
 def test_a_targeted_turn_without_a_record_is_flagged_and_logged(
     tmp_path: Path, absent_plugin: str, caplog: pytest.LogCaptureFixture
 ) -> None:

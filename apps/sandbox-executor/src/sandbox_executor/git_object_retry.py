@@ -11,7 +11,12 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from sandbox_executor.git_missing_object import missing_object_id, missing_object_note
+from sandbox_executor.git_missing_object import (
+    is_missing_on_the_remote_side,
+    missing_object_id,
+    missing_object_note,
+    remote_missing_object_note,
+)
 from sandbox_executor.git_retry_proof import decide_retry, record_before_first_run
 from sandbox_executor.git_retry_state import GitProbe, split_global_options
 
@@ -57,10 +62,12 @@ class RetriedOutcome[OutcomeT]:
     stop_reason: str = ""
     landed: bool = False
     missing_object_id: str | None = None
+    missing_on_the_remote_side: bool = False
 
     def note(self) -> str:
         if self.missing_object_id is not None:
-            return missing_object_note(self.missing_object_id)
+            note_for = remote_missing_object_note if self.missing_on_the_remote_side else missing_object_note
+            return note_for(self.missing_object_id)
         if self.unreadable_object_id is None:
             return ""
         note = lasting_failure_note(self.unreadable_object_id, self.attempts)
@@ -105,17 +112,25 @@ def _object_id_of(command: Sequence[str], outcome: object) -> str | None:
     return unreadable_loose_object(getattr(outcome, "returncode", 0), getattr(outcome, "stderr", ""))
 
 
-def _missing_object_id_of(command: Sequence[str], outcome: object) -> str | None:
-    error_text = as_text(getattr(outcome, "stderr", ""))
-    # why: the loop ended without a permission line or on output an inner runner already retried and annotated
-    if list(command[:1]) != ["git"] or getattr(outcome, "returncode", 0) == 0 or _RESUMABLE_HINT in error_text:
-        return None
-    return missing_object_id(error_text)
-
-
 def git_subcommand(command: Sequence[str]) -> str | None:
     split = split_global_options(command)
     return split.subcommand if split else None
+
+
+def _settled_without_an_unreadable_object[OutcomeT](
+    command: Sequence[str], outcome: OutcomeT, attempts: int
+) -> RetriedOutcome[OutcomeT]:
+    error_text = as_text(getattr(outcome, "stderr", ""))
+    # why: the loop ended without a permission line or on output an inner runner already retried and annotated
+    if list(command[:1]) != ["git"] or getattr(outcome, "returncode", 0) == 0 or _RESUMABLE_HINT in error_text:
+        return RetriedOutcome(outcome, None, attempts)
+    missing = missing_object_id(error_text)
+    on_the_remote_side = missing is not None and is_missing_on_the_remote_side(
+        git_subcommand(command), error_text, missing
+    )
+    return RetriedOutcome(
+        outcome, None, attempts, missing_object_id=missing, missing_on_the_remote_side=on_the_remote_side
+    )
 
 
 def run_with_object_retry[OutcomeT](
@@ -150,7 +165,7 @@ def run_with_object_retry[OutcomeT](
         (wait or wait_before_retry)(delay)
         outcome = run_once()
         attempts += 1
-    return RetriedOutcome(outcome, None, attempts, missing_object_id=_missing_object_id_of(command, outcome))
+    return _settled_without_an_unreadable_object(command, outcome, attempts)
 
 
 def runner_accepts_timeout(runner: Callable[..., object]) -> bool:

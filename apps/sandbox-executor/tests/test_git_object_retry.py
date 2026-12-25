@@ -15,7 +15,7 @@ from sandbox_executor import git_object_retry
 from sandbox_executor.entrypoint import conflict_resolver_verify, review_loop_prepare
 from sandbox_executor.git import GitCommandError, GitRepository, run_git
 from sandbox_executor.git_hook_reach import CONFIGURED_PROGRAMS_READ
-from sandbox_executor.git_missing_object import missing_object_id, missing_object_note
+from sandbox_executor.git_missing_object import missing_object_id, missing_object_note, remote_missing_object_note
 from sandbox_executor.git_object_retry import (
     UnreadableObjectCalledProcessError,
     WaitBudget,
@@ -810,6 +810,9 @@ MISSING_NOTE = missing_object_note(OBJECT_ID)
         f"error: Could not read {OBJECT_ID}",
         f"fatal: unable to read {SHA256_ID}",
         f"warning: something unrelated\nremote: error: Could not read {OBJECT_ID}\nfatal: early EOF",
+        f"error: invalid object 100644 {OBJECT_ID} for 'a.txt'",
+        f"error: cannot read '{OBJECT_ID}'",
+        f"fatal: unable to parse commit {OBJECT_ID}",
     ],
 )
 def test_the_lines_git_prints_for_a_missing_object_name_the_object(error_text: str) -> None:
@@ -830,6 +833,8 @@ def test_the_lines_git_prints_for_a_missing_object_name_the_object(error_text: s
         f"fatal: unable to read {OBJECT_ID}a",
         f"error: unable to read sha1 file of a.txt\n({OBJECT_ID})",
         f"{MISSING_NOTE}\n{MISSING}",
+        f"{remote_missing_object_note(OBJECT_ID)}\n{MISSING}",
+        f"warning: unable to read {OBJECT_ID}",
     ],
 )
 def test_expected_probe_answers_and_other_failures_name_no_missing_object(error_text: str) -> None:

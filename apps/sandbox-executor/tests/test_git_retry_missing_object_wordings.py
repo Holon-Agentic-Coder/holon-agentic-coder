@@ -1,12 +1,18 @@
 from __future__ import annotations
 
 import subprocess
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
 from sandbox_executor.git import run_git
-from sandbox_executor.git_missing_object import missing_object_id, missing_object_note
+from sandbox_executor.git_missing_object import (
+    is_missing_on_the_remote_side,
+    missing_object_id,
+    missing_object_note,
+    remote_missing_object_note,
+)
 
 from tests.git_retry_repos import commit_file, delete_loose_object, object_id, plain_repository, recorded_waits
 from tests.process_helpers import checked_git
@@ -225,5 +231,33 @@ def test_a_line_that_is_no_error_or_only_echoes_the_typed_revision_names_no_miss
     assert missing_object_id(f"{line.format(id=ANY_OBJECT)}\n") is None
 
 
-def test_a_text_that_already_carries_the_note_gets_no_second_note() -> None:
-    assert missing_object_id(f"{missing_object_note(ANY_OBJECT)}\nfatal: unable to read {ANY_OBJECT}\n") is None
+@pytest.mark.parametrize("note_of", [missing_object_note, remote_missing_object_note])
+def test_a_text_that_already_carries_either_note_gets_no_second_note(note_of: Callable[[str], str]) -> None:
+    assert missing_object_id(f"{note_of(ANY_OBJECT)}\nfatal: unable to read {ANY_OBJECT}\n") is None
+
+
+@pytest.mark.parametrize(
+    ("subcommand", "lines", "is_remote"),
+    [
+        ("clone", ["fatal: unable to read {id}"], True),
+        ("fetch", ["remote: fatal: unable to read {id}"], True),
+        ("fetch", ["error: Could not read {id}", "fatal: git upload-pack: not our ref {id}"], True),
+        ("fetch", ["error: Could not read {id}", "fatal: remote error: upload-pack: not our ref {id}"], True),
+        ("pull", ["fatal: unable to read {id}", "fatal: protocol error: bad pack header on the remote side"], True),
+        ("push", ["remote: fatal: unable to read {id}"], True),
+        ("fetch", ["fatal: unable to read {id}", "fatal: the remote end hung up unexpectedly"], False),
+        ("fetch", ["remote: Enumerating objects: 3, done.", "fatal: unable to read {id}"], False),
+        (
+            "push",
+            ["fatal: unable to read {id}", "remote: error: remote unpack failed", "fatal: remote error: x"],
+            False,
+        ),
+        ("show", ["fatal: unable to read {id}"], False),
+        (None, ["fatal: unable to read {id}"], False),
+    ],
+)
+def test_the_side_that_misses_the_object_is_told_from_the_subcommand_and_the_remote_lines(
+    subcommand: str | None, lines: list[str], is_remote: bool
+) -> None:
+    error_text = "\n".join(lines).format(id=ANY_OBJECT)
+    assert is_missing_on_the_remote_side(subcommand, error_text, ANY_OBJECT) is is_remote

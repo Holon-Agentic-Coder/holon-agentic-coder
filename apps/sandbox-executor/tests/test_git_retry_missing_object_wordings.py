@@ -14,7 +14,7 @@ from sandbox_executor.git_missing_object import (
     remote_missing_object_note,
 )
 
-from tests.git_retry_repos import commit_file, delete_loose_object, object_id, plain_repository, recorded_waits
+from tests.git_retry_repos import commit_file, delete_loose_object, plain_repository
 from tests.process_helpers import checked_git
 
 OLD_BLOB, OLD_TREE, OLD_COMMIT = "HEAD~1:a.txt", "HEAD~1^{tree}", "HEAD~1"
@@ -40,11 +40,6 @@ RESET = ("reset", "-q", "--hard", "HEAD~1")
 MERGE = ("merge", "-q", "-m", "merged", "side")
 COMMIT = ("commit", "-q", "-m", "x")
 PUSH = ("push", "-q", "{remote}", "main")
-
-
-@pytest.fixture(autouse=True)
-def waits(monkeypatch: pytest.MonkeyPatch) -> list[float]:
-    return recorded_waits(monkeypatch)
 
 
 @dataclass(frozen=True)
@@ -109,7 +104,7 @@ def _run_in_a_repository_missing_an_object(tmp_path: Path, cell: Cell) -> tuple[
     repo = _repository_with_a_side_branch(tmp_path / "repo")
     remote = tmp_path / "remote.git"
     checked_git(tmp_path, "init", "-q", "--bare", str(remote))
-    named = object_id(repo, cell.named or cell.deleted)
+    named = checked_git(repo, "rev-parse", "--verify", cell.named or cell.deleted)
     if cell.arguments == COMMIT:
         (repo / "c.txt").write_text("beside\n", encoding="utf-8")
         checked_git(repo, "add", "--", "c.txt")

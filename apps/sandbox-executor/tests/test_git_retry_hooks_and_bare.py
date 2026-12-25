@@ -19,9 +19,7 @@ from tests.git_retry_repos import (
     commit_file,
     hooks_directory,
     install_hook,
-    object_id,
     plain_repository,
-    recorded_waits,
     skip_for_root,
     use_the_hooks_of_each_repository,
 )
@@ -74,11 +72,6 @@ _PROGRAMS = {
 }
 
 
-@pytest.fixture(autouse=True)
-def waits(monkeypatch: pytest.MonkeyPatch) -> list[float]:
-    return recorded_waits(monkeypatch)
-
-
 @pytest.fixture
 def work(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     use_the_hooks_of_each_repository(monkeypatch, tmp_path / "config")
@@ -87,10 +80,6 @@ def work(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     checked_git(work, "add", "--", "a.txt")
     (work / "a.txt").write_text("not staged\n", encoding="utf-8")
     return work
-
-
-def _unchanged_first_run(repo: Path, command: str) -> RetriedGit:
-    return RetriedGit(repo, _COMMANDS[command], denied_object=object_id(repo))
 
 
 def _run_twice_with_success(retried: RetriedGit) -> None:
@@ -108,13 +97,13 @@ def _run_once_keeping_the_first_error(retried: RetriedGit, stop: str) -> None:
 @pytest.mark.parametrize(("hook", "command"), _HOOKS_OUT_OF_REACH)
 def test_an_executable_hook_the_command_cannot_run_does_not_stop_the_retry(work: Path, hook: str, command: str) -> None:
     install_hook(hooks_directory(work), hook)
-    _run_twice_with_success(_unchanged_first_run(work, command))
+    _run_twice_with_success(RetriedGit(work, _COMMANDS[command], first_read_is_denied=True))
 
 
 @pytest.mark.parametrize(("hook", "command"), _HOOKS_IN_REACH)
 def test_an_executable_hook_the_command_can_run_keeps_the_first_error(work: Path, hook: str, command: str) -> None:
     install_hook(hooks_directory(work), hook)
-    _run_once_keeping_the_first_error(_unchanged_first_run(work, command), HOOK_STOP)
+    _run_once_keeping_the_first_error(RetriedGit(work, _COMMANDS[command], first_read_is_denied=True), HOOK_STOP)
 
 
 @pytest.mark.parametrize(
@@ -128,7 +117,7 @@ def test_an_executable_hook_the_command_can_run_keeps_the_first_error(work: Path
 )
 def test_a_hook_file_without_the_executable_bit_does_not_stop_the_retry(work: Path, hook: str, command: str) -> None:
     install_hook(hooks_directory(work), hook, executable=False)
-    _run_twice_with_success(_unchanged_first_run(work, command))
+    _run_twice_with_success(RetriedGit(work, _COMMANDS[command], first_read_is_denied=True))
 
 
 @pytest.mark.parametrize("command", _COMMANDS)
@@ -150,7 +139,7 @@ def test_a_hooks_directory_that_cannot_be_listed_keeps_the_first_error(work: Pat
     hooks = hooks_directory(work)
     hooks.chmod(0o300)
     try:
-        _run_once_keeping_the_first_error(_unchanged_first_run(work, "add"), HOOK_STOP)
+        _run_once_keeping_the_first_error(RetriedGit(work, _COMMANDS["add"], first_read_is_denied=True), HOOK_STOP)
     finally:
         hooks.chmod(0o755)
 
@@ -167,7 +156,7 @@ def test_a_configured_program_keeps_the_first_error_of_a_command_without_a_work_
     work: Path, program: str, command: str
 ) -> None:
     _configure(work, program)
-    _run_once_keeping_the_first_error(_unchanged_first_run(work, command), PROGRAM_STOP)
+    _run_once_keeping_the_first_error(RetriedGit(work, _COMMANDS[command], first_read_is_denied=True), PROGRAM_STOP)
 
 
 @pytest.mark.parametrize("program", _PROGRAMS)
@@ -175,13 +164,13 @@ def test_a_detached_checkout_whose_work_tree_listing_is_unchanged_is_run_again_b
     work: Path, program: str
 ) -> None:
     _configure(work, program)
-    _run_twice_with_success(_unchanged_first_run(work, "checkout --detach"))
+    _run_twice_with_success(RetriedGit(work, _COMMANDS["checkout --detach"], first_read_is_denied=True))
 
 
 @pytest.mark.parametrize("command", _WRITERS_WITHOUT_A_WORK_TREE_LISTING)
 def test_a_switched_off_fsmonitor_is_no_configured_program(work: Path, command: str) -> None:
     checked_git(work, "config", "core.fsmonitor", "false")
-    _run_twice_with_success(_unchanged_first_run(work, command))
+    _run_twice_with_success(RetriedGit(work, _COMMANDS[command], first_read_is_denied=True))
 
 
 @pytest.mark.parametrize(
@@ -219,8 +208,8 @@ def test_a_configured_program_does_not_stop_a_fetch_in_a_bare_repository(
 ) -> None:
     bare, newer_commit = bare_behind_its_origin
     checked_git(bare, "config", "filter.kept.process", "cat")
-    _run_twice_with_success(RetriedGit(bare, FETCH_INTO_A_BRANCH, denied_object=object_id(bare)))
-    assert object_id(bare, "refs/heads/fetched") == newer_commit
+    _run_twice_with_success(RetriedGit(bare, FETCH_INTO_A_BRANCH, first_read_is_denied=True))
+    assert checked_git(bare, "rev-parse", "refs/heads/fetched") == newer_commit
 
 
 @pytest.fixture
@@ -234,17 +223,17 @@ def test_an_unchanged_fetch_in_a_bare_repository_is_run_again_and_succeeds(
     bare_behind_its_origin: tuple[Path, str],
 ) -> None:
     bare, newer_commit = bare_behind_its_origin
-    _run_twice_with_success(RetriedGit(bare, FETCH_INTO_A_BRANCH, denied_object=object_id(bare)))
-    assert object_id(bare, "refs/heads/fetched") == newer_commit
+    _run_twice_with_success(RetriedGit(bare, FETCH_INTO_A_BRANCH, first_read_is_denied=True))
+    assert checked_git(bare, "rev-parse", "refs/heads/fetched") == newer_commit
 
 
 def test_a_fetch_that_moved_a_ref_in_a_bare_repository_is_not_run_again(
     bare_behind_its_origin: tuple[Path, str],
 ) -> None:
     bare, newer_commit = bare_behind_its_origin
-    fetch = RetriedGit(bare, FETCH_INTO_A_BRANCH, denied_object=object_id(bare), first_run_is_made=True)
+    fetch = RetriedGit(bare, FETCH_INTO_A_BRANCH, first_read_is_denied=True, first_run_is_made=True)
     _run_once_keeping_the_first_error(fetch, "not run again: the first run changed a ref")
-    assert object_id(bare, "refs/heads/fetched") == newer_commit
+    assert checked_git(bare, "rev-parse", "refs/heads/fetched") == newer_commit
 
 
 def test_a_fetch_inside_the_git_directory_of_a_work_tree_whose_first_run_changed_the_index_is_not_run_again(
@@ -254,7 +243,7 @@ def test_a_fetch_inside_the_git_directory_of_a_work_tree_whose_first_run_changed
     fetch = RetriedGit(
         work / ".git",
         _COMMANDS["fetch"],
-        denied_object=object_id(work),
+        first_read_is_denied=True,
         beside_first_run=lambda: checked_git(work, "add", "--", "b.txt"),
     )
     assert checked_git(work / ".git", "rev-parse", "--is-bare-repository") == "false"

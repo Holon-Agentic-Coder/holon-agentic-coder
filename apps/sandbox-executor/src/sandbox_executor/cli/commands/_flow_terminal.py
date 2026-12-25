@@ -4,10 +4,18 @@ import json
 import os
 import re
 import sys
+from dataclasses import replace
 from typing import Any
 
-from sandbox_executor.cli.commands._flow_terminal_acceptance import verify_and_sync_acceptance
+from sandbox_executor.cli.commands._flow_terminal_acceptance import resolve_issue_number, verify_and_sync_acceptance
 from sandbox_executor.cli.commands._flow_terminal_card_move import move_card_to_in_review
+from sandbox_executor.cli.commands._flow_terminal_closing import (
+    hold_closing_keyword,
+    post_ready_comment,
+    restore_closing_keyword,
+    withdraw_every_ready_comment,
+    withdraw_ready_comments,
+)
 from sandbox_executor.cli.commands._flow_terminal_gate import (
     GateSeams,
     TerminalVerdict,
@@ -25,7 +33,6 @@ from sandbox_executor.flow_completion_notice import send_completion_notice
 from sandbox_executor.flow_limits import LIMIT_PARKED_EXIT_CODE
 from sandbox_executor.redaction import redact_agent_secrets
 
-_READY_MARKER_PREFIX = "<!-- holon-pr-ready:"
 _STAGE_ORDER = ("intent", "plan", "execute", "review", "calibrate")
 _SLUG_UNSAFE = re.compile(r"[^a-zA-Z0-9_-]")
 
@@ -146,26 +153,33 @@ def _write_state_file(path: str, record: dict[str, Any]) -> None:
         json.dump(record, handle, indent=2, sort_keys=True)
 
 
-def _ready_comment_body(head_sha: str) -> str:
-    body = (
-        f"**Ready to merge** — head `{head_sha}` passed the terminal gate; "
-        "this comment supersedes the earlier on-hold comment."
-    )
-    return f"{body}\n\n{_READY_MARKER_PREFIX}{head_sha} -->"
-
-
-def _ready_comment_posted(comments: tuple[Any, ...], head_sha: str) -> bool:
-    marker = f"{_READY_MARKER_PREFIX}{head_sha}"
-    return any(isinstance(comment, dict) and marker in str(comment.get("body") or "") for comment in comments)
-
-
-def _post_ready_comment(adapter: GitHubAdapter, pr_ref: str, verdict: TerminalVerdict) -> str | None:
-    if not verdict.head_sha or _ready_comment_posted(verdict.comments, verdict.head_sha):
+def _hold_closing_keyword(adapter: GitHubAdapter, context: FlowContext, pr_number: str) -> str | None:
+    issue_number = resolve_issue_number(context)
+    # why: without the gh CLI no pull request body can be read or written, and the card move reports it
+    if context.dry_run or issue_number is None or not pr_number or not adapter.available:
         return None
-    res = adapter.gh_result(["pr", "comment", pr_ref, "--body", _ready_comment_body(verdict.head_sha)])
-    if res.ok:
+    failure = hold_closing_keyword(adapter, pr_number, issue_number)
+    if failure is None:
         return None
-    return redact_agent_secrets(res.error or res.output or "gh pr comment failed")
+    return redact_agent_secrets(f"the pull request body could not be rewritten to Refs #{issue_number}: {failure}")
+
+
+def _restore_closing_keyword(adapter: GitHubAdapter, context: FlowContext, pr_number: str) -> str | None:
+    issue_number = resolve_issue_number(context)
+    # why: without the gh CLI no pull request body can be read or written, and the card move reports it
+    if context.dry_run or issue_number is None or not pr_number or not adapter.available:
+        return None
+    failure = restore_closing_keyword(adapter, pr_number, issue_number)
+    return None if failure is None else redact_agent_secrets(f"the closing keyword could not be restored: {failure}")
+
+
+def _withdraw_earlier_ready_comments(
+    adapter: GitHubAdapter, verdict: TerminalVerdict, current_head: str | None, verdict_line: str
+) -> str | None:
+    failure = withdraw_ready_comments(adapter, verdict.comments, current_head, verdict_line)
+    if failure is not None:
+        print(f"WARNING: {failure} on PR {verdict.pr_number}", file=sys.stderr)
+    return failure
 
 
 def _notice_pr_number(verdict: TerminalVerdict) -> int | None:
@@ -207,6 +221,20 @@ def _unmet_acceptance_state(base_state: dict[str, Any], acceptance: dict[str, An
     }
 
 
+def _record_acceptance(path: str, state: dict[str, Any], acceptance: dict[str, Any]) -> dict[str, Any] | None:
+    if not acceptance.get("checked"):
+        return state
+    if acceptance.get("verified") is not True:
+        _write_state_file(path, _unmet_acceptance_state(state, acceptance))
+        _report_unmet_acceptance(acceptance)
+        return None
+    verified_state = {**state, "acceptance_verification": acceptance}
+    _write_state_file(path, verified_state)
+    if acceptance.get("unmet_boxes"):
+        _report_unmet_acceptance(acceptance)
+    return verified_state
+
+
 def _record_card_move(adapter: GitHubAdapter, context: FlowContext, path: str, state: dict[str, Any]) -> dict[str, Any]:
     card_move = move_card_to_in_review(adapter, context)
     if card_move.get("error"):
@@ -222,39 +250,89 @@ def _record_card_move(adapter: GitHubAdapter, context: FlowContext, path: str, s
     return updated
 
 
-def apply_terminal_gate(context: FlowContext, pipeline_exit: int, result_dict: dict[str, Any]) -> int:
-    path = state_file_path(context.target_worktree, context.flow_slug)
-    result_dict["state_file"] = path
-    if pipeline_exit != 0:
-        parked = limit_parked_exit_code(context.stage_results.values()) == LIMIT_PARKED_EXIT_CODE
-        _write_state_file(path, _limit_parked_state(context, path) if parked else _halted_state(context, path))
-        # why: a limit-parked flow is resumed after the quota reset and keeps its issue; a halted flow gives it back
-        if not parked:
-            release_flow_work_item(context)
-        return pipeline_exit
-    seams = GateSeams(adapter=GitHubAdapter(context.target_worktree, review_proxy_env(context)))
-    verdict = evaluate_terminal_gate(seams, context.execution_branch or "", _review_pr_number(context))
-    state = _verdict_state(context, verdict, path)
-    _write_state_file(path, state)
-    print(terminal_gate_report_line(verdict), file=sys.stderr)
-    if not verdict.ready:
-        return 1
-    acceptance = verify_and_sync_acceptance(seams.adapter, context, verdict)
-    if acceptance.get("checked"):
-        if not acceptance.get("all_met", True):
-            _write_state_file(path, _unmet_acceptance_state(state, acceptance))
-            _report_unmet_acceptance(acceptance)
-            return 1
-        state = {**state, "acceptance_verification": acceptance}
-        _write_state_file(path, state)
-    comment_error = _post_ready_comment(seams.adapter, verdict.pr_number, verdict)
-    if comment_error is not None:
+def _not_ready_after_ready_gate(path: str, state: dict[str, Any], cause: str) -> int:
+    next_action = f"clear the cause and rerun holon flow: {cause}"
+    _write_state_file(path, {**state, "status": "not_ready", "cause": cause, "next_action": next_action})
+    print(f"holon flow terminal gate: not ready: {cause}", file=sys.stderr)
+    return 1
+
+
+def _ready_record_errors(adapter: GitHubAdapter, verdict: TerminalVerdict, summary: str | None) -> dict[str, str]:
+    errors: dict[str, str] = {}
+    if comment_error := post_ready_comment(adapter, verdict, summary):
         print(
             f"WARNING: Failed to post the Ready to merge comment on PR {verdict.pr_number}: {comment_error}",
             file=sys.stderr,
         )
-        state = {**state, "comment_error": comment_error}
+        errors["comment_error"] = comment_error
+    verdict_line = f"ready at head `{verdict.head_sha}`" + (f"; acceptance: {summary}" if summary else "")
+    if withdrawal_error := _withdraw_earlier_ready_comments(adapter, verdict, verdict.head_sha, verdict_line):
+        errors["ready_withdrawal_error"] = withdrawal_error
+    return errors
+
+
+def _finish_ready_gate(
+    adapter: GitHubAdapter, context: FlowContext, path: str, verdict: TerminalVerdict, state: dict[str, Any]
+) -> int:
+    acceptance = state.get("acceptance_verification") or {}
+    record_errors = _ready_record_errors(adapter, verdict, acceptance.get("summary"))
+    if record_errors:
+        state = {**state, **record_errors}
         _write_state_file(path, state)
-    state = _record_card_move(seams.adapter, context, path, state)
+    keyword_stays_held = acceptance.get("all_met", True) is not True or bool(record_errors)
+    restore_error = None if keyword_stays_held else _restore_closing_keyword(adapter, context, verdict.pr_number)
+    if restore_error is not None:
+        if withdrawal_error := withdraw_every_ready_comment(adapter, verdict.pr_number, f"not ready: {restore_error}"):
+            print(f"WARNING: {withdrawal_error} on PR {verdict.pr_number}", file=sys.stderr)
+            state = {**state, "ready_withdrawal_error": withdrawal_error}
+        return _not_ready_after_ready_gate(path, state, restore_error)
+    state = _record_card_move(adapter, context, path, state)
     _notify_calibrated(context, verdict)
     return 0
+
+
+def _record_halt(context: FlowContext, path: str, pipeline_exit: int) -> int:
+    parked = limit_parked_exit_code(context.stage_results.values()) == LIMIT_PARKED_EXIT_CODE
+    state = _limit_parked_state(context, path) if parked else _halted_state(context, path)
+    if (review_pr_number := _review_pr_number(context)) is not None:
+        adapter = GitHubAdapter(context.target_worktree, review_proxy_env(context))
+        if closing_rewrite_error := _hold_closing_keyword(adapter, context, str(review_pr_number)):
+            state["closing_rewrite_error"] = closing_rewrite_error
+    _write_state_file(path, state)
+    # why: a limit-parked flow is resumed after the quota reset and keeps its issue; a halted flow gives it back
+    if not parked:
+        release_flow_work_item(context)
+    return pipeline_exit
+
+
+def _gate_with_closing_keyword_held(seams: GateSeams, context: FlowContext) -> TerminalVerdict:
+    review_pr_number = _review_pr_number(context)
+    hold_failure = None
+    if review_pr_number is not None:
+        hold_failure = _hold_closing_keyword(seams.adapter, context, str(review_pr_number))
+    verdict = evaluate_terminal_gate(seams, context.execution_branch or "", review_pr_number)
+    if review_pr_number is None:
+        hold_failure = _hold_closing_keyword(seams.adapter, context, verdict.pr_number)
+    return verdict if hold_failure is None else replace(verdict, ready=False, cause=hold_failure)
+
+
+def apply_terminal_gate(context: FlowContext, pipeline_exit: int, result_dict: dict[str, Any]) -> int:
+    path = state_file_path(context.target_worktree, context.flow_slug)
+    result_dict["state_file"] = path
+    if pipeline_exit != 0:
+        return _record_halt(context, path, pipeline_exit)
+    seams = GateSeams(adapter=GitHubAdapter(context.target_worktree, review_proxy_env(context)))
+    verdict = _gate_with_closing_keyword_held(seams, context)
+    state = _verdict_state(context, verdict, path)
+    _write_state_file(path, state)
+    print(terminal_gate_report_line(verdict), file=sys.stderr)
+    if not verdict.ready:
+        _withdraw_earlier_ready_comments(seams.adapter, verdict, None, f"not ready: {verdict.cause}")
+        return 1
+    acceptance = verify_and_sync_acceptance(seams.adapter, context, verdict)
+    state_with_acceptance = _record_acceptance(path, state, acceptance)
+    if state_with_acceptance is None:
+        cause = str(acceptance.get("cause") or "the acceptance criteria could not be verified")
+        _withdraw_earlier_ready_comments(seams.adapter, verdict, None, f"not ready: {cause}")
+        return 1
+    return _finish_ready_gate(seams.adapter, context, path, verdict, state_with_acceptance)

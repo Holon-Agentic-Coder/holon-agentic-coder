@@ -114,3 +114,9 @@ def build_promoted_fragment_repos(
     commit_on(work, "main", target, "target promotes the fragments")
     _git(work, "fetch", "-q", "origin")
     return work
+
+
+def build_ledger_stage_repos(tmp_path: Path, path: str, base: bytes, ours: bytes, theirs: bytes) -> Path:
+    work = build_promoted_fragment_repos(tmp_path, {path: base}, {path: ours}, {path: theirs})
+    _git(work, "config", "core.autocrlf", "false")
+    return work

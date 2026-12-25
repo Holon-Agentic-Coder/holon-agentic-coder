@@ -9,7 +9,7 @@ from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 
 from sandbox_executor.git_hook_reach import executable_hooks
-from sandbox_executor.git_index_entries import staged_entries
+from sandbox_executor.git_index_entries import staged_entries, staged_entry_map
 from sandbox_executor.git_retry_state import GitRead, read_answer, read_listing
 
 # why: one git process answers every place and HEAD; git answers the redirecting variables here, so a record read
@@ -247,6 +247,12 @@ def _entries(index: IndexState) -> tuple[bytes, ...] | None:
     if index.shared_index:
         return None
     return () if index.content is None else staged_entries(index.content, index.object_id_bytes)
+
+
+def index_entry_map(index: IndexState | None) -> dict[str, tuple[int, str]] | None:
+    if index is None or index.shared_index:
+        return None
+    return {} if index.content is None else staged_entry_map(index.content, index.object_id_bytes)
 
 
 def index_is_unchanged(before: IndexState | None, after: IndexState | None) -> bool:

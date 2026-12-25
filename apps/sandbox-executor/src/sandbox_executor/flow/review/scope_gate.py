@@ -5,7 +5,6 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from sandbox_executor.flow.context import FlowContext
-from sandbox_executor.flow.in_flight import read_plan_touch_set
 from sandbox_executor.git import EMPTY_DIFF_EXCLUDES, is_generated_path, is_metadata_path, resolve_ref, run_git
 from sandbox_executor.intent_payload_rules import scope_path
 from sandbox_executor.intent_scope_bound import intent_scope_bound
@@ -72,11 +71,23 @@ def _changed_code_paths(repo_dir: str, base_sha: str, head_sha: str) -> list[str
     return list(dict.fromkeys(p for p in raw_paths if p and not _is_ignored_path(p)))
 
 
-def _allowed_touch_set(context: FlowContext, repo_dir: str, scope_entries: tuple[TouchSetEntry, ...]) -> TouchSet:
+def _recorded_plan_entries(context: FlowContext, repo_dir: str, head_sha: str) -> tuple[TouchSetEntry, ...]:
+    # why: lazy import keeps entrypoint.review_loop from loading flow.stages at import time.
+    from sandbox_executor.flow.stages.touch_set_guard import _effective_plan_branch, _resolve_plan_touch_set
+
+    plan_branch = _effective_plan_branch(context)
+    if not plan_branch:
+        return ()
+    recorded = _resolve_plan_touch_set(context, repo_dir, plan_branch, head_sha)
+    return recorded.entries if recorded is not None else ()
+
+
+def _allowed_touch_set(
+    context: FlowContext, repo_dir: str, head_sha: str, scope_entries: tuple[TouchSetEntry, ...]
+) -> TouchSet:
     intent_data = context.intent_data or {}
     expansion_entries = _normalised_entries(intent_data.get("scope_expansion"))
-    plan_touch_set = read_plan_touch_set(repo_dir, context.plan_branch) if context.plan_branch else None
-    plan_entries = plan_touch_set.entries if plan_touch_set is not None else ()
+    plan_entries = _recorded_plan_entries(context, repo_dir, head_sha)
     merged: list[TouchSetEntry] = []
     seen: set[str] = set()
     for entry in (*scope_entries, *expansion_entries, *plan_entries):
@@ -107,6 +118,6 @@ def scope_gate_blockers(
     changed = _changed_code_paths(repo_dir, base_sha, head_sha)
     if not changed:
         return ()
-    allowed = _allowed_touch_set(context, repo_dir, scope_entries)
+    allowed = _allowed_touch_set(context, repo_dir, head_sha, scope_entries)
     violations = out_of_set_files(allowed, changed)
     return tuple(f"changed file outside intent scope and plan touch set: {path}" for path in violations)

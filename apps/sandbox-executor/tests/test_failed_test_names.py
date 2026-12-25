@@ -15,6 +15,7 @@ from sandbox_executor.last_test_run import (
     MAX_NAMED_FAILURES,
     NAMES_MAX_CHARS,
     NO_TEST_NAME_FOUND,
+    SHORTENED_MARKER,
     FailedTests,
     bounded_failed_tests,
     forget_test_runs,
@@ -87,6 +88,21 @@ def test_names_beyond_the_character_bound_are_counted_as_more() -> None:
     assert sum(len(name) + 2 for name in failed.names) <= NAMES_MAX_CHARS
     assert len(failed.names) + failed.omitted == len(long_ids)
     assert failed.omitted > 0
+
+
+def test_one_name_longer_than_the_character_bound_is_shortened() -> None:
+    failed = bounded_failed_tests(["tests/test_a.py::test_" + "x" * 1000])
+    assert failed.omitted == 0
+    assert len(failed.names) == 1
+    assert len(failed.names[0]) <= NAMES_MAX_CHARS
+    assert failed.names[0].startswith("tests/test_a.py::test_x")
+    assert failed.names[0].endswith(SHORTENED_MARKER)
+
+
+def test_a_long_name_is_shortened_after_its_token_is_redacted() -> None:
+    failed = bounded_failed_tests(["tests/test_a.py::test_" + "x" * (NAMES_MAX_CHARS - 30) + SECRET])
+    assert SECRET[:8] not in failed.names[0]
+    assert len(failed.names[0]) <= NAMES_MAX_CHARS
 
 
 def test_a_token_in_a_test_id_is_redacted() -> None:

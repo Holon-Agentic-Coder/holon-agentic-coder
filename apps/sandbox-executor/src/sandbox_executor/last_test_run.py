@@ -8,8 +8,6 @@ from typing import Any
 
 from sandbox_executor.credential_redactor import CredentialRedactor
 
-# why: the pytest id parser and its bounds mirror entrypoint.review_failure_detail because importing
-# why: sandbox_executor.entrypoint here would add entrypoint <-> last_test_run and flow -> entrypoint cycle edges.
 MAX_NAMED_FAILURES = 10
 NAMES_MAX_CHARS = 600
 _ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
@@ -17,6 +15,7 @@ _FAILED_LINE = re.compile(r"^(?:\[gw\d+\]\s*)?(?:FAILED|ERROR)\s+(.+?)(?:\s+-\s.
 
 NO_TEST_NAME_FOUND = "no test name was found in the failing run's output"
 NAME_SEPARATOR = ", "
+SHORTENED_MARKER = "..."
 
 
 @dataclass(frozen=True)
@@ -49,11 +48,17 @@ def failed_test_ids(output: str) -> list[str]:
     return list(ids)
 
 
+def _shortened_test_id(redacted_id: str) -> str:
+    if len(redacted_id) <= NAMES_MAX_CHARS:
+        return redacted_id
+    return redacted_id[: NAMES_MAX_CHARS - len(SHORTENED_MARKER)] + SHORTENED_MARKER
+
+
 def bounded_failed_tests(ids: Sequence[str]) -> FailedTests:
     shown: list[str] = []
     used = 0
     for test_id in ids[:MAX_NAMED_FAILURES]:
-        redacted_id = CredentialRedactor.redact_text(test_id)
+        redacted_id = _shortened_test_id(CredentialRedactor.redact_text(test_id))
         used += len(redacted_id) + len(NAME_SEPARATOR)
         if shown and used > NAMES_MAX_CHARS:
             break

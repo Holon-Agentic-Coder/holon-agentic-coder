@@ -7,7 +7,6 @@ from pathlib import Path
 
 import pytest
 from sandbox_executor.git_retry_proof import (
-    FIRST_RUN_CHANGED,
     HOOK_COULD_HAVE_RUN,
     INDEX_LISTING_UNDER,
     NOT_ON_THE_RETRY_LIST,
@@ -52,10 +51,6 @@ def _verdict(
     return decide_retry(command, before, probe)
 
 
-def _changed(*parts: str) -> RetryVerdict:
-    return RetryVerdict(False, FIRST_RUN_CHANGED.format(parts=", ".join(parts)))
-
-
 def _install_executable(directory: Path, name: str) -> None:
     directory.mkdir(parents=True, exist_ok=True)
     (directory / name).write_text("#!/bin/sh\n", encoding="utf-8")
@@ -80,13 +75,13 @@ def test_a_second_write_to_an_already_modified_file_is_seen(second_content: str,
         )
         os.utime(modified, ns=(modified_nanoseconds, modified_nanoseconds))
 
-    assert _verdict(ADD, repo, write_again) == _changed("the work tree")
+    assert _verdict(ADD, repo, write_again) == RetryVerdict(False, "the first run changed the work tree")
 
 
 def test_a_deleted_file_and_a_new_untracked_file_are_seen(repo: Path) -> None:
-    assert _verdict(ADD, repo, (repo / "a.txt").unlink) == _changed("the work tree")
-    assert _verdict(ADD, repo, lambda: (repo / "new.txt").write_text("new\n", encoding="utf-8")) == _changed(
-        "the work tree"
+    assert _verdict(ADD, repo, (repo / "a.txt").unlink) == RetryVerdict(False, "the first run changed the work tree")
+    assert _verdict(ADD, repo, lambda: (repo / "new.txt").write_text("new\n", encoding="utf-8")) == RetryVerdict(
+        False, "the first run changed the work tree"
     )
 
 
@@ -101,9 +96,9 @@ def test_a_staged_path_is_seen_from_a_subdirectory(repo: Path) -> None:
     (subdirectory / "untracked.txt").write_text("staged later\n", encoding="utf-8")
     probe = subprocess_probe(str(subdirectory), None)
     staged = _verdict(ADD, repo, lambda: _git(repo, "add", "sub/untracked.txt"), probe)
-    assert staged == _changed("the index", "the work tree")
+    assert staged == RetryVerdict(False, "the first run changed the index, the work tree")
     removed_outside_the_subdirectory = _verdict(ADD, repo, lambda: _git(repo, "rm", "-q", "--cached", "a.txt"), probe)
-    assert removed_outside_the_subdirectory == _changed("the index", "the work tree")
+    assert removed_outside_the_subdirectory == RetryVerdict(False, "the first run changed the index, the work tree")
 
 
 @pytest.mark.parametrize("literal_pathspecs", [["--literal-pathspecs"], []])
@@ -115,16 +110,18 @@ def test_the_whole_tree_is_proven_from_a_subdirectory_also_with_literal_pathspec
     probe = subprocess_probe(str(subdirectory), None)
     command = ["git", *literal_pathspecs, "add", "a.txt"]
     untracked = _verdict(command, repo, lambda: (repo / "new.txt").write_text("new\n", encoding="utf-8"), probe)
-    assert untracked == _changed("the work tree")
-    assert _verdict(command, repo, lambda: _git(repo, "add", "new.txt"), probe) == _changed(
-        "the index", "the work tree"
+    assert untracked == RetryVerdict(False, "the first run changed the work tree")
+    assert _verdict(command, repo, lambda: _git(repo, "add", "new.txt"), probe) == RetryVerdict(
+        False, "the first run changed the index, the work tree"
     )
 
 
 def test_a_moved_ref_and_a_moved_head_are_seen(repo: Path) -> None:
-    assert _verdict(ADD, repo, lambda: _git(repo, "update-ref", "refs/heads/other", "HEAD")) == _changed("a ref")
-    assert _verdict(ADD, repo, lambda: _git(repo, "commit", "-q", "--allow-empty", "-m", "two")) == _changed(
-        "HEAD", "a ref"
+    assert _verdict(ADD, repo, lambda: _git(repo, "update-ref", "refs/heads/other", "HEAD")) == RetryVerdict(
+        False, "the first run changed a ref"
+    )
+    assert _verdict(ADD, repo, lambda: _git(repo, "commit", "-q", "--allow-empty", "-m", "two")) == RetryVerdict(
+        False, "the first run changed HEAD, a ref"
     )
 
 
@@ -132,7 +129,7 @@ def test_a_commit_that_landed_is_done_and_an_amended_one_keeps_the_first_error(r
     landed = _verdict(COMMIT, repo, lambda: _git(repo, "commit", "-q", "--allow-empty", "-m", "two"))
     assert landed == RetryVerdict(False, commit_landed=True)
     amended = _verdict(COMMIT, repo, lambda: _git(repo, "commit", "-q", "--allow-empty", "--amend", "-m", "three"))
-    assert amended == _changed("HEAD", "a ref")
+    assert amended == RetryVerdict(False, "the first run changed HEAD, a ref")
 
 
 @pytest.fixture

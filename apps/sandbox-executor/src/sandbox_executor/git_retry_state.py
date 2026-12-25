@@ -166,11 +166,13 @@ def _told_output_files(subcommand: str, arguments: Sequence[str]) -> list[str] |
         option, assigned, value = token.partition("=")
         if token in rewritten_options:
             told_files.append(next(tokens, ""))
-        elif assigned and option in rewritten_options:
+            continue
+        if assigned and option in rewritten_options:
             told_files.append(value)
-        elif token.startswith(_OUTPUT_OPTION_PREFIX):
+            continue
+        if token.startswith(_OUTPUT_OPTION_PREFIX):
             return None
-        elif _ATTACHED_ARCHIVE_OUTPUT in rewritten_options and token.startswith(_ATTACHED_ARCHIVE_OUTPUT):
+        if _ATTACHED_ARCHIVE_OUTPUT in rewritten_options and token.startswith(_ATTACHED_ARCHIVE_OUTPUT):
             told_files.append(token.removeprefix(_ATTACHED_ARCHIVE_OUTPUT))
     return told_files
 

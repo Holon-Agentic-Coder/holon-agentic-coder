@@ -10,13 +10,16 @@ from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult
 from sandbox_executor.flow.dispatch import TEST_MEASUREMENT_KEYS, _stage_failure
 from sandbox_executor.flow.git_refs import (
     _append_superseding_execution_row,
-    _execution_parent_plan_branch,
-    _parse_ledger_revision,
     _resolve_branch_ref,
 )
 from sandbox_executor.flow.in_flight import read_plan_touch_set
 from sandbox_executor.flow.stages.excluded_retry_support import _context_excluded_refusals
-from sandbox_executor.flow.stages.recorded_touch_sets import _effective_touch_set, _recorded_touch_set
+from sandbox_executor.flow.stages.recorded_touch_sets import _effective_plan_branch as _effective_plan_branch
+from sandbox_executor.flow.stages.recorded_touch_sets import (
+    _effective_touch_set,
+    _ranked_touch_set_at_ref,
+    _recorded_touch_set,
+)
 from sandbox_executor.flow.stages.recorded_touch_sets import _is_replan_row_for_plan as _is_replan_row_for_plan
 from sandbox_executor.flow.stages.touch_set_widening import (
     _EXECUTE_WIDENING_STAGE,
@@ -25,7 +28,6 @@ from sandbox_executor.flow.stages.touch_set_widening import (
     try_preserve_passing_widening,
 )
 from sandbox_executor.git import run_git
-from sandbox_executor.ledger import read_merged_rows_at_ref
 from sandbox_executor.ledger.order import utc_now_z
 from sandbox_executor.module_budget_guard import (
     MODULE_BUDGET_CHANGE_REFUSED,
@@ -61,14 +63,6 @@ def superseding_failure_row(
     return superseding
 
 
-def _effective_plan_branch(context: FlowContext) -> str | None:
-    if context.plan_branch:
-        return str(context.plan_branch)
-    if context.execution_branch:
-        return _execution_parent_plan_branch(str(context.execution_branch))
-    return None
-
-
 def _resolve_plan_touch_set(
     context: FlowContext, repo_dir: str, plan_branch: str, head_ref: str | None
 ) -> TouchSet | None:
@@ -98,16 +92,6 @@ def _resolve_effective_touch_set(context: FlowContext, *, head_ref: str | None =
         if resolved is not None:
             return resolved
     return _intent_declared_touch_set(context.intent_data)
-
-
-def _ranked_touch_set_at_ref(repo_dir: str, ref: str, plan_branch: str) -> tuple[tuple[int, int], TouchSet] | None:
-    best: tuple[tuple[int, int], TouchSet] | None = None
-    for index, row in enumerate(read_merged_rows_at_ref(repo_dir, ref, "plans.jsonl")):
-        parsed = TouchSet.from_row(row.get("touch_set")) if _is_replan_row_for_plan(row, plan_branch) else None
-        rank = (_parse_ledger_revision(row), index)
-        if parsed is not None and (best is None or rank > best[0]):
-            best = (rank, parsed)
-    return best
 
 
 def _advisory_plan_touch_set(

@@ -7,17 +7,11 @@ from typing import Any
 
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult, StageStatus
 from sandbox_executor.flow.dispatch_retry import _after_engine_ready, _dispatch_with_transient_retry
+from sandbox_executor.flow.review.ledger_authorship import _refuse_role_plan_ledger_edit, _snapshot_plan_ledger
 from sandbox_executor.flow.test_evidence import TEST_MEASUREMENT_KEYS as TEST_MEASUREMENT_KEYS
 from sandbox_executor.flow.test_evidence import _effective_exit_code, recorded_test_pass_rate
 from sandbox_executor.flow.test_evidence import _recorded_test_fields as _recorded_test_fields
 from sandbox_executor.module_budget_guard import module_budget_flag
-from sandbox_executor.plan_ledger_agent_edit import (
-    PlanLedgerSnapshot,
-    RolePlanLedgerEditError,
-    plan_ledger_difference,
-    restore_plan_ledger,
-    snapshot_plan_ledger,
-)
 
 
 def _test_evidence(exec_result: StageResult | None) -> tuple[float | None, int]:
@@ -82,7 +76,7 @@ def _dispatch_role(
     role_args = _role_arguments(context, role, positional_args)
     dispatch = functools.partial(dispatcher, role, context.agent, context.model, role_args, **kwargs)
     worktree = str(kwargs["target_worktree"])
-    before = snapshot_plan_ledger(worktree)
+    before = _snapshot_plan_ledger(worktree)
     try:
         with module_budget_flag(context.intent_data):
             if result_file is None:
@@ -91,20 +85,8 @@ def _dispatch_role(
             attempt = _after_engine_ready(dispatch, context.log) if context.dispatcher is None else dispatch
             return int(_dispatch_with_transient_retry(attempt, role, result_file, worktree, context.log))
     finally:
-        _refuse_role_plan_ledger_edit(context, role, worktree, before)
-
-
-def _refuse_role_plan_ledger_edit(
-    context: FlowContext, role: str, worktree: str, before: PlanLedgerSnapshot | None
-) -> None:
-    after = snapshot_plan_ledger(worktree) if before is not None else None
-    edit = plan_ledger_difference(before, after) if before is not None and after is not None else None
-    if edit is None or before is None:
-        return
-    restore_plan_ledger(worktree, before)
-    message = f"role {role} changed the plans ledger: {edit}; restored"
-    context.log(f"Halting: {message}")
-    raise RolePlanLedgerEditError(message)
+        if before is not None:
+            _refuse_role_plan_ledger_edit(context, role, worktree, before)
 
 
 def _stage_failure(context: FlowContext, stage: FlowStage, start_time: str, error: str, **payload: Any) -> StageResult:

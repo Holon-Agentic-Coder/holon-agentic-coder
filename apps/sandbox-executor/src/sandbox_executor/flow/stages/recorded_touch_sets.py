@@ -5,13 +5,14 @@ from dataclasses import dataclass
 from typing import Any
 
 from sandbox_executor.flow.context import FlowContext
-from sandbox_executor.flow.git_refs import _parse_ledger_revision, _resolve_branch_ref
+from sandbox_executor.flow.git_refs_ledger import _parse_ledger_revision
 from sandbox_executor.flow.trusted_widenings import (
     _read_plan_record,
     _record_accepted,
     _record_widening,
     _TrustedStateLocationError,
 )
+from sandbox_executor.git_ref_helpers import _execution_parent_plan_branch, _resolve_branch_ref
 from sandbox_executor.ledger import read_merged_rows_at_ref
 from sandbox_executor.plan_paths import bare_branch, is_row_of_plan, split_plan_branch
 from sandbox_executor.ref_names import execution_id_of
@@ -45,6 +46,24 @@ def _is_replan_row_for_plan(row: dict[str, Any], plan_branch: str) -> bool:
     if replan_for and (replan_for == plan_id or bare_branch(replan_for) == target_bare):
         return True
     return str(row.get("supersedes_plan_id") or "").strip() == plan_id
+
+
+def _effective_plan_branch(context: FlowContext) -> str | None:
+    if context.plan_branch:
+        return str(context.plan_branch)
+    if context.execution_branch:
+        return _execution_parent_plan_branch(str(context.execution_branch))
+    return None
+
+
+def _ranked_touch_set_at_ref(repo_dir: str, ref: str, plan_branch: str) -> tuple[tuple[int, int], TouchSet] | None:
+    best: tuple[tuple[int, int], TouchSet] | None = None
+    for index, row in enumerate(read_merged_rows_at_ref(repo_dir, ref, "plans.jsonl")):
+        parsed = TouchSet.from_row(row.get("touch_set")) if _is_replan_row_for_plan(row, plan_branch) else None
+        rank = (_parse_ledger_revision(row), index)
+        if parsed is not None and (best is None or rank > best[0]):
+            best = (rank, parsed)
+    return best
 
 
 def _union_of_entries(touch_sets: Sequence[TouchSet]) -> TouchSet:

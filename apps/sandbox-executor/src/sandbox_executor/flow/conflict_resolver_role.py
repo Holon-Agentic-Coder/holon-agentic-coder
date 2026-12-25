@@ -23,6 +23,7 @@ from sandbox_executor.flow.conflict_resolver_attempt import (
 from sandbox_executor.flow.conflict_resolver_tiers import next_tier, tier_ladder
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.dispatch import _dispatch_role
+from sandbox_executor.flow.review.ledger_authorship import _RolePlanLedgerEditError
 from sandbox_executor.flow.review.test_run_record import (
     _SOURCE_CONFLICT_VERIFICATION,
     _note_test_run,
@@ -35,7 +36,6 @@ from sandbox_executor.flow.target_sync_result import CodeResolution
 from sandbox_executor.module_budget_guard import MODULE_BUDGET_CONFIG, module_budget_change_authorised
 from sandbox_executor.plan_ledger_agent_edit import (
     PLAN_LEDGER_AGENT_EDIT,
-    RolePlanLedgerEditError,
     plan_ledger_texts,
     plan_ledger_texts_edited,
     restore_plan_ledger_texts,
@@ -146,7 +146,7 @@ class _ConflictCodeResolver:
                 tier_context, CONFLICT_RESOLVER_ROLE, args, result_file=path, target_worktree=attempt.worktree
             )
             return _read_verdict(path, code)
-        except RolePlanLedgerEditError as exc:
+        except _RolePlanLedgerEditError as exc:
             return {"verdict": "agent_failed", "reason": str(exc), "tampered": PLAN_LEDGER_AGENT_EDIT}
         except HolonExitError as exc:
             # why: a launcher abort is an environment failure, never the end of the flow.

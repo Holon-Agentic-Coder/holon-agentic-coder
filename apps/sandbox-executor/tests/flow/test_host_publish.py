@@ -189,17 +189,13 @@ def _commit_files(host: Path, files: dict[str, str]) -> None:
     _git(host, "commit", "-q", "-m", "execution work")
 
 
-def _origin_branches(origin: Path) -> str:
-    return _git(origin, "for-each-ref", "--format=%(refname)")
-
-
 def test_push_checked_out_branch_pushes_an_execution_inside_its_plan_touch_set(flow_repos):
     host, origin = flow_repos
     _publish_plan_branch(host)
     _commit_files(host, {"src/app.py": "print('changed')\n"})
 
     assert push_checked_out_branch(str(host)) == EXECUTION_BRANCH
-    assert EXECUTION_BRANCH in _origin_branches(origin)
+    assert EXECUTION_BRANCH in _git(origin, "for-each-ref", "--format=%(refname)")
 
 
 def test_push_checked_out_branch_refuses_a_forged_plans_row_before_the_push(flow_repos):
@@ -211,7 +207,7 @@ def test_push_checked_out_branch_refuses_a_forged_plans_row_before_the_push(flow
 
     with pytest.raises(RuntimeError, match="plan_ledger_agent_edit"):
         push_checked_out_branch(str(host))
-    assert EXECUTION_BRANCH not in _origin_branches(origin)
+    assert EXECUTION_BRANCH not in _git(origin, "for-each-ref", "--format=%(refname)")
 
 
 def test_push_checked_out_branch_refuses_a_file_outside_the_recorded_touch_set(flow_repos):
@@ -221,7 +217,7 @@ def test_push_checked_out_branch_refuses_a_file_outside_the_recorded_touch_set(f
 
     with pytest.raises(RuntimeError, match=r"touch_set_violation: .*outside the plan's touch set: src/stray.py"):
         push_checked_out_branch(str(host))
-    assert EXECUTION_BRANCH not in _origin_branches(origin)
+    assert EXECUTION_BRANCH not in _git(origin, "for-each-ref", "--format=%(refname)")
 
 
 def test_push_checked_out_branch_accepts_a_host_recorded_widening(flow_repos):
@@ -231,4 +227,4 @@ def test_push_checked_out_branch_accepts_a_host_recorded_widening(flow_repos):
     _record_widening(str(host), "P-2-y", ["src/stray.py"], "execution widening", "run-1")
 
     assert push_checked_out_branch(str(host)) == EXECUTION_BRANCH
-    assert EXECUTION_BRANCH in _origin_branches(origin)
+    assert EXECUTION_BRANCH in _git(origin, "for-each-ref", "--format=%(refname)")

@@ -3,7 +3,6 @@ from __future__ import annotations
 import json
 import os
 import stat
-import subprocess
 from pathlib import Path
 
 import pytest
@@ -20,9 +19,7 @@ from sandbox_executor.flow.trusted_widenings import (
 from sandbox_executor.launcher.mounts import get_agent_session_mounts
 from sandbox_executor.launcher.role_session_mounts import role_session_mounts
 
-
-def _git(cwd: Path, *args: str) -> None:
-    subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True)
+from tests.flow.helpers import _git
 
 
 def _repo(root: Path, origin: str | None = "https://github.com/acme/widgets.git") -> Path:
@@ -41,10 +38,6 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return home_dir
 
 
-def _mode(path: str | Path) -> int:
-    return stat.S_IMODE(os.stat(path).st_mode)
-
-
 def _state_path(repo: Path) -> Path:
     return Path(_trusted_state_dir(str(repo))) / f"{_repository_key(str(repo))}.json"
 
@@ -54,8 +47,8 @@ def test_state_is_written_owner_only_under_the_home(home: Path, tmp_path: Path) 
     _record_accepted(str(repo), "P-1", ["src/app.py"], "run-a")
     state_dir = home / ".holon" / "flow-trust"
     assert _trusted_state_dir(str(repo)) == str(state_dir)
-    assert _mode(state_dir) == 0o700
-    assert _mode(_state_path(repo)) == 0o600
+    assert stat.S_IMODE(os.stat(state_dir).st_mode) == 0o700
+    assert stat.S_IMODE(os.stat(_state_path(repo)).st_mode) == 0o600
 
 
 def test_a_loose_existing_state_dir_is_tightened(home: Path, tmp_path: Path) -> None:
@@ -64,7 +57,7 @@ def test_a_loose_existing_state_dir_is_tightened(home: Path, tmp_path: Path) -> 
     state_dir.chmod(0o755)
     repo = _repo(tmp_path / "repo")
     _record_widening(str(repo), "P-1", ["tests/test_app.py"], "review", "run-a")
-    assert _mode(state_dir) == 0o700
+    assert stat.S_IMODE(os.stat(state_dir).st_mode) == 0o700
 
 
 def test_accepted_set_and_widenings_record_the_run(home: Path, tmp_path: Path) -> None:
@@ -94,9 +87,9 @@ def test_repositories_and_plans_are_kept_apart(home: Path, tmp_path: Path) -> No
 
 
 def test_credentials_in_the_origin_url_do_not_change_the_key(tmp_path: Path) -> None:
-    plain = _repo(tmp_path / "plain", origin="https://github.com/acme/widgets.git")
-    secret = _repo(tmp_path / "secret", origin="https://x-access-token:ghp_abc123@github.com/acme/widgets.git")
-    other = _repo(tmp_path / "other", origin="https://x-access-token:ghp_zzz999@github.com/acme/widgets.git")
+    plain = _repo(tmp_path / "plain", origin="https://git.example.com/acme/widgets.git")
+    secret = _repo(tmp_path / "secret", origin="https://deploy:first-secret@git.example.com/acme/widgets.git")
+    other = _repo(tmp_path / "other", origin="https://deploy:second-secret@git.example.com/acme/widgets.git")
     assert _repository_key(str(secret)) == _repository_key(str(other)) == _repository_key(str(plain))
 
 

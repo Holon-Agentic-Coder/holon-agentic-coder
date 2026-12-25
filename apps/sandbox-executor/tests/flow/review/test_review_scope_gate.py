@@ -182,10 +182,6 @@ def _plan_branch_paths(repo: Path) -> list[str]:
     return [entry["path"] for row in rows for entry in row["touch_set"]]
 
 
-def _host_widening(repo: Path, *paths: str) -> None:
-    _record_widening(str(repo), "P-1-plan", list(paths), "review widening of P-1-plan", "run-1")
-
-
 def _no_state_blocker(path: str) -> str:
     return (
         f"changed file outside intent scope and plan touch set: {path} (no host record of a widening for P-1-plan; "
@@ -206,7 +202,7 @@ def _widened_repo(tmp_path: Path, extra_files: dict[str, str] | None = None) -> 
 
 def test_a_host_recorded_widening_allows_the_widened_file_with_the_plan_branch_unchanged(tmp_path: Path) -> None:
     repo, head = _widened_repo(tmp_path)
-    _host_widening(repo, "src/widened.py")
+    _record_widening(str(repo), "P-1-plan", ["src/widened.py"], "review widening", "run-1")
 
     blockers, _ctx_used = _gate(repo, head)
 
@@ -216,7 +212,7 @@ def test_a_host_recorded_widening_allows_the_widened_file_with_the_plan_branch_u
 
 def test_a_changed_file_in_no_recorded_set_is_still_refused(tmp_path: Path) -> None:
     repo, head = _widened_repo(tmp_path, {"src/stray.py": "s = 1\n"})
-    _host_widening(repo, "src/widened.py")
+    _record_widening(str(repo), "P-1-plan", ["src/widened.py"], "review widening", "run-1")
 
     blockers, _ctx_used = _gate(repo, head)
 
@@ -238,7 +234,7 @@ def test_a_forged_execution_branch_row_without_a_host_record_is_ignored_logged_a
 
 def test_an_execution_branch_row_is_ignored_even_beside_a_host_record_of_another_file(tmp_path: Path) -> None:
     repo, head = _widened_repo(tmp_path)
-    _host_widening(repo, "src/other.py")
+    _record_widening(str(repo), "P-1-plan", ["src/other.py"], "review widening", "run-1")
 
     blockers, ctx = _gate(repo, head)
 
@@ -275,7 +271,7 @@ def test_a_host_widening_that_is_not_an_exact_file_is_refused_and_logged(
     tmp_path: Path, addition: str, extra_files: dict[str, str], reason: str
 ) -> None:
     repo, head = _widened_repo(tmp_path, extra_files)
-    _host_widening(repo, addition)
+    _record_widening(str(repo), "P-1-plan", [addition], "review widening", "run-1")
 
     blockers, ctx = _gate(repo, head)
 
@@ -286,7 +282,7 @@ def test_a_host_widening_that_is_not_an_exact_file_is_refused_and_logged(
 @pytest.mark.parametrize("excluding_list", ["out_of_scope", "reserved"])
 def test_a_host_widening_of_an_excluded_file_not_named_in_scope_is_refused(tmp_path: Path, excluding_list: str) -> None:
     repo, head = _widened_repo(tmp_path)
-    _host_widening(repo, "src/widened.py")
+    _record_widening(str(repo), "P-1-plan", ["src/widened.py"], "review widening", "run-1")
     intent = {"scope": ["src/in_scope.py"], "target_branch": "main", excluding_list: ["src/widened.py"]}
 
     blockers, ctx = _gate(repo, head, intent)
@@ -297,7 +293,7 @@ def test_a_host_widening_of_an_excluded_file_not_named_in_scope_is_refused(tmp_p
 
 def test_a_host_widening_named_exactly_in_scope_beats_an_exclusion(tmp_path: Path) -> None:
     repo, head = _widened_repo(tmp_path)
-    _host_widening(repo, "src/widened.py")
+    _record_widening(str(repo), "P-1-plan", ["src/widened.py"], "review widening", "run-1")
     intent = {"scope": ["src/in_scope.py"], "root_scope": ["src/widened.py"], "target_branch": "main"}
     intent["out_of_scope"] = ["src/"]
 
@@ -309,7 +305,7 @@ def test_a_host_widening_named_exactly_in_scope_beats_an_exclusion(tmp_path: Pat
 
 def test_a_malformed_host_record_is_read_as_no_record(tmp_path: Path) -> None:
     repo, head = _widened_repo(tmp_path)
-    _host_widening(repo, "src/widened.py")
+    _record_widening(str(repo), "P-1-plan", ["src/widened.py"], "review widening", "run-1")
     (state_file,) = (Path(os.environ["HOME"]) / ".holon" / "flow-trust").glob("*.json")
     state_file.write_text("{broken", encoding="utf-8")
 
@@ -325,7 +321,7 @@ def test_a_plan_with_glob_and_directory_entries_keeps_its_widening(tmp_path: Pat
     files = {**WIDENED_CHANGE, "src/pkg/mod.py": "m = 1\n", "lib/util.py": "u = 1\n"}
     head = _add_widened_execution_branch(repo, files)
     _record_accepted(str(repo), "P-1-plan", accepted, "run-0")
-    _host_widening(repo, "src/widened.py")
+    _record_widening(str(repo), "P-1-plan", ["src/widened.py"], "review widening", "run-1")
 
     blockers, ctx = _gate(repo, head)
 

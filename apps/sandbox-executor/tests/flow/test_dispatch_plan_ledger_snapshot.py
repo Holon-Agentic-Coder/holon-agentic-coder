@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 from sandbox_executor.flow import FlowContext
 from sandbox_executor.flow.dispatch import _dispatch_role
-from sandbox_executor.plan_ledger_agent_edit import RolePlanLedgerEditError
+from sandbox_executor.flow.review.ledger_authorship import _RolePlanLedgerEditError
 
 from tests.flow.helpers import _configure_identity, _git
 
@@ -37,18 +37,10 @@ def _stage_a_canonical_edit(work: Path) -> None:
     _git(work, "add", PLANS)
 
 
-def _leave_an_unstaged_pending_edit(work: Path) -> None:
-    _append(work / PENDING_FRAGMENT, FORGED_ROW)
-
-
-def _add_an_untracked_fragment(work: Path) -> None:
-    _append(work / NEW_FRAGMENT, FORGED_ROW)
-
-
 WRITES = [
     pytest.param(_stage_a_canonical_edit, id="staged-canonical"),
-    pytest.param(_leave_an_unstaged_pending_edit, id="unstaged-pending"),
-    pytest.param(_add_an_untracked_fragment, id="untracked-fragment"),
+    pytest.param(lambda work: _append(work / PENDING_FRAGMENT, FORGED_ROW), id="unstaged-pending"),
+    pytest.param(lambda work: _append(work / NEW_FRAGMENT, FORGED_ROW), id="untracked-fragment"),
 ]
 
 
@@ -98,7 +90,7 @@ def test_a_role_that_changes_the_plans_ledger_is_restored_and_halted_naming_the_
 ) -> None:
     before = _plans_state(work)
 
-    with pytest.raises(RolePlanLedgerEditError) as refused:
+    with pytest.raises(_RolePlanLedgerEditError) as refused:
         _dispatch(work, role, write, tmp_path)
 
     assert str(refused.value) == f"role {role} changed the plans ledger: P-2-y revision 7 (added); restored"
@@ -108,28 +100,23 @@ def test_a_role_that_changes_the_plans_ledger_is_restored_and_halted_naming_the_
 
 @pytest.mark.parametrize("role", ROLES)
 def test_a_role_that_leaves_the_plans_ledger_alone_passes_unchanged(work: Path, tmp_path: Path, role: str) -> None:
-    def write_code(worktree: Path) -> None:
-        (worktree / "src" / "app.py").write_text("print('changed')\n", encoding="utf-8")
+    changed_code = "print('changed')\n"
 
-    assert _dispatch(work, role, write_code, tmp_path) == 0
+    assert _dispatch(work, role, lambda worktree: (worktree / "src" / "app.py").write_text(changed_code), tmp_path) == 0
     assert "src/app.py" in _git(work, "status", "--porcelain")
 
 
 def test_a_changed_row_is_named_as_changed(work: Path, tmp_path: Path) -> None:
-    def rewrite_the_committed_row(worktree: Path) -> None:
-        (worktree / PLANS).write_text(_row_line({**COMMITTED_ROW, "touch_set": ["src/stray.py"]}), encoding="utf-8")
+    rewritten = _row_line({**COMMITTED_ROW, "touch_set": ["src/stray.py"]})
 
-    with pytest.raises(RolePlanLedgerEditError, match=r"P-2-y revision 1 \(changed\); restored"):
-        _dispatch(work, "executor", rewrite_the_committed_row, tmp_path)
+    with pytest.raises(_RolePlanLedgerEditError, match=r"P-2-y revision 1 \(changed\); restored"):
+        _dispatch(work, "executor", lambda worktree: (worktree / PLANS).write_text(rewritten), tmp_path)
     assert (work / PLANS).read_text(encoding="utf-8") == _row_line(COMMITTED_ROW)
 
 
 def test_a_removed_row_is_named_as_removed(work: Path, tmp_path: Path) -> None:
-    def drop_the_pending_row(worktree: Path) -> None:
-        (worktree / PENDING_FRAGMENT).unlink()
-
-    with pytest.raises(RolePlanLedgerEditError, match=r"P-2-y revision 1 \(removed\); restored"):
-        _dispatch(work, "planner", drop_the_pending_row, tmp_path)
+    with pytest.raises(_RolePlanLedgerEditError, match=r"P-2-y revision 1 \(removed\); restored"):
+        _dispatch(work, "planner", lambda worktree: (worktree / PENDING_FRAGMENT).unlink(), tmp_path)
     assert (work / PENDING_FRAGMENT).read_text(encoding="utf-8") == _row_line(COMMITTED_ROW)
 
 
@@ -154,9 +141,9 @@ def test_a_role_that_switches_branches_is_judged_against_its_new_head(work: Path
 
 def test_a_failed_dispatch_still_restores_the_plans_ledger(work: Path, tmp_path: Path) -> None:
     def write_then_crash(worktree: Path) -> None:
-        _add_an_untracked_fragment(worktree)
+        _append(worktree / NEW_FRAGMENT, FORGED_ROW)
         raise RuntimeError("container crashed")
 
-    with pytest.raises(RolePlanLedgerEditError):
+    with pytest.raises(_RolePlanLedgerEditError):
         _dispatch(work, "executor", write_then_crash, tmp_path)
     assert not (work / NEW_FRAGMENT).exists()

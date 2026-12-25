@@ -18,6 +18,8 @@ if TYPE_CHECKING:
 _OUTSIDE_SCOPE_BLOCKER = "changed file outside intent scope and plan touch set"
 # why: equal to recorded_touch_sets._NO_STATE, which a runtime import would load flow.stages for entrypoint.review_loop.
 _NO_STATE = "no_state"
+# why: carried_findings owns this halt record, but importing it would close an import cycle through the resolver.
+_BLOCKED_ON_KEY = "blocked_on"
 
 
 def _extract_raw_paths(items: Sequence[Any]) -> list[str]:
@@ -120,12 +122,9 @@ def _violation_blockers(
 ) -> tuple[str, ...]:
     if recorded is None or recorded.status != _NO_STATE:
         return tuple(f"{_OUTSIDE_SCOPE_BLOCKER}: {path}" for path in violations)
-    # why: deferred because carried_findings imports the resolver, which imports this gate through sync_points.
-    from sandbox_executor.flow.review.carried_findings import _set_blocked_on
-
     way_on = f"({recorded.refused_reason}; the way on is a re-plan that records it in the touch set)"
     blockers = tuple(f"{_OUTSIDE_SCOPE_BLOCKER}: {path} {way_on}" for path in violations)
-    _set_blocked_on(context, head_sha, [], "; ".join(blockers))
+    context.review_state[_BLOCKED_ON_KEY] = {"head_sha": head_sha, "finding_ids": [], "reason": "; ".join(blockers)}
     return blockers
 
 

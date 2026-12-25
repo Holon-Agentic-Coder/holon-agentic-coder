@@ -8,7 +8,7 @@ import logging
 import os
 import stat
 import tempfile
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Generator, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -132,7 +132,7 @@ def _write_atomically(path: str, data: dict[str, Any]) -> None:
 
 
 @contextlib.contextmanager
-def _locked_state(repo_dir: str) -> Iterator[tuple[str, dict[str, Any]]]:
+def _locked_state(repo_dir: str) -> Generator[tuple[str, dict[str, Any]]]:
     state_dir = _owner_only_state_dir(repo_dir)
     lock_descriptor = os.open(os.path.join(state_dir, _LOCK_NAME), os.O_RDWR | os.O_CREAT, _FILE_MODE)
     try:

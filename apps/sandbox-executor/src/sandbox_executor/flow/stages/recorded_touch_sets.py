@@ -1,0 +1,135 @@
+from __future__ import annotations
+
+from collections.abc import Sequence
+from dataclasses import dataclass
+from typing import Any
+
+from sandbox_executor.flow.context import FlowContext
+from sandbox_executor.flow.git_refs import _parse_ledger_revision, _resolve_branch_ref
+from sandbox_executor.flow.trusted_widenings import (
+    _read_plan_record,
+    _record_accepted,
+    _record_widening,
+    _TrustedStateLocationError,
+)
+from sandbox_executor.ledger import read_merged_rows_at_ref
+from sandbox_executor.plan_paths import bare_branch, is_row_of_plan, split_plan_branch
+from sandbox_executor.ref_names import execution_id_of
+from sandbox_executor.touch_set import TouchSet, TouchSetEntry
+
+_RECORDED = "recorded"
+_NO_STATE = "no_state"
+_UNKNOWN_RUN = "unknown-run"
+_STATE_WRITE_FAILURES = (OSError, ValueError, _TrustedStateLocationError)
+
+
+@dataclass(frozen=True)
+class _RecordedTouchSet:
+    plan_id: str
+    accepted: TouchSet | None
+    widened: tuple[str, ...]
+    status: str
+    refused_reason: str = ""
+
+
+def _is_replan_row_for_plan(row: dict[str, Any], plan_branch: str) -> bool:
+    if is_row_of_plan(row, plan_branch):
+        return True
+    parent, plan_id = split_plan_branch(plan_branch)
+    if not plan_id or bare_branch(str(row.get("intent_branch") or "")) != parent:
+        return False
+    target_bare = bare_branch(plan_branch)
+    if bare_branch(str(row.get("plan_branch") or "")) == target_bare:
+        return True
+    replan_for = str(row.get("replan_for") or "").strip()
+    if replan_for and (replan_for == plan_id or bare_branch(replan_for) == target_bare):
+        return True
+    return str(row.get("supersedes_plan_id") or "").strip() == plan_id
+
+
+def _union_of_entries(touch_sets: Sequence[TouchSet]) -> TouchSet:
+    if len(touch_sets) == 1:
+        return touch_sets[0]
+    by_path = {entry.path: entry for touch_set in touch_sets for entry in touch_set.entries}
+    return TouchSet(tuple(by_path[path] for path in sorted(by_path)))
+
+
+def _plan_branch_touch_set(repo_dir: str, plan_branch: str, target_branch: str) -> TouchSet | None:
+    # why: a plan branch forks from the target branch, so without its ref the target's merged rows stand in for it.
+    plan_ref = _resolve_branch_ref(repo_dir, plan_branch) or _resolve_branch_ref(repo_dir, target_branch)
+    if not plan_ref:
+        return None
+    ranked: list[tuple[int, TouchSet]] = []
+    for row in read_merged_rows_at_ref(repo_dir, plan_ref, "plans.jsonl"):
+        parsed = TouchSet.from_row(row.get("touch_set")) if _is_replan_row_for_plan(row, plan_branch) else None
+        if parsed is not None:
+            ranked.append((_parse_ledger_revision(row), parsed))
+    if not ranked:
+        return None
+    top_revision = max(revision for revision, _parsed in ranked)
+    return _union_of_entries([parsed for revision, parsed in ranked if revision == top_revision])
+
+
+def _plan_key(plan_branch: str) -> str:
+    plan_id = split_plan_branch(plan_branch)[1]
+    return plan_id or bare_branch(plan_branch)
+
+
+def _recorded_touch_set(context: FlowContext, repo_dir: str, plan_branch: str) -> _RecordedTouchSet:
+    plan_id = _plan_key(plan_branch)
+    record = _read_plan_record(repo_dir, plan_id)
+    if record is None:
+        reason = f"no host record of a widening for {plan_id}"
+        return _RecordedTouchSet(
+            plan_id, _plan_branch_touch_set(repo_dir, plan_branch, context.target_branch), (), _NO_STATE, reason
+        )
+    accepted = TouchSet.from_row(list(record.accepted)) if record.accepted is not None else None
+    if accepted is None:
+        if record.accepted is not None:
+            context.log(f"Ignored the malformed host-recorded touch set of {plan_id}; using the plan branch row.")
+        accepted = _plan_branch_touch_set(repo_dir, plan_branch, context.target_branch)
+    return _RecordedTouchSet(plan_id, accepted, record.widened, _RECORDED)
+
+
+def _effective_entries(recorded: _RecordedTouchSet) -> tuple[TouchSetEntry, ...]:
+    accepted = recorded.accepted.entries if recorded.accepted is not None else ()
+    listed = {entry.path for entry in accepted}
+    return (*accepted, *(TouchSetEntry(path) for path in recorded.widened if path not in listed))
+
+
+def _effective_touch_set(recorded: _RecordedTouchSet) -> TouchSet | None:
+    if recorded.accepted is None and not recorded.widened:
+        return None
+    return TouchSet(_effective_entries(recorded))
+
+
+def _run_identity(context: FlowContext) -> str:
+    # why: deferred so importing the flow stages never loads the launcher's run tracking.
+    from sandbox_executor.launcher.run_tracking import active_run
+
+    run = active_run()
+    if run is not None and run.run_id:
+        return run.run_id
+    execution = execution_id_of(str(context.execution_branch or ""))
+    return execution or _UNKNOWN_RUN
+
+
+def _record_accepted_touch_set(context: FlowContext, plan_branch: str, touch_set: TouchSet | None) -> str | None:
+    if touch_set is None or context.dry_run:
+        return None
+    try:
+        _record_accepted(context.target_worktree, _plan_key(plan_branch), touch_set.to_row(), _run_identity(context))
+    except _STATE_WRITE_FAILURES as exc:
+        return f"could not record the accepted touch set of {_plan_key(plan_branch)}: {exc}"
+    return None
+
+
+def _record_host_widening(context: FlowContext, plan_branch: str, paths: Sequence[str], reason: str) -> str | None:
+    if not paths:
+        return None
+    plan_id = _plan_key(plan_branch)
+    try:
+        _record_widening(context.target_worktree, plan_id, list(paths), reason, _run_identity(context))
+    except _STATE_WRITE_FAILURES as exc:
+        return f"could not record the widening of {plan_id}: {exc}"
+    return None

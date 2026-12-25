@@ -2,14 +2,22 @@ from __future__ import annotations
 
 import os
 from collections.abc import Mapping, Sequence
-from typing import Any
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
 
 from sandbox_executor.flow.context import FlowContext
-from sandbox_executor.flow.review.gate_correction_rows import _vetted_plan_entries
+from sandbox_executor.flow.review.gate_correction_rows import _vetted_widening
 from sandbox_executor.git import EMPTY_DIFF_EXCLUDES, is_generated_path, is_metadata_path, resolve_ref, run_git
 from sandbox_executor.intent_payload_rules import scope_path
 from sandbox_executor.intent_scope_bound import intent_scope_bound
 from sandbox_executor.touch_set import TouchSet, TouchSetEntry, normalise_touch_path, out_of_set_files
+
+if TYPE_CHECKING:
+    from sandbox_executor.flow.stages.recorded_touch_sets import _RecordedTouchSet
+
+_OUTSIDE_SCOPE_BLOCKER = "changed file outside intent scope and plan touch set"
+# why: equal to recorded_touch_sets._NO_STATE, which a runtime import would load flow.stages for entrypoint.review_loop.
+_NO_STATE = "no_state"
 
 
 def _extract_raw_paths(items: Sequence[Any]) -> list[str]:
@@ -72,31 +80,53 @@ def _changed_code_paths(repo_dir: str, base_sha: str, head_sha: str) -> list[str
     return list(dict.fromkeys(p for p in raw_paths if p and not _is_ignored_path(p)))
 
 
-def _recorded_plan_entries(context: FlowContext, repo_dir: str, head_sha: str) -> tuple[TouchSetEntry, ...]:
+@dataclass(frozen=True)
+class _GateTouchSet:
+    allowed: TouchSet
+    recorded: _RecordedTouchSet | None
+
+
+def _recorded_plan_entries(
+    context: FlowContext, repo_dir: str, head_sha: str
+) -> tuple[tuple[TouchSetEntry, ...], _RecordedTouchSet | None]:
     # why: lazy import keeps entrypoint.review_loop from loading flow.stages at import time.
-    from sandbox_executor.flow.stages.touch_set_guard import _effective_plan_branch, _resolve_plan_touch_set
+    from sandbox_executor.flow.stages.recorded_touch_sets import _recorded_touch_set
+    from sandbox_executor.flow.stages.touch_set_guard import _effective_plan_branch
 
     plan_branch = _effective_plan_branch(context)
     if not plan_branch:
-        return ()
-    recorded = _resolve_plan_touch_set(context, repo_dir, plan_branch, head_sha)
-    resolved = recorded.entries if recorded is not None else ()
-    return _vetted_plan_entries(context, repo_dir, plan_branch, head_sha, resolved)
+        return (), None
+    recorded = _recorded_touch_set(context, repo_dir, plan_branch)
+    return _vetted_widening(context, repo_dir, head_sha, recorded, plan_branch), recorded
 
 
 def _allowed_touch_set(
     context: FlowContext, repo_dir: str, head_sha: str, scope_entries: tuple[TouchSetEntry, ...]
-) -> TouchSet:
+) -> _GateTouchSet:
     intent_data = context.intent_data or {}
     expansion_entries = _normalised_entries(intent_data.get("scope_expansion"))
-    plan_entries = _recorded_plan_entries(context, repo_dir, head_sha)
+    plan_entries, recorded = _recorded_plan_entries(context, repo_dir, head_sha)
     merged: list[TouchSetEntry] = []
     seen: set[str] = set()
     for entry in (*scope_entries, *expansion_entries, *plan_entries):
         if entry.path and entry.path not in seen:
             seen.add(entry.path)
             merged.append(entry)
-    return TouchSet(tuple(merged))
+    return _GateTouchSet(TouchSet(tuple(merged)), recorded)
+
+
+def _violation_blockers(
+    context: FlowContext, head_sha: str, violations: list[str], recorded: _RecordedTouchSet | None
+) -> tuple[str, ...]:
+    if recorded is None or recorded.status != _NO_STATE:
+        return tuple(f"{_OUTSIDE_SCOPE_BLOCKER}: {path}" for path in violations)
+    # why: deferred because carried_findings imports the resolver, which imports this gate through sync_points.
+    from sandbox_executor.flow.review.carried_findings import _set_blocked_on
+
+    way_on = f"({recorded.refused_reason}; the way on is a re-plan that records it in the touch set)"
+    blockers = tuple(f"{_OUTSIDE_SCOPE_BLOCKER}: {path} {way_on}" for path in violations)
+    _set_blocked_on(context, head_sha, [], "; ".join(blockers))
+    return blockers
 
 
 def scope_gate_blockers(
@@ -120,6 +150,6 @@ def scope_gate_blockers(
     changed = _changed_code_paths(repo_dir, base_sha, head_sha)
     if not changed:
         return ()
-    allowed = _allowed_touch_set(context, repo_dir, head_sha, scope_entries)
-    violations = out_of_set_files(allowed, changed)
-    return tuple(f"changed file outside intent scope and plan touch set: {path}" for path in violations)
+    gate_set = _allowed_touch_set(context, repo_dir, head_sha, scope_entries)
+    violations = out_of_set_files(gate_set.allowed, changed)
+    return _violation_blockers(context, head_sha, violations, gate_set.recorded) if violations else ()

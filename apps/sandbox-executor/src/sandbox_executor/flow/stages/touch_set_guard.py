@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import dataclasses
 import os
 import re
 from typing import Any
@@ -15,6 +16,8 @@ from sandbox_executor.flow.git_refs import (
 )
 from sandbox_executor.flow.in_flight import read_plan_touch_set
 from sandbox_executor.flow.stages.excluded_retry_support import _context_excluded_refusals
+from sandbox_executor.flow.stages.recorded_touch_sets import _effective_touch_set, _recorded_touch_set
+from sandbox_executor.flow.stages.recorded_touch_sets import _is_replan_row_for_plan as _is_replan_row_for_plan
 from sandbox_executor.flow.stages.touch_set_widening import (
     _EXECUTE_WIDENING_STAGE,
     _record_scope_expansion,
@@ -30,7 +33,6 @@ from sandbox_executor.module_budget_guard import (
     module_budget_change_authorised,
     refusal_message,
 )
-from sandbox_executor.plan_paths import bare_branch, is_row_of_plan, split_plan_branch
 from sandbox_executor.touch_set import TouchSet, out_of_set_files
 
 TOUCH_SET_VIOLATION = "touch_set_violation"
@@ -67,51 +69,15 @@ def _effective_plan_branch(context: FlowContext) -> str | None:
     return None
 
 
-def _is_replan_row_for_plan(row: dict[str, Any], plan_branch: str) -> bool:
-    if is_row_of_plan(row, plan_branch):
-        return True
-    parent, plan_id = split_plan_branch(plan_branch)
-    if not plan_id or bare_branch(str(row.get("intent_branch") or "")) != parent:
-        return False
-    target_bare = bare_branch(plan_branch)
-    if bare_branch(str(row.get("plan_branch") or "")) == target_bare:
-        return True
-    replan_for = str(row.get("replan_for") or "").strip()
-    if replan_for and (replan_for == plan_id or bare_branch(replan_for) == target_bare):
-        return True
-    return str(row.get("supersedes_plan_id") or "").strip() == plan_id
-
-
-def _ranked_touch_set_at_ref(repo_dir: str, ref: str, plan_branch: str) -> tuple[tuple[int, int], TouchSet] | None:
-    rows = read_merged_rows_at_ref(repo_dir, ref, "plans.jsonl")
-    best: tuple[tuple[int, int], TouchSet] | None = None
-    for index, row in enumerate(rows):
-        if not _is_replan_row_for_plan(row, plan_branch):
-            continue
-        parsed = TouchSet.from_row(row.get("touch_set"))
-        if parsed is None:
-            continue
-        rank = (_parse_ledger_revision(row), index)
-        if best is None or rank > best[0]:
-            best = (rank, parsed)
-    return best
-
-
 def _resolve_plan_touch_set(
     context: FlowContext, repo_dir: str, plan_branch: str, head_ref: str | None
 ) -> TouchSet | None:
-    preferred_ref = head_ref or (
-        _resolve_branch_ref(repo_dir, str(context.execution_branch)) if context.execution_branch else None
-    )
-    plan_ref = _resolve_branch_ref(repo_dir, plan_branch)
-    best: tuple[tuple[int, int], TouchSet] | None = None
-    for ref in dict.fromkeys(r for r in (preferred_ref, plan_ref) if r):
-        found = _ranked_touch_set_at_ref(repo_dir, ref, plan_branch)
-        if found is not None and (best is None or found[0] > best[0]):
-            best = found
-    if best is not None:
-        return best[1]
-    return read_plan_touch_set(repo_dir, plan_branch)
+    # why: head_ref stays for callers, but an execution head is never the authority for a widening.
+    recorded = _recorded_touch_set(context, repo_dir, plan_branch)
+    if recorded.accepted is None:
+        accepted = read_plan_touch_set(repo_dir, plan_branch) or _intent_declared_touch_set(context.intent_data)
+        recorded = dataclasses.replace(recorded, accepted=accepted)
+    return _effective_touch_set(recorded)
 
 
 def _intent_declared_touch_set(intent_data: dict[str, Any] | None) -> TouchSet | None:
@@ -129,6 +95,41 @@ def _resolve_effective_touch_set(context: FlowContext, *, head_ref: str | None =
     plan_branch = _effective_plan_branch(context)
     if plan_branch and repo_dir and os.path.exists(os.path.join(repo_dir, ".git")):
         resolved = _resolve_plan_touch_set(context, repo_dir, plan_branch, head_ref)
+        if resolved is not None:
+            return resolved
+    return _intent_declared_touch_set(context.intent_data)
+
+
+def _ranked_touch_set_at_ref(repo_dir: str, ref: str, plan_branch: str) -> tuple[tuple[int, int], TouchSet] | None:
+    best: tuple[tuple[int, int], TouchSet] | None = None
+    for index, row in enumerate(read_merged_rows_at_ref(repo_dir, ref, "plans.jsonl")):
+        parsed = TouchSet.from_row(row.get("touch_set")) if _is_replan_row_for_plan(row, plan_branch) else None
+        rank = (_parse_ledger_revision(row), index)
+        if parsed is not None and (best is None or rank > best[0]):
+            best = (rank, parsed)
+    return best
+
+
+def _advisory_plan_touch_set(
+    context: FlowContext, repo_dir: str, plan_branch: str, head_ref: str | None
+) -> TouchSet | None:
+    preferred_ref = head_ref or (
+        _resolve_branch_ref(repo_dir, str(context.execution_branch)) if context.execution_branch else None
+    )
+    best: tuple[tuple[int, int], TouchSet] | None = None
+    for ref in dict.fromkeys(r for r in (preferred_ref, _resolve_branch_ref(repo_dir, plan_branch)) if r):
+        found = _ranked_touch_set_at_ref(repo_dir, ref, plan_branch)
+        if found is not None and (best is None or found[0] > best[0]):
+            best = found
+    return best[1] if best is not None else read_plan_touch_set(repo_dir, plan_branch)
+
+
+# why: the resolver prompt and the out-of-touch-set decision keep reading the rows; they never decide what may change.
+def _advisory_touch_set(context: FlowContext, *, head_ref: str | None = None) -> TouchSet | None:
+    repo_dir = context.target_worktree
+    plan_branch = _effective_plan_branch(context)
+    if plan_branch and repo_dir and os.path.exists(os.path.join(repo_dir, ".git")):
+        resolved = _advisory_plan_touch_set(context, repo_dir, plan_branch, head_ref)
         if resolved is not None:
             return resolved
     return _intent_declared_touch_set(context.intent_data)

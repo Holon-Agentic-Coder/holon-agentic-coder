@@ -109,7 +109,7 @@ def _build_resolver_container_payload(
     context: FlowContext, target: ReviewTarget, iteration: int, resolver_input: ResolverInput
 ) -> dict[str, Any]:
     # why: lazy import keeps entrypoint.review_loop from loading flow.stages at import time.
-    from sandbox_executor.flow.stages.touch_set_guard import _resolve_effective_touch_set
+    from sandbox_executor.flow.stages.touch_set_guard import _advisory_touch_set
 
     lookup = dict(resolver_input.action_ids or {})
     input_payload: dict[str, Any] = {
@@ -123,7 +123,7 @@ def _build_resolver_container_payload(
         ],
         "rejected_findings": [serialize_finding_disposition(item) for item in resolver_input.rejected_findings],
     }
-    touch_set = _resolve_effective_touch_set(context, head_ref=target.head_sha or None)
+    touch_set = _advisory_touch_set(context, head_ref=target.head_sha or None)
     if touch_set and touch_set.entries:
         input_payload["touch_set"] = [entry.path for entry in touch_set.entries]
     return {**input_payload, **no_fallback_payload_entry()}

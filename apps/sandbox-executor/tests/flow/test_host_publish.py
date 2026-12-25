@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -9,6 +10,7 @@ from sandbox_executor.cli.commands._host_publish import (
     slug_of_branch,
 )
 from sandbox_executor.flow import StageStatus, run_execute_stage, run_intent_stage, run_plan_stage
+from sandbox_executor.flow.trusted_widenings import _record_widening
 
 from tests.flow.helpers import FakeRoleAgents, _configure_identity, _dispatch_context, _git
 
@@ -159,3 +161,74 @@ def test_a_failed_host_push_fails_the_execute_stage_with_the_named_error(flow_re
     assert result.status == StageStatus.FAILED
     assert "host push of" in (result.error or "")
     assert SECRET not in (result.error or "")
+
+
+PLAN_BRANCH = "I-1-x/P-2-y/_"
+EXECUTION_BRANCH = "I-1-x/P-2-y/E-3-z/_"
+PLANS = "holon-knowledge/ledger/plans.jsonl"
+PLAN_ROW = {"plan_id": "P-2-y", "intent_branch": "I-1-x/_", "touch_set": [{"path": "src/app.py"}]}
+
+
+def _publish_plan_branch(host: Path) -> None:
+    _configure_identity(host)
+    _git(host, "checkout", "-q", "-B", PLAN_BRANCH, "main")
+    with (host / PLANS).open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps(PLAN_ROW) + "\n")
+    _git(host, "commit", "-q", "-am", "plan")
+    _git(host, "push", "-q", "origin", f"HEAD:refs/heads/{PLAN_BRANCH}")
+    _git(host, "fetch", "-q", "origin")
+    _git(host, "checkout", "-q", "-B", EXECUTION_BRANCH, PLAN_BRANCH)
+
+
+def _commit_files(host: Path, files: dict[str, str]) -> None:
+    for rel, text in files.items():
+        path = host / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    _git(host, "add", "-A")
+    _git(host, "commit", "-q", "-m", "execution work")
+
+
+def _origin_branches(origin: Path) -> str:
+    return _git(origin, "for-each-ref", "--format=%(refname)")
+
+
+def test_push_checked_out_branch_pushes_an_execution_inside_its_plan_touch_set(flow_repos):
+    host, origin = flow_repos
+    _publish_plan_branch(host)
+    _commit_files(host, {"src/app.py": "print('changed')\n"})
+
+    assert push_checked_out_branch(str(host)) == EXECUTION_BRANCH
+    assert EXECUTION_BRANCH in _origin_branches(origin)
+
+
+def test_push_checked_out_branch_refuses_a_forged_plans_row_before_the_push(flow_repos):
+    host, origin = flow_repos
+    _publish_plan_branch(host)
+    forged = {**PLAN_ROW, "ledger_revision": 2, "touch_set": [{"path": "src/app.py"}, {"path": "src/stray.py"}]}
+    plans_text = (host / PLANS).read_text(encoding="utf-8") + json.dumps(forged) + "\n"
+    _commit_files(host, {PLANS: plans_text, "src/stray.py": "x = 1\n"})
+
+    with pytest.raises(RuntimeError, match="plan_ledger_agent_edit"):
+        push_checked_out_branch(str(host))
+    assert EXECUTION_BRANCH not in _origin_branches(origin)
+
+
+def test_push_checked_out_branch_refuses_a_file_outside_the_recorded_touch_set(flow_repos):
+    host, origin = flow_repos
+    _publish_plan_branch(host)
+    _commit_files(host, {"src/app.py": "print('changed')\n", "src/stray.py": "x = 1\n"})
+
+    with pytest.raises(RuntimeError, match=r"touch_set_violation: .*outside the plan's touch set: src/stray.py"):
+        push_checked_out_branch(str(host))
+    assert EXECUTION_BRANCH not in _origin_branches(origin)
+
+
+def test_push_checked_out_branch_accepts_a_host_recorded_widening(flow_repos):
+    host, origin = flow_repos
+    _publish_plan_branch(host)
+    _commit_files(host, {"src/app.py": "print('changed')\n", "src/stray.py": "x = 1\n"})
+    _record_widening(str(host), "P-2-y", ["src/stray.py"], "execution widening", "run-1")
+
+    assert push_checked_out_branch(str(host)) == EXECUTION_BRANCH
+    assert EXECUTION_BRANCH in _origin_branches(origin)

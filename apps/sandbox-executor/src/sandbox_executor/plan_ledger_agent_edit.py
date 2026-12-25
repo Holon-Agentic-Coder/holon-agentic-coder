@@ -18,7 +18,7 @@ PUBLISHED_REMOTE = "origin"
 PUBLISHED_TIPS_ARGS = ["ls-remote", "--heads", "--", PUBLISHED_REMOTE]
 
 
-def _row_counts(*texts: str) -> Counter[str]:
+def plan_ledger_rows(*texts: str) -> Counter[str]:
     rows: Counter[str] = Counter()
     for text in texts:
         rows.update(line.strip() for line in text.splitlines() if line.strip())
@@ -26,7 +26,7 @@ def _row_counts(*texts: str) -> Counter[str]:
 
 
 def plan_ledger_row_edits(before_text: str, after_text: str) -> bool:
-    return _row_counts(before_text) != _row_counts(after_text)
+    return plan_ledger_rows(before_text) != plan_ledger_rows(after_text)
 
 
 def _git_lines(repo_dir: str, args: list[str]) -> list[str] | None:
@@ -57,7 +57,7 @@ def _refusal(edited: list[str]) -> str | None:
 
 def _rows_at(repo_dir: str, commit: str, paths: list[str]) -> Counter[str]:
     texts = [_git_text(repo_dir, f"{commit}:{path}") for path in paths]
-    return _row_counts(*texts)
+    return plan_ledger_rows(*texts)
 
 
 def _parents(repo_dir: str, commit: str) -> list[str] | None:

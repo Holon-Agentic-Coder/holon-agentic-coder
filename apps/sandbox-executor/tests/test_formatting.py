@@ -130,8 +130,8 @@ class TestFormattingConvergence:
 
         assert converge_prettier(["doc.md"], repo_dir=repo)
         assert stub.calls == [
-            [*calibration_format.CI_MATCHING_PRETTIER, "--write", "doc.md"],
-            [*calibration_format.CI_MATCHING_PRETTIER, "--check", "doc.md"],
+            [*calibration_format.CI_MATCHING_PRETTIER, NO_CONFIG_FLAG, NO_EDITORCONFIG_FLAG, "--write", "doc.md"],
+            [*calibration_format.CI_MATCHING_PRETTIER, NO_CONFIG_FLAG, NO_EDITORCONFIG_FLAG, "--check", "doc.md"],
         ]
         assert all("prettier@3.8.4" not in arg for call in stub.calls for arg in call)
 
@@ -162,8 +162,8 @@ class TestFormattingConvergence:
         assert converge_prettier(["doc.md"], repo_dir=repo)
         expected_cmd = calibration_format.prettier_npx_command("3.9.1")
         assert stub.calls == [
-            [*expected_cmd, "--write", "doc.md"],
-            [*expected_cmd, "--check", "doc.md"],
+            [*expected_cmd, NO_CONFIG_FLAG, NO_EDITORCONFIG_FLAG, "--write", "doc.md"],
+            [*expected_cmd, NO_CONFIG_FLAG, NO_EDITORCONFIG_FLAG, "--check", "doc.md"],
         ]
 
     def test_converge_prettier_invokes_resolved_binary_directly(
@@ -182,8 +182,8 @@ class TestFormattingConvergence:
 
         assert converge_prettier(["doc.md"], repo_dir=tmp_path)
         assert stub.calls == [
-            [binary_path, "--write", "doc.md"],
-            [binary_path, "--check", "doc.md"],
+            [binary_path, NO_CONFIG_FLAG, NO_EDITORCONFIG_FLAG, "--write", "doc.md"],
+            [binary_path, NO_CONFIG_FLAG, NO_EDITORCONFIG_FLAG, "--check", "doc.md"],
         ]
 
     def test_converge_prettier_oscillating_markdown(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -559,3 +559,42 @@ def test_planner_plan_format_below_a_strict_parent_ignores_the_parent_config(
 
     assert [argv[1:3] for argv in argvs] == [[NO_CONFIG_FLAG, NO_EDITORCONFIG_FLAG]] * 2
     assert (plan_below_strict_parent / _PLAN_REL).read_text(encoding="utf-8") == _FORMATTED_PLAN
+
+
+@pytest.fixture
+def mixed_config_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    repo = tmp_path / "parent" / "target"
+    (repo / "docs").mkdir(parents=True)
+    (tmp_path / "parent" / ".prettierrc.json").write_text(json.dumps({"printWidth": 20}), encoding="utf-8")
+    (repo / "docs" / ".prettierrc").write_text("proseWrap: preserve\n", encoding="utf-8")
+    for relative in ("README.md", "docs/a.md"):
+        (repo / relative).write_text("# Title\n", encoding="utf-8")
+    monkeypatch.setattr(calibration_format, "resolve_prettier_command", lambda _repo_dir: ("prettier-stub",))
+    return repo
+
+
+def test_converge_prettier_runs_one_invocation_per_config_group(
+    mixed_config_repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stub = _SubprocessStub([SimpleNamespace(returncode=0, stdout="", stderr="")] * 4)
+    monkeypatch.setattr(subprocess, "run", stub)
+
+    assert converge_prettier(["README.md", "docs/a.md"], repo_dir=mixed_config_repo)
+    assert stub.calls == [
+        ["prettier-stub", NO_CONFIG_FLAG, NO_EDITORCONFIG_FLAG, "--write", "README.md"],
+        ["prettier-stub", NO_CONFIG_FLAG, NO_EDITORCONFIG_FLAG, "--check", "README.md"],
+        ["prettier-stub", NO_EDITORCONFIG_FLAG, "--write", "docs/a.md"],
+        ["prettier-stub", NO_EDITORCONFIG_FLAG, "--check", "docs/a.md"],
+    ]
+
+
+def test_converge_prettier_checks_every_group_even_after_one_fails_to_converge(
+    mixed_config_repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    written = SimpleNamespace(returncode=0, stdout="", stderr="")
+    refused = SimpleNamespace(returncode=1, stdout="", stderr="")
+    stub = _SubprocessStub([written, refused, written, refused, written, written])
+    monkeypatch.setattr(subprocess, "run", stub)
+
+    assert not converge_prettier(["README.md", "docs/a.md"], repo_dir=mixed_config_repo, max_passes=2)
+    assert [call[-1] for call in stub.calls] == ["README.md"] * 4 + ["docs/a.md"] * 2

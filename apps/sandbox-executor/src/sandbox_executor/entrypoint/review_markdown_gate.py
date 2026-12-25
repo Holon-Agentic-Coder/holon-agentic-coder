@@ -12,6 +12,7 @@ from sandbox_executor.calibration_format import (
 )
 from sandbox_executor.entrypoint.review_verification import MISSING_TOOL_EXIT_CODE, MISSING_TOOL_MARKER
 from sandbox_executor.plan_paths import disallowed_historical_plan_paths, historical_plan_refusal
+from sandbox_executor.prettier_config_guard import group_files_by_isolation_flags
 
 MISSING_FORMATTER_HINT = (
     "Markdown checks need an installed Prettier (the repository's pinned release, or Prettier baked into the "
@@ -97,24 +98,35 @@ def _historical_plans_refusal(files: list[str], run: RunCommand, branch: str | N
     return historical_plan_refusal(files, active_branch)
 
 
-def _format_markdown_files(repo_dir: str, run: RunCommand, files: list[str]) -> MarkdownGateOutcome:
+def _format_markdown_group(run: RunCommand, command: list[str], files: list[str]) -> MarkdownGateOutcome:
     checked = tuple(files)
-    prettier_cmd = _prettier_command(repo_dir)
-    if prettier_cmd is None:
-        return MarkdownGateOutcome(checked=checked, error=MISSING_PRETTIER_ERROR)
-    check = run([*prettier_cmd, "--check", "--", *files])
+    check = run([*command, "--check", "--", *files])
     if check.returncode == 0:
         return MarkdownGateOutcome(checked=checked)
     if check.returncode == MISSING_TOOL_EXIT_CODE:
         return MarkdownGateOutcome(checked=checked, error=_failure("check", check, files))
     failing = _failed_files("\n".join(filter(None, (check.stderr, check.stdout))), files)
-    write = run([*prettier_cmd, "--write", "--", *failing])
+    write = run([*command, "--write", "--", *failing])
     if write.returncode != 0:
         return MarkdownGateOutcome(checked=checked, error=_failure("write", write, failing))
-    recheck = run([*prettier_cmd, "--check", "--", *files])
+    recheck = run([*command, "--check", "--", *files])
     if recheck.returncode != 0:
         return MarkdownGateOutcome(checked=checked, error=_failure("check", recheck, files))
     return MarkdownGateOutcome(checked=checked, formatted=tuple(failing))
+
+
+def _format_markdown_files(repo_dir: str, run: RunCommand, files: list[str]) -> MarkdownGateOutcome:
+    checked = tuple(files)
+    prettier_cmd = _prettier_command(repo_dir)
+    if prettier_cmd is None:
+        return MarkdownGateOutcome(checked=checked, error=MISSING_PRETTIER_ERROR)
+    formatted: list[str] = []
+    for flags, group_files in group_files_by_isolation_flags(repo_dir, files).items():
+        group = _format_markdown_group(run, [*prettier_cmd, *flags], group_files)
+        formatted.extend(group.formatted)
+        if group.error is not None:
+            return MarkdownGateOutcome(checked=checked, formatted=tuple(formatted), error=group.error)
+    return MarkdownGateOutcome(checked=checked, formatted=tuple(formatted))
 
 
 def run_markdown_gate(

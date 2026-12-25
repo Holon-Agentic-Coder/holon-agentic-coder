@@ -123,9 +123,12 @@ def test_a_launch_on_fable_in_cooldown_runs_every_later_stage_on_opus_5_6(
     flow: _StubbedFlow, capsys: pytest.CaptureFixture[str]
 ) -> None:
     _cool_model("claude", FABLE)
+    fable_marker_file = Path(preflight_cooldown.model_marker_path("claude", FABLE))
+    recorded_cooldown = fable_marker_file.read_bytes()
     flow.run("claude", FABLE)
     [context] = flow.pipeline_contexts
     assert (context.agent, context.model) == ("claude", OPUS_5_6)
+    assert fable_marker_file.read_bytes() == recorded_cooldown
     [line] = flow.step_down_lines()
     assert line.endswith(
         f"{STEP_DOWN_PREFIX} claude / {FABLE} is out of quota (no reset time was named); continuing on {OPUS_5_6}."

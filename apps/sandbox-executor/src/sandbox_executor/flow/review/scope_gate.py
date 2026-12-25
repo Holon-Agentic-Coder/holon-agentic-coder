@@ -5,6 +5,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from sandbox_executor.flow.context import FlowContext
+from sandbox_executor.flow.review.gate_correction_rows import vetted_plan_entries
 from sandbox_executor.git import EMPTY_DIFF_EXCLUDES, is_generated_path, is_metadata_path, resolve_ref, run_git
 from sandbox_executor.intent_payload_rules import scope_path
 from sandbox_executor.intent_scope_bound import intent_scope_bound
@@ -79,7 +80,8 @@ def _recorded_plan_entries(context: FlowContext, repo_dir: str, head_sha: str) -
     if not plan_branch:
         return ()
     recorded = _resolve_plan_touch_set(context, repo_dir, plan_branch, head_sha)
-    return recorded.entries if recorded is not None else ()
+    resolved = recorded.entries if recorded is not None else ()
+    return vetted_plan_entries(context, repo_dir, plan_branch, head_sha, resolved)
 
 
 def _allowed_touch_set(

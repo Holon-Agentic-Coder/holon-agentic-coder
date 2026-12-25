@@ -21,8 +21,8 @@ from sandbox_executor.preflight import (
     resolve_timeout,
     run_preflight_probe,
 )
+from sandbox_executor.provider_limits import parse_reset_time
 from sandbox_executor.quota_park import RECORD_TIME_FORMAT, RESUME_MARGIN
-from sandbox_executor.review_failure import parse_reset_time
 
 logger = logging.getLogger(__name__)
 

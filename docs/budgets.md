@@ -189,12 +189,53 @@ When a reviewer fails on a quota whose message names a reset time, the review en
 ensemble if the wait is within `HOLON_REVIEW_QUOTA_WAIT_SECONDS` (default `900`; `0` disables the wait). The wait is
 credited to the review stage timer, so it never counts against the stage ceiling.
 
+Whether a reviewer's failure is a quota stop, which scope it has and when it resets is decided by the shared limit
+classifier described under "Quota stop record" below; the reviewers keep no limit wording of their own. A reviewer turn
+that exited `0` is never a quota stop, whatever its review text quotes.
+
 ## Quota stop record
 
 When an agent runner is out of quota and the stage fails, the engine records a machine-readable quota stop so an outside
 driver can resume the flow at the reset time or pick another model without reading the log. A quota stop first steps
 down the runner's fallback ladder (see "Quota step-down" below); the record is written only when no lower rung is
-available, or when the quota-failed runner is not the flow's own. The record is written when:
+available, or when the quota-failed runner is not the flow's own.
+
+One classifier (`sandbox_executor/provider_limits.py`) decides what a provider limit message means for the launch and
+resume probe, every running stage, the reviewers and calibration; none of them keeps a limit pattern of its own. It
+answers whether the output is a limit stop, whether the limit covers one model or the whole account, and when it resets:
+
+- A model limit steps down the ladder: a named model limit
+  (`You've reached your Fable limit. Run /usage-credits to continue`), a spend limit that says to switch to another
+  model (`You've hit your monthly spend limit. Switch to another model to continue.`), and a quota answer that names no
+  scope.
+- An account limit waits for the named reset and never tries another model: a session, daily or weekly limit
+  (`You've hit your session limit - resets 5:40pm (Australia/Melbourne)`,
+  `You've hit your daily limit - resets 9:05am (Australia/Melbourne)`, and the weekly limit worded the same way), an
+  organisation or account spend limit (`You've hit your org's monthly spend limit. Resets Dec 7, 7pm (UTC)`), a credit
+  balance that is too low, and antigravity's individual quota. When no reset is named, or the reset lies beyond
+  `HOLON_LIMIT_WAIT_MAX_SECONDS` (default `3600`), the flow halts with a message instead of waiting.
+
+A reset is read with its time zone, dated forms such as `Resets Dec 7, 7pm (UTC)` included; a reset that names no zone,
+or a zone that cannot be read, is taken as UTC. A relative reset may carry a decimal amount (`try again in 20.5s`) and
+may be written `Retry-After: 30`, `retry after 30` or `retryAfter: 30`; a retry-after of `0` names a reset that is
+already due. A duration is a reset only after reset wording such as `retry in`, `resets in`, `try again in` or
+`try again after`, so an elapsed time such as `failed after 30s` names none.
+
+Only structured positions are read: the exit state, the last `8` lines of the error text, and the last non-empty line of
+the reply of a failed turn. A turn that exited `0` is never a quota stop, so a test name, source code, review text or a
+log line that merely quotes a limit message stops nothing. The session, daily, weekly and named model wording is trusted
+only in the error text of a failed turn, in the last `8` lines of the output of a failed probe and in stored failure
+fields, never in reply text. The launch and resume probe reads the wording it has always recognised (a `429` status, a
+rate limit, an exceeded quota, a spend limit) anywhere in its output, so a limit line printed above a stack trace is
+still a quota answer. A ledger row whose summary, error or failure reason carries limit wording counts as an
+infrastructure failure, not as a failure of the delivery; the summary of a halted stage is where the provider's sentence
+is stored, so a summary that only mentions a limit is excused as well.
+
+A sign-in failure in the error text outranks a limit named beside it, for a stage turn, a reviewer and the calibration
+retry alike: the failure is an authentication failure, and nothing waits or steps down. A reply that only mentions a
+sign-in does not hide a limit stop in the error text.
+
+The record is written when:
 
 - Stage 2 fails because the planner agent exited non-zero on a quota or a monthly spend limit without writing a usable
   plan. The planner's failure detail then reads `the planner agent exited with code <n> (quota (resets <time>))` or
@@ -222,9 +263,13 @@ checkpoint. The stage also logs one line containing `parked_quota`, the exhauste
 | `recorded_at`     | when the stage recorded the stop                                       |
 
 Every time is a UTC string in the form `YYYY-MM-DDTHH:MM:SSZ`. A null `reset_at` tells a named reset apart from true
-exhaustion. The stage status stays failed, the engine does not wait, and a resume re-runs the stopped stage on the model
-the flow last stepped down to unless `--model` overrides it. Only the cause the engine itself rendered is read, so a
-provider message the classifier does not recognise records nothing.
+exhaustion. When `resume_after` lies within `HOLON_LIMIT_WAIT_MAX_SECONDS`, the flow logs a `Usage limit:` line, waits
+once for that reset and re-runs the stopped stage on the same runner and model. When no reset is named, the reset lies
+beyond the window, or the same reset stops the stage again after the wait, the stage status stays failed and the flow
+halts with a `Usage limit:` line that says which of the three it was and how to resume; a reset beyond the window exits
+with code `3`. A resume re-runs the stopped stage on the model the flow last stepped down to unless `--model` overrides
+it. Only the cause the engine itself rendered is read, so a provider message the classifier does not recognise records
+nothing.
 
 ## Quota step-down
 
@@ -244,9 +289,11 @@ A runner that lists its models (antigravity through `agy models`) only steps dow
 the listing is unavailable the static ladder is used. A Stage 3 executor exit whose output names an unknown or invalid
 model renders `(unknown model)` in its summary and is skipped like a quota stop: the model gets a cooldown, the stage
 continues on the next rung with a `... is not recognised by the runner` log line, and when no rung is left the Stage 3
-error names the unrecognised model. An account-wide quota (antigravity's "Individual quota reached") is shared by every
-model of the runner, so it renders as `quota (resets ...): account-wide` and parks until the named reset on the same
-model instead of stepping down.
+error names the unrecognised model. An account limit (a session, daily or weekly limit, an organisation or account spend
+limit, a credit balance that is too low, antigravity's "Individual quota reached") is shared by every model of the
+runner, so it renders as `quota (resets ...): account-wide`, logs one `Account limit:` line saying that no other model
+is tried, and parks until the named reset on the same model instead of stepping down (see "Quota stop record" for the
+wait and the halt). A model limit, and a quota stop that names no scope, steps down.
 
 - Stage 2 re-dispatches the planner on the new model and adopts only a plan branch named with the new model code; a
   salvage branch pushed by the failed attempt is excluded.
@@ -283,16 +330,29 @@ runner's ladder and is out of quota, by an active model cooldown or by the pre-f
 on the next rung that has no active model cooldown and the pre-flight probes that rung. The flow log gets the same
 `Quota step-down:` line, standard error shows it at once, and every later stage runs on the replacement model. A probe
 answer records the model cooldown; an active cooldown is left as recorded, so the launch never extends it. No
-`model_step_downs` record is written, because no stage payload exists yet.
+`model_step_downs` record is written, because no stage payload exists yet. The probe's answer is judged by the same
+classifier as a running stage: the Fable limit and the monthly spend limit that says to switch to another model step the
+launch down from `claude-fable-5-2` to `claude-opus-5-6`.
 
 A quota answer that names no scope is treated as a model quota: the provider-wide cooldown the probe filed for it is
 replaced by the model's own cooldown, and each remaining rung is probed once. When every rung gives that answer, the
 launch refuses on the last rung and the provider-wide cooldown stays.
 
-These cases refuse as before, without a step-down:
+An account limit never steps the launch down. When the probe's answer, or the answer stored in an active provider-wide
+cooldown, is an account limit that names a reset, and the reset plus 60 seconds lies within
+`HOLON_LIMIT_WAIT_MAX_SECONDS`, the launch waits for it once: it logs one `Account limit:` line with the runner and
+model, the seconds, the resume time and the window, sleeps, removes the provider-wide cooldown that answer recorded and
+probes the same model again. A passing probe launches on that model with no step-down; an account limit that is still in
+force after the wait refuses, so a provider that keeps naming new resets cannot hold a launch; a model limit after the
+wait steps down as usual. Nothing is written during the wait: no branch, checkpoint or ledger row exists yet. The wait
+applies only where the step-down applies, so the unchanged cases below never wait.
 
-- an account-wide quota answer (for example "credit balance is too low", or an organisation or account limit);
-- an active provider-wide cooldown;
+These cases refuse, without a step-down and without a wait, and print the `Quota exhausted:` line, which names the reset
+and the resume time or says that no reset time was named:
+
+- an account limit that names no reset (for example "credit balance is too low"), or whose reset lies beyond the window;
+- an account limit that is still in force after the one wait;
+- an active provider-wide cooldown whose stored answer is not an account limit with a reset inside the window;
 - `--no-fallback`;
 - a runner without a ladder;
 - a model that is not on its runner's ladder;

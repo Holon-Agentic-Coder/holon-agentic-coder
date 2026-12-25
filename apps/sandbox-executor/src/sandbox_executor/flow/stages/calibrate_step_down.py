@@ -5,10 +5,9 @@ from typing import Any
 
 from sandbox_executor.flow.calibrate_retry import CalibrateFailure
 from sandbox_executor.flow.context import FlowContext
-from sandbox_executor.preflight_quota_scope import is_account_wide_quota
+from sandbox_executor.provider_limits import named_limit
 from sandbox_executor.quota_park import ExhaustedRunner, QuotaStop
 from sandbox_executor.quota_step_down import PAYLOAD_KEY, step_down_for_quota
-from sandbox_executor.review_failure import parse_reset_time
 
 _STEP_DOWNS_KEY = PAYLOAD_KEY
 
@@ -17,7 +16,8 @@ def _step_down_calibration_model(context: FlowContext, failure: CalibrateFailure
     if not context.model:
         return None
     now = datetime.now(UTC)
-    stop = QuotaStop(reset_at=parse_reset_time(failure.cause, now), account_wide=is_account_wide_quota(failure.cause))
+    named = named_limit(failure.cause, now)
+    stop = QuotaStop(reset_at=named.reset_at, account_wide=named.account_wide)
     record = step_down_for_quota(context, ExhaustedRunner(context.agent, context.model), stop, now=now)
     if record is None:
         return None

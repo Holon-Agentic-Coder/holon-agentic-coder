@@ -3,6 +3,8 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from sandbox_executor.provider_limits import limit_scope_in_text
+
 ROW_STAGE_EXECUTION = "execution"
 ROW_STAGE_REVIEW = "review"
 ROW_STAGE_CALIBRATE = "calibrate"
@@ -18,7 +20,6 @@ _KNOWN_STAGES = frozenset({ROW_STAGE_EXECUTION, ROW_STAGE_REVIEW, ROW_STAGE_CALI
 # why: harness phrases only; a bare failed, error or timed out is the delivery's own failure.
 INFRASTRUCTURE_FAILURE_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"container dispatch (?:exited|failed)", re.IGNORECASE),
-    re.compile(r"\b(?:usage|session)[ -]limit", re.IGNORECASE),
     re.compile(r"\b(?:harness|turn) time(?:d)?[ -]?out", re.IGNORECASE),
     re.compile(r"\bbudget of [\d.]+ ?s exceeded", re.IGNORECASE),
 )
@@ -41,4 +42,7 @@ def is_execution_row(record: dict[str, Any], execution_id: str = "") -> bool:
 
 def is_infrastructure_failure(record: dict[str, Any]) -> bool:
     text = " ".join(str(record.get(field) or "") for field in _FAILURE_TEXT_FIELDS)
+    # why: the harness writes a provider's limit sentence into the summary of a halted stage, so every field is read.
+    if limit_scope_in_text(text) is not None:
+        return True
     return any(pattern.search(text) for pattern in INFRASTRUCTURE_FAILURE_PATTERNS)

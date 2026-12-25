@@ -26,6 +26,8 @@ from sandbox_executor.quota_park import (
 )
 from sandbox_executor.turns import TurnResult
 
+from tests.test_provider_limits import SESSION_LIMIT
+
 NOW = datetime(2026, 11, 27, 8, 44, 37, tzinfo=UTC)
 NAMED_QUOTA = "error: 429 rate limit reached, try again in 1h45m23s."
 ACCOUNT_WIDE_QUOTA = "error: Individual quota reached\nAGY_ERROR: RESOURCE_EXHAUSTED (code 429)\nResets in 1h45m23s."
@@ -234,6 +236,28 @@ def test_park_execution_on_an_account_wide_summary_records_the_reset() -> None:
         "2026-11-27T10:30:00Z",
         "2026-11-27T10:31:00Z",
     )
+
+
+def test_a_session_limit_with_a_zoned_reset_renders_reads_back_and_parks_account_wide() -> None:
+    # why: at NOW it is 7:44pm in Melbourne, so the next 5:40pm there is on the following day, 06:40 UTC.
+    cause = rendered_quota_cause(_turn(stderr=SESSION_LIMIT), NOW)
+    assert cause == "quota (resets 2026-11-28T06:40Z): account-wide"
+
+    stop = read_quota_stop(f"Plan execution failed with exit code 3 ({cause})")
+    assert stop == QuotaStop(datetime(2026, 11, 28, 6, 40, tzinfo=UTC), account_wide=True)
+
+    payload: dict[str, Any] = {}
+    logs: list[str] = []
+    park_plan(payload, RUNNER, stop, RECORDED_AT, logs.append)
+    record = payload[PAYLOAD_KEY]
+    assert (record["status"], record["reset_at"], record["resume_after"]) == (
+        PARKED_QUOTA,
+        "2026-11-28T06:40:00Z",
+        "2026-11-28T06:41:00Z",
+    )
+    assert logs == [
+        "Stage plan parked_quota: claude-agent / claude-fable-5-2 is out of quota; resume after 2026-11-28T06:41:00Z."
+    ]
 
 
 def _reviewer(agent: str, reason: str) -> dict[str, Any]:

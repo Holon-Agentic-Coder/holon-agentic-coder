@@ -26,6 +26,15 @@ from sandbox_executor.preflight_cooldown import (
 from sandbox_executor.preflight_quota_scope import QuotaScope, classify_quota_scope, is_account_wide_quota
 from sandbox_executor.preflight_result import PreflightResult
 
+from tests.test_provider_limits import (
+    DAILY_LIMIT,
+    FABLE_LIMIT,
+    MELBOURNE,
+    ORG_SPEND_LIMIT,
+    SESSION_LIMIT,
+    WEEKLY_LIMIT,
+)
+
 
 def _ok_probe(agent: str, model: str) -> PreflightResult:
     return PreflightResult(
@@ -96,6 +105,22 @@ def test_record_cooldown_writes_atomic_redacted_marker_with_strict_permissions(i
         ("Retry-After: 99999", MAX_COOLDOWN_SECONDS),
         ("429 Too Many Requests", DEFAULT_COOLDOWN_SECONDS),
         ("Organization spending limit reached", DEFAULT_COOLDOWN_SECONDS),
+        ("rate limited; retry after 30", 30.0),
+        ("Retry after 45", 45.0),
+        ("retryAfter: 30", 30.0),
+        ("retryAfter=30", 30.0),
+        ('"retry_after": 12.5', MIN_COOLDOWN_SECONDS),
+        # why: a retry-after of zero names a reset that is already due, so the shortest cooldown is kept
+        ("Retry-After: 0", MIN_COOLDOWN_SECONDS),
+        ("Rate limit hit; try again in 20.5s", 20.5),
+        ("Usage limit reached; resets in 2.5 minutes", 150.0),
+        ("Quota exceeded; available in 0.5 hours", 1800.0),
+        ("Quota exceeded; try again after 2h 5m", MAX_COOLDOWN_SECONDS),
+        ("RESOURCE_EXHAUSTED. Please retry in 34.074824s.", pytest.approx(34.074824)),
+        # why: a duration that says how long the failed request ran names no reset
+        ("request failed after 30s: 429 rate limit", DEFAULT_COOLDOWN_SECONDS),
+        ("completed in 12s; rate limit reached", DEFAULT_COOLDOWN_SECONDS),
+        ("429 Too Many Requests (took 45 seconds)", DEFAULT_COOLDOWN_SECONDS),
     ],
 )
 def test_parse_cooldown_ttl_handles_retry_after_relative_clamping_and_default(output, expected):
@@ -107,6 +132,13 @@ def test_parse_cooldown_ttl_handles_iso_utc_reset_timestamp():
     assert parse_cooldown_ttl("Spend limit resets at 2026-11-27T22:10:00Z", now=base) == 600.0
     assert parse_cooldown_ttl("Spend limit resets at 2026-11-27T21:55:00Z", now=base) == DEFAULT_COOLDOWN_SECONDS
     assert parse_cooldown_ttl("Spend limit resets at 2026-11-28T05:00:00Z", now=base) == MAX_COOLDOWN_SECONDS
+
+
+def test_parse_cooldown_ttl_handles_iso_reset_timestamp_with_fractional_seconds_and_an_offset():
+    base = datetime(2026, 11, 27, 22, 0, 0, tzinfo=UTC).timestamp()
+    assert parse_cooldown_ttl("resets 2026-11-28T08:10:00.123+10:00", now=base) == pytest.approx(600.123)
+    assert parse_cooldown_ttl("retry after 2026-11-27T22:10:00.5Z", now=base) == pytest.approx(600.5)
+    assert parse_cooldown_ttl("resets 2026-11-28T07:55:00.123+10:00", now=base) == DEFAULT_COOLDOWN_SECONDS
 
 
 def test_read_active_cooldown_expires_and_cleans_up_marker(isolated_cooldown_home):
@@ -451,3 +483,54 @@ def test_an_active_fable_cooldown_blocks_fable_and_leaves_opus_5_6_open(isolated
     assert blocked.status is PreflightStatus.QUOTA_EXHAUSTED
     assert blocked.hint.startswith(COOLDOWN_HINT_PREFIX)
     assert active_cooldown_result("claude", "claude-opus-5-6") is None
+
+
+@pytest.mark.parametrize("message", [SESSION_LIMIT, DAILY_LIMIT, WEEKLY_LIMIT])
+def test_a_session_daily_or_weekly_limit_blocks_every_model_of_the_provider(isolated_cooldown_home, message):
+    assert is_account_wide_quota(message)
+    assert classify_quota_scope(message) is QuotaScope.PROVIDER
+
+    sync_cooldown_for_result(_quota_exhausted("claude-fable-5-2", message))
+
+    assert read_active_marker(marker_path("claude-agent")) is not None
+    assert read_active_marker(model_marker_path("claude-agent", "claude-fable-5-2")) is None
+    for model in ("claude-fable-5-2", "claude-opus-5-6", "claude-haiku-4-5"):
+        assert active_cooldown_result("claude-agent", model) is not None
+
+
+def test_a_fable_limit_blocks_only_fable(isolated_cooldown_home):
+    assert not is_account_wide_quota(FABLE_LIMIT)
+    assert classify_quota_scope(FABLE_LIMIT) is QuotaScope.MODEL
+
+    sync_cooldown_for_result(_quota_exhausted("claude-fable-5-2", FABLE_LIMIT))
+
+    assert read_active_marker(model_marker_path("claude-agent", "claude-fable-5-2")) is not None
+    assert read_active_marker(marker_path("claude-agent")) is None
+    assert active_cooldown_result("claude-agent", "claude-opus-5-6") is None
+
+
+def test_run_preflight_probe_files_a_fable_limit_for_fable_and_a_session_limit_for_the_provider(
+    isolated_cooldown_home, monkeypatch
+):
+    monkeypatch.setattr(preflight_cooldown.time, "time", lambda: 1_700_000_000.0)
+    fable_runner = _CallRecorder(subprocess.CompletedProcess(args=[], returncode=1, stdout=FABLE_LIMIT, stderr=""))
+    fable = run_preflight_probe("claude-agent", "claude-fable-5-2", timeout=5, runner_fn=fable_runner)
+    assert fable.status is PreflightStatus.QUOTA_EXHAUSTED
+    assert not os.path.exists(marker_path("claude-agent"))
+    assert os.path.exists(model_marker_path("claude-agent", "claude-fable-5-2"))
+
+    session_runner = _CallRecorder(subprocess.CompletedProcess(args=[], returncode=1, stdout=SESSION_LIMIT, stderr=""))
+    session = run_preflight_probe("claude-agent", "claude-opus-5-6", timeout=5, runner_fn=session_runner)
+    assert session.status is PreflightStatus.QUOTA_EXHAUSTED
+    assert os.path.exists(marker_path("claude-agent"))
+    assert not os.path.exists(model_marker_path("claude-agent", "claude-opus-5-6"))
+
+
+def test_a_clock_reset_with_a_zone_sets_the_cooldown_ttl():
+    five_pm_in_melbourne = datetime(2026, 12, 1, 17, 0, tzinfo=MELBOURNE).timestamp()
+    reset_at = datetime(2026, 12, 1, 17, 40, tzinfo=MELBOURNE).timestamp()
+
+    assert parse_cooldown_ttl(SESSION_LIMIT, now=five_pm_in_melbourne) == reset_at - five_pm_in_melbourne == 2400.0
+    assert parse_cooldown_ttl(DAILY_LIMIT, now=five_pm_in_melbourne) == MAX_COOLDOWN_SECONDS
+    assert parse_cooldown_ttl(ORG_SPEND_LIMIT, now=five_pm_in_melbourne) == MAX_COOLDOWN_SECONDS
+    assert parse_cooldown_ttl(FABLE_LIMIT, now=five_pm_in_melbourne) == DEFAULT_COOLDOWN_SECONDS

@@ -6,6 +6,7 @@ from typing import Any
 from sandbox_executor.preflight_filesystem_denied import filesystem_denied_hint
 from sandbox_executor.preflight_model_error import is_model_error
 from sandbox_executor.preflight_result import PreflightResult, PreflightStatus
+from sandbox_executor.provider_limits import limit_scope_in_text, limit_scope_of_probe
 
 _EXPECTED_REPLY_RE = re.compile(r"^\s*OK[.!]?\s*$", re.MULTILINE | re.IGNORECASE)
 _MAX_NOT_LOGGED_IN_RETRIES = 1
@@ -41,17 +42,7 @@ HINTS: dict[PreflightStatus, str] = {
     ),
 }
 
-_PATTERNS: tuple[tuple[PreflightStatus, re.Pattern[str]], ...] = (
-    (
-        PreflightStatus.QUOTA_EXHAUSTED,
-        re.compile(
-            r"(?:HTTP|status|code|error)[\s:=]*429\b|\b429\b\W*(?:too\s+many|quota|rate|resource)|RESOURCE_EXHAUSTED"
-            r"|quota\s+(?:exceeded|exhausted)|exceeded\s+(?:your|the)\s+(?:current\s+)?quota"
-            r"|rate[\s_-]?limit(?:ed)?|too\s+many\s+requests|usage\s+limit"
-            r"|spend(?:ing)?\s+limit|billing\s+(?:hard\s+)?limit|credit\s+balance\s+is\s+too\s+low|out\s+of\s+credits",
-            re.IGNORECASE,
-        ),
-    ),
+_CREDENTIAL_PATTERNS: tuple[tuple[PreflightStatus, re.Pattern[str]], ...] = (
     (
         PreflightStatus.NOT_LOGGED_IN,
         re.compile(
@@ -83,7 +74,9 @@ def classify_probe_output(exit_code: int | None, output: str) -> PreflightStatus
         return PreflightStatus.IMAGE_MISSING
     if exit_code == 0 and _EXPECTED_REPLY_RE.search(text):
         return PreflightStatus.OK
-    for status, pattern in _PATTERNS:
+    if limit_scope_of_probe(exit_code, text) is not None:
+        return PreflightStatus.QUOTA_EXHAUSTED
+    for status, pattern in _CREDENTIAL_PATTERNS:
         if pattern.search(text):
             return status
     if exit_code == 0 and text.strip():
@@ -102,7 +95,10 @@ def probe_failure_hint(status: PreflightStatus, output: str, image: str) -> str 
 
 
 def matching_statuses(text: str) -> set[PreflightStatus]:
-    return {status for status, pattern in _PATTERNS if pattern.search(text)}
+    statuses = {status for status, pattern in _CREDENTIAL_PATTERNS if pattern.search(text)}
+    if limit_scope_in_text(text) is not None:
+        statuses.add(PreflightStatus.QUOTA_EXHAUSTED)
+    return statuses
 
 
 def _is_retryable_unknown(result: PreflightResult) -> bool:

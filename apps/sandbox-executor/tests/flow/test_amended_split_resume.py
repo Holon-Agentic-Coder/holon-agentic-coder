@@ -39,61 +39,10 @@ from tests.cli.test_flow_amend_in_place import (
     repos,
 )
 from tests.flow.decomposition_fakes import AGENT, MODEL, UNSYNCED_GATE, child_branch, publish_child
+from tests.flow.test_sub_intent_records import ITEMS
 from tests.process_helpers import checked_git
 
 __all__ = ["repos"]
-
-ITEMS = [
-    {"slug": "merged-child", "goal": "Add the parser"},
-    {"slug": "halted-child", "goal": "Add the lexer", "description": "Lexer work"},
-    {"slug": "pending-child", "description": "Wire the CLI"},
-]
-FIRST = {"goal": "First amended goal", "constraints": ["First constraint"], "acceptance_criteria": ["First check"]}
-SECOND = {"goal": "Second amended goal", "constraints": ["Second constraint"], "acceptance_criteria": ["Second check"]}
-
-
-def _payload(amendment: dict[str, Any] | None = None) -> dict[str, Any]:
-    payload: dict[str, Any] = {"sub_intents": [dict(item) for item in ITEMS]}
-    if amendment is not None:
-        payload[_PARENT_AMENDMENT_KEY] = amendment
-    return payload
-
-
-def test_a_child_not_merged_receives_the_amended_parent_section_after_its_own_goal():
-    item = sub_intent_item(_payload(FIRST), {"index": 3, "status": PENDING})
-
-    assert item["goal"] == (
-        "Wire the CLI\n\nAmended parent intent:\nGoal: First amended goal\nConstraints:\n- First constraint\n"
-        "Acceptance criteria:\n- First check"
-    )
-    assert item["description"] == "Wire the CLI"
-
-
-def test_a_merged_child_and_a_payload_without_amendment_keep_the_recorded_item():
-    assert sub_intent_item(_payload(FIRST), {"index": 1, "status": MERGED}) == ITEMS[0]
-    assert sub_intent_item(_payload(), {"index": 2, "status": PENDING}) == ITEMS[1]
-
-
-def test_a_second_amendment_replaces_the_first_and_never_rewrites_the_recorded_items():
-    payload = _payload(FIRST)
-    sub_intent_item(payload, {"index": 2, "status": PENDING})
-    payload[_PARENT_AMENDMENT_KEY] = SECOND
-
-    goal = sub_intent_item(payload, {"index": 2, "status": PENDING})["goal"]
-
-    assert goal.count("Amended parent intent:") == 1
-    assert "Second amended goal" in goal
-    assert "First" not in goal
-    assert payload["sub_intents"] == ITEMS
-
-
-def test_a_goal_that_merely_mentions_an_amendment_is_kept_whole():
-    payload = {"sub_intents": [{"slug": "a", "goal": "Amended parent intent handling"}], _PARENT_AMENDMENT_KEY: FIRST}
-
-    assert sub_intent_item(payload, {"index": 1, "status": PENDING})["goal"].startswith(
-        "Amended parent intent handling\n\nAmended parent intent:\nGoal: First amended goal"
-    )
-
 
 AMENDED_CONSTRAINTS = ["Keep the greeting in one module"]
 MERGED_CHILD = child_branch(_PLAN_BRANCH, 1797597001)
@@ -281,6 +230,51 @@ def test_a_dry_run_decides_and_reports_alike_and_writes_nothing(split: InPlaceRe
     assert dry_args.from_stage == real_args.from_stage == KEPT_STAGE
     assert _messages(dry) == _messages(real)
     assert _child_goal(dry, 2) == _child_goal(real, 2)
+
+
+def test_replanning_amendment_of_a_decomposed_plan_is_recorded_as_a_split_amendment(repos: InPlaceRepos) -> None:
+    context = repos.checkpoint_context()
+    progress = [{"index": 1, "slug": "child", "intent_branch": child_branch(_PLAN_BRANCH, 1797596000)}]
+    context.stage_results[FlowStage.EXECUTE.value] = StageResult(
+        FlowStage.EXECUTE,
+        StageStatus.FAILED,
+        payload={"decomposed": True, "children_progress": progress, "plan_branch": _PLAN_BRANCH},
+    )
+    repos.write_checkpoint(context)
+
+    amended = repos.amend(_amended(acceptance_criteria=_AMENDED_CRITERIA))
+
+    assert amended.intent_data[_SPLIT_AMENDMENT_KEY]["amended_fields"] == ["acceptance_criteria"]
+    assert AMENDMENT_IN_PLACE_KEY not in amended.intent_data
+    assert _SPLIT_AMENDMENT_KEY in repos.newest_intent_row(_EXECUTION_BRANCH)
+    assert AMENDMENT_IN_PLACE_KEY not in repos.newest_intent_row(_EXECUTION_BRANCH)
+
+
+def test_sub_intent_goal_amendment_is_refused_before_any_write(repos: InPlaceRepos) -> None:
+    context = repos.checkpoint_context()
+    context.intent_data["parent_intent_id"] = "I-1797595000-parent"
+    repos.write_checkpoint(context)
+
+    message = repos.refusal(_amended(goal=_AMENDED_GOAL, scope=["src/app.py"]))
+
+    assert "field(s) goal of the sub-intent flow" in message
+    assert "Nothing was written" in message
+
+
+def test_changed_immutable_lineage_field_is_refused_with_nothing_written(repos: InPlaceRepos) -> None:
+    message = repos.refusal(_amended(goal=_AMENDED_GOAL, target_branch="release"))
+
+    assert "immutable lineage field(s): target_branch" in message
+
+
+def test_later_resume_with_the_unchanged_intent_file_reports_no_difference(repos: InPlaceRepos) -> None:
+    repos.amend(_amended(goal=_AMENDED_GOAL))
+    written_before = repos.written_state()
+
+    context = repos.amend(_amended(goal=_AMENDED_GOAL), amend_intent=False)
+
+    assert context.intent_amended is False
+    assert repos.written_state() == written_before
 
 
 def _as_sub_intent_flow(flow: InPlaceRepos, context: FlowContext) -> None:

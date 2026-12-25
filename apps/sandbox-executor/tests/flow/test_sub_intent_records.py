@@ -1,11 +1,15 @@
 from __future__ import annotations
 
 import json
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import pytest
 from sandbox_executor.entrypoint import execution_workspace, intent_creator
+from sandbox_executor.flow import FlowContext, FlowStage, StageResult, StageStatus, run_plan_stage
+from sandbox_executor.flow.checkpoint_discovery import get_default_checkpoint_path
+from sandbox_executor.flow.child_progress import _PARENT_AMENDMENT_KEY, MERGED, PENDING, sub_intent_item
 from sandbox_executor.flow.sub_intent_records import (
     _fetch_child_branches,
     _list_sub_intent_records,
@@ -17,11 +21,21 @@ from sandbox_executor.intent_assumption_rules import default_assumptions_fields
 from sandbox_executor.ledger import read_merged_rows_at_ref
 
 from tests.flow.decomposition_fakes import child_branch, publish_child, publish_intent_row
-from tests.flow.helpers import _git
+from tests.flow.helpers import _dispatch_context, _git
+from tests.flow.stages.test_plan_child import CHILD as PLANNED_CHILD
+from tests.flow.stages.test_plan_child import PARENT, SCOPED_INTENT, _ChildPlanner
+from tests.flow.test_amended_resume_cases import AMENDED_GOAL
 from tests.git_global_isolation import isolate_git_global_config
 
 PLAN = "I-1-root/P-2-CLA-CO5.5/_"
 CHILD = child_branch(PLAN, 3)
+ITEMS = [
+    {"slug": "merged-child", "goal": "Add the parser"},
+    {"slug": "halted-child", "goal": "Add the lexer", "description": "Lexer work"},
+    {"slug": "pending-child", "description": "Wire the CLI"},
+]
+FIRST = {"goal": "First amended goal", "constraints": ["First constraint"], "acceptance_criteria": ["First check"]}
+SECOND = {"goal": "Second amended goal", "constraints": ["Second constraint"], "acceptance_criteria": ["Second check"]}
 
 
 def _row(branch: str, slug: str, acceptance: str = "done") -> dict[str, Any]:
@@ -103,6 +117,49 @@ def test_a_record_carrying_the_amended_parent_section_matches_its_own_item_ahead
     assert {index: record.branch for index, record in matched.items()} == {1: "a/_", 2: "b/_"}
 
 
+def _payload(amendment: dict[str, Any] | None = None) -> dict[str, Any]:
+    payload: dict[str, Any] = {"sub_intents": [dict(item) for item in ITEMS]}
+    if amendment is not None:
+        payload[_PARENT_AMENDMENT_KEY] = amendment
+    return payload
+
+
+def test_a_child_not_merged_receives_the_amended_parent_section_after_its_own_goal():
+    item = sub_intent_item(_payload(FIRST), {"index": 3, "status": PENDING})
+
+    assert item["goal"] == (
+        "Wire the CLI\n\nAmended parent intent:\nGoal: First amended goal\nConstraints:\n- First constraint\n"
+        "Acceptance criteria:\n- First check"
+    )
+    assert item["description"] == "Wire the CLI"
+
+
+def test_a_merged_child_and_a_payload_without_amendment_keep_the_recorded_item():
+    assert sub_intent_item(_payload(FIRST), {"index": 1, "status": MERGED}) == ITEMS[0]
+    assert sub_intent_item(_payload(), {"index": 2, "status": PENDING}) == ITEMS[1]
+
+
+def test_a_second_amendment_replaces_the_first_and_never_rewrites_the_recorded_items():
+    payload = _payload(FIRST)
+    sub_intent_item(payload, {"index": 2, "status": PENDING})
+    payload[_PARENT_AMENDMENT_KEY] = SECOND
+
+    goal = sub_intent_item(payload, {"index": 2, "status": PENDING})["goal"]
+
+    assert goal.count("Amended parent intent:") == 1
+    assert "Second amended goal" in goal
+    assert "First" not in goal
+    assert payload["sub_intents"] == ITEMS
+
+
+def test_a_goal_that_merely_mentions_an_amendment_is_kept_whole():
+    payload = {"sub_intents": [{"slug": "a", "goal": "Amended parent intent handling"}], _PARENT_AMENDMENT_KEY: FIRST}
+
+    assert sub_intent_item(payload, {"index": 1, "status": PENDING})["goal"].startswith(
+        "Amended parent intent handling\n\nAmended parent intent:\nGoal: First amended goal"
+    )
+
+
 def _create_intent(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, host: Path, **fields: Any) -> None:
     intent_file = tmp_path / "intent.json"
     intent_file.write_text(json.dumps({**default_assumptions_fields(), **fields}), encoding="utf-8")
@@ -146,3 +203,45 @@ def test_an_intent_without_a_sub_intent_keeps_its_commit_message(flow_repos, tmp
     message = _git(host, "log", "-1", "--format=%B")
     assert message.startswith("intent: created I-9-plain/_\n\nDescription:\nd\n\nGoal:\ng\n")
     assert "Sub-intent" not in message and "Acceptance" not in message
+
+
+@dataclass
+class _ChildFlow:
+    agents: _ChildPlanner
+    context: FlowContext
+    origin: Path
+    host: Path
+
+    def plan(self) -> StageResult:
+        result = run_plan_stage(self.context)
+        self.context.stage_results[FlowStage.PLAN.value] = result
+        return result
+
+
+@pytest.fixture
+def child_flow(flow_repos: tuple[Path, Path], tmp_path: Path) -> _ChildFlow:
+    host, origin = flow_repos
+    _git(host, "push", "-q", "origin", f"origin/main:refs/heads/{PARENT}")
+    fields = {**SCOPED_INTENT, "sub_intent": {"slug": "parser", "acceptance": SCOPED_INTENT["goal"]}}
+    publish_intent_row(host, PLANNED_CHILD, PARENT, **fields)
+    agents = _ChildPlanner(tmp_path, origin, plans=[(2.0, "")])
+    context = _dispatch_context(host, agents, intent_branch=PLANNED_CHILD)
+    context.intent_data = {**context.intent_data, **fields}
+    context.checkpoint_path = get_default_checkpoint_path(str(host), PLANNED_CHILD.removesuffix("/_"))
+    return _ChildFlow(agents, context, origin, host)
+
+
+def test_case_c_child_flow_never_adopts_pre_amendment_plan(child_flow: _ChildFlow) -> None:
+    assert child_flow.plan().status == StageStatus.SUCCESS
+    assert child_flow.agents.planner_calls == 1
+    amended = {**SCOPED_INTENT, "goal": AMENDED_GOAL, "status": "amended", "amended_at": "2026-12-24T00:00:00Z"}
+    publish_intent_row(child_flow.host, PLANNED_CHILD, PLANNED_CHILD, **amended)
+    child_flow.context.intent_data["goal"] = AMENDED_GOAL
+
+    result = child_flow.plan()
+
+    assert result.status == StageStatus.SUCCESS, result.error
+    assert child_flow.agents.planner_calls == 2
+    assert any(
+        f"plan branch '{PLANNED_CHILD}' predates the amendment of goal" in line for line in child_flow.context.logs
+    )

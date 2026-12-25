@@ -15,7 +15,8 @@ from sandbox_executor.entrypoint.test_failure_classify import ShortSummaryRunner
 from sandbox_executor.entrypoint.test_failure_loop import measure_selection
 from sandbox_executor.entrypoint.test_measurement import TestMeasurement
 from sandbox_executor.flow import FlowContext, FlowStage, PipelineEngine, StageResult, StageStatus
-from sandbox_executor.flow.checkpoint import load_checkpoint
+from sandbox_executor.flow.checkpoint import FlowCheckpoint, load_checkpoint
+from sandbox_executor.flow.checkpoint_discovery import get_default_checkpoint_path
 from sandbox_executor.flow.review import consolidated_verification, local_tests, streaming_dispatch
 from sandbox_executor.flow.stages import child_parent_sync, codemod_executor
 from sandbox_executor.flow.stages.child_parent_sync import _sync_and_retest_child
@@ -27,7 +28,9 @@ from sandbox_executor.last_test_run import (
     last_failed_tests,
 )
 
+from tests.flow.decomposition_fakes import decomposed_flow
 from tests.flow.stages import test_child_parent_sync as child_sync_tests
+from tests.flow.stages.test_children import _decomposed_context, _resume_execute_stage
 from tests.process_helpers import checked_git
 
 ready = child_sync_tests.ready
@@ -358,3 +361,103 @@ def test_a_passing_verification_of_another_tree_keeps_the_names_of_a_failing_loc
     assert consolidated_verification._verify_consolidated_tree(str(consolidated_tree)).tests_passed is True
     halt = StageResult(stage=FlowStage.REVIEW, status=StageStatus.HALTED_FOR_HUMAN, error="local tests failed")
     assert_names_logged_and_saved(record_halt(tmp_path / "halt", halt), FlowStage.REVIEW)
+
+
+FIRST_HALT_ID = "tests/test_app.py::test_first_halt"
+SECOND_HALT_ID = "tests/test_app.py::test_second_halt"
+
+
+@pytest.fixture
+def saved_execute_payloads(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    saved: list[str] = []
+    save = FlowCheckpoint.save
+
+    def save_and_capture(checkpoint: FlowCheckpoint, *args: Any, **kwargs: Any) -> Path:
+        path = save(checkpoint, *args, **kwargs)
+        execute = json.loads(Path(path).read_text(encoding="utf-8"))["context"]["stage_results"].get("execute")
+        saved.append(json.dumps(execute["payload"] if execute else {}))
+        return path
+
+    monkeypatch.setattr(FlowCheckpoint, "save", save_and_capture)
+    return saved
+
+
+def halt_the_second_child_re_test_on(test_process: FakeTestProcess, failed_id: str) -> None:
+    test_process.outputs += [(0, PASSING_OUTPUT), (1, pytest_output(failed_id))]
+
+
+def test_a_resume_that_halts_again_records_and_logs_only_the_names_of_this_halt(
+    flow_repos, tmp_path, test_process, saved_execute_payloads
+):
+    host, origin = flow_repos
+    ctx, agents = _decomposed_context(host, origin, tmp_path)
+    halt_the_second_child_re_test_on(test_process, FIRST_HALT_ID)
+
+    with decomposed_flow(origin, tmp_path) as _reviews, pytest.MonkeyPatch.context() as real_seam:
+        real_seam.setattr(child_parent_sync, "run_synced_head_tests", None)
+        halted = PipelineEngine(ctx).run()["execute"]
+        test_process.outputs.append((1, pytest_output(SECOND_HALT_ID)))
+        saves_before_resume = len(saved_execute_payloads)
+        resumed = _resume_execute_stage(host, agents)
+
+    assert halted.payload["failed_tests"] == {"names": [FIRST_HALT_ID], "omitted": 0}
+    restored = load_checkpoint(get_default_checkpoint_path(str(host), "budget-test")).context
+    execute = restored.stage_results["execute"]
+    assert resumed.status == execute.status == StageStatus.FAILED
+    assert execute.payload["failed_tests"] == {"names": [SECOND_HALT_ID], "omitted": 0}
+    assert execute.payload["children_progress"][1]["failed_tests"] == {"names": [SECOND_HALT_ID], "omitted": 0}
+    assert not any(FIRST_HALT_ID in saved for saved in saved_execute_payloads[saves_before_resume:])
+    assert any(f"Stage 'execute' halted: failed tests: {SECOND_HALT_ID}" in line for line in restored.logs)
+
+
+@pytest.mark.parametrize("resume_outcome", ["merge-refused", "passes"])
+def test_a_resume_that_does_not_halt_on_tests_leaves_no_earlier_names_in_any_checkpoint(
+    flow_repos, tmp_path, test_process, saved_execute_payloads, resume_outcome
+):
+    host, origin = flow_repos
+    ctx, agents = _decomposed_context(host, origin, tmp_path)
+    halt_the_second_child_re_test_on(test_process, FIRST_HALT_ID)
+
+    with decomposed_flow(origin, tmp_path) as reviews, pytest.MonkeyPatch.context() as real_seam:
+        real_seam.setattr(child_parent_sync, "run_synced_head_tests", None)
+        halted = PipelineEngine(ctx).run()["execute"]
+        test_process.outputs.append((0, PASSING_OUTPUT))
+        reviews.gh.checks_bucket = "fail" if resume_outcome == "merge-refused" else "pass"
+        saves_before_resume = len(saved_execute_payloads)
+        resumed = _resume_execute_stage(host, agents)
+
+    assert halted.payload["failed_tests"] == {"names": [FIRST_HALT_ID], "omitted": 0}
+    expected_status = StageStatus.FAILED if resume_outcome == "merge-refused" else StageStatus.SUCCESS
+    assert resumed.status == expected_status, resumed.error
+    assert len(saved_execute_payloads) > saves_before_resume
+    assert not any(FIRST_HALT_ID in saved for saved in saved_execute_payloads[saves_before_resume:])
+    restored = load_checkpoint(get_default_checkpoint_path(str(host), "budget-test")).context
+    assert "failed_tests" not in restored.stage_results["execute"].payload
+    assert not any("failed_tests" in entry for entry in restored.stage_results["execute"].payload["children_progress"])
+
+
+def test_a_child_flow_halted_by_failing_tests_gives_their_names_to_the_parent_checkpoint(
+    flow_repos, tmp_path, test_process
+):
+    host, origin = flow_repos
+    ctx, _agents = _decomposed_context(host, origin, tmp_path)
+    test_process.outputs.append((1, pytest_output(FIRST_HALT_ID)))
+    child_review_tree = tmp_path / "child-review"
+    child_review_tree.mkdir()
+
+    def run_the_child_review_tests(child: FlowContext, _number: int) -> None:
+        if child.intent_data.get("slug") == child_sync_tests.SECOND:
+            measure_selection(str(child_review_tree))
+
+    with decomposed_flow(origin, tmp_path, fail_once_for=child_sync_tests.SECOND) as reviews:
+        reviews.while_reviewing = run_the_child_review_tests
+        halted = PipelineEngine(ctx).run()["execute"]
+
+    expected = {"names": [FIRST_HALT_ID], "omitted": 0}
+    restored = load_checkpoint(get_default_checkpoint_path(str(host), "budget-test")).context
+    execute = restored.stage_results["execute"]
+    assert halted.status == execute.status == StageStatus.FAILED
+    assert execute.payload["children_progress"][1]["failed_tests"] == expected
+    assert execute.payload["failed_tests"] == expected
+    assert any(f"Stage 'execute' halted: failed tests: {FIRST_HALT_ID}" in line for line in restored.logs)
+    assert test_process.commands == [["uv", "run", "task", "test"]]

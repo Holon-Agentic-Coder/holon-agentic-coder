@@ -52,9 +52,9 @@ def _halt_failed_tests(result: StageResult) -> dict[str, Any] | None:
 
 
 def _attach_failed_tests(context: FlowContext, stage: FlowStage, result: StageResult) -> None:
-    if result.status not in _HALTED_STATUSES or _FAILED_TESTS_KEY in result.payload:
-        return
-    if (record := _halt_failed_tests(result)) is None:
+    if _FAILED_TESTS_KEY in result.payload:
+        result.payload = {key: value for key, value in result.payload.items() if key != _FAILED_TESTS_KEY}
+    if result.status not in _HALTED_STATUSES or (record := _halt_failed_tests(result)) is None:
         return
     result.payload = {**result.payload, _FAILED_TESTS_KEY: record}
     failed = FailedTests(tuple(record["names"]), record["omitted"])

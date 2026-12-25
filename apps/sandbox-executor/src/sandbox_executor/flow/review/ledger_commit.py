@@ -11,6 +11,7 @@ from sandbox_executor.entrypoint.execution_workspace import ENGINE_OWNED_LEDGER_
 from sandbox_executor.flow.context import FlowContext, StageResult, StageStatus
 from sandbox_executor.flow.github.merge import PROTECTED_BRANCHES, _bare_branch
 from sandbox_executor.flow.host_remote import HostRemoteError, push_commit, remote_error
+from sandbox_executor.flow.review.background_stage_lifetime import close_stage_measurement
 from sandbox_executor.flow.review.git_identity import REVIEW_GIT_ENV
 from sandbox_executor.git import run_git
 from sandbox_executor.ledger.fragments import PENDING_DIR_REL, select_ledger_commit_paths
@@ -318,6 +319,7 @@ def _close_review_stage(
 ) -> None:
     closed = False
     try:
+        close_stage_measurement(context)
         if on_branch:
             # why: restoring first re-attaches a HEAD left detached at the tip, so its rows are committed, not skipped.
             restore(context.target_worktree, on_branch[0], "Stage 4 review loop", context.log, run_git)

@@ -3,6 +3,7 @@ from __future__ import annotations
 import functools
 import logging
 import os
+import threading
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -22,11 +23,18 @@ from sandbox_executor.entrypoint.test_failure_record import (
     STAGE_4,
     record_test_failure,
 )
-from sandbox_executor.entrypoint.test_measurement import TestMeasurement, configured_timeout
+from sandbox_executor.entrypoint.test_measurement import (
+    TestMeasurement,
+    configured_timeout,
+    run_in_process_group,
+    run_test_task,
+)
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.dispatch import _test_evidence
 from sandbox_executor.flow.github.adapter import PR_HEAD_TIMEOUT_SECONDS, GitHubAdapter
 from sandbox_executor.flow.review import background_test_measurement as background_run
+from sandbox_executor.flow.review.background_code_state import git_head
+from sandbox_executor.flow.review.background_stage_lifetime import ensure_stage_measurement
 from sandbox_executor.flow.review.head_test_evidence import (
     TEST_SOURCE_CI_HEAD,
     TEST_SOURCE_RESOLVER_EVIDENCE,
@@ -42,6 +50,7 @@ from sandbox_executor.flow.review.head_test_evidence import (
     _LocalTestOutcome,
     _needs_pr_head,
     choose_evidence,
+    head_pre_existing_ids,
     stage_3_pre_existing_ids,
 )
 from sandbox_executor.flow.review.head_test_evidence import has_pass_marker as has_pass_marker
@@ -76,9 +85,16 @@ def _measure_with_short_summary(repo_dir: str, **targeted: Any) -> TestMeasureme
 run_measurement: Callable[..., TestMeasurement] = _measure_with_short_summary
 
 
+def _measure_background_suite(checkout: str, runner: ShortSummaryRunner, cancelled: threading.Event) -> TestMeasurement:
+    measurement = run_test_task(checkout, runner=runner, cancelled=cancelled)
+    return _MeasurementWithOutput(**vars(measurement), full_output=runner.last_output or measurement.output_excerpt)
+
+
 def background_suite() -> background_run.BackgroundSuite:
     wait = background_run.suite_wait_bound(configured_timeout())
-    return background_run.BackgroundSuite(_measure_with_short_summary, ShortSummaryRunner, TestMeasurement, wait)
+    return background_run.BackgroundSuite(
+        _measure_background_suite, ShortSummaryRunner, TestMeasurement, wait, run_in_process_group
+    )
 
 
 FailureLoopFactory = Callable[[], "TestFailureLoop | None"]
@@ -88,11 +104,6 @@ _targeted_request = functools.partial(_review_test_request, changed_paths_since=
 def _measured_with_output(repo_dir: str, **targeted: Any) -> tuple[TestMeasurement, str]:
     measurement = run_measurement(repo_dir, **targeted)
     return measurement, getattr(measurement, "full_output", "") or measurement.output_excerpt
-
-
-def _git_head(repo_dir: str) -> str:
-    res = run_git(["rev-parse", "HEAD"], cwd=repo_dir, check=False)
-    return res.stdout.strip() if res.returncode == 0 else ""
 
 
 def _default_review_failure_loop(repo_dir: str, context: FlowContext) -> TestFailureLoop:
@@ -108,7 +119,7 @@ def _default_review_failure_loop(repo_dir: str, context: FlowContext) -> TestFai
             execution_id=next((part for part in branch.split("/") if part.startswith("E-")), ""),
         ),
         stage=STAGE_4,
-        head_sha=functools.partial(_git_head, repo_dir),
+        head_sha=functools.partial(git_head, repo_dir),
         # why: the Stage 4 resolver is the fix turn; the gate only feeds it the evidence.
         fix_turn=None,
         checkpoint_path=context.checkpoint_path,
@@ -118,18 +129,6 @@ def _default_review_failure_loop(repo_dir: str, context: FlowContext) -> TestFai
 
 # why: a seam tests replace, so a scripted failing head starts no diagnosis re-run.
 _review_failure_loop: Callable[[str, FlowContext], TestFailureLoop | None] = _default_review_failure_loop
-
-
-def _head_pre_existing_ids(repo_dir: str, loop: TestFailureLoop, outcome: LoopOutcome) -> tuple[str, ...]:
-    base_rerun = getattr(getattr(loop, "ports", None), "base_rerun", None)
-    target_ref = getattr(base_rerun, "target_ref", None) or "main"
-    failing_ids = outcome.failing_ids
-    if not pre_existing_untouched(repo_dir, target_ref, outcome.classification, failing_ids, outcome.diagnosis):
-        return ()
-    failed, errored = outcome.measurement.failed, outcome.measurement.errored
-    if failed is None or errored is None or failed + errored != len(failing_ids):
-        return ()
-    return failing_ids
 
 
 class _ReviewLocalTests:
@@ -165,7 +164,7 @@ class _ReviewLocalTests:
             outcome = self.loop_outcomes[head] = loop.run(
                 measurement, getattr(measurement, "full_output", "") or measurement.output_excerpt
             )
-            if pre_existing := _head_pre_existing_ids(self._repo_dir, loop, outcome):
+            if pre_existing := head_pre_existing_ids(self._repo_dir, loop, outcome, pre_existing_untouched):
                 self.pre_existing_failures[head] = pre_existing
         except Exception:
             # why: a broken diagnosis must not end the review; the failed measurement still feeds the CI finding.
@@ -220,7 +219,7 @@ class _ReviewTestGate:
 
         self._tester = _ReviewLocalTests(repo_dir, failure_loop=lambda: _review_failure_loop(repo_dir, context))
         self._tester.targeted = functools.partial(_targeted_request, context, repo_dir)
-        self._tester.background = background_run.attached_measurement(context)
+        self._tester.background = ensure_stage_measurement(context, repo_dir, background_suite)
         self._resolver_heads: set[str] = set()
         self._resolver_passed_heads: set[str] = set()
         self._resolver_measured_heads: set[str] = set()
@@ -269,8 +268,6 @@ class _ReviewTestGate:
             self._tester._cache[new_head] = self._tester._cache[old_head]
         if old_head in self._tester.pre_existing_failures:
             self._tester.pre_existing_failures[new_head] = self._tester.pre_existing_failures[old_head]
-        if self._tester.background is not None:
-            self._tester.background.advance(old_head, new_head)
         if self.stage_3_head == old_head:
             self.stage_3_head = new_head
 
@@ -315,7 +312,8 @@ class _ReviewTestGate:
                 current_head=current_head,
                 pr_head_sha=pr_head,
                 resolver_heads=frozenset(self._resolver_heads),
-                background_heads=self._tester.background.heads if self._tester.background else frozenset(),
+                background_current=self._tester.background is not None
+                and self._tester.background.measures(current_head),
             )
         )
         _discard_stale_github_pass(ci_status, source)

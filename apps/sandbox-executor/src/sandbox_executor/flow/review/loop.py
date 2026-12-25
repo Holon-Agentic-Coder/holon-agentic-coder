@@ -21,10 +21,9 @@ from sandbox_executor.flow.github.adapter import (
 from sandbox_executor.flow.github.ci_wait import CiWaitResult, is_pending_only, settle_pending_ci
 from sandbox_executor.flow.github.forge import GitForge
 from sandbox_executor.flow.review import budget_window, carried_findings, ledger_commit
-from sandbox_executor.flow.review.background_test_measurement import run_with_background_measurement
 from sandbox_executor.flow.review.ci_inspection import CiInspectionInputs
 from sandbox_executor.flow.review.head_test_evidence import _CI_WAIT_EXHAUSTED_KEY
-from sandbox_executor.flow.review.local_tests import _ReviewTestGate, background_suite
+from sandbox_executor.flow.review.local_tests import _ReviewTestGate
 from sandbox_executor.flow.review.loop_finalize import _build_consensus_data as _build_consensus_data
 from sandbox_executor.flow.review.loop_finalize import _build_loop_result as _build_loop_result
 from sandbox_executor.flow.review.loop_finalize import _finalize_loop
@@ -330,8 +329,7 @@ def _run_engine_review_loop(context: FlowContext, *, github: GitForge | None = N
         context.log(f"[Review Loop] Not dispatching: {err}")
         consensus = {"approved": False, "score": 0.0, "iterations": done, "passes": 0, "status": "failed"}
         return {"consensus": consensus, "total_iterations": done, "error": err, "accounting": accounting_of(context)}
-    review = functools.partial(
-        run_review_loop,
+    loop_res = run_review_loop(
         context=context,
         target=context.execution_branch,
         max_iterations=remaining,
@@ -341,7 +339,6 @@ def _run_engine_review_loop(context: FlowContext, *, github: GitForge | None = N
         github=github,
         reviewer_concurrency=resolve_reviewer_concurrency(context),
     )
-    loop_res = run_with_background_measurement(context, review, background_suite)
     budget_window._record_engine_loop_iterations(context, loop_res)
     if "open_findings" in loop_res:
         context.carried_review_findings = list(loop_res["open_findings"])

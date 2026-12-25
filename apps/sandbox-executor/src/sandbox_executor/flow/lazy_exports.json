@@ -806,22 +806,44 @@
     "record_pipeline_gate",
     "reusable_approved_reviewers"
   ],
+  "sandbox_executor.flow.review.background_code_state": [
+    "LEDGER_PLAN_EXECUTION_PREFIXES",
+    "git_head",
+    "same_code_state"
+  ],
   "sandbox_executor.flow.review.background_measurement_record": [
     "BACKGROUND",
     "BACKGROUND_PENDING",
     "BackgroundResult",
     "STEP_NAME",
+    "background_suite_deferred",
     "background_summary_row",
+    "is_passing_row",
     "record_background_result",
     "recorded_background_rows",
     "recorded_passing_row",
     "worktree_execution_rows"
   ],
+  "sandbox_executor.flow.review.background_stage_lifetime": [
+    "STAGE_MEASUREMENT_ATTR",
+    "close_stage_measurement",
+    "deferred_commit",
+    "ensure_stage_measurement",
+    "stage_measurement"
+  ],
+  "sandbox_executor.flow.review.background_suite_process": [
+    "CHECKOUT_DIR_PREFIX",
+    "CHECKOUT_NAME",
+    "SUITE_RECORD_FILE",
+    "SuiteProcess",
+    "process_start_time",
+    "remove_checkout",
+    "stop_left_behind",
+    "suite_record_path"
+  ],
   "sandbox_executor.flow.review.background_test_measurement": [
     "BackgroundSuite",
     "BackgroundTestMeasurement",
-    "attached_measurement",
-    "run_with_background_measurement",
     "suite_wait_bound"
   ],
   "sandbox_executor.flow.review.carried_findings": [
@@ -994,6 +1016,7 @@
     "TEST_SOURCE_STAGE_3",
     "choose_evidence",
     "has_pass_marker",
+    "head_pre_existing_ids",
     "stage_3_pre_existing_ids"
   ],
   "sandbox_executor.flow.review.ids": [

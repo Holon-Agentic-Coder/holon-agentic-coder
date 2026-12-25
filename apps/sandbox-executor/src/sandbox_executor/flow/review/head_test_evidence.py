@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -38,7 +38,7 @@ class HeadEvidenceDecisionInput:
     current_head: str
     pr_head_sha: str | None = None
     resolver_heads: frozenset[str] = frozenset()
-    background_heads: frozenset[str] = frozenset()
+    background_current: bool = False
 
 
 def _is_ci_head_passing(ci_status: dict[str, Any], current_head: str, pr_head_sha: str | None) -> bool:
@@ -95,8 +95,8 @@ def _attach_stage_3_counts(ci_status: dict[str, Any], stage_3: dict[str, Any] | 
 
 def choose_evidence(inp: HeadEvidenceDecisionInput) -> str:
     current_head = inp.current_head
-    # why: the background suite run of this head gates it even over green CI, so a pending run is waited for.
-    if current_head and current_head in inp.background_heads:
+    # why: the background suite run of this code state gates it even over green CI, so a pending run is waited for.
+    if current_head and inp.background_current:
         return TEST_SOURCE_REVIEW_LOCAL
 
     if current_head and current_head in inp.resolver_heads:
@@ -132,6 +132,20 @@ def stage_3_pre_existing_ids(stage_3: Mapping[str, Any], pre_existing_classifica
     if failed + errored != len(ids):
         return []
     return list(ids)
+
+
+def head_pre_existing_ids(
+    repo_dir: str, loop: Any, outcome: Any, untouched: Callable[[str, str, str, tuple[str, ...], Any], bool]
+) -> tuple[str, ...]:
+    base_rerun = getattr(getattr(loop, "ports", None), "base_rerun", None)
+    target_ref = getattr(base_rerun, "target_ref", None) or "main"
+    failing_ids = outcome.failing_ids
+    if not untouched(repo_dir, target_ref, outcome.classification, failing_ids, outcome.diagnosis):
+        return ()
+    failed, errored = outcome.measurement.failed, outcome.measurement.errored
+    if failed is None or errored is None or failed + errored != len(failing_ids):
+        return ()
+    return failing_ids
 
 
 def _discard_stale_github_pass(ci_status: dict[str, Any], source: str | None = None) -> None:

@@ -47,9 +47,6 @@ class ScratchProject:
     def events(self) -> list[str]:
         return [str(entry.get("event")) for entry in read_guard_record(str(self.record))]
 
-    def tests_ran(self) -> bool:
-        return self.marker.exists()
-
 
 def _child_base_env(venv_bin: Path) -> dict[str, str]:
     base = {name: value for name, value in os.environ.items() if not name.startswith(("PYTEST_", "COV_CORE_"))}
@@ -114,7 +111,7 @@ def test_a_wide_run_is_refused_before_any_test_runs_however_it_is_started(
     assert result.returncode != 0, result.stdout + result.stderr
     assert REFUSAL in result.stdout + result.stderr
     assert f"over the limit of {SCOPED_TEST_FILE_LIMIT}" in result.stdout + result.stderr
-    assert not project.tests_ran()
+    assert not project.marker.exists()
     assert project.events()[0] == "start" and "refused" in project.events()
 
 
@@ -133,7 +130,7 @@ def test_named_files_and_a_narrow_selection_run_and_are_recorded(
 ) -> None:
     result = project.run(command)
     assert result.returncode == 0, result.stdout + result.stderr
-    assert project.tests_ran()
+    assert project.marker.exists()
     allowed = [entry for entry in read_guard_record(str(project.record)) if entry.get("event") == "allowed"]
     assert len(allowed) == 1 and len(allowed[0]["files"]) == files
 
@@ -142,7 +139,7 @@ def test_a_collect_only_run_of_the_whole_tree_is_never_refused(project: ScratchP
     result = project.run("pytest --collect-only -q")
     assert result.returncode == 0, result.stdout + result.stderr
     assert project.events() == ["start", "collect_only"]
-    assert not project.tests_ran()
+    assert not project.marker.exists()
 
 
 def test_the_limit_is_cumulative_over_the_turn(project: ScratchProject) -> None:
@@ -159,7 +156,7 @@ def test_the_guard_is_inert_without_its_variable(project: ScratchProject) -> Non
         ["pytest", "-q"], cwd=project.tree, env=inert, capture_output=True, text=True, check=False, timeout=60
     )
     assert result.returncode == 0, result.stdout + result.stderr
-    assert project.tests_ran() and not project.record.exists()
+    assert project.marker.exists() and not project.record.exists()
 
 
 def _works_offline(project: ScratchProject, launcher: str) -> bool:
@@ -175,4 +172,4 @@ def test_the_uv_spellings_are_refused_when_they_run_offline(project: ScratchProj
     project.record.unlink(missing_ok=True)
     result = project.run(launcher)
     assert result.returncode != 0 and REFUSAL in result.stdout + result.stderr
-    assert not project.tests_ran()
+    assert not project.marker.exists()

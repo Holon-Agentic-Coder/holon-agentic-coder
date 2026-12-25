@@ -3,6 +3,8 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 
+from sandbox_executor.orchestration.flow_scope_match import scope_holds
+
 RESUME_PICK_CLASS = "resumable_halted"
 PICK_ORDER = ("unmet_acceptance", RESUME_PICK_CLASS, "launch_ready", "earlier_attempt", "untouched", "drafting")
 
@@ -47,12 +49,12 @@ def pick_order_key(entry: WorkEntry) -> tuple[int, int, str]:
 _SKIP_CHECKS: tuple[tuple[str, Callable[[WorkEntry, EligibilityContext], bool]], ...] = (
     ("blocked_by", lambda entry, context: bool(entry.blocked_by)),
     ("rebuild_in_progress", lambda entry, context: entry.rebuild_in_progress),
-    ("overlap_running_flow", lambda entry, context: bool(context.running_files.intersection(entry.files))),
+    ("overlap_running_flow", lambda entry, context: scope_holds(context.running_files, entry.files)),
     ("github_unavailable", lambda entry, context: bool(entry.files) and context.open_pr_files is None),
     (
         "overlap_open_pr",
         lambda entry, context: (
-            bool(entry.files) and bool(context.open_pr_files) and bool(context.open_pr_files.intersection(entry.files))
+            bool(entry.files) and bool(context.open_pr_files) and scope_holds(context.open_pr_files or (), entry.files)
         ),
     ),
     ("solo_only", lambda entry, context: entry.solo_only and bool(context.running_flow_count)),

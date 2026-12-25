@@ -3,8 +3,9 @@ from __future__ import annotations
 import shlex
 import subprocess
 import sys
+import time
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from sandbox_executor.entrypoint.review_failure_detail import failed_test_ids, with_short_summary
@@ -13,6 +14,8 @@ from sandbox_executor.entrypoint.targeted_test_mode import (
     FOREGROUND_VERIFICATION_RULE,
     NO_TARGETED_TESTS_REASON,
     PYTEST_NO_TESTS_COLLECTED_EXIT,
+    TEST_MODE_FULL,
+    TEST_MODE_TARGETED,
     select_targeted_tests,
     targeted_impacted_command,
 )
@@ -38,6 +41,9 @@ class Verdict:
     test_exit: int | None = None
     failing_tests: list[str] = field(default_factory=list)
     output_tail: str = ""
+    # why: the measured test run is excluded from equality, so two verdicts with the same outcome stay equal.
+    test_mode: str = field(default="", compare=False)
+    test_seconds: float | None = field(default=None, compare=False)
 
 
 def run_cmd(args: list[str], cwd: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
@@ -92,6 +98,13 @@ def _failed_tests_verdict(reason: str, test: subprocess.CompletedProcess[str]) -
     )
 
 
+def _timed_tests(args: list[str], repo_dir: str) -> tuple[subprocess.CompletedProcess[str], float]:
+    test_env = with_short_summary(frozen_env(cwd=repo_dir))
+    started = time.monotonic()
+    test = run_cmd(args, cwd=repo_dir, env=test_env)
+    return test, round(time.monotonic() - started, 3)
+
+
 def _targeted_verdict(repo_dir: str, conflict_paths: Sequence[str]) -> Verdict:
     paths = _resolution_paths(repo_dir, conflict_paths)
     files = select_targeted_tests(repo_dir, paths, paths)
@@ -100,14 +113,13 @@ def _targeted_verdict(repo_dir: str, conflict_paths: Sequence[str]) -> Verdict:
     if not files:
         return not_measured
     # why: the full-suite slot serialises full-suite runs only, so the targeted run takes none.
-    test = run_cmd(
-        list(targeted_impacted_command(files)), cwd=repo_dir, env=with_short_summary(frozen_env(cwd=repo_dir))
-    )
+    test, seconds = _timed_tests(list(targeted_impacted_command(files)), repo_dir)
+    verdict = Verdict(RESOLVED, reason="lint and targeted tests passed", lint_exit=0, test_exit=0)
     if test.returncode == PYTEST_NO_TESTS_COLLECTED_EXIT:
-        return not_measured
-    if test.returncode != 0:
-        return _failed_tests_verdict("targeted tests failed", test)
-    return Verdict(RESOLVED, reason="lint and targeted tests passed", lint_exit=0, test_exit=0)
+        verdict = not_measured
+    elif test.returncode != 0:
+        verdict = _failed_tests_verdict("targeted tests failed", test)
+    return replace(verdict, test_mode=TEST_MODE_TARGETED, test_seconds=seconds)
 
 
 # why: never trust what the agent says it ran; lint runs first so a broken resolution never pays for the suite
@@ -128,7 +140,8 @@ def verify_resolution(repo_dir: str, decision_file: str, targeted_paths: Sequenc
     if targeted_paths is not None:
         return _targeted_verdict(repo_dir, targeted_paths)
     with full_suite_slot(repo_dir):
-        test = run_cmd(["uv", "run", "task", "test"], cwd=repo_dir, env=with_short_summary(frozen_env(cwd=repo_dir)))
+        test, seconds = _timed_tests(["uv", "run", "task", "test"], repo_dir)
+    verdict = Verdict(RESOLVED, reason="lint and tests passed", lint_exit=0, test_exit=0)
     if test.returncode != 0:
-        return _failed_tests_verdict("uv run task test failed", test)
-    return Verdict(RESOLVED, reason="lint and tests passed", lint_exit=0, test_exit=0)
+        verdict = _failed_tests_verdict("uv run task test failed", test)
+    return replace(verdict, test_mode=TEST_MODE_FULL, test_seconds=seconds)

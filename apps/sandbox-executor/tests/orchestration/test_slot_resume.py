@@ -17,6 +17,7 @@ from sandbox_executor.orchestration.card_moves import COLUMN_IN_PROGRESS, COLUMN
 from sandbox_executor.orchestration.flow_exit import LAUNCHED, LaunchedFlowState, launch_record_path, slot_state_path
 from sandbox_executor.orchestration.host_limits import HostReading
 from sandbox_executor.orchestration.launch_ledger import FAILED_OUTCOME, LAUNCH_ROW, LAUNCHED_OUTCOME
+from sandbox_executor.orchestration.slot_card_flows import content_fingerprint
 from sandbox_executor.orchestration.slot_card_launcher import LAUNCH_INTENTS_DIR, CardFlowLauncher, FlowTarget
 from sandbox_executor.orchestration.slot_card_parking import (
     DEFAULT_CARD_MAX_ATTEMPTS,
@@ -44,7 +45,13 @@ from sandbox_executor.orchestration.slot_resume import (
     resume_checkpoint_or_refusal,
     write_resume_records,
 )
-from sandbox_executor.orchestration.slot_resume_parking import HOLD_FINGERPRINT_FORM, release_held_card
+from sandbox_executor.orchestration.slot_resume_parking import (
+    HOLD_FINGERPRINT_FORM,
+    HoldInputs,
+    release_held_card,
+    split_held_cards,
+)
+from sandbox_executor.orchestration.slot_resume_records import ResumeRecordsUnreadable
 from sandbox_executor.orchestration.slot_stage_runner import SlotStageRunner
 from sandbox_executor.orchestration.work_queue import RESUME_PICK_CLASS, WorkEntry
 from tests.orchestration.slot_rigs import SLOT_A, RecordingMover, SlotRig, card_moves_to
@@ -579,7 +586,7 @@ def _flow_branch_in_worktree(rig: _ResumeRig, monkeypatch: pytest.MonkeyPatch, b
     checked_git(rig.worktree, "update-ref", branch, "HEAD")
 
 
-def test_a_card_whose_flow_left_a_branch_is_never_launched_fresh_across_passes_and_processes(
+def test_a_card_whose_flow_left_a_branch_is_held_across_passes_until_a_release_sets_that_branch_aside(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     rig = _ResumeRig(tmp_path)
@@ -589,19 +596,17 @@ def test_a_card_whose_flow_left_a_branch_is_never_launched_fresh_across_passes_a
     for orchestrator in (rig.orchestrator, rig.later_process(), rig.later_process()):
         rig.orchestrator = orchestrator
         assert rig.run_pass()["queue"] == [_resume_row(f"resume parked; {reason}")]
-    assert rig.spawn.commands == []
-    released = release_held_card(rig.state_dir / SLOT_RESUMES_FILE, _CARD)
-    assert (
-        released
-        == f"released card {_CARD} (no checkpoint; {reason}; the next pass holds it again unless no flow is found)"
-    )
     rig.cards[-1] = {**_READY_CARD, "body": "an amended card"}
     assert rig.run_pass()["queue"] == [_resume_row(f"resume parked; {reason}")]
     assert rig.spawn.commands == []
-    checked_git(rig.worktree, "update-ref", "-d", branch)
-    rig.cards[-1] = {**_READY_CARD, "body": "amended again"}
+    released = release_held_card(rig.state_dir / SLOT_RESUMES_FILE, _CARD)
+    assert released == (
+        f"released card {_CARD} (no checkpoint; {reason}; set aside {branch}; the next pass holds it again on any "
+        "other branch, state file or checkpoint)"
+    )
     rig.run_pass()
     assert rig.spawned_flow_options() == ["--issue"]
+    assert checked_git(rig.worktree, "for-each-ref", "--format=%(refname)", branch) == branch
 
 
 def test_a_card_whose_flow_left_only_a_checkpoint_is_held_until_released_and_then_resumed_once(tmp_path: Path) -> None:
@@ -665,3 +670,54 @@ def test_an_input_change_releasing_a_card_held_at_the_attempt_cap_resets_its_res
     rig.run_pass()
     assert rig.spawned_flow_options()[-1] == "--checkpoint"
     assert read_resume_records(rig.state_dir / SLOT_RESUMES_FILE)[_CARD].resumes == 0
+
+
+_EARLIER_SHAPE_RECORD = {
+    "slot_id": "slot-1",
+    "files": ["pkg/a.py"],
+    "resumes": 2,
+    "halt_cause": "tests failed",
+    "state": "parked",
+    "reason": "tests failed",
+    "checkpoint": "",
+    "fingerprint": "content-v2:0123",
+    "found": "",
+}
+
+
+def _parked_pass(records_path: Path, card_body: str) -> tuple[str, ...]:
+    entry = WorkEntry(_CARD, "launch_ready", ("pkg/a.py",))
+    inputs = HoldInputs(lambda held: content_fingerprint(held, card_body, ()), lambda held, earlier: None)
+    return split_held_cards(records_path, [entry], inputs, persist=True).held
+
+
+def test_a_record_written_before_this_change_loads_and_its_card_stays_held_with_its_resume_count(
+    tmp_path: Path,
+) -> None:
+    records_path = tmp_path / SLOT_RESUMES_FILE
+    records_path.write_text(json.dumps({_CARD: _EARLIER_SHAPE_RECORD}), encoding="utf-8")
+    loaded = read_resume_records(records_path)[_CARD]
+    assert (loaded.held_branches, loaded.set_aside_branches, loaded.resumes) == ((), (), 2)
+    assert _parked_pass(records_path, "card body") == (_CARD,)
+    kept = read_resume_records(records_path)[_CARD]
+    assert (kept.state, kept.resumes, kept.fingerprint.startswith(HOLD_FINGERPRINT_FORM)) == (RESUME_PARKED, 2, True)
+    records_path.write_text(json.dumps({_CARD: {**_EARLIER_SHAPE_RECORD, "held_branches": "I-1"}}), encoding="utf-8")
+    with pytest.raises(ResumeRecordsUnreadable):
+        read_resume_records(records_path)
+
+
+def test_a_body_edit_that_changes_no_launch_input_keeps_the_resume_count_and_a_criterion_edit_releases(
+    tmp_path: Path,
+) -> None:
+    records_path = tmp_path / SLOT_RESUMES_FILE
+    body = "Goal: hold\n\n- [ ] a parked card is never launched fresh\n"
+    held = ResumeRecord(_SLOT, ("pkg/a.py",), 2, "tests failed", RESUME_PARKED, "tests failed")
+    entry = WorkEntry(_CARD, "launch_ready", ("pkg/a.py",))
+    fingerprinted = replace(held, fingerprint=content_fingerprint(entry, body, ()))
+    write_resume_records(records_path, {_CARD: fingerprinted})
+    ticked = body.replace("- [ ]", "- [x]") + "\n## Pull request\n\n- #2100\n"
+    assert _parked_pass(records_path, ticked) == (_CARD,)
+    assert read_resume_records(records_path)[_CARD] == fingerprinted
+    assert _parked_pass(records_path, ticked.replace("never launched fresh", "never launched twice")) == ()
+    released = read_resume_records(records_path)[_CARD]
+    assert (released.state, released.resumes) == (RESUME_IDLE, 0)

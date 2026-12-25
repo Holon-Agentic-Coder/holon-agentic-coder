@@ -40,6 +40,13 @@ _TEST_CHANGE_BANS = (
     "no tests are changed",
     "tests do not change",
     "tests remain unchanged",
+    "don't modify tests",
+    "leave the tests untouched",
+    "tests must not be changed",
+    "no tests are modified",
+    "do not touch any tests",
+    "no changes to the tests",
+    "tests aren't changed",
 )
 # why: an apostrophe is typed straight or curly, and either one writes the same ban
 _EITHER_APOSTROPHE = "['\u2019]"

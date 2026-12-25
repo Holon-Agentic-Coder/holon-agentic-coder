@@ -6,6 +6,7 @@ from sandbox_executor import local_llm
 from sandbox_executor.env_resolve import env_value
 from sandbox_executor.runners.spec import (
     ModelCapability,
+    ReviewerPrivateState,
     RunnerSpec,
     generic_missing_message,
 )
@@ -107,4 +108,7 @@ SPEC = RunnerSpec(
     harness_markers=(("PI_CODING_AGENT", "exact"),),
     harness_marker_priority=10,
     session_mounts_builder=_session_mounts,
+    reviewer_private_state=ReviewerPrivateState(
+        "PI_CODING_AGENT_DIR", "~/.pi/agent", ("auth.json", "models.json", "settings.json")
+    ),
 )

@@ -264,18 +264,19 @@ class _ReviewTestGate:
     def advance_ledger_head(self, old_head: str, new_head: str) -> None:
         if not old_head or not new_head or old_head == new_head:
             return
-        if old_head in self._resolver_passed_heads:
+        if old_head in self._resolver_passed_heads or old_head in self._resolver_heads:
             self._resolver_heads.add(new_head)
         if old_head in self._resolver_measured_heads:
             self._resolver_measured_heads.add(new_head)
-        if old_head in self._resolver_heads:
-            self._resolver_heads.add(new_head)
         if old_head in self._tester._cache:
             self._tester._cache[new_head] = self._tester._cache[old_head]
         if old_head in self._tester.pre_existing_failures:
             self._tester.pre_existing_failures[new_head] = self._tester.pre_existing_failures[old_head]
         if self.stage_3_head == old_head:
             self.stage_3_head = new_head
+
+    def started_runs(self) -> tuple[tuple[_LocalTestOutcome, ...], tuple[LoopOutcome, ...]]:
+        return tuple(self._tester._cache.values()), tuple(self._tester.loop_outcomes.values())
 
     def _attach_stage_3_evidence(self, ci_status: dict[str, Any]) -> str:
         rate, failed = self.stage_3_evidence

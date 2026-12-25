@@ -13,12 +13,11 @@ from pathlib import Path
 from typing import Any, cast
 from urllib.parse import parse_qs, urlencode, urlparse
 
+from sandbox_executor.orchestration.event_hub_sockets import DEFAULT_CTL_SOCKET, default_read_socket
+from sandbox_executor.orchestration.event_hub_sockets import DEFAULT_READ_SOCKET as DEFAULT_READ_SOCKET
 from sandbox_executor.orchestration.event_hub_store import WaitQuery
 
 logger = logging.getLogger(__name__)
-
-DEFAULT_READ_SOCKET = "~/.holon/event-hub.sock"
-DEFAULT_CTL_SOCKET = "~/.holon/event-hub-ctl.sock"
 
 _CONTROL_PATHS = frozenset({"/watch", "/unwatch", "/refresh", "/shutdown"})
 
@@ -235,9 +234,10 @@ class _HubHandler(BaseHTTPRequestHandler):
 
 class EventHubClient:
     def __init__(
-        self, read_socket: str = DEFAULT_READ_SOCKET, ctl_socket: str = DEFAULT_CTL_SOCKET, timeout: float = 30.0
+        self, read_socket: str | None = None, ctl_socket: str = DEFAULT_CTL_SOCKET, timeout: float = 30.0
     ) -> None:
-        self._read_socket, self._ctl_socket, self._timeout = read_socket, ctl_socket, timeout
+        self._read_socket = read_socket or default_read_socket()
+        self._ctl_socket, self._timeout = ctl_socket, timeout
 
     def _request_json(
         self,

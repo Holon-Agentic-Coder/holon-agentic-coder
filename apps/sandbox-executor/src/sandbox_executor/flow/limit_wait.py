@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 from typing import Any, Protocol
 
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult, StageStatus
+from sandbox_executor.flow.telemetry import record_overhead_timing
 from sandbox_executor.flow_limits import LIMIT_PARKED_EXIT_CODE, LIMIT_WAIT_MAX_SECONDS_ENV, active_flow_limits
 from sandbox_executor.model_tiers import is_same_runner
 from sandbox_executor.quota_park import PARKED_QUOTA, RECORD_TIME_FORMAT
@@ -137,7 +138,12 @@ def _wait_for_reset(
         f"{active_flow_limits().limit_wait_max_seconds}), then resuming {stage.value} from the checkpoint on the "
         "same runner and model."
     )
-    clock.sleep(decision.seconds)
+    started = time.monotonic()
+    try:
+        clock.sleep(decision.seconds)
+    finally:
+        elapsed = time.monotonic() - started
+        record_overhead_timing(engine.context, stage.value, "quota_wait", elapsed, detail=f"{agent}/{model}")
     _restore_parked_runner(engine.context, stage, agent, model)
     if stage == FlowStage.EXECUTE:
         engine._resume_partial_pending = True

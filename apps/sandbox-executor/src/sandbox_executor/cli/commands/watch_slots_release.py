@@ -3,7 +3,8 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
-from sandbox_executor.orchestration.slot_resume_parking import SLOT_RESUMES_FILE, release_held_card
+from sandbox_executor.orchestration.slot_resume_parking import release_held_card
+from sandbox_executor.orchestration.slot_resume_records import SLOT_RESUMES_FILE
 
 
 def add_release_option(parser: argparse.ArgumentParser) -> None:
@@ -14,7 +15,8 @@ def add_release_option(parser: argparse.ArgumentParser) -> None:
         default=None,
         metavar="CARD",
         help="Release a card the orchestrator holds parked and reset its resume count; it resumes its flow from a "
-        "checkpoint, and a card whose flow left only a branch or state file stays parked at the next pass with the "
+        "checkpoint, a card held only by intent branches is released by setting those branches aside (none is "
+        "deleted), and a card whose flow left another branch or a state file stays parked at the next pass with the "
         "reason named (repeatable, requires --slot-table).",
     )
 

@@ -1,3 +1,4 @@
+import subprocess
 from collections.abc import Callable
 from types import ModuleType
 from typing import Any
@@ -342,8 +343,11 @@ class TestPlanDecomposition:
         assert set(res.payload) == self.BASE_KEYS | {"plan_branch"}
         assert res.payload["plan_branch"] is None
 
-    def test_a_child_branch_too_long_fails_after_the_target_and_budget_are_recorded(self, monkeypatch):
+    def test_a_child_branch_too_long_fails_after_the_target_and_budget_are_recorded(self, monkeypatch, tmp_path):
         name_children_without_origin(monkeypatch)
+        # why: the stage lists the child branches of the cwd repository, so an empty one stands in for the checkout
+        subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+        monkeypatch.chdir(tmp_path)
         ctx = FlowContext(token_reduce=False, intent_data={"target_branch": "develop"}, agent=AGENT, model=MODEL)
         row = {
             "sub_intents": [{"slug": "child"}],

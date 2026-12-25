@@ -301,6 +301,22 @@ def test_malformed_call_is_logged_without_an_error(trace: pytest.LogCaptureFixtu
     ]
 
 
+def test_call_with_argument_keys_logs_without_printing_secret_values(trace: pytest.LogCaptureFixture) -> None:
+    secret = _token()
+    call = {
+        "kind": "shell",
+        "tool": "run_command",
+        "command": "",
+        "files": [],
+        "argument_keys": ["shell_script"],
+        "duration_seconds": 0.5,
+    }
+    log_scoped_turns("iter-1/reviewer-1", [TurnResult(0, tool_calls=(call,))])
+    lines = _trace_lines(trace)
+    assert lines[1] == "Reviewer 1 turn 1 call 1/1: shell 0.500s: no command or file reported"
+    assert secret not in "\n".join(lines)
+
+
 @pytest.mark.parametrize("has_handler", [False, True])
 def test_lines_are_printed_only_when_no_handler_is_configured(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], has_handler: bool

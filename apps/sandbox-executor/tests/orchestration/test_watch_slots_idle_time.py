@@ -9,6 +9,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from sandbox_executor import cli
 from sandbox_executor.orchestration.github_budget import BACKOFF_CAUSE, QUOTA_EXHAUSTED_CAUSE
 from sandbox_executor.orchestration.host_limits import HostReading
 from sandbox_executor.orchestration.launch_ledger import LaunchLedger
@@ -410,4 +411,22 @@ def test_time_with_no_orchestrator_running_is_one_gap_row_and_no_slot_idle(loop:
     assert idle_intervals(loop.state_dir) == [
         ("slot-1", LOOP_START, SECOND_PASS, "queue_empty"),
         ("slot-1", resumed_at, resumed_at + LOOP_POLL_SECONDS, "queue_empty"),
+    ]
+
+
+def test_slot_metrics_reports_the_idle_seconds_per_cause_and_the_time_with_no_orchestrator_of_a_loop_run(
+    loop: TableModeLoop, capsys: pytest.CaptureFixture[str]
+) -> None:
+    refused_launch(FLOW_CAP_TEXT)(loop)
+    loop.run(2)
+    loop.now += 50 * LOOP_POLL_SECONDS
+    loop.run(1, "--once")
+    capsys.readouterr()
+    window = ["--since", str(LOOP_START + 15.0), "--until", str(loop.now - 600.0)]
+    args = cli.build_parser().parse_args(["slot-metrics", "--log", str(loop.state_dir / METRICS_FILE), *window])
+    assert args._run(args) == 0
+    assert capsys.readouterr().out.splitlines() == [
+        "idle slot slot-1: seconds 45.0, by cause: flow_cap 45.0",
+        "no orchestrator running: seconds 2400.0",
+        "orchestrator tokens: 0",
     ]

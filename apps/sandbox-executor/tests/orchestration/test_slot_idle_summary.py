@@ -13,6 +13,7 @@ from sandbox_executor.orchestration import (
     work_queue,
 )
 from sandbox_executor.orchestration.flow_registry import FlowRecord, RecordOverlap
+from sandbox_executor.orchestration.metrics_summary import summarise
 from sandbox_executor.orchestration.slot_idle_causes import (
     AWAITING_NEXT_PASS,
     BASE_CI_WAIT,
@@ -35,7 +36,12 @@ from sandbox_executor.orchestration.slot_idle_causes import (
     skip_cause,
 )
 from sandbox_executor.orchestration.slot_readiness_check import HolonLaunchCheck
-from sandbox_executor.orchestration.stage_metrics import NOT_MEASURED
+from sandbox_executor.orchestration.stage_metrics import (
+    NOT_MEASURED,
+    OrchestratorGap,
+    SlotIdleInterval,
+    StageAttempt,
+)
 from sandbox_executor.orchestration.work_queue import WorkEntry
 
 CAUSE_MODULES = (slot_orchestrator, slot_card_parking, slot_launch_refusal)
@@ -139,3 +145,129 @@ def test_a_name_outside_the_documented_tuple_reads_as_the_unknown_cause() -> Non
         UNKNOWN_CAUSE,
         UNKNOWN_CAUSE,
     ]
+
+
+EXISTING_TOTAL_KEYS = ("window", "orchestrator_tokens", "per_slot", "per_agent_model", "per_card")
+ATTEMPT_ROWS = [
+    StageAttempt("slot-1", "card-x", "launch", "codex", "gpt-5", 0.0, 10.0, "ok", tokens_in=100).to_row(),
+    StageAttempt("slot-2", "card-y", "review", "claude", "opus", 20.0, 25.0, "ready", idle_seconds=2.0).to_row(),
+]
+NO_IDLE_TIME = {"per_slot": {}, "no_orchestrator_seconds": 0.0}
+
+
+def idle_row(started_at: float, ended_at: float, cause: str = "queue_empty", slot_id: str = "slot-1") -> dict[str, Any]:
+    row = SlotIdleInterval(slot_id, started_at, ended_at, cause).to_row()
+    assert row["idle_seconds"] == ended_at - started_at
+    return row
+
+
+def idle_summary(rows: list[dict[str, Any]], **window: float) -> Any:
+    payload = summarise(rows, **window)
+    assert payload["window"] == {"since": window.get("since"), "until": window.get("until")}
+    return payload["slot_idle"]
+
+
+def test_the_summary_gives_the_idle_seconds_and_the_seconds_per_cause_of_every_slot() -> None:
+    rows = [
+        idle_row(0.0, 60.0, "queue_empty"),
+        idle_row(60.0, 120.0, FLOW_CAP),
+        idle_row(120.0, 180.0, "queue_empty"),
+        idle_row(0.0, 60.0, BASE_CI_WAIT, slot_id="slot-2"),
+    ]
+    assert idle_summary(rows) == {
+        "per_slot": {
+            "slot-1": {"idle_seconds": 180.0, "by_cause": {"queue_empty": 120.0, FLOW_CAP: 60.0}},
+            "slot-2": {"idle_seconds": 60.0, "by_cause": {BASE_CI_WAIT: 60.0}},
+        },
+        "no_orchestrator_seconds": 0.0,
+    }
+
+
+def test_the_causes_of_a_slot_come_in_the_order_of_the_documented_tuple() -> None:
+    rows = [idle_row(0.0, 10.0, SLOT_CLOSED), idle_row(10.0, 20.0, FLOW_CAP), idle_row(20.0, 30.0, "queue_empty")]
+    assert list(idle_summary(rows)["per_slot"]["slot-1"]["by_cause"]) == ["queue_empty", FLOW_CAP, SLOT_CLOSED]
+
+
+@pytest.mark.parametrize(
+    ("started_at", "ended_at", "window", "seconds_inside"),
+    [
+        pytest.param(40.0, 130.0, {"since": 100.0, "until": 200.0}, 30.0, id="crosses since"),
+        pytest.param(170.0, 260.0, {"since": 100.0, "until": 200.0}, 30.0, id="crosses until"),
+        pytest.param(0.0, 300.0, {"since": 100.0, "until": 200.0}, 100.0, id="covers the whole window"),
+        pytest.param(110.0, 150.0, {"since": 100.0, "until": 200.0}, 40.0, id="lies inside the window"),
+        pytest.param(0.0, 100.0, {"since": 100.0, "until": 200.0}, None, id="ends where the window starts"),
+        pytest.param(200.0, 300.0, {"since": 100.0, "until": 200.0}, None, id="starts where the window ends"),
+        pytest.param(40.0, 130.0, {"since": 100.0}, 30.0, id="crosses since with no until"),
+        pytest.param(170.0, 260.0, {"until": 200.0}, 30.0, id="crosses until with no since"),
+        pytest.param(170.0, 260.0, {"since": 100.0}, 90.0, id="an open until does not clip"),
+        pytest.param(40.0, 130.0, {"until": 200.0}, 90.0, id="an open since does not clip"),
+    ],
+)
+def test_an_idle_interval_counts_only_the_part_inside_the_window(
+    started_at: float, ended_at: float, window: dict[str, float], seconds_inside: float | None
+) -> None:
+    per_slot = idle_summary([idle_row(started_at, ended_at, FLOW_CAP)], **window)["per_slot"]
+    expected_slot = {"idle_seconds": seconds_inside, "by_cause": {FLOW_CAP: seconds_inside}}
+    assert per_slot == ({} if seconds_inside is None else {"slot-1": expected_slot})
+
+
+def test_repeated_and_overlapping_rows_of_a_slot_count_every_second_once() -> None:
+    rows = [
+        idle_row(30.0, 90.0, FLOW_CAP),
+        idle_row(0.0, 60.0, "queue_empty"),
+        idle_row(10.0, 20.0, "host_limit"),
+        idle_row(0.0, 60.0, "queue_empty"),
+        idle_row(0.0, 60.0, "queue_empty", slot_id="slot-2"),
+    ]
+    assert idle_summary(rows)["per_slot"] == {
+        "slot-1": {"idle_seconds": 90.0, "by_cause": {"queue_empty": 60.0, FLOW_CAP: 30.0}},
+        "slot-2": {"idle_seconds": 60.0, "by_cause": {"queue_empty": 60.0}},
+    }
+
+
+def test_the_time_with_no_orchestrator_is_reported_apart_and_never_added_to_slot_idle() -> None:
+    gap = OrchestratorGap(60.0, 400.0).to_row()
+    assert gap["gap_seconds"] == 340.0
+    rows = [idle_row(0.0, 60.0), gap, gap, OrchestratorGap(300.0, 400.0).to_row(), idle_row(400.0, 460.0)]
+    assert idle_summary(rows) == {
+        "per_slot": {"slot-1": {"idle_seconds": 120.0, "by_cause": {"queue_empty": 120.0}}},
+        "no_orchestrator_seconds": 340.0,
+    }
+    assert idle_summary(rows, since=100.0, until=430.0) == {
+        "per_slot": {"slot-1": {"idle_seconds": 30.0, "by_cause": {"queue_empty": 30.0}}},
+        "no_orchestrator_seconds": 300.0,
+    }
+
+
+def test_a_log_without_the_idle_row_kinds_gives_empty_idle_data() -> None:
+    assert idle_summary(ATTEMPT_ROWS) == NO_IDLE_TIME
+    assert idle_summary([]) == NO_IDLE_TIME
+
+
+def test_the_idle_rows_leave_the_per_slot_per_agent_and_per_card_totals_unchanged() -> None:
+    idle_rows = [
+        idle_row(0.0, 60.0),
+        idle_row(0.0, 60.0, FLOW_CAP, slot_id="slot-2"),
+        OrchestratorGap(60.0, 400.0).to_row(),
+    ]
+    with_idle_rows = summarise([idle_rows[0], ATTEMPT_ROWS[0], idle_rows[1], ATTEMPT_ROWS[1], idle_rows[2]])
+    without_idle_rows = summarise(ATTEMPT_ROWS)
+    assert with_idle_rows["slot_idle"] != NO_IDLE_TIME
+    assert [with_idle_rows[key] for key in EXISTING_TOTAL_KEYS] == [
+        without_idle_rows[key] for key in EXISTING_TOTAL_KEYS
+    ]
+    assert set(with_idle_rows) == {*EXISTING_TOTAL_KEYS, "slot_idle"}
+
+
+def test_a_cause_name_outside_the_documented_tuple_is_summed_under_the_unknown_cause() -> None:
+    rows = [idle_row(0.0, 60.0, "a_cause_added_later"), idle_row(60.0, 90.0, NOT_MEASURED), idle_row(90.0, 100.0)]
+    assert idle_summary(rows)["per_slot"]["slot-1"]["by_cause"] == {"queue_empty": 10.0, UNKNOWN_CAUSE: 90.0}
+
+
+@pytest.mark.parametrize(
+    "unusable_times",
+    [{"started_at": NOT_MEASURED}, {"ended_at": "70.0"}, {"ended_at": None}, {"started_at": 80.0, "ended_at": 70.0}],
+)
+def test_an_idle_or_gap_row_without_a_usable_interval_counts_nothing(unusable_times: dict[str, Any]) -> None:
+    rows = [{**idle_row(0.0, 60.0), **unusable_times}, {**OrchestratorGap(60.0, 400.0).to_row(), **unusable_times}]
+    assert idle_summary(rows) == NO_IDLE_TIME

@@ -4,7 +4,6 @@ import os
 from collections.abc import Iterable
 
 from sandbox_executor.artefacts import ArtefactSection, ArtefactSpec
-from sandbox_executor.review_command_words import LAUNCHERS, SCRIPT_RUNNERS
 from sandbox_executor.review_ensemble_parallel import reviewer_prompt_suffix, shared_prompt_prefix
 from sandbox_executor.review_ensemble_support import REVIEW_ROOT_REL
 from sandbox_executor.review_ensemble_trailer import render_review_trailer
@@ -16,15 +15,9 @@ from sandbox_executor.review_ensemble_types import (
     ReviewerVerdict,
     ReviewFinding,
 )
-from sandbox_executor.review_full_suite_command import (
-    PLAIN_FORM,
-    READ_ONLY_GIT,
-    READ_ONLY_PREFIXES,
-    READ_ONLY_PROGRAMS,
-    TEST_RUNNERS,
-)
+from sandbox_executor.review_full_suite_command import PYTEST_SPELLINGS, TEST_TASKS
 from sandbox_executor.review_request import ReviewRequest
-from sandbox_executor.review_test_selection import ADDOPTS, PLAIN_FLAGS, PLAIN_VALUE_FLAGS
+from sandbox_executor.review_scoped_guard import GUARD_PLUGIN, GUARDED_VARIABLES, SCOPED_TEST_FILE_LIMIT
 from sandbox_executor.scaffold import REVIEW_LOOP_TEMPLATE
 
 
@@ -34,25 +27,14 @@ def _listed(items: Iterable[str]) -> str:
 
 
 FULL_SUITE_RULE = (
-    "One allow rule decides every command you run. A read-only command passes: "
-    f"{_listed(READ_ONLY_PROGRAMS)} (`rg` without `--pre`) or `git` with {_listed(READ_ONLY_GIT)}, also written "
-    f"directly after {_listed(' '.join(prefix) for prefix in READ_ONLY_PREFIXES)}, unless it holds a command "
-    "substitution or is piped into a command that is not read-only. A command that mentions no test runner or test "
-    f"task passes. Any other command that mentions a test runner or test task ({_listed(TEST_RUNNERS)}, a `make` or "
-    "`task` target starting with `test`, `npm`, `pnpm`, `yarn` or `bun test`) passes only in "
-    f"the plain form `{PLAIN_FORM}`, with flags only from {_listed(PLAIN_FLAGS | PLAIN_VALUE_FLAGS)} (a redirection "
-    "is not an argument); it must name a test file or node id, or a `-k` or `-m` selection that is not only "
-    "exclusions (`not ...`), or be a help, version or collect-only call. Directories, globs and every other flag are "
-    "not allowed. Everything else that mentions a test runner or task is refused, whatever the wrapper, and so is "
-    "every other spelling of pytest (`py.test`, `python -m pytest`, a path to it, its `uvx` or `uv tool run` form) "
-    "even with a selection. Of repeated `-k` or `-m` options only the last counts, and an empty one selects nothing. "
-    f"A literal `{ADDOPTS}` given before the plain form, through `env` or by `export` earlier in the same command is "
-    "read first, with the same flags; one that no later plain form in that command reads is refused. A shell, "
-    "`eval` or `-c` script built from an expansion or read from a pipe is refused. A command whose program word, "
-    f"also the word after {_listed(LAUNCHERS)}, is not written literally (a variable, a substitution or a glob) "
-    f"cannot be judged and is refused, and so is running a script this turn wrote or edited, by "
-    f"{_listed(SCRIPT_RUNNERS)} or by its own path. A refused command is handed back to you once with the reason "
-    "and what to do about it; a second refusal rejects your turn."
+    f"At most {SCOPED_TEST_FILE_LIMIT} distinct test files of this repository may run in one review turn, counted "
+    "over every pytest run of the turn. A pytest guard enforces this inside pytest: before any test runs, it refuses "
+    "a run that would take the turn over the limit, however pytest was started. To narrow a run, name the test files, "
+    "or select with `-k` or `-m`. A plain full-suite command is refused: a pytest spelling "
+    f"({_listed(PYTEST_SPELLINGS)}, `python -m pytest`, directly or through `uv run`) with no test file, node id or "
+    f"selection, or a test task ({_listed(TEST_TASKS)}). Leave {_listed(('PYTHONPATH', *GUARDED_VARIABLES))} alone "
+    f"and never pass `-p no:{GUARD_PLUGIN}`; a turn that removes the guard is refused. A refused turn is handed back "
+    "to you once with the reason and what to do about it; a second refusal rejects your turn."
 )
 
 TEMPLATE_REL = "holon-config/prompts/review_loop.template.md"
@@ -82,8 +64,8 @@ _SCOPED_REVIEW_BOUNDS = (
     '"Addressed findings" is resolved. Report every defect the diff introduces, at its real severity, also when no '
     "addressed finding mentions it. Read code outside the diff only to confirm or rule out a suspected defect in the "
     "diff. Never run the full test suite. "
-    f"{FULL_SUITE_RULE} A scoped review whose recorded commands break this rule, or whose commands were not "
-    "measured, is refused. Run a single named test only to confirm a suspected defect."
+    f"{FULL_SUITE_RULE} A scoped review whose commands were not measured is refused too. Run a single named test "
+    "only to confirm a suspected defect."
 )
 
 

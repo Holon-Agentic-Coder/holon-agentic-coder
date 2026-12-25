@@ -34,22 +34,16 @@ from sandbox_executor.flow.review.delta_review_limits import (
 from sandbox_executor.flow.review.delta_review_mode import FULL, SCOPED, ReviewMode, decision_from_dict
 from sandbox_executor.flow.review.delta_review_request import build_delta_request
 from sandbox_executor.review_accounting import accounting_of, restart_review_passes
-from sandbox_executor.review_command_words import LAUNCHERS, SCRIPT_RUNNERS
 from sandbox_executor.review_ensemble import ReviewerVerdict, run_reviewer
 from sandbox_executor.review_ensemble_parallel import reviewer_prompt_suffix, shared_prompt_prefix
 from sandbox_executor.review_ensemble_prompt import FULL_SUITE_RULE, build_reviewer_prompt, reviewer_contract
 from sandbox_executor.review_ensemble_support import build_review_request
 from sandbox_executor.review_ensemble_types import ParsedTrailer, ReviewCounts, ReviewFinding
-from sandbox_executor.review_full_suite_command import (
-    PLAIN_FORM,
-    READ_ONLY_GIT,
-    READ_ONLY_PROGRAMS,
-    TEST_RUNNERS,
-)
+from sandbox_executor.review_full_suite_command import PYTEST_SPELLINGS, TEST_TASKS
 from sandbox_executor.review_report import FindingRow
 from sandbox_executor.review_request import ScopedDelta, ScopedInputs, format_delta_body
+from sandbox_executor.review_scoped_guard import GUARD_PLUGIN, GUARDED_VARIABLES, SCOPED_TEST_FILE_LIMIT
 from sandbox_executor.review_target import ReviewTarget
-from sandbox_executor.review_test_selection import ADDOPTS, PLAIN_FLAGS, PLAIN_VALUE_FLAGS
 from sandbox_executor.turns import TurnResult
 
 from tests import seeded_secrets
@@ -396,11 +390,10 @@ def test_scoped_prompt_is_bounded_to_the_fix_and_its_addressed_findings(repo):
     request = _fix_of_sec_7(repo, "line 3 fixed\n")
     prompt = build_reviewer_prompt(TEMPLATE_PATH.read_text(encoding="utf-8"), request, "R/report.md")
     assert f"{BOUNDS_HEADING}: judge only the change diff above" in prompt
-    assert FULL_SUITE_RULE in prompt and f"`{PLAIN_FORM}`" in prompt
-    assert all(f"`{word}`" in prompt for word in READ_ONLY_PROGRAMS | READ_ONLY_GIT | PLAIN_FLAGS | PLAIN_VALUE_FLAGS)
-    assert all(f"`{word}`" in prompt for word in (*TEST_RUNNERS, *LAUNCHERS, *SCRIPT_RUNNERS, ADDOPTS))
-    assert "only the last counts" in prompt and "is not written literally" in prompt
-    assert "running a script this turn wrote or edited" in prompt and "even with a selection" in prompt
+    assert FULL_SUITE_RULE in prompt and f"At most {SCOPED_TEST_FILE_LIMIT} distinct test files" in prompt
+    assert "before any test runs" in prompt and "name the test files, or select with `-k` or `-m`" in prompt
+    assert all(f"`{word}`" in prompt for word in (*PYTEST_SPELLINGS, *TEST_TASKS, *GUARDED_VARIABLES))
+    assert f"`-p no:{GUARD_PLUGIN}`" in prompt
     assert prompt.index(REPORT_NEW_DEFECTS) < prompt.index("Read code outside the diff only to confirm")
     assert prompt.index(BOUNDS_HEADING) < prompt.index("REVIEWER TURN CONTRACT")
     assert "+line 3 fixed" in prompt and "- `SEC-7` (critical, `src/app.py:3`): Line 3 leaks." in prompt
@@ -417,6 +410,7 @@ def test_full_prompt_carries_no_scoped_bounds(repo):
     prompt = build_reviewer_prompt(template, request, "R/report.md")
     assert prompt == f"{prefix}\n\n{reviewer_prompt_suffix('R/report.md')}"
     assert BOUNDS_HEADING not in prompt and FULL_SUITE_RULE not in prompt
+    assert f"At most {SCOPED_TEST_FILE_LIMIT} distinct test files" not in prompt
 
 
 class DiffReadingReviewer:

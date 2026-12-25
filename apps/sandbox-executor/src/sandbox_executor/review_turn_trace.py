@@ -11,8 +11,9 @@ from typing import Any
 
 from sandbox_executor.redaction import TRUNCATION_MARKER, redact_command_args
 from sandbox_executor.review_command_words import is_command_call
-from sandbox_executor.review_full_suite_command import FULL_SUITE, command_refusal
+from sandbox_executor.review_full_suite_command import plain_full_suite
 from sandbox_executor.review_request import ScopedInputs
+from sandbox_executor.review_scoped_guard import judge_scoped_turn
 from sandbox_executor.turns import TurnResult
 
 logger = logging.getLogger(__name__)
@@ -73,28 +74,22 @@ def log_scoped_turns(scratch: str, turns: Sequence[TurnResult]) -> None:
             _emit(scratch, f"turn {number} {line}")
 
 
-def full_suite_refusal(turns: Sequence[TurnResult]) -> str | None:
+def full_suite_refusal(turns: Sequence[TurnResult], records: Sequence[Mapping[str, Any]] = ()) -> str | None:
     calls = [call for turn in turns for call in turn.tool_calls]
-    refused = list(_refused_commands(calls))
-    if not refused and not calls:
+    if not calls:
         return f"{UNMEASURED_REFUSAL}: the runner reported no tool events"
-    if not refused and any(_recorded_command(call) == "" for call in calls):
+    commands = [command for call in calls if (command := _recorded_command(call)) is not None]
+    judgement = judge_scoped_turn([command for command in commands if command], records)
+    if judgement.reason is not None:
+        return f"{SCOPED_REVIEW} {judgement.reason}: {_safe_text(judgement.subject)}"
+    if "" in commands:
         return f"{UNMEASURED_REFUSAL}: a command call carried no command"
-    if not refused:
-        return None
-    (command, reason), others = refused[0], len(refused) - 1
-    more = f" (and {others} more)" if others else ""
-    return f"{SCOPED_REVIEW} {reason}: {_safe_text(command)}{more}"
+    return None
 
 
-# why: calls are judged in trace order, so a script that an earlier edit or command wrote is known when it is run.
-def _refused_commands(calls: Sequence[Any]) -> Iterator[tuple[str, str]]:
-    written: set[str] = set()
-    for call in calls:
-        if (command := _recorded_command(call)) and (reason := command_refusal(command, written)) is not None:
-            yield command, reason
-        if isinstance(call, Mapping) and call.get("kind") == "edit":
-            written.update(_strings(call.get("files")) or ())
+def scoped_commands(turns: Sequence[TurnResult]) -> list[str]:
+    calls = (call for turn in turns for call in turn.tool_calls)
+    return [command for call in calls if (command := _recorded_command(call))]
 
 
 def _recorded_command(call: Any) -> str | None:
@@ -126,15 +121,11 @@ def _ending(turn: TurnResult) -> str:
 
 def _call_text(call: Mapping[str, Any]) -> str:
     kind, command = str(call.get("kind") or "unknown"), str(call.get("command") or "")
-    scope = f" ({_scope(command_refusal(command))})" if kind == "test_run" else ""
+    scope = f" ({'full_suite' if plain_full_suite(command) else 'targeted'})" if kind == "test_run" else ""
     seconds = _measured_seconds(call)
     time_taken = "not measured" if seconds is None else f"{seconds:.3f}s"
     subject = command or ", ".join(_strings(call.get("files")) or ())
     return f"{kind}{scope} {time_taken}: {_safe_text(subject) or 'no command or file reported'}"
-
-
-def _scope(refusal: str | None) -> str:
-    return "targeted" if refusal is None else "full_suite" if refusal == FULL_SUITE else "unchecked"
 
 
 def _measured_seconds(call: Mapping[str, Any]) -> float | None:

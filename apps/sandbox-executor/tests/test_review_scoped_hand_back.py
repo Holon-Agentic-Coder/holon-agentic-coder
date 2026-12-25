@@ -10,9 +10,15 @@ from typing import Any
 import pytest
 from sandbox_executor import review_scoped_hand_back
 from sandbox_executor.review_ensemble import ReviewerResult, ReviewerStatus, run_ensemble, run_reviewer
-from sandbox_executor.review_full_suite_command import PLAIN_FORM
 from sandbox_executor.review_request import ScopedInputs
-from sandbox_executor.review_scoped_hand_back import FULL_SUITE_REMEDY, HAND_BACK_HEADING, REMEDIES
+from sandbox_executor.review_scoped_guard import SCOPED_TEST_FILE_LIMIT, guard_record_path
+from sandbox_executor.review_scoped_hand_back import (
+    FULL_SUITE_REMEDY,
+    GUARD_REMEDY,
+    HAND_BACK_HEADING,
+    NARROWING_REMEDY,
+    REMEDIES,
+)
 from sandbox_executor.turns import TurnResult
 
 from tests.test_review_ensemble import make_request, report, seams
@@ -62,7 +68,11 @@ def hand_back_log(caplog: pytest.LogCaptureFixture) -> pytest.LogCaptureFixture:
     return caplog
 
 
-@pytest.mark.parametrize("refused_command", [FULL_SUITE, "command -v pytest", "pytest tests/ -k 'connection reset'"])
+def _hand_back_messages(log: pytest.LogCaptureFixture) -> list[str]:
+    return [message for record in log.records if (message := record.getMessage()).startswith("Reviewer ")]
+
+
+@pytest.mark.parametrize("refused_command", [FULL_SUITE, "python -m pytest", "pytest tests/ -k 'connection reset'"])
 def test_a_refused_scoped_turn_is_handed_back_once_and_the_clean_rerun_completes(
     tmp_path: Path, hand_back_log: pytest.LogCaptureFixture, refused_command: str
 ) -> None:
@@ -71,9 +81,9 @@ def test_a_refused_scoped_turn_is_handed_back_once_and_the_clean_rerun_completes
     assert result.status is ReviewerStatus.COMPLETED
     assert len(turns.prompts) == 2
     assert HAND_BACK_HEADING not in turns.prompts[0]
-    assert HAND_BACK_HEADING in turns.prompts[1] and f"`{PLAIN_FORM}`" in turns.prompts[1]
+    assert HAND_BACK_HEADING in turns.prompts[1] and FULL_SUITE_REMEDY in turns.prompts[1]
     assert f"ran the full test suite: {refused_command}" in turns.prompts[1]
-    assert [record.getMessage() for record in hand_back_log.records] == [
+    assert _hand_back_messages(hand_back_log) == [
         f"Reviewer 1 scoped review refused, handed back once: scoped review ran the full test suite: {refused_command}"
     ]
 
@@ -83,7 +93,7 @@ def test_a_second_refusal_rejects_the_reviewer_turn(tmp_path: Path, hand_back_lo
     result = _ensemble(tmp_path, turns)
     assert result.status is ReviewerStatus.FAILED
     assert result.reason == "scoped review refused twice: ran the full test suite: pytest tests/"
-    assert len(turns.prompts) == 2 and len(hand_back_log.records) == 2
+    assert len(turns.prompts) == 2 and len(_hand_back_messages(hand_back_log)) == 2
 
 
 def test_a_failure_that_is_no_scoped_refusal_is_not_handed_back(
@@ -96,7 +106,7 @@ def test_a_failure_that_is_no_scoped_refusal_is_not_handed_back(
     turns = ScriptedTurns(no_trailer, no_trailer)
     assert _ensemble(tmp_path, turns).status is ReviewerStatus.FAILED
     assert not any(HAND_BACK_HEADING in prompt for prompt in turns.prompts)
-    assert hand_back_log.records == []
+    assert _hand_back_messages(hand_back_log) == []
 
 
 def _deleting_request(report_path: Path) -> TurnResult:
@@ -139,6 +149,13 @@ def test_a_scoped_turn_whose_commands_were_not_measured_is_refused(tmp_path: Pat
     assert result.reason == f"scoped review refused, its commands were not measured: {why}"
 
 
+def _ran_beyond_the_limit(report_path: Path) -> TurnResult:
+    files = [f"tests/test_{number}.py" for number in range(SCOPED_TEST_FILE_LIMIT + 1)]
+    record = Path(guard_record_path(str(report_path.parent)))
+    record.write_text(json.dumps({"event": "allowed", "files": files}) + "\n", encoding="utf-8")
+    return _ran(TARGETED_TEST)(report_path)
+
+
 def test_a_scoped_turn_with_tool_events_and_no_command_calls_completes(tmp_path: Path) -> None:
     def read_only(report_path: Path) -> TurnResult:
         report_path.write_text(report("All good."), encoding="utf-8")
@@ -157,9 +174,10 @@ def test_a_scoped_turn_that_wrote_no_report_keeps_its_own_failure(tmp_path: Path
     ("refused_turn", "reason", "remedy"),
     [
         (_ran(FULL_SUITE), "scoped review ran the full test suite", FULL_SUITE_REMEDY),
-        (_ran('"$RUNNER" tests'), "scoped review cannot be judged", REMEDIES[1][1]),
-        (_reported_without_tool_events, "scoped review refused, its commands were not measured", REMEDIES[2][1]),
-        (_deleting_request, "scoped review refused, its request.json was missing or rewritten", REMEDIES[3][1]),
+        (_ran_beyond_the_limit, f"scoped review ran beyond the limit of {SCOPED_TEST_FILE_LIMIT}", NARROWING_REMEDY),
+        (_ran("env -u PYTEST_PLUGINS pytest tests/test_app.py"), "scoped review removed the test guard", GUARD_REMEDY),
+        (_reported_without_tool_events, "scoped review refused, its commands were not measured", REMEDIES[3][1]),
+        (_deleting_request, "scoped review refused, its request.json was missing or rewritten", REMEDIES[4][1]),
     ],
 )
 def test_the_hand_back_names_the_reason_and_what_to_do_about_it(
@@ -168,6 +186,11 @@ def test_the_hand_back_names_the_reason_and_what_to_do_about_it(
     turns = ScriptedTurns(refused_turn, _ran(TARGETED_TEST))
     assert _ensemble(tmp_path, turns).status is ReviewerStatus.COMPLETED
     assert f"({reason}" in turns.prompts[1] and f"Review again and {remedy};" in turns.prompts[1]
+
+
+def test_the_wide_run_remedy_states_the_limit_and_how_to_narrow() -> None:
+    assert f"{SCOPED_TEST_FILE_LIMIT} distinct test files" in NARROWING_REMEDY
+    assert "name the test files, or select with `-k` or `-m`" in NARROWING_REMEDY
 
 
 def test_each_refusal_reason_has_its_own_remedy() -> None:

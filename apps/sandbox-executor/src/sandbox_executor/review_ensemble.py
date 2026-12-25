@@ -34,7 +34,7 @@ from sandbox_executor.review_ensemble_support import (
     _contained_path,
     _iteration_dir_rel,
     _kept_from_partial_pass,
-    _log_turn_completion,
+    _logged_outcome,
     _read_report,
     _record,
     _shared_seams,
@@ -61,7 +61,7 @@ from sandbox_executor.review_ensemble_types import ReviewFinding as ReviewFindin
 from sandbox_executor.review_ensemble_types import TrailerError as TrailerError
 from sandbox_executor.review_failure import OnceSleeper, retry_wait
 from sandbox_executor.review_request import ReviewRequest
-from sandbox_executor.review_scoped_hand_back import retry_or_hand_back
+from sandbox_executor.review_scoped_hand_back import flag_result, retry_or_hand_back
 from sandbox_executor.turns import AuthoringOutcome, TurnRunner, run_turn, supervise_authoring_turn
 
 __all__ = [
@@ -136,7 +136,7 @@ def run_reviewer(  # noqa: PLR0913
         )
         # why: an unexpected error turning or judging one reviewer fails only that reviewer, never the ensemble.
         # why: judging errors are caught by run_reviewer's guard, so the failure records the turn's elapsed time.
-        result = _result_from_outcome(outcome, request, report_rel, index, agent, model)
+        result = flag_result(_result_from_outcome(outcome, request, report_rel, index, agent, model), outcome, request)
     except (Exception, SystemExit) as error:
         elapsed = round(time.monotonic() - started, 3)
         reason = f"reviewer turn or judging raised {type(error).__name__}: {error}"
@@ -158,7 +158,7 @@ def _supervise_reviewer_turn(  # noqa: PLR0913
 ) -> AuthoringOutcome:
     scratch = _prepare_scratch(request.repo_dir, os.path.dirname(report_rel))
     prompt = build_reviewer_prompt(template, request, report_rel)
-    prompt_file, intent_file = _write_turn_inputs(scratch, prompt, request)
+    prompt_file, intent_file, env = _write_turn_inputs(scratch, prompt, request)
     runner: AgentRunner | None = None
     try:
         runner = runner_factory(agent)
@@ -176,11 +176,11 @@ def _supervise_reviewer_turn(  # noqa: PLR0913
             modify_code=False,
             context=prompt,
             cwd=request.repo_dir,
+            env=env,
             stdin_file=prompt_file if getattr(runner, "uses_stdin", False) else None,
             prompt_file=prompt_file,
         )
-        _log_turn_completion(outcome, request, report_rel)
-        return outcome
+        return _logged_outcome(outcome, request, report_rel)
     finally:
         if runner is not None and hasattr(runner, "cleanup_ephemeral_credentials"):
             runner.cleanup_ephemeral_credentials()

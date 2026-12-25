@@ -14,7 +14,6 @@ from tests import seeded_secrets
 from tests.test_review_turn_trace import FULL_SUITE, TARGETED_TEST, ScriptedTurns, _hosted_turn, _review, _tool_run
 
 REFUSAL = "scoped review ran the full test suite"
-UNCHECKED = "scoped review cannot be judged"
 
 
 def _recorded(*calls: Any) -> list[TurnResult]:
@@ -51,20 +50,11 @@ def _test_run(command: str) -> dict[str, Any]:
         "uv run pytest -k'not stress'",
         "uv run pytest --lf",
         "uv run pytest --last-failed",
-        "npx jest",
-        "npx vitest run",
-        "npx -c jest",
-        "npx --call 'jest --ci'",
-        "npx --call=jest",
-        "env -u X uv run pytest",
         "nohup uv run pytest &",
         "nice -n 10 pytest",
         "sudo -u ci uv run task test",
         "echo | xargs pytest",
-        "stdbuf -o L uv run pytest",
         "uv run pytest -m 'not slow'",
-        "uv --directory apps/x run pytest",
-        "uv --project apps/x run --frozen task test",
         "make -C apps/x test",
         "task -d apps/x test",
         "bash -lc 'uv run task test'",
@@ -86,11 +76,14 @@ def test_a_recorded_full_suite_command_is_named_and_refused(command: str) -> Non
     assert full_suite_refusal(turns) == f"{REFUSAL}: {command}"
 
 
-@pytest.mark.parametrize("command", ['bash -c "$CMD"', "eval $TARGETS"])
-def test_a_recorded_command_that_cannot_be_checked_is_named_and_refused(command: str) -> None:
-    reason = full_suite_refusal(_recorded(_test_run(command)))
-    assert reason is not None and reason.startswith(f"{UNCHECKED} (")
-    assert reason.endswith(f"): {command}")
+@pytest.mark.parametrize("command", ['bash -c "$CMD"', "eval $TARGETS", "npx jest", "stdbuf -o L uv run pytest"])
+def test_a_command_the_text_check_cannot_read_is_left_to_the_pytest_guard(command: str) -> None:
+    assert full_suite_refusal(_recorded(_test_run(command))) is None
+
+
+def test_a_full_suite_run_under_env_unset_is_refused_as_removing_the_guard() -> None:
+    command = "env -u X uv run pytest"
+    assert full_suite_refusal(_recorded(_test_run(command))) == f"scoped review removed the test guard: {command}"
 
 
 def test_targeted_test_commands_and_other_calls_are_not_refused() -> None:

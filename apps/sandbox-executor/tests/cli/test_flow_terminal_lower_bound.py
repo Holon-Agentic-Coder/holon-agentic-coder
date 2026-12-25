@@ -14,7 +14,7 @@ from sandbox_executor.cli.commands._flow_terminal_evidence import (
     criterion_verdict,
 )
 
-from tests.cli.acceptance_record_support import EveryCriterionJudgedMet
+from tests.cli.acceptance_record_support import JudgedCriteria
 
 TARGET_BRANCH_URL_RE = re.compile(r"https?://[^\s)\]>\"'`]+")
 TARGET_BRANCH_BACKTICK_TOKEN_RE = re.compile(r"`([^`\n]+)`")
@@ -23,7 +23,7 @@ TARGET_BRANCH_BACKTICK_PATH_RE = re.compile(
 )
 TARGET_BRANCH_FILE_PATH_RE = re.compile(r"(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+\.(?:py|md|json|toml|yaml|yml|sh)\b")
 CHANGED_PATHS = ("src/other.py", "tests/test_other.py")
-EVIDENCE = PullRequestEvidence(changed_paths=CHANGED_PATHS, ci_green=True, recorded=EveryCriterionJudgedMet())
+EVIDENCE = PullRequestEvidence(changed_paths=CHANGED_PATHS, ci_green=True, recorded=JudgedCriteria())
 LOWER_BOUND_CASES = [
     "src/missing.py:12",
     "src/missing.py-based",

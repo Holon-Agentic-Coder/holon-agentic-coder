@@ -24,14 +24,14 @@ from sandbox_executor.cli.commands._flow_terminal_gate import TerminalVerdict
 from sandbox_executor.cli.commands._flow_terminal_record import NO_RECORD_REASON, exists_at_head
 from sandbox_executor.flow.github.adapter import GitHubAdapter
 
-from tests.cli.acceptance_record_support import EveryCriterionJudgedMet, judged, with_review_record
+from tests.cli.acceptance_record_support import JudgedCriteria, judged, with_review_record
 from tests.cli.test_flow_terminal_card_move import CALIBRATION_PATH, CardMoveFakeGh, _make_context
 from tests.repo_templates import shared_template
 
 FEATURE = "Update `src/feature.py`"
 CHECK_SCRIPT = "scripts/check.sh"
 RUN_THE_CHECK = f"Run `{CHECK_SCRIPT}` before the release"
-EVERY_CRITERION_MET = EveryCriterionJudgedMet()
+EVERY_CRITERION_MET = JudgedCriteria()
 GREEN_CI = {"failed": 0, "pending": 0, "total": 1}
 SECTION_OF_AN_EARLIER_RUN = (
     "## Pull request\n\nhttps://github.com/holon-org/holon-repo/pull/42 at head `0ld0000`\n\n"
@@ -65,7 +65,8 @@ def _build_repository(repo: Path) -> dict[str, str]:
 
 @pytest.fixture
 def repository(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, dict[str, str]]:
-    return shared_template(tmp_path_factory, "terminal-record-repository", _build_repository)
+    root, commits = shared_template(tmp_path_factory, "terminal-record-repository", _build_repository)
+    return root, commits
 
 
 class HeadFakeGh(CardMoveFakeGh):
@@ -79,11 +80,9 @@ class HeadFakeGh(CardMoveFakeGh):
             self.calls.append(list(cmd))
             return SimpleNamespace(returncode=0, stdout="\n".join(self.changed_paths) + "\n", stderr="")
         answer = super().__call__(cmd, **kwargs)
-        return replace_head(answer, self.head_sha) if cmd[1:3] == ["pr", "view"] else answer
-
-
-def replace_head(answer: SimpleNamespace, head_sha: str) -> SimpleNamespace:
-    return SimpleNamespace(**{**vars(answer), "stdout": answer.stdout.replace('"abc1234"', f'"{head_sha}"')})
+        if cmd[1:3] == ["pr", "view"]:
+            answer.stdout = answer.stdout.replace('"abc1234"', f'"{self.head_sha}"')
+        return answer
 
 
 def _gate(monkeypatch: pytest.MonkeyPatch, repo: Path, gh: HeadFakeGh, context: Any) -> tuple[int, dict[str, Any]]:
@@ -193,9 +192,7 @@ def test_a_missing_markdown_or_json_path_demotes_a_met_verdict_with_or_without_b
 
 
 def test_test_wording_demotes_a_met_verdict_while_ci_is_not_green() -> None:
-    evidence = PullRequestEvidence(
-        changed_paths=("src/feature.py",), ci_green=False, recorded=EveryCriterionJudgedMet()
-    )
+    evidence = PullRequestEvidence(changed_paths=("src/feature.py",), ci_green=False, recorded=JudgedCriteria())
 
     assert criterion_verdict("The pytest suite passes", False, evidence) == (False, CI_NOT_GREEN_REASON)
     assert criterion_verdict(FEATURE, False, evidence) == (True, RECORDED_MET_REASON)

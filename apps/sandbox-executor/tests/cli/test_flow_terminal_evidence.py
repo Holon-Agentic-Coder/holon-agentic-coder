@@ -7,7 +7,6 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from sandbox_executor.acceptance_contract import CriterionVerdict
 from sandbox_executor.cli.commands import _flow_terminal_acceptance as acceptance_mod
 from sandbox_executor.cli.commands._flow_terminal import apply_terminal_gate
 from sandbox_executor.cli.commands._flow_terminal_attestation import (
@@ -35,18 +34,16 @@ from sandbox_executor.cli.commands._flow_terminal_pr_section import (
 )
 from sandbox_executor.cli.commands._flow_terminal_record import NO_RECORD_REASON, recorded_verdicts
 
-from tests.cli.acceptance_record_support import EveryCriterionJudgedMet, judged, recording_judge
+from tests.cli.acceptance_record_support import JudgedCriteria, judged, recording_judge
 from tests.cli.test_flow_terminal_card_move import CardMoveFakeGh, _make_context, _wire_gate
 
 pytestmark = pytest.mark.usefixtures("asked_criteria_recorded_met")
 
 EVIDENCE = PullRequestEvidence(
-    changed_paths=("src/feature.py", "tests/test_feature.py"), ci_green=True, recorded=EveryCriterionJudgedMet()
+    changed_paths=("src/feature.py", "tests/test_feature.py"), ci_green=True, recorded=JudgedCriteria()
 )
 UNRECORDED = replace(EVIDENCE, recorded={})
-JUDGED_UNMET = replace(
-    EVIDENCE, recorded={"Update src/feature.py": CriterionVerdict("Update `src/feature.py`", "unmet", "no handler")}
-)
+JUDGED_UNMET = replace(EVIDENCE, recorded=JudgedCriteria({"Update src/feature.py": "no handler"}))
 WITHOUT_TEST_FILE = replace(EVIDENCE, changed_paths=("src/feature.py", "src/contest/latest.py"))
 CI_NOT_GREEN = replace(EVIDENCE, ci_green=False)
 GENERAL_CRITERION = "General readiness verified"

@@ -27,4 +27,5 @@ def stub_flow_command_host_access(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.fixture
 def asked_criteria_recorded_met(monkeypatch: pytest.MonkeyPatch) -> None:
     # why: the review loop that records the acceptance check does not run in these tests, so it is played here
-    monkeypatch.setattr(acceptance_mod, "recorded_verdicts", recording_judge(judged))
+    every_criterion_met = recording_judge(judged)
+    monkeypatch.setattr(acceptance_mod, "recorded_verdicts", every_criterion_met)

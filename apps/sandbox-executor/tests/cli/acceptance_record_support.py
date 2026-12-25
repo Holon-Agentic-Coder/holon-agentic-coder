@@ -18,12 +18,20 @@ from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult
 JUDGED_MET = "the diff delivers it"
 
 
-class EveryCriterionJudgedMet(Mapping[str, CriterionVerdict]):
+class JudgedCriteria(Mapping[str, CriterionVerdict]):
+    def __init__(self, unmet: Mapping[str, str] | None = None) -> None:
+        self.unmet = dict(unmet or {})
+
     def __getitem__(self, criterion: str) -> CriterionVerdict:
-        return CriterionVerdict(criterion, MET, JUDGED_MET)
+        reason = self.unmet.get(criterion)
+        return (
+            CriterionVerdict(criterion, MET, JUDGED_MET)
+            if reason is None
+            else CriterionVerdict(criterion, UNMET, reason)
+        )
 
     def __iter__(self) -> Iterator[str]:
-        return iter(())
+        yield from ()
 
     def __len__(self) -> int:
         return 0

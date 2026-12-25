@@ -94,13 +94,17 @@ def _through_stage_check(work: Path, path: str) -> Merged:
     return Merged(data=(work / path).read_bytes())
 
 
-def role_verdict(work: Path, paths: list[str]) -> tuple[dict[str, object], Harness]:
+def role_verdict(
+    work: Path, paths: list[str], role_env: dict[str, str] | None = None
+) -> tuple[dict[str, object], Harness]:
     result_file = work.parent / "role-result.json"
     request = {"paths": paths, "merge_base": _git(work, "merge-base", "HEAD", "MERGE_HEAD"), "tier": ROLE_MODEL}
     result_file.write_text(json.dumps(request), encoding="utf-8")
     agent = Harness(work)
     argv = [str(result_file), "claude-agent", ROLE_MODEL, "--result-file", str(result_file), "--workspace", str(work)]
     with pytest.MonkeyPatch.context() as patched:
+        for name, value in (role_env or {}).items():
+            patched.setenv(name, value)
         patched.setattr(conflict_resolver_verify, "run_cmd", agent.run_cmd)
         patched.setattr(conflict_resolver, "run_cmd", agent.run_cmd)
         patched.setattr(conflict_resolver, "get_runner", lambda _name: agent)
@@ -417,3 +421,38 @@ def test_a_fragment_deleted_on_the_target_is_refused_on_the_executor_routes(tmp_
     assert not _in_progress(work)
     assert {ref: _git(work, "rev-parse", ref) for ref in tips} == tips
     assert blob_bytes(work, f"HEAD:{EXECUTIONS_FRAGMENT}") == BASE + A1
+
+
+def test_the_role_merges_a_ledger_of_a_work_tree_another_user_owns_and_writes_no_git_config(tmp_path, monkeypatch):
+    work = build_ledger_stage_repos(tmp_path, LEDGER, BASE, BASE + A1, BASE + A2)
+    _start_merge(work)
+    configs = [work / ".git" / "config", isolate_git_global_config(monkeypatch, tmp_path / "git-global")]
+    before = [config.read_bytes() for config in configs]
+    index_before = _git(work, "ls-files", "-s")
+
+    verdict, agent = role_verdict(work, [LEDGER], {"GIT_TEST_ASSUME_DIFFERENT_OWNER": "1"})
+
+    assert verdict["verdict"] == "resolved", verdict
+    assert agent.prompts == []
+    assert (work / LEDGER).read_bytes() == BASE + A1 + A2
+    assert _git(work, "ls-files", "-s") == index_before
+    assert [config.read_bytes() for config in configs] == before
+
+
+def test_a_refused_ledger_next_to_a_code_conflict_ends_the_role_before_any_agent_turn(tmp_path):
+    source = "src/table.py"
+    work = build_promoted_fragment_repos(
+        tmp_path,
+        {LEDGER: BASE, source: b"x = 1\n"},
+        {LEDGER: BASE + A1 + b'{"execution_id":', source: b"x = 2\n"},
+        {LEDGER: BASE + A2, source: b"x = 3\n"},
+    )
+    _start_merge(work)
+    before = (_git(work, "ls-files", "-s"), (work / LEDGER).read_bytes(), (work / source).read_bytes())
+
+    verdict, agent = role_verdict(work, [source, LEDGER])
+
+    assert verdict["verdict"] == "cannot_decide"
+    assert f"{LEDGER} refused" in str(verdict["reason"])
+    assert agent.prompts == [] and agent.uv_calls() == []
+    assert (_git(work, "ls-files", "-s"), (work / LEDGER).read_bytes(), (work / source).read_bytes()) == before

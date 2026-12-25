@@ -14,6 +14,7 @@ from sandbox_executor.budgets import load_budgets
 from sandbox_executor.entrypoint.conflict_resolver_mechanical import resolve_mechanical_paths
 from sandbox_executor.entrypoint.conflict_resolver_verify import (
     AGENT_FAILED,
+    CANNOT_DECIDE,
     Verdict,
     run_cmd,
     targeted_verification_step,
@@ -22,6 +23,7 @@ from sandbox_executor.entrypoint.conflict_resolver_verify import (
 from sandbox_executor.entrypoint.planner import render_placeholders
 from sandbox_executor.entrypoint.resolver_prompt_delivery import delivered_prompt
 from sandbox_executor.entrypoint.targeted_test_mode import replace_full_suite_steps
+from sandbox_executor.ledger.reconcile import ConflictResolutionError
 from sandbox_executor.plan_paths import plan_file_for_branch
 from sandbox_executor.resolver_result import bounded_output_tail
 from sandbox_executor.turns import run_turn
@@ -168,7 +170,11 @@ def resolve(repo_dir: str, request: ResolverInput, runner_name: str, model: str)
         os.remove(decision_file)
     # why: the targeted verification covers every conflicted path, also the ones resolved mechanically.
     verification = (repo_dir, decision_file, request.paths) if request.targeted_tests else (repo_dir, decision_file)
-    _, remaining_paths = resolve_mechanical_paths(repo_dir, request.paths, request.merge_base)
+    try:
+        _, remaining_paths = resolve_mechanical_paths(repo_dir, request.paths, request.merge_base)
+    except ConflictResolutionError as exc:
+        # why: a refused ledger is never handed to the agent turn, so the role ends here and names the file
+        return Verdict(CANNOT_DECIDE, reason=bounded_output_tail(str(exc)))
     if not remaining_paths:
         return verify_resolution(*verification)
     request = replace(request, paths=tuple(remaining_paths))

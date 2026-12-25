@@ -759,6 +759,22 @@
     "evaluate_acceptance_notes",
     "resolve_execution_notes_path"
   ],
+  "sandbox_executor.flow.review.acceptance_verdict": [
+    "ACCEPTANCE_RECORD_KEY",
+    "ACCEPTANCE_VERDICTS",
+    "AcceptanceReplyFailure",
+    "CriterionVerdict",
+    "MET",
+    "UNMET",
+    "acceptance_record",
+    "acceptance_record_reusable",
+    "acceptance_request",
+    "criteria_verdicts",
+    "read_acceptance_reply",
+    "unmet_criteria",
+    "validate_acceptance_reply",
+    "verdict_entry"
+  ],
   "sandbox_executor.flow.review.adjudication": [
     "Adjudication",
     "SUPPRESSIBLE_SEVERITY",

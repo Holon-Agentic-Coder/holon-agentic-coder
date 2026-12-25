@@ -64,7 +64,8 @@ class BackgroundResult:
 
 
 def measurement_output(measurement: Any) -> str:
-    return getattr(measurement, "full_output", "") or measurement.output_excerpt or ""
+    full_output = getattr(measurement, "full_output", "")
+    return full_output or measurement.output_excerpt or ""
 
 
 def worktree_execution_rows(context: FlowContext) -> list[dict[str, Any]]:
@@ -88,15 +89,12 @@ def recorded_background_rows(context: FlowContext, commit: str) -> list[dict[str
     ]
 
 
-def _has_passing_fields(row: dict[str, Any]) -> bool:
+def is_passing_row(row: dict[str, Any], *, flaky_link_checked: bool = False) -> bool:
     counts = (row.get("test_exit_code"), row.get("tests_failed"), row.get("tests_errored"))
     no_failures = all(type(count) is int and count == 0 for count in counts)
-    return recorded_test_pass_rate(row.get("test_pass_rate")) == 1.0 and no_failures
-
-
-def is_passing_row(row: dict[str, Any]) -> bool:
     # why: a flaky row passes only together with the failed row it links to, never on its own fields.
-    return "flaky_of" not in row and _has_passing_fields(row)
+    link_ruled = flaky_link_checked or "flaky_of" not in row
+    return link_ruled and recorded_test_pass_rate(row.get("test_pass_rate")) == 1.0 and no_failures
 
 
 def _test_ids(value: Any) -> tuple[str, ...] | None:
@@ -107,10 +105,10 @@ def _test_ids(value: Any) -> tuple[str, ...] | None:
 
 def is_complete_failed_row(row: dict[str, Any]) -> bool:
     rate = recorded_test_pass_rate(row.get("test_pass_rate"))
-    counts = (row.get("test_exit_code"), row.get("tests_failed"), row.get("tests_errored"))
+    counts = [row.get(key) for key in ("test_exit_code", "tests_failed", "tests_errored")]
     if rate is None or rate >= 1.0 or not all(type(count) is int for count in counts):
         return False
-    exit_code, failed, errored = counts
+    exit_code, failed, errored = (int(count or 0) for count in counts)
     has_id = isinstance(row.get("test_measurement_id"), str) and bool(row.get("test_measurement_id"))
     return has_id and exit_code != 0 and failed + errored > 0 and _test_ids(row.get("test_failing_ids")) is not None
 
@@ -128,7 +126,7 @@ def _failed_row_of(rows: list[dict[str, Any]], flaky_row: dict[str, Any]) -> dic
 def is_linked_flaky_row(rows: list[dict[str, Any]], row: dict[str, Any]) -> bool:
     if row.get("test_outcome") != PASSED_WITH_FLAKY or not _test_ids(row.get("flaky_test_ids")):
         return False
-    return _has_passing_fields(row) and _failed_row_of(rows, row) is not None
+    return is_passing_row(row, flaky_link_checked=True) and _failed_row_of(rows, row) is not None
 
 
 @dataclass(frozen=True)

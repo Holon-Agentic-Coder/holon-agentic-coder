@@ -91,9 +91,9 @@ def ensure_stage_measurement(
     return _started(context, commit, repo_dir, suite_factory())
 
 
-def flaky_test_ids(context: object, head: str) -> tuple[str, ...]:
+def flaky_test_ids(context: object, repo_dir: str) -> tuple[str, ...]:
     measurement = stage_measurement(context)
-    return measurement.flaky_ids_for(head) if measurement is not None and head else ()
+    return measurement.flaky_ids_for(git_head(repo_dir)) if measurement is not None else ()
 
 
 def flaky_record(consensus_data: dict[str, Any]) -> dict[str, Any]:

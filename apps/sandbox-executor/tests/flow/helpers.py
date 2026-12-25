@@ -16,6 +16,7 @@ from sandbox_executor import flow as flow_module
 from sandbox_executor.budgets import resolve_entropy_budget
 from sandbox_executor.decomposition_rule import DecompositionDecision, should_decompose
 from sandbox_executor.entrypoint.executor import OVER_BUDGET_EXIT_CODE
+from sandbox_executor.entrypoint.test_failure_classify import NOT_RUN, RerunResult
 from sandbox_executor.entrypoint.test_failure_record import recorded_failures
 from sandbox_executor.entrypoint.test_measurement import TestMeasurement
 from sandbox_executor.flow import FlowContext, FlowStage, StageResult, StageStatus
@@ -621,6 +622,26 @@ def _dead_pid() -> int:
     proc = subprocess.Popen([sys.executable, "-c", "pass"])
     proc.wait()
     return proc.pid
+
+
+class StubIdReruns:
+    def __init__(self) -> None:
+        self.passes: list[bool] = []
+        self.calls: list[tuple[str, ...]] = []
+        self.base_calls: list[tuple[str, ...]] = []
+
+    def rerun(self, failing_ids: tuple[str, ...], _env: Any, cwd: str) -> RerunResult:
+        self.calls.append(tuple(failing_ids))
+        passed = self.passes.pop(0) if self.passes else False
+        output = "1 passed" if passed else "\n".join(f"FAILED {test_id}" for test_id in failing_ids)
+        return RerunResult(passed, () if passed else tuple(failing_ids), True, output, 0 if passed else 1, 0.5)
+
+    def base_snapshot(self, workspace: str, target_ref: str) -> Callable[[tuple[str, ...]], RerunResult]:
+        def base_rerun(failing_ids: tuple[str, ...]) -> RerunResult:
+            self.base_calls.append(tuple(failing_ids))
+            return NOT_RUN
+
+        return base_rerun
 
 
 def linked_temp_dir(tmp_path: Path) -> Path:

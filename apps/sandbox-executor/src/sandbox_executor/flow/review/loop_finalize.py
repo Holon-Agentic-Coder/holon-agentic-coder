@@ -306,7 +306,7 @@ def _finalize_loop(rt: _LoopRuntime, state: _ReviewLoopState) -> dict[str, Any]:
             consensus_status,
         ),
     )
-    if flaky_ids := flaky_test_ids(rt.context, current_commit_sha or ""):
+    if flaky_ids := flaky_test_ids(rt.context, rt.repo_dir):
         consensus_data[FLAKY_TEST_IDS] = list(flaky_ids)
     consensus_data["iteration_history"] = collect_iteration_history(
         getattr(rt, "exec_file", ""), rt.review_target, state.iteration, getattr(state, "all_dispositions", ())

@@ -22,14 +22,14 @@ class BackgroundSelection:
         self.loop: Any = None
         self.calls = 0
 
-    def _flaky_reruns(self) -> int:
-        return sum(1 for entry in getattr(self.loop, "test_runs", ()) if entry.get("source") == _FLAKY_RERUN_SOURCE)
-
     def __call__(self) -> tuple[Any, str]:
         self.calls += 1
-        failed = self._result.measurement
+        runs = getattr(self.loop, "test_runs", ())
+        flaky_reruns = sum(1 for entry in runs if entry.get("source") == _FLAKY_RERUN_SOURCE)
+        # why: the loop logs every selection it asks for as a run; this one started no suite, so it spent no time.
+        failed = dataclasses.replace(self._result.measurement, seconds=0.0)
         # why: the loop asks for the full selection only after its id re-runs passed; the suite already ran once.
-        if not self._result.failing_ids or self._flaky_reruns() < self._required_reruns:
+        if not self._result.failing_ids or flaky_reruns < self._required_reruns:
             return failed, measurement_output(failed)
         return judged_flaky_pass(failed), ""
 

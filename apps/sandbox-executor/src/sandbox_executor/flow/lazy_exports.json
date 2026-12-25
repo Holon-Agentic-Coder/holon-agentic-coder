@@ -811,24 +811,41 @@
     "git_head",
     "same_code_state"
   ],
+  "sandbox_executor.flow.review.background_flaky_rerun": [
+    "BackgroundSelection",
+    "FLAKY_PASSED",
+    "background_failure_loop",
+    "judge_flaky",
+    "judged_flaky_ids",
+    "judged_flaky_pass"
+  ],
   "sandbox_executor.flow.review.background_measurement_record": [
     "BACKGROUND",
     "BACKGROUND_PENDING",
     "BackgroundResult",
+    "PASSED_WITH_FLAKY",
+    "ReusableRow",
     "STEP_NAME",
     "background_suite_deferred",
     "background_summary_row",
+    "flaky_summary_row",
+    "is_complete_failed_row",
+    "is_linked_flaky_row",
     "is_passing_row",
+    "measurement_output",
     "record_background_result",
     "recorded_background_rows",
-    "recorded_passing_row",
+    "reusable_row",
     "worktree_execution_rows"
   ],
   "sandbox_executor.flow.review.background_stage_lifetime": [
+    "FLAKY_TEST_IDS",
     "STAGE_MEASUREMENT_ATTR",
     "close_stage_measurement",
     "deferred_commit",
     "ensure_stage_measurement",
+    "flaky_record",
+    "flaky_test_ids",
     "full_run_required",
     "stage_measurement"
   ],
@@ -1010,14 +1027,17 @@
   ],
   "sandbox_executor.flow.review.head_test_evidence": [
     "HeadEvidenceDecisionInput",
+    "PrHeadLookup",
     "TEST_SOURCE_CI",
     "TEST_SOURCE_CI_HEAD",
     "TEST_SOURCE_RESOLVER_EVIDENCE",
     "TEST_SOURCE_REVIEW_LOCAL",
     "TEST_SOURCE_STAGE_3",
+    "attach_stage_3_evidence",
     "choose_evidence",
     "has_pass_marker",
     "head_pre_existing_ids",
+    "require_green_head_ci",
     "stage_3_pre_existing_ids"
   ],
   "sandbox_executor.flow.review.ids": [

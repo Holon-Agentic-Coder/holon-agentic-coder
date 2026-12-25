@@ -109,12 +109,16 @@ class BackgroundTestMeasurement:
         self._thread.start()
 
     def adopt(self, measurement: Any, flaky_ids: tuple[str, ...] = ()) -> None:
-        seconds = float(measurement.seconds or 0.0)
-        failing_ids = self._failing_ids(measurement)
-        self._result = BackgroundResult(self.commit, measurement, seconds, 0.0, False, failing_ids, flaky_ids)
+        self._result = self._result_of(measurement, float(measurement.seconds or 0.0), 0.0, flaky_ids)
 
-    def _failing_ids(self, measurement: Any) -> tuple[str, ...]:
-        return tuple(self._suite.recorded_failures(measurement_output(measurement))[0])
+    def _result_of(
+        self, measurement: Any, suite_seconds: float, waited_seconds: float, flaky_ids: tuple[str, ...] = ()
+    ) -> BackgroundResult:
+        failing_ids, _excerpts = self._suite.recorded_failures(measurement_output(measurement))
+        consulted = self._consulted
+        return BackgroundResult(
+            self.commit, measurement, suite_seconds, waited_seconds, consulted, tuple(failing_ids), flaky_ids
+        )
 
     def judged_flaky(self, judged: Any, flaky_ids: tuple[str, ...]) -> None:
         if self._result is None:
@@ -164,8 +168,7 @@ class BackgroundTestMeasurement:
         seconds = getattr(measured, "seconds", None)
         suite_seconds = float(seconds) if seconds is not None else self._suite.clock() - self._started_at
         waited = max(0.0, waited_seconds)
-        failing_ids = self._failing_ids(measured)
-        self._result = BackgroundResult(self.commit, measured, suite_seconds, waited, self._consulted, failing_ids)
+        self._result = self._result_of(measured, suite_seconds, waited)
         if self._on_result is not None:
             self._on_result(self._result)
         return self._result

@@ -62,7 +62,7 @@ def hand_back_log(caplog: pytest.LogCaptureFixture) -> pytest.LogCaptureFixture:
     return caplog
 
 
-@pytest.mark.parametrize("refused_command", [FULL_SUITE, "command -v pytest"])
+@pytest.mark.parametrize("refused_command", [FULL_SUITE, "command -v pytest", "pytest tests/ -k 'connection reset'"])
 def test_a_refused_scoped_turn_is_handed_back_once_and_the_clean_rerun_completes(
     tmp_path: Path, hand_back_log: pytest.LogCaptureFixture, refused_command: str
 ) -> None:

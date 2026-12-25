@@ -89,6 +89,7 @@ NOT_REFUSED = [
     "pytest --collect-only",
     "uv run pytest tests/test_a.py",
     "uv run pytest tests/test_a.py::t",
+    "uv run pytest 'tests/test_a.py::test_x[a b]'",
     "uv run pytest -k x",
     "uv run pytest -m smoke",
     "uv run pytest -msmoke",

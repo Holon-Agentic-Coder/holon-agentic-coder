@@ -29,7 +29,7 @@ _QUOTED_CONTENT = r"\1\2\3"
 _HEREDOC_RE = re.compile(r"(?<!<)<<-?\s*(['\"]?)([A-Za-z_][\w.-]*)\1")
 _EXPANSION_RE = re.compile(r"[$`]")
 _SHELLS = frozenset({"sh", "bash", "zsh"})
-_TEST_FILE_RE = re.compile(r"(?:[\w.-]+/)*(?:test_[\w-]*|[\w-]+_test)\.py(?:::\S+)?")
+_TEST_FILE_RE = re.compile(r"(?:[\w.-]+/)*(?:test_[\w-]*|[\w-]+_test)\.py(?:::[^\n]+)?")
 _DIRECTORY_FLAGS = {"make": ("-C", "--directory"), "task": ("-d", "--dir")}
 _PACKAGE_MANAGERS = frozenset({"npm", "pnpm", "yarn", "bun"})
 

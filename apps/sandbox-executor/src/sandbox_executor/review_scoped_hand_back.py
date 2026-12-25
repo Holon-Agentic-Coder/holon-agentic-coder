@@ -21,7 +21,7 @@ def retry_or_hand_back(
     discard_scratch: Callable[[], None],
     template_text: str,
 ) -> ReviewerResult:
-    result = retry_transient_reviewer(run, first, discard_scratch)
+    result = first if _is_scoped_refusal(first) else retry_transient_reviewer(run, first, discard_scratch)
     if not _is_scoped_refusal(result):
         return result
     logger.warning("Reviewer %d scoped review refused, handed back once: %s", result.index, result.failure_reason)

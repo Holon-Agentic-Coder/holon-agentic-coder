@@ -138,9 +138,6 @@ class TableModeLoop(SlotRig):
         spawn = RefusedChild(stderr_text)
         self.launcher = CardFlowLauncher(target, self._intent_files, "owner/repo", self.state_dir, spawn)
 
-    def idle_causes_in_the_ledger(self) -> list[str]:
-        return [row["cause"] for row in self.ledger_rows("idle")]
-
     def _intent_files(self, entry: WorkEntry) -> tuple[str, str]:
         return str(self._intent), "coverage.json"
 

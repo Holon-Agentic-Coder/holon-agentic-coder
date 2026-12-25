@@ -1,13 +1,33 @@
 from __future__ import annotations
 
-from collections.abc import Iterator
+import json
+import subprocess
+from collections.abc import Callable, Iterator
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from sandbox_executor.orchestration.github_budget import BACKOFF_CAUSE, QUOTA_EXHAUSTED_CAUSE
+from sandbox_executor.orchestration.host_limits import HostReading
 from sandbox_executor.orchestration.launch_ledger import LaunchLedger
-from sandbox_executor.orchestration.slot_idle_causes import AWAITING_NEXT_PASS, IDLE_CAUSES, UNKNOWN_CAUSE
+from sandbox_executor.orchestration.slot_gate import close_slots
+from sandbox_executor.orchestration.slot_idle_causes import (
+    AWAITING_NEXT_PASS,
+    BASE_CI_WAIT,
+    ENTRY_SKIPPED,
+    FLOW_CAP,
+    GITHUB_UNAVAILABLE,
+    IDLE_CAUSES,
+    LAUNCH_REFUSED,
+    OVERLAP_OPEN_PR,
+    OVERLAP_RUNNING_FLOW,
+    QUOTA_REFUSED,
+    READINESS_REFUSED,
+    SLOT_CLOSED,
+    UNKNOWN_CAUSE,
+)
 from sandbox_executor.orchestration.slot_idle_time import (
     ALLOWED_GAP_POLL_INTERVALS,
     OBSERVATION_FILE,
@@ -15,6 +35,8 @@ from sandbox_executor.orchestration.slot_idle_time import (
     SlotPass,
     record_slot_pass,
 )
+from sandbox_executor.orchestration.slot_keeper import SlotQueueItem, claim_card_lease
+from sandbox_executor.orchestration.slot_readiness_check import HolonLaunchCheck
 from sandbox_executor.orchestration.slot_stage_budgets import METRICS_FILE
 from sandbox_executor.orchestration.stage_metrics import StageMetricsLog
 from sandbox_executor.orchestration.work_queue import WorkEntry
@@ -27,6 +49,12 @@ from tests.orchestration.slot_rigs import (
     idle_intervals,
     orchestrator_gaps,
 )
+from tests.orchestration.test_slot_idle_summary import (
+    BASE_CI_REFUSING_TEXT,
+    BLOCKED_BASE_CI_REPORT,
+    FLOW_CAP_TEXT,
+    OVERLAP_TEXT,
+)
 from tests.orchestration.test_slot_orchestrator_card_moves import StubLauncher
 
 POLL_SECONDS = 30.0
@@ -38,6 +66,10 @@ QUEUE_EMPTY = {"slot-a": "queue_empty"}
 RUNNING_CARD = {"slot-a": CARD}
 SECOND_PASS = LOOP_START + LOOP_POLL_SECONDS
 LAUNCH_READY_CARD: dict[str, object] = {"entry_id": "42", "files": ["pkg/a.py"], "launch_ready": True}
+DRAFT_CARD: dict[str, object] = {"entry_id": "42", "files": [], "needs_draft": True}
+QUOTA_TEXT = "Quota exhausted: agent codex model gpt-5; no reset time was named."
+UNMET_READINESS_REPORT = {"ok": False, "errors": ["the intent names no acceptance check"], "gates": []}
+Arrangement = Callable[[TableModeLoop], None]
 
 
 def observed_pass(state_dir: Path, now: float, **pass_fields: Any) -> None:
@@ -217,3 +249,165 @@ def test_a_status_run_writes_no_observation_and_no_row(loop: TableModeLoop) -> N
     loop.run(1, "--status")
     assert observation.read_text(encoding="utf-8") == stored
     assert idle_intervals(loop.state_dir) == []
+
+
+def queued(card: dict[str, object], **seams: Any) -> Arrangement:
+    def arrange(loop: TableModeLoop) -> None:
+        loop.cards.append(card)
+        loop.seams.update(seams)
+
+    return arrange
+
+
+def overloaded_host(loop: TableModeLoop) -> None:
+    loop.cards.append(LAUNCH_READY_CARD)
+    loop.use_slots({"slot_id": "slot-1", "max_cpu_load": 2.0})
+    loop.seams["host_probe"] = lambda: HostReading(cpu_load=9.0, free_memory_mb=8_192.0)
+
+
+def lease_held_by_another_launch(loop: TableModeLoop) -> None:
+    loop.cards.append(LAUNCH_READY_CARD)
+    assert claim_card_lease(loop.lease_dir, SlotQueueItem("slot-1"), "another-launch", now=LOOP_START) is not None
+
+
+def closed_slot(loop: TableModeLoop) -> None:
+    loop.cards.append(LAUNCH_READY_CARD)
+    close_slots(loop.state_dir, ["slot-1"])
+
+
+def plain_launch_that_exits_at_once(loop: TableModeLoop) -> None:
+    loop.cards.append(LAUNCH_READY_CARD)
+    loop.launcher = StubLauncher(exit_code=1)
+
+
+def refused_launch(stderr_text: str) -> Arrangement:
+    def arrange(loop: TableModeLoop) -> None:
+        loop.cards.append(LAUNCH_READY_CARD)
+        loop.refuse_card_launches(stderr_text)
+
+    return arrange
+
+
+def refused_readiness(report: dict[str, Any]) -> Arrangement:
+    completed = subprocess.CompletedProcess(["holon"], 1, stdout=json.dumps(report), stderr="")
+    check = HolonLaunchCheck(
+        lambda argv: completed, "/work", lambda entry: ("intent.json", "coverage.md"), repo="owner/repo"
+    )
+    return queued(LAUNCH_READY_CARD, readiness=check)
+
+
+BLOCKED_CARD = queued({**LAUNCH_READY_CARD, "blocked_by": ["I-9"]})
+OPEN_PR_ON_THE_CARD_FILE = queued(LAUNCH_READY_CARD, read_open_pr_files=lambda: frozenset({"pkg/a.py"}))
+UNREADABLE_OPEN_PRS = queued(LAUNCH_READY_CARD, read_open_pr_files=lambda: None)
+FAILING_DRAFT = queued(DRAFT_CARD, drafter=SimpleNamespace(draft=lambda row, entry: False))
+EXHAUSTED_GITHUB_QUOTA = queued(LAUNCH_READY_CARD, card_read_idle_cause=lambda: QUOTA_EXHAUSTED_CAUSE)
+GITHUB_BACKOFF = queued(LAUNCH_READY_CARD, card_read_idle_cause=lambda: BACKOFF_CAUSE)
+CAUSE_ADDED_LATER = queued(LAUNCH_READY_CARD, card_read_idle_cause=lambda: "a_cause_added_later")
+CAUSE_CASES = [
+    pytest.param(lambda loop: None, "queue_empty", ["queue_empty"], id="queue_empty"),
+    pytest.param(BLOCKED_CARD, ENTRY_SKIPPED, [ENTRY_SKIPPED], id="entry_skipped"),
+    pytest.param(OPEN_PR_ON_THE_CARD_FILE, OVERLAP_OPEN_PR, [ENTRY_SKIPPED], id="overlap_open_pr"),
+    pytest.param(UNREADABLE_OPEN_PRS, GITHUB_UNAVAILABLE, [ENTRY_SKIPPED], id="github_unavailable"),
+    pytest.param(refused_launch(FLOW_CAP_TEXT), FLOW_CAP, [], id="flow_cap"),
+    pytest.param(refused_launch(QUOTA_TEXT), QUOTA_REFUSED, [], id="quota_refused"),
+    pytest.param(refused_launch(BASE_CI_REFUSING_TEXT), BASE_CI_WAIT, [], id="base_ci_wait from the launch"),
+    pytest.param(refused_launch(OVERLAP_TEXT), OVERLAP_RUNNING_FLOW, [], id="overlap_running_flow from the launch"),
+    pytest.param(refused_launch("the worktree has uncommitted changes"), LAUNCH_REFUSED, [], id="launch_refused"),
+    pytest.param(plain_launch_that_exits_at_once, LAUNCH_REFUSED, [], id="launch_refused without a text"),
+    pytest.param(
+        refused_readiness(UNMET_READINESS_REPORT), READINESS_REFUSED, [READINESS_REFUSED], id="readiness_refused"
+    ),
+    pytest.param(
+        refused_readiness(BLOCKED_BASE_CI_REPORT), BASE_CI_WAIT, [READINESS_REFUSED], id="base_ci_wait from readiness"
+    ),
+    pytest.param(EXHAUSTED_GITHUB_QUOTA, QUOTA_EXHAUSTED_CAUSE, [QUOTA_EXHAUSTED_CAUSE], id="github_quota_exhausted"),
+    pytest.param(GITHUB_BACKOFF, BACKOFF_CAUSE, [BACKOFF_CAUSE], id="github_backoff"),
+    pytest.param(CAUSE_ADDED_LATER, UNKNOWN_CAUSE, ["a_cause_added_later"], id="unknown_cause"),
+    pytest.param(overloaded_host, "host_limit", ["host_limit"], id="host_limit"),
+    pytest.param(lease_held_by_another_launch, "slot_leased", ["slot_leased"], id="slot_leased"),
+    pytest.param(queued(DRAFT_CARD), "no_drafter", ["no_drafter"], id="no_drafter"),
+    pytest.param(FAILING_DRAFT, "draft_failed", ["draft_failed"], id="draft_failed"),
+    pytest.param(closed_slot, SLOT_CLOSED, [], id="slot_closed"),
+]
+
+
+@pytest.mark.parametrize(("arrange", "cause", "ledger_causes"), CAUSE_CASES)
+def test_the_loop_books_the_idle_interval_under_its_cause_and_the_ledger_keeps_the_raw_cause(
+    loop: TableModeLoop, arrange: Arrangement, cause: str, ledger_causes: list[str]
+) -> None:
+    arrange(loop)
+    loop.run(2)
+    assert idle_intervals(loop.state_dir) == [("slot-1", LOOP_START, SECOND_PASS, cause)]
+    assert [row["cause"] for row in loop.ledger_rows("idle") if row["timestamp"] == LOOP_START] == ledger_causes
+
+
+def test_a_card_that_shares_a_file_with_a_running_flow_idles_the_other_slot_as_an_overlap(loop: TableModeLoop) -> None:
+    loop.use_slots({"slot_id": "slot-1"}, {"slot_id": "slot-2"})
+    loop.cards.extend([LAUNCH_READY_CARD, {**LAUNCH_READY_CARD, "entry_id": "43"}])
+    loop.run(2)
+    assert idle_intervals(loop.state_dir) == [("slot-2", LOOP_START, SECOND_PASS, OVERLAP_RUNNING_FLOW)]
+    assert [(row["slot_id"], row["cause"]) for row in loop.ledger_rows("idle")] == [("slot-2", ENTRY_SKIPPED)] * 2
+
+
+def test_a_slot_whose_only_card_is_parked_idles_as_all_cards_parked(loop: TableModeLoop) -> None:
+    FAILING_DRAFT(loop)
+    loop.run(3)
+    assert idle_intervals(loop.state_dir) == [
+        ("slot-1", LOOP_START, SECOND_PASS, "draft_failed"),
+        ("slot-1", SECOND_PASS, SECOND_PASS + LOOP_POLL_SECONDS, "all_cards_parked"),
+    ]
+
+
+def test_a_flow_that_exits_between_two_passes_leaves_the_slot_awaiting_the_next_pass(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    launcher = StubLauncher()
+    loop = TableModeLoop(tmp_path, monkeypatch, launcher)
+    loop.cards.append(LAUNCH_READY_CARD)
+
+    def flow_ends() -> None:
+        loop.cards.clear()
+        launcher.exit_codes["slot-1"] = 0
+
+    loop.between_passes = [flow_ends]
+    loop.run(3)
+    assert idle_intervals(loop.state_dir) == [
+        ("slot-1", LOOP_START, SECOND_PASS, AWAITING_NEXT_PASS),
+        ("slot-1", SECOND_PASS, SECOND_PASS + LOOP_POLL_SECONDS, "queue_empty"),
+    ]
+    assert [row["timestamp"] for row in loop.ledger_rows("idle")] == [SECOND_PASS, SECOND_PASS + LOOP_POLL_SECONDS]
+
+
+def test_a_restarted_loop_continues_the_intervals_without_an_overlap_or_a_hole(loop: TableModeLoop) -> None:
+    loop.run(2)
+    loop.now += LOOP_POLL_SECONDS
+    loop.run(2)
+    intervals = idle_intervals(loop.state_dir)
+    assert [(started_at, ended_at) for _slot_id, started_at, ended_at, _cause in intervals] == [
+        (LOOP_START + passes * LOOP_POLL_SECONDS, LOOP_START + (passes + 1) * LOOP_POLL_SECONDS) for passes in range(3)
+    ]
+    assert sum(ended_at - started_at for _slot_id, started_at, ended_at, _cause in intervals) == loop.now - LOOP_START
+    assert orchestrator_gaps(loop.state_dir) == []
+
+
+def test_three_single_pass_runs_one_poll_apart_write_two_adjoining_idle_rows_and_no_gap(loop: TableModeLoop) -> None:
+    for _run in range(3):
+        loop.run(1, "--once")
+        loop.now += LOOP_POLL_SECONDS
+    assert idle_intervals(loop.state_dir) == [
+        ("slot-1", LOOP_START, SECOND_PASS, "queue_empty"),
+        ("slot-1", SECOND_PASS, SECOND_PASS + LOOP_POLL_SECONDS, "queue_empty"),
+    ]
+    assert orchestrator_gaps(loop.state_dir) == []
+
+
+def test_time_with_no_orchestrator_running_is_one_gap_row_and_no_slot_idle(loop: TableModeLoop) -> None:
+    loop.run(2)
+    loop.now += 50 * LOOP_POLL_SECONDS
+    resumed_at = loop.now
+    loop.run(2)
+    assert orchestrator_gaps(loop.state_dir) == [(SECOND_PASS, resumed_at)]
+    assert idle_intervals(loop.state_dir) == [
+        ("slot-1", LOOP_START, SECOND_PASS, "queue_empty"),
+        ("slot-1", resumed_at, resumed_at + LOOP_POLL_SECONDS, "queue_empty"),
+    ]

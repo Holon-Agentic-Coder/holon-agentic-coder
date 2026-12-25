@@ -31,79 +31,61 @@ READ_ONLY_SUBCOMMANDS = frozenset(
 )
 
 _CLONE_VALUE_OPTIONS = frozenset(
-    {
-        "-b",
-        "--branch",
-        "-o",
-        "--origin",
-        "--depth",
-        "--reference",
-        "--reference-if-able",
-        "-c",
-        "--config",
-        "--template",
-        "--separate-git-dir",
-        "--filter",
-        "-j",
-        "--jobs",
-        "-u",
-        "--upload-pack",
-        "--shallow-since",
-        "--shallow-exclude",
-        "--server-option",
-    }
+    "-b --branch -o --origin --depth --reference --reference-if-able -c --config --template "
+    "--separate-git-dir --filter -j --jobs -u --upload-pack --shallow-since --shallow-exclude "
+    "--server-option".split()
 )
 _CLONE_FLAGS = frozenset(
-    {
-        "-q",
-        "--quiet",
-        "-v",
-        "--verbose",
-        "--progress",
-        "-n",
-        "--no-checkout",
-        "--bare",
-        "--mirror",
-        "-l",
-        "--local",
-        "--no-local",
-        "--no-hardlinks",
-        "-s",
-        "--shared",
-        "--dissociate",
-        "--single-branch",
-        "--no-single-branch",
-        "--no-tags",
-        "--tags",
-        "--recurse-submodules",
-        "--shallow-submodules",
-        "--no-shallow-submodules",
-        "--remote-submodules",
-        "--no-remote-submodules",
-        "--sparse",
-        "--also-filter-submodules",
-        "--reject-shallow",
-        "--no-reject-shallow",
-    }
+    "-q --quiet -v --verbose --progress -n --no-checkout --bare --mirror -l --local --no-local "
+    "--no-hardlinks -s --shared --dissociate --single-branch --no-single-branch --no-tags --tags "
+    "--recurse-submodules --shallow-submodules --no-shallow-submodules --remote-submodules "
+    "--no-remote-submodules --sparse --also-filter-submodules --reject-shallow --no-reject-shallow".split()
 )
 
 _STANDARD_INPUT_OPTIONS = frozenset({"--stdin", "--batch", "--batch-check", "--batch-command"})
 _LONG_OPTIONS_NAMING_A_FILE = frozenset({"--file", "--pathspec-from-file"})
 _STANDARD_INPUT_AS_FILE = "-"
-# why: -F may end a cluster of short options and take the dash attached, as in -aF-, or as the next argument
-_SHORT_OPTION_NAMING_A_FILE = re.compile(r"-[A-Za-z]*F(?P<attached_file>-?)")
 # why: the letters after a commit option that takes a value are that value; -u and -S take theirs only attached
 _COMMIT_FLAG_LETTERS = "[^-mFCctSu]*"
+# why: -F may end a cluster of short options and take the dash attached, as in -aF-, or as the next argument
+_SHORT_OPTION_NAMING_A_FILE = re.compile(rf"-{_COMMIT_FLAG_LETTERS}F(?P<attached_file>-?)")
 # why: an interactive mode asks on standard input; add -i is --interactive while commit -i is --include
 _INTERACTIVE_OPTIONS = {
     "add": re.compile(r"--patch|--interactive|-[A-Za-z]*[pi][A-Za-z]*"),
     "commit": re.compile(rf"--patch|--interactive|-{_COMMIT_FLAG_LETTERS}p.*"),
 }
-# why: the argument after one of these is its value whatever it looks like, as in -m -p, -am -n or -m --
-_COMMIT_OPTION_TAKING_THE_NEXT_ARGUMENT = re.compile(
-    rf"-{_COMMIT_FLAG_LETTERS}[mFCct]|--(?:message|file|reuse-message|reedit-message|template|author|date|cleanup"
-    r"|fixup|squash|trailer|pathspec-from-file)"
-)
+_COMMIT_SHORT_OPTION_TAKING_NEXT = re.compile(rf"-{_COMMIT_FLAG_LETTERS}[mFCct]")
+_VALUE_LONG_OPTIONS: dict[str, frozenset[str]] = {
+    "commit": frozenset(
+        "--message --file --reuse-message --reedit-message --template --author --date "
+        "--cleanup --fixup --squash --trailer --pathspec-from-file".split()
+    ),
+    "add": frozenset("--pathspec-from-file --chmod".split()),
+}
+_KNOWN_LONG_OPTIONS: dict[str, frozenset[str]] = {
+    "commit": _VALUE_LONG_OPTIONS["commit"]
+    | frozenset(
+        "--quiet --no-quiet --verbose --no-verbose --no-file --no-author --no-date --no-message "
+        "--no-reedit-message --no-reuse-message --no-fixup --no-squash --reset-author --no-reset-author "
+        "--signoff --no-signoff --no-template --edit --no-edit --no-cleanup --status --no-status "
+        "--gpg-sign --no-gpg-sign --all --no-all --include --no-include --interactive --no-interactive "
+        "--patch --no-patch --only --no-only --no-verify --verify --no-no-verify --dry-run --no-dry-run "
+        "--short --no-short --branch --no-branch --ahead-behind --no-ahead-behind --porcelain --no-porcelain "
+        "--long --no-long --null --no-null --amend --no-amend --no-post-rewrite --post-rewrite "
+        "--no-no-post-rewrite --untracked-files --no-untracked-files --no-pathspec-from-file "
+        "--pathspec-file-nul --no-pathspec-file-nul --allow-empty --no-allow-empty "
+        "--allow-empty-message --no-allow-empty-message".split()
+    ),
+    "add": _VALUE_LONG_OPTIONS["add"]
+    | frozenset(
+        "--dry-run --no-dry-run --verbose --no-verbose --interactive --no-interactive --patch --no-patch "
+        "--edit --no-edit --force --no-force --update --no-update --renormalize --no-renormalize "
+        "--intent-to-add --no-intent-to-add --all --no-all --ignore-removal --no-ignore-removal "
+        "--refresh --no-refresh --ignore-errors --no-ignore-errors --ignore-missing --no-ignore-missing "
+        "--sparse --no-sparse --no-chmod --no-pathspec-from-file --pathspec-file-nul "
+        "--no-pathspec-file-nul --warn-embedded-repo --no-warn-embedded-repo".split()
+    ),
+}
 _END_OF_OPTIONS = "--"
 
 _REWRITTEN_OUTPUT_OPTIONS = {
@@ -159,19 +141,52 @@ def _options_before_paths(arguments: Sequence[str]) -> list[str]:
     return options[: options.index(_END_OF_OPTIONS)] if _END_OF_OPTIONS in options else options
 
 
+def resolve_long_option(subcommand: str, option: str) -> str:
+    known = _KNOWN_LONG_OPTIONS.get(subcommand)
+    if known is None or not option.startswith("--") or len(option) <= 2:
+        return option
+    if option in known:
+        return option
+    matches = [candidate for candidate in known if candidate.startswith(option)]
+    return matches[0] if len(matches) == 1 else option
+
+
+def _takes_next_argument(subcommand: str, token: str) -> bool:
+    if token.startswith("--"):
+        return "=" not in token and resolve_long_option(subcommand, token) in _VALUE_LONG_OPTIONS.get(subcommand, ())
+    return subcommand == "commit" and _COMMIT_SHORT_OPTION_TAKING_NEXT.fullmatch(token) is not None
+
+
 def options_with_next_argument(subcommand: str, arguments: Sequence[str]) -> Iterator[tuple[str, str]]:
     position = 0
     while position < len(arguments) and arguments[position] != _END_OF_OPTIONS:
         option = arguments[position]
         yield option, "".join(arguments[position + 1 : position + 2])
-        takes_the_next = subcommand == "commit" and _COMMIT_OPTION_TAKING_THE_NEXT_ARGUMENT.fullmatch(option)
-        position += 2 if takes_the_next else 1
+        position += 2 if _takes_next_argument(subcommand, option) else 1
 
 
-def _names_standard_input_as_file(token: str, next_token: str) -> bool:
+def positional_arguments(subcommand: str, arguments: Sequence[str]) -> list[str]:
+    positionals: list[str] = []
+    position = 0
+    while position < len(arguments):
+        token = arguments[position]
+        if token == _END_OF_OPTIONS:
+            positionals.extend(arguments[position + 1 :])
+            break
+        if token.startswith("-") and token != "-":
+            position += 2 if _takes_next_argument(subcommand, token) else 1
+        else:
+            positionals.append(token)
+            position += 1
+    return positionals
+
+
+def _names_standard_input_as_file(subcommand: str, token: str, next_token: str) -> bool:
     option, assigned, value = token.partition("=")
-    if option in _LONG_OPTIONS_NAMING_A_FILE:
+    if resolve_long_option(subcommand, option) in _LONG_OPTIONS_NAMING_A_FILE:
         return (value if assigned else next_token) == _STANDARD_INPUT_AS_FILE
+    if subcommand != "commit":
+        return False
     short_option = _SHORT_OPTION_NAMING_A_FILE.fullmatch(token)
     return short_option is not None and (short_option["attached_file"] or next_token) == _STANDARD_INPUT_AS_FILE
 
@@ -179,11 +194,13 @@ def _names_standard_input_as_file(token: str, next_token: str) -> bool:
 def reads_standard_input(subcommand: str, arguments: Sequence[str]) -> bool:
     interactive_option = _INTERACTIVE_OPTIONS.get(subcommand)
     for token, next_token in options_with_next_argument(subcommand, arguments):
-        if token.partition("=")[0] in _STANDARD_INPUT_OPTIONS:
+        option, assigned, _ = token.partition("=")
+        canonical = resolve_long_option(subcommand, option)
+        if canonical in _STANDARD_INPUT_OPTIONS:
             return True
-        if interactive_option is not None and interactive_option.fullmatch(token):
+        if interactive_option is not None and not assigned and interactive_option.fullmatch(canonical):
             return True
-        if _names_standard_input_as_file(token, next_token):
+        if _names_standard_input_as_file(subcommand, token, next_token):
             return True
     return False
 

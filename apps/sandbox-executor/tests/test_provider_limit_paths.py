@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 from sandbox_executor.exit_errors import CliRefusal
+from sandbox_executor.flow.calibrate_retry import RetryKind, classify_calibrate_error
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.limit_wait import BEYOND_WINDOW, NO_RESET_TIME, WAITING, decide_limit_wait
 from sandbox_executor.flow_limits import DEFAULT_LIMIT_WAIT_MAX_SECONDS, LIMIT_WAIT_MAX_SECONDS_ENV
@@ -81,6 +82,7 @@ RENDERED_CAUSES = {
 }
 STAGE_RUNNER = ExhaustedRunner("claude-agent", FABLE)
 RECORDED_AT = NOW.strftime(RECORD_TIME_FORMAT)
+SIGN_IN_FAILURE_BESIDE_A_LIMIT = f"API Error: 401 Unauthorized\n{SESSION_LIMIT}"
 QUOTA_LINE = re.compile(rf"Quota exhausted: agent claude model {FABLE} resets at (\S+); resume after (\S+)\.")
 
 
@@ -312,3 +314,19 @@ def test_a_turn_that_exited_zero_is_never_a_quota_stop(limit_text: str) -> None:
     turn = TurnResult(0, stdout=limit_text, stderr=limit_text)
 
     assert rendered_quota_cause(turn, NOW) is None
+
+
+def test_a_sign_in_failure_beside_a_limit_in_the_error_text_is_a_sign_in_failure_on_every_path() -> None:
+    turn = TurnResult(1, stdout="a partial reply\n", stderr=SIGN_IN_FAILURE_BESIDE_A_LIMIT)
+    calibration = classify_calibrate_error(RuntimeError(SIGN_IN_FAILURE_BESIDE_A_LIMIT), NOW, 900.0)
+
+    assert classify_failure(turn, NOW).cause is FailureCause.AUTHENTICATION
+    assert rendered_quota_cause(turn, NOW) is None
+    assert (calibration.kind, calibration.quota_exhausted) == (RetryKind.PERMANENT, False)
+
+
+def test_a_reply_that_only_mentions_a_sign_in_does_not_hide_a_limit_stop() -> None:
+    turn = TurnResult(1, stdout="the test for the 401 Unauthorized answer passes now\n", stderr=SESSION_LIMIT)
+
+    assert classify_failure(turn, NOW).cause is FailureCause.QUOTA
+    assert classify_failure(TurnResult(1, stdout=turn.stdout, stderr=""), NOW).cause is FailureCause.AUTHENTICATION

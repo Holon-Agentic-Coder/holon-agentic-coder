@@ -118,9 +118,14 @@ def _result(status: PreflightStatus, agent: str = "antigravity-agent") -> Prefli
         (0, f"OK\n{SESSION_LIMIT}", PreflightStatus.OK),
         (0, f"OK\nthe log said: {FABLE_LIMIT}", PreflightStatus.OK),
         (0, f"I would quote it as: {SESSION_LIMIT}", PreflightStatus.OK),
-        # why: only the last lines of a failed probe are judged, so a limit quoted above an unrelated error is not one
+        # why: the added wording is judged in the last lines of a failed probe only, so quoted above an unrelated error
+        # why: it is not a limit; wording the probe always recognised is a quota answer wherever the output carries it
         (1, f"{SESSION_LIMIT}\n{UNRELATED_PROBE_ERROR}", PreflightStatus.UNKNOWN),
         (1, f"the log said: {FABLE_LIMIT}\n{UNRELATED_PROBE_ERROR}\n", PreflightStatus.UNKNOWN),
+        (1, f"status code: 429\n{UNRELATED_PROBE_ERROR}", PreflightStatus.QUOTA_EXHAUSTED),
+        (1, f"Error: 429 Too Many Requests\n{UNRELATED_PROBE_ERROR}\n", PreflightStatus.QUOTA_EXHAUSTED),
+        (None, f"{ORG_SPEND_LIMIT}\n{UNRELATED_PROBE_ERROR}", PreflightStatus.QUOTA_EXHAUSTED),
+        (0, f"rate limit exceeded\n{UNRELATED_PROBE_ERROR}", PreflightStatus.QUOTA_EXHAUSTED),
     ],
 )
 def test_classifier_truth_table(exit_code, output, expected):

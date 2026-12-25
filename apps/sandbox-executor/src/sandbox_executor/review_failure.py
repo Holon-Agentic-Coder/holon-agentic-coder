@@ -9,7 +9,7 @@ from datetime import UTC, datetime
 
 from sandbox_executor.preflight import PreflightStatus
 from sandbox_executor.preflight_output import matching_statuses
-from sandbox_executor.provider_limits import limit_stop_of_turn
+from sandbox_executor.provider_limits import last_lines, limit_stop_of_turn
 from sandbox_executor.provider_limits import parse_reset_time as parse_reset_time
 from sandbox_executor.redaction import redact_agent_secrets
 from sandbox_executor.turns import TurnResult
@@ -59,6 +59,10 @@ def classify_failure(result: TurnResult, now: datetime) -> ReviewerFailure:
         return ReviewerFailure(FailureCause.TIMEOUT, excerpt)
     if not excerpt:
         return ReviewerFailure(FailureCause.UNKNOWN)
+    # why: a sign-in failure in the error text outranks a limit named beside it, as in the calibration retry; a reply
+    # why: that only mentions a sign-in must not hide a limit stop, so the whole excerpt is asked after the limit.
+    if matching_statuses(last_lines(result.stderr)) & _AUTH_STATUSES:
+        return ReviewerFailure(FailureCause.AUTHENTICATION, excerpt)
     limit_stop = limit_stop_of_turn(result.returncode, result.stderr, result.stdout, now)
     if limit_stop is not None:
         reset_at = limit_stop.reset_at

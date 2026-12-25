@@ -44,7 +44,8 @@ COOLDOWN_SECONDS = 1800
 REFUSAL_LINE = "Aborting before any branch, checkpoint or ledger write."
 STEP_DOWN_MODULE = "sandbox_executor.cli.commands._flow_model_step_down"
 TWO_DAYS_IN_SECONDS = 2 * 86400
-A_DAY_AND_THE_RESUME_MARGIN = 86400 + 60
+# why: the day daylight saving ends in the zone of the message has 25 hours, and the wait is read off the real clock.
+THE_LONGEST_DAY_AND_THE_RESUME_MARGIN = 25 * 3600 + 60
 ACCOUNT_WAIT_LINE = re.compile(
     rf"Account limit: claude / (\S+) is stopped by a limit that covers the whole account; waiting (\d+)s until "
     rf"(\S+Z) \({LIMIT_WAIT_MAX_SECONDS_ENV}=(\d+)\), then probing the same model again\."
@@ -223,7 +224,7 @@ def test_a_session_limit_resetting_inside_the_window_waits_once_and_launches_on_
     assert flow.probe.probed_models == [FABLE, FABLE]
     assert flow.step_down_lines() == []
     [slept_seconds] = sleeps
-    assert 0 < slept_seconds <= A_DAY_AND_THE_RESUME_MARGIN
+    assert 0 < slept_seconds <= THE_LONGEST_DAY_AND_THE_RESUME_MARGIN
     stderr = capsys.readouterr().err
     # why: standard error may carry the line twice, once printed by the launch and once by a log handler.
     [(waited_model, logged_seconds, _resume_after, logged_window)] = set(ACCOUNT_WAIT_LINE.findall(stderr))

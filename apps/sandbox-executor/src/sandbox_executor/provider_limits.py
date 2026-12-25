@@ -44,15 +44,20 @@ _ACCOUNT_WORDING = (
 
 _HOURS, _MINUTES, _SECONDS = r"h|hours?|hrs?", r"m|mins?|minutes?", r"s|secs?|seconds?"
 _UNIT_SECONDS = {"h": 3600, "m": 60, "s": 1}
+_AMOUNT = r"\d{1,6}(?:\.\d+)?"
+# why: a number that runs on into a date or a clock time is a stamp for the other readers, not a count of seconds.
 _RETRY_AFTER_RE = re.compile(
-    rf"retry[-_]after\W+(\d{{1,6}})\s*(?P<unit>{_HOURS}|{_MINUTES}|{_SECONDS})?\b", re.IGNORECASE
+    rf"retry[-_\s]?after\W+({_AMOUNT})\s*(?P<unit>{_HOURS}|{_MINUTES}|{_SECONDS})?\b(?![-:])", re.IGNORECASE
 )
+# why: a duration counts only after reset wording, so an elapsed time such as "failed after 30s" is never a reset.
 _RELATIVE_RE = re.compile(
-    rf"\b(?:in|after)\s+(?:(\d{{1,3}})\s*(?:{_HOURS}))?\s*(?:(\d{{1,3}})\s*(?:{_MINUTES}))?\s*"
-    rf"(?:(\d{{1,3}})\s*(?:{_SECONDS}))?\b",
+    r"\b(?:(?:retry|resets?|try\s+again|available|wait|cooldown)[^\n]{0,40}?\bin"
+    r"|(?:resets?|try\s+again|available(?:\s+again)?)\s+after)\s+"
+    rf"(?={_AMOUNT}\s*[hms])(?:({_AMOUNT})\s*(?:{_HOURS}))?\s*(?:({_AMOUNT})\s*(?:{_MINUTES}))?\s*"
+    rf"(?:({_AMOUNT})\s*(?:{_SECONDS}))?\b",
     re.IGNORECASE,
 )
-_ISO_RE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:\d{2})?")
+_ISO_RE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})?")
 _MONTH_NUMBERS = {
     name: number
     for number, name in enumerate(
@@ -132,9 +137,12 @@ def limit_stop_of_turn(exit_code: int | None, error_text: str, reply_text: str, 
 
 
 def limit_scope_of_probe(exit_code: int | None, output: str) -> LimitScope | None:
-    probe_tail = last_lines(output)
-    # why: a probe that exited 0 printed a model reply, so the added wording needs a failed probe.
-    return limit_scope_in_text(probe_tail, established_only=exit_code == 0)
+    # why: wording the probe always recognised keeps its reach over the whole output, so a 429 line above a stack trace
+    # why: still answers quota; a probe that exited 0 printed a model reply, so the added wording needs a failed probe.
+    established_scope = limit_scope_in_text(output, established_only=True)
+    if established_scope is not None or exit_code == 0:
+        return established_scope
+    return limit_scope_in_text(last_lines(output))
 
 
 def last_lines(text: str) -> str:
@@ -149,7 +157,8 @@ def _last_non_empty_line(text: str) -> str:
 
 def parse_reset_time(text: str, now: datetime) -> datetime | None:
     for candidate_reset in (_relative_reset(text, now), _iso_reset(text, now), _clock_reset(text, now)):
-        if candidate_reset is not None and candidate_reset > now:
+        # why: a retry-after of zero names a reset that is already due, which is not the same as naming none.
+        if candidate_reset is not None and candidate_reset >= now:
             return candidate_reset
     return None
 
@@ -158,9 +167,9 @@ def _relative_reset(text: str, now: datetime) -> datetime | None:
     retry_after_match = _RETRY_AFTER_RE.search(text)
     if retry_after_match:
         unit_seconds = _UNIT_SECONDS[(retry_after_match.group("unit") or "s")[0].lower()]
-        return now + timedelta(seconds=int(retry_after_match.group(1)) * unit_seconds)
+        return now + timedelta(seconds=float(retry_after_match.group(1)) * unit_seconds)
     for candidate in _RELATIVE_RE.finditer(text):
-        hours, minutes, seconds = (int(part or 0) for part in candidate.groups())
+        hours, minutes, seconds = (float(part or 0) for part in candidate.groups())
         if hours or minutes or seconds:
             return now + timedelta(hours=hours, minutes=minutes, seconds=seconds)
     return None

@@ -42,6 +42,7 @@ def is_execution_row(record: dict[str, Any], execution_id: str = "") -> bool:
 
 def is_infrastructure_failure(record: dict[str, Any]) -> bool:
     text = " ".join(str(record.get(field) or "") for field in _FAILURE_TEXT_FIELDS)
+    # why: the harness writes a provider's limit sentence into the summary of a halted stage, so every field is read.
     if limit_scope_in_text(text) is not None:
         return True
     return any(pattern.search(text) for pattern in INFRASTRUCTURE_FAILURE_PATTERNS)

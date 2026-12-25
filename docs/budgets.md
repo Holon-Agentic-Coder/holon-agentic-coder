@@ -216,11 +216,24 @@ answers whether the output is a limit stop, whether the limit covers one model o
   `HOLON_LIMIT_WAIT_MAX_SECONDS` (default `3600`), the flow halts with a message instead of waiting.
 
 A reset is read with its time zone, dated forms such as `Resets Dec 7, 7pm (UTC)` included; a reset that names no zone,
-or a zone that cannot be read, is taken as UTC. Only structured positions are read: the exit state, the last `8` lines
-of the error text, and the last non-empty line of the reply of a failed turn. A turn that exited `0` is never a quota
-stop, so a test name, source code, review text or a log line that merely quotes a limit message stops nothing. The
-session, daily, weekly and named model wording is trusted only in the error text of a failed turn, in the output of a
-failed probe and in stored failure fields, never in reply text.
+or a zone that cannot be read, is taken as UTC. A relative reset may carry a decimal amount (`try again in 20.5s`) and
+may be written `Retry-After: 30`, `retry after 30` or `retryAfter: 30`; a retry-after of `0` names a reset that is
+already due. A duration is a reset only after reset wording such as `retry in`, `resets in`, `try again in` or
+`try again after`, so an elapsed time such as `failed after 30s` names none.
+
+Only structured positions are read: the exit state, the last `8` lines of the error text, and the last non-empty line of
+the reply of a failed turn. A turn that exited `0` is never a quota stop, so a test name, source code, review text or a
+log line that merely quotes a limit message stops nothing. The session, daily, weekly and named model wording is trusted
+only in the error text of a failed turn, in the last `8` lines of the output of a failed probe and in stored failure
+fields, never in reply text. The launch and resume probe reads the wording it has always recognised (a `429` status, a
+rate limit, an exceeded quota, a spend limit) anywhere in its output, so a limit line printed above a stack trace is
+still a quota answer. A ledger row whose summary, error or failure reason carries limit wording counts as an
+infrastructure failure, not as a failure of the delivery; the summary of a halted stage is where the provider's sentence
+is stored, so a summary that only mentions a limit is excused as well.
+
+A sign-in failure in the error text outranks a limit named beside it, for a stage turn, a reviewer and the calibration
+retry alike: the failure is an authentication failure, and nothing waits or steps down. A reply that only mentions a
+sign-in does not hide a limit stop in the error text.
 
 The record is written when:
 

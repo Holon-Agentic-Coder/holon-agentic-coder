@@ -105,6 +105,22 @@ def test_record_cooldown_writes_atomic_redacted_marker_with_strict_permissions(i
         ("Retry-After: 99999", MAX_COOLDOWN_SECONDS),
         ("429 Too Many Requests", DEFAULT_COOLDOWN_SECONDS),
         ("Organization spending limit reached", DEFAULT_COOLDOWN_SECONDS),
+        ("rate limited; retry after 30", 30.0),
+        ("Retry after 45", 45.0),
+        ("retryAfter: 30", 30.0),
+        ("retryAfter=30", 30.0),
+        ('"retry_after": 12.5', MIN_COOLDOWN_SECONDS),
+        # why: a retry-after of zero names a reset that is already due, so the shortest cooldown is kept
+        ("Retry-After: 0", MIN_COOLDOWN_SECONDS),
+        ("Rate limit hit; try again in 20.5s", 20.5),
+        ("Usage limit reached; resets in 2.5 minutes", 150.0),
+        ("Quota exceeded; available in 0.5 hours", 1800.0),
+        ("Quota exceeded; try again after 2h 5m", MAX_COOLDOWN_SECONDS),
+        ("RESOURCE_EXHAUSTED. Please retry in 34.074824s.", pytest.approx(34.074824)),
+        # why: a duration that says how long the failed request ran names no reset
+        ("request failed after 30s: 429 rate limit", DEFAULT_COOLDOWN_SECONDS),
+        ("completed in 12s; rate limit reached", DEFAULT_COOLDOWN_SECONDS),
+        ("429 Too Many Requests (took 45 seconds)", DEFAULT_COOLDOWN_SECONDS),
     ],
 )
 def test_parse_cooldown_ttl_handles_retry_after_relative_clamping_and_default(output, expected):
@@ -116,6 +132,13 @@ def test_parse_cooldown_ttl_handles_iso_utc_reset_timestamp():
     assert parse_cooldown_ttl("Spend limit resets at 2026-11-27T22:10:00Z", now=base) == 600.0
     assert parse_cooldown_ttl("Spend limit resets at 2026-11-27T21:55:00Z", now=base) == DEFAULT_COOLDOWN_SECONDS
     assert parse_cooldown_ttl("Spend limit resets at 2026-11-28T05:00:00Z", now=base) == MAX_COOLDOWN_SECONDS
+
+
+def test_parse_cooldown_ttl_handles_iso_reset_timestamp_with_fractional_seconds_and_an_offset():
+    base = datetime(2026, 11, 27, 22, 0, 0, tzinfo=UTC).timestamp()
+    assert parse_cooldown_ttl("resets 2026-11-28T08:10:00.123+10:00", now=base) == pytest.approx(600.123)
+    assert parse_cooldown_ttl("retry after 2026-11-27T22:10:00.5Z", now=base) == pytest.approx(600.5)
+    assert parse_cooldown_ttl("resets 2026-11-28T07:55:00.123+10:00", now=base) == DEFAULT_COOLDOWN_SECONDS
 
 
 def test_read_active_cooldown_expires_and_cleans_up_marker(isolated_cooldown_home):

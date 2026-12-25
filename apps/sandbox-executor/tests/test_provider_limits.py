@@ -5,6 +5,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 from sandbox_executor import model_tiers, provider_limits
+from sandbox_executor.calibration_rows import is_infrastructure_failure
 from sandbox_executor.provider_limits import (
     CLAUDE_MODEL_FAMILIES,
     JUDGED_TAIL_LINES,
@@ -103,8 +104,21 @@ def test_a_dated_reset_already_past_this_year_is_next_year():
         ("Retry-After: 120", NOW + timedelta(seconds=120)),
         ("retry-after: 2m", NOW + timedelta(minutes=2)),
         ("Resets in 1h45m23s.", NOW + timedelta(hours=1, minutes=45, seconds=23)),
+        ("retry after 30", NOW + timedelta(seconds=30)),
+        ("retryAfter: 30", NOW + timedelta(seconds=30)),
+        ("Retry-After: 0", NOW),
+        ("try again in 20.5s", NOW + timedelta(seconds=20.5)),
+        ("resets in 2.5 minutes", NOW + timedelta(seconds=150)),
+        ("available in 0.5 hours", NOW + timedelta(minutes=30)),
+        ("try again after 2h 5m", NOW + timedelta(hours=2, minutes=5)),
+        ("quota resets after 2h", NOW + timedelta(hours=2)),
+        ("available again after 15 minutes", NOW + timedelta(minutes=15)),
+        ("request failed after 30s: 429 rate limit", None),
+        ("completed in 12s; rate limit reached", None),
         ("Spend limit resets at 2026-12-01T03:10:00Z", NOW + timedelta(minutes=10)),
         ("Spend limit resets at 2026-12-01T02:55:00Z", None),
+        ("resets 2026-12-01T13:10:00.250+10:00", NOW + timedelta(minutes=10, milliseconds=250)),
+        ("retry after 2026-12-01T03:10:00Z", NOW + timedelta(minutes=10)),
         ("resets Feb 30, 7pm (UTC)", None),
         (FABLE_LIMIT, None),
         ("", None),
@@ -160,6 +174,19 @@ def test_early_probe_lines_that_mention_a_limit_are_not_a_limit_answer(ordinary_
     assert limit_scope_of_probe(1, f"{ordinary_line}\n{UNRELATED_PROBE_ERROR}\n") is None
 
 
+@pytest.mark.parametrize("exit_code", [1, None, 0])
+def test_established_wording_above_the_last_probe_lines_is_a_limit_answer(exit_code):
+    assert (
+        limit_scope_of_probe(exit_code, f"HTTP 429 Too Many Requests\n{UNRELATED_PROBE_ERROR}\n") is LimitScope.UNNAMED
+    )
+    assert limit_scope_of_probe(exit_code, f"{ORG_SPEND_LIMIT}\n{UNRELATED_PROBE_ERROR}\n") is LimitScope.ACCOUNT
+
+
+@pytest.mark.parametrize("message", ADDED_WORDING_MESSAGES)
+def test_added_wording_above_the_last_lines_of_a_failed_probe_is_not_a_limit_answer(message):
+    assert limit_scope_of_probe(1, f"{message}\n{UNRELATED_PROBE_ERROR}\n") is None
+
+
 @pytest.mark.parametrize("message", ADDED_WORDING_MESSAGES)
 def test_a_probe_that_exited_zero_trusts_established_wording_only(message):
     assert limit_scope_of_probe(0, message) is None
@@ -212,6 +239,45 @@ def test_stored_failure_text_is_read_without_a_wording_gate():
     assert limit_stop_in_error_text(stored, NOW) is None
     assert named_limit(stored, NOW) == LimitVerdict(LimitScope.ACCOUNT, NOW + timedelta(minutes=30))
     assert limit_stop_in_error_text(SESSION_LIMIT, NOW) == named_limit(SESSION_LIMIT, NOW)
+
+
+@pytest.mark.parametrize(
+    "limit_text",
+    [
+        FABLE_LIMIT,
+        SESSION_LIMIT,
+        DAILY_LIMIT,
+        WEEKLY_LIMIT,
+        MONTHLY_SPEND_LIMIT,
+        ORG_SPEND_LIMIT,
+        'Resolver agent exited with code 3; output tail: {"error":"RESOURCE_EXHAUSTED","error_code":429}',
+        f"Resolver agent exited with code 1; output tail: {ORG_SPEND_LIMIT}",
+        "PR create failed for 'a-branch': GraphQL: API rate limit already exceeded for user ID 1.",
+    ],
+)
+@pytest.mark.parametrize("field", ["summary", "error", "failure_reason"])
+def test_a_stored_failure_field_that_names_a_limit_is_an_infrastructure_failure(field, limit_text):
+    assert is_infrastructure_failure({field: limit_text})
+
+
+@pytest.mark.parametrize(
+    "summary",
+    [
+        "Plan execution failed with exit code 1: 3 tests failed",
+        "Lint failed: the module is over its line limit of 350",
+        "The executor stopped at the turn limit before the plan was finished",
+        "the fable of the tortoise has no limit",
+    ],
+)
+def test_a_stored_summary_without_limit_wording_is_the_delivery_own_failure(summary):
+    assert not is_infrastructure_failure({"summary": summary})
+
+
+def test_a_stored_summary_that_only_mentions_a_limit_is_read_as_a_limit_too():
+    # why: the summary of a halted stage is the one stored field that carries the provider's sentence, and nothing in
+    # why: the row tells that sentence from a delivery failure whose summary uses the same words, so both are excused.
+    assert is_infrastructure_failure({"summary": "2 tests failed: test_rate_limit_backoff, test_retry"})
+    assert not is_infrastructure_failure({"summary": "3 tests failed", "branch": "fix-the-session-limit-reader"})
 
 
 def test_every_family_on_the_claude_ladder_is_a_known_model_family():

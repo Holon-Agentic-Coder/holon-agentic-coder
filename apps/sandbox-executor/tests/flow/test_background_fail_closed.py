@@ -448,7 +448,7 @@ def test_an_id_rerun_child_runs_in_the_clean_checkout_and_writes_the_runner_reco
     (measured_repo / THREE_TESTS_FILE).unlink()
     _commit_all(measured_repo, "the flow worktree no longer has the tests")
     reruns = Reruns(measured_repo, _running_interpreter, commit=_git(measured_repo, "rev-parse", "HEAD~1"))
-    env = {"PATH": os.environ.get("PATH", ""), "PYTEST_ADDOPTS": "--color=no"}
+    env = {"PYTEST_ADDOPTS": "--color=no"}
 
     passed_and_skipped = reruns.port((PASSING_TEST, SKIPPED_TEST), env)
     broken = reruns.port((BROKEN_TEST,), env)
@@ -465,7 +465,7 @@ def test_an_id_rerun_child_runs_in_the_clean_checkout_and_writes_the_runner_reco
     measured = _git(measured_repo, "rev-parse", "HEAD~1")
     recorded = [call.checkout_record for call in reruns.calls]
     assert recorded == [{"commit": measured, "checkout": directory} for directory in directories]
-    assert env == {"PATH": os.environ.get("PATH", ""), "PYTEST_ADDOPTS": "--color=no"}
+    assert env == {"PYTEST_ADDOPTS": "--color=no"}
     assert _nothing_left(reruns.repo)
 
 
@@ -594,7 +594,7 @@ def test_the_checkout_and_the_record_are_removed_when_the_rerun_raises(measured_
 def test_a_rerun_without_a_checkout_is_not_run_and_never_touches_the_flow_worktree(measured_repo, session):
     reruns = Reruns(measured_repo, session, commit="f" * 40)
 
-    result = reruns.port(TWO_IDS, {"PATH": os.environ.get("PATH", "")})
+    result = reruns.port(TWO_IDS, {})
 
     assert (result.ran, result.passed) == (False, False)
     assert reruns.evidence == []

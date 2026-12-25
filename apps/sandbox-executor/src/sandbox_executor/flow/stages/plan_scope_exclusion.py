@@ -2,11 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Collection, Mapping, Sequence
 
-from sandbox_executor.excluded_paths import excluded_file_refusals
 from sandbox_executor.touch_set import TouchSetEntry, entry_matches
-
-# why: callers written against the earlier name keep importing it from this module.
-_excluded_path_refusals = excluded_file_refusals
 
 
 def _scope_violations(

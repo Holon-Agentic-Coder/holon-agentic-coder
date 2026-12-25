@@ -99,12 +99,29 @@ def excluded_path_refusal(path: str, excluded: Iterable[ExcludedEntry], *, fold_
     return None
 
 
+def excluded_cover_refusal(
+    path: str, excluded: Iterable[ExcludedEntry], *, fold_case: bool | None = None
+) -> str | None:
+    folds = _folds_case(fold_case)
+    clean = normalise_excluded_path(path, fold_case=folds)
+    for entry in excluded:
+        covering = normalise_excluded_path(entry.path, fold_case=folds)
+        if clean and covering and entry_matches(TouchSetEntry(covering), clean):
+            return f"{path} matched the intent's {entry.listed_in} list; excluded by the intent"
+    return None
+
+
 def unnamed_excluded_refusals(
     paths: Iterable[str], named: Iterable[str], excluded: Iterable[ExcludedEntry], *, fold_case: bool | None = None
 ) -> dict[str, str]:
     folds = _folds_case(fold_case)
     excluded_list = list(excluded)
-    named_files = {normalise_excluded_path(path, fold_case=folds) for path in named}
+    # why: only an exact file names a path; a scope directory or glob must not admit an overlapping entry.
+    named_files = {
+        clean
+        for path in named
+        if (clean := normalise_excluded_path(path, fold_case=folds)) and _pattern_prefix(clean) is None
+    }
     unnamed = [path for path in paths if normalise_excluded_path(path, fold_case=folds) not in named_files]
     refusals = ((path, excluded_path_refusal(path, excluded_list, fold_case=folds)) for path in unnamed)
     return {path: refusal for path, refusal in refusals if refusal is not None}

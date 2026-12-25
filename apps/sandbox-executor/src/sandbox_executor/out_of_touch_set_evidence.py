@@ -7,8 +7,8 @@ from typing import Any, Literal
 
 from sandbox_executor.excluded_paths import (
     ExcludedEntry,
+    excluded_cover_refusal,
     excluded_entries,
-    excluded_path_refusal,
     unnamed_excluded_refusals,
 )
 from sandbox_executor.intent_payload_rules import scope_path
@@ -122,7 +122,7 @@ def intent_scope_entries(intent_scope: Any) -> tuple[TouchSetEntry, ...]:
 
 
 excluded_intent_entries = excluded_entries
-exclusion_refusal = excluded_path_refusal
+exclusion_refusal = excluded_cover_refusal
 
 
 def _refusal(

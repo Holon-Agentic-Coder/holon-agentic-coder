@@ -178,3 +178,10 @@ def test_a_legitimate_child_naming_a_sibling_of_the_excluded_file_is_not_refused
 def test_the_case_probe_answers_without_raising(tmp_path: Path):
     assert isinstance(file_system_folds_case(str(tmp_path)), bool)
     assert file_system_folds_case(str(tmp_path / "missing")) is False
+
+
+@pytest.mark.parametrize("scope_entry", ["lib/", "lib/*.py"])
+def test_a_scope_directory_or_glob_does_not_admit_an_overlapping_touch_set_entry(scope_entry: str):
+    intent_data = {"scope": [scope_entry], "reserved": [EXCLUDED]}
+
+    assert plan_scope_guard._out_of_scope_touch_set_paths(intent_data, _plan_listing(scope_entry)) == [scope_entry]

@@ -12,6 +12,11 @@ _RESOLUTION_MARKER_RE = re.compile(rf"{re.escape(RESOLUTION_MARKER_PREFIX)}pr-([
 _MET_ROW_RE = re.compile(r"^- met: (?P<criterion>.+?)(?: \(evidence: (?P<evidence>.+)\))?$", re.MULTILINE)
 _EVIDENCE_SEPARATOR = ", "
 UNTICKED_WITHOUT_NEW_EVIDENCE_REASON = "unticked after an earlier met report and no new evidence was cited"
+_HELD_ROW_RE = re.compile(
+    rf"^- unmet: (?P<criterion>.+?) \({re.escape(UNTICKED_WITHOUT_NEW_EVIDENCE_REASON)}"
+    r"(?:; evidence: (?P<evidence>.+))?\)$",
+    re.MULTILINE,
+)
 _PARAGRAPH_BREAK_RE = re.compile(r"\n[ \t]*\n")
 _CLOSED_MET_LINE_RE = re.compile(
     r"\s*Met: (?P<criterion>.+?) \(PR (?:#?[1-9]\d*|https://\S+/pull/[1-9]\d*) at head (?=[a-f]*\d)[0-9a-f]{7,40}\)\s*"
@@ -23,6 +28,9 @@ def resolution_marker(pr_number: str) -> str:
 
 
 def resolution_row(box: dict[str, Any]) -> str:
+    if box["reason"] == UNTICKED_WITHOUT_NEW_EVIDENCE_REASON and box.get("held_evidence"):
+        held_evidence = _EVIDENCE_SEPARATOR.join(box["held_evidence"])
+        return f"- unmet: {box['text']} ({box['reason']}; evidence: {held_evidence})"
     if box["reason"] == ATTESTED_REASON:
         return f"- attested: {box['text']} ({ATTESTED_ROW_NOTE})"
     if box["met"] and box.get("evidence"):
@@ -33,11 +41,13 @@ def resolution_row(box: dict[str, Any]) -> str:
     return f"- {status}: {box['text']} ({box['reason']})"
 
 
-def earlier_met_rows(body: str) -> dict[str, frozenset[str]]:
+def earlier_met_rows(body: str, *, with_held: bool = False) -> dict[str, frozenset[str]]:
     rows: dict[str, frozenset[str]] = {}
-    for row in _MET_ROW_RE.finditer(body):
-        cited = row.group("evidence").split(_EVIDENCE_SEPARATOR) if row.group("evidence") else ()
-        rows[normalised_criterion(row.group("criterion"))] = frozenset(cited)
+    # why: a held row keeps the earlier met evidence, so a rerun still holds the unticked criterion
+    for row_re in (_MET_ROW_RE, _HELD_ROW_RE) if with_held else (_MET_ROW_RE,):
+        for row in row_re.finditer(body):
+            cited = row.group("evidence").split(_EVIDENCE_SEPARATOR) if row.group("evidence") else ()
+            rows[normalised_criterion(row.group("criterion"))] = frozenset(cited)
     return rows
 
 

@@ -41,6 +41,7 @@ from sandbox_executor.flow.issue_criteria import (
     comment_numeric_id,
     intent_criteria,
     is_superseded,
+    normalised_criterion,
     parse_checkboxes,
     resolve_issue_number,
 )
@@ -204,9 +205,11 @@ def _evaluate_all_boxes(
         text = str(box["text"])
         met, reason = criterion_verdict(text, box["checked"], evidence)
         cited = cited_evidence(text, evidence) if met else ()
+        held: dict[str, Any] = {}
         if met and not box["checked"] and repeats_earlier_met_report(text, cited, earlier_met):
             met, reason = False, UNTICKED_WITHOUT_NEW_EVIDENCE_REASON
-        results.append({**box, "was_checked": box["checked"], "met": met, "reason": reason, "evidence": cited})
+            held = {"held_evidence": tuple(sorted(earlier_met[normalised_criterion(text)]))}
+        results.append({**box, "was_checked": box["checked"], "met": met, "reason": reason, "evidence": cited, **held})
     return results
 
 
@@ -221,9 +224,11 @@ def _record_unverified(
     if holds_pull_request_section(str(issue_data.get("body") or "")):
         pr_url = _read_pull_request_url(adapter, verdict.pr_number)
         section = None if pr_url is None else pull_request_section(pr_url, verdict.head_sha, issue_number, evaluated)
-    _write_engine_changes(adapter, issue_number, evaluated, section)
-    _tick_comment_boxes(adapter, evaluated)
-    _sync_resolution_comment(adapter, issue_number, issue_data, verdict, evaluated)
+    if _write_engine_changes(adapter, issue_number, evaluated, section) is not None:
+        return
+    # why: a met row for a box whose tick failed would hold that box on the next run
+    if _tick_comment_boxes(adapter, evaluated):
+        _sync_resolution_comment(adapter, issue_number, issue_data, verdict, evaluated)
 
 
 def _record_until_first_failure(
@@ -312,7 +317,7 @@ def verify_and_sync_acceptance(
         recorded=recorded.by_criterion,
         path_exists_at_head=partial(exists_at_head, adapter.repo_dir, verdict.head_sha),
     )
-    earlier_met = earlier_met_rows(_earlier_resolution_body(issue_data, verdict.pr_number))
+    earlier_met = earlier_met_rows(_earlier_resolution_body(issue_data, verdict.pr_number), with_held=True)
     evaluated = _evaluate_all_boxes(raw_boxes, evidence, earlier_met)
     if recorded.missing_cause is not None:
         _clear_earlier_section(adapter, issue_number, issue_data, verdict, evaluated)

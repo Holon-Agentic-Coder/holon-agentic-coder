@@ -644,3 +644,40 @@ def test_a_ticked_criterion_without_a_recorded_acceptance_check_keeps_its_tick_a
     assert state["status"] == "not_ready"
     assert state["acceptance_verification"]["error"] == "acceptance_check_record_missing"
     assert "the review loop recorded no acceptance check" in state["cause"]
+
+
+def test_a_criterion_unticked_after_its_met_report_stays_unticked_on_every_rerun(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gh = RecordingGh(issue_body="- [ ] Update `src/feature.py`\n")
+    _wire_gate(monkeypatch, gh)
+    ctx = _make_context(tmp_path)
+    assert apply_terminal_gate(ctx, 0, {}) == 0
+    assert "- [x] Update `src/feature.py`" in gh.issue_body
+    gh.issue_body = gh.issue_body.replace("- [x] Update", "- [ ] Update")
+
+    for _rerun in range(2):
+        assert apply_terminal_gate(ctx, 0, {}) == 0
+        assert "- [ ] Update `src/feature.py`" in gh.issue_body
+        assert "- unmet: Update `src/feature.py` (unticked after an earlier met report" in gh.issue_comments[0]["body"]
+
+
+def test_an_unverified_run_whose_comment_tick_fails_writes_no_met_row(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(acceptance_mod, "_pull_request_is_merged", lambda _adapter, _number: None)
+    earlier = {"id": 779, "body": "- met: Rollout agreed\n\n<!-- holon-acceptance-sync:pr-40 -->"}
+    follow_up = {"id": 780, "body": "Follow-up:\n- [ ] Verify `src/extra.py`"}
+    gh = RecordingGh(
+        diff_paths=[CALIBRATION_PATH, "src/extra.py"],
+        issue_body="- [x] Rollout agreed\n",
+        issue_comments=[earlier, follow_up],
+    )
+    monkeypatch.setattr(gh, "_handle_patch_comment", lambda _args: SimpleNamespace(returncode=1, stdout="", stderr=""))
+    _wire_gate(monkeypatch, gh)
+
+    apply_terminal_gate(_make_context(tmp_path), 0, {})
+
+    assert "- [ ] Verify `src/extra.py`" in gh.issue_comments[1]["body"]
+    assert "issue comment" not in gh.subcommands()
+    assert not any("pr-42" in comment["body"] for comment in gh.issue_comments)

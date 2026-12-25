@@ -10,8 +10,11 @@ import pytest
 from sandbox_executor.cli.commands import _flow_terminal_acceptance as acceptance_mod
 from sandbox_executor.cli.commands._flow_terminal import apply_terminal_gate
 from sandbox_executor.cli.commands._flow_terminal_attestation import (
+    UNTICKED_WITHOUT_NEW_EVIDENCE_REASON,
     attestations,
+    earlier_met_rows,
     resolution_marker,
+    resolution_row,
 )
 from sandbox_executor.cli.commands._flow_terminal_evidence import (
     ATTESTATION_UNREAD_REASON,
@@ -783,3 +786,19 @@ def test_a_named_file_missing_from_the_diff_still_moves_a_partly_met_card_and_ke
     ) in gh.issue_body
     pr_body_edits = [call[call.index("--body") + 1] for call in gh.calls if call[1:3] == ["pr", "edit"]]
     assert pr_body_edits and all("Refs #1843" in body and "Closes" not in body for body in pr_body_edits)
+
+
+def test_a_held_row_keeps_the_earlier_met_evidence_for_the_next_run_but_attests_nothing() -> None:
+    held = {
+        "text": "Update `src/feature.py`",
+        "met": False,
+        "reason": UNTICKED_WITHOUT_NEW_EVIDENCE_REASON,
+        "evidence": (),
+        "held_evidence": ("src/feature.py", "tests/test_feature.py"),
+    }
+    body = resolution_row(held)
+
+    assert list(earlier_met_rows(body, with_held=True).values()) == [
+        frozenset({"src/feature.py", "tests/test_feature.py"})
+    ]
+    assert earlier_met_rows(body) == {}

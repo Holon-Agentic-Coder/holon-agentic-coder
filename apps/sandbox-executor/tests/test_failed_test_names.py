@@ -10,6 +10,7 @@ from sandbox_executor.entrypoint.executor_test_run import measure_executor_tests
 from sandbox_executor.entrypoint.failed_test_names import failed_tests_of
 from sandbox_executor.entrypoint.test_failure_classify import ShortSummaryRunner
 from sandbox_executor.entrypoint.test_failure_loop import LoopOutcome, measure_selection
+from sandbox_executor.entrypoint.targeted_test_mode import NOT_MEASURED, PYTEST_NO_TESTS_COLLECTED_EXIT
 from sandbox_executor.entrypoint.test_measurement import TestMeasurement
 from sandbox_executor.last_test_run import (
     MAX_NAMED_FAILURES,
@@ -20,6 +21,8 @@ from sandbox_executor.last_test_run import (
     bounded_failed_tests,
     forget_test_runs,
     last_failed_tests,
+    ran_tests,
+    remember_failed_tests,
 )
 
 from tests.process_helpers import ProcessResult
@@ -123,6 +126,48 @@ def test_a_failing_run_naming_no_test_says_so() -> None:
 
 def test_a_passing_run_names_nothing() -> None:
     assert failed_tests_of(PASSING, _failing_output(1)) is None
+
+
+def test_a_targeted_selection_that_selected_no_test_is_not_a_failing_run() -> None:
+    collected_nothing = TestMeasurement(None, None, None, None, PYTEST_NO_TESTS_COLLECTED_EXIT, None, "", mode="targeted")
+
+    assert failed_tests_of(NOT_MEASURED, "") is None
+    assert failed_tests_of(collected_nothing, "no tests ran") is None
+
+
+def test_a_full_suite_that_collected_nothing_still_says_no_test_name_was_found() -> None:
+    collected_nothing = TestMeasurement(None, None, None, None, PYTEST_NO_TESTS_COLLECTED_EXIT, None, "")
+
+    failed = failed_tests_of(collected_nothing, "no tests ran")
+
+    assert failed is not None and failed.log_text() == NO_TEST_NAME_FOUND
+
+
+def test_a_passing_run_of_another_tree_keeps_the_failing_names_of_this_tree() -> None:
+    failing = FailedTests(("tests/test_a.py::test_0",))
+    remember_failed_tests(failing, tree="/work/review")
+    remember_failed_tests(None, tree="/work/consolidated")
+
+    assert last_failed_tests() == failing
+    assert ran_tests()
+
+
+def test_a_passing_run_of_the_same_tree_clears_its_failing_names() -> None:
+    remember_failed_tests(FailedTests(("tests/test_a.py::test_0",)), tree="/work/review")
+    remember_failed_tests(None, tree="/work/review/")
+
+    assert last_failed_tests() is None
+    assert ran_tests()
+
+
+def test_the_newest_failing_tree_is_the_one_named() -> None:
+    older, newer = FailedTests(("tests/test_a.py::test_old",)), FailedTests(("tests/test_a.py::test_new",))
+    remember_failed_tests(older, tree="/work/a")
+    remember_failed_tests(newer, tree="/work/b")
+    assert last_failed_tests() == newer
+
+    remember_failed_tests(older, tree="/work/a")
+    assert last_failed_tests() == older
 
 
 def test_the_measurement_seam_records_a_failing_run_and_a_later_passing_run_clears_it(tmp_path) -> None:

@@ -524,7 +524,7 @@ def test_a_lint_failure_leaves_the_recorded_names_as_they_were(
     tmp_path: Path, scripted_suite: Callable[..., None], recorded_calls: Callable[[dict[str, int]], list[Any]]
 ) -> None:
     earlier = FailedTests(("tests/test_app.py::test_earlier",))
-    remember_failed_tests(earlier)
+    remember_failed_tests(earlier, tree=str(tmp_path))
     calls = recorded_calls({LINT_STEP: 1})
 
     verdict = _verify_consolidated_tree(str(tmp_path))
@@ -532,3 +532,16 @@ def test_a_lint_failure_leaves_the_recorded_names_as_they_were(
     assert [" ".join(command) for command, _cwd, _env in calls] == [LINT_STEP]
     assert last_failed_tests() == earlier
     assert verdict.step == LINT_STEP
+
+
+def test_a_passing_full_suite_of_another_tree_keeps_the_names_of_a_failing_local_run(
+    tmp_path: Path, scripted_suite: Callable[..., None]
+) -> None:
+    local_run = FailedTests(("tests/test_app.py::test_local",))
+    remember_failed_tests(local_run, tree=str(tmp_path / "review"))
+    scripted_suite((0, PASSING_SUITE_OUTPUT))
+
+    verdict = _verify_consolidated_tree(str(tmp_path / "consolidated"))
+
+    assert verdict.tests_passed is True
+    assert last_failed_tests() == local_run

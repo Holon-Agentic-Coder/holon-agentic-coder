@@ -161,7 +161,7 @@ def measure_selection(
         selection = select_targeted_tests(workspace, changed_paths, named_paths)
         measurement = run_targeted_selection(workspace, selection, summary_runner)
     output = summary_runner.last_output or measurement.output_excerpt
-    remember_failed_tests(failed_tests_of(measurement, output))
+    remember_failed_tests(failed_tests_of(measurement, output), tree=workspace)
     return measurement, output
 
 

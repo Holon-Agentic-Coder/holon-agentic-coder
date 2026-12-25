@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import re
 import threading
 from collections.abc import Sequence
@@ -68,27 +69,26 @@ def bounded_failed_tests(ids: Sequence[str]) -> FailedTests:
 
 # why: the host seam that runs the suite has no flow context, so the halt reads the latest run of this process.
 _last_run_lock = threading.Lock()
-_last_failed_tests: list[FailedTests | None] = [None]
-_ran_tests = [False]
+_failed_tests_by_tree: dict[str, FailedTests | None] = {}
 
 
-def remember_failed_tests(failed: FailedTests | None) -> None:
+def remember_failed_tests(failed: FailedTests | None, *, tree: str) -> None:
+    tree_key = os.path.normpath(tree)
     with _last_run_lock:
-        _last_failed_tests[0] = failed
-        _ran_tests[0] = True
+        _failed_tests_by_tree.pop(tree_key, None)
+        _failed_tests_by_tree[tree_key] = failed
 
 
 def last_failed_tests() -> FailedTests | None:
     with _last_run_lock:
-        return _last_failed_tests[0]
+        return next((failed for failed in reversed(_failed_tests_by_tree.values()) if failed is not None), None)
 
 
 def ran_tests() -> bool:
     with _last_run_lock:
-        return _ran_tests[0]
+        return bool(_failed_tests_by_tree)
 
 
 def forget_test_runs() -> None:
     with _last_run_lock:
-        _last_failed_tests[0] = None
-        _ran_tests[0] = False
+        _failed_tests_by_tree.clear()

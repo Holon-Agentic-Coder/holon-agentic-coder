@@ -12,6 +12,7 @@ from sandbox_executor.entrypoint import executor_test_run
 from sandbox_executor.entrypoint.failed_test_names import failed_tests_of
 from sandbox_executor.entrypoint.review_failure_detail import failed_test_ids
 from sandbox_executor.entrypoint.test_failure_classify import ShortSummaryRunner
+from sandbox_executor.entrypoint.test_failure_loop import measure_selection
 from sandbox_executor.entrypoint.test_measurement import TestMeasurement
 from sandbox_executor.flow import FlowContext, FlowStage, PipelineEngine, StageResult, StageStatus
 from sandbox_executor.flow.checkpoint import load_checkpoint
@@ -335,3 +336,25 @@ def test_a_halt_of_a_stage_that_ran_no_tests_claims_no_names_of_an_earlier_stage
 
     assert "failed_tests" not in context.stage_results["review"].payload
     assert not any("failed tests" in line for line in context.logs)
+
+
+def test_a_targeted_selection_that_selects_no_test_is_not_recorded_as_a_failing_run(tmp_path, app_repo, test_process):
+    measurement, _output = measure_selection(str(app_repo), targeted=(["README.md"], []))
+
+    assert measurement.rate is None and test_process.commands == []
+    recorded = record_halt(tmp_path, StageResult(stage=FlowStage.REVIEW, status=StageStatus.FAILED, error="merge"))
+    assert "failed_tests" not in saved_payload(recorded, FlowStage.REVIEW)
+    assert not any("failed tests" in line or NO_TEST_NAME_FOUND in line for line in recorded["logs"])
+
+
+def test_a_passing_verification_of_another_tree_keeps_the_names_of_a_failing_local_run(
+    tmp_path, app_repo, test_process, monkeypatch
+):
+    codemod_executor._verification_measurement(str(app_repo), lambda *_: 0)
+    monkeypatch.setattr(consolidated_verification, "_runner", full_suite_runner(PASSING_OUTPUT, returncode=0))
+    consolidated_tree = tmp_path / "consolidated"
+    consolidated_tree.mkdir()
+
+    assert consolidated_verification._verify_consolidated_tree(str(consolidated_tree)).tests_passed is True
+    halt = StageResult(stage=FlowStage.REVIEW, status=StageStatus.HALTED_FOR_HUMAN, error="local tests failed")
+    assert_names_logged_and_saved(record_halt(tmp_path / "halt", halt), FlowStage.REVIEW)

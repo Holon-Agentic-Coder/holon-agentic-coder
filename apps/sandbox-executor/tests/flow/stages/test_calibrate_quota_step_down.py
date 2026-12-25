@@ -269,12 +269,10 @@ def test_a_session_limit_whose_reset_is_inside_the_ceiling_is_waited_for():
     assert (failure.kind, failure.quota_exhausted, failure.wait_seconds) == (RetryKind.QUOTA, True, 605.0)
 
 
-def _fable_context() -> FlowContext:
-    return FlowContext(repo_dir=".", agent="claude-agent", model="claude-fable-5-2", execution_branch=EXECUTION_BRANCH)
-
-
 def test_a_fable_limit_steps_calibration_down_to_opus_5_6_without_waiting(sleeps, home):
-    context = _fable_context()
+    context = FlowContext(
+        repo_dir=".", agent="claude-agent", model="claude-fable-5-2", execution_branch=EXECUTION_BRANCH
+    )
     calibrate = _QuotaThenSuccess(failures=1, text=FABLE_LIMIT)
 
     result, logs = _run_with_retries(calibrate, partial(_step_down_calibration_model, context))
@@ -292,7 +290,9 @@ def test_a_session_limit_keeps_the_calibration_model_and_the_wait(sleeps, home, 
     a_day_and_a_bit = 25 * 3600
     # why: the retry reads the real clock, and the next 5:40pm in Melbourne is at most a day away.
     monkeypatch.setenv("HOLON_REVIEW_QUOTA_WAIT_SECONDS", str(a_day_and_a_bit))
-    context = _fable_context()
+    context = FlowContext(
+        repo_dir=".", agent="claude-agent", model="claude-fable-5-2", execution_branch=EXECUTION_BRANCH
+    )
     calibrate = _QuotaThenSuccess(failures=1, text=SESSION_LIMIT)
 
     result, _logs = _run_with_retries(calibrate, partial(_step_down_calibration_model, context))

@@ -225,7 +225,8 @@ def test_a_session_limit_resetting_inside_the_window_waits_once_and_launches_on_
     [slept_seconds] = sleeps
     assert 0 < slept_seconds <= A_DAY_AND_THE_RESUME_MARGIN
     stderr = capsys.readouterr().err
-    [(waited_model, logged_seconds, _resume_after, logged_window)] = ACCOUNT_WAIT_LINE.findall(stderr)
+    # why: standard error may carry the line twice, once printed by the launch and once by a log handler.
+    [(waited_model, logged_seconds, _resume_after, logged_window)] = set(ACCOUNT_WAIT_LINE.findall(stderr))
     assert (waited_model, int(logged_window)) == (FABLE, TWO_DAYS_IN_SECONDS)
     assert int(logged_seconds) == round(slept_seconds)
     assert len([line for line in context.logs if ACCOUNT_WAIT_LINE.search(line)]) == 1
@@ -248,7 +249,7 @@ def test_the_same_session_limit_after_the_wait_refuses_without_a_second_wait(
     assert flow.pipeline_contexts == []
     assert flow.probe.probed_models == [FABLE, FABLE]
     assert len(launch_sleeps) == 1
-    assert len(ACCOUNT_WAIT_LINE.findall(stderr)) == 1
+    assert len(set(ACCOUNT_WAIT_LINE.findall(stderr))) == 1
     assert STEP_DOWN_PREFIX not in stderr
     assert REFUSAL_LINE in stderr
     assert re.search(rf"Quota exhausted: agent claude model {FABLE} resets at \S+Z; resume after \S+Z\.", stderr)

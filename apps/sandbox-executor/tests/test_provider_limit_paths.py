@@ -164,8 +164,10 @@ def _assert_waited_for_the_reset_and_launched_on_fable(
     assert launch.probe.probed_models == [FABLE, FABLE]
     assert launch.step_down_lines() == []
     assert REFUSAL_LINE not in stderr
-    [(waited_model, logged_seconds, resume_stamp, logged_window)] = ACCOUNT_WAIT_LINE.findall(stderr)
+    # why: standard error may carry the line twice, once printed by the launch and once by a log handler.
+    [(waited_model, logged_seconds, resume_stamp, logged_window)] = set(ACCOUNT_WAIT_LINE.findall(stderr))
     assert (waited_model, int(logged_window)) == (FABLE, A_WINDOW_HOLDING_EVERY_NAMED_RESET)
+    assert len([line for line in context.logs if ACCOUNT_WAIT_LINE.search(line)]) == 1
     [slept_seconds] = sleeps
     assert slept_seconds > 0
     assert int(logged_seconds) == round(slept_seconds)
@@ -224,9 +226,8 @@ def test_a_resume_answered_with_an_account_limit_waits_for_a_reset_inside_the_wi
 
 def _claude_turn_stopped_by(message: str) -> TurnResult:
     # why: the runner appends the error of the last claude result event to the error text of the turn.
-    return TurnResult(
-        1, stdout="a partial reply written before the stop\n", stderr=f"warning: reconnecting\n{message}\n"
-    )
+    error_text = f"warning: reconnecting\n{message}\n"
+    return TurnResult(1, stdout="a partial reply written before the stop\n", stderr=error_text)
 
 
 def _stop_read_back_from_the_stage_summary(message: str) -> QuotaStop | None:

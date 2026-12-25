@@ -141,6 +141,7 @@ class PipelineEngine(_ReplanMixin, _StageBudgetMixin):
 
     def _run_stage_once(self, stage: FlowStage) -> StageResult:
         self.context.log(f"--> [Flow Engine] Entering stage: {stage.value.upper()}")
+        _start_test_run_record()
         # why: the Stage 5 rerun happens before the result is recorded, so the checkpoint holds the refreshed result.
         return self._rerun_if_calibrate(stage, self.timed_execute_stage(stage))
 

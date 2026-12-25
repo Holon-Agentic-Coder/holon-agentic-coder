@@ -233,3 +233,48 @@ def test_a_checkpoint_written_before_the_names_existed_loads_as_it_did(tmp_path)
     assert "failed_tests" not in restored.payload and "test_failed_names" not in restored.payload
     assert restored.payload == saved_payload(recorded, FlowStage.EXECUTE)
     assert "failed_names" not in _test_results_package(restored.payload, 0.5, 1)
+
+
+STAGE_3_ID = "tests/test_app.py::test_stage_3"
+
+
+def _review_halt_carrying_stage_3_names() -> StageResult:
+    package = {"passed": False, "failed_names": {"names": [STAGE_3_ID], "omitted": 0}}
+    return StageResult(FlowStage.REVIEW, StageStatus.HALTED_FOR_HUMAN, error="x", payload={"test_results": package})
+
+
+def test_a_review_halt_names_the_stage_4_failures_over_the_stage_3_package(tmp_path, app_repo, test_process):
+    codemod_executor._verification_measurement(str(app_repo), lambda *_: 0)
+
+    recorded = record_halt(tmp_path, _review_halt_carrying_stage_3_names())
+
+    assert_names_logged_and_saved(recorded, FlowStage.REVIEW)
+
+
+def test_a_review_halt_after_green_stage_4_tests_claims_no_stage_3_names(tmp_path, app_repo, test_process):
+    test_process.outputs.append((0, PASSING_OUTPUT))
+    codemod_executor._verification_measurement(str(app_repo), lambda *_: 0)
+
+    recorded = record_halt(tmp_path, _review_halt_carrying_stage_3_names())
+
+    assert "failed_tests" not in saved_payload(recorded, FlowStage.REVIEW)
+
+
+def test_a_review_halt_without_a_stage_4_run_names_the_stage_3_package(tmp_path):
+    recorded = record_halt(tmp_path, _review_halt_carrying_stage_3_names())
+
+    assert saved_payload(recorded, FlowStage.REVIEW)["failed_tests"] == {"names": [STAGE_3_ID], "omitted": 0}
+
+
+def test_a_halt_of_a_stage_that_ran_no_tests_claims_no_names_of_an_earlier_stage(
+    tmp_path, app_repo, test_process, monkeypatch
+):
+    codemod_executor._verification_measurement(str(app_repo), lambda *_: 0)
+    context = FlowContext(intent_data={"slug": "halt"}, token_reduce=False)
+    engine = PipelineEngine(context, checkpoint_path=str(tmp_path / "checkpoint.json"))
+    monkeypatch.setattr(engine, "timed_execute_stage", lambda _stage: _halted_review())
+
+    engine._record_stage(FlowStage.REVIEW, engine._run_stage_once(FlowStage.REVIEW))
+
+    assert "failed_tests" not in context.stage_results["review"].payload
+    assert not any("failed tests" in line for line in context.logs)

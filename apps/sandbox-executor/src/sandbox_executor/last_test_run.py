@@ -32,11 +32,13 @@ NO_FAILED_TEST_NAMED = FailedTests(())
 # why: the host seam that runs the suite has no flow context, so the halt reads the latest run of this process.
 _last_run_lock = threading.Lock()
 _last_failed_tests: list[FailedTests | None] = [None]
+_ran_tests = [False]
 
 
 def remember_failed_tests(failed: FailedTests | None) -> None:
     with _last_run_lock:
         _last_failed_tests[0] = failed
+        _ran_tests[0] = True
 
 
 def last_failed_tests() -> FailedTests | None:
@@ -44,6 +46,12 @@ def last_failed_tests() -> FailedTests | None:
         return _last_failed_tests[0]
 
 
+def ran_tests() -> bool:
+    with _last_run_lock:
+        return _ran_tests[0]
+
+
 def forget_test_runs() -> None:
     with _last_run_lock:
         _last_failed_tests[0] = None
+        _ran_tests[0] = False

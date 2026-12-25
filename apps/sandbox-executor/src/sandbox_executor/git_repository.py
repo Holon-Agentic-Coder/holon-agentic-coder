@@ -55,12 +55,12 @@ def _settled(retried: RetriedOutcome[Any]) -> subprocess.CompletedProcess[str]:
 
 
 def _runner_accepts_timeout(runner: GitRunnerCallable) -> bool:
-    # why: decided before any call, so a runner without a timeout parameter is never run twice to find out
+    # why: decided before any call so no runner runs twice; a **kwargs forwarder may wrap a runner without timeout
     try:
-        parameters = inspect.signature(runner).parameters.values()
+        parameter = inspect.signature(runner).parameters.get("timeout")
     except (TypeError, ValueError):
         return False
-    return any(parameter.name == "timeout" or parameter.kind is parameter.VAR_KEYWORD for parameter in parameters)
+    return parameter is not None and parameter.kind is not parameter.VAR_POSITIONAL
 
 
 def run_git(

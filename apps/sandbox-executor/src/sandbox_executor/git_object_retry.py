@@ -6,7 +6,7 @@ import subprocess
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from typing import Any, Protocol
+from typing import Any
 
 # why: retries are logged beside run_git's own lines; one logger name keeps the existing log filters stable
 logger = logging.getLogger("sandbox_executor.git")
@@ -43,13 +43,8 @@ _GLOBAL_FLAGS = frozenset({"--no-pager", "--literal-pathspecs", "--no-optional-l
 _GLOBAL_OPTION_ASSIGNMENTS = ("--git-dir=", "--work-tree=")
 
 
-class GitOutcome(Protocol):
-    returncode: Any
-    stderr: Any
-
-
 @dataclass(frozen=True)
-class RetriedOutcome[OutcomeT: GitOutcome]:
+class RetriedOutcome[OutcomeT]:
     outcome: OutcomeT
     unreadable_object_id: str | None
     attempts: int
@@ -91,6 +86,10 @@ def unreadable_loose_object(returncode: object, stderr: object) -> str | None:
     return None
 
 
+def _unreadable_object_of(outcome: object) -> str | None:
+    return unreadable_loose_object(getattr(outcome, "returncode", 0), getattr(outcome, "stderr", ""))
+
+
 def _split_subcommand(command: Sequence[str]) -> tuple[str, list[str]] | None:
     if list(command[:1]) != ["git"]:
         return None
@@ -124,7 +123,7 @@ def is_retry_safe(command: Sequence[str]) -> bool:
     return subcommand in _RETRY_SAFE_SUBCOMMANDS
 
 
-def run_with_object_retry[OutcomeT: GitOutcome](
+def run_with_object_retry[OutcomeT](
     command: Sequence[str],
     attempt: Callable[[], OutcomeT],
     wait: Callable[[float], None] | None = None,
@@ -132,7 +131,7 @@ def run_with_object_retry[OutcomeT: GitOutcome](
     retry_safe = is_retry_safe(command)
     outcome = attempt()
     for attempt_number, delay in enumerate(RETRY_WAITS_SECONDS, start=1):
-        object_id = unreadable_loose_object(outcome.returncode, outcome.stderr) if retry_safe else None
+        object_id = _unreadable_object_of(outcome) if retry_safe else None
         if object_id is None:
             return RetriedOutcome(outcome, None, attempt_number)
         logger.warning(
@@ -144,7 +143,7 @@ def run_with_object_retry[OutcomeT: GitOutcome](
         )
         (wait or wait_before_retry)(delay)
         outcome = attempt()
-    return RetriedOutcome(outcome, unreadable_loose_object(outcome.returncode, outcome.stderr), MAX_ATTEMPTS)
+    return RetriedOutcome(outcome, _unreadable_object_of(outcome), MAX_ATTEMPTS)
 
 
 def annotated_result(retried: RetriedOutcome[subprocess.CompletedProcess[str]]) -> subprocess.CompletedProcess[str]:

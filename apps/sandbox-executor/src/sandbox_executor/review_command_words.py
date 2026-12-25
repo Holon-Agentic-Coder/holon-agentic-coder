@@ -10,6 +10,7 @@ LAUNCHERS = ("env", "xargs", "timeout", "nice", "nohup", "sudo", "uvx", "uv run"
 _RECORDED_COMMAND_KINDS = frozenset({"test_run", "shell"})
 _WORD_LAUNCHERS = tuple(tuple(launcher.split()) for launcher in LAUNCHERS if not launcher.startswith("python"))
 _PYTHONS = frozenset({"python", "python3"})
+_SHELL_KEYWORDS = frozenset({"if", "then", "else", "elif", "while", "until", "do", "!", "{", "time"})
 _ASSIGNMENT_RE = re.compile(r"[A-Za-z_]\w*=.*", re.S)
 _DURATION_RE = re.compile(r"\d+(?:\.\d+)?[smhd]?")
 _VALUE_OPTIONS = frozenset(
@@ -40,6 +41,8 @@ def program_index(words: Sequence[str]) -> int | None:
 
 def _launcher_step(words: Sequence[str], at: int, launched: bool) -> tuple[int, bool] | None:
     word = words[at]
+    if not launched and word in _SHELL_KEYWORDS:
+        return at + 1, launched
     if _ASSIGNMENT_RE.fullmatch(word) or (launched and _DURATION_RE.fullmatch(word)):
         return at + 1, launched
     if launched and word.startswith("-"):

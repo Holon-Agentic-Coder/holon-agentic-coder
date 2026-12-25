@@ -11,7 +11,7 @@ from sandbox_executor.entrypoint.failed_test_names import bounded_failed_tests, 
 from sandbox_executor.entrypoint.review_failure_detail import MAX_NAMED_FAILURES, NAMES_MAX_CHARS
 from sandbox_executor.entrypoint.test_failure_classify import ShortSummaryRunner
 from sandbox_executor.entrypoint.test_failure_loop import LoopOutcome, measure_selection
-from sandbox_executor.entrypoint.test_measurement import TestMeasurement, run_test_task
+from sandbox_executor.entrypoint.test_measurement import TestMeasurement
 from sandbox_executor.last_test_run import (
     NO_TEST_NAME_FOUND,
     FailedTests,
@@ -31,21 +31,21 @@ def no_earlier_test_run() -> Iterator[None]:
     forget_test_runs()
 
 
-def _measurement(exit_code: int, rate: float | None, run_error: str | None = None) -> TestMeasurement:
-    return TestMeasurement(rate, None, None, None, exit_code, run_error, "")
+FAILING = TestMeasurement(0.5, 1, 1, 0, 1, None, "")
+PASSING = TestMeasurement(1.0, 4, 0, 0, 0, None, "")
+TIMED_OUT = TestMeasurement(None, None, None, None, 124, "timed out", "")
+CLEAN_REPO = SimpleNamespace(run=lambda *_args, **_kwargs: ProcessResult(stdout=""))
 
 
 def failed_test_names_in(output: str) -> FailedTests:
-    failed = failed_tests_of(_measurement(1, 0.5), output)
+    failed = failed_tests_of(FAILING, output)
     assert failed is not None
     return failed
 
 
 def _measured_by_the_seam(workspace: str, returncode: int, stdout: str) -> None:
-    def test_process(argv, cwd, timeout, env=None) -> subprocess.CompletedProcess[str]:
-        return subprocess.CompletedProcess(argv, returncode, stdout=stdout, stderr="")
-
-    measure_selection(workspace, ShortSummaryRunner(test_process))
+    test_process = ShortSummaryRunner(lambda argv, *_: subprocess.CompletedProcess(argv, returncode, stdout, ""))
+    measure_selection(workspace, test_process)
 
 
 def _failing_output(count: int) -> str:
@@ -96,7 +96,7 @@ def test_a_token_in_a_test_id_is_redacted() -> None:
 
 
 def test_a_failing_run_naming_no_test_says_so() -> None:
-    failed = failed_tests_of(_measurement(124, None, "timed out"), "Killed\n")
+    failed = failed_tests_of(TIMED_OUT, "Killed\n")
 
     assert failed is not None
     assert failed.log_text() == NO_TEST_NAME_FOUND
@@ -104,7 +104,7 @@ def test_a_failing_run_naming_no_test_says_so() -> None:
 
 
 def test_a_passing_run_names_nothing() -> None:
-    assert failed_tests_of(_measurement(0, 1.0), _failing_output(1)) is None
+    assert failed_tests_of(PASSING, _failing_output(1)) is None
 
 
 def test_the_measurement_seam_records_a_failing_run_and_a_later_passing_run_clears_it(tmp_path) -> None:
@@ -124,57 +124,46 @@ def test_forgetting_test_runs_clears_the_record(tmp_path) -> None:
     assert last_failed_tests() is None
 
 
-class _CleanRepo:
-    def run(self, *_args: object, **_kwargs: object) -> ProcessResult:
-        return ProcessResult(stdout="")
-
-
 def _executor_run(monkeypatch: pytest.MonkeyPatch, stdout: str, returncode: int) -> None:
-    def fake_test_task(workspace: str, runner: object = None, timeout: float | None = None) -> TestMeasurement:
-        def test_process(argv: list[str], cwd: str, limit: float) -> subprocess.CompletedProcess[str]:
-            return subprocess.CompletedProcess(argv, returncode, stdout=stdout, stderr="")
-
-        return run_test_task(workspace, test_process, timeout=1)
-
-    monkeypatch.setattr(executor_test_run, "run_test_task", fake_test_task)
+    test_process = (lambda argv, *_: subprocess.CompletedProcess(argv, returncode, stdout, ""),)
+    monkeypatch.setattr(ShortSummaryRunner.__init__, "__defaults__", test_process)
     monkeypatch.setattr(executor_test_run, "peak_memory_fraction", lambda: None)
 
 
-def _loop_naming(*failing_ids: str) -> SimpleNamespace:
-    return SimpleNamespace(
-        run=lambda measurement, output: LoopOutcome("blocked", measurement, failing_ids=tuple(failing_ids))
-    )
-
-
-def test_the_executor_row_names_the_failed_tests_of_a_run_the_loop_did_not_take(monkeypatch) -> None:
+def test_the_executor_row_names_the_failed_tests_of_a_run_the_loop_did_not_take(tmp_path, monkeypatch) -> None:
     _executor_run(monkeypatch, _failing_output(MAX_NAMED_FAILURES + 1), 1)
 
-    row = measure_executor_tests("/w", _CleanRepo(), "success", failure_loop=lambda *_: None)
+    row = measure_executor_tests(str(tmp_path), CLEAN_REPO, "success", failure_loop=lambda *_: None)
 
     assert row["test_failed_names"]["omitted"] == 1
     assert row["test_failed_names"]["names"][0] == "tests/test_a.py::test_0"
 
 
-def test_the_executor_row_names_the_failing_ids_of_the_failure_loop_redacted(monkeypatch) -> None:
+def test_the_executor_row_names_the_failing_ids_of_the_failure_loop_redacted(tmp_path, monkeypatch) -> None:
     _executor_run(monkeypatch, _failing_output(1), 1)
 
     row = measure_executor_tests(
-        "/w", _CleanRepo(), "success", failure_loop=lambda *_: _loop_naming(f"t.py::x[{SECRET}]")
+        "/w",
+        CLEAN_REPO,
+        "success",
+        failure_loop=lambda *_: SimpleNamespace(
+            run=lambda measurement, _output: LoopOutcome("blocked", measurement, failing_ids=(f"t.py::x[{SECRET}]",))
+        ),
     )
 
     assert len(row["test_failed_names"]["names"]) == 1
     assert SECRET not in str(row)
 
 
-def test_the_executor_row_of_a_timed_out_run_says_no_test_name_was_found(monkeypatch) -> None:
+def test_the_executor_row_of_a_timed_out_run_says_no_test_name_was_found(tmp_path, monkeypatch) -> None:
     _executor_run(monkeypatch, "Killed", 124)
 
-    row = measure_executor_tests("/w", _CleanRepo(), "success", failure_loop=lambda *_: None)
+    row = measure_executor_tests(str(tmp_path), CLEAN_REPO, "success", failure_loop=lambda *_: None)
 
     assert row["test_failed_names"] == {"names": [], "omitted": 0, "no_test_name_found": True}
 
 
-def test_the_executor_row_of_a_passing_run_names_no_test(monkeypatch) -> None:
+def test_the_executor_row_of_a_passing_run_names_no_test(tmp_path, monkeypatch) -> None:
     _executor_run(monkeypatch, "5 passed in 1s", 0)
 
-    assert "test_failed_names" not in measure_executor_tests("/w", _CleanRepo(), "success")
+    assert "test_failed_names" not in measure_executor_tests(str(tmp_path), CLEAN_REPO, "success")

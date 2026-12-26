@@ -8,10 +8,8 @@ from sandbox_executor.cli.commands._flow_terminal_acceptance_failure import (
 )
 from sandbox_executor.cli.commands._flow_terminal_gate import TerminalVerdict
 from sandbox_executor.cli.commands._flow_terminal_record import ACCEPTANCE_CRITERIA_NOT_PARSED
-from sandbox_executor.orchestration.flow_exit import (
-    AWAITING_INDEPENDENT_CHECK_EXIT_CODE,
-    AWAITING_INDEPENDENT_CHECK_STATUS,
-)
+from sandbox_executor.flow_limits import AWAITING_INDEPENDENT_CHECK_EXIT_CODE
+from sandbox_executor.orchestration.flow_exit import AWAITING_INDEPENDENT_CHECK_STATUS
 
 _INDEPENDENT_CHECK_NEXT_ACTION = "run the independent acceptance check; do not merge before it has passed"
 

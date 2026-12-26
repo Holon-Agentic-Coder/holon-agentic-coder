@@ -36,8 +36,7 @@ from sandbox_executor.flow.review.proxy_env import review_proxy_env
 from sandbox_executor.flow.stage_status import _PIPELINE_STOP_STATUSES
 from sandbox_executor.flow.stages.intent import release_flow_work_item
 from sandbox_executor.flow_completion_notice import send_completion_notice
-from sandbox_executor.flow_limits import LIMIT_PARKED_EXIT_CODE
-from sandbox_executor.orchestration.flow_exit import AWAITING_INDEPENDENT_CHECK_EXIT_CODE
+from sandbox_executor.flow_limits import AWAITING_INDEPENDENT_CHECK_EXIT_CODE, LIMIT_PARKED_EXIT_CODE
 from sandbox_executor.redaction import redact_agent_secrets
 
 _STAGE_ORDER = ("intent", "plan", "execute", "review", "calibrate")

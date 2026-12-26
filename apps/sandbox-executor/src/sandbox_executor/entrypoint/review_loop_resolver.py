@@ -6,7 +6,6 @@ import dataclasses
 import functools
 import json
 import os
-import re
 import sys
 import time
 from collections.abc import Callable
@@ -45,7 +44,6 @@ from sandbox_executor.quota_step_down import step_down_for_quota
 from sandbox_executor.resolver_result import RESOLVER_RESULT_MARKER, TEST_RUNS_KEY, bounded_output_tail
 from sandbox_executor.turns import TurnResult, run_turn
 
-_USAGE_LIMIT = re.compile(r"session limit|usage limit|rate limit", re.IGNORECASE)
 _clock = time.monotonic
 
 
@@ -75,16 +73,11 @@ def _turn_result_of(outcome: Any, code: int) -> TurnResult:
     )
 
 
-def _classify_resolver_turn_failure(code: int, outcome: Any, output: str) -> tuple[str, QuotaStop | None, str | None]:
+def _classify_resolver_turn_failure(code: int, outcome: Any) -> tuple[str, QuotaStop | None, str | None]:
     cause = rendered_quota_cause(_turn_result_of(outcome, code), datetime.now(UTC))
     if cause:
         label = f"exited with code {code} ({cause})"
-        stop = read_quota_stop(label) or QuotaStop()
-        if _USAGE_LIMIT.search(output):
-            label = f"{label}: usage limit reached"
-        return label, stop, cause
-    if _USAGE_LIMIT.search(output):
-        return f"exited with code {code} (quota): usage limit reached", QuotaStop(), "quota"
+        return label, read_quota_stop(label) or QuotaStop(), cause
     start_error = getattr(outcome, "start_error", None)
     label = f"exited with code {code} ({start_error})" if start_error else exit_description(code)
     return label, None, None
@@ -120,7 +113,7 @@ def run_budgeted_turn(repo_dir: str, agent_name: str, model_name: str, prompt: s
             bounded_output_tail(without_benign_warnings(output)),
         )
     if code != 0:
-        label, quota_stop, quota_cause = _classify_resolver_turn_failure(code, outcome, output)
+        label, quota_stop, quota_cause = _classify_resolver_turn_failure(code, outcome)
         raise ResolverTurnError(
             f"{role} agent {label} after {elapsed_seconds:.0f}s",
             bounded_output_tail(without_benign_warnings(output)),

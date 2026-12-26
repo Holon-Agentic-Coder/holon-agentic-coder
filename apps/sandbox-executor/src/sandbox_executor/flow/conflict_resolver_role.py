@@ -20,12 +20,8 @@ from sandbox_executor.flow.conflict_resolver_attempt import (
     snapshot_merge,
     stage_resolution,
 )
-from sandbox_executor.flow.conflict_resolver_limit import (
-    ConflictLimitState,
-    handle_conflict_limit,
-    verdict_quota_stop,
-)
-from sandbox_executor.flow.conflict_resolver_tiers import next_tier, tier_ladder
+from sandbox_executor.flow.conflict_resolver_limit import ConflictLimitState, tier_after_failure
+from sandbox_executor.flow.conflict_resolver_tiers import tier_ladder
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.dispatch import _dispatch_role, _RolePlanLedgerEditError
 from sandbox_executor.flow.limit_wait import LimitClock
@@ -115,22 +111,18 @@ class _ConflictCodeResolver:
         ladder = tier_ladder(self.context.agent, self.context.model)
         before = snapshot_merge(worktree)
         plan_ledger_before = plan_ledger_texts(worktree)
-        limit_state = ConflictLimitState(self.context.agent, ladder, self.context.log, self.clock)
+        limits = ConflictLimitState(self.context.agent, ladder, self.context.log, self.clock)
         tier: str | None = ladder[0]
         number = 0
         resolution = CodeResolution(resolved=False, tier=ladder[0])
         runs: list[_StartedTestRun] = []
         while tier is not None:
             number += 1
-            limit_state.tried_tiers.add(tier)
-            limit_state.next_tier = None
+            limits.tried_tiers.add(tier)
             resolution, escalate = self._attempt(
-                _Try(worktree, list(code_paths), probe, tier, number, before, runs, plan_ledger_before),
-                limit_state,
+                _Try(worktree, list(code_paths), probe, tier, number, before, runs, plan_ledger_before), limits
             )
-            if not escalate:
-                break
-            tier = limit_state.next_tier
+            tier = limits.next_tier if escalate else None
         # why: the target_sync row is the only ledger row of a sync outside a review iteration, so it carries every
         # why: attempt that started a test run, resolved or not.
         return replace(resolution, **_row_fields_outside_a_window(self.context, runs))
@@ -171,7 +163,7 @@ class _ConflictCodeResolver:
             with contextlib.suppress(OSError):
                 os.remove(path)
 
-    def _attempt(self, attempt: _Try, limit_state: ConflictLimitState | None = None) -> tuple[CodeResolution, bool]:
+    def _attempt(self, attempt: _Try, limits: ConflictLimitState | None = None) -> tuple[CodeResolution, bool]:
         verdict = self._dispatch(attempt)
         run = _started_test_run(_SOURCE_CONFLICT_VERIFICATION, verdict)
         _note_test_run(self.context, run)
@@ -202,19 +194,14 @@ class _ConflictCodeResolver:
         self.context.log(f"Conflict resolver tier {attempt.tier} failed: {_bounded(detail)}")
         if reset_error:
             return CodeResolution(False, attempt.tier, attempt.number, _bounded(f"{detail}; {reset_error}")), False
-        return self._after_failure(attempt, verdict, detail, limit_state)
+        return self._after_failure(attempt, verdict, detail, limits)
 
     def _after_failure(
-        self, attempt: _Try, verdict: dict[str, Any], detail: str, limit_state: ConflictLimitState | None
+        self, attempt: _Try, verdict: dict[str, Any], detail: str, limits: ConflictLimitState | None
     ) -> tuple[CodeResolution, bool]:
-        if limit_state is None:
+        if limits is None:
             return CodeResolution(False, attempt.tier, attempt.number, _bounded(detail)), True
-        stop = verdict_quota_stop(verdict)
-        if stop is not None:
-            action = handle_conflict_limit(limit_state, attempt.tier, stop)
-            limit_state.next_tier = action.next_tier
-            if action.next_tier is None:
-                return CodeResolution(False, attempt.tier, attempt.number, _bounded(action.detail or detail)), False
-            return CodeResolution(False, attempt.tier, attempt.number, _bounded(detail)), True
-        limit_state.next_tier = next_tier(limit_state.ladder, attempt.tier)
-        return CodeResolution(False, attempt.tier, attempt.number, _bounded(detail)), limit_state.next_tier is not None
+        action = tier_after_failure(limits, attempt.tier, verdict)
+        limits.next_tier = action.next_tier
+        failed = CodeResolution(False, attempt.tier, attempt.number, _bounded(action.detail or detail))
+        return failed, action.next_tier is not None

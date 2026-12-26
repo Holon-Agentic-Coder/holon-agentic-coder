@@ -264,6 +264,8 @@ def test_repeats_earlier_met_report_rejects_invented_test_and_accepts_existing(e
         ("tests/test_feature.py::TestSuite::test_in_class", "tests/test_feature.py::TestSuite"),
         ("test_feature_runs", "tests/test_feature.py"),
         ("test_feature_runs[case]", "./tests/test_feature.py:9"),
+        ("./test_feature_runs", "tests/test_feature.py"),
+        ("./TestSuite::test_in_class", "tests/test_feature.py::TestSuite"),
         ("test_in_class", "tests/test_feature.py"),
         ("test_in_class", "tests/test_feature.py::TestSuite"),
         ("TestSuite::test_in_class", "tests/test_feature.py"),

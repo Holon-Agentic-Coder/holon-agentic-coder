@@ -208,10 +208,11 @@ def cited_test_exists(repo_dir: str, base_branch: str, head_sha: str, item: str)
 
 
 def bare_test_nodes(repo_dir: str, base_branch: str, head_sha: str, item: str) -> tuple[str, ...]:
-    if _BARE_TEST_NAME_RE.fullmatch(item.strip()) is None:
+    plain = item.strip().removeprefix("./")
+    if _BARE_TEST_NAME_RE.fullmatch(plain) is None:
         return ()
     revisions = (head_sha, _fork_point(repo_dir, base_branch, head_sha))
-    return tuple(dict.fromkeys(node for rev in revisions for node in _bare_test_nodes_at_head(repo_dir, rev, item)))
+    return tuple(dict.fromkeys(node for rev in revisions for node in _bare_test_nodes_at_head(repo_dir, rev, plain)))
 
 
 def is_test_identifier(plain: str) -> bool:

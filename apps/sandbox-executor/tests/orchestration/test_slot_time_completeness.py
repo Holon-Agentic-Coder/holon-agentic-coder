@@ -60,8 +60,7 @@ class _NoisyClockPair:
         self.mono += seconds
 
 
-def _eight_slots() -> tuple[SlotRow, ...]:
-    return tuple(replace(SLOT_A, slot_id=f"slot-{i}") for i in range(1, 9))
+_EIGHT_SLOTS: tuple[SlotRow, ...] = tuple(replace(SLOT_A, slot_id=f"slot-{i}") for i in range(1, 9))
 
 
 def _run_noisy_passes(
@@ -103,7 +102,7 @@ def test_400_passes_over_8_slots_on_noisy_fractional_clocks_read_complete(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     clocks = _NoisyClockPair()
-    slots = _eight_slots()
+    slots = _EIGHT_SLOTS
     _run_noisy_passes(tmp_path, clocks, slots, count=400, poll_seconds=60.0)
     log_path = tmp_path / METRICS_FILE
     rows = StageMetricsLog(log_path).rows()
@@ -123,7 +122,7 @@ def test_real_gap_longer_than_one_pass_between_noisy_readings_reads_as_missing(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     clocks = _NoisyClockPair()
-    slots = _eight_slots()[:2]
+    slots = _EIGHT_SLOTS[:2]
     _run_noisy_passes(tmp_path, clocks, slots, count=10, poll_seconds=60.0)
     log_path = tmp_path / METRICS_FILE
     rows = StageMetricsLog(log_path).rows()
@@ -151,7 +150,7 @@ def test_real_clock_steps_and_host_sleep_on_noisy_clocks_stay_complete(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     clocks = _NoisyClockPair()
-    slots = _eight_slots()[:2]
+    slots = _EIGHT_SLOTS[:2]
     ledger = LaunchLedger(tmp_path / LEDGER_FILE)
     source = ClockSource(clocks.read_wall, clocks.read_mono, lambda: "boot-1")
     idle_time = SlotIdleTime(tmp_path, 60.0, clocks.read_wall, clocks=source)
@@ -189,7 +188,7 @@ def test_slot_whose_first_rows_are_lost_is_incomplete_and_named(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     clocks = _NoisyClockPair(drift_per_pass=0.0, read_jitter=0.0)
-    slots = _eight_slots()[:2]
+    slots = _EIGHT_SLOTS[:2]
     _run_noisy_passes(tmp_path, clocks, slots, count=6, poll_seconds=60.0)
     log_path = tmp_path / METRICS_FILE
     rows = StageMetricsLog(log_path).rows()

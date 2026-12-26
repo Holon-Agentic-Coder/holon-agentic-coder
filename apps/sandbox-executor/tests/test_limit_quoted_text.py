@@ -290,6 +290,14 @@ def test_quoted_json_error_in_assertion_output_is_not_a_limit() -> None:
         "error: failed to push fix-the-rate-limit",
         "check_rate_limit failed",
         "Error: separate limit needed",
+        "review: HTTP 429 Too Many Requests",
+        "The review found an error: HTTP 429",
+        "Error: the review says: HTTP 429",
+        "Review failed: the test for HTTP 429 is missing",
+        "3 tests failed: HTTP 429",
+        "Error handling: 429 Too Many Requests",
+        "AssertionError: 429 Too Many Requests",
+        "the message Server is temporarily limiting requests is not tested",
     ],
 )
 def test_unquoted_review_text_in_the_error_result_or_final_error_line_is_not_a_limit(review_text: str) -> None:
@@ -321,6 +329,14 @@ def test_unquoted_review_text_in_the_error_result_or_final_error_line_is_not_a_l
         ("Rate limit was exceeded", LimitScope.UNNAMED),
         ("Your organization has reached its monthly usage limit", LimitScope.ACCOUNT),
         ("Error: Your account has hit its weekly limit", LimitScope.ACCOUNT),
+        ("Error handling request: HTTP 429", LimitScope.UNNAMED),
+        ("Error handling https://api.example.com/v1: HTTP 429", LimitScope.UNNAMED),
+        ("Error parsing response: status 429", LimitScope.UNNAMED),
+        ("Failed to fetch docs: HTTP 429", LimitScope.UNNAMED),
+        ("Review failed: 429 Too Many Requests", LimitScope.UNNAMED),
+        ("Review failed: Request failed with status code 429", LimitScope.UNNAMED),
+        ("[ERROR] Code review failed: rate limit exceeded", LimitScope.UNNAMED),
+        ("Review failed: You've hit your session limit", LimitScope.ACCOUNT),
     ],
 )
 def test_a_limit_sentence_behind_a_known_error_prefix_stays_a_limit(line: str, expected_scope: LimitScope) -> None:
@@ -436,3 +452,21 @@ def test_a_payload_field_that_mentions_another_limit_decides_neither_scope_nor_r
     error = {"message": "usage limit reached", "detail": f"the test asserts {ACCOUNT_LIMIT_MSG}"}
 
     assert limit_stop_of_turn(1, json.dumps({"error": error}), "", NOW) == LimitVerdict(LimitScope.UNNAMED)
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "API Error: Server is temporarily limiting requests (not your usage limit) \u00b7 Rate limited",
+        "API Error: Server is temporarily limiting requests (not your usage limit)",
+        "Server is temporarily limiting requests",
+    ],
+)
+def test_the_temporary_server_limit_of_claude_code_is_a_limit_that_names_no_scope(message: str) -> None:
+    error_result = _claude_result_json(is_error=True, result=message)
+
+    assert limit_stop_of_turn(1, "", "", NOW, runner_error=message) == LimitVerdict(LimitScope.UNNAMED)
+    assert limit_stop_of_turn(1, f"starting runner\n{message}", "", NOW) == LimitVerdict(LimitScope.UNNAMED)
+    assert classify_failure(TurnResult(1, stdout=error_result), NOW).cause is FailureCause.QUOTA
+    assert classify_probe_output(1, error_result, stdout=error_result) is PreflightStatus.QUOTA_EXHAUSTED
+    assert classify_probe_output(1, message) is PreflightStatus.QUOTA_EXHAUSTED

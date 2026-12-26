@@ -53,6 +53,13 @@ NOW = datetime(2026, 12, 26, 2, 0, tzinfo=UTC)
         ("resets 9am daily AEDT", datetime(2026, 12, 26, 22, 0, tzinfo=UTC)),
         ("resets 9am on Dec 28 AEDT", datetime(2026, 12, 27, 22, 0, tzinfo=UTC)),
         ("resets 9am next Monday AEDT", datetime(2026, 12, 27, 22, 0, tzinfo=UTC)),
+        ("resets 9am A.E.D.T.", datetime(2026, 12, 26, 22, 0, tzinfo=UTC)),
+        ("resets 9 a.m. (A.E.D.T.)", datetime(2026, 12, 26, 22, 0, tzinfo=UTC)),
+        ("resets 9am U.T.C.", datetime(2026, 12, 26, 9, 0, tzinfo=UTC)),
+        ("resets 9am in the AEDT timezone", datetime(2026, 12, 26, 22, 0, tzinfo=UTC)),
+        ("resets 9am in the Australia/Sydney timezone", datetime(2026, 12, 26, 22, 0, tzinfo=UTC)),
+        ("resets 9am Timezone: AEDT", datetime(2026, 12, 26, 22, 0, tzinfo=UTC)),
+        ("resets 9am in your time zone (AEDT)", datetime(2026, 12, 26, 22, 0, tzinfo=UTC)),
     ],
 )
 def test_written_zone_offset_iso_and_post_clock_weekday_forms(text, expected_reset):
@@ -99,6 +106,17 @@ def test_written_zone_offset_iso_and_post_clock_weekday_forms(text, expected_res
         ("resets 9am in Kolkata", "Kolkata"),
         ("resets 9am US Eastern", "US Eastern"),
         ("resets 2026-12-28T09:00 msk", "msk"),
+        ("resets 9am in the Sydney timezone", "Sydney timezone"),
+        ("resets 9am in the sydney time zone", "sydney time zone"),
+        ("resets 9am in the sydney time", "sydney time"),
+        ("resets 9am in your timezone", "your timezone"),
+        ("resets 9am your time", "your time"),
+        ("resets 9am in your time zone", "your time zone"),
+        ("resets 9am Timezone: Sydney", "Timezone: Sydney"),
+        ("resets 9am. Timezone: Sydney", "Timezone: Sydney"),
+        ("resets 9am (Timezone: Sydney)", "Timezone: Sydney"),
+        ("resets 9am I.S.T.", "IST"),
+        ("resets 9am E.T.", "ET"),
     ],
 )
 def test_unknown_or_ambiguous_zone_forms_never_default_to_utc(text, expected_unknown):
@@ -268,3 +286,40 @@ def test_a_later_sentence_without_a_zone_leaves_the_reset_in_utc(text):
 
 def test_a_dated_reset_with_a_past_year_names_no_reset_time():
     assert parse_reset_time("resets 28 Dec 2025, 9am UTC", NOW) is None
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "resets 9am AEDT on Monday",
+        "resets 9am on Monday AEDT",
+        "resets 9am (AEDT) Monday",
+        "resets 9am (Australia/Melbourne) on Mon",
+        "resets 9am (Monday AEDT)",
+        "resets 9am AEDT on 28 Dec",
+        "resets 9am AEDT, Mon, Dec 28",
+        "resets 9am AEDT 2026-12-28",
+    ],
+)
+def test_a_day_before_or_behind_the_zone_is_kept(text):
+    assert parse_reset_time_detail(text, NOW) == ResetTime(reset_at=datetime(2026, 12, 27, 22, 0, tzinfo=UTC))
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "resets 9am AEDT on the 28th",
+        "resets 9am on the 28th AEDT",
+        "resets 9am AEDT on 12/28",
+        "resets 9am AEDT in 2 days",
+        "resets 9am AEDT next week",
+    ],
+)
+def test_a_day_that_cannot_be_read_names_no_reset_instead_of_an_earlier_one(text):
+    assert parse_reset_time_detail(text, NOW) == ResetTime()
+
+
+def test_a_day_in_the_next_sentence_does_not_move_the_reset():
+    detail = parse_reset_time_detail("resets 9am UTC. Limits change on Monday", NOW)
+
+    assert detail == ResetTime(reset_at=datetime(2026, 12, 26, 9, 0, tzinfo=UTC))

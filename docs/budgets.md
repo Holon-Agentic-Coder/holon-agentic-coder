@@ -226,8 +226,10 @@ A model limit may also carry a version in the name (for example `You've reached 
 (`resets Monday 9am`, resolved to the next such weekday) and unambiguous zone abbreviations (`AEDT`, `AEST`, `UTC`). The
 date may stand before or after the clock, put the day or the month first and name the year
 (`28 December 2026, 9am AEDT`, `2026-12-28 09:00 AEDT`), and the clock may carry seconds (`09:00:00 AEDT`). A zone may
-follow a separator or a few words (`9am sharp AEDT`, `9am (AEDT, Melbourne)`, `9am Beijing Time`). A reset that names no
-zone is taken as UTC; a zone that cannot be read, a zone named later on the line that was not used, or an ambiguous
+follow a separator or a few words (`9am sharp AEDT`, `9am (AEDT, Melbourne)`, `9am Beijing Time`). A weekday or date may
+also follow the zone (`9am AEDT on Monday`), and one that cannot be read (`9am AEDT on the 28th`) gives no reset time
+rather than an earlier one. A reset that names no zone is taken as UTC; a zone that cannot be read, a zone named later
+on the line that was not used, wording that only speaks of one (`your time`, `in the Sydney timezone`), or an ambiguous
 abbreviation such as `IST` or `CST`, gives no reset time and reports the zone as unknown rather than reading it as UTC.
 A relative reset may carry a decimal amount (`try again in 20.5s`) and may be written `Retry-After: 30`,
 `retry after 30` or `retryAfter: 30`; a retry-after of `0` names a reset that is already due. A duration is a reset only

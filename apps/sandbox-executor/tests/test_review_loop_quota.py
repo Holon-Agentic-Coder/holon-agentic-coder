@@ -300,3 +300,17 @@ def test_resolver_mode_omits_quota_fields_on_generic_failure(tmp_path: Path, mon
     assert "quota_park" not in outcome
     assert "model_step_downs" not in outcome
     assert read_quota_stop(outcome["error"]) is None
+
+
+def test_resolver_park_line_names_a_time_zone_that_cannot_be_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    session_limit = TurnResult(returncode=1, stderr=f"{SESSION_LIMIT} - resets 5:40pm (IST)")
+    args, result_file = _setup_resolver_mode(tmp_path, monkeypatch, {"claude-opus-5-5": session_limit}, [])
+
+    with pytest.raises(SystemExit):
+        _run_resolver_mode(args, str(tmp_path), "feature", "claude-agent", "claude-opus-5-5")
+
+    park_line = next(line for line in capsys.readouterr().err.splitlines() if PARKED_QUOTA in line)
+    assert park_line.endswith("is out of quota; unknown timezone 'IST' (no reset time could be read).")
+    assert json.loads(result_file.read_text(encoding="utf-8"))["quota_park"]["unknown_zone"] == "IST"

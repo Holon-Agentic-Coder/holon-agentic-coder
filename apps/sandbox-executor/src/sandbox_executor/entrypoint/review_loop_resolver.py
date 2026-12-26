@@ -28,17 +28,17 @@ from sandbox_executor.entrypoint.review_loop_prompt import (
 )
 from sandbox_executor.entrypoint.test_run_entries import RESOLVER_PRE_PUSH_RUNS, drained
 from sandbox_executor.flow_limits import active_flow_limits, flow_limits_scope
+from sandbox_executor.quota_park import PAYLOAD_KEY as QUOTA_PARK_KEY
 from sandbox_executor.quota_park import (
-    PARKED_QUOTA,
     RECORD_TIME_FORMAT,
     REVIEW_STAGE,
     ExhaustedRunner,
     QuotaStop,
     build_record,
+    parked_line,
     read_quota_stop,
     rendered_quota_cause,
 )
-from sandbox_executor.quota_park import PAYLOAD_KEY as QUOTA_PARK_KEY
 from sandbox_executor.quota_step_down import PAYLOAD_KEY as STEP_DOWNS_KEY
 from sandbox_executor.quota_step_down import step_down_for_quota
 from sandbox_executor.resolver_result import RESOLVER_RESULT_MARKER, TEST_RUNS_KEY, bounded_output_tail
@@ -200,12 +200,7 @@ def _run_resolver_with_step_down(
             attempt.quota_stop,
             datetime.now(UTC).strftime(RECORD_TIME_FORMAT),
         )
-        resume = f"resume after {park['resume_after']}" if park["resume_after"] else "no reset time was named"
-        print(
-            f"Stage {REVIEW_STAGE} {PARKED_QUOTA}: {park['exhausted_agent']} / {park['exhausted_model']} "
-            f"is out of quota; {resume}.",
-            file=sys.stderr,
-        )
+        print(parked_line(park), file=sys.stderr)
         return attempt, park, step_downs
 
 

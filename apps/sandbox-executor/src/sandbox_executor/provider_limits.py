@@ -6,15 +6,9 @@ import re
 from dataclasses import dataclass
 from datetime import datetime
 
-from sandbox_executor.provider_reset_time import (
-    ResetTime as ResetTime,
-)
-from sandbox_executor.provider_reset_time import (
-    parse_reset_time as parse_reset_time,
-)
-from sandbox_executor.provider_reset_time import (
-    parse_reset_time_detail as parse_reset_time_detail,
-)
+from sandbox_executor.provider_reset_time import ResetTime as ResetTime
+from sandbox_executor.provider_reset_time import parse_reset_time as parse_reset_time
+from sandbox_executor.provider_reset_time import parse_reset_time_detail as parse_reset_time_detail
 
 CLAUDE_MODEL_FAMILIES = ("fable", "opus", "sonnet", "haiku")
 JUDGED_TAIL_LINES = 8
@@ -23,7 +17,7 @@ _ESTABLISHED_WORDING = (
     re.compile(
         r"(?:HTTP|status|code|error)[\s:=]*429\b|\b429\b\W*(?:too\s+many|quota|rate(?:[\s_-]?limit(?:ed)?)?|resource(?:[\s_-]exhausted)?)|RESOURCE_EXHAUSTED"
         r"|quota\s+(?:exceeded|exhausted)|exceeded\s+(?:your|the)\s+(?:current\s+)?quota"
-        r"|rate[\s_-]?limit(?:ed)?|too\s+many\s+requests|usage\s+limit"
+        r"|rate[\s_-]?limit(?:ed)?|too\s+many\s+requests|usage\s+limit|temporarily\s+limiting\s+requests"
         r"|spend(?:ing)?\s+limit|billing\s+(?:hard\s+)?limit|credit\s+balance\s+is\s+too\s+low|out\s+of\s+credits",
         re.IGNORECASE,
     ),
@@ -40,9 +34,7 @@ _ADDED_WORDING = (_WINDOW_LIMIT_RE, _MODEL_FAMILY_LIMIT_RE, re.compile(r"\busage
 _ALL_WORDING = (*_ESTABLISHED_WORDING, *_ADDED_WORDING)
 
 _EXPLICIT_MODEL_LIMIT_RE = re.compile(
-    r"for\s+this\s+model"
-    r"|\bmodel(?:'s)?\s+(?:spend|spending|rate|usage|token)\s+limit"
-    r"|per-model\s+limit",
+    r"for\s+this\s+model|\bmodel(?:'s)?\s+(?:spend|spending|rate|usage|token)\s+limit|per-model\s+limit",
     re.IGNORECASE,
 )
 _SWITCH_MODEL_HINT_RE = re.compile(r"switch\s+to\s+(?:another|a\s+different)\s+model", re.IGNORECASE)
@@ -77,13 +69,22 @@ _MENTION_RE = re.compile(
     r"|\b(?:(?:no|not|without|never|isnt|wasnt)(?:\s+(?:an?|any|the|your))?\s*|non-?)$",
     re.IGNORECASE,
 )
+# why: an error label may name the work that failed, such as "Review failed:"; that work is no mention of a limit.
+_ERROR_LABEL_RE = re.compile(
+    r"(?i)(?:(?<=[:\]])|^)\s*(?:(?:error|failure|failed|unable|cannot|could\s+not)\b[^:\]]*"
+    r"|(?:[\w-]+\s+){1,4}(?<!\ban\s)(?<!\ba\s)(?<!\bthe\s)(?<!\bthis\s)(?:error|failure|failed)\s*):"
+)
+_FAILED_WORK_RE = re.compile(
+    r"(?i)\b(?:review(?:s|ers?|ing)?|handling(?=\s+\w)|pars(?:er|ing)|testing|describing|documentation|docs?|diff|summary"
+    r"|comments?|findings?|messages?|text)\b"
+)
 _ATTACHED_NAME_RE = re.compile(r"[\w-]*[_-]$")
 _ATTACHED_WORD_RE = re.compile(
     r"\d+|account|anthropic|api|claude|code|codex|current|daily|day|error|free|gemini|github|global|google|hour|hourly"
     r"|http|input|insufficient|minute|model|monthly|openai|org|organization|output|per|primary|project|provider"
     r"|requests?|resource|response|secondary|status|tier|tokens?|total|user|weekly|workspace|x"
 )
-_URL_RE = re.compile(r"\b[a-z]+://\S+", re.IGNORECASE)
+_URL_RE = re.compile(r"\b[a-z]+://\S*[^\s:]", re.IGNORECASE)
 _CODE_BEFORE_PAYLOAD_RE = re.compile(
     r"(?:\b(?!\w*(?:error|err|exception|response|body|details?|cause)\s*[(=])\w+\s*[(=]|\breturn)\s*$", re.IGNORECASE
 )
@@ -120,8 +121,7 @@ _NAME_TAIL_RE = re.compile(
 )
 # why: single-quote delimiters exclude apostrophes between word chars so contractions like You've or org's stay intact.
 _QUOTED_SPAN_RE = re.compile(
-    r'"[^"\n]*"'
-    r"|`[^`\n]*`"
+    r'"[^"\n]*"|`[^`\n]*`'
     r"|(?<![A-Za-z0-9_])'(?:[^'\n]|(?<=[A-Za-z0-9_])'(?=[A-Za-z0-9_]))*'(?![A-Za-z0-9_])"
 )
 
@@ -210,7 +210,10 @@ def _unquoted_json_payload(line: str) -> tuple[dict[str, object], int, int] | No
 
 
 def _is_mention(lead_in: str) -> bool:
-    words = re.sub(r"['\u2019]", "", _PARENTHESES_RE.sub(" ", _URL_RE.sub(" ", lead_in)))
+    words = re.sub(r"['\u2019]", "", _PARENTHESES_RE.sub(" ", _URL_RE.sub(" url ", lead_in)))
+    labels, colon, opening = words.rpartition(":")
+    if all(map(_REPLY_LEAD_WORD_RE.fullmatch, re.findall(r"[a-z0-9]+", opening.lower()))):
+        words = _ERROR_LABEL_RE.sub(lambda label: _FAILED_WORK_RE.sub("", label.group()), labels + colon) + opening
     attached = _ATTACHED_NAME_RE.search(words)
     if attached and not all(map(_ATTACHED_WORD_RE.fullmatch, re.findall(r"[^\W_]+", attached.group().lower()))):
         return True

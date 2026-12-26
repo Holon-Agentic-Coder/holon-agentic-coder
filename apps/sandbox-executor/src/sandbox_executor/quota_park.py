@@ -149,15 +149,19 @@ def _latest_reset(
     return max(named, key=lambda entry: entry[1].reset_at or datetime.min.replace(tzinfo=UTC))
 
 
-def attach_record(payload: MutableMapping[str, Any], record: dict[str, Any], log: Callable[[str], None]) -> None:
-    payload[PAYLOAD_KEY] = record
+def parked_line(record: Mapping[str, Any]) -> str:
     if record["resume_after"]:
         resume = f"resume after {record['resume_after']}"
     elif record.get("unknown_zone"):
         resume = f"unknown timezone '{record['unknown_zone']}' (no reset time could be read)"
     else:
         resume = "no reset time was named"
-    log(
+    return (
         f"Stage {record['stage']} {PARKED_QUOTA}: {record['exhausted_agent']} / {record['exhausted_model']} "
         f"is out of quota; {resume}."
     )
+
+
+def attach_record(payload: MutableMapping[str, Any], record: dict[str, Any], log: Callable[[str], None]) -> None:
+    payload[PAYLOAD_KEY] = record
+    log(parked_line(record))

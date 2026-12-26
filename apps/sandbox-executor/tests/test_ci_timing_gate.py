@@ -35,7 +35,6 @@ from tests.ci_timing_fixtures import (
     fake_fetcher,
     fixed_clock,
     gate_args,
-    shard_timing_record,
     unit_timing_record,
     write_junit,
     zipped,
@@ -674,21 +673,41 @@ def test_check_ci_runtime_budget_exceeded(
     assert record_data["passed"] is False
 
 
+def _shard_timing_record(
+    shard: int,
+    *,
+    duration: float,
+    workflow: str = "test-unit",
+    os_name: str = "ubuntu-latest",
+    job: str | None = None,
+) -> TimingRecord:
+    return TimingRecord(
+        job=job or unit_ubuntu_shard_job(shard),
+        os=os_name,
+        workflow=workflow,
+        duration=duration,
+    )
+
+
+def _named_artefact(index: int, name: str) -> dict[str, object]:
+    return {**artefact(index), "name": name}
+
+
 def test_fetch_baseline_filters_by_exact_shard_artefact_name() -> None:
     shard_1_name = shard_artefact_name("test-unit", unit_ubuntu_shard_job(1), "ubuntu-latest")
     shard_2_name = shard_artefact_name("test-unit", unit_ubuntu_shard_job(2), "ubuntu-latest")
     unsharded_name = artefact_name("test-unit", "unit", "ubuntu-latest")
     entries = [
-        artefact(1, name=unsharded_name),
-        artefact(2, name=shard_2_name),
-        artefact(3, name=shard_1_name),
-        artefact(4, name=shard_1_name),
+        _named_artefact(1, unsharded_name),
+        _named_artefact(2, shard_2_name),
+        _named_artefact(3, shard_1_name),
+        _named_artefact(4, shard_1_name),
     ]
     records_by_id = {
         1: unit_timing_record(duration=900.0),
-        2: shard_timing_record(2, duration=500.0),
-        3: shard_timing_record(1, duration=110.0),
-        4: shard_timing_record(1, duration=120.0),
+        2: _shard_timing_record(2, duration=500.0),
+        3: _shard_timing_record(1, duration=110.0),
+        4: _shard_timing_record(1, duration=120.0),
     }
 
     def opener(request: urllib.request.Request) -> bytes:
@@ -708,7 +727,7 @@ def test_shard_compares_against_own_baseline_and_cold_starts_without_unsharded_l
     shard_1_job = unit_ubuntu_shard_job(1)
     shard_1_name = shard_artefact_name("test-unit", shard_1_job, "ubuntu-latest")
     unsharded_name = artefact_name("test-unit", "unit", "ubuntu-latest")
-    unsharded_entries = [artefact(i, name=unsharded_name) for i in range(1, 6)]
+    unsharded_entries = [_named_artefact(i, unsharded_name) for i in range(1, 6)]
 
     def unsharded_only_opener(request: urllib.request.Request) -> bytes:
         if "artifacts?name=" in request.full_url:
@@ -735,7 +754,7 @@ def test_shard_compares_against_own_baseline_and_cold_starts_without_unsharded_l
     assert main(shard_args, clock=fixed_clock(280.0), fetcher=cold_fetcher) == 0
     assert "::notice::Cold start" in capsys.readouterr().out
 
-    mixed_entries = [*unsharded_entries, *(artefact(10 + i, name=shard_1_name) for i in range(1, 6))]
+    mixed_entries = [*unsharded_entries, *(_named_artefact(10 + i, shard_1_name) for i in range(1, 6))]
 
     def mixed_opener(request: urllib.request.Request) -> bytes:
         if "artifacts?name=" in request.full_url:
@@ -743,7 +762,7 @@ def test_shard_compares_against_own_baseline_and_cold_starts_without_unsharded_l
         index = int(request.full_url.rsplit("/", 1)[1])
         if index < 10:
             return zipped(unit_timing_record(duration=500.0))
-        return zipped(shard_timing_record(1, duration=140.0))
+        return zipped(_shard_timing_record(1, duration=140.0))
 
     def mixed_fetcher(repo: str, name: str, runs: int) -> list[TimingRecord]:
         return fetch_baseline(repo, name, runs, "", mixed_opener)

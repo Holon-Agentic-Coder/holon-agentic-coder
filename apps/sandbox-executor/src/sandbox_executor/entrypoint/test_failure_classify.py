@@ -14,12 +14,39 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
 
+from sandbox_executor.entrypoint.base_snapshot import (
+    NOT_RUN as NOT_RUN,
+)
+from sandbox_executor.entrypoint.base_snapshot import (
+    RerunResult as RerunResult,
+)
+from sandbox_executor.entrypoint.base_snapshot import (
+    _extract_snapshot as _extract_snapshot,
+)
+from sandbox_executor.entrypoint.base_snapshot import (
+    _init_snapshot_git_repo,
+    _strip_git_repo_env,
+)
+from sandbox_executor.entrypoint.base_snapshot import (
+    _merge_base as _merge_base,
+)
+from sandbox_executor.entrypoint.failure_comparison import (
+    failure_records_match,
+    has_runner_setup_or_collection_error,
+)
+from sandbox_executor.entrypoint.failure_records import (
+    FULL_TEXT_RECORD,
+    RecordRequest,
+    RunRecords,
+    extract_failing_ids,
+    run_with_records,
+)
+from sandbox_executor.entrypoint.failure_records import SessionRun as SessionRun
 from sandbox_executor.entrypoint.review_failure_detail import with_short_summary
 from sandbox_executor.entrypoint.test_failure_record import (
     IDENTITY_PREFIXES,
     excerpts_by_test,
     failure_signature,
-    recorded_failures,
 )
 from sandbox_executor.entrypoint.test_measurement import configured_timeout, run_in_process_group
 from sandbox_executor.entrypoint.uv_lock import frozen_env
@@ -54,21 +81,8 @@ class FailureClass(StrEnum):
     PRE_EXISTING = "pre-existing"
 
 
-@dataclass(frozen=True)
-class RerunResult:
-    passed: bool
-    failing_ids: tuple[str, ...] = ()
-    ran: bool = True
-    output: str = ""
-    exit_code: int = 0
-    seconds: float | None = field(default=None, compare=False)
-
-
-NOT_RUN = RerunResult(passed=False, ran=False)
-
 Rerun = Callable[[tuple[str, ...], Mapping[str, str]], RerunResult]
 BaseRerun = Callable[[tuple[str, ...]], RerunResult]
-SessionRun = Callable[[list[str], str, float, Mapping[str, str]], "subprocess.CompletedProcess[str]"]
 
 
 @dataclass(frozen=True)
@@ -94,8 +108,13 @@ def scrubbed_environment(env: Mapping[str, str], home: str, tmpdir: str) -> dict
 def base_check_of(base: RerunResult) -> str:
     if not base.ran:
         return "unavailable"
-    if base.exit_code in (PYTEST_USAGE_ERROR, PYTEST_NO_TESTS_COLLECTED) or _PYTEST_NOT_FOUND.search(base.output):
+    recorded = base.records is not None and base.records.readable and base.records.tests > 0
+    if base.exit_code in (PYTEST_USAGE_ERROR, PYTEST_NO_TESTS_COLLECTED) or (
+        not recorded and _PYTEST_NOT_FOUND.search(base.output)
+    ):
         return "absent"
+    if not base.passed and (base.exit_code != 1 or has_runner_setup_or_collection_error(base.records, base.output)):
+        return "unmeasured"
     return "passed" if base.passed else "failed"
 
 
@@ -157,26 +176,72 @@ def rerun_ids_command(failing_ids: tuple[str, ...]) -> list[str]:
     return [*RERUN_COMMAND, *failing_ids]
 
 
+def rerun_result(
+    result: subprocess.CompletedProcess[str], seconds: float, cwd: str, records: RunRecords | None
+) -> RerunResult:
+    output = "\n".join(part for part in (result.stdout, result.stderr) if part)
+    # why: a message can imitate the printed summary, so the printed ids serve only a run without a readable record.
+    ids = records.failing_ids if records is not None and records.readable else extract_failing_ids(output)
+    return RerunResult(result.returncode == 0, ids, True, output, result.returncode, seconds, cwd, records)
+
+
 def run_failing_ids(
-    failing_ids: tuple[str, ...], env: Mapping[str, str], cwd: str, session: SessionRun = run_in_process_group
+    failing_ids: tuple[str, ...],
+    env: Mapping[str, str],
+    cwd: str,
+    session: SessionRun = run_in_process_group,
+    *,
+    records: RecordRequest | None = None,
 ) -> RerunResult:
     started = time.monotonic()
     try:
-        result = session(rerun_ids_command(failing_ids), cwd, configured_timeout(), env)
+        if records is None:
+            result, run_records = session(rerun_ids_command(failing_ids), cwd, configured_timeout(), env), None
+        else:
+            result, run_records = run_with_records(
+                failing_ids,
+                lambda argv, record_env: session(argv, cwd, configured_timeout(), record_env),
+                env,
+                records,
+            )
     except (OSError, subprocess.SubprocessError):
         return replace(NOT_RUN, seconds=time.monotonic() - started)
-    seconds = time.monotonic() - started
-    output = "\n".join(part for part in (result.stdout, result.stderr) if part)
-    ids, _excerpts = recorded_failures(output)
-    return RerunResult(result.returncode == 0, ids, True, output, result.returncode, seconds)
+    return rerun_result(result, time.monotonic() - started, cwd, run_records)
 
 
-def _merge_base(workspace: str, target_ref: str) -> str | None:
-    for ref in (f"origin/{target_ref}", target_ref):
-        result = run_git(["merge-base", "HEAD", ref], cwd=workspace, check=False)
-        if result.returncode == 0 and result.stdout.strip():
-            return result.stdout.strip()
-    return None
+class BaseSnapshot:
+    def __init__(
+        self, workspace: str, target_ref: str, session: SessionRun = run_in_process_group, *, records: bool = False
+    ) -> None:
+        self.workspace = workspace
+        self.target_ref = target_ref
+        self._session = session
+        self._records = FULL_TEXT_RECORD if records else None
+
+    def environment(self, root: str) -> dict[str, str]:
+        # why: isolate git init/add/commit, uv, python -m pytest, and test/fixture git/uv subprocesses in snapshot cwd.
+        env = _strip_git_repo_env(frozen_env(cwd=self.workspace))
+        env.setdefault("UV_PROJECT_ENVIRONMENT", os.path.join(self.workspace, ".venv"))
+        env["PYTHONPATH"] = os.pathsep.join(sorted(glob.glob(os.path.join(root, "apps", "*", "src"))))
+        return env
+
+    def __call__(self, failing_ids: tuple[str, ...]) -> RerunResult:
+        commit = _merge_base(self.workspace, self.target_ref)
+        if commit is None:
+            return NOT_RUN
+        root = tempfile.mkdtemp(prefix="holon-test-base-")
+        try:
+            if not _extract_snapshot(self.workspace, commit, root):
+                return NOT_RUN
+            env = self.environment(root)
+            if not _init_snapshot_git_repo(root, env):
+                return NOT_RUN
+            return run_failing_ids(failing_ids, env, root, self._session, records=self._records)
+        except (OSError, subprocess.SubprocessError, tarfile.TarError, RuntimeError) as exc:
+            logger.warning("Baseline failing-id rerun for %s failed (%s)", self.target_ref, type(exc).__name__)
+            return NOT_RUN
+        finally:
+            shutil.rmtree(root, ignore_errors=True)
 
 
 def file_of_test_node(node_id: str) -> str | None:
@@ -226,6 +291,33 @@ def signatures_match_base(failing_ids: tuple[str, ...], diagnosis: Diagnosis | N
     return failure_signature(failing_ids, same_excerpts) == failure_signature(failing_ids, base_excerpts)
 
 
+def pre_existing_refusal_reason(
+    workspace: str,
+    target_ref: str,
+    classification: str | None,
+    failing_ids: tuple[str, ...],
+    diagnosis: Diagnosis | None,
+) -> str | None:
+    if classification != FailureClass.PRE_EXISTING:
+        return "failure was not classified as pre-existing"
+    if (
+        not failing_ids
+        or diagnosis is None
+        or not diagnosis.base.ran
+        or diagnosis.base.passed
+        or not set(failing_ids) <= set(diagnosis.base.failing_ids)
+    ):
+        return "tests did not all fail on the base"
+    if not failure_records_match(failing_ids, diagnosis.same_env, diagnosis.base):
+        return "failure records differ from the base"
+    changed_paths = changed_paths_since_merge_base(workspace, target_ref)
+    if changed_paths is None:
+        return "changed files could not be read"
+    if not failing_files_untouched(failing_ids, changed_paths):
+        return "a failing test file was changed"
+    return None
+
+
 def pre_existing_untouched(
     workspace: str,
     target_ref: str,
@@ -233,58 +325,14 @@ def pre_existing_untouched(
     failing_ids: tuple[str, ...],
     diagnosis: Diagnosis | None,
 ) -> bool:
-    if (
-        classification != FailureClass.PRE_EXISTING
-        or not failing_ids
-        or diagnosis is None
-        or not set(failing_ids) <= set(diagnosis.base.failing_ids)
-    ):
-        return False
-    if not signatures_match_base(failing_ids, diagnosis):
-        return False
-    return failing_files_untouched(failing_ids, changed_paths_since_merge_base(workspace, target_ref))
-
-
-def _extract_snapshot(workspace: str, commit: str, root: str) -> bool:
-    archive_dir = tempfile.mkdtemp(prefix="holon-test-base-archive-")
-    tar_path = os.path.join(archive_dir, "base.tar")
-    try:
-        # why: a streamed archive cannot be retried after a failed object read; a file archive is rewritten by a retry
-        archive_command = ["archive", "--format=tar", "-o", tar_path, commit]
-        archived = run_git(archive_command, cwd=workspace, check=False, timeout=None)
-        if archived.returncode != 0:
-            logger.warning("Baseline snapshot of %s could not be archived: %s", commit, archived.stderr.strip())
+    # why: a re-run that asked for no runner record carries none; a record run always carries one, unreadable or not.
+    if diagnosis is not None and diagnosis.same_env.records is None and diagnosis.base.records is None:
+        if classification != FailureClass.PRE_EXISTING or not failing_ids:
             return False
-        with tarfile.open(tar_path) as archive:
-            archive.extractall(root, filter="data")
-        return True
-    finally:
-        shutil.rmtree(archive_dir, ignore_errors=True)
-
-
-class BaseSnapshot:
-    def __init__(self, workspace: str, target_ref: str, session: SessionRun = run_in_process_group) -> None:
-        self.workspace = workspace
-        self.target_ref = target_ref
-        self._session = session
-
-    def environment(self, root: str) -> dict[str, str]:
-        env = dict(os.environ)
-        env.setdefault("UV_PROJECT_ENVIRONMENT", os.path.join(self.workspace, ".venv"))
-        env["PYTHONPATH"] = os.pathsep.join(sorted(glob.glob(os.path.join(root, "apps", "*", "src"))))
-        return env
-
-    def __call__(self, failing_ids: tuple[str, ...]) -> RerunResult:
-        commit = _merge_base(self.workspace, self.target_ref)
-        if commit is None:
-            return NOT_RUN
-        root = tempfile.mkdtemp(prefix="holon-test-base-")
-        try:
-            if not _extract_snapshot(self.workspace, commit, root):
-                return NOT_RUN
-            return run_failing_ids(failing_ids, self.environment(root), root, self._session)
-        except Exception as exc:
-            logger.warning("Baseline failing-id rerun for %s failed (%s)", self.target_ref, type(exc).__name__)
-            return NOT_RUN
-        finally:
-            shutil.rmtree(root, ignore_errors=True)
+        if not diagnosis.base.ran or diagnosis.base.passed or not set(failing_ids) <= set(diagnosis.base.failing_ids):
+            return False
+        if not signatures_match_base(failing_ids, diagnosis):
+            return False
+        changed_paths = changed_paths_since_merge_base(workspace, target_ref)
+        return changed_paths is not None and failing_files_untouched(failing_ids, changed_paths)
+    return pre_existing_refusal_reason(workspace, target_ref, classification, failing_ids, diagnosis) is None

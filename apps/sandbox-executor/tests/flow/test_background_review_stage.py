@@ -114,6 +114,15 @@ def _unapproved_pass(context: FlowContext) -> dict[str, Any]:
     return {"consensus": {"approved": False, "status": "failed"}, "mergeability": {"is_dirty": False}}
 
 
+def _finished_suite_pass(context: FlowContext) -> dict[str, Any]:
+    result = _unapproved_pass(context)
+    # why: the stage records an unconsulted run only when its thread has already ended at the close.
+    suite_thread = stage_measurement(context)._thread
+    suite_thread.join(30)
+    assert not suite_thread.is_alive()
+    return result
+
+
 def _context_with_recorded_row(repo: Path, **fields: Any) -> FlowContext:
     head = _git(repo, "rev-parse", "HEAD")
     _append_jsonl(_ledger(repo), deferred_stage_3_row(head))
@@ -220,9 +229,21 @@ def test_a_bad_measurement_of_the_current_code_state_withholds_approval_over_gre
 
 def test_a_new_code_state_stops_the_old_group_before_any_new_run(repo, background_suite_spawns, foreground):
     background_suite_spawns.finished = False
+    spawned = threading.Event()
+    spawn_session = background_suite_spawns.session
+
+    def signalling_session(*args: Any, on_spawn: Callable[[Any], None], **kwargs: Any) -> Any:
+        def signal_spawn(process: Any) -> None:
+            on_spawn(process)
+            spawned.set()
+
+        return spawn_session(*args, on_spawn=signal_spawn, **kwargs)
+
+    background_suite_spawns.session = signalling_session
     context = deferred_review_context(repo)
 
     def resolver_commit_then_review(ctx: FlowContext) -> dict[str, Any]:
+        assert spawned.wait(30)
         _commit(repo, "src/fixed.py")
         return _real_pass(ctx)
 
@@ -398,6 +419,7 @@ def test_the_next_start_stops_a_left_behind_suite_only_on_an_exact_match(
 
 
 def test_saved_seconds_count_only_a_consulted_result(repo, background_suite_spawns, foreground):
+    background_suite_spawns.clock = lambda: 0.0
     consulted = deferred_review_context(repo)
     _run_stage(consulted, [_real_pass])
 
@@ -408,7 +430,7 @@ def test_saved_seconds_count_only_a_consulted_result(repo, background_suite_spaw
 def test_an_unconsulted_result_saves_nothing(repo, background_suite_spawns, foreground):
     context = deferred_review_context(repo)
 
-    _run_stage(context, [_dispatch_only_quota_pass, _unapproved_pass])
+    _run_stage(context, [_dispatch_only_quota_pass, _finished_suite_pass])
 
     [row] = _background_rows(context)
     assert (row["test_saved_seconds"], row["test_waited_seconds"]) == (0.0, 0.0)

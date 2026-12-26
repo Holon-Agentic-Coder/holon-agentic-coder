@@ -31,10 +31,11 @@ _NODE_ID_PROPERTY = "holon_node_id"
 # why: the measured project never installs this package, so its runner loads the plugin from the record folder. The
 # why: runner's own record gives every test its whole id, and no verbosity lifts the runner's limits on list entries.
 _RECORD_PLUGIN_SOURCE = """\
+import doctest
 import json
 import os
 import sys
-import unittest
+import traceback
 from pathlib import Path
 
 import pytest
@@ -102,8 +103,12 @@ def show_whole_values():
     formatter = getattr(code, "ExceptionInfoFormatter", None) or code.FormattedExcinfo
     formatter._makepath = whole_path
     pytest.Config.get_verbosity = lambda _config, _kind=None: 3
-    unittest.TestCase.maxDiff = None
-    unittest.util._MAX_LENGTH = sys.maxsize
+    # why: a test case class of the standard library cuts its own messages; doctest builds on that same class.
+    library_case = doctest.DocTestCase.__base__
+    library_case.maxDiff = None
+    sys.modules[library_case.__module__].safe_repr.__globals__["_MAX_LENGTH"] = sys.maxsize
+    group_limits = traceback.TracebackException.__init__.__kwdefaults__
+    group_limits.update(max_group_width=sys.maxsize, max_group_depth=sys.maxsize)
 
 
 if SETTINGS["full_text"]:

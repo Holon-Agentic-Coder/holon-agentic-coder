@@ -167,6 +167,35 @@ def test_a_failure_inside_an_installed_library_clears(
     assert verdict.cleared, verdict.note
 
 
+@pytest.mark.parametrize(
+    "test_code",
+    [
+        "def test_x(): raise ExceptionGroup('many', [ValueError(n) for n in [*range(20), mod.LAST, 'end']])\n",
+        "def nested(depth):\n"
+        "    return ExceptionGroup('level', [KeyError(), nested(depth - 1)]) if depth else ValueError(mod.LAST)\n"
+        "def test_x(): raise nested(15)\n",
+        "import doctest\n"
+        "class TestRows(doctest.DocTestCase.__base__):\n"
+        "    def test_x(self): self.assertEqual([*range(400), mod.LAST, *range(400)], [])\n",
+    ],
+    ids=["wide_exception_group", "deep_exception_group", "standard_library_assertion"],
+)
+@pytest.mark.parametrize(("feature_last", "cleared"), [("'same'", True), ("'else'", False)])
+def test_a_value_past_the_limits_of_the_standard_library_decides_the_comparison(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, test_code: str, feature_last: str, cleared: bool
+) -> None:
+    repo = make_repo(
+        tmp_path,
+        {"mod.py": "LAST = 'same'\n", "tests/test_limits.py": f"import mod\n{test_code}"},
+        {"mod.py": f"LAST = {feature_last}\nOTHER = 1\n"},
+    )
+
+    verdict = run_real_verdict(repo, monkeypatch)
+
+    assert verdict.cleared is cleared, verdict.note
+    assert cleared or "failure records differ from the base" in verdict.note
+
+
 @pytest.mark.parametrize("ci", ["true", None])
 def test_a_message_that_imitates_the_printed_summary_neither_hides_nor_adds_a_failure(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ci: str | None

@@ -5,7 +5,7 @@ import logging
 import os
 import re
 import subprocess
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime
 from typing import Any
 
@@ -16,6 +16,11 @@ logger = logging.getLogger(__name__)
 TIMING_GATE_STEP_PREFIX = "CI Timing Gate"
 # why: the Workspace survival and build-images jobs run the same gate script in a step named only "Timing gate".
 TIMING_GATE_STEP_NAMES = frozenset({"Timing gate"})
+ROLLUP_SHARD_PREFIXES: dict[str, str] = {
+    "unit (ubuntu-latest)": "unit-shard (ubuntu-latest, ",
+    "Workspace survival (ubuntu-latest)": "Workspace survival shard (ubuntu-latest, ",
+}
+ROLLUP_VERIFICATION_STEP_NAMES = frozenset({"Verify shard roll-up"})
 STEP_LOOKUP_TIMEOUT_SECONDS = 30.0
 MAX_STEP_LOOKUPS = 5
 SHORT_SHA_CHARS = 7
@@ -50,6 +55,38 @@ def failure_detail(name: str, job: Mapping[str, Any] | None) -> dict[str, Any]:
     }
 
 
+def _failed_shards_are_timing_only(shard_jobs: Sequence[Mapping[str, Any]]) -> bool:
+    if not shard_jobs:
+        return False
+    conclusions = [str(entry.get("conclusion") or "").lower() for entry in shard_jobs]
+    if any(conclusion not in ("success", "failure") for conclusion in conclusions):
+        return False
+    failed_shards = [
+        entry for entry, conclusion in zip(shard_jobs, conclusions, strict=True) if conclusion == "failure"
+    ]
+    if not failed_shards:
+        return False
+    return all(failure_detail(str(entry.get("name")), entry)["timing_gate"] for entry in failed_shards)
+
+
+def rollup_failure_detail(
+    name: str,
+    job: Mapping[str, Any] | None,
+    jobs: Sequence[Mapping[str, Any]],
+) -> dict[str, Any]:
+    detail = failure_detail(name, job)
+    prefix = ROLLUP_SHARD_PREFIXES.get(name)
+    failed_steps = detail["failed_steps"]
+    if prefix is None or detail["timing_gate"] or not failed_steps:
+        return detail
+    if any(step not in ROLLUP_VERIFICATION_STEP_NAMES for step in failed_steps):
+        return detail
+    shard_jobs = [entry for entry in jobs if str(entry.get("name") or "").startswith(prefix)]
+    if _failed_shards_are_timing_only(shard_jobs):
+        return {**detail, "timing_gate": True}
+    return detail
+
+
 def gh_detail_lookup(
     repo_dir: str, proxy_env: Mapping[str, str], run: Callable[..., Any] = subprocess.run
 ) -> DetailLookup:
@@ -71,9 +108,10 @@ def gh_detail_lookup(
             )
             if proc.returncode != 0:
                 return None
-            for job in json.loads(proc.stdout).get("jobs") or []:
+            jobs = json.loads(proc.stdout).get("jobs") or []
+            for job in jobs:
                 if job.get("name") == check.get("name"):
-                    return failure_detail(str(check.get("name")), job)
+                    return rollup_failure_detail(str(check.get("name")), job, jobs)
         # why: the detail only annotates a failure and never decides one, so every lookup error yields None
         except Exception as exc:
             logger.warning("CI failure detail lookup for run %s failed (%s)", run_id, type(exc).__name__)

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
@@ -35,6 +36,8 @@ if TYPE_CHECKING:
     from sandbox_executor.flow.context import FlowContext
 
 _SingleVerifier = Callable[[str, str], _ConsolidatedTreeVerdict]
+_COMPLETE_RUN_UNKNOWN_REASON = "the failures of the complete test run are not fully known"
+_STOPPED_RUN_RE = re.compile(r"^!{3,} .*(?:Interrupted: |stopping after \d+ failure)", re.MULTILINE)
 
 
 @dataclass(frozen=True)
@@ -197,6 +200,7 @@ def _verify_and_isolate_combined(
         ctx.message_for,
         baseline.failed_ids,
         base_lint_failed=baseline.lint_failed,
+        buildup_available=_buildup_available(ctx, baseline.fixed_files),
     )
     final_verdict, final_snap, kept, conflict_drops = _verify_subset_tree(iso, accepted, round_failed_ids)
     drops.extend(conflict_drops)
@@ -207,12 +211,7 @@ def _verify_and_isolate_combined(
     surviving, surv_snap, iso_drops, surv_verdict, saw_incomplete = _isolate_combined_culprits(
         iso, kept, final_verdict, round_failed_ids
     )
-    if (
-        (not surviving or surv_verdict is None)
-        and saw_incomplete
-        and baseline.fixed_files
-        and not _is_full_suite_verdict(ctx.initial_verdict)
-    ):
+    if saw_incomplete and iso.buildup_available:
         sha, keys, buildup_drops, err, verdict = _build_up_patches(ctx, kept, baseline.snapshot, baseline.fixed_files)
         return sha, keys, (*drops, *buildup_drops), err, verdict
     drops.extend(iso_drops)
@@ -225,6 +224,23 @@ def _is_full_suite_verdict(verdict: _ConsolidatedTreeVerdict | None) -> bool:
     if verdict is None:
         return False
     return verdict.test_mode == "full" or "task test" in (verdict.step or "")
+
+
+def _complete_run_failures_unknown(verdict: _ConsolidatedTreeVerdict) -> bool:
+    if not _is_full_suite_verdict(verdict) or verdict.tests_passed:
+        return False
+    file_failed_to_collect = any("::" not in test_id for test_id in _failed_test_ids(verdict))
+    run_stopped_early = _STOPPED_RUN_RE.search(verdict.output_tail or "") is not None
+    return file_failed_to_collect or run_stopped_early or _failing_ids_incomplete(verdict)
+
+
+def _buildup_available(ctx: _SingleTryContext, fixed_files: tuple[str, ...]) -> bool:
+    if not fixed_files:
+        return False
+    if ctx.initial_verdict is None or not _is_full_suite_verdict(ctx.initial_verdict):
+        return True
+    # why: the build-up runs only the fixed selection, so it cannot prove a failure in any other file gone.
+    return {test_id.split("::", 1)[0] for test_id in _failed_test_ids(ctx.initial_verdict)} <= set(fixed_files)
 
 
 def _finalize_without_combined(
@@ -254,6 +270,26 @@ def _round_fixed_files(ctx: _SingleTryContext, applied_patches: Sequence[tuple[s
     )
 
 
+def _drop_all_after_first_run(
+    ctx: _SingleTryContext,
+    applied_patches: Sequence[tuple[str, str]],
+    first_run: _ConsolidatedTreeVerdict,
+    reason: str = "",
+) -> tuple[str, tuple[str, ...], tuple[_DroppedPatch, ...], str | None, _ConsolidatedTreeVerdict | None]:
+    lead = f"{reason}: " if reason else ""
+    drops = tuple(
+        _DroppedPatch(
+            key,
+            ctx.finding_ids_by_key.get(key, ()),
+            "failed_verification",
+            f"{lead}{first_run.output_tail}",
+            check=first_run.step,
+        )
+        for key, _ in applied_patches
+    )
+    return ctx.expected, (), drops, f"{lead}{_first_failure_message(ctx, None)}", None
+
+
 def _handle_initial_verdict(
     ctx: _SingleTryContext,
     applied_patches: Sequence[tuple[str, str]],
@@ -263,20 +299,12 @@ def _handle_initial_verdict(
     initial = ctx.initial_verdict
     if initial is None:
         return None
-    if fixed_files and not _is_full_suite_verdict(initial) and _failing_ids_incomplete(initial):
+    if _complete_run_failures_unknown(initial):
+        return _drop_all_after_first_run(ctx, applied_patches, initial, _COMPLETE_RUN_UNKNOWN_REASON)
+    if fixed_files and _failing_ids_incomplete(initial):
         return _build_up_patches(ctx, applied_patches, base_snapshot, fixed_files)
     if ctx.combined_verify is not None and _has_unreadable_test_failure(initial):
-        unreadable_drops = tuple(
-            _DroppedPatch(
-                key,
-                ctx.finding_ids_by_key.get(key, ()),
-                "failed_verification",
-                initial.output_tail,
-                check=initial.step,
-            )
-            for key, _ in applied_patches
-        )
-        return ctx.expected, (), unreadable_drops, _first_failure_message(ctx, None), None
+        return _drop_all_after_first_run(ctx, applied_patches, initial)
     return None
 
 
@@ -294,12 +322,11 @@ def _try_patches_singly(
     round_failed_ids = set(_failed_test_ids(ctx.initial_verdict)) if ctx.initial_verdict is not None else set()
     baseline, base_verdict = _base_tree_baseline(ctx, base_snapshot, round_failed_ids, fixed_files)
     if (
-        fixed_files
-        and not _is_full_suite_verdict(ctx.initial_verdict)
-        and base_verdict is not None
+        base_verdict is not None
         and _failing_ids_incomplete(base_verdict)
+        and _buildup_available(ctx, baseline.fixed_files)
     ):
-        return _build_up_patches(ctx, applied_patches, base_snapshot, fixed_files, base_verdict)
+        return _build_up_patches(ctx, applied_patches, base_snapshot, fixed_files)
     accepted, accepted_verdicts, drops, last_failure = _run_single_tries_loop(
         ctx, applied_patches, base_snapshot, baseline, round_failed_ids
     )

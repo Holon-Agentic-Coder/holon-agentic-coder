@@ -50,6 +50,7 @@ class _IsolationContext:
     message_for: Callable[[tuple[str, ...]], str]
     base_failed_ids: frozenset[str]
     base_lint_failed: bool = False
+    buildup_available: bool = False
 
 
 @dataclass(frozen=True)
@@ -151,12 +152,10 @@ def _base_buildup_state(
     expected: str,
     base_snapshot: str,
     fixed_files: Sequence[str],
-    base_verdict: _ConsolidatedTreeVerdict | None,
 ) -> _BaseBuildupState:
-    if base_verdict is None:
-        _restore_clean_snapshot(worktree, expected, base_snapshot)
-        base_verdict = _verify_fixed_selection(worktree, fixed_files)
-        _restore_clean_snapshot(worktree, expected, base_snapshot)
+    _restore_clean_snapshot(worktree, expected, base_snapshot)
+    base_verdict = _verify_fixed_selection(worktree, fixed_files)
+    _restore_clean_snapshot(worktree, expected, base_snapshot)
     lint_failed = _verdict_lint_failed(base_verdict)
     if base_verdict.tests_passed:
         return _BaseBuildupState(lint_failed, True, frozenset(), True)
@@ -188,9 +187,8 @@ def _build_up_patches(
     applied_patches: Sequence[tuple[str, str]],
     base_snapshot: str,
     fixed_files: tuple[str, ...],
-    base_verdict: _ConsolidatedTreeVerdict | None = None,
 ) -> tuple[str, tuple[str, ...], tuple[_DroppedPatch, ...], str | None, _ConsolidatedTreeVerdict | None]:
-    base = _base_buildup_state(ctx.worktree, ctx.expected, base_snapshot, fixed_files, base_verdict)
+    base = _base_buildup_state(ctx.worktree, ctx.expected, base_snapshot, fixed_files)
     kept: list[tuple[str, str]] = []
     drops: list[_DroppedPatch] = []
     current_snapshot = base_snapshot
@@ -336,6 +334,8 @@ def _isolate_combined_culprits(
         if len(remaining) < 2:
             break
         trial, incomplete = _try_leave_one_out(iso, remaining, key, current, extra_ids)
+        if incomplete and iso.buildup_available:
+            return [], "", [], None, True
         saw_incomplete = saw_incomplete or incomplete
         if trial is None:
             continue

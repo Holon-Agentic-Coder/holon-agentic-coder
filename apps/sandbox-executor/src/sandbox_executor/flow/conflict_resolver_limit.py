@@ -17,7 +17,14 @@ from sandbox_executor.flow_limits import LIMIT_WAIT_MAX_SECONDS_ENV, active_flow
 from sandbox_executor.github_rate_limit_scope import stopped_while_waiting
 from sandbox_executor.model_tiers import next_fallback_model
 from sandbox_executor.preflight_cooldown import model_marker_path, read_active_marker
-from sandbox_executor.quota_park import RECORD_TIME_FORMAT, ExhaustedRunner, QuotaStop, build_record, read_quota_stop
+from sandbox_executor.quota_park import (
+    RECORD_TIME_FORMAT,
+    ExhaustedRunner,
+    QuotaStop,
+    build_record,
+    read_quota_stop,
+    resume_wording,
+)
 from sandbox_executor.quota_step_down import step_down_for_quota
 
 _AGENT_FAILED = "agent_failed"
@@ -105,6 +112,9 @@ def _account_halt_detail(wait: LimitWaitDecision, max_wait_seconds: int, waited_
         f"Account limit: {park['exhausted_agent']} / {park['exhausted_model']} is stopped by a limit that covers "
         "the whole account"
     )
+    unknown_zone = park.get("unknown_zone")
+    if wait.kind == NO_RESET_TIME and unknown_zone:
+        return f"{stopped} and named an {resume_wording(None, unknown_zone)}; {_NO_OTHER_MODEL_IS_TRIED}."
     if wait.kind == NO_RESET_TIME:
         return f"{stopped} and named no reset time; {_NO_OTHER_MODEL_IS_TRIED}."
     if wait.kind == BEYOND_WINDOW:
@@ -155,5 +165,5 @@ def _continue_on_another_model(state: _SyncLimitState, tier: str, stop: QuotaSto
 
 def _named_reset(stop: QuotaStop) -> str:
     if stop.reset_at is None:
-        return "no reset time was named"
+        return resume_wording(None, stop.unknown_zone)
     return f"resets at {stop.reset_at.strftime(RECORD_TIME_FORMAT)}"

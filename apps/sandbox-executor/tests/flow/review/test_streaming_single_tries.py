@@ -774,3 +774,14 @@ def test_guard_syntax_error_not_counted_as_test_absent(tmp_path: Path, monkeypat
     assert "def test_ok():" in (repo / "tests/test_syn.py").read_text(encoding="utf-8")
     assert (repo / "b.py").read_text(encoding="utf-8") == "B = 2\n"
     assert len(coord.dropped_patches) == 1 and coord.dropped_patches[0].finding_ids == ("F1",)
+
+
+def test_unattributed_conftest_collection_error_with_file_error_keeps_all_ids(tmp_path: Path) -> None:
+    tree = tmp_path / "mixed_errors"
+    (tree / "tests" / "sub").mkdir(parents=True)
+    (tree / "tests" / "test_broken.py").write_text("def test_bad(:\n    assert True\n", encoding="utf-8")
+    (tree / "tests" / "sub" / "conftest.py").write_text("import nonexistent_conftest_pkg_xyz\n", encoding="utf-8")
+    (tree / "tests" / "sub" / "test_good.py").write_text("def test_ok():\n    assert True\n", encoding="utf-8")
+
+    ids = ("tests/test_broken.py::test_bad", "tests/sub/test_good.py::test_ok")
+    assert _existing_test_ids_in_tree(str(tree), ids) == tuple(sorted(ids))

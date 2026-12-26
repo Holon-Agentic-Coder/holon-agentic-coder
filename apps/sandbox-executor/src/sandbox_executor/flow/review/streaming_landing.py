@@ -91,6 +91,7 @@ def _collect_test_ids(worktree: str, files: Sequence[str]) -> tuple[frozenset[st
         return frozenset(), frozenset(), True
     collected: set[str] = set()
     errored: set[str] = set()
+    unattributed_error = False
     for raw in f"{result.stdout}\n{result.stderr}".splitlines():
         line = raw.strip()
         if "::" in line:
@@ -101,9 +102,11 @@ def _collect_test_ids(worktree: str, files: Sequence[str]) -> tuple[frozenset[st
             path = match.group(1).strip().replace("\\", "/").removeprefix("./")
             if path in normalized:
                 errored.add(path)
+            else:
+                unattributed_error = True
     if result.returncode in (0, 5):
         return frozenset(collected), frozenset(), False
-    return frozenset(collected), frozenset(errored), not errored
+    return frozenset(collected), frozenset(errored), unattributed_error or not errored
 
 
 def _existing_test_ids_in_tree(worktree: str, test_ids: Sequence[str]) -> tuple[str, ...]:

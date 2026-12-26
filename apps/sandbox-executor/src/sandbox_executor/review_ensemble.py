@@ -15,7 +15,13 @@ from sandbox_executor import review_isolation_failure as _iso
 from sandbox_executor.agent_runner import AgentRunner, StandardAgentRunner, get_runner
 from sandbox_executor.budgets import Budgets, StageTimer, load_budgets
 from sandbox_executor.ensemble_size import DEFAULT_ENSEMBLE_SIZE as DEFAULT_ENSEMBLE_SIZE
-from sandbox_executor.review_ensemble_isolation import isolated_reviewer, shared_credentials, unlistable_reviewer_root
+from sandbox_executor.review_ensemble_isolation import (
+    COPY_TIMING_CALLBACK_SEAM,
+    concurrent_reviewer_session,
+    isolate_earlier_reviewers,
+    isolated_reviewer,
+)
+from sandbox_executor.review_ensemble_packing import pack_loose_objects_if_needed
 from sandbox_executor.review_ensemble_parallel import (
     DEFAULT_REVIEWER_CONCURRENCY,
     dispatch_reviewers_concurrent,
@@ -124,6 +130,7 @@ def run_reviewer(  # noqa: PLR0913
     runner_factory: RunnerFactory = get_runner,
     budgets: Budgets | None = None,
     stage_timer: StageTimer | None = None,
+    copy_seconds: float | None = None,
 ) -> ReviewerResult:
     report_rel = reviewer_report_rel(request.iteration, index)
     budgets = budgets or load_budgets(os.environ)
@@ -139,11 +146,10 @@ def run_reviewer(  # noqa: PLR0913
         # why: judging errors are caught by run_reviewer's guard, so the failure records the turn's elapsed time.
         result = flag_result(_result_from_outcome(outcome, request, report_rel, index, agent, model), outcome, request)
     except (Exception, SystemExit) as error:
-        elapsed = round(time.monotonic() - started, 3)
         reason = f"reviewer turn or judging raised {type(error).__name__}: {error}"
-        return _logged(replace(ReviewerResult.failed(index, agent, model, report_rel, reason), elapsed_seconds=elapsed))
-    elapsed = round(time.monotonic() - started, 3)
-    return _logged(replace(result, elapsed_seconds=elapsed))
+        failed = ReviewerResult.failed(index, agent, model, report_rel, reason)
+        return _logged(replace(failed, elapsed_seconds=round(time.monotonic() - started, 3), copy_seconds=copy_seconds))
+    return _logged(replace(result, elapsed_seconds=round(time.monotonic() - started, 3), copy_seconds=copy_seconds))
 
 
 def _supervise_reviewer_turn(  # noqa: PLR0913
@@ -208,10 +214,10 @@ def _result_from_outcome(  # noqa: PLR0913
 # why: only index, agent, status and counts are logged, never prompt or report content.
 def _logged(result: ReviewerResult) -> ReviewerResult:
     duration = f" in {result.elapsed_seconds:.3f}s" if result.elapsed_seconds is not None else ""
-    counts = result.counts
+    copy_part = f", copy {result.copy_seconds:.3f}s" if result.copy_seconds is not None else ""
     _announce(
-        f"Reviewer {result.index} ({result.agent}) {result.status}{duration}: "
-        f"critical {counts.critical}, important {counts.important}, nit {counts.nit}"
+        f"Reviewer {result.index} ({result.agent}) {result.status}{duration}{copy_part}: "
+        f"critical {result.counts.critical}, important {result.counts.important}, nit {result.counts.nit}"
     )
     return result
 
@@ -265,12 +271,18 @@ def _dispatch_with_retry(slots: _ReviewerSlots, index: int) -> ReviewerResult:
 
 # why: each result is saved as its reviewer finishes, so a container that dies mid-pass keeps the finished reviews.
 def _record_isolated_reviewer(slots: _ReviewerSlots, root: str, results: list[ReviewerResult], index: int) -> None:
+    copy_timings: list[float] = []
+    iso_seams = {**slots.seams, COPY_TIMING_CALLBACK_SEAM: copy_timings.append}
     try:
-        with isolated_reviewer(slots.request, slots.seams, root, slots.agent) as (request, seams):
+        with isolated_reviewer(slots.request, iso_seams, root, slots.agent) as (request, seams):
             result = _dispatch_reviewer(replace(slots, request=request, seams=seams), index)
     except (OSError, RuntimeError, ValueError) as error:
         reason = _iso.isolation_failure_reason(_iso.CONCURRENT_ISOLATION_PREFIX, error)
-        result = _undispatched(slots.request, index, slots.agent, slots.model, reason)
+        report_rel = reviewer_report_rel(slots.request.iteration, index)
+        failed = ReviewerResult.failed(index, slots.agent, slots.model, report_rel, reason)
+        result = _logged(replace(failed, copy_seconds=next(iter(copy_timings), None)))
+    if copy_timings and result.copy_seconds is None:
+        result = replace(result, copy_seconds=copy_timings[-1])
     _record(slots.request, results, result)
 
 
@@ -292,6 +304,7 @@ def run_ensemble(
     iteration_rel = _iteration_dir_rel(request.iteration)
     if (clear_error := _clear_iteration(request.repo_dir, iteration_rel, _remove_scratch)) is not None:
         return [_undispatched(request, index, agent, model, clear_error) for index in range(1, size + 1)]
+    pack_loose_objects_if_needed(request.repo_dir)
     kept = _kept_from_partial_pass(request, size, _announce)
     results: list[ReviewerResult] = []
     slots = _ReviewerSlots(request, agent, model, seams, OnceSleeper(sleep))
@@ -300,7 +313,7 @@ def run_ensemble(
         for index in kept:
             _record(request, results, kept[index])
         waiting = [index for index in range(1, size + 1) if index not in kept]
-        with unlistable_reviewer_root(request.repo_dir) as root, shared_credentials(seams) as shared:
+        with concurrent_reviewer_session(request.repo_dir, seams, sleep) as (root, shared):
             dispatch = functools.partial(_record_isolated_reviewer, replace(slots, seams=shared), root, results)
             dispatch_reviewers_concurrent(waiting, dispatch, concurrency=concurrency)
     else:
@@ -308,8 +321,8 @@ def run_ensemble(
             if index in kept:
                 _record(request, results, kept[index])
                 continue
-            isolation_error = _isolate(
-                request.repo_dir, results, consequence="stopping the ensemble", level=logging.ERROR
+            isolation_error = isolate_earlier_reviewers(
+                request.repo_dir, results, _remove_scratch, consequence="stopping the ensemble", level=logging.ERROR
             )
             if isolation_error is not None:
                 results.append(_undispatched(request, index, agent, model, isolation_error))
@@ -334,17 +347,4 @@ def _remove_leftovers(repo_dir: str, results: Sequence[ReviewerResult], iteratio
             iteration_rel,
             type(error).__name__,
         )
-    _isolate(repo_dir, results, consequence="it may remain", level=logging.WARNING)
-
-
-def _isolate(repo_dir: str, earlier: Sequence[ReviewerResult], *, consequence: str, level: int) -> str | None:
-    prefix = _iso.EARLIER_REVIEWERS_ISOLATION_PREFIX
-    for result in earlier:
-        try:
-            _remove_scratch(repo_dir, os.path.dirname(result.report_path))
-        except (OSError, ValueError) as error:
-            logger.log(level, "Could not remove reviewer %d's scratch directory; %s.", result.index, consequence)
-            return _iso.isolation_failure_reason(prefix, error)
-        if os.path.lexists(os.path.join(repo_dir, result.report_path)):
-            return _iso.isolation_failure_reason(prefix, "an earlier report is still present")
-    return None
+    isolate_earlier_reviewers(repo_dir, results, _remove_scratch, consequence="it may remain", level=logging.WARNING)

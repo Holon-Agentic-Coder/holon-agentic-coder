@@ -41,6 +41,13 @@ invalid and keep 1800 s, and the budget applies per wait (see
 [final-head CI check](git_flow.md#final-head-ci-check-stage-5) draws on the same budget; Stage 5 is exempt from the
 over-budget downgrade, so an overrun there is logged; a red final head still ends Stage 5 as `failed`.
 
+`HOLON_BASE_CI_RED_WAIT_SECONDS` (default 3600 s) bounds how long a started or resumed `holon flow` waits before Stage 3
+while CI on its base is red. The flow reads the base every 120 s, logs the failing check and its run each time, and goes
+on by itself once the base is green; after the limit it exits with a non-zero code and the reason. `0` refuses at once.
+A flow with `repairs_base` does not wait, and a sub-intent on a red plan branch is held as before. During the wait the
+record `waiting-<slug>.json` beside the checkpoint holds the reason and the start time, and `holon watch-slots` shows
+the slot as `waiting`. The wait is credited to the stage timer.
+
 `HOLON_STAGE_BUDGET_SECONDS` is meant for handing one exact ceiling to a single sandbox role; set it only for that
 container, because wherever it is set it applies to every stage. The host does this itself: while `holon flow` runs a
 timed stage (intent, plan, execute or calibration; `PipelineEngine.timed_execute_stage`), that stage's timer is the

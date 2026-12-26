@@ -32,6 +32,7 @@ from sandbox_executor.flow.issue_criteria import (
     resolve_issue_number,
 )
 from sandbox_executor.flow.review import loop_state
+from sandbox_executor.flow.review.acceptance_verdict import open_for_person_criteria
 from sandbox_executor.flow.review.approval_fingerprint import (
     approval_fingerprint_of,
     fingerprints_match,
@@ -199,6 +200,7 @@ def _outcome_of(record: dict[str, Any], criteria: Sequence[str], head_sha: str) 
     verdicts = criteria_verdicts(record.get("verdicts"), criteria)
     if isinstance(verdicts, AcceptanceReplyFailure):
         return AcceptanceOutcome(FAILED, failure=verdicts.cause)
+    # why: 'not shown by a diff' verdicts never go to the resolver and never count against the iteration cap
     unmet = tuple(unmet_criteria(verdicts))
     if record.get("head_sha") != head_sha:
         record = {**record, COVERS_HEAD_KEY: head_sha}
@@ -266,6 +268,8 @@ def acceptance_consensus_fields(state: loop_state._ReviewLoopState) -> dict[str,
         fields[ACCEPTANCE_RECORD_KEY] = record
     if failure:
         fields[ACCEPTANCE_FAILURE_KEY] = failure
+    if not state.consensus_reached and (getattr(state, "acceptance_unmet", ()) or failure):
+        fields["halt_kind"] = "code_defect"
     return fields
 
 
@@ -304,5 +308,17 @@ def evaluate_exit_with_acceptance(
         return loop_state._budget_breach_exit(state, iteration_timer) if iteration_breached else withdrawn
     if outcome.status == MET:
         state.acceptance_record, state.acceptance_unmet = outcome.record, ()
-        rt.context.log(f"[Review Loop] Acceptance check: every asked criterion is met at {state.reviewed_head_sha}.")
+        verdicts = criteria_verdicts(
+            (outcome.record or {}).get("verdicts"), (outcome.record or {}).get("criteria") or []
+        )
+        open_items = () if isinstance(verdicts, AcceptanceReplyFailure) else open_for_person_criteria(verdicts)
+        if open_items:
+            rt.context.log(
+                f"[Review Loop] Acceptance check: no unmet criteria at {state.reviewed_head_sha} "
+                f"({len(open_items)} open for a person)."
+            )
+        else:
+            rt.context.log(
+                f"[Review Loop] Acceptance check: every asked criterion is met at {state.reviewed_head_sha}."
+            )
     return exit_decision

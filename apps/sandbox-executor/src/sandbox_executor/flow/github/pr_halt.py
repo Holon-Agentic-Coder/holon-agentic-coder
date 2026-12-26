@@ -16,7 +16,13 @@ from sandbox_executor.flow.github.adapter import (
     pr_set_draft_state,
 )
 from sandbox_executor.flow.github.ci_reverify import UNVERIFIED
-from sandbox_executor.flow.github.pr_halt_classify import HaltRootCause, classify_halt_cause
+from sandbox_executor.flow.github.pr_halt_classify import (
+    HaltRootCause,
+    HoldCause,
+    classify_halt_cause,
+    format_on_hold_body,
+    last_record_unmet_criteria,
+)
 from sandbox_executor.flow.github.pr_hold_clear import clear_held_pr
 from sandbox_executor.flow.github.pr_lifecycle import open_pr_lifecycle
 from sandbox_executor.flow.github.pr_links import superseded_by_sentence
@@ -90,8 +96,7 @@ def _acceptance_hold(context: FlowContext) -> tuple[str, str] | None:
         return "acceptance-unverified", f"No acceptance record covers head {head}."
     if not unmet:
         return None
-    bullets = "".join(f"\n  - {criterion}: {reason}" for criterion, reason in unmet)
-    return "acceptance-unmet", f"{len(unmet)} acceptance criteria unmet:{bullets}"
+    return "acceptance-unmet", f"{len(unmet)} acceptance criteria unmet"
 
 
 def is_flow_approved(context: FlowContext) -> bool:
@@ -132,23 +137,19 @@ def _unverified_final_head_report(context: FlowContext) -> str | None:
     return str(verdict.get("report") or "CI on the final head is not verified.")
 
 
-def _hold_cause(context: FlowContext) -> tuple[str, str, str] | None:
+def _hold_cause(context: FlowContext) -> HoldCause | None:
+    unmet = last_record_unmet_criteria(context)
     if not is_flow_approved(context):
-        return (*_halt_cause(context), _HALTED_BEFORE_APPROVAL)
+        cause_key, description = _halt_cause(context)
+        return HoldCause(cause_key, description, _HALTED_BEFORE_APPROVAL, unmet)
     report = _unverified_final_head_report(context)
-    if report is None:
-        return None
-    return "final-head-ci-unverified", report, _ENDED_BEFORE_FINAL_HEAD_CI
+    return None if report is None else HoldCause("final-head-ci-unverified", report, _ENDED_BEFORE_FINAL_HEAD_CI, unmet)
 
 
-def _render_on_hold_comment(cause_key: str, description: str, reason: str = _HALTED_BEFORE_APPROVAL) -> str:
-    body = (
-        "**On Hold (Holon Flow Halted)**\n\n"
-        f"This PR was reverted to draft because `holon flow` {reason}.\n\n"
-        f"- **Cause:** {redact_agent_secrets(description)}"
-    )
-    if len(body) > _MAX_COMMENT_CHARS:
-        body = f"{body[: _MAX_COMMENT_CHARS - 3]}..."
+def _render_on_hold_comment(
+    cause_key: str, description: str, reason: str = _HALTED_BEFORE_APPROVAL, unmet: tuple[tuple[str, str], ...] = ()
+) -> str:
+    body = format_on_hold_body(description, reason, unmet, _MAX_COMMENT_CHARS)
     return f"{body}\n\n{on_hold_marker(cause_key)}"
 
 
@@ -281,18 +282,19 @@ def hold_halted_pr(context: FlowContext, *, github: GitHubAdapter | None = None)
         hold_cause = _hold_cause(context)
         if hold_cause is None:
             return clear_held_pr(adapter, target, context.log)
-        cause_key, description, reason = hold_cause
-        classification = classify_halt_cause(context, cause_key, description)
+        classification = classify_halt_cause(context, hold_cause.cause_key, hold_cause.description)
         if classification.root_cause is HaltRootCause.RESOURCING:
             context.log(
                 f"PR {target} hold skipped: auto-continuable resourcing halt ({classification.reason}); "
                 "leaving the PR untouched so the flow can continue."
             )
-            return _resourcing_auto_continue(target, cause_key)
+            return _resourcing_auto_continue(target, hold_cause.cause_key)
         request = _PrHoldRequest(
             target=target,
-            comment_body=_render_on_hold_comment(cause_key, description, reason),
-            marker=on_hold_marker(cause_key),
+            comment_body=_render_on_hold_comment(
+                hold_cause.cause_key, hold_cause.description, hold_cause.reason, hold_cause.unmet_criteria
+            ),
+            marker=on_hold_marker(hold_cause.cause_key),
         )
         hold_result = _ensure_draft_and_comment(adapter, request, context.log)
         if hold_result.get("ok") and hold_result.get("skipped") is False:

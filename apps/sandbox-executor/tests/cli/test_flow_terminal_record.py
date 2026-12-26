@@ -9,7 +9,15 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from sandbox_executor.acceptance_contract import MET, UNMET, CriterionVerdict, acceptance_record, normalised_criterion
+from sandbox_executor.acceptance_contract import (
+    MET,
+    NOT_SHOWN_BY_DIFF,
+    UNMET,
+    CriterionVerdict,
+    acceptance_record,
+    normalised_criterion,
+    split_slice_annotation,
+)
 from sandbox_executor.cli.commands import _flow_terminal as terminal_mod
 from sandbox_executor.cli.commands._flow_terminal import apply_terminal_gate
 from sandbox_executor.cli.commands._flow_terminal_acceptance import verify_and_sync_acceptance
@@ -21,7 +29,7 @@ from sandbox_executor.cli.commands._flow_terminal_evidence import (
     criterion_verdict,
 )
 from sandbox_executor.cli.commands._flow_terminal_gate import TerminalVerdict
-from sandbox_executor.cli.commands._flow_terminal_record import NO_RECORD_REASON, exists_at_head
+from sandbox_executor.cli.commands._flow_terminal_record import NO_RECORD_REASON, exists_at_head, slice_card_delivers
 from sandbox_executor.flow.github.adapter import GitHubAdapter
 
 from tests.cli.acceptance_record_support import JudgedCriteria, judged, with_review_record
@@ -332,3 +340,73 @@ def test_a_flow_without_a_linked_issue_and_a_dry_run_are_not_checked(tmp_path: P
 
     assert result == {"checked": False, "all_met": True, "boxes": []}
     assert gh.calls == []
+
+
+def test_third_verdict_decides_test_criterion_by_ci_and_marks_live_run_open_for_person(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, repository: tuple[Path, dict[str, str]]
+) -> None:
+    repo, commits = repository
+    pytest_criterion = "`uv run pytest` passes"
+    live_criterion = "Verify the live staging deployment responds 200"
+    verdicts = [
+        CriterionVerdict(pytest_criterion, NOT_SHOWN_BY_DIFF, "tests run in CI"),
+        CriterionVerdict(live_criterion, NOT_SHOWN_BY_DIFF, "requires a live run"),
+    ]
+    gh = HeadFakeGh(commits["base"], issue_body=f"- [ ] {pytest_criterion}\n- [ ] {live_criterion}\n")
+    context = _recorded_context(tmp_path, commits["base"], verdicts)
+
+    exit_code, state = _gate(monkeypatch, repo, gh, context)
+
+    assert exit_code == 0 and state["card_move"]["moved"] is True
+    assert state["acceptance_verification"]["all_met"] is False
+    assert f"- [x] {pytest_criterion}" in gh.issue_body
+    assert f"- [ ] {live_criterion}" in gh.issue_body
+    assert "Partial: 1 of 2 acceptance criteria met" in gh.issue_body
+    assert f"- {live_criterion}: open for a person: requires a live run" in gh.issue_body
+    pr_body_edits = [call[call.index("--body") + 1] for call in gh.calls if call[1:3] == ["pr", "edit"]]
+    assert pr_body_edits and all("Refs #1843" in body and "Closes" not in body for body in pr_body_edits)
+
+    red_ci = _evidence(repo, commits["base"], verdicts[0], ci_green=False)
+    assert criterion_verdict(pytest_criterion, False, red_ci) == (False, CI_NOT_GREEN_REASON)
+
+
+@pytest.mark.parametrize(
+    ("annotation", "expected_repo", "expected_number"),
+    [
+        ("(slice: #11)", None, "11"),
+        ("(slice: #11).", None, "11"),
+        ("(slice: hac#12)", "holon-agentic-coder/holon-agentic-coder", "12"),
+        ("(slice: hac#12).", "holon-agentic-coder/holon-agentic-coder", "12"),
+        ("(slice: holon-agentic-coder#13)", "holon-agentic-coder/holon-agentic-coder", "13"),
+        ("(slice: holon-agentic-coder#13).", "holon-agentic-coder/holon-agentic-coder", "13"),
+        ("(slice: coh#14)", "holon-agentic-coder/holon-coherence", "14"),
+        ("(slice: coh#14).", "holon-agentic-coder/holon-coherence", "14"),
+        ("(slice: acme/widgets#15)", "acme/widgets", "15"),
+        ("(slice: acme/widgets#15).", "acme/widgets", "15"),
+    ],
+)
+def test_slice_parser_and_delivery_cover_all_five_forms_and_require_completed(
+    annotation: str, expected_repo: str | None, expected_number: str
+) -> None:
+    criterion, target = split_slice_annotation(f"Deliver feature {annotation}")
+    assert criterion == "Deliver feature" and target is not None
+    seen_calls: list[list[str]] = []
+
+    def _run_completed(cmd: list[str], **_kwargs: Any) -> SimpleNamespace:
+        seen_calls.append(list(cmd))
+        payload = {"state": "CLOSED", "stateReason": "COMPLETED", "body": "- [x] Deliver feature\n", "comments": []}
+        return SimpleNamespace(returncode=0, stdout=json.dumps(payload), stderr="")
+
+    adapter = GitHubAdapter("/no-repo", run=_run_completed, which=lambda _: "/usr/bin/gh")
+    assert slice_card_delivers(adapter, target, criterion) is True
+    expected_cmd = ["gh", "issue", "view", expected_number, "--json", "state,stateReason,body,comments"]
+    if expected_repo is not None:
+        expected_cmd.extend(["--repo", expected_repo])
+    assert seen_calls == [expected_cmd]
+
+    def _run_not_planned(cmd: list[str], **_kwargs: Any) -> SimpleNamespace:
+        payload = {"state": "CLOSED", "stateReason": "NOT_PLANNED", "body": "- [x] Deliver feature\n", "comments": []}
+        return SimpleNamespace(returncode=0, stdout=json.dumps(payload), stderr="")
+
+    not_planned_adapter = GitHubAdapter("/no-repo", run=_run_not_planned, which=lambda _: "/usr/bin/gh")
+    assert slice_card_delivers(not_planned_adapter, target, criterion) is False

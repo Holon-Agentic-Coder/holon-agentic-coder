@@ -487,7 +487,10 @@
   "sandbox_executor.flow.github.pr_halt_classify": [
     "HaltClassification",
     "HaltRootCause",
-    "classify_halt_cause"
+    "HoldCause",
+    "classify_halt_cause",
+    "format_on_hold_body",
+    "last_record_unmet_criteria"
   ],
   "sandbox_executor.flow.github.pr_hold_clear": [
     "clear_held_pr",
@@ -768,8 +771,10 @@
     "acceptance_halt_reasons",
     "asked_criteria_for",
     "check_approved_head",
+    "clear_unmet_on_new_head",
     "covering_record",
     "dispatch_acceptance_check",
+    "drop_stale_unmet",
     "evaluate_exit_with_acceptance",
     "judged_result",
     "record_head_covers",
@@ -781,6 +786,18 @@
     "acceptance_gate_blockers",
     "evaluate_acceptance_notes",
     "resolve_execution_notes_path"
+  ],
+  "sandbox_executor.flow.review.acceptance_resume": [
+    "acceptance_record_covers_head",
+    "resume_engine_loop",
+    "resume_from_runtime"
+  ],
+  "sandbox_executor.flow.review.acceptance_verdict": [
+    "CI_DECIDED_NOT_GREEN_REASON",
+    "OPEN_FOR_PERSON_REASON",
+    "decide_not_shown_verdict",
+    "open_for_person_criteria",
+    "summarise_verdict_counts"
   ],
   "sandbox_executor.flow.review.adjudication": [
     "Adjudication",

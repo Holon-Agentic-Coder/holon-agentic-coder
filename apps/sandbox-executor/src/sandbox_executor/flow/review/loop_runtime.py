@@ -134,6 +134,51 @@ def _build_iteration_action_record(
     }
 
 
+def _merged_pr_result(
+    review_target: str, iteration: int, last_label: int, pr_number: int | None, passes: int = 0
+) -> dict[str, Any]:
+    return {
+        "target": review_target,
+        "approved": True,
+        "merged": True,
+        "ready_for_maintainer_merge": False,
+        "consensus": {
+            "approved": True,
+            "score": 1.0,
+            "iterations": iteration,
+            "passes": passes,
+            "max_review_iterations": last_label,
+            "status": "merged",
+        },
+        "halted_for_human": False,
+        "human_merge_gate_enforced": False,
+        "mergeability": {
+            "mergeable": "UNKNOWN",
+            "merge_state_status": "UNKNOWN",
+            "is_dirty": False,
+            "source": "github_cli",
+            "pr_number": pr_number,
+            "pr_state": "MERGED",
+        },
+        "ci_checks": {},
+        "trailers": "",
+        "total_iterations": iteration,
+        "max_iterations": last_label,
+        "findings": [],
+        "severity": "clean",
+        "reviewers": [],
+        "posting": {"skipped": True, "reason": "pr_already_merged"},
+        "pr": {
+            "success": True,
+            "skipped": True,
+            "action": "merged",
+            "reason": "pr_already_merged",
+            "pr_number": pr_number,
+            "state": "MERGED",
+        },
+    }
+
+
 def _build_ci_seams(
     rt_args: tuple[str, str, dict[str, str], GitForge, _ReviewTestGate],
     timing: tuple[float | None, float, float | None, Callable[[], float], Callable[[float], None]],

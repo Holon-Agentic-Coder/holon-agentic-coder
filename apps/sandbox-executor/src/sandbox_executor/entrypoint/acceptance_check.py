@@ -76,7 +76,11 @@ def acceptance_prompt(request: AcceptanceRequest, reply_path: Path) -> str:
             f"Acceptance criteria:\n{listed}",
             f"Diff against the base branch:\n```diff\n{request.diff}\n```",
             f"Write only this JSON object to {reply_path}, with one entry per criterion:\n{REPLY_SCHEMA}",
-            "Answer unmet whenever the diff does not show the criterion is met.",
+            (
+                "Answer 'met' when the diff shows the criterion is met, 'unmet' when the diff fails to meet it, "
+                "or 'not shown by a diff' when the criterion asks for something a diff alone cannot prove "
+                "(such as tests or CI passing, or a live run)."
+            ),
         ]
     )
 

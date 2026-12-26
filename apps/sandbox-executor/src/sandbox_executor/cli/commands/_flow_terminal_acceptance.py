@@ -35,8 +35,10 @@ from sandbox_executor.cli.commands._flow_terminal_pr_section import (
 )
 from sandbox_executor.cli.commands._flow_terminal_record import (
     asked_texts,
+    deleted_or_renamed_at_head,
     exists_at_head,
     recorded_verdicts,
+    resolves_to_source_code_name,
     slice_card_delivers,
 )
 from sandbox_executor.flow.context import FlowContext
@@ -325,6 +327,8 @@ def verify_and_sync_acceptance(
         recorded=recorded.by_criterion,
         path_exists_at_head=partial(exists_at_head, adapter.repo_dir, verdict.head_sha),
         slice_card_delivers=partial(slice_card_delivers, adapter),
+        deleted_or_renamed_paths=deleted_or_renamed_at_head(adapter.repo_dir, context.target_branch, verdict.head_sha),
+        is_code_name=partial(resolves_to_source_code_name, adapter.repo_dir, verdict.head_sha),
     )
     earlier_met = earlier_met_rows(_earlier_resolution_body(issue_data, verdict.pr_number), with_held=True)
     evaluated = _evaluate_all_boxes(raw_boxes, evidence, earlier_met)

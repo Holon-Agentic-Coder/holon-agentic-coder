@@ -820,6 +820,26 @@ def test_a_file_at_head_with_an_unlisted_extension_missing_from_the_diff_is_unme
     assert criterion_verdict(f"Pin {token} to the base", False, in_diff) == (True, RECORDED_MET_REASON)
 
 
-@pytest.mark.parametrize("criterion", ["The loop sets `state.consensus`", "Wrap it, e.g. in a guard"])
-def test_a_dotted_name_that_is_no_file_at_head_is_not_a_named_path(criterion: str) -> None:
-    assert criterion_verdict(criterion, False, EVIDENCE) == (True, RECORDED_MET_REASON)
+def test_a_dotted_name_that_resolves_to_a_code_name_or_abbreviation_is_not_a_file() -> None:
+    with_code = replace(EVIDENCE, is_code_name=lambda token: token == "state.consensus")
+    assert criterion_verdict("The loop sets `state.consensus`", False, with_code) == (True, RECORDED_MET_REASON)
+    assert criterion_verdict("Never read os.environ directly", False, EVIDENCE) == (True, RECORDED_MET_REASON)
+    assert criterion_verdict("Wrap it, e.g. in a guard", False, EVIDENCE) == (True, RECORDED_MET_REASON)
+
+
+@pytest.mark.parametrize(
+    ("criterion", "expected_file"),
+    [
+        ("Update main.rs", "main.rs"),
+        ("Update schema.proto", "schema.proto"),
+        ("Add tests for main.rs", "main.rs"),
+    ],
+)
+def test_missing_bare_file_with_known_extension_is_unmet(criterion: str, expected_file: str) -> None:
+    assert criterion_verdict(criterion, False, EVIDENCE) == (False, f"named file not in the diff: {expected_file}")
+
+
+def test_undecided_bare_name_gets_open_for_a_person_and_deleted_file_is_not_missing() -> None:
+    assert criterion_verdict("Check notes.xyz", False, EVIDENCE) == (False, "open for a person: notes.xyz")
+    deleted = replace(EVIDENCE, deleted_or_renamed_paths=("src/legacy.rs",))
+    assert criterion_verdict("Delete legacy.rs", False, deleted) == (True, RECORDED_MET_REASON)

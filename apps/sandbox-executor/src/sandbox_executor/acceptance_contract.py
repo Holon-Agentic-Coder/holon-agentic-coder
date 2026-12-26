@@ -10,10 +10,15 @@ from typing import Any
 ACCEPTANCE_RECORD_KEY = "acceptance_record"
 MET = "met"
 UNMET = "unmet"
-ACCEPTANCE_VERDICTS = (MET, UNMET)
+NOT_SHOWN_BY_DIFF = "not shown by a diff"
+ACCEPTANCE_VERDICTS = (MET, UNMET, NOT_SHOWN_BY_DIFF)
 _LISTED_STRING_FIELDS = ("evidence", "run_only_paths")
 STRUCK_RE = re.compile(r"~~.*?~~")
-_SLICE_SUFFIX = re.compile(r"\(slice: [^)]*\)$")
+_SLICE_SUFFIX = re.compile(r"\(slice:\s*([^)]*)\)\.?$")
+_SLICE_REF_RE = re.compile(r"^(?:(?:(?P<owner>[A-Za-z0-9_.-]+)/)?(?P<repo>[A-Za-z0-9_.-]+))?#(?P<number>[1-9]\d*)$")
+_SLICE_REPO_ALIASES = {"hac": "holon-agentic-coder", "coh": "holon-coherence"}
+_WORD_RE = re.compile(r"[a-zA-Z_][a-zA-Z0-9_]*")
+_TEST_CI_KEYWORDS = frozenset({"pytest", "tests", "test", "ci", "lint", "check"})
 
 
 @dataclass(frozen=True)
@@ -30,13 +35,34 @@ class AcceptanceReplyFailure:
     cause: str
 
 
+@dataclass(frozen=True)
+class SliceReference:
+    number: int
+    owner: str | None = None
+    repo: str | None = None
+
+
 def split_slice_annotation(text: str) -> tuple[str, str | None]:
     stripped = text.strip()
     annotation = _SLICE_SUFFIX.search(stripped)
     if annotation is None:
         return stripped, None
-    target = annotation.group(0).removeprefix("(slice:").removesuffix(")").strip()
+    target = annotation.group(1).strip()
     return stripped[: annotation.start()].rstrip(), target or None
+
+
+def parse_slice_reference(target: str) -> SliceReference | None:
+    match = _SLICE_REF_RE.fullmatch(target.strip())
+    if match is None:
+        return None
+    owner = match["owner"]
+    raw_repo = match["repo"]
+    repo = _SLICE_REPO_ALIASES.get(raw_repo, raw_repo) if owner is None and raw_repo is not None else raw_repo
+    return SliceReference(number=int(match["number"]), owner=owner, repo=repo)
+
+
+def is_test_or_ci_criterion(text: str) -> bool:
+    return not _TEST_CI_KEYWORDS.isdisjoint(map(str.lower, _WORD_RE.findall(text)))
 
 
 def normalised_criterion(text: str) -> str:
@@ -167,3 +193,7 @@ def acceptance_record_reusable(
 
 def unmet_criteria(verdicts: Iterable[CriterionVerdict]) -> list[tuple[str, str]]:
     return [(verdict.criterion, verdict.reason) for verdict in verdicts if verdict.verdict == UNMET]
+
+
+def not_shown_criteria(verdicts: Iterable[CriterionVerdict]) -> list[tuple[str, str]]:
+    return [(verdict.criterion, verdict.reason) for verdict in verdicts if verdict.verdict == NOT_SHOWN_BY_DIFF]

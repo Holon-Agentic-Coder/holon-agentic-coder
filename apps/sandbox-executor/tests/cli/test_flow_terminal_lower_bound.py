@@ -175,19 +175,26 @@ def test_a_record_carries_over_a_mechanical_target_merge_but_not_a_code_change(t
 
 @pytest.mark.usefixtures("asked_criteria_recorded_met")
 @pytest.mark.parametrize(
-    ("state", "card_box", "met"),
+    ("card_state", "card_box", "met"),
     [
-        ("CLOSED", "- [x] Update `src/feature.py`", True),
-        ("OPEN", "- [x] Update `src/feature.py`", False),
-        ("CLOSED", "- [ ] Update `src/feature.py`", False),
-        ("CLOSED", "- [x] Update `src/other.py`", False),
+        (("CLOSED", "COMPLETED"), "- [x] Update `src/feature.py`", True),
+        (("CLOSED", "NOT_PLANNED"), "- [x] Update `src/feature.py`", False),
+        (("OPEN", ""), "- [x] Update `src/feature.py`", False),
+        (("CLOSED", "COMPLETED"), "- [ ] Update `src/feature.py`", False),
+        (("CLOSED", "COMPLETED"), "- [x] Update `src/other.py`", False),
     ],
 )
 def test_a_sliced_criterion_is_met_only_when_its_closed_slice_card_holds_it_ticked(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, state: str, card_box: str, met: bool
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, card_state: tuple[str, str], card_box: str, met: bool
 ) -> None:
+    state, state_reason = card_state
     gh = RecordingGh(issue_body="- [ ] Update `src/feature.py` (slice: #11)\n")
-    gh.slice_cards["11"] = {"state": state, "body": f"## Acceptance\n{card_box}\n", "comments": []}
+    gh.slice_cards["11"] = {
+        "state": state,
+        "stateReason": state_reason,
+        "body": f"## Acceptance\n{card_box}\n",
+        "comments": [],
+    }
     _wire_gate(monkeypatch, gh)
     ctx = _make_context(tmp_path)
     ctx.intent_data["acceptance_criteria"] = ["Update src/feature.py."]
@@ -195,7 +202,7 @@ def test_a_sliced_criterion_is_met_only_when_its_closed_slice_card_holds_it_tick
 
     assert apply_terminal_gate(ctx, 0, result) == 0
 
-    assert ["gh", "issue", "view", "11", "--json", "state,body,comments"] in gh.calls
+    assert ["gh", "issue", "view", "11", "--json", "state,stateReason,body,comments"] in gh.calls
     assert ("- [x] Update `src/feature.py` (slice: #11)\n" in gh.issue_body) is met
     state_file = json.loads(Path(result["state_file"]).read_text(encoding="utf-8"))
     assert [(box["met"], box["reason"]) for box in state_file["acceptance_verification"]["boxes"]] == [

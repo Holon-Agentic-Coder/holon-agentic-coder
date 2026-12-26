@@ -9,6 +9,7 @@ from sandbox_executor.calibration import LEDGER_EXECUTIONS_REL
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.git_refs import _execution_parent_plan_branch, _resolve_branch_ref
 from sandbox_executor.flow.github.ci_reverify import approved_head_of
+from sandbox_executor.flow.host_remote import HostRemoteError, _origin_branch_tip
 from sandbox_executor.flow.stage5_ledger import recorded_verdicts
 from sandbox_executor.flow.stages.calibrate_fastpath import _stage5_fastpath_eligibility
 from sandbox_executor.flow.stages.touch_set_guard import (
@@ -16,7 +17,7 @@ from sandbox_executor.flow.stages.touch_set_guard import (
     _resolve_effective_touch_set,
     touch_set_violation,
 )
-from sandbox_executor.git import changed_paths, run_git
+from sandbox_executor.git import changed_paths, net_changed_paths, run_git
 from sandbox_executor.knowledge import ActionIndexDatabase
 from sandbox_executor.ledger import LedgerRewriteError
 from sandbox_executor.ledger.fragments import iter_fragment_files
@@ -100,6 +101,37 @@ def _resolve_head_ref(repo_dir: str, execution_branch: str | None) -> str | None
     return "HEAD" if head.returncode == 0 else None
 
 
+def _target_tip(context: FlowContext) -> str | None:
+    target_branch = str((context.intent_data or {}).get("target_branch") or "main")
+    try:
+        # why: local and remote-tracking refs are agent-writable, so the target is the tip origin itself reports
+        return _origin_branch_tip(context.target_worktree, target_branch, context.log)
+    except HostRemoteError as exc:
+        context.log(f"Stage 5: the target branch '{target_branch}' cannot be read on origin: {exc}")
+        return None
+
+
+def _own_commit_paths(repo_dir: str, base_ref: str, head_ref: str) -> set[str]:
+    own_log = ["log", "--first-parent", "--no-merges", "--name-only", "--no-renames", "-z", "--format="]
+    listed = run_git([*own_log, f"{base_ref}..{head_ref}", "--"], cwd=repo_dir).stdout.split("\0")
+    return {entry.strip("\n") for entry in listed}
+
+
+def _differing_from_target(context: FlowContext, paths: list[str], base_ref: str, head_ref: str) -> list[str]:
+    repo_dir = context.target_worktree
+    tip = _target_tip(context)
+    if not tip:
+        return paths
+    found = run_git(["merge-base", "--all", head_ref, tip], cwd=repo_dir, check=False)
+    bases = found.stdout.split() if found.returncode == 0 else []
+    if not bases:
+        return paths
+    differing = {path for base in bases for path in net_changed_paths(repo_dir, base, head_ref)}
+    if taken := [path for path in paths if path not in differing]:
+        context.log(f"Stage 5: not a change of this pull request, the target branch holds the same: {', '.join(taken)}")
+    return sorted(differing & _own_commit_paths(repo_dir, base_ref, head_ref))
+
+
 def _stage5_diff_files(context: FlowContext) -> tuple[list[str], str | None, str | None]:
     repo_dir = context.target_worktree
     if not repo_dir or not os.path.exists(os.path.join(repo_dir, ".git")):
@@ -117,7 +149,8 @@ def _stage5_diff_files(context: FlowContext) -> tuple[list[str], str | None, str
     if not base_ref or not exec_ref:
         missing = [name for name, ref in (("base_ref", base_ref), ("exec_ref", exec_ref)) if not ref]
         return [], exec_ref, f"could not resolve {' and '.join(missing)} to inspect the PR diff"
-    return changed_paths(repo_dir, base_ref, exec_ref), exec_ref, None
+    changed = changed_paths(repo_dir, base_ref, exec_ref)
+    return _differing_from_target(context, changed, base_ref, exec_ref), exec_ref, None
 
 
 def _check_stage5_readiness(

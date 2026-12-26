@@ -27,7 +27,7 @@ def _overlap_wait_seconds(waited_since: str | None, waited_until: str | None) ->
     return max(0.0, (ended - started).total_seconds())
 
 
-def _record_overlap_wait(context: FlowContext, record: AdmissionRecord) -> tuple[bool, Any] | None:
+def _record_overlap_wait(context: FlowContext, record: AdmissionRecord) -> tuple[bool, Any, float] | None:
     wall_seconds = _overlap_wait_seconds(record.waited_since, record.waited_until)
     if wall_seconds is None:
         return None
@@ -40,17 +40,13 @@ def _record_overlap_wait(context: FlowContext, record: AdmissionRecord) -> tuple
         stage=FlowStage.EXECUTE.value,
         metadata={"start_time": record.waited_since, "end_time": record.waited_until},
     )
-    context.log(
-        "Stage 3 admission: overlap wait ended "
-        f"({record.waited_since} -> {record.waited_until}, elapsed={wall_seconds:.2f}s)"
-    )
-    return had_previous, previous_value
+    return had_previous, previous_value, wall_seconds
 
 
-def _restore_overlap_wait(context: FlowContext, snapshot: tuple[bool, Any] | None) -> None:
+def _restore_overlap_wait(context: FlowContext, snapshot: tuple[bool, Any, float] | None) -> None:
     if snapshot is None:
         return
-    had_previous, previous_value = snapshot
+    had_previous, previous_value, _wall_seconds = snapshot
     if had_previous:
         context.step_timings[_OVERLAP_WAIT_STEP] = previous_value
     else:
@@ -59,7 +55,7 @@ def _restore_overlap_wait(context: FlowContext, snapshot: tuple[bool, Any] | Non
 
 def record_admission(context: FlowContext, decision: AdmissionDecision) -> AdmissionDecision:
     previous = AdmissionRecord.from_dict(context.admission)
-    timing_snapshot: tuple[bool, Any] | None = None
+    timing_snapshot: tuple[bool, Any, float] | None = None
     if decision.admitted:
         ended_wait = previous is not None and previous.blocked and bool(previous.blocked_since)
         overridden = [conflict.to_dict() for conflict in decision.conflicts] if decision.overridden else None
@@ -71,6 +67,11 @@ def record_admission(context: FlowContext, decision: AdmissionDecision) -> Admis
     else:
         return decision
     if (error := save_admission(context, record.to_dict())) is None:
+        if timing_snapshot is not None:
+            context.log(
+                "Stage 3 admission: overlap wait ended "
+                f"({record.waited_since} -> {record.waited_until}, elapsed={timing_snapshot[2]:.2f}s)"
+            )
         return decision
     _restore_overlap_wait(context, timing_snapshot)
     # why: an admission other worktrees' discovery cannot read would let an overlapping flow through

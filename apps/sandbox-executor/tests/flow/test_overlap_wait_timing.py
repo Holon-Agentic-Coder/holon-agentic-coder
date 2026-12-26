@@ -155,3 +155,4 @@ def test_save_admission_failure_rolls_back_overlap_wait_step_timing(tmp_path, mo
     failed = record_admission(context, AdmissionDecision(True))
     assert not failed.admitted
     assert "overlap_wait" not in context.step_timings
+    assert not any("overlap wait ended" in line for line in context.logs)

@@ -4,10 +4,13 @@ import subprocess
 from functools import partial
 from pathlib import Path
 
+import pytest
 from sandbox_executor.acceptance_contract import (
     MET,
+    UNMET,
     CriterionVerdict,
     acceptance_record_reusable,
+    normalised_criterion,
 )
 from sandbox_executor.flow.criterion_evidence import (
     EMPTY_EVIDENCE_REASON,
@@ -25,6 +28,18 @@ from sandbox_executor.flow.criterion_evidence import (
 )
 from sandbox_executor.flow.criterion_evidence import (
     test_exists_at_head as check_test_exists_at_head,
+)
+from sandbox_executor.flow.review.acceptance_gate_rules import (
+    NAMED_FILE_NOT_IN_DIFF_REASON,
+    RECORDED_MET_REASON,
+    SLICED_REASON,
+    PullRequestEvidence,
+    evaluate_boxes,
+)
+from sandbox_executor.flow.review.acceptance_verdict import (
+    CI_DECIDED_NOT_GREEN_REASON,
+    decide_not_shown_verdict,
+    is_ci_passing_criterion,
 )
 
 
@@ -196,3 +211,101 @@ def test_acceptance_record_reusable_rejects_legacy_met_without_evidence_key() ->
     }
     assert not acceptance_record_reusable(legacy_record, ["Feature works"], "abc1234", lambda _a, _b: False)
     assert acceptance_record_reusable(fresh_empty_record, ["Feature works"], "abc1234", lambda _a, _b: False)
+
+
+@pytest.mark.parametrize(
+    ("criterion", "expected"),
+    [
+        ("`uv run pytest` passes", True),
+        ("All tests pass", True),
+        ("The lint task passes", True),
+        ("CI checks pass", True),
+        ("Tests and lint pass", True),
+        ("`uv run task check` passes", True),
+        ("An interrupted re-run is never recorded as passed by CI", False),
+        ("The card is marked Done only after its tests pass", False),
+        ("On macOS a two hour sleep is recorded with its true length and the tests pass", False),
+        ("Run a live smoke test against staging", False),
+        ("Live smoke test passes", False),
+        ("A parked card is never launched fresh; a test proves it", False),
+    ],
+)
+def test_is_ci_passing_criterion_counterexamples(criterion: str, expected: bool) -> None:
+    assert is_ci_passing_criterion(criterion) is expected
+    met, reason = decide_not_shown_verdict(criterion, "needs runtime", ci_green=True)
+    assert met is expected
+    if expected:
+        assert reason == MET
+        assert decide_not_shown_verdict(criterion, "needs runtime", ci_green=False) == (
+            False,
+            CI_DECIDED_NOT_GREEN_REASON,
+        )
+    else:
+        assert "open for a person" in reason
+
+
+def test_evaluate_boxes_enforces_general_rule_and_preserves_held_evidence(tmp_path: Path) -> None:
+    repo, head = _init_repo(tmp_path)
+    changed = changed_paths_at_head(str(repo), "main", head)
+    deleted_or_renamed = deleted_or_renamed_at_head(str(repo), "main", head)
+
+    def make_evidence(verdicts: list[CriterionVerdict], *, ci_green: bool = True) -> PullRequestEvidence:
+        return PullRequestEvidence(
+            changed_paths=changed,
+            ci_green=ci_green,
+            recorded={normalised_criterion(v.criterion): v for v in verdicts},
+            path_exists_at_head=partial(exists_at_head, str(repo), head),
+            test_exists_at_head=partial(check_test_exists_at_head, str(repo), head),
+            deleted_or_renamed_paths=deleted_or_renamed,
+            slice_card_delivers=lambda _card, _c: True,
+        )
+
+    boxes = [
+        {"source": "body", "comment_id": None, "line_index": 0, "checked": False, "text": "Empty evidence box"},
+        {"source": "body", "comment_id": None, "line_index": 1, "checked": False, "text": "Missing test box"},
+        {
+            "source": "body",
+            "comment_id": None,
+            "line_index": 2,
+            "checked": False,
+            "text": "Add `src/missing.py` with the parser",
+        },
+        {"source": "body", "comment_id": None, "line_index": 3, "checked": False, "text": "Feature works"},
+        {
+            "source": "body",
+            "comment_id": None,
+            "line_index": 4,
+            "checked": False,
+            "text": "Delivered elsewhere (slice: #99)",
+        },
+    ]
+    verdicts = [
+        CriterionVerdict("Empty evidence box", MET, "ok", evidence=()),
+        CriterionVerdict("Missing test box", MET, "ok", evidence=("tests/test_nothing.py::test_nothing",)),
+        CriterionVerdict("Add `src/missing.py` with the parser", MET, "ok", evidence=("src/feature.py",)),
+        CriterionVerdict("Feature works", MET, "ok", evidence=("src/feature.py",)),
+    ]
+    evaluated = evaluate_boxes(boxes, make_evidence(verdicts), {})
+    assert evaluated[0]["met"] is False and evaluated[0]["reason"] == EMPTY_EVIDENCE_REASON
+    assert evaluated[1]["met"] is False and MISSING_EVIDENCE_REASON in evaluated[1]["reason"]
+    assert evaluated[2]["met"] is False and NAMED_FILE_NOT_IN_DIFF_REASON in evaluated[2]["reason"]
+    assert evaluated[3]["met"] is True and evaluated[3]["reason"] == RECORDED_MET_REASON
+    assert evaluated[4]["met"] is True and SLICED_REASON in evaluated[4]["reason"]
+
+    earlier = {"Feature works": ["src/feature.py"]}
+    intervening = evaluate_boxes(
+        [boxes[3]],
+        make_evidence([CriterionVerdict("Feature works", UNMET, "broken", evidence=())]),
+        earlier,
+    )
+    assert intervening[0]["met"] is False
+    assert intervening[0]["held_evidence"] == ("src/feature.py",)
+
+    held_after_intervening = evaluate_boxes(
+        [boxes[3]],
+        make_evidence([CriterionVerdict("Feature works", MET, "ok", evidence=("src/feature.py",))]),
+        {"Feature works": list(intervening[0]["held_evidence"])},
+    )
+    assert held_after_intervening[0]["met"] is False
+    assert held_after_intervening[0]["reason"] == UNTICKED_WITHOUT_NEW_EVIDENCE_REASON
+    assert held_after_intervening[0]["held_evidence"] == ("src/feature.py",)

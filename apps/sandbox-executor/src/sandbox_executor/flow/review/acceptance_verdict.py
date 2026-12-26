@@ -13,21 +13,34 @@ from sandbox_executor.acceptance_contract import (
 
 OPEN_FOR_PERSON_REASON = "open for a person"
 CI_DECIDED_NOT_GREEN_REASON = "ci_not_green"
-_NON_CI_QUALIFIER_RE = re.compile(r"\b(?:live|manual|staging|production|deploy|deployed|deployment|smoke)\b")
-_CI_PASSING_SUBJECT_RE = re.compile(
-    r"\b(?:pytest|ci|lint|linters|ruff|tests)\b|\buv\s+run\s+(?:pytest|task\s+(?:test|lint|check))\b"
-    r"|\btest/ci\b|\btest\s+suite\b|\blint\s+task\b"
+
+_CI_QUALIFIER = (
+    r"(?:(?:all|the|existing|affected|targeted|unit|automated|required|pr|pull request|project|repository|repo)\s+)*"
 )
-_CI_PASSING_OUTCOME_RE = re.compile(
-    r"\b(?:pass|passes|passing|passed|green|succeed|succeeds|succeeding|succeeded|clean)\b"
+_CI_SUBJECT_UNIT = (
+    r"(?:"
+    r"uv\s+run\s+(?:pytest(?:\s+[a-z0-9_./-]+)*|task\s+(?:test|lint|lint-docs|check))"
+    r"|ruff(?:\s+(?:check|format))?"
+    r"|prettier(?:\s+check)?"
+    r"|pytest(?:\s+[a-z0-9_./-]+)*"
+    r"|(?:test|ci|lint)\s+(?:suite|checks?|tasks?|pipeline|workflows?|runs?)"
+    r"|test/ci(?:\s+checks?)?"
+    r"|tests|ci|lint|linters|checks"
+    r")"
 )
+_CI_SUBJECT = rf"{_CI_SUBJECT_UNIT}(?:(?:\s*,\s*(?:and\s+)?|\s+and\s+|\s*/\s*){_CI_SUBJECT_UNIT})*"
+_CI_PREDICATE = (
+    r"(?:"
+    r"(?:pass|passes|passing|passed|succeed|succeeds|succeeding|succeeded)(?:\s+(?:cleanly|without errors?))?"
+    r"|(?:is|are|stay|stays|remain|remains)\s+(?:green|passing|clean|passing and green)"
+    r")"
+)
+_CI_PASSING_SENTENCE_RE = re.compile(rf"^{_CI_QUALIFIER}{_CI_SUBJECT}\s+{_CI_PREDICATE}(?:\s+(?:in|on)\s+ci)?$")
 
 
 def is_ci_passing_criterion(text: str) -> bool:
-    plain = text.replace("`", "").lower()
-    if _NON_CI_QUALIFIER_RE.search(plain) is not None:
-        return False
-    return _CI_PASSING_SUBJECT_RE.search(plain) is not None and _CI_PASSING_OUTCOME_RE.search(plain) is not None
+    plain = " ".join(text.replace("`", "").strip().rstrip(".").lower().split())
+    return _CI_PASSING_SENTENCE_RE.fullmatch(plain) is not None
 
 
 def open_for_person_criteria(verdicts: Iterable[CriterionVerdict]) -> tuple[tuple[str, str], ...]:

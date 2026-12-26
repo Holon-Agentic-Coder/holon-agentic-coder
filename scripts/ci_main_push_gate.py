@@ -21,9 +21,9 @@ from scripts.ci_bookkeeping_chain import (
     UNVERIFIED,
     Decision,
     JobQuery,
-    classify_job,
+    classify_jobs,
     find_real_success,
-    match_job,
+    match_jobs,
 )
 from scripts.ci_main_push_superseded import superseded_check
 from scripts.ci_merge_push_gate import GateRules
@@ -116,24 +116,22 @@ def _ran_for(run: RunRef, pull: PullRef) -> bool:
     return any(number == pull.number and base in ("", MAIN_BRANCH) for number, base in run.pull_requests)
 
 
-def _head_job(context: GateContext, client: GateClient, pull: PullRef) -> tuple[int, dict[str, object] | None]:
+def _head_jobs(
+    context: GateContext, client: GateClient, pull: PullRef, shards: int
+) -> tuple[int, list[dict[str, object]] | None]:
     for run in list_head_runs(client, context.workflow_file, pull.head_sha)[:MAX_HEAD_RUNS]:
         if not _ran_for(run, pull):
             continue
-        job = match_job(list_jobs(client, run.run_id), context.job_name, context.os_name)
-        if job is not None:
-            return run.run_number, job
+        matched = match_jobs(list_jobs(client, run.run_id), context.job_name, context.os_name, shards)
+        if matched is not None:
+            return run.run_number, matched
     return 0, None
 
 
-def _skip_check(context: GateContext, client: GateClient, pull: PullRef, run_number: int, rules: GateRules) -> str:
+def _skip_check(client: GateClient, pull: PullRef, query: JobQuery, rules: GateRules) -> str:
     # why: a merge-push skip leaves a gate-skipped job on a tree no job ran, so the walk must reach a real success.
     if not pull.head_ref:
         return f"#{pull.number} names no head branch"
-    # why: the head run itself is the first run of the walk.
-    query = JobQuery(
-        context.workflow_file, pull.head_ref, context.job_name, context.os_name, run_number + 1, pull.head_sha
-    )
     chain = find_real_success(client, query)
     if chain.real_sha is None:
         return f"{chain.rule} {chain.detail}"
@@ -141,34 +139,44 @@ def _skip_check(context: GateContext, client: GateClient, pull: PullRef, run_num
     return f"{blocked.rule} {blocked.detail} since {chain.real_sha[:12]}" if blocked else ""
 
 
-def _settled_head_job(
-    context: GateContext, client: GateClient, pull: PullRef, sleep: Sleep
-) -> tuple[int, dict[str, object] | None, int]:
-    run_number, job = _head_job(context, client, pull)
+def _settled_head_jobs(
+    context: GateContext, client: GateClient, pull: PullRef, sleep: Sleep, shards: int
+) -> tuple[int, list[dict[str, object]] | None, int]:
+    run_number, matched = _head_jobs(context, client, pull, shards)
     waited = 0
-    while job is not None and job.get("status") != "completed" and waited < HEAD_JOB_WAIT_SECONDS:
+    while (
+        matched is not None
+        and any(job.get("status") != "completed" for job in matched)
+        and waited < HEAD_JOB_WAIT_SECONDS
+    ):
         sleep(HEAD_JOB_POLL_SECONDS)
         waited += HEAD_JOB_POLL_SECONDS
-        run_number, job = _head_job(context, client, pull)
-    return run_number, job, waited
+        run_number, matched = _head_jobs(context, client, pull, shards)
+    return run_number, matched, waited
 
 
 def _head_job_check(
-    context: GateContext, client: GateClient, pull: PullRef, rules: GateRules, sleep: Sleep
+    context: GateContext, client: GateClient, pull: PullRef, rules: GateRules, wait: tuple[Sleep, int]
 ) -> Decision:
-    run_number, job, waited = _settled_head_job(context, client, pull, sleep)
-    if job is None:
+    sleep, shards = wait
+    run_number, matched, waited = _settled_head_jobs(context, client, pull, sleep, shards)
+    if matched is None:
         return Decision(False, RULE_HEAD_JOB_MISSING, f"no single matching job on {pull.head_sha[:12]}")
     where = f"run {run_number}"
-    if job.get("status") != "completed":
-        status = job.get("status") or "unknown"
+    unfinished = next((job for job in matched if job.get("status") != "completed"), None)
+    if unfinished is not None:
+        status = unfinished.get("status") or "unknown"
         return Decision(False, RULE_HEAD_JOB_NOT_FINISHED, f"{status} in {where} after {waited} s")
-    kind = classify_job(job)
+    kind, outcome, _ = classify_jobs(matched)
     if kind == UNVERIFIED:
         return Decision(False, RULE_HEAD_JOB_UNVERIFIED, f"no '{FULL_RUN_STEP}' step in {where}")
     if kind not in (REAL_SUCCESS, GATE_SKIPPED):
-        return Decision(False, RULE_HEAD_JOB_NOT_SUCCESSFUL, f"{job.get('conclusion') or 'unknown'} in {where}")
-    unproven = _skip_check(context, client, pull, run_number, rules) if kind == GATE_SKIPPED else ""
+        return Decision(False, RULE_HEAD_JOB_NOT_SUCCESSFUL, f"{outcome} in {where}")
+    # why: the head run itself is the first run of the walk.
+    query = JobQuery(
+        context.workflow_file, pull.head_ref, context.job_name, context.os_name, run_number + 1, pull.head_sha, shards
+    )
+    unproven = _skip_check(client, pull, query, rules) if kind == GATE_SKIPPED else ""
     if unproven:
         # why: a merge-push skip proves the two parents, not the merged tree, so it never proves a push to main.
         return Decision(False, RULE_HEAD_SKIP_UNPROVEN, f"gate-skipped head in {where}: {unproven}")
@@ -177,7 +185,9 @@ def _head_job_check(
     return Decision(True, RULE_TESTED_TREE, f"#{pull.number} head {pull.head_sha[:12]} {where} {proof}{after_wait}")
 
 
-def decide_main_push(context: GateContext, client: GateClient, rules: GateRules, sleep: Sleep = time.sleep) -> Decision:
+def decide_main_push(
+    context: GateContext, client: GateClient, rules: GateRules, sleep: Sleep = time.sleep, shards: int = 1
+) -> Decision:
     # why: no exception of the evidence chain is caught here; the gate turns it into api-error and a full run.
     blocked = _event_check(context)
     if blocked is not None:
@@ -191,4 +201,4 @@ def decide_main_push(context: GateContext, client: GateClient, rules: GateRules,
     blocked = _tree_check(context, client, pull)
     if blocked is not None:
         return blocked
-    return _head_job_check(context, client, pull, rules, sleep)
+    return _head_job_check(context, client, pull, rules, (sleep, shards))

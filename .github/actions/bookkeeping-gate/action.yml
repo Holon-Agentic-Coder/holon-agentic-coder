@@ -11,6 +11,10 @@ inputs:
       without a matrix"
     required: false
     default: ""
+  shards:
+    description: "Number of shards for a sharded job; defaults to '1' for single-leg jobs"
+    required: false
+    default: "1"
 outputs:
   skip:
     description: "'true' when the job may skip its expensive steps; 'false' in every other case, errors included"
@@ -26,8 +30,9 @@ runs:
         GITHUB_TOKEN: ${{ github.token }}
         GATE_JOB_NAME: ${{ inputs.job-name }}
         GATE_JOB_OS: ${{ inputs.os }}
+        GATE_JOB_SHARDS: ${{ inputs.shards }}
       run: |
-        if ! python3 -m scripts.ci_bookkeeping_gate --job-name "${GATE_JOB_NAME}" --os "${GATE_JOB_OS}"; then
+        if ! python3 -m scripts.ci_bookkeeping_gate --job-name "${GATE_JOB_NAME}" --os "${GATE_JOB_OS}" --shards "${GATE_JOB_SHARDS}"; then
           echo "::warning::The bookkeeping gate could not decide; the full job runs."
           echo "skip=false" >> "${GITHUB_OUTPUT}"
         fi

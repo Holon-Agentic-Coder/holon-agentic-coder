@@ -128,9 +128,11 @@ def _can_try_merge_chain(synchronize: bool, chain: ChainResult) -> bool:
 
 
 # why: only positive evidence skips, so every early return runs the job and only the last statement returns skip.
-def decide(context: GateContext, client: GateClient) -> Decision:
+def decide(context: GateContext, client: GateClient, shards: int = 1) -> Decision:
+    if shards < 1:
+        raise ValueError(f"shards must be at least 1, got {shards}")
     if is_main_push(context):
-        return decide_main_push(context, client, GateRules(diff_rule, is_bookkeeping_path))
+        return decide_main_push(context, client, GateRules(diff_rule, is_bookkeeping_path), shards=shards)
     blocked = event_rule(context)
     if blocked is not None:
         return blocked
@@ -140,24 +142,28 @@ def decide(context: GateContext, client: GateClient) -> Decision:
     if synchronize:
         blocked, changed = diff_rule(client, target, context.head_sha)
         if blocked is not None:
-            return merge_push_or(blocked, context, client)
+            return merge_push_or(blocked, context, client) if shards == 1 else blocked
     query = JobQuery(
-        context.workflow_file, context.branch, context.job_name, context.os_name, context.run_number, target
+        context.workflow_file, context.branch, context.job_name, context.os_name, context.run_number, target, shards
     )
     chain = find_real_success(client, query, walk_cancelled=synchronize, diff_rule=diff_rule if synchronize else None)
     if chain.real_sha is None:
-        return _chain_failure_or_merge(synchronize, chain, context, client)
+        return (
+            _chain_failure_or_merge(synchronize, chain, context, client)
+            if shards == 1
+            else Decision(False, chain.rule, chain.detail)
+        )
     if chain.real_sha not in (target, context.head_sha):
         blocked, changed = diff_rule(client, chain.real_sha, context.head_sha)
         if blocked is not None:
-            return merge_push_or(blocked, context, client) if synchronize else blocked
+            return merge_push_or(blocked, context, client) if synchronize and shards == 1 else blocked
     rule = RULE_BOOKKEEPING_ONLY if synchronize else RULE_LABEL_NOT_RESULT_AFFECTING
     return Decision(True, rule, f"{changed} changed paths since the real success on {chain.real_sha[:12]}")
 
 
-def safe_decide(context: GateContext, client: GateClient) -> Decision:
+def safe_decide(context: GateContext, client: GateClient, shards: int = 1) -> Decision:
     try:
-        return decide(context, client)
+        return decide(context, client, shards=shards)
     except Exception as error:
         # why: an error's text may quote an API answer, so only its class name and HTTP status reach the log.
         status = f" {error.code}" if isinstance(error, urllib.error.HTTPError) else ""
@@ -179,10 +185,13 @@ def main(
         parser = argparse.ArgumentParser(description="Decide whether this CI job may skip its expensive steps.")
         parser.add_argument("--job-name", required=True, help="the job's base name, without the matrix part")
         parser.add_argument("--os", dest="os_name", default="", help="the runner label of a matrix job")
+        parser.add_argument("--shards", type=int, default=1, help="number of shards for a sharded job")
         args = parser.parse_args(argv)
         context = context_from(env, load_event(env.get("GITHUB_EVENT_PATH", "")), args.job_name, args.os_name)
         decision = safe_decide(
-            context, GateClient(env.get("GITHUB_REPOSITORY", ""), env.get("GITHUB_TOKEN", ""), opener)
+            context,
+            GateClient(env.get("GITHUB_REPOSITORY", ""), env.get("GITHUB_TOKEN", ""), opener),
+            shards=args.shards,
         )
         print(decision.line())
         write_step_summary([decision.line()])

@@ -834,3 +834,62 @@ def test_find_real_success_with_walk_cancelled_false_fails_closed_on_active_and_
         RULE_PREVIOUS_RUN_NOT_SUCCESSFUL,
         "cancelled in run 49",
     )
+
+
+def _ubuntu_shard_jobs(markers: dict[int, str | None], *, failed: int | None = None) -> list[dict[str, object]]:
+    result: list[dict[str, object]] = []
+    for shard, marker in markers.items():
+        name = f"unit-ubuntu-shard (shard {shard} of 3)"
+        if failed == shard:
+            result.append(job(name, conclusion="failure", marker=marker))
+        else:
+            result.append(job(name, marker=marker))
+    return result
+
+
+def test_multi_shard_chain_skips_only_when_every_shard_has_real_success() -> None:
+    fake = FakeGitHub().add_run(
+        49,
+        SHA_B,
+        *_ubuntu_shard_jobs({1: FULL_RUN_DONE, 2: FULL_RUN_DONE, 3: FULL_RUN_DONE}),
+    )
+    shard_query = JobQuery(WORKFLOW, BRANCH, "unit-ubuntu-shard", "shard 1 of 3", CURRENT_RUN, SHA_B, shards=3)
+    result = find_real_success(fake.client, shard_query)
+    assert (result.real_sha, result.rule) == (SHA_B, RULE_PREVIOUS_RUN_SUCCEEDED)
+
+
+def test_multi_shard_chain_fails_closed_when_one_shard_is_missing_failed_unverified_or_partial_skip() -> None:
+    shard_query = JobQuery(WORKFLOW, BRANCH, "unit-ubuntu-shard", "shard 1 of 3", CURRENT_RUN, SHA_B, shards=3)
+
+    missing = FakeGitHub().add_run(49, SHA_B, *_ubuntu_shard_jobs({1: FULL_RUN_DONE, 2: FULL_RUN_DONE}))
+    assert find_real_success(missing.client, shard_query).rule == RULE_PREVIOUS_RUN_MISSING
+
+    failed = FakeGitHub().add_run(
+        49, SHA_B, *_ubuntu_shard_jobs({1: FULL_RUN_DONE, 2: FULL_RUN_DONE, 3: FULL_RUN_DONE}, failed=2)
+    )
+    assert find_real_success(failed.client, shard_query).rule == RULE_PREVIOUS_RUN_NOT_SUCCESSFUL
+
+    unverified = FakeGitHub().add_run(49, SHA_B, *_ubuntu_shard_jobs({1: FULL_RUN_DONE, 2: None, 3: FULL_RUN_DONE}))
+    assert find_real_success(unverified.client, shard_query).rule == RULE_PREVIOUS_RUN_UNVERIFIED
+
+    partial_skip = FakeGitHub().add_run(
+        49, SHA_B, *_ubuntu_shard_jobs({1: FULL_RUN_DONE, 2: FULL_RUN_SKIPPED, 3: FULL_RUN_DONE})
+    )
+    assert find_real_success(partial_skip.client, shard_query).rule == RULE_PREVIOUS_RUN_NOT_SUCCESSFUL
+
+
+def test_rollup_job_prefix_never_collides_with_shard_job_names() -> None:
+    jobs = [
+        job("unit (ubuntu-latest)", marker=FULL_RUN_DONE),
+        job("unit-ubuntu-shard (shard 1 of 3)", marker=FULL_RUN_DONE),
+        job("unit-ubuntu-shard (shard 2 of 3)", marker=FULL_RUN_DONE),
+        job("unit-ubuntu-shard (shard 3 of 3)", marker=FULL_RUN_DONE),
+        job("Workspace survival (ubuntu-latest)", marker=FULL_RUN_DONE),
+        job("Workspace survival shard (shard 1 of 3)", marker=FULL_RUN_DONE),
+        job("Workspace survival shard (shard 2 of 3)", marker=FULL_RUN_DONE),
+        job("Workspace survival shard (shard 3 of 3)", marker=FULL_RUN_DONE),
+    ]
+    assert match_job(jobs, "unit", "ubuntu-latest") == jobs[0]
+    assert match_job(jobs, "Workspace survival", "ubuntu-latest") == jobs[4]
+    assert match_job(jobs, "unit-ubuntu-shard", "shard 2 of 3") == jobs[2]
+    assert match_job(jobs, "Workspace survival shard", "shard 3 of 3") == jobs[7]

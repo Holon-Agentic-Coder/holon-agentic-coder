@@ -557,3 +557,41 @@ def test_the_module_keeps_python_39_syntax() -> None:
     source = Path(ci_main_push_gate.__file__).read_text(encoding="utf-8")
 
     ast.parse(source, filename=ci_main_push_gate.__file__, feature_version=(3, 9))
+
+
+def test_main_push_requires_all_shards_and_rejects_unproven_skipped_shards_behind_green_rollup() -> None:
+    shard_ctx = push_context(job_name="unit-ubuntu-shard", os_name="shard 1 of 3")
+
+    all_ran = merged_scene(
+        job("unit (ubuntu-latest)"),
+        job("unit-ubuntu-shard (shard 1 of 3)", marker=FULL_RUN_DONE),
+        job("unit-ubuntu-shard (shard 2 of 3)", marker=FULL_RUN_DONE),
+        job("unit-ubuntu-shard (shard 3 of 3)", marker=FULL_RUN_DONE),
+    )
+    decision_ok = decide_main_push(shard_ctx, all_ran.client, GATE_RULES, sleep=HeadJobSettler(all_ran), shards=3)
+    assert (decision_ok.skip, decision_ok.rule) == (True, "main-push-tested-tree")
+
+    two_of_three = merged_scene(
+        job("unit (ubuntu-latest)"),
+        job("unit-ubuntu-shard (shard 1 of 3)", marker=FULL_RUN_DONE),
+        job("unit-ubuntu-shard (shard 2 of 3)", marker=FULL_RUN_DONE),
+    )
+    decision_missing = decide_main_push(
+        shard_ctx, two_of_three.client, GATE_RULES, sleep=HeadJobSettler(two_of_three), shards=3
+    )
+    assert (decision_missing.skip, decision_missing.rule) == (False, "main-push-head-job-missing")
+
+    skipped_behind_green_rollup = merged_scene(
+        job("unit (ubuntu-latest)"),
+        job("unit-ubuntu-shard (shard 1 of 3)", marker=FULL_RUN_SKIPPED),
+        job("unit-ubuntu-shard (shard 2 of 3)", marker=FULL_RUN_SKIPPED),
+        job("unit-ubuntu-shard (shard 3 of 3)", marker=FULL_RUN_SKIPPED),
+    )
+    decision_unproven = decide_main_push(
+        shard_ctx,
+        skipped_behind_green_rollup.client,
+        GATE_RULES,
+        sleep=HeadJobSettler(skipped_behind_green_rollup),
+        shards=3,
+    )
+    assert (decision_unproven.skip, decision_unproven.rule) == (False, "main-push-head-skip-unproven")

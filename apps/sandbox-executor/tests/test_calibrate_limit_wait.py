@@ -149,6 +149,7 @@ def test_account_limit_beyond_window_halts_with_exit_code_3_and_can_resume(
     [
         ("You've hit your weekly limit", "named no reset time"),
         ("You've hit your session limit - resets 5:40pm (IST)", "unknown timezone 'IST'"),
+        ("You've hit your session limit - resets 2026-12-28T09:00 IST", "unknown timezone 'IST'"),
     ],
 )
 def test_account_limit_without_readable_reset_halts_and_can_resume(

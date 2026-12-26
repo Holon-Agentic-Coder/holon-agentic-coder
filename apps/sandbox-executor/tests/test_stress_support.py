@@ -15,14 +15,18 @@ from tests.hermetic_fixtures import (
     knowledge_index_snapshot,
 )
 from tests.stress_support import (
+    SURVIVAL_CHILD_JUNIT_VAR,
+    SURVIVAL_SHARD_FILES_VAR,
     ChildContext,
     ChildRun,
     canary_violations,
     child_context,
     child_env,
     child_suite_command,
+    load_survival_shard_targets,
     run_child,
     seed_canary_workspace,
+    survival_child_junit_path,
     survival_violations,
 )
 
@@ -205,3 +209,34 @@ def test_child_suite_command_targets_replace_the_suite_directory() -> None:
     assert TESTS_DIR not in narrowed
     assert {"a/test_x.py", "a/test_y.py"} <= set(narrowed)
     assert narrowed[narrowed.index("-m") + 1] == whole[whole.index("-m") + 1]
+
+
+def test_load_survival_shard_targets_and_child_env_isolation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    assert load_survival_shard_targets({}) is None
+    assert survival_child_junit_path({}) is None
+
+    shard_file = tmp_path / "shard.txt"
+    shard_file.write_text("apps/sandbox-executor/tests/test_a.py\n\napps/sandbox-executor/tests/test_b.py\n")
+    env_map = {
+        SURVIVAL_SHARD_FILES_VAR: str(shard_file),
+        SURVIVAL_CHILD_JUNIT_VAR: str(tmp_path / "child.xml"),
+    }
+    assert load_survival_shard_targets(env_map) == [
+        "apps/sandbox-executor/tests/test_a.py",
+        "apps/sandbox-executor/tests/test_b.py",
+    ]
+    assert survival_child_junit_path(env_map) == str(tmp_path / "child.xml")
+
+    empty_file = tmp_path / "empty.txt"
+    empty_file.write_text("\n")
+    with pytest.raises(ValueError, match="empty"):
+        load_survival_shard_targets({SURVIVAL_SHARD_FILES_VAR: str(empty_file)})
+    with pytest.raises(OSError):
+        load_survival_shard_targets({SURVIVAL_SHARD_FILES_VAR: str(tmp_path / "missing.txt")})
+
+    monkeypatch.setenv(SURVIVAL_SHARD_FILES_VAR, str(shard_file))
+    monkeypatch.setenv(SURVIVAL_CHILD_JUNIT_VAR, str(tmp_path / "child.xml"))
+    with child_context("survival") as context:
+        isolated = child_env(context, SENTINEL)
+    assert SURVIVAL_SHARD_FILES_VAR not in isolated
+    assert SURVIVAL_CHILD_JUNIT_VAR not in isolated

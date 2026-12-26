@@ -24,14 +24,21 @@ This directory contains the CI/CD workflows for the `holon-agentic-coder` projec
 - `test-unit.yml`: Runs on pushes to `main` and on pull requests into any base branch across both `ubuntu-latest` and
   `macos-latest`. It executes unit tests
   (`uv run pytest -m "not integration_test and not stress" --junitxml=unit-report.xml`) using cached `uv` dependencies.
-  The ubuntu leg runs the whole suite in one job; the macOS leg runs as two parallel shards, each running the test files
-  that `scripts/unit_test_shard.py` assigns to it by a stable sha256 hash of the file path, so every file runs exactly
-  once. On pull requests and pushes to `main` the macOS shards skip their expensive steps and run in full in the merge
-  queue, on the daily schedule and on a manual run; see "macOS Relevance Gate" below. The `macOS gate` job decides both
-  shards on `ubuntu-latest`; see "The macOS gate job" below.
-- `test-stress.yml`: Runs on pushes to `main` and on pull requests into any base branch on `ubuntu-latest`. It runs the
-  stress suite (`uv run pytest -m stress`) -- the workspace-survival test and the hermetic canary guard, both of which
-  re-run the unit suite in a child process -- measuring the execution time explicitly in its own workflow.
+  The ubuntu leg runs as three parallel timing-weighted shards (`unit-ubuntu`, named
+  `unit-shard (ubuntu-latest, shard N of 3)`) using `scripts/unit_test_shard.py`, `scripts/ci_timing_shards.py`, and
+  committed per-file durations in `scripts/unit_test_timings.json` (falling back to the stable sha256 path hash for
+  unknown files). A lightweight roll-up job (`unit-rollup`, named `unit (ubuntu-latest)`) runs with `always()` and
+  invokes `scripts/ci_shard_rollup.py verify` so the required check passes only when all three shards succeeded and
+  their executed tests sum to the full collection (or all three were legitimately bookkeeping-skipped). On the daily
+  schedule, shard 1 also runs the full serial random-order unit suite in one process after timing upload. The macOS leg
+  keeps its unchanged two-shard sha256 hash split, decided on `ubuntu-latest` by `macOS gate`; see "macOS Relevance
+  Gate" and "The macOS gate job" below.
+- `test-stress.yml`: Runs on pushes to `main` and on pull requests into any base branch on `ubuntu-latest`. The
+  workspace-survival check runs as three parallel timing-weighted shards (`workspace-survival-shard`, named
+  `Workspace survival shard (ubuntu-latest, shard N of 3)`), each running its shard of the sandbox-executor suite plus
+  the survival negative controls in `test_stress_support.py`, behind a fail-closed roll-up job (`workspace-survival`,
+  named `Workspace survival (ubuntu-latest)`) verified by `scripts/ci_shard_rollup.py`. The `hermetic-canary-guard` job
+  runs in parallel without `needs:`.
 - `test-integration.yml`: Runs on pushes to `main` and on pull requests into any base branch on `ubuntu-latest`. It
   builds all sandbox Docker images via `./apps/sandbox-executor/build_all_images.sh --output-log` and executes
   integration tests that require Docker services. For why containerized tests run exclusively on Linux, see
@@ -832,6 +839,8 @@ ruleset when the sharded workflow merges, or the old check stays "Expected" and 
     - `os`: (optional, default: empty) The value that tells the matrix leg apart among the values of its job name: the
       runner label, for example `ubuntu-latest`, or `shard N of M` for a unit shard. A `macOS gate` job passes the value
       of the macOS leg it decides, such as `shard 1 of 2` or `macos-latest`.
+    - `required-legs`: (optional, default: empty) Comma-separated matrix leg values that must all have real-success
+      evidence in an earlier run before a sharded job may skip (for example `shard 1 of 3,shard 2 of 3,shard 3 of 3`).
   - **Outputs:**
     - `skip`: `true` when the job may skip its expensive steps, `false` in every other case.
   - **Prerequisites & Requirements:**

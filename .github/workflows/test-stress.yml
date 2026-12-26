@@ -22,8 +22,9 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  workspace-survival:
-    name: Workspace survival
+  workspace-survival-shard:
+    # why: the prefix Workspace survival shard never matches the bookkeeping lookup for Workspace survival (ubuntu-latest).
+    name: Workspace survival shard (${{ matrix.os }}, shard ${{ matrix.shard }} of 3)
     runs-on: ${{ matrix.os }}
     permissions:
       contents: read
@@ -33,6 +34,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest]
+        shard: [1, 2, 3]
 
     steps:
       - name: Record job start time
@@ -47,8 +49,9 @@ jobs:
         id: bookkeeping
         uses: ./.github/actions/bookkeeping-gate
         with:
-          job-name: Workspace survival
-          os: ${{ matrix.os }}
+          job-name: Workspace survival shard
+          os: shard ${{ matrix.shard }} of 3
+          required-legs: shard 1 of 3,shard 2 of 3,shard 3 of 3
 
       - name: Install uv
         if: steps.bookkeeping.outputs.skip != 'true'
@@ -63,7 +66,9 @@ jobs:
           PYTHONDONTWRITEBYTECODE: "1"
         run: |
           uv sync --locked
-          time uv run pytest -v -l -rP --tb=short -m stress apps/sandbox-executor/tests/test_workspace_survival_stress.py --junitxml=stress-report.xml
+          uv run pytest --collect-only -q -m "not integration_test and not stress" apps/sandbox-executor/tests > survival-collection.txt
+          python3 scripts/unit_test_shard.py --shard "${{ matrix.shard }}" --shards 3 --timings scripts/unit_test_timings.json --summary-out survival-shard-summary.json < survival-collection.txt > survival-shard-files.txt
+          SURVIVAL_SHARD_FILES="$PWD/survival-shard-files.txt" SURVIVAL_CHILD_JUNIT="$PWD/survival-child-report.xml" time uv run pytest -v -l -rP --tb=short apps/sandbox-executor/tests/test_workspace_survival_stress.py apps/sandbox-executor/tests/test_stress_support.py -k "test_suite_run_from_live_executor_workspace_preserves_workspace_and_history or test_survival_check" --junitxml=stress-report.xml
 
       - name: Assert the stress suite really ran
         if: steps.bookkeeping.outputs.skip != 'true'
@@ -80,6 +85,11 @@ jobs:
           names = {case.get("name") for case in root.iter("testcase")}
           expected = {
               "test_suite_run_from_live_executor_workspace_preserves_workspace_and_history",
+              "test_survival_check_is_clean_for_a_hermetic_child",
+              "test_survival_check_fails_when_the_workspace_or_its_head_is_removed[git-removed]",
+              "test_survival_check_fails_when_the_workspace_or_its_head_is_removed[head-moved]",
+              "test_survival_check_fails_when_the_workspace_or_its_head_is_removed[head-removed]",
+              "test_survival_check_fails_when_the_workspace_or_its_head_is_removed[workspace-removed]",
           }
 
           print(f"stress report: {totals}, tests: {sorted(names)}")
@@ -91,6 +101,23 @@ jobs:
               sys.exit("a stress test failed or errored")
           PY
 
+      - name: Record shard manifest
+        run: |
+          python3 scripts/ci_shard_rollup.py record-shard \
+            --shard "${{ matrix.shard }}" --shards 3 \
+            --skipped "${{ steps.bookkeeping.outputs.skip }}" \
+            --summary survival-shard-summary.json \
+            --junit survival-child-report.xml \
+            --output "shard-manifest/shard-${{ matrix.shard }}.json"
+
+      - name: Upload shard manifest
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # why: v4
+        with:
+          name: survival-shard-manifest-${{ matrix.shard }}
+          path: shard-manifest/shard-${{ matrix.shard }}.json
+          retention-days: 1
+          if-no-files-found: error
+
       - name: Timing gate
         if: steps.bookkeeping.outputs.skip != 'true'
         env:
@@ -99,7 +126,7 @@ jobs:
           TIMING_OVERRIDE: ${{ contains(github.event.pull_request.labels.*.name, 'timing-regression-accepted') }}
         run: |
           python3 scripts/ci_timing_gate.py "$TIMING_MODE" \
-            --workflow test-stress --job workspace-survival --os "${{ matrix.os }}" --start "$CI_TIMING_START" \
+            --workflow test-stress --job "workspace-survival-shard-${{ matrix.shard }}" --os "${{ matrix.os }}" --start "$CI_TIMING_START" \
             --runs 5 --tolerance 0.5 --min-delta 120 --ceiling 900 \
             --ceiling-advisory true \
             --junit stress-report.xml --repo "$GITHUB_REPOSITORY" --output ci-timing/record.json \
@@ -109,7 +136,7 @@ jobs:
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # why: v4
         with:
-          name: ci-timing-test-stress-workspace-survival-${{ matrix.os }}
+          name: ci-timing-test-stress-workspace-survival-shard-${{ matrix.shard }}-${{ matrix.os }}
           path: ci-timing/record.json
           retention-days: 30
           if-no-files-found: ${{ steps.bookkeeping.outputs.skip != 'true' && 'error' || 'ignore' }}
@@ -117,6 +144,33 @@ jobs:
       - name: Full run completed
         if: steps.bookkeeping.outputs.skip != 'true'
         run: echo "Every step of the full run passed."
+
+  workspace-survival:
+    name: Workspace survival (ubuntu-latest)
+    needs: workspace-survival-shard
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # why: v7
+
+      - name: Verify shard roll-up
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NEEDS_RESULT: ${{ needs.workspace-survival-shard.result }}
+        run: |
+          mkdir -p shard-manifests
+          if [ "${NEEDS_RESULT}" = "success" ]; then
+            gh run download "$GITHUB_RUN_ID" --pattern "survival-shard-manifest-*" --dir shard-manifests
+          fi
+          python3 scripts/ci_shard_rollup.py verify \
+            --needs-result "${NEEDS_RESULT}" \
+            --shards 3 \
+            --manifests-dir shard-manifests
 
   hermetic-canary-guard:
     name: Hermetic canary guard

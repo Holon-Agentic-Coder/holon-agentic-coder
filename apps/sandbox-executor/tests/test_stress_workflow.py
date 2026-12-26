@@ -14,26 +14,41 @@ class StressJobSpec:
     display_name: str
     pytest_step: str
     test_file: str
-    expected_test: str
+    expected_tests: tuple[str, ...]
     artifact_name: str
+    timing_job_flag: str
+    sharded: bool = False
 
+
+SURVIVAL_EXPECTED_TESTS = (
+    "test_suite_run_from_live_executor_workspace_preserves_workspace_and_history",
+    "test_survival_check_is_clean_for_a_hermetic_child",
+    "test_survival_check_fails_when_the_workspace_or_its_head_is_removed[git-removed]",
+    "test_survival_check_fails_when_the_workspace_or_its_head_is_removed[head-moved]",
+    "test_survival_check_fails_when_the_workspace_or_its_head_is_removed[head-removed]",
+    "test_survival_check_fails_when_the_workspace_or_its_head_is_removed[workspace-removed]",
+)
 
 STRESS_JOBS = (
     StressJobSpec(
-        job_key="workspace-survival",
-        display_name="Workspace survival",
+        job_key="workspace-survival-shard",
+        display_name="Workspace survival shard (${{ matrix.os }}, shard ${{ matrix.shard }} of 3)",
         pytest_step="Run workspace-survival stress suite",
         test_file="apps/sandbox-executor/tests/test_workspace_survival_stress.py",
-        expected_test="test_suite_run_from_live_executor_workspace_preserves_workspace_and_history",
-        artifact_name="ci-timing-test-stress-workspace-survival-${{ matrix.os }}",
+        expected_tests=SURVIVAL_EXPECTED_TESTS,
+        artifact_name="ci-timing-test-stress-workspace-survival-shard-${{ matrix.shard }}-${{ matrix.os }}",
+        timing_job_flag='--job "workspace-survival-shard-${{ matrix.shard }}"',
+        sharded=True,
     ),
     StressJobSpec(
         job_key="hermetic-canary-guard",
         display_name="Hermetic canary guard",
         pytest_step="Run hermetic-canary-guard stress suite",
         test_file="apps/sandbox-executor/tests/test_sandbox_hermetic_guard.py",
-        expected_test="test_canary_workspace_survives_entrypoint_tests",
+        expected_tests=("test_canary_workspace_survives_entrypoint_tests",),
         artifact_name="ci-timing-test-stress-hermetic-canary-guard-${{ matrix.os }}",
+        timing_job_flag="--job hermetic-canary-guard",
+        sharded=False,
     ),
 )
 
@@ -82,6 +97,8 @@ def _validate_job_header(lines: list[str], spec: StressJobSpec) -> None:
     assert f"    name: {spec.display_name}" in lines
     assert "    runs-on: ${{ matrix.os }}" in lines
     assert "        os: [ubuntu-latest]" in lines
+    if spec.sharded:
+        assert "        shard: [1, 2, 3]" in lines
     assert not any(line.startswith("    needs:") for line in lines), (
         f"{spec.job_key} must run in parallel without needs"
     )
@@ -89,21 +106,28 @@ def _validate_job_header(lines: list[str], spec: StressJobSpec) -> None:
 
 def _validate_pytest_and_guard(steps_by_name: dict[str, Step], spec: StressJobSpec, other: StressJobSpec) -> None:
     pytest_step = steps_by_name[spec.pytest_step]
-    assert "-m stress" in pytest_step.text
     assert "--junitxml=stress-report.xml" in pytest_step.text
     assert spec.test_file in pytest_step.text
     assert other.test_file not in pytest_step.text
+    if spec.sharded:
+        assert "scripts/unit_test_shard.py" in pytest_step.text
+        assert "--timings scripts/unit_test_timings.json" in pytest_step.text
+        assert "apps/sandbox-executor/tests/test_stress_support.py" in pytest_step.text
+    else:
+        assert "-m stress" in pytest_step.text
 
     guard_step = steps_by_name["Assert the stress suite really ran"]
-    assert spec.expected_test in guard_step.text
-    assert other.expected_test not in guard_step.text
+    for expected in spec.expected_tests:
+        assert expected in guard_step.text
+    for unexpected in other.expected_tests:
+        assert unexpected not in guard_step.text
     for token in GUARD_TOKENS:
         assert token in guard_step.text
 
 
 def _validate_timing_and_upload(steps_by_name: dict[str, Step], spec: StressJobSpec) -> None:
     timing_step = steps_by_name["Timing gate"]
-    assert f"--job {spec.job_key}" in timing_step.text
+    assert spec.timing_job_flag in timing_step.text
     assert "--ceiling 900" in timing_step.text
     assert "--ceiling-advisory true" in timing_step.text
 
@@ -111,9 +135,20 @@ def _validate_timing_and_upload(steps_by_name: dict[str, Step], spec: StressJobS
     assert f"name: {spec.artifact_name}" in upload_step.text
 
 
+def _validate_rollup(text: str) -> None:
+    lines = job_lines(text, "workspace-survival")
+    assert "    name: Workspace survival (ubuntu-latest)" in lines
+    assert "    needs: workspace-survival-shard" in lines
+    assert "    if: ${{ always() }}" in lines
+    steps = {step.name: step for step in split_steps(text, "workspace-survival")}
+    verify_step = steps["Verify shard roll-up"]
+    assert "python3 scripts/ci_shard_rollup.py verify" in verify_step.text
+    assert "NEEDS_RESULT: ${{ needs.workspace-survival-shard.result }}" in verify_step.text
+
+
 def validate_stress_workflow(text: str) -> None:
-    expected_keys = [spec.job_key for spec in STRESS_JOBS]
-    assert _job_keys(text) == expected_keys
+    assert _job_keys(text) == ["workspace-survival-shard", "workspace-survival", "hermetic-canary-guard"]
+    _validate_rollup(text)
 
     artifacts: set[str] = set()
     for spec in STRESS_JOBS:
@@ -128,9 +163,8 @@ def validate_stress_workflow(text: str) -> None:
     assert len(artifacts) == len(STRESS_JOBS)
 
 
-def test_stress_workflow_runs_two_parallel_isolated_jobs() -> None:
+def test_stress_workflow_runs_sharded_survival_with_rollup_and_parallel_canary() -> None:
     workflow = (WORKFLOWS / "test-stress.yml").read_text(encoding="utf-8")
-    assert _job_keys(workflow) == ["workspace-survival", "hermetic-canary-guard"]
     validate_stress_workflow(workflow)
 
 

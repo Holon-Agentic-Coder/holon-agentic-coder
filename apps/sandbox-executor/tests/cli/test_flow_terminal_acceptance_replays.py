@@ -29,6 +29,7 @@ pytestmark = pytest.mark.usefixtures("sandboxed_clean_reviewers")
 APP = "apps/sandbox-executor/"
 SRC = f"{APP}src/sandbox_executor/"
 TESTS = f"{APP}tests/"
+COMMENTS_ENDPOINT = "repos/{owner}/{repo}/issues/comments"
 UNMET_SUMMARY = "Acceptance criterion unmet: "
 RUNNER_CRASH = TurnResult(returncode=3, stderr="the runner crashed")
 RUNNER_ANSWERS = TurnResult(returncode=0)
@@ -449,6 +450,32 @@ def test_red_ci_at_a_new_head_after_a_finished_pipeline_removes_the_engine_tick(
     assert f"- [ ] {CI_ONLY}" in gh.issue_body
     assert "PR #42 at head `def5678`" in gh.issue_comments[0]["body"]
     assert f"- met: {CI_ONLY}" not in gh.issue_comments[0]["body"]
+
+
+@pytest.mark.parametrize("source", ["body", "comment"])
+@pytest.mark.parametrize("rollback_fails", [False, True])
+def test_a_failed_checkbox_rollback_is_named_in_the_recorded_cause(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source: str, rollback_fails: bool
+) -> None:
+    unticked = f"- [ ] {BEHAVIOUR}\n"
+    in_comment = [{"id": 77, "body": f"## Acceptance\n\n{unticked}"}]
+    gh = HeadFakeGh("abc1234", issue_body=unticked if source == "body" else "No list here\n")
+    gh.issue_comments = in_comment if source == "comment" else []
+    rollback = (
+        ("issue", "edit", "1843", "--body", unticked)
+        if source == "body"
+        else ("api", "-X", "PATCH", f"{COMMENTS_ENDPOINT}/77", "-f", f"body={in_comment[0]['body']}")
+    )
+    gh.failing_commands = (("issue", "comment", "1843"), *((rollback,) if rollback_fails else ()))
+    met = _recorded_context(tmp_path, "abc1234", [CriterionVerdict(BEHAVIOUR, MET, "ok", ("src/feature.py",))])
+
+    exit_code, state = _gate(monkeypatch, tmp_path, gh, met)
+
+    expected = "the resolution comment failed" + (" and the checkbox rollback failed" if rollback_fails else "")
+    assert exit_code == 1
+    assert state["acceptance_verification"]["cause"].endswith(f": {expected}")
+    edited = gh.issue_body if source == "body" else gh.issue_comments[0]["body"]
+    assert f"- [{'x' if rollback_fails else ' '}] {BEHAVIOUR}" in edited
 
 
 @pytest.mark.parametrize("bucket", ["fail", "pass"], ids=["red_ci", "green_ci_without_a_record_of_the_head"])

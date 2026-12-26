@@ -214,10 +214,13 @@ def normalised_evidence_item(item: str) -> str:
     return str(PurePosixPath(unsuffixed)) if unsuffixed else ""
 
 
-def _is_same_evidence(item: str, other: str) -> bool:
+def _is_already_named(item: str, named: str) -> bool:
+    item_parts, named_parts = normalised_evidence_item(item).split("::"), normalised_evidence_item(named).split("::")
+    # why: a node id names its file and its class too, while a test in a file named earlier is a narrower, new proof
+    if named_parts[: len(item_parts)] == item_parts:
+        return True
     # why: a bare test name is the tail of its own node id, so both spellings name one test
-    parts = (normalised_evidence_item(item).split("::"), normalised_evidence_item(other).split("::"))
-    shorter, longer = sorted(parts, key=len)
+    shorter, longer = sorted((item_parts, named_parts), key=len)
     return longer[-len(shorter) :] == shorter
 
 
@@ -301,7 +304,7 @@ def repeats_earlier_met_report(
     if earlier_items is None:
         return False
     named_earlier = tuple(earlier_items)
-    new_items = [item for item in cited if not any(_is_same_evidence(item, named) for named in named_earlier)]
+    new_items = [item for item in cited if not any(_is_already_named(item, named) for named in named_earlier)]
     if evidence_exists_at_head is None:
         return True
     return not any(evidence_exists_at_head(item) for item in new_items)

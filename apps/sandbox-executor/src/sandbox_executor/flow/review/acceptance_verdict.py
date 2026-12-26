@@ -37,9 +37,9 @@ _CI_COMMAND = (
     r"|(?:npx\s+)?prettier(?:\s+(?:--)?check)?)"
 )
 _CI_NAMED_CHECK = (
-    r"(?:(?:pytest|test|ci|lint|linting|type|docs)\s+(?:suites?|checks?|tasks?|jobs?|pipelines?|workflows?|runs?)"
+    r"(?:(?:pytest|test|ci|lint|linting|type|docs|docs\s+lint|format|formatting)\s+(?:suites?|checks?|tasks?|jobs?|pipelines?|workflows?|runs?)"
     r"|ci\s+tests?|test/ci(?:\s+checks?)?"
-    r"|tests?|suites?|ci|lint|linting|linters|typecheck|checks)"
+    r"|tests?|suites?|ci|(?:docs\s+)?lint|linting|linters|typecheck|formatting|checks)"
 )
 _CI_PYTEST = r"(?:uv\s+run\s+)?pytest"
 _PYTEST_OPTION_WITH_VALUE = r"-[kmnp]\s+(?:'[^']*'|\"[^\"]*\"|[a-z0-9_.:]+)"
@@ -68,33 +68,42 @@ _CI_TOOL = (
     rf"(?:{_CI_COMMAND}|{_CI_PYTEST}(?:\s+{_PYTEST_ARGUMENT})*)"
 )
 _CI_TOOL_RE = re.compile(_CI_TOOL)
-_QUOTED_TOOL_RE = re.compile(
-    r"(?P<quote>['\"])\s*(?P<tool>(?:uv run|npx|pytest|ruff|prettier|mypy)\b.*?)(?P=quote)", re.IGNORECASE
-)
+_TOOL_START = r"(?:uv run|npx|pytest|ruff|prettier|mypy)\b"
+_QUOTED_TOOL_RE = re.compile(rf"(?P<quote>['\"])\s*(?P<tool>{_TOOL_START}.*?)(?P=quote)", re.IGNORECASE)
+_BRACKETED_TOOL_RE = re.compile(rf"\(\s*(?:(?:via|with|under|using)\s+)?(?P<tool>{_TOOL_START}[^()]*)\)", re.IGNORECASE)
+_COLON_BEFORE_TOOL_RE = re.compile(rf":\s+(?={_TOOL_START})", re.IGNORECASE)
 _CI_CLAUSE_SEPARATOR_RE = re.compile(r"\s*(?:[,;]|\.(?=\s))\s*(?:and\s+)?|\s*&&\s*|\s+and\s+", re.IGNORECASE)
 _BY_TOOL = rf"(?:via|with|under|using)\s+{_CI_TOOL}"
 _FOR_NAMED_TESTS = (
     rf"(?:for|on)\s+(?:the\s+)?(?:(?:full|whole|existing|affected|targeted|listed|touched|changed|{_SUITE_KIND})\s+)*"
     r"(?:tests?|suites?|(?:test\s+)?files?)"
 )
+_PULL_REQUEST = r"(?:pr|pull\s+request)"
+_ON_JUDGED_HEAD = (
+    rf"(?:(?:on|at)\s+(?:the|this)\s+(?:(?:judged|final|{_PULL_REQUEST})\s+)?head"
+    rf"(?:\s+of\s+(?:the|this)\s+{_PULL_REQUEST})?"
+    rf"|(?:on|in|for)\s+(?:the|this)\s+{_PULL_REQUEST}(?!\s+head))"
+)
 _CI_PASS_RE = re.compile(
-    r"(?:^|\s+)(?:(?:must|should|shall|will)\s+)?(?:still\s+)?(?:"
+    r"(?:^|\s+)(?:all\s+)?(?:(?:must|should|shall|will)\s+)?(?:still\s+)?(?:continues?\s+to\s+)?(?:"
     r"pass|passes|passing|passed|succeed|succeeds|succeeding|succeeded"
-    r"|(?:(?:is|are|be|stay|stays|remain|remains)\s+)?(?:green|passing|clean)"
+    r"|(?:(?:is|are|be|stay|stays|remain|remains|keep|keeps)\s+)?(?:green|passing|clean)"
     rf")(?:\s+(?:cleanly|without\s+(?:any\s+)?(?:errors?|failures?|regressions?)"
     r"|with\s+(?:zero|no)\s+(?:errors?|failures?|regressions?)"
-    rf"|(?P<tool>{_BY_TOOL})|{_IN_PATH}|{_FOR_NAMED_TESTS}|(?:in|on)\s+ci|on\s+the\s+(?:pr|pull\s+request)(?:\s+head)?))*$"
+    rf"|(?P<tool>{_BY_TOOL})|{_IN_PATH}|{_FOR_NAMED_TESTS}|(?:in|on)\s+ci|{_ON_JUDGED_HEAD}))*$"
 )
 _TEST_KINDS = frozenset({"unit", "integration"})
 LEADING_DOT_SEGMENTS_RE = re.compile(r"^(?:\.*/)+")
 _CI_RUN_RE = re.compile(rf"\s+(?:(?:are\s+)?run\s+)?{_BY_TOOL}$")
+_SUBJECT_SCOPE_RE = re.compile(rf"\s+(?:(?:run\s+)?{_BY_TOOL}|(?:in|on)\s+ci|{_ON_JUDGED_HEAD})$")
 
 
 def _criterion_clauses(text: str) -> list[str]:
     single_spaced = " ".join(text.replace("`", " ").strip().rstrip(".").split())
     # why: a removed quote leaves a space, so a path never joins the slash or the full stop that follows it
-    unquoted = _QUOTED_TOOL_RE.sub(r" \g<tool> ", single_spaced)
-    return _CI_CLAUSE_SEPARATOR_RE.split(" ".join(unquoted.split()))
+    unquoted = " ".join(_QUOTED_TOOL_RE.sub(r" \g<tool> ", single_spaced).split())
+    introduced = _COLON_BEFORE_TOOL_RE.sub(" via ", _BRACKETED_TOOL_RE.sub(r" via \g<tool> ", unquoted))
+    return _CI_CLAUSE_SEPARATOR_RE.split(" ".join(introduced.split()))
 
 
 def _names_ci_work(subject: str, *, shares_later_noun: bool) -> bool:
@@ -109,7 +118,8 @@ def is_ci_passing_criterion(text: str) -> bool:
     for clause in _criterion_clauses(_EARLIER_JOINED_KIND_RE.sub("", lowered)):
         passes = _CI_PASS_RE.search(clause)
         predicate = passes or _CI_RUN_RE.search(clause)
-        subject = _CI_QUALIFIER_RE.sub("", clause if predicate is None else clause[: predicate.start()])
+        named = clause if predicate is None else clause[: predicate.start()]
+        subject = _CI_QUALIFIER_RE.sub("", _SUBJECT_SCOPE_RE.sub("", named))
         repeats_predicate = passes is not None and not subject and asks_to_pass
         if not (repeats_predicate or _names_ci_work(subject, shares_later_noun=predicate is None)):
             return False

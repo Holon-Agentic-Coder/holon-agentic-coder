@@ -255,6 +255,9 @@ def test_repeats_earlier_met_report_rejects_invented_test_and_accepts_existing(e
         ("tests/test_feature.py::test_feature_runs", "test_feature_runs"),
         ("test_in_class", "tests/test_feature.py::TestSuite::test_in_class[case]"),
         ("tests/test_feature.py::TestSuite::test_in_class", "TestSuite::test_in_class"),
+        ("tests/test_feature.py::test_feature_runs", "tests/test_feature.py"),
+        ("tests/test_feature.py::TestSuite::test_in_class[case]", "./tests/test_feature.py:3"),
+        ("tests/test_feature.py::TestSuite::test_in_class", "tests/test_feature.py::TestSuite"),
     ],
 )
 def test_a_respelled_earlier_item_is_not_new_evidence(
@@ -268,6 +271,27 @@ def test_a_respelled_earlier_item_is_not_new_evidence(
     assert repeats_earlier_met_report("Feature works", (respelled,), earlier, evidence_exists_at_head=exists)
     assert not repeats_earlier_met_report(
         "Feature works", (respelled, "src/keep.py:1"), earlier, evidence_exists_at_head=exists
+    )
+
+
+@pytest.mark.parametrize(
+    ("earlier_item", "narrower"),
+    [
+        ("tests/test_feature.py", "tests/test_feature.py::test_feature_runs"),
+        ("tests/test_feature.py::TestSuite", "tests/test_feature.py::TestSuite::test_in_class"),
+        ("tests/test_feature.py::test_feature_runs", "tests/test_feature.py::TestSuite"),
+    ],
+)
+def test_a_test_inside_an_earlier_named_file_or_class_is_new_evidence(
+    evidence_repo: tuple[Path, str], earlier_item: str, narrower: str
+) -> None:
+    repo, head = evidence_repo
+
+    assert not repeats_earlier_met_report(
+        "Feature works",
+        (narrower,),
+        {"Feature works": [earlier_item]},
+        evidence_exists_at_head=_evidence_check(repo, head),
     )
 
 
@@ -458,6 +482,37 @@ def test_acceptance_record_reusable_rejects_legacy_met_without_evidence_key() ->
         ("uv run pytest passes for the flow suites.", True),
         ("All tests pass via 'uv run pytest', and lint passes for the changed files.", True),
         ("All tests pass via 'uv run pytest', and ruff lint passes for the changed files.", True),
+        ("All tests pass ('uv run pytest')", True),
+        ("The test suite (`uv run pytest`) passes.", True),
+        ("All tests pass (via 'uv run pytest', 'uv run task lint').", True),
+        ("All tests pass: `uv run pytest` and `uv run task lint`.", True),
+        ("All tests pass (uv run pytest) on the judged head, and CI is green.", True),
+        ("CI passes on the judged head", True),
+        ("CI is green on the final head of this pull request.", True),
+        ("All CI checks pass for this PR", True),
+        ("All CI checks on this PR pass.", True),
+        ("All tests in CI pass", True),
+        ("Unit tests, lint and docs lint pass", True),
+        ("Unit tests, lint and docs lint all pass.", True),
+        ("Tests, linting and formatting pass", True),
+        ("The format check and the docs lint check pass", True),
+        ("All existing tests continue to pass.", True),
+        ("Every existing test continues to pass", True),
+        ("The existing tests keep passing", True),
+        ("Full uv run pytest and uv run task lint pass.", True),
+        ("All tests pass (see the parked card)", False),
+        ("All tests pass ('uv run pytest' on the parked card)", False),
+        ("All tests pass: the card is moved", False),
+        ("All tests pass: pytest failures in the resolver are named", False),
+        ("The parked card (uv run pytest) passes", False),
+        ("CI passes on the head of main", False),
+        ("CI passes on the merged head", False),
+        ("CI passes on an earlier head", False),
+        ("CI passes for this card", False),
+        ("The docs pass", False),
+        ("The format passes", False),
+        ("Formatting of the card passes", False),
+        ("The parked cards continue to pass", False),
         ("All unit and CLI pass", False),
         ("The CLI and lint pass", False),
         ("The CLI passes", False),
@@ -537,6 +592,11 @@ def test_is_ci_passing_criterion_counterexamples(criterion: str, expected: bool)
         "tests pass" + " in tests/flow for the full flow suite" * 1000 + " ?",
         "unit, " * 2000 + "cli ? pass",
         "tests" + " && tests" * 2000 + " ? pass",
+        "tests pass " + "(pytest " * 2000,
+        "tests pass" + " (pytest)" * 2000 + " ?",
+        "tests pass" + ": pytest" * 2000 + " ?",
+        "tests pass" + " on the head of this pr" * 2000 + " ?",
+        "tests" + " on this pr" * 2000 + " ? pass",
     ],
     ids=[
         "no_predicate",
@@ -560,6 +620,11 @@ def test_is_ci_passing_criterion_counterexamples(criterion: str, expected: bool)
         "long_predicate_scopes",
         "long_test_kinds",
         "long_ampersands",
+        "long_unclosed_brackets",
+        "long_bracketed_tools",
+        "long_colons",
+        "long_heads",
+        "long_subject_scopes",
     ],
 )
 def test_a_long_near_miss_ci_criterion_is_rejected_promptly(criterion: str) -> None:
@@ -715,6 +780,8 @@ def test_ci_only_criterion_is_met_by_green_ci_only_when_each_test_it_names_exist
         "All tests in {} pass.",
         "All tests in `{}` pass via 'uv run pytest'.",
         "`uv run pytest` passes in {}, and CI is green.",
+        "All tests pass ('uv run pytest {}').",
+        "All tests pass: `uv run pytest {}`.",
     ],
 )
 @pytest.mark.parametrize(

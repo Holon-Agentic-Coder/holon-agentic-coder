@@ -77,9 +77,13 @@ def sync_checkbox_lines(
     return _apply_line_edits(fresh_body, tick_indices, untick_indices)
 
 
-def rollback_checkbox_edits(adapter: GitHubAdapter, issue_number: int, edit_log: CheckboxEditLog) -> None:
+def rollback_checkbox_edits(adapter: GitHubAdapter, issue_number: int, edit_log: CheckboxEditLog) -> bool:
+    restored = True
     # why: a tick without its resolution comment has no proof, and an untick without it reads as a person's untick
     if edit_log.issue_body_before_edit is not None:
-        adapter.gh(["issue", "edit", str(issue_number), "--body", edit_log.issue_body_before_edit])
+        edited = adapter.gh(["issue", "edit", str(issue_number), "--body", edit_log.issue_body_before_edit])
+        restored = edited.returncode == 0
     for cid, body_before_edit in edit_log.comment_bodies_before_edit.items():
-        adapter.gh(["api", "-X", "PATCH", f"{_COMMENTS_ENDPOINT}/{cid}", "-f", f"body={body_before_edit}"])
+        patched = adapter.gh(["api", "-X", "PATCH", f"{_COMMENTS_ENDPOINT}/{cid}", "-f", f"body={body_before_edit}"])
+        restored = restored and patched.returncode == 0
+    return restored

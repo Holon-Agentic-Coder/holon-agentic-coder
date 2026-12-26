@@ -71,6 +71,7 @@ from sandbox_executor.redaction import redact_agent_secrets
 
 _COMMENTS_ENDPOINT = "repos/{owner}/{repo}/issues/comments"
 STALE_TICK_ERROR = "stale_tick_error"
+ROLLBACK_FAILED_CAUSE = "the checkbox rollback failed"
 
 # why: _flow_terminal_card_move still imports the old private name.
 _resolve_issue_number = resolve_issue_number
@@ -199,16 +200,19 @@ def _read_pull_request_url(adapter: GitHubAdapter, pr_number: str) -> str | None
     return url.strip() if isinstance(url, str) and url.strip() else None
 
 
+def _cause_after_rollback(target: _SyncTarget, edit_log: CheckboxEditLog, cause: str) -> str:
+    restored = rollback_checkbox_edits(target.adapter, target.issue_number, edit_log)
+    return cause if restored else f"{cause} and {ROLLBACK_FAILED_CAUSE}"
+
+
 def _record_with_section(target: _SyncTarget, evaluated: list[dict[str, Any]], section: str | None) -> str | None:
     edit_log = CheckboxEditLog()
     if engine_write_failure := _write_engine_changes(target, evaluated, section, edit_log):
         return engine_write_failure
     if not _sync_comment_boxes(target, evaluated, edit_log):
-        rollback_checkbox_edits(target.adapter, target.issue_number, edit_log)
-        return "a comment tick failed"
+        return _cause_after_rollback(target, edit_log, "a comment tick failed")
     if not _sync_resolution_comment(target, evaluated):
-        rollback_checkbox_edits(target.adapter, target.issue_number, edit_log)
-        return "the resolution comment failed"
+        return _cause_after_rollback(target, edit_log, "the resolution comment failed")
     return None
 
 

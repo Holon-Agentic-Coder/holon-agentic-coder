@@ -333,12 +333,16 @@ code, a pending row and a run that never completed are measured again. When a ne
 committed in the same process, any attached background measurement of an earlier code state is closed and detached so
 the new head receives its own full measurement.
 
-**Integrity boundary (residual limitation).** Cross-source checks between the process exit code, stdout summary lines,
-and the per-run nonce-tagged runner record reject a measured test that writes to the result file, prints a forged
-summary, or tampers with `PYTEST_ADDOPTS`. Because the measured tests run without OS-level user or process isolation
-from the flow process, an adversarial test with the same OS rights as the flow could still hook pytest internals in
-memory or modify writable files owned by the same OS user (such as the ledger or temporary record directory outside the
-plugin's tamper check); closing that residual risk requires OS-level isolation.
+**Integrity boundary (residual limitation).** To capture the per-run nonce-tagged runner record, the background suite
+overlays `PYTHONPATH` and `PYTEST_ADDOPTS` on the spawned command, which affects `uv`, `taskipy` (`task`), the `pytest`
+controller, `pytest-xdist` workers, and nested Python or `pytest` test subprocesses; the temporary plugin strips its
+`PYTHONPATH` entry and `-p` option during the controller's `pytest_configure` before workers or nested test subprocesses
+start so only the outer `pytest` controller writes `run-record.json`. Cross-source checks between the process exit code,
+stdout summary lines, and the per-run nonce-tagged runner record reject a measured test that writes to the result file,
+prints a forged summary, or tampers with `PYTEST_ADDOPTS`. Because the measured tests run without OS-level user or
+process isolation from the flow process, an adversarial test with the same OS rights as the flow could still hook pytest
+internals in memory or modify writable files owned by the same OS user (such as the ledger or temporary record directory
+outside the plugin's tamper check); closing that residual risk requires OS-level isolation.
 
 The run writes a record with the measured commit and the checkout path to the worktree's git directory before it creates
 the checkout and before it waits for a full-suite slot; the record gains the process id and the process start time when

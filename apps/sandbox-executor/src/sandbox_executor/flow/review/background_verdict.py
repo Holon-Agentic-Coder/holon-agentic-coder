@@ -149,16 +149,22 @@ def _rerun_event_passed(event: Mapping[str, Any], failed_ids: tuple[str, ...]) -
     return rerun_id
 
 
+def _failed_event_ids(event: Mapping[str, Any], passed_rerun_ids: set[str]) -> tuple[bool, tuple[str, ...]]:
+    action = event.get("action")
+    if action == _RERUN_FAILED:
+        return True, _ids_of(event.get("rerun_not_passed_ids")) or _ids_of(event.get("rerun_test_ids")) or ()
+    rerun_id = event.get("rerun_id")
+    if action == _RERUN_STARTED and (not isinstance(rerun_id, str) or rerun_id not in passed_rerun_ids):
+        return True, _ids_of(event.get("rerun_test_ids")) or ()
+    return False, ()
+
+
 def _event_failed_rerun_ids(
     failed_row: Mapping[str, Any], rerun_events: Iterable[Mapping[str, Any]]
 ) -> tuple[str, ...]:
-    measurement_id = _measurement_id(failed_row)
-    if not measurement_id:
-        return ()
-    head_sha = failed_row.get("head_sha")
-    matching = [
-        event for event in rerun_events if event.get("rerun_of") == measurement_id and event.get("head_sha") == head_sha
-    ]
+    mid = _measurement_id(failed_row)
+    head = failed_row.get("head_sha")
+    matching = [e for e in rerun_events if mid and e.get("rerun_of") == mid and e.get("head_sha") == head]
     if not matching:
         return ()
     failed_ids = _ids_of(failed_row.get("test_failing_ids")) or ()
@@ -166,17 +172,10 @@ def _event_failed_rerun_ids(
     recorded: list[str] = []
     any_failed = False
     for event in matching:
-        action = event.get("action")
-        rerun_id = event.get("rerun_id")
-        if action == _RERUN_FAILED:
-            any_failed = True
-            recorded.extend(_ids_of(event.get("rerun_not_passed_ids")) or _ids_of(event.get("rerun_test_ids")) or ())
-        elif action == _RERUN_STARTED and (not isinstance(rerun_id, str) or rerun_id not in passed_rerun_ids):
-            any_failed = True
-            recorded.extend(_ids_of(event.get("rerun_test_ids")) or ())
-    if not any_failed:
-        return ()
-    return tuple(dict.fromkeys(recorded)) or failed_ids or (_UNNAMED_ID,)
+        failed, ids = _failed_event_ids(event, passed_rerun_ids)
+        any_failed = any_failed or failed
+        recorded.extend(ids)
+    return (tuple(dict.fromkeys(recorded)) or failed_ids or (_UNNAMED_ID,)) if any_failed else ()
 
 
 def _failed_rerun_ids(
@@ -218,6 +217,27 @@ def _latest_of(rows: Iterable[Mapping[str, Any]]) -> Mapping[str, Any] | None:
     return max(items, key=_revision_key)[1] if items else None
 
 
+def _failed_rerun_decision(
+    failed_rows: list[Mapping[str, Any]], all_rows: list[Mapping[str, Any]], events: tuple[Mapping[str, Any], ...]
+) -> _CommitDecision | None:
+    failed_reruns = [(row, ids) for row in failed_rows if (ids := _failed_rerun_ids(row, all_rows, events))]
+    if not failed_reruns:
+        return None
+    latest_failed = _latest_of(row for row, _ids in failed_reruns)
+    assert latest_failed is not None
+    ids = next(ids for row, ids in failed_reruns if row is latest_failed)
+    return _CommitDecision(latest_failed, passed=False, rerun_failed_ids=ids)
+
+
+def _flaky_commit_decision(
+    failed_rows: list[Mapping[str, Any]], all_rows: list[Mapping[str, Any]]
+) -> _CommitDecision | None:
+    latest_flaky = _latest_of(row for row in all_rows if any(_flaky_link(failed, row) for failed in failed_rows))
+    if latest_flaky is None:
+        return None
+    return _CommitDecision(latest_flaky, passed=True, flaky_ids=_ids_of(latest_flaky.get("flaky_test_ids")) or ())
+
+
 def _commit_verdict(
     rows: Iterable[Mapping[str, Any]], rerun_events: Iterable[Mapping[str, Any]] = ()
 ) -> _CommitDecision | None:
@@ -226,12 +246,8 @@ def _commit_verdict(
     failed_rows = [row for row in all_rows if _row_class(row) == _ROW_FAILED]
     passing_rows = [row for row in all_rows if _row_class(row) == _ROW_PASSED]
     if failed_rows:
-        failed_reruns = [(row, ids) for row in failed_rows if (ids := _failed_rerun_ids(row, all_rows, events))]
-        if failed_reruns:
-            latest_failed = _latest_of(row for row, _ids in failed_reruns)
-            assert latest_failed is not None
-            ids = next(ids for row, ids in failed_reruns if row is latest_failed)
-            return _CommitDecision(latest_failed, passed=False, rerun_failed_ids=ids)
+        if (decision := _failed_rerun_decision(failed_rows, all_rows, events)) is not None:
+            return decision
         unresolved = [row for row in failed_rows if not _passed(_row_facts(row, all_rows, events))]
         if unresolved:
             latest_unresolved = _latest_of(unresolved)
@@ -239,12 +255,8 @@ def _commit_verdict(
             # why: a passing row next to an unresolved failed row for the same commit never overrides the failure.
             blocked_ids = (_ids_of(latest_unresolved.get("test_failing_ids")) or (_UNNAMED_ID,)) if passing_rows else ()
             return _CommitDecision(latest_unresolved, passed=False, rerun_failed_ids=blocked_ids)
-        flaky_rows = [row for row in all_rows if any(_flaky_link(failed, row) for failed in failed_rows)]
-        latest_flaky = _latest_of(flaky_rows)
-        if latest_flaky is not None:
-            return _CommitDecision(
-                latest_flaky, passed=True, flaky_ids=_ids_of(latest_flaky.get("flaky_test_ids")) or ()
-            )
+        if (flaky := _flaky_commit_decision(failed_rows, all_rows)) is not None:
+            return flaky
     latest_pass = _latest_of(passing_rows)
     return _CommitDecision(latest_pass, passed=True) if latest_pass is not None else None
 

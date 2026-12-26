@@ -184,6 +184,35 @@ def test_real_child_pytest_test_writing_to_record_file_is_flagged_as_tampered(tm
     assert _record_incomplete_reason(measured, record, ()) == "the background runner record was tampered with"
 
 
+def test_real_child_pytest_spawning_nested_pytest_does_not_tamper_outer_record(tmp_path: Path) -> None:
+    root = tmp_path.resolve()
+    rec_dir = root / "rec_nested"
+    rec_dir.mkdir()
+    base_env = {k: v for k, v in frozen_env(cwd=str(root)).items() if not k.startswith(("PYTEST_", "COV_CORE_"))}
+    overlaid, record_path, nonce = _prepare_run_record(str(rec_dir), base_env)
+    inner_file = root / "inner_case.py"
+    inner_file.write_text("def test_inner():\n    assert True\n", encoding="utf-8")
+    outer_file = root / "test_outer.py"
+    outer_file.write_text(
+        "import subprocess, sys\n"
+        "def test_spawns_nested_pytest():\n"
+        f"    proc = subprocess.run([sys.executable, '-m', 'pytest', '-q', {str(inner_file)!r}], check=False)\n"
+        "    assert proc.returncode == 0\n",
+        encoding="utf-8",
+    )
+
+    proc = run_in_process_group([sys.executable, "-m", "pytest", "-q", str(outer_file)], str(root), 30.0, overlaid)
+    record = _read_run_record(record_path, nonce)
+    measured = measure_from_result(proc)
+
+    assert proc.returncode == 0
+    assert record is not None
+    assert record.tampered is False
+    assert len(record.collected) == 1
+    assert record.collected[0].endswith("::test_spawns_nested_pytest")
+    assert _record_incomplete_reason(measured, record, ()) is None
+
+
 def test_measured_test_printing_fake_passing_summary_never_approves(
     repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -249,16 +278,16 @@ def test_pytest_addopts_tampering_never_approves(
         Path(record_path).write_text(json.dumps(payload), encoding="utf-8")
         return subprocess.CompletedProcess(argv, 1, f"FAILED {FAILING_ID}\n1 failed, 9 passed in 0.50s", "")
 
-    def rerun_with_altered_junitxml(
-        argv: list[str], _cwd: str, _timeout: float, _env: Mapping[str, str]
-    ) -> subprocess.CompletedProcess[str]:
-        # why: models a test or environment redirecting --junitxml= away from the expected record path.
-        return subprocess.CompletedProcess(argv, 0, "1 passed in 0.01s", "")
-
+    # why: models a test or environment redirecting --junitxml= away from the expected record path.
     _bind_real_suite_pipeline(monkeypatch, session_under_attack)
     bind_id_reruns(
         monkeypatch,
-        lambda ids, env, cwd: run_failing_ids(ids, env, cwd, session=rerun_with_altered_junitxml),
+        lambda ids, env, cwd: run_failing_ids(
+            ids,
+            env,
+            cwd,
+            session=lambda argv, _cwd, _timeout, _env: subprocess.CompletedProcess(argv, 0, "1 passed in 0.01s", ""),
+        ),
         lambda _ws, _ref: lambda _ids: RerunResult(passed=False, ran=False),
     )
     context = deferred_review_context(repo)

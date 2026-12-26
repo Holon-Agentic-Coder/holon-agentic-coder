@@ -172,12 +172,10 @@ def test_incomplete_run_blocks_approval_and_cannot_be_approved_by_reruns(
 def test_missing_runner_record_blocks_approval(
     repo: Path, monkeypatch: pytest.MonkeyPatch, failing_id_reruns: Any
 ) -> None:
-    def missing_record_session(
-        argv: list[str], _cwd: str, _timeout: float, _env: Mapping[str, str], **_kwargs: Any
-    ) -> subprocess.CompletedProcess[str]:
-        return subprocess.CompletedProcess(argv, 0, "10 passed in 0.10s", "")
-
-    _bind_real_suite_pipeline(monkeypatch, missing_record_session)
+    _bind_real_suite_pipeline(
+        monkeypatch,
+        lambda argv, _cwd, _timeout, _env, **_kwargs: subprocess.CompletedProcess(argv, 0, "10 passed in 0.10s", ""),
+    )
     context = deferred_review_context(repo)
 
     result = _run_review(context)
@@ -230,3 +228,34 @@ def test_background_suite_record_plugin_runs_under_overlaid_environment_and_catc
     assert _record_incomplete_reason(measured_cut, record_cut, tuple(cut_ids)) == (
         "not every collected test has an outcome in the runner record"
     )
+
+
+def test_background_suite_record_plugin_handles_filtered_serial_run(tmp_path: Path) -> None:
+    root = tmp_path.resolve()
+    tests_dir = root / "filtered"
+    tests_dir.mkdir()
+    test_file = tests_dir / "test_select.py"
+    test_file.write_text(
+        "def test_selected():\n    assert True\n\ndef test_deselected():\n    assert False\n",
+        encoding="utf-8",
+    )
+    base_env = {k: v for k, v in frozen_env(cwd=str(root)).items() if not k.startswith(("PYTEST_", "COV_CORE_"))}
+    rec_dir = root / "rec_filtered"
+    rec_dir.mkdir()
+    env_filtered, path_filtered, nonce_filtered = _prepare_run_record(str(rec_dir), base_env)
+
+    proc = run_in_process_group(
+        [sys.executable, "-m", "pytest", "-q", "-k", "selected and not deselected", str(test_file)],
+        str(root),
+        30.0,
+        env_filtered,
+    )
+    record = _read_run_record(path_filtered, nonce_filtered)
+    measured = measure_from_result(proc)
+
+    assert proc.returncode == 0
+    assert record is not None
+    assert len(record.collected) == 1
+    assert record.collected[0].endswith("::test_selected")
+    assert set(record.collected) == set(record.outcomes)
+    assert _record_incomplete_reason(measured, record, ()) is None

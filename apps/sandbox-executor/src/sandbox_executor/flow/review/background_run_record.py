@@ -4,6 +4,7 @@ import inspect
 import json
 import os
 import re
+import shlex
 import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -44,6 +45,35 @@ def _outcome_for_report(when: str, outcome: str, wasxfail: bool, current: str | 
     return "error" if when == "teardown" and outcome == "failed" and current != "failed" else None
 
 
+def _strip_record_overlay(env: Any, record_dir: str, module_name: str) -> None:
+    raw_path = env.get(_PYTHONPATH_VAR, "")
+    if raw_path:
+        kept_paths = [entry for entry in raw_path.split(os.pathsep) if entry and entry != record_dir]
+        if kept_paths:
+            env[_PYTHONPATH_VAR] = os.pathsep.join(kept_paths)
+        else:
+            env.pop(_PYTHONPATH_VAR, None)
+    raw_opts = env.get(_ADDOPTS_VAR, "")
+    if not raw_opts:
+        return
+    tokens = shlex.split(raw_opts)
+    kept_opts: list[str] = []
+    skip_next = False
+    for idx, token in enumerate(tokens):
+        if skip_next:
+            skip_next = False
+            continue
+        if token == "-p" and idx + 1 < len(tokens) and tokens[idx + 1] == module_name:
+            skip_next = True
+            continue
+        if token != f"-p{module_name}":
+            kept_opts.append(token)
+    if kept_opts:
+        env[_ADDOPTS_VAR] = shlex.join(kept_opts)
+    else:
+        env.pop(_ADDOPTS_VAR, None)
+
+
 class _RecordPlugin:
     def __init__(self, record_path: str, nonce: str) -> None:
         self._record_path = record_path
@@ -55,9 +85,9 @@ class _RecordPlugin:
     def pytest_configure(self, config: Any) -> None:
         self._is_worker = hasattr(config, "workerinput")
 
-    def pytest_collection_modifyitems(self, items: list[Any]) -> None:
-        if not self._is_worker:
-            self._collected = [item.nodeid for item in items]
+    def pytest_collection_finish(self, session: Any) -> None:
+        if not self._is_worker and session.items:
+            self._collected = [item.nodeid for item in session.items]
 
     def pytest_xdist_node_collection_finished(self, ids: list[str]) -> None:
         if not self._is_worker and not self._collected:
@@ -93,6 +123,8 @@ class _RecordPlugin:
 
 
 def _prepare_run_record(record_dir: str, env: Mapping[str, str]) -> tuple[dict[str, str], str, str]:
+    # why: PYTHONPATH/PYTEST_ADDOPTS affect uv, taskipy, pytest controller, xdist workers, and nested test subprocesses;
+    # why: the controller strips both in pytest_configure so workers and nested test subprocesses never load the shim.
     resolved_dir = os.path.realpath(record_dir)
     nonce = uuid.uuid4().hex
     record_path = os.path.join(resolved_dir, _RECORD_FILENAME)
@@ -102,11 +134,17 @@ def _prepare_run_record(record_dir: str, env: Mapping[str, str]) -> tuple[dict[s
         "from __future__ import annotations\n"
         "import json\n"
         "import os\n"
+        "import shlex\n"
         "from typing import Any\n\n"
-        f"_SCHEMA = {_SCHEMA!r}\n\n"
+        f"_SCHEMA = {_SCHEMA!r}\n"
+        f"_PYTHONPATH_VAR = {_PYTHONPATH_VAR!r}\n"
+        f"_ADDOPTS_VAR = {_ADDOPTS_VAR!r}\n\n"
         f"{inspect.getsource(_outcome_for_report)}\n"
+        f"{inspect.getsource(_strip_record_overlay)}\n"
         f"{inspect.getsource(_RecordPlugin)}\n"
         "def pytest_configure(config: Any) -> None:\n"
+        "    if not hasattr(config, 'workerinput'):\n"
+        f"        _strip_record_overlay(os.environ, {resolved_dir!r}, {module_name!r})\n"
         f"    plugin = _RecordPlugin({record_path!r}, {nonce!r})\n"
         f"    config.pluginmanager.register(plugin, name={f'{module_name}_plugin'!r})\n"
     )
@@ -119,6 +157,21 @@ def _prepare_run_record(record_dir: str, env: Mapping[str, str]) -> tuple[dict[s
     plugin_opt = f"-p {module_name}"
     overlaid[_ADDOPTS_VAR] = f"{existing_opts} {plugin_opt}".strip() if existing_opts else plugin_opt
     return overlaid, record_path, nonce
+
+
+def _valid_collected(value: Any) -> bool:
+    return (
+        isinstance(value, list)
+        and bool(value)
+        and all(isinstance(item, str) and item for item in value)
+        and len(set(value)) == len(value)
+    )
+
+
+def _valid_outcomes(value: Any) -> bool:
+    if not isinstance(value, dict):
+        return False
+    return all(isinstance(k, str) and k and v in _VALID_OUTCOMES for k, v in value.items())
 
 
 def _read_run_record(record_path: str, expected_nonce: str) -> _RunRecord | None:
@@ -135,16 +188,12 @@ def _read_run_record(record_path: str, expected_nonce: str) -> _RunRecord | None
     collected = raw.get("collected")
     outcomes = raw.get("outcomes")
     session_status = raw.get("session_status")
-    valid_collected = (
-        isinstance(collected, list)
-        and bool(collected)
-        and all(isinstance(item, str) and item for item in collected)
-        and len(set(collected)) == len(collected)
-    )
-    valid_outcomes = isinstance(outcomes, dict) and all(
-        isinstance(k, str) and k and v in _VALID_OUTCOMES for k, v in outcomes.items()
-    )
-    if not isinstance(tampered, bool) or not valid_collected or not valid_outcomes or type(session_status) is not int:
+    if (
+        not isinstance(tampered, bool)
+        or not _valid_collected(collected)
+        or not _valid_outcomes(outcomes)
+        or type(session_status) is not int
+    ):
         return None
     return _RunRecord(tuple(collected), dict(outcomes), session_status, tampered)
 

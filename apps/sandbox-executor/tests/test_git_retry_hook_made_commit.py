@@ -8,6 +8,8 @@ import pytest
 from tests.git_retry_repos import (
     ObjectModes,
     RetriedGit,
+    commit_file,
+    head_or_nothing,
     hooks_directory,
     install_hook,
     loose_object,
@@ -33,15 +35,23 @@ def _deny_blob_lines(repo: Path, object_modes: ObjectModes, revision: str) -> li
     return [f"chmod 000 '{path}'"]
 
 
+def _assert_kept_with_other_content_note(repo: Path, commit: RetriedGit, what: str) -> None:
+    result = commit.run()
+    skip_unless_denied(commit.outcomes[0], what)
+    new_head = head_or_nothing(repo)
+    assert len(commit.outcomes) == 1
+    assert result.returncode == commit.outcomes[0].returncode != 0
+    first_line = result.stderr.splitlines()[0]
+    assert f"not run again: commit {new_head} may have landed with other content" in first_line
+
+
 @pytest.mark.parametrize("with_reflog", [False, True], ids=["without reflog", "with reflog"])
 def test_hook_committing_another_file_while_caller_change_stays_staged_keeps_first_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, object_modes: ObjectModes, with_reflog: bool
 ) -> None:
     use_the_hooks_of_each_repository(monkeypatch, tmp_path / "config")
     repo = repository_with_reflog_setting(tmp_path / "repo", ("one\n",), with_reflog=with_reflog)
-    (repo / "b.txt").write_text("other\n", encoding="utf-8")
-    checked_git(repo, "add", "--", "b.txt")
-    checked_git(repo, "commit", "-q", "-m", "add b")
+    commit_file(repo, "b.txt", "other\n", "add b")
     (repo / "a.txt").write_text("caller change\n", encoding="utf-8")
     checked_git(repo, "add", "--", "a.txt")
     denials = _deny_blob_lines(repo, object_modes, "HEAD:a.txt")
@@ -55,12 +65,9 @@ def test_hook_committing_another_file_while_caller_change_stays_staged_keeps_fir
             "git show HEAD:a.txt >/dev/null",
         ],
     )
-    commit = RetriedGit(repo, ["commit", "-m", "caller msg"])
-    result = commit.run()
-    skip_unless_denied(commit.outcomes[0], "the blob that the hook reads after committing another file")
-    assert len(commit.outcomes) == 1
-    assert result.returncode == commit.outcomes[0].returncode != 0
-    assert "not run again: the first run changed HEAD" in result.stderr.splitlines()[0]
+    _assert_kept_with_other_content_note(
+        repo, RetriedGit(repo, ["commit", "-m", "caller msg"]), "the blob read after committing another file"
+    )
 
 
 @pytest.mark.parametrize("with_reflog", [False, True], ids=["without reflog", "with reflog"])
@@ -84,12 +91,9 @@ def test_hook_making_empty_commit_with_same_message_and_parent_keeps_first_error
             "git show HEAD:a.txt >/dev/null",
         ],
     )
-    commit = RetriedGit(repo, ["commit", "-m", "caller msg"])
-    result = commit.run()
-    skip_unless_denied(commit.outcomes[0], "the blob that the hook reads after making an empty commit")
-    assert len(commit.outcomes) == 1
-    assert result.returncode == commit.outcomes[0].returncode != 0
-    assert "not run again: the first run changed HEAD" in result.stderr.splitlines()[0]
+    _assert_kept_with_other_content_note(
+        repo, RetriedGit(repo, ["commit", "-m", "caller msg"]), "the blob read after making an empty commit"
+    )
 
 
 @pytest.mark.parametrize("with_reflog", [False, True], ids=["without reflog", "with reflog"])
@@ -98,9 +102,7 @@ def test_hook_committing_only_one_of_two_staged_files_keeps_first_error(
 ) -> None:
     use_the_hooks_of_each_repository(monkeypatch, tmp_path / "config")
     repo = repository_with_reflog_setting(tmp_path / "repo", ("one\n",), with_reflog=with_reflog)
-    (repo / "b.txt").write_text("initial b\n", encoding="utf-8")
-    checked_git(repo, "add", "--", "b.txt")
-    checked_git(repo, "commit", "-q", "-m", "add b")
+    commit_file(repo, "b.txt", "initial b\n", "add b")
     (repo / "a.txt").write_text("caller a\n", encoding="utf-8")
     (repo / "b.txt").write_text("caller b\n", encoding="utf-8")
     checked_git(repo, "add", "--", "a.txt", "b.txt")
@@ -114,12 +116,9 @@ def test_hook_committing_only_one_of_two_staged_files_keeps_first_error(
             "git show HEAD:b.txt >/dev/null",
         ],
     )
-    commit = RetriedGit(repo, ["commit", "-m", "caller msg"])
-    result = commit.run()
-    skip_unless_denied(commit.outcomes[0], "the blob that the hook reads after committing one file")
-    assert len(commit.outcomes) == 1
-    assert result.returncode == commit.outcomes[0].returncode != 0
-    assert "not run again: the first run changed HEAD" in result.stderr.splitlines()[0]
+    _assert_kept_with_other_content_note(
+        repo, RetriedGit(repo, ["commit", "-m", "caller msg"]), "the blob read after committing one file"
+    )
 
 
 @pytest.mark.parametrize("with_reflog", [False, True], ids=["without reflog", "with reflog"])
@@ -143,16 +142,38 @@ def test_hook_committing_partial_content_of_a_single_file_keeps_first_error(
             "git show HEAD~1:a.txt >/dev/null",
         ],
     )
-    commit = RetriedGit(repo, ["commit", "-m", "caller msg"])
-    result = commit.run()
-    skip_unless_denied(commit.outcomes[0], "the blob that the hook reads after committing partial content")
-    assert len(commit.outcomes) == 1
-    assert result.returncode == commit.outcomes[0].returncode != 0
-    assert "not run again: the first run changed HEAD" in result.stderr.splitlines()[0]
+    _assert_kept_with_other_content_note(
+        repo, RetriedGit(repo, ["commit", "-m", "caller msg"]), "the blob read after committing partial content"
+    )
 
 
 @pytest.mark.parametrize("with_reflog", [False, True], ids=["without reflog", "with reflog"])
-def test_pre_commit_hook_reformatting_and_restaging_staged_file_succeeds_after_one_run(
+def test_hook_replacing_caller_content_keeps_first_error_and_names_commit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, object_modes: ObjectModes, with_reflog: bool
+) -> None:
+    use_the_hooks_of_each_repository(monkeypatch, tmp_path / "config")
+    repo = repository_with_reflog_setting(tmp_path / "repo", ("one\n",), with_reflog=with_reflog)
+    (repo / "a.txt").write_text("caller content\n", encoding="utf-8")
+    checked_git(repo, "add", "--", "a.txt")
+    denials = _deny_blob_lines(repo, object_modes, "HEAD:a.txt")
+    install_hook(
+        hooks_directory(repo),
+        "pre-commit",
+        [
+            "printf 'replaced by hook\\n' > a.txt",
+            "git add -- a.txt",
+            "git commit -q --no-verify -m 'caller msg'",
+            *denials,
+            "git show HEAD~1:a.txt >/dev/null",
+        ],
+    )
+    _assert_kept_with_other_content_note(
+        repo, RetriedGit(repo, ["commit", "-m", "caller msg"]), "the blob read after replacing content"
+    )
+
+
+@pytest.mark.parametrize("with_reflog", [False, True], ids=["without reflog", "with reflog"])
+def test_pre_commit_hook_reformatting_and_restaging_staged_file_keeps_first_error_and_names_commit(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, object_modes: ObjectModes, with_reflog: bool
 ) -> None:
     use_the_hooks_of_each_repository(monkeypatch, tmp_path / "config")
@@ -169,9 +190,43 @@ def test_pre_commit_hook_reformatting_and_restaging_staged_file_succeeds_after_o
             *denials,
         ],
     )
-    commit = RetriedGit(repo, ["commit", "-m", "reformatted"])
-    result = commit.run()
-    skip_unless_denied(commit.outcomes[0], "the blob that the commit summary reads")
-    assert commit.outcomes[0].returncode != 0
-    assert (result.returncode, len(commit.outcomes)) == (0, 1)
+    _assert_kept_with_other_content_note(
+        repo, RetriedGit(repo, ["commit", "-m", "reformatted"]), "the blob that the commit summary reads"
+    )
     assert checked_git(repo, "show", "HEAD:a.txt") == "formatted"
+
+
+@pytest.mark.parametrize("with_reflog", [False, True], ids=["without reflog", "with reflog"])
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        ["commit", "-a", "-m", "caller msg"],
+        ["commit", "-m", "caller msg", "--", "a.txt"],
+    ],
+    ids=["all tracked", "named path"],
+)
+def test_hook_committing_other_content_for_all_or_named_commit_keeps_first_error_and_names_commit(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    object_modes: ObjectModes,
+    with_reflog: bool,
+    arguments: list[str],
+) -> None:
+    use_the_hooks_of_each_repository(monkeypatch, tmp_path / "config")
+    repo = repository_with_reflog_setting(tmp_path / "repo", ("one\n",), with_reflog=with_reflog)
+    (repo / "a.txt").write_text("caller worktree\n", encoding="utf-8")
+    denials = _deny_blob_lines(repo, object_modes, "HEAD:a.txt")
+    install_hook(
+        hooks_directory(repo),
+        "pre-commit",
+        [
+            "printf 'other content\\n' > a.txt",
+            "git add -- a.txt",
+            "git commit -q --no-verify -m 'caller msg'",
+            *denials,
+            "git show HEAD~1:a.txt >/dev/null",
+        ],
+    )
+    _assert_kept_with_other_content_note(
+        repo, RetriedGit(repo, arguments), "the blob read after hook replaced worktree content"
+    )

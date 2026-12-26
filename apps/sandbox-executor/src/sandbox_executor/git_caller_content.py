@@ -169,7 +169,9 @@ def _expand_sparse_dirs(
     if before_head:
         dir_names = [path.rstrip("/") for path in sorted(sparse_dirs)]
         parsed = _parse_ls_tree(
-            read_listing(read, global_options, ("ls-tree", "-d", "-z", before_head, "--", *dir_names))
+            read_listing(
+                read, global_options, ("ls-tree", "--full-tree", "--full-name", "-d", "-z", before_head, "--", *dir_names)
+            )
         )
         if parsed is None:
             return None
@@ -231,10 +233,10 @@ def _matched_paths(
     before_head, after_head = heads
     queries: list[Sequence[str]] = [
         ("ls-files", "--cached", "--full-name", "-z", "--", *pathspecs),
-        ("ls-tree", "-r", "--name-only", "-z", after_head, "--", *pathspecs),
+        ("ls-tree", "--full-name", "-r", "--name-only", "-z", after_head, "--", *pathspecs),
     ]
     if before_head:
-        queries.append(("ls-tree", "-r", "--name-only", "-z", before_head, "--", *pathspecs))
+        queries.append(("ls-tree", "--full-name", "-r", "--name-only", "-z", before_head, "--", *pathspecs))
     listings = [read_listing(read, global_options, query) for query in queries]
     if any(listing is None for listing in listings):
         return None
@@ -298,9 +300,13 @@ def caller_content_matches_commit(
     before_tree = (
         {}
         if not before.head
-        else _parse_ls_tree(read_listing(read, split.global_options, ("ls-tree", "-r", "-z", before.head)))
+        else _parse_ls_tree(
+            read_listing(read, split.global_options, ("ls-tree", "--full-tree", "--full-name", "-r", "-z", before.head))
+        )
     )
-    after_tree = _parse_ls_tree(read_listing(read, split.global_options, ("ls-tree", "-r", "-z", after.head)))
+    after_tree = _parse_ls_tree(
+        read_listing(read, split.global_options, ("ls-tree", "--full-tree", "--full-name", "-r", "-z", after.head))
+    )
     if before_tree is None or after_tree is None:
         return False
     before_index = _before_index_map(read, split.global_options, before, before_tree)

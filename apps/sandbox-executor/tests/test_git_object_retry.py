@@ -45,7 +45,8 @@ NEW_HEAD = "2" * 40
 REFLOG = " ".join(NEWEST_HEAD_REFLOG_ENTRY_READ)
 PARENTS_OF_OLD_HEAD = f"rev-list --parents -n 1 {OLD_HEAD}"
 MESSAGE_OF_NEW_HEAD = " ".join([*COMMIT_MESSAGE_READ, NEW_HEAD])
-TREE_OF_OLD_HEAD, TREE_OF_NEW_HEAD = f"ls-tree -r -z {OLD_HEAD}", f"ls-tree -r -z {NEW_HEAD}"
+TREE_OF_OLD_HEAD = f"ls-tree --full-tree --full-name -r -z {OLD_HEAD}"
+TREE_OF_NEW_HEAD = f"ls-tree --full-tree --full-name -r -z {NEW_HEAD}"
 PROOF_READS = {PLACES, WORK_TREE_ROOT, WORK_TREE, CONFIGURED_PROGRAMS, REFLOG, PARENTS_OF_OLD_HEAD} | {
     f"rev-list --parents -n 1 {NEW_HEAD}",
     MESSAGE_OF_NEW_HEAD,

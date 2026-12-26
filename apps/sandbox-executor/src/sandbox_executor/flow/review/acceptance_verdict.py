@@ -61,7 +61,7 @@ _CI_TOOL = (
 )
 _CI_TOOL_RE = re.compile(_CI_TOOL)
 _QUOTED_TOOL_RE = re.compile(
-    r"(?P<quote>['\"])(?P<tool>(?:uv run|npx|pytest|ruff|prettier|mypy)\b.*?)(?P=quote)", re.IGNORECASE
+    r"(?P<quote>['\"])\s*(?P<tool>(?:uv run|npx|pytest|ruff|prettier|mypy)\b.*?)(?P=quote)", re.IGNORECASE
 )
 _CI_CLAUSE_SEPARATOR_RE = re.compile(r"\s*(?:[,;]|\.(?=\s))\s*(?:and\s+)?|\s+and\s+", re.IGNORECASE)
 _BY_TOOL = rf"(?:via|with|under|using)\s+{_CI_TOOL}"

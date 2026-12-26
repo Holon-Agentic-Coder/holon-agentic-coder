@@ -46,14 +46,16 @@ from sandbox_executor.flow.review.acceptance_verdict import (
     validate_met_evidence,
 )
 
+from tests.repo_templates import shared_template
+
 
 def _git(repo: Path, *args: str) -> str:
     proc = subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, text=True)
     return proc.stdout.strip()
 
 
-def _init_repo(tmp_path: Path) -> tuple[Path, str]:
-    repo = tmp_path / "repo"
+def _build_evidence_repo(root: Path) -> str:
+    repo = root / "repo"
     repo.mkdir()
     _git(repo, "init", "-b", "main")
     _git(repo, "config", "user.email", "test@example.com")
@@ -99,8 +101,13 @@ def _init_repo(tmp_path: Path) -> tuple[Path, str]:
     )
     _git(repo, "add", "-A")
     _git(repo, "commit", "-m", "feature")
-    head_sha = _git(repo, "rev-parse", "HEAD")
-    return repo, head_sha
+    return _git(repo, "rev-parse", "HEAD")
+
+
+@pytest.fixture(scope="session")
+def evidence_repo(tmp_path_factory: pytest.TempPathFactory, hermetic_git_config: str) -> tuple[Path, str]:
+    root, head = shared_template(tmp_path_factory, "criterion-evidence-repo", _build_evidence_repo)
+    return root / "repo", head
 
 
 def _evidence_check(repo: Path, head: str) -> Callable[[str], bool]:
@@ -113,8 +120,8 @@ def _evidence_check(repo: Path, head: str) -> Callable[[str], bool]:
     )
 
 
-def test_evidence_item_and_validate_met_evidence(tmp_path: Path) -> None:
-    repo, head = _init_repo(tmp_path)
+def test_evidence_item_and_validate_met_evidence(evidence_repo: tuple[Path, str]) -> None:
+    repo, head = evidence_repo
     changed = changed_paths_at_head(str(repo), "main", head)
     deleted_or_renamed = deleted_or_renamed_at_head(str(repo), "main", head)
     check = _evidence_check(repo, head)
@@ -197,23 +204,23 @@ def test_evidence_item_and_validate_met_evidence(tmp_path: Path) -> None:
     ],
 )
 def test_a_test_the_change_deletes_or_renames_is_evidence_and_an_invented_one_is_not(
-    tmp_path: Path, item: str, accepted: bool
+    evidence_repo: tuple[Path, str], item: str, accepted: bool
 ) -> None:
-    repo, head = _init_repo(tmp_path)
+    repo, head = evidence_repo
 
     assert _evidence_check(repo, head)(item) is accepted
 
 
-def test_a_test_missing_at_the_head_is_no_evidence_when_the_base_is_unreadable(tmp_path: Path) -> None:
-    repo, head = _init_repo(tmp_path)
+def test_a_test_missing_at_the_head_is_no_evidence_when_the_base_is_unreadable(evidence_repo: tuple[Path, str]) -> None:
+    repo, head = evidence_repo
 
     assert cited_test_exists(str(repo), "main", head, "test_deleted_file")
     assert not cited_test_exists(str(repo), "no-such-branch", head, "test_deleted_file")
     assert cited_test_exists(str(repo), "no-such-branch", head, "test_feature_runs")
 
 
-def test_repeats_earlier_met_report_rejects_invented_test_and_accepts_existing(tmp_path: Path) -> None:
-    repo, head = _init_repo(tmp_path)
+def test_repeats_earlier_met_report_rejects_invented_test_and_accepts_existing(evidence_repo: tuple[Path, str]) -> None:
+    repo, head = evidence_repo
     exists = _evidence_check(repo, head)
     earlier = {"Feature works": ["src/feature.py"]}
 
@@ -246,8 +253,10 @@ def test_repeats_earlier_met_report_rejects_invented_test_and_accepts_existing(t
         ("tests/test_feature.py::TestSuite::test_in_class", "TestSuite::test_in_class"),
     ],
 )
-def test_a_respelled_earlier_item_is_not_new_evidence(tmp_path: Path, earlier_item: str, respelled: str) -> None:
-    repo, head = _init_repo(tmp_path)
+def test_a_respelled_earlier_item_is_not_new_evidence(
+    evidence_repo: tuple[Path, str], earlier_item: str, respelled: str
+) -> None:
+    repo, head = evidence_repo
     exists = _evidence_check(repo, head)
     earlier = {"Feature works": [earlier_item]}
 
@@ -258,8 +267,8 @@ def test_a_respelled_earlier_item_is_not_new_evidence(tmp_path: Path, earlier_it
     )
 
 
-def test_tracked_paths_are_those_of_the_head_and_none_for_an_unreadable_head(tmp_path: Path) -> None:
-    repo, head = _init_repo(tmp_path)
+def test_tracked_paths_are_those_of_the_head_and_none_for_an_unreadable_head(evidence_repo: tuple[Path, str]) -> None:
+    repo, head = evidence_repo
 
     tracked = tracked_paths_at_head(str(repo), head)
 
@@ -270,8 +279,8 @@ def test_tracked_paths_are_those_of_the_head_and_none_for_an_unreadable_head(tmp
     assert tracked_paths_at_head(str(repo), f"-{head}") == ()
 
 
-def test_an_unreadable_diff_is_not_reported_as_an_empty_one(tmp_path: Path) -> None:
-    repo, head = _init_repo(tmp_path)
+def test_an_unreadable_diff_is_not_reported_as_an_empty_one(evidence_repo: tuple[Path, str]) -> None:
+    repo, head = evidence_repo
 
     assert changed_paths_at_head(str(repo), "no-such-branch", head) is None
     assert deleted_or_renamed_at_head(str(repo), "no-such-branch", head) is None
@@ -338,7 +347,11 @@ def test_acceptance_record_reusable_rejects_legacy_met_without_evidence_key() ->
         ("All tests pass. CI is green.", True),
         ("`uv run pytest tests/test_app.py`/`ruff` pass", True),
         ("All tests pass via 'uv run pytest tests/test_app.py'/'ruff'.", True),
+        ("All tests pass via '`uv run pytest`'.", True),
+        ("All tests pass via `'uv run pytest'`.", True),
+        ('All tests pass via "`uv run pytest tests/test_app.py`" and "`ruff`".', True),
         ("All tests pass via 'uv run pytest tests/test_app.py'/'the parked card'.", False),
+        ("All tests pass via '`the parked card`'.", False),
         ("Tests run with uv run pytest", False),
         ("Tests and lint", False),
         ("All tests pass via the parked card", False),
@@ -422,8 +435,8 @@ def test_a_long_near_miss_ci_criterion_is_rejected_promptly(criterion: str) -> N
     assert time.perf_counter() - started < 2.0
 
 
-def test_evaluate_boxes_enforces_general_rule_and_preserves_held_evidence(tmp_path: Path) -> None:
-    repo, head = _init_repo(tmp_path)
+def test_evaluate_boxes_enforces_general_rule_and_preserves_held_evidence(evidence_repo: tuple[Path, str]) -> None:
+    repo, head = evidence_repo
     changed = changed_paths_at_head(str(repo), "main", head)
     deleted_or_renamed = deleted_or_renamed_at_head(str(repo), "main", head)
 
@@ -502,6 +515,7 @@ def test_evaluate_boxes_enforces_general_rule_and_preserves_held_evidence(tmp_pa
         "All tests pass via {}. CI is green.",
         "`{}`/`ruff` pass.",
         "All tests pass via '{}'/'ruff'.",
+        "All tests pass via '`{}`'.",
     ],
 )
 @pytest.mark.parametrize(
@@ -534,9 +548,9 @@ def test_evaluate_boxes_enforces_general_rule_and_preserves_held_evidence(tmp_pa
     ],
 )
 def test_ci_only_criterion_is_met_by_green_ci_only_when_each_test_it_names_exists(
-    tmp_path: Path, judged: str, wording: str, arguments: str, missing: str | None
+    evidence_repo: tuple[Path, str], judged: str, wording: str, arguments: str, missing: str | None
 ) -> None:
-    repo, head = _init_repo(tmp_path)
+    repo, head = evidence_repo
     criterion = wording.format(f"uv run pytest {arguments}")
     evidence = PullRequestEvidence(
         changed_paths=changed_paths_at_head(str(repo), "main", head) or (),

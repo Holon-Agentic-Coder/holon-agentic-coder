@@ -796,6 +796,7 @@
     "CI_DECIDED_NOT_GREEN_REASON",
     "OPEN_FOR_PERSON_REASON",
     "decide_not_shown_verdict",
+    "is_ci_passing_criterion",
     "open_for_person_criteria",
     "summarise_verdict_counts"
   ],

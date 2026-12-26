@@ -19,6 +19,7 @@ from sandbox_executor.orchestration.stage_metrics import (
     CLOCK_NOISE_TOLERANCE_SECONDS,
     CLOCK_STEP_FIELD,
     DEFAULT_ALLOWED_SILENCE_SECONDS,
+    OrchestratorGap,
     SlotIdleInterval,
     StageAttempt,
     StageMetricsLog,
@@ -306,3 +307,37 @@ def test_allowed_silence_uses_recorded_field_or_documented_default_and_preserves
     for key in ("per_slot", "per_agent_model", "per_card", "slot_idle"):
         assert within_default[key] == baseline[key]
     assert CLOCK_NOISE_TOLERANCE_SECONDS == 0.5
+
+
+def test_leading_orchestrator_gap_is_not_reported_as_slot_recorded_late(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    clean_path = tmp_path / "leading_gap_clean.jsonl"
+    clean_log = StageMetricsLog(clean_path)
+    clean_log.record(OrchestratorGap(100.0, 200.0))
+    clean_log.record(SlotIdleInterval("slot-1", 200.0, 300.0, "queue_empty"))
+    clean = _cli_json(capsys, clean_path, now=300.0)["slot_time"]
+    assert clean["incomplete"] is False
+    assert clean["unaccounted"] == []
+    assert clean["no_orchestrator_seconds"] == pytest.approx(100.0)
+    assert clean["per_slot"]["slot-1"]["missing_seconds"] == 0.0
+
+    late_path = tmp_path / "leading_gap_late_slot.jsonl"
+    late_log = StageMetricsLog(late_path)
+    late_log.record(OrchestratorGap(100.0, 150.0))
+    late_log.record(SlotIdleInterval("slot-1", 150.0, 300.0, "queue_empty"))
+    late_log.record(SlotIdleInterval("slot-2", 200.0, 300.0, "queue_empty"))
+    late = _cli_json(capsys, late_path, now=300.0)["slot_time"]
+    assert late["incomplete"] is True
+    assert late["per_slot"]["slot-1"]["missing_seconds"] == 0.0
+    assert late["per_slot"]["slot-2"]["missing_seconds"] == pytest.approx(50.0)
+    assert late["unaccounted"] == [
+        {
+            "kind": "slot_recorded_late",
+            "started_at": 150.0,
+            "ended_at": 200.0,
+            "seconds": 50.0,
+            "slot_id": "slot-2",
+            "recorded_from": 200.0,
+        }
+    ]

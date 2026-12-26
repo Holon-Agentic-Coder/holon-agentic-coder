@@ -259,11 +259,12 @@ def _account_one_slot(
     unaccounted: list[dict[str, object]] = []
     explained: list[Span] = list(clipped_missing)
     if slot_earliest is not None and slot_earliest > w_start + sm.CLOCK_NOISE_TOLERANCE_SECONDS:
-        late_end = min(w_end, slot_earliest)
-        explained.append((w_start, late_end))
-        unaccounted.append(
-            _stretch_entry("slot_recorded_late", w_start, late_end, slot_id=slot_id, recorded_from=slot_earliest)
-        )
+        for s, e in clip_spans(missing, w_start, min(w_end, slot_earliest)):
+            if e - s > sm.CLOCK_NOISE_TOLERANCE_SECONDS:
+                explained.append((s, e))
+                unaccounted.append(
+                    _stretch_entry("slot_recorded_late", s, e, slot_id=slot_id, recorded_from=slot_earliest)
+                )
     if data.stopped_span is not None:
         explained.append(data.stopped_span)
     for gap_start, gap_end in subtract_spans(missing, merge_spans(explained)):

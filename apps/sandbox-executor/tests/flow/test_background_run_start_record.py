@@ -365,7 +365,7 @@ def test_maxfail_incomplete_run_is_recorded_and_passing_resume_stays_blocked(
 
 
 @pytest.mark.parametrize(
-    ("suite_outcome", "rerun_passes"),
+    "case",
     [
         (SUITE_PASSED, []),
         (TestMeasurement(0.9, 9, 1, 0, 1, None, f"FAILED {FAILING_ID}\n1 failed, 9 passed", seconds=5.0), [True] * 4),
@@ -379,9 +379,9 @@ def test_every_background_ledger_row_passes_schema_validation(
     monkeypatch: pytest.MonkeyPatch,
     background_suite_spawns: StubSuiteSpawns,
     failing_id_reruns: Any,
-    suite_outcome: TestMeasurement,
-    rerun_passes: list[bool],
+    case: tuple[TestMeasurement, list[bool]],
 ) -> None:
+    suite_outcome, rerun_passes = case
     _bind_no_foreground(monkeypatch)
     background_suite_spawns.outcome = suite_outcome
     failing_id_reruns.passes = list(rerun_passes)

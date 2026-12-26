@@ -90,10 +90,6 @@ def _blocked_guidance(commit: str, detail: str = "") -> str:
     )
 
 
-def _executions_ledger_path(context: FlowContext) -> str:
-    return os.path.join(context.target_worktree, *_EXECUTIONS_LEDGER_REL)
-
-
 def _append_background_action(
     context: FlowContext,
     action: str,
@@ -119,7 +115,7 @@ def _append_background_action(
     }
     ActionRecord.from_dict(row).validate()
     return try_append_ledger_line(
-        _executions_ledger_path(context),
+        os.path.join(context.target_worktree, *_EXECUTIONS_LEDGER_REL),
         row,
         label="Stage 4 background test measurement",
         log_fn=context.log,
@@ -130,9 +126,10 @@ def _worktree_background_events(context: FlowContext, commit: str) -> list[dict[
     execution_id = execution_id_of(context.execution_branch or "")
     if not execution_id:
         return []
+    ledger = os.path.join(context.target_worktree, *_EXECUTIONS_LEDGER_REL)
     return [
         row
-        for row in read_merged_rows(_executions_ledger_path(context))
+        for row in read_merged_rows(ledger)
         if row.get("entry_type") == "action"
         and row.get("category") in _READABLE_CATEGORIES
         and row.get("action") in _BACKGROUND_ACTIONS
@@ -145,9 +142,10 @@ def _latest_failed_background_row(context: FlowContext, commit: str) -> dict[str
     execution_id = execution_id_of(context.execution_branch or "")
     if not execution_id:
         return None
+    ledger = os.path.join(context.target_worktree, *_EXECUTIONS_LEDGER_REL)
     rows = [
         row
-        for row in read_merged_rows(_executions_ledger_path(context))
+        for row in read_merged_rows(ledger)
         if row.get("entry_type", "summary") == "summary"
         and str(row.get("execution_id") or "") == execution_id
         and is_execution_row(row, execution_id)

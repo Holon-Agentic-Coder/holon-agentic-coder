@@ -77,12 +77,6 @@ def _attached_for_head(
     return None
 
 
-def _has_left_behind_state(repo_dir: str) -> bool:
-    return any(
-        bool(path) and os.path.lexists(path) for path in (suite_record_path(repo_dir), _rerun_record_path(repo_dir))
-    )
-
-
 def _matches_commit(repo_dir: str, left_commit: str, commit: str) -> bool:
     if not left_commit:
         return False
@@ -151,12 +145,15 @@ def ensure_stage_measurement(
         return _attached_for_head(context, attached, head)
     commit = deferred_commit(context)
     same_head = bool(commit) and same_code_state(repo_dir, commit, head)
+    has_left_behind = any(
+        bool(path) and os.path.lexists(path) for path in (suite_record_path(repo_dir), _rerun_record_path(repo_dir))
+    )
     if not commit:
-        if _has_left_behind_state(repo_dir):
+        if has_left_behind:
             _clear_left_behind(context, repo_dir, suite_factory(), "", same_head=False)
         return None
     if not same_head:
-        if _has_left_behind_state(repo_dir):
+        if has_left_behind:
             _clear_left_behind(context, repo_dir, suite_factory(), commit, same_head=False)
         else:
             _clear_stale_run_state(repo_dir, head)

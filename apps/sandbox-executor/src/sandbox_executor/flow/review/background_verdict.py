@@ -94,7 +94,8 @@ def _passed(facts: _Facts) -> bool:
 
 
 def _completed_failure(facts: _Facts) -> bool:
-    return _measured(facts) and facts.exit_code == _FAILED_RUN_EXIT_CODE
+    measured = _measured(facts)
+    return measured and facts.exit_code == _FAILED_RUN_EXIT_CODE
 
 
 def _may_rerun(facts: _Facts) -> bool:
@@ -240,10 +241,6 @@ def _failed_commit_decision(
     return _CommitDecision(flaky, passed=True, flaky_ids=_ids_of(flaky.get("flaky_test_ids")) or ()) if flaky else None
 
 
-def _is_link_row(row: Mapping[str, Any]) -> bool:
-    return any(key in row for key in _LINK_ROW_KEYS)
-
-
 def _commit_verdict(
     rows: Iterable[Mapping[str, Any]],
     rerun_events: Iterable[Mapping[str, Any]] = (),
@@ -251,7 +248,9 @@ def _commit_verdict(
     commit: str = "",
 ) -> _CommitDecision | None:
     all_rows, events = list(rows), tuple(rerun_events)
-    unfinished = [row for row in all_rows if not _is_link_row(row) and _row_class(row) == _ROW_UNFINISHED]
+    unfinished = [
+        row for row in all_rows if not any(k in row for k in _LINK_ROW_KEYS) and _row_class(row) == _ROW_UNFINISHED
+    ]
     if unfinished:
         latest = _latest_of(unfinished)
         assert latest is not None
@@ -272,7 +271,7 @@ def _commit_verdict(
 def _row_class(row: Mapping[str, Any]) -> str:
     facts = _own_facts(row)
     # why: a linked row is judged only together with the failed row it links to, never on its own fields.
-    if _is_link_row(row) or not _measured(facts):
+    if any(k in row for k in _LINK_ROW_KEYS) or not _measured(facts):
         return _ROW_UNFINISHED
     if facts.exit_code == _FAILED_RUN_EXIT_CODE:
         return _ROW_FAILED
@@ -287,7 +286,7 @@ def _result_facts(result: Any, reruns: Iterable[Mapping[str, bool]] = (), requir
 
 def _same_run(row: Mapping[str, Any], facts: _Facts) -> bool:
     rec = _own_facts(row)
-    if _is_link_row(row):
+    if any(k in row for k in _LINK_ROW_KEYS):
         return False
     if not _measured(rec) and not _measured(facts):
         return (rec.exit_code, rec.run_error) == (facts.exit_code, facts.run_error)

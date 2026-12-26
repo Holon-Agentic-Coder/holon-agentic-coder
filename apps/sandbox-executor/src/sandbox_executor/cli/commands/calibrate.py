@@ -66,6 +66,8 @@ def _run_stage5(args: argparse.Namespace) -> Stage5Outcome:
         execution_branch=args.execution_branch,
         dry_run=args.skip_commit,
         token_reduce=False,
+        targeted_execute_tests=True,
+        targeted_review_tests=True,
     )
     report_only = bool(getattr(args, "report_only", False))
     verdict = None if report_only else resolve_execution_verdict(args.target_worktree, args.execution_branch)

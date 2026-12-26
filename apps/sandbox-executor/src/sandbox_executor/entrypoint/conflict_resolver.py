@@ -134,8 +134,10 @@ def build_prompt(repo_dir: str, request: ResolverInput, decision_file: str) -> s
     }
     if request.targeted_tests:
         # why: the template file stays as it is; the full-suite step is replaced before any value is filled in.
+        verification_step = targeted_verification_step(repo_dir, request.paths)
         template = replace_full_suite_steps(template, "{" + _VERIFICATION_STEP + "}")
-        values[_VERIFICATION_STEP] = targeted_verification_step(repo_dir, request.paths)
+        values[_VERIFICATION_STEP] = verification_step
+        values["plan_content"] = replace_full_suite_steps(values["plan_content"], verification_step)
     return render_placeholders(template, values)
 
 

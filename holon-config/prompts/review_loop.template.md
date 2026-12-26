@@ -45,10 +45,12 @@ consensus model and post one short consensus review built only from what the rev
     merge.
 11. **Resolver discipline**: when the resolver container runs on `CHANGES_REQUESTED`, it adjudicates every finding to
     `applied` or `rejected` (enforcing the Nit scope and docstring/comment rules in invariant 4), runs
-    `uv run task lint` and `uv run task test` before pushing, commits applied fixes with the finding ids in the commit
-    message, and never force-pushes or rewrites history. Run tests and lint in the foreground and wait for the result in
-    the same turn; never background a command (`&`, `nohup` or a background tool option) and end the turn: a
-    backgrounded command cannot report back in the container, and the turn supervisor stops the agent as stalled.
+    `uv run task lint` and targeted tests (`uv run pytest <paths>`) by default (and `uv run task test` only when full
+    review tests are requested, while merge-request CI runs the full suite) before pushing, commits applied fixes with
+    the finding ids in the commit message, and never force-pushes or rewrites history. Run tests and lint in the
+    foreground and wait for the result in the same turn; never background a command (`&`, `nohup` or a background tool
+    option) and end the turn: a backgrounded command cannot report back in the container, and the turn supervisor stops
+    the agent as stalled.
 12. **Lockfile churn is a defect**: a `uv.lock` change that no `pyproject.toml` dependency or `requires-python` change
     explains is a defect; reviewers raise it as an Important finding and the resolver reverts it with
     `git checkout {target_branch} -- uv.lock`, never re-runs `uv` unfrozen, and never commits an incidental rewrite.
@@ -77,9 +79,11 @@ consensus model and post one short consensus review built only from what the rev
    do not rerun the test suite. Never move or rewrite an existing ledger row.
 3. **Authentic data only**: reviews and scorecards use only authentic data from real runs, diffs and CI. Never use
    synthetic, invented or placeholder figures.
-4. **Test command**: run tests only via `uv run pytest`. Run tests and lint in the foreground and wait for the result in
-   the same turn; never background a command (`&`, `nohup` or a background tool option) and end the turn: a backgrounded
-   command cannot report back in the container, and the turn supervisor stops the agent as stalled.
+4. **Test command**: run tests only via `uv run pytest` (`uv run pytest <paths>` for targeted tests by default; run the
+   full suite only when full review tests are requested, while merge-request CI runs the full suite). Run tests and lint
+   in the foreground and wait for the result in the same turn; never background a command (`&`, `nohup` or a background
+   tool option) and end the turn: a backgrounded command cannot report back in the container, and the turn supervisor
+   stops the agent as stalled.
 
 Review commits carry these RFC 2822 trailers:
 

@@ -120,7 +120,7 @@ def _run_calibrate_sync(context: FlowContext) -> tuple[SyncResult, str]:
             ledger_path=os.path.join(worktree, _hooks._LEDGER_REL),
             execution_id=_hooks._execution_id_of(branch, FlowStage.CALIBRATE, SyncBoundary.CALIBRATE),
             last_probe=last_probe,
-            code_resolver=_ConflictCodeResolver(context),
+            code_resolver=_ConflictCodeResolver(context, context.targeted_tests_for(FlowStage.CALIBRATE)),
         )
         result = _sync_probed_target(context, request)
         if result.status == "merged":

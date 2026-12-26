@@ -135,7 +135,7 @@ def _run_flow_end_sync(
         ledger_path=os.path.join(worktree, _hooks._LEDGER_REL),
         execution_id=_hooks._execution_id_of(branch, FlowStage.CALIBRATE, SyncBoundary.FLOW_END),
         last_probe=getattr(context, _hooks._PROBE_ATTR, None),
-        code_resolver=_ConflictCodeResolver(context),
+        code_resolver=_ConflictCodeResolver(context, context.targeted_tests_for(FlowStage.CALIBRATE)),
         reentry_round=round_num,
     )
     runner = seams.sync_runner or sync_with_target

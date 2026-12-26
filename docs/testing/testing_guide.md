@@ -83,6 +83,14 @@ You can filter tests by their pytest markers (such as `integration_test` or `str
   uv run pytest apps/sandbox-executor/tests/test_planner.py
   ```
 
+### Default Targeted Test Mode in `holon flow`
+
+By default, `holon flow` runs targeted tests in both the execute and review stages—only the tests named by the plan or
+review findings plus the tests that import the changed modules—and never starts the full suite on the host.
+Merge-request CI runs the complete suite before merge; without PR CI or with an empty targeted selection, review ends as
+`NOT_MEASURED` and halts before approval. Pass `--full-execute-tests` and/or `--full-review-tests` to opt into full host
+suite runs, and pass both when using `--background-test-measurement`.
+
 ---
 
 ## 2. Running Linting and Format Checks

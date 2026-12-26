@@ -590,6 +590,36 @@ def test_targeted_executor_prompt_replaces_full_suite_steps_in_the_plan_text(
     assert missing_phrases(prompt, SKIP_SENTENCE, "merge-request ci") == []
 
 
+@pytest.mark.parametrize(
+    "step_line",
+    [
+        "1. Run the full suite with `uv run task test`.",
+        "1. Run the complete unit test suite before committing.",
+        "1. Run the entire test suite and ensure it passes.",
+        "1. Run the whole suite once.",
+        "1. Run the complete test run for the repo.",
+    ],
+)
+@pytest.mark.parametrize("with_template", [True, False], ids=["template", "built-in"])
+def test_targeted_executor_prompt_rewrites_legacy_and_amended_plan_full_suite_steps(
+    tmp_path: pathlib.Path, step_line: str, with_template: bool
+) -> None:
+    repo_dir = _target_repository(tmp_path, "Plan:\n{plan_content}\n" if with_template else "")
+    (tmp_path / "tests" / "test_beta.py").write_text("def test_beta():\n    assert True\n", encoding="utf-8")
+    plan = (
+        "# Plan\n\n## Touch Set\n\n- `src/pkg/alpha.py`\n\n## Step 1\n\n"
+        f"- Run `uv run pytest tests/test_alpha.py`.\n{step_line} Also check `tests/test_beta.py`.\n"
+    )
+
+    prompt = _executor_prompt(repo_dir, plan, targeted_tests=True)
+
+    assert "uv run task test" not in prompt
+    assert f"1. {TARGETED_VERIFICATION_STEP}" in prompt
+    assert "- Run `uv run pytest tests/test_alpha.py`." in prompt
+    assert "- tests/test_alpha.py" in prompt
+    assert "- tests/test_beta.py" in prompt
+
+
 @pytest.mark.parametrize("with_template", [True, False], ids=["template", "built-in"])
 def test_targeted_executor_prompt_without_a_selection_says_no_tests_were_found(
     tmp_path: pathlib.Path, with_template: bool

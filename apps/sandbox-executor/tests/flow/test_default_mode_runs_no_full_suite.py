@@ -146,9 +146,7 @@ def test_deferred_background_suite_under_targeted_review_never_starts_full_suite
     assert reader.calls == []
 
 
-def test_explicit_full_review_mode_routes_to_full_suite_seam(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_explicit_full_review_mode_routes_to_full_suite_seam(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     measure = _Recorder(_measured(1.0, mode="full"))
     reader = _Recorder(CHANGED)
     _bind_review_seams(monkeypatch, measure=measure, reader=reader)

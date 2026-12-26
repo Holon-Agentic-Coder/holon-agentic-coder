@@ -81,8 +81,10 @@ def test_all_stage_test_switch_combinations_and_log_sources(
     assert (context.targeted_execute_tests, context.targeted_review_tests) == expected_modes
     exec_label = "targeted" if expected_modes[0] else "full"
     review_label = "targeted" if expected_modes[1] else "full"
-    assert sum(f"Test mode (execute): {exec_label} (source: {expected_sources[0]})." in line for line in context.logs) == 1
-    assert sum(f"Test mode (review): {review_label} (source: {expected_sources[1]})." in line for line in context.logs) == 1
+    exec_line = f"Test mode (execute): {exec_label} (source: {expected_sources[0]})."
+    review_line = f"Test mode (review): {review_label} (source: {expected_sources[1]})."
+    assert sum(exec_line in line for line in context.logs) == 1
+    assert sum(review_line in line for line in context.logs) == 1
 
 
 @pytest.mark.parametrize(
@@ -111,7 +113,7 @@ def test_naming_both_switches_for_one_stage_is_refused(
 
 
 @pytest.mark.parametrize(
-    ("stored_modes", "flags", "expected_modes", "expected_sources"),
+    "case",
     [
         ((True, True), [], (True, True), ("checkpoint", "checkpoint")),
         ((False, False), [], (False, False), ("checkpoint", "checkpoint")),
@@ -124,11 +126,9 @@ def test_naming_both_switches_for_one_stage_is_refused(
 def test_resume_keeps_checkpoint_mode_unless_overridden_by_a_switch(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
-    stored_modes: tuple[bool, bool],
-    flags: list[str],
-    expected_modes: tuple[bool, bool],
-    expected_sources: tuple[str, str],
+    case: tuple[tuple[bool, bool], list[str], tuple[bool, bool], tuple[str, str]],
 ) -> None:
+    stored_modes, flags, expected_modes, expected_sources = case
     subprocess.run(["git", "init", "-q", "-b", "feature-x", str(tmp_path)], check=True, capture_output=True)
     stored = FlowContext(
         target_worktree=str(tmp_path),
@@ -145,8 +145,10 @@ def test_resume_keeps_checkpoint_mode_unless_overridden_by_a_switch(
     assert (context.targeted_execute_tests, context.targeted_review_tests) == expected_modes
     exec_label = "targeted" if expected_modes[0] else "full"
     review_label = "targeted" if expected_modes[1] else "full"
-    assert sum(f"Test mode (execute): {exec_label} (source: {expected_sources[0]})." in line for line in context.logs) == 1
-    assert sum(f"Test mode (review): {review_label} (source: {expected_sources[1]})." in line for line in context.logs) == 1
+    exec_line = f"Test mode (execute): {exec_label} (source: {expected_sources[0]})."
+    review_line = f"Test mode (review): {review_label} (source: {expected_sources[1]})."
+    assert sum(exec_line in line for line in context.logs) == 1
+    assert sum(review_line in line for line in context.logs) == 1
 
 
 def test_resume_from_pre_change_checkpoint_without_mode_fields_stays_in_full_mode(

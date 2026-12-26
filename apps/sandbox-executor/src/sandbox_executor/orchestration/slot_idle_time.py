@@ -144,10 +144,13 @@ class SlotIdleTime:
             _LOGGER.exception("slot time measurement failed")
             self._record_measuring_failure(now, slot_pass)
 
+    def _record_intervals(self, intervals: Sequence[srt.SlotInterval]) -> bool:
+        return srt.record_intervals_safely(self._metrics, intervals, self._allowed_gap_seconds)
+
     def _write_failure_marker(self, now: float, slots: Sequence[str], reason: str) -> None:
         markers = [SlotMissingInterval(slot_id, now, now, reason, 0.0) for slot_id in slots]
         if markers:
-            srt.record_intervals_safely(self._metrics, markers)
+            self._record_intervals(markers)
 
     def _record_measuring_failure(self, now: float, slot_pass: SlotPass) -> None:
         if self._failure is None:
@@ -230,7 +233,7 @@ class SlotIdleTime:
         return intervals
 
     def _recover_observation_failure(self, current: srt.SlotObservation, failure: _FailureState) -> None:
-        recorded = srt.record_intervals_safely(self._metrics, self._recovery_intervals(current, failure))
+        recorded = self._record_intervals(self._recovery_intervals(current, failure))
         failed_from = failure.unwritten_from if failure.unwritten_from is not None else failure.failed_at
         failed_mono = failure.unwritten_mono if failure.unwritten_from is not None else failure.failed_mono
         updated = (
@@ -267,9 +270,9 @@ class SlotIdleTime:
             prior_rows = [
                 SlotMissingInterval(s, prior_from, previous.pass_time, "metrics_write_failed", unwritten) for s in slots
             ]
-            if unwritten <= 0.0 or srt.record_intervals_safely(self._metrics, prior_rows):
+            if unwritten <= 0.0 or self._record_intervals(prior_rows):
                 prior_from = prior_mono = None
-        if not srt.record_intervals_safely(self._metrics, intervals):
+        if not self._record_intervals(intervals):
             failed_from = prior_from if prior_from is not None else previous.pass_time
             failed_mono = prior_mono if prior_from is not None else previous.monotonic_time
             return replace(current, failed_intervals_from=failed_from, failed_intervals_mono=failed_mono)

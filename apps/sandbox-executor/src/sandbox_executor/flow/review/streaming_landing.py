@@ -42,14 +42,7 @@ def _reconcile_unlanded_patches(
     for key in input_keys:
         if key in landed or key in recorded:
             continue
-        reconciled.append(
-            _DroppedPatch(
-                key,
-                finding_ids_by_key.get(key, ()),
-                fallback_reason,
-                fallback_detail,
-            )
-        )
+        reconciled.append(_DroppedPatch(key, finding_ids_by_key.get(key, ()), fallback_reason, fallback_detail))
         recorded.add(key)
     return reconciled
 
@@ -259,13 +252,17 @@ def _verify_subset_tree(
 def _verdict_improved(previous: _ConsolidatedTreeVerdict, candidate: _ConsolidatedTreeVerdict) -> bool:
     if candidate.lint_passed and candidate.tests_passed:
         return True
-    if _is_lint_verdict(previous) and not _is_lint_verdict(candidate):
-        return True
+    if _has_unreadable_test_failure(candidate):
+        return False
+    prev_lint = _verdict_lint_failed(previous)
+    cand_lint = _verdict_lint_failed(candidate)
+    if cand_lint and not prev_lint:
+        return False
     prev_ids = set(_failed_test_ids(previous))
     cand_ids = set(_failed_test_ids(candidate))
-    if prev_ids and not cand_ids and candidate.tests_passed:
-        return True
-    return bool(prev_ids and cand_ids and cand_ids < prev_ids)
+    if not (cand_ids <= prev_ids):
+        return False
+    return (prev_lint and not cand_lint) or (cand_ids < prev_ids)
 
 
 def _failure_drop_detail(
@@ -295,6 +292,28 @@ def _drop_all_remaining(
         )
 
 
+def _try_leave_one_out(
+    iso: _IsolationContext,
+    remaining: list[tuple[str, str]],
+    key: str,
+    current: _ConsolidatedTreeVerdict,
+    extra_ids: set[str],
+) -> tuple[list[tuple[str, str]], _ConsolidatedTreeVerdict, str, list[_DroppedPatch]] | None:
+    candidate = [(k, t) for k, t in remaining if k != key]
+    if len(candidate) == len(remaining):
+        return None
+    verdict, snap, kept, c_drops = _verify_subset_tree(iso, candidate, extra_ids)
+    if verdict is None or _has_unreadable_test_failure(verdict):
+        return None
+    extra_ids.update(_failed_test_ids(verdict))
+    if not _verdict_improved(current, verdict):
+        return None
+    culprit = _DroppedPatch(
+        key, iso.finding_ids_by_key.get(key, ()), "failed_verification", current.output_tail, check=current.step
+    )
+    return kept, verdict, snap, [culprit, *c_drops]
+
+
 def _isolate_combined_culprits(
     iso: _IsolationContext,
     accepted: Sequence[tuple[str, str]],
@@ -312,27 +331,13 @@ def _isolate_combined_culprits(
     for key, _text in reversed(list(accepted)):
         if len(remaining) < 2:
             break
-        if all(k != key for k, _ in remaining):
+        trial = _try_leave_one_out(iso, remaining, key, current, extra_ids)
+        if trial is None:
             continue
-        candidate = [(k, t) for k, t in remaining if k != key]
-        verdict, snap, kept, c_drops = _verify_subset_tree(iso, candidate, extra_ids)
-        if verdict is None or _has_unreadable_test_failure(verdict):
-            continue
-        extra_ids.update(_failed_test_ids(verdict))
-        if _verdict_improved(current, verdict):
-            drops.append(
-                _DroppedPatch(
-                    key,
-                    iso.finding_ids_by_key.get(key, ()),
-                    "failed_verification",
-                    current.output_tail,
-                    check=current.step,
-                )
-            )
-            drops.extend(c_drops)
-            remaining, current, current_snap = kept, verdict, snap
-            if current.lint_passed and current.tests_passed:
-                return remaining, current_snap, drops, current
+        remaining, current, current_snap, step_drops = trial
+        drops.extend(step_drops)
+        if current.lint_passed and current.tests_passed:
+            return remaining, current_snap, drops, current
     if remaining and current.lint_passed and current.tests_passed:
         return remaining, current_snap, drops, current
     _drop_all_remaining(iso, remaining, current, drops)

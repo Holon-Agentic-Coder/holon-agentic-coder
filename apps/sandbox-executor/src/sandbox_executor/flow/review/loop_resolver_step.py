@@ -190,6 +190,7 @@ def _dispatch_and_apply(
         state.suppressed_ledger_records += rt.recorder.record(state.iteration, transition.to_record)
     # why: recompute carried_rows against recorder-accepted dispositions in case a rejection lacked evidence.
     state.carried_rows = undisposed_findings(to_resolve, state.all_dispositions)
+    mixed_reason = streaming_drops._record_single_resolver_mixed_drop(rt, state, resolver_outcome)
     if transition.pushed_head:
         streaming_drops._clear_no_code_rounds(rt.context)
         acceptance_check.clear_unmet_on_new_head(state)
@@ -204,12 +205,10 @@ def _dispatch_and_apply(
                 pushed=resolver_outcome.pushed,
                 tests_passed=resolver_outcome.tests_passed,
             )
-    else:
-        mixed_reason = streaming_drops._record_single_resolver_mixed_drop(rt, state, resolver_outcome)
-        if streaming_drops._halt_on_single_resolver_no_code(
-            rt.context, state, current_sha, resolver_outcome, extra_reason=mixed_reason
-        ):
-            return None
+    elif streaming_drops._halt_on_single_resolver_no_code(
+        rt.context, state, current_sha, resolver_outcome, extra_reason=mixed_reason
+    ):
+        return None
     return resolver_outcome
 
 

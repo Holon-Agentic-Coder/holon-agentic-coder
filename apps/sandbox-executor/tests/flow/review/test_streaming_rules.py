@@ -20,6 +20,7 @@ from sandbox_executor.flow.review.consolidated_verification import _Consolidated
 from sandbox_executor.flow.review.git_identity import _review_git_env
 from sandbox_executor.flow.review.resolver import ResolverOutcome
 from sandbox_executor.flow.review.streaming_dispatch import _StreamingConfig, _StreamingCoordinator
+from sandbox_executor.flow.review.streaming_landing import _verdict_improved
 from sandbox_executor.flow.review.streaming_singles import _SingleTryContext, _try_patches_singly
 from sandbox_executor.git import run_git
 from sandbox_executor.review_report import FindingDisposition, FindingRow
@@ -802,3 +803,54 @@ def test_m3_single_reverse_pass_drops_two_hidden_culprits_and_lands_three_and_fo
     assert {d.finding_ids for d in coord.dropped_patches} == {("F1",), ("F2",)}
     # why: base (1) + initial combined (1) + at most 4 reverse-pass subset checks = 6 combined calls.
     assert combined_calls <= 6
+
+
+def test_verdict_improved_rejects_lint_to_test_and_test_to_lint_regressions() -> None:
+    lint_only = _ConsolidatedTreeVerdict(False, True, "uv run task lint", "E501", test_mode="targeted")
+    test_only = _ConsolidatedTreeVerdict(
+        True, False, "targeted tests", "FAILED tests/t.py::test_a", test_mode="targeted"
+    )
+    both_fail = _ConsolidatedTreeVerdict(
+        False, False, "targeted tests", "FAILED tests/t.py::test_a", test_mode="targeted"
+    )
+    assert _verdict_improved(lint_only, test_only) is False
+    assert _verdict_improved(lint_only, both_fail) is False
+    assert _verdict_improved(test_only, lint_only) is False
+    assert _verdict_improved(test_only, both_fail) is False
+    assert _verdict_improved(both_fail, lint_only) is True
+    assert _verdict_improved(both_fail, test_only) is True
+
+
+def test_combined_isolation_does_not_drop_innocent_patch_when_lint_turns_into_test_failure(tmp_path: Path) -> None:
+    repo, base_sha = _init_repo(tmp_path, {"a.py": "A = 1\n", "b.py": "B = 1\n", "c.py": "C = 1\n"})
+
+    def check_tree(wt: str) -> _ConsolidatedTreeVerdict:
+        a_changed = "A = 2" in (Path(wt) / "a.py").read_text(encoding="utf-8")
+        b_fixed = "FIX_BASE" in (Path(wt) / "b.py").read_text(encoding="utf-8")
+        if not b_fixed:
+            return _ConsolidatedTreeVerdict(
+                True, False, "targeted tests", "FAILED tests/test_base.py::test_red", test_mode="targeted"
+            )
+        if a_changed and b_fixed:
+            return _ConsolidatedTreeVerdict(False, True, "uv run task lint", "E999 lint error", test_mode="targeted")
+        return _ConsolidatedTreeVerdict(True, True, test_mode="targeted")
+
+    findings = _findings_for([("F1", "a.py"), ("F2", "b.py"), ("F3", "c.py")])
+    resolver = _commit_resolver(
+        {"F1": ("a.py", "A = 2\n"), "F2": ("b.py", "B = FIX_BASE\n"), "F3": ("c.py", "C = 2\n")}
+    )
+    coord, _ctx = _make_coordinator(
+        repo,
+        base_sha,
+        resolver,
+        verify_fn=check_tree,
+        single_verify_fn=lambda _k, wt: check_tree(wt),
+        combined_verify_fn=lambda wt, _extra: check_tree(wt),
+    )
+    outcome, *_rest = coord.run({"source": "github_cli", "checks": []}, findings)
+
+    assert outcome.pushed is True and outcome.error is None
+    assert (repo / "a.py").read_text(encoding="utf-8") == "A = 1\n"
+    assert (repo / "b.py").read_text(encoding="utf-8") == "B = FIX_BASE\n"
+    assert (repo / "c.py").read_text(encoding="utf-8") == "C = 2\n"
+    assert len(coord.dropped_patches) == 1 and coord.dropped_patches[0].finding_ids == ("F1",)

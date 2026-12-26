@@ -234,3 +234,109 @@ def test_coordinator_single_patch_recovery_reports_verified_outcome_flags(
     assert (repo / "a.py").read_text(encoding="utf-8") == "A = 2\n"
     assert (repo / "b.py").read_text(encoding="utf-8") == "B = 1\n"
     assert all("targeted" in req for req in measured_requests) and len(measured_requests) == 4
+
+
+def test_single_resolver_partial_land_logs_ledgers_and_annotates_mixed_applied_and_open(tmp_path: Path) -> None:
+    from types import SimpleNamespace
+
+    from sandbox_executor.flow.review import adjudication as review_adjudication
+    from sandbox_executor.flow.review.loop_resolver_step import _run_resolver_step
+    from sandbox_executor.flow.review.loop_state import _ReviewLoopState
+    from sandbox_executor.ledger.merged import read_merged_rows
+
+    repo, base_sha = _init_repo(tmp_path, {"alpha.py": "A = 1\n", "beta.py": "B = 1\n"})
+    ledger = tmp_path / "executions.jsonl"
+    f_shared_applied = FindingRow("FIND-SHARED-1", "important", "alpha.py", 1, (), "s1", "r1")
+    f_shared_open = FindingRow("FIND-SHARED-2", "important", "alpha.py", 2, (), "s2", "r2")
+    f_clean = FindingRow("FIND-CLEAN", "important", "beta.py", 1, (), "s3", "r3")
+    state = _ReviewLoopState.create(1, 5, False, review_target="feature/singles")
+    state.iteration = 1
+    state.resolved_target = ReviewTarget(
+        raw="feature/singles", head_branch="feature/singles", head_sha=base_sha, base_branch="main"
+    )
+    env = _review_git_env(os.environ)
+
+    def single_partial_push(*, findings: list[FindingRow], **_kwargs: Any) -> ResolverOutcome:
+        (repo / "beta.py").write_text("B = 2\n", encoding="utf-8")
+        run_git(["add", "beta.py"], cwd=str(repo))
+        run_git(["commit", "-m", "fix beta"], cwd=str(repo), env=env)
+        new_sha = run_git(["rev-parse", "HEAD"], cwd=str(repo)).stdout.strip()
+        return ResolverOutcome(
+            dispositions=(
+                FindingDisposition(
+                    f_clean.id,
+                    f_clean.severity,
+                    f_clean.path,
+                    f_clean.line,
+                    f_clean.summary,
+                    "applied",
+                    commit_sha=new_sha,
+                ),
+                FindingDisposition(
+                    f_shared_applied.id,
+                    f_shared_applied.severity,
+                    f_shared_applied.path,
+                    f_shared_applied.line,
+                    f_shared_applied.summary,
+                    "open",
+                    evidence="held back: mixed applied and open on shared file alpha.py",
+                ),
+                FindingDisposition(
+                    f_shared_open.id,
+                    f_shared_open.severity,
+                    f_shared_open.path,
+                    f_shared_open.line,
+                    f_shared_open.summary,
+                    "open",
+                    evidence="held back: mixed applied and open on shared file alpha.py",
+                ),
+            ),
+            head_sha=new_sha,
+            pushed=True,
+        )
+
+    class _Recorder:
+        def record(self, _iteration: int, dispositions: Any) -> int:
+            state.all_dispositions.extend(dispositions)
+            return len(dispositions)
+
+    class _Gate:
+        def accept_resolver_evidence(self, _sha: str, _rejected: Any) -> None:
+            return None
+
+        def record_resolver_passed_head(self, *_a: Any, **_k: Any) -> None:
+            return None
+
+    ctx = FlowContext(repo_dir=str(repo), target_worktree=str(repo), execution_branch="feature/singles")
+    rt: Any = SimpleNamespace(
+        context=ctx,
+        repo_dir=str(repo),
+        exec_file=str(ledger),
+        review_target="feature/singles",
+        resolver_enabled=True,
+        effective_dry_run=False,
+        ci_seams=None,
+        run_resolver_fn=single_partial_push,
+        recorder=_Recorder(),
+        test_gate=_Gate(),
+        proxy_env={},
+    )
+    continued = _run_resolver_step(
+        rt,
+        state,
+        review_adjudication.Adjudication(actionable=(f_shared_applied, f_shared_open, f_clean)),
+        False,
+        lambda *_a: "fp",
+    )
+
+    assert continued is True
+    logs = "\n".join(rt.context.logs)
+    assert "mixed applied and open" in logs
+    assert "FIND-SHARED-1" in logs and "FIND-SHARED-2" in logs
+    drop_rows = [row for row in read_merged_rows(str(ledger)) if row.get("dropped_patch_reason")]
+    assert len(drop_rows) == 1
+    assert "mixed applied and open" in drop_rows[0]["error_context"]
+    assert set(drop_rows[0]["review_finding_ids"]) == {"FIND-SHARED-1", "FIND-SHARED-2"}
+    carried_by_id = {row.id: row for row in state.carried_rows}
+    assert "mixed applied and open" in carried_by_id["FIND-SHARED-1"].recommendation
+    assert "mixed applied and open" in carried_by_id["FIND-SHARED-2"].recommendation

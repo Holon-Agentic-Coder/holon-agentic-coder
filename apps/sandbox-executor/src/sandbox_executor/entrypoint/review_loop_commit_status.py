@@ -65,6 +65,20 @@ def _restore_non_ledger_paths(
     return None
 
 
+def _partition_head_tracked_paths(
+    repo_dir: str,
+    paths: Sequence[str],
+    run_cmd: RunCmd,
+) -> tuple[list[str], list[str], str | None]:
+    tree_res = run_cmd(["git", "ls-tree", "-r", "--name-only", "-z", "HEAD"], cwd=repo_dir, check=False)
+    if tree_res.returncode != 0:
+        return [], [], status_failure_detail(tree_res, "git ls-tree failed")
+    head_tracked = {p for p in (tree_res.stdout or "").split("\0") if p}
+    tracked_in_head = [p for p in paths if p in head_tracked]
+    not_in_head = [p for p in paths if p not in head_tracked]
+    return tracked_in_head, not_in_head, None
+
+
 def discard_uncommitted_changes(repo_dir: str, reset_target: str, run_cmd: RunCmd) -> str | None:
     if reset_target and reset_target != "HEAD":
         reset = run_cmd(["git", "reset", "--soft", reset_target], cwd=repo_dir, check=False)
@@ -76,12 +90,9 @@ def discard_uncommitted_changes(repo_dir: str, reset_target: str, run_cmd: RunCm
     non_preserved = [p for p in parse_porcelain_z_paths(status_res.stdout or "") if not _is_preserved_path(p)]
     if not non_preserved:
         return None
-    tree_res = run_cmd(["git", "ls-tree", "-r", "--name-only", "-z", "HEAD"], cwd=repo_dir, check=False)
-    if tree_res.returncode != 0:
-        return status_failure_detail(tree_res, "git ls-tree failed")
-    head_tracked = {p for p in (tree_res.stdout or "").split("\0") if p}
-    tracked_in_head = [p for p in non_preserved if p in head_tracked]
-    not_in_head = [p for p in non_preserved if p not in head_tracked]
+    tracked_in_head, not_in_head, err = _partition_head_tracked_paths(repo_dir, non_preserved, run_cmd)
+    if err is not None:
+        return err
     return _restore_non_ledger_paths(repo_dir, tracked_in_head, not_in_head, run_cmd)
 
 

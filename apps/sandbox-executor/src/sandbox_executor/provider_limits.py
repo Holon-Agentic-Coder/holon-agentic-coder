@@ -37,9 +37,8 @@ _EXPLICIT_MODEL_LIMIT_RE = re.compile(
 _SWITCH_MODEL_HINT_RE = re.compile(r"switch\s+to\s+(?:another|a\s+different)\s+model", re.IGNORECASE)
 _ACCOUNT_WORDING = (
     re.compile(
-        r"(?:\borg\b|\borg's|organi[sz]ation|\baccount\b|\bworkspace\b|\bbilling\b)[^\n]{0,40}?"
-        r"(?:limit|quota|spend|spending|budget)",
-        re.IGNORECASE,
+        r"(?i)(?:\borg\b|\borg's|organi[sz]ation|\baccount\b|\bworkspace\b|\bbilling\b)[^\n]{0,40}?"
+        r"(?:limit|quota|spend|spending|budget)"
     ),
     re.compile(r"credit\s+balance\s+is\s+too\s+low|individual\s+quota\s+reached", re.IGNORECASE),
     _WINDOW_LIMIT_RE,
@@ -68,16 +67,23 @@ _MENTION_RE = re.compile(
 # why: an error label may name the work that failed, such as "Review failed:"; that work is no mention of a limit.
 _ERROR_LABEL_RE = re.compile(
     r"(?i)(?:(?<=[:\]])|^)\s*(?:(?:error|failure|failed|unable|cannot|could\s+not)\b[^:\]]*"
-    r"|(?:[\w-]+\s+){1,4}(?<!\ban\s)(?<!\ba\s)(?<!\bthe\s)(?<!\bthis\s)(?:error|failure|failed)\s*):"
+    r"|(?:[\w#-]+(?:/\d+)?\s+){1,6}(?<!\ban\s)(?<!\ba\s)(?<!\bthe\s)(?<!\bthis\s)(?:error|failure|failed)"
+    r"(?:\s+(?:after|at|during|for|in|on|while|with)\b[^:\]]*)?\s*):"
 )
-# why: only a word that names the failed work is dropped; "in the review" or "with the text" introduces a quote.
+# why: a text that is searched, read or written holds a quote; the words that introduce it decide, not the failed work.
+_QUOTED_TEXT_PATTERN = (
+    r"(?:(?:comments?|diff|docs?|documentation|findings?|messages?|summary|text)(?:\s+#?\d+)?"
+    r"(?=\s*:|\s+(?:about|at|for|of|on|that|which)\b)|reviews?(?=\s*:|\s+(?:about|at|on|that|which)\b))"
+)
+_QUOTING_LABEL_RE = re.compile(
+    r"(?i)\b(?:found|finds|flagged|reported|wrote|writes)\b|\bwith\s+(?:(?:an?|the|this|that)\s+)?text\b"
+    r"|^\W*(?:(?:an?|the|code|pr|review(?:er)?)\s+)*(?:comments?|findings?)(?:\s+#?\d+)?\s+(?:error|failure|failed)\b"
+    r"|\b(?:in|inside|within|find|match(?:ing)?|reading|pars(?:e|ing)|testing|describing|quoting)\s+"
+    rf"(?:(?!(?:\w+ing|for|of|on|to|while)\b)[\w-]+\s+){{0,3}}{_QUOTED_TEXT_PATTERN}"
+)
 _FAILED_WORK_RE = re.compile(
-    r"(?i)\breviewing\b|\b(?:to|during|while)\s+(?:(?:the|code)\s+)*review\b"
-    r"|\breview(?:er)?s?(?=\s+(?:(?:agent|pass|process|run|stage|step|turn)\b|(?:error|failure|failed)\s*:))"
-    r"|\b(?:fetch|download|post|send|submitt?|publish|upload|generat|creat|run|start|complet|finish)(?:e|n?ing)?\s+"
-    r"(?:(?:an?|the|code|pr|review|reviewer)\s+)*(?:comments?|diff|docs?|documentation|findings?|messages?"
-    r"|review(?:er)?s?|summary)\b"
-    r"|\b(?:handling|pars(?:er|ing)|testing|describing)\b(?=\s+\w)(?!\s+(?:\w+\s+)?messages?\b)"
+    r"(?i)\b(?:review\w*|handl(?:e|ing)(?=\s+\w)|pars(?:er|ing)|testing|describing|documentation|docs?|diff|summary"
+    r"|comments?|findings?|messages?|text)\b"
 )
 _ATTACHED_NAME_RE = re.compile(r"[\w-]*[_-]$")
 _ATTACHED_WORD_RE = re.compile(
@@ -209,11 +215,15 @@ def _unquoted_json_payload(line: str) -> tuple[dict[str, object], int, int] | No
     return None
 
 
+def _without_failed_work(label: re.Match[str]) -> str:
+    return label.group() if _QUOTING_LABEL_RE.search(label.group()) else _FAILED_WORK_RE.sub("", label.group())
+
+
 def _is_mention(lead_in: str) -> bool:
     words = re.sub(r"['\u2019]", "", _PARENTHESES_RE.sub(" ", _URL_RE.sub(" url ", lead_in)))
     labels, colon, opening = words.rpartition(":")
     if all(map(_REPLY_LEAD_WORD_RE.fullmatch, re.findall(r"[a-z0-9]+", opening.lower()))):
-        words = _ERROR_LABEL_RE.sub(lambda label: _FAILED_WORK_RE.sub("", label.group()), labels + colon) + opening
+        words = _ERROR_LABEL_RE.sub(_without_failed_work, labels + colon) + opening
     attached = _ATTACHED_NAME_RE.search(words)
     if attached and not all(map(_ATTACHED_WORD_RE.fullmatch, re.findall(r"[^\W_]+", attached.group().lower()))):
         return True
@@ -259,9 +269,8 @@ def _leads_with_wording(stated: str, wording: tuple[re.Pattern[str], ...]) -> bo
 
 # why: a runner error line whose payload was cut short cannot be decoded, and it is still the runner's own line.
 def _is_cut_runner_payload(line: str) -> bool:
-    if not line.lstrip().startswith(_AGY_ERROR_PREFIX):
-        return False
-    return "{" in line and _unquoted_json_payload(line) is None
+    is_runner_line = line.lstrip().startswith(_AGY_ERROR_PREFIX)
+    return is_runner_line and "{" in line and _unquoted_json_payload(line) is None
 
 
 def _stated_limit(text: str, wording: tuple[re.Pattern[str], ...]) -> list[str]:
@@ -280,14 +289,12 @@ def _stated_limit(text: str, wording: tuple[re.Pattern[str], ...]) -> list[str]:
 
 
 def _reply_limit(reply_text: str) -> list[str]:
-    line = _last_non_empty_line(reply_text)
+    line = next((line for line in reversed((reply_text or "").splitlines()) if line.strip()), "")
     label = _EXCEPTION_MODULE_RE.sub("", strip_quoted_spans(line)).split("{")[0]
     first = _first_wording(label, _ESTABLISHED_WORDING)
     lead_in = _PARENTHESES_RE.sub(" ", label[: first.start()] if first else label)
     words = re.findall(r"[a-z0-9]+", re.sub(r"['\u2019]", "", lead_in.lower()))
-    if not all(_REPLY_LEAD_WORD_RE.fullmatch(word) for word in words):
-        return []
-    return _stated_limit(line, _ESTABLISHED_WORDING)
+    return _stated_limit(line, _ESTABLISHED_WORDING) if all(map(_REPLY_LEAD_WORD_RE.fullmatch, words)) else []
 
 
 def limit_stop_of_turn(
@@ -335,16 +342,9 @@ def last_lines(text: str) -> str:
 
 def _final_error_block(text: str) -> str:
     lines = [line for line in (text or "").splitlines() if line.strip()]
-    if not lines:
-        return ""
-    last = lines[-1]
+    last = lines[-1] if lines else ""
     if len(lines) >= 2 and _STANDALONE_RESET_LINE_RE.match(last) and lines[-2].lstrip().startswith(_AGY_ERROR_PREFIX):
         if len(lines) >= 3 and lines[-3].lstrip().lower().startswith(_INDIVIDUAL_QUOTA_PREFIX):
             return "\n".join(lines[-3:])
         return "\n".join(lines[-2:])
     return last
-
-
-def _last_non_empty_line(text: str) -> str:
-    written_lines = [line for line in (text or "").splitlines() if line.strip()]
-    return written_lines[-1] if written_lines else ""

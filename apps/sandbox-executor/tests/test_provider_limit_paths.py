@@ -266,12 +266,12 @@ class _ProbeReadingBothStreams:
     def __call__(self, agent: str, model: str, *, timeout: float | None = None) -> PreflightResult:
         self.probed_models.append(model)
         answer = self.quota_answers.get(model)
-        completed = subprocess.CompletedProcess([], 0, "OK", "") if answer is None else _failed_probe(*answer)
+        completed = (
+            subprocess.CompletedProcess([], 0, "OK", "")
+            if answer is None
+            else subprocess.CompletedProcess([], 1, *answer)
+        )
         return run_preflight_probe(agent, model, runner_fn=lambda *_args, **_kwargs: completed)
-
-
-def _failed_probe(stdout: str, stderr: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.CompletedProcess([], 1, stdout, stderr)
 
 
 @pytest.mark.parametrize(

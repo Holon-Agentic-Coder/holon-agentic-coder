@@ -311,6 +311,10 @@ def test_quoted_json_error_in_assertion_output_is_not_a_limit() -> None:
         "Review comment failed: You've hit your session limit",
         "Unable to find an element with the text: You've hit your session limit",
         "Failed to match finding: HTTP 429 Too Many Requests",
+        "Error in finding 3: You've hit your session limit",
+        "Failure in the comment on line 3: You've hit your session limit",
+        "Error in the summary of the review: You've hit your session limit",
+        "Error inside the documentation: You've hit your session limit",
     ],
 )
 def test_unquoted_review_text_in_the_error_result_or_final_error_line_is_not_a_limit(review_text: str) -> None:
@@ -358,6 +362,16 @@ def test_unquoted_review_text_in_the_error_result_or_final_error_line_is_not_a_l
         ("Error generating summary: HTTP 429", LimitScope.UNNAMED),
         ("Error sending message: HTTP 429", LimitScope.UNNAMED),
         ("Error message: HTTP 429", LimitScope.UNNAMED),
+        ("Reviewer 1 failed: You've hit your session limit", LimitScope.ACCOUNT),
+        ("Review iteration failed: You've hit your session limit", LimitScope.ACCOUNT),
+        ("Review iteration 3 failed: You've hit your session limit", LimitScope.ACCOUNT),
+        ("Failed to load the diff: HTTP 429", LimitScope.UNNAMED),
+        ("Summary generation failed: HTTP 429", LimitScope.UNNAMED),
+        ("Error handling message: HTTP 429", LimitScope.UNNAMED),
+        ("Failed to get diff: HTTP 429", LimitScope.UNNAMED),
+        ("Failed to perform code review: You've hit your session limit", LimitScope.ACCOUNT),
+        ("Review failed with message: HTTP 429", LimitScope.UNNAMED),
+        ("Failed to generate text: HTTP 429", LimitScope.UNNAMED),
     ],
 )
 def test_a_limit_sentence_behind_a_known_error_prefix_stays_a_limit(line: str, expected_scope: LimitScope) -> None:

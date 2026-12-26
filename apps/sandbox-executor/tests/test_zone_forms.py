@@ -306,6 +306,22 @@ def test_a_dated_reset_with_a_past_year_names_no_reset_time():
         "resets 9am AEDT (UTC+11) on Monday",
         "resets 9am AEDT this coming Monday",
         "resets 9am in the AEDT timezone on Monday",
+        "resets 9am AEDT every Monday",
+        "resets 9am AEDT each Monday",
+        "resets 9am AEDT from Monday",
+        "resets 9am AEDT starting Monday",
+        "resets 9am AEDT by Monday",
+        "resets 9am AEDT on Mondays",
+        "resets 9am AEDT, at the latest on Monday",
+        "resets 9am AEDT for your org on Monday",
+        "resets 9am AEDT for all users from 28 Dec",
+        "resets 9am AEDT \u00b7 Monday",
+        "resets 9am AEDT | Monday",
+        "resets 9am AEDT: Monday",
+        "resets 9am AEDT \u2014 Monday",
+        "resets 9am (Australia/Melbourne) every Monday",
+        "resets 9am (Australia/Melbourne) \u2014 Monday",
+        "resets 9am every Monday AEDT",
     ],
 )
 def test_a_day_before_or_behind_the_zone_is_kept(text):
@@ -329,6 +345,19 @@ def test_a_day_before_or_behind_the_zone_is_kept(text):
         "resets 9am AEDT 28-12-2026",
         "resets 9am AEDT in three days",
         "resets 9am (AEDT) in a couple of days",
+        "resets 9am AEDT for your org on 12/28",
+        "resets 9am AEDT on the 28th for your org",
+        "resets 9am AEDT on 28",
+        "resets 9am Z 12/28",
+        "resets 9am AEDT: 12/28",
+        "resets 9am AEDT in 2 weeks on Monday",
+        "resets 9am AEDT every other Monday",
+        "resets 9am AEDT last Monday of the month",
+        "resets 9am AEDT every month",
+        "resets 9am AEDT on weekdays",
+        "resets 9am AEDT 2 days from now",
+        "resets 28.12. 9am AEDT",
+        "resets 10.12. at 9am AEDT",
     ],
 )
 def test_a_day_that_cannot_be_read_names_no_reset_instead_of_an_earlier_one(text):
@@ -347,10 +376,22 @@ def test_a_day_that_cannot_be_read_names_no_reset_instead_of_an_earlier_one(text
         "resets 5:40pm (Australia/Melbourne), 3rd attempt",
         "resets 5:40pm (Australia/Melbourne), 45/45 messages used",
         "resets 5:40pm (Australia/Melbourne), 3/5 messages used",
+        "resets 5:40pm (Australia/Melbourne), 3/5 Messages used",
+        "resets 5:40pm (Australia/Melbourne) on 3 models",
+        "resets 5:40pm (Australia/Melbourne) on 3 accounts",
+        "resets 5:40pm (Australia/Melbourne) on 2 devices",
+        "resets 5:40pm (Australia/Melbourne) on 5 of 5 requests",
+        "resets 5:40pm (Australia/Melbourne), next month you get more",
+        "resets 5:40pm (Australia/Melbourne), in the last 7 days you used 5M tokens",
     ],
 )
 def test_a_second_limit_or_a_counter_behind_a_reset_does_not_move_it(text):
     assert parse_reset_time_detail(text, NOW) == ResetTime(reset_at=datetime(2026, 12, 26, 6, 40, tzinfo=UTC))
+
+
+@pytest.mark.parametrize("text", ["resets at 17.40", "resets at 17.40.", "resets at 17.40. Try again later"])
+def test_a_dotted_clock_at_the_end_of_a_sentence_is_read(text):
+    assert parse_reset_time_detail(text, NOW) == ResetTime(reset_at=datetime(2026, 12, 26, 17, 40, tzinfo=UTC))
 
 
 def test_a_day_in_the_next_sentence_does_not_move_the_reset():

@@ -10,15 +10,15 @@ from sandbox_executor.flow.review.consolidated_verification import _Consolidated
 from sandbox_executor.flow.review.git_identity import _review_git_env
 from sandbox_executor.flow.review.streaming_drops import _DroppedPatch, _format_drop_reason
 from sandbox_executor.flow.review.streaming_landing import (
+    _build_subset_snapshot,
     _CombinedVerifier,
+    _failed_test_ids,
+    _has_unreadable_test_failure,
+    _is_lint_verdict,
+    _isolate_combined_culprits,
     _IsolationContext,
-    build_subset_snapshot,
-    failed_test_ids,
-    has_unreadable_test_failure,
-    is_lint_verdict,
-    isolate_combined_culprits,
-    restore_clean_snapshot,
-    verify_subset_tree,
+    _restore_clean_snapshot,
+    _verify_subset_tree,
 )
 from sandbox_executor.flow.review.streaming_patches import _try_apply_patch
 from sandbox_executor.git import run_git
@@ -76,10 +76,10 @@ def _first_failure_message(ctx: _SingleTryContext, fallback: str | None) -> str:
 def _base_tree_baseline(ctx: _SingleTryContext, base_snapshot: str, round_failed_ids: set[str]) -> frozenset[str]:
     if ctx.combined_verify is None:
         return frozenset()
-    restore_clean_snapshot(ctx.worktree, ctx.expected, base_snapshot)
+    _restore_clean_snapshot(ctx.worktree, ctx.expected, base_snapshot)
     verdict = ctx.combined_verify(ctx.worktree, tuple(sorted(round_failed_ids)))
-    restore_clean_snapshot(ctx.worktree, ctx.expected, base_snapshot)
-    base_ids = frozenset(failed_test_ids(verdict))
+    _restore_clean_snapshot(ctx.worktree, ctx.expected, base_snapshot)
+    base_ids = frozenset(_failed_test_ids(verdict))
     round_failed_ids.update(base_ids)
     return base_ids
 
@@ -92,9 +92,9 @@ def _single_try_passes(
 ) -> bool:
     if verdict.lint_passed and verdict.tests_passed:
         return True
-    if not has_combined or is_lint_verdict(verdict):
+    if not has_combined or _is_lint_verdict(verdict):
         return False
-    ids = set(failed_test_ids(verdict))
+    ids = set(_failed_test_ids(verdict))
     if ids and ids <= base_failed_ids:
         return True
     round_failed_ids.update(ids)
@@ -117,7 +117,7 @@ def _run_single_tries_loop(
     for key, text in applied_patches:
         fids = ctx.finding_ids_by_key.get(key, ())
         try_base = base_snapshot if has_combined else snapshot
-        restore_clean_snapshot(ctx.worktree, ctx.expected, try_base)
+        _restore_clean_snapshot(ctx.worktree, ctx.expected, try_base)
         new_snapshot, paths = _try_apply_patch(ctx.worktree, text, try_base)
         if new_snapshot is None:
             drop = _DroppedPatch(key, fids, "conflict", ", ".join(paths), paths=paths)
@@ -135,7 +135,7 @@ def _run_single_tries_loop(
         else:
             drops.append(_DroppedPatch(key, fids, "failed_verification", verdict.output_tail, check=verdict.step))
             last_failure = f"{verdict.step} failed on single patch {key}: {verdict.output_tail}"
-        restore_clean_snapshot(ctx.worktree, ctx.expected, base_snapshot if has_combined else snapshot)
+        _restore_clean_snapshot(ctx.worktree, ctx.expected, base_snapshot if has_combined else snapshot)
     return accepted, accepted_verdicts, drops, last_failure
 
 
@@ -147,7 +147,7 @@ def _finalize_accepted_commit(
     verdict: _ConsolidatedTreeVerdict,
 ) -> tuple[str, tuple[str, ...], tuple[_DroppedPatch, ...], str | None, _ConsolidatedTreeVerdict]:
     keys = tuple(key for key, _ in accepted)
-    restore_clean_snapshot(ctx.worktree, ctx.expected, snapshot)
+    _restore_clean_snapshot(ctx.worktree, ctx.expected, snapshot)
     run_git(["commit", "-m", ctx.message_for(keys)], cwd=ctx.worktree, env=_review_git_env(os.environ))
     new_sha = run_git(["rev-parse", "--verify", "HEAD^{commit}"], cwd=ctx.worktree).stdout.strip()
     return new_sha, keys, tuple(drops), None, verdict
@@ -164,13 +164,13 @@ def _verify_and_isolate_combined(
     iso = _IsolationContext(
         ctx.worktree, ctx.expected, ctx.finding_ids_by_key, ctx.combined_verify, ctx.message_for, base_failed_ids
     )
-    final_verdict, final_snap, kept, conflict_drops = verify_subset_tree(iso, accepted, round_failed_ids)
+    final_verdict, final_snap, kept, conflict_drops = _verify_subset_tree(iso, accepted, round_failed_ids)
     drops.extend(conflict_drops)
     if final_verdict is None:
         return ctx.expected, (), tuple(drops), _first_failure_message(ctx, None), None
     if final_verdict.lint_passed and final_verdict.tests_passed:
         return _finalize_accepted_commit(ctx, kept, final_snap, drops, final_verdict)
-    surviving, surv_snap, iso_drops, surv_verdict = isolate_combined_culprits(
+    surviving, surv_snap, iso_drops, surv_verdict = _isolate_combined_culprits(
         iso, kept, final_verdict, round_failed_ids
     )
     drops.extend(iso_drops)
@@ -189,7 +189,7 @@ def _try_patches_singly(
     unreadable_initial = (
         ctx.combined_verify is not None
         and ctx.initial_verdict is not None
-        and has_unreadable_test_failure(ctx.initial_verdict)
+        and _has_unreadable_test_failure(ctx.initial_verdict)
     )
     if unreadable_initial and ctx.initial_verdict is not None:
         unreadable_drops = tuple(
@@ -203,7 +203,7 @@ def _try_patches_singly(
             for key, _ in applied_patches
         )
         return ctx.expected, (), unreadable_drops, _first_failure_message(ctx, None), None
-    round_failed_ids = set(failed_test_ids(ctx.initial_verdict)) if ctx.initial_verdict is not None else set()
+    round_failed_ids = set(_failed_test_ids(ctx.initial_verdict)) if ctx.initial_verdict is not None else set()
     base_failed_ids = _base_tree_baseline(ctx, base_snapshot, round_failed_ids)
     accepted, accepted_verdicts, drops, last_failure = _run_single_tries_loop(
         ctx, applied_patches, base_snapshot, base_failed_ids, round_failed_ids
@@ -211,7 +211,7 @@ def _try_patches_singly(
     if not accepted:
         return ctx.expected, (), tuple(drops), _first_failure_message(ctx, last_failure), None
     if ctx.combined_verify is None:
-        snapshot, kept, conflict_drops = build_subset_snapshot(
+        snapshot, kept, conflict_drops = _build_subset_snapshot(
             ctx.worktree, ctx.expected, accepted, ctx.finding_ids_by_key
         )
         drops.extend(conflict_drops)

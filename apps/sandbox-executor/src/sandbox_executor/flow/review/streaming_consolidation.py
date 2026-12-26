@@ -25,7 +25,7 @@ from sandbox_executor.flow.review.streaming_drops import _DroppedPatch, _format_
 from sandbox_executor.flow.review.streaming_landing import (
     _combined_tree_verifier,
     _CombinedVerifier,
-    reconcile_unlanded_patches,
+    _reconcile_unlanded_patches,
 )
 from sandbox_executor.flow.review.streaming_patches import _try_apply_patch
 from sandbox_executor.flow.review.streaming_singles import _SingleTryContext, _SingleVerifier, _try_patches_singly
@@ -322,7 +322,7 @@ def _consolidate_with_verification(
         err = f"base '{base_sha}' is not a commit of '{repo_dir}'"
         _append_drops(
             request.drops,
-            reconcile_unlanded_patches(input_keys, (), (), request.finding_ids_by_key, ("consolidation_error", err)),
+            _reconcile_unlanded_patches(input_keys, (), (), request.finding_ids_by_key, ("consolidation_error", err)),
         )
         return base_sha, (), err
     expected = run_git(["rev-parse", "--verify", f"{base_sha}^{{commit}}"], cwd=repo_dir).stdout.strip()
@@ -341,7 +341,7 @@ def _consolidate_with_verification(
         fallback = ("consolidation_error", detail)
         return expected, (), detail
     finally:
-        reconciled = reconcile_unlanded_patches(input_keys, landed_keys, drops, request.finding_ids_by_key, fallback)
+        reconciled = _reconcile_unlanded_patches(input_keys, landed_keys, drops, request.finding_ids_by_key, fallback)
         _append_drops(request.drops, reconciled)
         if worktree:
             _remove_worktree(repo_dir, worktree)

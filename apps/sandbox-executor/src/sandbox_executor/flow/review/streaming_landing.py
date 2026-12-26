@@ -24,10 +24,10 @@ if TYPE_CHECKING:
     from sandbox_executor.flow.context import FlowContext
 
 _CombinedVerifier = Callable[[str, tuple[str, ...]], _ConsolidatedTreeVerdict]
-ALREADY_FAILING_REASON = "already failing before the round"
+_ALREADY_FAILING_REASON = "already failing before the round"
 
 
-def reconcile_unlanded_patches(
+def _reconcile_unlanded_patches(
     input_keys: Sequence[str],
     landed_keys: Sequence[str],
     existing_drops: Sequence[_DroppedPatch],
@@ -53,21 +53,21 @@ def reconcile_unlanded_patches(
     return reconciled
 
 
-def is_lint_verdict(verdict: _ConsolidatedTreeVerdict) -> bool:
+def _is_lint_verdict(verdict: _ConsolidatedTreeVerdict) -> bool:
     return not verdict.lint_passed and "lint" in (verdict.step or "").lower()
 
 
-def failed_test_ids(verdict: _ConsolidatedTreeVerdict) -> tuple[str, ...]:
-    if (verdict.lint_passed and verdict.tests_passed) or is_lint_verdict(verdict):
+def _failed_test_ids(verdict: _ConsolidatedTreeVerdict) -> tuple[str, ...]:
+    if (verdict.lint_passed and verdict.tests_passed) or _is_lint_verdict(verdict):
         return ()
     ids, _text = check_log_failures(verdict.output_tail or "")
     return ids
 
 
-def has_unreadable_test_failure(verdict: _ConsolidatedTreeVerdict) -> bool:
+def _has_unreadable_test_failure(verdict: _ConsolidatedTreeVerdict) -> bool:
     if verdict.lint_passed and verdict.tests_passed:
         return False
-    return not is_lint_verdict(verdict) and not failed_test_ids(verdict)
+    return not _is_lint_verdict(verdict) and not _failed_test_ids(verdict)
 
 
 def _merge_extra_rerun(
@@ -101,7 +101,7 @@ def _combined_tree_verifier(context: FlowContext, issues: Sequence[Any]) -> _Com
             lambda tree: local_tests.run_measurement(tree, targeted=(changed, named)),
             worktree,
         )
-        if is_lint_verdict(verdict) or not extra_ids:
+        if _is_lint_verdict(verdict) or not extra_ids:
             return verdict
         env = _short_summary_env(_frozen_env(worktree))
         rerun = local_tests.run_failing_ids(extra_ids, env, worktree)
@@ -112,13 +112,13 @@ def _combined_tree_verifier(context: FlowContext, issues: Sequence[Any]) -> _Com
     return verify_combined
 
 
-def restore_clean_snapshot(worktree: str, expected: str, snapshot: str) -> None:
+def _restore_clean_snapshot(worktree: str, expected: str, snapshot: str) -> None:
     run_git(["reset", "--hard", expected], cwd=worktree)
     run_git(["read-tree", "--reset", "-u", snapshot], cwd=worktree)
     run_git(["clean", "-fd"], cwd=worktree, check=False)
 
 
-def build_subset_snapshot(
+def _build_subset_snapshot(
     worktree: str,
     expected: str,
     patches: Sequence[tuple[str, str]],
@@ -149,35 +149,35 @@ class _IsolationContext:
     base_failed_ids: frozenset[str]
 
 
-def verify_subset_tree(
+def _verify_subset_tree(
     iso: _IsolationContext,
     patches: Sequence[tuple[str, str]],
     extra_ids: set[str],
 ) -> tuple[_ConsolidatedTreeVerdict | None, str, list[tuple[str, str]], list[_DroppedPatch]]:
-    snapshot, kept, conflict_drops = build_subset_snapshot(iso.worktree, iso.expected, patches, iso.finding_ids_by_key)
+    snapshot, kept, conflict_drops = _build_subset_snapshot(iso.worktree, iso.expected, patches, iso.finding_ids_by_key)
     if not kept:
         return None, snapshot, kept, conflict_drops
     keys = tuple(key for key, _ in kept)
     run_git(["commit", "-m", iso.message_for(keys)], cwd=iso.worktree, env=_review_git_env(os.environ))
     verdict = iso.combined_verify(iso.worktree, tuple(sorted(extra_ids)))
-    restore_clean_snapshot(iso.worktree, iso.expected, snapshot)
+    _restore_clean_snapshot(iso.worktree, iso.expected, snapshot)
     return verdict, snapshot, kept, conflict_drops
 
 
 def _verdict_improved(previous: _ConsolidatedTreeVerdict, candidate: _ConsolidatedTreeVerdict) -> bool:
     if candidate.lint_passed and candidate.tests_passed:
         return True
-    if is_lint_verdict(previous) and not is_lint_verdict(candidate):
+    if _is_lint_verdict(previous) and not _is_lint_verdict(candidate):
         return True
-    prev_ids = set(failed_test_ids(previous))
-    cand_ids = set(failed_test_ids(candidate))
+    prev_ids = set(_failed_test_ids(previous))
+    cand_ids = set(_failed_test_ids(candidate))
     return bool(prev_ids and cand_ids and cand_ids < prev_ids)
 
 
 def _failure_drop_detail(verdict: _ConsolidatedTreeVerdict, base_failed_ids: frozenset[str]) -> str:
-    ids = set(failed_test_ids(verdict))
-    if not is_lint_verdict(verdict) and ids and ids <= base_failed_ids:
-        return ALREADY_FAILING_REASON
+    ids = set(_failed_test_ids(verdict))
+    if not _is_lint_verdict(verdict) and ids and ids <= base_failed_ids:
+        return _ALREADY_FAILING_REASON
     return verdict.output_tail
 
 
@@ -194,7 +194,7 @@ def _drop_all_remaining(
         )
 
 
-def isolate_combined_culprits(
+def _isolate_combined_culprits(
     iso: _IsolationContext,
     accepted: Sequence[tuple[str, str]],
     initial_combined: _ConsolidatedTreeVerdict,
@@ -204,10 +204,10 @@ def isolate_combined_culprits(
     current = initial_combined
     drops: list[_DroppedPatch] = []
     budget = len(remaining)
-    if has_unreadable_test_failure(current):
+    if _has_unreadable_test_failure(current):
         _drop_all_remaining(iso, remaining, current, drops)
         return [], "", drops, None
-    extra_ids.update(failed_test_ids(current))
+    extra_ids.update(_failed_test_ids(current))
     while len(remaining) >= 2 and budget > 0:
         culprit_idx: int | None = None
         next_state: tuple[_ConsolidatedTreeVerdict, str, list[tuple[str, str]]] | None = None
@@ -216,10 +216,10 @@ def isolate_combined_culprits(
                 break
             budget -= 1
             candidate = remaining[:idx] + remaining[idx + 1 :]
-            verdict, snap, kept, _c_drops = verify_subset_tree(iso, candidate, extra_ids)
-            if verdict is None or has_unreadable_test_failure(verdict):
+            verdict, snap, kept, _c_drops = _verify_subset_tree(iso, candidate, extra_ids)
+            if verdict is None or _has_unreadable_test_failure(verdict):
                 continue
-            extra_ids.update(failed_test_ids(verdict))
+            extra_ids.update(_failed_test_ids(verdict))
             if _verdict_improved(current, verdict):
                 culprit_idx = idx
                 next_state = (verdict, snap, kept)

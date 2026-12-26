@@ -229,6 +229,7 @@ def _commit_verdict(
         failed_reruns = [(row, ids) for row in failed_rows if (ids := _failed_rerun_ids(row, all_rows, events))]
         if failed_reruns:
             latest_failed = _latest_of(row for row, _ids in failed_reruns)
+            assert latest_failed is not None
             ids = next(ids for row, ids in failed_reruns if row is latest_failed)
             return _CommitDecision(latest_failed, passed=False, rerun_failed_ids=ids)
         unresolved = [row for row in failed_rows if not _passed(_row_facts(row, all_rows, events))]

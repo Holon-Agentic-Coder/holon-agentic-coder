@@ -8,12 +8,17 @@ from pathlib import Path
 from typing import Any
 
 ACCEPTANCE_RECORD_KEY = "acceptance_record"
+COVERS_HEAD_KEY = "covers_head_sha"
+EVALUATED_UNMET_KEY = "evaluated_unmet"
 MET = "met"
 UNMET = "unmet"
 NOT_SHOWN_BY_DIFF = "not shown by a diff"
 ACCEPTANCE_VERDICTS = (MET, UNMET, NOT_SHOWN_BY_DIFF)
 _LISTED_STRING_FIELDS = ("evidence", "run_only_paths")
 STRUCK_RE = re.compile(r"~~.*?~~")
+EVIDENCE_MARKER_PREFIX = "<!-- holon-acceptance-evidence:"
+REPORT_ORDER_KEY = "order"
+_EVIDENCE_MARKER_RE = re.compile(rf"{re.escape(EVIDENCE_MARKER_PREFIX)}(?P<payload>.+?) -->")
 _SLICE_SUFFIX = re.compile(r"\(slice:\s*([^)]*)\)\.?$")
 _SLICE_REF_RE = re.compile(r"^(?:(?:(?P<owner>[A-Za-z0-9_.-]+)/)?(?P<repo>[A-Za-z0-9_.-]+))?#(?P<number>[1-9]\d*)$")
 _SLICE_REPO_ALIASES = {"hac": "holon-agentic-coder", "coh": "holon-coherence"}
@@ -178,6 +183,12 @@ def _record_head_covers(record_head: Any, head_sha: str, covers: Callable[[str, 
     return record_head == head_sha or covers(record_head, head_sha)
 
 
+def _has_legacy_met_without_evidence_key(entries: Any) -> bool:
+    if not isinstance(entries, list):
+        return False
+    return any(isinstance(entry, dict) and entry.get("verdict") == MET and "evidence" not in entry for entry in entries)
+
+
 def acceptance_record_reusable(
     record: Any, criteria: Sequence[str], head_sha: str, covers: Callable[[str, str], bool]
 ) -> bool:
@@ -185,6 +196,8 @@ def acceptance_record_reusable(
         return False
     recorded_criteria = _normalised_texts(record.get("criteria"))
     if recorded_criteria is None or recorded_criteria != _normalised_texts(list(criteria)):
+        return False
+    if _has_legacy_met_without_evidence_key(record.get("verdicts")):
         return False
     if isinstance(criteria_verdicts(record.get("verdicts"), criteria), AcceptanceReplyFailure):
         return False
@@ -195,5 +208,59 @@ def unmet_criteria(verdicts: Iterable[CriterionVerdict]) -> list[tuple[str, str]
     return [(verdict.criterion, verdict.reason) for verdict in verdicts if verdict.verdict == UNMET]
 
 
-def not_shown_criteria(verdicts: Iterable[CriterionVerdict]) -> list[tuple[str, str]]:
-    return [(verdict.criterion, verdict.reason) for verdict in verdicts if verdict.verdict == NOT_SHOWN_BY_DIFF]
+def evaluated_record(record: dict[str, Any], head_sha: str, unmet: Iterable[tuple[str, str]]) -> dict[str, Any]:
+    covered_head = {} if record.get("head_sha") == head_sha else {COVERS_HEAD_KEY: head_sha}
+    evaluated = [{"criterion": criterion, "reason": reason} for criterion, reason in unmet]
+    return {**record, **covered_head, EVALUATED_UNMET_KEY: evaluated}
+
+
+def unmet_in_record(record: Any) -> list[tuple[str, str]] | None:
+    if not isinstance(record, dict):
+        return None
+    criteria = record.get("criteria")
+    verdicts = criteria_verdicts(record.get("verdicts"), criteria if isinstance(criteria, list) else [])
+    if isinstance(verdicts, AcceptanceReplyFailure):
+        return None
+    # why: a record of an earlier version holds only the verdicts of the judge, without the result of the gate rules
+    if EVALUATED_UNMET_KEY not in record:
+        return unmet_criteria(verdicts)
+    evaluated = record[EVALUATED_UNMET_KEY]
+    if not isinstance(evaluated, list) or not all(isinstance(entry, dict) for entry in evaluated):
+        return None
+    named = [(entry.get("criterion"), entry.get("reason")) for entry in evaluated]
+    well_formed = [(text, reason) for text, reason in named if isinstance(text, str) and isinstance(reason, str)]
+    return well_formed if len(well_formed) == len(named) else None
+
+
+def _evidence_payload(body: str) -> dict[str, Any] | None:
+    match = _EVIDENCE_MARKER_RE.search(body)
+    if match is None:
+        return None
+    try:
+        payload = json.loads(match.group("payload"))
+    except json.JSONDecodeError:
+        return None
+    return payload if isinstance(payload, dict) else None
+
+
+def report_order(body: str) -> int:
+    order = (_evidence_payload(body) or {}).get(REPORT_ORDER_KEY)
+    return order if isinstance(order, int) else 0
+
+
+def structured_evidence_rows(body: str, sections: Iterable[str]) -> dict[str, list[str]] | None:
+    payload = _evidence_payload(body)
+    if payload is None:
+        return None
+    rows: dict[str, list[str]] = {}
+    for section in sections:
+        entries = payload.get(section)
+        if isinstance(entries, dict):
+            rows.update(
+                {
+                    key: list(items)
+                    for key, items in entries.items()
+                    if isinstance(key, str) and isinstance(items, list) and all(isinstance(i, str) for i in items)
+                }
+            )
+    return rows

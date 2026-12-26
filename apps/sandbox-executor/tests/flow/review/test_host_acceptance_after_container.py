@@ -168,7 +168,7 @@ def _run_host_after_container(
 def test_host_loop_runs_acceptance_check_after_approved_container_result_when_met(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    check = ScriptedCheck(verdicts_reply())
+    check = ScriptedCheck(verdicts_reply(evidence=("feature.py",)))
 
     result, dispatches, head_sha = _run_host_after_container(tmp_path, monkeypatch, check)
 
@@ -259,7 +259,9 @@ def test_host_resume_path_still_runs_standalone_acceptance_check_without_record(
         return {
             "status": "ok",
             "head_sha": target.head_sha,
-            "verdicts": [{"criterion": c, "verdict": MET, "reason": "present in diff"} for c in asked],
+            "verdicts": [
+                {"criterion": c, "verdict": MET, "reason": "present in diff", "evidence": ["feature.py"]} for c in asked
+            ],
         }
 
     result = _run_engine_review_loop(context, github=_green_forge(repo, head_sha), run_acceptance_check_fn=_check)

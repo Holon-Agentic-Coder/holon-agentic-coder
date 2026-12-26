@@ -5,7 +5,7 @@ import subprocess
 from typing import Any
 
 import pytest
-from sandbox_executor.acceptance_contract import ACCEPTANCE_RECORD_KEY
+from sandbox_executor.acceptance_contract import ACCEPTANCE_RECORD_KEY, unmet_in_record
 
 from tests.flow.review.test_acceptance_check import (
     CRITERIA,
@@ -79,6 +79,36 @@ def test_unmet_at_the_iteration_cap_names_each_criterion_in_the_halt_reasons(tmp
     assert f"Acceptance criterion unmet: {CRITERIA[0]}" in summary
     assert f"Acceptance criterion unmet: {CRITERIA[2]}" in summary
     assert CRITERIA[1] not in summary
+
+
+@pytest.mark.parametrize(
+    ("ci", "approved"),
+    [
+        ({"all_passed": True, "total": 1, "passed": 1, "source": "github_cli"}, True),
+        ({"all_passed": True, "source": "local_tests"}, False),
+    ],
+    ids=["green_ci_of_the_head", "no_ci_result_for_the_head"],
+)
+def test_the_loop_decides_a_ci_only_criterion_from_a_measured_ci_result(tmp_path, ci, approved):
+    check = ScriptedCheck(verdicts_reply())
+    setup = LoopSetup(body="## Acceptance\n- [ ] CI checks pass\n", max_iterations=1, stubs=_LoopStubs(ci=ci))
+
+    res, _ctx = run_loop(tmp_path, check, setup)
+
+    assert res["consensus"]["approved"] is approved
+    assert ("acceptance_failure" in res["consensus"]) is False
+
+
+def test_green_ci_overrules_a_raw_unmet_verdict_on_a_ci_only_criterion_in_the_stored_unmet_list(tmp_path):
+    green = {"all_passed": True, "total": 1, "passed": 1, "source": "github_cli"}
+    setup = LoopSetup(body="## Acceptance\n- [ ] CI checks pass\n", max_iterations=1, stubs=_LoopStubs(ci=green))
+
+    res, _ctx = run_loop(tmp_path, ScriptedCheck(verdicts_reply("CI checks pass")), setup)
+
+    record = res["consensus"][ACCEPTANCE_RECORD_KEY]
+    assert res["consensus"]["approved"] is True
+    assert [entry["verdict"] for entry in record["verdicts"]] == ["unmet"]
+    assert unmet_in_record(record) == []
 
 
 @pytest.mark.parametrize(
@@ -238,7 +268,9 @@ def test_a_checkpoint_without_the_record_runs_the_check(tmp_path, monkeypatch):
 
 
 def test_a_ledger_only_commit_reuses_the_record_and_a_code_commit_checks_again(tmp_path, monkeypatch):
-    _real_git(tmp_path, "init", "-q", "-b", "feature-x")
+    _real_git(tmp_path, "init", "-q", "-b", "main")
+    _commit(tmp_path, "README.md", "base\n")
+    _real_git(tmp_path, "checkout", "-q", "-b", "feature-x")
     checked = _commit(tmp_path, "src/app.py", "print('meets the criteria')\n")
     ledger_only = _commit(tmp_path, "executions/E-1.md", "# Execution\n")
     code_change = _commit(tmp_path, "src/app.py", "print('changed after the check')\n")
@@ -318,3 +350,105 @@ def test_stale_unmet_acceptance_findings_are_dropped_when_a_new_head_is_pushed(t
     assert not any(row.id.startswith("ACC-") for row in resolver.findings[1])
     assert [call["head_sha"] for call in check.calls][1] == "fixed-head-2"
     assert res["consensus"]["approved"] is True
+
+
+@pytest.mark.parametrize(
+    ("body_lines", "reply"),
+    [
+        (
+            ["Feature works"],
+            lambda head, criteria: {
+                "status": "ok",
+                "head_sha": head,
+                "verdicts": [{"criterion": c, "verdict": "met", "reason": "ok", "evidence": []} for c in criteria],
+            },
+        ),
+        (
+            ["Feature works"],
+            lambda head, criteria: {
+                "status": "ok",
+                "head_sha": head,
+                "verdicts": [
+                    {
+                        "criterion": c,
+                        "verdict": "met",
+                        "reason": "ok",
+                        "evidence": ["tests/test_nothing.py::test_nothing"],
+                    }
+                    for c in criteria
+                ],
+            },
+        ),
+        (
+            ["Add `src/missing.py` with the parser"],
+            lambda head, criteria: {
+                "status": "ok",
+                "head_sha": head,
+                "verdicts": [
+                    {"criterion": c, "verdict": "met", "reason": "ok", "evidence": ["src/app.py"]} for c in criteria
+                ],
+            },
+        ),
+        (
+            [
+                "An interrupted re-run is never recorded as passed by CI",
+                "The card is marked Done only after its tests pass",
+                "On macOS a two hour sleep is recorded with its true length and the tests pass",
+            ],
+            lambda head, criteria: {
+                "status": "ok",
+                "head_sha": head,
+                "verdicts": [
+                    {"criterion": c, "verdict": "not shown by a diff", "reason": "runtime", "evidence": []}
+                    for c in criteria
+                ],
+            },
+        ),
+    ],
+)
+def test_loop_routes_gate_rule_violations_to_resolver_and_records_no_consensus(tmp_path, body_lines, reply):
+    resolver = RecordingResolver()
+    check = ScriptedCheck(reply)
+
+    res, _ctx = run_loop(
+        tmp_path,
+        check,
+        LoopSetup(body=_issue_body(body_lines), resolver=resolver, max_iterations=1),
+    )
+
+    assert res["consensus"]["approved"] is False
+    assert res["approved"] is False
+    assert resolver.findings
+    summaries = [row.summary for row in resolver.findings[0] if row.id.startswith("ACC-")]
+    assert summaries == [f"Acceptance criterion unmet: {line}" for line in body_lines]
+    assert [criterion for criterion, _ in unmet_in_record(res["consensus"][ACCEPTANCE_RECORD_KEY])] == body_lines
+
+
+@pytest.mark.parametrize("reporting_pr", ["77", "40"], ids=["own_report", "report_of_another_pull_request"])
+def test_loop_enforces_untick_hold_from_issue_comments(tmp_path, monkeypatch, reporting_pr):
+    from sandbox_executor.flow.criterion_evidence import resolution_marker
+    from sandbox_executor.flow.review import loop_iteration
+    from sandbox_executor.review_target import ReviewTarget
+
+    marker = resolution_marker(reporting_pr)
+    comments = [{"body": f"- met: Feature works (evidence: src/app.py)\n\n{marker}"}]
+
+    def cli(args: list[str], _cwd: str) -> subprocess.CompletedProcess[str]:
+        assert args[:2] == ["issue", "view"]
+        return subprocess.CompletedProcess(
+            args, 0, json.dumps({"body": _issue_body(["Feature works"]), "comments": comments}), ""
+        )
+
+    reviewed = ReviewTarget(raw=EXEC_TARGET, head_branch=EXEC_TARGET, head_sha="head-77", pr_number=77)
+    monkeypatch.setattr(loop_iteration, "_resolve_reviewed_target", lambda *_a, **_k: (reviewed, None))
+    resolver = RecordingResolver()
+    check = ScriptedCheck(verdicts_reply())
+
+    res, _ctx = run_loop(tmp_path, check, LoopSetup(cli=cli, resolver=resolver, max_iterations=1))
+
+    assert res["consensus"]["approved"] is False
+    assert any(
+        "unticked after an earlier met report" in row.recommendation
+        for row in resolver.findings[0]
+        if row.id.startswith("ACC-")
+    )

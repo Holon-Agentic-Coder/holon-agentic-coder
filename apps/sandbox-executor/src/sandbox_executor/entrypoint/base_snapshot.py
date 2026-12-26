@@ -73,7 +73,8 @@ def _snapshot_git_commands(root: str) -> list[list[str]]:
     commands: list[list[str]] = [["git", "init", "-q", "-b", "main"]]
     if entries:
         # why: stage extracted paths explicitly so host git guards forbidding add-all flags allow snapshot setup.
-        commands.append(["git", "add", "--", *entries])
+        # why: the archive holds only tracked files, and a tracked file can still match an ignore rule.
+        commands.append(["git", "add", "-f", "--", *entries])
     commands.append(
         [
             "git",

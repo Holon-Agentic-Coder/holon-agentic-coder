@@ -1,13 +1,18 @@
 from __future__ import annotations
 
+import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import tempfile
 import xml.etree.ElementTree as ET
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from pathlib import Path
+
+from sandbox_executor.review_test_selection import ADDOPTS
 
 RECORD_RERUN_COMMAND = (
     "uv",
@@ -18,13 +23,92 @@ RECORD_RERUN_COMMAND = (
     "pytest",
     "-p",
     "no:cacheprovider",
-    "-vv",
-    "--tb=long",
-    "-o",
-    "junit_family=xunit2",
-    "-o",
-    "junit_logging=all",
 )
+RECORD_OPTIONS = ("-o", "junit_family=xunit2", "-o", "junit_logging=all")
+FULL_TEXT_OPTIONS = ("-vvv", "--tb=long")
+_RECORD_PLUGIN = "holon_session_record"
+_NODE_ID_PROPERTY = "holon_node_id"
+# why: the measured project never installs this package, so its runner loads the plugin from the record folder. The
+# why: runner's own record gives every test its whole id, and no verbosity lifts the runner's limits on list entries.
+_RECORD_PLUGIN_SOURCE = """\
+import json
+import os
+import sys
+import unittest
+from pathlib import Path
+
+import pytest
+from _pytest.junitxml import xml_key
+
+SETTINGS = json.loads(Path(__file__).with_name("settings.json").read_text(encoding="utf-8"))
+
+
+class NodeIds:
+    def __init__(self, config, xml):
+        self.config, self.xml = config, xml
+
+    @pytest.hookimpl(tryfirst=True)
+    def pytest_runtest_logreport(self, report):
+        if report.when not in ("setup", "call", "teardown"):
+            report.when = "call"
+        reporter = self.xml.node_reporter(report)
+        if not reporter.properties:
+            reporter.add_property("holon_node_id", self.config.cwd_relative_nodeid(report.nodeid))
+
+
+@pytest.hookimpl(trylast=True)
+def pytest_configure(config):
+    xml = config.stash.get(xml_key, None)
+    if xml is not None:
+        config.pluginmanager.register(NodeIds(config, xml))
+    if hasattr(config, "workerinput") or getattr(config.option, "dist", "no") == "no":
+        for name, value in SETTINGS["environment"].items():
+            os.environ.pop(name, None)
+            if value is not None:
+                os.environ[name] = value
+
+
+@pytest.hookimpl(trylast=True)
+def pytest_collection_modifyitems(config, items):
+    only, left_out = set(SETTINGS["only"]), set(SETTINGS["left_out"])
+    kept, dropped = [], []
+    for item in items:
+        node_id = config.cwd_relative_nodeid(item.nodeid)
+        (dropped if node_id in left_out or (only and node_id not in only) else kept).append(item)
+    if dropped:
+        config.hook.pytest_deselected(items=dropped)
+        items[:] = kept
+
+
+def whole_path(_formatter, path):
+    text = str(path)
+    in_environment = text.startswith(sys.prefix + os.sep)
+    return "<environment>" + text[len(sys.prefix) :] if in_environment else text
+
+
+def show_whole_values():
+    from _pytest._code import code
+    from _pytest._io.saferepr import SafeRepr
+
+    limited_init = SafeRepr.__init__
+
+    def unlimited_init(self, maxsize, use_ascii=False):
+        limited_init(self, None, use_ascii)
+        for name, value in vars(self).items():
+            if name.startswith("max") and value is not None:
+                setattr(self, name, sys.maxsize)
+
+    SafeRepr.__init__ = unlimited_init
+    formatter = getattr(code, "ExceptionInfoFormatter", None) or code.FormattedExcinfo
+    formatter._makepath = whole_path
+    pytest.Config.get_verbosity = lambda _config, _kind=None: 3
+    unittest.TestCase.maxDiff = None
+    unittest.util._MAX_LENGTH = sys.maxsize
+
+
+if SETTINGS["full_text"]:
+    show_whole_values()
+"""
 
 _ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 _SUMMARY_BANNER = re.compile(r"^={3,}\s+short test summary info\s+={3,}$")
@@ -39,8 +123,7 @@ SessionRun = Callable[[list[str], str, float, Mapping[str, str]], "subprocess.Co
 class TestFailureRecord:
     __test__ = False
 
-    classname: str
-    name: str
+    node_id: str
     outcome: str
     phase: str
     message: str
@@ -58,12 +141,23 @@ class RunRecords:
     records: tuple[TestFailureRecord, ...]
     readable: bool = True
 
+    @property
+    def failing_ids(self) -> tuple[str, ...]:
+        failing = (record.node_id for record in self.records if record.outcome in ("failed", "error"))
+        return tuple(dict.fromkeys(node_id for node_id in failing if node_id))
+
 
 UNREADABLE_RECORDS = RunRecords(0, 0, 0, 0, (), readable=False)
 
 
-def rerun_command_with_records(failing_ids: tuple[str, ...], record_path: str) -> list[str]:
-    return [*RECORD_RERUN_COMMAND, f"--junitxml={record_path}", *failing_ids]
+@dataclass(frozen=True)
+class RecordRequest:
+    full_text: bool = False
+    only: tuple[str, ...] = ()
+    left_out: tuple[str, ...] = ()
+
+
+FULL_TEXT_RECORD = RecordRequest(full_text=True)
 
 
 def _error_phase(message: str) -> str:
@@ -75,56 +169,26 @@ def _error_phase(message: str) -> str:
     return "collect"
 
 
+def _recorded_node_id(case: ET.Element) -> str:
+    # why: a test can record properties of its own; the plugin adds the real id before any of them.
+    first = next(iter(case.iterfind("properties/property")), None)
+    if first is None or first.attrib.get("name") != _NODE_ID_PROPERTY:
+        return ""
+    return first.attrib.get("value", "")
+
+
 def _case_records(case: ET.Element) -> list[TestFailureRecord]:
-    classname = case.attrib.get("classname", "")
-    name = case.attrib.get("name", "")
-    system_out = case.findtext("system-out") or ""
-    system_err = case.findtext("system-err") or ""
+    node_id = _recorded_node_id(case)
+    captured = (case.findtext("system-out") or "", case.findtext("system-err") or "")
     found: list[TestFailureRecord] = []
     for child in case:
-        if child.tag == "failure":
-            found.append(
-                TestFailureRecord(
-                    classname,
-                    name,
-                    "failed",
-                    "call",
-                    child.attrib.get("message", ""),
-                    child.text or "",
-                    system_out,
-                    system_err,
-                )
-            )
-        elif child.tag == "error":
-            message = child.attrib.get("message", "")
-            found.append(
-                TestFailureRecord(
-                    classname,
-                    name,
-                    "error",
-                    _error_phase(message),
-                    message,
-                    child.text or "",
-                    system_out,
-                    system_err,
-                )
-            )
-        elif child.tag == "skipped":
-            found.append(
-                TestFailureRecord(
-                    classname,
-                    name,
-                    "skipped",
-                    "call",
-                    child.attrib.get("message", ""),
-                    child.text or "",
-                    system_out,
-                    system_err,
-                )
-            )
-    if not found:
-        found.append(TestFailureRecord(classname, name, "passed", "call", "", "", system_out, system_err))
-    return found
+        if child.tag not in ("failure", "error", "skipped"):
+            continue
+        message = child.attrib.get("message", "")
+        outcome = "failed" if child.tag == "failure" else child.tag
+        phase = _error_phase(message) if child.tag == "error" else "call"
+        found.append(TestFailureRecord(node_id, outcome, phase, message, child.text or "", *captured))
+    return found or [TestFailureRecord(node_id, "passed", "call", "", "", *captured)]
 
 
 def parse_junit_records(xml_path: str) -> RunRecords | None:
@@ -147,31 +211,54 @@ def parse_junit_records(xml_path: str) -> RunRecords | None:
         return None
 
 
-def run_with_records(
-    failing_ids: tuple[str, ...],
+def _record_session(
     env: Mapping[str, str],
-    cwd: str,
-    session: SessionRun,
-    timeout: float,
+    request: RecordRequest,
+    launch: Callable[[tuple[str, ...], dict[str, str]], subprocess.CompletedProcess[str]],
 ) -> tuple[subprocess.CompletedProcess[str], RunRecords]:
-    record_dir = tempfile.mkdtemp(prefix="holon-junit-")
-    record_path = os.path.join(record_dir, "results.xml")
+    folder = tempfile.mkdtemp(prefix="holon-junit-")
+    record_path = os.path.join(folder, "results.xml")
+    settings = {
+        "full_text": request.full_text,
+        "only": request.only,
+        "left_out": request.left_out,
+        # why: a pytest session started by a test must not inherit the record options and overwrite this record.
+        "environment": {name: env.get(name) for name in (ADDOPTS, "PYTHONPATH")},
+    }
     try:
-        result = session(rerun_command_with_records(failing_ids, record_path), cwd, timeout, env)
+        Path(folder, f"{_RECORD_PLUGIN}.py").write_text(_RECORD_PLUGIN_SOURCE, encoding="utf-8")
+        Path(folder, "settings.json").write_text(json.dumps(settings), encoding="utf-8")
+        python_path = os.pathsep.join(part for part in (folder, env.get("PYTHONPATH")) if part)
+        style = FULL_TEXT_OPTIONS if request.full_text else ()
+        options = ("-p", _RECORD_PLUGIN, *RECORD_OPTIONS, *style, f"--junitxml={record_path}")
+        result = launch(options, {**env, "PYTHONPATH": python_path})
         return result, parse_junit_records(record_path) or UNREADABLE_RECORDS
     finally:
-        shutil.rmtree(record_dir, ignore_errors=True)
+        shutil.rmtree(folder, ignore_errors=True)
 
 
-def expected_record_key(node_id: str) -> tuple[str, str]:
-    normalised = node_id.strip().replace("\\", "/")
-    while normalised.startswith("./"):
-        normalised = normalised[2:]
-    path, open_bracket, params = normalised.partition("[")
-    names = path.split("::")
-    names[0] = re.sub(r"\.py$", "", names[0]).replace("/", ".")
-    names[-1] += open_bracket + params
-    return ".".join(names[:-1]), names[-1]
+def run_with_records(
+    failing_ids: tuple[str, ...],
+    run: Callable[[list[str], dict[str, str]], subprocess.CompletedProcess[str]],
+    env: Mapping[str, str],
+    request: RecordRequest,
+) -> tuple[subprocess.CompletedProcess[str], RunRecords]:
+    return _record_session(
+        env, request, lambda options, session_env: run([*RECORD_RERUN_COMMAND, *options, *failing_ids], session_env)
+    )
+
+
+def run_command_with_records(
+    run: Callable[[dict[str, str]], subprocess.CompletedProcess[str]],
+    env: Mapping[str, str],
+    request: RecordRequest,
+) -> tuple[subprocess.CompletedProcess[str], RunRecords]:
+    def launch(options: tuple[str, ...], session_env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+        # why: the command can be a project task that takes no runner option, and the runner reads this variable.
+        kept = env.get(ADDOPTS, "")
+        return run({**session_env, ADDOPTS: f"{kept} {shlex.join(options)}".strip()})
+
+    return _record_session(env, request, launch)
 
 
 def _is_valid_node_id(candidate: str) -> bool:
@@ -206,6 +293,11 @@ def _last_summary_section_lines(lines: list[str]) -> list[str] | None:
         len(lines),
     )
     return lines[start + 1 : end]
+
+
+def printed_summary_count(output: str) -> int:
+    reported = _lines_outside_captured_sections(_ANSI.sub("", output).splitlines())
+    return sum(1 for line in reported if _SUMMARY_BANNER.match(line.strip()))
 
 
 def extract_failing_ids(output: str) -> tuple[str, ...]:

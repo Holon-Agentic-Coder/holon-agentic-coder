@@ -179,7 +179,7 @@ def test_targeted_failure_routes_through_resolver_test_verdict(tmp_path: Path, m
     monkeypatch.setattr(
         review_loop_verify,
         "resolver_test_verdict",
-        lambda _repo, _result: ResolverTestVerdict(False, "failure is pre-existing on the base"),
+        lambda _repo, _result, _first_run: ResolverTestVerdict(False, "failure is pre-existing on the base"),
     )
     _, tests_ok, message = review_loop_verify._verify_tests(
         str(repo), 1, callbacks=_callbacks(runner), remote_ci_enabled=True
@@ -456,9 +456,10 @@ def test_cleared_failure_reports_the_failure_loop_selection_reruns_outside_the_p
     outcome_obj = LoopOutcome(
         status, measurement, classification, failing_ids=(WIDGET_TEST_ID,), test_runs=[selection_rerun]
     )
-    loop = SimpleNamespace(ports=SimpleNamespace(base_rerun=None), run=lambda _first, _output: outcome_obj)
+    loop = SimpleNamespace(ports=SimpleNamespace(base_rerun=None), run=lambda _first, _output, _ids: outcome_obj)
     monkeypatch.setattr(resolver_test_failure, "resolver_failure_loop", lambda _repo_dir, **_selection: loop)
     monkeypatch.setattr(resolver_test_failure, "pre_existing_refusal_reason", lambda *_args: refusal)
+    monkeypatch.setattr(resolver_test_failure, "_first_session_refusal", lambda *_args: (None, ()))
     tests = _targeted_run()
 
     outcome = review_loop_verify._verify_tests(str(repo), 1, callbacks=_callbacks(runner), test_run=tests)

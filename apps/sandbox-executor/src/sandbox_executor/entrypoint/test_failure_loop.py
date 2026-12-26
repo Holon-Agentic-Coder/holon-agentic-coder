@@ -173,8 +173,8 @@ def fix_prompt(request: FixRequest) -> str:
     )
 
 
-def _case_of(measurement: TestMeasurement, output: str) -> _Case:
-    ids, excerpts = recorded_failures(output)
+def _case_of(measurement: TestMeasurement, output: str, failing_ids: tuple[str, ...] | None = None) -> _Case:
+    ids, excerpts = recorded_failures(output, failing_ids)
     return _Case(measurement, ids, excerpts, failure_signature(ids, excerpts))
 
 
@@ -204,8 +204,8 @@ class TestFailureLoop:
         self.flaky_seen = False
         self.test_runs: list[dict[str, Any]] = []
 
-    def run(self, first: TestMeasurement, first_output: str) -> LoopOutcome:
-        outcome = self._diagnosed_outcome(first, first_output)
+    def run(self, first: TestMeasurement, first_output: str, failing_ids: tuple[str, ...] | None = None) -> LoopOutcome:
+        outcome = self._diagnosed_outcome(first, first_output, failing_ids)
         # why: the outcome's pair stands for the first process only; every re-run is an entry of its own.
         if outcome.measurement is not first:
             outcome.measurement = replace(outcome.measurement, mode=first.mode, seconds=first.seconds)
@@ -217,12 +217,14 @@ class TestFailureLoop:
         self.test_runs.append(run_entry("selection_rerun", measurement.mode, measurement.seconds or 0.0))
         return measurement, output
 
-    def _diagnosed_outcome(self, first: TestMeasurement, first_output: str) -> LoopOutcome:
+    def _diagnosed_outcome(
+        self, first: TestMeasurement, first_output: str, failing_ids: tuple[str, ...] | None
+    ) -> LoopOutcome:
         if measurement_passed(first):
             return LoopOutcome("passed", first)
         if first.rate is None:
             return self._unmeasured(first)
-        case = _case_of(first, first_output)
+        case = _case_of(first, first_output, failing_ids)
         for _ in range(MAX_DIAGNOSES):
             step = self._act(self._diagnose(case))
             if isinstance(step, LoopOutcome):

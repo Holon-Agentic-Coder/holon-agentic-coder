@@ -31,11 +31,17 @@ from sandbox_executor.entrypoint.base_snapshot import (
     _merge_base as _merge_base,
 )
 from sandbox_executor.entrypoint.failure_comparison import (
+    failure_records_match,
     has_runner_setup_or_collection_error,
-    records_match_base,
+)
+from sandbox_executor.entrypoint.failure_records import (
+    FULL_TEXT_RECORD,
+    RecordRequest,
+    RunRecords,
+    extract_failing_ids,
+    run_with_records,
 )
 from sandbox_executor.entrypoint.failure_records import SessionRun as SessionRun
-from sandbox_executor.entrypoint.failure_records import extract_failing_ids, run_with_records
 from sandbox_executor.entrypoint.review_failure_detail import with_short_summary
 from sandbox_executor.entrypoint.test_failure_record import (
     IDENTITY_PREFIXES,
@@ -167,26 +173,37 @@ def rerun_ids_command(failing_ids: tuple[str, ...]) -> list[str]:
     return [*RERUN_COMMAND, *failing_ids]
 
 
+def rerun_result(
+    result: subprocess.CompletedProcess[str], seconds: float, cwd: str, records: RunRecords | None
+) -> RerunResult:
+    output = "\n".join(part for part in (result.stdout, result.stderr) if part)
+    # why: a message can imitate the printed summary, so the printed ids serve only a run without a readable record.
+    ids = records.failing_ids if records is not None and records.readable else extract_failing_ids(output)
+    return RerunResult(result.returncode == 0, ids, True, output, result.returncode, seconds, cwd, records)
+
+
 def run_failing_ids(
     failing_ids: tuple[str, ...],
     env: Mapping[str, str],
     cwd: str,
     session: SessionRun = run_in_process_group,
     *,
-    records: bool = False,
+    records: RecordRequest | None = None,
 ) -> RerunResult:
     started = time.monotonic()
     try:
-        if records:
-            result, run_records = run_with_records(failing_ids, env, cwd, session, configured_timeout())
-        else:
+        if records is None:
             result, run_records = session(rerun_ids_command(failing_ids), cwd, configured_timeout(), env), None
+        else:
+            result, run_records = run_with_records(
+                failing_ids,
+                lambda argv, record_env: session(argv, cwd, configured_timeout(), record_env),
+                env,
+                records,
+            )
     except (OSError, subprocess.SubprocessError):
         return replace(NOT_RUN, seconds=time.monotonic() - started)
-    seconds = time.monotonic() - started
-    output = "\n".join(part for part in (result.stdout, result.stderr) if part)
-    ids = extract_failing_ids(output)
-    return RerunResult(result.returncode == 0, ids, True, output, result.returncode, seconds, cwd, run_records)
+    return rerun_result(result, time.monotonic() - started, cwd, run_records)
 
 
 class BaseSnapshot:
@@ -196,7 +213,7 @@ class BaseSnapshot:
         self.workspace = workspace
         self.target_ref = target_ref
         self._session = session
-        self._records = records
+        self._records = FULL_TEXT_RECORD if records else None
 
     def environment(self, root: str) -> dict[str, str]:
         # why: isolate git init/add/commit, uv, python -m pytest, and test/fixture git/uv subprocesses in snapshot cwd.
@@ -288,7 +305,7 @@ def pre_existing_refusal_reason(
         or not set(failing_ids) <= set(diagnosis.base.failing_ids)
     ):
         return "tests did not all fail on the base"
-    if not records_match_base(failing_ids, diagnosis.same_env, diagnosis.base):
+    if not failure_records_match(failing_ids, diagnosis.same_env, diagnosis.base):
         return "failure records differ from the base"
     changed_paths = changed_paths_since_merge_base(workspace, target_ref)
     if changed_paths is None:

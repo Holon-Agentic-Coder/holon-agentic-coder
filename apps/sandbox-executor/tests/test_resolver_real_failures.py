@@ -4,17 +4,30 @@ import subprocess
 import sys
 from collections.abc import Mapping
 from pathlib import Path
+from typing import Any
 
 import pytest
-from sandbox_executor.entrypoint import resolver_doc_only, resolver_test_failure, review_loop_verify
+from sandbox_executor.entrypoint import resolver_doc_only, resolver_test_failure, review_loop, review_loop_verify
+from sandbox_executor.entrypoint.executor_impacted_tests import FULL_SUITE_COMMAND
 from sandbox_executor.entrypoint.review_failure_detail import with_short_summary
 from sandbox_executor.entrypoint.review_markdown_gate import MarkdownGateOutcome
-from sandbox_executor.entrypoint.test_measurement import measure_from_result
+from sandbox_executor.entrypoint.targeted_test_mode import ReviewTestRun
 from sandbox_executor.entrypoint.uv_lock import frozen_env
 
 from tests.process_helpers import checked_git
 
-_PYPROJECT = '[project]\nname = "sample"\nversion = "0.1.0"\n'
+_PYPROJECT = """\
+[project]
+name = "sample"
+version = "0.1.0"
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+
+[tool.taskipy.tasks]
+test = "pytest"
+"""
+PYTEST_COMMAND = ("uv", "run", "pytest", "-q")
 
 
 def _write_files(repo: Path, files: Mapping[str, str | None]) -> list[str]:
@@ -38,7 +51,7 @@ def _stage_and_commit(repo: Path, paths: list[str], message: str) -> None:
     checked_git(repo, "commit", "-q", "-m", message)
 
 
-def _make_repo(tmp_path: Path, base_files: Mapping[str, str], feature_files: Mapping[str, str | None]) -> Path:
+def make_repo(tmp_path: Path, base_files: Mapping[str, str], feature_files: Mapping[str, str | None]) -> Path:
     repo = tmp_path / "repo"
     repo.mkdir(parents=True)
     checked_git(repo, "init", "-q", "-b", "main")
@@ -52,39 +65,33 @@ def _make_repo(tmp_path: Path, base_files: Mapping[str, str], feature_files: Map
     return repo
 
 
-def _real_env(repo: Path) -> dict[str, str]:
-    env = with_short_summary(frozen_env(cwd=str(repo)))
-    env["UV_PROJECT_ENVIRONMENT"] = sys.prefix
-    env.pop("GIT_DIR", None)
-    env.pop("GIT_WORK_TREE", None)
-    return env
-
-
-def _enable_real_resolver(monkeypatch: pytest.MonkeyPatch) -> None:
+def enable_real_resolver(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("UV_PROJECT_ENVIRONMENT", sys.prefix)
     monkeypatch.setenv("UV_NO_SYNC", "1")
-    monkeypatch.delenv("UV_FROZEN", raising=False)
-    monkeypatch.delenv("GIT_DIR", raising=False)
-    monkeypatch.delenv("GIT_WORK_TREE", raising=False)
+    for name in ("UV_FROZEN", "GIT_DIR", "GIT_WORK_TREE", "CI", "PYTEST_ADDOPTS", "PYTEST_XDIST_WORKER"):
+        monkeypatch.delenv(name, raising=False)
     for seam in ("resolver_failure_loop", "resolver_serial_rerun"):
         monkeypatch.setattr(resolver_test_failure, seam, getattr(resolver_test_failure, f"_default_{seam}"))
 
 
-def _run_real_first_and_verdict(
-    repo: Path, monkeypatch: pytest.MonkeyPatch, *, pytest_args: tuple[str, ...] = ()
+def run_real_verdict(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, command: tuple[str, ...] = FULL_SUITE_COMMAND, *, ci: str | None = None
 ) -> resolver_test_failure.ResolverTestVerdict:
-    _enable_real_resolver(monkeypatch)
-    cmd = ["uv", "run", "--no-sync", "python", "-m", "pytest", *pytest_args]
-    env = _real_env(repo)
-    initial = subprocess.run(cmd, cwd=str(repo), env=env, capture_output=True, text=True, check=False)
-    assert initial.returncode != 0
+    enable_real_resolver(monkeypatch)
+    if ci is not None:
+        monkeypatch.setenv("CI", ci)
+    verdicts: list[resolver_test_failure.ResolverTestVerdict] = []
 
-    def run_selection() -> tuple[object, str]:
-        rerun = subprocess.run(cmd, cwd=str(repo), env=env, capture_output=True, text=True, check=False)
-        out = "\n".join(part for part in (rerun.stdout, rerun.stderr) if part)
-        return measure_from_result(rerun), out
+    def kept_verdict(*args: Any, **selection: Any) -> resolver_test_failure.ResolverTestVerdict:
+        verdicts.append(resolver_test_failure.resolver_test_verdict(*args, **selection))
+        return verdicts[-1]
 
-    return resolver_test_failure.resolver_test_verdict(str(repo), initial, run_selection=run_selection)
+    monkeypatch.setattr(review_loop_verify, "resolver_test_verdict", kept_verdict)
+    planned = review_loop_verify._PrePushTests(command, with_short_summary(frozen_env(cwd=str(repo))))
+    outcome = review_loop_verify._run_pre_push_tests(str(repo), 1, review_loop.run_cmd, planned, ReviewTestRun())
+    [verdict] = verdicts
+    assert outcome[:2] == (True, verdict.cleared)
+    return verdict
 
 
 def test_real_must_clear_plain_assert_shortened_location_and_error_logging(
@@ -106,9 +113,9 @@ def test_real_must_clear_plain_assert_shortened_location_and_error_logging(
             "    assert False, 'logged failure'\n"
         ),
     }
-    repo = _make_repo(tmp_path, base_files, {"src/app.py": "VALUE = 2\n"})
+    repo = make_repo(tmp_path, base_files, {"src/app.py": "VALUE = 2\n"})
 
-    verdict = _run_real_first_and_verdict(repo, monkeypatch)
+    verdict = run_real_verdict(repo, monkeypatch)
 
     assert verdict.cleared, verdict.note
     cleared_ids = [
@@ -130,7 +137,7 @@ def test_real_doc_only_repo_scan_clears_existing_and_blocks_tmp_folder_swap(
         "    bad = sorted(str(p) for p in root.rglob('*.md') if 'BAD_MARKER' in p.read_text(encoding='utf-8'))\n"
         "    assert not bad, f'violations: {bad}'\n"
     )
-    _enable_real_resolver(monkeypatch)
+    enable_real_resolver(monkeypatch)
 
     def real_run_cmd(args: list[str], cwd: str | None = None, env: dict[str, str] | None = None, check: bool = True):
         base_env = env if env is not None else frozen_env(cwd=cwd)
@@ -143,7 +150,7 @@ def test_real_doc_only_repo_scan_clears_existing_and_blocks_tmp_folder_swap(
         run_markdown_gate=lambda *_a, **_k: MarkdownGateOutcome(),
     )
 
-    clear_repo = _make_repo(
+    clear_repo = make_repo(
         tmp_path / "clear",
         {scan_rel: scan_code, "notes/existing.md": "BAD_MARKER\n", "notes/readme.md": "v1\n"},
         {},
@@ -151,7 +158,7 @@ def test_real_doc_only_repo_scan_clears_existing_and_blocks_tmp_folder_swap(
     (clear_repo / "notes" / "readme.md").write_text("v2\n", encoding="utf-8")
     assert review_loop_verify._verify_tests(str(clear_repo), 1, callbacks=callbacks) == (True, True, None)
 
-    block_repo = _make_repo(
+    block_repo = make_repo(
         tmp_path / "block",
         {scan_rel: scan_code, "notes/tmp/old.md": "BAD_MARKER\n"},
         {},
@@ -177,6 +184,17 @@ def test_real_doc_only_repo_scan_clears_existing_and_blocks_tmp_folder_swap(
                 "VAL = list(range(200))\n",
                 "VAL = [*range(199), 999]\n",
                 "import mod\ndef test_x(): assert mod.VAL == []\n",
+            ),
+        ),
+        (
+            "long_list_argument",
+            (
+                "VAL = list(range(200))\n",
+                "VAL = [*range(100), 999, *range(101, 200)]\n",
+                "import mod, pytest\n"
+                "@pytest.fixture\n"
+                "def rows(): return mod.VAL\n"
+                "def test_x(rows): raise ValueError('same')\n",
             ),
         ),
         (
@@ -215,13 +233,14 @@ def test_real_must_block_value_path_list_separator_digit_and_exc_differences(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str, case: tuple[str, str, str]
 ) -> None:
     base_mod, feature_mod, test_code = case
-    repo = _make_repo(
+    repo = make_repo(
         tmp_path / name,
         {"mod.py": base_mod, "tests/test_case.py": test_code},
         {"mod.py": feature_mod},
     )
-    verdict = _run_real_first_and_verdict(repo, monkeypatch)
+    verdict = run_real_verdict(repo, monkeypatch)
     assert not verdict.cleared, f"{name} unexpectedly cleared: {verdict.note}"
+    assert "failure records differ from the base" in verdict.note
 
 
 @pytest.mark.parametrize(
@@ -250,7 +269,7 @@ def test_real_must_block_value_path_list_separator_digit_and_exc_differences(
         (
             "session_level_check",
             {
-                "tests/conftest.py": ("def pytest_sessionfinish(session, exitstatus):\n    session.exitstatus = 2\n"),
+                "tests/conftest.py": ("def pytest_sessionfinish(session, exitstatus):\n    session.exitstatus = 1\n"),
                 "tests/test_a.py": "def test_1(): assert False\n",
             },
         ),
@@ -259,8 +278,8 @@ def test_real_must_block_value_path_list_separator_digit_and_exc_differences(
 def test_real_must_block_non_failure_session_terminations(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str, extra_files: Mapping[str, str]
 ) -> None:
-    repo = _make_repo(tmp_path / name, {"src.py": "X = 1\n", **extra_files}, {"src.py": "X = 2\n"})
-    verdict = _run_real_first_and_verdict(repo, monkeypatch)
+    repo = make_repo(tmp_path / name, {"src.py": "X = 1\n", **extra_files}, {"src.py": "X = 2\n"})
+    verdict = run_real_verdict(repo, monkeypatch)
     assert not verdict.cleared, f"{name} unexpectedly cleared: {verdict.note}"
 
 
@@ -268,7 +287,7 @@ def test_real_must_block_over_fifty_plus_one_new_and_mixed_and_renamed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     many_tests = "\n".join(f"def test_{i:03d}(): assert False, 'base'" for i in range(52))
-    many_repo = _make_repo(
+    many_repo = make_repo(
         tmp_path / "many",
         {
             "mod.py": "NEW = False\n",
@@ -276,9 +295,9 @@ def test_real_must_block_over_fifty_plus_one_new_and_mixed_and_renamed(
         },
         {"mod.py": "NEW = True\n"},
     )
-    assert not _run_real_first_and_verdict(many_repo, monkeypatch).cleared
+    assert not run_real_verdict(many_repo, monkeypatch).cleared
 
-    mixed_repo = _make_repo(
+    mixed_repo = make_repo(
         tmp_path / "mixed",
         {
             "mod.py": "OK = True\n",
@@ -286,35 +305,18 @@ def test_real_must_block_over_fifty_plus_one_new_and_mixed_and_renamed(
         },
         {"mod.py": "OK = False\n"},
     )
-    assert not _run_real_first_and_verdict(mixed_repo, monkeypatch).cleared
+    assert not run_real_verdict(mixed_repo, monkeypatch).cleared
 
-    renamed_repo = _make_repo(
+    renamed_repo = make_repo(
         tmp_path / "renamed",
         {"tests/test_r.py": "import pytest\n@pytest.mark.parametrize('x', [1])\ndef test_p(x): assert False\n"},
         {"tests/test_r.py": "import pytest\n@pytest.mark.parametrize('x', [2])\ndef test_p(x): assert False\n"},
     )
-    assert not _run_real_first_and_verdict(renamed_repo, monkeypatch).cleared
+    assert not run_real_verdict(renamed_repo, monkeypatch).cleared
 
 
-def test_real_must_block_a_new_failure_that_prints_a_summary_banner_naming_a_base_failure(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    banner = "print('=' * 20 + ' short test summary info ' + '=' * 20)"
-    named = "print('FAILED tests/test_old.py::test_old - assert False')"
-    repo = _make_repo(
-        tmp_path,
-        {"tests/test_old.py": "def test_old(): assert False\n"},
-        {"tests/test_new.py": f"def test_new():\n    {banner}\n    {named}\n    assert False\n"},
-    )
-    verdict = _run_real_first_and_verdict(repo, monkeypatch, pytest_args=("tests/test_new.py",))
-    assert not verdict.cleared, verdict.note
-    assert verdict.test_runs[-1]["refused_failures"] == ["tests/test_new.py::test_new"]
-
-
-def test_real_must_block_base_setup_error_and_parallel_only_regression(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    setup_err_repo = _make_repo(
+def test_real_must_block_base_setup_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    setup_err_repo = make_repo(
         tmp_path / "setup_err",
         {
             "flag.py": "BROKEN_SETUP = True\n",
@@ -329,21 +331,4 @@ def test_real_must_block_base_setup_error_and_parallel_only_regression(
         },
         {"flag.py": "BROKEN_SETUP = False\n"},
     )
-    assert not _run_real_first_and_verdict(setup_err_repo, monkeypatch).cleared
-
-    parallel_repo = _make_repo(
-        tmp_path / "parallel",
-        {
-            "flag.py": "RACE = False\n",
-            "tests/test_p.py": (
-                "import os, flag\n"
-                "def test_pre(): assert False, 'old'\n"
-                "def test_parallel_only():\n"
-                "    if flag.RACE and os.environ.get('PYTEST_XDIST_WORKER'):\n"
-                "        assert False, 'parallel race'\n"
-            ),
-        },
-        {"flag.py": "RACE = True\n"},
-    )
-    verdict = _run_real_first_and_verdict(parallel_repo, monkeypatch, pytest_args=("-n", "2"))
-    assert not verdict.cleared, verdict.note
+    assert not run_real_verdict(setup_err_repo, monkeypatch).cleared

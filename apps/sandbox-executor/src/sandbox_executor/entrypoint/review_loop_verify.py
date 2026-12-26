@@ -4,6 +4,7 @@ import contextlib
 import dataclasses
 import functools
 import logging
+import subprocess
 import time
 from collections.abc import Callable
 from typing import Any
@@ -12,6 +13,7 @@ from sandbox_executor.entrypoint.executor.impacted_tests import (
     FULL_SUITE_COMMAND,
     resolve_impacted_tests,
 )
+from sandbox_executor.entrypoint.failure_records import RecordRequest, run_command_with_records
 from sandbox_executor.entrypoint.rejected_attempt import clear_rejected_attempts
 from sandbox_executor.entrypoint.resolver_doc_only import (
     _changed_paths,
@@ -19,7 +21,7 @@ from sandbox_executor.entrypoint.resolver_doc_only import (
     _register_untracked,
     _repo_wide_scan_tests,
 )
-from sandbox_executor.entrypoint.resolver_test_failure import resolver_test_verdict
+from sandbox_executor.entrypoint.resolver_test_failure import FirstRun, resolver_test_verdict
 from sandbox_executor.entrypoint.review_failure_detail import clear_full_output, with_short_summary
 from sandbox_executor.entrypoint.review_loop_commit import (
     _RESOLVER_PATHSPEC,
@@ -37,6 +39,7 @@ from sandbox_executor.entrypoint.targeted_test_mode import (
     select_targeted_tests,
     targeted_impacted_command,
 )
+from sandbox_executor.entrypoint.test_failure_classify import RerunResult, rerun_result
 from sandbox_executor.entrypoint.test_failure_loop import measure_selection
 from sandbox_executor.entrypoint.test_run_entries import RESOLVER_PRE_PUSH_RUNS
 from sandbox_executor.entrypoint.uv_lock import LockfileMismatchError, frozen_env
@@ -59,6 +62,7 @@ class _PrePushTests:
     env: dict[str, str]
     mode: str = TEST_MODE_FULL
     rerun: dict[str, Any] = dataclasses.field(default_factory=dict)
+    empty_run_passes: bool = False
 
 
 def _verify_before_push(
@@ -115,17 +119,26 @@ def _targeted_not_measured(tests: ReviewTestRun, seconds: float = 0.0) -> tuple[
     return True, True, None
 
 
+def _run_recorded(
+    repo_dir: str, run_cmd: RunCmd, planned: _PrePushTests, request: RecordRequest
+) -> tuple[subprocess.CompletedProcess[str], RerunResult]:
+    with _slot_for(repo_dir, planned.command):
+        started = time.monotonic()
+        result, records = run_command_with_records(
+            lambda env: run_cmd(list(planned.command), cwd=repo_dir, env=env, check=False), planned.env, request
+        )
+        return result, rerun_result(result, time.monotonic() - started, repo_dir, records)
+
+
 def _run_pre_push_tests(
     repo_dir: str, iteration: int | None, run_cmd: RunCmd, planned: _PrePushTests, tests: ReviewTestRun
 ) -> tuple[bool, bool, str | None]:
-    with _slot_for(repo_dir, planned.command):
-        started = time.monotonic()
-        test_res = run_cmd(list(planned.command), cwd=repo_dir, env=planned.env, check=False)
-        seconds = time.monotonic() - started
-    if planned.mode == TEST_MODE_TARGETED and test_res.returncode == PYTEST_NO_TESTS_COLLECTED_EXIT:
-        return _targeted_not_measured(tests, seconds)
-    verdict = resolver_test_verdict(repo_dir, test_res, **planned.rerun) if test_res.returncode != 0 else None
-    tests.record(planned.mode, seconds)
+    test_res, first = _run_recorded(repo_dir, run_cmd, planned, RecordRequest())
+    if planned.empty_run_passes and test_res.returncode == PYTEST_NO_TESTS_COLLECTED_EXIT:
+        return _targeted_not_measured(tests, first.seconds or 0.0)
+    first_run = FirstRun(first, lambda request: _run_recorded(repo_dir, run_cmd, planned, request)[1], planned.mode)
+    verdict = None if first.passed else resolver_test_verdict(repo_dir, test_res, first_run, **planned.rerun)
+    tests.record(planned.mode, first.seconds)
     if verdict is not None:
         RESOLVER_PRE_PUSH_RUNS.extend(verdict.test_runs)
     if verdict is not None and not verdict.cleared:
@@ -152,6 +165,7 @@ def _verify_targeted_tests(
         TEST_MODE_TARGETED,
         # why: a flaky-suspect re-run repeats the same targeted selection, never the full suite.
         {"run_selection": functools.partial(measure_selection, repo_dir, targeted=targeted)},
+        empty_run_passes=True,
     )
     return _run_pre_push_tests(repo_dir, iteration, run_cmd, planned, tests)
 

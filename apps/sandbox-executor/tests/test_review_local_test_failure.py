@@ -1,14 +1,17 @@
 from __future__ import annotations
 
+import logging
 import shutil
+import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+from sandbox_executor.entrypoint import resolver_doc_only, resolver_test_failure, review_loop, review_loop_verify
 from sandbox_executor.entrypoint.failure_records import (
     UNREADABLE_RECORDS,
     RunRecords,
     TestFailureRecord,
-    expected_record_key,
 )
 from sandbox_executor.entrypoint.test_failure_classify import (
     Diagnosis,
@@ -17,6 +20,7 @@ from sandbox_executor.entrypoint.test_failure_classify import (
     pre_existing_untouched,
 )
 from sandbox_executor.entrypoint.test_failure_loop import LoopOutcome, LoopPorts, TestFailureLoop
+from sandbox_executor.entrypoint.test_failure_record import STAGE_4
 from sandbox_executor.entrypoint.test_measurement import TestMeasurement
 from sandbox_executor.flow import parked_record_from_ci_status, run_review_loop
 from sandbox_executor.flow.review import local_tests
@@ -26,6 +30,7 @@ from sandbox_executor.review_target import DiffVerdict
 from tests.flow.github.fake_github import FakeGitHub
 from tests.process_helpers import checked_git
 from tests.review_fakes import FakeEnsemble, install_fake_reviewers, objecting_reviewer
+from tests.test_resolver_pre_existing import install_recorded_command
 from tests.test_review_ci_wait import CLEAN_MERGE, EXEC_TARGET, PENDING, FakeTime, _context
 
 
@@ -140,20 +145,8 @@ def _feature_repo(tmp_path: Path) -> Path:
 def test_review_local_test_path_blocks_on_strict_failure_comparison(tmp_path: Path) -> None:
     repo = _feature_repo(tmp_path)
     test_id = "tests/test_a.py::test_alpha"
-    same_rec = RunRecords(
-        1,
-        1,
-        0,
-        0,
-        (TestFailureRecord(*expected_record_key(test_id), "failed", "call", "expected 1, got 2", "", "", ""),),
-    )
-    base_rec = RunRecords(
-        1,
-        1,
-        0,
-        0,
-        (TestFailureRecord(*expected_record_key(test_id), "failed", "call", "expected 1, got 3", "", "", ""),),
-    )
+    same_rec = RunRecords(1, 1, 0, 0, (TestFailureRecord(test_id, "failed", "call", "expected 1, got 2", "", "", ""),))
+    base_rec = RunRecords(1, 1, 0, 0, (TestFailureRecord(test_id, "failed", "call", "expected 1, got 3", "", "", ""),))
     diagnosis = Diagnosis(
         FailureClass.PRE_EXISTING,
         same_env=RerunResult(passed=False, failing_ids=(test_id,), exit_code=1, records=same_rec),
@@ -174,9 +167,7 @@ def test_review_local_test_path_blocks_on_strict_failure_comparison(tmp_path: Pa
 def test_review_local_test_path_blocks_unreadable_records_via_test_failure_loop(tmp_path: Path) -> None:
     repo = _feature_repo(tmp_path)
     test_id = "tests/test_a.py::test_alpha"
-    same_rec = RunRecords(
-        1, 1, 0, 0, (TestFailureRecord(*expected_record_key(test_id), "failed", "call", "boom", "boom", "", ""),)
-    )
+    same_rec = RunRecords(1, 1, 0, 0, (TestFailureRecord(test_id, "failed", "call", "boom", "boom", "", ""),))
     same_result = RerunResult(passed=False, failing_ids=(test_id,), exit_code=1, output="1 failed", records=same_rec)
     unreadable_base = RerunResult(passed=False, failing_ids=(test_id,), exit_code=1, output="1 failed", records=None)
 
@@ -216,3 +207,133 @@ def test_equal_printed_text_clears_a_run_without_records_and_never_a_record_run_
 
     assert untouched(None)
     assert not untouched(UNREADABLE_RECORDS)
+
+
+SCAN_FILE = resolver_doc_only._REPO_WIDE_SCAN_TESTS[0]
+SCAN_TEST_ID = f"{SCAN_FILE}::test_scan_rule"
+
+
+def _doc_only_repo(tmp_path: Path) -> Path:
+    repo = tmp_path / "repo"
+    scan_path = repo / SCAN_FILE
+    scan_path.parent.mkdir(parents=True)
+    scan_path.write_text("def test_scan_rule(): assert False\n")
+    (repo / "notes.md").write_text("base\n")
+    checked_git(repo, "init", "-q", "-b", "main")
+    checked_git(repo, "config", "user.name", "Resolver Test")
+    checked_git(repo, "config", "user.email", "resolver@example.com")
+    checked_git(repo, "add", "--", SCAN_FILE, "notes.md")
+    checked_git(repo, "commit", "-q", "-m", "base")
+    checked_git(repo, "checkout", "-q", "-b", "feature")
+    (repo / "notes.md").write_text("updated\n")
+    return repo
+
+
+def _scan_output(error_line: str) -> str:
+    return f"___ test_scan_rule ___\nE   {error_line}\nFAILED {SCAN_TEST_ID} - {error_line}\n1 failed in 0.1s"
+
+
+def _doc_only_callbacks(output: str, exit_code: int = 1) -> review_loop_verify.VerifyCallbacks:
+    real = review_loop.run_cmd
+
+    def run_cmd(args, cwd=None, env=None, check=True):
+        if args[:4] == ["uv", "run", "pytest", "-q"]:
+            return subprocess.CompletedProcess(args, exit_code, stdout=output, stderr="")
+        return real(args, cwd=cwd, env=env, check=check)
+
+    return review_loop_verify.VerifyCallbacks(run_cmd, lambda *_a, **_k: None, lambda *_a, **_k: None)
+
+
+def _install_doc_scan_loop(monkeypatch, same_env: RerunResult, base: RerunResult) -> None:
+    install_recorded_command(monkeypatch, same_env)
+
+    def loop(_repo_dir: str, **_selection) -> TestFailureLoop:
+        reruns = iter((same_env, same_env))
+        return TestFailureLoop(
+            LoopPorts(
+                run_selection=lambda: (_ for _ in ()).throw(AssertionError("no selection re-run expected")),
+                rerun_ids=lambda _ids, _env: next(reruns, same_env),
+                base_rerun=lambda _ids: base,
+                record=lambda _evidence: {"action_id": "ACT-SCAN"},
+                stage=STAGE_4,
+            )
+        )
+
+    monkeypatch.setattr(resolver_test_failure, "resolver_failure_loop", loop)
+
+
+def _scan_rerun(message: str, root: str, text: str = "") -> RerunResult:
+    rec = TestFailureRecord(SCAN_TEST_ID, "failed", "call", message, text or message, "", "")
+    records = RunRecords(tests=1, failures=1, errors=0, skipped=0, records=(rec,))
+    return RerunResult(
+        passed=False,
+        failing_ids=(SCAN_TEST_ID,),
+        exit_code=1,
+        output=_scan_output(message),
+        cwd=root,
+        records=records,
+    )
+
+
+def test_doc_only_scan_pre_existing_base_failure_clears_and_logs(tmp_path: Path, monkeypatch, caplog) -> None:
+    caplog.set_level(logging.INFO, logger=review_loop_verify.logger.name)
+    repo = _doc_only_repo(tmp_path)
+    same = _scan_rerun(f"AssertionError: bad {repo}/notes.md", str(repo))
+    base = _scan_rerun("AssertionError: bad /tmp/holon-test-base-xyz/notes.md", "/tmp/holon-test-base-xyz")
+    _install_doc_scan_loop(monkeypatch, same, base)
+
+    result = review_loop_verify._verify_tests(str(repo), 1, callbacks=_doc_only_callbacks(same.output))
+
+    assert result == (True, True, None)
+    assert "Resolver pre-push test failure cleared:" in caplog.text
+    assert SCAN_TEST_ID in caplog.text
+
+
+def test_doc_only_scan_introduced_or_differing_failure_blocks(tmp_path: Path, monkeypatch) -> None:
+    intro_repo = _doc_only_repo(tmp_path / "introduced")
+    intro_same = _scan_rerun(f"AssertionError: bad {intro_repo}/notes.md", str(intro_repo))
+    _install_doc_scan_loop(monkeypatch, intro_same, RerunResult(passed=True))
+    lint_ok, tests_ok, message = review_loop_verify._verify_tests(
+        str(intro_repo), 1, callbacks=_doc_only_callbacks(intro_same.output)
+    )
+    assert lint_ok is True and tests_ok is False and message is not None
+    assert "Test failure classification: introduced" in message
+
+    diff_repo = _doc_only_repo(tmp_path / "differing")
+    diff_same = _scan_rerun(f"AssertionError: bad {diff_repo}/notes.md", str(diff_repo))
+    other_base = _scan_rerun("AssertionError: bad /tmp/holon-test-base-xyz/other.md", "/tmp/holon-test-base-xyz")
+    _install_doc_scan_loop(monkeypatch, diff_same, other_base)
+    lint_ok, tests_ok, diff_message = review_loop_verify._verify_tests(
+        str(diff_repo), 1, callbacks=_doc_only_callbacks(diff_same.output)
+    )
+    assert lint_ok is True and tests_ok is False and diff_message is not None
+    assert "Test failure classification: pre-existing" in diff_message
+    assert "failure records differ from the base" in diff_message
+
+
+def test_doc_only_scan_extra_violation_with_constant_first_line_blocks(tmp_path: Path, monkeypatch) -> None:
+    repo = _doc_only_repo(tmp_path)
+    base_text = "AssertionError: hygiene violations found\n  - docs/existing.md: broken link"
+    same_text = "AssertionError: hygiene violations found\n  - docs/existing.md: broken link\n  - notes.md: broken link"
+    same = _scan_rerun("AssertionError: hygiene violations found", str(repo), same_text)
+    base = _scan_rerun("AssertionError: hygiene violations found", "/tmp/holon-test-base-xyz", base_text)
+    _install_doc_scan_loop(monkeypatch, same, base)
+
+    lint_ok, tests_ok, message = review_loop_verify._verify_tests(
+        str(repo), 1, callbacks=_doc_only_callbacks(same.output)
+    )
+
+    assert lint_ok is True and tests_ok is False and message is not None
+    assert "failure records differ from the base" in message
+
+
+@pytest.mark.parametrize("ending", ["no tests ran in 0.01s", "!!!!! _pytest.outcomes.Exit: stop !!!!!"])
+def test_doc_only_scan_that_ends_with_the_no_tests_code_blocks(tmp_path: Path, ending: str) -> None:
+    repo = _doc_only_repo(tmp_path)
+
+    lint_ok, tests_ok, message = review_loop_verify._verify_tests(
+        str(repo), 1, callbacks=_doc_only_callbacks(ending, exit_code=5)
+    )
+
+    assert lint_ok is True and tests_ok is False and message is not None
+    assert "did not end with explained test failures" in message

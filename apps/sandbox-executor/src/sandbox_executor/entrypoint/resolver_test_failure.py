@@ -6,23 +6,30 @@ import os
 import re
 import subprocess
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
-from sandbox_executor.entrypoint.failure_comparison import initial_session_clearable
-from sandbox_executor.entrypoint.failure_records import extract_failing_ids
+from sandbox_executor.entrypoint.failure_comparison import (
+    failure_records_match,
+    failures_only,
+    initial_session_clearable,
+)
+from sandbox_executor.entrypoint.failure_records import FULL_TEXT_RECORD, UNREADABLE_RECORDS, RecordRequest
 from sandbox_executor.entrypoint.review_failure_detail import MAX_NAMED_FAILURES
+from sandbox_executor.entrypoint.targeted_test_mode import TEST_MODE_TARGETED
 from sandbox_executor.entrypoint.test_failure_classify import (
+    PYTEST_NO_TESTS_COLLECTED,
     BaseSnapshot,
     FailureClass,
     RerunResult,
     pre_existing_refusal_reason,
+    rerun_result,
     run_failing_ids,
 )
 from sandbox_executor.entrypoint.test_failure_loop import LoopOutcome, LoopPorts, TestFailureLoop, measure_selection
 from sandbox_executor.entrypoint.test_failure_record import LEDGER_RELPATH, STAGE_4, record_test_failure
 from sandbox_executor.entrypoint.test_measurement import TestMeasurement, measure_from_result
-from sandbox_executor.entrypoint.test_run_entries import rerun_entry, with_failure_verdict
+from sandbox_executor.entrypoint.test_run_entries import rerun_entry, run_entry, with_failure_verdict
 from sandbox_executor.entrypoint.uv_lock import frozen_env
 from sandbox_executor.env_resolve import env_value
 from sandbox_executor.git import run_git
@@ -39,6 +46,13 @@ class ResolverTestVerdict:
     cleared: bool
     note: str
     test_runs: tuple[dict[str, Any], ...] = field(default=(), compare=False)
+
+
+@dataclass(frozen=True)
+class FirstRun:
+    result: RerunResult
+    repeat: Callable[[RecordRequest], RerunResult] | None = None
+    mode: str = TEST_MODE_TARGETED
 
 
 def crashed_test_ids(output: str) -> tuple[str, ...]:
@@ -68,7 +82,7 @@ def _default_resolver_failure_loop(
     ports = LoopPorts(
         run_selection=run_selection or functools.partial(measure_selection, repo_dir),
         # why: both sides run the one record command, so the comparison reads two runner records of the same shape.
-        rerun_ids=functools.partial(run_failing_ids, cwd=repo_dir, records=True),
+        rerun_ids=functools.partial(run_failing_ids, cwd=repo_dir, records=FULL_TEXT_RECORD),
         base_rerun=BaseSnapshot(repo_dir, env_value("HOLON_TARGET_BRANCH") or "main", records=True),
         record=functools.partial(
             record_test_failure,
@@ -90,7 +104,8 @@ resolver_failure_loop: Callable[..., TestFailureLoop | None] = _default_resolver
 
 def _default_resolver_serial_rerun(repo_dir: str, failing_ids: tuple[str, ...]) -> RerunResult:
     env = frozen_env(cwd=repo_dir)
-    return run_failing_ids(failing_ids, env, cwd=repo_dir)
+    # why: the runner's default text style is the one the first run used, so the two records can be compared.
+    return run_failing_ids(failing_ids, env, cwd=repo_dir, records=RecordRequest())
 
 
 # why: a seam tests replace, so a scripted failing test run starts no real serial pytest.
@@ -119,14 +134,14 @@ def _crash_only_rerun(repo_dir: str, failed: tuple[str, ...], output: str) -> Re
 
 
 def _diagnosis_outcome(
-    repo_dir: str, result: subprocess.CompletedProcess[str], output: str, selection: dict[str, Any]
+    repo_dir: str, result: subprocess.CompletedProcess[str], first: RerunResult, selection: dict[str, Any]
 ) -> tuple[LoopOutcome, str] | None:
     # why: the selection is passed only for a targeted verification, so the default call keeps its single argument.
     loop = resolver_failure_loop(repo_dir, **selection)
     if loop is None:
         return None
     target_ref = getattr(loop.ports.base_rerun, "target_ref", None) or "main"
-    return loop.run(measure_from_result(result), output), target_ref
+    return loop.run(measure_from_result(result), first.output, first.failing_ids), target_ref
 
 
 def _classification_note(outcome: LoopOutcome) -> str:
@@ -154,6 +169,45 @@ def _pre_existing_refusal(
     return pre_existing_refusal_reason(repo_dir, target_ref, outcome.classification, all_failed, outcome.diagnosis)
 
 
+def _rest_of_the_session_passes(first: RerunResult, rest: RerunResult) -> bool:
+    if rest.passed:
+        return True
+    measured = first.records or UNREADABLE_RECORDS
+    remaining = rest.records or UNREADABLE_RECORDS
+    # why: a session that held only the cleared failures has no other test left, and the runner ends it with this code.
+    only_the_failures_ran = measured.readable and measured.tests == len(first.failing_ids)
+    nothing_left = remaining.readable and remaining.tests == 0
+    return rest.exit_code == PYTEST_NO_TESTS_COLLECTED and only_the_failures_ran and nothing_left
+
+
+def _first_session_refusal(
+    repo_dir: str, outcome: LoopOutcome, first_run: FirstRun
+) -> tuple[str | None, tuple[dict[str, Any], ...]]:
+    first, repeat = first_run.result, first_run.repeat
+    ids, records = first.failing_ids, first.records
+    if repeat is None or records is None or not records.readable:
+        return "the first run left no readable runner record", ()
+    entries: list[dict[str, Any]] = []
+
+    def repeated(mode: str, **selected: Any) -> RerunResult:
+        rerun = repeat(RecordRequest(**selected))
+        entries.append(run_entry("selection_rerun", mode, rerun.seconds or 0.0))
+        return rerun
+
+    serial = resolver_serial_rerun(repo_dir, ids)
+    entries.extend(_serial_rerun_entries(serial))
+    seen_first = replace(first, records=failures_only(records))
+    if not failure_records_match(ids, seen_first, serial):
+        return "a failure of the first run differs from its serial re-run", tuple(entries)
+    same_env = outcome.diagnosis.same_env if outcome.diagnosis else None
+    # why: a failure can differ only under the first command's parallel workers, and only the full text shows it all.
+    if not failure_records_match(ids, same_env, repeated(TEST_MODE_TARGETED, full_text=True, only=ids)):
+        return "a failure differs under the first run's own command", tuple(entries)
+    if not _rest_of_the_session_passes(first, repeated(first_run.mode, left_out=ids)):
+        return "the test session fails without the pre-existing failures too", tuple(entries)
+    return None, tuple(entries)
+
+
 def _flaky_serial_fallback(repo_dir: str, outcome: LoopOutcome, verdict: ResolverTestVerdict) -> ResolverTestVerdict:
     rerun = _bounded_rerun(repo_dir, outcome.failing_ids)
     # why: the refused verdict already put its names on its entries, and a failure is either cleared or refused.
@@ -173,9 +227,10 @@ def _loop_verdict(
     repo_dir: str,
     outcome: LoopOutcome,
     spent: RerunResult | None,
-    all_failed: tuple[str, ...],
+    first_run: FirstRun,
     target_ref: str = "main",
 ) -> ResolverTestVerdict:
+    all_failed = first_run.result.failing_ids
     note = _classification_note(outcome)
     runs = (*_serial_rerun_entries(spent), *outcome.test_runs)
     if outcome.status == "flaky_passed":
@@ -187,6 +242,9 @@ def _loop_verdict(
         )
     if outcome.classification == FailureClass.PRE_EXISTING:
         refusal = _pre_existing_refusal(repo_dir, target_ref, outcome, all_failed)
+        if refusal is None:
+            refusal, checks = _first_session_refusal(repo_dir, outcome, first_run)
+            runs = (*runs, *checks)
         if refusal is None:
             return ResolverTestVerdict(
                 True,
@@ -202,10 +260,12 @@ def _loop_verdict(
     return ResolverTestVerdict(False, failed_note, with_failure_verdict(runs, refused=refused_ids))
 
 
-def _verdict(repo_dir: str, result: subprocess.CompletedProcess[str], selection: dict[str, Any]) -> ResolverTestVerdict:
-    output = "\n".join(part for part in (result.stdout, result.stderr) if part)
-    failed = extract_failing_ids(output)
-    if not initial_session_clearable(result.returncode, output, failed):
+def _verdict(
+    repo_dir: str, result: subprocess.CompletedProcess[str], first_run: FirstRun, selection: dict[str, Any]
+) -> ResolverTestVerdict:
+    first = first_run.result
+    output, failed = first.output, first.failing_ids
+    if not initial_session_clearable(result.returncode, output, failed, first.records or UNREADABLE_RECORDS):
         return ResolverTestVerdict(
             False,
             "Pre-existing clearing refused: initial test session did not end with explained test failures.",
@@ -218,7 +278,7 @@ def _verdict(repo_dir: str, result: subprocess.CompletedProcess[str], selection:
             f"Serial rerun passed for xdist worker crashes: {_format_failure_names(failed)}.",
             test_runs=with_failure_verdict(_serial_rerun_entries(crash_rerun), cleared=failed),
         )
-    diagnosed = _diagnosis_outcome(repo_dir, result, output, selection)
+    diagnosed = _diagnosis_outcome(repo_dir, result, first, selection)
     if diagnosed is None:
         return ResolverTestVerdict(
             False,
@@ -226,7 +286,7 @@ def _verdict(repo_dir: str, result: subprocess.CompletedProcess[str], selection:
             test_runs=with_failure_verdict(_serial_rerun_entries(crash_rerun), refused=failed),
         )
     outcome, target_ref = diagnosed
-    verdict = _loop_verdict(repo_dir, outcome, crash_rerun, failed, target_ref)
+    verdict = _loop_verdict(repo_dir, outcome, crash_rerun, first_run, target_ref)
     # why: parallel xdist failures must not be cleared by a serial rerun fallback, which hides parallel-only races.
     if (
         not verdict.cleared
@@ -239,10 +299,14 @@ def _verdict(repo_dir: str, result: subprocess.CompletedProcess[str], selection:
 
 
 def resolver_test_verdict(
-    repo_dir: str, result: subprocess.CompletedProcess[str], **selection: Any
+    repo_dir: str,
+    result: subprocess.CompletedProcess[str],
+    first_run: FirstRun | None = None,
+    **selection: Any,
 ) -> ResolverTestVerdict:
     try:
-        return _verdict(repo_dir, result, selection)
+        known = first_run or FirstRun(rerun_result(result, 0.0, repo_dir, None))
+        return _verdict(repo_dir, result, known, selection)
     except Exception:
         # why: a broken diagnosis must not hide the verification failure it was meant to explain.
         logger.exception("Resolver test failure loop failed")

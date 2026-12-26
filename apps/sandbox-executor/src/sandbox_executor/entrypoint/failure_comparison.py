@@ -2,13 +2,15 @@ from __future__ import annotations
 
 import os
 import re
+from dataclasses import replace
 from typing import Any
 
 from sandbox_executor.entrypoint.failure_records import (
+    UNREADABLE_RECORDS,
     RunRecords,
     TestFailureRecord,
-    expected_record_key,
     extract_failing_ids,
+    printed_summary_count,
 )
 
 _ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
@@ -50,7 +52,9 @@ def _summary_footer_counts(clean: str) -> tuple[int, int] | None:
     return (int(failed_match.group(1)) if failed_match else 0, int(error_match.group(1)) if error_match else 0)
 
 
-def initial_session_clearable(exit_code: int, output: str, failing_ids: tuple[str, ...]) -> bool:
+def initial_session_clearable(
+    exit_code: int, output: str, failing_ids: tuple[str, ...], records: RunRecords = UNREADABLE_RECORDS
+) -> bool:
     if exit_code != 1 or not failing_ids:
         return False
     clean = _ANSI.sub("", output)
@@ -61,7 +65,12 @@ def initial_session_clearable(exit_code: int, output: str, failing_ids: tuple[st
         return False
     failed_count, error_count = counts
     unique_ids = tuple(dict.fromkeys(failing_ids))
-    return error_count == 0 and failed_count == len(unique_ids) and set(extract_failing_ids(clean)) == set(unique_ids)
+    if error_count != 0 or failed_count != len(unique_ids):
+        return False
+    if records.readable:
+        return (records.failures, records.errors) == counts and set(records.failing_ids) == set(unique_ids)
+    # why: without a runner record a printed banner can be a test's own, so several banners explain nothing.
+    return printed_summary_count(clean) <= 1 and set(extract_failing_ids(clean)) == set(unique_ids)
 
 
 def has_runner_setup_or_collection_error(records: RunRecords | None, output: str) -> bool:
@@ -78,52 +87,44 @@ def has_runner_setup_or_collection_error(records: RunRecords | None, output: str
 
 
 def _indexed_failed_call_records(
-    records: RunRecords | None, expected_keys: set[tuple[str, str]]
-) -> dict[tuple[str, str], TestFailureRecord] | None:
+    records: RunRecords | None, expected_ids: set[str]
+) -> dict[str, TestFailureRecord] | None:
     if records is None or not records.readable or records.errors != 0 or records.skipped != 0:
         return None
-    if records.tests != len(expected_keys) or records.failures != len(expected_keys):
+    if not records.tests == records.failures == len(records.records) == len(expected_ids):
         return None
-    if len(records.records) != len(expected_keys):
+    if any(record.outcome != "failed" or record.phase != "call" for record in records.records):
         return None
-    indexed: dict[tuple[str, str], TestFailureRecord] = {}
-    for record in records.records:
-        if record.outcome != "failed" or record.phase != "call":
-            return None
-        key = (record.classname, record.name)
-        if key in indexed or key not in expected_keys:
-            return None
-        indexed[key] = record
-    return indexed if len(indexed) == len(expected_keys) else None
+    indexed = {record.node_id: record for record in records.records}
+    return indexed if set(indexed) == expected_ids else None
 
 
-def _normalised_record_fields(record: TestFailureRecord, root: str) -> tuple[str, str, str, str, str, str]:
-    return (
-        record.outcome,
-        record.phase,
-        replace_checkout_root(record.message, root),
-        replace_checkout_root(record.text, root),
-        replace_checkout_root(record.system_out, root),
-        replace_checkout_root(record.system_err, root),
+def _normalised_record(record: TestFailureRecord, root: str) -> TestFailureRecord:
+    return replace(
+        record,
+        message=replace_checkout_root(record.message, root),
+        text=replace_checkout_root(record.text, root),
+        system_out=replace_checkout_root(record.system_out, root),
+        system_err=replace_checkout_root(record.system_err, root),
     )
 
 
-def records_match_base(failing_ids: tuple[str, ...], same_env: Any, base: Any) -> bool:
-    if not failing_ids or same_env is None or base is None:
+def failures_only(records: RunRecords) -> RunRecords:
+    failing = tuple(record for record in records.records if record.outcome in ("failed", "error"))
+    return replace(records, tests=len(failing), skipped=0, records=failing)
+
+
+def failure_records_match(failing_ids: tuple[str, ...], left: Any, right: Any) -> bool:
+    if not failing_ids or left is None or right is None:
         return False
-    if not same_env.ran or same_env.passed or same_env.exit_code != 1:
+    if any(not run.ran or run.passed or run.exit_code != 1 for run in (left, right)):
         return False
-    if not base.ran or base.passed or base.exit_code != 1:
-        return False
-    unique_ids = tuple(dict.fromkeys(failing_ids))
-    expected_keys = {expected_record_key(node_id) for node_id in unique_ids}
-    if len(expected_keys) != len(unique_ids):
-        return False
-    same_map = _indexed_failed_call_records(same_env.records, expected_keys)
-    base_map = _indexed_failed_call_records(base.records, expected_keys)
-    if same_map is None or base_map is None:
+    expected_ids = set(failing_ids)
+    left_map = _indexed_failed_call_records(left.records, expected_ids)
+    right_map = _indexed_failed_call_records(right.records, expected_ids)
+    if left_map is None or right_map is None:
         return False
     return all(
-        _normalised_record_fields(same_map[key], same_env.cwd) == _normalised_record_fields(base_map[key], base.cwd)
-        for key in expected_keys
+        _normalised_record(left_map[node_id], left.cwd) == _normalised_record(right_map[node_id], right.cwd)
+        for node_id in expected_ids
     )

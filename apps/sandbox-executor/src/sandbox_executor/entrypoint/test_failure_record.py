@@ -80,8 +80,11 @@ def excerpts_by_test(output: str, ids: tuple[str, ...]) -> dict[str, str]:
     return excerpts
 
 
-def recorded_failures(output: str) -> tuple[tuple[str, ...], dict[str, str]]:
-    ids = tuple(sorted(set(extract_failing_ids(output)))[:MAX_RECORDED_IDS])
+def recorded_failures(
+    output: str, failing_ids: tuple[str, ...] | None = None
+) -> tuple[tuple[str, ...], dict[str, str]]:
+    named = extract_failing_ids(output) if failing_ids is None else failing_ids
+    ids = tuple(sorted(set(named))[:MAX_RECORDED_IDS])
     return ids, excerpts_by_test(output, ids)
 
 

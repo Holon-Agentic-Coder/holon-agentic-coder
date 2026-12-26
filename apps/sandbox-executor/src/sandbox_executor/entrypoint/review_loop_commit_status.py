@@ -1,0 +1,111 @@
+from __future__ import annotations
+
+import contextlib
+import os
+import subprocess
+from collections.abc import Callable, Sequence
+from typing import Any
+
+from sandbox_executor.failure_mode_leftovers import has_changes_besides_leftovers, is_failure_mode_leftover
+from sandbox_executor.git_object_retry import _RESUMABLE_HINT, unreadable_loose_object
+from sandbox_executor.module_budget_guard import (
+    MODULE_BUDGET_CONFIG,
+    module_budget_change_authorised,
+    refusal_message,
+)
+from sandbox_executor.redaction import redact_agent_secrets
+
+RunCmd = Callable[..., subprocess.CompletedProcess[str]]
+_ERROR_CONTEXT_MAX_CHARS = 2000
+
+
+def status_failure_detail(result: subprocess.CompletedProcess[str], fallback: str) -> str:
+    raw = (result.stderr or result.stdout or "").strip() or fallback
+    detail = redact_agent_secrets(raw)
+    if len(detail) > _ERROR_CONTEXT_MAX_CHARS:
+        return detail[: _ERROR_CONTEXT_MAX_CHARS - 3] + "..."
+    return detail
+
+
+def check_worktree_has_changes(repo_dir: str, pathspec: Sequence[str], run_cmd: RunCmd) -> tuple[bool, str | None]:
+    status_cmd = ["git", "status", "--porcelain", "--untracked-files=all", *pathspec]
+    res = run_cmd(status_cmd, cwd=repo_dir, check=False)
+    if res.returncode != 0:
+        return False, f"Resolver status failed: {status_failure_detail(res, 'git status failed')}"
+    return has_changes_besides_leftovers(res.stdout), None
+
+
+def parse_porcelain_z_paths(raw: str) -> list[str]:
+    if not raw:
+        return []
+    tokens = raw.split("\0")
+    paths: list[str] = []
+    idx = 0
+    while idx < len(tokens):
+        token = tokens[idx]
+        idx += 1
+        if len(token) <= 3:
+            continue
+        status = token[:2]
+        if status == "??" and is_failure_mode_leftover(token[3:]):
+            continue
+        paths.append(token[3:])
+        if ("R" in status or "C" in status) and idx < len(tokens):
+            if tokens[idx]:
+                paths.append(tokens[idx])
+            idx += 1
+    return list(dict.fromkeys(paths))
+
+
+def worktree_changed_paths_or_error(
+    repo_dir: str, pathspec: Sequence[str], run_cmd: RunCmd
+) -> tuple[list[str] | None, str | None]:
+    cmd = ["git", "status", "--porcelain", "-z", "--untracked-files=all", *pathspec]
+    status_proc = run_cmd(cmd, cwd=repo_dir, check=False)
+    if status_proc.returncode != 0:
+        return None, status_failure_detail(status_proc, "git status failed")
+    return parse_porcelain_z_paths(status_proc.stdout or ""), None
+
+
+def _is_unreadable_object_stderr(stderr: str) -> bool:
+    return _RESUMABLE_HINT in stderr or unreadable_loose_object(128, stderr) is not None
+
+
+def _restore_or_remove_budget_file(repo_dir: str, tracked_in_head: bool, run_cmd: RunCmd) -> str | None:
+    if tracked_in_head:
+        restore = ["git", "restore", "--source=HEAD", "--staged", "--worktree", "--", MODULE_BUDGET_CONFIG]
+        res = run_cmd(restore, cwd=repo_dir, check=False)
+        if res.returncode != 0:
+            return f"Resolver budget restore failed: {status_failure_detail(res, 'git restore failed')}"
+        return None
+    rm_cmd = ["git", "rm", "-q", "--cached", "--ignore-unmatch", "--", MODULE_BUDGET_CONFIG]
+    res = run_cmd(rm_cmd, cwd=repo_dir, check=False)
+    if res.returncode != 0:
+        return f"Resolver budget restore failed: {status_failure_detail(res, 'git rm failed')}"
+    with contextlib.suppress(FileNotFoundError):
+        os.remove(os.path.join(repo_dir, MODULE_BUDGET_CONFIG))
+    return None
+
+
+def restore_budget_config_checked(
+    repo_dir: str,
+    intent_data: dict[str, Any],
+    run_cmd: RunCmd,
+    log_stderr: Callable[[str], None],
+) -> str | None:
+    if module_budget_change_authorised(intent_data):
+        return None
+    status = run_cmd(["git", "status", "--porcelain", "--", MODULE_BUDGET_CONFIG], cwd=repo_dir, check=False)
+    if status.returncode != 0:
+        return f"Resolver status failed: {status_failure_detail(status, 'git status failed')}"
+    if not (status.stdout or "").strip():
+        return None
+    tracked = run_cmd(["git", "cat-file", "-e", f"HEAD:{MODULE_BUDGET_CONFIG}"], cwd=repo_dir, check=False)
+    if tracked.returncode != 0 and _is_unreadable_object_stderr(tracked.stderr or ""):
+        return f"Resolver budget check failed: {status_failure_detail(tracked, 'git cat-file failed')}"
+    restore_err = _restore_or_remove_budget_file(repo_dir, tracked.returncode == 0, run_cmd)
+    if restore_err is not None:
+        return restore_err
+    refusal = refusal_message()
+    log_stderr(f"Resolver: {refusal}")
+    return refusal

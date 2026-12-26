@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import re
+import subprocess
 
 from sandbox_executor.agent_runner import SANDBOX_WORKSPACE_MOUNT
 from sandbox_executor.entrypoint.partial_resume import (
@@ -16,6 +17,7 @@ from sandbox_executor.failure_mode_leftovers import (
     is_untracked_failure_mode_leftover,
 )
 from sandbox_executor.git import GitRepository
+from sandbox_executor.git_object_retry import _RESUMABLE_HINT, unreadable_loose_object
 from sandbox_executor.ledger.fragments import PENDING_DIR_REL
 from sandbox_executor.ref_names import from_branch_ref
 from sandbox_executor.workspace_mount import workspace_mounted as workspace_mounted
@@ -93,6 +95,14 @@ def find_worktree_sidecar_scratch(repo_dir: str) -> list[str]:
     return sorted(found)
 
 
+def _stderr_detail(result: subprocess.CompletedProcess[str]) -> str:
+    return (result.stderr or result.stdout or "").strip()
+
+
+def _is_unreadable_detail(detail: str) -> bool:
+    return _RESUMABLE_HINT in detail or unreadable_loose_object(128, detail) is not None
+
+
 def _unstage_new_failure_mode_leftovers(repo: GitRepository) -> None:
     failure_modes_dir = os.path.join(repo.repo_dir, FAILURE_MODES_DIR)
     names = sorted(os.listdir(failure_modes_dir)) if os.path.isdir(failure_modes_dir) else []
@@ -104,7 +114,10 @@ def _unstage_new_failure_mode_leftovers(repo: GitRepository) -> None:
         ["diff", "--cached", "--name-only", "--no-renames", "--diff-filter=A", "-z", "--", FAILURE_MODES_DIR],
         check=False,
     )
-    listing = staged.stdout if staged.returncode == 0 and isinstance(staged.stdout, str) else ""
+    if staged.returncode != 0:
+        detail = _stderr_detail(staged) or f"exit code {staged.returncode}"
+        raise RuntimeError(f"could not inspect staged failure mode files: {detail}")
+    listing = staged.stdout if isinstance(staged.stdout, str) else ""
     leftovers = [path for path in listing.split("\0") if path and is_failure_mode_leftover(path)]
     if leftovers:
         repo.reset(None, "--", *leftovers)
@@ -135,37 +148,57 @@ def _foreign_status_lines(stdout: str) -> list[str]:
     ]
 
 
-def _foreign_status_entries(repo: GitRepository) -> list[str] | None:
+def _foreign_status_entries(repo: GitRepository) -> tuple[list[str] | None, str | None]:
     status = repo.run(["status", "--porcelain", "--", ".", *_ENGINE_OWNED_EXCLUDES], check=False)
     if status.returncode != 0:
-        return None
+        return None, _stderr_detail(status) or f"exit code {status.returncode}"
     foreign = _foreign_status_lines(status.stdout or "")
     if not any(line.startswith("?? ") and line.rstrip('"').endswith("/") for line in foreign):
-        return foreign
+        return foreign, None
     # why: git collapses fully untracked directories, so calibration's failure mode leftovers are judged per file
     expanded = repo.run(
         ["status", "--porcelain", "--untracked-files=all", "--", ".", *_ENGINE_OWNED_EXCLUDES], check=False
     )
-    return _foreign_status_lines(expanded.stdout or "") if expanded.returncode == 0 else None
+    if expanded.returncode != 0:
+        return None, _stderr_detail(expanded) or f"exit code {expanded.returncode}"
+    return _foreign_status_lines(expanded.stdout or ""), None
 
 
-def validate_mounted_workspace(repo: GitRepository, repo_dir: str, plan_branch: str) -> str:
-    repo.run(["config", "--global", "--add", "safe.directory", repo_dir], check=False)
-    if repo.rev_parse("HEAD^{commit}", verify=True).returncode != 0:
-        raise RuntimeError(f"mounted workspace at '{repo_dir}' has no readable HEAD commit")
-    foreign = _foreign_status_entries(repo)
-    if foreign is None or foreign:
-        raise RuntimeError(
-            f"mounted workspace at '{repo_dir}' has uncommitted changes, which are kept on the host; commit, stash or "
-            "discard them in the host worktree before executing"
-        )
+def _resolve_plan_branch_tip(repo: GitRepository, plan_branch: str) -> str:
+    unreadable_detail = ""
+    last_detail = ""
     for ref in (f"refs/remotes/origin/{plan_branch}", f"refs/heads/{plan_branch}"):
         tip = repo.rev_parse(f"{ref}^{{commit}}", verify=True)
         if tip.returncode == 0 and (tip.stdout or "").strip():
             return tip.stdout.strip()
+        detail = _stderr_detail(tip)
+        if detail:
+            last_detail = detail
+            if not unreadable_detail and _is_unreadable_detail(detail):
+                unreadable_detail = detail
+    tip_detail = unreadable_detail or last_detail
+    suffix = f": {tip_detail}" if tip_detail else ""
     raise RuntimeError(
-        f"branch '{plan_branch}' does not resolve in the mounted workspace; the host fetches it before dispatch"
+        f"branch '{plan_branch}' does not resolve in the mounted workspace; the host fetches it before dispatch{suffix}"
     )
+
+
+def validate_mounted_workspace(repo: GitRepository, repo_dir: str, plan_branch: str) -> str:
+    repo.run(["config", "--global", "--add", "safe.directory", repo_dir], check=False)
+    head_proc = repo.rev_parse("HEAD^{commit}", verify=True)
+    if head_proc.returncode != 0:
+        detail = _stderr_detail(head_proc)
+        suffix = f": {detail}" if detail else ""
+        raise RuntimeError(f"mounted workspace at '{repo_dir}' has no readable HEAD commit{suffix}")
+    foreign, status_err = _foreign_status_entries(repo)
+    if status_err is not None:
+        raise RuntimeError(f"mounted workspace at '{repo_dir}' could not read git status: {status_err}")
+    if foreign:
+        raise RuntimeError(
+            f"mounted workspace at '{repo_dir}' has uncommitted changes, which are kept on the host; commit, stash or "
+            "discard them in the host worktree before executing"
+        )
+    return _resolve_plan_branch_tip(repo, plan_branch)
 
 
 def _resume_refusal(partial_branch: str, plan_branch_prefix: str) -> str | None:
@@ -190,13 +223,20 @@ def resolve_partial_head(
     sha = failed_partial_head(repo.repo_dir, branch_ref, exec_id)
     if not sha or not _SHA_RE.match(sha):
         return ResumeStart(None, "no partial_head")
-    if repo.run(["cat-file", "-e", f"{sha}^{{commit}}"], check=False).returncode != 0:
-        return ResumeStart(None, "the partial head is not on the fetched branch")
+    cat_res = repo.run(["cat-file", "-e", f"{sha}^{{commit}}"], check=False)
+    if cat_res.returncode != 0:
+        detail = _stderr_detail(cat_res)
+        suffix = f": {detail}" if detail and _is_unreadable_detail(detail) else ""
+        return ResumeStart(None, f"the partial head is not on the fetched branch{suffix}")
     intent_tip = intent_branch_tip(repo, plan_branch_prefix)
     lineage_refusal = plan_lineage_refusal(repo, plan_tip, sha, intent_tip)
     if lineage_refusal:
         return ResumeStart(None, lineage_refusal)
     tip = repo.rev_parse(f"{branch_ref}^{{commit}}", verify=True)
+    if tip.returncode != 0:
+        detail = _stderr_detail(tip)
+        if detail and _is_unreadable_detail(detail):
+            return ResumeStart(None, f"could not read branch tip '{branch_ref}': {detail}")
     branch_tip = (tip.stdout or "").strip() if tip.returncode == 0 else None
     return resume_from_branch_tip(repo, branch_tip, sha, (plan_tip, intent_tip), _ENGINE_OWNED_EXCLUDES)
 

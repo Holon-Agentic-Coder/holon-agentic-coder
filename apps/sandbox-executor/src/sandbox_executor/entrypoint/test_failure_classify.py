@@ -108,7 +108,10 @@ def scrubbed_environment(env: Mapping[str, str], home: str, tmpdir: str) -> dict
 def base_check_of(base: RerunResult) -> str:
     if not base.ran:
         return "unavailable"
-    if base.exit_code in (PYTEST_USAGE_ERROR, PYTEST_NO_TESTS_COLLECTED) or _PYTEST_NOT_FOUND.search(base.output):
+    recorded = base.records is not None and base.records.readable and base.records.tests > 0
+    if base.exit_code in (PYTEST_USAGE_ERROR, PYTEST_NO_TESTS_COLLECTED) or (
+        not recorded and _PYTEST_NOT_FOUND.search(base.output)
+    ):
         return "absent"
     if not base.passed and (base.exit_code != 1 or has_runner_setup_or_collection_error(base.records, base.output)):
         return "unmeasured"

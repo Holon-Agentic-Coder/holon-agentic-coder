@@ -61,7 +61,7 @@ def initial_session_clearable(
     if exit_code != 1 or not failing_ids:
         return False
     clean = _ANSI.sub("", output)
-    if not clean.strip() or _FATAL_MARKER.search(clean):
+    if not clean.strip():
         return False
     counts = _summary_footer_counts(clean)
     if counts is None:
@@ -71,9 +71,17 @@ def initial_session_clearable(
     if error_count != 0 or failed_count != len(unique_ids):
         return False
     if records.readable:
-        return (records.failures, records.errors) == counts and set(records.failing_ids) == set(unique_ids)
+        return (
+            not has_runner_setup_or_collection_error(records, "")
+            and (records.failures, records.errors) == counts
+            and set(records.failing_ids) == set(unique_ids)
+        )
     # why: without a runner record a printed banner can be a test's own, so several banners explain nothing.
-    return len(reported_and_summary_lines(clean)[1]) <= 1 and set(extract_failing_ids(clean)) == set(unique_ids)
+    return (
+        not _FATAL_MARKER.search(clean)
+        and len(reported_and_summary_lines(clean)[1]) <= 1
+        and set(extract_failing_ids(clean)) == set(unique_ids)
+    )
 
 
 def has_runner_setup_or_collection_error(records: RunRecords | None, output: str) -> bool:

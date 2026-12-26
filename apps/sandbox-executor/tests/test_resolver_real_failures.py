@@ -332,3 +332,17 @@ def test_real_must_block_base_setup_error(tmp_path: Path, monkeypatch: pytest.Mo
         {"flag.py": "BROKEN_SETUP = False\n"},
     )
     assert not run_real_verdict(setup_err_repo, monkeypatch).cleared
+
+
+def test_real_must_clear_failure_printing_fatal_markers_and_not_found(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    test_code = (
+        "def test_noisy() -> None:\n"
+        "    print('INTERNALERROR> simulated\\n!!! Exit: fake\\nERROR: not found: fake')\n"
+        "    assert False, 'no tests ran'\n"
+    )
+    repo = make_repo(tmp_path, {"mod.py": "X = 1\n", "tests/test_noisy.py": test_code}, {"mod.py": "X = 2\n"})
+    verdict = run_real_verdict(repo, monkeypatch)
+    assert verdict.cleared, verdict.note
+    assert verdict.test_runs[-1]["cleared_failures"] == ["tests/test_noisy.py::test_noisy"]

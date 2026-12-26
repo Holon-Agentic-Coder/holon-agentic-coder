@@ -27,9 +27,6 @@ from sandbox_executor.flow.criterion_evidence import (
     file_exists_at_head as file_exists_at_head,
 )
 from sandbox_executor.flow.criterion_evidence import (
-    is_plain_repository_path as is_plain_repository_path,
-)
-from sandbox_executor.flow.criterion_evidence import (
     resolves_to_source_code_name as resolves_to_source_code_name,
 )
 from sandbox_executor.flow.github.adapter import GitHubAdapter, parse_gh_json

@@ -70,6 +70,7 @@ from sandbox_executor.flow.pr_changed_files import read_head_changed_paths
 from sandbox_executor.redaction import redact_agent_secrets
 
 _COMMENTS_ENDPOINT = "repos/{owner}/{repo}/issues/comments"
+STALE_TICK_ERROR = "stale_tick_error"
 
 # why: _flow_terminal_card_move still imports the old private name.
 _resolve_issue_number = resolve_issue_number
@@ -211,6 +212,10 @@ def _record_with_section(target: _SyncTarget, evaluated: list[dict[str, Any]], s
     return None
 
 
+def _with_stale_tick_failure(result: dict[str, Any], failure: str | None) -> dict[str, Any]:
+    return result if failure is None else {**result, STALE_TICK_ERROR: failure}
+
+
 def _record_unverified(target: _SyncTarget, evaluated: list[dict[str, Any]]) -> str | None:
     section = None
     if holds_pull_request_section(str(target.issue_data.get("body") or "")):
@@ -249,8 +254,9 @@ def _clear_earlier_section(target: _SyncTarget, evaluated: list[dict[str, Any]])
 
 def _record_evaluated(target: _SyncTarget, evaluated: list[dict[str, Any]]) -> dict[str, Any]:
     if any(box["reason"] in UNVERIFIED_REASONS for box in evaluated):
-        _record_unverified(target, evaluated)
-        return _acceptance_result(target.issue_number, target.verdict.head_sha, evaluated)
+        failure = _record_unverified(target, evaluated)
+        result = _acceptance_result(target.issue_number, target.verdict.head_sha, evaluated)
+        return _with_stale_tick_failure(result, failure)
     return _record_verified(target, evaluated)
 
 
@@ -266,8 +272,8 @@ def _evaluate_issue(
     target = _SyncTarget(adapter, issue_number, issue_data, verdict, earlier)
     raw_boxes = [box for box in collect_issue_boxes(issue_data) if not is_superseded(str(box["text"]))]
     if not raw_boxes:
-        _clear_earlier_section(target, [])
-        return criteria_not_parsed_result(issue_number, verdict.head_sha)
+        failure = _clear_earlier_section(target, [])
+        return _with_stale_tick_failure(criteria_not_parsed_result(issue_number, verdict.head_sha), failure)
     changed_paths = read_head_changed_paths(adapter.gh, verdict.pr_number, adapter.repo_dir)
     if isinstance(changed_paths, str):
         return changed_paths_not_read_result(issue_number, verdict.head_sha, changed_paths)
@@ -305,13 +311,14 @@ def verify_and_sync_acceptance(
     if isinstance(issue, dict):
         return issue
     if issue.record_missing_cause is not None:
-        _clear_earlier_section(issue.target, issue.boxes)
+        failure = _clear_earlier_section(issue.target, issue.boxes)
         unjudged = [box["text"] for box in issue.boxes if box["reason"] in UNVERIFIED_REASONS]
-        return record_missing_result(issue_number, verdict.head_sha, issue.record_missing_cause, unjudged)
+        result = record_missing_result(issue_number, verdict.head_sha, issue.record_missing_cause, unjudged)
+        return _with_stale_tick_failure(result, failure)
     return _record_evaluated(issue.target, issue.boxes)
 
 
-def _clear_stale_acceptance(adapter: GitHubAdapter, context: FlowContext, pr_number: str) -> str | None:
+def clear_stale_acceptance(adapter: GitHubAdapter, context: FlowContext, pr_number: str) -> str | None:
     issue_number = resolve_issue_number(context)
     if context.dry_run or issue_number is None or not adapter.available:
         return None
@@ -323,14 +330,13 @@ def _clear_stale_acceptance(adapter: GitHubAdapter, context: FlowContext, pr_num
     issue = _evaluate_issue(adapter, context, replace(_observed_from_view(view), ci=ci), issue_number)
     if isinstance(issue, dict):
         has_no_criteria = issue["error"] == ACCEPTANCE_CRITERIA_NOT_PARSED
-        return None if has_no_criteria else str(issue.get("cause") or issue["error"])
+        return issue.get(STALE_TICK_ERROR) if has_no_criteria else str(issue.get("cause") or issue["error"])
     return _clear_earlier_section(issue.target, issue.boxes)
 
 
-def stale_acceptance_errors(adapter: GitHubAdapter, context: FlowContext, pr_number: str) -> dict[str, str]:
-    failure = _clear_stale_acceptance(adapter, context, pr_number)
+def reported_stale_tick_error(failure: str | None) -> dict[str, str]:
     if failure is None:
         return {}
     cause = redact_agent_secrets(failure)
     print(f"WARNING: stale acceptance ticks were not removed: {cause}", file=sys.stderr)
-    return {"stale_tick_error": cause}
+    return {STALE_TICK_ERROR: cause}

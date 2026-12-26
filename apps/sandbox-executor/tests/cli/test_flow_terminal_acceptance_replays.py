@@ -14,7 +14,13 @@ from sandbox_executor.turns import TurnResult
 
 from tests.cli.acceptance_record_support import with_review_record
 from tests.cli.test_flow_terminal_card_move import CALIBRATION_PATH, _make_context
-from tests.cli.test_flow_terminal_record import HeadFakeGh, _gate, _recorded_context
+from tests.cli.test_flow_terminal_record import (
+    SECTION_OF_AN_EARLIER_RUN,
+    HeadFakeGh,
+    _gate,
+    _halted_in_review,
+    _recorded_context,
+)
 from tests.flow.review.test_acceptance_check import LoopSetup, RecordingResolver, run_loop
 from tests.test_acceptance_check_entrypoint import RunnerBackedCheck
 
@@ -392,8 +398,7 @@ class CheckedHeadGh(HeadFakeGh):
         return super().__call__(cmd, **kwargs)
 
 
-def _judged_met(tmp_path: Path, head_sha: str, criterion: str, *evidence: str) -> Any:
-    return _recorded_context(tmp_path, head_sha, [CriterionVerdict(criterion, MET, "ok", evidence)])
+CI_ONLY_MET = [CriterionVerdict(CI_ONLY, MET, "ok", ())]
 
 
 @pytest.mark.parametrize(
@@ -409,7 +414,8 @@ def test_a_box_met_for_another_pull_request_and_then_unticked_needs_new_evidence
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, unticked_by: str, evidence: tuple[str, ...], box: str
 ) -> None:
     gh = HeadFakeGh("abc1234", issue_body=f"- [ ] {BEHAVIOUR}\n")
-    assert _gate(monkeypatch, tmp_path, gh, _judged_met(tmp_path, "abc1234", BEHAVIOUR, "src/feature.py"))[0] == 0
+    met = _recorded_context(tmp_path, "abc1234", [CriterionVerdict(BEHAVIOUR, MET, "ok", ("src/feature.py",))])
+    assert _gate(monkeypatch, tmp_path, gh, met)[0] == 0
     assert f"- [x] {BEHAVIOUR}" in gh.issue_body
     if unticked_by == "the_engine":
         regressed = _recorded_context(tmp_path, "abc1234", [CriterionVerdict(BEHAVIOUR, UNMET, "regressed", ())])
@@ -418,7 +424,8 @@ def test_a_box_met_for_another_pull_request_and_then_unticked_needs_new_evidence
     report = gh.issue_comments[0]["body"]
     gh.issue_comments = [{"id": 77, "body": report.replace(resolution_marker("42"), resolution_marker("7"))}]
 
-    exit_code, state = _gate(monkeypatch, tmp_path, gh, _judged_met(tmp_path, "abc1234", BEHAVIOUR, *evidence))
+    met_again = _recorded_context(tmp_path, "abc1234", [CriterionVerdict(BEHAVIOUR, MET, "ok", evidence)])
+    exit_code, state = _gate(monkeypatch, tmp_path, gh, met_again)
 
     assert exit_code == 0
     assert f"- {box} {BEHAVIOUR}" in gh.issue_body
@@ -431,11 +438,11 @@ def test_red_ci_at_a_new_head_after_a_finished_pipeline_removes_the_engine_tick(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, record_head: str
 ) -> None:
     gh = CheckedHeadGh("abc1234", issue_body=f"- [ ] {CI_ONLY}\n")
-    assert _gate(monkeypatch, tmp_path, gh, _judged_met(tmp_path, "abc1234", CI_ONLY))[0] == 0
+    assert _gate(monkeypatch, tmp_path, gh, _recorded_context(tmp_path, "abc1234", CI_ONLY_MET))[0] == 0
     assert f"- [x] {CI_ONLY}" in gh.issue_body
     gh.head_sha, gh.check_bucket = "def5678", "fail"
 
-    exit_code, state = _gate(monkeypatch, tmp_path, gh, _judged_met(tmp_path, record_head, CI_ONLY))
+    exit_code, state = _gate(monkeypatch, tmp_path, gh, _recorded_context(tmp_path, record_head, CI_ONLY_MET))
 
     assert (exit_code, state["status"]) == (1, "not_ready")
     assert "stale_tick_error" not in state
@@ -444,17 +451,36 @@ def test_red_ci_at_a_new_head_after_a_finished_pipeline_removes_the_engine_tick(
     assert f"- met: {CI_ONLY}" not in gh.issue_comments[0]["body"]
 
 
+@pytest.mark.parametrize("bucket", ["fail", "pass"], ids=["red_ci", "green_ci_without_a_record_of_the_head"])
 def test_a_failed_removal_of_a_stale_tick_is_recorded_beside_the_not_ready_verdict(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], bucket: str
 ) -> None:
     gh = CheckedHeadGh("abc1234", issue_body=f"- [ ] {CI_ONLY}\n")
-    met_at_first_head = _judged_met(tmp_path, "abc1234", CI_ONLY)
+    met_at_first_head = _recorded_context(tmp_path, "abc1234", CI_ONLY_MET)
     assert _gate(monkeypatch, tmp_path, gh, met_at_first_head)[0] == 0
-    gh.head_sha, gh.check_bucket = "def5678", "fail"
+    gh.head_sha, gh.check_bucket = "def5678", bucket
     gh.failing_commands = (("issue", "edit"),)
 
     exit_code, state = _gate(monkeypatch, tmp_path, gh, met_at_first_head)
 
     assert (exit_code, state["status"]) == (1, "not_ready")
     assert state["stale_tick_error"] == "the issue body edit failed"
-    assert "stale acceptance ticks were not removed" in capsys.readouterr().err
+    assert capsys.readouterr().err.count("stale acceptance ticks were not removed") == 1
+    assert ("acceptance_check_record_missing" in state["cause"]) is (bucket == "pass")
+
+
+@pytest.mark.parametrize("halted", [False, True], ids=["ready", "halted"])
+def test_a_failed_clearing_of_an_earlier_section_without_criteria_is_recorded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, halted: bool
+) -> None:
+    gh = HeadFakeGh("abc1234", issue_body=f"{SECTION_OF_AN_EARLIER_RUN}Notes only\n")
+    gh.failing_commands = (("issue", "edit"),)
+    context = with_review_record(_make_context(tmp_path), None)
+
+    exit_code, state = _gate(
+        monkeypatch, tmp_path, gh, _halted_in_review(context) if halted else context, pipeline_exit=int(halted)
+    )
+
+    assert (exit_code, state["status"]) == (1, "halted" if halted else "not_ready")
+    assert state["stale_tick_error"] == "the issue body edit failed"
+    assert "stale_tick_error" not in state.get("acceptance_verification", {})

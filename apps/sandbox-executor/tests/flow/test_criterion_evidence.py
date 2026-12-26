@@ -6,6 +6,7 @@ import time
 from collections.abc import Callable
 from functools import partial
 from pathlib import Path
+from typing import Any
 
 import pytest
 from sandbox_executor.acceptance_contract import (
@@ -440,6 +441,35 @@ def test_acceptance_record_reusable_rejects_legacy_met_without_evidence_key() ->
         ('All tests pass via "`uv run pytest tests/test_app.py`" and "`ruff`".', True),
         ("The full `uv run pytest` suite, `ruff check`, `ruff format --check` and `mypy` pass.", True),
         ("All unit and integration tests pass cleanly with `uv run pytest` and linting passes.", True),
+        ("CI tests pass", True),
+        ("All CI tests are green.", True),
+        ("All unit and CLI tests pass", True),
+        ("All unit, CLI and flow tests pass cleanly via 'uv run pytest'.", True),
+        ("All unit and CLI test suites pass cleanly via 'uv run pytest'.", True),
+        ("All unit and CLI tests pass cleanly via 'uv run pytest' without regressions.", True),
+        ("`uv run task lint && uv run pytest` pass", True),
+        ("`uv run task lint` && `uv run pytest` pass", True),
+        ("All tests pass via 'uv run pytest && uv run task lint'.", True),
+        ("All tests in `apps/sandbox-executor` pass", True),
+        ("`uv run pytest` in `apps/sandbox-executor` passes", True),
+        ("`uv run pytest` passes in `apps/sandbox-executor`", True),
+        ("All unit tests in apps/sandbox-executor pass via 'uv run pytest'.", True),
+        ("All unit and flow tests in apps/sandbox-executor pass via 'uv run pytest'.", True),
+        ("uv run pytest passes for the flow suites.", True),
+        ("All tests pass via 'uv run pytest', and lint passes for the changed files.", True),
+        ("All tests pass via 'uv run pytest', and ruff lint passes for the changed files.", True),
+        ("All unit and CLI pass", False),
+        ("The CLI and lint pass", False),
+        ("The CLI passes", False),
+        ("The flow and the tests pass", False),
+        ("The flow passes for the listed files", False),
+        ("Tests in the resolver pass", False),
+        ("All tests in apps/sandbox-executor and the card pass", False),
+        ("uv run pytest passes for the parked card", False),
+        ("uv run pytest passes on macOS", False),
+        ("uv run task lint && the card is moved pass", False),
+        ("CI green on main && all tests pass", False),
+        ("uv run pytest and uv run task lint pass with self-explaining code.", False),
         ("The `uv run pytest` suite covers the resolver and `ruff check` passes.", False),
         ("All integration pass", False),
         ("All tests pass via 'uv run pytest tests/test_app.py'/'the parked card'.", False),
@@ -501,6 +531,12 @@ def test_is_ci_passing_criterion_counterexamples(criterion: str, expected: bool)
         "tests pass via pytest" + " tests/test_a.py" * 2000 + " ?",
         "tests pass" + " in ci" * 2000 + " ?",
         "'uv run pytest " * 2000,
+        "tests in tests" + "/tests" * 2000 + " ? passes",
+        "tests in a/b / " * 2000 + "? passes",
+        "ci tests / " * 2000 + "? passes",
+        "tests pass" + " in tests/flow for the full flow suite" * 1000 + " ?",
+        "unit, " * 2000 + "cli ? pass",
+        "tests" + " && tests" * 2000 + " ? pass",
     ],
     ids=[
         "no_predicate",
@@ -518,6 +554,12 @@ def test_is_ci_passing_criterion_counterexamples(criterion: str, expected: bool)
         "long_tool_arguments",
         "long_predicate_tail",
         "long_unclosed_quotes",
+        "long_subject_path",
+        "long_slash_joined_subject_paths",
+        "long_slash_joined_ci_tests",
+        "long_predicate_scopes",
+        "long_test_kinds",
+        "long_ampersands",
     ],
 )
 def test_a_long_near_miss_ci_criterion_is_rejected_promptly(criterion: str) -> None:
@@ -595,6 +637,23 @@ def test_evaluate_boxes_enforces_general_rule_and_preserves_held_evidence(eviden
     assert held_after_intervening[0]["held_evidence"] == ("src/feature.py",)
 
 
+def _evaluated_under_green_ci(evidence_repo: tuple[Path, str], criterion: str, judged: str) -> dict[str, Any]:
+    repo, head = evidence_repo
+    evidence = PullRequestEvidence(
+        changed_paths=changed_paths_at_head(str(repo), "main", head) or (),
+        ci_green=True,
+        recorded={normalised_criterion(criterion): CriterionVerdict(criterion, judged, "not in the diff")},
+        path_exists_at_head=partial(exists_at_head, str(repo), head),
+        file_exists_at_head=partial(file_exists_at_head, str(repo), head),
+        tracked_paths_at_head=partial(tracked_paths_at_head, str(repo), head),
+        test_exists_at_head=partial(cited_test_exists, str(repo), "main", head),
+        deleted_or_renamed_paths=deleted_or_renamed_at_head(str(repo), "main", head) or (),
+    )
+    box = {"source": "body", "comment_id": None, "line_index": 0, "checked": False, "text": criterion}
+    (evaluated,) = evaluate_boxes([box], evidence, {})
+    return evaluated
+
+
 @pytest.mark.parametrize("judged", [MET, UNMET, NOT_SHOWN_BY_DIFF])
 @pytest.mark.parametrize(
     "wording",
@@ -642,23 +701,38 @@ def test_evaluate_boxes_enforces_general_rule_and_preserves_held_evidence(eviden
 def test_ci_only_criterion_is_met_by_green_ci_only_when_each_test_it_names_exists(
     evidence_repo: tuple[Path, str], judged: str, wording: str, arguments: str, missing: str | None
 ) -> None:
-    repo, head = evidence_repo
     criterion = wording.format(f"uv run pytest {arguments}")
-    evidence = PullRequestEvidence(
-        changed_paths=changed_paths_at_head(str(repo), "main", head) or (),
-        ci_green=True,
-        recorded={normalised_criterion(criterion): CriterionVerdict(criterion, judged, "not in the diff")},
-        path_exists_at_head=partial(exists_at_head, str(repo), head),
-        file_exists_at_head=partial(file_exists_at_head, str(repo), head),
-        tracked_paths_at_head=partial(tracked_paths_at_head, str(repo), head),
-        test_exists_at_head=partial(cited_test_exists, str(repo), "main", head),
-        deleted_or_renamed_paths=deleted_or_renamed_at_head(str(repo), "main", head) or (),
-    )
-    box = {"source": "body", "comment_id": None, "line_index": 0, "checked": False, "text": criterion}
 
-    (evaluated,) = evaluate_boxes([box], evidence, {})
+    evaluated = _evaluated_under_green_ci(evidence_repo, criterion, judged)
 
     expected = (True, RECORDED_MET_REASON) if missing is None else (False, f"{MISSING_TEST_REASON}: {missing}")
+    assert (evaluated["met"], evaluated["reason"]) == expected
+
+
+@pytest.mark.parametrize(
+    "wording",
+    [
+        "All tests in {} pass.",
+        "All tests in `{}` pass via 'uv run pytest'.",
+        "`uv run pytest` passes in {}, and CI is green.",
+    ],
+)
+@pytest.mark.parametrize(
+    ("path", "exists"),
+    [
+        ("tests/unit", True),
+        ("tests/flow/test_Nested.py", True),
+        ("test_Stable.py", True),
+        ("tests/absent", False),
+        ("tests/unit/test_absent.py", False),
+    ],
+)
+def test_a_path_scoping_a_ci_only_criterion_must_exist(
+    evidence_repo: tuple[Path, str], wording: str, path: str, exists: bool
+) -> None:
+    evaluated = _evaluated_under_green_ci(evidence_repo, wording.format(path), NOT_SHOWN_BY_DIFF)
+
+    expected = (True, RECORDED_MET_REASON) if exists else (False, f"{MISSING_TEST_REASON}: {path}")
     assert (evaluated["met"], evaluated["reason"]) == expected
 
 

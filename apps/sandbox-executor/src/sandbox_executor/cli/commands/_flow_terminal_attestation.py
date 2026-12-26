@@ -15,12 +15,6 @@ from sandbox_executor.flow.criterion_evidence import (
     earlier_met_rows as earlier_met_rows,
 )
 from sandbox_executor.flow.criterion_evidence import (
-    earlier_resolution_body as earlier_resolution_body,
-)
-from sandbox_executor.flow.criterion_evidence import (
-    repeats_earlier_met_report as repeats_earlier_met_report,
-)
-from sandbox_executor.flow.criterion_evidence import (
     resolution_marker as resolution_marker,
 )
 from sandbox_executor.flow.issue_criteria import attestations as attestations

@@ -23,25 +23,33 @@ MISSING_EVIDENCE_REASON = "cited evidence does not exist at head"
 MISSING_TEST_REASON = "named test does not exist at head"
 
 _NON_CI_QUALIFIER_RE = re.compile(r"\b(?:live|manual|staging|production|deploy|deployed|deployment|smoke)\b")
+_SUITE_KIND = r"(?:unit|integration|cli|flow)"
 _CI_QUALIFIER_RE = re.compile(
-    r"^(?:(?:all|of|the|every|each|full|complete|whole|entire|existing|affected|targeted|listed|relevant|unit|integration|automated"
-    r"|required|pr|pull request|project|repository|repo)\s+)*"
+    r"^(?:(?:all|of|the|every|each|full|complete|whole|entire|existing|affected|targeted|listed|relevant|touched|changed|automated"
+    rf"|required|pr|pull request|project|repository|repo|{_SUITE_KIND})\s+)*"
+)
+_EARLIER_JOINED_KIND_RE = re.compile(
+    rf"\b{_SUITE_KIND}(?:\s*,\s*(?:and\s+)?|\s+and\s+)(?={_SUITE_KIND}\b)", re.IGNORECASE
 )
 _CI_COMMAND = (
     r"(?:uv\s+run\s+task\s+(?:test(?:-stress|-integration)?|lint(?:-docs|-json|-yaml|-shell)?|check|typecheck(?:-ty)?)"
-    r"|(?:uv\s+run\s+)?(?:ruff(?:\s+check|\s+format(?:\s+--check)?)?|ty\s+check|mypy)"
+    r"|(?:uv\s+run\s+)?(?:ruff(?:\s+check|\s+lint|\s+format(?:\s+--check)?)?|ty\s+check|mypy)"
     r"|(?:npx\s+)?prettier(?:\s+(?:--)?check)?)"
 )
 _CI_NAMED_CHECK = (
     r"(?:(?:pytest|test|ci|lint|linting|type|docs)\s+(?:suites?|checks?|tasks?|jobs?|pipelines?|workflows?|runs?)"
-    r"|test/ci(?:\s+checks?)?"
+    r"|ci\s+tests?|test/ci(?:\s+checks?)?"
     r"|tests?|suites?|ci|lint|linting|linters|typecheck|checks)"
 )
-_CI_FIXED_UNIT = rf"(?:{_CI_COMMAND}|{_CI_NAMED_CHECK})"
 _CI_PYTEST = r"(?:uv\s+run\s+)?pytest"
 _PYTEST_OPTION_WITH_VALUE = r"-[kmnp]\s+(?:'[^']*'|\"[^\"]*\"|[a-z0-9_.:]+)"
 _PYTEST_FLAG = r"-(?![kmnp]\s)[a-z0-9-]+(?:=[a-z0-9_./:-]+)?"
 _PYTEST_FILE_PATH = r"(?=\S*(?:/|\.py(?:[\s:]|$)))[a-z0-9_.][a-z0-9_./-]*(?:::[a-z0-9_]+)*(?:\[[^\s\]]*\])?"
+# why: a slash after the path must not start a new subject, or a long path is split again at each of its slashes
+_IN_PATH = rf"in\s+{_PYTEST_FILE_PATH}(?=\s|$)"
+_IN_PATH_RE = re.compile(rf"\bin\s+(?P<path>{_PYTEST_FILE_PATH})(?=\s|$)", re.IGNORECASE)
+_CI_TESTS_IN_PATH = rf"(?:(?:(?:test|ci)\s+)?suites?|(?:ci\s+)?tests?)\s+{_IN_PATH}"
+_CI_FIXED_UNIT = rf"(?:{_CI_COMMAND}|{_CI_NAMED_CHECK}|{_CI_TESTS_IN_PATH})"
 _PYTEST_PATH = rf"(?:tests?(?=\s|$)|{_PYTEST_FILE_PATH})"
 # why: each argument shape starts differently, so an argument parses only one way and a long near miss stays cheap
 _PYTEST_ARGUMENT = rf"(?:{_PYTEST_OPTION_WITH_VALUE}|{_PYTEST_FLAG}|{_PYTEST_PATH})"
@@ -53,7 +61,7 @@ _PYTEST_ARGUMENT_RE = re.compile(
 _CI_PYTEST_BEFORE_SLASH = rf"{_CI_PYTEST}(?:(?:\s+{_PYTEST_ARGUMENT})+(?=\s))?"
 _CI_UNIT_RE = re.compile(
     rf"(?:(?:{_CI_FIXED_UNIT}|{_CI_PYTEST_BEFORE_SLASH})\s*/\s*)*"
-    rf"(?:{_CI_FIXED_UNIT}|{_CI_PYTEST}(?:\s+{_PYTEST_ARGUMENT})*(?:\s+suites?)?)"
+    rf"(?:{_CI_FIXED_UNIT}|{_CI_PYTEST}(?:\s+{_PYTEST_ARGUMENT})*(?:\s+suites?)?(?:\s+{_IN_PATH})?)"
 )
 _CI_TOOL = (
     rf"(?:(?:{_CI_COMMAND}|{_CI_PYTEST_BEFORE_SLASH})\s*/\s*)*"
@@ -63,15 +71,19 @@ _CI_TOOL_RE = re.compile(_CI_TOOL)
 _QUOTED_TOOL_RE = re.compile(
     r"(?P<quote>['\"])\s*(?P<tool>(?:uv run|npx|pytest|ruff|prettier|mypy)\b.*?)(?P=quote)", re.IGNORECASE
 )
-_CI_CLAUSE_SEPARATOR_RE = re.compile(r"\s*(?:[,;]|\.(?=\s))\s*(?:and\s+)?|\s+and\s+", re.IGNORECASE)
+_CI_CLAUSE_SEPARATOR_RE = re.compile(r"\s*(?:[,;]|\.(?=\s))\s*(?:and\s+)?|\s*&&\s*|\s+and\s+", re.IGNORECASE)
 _BY_TOOL = rf"(?:via|with|under|using)\s+{_CI_TOOL}"
+_FOR_NAMED_TESTS = (
+    rf"(?:for|on)\s+(?:the\s+)?(?:(?:full|whole|existing|affected|targeted|listed|touched|changed|{_SUITE_KIND})\s+)*"
+    r"(?:tests?|suites?|(?:test\s+)?files?)"
+)
 _CI_PASS_RE = re.compile(
     r"(?:^|\s+)(?:(?:must|should|shall|will)\s+)?(?:still\s+)?(?:"
     r"pass|passes|passing|passed|succeed|succeeds|succeeding|succeeded"
     r"|(?:(?:is|are|be|stay|stays|remain|remains)\s+)?(?:green|passing|clean)"
     rf")(?:\s+(?:cleanly|without\s+(?:any\s+)?(?:errors?|failures?|regressions?)"
     r"|with\s+(?:zero|no)\s+(?:errors?|failures?|regressions?)"
-    rf"|(?P<tool>{_BY_TOOL})|(?:in|on)\s+ci|on\s+the\s+(?:pr|pull\s+request)(?:\s+head)?))*$"
+    rf"|(?P<tool>{_BY_TOOL})|{_IN_PATH}|{_FOR_NAMED_TESTS}|(?:in|on)\s+ci|on\s+the\s+(?:pr|pull\s+request)(?:\s+head)?))*$"
 )
 _TEST_KINDS = frozenset({"unit", "integration"})
 LEADING_DOT_SEGMENTS_RE = re.compile(r"^(?:\.*/)+")
@@ -94,7 +106,7 @@ def is_ci_passing_criterion(text: str) -> bool:
     if _NON_CI_QUALIFIER_RE.search(lowered) is not None:
         return False
     asks_to_pass = awaits_predicate = lists_tools = False
-    for clause in _criterion_clauses(lowered):
+    for clause in _criterion_clauses(_EARLIER_JOINED_KIND_RE.sub("", lowered)):
         passes = _CI_PASS_RE.search(clause)
         predicate = passes or _CI_RUN_RE.search(clause)
         subject = _CI_QUALIFIER_RE.sub("", clause if predicate is None else clause[: predicate.start()])
@@ -134,14 +146,16 @@ def path_matches_changed(tok: str, changed_paths: list[str]) -> bool:
     return any(p == clean or p.endswith(f"/{clean}") for p in changed_paths)
 
 
-def _named_pytest_paths(criterion: str) -> list[str]:
-    return [
-        path
-        for clause in _criterion_clauses(criterion)
+def _named_test_paths(criterion: str) -> list[str]:
+    clauses = _criterion_clauses(criterion)
+    pytest_arguments = (
+        argument
+        for clause in clauses
         for command in _PYTEST_ARGUMENTS_RE.finditer(clause)
         for argument in _PYTEST_ARGUMENT_RE.finditer(command["arguments"])
-        if (path := (argument["path"] or "").rstrip(".")).strip("./")
-    ]
+    )
+    scopes = (scope for clause in clauses for scope in _IN_PATH_RE.finditer(clause))
+    return [path for named in (*pytest_arguments, *scopes) if (path := (named["path"] or "").rstrip(".")).strip("./")]
 
 
 def missing_named_test(
@@ -164,7 +178,7 @@ def missing_named_test(
         files = (known for known in known_paths() if f"/{known}".endswith(below_any_parent))
         return evidence_exists_at_head(named) or any(evidence_exists_at_head(f"{file}::{node}") for file in files)
 
-    return next((named for named in _named_pytest_paths(criterion) if not exists(named)), None)
+    return next((named for named in _named_test_paths(criterion) if not exists(named)), None)
 
 
 def evidence_item_exists_at_head(

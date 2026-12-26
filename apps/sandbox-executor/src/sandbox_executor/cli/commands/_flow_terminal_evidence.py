@@ -15,22 +15,13 @@ from sandbox_executor.flow.review.acceptance_gate_rules import (
     NAMED_FILE_NOT_IN_DIFF_REASON as NAMED_FILE_NOT_IN_DIFF_REASON,
 )
 from sandbox_executor.flow.review.acceptance_gate_rules import (
-    NO_RECORD_REASON as NO_RECORD_REASON,
-)
-from sandbox_executor.flow.review.acceptance_gate_rules import (
     NOT_IN_INTENT_REASON as NOT_IN_INTENT_REASON,
 )
 from sandbox_executor.flow.review.acceptance_gate_rules import (
     RECORDED_MET_REASON as RECORDED_MET_REASON,
 )
 from sandbox_executor.flow.review.acceptance_gate_rules import (
-    SLICED_REASON as SLICED_REASON,
-)
-from sandbox_executor.flow.review.acceptance_gate_rules import (
     UNVERIFIED_REASONS as UNVERIFIED_REASONS,
-)
-from sandbox_executor.flow.review.acceptance_gate_rules import (
-    NamedPaths as NamedPaths,
 )
 from sandbox_executor.flow.review.acceptance_gate_rules import (
     PullRequestEvidence as PullRequestEvidence,
@@ -42,14 +33,8 @@ from sandbox_executor.flow.review.acceptance_gate_rules import (
     _target_branch_file_paths as _target_branch_file_paths,
 )
 from sandbox_executor.flow.review.acceptance_gate_rules import (
-    cited_evidence as cited_evidence,
-)
-from sandbox_executor.flow.review.acceptance_gate_rules import (
     criterion_verdict as criterion_verdict,
 )
 from sandbox_executor.flow.review.acceptance_gate_rules import (
     evaluate_boxes as evaluate_boxes,
-)
-from sandbox_executor.flow.review.acceptance_verdict import (
-    OPEN_FOR_PERSON_REASON as OPEN_FOR_PERSON_REASON,
 )

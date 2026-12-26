@@ -17,6 +17,9 @@ from sandbox_executor.git import GitCommandError, GitRepository, run_git
 from sandbox_executor.git_hook_reach import CONFIGURED_PROGRAMS_READ
 from sandbox_executor.git_missing_object import missing_object_id, missing_object_note, remote_missing_object_note
 from sandbox_executor.git_object_retry import (
+    MAX_ATTEMPTS,
+    RETRY_WAIT_LIMIT_SECONDS,
+    RETRY_WAITS_SECONDS,
     UnreadableObjectCalledProcessError,
     WaitBudget,
     git_subcommand,
@@ -32,7 +35,7 @@ from sandbox_executor.git_retry_state import clone_destination, split_global_opt
 OBJECT_ID = "ce013625030ba8dba906f756967f9e9ca394464a"
 SHA256_ID = "a" * 64
 UNREADABLE = f"error: unable to open loose object {OBJECT_ID}: Permission denied\nfatal: unable to read {OBJECT_ID}\n"
-NOTE = lasting_failure_note(OBJECT_ID, 4)
+NOTE = lasting_failure_note(OBJECT_ID, MAX_ATTEMPTS, sum(RETRY_WAITS_SECONDS))
 UNREADABLE_READ = subprocess.CompletedProcess(["git"], 128, "", UNREADABLE)
 SUCCEEDED = subprocess.CompletedProcess(["git"], 0, "", "")
 
@@ -264,7 +267,7 @@ def test_run_git_retries_a_transient_unreadable_object(
     assert waits == [0.5]
     assert {kwargs["cwd"] for _cmd, kwargs in git.calls} == {"/repo"}
     assert [record.getMessage() for record in caplog.records] == [
-        f"retrying git fetch after unreadable object {OBJECT_ID} (attempt 1 of 4)"
+        f"retrying git fetch after unreadable object {OBJECT_ID} (attempt 1 of {MAX_ATTEMPTS})"
     ]
 
 
@@ -296,9 +299,9 @@ def test_run_git_lasting_failure_puts_the_note_first(
         run_git(["clone", "src", "dst"], cwd=str(tmp_path))
     error = exc_info.value
     assert isinstance(error, GitCommandError)
-    assert len(git.runs) == 4
-    assert waits == [0.5, 1.0, 2.0]
-    assert (error.object_id, error.attempts, error.returncode) == (OBJECT_ID, 4, 128)
+    assert len(git.runs) == MAX_ATTEMPTS
+    assert waits == list(RETRY_WAITS_SECONDS)
+    assert (error.object_id, error.attempts, error.returncode) == (OBJECT_ID, MAX_ATTEMPTS, 128)
     assert str(error).startswith(f"{NOTE}\nGit command failed with exit code 128: git clone src dst\n")
     assert error.stderr.startswith(f"{NOTE}\nerror: unable to open loose object")
 
@@ -320,7 +323,7 @@ def test_runner_raising_called_process_error_keeps_its_type_and_shows_the_note_f
     git = ScriptedGit(raised)
     with pytest.raises(UnreadableObjectCalledProcessError) as exc_info:
         GitRepository(repo, runner=git).run(["fetch", "origin"])
-    assert len(git.runs) == 4
+    assert len(git.runs) == MAX_ATTEMPTS
     assert isinstance(exc_info.value, subprocess.CalledProcessError)
     assert exc_info.value.returncode == 128
     assert str(exc_info.value).startswith(f"{NOTE}\nCommand '['git', 'fetch']' returned non-zero exit status 128.\n")
@@ -332,7 +335,7 @@ def test_runner_raising_git_command_error_becomes_the_unreadable_subclass(waits:
     git = ScriptedGit(GitCommandError(128, "show HEAD", UNREADABLE.strip()))
     with pytest.raises(UnreadableObjectGitError) as exc_info:
         GitRepository(repo, runner=git).run(["show", "HEAD"])
-    assert len(git.runs) == 4
+    assert len(git.runs) == MAX_ATTEMPTS
     assert exc_info.value.stderr.startswith(NOTE)
     assert str(exc_info.value).startswith(f"{NOTE}\nGit command failed")
 
@@ -590,7 +593,10 @@ def test_a_clone_whose_destination_exists_or_is_unknown_runs_once(
     assert reason in str(exc_info.value).splitlines()[0]
 
 
-@pytest.mark.parametrize(("spent", "expected_waits"), [(29.8, []), (29.0, [0.5])])
+@pytest.mark.parametrize(
+    ("spent", "expected_waits"),
+    [(RETRY_WAIT_LIMIT_SECONDS - 0.2, []), (RETRY_WAIT_LIMIT_SECONDS - 1.0, [0.5])],
+)
 def test_a_used_up_wait_budget_stops_retries_and_says_so(
     spent: float, expected_waits: list[float], fresh_wait_budget: WaitBudget, waits: list[float]
 ) -> None:
@@ -598,7 +604,9 @@ def test_a_used_up_wait_budget_stops_retries_and_says_so(
     retried = run_with_object_retry(["git", "log", "-1"], lambda: UNREADABLE_READ)
     assert waits == expected_waits
     assert retried.attempts == len(expected_waits) + 1
-    assert retried.note().endswith("the retry wait limit of 30 seconds for this process is used up")
+    assert retried.note().endswith(
+        f"the retry wait limit of {RETRY_WAIT_LIMIT_SECONDS:g} seconds for this process is used up"
+    )
 
 
 def test_threads_draw_from_one_wait_budget(fresh_wait_budget: WaitBudget, waits: list[float]) -> None:
@@ -611,7 +619,7 @@ def test_threads_draw_from_one_wait_budget(fresh_wait_budget: WaitBudget, waits:
         thread.start()
     for thread in threads:
         thread.join()
-    assert sum(waits) <= 30.0
+    assert sum(waits) <= RETRY_WAIT_LIMIT_SECONDS
     assert sum(waits) == fresh_wait_budget.spent_seconds
 
 

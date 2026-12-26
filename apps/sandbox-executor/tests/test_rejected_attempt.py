@@ -202,7 +202,12 @@ def test_capture_lasting_unreadable_object_logs_the_note_and_captures_nothing(
     failed = _unreadable_git(monkeypatch, "diff", 99)
     with caplog.at_level(logging.WARNING, logger="sandbox_executor.entrypoint.rejected_attempt"):
         assert uncommitted_diff(str(repo)) is None
-    assert len(failed) == 4
+    assert len(failed) == git_object_retry.MAX_ATTEMPTS
     message = caplog.records[-1].getMessage()
-    assert f"git could not read object {UNREADABLE_OBJECT} after 4 attempts" in message
+    assert (
+        git_object_retry.lasting_failure_note(
+            UNREADABLE_OBJECT, git_object_retry.MAX_ATTEMPTS, sum(git_object_retry.RETRY_WAITS_SECONDS)
+        )
+        in message
+    )
     assert "resumable" in message

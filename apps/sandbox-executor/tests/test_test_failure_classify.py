@@ -420,9 +420,9 @@ def test_base_snapshot_lasting_unreadable_object_is_not_run_and_logs_the_note(
     failed = _archive_fails(monkeypatch, 99)
     with caplog.at_level(logging.WARNING):
         assert not test_failure_classify._extract_snapshot(str(repo), commit, str(root))
-    assert len(failed) == 4
+    assert len(failed) == git_object_retry.MAX_ATTEMPTS
     assert list(root.iterdir()) == []
-    assert any(
-        f"git could not read object {UNREADABLE_OBJECT} after 4 attempts" in record.getMessage()
-        for record in caplog.records
+    expected_note = git_object_retry.lasting_failure_note(
+        UNREADABLE_OBJECT, git_object_retry.MAX_ATTEMPTS, sum(git_object_retry.RETRY_WAITS_SECONDS)
     )
+    assert any(expected_note in record.getMessage() for record in caplog.records)

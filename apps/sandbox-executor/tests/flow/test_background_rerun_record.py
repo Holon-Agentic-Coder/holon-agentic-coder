@@ -90,7 +90,13 @@ def _run_stage(context: FlowContext, passes: list[Callable[..., dict[str, Any]]]
 
 
 def _rerun_events(repo: Path) -> list[dict[str, Any]]:
-    return [row for row in read_merged_rows(str(_ledger(repo))) if row.get("category") == "background_rerun"]
+    return [
+        row
+        for row in read_merged_rows(str(_ledger(repo)))
+        if row.get("entry_type") == "action"
+        and row.get("category") == "test"
+        and str(row.get("action") or "").startswith("background_rerun_")
+    ]
 
 
 def _bind_no_foreground(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:

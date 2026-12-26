@@ -259,3 +259,36 @@ def test_background_suite_record_plugin_handles_filtered_serial_run(tmp_path: Pa
     assert record.collected[0].endswith("::test_selected")
     assert set(record.collected) == set(record.outcomes)
     assert _record_incomplete_reason(measured, record, ()) is None
+
+
+def test_background_suite_record_plugin_handles_unexpectedly_passing_reasonless_xfail(tmp_path: Path) -> None:
+    root = tmp_path.resolve()
+    tests_dir = root / "xfail_case"
+    tests_dir.mkdir()
+    test_file = tests_dir / "test_xfail.py"
+    test_file.write_text(
+        "import pytest\n\n"
+        "def test_ok():\n    assert True\n\n"
+        "@pytest.mark.xfail\n"
+        "def test_xpass_no_reason():\n    assert True\n",
+        encoding="utf-8",
+    )
+    base_env = {k: v for k, v in frozen_env(cwd=str(root)).items() if not k.startswith(("PYTEST_", "COV_CORE_"))}
+    rec_dir = root / "rec_xfail"
+    rec_dir.mkdir()
+    env_xfail, path_xfail, nonce_xfail = _prepare_run_record(str(rec_dir), base_env)
+
+    proc = run_in_process_group(
+        [sys.executable, "-m", "pytest", "-q", "-rfE", str(test_file)], str(root), 30.0, env_xfail
+    )
+    record = _read_run_record(path_xfail, nonce_xfail)
+    measured = measure_from_result(proc)
+
+    assert proc.returncode == 0
+    assert measured.rate == 1.0 and measured.passed == 1 and measured.failed == 0 and measured.errored == 0
+    assert record is not None
+    assert len(record.collected) == 2
+    xpass_id = next(nodeid for nodeid in record.collected if nodeid.endswith("::test_xpass_no_reason"))
+    ok_id = next(nodeid for nodeid in record.collected if nodeid.endswith("::test_ok"))
+    assert record.outcomes == {ok_id: "passed", xpass_id: "xpassed"}
+    assert _record_incomplete_reason(measured, record, ()) is None

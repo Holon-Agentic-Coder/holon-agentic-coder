@@ -89,6 +89,15 @@ def _matches_commit(repo_dir: str, left_commit: str, commit: str) -> bool:
     return left_commit == _UNREADABLE_RECORD or (bool(commit) and same_code_state(repo_dir, left_commit, commit))
 
 
+def _clear_stale_run_state(repo_dir: str, head: str) -> None:
+    state = _read_run_state(repo_dir)
+    stale = state is not None and (
+        state["commit"] == _UNREADABLE_RECORD or not same_code_state(repo_dir, state["commit"], head)
+    )
+    if stale:
+        _clear_run_state(repo_dir)
+
+
 def _clear_left_behind(
     context: FlowContext, repo_dir: str, suite: BackgroundSuite, commit: str, same_head: bool
 ) -> None:
@@ -100,13 +109,7 @@ def _clear_left_behind(
         if stop_left_behind(repo_dir, record_path, suite.read_start_time, suite.kill_group):
             context.log("[Review Loop] Cleared a background test suite left behind by an earlier flow process.")
     if not same_head:
-        state = _read_run_state(repo_dir)
-        head = git_head(repo_dir)
-        stale = state is not None and (
-            state["commit"] == _UNREADABLE_RECORD or not same_code_state(repo_dir, state["commit"], head)
-        )
-        if stale:
-            _clear_run_state(repo_dir)
+        _clear_stale_run_state(repo_dir, git_head(repo_dir))
         return
     if _matches_commit(repo_dir, left_rerun, commit):
         _record_legacy_rerun_interrupted(context, repo_dir, commit)
@@ -152,12 +155,14 @@ def ensure_stage_measurement(
         if _has_left_behind_state(repo_dir):
             _clear_left_behind(context, repo_dir, suite_factory(), "", same_head=False)
         return None
-    suite = suite_factory()
     if not same_head:
-        _clear_left_behind(context, repo_dir, suite, commit, same_head=False)
+        if _has_left_behind_state(repo_dir):
+            _clear_left_behind(context, repo_dir, suite_factory(), commit, same_head=False)
+        else:
+            _clear_stale_run_state(repo_dir, head)
         context.log(f"[Review Loop] Not measuring {commit[:7]} in the background: the head has a new code state.")
         return None
-    return _started(context, commit, repo_dir, suite)
+    return _started(context, commit, repo_dir, suite_factory())
 
 
 def flaky_test_ids(context: object, repo_dir: str) -> tuple[str, ...]:

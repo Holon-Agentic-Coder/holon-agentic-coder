@@ -13,6 +13,7 @@ from sandbox_executor.flow.github.token_scopes import REFRESH_COMMAND
 from sandbox_executor.flow.host_remote import (
     DEFAULT_REMOTE,
     _push_commit_once,
+    _refuse_agent_plan_ledger_edit,
     new_local_child_branches,
     push_commit,
     remote_error,
@@ -51,7 +52,10 @@ def _pin(repo_dir: str, branch: str, source: str | None = None) -> RecoveredExec
         return None
     # why: best effort: only a refusal tied to the branch name, not the content, lets this succeed
     remote_branch = f"{RECOVERY_BRANCH_PREFIX}{exec_id}"
-    pushed = remote_error(_push_commit_once, repo_dir, sha, remote_branch) is None
+    pushed = (
+        remote_error(_refuse_agent_plan_ledger_edit, repo_dir, sha, branch) is None
+        and remote_error(_push_commit_once, repo_dir, sha, remote_branch) is None
+    )
     return RecoveredExecution(branch, local_ref, sha, remote_branch if pushed else None)
 
 
@@ -186,7 +190,9 @@ def _log_not_adopted(context: FlowContext, branch: str, label: str, summary: tup
 def _push_reusable_execution(context: FlowContext, branch: str, source: str, label: str) -> tuple[str, str | None]:
     repo_dir = context.target_worktree
     context.log(f"Stage 3 resume: re-pushing recorded execution branch {branch} from {label}.")
-    push_error = remote_error(push_commit, repo_dir, source, branch, DEFAULT_REMOTE, context.log)
+    push_error = remote_error(_refuse_agent_plan_ledger_edit, repo_dir, source, branch) or remote_error(
+        push_commit, repo_dir, source, branch, DEFAULT_REMOTE, context.log
+    )
     if push_error is None:
         if source != f"refs/heads/{branch}":
             run_git(["update-ref", f"refs/heads/{branch}", source, ""], cwd=repo_dir, check=False)

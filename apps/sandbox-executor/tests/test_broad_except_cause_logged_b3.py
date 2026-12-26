@@ -251,7 +251,7 @@ def test_ledger_reconciliation_failure_logs_the_class_and_keeps_the_refusal_mess
     def raising_commit(*args: Any) -> tuple[bool, str]:
         raise RuntimeError(f"reconcile exploded with {SENTINEL}")
 
-    monkeypatch.setattr(pre_push, "_commit_reconciled_ledgers", raising_commit)
+    monkeypatch.setattr(pre_push, "commit_merged_ledgers", raising_commit)
     repo = _LedgerConflictedRepo()
 
     (reconciled, message), record = result_with_only_warning(
@@ -272,7 +272,7 @@ def test_ledger_rewrite_error_still_propagates_without_a_swallowed_failure_recor
     def rewriting_commit(*args: Any) -> tuple[bool, str]:
         raise LedgerRewriteError("rewritten")
 
-    monkeypatch.setattr(pre_push, "_commit_reconciled_ledgers", rewriting_commit)
+    monkeypatch.setattr(pre_push, "commit_merged_ledgers", rewriting_commit)
     repo = _LedgerConflictedRepo()
 
     with pytest.raises(LedgerRewriteError):

@@ -9,6 +9,7 @@ from urllib.parse import quote, unquote
 from sandbox_executor.cli.commands._flow_terminal_gate import TerminalVerdict
 from sandbox_executor.flow.github.adapter import GitHubAdapter, parse_gh_json
 from sandbox_executor.flow.github.pr_body_limit import file_list_within_body_limit
+from sandbox_executor.flow.issue_criteria import comment_numeric_id
 from sandbox_executor.redaction import redact_agent_secrets
 
 READY_MARKER_PREFIX = "<!-- holon-pr-ready:"
@@ -16,7 +17,6 @@ _READY_MARKER_RE = re.compile(r"<!-- holon-pr-ready:(\S+) -->")
 _SUPERSEDED_READY_MARKER_PREFIX = "<!-- holon-pr-ready-superseded:"
 _CLOSING_KEYWORD = r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)"
 _ISSUE_REFERENCE_PREFIX = r"(?:#|GH-|[\w.-]+/[\w.-]+#|https?://(?:www\.)?github\.com/[\w.-]+/[\w.-]+/issues/)"
-_ISSUE_COMMENT_URL_RE = re.compile(r"issuecomment-(\d+)")
 _COMMENTS_ENDPOINT = "repos/{owner}/{repo}/issues/comments"
 
 
@@ -31,18 +31,6 @@ def _held_closing_match(issue_number: int, match: re.Match[str]) -> str:
         return f"Refs #{issue_number} <!-- holon-closes:{issue_number} -->"
     # why: the original is percent-encoded so a later hold cannot match the closing keyword inside the marker
     return f"Refs {match.group('reference')} <!-- holon-closes:{issue_number} {quote(original, safe='')} -->"
-
-
-def comment_numeric_id(comment: dict[str, Any]) -> str | None:
-    for key in ("databaseId", "id"):
-        value = comment.get(key)
-        if isinstance(value, int) and not isinstance(value, bool) and value > 0:
-            return str(value)
-        if isinstance(value, str) and value.isdecimal() and int(value) > 0:
-            return value
-    url = comment.get("url")
-    match = _ISSUE_COMMENT_URL_RE.search(url) if isinstance(url, str) else None
-    return match.group(1) if match else None
 
 
 def _read_pull_request_body(adapter: GitHubAdapter, pr_number: str) -> str | None:

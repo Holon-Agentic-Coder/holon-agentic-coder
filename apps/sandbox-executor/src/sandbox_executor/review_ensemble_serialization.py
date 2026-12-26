@@ -39,6 +39,8 @@ def serialize_reviewer_result(result: ReviewerResult) -> dict[str, Any]:
         payload["elapsed_seconds"] = result.elapsed_seconds
     if result.guard_flags:
         payload["guard_flags"] = list(result.guard_flags)
+    if result.copy_seconds is not None:
+        payload["copy_seconds"] = result.copy_seconds
     return payload
 
 
@@ -68,15 +70,15 @@ def _deserialize_counts(data: Mapping[str, Any]) -> ReviewCounts:
     )
 
 
-def _deserialize_elapsed_seconds(value: Any) -> float | None:
+def _deserialize_non_negative_seconds(value: Any, field_name: str) -> float | None:
     if value is None:
         return None
     if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise ValueError(f"Invalid elapsed_seconds: {value!r}")
-    elapsed = float(value)
-    if not math.isfinite(elapsed) or elapsed < 0:
-        raise ValueError(f"Invalid elapsed_seconds: {value!r}")
-    return elapsed
+        raise ValueError(f"Invalid {field_name}: {value!r}")
+    seconds = float(value)
+    if not math.isfinite(seconds) or seconds < 0:
+        raise ValueError(f"Invalid {field_name}: {value!r}")
+    return seconds
 
 
 def _deserialize_guard_flags(value: Any) -> tuple[str, ...]:
@@ -110,8 +112,9 @@ def deserialize_reviewer_result(data: Mapping[str, Any]) -> ReviewerResult:
     model = str(data.get("model") or "unknown")
     report_path = str(data.get("report_path") or "")
     failure_reason = str(data.get("failure_reason") or "") or None
-    elapsed_seconds = _deserialize_elapsed_seconds(data.get("elapsed_seconds"))
+    elapsed_seconds = _deserialize_non_negative_seconds(data.get("elapsed_seconds"), "elapsed_seconds")
     guard_flags = _deserialize_guard_flags(data.get("guard_flags"))
+    copy_seconds = _deserialize_non_negative_seconds(data.get("copy_seconds"), "copy_seconds")
 
     if status is ReviewerStatus.COMPLETED:
         if verdict is None:
@@ -121,12 +124,14 @@ def deserialize_reviewer_result(data: Mapping[str, Any]) -> ReviewerResult:
             ReviewerResult.completed(index, agent, model, report_path, "", parsed),
             elapsed_seconds=elapsed_seconds,
             guard_flags=guard_flags,
+            copy_seconds=copy_seconds,
         )
 
     return replace(
         ReviewerResult.failed(index, agent, model, report_path, failure_reason or "unknown failure"),
         elapsed_seconds=elapsed_seconds,
         guard_flags=guard_flags,
+        copy_seconds=copy_seconds,
     )
 
 

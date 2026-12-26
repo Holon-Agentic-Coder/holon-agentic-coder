@@ -5,7 +5,6 @@ from types import SimpleNamespace
 
 import pytest
 import sandbox_executor.flow.github.pr as pr_mod
-import sandbox_executor.flow.stage_conflict_resolution as resolution_mod
 import sandbox_executor.flow.stage_conflicts as conflicts_mod
 import sandbox_executor.flow.target_probe as probe_mod
 from sandbox_executor.flow import (
@@ -124,7 +123,7 @@ class TestDetectStageConflicts:
         ledger.parent.mkdir(parents=True)
         ledger.write_text('<<<<<<< HEAD\n{"a": 1}\n=======\n{"b": 2}\n>>>>>>> main\n', encoding="utf-8")
         merge_tree = f"0123abcd\0src/a.py\0{LEDGER}\0\0" + "1\0src/a.py\0CONFLICT (content): Merge in keep.md\0"
-        git_results = iter([SimpleNamespace(stdout="", returncode=0), SimpleNamespace(stdout="", returncode=0)])
+        git_results = iter([SimpleNamespace(stdout="", returncode=0)] * 3)
         merge_tree_calls: list[list[str]] = []
 
         def fake_merge_tree_git(args, **_kwargs):
@@ -154,7 +153,7 @@ class TestDetectStageConflicts:
         assert detection.probed_files == frozenset({"src/a.py", LEDGER})
 
     def test_a_failed_merge_tree_probe_reports_no_paths(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-        git_results = iter([SimpleNamespace(stdout="", returncode=0), SimpleNamespace(stdout="", returncode=0)])
+        git_results = iter([SimpleNamespace(stdout="", returncode=0)] * 3)
         monkeypatch.setattr(conflicts_mod, "run_git", lambda *_args, **_kwargs: next(git_results))
         monkeypatch.setattr(probe_mod, "run_git", lambda *_args, **_kwargs: SimpleNamespace(stdout="", returncode=128))
         monkeypatch.setattr(
@@ -181,11 +180,7 @@ class TestClassifyAndResolveConflicts:
         detection = ConflictDetection([LEDGER], frozenset({LEDGER}), "HEAD")
         assert classify_conflicts(detection) == [(LEDGER, ConflictKind.LEDGER)]
 
-    def test_resolve_keeps_the_order_and_counts_a_failed_ledger_as_unresolved(
-        self,
-        tmp_path: Path,
-        monkeypatch: pytest.MonkeyPatch,
-    ):
+    def test_resolve_keeps_the_order_and_counts_a_missing_ledger_as_unresolved(self, tmp_path: Path):
         classified = [
             ("b.py", ConflictKind.CODE),
             (PLANS_LEDGER, ConflictKind.LEDGER),
@@ -193,17 +188,15 @@ class TestClassifyAndResolveConflicts:
             ("a.py", ConflictKind.CODE),
             ("holon-knowledge/ledger/intents.jsonl", ConflictKind.DEFERRED_LEDGER),
         ]
-        resolved_calls: list[str] = []
+        held = tmp_path / PLANS_LEDGER
+        held.parent.mkdir(parents=True)
+        held.write_bytes(b'{"plan_id":"P-1"}\n')
 
-        def fake_resolver(_repo, path):
-            resolved_calls.append(path)
-            return path == PLANS_LEDGER
-
-        monkeypatch.setattr(resolution_mod, "_resolve_conflicting_ledger", fake_resolver)
         resolved, unresolved = resolve_classified_conflicts(str(tmp_path), classified)
+
         assert resolved == [PLANS_LEDGER]
         assert unresolved == ["b.py", LEDGER, "a.py"]
-        assert resolved_calls == [PLANS_LEDGER, LEDGER]
+        assert held.read_bytes() == b'{"plan_id":"P-1"}\n'
 
     def test_the_stage_error_lists_unresolved_paths_in_detection_order(
         self,
@@ -214,7 +207,6 @@ class TestClassifyAndResolveConflicts:
         monkeypatch.setattr(
             conflicts_mod, "run_git", lambda *_args, **_kwargs: SimpleNamespace(stdout=status, returncode=0)
         )
-        monkeypatch.setattr(resolution_mod, "_resolve_conflicting_ledger", lambda *_args, **_kwargs: False)
         with pytest.raises(ConflictResolutionError) as raised:
             check_and_resolve_stage_conflicts(str(tmp_path), stage_name="plan")
         assert str(raised.value) == f"Unresolvable merge conflicts detected in stage 'plan': b.py, {LEDGER}, a.py"

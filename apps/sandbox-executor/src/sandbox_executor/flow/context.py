@@ -11,6 +11,7 @@ from sandbox_executor.agent_defaults import LEGACY_DEFAULT_AGENT, LEGACY_DEFAULT
 from sandbox_executor.budgets import format_stage_summary
 from sandbox_executor.ensemble_size import DEFAULT_ENSEMBLE_SIZE
 from sandbox_executor.flow.constants import CURRENT_CONTEXT_SCHEMA_VERSION
+from sandbox_executor.flow.recut_guard import has_parent_intent
 from sandbox_executor.flow.stage_status import (
     REVIEW_BOUNDARY_STATUSES,
     SUMMARY_STATUS_WORDS,
@@ -150,6 +151,7 @@ class FlowContext:
     allow_overlap: bool = False
     targeted_execute_tests: bool = False
     targeted_review_tests: bool = False
+    background_test_measurement: bool = False
     superseded_pull_requests: list[int] = field(default_factory=list)
     closing_issue: str | None = None
     admission: dict[str, Any] | None = None
@@ -197,6 +199,14 @@ class FlowContext:
             stage == FlowStage.REVIEW and self.targeted_review_tests
         )
 
+    def background_measurement_active(self) -> bool:
+        targeted = self.targeted_execute_tests or self.targeted_review_tests
+        return self.background_test_measurement and not targeted and not self.dry_run and not self.is_child_flow
+
+    @property
+    def is_child_flow(self) -> bool:
+        return has_parent_intent(self.intent_data)
+
     def __post_init__(self) -> None:
         if self.token_reduce is None:
             from sandbox_executor.launcher import coherence
@@ -234,6 +244,7 @@ class FlowContext:
             "allow_overlap": self.allow_overlap,
             "targeted_execute_tests": self.targeted_execute_tests,
             "targeted_review_tests": self.targeted_review_tests,
+            "background_test_measurement": self.background_test_measurement,
             "superseded_pull_requests": self.superseded_pull_requests,
             "closing_issue": self.closing_issue,
             "admission": self.admission,
@@ -284,6 +295,7 @@ class FlowContext:
             allow_overlap=bool(data.get("allow_overlap", False)),
             targeted_execute_tests=data.get("targeted_execute_tests") is True,
             targeted_review_tests=data.get("targeted_review_tests") is True,
+            background_test_measurement=data.get("background_test_measurement") is True,
             superseded_pull_requests=sorted({int(n) for n in data.get("superseded_pull_requests") or []}),
             closing_issue=_checkpoint_text_field(data, "closing_issue"),
             admission=data.get("admission"),

@@ -6,6 +6,7 @@ from typing import Any, Protocol, runtime_checkable
 
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.review import records
+from sandbox_executor.flow.review.background_measurement_record import background_suite_deferred
 from sandbox_executor.flow.review.head_test_evidence import (
     TEST_SOURCE_CI_HEAD,
     TEST_SOURCE_REVIEW_LOCAL,
@@ -45,7 +46,8 @@ class _RunReportingGate(Protocol):
 def _review_test_request(
     context: FlowContext, repo_dir: str, named_paths: Iterable[str] = (), *, changed_paths_since: _ChangedPathsSince
 ) -> _TargetedRequest:
-    if not context.targeted_review_tests:
+    # why: a Stage 3 that deferred its suite leaves no full run of this code state, so the review must run one.
+    if not context.targeted_review_tests or background_suite_deferred(context):
         return {}
     # why: the reader of the branch's changed paths lives in the container entrypoints, so the caller that already
     # why: imports it hands it in; a new import from here would grow the flow -> entrypoint import-cycle edge.

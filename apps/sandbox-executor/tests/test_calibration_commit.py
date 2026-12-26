@@ -24,6 +24,7 @@ from sandbox_executor.calibration_format import CI_MATCHING_PRETTIER, PRETTIER_P
 from sandbox_executor.cli import main as cli_main
 from sandbox_executor.ledger import read_merged_rows_at_ref, read_merged_text
 from sandbox_executor.plan_artifact_format import FenceFormatOutcome, FenceFormatStatus
+from sandbox_executor.prettier_config_guard import NO_CONFIG_FLAG, NO_EDITORCONFIG_FLAG
 
 from tests.calibrate_scenarios import (
     approved_at_execution_head,
@@ -611,7 +612,7 @@ class TestFormatCalibrationReport:
         monkeypatch.setattr("sandbox_executor.calibration_format.subprocess.run", lambda *a, **k: calls.append((a, k)))
         _run_prettier("--check", _REPORT_REL, str(tmp_path))
 
-        assert calls[0][0][0] == [*CI_MATCHING_PRETTIER, "--check", _REPORT_REL]
+        assert calls[0][0][0] == [*CI_MATCHING_PRETTIER, NO_CONFIG_FLAG, NO_EDITORCONFIG_FLAG, "--check", _REPORT_REL]
         assert calls[0][1]["cwd"] == str(tmp_path)
         assert calls[0][1]["timeout"] > 0
 
@@ -640,7 +641,9 @@ class TestFormatCalibrationReport:
         message = str(excinfo.value)
         assert reason in message
         assert f"Calibration report {_REPORT_REL} failed the repository Prettier check" in message
-        assert f"reproduce with: npx --yes prettier@latest --check {_REPORT_REL}" in message
+        assert (
+            f"reproduce with: npx --yes prettier@latest --no-config --no-editorconfig --check {_REPORT_REL}" in message
+        )
         assert isinstance(excinfo.value, CalibrationCommitError)
 
     def test_failed_write_skips_the_check(self, tmp_path, monkeypatch):

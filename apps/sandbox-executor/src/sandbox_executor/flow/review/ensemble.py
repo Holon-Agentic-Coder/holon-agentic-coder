@@ -10,7 +10,7 @@ from collections.abc import Callable, Sequence
 from typing import Any
 
 from sandbox_executor.flow.context import FlowContext
-from sandbox_executor.flow.dispatch import _dispatch_role
+from sandbox_executor.flow.dispatch import _dispatch_role, _RolePlanLedgerEditError
 from sandbox_executor.flow.git_refs import _resolve_branch_ref
 from sandbox_executor.flow.github import pr_links
 from sandbox_executor.flow.github.pr import generate_semantic_pr_metadata
@@ -24,6 +24,7 @@ from sandbox_executor.flow.review.records import _attach_transported_detail
 from sandbox_executor.flow.review.reviewer_concurrency import resolve_reviewer_concurrency
 from sandbox_executor.flow.review.selective_rereview import SelectiveRereviewPlan, merge_selective_results
 from sandbox_executor.flow.review.verdict import render_all_reviewer_verdicts
+from sandbox_executor.flow.telemetry import record_step_timing
 from sandbox_executor.intent_scope_bound import intent_scope_bound
 from sandbox_executor.quota_park import read_quota_stop
 from sandbox_executor.redaction import redact_agent_secrets
@@ -147,6 +148,22 @@ def _log_reviewer_verdicts(context: FlowContext, reviewers: Sequence[ReviewerRes
         context.log(f"[Review Loop] {line}")
 
 
+def _record_reviewer_copy_timing(context: FlowContext, iteration: int, reviewers: Sequence[ReviewerResult]) -> None:
+    per_reviewer = {str(r.index): r.copy_seconds for r in reviewers if r.copy_seconds is not None}
+    if not per_reviewer:
+        return
+    total_seconds = round(sum(per_reviewer.values()), 3)
+    details = ", ".join(f"R{idx}={secs:.3f}s" for idx, secs in per_reviewer.items())
+    context.log(f"[Review Loop] Reviewer copy times (iter {iteration}, total {total_seconds:.3f}s): {details}")
+    record_step_timing(
+        context,
+        "review_copy_worktree",
+        total_seconds,
+        stage="review",
+        metadata={"iteration": iteration, "per_reviewer_seconds": per_reviewer},
+    )
+
+
 def _ensemble_iteration(  # noqa: PLR0913
     context: FlowContext,
     target: ReviewTarget,
@@ -175,6 +192,7 @@ def _ensemble_iteration(  # noqa: PLR0913
         results = merge_selective_results(plan.kept_reviewers, results, ensemble_size)
     if error is not None:
         return [], error
+    _record_reviewer_copy_timing(context, iteration, results)
     _log_reviewer_verdicts(context, results)
     return list(results), None
 
@@ -260,9 +278,14 @@ def _dispatch_review_ensemble(
             err = outcome_err or f"Reviewer ensemble container dispatch exited with code {exit_code}"
             return [], None, err
 
+        _record_reviewer_copy_timing(context, iteration, reviewers)
         _log_reviewer_verdicts(context, reviewers)
 
         return reviewers, verdict, outcome_err
+    except _RolePlanLedgerEditError as exc:
+        # why: a plans ledger edit halts the loop on a blocked_on naming the row instead of reading as a failed pass.
+        context.review_state["blocked_on"] = {"head_sha": target.head_sha, "finding_ids": [], "reason": str(exc)}
+        return [], None, f"Halted: {exc}"
     except Exception as exc:
         logger.warning("reviewer ensemble container dispatch failed (%s)", type(exc).__name__)
         return [], None, f"Reviewer ensemble container dispatch failed: {redact_agent_secrets(str(exc))}"

@@ -2,21 +2,21 @@ from __future__ import annotations
 
 from typing import Any
 
-from sandbox_executor.cli.commands._flow_terminal_evidence import (
-    ATTESTATION_UNREAD_REASON,
-    NO_CHECKABLE_EVIDENCE_REASON,
-    UNREADABLE_PATCH_REASON,
-)
+from sandbox_executor.cli.commands._flow_terminal_evidence import ATTESTATION_UNREAD_REASON
 from sandbox_executor.cli.commands._flow_terminal_gate import (
     CHANGED_PATHS_UNREADABLE,
     changed_paths_unreadable_cause,
 )
+from sandbox_executor.cli.commands._flow_terminal_record import (
+    ACCEPTANCE_CHECK_RECORD_MISSING,
+    ACCEPTANCE_CRITERIA_NOT_PARSED,
+    NO_RECORD_REASON,
+)
 
-PR_PATCH_UNREADABLE = "pr_patch_unreadable"
 ACCEPTANCE_RECORD_FAILED = "acceptance_record_failed"
 ACCEPTANCE_UNVERIFIED = "acceptance_unverified"
 _UNVERIFIED_CAUSES = {
-    NO_CHECKABLE_EVIDENCE_REASON: "the pull request diff holds no checkable evidence for",
+    NO_RECORD_REASON: "no acceptance check verdict covers the head for",
     ATTESTATION_UNREAD_REASON: "the merged state of the pull request attesting it could not be read for",
 }
 
@@ -42,36 +42,14 @@ def changed_paths_not_read_result(issue_number: int, head_sha: str, failure: str
     }
 
 
-def unreadable_patch_fields(unreadable_boxes: list[str], unread_reason: str) -> dict[str, Any]:
-    single_line_reason = " ".join(unread_reason.split())
-    return {
-        "unreadable_boxes": unreadable_boxes,
-        "error": PR_PATCH_UNREADABLE,
-        "cause": f"the patch of the pull request could not be read completely: {single_line_reason}",
-    }
-
-
-def _unread_patch_fields(unverified_boxes: list[dict[str, Any]], unread_reason: str | None) -> dict[str, Any]:
-    unreadable_texts = [box["text"] for box in unverified_boxes if box["reason"] == UNREADABLE_PATCH_REASON]
-    if not unreadable_texts or unread_reason is None:
+def unverified_evidence_fields(unverified_boxes: list[dict[str, Any]]) -> dict[str, Any]:
+    causes = [f"{_UNVERIFIED_CAUSES[box['reason']]}: {box['text']}" for box in unverified_boxes]
+    if not causes:
         return {}
-    return unreadable_patch_fields(unreadable_texts, unread_reason)
-
-
-def unverified_evidence_fields(unverified_boxes: list[dict[str, Any]], unread_reason: str | None) -> dict[str, Any]:
-    unread_fields = _unread_patch_fields(unverified_boxes, unread_reason)
-    prose_causes = [
-        f"{_UNVERIFIED_CAUSES[box['reason']]}: {box['text']}"
-        for box in unverified_boxes
-        if box["reason"] in _UNVERIFIED_CAUSES
-    ]
-    if not prose_causes:
-        return unread_fields
     return {
-        **unread_fields,
         "unverified_boxes": [box["text"] for box in unverified_boxes],
-        "error": unread_fields.get("error", ACCEPTANCE_UNVERIFIED),
-        "cause": "; ".join([*prose_causes, *filter(None, [unread_fields.get("cause")])]),
+        "error": ACCEPTANCE_UNVERIFIED,
+        "cause": "; ".join(causes),
     }
 
 
@@ -80,4 +58,25 @@ def acceptance_record_failed_result(evaluated_result: dict[str, Any], failed_rec
         **evaluated_result,
         "error": ACCEPTANCE_RECORD_FAILED,
         "cause": f"the acceptance verification could not be recorded: {failed_record}",
+    }
+
+
+def criteria_not_parsed_result(issue_number: int, head_sha: str) -> dict[str, Any]:
+    return {
+        **_unverified_result(issue_number, head_sha),
+        "unmet_boxes": [],
+        "error": ACCEPTANCE_CRITERIA_NOT_PARSED,
+        "cause": f"{ACCEPTANCE_CRITERIA_NOT_PARSED}: linked issue #{issue_number} holds no parsed acceptance criterion",
+    }
+
+
+def record_missing_result(
+    issue_number: int, head_sha: str, missing_cause: str, unverified_boxes: list[str]
+) -> dict[str, Any]:
+    return {
+        **_unverified_result(issue_number, head_sha),
+        "unmet_boxes": [],
+        "unverified_boxes": unverified_boxes,
+        "error": ACCEPTANCE_CHECK_RECORD_MISSING,
+        "cause": f"{ACCEPTANCE_CHECK_RECORD_MISSING}: {missing_cause}",
     }

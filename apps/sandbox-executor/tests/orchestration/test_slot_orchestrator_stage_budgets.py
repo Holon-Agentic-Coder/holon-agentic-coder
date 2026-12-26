@@ -116,3 +116,12 @@ def test_a_resumed_card_that_goes_over_its_limit_is_parked(tmp_path: Path) -> No
     assert ("card-1", COLUMN_READY) in finished.mover.calls
     assert _notify_ids(tmp_path) == ["budget:card-1"]
     assert not _payload_entry_ids(payload) & {"card-1", "resume:slot-1", "acceptance:slot-1"}
+
+
+def test_a_slot_with_only_a_budget_parked_card_records_all_cards_parked(tmp_path: Path) -> None:
+    finished = _start_and_finish(tmp_path, "parked", 1200)
+    finished.orchestrator.run_pass()
+    rows = LaunchLedger(tmp_path / "state" / LEDGER_FILE).rows()
+    idle_causes = [row["cause"] for row in rows if row.get("kind") == "idle" and row.get("slot_id") == "slot-1"]
+    assert idle_causes
+    assert idle_causes[-1] == "all_cards_parked"

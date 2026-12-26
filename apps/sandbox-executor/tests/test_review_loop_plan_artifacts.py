@@ -11,6 +11,7 @@ from sandbox_executor import plan_artifact_format
 from sandbox_executor.entrypoint import review_loop, review_markdown_gate
 from sandbox_executor.entrypoint.review_loop import CommitOptions, _commit_resolution, _touch_set_commit_refusal
 from sandbox_executor.entrypoint.review_markdown_gate import MarkdownGateOutcome
+from sandbox_executor.prettier_config_guard import NO_CONFIG_FLAG, NO_EDITORCONFIG_FLAG
 from sandbox_executor.review_report import FindingDisposition
 
 from tests.flow.review.test_resolver_touch_set import (
@@ -142,7 +143,9 @@ def test_markdown_gate_checks_the_formatted_own_artifacts_and_they_are_committed
 
     assert err is None
     assert (lint_ok, tests_ok) == (True, True)
-    assert prettier_commands == [[str(INSTALLED_PRETTIER), "--check", "--", OWN_PLAN, OWN_REPORT]]
+    assert prettier_commands == [
+        [str(INSTALLED_PRETTIER), NO_CONFIG_FLAG, NO_EDITORCONFIG_FLAG, "--check", "--", OWN_PLAN, OWN_REPORT]
+    ]
     assert fences_were_formatted_at_the_gate == [True, True]
     assert head_sha == _git(repo, "rev-parse", "HEAD") != initial_head
     assert_head_commit_paths(repo, {"allowed.py", OWN_PLAN, OWN_REPORT})

@@ -13,6 +13,7 @@ from sandbox_executor.cli.commands._flow_terminal_gate_calibration import (
     carried_reports_to_judge,
     stale_carried_report_cause,
 )
+from sandbox_executor.flow.calibrate_staleness import _AMENDED_AFTER_APPROVAL
 from sandbox_executor.flow.github.adapter import CI_CHECK_FIELDS, GitHubAdapter, parse_gh_json
 from sandbox_executor.flow.github.ci_policy import _extract_failed_ci_check_names, summarise_ci_checks
 from sandbox_executor.flow.pr_changed_files import read_head_changed_paths
@@ -159,6 +160,8 @@ def evaluate_terminal_gate(seams: GateSeams, execution_branch: str, review_pr_nu
     base_branch = str(view.get("baseRefName") or "")
     gated = GatedPullRequest(seams.adapter.repo_dir, observed.head_sha, base_branch, execution_branch, paths)
     if stale_cause := stale_carried_report_cause(gated, seams.read_carried_report, seams.head_move_rule):
+        if _AMENDED_AFTER_APPROVAL in stale_cause:
+            stale_cause = f"the intent was amended after the approval, so the review must run again: {stale_cause}"
         return replace(observed, ready=False, reason=CALIBRATION_REPORT_STALE, cause=stale_cause)
     return _settle_ci(seams, target, observed)
 

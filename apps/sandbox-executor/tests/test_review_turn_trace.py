@@ -36,6 +36,7 @@ from sandbox_executor.turn_telemetry import TokenUsage
 from sandbox_executor.turns import TurnConfig, TurnResult
 
 from tests import seeded_secrets
+from tests.review_scoped_fixtures import agy_event, recorded_calls
 from tests.test_review_ensemble import FakeRunner, make_request, report, seams
 from tests.test_turn_supervisor import CHILD_PID, Harness
 
@@ -299,6 +300,16 @@ def test_malformed_call_is_logged_without_an_error(trace: pytest.LogCaptureFixtu
         "Reviewer 1 turn 1 call 1/2: unknown not measured: no command or file reported",
         "Reviewer 1 turn 1 call 2/2: read not measured: no command or file reported",
     ]
+
+
+def test_call_with_argument_keys_logs_without_printing_secret_values(trace: pytest.LogCaptureFixture) -> None:
+    secret = _token()
+    calls = recorded_calls(agy_event(1, "run_command", shell_script=f"API_KEY={secret} ls"))
+    assert calls[0]["argument_keys"] == ["shell_script"]
+    log_scoped_turns("iter-1/reviewer-1", [TurnResult(0, tool_calls=calls)])
+    lines = _trace_lines(trace)
+    assert lines[1] == "Reviewer 1 turn 1 call 1/1: shell not measured: no command or file reported"
+    assert secret not in "\n".join(lines)
 
 
 @pytest.mark.parametrize("has_handler", [False, True])

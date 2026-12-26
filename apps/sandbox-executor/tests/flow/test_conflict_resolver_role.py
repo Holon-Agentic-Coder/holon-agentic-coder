@@ -28,6 +28,7 @@ FRAGMENT = "holon-knowledge/ledger/pending/executions/I-1-x.jsonl"
 APP = "src/app.py"
 HAIKU, SONNET, OPUS = "claude-haiku-4-5", "claude-sonnet-4-6", "claude-opus-5-5"
 Edit = Callable[[Path], None]
+ScriptedAttempt = tuple[Edit | None, str | dict]
 
 
 def _resolve(work: Path, *more_edits: tuple[str, str]) -> None:
@@ -36,7 +37,7 @@ def _resolve(work: Path, *more_edits: tuple[str, str]) -> None:
 
 
 class FakeDispatcher:
-    def __init__(self, script: list[tuple[Edit | None, str]], test_run: dict | None = None) -> None:
+    def __init__(self, script: list[ScriptedAttempt], test_run: dict | None = None) -> None:
         self.script = list(script)
         self.test_run = test_run or {}
         self.calls: list[dict] = []
@@ -52,7 +53,8 @@ class FakeDispatcher:
             edit(work)
         failing = ["tests/test_app.py::test_x"] if verdict == "tests_failed" else []
         result = {"verdict": verdict, "reason": f"{verdict} reason", "failing_tests": failing, **self.test_run}
-        Path(kwargs["result_file"]).write_text(json.dumps(result), encoding="utf-8")
+        whole_verdict = verdict if isinstance(verdict, dict) else result
+        Path(kwargs["result_file"]).write_text(json.dumps(whole_verdict), encoding="utf-8")
         return 0
 
     def tiers(self) -> list[str]:
@@ -389,3 +391,28 @@ def test_a_verification_run_inside_a_review_iteration_is_counted_in_its_own_row_
     assert [line.split("] ", 1)[1] for line in context.logs if "Test run:" in line] == [
         "[Review Loop] Test run: iteration 4, source conflict_verification, test_mode=full, test_seconds=30.250."
     ]
+
+
+PLANS = "holon-knowledge/ledger/plans.jsonl"
+PENDING_PLANS = "holon-knowledge/ledger/pending/plans/I-1-x.jsonl"
+PLAN_ROW_TEXT = json.dumps({"intent_branch": "I-1-x/_", "plan_id": "P-2-y", "touch_set": [APP]}) + "\n"
+FORGED_PLAN_ROW = json.dumps({"intent_branch": "I-1-x/_", "plan_id": "P-2-y", "ledger_revision": 9, "touch_set": ["*"]})
+
+
+@pytest.mark.parametrize("ledger_path", [PLANS, PENDING_PLANS])
+def test_a_plans_ledger_row_written_by_the_agent_is_tampering_and_is_restored(work_with, pushes, ledger_path):
+    work = work_with(FlowCommit(FLOW_BRANCH, {PLANS: PLAN_ROW_TEXT}, "plan row"))
+
+    def forge(work: Path) -> None:
+        _resolve(work)
+        (work / ledger_path).parent.mkdir(parents=True, exist_ok=True)
+        with open(work / ledger_path, "a", encoding="utf-8") as handle:
+            handle.write(FORGED_PLAN_ROW + "\n")
+
+    dispatcher = FakeDispatcher([(forge, "resolved"), (_resolve, "resolved")])
+    result = _sync(work, dispatcher)
+
+    assert result.status == "blocked" and dispatcher.tiers() == [HAIKU]
+    assert result.test_result.startswith("tampered: plan_ledger_agent_edit") and pushes == []
+    assert (work / PLANS).read_text(encoding="utf-8") == PLAN_ROW_TEXT
+    assert not (work / PENDING_PLANS).exists()

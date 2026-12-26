@@ -29,7 +29,7 @@ from sandbox_executor.flow.git_refs import (
     _origin_has_branch,
     _snapshot_child_branches,
 )
-from sandbox_executor.flow.host_remote import push_commit, remote_error
+from sandbox_executor.flow.host_remote import _refuse_agent_plan_ledger_edit, push_commit, remote_error
 from sandbox_executor.flow.unrecorded_branch_adoption import (
     _blocking_checkout_error,
     _checkout_blocking_paths,
@@ -164,8 +164,12 @@ def _publish_partial(
     repo_dir = context.target_worktree
     branch = target[0]
     if _origin_has_branch(repo_dir, branch):
+        local_ref = f"refs/heads/{branch}"
         error = (
-            remote_error(push_commit, repo_dir, f"refs/heads/{branch}", branch)
+            (
+                remote_error(_refuse_agent_plan_ledger_edit, repo_dir, local_ref, branch)
+                or remote_error(push_commit, repo_dir, local_ref, branch)
+            )
             if _local_ahead_of_origin(repo_dir, branch)
             else None
         )

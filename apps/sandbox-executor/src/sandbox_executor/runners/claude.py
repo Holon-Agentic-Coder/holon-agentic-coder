@@ -54,7 +54,8 @@ SPEC = RunnerSpec(
         )
         for canonical_model, aliases in (
             ("claude-fable-5-2", ["fable", "claude-fable"]),
-            ("claude-opus-5-5", ["opus", "claude-opus"]),
+            ("claude-opus-5-6", ["opus", "claude-opus"]),
+            ("claude-opus-5-5", []),
             ("claude-sonnet-4-6", ["sonnet", "claude-sonnet"]),
             ("claude-haiku-4-5", ["haiku", "claude-haiku"]),
         )
@@ -66,7 +67,13 @@ SPEC = RunnerSpec(
     harness_markers=(("CLAUDECODE", "exact"), ("CLAUDE_CODE_ENTRYPOINT", "exact")),
     harness_marker_priority=20,
     session_mount_specs=(SessionMountSpec(".config/claude", _CONTAINER_SESSION_PATH),),
-    quota_fallback_ladder=("claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-4-6", "claude-haiku-4-5"),
+    quota_fallback_ladder=(
+        "claude-fable-5-2",
+        "claude-opus-5-6",
+        "claude-opus-5-5",
+        "claude-sonnet-4-6",
+        "claude-haiku-4-5",
+    ),
     credential_kind=CLAUDE_CREDENTIAL_KIND,
     legacy_token_migrator=claude_token_migration.migrate_legacy_token_file,
     not_logged_in_hint_provider=claude_token_migration.claude_not_logged_in_hint,

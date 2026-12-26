@@ -15,6 +15,7 @@ from sandbox_executor.quota_park import (
     ExhaustedRunner,
     QuotaStop,
     read_quota_stop,
+    resume_wording,
 )
 
 PAYLOAD_KEY = "model_step_downs"
@@ -33,10 +34,23 @@ class StepDownTarget(Protocol):
 def step_down_for_quota(
     context: StepDownTarget, exhausted: ExhaustedRunner, stop: QuotaStop, *, now: datetime | None = None
 ) -> dict[str, Any] | None:
-    if stop.account_wide or not is_same_runner(exhausted.agent, context.agent):
+    if not is_same_runner(exhausted.agent, context.agent):
+        return None
+    if stop.account_wide:
+        resume = resume_wording(_resume_after(stop), stop.unknown_zone)
+        context.log(
+            f"Account limit: {exhausted.agent} / {exhausted.model} is stopped by a limit that covers the whole "
+            f"account ({resume}); no other model is tried."
+        )
         return None
     moment = now or datetime.now(UTC)
     _record_exhausted_model(exhausted, stop, moment)
+    return continue_on_next_rung(context, exhausted, stop, moment)
+
+
+def continue_on_next_rung(
+    context: StepDownTarget, exhausted: ExhaustedRunner, stop: QuotaStop, moment: datetime
+) -> dict[str, Any] | None:
     if active_flow_limits().no_fallback:
         context.log(
             f"Quota step-down disabled by --no-fallback: {exhausted.agent} / {exhausted.model} is out of quota; "
@@ -48,7 +62,7 @@ def step_down_for_quota(
         return None
     record = _step_down_record(exhausted, stop, replacement, moment)
     context.model = replacement
-    resume = f"resume after {record['resume_after']}" if record["resume_after"] else "no reset time was named"
+    resume = resume_wording(record["resume_after"], stop.unknown_zone)
     context.log(
         f"Quota step-down: {exhausted.agent} / {exhausted.model} is out of quota ({resume}); "
         f"continuing on {replacement}."
@@ -126,7 +140,11 @@ def _out_of_cooldown(context: StepDownTarget, moment: datetime) -> Callable[[str
 
 def _record_exhausted_model(exhausted: ExhaustedRunner, stop: QuotaStop, moment: datetime) -> None:
     seconds_to_reset = (stop.reset_at - moment).total_seconds() if stop.reset_at is not None else 0.0
-    cause = f"quota (resets {stop.reset_at.strftime(RENDERED_RESET_FORMAT)})" if stop.reset_at else "quota"
+    cause = "quota"
+    if stop.reset_at is not None:
+        cause = f"quota (resets {stop.reset_at.strftime(RENDERED_RESET_FORMAT)})"
+    elif stop.unknown_zone is not None:
+        cause = f"quota (unknown timezone: {stop.unknown_zone})"
     record_model_cooldown(
         exhausted.agent,
         exhausted.model,
@@ -136,15 +154,20 @@ def _record_exhausted_model(exhausted: ExhaustedRunner, stop: QuotaStop, moment:
     )
 
 
+def _resume_after(stop: QuotaStop) -> str | None:
+    if stop.reset_at is None:
+        return None
+    return (stop.reset_at + RESUME_MARGIN).strftime(RECORD_TIME_FORMAT)
+
+
 def _step_down_record(
     exhausted: ExhaustedRunner, stop: QuotaStop, replacement: str, moment: datetime
 ) -> dict[str, Any]:
-    resume_after = stop.reset_at + RESUME_MARGIN if stop.reset_at is not None else None
     return {
         "exhausted_agent": exhausted.agent,
         "exhausted_model": exhausted.model,
         "reset_at": stop.reset_at.strftime(RECORD_TIME_FORMAT) if stop.reset_at is not None else None,
-        "resume_after": resume_after.strftime(RECORD_TIME_FORMAT) if resume_after is not None else None,
+        "resume_after": _resume_after(stop),
         "replacement_model": replacement,
         "recorded_at": moment.strftime(RECORD_TIME_FORMAT),
     }

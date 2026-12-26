@@ -9,6 +9,8 @@ from pathlib import Path
 from sandbox_executor.entrypoint import review_markdown_gate
 from sandbox_executor.entrypoint.review_markdown_gate import RunCommand
 from sandbox_executor.entrypoint.review_verification import MISSING_TOOL_EXIT_CODE, missing_tool_result
+from sandbox_executor.git_object_retry import run_completed_with_object_retry
+from sandbox_executor.git_retry_state import subprocess_probe
 
 LARGE_FILE_LINE_THRESHOLD = 1000
 
@@ -28,19 +30,24 @@ class LocalHygieneGateOutcome:
 
 
 def _default_run(repo_dir: str) -> RunCommand:
+    probe = subprocess_probe(repo_dir, None)
+
     def _run(args: list[str]) -> subprocess.CompletedProcess[str]:
-        try:
-            return subprocess.run(
-                args,
-                cwd=repo_dir,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                check=False,
-            )
-        except OSError as exc:
-            return missing_tool_result(args, exc)
+        def attempt() -> subprocess.CompletedProcess[str]:
+            try:
+                return subprocess.run(
+                    args,
+                    cwd=repo_dir,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    check=False,
+                )
+            except OSError as exc:
+                return missing_tool_result(args, exc)
+
+        return run_completed_with_object_retry(args, attempt, probe)
 
     return _run
 

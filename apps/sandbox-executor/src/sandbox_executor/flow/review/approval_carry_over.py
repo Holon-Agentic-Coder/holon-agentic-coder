@@ -8,8 +8,15 @@ from typing import TYPE_CHECKING, Any
 
 from sandbox_executor.flow.git_refs import _fetch_refspecs_error
 from sandbox_executor.flow.github.ci_head_checks import FAILED
-from sandbox_executor.flow.review.approval_coverage import CHANGED, SAME_FINGERPRINT, ApprovalCoverage, approval_covers
-from sandbox_executor.flow.review.approval_fingerprint import approval_fingerprint_of, fingerprints_match
+from sandbox_executor.flow.review.approval_coverage import (
+    CHANGED,
+    SAME_FINGERPRINT,
+    ApprovalCoverage,
+    _approval_of,
+    approval_covers,
+)
+from sandbox_executor.flow.review.approval_fingerprint import approval_fingerprint_of
+from sandbox_executor.flow.review.approval_revision import _approval_counts
 from sandbox_executor.flow.review.merged_head_gate import gate_record
 from sandbox_executor.ledger import generate_action_id
 from sandbox_executor.ledger.order import utc_now_z
@@ -30,7 +37,7 @@ class CarryOver:
 
 
 def decide_carry_over(
-    repo_dir: str,
+    context: FlowContext,
     consensus_data: Mapping[str, Any],
     merged_head: str,
     target_branch: str,
@@ -39,12 +46,12 @@ def decide_carry_over(
 ) -> CarryOver | None:
     if not mechanical_only:
         return None
-    recorded = str(consensus_data.get("approval_fingerprint") or "")
-    approved = str(consensus_data.get("target_commit") or "").strip()
+    approval = {**_approval_of(consensus_data), "base_branch": target_branch}
+    recorded, approved = approval["fingerprint"], approval["reviewed_head"]
     if not (recorded and approved and merged_head):
         return None
-    current = approval_fingerprint_of(repo_dir, merged_head, target_branch)
-    return CarryOver(approved, merged_head, recorded) if fingerprints_match(recorded, current) else None
+    standing = _approval_counts(context, context.target_worktree, merged_head, approval, approval_fingerprint_of)
+    return CarryOver(approved, merged_head, recorded) if standing.counts else None
 
 
 def carry_over_message(carry: CarryOver) -> str:
@@ -94,7 +101,7 @@ def carry_approval_over(
     from sandbox_executor.flow.review.records import record_review_action
 
     target_branch = str(consensus_data.get("base_branch") or "main")
-    carry = decide_carry_over(context.target_worktree, consensus_data, merged_head, target_branch)
+    carry = decide_carry_over(context, consensus_data, merged_head, target_branch)
     if carry is None:
         return False
     context.log(f"[Review Loop] Conflict gate: {carry_over_message(carry)}")
@@ -127,7 +134,7 @@ def record_stage5_carry_over(
     consensus = _review_consensus(context)
     if not consensus.get("approved"):
         return None
-    carry = decide_carry_over(context.target_worktree, consensus, merged_head, target_branch)
+    carry = decide_carry_over(context, consensus, merged_head, target_branch)
     if carry is None:
         return None
     context.log(f"Calibrate stage conflict gate: {carry_over_message(carry)}")

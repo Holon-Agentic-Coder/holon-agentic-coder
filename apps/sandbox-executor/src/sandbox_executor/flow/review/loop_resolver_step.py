@@ -7,10 +7,10 @@ from typing import Any
 
 from sandbox_executor.flow.git_refs import _append_ledger_row
 from sandbox_executor.flow.github.ci import _extract_failed_ci_check_names
+from sandbox_executor.flow.review import acceptance_check, carried_findings, delta_review, loop_state, records
 from sandbox_executor.flow.review import (
     adjudication as review_adjudication,
 )
-from sandbox_executor.flow.review import carried_findings, delta_review, loop_state, records
 from sandbox_executor.flow.review.carried_findings import merge_findings
 from sandbox_executor.flow.review.ci_noise_rerun import defect_check_names
 from sandbox_executor.flow.review.ci_timing_finding import gh_timing_seams, timing_gate_finding
@@ -62,7 +62,9 @@ from sandbox_executor.touch_set import entry_matches
 def _collect_resolver_findings(
     rt: _LoopRuntime, state: _ReviewLoopState, adjudication: review_adjudication.Adjudication, ci_finding: bool
 ) -> list[FindingRow]:
+    acceptance_check.drop_stale_unmet(state)
     iter_findings = [*adjudication.actionable, *fixed_run_handover(rt.context, state.iteration, state.last_ci_status)]
+    iter_findings.extend(acceptance_check.unmet_findings(state.iteration, state.acceptance_unmet))
     all_failed_names = _extract_failed_ci_check_names(state.last_ci_status, state.tests_failed)
     failed_names = defect_check_names(rt.context, state.reviewed_head_sha, all_failed_names)
     if ci_finding and (failed_names or not all_failed_names):
@@ -180,6 +182,7 @@ def _dispatch_and_apply(
     # why: recompute carried_rows against recorder-accepted dispositions in case a rejection lacked evidence.
     state.carried_rows = undisposed_findings(to_resolve, state.all_dispositions)
     if transition.pushed_head:
+        acceptance_check.clear_unmet_on_new_head(state)
         rt.context.log(
             f"[Review Loop] Resolver pushed new head '{transition.pushed_head}' at iteration {state.iteration}; "
             "proceeding to re-review."

@@ -19,7 +19,7 @@ from sandbox_executor.flow.stages import touch_set_guard
 from sandbox_executor.flow_limits import NO_FALLBACK_PAYLOAD_KEY, FlowLimits, active_flow_limits, flow_limits_scope
 from sandbox_executor.preflight_cooldown import model_marker_path, read_active_marker, record_model_cooldown
 from sandbox_executor.quota_park import ExhaustedRunner, QuotaStop, read_quota_stop
-from sandbox_executor.quota_step_down import execution_step_down, step_down_for_quota
+from sandbox_executor.quota_step_down import continue_on_next_rung, execution_step_down, step_down_for_quota
 from sandbox_executor.review_failure import classify_failure, describe
 from sandbox_executor.review_target import ReviewTarget
 from sandbox_executor.runners import antigravity as antigravity_runner
@@ -72,6 +72,76 @@ def test_steps_from_opus_to_sonnet_and_records_the_model_cooldown(
     marker = read_active_marker(model_marker_path("claude-agent", "claude-opus-5-5"), now=NOW.timestamp())
     assert marker is not None
     assert marker.expires_at == pytest.approx(NOW.timestamp() + 3600.0)
+
+
+def test_fable_steps_down_to_opus_5_6_and_says_so_in_one_log_line() -> None:
+    context, record = _step_down("claude-agent", "claude-fable-5-2")
+    assert context.model == "claude-opus-5-6"
+    assert record is not None and record["replacement_model"] == "claude-opus-5-6"
+    assert context.lines == [
+        "Quota step-down: claude-agent / claude-fable-5-2 is out of quota (resume after 2026-12-01T05:59:00Z); "
+        "continuing on claude-opus-5-6."
+    ]
+    assert read_active_marker(model_marker_path("claude-agent", "claude-fable-5-2"), now=NOW.timestamp()) is not None
+
+
+def test_opus_5_6_steps_down_to_opus_5_5() -> None:
+    context, record = _step_down("claude-agent", "claude-opus-5-6")
+    assert context.model == "claude-opus-5-5"
+    assert record is not None
+    assert (record["exhausted_model"], record["replacement_model"]) == ("claude-opus-5-6", "claude-opus-5-5")
+
+
+def test_fable_skips_an_opus_5_6_in_active_model_cooldown() -> None:
+    record_model_cooldown("claude-agent", "claude-opus-5-6", "quota", now=NOW.timestamp(), ttl_seconds=600.0)
+    context, record = _step_down("claude-agent", "claude-fable-5-2")
+    assert record is not None
+    assert context.model == "claude-opus-5-5"
+
+
+def test_continuing_for_an_already_recorded_cooldown_leaves_its_marker_untouched() -> None:
+    earlier = NOW.timestamp() - 600.0
+    record_model_cooldown("claude-agent", "claude-fable-5-2", "quota", now=earlier, ttl_seconds=3000.0)
+    marker_file = Path(model_marker_path("claude-agent", "claude-fable-5-2"))
+    recorded_marker = marker_file.read_bytes()
+    context = _Context("claude-agent", "claude-fable-5-2")
+
+    record = continue_on_next_rung(context, ExhaustedRunner("claude-agent", "claude-fable-5-2"), NAMED_STOP, NOW)
+
+    assert record is not None and record["replacement_model"] == "claude-opus-5-6"
+    assert context.model == "claude-opus-5-6"
+    assert context.lines == [
+        "Quota step-down: claude-agent / claude-fable-5-2 is out of quota (resume after 2026-12-01T05:59:00Z); "
+        "continuing on claude-opus-5-6."
+    ]
+    assert marker_file.read_bytes() == recorded_marker
+
+
+def test_account_wide_quota_on_fable_keeps_the_model() -> None:
+    context, record = _step_down("claude-agent", "claude-fable-5-2", QuotaStop(RESET, account_wide=True))
+    assert record is None
+    assert context.model == "claude-fable-5-2"
+    assert context.lines == [
+        "Account limit: claude-agent / claude-fable-5-2 is stopped by a limit that covers the whole account "
+        "(resume after 2026-12-01T05:59:00Z); no other model is tried."
+    ]
+    assert not os.path.exists(model_marker_path("claude-agent", "claude-fable-5-2"))
+
+
+def test_account_wide_quota_without_a_reset_says_that_none_was_named() -> None:
+    context, record = _step_down("claude-agent", "claude-fable-5-2", QuotaStop(account_wide=True))
+    assert record is None
+    assert context.lines == [
+        "Account limit: claude-agent / claude-fable-5-2 is stopped by a limit that covers the whole account "
+        "(no reset time was named); no other model is tried."
+    ]
+
+
+def test_account_wide_quota_of_another_runner_logs_nothing() -> None:
+    context = _Context("antigravity-agent", "gemini-4-neon")
+    runner = ExhaustedRunner("claude-agent", "claude-fable-5-2")
+    assert step_down_for_quota(context, runner, QuotaStop(RESET, account_wide=True), now=NOW) is None
+    assert context.lines == []
 
 
 def test_log_line_names_both_models_and_the_reset_hint() -> None:
@@ -206,7 +276,10 @@ def test_account_wide_quota_does_not_step_down_or_record_a_cooldown() -> None:
     context, record = _step_down("antigravity-agent", "gemini-4-neon", QuotaStop(RESET, account_wide=True))
     assert record is None
     assert context.model == "gemini-4-neon"
-    assert context.lines == []
+    assert context.lines == [
+        "Account limit: antigravity-agent / gemini-4-neon is stopped by a limit that covers the whole account "
+        "(resume after 2026-12-01T05:59:00Z); no other model is tried."
+    ]
     assert read_active_marker(model_marker_path("antigravity-agent", "gemini-4-neon"), now=NOW.timestamp()) is None
 
 
@@ -228,13 +301,13 @@ def test_per_model_antigravity_quota_still_steps_down() -> None:
 
 
 @pytest.mark.parametrize(
-    "stderr",
+    ("stderr", "resume"),
     [
-        "You've hit your org's monthly spend limit. Resets Dec 7, 7pm (UTC)",
-        "Your credit balance is too low to access the Anthropic API",
+        ("You've hit your org's monthly spend limit. Resets Dec 7, 7pm (UTC)", "resume after 2026-12-07T19:01:00Z"),
+        ("Your credit balance is too low to access the Anthropic API", "no reset time was named"),
     ],
 )
-def test_classified_account_wide_quota_halts_without_stepping_down(stderr: str) -> None:
+def test_classified_account_wide_quota_halts_without_stepping_down(stderr: str, resume: str) -> None:
     now = datetime(2026, 12, 6, 21, 0, tzinfo=UTC)
     failure = classify_failure(TurnResult(returncode=1, stdout="", stderr=stderr), now)
     summary = f"Plan execution failed with exit code 1 ({describe(failure)})"
@@ -246,7 +319,12 @@ def test_classified_account_wide_quota_halts_without_stepping_down(stderr: str) 
     assert stop is not None and stop.account_wide is True
     assert step_down_for_quota(context, ExhaustedRunner("claude-agent", "claude-opus-5-5"), stop, now=now) is None
     assert context.model == "claude-opus-5-5"
-    assert context.lines == []
+    account_line = (
+        "Account limit: claude-agent / claude-opus-5-5 is stopped by a limit that covers the whole account "
+        f"({resume}); no other model is tried."
+    )
+    # why: the row was judged twice above, once through the summary row and once directly.
+    assert context.lines == [account_line, account_line]
     assert read_active_marker(model_marker_path("claude-agent", "claude-opus-5-5"), now=now.timestamp()) is None
 
 

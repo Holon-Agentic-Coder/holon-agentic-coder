@@ -21,6 +21,7 @@ from sandbox_executor.ref_names import INTENT_SUFFIX, execution_id_of
 _SUB_INTENT_FIELD = "sub_intent"
 _INTENTS_LEDGER = "intents.jsonl"
 _REFS_PER_SEARCH = 500
+_AMENDED_PARENT_HEADING = "\n\nAmended parent intent:"
 
 
 class _SubIntentLookupError(RuntimeError):
@@ -99,7 +100,11 @@ def _match_records_to_items(
             wanted = _item_sub_intent(item, index)
             candidates = [record for record in unused if record.slug == wanted["slug"]]
             if exact:
-                candidates = [record for record in candidates if record.acceptance == wanted["acceptance"]]
+                candidates = [
+                    record
+                    for record in candidates
+                    if record.acceptance.partition(_AMENDED_PARENT_HEADING)[0] == wanted["acceptance"]
+                ]
             record = next(iter(candidates), None)
             if record is not None:
                 matched[index] = record

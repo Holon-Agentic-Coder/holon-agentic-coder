@@ -1,0 +1,320 @@
+from __future__ import annotations
+
+import json
+import subprocess
+from typing import Any
+
+import pytest
+from sandbox_executor.acceptance_contract import ACCEPTANCE_RECORD_KEY
+
+from tests.flow.review.test_acceptance_check import (
+    CRITERIA,
+    LoopSetup,
+    RecordingResolver,
+    ScriptedCheck,
+    _issue_body,
+    failed_reply,
+    raising_reply,
+    run_loop,
+    verdicts_reply,
+)
+from tests.review_fakes import FakeEnsemble, objecting_reviewer, with_clean_peers
+from tests.review_loop_stubs import EXEC_TARGET, _LoopStubs
+from tests.test_review_loop import _real_git
+
+pytestmark = pytest.mark.usefixtures("sandboxed_clean_reviewers")
+
+
+def test_all_met_on_the_first_check_records_consensus_and_the_record(tmp_path):
+    check = ScriptedCheck(verdicts_reply())
+
+    res, _ctx = run_loop(tmp_path, check)
+
+    assert res["consensus"]["approved"] is True
+    record = res["consensus"][ACCEPTANCE_RECORD_KEY]
+    assert record["head_sha"] == check.calls[0]["head_sha"]
+    assert record["criteria"] == list(CRITERIA)
+    assert [v["verdict"] for v in record["verdicts"]] == ["met", "met", "met"]
+    assert len(check.calls) == 1
+
+
+def test_unmet_criteria_reach_the_resolver_and_a_later_met_check_clears_them(tmp_path):
+    check = ScriptedCheck(verdicts_reply(CRITERIA[1], CRITERIA[2]), verdicts_reply())
+    resolver = RecordingResolver(pushed_heads=["fixed-head-1"])
+
+    res, ctx = run_loop(tmp_path, check, LoopSetup(resolver=resolver))
+
+    acceptance_rows = [row for row in resolver.findings[0] if row.id.startswith("ACC-")]
+    assert [row.severity for row in acceptance_rows] == ["important", "important"]
+    assert [row.summary for row in acceptance_rows] == [f"Acceptance criterion unmet: {c}" for c in CRITERIA[1:]]
+    assert all("diff shows" in row.recommendation and row.path == "" for row in acceptance_rows)
+    assert "Acceptance check: 2 acceptance criteria unmet" in "\n".join(ctx.logs)
+    assert [call["head_sha"] for call in check.calls][1] == "fixed-head-1"
+    assert res["consensus"]["approved"] is True
+    assert res["consensus"][ACCEPTANCE_RECORD_KEY]["head_sha"] == "fixed-head-1"
+
+
+def test_a_rejected_acceptance_finding_stays_unmet_without_a_new_check(tmp_path):
+    check = ScriptedCheck(verdicts_reply(CRITERIA[0]))
+    resolver = RecordingResolver(disposition="rejected")
+
+    res, _ctx = run_loop(tmp_path, check, LoopSetup(resolver=resolver, max_iterations=2))
+
+    assert len(check.calls) == 1
+    assert len(resolver.findings) == 2
+    assert all(any(row.id.startswith("ACC-") for row in batch) for batch in resolver.findings)
+    assert res["consensus"]["approved"] is False
+
+
+def test_unmet_at_the_iteration_cap_names_each_criterion_in_the_halt_reasons(tmp_path):
+    from tests.review_loop_stubs import ledger_rows
+
+    check = ScriptedCheck(verdicts_reply(CRITERIA[0], CRITERIA[2]))
+
+    res, _ctx = run_loop(tmp_path, check, LoopSetup(max_iterations=1))
+
+    assert res["consensus"]["approved"] is False
+    assert res["approved"] is False
+    summary = ledger_rows(tmp_path, entry_type="summary")[0]["summary"]
+    assert f"Acceptance criterion unmet: {CRITERIA[0]}" in summary
+    assert f"Acceptance criterion unmet: {CRITERIA[2]}" in summary
+    assert CRITERIA[1] not in summary
+
+
+@pytest.mark.parametrize(
+    ("reply", "cause"),
+    [(failed_reply, "the judge wrote no reply"), (raising_reply, "OSError: the transport file vanished")],
+)
+def test_a_failed_check_halts_without_consensus_or_resolver(tmp_path, reply, cause):
+    resolver = RecordingResolver()
+
+    res, ctx = run_loop(tmp_path, ScriptedCheck(reply), LoopSetup(resolver=resolver))
+
+    assert res["consensus"]["approved"] is False
+    assert resolver.findings == []
+    assert res["consensus"]["acceptance_failure"] == cause
+    assert f"Halting review loop without consensus: acceptance check failed: {cause}" in "\n".join(ctx.logs)
+    assert cause in res["error"]
+
+
+def test_a_check_reply_for_another_head_fails_closed(tmp_path):
+    check = ScriptedCheck(lambda _head, criteria: verdicts_reply()("some-other-head", criteria))
+
+    res, _ctx = run_loop(tmp_path, check)
+
+    assert res["consensus"]["approved"] is False
+    assert "some-other-head" in res["consensus"]["acceptance_failure"]
+
+
+def test_an_unreadable_issue_fails_closed(tmp_path):
+    check = ScriptedCheck(verdicts_reply())
+    setup = LoopSetup(cli=lambda args, _cwd: subprocess.CompletedProcess(args, 1, "", "HTTP 502"))
+
+    res, _ctx = run_loop(tmp_path, check, setup)
+
+    assert check.calls == []
+    assert res["consensus"]["approved"] is False
+    assert "linked issue #42 could not be read" in res["consensus"]["acceptance_failure"]
+
+
+def test_the_check_runs_only_after_an_approved_verdict(tmp_path):
+    passes = {"count": 0}
+
+    def objects_first(_size: int):
+        passes["count"] += 1
+        return with_clean_peers([objecting_reviewer(1)] if passes["count"] == 1 else [])
+
+    ensemble = FakeEnsemble(objects_first)
+    check = ScriptedCheck(verdicts_reply(), ensemble=ensemble)
+
+    res, _ctx = run_loop(
+        tmp_path, check, LoopSetup(ensemble=ensemble, resolver=RecordingResolver(pushed_heads=["fix-1"]))
+    )
+
+    assert [call["ensemble_passes"] for call in check.calls] == [2]
+    assert res["consensus"]["approved"] is True
+
+
+def test_the_check_is_not_called_while_ci_is_pending(tmp_path):
+    pending = {"all_passed": False, "passed": 0, "failed": 0, "pending": 1, "total": 1, "source": "github_cli"}
+    check = ScriptedCheck(verdicts_reply())
+
+    res, _ctx = run_loop(tmp_path, check, LoopSetup(stubs=_LoopStubs(ci=pending), max_iterations=1))
+
+    assert check.calls == []
+    assert res["consensus"]["approved"] is False
+    assert res["consensus"]["status"] == "pending_ci"
+
+
+def test_no_linked_issue_never_calls_the_check_and_keeps_todays_result(tmp_path):
+    check = ScriptedCheck(verdicts_reply(CRITERIA[0]))
+
+    res, _ctx = run_loop(tmp_path, check, closing_issue=None)
+
+    assert check.calls == []
+    assert res["consensus"]["approved"] is True
+    assert ACCEPTANCE_RECORD_KEY not in res["consensus"]
+
+
+def test_a_dry_run_never_calls_the_check(tmp_path):
+    check = ScriptedCheck(verdicts_reply(CRITERIA[0]))
+
+    res, _ctx = run_loop(tmp_path, check, LoopSetup(max_iterations=1), dry_run=True)
+
+    assert check.calls == []
+    assert ACCEPTANCE_RECORD_KEY not in res["consensus"]
+
+
+def test_an_issue_without_asked_criteria_records_an_empty_record_without_dispatch(tmp_path):
+    check = ScriptedCheck(verdicts_reply())
+
+    res, _ctx = run_loop(tmp_path, check, LoopSetup(body="No checklist here."))
+
+    assert check.calls == []
+    assert res["consensus"]["approved"] is True
+    assert res["consensus"][ACCEPTANCE_RECORD_KEY]["criteria"] == []
+
+
+def test_left_out_and_slice_annotated_criteria_are_not_asked(tmp_path):
+    body = _issue_body([*CRITERIA[:2], "A criterion for a sibling slice (slice: child 3)", "An unrelated wish"])
+    check = ScriptedCheck(verdicts_reply(CRITERIA[0]))
+    resolver = RecordingResolver(pushed_heads=["fix-1"])
+    check.replies.append(verdicts_reply())
+
+    run_loop(
+        tmp_path,
+        check,
+        LoopSetup(body=body, resolver=resolver),
+        intent_data={"acceptance_criteria": list(CRITERIA[:2])},
+    )
+
+    assert check.calls[0]["criteria"] == list(CRITERIA[:2])
+    summaries = [row.summary for batch in resolver.findings for row in batch]
+    assert summaries == [f"Acceptance criterion unmet: {CRITERIA[0]}"]
+
+
+def _commit(repo: Any, path: str, text: str) -> str:
+    target = repo / path
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(text, encoding="utf-8")
+    _real_git(repo, "add", path)
+    _real_git(repo, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", path)
+    return _real_git(repo, "rev-parse", "HEAD")
+
+
+def _record_at(head_sha: str, *unmet: str) -> dict[str, Any]:
+    reply = verdicts_reply(*unmet)(head_sha, CRITERIA)
+    return {"head_sha": head_sha, "criteria": list(CRITERIA), "verdicts": reply["verdicts"]}
+
+
+def run_loop_at_head(tmp_path, monkeypatch, check: ScriptedCheck, head_sha: str, consensus: dict[str, Any]):
+    from sandbox_executor.flow.review import loop_iteration
+    from sandbox_executor.review_target import ReviewTarget
+
+    reviewed = ReviewTarget(raw=EXEC_TARGET, head_branch=EXEC_TARGET, head_sha=head_sha)
+    monkeypatch.setattr(loop_iteration, "_resolve_reviewed_target", lambda *_a, **_k: (reviewed, None))
+    return run_loop(tmp_path, check, LoopSetup(max_iterations=1, checkpoint=consensus))
+
+
+def test_a_checkpointed_covering_record_is_reused_without_dispatch(tmp_path, monkeypatch):
+    check = ScriptedCheck(verdicts_reply())
+
+    res, _ctx = run_loop_at_head(
+        tmp_path, monkeypatch, check, "resumed-head", {ACCEPTANCE_RECORD_KEY: _record_at("resumed-head")}
+    )
+
+    assert check.calls == []
+    assert res["consensus"]["approved"] is True
+    assert res["consensus"][ACCEPTANCE_RECORD_KEY]["head_sha"] == "resumed-head"
+
+
+def test_a_checkpoint_without_the_record_runs_the_check(tmp_path, monkeypatch):
+    check = ScriptedCheck(verdicts_reply())
+
+    res, _ctx = run_loop_at_head(tmp_path, monkeypatch, check, "resumed-head", {"approved": False})
+
+    assert [call["head_sha"] for call in check.calls] == ["resumed-head"]
+    assert res["consensus"]["approved"] is True
+
+
+def test_a_ledger_only_commit_reuses_the_record_and_a_code_commit_checks_again(tmp_path, monkeypatch):
+    _real_git(tmp_path, "init", "-q", "-b", "feature-x")
+    checked = _commit(tmp_path, "src/app.py", "print('meets the criteria')\n")
+    ledger_only = _commit(tmp_path, "executions/E-1.md", "# Execution\n")
+    code_change = _commit(tmp_path, "src/app.py", "print('changed after the check')\n")
+    consensus = {ACCEPTANCE_RECORD_KEY: _record_at(checked)}
+
+    reuse_check = ScriptedCheck(verdicts_reply())
+    reused, _ctx = run_loop_at_head(tmp_path, monkeypatch, reuse_check, ledger_only, consensus)
+    fresh_check = ScriptedCheck(verdicts_reply())
+    rechecked, _ctx = run_loop_at_head(tmp_path, monkeypatch, fresh_check, code_change, consensus)
+
+    assert reuse_check.calls == []
+    assert reused["consensus"][ACCEPTANCE_RECORD_KEY]["head_sha"] == checked
+    assert reused["consensus"][ACCEPTANCE_RECORD_KEY]["covers_head_sha"] == ledger_only
+    assert [call["head_sha"] for call in fresh_check.calls] == [code_change]
+    assert rechecked["consensus"][ACCEPTANCE_RECORD_KEY]["head_sha"] == code_change
+
+
+def test_a_mechanical_target_merge_keeps_the_fingerprint_and_reuses_the_record(tmp_path, monkeypatch):
+    _real_git(tmp_path, "init", "-q", "-b", "main")
+    _commit(tmp_path, "README.txt", "base\n")
+    _real_git(tmp_path, "checkout", "-q", "-b", "feature-x")
+    checked = _commit(tmp_path, "src/app.py", "print('meets the criteria')\n")
+    _real_git(tmp_path, "checkout", "-q", "main")
+    target_moved = _commit(tmp_path, "src/other.py", "print('landed on main')\n")
+    _real_git(tmp_path, "update-ref", "refs/remotes/origin/main", target_moved)
+    _real_git(tmp_path, "checkout", "-q", "feature-x")
+    _real_git(tmp_path, "-c", "user.name=t", "-c", "user.email=t@example.com", "merge", "-q", "--no-edit", "main")
+    merged = _real_git(tmp_path, "rev-parse", "HEAD")
+    check = ScriptedCheck(verdicts_reply())
+
+    reused, _ctx = run_loop_at_head(tmp_path, monkeypatch, check, merged, {ACCEPTANCE_RECORD_KEY: _record_at(checked)})
+
+    assert check.calls == []
+    assert reused["consensus"][ACCEPTANCE_RECORD_KEY]["covers_head_sha"] == merged
+
+
+def _attesting_issue_cli(merged_state: str | None) -> Any:
+    body = _issue_body(CRITERIA).replace(f"- [ ] {CRITERIA[0]}", f"- [x] {CRITERIA[0]}")
+    comments = [{"body": f"- met: {CRITERIA[0]}\n\n<!-- holon-acceptance-sync:pr-40 -->"}]
+
+    def run(args: list[str], _cwd: str) -> subprocess.CompletedProcess[str]:
+        if args[:3] == ["pr", "view", "40"]:
+            state = {"state": merged_state} if merged_state else {}
+            return subprocess.CompletedProcess(args, 0 if merged_state else 1, json.dumps(state), "")
+        assert args[:2] == ["issue", "view"]
+        return subprocess.CompletedProcess(args, 0, json.dumps({"body": body, "comments": comments}), "")
+
+    return run
+
+
+@pytest.mark.parametrize(("merged_state", "asked"), [("MERGED", CRITERIA[1:]), ("OPEN", CRITERIA), (None, CRITERIA)])
+def test_a_ticked_box_an_earlier_merged_pull_request_attests_is_not_asked(tmp_path, merged_state, asked):
+    check = ScriptedCheck(verdicts_reply())
+
+    res, _ctx = run_loop(tmp_path, check, LoopSetup(cli=_attesting_issue_cli(merged_state)))
+
+    assert check.calls[0]["criteria"] == list(asked)
+    assert res["consensus"]["approved"] is True
+    assert res["consensus"][ACCEPTANCE_RECORD_KEY]["criteria"] == list(asked)
+
+
+def test_stale_unmet_acceptance_findings_are_dropped_when_a_new_head_is_pushed(tmp_path):
+    passes = {"count": 0}
+
+    def objects_on_second_head(_size: int):
+        passes["count"] += 1
+        return with_clean_peers([objecting_reviewer(2)] if passes["count"] == 2 else [])
+
+    ensemble = FakeEnsemble(objects_on_second_head)
+    check = ScriptedCheck(verdicts_reply(CRITERIA[0]), verdicts_reply(), ensemble=ensemble)
+    resolver = RecordingResolver(pushed_heads=["fixed-head-1", "fixed-head-2"])
+
+    res, _ctx = run_loop(tmp_path, check, LoopSetup(ensemble=ensemble, resolver=resolver, max_iterations=4))
+
+    assert len(resolver.findings) == 2
+    assert any(row.id.startswith("ACC-") for row in resolver.findings[0])
+    assert not any(row.id.startswith("ACC-") for row in resolver.findings[1])
+    assert [call["head_sha"] for call in check.calls][1] == "fixed-head-2"
+    assert res["consensus"]["approved"] is True

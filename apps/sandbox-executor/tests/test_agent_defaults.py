@@ -217,8 +217,9 @@ def test_claude_api_key_detection_accepts_the_layered_oauth_token(tmp_path, monk
         ("fable", "claude-fable-5-2"),
         ("claude-fable", "claude-fable-5-2"),
         ("claude-fable-5-2", "claude-fable-5-2"),
-        ("opus", "claude-opus-5-5"),
-        ("claude-opus", "claude-opus-5-5"),
+        ("opus", "claude-opus-5-6"),
+        ("claude-opus", "claude-opus-5-6"),
+        ("claude-opus-5-6", "claude-opus-5-6"),
         ("claude-opus-5-5", "claude-opus-5-5"),
     ],
 )

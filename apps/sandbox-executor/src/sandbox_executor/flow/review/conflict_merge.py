@@ -5,15 +5,14 @@ import shutil
 import tempfile
 from dataclasses import dataclass, replace
 
-from sandbox_executor.flow.conflict_classes import unmerged_stages
 from sandbox_executor.flow.git_refs import LEDGER_DIR_PREFIX, _fetch_refspecs_error
 from sandbox_executor.flow.github.merge import PROTECTED_BRANCHES, _bare_branch
 from sandbox_executor.flow.host_remote import push_commit
-from sandbox_executor.flow.ledger_reconcile import reconcile_ledger_file
+from sandbox_executor.flow.ledger_interleave import _resolve_ledger_file
+from sandbox_executor.flow.ledger_reconcile import ConflictResolutionError
 from sandbox_executor.flow.review.git_identity import REVIEW_GIT_ENV
 from sandbox_executor.git import run_git
 from sandbox_executor.ledger import LedgerRewriteError
-from sandbox_executor.ledger.promoted_fragment import PromotedFragmentRefused, settle_promoted_fragment
 from sandbox_executor.redaction import redact_agent_secrets
 
 
@@ -49,15 +48,9 @@ def _merge_target_ledger_only(worktree: str, target_ref: str, message: str) -> _
 def _ledger_reconciliation_error(worktree: str, paths: tuple[str, ...]) -> str:
     for path in paths:
         try:
-            if settle_promoted_fragment(worktree, path):
-                continue
-        except PromotedFragmentRefused as exc:
+            _resolve_ledger_file(worktree, path)
+        except ConflictResolutionError as exc:
             return str(exc)
-        if {2, 3} - unmerged_stages(worktree, path):
-            return f"{path} refused: modify/delete conflict"
-        if not reconcile_ledger_file(os.path.join(worktree, path), prefix_side="theirs"):
-            return f"could not reconcile {path}"
-        run_git(["add", path], cwd=worktree)
     return ""
 
 

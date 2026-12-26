@@ -4,6 +4,7 @@ import subprocess
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -13,6 +14,7 @@ from sandbox_executor.flow.calibrate_retry import (
     CalibrateFailure,
     CalibrationRetriesExhausted,
     RetryKind,
+    _CalibrateAccountLimitError,
     call_with_retries,
     classify_calibrate_error,
 )
@@ -27,6 +29,7 @@ from sandbox_executor.model_tiers import fallback_ladder
 from sandbox_executor.preflight_cooldown import model_marker_path
 
 from tests.flow.sleep_patch import scoped_sleep_patch
+from tests.test_provider_limits import FABLE_LIMIT, SESSION_LIMIT, SIX_MESSAGES
 
 NOW = datetime(2026, 11, 23, 8, 0, tzinfo=UTC)
 CEILING = 900.0
@@ -89,7 +92,7 @@ def _step_down_after_quota(
     text: str = QUOTA_WITH_RESET, model: str = "claude-opus-5-5"
 ) -> tuple[FlowContext, str | None]:
     context = FlowContext(repo_dir=".", agent="claude-agent", model=model, execution_branch=EXECUTION_BRANCH)
-    failure = CalibrateFailure(RetryKind.PERMANENT, text, quota_exhausted=True)
+    failure = classify_calibrate_error(RuntimeError(text), datetime.now(UTC), CEILING)
     return context, _step_down_calibration_model(context, failure)
 
 
@@ -196,6 +199,19 @@ def test_the_adapter_steps_down_the_ladder_and_records_it(home):
     assert marker.exists()
 
 
+def test_calibration_on_fable_steps_down_to_opus_5_6_and_logs_it(home):
+    context, replacement = _step_down_after_quota(model="claude-fable-5-2")
+
+    assert replacement == "claude-opus-5-6"
+    assert context.model == "claude-opus-5-6"
+    [record] = vars(context)[_STEP_DOWNS_KEY]
+    assert (record["exhausted_model"], record["replacement_model"]) == ("claude-fable-5-2", "claude-opus-5-6")
+    step_down_lines = [line for line in context.logs if "Quota step-down:" in line]
+    assert len(step_down_lines) == 1
+    assert "claude-fable-5-2" in step_down_lines[0]
+    assert "continuing on claude-opus-5-6" in step_down_lines[0]
+
+
 def test_the_adapter_stops_at_the_last_rung(home):
     last_rung = fallback_ladder("claude-agent")[-1]
     context, replacement = _step_down_after_quota(model=last_rung)
@@ -219,6 +235,13 @@ def test_the_adapter_does_not_step_down_an_account_wide_quota(home):
     assert context.model == "claude-opus-5-5"
 
 
+def test_an_account_limit_quoted_beside_a_model_limit_does_not_stop_the_step_down(home):
+    context, replacement = _step_down_after_quota(f"the test output quotes {SESSION_LIMIT}\n{FABLE_LIMIT}")
+
+    assert replacement == NEXT_RUNG
+    assert vars(context)[_STEP_DOWNS_KEY][0]["reset_at"] is None
+
+
 def test_a_quota_without_a_reset_still_steps_down(home):
     context, replacement = _step_down_after_quota(QUOTA_WITHOUT_RESET)
 
@@ -239,3 +262,51 @@ def test_a_context_without_a_model_is_not_stepped_down(home):
 
     assert replacement is None
     assert not Path(model_marker_path("claude-agent", "claude-opus-5-5")).parent.exists()
+
+
+@pytest.mark.parametrize(("message", "_scope", "_reset_at"), SIX_MESSAGES)
+def test_each_real_limit_message_is_a_calibration_quota_exhaustion(message, _scope, _reset_at):
+    assert classify_calibrate_error(RuntimeError(message), NOW, CEILING).quota_exhausted is True
+
+
+def test_a_session_limit_ignores_the_reviewer_ceiling_and_carries_its_reset():
+    ten_minutes_before_the_reset = datetime(2026, 12, 1, 6, 30, tzinfo=UTC)
+
+    failure = classify_calibrate_error(RuntimeError(SESSION_LIMIT), ten_minutes_before_the_reset, 60.0)
+
+    assert (failure.kind, failure.quota_exhausted, failure.account_wide) == (RetryKind.QUOTA, True, True)
+    assert failure.reset_at == datetime(2026, 12, 1, 6, 40, tzinfo=UTC)
+
+
+def test_a_fable_limit_steps_calibration_down_to_opus_5_6_without_waiting(sleeps, home):
+    context = FlowContext(
+        repo_dir=".", agent="claude-agent", model="claude-fable-5-2", execution_branch=EXECUTION_BRANCH
+    )
+    calibrate = _QuotaThenSuccess(failures=1, text=FABLE_LIMIT)
+
+    result, logs = _run_with_retries(calibrate, partial(_step_down_calibration_model, context))
+
+    assert result is SENTINEL
+    assert calibrate.calls[1]["evaluating_model"] == "claude-opus-5-6"
+    assert context.model == "claude-opus-5-6"
+    assert sleeps == [0.0]
+    assert any("stepping down to claude-opus-5-6" in line for line in logs)
+    [record] = vars(context)[_STEP_DOWNS_KEY]
+    assert (record["exhausted_model"], record["replacement_model"]) == ("claude-fable-5-2", "claude-opus-5-6")
+
+
+def test_a_session_limit_raises_account_limit_error_without_stepping_down(sleeps, home):
+    context = FlowContext(
+        repo_dir=".", agent="claude-agent", model="claude-fable-5-2", execution_branch=EXECUTION_BRANCH
+    )
+    calibrate = _QuotaThenSuccess(failures=1, text=SESSION_LIMIT)
+
+    with pytest.raises(_CalibrateAccountLimitError) as exc_info:
+        _run_with_retries(calibrate, partial(_step_down_calibration_model, context))
+
+    assert exc_info.value.failure.account_wide is True
+    assert exc_info.value.failure.reset_at is not None
+    assert context.model == "claude-fable-5-2"
+    assert _STEP_DOWNS_KEY not in vars(context)
+    assert sleeps == []
+    assert not Path(model_marker_path("claude-agent", "claude-fable-5-2")).exists()

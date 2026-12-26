@@ -114,3 +114,12 @@ def test_card_move_rows_filter_by_kind_without_disturbing_other_readers(tmp_path
     assert [row["kind"] for row in rows] == ["card_move", "card_move"]
     assert ledger.launched_entry_ids() == {"e1"}
     assert ledger.park_notified_slot_ids() == {"slot-1"}
+
+
+def test_appending_after_a_truncated_line_starts_on_a_new_line(tmp_path: Path) -> None:
+    path = tmp_path / "launches.jsonl"
+    path.write_text('{"kind": "launch", "slot_id": "slot-1"', encoding="utf-8")
+    ledger = LaunchLedger(path)
+    ledger.append_row(IdleRecord("slot-1", "cap_full", 10.0).to_row())
+    ledger.append_row(_launch("slot-1", "e1", "launched", 20.0).to_row())
+    assert [row["kind"] for row in ledger.rows()] == ["idle", "launch"]

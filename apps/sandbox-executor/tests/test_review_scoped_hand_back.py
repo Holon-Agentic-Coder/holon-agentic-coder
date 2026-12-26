@@ -21,6 +21,7 @@ from sandbox_executor.review_scoped_hand_back import (
 )
 from sandbox_executor.turns import TurnResult
 
+from tests.review_scoped_fixtures import agy_event, recorded_calls
 from tests.test_review_ensemble import make_request, report, seams
 
 SCOPED_INPUTS = ScopedInputs(("src/app.py",), (), (), ("SEC-7",))
@@ -136,11 +137,21 @@ def _empty_command(report_path: Path) -> TurnResult:
     return TurnResult(0, tool_calls=({"kind": "shell", "command": "", "duration_seconds": 1.0, "files": []},))
 
 
+def _agy_unknown_command_spelling(report_path: Path) -> TurnResult:
+    report_path.write_text(report("All good."), encoding="utf-8")
+    calls = recorded_calls(agy_event(1, "run_command", shell_script="pytest tests/test_app.py"))
+    return TurnResult(0, tool_calls=calls)
+
+
 @pytest.mark.parametrize(
     ("turn", "why"),
     [
         (_reported_without_tool_events, "the runner reported no tool events"),
         (_empty_command, "a command call carried no command"),
+        (
+            _agy_unknown_command_spelling,
+            "a command call carried no command (tool run_command, argument keys: shell_script)",
+        ),
     ],
 )
 def test_a_scoped_turn_whose_commands_were_not_measured_is_refused(tmp_path: Path, turn: Turn, why: str) -> None:

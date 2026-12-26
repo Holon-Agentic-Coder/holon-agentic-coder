@@ -157,7 +157,7 @@ def test_a_limit_parked_flow_keeps_its_issue_untouched(monkeypatch: pytest.Monke
 @pytest.mark.parametrize(
     ("pull_request_view", "expected_exit", "expected_status"),
     [
-        pytest.param({}, 0, "ready", id="ready"),
+        pytest.param({}, 1, "not_ready", id="ready-without-a-parsed-criterion"),
         pytest.param({"mergeable": "CONFLICTING", "mergeStateStatus": "DIRTY"}, 1, "not_ready", id="not-ready"),
     ],
 )

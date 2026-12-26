@@ -10,6 +10,7 @@ from collections.abc import Callable
 from typing import Any
 
 from sandbox_executor.agent_runner import get_workspace_dir
+from sandbox_executor.entrypoint import acceptance_check
 from sandbox_executor.entrypoint import review_loop_commit as _commit
 from sandbox_executor.entrypoint import review_loop_prepare as _prepare
 from sandbox_executor.entrypoint import review_loop_prompt as _prompt
@@ -169,18 +170,22 @@ def _run_resolver_mode(
     findings, action_ids = _load_resolver_findings(findings_source)
     touch_set = _load_resolver_touch_set(findings_source)
     dispositions_path = os.path.join(repo_dir, ".holon", "review", f"iter-{args.iteration}", "dispositions.json")
-    pre_resolver_head = (_checked(["git", "rev-parse", "HEAD"], repo_dir, "resolve").stdout or "").strip()
+    pre_resolver_head = ""
+    error: str | None = None
+    try:
+        pre_resolver_head = (_checked(["git", "rev-parse", "HEAD"], repo_dir, "resolve").stdout or "").strip()
+    except _prepare.ReviewPreparationError as exc:
+        error = f"Resolver HEAD read failed: {_bounded_error_context(str(exc))}"
     intent_data = _intent_row(repo_dir, head_branch)
     with_module_budget_flag(os.environ, intent_data)
 
     raw_dispositions: list[dict[str, Any]] = []
-    error: str | None = None
     output_tail = ""
     quota_park: dict[str, Any] | None = None
     step_downs: list[dict[str, Any]] = []
     # why: a namespace built without the review flag stays in full mode; only an exact True turns the targeted mode on.
     targeted = getattr(args, "targeted_review_tests", False) is True
-    if findings and not args.dry_run:
+    if error is None and findings and not args.dry_run:
         prompt = _build_resolver_prompt(
             repo_dir,
             head_branch,
@@ -299,6 +304,8 @@ def main() -> None:
     if args.resolve:
         _run_resolver_mode(args, repo_dir, head_branch, agent_name, model_name)
         return
+    if args.acceptance_check:
+        sys.exit(acceptance_check.run(args, repo_dir, agent_name, model_name, head_branch))
 
     context = _build_review_context(args, repo_dir, head_branch, agent_name, model_name)
     # why: a reviewer turn runs in the mounted worktree and may leave HEAD off the branch

@@ -16,6 +16,7 @@ from sandbox_executor import agent_capabilities, local_llm
 from sandbox_executor.agent_defaults import AGENT_IMAGE_MAPPING, normalise_agent_id, normalise_model_and_effort
 from sandbox_executor.preflight_quota_scope import QuotaScope, classify_quota_scope
 from sandbox_executor.preflight_result import PreflightResult, PreflightStatus, redact_output
+from sandbox_executor.provider_limits import parse_reset_time
 
 logger = logging.getLogger(__name__)
 
@@ -26,37 +27,6 @@ COOLDOWN_HINT_PREFIX = "Provider cooldown active"
 _COOLDOWN_DIR_PARTS = (".holon", "preflight-cooldown")
 _EXCERPT_CHARS = 800
 _SAFE_FILENAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
-_RETRY_AFTER_RE = re.compile(
-    r"retry[-_\s]?after\s*[:=]?\s*(\d+(?:\.\d+)?)\s*"
-    r"(s|sec|secs|second|seconds|m|min|mins|minute|minutes|h|hr|hrs|hour|hours)?\b",
-    re.IGNORECASE,
-)
-_RELATIVE_DURATION_RE = re.compile(
-    r"(?:retry|resets?|try\s+again|available|wait|cooldown|limit\s+resets?)[^\n]{0,40}?\bin\s+"
-    r"(\d+(?:\.\d+)?)\s*(s|sec|secs|second|seconds|m|min|mins|minute|minutes|h|hr|hrs|hour|hours)\b",
-    re.IGNORECASE,
-)
-_ISO_TIMESTAMP_RE = re.compile(
-    r"\b(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2}))\b",
-    re.IGNORECASE,
-)
-_UNIT_MULTIPLIERS: dict[str, float] = {
-    "s": 1.0,
-    "sec": 1.0,
-    "secs": 1.0,
-    "second": 1.0,
-    "seconds": 1.0,
-    "m": 60.0,
-    "min": 60.0,
-    "mins": 60.0,
-    "minute": 60.0,
-    "minutes": 60.0,
-    "h": 3600.0,
-    "hr": 3600.0,
-    "hrs": 3600.0,
-    "hour": 3600.0,
-    "hours": 3600.0,
-}
 
 
 @dataclass(frozen=True)
@@ -94,49 +64,12 @@ def _clamp_ttl(seconds: float) -> float:
     return max(MIN_COOLDOWN_SECONDS, min(MAX_COOLDOWN_SECONDS, float(seconds)))
 
 
-def _duration_from_match(amount_text: str, unit_text: str | None) -> float | None:
-    try:
-        amount = float(amount_text)
-    except ValueError:
-        return None
-    if not math.isfinite(amount) or amount < 0:
-        return None
-    multiplier = _UNIT_MULTIPLIERS.get((unit_text or "s").lower(), 1.0)
-    return _clamp_ttl(amount * multiplier)
-
-
-def _parse_iso_reset_ttl(text: str, current_now: float) -> float | None:
-    for match in _ISO_TIMESTAMP_RE.finditer(text):
-        raw = match.group(1)
-        try:
-            parsed = datetime.fromisoformat(raw.replace("z", "Z"))
-        except ValueError:
-            continue
-        if parsed.tzinfo is None:
-            continue
-        delta = parsed.timestamp() - current_now
-        if delta > 0:
-            return _clamp_ttl(delta)
-    return None
-
-
 def parse_cooldown_ttl(output: str, now: float | None = None) -> float:
-    text = output or ""
     current_now = time.time() if now is None else now
-    retry_after = _RETRY_AFTER_RE.search(text)
-    if retry_after is not None:
-        parsed = _duration_from_match(retry_after.group(1), retry_after.group(2))
-        if parsed is not None:
-            return parsed
-    relative = _RELATIVE_DURATION_RE.search(text)
-    if relative is not None:
-        parsed = _duration_from_match(relative.group(1), relative.group(2))
-        if parsed is not None:
-            return parsed
-    iso_ttl = _parse_iso_reset_ttl(text, current_now)
-    if iso_ttl is not None:
-        return iso_ttl
-    return DEFAULT_COOLDOWN_SECONDS
+    named_reset = parse_reset_time(output or "", datetime.fromtimestamp(current_now, UTC))
+    if named_reset is None:
+        return DEFAULT_COOLDOWN_SECONDS
+    return _clamp_ttl(named_reset.timestamp() - current_now)
 
 
 def _finite_timestamp(value: object) -> float | None:

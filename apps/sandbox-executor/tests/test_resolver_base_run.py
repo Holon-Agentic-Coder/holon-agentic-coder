@@ -256,3 +256,30 @@ def test_a_parallel_only_new_failure_blocks_next_to_a_pre_existing_failure(
     repo = make_repo(tmp_path, {"mod.py": "RACE = False\n", "tests/test_p.py": parallel_test}, {"mod.py": "RACE = 1\n"})
     verdict = run_real_verdict(repo, monkeypatch, (*PYTEST_COMMAND, "-n", "2"))
     assert not verdict.cleared, verdict.note
+
+
+@pytest.mark.parametrize("workers", [(), ("-n", "2")], ids=["serial", "xdist"])
+def test_a_runner_session_started_by_a_test_sees_none_of_the_record_options(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, workers: tuple[str, ...]
+) -> None:
+    inner_case = (
+        "import os\n"
+        "def test_environment():\n"
+        "    seen = [os.environ.get(name, '') for name in ('PYTEST_ADDOPTS', 'PYTHONPATH')]\n"
+        "    assert not any('holon-junit-' in value for value in seen)\n"
+    )
+    outer_tests = (
+        "import subprocess, sys\n"
+        "def inner_exit_code():\n"
+        "    command = [sys.executable, '-m', 'pytest', '-q', '-p', 'no:cacheprovider', 'inner_case.py']\n"
+        "    return subprocess.run(command, capture_output=True).returncode\n"
+        "def test_inner_passes(): assert inner_exit_code() == 0\n"
+        "def test_old(): assert inner_exit_code() == 1\n"
+    )
+    base_files = {"mod.py": "X = 1\n", "inner_case.py": inner_case, "tests/test_outer.py": outer_tests}
+    repo = make_repo(tmp_path, base_files, {"mod.py": "X = 2\n"})
+
+    verdict = run_real_verdict(repo, monkeypatch, (*PYTEST_COMMAND, *workers))
+
+    assert verdict.cleared, verdict.note
+    assert verdict.test_runs[-1]["cleared_failures"] == ["tests/test_outer.py::test_old"]

@@ -228,6 +228,9 @@ def _record_session(
     try:
         Path(folder, f"{_RECORD_PLUGIN}.py").write_text(_RECORD_PLUGIN_SOURCE, encoding="utf-8")
         Path(folder, "settings.json").write_text(json.dumps(settings), encoding="utf-8")
+        # why: PYTHONPATH here and PYTEST_ADDOPTS in the launch reach every child: uv, the project task and its shell,
+        # why: the pytest controller, its xdist workers and the processes that tests start. The plugin puts both values
+        # why: back in the process that runs the tests, so a process started by a test sees the caller's own values.
         python_path = os.pathsep.join(part for part in (folder, env.get("PYTHONPATH")) if part)
         style = FULL_TEXT_OPTIONS if request.full_text else ()
         options = ("-p", _RECORD_PLUGIN, *RECORD_OPTIONS, *style, f"--junitxml={record_path}")
@@ -283,28 +286,28 @@ def _lines_outside_captured_sections(lines: list[str]) -> list[str]:
     return kept
 
 
-def _last_summary_section_lines(lines: list[str]) -> list[str] | None:
+def reported_and_summary_lines(output: str) -> tuple[list[str], list[list[str]]]:
+    reported = _lines_outside_captured_sections(_ANSI.sub("", output).splitlines())
+    sections: list[list[str]] = []
+    in_section = False
+    for line in reported:
+        stripped = line.strip()
+        if _SUMMARY_BANNER.match(stripped):
+            sections.append([])
+            in_section = True
+        elif stripped.startswith("==="):
+            in_section = False
+        elif in_section:
+            sections[-1].append(stripped)
+    return reported, sections
+
+
+def extract_failing_ids(output: str, *, every_session: bool = False) -> tuple[str, ...]:
+    reported, sections = reported_and_summary_lines(output)
     # why: a failing test can print a summary banner of its own; pytest writes the real one after every test's output.
-    start = next((idx for idx in reversed(range(len(lines))) if _SUMMARY_BANNER.match(lines[idx].strip())), None)
-    if start is None:
-        return None
-    end = next(
-        (idx for idx in range(start + 1, len(lines)) if lines[idx].strip().startswith("===")),
-        len(lines),
-    )
-    return lines[start + 1 : end]
-
-
-def printed_summary_count(output: str) -> int:
-    reported = _lines_outside_captured_sections(_ANSI.sub("", output).splitlines())
-    return sum(1 for line in reported if _SUMMARY_BANNER.match(line.strip()))
-
-
-def extract_failing_ids(output: str) -> tuple[str, ...]:
-    reported = _lines_outside_captured_sections(_ANSI.sub("", output).splitlines())
-    summary = _last_summary_section_lines(reported)
+    summaries = sections if every_session else sections[-1:]
     ids: dict[str, None] = {}
-    for line in reported if summary is None else summary:
+    for line in [line for section in summaries for line in section] if summaries else reported:
         match = _OUTCOME_LINE.match(line.strip())
         if not match:
             continue

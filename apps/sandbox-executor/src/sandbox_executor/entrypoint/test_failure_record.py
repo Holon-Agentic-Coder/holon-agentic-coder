@@ -83,7 +83,8 @@ def excerpts_by_test(output: str, ids: tuple[str, ...]) -> dict[str, str]:
 def recorded_failures(
     output: str, failing_ids: tuple[str, ...] | None = None
 ) -> tuple[tuple[str, ...], dict[str, str]]:
-    named = extract_failing_ids(output) if failing_ids is None else failing_ids
+    # why: a continuous integration log joins the output of several jobs, and each job writes a summary of its own.
+    named = extract_failing_ids(output, every_session=True) if failing_ids is None else failing_ids
     ids = tuple(sorted(set(named))[:MAX_RECORDED_IDS])
     return ids, excerpts_by_test(output, ids)
 

@@ -14,7 +14,12 @@ from sandbox_executor.entrypoint.failure_comparison import (
     failures_only,
     initial_session_clearable,
 )
-from sandbox_executor.entrypoint.failure_records import FULL_TEXT_RECORD, UNREADABLE_RECORDS, RecordRequest
+from sandbox_executor.entrypoint.failure_records import (
+    FULL_TEXT_RECORD,
+    UNREADABLE_RECORDS,
+    RecordRequest,
+    extract_failing_ids,
+)
 from sandbox_executor.entrypoint.review_failure_detail import MAX_NAMED_FAILURES
 from sandbox_executor.entrypoint.targeted_test_mode import TEST_MODE_TARGETED
 from sandbox_executor.entrypoint.test_failure_classify import (
@@ -159,13 +164,28 @@ def _failed_again_note(rerun: RerunResult | None, rerun_ids: tuple[str, ...]) ->
     return f"Serial rerun failed again: {_format_failure_names(rerun.failing_ids or rerun_ids)}."
 
 
+def _failures_to_name(outcome: LoopOutcome, all_failed: tuple[str, ...]) -> tuple[str, ...]:
+    # why: the selection re-run can fail with other tests than the first run, and the loop keeps a limited id list.
+    selection_ids = extract_failing_ids(outcome.selection_output or "")
+    return tuple(dict.fromkeys((*all_failed, *outcome.failing_ids, *selection_ids)))
+
+
+def _selection_rerun_refusal(outcome: LoopOutcome) -> str | None:
+    output = outcome.selection_output
+    if output is None or initial_session_clearable(outcome.measurement.exit_code, output, outcome.failing_ids):
+        return None
+    return "the selection re-run did not end with explained test failures"
+
+
 def _pre_existing_refusal(
     repo_dir: str, target_ref: str, outcome: LoopOutcome, all_failed: tuple[str, ...]
 ) -> str | None:
     if outcome.classification != FailureClass.PRE_EXISTING:
         return None
-    if not all_failed or not set(all_failed) <= set(outcome.failing_ids):
+    if not all_failed or set(all_failed) != set(outcome.failing_ids):
         return "not all failing tests were compared"
+    if refusal := _selection_rerun_refusal(outcome):
+        return refusal
     return pre_existing_refusal_reason(repo_dir, target_ref, outcome.classification, all_failed, outcome.diagnosis)
 
 
@@ -208,19 +228,25 @@ def _first_session_refusal(
     return None, tuple(entries)
 
 
-def _flaky_serial_fallback(repo_dir: str, outcome: LoopOutcome, verdict: ResolverTestVerdict) -> ResolverTestVerdict:
-    rerun = _bounded_rerun(repo_dir, outcome.failing_ids)
+def _flaky_serial_fallback(
+    repo_dir: str, outcome: LoopOutcome, verdict: ResolverTestVerdict, all_failed: tuple[str, ...]
+) -> ResolverTestVerdict:
+    if refusal := _selection_rerun_refusal(outcome):
+        return replace(verdict, note=f"{verdict.note} Flaky clearing refused: {refusal}.")
+    # why: a name is cleared only with a passing serial re-run of its own.
+    named = _failures_to_name(outcome, all_failed)
+    rerun = _bounded_rerun(repo_dir, named)
     # why: the refused verdict already put its names on its entries, and a failure is either cleared or refused.
     runs = (*outcome.test_runs, *_serial_rerun_entries(rerun))
     note = _classification_note(outcome)
     if _rerun_cleared(rerun):
         return ResolverTestVerdict(
             True,
-            f"{note} Serial rerun passed: {_format_failure_names(outcome.failing_ids)}.",
-            with_failure_verdict(runs, cleared=outcome.failing_ids),
+            f"{note} Serial rerun passed: {_format_failure_names(named)}.",
+            with_failure_verdict(runs, cleared=named),
         )
-    failed_note = " ".join(part for part in (verdict.note, _failed_again_note(rerun, outcome.failing_ids)) if part)
-    return ResolverTestVerdict(False, failed_note, with_failure_verdict(runs, refused=outcome.failing_ids))
+    failed_note = " ".join(part for part in (verdict.note, _failed_again_note(rerun, named)) if part)
+    return ResolverTestVerdict(False, failed_note, with_failure_verdict(runs, refused=named))
 
 
 def _loop_verdict(
@@ -231,14 +257,14 @@ def _loop_verdict(
     target_ref: str = "main",
 ) -> ResolverTestVerdict:
     all_failed = first_run.result.failing_ids
+    named = _failures_to_name(outcome, all_failed)
     note = _classification_note(outcome)
     runs = (*_serial_rerun_entries(spent), *outcome.test_runs)
     if outcome.status == "flaky_passed":
-        cleared_ids = all_failed or outcome.failing_ids
         return ResolverTestVerdict(
             True,
             f"{note} Cleared after a passing re-run.",
-            with_failure_verdict(runs, cleared=cleared_ids),
+            with_failure_verdict(runs, cleared=named),
         )
     if outcome.classification == FailureClass.PRE_EXISTING:
         refusal = _pre_existing_refusal(repo_dir, target_ref, outcome, all_failed)
@@ -256,8 +282,7 @@ def _loop_verdict(
     else:
         refusal_note = ""
     failed_note = " ".join(part for part in (note, refusal_note, _failed_again_note(spent, all_failed)) if part)
-    refused_ids = all_failed or outcome.failing_ids
-    return ResolverTestVerdict(False, failed_note, with_failure_verdict(runs, refused=refused_ids))
+    return ResolverTestVerdict(False, failed_note, with_failure_verdict(runs, refused=named))
 
 
 def _verdict(
@@ -294,7 +319,7 @@ def _verdict(
         and crash_rerun is None
         and _XDIST_PARALLEL.search(_ANSI.sub("", output)) is None
     ):
-        return _flaky_serial_fallback(repo_dir, outcome, verdict)
+        return _flaky_serial_fallback(repo_dir, outcome, verdict, failed)
     return verdict
 
 
@@ -304,13 +329,15 @@ def resolver_test_verdict(
     first_run: FirstRun | None = None,
     **selection: Any,
 ) -> ResolverTestVerdict:
+    failed: tuple[str, ...] = ()
     try:
         known = first_run or FirstRun(rerun_result(result, 0.0, repo_dir, None))
+        failed = known.result.failing_ids
         return _verdict(repo_dir, result, known, selection)
     except Exception:
         # why: a broken diagnosis must not hide the verification failure it was meant to explain.
         logger.exception("Resolver test failure loop failed")
-        return ResolverTestVerdict(False, "")
+        return ResolverTestVerdict(False, "", with_failure_verdict((), refused=failed))
 
 
 def diagnose_resolver_failure(repo_dir: str, result: subprocess.CompletedProcess[str]) -> str:

@@ -10,11 +10,14 @@ from sandbox_executor.entrypoint.failure_records import (
     RunRecords,
     TestFailureRecord,
     extract_failing_ids,
-    printed_summary_count,
+    reported_and_summary_lines,
 )
 
 _ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
-_SUMMARY_FOOTER = re.compile(r"^=*\s*(?P<body>[^=\n]+?\bin\s+\d+(?:\.\d+)?s(?:\s*\([^)]*\))?)\s*=*$")
+_SUMMARY_FOOTER = re.compile(
+    r"^=*\s*(?P<body>\d+\s+(?:failed|passed|errors?|skipped|deselected|xfailed|xpassed|warnings?)\b"
+    r"[^=\n]*?\bin\s+\d+(?:\.\d+)?s(?:\s*\([^)]*\))?)\s*=*$"
+)
 _FAILED_COUNT = re.compile(r"\b(\d+)\s+failed\b")
 _ERROR_COUNT = re.compile(r"\b(\d+)\s+errors?\b")
 _FATAL_MARKER = re.compile(
@@ -70,7 +73,7 @@ def initial_session_clearable(
     if records.readable:
         return (records.failures, records.errors) == counts and set(records.failing_ids) == set(unique_ids)
     # why: without a runner record a printed banner can be a test's own, so several banners explain nothing.
-    return printed_summary_count(clean) <= 1 and set(extract_failing_ids(clean)) == set(unique_ids)
+    return len(reported_and_summary_lines(clean)[1]) <= 1 and set(extract_failing_ids(clean)) == set(unique_ids)
 
 
 def has_runner_setup_or_collection_error(records: RunRecords | None, output: str) -> bool:

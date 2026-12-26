@@ -4,6 +4,7 @@ import string
 import subprocess
 from collections.abc import Callable
 
+from sandbox_executor.entrypoint.failure_records import extract_failing_ids
 from sandbox_executor.entrypoint.test_failure_classify import run_failing_ids
 from sandbox_executor.entrypoint.test_failure_record import (
     EXCERPT_CHARS_PER_TEST,
@@ -17,6 +18,7 @@ from sandbox_executor.entrypoint.test_failure_record import (
     record_test_failure,
     recorded_failures,
 )
+from sandbox_executor.flow.github.stage5_test_failure import check_log_failures
 
 from tests import seeded_secrets
 
@@ -80,6 +82,22 @@ def test_recorded_failures_caps_ledger_ids_and_ignores_error_log_lines() -> None
     )
     logged_ids, _ = recorded_failures(logged)
     assert logged_ids == ("tests/test_a.py::test_alpha",)
+
+
+def test_a_log_of_two_failing_jobs_records_the_failures_of_both_and_a_single_session_reads_its_last_summary() -> None:
+    unit_ids = ("tests/test_a.py::test_alpha", "tests/test_a.py::test_beta")
+    other_job = _output().replace("tests/test_a.py", "tests/test_b.py")
+    log = "\n".join(
+        f"{job}\tRun tests\t2026-12-26T01:02:03.1234567Z {line}"
+        for job, output in (("unit", _output()), ("integration", other_job))
+        for line in output.splitlines()
+    )
+
+    ids, cleaned = check_log_failures(log)
+
+    other_ids = ("tests/test_b.py::test_alpha", "tests/test_b.py::test_beta")
+    assert ids == (*unit_ids, *other_ids)
+    assert extract_failing_ids(cleaned) == other_ids
 
 
 def test_excerpts_join_the_summary_line_and_the_traceback_section() -> None:

@@ -17,6 +17,7 @@ from sandbox_executor.entrypoint.targeted_test_mode import ReviewTestRun
 from sandbox_executor.entrypoint.test_failure_classify import RerunResult
 from sandbox_executor.entrypoint.test_failure_loop import LoopPorts, TestFailureLoop
 from sandbox_executor.entrypoint.test_failure_record import STAGE_4, TestFailureEvidence
+from sandbox_executor.entrypoint.test_measurement import measure_from_result
 from sandbox_executor.entrypoint.test_run_entries import RESOLVER_PRE_PUSH_RUNS, drained
 from sandbox_executor.resolver_result import TEST_RUNS_KEY
 
@@ -81,6 +82,7 @@ def test_a_broken_diagnosis_keeps_the_verification_error(tmp_path: Path, monkeyp
 
     assert not tests_ok and message is not None
     assert "Test failure classification" not in message
+    assert drained(RESOLVER_PRE_PUSH_RUNS) == [{"refused_failures": [ALPHA]}]
 
 
 def test_the_default_loop_records_stage_4_rows_without_a_fix_turn(tmp_path: Path) -> None:
@@ -238,6 +240,85 @@ def test_diagnosis_reruns_block_flaky_when_selection_does_not_pass(tmp_path: Pat
     ]
     assert verdict.test_runs[-1]["refused_failures"] == [ALPHA]
     assert verdict == resolver_test_failure.ResolverTestVerdict(verdict.cleared, verdict.note)
+
+
+BETA = "tests/test_b.py::test_beta"
+BETA_OUTPUT = f"=== short test summary info ===\nFAILED {BETA} - assert 3 == 4\n1 failed, 2 passed in 0.1s"
+
+
+def _verdict_after_a_second_selection_run(
+    monkeypatch, repo: Path, second: tuple[int, str], *, beta_is_flaky: bool, serial_passes: bool = True
+) -> tuple[resolver_test_failure.ResolverTestVerdict, list[tuple[str, ...]]]:
+    serial_calls: list[tuple[str, ...]] = []
+    selection = measure_from_result(subprocess.CompletedProcess(["uv"], second[0], stdout=second[1], stderr=""))
+    fails = RerunResult(passed=False, failing_ids=(ALPHA, BETA), exit_code=1)
+
+    def serial_rerun(_repo: str, ids: tuple[str, ...]) -> RerunResult:
+        serial_calls.append(ids)
+        return RerunResult(passed=True, seconds=2.0) if serial_passes else fails
+
+    def loop(_repo_dir: str) -> TestFailureLoop:
+        return TestFailureLoop(
+            LoopPorts(
+                run_selection=lambda: (selection, second[1]),
+                rerun_ids=lambda ids, _env: RerunResult(passed=True) if beta_is_flaky or BETA not in ids else fails,
+                base_rerun=lambda ids: RerunResult(passed=False, failing_ids=ids, exit_code=1),
+                record=lambda _evidence: None,
+                stage=STAGE_4,
+            )
+        )
+
+    monkeypatch.setattr(resolver_test_failure, "resolver_failure_loop", loop)
+    monkeypatch.setattr(resolver_test_failure, "resolver_serial_rerun", serial_rerun)
+    return resolver_test_failure.resolver_test_verdict(str(repo), FAILING_RUN), serial_calls
+
+
+@pytest.mark.parametrize("serial_passes", [True, False])
+def test_a_selection_rerun_that_fails_with_another_test_puts_both_through_the_serial_rerun_and_names_both(
+    tmp_path: Path, monkeypatch, serial_passes: bool
+) -> None:
+    verdict, serial_calls = _verdict_after_a_second_selection_run(
+        monkeypatch, tmp_path, (1, BETA_OUTPUT), beta_is_flaky=True, serial_passes=serial_passes
+    )
+
+    assert verdict.cleared is serial_passes
+    assert serial_calls == [(ALPHA, BETA)]
+    assert ALPHA in verdict.note and BETA in verdict.note
+    named = {key: names for entry in verdict.test_runs for key, names in entry.items() if key.endswith("_failures")}
+    assert named == {"cleared_failures" if serial_passes else "refused_failures": [ALPHA, BETA]}
+
+
+@pytest.mark.parametrize("others", [(), (ALPHA,), tuple(f"tests/test_c.py::test_{n}" for n in range(60))])
+def test_a_selection_rerun_with_a_lasting_failure_the_first_run_did_not_have_refuses_and_names_every_failure(
+    tmp_path: Path, monkeypatch, others: tuple[str, ...]
+) -> None:
+    lines = [f"FAILED {test_id} - assert 3 == 4" for test_id in (BETA, *others)]
+    second = (1, "\n".join([*lines, f"{len(lines)} failed in 0.1s"]))
+    verdict, serial_calls = _verdict_after_a_second_selection_run(monkeypatch, tmp_path, second, beta_is_flaky=False)
+
+    assert not verdict.cleared and serial_calls == []
+    assert "not all failing tests were compared" in verdict.note
+    assert verdict.test_runs[-1]["refused_failures"] == sorted({ALPHA, BETA, *others})
+
+
+@pytest.mark.parametrize(
+    ("exit_code", "ending"),
+    [
+        (2, "!!!!!!!! _pytest.outcomes.Exit: stop !!!!!!!!"),
+        (2, "!!!!!!!! KeyboardInterrupt !!!!!!!!"),
+        (3, "INTERNALERROR> RuntimeError: internal"),
+    ],
+    ids=["pytest_exit", "interrupt", "internal_error"],
+)
+def test_a_selection_rerun_that_did_not_end_with_failed_tests_is_never_cleared_by_the_serial_rerun(
+    tmp_path: Path, monkeypatch, exit_code: int, ending: str
+) -> None:
+    second = (exit_code, f"{ending}\n{BETA_OUTPUT}")
+    verdict, serial_calls = _verdict_after_a_second_selection_run(monkeypatch, tmp_path, second, beta_is_flaky=True)
+
+    assert not verdict.cleared and serial_calls == []
+    assert "the selection re-run did not end with explained test failures" in verdict.note
+    assert verdict.test_runs[-1]["refused_failures"] == [ALPHA, BETA]
 
 
 def test_the_resolver_payload_carries_the_collected_reruns_once(tmp_path: Path) -> None:

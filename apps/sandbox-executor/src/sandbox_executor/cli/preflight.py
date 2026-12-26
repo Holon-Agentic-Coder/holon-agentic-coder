@@ -22,7 +22,7 @@ from sandbox_executor.preflight import (
     run_preflight_probe,
 )
 from sandbox_executor.provider_limits import ResetTime, parse_reset_time_detail
-from sandbox_executor.quota_park import RECORD_TIME_FORMAT, RESUME_MARGIN, resume_wording
+from sandbox_executor.quota_park import RECORD_TIME_FORMAT, RESUME_MARGIN, recorded_unknown_zone, resume_wording
 
 logger = logging.getLogger(__name__)
 
@@ -78,6 +78,8 @@ def _named_reset_from_cooldown(agent: str, model: str) -> ResetTime:
     ) or preflight_cooldown.read_active_marker(preflight_cooldown.model_marker_path(agent, model))
     if marker is None:
         return ResetTime()
+    if (unknown_zone := recorded_unknown_zone(marker.output_excerpt)) is not None:
+        return ResetTime(unknown_zone=unknown_zone)
     return parse_reset_time_detail(marker.output_excerpt, datetime.fromtimestamp(marker.recorded_at, UTC))
 
 

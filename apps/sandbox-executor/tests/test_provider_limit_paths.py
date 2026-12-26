@@ -194,6 +194,23 @@ def test_a_launch_step_down_names_a_time_zone_that_cannot_be_read(launch: _Stubb
     )
 
 
+def test_a_relaunch_during_the_cooldown_still_names_the_time_zone_that_cannot_be_read(
+    launch: _StubbedFlow, capsys: pytest.CaptureFixture[str]
+) -> None:
+    launch.answer_quota(claude_fable_5_2=f"{FABLE_LIMIT} - resets 5:40pm (IST)")
+    launch.run("claude", FABLE)
+    first_launch_output = capsys.readouterr().err
+
+    launch.run("claude", FABLE)
+
+    expected_line = (
+        f"{STEP_DOWN_PREFIX} claude / {FABLE} is out of quota "
+        f"(unknown timezone 'IST' (no reset time could be read)); continuing on {OPUS_5_6}."
+    )
+    assert expected_line in first_launch_output
+    assert expected_line in capsys.readouterr().err
+
+
 def _run_while_the_limit_resets_during_the_wait(
     launch: _StubbedFlow, monkeypatch: pytest.MonkeyPatch, resumed: FlowContext | None = None
 ) -> list[float]:

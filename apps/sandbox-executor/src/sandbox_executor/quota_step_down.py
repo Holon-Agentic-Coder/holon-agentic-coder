@@ -140,7 +140,11 @@ def _out_of_cooldown(context: StepDownTarget, moment: datetime) -> Callable[[str
 
 def _record_exhausted_model(exhausted: ExhaustedRunner, stop: QuotaStop, moment: datetime) -> None:
     seconds_to_reset = (stop.reset_at - moment).total_seconds() if stop.reset_at is not None else 0.0
-    cause = f"quota (resets {stop.reset_at.strftime(RENDERED_RESET_FORMAT)})" if stop.reset_at else "quota"
+    cause = "quota"
+    if stop.reset_at is not None:
+        cause = f"quota (resets {stop.reset_at.strftime(RENDERED_RESET_FORMAT)})"
+    elif stop.unknown_zone is not None:
+        cause = f"quota (unknown timezone: {stop.unknown_zone})"
     record_model_cooldown(
         exhausted.agent,
         exhausted.model,

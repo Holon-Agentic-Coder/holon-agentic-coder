@@ -27,6 +27,7 @@ _RENDERED_QUOTA_CAUSE = re.compile(
     r"\b(?:exited with|exit) code -?\d+ "
     r"\(quota(?: \((?:resets (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}Z)|unknown timezone: ([^)]+))\))?[):]"
 )
+_RECORDED_UNKNOWN_ZONE = re.compile(r"quota \(unknown timezone: (.+)\)")
 
 
 @dataclass(frozen=True)
@@ -60,6 +61,11 @@ def read_quota_stop(engine_text: object) -> QuotaStop | None:
         cause_tail.startswith(f": {ACCOUNT_WIDE_MARKER}"),
         match.group(2),
     )
+
+
+def recorded_unknown_zone(cooldown_text: str) -> str | None:
+    match = _RECORDED_UNKNOWN_ZONE.fullmatch(cooldown_text)
+    return match.group(1) if match is not None else None
 
 
 def _parsed_reset(stamp: str | None) -> datetime | None:

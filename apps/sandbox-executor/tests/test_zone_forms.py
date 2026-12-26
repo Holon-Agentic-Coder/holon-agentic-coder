@@ -299,6 +299,13 @@ def test_a_dated_reset_with_a_past_year_names_no_reset_time():
         "resets 9am AEDT on 28 Dec",
         "resets 9am AEDT, Mon, Dec 28",
         "resets 9am AEDT 2026-12-28",
+        "resets 9am AEDT on Dec. 28",
+        "resets 9am on Dec. 28 AEDT",
+        "resets 9am AEDT on the 28th of December",
+        "resets 9am (AEDT, Melbourne) on Monday",
+        "resets 9am AEDT (UTC+11) on Monday",
+        "resets 9am AEDT this coming Monday",
+        "resets 9am in the AEDT timezone on Monday",
     ],
 )
 def test_a_day_before_or_behind_the_zone_is_kept(text):
@@ -313,10 +320,37 @@ def test_a_day_before_or_behind_the_zone_is_kept(text):
         "resets 9am AEDT on 12/28",
         "resets 9am AEDT in 2 days",
         "resets 9am AEDT next week",
+        "resets 9am AEDT next month",
+        "resets 9am AEDT on 28.12.2026",
+        "resets 9am on 28.12.2026 AEDT",
+        "resets 28.12.2026 9am AEDT",
+        "resets 9am AEDT 28.12.",
+        "resets 9am AEDT 12/28/2026",
+        "resets 9am AEDT 28-12-2026",
+        "resets 9am AEDT in three days",
+        "resets 9am (AEDT) in a couple of days",
     ],
 )
 def test_a_day_that_cannot_be_read_names_no_reset_instead_of_an_earlier_one(text):
     assert parse_reset_time_detail(text, NOW) == ResetTime()
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "resets 5:40pm (Australia/Melbourne), weekly limit resets Monday 9am",
+        "resets 5:40pm (Australia/Melbourne) and the weekly quota on Monday",
+        "resets 5:40pm (Australia/Melbourne), weekly limit resets 28.12.2026",
+        "resets 5:40pm (Australia/Melbourne) (attempt 1/3)",
+        "resets 5:40pm (Australia/Melbourne) (1/3)",
+        "resets 5:40pm (Australia/Melbourne), attempt 1/3",
+        "resets 5:40pm (Australia/Melbourne), 3rd attempt",
+        "resets 5:40pm (Australia/Melbourne), 45/45 messages used",
+        "resets 5:40pm (Australia/Melbourne), 3/5 messages used",
+    ],
+)
+def test_a_second_limit_or_a_counter_behind_a_reset_does_not_move_it(text):
+    assert parse_reset_time_detail(text, NOW) == ResetTime(reset_at=datetime(2026, 12, 26, 6, 40, tzinfo=UTC))
 
 
 def test_a_day_in_the_next_sentence_does_not_move_the_reset():

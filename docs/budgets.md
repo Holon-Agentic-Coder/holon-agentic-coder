@@ -227,14 +227,16 @@ A model limit may also carry a version in the name (for example `You've reached 
 date may stand before or after the clock, put the day or the month first and name the year
 (`28 December 2026, 9am AEDT`, `2026-12-28 09:00 AEDT`), and the clock may carry seconds (`09:00:00 AEDT`). A zone may
 follow a separator or a few words (`9am sharp AEDT`, `9am (AEDT, Melbourne)`, `9am Beijing Time`). A weekday or date may
-also follow the zone (`9am AEDT on Monday`), and one that cannot be read (`9am AEDT on the 28th`) gives no reset time
-rather than an earlier one. A reset that names no zone is taken as UTC; a zone that cannot be read, a zone named later
-on the line that was not used, wording that only speaks of one (`your time`, `in the Sydney timezone`), or an ambiguous
-abbreviation such as `IST` or `CST`, gives no reset time and reports the zone as unknown rather than reading it as UTC.
-A relative reset may carry a decimal amount (`try again in 20.5s`) and may be written `Retry-After: 30`,
-`retry after 30` or `retryAfter: 30`; a retry-after of `0` names a reset that is already due. A duration is a reset only
-after reset wording such as `retry in`, `resets in`, `try again in` or `try again after`, so an elapsed time such as
-`failed after 30s` names none.
+also stand directly behind the zone (`9am AEDT on Monday`), and one that cannot be read (`9am AEDT on the 28th`,
+`28.12.2026`, `in three days`) gives no reset time rather than an earlier one. A counter (`attempt 1/3`,
+`45/45 messages used`) or a second limit later in the sentence (`weekly limit resets Monday 9am`) does not move the
+reset. A reset that names no zone is taken as UTC; a zone that cannot be read, a zone named later on the line that was
+not used, wording that only speaks of one (`your time`, `in the Sydney timezone`), or an ambiguous abbreviation such as
+`IST` or `CST`, gives no reset time and reports the zone as unknown rather than reading it as UTC. A relative reset may
+carry a decimal amount (`try again in 20.5s`) and may be written `Retry-After: 30`, `retry after 30` or
+`retryAfter: 30`; a retry-after of `0` names a reset that is already due. A duration is a reset only after reset wording
+such as `retry in`, `resets in`, `try again in` or `try again after`, so an elapsed time such as `failed after 30s`
+names none.
 
 Whether a failed turn or probe stopped on a limit is decided strictly by the runner's own structured error field (for
 example Claude JSON `is_error`) or its final error line (plus the immediately preceding `AGY_ERROR:` / individual quota
@@ -242,13 +244,14 @@ lines when the final line is a standalone reset continuation). A turn that exite
 sentence quoted earlier in test output, a diff, a log or review text decides nothing even when it appears among the last
 lines of error output before another error. In that error text any wording counts as a limit, except wording that only
 mentions one: a quoted, asserted or reviewed limit sentence, a name such as `check_rate_limit`, or a limit followed by
-words such as `test`, `message` or `is what`. The model's own last reply line counts only when it opens like a provider
-message. Scope and reset come from the opening line of the error field and a reset line directly below it, so a limit
-sentence quoted further down changes neither. Whether a stored ledger failure row counts as an infrastructure failure in
-calibration is decided only by engine-recorded limit-stop markers (`quota_park`, `limit_wait`, `parked_quota`) or the
-engine's own rendered quota/infrastructure causes, never by limit wording found in free-text failure summaries. The
-engine's `PR create failed for` cause is such a cause when GitHub answered with `API rate limit exceeded`, a
-`secondary rate limit` or HTTP `429`.
+words such as `test`, `message` or `is what`. An error label that names the failed work (`Review failed:`) still states
+a limit, while one that says where a text was found (`Failure in the review text:`) only mentions it. The model's own
+last reply line counts only when it opens like a provider message. Scope and reset come from the opening line of the
+error field and a reset line directly below it, so a limit sentence quoted further down changes neither. Whether a
+stored ledger failure row counts as an infrastructure failure in calibration is decided only by engine-recorded
+limit-stop markers (`quota_park`, `limit_wait`, `parked_quota`) or the engine's own rendered quota/infrastructure
+causes, never by limit wording found in free-text failure summaries. The engine's `PR create failed for` cause is such a
+cause when GitHub answered with `API rate limit exceeded`, a `secondary rate limit` or HTTP `429`.
 
 A sign-in failure in the error text outranks a limit named beside it, for a stage turn, a reviewer and the calibration
 retry alike: the failure is an authentication failure, and nothing waits or steps down. A reply that only mentions a

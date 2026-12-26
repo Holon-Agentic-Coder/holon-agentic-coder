@@ -15,27 +15,24 @@ JUDGED_TAIL_LINES = 8
 
 _ESTABLISHED_WORDING = (
     re.compile(
-        r"(?:HTTP|status|code|error)[\s:=]*429\b|\b429\b\W*(?:too\s+many|quota|rate(?:[\s_-]?limit(?:ed)?)?|resource(?:[\s_-]exhausted)?)|RESOURCE_EXHAUSTED"
+        r"(?i)(?:HTTP|status|code|error)[\s:=]*429\b|\b429\b\W*(?:too\s+many|quota|rate(?:[\s_-]?limit(?:ed)?)?|resource(?:[\s_-]exhausted)?)|RESOURCE_EXHAUSTED"
         r"|quota\s+(?:exceeded|exhausted)|exceeded\s+(?:your|the)\s+(?:current\s+)?quota"
         r"|rate[\s_-]?limit(?:ed)?|too\s+many\s+requests|usage\s+limit|temporarily\s+limiting\s+requests"
-        r"|spend(?:ing)?\s+limit|billing\s+(?:hard\s+)?limit|credit\s+balance\s+is\s+too\s+low|out\s+of\s+credits",
-        re.IGNORECASE,
+        r"|spend(?:ing)?\s+limit|billing\s+(?:hard\s+)?limit|credit\s+balance\s+is\s+too\s+low|out\s+of\s+credits"
     ),
 )
 _WINDOW_LIMIT_RE = re.compile(r"\b(?:session|daily|weekly)[\s-]limit", re.IGNORECASE)
 _FAMILIES_PATTERN = "|".join(CLAUDE_MODEL_FAMILIES)
 _VERSION_PATTERN = r"\d+(?:\.\d+)*"
 _MODEL_FAMILY_LIMIT_RE = re.compile(
-    rf"\b(?:(?:hit|reached)\s+your\s+(?:{_FAMILIES_PATTERN})(?:\s+{_VERSION_PATTERN})?"
-    rf"|(?:{_FAMILIES_PATTERN})\s+{_VERSION_PATTERN})\s+limit\b",
-    re.IGNORECASE,
+    rf"(?i)\b(?:(?:hit|reached)\s+your\s+(?:{_FAMILIES_PATTERN})(?:\s+{_VERSION_PATTERN})?"
+    rf"|(?:{_FAMILIES_PATTERN})\s+{_VERSION_PATTERN})\s+limit\b"
 )
 _ADDED_WORDING = (_WINDOW_LIMIT_RE, _MODEL_FAMILY_LIMIT_RE, re.compile(r"\busage-limit", re.IGNORECASE))
 _ALL_WORDING = (*_ESTABLISHED_WORDING, *_ADDED_WORDING)
 
 _EXPLICIT_MODEL_LIMIT_RE = re.compile(
-    r"for\s+this\s+model|\bmodel(?:'s)?\s+(?:spend|spending|rate|usage|token)\s+limit|per-model\s+limit",
-    re.IGNORECASE,
+    r"(?i)for\s+this\s+model|\bmodel(?:'s)?\s+(?:spend|spending|rate|usage|token)\s+limit|per-model\s+limit"
 )
 _SWITCH_MODEL_HINT_RE = re.compile(r"switch\s+to\s+(?:another|a\s+different)\s+model", re.IGNORECASE)
 _ACCOUNT_WORDING = (
@@ -49,9 +46,8 @@ _ACCOUNT_WORDING = (
 )
 
 _STANDALONE_RESET_LINE_RE = re.compile(
-    r"^\s*(?:please\s+|(?:your\s+|the\s+)?(?:limit|quota|usage)\s+(?:will\s+)?)?"
-    r"(?:resets?|retry[-_\s]?after|try\s+again|available)\b",
-    re.IGNORECASE,
+    r"(?i)^\s*(?:please\s+|(?:your\s+|the\s+)?(?:limit|quota|usage)\s+(?:will\s+)?)?"
+    r"(?:resets?|retry[-_\s]?after|try\s+again|available)\b"
 )
 _AGY_ERROR_PREFIX = "AGY_ERROR:"
 _INDIVIDUAL_QUOTA_PREFIX = "error: individual quota reached"
@@ -60,23 +56,28 @@ _JSON_DECODER = json.JSONDecoder()
 # why: a runner words its limit messages freely, so its own error text is refused only when the words before the limit
 # why: show a mention: a review, a test, a bug in code, a negation or the front of a longer name.
 _MENTION_RE = re.compile(
-    r"\b(?:review|(?:py|unit)?tests?\b|testing|tested|assert|mention|treat|ignor|describ|documentation)\w*"
+    r"(?i)\b(?:review|(?:py|unit)?tests?\b|testing|tested|assert|mention|treat|ignor|describ|documentation)\w*"
     r"|\b(?:sentence|wording|phrase|string|literal|regex|pattern|quot(?:e[sd]?|ing)|noted|notes|says|said|examples?"
     r"|expect(?:s|ed|ing)?|diff|docs?|docstrings?|comments?|findings?|summary|fixtures?|mock(?:s|ed)?|stubs?|prints?"
     r"|handl(?:es?|ed|ing)|pars(?:es?|ed|er|ing)|covers|adds|added|removes|removed|why|whether|where)\b"
     r"|\btext\b(?!-)|\b(?:a|the|this|that)\s+messages?\b(?!\s*[:=])"
+    r"|\b(?:in|inside|within|find|match)\s+(?:(?:an?|the|this|that)\s+)?messages?\b"
     r"|\b(?:assertion|type|value|attribute|name|key|index|import|syntax)(?:error|exception)\b"
-    r"|\b(?:(?:no|not|without|never|isnt|wasnt)(?:\s+(?:an?|any|the|your))?\s*|non-?)$",
-    re.IGNORECASE,
+    r"|\b(?:(?:no|not|without|never|isnt|wasnt)(?:\s+(?:an?|any|the|your))?\s*|non-?)$"
 )
 # why: an error label may name the work that failed, such as "Review failed:"; that work is no mention of a limit.
 _ERROR_LABEL_RE = re.compile(
     r"(?i)(?:(?<=[:\]])|^)\s*(?:(?:error|failure|failed|unable|cannot|could\s+not)\b[^:\]]*"
     r"|(?:[\w-]+\s+){1,4}(?<!\ban\s)(?<!\ba\s)(?<!\bthe\s)(?<!\bthis\s)(?:error|failure|failed)\s*):"
 )
+# why: only a word that names the failed work is dropped; "in the review" or "with the text" introduces a quote.
 _FAILED_WORK_RE = re.compile(
-    r"(?i)\b(?:review(?:s|ers?|ing)?|handling(?=\s+\w)|pars(?:er|ing)|testing|describing|documentation|docs?|diff|summary"
-    r"|comments?|findings?|messages?|text)\b"
+    r"(?i)\breviewing\b|\b(?:to|during|while)\s+(?:(?:the|code)\s+)*review\b"
+    r"|\breview(?:er)?s?(?=\s+(?:(?:agent|pass|process|run|stage|step|turn)\b|(?:error|failure|failed)\s*:))"
+    r"|\b(?:fetch|download|post|send|submitt?|publish|upload|generat|creat|run|start|complet|finish)(?:e|n?ing)?\s+"
+    r"(?:(?:an?|the|code|pr|review|reviewer)\s+)*(?:comments?|diff|docs?|documentation|findings?|messages?"
+    r"|review(?:er)?s?|summary)\b"
+    r"|\b(?:handling|pars(?:er|ing)|testing|describing)\b(?=\s+\w)(?!\s+(?:\w+\s+)?messages?\b)"
 )
 _ATTACHED_NAME_RE = re.compile(r"[\w-]*[_-]$")
 _ATTACHED_WORD_RE = re.compile(
@@ -112,12 +113,11 @@ _PATH_SEPARATORS = ("/", "\\", ".")
 # why: wording that runs on into a longer name or into the subject of a bug, such as rate_limit_wait.py or rate limit
 # why: handling, names a file, a symbol or a piece of code, not a limit.
 _NAME_TAIL_RE = re.compile(
-    r"(?:ed|s|ing)?(?:_?(?:error|exceeded|reached|exception))?(?![\w/\\-]|\.\w)"
+    r"(?i)(?:ed|s|ing)?(?:_?(?:error|exceeded|reached|exception))?(?![\w/\\-]|\.\w)"
     r"(?!\s+(?:(?:error|exceeded|reached)\s+)?(?:tests?(?:\b|_)|(?:handling|handler|parser|parsing|checks?|rules?"
     r"|detection|patterns?|classifier|logic|wording|sentence|text)\b|messages?\b(?!\s*:)"
     r"|wait(?:s|ing)?\b(?!\s+(?:time\b|until\b|for\b|and\b|an?\b|\d))"
-    r"|(?:is|are|was|were)\s+(?:not|never|the|an?|what|missing|wrong|(?!exceed|reach|exhaust)[a-z]+ed)\b))",
-    re.IGNORECASE,
+    r"|(?:is|are|was|were)\s+(?:not|never|the|an?|what|missing|wrong|(?!exceed|reach|exhaust)[a-z]+ed)\b))"
 )
 # why: single-quote delimiters exclude apostrophes between word chars so contractions like You've or org's stay intact.
 _QUOTED_SPAN_RE = re.compile(

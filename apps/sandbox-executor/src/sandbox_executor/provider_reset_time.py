@@ -10,15 +10,14 @@ _UNIT_SECONDS = {"h": 3600, "m": 60, "s": 1}
 _AMOUNT = r"\d{1,6}(?:\.\d+)?"
 # why: a number that runs on into a date or a clock time is a stamp for the other readers, not a count of seconds.
 _RETRY_AFTER_RE = re.compile(
-    rf"retry[-_\s]?after\W+({_AMOUNT})(?![-:.]?\d)\s*(?P<unit>{_HOURS}|{_MINUTES}|{_SECONDS})?\b", re.IGNORECASE
+    rf"(?i)retry[-_\s]?after\W+({_AMOUNT})(?![-:.]?\d)\s*(?P<unit>{_HOURS}|{_MINUTES}|{_SECONDS})?\b"
 )
 # why: a duration counts only after reset wording, so an elapsed time such as "failed after 30s" is never a reset.
 _RELATIVE_RE = re.compile(
-    r"\b(?:(?:retry|resets?|try\s+again|available|wait|cooldown)[^\n]{0,40}?\bin"
+    r"(?i)\b(?:(?:retry|resets?|try\s+again|available|wait|cooldown)[^\n]{0,40}?\bin"
     r"|(?:resets?|try\s+again|available(?:\s+again)?)\s+after)\s+"
     rf"(?={_AMOUNT}\s*[hms])(?:({_AMOUNT})\s*(?:{_HOURS}))?\s*(?:({_AMOUNT})\s*(?:{_MINUTES}))?\s*"
-    rf"(?:({_AMOUNT})\s*(?:{_SECONDS}))?\b",
-    re.IGNORECASE,
+    rf"(?:({_AMOUNT})\s*(?:{_SECONDS}))?\b"
 )
 _MONTHS = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
 _MONTH_NAMES_PATTERN = rf"(?:{'|'.join(_MONTHS)})(?:r?uary|ch|il|[ey]|ust|t(?:ember)?|(?:o|em)ber)?"
@@ -58,13 +57,12 @@ _AMBIGUOUS_ABBREVS = frozenset({"ist", "cst", "bst", "ast"})
 _PROSE_ABBREVS = frozenset({"wet", "west"})
 # why: a sentence may run on after the time; any word that is not one of these is a written zone and never read as UTC.
 _PROSE_WORD_RE = re.compile(
-    r"a|again|also|an|and|any|are|as|ask|before|but|by|check|click|contact|daily|done|due|each|every|first|for"
-    r"|from|go|if|increase|is|it|its|later|learn|limit|log|login|manage|monthly|more|next|no|not|now|ok|on|once|or"
-    r"|per|please|purchase|raise|request|rerun|resume|retry|run|see|sharp|since|so|soon|start|switch|the|then|this"
-    r"|to|today|tomorrow|tonight|try|until|unless|update|upgrade|use|via|view|visit|wait|we|weekly|when|which|while"
-    r"|will|with|you|your|http|https|get|post|put|alert|error|errors|fatal|info|warn|warning|debug|code|status"
-    r"|ai|am|api|be|cli|faq|gpt|id|ids|ide|json|llm|may|of|pm|sdk|url",
-    re.IGNORECASE,
+    r"(?i:a|again|also|an|and|any|are|as|ask|at|before|but|by|check|click|contact|daily|done|due|each|every|first|for|from"
+    r"|go|if|in|increase|is|it|its|later|learn|limit|log|login|manage|monthly|more|next|no|not|now|ok|on|once|or|per"
+    r"|please|purchase|raise|request|rerun|resume|retry|run|see|sharp|since|so|soon|start|switch|the|then|this|to"
+    r"|today|tomorrow|tonight|try|until|unless|update|upgrade|use|via|view|visit|wait|we|weekly|when|which|while|will"
+    r"|with|you|your|http|https|get|post|put|alert|error|errors|fatal|info|warn|warning|debug|code|status|ai|am|api|be"
+    r"|cli|faq|gpt|id|ids|ide|json|llm|may|of|pm|sdk|url)"
 )
 _NO_ZONE_WORD_RE = re.compile(rf"{_PROSE_WORD_RE.pattern}|(?!beijing)[a-z]+(?:ing|ed)", re.IGNORECASE)
 _DATE_KEYS = frozenset({"month", "last_month", "iso_date"})
@@ -73,13 +71,12 @@ _NUMERIC_OFFSET_RE = re.compile(r"^(?:UTC|GMT)?([+-])(?:(\d{2})(\d{2})|(\d{1,2})
 _DOTTED_ABBREV_RE = re.compile(r"(?<![\w.])(?!(?:[ap]\.m|e\.g|i\.e)\b)[a-z](?:\.[a-z])+\b\.?", re.I)
 # why: a zone may follow the time after a comma, a dash or a connecting word, in brackets, attached, and in any case.
 _ZONE_CANDIDATE_RE = re.compile(
-    r"[ \t]*(?:[,/|][ \t]*)?(?:(?:tomorrow|today|tonight|daily|(?:every|each)[ \t]+day|hours|hrs|sharp|in|at|by)\b"
+    r"(?i)[ \t]*(?:[,/|][ \t]*)?(?:(?:tomorrow|today|tonight|daily|(?:every|each)[ \t]+day|hours|hrs|sharp|in|at|by)\b"
     r"[ \t]*(?:,[ \t]*)?)*"
     r"(?:(?P<offset>(?:(?:UTC|GMT)[ \t]*[+-][ \t]*|[+-])\d+(?:[:.]\d+)?|[+-][ \t]+\d{1,2}:\d{2})(?![A-Za-z0-9_])"
     r"|(?:[\u2014-][ \t]*)?(?:[(\[][ \t]*(?P<bracketed>[^()\[\]\n]+?)[ \t]*[)\]]"
     r"|(?P<region>[A-Za-z][A-Za-z0-9_+-]*(?:/[A-Za-z0-9_+-]+)+|[A-Za-z]{2,5}\d{1,2}[A-Za-z]{2,5})(?![A-Za-z0-9_/])"
-    r"|(?P<words>[A-Za-z]+(?:[ \t]+[A-Za-z]+){0,4})(?![A-Za-z0-9_]|\.\w)))",
-    re.IGNORECASE,
+    r"|(?P<words>[A-Za-z]+(?:[ \t]+[A-Za-z]+){0,4})(?![A-Za-z0-9_]|\.\w)))"
 )
 _NAMED_ZONES_PATTERN = "|".join(sorted({*_KNOWN_ZONES, *_AMBIGUOUS_ABBREVS} - {"z", *_PROSE_ABBREVS}, key=len)[::-1])
 # why: a zone written anywhere later on the line still belongs to the reset, so UTC needs a line without one.
@@ -97,9 +94,7 @@ _ZONE_WORDING_RE = re.compile(
 )
 _NAMES_A_ZONE_NEXT_RE = re.compile(r"\b(?:in|times?|(?:time)?zone)\W+(?:(?:is|are)\W+)?$", re.IGNORECASE)
 _CLOCK_IN_BRACKETS_RE = re.compile(r"\b\d{1,2}(?::\d{2})?[ \t]*[ap]\.?m\b", re.IGNORECASE)
-_DURATION_WORD_RE = re.compile(
-    rf"(?i)~?\d+(?:\.\d+)?(?:{_HOURS}|{_MINUTES}|{_SECONDS}|d)?|in|at|days?|{_HOURS}|{_MINUTES}"
-)
+_DURATION_WORD_RE = re.compile(rf"(?i)~?\d+(?:\.\d+)?(?:{_HOURS}|{_MINUTES}|{_SECONDS}|d)?|days?|{_HOURS}|{_MINUTES}")
 _RESET_WORDING_BEFORE_STAMP_RE = re.compile(
     r"\b(?:reset|retry|again|available|until|after)\w*\W{0,4}(?:(?:at|on|by|time|is|will|be)\W{0,4}){0,3}$", re.I
 )
@@ -119,15 +114,25 @@ def _date_pattern(prefix: str) -> str:
 
 # why: the hour may not run on into digits, a dash or a slash, so a date after "resets at" is never read as a clock.
 _CLOCK_RE = re.compile(
-    rf"resets?\s+(?:{_date_pattern('')}(?:,\s*|\s+))?(?:at\s+)?"
-    r"(?P<hour>\d{1,2})(?![\d/]|-\d)(?:[:.](?P<minute>\d{2})(?!\d)(?::(?P<second>\d{2})(?:\.\d+)?)?)?"
+    rf"(?i)resets?\s+(?:{_date_pattern('')}(?:,\s*|\s+))?(?:at\s+)?"
+    r"(?P<hour>\d{1,2})(?![\d/]|-\d|\.\d+\.)(?:[:.](?P<minute>\d{2})(?!\d)(?::(?P<second>\d{2})(?:\.\d+)?)?)?"
     r"(?:[ \t]*o['\u2019]?clock\b)?(?:[ \t]*(?P<meridiem>[ap]m|[ap]\.m\b\.?))?"
-    rf"(?:(?:[ \t]*,[ \t]*|[ \t]+){_date_pattern('post_')}(?![A-Za-z\d]))?",
-    re.IGNORECASE,
+    rf"(?:(?:[ \t]*,[ \t]*|[ \t]+){_date_pattern('post_')}(?![A-Za-z\d]))?"
 )
-_DATE_RE = re.compile(rf"(?<![\w/.-]){_date_pattern('')}(?![A-Za-z\d])", re.IGNORECASE)
-_UNREAD_DATE_RE = re.compile(
-    r"(?i)\b(?:\d{1,2}(?:st|nd|rd|th)|\d{1,2}/\d{1,2}|in[ \t]+(?:\d+|an?)[ \t]+(?:day|week)s?|next[ \t]+week)\b"
+_DAY_GAP_PATTERN = (
+    r"[ \t]*(?:\([^()]*\)[ \t]*)??(?:[)\]][ \t]*)?(?![ \t,]*[(\[]\d+/\d+[)\]])(?:[,(\[-][ \t]*){0,2}"
+    r"(?:(?:time(?:[ \t-]?zone)?|sharp|again|this|next|the|on|coming|following)\b[ \t,]*)*?"
+)
+_DATE_BEHIND_RE = re.compile(
+    rf"(?i){_DAY_GAP_PATTERN}(?={_WEEKDAY_NAMES_PATTERN}|{_MONTH_NAMES_PATTERN}|\d){_date_pattern('')}(?![A-Za-z\d])"
+)
+# why: a number in front of a noun, such as "3/5 messages used" or "3rd attempt", counts something and is no day.
+_UNREAD_DAY_BEHIND_RE = re.compile(
+    rf"(?i){_DAY_GAP_PATTERN}(?:on[ \t]+(?:the[ \t]+)?\d|(?:next[ \t]+(?:week|month)|day[ \t]+after)\b"
+    r"|in[ \t]+(?:[\w-]+[ \t]+){1,4}?(?:day|week|month)s?\b"
+    r"|(?:\d{1,2}\.\d{1,2}\.(?:\d{2,4})?|\d{1,2}([/-])\d{1,2}\1\d{2,4}|\d{4}([/.])\d{1,2}\2\d{1,2})(?![\w/])"
+    r"|(?:\d{1,2}(?:st|nd|rd|th)|(?:3[01]|[012]?\d)/(?:3[01]|[012]?\d))(?![\w/])"
+    rf"(?![ \t]+(?!(?:{_PROSE_WORD_RE.pattern}|{_NAMED_ZONES_PATTERN})\b)(?-i:[a-z])))"
 )
 
 
@@ -139,16 +144,13 @@ class ResetTime:
 
 def parse_reset_time_detail(text: str, now: datetime) -> ResetTime:
     text = _DOTTED_ABBREV_RE.sub(lambda found: found.group().replace(".", ""), text.translate(_DASHES_TO_MINUS))
-    relative_reset = _relative_reset(text, now)
     # why: a retry-after of zero names a reset that is already due, which is not the same as naming none.
-    if relative_reset is not None and relative_reset >= now:
+    if (relative_reset := _relative_reset(text, now)) is not None and relative_reset >= now:
         return ResetTime(reset_at=relative_reset)
-    iso_reset = _iso_reset(text, now)
-    if iso_reset.reset_at is not None and iso_reset.reset_at >= now:
-        return iso_reset
-    clock_reset = _clock_reset(text, now)
-    if clock_reset.reset_at is not None and clock_reset.reset_at >= now:
-        return clock_reset
+    iso_reset, clock_reset = _iso_reset(text, now), _clock_reset(text, now)
+    for named in (iso_reset, clock_reset):
+        if named.reset_at is not None and named.reset_at >= now:
+            return named
     return ResetTime(unknown_zone=clock_reset.unknown_zone or iso_reset.unknown_zone)
 
 
@@ -158,8 +160,7 @@ def parse_reset_time(text: str, now: datetime) -> datetime | None:
 
 
 def _relative_reset(text: str, now: datetime) -> datetime | None:
-    retry_after_match = _RETRY_AFTER_RE.search(text)
-    if retry_after_match:
+    if retry_after_match := _RETRY_AFTER_RE.search(text):
         unit_seconds = _UNIT_SECONDS[(retry_after_match.group("unit") or "s")[0].lower()]
         return now + timedelta(seconds=float(retry_after_match.group(1)) * unit_seconds)
     for candidate in _RELATIVE_RE.finditer(text):
@@ -179,9 +180,8 @@ def _iso_reset(text: str, now: datetime) -> ResetTime:
         if match.group("embedded_tz"):
             resolved_zone, unknown_zone = _resolve_zone(match.group("embedded_tz"))
         else:
-            line_start = text.rfind("\n", 0, match.start()) + 1
-            after_reset_wording = _RESET_WORDING_BEFORE_STAMP_RE.search(text, line_start, match.start()) is not None
-            resolved_zone, unknown_zone = _written_zone(text, match.end(), after_reset_wording)
+            before = _RESET_WORDING_BEFORE_STAMP_RE.search(text[: match.start()].rpartition("\n")[2])
+            resolved_zone, unknown_zone = _written_zone(text, match.end(), before is not None)
         if resolved_zone is None:
             first_unknown = first_unknown or unknown_zone
             continue
@@ -192,8 +192,7 @@ def _iso_reset(text: str, now: datetime) -> ResetTime:
 
 
 def _parse_numeric_offset(zone: str) -> tzinfo | None:
-    match = _NUMERIC_OFFSET_RE.match(zone)
-    if not match:
+    if not (match := _NUMERIC_OFFSET_RE.match(zone)):
         return None
     hours = int(match.group(2) or match.group(4))
     minutes = int(match.group(3) or match.group(5) or round(float(f"0.{match.group(6) or 0}") * 60))
@@ -211,17 +210,13 @@ def _region_zone(name: str) -> tzinfo | None:
 
 
 def _resolve_zone(name: str) -> tuple[tzinfo | None, str | None]:
-    resolved = (
-        _parse_numeric_offset("".join(name.split()))
-        or _KNOWN_ZONES.get(" ".join(name.lower().split()))
-        or _region_zone(name)
-    )
+    known = _KNOWN_ZONES.get(" ".join(name.lower().split()))
+    resolved = known or _parse_numeric_offset("".join(name.split())) or _region_zone(name)
     return (resolved, None) if resolved is not None else (None, name)
 
 
 def _zone_in_words(words: list[str]) -> tuple[tzinfo | None, str | None]:
-    first = words[0]
-    lowered = [word.lower() for word in words]
+    first, lowered = words[0], [word.lower() for word in words]
     if lowered[0] == "timezone" or lowered[:2] == ["time", "zone"]:
         return None, None
     if lowered[0] in _AMBIGUOUS_ABBREVS:
@@ -234,8 +229,7 @@ def _zone_in_words(words: list[str]) -> tuple[tzinfo | None, str | None]:
         if not any(_PROSE_WORD_RE.fullmatch(word) for word in phrase):
             return _resolve_zone(" ".join(phrase))
     zone_end = next((index for index, word in enumerate(words) if _NO_ZONE_WORD_RE.fullmatch(word)), len(words))
-    zone_words = words[:zone_end]
-    return _resolve_zone(" ".join(zone_words)) if zone_words else (None, None)
+    return _resolve_zone(" ".join(words[:zone_end])) if zone_end else (None, None)
 
 
 def _later_zone(token: re.Match[str]) -> tuple[tzinfo | None, str | None]:
@@ -309,7 +303,8 @@ def _dated_clock_target(local_now: datetime, stated: dict[str, str], clock: time
         return None
 
 
-def _next_clock_target(local_now: datetime, weekday_name: str | None, clock: time) -> datetime:
+def _next_clock_target(local_now: datetime, stated: dict[str, str], clock: time) -> datetime:
+    weekday_name = stated.get("weekday")
     days_ahead = (_WEEKDAYS.index(weekday_name[:3].lower()) - local_now.weekday()) % 7 if weekday_name else 0
     candidate = datetime.combine(local_now.date() + timedelta(days=days_ahead), clock, local_now.tzinfo)
     return candidate if candidate > local_now else candidate + timedelta(days=7 if weekday_name else 1)
@@ -317,13 +312,24 @@ def _next_clock_target(local_now: datetime, weekday_name: str | None, clock: tim
 
 def _clock_time(match: re.Match[str]) -> time | None:
     hour = int(match.group("hour"))
-    meridiem = match.group("meridiem")
-    if meridiem:
+    if meridiem := match.group("meridiem"):
         hour = hour % 12 + (12 if meridiem.lower().startswith("p") else 0)
     try:
         return time(hour, int(match.group("minute") or 0), int(match.group("second") or 0))
     except ValueError:
         return None
+
+
+# why: a day behind the zone that cannot be read must not give an earlier reset, and a second limit has its own day.
+def _day_behind_zone(text: str, time_end: int) -> dict[str, str] | None:
+    rest = re.split(r"(?i)[;\n]|\b(?:resets?|limits?|quota)\b", text[time_end:], maxsplit=1)[0]
+    zone = _ZONE_CANDIDATE_RE.match(rest)
+    zone_end = re.compile(r"[A-Za-z]+").match(rest, zone.start("words")) if zone and zone["words"] else zone
+    later_zones = (token for token in _LATER_ZONE_RE.finditer(rest) if _later_zone(token)[0] is not None)
+    ends = [0, *(found.end() for found in (zone_end, next(later_zones, None)) if found is not None)]
+    if found := next(filter(None, (_DATE_BEHIND_RE.match(rest, end) for end in ends)), None):
+        return {name: value for name, value in found.groupdict().items() if value}
+    return None if any(_UNREAD_DAY_BEHIND_RE.match(rest, end) for end in ends) else {}
 
 
 def _clock_reset(text: str, now: datetime) -> ResetTime:
@@ -337,14 +343,8 @@ def _clock_reset(text: str, now: datetime) -> ResetTime:
     local_now = now.astimezone(resolved_zone)
     stated = {name.removeprefix("post_"): value for name, value in match.groupdict().items() if value}
     if not stated.keys() & {"weekday", *_DATE_KEYS}:
-        # why: a day may also stand behind the zone, and a day that cannot be read must not give an earlier reset.
-        sentence = re.split(r"[;!?\n]|\.\s", text[match.end() :], maxsplit=1)[0]
-        dates = (found.groupdict() for found in _DATE_RE.finditer(sentence) if any(found.groups()))
-        stated = {name: value for name, value in next(dates, {}).items() if value}
-        if not stated and _UNREAD_DATE_RE.search(sentence):
-            return ResetTime()
-    if stated.keys() & _DATE_KEYS:
-        target = _dated_clock_target(local_now, stated, clock)
-    else:
-        target = _next_clock_target(local_now, stated.get("weekday"), clock)
+        stated = _day_behind_zone(text, match.end())
+    if stated is None:
+        return ResetTime()
+    target = (_dated_clock_target if stated.keys() & _DATE_KEYS else _next_clock_target)(local_now, stated, clock)
     return ResetTime(reset_at=target.astimezone(UTC) if target is not None else None)

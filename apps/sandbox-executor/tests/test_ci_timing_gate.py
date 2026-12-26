@@ -670,3 +670,70 @@ def test_check_ci_runtime_budget_exceeded(
     assert "### CI Runtime Budget Check: FAILED" in summary_text
     record_data = json.loads((tmp_path / "ci-timing" / "record.json").read_text(encoding="utf-8"))
     assert record_data["passed"] is False
+
+
+def test_per_shard_timing_baselines_are_isolated_from_unsharded_jobs(capsys: pytest.CaptureFixture[str]) -> None:
+    from scripts.ci_timing_shards import (
+        SURVIVAL_SHARD_JOB_PREFIX,
+        UNIT_UBUNTU_SHARD_JOB_PREFIX,
+        shard_timing_jobs,
+        survival_shard_timing_job,
+        unit_shard_timing_job,
+    )
+
+    unit_names = [
+        artefact_name("test-unit", job, "ubuntu-latest") for job in shard_timing_jobs(UNIT_UBUNTU_SHARD_JOB_PREFIX)
+    ]
+    survival_names = [
+        artefact_name("test-stress", job, "ubuntu-latest") for job in shard_timing_jobs(SURVIVAL_SHARD_JOB_PREFIX)
+    ]
+    assert len(set(unit_names)) == 3
+    assert len(set(survival_names)) == 3
+    assert artefact_name("test-unit", "unit", "ubuntu-latest") not in unit_names
+    assert artefact_name("test-stress", "workspace-survival", "ubuntu-latest") not in survival_names
+
+    shard_args = [
+        "compare",
+        "--workflow",
+        "test-unit",
+        "--job",
+        unit_shard_timing_job(2),
+        "--os",
+        "ubuntu-latest",
+        "--start",
+        str(1_000_000.0),
+        "--repo",
+        "owner/repo",
+    ]
+    baseline_by_name = {
+        artefact_name("test-unit", "unit", "ubuntu-latest"): [unit_timing_record(duration=765.0)] * 5,
+        artefact_name("test-unit", unit_shard_timing_job(2), "ubuntu-latest"): [
+            TimingRecord(job=unit_shard_timing_job(2), os="ubuntu-latest", workflow="test-unit", duration=200.0)
+        ]
+        * 5,
+    }
+    queried: list[str] = []
+
+    def per_name_fetcher(repo: str, name: str, runs: int) -> list[TimingRecord]:
+        queried.append(name)
+        return baseline_by_name.get(name, [])[:runs]
+
+    assert main(shard_args, clock=fixed_clock(420.0), fetcher=per_name_fetcher) == 1
+    assert queried == [artefact_name("test-unit", unit_shard_timing_job(2), "ubuntu-latest")]
+    assert "::error::Timing regression" in capsys.readouterr().out
+
+    cold_args = [
+        "compare",
+        "--workflow",
+        "test-stress",
+        "--job",
+        survival_shard_timing_job(1),
+        "--os",
+        "ubuntu-latest",
+        "--start",
+        str(1_000_000.0),
+        "--repo",
+        "owner/repo",
+    ]
+    assert main(cold_args, clock=fixed_clock(350.0), fetcher=per_name_fetcher) == 0
+    assert "::notice::Cold start" in capsys.readouterr().out

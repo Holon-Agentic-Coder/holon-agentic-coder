@@ -154,7 +154,7 @@ class BackgroundTestMeasurement:
 
     def result_for(self, head: str) -> BackgroundResult | None:
         if not self.measures(head):
-            self.stop()
+            self.close()
             return None
         self._consulted = True
         if self._result is not None:

@@ -39,7 +39,7 @@ from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.dispatch import _test_evidence
 from sandbox_executor.flow.github.adapter import PR_HEAD_TIMEOUT_SECONDS, GitHubAdapter
 from sandbox_executor.flow.review import background_test_measurement as background_run
-from sandbox_executor.flow.review.background_code_state import git_head
+from sandbox_executor.flow.review.background_code_state import git_head, same_code_state
 from sandbox_executor.flow.review.background_flaky_rerun import background_failure_loop, judge_flaky, judged_flaky_ids
 from sandbox_executor.flow.review.background_measurement_record import BackgroundResult, measurement_output
 from sandbox_executor.flow.review.background_stage_lifetime import ensure_stage_measurement, full_run_required
@@ -158,6 +158,7 @@ class _ReviewLocalTests:
         head = self._head() or "unknown"
         if head not in self._cache:
             background = self.background.result_for(head) if self.background is not None else None
+            self.background = self.background if background is not None else None
             measurement = background.measurement if background else run_measurement(self._repo_dir, **self.targeted())
             if (loop := self._loop_for(background, measurement)) is not None:
                 measurement = self._diagnosed(head, loop, measurement)
@@ -263,6 +264,8 @@ class _ReviewTestGate:
 
     def advance_ledger_head(self, old_head: str, new_head: str) -> None:
         if not old_head or not new_head or old_head == new_head:
+            return
+        if self._context.background_measurement_active() and not same_code_state(self._repo_dir, old_head, new_head):
             return
         if old_head in self._resolver_passed_heads or old_head in self._resolver_heads:
             self._resolver_heads.add(new_head)

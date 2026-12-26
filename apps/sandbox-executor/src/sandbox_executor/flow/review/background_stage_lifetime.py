@@ -61,7 +61,8 @@ def _attached_for_head(
     if attached.measures(head):
         return attached
     context.log(f"[Review Loop] Stopping the background test measurement of the superseded {attached.commit[:7]}.")
-    attached.stop()
+    setattr(context, STAGE_MEASUREMENT_ATTR, None)
+    attached.close()
     return None
 
 

@@ -11,6 +11,7 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any
 
+from sandbox_executor import review_isolation_failure as _iso
 from sandbox_executor.agent_runner import AgentRunner, StandardAgentRunner, get_runner
 from sandbox_executor.budgets import Budgets, StageTimer, load_budgets
 from sandbox_executor.ensemble_size import DEFAULT_ENSEMBLE_SIZE as DEFAULT_ENSEMBLE_SIZE
@@ -268,7 +269,7 @@ def _record_isolated_reviewer(slots: _ReviewerSlots, root: str, results: list[Re
         with isolated_reviewer(slots.request, slots.seams, root, slots.agent) as (request, seams):
             result = _dispatch_reviewer(replace(slots, request=request, seams=seams), index)
     except (OSError, RuntimeError, ValueError) as error:
-        reason = f"isolation from concurrent reviewers could not be guaranteed: {error}"
+        reason = _iso.isolation_failure_reason(_iso.CONCURRENT_ISOLATION_PREFIX, error)
         result = _undispatched(slots.request, index, slots.agent, slots.model, reason)
     _record(slots.request, results, result)
 
@@ -289,8 +290,7 @@ def run_ensemble(
     sleep = seams.pop("sleep", time.sleep)
     seams = _shared_seams(seams, functools.partial(load_review_template, request.repo_dir))
     iteration_rel = _iteration_dir_rel(request.iteration)
-    clear_error = _clear_iteration(request.repo_dir, iteration_rel, _remove_scratch)
-    if clear_error is not None:
+    if (clear_error := _clear_iteration(request.repo_dir, iteration_rel, _remove_scratch)) is not None:
         return [_undispatched(request, index, agent, model, clear_error) for index in range(1, size + 1)]
     kept = _kept_from_partial_pass(request, size, _announce)
     results: list[ReviewerResult] = []
@@ -338,13 +338,13 @@ def _remove_leftovers(repo_dir: str, results: Sequence[ReviewerResult], iteratio
 
 
 def _isolate(repo_dir: str, earlier: Sequence[ReviewerResult], *, consequence: str, level: int) -> str | None:
+    prefix = _iso.EARLIER_REVIEWERS_ISOLATION_PREFIX
     for result in earlier:
-        scratch_rel = os.path.dirname(result.report_path)
         try:
-            _remove_scratch(repo_dir, scratch_rel)
+            _remove_scratch(repo_dir, os.path.dirname(result.report_path))
         except (OSError, ValueError) as error:
             logger.log(level, "Could not remove reviewer %d's scratch directory; %s.", result.index, consequence)
-            return f"isolation from earlier reviewers could not be guaranteed: {error}"
+            return _iso.isolation_failure_reason(prefix, error)
         if os.path.lexists(os.path.join(repo_dir, result.report_path)):
-            return "isolation from earlier reviewers could not be guaranteed: an earlier report is still present"
+            return _iso.isolation_failure_reason(prefix, "an earlier report is still present")
     return None

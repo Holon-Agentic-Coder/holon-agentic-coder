@@ -117,16 +117,16 @@ def git_subcommand(command: Sequence[str]) -> str | None:
     return split.subcommand if split else None
 
 
-def _typed_by_the_caller(command: Sequence[str], stdin_text: str | None) -> list[str] | None:
+def _typed_by_the_caller(command: Sequence[str], stdin_text: str | bytes | None) -> list[str] | None:
     split = split_global_options(command)
     # why: an id on standard input that the caller does not hold may be the one git echoes
     if split is None or (stdin_text is None and reads_standard_input(split.subcommand, split.arguments)):
         return None
-    return [*command, stdin_text or ""]
+    return [*command, as_text(stdin_text)]
 
 
 def _settled_without_an_unreadable_object[OutcomeT](
-    command: Sequence[str], outcome: OutcomeT, attempts: int, probe: GitProbe | None, stdin_text: str | None
+    command: Sequence[str], outcome: OutcomeT, attempts: int, probe: GitProbe | None, stdin_text: str | bytes | None
 ) -> RetriedOutcome[OutcomeT]:
     error_text = as_text(getattr(outcome, "stderr", ""))
     # why: the loop ended without a permission line or on output an inner runner already retried and annotated
@@ -151,7 +151,7 @@ def run_with_object_retry[OutcomeT](
     probe: GitProbe | None = None,
     wait: Callable[[float], None] | None = None,
     *,
-    stdin_text: str | None = None,
+    stdin_text: str | bytes | None = None,
 ) -> RetriedOutcome[OutcomeT]:
     run_once = attempt if stdin_text is None else functools.partial(attempt, stdin_text)
     before = record_before_first_run(command, probe, stdin_text is not None)
@@ -189,25 +189,27 @@ def runner_accepts_timeout(runner: Callable[..., object]) -> bool:
     return parameter is not None and parameter.kind is not parameter.VAR_POSITIONAL
 
 
-def annotated_result(retried: RetriedOutcome[subprocess.CompletedProcess[str]]) -> subprocess.CompletedProcess[str]:
+def annotated_result[OutputT: (str, bytes)](
+    retried: RetriedOutcome[subprocess.CompletedProcess[OutputT]],
+) -> subprocess.CompletedProcess[OutputT]:
     result = retried.outcome
     if retried.landed:
         return subprocess.CompletedProcess(result.args, 0, result.stdout, result.stderr)
     note = retried.note()
     if not note:
         return result
-    return subprocess.CompletedProcess(
-        result.args, result.returncode, result.stdout, with_note(as_text(result.stderr), note)
-    )
+    annotated = with_note(as_text(result.stderr), note)
+    stderr: Any = annotated.encode("utf-8") if isinstance(result.stderr, bytes) else annotated
+    return subprocess.CompletedProcess(result.args, result.returncode, result.stdout, stderr)
 
 
-def run_completed_with_object_retry(
+def run_completed_with_object_retry[OutputT: (str, bytes)](
     command: Sequence[str],
-    attempt: Callable[..., subprocess.CompletedProcess[str]],
+    attempt: Callable[..., subprocess.CompletedProcess[OutputT]],
     probe: GitProbe | None = None,
     *,
-    stdin_text: str | None = None,
-) -> subprocess.CompletedProcess[str]:
+    stdin_text: str | bytes | None = None,
+) -> subprocess.CompletedProcess[OutputT]:
     return annotated_result(run_with_object_retry(command, attempt, probe, stdin_text=stdin_text))
 
 

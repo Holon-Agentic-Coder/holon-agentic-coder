@@ -15,8 +15,9 @@ JUDGED_TAIL_LINES = 8
 
 _ESTABLISHED_WORDING = (
     re.compile(
-        r"(?i)(?:HTTP|status|code|error)[\s:=]*429\b|\b429\b[^\w#]*(?:too\s+many|quota|rate(?:[\s_-]?limit(?:ed)?)?|resource(?:[\s_-]exhausted)?)|RESOURCE_EXHAUSTED"
-        r"|quota\s+(?:exceeded|exhausted)|exceeded\s+(?:your|the)\s+(?:current\s+)?quota"
+        r"(?i)(?:HTTP|status|code|error)[\s:=]*429\b|\b429\b[^\w#]*(?:too\s+many(?:\s+requests)?|quota"
+        r"|rate(?:[\s_-]?limit(?:ed)?)?|resource(?:[\s_-]exhausted)?)|RESOURCE_EXHAUSTED|quota\s+(?:exceeded|exhausted)"
+        r"|exceeded\s+(?:your|the)\s+(?:current\s+)?quota"
         r"|rate[\s_-]?limit(?:ed)?|too\s+many\s+requests|usage\s+limit|temporarily\s+limiting\s+requests"
         r"|spend(?:ing)?\s+limit|billing\s+(?:hard\s+)?limit|credit\s+balance\s+is\s+too\s+low|out\s+of\s+credits"
     ),
@@ -28,20 +29,14 @@ _MODEL_FAMILY_LIMIT_RE = re.compile(
     rf"(?i)\b(?:(?:hit|reached)\s+your\s+(?:{_FAMILIES_PATTERN})(?:\s+{_VERSION_PATTERN})?"
     rf"|(?:{_FAMILIES_PATTERN})\s+{_VERSION_PATTERN})\s+limit\b"
 )
-_ADDED_WORDING = (_WINDOW_LIMIT_RE, _MODEL_FAMILY_LIMIT_RE, re.compile(r"\busage-limit", re.IGNORECASE))
-_ALL_WORDING = (*_ESTABLISHED_WORDING, *_ADDED_WORDING)
-
+_ALL_WORDING = (*_ESTABLISHED_WORDING, _WINDOW_LIMIT_RE, _MODEL_FAMILY_LIMIT_RE, re.compile(r"(?i)\busage-limit"))
 _EXPLICIT_MODEL_LIMIT_RE = re.compile(
     r"(?i)for\s+this\s+model|\bmodel(?:'s)?\s+(?:spend|spending|rate|usage|token)\s+limit|per-model\s+limit"
 )
 _SWITCH_MODEL_HINT_RE = re.compile(r"switch\s+to\s+(?:another|a\s+different)\s+model", re.IGNORECASE)
-_ACCOUNT_WORDING = (
-    re.compile(
-        r"(?i)(?:\borg\b|\borg's|organi[sz]ation|\baccount\b|\bworkspace\b|\bbilling\b)[^\n]{0,40}?"
-        r"(?:limit|quota|spend|spending|budget)"
-    ),
-    re.compile(r"credit\s+balance\s+is\s+too\s+low|individual\s+quota\s+reached", re.IGNORECASE),
-    _WINDOW_LIMIT_RE,
+_ACCOUNT_WORDING_RE = re.compile(
+    r"(?i)(?:\borg\b|organi[sz]ation|\b(?:account|workspace|billing)\b)[^\n]{0,40}?(?:limit|quota|spend|budget)"
+    r"|credit\s+balance\s+is\s+too\s+low|individual\s+quota\s+reached|\b(?:session|daily|weekly)[\s-]limit"
 )
 
 _STANDALONE_RESET_LINE_RE = re.compile(
@@ -51,18 +46,15 @@ _STANDALONE_RESET_LINE_RE = re.compile(
 _AGY_ERROR_PREFIX = "AGY_ERROR:"
 _INDIVIDUAL_QUOTA_PREFIX = "error: individual quota reached"
 _JSON_ERROR_KEYS = ("short_error", "error", "message", "status", "detail", "reason", "type", "code", "error_code")
-_JSON_DECODER = json.JSONDecoder()
-# why: a runner words its limit messages freely, so its own error text is refused only when the words before the limit
-# why: show a mention: a review, a test, a bug in code, a negation or the front of a longer name.
+# why: these words before a limit show a mention wherever they stand: a review, a test, a quote or a bug in code.
 _MENTION_RE = re.compile(
     r"(?i)\b(?:review|(?:py|unit)?tests?(?:\b|_)|testing|tested|assert|mention|treat|ignor|describ|documentation)\w*"
     r"|\b(?:sentence|wording|phrase|string|literal|regex|pattern|quot(?:e[sd]?|ing)|noted|notes|says|said|examples?"
     r"|expect(?:s|ed|ing)?|diff|docs?|docstrings?|comments?|findings?|summary|fixtures?|mock(?:s|ed)?|stubs?|prints?"
     r"|handl(?:es?|ed|ing)|pars(?:es?|ed|er|ing)|covers|adds|added|removes|removed|why|whether|where)\b"
-    r"|\s#(?:\s(?!\s*\d)|$)|\btext\b(?!-)|\b(?:a|the|this|that)\s+messages?\b(?!\s*[:=])"
+    r"|\b(?:todo|fixme|nit|bug)\b|\s#(?:\s(?!\s*\d)|$)|\btext\b(?!-)|\b(?:a|the|this|that)\s+messages?\b(?!\s*[:=])"
     r"|\b(?:in|inside|within|find|match)\s+(?:(?:an?|the|this|that)\s+)?messages?\b"
     r"|\b(?:assertion|type|value|attribute|name|key|index|import|syntax)(?:error|exception)\b"
-    r"|\b(?:(?:no|not|without|never|isnt|wasnt)(?:\s+(?:an?|any|the|your))?\s*|non-?)$"
 )
 # why: an error label may name the work that failed, such as "Review failed:"; that work is no mention of a limit.
 _ERROR_LABEL_RE = re.compile(
@@ -70,60 +62,72 @@ _ERROR_LABEL_RE = re.compile(
     r"|(?:[\w#-]+(?:/\d+)?\s+){1,6}(?<!\ban\s)(?<!\ba\s)(?<!\bthe\s)(?<!\bthis\s)(?:error|failure|failed)"
     r"(?:\s+(?:after|at|during|for|in|on|while|with)\b[^:\]]*)?\s*):"
 )
-# why: a text that is searched, read or written holds a quote; the words that introduce it decide, not the failed work.
-_QUOTED_TEXT_PATTERN = (
-    r"(?:(?:comments?|diff|docs?|documentation|findings?|messages?|summary|text)(?:\s+#?\d+)?"
-    r"(?=\s*:|\s+(?:about|at|for|of|on|that|which)\b)|reviews?(?=\s*:|\s+(?:about|at|on|that|which)\b))"
-)
+# why: these words introduce a text that holds a quote, so the label names no failed work of the runner.
 _QUOTING_LABEL_RE = re.compile(
-    r"(?i)\b(?:found|finds|flagged|reported|wrote|writes)\b|\bwith\s+(?:(?:an?|the|this|that)\s+)?text\b"
+    r"(?i)\b(?:in|inside|within|find|finds|found|flagged|reported|wrote|writes|match(?:ing)?|reading|testing"
+    r"|describing|quoting|about|that|which|tests?|handling(?=\s*:)|parsing\s+messages?)\b"
     r"|^\W*(?:(?:an?|the|code|pr|review(?:er)?)\s+)*(?:comments?|findings?)(?:\s+#?\d+)?\s+(?:error|failure|failed)\b"
-    r"|\b(?:in|inside|within|find|match(?:ing)?|reading|pars(?:e|ing)|testing|describing|quoting)\s+"
-    rf"(?:(?!(?:\w+ing|for|of|on|to|while)\b)[\w-]+\s+){{0,3}}{_QUOTED_TEXT_PATTERN}"
-)
-_FAILED_WORK_RE = re.compile(
-    r"(?i)\b(?:review\w*|handl(?:e|ing)(?=\s+\w)|pars(?:er|ing)|testing|describing|documentation|docs?|diff|summary"
-    r"|comments?|findings?|messages?|text)\b"
-)
-_ATTACHED_NAME_RE = re.compile(r"[\w-]*[_-]$")
-_ATTACHED_WORD_RE = re.compile(
-    r"\d+|account|anthropic|api|claude|code|codex|current|daily|day|error|free|gemini|github|global|google|hour|hourly"
-    r"|http|input|insufficient|minute|model|monthly|openai|org|organization|output|per|primary|project|provider"
-    r"|requests?|resource|response|secondary|status|tier|tokens?|total|user|weekly|workspace|x"
 )
 _URL_RE = re.compile(r"\b[a-z]+://\S*[^\s:]", re.IGNORECASE)
 _CODE_BEFORE_PAYLOAD_RE = re.compile(
     r"(?:\b(?!\w*(?:error|err|exception|response|body|details?|cause)\s*[(=])\w+\s*[(=]|\breturn)\s*$", re.IGNORECASE
 )
-# why: the reply is written by the model, so a limit on it counts only behind error labels and the opening words of a
-# why: limit sentence, never behind ordinary prose.
-_REPLY_LEAD_WORD_RE = re.compile(
-    rf"\d+[a-z]?\d*|{_FAMILIES_PATTERN}"
-    r"|a|an|the|this|that|your|our|you|youve|youre|we|have|has|had|are|is|been|was|will|would|exceed|exceeds"
-    r"|exceeded|reached|hit|over|with|at|api|error|errors|err|fatal|remote|graphql|gh|git|http|https|stream|agy"
-    r"|request|requests|requested|url|server|response|returned|failed|failure|status|code|last|retry|limit"
-    r"|unexpected|exception|unable|access|claude|ai|anthropic|openai|gemini|google|codex|github|antigravity"
-    r"|model|account|accounts|org|orgs|organization|organizations|organisation|organisations|workspace|project"
-    r"|user|team|plan|monthly|daily|weekly|hourly|current|total|secondary|primary|individual|third|party|quota"
-    r"|resource|exhausted|to|from|provider|service|its|it|rejected|disconnected|before|completion|attempt|attempts"
-    r"|after|when|talking|insufficient|core|warning|warn|info|currently|temporarily|upstream|client|gaxios"
-    r"|resourceexhausted|turn|sorry|selected|specified|pro|max|rpc|desc"
-    r"|(?!(?:assertion|type|value|attribute|name|key|index|import|syntax|runtime)(?:error|exception))"
-    r"[a-z]+(?:error|exception)"
+# why: these words alone open a limit sentence; another word makes it prose unless a stop verb stands before the limit.
+_OPENING_WORD_RE = re.compile(
+    rf"\d+[a-z]?\d*|{_FAMILIES_PATTERN}|an?|the|this|that|your|our|you|youve|youre|we|weve|have|has|had|are|is|been|was"
+    r"|being|were|will|would|exceed(?:s|ed)?|reached|hit(?:ting)?|over|with|at|api|err|errors|fatal|remote|graphql|gh"
+    r"|git|https?|stream|agy|request(?:s|ed)?|url|server|response|returned|responded|received|got|failed|failure|status"
+    r"|code|last|retry|retries|max|maximum|limit|unexpected|unable|access|claude|ai|anthropic|openai|chatgpt|gpt|gemini"
+    r"|google|codex|github|antigravity|npm|models?|accounts?|orgs?|organi[sz]ations?|workspace|project|user|team|plans?"
+    r"|up|monthly|daily|weekly|hourly|current|total|secondary|primary|individual|third|party|quota|resource|exhausted"
+    r"|to|from|provider|service|its?|rejected|disconnected|before|completion|attempts?|after|when|talking|insufficient"
+    r"|core|warning|warn|info|critical|level|msg|currently|temporarily|upstream|client|resourceexhausted|turn|sorry|pro"
+    r"|please|selected|specified|rpc|desc|key|tokens?|input|output|of|per|minute|hour|day|used|free|tier|global|sending"
+    r"|run|ran|(?!(?:assertion|type|value|attribute|name|key|index|import|syntax|runtime)e)[a-z]*(?:error|exception)"
 )
+_STOP_PATTERN = r"hit|reached|exceed(?:s|ed|ing)?|exhausted|over|used(?:\s+up)?|insufficient"
+_STOP_RE = re.compile(rf"(?i)\b(?:{_STOP_PATTERN}|at|failed|rejected|stopped|blocked|due\s+to|ing\s+requests)\b")
+_STOP_VERB_RE = re.compile(rf"(?i).*\b(?:{_STOP_PATTERN})\b(?:\s+(?:your|its|their|our)(?:\s+[\w-]+){{0,3}}\s*$)?")
+_ANSWER_VERB_RE = re.compile(
+    rf"(?i).*\b(?:{_STOP_PATTERN}|failed|error|returned|responded|answered|rejected|got|received|status|due\s+to)\b"
+)
+# why: a sentence with one of these tells what code does about a limit, even when a stop verb stands in it.
+_ORDINARY_CLAUSE_RE = re.compile(
+    r"(?i)\b(?:not?|never|n?either|nor|cannot|without|(?:do|does|did|is|was|are|were|has|have|had|would|could|should"
+    r"|must|ca|wo)nt|when|if|once|unless|until|that|which|because|although|how"
+    r"|(?:function|helper|method|caller|module)s?)\b"
+)
+_NEEDS_STOP_RE = re.compile(r"(?i)\b(?:an?|the|this|that|its?|is|are|was|were|has|have|had|will|would|to)\b")
+_CLAUSE_BREAK_RE = re.compile(r"(?<!\be\.g)(?<!\bi\.e)[.;!?]\s+|\s[^\w\s#=<>+*&%]\s")
+_BLOCKED_REQUEST_RE = re.compile(
+    r"(?i)^\W*(?:(?:your|the|this|api|agent|claude|model|you|we|i|request|run|server|session|task|turn|can(?:not|t)?"
+    r"|could(?:nt)?|was(?:nt)?|were|is|has|have|be|been|not|no\s+longer|at\s+this\s+time|right\s+now|continue|proceed"
+    r"|sent|complete|(?:complet|process|serv|start|stopp|paus|end|reject|deni|block|fail|refus)ed)\s+)+"
+    r"(?:because(?:\s+of)?|due\s+to|as|since)\b"
+)
+_LOG_SOURCE_RE = re.compile(r"\b(?:ERROR|WARN(?:ING)?|FATAL|CRITICAL|INFO)\s+[\w-]+(?:[._][\w-]+)+(?=\s)")
+_CODE_LINE_RE = re.compile(r"(?i)==|[!<>]=|(?:^\s*|[._])\w+\s+=\s|\w(?<!error)(?<!exception)\([^()]*$")
 _EXCEPTION_MODULE_RE = re.compile(r"(?<![\w/.\\-])(?:[A-Za-z_]\w*\.)+(?=[A-Z]\w*(?:Error|Exception|Exhausted)\b)")
-_PARENTHESES_RE = re.compile(r"\([^()]*\)")
+_BRACKETS_RE = re.compile(r"\([^()]*\)|\[[^][]*\]")
 # why: a diff, a quoted reply and a table print text that somebody else wrote.
 _COPIED_LINE_RE = re.compile(r"\s*(?:[-+>|]|E\s{2,})")
-_PATH_SEPARATORS = ("/", "\\", ".")
-# why: wording that runs on into a longer name or into the subject of a bug, such as rate_limit_wait.py or rate limit
-# why: handling, names a file, a symbol or a piece of code, not a limit.
-_NAME_TAIL_RE = re.compile(
-    r"(?i)(?:ed|s|ing)?(?:_?(?:error|exceeded|reached|exception))?(?![\w/\\-]|\.\w|[:;,)\]]*\s+#\s(?!\s*\d))"
-    r"(?!\s+(?:(?:error|exceeded|reached)\s+)?(?:tests?(?:\b|_)|(?:handling|handler|parser|parsing|checks?|rules?"
-    r"|detection|(?:response\s+)?headers?|patterns?|classifier|logic|wording|sentence|text)\b|messages?\b(?!\s*:)"
-    r"|wait(?:s|ing)?\b(?!\s+(?:time\b|until\b|for\b|and\b|an?\b|\d))"
-    r"|(?:is|are|was|were)\s+(?:not|never|the|an?|what|missing|wrong|(?!exceed|reach|exhaust)[a-z]+ed)\b))"
+# why: only the end of the statement, punctuation or the words of a stop and its reset may follow a limit; anything else
+# why: runs on into a longer name, such as rate_limit_wait.py, or into what code does with the limit.
+_LIMIT_TAIL_RE = re.compile(
+    r"(?i)(?:ed|s|ing(?:\s+requests)?)?(?:[\s_-]*(?:(?:was|is|are|were|has|have|been|being|already|now|currently)\s+)*"
+    r"(?:hit|reached|exceeded|exhausted|errors?|exception|responses?|returned|received|message(?=\s*:)"
+    r"|too\s+many\s+requests|quota|(?:rate|usage)[\s_-]?limit(?:ed)?)(?![a-z]))*"
+    r"(?![\w/\\([-]|\.\w|[:;,)\]]*\s+#\s(?!\s*\d)|\s*(?:[=+*<>\\&%@~^]|!=)"
+    r"|(?<=429),\s*$|(?<=limit|mited):\s*(?:\d+|true|false|none|null|(?:int|float|str|bool)\b.*)\s*,?$)"
+    r"(?=(?<=429)\s+(?-i:[A-Z])|\s*(?:$|[^\w\s]|\d|(?P<joined>for|of|on|per|at|by|from|with|while|when|during|as|and|to"
+    r"|in|after|before|because|due|since)\b|(?:until|today|now|again|please|upgrade|contact|giving\s+up|slow\s+down"
+    r"|this\s+\w+|switch\s+to|(?:(?:will\s+(?:be\s+)?)?resets?|(?:try|retry|wait)(?:ing)?)(?=\s*(?:$|[^\w\s]|\d"
+    r"|(?:again|after|and|an?|at|by|for|in|later|on|soon|time|today|tomorrow|until|\w+day|\w+\s+\d+)\b)))\b))"
+)
+_TAIL_CLAUSE_BREAK_RE = re.compile(r"(?i)[.;:,!?()|]|\s[^\w\s]\s|\b(?:and|as|because|before|since|until|when|while)\b")
+_TAIL_PREDICATE_RE = re.compile(
+    r"(?i)\b(?:is|are|was|were|should|must|does|needs?)\b(?!\s+(?:(?:been|already|now|currently)\s+)*"
+    r"(?:hit|reached|exceeded|exhausted)\b)|\b(?:not|never|missing)\b"
 )
 # why: single-quote delimiters exclude apostrophes between word chars so contractions like You've or org's stay intact.
 _QUOTED_SPAN_RE = re.compile(
@@ -155,7 +159,7 @@ def limit_scope(text: str) -> LimitScope:
     if _EXPLICIT_MODEL_LIMIT_RE.search(judged) or _MODEL_FAMILY_LIMIT_RE.search(judged):
         return LimitScope.MODEL
     # why: an org or account limit outranks a "switch model" hint because no other model on the provider can succeed.
-    if any(pattern.search(judged) for pattern in _ACCOUNT_WORDING):
+    if _ACCOUNT_WORDING_RE.search(judged):
         return LimitScope.ACCOUNT
     if _SWITCH_MODEL_HINT_RE.search(judged):
         return LimitScope.MODEL
@@ -163,17 +167,13 @@ def limit_scope(text: str) -> LimitScope:
 
 
 def limit_scope_in_text(text: str, *, established_only: bool = False) -> LimitScope | None:
-    judged = text or ""
     wording = _ESTABLISHED_WORDING if established_only else _ALL_WORDING
-    if not any(pattern.search(judged) for pattern in wording):
-        return None
-    return limit_scope(judged)
+    return limit_scope(text) if _first_wording(text or "", wording) else None
 
 
 def named_limit(text: str, now: datetime) -> LimitVerdict:
-    scope = limit_scope(text)
     reset = parse_reset_time_detail(text or "", now)
-    return LimitVerdict(scope, reset.reset_at, reset.unknown_zone)
+    return LimitVerdict(limit_scope(text), reset.reset_at, reset.unknown_zone)
 
 
 def strip_quoted_spans(text: str, *, keep_length: bool = False) -> str:
@@ -182,52 +182,61 @@ def strip_quoted_spans(text: str, *, keep_length: bool = False) -> str:
     return _QUOTED_SPAN_RE.sub(lambda span: " " * len(span.group()) if keep_length else "", text)
 
 
-def _json_error_field(key: str, value: object) -> str:
-    if isinstance(value, bool) or not isinstance(value, (int, str)):
-        return ""
-    stated = str(value).strip()
-    if key in ("code", "error_code"):
-        return f"code {stated}" if stated else ""
-    if key == "status" and stated.isdigit():
-        return f"status {stated}"
-    return _opening_statement(strip_quoted_spans(stated)) if isinstance(value, str) else ""
-
-
 def _json_error_fields(payload: dict[str, object]) -> list[str]:
     fields: list[str] = []
     for key in _JSON_ERROR_KEYS:
         value = payload.get(key)
-        fields.extend(_json_error_fields(value) if isinstance(value, dict) else [_json_error_field(key, value)])
+        stated = str(value).strip() if isinstance(value, (int, str)) and not isinstance(value, bool) else ""
+        if isinstance(value, dict):
+            fields.extend(_json_error_fields(value))
+        elif stated and (key in ("code", "error_code") or (key == "status" and stated.isdigit())):
+            fields.append(f"{key.removeprefix('error_')} {stated}")
+        elif isinstance(value, str):
+            fields.append(_opening_statement(strip_quoted_spans(stated)))
     return [stated for stated in fields if stated]
 
 
 def _unquoted_json_payload(line: str) -> tuple[dict[str, object], int, int] | None:
-    quoted = [match.span() for match in _QUOTED_SPAN_RE.finditer(line)]
-    for brace in (match.start() for match in re.finditer(r"\{", line)):
-        if any(start < brace < end for start, end in quoted):
-            continue
+    for brace in re.finditer(r"\{", strip_quoted_spans(line, keep_length=True)):
         try:
-            payload, payload_end = _JSON_DECODER.raw_decode(line, brace)
+            payload, payload_end = json.JSONDecoder().raw_decode(line, brace.start())
         except json.JSONDecodeError:
             continue
-        if isinstance(payload, dict):
-            return payload, brace, payload_end
+        return payload, brace.start(), payload_end
     return None
 
 
-def _without_failed_work(label: re.Match[str]) -> str:
-    return label.group() if _QUOTING_LABEL_RE.search(label.group()) else _FAILED_WORK_RE.sub("", label.group())
+def _plain_words(lead_in: str) -> str:
+    without_addresses = _URL_RE.sub(" url ", lead_in)
+    return re.sub(r"['\u2019]", "", _BRACKETS_RE.sub(" ", without_addresses))
+
+
+def _are_opening_words(text: str) -> bool:
+    words = re.findall(r"[a-z0-9]+", text.lower())
+    return all(_OPENING_WORD_RE.fullmatch(word) for word in words)
 
 
 def _is_mention(lead_in: str) -> bool:
-    words = re.sub(r"['\u2019]", "", _PARENTHESES_RE.sub(" ", _URL_RE.sub(" url ", lead_in)))
+    words = _plain_words(lead_in)
     labels, colon, opening = words.rpartition(":")
-    if all(map(_REPLY_LEAD_WORD_RE.fullmatch, re.findall(r"[a-z0-9]+", opening.lower()))):
-        words = _ERROR_LABEL_RE.sub(_without_failed_work, labels + colon) + opening
-    attached = _ATTACHED_NAME_RE.search(words)
-    if attached and not all(map(_ATTACHED_WORD_RE.fullmatch, re.findall(r"[^\W_]+", attached.group().lower()))):
-        return True
+    if _are_opening_words(opening):
+        quotes = _QUOTING_LABEL_RE.search
+        words = _ERROR_LABEL_RE.sub(lambda label: label[0] if quotes(label[0]) else " ", labels + colon) + opening
     return _MENTION_RE.search(words) is not None
+
+
+def _opens_limit_sentence(lead_in: str, tail: str, *, names_a_stop: bool, is_joined: bool) -> bool:
+    opening = _LOG_SOURCE_RE.sub(" ", _plain_words(lead_in)).rpartition(":")[2]
+    clause = _BLOCKED_REQUEST_RE.sub(" hit ", _CLAUSE_BREAK_RE.split(opening)[-1])
+    own_clause = clause.rpartition(",")[2]
+    if names_a_stop or _STOP_RE.search(own_clause + tail):
+        clause = own_clause
+    elif is_joined or _NEEDS_STOP_RE.search(clause):
+        return False
+    if _are_opening_words(clause):
+        return clause.split()[:1] != ["when"]
+    verb = (_ANSWER_VERB_RE if names_a_stop else _STOP_VERB_RE).match(clause)
+    return verb is not None and _are_opening_words(clause[verb.end() :]) and not _ORDINARY_CLAUSE_RE.search(clause)
 
 
 def _opening_statement(text: str) -> str:
@@ -256,28 +265,31 @@ def _first_wording(statement: str, wording: tuple[re.Pattern[str], ...]) -> re.M
 def _leads_with_wording(stated: str, wording: tuple[re.Pattern[str], ...]) -> bool:
     if _COPIED_LINE_RE.match(stated):
         return False
-    statement = _EXCEPTION_MODULE_RE.sub("", stated)
+    statement = _EXCEPTION_MODULE_RE.sub("", stated).partition("\n")[0]
     first = _first_wording(statement, wording)
     if first is None:
         return False
     lead_in = statement[: first.start()]
     # why: "separate limit" and "corporate limit" hold the letters of a rate limit without naming one.
-    if lead_in.endswith(_PATH_SEPARATORS) or (first.group().startswith("rate") and re.search(r"[a-z]$", lead_in)):
+    if lead_in.endswith(("/", "\\", ".")) or (first.group().startswith("rate") and re.search(r"[a-z]$", lead_in)):
         return False
-    return _NAME_TAIL_RE.match(statement, first.end()) is not None and not _is_mention(lead_in)
-
-
-# why: a runner error line whose payload was cut short cannot be decoded, and it is still the runner's own line.
-def _is_cut_runner_payload(line: str) -> bool:
-    is_runner_line = line.lstrip().startswith(_AGY_ERROR_PREFIX)
-    return is_runner_line and "{" in line and _unquoted_json_payload(line) is None
+    limit_tail = _LIMIT_TAIL_RE.match(statement, first.end())
+    if limit_tail is None or _CODE_LINE_RE.search(statement[: first.end()]) or _is_mention(lead_in):
+        return False
+    tail_clause = _TAIL_CLAUSE_BREAK_RE.split(statement[limit_tail.end() :])[0]
+    if _TAIL_PREDICATE_RE.search(tail_clause):
+        return False
+    names_a_stop = re.search(r"(?i)429|(?<!limit)$|(?:hit|reached)\s", first.group()) is not None
+    tail = limit_tail.group() + tail_clause
+    return _opens_limit_sentence(lead_in, tail, names_a_stop=names_a_stop, is_joined=limit_tail["joined"] is not None)
 
 
 def _stated_limit(text: str, wording: tuple[re.Pattern[str], ...]) -> list[str]:
     stating: list[str] = []
     beside: list[str] = []
     for line in (line for line in (text or "").splitlines() if line.strip()):
-        is_cut = _is_cut_runner_payload(line)
+        # why: a runner error line whose payload was cut short cannot be decoded, and it is still the runner's own line.
+        is_cut = line.lstrip().startswith(_AGY_ERROR_PREFIX) and "{" in line and _unquoted_json_payload(line) is None
         for statement in [line] if is_cut else _line_statements(line):
             found = _first_wording(statement, wording)
             if found and (is_cut or _leads_with_wording(statement, wording)):
@@ -292,18 +304,12 @@ def _reply_limit(reply_text: str) -> list[str]:
     line = next((line for line in reversed((reply_text or "").splitlines()) if line.strip()), "")
     label = _EXCEPTION_MODULE_RE.sub("", strip_quoted_spans(line)).split("{")[0]
     first = _first_wording(label, _ESTABLISHED_WORDING)
-    lead_in = _PARENTHESES_RE.sub(" ", label[: first.start()] if first else label)
-    words = re.findall(r"[a-z0-9]+", re.sub(r"['\u2019]", "", lead_in.lower()))
-    return _stated_limit(line, _ESTABLISHED_WORDING) if all(map(_REPLY_LEAD_WORD_RE.fullmatch, words)) else []
+    is_opening = _are_opening_words(_plain_words(label[: first.start()] if first else label))
+    return _stated_limit(line, _ESTABLISHED_WORDING) if is_opening else []
 
 
 def limit_stop_of_turn(
-    exit_code: int | None,
-    error_text: str,
-    reply_text: str,
-    now: datetime,
-    *,
-    runner_error: str | None = None,
+    exit_code: int | None, error_text: str, reply_text: str, now: datetime, *, runner_error: str | None = None
 ) -> LimitVerdict | None:
     if exit_code == 0:
         return None
@@ -335,16 +341,10 @@ def limit_scope_of_probe(exit_code: int | None, *streams: str, runner_error: str
     return limit_scope(limit_text) if limit_text else None
 
 
-def last_lines(text: str) -> str:
-    tail = (text or "").strip().splitlines()[-JUDGED_TAIL_LINES:]
-    return "\n".join(tail)
-
-
 def _final_error_block(text: str) -> str:
     lines = [line for line in (text or "").splitlines() if line.strip()]
-    last = lines[-1] if lines else ""
-    if len(lines) >= 2 and _STANDALONE_RESET_LINE_RE.match(last) and lines[-2].lstrip().startswith(_AGY_ERROR_PREFIX):
-        if len(lines) >= 3 and lines[-3].lstrip().lower().startswith(_INDIVIDUAL_QUOTA_PREFIX):
-            return "\n".join(lines[-3:])
-        return "\n".join(lines[-2:])
-    return last
+    kept = 1
+    is_runner_line = len(lines) >= 2 and lines[-2].lstrip().startswith(_AGY_ERROR_PREFIX)
+    if is_runner_line and _STANDALONE_RESET_LINE_RE.match(lines[-1]):
+        kept = 3 if len(lines) >= 3 and lines[-3].lstrip().lower().startswith(_INDIVIDUAL_QUOTA_PREFIX) else 2
+    return "\n".join(lines[-kept:])

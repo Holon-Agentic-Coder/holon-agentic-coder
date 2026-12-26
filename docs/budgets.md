@@ -242,18 +242,22 @@ Whether a failed turn or probe stopped on a limit is decided strictly by the run
 example Claude JSON `is_error`) or its final error line (plus the immediately preceding `AGY_ERROR:` / individual quota
 lines when the final line is a standalone reset continuation). A turn that exited `0` is never a quota stop, and a limit
 sentence quoted earlier in test output, a diff, a log or review text decides nothing even when it appears among the last
-lines of error output before another error. In that error text any wording counts as a limit, except wording that only
-mentions one: a quoted, asserted or reviewed limit sentence, a name such as `check_rate_limit` or `test_x[rate_limit]`,
-a code comment such as `429 # too many requests`, or a limit followed by words such as `test`, `header`, `message` or
-`is what`. An error label that names the failed work (`Review failed:`, `Failed to load the diff:`) still states a
-limit, while one whose words introduce a quote (`Failure in the review text:`) only mentions it. The model's own last
-reply line counts only when it opens like a provider message. Scope and reset come from the opening line of the error
-field and a reset line directly below it, so a limit sentence quoted further down changes neither. Whether a stored
-ledger failure row counts as an infrastructure failure in calibration is decided only by engine-recorded limit-stop
-markers (`quota_park`, `limit_wait`, `parked_quota`) or the engine's own rendered quota/infrastructure causes, never by
-limit wording found in free-text failure summaries. The engine's `PR create failed for` cause is such a cause when
-GitHub answered with `API rate limit exceeded`, a `secondary rate limit` or HTTP `429`, and so are the engine's own log
-lines `Account limit: <agent> / <model> is stopped by a limit that covers the whole account` and
+lines of error output before another error. That text states a limit only when its sentence has the shape of a provider
+message. Before the limit stand only words that open such a message (`API Error:`, `You've hit your`, `HTTP`) or a verb
+of the stop itself (`hit`, `reached`, `exceeded`, `returned 429`); after it come only its stop or reset, punctuation or
+the end of the line. Everything else only mentions a limit: ordinary prose (`the account rate limit is hard-coded`), a
+negated sentence (`The client does not honour the account rate limit`), code (`if response.status_code == 429:`), a
+quoted, asserted or reviewed limit sentence, a name such as `check_rate_limit` or `test_x[rate_limit]`, or a code
+comment such as `429 # too many requests`. An error label that names the failed work (`Review failed:`,
+`Failed to load the diff:`) still states a limit, while one whose words introduce a quote
+(`Failure in the review text:`) only mentions it. The model's own last reply line counts only when it opens like a
+provider message. Scope and reset come from the opening line of the error field and a reset line directly below it, so a
+limit sentence quoted further down changes neither. Whether a stored ledger failure row counts as an infrastructure
+failure in calibration is decided only by engine-recorded limit-stop markers (`quota_park`, `limit_wait`,
+`parked_quota`) or the engine's own rendered quota/infrastructure causes, never by limit wording found in free-text
+failure summaries. The engine's `PR create failed for` cause is such a cause when GitHub answered with
+`API rate limit exceeded`, a `secondary rate limit` or HTTP `429`, and so are the engine's own log lines
+`Account limit: <agent> / <model> is stopped by a limit that covers the whole account` and
 `Model limit: <agent> / <model> is out of quota (...)`.
 
 A sign-in failure in the error text outranks a limit named beside it, for a stage turn, a reviewer and the calibration

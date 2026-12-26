@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING
 from sandbox_executor.claude_json_output import decode_claude_json_output
 from sandbox_executor.preflight import PreflightStatus
 from sandbox_executor.preflight_output import matching_statuses
-from sandbox_executor.provider_limits import last_lines, limit_stop_of_turn
+from sandbox_executor.provider_limits import JUDGED_TAIL_LINES, limit_stop_of_turn
 from sandbox_executor.provider_limits import parse_reset_time as parse_reset_time
 from sandbox_executor.redaction import redact_agent_secrets
 
@@ -78,7 +78,8 @@ def classify_failure(result: TurnResult, now: datetime) -> ReviewerFailure:
         return ReviewerFailure(FailureCause.UNKNOWN)
     # why: a sign-in failure in the error text outranks a limit named beside it, as in the calibration retry; a reply
     # why: that only mentions a sign-in must not hide a limit stop, so the whole excerpt is asked after the limit.
-    if matching_statuses(last_lines(result.stderr)) & _AUTH_STATUSES:
+    last_error_lines = "\n".join((result.stderr or "").strip().splitlines()[-JUDGED_TAIL_LINES:])
+    if matching_statuses(last_error_lines) & _AUTH_STATUSES:
         return ReviewerFailure(FailureCause.AUTHENTICATION, excerpt)
     runner_error, error_text = _runner_error_and_error_text(result)
     limit_stop = limit_stop_of_turn(result.returncode, error_text, result.stdout, now, runner_error=runner_error)

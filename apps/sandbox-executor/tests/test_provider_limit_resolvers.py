@@ -96,6 +96,43 @@ LAST_LINES_THAT_ONLY_MENTION_A_LIMIT = [
     "Error: rate limit header missing",
     "missing rate limit response header",
     "the client ignores the account rate limit",
+    "the account rate limit is hard-coded",
+    "The account rate limit should be configurable",
+    "The account rate limit does not apply",
+    "the account rate limit, which is hard-coded",
+    "account rate limit unused",
+    "the account rate limit comes from config",
+    "rate limit retry logic is wrong",
+    "the usage limit reset time is lost",
+    "if response.status_code == 429:",
+    "if response.status_code == 429: retry()",
+    "return Response(status=429)",
+    "elif status_code in (429, 503):",
+    "rate_limited: bool = False",
+    "The client does not honour the account rate limit",
+    "The client doesn't honour the account rate limit",
+    "The client never honours the account rate limit",
+    "No code honours the account rate limit",
+    "The client reads the account rate limit",
+    "Remove the account rate limit",
+    "The loop retries forever on a rate limit",
+    "The client retries on HTTP 429",
+    "HTTP 429 should be retried",
+    "Error: the client does not honour the account rate limit",
+    "Failed to parse the rate limit",
+    "R1-F1: the account rate limit is hard-coded",
+]
+LAST_ERROR_LINES_THAT_STATE_A_LIMIT = [
+    "You can't continue because you've hit your session limit",
+    "This request could not be completed due to rate limit",
+    "Could not complete the request due to rate limit",
+    "Your plan's usage limit has been reached",
+    "You've used up your daily limit",
+    "Got 429 Too Many Requests from https://api.example.com/v1/messages",
+    "Error: 429 This request would exceed your account's rate limit",
+    "Rate limited; retry-after: 30",
+    "The provider is rate limiting requests",
+    "You've run out of credits",
 ]
 
 SRC_ROOT = Path(__file__).resolve().parents[1] / "src" / "sandbox_executor"
@@ -306,6 +343,16 @@ def test_a_turn_that_ends_on_a_stated_429_stays_a_quota_stop_in_both_resolvers(
 
     assert review_error.quota_stop is not None
     assert read_quota_stop(str(review_error)) == review_error.quota_stop
+    assert _conflict_resolver_stop(tmp_path) is not None
+
+
+@pytest.mark.parametrize("limit_line", LAST_ERROR_LINES_THAT_STATE_A_LIMIT)
+def test_a_failed_turn_whose_last_error_line_states_a_limit_stays_a_quota_stop_in_both_resolvers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, limit_line: str
+) -> None:
+    _fake_the_turn_of_both_resolvers(monkeypatch, replace(FAILED_TURN, stderr=f"checking the change\n{limit_line}\n"))
+
+    assert _review_resolver_error(tmp_path).quota_stop is not None
     assert _conflict_resolver_stop(tmp_path) is not None
 
 

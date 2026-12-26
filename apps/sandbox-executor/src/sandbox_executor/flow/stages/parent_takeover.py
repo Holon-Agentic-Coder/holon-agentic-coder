@@ -17,22 +17,27 @@ from sandbox_executor.flow.whole_tree_ratchets import load_whole_tree_ratchets
 from sandbox_executor.git_ref_helpers import _execution_parent_plan_branch
 from sandbox_executor.intent_refresh import listed_expansion_path
 from sandbox_executor.module_budget_guard import MODULE_BUDGET_CONFIG, module_budget_change_authorised
-from sandbox_executor.touch_set import TouchSet, TouchSetEntry, entry_matches, is_literal_entry
+from sandbox_executor.touch_set import _GLOB_CHARS, TouchSet, TouchSetEntry, entry_matches
 
 _BY_WIDENING = "admitted_widening"
 _BY_AMENDED_SCOPE = "sub_intent_plan_file_named_in_amended_scope"
 
 
 def _guarded_entries(context: FlowContext) -> tuple[TouchSetEntry, ...] | None:
-    base_files = list_base_files(context.target_worktree, context.target_branch)
-    if isinstance(base_files, AdmissionUnavailable):
+    base = list_base_files(context.target_worktree, context.target_branch)
+    ratchets = (
+        base
+        if isinstance(base, AdmissionUnavailable)
+        else load_whole_tree_ratchets(context.target_worktree, context.target_branch, base)
+    )
+    if isinstance(ratchets, AdmissionUnavailable):
+        context.log(f"Stage 3: the amended scope brings in no file, the ratchet list is unreadable: {ratchets.reason}")
         return None
-    ratchets = load_whole_tree_ratchets(context.target_worktree, context.target_branch, base_files)
-    return None if isinstance(ratchets, AdmissionUnavailable) else ratchets.effective_ratchets
+    return ratchets.effective_ratchets
 
 
 def _may_come_by_amendment(path: str, amended: Mapping[str, Any], guarded: Sequence[TouchSetEntry]) -> bool:
-    if not is_literal_entry(TouchSetEntry(path)):
+    if path.endswith("/") or any(char in path for char in _GLOB_CHARS):
         return False
     if path == MODULE_BUDGET_CONFIG:
         return module_budget_change_authorised(amended)

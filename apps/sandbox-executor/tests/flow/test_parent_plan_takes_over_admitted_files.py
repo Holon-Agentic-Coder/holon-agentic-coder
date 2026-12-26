@@ -7,6 +7,7 @@ from sandbox_executor.cli.commands._flow_amend_record import amendment_row, reco
 from sandbox_executor.exit_errors import CliRefusal
 from sandbox_executor.flow import FlowContext, PipelineEngine, StageStatus
 from sandbox_executor.flow.git_refs import _append_ledger_row
+from sandbox_executor.flow.in_flight import AdmissionUnavailable
 from sandbox_executor.flow.stage5 import _check_stage5_readiness
 from sandbox_executor.flow.stages import integration, parent_takeover, recorded_touch_sets
 from sandbox_executor.flow.trusted_widenings import _record_accepted
@@ -24,6 +25,7 @@ NOBODY = "docs/nobody_admitted.md"
 NAMED = "docs/named_by_the_amendment.md"
 UNDER_A_DIRECTORY = "notes/only_under_a_named_directory.md"
 A_DIRECTORY, A_GLOB = "guides/", "handbook/*.md"
+BRACKETED = "handbook/[a].md"
 EXCLUDED = "docs/named_and_excluded.md"
 RESERVED = "docs/named_and_reserved.md"
 ONLY_IN_THE_CHECKPOINT = "docs/only_in_the_checkpoint.md"
@@ -31,6 +33,7 @@ CHILD_PLAN = (
     NAMED,
     A_DIRECTORY,
     A_GLOB,
+    BRACKETED,
     UNDER_A_DIRECTORY,
     EXCLUDED,
     RESERVED,
@@ -42,6 +45,7 @@ AMENDED_SCOPE = [
     f"{NAMED} (new)",
     A_DIRECTORY,
     A_GLOB,
+    BRACKETED,
     "notes/",
     EXCLUDED,
     RESERVED,
@@ -233,3 +237,23 @@ def test_an_amendment_whose_scope_cannot_be_recorded_on_the_host_is_refused(flow
 
     with pytest.raises(CliRefusal, match="disk full"):
         record_amendment_row(context, row)
+
+
+def test_a_host_record_of_another_flow_an_excluded_file_or_no_ratchet_list_names_nothing(
+    flow_repos, tmp_path, monkeypatch
+):
+    context = _run_split(flow_repos, tmp_path)
+    row = amendment_row(str(context.intent_branch), context.intent_data, _amended(), "2026-12-26T00:00:00Z")
+    record_amendment_row(context, row)
+    assert NAMED in parent_takeover._files_named_by_amendment(context)
+
+    of_another_flow = copy.copy(context)
+    of_another_flow.intent_branch = "I-9-other/_"
+    assert parent_takeover._files_named_by_amendment(of_another_flow) == frozenset()
+    excluded_in_the_checkpoint = copy.copy(context)
+    excluded_in_the_checkpoint.intent_data = {**context.intent_data, "out_of_scope": [NAMED]}
+    assert NAMED not in parent_takeover._files_named_by_amendment(excluded_in_the_checkpoint)
+    unavailable = AdmissionUnavailable("broken list")
+    monkeypatch.setattr(parent_takeover, "load_whole_tree_ratchets", lambda *_args: unavailable)
+    assert parent_takeover._files_named_by_amendment(context) == frozenset()
+    assert any("broken list" in str(line) for line in context.logs)

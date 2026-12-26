@@ -774,9 +774,9 @@ def test_conflict_resolver_input_turns_targeted_on_only_for_an_exact_true(
     assert conflict_resolver.ResolverInput.from_file(str(tmp_path / "input.json")).targeted_tests is targeted
 
 
-def test_conflict_resolver_prompt_replaces_only_the_full_suite_step_when_targeted(repo: str) -> None:
+def test_conflict_resolver_prompt_fills_verification_placeholder_for_each_mode(repo: str) -> None:
     template = _CONFLICT_TEMPLATE.read_text(encoding="utf-8")
-    full_suite_step = template[template.index("3. Verify") : template.index("4. Run tests repeatedly")]
+    assert "{test_verification_step}" in template
     _write(Path(repo) / conflict_resolver.TEMPLATE_PATH, template)
     _write(Path(repo) / "input.json", json.dumps(_CONFLICT_INPUT))
     _write(Path(repo) / "targeted.json", json.dumps({**_CONFLICT_INPUT, "targeted_tests": True}))
@@ -787,12 +787,13 @@ def test_conflict_resolver_prompt_replaces_only_the_full_suite_step_when_targete
     targeted_prompt = conflict_resolver.build_prompt(repo, targeted_request, "decision.txt")
 
     targeted_step = conflict_resolver_verify.targeted_verification_step(repo, ["src/pkg/alpha.py"])
-    assert "the full suite once with `uv run task test`" in full_suite_step
-    assert full_suite_step in full_prompt
-    assert targeted_prompt == full_prompt.replace(full_suite_step, f"3. {targeted_step}\n")
+    assert "{test_verification_step}" not in full_prompt
+    assert "{test_verification_step}" not in targeted_prompt
+    assert conflict_resolver_verify.FULL_VERIFICATION_STEP in full_prompt
+    assert targeted_prompt == full_prompt.replace(conflict_resolver_verify.FULL_VERIFICATION_STEP, targeted_step)
     assert "`uv run pytest -m 'not integration_test and not stress' tests/test_alpha.py`" in targeted_step
     assert "uv run task test" not in targeted_prompt
-    assert "full suite" not in targeted_prompt
+    assert targeted_prompt.lower().count("full suite is not run") == 1
 
 
 def test_conflict_resolver_prompt_without_a_targeted_test_names_no_full_suite_command(repo: str) -> None:

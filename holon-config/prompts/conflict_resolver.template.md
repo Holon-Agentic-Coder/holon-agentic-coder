@@ -15,11 +15,9 @@ You are the **Holon Conflict Resolver** working in `{repo_dir}`, on model tier `
 2. Never run `git add`, `git commit`, `git merge`, `git checkout`, `git reset`, `git stash`, `git rebase` or `git push`.
    Leave your edits in the working tree: the harness verifies, stages and commits them. Changing the index, `HEAD` or
    `MERGE_HEAD` ends the resolution at once.
-3. Verify from the repository root: run `uv run task lint`, then the affected tests with `uv run pytest <paths>`, then
-   the full suite once with `uv run task test` when full-suite verification is requested (by default in targeted mode,
-   merge-request CI runs every test instead). Run tests and lint in the foreground and wait for the result in the same
-   turn; never background a command (`&`, `nohup` or a background tool option) and end the turn: a backgrounded command
-   cannot report back in the container, and the turn supervisor stops the agent as stalled.
+3. {test_verification_step} Run tests and lint in the foreground and wait for the result in the same turn; never
+   background a command (`&`, `nohup` or a background tool option) and end the turn: a backgrounded command cannot
+   report back in the container, and the turn supervisor stops the agent as stalled.
 4. Run tests repeatedly only when the intent requires measuring performance or timing behaviour. Then state N and the
    reason; never open-ended or "many" runs. Each repetition runs with `-n auto --dist worksteal`; report the median.
 5. Code placement: new behaviour goes in the module that owns the data (or a new module); maintain one module per stage,

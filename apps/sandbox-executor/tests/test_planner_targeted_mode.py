@@ -5,6 +5,7 @@ import pathlib
 import pytest
 from sandbox_executor.entrypoint.planner import _split_revise_token
 from sandbox_executor.entrypoint.planner_test_mode import (
+    FULL_PLANNER_TEST_RULE,
     TARGETED_EXECUTE_TESTS_FLAG,
     TARGETED_PLANNER_TEST_RULE,
     apply_planner_test_mode,
@@ -73,54 +74,21 @@ def test_planner_argv_parses_with_and_without_targeted_flag_and_revise_token(
     assert revised == expected_revised
 
 
-def test_apply_planner_test_mode_removes_full_suite_instructions_in_targeted_mode() -> None:
-    assert apply_planner_test_mode(PLANNER_TEMPLATE, targeted_tests=False) == PLANNER_TEMPLATE
+def test_apply_planner_test_mode_fills_placeholder_for_both_modes() -> None:
+    assert "{test_run_rule}" in PLANNER_TEMPLATE
+
+    full = apply_planner_test_mode(PLANNER_TEMPLATE, targeted_tests=False)
+    assert "{test_run_rule}" not in full
+    assert FULL_PLANNER_TEST_RULE in full
+    assert "uv run task test" in full
 
     targeted = apply_planner_test_mode(PLANNER_TEMPLATE, targeted_tests=True)
     flat = " ".join(targeted.split()).lower()
 
+    assert "{test_run_rule}" not in targeted
     assert TARGETED_PLANNER_TEST_RULE in targeted
     assert "uv run task test" not in flat
     assert "full suite" not in flat
     assert "merge-request ci runs every test" in flat
     assert "uv run pytest <paths>" in flat
     assert "typical children are `git`, `uv run pytest`, `pytest` and the agent runners." in flat
-
-
-@pytest.mark.parametrize(
-    ("source", "expected"),
-    [
-        (
-            "1. Add the flag to src/a.py and then run uv run task test.\n",
-            "1. Add the flag to src/a.py. TARGETED\n",
-        ),
-        (
-            "1. Make the review stage never run the full suite when the selection is empty.\n",
-            "1. Make the review stage never run the full suite when the selection is empty.\n",
-        ),
-        ("1. Run `uv run pytest`.\n", "1. TARGETED\n"),
-        ("1. Run uv run pytest -q.\n", "1. TARGETED\n"),
-        ("1. Run `task test`.\n", "1. TARGETED\n"),
-        ("1. Run all tests.\n", "1. TARGETED\n"),
-        (
-            "1. Update `src/a.py`; then run `task test`.\n",
-            "1. Update `src/a.py`. TARGETED\n",
-        ),
-        (
-            "1. Run `uv run pytest apps/sandbox-executor/tests/test_a.py`.\n",
-            "1. Run `uv run pytest apps/sandbox-executor/tests/test_a.py`.\n",
-        ),
-        (
-            "1. Run `uv run pytest -m 'not integration_test' tests/test_a.py`.\n",
-            "1. Run `uv run pytest -m 'not integration_test' tests/test_a.py`.\n",
-        ),
-        (
-            "1. Edit `src/a.py`. Run all tests. Commit the result.\n",
-            "1. Edit `src/a.py`. TARGETED Commit the result.\n",
-        ),
-    ],
-)
-def test_surgical_full_suite_rewrite_handles_all_counterexamples(source: str, expected: str) -> None:
-    from sandbox_executor.entrypoint.targeted_test_mode import replace_full_suite_steps
-
-    assert replace_full_suite_steps(source, "TARGETED") == expected

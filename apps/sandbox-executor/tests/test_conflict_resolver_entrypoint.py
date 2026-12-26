@@ -92,11 +92,23 @@ def test_prompt_lists_only_the_conflict_paths_and_renders_every_placeholder(harn
     assert "{conflict_files}" not in prompt and "{ours_diff}" not in prompt and "{plan_content}" not in prompt
 
 
-def test_targeted_prompt_rewrites_full_suite_instructions_inside_plan_content(harness, repo, request_input):
+@pytest.mark.parametrize(
+    "plan_text",
+    [
+        "# Plan\n\n1. Add the flag to src/a.py and then run uv run task test.\n",
+        "# Plan\n\n1. Add --full-execute-tests so users can opt into the full test suite.\n",
+        "# Plan\n\n1. Make the review stage never run the full suite when the selection is empty.\n",
+        "# Plan\n\n1. Run all tests\n",
+    ],
+)
+@pytest.mark.parametrize("targeted_tests", [False, True])
+def test_conflict_resolver_prompt_passes_plan_content_byte_for_byte_unchanged(
+    harness, repo, request_input, plan_text: str, targeted_tests: bool
+):
     plan = repo / "plans" / "P-1.md"
     plan.parent.mkdir(parents=True, exist_ok=True)
-    plan.write_text("# Plan\n\n1. Update `a.py`.\n2. Run the full suite with `uv run task test`.\n", encoding="utf-8")
-    targeted_request = ResolverInput(
+    plan.write_text(plan_text, encoding="utf-8")
+    request = ResolverInput(
         request_input.paths,
         request_input.merge_base,
         request_input.ours_sha,
@@ -105,13 +117,15 @@ def test_targeted_prompt_rewrites_full_suite_instructions_inside_plan_content(ha
         request_input.intent,
         "plans/P-1.md",
         request_input.tier,
-        targeted_tests=True,
+        targeted_tests=targeted_tests,
     )
 
-    prompt = conflict_resolver.build_prompt(str(repo), targeted_request, "/tmp/decision.txt")
+    prompt = conflict_resolver.build_prompt(str(repo), request, "/tmp/decision.txt")
 
-    assert "1. Update `a.py`." in prompt
-    assert "uv run task test" not in prompt
+    assert "{test_verification_step}" not in prompt
+    assert prompt.endswith(f"## The plan of the flow branch\n\n{plan_text}\n")
+    if targeted_tests:
+        assert prompt.lower().count("full suite is not run") == 1
 
 
 def test_cannot_decide_skips_lint_and_tests(harness, repo, request_input):

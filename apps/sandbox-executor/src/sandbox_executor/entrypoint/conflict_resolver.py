@@ -15,6 +15,7 @@ from sandbox_executor.entrypoint.conflict_resolver_mechanical import resolve_mec
 from sandbox_executor.entrypoint.conflict_resolver_verify import (
     AGENT_FAILED,
     CANNOT_DECIDE,
+    FULL_VERIFICATION_STEP,
     Verdict,
     run_cmd,
     targeted_verification_step,
@@ -22,7 +23,6 @@ from sandbox_executor.entrypoint.conflict_resolver_verify import (
 )
 from sandbox_executor.entrypoint.planner import render_placeholders
 from sandbox_executor.entrypoint.resolver_prompt_delivery import delivered_prompt
-from sandbox_executor.entrypoint.targeted_test_mode import replace_full_suite_steps
 from sandbox_executor.ledger.reconcile import ConflictResolutionError
 from sandbox_executor.plan_paths import plan_file_for_branch
 from sandbox_executor.quota_park import rendered_quota_cause
@@ -116,6 +116,9 @@ def build_prompt(repo_dir: str, request: ResolverInput, decision_file: str) -> s
         template = (Path(repo_dir) / TEMPLATE_PATH).read_text(encoding="utf-8")
     except OSError:
         template = _FALLBACK_TEMPLATE
+    verification_step = (
+        targeted_verification_step(repo_dir, request.paths) if request.targeted_tests else FULL_VERIFICATION_STEP
+    )
     values = {
         "repo_dir": repo_dir,
         "tier": request.tier,
@@ -130,12 +133,8 @@ def build_prompt(repo_dir: str, request: ResolverInput, decision_file: str) -> s
         "theirs_diff": _side_diff(repo_dir, request, request.theirs_sha),
         "intent_json": json.dumps(request.intent, indent=2),
         "plan_content": _plan_content(repo_dir, request),
+        "test_verification_step": verification_step,
     }
-    if request.targeted_tests:
-        # why: the template file stays as it is; the full-suite step is replaced before any value is filled in.
-        verification_step = targeted_verification_step(repo_dir, request.paths)
-        template = replace_full_suite_steps(template, verification_step)
-        values["plan_content"] = replace_full_suite_steps(values["plan_content"], verification_step)
     return render_placeholders(template, values)
 
 

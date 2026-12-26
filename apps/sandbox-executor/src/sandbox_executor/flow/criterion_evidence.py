@@ -241,7 +241,7 @@ def earlier_resolution_body(issue_data: Mapping[str, Any], pr_number: str) -> st
     return next((body for body in bodies if marker in body), "")
 
 
-def _structured_evidence_rows(body: str, *, with_held: bool) -> dict[str, list[str]] | None:
+def structured_evidence_rows(body: str, sections: Iterable[str]) -> dict[str, list[str]] | None:
     match = _EVIDENCE_MARKER_RE.search(body)
     if match is None:
         return None
@@ -252,7 +252,7 @@ def _structured_evidence_rows(body: str, *, with_held: bool) -> dict[str, list[s
     if not isinstance(payload, dict):
         return None
     rows: dict[str, list[str]] = {}
-    for section in ("met", "held") if with_held else ("met",):
+    for section in sections:
         entries = payload.get(section)
         if isinstance(entries, dict):
             rows.update(
@@ -266,7 +266,7 @@ def _structured_evidence_rows(body: str, *, with_held: bool) -> dict[str, list[s
 
 
 def earlier_met_rows(body: str, *, with_held: bool = False) -> dict[str, list[str]]:
-    structured = _structured_evidence_rows(body, with_held=with_held)
+    structured = structured_evidence_rows(body, ("met", "held") if with_held else ("met",))
     if structured is not None:
         return structured
     rows: dict[str, list[str]] = {}

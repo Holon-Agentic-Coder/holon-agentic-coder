@@ -227,6 +227,7 @@
     "repeats_earlier_met_report",
     "resolution_marker",
     "resolves_to_source_code_name",
+    "structured_evidence_rows",
     "test_exists_at_head"
   ],
   "sandbox_executor.flow.dispatch": [
@@ -840,7 +841,6 @@
     "decide_without_cited_evidence",
     "evidence_item_exists_at_head",
     "is_ci_passing_criterion",
-    "open_for_person_criteria",
     "summarise_verdict_counts",
     "validate_met_evidence"
   ],

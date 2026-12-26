@@ -601,6 +601,41 @@ def test_halt_removes_the_engine_tick_and_met_row_of_an_earlier_head(
     assert gh.mutations == mutations_before_halt
 
 
+@pytest.mark.parametrize("failure", [{}, {"acceptance_failure": "the judge gave no usable reply"}])
+def test_halt_without_an_acceptance_record_removes_the_engine_tick_as_not_checked(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    repository: tuple[Path, dict[str, str]],
+    failure: dict[str, str],
+) -> None:
+    repo, commits = repository
+    gh, _met_at_base = _ticked_by_engine_at_base(tmp_path, monkeypatch, repository)
+    gh.head_sha = commits["code"]
+    halted = _halted_in_review(with_review_record(_make_context(tmp_path), None))
+    halted.stage_results[FlowStage.REVIEW.value].payload["consensus"].update(failure)
+
+    exit_code, state = _gate(monkeypatch, repo, gh, halted, pipeline_exit=1)
+
+    assert (exit_code, state["status"]) == (1, "halted")
+    assert "stale_tick_error" not in state
+    assert f"- [ ] {FEATURE}" in gh.issue_body
+    assert f"- not checked: {FEATURE}" in gh.issue_comments[0]["body"]
+    assert f"PR #42 at head `{commits['code']}`" in gh.issue_comments[0]["body"]
+
+
+def test_halt_on_an_issue_without_criteria_reports_no_stale_tick(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, repository: tuple[Path, dict[str, str]]
+) -> None:
+    repo, commits = repository
+    gh = HeadFakeGh(commits["base"], issue_body="No list here\n")
+    halted = _halted_in_review(with_review_record(_make_context(tmp_path), None))
+
+    exit_code, state = _gate(monkeypatch, repo, gh, halted, pipeline_exit=1)
+
+    assert exit_code == 1
+    assert "stale_tick_error" not in state
+
+
 def test_halt_keeps_a_tick_the_engine_never_wrote(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, repository: tuple[Path, dict[str, str]]
 ) -> None:
@@ -729,3 +764,102 @@ def test_evidence_of_any_earlier_met_report_never_ticks_a_box_a_person_unticked(
     )
     assert _gate(monkeypatch, repo, gh, met_with_test)[0] == 0
     assert f"- [x] {FEATURE}" in gh.issue_body
+
+
+def test_evidence_named_before_the_engine_unticked_a_box_is_not_new_after_a_person_unticks_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, repository: tuple[Path, dict[str, str]]
+) -> None:
+    repo, commits = repository
+    gh, met_with_feature = _ticked_by_engine_at_base(tmp_path, monkeypatch, repository)
+    unmet = _recorded_context(tmp_path, commits["base"], [CriterionVerdict(FEATURE, UNMET, "regressed", ())])
+    met_with_script = _recorded_context(
+        tmp_path, commits["base"], [CriterionVerdict(FEATURE, MET, "ok", (CHECK_SCRIPT,))]
+    )
+    for context, box in ((unmet, "[ ]"), (unmet, "[ ]"), (met_with_script, "[x]")):
+        assert _gate(monkeypatch, repo, gh, context)[0] == 0
+        assert f"- {box} {FEATURE}" in gh.issue_body
+    gh.issue_body = gh.issue_body.replace(f"- [x] {FEATURE}", f"- [ ] {FEATURE}")
+
+    assert _gate(monkeypatch, repo, gh, met_with_feature)[0] == 0
+
+    assert f"- [ ] {FEATURE}" in gh.issue_body
+    assert f"- unmet: {FEATURE} ({UNTICKED_WITHOUT_NEW_EVIDENCE_REASON}" in gh.issue_comments[0]["body"]
+
+
+def test_box_the_engine_unticked_is_ticked_again_by_the_same_evidence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, repository: tuple[Path, dict[str, str]]
+) -> None:
+    repo, commits = repository
+    gh, met_with_feature = _ticked_by_engine_at_base(tmp_path, monkeypatch, repository)
+    unmet = _recorded_context(tmp_path, commits["base"], [CriterionVerdict(FEATURE, UNMET, "regressed", ())])
+    assert _gate(monkeypatch, repo, gh, unmet)[0] == 0
+    assert f"- [ ] {FEATURE}" in gh.issue_body
+
+    assert _gate(monkeypatch, repo, gh, met_with_feature)[0] == 0
+
+    assert f"- [x] {FEATURE}" in gh.issue_body
+
+
+@pytest.mark.parametrize(("evidence", "box"), [("src/feature.py", "[ ]"), (CHECK_SCRIPT, "[x]")])
+def test_new_run_only_path_is_no_new_evidence_for_a_box_a_person_unticked(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    repository: tuple[Path, dict[str, str]],
+    evidence: str,
+    box: str,
+) -> None:
+    repo, commits = repository
+    gh, _met_at_base = _ticked_by_engine_at_base(tmp_path, monkeypatch, repository)
+    gh.issue_body = gh.issue_body.replace(f"- [x] {FEATURE}", f"- [ ] {FEATURE}")
+    verdict = CriterionVerdict(FEATURE, MET, "ok", (evidence,), run_only_paths=("tests/test_feature.py",))
+
+    assert _gate(monkeypatch, repo, gh, _recorded_context(tmp_path, commits["base"], [verdict]))[0] == 0
+
+    assert f"- {box} {FEATURE}" in gh.issue_body
+
+
+@pytest.mark.parametrize(
+    "case",
+    [(False, True, "[ ]"), (True, True, "[x]"), (False, False, "[x]")],
+    ids=["unmerged", "merged", "criterion_of_another_intent"],
+)
+def test_tick_recorded_for_another_pull_request_is_removed_only_when_unmerged_and_asked_here(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    repository: tuple[Path, dict[str, str]],
+    case: tuple[bool, bool, str],
+) -> None:
+    merged, asked_here, box = case
+    listed_intent = [FEATURE] if asked_here else ["Write the release notes"]
+    repo, commits = repository
+    gh, _met_at_base = _ticked_by_engine_at_base(tmp_path, monkeypatch, repository)
+    earlier = gh.issue_comments[0]
+    gh.issue_comments = [{"id": 77, "body": earlier["body"].replace(resolution_marker("42"), resolution_marker("7"))}]
+    gh.merged_pull_requests = frozenset({"7"}) if merged else frozenset()
+    unmet = _recorded_context(tmp_path, commits["code"], [CriterionVerdict(FEATURE, UNMET, "regressed", ())])
+    unmet = replace(unmet, intent_data={**unmet.intent_data, "acceptance_criteria": listed_intent})
+    gh.head_sha = commits["code"]
+
+    _gate(monkeypatch, repo, gh, unmet)
+
+    assert f"- {box} {FEATURE}" in gh.issue_body
+
+
+def test_person_tick_set_after_the_engine_cleared_another_pull_requests_tick_is_kept(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, repository: tuple[Path, dict[str, str]]
+) -> None:
+    repo, commits = repository
+    gh, met_with_feature = _ticked_by_engine_at_base(tmp_path, monkeypatch, repository)
+    earlier = gh.issue_comments[0]
+    gh.issue_comments = [{"id": 77, "body": earlier["body"].replace(resolution_marker("42"), resolution_marker("7"))}]
+    unmet = _recorded_context(tmp_path, commits["base"], [CriterionVerdict(FEATURE, UNMET, "regressed", ())])
+    assert _gate(monkeypatch, repo, gh, unmet)[0] == 0
+    assert f"- [ ] {FEATURE}" in gh.issue_body
+    gh.issue_body = gh.issue_body.replace(f"- [ ] {FEATURE}", f"- [x] {FEATURE}")
+
+    assert _gate(monkeypatch, repo, gh, unmet)[0] == 0
+    assert f"- [x] {FEATURE}" in gh.issue_body
+
+    gh.issue_body = gh.issue_body.replace(f"- [x] {FEATURE}", f"- [ ] {FEATURE}")
+    assert _gate(monkeypatch, repo, gh, met_with_feature)[0] == 0
+    assert f"- [ ] {FEATURE}" in gh.issue_body

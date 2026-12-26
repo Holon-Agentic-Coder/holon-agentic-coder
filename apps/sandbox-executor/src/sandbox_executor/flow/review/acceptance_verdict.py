@@ -8,7 +8,6 @@ from sandbox_executor.acceptance_contract import (
     NOT_SHOWN_BY_DIFF,
     UNMET,
     CriterionVerdict,
-    not_shown_criteria,
 )
 from sandbox_executor.flow.criterion_evidence import (
     is_plain_repository_path,
@@ -23,18 +22,20 @@ MISSING_EVIDENCE_REASON = "cited evidence does not exist at head"
 
 _NON_CI_QUALIFIER_RE = re.compile(r"\b(?:live|manual|staging|production|deploy|deployed|deployment|smoke)\b")
 _CI_QUALIFIER_RE = re.compile(
-    r"^(?:(?:all|the|existing|affected|targeted|unit|automated|required|pr|pull request|project|repository|repo)\s+)*"
+    r"^(?:(?:all|of|the|every|each|full|complete|whole|entire|existing|affected|targeted|listed|relevant|unit|automated"
+    r"|required|pr|pull request|project|repository|repo)\s+)*"
 )
-_CI_FIXED_UNIT = (
-    r"(?:"
-    r"uv\s+run\s+task\s+(?:test|lint|lint-docs|check)"
-    r"|ruff(?:\s+(?:check|format))?"
-    r"|prettier(?:\s+check)?"
-    r"|(?:test|ci|lint)\s+(?:suite|checks?|tasks?|pipeline|workflows?|runs?)"
+_CI_COMMAND = (
+    r"(?:uv\s+run\s+task\s+(?:test(?:-stress|-integration)?|lint(?:-docs|-json|-yaml|-shell)?|check|typecheck(?:-ty)?)"
+    r"|(?:uv\s+run\s+)?(?:ruff(?:\s+check|\s+format(?:\s+--check)?)?|ty\s+check|mypy)"
+    r"|(?:npx\s+)?prettier(?:\s+(?:--)?check)?)"
+)
+_CI_NAMED_CHECK = (
+    r"(?:(?:pytest|test|ci|lint|linting|type|docs)\s+(?:suites?|checks?|tasks?|jobs?|pipelines?|workflows?|runs?)"
     r"|test/ci(?:\s+checks?)?"
-    r"|tests|ci|lint|linters|checks"
-    r")"
+    r"|tests?|suites?|ci|lint|linting|linters|typecheck|checks)"
 )
+_CI_FIXED_UNIT = rf"(?:{_CI_COMMAND}|{_CI_NAMED_CHECK})"
 _CI_PYTEST = r"(?:uv\s+run\s+)?pytest"
 _PYTEST_OPTION_WITH_VALUE = r"-[kmnp]\s+(?:'[^']*'|\"[^\"]*\"|[a-z0-9_.:]+)"
 _PYTEST_FLAG = r"-(?![kmnp]\s)[a-z0-9-]+(?:=[a-z0-9_./:-]+)?"
@@ -48,31 +49,41 @@ _CI_UNIT_RE = re.compile(
     rf"(?:(?:{_CI_FIXED_UNIT}|{_CI_PYTEST})\s*/\s*)*"
     rf"(?:{_CI_FIXED_UNIT}|{_CI_PYTEST}(?:\s+{_PYTEST_ARGUMENT})*)"
 )
-_CI_UNIT_SEPARATOR_RE = re.compile(r"\s*,\s*(?:and\s+)?|\s+and\s+")
-_CI_PREDICATE_TAIL_RE = re.compile(
-    r"\s+(?:"
-    r"(?:pass|passes|passing|passed|succeed|succeeds|succeeding|succeeded)(?:\s+(?:cleanly|without errors?))?"
-    r"|(?:is|are|stay|stays|remain|remains)\s+(?:green|passing|clean|passing and green)"
-    r")(?:\s+(?:in|on)\s+ci)?$"
+_CI_TOOL = rf"(?:{_CI_COMMAND}|{_CI_PYTEST}(?:\s+{_PYTEST_ARGUMENT})*)"
+_CI_TOOL_RE = re.compile(_CI_TOOL)
+_QUOTED_TOOL_RE = re.compile(r"(?P<quote>['\"])(?P<tool>(?:uv run|npx|pytest|ruff|prettier|mypy)\b.*?)(?P=quote)")
+_CI_CLAUSE_SEPARATOR_RE = re.compile(r"\s*(?:[,;]|\.(?=\s))\s*(?:and\s+)?|\s+and\s+")
+_BY_TOOL = rf"(?:via|with|under|using)\s+{_CI_TOOL}"
+_CI_PASS_RE = re.compile(
+    r"(?:^|\s+)(?:(?:must|should|shall|will)\s+)?(?:still\s+)?(?:"
+    r"pass|passes|passing|passed|succeed|succeeds|succeeding|succeeded"
+    r"|(?:(?:is|are|be|stay|stays|remain|remains)\s+)?(?:green|passing|clean)"
+    rf")(?:\s+(?:cleanly|without\s+(?:any\s+)?(?:errors?|failures?|regressions?)"
+    r"|with\s+(?:zero|no)\s+(?:errors?|failures?|regressions?)"
+    rf"|(?P<tool>{_BY_TOOL})|(?:in|on)\s+ci|on\s+the\s+(?:pr|pull\s+request)(?:\s+head)?))*$"
 )
+_CI_RUN_RE = re.compile(rf"\s+(?:(?:are\s+)?run\s+)?{_BY_TOOL}$")
 
 
 def is_ci_passing_criterion(text: str) -> bool:
     plain = " ".join(text.replace("`", "").strip().rstrip(".").lower().split())
-    tail = _CI_PREDICATE_TAIL_RE.search(plain)
-    if tail is None or _NON_CI_QUALIFIER_RE.search(plain) is not None:
+    if _NON_CI_QUALIFIER_RE.search(plain) is not None:
         return False
-    subject = _CI_QUALIFIER_RE.sub("", plain[: tail.start()])
-    units = _CI_UNIT_SEPARATOR_RE.split(subject)
-    return all(_CI_UNIT_RE.fullmatch(unit) for unit in units)
-
-
-def open_for_person_criteria(verdicts: Iterable[CriterionVerdict]) -> tuple[tuple[str, str], ...]:
-    return tuple(
-        (criterion, reason)
-        for criterion, reason in not_shown_criteria(verdicts)
-        if not is_ci_passing_criterion(criterion)
-    )
+    asks_to_pass = awaits_predicate = lists_tools = False
+    for clause in _CI_CLAUSE_SEPARATOR_RE.split(_QUOTED_TOOL_RE.sub(r"\g<tool>", plain)):
+        passes = _CI_PASS_RE.search(clause)
+        predicate = passes or _CI_RUN_RE.search(clause)
+        subject = _CI_QUALIFIER_RE.sub("", clause if predicate is None else clause[: predicate.start()])
+        repeats_predicate = passes is not None and not subject and asks_to_pass
+        shares_later_noun = predicate is None and subject == "unit"
+        if not (repeats_predicate or shares_later_noun or _CI_UNIT_RE.fullmatch(subject)):
+            return False
+        if predicate is None:
+            awaits_predicate = awaits_predicate or not (lists_tools and _CI_TOOL_RE.fullmatch(subject))
+            continue
+        asks_to_pass, awaits_predicate = asks_to_pass or passes is not None, False
+        lists_tools = passes is None or passes["tool"] is not None
+    return asks_to_pass and not awaits_predicate
 
 
 def decide_not_shown_verdict(criterion: str, reason: str, ci_green: bool) -> tuple[bool, str]:
@@ -83,8 +94,8 @@ def decide_not_shown_verdict(criterion: str, reason: str, ci_green: bool) -> tup
 
 
 def decide_without_cited_evidence(criterion: str, verdict: CriterionVerdict, ci_green: bool) -> tuple[bool, str] | None:
-    # why: a criterion asking only that tests or CI pass has no file to cite, so the CI result of the head decides it
-    if verdict.verdict == NOT_SHOWN_BY_DIFF or (verdict.verdict == MET and is_ci_passing_criterion(criterion)):
+    # why: a criterion asking only that tests or CI pass has no file to cite, so CI decides it whatever the judge says
+    if verdict.verdict == NOT_SHOWN_BY_DIFF or is_ci_passing_criterion(criterion):
         return decide_not_shown_verdict(criterion, verdict.reason, ci_green)
     return None
 

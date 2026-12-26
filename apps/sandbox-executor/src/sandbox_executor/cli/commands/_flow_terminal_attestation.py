@@ -5,6 +5,7 @@ from collections.abc import Iterable, Mapping
 from typing import Any
 
 from sandbox_executor.cli.commands._flow_terminal_pr_section import ATTESTED_ROW_NOTE, acceptance_summary
+from sandbox_executor.cli.commands._flow_terminal_untick import EarlierReports, is_stale_engine_tick
 from sandbox_executor.flow.criterion_evidence import (
     EVIDENCE_MARKER_PREFIX,
     EVIDENCE_SEPARATOR,
@@ -46,21 +47,33 @@ def resolution_row(box: dict[str, Any]) -> str:
     return f"- {status}: {box['text']} ({box['reason']})"
 
 
-def resolution_evidence_marker(
-    evaluated: Iterable[Mapping[str, Any]], earlier_met: Mapping[str, Iterable[str]]
-) -> str | None:
-    met_map: dict[str, list[str]] = {}
-    held_map: dict[str, list[str]] = {}
+def _evidence_section(box: Mapping[str, Any], key: str, earlier: EarlierReports) -> str | None:
+    if box["met"]:
+        return "met"
+    if is_stale_engine_tick(box, earlier.engine_ticks):
+        return "cleared"
+    if box["was_checked"] and key in earlier.engine_ticks:
+        return "met"
+    # why: a tick the engine did not write is a person's, so removing it later asks for new evidence
+    if key in earlier.met or (box["was_checked"] and key in earlier.cleared):
+        return "held"
+    return "cleared" if key in earlier.cleared else None
+
+
+def resolution_evidence_marker(evaluated: Iterable[Mapping[str, Any]], earlier: EarlierReports) -> str | None:
+    sections: dict[str, dict[str, list[str]]] = {"met": {}, "held": {}}
     for box in evaluated:
         key = normalised_criterion(str(box["text"]))
-        if box["met"]:
-            # why: evidence of every earlier met report stays known, so citing an older item again is never new evidence
-            met_map[key] = list(dict.fromkeys((*earlier_met.get(key, ()), *(box.get("evidence") or ()))))
-        elif "held_evidence" in box:
-            held_map[key] = list(box["held_evidence"] or ())
-    if not met_map and not held_map:
+        section = _evidence_section(box, key, earlier)
+        if section is None:
+            continue
+        named_now = (box.get("evidence") or ()) if box["met"] else earlier.engine_ticks.get(key, ())
+        # why: evidence of every earlier met report stays known, so citing an older item again is never new evidence
+        named = (*earlier.met.get(key, ()), *earlier.cleared.get(key, ()), *named_now)
+        sections.setdefault(section, {})[key] = list(dict.fromkeys(named))
+    if not any(sections.values()):
         return None
-    encoded = json.dumps({"met": met_map, "held": held_map}, sort_keys=True).replace("-->", "--\\u003e")
+    encoded = json.dumps(sections, sort_keys=True).replace("-->", "--\\u003e")
     return f"{EVIDENCE_MARKER_PREFIX}{encoded} -->"
 
 

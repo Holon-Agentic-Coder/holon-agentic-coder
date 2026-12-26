@@ -286,10 +286,8 @@ def _evidence_lookup(evidence: PullRequestEvidence) -> Callable[[str], bool]:
 def _recorded_verdict(text: str, evidence: PullRequestEvidence) -> tuple[bool, str]:
     verdict = evidence.recorded.get(normalised_criterion(text))
     decided = None if verdict is None else decide_without_cited_evidence(text, verdict, evidence.ci_green)
-    if decided is not None and not decided[0]:
-        return decided
     if decided is not None:
-        return _apply_path_check(_check_named_paths(text, verdict, evidence), verdict)
+        return (True, RECORDED_MET_REASON) if decided[0] else decided
     if verdict is not None and verdict.verdict != MET:
         return False, verdict.reason
     if is_test_or_ci_criterion(text) and not evidence.ci_green:
@@ -305,9 +303,11 @@ def _recorded_verdict(text: str, evidence: PullRequestEvidence) -> tuple[bool, s
     return (True, path_reason) if valid_evidence else (False, evidence_reason)
 
 
-def cited_evidence(text: str, evidence: PullRequestEvidence) -> tuple[str, ...]:
+def cited_evidence(text: str, evidence: PullRequestEvidence, *, with_run_only: bool = True) -> tuple[str, ...]:
     verdict = evidence.recorded.get(normalised_criterion(STRUCK_RE.sub("", text).strip()))
-    return () if verdict is None else tuple(dict.fromkeys((*verdict.evidence, *verdict.run_only_paths)))
+    if verdict is None:
+        return ()
+    return tuple(dict.fromkeys((*verdict.evidence, *(verdict.run_only_paths if with_run_only else ()))))
 
 
 def criterion_verdict(text: str, ticked: bool, evidence: PullRequestEvidence) -> tuple[bool, str]:
@@ -333,12 +333,14 @@ def evaluate_boxes(
         was_checked = bool(box["checked"])
         met, reason = criterion_verdict(text, was_checked, evidence)
         cited = cited_evidence(text, evidence) if met else ()
+        # why: a run-only path is no proof, so naming a new one is no new evidence for a box a person unticked
+        proof = cited_evidence(text, evidence, with_run_only=False)
         key = normalised_criterion(text)
         held: dict[str, Any] = {}
         if (
             met
             and not was_checked
-            and repeats_earlier_met_report(text, cited, earlier_met, evidence_exists_at_head=exists)
+            and repeats_earlier_met_report(text, proof, earlier_met, evidence_exists_at_head=exists)
         ):
             met, reason = False, UNTICKED_WITHOUT_NEW_EVIDENCE_REASON
             held = {"held_evidence": tuple(earlier_met[key])}

@@ -862,7 +862,6 @@ def test_undecided_bare_name_gets_open_for_a_person_and_deleted_file_is_not_miss
 def test_not_shown_by_diff_only_promotes_ci_passing_criteria_on_green_ci(criterion: str, expected_met: bool) -> None:
     from sandbox_executor.acceptance_contract import NOT_SHOWN_BY_DIFF, CriterionVerdict
     from sandbox_executor.flow.issue_criteria import normalised_criterion
-    from sandbox_executor.flow.review.acceptance_verdict import open_for_person_criteria
 
     verdict = CriterionVerdict(criterion, NOT_SHOWN_BY_DIFF, "requires execution")
     evidence = replace(EVIDENCE, ci_green=True, recorded={normalised_criterion(criterion): verdict})
@@ -872,10 +871,8 @@ def test_not_shown_by_diff_only_promotes_ci_passing_criteria_on_green_ci(criteri
     assert met is expected_met
     if expected_met:
         assert reason == RECORDED_MET_REASON
-        assert open_for_person_criteria([verdict]) == ()
     else:
         assert reason == "open for a person: requires execution"
-        assert open_for_person_criteria([verdict]) == ((criterion, "requires execution"),)
 
 
 @pytest.mark.parametrize("slice_delivered", [True, False], ids=["completed_slice_card", "open_slice_card"])

@@ -13,8 +13,6 @@ from sandbox_executor.cli.commands._flow_terminal_acceptance_failure import (
     unverified_evidence_fields,
 )
 from sandbox_executor.cli.commands._flow_terminal_attestation import (
-    earlier_met_rows,
-    earlier_resolution_body,
     resolution_evidence_marker,
     resolution_header,
     resolution_marker,
@@ -38,6 +36,7 @@ from sandbox_executor.cli.commands._flow_terminal_pr_section import (
     pull_request_section,
 )
 from sandbox_executor.cli.commands._flow_terminal_record import (
+    ACCEPTANCE_CRITERIA_NOT_PARSED,
     asked_texts,
     cited_test_exists,
     deleted_or_renamed_at_head,
@@ -45,12 +44,13 @@ from sandbox_executor.cli.commands._flow_terminal_record import (
     file_exists_at_head,
     recorded_verdicts,
     resolves_to_source_code_name,
-    review_acceptance_record,
     slice_card_delivers,
 )
 from sandbox_executor.cli.commands._flow_terminal_untick import (
     CheckboxEditLog,
+    EarlierReports,
     is_stale_engine_tick,
+    read_earlier_reports,
     rollback_checkbox_edits,
     sync_checkbox_lines,
 )
@@ -80,8 +80,7 @@ class _SyncTarget:
     issue_number: int
     issue_data: dict[str, Any]
     verdict: TerminalVerdict
-    ticked_by_engine: frozenset[str]
-    earlier_met: dict[str, list[str]]
+    earlier: EarlierReports
 
 
 @dataclass(frozen=True)
@@ -106,7 +105,7 @@ def _write_engine_changes(
     if not isinstance(data, dict):
         return "the issue body re-read failed"
     fresh_body = str(data.get("body") or "")
-    synced_body = sync_checkbox_lines(fresh_body, evaluated, target.ticked_by_engine)
+    synced_body = sync_checkbox_lines(fresh_body, evaluated, target.earlier.engine_ticks)
     if synced_body is None:
         return "the issue body changed during the gate"
     written_body = synced_body if section is None else place_pull_request_section(synced_body, section)
@@ -131,7 +130,7 @@ def _sync_comment_boxes(target: _SyncTarget, evaluated: list[dict[str, Any]], ed
         b
         for b in evaluated
         if b["source"] == "comment"
-        and ((b["met"] and not b["was_checked"]) or is_stale_engine_tick(b, target.ticked_by_engine))
+        and ((b["met"] and not b["was_checked"]) or is_stale_engine_tick(b, target.earlier.engine_ticks))
     ]
     all_recorded = all(box["comment_id"] for box in changed)
     for cid in dict.fromkeys(str(box["comment_id"]) for box in changed if box["comment_id"]):
@@ -140,7 +139,7 @@ def _sync_comment_boxes(target: _SyncTarget, evaluated: list[dict[str, Any]], ed
         if fresh_body is None:
             all_recorded = False
             continue
-        synced = sync_checkbox_lines(fresh_body, evaluated, target.ticked_by_engine, cid)
+        synced = sync_checkbox_lines(fresh_body, evaluated, target.earlier.engine_ticks, cid)
         if synced is None:
             all_recorded = False
         elif synced != fresh_body:
@@ -159,7 +158,7 @@ def _definitely_unmet_texts(evaluated: list[dict[str, Any]]) -> list[str]:
 def _sync_resolution_comment(target: _SyncTarget, evaluated: list[dict[str, Any]]) -> bool:
     marker = resolution_marker(target.verdict.pr_number)
     header = resolution_header(target.verdict.pr_number, target.verdict.head_sha, evaluated)
-    evidence_marker = resolution_evidence_marker(evaluated, target.earlier_met)
+    evidence_marker = resolution_evidence_marker(evaluated, target.earlier)
     lines = [header, "", *map(resolution_row, evaluated), "", marker]
     if evidence_marker is not None:
         lines.append(evidence_marker)
@@ -240,7 +239,7 @@ def _record_verified(target: _SyncTarget, evaluated: list[dict[str, Any]]) -> di
 
 
 def _clear_earlier_section(target: _SyncTarget, evaluated: list[dict[str, Any]]) -> str | None:
-    has_stale_tick = any(is_stale_engine_tick(box, target.ticked_by_engine) for box in evaluated)
+    has_stale_tick = any(is_stale_engine_tick(box, target.earlier.engine_ticks) for box in evaluated)
     if holds_pull_request_section(str(target.issue_data.get("body") or "")) or has_stale_tick:
         # why: a section or tick left by an earlier run would keep naming criteria as met that this head does not prove
         return _record_unverified(target, evaluated)
@@ -260,11 +259,10 @@ def _evaluate_issue(
     issue_data = _fetch_issue_data(adapter, issue_number)
     if issue_data is None:
         return issue_not_fetched_result(issue_number, verdict.head_sha)
-    earlier_resolution = earlier_resolution_body(issue_data, verdict.pr_number)
-    earlier_met = earlier_met_rows(earlier_resolution, with_held=True)
-    # why: a ticked box the earlier resolution comment never reported met was ticked by a person and keeps its tick
-    ticked_by_engine = frozenset(earlier_met_rows(earlier_resolution))
-    target = _SyncTarget(adapter, issue_number, issue_data, verdict, ticked_by_engine, earlier_met)
+    listed_intent = intent_criteria(context)
+    # why: a ticked box no earlier resolution comment reported met was ticked by a person and keeps its tick
+    earlier = read_earlier_reports(issue_data, verdict.pr_number, listed_intent)
+    target = _SyncTarget(adapter, issue_number, issue_data, verdict, earlier)
     raw_boxes = [box for box in collect_issue_boxes(issue_data) if not is_superseded(str(box["text"]))]
     if not raw_boxes:
         _clear_earlier_section(target, [])
@@ -281,7 +279,7 @@ def _evaluate_issue(
     evidence = PullRequestEvidence(
         changed_paths=tuple(changed_paths),
         ci_green=_is_ci_green(verdict),
-        intent_criteria=intent_criteria(context),
+        intent_criteria=listed_intent,
         attested_criteria=attested,
         unconfirmed_attestations=unconfirmed,
         recorded=recorded.by_criterion,
@@ -292,7 +290,7 @@ def _evaluate_issue(
         deleted_or_renamed_paths=deleted_or_renamed,
         is_code_name=partial(resolves_to_source_code_name, adapter.repo_dir, verdict.head_sha),
     )
-    return _EvaluatedIssue(target, evaluate_boxes(raw_boxes, evidence, earlier_met), recorded.missing_cause)
+    return _EvaluatedIssue(target, evaluate_boxes(raw_boxes, evidence, earlier.met), recorded.missing_cause)
 
 
 def verify_and_sync_acceptance(
@@ -313,8 +311,7 @@ def verify_and_sync_acceptance(
 
 def clear_stale_acceptance_after_halt(adapter: GitHubAdapter, context: FlowContext, pr_number: str) -> str | None:
     issue_number = resolve_issue_number(context)
-    has_record = isinstance(review_acceptance_record(context), dict)
-    if context.dry_run or issue_number is None or not has_record or not adapter.available:
+    if context.dry_run or issue_number is None or not adapter.available:
         return None
     view = _view_pull_request(adapter, pr_number)
     if view is None:
@@ -323,5 +320,6 @@ def clear_stale_acceptance_after_halt(adapter: GitHubAdapter, context: FlowConte
     ci = None if raw_checks is None else summarise_ci_checks(raw_checks)
     issue = _evaluate_issue(adapter, context, replace(_observed_from_view(view), ci=ci), issue_number)
     if isinstance(issue, dict):
-        return str(issue.get("cause") or issue["error"])
+        has_no_criteria = issue["error"] == ACCEPTANCE_CRITERIA_NOT_PARSED
+        return None if has_no_criteria else str(issue.get("cause") or issue["error"])
     return _clear_earlier_section(issue.target, issue.boxes)

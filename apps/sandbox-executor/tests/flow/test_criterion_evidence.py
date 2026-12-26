@@ -301,6 +301,29 @@ def test_acceptance_record_reusable_rejects_legacy_met_without_evidence_key() ->
         ("`pytest tests/test_app.py::TestSuite::test_ok[case]` passes", True),
         ("`pytest -k resolver -n 4 tests` passes", True),
         ("`pytest -m 'not slow'` and ruff pass", True),
+        ("uv run pytest apps/sandbox-executor/tests/flow/test_app.py passes", True),
+        ("The full test suite passes", True),
+        ("All tests must pass", True),
+        ("Every existing test still passes", True),
+        ("All unit and lint tasks pass cleanly via 'uv run pytest'.", True),
+        ("All tests pass via 'uv run pytest', and 'uv run task lint' and 'uv run task lint-docs' pass.", True),
+        ("All tests pass via 'uv run pytest -m \"not slow\"' and 'uv run task lint'.", True),
+        ("All tests pass under uv run pytest and uv run task lint passes.", True),
+        ("uv run pytest, uv run task lint and uv run task typecheck pass.", True),
+        ("All tests pass with 'uv run pytest' and linting passes with zero errors.", True),
+        ("Tests run with `uv run pytest`; CI green.", True),
+        ("All tests pass. CI is green.", True),
+        ("Tests run with uv run pytest", False),
+        ("Tests and lint", False),
+        ("All tests pass via the parked card", False),
+        ("All tests pass with errors", False),
+        ("CI must not pass", False),
+        ("No tests pass", False),
+        ("All tests pass and the card is moved", False),
+        ("All tests pass; the README names the flag", False),
+        ("Unit tests cover the resolver; uv run pytest passes", False),
+        ("CI green on main", False),
+        ("All unit pass", False),
         ("Pytest failures in the resolver are never reported as passed", False),
         ("Pytest against staging passes", False),
         ("Pytest against the live staging deployment passes", False),
@@ -341,6 +364,10 @@ def test_is_ci_passing_criterion_counterexamples(criterion: str, expected: bool)
         "pytest" + " tests/test_a.py::test_b[c]" * 2000 + " ? passes",
         "pytest" + " -k a -q --b=c tests/tests/tests" * 1000 + " ? passes",
         "pytest " + "tests/" * 2000 + "? passes",
+        "tests pass via pytest" + " and tests pass via pytest" * 2000 + " ?",
+        "tests pass via pytest" + " tests/test_a.py" * 2000 + " ?",
+        "tests pass" + " in ci" * 2000 + " ?",
+        "'uv run pytest " * 2000,
     ],
     ids=[
         "no_predicate",
@@ -352,6 +379,10 @@ def test_is_ci_passing_criterion_counterexamples(criterion: str, expected: bool)
         "long_node_ids",
         "long_mixed_arguments",
         "long_path",
+        "long_clauses",
+        "long_tool_arguments",
+        "long_predicate_tail",
+        "long_unclosed_quotes",
     ],
 )
 def test_a_long_near_miss_ci_criterion_is_rejected_promptly(criterion: str) -> None:
@@ -429,6 +460,21 @@ def test_evaluate_boxes_enforces_general_rule_and_preserves_held_evidence(tmp_pa
     assert held_after_intervening[0]["held_evidence"] == ("src/feature.py",)
 
 
+@pytest.mark.parametrize("judged", [MET, UNMET, NOT_SHOWN_BY_DIFF])
+def test_ci_only_criterion_naming_an_unchanged_test_path_needs_no_such_path_in_the_diff(judged: str) -> None:
+    criterion = "uv run pytest tests/test_untouched.py passes"
+    evidence = PullRequestEvidence(
+        changed_paths=("src/feature.py",),
+        ci_green=True,
+        recorded={normalised_criterion(criterion): CriterionVerdict(criterion, judged, "not in the diff")},
+    )
+    box = {"source": "body", "comment_id": None, "line_index": 0, "checked": False, "text": criterion}
+
+    (evaluated,) = evaluate_boxes([box], evidence, {})
+
+    assert (evaluated["met"], evaluated["reason"]) == (True, RECORDED_MET_REASON)
+
+
 @pytest.mark.parametrize(
     ("judged", "ci_green", "expected"),
     [
@@ -436,7 +482,8 @@ def test_evaluate_boxes_enforces_general_rule_and_preserves_held_evidence(tmp_pa
         (MET, False, (False, CI_DECIDED_NOT_GREEN_REASON)),
         (NOT_SHOWN_BY_DIFF, True, (True, RECORDED_MET_REASON)),
         (NOT_SHOWN_BY_DIFF, False, (False, CI_DECIDED_NOT_GREEN_REASON)),
-        (UNMET, True, (False, "the test files were deleted")),
+        (UNMET, True, (True, RECORDED_MET_REASON)),
+        (UNMET, False, (False, CI_DECIDED_NOT_GREEN_REASON)),
     ],
 )
 def test_criterion_asking_only_that_tests_pass_is_decided_by_ci_and_needs_no_cited_evidence(

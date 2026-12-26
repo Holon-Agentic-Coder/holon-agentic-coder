@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import os
+import shlex
 import subprocess
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -235,6 +237,17 @@ def test_a_local_clone_of_a_repository_missing_its_tip_commit_names_the_commit_i
     assert result.stderr.count(RESUME_MARK) == 1
 
 
+def _assert_a_probe_is_left_as_git_answered_it(repo: Path, arguments: list[str]) -> None:
+    told_by_git = subprocess.run(["git", *arguments], cwd=repo, capture_output=True, text=True, check=False)
+    result = run_git(arguments, cwd=str(repo), check=False)
+    assert told_by_git.returncode != 0
+    assert (result.returncode, result.stdout) == (told_by_git.returncode, told_by_git.stdout)
+    # why: local '.' fetch/pull/push spawns a helper sharing stderr, so two runs can emit identical lines in any order
+    assert sorted(result.stderr.splitlines()) == sorted(told_by_git.stderr.splitlines())
+    assert RESUME_MARK not in result.stderr
+    assert "git could not read object" not in result.stderr
+
+
 @pytest.mark.parametrize(
     "arguments",
     [
@@ -251,14 +264,79 @@ def test_a_local_clone_of_a_repository_missing_its_tip_commit_names_the_commit_i
 )
 def test_an_expected_probe_for_an_object_that_does_not_exist_is_unchanged(tmp_path: Path, arguments: list[str]) -> None:
     repo = plain_repository(tmp_path / "repo")
-    told_by_git = subprocess.run(["git", *arguments], cwd=repo, capture_output=True, text=True, check=False)
-    result = run_git(arguments, cwd=str(repo), check=False)
-    assert told_by_git.returncode != 0
-    assert (result.returncode, result.stdout) == (told_by_git.returncode, told_by_git.stdout)
-    # why: local '.' fetch/pull/push spawns a helper sharing stderr, so two runs can emit identical lines in any order
-    assert sorted(result.stderr.splitlines()) == sorted(told_by_git.stderr.splitlines())
-    assert RESUME_MARK not in result.stderr
-    assert "git could not read object" not in result.stderr
+    _assert_a_probe_is_left_as_git_answered_it(repo, arguments)
+
+
+_FETCH_OF_AN_ABSENT_OBJECT = ["fetch", "-q", ".", ABSENT_OBJECT]
+_PULL_OF_AN_ABSENT_OBJECT = ["pull", "-q", ".", ABSENT_OBJECT]
+_HELPER_LINE = f"fatal: git upload-pack: not our ref {ABSENT_OBJECT}"
+_CALLER_LINE = f"fatal: remote error: upload-pack: not our ref {ABSENT_OBJECT}"
+
+
+def _git_answers_each_fetch_and_pull_with(
+    monkeypatch: pytest.MonkeyPatch, directory: Path, *answers: Sequence[str]
+) -> None:
+    unused_answers = directory / "answers"
+    unused_answers.mkdir(parents=True)
+    for number, lines in enumerate(answers):
+        (unused_answers / str(number)).write_text("".join(f"{line}\n" for line in lines), encoding="utf-8")
+    fake_git = directory / "bin" / "git"
+    fake_git.parent.mkdir()
+    # why: a git wrapper found first on PATH looks for the real git on PATH itself, so it must not find this fake
+    real_git = f"PATH={shlex.quote(os.environ['PATH'])} exec git"
+    script = [
+        "#!/bin/sh",
+        f'case "$1" in fetch|pull) ;; *) {real_git} "$@" ;; esac',
+        f'answer=$(ls "{unused_answers}" | head -n 1)',
+        f'cat "{unused_answers}/$answer" >&2',
+        f'rm "{unused_answers}/$answer"',
+        "exit 128",
+    ]
+    fake_git.write_text("\n".join([*script, ""]), encoding="utf-8")
+    fake_git.chmod(0o755)
+    monkeypatch.setenv("PATH", str(fake_git.parent), prepend=os.pathsep)
+
+
+@pytest.mark.parametrize("arguments", [_FETCH_OF_AN_ABSENT_OBJECT, _PULL_OF_AN_ABSENT_OBJECT], ids=["fetch", "pull"])
+@pytest.mark.parametrize(
+    ("first_order", "second_order"),
+    [
+        ((_HELPER_LINE, _CALLER_LINE), (_CALLER_LINE, _HELPER_LINE)),
+        ((_CALLER_LINE, _HELPER_LINE), (_HELPER_LINE, _CALLER_LINE)),
+    ],
+    ids=["helper-line-first", "caller-line-first"],
+)
+def test_a_probe_whose_two_lines_git_prints_in_the_other_order_counts_as_unchanged(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    arguments: list[str],
+    first_order: Sequence[str],
+    second_order: Sequence[str],
+) -> None:
+    repo = plain_repository(tmp_path / "repo")
+    _git_answers_each_fetch_and_pull_with(monkeypatch, tmp_path / "fake", first_order, second_order)
+    _assert_a_probe_is_left_as_git_answered_it(repo, arguments)
+
+
+@pytest.mark.parametrize("arguments", [_FETCH_OF_AN_ABSENT_OBJECT, _PULL_OF_AN_ABSENT_OBJECT], ids=["fetch", "pull"])
+@pytest.mark.parametrize(
+    "second_lines",
+    [
+        (_CALLER_LINE,),
+        (_CALLER_LINE, _HELPER_LINE, "warning: one more line"),
+        (_CALLER_LINE, _HELPER_LINE, _HELPER_LINE),
+        (_CALLER_LINE, _HELPER_LINE.replace("not our ref", "no ref of ours")),
+    ],
+    ids=["missing", "added", "doubled", "changed"],
+)
+def test_a_probe_with_a_missing_added_or_changed_line_counts_as_changed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, arguments: list[str], second_lines: Sequence[str]
+) -> None:
+    repo = plain_repository(tmp_path / "repo")
+    first_lines = (_HELPER_LINE, _CALLER_LINE)
+    _git_answers_each_fetch_and_pull_with(monkeypatch, tmp_path / "fake", first_lines, second_lines)
+    with pytest.raises(AssertionError, match=r"^assert \['fatal: "):
+        _assert_a_probe_is_left_as_git_answered_it(repo, arguments)
 
 
 @pytest.mark.parametrize(

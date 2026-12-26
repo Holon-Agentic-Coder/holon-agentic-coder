@@ -2,13 +2,16 @@ from __future__ import annotations
 
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any
 
 import pytest
 from sandbox_executor.entrypoint import base_snapshot
+from sandbox_executor.entrypoint.failure_records import RecordRequest, run_command_with_records
 from sandbox_executor.entrypoint.resolver_test_failure import ResolverTestVerdict
 from sandbox_executor.entrypoint.test_failure_classify import RERUN_COMMAND, BaseSnapshot
+from sandbox_executor.entrypoint.uv_lock import frozen_env
 
 from tests.process_helpers import checked_git
 from tests.test_resolver_real_failures import PYTEST_COMMAND, enable_real_resolver, make_repo, run_real_verdict
@@ -313,3 +316,26 @@ def test_a_runner_session_started_by_a_test_sees_none_of_the_record_options(
 
     assert verdict.cleared, verdict.note
     assert verdict.test_runs[-1]["cleared_failures"] == ["tests/test_outer.py::test_old"]
+
+
+def test_a_later_session_with_the_kept_record_environment_passes_after_the_record_folder_is_gone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = make_repo(tmp_path, {"tests/test_ok.py": "def test_ok(): pass\n"}, {})
+    enable_real_resolver(monkeypatch)
+    monkeypatch.delenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", raising=False)
+    # why: the later session writes its result file again, so the folder it brings back must stay below tmp_path.
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    kept_environments: list[dict[str, str]] = []
+
+    def session(env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+        kept_environments.append(env)
+        return subprocess.run(PYTEST_COMMAND, cwd=repo, env=env, capture_output=True, text=True)
+
+    first, records = run_command_with_records(session, frozen_env(cwd=str(repo)), RecordRequest())
+    assert first.returncode == 0, first.stdout + first.stderr
+    assert [record.node_id for record in records.records] == ["tests/test_ok.py::test_ok"]
+    assert not list(tmp_path.glob("holon-junit-*"))
+
+    later = session(kept_environments[0])
+    assert later.returncode == 0, later.stdout + later.stderr

@@ -86,7 +86,7 @@ def initial_session_clearable(
 
 def has_runner_setup_or_collection_error(records: RunRecords | None, output: str) -> bool:
     if records is not None:
-        if not records.readable or records.errors > 0:
+        if not records.readable or records.ended_early or records.errors > 0:
             return True
         return any(rec.outcome == "error" or rec.phase in ("setup", "teardown", "collect") for rec in records.records)
     clean = _ANSI.sub("", output)
@@ -100,7 +100,7 @@ def has_runner_setup_or_collection_error(records: RunRecords | None, output: str
 def _indexed_failed_call_records(
     records: RunRecords | None, expected_ids: set[str]
 ) -> dict[str, TestFailureRecord] | None:
-    if records is None or not records.readable or records.errors != 0 or records.skipped != 0:
+    if records is None or not records.readable or records.ended_early or records.errors != 0 or records.skipped != 0:
         return None
     if not records.tests == records.failures == len(records.records) == len(expected_ids):
         return None

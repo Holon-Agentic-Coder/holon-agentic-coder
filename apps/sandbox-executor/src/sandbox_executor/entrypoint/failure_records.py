@@ -28,6 +28,7 @@ RECORD_OPTIONS = ("-o", "junit_family=xunit2", "-o", "junit_logging=all")
 FULL_TEXT_OPTIONS = ("-vvv", "--tb=long")
 _RECORD_PLUGIN = "holon_session_record"
 _NODE_ID_PROPERTY = "holon_node_id"
+_ENDED_EARLY_PROPERTY = "holon_ended_early"
 _AUTOLOAD_OFF = "PYTEST_DISABLE_PLUGIN_AUTOLOAD"
 # why: the runner finds the plugin as an entry point of the record folder; a plugin named in the options would end every
 # why: later session that still holds this environment, because the folder is gone after the run.
@@ -62,6 +63,12 @@ class NodeIds:
         reporter = self.xml.node_reporter(report)
         if not reporter.properties:
             reporter.add_property("holon_node_id", self.config.cwd_relative_nodeid(report.nodeid))
+
+    def pytest_keyboard_interrupt(self):
+        self.xml.add_global_property("holon_ended_early", "interrupt")
+
+    def pytest_internalerror(self):
+        self.xml.add_global_property("holon_ended_early", "internal error")
 
 
 @pytest.hookimpl(trylast=True)
@@ -153,6 +160,8 @@ class RunRecords:
     skipped: int
     records: tuple[TestFailureRecord, ...]
     readable: bool = True
+    # why: pytest.exit can end a session with the exit code of failed tests, so the code alone does not show it.
+    ended_early: bool = False
 
     @property
     def failing_ids(self) -> tuple[str, ...]:
@@ -219,7 +228,10 @@ def parse_junit_records(xml_path: str) -> RunRecords | None:
         records = tuple(
             record for suite in suites for case in suite.findall("testcase") for record in _case_records(case)
         )
-        return RunRecords(tests=tests, failures=failures, errors=errors, skipped=skipped, records=records)
+        ended_early = any(
+            suite.find(f"properties/property[@name='{_ENDED_EARLY_PROPERTY}']") is not None for suite in suites
+        )
+        return RunRecords(tests, failures, errors, skipped, records, ended_early=ended_early)
     except (OSError, ET.ParseError, ValueError):
         return None
 

@@ -28,6 +28,7 @@ pythonpath = ["."]
 test = "pytest"
 """
 PYTEST_COMMAND = ("uv", "run", "pytest", "-q")
+_RUNNER_PHRASES = "INTERNALERROR> x\nno tests ran\n!!! Exit: x !!!\n=== ERRORS ===\nERROR: not found: x"
 
 
 def _write_files(repo: Path, files: Mapping[str, str | None]) -> list[str]:
@@ -112,6 +113,7 @@ def test_real_must_clear_plain_assert_shortened_location_and_error_logging(
             "    logging.error('simulated error log line')\n"
             "    assert False, 'logged failure'\n"
         ),
+        "tests/test_phrases.py": f"def test_phrases(): print({_RUNNER_PHRASES!r}); assert False\n",
     }
     repo = make_repo(tmp_path, base_files, {"src/app.py": "VALUE = 2\n"})
 
@@ -122,6 +124,7 @@ def test_real_must_clear_plain_assert_shortened_location_and_error_logging(
         "tests/test_plain.py::test_plain",
         f"{deep_path}::test_nested",
         "tests/test_logged.py::test_logs_error",
+        "tests/test_phrases.py::test_phrases",
     ]
     assert verdict.test_runs[-1]["cleared_failures"] == sorted(cleared_ids)
 
@@ -253,6 +256,17 @@ def test_real_must_block_value_path_list_separator_digit_and_exc_differences(
                     "import pytest\n"
                     "def test_1(): pytest.fail('no tb', pytrace=False)\n"
                     "def test_2(): pytest.exit('stop')\n"
+                )
+            },
+        ),
+        (
+            "failure_plus_exit_with_the_code_of_failed_tests",
+            {
+                "tests/test_a.py": (
+                    "import pytest\n"
+                    "@pytest.fixture\n"
+                    "def ends_session(): yield; pytest.exit('stop', 1)\n"
+                    "def test_1(ends_session): assert False\n"
                 )
             },
         ),

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import subprocess
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import pytest
@@ -347,4 +347,5 @@ def test_a_first_session_whose_record_or_banners_do_not_explain_the_footer_is_no
     assert initial_session_clearable(1, f"{summary}{footer}\nInstalled 21 packages in 1.05s", (node_id,), recorded)
     assert not initial_session_clearable(1, summary + footer, (node_id,), other)
     assert not initial_session_clearable(1, summary + footer, (node_id,), two_failures)
+    assert not initial_session_clearable(1, summary + footer, (node_id,), replace(recorded, ended_early=True))
     assert not initial_session_clearable(1, summary + summary + footer, (node_id,))

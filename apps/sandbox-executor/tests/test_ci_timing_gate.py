@@ -748,10 +748,14 @@ def test_shard_compares_against_own_baseline_and_cold_starts_without_unsharded_l
         "owner/repo",
     ]
 
-    def cold_fetcher(repo: str, name: str, runs: int) -> list[TimingRecord]:
-        return fetch_baseline(repo, name, runs, "", unsharded_only_opener)
-
-    assert main(shard_args, clock=fixed_clock(280.0), fetcher=cold_fetcher) == 0
+    assert (
+        main(
+            shard_args,
+            clock=fixed_clock(280.0),
+            fetcher=lambda repo, name, runs: fetch_baseline(repo, name, runs, "", unsharded_only_opener),
+        )
+        == 0
+    )
     assert "::notice::Cold start" in capsys.readouterr().out
 
     mixed_entries = [*unsharded_entries, *(_named_artefact(10 + i, shard_1_name) for i in range(1, 6))]
@@ -764,8 +768,12 @@ def test_shard_compares_against_own_baseline_and_cold_starts_without_unsharded_l
             return zipped(unit_timing_record(duration=500.0))
         return zipped(_shard_timing_record(1, duration=140.0))
 
-    def mixed_fetcher(repo: str, name: str, runs: int) -> list[TimingRecord]:
-        return fetch_baseline(repo, name, runs, "", mixed_opener)
-
-    assert main(shard_args, clock=fixed_clock(280.0), fetcher=mixed_fetcher) == 1
+    assert (
+        main(
+            shard_args,
+            clock=fixed_clock(280.0),
+            fetcher=lambda repo, name, runs: fetch_baseline(repo, name, runs, "", mixed_opener),
+        )
+        == 1
+    )
     assert "::error::Timing regression" in capsys.readouterr().out

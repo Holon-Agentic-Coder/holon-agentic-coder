@@ -405,11 +405,7 @@ def test_the_registration_wait_polls_the_injected_adapter(tmp_path: Path) -> Non
 
 def _fake_gh_run(jobs: list[dict]):
     payload = json.dumps({"jobs": jobs})
-
-    def runner(*_args, **_kwargs) -> subprocess.CompletedProcess[str]:
-        return subprocess.CompletedProcess(args=["gh"], returncode=0, stdout=payload, stderr="")
-
-    return runner
+    return lambda *_args, **_kwargs: subprocess.CompletedProcess(args=["gh"], returncode=0, stdout=payload, stderr="")
 
 
 @pytest.mark.parametrize(

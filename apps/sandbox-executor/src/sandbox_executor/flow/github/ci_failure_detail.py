@@ -16,11 +16,11 @@ logger = logging.getLogger(__name__)
 TIMING_GATE_STEP_PREFIX = "CI Timing Gate"
 # why: the Workspace survival and build-images jobs run the same gate script in a step named only "Timing gate".
 TIMING_GATE_STEP_NAMES = frozenset({"Timing gate"})
-ROLLUP_SHARD_PREFIXES: dict[str, str] = {
+_ROLLUP_SHARD_PREFIXES: dict[str, str] = {
     "unit (ubuntu-latest)": "unit-shard (ubuntu-latest, ",
     "Workspace survival (ubuntu-latest)": "Workspace survival shard (ubuntu-latest, ",
 }
-ROLLUP_VERIFICATION_STEP_NAMES = frozenset({"Verify shard roll-up"})
+_ROLLUP_VERIFICATION_STEP_NAMES = frozenset({"Verify shard roll-up"})
 STEP_LOOKUP_TIMEOUT_SECONDS = 30.0
 MAX_STEP_LOOKUPS = 5
 SHORT_SHA_CHARS = 7
@@ -69,17 +69,17 @@ def _failed_shards_are_timing_only(shard_jobs: Sequence[Mapping[str, Any]]) -> b
     return all(failure_detail(str(entry.get("name")), entry)["timing_gate"] for entry in failed_shards)
 
 
-def rollup_failure_detail(
+def _rollup_failure_detail(
     name: str,
     job: Mapping[str, Any] | None,
     jobs: Sequence[Mapping[str, Any]],
 ) -> dict[str, Any]:
     detail = failure_detail(name, job)
-    prefix = ROLLUP_SHARD_PREFIXES.get(name)
+    prefix = _ROLLUP_SHARD_PREFIXES.get(name)
     failed_steps = detail["failed_steps"]
     if prefix is None or detail["timing_gate"] or not failed_steps:
         return detail
-    if any(step not in ROLLUP_VERIFICATION_STEP_NAMES for step in failed_steps):
+    if any(step not in _ROLLUP_VERIFICATION_STEP_NAMES for step in failed_steps):
         return detail
     shard_jobs = [entry for entry in jobs if str(entry.get("name") or "").startswith(prefix)]
     if _failed_shards_are_timing_only(shard_jobs):
@@ -111,7 +111,7 @@ def gh_detail_lookup(
             jobs = json.loads(proc.stdout).get("jobs") or []
             for job in jobs:
                 if job.get("name") == check.get("name"):
-                    return rollup_failure_detail(str(check.get("name")), job, jobs)
+                    return _rollup_failure_detail(str(check.get("name")), job, jobs)
         # why: the detail only annotates a failure and never decides one, so every lookup error yields None
         except Exception as exc:
             logger.warning("CI failure detail lookup for run %s failed (%s)", run_id, type(exc).__name__)

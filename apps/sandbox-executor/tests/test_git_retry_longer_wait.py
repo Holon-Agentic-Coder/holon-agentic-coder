@@ -15,6 +15,9 @@ from sandbox_executor.flow.review.resolver import ResolverOutcome
 from sandbox_executor.flow.review.resolver_partial_edits import _preserve_partial_resolver_edits
 from sandbox_executor.git import GitRepository, run_git
 from sandbox_executor.git_object_retry import (
+    BASELINE_WAIT_FLOOR_SECONDS,
+    BASELINE_WAITS_SECONDS,
+    EXTENDED_WAIT_LIMIT_SECONDS,
     MAX_ATTEMPTS,
     RETRY_WAIT_LIMIT_SECONDS,
     RETRY_WAITS_SECONDS,
@@ -182,10 +185,12 @@ def test_many_failing_reads_are_bounded_by_the_process_wait_limit(
     fresh_wait_budget: WaitBudget, waits: list[float]
 ) -> None:
     outcomes = [
-        run_with_object_retry(["git", "log", "-1"], lambda: _denied_process(["git", "log", "-1"])) for _ in range(20)
+        run_with_object_retry(["git", "log", "-1"], lambda: _denied_process(["git", "log", "-1"])) for _ in range(25)
     ]
     assert sum(waits) <= RETRY_WAIT_LIMIT_SECONDS
     assert sum(waits) == fresh_wait_budget.spent_seconds
+    assert fresh_wait_budget.extended_spent_seconds <= EXTENDED_WAIT_LIMIT_SECONDS
+    assert outcomes[3].waited_seconds >= BASELINE_WAIT_FLOOR_SECONDS
     assert any(
         f"{RETRY_WAIT_LIMIT_SECONDS:g} seconds" in outcome.note()
         and OBJECT_ID in outcome.note()
@@ -193,6 +198,20 @@ def test_many_failing_reads_are_bounded_by_the_process_wait_limit(
         and "resumable" in outcome.note()
         for outcome in outcomes
     )
+
+
+def test_later_denial_after_extended_pool_exhausted_still_waits_baseline_floor(
+    fresh_wait_budget: WaitBudget, waits: list[float]
+) -> None:
+    for _ in range(3):
+        run_with_object_retry(["git", "log", "-1"], lambda: _denied_process(["git", "log", "-1"]))
+    assert fresh_wait_budget.extended_spent_seconds == EXTENDED_WAIT_LIMIT_SECONDS
+    waits.clear()
+    outcome = run_with_object_retry(["git", "log", "-1"], lambda: _denied_process(["git", "log", "-1"]))
+    assert waits == list(BASELINE_WAITS_SECONDS)
+    assert outcome.waited_seconds == BASELINE_WAIT_FLOOR_SECONDS
+    assert f"{EXTENDED_WAIT_LIMIT_SECONDS:g} seconds" in outcome.note()
+    assert f"{RETRY_WAIT_LIMIT_SECONDS:g} seconds" in outcome.note()
 
 
 @pytest.mark.parametrize(

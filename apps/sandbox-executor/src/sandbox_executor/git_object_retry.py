@@ -23,7 +23,9 @@ from sandbox_executor.git_retry_state import GitProbe, read_answer, reads_standa
 # why: retries are logged beside run_git's own lines; one logger name keeps the existing log filters stable
 logger = logging.getLogger("sandbox_executor.git")
 
-RETRY_WAITS_SECONDS = (0.5, 1.0, 2.0, 4.0, 8.0, 16.0)
+BASELINE_WAITS_SECONDS = (0.5, 1.0, 2.0)
+BASELINE_WAIT_FLOOR_SECONDS = sum(BASELINE_WAITS_SECONDS)
+RETRY_WAITS_SECONDS = (*BASELINE_WAITS_SECONDS, 4.0, 8.0, 16.0)
 MAX_ATTEMPTS = len(RETRY_WAITS_SECONDS) + 1
 wait_before_retry: Callable[[float], None] = time.sleep
 
@@ -32,20 +34,35 @@ _UNREADABLE_LOOSE_OBJECT = re.compile(
 )
 _RESUMABLE_HINT = "the flow is resumable once the object is readable"
 
-RETRY_WAIT_LIMIT_SECONDS = 60.0
+EXTENDED_WAIT_LIMIT_SECONDS = 60.0
+RETRY_WAIT_LIMIT_SECONDS = 120.0
 _WAIT_LIMIT_REACHED = f"the retry wait limit of {RETRY_WAIT_LIMIT_SECONDS:g} seconds for this process is used up"
+_EXTENDED_WAIT_LIMIT_REACHED = (
+    f"the extended retry wait limit of {EXTENDED_WAIT_LIMIT_SECONDS:g} seconds for this process is used up "
+    f"(process limit {RETRY_WAIT_LIMIT_SECONDS:g} seconds)"
+)
 
 
 class WaitBudget:
-    def __init__(self, limit_seconds: float = RETRY_WAIT_LIMIT_SECONDS) -> None:
+    def __init__(
+        self,
+        limit_seconds: float = RETRY_WAIT_LIMIT_SECONDS,
+        extended_limit_seconds: float = EXTENDED_WAIT_LIMIT_SECONDS,
+    ) -> None:
         self.limit_seconds = limit_seconds
+        self.extended_limit_seconds = extended_limit_seconds
         self.spent_seconds = 0.0
+        self.extended_spent_seconds = 0.0
         self._lock = threading.Lock()
 
-    def reserve(self, delay: float) -> bool:
+    def reserve(self, delay: float, command_waited: float = 0.0) -> bool:
         with self._lock:
             if self.spent_seconds + delay > self.limit_seconds:
                 return False
+            if command_waited + delay > BASELINE_WAIT_FLOOR_SECONDS:
+                if self.extended_spent_seconds + delay > self.extended_limit_seconds:
+                    return False
+                self.extended_spent_seconds += delay
             self.spent_seconds += delay
             return True
 
@@ -149,6 +166,13 @@ def _settled_without_an_unreadable_object[OutcomeT](
     )
 
 
+def _wait_limit_stop_reason(delay: float, waited_seconds: float) -> str:
+    within_process_limit = retry_wait_budget.spent_seconds + delay <= retry_wait_budget.limit_seconds
+    if waited_seconds >= BASELINE_WAIT_FLOOR_SECONDS and within_process_limit:
+        return _EXTENDED_WAIT_LIMIT_REACHED
+    return _WAIT_LIMIT_REACHED
+
+
 def run_with_object_retry[OutcomeT](
     command: Sequence[str],
     attempt: Callable[..., OutcomeT],
@@ -177,8 +201,9 @@ def run_with_object_retry[OutcomeT](
                 waited_seconds=waited_seconds,
             )
         delay = RETRY_WAITS_SECONDS[attempts - 1]
-        if not retry_wait_budget.reserve(delay):
-            return RetriedOutcome(outcome, object_id, attempts, _WAIT_LIMIT_REACHED, waited_seconds=waited_seconds)
+        if not retry_wait_budget.reserve(delay, waited_seconds):
+            stop_reason = _wait_limit_stop_reason(delay, waited_seconds)
+            return RetriedOutcome(outcome, object_id, attempts, stop_reason, waited_seconds=waited_seconds)
         logger.warning(
             "retrying git %s after unreadable object %s (attempt %d of %d)",
             git_subcommand(command),

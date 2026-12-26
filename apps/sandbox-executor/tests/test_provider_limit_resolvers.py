@@ -8,7 +8,7 @@ from datetime import UTC, datetime, timedelta, tzinfo
 from pathlib import Path
 
 import pytest
-from sandbox_executor import review_failure
+from sandbox_executor import model_tiers, review_failure
 from sandbox_executor.budgets import StageTimer
 from sandbox_executor.calibration_rows import is_infrastructure_failure
 from sandbox_executor.entrypoint import conflict_resolver, review_loop_resolver
@@ -122,6 +122,20 @@ LAST_LINES_THAT_ONLY_MENTION_A_LIMIT = [
     "Error: the client does not honour the account rate limit",
     "Failed to parse the rate limit",
     "R1-F1: the account rate limit is hard-coded",
+    "Error: missing required setting: max_rate_limit",
+    "Error: missing required setting: rate_limit",
+    "Error: unknown function: is_rate_limited",
+    "Error: max_usage_limit exceeded",
+    "is_rate_limit_exceeded",
+    "Error: 429 should be retried",
+    "Error: HTTP 429 handler missing",
+    "status 429 mapped to a failure",
+    "Error: 429 == 200",
+    "The client does not report rate limit exceeded",
+    "The parser drops the usage limit reached",
+    "When the Bedrock rate limit is exceeded",
+    "Error: Bedrock rate limit missing",
+    "The code maps quota exceeded to a retry",
 ]
 LAST_ERROR_LINES_THAT_STATE_A_LIMIT = [
     "You can't continue because you've hit your session limit",
@@ -134,6 +148,28 @@ LAST_ERROR_LINES_THAT_STATE_A_LIMIT = [
     "Rate limited; retry-after: 30",
     "The provider is rate limiting requests",
     "You've run out of credits",
+    "You've used all of your daily limit",
+    "You've burned through your session limit",
+    "Your subscription's usage limit has been reached",
+    "Error: Your subscription's weekly limit has been reached",
+    "error: RPC failed; HTTP 429 curl 22 The requested URL returned error: 429",
+    "Error: 429 status code (no body)",
+    "API Error: 429 status code (no body)",
+    "Error: 429 insufficient_quota",
+    "Error: 429 overloaded_error",
+    "Gemini 4 Neon quota exceeded",
+    "Error: gemini-4-neon quota exceeded",
+    "gemini-4-neon rate limit exceeded",
+    "Bedrock rate limit exceeded",
+    "Error: Bedrock is rate limited",
+    "Your prepaid credit balance is too low",
+    "Error: Concurrent request rate limit exceeded",
+    "error: api_rate_limit_exceeded",
+    *(
+        f"{model} rate limit exceeded"
+        for runner in ("claude-agent", "antigravity-agent")
+        for model in model_tiers.fallback_ladder(runner)
+    ),
 ]
 
 SRC_ROOT = Path(__file__).resolve().parents[1] / "src" / "sandbox_executor"

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import time
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -505,3 +506,19 @@ def test_the_temporary_server_limit_of_claude_code_is_a_limit_that_names_no_scop
     assert classify_failure(TurnResult(1, stdout=error_result), NOW).cause is FailureCause.QUOTA
     assert classify_probe_output(1, error_result, stdout=error_result) is PreflightStatus.QUOTA_EXHAUSTED
     assert classify_probe_output(1, message) is PreflightStatus.QUOTA_EXHAUSTED
+
+
+@pytest.mark.parametrize("log_source", ["sandbox.runner", "sandbox_runner", "_sandbox.agent-run_1"])
+def test_a_log_source_in_front_of_a_limit_keeps_the_limit(log_source: str) -> None:
+    line = f"2026-12-01 03:00:00 ERROR {log_source} usage limit reached"
+
+    assert limit_stop_of_turn(1, line, "", NOW) == LimitVerdict(LimitScope.UNNAMED)
+
+
+def test_a_long_run_of_separators_in_a_log_source_is_judged_in_linear_time() -> None:
+    line = f"ERROR {'-_' * 32}! usage limit reached"
+
+    started = time.perf_counter()
+    limit_stop_of_turn(1, line, "", NOW)
+
+    assert time.perf_counter() - started < 5

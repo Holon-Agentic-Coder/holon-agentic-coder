@@ -1,4 +1,5 @@
 import shlex
+from collections.abc import Mapping
 
 from sandbox_executor.entrypoint.executor_impacted_tests import touch_set_from_plan
 from sandbox_executor.entrypoint.targeted_test_mode import (
@@ -6,6 +7,7 @@ from sandbox_executor.entrypoint.targeted_test_mode import (
     select_targeted_tests,
     targeted_impacted_command,
 )
+from sandbox_executor.review_scoped_guard import DEFAULT_TARGETED_COMMAND, targeted_turn_env
 
 FULL_VERIFICATION_STEP = (
     "Verify from the repository root: run the affected tests with `uv run pytest <paths>` first, then the full suite "
@@ -35,3 +37,20 @@ def targeted_test_guidance(repo_dir: str, plan_content: str) -> str:
         f"these and any test file the plan adds:\n{listed}\n\n"
         f"Targeted test command: `{shlex.join(targeted_impacted_command(selection))}`\n\n{_NO_FULL_SUITE_NOTE}"
     )
+
+
+def executor_turn_env(
+    repo_dir: str,
+    plan_content: str,
+    *,
+    targeted_tests: bool,
+    base: Mapping[str, str],
+    plugin_dir: str | None = None,
+) -> dict[str, str] | None:
+    if not targeted_tests:
+        return None
+    selection = select_targeted_tests(
+        repo_dir, touch_set_from_plan(plan_content), plan_named_tests(repo_dir, plan_content)
+    )
+    command = shlex.join(targeted_impacted_command(selection)) if selection else DEFAULT_TARGETED_COMMAND
+    return targeted_turn_env(repo_dir, base=base, targeted_command=command, plugin_dir=plugin_dir)

@@ -3,7 +3,9 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shlex
 import sys
+from collections.abc import Mapping
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -23,10 +25,12 @@ from sandbox_executor.entrypoint.conflict_resolver_verify import (
 )
 from sandbox_executor.entrypoint.planner import render_placeholders
 from sandbox_executor.entrypoint.resolver_prompt_delivery import delivered_prompt
+from sandbox_executor.entrypoint.targeted_test_mode import select_targeted_tests, targeted_impacted_command
 from sandbox_executor.ledger.reconcile import ConflictResolutionError
 from sandbox_executor.plan_paths import plan_file_for_branch
 from sandbox_executor.quota_park import rendered_quota_cause
 from sandbox_executor.resolver_result import bounded_output_tail
+from sandbox_executor.review_scoped_guard import targeted_turn_env
 from sandbox_executor.turns import TurnResult, run_turn
 
 TEMPLATE_PATH = os.path.join("holon-config", "prompts", "conflict_resolver.template.md")
@@ -138,13 +142,21 @@ def build_prompt(repo_dir: str, request: ResolverInput, decision_file: str) -> s
     return render_placeholders(template, values)
 
 
-def run_agent_turn(repo_dir: str, runner_name: str, model: str, prompt: str) -> Verdict | None:
+def run_agent_turn(
+    repo_dir: str,
+    runner_name: str,
+    model: str,
+    prompt: str,
+    *,
+    env: Mapping[str, str] | None = None,
+) -> Verdict | None:
     with delivered_prompt(get_runner(runner_name), model, prompt) as delivery:
         if delivery is None:
             return Verdict(AGENT_FAILED, reason=f"runner '{runner_name}' cannot build an agent command")
         outcome = run_turn(
             delivery.cmd,
             cwd=repo_dir,
+            env=env,
             turn_budgets=load_budgets(os.environ).turn,
             watch_tree=repo_dir,
             **delivery.run_turn_kwargs,
@@ -178,7 +190,12 @@ def resolve(repo_dir: str, request: ResolverInput, runner_name: str, model: str)
     if not remaining_paths:
         return verify_resolution(*verification)
     request = replace(request, paths=tuple(remaining_paths))
-    failure = run_agent_turn(repo_dir, runner_name, model, build_prompt(repo_dir, request, decision_file))
+    turn_env = None
+    if request.targeted_tests:
+        files = select_targeted_tests(repo_dir, request.paths, request.paths)
+        command = shlex.join(targeted_impacted_command(files)) if files else ""
+        turn_env = targeted_turn_env(repo_dir, base=os.environ, targeted_command=command)
+    failure = run_agent_turn(repo_dir, runner_name, model, build_prompt(repo_dir, request, decision_file), env=turn_env)
     return failure or verify_resolution(*verification)
 
 

@@ -10,22 +10,48 @@ from pathlib import Path
 import pytest
 
 GUARD_VARIABLE = "HOLON_SCOPED_TEST_GUARD"
+TARGETED_MODE = "targeted"
+DEFAULT_TARGETED_COMMAND = "uv run pytest <paths>"
 STARTED = "start"
 ALLOWED = "allowed"
 REFUSED = "refused"
 COLLECT_ONLY = "collect_only"
 
 
-def _guard_settings() -> tuple[int, Path, Path] | None:
+def _raw_settings() -> dict[str, object] | None:
     try:
         settings = json.loads(os.environ.get(GUARD_VARIABLE, ""))
+    except (ValueError, TypeError):
+        return None
+    return settings if isinstance(settings, dict) else None
+
+
+def _guard_settings() -> tuple[int, Path, Path] | None:
+    settings = _raw_settings()
+    if settings is None or settings.get("mode") == TARGETED_MODE:
+        return None
+    try:
         limit, record, tree = settings["limit"], settings["record"], settings["tree"]
-    except (ValueError, TypeError, KeyError):
+    except KeyError:
         return None
     paths_given = isinstance(record, str) and isinstance(tree, str)
     if isinstance(limit, bool) or not isinstance(limit, int) or not paths_given:
         return None
     return limit, Path(record), Path(tree).resolve()
+
+
+def _targeted_settings() -> tuple[Path, str, Path | None] | None:
+    settings = _raw_settings()
+    if settings is None or settings.get("mode") != TARGETED_MODE:
+        return None
+    tree = settings.get("tree")
+    if not isinstance(tree, str) or not tree:
+        return None
+    raw_command = settings.get("command")
+    command = raw_command if isinstance(raw_command, str) and raw_command.strip() else DEFAULT_TARGETED_COMMAND
+    raw_record = settings.get("record")
+    record = Path(raw_record) if isinstance(raw_record, str) and raw_record else None
+    return Path(tree).resolve(), command, record
 
 
 def _append_record(record: Path, event: str, **details: object) -> None:
@@ -101,9 +127,61 @@ class _XdistControllerGuard:
         _judge_run(self.config, (root / nodeid.split("::", 1)[0] for nodeid in ids))
 
 
+def _configured_test_roots(config: pytest.Config) -> tuple[Path, ...]:
+    raw_paths = config.getini("testpaths") or ()
+    return tuple((config.rootpath / str(path)).resolve() for path in raw_paths if str(path).strip())
+
+
+def _narrows_targeted_scope(config: pytest.Config, tree: Path) -> bool:
+    if (config.option.keyword or "").strip():
+        return True
+    configured_roots = _configured_test_roots(config)
+    rootpath = config.rootpath.resolve()
+    base_dir = Path(config.invocation_params.dir)
+    for raw_arg in config.args:
+        path_part = str(raw_arg).split("::", 1)[0]
+        if not path_part:
+            continue
+        resolved = (base_dir / path_part).resolve()
+        if resolved.is_file() or path_part.endswith(".py"):
+            return True
+        if configured_roots:
+            if any(root in resolved.parents for root in configured_roots):
+                return True
+        elif rootpath in resolved.parents and resolved != tree:
+            return True
+    return False
+
+
+def _judge_targeted_configure(config: pytest.Config, tree: Path, command: str, record: Path | None) -> None:
+    if record is not None:
+        _append_record(record, STARTED, argv=sys.argv, cwd=os.getcwd())
+    if config.option.collectonly:
+        if record is not None:
+            _append_record(record, COLLECT_ONLY, argv=sys.argv)
+        return
+    if _narrows_targeted_scope(config, tree):
+        if record is not None:
+            _append_record(record, ALLOWED, argv=sys.argv)
+        return
+    if record is not None:
+        _append_record(record, REFUSED, argv=sys.argv, command=command)
+    pytest.exit(
+        f"holon targeted tests: refusing unscoped full-suite pytest run; run only the targeted tests instead: "
+        f"{command}",
+        returncode=pytest.ExitCode.USAGE_ERROR,
+    )
+
+
 def pytest_configure(config: pytest.Config) -> None:
+    if _is_worker(config):
+        return
+    targeted = _targeted_settings()
+    if targeted is not None:
+        _judge_targeted_configure(config, *targeted)
+        return
     settings = _guard_settings()
-    if settings is None or _is_worker(config):
+    if settings is None:
         return
     _append_record(settings[1], STARTED, argv=sys.argv, cwd=os.getcwd())
     if config.pluginmanager.hasplugin("xdist"):

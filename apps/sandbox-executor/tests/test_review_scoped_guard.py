@@ -16,6 +16,7 @@ from sandbox_executor.review_ensemble_serialization import deserialize_reviewer_
 from sandbox_executor.review_full_suite_command import FULL_SUITE
 from sandbox_executor.review_scoped_guard import (
     BEYOND_LIMIT,
+    DEFAULT_TARGETED_COMMAND,
     GUARD_NOT_ACTIVE,
     GUARD_PLUGIN,
     GUARD_VARIABLE,
@@ -23,11 +24,14 @@ from sandbox_executor.review_scoped_guard import (
     REFUSED_WIDE_RUN,
     REMOVED_GUARD,
     SCOPED_TEST_FILE_LIMIT,
+    TARGETED_MODE,
     GuardJudgement,
+    default_targeted_turn_env,
     guard_record_path,
     judge_scoped_turn,
     read_guard_record,
     scoped_turn_env,
+    targeted_turn_env,
 )
 from sandbox_executor.review_turn_trace import full_suite_refusal
 from sandbox_executor.turns import TurnResult
@@ -332,3 +336,27 @@ def test_the_stage_3_test_run_environment_carries_no_guard(tmp_path: Path) -> No
 def test_the_engine_environment_carries_no_guard() -> None:
     assert GUARD_VARIABLE not in os.environ
     assert GUARD_PLUGIN not in os.environ.get("PYTEST_PLUGINS", "")
+
+
+def test_targeted_turn_env_sets_targeted_mode_and_command(tmp_path: Path) -> None:
+    assert targeted_turn_env(str(tmp_path), base={}, plugin_dir=str(tmp_path)) is None
+    env = targeted_turn_env("/repo", base={"HOME": "/h"}, targeted_command="uv run pytest t.py", plugin_dir=str(PLUGIN_SOURCE))
+    assert env is not None
+    assert json.loads(env[GUARD_VARIABLE]) == {"mode": TARGETED_MODE, "tree": "/repo", "command": "uv run pytest t.py"}
+    default_env = targeted_turn_env("/repo", base={}, plugin_dir=str(PLUGIN_SOURCE))
+    assert default_env is not None
+    assert json.loads(default_env[GUARD_VARIABLE])["command"] == DEFAULT_TARGETED_COMMAND
+
+
+def test_default_targeted_turn_env_activates_only_when_review_flag_is_in_argv() -> None:
+    assert default_targeted_turn_env("/repo", base={}, argv=["review_loop.py"], plugin_dir=str(PLUGIN_SOURCE)) is None
+    assert default_targeted_turn_env(None, base={}, argv=["--targeted-review-tests"], plugin_dir=str(PLUGIN_SOURCE)) is None
+    env = default_targeted_turn_env(
+        "/repo", base={}, argv=["review_loop.py", "--targeted-review-tests"], plugin_dir=str(PLUGIN_SOURCE)
+    )
+    assert env is not None
+    assert json.loads(env[GUARD_VARIABLE]) == {
+        "mode": TARGETED_MODE,
+        "tree": "/repo",
+        "command": DEFAULT_TARGETED_COMMAND,
+    }

@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import sys
 import tempfile
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -18,6 +19,9 @@ GUARD_PLUGIN_DIR = "/opt/holon/pytest_guard"
 GUARD_PLUGIN = "holon_scoped_guard"
 GUARD_VARIABLE = "HOLON_SCOPED_TEST_GUARD"
 GUARDED_VARIABLES = ("PYTEST_PLUGINS", GUARD_VARIABLE)
+TARGETED_MODE = "targeted"
+DEFAULT_TARGETED_COMMAND = "uv run pytest <paths>"
+TARGETED_REVIEW_TESTS_FLAG = "--targeted-review-tests"
 RECORD_NAME = "record.jsonl"
 BEYOND_LIMIT = f"ran beyond the limit of {SCOPED_TEST_FILE_LIMIT} test files"
 REMOVED_GUARD = "removed the test guard"
@@ -37,8 +41,8 @@ class GuardJudgement:
     flags: tuple[str, ...] = ()
 
 
-def scoped_turn_env(
-    tree: str, record_path: str, *, base: Mapping[str, str], plugin_dir: str | None = None
+def _guard_env(
+    payload: Mapping[str, Any], *, base: Mapping[str, str], plugin_dir: str | None = None
 ) -> dict[str, str] | None:
     directory = plugin_dir or GUARD_PLUGIN_DIR
     if not os.path.isfile(os.path.join(directory, f"{GUARD_PLUGIN}.py")):
@@ -47,8 +51,46 @@ def scoped_turn_env(
     env["PYTHONPATH"] = os.pathsep.join(filter(None, (directory, base.get("PYTHONPATH", ""))))
     plugins = [name for name in base.get("PYTEST_PLUGINS", "").split(",") if name.strip()]
     env["PYTEST_PLUGINS"] = ",".join(plugins if GUARD_PLUGIN in plugins else [*plugins, GUARD_PLUGIN])
-    env[GUARD_VARIABLE] = json.dumps({"limit": SCOPED_TEST_FILE_LIMIT, "record": record_path, "tree": tree})
+    env[GUARD_VARIABLE] = json.dumps(dict(payload))
     return env
+
+
+def scoped_turn_env(
+    tree: str, record_path: str, *, base: Mapping[str, str], plugin_dir: str | None = None
+) -> dict[str, str] | None:
+    payload = {"limit": SCOPED_TEST_FILE_LIMIT, "record": record_path, "tree": tree}
+    return _guard_env(payload, base=base, plugin_dir=plugin_dir)
+
+
+def targeted_turn_env(
+    tree: str,
+    *,
+    base: Mapping[str, str],
+    targeted_command: str = "",
+    plugin_dir: str | None = None,
+    record_path: str | None = None,
+) -> dict[str, str] | None:
+    payload: dict[str, Any] = {
+        "mode": TARGETED_MODE,
+        "tree": tree,
+        "command": targeted_command or DEFAULT_TARGETED_COMMAND,
+    }
+    if record_path:
+        payload["record"] = record_path
+    return _guard_env(payload, base=base, plugin_dir=plugin_dir)
+
+
+def default_targeted_turn_env(
+    cwd: str | None,
+    *,
+    base: Mapping[str, str],
+    argv: Sequence[str] | None = None,
+    plugin_dir: str | None = None,
+) -> dict[str, str] | None:
+    args = sys.argv if argv is None else argv
+    if not cwd or TARGETED_REVIEW_TESTS_FLAG not in args:
+        return None
+    return targeted_turn_env(cwd, base=base, plugin_dir=plugin_dir)
 
 
 # why: the record lives outside the reviewer's scratch directory and is found again when the turn is judged.

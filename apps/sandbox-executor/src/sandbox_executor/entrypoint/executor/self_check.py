@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 import subprocess
@@ -23,12 +24,15 @@ from sandbox_executor.entrypoint.executor.self_check_constructs import (
     CONSTRUCT_FILE_SUFFIXES,
     FORBIDDEN_CONSTRUCT_CHECK,
     AddedLine,
+    SelectedConstructs,
     SelfCheckHit,
     comment_hits,
     docstring_hits,
-    forbidden_construct_hits,
-    selected_constructs,
+    is_shell_script,
+    phrase_selected_constructs,
+    report_only_constructs,
 )
+from sandbox_executor.entrypoint.executor.self_check_python_constructs import construct_hits
 from sandbox_executor.entrypoint.executor.self_check_test_runs import TimedBaseTestSession
 from sandbox_executor.entrypoint.executor_impacted_tests import _is_test_module
 from sandbox_executor.entrypoint.test_run_entries import printed_test_runs
@@ -54,6 +58,8 @@ REPAIR_PROMPT = (
     "the reported line with one the intent constraints allow. For a named test, add the test the intent names; "
     "leave the name alone when the intent does not mean it as a test. For a changed verdict, a test case of the plan "
     "tip no longer passes against your change: restore the behaviour, but keep a verdict change the intent asks for. "
+    "A case that now skips, or fails with the plan tip test helpers, is a changed verdict too: restore the plan tip "
+    "skip condition or helper strength. "
     "For an unrun test file, the self-check could not run it: run that test file yourself against your change and "
     "fix what fails. Do not commit, push, switch branches or edit the ledger."
 )
@@ -65,6 +71,8 @@ _ADDED_LINES_DIFF = [
 _UNTRACKED_LISTING = ["ls-files", "--others", "--exclude-standard", "-z"]
 _FILE_LISTING = ["ls-files", "--cached", "--others", "--exclude-standard", "-z"]
 _HEAD_BRANCH = ["rev-parse", "--abbrev-ref", "HEAD"]
+_HEAD_COMMIT = ["rev-parse", "HEAD"]
+_WORKTREE_DIFF = ["diff", "--no-color", "--no-ext-diff", "HEAD"]
 _HUNK_HEADER = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
 _INTENT_WORD = re.compile(r"[^\s`'\"(),;]+")
 _PATH_WORD = re.compile(r"[\w./-]+")
@@ -77,6 +85,7 @@ _SENTENCE_PUNCTUATION = ".:!?"
 class SelfCheckFindings:
     hits: tuple[SelfCheckHit, ...] = ()
     step_errors: int = 0
+    reported: tuple[SelfCheckHit, ...] = ()
 
 
 def intent_texts(intent_data: Any) -> dict[str, list[str]]:
@@ -169,19 +178,37 @@ class _Inspection:
         self.change_set = changed_paths(self.repo_dir, self.plan_tip, git_runner=self.git)
         return SelfCheckFindings()
 
-    def check_forbidden_constructs(self) -> SelfCheckFindings:
-        selection = selected_constructs(self.texts[CONSTRAINTS_FIELD])
-        code_files = [path for path in self.change_set if path.endswith(CONSTRUCT_FILE_SUFFIXES)]
-        if not (selection.tokens or selection.docstrings or selection.comments) or not code_files:
-            return SelfCheckFindings()
-        diff_text = self.git([*_ADDED_LINES_DIFF, self.plan_tip, "--", *code_files])
-        added_lines = (*added_lines_of_diff(diff_text), *_untracked_file_lines(self.repo_dir, self.git, code_files))
-        hits = forbidden_construct_hits(selection.tokens, added_lines)
+    def _hits_for_selection(
+        self, selection: SelectedConstructs, added_lines: tuple[AddedLine, ...]
+    ) -> list[SelfCheckHit]:
+        if not (selection.tokens or selection.docstrings or selection.comments):
+            return []
+        hits = construct_hits(self.repo_dir, selection.tokens, added_lines)
         if selection.docstrings:
             hits.extend(docstring_hits(self.repo_dir, added_lines))
         if selection.comments:
             hits.extend(comment_hits(self.repo_dir, added_lines))
-        return SelfCheckFindings(tuple(hits))
+        return hits
+
+    def check_forbidden_constructs(self) -> SelfCheckFindings:
+        fixable_selection = phrase_selected_constructs(self.texts[CONSTRAINTS_FIELD])
+        report_selection = report_only_constructs(self.texts[CONSTRAINTS_FIELD])
+        code_files = [
+            path
+            for path in self.change_set
+            if path.endswith(CONSTRUCT_FILE_SUFFIXES) or is_shell_script(self.repo_dir, path)
+        ]
+        has_selection = any(
+            (selection.tokens or selection.docstrings or selection.comments)
+            for selection in (fixable_selection, report_selection)
+        )
+        if not has_selection or not code_files:
+            return SelfCheckFindings()
+        diff_text = self.git([*_ADDED_LINES_DIFF, self.plan_tip, "--", *code_files])
+        added_lines = (*added_lines_of_diff(diff_text), *_untracked_file_lines(self.repo_dir, self.git, code_files))
+        fixable = self._hits_for_selection(fixable_selection, added_lines)
+        report_only = [hit for hit in self._hits_for_selection(report_selection, added_lines) if hit not in fixable]
+        return SelfCheckFindings(tuple(fixable), reported=tuple(report_only))
 
     def check_named_tests(self) -> SelfCheckFindings:
         intent_text = [text for field_texts in self.texts.values() for text in field_texts]
@@ -207,12 +234,15 @@ class _Inspection:
         session = TimedBaseTestSession(base_tests.run_in_process_group, time.monotonic, self.base_test_runs)
         report = changed_base_verdicts(self.repo_dir, self.plan_tip, self.change_set, self.git, session)
         detail = "this test case of the plan tip no longer passes against the change"
-        changed = (SelfCheckHit(CHANGED_VERDICT_CHECK, case, detail) for case in report.changed_test_cases)
+        changed = (
+            *(SelfCheckHit(CHANGED_VERDICT_CHECK, case, detail) for case in report.changed_test_cases),
+            *(SelfCheckHit(CHANGED_VERDICT_CHECK, case, reason) for case, reason in report.changed_with_detail),
+        )
         unrun = (SelfCheckHit(UNRUN_TEST_FILE_CHECK, path, reason) for path, reason in report.unrun_test_files)
         uncomparable = (
             SelfCheckHit(UNRUN_TEST_FILE_CHECK, case, reason) for case, reason in report.uncomparable_test_cases
         )
-        return SelfCheckFindings((*changed, *unrun, *uncomparable))
+        return SelfCheckFindings(changed, reported=(*unrun, *uncomparable))
 
     def checks(self) -> tuple[tuple[str, Callable[[], SelfCheckFindings]], ...]:
         return (
@@ -230,6 +260,7 @@ def _warn(subject: str, error: BaseException) -> None:
 
 def collect_findings(run: Any, base_test_runs: list[dict[str, Any]] | None = None) -> SelfCheckFindings:
     hits: set[SelfCheckHit] = set()
+    reported: set[SelfCheckHit] = set()
     step_errors = 0
     for check_name, check in _Inspection(run, base_test_runs).checks():
         try:
@@ -239,7 +270,26 @@ def collect_findings(run: Any, base_test_runs: list[dict[str, Any]] | None = Non
             step_errors += 1
             continue
         hits.update(findings.hits)
-    return SelfCheckFindings(tuple(sorted(hits)), step_errors)
+        reported.update(findings.reported)
+    return SelfCheckFindings(tuple(sorted(hits)), step_errors, tuple(sorted(reported - hits)))
+
+
+def _file_digest(repo_dir: str, path: str) -> str:
+    try:
+        with open(os.path.join(repo_dir, path), "rb") as handle:
+            return hashlib.sha256(handle.read()).hexdigest()
+    except OSError:
+        return ""
+
+
+def _worktree_state(repo_dir: str, git: GitRunner) -> tuple[str, str, tuple[tuple[str, str], ...]] | None:
+    try:
+        head = git(list(_HEAD_COMMIT)).strip()
+        tracked = git(list(_WORKTREE_DIFF))
+        untracked = sorted(path for path in git(list(_UNTRACKED_LISTING)).split("\0") if path)
+        return head, tracked, tuple((path, _file_digest(repo_dir, path)) for path in untracked)
+    except SELF_CHECK_ERRORS:
+        return None
 
 
 def _run_one_repair_turn(run: Any, hits: tuple[SelfCheckHit, ...]) -> None:
@@ -258,13 +308,14 @@ def _run_one_repair_turn(run: Any, hits: tuple[SelfCheckHit, ...]) -> None:
 
 
 def _print_summary(found: SelfCheckFindings, remaining: SelfCheckFindings) -> None:
-    if not found.hits:
+    entries = (*remaining.hits, *remaining.reported)
+    if not found.hits and not entries:
         return
     print(f"Self-check: {len(found.hits)} hit(s) found, {len(remaining.hits)} remaining")
-    for hit in remaining.hits[:PRINTED_HIT_LIMIT]:
+    for hit in entries[:PRINTED_HIT_LIMIT]:
         print(redact_agent_secrets(hit.as_line()))
-    if len(remaining.hits) > PRINTED_HIT_LIMIT:
-        print(f"- and {len(remaining.hits) - PRINTED_HIT_LIMIT} more")
+    if len(entries) > PRINTED_HIT_LIMIT:
+        print(f"- and {len(entries) - PRINTED_HIT_LIMIT} more")
 
 
 def run_self_check(run: Any, record_base_test_runs: bool = False) -> dict[str, Any]:
@@ -273,8 +324,12 @@ def run_self_check(run: Any, record_base_test_runs: bool = False) -> dict[str, A
     found = collect_findings(run, base_test_runs)
     remaining = found
     if found.hits:
+        git = _entrypoint_git_runner(run.repo_dir)
+        before = _worktree_state(run.repo_dir, git)
         _run_one_repair_turn(run, found.hits)
-        remaining = collect_findings(run, base_test_runs)
+        after = _worktree_state(run.repo_dir, git)
+        if before is None or after is None or after != before:
+            remaining = collect_findings(run, base_test_runs)
     seconds = round(time.monotonic() - started, 1)
     _print_summary(found, remaining)
     step_errors = found.step_errors + (remaining.step_errors if remaining is not found else 0)

@@ -75,7 +75,8 @@ def merge_spans(spans: list[Span]) -> list[Span]:
 
 
 def clip_spans(spans: list[Span], window_start: float, window_end: float) -> list[Span]:
-    return merge_spans([(max(start, window_start), min(end, window_end)) for start, end in spans])
+    clipped = [(max(start, window_start), min(end, window_end)) for start, end in spans]
+    return merge_spans(clipped)
 
 
 def subtract_spans(base: list[Span], cut: list[Span]) -> list[Span]:
@@ -98,7 +99,8 @@ def subtract_spans(base: list[Span], cut: list[Span]) -> list[Span]:
 
 
 def span_seconds(spans: list[Span]) -> float:
-    return math.fsum(end - start for start, end in spans)
+    durations = [end - start for start, end in spans]
+    return math.fsum(durations)
 
 
 def _spans_by_slot(rows: list[dict[str, Any]], kind: str) -> dict[str, list[Span]]:
@@ -226,9 +228,7 @@ def _slot_earliest(rows: list[dict[str, Any]], attempt_rows: list[dict[str, Any]
             prev = earliest.get(slot_id)
             earliest[slot_id] = span[0] if prev is None else min(prev, span[0])
     if not earliest:
-        for row in attempt_rows:
-            if row.get("slot_id"):
-                earliest.setdefault(str(row["slot_id"]), None)
+        earliest = {str(r["slot_id"]): None for r in attempt_rows if r.get("slot_id")}
     return earliest
 
 
@@ -329,14 +329,13 @@ def summarise_slot_time(
             for s in spans
         ]
         raw_gaps = [(float(r["started_at"]), float(r["ended_at"])) for r in timed_rows(rows, sm.ORCHESTRATOR_GAP_ROW)]
-        trimmed_gaps = _trim_gaps_after_recorded(_truncate_at_markers(raw_gaps, all_markers), recorded)
-        gap_spans, window_seconds = clip_spans(trimmed_gaps, wb.start, wb.end), wb.end - wb.start
+        trimmed = _trim_gaps_after_recorded(_truncate_at_markers(raw_gaps, all_markers), recorded)
+        gap_spans, window_seconds = clip_spans(trimmed, wb.start, wb.end), wb.end - wb.start
         per_slot, slot_unaccounted = _per_slot_time(rows, attempt_rows, (wb.start, wb.end), gap_spans, wb.stopped_span)
         unaccounted.extend(slot_unaccounted)
     else:
         gap_spans, window_seconds, per_slot = [], 0.0, {}
-    missing_entries = _missing_row_entries(rows, wb.start, wb.end)
-    unaccounted.extend(missing_entries)
+    unaccounted.extend(_missing_row_entries(rows, wb.start, wb.end))
     unaccounted.sort(key=_unaccounted_sort_key)
     has_missing = any(totals["missing_seconds"] > 0.0 for totals in per_slot.values())
     incomplete = ctx.unreadable or ctx.malformed_lines > 0 or wb.starts_after or bool(unaccounted) or has_missing

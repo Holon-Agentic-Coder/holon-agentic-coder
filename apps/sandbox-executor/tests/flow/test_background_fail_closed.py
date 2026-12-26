@@ -801,8 +801,8 @@ def test_a_flow_abandoned_at_the_slot_wait_leaves_a_record_and_a_checkout_that_t
 
     assert left == {"commit": abandoned.commit, "checkout": left["checkout"]}
     assert left_names == [os.path.basename(os.path.dirname(left["checkout"]))]
-    assert (len(cleared), left_at_the_run) == (1, [False])
-    assert result is not None and result.passed and abandoned.spawns.spawned() == []
+    assert (len(cleared), left_at_the_run) == (1, [])
+    assert result is not None and result.blocks and not result.passed and abandoned.spawns.spawned() == []
     assert _nothing_left(measured_repo)
 
 
@@ -818,8 +818,8 @@ def test_an_abandoned_rerun_checkout_is_removed_by_the_next_start(measured_repo)
     abandoned.__exit__(None, None, None)
 
     assert left == {"commit": head, "checkout": checkout} and tests_in_the_checkout
-    assert (len(cleared), left_at_the_run) == (1, [False])
-    assert result is not None and result.passed
+    assert (len(cleared), left_at_the_run) == (1, [])
+    assert result is not None and result.blocks and not result.passed
     assert nothing_left and _nothing_left(measured_repo)
 
 

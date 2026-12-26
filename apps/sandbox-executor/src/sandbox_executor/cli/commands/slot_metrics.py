@@ -5,10 +5,13 @@ import json
 from typing import Any, cast
 
 from sandbox_executor.orchestration.metrics_summary import summarise
-from sandbox_executor.orchestration.slot_idle_causes import IDLE_CAUSE_DESCRIPTIONS
+from sandbox_executor.orchestration.slot_idle_causes import IDLE_CAUSE_DESCRIPTIONS, SKIP_CAUSE_ORDER
 from sandbox_executor.orchestration.stage_metrics import (
     ORCHESTRATOR_GAP_SCHEMA,
+    SLOT_DISABLED_SCHEMA,
     SLOT_IDLE_SCHEMA,
+    SLOT_MISSING_SCHEMA,
+    SLOT_RUNNING_SCHEMA,
     STAGE_ATTEMPT_SCHEMA,
     StageMetricsLog,
 )
@@ -22,8 +25,12 @@ _HELP = (
 _SCHEMA: dict[str, object] = {
     **STAGE_ATTEMPT_SCHEMA,
     "slot_idle_row": SLOT_IDLE_SCHEMA,
+    "slot_running_row": SLOT_RUNNING_SCHEMA,
+    "slot_missing_row": SLOT_MISSING_SCHEMA,
+    "slot_disabled_row": SLOT_DISABLED_SCHEMA,
     "orchestrator_gap_row": ORCHESTRATOR_GAP_SCHEMA,
     "idle_causes": IDLE_CAUSE_DESCRIPTIONS,
+    "skip_cause_order": list(SKIP_CAUSE_ORDER),
 }
 
 
@@ -72,11 +79,26 @@ def _idle_lines(slot_idle: dict[str, Any]) -> list[str]:
     return lines
 
 
+def _slot_time_lines(slot_time: dict[str, Any]) -> list[str]:
+    lines = [
+        f"slot time {slot_id}: running {round(totals['running_seconds'], 3)}, "
+        f"idle {round(totals['idle_seconds'], 3)}, "
+        f"no_orchestrator {round(totals['no_orchestrator_seconds'], 3)}, "
+        f"missing {round(totals['missing_seconds'], 3)}"
+        for slot_id, totals in slot_time["per_slot"].items()
+    ]
+    if slot_time["incomplete"]:
+        total_missing = round(sum(float(totals["missing_seconds"]) for totals in slot_time["per_slot"].values()), 3)
+        lines.append(f"incomplete log: missing seconds {total_missing}, malformed lines {slot_time['malformed_lines']}")
+    return lines
+
+
 def _text_lines(payload: dict[str, object]) -> list[str]:
     lines: list[str] = []
     for label, key in (("slot", "per_slot"), ("agent/model", "per_agent_model"), ("card", "per_card")):
         lines.extend(_group_lines(label, cast("dict[str, dict[str, object]]", payload[key])))
     lines.extend(_idle_lines(cast("dict[str, Any]", payload["slot_idle"])))
+    lines.extend(_slot_time_lines(cast("dict[str, Any]", payload["slot_time"])))
     lines.append(f"orchestrator tokens: {payload['orchestrator_tokens']}")
     return lines
 
@@ -87,7 +109,14 @@ def run(args: argparse.Namespace) -> int:
         return 0
     if args.log is None:
         raise SystemExit(_MISSING_LOG_MESSAGE)
-    payload = summarise(StageMetricsLog(args.log).rows(), since=args.since, until=args.until)
+    log_read = StageMetricsLog(args.log).read_log()
+    payload = summarise(
+        log_read.rows,
+        since=args.since,
+        until=args.until,
+        malformed_lines=log_read.malformed_lines,
+        unreadable=log_read.unreadable,
+    )
     if args.json:
         print(json.dumps(payload, sort_keys=True))
     else:

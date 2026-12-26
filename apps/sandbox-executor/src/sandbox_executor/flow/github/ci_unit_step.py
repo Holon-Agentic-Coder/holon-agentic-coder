@@ -45,16 +45,7 @@ def _gh_view(github: Any, argv: list[str], repo_dir: str) -> Any:
         return None
 
 
-def _job_unit_step_passed(github: Any, run_id: str, repo_dir: str) -> bool | None:
-    proc = _gh_view(github, ["run", "view", run_id, "--json", "jobs"], repo_dir)
-    if proc is None or getattr(proc, "returncode", 1) != 0:
-        return None
-    data = parse_gh_json(getattr(proc, "stdout", ""))
-    if not isinstance(data, dict):
-        return None
-    jobs = data.get("jobs")
-    if not isinstance(jobs, list):
-        return None
+def _unit_step_passed_in_jobs(jobs: list[Any]) -> bool | None:
     for job in jobs:
         if not isinstance(job, dict) or str(job.get("name") or "").strip() != _UNIT_JOB_NAME:
             continue
@@ -66,6 +57,15 @@ def _job_unit_step_passed(github: Any, run_id: str, repo_dir: str) -> bool | Non
                 return str(step.get("conclusion") or "").lower() == "success"
         return False
     return False
+
+
+def _job_unit_step_passed(github: Any, run_id: str, repo_dir: str) -> bool | None:
+    proc = _gh_view(github, ["run", "view", run_id, "--json", "jobs"], repo_dir)
+    if proc is None or getattr(proc, "returncode", 1) != 0:
+        return None
+    data = parse_gh_json(getattr(proc, "stdout", ""))
+    jobs = data.get("jobs") if isinstance(data, dict) else None
+    return _unit_step_passed_in_jobs(jobs) if isinstance(jobs, list) else None
 
 
 def _commit_unit_run_id(github: Any, sha: str, repo_dir: str) -> str | None:
@@ -130,6 +130,26 @@ def _mark_unmeasured(ci_status: dict[str, Any], reason: str) -> tuple[bool, str]
     return False, reason
 
 
+def _unit_check_unmeasured_reason(unit_check: dict[str, Any], repo_dir: str, resolved_head: str, github: Any) -> str:
+    if _is_skipped(unit_check):
+        if _earlier_head_unit_step_passed(repo_dir, resolved_head, github):
+            return ""
+        return f"{_UNIT_JOB_NAME} was skipped with no earlier passing unit test head; tests not measured"
+    if not _is_passed(unit_check):
+        return f"{_UNIT_JOB_NAME} did not pass; tests not measured"
+    run_id = parse_run_id(unit_check.get("link"))
+    step_passed = _job_unit_step_passed(github, run_id, repo_dir) if run_id else None
+    if step_passed is True or (
+        step_passed is False and _earlier_head_unit_step_passed(repo_dir, resolved_head, github)
+    ):
+        return ""
+    if step_passed is False:
+        return (
+            f"{_UNIT_STEP_NAME} step in {_UNIT_JOB_NAME} was skipped with no earlier passing head; tests not measured"
+        )
+    return f"{_UNIT_JOB_NAME} job steps could not be read; tests not measured"
+
+
 def _verify_unit_test_step(
     ci_status: dict[str, Any], repo_dir: str, head_sha: str | None, github: Any
 ) -> tuple[bool, str]:
@@ -140,24 +160,5 @@ def _verify_unit_test_step(
     unit_check = _unit_check_in(ci_status)
     if unit_check is None:
         return True, ""
-    resolved_head = _resolve_head_sha(repo_dir, head_sha)
-    if _is_skipped(unit_check):
-        if _earlier_head_unit_step_passed(repo_dir, resolved_head, github):
-            return True, ""
-        return _mark_unmeasured(
-            ci_status, f"{_UNIT_JOB_NAME} was skipped with no earlier passing unit test head; tests not measured"
-        )
-    if not _is_passed(unit_check):
-        return _mark_unmeasured(ci_status, f"{_UNIT_JOB_NAME} did not pass; tests not measured")
-    run_id = parse_run_id(unit_check.get("link"))
-    step_passed = _job_unit_step_passed(github, run_id, repo_dir) if run_id else None
-    if step_passed is True:
-        return True, ""
-    if step_passed is False and _earlier_head_unit_step_passed(repo_dir, resolved_head, github):
-        return True, ""
-    reason = (
-        f"{_UNIT_STEP_NAME} step in {_UNIT_JOB_NAME} was skipped with no earlier passing head; tests not measured"
-        if step_passed is False
-        else f"{_UNIT_JOB_NAME} job steps could not be read; tests not measured"
-    )
-    return _mark_unmeasured(ci_status, reason)
+    reason = _unit_check_unmeasured_reason(unit_check, repo_dir, _resolve_head_sha(repo_dir, head_sha), github)
+    return _mark_unmeasured(ci_status, reason) if reason else (True, "")

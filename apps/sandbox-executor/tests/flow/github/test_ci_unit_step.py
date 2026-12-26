@@ -155,9 +155,7 @@ def _run_terminal_gate_ci(repo: Path, head_sha: str, adapter: GitHubAdapter) -> 
     return _settle_ci(seams, "42", observed)
 
 
-def test_every_check_skipped_is_not_passed_and_halts_all_gates(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_every_check_skipped_is_not_passed_and_halts_all_gates(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     repo, _first, head = _init_repo(tmp_path, "plans/report.md")
     skipped_checks = [
         {"name": "lint", "bucket": "skipping", "state": "SKIPPED", "link": RUN_URL_HEAD},
@@ -182,9 +180,7 @@ def test_every_check_skipped_is_not_passed_and_halts_all_gates(
     assert terminal.reason == "checks_not_measured"
 
 
-def test_unit_job_with_passing_unit_step_passes_all_gates(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_unit_job_with_passing_unit_step_passes_all_gates(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     repo, _first, head = _init_repo(tmp_path, "plans/report.md")
     checks = [{"name": _UNIT_JOB_NAME, "bucket": "pass", "state": "SUCCESS", "link": RUN_URL_HEAD}]
     _install_fake_gh(
@@ -299,9 +295,7 @@ def test_skipped_unit_step_with_code_change_since_earlier_head_is_not_measured(
     assert terminal.reason == "checks_not_measured"
 
 
-def test_unreadable_job_steps_fail_closed_as_not_measured(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_unreadable_job_steps_fail_closed_as_not_measured(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     repo, _first, head = _init_repo(tmp_path, "plans/report.md")
     checks = [{"name": _UNIT_JOB_NAME, "bucket": "pass", "state": "SUCCESS", "link": RUN_URL_HEAD}]
     _install_fake_gh(
@@ -322,9 +316,7 @@ def test_unreadable_job_steps_fail_closed_as_not_measured(
     assert ci_status["all_passed"] is False
 
 
-def test_head_without_unit_job_and_passing_check_still_passes(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_head_without_unit_job_and_passing_check_still_passes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     repo, _first, head = _init_repo(tmp_path, "docs/guide.md")
     checks = [{"name": "lint", "bucket": "pass", "state": "SUCCESS", "link": RUN_URL_HEAD}]
     _install_fake_gh(tmp_path, monkeypatch, {"pr_checks": {"code": 0, "out": json.dumps(checks)}})

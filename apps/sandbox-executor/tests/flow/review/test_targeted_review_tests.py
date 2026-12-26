@@ -513,7 +513,8 @@ def test_a_targeted_conflict_verdict_that_ran_no_test_is_recorded_as_not_measure
         ({"targeted_review_tests": True}, FlowStage.EXECUTE, False),
         ({"targeted_review_tests": True}, FlowStage.REVIEW, True),
         ({"targeted_execute_tests": True}, FlowStage.REVIEW, False),
-        ({"targeted_execute_tests": True, "targeted_review_tests": True}, FlowStage.PLAN, False),
+        ({"targeted_execute_tests": True, "targeted_review_tests": True}, FlowStage.PLAN, True),
+        ({}, FlowStage.PLAN, False),
         ({}, FlowStage.EXECUTE, False),
     ],
 )
@@ -540,7 +541,8 @@ def test_stage_boundary_sync_builds_the_conflict_resolver_with_the_flag_of_its_s
     [
         ({"targeted_review_tests": True}, SyncBoundary.TURN, True),
         ({"targeted_execute_tests": True}, SyncBoundary.TURN, False),
-        ({"targeted_execute_tests": True, "targeted_review_tests": True}, SyncBoundary.CALIBRATE, False),
+        ({"targeted_execute_tests": True, "targeted_review_tests": True}, SyncBoundary.CALIBRATE, True),
+        ({}, SyncBoundary.CALIBRATE, False),
         ({}, SyncBoundary.PUSH, False),
     ],
 )

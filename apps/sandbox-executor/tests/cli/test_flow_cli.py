@@ -143,7 +143,7 @@ def test_flow_targeted_test_flags_are_independent_and_default_on(
     assert (context.targeted_execute_tests, context.targeted_review_tests) == expected
     assert context.targeted_tests_for(FlowStage.EXECUTE) is expected[0]
     assert context.targeted_tests_for("review") is expected[1]
-    assert context.targeted_tests_for(FlowStage.CALIBRATE) is False
+    assert context.targeted_tests_for(FlowStage.CALIBRATE) is (expected[0] or expected[1])
 
 
 def test_targeted_test_switches_round_trip_through_the_checkpoint() -> None:

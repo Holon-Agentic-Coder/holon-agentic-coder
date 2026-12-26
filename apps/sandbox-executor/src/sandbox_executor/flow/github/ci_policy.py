@@ -54,16 +54,21 @@ def _core_workflows_pending_check() -> dict[str, Any]:
     return {"name": CORE_WORKFLOWS_PENDING_CHECK_NAME, "bucket": "pending", "state": "PENDING"}
 
 
+def _count_checks(checks: list[dict[str, Any]]) -> tuple[int, int, int, int]:
+    passed = sum(1 for c in checks if _is_passed(c))
+    failed = sum(1 for c in checks if _is_failed(c))
+    pending = sum(1 for c in checks if _is_pending(c))
+    skipped = sum(1 for c in checks if _is_skipped(c))
+    return passed, failed, pending, skipped
+
+
 def summarise_ci_checks(raw_checks: list[dict[str, Any]]) -> dict[str, Any]:
     # why: during dispatch lag CodeQL registers within about 40 s while core PR workflows stay unqueued for minutes
     only_code_scanning = all(isinstance(c, dict) and _is_code_scanning_check(c) for c in raw_checks)
     core_checks_registered = not (raw_checks and only_code_scanning)
     checks = raw_checks if core_checks_registered else [*raw_checks, _core_workflows_pending_check()]
     total = len(checks)
-    passed = sum(1 for c in checks if _is_passed(c))
-    failed = sum(1 for c in checks if _is_failed(c))
-    pending = sum(1 for c in checks if _is_pending(c))
-    skipped = sum(1 for c in checks if _is_skipped(c))
+    passed, failed, pending, skipped = _count_checks(checks)
     return {
         "source": "github_cli",
         "total": total,

@@ -67,9 +67,7 @@ def _conflicted_worktree(tmp_path: Path, conflict_path: str = APP, include_test:
     return build_flow_history(tmp_path, base_files, commits).work
 
 
-def _real_resolver_dispatcher(
-    monkeypatch: pytest.MonkeyPatch, conflict_path: str
-) -> Callable[..., int]:
+def _real_resolver_dispatcher(monkeypatch: pytest.MonkeyPatch, conflict_path: str) -> Callable[..., int]:
     def fake_agent_turn(repo_dir: str, _runner: str, _model: str, _prompt: str) -> None:
         (Path(repo_dir) / conflict_path).write_text("ours = 1\ntheirs = 2\n", encoding="utf-8")
         return None
@@ -80,13 +78,12 @@ def _real_resolver_dispatcher(
         role: str,
         runner: str,
         model: str,
-        positional_args: list[str],
-        *,
-        result_file: str,
-        target_worktree: str,
-        **_kwargs: Any,
+        _positional_args: list[str],
+        **kwargs: Any,
     ) -> int:
         assert role == "conflict-resolver"
+        result_file = str(kwargs["result_file"])
+        target_worktree = str(kwargs["target_worktree"])
         return conflict_resolver.main(
             [result_file, runner, model, "--result-file", result_file, "--workspace", target_worktree]
         )
@@ -202,9 +199,7 @@ def test_default_targeted_sync_runs_no_full_suite_through_real_resolver(
         result, _target = calibrate_target_sync._run_calibrate_sync(context)
         assert result.status == "merged"
     else:
-        result = end_of_flow_sync._run_flow_end_sync(
-            context, FLOW_BRANCH, "main", 1, end_of_flow_sync.EndOfFlowSeams()
-        )
+        result = end_of_flow_sync._run_flow_end_sync(context, FLOW_BRANCH, "main", 1, end_of_flow_sync.EndOfFlowSeams())
         assert result.status == "merged"
 
     calls = _read_uv_calls(uv_log)
@@ -241,9 +236,7 @@ def test_explicit_full_mode_sync_runs_full_suite_through_real_resolver(
         result, _target = calibrate_target_sync._run_calibrate_sync(context)
         assert result.status == "merged"
     else:
-        result = end_of_flow_sync._run_flow_end_sync(
-            context, FLOW_BRANCH, "main", 1, end_of_flow_sync.EndOfFlowSeams()
-        )
+        result = end_of_flow_sync._run_flow_end_sync(context, FLOW_BRANCH, "main", 1, end_of_flow_sync.EndOfFlowSeams())
         assert result.status == "merged"
 
     calls = _read_uv_calls(uv_log)

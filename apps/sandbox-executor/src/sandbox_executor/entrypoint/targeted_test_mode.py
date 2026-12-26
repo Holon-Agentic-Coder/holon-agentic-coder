@@ -234,10 +234,15 @@ def _rewrite_sentence(sentence: str, instruction: str) -> tuple[str, bool]:
     for match in _CONJUNCTION_SPLIT_RE.finditer(sentence):
         prefix = sentence[: match.start()].strip()
         tail = sentence[match.end() :].strip()
-        if prefix and tail and not _is_full_suite_request(prefix) and _is_full_suite_request(tail):
-            if _TEST_INTRO_RE.search(prefix) is None:
-                punctuated = prefix if prefix[-1] in ".!?" else f"{prefix}."
-                return f"{punctuated} {instruction}", True
+        if (
+            prefix
+            and tail
+            and not _is_full_suite_request(prefix)
+            and _is_full_suite_request(tail)
+            and _TEST_INTRO_RE.search(prefix) is None
+        ):
+            punctuated = prefix if prefix[-1] in ".!?" else f"{prefix}."
+            return f"{punctuated} {instruction}", True
     return instruction, True
 
 
@@ -260,7 +265,7 @@ def _targeted_block(block: list[str], instruction: str) -> str:
         rewritten_parts.append((new_sentence, spacing))
     if not changed:
         return text
-    joined = "".join(f"{sent}{' ' if idx < len(rewritten_parts) - 1 else ''}" for idx, (sent, _) in enumerate(rewritten_parts))
+    joined = " ".join(sent for sent, _ in rewritten_parts)
     return f"{lead}{joined.rstrip()}{ending}"
 
 

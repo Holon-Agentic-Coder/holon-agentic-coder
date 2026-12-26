@@ -133,7 +133,8 @@ def isolated_reviewer(
             raise
         if record_copy is not None:
             record_copy(copy_seconds)
-        yield replace(request, repo_dir=tree), _private_seams(seams, private_dir, state)
+        private_seams = {**_private_seams(seams, private_dir, state), "copy_seconds": copy_seconds}
+        yield replace(request, repo_dir=tree), private_seams
     finally:
         _keep_turn_log(tree, private_dir)
         shutil.rmtree(private_dir, ignore_errors=True)

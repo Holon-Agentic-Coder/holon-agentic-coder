@@ -37,10 +37,73 @@ COPY_RETRY_WAITS_SECONDS: tuple[float, ...] = (5.0, 15.0)
 _UPLOAD_PACK = "--upload-pack=git -c 'safe.directory=*' upload-pack"
 _CHILD_SUFFIX_RE = re.compile(r"--\d+-[^/]+$")
 _REF_PREFIXES = ("refs/remotes/origin/", "refs/heads/", "origin/")
-_BRANCH_FIELDS = ("branch", "execution_branch", "plan_branch", "intent_branch", "parent_branch", "target_branch")
-_ID_FIELDS = ("execution_id", "plan_id", "intent_id", "parent_intent_id")
-_LEDGER_NAMES = ("executions.jsonl", "plans.jsonl", "intents.jsonl")
 _MAX_LINEAGE_PASSES = 20
+
+
+@dataclass(frozen=True)
+class _LedgerSchema:
+    name: str
+    subject_branches: tuple[str, ...]
+    subject_ids: tuple[str, ...]
+    expand_branches: tuple[str, ...]
+    expand_ids: tuple[str, ...]
+
+
+_ANCESTOR_BRANCH_FIELDS = ("parent_branch", "parent_intent_branch", "deciding_branch", "target_branch")
+_ANCESTOR_ID_FIELDS = ("parent_intent_id", "parent_plan_id")
+
+_LEDGER_SCHEMAS: tuple[_LedgerSchema, ...] = (
+    _LedgerSchema(
+        name="executions.jsonl",
+        subject_branches=("execution_branch", "branch"),
+        subject_ids=("execution_id",),
+        expand_branches=("execution_branch", "branch", "plan_branch", "intent_branch", *_ANCESTOR_BRANCH_FIELDS),
+        expand_ids=("plan_id", "intent_id", "parent_execution_id", *_ANCESTOR_ID_FIELDS),
+    ),
+    _LedgerSchema(
+        name="plans.jsonl",
+        subject_branches=("plan_branch", "branch"),
+        subject_ids=("plan_id",),
+        expand_branches=("plan_branch", "branch", "intent_branch", *_ANCESTOR_BRANCH_FIELDS),
+        expand_ids=("intent_id", *_ANCESTOR_ID_FIELDS),
+    ),
+    _LedgerSchema(
+        name="intents.jsonl",
+        subject_branches=("branch", "intent_branch"),
+        subject_ids=("intent_id",),
+        expand_branches=("branch", "intent_branch", *_ANCESTOR_BRANCH_FIELDS),
+        expand_ids=_ANCESTOR_ID_FIELDS,
+    ),
+)
+
+
+@dataclass
+class _LineageState:
+    branches: set[str]
+    known_bare: set[str]
+    known_ids: set[str]
+    stop_bare: str
+
+    def add_branch(self, value: str) -> bool:
+        changed = False
+        for ancestor in _ancestor_branch_names(value):
+            if ancestor not in self.branches:
+                self.branches.add(ancestor)
+                changed = True
+            bare = bare_branch(ancestor)
+            if bare and bare != self.stop_bare:
+                if bare not in self.known_bare:
+                    self.known_bare.add(bare)
+                    changed = True
+                changed = self.add_id(bare.rsplit("/", 1)[-1]) or changed
+        return changed
+
+    def add_id(self, value: str) -> bool:
+        if value and value != self.stop_bare and value not in self.known_ids:
+            self.known_ids.add(value)
+            return True
+        return False
+
 
 GitRunner = Callable[..., subprocess.CompletedProcess[str]]
 
@@ -112,61 +175,46 @@ def _read_ledger_rows(source: str, head_sha: str, ledger_name: str, git: GitRunn
         return []
 
 
-def _row_matches(row: Mapping[str, Any], known_bare: set[str], known_ids: set[str]) -> bool:
-    for key in _ID_FIELDS:
-        value = str(row.get(key) or "").strip()
-        if value and value in known_ids:
+def _row_matches(row: Mapping[str, Any], schema: _LedgerSchema, state: _LineageState) -> bool:
+    for key in schema.subject_ids:
+        if (value := str(row.get(key) or "").strip()) and value in state.known_ids:
             return True
-    for key in _BRANCH_FIELDS:
-        value = str(row.get(key) or "").strip()
-        if value and bare_branch(value) in known_bare:
+    for key in schema.subject_branches:
+        if (value := str(row.get(key) or "").strip()) and bare_branch(value) in state.known_bare:
             return True
     return False
 
 
-def _expand_from_row(row: Mapping[str, Any], branches: set[str], known_bare: set[str], known_ids: set[str]) -> bool:
+def _expand_from_row(row: Mapping[str, Any], schema: _LedgerSchema, state: _LineageState) -> bool:
     changed = False
-    for key in _BRANCH_FIELDS:
-        value = str(row.get(key) or "").strip()
-        if not value:
-            continue
-        for ancestor in _ancestor_branch_names(value):
-            if ancestor not in branches:
-                branches.add(ancestor)
-                changed = True
-            bare = bare_branch(ancestor)
-            if bare and bare not in known_bare:
-                known_bare.add(bare)
-                changed = True
-            last = bare.rsplit("/", 1)[-1] if bare else ""
-            if last and last not in known_ids:
-                known_ids.add(last)
-                changed = True
-    for key in _ID_FIELDS:
-        value = str(row.get(key) or "").strip()
-        if value and value not in known_ids:
-            known_ids.add(value)
-            changed = True
+    for key in schema.expand_branches:
+        if value := str(row.get(key) or "").strip():
+            changed = state.add_branch(value) or changed
+    for key in schema.expand_ids:
+        if value := str(row.get(key) or "").strip():
+            changed = state.add_id(value) or changed
     return changed
 
 
-def _ledger_lineage_branches(source: str, head_sha: str, seed_branches: set[str], git: GitRunner) -> set[str]:
-    rows: list[dict[str, Any]] = []
-    for ledger_name in _LEDGER_NAMES:
-        rows.extend(_read_ledger_rows(source, head_sha, ledger_name, git))
-    if not rows:
+def _ledger_lineage_branches(
+    source: str, head_sha: str, seed_branches: set[str], stop_bare: str, git: GitRunner
+) -> set[str]:
+    tagged_rows = [
+        (schema, row) for schema in _LEDGER_SCHEMAS for row in _read_ledger_rows(source, head_sha, schema.name, git)
+    ]
+    if not tagged_rows:
         return set()
-    branches = set(seed_branches)
-    known_bare = {bare_branch(name) for name in branches if bare_branch(name)}
-    known_ids = {bare.rsplit("/", 1)[-1] for bare in known_bare if bare}
+    known_bare = {bare for name in seed_branches if (bare := bare_branch(name)) and bare != stop_bare}
+    known_ids = {last for bare in known_bare if (last := bare.rsplit("/", 1)[-1]) and last != stop_bare}
+    state = _LineageState(set(seed_branches), known_bare, known_ids, stop_bare)
     for _ in range(_MAX_LINEAGE_PASSES):
         changed = False
-        for row in rows:
-            if _row_matches(row, known_bare, known_ids):
-                changed = _expand_from_row(row, branches, known_bare, known_ids) or changed
+        for schema, row in tagged_rows:
+            if _row_matches(row, schema, state):
+                changed = _expand_from_row(row, schema, state) or changed
         if not changed:
             break
-    return branches
+    return state.branches
 
 
 def _candidate_full_refs(branches: Iterable[str], explicit_refs: Iterable[str]) -> set[str]:
@@ -189,17 +237,20 @@ def _candidate_full_refs(branches: Iterable[str], explicit_refs: Iterable[str]) 
 
 def needed_review_refs(source: str, request: ReviewRequest, *, git: GitRunner = run_git) -> list[str]:
     explicit_refs: set[str] = set()
-    seed_branches: set[str] = set()
+    base_branches: set[str] = set()
+    stop_bare = ""
     if request.base_ref:
         if request.base_ref.startswith("refs/"):
             explicit_refs.add(request.base_ref)
-        seed_branches.update(_ancestor_branch_names(request.base_ref))
+        base_branches.update(_ancestor_branch_names(request.base_ref))
+        stop_bare = bare_branch(_strip_ref_prefix(request.base_ref))
+    head_seed: set[str] = set()
     for head_branch in _head_branches(source, request.head_sha, git):
         if head_branch.startswith("refs/"):
             explicit_refs.add(head_branch)
-        seed_branches.update(_ancestor_branch_names(head_branch))
-    all_branches = seed_branches | _ledger_lineage_branches(source, request.head_sha, seed_branches, git)
-    candidates = _candidate_full_refs(all_branches, explicit_refs)
+        head_seed.update(_ancestor_branch_names(head_branch))
+    lineage = _ledger_lineage_branches(source, request.head_sha, head_seed, stop_bare, git)
+    candidates = _candidate_full_refs(base_branches | head_seed | lineage, explicit_refs)
     if not candidates:
         return []
     listed = git(["for-each-ref", "--format=%(refname)", *sorted(candidates)], cwd=source, check=False)
@@ -252,11 +303,13 @@ def prepare_reviewer_copy(
     cfg = config or CopyConfig()
     source = os.path.abspath(request.repo_dir)
     max_attempts = max(1, cfg.max_attempts)
-    started = time.monotonic()
+    started: float | None = None
     for attempt in range(1, max_attempts + 1):
         lock_ctx = cfg.copy_lock if cfg.copy_lock is not None else contextlib.nullcontext()
         try:
             with lock_ctx:
+                if started is None:
+                    started = time.monotonic()
                 ref_count = _create_copy_once(source, request, tree, cfg.timeout_seconds, cfg.git)
         except (TimeoutError, subprocess.TimeoutExpired) as error:
             shutil.rmtree(tree, ignore_errors=True)
@@ -272,7 +325,7 @@ def prepare_reviewer_copy(
                 )
                 cfg.sleep(wait)
                 continue
-            elapsed = round(time.monotonic() - started, 3)
+            elapsed = round(time.monotonic() - (started if started is not None else time.monotonic()), 3)
             logger.warning("Reviewer copy timed out after %d attempts in %.3fs (%s).", max_attempts, elapsed, reason)
             raise TimeoutError(f"copy timed out after {max_attempts} attempts: {reason}") from error
         except (GitCommandError, RuntimeError, OSError, ValueError):

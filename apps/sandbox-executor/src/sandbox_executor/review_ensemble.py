@@ -130,6 +130,7 @@ def run_reviewer(  # noqa: PLR0913
     runner_factory: RunnerFactory = get_runner,
     budgets: Budgets | None = None,
     stage_timer: StageTimer | None = None,
+    copy_seconds: float | None = None,
 ) -> ReviewerResult:
     report_rel = reviewer_report_rel(request.iteration, index)
     budgets = budgets or load_budgets(os.environ)
@@ -145,11 +146,9 @@ def run_reviewer(  # noqa: PLR0913
         # why: judging errors are caught by run_reviewer's guard, so the failure records the turn's elapsed time.
         result = flag_result(_result_from_outcome(outcome, request, report_rel, index, agent, model), outcome, request)
     except (Exception, SystemExit) as error:
-        elapsed = round(time.monotonic() - started, 3)
         reason = f"reviewer turn or judging raised {type(error).__name__}: {error}"
-        return _logged(replace(ReviewerResult.failed(index, agent, model, report_rel, reason), elapsed_seconds=elapsed))
-    elapsed = round(time.monotonic() - started, 3)
-    return _logged(replace(result, elapsed_seconds=elapsed))
+        result = ReviewerResult.failed(index, agent, model, report_rel, reason)
+    return _logged(replace(result, elapsed_seconds=round(time.monotonic() - started, 3), copy_seconds=copy_seconds))
 
 
 def _supervise_reviewer_turn(  # noqa: PLR0913
@@ -279,8 +278,10 @@ def _record_isolated_reviewer(slots: _ReviewerSlots, root: str, results: list[Re
             result = _dispatch_reviewer(replace(slots, request=request, seams=seams), index)
     except (OSError, RuntimeError, ValueError) as error:
         reason = _iso.isolation_failure_reason(_iso.CONCURRENT_ISOLATION_PREFIX, error)
-        result = _undispatched(slots.request, index, slots.agent, slots.model, reason)
-    if copy_timings:
+        report_rel = reviewer_report_rel(slots.request.iteration, index)
+        failed = ReviewerResult.failed(index, slots.agent, slots.model, report_rel, reason)
+        result = _logged(replace(failed, copy_seconds=next(iter(copy_timings), None)))
+    if copy_timings and result.copy_seconds is None:
         result = replace(result, copy_seconds=copy_timings[-1])
     _record(slots.request, results, result)
 

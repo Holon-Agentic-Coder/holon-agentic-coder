@@ -268,3 +268,134 @@ def test_copy_does_not_retry_non_timeout_git_error(tmp_path: Path) -> None:
     assert fetch_attempts == 1
     assert waits == []
     assert not tree.exists()
+
+
+def test_copy_excludes_unrelated_intents_targeting_main_and_siblings(tmp_path: Path) -> None:
+    remote = tmp_path / "origin.git"
+    _git(tmp_path, "init", "--bare", "--initial-branch=main", str(remote))
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "--initial-branch=main")
+    _git(repo, "config", "user.email", "test@example.com")
+    _git(repo, "config", "user.name", "Test")
+    _git(repo, "remote", "add", "origin", str(remote))
+    _commit_file(repo, "README.md", "base\n", "base commit")
+    _git(repo, "push", "-u", "origin", "main")
+
+    for branch, filename in (
+        ("I-999/_", "other_intent.txt"),
+        ("I-999/P-999/_", "other_plan.txt"),
+        ("I-999/P-999/E-999/_", "other_exec.txt"),
+        ("parent-intent-recorded", "parent_intent.txt"),
+        ("deciding-recorded", "deciding.txt"),
+    ):
+        _git(repo, "checkout", "main")
+        _git(repo, "checkout", "-b", branch)
+        _commit_file(repo, filename, f"{branch}\n", f"commit {branch}")
+
+    _git(repo, "checkout", "main")
+    _git(repo, "checkout", "-b", "I-100/_")
+    _commit_file(repo, "intent.txt", "intent\n", "intent commit")
+
+    _git(repo, "checkout", "-b", "I-100/P-201/_")
+    _commit_file(repo, "sibling_plan.txt", "sibling plan\n", "sibling plan")
+
+    _git(repo, "checkout", "I-100/_")
+    _git(repo, "checkout", "-b", "I-100/P-200/_")
+    _commit_file(repo, "plan.txt", "plan\n", "plan commit")
+
+    _git(repo, "checkout", "-b", "I-100/P-200/E-301/_")
+    _commit_file(repo, "sibling_exec.txt", "sibling exec\n", "sibling exec")
+
+    _git(repo, "checkout", "I-100/P-200/_")
+    _git(repo, "checkout", "-b", "I-100/P-200/I-102/_")
+    _commit_file(repo, "child_sub_intent.txt", "child sub-intent\n", "child sub-intent")
+
+    _git(repo, "checkout", "I-100/P-200/_")
+    _git(repo, "checkout", "-b", "I-100/P-200/E-300/_")
+    intents_rows = [
+        {
+            "intent_id": "I-999",
+            "branch": "I-999/_",
+            "target_branch": "main",
+        },
+        {
+            "intent_id": "I-100",
+            "branch": "I-100/_",
+            "target_branch": "main",
+            "parent_intent_branch": "parent-intent-recorded",
+            "deciding_branch": "deciding-recorded",
+        },
+        {
+            "intent_id": "I-102",
+            "branch": "I-100/P-200/I-102/_",
+            "parent_intent_id": "I-100",
+            "parent_intent_branch": "I-100/_",
+            "target_branch": "I-100/P-200/_",
+        },
+    ]
+    plans_rows = [
+        {"plan_id": "P-999", "plan_branch": "I-999/P-999/_", "intent_branch": "I-999/_"},
+        {"plan_id": "P-201", "plan_branch": "I-100/P-201/_", "intent_branch": "I-100/_"},
+        {"plan_id": "P-200", "plan_branch": "I-100/P-200/_", "intent_branch": "I-100/_"},
+    ]
+    exec_rows = [
+        {"execution_id": "E-999", "execution_branch": "I-999/P-999/E-999/_", "plan_branch": "I-999/P-999/_"},
+        {"execution_id": "E-301", "execution_branch": "I-100/P-200/E-301/_", "plan_branch": "I-100/P-200/_"},
+        {"execution_id": "E-300", "execution_branch": "I-100/P-200/E-300/_", "plan_branch": "I-100/P-200/_"},
+    ]
+    _commit_file(
+        repo,
+        "holon-knowledge/ledger/intents.jsonl",
+        "".join(json.dumps(row) + "\n" for row in intents_rows),
+        "record intents",
+    )
+    _commit_file(
+        repo,
+        "holon-knowledge/ledger/plans.jsonl",
+        "".join(json.dumps(row) + "\n" for row in plans_rows),
+        "record plans",
+    )
+    head_sha = _commit_file(
+        repo,
+        "holon-knowledge/ledger/executions.jsonl",
+        "".join(json.dumps(row) + "\n" for row in exec_rows),
+        "record executions",
+    )
+
+    tree = tmp_path / "copy"
+    prepare_reviewer_copy(_make_request(repo, head_sha), str(tree))
+    refs = set(_git(tree, "for-each-ref", "--format=%(refname)").splitlines())
+    assert refs == {
+        "refs/heads/main",
+        "refs/remotes/origin/main",
+        "refs/heads/parent-intent-recorded",
+        "refs/heads/deciding-recorded",
+        "refs/heads/I-100/_",
+        "refs/heads/I-100/P-200/_",
+        "refs/heads/I-100/P-200/E-300/_",
+    }
+
+
+def test_copy_seconds_excludes_initial_copy_lock_queue_wait(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from sandbox_executor import review_ensemble_copy
+
+    now = [100.0]
+
+    class _QueuedLock:
+        def __enter__(self) -> None:
+            now[0] += 10.0
+
+        def __exit__(self, *_exc: object) -> None:
+            return None
+
+    def fake_create(_source: str, _request: ReviewRequest, _tree: str, _timeout: int, _git: object) -> int:
+        now[0] += 0.25
+        return 4
+
+    monkeypatch.setattr(review_ensemble_copy.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(review_ensemble_copy, "_create_copy_once", fake_create)
+    config = CopyConfig(copy_lock=_QueuedLock())  # type: ignore[arg-type]
+    elapsed = prepare_reviewer_copy(_make_request(tmp_path, "deadbeef"), str(tmp_path / "copy"), config=config)
+    assert elapsed == 0.25

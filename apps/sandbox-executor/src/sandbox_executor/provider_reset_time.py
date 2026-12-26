@@ -20,7 +20,6 @@ _RELATIVE_RE = re.compile(
     rf"(?:({_AMOUNT})\s*(?:{_SECONDS}))?\b",
     re.IGNORECASE,
 )
-_ISO_RE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})?")
 _MONTH_NUMBERS = {
     name: number
     for number, name in enumerate(
@@ -34,18 +33,6 @@ _MONTH_NAMES_PATTERN = (
 _WEEKDAY_NUMBERS = {name: number for number, name in enumerate(("mon", "tue", "wed", "thu", "fri", "sat", "sun"))}
 _WEEKDAY_NAMES_PATTERN = (
     r"mon(?:day)?|tue(?:s(?:day)?)?|wed(?:nesday)?|thu(?:r(?:s(?:day)?)?)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?"
-)
-# why: inline (?-i:...) keeps bare trailing zones uppercase or Area/Location so prose words are ignored.
-_BARE_ZONE_PATTERN = r"(?-i:[A-Z][A-Za-z0-9_+-]*(?:/[A-Za-z0-9_+-]+)+|[A-Z]{2,5}(?![A-Za-z0-9_]))"
-# why: the hour may not run on into more digits, so the year of an ISO stamp after "resets at" is never read as a clock.
-_CLOCK_RE = re.compile(
-    rf"resets?\s+(?:(?:on\s+)?(?:"
-    rf"(?P<month>{_MONTH_NAMES_PATTERN})\.?\s+(?P<day>\d{{1,2}})"
-    rf"|(?P<weekday>{_WEEKDAY_NAMES_PATTERN})\.?"
-    r")(?:,\s*|\s+))?"
-    r"(?:at\s+)?(?P<hour>\d{1,2})(?!\d)(?::(?P<minute>\d{2}))?\s*(?P<meridiem>am|pm)?"
-    rf"(?:[ \t]*\((?P<paren_zone>[A-Za-z][A-Za-z0-9_/+-]*)\)|[ \t]+(?P<bare_zone>{_BARE_ZONE_PATTERN}))?",
-    re.IGNORECASE,
 )
 
 # why: allow-list unambiguous fixed-offset zones; ambiguous names (IST, CST, BST, AST) must fail unknown.
@@ -81,6 +68,78 @@ _FIXED_OFFSET_ZONES: dict[str, tzinfo] = {
     "HKT": timezone(timedelta(hours=8)),
     "SGT": timezone(timedelta(hours=8)),
 }
+_FULL_ZONE_NAMES: dict[str, tzinfo] = {
+    "coordinated universal time": UTC,
+    "greenwich mean time": UTC,
+    "india standard time": timezone(timedelta(hours=5, minutes=30)),
+    "australian eastern daylight time": timezone(timedelta(hours=11)),
+    "australian eastern standard time": timezone(timedelta(hours=10)),
+    "australian central daylight time": timezone(timedelta(hours=10, minutes=30)),
+    "australian central standard time": timezone(timedelta(hours=9, minutes=30)),
+    "australian western standard time": timezone(timedelta(hours=8)),
+    "new zealand daylight time": timezone(timedelta(hours=13)),
+    "new zealand standard time": timezone(timedelta(hours=12)),
+    "central european time": timezone(timedelta(hours=1)),
+    "central european summer time": timezone(timedelta(hours=2)),
+    "eastern european time": timezone(timedelta(hours=2)),
+    "eastern european summer time": timezone(timedelta(hours=3)),
+    "eastern daylight time": timezone(timedelta(hours=-4)),
+    "eastern standard time": timezone(timedelta(hours=-5)),
+    "pacific daylight time": timezone(timedelta(hours=-7)),
+    "pacific standard time": timezone(timedelta(hours=-8)),
+    "mountain daylight time": timezone(timedelta(hours=-6)),
+    "mountain standard time": timezone(timedelta(hours=-7)),
+    "japan standard time": timezone(timedelta(hours=9)),
+    "korea standard time": timezone(timedelta(hours=9)),
+    "singapore standard time": timezone(timedelta(hours=8)),
+    "hong kong time": timezone(timedelta(hours=8)),
+}
+# why: allow-list lowercase zone abbreviations so trailing prose words are never misread as zones.
+_LOWERCASE_ZONE_ABBREVS = tuple(
+    sorted(
+        {
+            *(name.lower() for name in _FIXED_OFFSET_ZONES if len(name) >= 2 and name.lower() not in {"wet", "west"}),
+            "ist",
+            "cst",
+            "bst",
+            "ast",
+        },
+        key=len,
+        reverse=True,
+    )
+)
+_LOWERCASE_ABBREV_PATTERN = "|".join(_LOWERCASE_ZONE_ABBREVS)
+_NUMERIC_OFFSET_PATTERN = r"[+-]\d{2}:?\d{2}(?!\d)"
+_NUMERIC_OFFSET_RE = re.compile(r"^(?:(?:UTC|GMT))?(?P<sign>[+-])(?P<hours>\d{2}):?(?P<minutes>\d{2})$", re.IGNORECASE)
+_PAREN_ZONE_PATTERN = r"[A-Za-z+-][A-Za-z0-9_/:+ -]*?"
+# why: inline (?-i:...) restricts bare zones to offsets, IANA names, Title-Case Time names, or allow-listed abbrevs.
+_BARE_ZONE_PATTERN = (
+    rf"(?:{_NUMERIC_OFFSET_PATTERN}"
+    r"|(?-i:[A-Z][A-Za-z0-9_+-]*(?:/[A-Za-z0-9_+-]+)+)"
+    r"|(?-i:[A-Z][A-Za-z]+(?:[ \t]+[A-Z][A-Za-z]+){0,4}[ \t]+Time(?![A-Za-z0-9_]))"
+    r"|(?-i:[A-Z]{2,5}(?![A-Za-z0-9_]))"
+    rf"|(?-i:(?:{_LOWERCASE_ABBREV_PATTERN})(?![A-Za-z0-9_])))"
+)
+_ZONE_SUFFIX_PATTERN = (
+    rf"(?:[ \t]*\((?P<paren_zone>{_PAREN_ZONE_PATTERN})\)"
+    rf"|(?:[ \t]*,[ \t]*|[ \t]+)(?P<bare_zone>{_BARE_ZONE_PATTERN}))?"
+)
+_ISO_RE = re.compile(
+    r"(?P<iso>\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?)"
+    r"(?P<embedded_tz>Z|[+-]\d{2}:?\d{2})?"
+    rf"{_ZONE_SUFFIX_PATTERN}"
+)
+# why: the hour may not run on into more digits, so the year of an ISO stamp after "resets at" is never read as a clock.
+_CLOCK_RE = re.compile(
+    rf"resets?\s+(?:(?:on\s+)?(?:"
+    rf"(?P<month>{_MONTH_NAMES_PATTERN})\.?\s+(?P<day>\d{{1,2}})"
+    rf"|(?P<weekday>{_WEEKDAY_NAMES_PATTERN})\.?"
+    r")(?:,\s*|\s+))?"
+    r"(?:at\s+)?(?P<hour>\d{1,2})(?!\d)(?::(?P<minute>\d{2}))?(?:[ \t]*(?P<meridiem>am|pm))?"
+    rf"(?:(?:[ \t]*,[ \t]*|[ \t]+)(?:on[ \t]+)?(?P<post_weekday>{_WEEKDAY_NAMES_PATTERN})\.?)?"
+    rf"{_ZONE_SUFFIX_PATTERN}",
+    re.IGNORECASE,
+)
 
 
 @dataclass(frozen=True)
@@ -90,10 +149,15 @@ class ResetTime:
 
 
 def parse_reset_time_detail(text: str, now: datetime) -> ResetTime:
-    for candidate_reset in (_relative_reset(text, now), _iso_reset(text, now)):
-        # why: a retry-after of zero names a reset that is already due, which is not the same as naming none.
-        if candidate_reset is not None and candidate_reset >= now:
-            return ResetTime(reset_at=candidate_reset)
+    relative_reset = _relative_reset(text, now)
+    # why: a retry-after of zero names a reset that is already due, which is not the same as naming none.
+    if relative_reset is not None and relative_reset >= now:
+        return ResetTime(reset_at=relative_reset)
+    iso_reset = _iso_reset(text, now)
+    if iso_reset.reset_at is not None and iso_reset.reset_at >= now:
+        return iso_reset
+    if iso_reset.unknown_zone is not None:
+        return iso_reset
     clock_reset = _clock_reset(text, now)
     if clock_reset.reset_at is not None and clock_reset.reset_at >= now:
         return clock_reset
@@ -121,30 +185,51 @@ def _relative_reset(text: str, now: datetime) -> datetime | None:
     return None
 
 
-def _iso_reset(text: str, now: datetime) -> datetime | None:
+def _iso_reset(text: str, now: datetime) -> ResetTime:
     for match in _ISO_RE.finditer(text):
         try:
-            parsed = datetime.fromisoformat(match.group(0).replace("Z", "+00:00"))
+            naive = datetime.fromisoformat(match.group("iso"))
         except ValueError:
             continue
-        parsed = parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+        zone_name = match.group("embedded_tz") or match.group("paren_zone") or match.group("bare_zone")
+        resolved_zone, unknown_zone = _resolve_zone(zone_name)
+        if resolved_zone is None:
+            return ResetTime(unknown_zone=unknown_zone)
+        parsed = naive.replace(tzinfo=resolved_zone).astimezone(UTC)
         if parsed > now:
-            return parsed
-    return None
+            return ResetTime(reset_at=parsed)
+    return ResetTime()
+
+
+def _parse_numeric_offset(zone: str) -> tzinfo | None:
+    match = _NUMERIC_OFFSET_RE.match(zone)
+    if not match:
+        return None
+    hours = int(match.group("hours"))
+    minutes = int(match.group("minutes"))
+    if hours > 23 or minutes > 59:
+        return None
+    delta = timedelta(hours=hours, minutes=minutes)
+    return timezone(-delta if match.group("sign") == "-" else delta)
 
 
 def _resolve_zone(zone: str | None) -> tuple[tzinfo | None, str | None]:
-    if not zone:
+    cleaned = (zone or "").strip()
+    if not cleaned:
         return UTC, None
-    fixed = _FIXED_OFFSET_ZONES.get(zone.upper())
-    if fixed is not None:
-        return fixed, None
-    if "/" not in zone:
-        return None, zone
+    resolved = (
+        _parse_numeric_offset(cleaned)
+        or _FIXED_OFFSET_ZONES.get(cleaned.upper())
+        or _FULL_ZONE_NAMES.get(" ".join(cleaned.lower().split()))
+    )
+    if resolved is not None:
+        return resolved, None
+    if "/" not in cleaned:
+        return None, cleaned
     try:
-        return ZoneInfo(zone), None
+        return ZoneInfo(cleaned), None
     except (KeyError, ValueError, OSError):
-        return None, zone
+        return None, cleaned
 
 
 def _dated_clock_target(local_now: datetime, month_name: str, day_text: str, hour: int, minute: int) -> datetime | None:
@@ -203,7 +288,7 @@ def _clock_reset(text: str, now: datetime) -> ResetTime:
     if month_name and day_text:
         dated = _dated_clock_target(local_now, month_name, day_text, hour, minute)
         return ResetTime(reset_at=dated.astimezone(UTC)) if dated is not None else ResetTime()
-    weekday_name = match.group("weekday")
+    weekday_name = match.group("weekday") or match.group("post_weekday")
     if weekday_name:
         weekday_reset = _weekday_clock_target(local_now, weekday_name, hour, minute)
         return ResetTime(reset_at=weekday_reset.astimezone(UTC)) if weekday_reset is not None else ResetTime()

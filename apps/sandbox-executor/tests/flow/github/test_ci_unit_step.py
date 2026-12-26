@@ -50,7 +50,7 @@ def _install_fake_gh(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, routes: di
         encoding="utf-8",
     )
     gh_script.chmod(gh_script.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
-    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}")
+    monkeypatch.setenv("PATH", str(bin_dir), prepend=os.pathsep)
     return gh_script
 
 

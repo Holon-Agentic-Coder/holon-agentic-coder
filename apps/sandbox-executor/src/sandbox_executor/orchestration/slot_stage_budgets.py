@@ -18,6 +18,7 @@ from sandbox_executor.orchestration.launch_ledger import (
 )
 from sandbox_executor.orchestration.slot_card_moves import SlotCardMoves, card_id_for_entry
 from sandbox_executor.orchestration.slot_drafting import DRAFTING_PICK_CLASS
+from sandbox_executor.orchestration.slot_running_time import MEASURING_ERRORS
 from sandbox_executor.orchestration.slot_stage_deltas import stage_token_deltas
 from sandbox_executor.orchestration.stage_budgets import BudgetParkLog, StageBudget, park_if_exceeded
 from sandbox_executor.orchestration.stage_metrics import StageAttempt, StageMetricsLog
@@ -107,8 +108,8 @@ class SlotStageBudgets:
     def _record_metric(self, attempt: StageAttempt) -> None:
         try:
             self._metrics.record(attempt)
-        except OSError as exc:
-            _LOGGER.warning("failed to record stage attempt for %s: %s", attempt.slot_id, exc)
+        except MEASURING_ERRORS:
+            _LOGGER.exception("failed to record stage attempt for %s", attempt.slot_id)
 
     def record_attempt(
         self, slot_id: str, card_id: str, flow_state: Mapping[str, Any], started_at: float, ended_at: float

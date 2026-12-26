@@ -29,10 +29,10 @@ from sandbox_executor.orchestration.slot_resume_records import (
     read_resume_records,
 )
 from sandbox_executor.orchestration.slot_running_time import (
+    MEASURING_ERRORS,
     ClockSource,
     SlotInterval,
     SlotObservation,
-    align_observation,
     closed_slot_intervals,
     parsed_observation,
     record_intervals_safely,
@@ -43,11 +43,8 @@ from sandbox_executor.orchestration.slot_stage_runner import STAGE_LOG_FILE, Sta
 from sandbox_executor.orchestration.slot_status_view import closed_slot_ids
 from sandbox_executor.orchestration.slot_table import SlotRow
 from sandbox_executor.orchestration.stage_metrics import (
-    ORCHESTRATOR_GAP_ROW,
-    SLOT_IDLE_ROW,
-    SLOT_MISSING_ROW,
-    SLOT_RUNNING_ROW,
     STAGE_ATTEMPT_ROW,
+    OrchestratorGap,
     SlotMissingInterval,
     StageMetricsLog,
 )
@@ -56,7 +53,6 @@ from sandbox_executor.orchestration.work_queue import WorkEntry
 OBSERVATION_FILE = "slot-idle-observations.json"
 # why: the wake listener can wait two poll intervals when its hub reader ends, and the work of a pass comes on top
 ALLOWED_GAP_POLL_INTERVALS = 3.0
-_SLOT_TIME_ROW_KINDS = frozenset({SLOT_IDLE_ROW, SLOT_RUNNING_ROW, SLOT_MISSING_ROW, ORCHESTRATOR_GAP_ROW})
 _LOGGER = logging.getLogger(__name__)
 
 
@@ -103,7 +99,11 @@ def _slots_with_refused_launch(ledger_rows: Iterable[Mapping[str, Any]], now: fl
 
 
 def _exited_slots(previous: SlotObservation, current: SlotObservation, launched: Collection[str]) -> list[str]:
-    return [slot_id for slot_id in previous.running if slot_id in current.idle or slot_id in launched]
+    return [
+        slot_id
+        for slot_id in previous.running
+        if slot_id in current.idle or slot_id in current.disabled or slot_id in launched
+    ]
 
 
 def _waiting_starts(
@@ -111,7 +111,6 @@ def _waiting_starts(
     exited: Iterable[str],
     since: float,
     pass_wall: float,
-    pass_effective: float,
 ) -> dict[str, float]:
     starts = dict.fromkeys(exited, since)
     for row in metric_rows:
@@ -120,28 +119,14 @@ def _waiting_starts(
             continue
         if not isinstance(started_at, int | float) or not isinstance(ended_at, int | float):
             continue
-        # why: the attempt row of an exited flow counts the time up to the pass that settled it, so the slot waits
-        # why: only after that; a row with no length counts nothing, as when a restart lost the launch time
-        if ended_at > started_at:
-            settled_at = pass_effective if float(ended_at) == pass_wall else float(ended_at)
-            starts[slot_id] = max(starts[slot_id], settled_at)
+        # why: a zero-length attempt row means a restart lost the launch time; a non-zero row settled on this pass
+        # why: covers the pass even when a backward wall-clock step made ended_at < started_at
+        if ended_at != started_at:
+            if float(ended_at) == pass_wall:
+                starts[slot_id] = pass_wall
+            elif float(ended_at) > starts[slot_id] and starts[slot_id] != pass_wall:
+                starts[slot_id] = float(ended_at)
     return starts
-
-
-def _latest_slot_time_end(metric_rows: Iterable[Mapping[str, Any]]) -> float | None:
-    latest: float | None = None
-    for row in metric_rows:
-        if row.get("kind") not in _SLOT_TIME_ROW_KINDS:
-            continue
-        ended_at = row.get("ended_at")
-        if isinstance(ended_at, int | float) and not isinstance(ended_at, bool):
-            value = float(ended_at)
-            latest = value if latest is None else max(latest, value)
-    return latest
-
-
-def _observation_time(observation: SlotObservation) -> float:
-    return observation.effective_time if observation.effective_time is not None else observation.pass_time
 
 
 class SlotIdleTime:
@@ -165,93 +150,112 @@ class SlotIdleTime:
             SlotCardParking(self._state_dir / LAUNCH_REFUSALS_DIR),
         )
         self._observation_failed_at: float | None = None
+        self._observation_failed_mono: float | None = None
+        self._unwritten_intervals_from: float | None = None
+        self._last_in_process_observation: SlotObservation | None = None
 
     def observe(self, slot_pass: SlotPass, ledger: LaunchLedger, now: float) -> None:
+        try:
+            self._observe_inner(slot_pass, ledger, now)
+        except MEASURING_ERRORS:
+            _LOGGER.exception("slot time measurement failed")
+            if self._observation_failed_at is None:
+                last = self._last_in_process_observation
+                self._observation_failed_at = last.pass_time if last is not None else now
+                self._observation_failed_mono = last.monotonic_time if last is not None else None
+
+    def _mark_observation_failed(self, current: SlotObservation, *, unwritten_from: float | None = None) -> None:
+        self._observation_failed_at = current.pass_time
+        self._observation_failed_mono = current.monotonic_time
+        self._unwritten_intervals_from = unwritten_from
+
+    def _observe_inner(self, slot_pass: SlotPass, ledger: LaunchLedger, now: float) -> None:
         current = self._observation(slot_pass, ledger, now)
-        previous = self._previous_observation()
-        failed_obs_at = self._failed_observation_time(previous)
-        if failed_obs_at is not None:
-            self._recover_observation_failure(previous, current, failed_obs_at)
+        previous, corrupt_previous = self._previous_observation()
+        if self._observation_failed_at is not None:
+            self._recover_observation_failure(current, self._observation_failed_at)
             return
-        aligned_current = current
-        if previous is not None:
-            aligned_pass = align_observation(previous, current)
+        if corrupt_previous:
+            missing = [
+                SlotMissingInterval(slot_id, current.pass_time, current.pass_time, "observation_unreadable", 0.0)
+                for slot_id in sorted({*current.idle, *current.running})
+            ]
+            record_intervals_safely(self._metrics, missing)
+        elif previous is not None:
+            same_process = self._last_in_process_observation is not None and previous == self._last_in_process_observation
             exited = _exited_slots(previous, current, slot_pass.launched)
             # why: an exit is rare, so the metrics log is read only in a pass that found one
-            waiting_starts = _waiting_starts(
-                self._metrics.rows() if exited else (),
-                exited,
-                aligned_pass.previous_start,
-                current.pass_time,
-                aligned_pass.current_start,
+            rows = self._metrics.rows() if exited else ()
+            waiting_starts = _waiting_starts(rows, exited, previous.pass_time, current.pass_time)
+            intervals = closed_slot_intervals(
+                previous, current, waiting_starts, self._allowed_gap_seconds, same_process=same_process
             )
-            aligned_current, intervals = closed_slot_intervals(
-                previous, current, waiting_starts, self._allowed_gap_seconds
-            )
-            aligned_current = self._record_pass_intervals(
-                previous, aligned_current, aligned_pass.previous_start, intervals
-            )
+            current = self._record_pass_intervals(previous, current, intervals)
         # why: the rows go first, so a crash before this write can only repeat rows, which the summary counts once
-        if not replace_observation_safely(self._observation_path, aligned_current):
-            self._observation_failed_at = (
-                aligned_current.failed_intervals_from
-                if aligned_current.failed_intervals_from is not None
-                else _observation_time(aligned_current)
-            )
-
-    def _failed_observation_time(self, previous: SlotObservation | None) -> float | None:
-        if self._observation_failed_at is not None:
-            return self._observation_failed_at
-        if previous is None:
-            return None
-        latest_end = _latest_slot_time_end(self._metrics.rows())
-        if latest_end is not None and latest_end > _observation_time(previous):
-            return latest_end
-        return None
-
-    def _recover_observation_failure(
-        self, previous: SlotObservation | None, current: SlotObservation, failed_at: float
-    ) -> None:
-        aligned = align_observation(previous, current).observation if previous is not None else current
-        current_time = _observation_time(aligned)
-        missing = [
-            SlotMissingInterval(slot_id, failed_at, current_time, "observation_write_failed")
-            for slot_id in sorted({*aligned.idle, *aligned.running})
-            if current_time > failed_at
-        ]
-        recorded = record_intervals_safely(self._metrics, missing)
-        if not recorded:
-            aligned = replace(aligned, failed_intervals_from=failed_at)
-        if replace_observation_safely(self._observation_path, aligned):
-            self._observation_failed_at = None
-        elif recorded:
-            self._observation_failed_at = current_time
+        if replace_observation_safely(self._observation_path, current):
+            self._last_in_process_observation = current
         else:
-            self._observation_failed_at = failed_at
+            self._mark_observation_failed(current, unwritten_from=current.failed_intervals_from)
+
+    def _recovery_elapsed(self, current: SlotObservation, failed_at: float) -> float:
+        if self._observation_failed_mono is not None and current.monotonic_time is not None:
+            mono_delta = current.monotonic_time - self._observation_failed_mono
+            if mono_delta >= 0.0:
+                return mono_delta
+        return max(0.0, current.pass_time - failed_at)
+
+    def _recover_observation_failure(self, current: SlotObservation, failed_at: float) -> None:
+        intervals: list[SlotInterval] = []
+        active_slots = sorted({*current.idle, *current.running})
+        if self._unwritten_intervals_from is not None and failed_at > self._unwritten_intervals_from:
+            unwritten = failed_at - self._unwritten_intervals_from
+            intervals.extend(
+                SlotMissingInterval(
+                    slot_id, self._unwritten_intervals_from, failed_at, "metrics_write_failed", unwritten
+                )
+                for slot_id in active_slots
+            )
+        gap_elapsed = self._recovery_elapsed(current, failed_at)
+        if gap_elapsed > self._allowed_gap_seconds:
+            intervals.append(OrchestratorGap(failed_at, current.pass_time, gap_seconds=gap_elapsed))
+        elif gap_elapsed > 0.0:
+            intervals.extend(
+                SlotMissingInterval(slot_id, failed_at, current.pass_time, "observation_write_failed", gap_elapsed)
+                for slot_id in active_slots
+            )
+        recorded = record_intervals_safely(self._metrics, intervals)
+        updated = (
+            current if recorded else replace(current, failed_intervals_from=self._unwritten_intervals_from or failed_at)
+        )
+        if replace_observation_safely(self._observation_path, updated):
+            self._observation_failed_at = self._observation_failed_mono = self._unwritten_intervals_from = None
+            self._last_in_process_observation = updated
+        elif recorded:
+            self._mark_observation_failed(current)
 
     def _record_pass_intervals(
         self,
         previous: SlotObservation,
-        aligned_current: SlotObservation,
-        previous_start: float,
+        current: SlotObservation,
         intervals: Sequence[SlotInterval],
     ) -> SlotObservation:
         prior_failed_from = previous.failed_intervals_from
-        if prior_failed_from is not None and previous_start > prior_failed_from:
-            slots = sorted({*previous.idle, *previous.running, *aligned_current.idle, *aligned_current.running})
+        if prior_failed_from is not None and previous.pass_time > prior_failed_from:
+            slots = sorted({*previous.idle, *previous.running, *current.idle, *current.running})
+            unwritten = previous.pass_time - prior_failed_from
             prior_missing = [
-                SlotMissingInterval(slot_id, prior_failed_from, previous_start, "metrics_write_failed")
+                SlotMissingInterval(slot_id, prior_failed_from, previous.pass_time, "metrics_write_failed", unwritten)
                 for slot_id in slots
             ]
             if record_intervals_safely(self._metrics, prior_missing):
                 prior_failed_from = None
         recorded = record_intervals_safely(self._metrics, intervals)
         if not recorded:
-            failed_from = prior_failed_from if prior_failed_from is not None else previous_start
-            return replace(aligned_current, failed_intervals_from=failed_from)
+            failed_from = prior_failed_from if prior_failed_from is not None else previous.pass_time
+            return replace(current, failed_intervals_from=failed_from)
         if prior_failed_from is not None:
-            return replace(aligned_current, failed_intervals_from=prior_failed_from)
-        return aligned_current
+            return replace(current, failed_intervals_from=prior_failed_from)
+        return current
 
     def _observation(self, slot_pass: SlotPass, ledger: LaunchLedger, now: float) -> SlotObservation:
         enabled_rows = tuple(row for row in slot_pass.rows if row.enabled)
@@ -269,26 +273,16 @@ class SlotIdleTime:
             )
             for slot_id in free
         }
-        running = {
-            row.slot_id: slot_pass.running[row.slot_id].entry_id
-            for row in enabled_rows
-            if row.slot_id in slot_pass.running
-        }
+        running = {slot_id: entry.entry_id for slot_id, entry in slot_pass.running.items()}
+        disabled = tuple(
+            sorted(row.slot_id for row in slot_pass.rows if not row.enabled and row.slot_id not in slot_pass.running)
+        )
         ended_at = self._clock()
-        mono_ended = (
-            self._clocks.monotonic() if self._clocks is not None and self._clocks.monotonic is not None else None
-        )
-        pass_work = max(0.0, ended_at - now)
-        mono_start = None if mono_ended is None else mono_ended - pass_work
+        mono = self._clocks.monotonic if self._clocks is not None else None
+        mono_ended = mono() if mono is not None else None
+        mono_start = None if mono_ended is None else mono_ended - max(0.0, ended_at - now)
         boot = self._clocks.boot_id() if self._clocks is not None else None
-        return replace(
-            SlotObservation(now, ended_at, idle, running),
-            monotonic_time=mono_start,
-            monotonic_ended_at=mono_ended,
-            effective_time=now,
-            effective_ended_at=max(now, ended_at),
-            boot_id=boot,
-        )
+        return SlotObservation(now, ended_at, idle, running, mono_start, mono_ended, boot, None, disabled)
 
     def _refusal_texts(
         self, open_free: Sequence[str], slot_pass: SlotPass, ledger: LaunchLedger, now: float
@@ -323,12 +317,21 @@ class SlotIdleTime:
         # why: a refused resume parks its card at once in the resume records, where the refusal text is the reason
         return (*details, *_parked_resume_reasons(self._state_dir / SLOT_RESUMES_FILE, slot_pass.held_cards))
 
-    def _previous_observation(self) -> SlotObservation | None:
+    def _previous_observation(self) -> tuple[SlotObservation | None, bool]:
         try:
-            raw = json.loads(self._observation_path.read_text(encoding="utf-8"))
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
-            return None
-        return parsed_observation(raw)
+            text = self._observation_path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return None, False
+        except OSError:
+            _LOGGER.exception("failed to read slot observation file %s", self._observation_path)
+            return None, True
+        try:
+            raw = json.loads(text)
+        except (ValueError, RecursionError):
+            _LOGGER.exception("failed to parse slot observation file %s", self._observation_path)
+            return None, True
+        parsed = parsed_observation(raw)
+        return (parsed, False) if parsed is not None else (None, True)
 
 
 def record_slot_pass(ledger: LaunchLedger, idle_time: SlotIdleTime | None, slot_pass: SlotPass, now: float) -> None:
@@ -336,7 +339,7 @@ def record_slot_pass(ledger: LaunchLedger, idle_time: SlotIdleTime | None, slot_
         for slot_id, cause in slot_pass.idle.items():
             ledger.append_row(IdleRecord(slot_id, cause, now).to_row())
         record_busy_slots(ledger, slot_pass.running, now)
-    except OSError as exc:
-        _LOGGER.warning("failed to record slot pass ledger rows: %s", exc)
+    except MEASURING_ERRORS:
+        _LOGGER.exception("failed to record slot pass ledger rows")
     if idle_time is not None:
         idle_time.observe(slot_pass, ledger, now)

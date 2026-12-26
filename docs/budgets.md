@@ -232,11 +232,12 @@ and one that cannot be read (`9am AEDT on the 28th`, `28.12.2026`, `in three day
 `9am tomorrow`) gives no reset time rather than an earlier one. A counter (`attempt 1/3`, `45/45 messages used`,
 `on 3 models`) or a second limit later in the sentence (`weekly limit resets Monday 9am`) does not move the reset. A
 reset that names no zone is taken as UTC; a zone that cannot be read, a zone named later on the line that was not used,
-wording that only speaks of one (`your time`, `in the Sydney timezone`), or an ambiguous abbreviation such as `IST` or
-`CST`, gives no reset time and reports the zone as unknown rather than reading it as UTC. A relative reset may carry a
-decimal amount (`try again in 20.5s`) and may be written `Retry-After: 30`, `retry after 30` or `retryAfter: 30`; a
-retry-after of `0` names a reset that is already due. A duration is a reset only after reset wording such as `retry in`,
-`resets in`, `try again in` or `try again after`, so an elapsed time such as `failed after 30s` names none.
+wording that only speaks of one (`your time`, `in the Sydney timezone`), a city without its region (`New_York`), or an
+ambiguous abbreviation such as `IST` or `CST`, gives no reset time and reports the zone as unknown rather than reading
+it as UTC. A relative reset may carry a decimal amount (`try again in 20.5s`) and may be written `Retry-After: 30`,
+`retry after 30` or `retryAfter: 30`; a retry-after of `0` names a reset that is already due. A duration is a reset only
+after reset wording such as `retry in`, `resets in`, `try again in` or `try again after`, so an elapsed time such as
+`failed after 30s` names none.
 
 Whether a failed turn or probe stopped on a limit is decided strictly by the runner's own structured error field (for
 example Claude JSON `is_error`) or its final error line (plus the immediately preceding `AGY_ERROR:` / individual quota
@@ -247,18 +248,19 @@ message. Before the limit stand only words that open such a message (`API Error:
 of the stop itself (`hit`, `reached`, `exceeded`, `returned 429`); after it come only its stop or reset, punctuation or
 the end of the line. A known provider or plan word or a versioned model name may stand before the limit
 (`Bedrock rate limit exceeded`, `gemini-4-neon quota exceeded`), and a `429` status may be followed by a known reason
-(`429 status code (no body)`, `429 insufficient_quota`). Everything else only mentions a limit: ordinary prose
-(`the account rate limit is hard-coded`, `The UI shows usage limit reached`, `HTTP 429 returns None`), a negated
-sentence (`The client does not honour the account rate limit`), code (`if response.status_code == 429:`), a quoted,
-asserted or reviewed limit sentence, a name such as `check_rate_limit`, `max_rate_limit`, `is_rate_limited` or
-`test_x[rate_limit]`, or a code comment such as `429 # too many requests`. An error label that names the failed work
-(`Review failed:`, `Failed to load the diff:`) still states a limit, while one whose words introduce a quote
-(`Failure in the review text:`) only mentions it. The model's own last reply line counts only when it opens like a
-provider message. Scope and reset come from the opening line of the error field and a reset line directly below it, so a
-limit sentence quoted further down changes neither. Whether a stored ledger failure row counts as an infrastructure
-failure in calibration is decided only by engine-recorded limit-stop markers (`quota_park`, `limit_wait`,
-`parked_quota`) or the engine's own rendered quota/infrastructure causes, never by limit wording found in free-text
-failure summaries. The engine's `PR create failed for` cause is such a cause when GitHub answered with
+(`429 status code (no body)`, `429 insufficient_quota`). The status that httpx quotes in its own error line
+(`Client error '429 Too Many Requests' for url ...`) is read as stated, not as a quote. Everything else only mentions a
+limit: ordinary prose (`the account rate limit is hard-coded`, `The UI shows usage limit reached`,
+`HTTP 429 returns None`), a negated sentence (`The client does not honour the account rate limit`), code
+(`if response.status_code == 429:`), a quoted, asserted or reviewed limit sentence, a name such as `check_rate_limit`,
+`max_rate_limit`, `is_rate_limited` or `test_x[rate_limit]`, or a code comment such as `429 # too many requests`. An
+error label that names the failed work (`Review failed:`, `Failed to load the diff:`) still states a limit, while one
+whose words introduce a quote (`Failure in the review text:`) only mentions it. The model's own last reply line counts
+only when it opens like a provider message. Scope and reset come from the opening line of the error field and a reset
+line directly below it, so a limit sentence quoted further down changes neither. Whether a stored ledger failure row
+counts as an infrastructure failure in calibration is decided only by engine-recorded limit-stop markers (`quota_park`,
+`limit_wait`, `parked_quota`) or the engine's own rendered quota/infrastructure causes, never by limit wording found in
+free-text failure summaries. The engine's `PR create failed for` cause is such a cause when GitHub answered with
 `API rate limit exceeded`, a `secondary rate limit` or HTTP `429`, and so are the engine's own log lines
 `Account limit: <agent> / <model> is stopped by a limit that covers the whole account` and
 `Model limit: <agent> / <model> is out of quota (...)`.

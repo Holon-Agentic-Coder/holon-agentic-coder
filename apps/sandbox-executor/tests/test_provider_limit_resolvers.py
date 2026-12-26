@@ -191,6 +191,7 @@ LAST_ERROR_LINES_THAT_STATE_A_LIMIT = [
     "Azure OpenAI rate limit exceeded",
     "gpt-4o-mini rate limit reached",
     "HTTP 429 client error: Too Many Requests",
+    "httpx.HTTPStatusError: Client error '429 Too Many Requests' for url 'https://api.example.com/v1/messages'",
     *(
         f"{model} rate limit exceeded"
         for runner in ("claude-agent", "antigravity-agent")

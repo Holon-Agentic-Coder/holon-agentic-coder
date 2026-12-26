@@ -117,6 +117,15 @@ def test_written_zone_offset_iso_and_post_clock_weekday_forms(text, expected_res
         ("resets 9am (Timezone: Sydney)", "Timezone: Sydney"),
         ("resets 9am I.S.T.", "IST"),
         ("resets 9am E.T.", "ET"),
+        ("resets 9am New_York", "New_York"),
+        ("resets 9am Sao_Paulo", "Sao_Paulo"),
+        ("resets 9am, new_york", "new_york"),
+        ("resets 9am in Port_of_Spain", "Port_of_Spain"),
+        ("resets 9am (New_York)", "New_York"),
+        ("resets 9am on Monday New_York", "New_York"),
+        ("resets 9am for all users in Sao_Paulo", "Sao_Paulo"),
+        ("resets 9am. All times are in New_York.", "New_York"),
+        ("resets 2026-12-28T09:00 New_York", "New_York"),
     ],
 )
 def test_unknown_or_ambiguous_zone_forms_never_default_to_utc(text, expected_unknown):
@@ -140,6 +149,8 @@ def test_unknown_or_ambiguous_zone_forms_never_default_to_utc(text, expected_unk
         "resets 9am next time you login",
         "resets 9am - retrying",
         "resets 9am daily",
+        "resets 9am RESOURCE_EXHAUSTED",
+        "resets 9am rate_limit_error",
     ],
 )
 def test_trailing_lowercase_prose_words_are_not_misread_as_unknown_zones(text):

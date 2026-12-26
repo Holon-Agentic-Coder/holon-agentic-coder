@@ -74,14 +74,15 @@ _ZONE_CANDIDATE_RE = re.compile(
     r"[ \t]*(?:,[ \t]*)?)*"
     r"(?:(?P<offset>(?:(?:UTC|GMT)[ \t]*[+-][ \t]*|[+-])\d+(?:[:.]\d+)?|[+-][ \t]+\d{1,2}:\d{2})(?![A-Za-z0-9_])"
     r"|(?:[\u2014-][ \t]*)?(?:[(\[][ \t]*(?P<bracketed>[^()\[\]\n]+?)[ \t]*[)\]]"
-    r"|(?P<region>[A-Za-z][A-Za-z0-9_+-]*(?:/[A-Za-z0-9_+-]+)+|[A-Za-z]{2,5}\d{1,2}[A-Za-z]{2,5})(?![A-Za-z0-9_/])"
+    r"|(?P<region>[A-Za-z][A-Za-z0-9_+-]*(?:/[A-Za-z0-9_+-]+)+|[A-Za-z]{2,5}\d{1,2}[A-Za-z]{2,5}"
+    r"|(?![a-z_]*_(?:[a-z]+ed|errors?|limits?|quota|code|status|after|at|id)\b)[a-z]+(?:_[a-z]+)+)(?![A-Za-z0-9_/])"
     r"|(?P<words>[A-Za-z]+(?:[ \t]+[A-Za-z]+){0,4})(?![A-Za-z0-9_]|\.\w)))"
 )
 _NAMED_ZONES_PATTERN = "|".join(sorted({*_KNOWN_ZONES, *_AMBIGUOUS_ABBREVS} - {"z", *_PROSE_ABBREVS}, key=len)[::-1])
 # why: a zone written anywhere later on the line still belongs to the reset, so UTC needs a line without one.
 _LATER_ZONE_RE = re.compile(
     r"(?P<offset>(?i:\b(?:UTC|GMT)[ \t]*[+-][ \t]*\d{1,2}(?::?\d{2}|\.\d+)?|(?<![\w:.+-])[+-]\d{2}:?\d{2})(?![\w:]))"
-    r"|(?P<region>(?<![\w/.:-])[A-Za-z]+(?:/[A-Za-z0-9_+-]+)+)"
+    r"|(?P<region>(?<![\w/.:-])(?:[A-Za-z]+(?:/[A-Za-z0-9_+-]+)+|[A-Z][a-z]+(?:_[A-Za-z][a-z]+)+(?![\w/])))"
     rf"|(?P<name>\b(?i:{_NAMED_ZONES_PATTERN}|local[ \t]+time)\b)"
     r"|(?P<phrase>\b(?:[A-Z][A-Za-z]*[ \t]+){1,4}[Tt]ime\b)|(?P<capitals>(?<![\w/.-])[A-Z]{2,5}(?![\w/-]|\.\w))"
 )

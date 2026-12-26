@@ -145,6 +145,11 @@ _TAIL_PREDICATE_RE = re.compile(
 _QUOTED_SPAN_RE = re.compile(
     r""""[^"\n]*"|`[^`\n]*`|(?<![A-Za-z0-9_])'(?:[^'\n]|(?<=[A-Za-z0-9_])'(?=[A-Za-z0-9_]))*'(?![A-Za-z0-9_])"""
 )
+# why: httpx quotes the status in its own error line, where the quote is no copied text; the hint line follows it.
+_HTTPX_STATUS_RE = re.compile(
+    r"(?m)((?:^|[:(\]]|\b(?:got|with|due to|ERROR(?: [\w.-]++)?)\b)[ \t]*Client error )'(429[\w ]*)'(?= for url\b)"
+)
+_HTTPX_HINT = "For more information check: http"
 
 
 class LimitScope(enum.StrEnum):
@@ -186,8 +191,8 @@ def named_limit(text: str, now: datetime) -> LimitVerdict:
 
 
 def strip_quoted_spans(text: str, *, keep_length: bool = False) -> str:
-    filler = " " if keep_length else ""
-    return _QUOTED_SPAN_RE.sub(lambda span: filler * len(span.group()), text or "")
+    stated = _HTTPX_STATUS_RE.sub(r"\1 \2 ", text or "")
+    return _QUOTED_SPAN_RE.sub(lambda span: " " * len(span.group()) if keep_length else "", stated)
 
 
 def _json_error_fields(payload: dict[str, object]) -> list[str]:
@@ -255,8 +260,7 @@ def _opening_statement(text: str) -> str:
 
 
 def _line_statements(line: str) -> list[str]:
-    decoded = _unquoted_json_payload(line)
-    if decoded is None:
+    if (decoded := _unquoted_json_payload(line)) is None:
         return [strip_quoted_spans(line)]
     payload, payload_start, payload_end = decoded
     label = strip_quoted_spans(line[:payload_start])
@@ -275,17 +279,15 @@ def _leads_with_wording(stated: str, wording: re.Pattern[str]) -> bool:
     # why: matched on the reversed text, because a search for the end of a long unbroken word takes quadratic time.
     name = re.sub(r"\A[^\W_]*([\w-]*).*", r"\1", lead_in[::-1])[::-1]
     is_code_name = _IDENTIFIER_WORD_RE.search(name) or _IDENTIFIER_LABEL_RE.search(statement[: first.end()])
-    is_identifier = is_code_name or not _are_opening_words(name)
     # why: "separate limit" and "corporate limit" hold the letters of a rate limit without naming one.
     is_inside_a_word = first.group().startswith("rate") and re.search(r"[a-z]$", lead_in)
-    if is_identifier or is_inside_a_word or lead_in.endswith(("/", "\\", ".")):
+    if is_code_name or not _are_opening_words(name) or is_inside_a_word or lead_in.endswith(("/", "\\", ".")):
         return False
     limit_tail = _LIMIT_TAIL_RE.match(statement, first.end())
     if limit_tail is None or _CODE_LINE_RE.search(statement[: first.end()]) or _is_mention(lead_in):
         return False
-    tail_clause = _TAIL_CLAUSE_BREAK_RE.split(statement[limit_tail.end() :])[0]
-    is_told_about = _TAIL_PREDICATE_RE.search(tail_clause) is not None
-    return not is_told_about and _opens_limit_sentence(lead_in, first.group(), limit_tail, tail_clause)
+    clause = _TAIL_CLAUSE_BREAK_RE.split(statement[limit_tail.end() :])[0]
+    return not _TAIL_PREDICATE_RE.search(clause) and _opens_limit_sentence(lead_in, first.group(), limit_tail, clause)
 
 
 def _stated_limit(text: str, wording: re.Pattern[str]) -> list[str]:
@@ -303,10 +305,9 @@ def _stated_limit(text: str, wording: re.Pattern[str]) -> list[str]:
 
 
 def _reply_limit(reply_text: str) -> list[str]:
-    line = next((line for line in reversed((reply_text or "").splitlines()) if line.strip()), "")
+    line = _final_error_block(reply_text).rpartition("\n")[2]
     label = _EXCEPTION_MODULE_RE.sub("", strip_quoted_spans(line)).split("{")[0]
-    first = _ESTABLISHED_WORDING_RE.search(label)
-    is_opening = _are_opening_words(_plain_words(label[: first.start()] if first else label))
+    is_opening = _are_opening_words(_plain_words(_ESTABLISHED_WORDING_RE.split(label)[0]))
     return _stated_limit(line, _ESTABLISHED_WORDING_RE) if is_opening else []
 
 
@@ -337,12 +338,11 @@ def limit_text_of_probe(exit_code: int | None, *streams: str, runner_error: str 
 
 
 def limit_scope_of_probe(exit_code: int | None, *streams: str, runner_error: str | None = None) -> LimitScope | None:
-    limit_text = limit_text_of_probe(exit_code, *streams, runner_error=runner_error)
-    return limit_scope(limit_text) if limit_text else None
+    return limit_scope(text) if (text := limit_text_of_probe(exit_code, *streams, runner_error=runner_error)) else None
 
 
 def _final_error_block(text: str) -> str:
-    lines = [line for line in (text or "").splitlines() if line.strip()]
+    lines = [line for line in (text or "").splitlines() if line.strip() and not line.startswith(_HTTPX_HINT)]
     kept = 1
     is_runner_line = len(lines) >= 2 and lines[-2].lstrip().startswith(_AGY_ERROR_PREFIX)
     if is_runner_line and _STANDALONE_RESET_LINE_RE.match(lines[-1]):

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import fnmatch
 import json
 import os
 import sys
@@ -16,6 +17,8 @@ STARTED = "start"
 ALLOWED = "allowed"
 REFUSED = "refused"
 COLLECT_ONLY = "collect_only"
+_TARGETED_SUITE_RATIO = 0.85
+_SKIP_DIRS = frozenset({".git", ".venv", "__pycache__", ".pytest_cache", "node_modules", ".tox"})
 
 
 def _raw_settings() -> dict[str, object] | None:
@@ -89,6 +92,10 @@ def _tree_files(paths: Iterable[Path], tree: Path) -> list[str]:
 
 
 def _judge_run(config: pytest.Config, paths: Iterable[Path]) -> None:
+    targeted = _targeted_settings()
+    if targeted is not None:
+        _judge_targeted_collection(config, paths, *targeted)
+        return
     settings = _guard_settings()
     if settings is None:
         return
@@ -132,37 +139,73 @@ def _configured_test_roots(config: pytest.Config) -> tuple[Path, ...]:
     return tuple((config.rootpath / str(path)).resolve() for path in raw_paths if str(path).strip())
 
 
-def _narrows_targeted_scope(config: pytest.Config, tree: Path) -> bool:
-    if (config.option.keyword or "").strip():
-        return True
-    configured_roots = _configured_test_roots(config)
-    rootpath = config.rootpath.resolve()
+def _has_explicit_args(config: pytest.Config) -> bool:
+    args_source = getattr(config, "args_source", None)
+    if args_source is not None:
+        return args_source == pytest.Config.ArgsSource.ARGS
+    return bool(config.args)
+
+
+def _positional_args_narrow(config: pytest.Config, tree: Path) -> bool:
+    if not _has_explicit_args(config):
+        return bool((config.option.keyword or "").strip() or (config.option.markexpr or "").strip())
+    roots = (tree, config.rootpath.resolve(), *_configured_test_roots(config))
     base_dir = Path(config.invocation_params.dir)
+    saw_arg = False
     for raw_arg in config.args:
         path_part = str(raw_arg).split("::", 1)[0]
         if not path_part:
             continue
+        saw_arg = True
         resolved = (base_dir / path_part).resolve()
-        if resolved.is_file() or path_part.endswith(".py"):
-            return True
-        if configured_roots:
-            if any(root in resolved.parents for root in configured_roots):
-                return True
-        elif rootpath in resolved.parents and resolved != tree:
-            return True
-    return False
+        if any(resolved == root or resolved in root.parents for root in roots):
+            return False
+    return saw_arg
+
+
+def _suite_test_files(config: pytest.Config, tree: Path) -> list[str]:
+    roots = _configured_test_roots(config) or (config.rootpath.resolve(),)
+    raw_patterns = config.getini("python_files") or ()
+    patterns = tuple(str(pat) for pat in raw_patterns if str(pat).strip()) or ("test_*.py", "*_test.py")
+    found: list[Path] = []
+    for root in roots:
+        if not root.exists():
+            continue
+        for dirpath, dirnames, filenames in os.walk(root):
+            dirnames[:] = [name for name in dirnames if name not in _SKIP_DIRS and not name.startswith(".")]
+            for filename in filenames:
+                if any(fnmatch.fnmatch(filename, pat) for pat in patterns):
+                    found.append(Path(dirpath) / filename)
+    return _tree_files(found, tree)
+
+
+def _judge_targeted_collection(
+    config: pytest.Config, paths: Iterable[Path], tree: Path, command: str, record: Path | None
+) -> None:
+    files = _tree_files(paths, tree)
+    if config.option.collectonly:
+        if record is not None:
+            _append_record(record, COLLECT_ONLY, files=files, count=len(files))
+        return
+    total = len(_suite_test_files(config, tree))
+    if total >= 2 and (len(files) >= total or len(files) / total >= _TARGETED_SUITE_RATIO):
+        if record is not None:
+            _append_record(record, REFUSED, files=files, count=len(files), total=total, command=command)
+        pytest.exit(
+            f"holon targeted tests: refusing wide pytest run ({len(files)} of {total} test files); "
+            f"run only the targeted tests instead: {command}",
+            returncode=pytest.ExitCode.USAGE_ERROR,
+        )
+    if record is not None:
+        _append_record(record, ALLOWED, files=files, count=len(files), total=total)
 
 
 def _judge_targeted_configure(config: pytest.Config, tree: Path, command: str, record: Path | None) -> None:
     if record is not None:
         _append_record(record, STARTED, argv=sys.argv, cwd=os.getcwd())
     if config.option.collectonly:
-        if record is not None:
-            _append_record(record, COLLECT_ONLY, argv=sys.argv)
         return
-    if _narrows_targeted_scope(config, tree):
-        if record is not None:
-            _append_record(record, ALLOWED, argv=sys.argv)
+    if _positional_args_narrow(config, tree):
         return
     if record is not None:
         _append_record(record, REFUSED, argv=sys.argv, command=command)
@@ -179,6 +222,8 @@ def pytest_configure(config: pytest.Config) -> None:
     targeted = _targeted_settings()
     if targeted is not None:
         _judge_targeted_configure(config, *targeted)
+        if config.pluginmanager.hasplugin("xdist"):
+            config.pluginmanager.register(_XdistControllerGuard(config), "holon_scoped_guard_xdist")
         return
     settings = _guard_settings()
     if settings is None:

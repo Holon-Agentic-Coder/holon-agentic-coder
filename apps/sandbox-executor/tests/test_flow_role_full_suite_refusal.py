@@ -30,9 +30,11 @@ from sandbox_executor.turn_supervision import build_turn_env
 PLUGIN_SOURCE = Path(__file__).resolve().parents[1] / "entrypoint" / "pytest_guard"
 REPO_ROOT = Path(__file__).resolve().parents[3]
 EXECUTOR_TEMPLATE = (REPO_ROOT / "holon-config" / "prompts" / "executor.template.md").read_text(encoding="utf-8")
-TEST_FILES = 25
+GROUP_A_FILES = 24
+GROUP_B_FILES = 6
+TEST_FILES = GROUP_A_FILES + GROUP_B_FILES
 MARKER_VARIABLE = "TARGETED_GUARD_PROBE_MARKER"
-TARGETED_CMD = "uv run pytest -m 'not integration_test and not stress' tests/test_f01.py"
+TARGETED_CMD = "uv run pytest -m 'not integration_test and not stress' tests/group_a/test_f01.py"
 CONFTEST = f"""import os
 import pathlib
 
@@ -42,6 +44,14 @@ def pytest_runtest_setup(item):
 """
 PYPROJECT = """[tool.pytest.ini_options]
 testpaths = ["tests"]
+addopts = "-p no:cacheprovider"
+markers = [
+    "integration_test: slow integration tests",
+    "stress: slow stress tests",
+]
+"""
+APP_PYPROJECT = """[tool.pytest.ini_options]
+testpaths = ["apps/sandbox-executor/tests"]
 addopts = "-p no:cacheprovider"
 markers = [
     "integration_test: slow integration tests",
@@ -95,12 +105,22 @@ def _child_base_env(bin_dir: Path, marker: Path) -> dict[str, str]:
     return base
 
 
+def _populate_test_groups(tests_root: Path) -> None:
+    (tests_root / "group_a").mkdir(parents=True, exist_ok=True)
+    (tests_root / "group_b").mkdir(parents=True, exist_ok=True)
+    for number in range(1, GROUP_A_FILES + 1):
+        (tests_root / "group_a" / f"test_f{number:02d}.py").write_text(
+            "def test_one():\n    assert True\n", encoding="utf-8"
+        )
+    for number in range(GROUP_A_FILES + 1, TEST_FILES + 1):
+        (tests_root / "group_b" / f"test_f{number:02d}.py").write_text(
+            "def test_one():\n    assert True\n", encoding="utf-8"
+        )
+
+
 def _build_scratch_tree(tmp_path: Path) -> tuple[Path, Path, Path, dict[str, str]]:
     tree = tmp_path / "tree"
-    (tree / "tests" / "sub").mkdir(parents=True)
-    for number in range(1, TEST_FILES + 1):
-        (tree / "tests" / f"test_f{number:02d}.py").write_text("def test_one():\n    assert True\n", encoding="utf-8")
-    (tree / "tests" / "sub" / "test_nested.py").write_text("def test_nested():\n    assert True\n", encoding="utf-8")
+    _populate_test_groups(tree / "tests")
     (tree / "conftest.py").write_text(CONFTEST, encoding="utf-8")
     (tree / "pyproject.toml").write_text(PYPROJECT, encoding="utf-8")
     bin_dir = tmp_path / "bin"
@@ -113,6 +133,21 @@ def _build_scratch_tree(tmp_path: Path) -> tuple[Path, Path, Path, dict[str, str
     return tree, marker, bin_dir, env
 
 
+def _build_app_layout_tree(tmp_path: Path) -> tuple[Path, Path, dict[str, str]]:
+    tree = tmp_path / "repo"
+    _populate_test_groups(tree / "apps" / "sandbox-executor" / "tests")
+    (tree / "conftest.py").write_text(CONFTEST, encoding="utf-8")
+    (tree / "pyproject.toml").write_text(APP_PYPROJECT, encoding="utf-8")
+    bin_dir = tmp_path / "bin"
+    _make_fake_bin(bin_dir)
+    plugin_dir = shutil.copytree(PLUGIN_SOURCE, tmp_path / "plugin")
+    marker = tmp_path / "ran"
+    base = _child_base_env(bin_dir, marker)
+    env = targeted_turn_env(str(tree), base=base, targeted_command=TARGETED_CMD, plugin_dir=str(plugin_dir))
+    assert env is not None
+    return tree, marker, env
+
+
 @pytest.mark.parametrize(
     "command",
     [
@@ -122,7 +157,12 @@ def _build_scratch_tree(tmp_path: Path) -> tuple[Path, Path, Path, dict[str, str
         "task test",
         "pytest tests",
         "pytest .",
+        "pytest tests/group_a tests/group_b",
+        "pytest tests/group_a/test_f01.py tests",
+        "pytest -k 'not nonexistent_case'",
+        "pytest -k 'not f01'",
         "pytest -m 'not integration_test and not stress'",
+        "pytest -n 2 -m 'not integration_test and not stress'",
         "FOO=1 uv run pytest",
         "BAR=2 task test",
     ],
@@ -133,6 +173,39 @@ def test_targeted_guard_refuses_unscoped_runs_through_real_pytest(tmp_path: Path
     result = subprocess.run(
         ["/bin/sh", "-c", command],
         cwd=tree,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=120,
+    )
+
+    output = result.stdout + result.stderr
+    assert result.returncode != 0, output
+    assert TARGETED_CMD in output
+    assert not marker.exists()
+
+
+@pytest.mark.parametrize(
+    ("subdir", "command"),
+    [
+        ("", "pytest apps/sandbox-executor/tests"),
+        ("", "pytest apps/sandbox-executor"),
+        ("", "pytest ."),
+        ("", "pytest apps/sandbox-executor/tests/group_a apps/sandbox-executor/tests/group_b"),
+        ("", "pytest apps/sandbox-executor/tests/group_a/test_f01.py apps/sandbox-executor/tests"),
+        ("apps/sandbox-executor", "pytest tests"),
+    ],
+)
+def test_targeted_guard_refuses_app_layout_wide_spellings_through_real_pytest(
+    tmp_path: Path, subdir: str, command: str
+) -> None:
+    tree, marker, env = _build_app_layout_tree(tmp_path)
+    cwd = tree / subdir if subdir else tree
+
+    result = subprocess.run(
+        ["/bin/sh", "-c", command],
+        cwd=cwd,
         env=env,
         capture_output=True,
         text=True,
@@ -167,12 +240,12 @@ def test_targeted_guard_runs_first_half_of_and_chain_and_refuses_full_suite(tmp_
     assert not marker.exists()
 
 
-def test_targeted_guard_allows_more_than_twenty_named_files_and_markers(tmp_path: Path) -> None:
+def test_targeted_guard_allows_twenty_four_or_more_named_files_and_markers(tmp_path: Path) -> None:
     tree, marker, _bin_dir, env = _build_scratch_tree(tmp_path)
-    all_files = " ".join(f"tests/test_f{number:02d}.py" for number in range(1, TEST_FILES + 1))
+    twenty_four_files = " ".join(f"tests/group_a/test_f{number:02d}.py" for number in range(1, GROUP_A_FILES + 1))
 
     result = subprocess.run(
-        ["/bin/sh", "-c", f"uv run pytest -m 'not integration_test and not stress' {all_files}"],
+        ["/bin/sh", "-c", f"uv run pytest -m 'not integration_test and not stress' {twenty_four_files}"],
         cwd=tree,
         env=env,
         capture_output=True,
@@ -188,8 +261,8 @@ def test_targeted_guard_allows_more_than_twenty_named_files_and_markers(tmp_path
 @pytest.mark.parametrize(
     "command",
     [
-        "pytest tests/sub",
-        "pytest tests/test_f01.py::test_one",
+        "pytest tests/group_b",
+        "pytest tests/group_a/test_f01.py::test_one",
         "pytest -k f01",
     ],
 )
@@ -341,12 +414,32 @@ def test_review_loop_resolver_turn_gets_targeted_guard_from_sys_argv(
     monkeypatch.setattr(sys, "argv", ["review_loop.py", "42", "codex", "m", "--targeted-review-tests"])
     turns.run_turn(["fake-agent"], cwd=str(tmp_path))
 
+    monkeypatch.setattr(sys, "argv", ["executor.py", "I-1/P-1/_", "codex", "m", "--targeted-execute-tests"])
+    turns.run_turn(["fake-agent"], cwd=str(tmp_path))
+
     monkeypatch.setattr(sys, "argv", ["review_loop.py", "42", "codex", "m"])
     turns.run_turn(["fake-agent"], cwd=str(tmp_path))
 
     assert seen_envs[0] is not None
     assert json.loads(seen_envs[0][GUARD_VARIABLE])["mode"] == TARGETED_MODE
-    assert seen_envs[1] is None
+    assert seen_envs[1] is not None
+    assert json.loads(seen_envs[1][GUARD_VARIABLE])["mode"] == TARGETED_MODE
+    assert seen_envs[2] is None
+
+
+def test_executor_fix_turn_via_turns_run_turn_refuses_full_suite_pytest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tree, marker, _bin_dir, _env = _build_scratch_tree(tmp_path)
+    monkeypatch.setattr(review_scoped_guard, "GUARD_PLUGIN_DIR", str(PLUGIN_SOURCE))
+    monkeypatch.setenv(MARKER_VARIABLE, str(marker))
+    monkeypatch.setattr(sys, "argv", ["executor.py", "I-1/P-1/_", "codex", "m", "--targeted-execute-tests"])
+
+    result = turns.run_turn([sys.executable, "-m", "pytest"], cwd=str(tree))
+
+    assert result.returncode != 0
+    assert DEFAULT_TARGETED_COMMAND in (result.stdout + result.stderr)
+    assert not marker.exists()
 
 
 def test_executor_turn_env_returns_none_in_full_mode_and_names_selected_tests_in_targeted_mode(

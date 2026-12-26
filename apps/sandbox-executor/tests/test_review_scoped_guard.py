@@ -350,18 +350,17 @@ def test_targeted_turn_env_sets_targeted_mode_and_command(tmp_path: Path) -> Non
     assert json.loads(default_env[GUARD_VARIABLE])["command"] == DEFAULT_TARGETED_COMMAND
 
 
-def test_default_targeted_turn_env_activates_only_when_review_flag_is_in_argv() -> None:
+def test_default_targeted_turn_env_activates_for_execute_or_review_flag_in_argv() -> None:
     assert default_targeted_turn_env("/repo", base={}, argv=["review_loop.py"], plugin_dir=str(PLUGIN_SOURCE)) is None
     assert (
         default_targeted_turn_env(None, base={}, argv=["--targeted-review-tests"], plugin_dir=str(PLUGIN_SOURCE))
         is None
     )
-    env = default_targeted_turn_env(
-        "/repo", base={}, argv=["review_loop.py", "--targeted-review-tests"], plugin_dir=str(PLUGIN_SOURCE)
-    )
-    assert env is not None
-    assert json.loads(env[GUARD_VARIABLE]) == {
-        "mode": TARGETED_MODE,
-        "tree": "/repo",
-        "command": DEFAULT_TARGETED_COMMAND,
-    }
+    for flag in ("--targeted-review-tests", "--targeted-execute-tests"):
+        env = default_targeted_turn_env("/repo", base={}, argv=["entry.py", flag], plugin_dir=str(PLUGIN_SOURCE))
+        assert env is not None
+        assert json.loads(env[GUARD_VARIABLE]) == {
+            "mode": TARGETED_MODE,
+            "tree": "/repo",
+            "command": DEFAULT_TARGETED_COMMAND,
+        }

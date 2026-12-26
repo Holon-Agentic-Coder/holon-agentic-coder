@@ -22,7 +22,9 @@ GUARD_VARIABLE = "HOLON_SCOPED_TEST_GUARD"
 GUARDED_VARIABLES = ("PYTEST_PLUGINS", GUARD_VARIABLE)
 TARGETED_MODE = "targeted"
 DEFAULT_TARGETED_COMMAND = "uv run pytest <paths>"
+TARGETED_EXECUTE_TESTS_FLAG = "--targeted-execute-tests"
 TARGETED_REVIEW_TESTS_FLAG = "--targeted-review-tests"
+_TARGETED_CLI_FLAGS = frozenset({TARGETED_EXECUTE_TESTS_FLAG, TARGETED_REVIEW_TESTS_FLAG})
 RECORD_NAME = "record.jsonl"
 BEYOND_LIMIT = f"ran beyond the limit of {SCOPED_TEST_FILE_LIMIT} test files"
 REMOVED_GUARD = "removed the test guard"
@@ -90,7 +92,7 @@ def default_targeted_turn_env(
     plugin_dir: str | None = None,
 ) -> dict[str, str] | None:
     args = sys.argv if argv is None else argv
-    if not cwd or TARGETED_REVIEW_TESTS_FLAG not in args:
+    if not cwd or not any(flag in args for flag in _TARGETED_CLI_FLAGS):
         return None
     return targeted_turn_env(cwd, base=base, plugin_dir=plugin_dir)
 

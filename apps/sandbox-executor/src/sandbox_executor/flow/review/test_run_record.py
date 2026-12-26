@@ -11,6 +11,7 @@ from sandbox_executor.flow.review.records import record_review_action
 from sandbox_executor.flow.test_evidence import _recorded_test_mode, _recorded_test_seconds
 from sandbox_executor.ledger import generate_action_id
 from sandbox_executor.ledger.order import utc_now_z
+from sandbox_executor.redaction import redact_agent_secrets
 from sandbox_executor.resolver_result import TEST_RUN_ENTRY_SOURCES, TEST_RUNS_KEY
 
 _SOURCE_TEST_GATE = "test_gate"
@@ -31,6 +32,8 @@ class _StartedTestRun:
     seconds: float
     iteration: int | None = None
     covered_by_action_row: bool = False
+    cleared_failures: tuple[str, ...] = ()
+    refused_failures: tuple[str, ...] = ()
 
 
 @dataclass
@@ -47,6 +50,13 @@ class _IterationLedger(Protocol):
     effective_dry_run: bool
 
 
+def _recorded_failure_names(raw: Any) -> tuple[str, ...]:
+    if not isinstance(raw, (list, tuple)):
+        return ()
+    names = (redact_agent_secrets(item.strip()) for item in raw if isinstance(item, str) and item.strip())
+    return tuple(dict.fromkeys(name for name in names if name))
+
+
 def _started_test_run(
     source: str, reported: Mapping[str, Any], iteration: int | None = None, *, covered_by_action_row: bool = False
 ) -> _StartedTestRun | None:
@@ -57,7 +67,15 @@ def _started_test_run(
     # why: a targeted pass that selected no test started no process, so it is not a run.
     if reported.get("test_run_error") and seconds <= 0:
         return None
-    return _StartedTestRun(source, mode, round(seconds, _SECONDS_DECIMALS), iteration, covered_by_action_row)
+    return _StartedTestRun(
+        source,
+        mode,
+        round(seconds, _SECONDS_DECIMALS),
+        iteration,
+        covered_by_action_row,
+        cleared_failures=_recorded_failure_names(reported.get("cleared_failures")),
+        refused_failures=_recorded_failure_names(reported.get("refused_failures")),
+    )
 
 
 def _run_ledger_fields(run: _StartedTestRun | None) -> dict[str, Any]:
@@ -80,7 +98,7 @@ def _started_test_run_line(run: _StartedTestRun, iteration: int | None) -> str:
 def _additive_test_run_row(review_target: str, iteration: int, run: _StartedTestRun) -> dict[str, Any]:
     # why: the row records that a run happened and what it cost; whether the tests passed stays on the rows
     # why: that already say so.
-    return {
+    row: dict[str, Any] = {
         "action_id": generate_action_id("ACT-TESTRUN"),
         "execution_id": f"REV-TESTRUN-{iteration}-{int(time.time())}",
         "action": f"Review Loop iteration {iteration} test run ({run.source})",
@@ -95,6 +113,11 @@ def _additive_test_run_row(review_target: str, iteration: int, run: _StartedTest
         "labels": ["review", "test-run", f"iteration-{iteration}"],
         "created_at": utc_now_z(),
     }
+    if run.cleared_failures:
+        row["cleared_failures"] = list(run.cleared_failures)
+    if run.refused_failures:
+        row["refused_failures"] = list(run.refused_failures)
+    return row
 
 
 def _open_window(context: FlowContext) -> _RecordingWindow | None:

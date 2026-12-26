@@ -523,3 +523,32 @@ def test_c12_resolver_reruns_reported_on_the_result_are_each_recorded_as_a_row(t
         ("resolver_pre_push.selection_rerun", "full", 40.0, 2),
         ("resolver_pre_push.serial_rerun", "targeted", 4.0, 2),
     ]
+
+
+def test_reported_cleared_and_refused_failures_are_recorded_on_additive_rows(tmp_path):
+    rt = _runtime(tmp_path)
+    reported = {
+        **FULL,
+        TEST_RUNS_KEY: [
+            {
+                "source": "rerun_base_snapshot",
+                "test_mode": "targeted",
+                "test_seconds": 1.25,
+                "cleared_failures": ["tests/test_pre.py::test_known"],
+                "refused_failures": ["tests/test_new.py::test_regressed"],
+            },
+            {"source": "serial_rerun", "test_mode": "targeted", "test_seconds": 0.5},
+        ],
+    }
+
+    with _recording_test_runs(rt, 4):
+        _note_reported_test_runs(rt.context, _SOURCE_RESOLVER_PRE_PUSH, reported)
+
+    rows = _test_run_rows(rt)
+    by_source = {row["test_run_source"]: row for row in rows}
+    assert by_source["resolver_pre_push.rerun_base_snapshot"]["cleared_failures"] == ["tests/test_pre.py::test_known"]
+    assert by_source["resolver_pre_push.rerun_base_snapshot"]["refused_failures"] == [
+        "tests/test_new.py::test_regressed"
+    ]
+    assert "cleared_failures" not in by_source["resolver_pre_push.serial_rerun"]
+    assert "refused_failures" not in by_source["resolver_pre_push.serial_rerun"]

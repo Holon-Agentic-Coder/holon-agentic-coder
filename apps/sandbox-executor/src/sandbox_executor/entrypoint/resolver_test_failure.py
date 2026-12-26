@@ -21,7 +21,7 @@ from sandbox_executor.entrypoint.test_failure_classify import (
 from sandbox_executor.entrypoint.test_failure_loop import LoopOutcome, LoopPorts, TestFailureLoop, measure_selection
 from sandbox_executor.entrypoint.test_failure_record import LEDGER_RELPATH, STAGE_4, record_test_failure
 from sandbox_executor.entrypoint.test_measurement import TestMeasurement, measure_from_result
-from sandbox_executor.entrypoint.test_run_entries import rerun_entry
+from sandbox_executor.entrypoint.test_run_entries import rerun_entry, with_failure_verdict
 from sandbox_executor.entrypoint.uv_lock import frozen_env
 from sandbox_executor.env_resolve import env_value
 from sandbox_executor.git import run_git
@@ -153,14 +153,18 @@ def _loop_verdict(
     note = _classification_note(outcome)
     runs = (*_serial_rerun_entries(spent), *outcome.test_runs)
     if outcome.status == "flaky_passed":
-        return ResolverTestVerdict(True, f"{note} Cleared after a passing re-run.", runs)
+        return ResolverTestVerdict(
+            True,
+            f"{note} Cleared after a passing re-run.",
+            with_failure_verdict(runs, cleared=outcome.failing_ids),
+        )
     if pre_existing_untouched(repo_dir, target_ref, outcome.classification, outcome.failing_ids, outcome.diagnosis):
         named = ", ".join(outcome.failing_ids[:MAX_NAMED_FAILURES])
         return ResolverTestVerdict(
             True,
             f"{note} Not blocking because the failure is pre-existing on the base with the same signature and"
             f" untouched by this change: {named}.",
-            runs,
+            with_failure_verdict(runs, cleared=outcome.failing_ids),
         )
     rerun, rerun_ids = spent, spent_ids
     if outcome.classification == FailureClass.FLAKY and spent is None:
@@ -168,11 +172,14 @@ def _loop_verdict(
         runs = (*runs, *_serial_rerun_entries(rerun))
         if _rerun_cleared(rerun):
             return ResolverTestVerdict(
-                True, f"{note} Serial rerun passed: {', '.join(rerun_ids[:MAX_NAMED_FAILURES])}.", runs
+                True,
+                f"{note} Serial rerun passed: {', '.join(rerun_ids[:MAX_NAMED_FAILURES])}.",
+                with_failure_verdict(runs, cleared=rerun_ids),
             )
     refusal_note = _pre_existing_refusal_note(repo_dir, target_ref, outcome)
     failed_note = " ".join(part for part in (note, refusal_note, _failed_again_note(rerun, rerun_ids)) if part)
-    return ResolverTestVerdict(False, failed_note, runs)
+    refused_ids = outcome.failing_ids or rerun_ids
+    return ResolverTestVerdict(False, failed_note, with_failure_verdict(runs, refused=refused_ids))
 
 
 def _verdict(repo_dir: str, result: subprocess.CompletedProcess[str], selection: dict[str, Any]) -> ResolverTestVerdict:
@@ -183,7 +190,7 @@ def _verdict(repo_dir: str, result: subprocess.CompletedProcess[str], selection:
         return ResolverTestVerdict(
             True,
             f"Serial rerun passed for xdist worker crashes: {', '.join(failed[:MAX_NAMED_FAILURES])}.",
-            test_runs=_serial_rerun_entries(crash_rerun),
+            test_runs=with_failure_verdict(_serial_rerun_entries(crash_rerun), cleared=failed),
         )
     diagnosed = _diagnosis_outcome(repo_dir, result, output, selection)
     if diagnosed is None:

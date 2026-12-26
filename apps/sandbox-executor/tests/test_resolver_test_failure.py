@@ -140,7 +140,14 @@ def test_a_crash_only_serial_rerun_is_reported_as_its_own_entry(tmp_path: Path, 
     verdict = resolver_test_failure.resolver_test_verdict(str(tmp_path), CRASH_RUN)
 
     assert verdict.cleared
-    assert verdict.test_runs == ({"source": "serial_rerun", "test_mode": "targeted", "test_seconds": 4.0},)
+    assert verdict.test_runs == (
+        {
+            "source": "serial_rerun",
+            "test_mode": "targeted",
+            "test_seconds": 4.0,
+            "cleared_failures": ["tests/test_a.py::test_alpha"],
+        },
+    )
 
 
 def test_diagnosis_reruns_and_a_flaky_serial_rerun_are_reported_as_entries(tmp_path: Path, monkeypatch) -> None:

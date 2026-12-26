@@ -35,6 +35,31 @@ def diagnosis_entries(diagnosis: Diagnosis | None) -> list[dict[str, Any]]:
     return [entry for source, rerun in reruns if (entry := rerun_entry(source, rerun)) is not None]
 
 
+def _clean_failure_names(names: Sequence[str]) -> list[str]:
+    return sorted({name.strip() for name in names if isinstance(name, str) and name.strip()})
+
+
+def with_failure_verdict(
+    entries: Sequence[Mapping[str, Any]],
+    *,
+    cleared: Sequence[str] = (),
+    refused: Sequence[str] = (),
+) -> tuple[dict[str, Any], ...]:
+    cleared_list = _clean_failure_names(cleared)
+    refused_list = _clean_failure_names(refused)
+    copied = [dict(entry) for entry in entries]
+    if not cleared_list and not refused_list:
+        return tuple(copied)
+    if not copied:
+        copied.append(run_entry("rerun_same_env", TEST_MODE_TARGETED, 0.0))
+    target = copied[-1]
+    if cleared_list:
+        target["cleared_failures"] = cleared_list
+    if refused_list:
+        target["refused_failures"] = refused_list
+    return tuple(copied)
+
+
 def mode_and_seconds(measurement: TestMeasurement) -> str:
     seconds = "not measured" if measurement.seconds is None else f"{measurement.seconds:.{_SECONDS_DECIMALS}f}"
     return f"test_mode={measurement.mode}; test_seconds={seconds}"

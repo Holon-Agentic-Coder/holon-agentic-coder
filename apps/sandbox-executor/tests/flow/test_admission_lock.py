@@ -391,7 +391,13 @@ def test_two_parked_flows_resuming_at_once_admit_exactly_one_with_named_live_blo
     assert not any(thread.is_alive() for thread in threads), "a resumed admission check hung"
     assert gh.most_inside == 1
     assert decisions[OWN_PLAN].admitted and not decisions[OTHER_PLAN].admitted
-    assert older_resumed.admission == {"state": "admitted", "waited_since": "2026-11-20T01:00:00.000Z"}
+    assert older_resumed.admission is not None
+    assert isinstance(older_resumed.admission.get("waited_until"), str) and older_resumed.admission["waited_until"]
+    assert older_resumed.admission == {
+        "state": "admitted",
+        "waited_since": "2026-11-20T01:00:00.000Z",
+        "waited_until": older_resumed.admission["waited_until"],
+    }
     assert newer_resumed.admission is not None and newer_resumed.admission["state"] == "blocked"
     assert [(e["kind"], e["plan_branch"]) for e in newer_resumed.admission["blocked_by"]] == [("local_flow", OWN_PLAN)]
     assert OWN_PLAN in format_refusal(decisions[OTHER_PLAN])

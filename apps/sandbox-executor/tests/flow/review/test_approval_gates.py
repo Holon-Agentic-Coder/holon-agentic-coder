@@ -318,30 +318,38 @@ def test_reusable_approved_reviewers_fails_closed_on_invalid_stored_state(tmp_pa
 
 NOTE_COUNT = "reported test failures: 11 failed"
 UNIT_CHECK = "unit (ubuntu-latest)"
+MACOS_CHECK = "unit (macos-latest)"
+UNIT_STEP = "Run unit tests"
+UNREADABLE = None
 
 
-def _check_run(name, *, head=HEAD, status="completed", conclusion="success", number=1):
+def _check_run(name, number=1, **overrides):
     url = f"https://github.com/o/r/actions/runs/{number}/job/{number}"
-    return {
-        "id": number,
-        "name": name,
-        "status": status,
-        "conclusion": conclusion,
-        "head_sha": head,
-        "details_url": url,
-    }
+    run = {"id": number, "name": name, "status": "completed", "conclusion": "success", "head_sha": HEAD}
+    return {**run, "details_url": url, **overrides}
 
 
-def _fake_github(monkeypatch, check_runs, step_conclusion="success"):
+def _step(conclusion="success", name=UNIT_STEP):
+    return {"name": name, "conclusion": conclusion}
+
+
+def _jobs(*steps, name=UNIT_CHECK):
+    return json.dumps({"jobs": [{"name": name, "steps": list(steps)}]})
+
+
+PROVEN = _jobs(_step(name="Checkout repository"), _step(), _step("skipped", "Upload timing record"))
+
+
+def _fake_github(monkeypatch, check_runs, jobs=PROVEN):
     def stdout(argv, _repo_dir, _proxy_env):
         if any(argument.endswith("/check-runs") for argument in argv):
-            rows = [{**run, "check_suite_id": 1} for run in check_runs]
-            return "\n".join(json.dumps(row) for row in rows)
+            if check_runs is UNREADABLE:
+                return UNREADABLE
+            return "\n".join(json.dumps({**run, "check_suite_id": 1}) for run in check_runs)
         if any(argument.endswith("/check-suites") for argument in argv):
             return json.dumps({"id": 1, "status": "completed"})
         if argv[1:3] == ["run", "view"]:
-            step = {"name": "Run unit tests", "conclusion": step_conclusion}
-            return json.dumps({"jobs": [{"name": UNIT_CHECK, "steps": [step]}]})
+            return jobs.get(argv[3]) if isinstance(jobs, dict) else jobs
         return ""
 
     monkeypatch.setattr(ci_head_checks, "_run_gh", SimpleNamespace(stdout=stdout))
@@ -355,7 +363,9 @@ def _approved_with_notes(tmp_path, monkeypatch, blockers):
 
 
 def test_counts_in_the_notes_do_not_block_a_head_whose_green_ci_ran_the_unit_tests(tmp_path, monkeypatch):
-    _fake_github(monkeypatch, [_check_run(UNIT_CHECK), _check_run("build", number=2)])
+    jobs = {"1": PROVEN, "3": _jobs(_step("skipped"), name=MACOS_CHECK)}
+    checks = [_check_run(UNIT_CHECK), _check_run("build", number=2), _check_run(MACOS_CHECK, number=3)]
+    _fake_github(monkeypatch, checks, jobs)
 
     approved, ctx = _approved_with_notes(tmp_path, monkeypatch, [NOTE_COUNT, "reported test failures: 2 failed"])
 
@@ -363,22 +373,44 @@ def test_counts_in_the_notes_do_not_block_a_head_whose_green_ci_ran_the_unit_tes
     assert any("2 test failure count(s)" in line for line in ctx.logs)
 
 
+SHARDS = ("unit (ubuntu-latest, shard 1 of 2)", "unit (ubuntu-latest, shard 2 of 2)")
+
+
 @pytest.mark.parametrize(
-    ("check_runs", "step_conclusion"),
+    ("check_runs", "jobs"),
     [
-        ([], "success"),
-        ([_check_run("build")], "success"),
-        ([_check_run(UNIT_CHECK, head=OTHER)], "success"),
-        ([_check_run(UNIT_CHECK, status="in_progress", conclusion="")], "success"),
-        ([_check_run(UNIT_CHECK, conclusion="skipped")], "success"),
-        ([_check_run(UNIT_CHECK), _check_run("build", conclusion="failure", number=2)], "success"),
-        ([_check_run(UNIT_CHECK), _check_run("build", status="queued", conclusion="", number=2)], "success"),
-        ([_check_run(UNIT_CHECK)], "skipped"),
-        ([_check_run(UNIT_CHECK)], "failure"),
+        pytest.param(UNREADABLE, PROVEN, id="checks-unreadable"),
+        pytest.param([], PROVEN, id="no-checks"),
+        pytest.param([_check_run("build")], PROVEN, id="no-unit-check"),
+        pytest.param([_check_run(UNIT_CHECK, head_sha=OTHER)], PROVEN, id="other-head"),
+        pytest.param([_check_run(UNIT_CHECK, status="in_progress", conclusion="")], PROVEN, id="unit-pending"),
+        pytest.param([_check_run(UNIT_CHECK, conclusion="skipped")], PROVEN, id="unit-job-skipped"),
+        pytest.param([_check_run(UNIT_CHECK, details_url=None)], PROVEN, id="no-run-id"),
+        pytest.param(
+            [_check_run(UNIT_CHECK), _check_run("build", number=2, conclusion="failure")], PROVEN, id="other-failed"
+        ),
+        pytest.param(
+            [_check_run(UNIT_CHECK), _check_run("build", number=2, status="queued", conclusion="")],
+            PROVEN,
+            id="other-pending",
+        ),
+        pytest.param([_check_run(UNIT_CHECK)], UNREADABLE, id="jobs-unreadable"),
+        pytest.param([_check_run(UNIT_CHECK)], "not json", id="jobs-not-json"),
+        pytest.param([_check_run(UNIT_CHECK)], json.dumps({"jobs": [1]}), id="jobs-malformed"),
+        pytest.param([_check_run(UNIT_CHECK)], _jobs(_step("skipped")), id="step-skipped"),
+        pytest.param([_check_run(UNIT_CHECK)], _jobs(_step("failure")), id="step-failed"),
+        pytest.param([_check_run(UNIT_CHECK)], _jobs(_step(name="Checkout repository")), id="step-absent"),
+        pytest.param([_check_run(UNIT_CHECK)], _jobs(_step(), _step("skipped")), id="one-of-two-steps-skipped"),
+        pytest.param([_check_run(UNIT_CHECK)], _jobs(_step(), name="build"), id="step-only-in-another-job"),
+        pytest.param(
+            [_check_run(SHARDS[0]), _check_run(SHARDS[1], number=2)],
+            {"1": _jobs(_step(), name=SHARDS[0]), "2": _jobs(_step("skipped"), name=SHARDS[1])},
+            id="one-of-two-unit-jobs-skipped-its-step",
+        ),
     ],
 )
-def test_counts_in_the_notes_block_without_that_proof(tmp_path, monkeypatch, check_runs, step_conclusion):
-    _fake_github(monkeypatch, check_runs, step_conclusion)
+def test_counts_in_the_notes_block_without_that_proof(tmp_path, monkeypatch, check_runs, jobs):
+    _fake_github(monkeypatch, check_runs, jobs)
 
     approved, _ctx = _approved_with_notes(tmp_path, monkeypatch, [NOTE_COUNT])
 

@@ -18,11 +18,11 @@ def test_decomposed_flow_completes_when_stage_4_returns_approved(flow_repos, tmp
     assert results["review"].status == StageStatus.APPROVED
     assert results["review"].payload["halted_for_human"] is False
     assert any(
-        "Pipeline finished at the merge boundary: review approved, PR ready for maintainer merge" in line
+        "Pipeline finished at the merge boundary: review approved, waits for the independent check" in line
         for line in ctx.logs
     )
     assert any(
-        "finished at the merge boundary: review approved, PR ready for maintainer merge (stage 'review')" in line
+        "finished at the merge boundary: review approved, waits for the independent check (stage 'review')" in line
         for line in ctx.logs
     )
     assert [reviews.gh.prs[n]["state"] for n in (101, 102, 103)] == ["MERGED", "MERGED", "OPEN"]

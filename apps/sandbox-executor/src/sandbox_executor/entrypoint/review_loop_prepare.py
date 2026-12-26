@@ -246,6 +246,6 @@ def _print_review_summary(
     if approved:
         print(
             "[REVIEW APPROVED] Review Loop reached consensus approval; "
-            "the PR is ready for the maintainer to merge (the flow never merges to main)."
+            "do not merge before the independent acceptance check has passed (the flow never merges to main)."
         )
         print()

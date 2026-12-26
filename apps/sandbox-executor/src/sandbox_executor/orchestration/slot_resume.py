@@ -5,7 +5,7 @@ from contextlib import suppress
 from dataclasses import replace
 from pathlib import Path
 
-from sandbox_executor.orchestration.flow_exit import LaunchedFlowState, slot_state_path
+from sandbox_executor.orchestration.flow_exit import FINISHED_FLOW_CLASSES, LaunchedFlowState, slot_state_path
 from sandbox_executor.orchestration.launch_ledger import FAILED_OUTCOME, LAUNCH_ROW, LAUNCHED_OUTCOME, LaunchRecord
 from sandbox_executor.orchestration.slot_card_flows import CardFlowFinder, content_fingerprint, discovered_hold
 from sandbox_executor.orchestration.slot_card_moves import card_id_for_entry
@@ -44,8 +44,6 @@ from sandbox_executor.orchestration.work_queue import (
     WorkEntry,
     build_running_context,
 )
-
-FINISHED_FLOW_CLASS = "ready"
 
 
 def _launched_card_state(launch: LaunchedFlowState | None, slot_id: str, slug: str) -> Path | str:
@@ -122,7 +120,7 @@ def _record_launched(records: dict[str, ResumeRecord], card_id: str) -> None:
 
 def _record_flow_end(records: dict[str, ResumeRecord], card_id: str, flow_class: str) -> None:
     record = records.pop(card_id, None)
-    if record is not None and flow_class != FINISHED_FLOW_CLASS:
+    if record is not None and flow_class not in FINISHED_FLOW_CLASSES:
         # why: a process that died between a resume's spawn and its launch note left the record queued, and a
         # why: flow that then ends any other way must not be resumed
         records[card_id] = replace(record, state=RESUME_IDLE, reason="")

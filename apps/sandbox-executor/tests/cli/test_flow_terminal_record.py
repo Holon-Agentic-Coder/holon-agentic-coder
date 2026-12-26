@@ -251,8 +251,8 @@ def test_a_card_without_parsed_criteria_is_not_moved(
 
     exit_code, state = _gate(monkeypatch, repo, gh, _make_context(tmp_path))
 
-    assert exit_code == 1
-    assert state["status"] == "not_ready" and "card_move" not in state
+    assert exit_code == 4
+    assert state["status"] == "awaiting_independent_check" and "card_move" not in state
     assert "acceptance_criteria_not_parsed" in state["cause"]
     assert gh.mutations == [] and "api graphql" not in gh.subcommands()
     assert "All 1 acceptance criteria met" not in gh.issue_body

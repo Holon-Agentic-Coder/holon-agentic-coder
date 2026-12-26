@@ -326,7 +326,8 @@ def test_a_resume_sent_back_to_review_by_an_amendment_leaves_no_approval_for_the
     hold_halted_pr(flow.context, github=GitHubAdapter(flow.host, run=gh, which=lambda _name: "/usr/bin/gh"))
 
     assert is_flow_approved(flow.context) is not amended
-    assert (["pr", "ready", "7"] in gh_calls) is not amended
+    assert any("holon-pr-hold-cleared" in argument for call in gh_calls for argument in call) is not amended
+    assert ["pr", "ready", "7"] not in gh_calls
     assert (flow.context.review_state.get("delta", {}).get("last_reviewed_head") == "") is amended
     assert reusable_approved_reviewers(flow.context, flow.host, flow.head, 2) is None or not amended
 

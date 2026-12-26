@@ -619,7 +619,7 @@ def test_a_tick_met_by_a_merged_earlier_pull_request_stays_met_on_a_later_one(
     exit_code, state = _gate_run(tmp_path, monkeypatch, gh)
 
     assert ["gh", "pr", "view", "41", "--json", "state"] in gh.calls
-    assert exit_code == (0 if moved else 1)
+    assert exit_code == (0 if moved else 4)
     assert ("card_move" in state) is moved
     reason_by_merged_state = {"41": ATTESTED_REASON, "": "the rollout is not in this diff"}
     if moved:
@@ -651,11 +651,11 @@ def test_a_failed_merged_state_read_leaves_a_ticked_path_criterion_unverified(
 
     exit_code, state = _gate_run(tmp_path, monkeypatch, gh)
 
-    assert exit_code == (0 if moved else 1)
+    assert exit_code == (0 if moved else 4)
     assert ("card_move" in state) is moved
     assert state["acceptance_verification"]["boxes"][0]["reason"] == reason
     if not moved:
-        assert state["status"] == "not_ready" and gh.mutations == []
+        assert state["status"] == "awaiting_independent_check" and gh.mutations == []
         assert state["acceptance_verification"]["unverified_boxes"] == [criterion]
         assert state["acceptance_verification"]["unmet_boxes"] == []
         assert f"attesting it could not be read for: {criterion}" in capsys.readouterr().err
@@ -671,8 +671,8 @@ def test_a_failed_merged_state_read_leaves_a_tick_the_intent_does_not_list_unver
 
     exit_code, state = _gate_run(tmp_path, monkeypatch, gh, ["Update `src/feature.py`"])
 
-    assert exit_code == 1
-    assert state["status"] == "not_ready" and "card_move" not in state and gh.mutations == []
+    assert exit_code == 4
+    assert state["status"] == "awaiting_independent_check" and "card_move" not in state and gh.mutations == []
     assert state["acceptance_verification"]["boxes"][0]["reason"] == ATTESTATION_UNREAD_REASON
     assert state["acceptance_verification"]["unverified_boxes"] == [ROLLOUT]
     assert state["acceptance_verification"]["unmet_boxes"] == []

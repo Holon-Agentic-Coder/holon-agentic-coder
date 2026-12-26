@@ -279,7 +279,7 @@ class PipelineEngine(_ReplanMixin, _StageBudgetMixin):
             self._record_stage(FlowStage.CALIBRATE, end_sync.failure_result(self.context))
             self.context.log(f"Pipeline blocked at end-of-flow sync: {end_sync.reason}")
             return
-        done = f"review approved, PR ready for maintainer merge (stage '{stage.value}'); completed successfully."
+        done = f"review approved, waits for the independent check (stage '{stage.value}'); completed successfully."
         self.context.log(f"Pipeline finished at the merge boundary: {done}")
 
     def _calibrate_after_consensus_halt(self) -> None:

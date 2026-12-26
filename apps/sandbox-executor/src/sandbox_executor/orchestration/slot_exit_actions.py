@@ -3,13 +3,13 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from sandbox_executor.orchestration.flow_exit import FlowExitClassification
+from sandbox_executor.orchestration.flow_exit import FINISHED_FLOW_CLASSES, FlowExitClassification
 from sandbox_executor.orchestration.launch_ledger import LaunchLedger
 from sandbox_executor.orchestration.slot_card_moves import SlotCardMoves
 from sandbox_executor.orchestration.slot_exit_settlement import halt_cause_from_state, park_halted_card
 from sandbox_executor.orchestration.slot_lifecycle import StageRecord
 from sandbox_executor.orchestration.slot_post_merge import PostMergeRunner, pr_reference
-from sandbox_executor.orchestration.slot_resume import FINISHED_FLOW_CLASS, SlotResumes
+from sandbox_executor.orchestration.slot_resume import SlotResumes
 from sandbox_executor.orchestration.slot_stage_budgets import SlotStageBudgets
 from sandbox_executor.orchestration.slot_stage_runner import ACCEPTANCE_ACTION, StageExitHooks, acceptance_verified
 from sandbox_executor.orchestration.slot_table import SlotRow
@@ -46,7 +46,7 @@ class SlotExitActions:
         if action != ACCEPTANCE_ACTION or (record is not None and not acceptance_verified(record)):
             if self.resumes is not None:
                 halt_cause = halt_cause_from_state(flow.state, flow.classification)
-                reached_ready = flow.classification.flow_class == FINISHED_FLOW_CLASS
+                reached_ready = flow.classification.flow_class in FINISHED_FLOW_CLASSES
                 self.resumes.flow_held(flow.entry, flow.slot_id, halt_cause, reached_ready=reached_ready)
             park_halted_card(self.ledger, self.card_moves, flow.slot_id, flow.entry, now)
             return None
@@ -60,7 +60,7 @@ class SlotExitActions:
     def _parked_by_stage_budget(self, flow: FinishedFlow, now: float) -> bool:
         if self.stage_budgets is None or not self.stage_budgets.settle_exit(flow.slot_id, flow.entry, flow.state, now):
             return False
-        if self.resumes is not None and flow.classification.flow_class == FINISHED_FLOW_CLASS:
+        if self.resumes is not None and flow.classification.flow_class in FINISHED_FLOW_CLASSES:
             self.resumes.flow_reached_ready(flow.entry)
         return True
 

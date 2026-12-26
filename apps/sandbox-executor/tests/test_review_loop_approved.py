@@ -24,7 +24,7 @@ def test_approved_loop_records_summary_row_status_approved(tmp_path):
     assert res["ready_for_maintainer_merge"] is True
     summary = ledger_rows(tmp_path, entry_type="summary")[0]
     assert summary["status"] == "approved"
-    expected_msg = "Review Loop reached consensus approval after 1 iteration(s); PR ready for maintainer merge"
+    expected_msg = "Review Loop reached consensus approval after 1 iteration(s); waits for the independent check"
     assert expected_msg in summary["summary"]
 
 
@@ -34,7 +34,7 @@ def test_approved_loop_records_summary_row_status_approved(tmp_path):
         (
             "approved",
             {"halted_for_human": False, "consensus": {"approved": True}},
-            ["[REVIEW APPROVED]", "ready for the maintainer to merge"],
+            ["[REVIEW APPROVED]", "do not merge before the independent acceptance check"],
             ["[SAFETY HALT]"],
         ),
         (

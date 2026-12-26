@@ -40,6 +40,7 @@ class TerminalVerdict:
     ci: dict[str, Any] | None = None
     calibration: bool = False
     comments: tuple[Any, ...] = ()
+    awaits_independent_check: bool = False
 
 
 @dataclass(frozen=True)
@@ -80,8 +81,6 @@ def _view_failure(view: dict[str, Any]) -> tuple[str, str] | None:
     state = str(view.get("state") or "").upper()
     if state in _INACTIVE_STATES:
         return "pull_request_not_open", f"the pull request is {state.lower()}"
-    if view.get("isDraft"):
-        return "draft_pull_request", "the pull request is a draft"
     mergeable = str(view.get("mergeable") or "UNKNOWN").upper()
     merge_state_status = str(view.get("mergeStateStatus") or "UNKNOWN").upper()
     if mergeable == "CONFLICTING" or merge_state_status == "DIRTY":
@@ -163,7 +162,13 @@ def evaluate_terminal_gate(seams: GateSeams, execution_branch: str, review_pr_nu
         if _AMENDED_AFTER_APPROVAL in stale_cause:
             stale_cause = f"the intent was amended after the approval, so the review must run again: {stale_cause}"
         return replace(observed, ready=False, reason=CALIBRATION_REPORT_STALE, cause=stale_cause)
-    return _settle_ci(seams, target, observed)
+    return _held_for_independent_check(view, _settle_ci(seams, target, observed))
+
+
+def _held_for_independent_check(view: dict[str, Any], verdict: TerminalVerdict) -> TerminalVerdict:
+    if not verdict.ready or not view.get("isDraft"):
+        return verdict
+    return replace(verdict, cause="the pull request is a draft", awaits_independent_check=True)
 
 
 def _calibration_phrase(verdict: TerminalVerdict) -> str:
@@ -172,10 +177,16 @@ def _calibration_phrase(verdict: TerminalVerdict) -> str:
     return "calibration report in head" if verdict.calibration else "calibration report missing from head"
 
 
+def _outcome_phrase(verdict: TerminalVerdict) -> str:
+    if verdict.awaits_independent_check:
+        return f"finished, waits for the independent check: {verdict.cause}"
+    return "ready" if verdict.ready else f"not ready: {verdict.cause}"
+
+
 def terminal_gate_report_line(verdict: TerminalVerdict) -> str:
     pr = f"PR #{verdict.pr_number}" if verdict.pr_number else "no pull request"
     rollup = f"ci {verdict.ci['passed']}/{verdict.ci['total']} passed" if verdict.ci else "ci not measured"
     mergeability = f"mergeable {verdict.merge_state}" if verdict.merge_state else "mergeability unknown"
     calibration = _calibration_phrase(verdict)
-    outcome = "ready" if verdict.ready else f"not ready: {verdict.cause}"
+    outcome = _outcome_phrase(verdict)
     return redact_agent_secrets(f"holon flow terminal gate: {pr}, {rollup}, {mergeability}, {calibration} — {outcome}")

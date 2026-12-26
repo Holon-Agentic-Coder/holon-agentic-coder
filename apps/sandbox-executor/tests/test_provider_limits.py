@@ -4,7 +4,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import pytest
-from sandbox_executor import model_tiers, provider_limits
+from sandbox_executor import model_tiers, provider_limits, provider_reset_time
 from sandbox_executor.calibration_rows import is_infrastructure_failure
 from sandbox_executor.provider_limits import (
     CLAUDE_MODEL_FAMILIES,
@@ -14,7 +14,6 @@ from sandbox_executor.provider_limits import (
     limit_scope,
     limit_scope_in_text,
     limit_scope_of_probe,
-    limit_stop_in_error_text,
     limit_stop_of_turn,
     named_limit,
     parse_reset_time,
@@ -78,6 +77,47 @@ def test_each_real_message_on_a_failed_probe_names_its_scope(message, scope, res
     assert parse_reset_time(message, NOW) == reset_at
 
 
+@pytest.mark.parametrize(
+    ("message", "scope"),
+    [
+        ("You've hit your Opus weekly limit", LimitScope.ACCOUNT),
+        ("Selected model is at rate limit", LimitScope.UNNAMED),
+        ("You have reached your specified API usage limits", LimitScope.UNNAMED),
+        ("You have hit your Claude Pro usage limit", LimitScope.UNNAMED),
+        ("rpc error: code = ResourceExhausted desc = Quota exceeded", LimitScope.UNNAMED),
+        ("[claude] Error: rate limit reached", LimitScope.UNNAMED),
+        ("2026-12-01 03:00:00,123 ERROR sandbox.runner: usage limit reached", LimitScope.UNNAMED),
+        ("runner.py:123: rate limit reached", LimitScope.UNNAMED),
+        (
+            "This request would exceed your organization's rate limit of 80,000 input tokens per minute",
+            LimitScope.ACCOUNT,
+        ),
+        ("Number of request tokens has exceeded your per-minute rate limit", LimitScope.UNNAMED),
+        ("Request to https://test.example.com/v1/messages failed: HTTP 429", LimitScope.UNNAMED),
+        ("Error message: usage limit reached", LimitScope.UNNAMED),
+        ("RuntimeError: rate limit exceeded", LimitScope.UNNAMED),
+        ("Rate limit error: slow down", LimitScope.UNNAMED),
+        ("rate limit exceeded, waiting for reset", LimitScope.UNNAMED),
+    ],
+)
+def test_a_freely_worded_provider_message_is_a_limit_in_every_place_the_runner_states_it(message, scope):
+    assert limit_stop_of_turn(1, message, "", NOW) == LimitVerdict(scope)
+    assert limit_stop_of_turn(1, "", "", NOW, runner_error=message) == LimitVerdict(scope)
+    assert limit_scope_of_probe(1, message) is scope
+    assert limit_scope_of_probe(1, "", runner_error=message) is scope
+
+
+@pytest.mark.parametrize(
+    "prose",
+    [
+        "The stage now waits until the provider lifts its rate limit",
+        "I changed the retry so that it respects the usage limit",
+    ],
+)
+def test_prose_of_the_model_on_the_last_reply_line_is_not_a_limit_stop(prose):
+    assert limit_stop_of_turn(1, UNRELATED_ERROR, f"working\n{prose}", NOW) is None
+
+
 def test_a_reset_is_converted_through_its_named_zone():
     reset_at = parse_reset_time(SESSION_LIMIT, NOW)
 
@@ -85,10 +125,14 @@ def test_a_reset_is_converted_through_its_named_zone():
     assert reset_at.utcoffset() == timedelta(0)
 
 
-def test_an_unreadable_zone_is_read_as_utc():
-    reset_at = parse_reset_time("You've hit your session limit - resets 5:40pm (Mars/Olympus_Mons)", NOW)
+def test_an_unreadable_zone_reports_unknown_and_no_reset_time():
+    detail = provider_limits.parse_reset_time_detail(
+        "You've hit your session limit - resets 5:40pm (Mars/Olympus_Mons)", NOW
+    )
 
-    assert reset_at == datetime(2026, 12, 1, 17, 40, tzinfo=UTC)
+    assert detail.reset_at is None
+    assert detail.unknown_zone == "Mars/Olympus_Mons"
+    assert parse_reset_time("You've hit your session limit - resets 5:40pm (Mars/Olympus_Mons)", NOW) is None
 
 
 def test_a_dated_reset_already_past_this_year_is_next_year():
@@ -180,11 +224,9 @@ def test_early_probe_lines_that_mention_a_limit_are_not_a_limit_answer(ordinary_
 
 
 @pytest.mark.parametrize("exit_code", [1, None, 0])
-def test_established_wording_above_the_last_probe_lines_is_a_limit_answer(exit_code):
-    assert (
-        limit_scope_of_probe(exit_code, f"HTTP 429 Too Many Requests\n{UNRELATED_PROBE_ERROR}\n") is LimitScope.UNNAMED
-    )
-    assert limit_scope_of_probe(exit_code, f"{ORG_SPEND_LIMIT}\n{UNRELATED_PROBE_ERROR}\n") is LimitScope.ACCOUNT
+def test_established_wording_above_the_last_probe_lines_is_not_a_limit_answer(exit_code):
+    assert limit_scope_of_probe(exit_code, f"HTTP 429 Too Many Requests\n{UNRELATED_PROBE_ERROR}\n") is None
+    assert limit_scope_of_probe(exit_code, f"{ORG_SPEND_LIMIT}\n{UNRELATED_PROBE_ERROR}\n") is None
 
 
 @pytest.mark.parametrize("message", ADDED_WORDING_MESSAGES)
@@ -241,28 +283,22 @@ def test_scope_rule(text, expected):
 def test_stored_failure_text_is_read_without_a_wording_gate():
     stored = "error: Individual quota reached\nResets in 30m"
 
-    assert limit_stop_in_error_text(stored, NOW) is None
+    assert limit_stop_of_turn(1, stored, "", NOW) is None
     assert named_limit(stored, NOW) == LimitVerdict(LimitScope.ACCOUNT, NOW + timedelta(minutes=30))
-    assert limit_stop_in_error_text(SESSION_LIMIT, NOW) == named_limit(SESSION_LIMIT, NOW)
+    assert limit_stop_of_turn(1, SESSION_LIMIT, "", NOW) == named_limit(SESSION_LIMIT, NOW)
 
 
 @pytest.mark.parametrize(
-    "limit_text",
+    "record",
     [
-        FABLE_LIMIT,
-        SESSION_LIMIT,
-        DAILY_LIMIT,
-        WEEKLY_LIMIT,
-        MONTHLY_SPEND_LIMIT,
-        ORG_SPEND_LIMIT,
-        'Resolver agent exited with code 3; output tail: {"error":"RESOURCE_EXHAUSTED","error_code":429}',
-        f"Resolver agent exited with code 1; output tail: {ORG_SPEND_LIMIT}",
-        "PR create failed for 'a-branch': GraphQL: API rate limit already exceeded for user ID 1.",
+        {"summary": "Plan execution failed with exit code 1 (quota (resets 2026-12-01T06:40Z): account-wide)"},
+        {"failure_reason": "the reviewer exited with code 1 (quota)"},
+        {"status": "parked_quota"},
+        {"quota_park": {"status": "parked_quota", "stage": "execute"}},
     ],
 )
-@pytest.mark.parametrize("field", ["summary", "error", "failure_reason"])
-def test_a_stored_failure_field_that_names_a_limit_is_an_infrastructure_failure(field, limit_text):
-    assert is_infrastructure_failure({field: limit_text})
+def test_a_recorded_limit_stop_is_an_infrastructure_failure(record):
+    assert is_infrastructure_failure(record)
 
 
 @pytest.mark.parametrize(
@@ -272,17 +308,11 @@ def test_a_stored_failure_field_that_names_a_limit_is_an_infrastructure_failure(
         "Lint failed: the module is over its line limit of 350",
         "The executor stopped at the turn limit before the plan was finished",
         "the fable of the tortoise has no limit",
+        "2 tests failed: test_rate_limit_backoff, test_retry",
     ],
 )
-def test_a_stored_summary_without_limit_wording_is_the_delivery_own_failure(summary):
+def test_a_stored_summary_without_recorded_limit_stop_is_the_delivery_own_failure(summary):
     assert not is_infrastructure_failure({"summary": summary})
-
-
-def test_a_stored_summary_that_only_mentions_a_limit_is_read_as_a_limit_too():
-    # why: the summary of a halted stage is the one stored field that carries the provider's sentence, and nothing in
-    # why: the row tells that sentence from a delivery failure whose summary uses the same words, so both are excused.
-    assert is_infrastructure_failure({"summary": "2 tests failed: test_rate_limit_backoff, test_retry"})
-    assert not is_infrastructure_failure({"summary": "3 tests failed", "branch": "fix-the-session-limit-reader"})
 
 
 def test_every_family_on_the_claude_ladder_is_a_known_model_family():
@@ -292,18 +322,24 @@ def test_every_family_on_the_claude_ladder_is_a_known_model_family():
     for model in ladder:
         family = model.split("-")[1]
         assert family in CLAUDE_MODEL_FAMILIES
-        assert limit_stop_in_error_text(f"You've hit your {family.capitalize()} limit", NOW) == LimitVerdict(
+        assert limit_stop_of_turn(1, f"You've hit your {family.capitalize()} limit", "", NOW) == LimitVerdict(
             LimitScope.MODEL
         )
 
 
 def test_the_classifier_imports_only_the_standard_library():
-    tree = ast.parse(Path(provider_limits.__file__).read_text(encoding="utf-8"))
-    imported = {
-        node.module if isinstance(node, ast.ImportFrom) else alias.name
-        for node in ast.walk(tree)
-        if isinstance(node, (ast.Import, ast.ImportFrom))
-        for alias in node.names
-    }
-
-    assert imported == {"__future__", "enum", "re", "dataclasses", "datetime", "zoneinfo"}
+    for module, allowed in (
+        (
+            provider_limits,
+            {"__future__", "enum", "json", "re", "dataclasses", "datetime", "sandbox_executor.provider_reset_time"},
+        ),
+        (provider_reset_time, {"__future__", "re", "dataclasses", "datetime", "zoneinfo"}),
+    ):
+        tree = ast.parse(Path(module.__file__).read_text(encoding="utf-8"))
+        imported = {
+            node.module if isinstance(node, ast.ImportFrom) else alias.name
+            for node in ast.walk(tree)
+            if isinstance(node, (ast.Import, ast.ImportFrom))
+            for alias in node.names
+        }
+        assert imported == allowed

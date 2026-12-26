@@ -96,6 +96,12 @@ def _halt_line(stage: FlowStage, decision: LimitWaitDecision, max_wait_seconds: 
             f"Usage limit: {runner} is still out of quota on stage {stage.value} after waiting until "
             f"{decision.record.get('resume_after')}; halting instead of waiting again. Later, {resume}."
         )
+    unknown_zone = decision.record.get("unknown_zone")
+    if unknown_zone:
+        return (
+            f"Usage limit: {runner} is out of quota on stage {stage.value} and named an unknown timezone "
+            f"'{unknown_zone}' (no reset time could be read); halting. When the quota is back, {resume}."
+        )
     return (
         f"Usage limit: {runner} is out of quota on stage {stage.value} and named no reset time; halting. "
         f"When the quota is back, {resume}."

@@ -8,8 +8,9 @@ from datetime import UTC, datetime, timedelta, tzinfo
 from pathlib import Path
 
 import pytest
-from sandbox_executor import review_failure
+from sandbox_executor import model_tiers, review_failure
 from sandbox_executor.budgets import StageTimer
+from sandbox_executor.calibration_rows import is_infrastructure_failure
 from sandbox_executor.entrypoint import conflict_resolver, review_loop_resolver
 from sandbox_executor.entrypoint.conflict_resolver_verify import AGENT_FAILED
 from sandbox_executor.entrypoint.review_loop import _run_resolver_mode
@@ -83,6 +84,120 @@ MODEL_LIMIT_MESSAGES = [
 ACCOUNT_LIMIT_MESSAGES = [
     pytest.param(row.values[0], row.values[2], id=row.id) for row in SIX_MESSAGES_IN_A_RESOLVER if row.values[1]
 ]
+LAST_LINES_THAT_ONLY_MENTION_A_LIMIT = [
+    "FAILED tests/test_x.py::test_wait[rate_limit]",
+    "FAILED test_x[rate_limit]",
+    "test_client_rate_limit",
+    "429 # too many requests",
+    "429 #too many requests",
+    "status_code = 429  # too many requests",
+    "if status == 429:  # too many requests",
+    "a finding about a rate limit header",
+    "The rate limit header is not checked",
+    "Error: rate limit header missing",
+    "missing rate limit response header",
+    "the client ignores the account rate limit",
+    "the account rate limit is hard-coded",
+    "The account rate limit should be configurable",
+    "The account rate limit does not apply",
+    "the account rate limit, which is hard-coded",
+    "account rate limit unused",
+    "the account rate limit comes from config",
+    "rate limit retry logic is wrong",
+    "the usage limit reset time is lost",
+    "if response.status_code == 429:",
+    "if response.status_code == 429: retry()",
+    "return Response(status=429)",
+    "elif status_code in (429, 503):",
+    "rate_limited: bool = False",
+    "The client does not honour the account rate limit",
+    "The client doesn't honour the account rate limit",
+    "The client never honours the account rate limit",
+    "No code honours the account rate limit",
+    "The client reads the account rate limit",
+    "Remove the account rate limit",
+    "The loop retries forever on a rate limit",
+    "The client retries on HTTP 429",
+    "HTTP 429 should be retried",
+    "Error: the client does not honour the account rate limit",
+    "Failed to parse the rate limit",
+    "R1-F1: the account rate limit is hard-coded",
+    "Error: missing required setting: max_rate_limit",
+    "Error: missing required setting: rate_limit",
+    "Error: unknown function: is_rate_limited",
+    "Error: max_usage_limit exceeded",
+    "is_rate_limit_exceeded",
+    "Error: 429 should be retried",
+    "Error: HTTP 429 handler missing",
+    "status 429 mapped to a failure",
+    "Error: 429 == 200",
+    "The client does not report rate limit exceeded",
+    "The parser drops the usage limit reached",
+    "When the Bedrock rate limit is exceeded",
+    "Error: Bedrock rate limit missing",
+    "The code maps quota exceeded to a retry",
+    "The UI shows usage limit reached",
+    "The resolver drops usage limit reached",
+    "The runner hides rate limit exceeded",
+    "R1-F1: resolver logs rate limit exceeded",
+    "Resolver misreads usage limit reached",
+    "Classifier misses session limit reached",
+    "Client drops usage limit reached",
+    "Bedrock adapter drops rate limit exceeded",
+    "Unused import rate_limit_exceeded",
+    "undefined symbol rate_limit_exceeded",
+    "Unhandled usage limit reached",
+    "When the rate limit is exceeded",
+    "HTTP 429 crashes resolver",
+    "HTTP 429 returns None",
+    "HTTP 429 path untested",
+    "HTTP 429 backoff too short",
+    "HTTP 429 status code untested",
+    "HTTP 429 overloaded_error untested",
+    "code 429 classification broken",
+    "Error: status 429 returns None",
+    "Error: got status 429 instead of 200",
+    "Error: unknown option --rate-limit",
+]
+LAST_ERROR_LINES_THAT_STATE_A_LIMIT = [
+    "You can't continue because you've hit your session limit",
+    "This request could not be completed due to rate limit",
+    "Could not complete the request due to rate limit",
+    "Your plan's usage limit has been reached",
+    "You've used up your daily limit",
+    "Got 429 Too Many Requests from https://api.example.com/v1/messages",
+    "Error: 429 This request would exceed your account's rate limit",
+    "Rate limited; retry-after: 30",
+    "The provider is rate limiting requests",
+    "You've run out of credits",
+    "You've used all of your daily limit",
+    "You've burned through your session limit",
+    "Your subscription's usage limit has been reached",
+    "Error: Your subscription's weekly limit has been reached",
+    "error: RPC failed; HTTP 429 curl 22 The requested URL returned error: 429",
+    "Error: 429 status code (no body)",
+    "API Error: 429 status code (no body)",
+    "Error: 429 insufficient_quota",
+    "Error: 429 overloaded_error",
+    "Gemini 4 Neon quota exceeded",
+    "Error: gemini-4-neon quota exceeded",
+    "gemini-4-neon rate limit exceeded",
+    "Bedrock rate limit exceeded",
+    "Error: Bedrock is rate limited",
+    "Your prepaid credit balance is too low",
+    "Error: Concurrent request rate limit exceeded",
+    "error: api_rate_limit_exceeded",
+    "Error in function call: HTTP 429 Too Many Requests",
+    "Azure OpenAI rate limit exceeded",
+    "gpt-4o-mini rate limit reached",
+    "HTTP 429 client error: Too Many Requests",
+    "httpx.HTTPStatusError: Client error '429 Too Many Requests' for url 'https://api.example.com/v1/messages'",
+    *(
+        f"{model} rate limit exceeded"
+        for runner in ("claude-agent", "antigravity-agent")
+        for model in model_tiers.fallback_ladder(runner)
+    ),
+]
 
 SRC_ROOT = Path(__file__).resolve().parents[1] / "src" / "sandbox_executor"
 RESOLVER_ENTRYPOINTS = ("entrypoint/review_loop_resolver.py", "entrypoint/conflict_resolver.py")
@@ -94,6 +209,8 @@ RE_FUNCTIONS_TAKING_A_PATTERN = frozenset(
 )
 MODULES_WITH_A_LIMIT_WORDED_PATTERN = {
     "provider_limits.py": "the shared rule, the one place that recognises a provider limit message",
+    "provider_reset_time.py": "ends a reset clause at the next limit or quota word and classifies no provider turn",
+    "calibration_rows.py": "reads the limit stops that stored ledger rows recorded, older forms included",
     "quota_park.py": "reads back the cause the shared classification rendered and judges no provider output",
     "github_rate_limit_wait.py": "the request quota of the GitHub API, which no provider turn reports",
     "orchestration/transient_recovery.py": "a 429 from a package index in a CI log, which is a transient CI failure",
@@ -251,6 +368,56 @@ def test_a_failed_turn_whose_reply_only_mentions_a_limit_is_no_quota_stop_in_eit
     assert review_error.quota_cause is None
     assert read_quota_stop(str(review_error)) is None
     assert conflict_stop is None
+
+
+@pytest.mark.parametrize("stream", ["stderr", "stdout"])
+@pytest.mark.parametrize("mentioning_line", LAST_LINES_THAT_ONLY_MENTION_A_LIMIT)
+def test_a_turn_that_failed_otherwise_and_ends_on_a_mention_of_a_limit_is_no_quota_stop_in_either_resolver(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mentioning_line: str, stream: str
+) -> None:
+    mentioning_output = {stream: f"checking the change\n{mentioning_line}\n"}
+    _fake_the_turn_of_both_resolvers(monkeypatch, replace(FAILED_TURN, **mentioning_output))
+
+    review_error = _review_resolver_error(tmp_path)
+    conflict_stop = _conflict_resolver_stop(tmp_path)
+
+    assert review_error.quota_stop is None
+    assert review_error.quota_cause is None
+    assert read_quota_stop(str(review_error)) is None
+    assert conflict_stop is None
+
+
+@pytest.mark.parametrize("stream", ["stderr", "stdout"])
+@pytest.mark.parametrize(
+    "limit_line",
+    [
+        "API Error: 429 Too Many Requests",
+        "429: rate limit reached",
+        "Attempt # 3: 429 Too Many Requests",
+        "429 Too Many Requests # 3",
+    ],
+)
+def test_a_turn_that_ends_on_a_stated_429_stays_a_quota_stop_in_both_resolvers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, limit_line: str, stream: str
+) -> None:
+    stopping_output = {stream: f"checking the change\n{limit_line}\n"}
+    _fake_the_turn_of_both_resolvers(monkeypatch, replace(FAILED_TURN, **stopping_output))
+
+    review_error = _review_resolver_error(tmp_path)
+
+    assert review_error.quota_stop is not None
+    assert read_quota_stop(str(review_error)) == review_error.quota_stop
+    assert _conflict_resolver_stop(tmp_path) is not None
+
+
+@pytest.mark.parametrize("limit_line", LAST_ERROR_LINES_THAT_STATE_A_LIMIT)
+def test_a_failed_turn_whose_last_error_line_states_a_limit_stays_a_quota_stop_in_both_resolvers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, limit_line: str
+) -> None:
+    _fake_the_turn_of_both_resolvers(monkeypatch, replace(FAILED_TURN, stderr=f"checking the change\n{limit_line}\n"))
+
+    assert _review_resolver_error(tmp_path).quota_stop is not None
+    assert _conflict_resolver_stop(tmp_path) is not None
 
 
 @pytest.mark.parametrize(("message", "_account_wide", "_named_reset"), SIX_MESSAGES_IN_A_RESOLVER)
@@ -641,6 +808,46 @@ def test_an_account_limit_that_names_no_reset_is_dispatched_once_never_waited_fo
     assert (synced.status, synced.tiers, synced.slept_seconds) == ("blocked", [HAIKU], [])
     assert synced.test_result.endswith(f"named no reset time; {NO_OTHER_MODEL_IS_TRIED}.")
     assert synced.test_result in synced.log_text
+
+
+def test_an_account_limit_that_names_an_unreadable_zone_halts_and_says_the_zone_is_unknown(
+    sync_under_limits: SyncUnderLimits,
+) -> None:
+    limit = "You've hit your session limit \u00b7 resets 5:40pm (IST)"
+
+    synced = sync_under_limits([(None, _stopped_by(limit)), (_resolve, "resolved")])
+
+    assert (synced.status, synced.tiers, synced.slept_seconds) == ("blocked", [HAIKU], [])
+    assert synced.test_result == (
+        f"Account limit: claude-agent / {HAIKU} is stopped by a limit that covers the whole account and named an "
+        f"unknown timezone 'IST' (no reset time could be read); {NO_OTHER_MODEL_IS_TRIED}."
+    )
+    assert synced.test_result in synced.log_text
+    assert is_infrastructure_failure({"summary": synced.test_result})
+
+
+@pytest.mark.parametrize(
+    ("limits", "status", "ending"),
+    [
+        pytest.param(FlowLimits(), "merged", f"continuing on {SONNET}.", id="continues"),
+        pytest.param(
+            FlowLimits(no_fallback=True), "blocked", "quota step-down is disabled by --no-fallback.", id="halts"
+        ),
+    ],
+)
+def test_a_model_limit_that_names_an_unreadable_zone_says_the_zone_is_unknown(
+    sync_under_limits: SyncUnderLimits, limits: FlowLimits, status: str, ending: str
+) -> None:
+    limit = f"{MONTHLY_SPEND_LIMIT} \u00b7 resets 5:40pm (IST)"
+
+    synced = sync_under_limits([(None, _stopped_by(limit)), (_resolve, "resolved")], limits)
+
+    assert synced.status == status
+    assert (
+        f"Model limit: claude-agent / {HAIKU} is out of quota "
+        f"(unknown timezone 'IST' (no reset time could be read)); {ending}"
+    ) in synced.log_text
+    assert "no reset time was named" not in synced.log_text
 
 
 @pytest.mark.parametrize(

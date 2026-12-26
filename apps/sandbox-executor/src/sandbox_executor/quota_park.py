@@ -4,27 +4,37 @@ import re
 from collections.abc import Callable, Mapping, MutableMapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
+from sandbox_executor.provider_limits import strip_quoted_spans
 from sandbox_executor.review_failure import ACCOUNT_WIDE_MARKER, FailureCause, classify_failure, describe
-from sandbox_executor.turns import TurnResult
+
+if TYPE_CHECKING:
+    from sandbox_executor.turns import TurnResult
 
 PAYLOAD_KEY = "quota_park"
 PARKED_QUOTA = "parked_quota"
 PLAN_STAGE = "plan"
 EXECUTE_STAGE = "execute"
 REVIEW_STAGE = "review"
+CALIBRATE_STAGE = "calibrate"
 # why: the rendered reset drops the seconds, so the margin keeps the resume time after the real reset
 RESUME_MARGIN = timedelta(seconds=60)
 RECORD_TIME_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 RENDERED_RESET_FORMAT = "%Y-%m-%dT%H:%MZ"
-_RENDERED_QUOTA_CAUSE = re.compile(r"code -?\d+ \(quota(?: \(resets (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}Z)\))?[):]")
+# why: the engine renders a limit stop behind its own exit sentence; the same parenthesis elsewhere is a mention.
+_RENDERED_QUOTA_CAUSE = re.compile(
+    r"\b(?:exited with|exit) code -?\d+ "
+    r"\(quota(?: \((?:resets (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}Z)|unknown timezone: ([^)]+))\))?[):]"
+)
+_RECORDED_UNKNOWN_ZONE = re.compile(r"quota \(unknown timezone: (.+)\)")
 
 
 @dataclass(frozen=True)
 class QuotaStop:
     reset_at: datetime | None = None
     account_wide: bool = False
+    unknown_zone: str | None = None
 
 
 @dataclass(frozen=True)
@@ -41,11 +51,21 @@ def rendered_quota_cause(turn: TurnResult, now: datetime) -> str | None:
 def read_quota_stop(engine_text: object) -> QuotaStop | None:
     if not isinstance(engine_text, str) or not engine_text:
         return None
-    match = _RENDERED_QUOTA_CAUSE.search(engine_text)
+    unquoted = strip_quoted_spans(engine_text)
+    match = _RENDERED_QUOTA_CAUSE.search(unquoted)
     if match is None:
         return None
-    cause_tail = engine_text[match.end() - 1 :]
-    return QuotaStop(_parsed_reset(match.group(1)), cause_tail.startswith(f": {ACCOUNT_WIDE_MARKER}"))
+    cause_tail = unquoted[match.end() - 1 :]
+    return QuotaStop(
+        _parsed_reset(match.group(1)),
+        cause_tail.startswith(f": {ACCOUNT_WIDE_MARKER}"),
+        match.group(2),
+    )
+
+
+def recorded_unknown_zone(cooldown_text: str) -> str | None:
+    match = _RECORDED_UNKNOWN_ZONE.fullmatch(cooldown_text)
+    return match.group(1) if match is not None else None
 
 
 def _parsed_reset(stamp: str | None) -> datetime | None:
@@ -63,7 +83,7 @@ def _record_time(moment: datetime | None) -> str | None:
 
 def build_record(stage: str, runner: ExhaustedRunner, stop: QuotaStop, recorded_at: str) -> dict[str, Any]:
     resume_after = stop.reset_at + RESUME_MARGIN if stop.reset_at is not None else None
-    return {
+    record: dict[str, Any] = {
         "status": PARKED_QUOTA,
         "stage": stage,
         "exhausted_agent": runner.agent,
@@ -72,6 +92,9 @@ def build_record(stage: str, runner: ExhaustedRunner, stop: QuotaStop, recorded_
         "resume_after": _record_time(resume_after),
         "recorded_at": recorded_at,
     }
+    if stop.unknown_zone is not None:
+        record["unknown_zone"] = stop.unknown_zone
+    return record
 
 
 def park_execution(
@@ -89,7 +112,7 @@ def park_execution(
     runner = ExhaustedRunner(
         str(summary_row.get("agent") or fallback.agent), str(summary_row.get("model") or fallback.model)
     )
-    _attach(payload, build_record(EXECUTE_STAGE, runner, stop, recorded_at), log)
+    attach_record(payload, build_record(EXECUTE_STAGE, runner, stop, recorded_at), log)
 
 
 def park_plan(
@@ -99,7 +122,7 @@ def park_plan(
     recorded_at: str,
     log: Callable[[str], None],
 ) -> None:
-    _attach(payload, build_record(PLAN_STAGE, runner, stop, recorded_at), log)
+    attach_record(payload, build_record(PLAN_STAGE, runner, stop, recorded_at), log)
 
 
 def review_quota_stop(reviewers: Sequence[Mapping[str, Any]]) -> tuple[Mapping[str, Any], QuotaStop] | None:
@@ -120,7 +143,7 @@ def park_review(
         return
     reviewer, stop = found
     runner = ExhaustedRunner(str(reviewer.get("agent") or ""), str(reviewer.get("model") or ""))
-    _attach(payload, build_record(REVIEW_STAGE, runner, stop, recorded_at), log)
+    attach_record(payload, build_record(REVIEW_STAGE, runner, stop, recorded_at), log)
 
 
 def _latest_reset(
@@ -132,10 +155,22 @@ def _latest_reset(
     return max(named, key=lambda entry: entry[1].reset_at or datetime.min.replace(tzinfo=UTC))
 
 
-def _attach(payload: MutableMapping[str, Any], record: dict[str, Any], log: Callable[[str], None]) -> None:
-    payload[PAYLOAD_KEY] = record
-    resume = f"resume after {record['resume_after']}" if record["resume_after"] else "no reset time was named"
-    log(
+def resume_wording(resume_after: str | None, unknown_zone: str | None) -> str:
+    if resume_after:
+        return f"resume after {resume_after}"
+    if unknown_zone:
+        return f"unknown timezone '{unknown_zone}' (no reset time could be read)"
+    return "no reset time was named"
+
+
+def parked_line(record: Mapping[str, Any]) -> str:
+    resume = resume_wording(record["resume_after"], record.get("unknown_zone"))
+    return (
         f"Stage {record['stage']} {PARKED_QUOTA}: {record['exhausted_agent']} / {record['exhausted_model']} "
         f"is out of quota; {resume}."
     )
+
+
+def attach_record(payload: MutableMapping[str, Any], record: dict[str, Any], log: Callable[[str], None]) -> None:
+    payload[PAYLOAD_KEY] = record
+    log(parked_line(record))

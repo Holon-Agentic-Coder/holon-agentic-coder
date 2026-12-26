@@ -11,12 +11,13 @@ from datetime import UTC, datetime
 from typing import Any, Protocol
 
 from sandbox_executor import preflight_cooldown
+from sandbox_executor.claude_json_output import extract_claude_error
 from sandbox_executor.cli.preflight import quota_replacement_scope
 from sandbox_executor.flow.limit_wait import WAITING, decide_limit_wait
 from sandbox_executor.flow_limits import LIMIT_WAIT_MAX_SECONDS_ENV, limit_wait_max_seconds_from_env
 from sandbox_executor.model_tiers import next_fallback_model
 from sandbox_executor.preflight import PreflightResult
-from sandbox_executor.provider_limits import LimitScope, limit_scope
+from sandbox_executor.provider_limits import LimitScope, ResetTime, limit_scope_of_probe
 from sandbox_executor.quota_park import RECORD_TIME_FORMAT, ExhaustedRunner, QuotaStop, build_record
 from sandbox_executor.quota_step_down import continue_on_next_rung, step_down_for_quota
 
@@ -43,19 +44,17 @@ class LaunchModelStepDown:
         for line in self.lines:
             context.log(line)
 
-    def choose_replacement(
-        self, judged_model: str, result: PreflightResult, named_reset: datetime | None
-    ) -> str | None:
+    def choose_replacement(self, judged_model: str, result: PreflightResult, quota_reset: ResetTime) -> str | None:
         ladder_has_a_lower_rung = next_fallback_model(self.agent, judged_model) is not None
         if not ladder_has_a_lower_rung:
             return None
         exhausted = ExhaustedRunner(self.agent, judged_model)
-        if self._waited_out_an_account_limit(exhausted, self._limit_text(result), named_reset):
+        if self._waited_out_an_account_limit(exhausted, self._limit_text(result), quota_reset.reset_at):
             return judged_model
         if result.hint.startswith(preflight_cooldown.COOLDOWN_HINT_PREFIX):
-            record = self._continue_past_recorded_cooldown(exhausted, named_reset)
+            record = self._continue_past_recorded_cooldown(exhausted, quota_reset)
         else:
-            record = self._step_down_from_probe_answer(exhausted, result, named_reset)
+            record = self._step_down_from_probe_answer(exhausted, result, quota_reset)
         return record["replacement_model"] if record is not None else None
 
     def _limit_text(self, result: PreflightResult) -> str:
@@ -70,7 +69,7 @@ class LaunchModelStepDown:
         # why: one wait per launch, so a provider that keeps naming new resets cannot hold the launch in a loop.
         if self.waited_for_an_account_reset or named_reset is None:
             return False
-        if limit_scope(limit_text) is not LimitScope.ACCOUNT:
+        if not _covers_the_account(limit_text):
             return False
         now = datetime.now(UTC)
         window_seconds = limit_wait_max_seconds_from_env()
@@ -90,22 +89,33 @@ class LaunchModelStepDown:
         return True
 
     def _continue_past_recorded_cooldown(
-        self, exhausted: ExhaustedRunner, named_reset: datetime | None
+        self, exhausted: ExhaustedRunner, quota_reset: ResetTime
     ) -> dict[str, Any] | None:
         provider_marker = preflight_cooldown.read_active_marker(preflight_cooldown.marker_path(self.agent))
         if provider_marker is not None:
             return None
-        return continue_on_next_rung(self, exhausted, QuotaStop(named_reset), datetime.now(UTC))
+        stop = QuotaStop(quota_reset.reset_at, unknown_zone=quota_reset.unknown_zone)
+        return continue_on_next_rung(self, exhausted, stop, datetime.now(UTC))
 
     def _step_down_from_probe_answer(
-        self, exhausted: ExhaustedRunner, result: PreflightResult, named_reset: datetime | None
+        self, exhausted: ExhaustedRunner, result: PreflightResult, quota_reset: ResetTime
     ) -> dict[str, Any] | None:
-        covers_the_account = limit_scope(result.output_excerpt) is LimitScope.ACCOUNT
-        stop = QuotaStop(named_reset, account_wide=covers_the_account)
+        stop = QuotaStop(
+            quota_reset.reset_at,
+            account_wide=_covers_the_account(result.output_excerpt),
+            unknown_zone=quota_reset.unknown_zone,
+        )
         record = step_down_for_quota(self, exhausted, stop)
         if record is not None:
             _forget_provider_cooldown_the_probe_recorded(exhausted)
         return record
+
+
+def _covers_the_account(limit_text: str) -> bool:
+    # why: the probe already kept only the text that states the limit, so this reads the scope it decided on; a stored
+    # why: answer that only quotes a limit covers nothing.
+    scope = limit_scope_of_probe(None, limit_text, runner_error=extract_claude_error(limit_text))
+    return scope is LimitScope.ACCOUNT
 
 
 def _forget_provider_cooldown_the_probe_recorded(exhausted: ExhaustedRunner) -> None:

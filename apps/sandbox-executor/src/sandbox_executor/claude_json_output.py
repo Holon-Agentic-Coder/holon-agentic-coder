@@ -16,6 +16,7 @@ class DecodedClaudeOutput:
     usage: TokenUsage | None = None
     stop_reason: str | None = None
     error: str | None = None
+    stated_error: str | None = None
 
 
 def _count(value: Any) -> int | None:
@@ -98,13 +99,29 @@ def _assistant_text(events: list[Mapping[str, Any]]) -> str:
     return "\n".join(text for text in texts if text)
 
 
-def _error_text(payload: Mapping[str, Any], text: str) -> str | None:
+def _stated_error(payload: Mapping[str, Any], text: str) -> str | None:
     if payload.get("is_error") is not True:
         return None
-    if text.strip():
-        return text.strip()
+    error = payload.get("error")
+    if isinstance(error, str) and error.strip():
+        return error.strip()
+    return text.strip() or None
+
+
+def _error_subtype(payload: Mapping[str, Any]) -> str | None:
     subtype = payload.get("subtype")
-    return subtype if isinstance(subtype, str) and subtype else None
+    return subtype if payload.get("is_error") is True and isinstance(subtype, str) and subtype else None
+
+
+def extract_claude_error(text: str) -> str | None:
+    decoded = decode_claude_json_output(text)
+    if decoded is not None:
+        return decoded.stated_error
+    for line in reversed(text.splitlines()):
+        decoded_line = decode_claude_json_output(line)
+        if decoded_line is not None:
+            return decoded_line.stated_error
+    return None
 
 
 def decode_claude_json_output(stdout: str) -> DecodedClaudeOutput | None:
@@ -123,9 +140,12 @@ def _decoded_result(payload: Mapping[str, Any]) -> DecodedClaudeOutput:
     text = result if isinstance(result, str) else ""
     stop_reason = payload.get("stop_reason")
     usage = _usage_from_model_usage(payload.get("modelUsage"))
+    stated_error = _stated_error(payload, text)
     return DecodedClaudeOutput(
         text=text,
         usage=usage if usage is not None else _usage_from_usage_block(payload.get("usage")),
         stop_reason=stop_reason if isinstance(stop_reason, str) and stop_reason else None,
-        error=_error_text(payload, text),
+        # why: a result that states no message still failed, and its subtype is all that names the failure.
+        error=stated_error or _error_subtype(payload),
+        stated_error=stated_error,
     )

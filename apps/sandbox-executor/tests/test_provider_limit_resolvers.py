@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 from sandbox_executor import review_failure
 from sandbox_executor.budgets import StageTimer
+from sandbox_executor.calibration_rows import is_infrastructure_failure
 from sandbox_executor.entrypoint import conflict_resolver, review_loop_resolver
 from sandbox_executor.entrypoint.conflict_resolver_verify import AGENT_FAILED
 from sandbox_executor.entrypoint.review_loop import _run_resolver_mode
@@ -744,6 +745,46 @@ def test_an_account_limit_that_names_no_reset_is_dispatched_once_never_waited_fo
     assert (synced.status, synced.tiers, synced.slept_seconds) == ("blocked", [HAIKU], [])
     assert synced.test_result.endswith(f"named no reset time; {NO_OTHER_MODEL_IS_TRIED}.")
     assert synced.test_result in synced.log_text
+
+
+def test_an_account_limit_that_names_an_unreadable_zone_halts_and_says_the_zone_is_unknown(
+    sync_under_limits: SyncUnderLimits,
+) -> None:
+    limit = "You've hit your session limit \u00b7 resets 5:40pm (IST)"
+
+    synced = sync_under_limits([(None, _stopped_by(limit)), (_resolve, "resolved")])
+
+    assert (synced.status, synced.tiers, synced.slept_seconds) == ("blocked", [HAIKU], [])
+    assert synced.test_result == (
+        f"Account limit: claude-agent / {HAIKU} is stopped by a limit that covers the whole account and named an "
+        f"unknown timezone 'IST' (no reset time could be read); {NO_OTHER_MODEL_IS_TRIED}."
+    )
+    assert synced.test_result in synced.log_text
+    assert is_infrastructure_failure({"summary": synced.test_result})
+
+
+@pytest.mark.parametrize(
+    ("limits", "status", "ending"),
+    [
+        pytest.param(FlowLimits(), "merged", f"continuing on {SONNET}.", id="continues"),
+        pytest.param(
+            FlowLimits(no_fallback=True), "blocked", "quota step-down is disabled by --no-fallback.", id="halts"
+        ),
+    ],
+)
+def test_a_model_limit_that_names_an_unreadable_zone_says_the_zone_is_unknown(
+    sync_under_limits: SyncUnderLimits, limits: FlowLimits, status: str, ending: str
+) -> None:
+    limit = f"{MONTHLY_SPEND_LIMIT} \u00b7 resets 5:40pm (IST)"
+
+    synced = sync_under_limits([(None, _stopped_by(limit)), (_resolve, "resolved")], limits)
+
+    assert synced.status == status
+    assert (
+        f"Model limit: claude-agent / {HAIKU} is out of quota "
+        f"(unknown timezone 'IST' (no reset time could be read)); {ending}"
+    ) in synced.log_text
+    assert "no reset time was named" not in synced.log_text
 
 
 @pytest.mark.parametrize(

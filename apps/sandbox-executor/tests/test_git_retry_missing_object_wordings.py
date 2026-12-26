@@ -254,10 +254,11 @@ def test_an_expected_probe_for_an_object_that_does_not_exist_is_unchanged(tmp_pa
     told_by_git = subprocess.run(["git", *arguments], cwd=repo, capture_output=True, text=True, check=False)
     result = run_git(arguments, cwd=str(repo), check=False)
     assert told_by_git.returncode != 0
-    assert (result.returncode, result.stdout, result.stderr) == (
+    # why: fetch and pull run upload-pack beside them, and both write to one stderr in an order that varies per run.
+    assert (result.returncode, result.stdout, sorted(result.stderr.splitlines(keepends=True))) == (
         told_by_git.returncode,
         told_by_git.stdout,
-        told_by_git.stderr,
+        sorted(told_by_git.stderr.splitlines(keepends=True)),
     )
 
 

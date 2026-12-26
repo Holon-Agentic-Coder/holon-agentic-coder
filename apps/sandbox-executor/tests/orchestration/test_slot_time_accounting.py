@@ -19,6 +19,7 @@ from tests.orchestration.slot_rigs import (
     idle_intervals,
     running_intervals,
 )
+from tests.orchestration.slot_time_rigs import ThreeClockLoop
 from tests.orchestration.test_slot_orchestrator_card_moves import StubLauncher
 
 LAUNCH_READY_CARD: dict[str, object] = {"entry_id": "42", "files": ["pkg/a.py"], "launch_ready": True}
@@ -372,7 +373,7 @@ def test_g1_sleep_counting_clock_selects_platform_clock_and_none_reads_missing_a
     assert sleep_counting_clock("linux", empty_mod) is None
     assert sleep_counting_clock("darwin", empty_mod) is None
     assert sleep_counting_clock("freebsd", linux_mod) is None
-    loop = TableModeLoop(tmp_path, monkeypatch, StubLauncher())
+    loop = ThreeClockLoop(tmp_path, monkeypatch, StubLauncher())
     loop.simulate_platform("none")
     loop.run(2)
     loop.advance(600.0)
@@ -388,7 +389,7 @@ def test_g1_sleep_counting_clock_selects_platform_clock_and_none_reads_missing_a
 def test_g2_macos_two_hour_sleep_in_running_orchestrator_keeps_earlier_hour_intact(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], use_raw: bool
 ) -> None:
-    loop = TableModeLoop(tmp_path, monkeypatch, StubLauncher())
+    loop = ThreeClockLoop(tmp_path, monkeypatch, StubLauncher())
     loop.simulate_platform("darwin", with_boot_id="mac-boot-1", use_raw=use_raw)
     loop.cards.append(LAUNCH_READY_CARD)
     loop.between_passes = [lambda: None] * 12 + [lambda: loop.sleep_host(7200.0)]
@@ -411,13 +412,13 @@ def test_g2_macos_two_hour_sleep_in_running_orchestrator_keeps_earlier_hour_inta
 def test_g3_macos_forward_step_3600s_at_restart_does_not_inflate_window_or_gap(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    loop = TableModeLoop(tmp_path, monkeypatch, StubLauncher())
+    loop = ThreeClockLoop(tmp_path, monkeypatch, StubLauncher())
     loop.simulate_platform("darwin", with_boot_id="mac-boot-1")
     loop.cards.append(LAUNCH_READY_CARD)
     loop.run(13, "--poll-seconds", "300")
     loop.advance(60.0)
     loop.step_wall_clock(3600.0)
-    restarted = TableModeLoop(tmp_path, monkeypatch, StubLauncher())
+    restarted = ThreeClockLoop(tmp_path, monkeypatch, StubLauncher())
     restarted.simulate_platform("darwin", with_boot_id="mac-boot-1")
     restarted._now = loop.now
     restarted.sleep_clock = loop.sleep_clock
@@ -436,12 +437,12 @@ def test_g3_macos_forward_step_3600s_at_restart_does_not_inflate_window_or_gap(
 def test_g4_no_boot_id_backward_step_3600s_at_restart_preserves_window_and_marks_incomplete(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    loop = TableModeLoop(tmp_path, monkeypatch, StubLauncher())
+    loop = ThreeClockLoop(tmp_path, monkeypatch, StubLauncher())
     loop.simulate_platform("linux", with_boot_id=None)
     loop.run(13, "--poll-seconds", "300")
     loop.advance(60.0)
     loop.step_wall_clock(-3600.0)
-    restarted = TableModeLoop(tmp_path, monkeypatch, StubLauncher())
+    restarted = ThreeClockLoop(tmp_path, monkeypatch, StubLauncher())
     restarted.simulate_platform("linux", with_boot_id=None)
     restarted._now = loop.now
     restarted.sleep_clock = loop.sleep_clock
@@ -459,7 +460,7 @@ def test_g4_no_boot_id_backward_step_3600s_at_restart_preserves_window_and_marks
 def test_g5_disabled_slot_across_one_hour_downtime_is_not_no_orchestrator_or_lost(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    loop = TableModeLoop(tmp_path, monkeypatch, StubLauncher())
+    loop = ThreeClockLoop(tmp_path, monkeypatch, StubLauncher())
     loop.simulate_platform("linux", with_boot_id="boot-1")
     loop.use_slots({"slot_id": "slot-1", "enabled": True}, {"slot_id": "slot-2", "enabled": False})
     loop.run(2)
@@ -474,7 +475,7 @@ def test_g5_disabled_slot_across_one_hour_downtime_is_not_no_orchestrator_or_los
     assert slot_2["idle_seconds"] == pytest.approx(60.0)
 
 
-def _carry_clocks(src: TableModeLoop, dst: TableModeLoop) -> None:
+def _carry_clocks(src: ThreeClockLoop, dst: ThreeClockLoop) -> None:
     dst._now = src.now
     dst.sleep_clock = src.sleep_clock
     dst.uptime_clock = src.uptime_clock
@@ -487,7 +488,7 @@ def test_j_24h_eight_slot_simulation_sums_to_window_on_both_platforms(
     poll = 600.0
     slots = tuple({"slot_id": f"slot-{i}", "enabled": True} for i in range(1, 9))
     cards = [{"entry_id": str(i), "files": [f"pkg/f{i}.py"], "launch_ready": True} for i in range(1, 5)]
-    loop = TableModeLoop(tmp_path, monkeypatch, StubLauncher())
+    loop = ThreeClockLoop(tmp_path, monkeypatch, StubLauncher())
     loop.simulate_platform(platform, with_boot_id=f"{platform}-boot-1")
     loop.use_slots(*slots)
     loop.cards.extend(cards)
@@ -495,7 +496,7 @@ def test_j_24h_eight_slot_simulation_sums_to_window_on_both_platforms(
     loop.run(37, "--poll-seconds", str(int(poll)))
     loop.advance(poll)
     loop.step_wall_clock(3600.0)
-    part2 = TableModeLoop(tmp_path, monkeypatch, StubLauncher())
+    part2 = ThreeClockLoop(tmp_path, monkeypatch, StubLauncher())
     part2.simulate_platform(platform, with_boot_id=f"{platform}-boot-1")
     _carry_clocks(loop, part2)
     part2.use_slots(*slots)
@@ -503,7 +504,7 @@ def test_j_24h_eight_slot_simulation_sums_to_window_on_both_platforms(
     part2.between_passes = [lambda: None] * 10 + [lambda: part2.step_wall_clock(-3600.0)]
     part2.run(50, "--poll-seconds", str(int(poll)))
     part2.advance(poll)
-    part3 = TableModeLoop(tmp_path, monkeypatch, StubLauncher())
+    part3 = ThreeClockLoop(tmp_path, monkeypatch, StubLauncher())
     part3.simulate_platform(platform, with_boot_id=f"{platform}-boot-1")
     _carry_clocks(part2, part3)
     part3.use_slots(*slots)

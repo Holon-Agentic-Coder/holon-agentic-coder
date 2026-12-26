@@ -25,6 +25,7 @@ from sandbox_executor.orchestration.stage_metrics import (
     StageMetricsLog,
 )
 from tests.orchestration.slot_rigs import LOOP_POLL_SECONDS, LOOP_START, TableModeLoop
+from tests.orchestration.slot_time_rigs import ThreeClockLoop
 from tests.orchestration.test_slot_orchestrator_card_moves import StubLauncher
 
 
@@ -464,16 +465,16 @@ def test_sustained_multi_pass_enospc_reports_missing_not_no_orchestrator(
 def test_once_five_failed_passes_in_a_row_read_as_missing_not_no_orchestrator(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    loop = TableModeLoop(tmp_path, monkeypatch, StubLauncher())
+    loop = ThreeClockLoop(tmp_path, monkeypatch, StubLauncher())
     loop.run(1, "--once")
     for _ in range(5):
         loop.advance(LOOP_POLL_SECONDS)
-        failing = TableModeLoop(tmp_path, monkeypatch, StubLauncher())
+        failing = ThreeClockLoop(tmp_path, monkeypatch, StubLauncher())
         failing._now, failing.sleep_clock, failing.uptime_clock = loop.now, loop.sleep_clock, loop.uptime_clock
         failing.seams["monotonic"] = lambda: (_ for _ in ()).throw(RuntimeError("clock error"))
         failing.run(1, "--once")
     loop.advance(LOOP_POLL_SECONDS)
-    recovered = TableModeLoop(tmp_path, monkeypatch, StubLauncher())
+    recovered = ThreeClockLoop(tmp_path, monkeypatch, StubLauncher())
     recovered._now, recovered.sleep_clock, recovered.uptime_clock = loop.now, loop.sleep_clock, loop.uptime_clock
     recovered.run(1, "--once")
     payload = recovered.slot_metrics_json(capsys, "--since", str(LOOP_START), "--until", str(recovered.now))
@@ -490,7 +491,7 @@ def test_once_single_failed_observation_write_reads_as_missing(
     capsys: pytest.CaptureFixture[str],
     fail_all_state_writes: bool,
 ) -> None:
-    loop = TableModeLoop(tmp_path, monkeypatch, StubLauncher())
+    loop = ThreeClockLoop(tmp_path, monkeypatch, StubLauncher())
     loop.run(1, "--once")
     original_replace = slot_running_time.replace_state_file
     original_idle_replace = slot_idle_time.replace_state_file
@@ -504,13 +505,13 @@ def test_once_single_failed_observation_write_reads_as_missing(
     monkeypatch.setattr(slot_running_time, "replace_state_file", fail_obs)
     if fail_all_state_writes:
         monkeypatch.setattr(slot_idle_time, "replace_state_file", fail_obs)
-    pass1 = TableModeLoop(tmp_path, monkeypatch, StubLauncher())
+    pass1 = ThreeClockLoop(tmp_path, monkeypatch, StubLauncher())
     pass1._now, pass1.sleep_clock, pass1.uptime_clock = loop.now, loop.sleep_clock, loop.uptime_clock
     pass1.run(1, "--once")
     monkeypatch.setattr(slot_running_time, "replace_state_file", original_replace)
     monkeypatch.setattr(slot_idle_time, "replace_state_file", original_idle_replace)
     loop.advance(LOOP_POLL_SECONDS)
-    pass2 = TableModeLoop(tmp_path, monkeypatch, StubLauncher())
+    pass2 = ThreeClockLoop(tmp_path, monkeypatch, StubLauncher())
     pass2._now, pass2.sleep_clock, pass2.uptime_clock = loop.now, loop.sleep_clock, loop.uptime_clock
     pass2.run(1, "--once")
     payload = pass2.slot_metrics_json(capsys, "--since", str(LOOP_START), "--until", str(pass2.now))
@@ -539,7 +540,7 @@ def test_corrupt_observation_values_reported_once_replaced_and_measuring_continu
     capsys: pytest.CaptureFixture[str],
     raw_observation: str,
 ) -> None:
-    loop = TableModeLoop(tmp_path, monkeypatch, StubLauncher())
+    loop = ThreeClockLoop(tmp_path, monkeypatch, StubLauncher())
     loop.state_dir.mkdir(parents=True, exist_ok=True)
     (loop.state_dir / OBSERVATION_FILE).write_text(raw_observation, encoding="utf-8")
     loop.run(3)
@@ -557,7 +558,7 @@ def test_corrupt_observation_values_reported_once_replaced_and_measuring_continu
 def test_interrupted_write_followed_by_downtime_keeps_already_written_rows_valid(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    loop = TableModeLoop(tmp_path, monkeypatch, StubLauncher())
+    loop = ThreeClockLoop(tmp_path, monkeypatch, StubLauncher())
     loop.use_slots({"slot_id": "slot-1", "enabled": True}, {"slot_id": "slot-2", "enabled": True})
     loop.run(2)
     original_record = StageMetricsLog.record
@@ -571,13 +572,13 @@ def test_interrupted_write_followed_by_downtime_keeps_already_written_rows_valid
 
     loop.advance(LOOP_POLL_SECONDS)
     monkeypatch.setattr(StageMetricsLog, "record", kill_after_first_slot)
-    crashed = TableModeLoop(tmp_path, monkeypatch, StubLauncher())
+    crashed = ThreeClockLoop(tmp_path, monkeypatch, StubLauncher())
     crashed._now, crashed.sleep_clock, crashed.uptime_clock = loop.now, loop.sleep_clock, loop.uptime_clock
     crashed.use_slots({"slot_id": "slot-1", "enabled": True}, {"slot_id": "slot-2", "enabled": True})
     with pytest.raises(KeyboardInterrupt):
         crashed.run(1, "--once")
     monkeypatch.setattr(StageMetricsLog, "record", original_record)
-    restarted = TableModeLoop(tmp_path, monkeypatch, StubLauncher())
+    restarted = ThreeClockLoop(tmp_path, monkeypatch, StubLauncher())
     restarted._now = crashed.now + 3600.0
     restarted.sleep_clock = crashed.sleep_clock + 3600.0
     restarted.uptime_clock = crashed.uptime_clock + 3600.0
@@ -615,7 +616,7 @@ def test_each_measuring_error_family_is_logged_and_reads_as_missing(
     capsys: pytest.CaptureFixture[str],
     error: BaseException,
 ) -> None:
-    loop = TableModeLoop(tmp_path, monkeypatch, StubLauncher())
+    loop = ThreeClockLoop(tmp_path, monkeypatch, StubLauncher())
     calls = {"n": 0}
 
     def flaky_mono() -> float:

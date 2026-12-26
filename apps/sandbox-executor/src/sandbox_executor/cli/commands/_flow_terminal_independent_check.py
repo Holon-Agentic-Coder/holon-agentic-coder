@@ -8,7 +8,8 @@ from sandbox_executor.cli.commands._flow_terminal_acceptance_failure import (
 )
 from sandbox_executor.cli.commands._flow_terminal_gate import TerminalVerdict
 from sandbox_executor.cli.commands._flow_terminal_record import ACCEPTANCE_CRITERIA_NOT_PARSED
-from sandbox_executor.flow_limits import AWAITING_INDEPENDENT_CHECK_EXIT_CODE
+from sandbox_executor.exit_codes import AWAITING_INDEPENDENT_CHECK_EXIT_CODE
+from sandbox_executor.flow.review.acceptance_verdict import OPEN_FOR_PERSON_REASON
 from sandbox_executor.orchestration.flow_exit import AWAITING_INDEPENDENT_CHECK_STATUS
 
 _INDEPENDENT_CHECK_NEXT_ACTION = "run the independent acceptance check; do not merge before it has passed"
@@ -33,11 +34,20 @@ def verdict_status(verdict: TerminalVerdict) -> tuple[str, str]:
     return "ready", _INDEPENDENT_CHECK_NEXT_ACTION
 
 
+def has_unmet_criterion(acceptance: dict[str, Any]) -> bool:
+    open_for_person = {
+        box["text"]
+        for box in acceptance.get("boxes") or []
+        if str(box.get("reason", "")).startswith(OPEN_FOR_PERSON_REASON)
+    }
+    return any(text not in open_for_person for text in acceptance.get("unmet_boxes") or [])
+
+
 def _only_unchecked(acceptance: dict[str, Any]) -> bool:
     error = acceptance.get("error")
     if error == ACCEPTANCE_CRITERIA_NOT_PARSED:
         return True
-    return error == ACCEPTANCE_UNVERIFIED and not acceptance.get("unmet_boxes")
+    return error == ACCEPTANCE_UNVERIFIED and not has_unmet_criterion(acceptance)
 
 
 def unmet_acceptance_status(acceptance: dict[str, Any]) -> str:

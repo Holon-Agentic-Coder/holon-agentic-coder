@@ -7,7 +7,7 @@ from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 
-from sandbox_executor.orchestration import slot_running_time as srt
+import sandbox_executor.orchestration.slot_running_time as srt
 from sandbox_executor.orchestration.launch_ledger import IdleRecord, LaunchLedger
 from sandbox_executor.orchestration.slot_card_parking import SlotCardParking
 from sandbox_executor.orchestration.slot_exit_settlement import record_busy_slots
@@ -277,13 +277,14 @@ class SlotIdleTime:
             return replace(current, failed_intervals_from=prior_from, failed_intervals_mono=prior_mono)
         return current
 
-    def _pass_clock_snapshot(self) -> tuple[float, float | None, float | None, str | None]:
+    def _pass_clock_snapshot(self) -> tuple[float, float | None, float | None, str | None, bool]:
         ended_at = self._clock()
         mono_ended = self._clocks.read_monotonic() if self._clocks is not None else None
         mono_start = mono_ended if self._pass_start_mono is None else self._pass_start_mono
         self._pass_start_mono = None
         boot = self._clocks.read_boot_id() if self._clocks is not None else None
-        return ended_at, mono_start, mono_ended, boot
+        sleep_clock_available = self._clocks is None or self._clocks.monotonic is not None
+        return ended_at, mono_start, mono_ended, boot, sleep_clock_available
 
     def _observation(self, slot_pass: SlotPass, ledger: LaunchLedger, now: float) -> srt.SlotObservation:
         enabled_rows = tuple(row for row in slot_pass.rows if row.enabled)
@@ -307,11 +308,8 @@ class SlotIdleTime:
             for slot_id in free
         }
         running = {slot_id: entry.entry_id for slot_id, entry in slot_pass.running.items()}
-        disabled = tuple(
-            sorted(row.slot_id for row in slot_pass.rows if not row.enabled and row.slot_id not in slot_pass.running)
-        )
-        ended_at, mono_start, mono_ended, boot = self._pass_clock_snapshot()
-        sleep_clock_available = self._clocks is None or self._clocks.monotonic is not None
+        disabled = tuple(sorted({row.slot_id for row in slot_pass.rows if not row.enabled} - slot_pass.running.keys()))
+        ended_at, mono_start, mono_ended, boot, sleep_clock_available = self._pass_clock_snapshot()
         return srt.SlotObservation(
             now, ended_at, idle, running, mono_start, mono_ended, boot, None, disabled, None, sleep_clock_available
         )

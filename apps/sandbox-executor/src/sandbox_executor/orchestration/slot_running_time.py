@@ -11,7 +11,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
-from sandbox_executor.orchestration import stage_metrics as sm
+import sandbox_executor.orchestration.stage_metrics as sm
 from sandbox_executor.orchestration.slot_gate import replace_state_file
 from sandbox_executor.orchestration.slot_idle_causes import AWAITING_NEXT_PASS, documented_cause
 
@@ -127,10 +127,10 @@ def parsed_observation(raw: object) -> SlotObservation | None:
     t0, t1 = finite_float(raw.get("pass_time")), finite_float(raw.get("pass_ended_at"))
     idle, running = _text_map(raw.get("idle")), _text_map(raw.get("running"))
     disabled = _disabled_slots(raw.get("disabled"))
-    opt = [None if raw.get(k) is None else finite_float(raw.get(k)) for k in _OPTIONAL_FLOAT_KEYS]
+    opt = [finite_float(raw.get(k)) for k in _OPTIONAL_FLOAT_KEYS]
     bad_opt = any(raw.get(k) is not None and v is None for k, v in zip(_OPTIONAL_FLOAT_KEYS, opt, strict=True))
     boot_id, sleep_avail = raw.get("boot_id"), raw.get("sleep_clock_available", True)
-    bad_meta = (boot_id is not None and not isinstance(boot_id, str)) or not isinstance(sleep_avail, bool)
+    bad_meta = not isinstance(boot_id, str | None) or not isinstance(sleep_avail, bool)
     if t0 is None or t1 is None or idle is None or running is None or disabled is None or bad_opt or bad_meta:
         return None
     documented = {slot_id: documented_cause(cause) for slot_id, cause in idle.items()}

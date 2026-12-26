@@ -5,7 +5,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
-from sandbox_executor.orchestration import stage_metrics as sm
+import sandbox_executor.orchestration.stage_metrics as sm
 from sandbox_executor.orchestration.slot_idle_causes import IDLE_CAUSES, documented_cause
 from sandbox_executor.orchestration.slot_running_time import project_slot_time_rows
 
@@ -32,10 +32,8 @@ def _usable_number(row: dict[str, Any], field: str) -> float | None:
 
 def _group_totals(attempt_rows: list[dict[str, Any]]) -> dict[str, object]:
     settled = [row for row in attempt_rows if row.get(sm.TOKEN_DELTA_FIELD) is not True]
-    unmeasured = sum(
-        1 for row in attempt_rows if row.get("tokens_in") == sm.NOT_MEASURED or row.get("tokens_out") == sm.NOT_MEASURED
-    )
-    clean = sum(1 for row in settled if row.get("exit_class") in sm.CLEAN_EXIT_CLASSES)
+    unmeasured = sum(sm.NOT_MEASURED in (row.get("tokens_in"), row.get("tokens_out")) for row in attempt_rows)
+    clean = sum(row.get("exit_class") in sm.CLEAN_EXIT_CLASSES for row in settled)
     wall = {f: sum(v for r in attempt_rows if (v := _usable_number(r, f)) is not None) for f in _WALL_TIME_FIELDS}
     return {
         "attempts": len(settled),
@@ -43,7 +41,7 @@ def _group_totals(attempt_rows: list[dict[str, Any]]) -> dict[str, object]:
         **sm.int_counter_totals(attempt_rows, ("tokens_in", "tokens_out", "cached_tokens")),
         "unmeasured_attempts": unmeasured,
         "clean_finish_rate": round(clean / len(settled), 4) if settled else 0.0,
-        "review_iterations": sum(1 for row in settled if row.get("stage") == "review"),
+        "review_iterations": sum(row.get("stage") == "review" for row in settled),
         **wall,
     }
 
@@ -292,21 +290,24 @@ def _slot_time_summary(
         _, all_markers = _failure_markers(rows)
         recorded = [
             s
-            for r in rows
-            if r.get("kind") in (sm.SLOT_RUNNING_ROW, sm.SLOT_IDLE_ROW) and (s := _row_span(r)) and s[1] > s[0]
+            for kind in (sm.SLOT_RUNNING_ROW, sm.SLOT_IDLE_ROW)
+            for spans in _spans_by_slot(rows, kind).values()
+            for s in spans
         ]
-        raw_gaps = [s for r in _timed_rows(rows, sm.ORCHESTRATOR_GAP_ROW) if (s := _row_span(r)) is not None]
+        raw_gaps = [(float(r["started_at"]), float(r["ended_at"])) for r in _timed_rows(rows, sm.ORCHESTRATOR_GAP_ROW)]
         trimmed_gaps = _trim_gaps_after_recorded(_truncate_at_markers(raw_gaps, all_markers), recorded)
         gap_spans, window_seconds = _clip_spans(trimmed_gaps, w_start, w_end), w_end - w_start
         per_slot = _per_slot_time(rows, attempt_rows, (w_start, w_end), gap_spans, log_covers_start=not starts_after)
     else:
         gap_spans, window_seconds, per_slot = [], 0.0, {}
-    incomplete = (
-        ctx.unreadable
-        or ctx.malformed_lines > 0
-        or starts_after
-        or _has_missing_row_in_window(rows, w_start, w_end)
-        or any(totals["missing_seconds"] > 0.0 for totals in per_slot.values())
+    incomplete = any(
+        (
+            ctx.unreadable,
+            ctx.malformed_lines > 0,
+            starts_after,
+            _has_missing_row_in_window(rows, w_start, w_end),
+            any(totals["missing_seconds"] > 0.0 for totals in per_slot.values()),
+        )
     )
     return {
         "incomplete": incomplete,

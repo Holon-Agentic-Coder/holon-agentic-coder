@@ -9,11 +9,12 @@ from sandbox_executor.flow.review.approval_revision import _approval_counts
 from sandbox_executor.flow.review.loop_runtime import _LoopRuntime
 from sandbox_executor.flow.review.loop_state import _ReviewLoopState
 from sandbox_executor.launcher.role_model_env import env_with_role_model
+from sandbox_executor.review_isolation_failure import CONCURRENT_ISOLATION_PREFIX, is_isolation_failure_reason
 
 _STALL_STOP_KEY = "review_stall_stop"
 _STALL_REASON_MARKERS = ("stall budget of", "exceeded")
 _FAILED_STATUS = "FAILED"
-_ISOLATION_FAILURE_PREFIX = "isolation from concurrent reviewers could not be guaranteed"
+_ISOLATION_FAILURE_PREFIX = CONCURRENT_ISOLATION_PREFIX
 
 
 def _every_reviewer_stalled(reviewers: list[Any]) -> bool:
@@ -48,13 +49,18 @@ def _flow_model_stall_seconds(context: FlowContext) -> float:
 def _failed_isolation(reviewer: Any) -> bool:
     status = str(getattr(reviewer, "status", "") or "")
     reason = str(getattr(reviewer, "failure_reason", "") or "")
-    return status == _FAILED_STATUS and reason.startswith(_ISOLATION_FAILURE_PREFIX)
+    return status == _FAILED_STATUS and is_isolation_failure_reason(reason)
 
 
 def _isolation_failure_message(unisolated: list[Any], reviewer_count: int) -> str:
     reason = str(getattr(unisolated[0], "failure_reason", "") or "")
+    if reason.startswith(f"{CONCURRENT_ISOLATION_PREFIX}: "):
+        return (
+            f"{len(unisolated)} of {reviewer_count} reviewers could not get an isolated copy, so this round is not "
+            f"counted and the flow is resumable: {reason}"
+        )
     return (
-        f"{len(unisolated)} of {reviewer_count} reviewers could not get an isolated copy, so this round is not "
+        f"{len(unisolated)} of {reviewer_count} reviewers could not be isolated, so this round is not "
         f"counted and the flow is resumable: {reason}"
     )
 

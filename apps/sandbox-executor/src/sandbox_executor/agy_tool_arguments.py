@@ -6,7 +6,7 @@ from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 COMMAND_KEYS = ("command", "cmd", "CommandLine", "command_line")
-FILE_KEYS = ("path", "file_path", "target_file", "TargetFile", "AbsolutePath", "filename")
+FILE_KEYS = ("path", "Path", "file_path", "target_file", "TargetFile", "AbsolutePath", "filename")
 _FILE_COLLECTIONS = ("files", "paths", "changes")
 _ARG_CONTAINERS = ("input", "parameters", "arguments", "args", "params", "tool_input")
 _NESTED_ENVELOPES = ("tool_info", "function", "tool_call", "call")

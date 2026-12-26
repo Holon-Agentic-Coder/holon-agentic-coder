@@ -28,7 +28,7 @@ def written_rows(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
 
 
 def _guard(monkeypatch: pytest.MonkeyPatch, declared: TouchSet | None, intent_data: dict, changed: list[str]):
-    monkeypatch.setattr(touch_set_guard, "read_plan_touch_set", lambda worktree, plan_branch: declared)
+    monkeypatch.setattr(touch_set_guard, "_resolve_effective_touch_set", lambda ctx, head_ref=None: declared)
     context = FlowContext(target_worktree=".", plan_branch="I-100-own/P-101-x/_", intent_data=intent_data)
     return touch_set_guard.touch_set_violation_result(
         context, "2026-11-20T00:00:00Z", SUMMARY_ROW, changed, BASE_PAYLOAD

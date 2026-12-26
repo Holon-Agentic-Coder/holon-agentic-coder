@@ -200,7 +200,7 @@ def test_all_met_boxes_tick_issue_post_resolution_comment_and_mark_ready(
     assert "`abc1234`" in comment_body
     assert "<!-- holon-acceptance-sync:pr-42 -->" in comment_body
     assert len(gh.pr_comments) == 1
-    assert "Terminal gate passed" in gh.pr_comments[0]
+    assert "Flow finished" in gh.pr_comments[0]
     assert notices == [("demo-acceptance", 42)]
     state = json.loads(Path(result["state_file"]).read_text(encoding="utf-8"))
     assert state["status"] == "ready"
@@ -232,7 +232,7 @@ def test_unmet_box_rewrites_closes_to_refs_names_it_on_the_issue_and_still_repor
     )
     assert "Refs #1502" in gh.pr_body
     assert "Closes #1502" not in gh.pr_body
-    assert len(gh.pr_comments) == 1 and "Terminal gate passed" in gh.pr_comments[0]
+    assert len(gh.pr_comments) == 1 and "Flow finished" in gh.pr_comments[0]
     assert notices == [("demo-acceptance", 42)]
     state = json.loads(Path(result["state_file"]).read_text(encoding="utf-8"))
     assert state["status"] == "ready"

@@ -136,8 +136,8 @@ def test_a_ready_run_exits_zero_writes_the_state_file_and_posts_the_ready_commen
     assert len(lines) == 1
     assert lines[0].endswith("ready")
     body = _comment_body(gh)
-    assert "Terminal gate passed" in body
-    assert "Do not merge before the independent acceptance check" in body
+    assert "Flow finished" in body
+    assert "independent acceptance check is still open: do not merge yet" in body
     assert _HEAD_SHA in body
     assert "supersedes" in body
     assert f"<!-- holon-pr-ready:{_HEAD_SHA} -->" in body

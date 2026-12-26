@@ -12,8 +12,7 @@ try:
 except ImportError:
     fcntl = None  # type: ignore[assignment]
 
-from sandbox_executor.flow_limits import LIMIT_PARKED_EXIT_CODE
-from sandbox_executor.orchestration.flow_exit import FINISHED_FLOW_EXIT_CODES
+from sandbox_executor.flow_limits import FINISHED_FLOW_EXIT_CODES, LIMIT_PARKED_EXIT_CODE
 
 RUN_ROWS_FILENAME = "runs.jsonl"
 RUN_ROWS_LOCK_FILENAME = "runs.lock"

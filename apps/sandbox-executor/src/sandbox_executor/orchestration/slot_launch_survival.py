@@ -2,7 +2,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from sandbox_executor.orchestration.flow_exit import FINISHED_FLOW_CLASSES, FINISHED_FLOW_EXIT_CODES, classify_flow_exit
+from sandbox_executor.flow_limits import FINISHED_FLOW_EXIT_CODES
+from sandbox_executor.orchestration.flow_exit import FINISHED_FLOW_CLASSES, classify_flow_exit
 
 
 def launch_survived(exit_code: int | None, flow_state: dict[str, Any] | None, freshly_written: bool) -> bool:

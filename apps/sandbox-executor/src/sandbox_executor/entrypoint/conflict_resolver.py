@@ -139,17 +139,6 @@ def build_prompt(repo_dir: str, request: ResolverInput, decision_file: str) -> s
     return render_placeholders(template, values)
 
 
-def _turn_result_of(outcome: Any, code: int) -> TurnResult:
-    if isinstance(outcome, TurnResult):
-        return outcome
-    return TurnResult(
-        returncode=code,
-        stdout=getattr(outcome, "stdout", "") or "",
-        stderr=getattr(outcome, "stderr", "") or "",
-        breach=None,
-    )
-
-
 def run_agent_turn(repo_dir: str, runner_name: str, model: str, prompt: str) -> Verdict | None:
     with delivered_prompt(get_runner(runner_name), model, prompt) as delivery:
         if delivery is None:
@@ -161,18 +150,16 @@ def run_agent_turn(repo_dir: str, runner_name: str, model: str, prompt: str) -> 
             watch_tree=repo_dir,
             **delivery.run_turn_kwargs,
         )
-    output = f"{getattr(outcome, 'stdout', '') or ''}\n{getattr(outcome, 'stderr', '') or ''}"
+    stdout, stderr = getattr(outcome, "stdout", "") or "", getattr(outcome, "stderr", "") or ""
+    output = f"{stdout}\n{stderr}"
     breach = getattr(outcome, "breach", None)
     code = getattr(outcome, "returncode", getattr(outcome, "exit_code", 0))
     if breach is not None:
         return Verdict(AGENT_FAILED, reason=f"agent turn timed out: {breach}", output_tail=bounded_output_tail(output))
     if code != 0:
-        cause = rendered_quota_cause(_turn_result_of(outcome, code), datetime.now(UTC))
-        if cause:
-            label = f"exited with code {code} ({cause})"
-        else:
-            start_error = getattr(outcome, "start_error", None)
-            label = f"exited with code {code} ({start_error})" if start_error else f"exited with code {code}"
+        failed_turn = TurnResult(returncode=code, stdout=stdout, stderr=stderr)
+        cause = rendered_quota_cause(failed_turn, datetime.now(UTC)) or getattr(outcome, "start_error", None)
+        label = f"exited with code {code} ({cause})" if cause else f"exited with code {code}"
         return Verdict(AGENT_FAILED, reason=f"agent turn {label}", output_tail=bounded_output_tail(output))
     return None
 

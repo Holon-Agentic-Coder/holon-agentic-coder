@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import json
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -14,6 +15,10 @@ from sandbox_executor.quota_park import PARKED_QUOTA, REVIEW_STAGE, QuotaStop, r
 from sandbox_executor.turns import TurnResult
 
 pytestmark = pytest.mark.usefixtures("isolated_cooldown_and_discovery")
+
+SESSION_LIMIT = "You've hit your session limit"
+MODEL_LIMIT = "You've reached your Fable 5 limit"
+UNRELATED_ERROR = "fatal: unexpected crash"
 
 
 class _FakeRunner:
@@ -74,16 +79,17 @@ def test_resolver_agent_classifies_model_scoped_rate_limit_with_reset(
 def test_resolver_agent_takes_a_session_limit_in_the_error_text_for_an_account_limit_and_not_one_in_the_reply(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    stopped_turn = TurnResult(returncode=1, stderr="You've hit your session limit")
+    stopped_turn = TurnResult(returncode=1, stderr=SESSION_LIMIT)
 
     with pytest.raises(ResolverTurnError) as stopped:
         _run_agent_with_turn(tmp_path, monkeypatch, stopped_turn)
 
     assert stopped.value.quota_stop == QuotaStop(account_wide=True)
     assert stopped.value.quota_cause == "quota: account-wide"
+    assert "usage limit reached" in str(stopped.value)
     assert read_quota_stop(str(stopped.value)) == QuotaStop(account_wide=True)
 
-    mentioning_turn = TurnResult(returncode=1, stdout="You've hit your session limit")
+    mentioning_turn = TurnResult(returncode=1, stdout=SESSION_LIMIT)
 
     with pytest.raises(ResolverTurnError) as mentioned:
         _run_agent_with_turn(tmp_path, monkeypatch, mentioning_turn)
@@ -91,6 +97,29 @@ def test_resolver_agent_takes_a_session_limit_in_the_error_text_for_an_account_l
     assert mentioned.value.quota_stop is None
     assert mentioned.value.quota_cause is None
     assert read_quota_stop(str(mentioned.value)) is None
+
+
+@pytest.mark.parametrize("quoted", [SESSION_LIMIT, MODEL_LIMIT, "Claude usage limit reached", "429 rate limit reached"])
+@pytest.mark.parametrize(
+    "turn_of",
+    [
+        lambda quoted: TurnResult(returncode=1, stdout=f"{quoted}\nthe fix is half done", stderr=UNRELATED_ERROR),
+        lambda quoted: TurnResult(returncode=1, stderr=f"E   {quoted}\n{UNRELATED_ERROR}"),
+        lambda quoted: TurnResult(returncode=1, stdout=f"The finding says: {quoted}", stderr=UNRELATED_ERROR),
+    ],
+    ids=["earlier-reply-line", "earlier-error-line", "final-reply-line"],
+)
+def test_resolver_agent_that_quotes_a_limit_is_an_ordinary_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, turn_of: Callable[[str], TurnResult], quoted: str
+) -> None:
+    with pytest.raises(ResolverTurnError, match="exited with code 1 after") as caught:
+        _run_agent_with_turn(tmp_path, monkeypatch, turn_of(quoted))
+
+    err = caught.value
+    assert err.quota_stop is None
+    assert err.quota_cause is None
+    assert read_quota_stop(str(err)) is None
+    assert quoted in err.output_tail
 
 
 def test_resolver_agent_leaves_non_quota_failure_unclassified(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -279,3 +308,40 @@ def test_resolver_mode_omits_quota_fields_on_generic_failure(tmp_path: Path, mon
     assert "quota_park" not in outcome
     assert "model_step_downs" not in outcome
     assert read_quota_stop(outcome["error"]) is None
+
+
+def test_resolver_park_line_names_a_time_zone_that_cannot_be_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    session_limit = TurnResult(returncode=1, stderr=f"{SESSION_LIMIT} - resets 5:40pm (IST)")
+    args, result_file = _setup_resolver_mode(tmp_path, monkeypatch, {"claude-opus-5-5": session_limit}, [])
+
+    with pytest.raises(SystemExit):
+        _run_resolver_mode(args, str(tmp_path), "feature", "claude-agent", "claude-opus-5-5")
+
+    park_line = next(line for line in capsys.readouterr().err.splitlines() if PARKED_QUOTA in line)
+    assert park_line.endswith("is out of quota; unknown timezone 'IST' (no reset time could be read).")
+    assert json.loads(result_file.read_text(encoding="utf-8"))["quota_park"]["unknown_zone"] == "IST"
+
+
+@pytest.mark.parametrize(
+    ("limit", "line_start"),
+    [
+        pytest.param(MODEL_LIMIT, "Quota step-down:", id="model"),
+        pytest.param(SESSION_LIMIT, "Account limit:", id="account"),
+    ],
+)
+def test_resolver_step_down_line_names_a_time_zone_that_cannot_be_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], limit: str, line_start: str
+) -> None:
+    stopped = TurnResult(returncode=1, stderr=f"{limit} - resets 5:40pm (IST)")
+    models = ("claude-opus-5-5", "claude-sonnet-4-6", "claude-haiku-4-5")
+    args, _result_file = _setup_resolver_mode(tmp_path, monkeypatch, dict.fromkeys(models, stopped), [])
+
+    with pytest.raises(SystemExit):
+        _run_resolver_mode(args, str(tmp_path), "feature", "claude-agent", "claude-opus-5-5")
+
+    stderr = capsys.readouterr().err
+    step_down_line = next(line for line in stderr.splitlines() if line.startswith(line_start))
+    assert "(unknown timezone 'IST' (no reset time could be read))" in step_down_line
+    assert "no reset time was named" not in stderr

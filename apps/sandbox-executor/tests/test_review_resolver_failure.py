@@ -558,8 +558,9 @@ def test_a_resolver_turn_on_a_session_limit_fails_and_names_the_usage_limit(tmp_
     from sandbox_executor.entrypoint.review_loop_resolver import ResolverTurnError
 
     with pytest.raises(ResolverTurnError, match="quota: account-wide") as caught:
-        _resolver_turn(tmp_path, 1, stderr="You've hit your session limit")
+        _resolver_turn(tmp_path, 1, stderr=SESSION_LIMIT)
 
+    assert "usage limit reached" in str(caught.value)
     assert "session limit" in caught.value.output_tail
 
 

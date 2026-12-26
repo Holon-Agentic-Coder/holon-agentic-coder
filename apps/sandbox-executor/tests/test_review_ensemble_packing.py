@@ -5,7 +5,6 @@ import subprocess
 from pathlib import Path
 
 import pytest
-
 from sandbox_executor import review_ensemble_packing as packing
 from sandbox_executor.git import GitCommandError, run_git
 
@@ -39,9 +38,7 @@ def _all_objects(repo: Path) -> set[str]:
     return {line for line in output.splitlines() if line}
 
 
-def test_pack_skips_when_loose_objects_at_or_below_threshold(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_pack_skips_when_loose_objects_at_or_below_threshold(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     repo = tmp_path / "repo"
     _init_repo(repo, commits=2)
     loose = packing.count_loose_objects(str(repo))

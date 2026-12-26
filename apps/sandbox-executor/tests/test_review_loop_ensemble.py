@@ -478,6 +478,7 @@ def test_in_process_ensemble_records_copy_seconds_in_step_timings(tmp_path):
     from dataclasses import replace
 
     from sandbox_executor.flow import run_review_loop
+
     from tests.review_fakes import FakeEnsemble, clean_reviewer
 
     reviewers = [replace(clean_reviewer(i), copy_seconds=0.25 * i) for i in (1, 2, 3)]

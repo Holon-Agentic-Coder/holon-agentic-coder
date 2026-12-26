@@ -63,31 +63,27 @@ def _strip_ref_prefix(name: str) -> str:
     return cleaned.strip("/")
 
 
+def _direct_parent_branches(raw: str) -> list[str]:
+    bare = bare_branch(raw)
+    parent, _plan_id = split_plan_branch(bare)
+    stripped = _CHILD_SUFFIX_RE.sub("", bare)
+    candidates = [bare, plan_branch_of(bare), parent, stripped]
+    if "/" in bare:
+        head = bare.rsplit("/", 1)[0]
+        if head.split("/", 1)[0].startswith(("I-", "P-", "E-")):
+            candidates.append(head)
+    return [candidate for candidate in candidates if candidate]
+
+
 def _ancestor_branch_names(branch: str) -> set[str]:
     names: set[str] = set()
     queue = [branch]
     while queue:
-        current = queue.pop()
-        raw = _strip_ref_prefix(current)
+        raw = _strip_ref_prefix(queue.pop())
         if not raw or raw in names:
             continue
         names.add(raw)
-        bare = bare_branch(raw)
-        if bare and bare not in names:
-            queue.append(bare)
-        plan = plan_branch_of(bare)
-        if plan and plan not in names:
-            queue.append(plan)
-        parent, _plan_id = split_plan_branch(bare)
-        if parent and parent not in names:
-            queue.append(parent)
-        stripped = _CHILD_SUFFIX_RE.sub("", bare)
-        if stripped and stripped != bare and stripped not in names:
-            queue.append(stripped)
-        if "/" in bare:
-            head = bare.rsplit("/", 1)[0]
-            if head and head not in names and head.split("/", 1)[0].startswith(("I-", "P-", "E-")):
-                queue.append(head)
+        queue.extend(candidate for candidate in _direct_parent_branches(raw) if candidate not in names)
     return names
 
 

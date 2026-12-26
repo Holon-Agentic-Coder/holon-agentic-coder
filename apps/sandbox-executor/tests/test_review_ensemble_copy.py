@@ -9,7 +9,6 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
-
 from sandbox_executor.git import GitCommandError, run_git
 from sandbox_executor.review_ensemble_copy import (
     COPY_MAX_ATTEMPTS,

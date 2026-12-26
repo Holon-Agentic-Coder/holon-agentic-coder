@@ -442,5 +442,8 @@ def test_copy_timeout_after_retries_reports_attempts_and_is_not_counted(
     assert state.iteration == 2
     assert rt.counted_passes == 0
     assert state.infra_error is not None
-    assert "3 of 3 reviewers could not get an isolated copy, so this round is not counted and the flow is resumable:" in state.infra_error
+    assert (
+        "3 of 3 reviewers could not get an isolated copy, so this round is not counted and the flow is resumable:"
+        in state.infra_error
+    )
     assert "copy timed out after 3 attempts" in state.infra_error

@@ -46,6 +46,9 @@ def pack_loose_objects_if_needed(
     timeout: int = PACK_TIMEOUT_SECONDS,
 ) -> bool:
     try:
+        # why: non-git scratch directories in unit tests have no shared repository to pack.
+        if run_git(["rev-parse", "--git-dir"], cwd=repo_dir, check=False).returncode != 0:
+            return False
         loose_before = count_loose_objects(repo_dir)
     except (GitCommandError, TimeoutError, OSError, RuntimeError, ValueError) as error:
         logger.warning(

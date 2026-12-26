@@ -8,6 +8,7 @@ from sandbox_executor.calibration_outcome import (
     has_delivered,
     has_unresolved_failure,
     latest_row_per_execution,
+    without_superseded_refusals,
 )
 from sandbox_executor.calibration_rows import is_execution_row
 from sandbox_executor.plan_paths import plan_branch_of
@@ -34,14 +35,12 @@ def is_matching_record(record: dict[str, Any], execution_id: str, plan_branch: s
 def dual_ev_rows(
     records: list[dict[str, Any]], execution_id: str, plan_branch: str
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    matching = [
-        r for r in records if is_matching_record(r, execution_id, plan_branch) and is_execution_row(r, execution_id)
-    ]
+    plan_rows = [r for r in records if is_matching_record(r, execution_id, plan_branch)]
+    matching = without_superseded_refusals([r for r in plan_rows if is_execution_row(r, execution_id)], plan_rows)
     if not matching:
         matching = [r for r in records if r.get("entry_type", "summary") == "summary" and is_execution_row(r)]
     execution_rows = latest_row_per_execution(matching)
-    plan_rows = [r for r in records if is_matching_record(r, execution_id, plan_branch)] or execution_rows
-    return execution_rows, plan_rows
+    return execution_rows, plan_rows or execution_rows
 
 
 def evaluate_dual_ev_outcomes(

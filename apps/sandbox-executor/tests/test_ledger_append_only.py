@@ -384,16 +384,16 @@ class TestAppendOnlyResolution:
         expected = [BASE_ROW, OURS_ROW, *THEIRS_ROWS, '{"execution_id":"E-next"}']
         assert ledger.read_text(encoding="utf-8") == "\n".join(expected) + "\n"
 
-    def test_stage_precheck_resolves_marker_conflict_without_staging(self, tmp_path: Path, fake_git: FakeGit) -> None:
+    def test_stage_precheck_stops_on_markers_without_index_stages(self, tmp_path: Path, fake_git: FakeGit) -> None:
         ledger = tmp_path / "holon-knowledge" / "ledger" / "executions.jsonl"
         ledger.parent.mkdir(parents=True)
         ledger.write_text(_conflicted(), encoding="utf-8")
         fake_git.porcelain = "UU holon-knowledge/ledger/executions.jsonl\n"
 
-        result = flow.check_and_resolve_stage_conflicts(str(tmp_path), stage_name="execute")
+        with pytest.raises(flow.ConflictResolutionError, match=r"holon-knowledge/ledger/executions\.jsonl refused"):
+            flow.check_and_resolve_stage_conflicts(str(tmp_path), stage_name="execute")
 
-        assert result["resolved_ledgers"] == ["holon-knowledge/ledger/executions.jsonl"]
-        assert ledger.read_text(encoding="utf-8").startswith(f"{BASE_ROW}\n{OURS_ROW}\n")
+        assert ledger.read_text(encoding="utf-8") == _conflicted()
         assert fake_git.ledger_adds() == []
 
 
@@ -424,13 +424,13 @@ class TestPrePushMerge:
         host, origin, _ = seeded_repos
         ledger = self._branch_with_intent_row(host)
         main_row = '{"slug":"main-row","created_at":"2026-10-30"}\n'
-        main_intents = self._advance_main(host, origin, tmp_path, "holon-knowledge/ledger/intents.jsonl", main_row)
+        self._advance_main(host, origin, tmp_path, "holon-knowledge/ledger/intents.jsonl", main_row)
 
         ok, msg = sync_and_reconcile_pre_push(str(host), target_branch="main")
 
         assert ok, msg
-        # why: the older branch row is the only addition and lands before every main row
-        assert ledger.read_bytes() == b'{"slug":"branch-row","created_at":"2026-09-01"}\n' + main_intents
+        # why: merge base rows stay in place on both sides, so the newer main row lands after the branch row
+        assert ledger.read_bytes() == _origin_ledger(host, "HEAD^1", "intents") + main_row.encode()
         assert _git(host, "status", "--porcelain", "--untracked-files=no") == ""
 
     def test_clean_merge_leaves_ledgers_as_git_merged_them(self, seeded_repos, tmp_path: Path) -> None:
@@ -454,7 +454,7 @@ class TestPrePushMerge:
         self._branch_with_intent_row(host)
         self._advance_main(host, origin, tmp_path, "holon-knowledge/ledger/intents.jsonl", '{"slug":"main-row"}\n')
         head = _git(host, "rev-parse", "HEAD")
-        monkeypatch.setattr(reconcile_module, "assert_resolution_keeps_rows", _report_resolution_rewrite)
+        monkeypatch.setattr(executor_module.pre_push_ledger, "resolve_ledger_conflicts", _report_resolution_rewrite)
 
         with pytest.raises(LedgerRewriteError):
             sync_and_reconcile_pre_push(str(host), target_branch="main")

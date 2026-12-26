@@ -5,9 +5,9 @@ from typing import Any
 
 import pytest
 import sandbox_executor.flow.admission as admission
+from sandbox_executor.excluded_paths import excluded_file_refusals
 from sandbox_executor.flow import FlowStage, PipelineEngine, StageStatus, run_intent_stage, run_plan_stage
 from sandbox_executor.flow.stages.plan_resume import _intent_scope_mismatch
-from sandbox_executor.flow.stages.plan_scope_exclusion import _excluded_path_refusals
 from sandbox_executor.flow.stages.plan_scope_guard import (
     _PLAN_SCOPE_MISMATCH,
     PLAN_SCOPE_VIOLATION,
@@ -612,5 +612,5 @@ def test_run_plan_stage_refuses_directory_entry_without_recorded_expansion(flow_
 
 def test_excluded_path_refusals_skip_a_path_the_intent_scope_names() -> None:
     intent = {"scope": ["lib/extra.py"], "out_of_scope": ["lib/"], "reserved": ["lib/other.py"]}
-    refusals = _excluded_path_refusals(intent, ["lib/extra.py", "lib/other.py"])
+    refusals = excluded_file_refusals(intent, ["lib/extra.py", "lib/other.py"])
     assert refusals == {"lib/other.py": "lib/other.py matched the intent's out_of_scope list; excluded by the intent"}

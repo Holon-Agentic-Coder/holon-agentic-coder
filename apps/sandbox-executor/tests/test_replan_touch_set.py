@@ -6,8 +6,13 @@ from functools import partial
 import pytest
 from sandbox_executor.budgets import MAX_REPLAN_ATTEMPTS
 from sandbox_executor.entrypoint import planner
+from sandbox_executor.excluded_paths import excluded_file_refusals
 from sandbox_executor.flow import FlowContext
-from sandbox_executor.flow.stages.touch_set_guard import _resolve_effective_touch_set, touch_set_replan_feedback
+from sandbox_executor.flow.stages.touch_set_guard import (
+    _excluded_change_replan_feedback,
+    _resolve_effective_touch_set,
+    touch_set_replan_feedback,
+)
 from sandbox_executor.intent_payload_rules import scope_path
 from sandbox_executor.module_budget_guard import MODULE_BUDGET_CONFIG
 from sandbox_executor.replan_touch_set import scope_files_to_keep, violated_files_in_feedback
@@ -247,6 +252,25 @@ def test_field_adds_the_budget_configuration_when_the_intent_quotes_the_maintain
     feedback = violation_feedback([MODULE_BUDGET_CONFIG])
     assert planner._touch_set_field(plan, intent, replan_feedback=feedback) == rows("src/a.py", MODULE_BUDGET_CONFIG)
     assert f"{NOTE_PREFIX} {MODULE_BUDGET_CONFIG}" in capsys.readouterr().err
+
+
+def excluded_change_feedback(path: str) -> str:
+    refusals = excluded_file_refusals({"reserved": [path]}, [path])
+    return _excluded_change_replan_feedback(PLAN_BRANCH, refusals, 1)
+
+
+def test_parser_reads_no_file_from_the_excluded_change_feedback():
+    feedback = excluded_change_feedback("lib/extra.py")
+    assert "lib/extra.py matched the intent's reserved list; excluded by the intent" in feedback
+    assert violated_files_in_feedback(feedback) == []
+
+
+def test_field_never_adds_the_excluded_file_after_excluded_change_feedback(tmp_path, capsys):
+    plan = plan_with_touch_set(tmp_path, "src/a.py")
+    intent = {"scope": ["src/b.py"], "reserved": ["lib/extra.py"]}
+    feedback = excluded_change_feedback("lib/extra.py")
+    assert planner._touch_set_field(plan, intent, replan_feedback=feedback) == rows("src/a.py")
+    assert capsys.readouterr().err == ""
 
 
 PLAN_LISTING_ONE_FILE = VALID_PLAN + "\n## Touch Set\n\n- `src/a.py`\n"

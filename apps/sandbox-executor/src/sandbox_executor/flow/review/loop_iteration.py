@@ -23,12 +23,12 @@ from sandbox_executor.flow.review.budget_window import _can_continue_review_loop
 from sandbox_executor.flow.review.ci_failure_routing import apply_last_classification, baseline_block_of
 from sandbox_executor.flow.review.ci_inspection import inspect_ci
 from sandbox_executor.flow.review.ci_noise_rerun import rerun_noise_once
-from sandbox_executor.flow.review.ci_unchanged_guard import _evaluate_iteration_exit
 from sandbox_executor.flow.review.ensemble import _dispatch_review_ensemble, _resolve_reviewed_target
 from sandbox_executor.flow.review.iteration_attribution import _attributed_iteration, _reviewer_ensemble_phase
 from sandbox_executor.flow.review.iteration_ids import build_iteration_execution_id
 from sandbox_executor.flow.review.ledger_commit import _advance_past_ledger_commit, _commit_pending_ledger_rows
 from sandbox_executor.flow.review.loop_concurrency import _bound_iteration_ensemble
+from sandbox_executor.flow.review.loop_exit import _evaluate_loop_exit
 from sandbox_executor.flow.review.loop_iteration_events import _mergeability_probe
 from sandbox_executor.flow.review.loop_resolver_step import _carried_pass_after_redecision, _run_resolver_step
 from sandbox_executor.flow.review.loop_runtime import _build_iteration_action_record, _LoopRuntime
@@ -335,7 +335,7 @@ def _run_iteration_loop(rt: _LoopRuntime, state: loop_state._ReviewLoopState) ->
             ci_finding = _inspect_ci_and_record_gates(rt, state, iteration_timer, reviewer_objected)
             _record_reused_pass_count(rt, state, prior_counted)
             iteration_breached = _record_iteration_ledger(rt, state, ci_finding, iteration_timer)
-            exit_decision = _evaluate_iteration_exit(rt, state, iteration_breached, iteration_timer)
+            exit_decision = _evaluate_loop_exit(rt, state, iteration_breached, iteration_timer)
             if exit_decision.should_break:
                 rt.context.review_scope_paths = [] if exit_decision.clear_scope_paths else rt.context.review_scope_paths
                 rt.context.log(exit_decision.log_message)

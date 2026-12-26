@@ -19,6 +19,8 @@ from sandbox_executor.entrypoint.test_failure_classify import (
     rerun_ids_command,
 )
 
+BASE_TEST_SECONDS_BUDGET = 600.0
+STOPPED_BY_BUDGET = f"stopped by the {BASE_TEST_SECONDS_BUDGET:.0f} seconds budget"
 UNCHANGED_EXIT_CODES = (0, PYTEST_NO_TESTS_COLLECTED)
 CASE_FAILURE_EXIT_CODE = 1
 COLLECTION_ERROR_EXIT_CODE = 2
@@ -35,6 +37,7 @@ class PlanTipVerdicts:
     changed: tuple[str, ...] = ()
     uncomparable: tuple[str, ...] = ()
     stopped: tuple[str, ...] = ()
+    collection_errors: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -54,6 +57,16 @@ def named_by(case: str, reported_ids: Iterable[str]) -> bool:
 def on_run_path(failed_id: str, run_path: str) -> str:
     _file_part, separator, node = failed_id.partition(NODE_SEPARATOR)
     return f"{run_path}{separator}{node}"
+
+
+def failing_run_ids(result: subprocess.CompletedProcess[str], run_path: str) -> tuple[str, ...]:
+    output = "\n".join(part for part in (result.stdout, result.stderr) if part)
+    run_name = os.path.basename(run_path)
+    return tuple(
+        on_run_path(failed_id, run_path)
+        for failed_id in failed_test_ids(output)
+        if os.path.basename(failed_id.partition(NODE_SEPARATOR)[0]) == run_name
+    )
 
 
 def rebased_onto(reported_ids: Iterable[str], cases: Iterable[str]) -> tuple[str, ...]:
@@ -161,7 +174,7 @@ class PlanTipComparison:
         if absent_at_plan_tip(result):
             return compared_one_by_one(original_ids, plan_tip_run, self.out_of_time)
         if errored_for_the_whole_file(result):
-            return PlanTipVerdicts()
+            return PlanTipVerdicts(collection_errors=original_ids)
         if failed_without_a_verdict(result):
             # why: an internal error or an unparsed failure proves nothing, so every case stays listed.
             return PlanTipVerdicts(original_ids)

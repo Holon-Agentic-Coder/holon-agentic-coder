@@ -152,7 +152,7 @@ def test_models_json_schema(capsys: pytest.CaptureFixture[str]) -> None:
     claude_entries = [entry for entry in data if entry["runner"] == "claude-agent"]
     assert [entry["canonical_model"] for entry in claude_entries[:2]] == [
         "claude-fable-5-2",
-        "claude-opus-5-5",
+        "claude-opus-5-6",
     ]
     assert claude_entries[0]["aliases"] == ["fable", "claude-fable"]
     assert claude_entries[1]["aliases"] == ["opus", "claude-opus"]
@@ -251,8 +251,8 @@ def test_doctor_invalid_model_suggests_holon_models(capsys: pytest.CaptureFixtur
     captured = capsys.readouterr()
     assert "Unrecognised model 'unsupported-model-xyz' for claude-agent" in captured.err
     assert (
-        "Supported models for claude-agent: claude-fable-5-2, claude-opus-5-5, claude-sonnet-4-6, claude-haiku-4-5."
-        in captured.err
+        "Supported models for claude-agent: claude-fable-5-2, claude-opus-5-6, claude-opus-5-5, claude-sonnet-4-6, "
+        "claude-haiku-4-5." in captured.err
     )
     assert "Run 'holon models --agent claude' to inspect supported models and effort levels." in captured.err
 
@@ -286,11 +286,11 @@ def test_normalise_model_and_effort_coordination() -> None:
     assert effort == "low"
 
     model, effort = normalise_model_and_effort("claude", "opus", None)
-    assert model == "claude-opus-5-5"
+    assert model == "claude-opus-5-6"
     assert effort is None
 
     model, effort = normalise_model_and_effort("claude", "claude-opus", None)
-    assert model == "claude-opus-5-5"
+    assert model == "claude-opus-5-6"
     assert effort is None
 
     model, effort = normalise_model_and_effort("claude", "fable", None)

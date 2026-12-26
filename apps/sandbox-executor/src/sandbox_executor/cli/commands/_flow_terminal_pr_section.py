@@ -3,18 +3,14 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from sandbox_executor.cli.commands._flow_terminal_evidence import (
-    ATTESTED_REASON,
-    UNVERIFIED_REASONS,
-    split_slice_annotation,
-)
+from sandbox_executor.cli.commands._flow_terminal_evidence import ATTESTED_REASON, UNVERIFIED_REASONS
+from sandbox_executor.flow.issue_criteria import CHECKBOX_RE, FENCE_RE, split_slice_annotation
+from sandbox_executor.flow.review.acceptance_verdict import OPEN_FOR_PERSON_REASON
 
 PULL_REQUEST_HEADING = "## Pull request"
 # why: a section followed by text without a heading has no other end, and a rerun must not take that text with it
 _SECTION_END_MARKER = "<!-- holon-pull-request-section:end -->"
 _ATX_HEADING_RE = re.compile(r"^ {0,3}#{1,6}(?:\s|$)")
-FENCE_RE = re.compile(r"^\s*(?:```|~~~)")
-CHECKBOX_RE = re.compile(r"^(\s*(?:[-*+]|\d+[.)])\s+\[)([ xX])(\]\s+)(.+)$")
 _ENGINE_HEAD_LINE_RE = re.compile(r"https?://\S+/pull/\d+ at head `[0-9a-f]+`")
 _MET_COUNT_RE = re.compile(
     r"All \d+ acceptance criteria met|Partial: \d+ of \d+ acceptance criteria met|No acceptance criteria counted"
@@ -47,9 +43,12 @@ def _criterion_wording(box: dict[str, Any]) -> tuple[str, str | None]:
 
 def _unmet_criterion_item(box: dict[str, Any], issue_number: int) -> str:
     wording, slice_target = _criterion_wording(box)
+    reason = str(box["reason"])
+    if reason.startswith(OPEN_FOR_PERSON_REASON):
+        return f"- {wording}: {reason}"
     named_slice = f"{slice_target} (as named by the criterion; that card is not checked to exist)"
     delivery = named_slice if slice_target else f"a follow-up slice of #{issue_number}"
-    return f"- {wording}: this pull request cannot meet it ({box['reason']}); to be delivered in {delivery}"
+    return f"- {wording}: this pull request cannot meet it ({reason}); to be delivered in {delivery}"
 
 
 def _unverified_criterion_item(box: dict[str, Any]) -> str:

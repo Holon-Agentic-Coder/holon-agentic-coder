@@ -1,18 +1,34 @@
 from __future__ import annotations
 
 import json
+import os
+import shutil
 from pathlib import Path
 from typing import Any
 
 import pytest
 from sandbox_executor.calibration.predicted import PredictedMetrics
+from sandbox_executor.flow import FlowContext
+from sandbox_executor.flow.review.approval_gates import diff_gate_of
+from sandbox_executor.flow.review.loop import run_review_loop
 from sandbox_executor.flow.review.plan_correction_facts import _plan_rows_of_both_branches
 from sandbox_executor.ledger import read_merged_rows, validate_ledger_unique_ids
 from sandbox_executor.out_of_touch_set_evidence import OutOfTouchSetRequest, WidenDecision, widened_plan_row
 from sandbox_executor.plan_paths import is_row_of_plan, plan_file_for_branch
+from sandbox_executor.review_target import ReviewTarget
 
 from tests.flow.helpers import _git
+from tests.flow.review.test_loop_out_of_touch_set import (
+    NEEDS_TEST_FILE,
+    PLAN_ROW,
+    _run_loop,
+    _ScriptedResolver,
+    _seed_plan_rows,
+)
 from tests.process_helpers import write_json_lines
+from tests.review_fakes import FakeEnsemble, with_clean_peers
+from tests.review_flow_repo import flow_worktree_copy
+from tests.review_loop_stubs import EXEC_TARGET, _ensemble_ctx, _LoopStubs
 
 INTENT = "I-1798065000-amend"
 PLAN_ID = "P-1798065920-CLA-CF5.2"
@@ -119,3 +135,94 @@ def test_the_second_widening_records_the_amended_metrics(tmp_path: Path) -> None
 
     assert (first_widening["ev"], amendment["ev"], second_widening["ev"]) == (PLANNED_EV, AMENDED_EV, AMENDED_EV)
     assert first_widening["ledger_revision"] == amendment["ledger_revision"] == 2
+
+
+REPLAN_WAY_ON = "the way on is a re-plan that records it in the touch set"
+WIDENED_TEST = "tests/test_app.py"
+
+
+def _clean_review_loop(work: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[dict[str, Any], FlowContext, Any]:
+    def real_head(repo_dir: str, review_target: str) -> tuple[ReviewTarget, None]:
+        return ReviewTarget(review_target, review_target, _git(work, "rev-parse", "HEAD")), None
+
+    ctx = _ensemble_ctx(work, intent_data={"scope": ["src/app.py"]})
+    resolver = _ScriptedResolver([ctx], work, [None])
+    monkeypatch.setattr("sandbox_executor.flow.review.loop_iteration._resolve_reviewed_target", real_head)
+    with _LoopStubs():
+        res = run_review_loop(
+            ctx,
+            target=EXEC_TARGET,
+            max_iterations=3,
+            ensemble_size=3,
+            run_ensemble_fn=FakeEnsemble(lambda size: with_clean_peers([])),
+            run_resolver_fn=resolver,
+        )
+    return res, ctx, resolver
+
+
+def _assert_one_refused_round_naming_the_replan(ctx: FlowContext, resolver: Any) -> None:
+    assert sum("Starting review iteration" in line for line in ctx.logs) == 1
+    assert resolver.calls == []
+    gate = diff_gate_of(ctx)
+    assert gate is not None and gate.approved is False
+    reason = ctx.review_state["blocked_on"]["reason"]
+    assert f"{WIDENED_TEST} (no host record of a widening for P-200-plan; {REPLAN_WAY_ON})" in reason
+
+
+@pytest.fixture
+def review_work(tmp_path: Path, tmp_path_factory: pytest.TempPathFactory) -> Path:
+    _, work = flow_worktree_copy(tmp_path_factory, tmp_path)
+    _seed_plan_rows(work, [PLAN_ROW])
+    return work
+
+
+def _widen_with_this_engine(work: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    res, _ctx, _resolver = _run_loop(work, monkeypatch, [NEEDS_TEST_FILE, None], {"scope": ["src/app.py"]}, 1)
+    assert not res.get("blocked_on")
+    assert (Path(os.environ["HOME"]) / ".holon" / "flow-trust").is_dir()
+
+
+def test_a_widening_by_an_older_engine_ends_in_one_round_naming_the_replan(
+    review_work: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    older_correction = {**PLAN_ROW, "ledger_revision": 2, "touch_set": [*PLAN_ROW["touch_set"], {"path": WIDENED_TEST}]}
+    (review_work / "tests").mkdir(exist_ok=True)
+    (review_work / WIDENED_TEST).write_text("def test_app():\n    assert True\n", encoding="utf-8")
+    _git(review_work, "add", WIDENED_TEST)
+    _seed_plan_rows(review_work, [PLAN_ROW, older_correction])
+
+    _res, ctx, resolver = _clean_review_loop(review_work, monkeypatch)
+
+    _assert_one_refused_round_naming_the_replan(ctx, resolver)
+
+
+def test_a_lost_state_file_after_a_restart_ends_in_one_round_naming_the_replan(
+    review_work: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _widen_with_this_engine(review_work, monkeypatch)
+    shutil.rmtree(Path(os.environ["HOME"]) / ".holon" / "flow-trust")
+
+    _res, ctx, resolver = _clean_review_loop(review_work, monkeypatch)
+
+    _assert_one_refused_round_naming_the_replan(ctx, resolver)
+
+
+def test_a_flow_resumed_on_another_machine_ends_in_one_round_naming_the_replan(
+    review_work: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _widen_with_this_engine(review_work, monkeypatch)
+    monkeypatch.setenv("HOME", str(tmp_path / "other-machine"))
+
+    _res, ctx, resolver = _clean_review_loop(review_work, monkeypatch)
+
+    _assert_one_refused_round_naming_the_replan(ctx, resolver)
+
+
+def test_the_same_machine_keeps_the_widening_and_approves(review_work: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _widen_with_this_engine(review_work, monkeypatch)
+
+    _res, ctx, resolver = _clean_review_loop(review_work, monkeypatch)
+
+    gate = diff_gate_of(ctx)
+    assert gate is not None and gate.approved is True
+    assert resolver.calls == [] and "blocked_on" not in ctx.review_state

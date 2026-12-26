@@ -389,3 +389,39 @@ def test_watcher_inherits_the_wait_bound_and_returns_a_refusal_once_stopped(tmp_
     assert len(gh_calls) == 1
     assert clock.slept == []
     assert stage_timer.rate_limit_wait_seconds == 0.0
+
+
+def test_choose_resume_stage_keeps_review_and_sends_calibrate_back_without_covering_record(tmp_path: Path) -> None:
+    repo, approved_head = _init_feature_repo(tmp_path)
+    fingerprint = approval_fingerprint_of(str(repo), approved_head, "main")
+    context = _approved_context(repo, approved_head, fingerprint)
+    context.intent_data["work_item"] = 42
+
+    review_args = _resume_args(from_stage=FlowStage.REVIEW.value)
+    stage, reason = choose_resume_stage(
+        review_args,
+        context,
+        head_reader=lambda _r, _b: approved_head,
+        acceptance_covered_fn=lambda _c, _r, _h: False,
+    )
+    assert stage == FlowStage.REVIEW.value and review_args.from_stage == FlowStage.REVIEW.value
+    assert reason is not None and "no covering acceptance record" in reason
+
+    calibrate_args = _resume_args(from_stage=FlowStage.CALIBRATE.value)
+    stage, reason = choose_resume_stage(
+        calibrate_args,
+        context,
+        head_reader=lambda _r, _b: approved_head,
+        acceptance_covered_fn=lambda _c, _r, _h: False,
+    )
+    assert stage == FlowStage.REVIEW.value and calibrate_args.from_stage == FlowStage.REVIEW.value
+    assert reason is not None and "no covering acceptance record" in reason
+
+    covered_args = _resume_args(from_stage=FlowStage.CALIBRATE.value)
+    stage, reason = choose_resume_stage(
+        covered_args,
+        context,
+        head_reader=lambda _r, _b: approved_head,
+        acceptance_covered_fn=lambda _c, _r, _h: True,
+    )
+    assert stage == FlowStage.CALIBRATE.value and reason is None

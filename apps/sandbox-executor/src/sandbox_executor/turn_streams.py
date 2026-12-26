@@ -8,6 +8,7 @@ from collections.abc import Callable, Mapping
 from typing import Any, Protocol
 
 from sandbox_executor.agy_stream_output import DecodedAgyOutput, decode_agy_output, stderr_with_agy_error
+from sandbox_executor.agy_tool_arguments import merged_tool_fields
 from sandbox_executor.claude_json_output import decode_claude_json_output
 from sandbox_executor.redaction import REDACTION_MARKER, _is_secret_flag, redact_command, redact_command_args
 from sandbox_executor.turn_telemetry import (
@@ -34,8 +35,13 @@ _PING_KINDS = {"ping", "keep_alive", "keepalive", "heartbeat", "init", "message_
 _WHOLE_MESSAGE_TYPES = {"assistant", "user"}
 _SSE_KEEPALIVE_EVENTS = {"event: ping", "event: keep-alive", "event: keepalive", "event: heartbeat"}
 _EVENT_TYPES = frozenset({"tool", "tool_call", "tool_use", "function_call", "mcp_tool_use", "server_tool_use"})
-_AGY_TARGET_FILE = "TargetFile"
-TOOL_CALL_ROW = {"tool": "str", "duration_seconds": "float|not_measured", "command": "str", "files": ["str"]}
+TOOL_CALL_ROW = {
+    "tool": "str",
+    "duration_seconds": "float|not_measured",
+    "command": "str",
+    "files": ["str"],
+    "argument_keys": ["str"],
+}
 _LINE_CONTINUATION = re.compile(r"\\\r?\n")
 _COMMAND_FLAG = re.compile(r"(?<![\w-])--?[\w-]+")
 _QUOTED = r"""(?:'[^']*'|"(?:\\.|[^"\\])*"|\\"(?:(?!\\").)*\\")"""
@@ -93,19 +99,20 @@ def recorded_command(command: str) -> str:
     return "\n".join(redact_command(line.split()) for line in swept.split("\n"))
 
 
-def tool_fields(raw: Mapping[str, Any], extra: Mapping[str, Any] | None = None) -> dict[str, Any]:
-    tool_info = _mapping(raw.get("tool_info"))
-    parameters = _mapping(tool_info.get("parameters"))
-    target = {"target_file": parameters[_AGY_TARGET_FILE]} if _AGY_TARGET_FILE in parameters else {}
-    # why: an antigravity run_command step carries its command only in tool_info.parameters.cmd.
-    return {**_mapping(raw.get("input")), **target, **parameters, **tool_info, **raw, **(extra or {})}
+tool_fields = merged_tool_fields
 
 
 # why: a nameless event is kept nameless, so the scoped check treats it as a command tool and never as harmless;
 # why: the name is read from the event itself, never from its arguments, which a caller controls.
 def tool_call_fields(raw: Mapping[str, Any], command: str) -> dict[str, Any]:
-    tool_info = _mapping(raw.get("tool_info"))
-    named = raw.get("tool_name") or raw.get("name") or tool_info.get("tool_name") or tool_info.get("name")
+    tool_info, function = _mapping(raw.get("tool_info")), _mapping(raw.get("function"))
+    named = (
+        raw.get("tool_name")
+        or raw.get("name")
+        or tool_info.get("tool_name")
+        or tool_info.get("name")
+        or function.get("name")
+    )
     event_type = raw.get("type")
     tool = named or ("" if event_type in _EVENT_TYPES else event_type) or ""
     return {"tool": str(tool), "command": recorded_command(command)}

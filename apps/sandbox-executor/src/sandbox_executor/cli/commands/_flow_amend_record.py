@@ -7,8 +7,10 @@ from typing import Any
 from sandbox_executor.exit_errors import CliRefusal
 from sandbox_executor.flow.git_refs import (
     DEFAULT_LEDGER_REVISION,
+    GIT_REMOTE_TIMEOUT_SECONDS,
     LOCAL_HEAD_REF_PREFIX,
     ORIGIN_REF_PREFIX,
+    ORIGIN_REMOTE,
     _append_ledger_row,
     _branch_prefix_refspec,
     _fetch_refspecs_error,
@@ -21,6 +23,7 @@ from sandbox_executor.flow.review.ledger_commit import (
     _verified_rev,
 )
 from sandbox_executor.flow.stages.plan_amend import recorded_in_place_amendment
+from sandbox_executor.flow.stages.recorded_touch_sets import _record_host_amendment
 from sandbox_executor.git import run_git
 from sandbox_executor.intent_refresh import listed_expansion_path
 from sandbox_executor.ledger import LedgerRewriteError, read_merged_rows_at_ref
@@ -225,6 +228,15 @@ def _fetch_failure(repo_dir: str, intent_prefix: str) -> str | None:
         return redact_agent_secrets(str(exc)) or type(exc).__name__
 
 
+# why: a fetch writes under .git, so a dry run lists origin instead and names the branches a fetch would move
+def _unfetched_branches(repo_dir: str, intent_prefix: str) -> list[str]:
+    pattern = f"{LOCAL_HEAD_REF_PREFIX}{intent_prefix}/*"
+    listed = run_git(["ls-remote", ORIGIN_REMOTE, pattern], cwd=repo_dir, timeout=GIT_REMOTE_TIMEOUT_SECONDS)
+    heads = [line.split() for line in listed.stdout.splitlines() if LOCAL_HEAD_REF_PREFIX in line]
+    branches = [(ref.removeprefix(LOCAL_HEAD_REF_PREFIX), tip) for tip, ref in heads]
+    return [branch for branch, tip in branches if _verified_rev(repo_dir, f"{ORIGIN_REF_PREFIX}{branch}") != tip]
+
+
 def _uncommitted_ledger_paths(repo_dir: str) -> list[str]:
     status = run_git(["status", "--porcelain", "--", *_INTENT_LEDGER_PATHS], cwd=repo_dir).stdout
     return [line[3:].strip() for line in status.splitlines() if line.strip()]
@@ -279,4 +291,7 @@ def record_amendment_row(context: Any, row: Mapping[str, Any]) -> None:
         _refuse_unsynced_local_branch(context, branch)
         recorded_on.append(branch)
     _refuse_uncommitted_ledger(repo_dir)
+    # why: a ledger row is agent-writable, so only this host copy may later name files for the parent plan.
+    if error := _record_host_amendment(context, numbered):
+        raise CliRefusal(f"Error: {error}. The amendment row is committed and pushed; run the same command again.")
     logger.info("Committed and pushed the intent amendment row on %s.", ", ".join(recorded_on))

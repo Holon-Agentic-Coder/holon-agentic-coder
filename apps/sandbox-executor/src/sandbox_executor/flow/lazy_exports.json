@@ -487,7 +487,10 @@
   "sandbox_executor.flow.github.pr_halt_classify": [
     "HaltClassification",
     "HaltRootCause",
-    "classify_halt_cause"
+    "HoldCause",
+    "classify_halt_cause",
+    "format_on_hold_body",
+    "last_record_unmet_criteria"
   ],
   "sandbox_executor.flow.github.pr_hold_clear": [
     "clear_held_pr",
@@ -630,14 +633,31 @@
     "is_marked_open",
     "validate_intent_questions"
   ],
+  "sandbox_executor.flow.issue_criteria": [
+    "CHECKBOX_RE",
+    "FENCE_RE",
+    "MET_ROW_RE",
+    "RESOLUTION_MARKER_PREFIX",
+    "asked_criteria",
+    "attestations",
+    "collect_issue_boxes",
+    "comment_numeric_id",
+    "intent_criteria",
+    "is_among_intent_criteria",
+    "is_engine_comment",
+    "is_superseded",
+    "issue_attestations",
+    "parse_checkboxes",
+    "pull_request_is_merged",
+    "resolve_issue_number",
+    "without_paired_markup"
+  ],
   "sandbox_executor.flow.ledger_in_flight_rows": [
     "InFlightLedgerRows",
     "read_in_flight_ledger_rows"
   ],
   "sandbox_executor.flow.ledger_interleave": [
-    "LEDGER_DIR_PREFIX",
-    "interleave_ledger_rows",
-    "resolve_ledger_only_conflicts"
+    "LEDGER_DIR_PREFIX"
   ],
   "sandbox_executor.flow.ledger_reconcile": [
     "ConflictResolutionError",
@@ -738,11 +758,47 @@
     "REQUIRED_BRANCH",
     "resume_merge_error"
   ],
+  "sandbox_executor.flow.review.acceptance_check": [
+    "ACCEPTANCE_FAILURE_KEY",
+    "ACCEPTANCE_FINDING_PREFIX",
+    "ACCEPTANCE_STATUSES",
+    "AcceptanceOutcome",
+    "COVERS_HEAD_KEY",
+    "MET",
+    "NOT_APPLICABLE",
+    "UNMET",
+    "acceptance_consensus_fields",
+    "acceptance_halt_reasons",
+    "asked_criteria_for",
+    "check_approved_head",
+    "clear_unmet_on_new_head",
+    "covering_record",
+    "dispatch_acceptance_check",
+    "drop_stale_unmet",
+    "evaluate_exit_with_acceptance",
+    "judged_result",
+    "record_head_covers",
+    "review_consensus",
+    "unmet_findings"
+  ],
   "sandbox_executor.flow.review.acceptance_gate": [
     "AcceptanceGateResult",
     "acceptance_gate_blockers",
     "evaluate_acceptance_notes",
     "resolve_execution_notes_path"
+  ],
+  "sandbox_executor.flow.review.acceptance_resume": [
+    "acceptance_record_covers_head",
+    "resume_engine_loop",
+    "resume_from_runtime"
+  ],
+  "sandbox_executor.flow.review.acceptance_verdict": [
+    "CI_DECIDED_NOT_GREEN_REASON",
+    "OPEN_FOR_PERSON_REASON",
+    "decide_not_shown_verdict",
+    "is_ci_passing_criterion",
+    "open_for_person_criteria",
+    "summarise_verdict_counts"
   ],
   "sandbox_executor.flow.review.adjudication": [
     "Adjudication",
@@ -805,6 +861,64 @@
     "record_iteration_gates",
     "record_pipeline_gate",
     "reusable_approved_reviewers"
+  ],
+  "sandbox_executor.flow.review.background_code_state": [
+    "LEDGER_PLAN_EXECUTION_PREFIXES",
+    "git_head",
+    "same_code_state"
+  ],
+  "sandbox_executor.flow.review.background_flaky_rerun": [
+    "BackgroundSelection",
+    "FLAKY_PASSED",
+    "background_failure_loop",
+    "judge_flaky",
+    "judged_flaky_ids",
+    "judged_flaky_pass"
+  ],
+  "sandbox_executor.flow.review.background_measurement_record": [
+    "BACKGROUND",
+    "BACKGROUND_PENDING",
+    "BackgroundResult",
+    "PASSED_WITH_FLAKY",
+    "ReusableRow",
+    "STEP_NAME",
+    "background_suite_deferred",
+    "background_summary_row",
+    "flaky_summary_row",
+    "is_complete_failed_row",
+    "is_linked_flaky_row",
+    "is_passing_row",
+    "measurement_output",
+    "record_background_result",
+    "recorded_background_rows",
+    "reusable_row",
+    "worktree_execution_rows"
+  ],
+  "sandbox_executor.flow.review.background_stage_lifetime": [
+    "FLAKY_TEST_IDS",
+    "STAGE_MEASUREMENT_ATTR",
+    "close_stage_measurement",
+    "deferred_commit",
+    "ensure_stage_measurement",
+    "flaky_record",
+    "flaky_test_ids",
+    "full_run_required",
+    "stage_measurement"
+  ],
+  "sandbox_executor.flow.review.background_suite_process": [
+    "CHECKOUT_DIR_PREFIX",
+    "CHECKOUT_NAME",
+    "SUITE_RECORD_FILE",
+    "SuiteProcess",
+    "process_start_time",
+    "remove_checkout",
+    "stop_left_behind",
+    "suite_record_path"
+  ],
+  "sandbox_executor.flow.review.background_test_measurement": [
+    "BackgroundSuite",
+    "BackgroundTestMeasurement",
+    "suite_wait_bound"
   ],
   "sandbox_executor.flow.review.carried_findings": [
     "CarriedPass",
@@ -969,13 +1083,18 @@
   ],
   "sandbox_executor.flow.review.head_test_evidence": [
     "HeadEvidenceDecisionInput",
+    "PrHeadLookup",
     "TEST_SOURCE_CI",
     "TEST_SOURCE_CI_HEAD",
     "TEST_SOURCE_RESOLVER_EVIDENCE",
     "TEST_SOURCE_REVIEW_LOCAL",
     "TEST_SOURCE_STAGE_3",
+    "attach_stage_3_evidence",
     "choose_evidence",
-    "has_pass_marker"
+    "has_pass_marker",
+    "head_pre_existing_ids",
+    "require_green_head_ci",
+    "stage_3_pre_existing_ids"
   ],
   "sandbox_executor.flow.review.ids": [
     "build_review_id"
@@ -1002,6 +1121,9 @@
     "UNATTRIBUTED_BLOCKER",
     "local_test_failure_finding",
     "parked_record_from_ci_status"
+  ],
+  "sandbox_executor.flow.review.local_tests": [
+    "background_suite"
   ],
   "sandbox_executor.flow.review.loop": [
     "_loop_status",

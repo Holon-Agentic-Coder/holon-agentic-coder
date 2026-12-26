@@ -452,3 +452,30 @@ def test_review_loop_reexports_and_monkeypatch_forwarding(tmp_path: Path, monkey
     assert (head, lint_ok, tests_ok, err) == ("sha-new", True, True, None)
     assert updated[0].commit_sha == "sha-new"
     assert {"restore_budget", "format_plan", "verify", "run:status", "run:add", "run:commit"}.issubset(events)
+
+
+def test_commit_resolution_only_warns_on_foreign_plans_ledger_change(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    refusal = "plan_ledger_agent_edit: agent commit edits plans ledger rows in holon-knowledge/ledger/plans.jsonl"
+    monkeypatch.setattr(review_loop_commit, "worktree_plan_ledger_refusal", lambda _r: refusal)
+    logs: list[str] = []
+    heads = iter(["sha1", "sha2"])
+
+    def fake_run(args: list[str], **_kwargs: Any) -> ProcessResult:
+        return ProcessResult(0, " M a.py\n") if args[:2] == ["git", "status"] else ProcessResult()
+
+    cb = CommitCallbacks(
+        run_cmd=fake_run,
+        verify_before_push=lambda _r, _i: (True, True, None),
+        checked=lambda _a, _r, _s: ProcessResult(0, f"{next(heads)}\n"),
+        format_own_plan_artifacts=lambda _r, _b: [],
+        restore_budget_config=lambda _r, _i: None,
+        log_stderr=logs.append,
+    )
+    updated, head, lint_ok, tests_ok, err = review_loop_commit._commit_resolution(
+        str(tmp_path), "b", 1, (_applied("F1", "important"),), CommitOptions(), callbacks=cb
+    )
+    assert (head, lint_ok, tests_ok, err) == ("sha2", True, True, None)
+    assert updated[0].commit_sha == "sha2"
+    assert any("warning" in line and refusal in line for line in logs)

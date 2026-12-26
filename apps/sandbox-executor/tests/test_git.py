@@ -166,14 +166,17 @@ def plan_repo(tmp_path: Path) -> Path:
     _write(repo, "holon-knowledge/ledger/executions.jsonl", "")
     _write(repo, "plans/P-1.md", "# Plan\n")
     _write(repo, "src/app.py", "print('hi')\n")
-    _git(repo, "add", "-A")
+    _git(repo, "add", "holon-knowledge/ledger/executions.jsonl", "plans/P-1.md", "src/app.py")
     _git(repo, "commit", "-qm", "plan")
     _git(repo, "checkout", "-q", "-b", "exec")
     return repo
 
 
 def _commit_all(repo: Path, msg: str = "exec") -> None:
-    _git(repo, "add", "-A")
+    listing = _git(repo, "ls-files", "-z", "--modified", "--deleted", "--others", "--exclude-standard")
+    changed_paths = sorted({path for path in listing.split("\0") if path})
+    if changed_paths:
+        _git(repo, "add", "--", *changed_paths)
     _git(repo, "commit", "-qm", msg)
 
 

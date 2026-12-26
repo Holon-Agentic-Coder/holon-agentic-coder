@@ -7,10 +7,12 @@ from sandbox_executor.decomposition_rule import DecompositionDecision, InvalidPl
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult
 from sandbox_executor.flow.dispatch import _stage_failure
 from sandbox_executor.flow.git_refs import _append_ledger_row, _git_show_text, _resolve_branch_ref
+from sandbox_executor.flow.stages.recorded_touch_sets import _record_accepted_touch_set
 from sandbox_executor.ledger import read_merged_rows_at_ref
 from sandbox_executor.ledger.order import utc_now_z
 from sandbox_executor.ledger.plan_revisions import next_plan_revision
 from sandbox_executor.plan_paths import is_row_of_plan, recorded_plan_file
+from sandbox_executor.touch_set import TouchSet
 
 
 def _format_entropy(value: Any) -> str:
@@ -114,3 +116,10 @@ def _over_budget_failure(
         f"{_format_entropy(entropy_budget)} and the plan lists no sub-intent list.",
         **payload,
     )
+
+
+def _record_accepted_plan(context: FlowContext, plan_branch: str, plan_row: dict[str, Any]) -> None:
+    accepted = TouchSet.from_row(plan_row.get("touch_set"))
+    error = _record_accepted_touch_set(context, plan_branch, accepted)
+    if error is not None:
+        context.log(f"Warning: {error}; the scope gate reads only the plan branch row of this plan.")

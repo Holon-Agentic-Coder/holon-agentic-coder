@@ -17,6 +17,7 @@ from sandbox_executor.cli.commands.watch_slots_queue import load_queue
 from sandbox_executor.cli.commands.watch_slots_release import add_release_option, run_release_mode
 from sandbox_executor.cli.commands.watch_slots_stages import add_stage_options, require_intent_dir, stage_seams
 from sandbox_executor.cli.commands.watch_slots_status import SlotStatusReader
+from sandbox_executor.cli.commands.watch_slots_time import seams_measuring_slot_time
 from sandbox_executor.cli.options import add_target_worktree_option
 from sandbox_executor.orchestration import (
     GitHubRequestBudget,
@@ -182,7 +183,8 @@ def _report_payload(payload: dict[str, object], as_json: bool) -> None:
         return
     for slot in cast("list[dict[str, object]]", payload["slots"]):
         entry = slot["entry_id"]
-        print(f"{slot['slot_id']}: {slot['state']}" + (f" ({entry})" if entry else ""))
+        waiting = f" since {slot['waiting_since']}: {slot['reason']}" if slot.get("waiting_since") else ""
+        print(f"{slot['slot_id']}: {slot['state']}" + (f" ({entry})" if entry else "") + waiting)
     for entry in cast("list[dict[str, object]]", payload["queue"]):
         print(f"queued {entry['entry_id']}: {entry['reason']}")
     if payload.get("all_idle") is True:
@@ -295,7 +297,7 @@ def _run_table_mode(args: argparse.Namespace) -> int:
         state_dir=state_dir,
         lease_dir=lease_dir,
         grace_seconds=args.grace_seconds,
-        seams=seams,
+        seams=seams_measuring_slot_time(seams, state_dir, args.poll_seconds),
     )
     settlement = _superseded_settlement(args, state_dir)
     board_changed = (seams or OrchestratorSeams()).board_changed

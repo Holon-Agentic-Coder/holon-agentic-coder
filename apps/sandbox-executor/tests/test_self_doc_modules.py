@@ -168,6 +168,7 @@ GOVERNED_MODULES_BY_PACKAGE: dict[str, tuple[str, ...]] = {
         "__init__.py",
         "commit_trailers.py",
         "fragments.py",
+        "index_merge.py",
         "lock.py",
         "merged.py",
         "order.py",
@@ -180,6 +181,7 @@ GOVERNED_MODULES_BY_PACKAGE: dict[str, tuple[str, ...]] = {
         "query_filters.py",
         "reconcile.py",
         "route.py",
+        "row_clash.py",
         "row_schema.py",
         "rows.py",
         "sourced_rows.py",
@@ -201,8 +203,8 @@ def _under_ceiling(source: str, ceiling: int) -> bool:
     return len(source.splitlines()) < ceiling
 
 
-def test_registry_has_154_unique_modules() -> None:
-    assert len(GOVERNED_MODULES) == 154
+def test_registry_has_156_unique_modules() -> None:
+    assert len(GOVERNED_MODULES) == 156
     assert len(set(GOVERNED_MODULES)) == len(GOVERNED_MODULES)
     assert set(BASELINE_LINE_CEILINGS) <= set(GOVERNED_MODULES)
 

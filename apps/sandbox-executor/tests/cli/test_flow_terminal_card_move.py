@@ -9,6 +9,7 @@ from typing import Any, NamedTuple
 
 import pytest
 from sandbox_executor.cli.commands import _flow_terminal as terminal_mod
+from sandbox_executor.cli.commands import _flow_terminal_acceptance as acceptance_mod
 from sandbox_executor.cli.commands._flow_terminal import apply_terminal_gate
 from sandbox_executor.cli.commands._flow_terminal_acceptance import verify_and_sync_acceptance
 from sandbox_executor.cli.commands._flow_terminal_card_move import move_card_to_in_review
@@ -18,9 +19,12 @@ from sandbox_executor.cli.commands._flow_terminal_closing import (
     restore_closing_keyword,
 )
 from sandbox_executor.cli.commands._flow_terminal_gate import TerminalVerdict
+from sandbox_executor.cli.commands._flow_terminal_record import recorded_verdicts
 from sandbox_executor.flow.context import FlowContext, FlowStage, StageResult, StageStatus
 from sandbox_executor.flow.github.adapter import GitHubAdapter
 from sandbox_executor.flow.limit_wait import BEYOND_WINDOW, LIMIT_WAIT_KEY
+
+pytestmark = pytest.mark.usefixtures("asked_criteria_recorded_met")
 
 EXECUTION_BRANCH = "I-1797805994-hac-terminal-move-in-review/P-1/E-1/_"
 CALIBRATION_PATH = "plans/I-1797805994-hac-terminal-move-in-review/P-1/P-1_calibration.md"
@@ -28,9 +32,6 @@ PASSING_CHECKS = json.dumps([{"name": "tests", "bucket": "pass", "state": "SUCCE
 FAKE_TOKEN = "ghp_" + "a" * 36
 END_OF_COMMAND = ""
 PARTLY_MET_ISSUE_BODY = "- [ ] Update `src/feature.py`\n- [ ] Add `src/missing.py`\n"
-SECTION_OF_AN_EARLIER_RUN_ONLY = (
-    "## Pull request\n\nPartial: 0 of 1 acceptance criteria met\n\n- [ ] ~~Add `src/dropped.py`~~ superseded by #9\n"
-)
 BOARD_PAYLOAD = {
     "data": {
         "repository": {
@@ -257,14 +258,12 @@ class FailedRecord(NamedTuple):
             issue_comments=({"id": 555, "body": "- [ ] Update `src/feature.py`\n"},),
         ),
         FailedRecord(("issue", "comment", "1843"), "the resolution comment"),
-        FailedRecord(("issue", "edit", "1843"), "the issue body edit", issue_body=SECTION_OF_AN_EARLIER_RUN_ONLY),
     ],
     ids=[
         "pull_request_url_read",
         "issue_body_edit",
         "comment_tick",
         "resolution_comment",
-        "section_of_an_earlier_run_without_a_counted_criterion",
     ],
 )
 def test_a_verification_that_could_not_be_recorded_leaves_the_card_unmoved(
@@ -288,27 +287,6 @@ def test_a_verification_that_could_not_be_recorded_leaves_the_card_unmoved(
         f"the acceptance verification could not be recorded: {failed_record.name_in_cause} failed"
     )
     assert "verified" not in acceptance
-    assert gh.mutations == [] and "api graphql" not in gh.subcommands()
-    assert "pr comment" not in gh.subcommands()
-    assert "card_move" not in state
-
-
-def test_an_unreadable_patch_leaves_the_card_unmoved(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    gh = CardMoveFakeGh(issue_body="- [ ] Wire `absent_fn` handler\n")
-    gh.failing_commands = (("pr", "diff", "42", END_OF_COMMAND),)
-    _wire_gate(monkeypatch, gh)
-    result: dict[str, Any] = {}
-
-    exit_code = apply_terminal_gate(_make_context(tmp_path), 0, result)
-
-    assert "— ready\n" in capsys.readouterr().err
-    assert exit_code == 1
-    state = json.loads(Path(result["state_file"]).read_text(encoding="utf-8"))
-    assert state["status"] == "not_ready"
-    assert state["acceptance_verification"]["error"] == "pr_patch_unreadable"
-    assert "verified" not in state["acceptance_verification"]
     assert gh.mutations == [] and "api graphql" not in gh.subcommands()
     assert "pr comment" not in gh.subcommands()
     assert "card_move" not in state
@@ -519,14 +497,16 @@ def test_a_failed_issue_body_reread_holds_the_card(tmp_path: Path, monkeypatch: 
 def test_an_unverified_verdict_replaces_an_earlier_all_met_section_and_ready_comment(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setattr(acceptance_mod, "recorded_verdicts", recorded_verdicts)
     gh = CardMoveFakeGh(issue_body=EARLIER_ALL_MET_ISSUE_BODY.format(second="Rollout agreed with the maintainer"))
     gh.pr_comments = [dict(EARLIER_READY_COMMENT)]
 
     exit_code, state = _gate_once(tmp_path, monkeypatch, gh)
 
     assert exit_code == 1 and gh.mutations == [] and "card_move" not in state
+    assert state["acceptance_verification"]["error"] == "acceptance_check_record_missing"
     assert "All 2 acceptance criteria met" not in gh.issue_body
-    assert "Unverified: 1 of 2 acceptance criteria could not be judged at this head" in gh.issue_body
+    assert "Unverified: 2 of 2 acceptance criteria could not be judged at this head" in gh.issue_body
     assert gh.pr_comments[0]["body"].startswith("**Superseded** — the terminal gate now reports: not ready: ")
     assert "<!-- holon-pr-ready:" not in gh.pr_comments[0]["body"]
     assert "pr comment" not in gh.subcommands()

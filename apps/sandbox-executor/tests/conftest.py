@@ -199,6 +199,11 @@ def stub_host_dependent_flow_checks(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("sandbox_executor.entrypoint.executor.seams.measure_executor_tests", lambda *_args, **_kw: {})
     unmeasured = TestMeasurement(None, None, None, None, 127, "test task not run in this test", "")
     monkeypatch.setattr("sandbox_executor.flow.review.local_tests.run_measurement", lambda _workspace: unmeasured)
+    monkeypatch.setattr("sandbox_executor.flow.review.local_tests.background_suite", _refuse_real_background_suite)
+
+
+def _refuse_real_background_suite() -> None:
+    raise AssertionError("a test reached the real background test suite; use the background_suite_spawns fixture")
 
 
 @pytest.fixture

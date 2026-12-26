@@ -29,6 +29,7 @@ from tests.ledger_conflict_repos import (
     LEDGER,
     PLANS_FRAGMENT,
     _row,
+    blob_bytes,
     build_promoted_fragment_repos,
 )
 
@@ -70,12 +71,6 @@ def _merge_in_progress(work: Path) -> bool:
     return subprocess.run(["git", "rev-parse", "-q", "--verify", "MERGE_HEAD"], cwd=work).returncode == 0
 
 
-def _blob(work: Path, spec: str) -> bytes:
-    shown = subprocess.run(["git", "cat-file", "blob", spec], cwd=work, capture_output=True, check=True)
-    assert shown.returncode == 0, shown.stderr
-    return shown.stdout
-
-
 def _resolve_through_integration(work: Path) -> None:
     assert resolve_ledger_only_conflicts(str(work)) is True
 
@@ -102,7 +97,7 @@ def test_a_promoted_fragment_keeps_only_the_appended_rows_on_both_files(tmp_path
     for fragment, canonical in CANONICAL_OF_FRAGMENT.items():
         expected = _rows(PREFIXES[fragment], *appended).encode()
         assert (work / fragment).read_bytes() == expected
-        assert _blob(work, f":0:{fragment}") == expected
+        assert blob_bytes(work, f":0:{fragment}") == expected
         assert (work / canonical).read_bytes() == shape[2][canonical].encode()
 
 
@@ -285,14 +280,14 @@ def test_target_sync_keeps_only_the_rows_that_are_not_canonical(tmp_path):
 
     assert result.status == "merged", result.error
     assert resolver.calls == []
-    assert _blob(work, f"HEAD:{PLANS_FRAGMENT}") == _rows("P-", "a1", "a2").encode()
-    executions = _blob(work, f"HEAD:{EXECUTIONS_FRAGMENT}")
+    assert blob_bytes(work, f"HEAD:{PLANS_FRAGMENT}") == _rows("P-", "a1", "a2").encode()
+    executions = blob_bytes(work, f"HEAD:{EXECUTIONS_FRAGMENT}")
     appended = _rows("E-", "a1", "a2").encode()
     assert executions.startswith(appended) and all(
         b'"target_sync"' in row for row in executions[len(appended) :].splitlines()
     )
     for canonical in CANONICAL_OF_FRAGMENT.values():
-        assert _blob(work, f"HEAD:{canonical}") == shape[2][canonical].encode()
+        assert blob_bytes(work, f"HEAD:{canonical}") == shape[2][canonical].encode()
 
 
 def test_a_target_sync_refusal_aborts_the_merge_and_never_reaches_the_code_resolver(tmp_path):
@@ -325,7 +320,7 @@ def test_parent_refresh_keeps_only_the_rows_that_are_not_canonical(tmp_path, del
 
     assert len(_git(work, "rev-list", "--parents", "-n1", "HEAD").split()) == 3
     for fragment in CANONICAL_OF_FRAGMENT:
-        assert _blob(work, f"HEAD:{fragment}") == _rows(PREFIXES[fragment], "a1", "a2").encode()
+        assert blob_bytes(work, f"HEAD:{fragment}") == _rows(PREFIXES[fragment], "a1", "a2").encode()
 
 
 def test_a_parent_refresh_refusal_aborts_the_merge_with_its_message(tmp_path):
@@ -355,7 +350,7 @@ def test_the_conflict_gate_keeps_only_the_rows_that_are_not_canonical(tmp_path, 
 
     assert outcome.merged and outcome.ledger_only, outcome.error
     for fragment in CANONICAL_OF_FRAGMENT:
-        assert _blob(work, f"HEAD:{fragment}") == _rows(PREFIXES[fragment], "a1", "a2").encode()
+        assert blob_bytes(work, f"HEAD:{fragment}") == _rows(PREFIXES[fragment], "a1", "a2").encode()
 
 
 def test_a_conflict_gate_refusal_aborts_the_merge_with_its_message(tmp_path):
@@ -389,14 +384,24 @@ def test_another_modify_delete_still_stops_the_integration(tmp_path, deleted):
     assert deleted in _git(work, *UNMERGED)
 
 
-@pytest.mark.parametrize("deleted", MODIFY_DELETES)
-def test_another_modify_delete_still_stops_the_target_sync(tmp_path, deleted):
-    work = build_promoted_fragment_repos(tmp_path, *_other_modify_delete(deleted))
+def test_a_canonical_ledger_modify_delete_is_refused_by_the_target_sync(tmp_path):
+    canonical = CANONICAL_OF_FRAGMENT[EXECUTIONS_FRAGMENT]
+    work = build_promoted_fragment_repos(tmp_path, *_other_modify_delete(canonical))
 
     result = _sync(work, _CodeResolverMustNotRun())
 
     assert result.status == "blocked"
-    assert deleted in result.code_paths
+    assert (result.error or "").startswith(f"{canonical} refused: modify/delete")
+    assert not _merge_in_progress(work)
+
+
+def test_a_code_modify_delete_is_handed_to_the_code_resolver_by_the_target_sync(tmp_path):
+    work = build_promoted_fragment_repos(tmp_path, *_other_modify_delete(FEATURE))
+
+    result = _sync(work, _CodeResolverMustNotRun())
+
+    assert result.status == "blocked"
+    assert FEATURE in result.code_paths
     assert not _merge_in_progress(work)
 
 
@@ -406,7 +411,7 @@ def test_another_modify_delete_still_stops_the_parent_refresh(tmp_path, deleted)
 
     error = _refresh_from(work, "theirs")
 
-    assert error is not None and deleted in error and "the merge was aborted" in error
+    assert error is not None and deleted in error and "was aborted" in error
     assert not _merge_in_progress(work)
 
 

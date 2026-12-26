@@ -55,6 +55,17 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--acceptance-check",
+        action="store_true",
+        default=False,
+        help="Judge the criteria of --acceptance-request-file against its diff; write the verdicts to --result-file.",
+    )
+    parser.add_argument(
+        "--acceptance-request-file",
+        default=None,
+        help="Path to the acceptance request JSON (criteria, diff, head_sha) for --acceptance-check mode.",
+    )
+    parser.add_argument(
         "--findings-file",
         default=None,
         help="Path to input findings JSON for --resolve mode (defaults to --result-file).",

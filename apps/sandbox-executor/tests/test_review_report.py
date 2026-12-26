@@ -190,6 +190,22 @@ def test_approved_report_follows_the_template_shape():
     assert body.endswith(CLOSING_NOTICE)
 
 
+def test_flaky_test_ids_follow_the_checks_line_and_are_absent_without_ids():
+    flaky = ["tests/test_a.py::test_one", "tests/test_b.py::test_two"]
+    body = build_review_consensus_report("/nonexistent", "42", _approved(flaky_test_ids=flaky), approved_reviewers())
+    plain = build_review_consensus_report("/nonexistent", "42", _approved(), approved_reviewers())
+
+    lines = body.splitlines()
+    checks = next(index for index, line in enumerate(lines) if line.startswith("**Checks:**"))
+    assert lines[checks + 1 : checks + 3] == [
+        "",
+        "**Flaky tests:** `tests/test_a.py::test_one`, `tests/test_b.py::test_two` failed in the full suite and passed"
+        " on every re-run of the failing ids; green CI checks of the head are still required.",
+    ]
+    assert "Flaky tests" not in plain
+    assert body.replace("\n\n" + lines[checks + 2], "") == plain
+
+
 FINGERPRINT = "pf1:0123456789abcdef0123456789abcdef01234567"
 CARRIED_TO = "def5678def5678def5678def5678def5678def56"
 

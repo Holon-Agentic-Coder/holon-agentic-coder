@@ -37,6 +37,7 @@ from sandbox_executor.git_ref_helpers import _unfetched_branch_message as _unfet
 from sandbox_executor.ledger import atomic_ledger_append, validate_ledger_file_unique_ids
 from sandbox_executor.ledger.fragments import ledger_commit_paths
 from sandbox_executor.ledger.lock import LedgerRewriteError
+from sandbox_executor.plan_ledger_agent_edit import PLAN_LEDGER_NAME
 from sandbox_executor.redaction import redact_agent_secrets
 
 LEDGER_DIR_PREFIX = "holon-knowledge/ledger/"
@@ -194,6 +195,12 @@ def _append_ledger_row(
         return redact_agent_secrets(str(exc))
     # why: the row is already pushed to origin, so a failed local ref sync must never be reported as a failed write
     _sync_local_execution_refs(context, branch, pushed_sha)
+    if ledger == PLAN_LEDGER_NAME:
+        # why: deferred because flow.review imports this module.
+        from sandbox_executor.flow.review.ledger_authorship import _record_engine_plan_row
+
+        # why: a correction row the scope gate cannot see would cycle the loop, so its state failure is returned.
+        return _record_engine_plan_row(context, row)
     return None
 
 

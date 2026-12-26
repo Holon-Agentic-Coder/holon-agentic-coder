@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -215,6 +216,18 @@ def test_a_review_ledger_row_commit_after_the_evaluated_commit_is_unmoved(repos:
         False,
         "only calibration and ledger commits landed after the evaluated commit",
     )
+
+
+@pytest.mark.parametrize(("status", "moved"), [("amended", True), ("review", False)])
+def test_only_a_ledger_commit_that_amends_the_intent_is_a_move(
+    repos: SimpleNamespace, status: str, moved: bool
+) -> None:
+    evaluated = commit_file(repos.other, "feature.py")
+    row = json.dumps({"intent_id": "I-1", "status": status}) + "\n"
+    commit_file(repos.other, "holon-knowledge/ledger/intents.jsonl", row)
+    check = predicate(repos, evaluated)
+    assert check.moved is moved
+    assert ("amended the intent after the evaluated commit" in check.reason) is moved
 
 
 def test_a_calibration_commit_after_the_evaluated_commit_is_unmoved(repos: SimpleNamespace) -> None:

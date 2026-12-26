@@ -32,6 +32,9 @@ def is_collection_error_line(line: str) -> bool:
     stripped = line.strip()
     if stripped.startswith(COLLECTION_ERROR_PREFIXES):
         return True
+    test_file, separator, _ = stripped.partition("::")
+    if separator and test_file.endswith(".py"):
+        return False
     lowered = stripped.lower()
     return any(fragment in lowered for fragment in COLLECTION_ERROR_FRAGMENTS)
 
@@ -42,12 +45,16 @@ def parse_collection(lines: Iterable[str]) -> tuple[list[str], int, bool]:
     collection_error = False
     for line in lines:
         stripped = line.strip()
-        if is_collection_error_line(stripped):
+        if stripped.startswith(COLLECTION_ERROR_PREFIXES):
             collection_error = True
+            continue
         test_file, separator, _ = stripped.partition("::")
         if separator and test_file.endswith(".py"):
             test_files.add(normalised_test_path(test_file))
             item_count += 1
+            continue
+        if is_collection_error_line(stripped):
+            collection_error = True
     return sorted(test_files), item_count, collection_error
 
 

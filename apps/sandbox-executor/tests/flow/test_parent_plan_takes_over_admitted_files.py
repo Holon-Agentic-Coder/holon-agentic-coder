@@ -100,6 +100,8 @@ def test_only_a_sub_intent_of_this_plan_is_taken_over_and_never_on_a_dry_run(flo
     error, taken = recorded_touch_sets._take_over_child_widenings(context, plan_branch, children)
 
     assert (error, [item["path"] for item in taken]) == (None, [ADMITTED])
+    # why: a run killed before the ledger row takes over again on resume and must still report the evidence.
+    assert recorded_touch_sets._take_over_child_widenings(context, plan_branch, children) == (None, taken)
     assert _check_stage5_readiness(context, pr_diff_files=[ADMITTED, NOBODY]).out_of_scope_files == (NOBODY,)
 
 

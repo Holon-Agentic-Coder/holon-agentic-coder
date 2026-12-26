@@ -59,8 +59,10 @@ def _require(condition: bool, message: str) -> None:
         raise ValueError(message)
 
 
-def _is_positive_int(value: object) -> bool:
-    return isinstance(value, int) and not isinstance(value, bool) and value > 0
+def _require_positive_int(value: object, message: str) -> int:
+    if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
+        raise ValueError(message)
+    return value
 
 
 def build_shard_summary(
@@ -125,17 +127,15 @@ def _load_one_summary(path: Path, expected_shards: int) -> tuple[int, dict[str, 
     except (OSError, json.JSONDecodeError) as exc:
         raise ValueError(f"Invalid shard summary {path.name}: {exc}") from exc
     _require(isinstance(payload, dict), f"Shard summary {path.name} is not a JSON object.")
-    shard = payload.get("shard")
-    shards = payload.get("shards")
-    _require(
-        _is_positive_int(shard) and isinstance(shard, int) and shard <= expected_shards,
-        f"Shard summary {path.name} has invalid shard number {shard!r}.",
+    shard = _require_positive_int(
+        payload.get("shard"), f"Shard summary {path.name} has invalid shard number {payload.get('shard')!r}."
     )
+    shards = payload.get("shards")
+    _require(shard <= expected_shards, f"Shard summary {path.name} has invalid shard number {shard!r}.")
     _require(
         shards == expected_shards,
         f"Shard summary {path.name} expected {expected_shards} shards, got {shards!r}.",
     )
-    assert isinstance(shard, int)
     return shard, payload
 
 
@@ -165,16 +165,20 @@ def _validate_one_executed_shard(shard: int, item: dict[str, object], seen_files
     overlap = seen_files.intersection(files)
     _require(not overlap, f"Shard {shard} duplicates test file(s): {sorted(overlap)[:3]}.")
     seen_files.update(files)
-    _require(_is_positive_int(expected_tests), f"Shard {shard} has invalid expected_tests {expected_tests!r}.")
+    expected_tests = _require_positive_int(
+        item.get("expected_tests"), f"Shard {shard} has invalid expected_tests {item.get('expected_tests')!r}."
+    )
+    ran_tests = _require_positive_int(
+        item.get("ran_tests"),
+        f"Shard {shard} ran {item.get('ran_tests')!r} tests, fewer than expected {expected_tests}.",
+    )
     _require(
-        _is_positive_int(ran_tests)
-        and isinstance(ran_tests, int)
-        and isinstance(expected_tests, int)
-        and ran_tests >= expected_tests,
+        ran_tests >= expected_tests,
         f"Shard {shard} ran {ran_tests!r} tests, fewer than expected {expected_tests}.",
     )
-    _require(_is_positive_int(total_collection), f"Shard {shard} has invalid total_collection {total_collection!r}.")
-    assert isinstance(expected_tests, int) and isinstance(ran_tests, int) and isinstance(total_collection, int)
+    total_collection = _require_positive_int(
+        item.get("total_collection"), f"Shard {shard} has invalid total_collection {item.get('total_collection')!r}."
+    )
     return expected_tests, ran_tests, total_collection
 
 

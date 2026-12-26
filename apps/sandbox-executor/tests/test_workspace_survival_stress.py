@@ -14,7 +14,9 @@ from tests.stress_support import (
     child_context,
     child_env,
     child_suite_command,
+    read_survival_shard_targets,
     run_child,
+    survival_child_junit_args,
     survival_violations,
 )
 
@@ -66,7 +68,9 @@ def test_suite_run_from_live_executor_workspace_preserves_workspace_and_history(
         with open(canary, "w") as f:
             f.write(canary_content)
 
-        cmd = child_suite_command(context)
+        shard_targets = read_survival_shard_targets()
+        junit_args = survival_child_junit_args()
+        cmd = child_suite_command(context, *junit_args, targets=shard_targets)
         res = run_child(
             cmd,
             label=context.label,

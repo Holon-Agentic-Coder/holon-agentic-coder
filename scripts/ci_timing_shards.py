@@ -24,6 +24,8 @@ def survival_shard_timing_job(shard: int) -> str:
 
 
 def shard_timing_jobs(prefix: str, shards: int = UBUNTU_SHARDS) -> tuple[str, ...]:
+    if shards < 1:
+        raise ValueError(f"shards must be at least 1, got {shards}")
     return tuple(f"{prefix}-{shard}" for shard in range(1, shards + 1))
 
 

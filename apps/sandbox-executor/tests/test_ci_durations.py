@@ -401,14 +401,15 @@ def test_ceilings_are_read_from_the_committed_workflows() -> None:
         ("make.yml", "build"): 300,
         ("test-hygiene.yml", "hygiene"): 300,
         ("test-integration.yml", "integration"): 300,
-        ("test-stress.yml", "workspace-survival"): 900,
-        ("test-stress.yml", "Workspace survival"): 900,
+        ("test-stress.yml", "workspace-survival-shard"): 900,
+        ("test-stress.yml", "Workspace survival shard"): 900,
         ("test-unit.yml", "unit"): 900,
+        ("test-unit.yml", "unit-ubuntu-shard"): 900,
         ("ci-durations.yml", "report"): 600,
     }
     assert {key: ceilings.get(key) for key in expected} == expected
     assert ceilings.get(point(1, 1.0).ceiling_key) == 900
-    stress = point(1, 1.0, job="Workspace survival (ubuntu-latest)", workflow_path="x/test-stress.yml")
+    stress = point(1, 1.0, job="Workspace survival shard (shard 1 of 3)", workflow_path="x/test-stress.yml")
     assert stress.ceiling_key == ("test-stress.yml", stress.job_key)
     assert ceilings.get(stress.ceiling_key) == 900
     assert ceilings.get(point(1, 1.0, job="lint").ceiling_key) is None

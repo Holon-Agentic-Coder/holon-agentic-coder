@@ -15,14 +15,18 @@ from tests.hermetic_fixtures import (
     knowledge_index_snapshot,
 )
 from tests.stress_support import (
+    SURVIVAL_CHILD_JUNIT_VAR,
+    SURVIVAL_SHARD_FILES_VAR,
     ChildContext,
     ChildRun,
     canary_violations,
     child_context,
     child_env,
     child_suite_command,
+    read_survival_shard_targets,
     run_child,
     seed_canary_workspace,
+    survival_child_junit_args,
     survival_violations,
 )
 
@@ -205,3 +209,38 @@ def test_child_suite_command_targets_replace_the_suite_directory() -> None:
     assert TESTS_DIR not in narrowed
     assert {"a/test_x.py", "a/test_y.py"} <= set(narrowed)
     assert narrowed[narrowed.index("-m") + 1] == whole[whole.index("-m") + 1]
+
+
+def test_survival_shard_env_overlay_strips_parent_vars_and_builds_sharded_command(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    shard_file = tmp_path / "shard.txt"
+    shard_file.write_text("apps/sandbox-executor/tests/test_a.py\napps/sandbox-executor/tests/test_b.py\n")
+    junit_path = tmp_path / "child.xml"
+    monkeypatch.setenv(SURVIVAL_SHARD_FILES_VAR, str(shard_file))
+    monkeypatch.setenv(SURVIVAL_CHILD_JUNIT_VAR, str(junit_path))
+
+    targets = read_survival_shard_targets()
+    junit_args = survival_child_junit_args()
+    assert targets == ["apps/sandbox-executor/tests/test_a.py", "apps/sandbox-executor/tests/test_b.py"]
+    assert junit_args == ("--junitxml", str(junit_path))
+
+    with child_context("survival-overlay") as context:
+        env = child_env(context, SENTINEL)
+        assert SURVIVAL_SHARD_FILES_VAR not in env
+        assert SURVIVAL_CHILD_JUNIT_VAR not in env
+        cmd = child_suite_command(context, *junit_args, targets=targets)
+        assert "--junitxml" in cmd and str(junit_path) in cmd
+        assert set(targets) <= set(cmd)
+        run_generated_child(
+            context,
+            f"assert {SURVIVAL_SHARD_FILES_VAR!r} not in os.environ\n"
+            f"assert {SURVIVAL_CHILD_JUNIT_VAR!r} not in os.environ",
+            tmp_path,
+        )
+
+    empty_file = tmp_path / "empty.txt"
+    empty_file.write_text("\n")
+    with pytest.raises(ValueError, match="empty"):
+        read_survival_shard_targets({SURVIVAL_SHARD_FILES_VAR: str(empty_file)})
+    assert read_survival_shard_targets({}) is None

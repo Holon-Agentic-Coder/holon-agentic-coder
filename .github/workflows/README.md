@@ -24,14 +24,21 @@ This directory contains the CI/CD workflows for the `holon-agentic-coder` projec
 - `test-unit.yml`: Runs on pushes to `main` and on pull requests into any base branch across both `ubuntu-latest` and
   `macos-latest`. It executes unit tests
   (`uv run pytest -m "not integration_test and not stress" --junitxml=unit-report.xml`) using cached `uv` dependencies.
-  The ubuntu leg runs the whole suite in one job; the macOS leg runs as two parallel shards, each running the test files
-  that `scripts/unit_test_shard.py` assigns to it by a stable sha256 hash of the file path, so every file runs exactly
-  once. On pull requests and pushes to `main` the macOS shards skip their expensive steps and run in full in the merge
-  queue, on the daily schedule and on a manual run; see "macOS Relevance Gate" below. The `macOS gate` job decides both
-  shards on `ubuntu-latest`; see "The macOS gate job" below.
+  The ubuntu suite runs as three parallel timing-weighted shards (`unit-ubuntu-shard`, using
+  `scripts/unit_test_shard.py --timings scripts/unit_test_timings.json`) behind the `unit-ubuntu` roll-up job
+  (`unit (ubuntu-latest)`), which verifies with `scripts/ci_shard_rollup.py` that every shard succeeded and the tests
+  run sum to the full collection; each shard keeps its own timing baseline (`unit-ubuntu-shard-1..3`) and asks the
+  bookkeeping gate with `shards: 3` so reuse requires positive evidence from all three shards. On the daily schedule,
+  shard 1 also runs the full serial random-order unit suite in one process. The macOS leg runs as two parallel shards,
+  each running the test files that `scripts/unit_test_shard.py` assigns to it by a stable sha256 hash of the file path,
+  so every file runs exactly once. On pull requests and pushes to `main` the macOS shards skip their expensive steps and
+  run in full in the merge queue, on the daily schedule and on a manual run; see "macOS Relevance Gate" below. The
+  `macOS gate` job decides both shards on `ubuntu-latest`; see "The macOS gate job" below.
 - `test-stress.yml`: Runs on pushes to `main` and on pull requests into any base branch on `ubuntu-latest`. It runs the
-  stress suite (`uv run pytest -m stress`) -- the workspace-survival test and the hermetic canary guard, both of which
-  re-run the unit suite in a child process -- measuring the execution time explicitly in its own workflow.
+  stress suite (`uv run pytest -m stress`) -- the workspace-survival test split across three parallel timing-weighted
+  shards (`workspace-survival-shard`, each also running the survival negative controls in `test_stress_support.py`)
+  behind the `workspace-survival` roll-up job (`Workspace survival (ubuntu-latest)`), and the hermetic canary guard in
+  parallel -- with per-shard timing baselines (`workspace-survival-shard-1..3`) and `shards: 3` on the bookkeeping gate.
 - `test-integration.yml`: Runs on pushes to `main` and on pull requests into any base branch on `ubuntu-latest`. It
   builds all sandbox Docker images via `./apps/sandbox-executor/build_all_images.sh --output-log` and executes
   integration tests that require Docker services. For why containerized tests run exclusively on Linux, see

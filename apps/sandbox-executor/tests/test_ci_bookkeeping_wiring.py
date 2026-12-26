@@ -45,6 +45,7 @@ UNGUARDED_IN = {
 }
 ROLLUP_JOBS: dict[str, tuple[tuple[str, str], ...]] = {
     "test-unit.yml": (("unit-ubuntu", "unit (ubuntu-latest)"),),
+    "test-stress.yml": (("workspace-survival", "Workspace survival (ubuntu-latest)"),),
 }
 
 
@@ -86,7 +87,15 @@ WIRING: dict[str, tuple[Wiring, ...]] = {
         ),
     ),
     "test-stress.yml": (
-        Wiring("workspace-survival", "Workspace survival", True),
+        Wiring(
+            "workspace-survival-shard",
+            "Workspace survival shard",
+            True,
+            shown_name="Workspace survival shard (shard ${{ matrix.shard }} of 3)",
+            os_input="shard ${{ matrix.shard }} of 3",
+            fixed_ubuntu=True,
+            shards=3,
+        ),
         Wiring("hermetic-canary-guard", "Hermetic canary guard", True),
     ),
     "test-integration.yml": (Wiring("integration", "integration", True),),

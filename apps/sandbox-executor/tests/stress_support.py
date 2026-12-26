@@ -4,7 +4,7 @@ import shutil
 import subprocess
 import tempfile
 import time
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 
 from tests.hermetic_fixtures import (
@@ -19,6 +19,8 @@ _XDIST_AUTO_NUM_WORKERS = "PYTEST_XDIST_AUTO_NUM_WORKERS"
 _XDIST_KEPT_SETTINGS = frozenset({_XDIST_AUTO_NUM_WORKERS})
 _XDIST_WORKER = "PYTEST_XDIST_WORKER"
 _PYTEST_CURRENT_TEST = "PYTEST_CURRENT_TEST"
+SURVIVAL_SHARD_FILES_VAR = "HOLON_SURVIVAL_SHARD_FILES"
+SURVIVAL_CHILD_JUNIT_VAR = "HOLON_SURVIVAL_CHILD_JUNIT"
 
 CANARY_MARKER_CONTENT = "canary-alive-guard-marker-2026"
 
@@ -68,7 +70,27 @@ def child_env(context: ChildContext, sentinel_var: str) -> dict[str, str]:
         if name.startswith(_XDIST_IDENTITY_PREFIX) and name not in _XDIST_KEPT_SETTINGS:
             del env[name]
     env.pop(_PYTEST_CURRENT_TEST, None)
+    env.pop(SURVIVAL_SHARD_FILES_VAR, None)
+    env.pop(SURVIVAL_CHILD_JUNIT_VAR, None)
     return env
+
+
+def read_survival_shard_targets(environ: Mapping[str, str] | None = None) -> list[str] | None:
+    source = os.environ if environ is None else environ
+    path = source.get(SURVIVAL_SHARD_FILES_VAR, "").strip()
+    if not path:
+        return None
+    with open(path, encoding="utf-8") as handle:
+        targets = [line.strip() for line in handle if line.strip()]
+    if not targets:
+        raise ValueError(f"{SURVIVAL_SHARD_FILES_VAR} file is empty: {path}")
+    return targets
+
+
+def survival_child_junit_args(environ: Mapping[str, str] | None = None) -> tuple[str, ...]:
+    source = os.environ if environ is None else environ
+    path = source.get(SURVIVAL_CHILD_JUNIT_VAR, "").strip()
+    return ("--junitxml", path) if path else ()
 
 
 def child_suite_command(context: ChildContext, *extra_args: str, targets: Sequence[str] | None = None) -> list[str]:

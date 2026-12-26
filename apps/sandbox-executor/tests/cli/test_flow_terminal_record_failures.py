@@ -68,7 +68,7 @@ def test_a_failed_section_write_is_not_dropped_by_any_way_of_recording(
     exit_code, state = _gate_once(tmp_path, monkeypatch, gh)
 
     assert (exit_code, state["status"]) == (1, "not_ready")
-    assert "the issue body edit failed" in state["cause"]
+    assert "the issue body edit failed" in str(state.get("stale_tick_error", state["cause"]))
 
 
 def test_a_crash_in_the_acceptance_step_leaves_a_not_ready_state(

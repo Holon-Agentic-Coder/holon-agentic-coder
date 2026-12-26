@@ -3,7 +3,13 @@ from __future__ import annotations
 from typing import Any
 
 from sandbox_executor.orchestration.metrics_summary import summarise
-from sandbox_executor.orchestration.stage_metrics import NOT_MEASURED, STAGE_ATTEMPT_ROW, StageAttempt
+from sandbox_executor.orchestration.stage_metrics import (
+    NOT_MEASURED,
+    SLOT_IDLE_ROW,
+    SLOT_MISSING_ROW,
+    STAGE_ATTEMPT_ROW,
+    StageAttempt,
+)
 
 
 def _row(**overrides: Any) -> dict[str, Any]:
@@ -192,3 +198,40 @@ def test_token_delta_rows_add_tokens_but_never_count_as_attempts() -> None:
     assert totals["clean_finish_rate"] == 1.0
     assert totals["review_iterations"] == 0
     assert totals["tokens_in"] == 40
+
+
+def test_positive_length_missing_row_only_marks_strictly_overlapping_windows_incomplete() -> None:
+    rows = [
+        {
+            "kind": SLOT_IDLE_ROW,
+            "slot_id": "slot-1",
+            "started_at": 40.0,
+            "ended_at": 100.0,
+            "idle_cause": "queue_empty",
+        },
+        {"kind": SLOT_MISSING_ROW, "slot_id": "slot-1", "started_at": 100.0, "ended_at": 160.0},
+        {
+            "kind": SLOT_IDLE_ROW,
+            "slot_id": "slot-1",
+            "started_at": 160.0,
+            "ended_at": 220.0,
+            "idle_cause": "queue_empty",
+        },
+    ]
+    assert summarise(rows, since=40.0, until=100.0)["slot_time"]["incomplete"] is False
+    assert summarise(rows, since=160.0, until=220.0)["slot_time"]["incomplete"] is False
+    assert summarise(rows, since=120.0, until=220.0)["slot_time"]["incomplete"] is True
+
+
+def test_zero_length_missing_row_marks_boundary_window_incomplete() -> None:
+    rows = [
+        {"kind": SLOT_MISSING_ROW, "slot_id": "slot-1", "started_at": 100.0, "ended_at": 100.0},
+        {
+            "kind": SLOT_IDLE_ROW,
+            "slot_id": "slot-1",
+            "started_at": 100.0,
+            "ended_at": 160.0,
+            "idle_cause": "queue_empty",
+        },
+    ]
+    assert summarise(rows, since=100.0, until=160.0)["slot_time"]["incomplete"] is True

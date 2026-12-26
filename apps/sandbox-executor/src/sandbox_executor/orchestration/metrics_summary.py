@@ -223,12 +223,16 @@ def _has_missing_row_in_window(
     rows: list[dict[str, Any]], window_start: float | None, window_end: float | None
 ) -> bool:
     for row in rows:
-        if row.get("kind") != SLOT_MISSING_ROW:
+        if row.get("kind") != SLOT_MISSING_ROW or (span := _row_span(row)) is None or span[1] < span[0]:
             continue
-        span = _row_span(row)
-        if span is None or span[1] < span[0]:
-            continue
-        if window_start is None or window_end is None or (span[1] >= window_start and span[0] <= window_end):
+        if window_start is None or window_end is None:
+            return True
+        overlaps = (
+            span[1] > window_start and span[0] < window_end
+            if span[1] > span[0]
+            else span[1] >= window_start and span[0] <= window_end
+        )
+        if overlaps:
             return True
     return False
 

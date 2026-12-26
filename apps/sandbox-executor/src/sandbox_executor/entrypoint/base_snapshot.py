@@ -5,20 +5,34 @@ import logging
 import os
 import shutil
 import subprocess
+import sys
 import tarfile
 import tempfile
-from collections.abc import Mapping
-from dataclasses import replace
-from typing import TYPE_CHECKING
+import time
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field, replace
 
-from sandbox_executor.entrypoint.test_measurement import run_in_process_group
+from sandbox_executor.entrypoint.test_failure_record import recorded_failures
+from sandbox_executor.entrypoint.test_measurement import configured_timeout, run_in_process_group
 from sandbox_executor.entrypoint.uv_lock import frozen_env
 from sandbox_executor.git import run_git
 
-if TYPE_CHECKING:
-    from sandbox_executor.entrypoint.test_failure_classify import RerunResult, SessionRun
-
 logger = logging.getLogger(__name__)
+
+# why: xdist start-up dominates for a handful of ids, and a serial run keeps each excerpt readable.
+RERUN_COMMAND = (
+    "uv",
+    "run",
+    "--no-sync",
+    "python",
+    "-m",
+    "pytest",
+    "-p",
+    "no:cacheprovider",
+    "-q",
+    "-rfE",
+    "--tb=short",
+)
 
 _GIT_REPO_ENV_NAMES = (
     "GIT_DIR",
@@ -28,6 +42,22 @@ _GIT_REPO_ENV_NAMES = (
     "GIT_OBJECT_DIRECTORY",
     "GIT_ALTERNATE_OBJECT_DIRECTORIES",
 )
+
+
+@dataclass(frozen=True)
+class RerunResult:
+    passed: bool
+    failing_ids: tuple[str, ...] = ()
+    ran: bool = True
+    output: str = ""
+    exit_code: int = 0
+    seconds: float | None = field(default=None, compare=False)
+    cwd: str = field(default="", compare=False)
+    root: str = field(default="", compare=False)
+
+
+NOT_RUN = RerunResult(passed=False, ran=False)
+SessionRun = Callable[[list[str], str, float, Mapping[str, str]], "subprocess.CompletedProcess[str]"]
 
 
 def _merge_base(workspace: str, target_ref: str) -> str | None:
@@ -94,6 +124,20 @@ def _init_snapshot_git_repo(root: str, env: Mapping[str, str]) -> bool:
     return True
 
 
+def _run_in_snapshot(
+    failing_ids: tuple[str, ...], env: Mapping[str, str], root: str, session: SessionRun
+) -> RerunResult:
+    started = time.monotonic()
+    try:
+        result = session([*RERUN_COMMAND, *failing_ids], root, configured_timeout(), env)
+    except (OSError, subprocess.SubprocessError):
+        return replace(NOT_RUN, seconds=time.monotonic() - started)
+    seconds = time.monotonic() - started
+    output = "\n".join(part for part in (result.stdout, result.stderr) if part)
+    ids, _excerpts = recorded_failures(output)
+    return RerunResult(result.returncode == 0, ids, True, output, result.returncode, seconds, root, root)
+
+
 class BaseSnapshot:
     def __init__(self, workspace: str, target_ref: str, session: SessionRun = run_in_process_group) -> None:
         self.workspace = workspace
@@ -107,23 +151,22 @@ class BaseSnapshot:
         return env
 
     def __call__(self, failing_ids: tuple[str, ...]) -> RerunResult:
-        # why: lazy import avoids circular dependency with test_failure_classify re-exporting BaseSnapshot.
-        from sandbox_executor.entrypoint import test_failure_classify
-
         commit = _merge_base(self.workspace, self.target_ref)
         if commit is None:
-            return test_failure_classify.NOT_RUN
+            return NOT_RUN
         root = tempfile.mkdtemp(prefix="holon-test-base-")
+        # why: callers in tests monkeypatch _extract_snapshot on test_failure_classify; look it up without a cycle.
+        classify_mod = sys.modules.get("sandbox_executor.entrypoint.test_failure_classify")
+        extractor = getattr(classify_mod, "_extract_snapshot", _extract_snapshot)
         try:
-            if not test_failure_classify._extract_snapshot(self.workspace, commit, root):
-                return test_failure_classify.NOT_RUN
+            if not extractor(self.workspace, commit, root):
+                return NOT_RUN
             env = self.environment(root)
             if not _init_snapshot_git_repo(root, env):
-                return test_failure_classify.NOT_RUN
-            result = test_failure_classify.run_failing_ids(failing_ids, env, root, self._session)
-            return replace(result, root=root)
+                return NOT_RUN
+            return _run_in_snapshot(failing_ids, env, root, self._session)
         except (OSError, subprocess.SubprocessError, tarfile.TarError, RuntimeError) as exc:
             logger.warning("Baseline failing-id rerun for %s failed (%s)", self.target_ref, type(exc).__name__)
-            return test_failure_classify.NOT_RUN
+            return NOT_RUN
         finally:
             shutil.rmtree(root, ignore_errors=True)

@@ -12,7 +12,19 @@ from dataclasses import dataclass, field, replace
 from enum import StrEnum
 
 from sandbox_executor.entrypoint.base_snapshot import (
+    NOT_RUN as NOT_RUN,
+)
+from sandbox_executor.entrypoint.base_snapshot import (
+    RERUN_COMMAND as RERUN_COMMAND,
+)
+from sandbox_executor.entrypoint.base_snapshot import (
     BaseSnapshot as BaseSnapshot,
+)
+from sandbox_executor.entrypoint.base_snapshot import (
+    RerunResult as RerunResult,
+)
+from sandbox_executor.entrypoint.base_snapshot import (
+    SessionRun as SessionRun,
 )
 from sandbox_executor.entrypoint.base_snapshot import (
     _extract_snapshot as _extract_snapshot,
@@ -44,20 +56,6 @@ PYTEST_USAGE_ERROR = 4
 # why: a selected id missing on the merged base means the test is new there, not failing, whatever the exit code.
 _PYTEST_NOT_FOUND = re.compile(r"^ERROR: not found: ", re.MULTILINE)
 _BASE_SNAPSHOT_PREFIX = re.compile(r"(?:/private)?/(?:tmp|var/folders)/(?:[^/\s]+/)*holon-test-base-[^/\s]*")
-# why: xdist start-up dominates for a handful of ids, and a serial run keeps each excerpt readable.
-RERUN_COMMAND = (
-    "uv",
-    "run",
-    "--no-sync",
-    "python",
-    "-m",
-    "pytest",
-    "-p",
-    "no:cacheprovider",
-    "-q",
-    "-rfE",
-    "--tb=short",
-)
 
 
 class FailureClass(StrEnum):
@@ -67,23 +65,8 @@ class FailureClass(StrEnum):
     PRE_EXISTING = "pre-existing"
 
 
-@dataclass(frozen=True)
-class RerunResult:
-    passed: bool
-    failing_ids: tuple[str, ...] = ()
-    ran: bool = True
-    output: str = ""
-    exit_code: int = 0
-    seconds: float | None = field(default=None, compare=False)
-    cwd: str = field(default="", compare=False)
-    root: str = field(default="", compare=False)
-
-
-NOT_RUN = RerunResult(passed=False, ran=False)
-
 Rerun = Callable[[tuple[str, ...], Mapping[str, str]], RerunResult]
 BaseRerun = Callable[[tuple[str, ...]], RerunResult]
-SessionRun = Callable[[list[str], str, float, Mapping[str, str]], "subprocess.CompletedProcess[str]"]
 
 
 @dataclass(frozen=True)

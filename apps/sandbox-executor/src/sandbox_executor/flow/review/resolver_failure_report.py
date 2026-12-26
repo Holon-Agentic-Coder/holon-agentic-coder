@@ -16,7 +16,7 @@ def _valid_names(raw: Any) -> list[str]:
     return [redact_agent_secrets(item.strip()) for item in raw if isinstance(item, str) and item.strip()]
 
 
-def extract_resolver_failure_verdicts(test_run: Mapping[str, Any]) -> tuple[tuple[str, ...], tuple[str, ...]]:
+def _extract_resolver_failure_verdicts(test_run: Mapping[str, Any]) -> tuple[tuple[str, ...], tuple[str, ...]]:
     entries = test_run.get(TEST_RUNS_KEY)
     if not isinstance(entries, (list, tuple)):
         return (), ()
@@ -32,7 +32,7 @@ def extract_resolver_failure_verdicts(test_run: Mapping[str, Any]) -> tuple[tupl
     return tuple(sorted(cleared)), tuple(sorted(refused))
 
 
-def render_resolver_failure_comment(
+def _render_resolver_failure_comment(
     iteration: int,
     head_sha: str,
     cleared: Sequence[str],
@@ -51,7 +51,7 @@ def render_resolver_failure_comment(
     return "\n".join(lines)
 
 
-def report_resolver_test_failures(
+def _report_resolver_test_failures(
     context: FlowContext,
     target: ReviewTarget,
     iteration: int,
@@ -59,7 +59,7 @@ def report_resolver_test_failures(
     *,
     github: GitHubAdapter | None = None,
 ) -> bool:
-    cleared, refused = extract_resolver_failure_verdicts(test_run)
+    cleared, refused = _extract_resolver_failure_verdicts(test_run)
     if not cleared and not refused:
         return False
     parts: list[str] = []
@@ -74,7 +74,7 @@ def report_resolver_test_failures(
     adapter = github or GitHubAdapter(context.target_worktree)
     if not adapter.available:
         return False
-    body = render_resolver_failure_comment(iteration, target.head_sha, cleared, refused)
+    body = _render_resolver_failure_comment(iteration, target.head_sha, cleared, refused)
     result = adapter.gh_result(["pr", "comment", pr_ref, "--body", body])
     if not result.ok:
         context.log(f"[Review Loop] Could not post resolver test failure comment on {pr_ref}: {result.error}")

@@ -4,10 +4,7 @@ import os
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
-
-if TYPE_CHECKING:
-    from sandbox_executor.entrypoint.test_failure_classify import Diagnosis
+from typing import Any
 
 _ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 _OUTCOME_LINE = re.compile(r"^(?:\[gw\d+\]\s*)?(?P<kind>FAILED|ERROR)\s+(?P<id>.+?)(?:\s+-\s.*)?$")
@@ -71,22 +68,26 @@ def has_setup_or_collection_error(output: str) -> bool:
     return any(kind == "ERROR" for kind, _node_id in parsed_failure_entries(clean))
 
 
-def suite_failures_explained(output: str, entries: Sequence[tuple[str, str]] | None = None) -> bool:
-    clean = _ANSI.sub("", output)
-    if not clean.strip() or _FATAL_MARKER.search(clean):
-        return False
+def _summary_footer_counts(clean: str) -> tuple[int, int] | None:
     footer = None
     for line in clean.splitlines():
         if match := _SUMMARY_FOOTER.match(line.strip()):
             footer = match.group("body")
-    if footer is None:
-        return _is_summary_only_output(clean)
-    if "interrupted" in footer.lower():
-        return False
+    if footer is None or "interrupted" in footer.lower():
+        return None
     failed_match = _FAILED_COUNT.search(footer)
     error_match = _ERROR_COUNT.search(footer)
-    failed_count = int(failed_match.group(1)) if failed_match else 0
-    error_count = int(error_match.group(1)) if error_match else 0
+    return (int(failed_match.group(1)) if failed_match else 0, int(error_match.group(1)) if error_match else 0)
+
+
+def suite_failures_explained(output: str, entries: Sequence[tuple[str, str]] | None = None) -> bool:
+    clean = _ANSI.sub("", output)
+    if not clean.strip() or _FATAL_MARKER.search(clean):
+        return False
+    counts = _summary_footer_counts(clean)
+    if counts is None:
+        return _is_summary_only_output(clean)
+    failed_count, error_count = counts
     if failed_count + error_count <= 0:
         return False
     parsed = parsed_failure_entries(clean) if entries is None else list(entries)
@@ -282,7 +283,7 @@ def _explained_matching_entries(
 
 def failures_match_base(
     failing_ids: tuple[str, ...],
-    diagnosis: Diagnosis | None,
+    diagnosis: Any,
     *,
     workspace: str = "",
     first_output: str = "",

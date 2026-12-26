@@ -10,9 +10,9 @@ from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.review import resolver, resolver_failure_report
 from sandbox_executor.flow.review.resolver import ResolverInput, _dispatch_review_resolver
 from sandbox_executor.flow.review.resolver_failure_report import (
-    extract_resolver_failure_verdicts,
-    render_resolver_failure_comment,
-    report_resolver_test_failures,
+    _extract_resolver_failure_verdicts,
+    _render_resolver_failure_comment,
+    _report_resolver_test_failures,
 )
 from sandbox_executor.flow.review.test_run_record import _recording_test_runs
 from sandbox_executor.ledger.merged import read_merged_rows
@@ -57,7 +57,7 @@ def test_extract_verdicts_filters_unknown_sources_and_deduplicates() -> None:
         ]
     }
 
-    cleared, refused = extract_resolver_failure_verdicts(test_run)
+    cleared, refused = _extract_resolver_failure_verdicts(test_run)
 
     assert cleared == ("tests/test_a.py::test_one", "tests/test_b.py::test_two")
     assert refused == ("tests/test_c.py::test_three",)
@@ -79,7 +79,7 @@ def test_report_posts_pr_comment_naming_cleared_and_refused_failures(tmp_path: P
         ]
     }
 
-    posted = report_resolver_test_failures(context, target, 2, test_run, github=adapter)
+    posted = _report_resolver_test_failures(context, target, 2, test_run, github=adapter)
 
     assert posted is True
     assert len(adapter.calls) == 1
@@ -88,7 +88,7 @@ def test_report_posts_pr_comment_naming_cleared_and_refused_failures(tmp_path: P
     body = args[4]
     assert "tests/test_pre.py::test_known" in body
     assert "tests/test_new.py::test_regressed" in body
-    assert body == render_resolver_failure_comment(
+    assert body == _render_resolver_failure_comment(
         2, "abcdef1234567890", ("tests/test_pre.py::test_known",), ("tests/test_new.py::test_regressed",)
     )
     assert any("tests/test_pre.py::test_known" in line for line in context.logs)
@@ -110,13 +110,13 @@ def test_report_skips_pr_comment_on_empty_dry_run_or_unavailable(tmp_path: Path)
 
     dry_ctx = FlowContext(repo_dir=str(tmp_path), execution_branch="I-1/P-2/E-3/_", dry_run=True)
     adapter = _FakeGitHubAdapter()
-    assert report_resolver_test_failures(dry_ctx, target, 1, test_run, github=adapter) is False
+    assert _report_resolver_test_failures(dry_ctx, target, 1, test_run, github=adapter) is False
     assert adapter.calls == []
 
     normal_ctx = FlowContext(repo_dir=str(tmp_path), execution_branch="I-1/P-2/E-3/_")
-    assert report_resolver_test_failures(normal_ctx, target, 1, {TEST_RUNS_KEY: []}, github=adapter) is False
+    assert _report_resolver_test_failures(normal_ctx, target, 1, {TEST_RUNS_KEY: []}, github=adapter) is False
     assert (
-        report_resolver_test_failures(normal_ctx, target, 1, test_run, github=_FakeGitHubAdapter(available=False))
+        _report_resolver_test_failures(normal_ctx, target, 1, test_run, github=_FakeGitHubAdapter(available=False))
         is False
     )
 

@@ -42,6 +42,7 @@ from tests.flow.helpers import (
     write_runner_record,
 )
 from tests.review_fakes import clean_reviewer, objecting_reviewer
+from tests.review_loop_stubs import _UNIT_JOB_NAME, _UNIT_JOB_VIEW
 
 FAILING_ID = "tests/test_a.py::test_one"
 OTHER_ID = "tests/test_a.py::test_two"
@@ -52,7 +53,7 @@ WAIT_BOUND_SECONDS = 30.0
 SKIPPED = '<skipped message="skipped"/>'
 PASSING_CHECK = {
     "bucket": "pass",
-    "name": "ci",
+    "name": _UNIT_JOB_NAME,
     "state": "SUCCESS",
     "event": "pull_request",
     "workflow": "CI",
@@ -147,6 +148,7 @@ class StubHosting:
             "pr ready": self._made_ready,
             "pr comment": self._commented,
             "pr checks": lambda _args: json.dumps([PASSING_CHECK]),
+            "run view": lambda _args: _UNIT_JOB_VIEW,
             "pr edit": lambda _args: "",
             "pr review": lambda _args: "",
         }

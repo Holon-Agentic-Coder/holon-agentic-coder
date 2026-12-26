@@ -22,7 +22,7 @@ from sandbox_executor.flow.stages import review as review_stage
 from sandbox_executor.review_ensemble import ConsensusVerdict
 from sandbox_executor.test_slots import SlotSettings, full_suite_slot
 
-from tests.flow.github.fake_github import FakeGitHub, checks_for, merge_view
+from tests.flow.github.fake_github import FakeGitHub, ci_checks_payload, merge_view
 from tests.flow.helpers import DEFERRED_EXECUTION_BRANCH as EXECUTION_BRANCH
 from tests.flow.helpers import (
     SUITE_PASSED,
@@ -34,6 +34,7 @@ from tests.flow.helpers import (
     deferred_review_context,
     deferred_stage_3_row,
 )
+from tests.review_loop_stubs import _UNIT_JOB_NAME, _unit_step_cli
 
 GIT_OK = SimpleNamespace(returncode=0, stdout="", stderr="")
 REAL_REVIEW_LOOP = review_loop.run_review_loop
@@ -75,11 +76,12 @@ def _real_pass(context: FlowContext, github: FakeGitHub | None = None) -> dict[s
 
 
 def _green_ci_pass(context: FlowContext) -> dict[str, Any]:
-    checks = checks_for({"source": "github_cli", "all_passed": True})
+    checks = ci_checks_payload(passed=1, names=[_UNIT_JOB_NAME])
     head = _git(Path(context.target_worktree), "rev-parse", "HEAD")
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr("shutil.which", lambda *_a, **_k: "/usr/bin/gh")
-        return _real_pass(context, FakeGitHub(standing_view=merge_view(), checks=checks, head_sha=head))
+        github = FakeGitHub(standing_view=merge_view(), checks=checks, head_sha=head, cli=_unit_step_cli)
+        return _real_pass(context, github)
 
 
 def _quota_result() -> dict[str, Any]:

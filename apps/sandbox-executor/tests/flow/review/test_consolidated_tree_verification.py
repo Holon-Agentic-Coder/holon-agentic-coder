@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import os
 import subprocess
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -31,8 +31,18 @@ from sandbox_executor.flow.review.streaming_dispatch import (
     _StreamingCoordinator,
 )
 from sandbox_executor.git import run_git
+from sandbox_executor.last_test_run import (
+    NO_TEST_NAME_FOUND,
+    FailedTests,
+    forget_test_runs,
+    last_failed_tests,
+    remember_failed_tests,
+)
+from sandbox_executor.resolver_result import bounded_output_tail
 from sandbox_executor.review_report import FindingRow
 from sandbox_executor.review_target import ReviewTarget
+
+from tests.test_failed_test_names import SECRET
 
 HYGIENE, UNIT = "Test - Hygiene", "Test - Unit"
 LINT_STEP, TEST_STEP = "uv run task lint", "uv run task test"
@@ -432,3 +442,106 @@ def test_the_consolidated_tree_run_is_logged_once_with_the_iteration_of_the_pass
     assert test_run_lines == [
         "[Review Loop] Test run: iteration 1, source consolidated_tree, test_mode=full, test_seconds=7.250."
     ]
+
+
+FAILING_SUITE_OUTPUT = (
+    "FAILED tests/test_app.py::test_a - AssertionError: assert 1 == 2\n"
+    "ERROR tests/test_app.py::test_b\n"
+    "=== 1 failed, 1 error in 0.10s ===\n"
+)
+UNNAMED_FAILURE_OUTPUT = "Timeout: the test run was killed\n"
+PASSING_SUITE_OUTPUT = "=== 2 passed in 0.10s ===\n"
+
+
+@pytest.fixture
+def scripted_suite(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[..., None]]:
+    def install(*suite_runs: tuple[int, str]) -> None:
+        remaining = list(suite_runs)
+
+        def runner(args: Any, cwd: str, env: Any) -> subprocess.CompletedProcess[str]:
+            if " ".join(args) != TEST_STEP:
+                return subprocess.CompletedProcess(list(args), 0, stdout="", stderr="")
+            returncode, stdout = remaining.pop(0)
+            return subprocess.CompletedProcess(list(args), returncode, stdout=stdout, stderr="")
+
+        monkeypatch.setattr(consolidated_verification, "_runner", runner)
+
+    forget_test_runs()
+    yield install
+    forget_test_runs()
+
+
+def test_a_failing_full_suite_records_its_failed_tests_without_changing_the_verdict(
+    tmp_path: Path, scripted_suite: Callable[..., None]
+) -> None:
+    scripted_suite((1, FAILING_SUITE_OUTPUT))
+
+    verdict = _verify_consolidated_tree(str(tmp_path))
+
+    assert last_failed_tests() == FailedTests(("tests/test_app.py::test_a", "tests/test_app.py::test_b"), omitted=0)
+    assert verdict == _ConsolidatedTreeVerdict(False, False, TEST_STEP, bounded_output_tail(FAILING_SUITE_OUTPUT))
+
+
+def test_a_failing_full_suite_whose_output_names_no_test_says_so(
+    tmp_path: Path, scripted_suite: Callable[..., None]
+) -> None:
+    scripted_suite((1, UNNAMED_FAILURE_OUTPUT))
+
+    verdict = _verify_consolidated_tree(str(tmp_path))
+
+    recorded = last_failed_tests()
+    assert recorded is not None and recorded.names == ()
+    assert recorded.log_text() == NO_TEST_NAME_FOUND
+    assert recorded.record() == {"names": [], "omitted": 0, "no_test_name_found": True}
+    assert verdict.tests_passed is False
+
+
+def test_a_passing_full_suite_clears_the_names_of_an_earlier_failing_one(
+    tmp_path: Path, scripted_suite: Callable[..., None]
+) -> None:
+    scripted_suite((1, FAILING_SUITE_OUTPUT), (0, PASSING_SUITE_OUTPUT))
+
+    _verify_consolidated_tree(str(tmp_path))
+    verdict = _verify_consolidated_tree(str(tmp_path))
+
+    assert last_failed_tests() is None
+    assert verdict.tests_passed is True
+
+
+def test_a_token_in_a_failed_test_id_of_the_full_suite_is_redacted(
+    tmp_path: Path, scripted_suite: Callable[..., None]
+) -> None:
+    scripted_suite((1, f"FAILED tests/test_app.py::test_token[{SECRET}] - AssertionError\n"))
+
+    _verify_consolidated_tree(str(tmp_path))
+
+    recorded = last_failed_tests()
+    assert recorded is not None and len(recorded.names) == 1
+    assert SECRET not in recorded.names[0] and recorded.names[0].startswith("tests/test_app.py::test_token[")
+
+
+def test_a_lint_failure_leaves_the_recorded_names_as_they_were(
+    tmp_path: Path, scripted_suite: Callable[..., None], recorded_calls: Callable[[dict[str, int]], list[Any]]
+) -> None:
+    earlier = FailedTests(("tests/test_app.py::test_earlier",))
+    remember_failed_tests(earlier, tree=str(tmp_path))
+    calls = recorded_calls({LINT_STEP: 1})
+
+    verdict = _verify_consolidated_tree(str(tmp_path))
+
+    assert [" ".join(command) for command, _cwd, _env in calls] == [LINT_STEP]
+    assert last_failed_tests() == earlier
+    assert verdict.step == LINT_STEP
+
+
+def test_a_passing_full_suite_of_another_tree_keeps_the_names_of_a_failing_local_run(
+    tmp_path: Path, scripted_suite: Callable[..., None]
+) -> None:
+    local_run = FailedTests(("tests/test_app.py::test_local",))
+    remember_failed_tests(local_run, tree=str(tmp_path / "review"))
+    scripted_suite((0, PASSING_SUITE_OUTPUT))
+
+    verdict = _verify_consolidated_tree(str(tmp_path / "consolidated"))
+
+    assert verdict.tests_passed is True
+    assert last_failed_tests() == local_run

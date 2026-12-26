@@ -26,12 +26,14 @@ from sandbox_executor.flow.dispatch import _stage_failure
 from sandbox_executor.flow.git_refs import _fetch_refspecs_error
 from sandbox_executor.flow.github.merge import merge_child_pr
 from sandbox_executor.flow.stage_status import REVIEW_BOUNDARY_STATUSES
-from sandbox_executor.flow.stages.child_parent_sync import _sync_and_retest_child
+from sandbox_executor.flow.stages.child_parent_sync import _FAILED_TESTS_KEY, _sync_and_retest_child
 from sandbox_executor.flow.stages.child_resume_state import _load_child_checkpoint
 from sandbox_executor.flow.stages.children_lineage import _build_child_intent
 from sandbox_executor.flow.stages.integration import integrate_children
 from sandbox_executor.flow.stages.plan_child import _carry_superseded_execution
 from sandbox_executor.flow.target_sync_hooks import _hand_down_target_merge_notice, at_turn_boundary
+from sandbox_executor.flow.test_evidence import _recorded_failed_names
+from sandbox_executor.last_test_run import forget_test_runs
 from sandbox_executor.redaction import redact_agent_secrets
 
 logger = logging.getLogger(__name__)
@@ -89,10 +91,14 @@ def _child_context(context: FlowContext, intent_data: dict[str, Any]) -> FlowCon
     return child
 
 
-def _save_progress(context: FlowContext, start_time: str, payload: dict[str, Any]) -> None:
+def _install_progress(context: FlowContext, start_time: str, payload: dict[str, Any]) -> None:
     context.stage_results[FlowStage.EXECUTE.value] = StageResult(
         stage=FlowStage.EXECUTE, status=StageStatus.RUNNING, start_time=start_time, payload=payload
     )
+
+
+def _save_progress(context: FlowContext, start_time: str, payload: dict[str, Any]) -> None:
+    _install_progress(context, start_time, payload)
     save_checkpoint(context)
 
 
@@ -138,9 +144,24 @@ def _merge_readiness_error(results: dict[str, StageResult]) -> str | None:
     return None
 
 
+def _child_halt_failed_tests(results: dict[str, StageResult]) -> dict[str, Any] | None:
+    for result in reversed(results.values()):
+        if (record := _recorded_failed_names(result.payload.get(_FAILED_TESTS_KEY))) is not None:
+            return record
+    return None
+
+
+def _record_child_failed_tests(entry: dict[str, Any], results: dict[str, StageResult]) -> None:
+    if (record := _child_halt_failed_tests(results)) is None:
+        entry.pop(_FAILED_TESTS_KEY, None)
+    else:
+        entry[_FAILED_TESTS_KEY] = record
+
+
 def _record_child_results(
     payload: dict[str, Any], entry: dict[str, Any], child: FlowContext, results: dict[str, StageResult]
 ) -> None:
+    _record_child_failed_tests(entry, results)
     pr_url, pr_number = _child_review_pr(results)
     entry["execution_branch"] = child.execution_branch or entry.get("execution_branch")
     entry["pr_url"], entry["pr_number"] = pr_url or entry.get("pr_url"), pr_number or entry.get("pr_number")
@@ -188,6 +209,8 @@ def _run_one_child(
         )
     finally:
         context.logs.extend(f"[sub-intent {entry['slug']}] {line}" for line in child.logs)
+        # why: the child shares this process's test record, so its runs must not name a later parent halt's tests.
+        forget_test_runs()
     _record_child_results(payload, entry, child, results)
     return _child_run_error(results, entry, plan_branch)
 
@@ -291,12 +314,18 @@ def run_children(
         return _stage_failure(context, FlowStage.EXECUTE, start_time, redact_agent_secrets(error), **payload)
 
 
+def _without_failed_tests(record: dict[str, Any]) -> dict[str, Any]:
+    return {key: value for key, value in record.items() if key != _FAILED_TESTS_KEY}
+
+
 def resume_children(
     context: FlowContext, previous: StageResult, *, run_child: ChildPipelineRunner | None = None
 ) -> StageResult:
     start_time = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-    payload = {**previous.payload, PROGRESS_KEY: [dict(e) for e in previous.payload[PROGRESS_KEY]]}
+    payload = _without_failed_tests(previous.payload)
+    payload[PROGRESS_KEY] = [_without_failed_tests(entry) for entry in previous.payload[PROGRESS_KEY]]
     payload["children"] = [dict(c) for c in payload.get("children") or [] if isinstance(c, dict)]
+    _install_progress(context, start_time, payload)
     context.log("Stage 3 resume: the plan was already decomposed; continuing its children, not the parent executor.")
     if payload.get("execution_branch"):
         context.execution_branch = str(payload["execution_branch"])

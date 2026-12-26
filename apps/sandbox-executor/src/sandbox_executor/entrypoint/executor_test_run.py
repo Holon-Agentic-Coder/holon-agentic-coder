@@ -12,6 +12,7 @@ from typing import Any
 
 from sandbox_executor.budgets import StageTimer, load_budgets
 from sandbox_executor.entrypoint.conflict_resolver import run_agent_turn
+from sandbox_executor.entrypoint.failed_test_names import failed_tests_of
 from sandbox_executor.entrypoint.suite_budget import (
     PEAK_MEMORY_BUDGET_FRACTION,
     SUITE_DURATION_BUDGET_FRACTION,
@@ -48,6 +49,7 @@ from sandbox_executor.entrypoint.test_measurement import (
 )
 from sandbox_executor.entrypoint.test_run_entries import mode_and_seconds, printed_test_runs, run_entry
 from sandbox_executor.env_resolve import env_value
+from sandbox_executor.last_test_run import bounded_failed_tests
 from sandbox_executor.model_tiers import start_tier, tier_ladder
 
 TEST_SOURCE_STAGE_3 = "stage_3"
@@ -261,6 +263,17 @@ def _run_failure_loop(
     return outcome, marked
 
 
+def failed_names_fields(
+    measurement: TestMeasurement, first: tuple[TestMeasurement, str], outcome: LoopOutcome | None
+) -> dict[str, Any]:
+    if (failed := failed_tests_of(measurement, first[1])) is None:
+        return {}
+    loop_ids = outcome.failing_ids if outcome is not None else ()
+    # why: once the loop ends on a later run, the first run's names are stale even when that run named no test.
+    ended_on_a_rerun = outcome is not None and outcome.measurement is not first[0]
+    return {"test_failed_names": (bounded_failed_tests(loop_ids) if loop_ids or ended_on_a_rerun else failed).record()}
+
+
 def measure_executor_tests(
     workspace: str,
     repo: Any,
@@ -289,4 +302,5 @@ def measure_executor_tests(
         logged_paths = "; ".join(stray[:_MAX_LOGGED_STRAY_PATHS])
         print(f"Warning: the test run changed {len(stray)} path(s) in the worktree: {logged_paths}")
     extra = {**loop_fields(outcome, marked), **printed_test_runs(outcome.test_runs)} if outcome is not None else {}
-    return {**measurement_fields(measurement), **extra, **budget}
+    failed_names = failed_names_fields(measurement, first, outcome)
+    return {**measurement_fields(measurement), **extra, **failed_names, **budget}

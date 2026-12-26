@@ -11,6 +11,7 @@ from typing import Any
 
 from sandbox_executor.flow.review.head_test_evidence import TestMeasurement
 from sandbox_executor.flow.test_evidence import _TEST_MODES
+from sandbox_executor.last_test_run import bounded_failed_tests, failed_test_ids, remember_failed_tests
 from sandbox_executor.redaction import redact_command
 from sandbox_executor.resolver_result import bounded_output_tail
 from sandbox_executor.test_slots import full_suite_slot
@@ -133,6 +134,9 @@ def _verify_consolidated_tree(worktree: str) -> _ConsolidatedTreeVerdict:
         started = time.monotonic()
         tests = _runner(_TEST_COMMAND, cwd=worktree, env=test_env)
         seconds = time.monotonic() - started
+    output = "\n".join(part for part in (tests.stderr, tests.stdout) if part)
+    failed_tests = bounded_failed_tests(failed_test_ids(output)) if tests.returncode != 0 else None
+    remember_failed_tests(failed_tests, tree=worktree)
     verdict = (
         _failed_verdict_of(_TEST_COMMAND, tests) if tests.returncode != 0 else _ConsolidatedTreeVerdict(True, True)
     )

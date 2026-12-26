@@ -4,41 +4,21 @@ import re
 
 from sandbox_executor.entrypoint.pytest_summary import summary_excerpt
 from sandbox_executor.knowledge import CredentialRedactor
+from sandbox_executor.last_test_run import MAX_NAMED_FAILURES as MAX_NAMED_FAILURES
+from sandbox_executor.last_test_run import NAME_SEPARATOR, bounded_failed_tests
+from sandbox_executor.last_test_run import NAMES_MAX_CHARS as NAMES_MAX_CHARS
+from sandbox_executor.last_test_run import failed_test_ids as failed_test_ids
 
 MESSAGE_MAX_CHARS = 2000
-MAX_NAMED_FAILURES = 10
-NAMES_MAX_CHARS = 600
 VERIFICATION_DIR = os.path.join(".holon", "review", "verification")
-
-_ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
-_FAILED_LINE = re.compile(r"^(?:\[gw\d+\]\s*)?(?:FAILED|ERROR)\s+(.+?)(?:\s+-\s.*)?$")
-
-
-def _is_pytest_node_id(candidate: str) -> bool:
-    return "::" in candidate or ".py" in candidate
-
-
-def failed_test_ids(output: str) -> list[str]:
-    ids: dict[str, None] = {}
-    for line in _ANSI.sub("", output).splitlines():
-        match = _FAILED_LINE.match(line.strip())
-        if match and _is_pytest_node_id(match.group(1)):
-            ids.setdefault(match.group(1).rstrip(":"), None)
-    return list(ids)
 
 
 def names_block(ids: list[str]) -> str:
-    shown: list[str] = []
-    used = 0
-    for test_id in ids[:MAX_NAMED_FAILURES]:
-        used += len(test_id) + 2
-        if shown and used > NAMES_MAX_CHARS:
-            break
-        shown.append(test_id)
-    if not shown:
+    failed = bounded_failed_tests(ids)
+    if not failed.names:
         return ""
-    omitted = len(ids) - len(shown)
-    return "failed: " + ", ".join(shown) + (f" (+{omitted} more)" if omitted else "")
+    more = f" (+{failed.omitted} more)" if failed.omitted else ""
+    return "failed: " + NAME_SEPARATOR.join(failed.names) + more
 
 
 def write_full_output(workspace: str, step: str, text: str) -> str | None:

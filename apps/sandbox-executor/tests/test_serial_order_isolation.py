@@ -186,7 +186,7 @@ def test_unit_workflow_wires_scheduled_serial_random_order_step() -> None:
     step_header = "- name: Run serial random-order unit tests (schedule)"
     assert step_header in text
     step_block = text.split(step_header, 1)[1].split("- name: Full run completed", 1)[0]
-    assert "if: steps.bookkeeping.outputs.skip != 'true' && steps.macos_gate.outputs.skip != 'true'" in step_block
-    assert 'if [ "$EVENT_NAME" = "schedule" ] && [ "$RUNNER_OS_LABEL" = "ubuntu-latest" ]; then' in step_block
+    assert "if: steps.bookkeeping.outputs.skip != 'true'" in step_block
+    assert 'if [ "$EVENT_NAME" = "schedule" ] && [ "$SHARD" = "1" ]; then' in step_block
     assert 'HOLON_PYTEST_RANDOM_SEED="$RANDOM_SEED" uv run pytest' in step_block
     assert " -n " not in step_block

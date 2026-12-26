@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from sandbox_executor.env_registry_agent import AGENT_ENVIRONMENT_VARIABLES
 from sandbox_executor.env_registry_budget_proxy import BUDGET_PROXY_ENVIRONMENT_VARIABLES
+from sandbox_executor.env_registry_ci import CI_ENVIRONMENT_VARIABLES
 from sandbox_executor.env_registry_model import Area, EnvironmentVariable
 from sandbox_executor.env_registry_runtime import RUNTIME_ENVIRONMENT_VARIABLES
 from sandbox_executor.env_registry_workflow import WORKFLOW_ENVIRONMENT_VARIABLES
@@ -20,6 +21,7 @@ ENVIRONMENT_VARIABLES: tuple[EnvironmentVariable, ...] = (
     *RUNTIME_ENVIRONMENT_VARIABLES,
     *BUDGET_PROXY_ENVIRONMENT_VARIABLES,
     *WORKFLOW_ENVIRONMENT_VARIABLES,
+    *CI_ENVIRONMENT_VARIABLES,
 )
 
 

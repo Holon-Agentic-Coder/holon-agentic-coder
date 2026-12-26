@@ -407,10 +407,8 @@ def _gh_jobs_runner(jobs: list[dict[str, object]]):
     import json
     import subprocess
 
-    def _run(*args, **kwargs):
-        return subprocess.CompletedProcess(args[0], 0, stdout=json.dumps({"jobs": jobs}), stderr="")
-
-    return _run
+    payload = json.dumps({"jobs": jobs})
+    return lambda *args, **kwargs: subprocess.CompletedProcess(args[0], 0, stdout=payload, stderr="")
 
 
 def test_unit_rollup_timing_only_shard_failure_triggers_automatic_rerun(tmp_path: Path) -> None:

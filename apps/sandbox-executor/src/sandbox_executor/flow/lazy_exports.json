@@ -311,6 +311,8 @@
   ],
   "sandbox_executor.flow.github.ci_failure_detail": [
     "MAX_STEP_LOOKUPS",
+    "ROLLUP_SHARD_PREFIXES",
+    "ROLLUP_VERIFY_STEP",
     "SHORT_SHA_CHARS",
     "STEP_LOOKUP_TIMEOUT_SECONDS",
     "TIMING_GATE_STEP_NAMES",
@@ -319,6 +321,7 @@
     "failure_detail",
     "gh_detail_lookup",
     "parse_run_id",
+    "rollup_failure_detail",
     "short_sha"
   ],
   "sandbox_executor.flow.github.ci_final_head": [

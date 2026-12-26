@@ -110,11 +110,15 @@ def merge_push_or(blocked: Decision, context: GateContext, client: GateClient) -
     return blocked if merged is None else merged
 
 
+def _blocked_or_merge(blocked: Decision, context: GateContext, client: GateClient, allow_merge: bool) -> Decision:
+    return merge_push_or(blocked, context, client) if allow_merge else blocked
+
+
 def _chain_failure_or_merge(
-    synchronize: bool, chain: ChainResult, context: GateContext, client: GateClient
+    synchronize: bool, chain: ChainResult, context: GateContext, client: GateClient, shards: int = 1
 ) -> Decision:
     decision = Decision(False, chain.rule, chain.detail)
-    if not _can_try_merge_chain(synchronize, chain):
+    if shards != 1 or not _can_try_merge_chain(synchronize, chain):
         return decision
     merged = decide_merge_push(context, client, GateRules(diff_rule, is_bookkeeping_path))
     return decision if merged is None else merged
@@ -142,21 +146,17 @@ def decide(context: GateContext, client: GateClient, shards: int = 1) -> Decisio
     if synchronize:
         blocked, changed = diff_rule(client, target, context.head_sha)
         if blocked is not None:
-            return merge_push_or(blocked, context, client) if shards == 1 else blocked
+            return _blocked_or_merge(blocked, context, client, shards == 1)
     query = JobQuery(
         context.workflow_file, context.branch, context.job_name, context.os_name, context.run_number, target, shards
     )
     chain = find_real_success(client, query, walk_cancelled=synchronize, diff_rule=diff_rule if synchronize else None)
     if chain.real_sha is None:
-        return (
-            _chain_failure_or_merge(synchronize, chain, context, client)
-            if shards == 1
-            else Decision(False, chain.rule, chain.detail)
-        )
+        return _chain_failure_or_merge(synchronize, chain, context, client, shards=shards)
     if chain.real_sha not in (target, context.head_sha):
         blocked, changed = diff_rule(client, chain.real_sha, context.head_sha)
         if blocked is not None:
-            return merge_push_or(blocked, context, client) if synchronize and shards == 1 else blocked
+            return _blocked_or_merge(blocked, context, client, synchronize and shards == 1)
     rule = RULE_BOOKKEEPING_ONLY if synchronize else RULE_LABEL_NOT_RESULT_AFFECTING
     return Decision(True, rule, f"{changed} changed paths since the real success on {chain.real_sha[:12]}")
 

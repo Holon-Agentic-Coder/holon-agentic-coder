@@ -11,12 +11,16 @@ from sandbox_executor.git_object_retry import (
     annotated_called_process_error,
     annotated_result,
     as_text,
-    lasting_failure_note,
     run_with_object_retry,
     runner_accepts_timeout,
-    with_note,
 )
 from sandbox_executor.git_retry_state import quiet_probe, subprocess_probe
+from sandbox_executor.git_unreadable_halt import (
+    GitCommandError as GitCommandError,
+)
+from sandbox_executor.git_unreadable_halt import (
+    UnreadableObjectGitError as UnreadableObjectGitError,
+)
 from sandbox_executor.redaction import redact_agent_secrets, redact_command
 
 # why: run_git moved out of git.py; keep its original logger name so log filters stay stable
@@ -26,23 +30,6 @@ GitRunnerCallable = Callable[..., subprocess.CompletedProcess[str]]
 
 # why: status rewrites the index under index.lock for minutes under load; a killed status fails a stage, leaks the lock
 INDEX_REFRESH_TIMEOUT_SECONDS = 300
-
-
-class GitCommandError(RuntimeError):
-    def __init__(self, returncode: int, cmd: str, stderr: str) -> None:
-        self.returncode = returncode
-        self.cmd = cmd
-        self.stderr = stderr
-        super().__init__(f"Git command failed with exit code {returncode}: git {cmd}\n{stderr}")
-
-
-class UnreadableObjectGitError(GitCommandError):
-    def __init__(self, error: GitCommandError, retried: RetriedOutcome[Any]) -> None:
-        self.object_id = retried.unreadable_object_id or retried.missing_object_id or ""
-        self.attempts = retried.attempts
-        note = retried.note() or lasting_failure_note(self.object_id, self.attempts)
-        super().__init__(error.returncode, error.cmd, with_note(error.stderr, note))
-        self.args = (with_note(str(error), note),)
 
 
 GitRunOutcome = subprocess.CompletedProcess[str] | GitCommandError | subprocess.CalledProcessError

@@ -92,13 +92,18 @@ def read_container_resolver_result(
     fallback_head_sha: str,
 ) -> ContainerResolverResult:
     if not has_resolver_result(data) and (exit_code != 0 or "dispositions" not in data):
-        how = "exited cleanly" if exit_code == 0 else f"exited with code {exit_code}"
+        recorded_error = data.get("error")
+        if isinstance(recorded_error, str) and recorded_error.strip():
+            error = resolver_error_text(recorded_error, exit_code, data.get("output_tail"))
+        else:
+            how = "exited cleanly" if exit_code == 0 else f"exited with code {exit_code}"
+            error = f"Resolver container {how} and produced no resolver result"
         return ContainerResolverResult(
             raw_dispositions=[],
             head_sha=fallback_head_sha,
             lint_passed=False,
             tests_passed=False,
-            error=f"Resolver container {how} and produced no resolver result",
+            error=error,
         )
     return ContainerResolverResult(
         raw_dispositions=data.get("dispositions"),

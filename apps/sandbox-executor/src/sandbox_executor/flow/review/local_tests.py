@@ -3,7 +3,6 @@ from __future__ import annotations
 import functools
 import logging
 import os
-import threading
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
@@ -40,10 +39,11 @@ from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.dispatch import _test_evidence
 from sandbox_executor.flow.github.adapter import PR_HEAD_TIMEOUT_SECONDS, GitHubAdapter
 from sandbox_executor.flow.review import background_test_measurement as background_run
-from sandbox_executor.flow.review.background_code_state import git_head
+from sandbox_executor.flow.review.background_code_state import git_head, same_code_state
 from sandbox_executor.flow.review.background_flaky_rerun import background_failure_loop, judge_flaky, judged_flaky_ids
 from sandbox_executor.flow.review.background_measurement_record import BackgroundResult, measurement_output
 from sandbox_executor.flow.review.background_stage_lifetime import ensure_stage_measurement, full_run_required
+from sandbox_executor.flow.review.background_suite_run import _measure_background_suite, _SuiteRunHooks
 from sandbox_executor.flow.review.head_test_evidence import (
     TEST_SOURCE_CI_HEAD,
     TEST_SOURCE_RESOLVER_EVIDENCE,
@@ -93,15 +93,12 @@ def _measure_with_short_summary(repo_dir: str, **targeted: Any) -> TestMeasureme
 run_measurement: Callable[..., TestMeasurement] = _measure_with_short_summary
 
 
-def _measure_background_suite(checkout: str, runner: ShortSummaryRunner, cancelled: threading.Event) -> TestMeasurement:
-    measurement = run_test_task(checkout, runner=runner, cancelled=cancelled)
-    return _MeasurementWithOutput(**vars(measurement), full_output=runner.last_output or measurement.output_excerpt)
-
-
 def background_suite() -> background_run.BackgroundSuite:
     wait = background_run.suite_wait_bound(configured_timeout())
+    hooks = _SuiteRunHooks(run_test_task, recorded_failures, TestMeasurement)
+    measure = functools.partial(_measure_background_suite, hooks=hooks)
     return background_run.BackgroundSuite(
-        _measure_background_suite, ShortSummaryRunner, TestMeasurement, wait, run_in_process_group, recorded_failures
+        measure, ShortSummaryRunner, TestMeasurement, wait, run_in_process_group, recorded_failures
     )
 
 
@@ -161,11 +158,13 @@ class _ReviewLocalTests:
         head = self._head() or "unknown"
         if head not in self._cache:
             background = self.background.result_for(head) if self.background is not None else None
+            self.background = self.background if background is not None else None
             measurement = background.measurement if background else run_measurement(self._repo_dir, **self.targeted())
             if (loop := self._loop_for(background, measurement)) is not None:
                 measurement = self._diagnosed(head, loop, measurement)
                 judge_flaky(self.background if background else None, self.loop_outcomes.get(head))
             settled = self.background.finished_result() if self.background and background else None
+            measurement = settled.measurement if settled and settled.blocks else measurement
             failed = _measured_failed(settled, measurement, self.pre_existing_failures, head)
             self._cache[head] = _LocalTestOutcome(measurement.rate, failed, measurement)
         return self._cache[head]
@@ -232,7 +231,6 @@ class _ReviewTestGate:
         stage_3_failed = not self._stage_3_pre_existing and (exit_code != 0 or (rate is not None and rate < 1.0))
         self.stage_3_evidence = (rate, stage_3_failed)
         self.stage_3_head = _stage_3_head(context, self._stage_3)
-
         self._tester = _ReviewLocalTests(
             repo_dir, failure_loop=lambda *run: _review_failure_loop(repo_dir, context, *run)
         )
@@ -266,6 +264,8 @@ class _ReviewTestGate:
 
     def advance_ledger_head(self, old_head: str, new_head: str) -> None:
         if not old_head or not new_head or old_head == new_head:
+            return
+        if self._context.background_measurement_active() and not same_code_state(self._repo_dir, old_head, new_head):
             return
         if old_head in self._resolver_passed_heads or old_head in self._resolver_heads:
             self._resolver_heads.add(new_head)

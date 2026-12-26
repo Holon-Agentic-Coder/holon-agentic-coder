@@ -533,3 +533,126 @@ def test_a_nameless_tool_use_whose_arguments_carry_a_name_stays_nameless_and_is_
     assert [call["tool"] for call in calls] == [""]
     reason = full_suite_refusal([TurnResult(0, tool_calls=calls)])
     assert reason is not None and reason.startswith(SCOPED_REVIEW)
+
+
+def test_agy_turn_record_keeps_redacted_event_shapes_and_round_trips(tmp_path: Path) -> None:
+    secret = _secret()
+    command = f"API_TOKEN={secret} uv run pytest tests/test_a.py"
+    file_path = "src/private_module.py"
+    free_text = "private model response output"
+    lines = [
+        json.dumps({"event": "init", "session_id": "s-agy-1"}),
+        json.dumps(
+            {
+                "event": "step_update",
+                "step_update": {
+                    "step_index": 1,
+                    "step_type": "tool",
+                    "tool_name": "read_file",
+                    "state": "DONE",
+                    "tool_info": {
+                        "name": "read_file",
+                        "parameters": {"Path": file_path, "StartLine": 10, "EndLine": 30},
+                    },
+                },
+            }
+        ),
+        json.dumps(
+            {
+                "event": "step_update",
+                "step_update": {
+                    "step_index": 2,
+                    "step_type": "tool",
+                    "tool_name": "run_command",
+                    "state": "DONE",
+                    "output": free_text,
+                    "tool_info": {
+                        "name": "run_command",
+                        "parameters": {"CommandLine": command, "conversation_id": "conv-42"},
+                    },
+                },
+            }
+        ),
+        json.dumps({"event": "result", "result": {"status": "OK", "response": free_text}}),
+    ]
+    log_path = tmp_path / "turns.jsonl"
+    legacy_row = {
+        "timestamp_utc": "2026-12-20T00:00:00Z",
+        "stage": "plan",
+        "runner": "agy",
+        "model": "gemini-4",
+        "model_wait_seconds": 1.0,
+        "tokens_in": 10,
+        "tokens_out": 5,
+        "tool_calls": [],
+        "edits": [],
+        "test_runs": [],
+        "idle_seconds": 0.5,
+        "wall_seconds": 1.5,
+    }
+    log_path.write_text(json.dumps(legacy_row) + "\n", encoding="utf-8")
+
+    cfg = SimpleNamespace(stage="execute", observability_log_path=log_path)
+    record = record_turn_observability(
+        cfg,
+        TurnResult(returncode=0, elapsed_seconds=2.0),
+        "\n".join(lines),
+        "2026-12-26T00:00:00Z",
+        cmd=["agy", "--model", "gemini-4"],
+    )
+    assert [(s["event"], s["step_type"], s["tool_name"]) for s in record["event_shapes"]] == [
+        ("init", "", ""),
+        ("step_update", "tool", "read_file"),
+        ("step_update", "tool", "run_command"),
+        ("result", "", ""),
+    ]
+    assert record["event_shapes"][1]["shape"]["step_update"]["tool_info"]["parameters"] == {
+        "Path": "str",
+        "StartLine": "int",
+        "EndLine": "int",
+    }
+    assert record["event_shapes"][2]["shape"]["step_update"]["tool_info"]["parameters"] == {
+        "CommandLine": "str",
+        "conversation_id": "str",
+    }
+    shapes_json = json.dumps(record["event_shapes"])
+    for forbidden in (secret, command, file_path, free_text):
+        assert forbidden not in shapes_json
+
+    rows = read_observability_rows(log_path)
+    assert len(rows) == 2
+    assert "event_shapes" not in rows[0]
+    assert rows[1]["event_shapes"] == record["event_shapes"]
+    summary = summarise_flow_observability(rows)
+    assert summary["stages"]["plan"]["turns"] == 1
+    assert summary["stages"]["execute"]["turns"] == 1
+
+
+def test_non_agy_runners_and_plain_text_omit_event_shapes() -> None:
+    claude_stdout = json.dumps(
+        {
+            "type": "assistant",
+            "message": {
+                "model": "claude-sonnet-4-6",
+                "content": [{"type": "tool_use", "id": "t1", "name": "read_file", "input": {"path": "a.py"}}],
+            },
+        }
+    )
+    codex_stdout = json.dumps(
+        {
+            "type": "item.completed",
+            "item": {"type": "command_execution", "command": "git status", "exit_code": 0, "duration_seconds": 0.1},
+        }
+    )
+    claude_rec = build_turn_record(
+        SimpleNamespace(stage="execute"), TurnResult(0, elapsed_seconds=1.0), claude_stdout, "2026-12-26T00:00:00Z"
+    )
+    codex_rec = build_turn_record(
+        SimpleNamespace(stage="execute"), TurnResult(0, elapsed_seconds=1.0), codex_stdout, "2026-12-26T00:00:00Z"
+    )
+    plain_rec = build_turn_record(
+        SimpleNamespace(stage="execute"), TurnResult(0, elapsed_seconds=1.0), "plain text\n", "2026-12-26T00:00:00Z"
+    )
+    assert "event_shapes" not in claude_rec
+    assert "event_shapes" not in codex_rec
+    assert "event_shapes" not in plain_rec

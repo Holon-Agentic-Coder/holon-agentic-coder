@@ -59,6 +59,19 @@ def test_artefact_name_includes_workflow_job_and_os() -> None:
     assert artefact_name("make", "build", "macos-latest") == "ci-timing-make-build-macos-latest"
 
 
+def test_shard_timing_baselines_are_isolated_from_unsharded_job_and_cold_start_passes() -> None:
+    shard_artefact = artefact_name("test-unit", "unit-shard-1", "ubuntu-latest")
+    unsharded_artefact = artefact_name("test-unit", "unit", "ubuntu-latest")
+    assert shard_artefact != unsharded_artefact
+
+    cold_start = evaluate(240.0, [], DEFAULTS, override=False)
+    assert cold_start.passed is True
+    assert any("baseline" in line.lower() for line in cold_start.lines)
+
+    slower_shard = evaluate(420.0, [200.0] * 5, DEFAULTS, override=False)
+    assert slower_shard.passed is False
+
+
 def test_pass_inside_tolerance() -> None:
     verdict = evaluate(140.0, [100.0] * 5, DEFAULTS, override=False)
     assert verdict.passed
@@ -556,7 +569,7 @@ def test_unit_workflow_compares_with_main_per_runner_os() -> None:
     assert content.index("Record job start time") < content.index("actions/checkout")
     assert "github.event_name == 'pull_request' && 'compare' || 'record'" in content
 
-    assert re.search(r"- os: ubuntu-latest\n\s+timing-min-delta: 120\b", content)
+    assert "--min-delta 120 --ceiling 900" in content
     assert re.search(r"- os: macos-latest\n\s+timing-min-delta: 150\b", content)
     assert '--min-delta "${{ matrix.timing-min-delta }}"' in content
 

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import io
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -114,13 +115,57 @@ def test_main_refuses_a_shard_out_of_range() -> None:
     assert main(["--shard", "3", "--shards", "2"], collection, io.StringIO()) == 2
 
 
-def test_workflow_runs_two_macos_shards_and_the_whole_suite_on_ubuntu() -> None:
+def test_main_refuses_a_collection_error() -> None:
+    collection = io.StringIO("a/test_x.py::test_one\nERROR collecting a/test_broken.py\n1 error in 0.10s\n")
+    stdout = io.StringIO()
+
+    assert main(["--shard", "1", "--shards", "3"], collection, stdout) == 2
+    assert stdout.getvalue() == ""
+
+
+def test_main_refuses_an_empty_shard() -> None:
+    collection = io.StringIO("a/test_only.py::test_one\n")
+    empty_shard = 1 if shard_of("a/test_only.py", 3) != 1 else 2
+    stdout = io.StringIO()
+
+    assert main(["--shard", str(empty_shard), "--shards", "3"], collection, stdout) == 2
+    assert stdout.getvalue() == ""
+
+
+def test_main_writes_summary_and_uses_timings(tmp_path: Path) -> None:
+    timings_path = tmp_path / "timings.json"
+    timings_path.write_text(
+        json.dumps({"a/test_heavy.py": 100.0, "a/test_mid.py": 60.0, "a/test_light.py": 40.0}),
+        encoding="utf-8",
+    )
+    summary_path = tmp_path / "summary.json"
+    collection = "a/test_heavy.py::test_1\na/test_heavy.py::test_2\na/test_mid.py::test_3\na/test_light.py::test_4\n"
+    stdout = io.StringIO()
+
+    exit_code = main(
+        ["--shard", "1", "--shards", "3", "--timings", str(timings_path), "--summary-out", str(summary_path)],
+        io.StringIO(collection),
+        stdout,
+    )
+
+    assert exit_code == 0
+    assert stdout.getvalue().splitlines() == ["a/test_heavy.py"]
+    assert json.loads(summary_path.read_text(encoding="utf-8")) == {
+        "full_collection_files": 3,
+        "full_collection_tests": 4,
+        "shard": 1,
+        "shard_collected_tests": 2,
+        "shard_files": 1,
+        "shards": 3,
+    }
+
+
+def test_workflow_runs_two_macos_shards_and_three_ubuntu_shards_behind_rollup() -> None:
     text = WORKFLOW.read_text(encoding="utf-8")
     pytest_flags = f'uv run pytest -n auto --dist worksteal -v -l --tb=short -m "{UNIT_MARKER_EXPRESSION}"'
 
-    assert "        os: [ubuntu-latest, macos-latest]\n        shard: [1, 2]\n" in text
-    assert "        exclude:\n          - os: ubuntu-latest\n            shard: 2\n" in text
-    assert "          - os: ubuntu-latest\n            timing-min-delta: 120\n            shards: 1\n" in text
+    assert "        os: [macos-latest]\n        shard: [1, 2]\n" in text
+    assert "        os: [ubuntu-latest]\n        shard: [1, 2, 3]\n" in text
     assert "          - os: macos-latest\n            timing-min-delta: 150\n            shards: 2\n" in text
     for shard in (1, 2):
         assert (
@@ -132,8 +177,36 @@ def test_workflow_runs_two_macos_shards_and_the_whole_suite_on_ubuntu() -> None:
         'python3 scripts/unit_test_shard.py --shard "${{ matrix.shard }}" --shards "${{ matrix.shards }}"'
         " < unit-collection.txt > unit-shard-files.txt"
     ) in text
+    assert (
+        'python3 scripts/unit_test_shard.py --shard "${{ matrix.shard }}" --shards 3'
+        " --timings scripts/unit_test_timings.json --summary-out unit-shard-summary.json"
+        " < unit-collection.txt > unit-shard-files.txt"
+    ) in text
     assert f"{pytest_flags} --junitxml=unit-report.xml @unit-shard-files.txt\n" in text
-    assert f"          else\n            {pytest_flags} --junitxml=unit-report.xml\n          fi\n" in text
+    serial_cmd = f'HOLON_PYTEST_RANDOM_SEED="$RANDOM_SEED" uv run pytest -v -l --tb=short -m "{UNIT_MARKER_EXPRESSION}"'
+    assert (
+        'if [ "$EVENT_NAME" = "schedule" ] && [ "$SHARD" = "1" ]; then\n'
+        '            echo "Running serial random-order unit tests with HOLON_PYTEST_RANDOM_SEED=$RANDOM_SEED"\n'
+        f"            {serial_cmd}"
+    ) in text
+    assert "  unit-rollup:\n    name: unit (ubuntu-latest)\n    needs: unit-ubuntu\n    if: ${{ always() }}\n" in text
+    assert "python3 scripts/ci_shard_rollup.py verify" in text
+
+
+def test_workflow_runs_scheduled_serial_random_order_suite_once_in_one_process() -> None:
+    text = WORKFLOW.read_text(encoding="utf-8")
+
+    assert text.count("- name: Run serial random-order unit tests (schedule)") == 1
+    unit_job, _, rest = text.partition("\n  unit-ubuntu:\n")
+    ubuntu_job = rest.partition("\n  unit-rollup:\n")[0]
+    assert "Run serial random-order unit tests (schedule)" not in unit_job
+    step = ubuntu_job.partition("- name: Run serial random-order unit tests (schedule)")[2].partition(
+        "- name: Full run completed"
+    )[0]
+    assert 'if [ "$EVENT_NAME" = "schedule" ] && [ "$SHARD" = "1" ]; then' in step
+    assert f'uv run pytest -v -l --tb=short -m "{UNIT_MARKER_EXPRESSION}"' in step
+    assert "@unit-shard-files.txt" not in step
+    assert "-n auto" not in step
 
 
 def test_workflow_keeps_timing_records_and_baselines_per_shard() -> None:
@@ -141,4 +214,6 @@ def test_workflow_keeps_timing_records_and_baselines_per_shard() -> None:
 
     assert '--workflow test-unit --job "${{ matrix.timing-job }}" --os "${{ matrix.os }}"' in text
     assert "name: ci-timing-test-unit-${{ matrix.timing-job }}-${{ matrix.os }}" in text
-    assert "            timing-job: unit\n" in text
+    assert '--workflow test-unit --job "unit-shard-${{ matrix.shard }}" --os "${{ matrix.os }}"' in text
+    assert "name: ci-timing-test-unit-unit-shard-${{ matrix.shard }}-${{ matrix.os }}" in text
+    assert "            timing-job: unit\n" not in text

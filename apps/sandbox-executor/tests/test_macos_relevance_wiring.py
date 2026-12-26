@@ -41,15 +41,14 @@ RELEVANCE_GATED = pytest.mark.parametrize("workflow", sorted(RELEVANCE_GATED_WOR
 EXPENSIVE_STEPS = ("Install uv", "Run unit tests", "CI Timing Gate (compare with main)", FULL_RUN_STEP)
 
 
-def test_unit_job_keeps_both_runners_and_runs_unless_cancelled() -> None:
+def test_unit_job_keeps_both_macos_shards_and_runs_unless_cancelled() -> None:
     job = (
         (WORKFLOWS_DIR / WORKFLOW).read_text(encoding="utf-8").partition("\njobs:\n")[2].partition("\n    steps:\n")[0]
     )
 
     assert re.findall(r"^    if: .+$", job, flags=re.MULTILINE) == [NOT_CANCELLED]
-    assert "        os: [ubuntu-latest, macos-latest]\n" in job
+    assert "        os: [macos-latest]\n" in job
     assert re.findall(r"^        shard: (.+)$", job, flags=re.MULTILINE) == ["[1, 2]"]
-    assert "        exclude:\n          - os: ubuntu-latest\n            shard: 2\n" in job
 
 
 def test_relevance_gate_runs_once_on_ubuntu_in_the_gate_job_after_both_bookkeeping_steps() -> None:
@@ -67,7 +66,7 @@ def test_relevance_gate_runs_once_on_ubuntu_in_the_gate_job_after_both_bookkeepi
     assert "        id: macos_relevance\n" in gate.text
     assert f"        uses: {ACTION_PATH}\n" in gate.text
     assert (WORKFLOWS_DIR / WORKFLOW).read_text(encoding="utf-8").count(ACTION_PATH) == 1
-    assert [step.name for step in steps_of(WORKFLOW) if ACTION_PATH in step.text] == []
+    assert [step.name for step in steps_of(WORKFLOW, "unit") if ACTION_PATH in step.text] == []
 
 
 def test_a_relevance_skip_feeds_the_gate_job_output() -> None:
@@ -77,7 +76,7 @@ def test_a_relevance_skip_feeds_the_gate_job_output() -> None:
 
 
 def test_expensive_steps_carry_the_combined_guard() -> None:
-    by_name = {step.name: step for step in steps_of(WORKFLOW)}
+    by_name = {step.name: step for step in steps_of(WORKFLOW, "unit")}
 
     assert [by_name[name].condition for name in EXPENSIVE_STEPS] == [MACOS_GATE_GUARD] * len(EXPENSIVE_STEPS)
 
@@ -129,7 +128,7 @@ def test_no_guard_compares_with_false() -> None:
 
 
 def test_timing_record_is_uploaded_on_full_main_pushes_and_the_daily_run() -> None:
-    by_name = {step.name: step for step in steps_of(WORKFLOW)}
+    by_name = {step.name: step for step in steps_of(WORKFLOW, "unit")}
 
     upload = by_name["Upload timing record"]
 
@@ -165,7 +164,6 @@ def test_the_unit_check_names_carry_the_shard_of_each_macos_leg() -> None:
 
     assert [line for line in unit if line.startswith("    name:")] == [UNIT_NAME_TEMPLATE]
     assert re.findall(r"^\s+gate-leg: (.+)$", "\n".join(unit), flags=re.MULTILINE) == [
-        "ubuntu-latest",
         "shard 1 of 2",
         "shard 2 of 2",
     ]

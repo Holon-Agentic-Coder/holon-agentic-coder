@@ -236,6 +236,34 @@ def _stage_and_commit_resolution(
     return updated, new_head, None
 
 
+def _prepare_worktree_for_commit(
+    repo_dir: str,
+    head_branch: str,
+    dispositions: tuple[FindingDisposition, ...],
+    intent_data: dict[str, Any],
+    cb: CommitCallbacks,
+) -> tuple[bool, str | None]:
+    # why: an early warning only; the host snapshot restores plans rows after the role and refuses the push
+    if ledger_warning := worktree_plan_ledger_refusal(repo_dir):
+        cb.log_stderr(f"Resolver: warning: {ledger_warning}")
+    budget_refusal = cb.restore_budget_config(repo_dir, intent_data)
+    if budget_refusal and budget_refusal.startswith("Resolver "):
+        return False, budget_refusal
+    # why: the flow wrote its execution notes itself, so a hygiene failure on them is repaired here instead of looping
+    own_notes_formatted = format_own_execution_notes(repo_dir, head_branch)
+    repair_targets = _own_markdown_repair_targets(head_branch, dispositions)
+    own_markdown_formatted = _prettier_format_own_flow_markdown(repo_dir, head_branch, repair_targets)
+    has_worktree_changes, status_err = check_worktree_has_changes(repo_dir, _RESOLVER_PATHSPEC, cb.run_cmd)
+    has_applied = any(d.disposition == "applied" for d in dispositions)
+    if (
+        status_err is not None
+        or not has_worktree_changes
+        or not (has_applied or own_notes_formatted or own_markdown_formatted)
+    ):
+        return False, status_err or budget_refusal
+    return True, None
+
+
 def _commit_resolution(
     repo_dir: str,
     head_branch: str,
@@ -254,23 +282,11 @@ def _commit_resolution(
     if opts.dry_run:
         return dispositions, initial_head, False, False, None
 
-    # why: an early warning only; the host snapshot restores plans rows after the role and refuses the push
-    if ledger_warning := worktree_plan_ledger_refusal(repo_dir):
-        cb.log_stderr(f"Resolver: warning: {ledger_warning}")
-    budget_refusal = cb.restore_budget_config(repo_dir, opts.intent_data)
-    if budget_refusal and budget_refusal.startswith("Resolver "):
-        return dispositions, initial_head, False, False, budget_refusal
-    # why: the flow wrote its execution notes itself, so a hygiene failure on them is repaired here instead of looping
-    own_notes_formatted = format_own_execution_notes(repo_dir, head_branch)
-    repair_targets = _own_markdown_repair_targets(head_branch, dispositions)
-    own_markdown_formatted = _prettier_format_own_flow_markdown(repo_dir, head_branch, repair_targets)
-    has_worktree_changes, status_err = check_worktree_has_changes(repo_dir, _RESOLVER_PATHSPEC, cb.run_cmd)
-    applied_items = [d for d in dispositions if d.disposition == "applied"]
-    no_changes = (
-        not applied_items and not own_notes_formatted and not own_markdown_formatted
-    ) or not has_worktree_changes
-    if status_err is not None or no_changes:
-        return dispositions, initial_head, False, False, status_err or budget_refusal
+    should_commit, preflight_err = _prepare_worktree_for_commit(
+        repo_dir, head_branch, dispositions, opts.intent_data, cb
+    )
+    if not should_commit:
+        return dispositions, initial_head, False, False, preflight_err
 
     touch_refusal = _touch_set_commit_refusal(repo_dir, touch_set, callbacks=cb, head_branch=head_branch)
     if touch_refusal:

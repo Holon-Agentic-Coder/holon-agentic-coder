@@ -42,12 +42,8 @@ PLAN_BRANCH = "I-1-demo/P-1-demo/_"
 
 
 @pytest.fixture(autouse=True)
-def isolated_git_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def fresh_wait_budget(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> WaitBudget:
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "gitconfig"))
-
-
-@pytest.fixture(autouse=True)
-def fresh_wait_budget(monkeypatch: pytest.MonkeyPatch) -> WaitBudget:
     budget = WaitBudget()
     monkeypatch.setattr(git_object_retry, "retry_wait_budget", budget)
     return budget
@@ -58,10 +54,6 @@ def waits(monkeypatch: pytest.MonkeyPatch) -> list[float]:
     recorded: list[float] = []
     monkeypatch.setattr(git_object_retry, "wait_before_retry", recorded.append)
     return recorded
-
-
-def _denied_process(cmd: list[str]) -> subprocess.CompletedProcess[str]:
-    return subprocess.CompletedProcess(cmd, 128, "", UNREADABLE_STDERR)
 
 
 def _seed_repo(tmp_path: Path) -> tuple[Path, str]:
@@ -105,7 +97,7 @@ def _install_persistent_denial(monkeypatch: pytest.MonkeyPatch, should_deny: Cal
 
     def wrapped(cmd: list[str], *args: Any, **kwargs: Any) -> Any:
         if isinstance(cmd, list) and cmd[:1] == ["git"] and should_deny(cmd):
-            return _denied_process(cmd)
+            return subprocess.CompletedProcess(cmd, 128, "", UNREADABLE_STDERR)
         return real_run(cmd, *args, **kwargs)
 
     monkeypatch.setattr(subprocess, "run", wrapped)
@@ -322,8 +314,9 @@ def test_unreadable_head_tree_leaves_edits_in_worktree_and_names_worktree_path(
 def test_later_denial_in_same_process_still_waits_baseline_floor_and_recovers_within_cap(
     fresh_wait_budget: WaitBudget, waits: list[float]
 ) -> None:
+    denied = subprocess.CompletedProcess(["git", "log", "-1"], 128, "", UNREADABLE_STDERR)
     for _ in range(3):
-        run_with_object_retry(["git", "log", "-1"], lambda: _denied_process(["git", "log", "-1"]))
+        run_with_object_retry(["git", "log", "-1"], lambda: denied)
     assert fresh_wait_budget.extended_spent_seconds == EXTENDED_WAIT_LIMIT_SECONDS
     waits.clear()
 
@@ -333,7 +326,7 @@ def test_later_denial_in_same_process_still_waits_baseline_floor_and_recovers_wi
         nonlocal attempts
         attempts += 1
         if attempts <= len(BASELINE_WAITS_SECONDS):
-            return _denied_process(["git", "log", "-1"])
+            return denied
         return subprocess.CompletedProcess(["git", "log", "-1"], 0, "ok\n", "")
 
     recovered = run_with_object_retry(["git", "log", "-1"], recover_on_fourth)
@@ -342,5 +335,5 @@ def test_later_denial_in_same_process_still_waits_baseline_floor_and_recovers_wi
     assert sum(waits) == BASELINE_WAIT_FLOOR_SECONDS
 
     for _ in range(30):
-        run_with_object_retry(["git", "log", "-1"], lambda: _denied_process(["git", "log", "-1"]))
+        run_with_object_retry(["git", "log", "-1"], lambda: denied)
     assert fresh_wait_budget.spent_seconds <= RETRY_WAIT_LIMIT_SECONDS

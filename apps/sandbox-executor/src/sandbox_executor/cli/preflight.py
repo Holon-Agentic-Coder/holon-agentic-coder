@@ -22,11 +22,11 @@ from sandbox_executor.preflight import (
     run_preflight_probe,
 )
 from sandbox_executor.provider_limits import ResetTime, parse_reset_time_detail
-from sandbox_executor.quota_park import RECORD_TIME_FORMAT, RESUME_MARGIN
+from sandbox_executor.quota_park import RECORD_TIME_FORMAT, RESUME_MARGIN, resume_wording
 
 logger = logging.getLogger(__name__)
 
-QuotaReplacementChooser = Callable[[str, PreflightResult, datetime | None], str | None]
+QuotaReplacementChooser = Callable[[str, PreflightResult, ResetTime], str | None]
 # why: a flow launch reaches the gate through a caller that passes only the agent and the model, and the gate runs
 # why: synchronously in the calling thread, so a context variable carries the launch's chooser to it.
 _quota_replacement_chooser: ContextVar[QuotaReplacementChooser | None] = ContextVar(
@@ -62,9 +62,7 @@ def flow_dispatches_agent(from_stage: str | None) -> bool:
 def _quota_line(agent: str, model: str, reset: ResetTime) -> str:
     runner = f"Quota exhausted: agent {agent} model {model}"
     if reset.reset_at is None:
-        if reset.unknown_zone is not None:
-            return f"{runner}; unknown timezone '{reset.unknown_zone}' (no reset time could be read)."
-        return f"{runner}; no reset time was named."
+        return f"{runner}; {resume_wording(None, reset.unknown_zone)}."
     reset_utc = reset.reset_at.astimezone(UTC)
     resume_utc = reset_utc + RESUME_MARGIN
     return (
@@ -137,7 +135,7 @@ def _quota_replacement(model: str, judgement: _ModelJudgement) -> str | None:
     chooser = _quota_replacement_chooser.get()
     if chooser is None or judgement.result.status is not PreflightStatus.QUOTA_EXHAUSTED:
         return None
-    return chooser(model, judgement.result, judgement.quota_reset.reset_at)
+    return chooser(model, judgement.result, judgement.quota_reset)
 
 
 def preflight_gate(

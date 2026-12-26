@@ -149,13 +149,16 @@ def _latest_reset(
     return max(named, key=lambda entry: entry[1].reset_at or datetime.min.replace(tzinfo=UTC))
 
 
+def resume_wording(resume_after: str | None, unknown_zone: str | None) -> str:
+    if resume_after:
+        return f"resume after {resume_after}"
+    if unknown_zone:
+        return f"unknown timezone '{unknown_zone}' (no reset time could be read)"
+    return "no reset time was named"
+
+
 def parked_line(record: Mapping[str, Any]) -> str:
-    if record["resume_after"]:
-        resume = f"resume after {record['resume_after']}"
-    elif record.get("unknown_zone"):
-        resume = f"unknown timezone '{record['unknown_zone']}' (no reset time could be read)"
-    else:
-        resume = "no reset time was named"
+    resume = resume_wording(record["resume_after"], record.get("unknown_zone"))
     return (
         f"Stage {record['stage']} {PARKED_QUOTA}: {record['exhausted_agent']} / {record['exhausted_model']} "
         f"is out of quota; {resume}."

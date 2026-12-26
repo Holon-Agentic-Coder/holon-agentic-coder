@@ -336,9 +336,9 @@ wait and the halt). A model limit, and a quota stop that names no scope, steps d
   nor missing its ref, the loop reported no error and no budget breach, and review iterations remain. The second run
   shares the remaining iteration budget.
 
-Each step-down logs one `Quota step-down:` line naming the exhausted runner and model, the resume time (or that no reset
-time was named) and the replacement model, and appends one record to `model_step_downs` in the stage payload, which the
-flow checkpoint keeps on success and on failure:
+Each step-down logs one `Quota step-down:` line naming the exhausted runner and model, the resume time (or the time zone
+that could not be read, or that no reset time was named) and the replacement model, and appends one record to
+`model_step_downs` in the stage payload, which the flow checkpoint keeps on success and on failure:
 
 | field               | value                                                   |
 | ------------------- | ------------------------------------------------------- |

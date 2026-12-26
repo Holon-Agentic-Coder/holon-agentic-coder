@@ -182,6 +182,18 @@ def _assert_waited_for_the_reset_and_launched_on_fable(
     assert read_active_marker(marker_path("claude")) is None
 
 
+def test_a_launch_step_down_names_a_time_zone_that_cannot_be_read(launch: _StubbedFlow) -> None:
+    launch.answer_quota(claude_fable_5_2=f"{FABLE_LIMIT} - resets 5:40pm (IST)")
+
+    launch.run("claude", FABLE)
+
+    [line] = launch.step_down_lines()
+    assert line.endswith(
+        f"{STEP_DOWN_PREFIX} claude / {FABLE} is out of quota "
+        f"(unknown timezone 'IST' (no reset time could be read)); continuing on {OPUS_5_6}."
+    )
+
+
 def _run_while_the_limit_resets_during_the_wait(
     launch: _StubbedFlow, monkeypatch: pytest.MonkeyPatch, resumed: FlowContext | None = None
 ) -> list[float]:

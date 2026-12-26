@@ -314,3 +314,26 @@ def test_resolver_park_line_names_a_time_zone_that_cannot_be_read(
     park_line = next(line for line in capsys.readouterr().err.splitlines() if PARKED_QUOTA in line)
     assert park_line.endswith("is out of quota; unknown timezone 'IST' (no reset time could be read).")
     assert json.loads(result_file.read_text(encoding="utf-8"))["quota_park"]["unknown_zone"] == "IST"
+
+
+@pytest.mark.parametrize(
+    ("limit", "line_start"),
+    [
+        pytest.param(MODEL_LIMIT, "Quota step-down:", id="model"),
+        pytest.param(SESSION_LIMIT, "Account limit:", id="account"),
+    ],
+)
+def test_resolver_step_down_line_names_a_time_zone_that_cannot_be_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], limit: str, line_start: str
+) -> None:
+    stopped = TurnResult(returncode=1, stderr=f"{limit} - resets 5:40pm (IST)")
+    models = ("claude-opus-5-5", "claude-sonnet-4-6", "claude-haiku-4-5")
+    args, _result_file = _setup_resolver_mode(tmp_path, monkeypatch, dict.fromkeys(models, stopped), [])
+
+    with pytest.raises(SystemExit):
+        _run_resolver_mode(args, str(tmp_path), "feature", "claude-agent", "claude-opus-5-5")
+
+    stderr = capsys.readouterr().err
+    step_down_line = next(line for line in stderr.splitlines() if line.startswith(line_start))
+    assert "(unknown timezone 'IST' (no reset time could be read))" in step_down_line
+    assert "no reset time was named" not in stderr

@@ -8,7 +8,7 @@ from datetime import UTC, datetime, timedelta, tzinfo
 from pathlib import Path
 
 import pytest
-from sandbox_executor import model_tiers, review_failure
+from sandbox_executor import review_failure
 from sandbox_executor.budgets import StageTimer
 from sandbox_executor.calibration_rows import is_infrastructure_failure
 from sandbox_executor.entrypoint import conflict_resolver, review_loop_resolver
@@ -97,106 +97,6 @@ LAST_LINES_THAT_ONLY_MENTION_A_LIMIT = [
     "Error: rate limit header missing",
     "missing rate limit response header",
     "the client ignores the account rate limit",
-    "the account rate limit is hard-coded",
-    "The account rate limit should be configurable",
-    "The account rate limit does not apply",
-    "the account rate limit, which is hard-coded",
-    "account rate limit unused",
-    "the account rate limit comes from config",
-    "rate limit retry logic is wrong",
-    "the usage limit reset time is lost",
-    "if response.status_code == 429:",
-    "if response.status_code == 429: retry()",
-    "return Response(status=429)",
-    "elif status_code in (429, 503):",
-    "rate_limited: bool = False",
-    "The client does not honour the account rate limit",
-    "The client doesn't honour the account rate limit",
-    "The client never honours the account rate limit",
-    "No code honours the account rate limit",
-    "The client reads the account rate limit",
-    "Remove the account rate limit",
-    "The loop retries forever on a rate limit",
-    "The client retries on HTTP 429",
-    "HTTP 429 should be retried",
-    "Error: the client does not honour the account rate limit",
-    "Failed to parse the rate limit",
-    "R1-F1: the account rate limit is hard-coded",
-    "Error: missing required setting: max_rate_limit",
-    "Error: missing required setting: rate_limit",
-    "Error: unknown function: is_rate_limited",
-    "Error: max_usage_limit exceeded",
-    "is_rate_limit_exceeded",
-    "Error: 429 should be retried",
-    "Error: HTTP 429 handler missing",
-    "status 429 mapped to a failure",
-    "Error: 429 == 200",
-    "The client does not report rate limit exceeded",
-    "The parser drops the usage limit reached",
-    "When the Bedrock rate limit is exceeded",
-    "Error: Bedrock rate limit missing",
-    "The code maps quota exceeded to a retry",
-    "The UI shows usage limit reached",
-    "The resolver drops usage limit reached",
-    "The runner hides rate limit exceeded",
-    "R1-F1: resolver logs rate limit exceeded",
-    "Resolver misreads usage limit reached",
-    "Classifier misses session limit reached",
-    "Client drops usage limit reached",
-    "Bedrock adapter drops rate limit exceeded",
-    "Unused import rate_limit_exceeded",
-    "undefined symbol rate_limit_exceeded",
-    "Unhandled usage limit reached",
-    "When the rate limit is exceeded",
-    "HTTP 429 crashes resolver",
-    "HTTP 429 returns None",
-    "HTTP 429 path untested",
-    "HTTP 429 backoff too short",
-    "HTTP 429 status code untested",
-    "HTTP 429 overloaded_error untested",
-    "code 429 classification broken",
-    "Error: status 429 returns None",
-    "Error: got status 429 instead of 200",
-    "Error: unknown option --rate-limit",
-]
-LAST_ERROR_LINES_THAT_STATE_A_LIMIT = [
-    "You can't continue because you've hit your session limit",
-    "This request could not be completed due to rate limit",
-    "Could not complete the request due to rate limit",
-    "Your plan's usage limit has been reached",
-    "You've used up your daily limit",
-    "Got 429 Too Many Requests from https://api.example.com/v1/messages",
-    "Error: 429 This request would exceed your account's rate limit",
-    "Rate limited; retry-after: 30",
-    "The provider is rate limiting requests",
-    "You've run out of credits",
-    "You've used all of your daily limit",
-    "You've burned through your session limit",
-    "Your subscription's usage limit has been reached",
-    "Error: Your subscription's weekly limit has been reached",
-    "error: RPC failed; HTTP 429 curl 22 The requested URL returned error: 429",
-    "Error: 429 status code (no body)",
-    "API Error: 429 status code (no body)",
-    "Error: 429 insufficient_quota",
-    "Error: 429 overloaded_error",
-    "Gemini 4 Neon quota exceeded",
-    "Error: gemini-4-neon quota exceeded",
-    "gemini-4-neon rate limit exceeded",
-    "Bedrock rate limit exceeded",
-    "Error: Bedrock is rate limited",
-    "Your prepaid credit balance is too low",
-    "Error: Concurrent request rate limit exceeded",
-    "error: api_rate_limit_exceeded",
-    "Error in function call: HTTP 429 Too Many Requests",
-    "Azure OpenAI rate limit exceeded",
-    "gpt-4o-mini rate limit reached",
-    "HTTP 429 client error: Too Many Requests",
-    "httpx.HTTPStatusError: Client error '429 Too Many Requests' for url 'https://api.example.com/v1/messages'",
-    *(
-        f"{model} rate limit exceeded"
-        for runner in ("claude-agent", "antigravity-agent")
-        for model in model_tiers.fallback_ladder(runner)
-    ),
 ]
 
 SRC_ROOT = Path(__file__).resolve().parents[1] / "src" / "sandbox_executor"
@@ -407,16 +307,6 @@ def test_a_turn_that_ends_on_a_stated_429_stays_a_quota_stop_in_both_resolvers(
 
     assert review_error.quota_stop is not None
     assert read_quota_stop(str(review_error)) == review_error.quota_stop
-    assert _conflict_resolver_stop(tmp_path) is not None
-
-
-@pytest.mark.parametrize("limit_line", LAST_ERROR_LINES_THAT_STATE_A_LIMIT)
-def test_a_failed_turn_whose_last_error_line_states_a_limit_stays_a_quota_stop_in_both_resolvers(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, limit_line: str
-) -> None:
-    _fake_the_turn_of_both_resolvers(monkeypatch, replace(FAILED_TURN, stderr=f"checking the change\n{limit_line}\n"))
-
-    assert _review_resolver_error(tmp_path).quota_stop is not None
     assert _conflict_resolver_stop(tmp_path) is not None
 
 

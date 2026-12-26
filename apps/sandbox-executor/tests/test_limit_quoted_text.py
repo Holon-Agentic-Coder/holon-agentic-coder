@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import time
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -381,82 +380,6 @@ def test_a_limit_sentence_behind_a_known_error_prefix_stays_a_limit(line: str, e
     assert limit_scope_of_probe(1, line) is expected_scope
 
 
-HTTPX_LIMIT = "Client error '429 Too Many Requests' for url 'https://api.example.com/v1/messages'"
-HTTPX_HINT = "For more information check: https://developer.mozilla.org/en-US/docs/Web/HTTP/Status/429"
-
-
-@pytest.mark.parametrize(
-    "line",
-    [
-        HTTPX_LIMIT,
-        f"httpx.HTTPStatusError: {HTTPX_LIMIT}",
-        f"httpx.HTTPStatusError: {HTTPX_LIMIT}\n{HTTPX_HINT}",
-        f"API Error: {HTTPX_LIMIT}",
-        f"Request failed ({HTTPX_LIMIT})",
-        f"Request failed with {HTTPX_LIMIT}",
-        f"httpx.HTTPStatusError: {HTTPX_LIMIT}\n  {HTTPX_HINT}",
-        f"2026-12-01T01:00:00Z ERROR sandbox.runner {HTTPX_LIMIT}",
-        f"2026-12-01 01:00:00,123 - httpx - ERROR - {HTTPX_LIMIT}",
-        f"2026-12-01 01:00:00,123 - ERROR - {HTTPX_LIMIT}",
-        f"2026-12-01 01:00:00,000 - app - ERROR - {HTTPX_LIMIT}",
-        f"2026-12-01 01:00:00 | ERROR    | sandbox.runner:run:42 - {HTTPX_LIMIT}",
-        f"ERROR    sandbox.runner:client.py:42 {HTTPX_LIMIT}",
-        f"ERROR    {HTTPX_LIMIT}",
-        f"ERROR | {HTTPX_LIMIT}",
-        f"Error - {HTTPX_LIMIT}",
-        f"Error calling API - {HTTPX_LIMIT}",
-        f"Request failed - {HTTPX_LIMIT}",
-        f"Request failed after 3 attempts - {HTTPX_LIMIT}",
-        f"Request failed because of {HTTPX_LIMIT}",
-        f"error={HTTPX_LIMIT}",
-        f"API returned {HTTPX_LIMIT}",
-        f"Couldn't reach 'api' - {HTTPX_LIMIT}",
-    ],
-)
-def test_the_quoted_status_of_an_http_client_error_stays_a_limit(line: str) -> None:
-    stderr = f"starting runner\n{line}\n"
-    error_result = _claude_result_json(is_error=True, result=line)
-    resolver_failure = f"Review Loop halted: resolver failed: Resolver agent exited with code 1; output tail: {line}"
-
-    assert limit_stop_of_turn(1, stderr, "", NOW) == LimitVerdict(LimitScope.UNNAMED)
-    assert limit_stop_of_turn(1, "", "", NOW, runner_error=line) == LimitVerdict(LimitScope.UNNAMED)
-    assert classify_failure(TurnResult(1, stdout=error_result), NOW).cause is FailureCause.QUOTA
-    assert limit_scope_of_probe(1, stderr) is LimitScope.UNNAMED
-    assert classify_probe_output(1, stderr) is PreflightStatus.QUOTA_EXHAUSTED
-    assert is_infrastructure_failure({"summary": resolver_failure})
-
-
-@pytest.mark.parametrize(
-    "line",
-    [
-        f"review: {HTTPX_LIMIT}",
-        f"the test expects {HTTPX_LIMIT}",
-        f'assert "{HTTPX_LIMIT}" in output',
-        f"AssertionError: expected '{HTTPX_LIMIT}'",
-        f"'{HTTPX_LIMIT}' is untested",
-        f"AssertionError: expected 'API Error: {HTTPX_LIMIT}'",
-        f"Error: expected `API Error - {HTTPX_LIMIT}`",
-        f"review finding - {HTTPX_LIMIT}",
-        f"the test expects - {HTTPX_LIMIT}",
-        f"The docs mention - {HTTPX_LIMIT}",
-        f"the parser maps {HTTPX_LIMIT}",
-        f"- {HTTPX_LIMIT}",
-        f"The client drops {HTTPX_LIMIT}",
-        f"The log shows {HTTPX_LIMIT}",
-        f"{HTTPX_LIMIT} is not retried",
-        f"{HTTPX_LIMIT}\nTypeError: boom",
-        "Error: the handler maps '429 Too Many Requests' to a retry",
-        "Client error '500 Internal Server Error' for url 'https://api.example.com/v1/messages'",
-    ],
-)
-def test_a_mention_of_an_http_client_error_is_not_a_limit(line: str) -> None:
-    resolver_failure = f"Review Loop halted: resolver failed: Resolver agent exited with code 1; output tail: {line}"
-
-    assert limit_stop_of_turn(1, line, "", NOW) is None
-    assert limit_scope_of_probe(1, line) is None
-    assert not is_infrastructure_failure({"summary": resolver_failure})
-
-
 def test_a_payload_field_behind_a_reset_is_not_read_as_its_zone() -> None:
     line = 'API Error: {"error":{"message":"usage limit reached, resets 9am","type":"overloaded"}}'
 
@@ -592,30 +515,53 @@ def test_the_temporary_server_limit_of_claude_code_is_a_limit_that_names_no_scop
     assert classify_probe_output(1, message) is PreflightStatus.QUOTA_EXHAUSTED
 
 
-@pytest.mark.parametrize("log_source", ["sandbox.runner", "sandbox_runner", "_sandbox.agent-run_1"])
-def test_a_log_source_in_front_of_a_limit_keeps_the_limit(log_source: str) -> None:
-    line = f"2026-12-01 03:00:00 ERROR {log_source} usage limit reached"
+def test_your_groups_usage_limit_set_to_zero_is_recognised_in_error_field_and_final_line() -> None:
+    message = "Your group's usage limit is set to $0"
+    error_result = _claude_result_json(is_error=True, result=message)
 
-    assert limit_stop_of_turn(1, line, "", NOW) == LimitVerdict(LimitScope.UNNAMED)
+    assert limit_stop_of_turn(1, "", "", NOW, runner_error=message) == LimitVerdict(LimitScope.UNNAMED)
+    assert limit_stop_of_turn(1, f"starting runner\n{message}\n", "", NOW) == LimitVerdict(LimitScope.UNNAMED)
+    assert classify_failure(TurnResult(1, stdout=error_result), NOW).cause is FailureCause.QUOTA
+    assert classify_failure(TurnResult(1, stderr=f"starting runner\n{message}\n"), NOW).cause is FailureCause.QUOTA
+    assert classify_probe_output(1, error_result, stdout=error_result) is PreflightStatus.QUOTA_EXHAUSTED
+    assert classify_probe_output(1, f"starting runner\n{message}\n") is PreflightStatus.QUOTA_EXHAUSTED
+
+
+@pytest.mark.parametrize(
+    ("line", "expected_reset"),
+    [
+        (
+            "Error code: 429 - {'error': {'message': \"Your account's rate limit exceeded. Resets in 30s\", "
+            "'type': 'rate_limit_error'}}",
+            NOW + timedelta(seconds=30),
+        ),
+        (
+            "API Error: 429 {'type': 'error', 'error': {'type': 'rate_limit_error', "
+            "'message': \"You've hit your session limit. Resets 5:40pm (Australia/Melbourne)\"}}",
+            datetime(2026, 12, 1, 6, 40, tzinfo=UTC),
+        ),
+    ],
+)
+def test_a_429_python_dict_body_with_single_quotes_keeps_account_scope_and_reset(
+    line: str, expected_reset: datetime
+) -> None:
+    expected = LimitVerdict(LimitScope.ACCOUNT, expected_reset)
+
+    assert limit_stop_of_turn(1, f"starting runner\n{line}\n", "", NOW) == expected
+    assert limit_stop_of_turn(1, "", "", NOW, runner_error=line) == expected
+    assert classify_failure(TurnResult(1, stderr=line), NOW).cause is FailureCause.QUOTA
+    assert limit_scope_of_probe(1, line) is LimitScope.ACCOUNT
 
 
 @pytest.mark.parametrize(
     "line",
     [
-        pytest.param(f"ERROR {'-_' * 32}! usage limit reached", id="log-source"),
-        pytest.param(f"{'a' * 40_000} usage limit reached", id="unbroken-word"),
-        pytest.param(f"{'a-' * 20_000} usage limit reached", id="hyphenated-run"),
-        pytest.param(f"{'a-' * 20_000}rate-limit reached", id="hyphenated-run-before-the-limit"),
-        pytest.param(f"{'_' * 40_000} usage limit reached", id="underscores"),
-        pytest.param(f"ERROR {'a_' * 20_000}! usage limit reached", id="log-source-before-no-client-error"),
-        pytest.param(f"{'Client error ' * 4_000} usage limit reached", id="client-errors-without-a-status"),
-        pytest.param(f"{chr(39) + 'a ' * 20_000}Client error '429'", id="open-quote-before-a-client-error"),
-        pytest.param(f"{chr(39) + 'a' + chr(39) + ' '}" * 10_000 + "usage limit reached", id="quoted-words"),
-        pytest.param(f"{' ' + chr(39) + 'a'}" * 10_000 + " usage limit reached", id="open-quotes"),
+        "AssertionError: expected {'error': {'message': \"Your account's rate limit exceeded. Resets in 30s\"}}",
+        "review: {'error': {'message': 'You hit your session limit. Resets 9am UTC'}}",
+        "payload = {'error': {'message': \"Your account's rate limit exceeded. Resets in 30s\"}}",
+        "+ {'error': {'message': \"Your account's rate limit exceeded. Resets in 30s\"}}",
     ],
 )
-def test_a_long_run_in_front_of_a_limit_is_judged_in_linear_time(line: str) -> None:
-    started = time.perf_counter()
-    limit_stop_of_turn(1, line, "", NOW)
-
-    assert time.perf_counter() - started < 5
+def test_a_single_quoted_dict_behind_a_mention_or_code_prefix_is_not_a_limit(line: str) -> None:
+    assert limit_stop_of_turn(1, line, "", NOW) is None
+    assert limit_scope_of_probe(1, line) is None

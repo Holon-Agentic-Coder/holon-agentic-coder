@@ -92,7 +92,7 @@ def _run_container_entrypoint(
     result_file = tmp_path / "review_result.json"
     forge = _green_forge(repo, head_sha)
 
-    monkeypatch.setenv("HOLON_SANDBOX", "1")
+    monkeypatch.setenv("HOLON_IN_SANDBOX", "1")
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "gitconfig"))
     monkeypatch.setattr(workspace_mount, "workspace_mounted", lambda *_a, **_k: mounted)
     monkeypatch.setattr(loop_iteration, "run_ensemble", FakeEnsemble(lambda _size: with_clean_peers([])))
@@ -180,7 +180,7 @@ def test_container_resume_path_skips_acceptance_check_and_strips_record(
     context = _approved_resume_context(repo, head_sha, include_prior_record=include_prior_record)
     forge = _green_forge(repo, head_sha)
 
-    monkeypatch.setenv("HOLON_SANDBOX", "1")
+    monkeypatch.setenv("HOLON_IN_SANDBOX", "1")
     monkeypatch.setattr(workspace_mount, "workspace_mounted", lambda *_a, **_k: True)
     monkeypatch.setattr(acceptance_check, "_dispatch_role", _unexpected_dispatch)
     monkeypatch.setattr(flow_dispatch, "_dispatch_role", _unexpected_dispatch)

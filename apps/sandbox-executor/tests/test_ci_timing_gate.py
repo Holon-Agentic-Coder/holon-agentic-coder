@@ -556,17 +556,20 @@ def test_unit_workflow_compares_with_main_per_runner_os() -> None:
     assert content.index("Record job start time") < content.index("actions/checkout")
     assert "github.event_name == 'pull_request' && 'compare' || 'record'" in content
 
-    assert re.search(r"- os: ubuntu-latest\n\s+timing-min-delta: 120\b", content)
     assert re.search(r"- os: macos-latest\n\s+timing-min-delta: 150\b", content)
     assert '--min-delta "${{ matrix.timing-min-delta }}"' in content
+    assert "--min-delta 120 --ceiling 900" in content
 
     assert "--ceiling 900" in content
     assert "CEILING_ADVISORY: ${{ matrix.os == 'macos-latest' }}" in content
     assert '--ceiling-advisory "$CEILING_ADVISORY"' in content
+    assert "--ceiling-advisory false" in content
     assert content.index("--ceiling 900") < content.index("--ceiling-advisory")
     assert "timing-regression-accepted" in content
     assert '--job "${{ matrix.timing-job }}"' in content
+    assert '--job "unit-ubuntu-shard-${{ matrix.shard }}" --os ubuntu-latest' in content
     assert "name: ci-timing-test-unit-${{ matrix.timing-job }}-${{ matrix.os }}" in content
+    assert "name: ci-timing-test-unit-unit-ubuntu-shard-${{ matrix.shard }}-ubuntu-latest" in content
     assert "if: github.event_name == 'push' && github.ref == 'refs/heads/main'" in content
 
 

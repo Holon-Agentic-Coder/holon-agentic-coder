@@ -237,6 +237,9 @@ def test_the_derived_unit_and_build_names_match_the_required_ones() -> None:
         "unit (ubuntu-latest)",
         "unit (macos-latest, shard 1 of 2)",
         "unit (macos-latest, shard 2 of 2)",
+        "unit-ubuntu-shard (shard 1 of 3)",
+        "unit-ubuntu-shard (shard 2 of 3)",
+        "unit-ubuntu-shard (shard 3 of 3)",
         MACOS_GATE,
     }
     assert names["make.yml"] == {"build (ubuntu-latest)", "build (macos-latest)", MACOS_GATE}

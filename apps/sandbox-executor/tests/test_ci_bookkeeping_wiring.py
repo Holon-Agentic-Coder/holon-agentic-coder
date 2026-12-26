@@ -29,7 +29,7 @@ MARKDOWN_STEP = "Check markdown formatting (bookkeeping-only push)"
 NATIVE_JSON_RUN = "        run: python3 scripts/check_json_files.py"
 NATIVE_MARKDOWN_RUN = '        run: python3 scripts/pinned_prettier.py --check "**/*.md"'
 BEFORE_THE_GATE = ("Record job start time", "Checkout repository")
-UNGUARDED = {"CI Timing Gate (Start)", "Upload timing record"}
+UNGUARDED = {"CI Timing Gate (Start)", "Upload timing record", "Record shard count", "Upload shard count"}
 MACOS_GATED = ("make.yml", "test-unit.yml")
 GATE_JOB_KEY = "gate"
 GATE_JOB_NAME = "macOS gate"
@@ -43,11 +43,13 @@ UNGUARDED_IN = {
     "test-hygiene.yml": {"Set up Node.js", PRETTIER_STEP, JSON_STEP, MARKDOWN_STEP},
     **{workflow: {MACOS_GATE_STEP} for workflow in MACOS_GATED},
 }
-GUARDS_IN = dict.fromkeys(MACOS_GATED, (MACOS_GATE_GUARD,))
+ROLLUP_JOBS: dict[str, tuple[tuple[str, str], ...]] = {
+    "test-unit.yml": (("unit-ubuntu", "unit (ubuntu-latest)"),),
+}
 
 
-def guards_of(workflow: str) -> tuple[str, ...]:
-    guards = GUARDS_IN.get(workflow, (GUARD,))
+def guards_of_job(wiring: Wiring) -> tuple[str, ...]:
+    guards = (MACOS_GATE_GUARD,) if wiring.macos_gated else (GUARD,)
     return guards + tuple(f"always() && {guard}" for guard in guards)
 
 
@@ -58,6 +60,9 @@ class Wiring:
     matrix: bool
     shown_name: str = ""
     os_input: str = "${{ matrix.os }}"
+    macos_gated: bool = False
+    fixed_ubuntu: bool = False
+    shards: int = 1
 
 
 WIRING: dict[str, tuple[Wiring, ...]] = {
@@ -68,6 +73,16 @@ WIRING: dict[str, tuple[Wiring, ...]] = {
             True,
             shown_name="unit (${{ matrix.os }}${{ matrix.shards > 1 && format(', {0}', matrix.gate-leg) || '' }})",
             os_input="${{ matrix.gate-leg }}",
+            macos_gated=True,
+        ),
+        Wiring(
+            "unit-ubuntu-shard",
+            "unit-ubuntu-shard",
+            True,
+            shown_name="unit-ubuntu-shard (shard ${{ matrix.shard }} of 3)",
+            os_input="shard ${{ matrix.shard }} of 3",
+            fixed_ubuntu=True,
+            shards=3,
         ),
     ),
     "test-stress.yml": (
@@ -76,7 +91,7 @@ WIRING: dict[str, tuple[Wiring, ...]] = {
     ),
     "test-integration.yml": (Wiring("integration", "integration", True),),
     "test-hygiene.yml": (Wiring("hygiene", "hygiene", True),),
-    "make.yml": (Wiring("build", "build", True),),
+    "make.yml": (Wiring("build", "build", True, macos_gated=True),),
     "docker-build.yml": (Wiring("build", "build", False),),
 }
 EACH_WORKFLOW = pytest.mark.parametrize("workflow", sorted(WIRING))
@@ -249,19 +264,25 @@ def test_job_keeps_its_key_and_its_name(workflow: str) -> None:
     wirings = WIRING[workflow]
     jobs = text.partition("\njobs:\n")[2]
     gated = workflow in MACOS_GATED
+    rollups = ROLLUP_JOBS.get(workflow, ())
 
     assert re.findall(r"^  ([\w-]+):$", jobs, flags=re.MULTILINE) == [
         *(w.job_key for w in wirings),
+        *(key for key, _ in rollups),
         *gate_jobs_of(workflow),
     ]
     shown_names = re.findall(r"^    name: (.+)$", jobs, flags=re.MULTILINE)
-    assert shown_names == [name for w in wirings for name in expected_shown_names(w)] + (
-        [GATE_JOB_NAME] if gated else []
-    )
+    assert shown_names == [name for w in wirings for name in expected_shown_names(w)] + [
+        name for _, name in rollups
+    ] + ([GATE_JOB_NAME] if gated else [])
     for wiring in wirings:
         lines = job_lines(text, wiring.job_key)
-        assert ("    runs-on: ${{ matrix.os }}" in lines) is (wiring.matrix and not gated)
-        assert (REDIRECTED_RUNS_ON in lines) is gated
+        assert ("    runs-on: ${{ matrix.os }}" in lines) is (
+            wiring.matrix and not wiring.macos_gated and not wiring.fixed_ubuntu
+        )
+        assert (REDIRECTED_RUNS_ON in lines) is wiring.macos_gated
+        if wiring.fixed_ubuntu:
+            assert "    runs-on: ubuntu-latest" in lines
 
 
 @EACH_JOB
@@ -286,6 +307,8 @@ def test_gate_is_told_the_job_name_and_the_runner_label(workflow: str, wiring: W
     assert re.findall(r"^          job-name: (.+)$", gate.text, flags=re.MULTILINE) == [wiring.job_name]
     assert (f"          os: {wiring.os_input}" in gate.text.splitlines()) is wiring.matrix
     assert ("          os:" in gate.text) is wiring.matrix
+    if wiring.shards > 1:
+        assert f"          shards: {wiring.shards}" in gate.text.splitlines()
 
 
 @EACH_JOB
@@ -294,7 +317,7 @@ def test_every_step_after_the_gate_is_guarded_or_on_the_allow_list(workflow: str
     allowed = UNGUARDED | UNGUARDED_IN.get(workflow, set())
     later = steps[gate_index(steps) + 1 :]
 
-    unguarded = [step.name for step in later if step.condition not in guards_of(workflow)]
+    unguarded = [step.name for step in later if step.condition not in guards_of_job(wiring)]
 
     assert [name for name in unguarded if name not in allowed] == []
     assert len(later) - len(unguarded) >= 3, "the job has guarded steps besides the marker step"
@@ -306,7 +329,7 @@ def test_marker_step_is_the_last_step_and_never_runs_on_a_skip(workflow: str, wi
 
     assert [step.name for step in steps].count(FULL_RUN_STEP) == 1
     assert steps[-1].name == FULL_RUN_STEP
-    assert steps[-1].condition in GUARDS_IN.get(workflow, (GUARD,))
+    assert steps[-1].condition == (MACOS_GATE_GUARD if wiring.macos_gated else GUARD)
     assert "always()" not in steps[-1].text
     assert "continue-on-error" not in (WORKFLOWS / workflow).read_text(encoding="utf-8")
 
@@ -448,9 +471,10 @@ def test_main_push_job_may_read_pull_requests_and_write_nothing(workflow: str, w
 @MAIN_PUSH_JOBS
 def test_a_skipped_main_push_cannot_fail_the_timing_upload(workflow: str, wiring: Wiring) -> None:
     upload = {step.name: step for step in steps_of(workflow, wiring.job_key)}[UPLOAD_STEP]
+    expected_guard = MACOS_GATE_GUARD if wiring.macos_gated else GUARD
 
     assert upload.condition == UPLOAD_CONDITIONS[workflow]
-    assert _step_value(upload.text, "if-no-files-found") == SKIP_AWARE_UPLOADS[workflow]
+    assert _step_value(upload.text, "if-no-files-found") == f"${{{{ {expected_guard} && 'error' || 'ignore' }}}}"
 
 
 def test_readme_documents_pushes_to_main_and_every_main_push_rule() -> None:
@@ -523,13 +547,17 @@ def test_macos_gate_job_asks_the_bookkeeping_gate_once_per_macos_leg(workflow: s
 
 @MACOS_GATED_WORKFLOWS
 def test_matrix_job_needs_the_gate_and_sends_a_skipped_macos_leg_to_ubuntu(workflow: str) -> None:
-    lines = job_lines((WORKFLOWS / workflow).read_text(encoding="utf-8"), WIRING[workflow][0].job_key)
-    decision = {step.name: step for step in steps_of(workflow)}[MACOS_GATE_STEP]
+    job_key = WIRING[workflow][0].job_key
+    lines = job_lines((WORKFLOWS / workflow).read_text(encoding="utf-8"), job_key)
+    decision = {step.name: step for step in steps_of(workflow, job_key)}[MACOS_GATE_STEP]
 
     assert "    needs: gate" in lines
     assert [line for line in lines if line.startswith("    if:")] == [NOT_CANCELLED]
     assert REDIRECTED_RUNS_ON in lines
-    assert "        os: [ubuntu-latest, macos-latest]" in lines
+    expected_os = (
+        "        os: [macos-latest]" if workflow == "test-unit.yml" else "        os: [ubuntu-latest, macos-latest]"
+    )
+    assert expected_os in lines
     assert decision.condition == ""
     assert "        id: macos_gate\n" in decision.text
     assert f"          MACOS_LEG_SKIPPED: ${{{{ {MACOS_LEG_SKIPPED} }}}}\n" in decision.text
@@ -538,7 +566,7 @@ def test_matrix_job_needs_the_gate_and_sends_a_skipped_macos_leg_to_ubuntu(workf
 
 @MACOS_GATED_WORKFLOWS
 def test_the_macos_gate_decision_comes_right_after_the_bookkeeping_gate(workflow: str) -> None:
-    names = [step.name for step in steps_of(workflow)]
+    names = [step.name for step in steps_of(workflow, WIRING[workflow][0].job_key)]
 
     assert names.index(MACOS_GATE_STEP) == names.index(GATE_STEP) + 1
 

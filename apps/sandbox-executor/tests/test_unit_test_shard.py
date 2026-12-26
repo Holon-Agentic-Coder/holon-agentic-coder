@@ -7,7 +7,8 @@ from pathlib import Path
 
 import pytest
 
-from scripts.unit_test_shard import collected_test_files, files_in_shard, main, shard_of
+from scripts.ci_shard_rollup import verify_shards
+from scripts.unit_test_shard import UBUNTU_SHARDS, collected_test_files, files_in_shard, main, shard_of
 from tests.hermetic_fixtures import REPO_ROOT, UNIT_MARKER_EXPRESSION
 
 SHARD_SCRIPT = Path(REPO_ROOT) / "scripts" / "unit_test_shard.py"
@@ -114,26 +115,52 @@ def test_main_refuses_a_shard_out_of_range() -> None:
     assert main(["--shard", "3", "--shards", "2"], collection, io.StringIO()) == 2
 
 
-def test_workflow_runs_two_macos_shards_and_the_whole_suite_on_ubuntu() -> None:
+def test_workflow_runs_two_macos_shards_and_three_weighted_ubuntu_shards_behind_rollup(tmp_path: Path) -> None:
     text = WORKFLOW.read_text(encoding="utf-8")
     pytest_flags = f'uv run pytest -n auto --dist worksteal -v -l --tb=short -m "{UNIT_MARKER_EXPRESSION}"'
 
-    assert "        os: [ubuntu-latest, macos-latest]\n        shard: [1, 2]\n" in text
-    assert "        exclude:\n          - os: ubuntu-latest\n            shard: 2\n" in text
-    assert "          - os: ubuntu-latest\n            timing-min-delta: 120\n            shards: 1\n" in text
+    assert "        os: [macos-latest]\n        shard: [1, 2]\n" in text
     assert "          - os: macos-latest\n            timing-min-delta: 150\n            shards: 2\n" in text
     for shard in (1, 2):
         assert (
             f"          - os: macos-latest\n            shard: {shard}\n"
             f"            timing-job: unit-shard-{shard}\n            gate-leg: shard {shard} of 2\n"
         ) in text
+    assert f"    name: unit-ubuntu-shard (shard ${{{{ matrix.shard }}}} of {UBUNTU_SHARDS})\n" in text
+    assert f"        shard: {list(range(1, UBUNTU_SHARDS + 1))}\n" in text
     assert f'uv run pytest --collect-only -q -m "{UNIT_MARKER_EXPRESSION}" > unit-collection.txt' in text
     assert (
         'python3 scripts/unit_test_shard.py --shard "${{ matrix.shard }}" --shards "${{ matrix.shards }}"'
         " < unit-collection.txt > unit-shard-files.txt"
     ) in text
+    assert (
+        f'python3 scripts/unit_test_shard.py --shard "${{{{ matrix.shard }}}}" --shards {UBUNTU_SHARDS}'
+        " --timings scripts/unit_test_timings.json < unit-collection.txt > unit-shard-files.txt"
+    ) in text
     assert f"{pytest_flags} --junitxml=unit-report.xml @unit-shard-files.txt\n" in text
-    assert f"          else\n            {pytest_flags} --junitxml=unit-report.xml\n          fi\n" in text
+
+    assert (
+        "  unit-ubuntu:\n    name: unit (ubuntu-latest)\n    needs: unit-ubuntu-shard\n    if: ${{ always() }}\n"
+        in text
+    )
+    assert (
+        f"python3 scripts/ci_shard_rollup.py verify --shards {UBUNTU_SHARDS} "
+        '--result "$SHARDS_RESULT" --dir shard-counts' in text
+    )
+    for bad_result in ("failure", "cancelled", "skipped", "timed_out"):
+        assert not verify_shards(UBUNTU_SHARDS, bad_result, tmp_path)[0]
+
+
+def test_workflow_runs_scheduled_serial_random_order_suite_once_on_shard_one() -> None:
+    text = WORKFLOW.read_text(encoding="utf-8")
+    step_header = "      - name: Run serial random-order unit tests (schedule)\n"
+    assert text.count(step_header) == 1
+    step = text.partition(step_header)[2].partition("      - name: ")[0]
+    assert 'if [ "$EVENT_NAME" = "schedule" ] && [ "$SHARD" = "1" ]; then' in step
+    serial_cmd = f'HOLON_PYTEST_RANDOM_SEED="$RANDOM_SEED" uv run pytest -v -l --tb=short -m "{UNIT_MARKER_EXPRESSION}"'
+    assert serial_cmd in step
+    assert "@unit-shard-files.txt" not in step
+    assert " -n " not in step
 
 
 def test_workflow_keeps_timing_records_and_baselines_per_shard() -> None:
@@ -141,4 +168,5 @@ def test_workflow_keeps_timing_records_and_baselines_per_shard() -> None:
 
     assert '--workflow test-unit --job "${{ matrix.timing-job }}" --os "${{ matrix.os }}"' in text
     assert "name: ci-timing-test-unit-${{ matrix.timing-job }}-${{ matrix.os }}" in text
-    assert "            timing-job: unit\n" in text
+    assert '--workflow test-unit --job "unit-ubuntu-shard-${{ matrix.shard }}" --os ubuntu-latest' in text
+    assert "name: ci-timing-test-unit-unit-ubuntu-shard-${{ matrix.shard }}-ubuntu-latest" in text

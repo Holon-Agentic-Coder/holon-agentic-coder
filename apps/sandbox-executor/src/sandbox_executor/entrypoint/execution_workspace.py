@@ -17,7 +17,7 @@ from sandbox_executor.failure_mode_leftovers import (
     is_untracked_failure_mode_leftover,
 )
 from sandbox_executor.git import GitRepository
-from sandbox_executor.git_object_retry import _RESUMABLE_HINT, unreadable_loose_object
+from sandbox_executor.git_object_retry import is_unreadable_object_text
 from sandbox_executor.ledger.fragments import PENDING_DIR_REL
 from sandbox_executor.ref_names import from_branch_ref
 from sandbox_executor.workspace_mount import workspace_mounted as workspace_mounted
@@ -102,10 +102,6 @@ def _stderr_detail(result: subprocess.CompletedProcess[str], fallback: str = "")
     return fallback
 
 
-def _is_unreadable_detail(detail: str) -> bool:
-    return _RESUMABLE_HINT in detail or unreadable_loose_object(128, detail) is not None
-
-
 def _unstage_new_failure_mode_leftovers(repo: GitRepository) -> None:
     failure_modes_dir = os.path.join(repo.repo_dir, FAILURE_MODES_DIR)
     names = sorted(os.listdir(failure_modes_dir)) if os.path.isdir(failure_modes_dir) else []
@@ -177,7 +173,7 @@ def _resolve_plan_branch_tip(repo: GitRepository, plan_branch: str) -> str:
         detail = _stderr_detail(tip)
         if detail:
             last_detail = detail
-            if not unreadable_detail and _is_unreadable_detail(detail):
+            if not unreadable_detail and is_unreadable_object_text(detail):
                 unreadable_detail = detail
     tip_detail = unreadable_detail or last_detail
     suffix = f": {tip_detail}" if tip_detail else ""
@@ -216,7 +212,7 @@ def _resolve_partial_branch_tip(repo: GitRepository, branch_ref: str) -> tuple[s
     if tip.returncode == 0:
         return (tip.stdout or "").strip(), None
     detail = _stderr_detail(tip)
-    if detail and _is_unreadable_detail(detail):
+    if detail and is_unreadable_object_text(detail):
         return None, f"could not read branch tip '{branch_ref}': {detail}"
     return None, None
 
@@ -230,7 +226,7 @@ def _checked_partial_head_sha(repo: GitRepository, branch_ref: str, exec_id: str
     cat_res = repo.run(["cat-file", "-e", f"{sha}^{{commit}}"], check=False)
     if cat_res.returncode != 0:
         detail = _stderr_detail(cat_res)
-        suffix = f": {detail}" if detail and _is_unreadable_detail(detail) else ""
+        suffix = f": {detail}" if detail and is_unreadable_object_text(detail) else ""
         return None, f"the partial head is not on the fetched branch{suffix}"
     return sha, None
 

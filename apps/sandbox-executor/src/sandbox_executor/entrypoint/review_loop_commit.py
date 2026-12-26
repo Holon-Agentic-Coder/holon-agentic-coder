@@ -189,7 +189,9 @@ def _reset_to_pre_resolver_head(
     if pre_resolver_head and current_head != pre_resolver_head:
         reset_cmd = ["git", "reset", "--soft", pre_resolver_head]
         _assert_safe_git_args(reset_cmd)
-        cb.checked(reset_cmd, repo_dir, "resolve")
+        reset_res = cb.run_cmd(reset_cmd, cwd=repo_dir, check=False)
+        if reset_res.returncode != 0:
+            raise RuntimeError(f"Resolver head reset failed: {status_failure_detail(reset_res, 'git reset failed')}")
     return pre_resolver_head or current_head
 
 

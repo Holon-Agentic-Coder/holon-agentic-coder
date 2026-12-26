@@ -9,7 +9,7 @@ from datetime import UTC, datetime
 from sandbox_executor.flow.context import FlowContext
 from sandbox_executor.flow.review.resolver import ResolverOutcome
 from sandbox_executor.git import run_git
-from sandbox_executor.git_object_retry import _RESUMABLE_HINT, unreadable_loose_object
+from sandbox_executor.git_object_retry import is_unreadable_object_text
 from sandbox_executor.ledger.fragments import select_ledger_commit_paths
 
 _PARTIAL_DIR_NAME = "holon-resolver-partial"
@@ -31,7 +31,7 @@ def _git_failure_line(res: subprocess.CompletedProcess[str]) -> str:
     if not lines:
         return f"exit {res.returncode}"
     for line in lines:
-        if _RESUMABLE_HINT in line or unreadable_loose_object(128, line) is not None:
+        if is_unreadable_object_text(line):
             return line
     return lines[-1]
 

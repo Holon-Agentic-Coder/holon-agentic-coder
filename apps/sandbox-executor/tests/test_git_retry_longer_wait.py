@@ -275,7 +275,6 @@ def test_resolver_stopped_by_denied_object_preserves_edits_as_a_restorable_patch
         run_git(["show", "HEAD"], cwd=str(repo), check=True)
     halt_error = str(exc_info.value)
 
-    monkeypatch.setattr(subprocess, "run", real_run)
     logs: list[str] = []
     context: Any = SimpleNamespace(repo_dir=str(repo), log=logs.append)
     preserved = _preserve_partial_resolver_edits(context, 1, ResolverOutcome(error=halt_error))

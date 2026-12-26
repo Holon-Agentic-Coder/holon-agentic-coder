@@ -55,16 +55,16 @@ class WaitBudget:
         self.extended_spent_seconds = 0.0
         self._lock = threading.Lock()
 
-    def reserve(self, delay: float, command_waited: float = 0.0) -> bool:
+    def reserve(self, delay: float, command_waited: float = 0.0) -> str:
         with self._lock:
             if self.spent_seconds + delay > self.limit_seconds:
-                return False
+                return _WAIT_LIMIT_REACHED
             if command_waited + delay > BASELINE_WAIT_FLOOR_SECONDS:
                 if self.extended_spent_seconds + delay > self.extended_limit_seconds:
-                    return False
+                    return _EXTENDED_WAIT_LIMIT_REACHED
                 self.extended_spent_seconds += delay
             self.spent_seconds += delay
-            return True
+            return ""
 
 
 # why: reviewers retry concurrently in threads of one process; the limit bounds their summed waiting, not each command
@@ -127,6 +127,10 @@ def unreadable_loose_object(returncode: object, stderr: object) -> str | None:
     return None
 
 
+def is_unreadable_object_text(text: str) -> bool:
+    return _RESUMABLE_HINT in text or unreadable_loose_object(128, text) is not None
+
+
 def _object_id_of(command: Sequence[str], outcome: object) -> str | None:
     if list(command[:1]) != ["git"]:
         return None
@@ -166,13 +170,6 @@ def _settled_without_an_unreadable_object[OutcomeT](
     )
 
 
-def _wait_limit_stop_reason(delay: float, waited_seconds: float) -> str:
-    within_process_limit = retry_wait_budget.spent_seconds + delay <= retry_wait_budget.limit_seconds
-    if waited_seconds >= BASELINE_WAIT_FLOOR_SECONDS and within_process_limit:
-        return _EXTENDED_WAIT_LIMIT_REACHED
-    return _WAIT_LIMIT_REACHED
-
-
 def run_with_object_retry[OutcomeT](
     command: Sequence[str],
     attempt: Callable[..., OutcomeT],
@@ -201,8 +198,7 @@ def run_with_object_retry[OutcomeT](
                 waited_seconds=waited_seconds,
             )
         delay = RETRY_WAITS_SECONDS[attempts - 1]
-        if not retry_wait_budget.reserve(delay, waited_seconds):
-            stop_reason = _wait_limit_stop_reason(delay, waited_seconds)
+        if stop_reason := retry_wait_budget.reserve(delay, waited_seconds):
             return RetriedOutcome(outcome, object_id, attempts, stop_reason, waited_seconds=waited_seconds)
         logger.warning(
             "retrying git %s after unreadable object %s (attempt %d of %d)",

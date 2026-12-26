@@ -250,26 +250,18 @@ Whether a failed turn or probe stopped on a limit is decided strictly by the run
 example Claude JSON `is_error`) or its final error line (plus the immediately preceding `AGY_ERROR:` / individual quota
 lines when the final line is a standalone reset continuation). A turn that exited `0` is never a quota stop, and a limit
 sentence quoted earlier in test output, a diff, a log or review text decides nothing even when it appears among the last
-lines of error output before another error. That text states a limit only when its sentence has the shape of a provider
-message. Before the limit stand only words that open such a message (`API Error:`, `You've hit your`, `HTTP`) or a verb
-of the stop itself (`hit`, `reached`, `exceeded`, `returned 429`); after it come only its stop or reset, punctuation or
-the end of the line. A known provider or plan word or a versioned model name may stand before the limit
-(`Bedrock rate limit exceeded`, `gemini-4-neon quota exceeded`), and a `429` status may be followed by a known reason
-(`429 status code (no body)`, `429 insufficient_quota`). The status that httpx quotes in its own error line
-(`Client error '429 Too Many Requests' for url ...`) is read as stated, not as a quote. Everything else only mentions a
-limit: ordinary prose (`the account rate limit is hard-coded`, `The UI shows usage limit reached`,
-`HTTP 429 returns None`), a negated sentence (`The client does not honour the account rate limit`), code
-(`if response.status_code == 429:`), a quoted, asserted or reviewed limit sentence, a name such as `check_rate_limit`,
-`max_rate_limit`, `is_rate_limited` or `test_x[rate_limit]`, or a code comment such as `429 # too many requests`. An
-error label that names the failed work (`Review failed:`, `Failed to load the diff:`) still states a limit, while one
-whose words introduce a quote (`Failure in the review text:`) only mentions it. The model's own last reply line counts
-only when it opens like a provider message. Scope and reset come from the opening line of the error field and a reset
-line directly below it, so a limit sentence quoted further down changes neither. Whether a stored ledger failure row
-counts as an infrastructure failure in calibration is decided only by engine-recorded limit-stop markers (`quota_park`,
-`limit_wait`, `parked_quota`) or the engine's own rendered quota/infrastructure causes, never by limit wording found in
-free-text failure summaries. The engine's `PR create failed for` cause is such a cause when GitHub answered with
-`API rate limit exceeded`, a `secondary rate limit` or HTTP `429`, and so are the engine's own log lines
-`Account limit: <agent> / <model> is stopped by a limit that covers the whole account` and
+lines of error output before another error. In that error text any wording counts as a limit, except wording that only
+mentions one: a quoted, asserted or reviewed limit sentence, a name such as `check_rate_limit` or `test_x[rate_limit]`,
+a code comment such as `429 # too many requests`, or a limit followed by words such as `test`, `header`, `message` or
+`is what`. An error label that names the failed work (`Review failed:`, `Failed to load the diff:`) still states a
+limit, while one whose words introduce a quote (`Failure in the review text:`) only mentions it. The model's own last
+reply line counts only when it opens like a provider message. Scope and reset come from the opening line of the error
+field and a reset line directly below it, so a limit sentence quoted further down changes neither. Whether a stored
+ledger failure row counts as an infrastructure failure in calibration is decided only by engine-recorded limit-stop
+markers (`quota_park`, `limit_wait`, `parked_quota`) or the engine's own rendered quota/infrastructure causes, never by
+limit wording found in free-text failure summaries. The engine's `PR create failed for` cause is such a cause when
+GitHub answered with `API rate limit exceeded`, a `secondary rate limit` or HTTP `429`, and so are the engine's own log
+lines `Account limit: <agent> / <model> is stopped by a limit that covers the whole account` and
 `Model limit: <agent> / <model> is out of quota (...)`.
 
 A sign-in failure in the error text outranks a limit named beside it, for a stage turn, a reviewer and the calibration
@@ -290,11 +282,12 @@ The record is written when:
 - Stage 4 fails and at least one final reviewer verdict failed on a quota. The reviewer with the latest named reset is
   recorded; when no quota-failed reviewer names a reset, the first one is recorded.
 - Stage 5 fails or waits on an account limit: with a named reset inside `HOLON_LIMIT_WAIT_MAX_SECONDS` it records
-  `quota_park`, waits once and resumes calibration without adding a duplicate ledger row or commit; beyond that window,
-  or with no readable reset, it halts with `quota_park` and `limit_wait` markers (exiting with code `3` when beyond the
-  window) so `--checkpoint ... --from-stage calibrate` can resume it. When the stopped attempt left a report change or a
-  new `/calibrated` commit, a retry could write it twice, so the stage halts without waiting and its `limit_wait` status
-  is `unsafe_retry`. The wait does not count against the stage budget.
+  `quota_park`, waits at most once per stage run (even when attempts name new relative resets) and resumes calibration
+  without adding a duplicate ledger row or commit; beyond that window, or with no readable reset, it halts with
+  `quota_park` and `limit_wait` markers (exiting with code `3` when beyond the window) so
+  `--checkpoint ... --from-stage calibrate` can resume it. When the stopped attempt left a report change or a new
+  `/calibrated` commit, a retry could write it twice, so the stage halts without waiting and its `limit_wait` status is
+  `unsafe_retry`. The wait does not count against the stage budget.
 
 The record is stored under the key `quota_park` in the payload of the failed stage result, which is saved in the flow
 checkpoint. The stage also logs one line containing `parked_quota`, the exhausted runner and model and the resume time.

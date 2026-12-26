@@ -274,7 +274,8 @@ def _leads_with_wording(stated: str, wording: tuple[re.Pattern[str], ...]) -> bo
 
 # why: a runner error line whose payload was cut short cannot be decoded, and it is still the runner's own line.
 def _is_cut_runner_payload(line: str) -> bool:
-    return line.lstrip().startswith(_AGY_ERROR_PREFIX) and "{" in line and _unquoted_json_payload(line) is None
+    is_runner_line = line.lstrip().startswith(_AGY_ERROR_PREFIX)
+    return is_runner_line and "{" in line and _unquoted_json_payload(line) is None
 
 
 def _stated_limit(text: str, wording: tuple[re.Pattern[str], ...]) -> list[str]:
@@ -335,7 +336,8 @@ def limit_scope_of_probe(exit_code: int | None, *streams: str, runner_error: str
 
 
 def last_lines(text: str) -> str:
-    return "\n".join((text or "").strip().splitlines()[-JUDGED_TAIL_LINES:])
+    tail = (text or "").strip().splitlines()[-JUDGED_TAIL_LINES:]
+    return "\n".join(tail)
 
 
 def _final_error_block(text: str) -> str:

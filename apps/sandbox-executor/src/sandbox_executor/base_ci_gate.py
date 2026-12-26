@@ -121,10 +121,14 @@ class BaseCiVerdict:
     wait_seconds: int = BASE_CI_WAIT_SECONDS
     starting_base_sha: str | None = None
     waited_seconds: float = 0.0
+    red_wait_seconds: float = 0.0
+    runs: tuple[str, ...] = ()
 
     def message(self, *, waited: bool = True) -> str:
         names = self.pending_checks if self.verdict == PENDING else self.failing_checks
         waited_note = f" after {self.wait_seconds} s" if self.verdict == PENDING and waited else ""
+        if self.red_wait_seconds and waited:
+            waited_note = f" after waiting {self.red_wait_seconds:.0f} s for it to turn green"
         named = f": {', '.join(names)}" if names else ""
         sha = str(self.head_sha or "")[:SHORT_SHA_CHARS] or "unknown"
         return f"base {self.branch} {sha} is {self.verdict}{waited_note}{named}"
@@ -167,24 +171,31 @@ def child_repairs_base(parent_intent: Mapping[str, Any], item: Mapping[str, Any]
     return item is not None and repairs_base(item)
 
 
+def _classified_verdict(head_checks: HeadChecksAdapter, checks: list[HeadCheck]) -> str:
+    classified = head_checks.classify_head_checks(checks)
+    if classified == "failed":
+        return FAILED
+    if any(head_checks.is_cancelled(c) for c in checks):
+        return CANCELLED
+    verdict = VERDICT_BY_CHECKS_CLASS.get(classified, PENDING)
+    if verdict == PENDING:
+        return settled_verdict(checks, head_checks.classify_head_checks, head_checks.is_pending) or PENDING
+    return verdict
+
+
 def _checks_verdict(head_checks: HeadChecksAdapter, branch: str, sha: str, checks: list[HeadCheck]) -> BaseCiVerdict:
     failing = tuple(str(c.get("name")) for c in checks if head_checks.is_failed(c) or head_checks.is_cancelled(c))
     pending = tuple(str(c.get("name")) for c in checks if head_checks.is_pending(c) or head_checks.suite_pending(c))
-    classified = head_checks.classify_head_checks(checks)
-    if classified == "failed":
-        verdict = FAILED
-    elif any(head_checks.is_cancelled(c) for c in checks):
-        verdict = CANCELLED
-    else:
-        verdict = VERDICT_BY_CHECKS_CLASS.get(classified, PENDING)
-    if verdict == PENDING:
-        verdict = settled_verdict(checks, head_checks.classify_head_checks, head_checks.is_pending) or PENDING
+    verdict = _classified_verdict(head_checks, checks)
+    awaited = pending if verdict == PENDING else failing
+    runs = dict.fromkeys(str(c["run_id"]) for c in checks if c.get("run_id") and str(c.get("name")) in awaited)
     return BaseCiVerdict(
         branch=branch,
         head_sha=sha,
         verdict=verdict,
         failing_checks=failing,
         pending_checks=pending,
+        runs=tuple(runs),
     )
 
 
@@ -309,19 +320,18 @@ def check_branch_base_ci(
     return replace(verdict, proceed=True) if context.dry_run else verdict
 
 
+def read_base_ci(context: GatedContext, head_checks: HeadChecksAdapter, seams: BaseCiSeams) -> BaseCiVerdict:
+    repo_dir = context.target_worktree
+    verdict = evaluate_base_ci(repo_dir, context.intent_data, head_checks, seams, wait=not context.dry_run)
+    if not context.dry_run and _is_already_planned(context):
+        return _apply_starting_base_grace(repo_dir, verdict, head_checks, seams)
+    return verdict
+
+
 def check_base_ci(
     context: GatedContext, head_checks: HeadChecksAdapter, seams: BaseCiSeams | None = None
 ) -> BaseCiVerdict:
-    active_seams = seams or BaseCiSeams()
-    verdict = evaluate_base_ci(
-        context.target_worktree,
-        context.intent_data,
-        head_checks,
-        active_seams,
-        wait=not context.dry_run,
-    )
-    if not context.dry_run and _is_already_planned(context):
-        verdict = _apply_starting_base_grace(context.target_worktree, verdict, head_checks, active_seams)
+    verdict = read_base_ci(context, head_checks, seams or BaseCiSeams())
     context.log(_gate_log_line(verdict, context.dry_run))
     return replace(verdict, proceed=True) if context.dry_run else verdict
 

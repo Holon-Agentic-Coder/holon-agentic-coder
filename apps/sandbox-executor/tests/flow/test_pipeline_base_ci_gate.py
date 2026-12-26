@@ -8,6 +8,7 @@ from typing import Any
 import pytest
 from sandbox_executor import base_ci_gate
 from sandbox_executor.base_ci_gate import BASE_CI_PENDING_ENV, BaseCiVerdict
+from sandbox_executor.base_ci_red_wait import RED_WAIT_ENV
 from sandbox_executor.budgets import (
     ENV_STAGE_BUDGET_SECONDS,
     Budgets,
@@ -81,6 +82,7 @@ class GateRecorder:
 @pytest.fixture
 def stages(monkeypatch: pytest.MonkeyPatch) -> StageRecorder:
     recorder = StageRecorder()
+    monkeypatch.setenv(RED_WAIT_ENV, "0")
     for stage in HANDLER_STAGES:
         status = StageStatus.FAILED if stage == FlowStage.REVIEW else StageStatus.SUCCESS
         monkeypatch.setitem(PipelineEngine.STAGE_HANDLERS, stage, recorder.handler(stage, status))

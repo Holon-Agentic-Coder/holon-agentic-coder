@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import ast
 import json
+import re
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
+from sandbox_executor import review_failure
 from sandbox_executor.entrypoint import conflict_resolver, review_loop_resolver
 from sandbox_executor.entrypoint.review_loop import _run_resolver_mode
 from sandbox_executor.entrypoint.review_loop_resolver import ResolverTurnError, _run_resolver_agent
@@ -36,25 +38,32 @@ pytestmark = pytest.mark.usefixtures("isolated_cooldown_and_discovery")
 FABLE = "claude-fable-5-2"
 OPUS_5_6 = "claude-opus-5-6"
 SRC_ROOT = Path(__file__).resolve().parents[1] / "src" / "sandbox_executor"
-NON_PROVIDER_LIMIT_REGEX_MODULES = frozenset(
-    {
-        "provider_limits.py",
-        "github_rate_limit_wait.py",
-    }
+# why: a pattern module is named here with its reason, so a new limit pattern anywhere else fails the proof.
+MODULES_WITH_LIMIT_WORDED_PATTERNS = {
+    "provider_limits.py": "the one shared rule for provider limit messages",
+    "quota_park.py": "reads back the quota cause the shared rule rendered into a failure label",
+    "github_rate_limit_wait.py": "GitHub API refusals, which no model provider sends",
+    "orchestration/transient_recovery.py": "package download failures, which no model provider sends",
+}
+LIMIT_WORDING_STEMS = (
+    "limit",
+    "quota",
+    "429",
+    "too many requests",
+    "resource exhausted",
+    "credit",
+    "throttl",
+    "exhaust",
 )
-PROVIDER_LIMIT_REGEX_TOKENS = (
-    "session limit",
-    "daily limit",
-    "weekly limit",
-    "fable limit",
-    "usage limit",
-    "usage-limit",
-    "spend limit",
-    "quota exceeded",
-    "rate limit",
-    "resource_exhausted",
+REGEX_FUNCTIONS = frozenset({"compile", "search", "match", "fullmatch", "findall", "finditer", "sub", "subn", "split"})
+PATTERN_SPACING = re.compile(r"(?:\\s|\[[^\]]*\\s[^\]]*\]|[-_])[+*?]?")
+FORMER_PRIVATE_PATTERNS = (
+    r"session limit|usage limit|rate limit",
+    r"usage[\s_-]+limit\s+reached",
+    r"(?i)\bquota\b",
+    r"RESOURCE_EXHAUSTED",
 )
-RESOLVER_MODULES_WITHOUT_LIMIT_REGEX = (
+RESOLVER_MODULES = (
     "entrypoint/review_loop_resolver.py",
     "entrypoint/conflict_resolver.py",
     "flow/conflict_resolver_role.py",
@@ -249,45 +258,110 @@ def test_ordinary_output_mentioning_a_limit_is_not_a_quota_stop_in_either_resolv
     assert read_quota_stop(verdict.reason) is None
 
 
-def _regex_call_literals(tree: ast.AST) -> list[str]:
-    literals: list[str] = []
-    regex_funcs = {"compile", "search", "match", "fullmatch", "findall", "finditer"}
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.Call):
-            continue
-        func = node.func
-        is_re_call = isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name) and func.value.id == "re"
-        if not (is_re_call and func.attr in regex_funcs):
-            continue
-        for arg in node.args[:1]:
-            for sub in ast.walk(arg):
-                if isinstance(sub, ast.Constant) and isinstance(sub.value, str):
-                    literals.append(sub.value)
-    return literals
+@pytest.mark.parametrize(("message", "_scope", "_reset_at"), SIX_MESSAGES)
+def test_neither_resolver_recognises_a_limit_once_the_shared_rule_is_silenced(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    message: str,
+    _scope: LimitScope,
+    _reset_at: datetime | None,
+) -> None:
+    turn = TurnResult(returncode=1, stdout=f"{message}\n", stderr=f"{message}\n")
+    dispositions_path = tmp_path / "iter-1" / "dispositions.json"
+    monkeypatch.setattr(review_failure, "limit_stop_of_turn", lambda *_a, **_kw: None)
+    monkeypatch.setattr(review_loop_resolver, "get_runner", lambda *_a, **_kw: _FakeRunner())
+    monkeypatch.setattr(review_loop_resolver, "run_turn", lambda *_a, **_kw: turn)
+    monkeypatch.setattr(conflict_resolver, "get_runner", lambda *_a, **_kw: _FakeRunner())
+    monkeypatch.setattr(conflict_resolver, "run_turn", lambda *_a, **_kw: turn)
+
+    with pytest.raises(ResolverTurnError) as caught:
+        _run_resolver_agent(str(tmp_path), "claude-agent", FABLE, "prompt", str(dispositions_path))
+    verdict = conflict_resolver.run_agent_turn(str(tmp_path), "claude-agent", FABLE, "prompt")
+
+    assert caught.value.quota_stop is None
+    assert read_quota_stop(str(caught.value)) is None
+    assert verdict is not None
+    assert read_quota_stop(verdict.reason) is None
 
 
-def test_only_provider_limits_defines_provider_limit_regexes() -> None:
-    offenders: list[tuple[str, str]] = []
-    for path in sorted(SRC_ROOT.rglob("*.py")):
-        rel = path.relative_to(SRC_ROOT).as_posix()
-        if rel in NON_PROVIDER_LIMIT_REGEX_MODULES:
-            continue
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-        for pattern in _regex_call_literals(tree):
-            lowered = pattern.lower()
-            if any(token in lowered for token in PROVIDER_LIMIT_REGEX_TOKENS):
-                offenders.append((rel, pattern))
-
-    assert offenders == []
+def _is_regex_call(node: ast.AST) -> bool:
+    if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
+        return False
+    module = node.func.value
+    return isinstance(module, ast.Name) and module.id == "re" and node.func.attr in REGEX_FUNCTIONS
 
 
-def test_resolver_modules_have_no_private_limit_regex_and_use_shared_classifier() -> None:
-    for rel in RESOLVER_MODULES_WITHOUT_LIMIT_REGEX:
-        source = (SRC_ROOT / rel).read_text(encoding="utf-8")
-        assert "_USAGE_LIMIT" not in source
-        tree = ast.parse(source)
-        assert _regex_call_literals(tree) == []
+def _module_level_values(tree: ast.Module) -> dict[str, ast.expr]:
+    values: dict[str, ast.expr] = {}
+    for statement in tree.body:
+        if isinstance(statement, ast.Assign):
+            values.update({target.id: statement.value for target in statement.targets if isinstance(target, ast.Name)})
+        elif isinstance(statement, ast.AnnAssign) and isinstance(statement.target, ast.Name) and statement.value:
+            values[statement.target.id] = statement.value
+    return values
 
-    for rel in ("entrypoint/review_loop_resolver.py", "entrypoint/conflict_resolver.py"):
-        source = (SRC_ROOT / rel).read_text(encoding="utf-8")
-        assert "rendered_quota_cause" in source
+
+def _regex_patterns(source: str) -> list[str]:
+    tree = ast.parse(source)
+    named = _module_level_values(tree)
+    patterns: list[str] = []
+    for call in (node for node in ast.walk(tree) if _is_regex_call(node)):
+        for argument in call.args[:1]:
+            parts = [named.get(part.id, part) if isinstance(part, ast.Name) else part for part in ast.walk(argument)]
+            texts = (text for part in parts for text in ast.walk(part) if isinstance(text, ast.Constant))
+            patterns.extend(text.value for text in texts if isinstance(text.value, str))
+    return patterns
+
+
+def _limit_worded(pattern: str) -> bool:
+    wording = PATTERN_SPACING.sub(" ", pattern).lower()
+    return any(stem in wording for stem in LIMIT_WORDING_STEMS)
+
+
+def _imports_regex_module(source: str) -> bool:
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Import) and any(alias.name in {"re", "regex"} for alias in node.names):
+            return True
+        if isinstance(node, ast.ImportFrom) and node.module in {"re", "regex"}:
+            return True
+    return False
+
+
+@pytest.mark.parametrize("pattern", FORMER_PRIVATE_PATTERNS)
+def test_the_proof_would_catch_a_private_limit_pattern_written_inline_or_as_a_constant(pattern: str) -> None:
+    inline = f"import re\n\ndef hit(text):\n    return re.search({pattern!r}, text)\n"
+    constant = f"import re\n\n_USAGE_LIMIT = re.compile({pattern!r})\n"
+    named = f"import re\n\n_WORDING = {pattern!r}\n\ndef hit(text):\n    return re.search(_WORDING, text)\n"
+
+    for source in (inline, constant, named):
+        assert [found for found in _regex_patterns(source) if _limit_worded(found)] == [pattern]
+
+
+def test_limit_worded_regex_calls_live_only_in_the_shared_rule_and_the_named_non_provider_modules() -> None:
+    modules_with_limit_patterns = {
+        path.relative_to(SRC_ROOT).as_posix()
+        for path in sorted(SRC_ROOT.rglob("*.py"))
+        if any(_limit_worded(pattern) for pattern in _regex_patterns(path.read_text(encoding="utf-8")))
+    }
+
+    assert modules_with_limit_patterns == set(MODULES_WITH_LIMIT_WORDED_PATTERNS)
+
+
+@pytest.mark.parametrize("module", RESOLVER_MODULES)
+def test_resolver_modules_match_no_text_themselves(module: str) -> None:
+    source = (SRC_ROOT / module).read_text(encoding="utf-8")
+
+    assert not _imports_regex_module(source)
+    assert "_USAGE_LIMIT" not in source
+
+
+@pytest.mark.parametrize("module", ["entrypoint/review_loop_resolver.py", "entrypoint/conflict_resolver.py"])
+def test_resolver_entrypoints_ask_the_shared_classifier(module: str) -> None:
+    tree = ast.parse((SRC_ROOT / module).read_text(encoding="utf-8"))
+    imported = {
+        (node.module, alias.name) for node in ast.walk(tree) if isinstance(node, ast.ImportFrom) for alias in node.names
+    }
+    called = {node.func.id for node in ast.walk(tree) if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)}
+
+    assert ("sandbox_executor.quota_park", "rendered_quota_cause") in imported
+    assert "rendered_quota_cause" in called

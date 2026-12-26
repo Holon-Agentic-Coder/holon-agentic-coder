@@ -124,6 +124,9 @@ def test_stored_ledger_classification_diff_names_every_changed_row() -> None:
         "3 tests failed in test_github_rate_limit_wait.py",
         "flow/limit_wait.py raises TypeError",
         "review: the message You've hit your session limit is not tested",
+        "Account limit reset passed; the conflict resolver runs again on claude-agent / m.",
+        "review: the line that starts with Account limit: has no test",
+        "review: the line that starts with Model limit: has no test",
     ],
 )
 def test_quoted_engine_cause_and_limit_test_summaries_stay_delivery_failures(summary: str) -> None:
@@ -138,6 +141,11 @@ def test_quoted_engine_cause_and_limit_test_summaries_stay_delivery_failures(sum
         "PR create failed for 'a-branch/_': GraphQL: API rate limit already exceeded for user ID 1.",
         "Plan execution failed with exit code 1 (quota (resets 2026-12-01T06:40Z): account-wide)",
         f"{_RESOLVER_TAIL}You've hit your session limit \u00b7 resets 8:40am (UTC)",
+        "Account limit: claude-agent / claude-opus-5-5 is stopped by a limit that covers the whole account, which "
+        "resets at 2026-12-01T06:40:00Z; no other model is tried.",
+        "Account limit: claude-agent / claude-opus-5-5 is stopped by a limit that covers the whole account and named "
+        "no reset time; no other model is tried.",
+        "Model limit: claude-agent / claude-opus-5-5 is out of quota (no reset time was named); continuing on a-model.",
     ],
 )
 @pytest.mark.parametrize("field", _FAILURE_TEXT_FIELDS)

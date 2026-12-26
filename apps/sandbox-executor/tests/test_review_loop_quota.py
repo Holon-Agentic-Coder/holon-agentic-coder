@@ -71,19 +71,26 @@ def test_resolver_agent_classifies_model_scoped_rate_limit_with_reset(
     assert read_quota_stop(str(err)) == err.quota_stop
 
 
-def test_resolver_agent_classifies_session_limit_and_preserves_usage_limit_phrase(
+def test_resolver_agent_classifies_session_limit_on_stderr_and_ignores_stdout_mention(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    turn = TurnResult(returncode=1, stdout="You've hit your session limit")
-
+    stderr_turn = TurnResult(returncode=1, stderr="You've hit your session limit")
     with pytest.raises(ResolverTurnError) as caught:
-        _run_agent_with_turn(tmp_path, monkeypatch, turn)
+        _run_agent_with_turn(tmp_path, monkeypatch, stderr_turn)
 
     err = caught.value
-    assert err.quota_stop == QuotaStop()
-    assert err.quota_cause == "quota"
-    assert "usage limit reached" in str(err)
-    assert read_quota_stop(str(err)) == QuotaStop()
+    assert err.quota_stop == QuotaStop(account_wide=True)
+    assert err.quota_cause == "quota: account-wide"
+    assert read_quota_stop(str(err)) == QuotaStop(account_wide=True)
+
+    stdout_turn = TurnResult(returncode=1, stdout="You've hit your session limit")
+    with pytest.raises(ResolverTurnError) as stdout_caught:
+        _run_agent_with_turn(tmp_path, monkeypatch, stdout_turn)
+
+    stdout_err = stdout_caught.value
+    assert stdout_err.quota_stop is None
+    assert stdout_err.quota_cause is None
+    assert read_quota_stop(str(stdout_err)) is None
 
 
 def test_resolver_agent_leaves_non_quota_failure_unclassified(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

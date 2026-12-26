@@ -3,9 +3,9 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import re
 import sys
 from dataclasses import asdict, dataclass, replace
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -25,14 +25,14 @@ from sandbox_executor.entrypoint.resolver_prompt_delivery import delivered_promp
 from sandbox_executor.entrypoint.targeted_test_mode import replace_full_suite_steps
 from sandbox_executor.ledger.reconcile import ConflictResolutionError
 from sandbox_executor.plan_paths import plan_file_for_branch
+from sandbox_executor.quota_park import rendered_quota_cause
 from sandbox_executor.resolver_result import bounded_output_tail
-from sandbox_executor.turns import run_turn
+from sandbox_executor.turns import TurnResult, run_turn
 
 TEMPLATE_PATH = os.path.join("holon-config", "prompts", "conflict_resolver.template.md")
 DECISION_PATH = os.path.join(".holon", "conflict-resolver", "decision.txt")
 TEXT_MAX_CHARS = 20_000
 _VERIFICATION_STEP = "targeted_verification_step"
-_USAGE_LIMIT = re.compile(r"session limit|usage limit|rate limit", re.IGNORECASE)
 _FALLBACK_TEMPLATE = (
     "Resolve every conflict marker in only these files, keeping both sides' behaviour, without any git write; "
     "run lint and tests in the foreground; write `CANNOT_DECIDE: <reason>` to `{decision_file}` if the sides are "
@@ -139,6 +139,17 @@ def build_prompt(repo_dir: str, request: ResolverInput, decision_file: str) -> s
     return render_placeholders(template, values)
 
 
+def _turn_result_of(outcome: Any, code: int) -> TurnResult:
+    if isinstance(outcome, TurnResult):
+        return outcome
+    return TurnResult(
+        returncode=code,
+        stdout=getattr(outcome, "stdout", "") or "",
+        stderr=getattr(outcome, "stderr", "") or "",
+        breach=None,
+    )
+
+
 def run_agent_turn(repo_dir: str, runner_name: str, model: str, prompt: str) -> Verdict | None:
     with delivered_prompt(get_runner(runner_name), model, prompt) as delivery:
         if delivery is None:
@@ -156,9 +167,12 @@ def run_agent_turn(repo_dir: str, runner_name: str, model: str, prompt: str) -> 
     if breach is not None:
         return Verdict(AGENT_FAILED, reason=f"agent turn timed out: {breach}", output_tail=bounded_output_tail(output))
     if code != 0:
-        start_error = getattr(outcome, "start_error", None)
-        exit_label = f"exited with code {code} ({start_error})" if start_error else f"exited with code {code}"
-        label = "usage limit reached" if _USAGE_LIMIT.search(output) else exit_label
+        cause = rendered_quota_cause(_turn_result_of(outcome, code), datetime.now(UTC))
+        if cause:
+            label = f"exited with code {code} ({cause})"
+        else:
+            start_error = getattr(outcome, "start_error", None)
+            label = f"exited with code {code} ({start_error})" if start_error else f"exited with code {code}"
         return Verdict(AGENT_FAILED, reason=f"agent turn {label}", output_tail=bounded_output_tail(output))
     return None
 

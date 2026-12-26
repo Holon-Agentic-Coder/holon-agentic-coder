@@ -37,11 +37,7 @@ def plain_repository(path: Path, versions: Sequence[str] = ("one\n",)) -> Path:
     return path
 
 
-def repository_with_reflog_setting(
-    path: Path, versions: Sequence[str] = ("one\n",), *, with_reflog: bool = True
-) -> Path:
-    if with_reflog:
-        return plain_repository(path, versions)
+def repository_without_reflog(path: Path, versions: Sequence[str] = ("one\n",)) -> Path:
     path.mkdir(parents=True)
     checked_git(path, "-c", "core.logAllRefUpdates=false", "init", "-q", "-b", "main")
     checked_git(path, "config", "core.logAllRefUpdates", "false")

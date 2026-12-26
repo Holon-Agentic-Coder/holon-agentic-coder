@@ -12,7 +12,7 @@ from tests.git_retry_repos import (
     hooks_directory,
     install_hook,
     loose_object,
-    repository_with_reflog_setting,
+    repository_without_reflog,
     restored_object_modes,
     skip_for_root,
     skip_unless_denied,
@@ -34,7 +34,7 @@ def test_without_reflog_a_hook_reset_or_checkout_to_an_existing_commit_keeps_the
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, object_modes: ObjectModes, moves_head: str
 ) -> None:
     use_the_hooks_of_each_repository(monkeypatch, tmp_path / "config")
-    repo = repository_with_reflog_setting(tmp_path / "repo", ("one\n", "two\n", "three\n"), with_reflog=False)
+    repo = repository_without_reflog(tmp_path / "repo", ("one\n", "two\n", "three\n"))
     older_commit = checked_git(repo, "rev-parse", "HEAD~1")
     read_by_commit = [
         object_modes.remember(loose_object(repo, revision)) for revision in ("HEAD^{tree}", "HEAD~1^{tree}")
@@ -57,7 +57,7 @@ def test_without_reflog_a_hook_reset_to_a_preexisting_child_commit_keeps_the_fir
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, object_modes: ObjectModes
 ) -> None:
     use_the_hooks_of_each_repository(monkeypatch, tmp_path / "config")
-    repo = repository_with_reflog_setting(tmp_path / "repo", ("one\n",), with_reflog=False)
+    repo = repository_without_reflog(tmp_path / "repo", ("one\n",))
     child = commit_file(repo, "a.txt", "two\n", "existing child")
     checked_git(repo, "reset", "-q", "--hard", "HEAD~1")
     read_by_commit = [
@@ -83,7 +83,7 @@ def test_without_reflog_reset_soft_to_earlier_commit_with_same_content_keeps_fir
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, object_modes: ObjectModes, packed: bool, amends: bool
 ) -> None:
     use_the_hooks_of_each_repository(monkeypatch, tmp_path / "config")
-    repo = repository_with_reflog_setting(tmp_path / "repo", ("one\n",), with_reflog=False)
+    repo = repository_without_reflog(tmp_path / "repo", ("one\n",))
     if amends:
         earlier = commit_file(repo, "a.txt", "same\n", "earlier")
         checked_git(repo, "reset", "-q", "--hard", "HEAD~1")

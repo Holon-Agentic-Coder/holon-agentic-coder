@@ -77,6 +77,13 @@ def test_option_values_never_alter_commit_hook_reach(arguments: list[str], hook:
     assert (hook in hooks_in_reach(split)) is in_reach
 
 
+@pytest.mark.parametrize("skipping_form", [["-an"], ["-qn"], ["--no-veri"], ["--no-verify", "--verbose"]])
+def test_only_an_exact_no_verify_option_takes_pre_commit_out_of_reach(skipping_form: list[str]) -> None:
+    split = split_global_options(["git", "commit", *skipping_form, "-m", "x"])
+    assert split is not None
+    assert "pre-commit" in hooks_in_reach(split)
+
+
 @pytest.mark.parametrize(
     ("subcommand", "arguments", "expected"),
     [
@@ -87,6 +94,11 @@ def test_option_values_never_alter_commit_hook_reach(arguments: list[str], hook:
         ("commit", ["--patc", "-m", "x"], True),
         ("commit", ["--inter", "-m", "x"], True),
         ("commit", ["-aF-"], True),
+        ("commit", ["-pmfix: a=b"], True),
+        ("commit", ["-pm=x"], True),
+        ("commit", ["-pmkey=value"], True),
+        ("tag", ["-aF", "-", "v1"], True),
+        ("tag", ["-F-", "v1"], True),
         ("add", ["--pathspec-fr", "-"], True),
         ("add", ["--pathspec-fr=-"], True),
         ("add", ["--patc", "a.txt"], True),
@@ -96,6 +108,7 @@ def test_option_values_never_alter_commit_hook_reach(arguments: list[str], hook:
         ("commit", ["--mess=--fil=-"], False),
         ("commit", ["--mess", "--fil", "-"], False),
         ("commit", ["-mF-"], False),
+        ("commit", ["--patch=x"], False),
         ("commit", ["--mess", "x", "--", "-p"], False),
         ("add", ["--", "--pat"], False),
     ],

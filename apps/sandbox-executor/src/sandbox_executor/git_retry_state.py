@@ -92,10 +92,11 @@ _CLONE_FLAGS = frozenset(
 _STANDARD_INPUT_OPTIONS = frozenset({"--stdin", "--batch", "--batch-check", "--batch-command"})
 _LONG_OPTIONS_NAMING_A_FILE = frozenset({"--file", "--pathspec-from-file"})
 _STANDARD_INPUT_AS_FILE = "-"
+# why: -F may end a cluster of short options and take the dash attached, as in -aF-, or as the next argument
+_SHORT_OPTION_NAMING_A_FILE = re.compile(r"-[A-Za-z]*F(?P<attached_file>-?)")
 # why: the letters after a commit option that takes a value are that value; -u and -S take theirs only attached
 _COMMIT_FLAG_LETTERS = "[^-mFCctSu]*"
-# why: -F may end a cluster of short options and take the dash attached, as in -aF-, or as the next argument
-_SHORT_OPTION_NAMING_A_FILE = re.compile(rf"-{_COMMIT_FLAG_LETTERS}F(?P<attached_file>-?)")
+_COMMIT_SHORT_OPTION_NAMING_A_FILE = re.compile(rf"-{_COMMIT_FLAG_LETTERS}F(?P<attached_file>-?)")
 # why: an interactive mode asks on standard input; add -i is --interactive while commit -i is --include
 _INTERACTIVE_OPTIONS = {
     "add": re.compile(r"--patch|--interactive|-[A-Za-z]*[pi][A-Za-z]*"),
@@ -185,20 +186,18 @@ def _names_standard_input_as_file(subcommand: str, token: str, next_token: str) 
     option, assigned, value = token.partition("=")
     if resolve_long_option(subcommand, option) in _LONG_OPTIONS_NAMING_A_FILE:
         return (value if assigned else next_token) == _STANDARD_INPUT_AS_FILE
-    if subcommand != "commit":
-        return False
-    short_option = _SHORT_OPTION_NAMING_A_FILE.fullmatch(token)
+    naming_a_file = _COMMIT_SHORT_OPTION_NAMING_A_FILE if subcommand == "commit" else _SHORT_OPTION_NAMING_A_FILE
+    short_option = naming_a_file.fullmatch(token)
     return short_option is not None and (short_option["attached_file"] or next_token) == _STANDARD_INPUT_AS_FILE
 
 
 def reads_standard_input(subcommand: str, arguments: Sequence[str]) -> bool:
     interactive_option = _INTERACTIVE_OPTIONS.get(subcommand)
     for token, next_token in options_with_next_argument(subcommand, arguments):
-        option, assigned, _ = token.partition("=")
-        canonical = resolve_long_option(subcommand, option)
-        if canonical in _STANDARD_INPUT_OPTIONS:
+        if token.partition("=")[0] in _STANDARD_INPUT_OPTIONS:
             return True
-        if interactive_option is not None and not assigned and interactive_option.fullmatch(canonical):
+        # why: only a long option without a value resolves; a cluster of short options is matched whole, = included
+        if interactive_option is not None and interactive_option.fullmatch(resolve_long_option(subcommand, token)):
             return True
         if _names_standard_input_as_file(subcommand, token, next_token):
             return True

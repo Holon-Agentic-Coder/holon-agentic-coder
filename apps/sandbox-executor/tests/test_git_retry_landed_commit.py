@@ -202,7 +202,7 @@ def test_a_commit_that_landed_under_a_reflog_action_named_by_the_caller_is_done_
     assert (result.returncode, len(commit.outcomes)) == (0, 1)
 
 
-def _verdict_after(repo: Path, environment: dict[str, str] | None, *moving_head: str) -> RetryVerdict:
+def _verdict_after(repo: Path, environment: dict[str, str], *moving_head: str) -> RetryVerdict:
     command = ["git", "commit", "-m", "x"]
     probe = subprocess_probe(str(repo), environment)
     before = record_before_first_run(command, probe, False)
@@ -226,7 +226,7 @@ def test_a_commit_that_landed_in_a_repository_without_a_head_reflog_keeps_the_fi
     # why: git keeps appending to a reflog file that exists, whatever the configuration says
     shutil.rmtree(repo / ".git" / "logs")
     old_head = checked_git(repo, "rev-parse", "HEAD")
-    verdict = _verdict_after(repo, None, "commit", "-q", "--allow-empty", "-m", "x")
+    verdict = _verdict_after(repo, dict(os.environ), "commit", "-q", "--allow-empty", "-m", "x")
     assert checked_git(repo, "rev-parse", "HEAD^@").split() == [old_head]
     assert checked_git(repo, *_NEWEST_REFLOG_SUBJECT) == ""
     assert verdict == RetryVerdict(False, "the first run changed HEAD, a ref")

@@ -5,13 +5,7 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from sandbox_executor.git_retry_state import (
-    GitRead,
-    SplitCommand,
-    options_with_next_argument,
-    read_answer,
-    resolve_long_option,
-)
+from sandbox_executor.git_retry_state import GitRead, SplitCommand, options_with_next_argument, read_answer
 
 # why: the names githooks(5) lists; an executable file under any other name counts as a hook every command can run
 DOCUMENTED_HOOKS = frozenset(
@@ -66,9 +60,11 @@ _REACH = {
 }
 _COMMIT_HOOKS_SKIPPED_WITHOUT_VERIFICATION = frozenset({"pre-commit", "commit-msg"})
 _COMMIT_HOOKS_OF_AN_AMEND = frozenset({"post-rewrite"})
-_NO_VERIFICATION_SHORT_OPTION = re.compile(r"-[^-mFCctSu]*n.*")
-_REENABLE_VERIFICATION_OPTIONS = frozenset({"--verify", "--no-no-verify"})
-_AMEND_OPTION = "--amend"
+_NO_VERIFICATION_OPTIONS = frozenset({"--no-verify", "-n"})
+# why: git accepts every unambiguous prefix of a long option, and --no-no-verify undoes --no-verify as --verify does;
+# why: a longer match than git's only keeps a hook in reach
+_VERIFICATION_OPTION_PREFIXES = ("--v", "--no-no-")
+_AMEND_OPTION_PREFIX = "--am"
 
 _HOOK_NAME = re.compile(r"[a-z0-9-]+")
 # why: git still starts a hook by its name in a directory that this user may not list
@@ -89,12 +85,10 @@ _SWITCHED_OFF = frozenset({"", "false", "no", "off", "0"})
 
 def _skips_verification(commit_options: Sequence[str]) -> bool:
     skipped = False
-    for token in commit_options:
-        option, assigned, _ = token.partition("=")
-        canonical = resolve_long_option("commit", option)
-        if not assigned and (canonical == "--no-verify" or _NO_VERIFICATION_SHORT_OPTION.fullmatch(token) is not None):
+    for option in commit_options:
+        if option in _NO_VERIFICATION_OPTIONS:
             skipped = True
-        elif not assigned and canonical in _REENABLE_VERIFICATION_OPTIONS:
+        elif option.startswith(_VERIFICATION_OPTION_PREFIXES):
             skipped = False
     return skipped
 
@@ -106,7 +100,7 @@ def hooks_in_reach(split: SplitCommand) -> frozenset[str]:
     commit_options = [option for option, _ in options_with_next_argument("commit", split.arguments)]
     if _skips_verification(commit_options):
         reach -= _COMMIT_HOOKS_SKIPPED_WITHOUT_VERIFICATION
-    if not any("=" not in token and resolve_long_option("commit", token) == _AMEND_OPTION for token in commit_options):
+    if not any(option.startswith(_AMEND_OPTION_PREFIX) for option in commit_options):
         reach -= _COMMIT_HOOKS_OF_AN_AMEND
     return reach
 

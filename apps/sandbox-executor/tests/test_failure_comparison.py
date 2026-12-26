@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import subprocess
 import sys
-from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -105,7 +104,8 @@ def test_parse_junit_records_handles_xunit2_and_malformed_files(tmp_path: Path) 
     assert parse_junit_records(str(malformed)) is None
 
 
-def test_a_real_runner_record_names_every_failure_by_the_id_that_was_asked_for(tmp_path: Path) -> None:
+@pytest.mark.parametrize("no_entry", ["", "1"])
+def test_a_real_runner_record_names_every_failure_by_the_id_that_was_asked_for(tmp_path: Path, no_entry: str) -> None:
     test_file = tmp_path / "tests" / "sub" / "test_keys.py"
     test_file.parent.mkdir(parents=True)
     test_file.write_text(
@@ -121,13 +121,15 @@ def test_a_real_runner_record_names_every_failure_by_the_id_that_was_asked_for(t
         "tests/sub/test_keys.py::TestGroup::test_param[with space]",
     )
 
-    def session(argv: list[str], env: Mapping[str, str]) -> subprocess.CompletedProcess[str]:
-        return subprocess.run(argv, cwd=tmp_path, env=env, capture_output=True, text=True, timeout=30.0, check=False)
-
     env = {**frozen_env(cwd=str(tmp_path)), "UV_PROJECT_ENVIRONMENT": sys.prefix}
-    result, records = run_with_records(node_ids, session, env, FULL_TEXT_RECORD)
-    assert result.returncode == 1
-    assert records.failing_ids == node_ids and records.tests == 2
+    env["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = no_entry
+    result, records = run_with_records(
+        node_ids,
+        lambda argv, env: subprocess.run(argv, cwd=tmp_path, env=env, capture_output=True, text=True, timeout=30.0),
+        env,
+        FULL_TEXT_RECORD,
+    )
+    assert (result.returncode, records.tests, records.failing_ids) == (1, 2, node_ids)
 
 
 def test_extract_failing_ids_ignores_error_log_lines_and_keeps_over_fifty() -> None:
@@ -309,11 +311,8 @@ def test_failure_records_match_blocks_errors_missing_records_non_one_exit_and_re
 
 def test_a_record_run_that_wrote_no_readable_record_carries_the_unreadable_marker_and_blocks() -> None:
     node_id = "tests/test_a.py::test_alpha"
-
-    def session(argv: list[str], _env: Mapping[str, str]) -> subprocess.CompletedProcess[str]:
-        return subprocess.CompletedProcess(argv, 1, stdout="1 failed in 0.1s", stderr="")
-
-    _result, records = run_with_records((node_id,), session, {}, FULL_TEXT_RECORD)
+    session = subprocess.CompletedProcess([], 1, stdout="1 failed in 0.1s", stderr="")
+    _result, records = run_with_records((node_id,), lambda _argv, _env: session, {}, FULL_TEXT_RECORD)
     unreadable = _FakeRerun(passed=False, records=records)
     readable = _FakeRerun(passed=False, records=_run_records(_record(node_id)))
 

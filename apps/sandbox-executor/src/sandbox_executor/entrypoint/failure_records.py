@@ -28,6 +28,13 @@ RECORD_OPTIONS = ("-o", "junit_family=xunit2", "-o", "junit_logging=all")
 FULL_TEXT_OPTIONS = ("-vvv", "--tb=long")
 _RECORD_PLUGIN = "holon_session_record"
 _NODE_ID_PROPERTY = "holon_node_id"
+_AUTOLOAD_OFF = "PYTEST_DISABLE_PLUGIN_AUTOLOAD"
+# why: the runner finds the plugin as an entry point of the record folder; a plugin named in the options would end every
+# why: later session that still holds this environment, because the folder is gone after the run.
+_RECORD_PLUGIN_METADATA = {
+    "METADATA": f"Metadata-Version: 2.1\nName: {_RECORD_PLUGIN}\nVersion: 1\n",
+    "entry_points.txt": f"[pytest11]\n{_RECORD_PLUGIN} = {_RECORD_PLUGIN}\n",
+}
 # why: the measured project never installs this package, so its runner loads the plugin from the record folder. The
 # why: runner's own record gives every test its whole id, and no verbosity lifts the runner's limits on list entries.
 _RECORD_PLUGIN_SOURCE = """\
@@ -63,6 +70,7 @@ def pytest_configure(config):
     if xml is not None:
         config.pluginmanager.register(NodeIds(config, xml))
     if hasattr(config, "workerinput") or getattr(config.option, "dist", "no") == "no":
+        sys.path[:] = [entry for entry in sys.path if entry != str(Path(__file__).parent)]
         for name, value in SETTINGS["environment"].items():
             os.environ.pop(name, None)
             if value is not None:
@@ -232,13 +240,19 @@ def _record_session(
     }
     try:
         Path(folder, f"{_RECORD_PLUGIN}.py").write_text(_RECORD_PLUGIN_SOURCE, encoding="utf-8")
+        metadata_folder = Path(folder, f"{_RECORD_PLUGIN}-1.dist-info")
+        metadata_folder.mkdir()
+        for name, content in _RECORD_PLUGIN_METADATA.items():
+            (metadata_folder / name).write_text(content, encoding="utf-8")
         Path(folder, "settings.json").write_text(json.dumps(settings), encoding="utf-8")
         # why: PYTHONPATH here and PYTEST_ADDOPTS in the launch reach every child: uv, the project task and its shell,
         # why: the pytest controller, its xdist workers and the processes that tests start. The plugin puts both values
         # why: back in the process that runs the tests, so a process started by a test sees the caller's own values.
         python_path = os.pathsep.join(part for part in (folder, env.get("PYTHONPATH")) if part)
         style = FULL_TEXT_OPTIONS if request.full_text else ()
-        options = ("-p", _RECORD_PLUGIN, *RECORD_OPTIONS, *style, f"--junitxml={record_path}")
+        # why: a runner that loads no entry points still loads a plugin that its options name.
+        named = ("-p", _RECORD_PLUGIN) if env.get(_AUTOLOAD_OFF) else ()
+        options = (*named, *RECORD_OPTIONS, *style, f"--junitxml={record_path}")
         result = launch(options, {**env, "PYTHONPATH": python_path})
         return result, parse_junit_records(record_path) or UNREADABLE_RECORDS
     finally:

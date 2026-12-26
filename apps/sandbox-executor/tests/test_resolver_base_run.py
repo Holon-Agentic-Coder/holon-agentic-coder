@@ -303,6 +303,7 @@ def test_a_runner_session_started_by_a_test_sees_none_of_the_record_options(
         "    command = [sys.executable, '-m', 'pytest', '-q', '-p', 'no:cacheprovider', 'inner_case.py']\n"
         "    return subprocess.run(command, capture_output=True).returncode\n"
         "def test_inner_passes(): assert inner_exit_code() == 0\n"
+        "def test_import_path(): assert not any('holon-junit-' in entry for entry in sys.path)\n"
         "def test_old(): assert inner_exit_code() == 1\n"
     )
     base_files = {"mod.py": "X = 1\n", "inner_case.py": inner_case, "tests/test_outer.py": outer_tests}

@@ -24,7 +24,12 @@ from sandbox_executor.flow.git_refs import (
     _parse_ledger_revision,
     _resolve_branch_ref,
 )
-from sandbox_executor.flow.host_remote import DEFAULT_REMOTE, push_commit, remote_error
+from sandbox_executor.flow.host_remote import (
+    DEFAULT_REMOTE,
+    _refuse_agent_plan_ledger_edit,
+    push_commit,
+    remote_error,
+)
 from sandbox_executor.flow.stages.empty_diff_outcome import empty_diff_failure
 from sandbox_executor.flow.stages.plan_amend import (
     execution_summary_rows,
@@ -220,6 +225,8 @@ def _push_continued_branch(context: FlowContext, repo_dir: str, branch: str) -> 
     ahead = run_git(["rev-list", "--count", f"{ORIGIN_REF_PREFIX}{branch}..{local_ref}"], cwd=repo_dir, check=False)
     if ahead.returncode != 0 or (ahead.stdout or "").strip() in ("", "0"):
         return None
+    if refusal := remote_error(_refuse_agent_plan_ledger_edit, repo_dir, local_ref, branch):
+        return refusal
     written = _unpublished_summaries(repo_dir, branch)
     if not written:
         # why: origin must never carry execution commits that no ledger row accounts for

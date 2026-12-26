@@ -1,0 +1,148 @@
+from __future__ import annotations
+
+import json
+import string
+from typing import Any
+
+import pytest
+from sandbox_executor.agy_tool_arguments import COMMAND_KEYS, FILE_KEYS
+from sandbox_executor.flow_observability import build_turn_record, summarise_flow_observability
+from sandbox_executor.review_turn_trace import SCOPED_REVIEW, UNMEASURED_REFUSAL, full_suite_refusal
+from sandbox_executor.turns import TurnConfig, TurnResult
+
+from tests import seeded_secrets
+from tests.review_scoped_fixtures import agy_step_event, recorded_calls, scoped_refusal
+
+TARGETED = "uv run pytest tests/test_app.py"
+FULL_SUITE = "uv run task test"
+FULL_SUITE_REFUSAL = f"{SCOPED_REVIEW} ran the full test suite"
+COMMAND_PLACES = (
+    "tool_info.parameters",
+    "tool_info.arguments",
+    "tool_info.arguments_json",
+    "tool_info",
+    "step",
+    "input",
+    "arguments",
+    "arguments_json",
+    "parameters",
+    "function.arguments",
+)
+
+
+def _secret(seed: str) -> str:
+    rng = seeded_secrets.generator(seed)
+    return "".join(rng.choice(string.ascii_letters) for _ in range(24))
+
+
+@pytest.mark.parametrize("spelling", COMMAND_KEYS)
+@pytest.mark.parametrize("place", COMMAND_PLACES)
+def test_agy_command_is_recorded_under_every_spelling_and_place(spelling: str, place: str) -> None:
+    targeted_event = agy_step_event(1, "run_command", place, {spelling: TARGETED})
+    (call,) = recorded_calls(targeted_event)
+    assert call["command"] == TARGETED
+    assert call["kind"] == "test_run"
+    assert spelling in call["argument_keys"]
+    assert scoped_refusal(targeted_event) is None
+
+    full_suite_event = agy_step_event(2, "run_command", place, {spelling: FULL_SUITE})
+    (full_call,) = recorded_calls(full_suite_event)
+    assert full_call["command"] == FULL_SUITE
+    assert scoped_refusal(full_suite_event) == f"{FULL_SUITE_REFUSAL}: {FULL_SUITE}"
+
+
+@pytest.mark.parametrize("spelling", FILE_KEYS)
+@pytest.mark.parametrize("place", ("tool_info.parameters", "tool_info.arguments_json", "step"))
+def test_agy_read_and_edit_files_are_recorded_under_every_spelling(spelling: str, place: str) -> None:
+    read_event = agy_step_event(1, "view_file", place, {spelling: "src/reader.py"})
+    (read_call,) = recorded_calls(read_event)
+    assert (read_call["kind"], read_call["files"]) == ("read", ["src/reader.py"])
+
+    edit_event = agy_step_event(2, "write_to_file", place, {spelling: "src/editor.py", "content": "x = 1\n"})
+    stdout = json.dumps(edit_event)
+    record = build_turn_record(TurnConfig(), TurnResult(0), stdout, "2026-12-25T00:00:00Z")
+    assert record["tool_calls"][0]["kind"] == "edit"
+    assert record["tool_calls"][0]["files"] == ["src/editor.py"]
+    assert record["edits"] == [{"path": "src/editor.py", "lines_changed": 1}]
+
+
+def test_unreadable_command_records_key_names_without_leaking_secret_values() -> None:
+    secret = _secret("agy-tool-arguments:unknown-command-spelling")
+    event = agy_step_event(1, "run_command", "tool_info.parameters", {"shell_script": f"API_KEY={secret} ls"})
+    stdout = json.dumps(event)
+    record = build_turn_record(TurnConfig(), TurnResult(0), stdout, "2026-12-25T00:00:00Z")
+    (call,) = record["tool_calls"]
+    assert call["command"] == ""
+    assert call["argument_keys"] == ["shell_script"]
+    assert secret not in json.dumps(record)
+
+    reason = full_suite_refusal([TurnResult(0, tool_calls=tuple(record["tool_calls"]))])
+    assert reason is not None
+    assert reason.startswith(UNMEASURED_REFUSAL)
+    assert "run_command" in reason
+    assert "shell_script" in reason
+    assert secret not in reason
+
+
+def test_consecutive_step_updates_for_the_same_step_index_retain_command_and_duration() -> None:
+    running = {
+        "event": "step_update",
+        "step_update": {
+            "step_index": 4,
+            "step_type": "tool",
+            "tool_name": "run_command",
+            "state": "RUNNING",
+            "tool_info": {"name": "run_command", "parameters": {"CommandLine": TARGETED}},
+        },
+    }
+    done = {
+        "event": "step_update",
+        "step_update": {
+            "step_index": 4,
+            "step_type": "tool",
+            "tool_name": "run_command",
+            "state": "DONE",
+            "duration_seconds": 1.75,
+        },
+    }
+    (call,) = recorded_calls(running, done)
+    assert call["command"] == TARGETED
+    assert call["kind"] == "test_run"
+    assert call["duration_seconds"] == 1.75
+    assert call["argument_keys"] == ["CommandLine"]
+    assert scoped_refusal(running, done) is None
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"arguments": "{not valid json"},
+        {"arguments": '["uv", "run", "task", "test"]'},
+        {"tool_info": {"name": "run_command", "parameters": {"command": ["uv", "run", "pytest"]}}},
+        {"tool_info": {"name": "run_command", "parameters": {"CommandLine": 42}}},
+    ],
+)
+def test_malformed_json_arguments_and_non_string_commands_fail_closed(payload: dict[str, Any]) -> None:
+    step = {"step_index": 1, "step_type": "tool", "tool_name": "run_command", "state": "DONE", **payload}
+    event = {"event": "step_update", "step_update": step}
+    (call,) = recorded_calls(event)
+    assert call["command"] == ""
+    reason = scoped_refusal(event)
+    assert reason is not None and reason.startswith(UNMEASURED_REFUSAL)
+
+
+def test_older_turn_records_without_argument_keys_remain_readable() -> None:
+    legacy_row = {
+        "stage": "review",
+        "wall_seconds": 2.0,
+        "model_wait_seconds": 1.0,
+        "idle_seconds": 0.5,
+        "tokens_in": 10,
+        "tokens_out": 5,
+        "tool_calls": [{"kind": "shell", "duration_seconds": 0.5, "command": TARGETED, "files": []}],
+        "edits": [],
+        "test_runs": [],
+    }
+    summary = summarise_flow_observability([legacy_row])
+    assert summary["stages"]["review"]["turns"] == 1
+    assert full_suite_refusal([TurnResult(0, tool_calls=tuple(legacy_row["tool_calls"]))]) is None

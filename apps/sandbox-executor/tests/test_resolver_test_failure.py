@@ -298,3 +298,34 @@ def test_doc_only_scan_introduced_or_differing_failure_blocks(tmp_path: Path, mo
     assert lint_ok is True and tests_ok is False and diff_message is not None
     assert "Test failure classification: pre-existing" in diff_message
     assert "failure signatures differ from the base" in diff_message
+
+
+def test_doc_only_scan_extra_violation_with_constant_first_line_blocks(tmp_path: Path, monkeypatch) -> None:
+    repo = _doc_only_repo(tmp_path)
+    base_out = (
+        "___ test_scan_rule ___\n"
+        "E   AssertionError: hygiene violations found\n"
+        "E     - docs/existing.md: broken link\n"
+        f"FAILED {SCAN_TEST_ID} - AssertionError: hygiene violations found\n"
+        "1 failed in 0.1s"
+    )
+    same_out = (
+        "___ test_scan_rule ___\n"
+        "E   AssertionError: hygiene violations found\n"
+        "E     - docs/existing.md: broken link\n"
+        "E     - notes.md: broken link\n"
+        f"FAILED {SCAN_TEST_ID} - AssertionError: hygiene violations found\n"
+        "1 failed in 0.1s"
+    )
+    same = RerunResult(passed=False, failing_ids=(SCAN_TEST_ID,), exit_code=1, output=same_out, cwd=str(repo))
+    base = RerunResult(
+        passed=False, failing_ids=(SCAN_TEST_ID,), exit_code=1, output=base_out, cwd="/tmp/holon-test-base-xyz"
+    )
+    _install_doc_scan_loop(monkeypatch, same, base)
+
+    lint_ok, tests_ok, message = review_loop_verify._verify_tests(
+        str(repo), 1, callbacks=_doc_only_callbacks(repo, same_out)
+    )
+
+    assert lint_ok is True and tests_ok is False and message is not None
+    assert "failure signatures differ from the base" in message

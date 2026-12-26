@@ -54,8 +54,13 @@ def _failed_isolation(reviewer: Any) -> bool:
 
 def _isolation_failure_message(unisolated: list[Any], reviewer_count: int) -> str:
     reason = str(getattr(unisolated[0], "failure_reason", "") or "")
+    if reason.startswith(f"{CONCURRENT_ISOLATION_PREFIX}: "):
+        return (
+            f"{len(unisolated)} of {reviewer_count} reviewers could not get an isolated copy, so this round is not "
+            f"counted and the flow is resumable: {reason}"
+        )
     return (
-        f"{len(unisolated)} of {reviewer_count} reviewers could not get an isolated copy, so this round is not "
+        f"{len(unisolated)} of {reviewer_count} reviewers could not be isolated, so this round is not "
         f"counted and the flow is resumable: {reason}"
     )
 

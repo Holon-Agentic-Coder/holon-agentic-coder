@@ -249,7 +249,8 @@ def _apply_streaming_pass_outcome(
         state.iteration, (*transition.rejected_now, *transition.to_record)
     )
     base_carried = undisposed_findings(to_resolve, state.all_dispositions) if to_resolve else []
-    state.carried_rows = streaming_patches._merge_dropped_carried(base_carried, coord.dropped_findings)
+    dropped_carried = undisposed_findings(coord.dropped_findings, state.all_dispositions)
+    state.carried_rows = streaming_patches._merge_dropped_carried(base_carried, dropped_carried)
     _drop_streamed_ci_flake_observations(rt.context, state, current_sha)
     reasons = _claimed_no_code_reasons(coord._issues, coord.dropped_patches, outcome.error)
     return _update_no_code_streak(rt.context, state, current_sha, transition.pushed_head, reasons)

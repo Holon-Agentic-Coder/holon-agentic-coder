@@ -60,7 +60,13 @@ def _commit_file(worktree: str, rel: str, content: str, message: str = "fix") ->
 _finding = partial(FindingRow, severity="important", line=1, reviewers=(), summary="issue", recommendation="fix")
 
 
-def _disp(row: FindingRow, disposition: str, sha: str | None = None, evidence: str | None = None) -> FindingDisposition:
+def _disp(
+    row: FindingRow,
+    disposition: str,
+    sha: str | None = None,
+    evidence: str | None = None,
+    rejection_reason: str | None = None,
+) -> FindingDisposition:
     return FindingDisposition(
         id=row.id,
         severity=row.severity,
@@ -70,6 +76,7 @@ def _disp(row: FindingRow, disposition: str, sha: str | None = None, evidence: s
         disposition=disposition,
         commit_sha=sha,
         evidence=evidence,
+        rejection_reason=rejection_reason,
     )
 
 
@@ -581,3 +588,43 @@ def test_late_ci_check_with_additional_failing_test_dispatches_uncovered_test(tm
     assert (repo / "beta.py").read_text(encoding="utf-8") == "VAL = 2\n"
     assert set(resolved) == {"unit", "late-mixed"}
     assert unseen == ()
+
+
+def test_dropped_multi_finding_file_issue_does_not_resurrect_rejected_sibling(tmp_path: Path, monkeypatch: Any) -> None:
+    repo, base_sha = _init_repo(tmp_path, {"alpha.py": "VAL = 1\n"})
+    ledger = tmp_path / "executions.jsonl"
+    mixed = _status(_check("Unit", "fail", "101"), _check("Lint", "pending", "102"))
+    settled = _status(_check("Unit", "fail", "101"), _check("Lint", "pass", "102"))
+    f_applied = _finding(id="FIND-1", path="alpha.py", line=1, summary="issue one")
+    f_rejected = _finding(id="FIND-2", path="alpha.py", line=2, summary="issue two")
+
+    def resolver_fn(*, findings: list[FindingRow], worktree: str, **_kwargs: Any) -> ResolverOutcome:
+        by_id = {row.id: row for row in findings}
+        if "FIND-1" in by_id and "FIND-2" in by_id:
+            sha = _commit_file(worktree, "alpha.py", "VAL = 2\n")
+            return ResolverOutcome(
+                dispositions=(
+                    _disp(by_id["FIND-1"], "applied", sha),
+                    _disp(by_id["FIND-2"], "rejected", evidence="alpha.py:2", rejection_reason="inaccurate"),
+                ),
+                head_sha=sha,
+            )
+        return ResolverOutcome(dispositions=tuple(_disp(row, "open") for row in findings), head_sha=base_sha)
+
+    from sandbox_executor.flow.review import streaming_dispatch
+
+    monkeypatch.setattr(
+        streaming_dispatch,
+        "_consolidated_tree_verifier",
+        lambda _ctx, _rows: lambda _tree: _ConsolidatedTreeVerdict(False, False, "uv run task lint", "lint fail"),
+    )
+    state = _ReviewLoopState.create(1, 5, False, review_target="feature/drop")
+    state.iteration = 1
+    state.resolved_target = _target(head_sha=base_sha)
+    state.last_ci_status = mixed
+    rt = _make_runtime(repo, ledger, _ci_inputs(lambda: settled), resolver_fn, state)
+
+    assert _run_streaming_pass(rt, state, [f_applied, f_rejected]) is True
+    assert [row.id for row in state.carried_rows] == ["FIND-1"]
+    assert "uv run task lint" in state.carried_rows[0].recommendation
+    assert any(d.id == "FIND-2" and d.disposition == "rejected" for d in state.all_dispositions)

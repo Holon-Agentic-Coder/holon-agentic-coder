@@ -7,10 +7,13 @@ import pytest
 from sandbox_executor import cli
 from sandbox_executor.cli.commands import discover, slot_metrics
 from sandbox_executor.orchestration.metrics_summary import summarise
-from sandbox_executor.orchestration.slot_idle_causes import IDLE_CAUSE_DESCRIPTIONS, IDLE_CAUSES
+from sandbox_executor.orchestration.slot_idle_causes import IDLE_CAUSE_DESCRIPTIONS, IDLE_CAUSES, SKIP_CAUSE_ORDER
 from sandbox_executor.orchestration.stage_metrics import (
     ORCHESTRATOR_GAP_SCHEMA,
+    SLOT_DISABLED_SCHEMA,
     SLOT_IDLE_SCHEMA,
+    SLOT_MISSING_SCHEMA,
+    SLOT_RUNNING_SCHEMA,
     STAGE_ATTEMPT_SCHEMA,
     OrchestratorGap,
     SlotIdleInterval,
@@ -104,10 +107,13 @@ def test_the_text_output_prints_the_idle_seconds_per_cause_of_every_slot_and_the
     assert (
         lines[0] == "slot slot-1: attempts 2, seconds 2.0, tokens in 30 out 20, clean-finish 1.0, review iterations 1"
     )
-    assert lines[-4:] == [
+    assert lines[-7:] == [
         "idle slot slot-1: seconds 150.5, by cause: queue_empty 30.5, flow_cap 60.0, slot_closed 60.0",
         "idle slot slot-2: seconds 60.0, by cause: base_ci_wait 60.0",
         "no orchestrator running: seconds 349.5",
+        "slot time slot-1: running 0.0, idle 150.5, no_orchestrator 349.5, missing 0.0",
+        "slot time slot-2: running 0.0, idle 60.0, no_orchestrator 349.5, missing 90.5",
+        "incomplete log: missing seconds 90.5, malformed lines 0",
         "orchestrator tokens: 0",
     ]
 
@@ -139,10 +145,23 @@ def test_the_schema_output_equals_the_row_schema_and_needs_no_log(capsys: pytest
     schema = json.loads(_output(capsys, "--schema"))
     assert {field: schema[field] for field in STAGE_ATTEMPT_SCHEMA} == STAGE_ATTEMPT_SCHEMA
     assert schema["slot_idle_row"] == SLOT_IDLE_SCHEMA
+    assert schema["slot_running_row"] == SLOT_RUNNING_SCHEMA
+    assert schema["slot_missing_row"] == SLOT_MISSING_SCHEMA
+    assert schema["slot_disabled_row"] == SLOT_DISABLED_SCHEMA
     assert schema["orchestrator_gap_row"] == ORCHESTRATOR_GAP_SCHEMA
     assert tuple(schema["idle_causes"]) == IDLE_CAUSES
     assert schema["idle_causes"] == IDLE_CAUSE_DESCRIPTIONS
-    assert set(schema) == {*STAGE_ATTEMPT_SCHEMA, "slot_idle_row", "orchestrator_gap_row", "idle_causes"}
+    assert schema["skip_cause_order"] == list(SKIP_CAUSE_ORDER)
+    assert set(schema) == {
+        *STAGE_ATTEMPT_SCHEMA,
+        "slot_idle_row",
+        "slot_running_row",
+        "slot_missing_row",
+        "slot_disabled_row",
+        "orchestrator_gap_row",
+        "idle_causes",
+        "skip_cause_order",
+    }
 
 
 def test_without_log_or_schema_the_command_exits_with_the_required_message(

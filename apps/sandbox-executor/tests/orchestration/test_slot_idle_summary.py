@@ -77,7 +77,7 @@ CLASSIFIER_TABLE: list[tuple[dict[str, Any], str]] = [
     ({"raw_cause": ENTRY_SKIPPED, "skip_reasons": (OVERLAP_RUNNING_FLOW, "blocked_by")}, OVERLAP_RUNNING_FLOW),
     ({"raw_cause": ENTRY_SKIPPED, "skip_reasons": (OVERLAP_OPEN_PR,)}, OVERLAP_OPEN_PR),
     ({"raw_cause": ENTRY_SKIPPED, "skip_reasons": (GITHUB_UNAVAILABLE,)}, GITHUB_UNAVAILABLE),
-    ({"raw_cause": ENTRY_SKIPPED, "skip_reasons": ("blocked_by", OVERLAP_OPEN_PR)}, ENTRY_SKIPPED),
+    ({"raw_cause": ENTRY_SKIPPED, "skip_reasons": ("blocked_by", OVERLAP_OPEN_PR)}, OVERLAP_OPEN_PR),
     ({"raw_cause": ENTRY_SKIPPED, "skip_reasons": ("a_reason_added_later",)}, ENTRY_SKIPPED),
     ({"raw_cause": ENTRY_SKIPPED}, ENTRY_SKIPPED),
     ({"raw_cause": READINESS_REFUSED}, READINESS_REFUSED),
@@ -108,7 +108,7 @@ CLASSIFIER_TABLE: list[tuple[dict[str, Any], str]] = [
     ({"raw_cause": ALL_CARDS_PARKED, "parked_details": (BASE_CI_BLOCKED_ERROR,)}, BASE_CI_WAIT),
     (
         {"raw_cause": ALL_CARDS_PARKED, "parked_details": ("no acceptance check", QUOTA_TEXT, FLOW_CAP_TEXT)},
-        QUOTA_REFUSED,
+        FLOW_CAP,
     ),
     ({"closed": True, "raw_cause": ALL_CARDS_PARKED, "parked_details": (FLOW_CAP_TEXT,)}, SLOT_CLOSED),
     ({"raw_cause": "queue_empty", "parked_details": (FLOW_CAP_TEXT,)}, "queue_empty"),
@@ -281,7 +281,7 @@ def test_the_idle_rows_leave_the_per_slot_per_agent_and_per_card_totals_unchange
     assert [with_idle_rows[key] for key in EXISTING_TOTAL_KEYS] == [
         without_idle_rows[key] for key in EXISTING_TOTAL_KEYS
     ]
-    assert set(with_idle_rows) == {*EXISTING_TOTAL_KEYS, "slot_idle"}
+    assert set(with_idle_rows) == {*EXISTING_TOTAL_KEYS, "slot_idle", "slot_time"}
 
 
 def test_a_cause_name_outside_the_documented_tuple_is_summed_under_the_unknown_cause() -> None:

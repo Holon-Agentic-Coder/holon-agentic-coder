@@ -607,7 +607,7 @@ def test_a_slot_whose_only_card_is_parked_idles_as_all_cards_parked(loop: TableM
     ]
 
 
-def test_a_flow_that_exits_after_a_restart_lost_its_launch_time_leaves_the_slot_awaiting_the_next_pass(
+def test_a_flow_that_exits_after_a_restart_keeps_its_launch_time_and_running_interval(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     launcher = StubLauncher()
@@ -618,9 +618,8 @@ def test_a_flow_that_exits_after_a_restart_lost_its_launch_time_leaves_the_slot_
     launcher.exit_codes["slot-1"] = 0
     loop.now += LOOP_POLL_SECONDS
     loop.run(2)
-    assert attempt_intervals(loop.state_dir) == [("42", SECOND_PASS, SECOND_PASS)]
+    assert attempt_intervals(loop.state_dir) == [("42", LOOP_START, SECOND_PASS)]
     assert idle_intervals(loop.state_dir) == [
-        ("slot-1", LOOP_START, SECOND_PASS, AWAITING_NEXT_PASS),
         ("slot-1", SECOND_PASS, SECOND_PASS + LOOP_POLL_SECONDS, "queue_empty"),
     ]
     assert [row["timestamp"] for row in loop.ledger_rows("idle")] == [SECOND_PASS, SECOND_PASS + LOOP_POLL_SECONDS]
@@ -690,5 +689,6 @@ def test_slot_metrics_reports_the_idle_seconds_per_cause_and_the_time_with_no_or
     assert capsys.readouterr().out.splitlines() == [
         "idle slot slot-1: seconds 45.0, by cause: flow_cap 45.0",
         "no orchestrator running: seconds 2400.0",
+        "slot time slot-1: running 0.0, idle 45.0, no_orchestrator 2400.0, missing 0.0",
         "orchestrator tokens: 0",
     ]

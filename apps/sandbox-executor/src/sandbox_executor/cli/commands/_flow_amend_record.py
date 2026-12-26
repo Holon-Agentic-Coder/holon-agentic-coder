@@ -23,9 +23,6 @@ from sandbox_executor.flow.review.ledger_commit import (
     _verified_rev,
 )
 from sandbox_executor.flow.stages.plan_amend import recorded_in_place_amendment
-from sandbox_executor.flow.stages.recorded_touch_sets import _record_host_widening
-from sandbox_executor.flow.stages.touch_set_guard import _resolve_effective_touch_set
-from sandbox_executor.flow.stages.touch_set_widening import readmit_widened_touch_set, widen_touch_set
 from sandbox_executor.git import run_git
 from sandbox_executor.intent_refresh import listed_expansion_path
 from sandbox_executor.ledger import LedgerRewriteError, read_merged_rows_at_ref
@@ -33,7 +30,6 @@ from sandbox_executor.ledger.fragments import LEDGER_DIR_REL, pending_rel_dir
 from sandbox_executor.ledger.order import utc_now_z
 from sandbox_executor.redaction import redact_agent_secrets
 from sandbox_executor.ref_names import INTENT_SUFFIX, from_branch_ref
-from sandbox_executor.touch_set import TouchSet
 
 logger = logging.getLogger(__name__)
 
@@ -295,16 +291,3 @@ def record_amendment_row(context: Any, row: Mapping[str, Any]) -> None:
         recorded_on.append(branch)
     _refuse_uncommitted_ledger(repo_dir)
     logger.info("Committed and pushed the intent amendment row on %s.", ", ".join(recorded_on))
-
-
-def take_over_amended_scope(context: Any, row: Mapping[str, Any]) -> None:
-    added = [entry["path"] for entry in row.get("scope_widening", []) if entry["reason"] == _ADDED_TO_SCOPE]
-    if not added or not context.plan_branch or not context.target_worktree:
-        return
-    declared = _resolve_effective_touch_set(context) or TouchSet(())
-    decision = readmit_widened_touch_set(context, widen_touch_set(declared, added))
-    if not decision.admitted:
-        context.log(f"The plan keeps its files: the amended scope was not admitted ({decision.reason}).")
-        return
-    if error := _record_host_widening(context, str(context.plan_branch), added, _ADDED_TO_SCOPE):
-        context.log(f"Warning: {error}; Stage 5 will not see the files the amendment adds.")

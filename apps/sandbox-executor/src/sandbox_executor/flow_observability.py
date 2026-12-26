@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from sandbox_executor import agy_tool_arguments as _agy_args
+from sandbox_executor.agy_event_shapes import collect_agy_event_shapes
 from sandbox_executor.runner_dispatch_tables import RECOGNISED_RUNNER_COMMANDS
 from sandbox_executor.turn_streams import TOOL_CALL_ROW, tool_call_fields, tool_fields
 
@@ -256,6 +257,7 @@ def build_turn_record(
         "test_runs": test_runs,
         "idle_seconds": round(max(0.0, wall - float(model_wait) - tool_sum), 6) if ok else NOT_MEASURED,
         "wall_seconds": wall,
+        **({"event_shapes": shapes} if (shapes := collect_agy_event_shapes(events)) else {}),
     }
 
 
